@@ -623,6 +623,10 @@ def main(gui=True, log=print):
                 for title, text, action in steps:
                     if action and action[0] == "feature":
                         assert any(a.name == action[1] for lst in reg.values() for a in lst), f"流程範本「{name}」的功能不存在：{action[1]}"
+            fix = H.suggest_fix("電阻 R（直線擬合）vs T", "ValueError: could not convert string to float: 'abc'")
+            assert fix and "格式" in fix[0], fix
+            assert H.suggest_fix("Ic vs T 擬合（power law / AB / SNS）", "Optimal parameters not found")[0] == "擬合沒有收斂"
+            assert H.suggest_fix("曲線（IV / VI）", "SomeError: weird") is None          # 不相關就不亂猜
             n = sum(len(l) for l in reg.values())
             n_p = sum(len(a.params) for l in reg.values() for a in l)
             return f"{n} 個功能都有說明卡、{n_p} 個參數都有提示、{len(H.FLOWS)} 個流程範本"

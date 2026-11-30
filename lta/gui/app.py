@@ -2108,6 +2108,8 @@ class App:
                     self._memory_error(data)
                 elif kind == "thumb":
                     self._thumb_ready(data)
+                elif kind == "example":
+                    self._on_example(*data)
                 elif kind == "progress_load":
                     gen, k, n = data
                     if gen == self._compute_gen:
@@ -2964,6 +2966,7 @@ class App:
             for k, step in enumerate(f["steps"]):
                 lab(f"{'①②③④⑤'[k]} {step}")
             lab("怎麼看結果：" + f["read"], fg=T.MUTED)
+            self._example_slot(box, a.name, bg)
             for q, ans in f.get("faq", []):
                 lab(f"Q：{q}　→ {ans}", fg=T.MUTED, font=T.font(8))
             links = tk.Frame(box, bg=bg)
@@ -2986,6 +2989,73 @@ class App:
                     pass
         box.bind("<Configure>", rewrap)
         return row + 1
+
+    def _example_slot(self, box, name, bg):
+        """說明卡裡的示意圖（範例資料畫出來的）；還沒畫過就先在背景畫，畫好自動補上。"""
+        from . import examples as EX
+        holder = tk.Frame(box, bg=bg)
+        holder.pack(anchor="w", pady=(4, 4))
+        self._example_holder = (name, holder)
+        hit = EX.cached(name)
+        if hit:
+            self._fill_example(holder, name, hit, bg)
+            return
+        tk.Label(holder, text="（正在用範例資料畫示意圖…）", bg=bg, fg=T.FAINT, font=T.font(8)).pack(anchor="w")
+        busy = self.__dict__.setdefault("_example_busy", set())
+        if name in busy:
+            return
+        busy.add(name)
+
+        def work():
+            try:
+                res = EX.render(name)
+            except Exception:
+                res = None
+            busy.discard(name)
+            self._queue.put(("example", (name, res)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _fill_example(self, holder, name, hit, bg):
+        for w in holder.winfo_children():
+            w.destroy()
+        if not hit:
+            tk.Label(holder, text="（這個功能沒辦法用範例資料畫示意圖）", bg=bg, fg=T.FAINT, font=T.font(8)).pack(anchor="w")
+            return
+        try:
+            img = tk.PhotoImage(master=self.root, file=hit[0])
+        except Exception:
+            return
+        lab = tk.Label(holder, image=img, bg=bg, cursor="hand2", relief="solid", borderwidth=1)
+        lab.image = img
+        lab.pack(anchor="w")
+        lab.bind("<Button-1>", lambda e: self._show_example_large(name, hit[1]))
+        tk.Label(holder, text="↑ 範例資料（合成）正確跑出來的樣子；點圖看大圖", bg=bg, fg=T.FAINT,
+                 font=T.font(8)).pack(anchor="w")
+
+    def _on_example(self, name, hit):
+        cur = getattr(self, "_example_holder", None)
+        if cur and cur[0] == name:
+            try:
+                if cur[1].winfo_exists():
+                    self._fill_example(cur[1], name, hit, cur[1].cget("bg"))
+            except tk.TclError:
+                pass
+
+    def _show_example_large(self, name, path):
+        win = tk.Toplevel(self.root)
+        win.title(f"示意圖：{name}")
+        win.configure(bg="white")
+        try:
+            img = tk.PhotoImage(master=win, file=path)
+        except Exception:
+            win.destroy()
+            return
+        lab = tk.Label(win, image=img, bg="white")
+        lab.image = img
+        lab.pack(padx=8, pady=8)
+        tk.Label(win, text="範例資料（合成的假資料）用這個功能、預設參數跑出來的結果", bg="white", fg=T.MUTED,
+                 font=T.font(9)).pack(pady=(0, 8))
+        win.bind("<Escape>", lambda e: win.destroy())
 
     def _toggle_help(self):
         self.gui_settings["help_open"] = not bool(self.gui_settings.get("help_open", True))
@@ -4355,11 +4425,20 @@ class App:
     def _show_error(self, a, e, tb=None):
         if tb is None:
             traceback.print_exc()
+        tb = tb or traceback.format_exc()
         self.result = None
         self._draggables = []
-        self._message("發生錯誤", str(e), error=True)
-        self._set_text(f"{a.name} 發生錯誤", tb or traceback.format_exc(), error=True)
-        self.status(f"錯誤：{e}", "error")
+        from .. import helptext as H
+        fix = H.suggest_fix(a.name, f"{type(e).__name__}: {e}\n{tb}")
+        body = str(e) or type(e).__name__
+        if fix:
+            body += f"\n\n可能的解法 — {fix[0]}：\n{fix[1]}"
+        else:
+            body += "\n\n參數區上方的「怎麼用 → 常見問題」可能有答案；還是不行就用 ▾ 工具 →「打包錯誤記錄」傳給維護者。"
+        self._message("發生錯誤", body, error=True)
+        head = (f"可能的解法 — {fix[0]}：{fix[1]}\n\n" if fix else "")
+        self._set_text(f"{a.name} 發生錯誤", head + tb, error=True)
+        self.status(f"錯誤：{e}" + (f"　→ {fix[0]}" if fix else ""), "error")
 
     def _show(self, a, items, params, partial=None, t0=None):
         """在主執行緒畫圖（背景計算的結果在 params["_data"]）。"""

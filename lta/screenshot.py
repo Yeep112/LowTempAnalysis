@@ -78,6 +78,10 @@ def main(out_dir, size="1366x768", scale=None):
                 ("2D:field", runs["map"], "色圖（微分 dZ/dF）+ 點擊切線", "2D_磁場_微分色圖"),
                 ("2D:field", runs["map"], "指定位置的 IV / dV/dI 疊圖", "2D_磁場_疊圖"),
                 ("2D:gate", runs["gate"], "Ic vs Vg（切換電流）", "2D_電場_Ic")]
+        from .gui import examples as EX              # 說明卡的示意圖先畫好，截圖裡才看得到
+        t_ex = time.time()
+        ok_ex = [bool(EX.render(feat)) for _c, _r, feat, _n in plan]
+        print(f"  說明卡示意圖：{sum(ok_ex)}/{len(ok_ex)}（{time.time() - t_ex:.1f} s）")
         for kind, ids, feature, name in plan:
             info = app.db.info(ids[0])
             app.probe_bar.select(info.probe)

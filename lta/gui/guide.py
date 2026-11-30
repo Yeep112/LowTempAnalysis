@@ -14,20 +14,17 @@ from . import theme as T
 # ---------------------------------------------------------------------------
 # 範例資料
 # ---------------------------------------------------------------------------
-def demo_path():
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "LowTempAnalysis", "demo", "示範資料_2026-01-01_01.db")
+from .examples import demo_path  # noqa: E402（範例資料庫的位置和示意圖共用）
 
 
 def open_demo(app):
     """打開內建的合成示範資料庫（第一次用時建立）。是假資料，可以放心試每個功能。"""
+    from .examples import _demo_db
     path = demo_path()
     if not os.path.exists(path):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        from .. import selftest
         app.status("正在建立範例資料…", "busy")
         app.root.update_idletasks()
-        selftest.make_db(path)
+    path = _demo_db()
     app.open_db(path)
     app.status("已開啟範例資料（合成的假資料，可以放心試每個功能；Ctrl+K 搜尋功能）", "ok")
 
