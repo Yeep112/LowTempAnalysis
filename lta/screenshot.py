@@ -140,6 +140,21 @@ def main(out_dir, size="1366x768", scale=None):
         shot("樣式列收起")
         app._toggle_style_rows()
 
+        from .gui import guide as G                  # 說明：Ctrl+K 搜尋、流程範本
+        pal = G.CommandPalette(app)
+        pal.var.set("Ic")
+        _pump(root, app, 0.5)
+        print(f"  Ctrl+K「Ic」：{[t for t, *_ in pal.shown[:4]]}")
+        shot("Ctrl+K_搜尋", full=True)
+        pal.win.destroy()
+        flow = G.FlowGuide(app, "Ic vs T 完整流程")
+        flow.go(1)
+        _pump(root, app, 1.0)
+        _wait_plot(root, app)
+        shot("流程範本_第2步", full=True)
+        flow.close()
+        _pump(root, app, 0.3)
+
         long_note = "這是一段比較長的更新說明，用來確認一次跳過好幾個版本時，視窗不會超出螢幕、可以用滾輪捲動、按鈕一直看得到。"
         fake = {"latest": "2.20.0", "current": "2.12.0", "notes": [],
                 "since": [(f"2.{20 - k}.0", "2026-11-30", [long_note, "第二項：" + long_note[:30], "第三項"])

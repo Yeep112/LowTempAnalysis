@@ -565,7 +565,8 @@ class Tooltip:
             self.win = tk.Toplevel(self.widget)
             self.win.wm_overrideredirect(True)
             self.win.wm_geometry(f"+{x}+{y}")
-            tk.Label(self.win, text=self.text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
+            text = self.text() if callable(self.text) else self.text      # 也可以給函式（每次顯示時才算）
+            tk.Label(self.win, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
                      wraplength=T.px(self.wrap), relief="solid", borderwidth=1, padx=8, pady=5).pack()
         except Exception:
             self.win = None
@@ -604,8 +605,21 @@ class RowTip:
         if row:
             self.job = self.tree.after(self.delay, lambda: self._show(row, e.x_root, e.y_root))
 
+    def refresh(self):
+        """內容變了（例如縮圖畫好了）：在原位置重新顯示。"""
+        if self.row and getattr(self, "_pos", None):
+            row, (x, y) = self.row, self._pos
+            if self.win is not None:
+                try:
+                    self.win.destroy()
+                except Exception:
+                    pass
+                self.win = None
+            self._show(row, x, y)
+
     def _show(self, row, x, y):
         self.job = None
+        self._pos = (x, y)
         try:
             text = self.text_for(row)
         except Exception:

@@ -29,6 +29,8 @@ from matplotlib import colormaps
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
 from ..core.db import QDB, compute_ranges
+from ..core.cache import RunCache
+from ..core import sysinfo
 from ..core.common import fmt_T, safe_name, ensure_dir
 from ..core import measurement as M
 from ..core.measurement import MODES, CONDITIONS
@@ -167,7 +169,7 @@ class App:
         self.settings = load_settings()
         self.analyses = load_analyses()
         self.db = None
-        self.cache = {}
+        self.cache = None                # RunCache：建好 gui_settings 之後再建（上限依電腦記憶體）
         self.all_runs = []
         self.category = "1D"
         self.current = {c: self.analyses[c][0] for c in CATS if self.analyses[c]}
@@ -200,6 +202,10 @@ class App:
         self._axes = {}                 # 這個資料庫的閘極設定：參數名稱 -> bottom / top / gate
         self._param_conds = None
         self.gui_settings = ST.load_settings()
+        self.cache = RunCache(self._cache_budget())
+        self._thumb_png = {}            # (run_id, 點數) -> 縮圖 PNG（背景算好的）
+        self._thumb_busy = set()
+        self._apply_lite_rc()
         self.plot_style = {**ST.DEFAULT_STYLE, **self.gui_settings.get("style", {})}
         self.per_run = {}               # 分析名稱 -> {參數 -> {run_id: 文字}}（存在樣品資料夾）
         self._drag = None
@@ -354,6 +360,8 @@ class App:
         self.root.bind("<F5>", lambda e: self.refresh())
         self.root.bind("<Control-s>", lambda e: self.save_figure())
         self.root.bind("<Control-S>", lambda e: self.edit_export())     # Ctrl+Shift+S：改大小再存
+        self.root.bind("<Control-k>", lambda e: (self._guide().CommandPalette(self), "break")[1])
+        self.root.bind("<Control-K>", lambda e: (self._guide().CommandPalette(self), "break")[1])
         self.root.bind("<Control-z>", self.undo)
         self.root.bind("<Control-y>", self.redo)
         self.root.bind("<Control-Z>", self.redo)
@@ -398,6 +406,9 @@ class App:
         self.tools_btn = ttk.Button(right, text="▾ 工具", style="Header.TButton",
                                     command=lambda: self._tools_menu(self.tools_btn))
         self.tools_btn.pack(side="left", padx=4)
+        self.help_btn = ttk.Button(right, text="📘 說明", style="Header.TButton",
+                                   command=lambda: self._guide().help_menu(self, self.help_btn))
+        self.help_btn.pack(side="left", padx=4)
         ttk.Button(right, text="⚙ 設定", style="Header.TButton", command=self.open_settings).pack(side="left", padx=4)
         self.update_btn = ttk.Button(right, text="⬆ 有新版本", style="Accent.TButton",
                                      command=lambda: self._prompt_update(self._update_info))
@@ -519,6 +530,8 @@ class App:
         self.dedup_btn.pack(side="left", padx=4)
         self.load_chip = Chip(self._list_head, "")
         self.load_chip.pack(side="right", padx=(0, 6))
+        self._load_tip_text = ""
+        Tooltip(self.load_chip, lambda: self._load_tip_text or "背景讀取每一筆的範圍與縮圖")
 
         # ---- 參數 ----
         head = tk.Frame(prm, bg=T.CARD)
@@ -1721,7 +1734,10 @@ class App:
         tk.Label(bar, text=f"v{__version__}", bg=T.CARD, fg=T.FAINT, font=T.font(8, "bold")).pack(side="right", padx=(4, 10))
         self.progress_lab = tk.Label(bar, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9))
         self.progress_bar = ttk.Progressbar(bar, length=160, mode="determinate")
-        tk.Label(bar, text="F5 重新整理 · Ctrl+S 存圖 · Ctrl+Z/Y 復原/重做 · Ctrl+滾輪 縮放", bg=T.CARD,
+        self.cancel_btn = tk.Label(bar, text="✕ 取消", bg=T.CARD, fg=T.ERROR,
+                                   font=T.font(9, "bold"), cursor="hand2")
+        self.cancel_btn.bind("<Button-1>", lambda e: self._cancel_busy())
+        tk.Label(bar, text="Ctrl+K 找功能 · F5 重新整理 · Ctrl+S 存圖 · Ctrl+Z/Y 復原/重做 · Ctrl+滾輪 縮放", bg=T.CARD,
                  fg=T.FAINT, font=T.font(8)).pack(side="right", padx=6)
 
     # ================================================================== 主色
@@ -1823,7 +1839,14 @@ class App:
             self.root.after_cancel(self._save_job)
             self._save_per_run()
         self._gen += 1
-        self.db, self.cache, self.all_runs = db, (cache if cache is not None else {}), runs
+        if isinstance(cache, dict):                     # 舊版留下的 dict
+            rc = RunCache(self._cache_budget())
+            for k, v in cache.items():
+                rc[k] = v
+            cache = rc
+        self.db, self.cache, self.all_runs = db, (cache if cache is not None else RunCache(self._cache_budget())), runs
+        self._thumb_png = {}
+        self.__dict__.pop("_thumbs", None)
         self._mtime = db_mtime(db.path)
         self._load_per_run()
         self._apply_saved_params()
@@ -1856,28 +1879,150 @@ class App:
             self._ensure_nonempty_kind()
 
     def _preload(self):
-        """一次把所有 run 讀進記憶體（背景執行）。"""
+        """背景掃過每一筆 run：算範圍（掃描方向）、縮圖；記憶體快取還有空間才留在記憶體。
+
+        舊版把所有 run 全部讀進記憶體，大的資料庫在記憶體小的電腦會閃退；現在最多用到快取上限的 60%，
+        其餘的 run 讀完算好範圍就放掉，要畫的時候再讀。"""
         gen, db, ids = self._gen, self.db, [r.run_id for r in self.all_runs]
+        cache = self.cache
+        thumbs = not self.lite
 
         def work():
             for k, rid in enumerate(ids):
-                if gen != self._gen:
+                if gen != self._gen or self._dead:
                     return
-                if rid not in self.cache:
-                    try:
-                        self.cache[rid] = db.load(rid)
-                    except Exception:
-                        pass
                 try:
                     info = db.info(rid)
-                    if info.ranges is None:
-                        ds = self.cache.get(rid)
-                        info.ranges = compute_ranges(ds) if ds is not None else {}
                 except Exception:
-                    pass
+                    info = None
+                ds = cache.get(rid)
+                need = info is not None and (info.ranges is None or
+                                             (thumbs and (rid, info.n_points) not in self._thumb_png))
+                if ds is None and (need or cache.total < cache.budget * 0.6):
+                    try:
+                        ds = db.load(rid)
+                    except MemoryError:
+                        cache.clear()
+                        self._queue.put(("status", ("記憶體不足：已清空資料快取，停止背景預讀（要畫的資料還是會讀）", "warn")))
+                        return
+                    except Exception:
+                        ds = None
+                    if ds is not None and cache.fits(ds, 0.6):
+                        cache[rid] = ds
+                if info is not None:
+                    try:
+                        if info.ranges is None:
+                            info.ranges = compute_ranges(ds) if ds is not None else {}
+                        key = (rid, info.n_points)
+                        if thumbs and ds is not None and key not in self._thumb_png:
+                            self._thumb_png[key] = self._thumb_png_bytes(ds, info)
+                    except Exception:
+                        pass
+                ds = None                                   # 沒放進快取的就讓它被回收
                 if k % 10 == 0 or k == len(ids) - 1:
                     self._queue.put(("loaded", (gen, k + 1, len(ids))))
         threading.Thread(target=work, daemon=True).start()
+
+    # ---------------------------------------------------------------- 記憶體上限、舊電腦模式
+    LITE_CHOICES = ["自動", "開", "關"]
+
+    @property
+    def lite(self):
+        """舊電腦模式：設定「自動」時，記憶體 < 8 GB 或 CPU ≤ 4 核就開。"""
+        mode = self.gui_settings.get("lite_mode", "自動")
+        if mode == "開":
+            return True
+        if mode == "關":
+            return False
+        if not hasattr(App, "_old_pc"):
+            App._old_pc = sysinfo.is_old_pc()
+        return App._old_pc
+
+    def _cache_budget(self):
+        mb = self.gui_settings.get("cache_mb")
+        try:
+            if mb not in (None, "", "自動"):
+                return max(int(float(mb)), 64) * 1024 ** 2
+        except (TypeError, ValueError):
+            pass
+        return sysinfo.cache_budget(self.lite)
+
+    def _apply_lite_rc(self):
+        import matplotlib as mpl
+        mpl.rcParams["agg.path.chunksize"] = 10000          # 非常多點的線分段畫，避免 Agg 溢位而出錯
+        mpl.rcParams["path.simplify"] = True
+        mpl.rcParams["path.simplify_threshold"] = 0.5 if self.lite else 1 / 9
+
+    LITE_MAX_POINTS = 4000
+
+    def _decimate_lines(self, fig):
+        """舊電腦模式：螢幕上一條線超過 4000 點時先抽點（每一段保留最大、最小值，尖峰不會不見）。
+        存圖時會換回全部的點（見 _full_data）。"""
+        if not self.lite:
+            return
+        import matplotlib.lines as mlines
+        n_max = self.LITE_MAX_POINTS
+        for ln in fig.findobj(mlines.Line2D):
+            if getattr(ln, "lta_full", None) is not None:
+                continue
+            x, y = ln.get_xdata(orig=True), ln.get_ydata(orig=True)
+            try:
+                x, y = np.asarray(x, float), np.asarray(y, float)
+            except (TypeError, ValueError):
+                continue
+            if x.ndim != 1 or len(x) <= n_max or len(x) != len(y):
+                continue
+            bins = n_max // 2
+            edges = np.linspace(0, len(x), bins + 1).astype(int)
+            idx = []
+            for a, b in zip(edges[:-1], edges[1:]):
+                if b <= a:
+                    continue
+                seg = y[a:b]
+                if not np.isfinite(seg).any():
+                    idx.append(a)
+                    continue
+                i1, i2 = a + int(np.nanargmin(seg)), a + int(np.nanargmax(seg))
+                idx.extend(sorted((i1, i2)))
+            idx = np.unique(np.r_[0, idx, len(x) - 1])
+            ln.lta_full = (x, y)
+            ln.set_data(x[idx], y[idx])
+
+    def _full_data(self, fig):
+        """存圖前：把抽點的線換回全部的點。回傳還原用的函式。"""
+        import matplotlib.lines as mlines
+        swapped = []
+        for ln in fig.findobj(mlines.Line2D):
+            full = getattr(ln, "lta_full", None)
+            if full is not None:
+                swapped.append((ln, ln.get_xdata(orig=True), ln.get_ydata(orig=True)))
+                ln.set_data(*full)
+
+        def undo():
+            for ln, x, y in swapped:
+                ln.set_data(x, y)
+        return undo
+
+    def _cancel_busy(self):
+        """✕ 取消：丟掉正在讀的資料 / 正在算的分析（畫面維持原樣）。"""
+        self._compute_gen += 1
+        self._compute_job = None
+        self._set_busy(None)
+        self.root.config(cursor="")
+        self.status("已取消", "warn")
+
+    def _memory_error(self, where=""):
+        import gc
+        self.cache.clear()
+        self._thumb_png.clear()
+        self.__dict__.pop("_thumbs", None)
+        gc.collect()
+        self._set_busy(None)
+        self.root.config(cursor="")
+        msg = ("電腦記憶體不夠了，已經清空資料快取。\n"
+               "建議：少選幾筆、到 ⚙ 設定 打開「舊電腦模式」，或把快取上限調小。")
+        self._message("記憶體不足" + (f"（{where}）" if where else ""), msg, error=True)
+        self.status("記憶體不足：已清空資料快取", "error")
 
     def refresh(self):
         if not self.db:
@@ -1952,11 +2097,17 @@ class App:
                         done = k >= n
                         self.load_chip.set(f"{'✓ ' if done else ''}已載入 {k}/{n}",
                                            fg=T.SUCCESS if done else T.WARNING)
+                        self._load_tip_text = (f"{self.cache.usage_text()}；其餘的 run 要畫時再從檔案讀"
+                                               + ("（舊電腦模式）" if self.lite else ""))
                         self._update_range_cells()
                         if done and self.status_var.get().endswith("背景載入中…"):
                             self.status(self.status_var.get().replace("背景載入中…", "全部載入完成"), "ok")
                 elif kind == "status":
                     self.status(*data)
+                elif kind == "memory_error":
+                    self._memory_error(data)
+                elif kind == "thumb":
+                    self._thumb_ready(data)
                 elif kind == "progress_load":
                     gen, k, n = data
                     if gen == self._compute_gen:
@@ -2186,30 +2337,73 @@ class App:
         if r.exp_name:
             lines.append(r.exp_name)
         img = self._thumb_for(r) if self.gui_settings.get("row_thumbs", True) else None
-        if img is None and r.setpoints and int(r.run_id) not in self.cache:
-            lines.append("（縮圖：資料還在背景讀取）")
+        if img is None and r.setpoints and self.gui_settings.get("row_thumbs", True):
+            lines.append("（縮圖畫好後會自動出現）")
         return "\n".join(lines), img
 
     def _thumb_for(self, r):
-        """一筆 run 的小縮圖（tk.PhotoImage），算過的會記住。資料還沒讀進記憶體時回傳 None（不在這裡讀檔，免得卡住）。"""
+        """一筆 run 的小縮圖（tk.PhotoImage）。背景已經算好的直接用；還沒有的話在背景讀檔、畫好再補上
+        （滑鼠停留時不會卡住）。"""
+        import base64
         rid = int(r.run_id)
         key = (rid, r.n_points)
-        cache = self.__dict__.setdefault("_thumbs", {})
-        if key in cache:
-            return cache[key]
-        ds = self.cache.get(rid)
-        if ds is None:
-            return None
-        try:
-            img = self._render_thumb(ds, r)
-        except Exception:
-            img = None
-        if len(cache) > 300:                       # 不要無限長大
-            cache.pop(next(iter(cache)))
-        cache[key] = img
+        imgs = self.__dict__.setdefault("_thumbs", {})
+        if key in imgs:
+            return imgs[key]
+        png = self._thumb_png.get(key)
+        if png is None:
+            ds = self.cache.get(rid)
+            if ds is not None:
+                try:
+                    png = self._thumb_png_bytes(ds, r)
+                except Exception:
+                    png = b""
+                self._thumb_png[key] = png
+            else:
+                self._thumb_background(r)
+                return None
+        img = None
+        if png:
+            try:
+                img = tk.PhotoImage(master=self.root, data=base64.b64encode(png).decode("ascii"))
+            except Exception:
+                img = None
+        if len(imgs) > 200:                        # 不要無限長大
+            imgs.pop(next(iter(imgs)))
+        imgs[key] = img
         return img
 
+    def _thumb_background(self, r):
+        key = (int(r.run_id), r.n_points)
+        if key in self._thumb_busy or not self.db:
+            return
+        self._thumb_busy.add(key)
+        db = self.db
+
+        def work():
+            try:
+                ds = db.load(key[0])
+                self._thumb_png[key] = self._thumb_png_bytes(ds, r)
+            except Exception:
+                self._thumb_png[key] = b""
+            finally:
+                self._thumb_busy.discard(key)
+            self._queue.put(("thumb", key[0]))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _thumb_ready(self, rid):
+        """背景畫好縮圖：如果滑鼠還停在那一列，就把提示重新顯示（這次有縮圖）。"""
+        tip = getattr(self, "_row_tip", None)
+        if tip is not None and tip.win is not None and tip.row == str(rid):
+            tip.refresh()
+
     def _render_thumb(self, ds, r):
+        import base64
+        png = self._thumb_png_bytes(ds, r)
+        return tk.PhotoImage(master=self.root, data=base64.b64encode(png).decode("ascii"))
+
+    def _thumb_png_bytes(self, ds, r):
+        """縮圖的 PNG（可以在背景執行緒呼叫：只用 Figure + Agg，不碰 Tk）。"""
         import base64
         import io
         import numpy as np
@@ -2265,7 +2459,7 @@ class App:
             sp.set_linewidth(0.6)
         buf = io.BytesIO()
         fig.savefig(buf, format="png", dpi=dpi, facecolor=fig.get_facecolor())
-        return tk.PhotoImage(master=self.root, data=base64.b64encode(buf.getvalue()).decode("ascii"))
+        return buf.getvalue()
 
     def _update_range_cells(self):
         """背景讀完資料後補上範圍欄位（不重建清單、不影響選取）。"""
@@ -2677,7 +2871,9 @@ class App:
             extra.append(f"支援：{a.modes_text}")
         self.help_lab.configure(text=a.help + ("　" + "；".join(extra) if extra else ""))
         store = a.store_key
-        row = 0
+        from .. import helptext as H
+        row = self._help_card(a, 0)
+        inline_tips = bool(self.gui_settings.get("tips_inline", False))
         self._text_boxes = {}
         conds = self._active_conditions()
         self._param_conds = conds
@@ -2688,12 +2884,19 @@ class App:
             if prm.key in general:
                 continue                       # 由下方「通用設定」控制
             var = self._param_var(store, prm)
+            tip_text = prm.tip or H.tip(a.name, prm.key)
+            mark = "" if (inline_tips or not tip_text) else "  ⓘ"
             if prm.kind == "bool":
-                ttk.Checkbutton(self.param_frame, text=prm.label, variable=var).grid(
-                    row=row, column=0, columnspan=2, sticky="w", pady=3)
+                w = ttk.Checkbutton(self.param_frame, text=prm.label + mark, variable=var)
+                w.grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
+                if tip_text and not inline_tips:
+                    Tooltip(w, tip_text)
             elif prm.kind == "text" and prm.lines > 1:
-                tk.Label(self.param_frame, text=prm.label, bg=T.CARD, fg=T.MUTED, font=T.font(9),
-                         anchor="w").grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 1))
+                lab = tk.Label(self.param_frame, text=prm.label + mark, bg=T.CARD, fg=T.MUTED, font=T.font(9),
+                               anchor="w")
+                lab.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 1))
+                if tip_text and not inline_tips:
+                    Tooltip(lab, tip_text)
                 row += 1
                 box = tk.Text(self.param_frame, height=prm.lines, width=48, wrap="none", undo=True,
                               font=("Consolas", 9), relief="solid", bd=1, highlightthickness=0)
@@ -2703,17 +2906,21 @@ class App:
                 box.grid(row=row, column=0, columnspan=2, sticky="ew", padx=(0, 4), pady=(0, 3))
                 self._text_boxes[(store, prm.key)] = box
             else:
-                tk.Label(self.param_frame, text=prm.label, bg=T.CARD, fg=T.MUTED, font=T.font(9),
-                         anchor="w", justify="left", wraplength=T.px(190)).grid(row=row, column=0, sticky="w", pady=3)
+                lab = tk.Label(self.param_frame, text=prm.label + mark, bg=T.CARD, fg=T.MUTED, font=T.font(9),
+                               anchor="w", justify="left", wraplength=T.px(190))
+                lab.grid(row=row, column=0, sticky="w", pady=3)
                 if prm.kind == "choice":
                     w = ttk.Combobox(self.param_frame, textvariable=var, values=prm.choices,
                                      state="readonly", width=22)
                 else:
                     w = ttk.Entry(self.param_frame, textvariable=var, width=24)
                 w.grid(row=row, column=1, sticky="ew", padx=(8, 4), pady=3)
+                if tip_text and not inline_tips:
+                    Tooltip(lab, tip_text)
+                    Tooltip(w, tip_text)
             row += 1
-            if prm.tip:
-                tk.Label(self.param_frame, text="↳ " + prm.tip, bg=T.CARD, fg=T.FAINT, font=T.font(8),
+            if tip_text and inline_tips:
+                tk.Label(self.param_frame, text="↳ " + tip_text, bg=T.CARD, fg=T.FAINT, font=T.font(8),
                          wraplength=T.px(400), justify="left", anchor="w").grid(row=row, column=0, columnspan=2,
                                                                           sticky="w", pady=(0, 3))
                 row += 1
@@ -2727,6 +2934,82 @@ class App:
             self._build_item_table(a, row)
         self.param_frame.columnconfigure(1, weight=1)
         self.param_scroll.to_top()
+
+    # ---------------------------------------------------------------- 「怎麼用」說明卡
+    def _help_card(self, a, row):
+        """參數區最上面的說明卡：什麼時候用（一直顯示）＋ 可展開的「怎麼用」。回傳下一個 grid 列。"""
+        from .. import helptext as H
+        f = H.feature(a.name)
+        if not f:
+            return row
+        acc = T.ACCENTS[self.category]
+        bg = acc["soft"]
+        box = tk.Frame(self.param_frame, bg=bg, padx=10, pady=7)
+        box.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        labels = []
+
+        def lab(text, **kw):
+            w = tk.Label(box, text=text, bg=bg, fg=kw.pop("fg", T.TEXT), font=kw.pop("font", T.font(9)),
+                         justify="left", anchor="w", wraplength=T.px(400), **kw)
+            w.pack(anchor="w", fill="x", pady=kw.pop("pady", 0))
+            labels.append(w)
+            return w
+        lab("什麼時候用：" + f["when"])
+        is_open = bool(self.gui_settings.get("help_open", True))
+        t = lab(("▾ " if is_open else "▸ ") + "怎麼用（要選的資料 · 3 個步驟 · 怎麼看結果 · 常見問題）",
+                fg=acc["text"], font=T.font(9, "bold"), cursor="hand2")
+        t.bind("<Button-1>", lambda e: self._toggle_help())
+        if is_open:
+            lab("要選的資料：" + f["data"], fg=T.MUTED)
+            for k, step in enumerate(f["steps"]):
+                lab(f"{'①②③④⑤'[k]} {step}")
+            lab("怎麼看結果：" + f["read"], fg=T.MUTED)
+            for q, ans in f.get("faq", []):
+                lab(f"Q：{q}　→ {ans}", fg=T.MUTED, font=T.font(8))
+            links = tk.Frame(box, bg=bg)
+            links.pack(anchor="w", fill="x", pady=(4, 0))
+            flows = [n for n, steps in H.FLOWS.items() if any(st[2] == ("feature", a.name) for st in steps)]
+            for name in flows[:2]:
+                w = tk.Label(links, text=f"▶ 一步一步帶我做：{name}", bg=bg, fg=acc["text"], cursor="hand2",
+                             font=T.font(9, "underline"))
+                w.pack(anchor="w")
+                w.bind("<Button-1>", lambda e, n=name: self.start_flow(n))
+            self._tips_inline_var = tk.BooleanVar(value=bool(self.gui_settings.get("tips_inline", False)))
+            ttk.Checkbutton(links, text="參數說明直接寫在每個參數下面（不勾 = 滑鼠移到 ⓘ 上才顯示）",
+                            variable=self._tips_inline_var, command=self._toggle_tips_inline).pack(anchor="w", pady=(2, 0))
+
+        def rewrap(e):
+            for w in labels:
+                try:
+                    w.configure(wraplength=max(e.width - T.px(24), T.px(160)))
+                except tk.TclError:
+                    pass
+        box.bind("<Configure>", rewrap)
+        return row + 1
+
+    def _toggle_help(self):
+        self.gui_settings["help_open"] = not bool(self.gui_settings.get("help_open", True))
+        ST.save_settings(self.gui_settings)
+        self._build_params()
+
+    def _toggle_tips_inline(self):
+        self.gui_settings["tips_inline"] = bool(self._tips_inline_var.get())
+        ST.save_settings(self.gui_settings)
+        self._build_params()
+
+    def _next_hint(self, a, items):
+        """下一步提示：選的筆數不適合這個功能時告訴使用者怎麼做。"""
+        from .. import helptext as H
+        f = H.feature(a.name) or {}
+        n = len(items)
+        need = f.get("min_items", 1)
+        if n < need:
+            return (f"這個功能要比較好幾個溫度：建議選 ≥ {need} 筆（目前 {n} 筆）。"
+                    "在篩選框打 T_ 只顯示有溫度的資料，再按「全選」")
+        sel = len(self.tree.selection())
+        if not a.multi and sel > 1:
+            return f"這個功能一次分析一筆（目前用第一筆 run {items[0].run_id}）；在清單按 ↑ / ↓ 換下一筆"
+        return None
 
     # ---------------------------------------------------------------- 參數值（每個資料庫各自記住）
     def _param_var(self, store, prm):
@@ -3562,6 +3845,17 @@ class App:
         except Exception as e:
             messagebox.showerror("工具", f"無法執行：{e}", parent=self.root)
 
+    @staticmethod
+    def _guide():
+        from . import guide                      # 第一次用到才載入
+        return guide
+
+    def start_flow(self, name):
+        return self._guide().FlowGuide(self, name)
+
+    def _open_readme(self):
+        self._open_path(os.path.join(TOOL_ROOT, "README.md"))
+
     def _open_path(self, path):
         try:
             os.startfile(path)
@@ -3893,12 +4187,17 @@ class App:
         if self._dead or not self.db:
             return
         a = self.current[self.category]
-        missing = [r.run_id for r in self._selected_infos() if r.run_id not in self.cache]
+        sel_ids = [r.run_id for r in self._selected_infos()]
+        self.cache.pin(sel_ids)                        # 選取中的 run 不會被快取丟掉
+        missing = [rid for rid in sel_ids if rid not in self.cache]
         if missing:
             self._load_then_plot(missing)
             return
         try:
             items = self._items()
+        except MemoryError:
+            self._memory_error("讀取資料")
+            return
         except Exception as e:
             self.status(f"讀取資料失敗：{e}", "error")
             return
@@ -3965,6 +4264,9 @@ class App:
                 if rid not in self.cache:
                     try:
                         self.cache[rid] = db.load(rid)
+                    except MemoryError:
+                        self._queue.put(("memory_error", "讀取資料"))
+                        return
                     except Exception as e:
                         self._queue.put(("status", (f"run {rid} 讀取失敗：{e}", "error")))
                         return
@@ -3992,6 +4294,8 @@ class App:
                 self._queue.put(("computed", (gen, data)))
             except _Cancelled:
                 pass
+            except MemoryError:
+                self._queue.put(("memory_error", "計算"))
             except Exception as e:
                 self._queue.put(("compute_error", (gen, e, traceback.format_exc())))
         threading.Thread(target=work, daemon=True).start()
@@ -4034,13 +4338,17 @@ class App:
             if state is None:
                 self.progress_bar.pack_forget()
                 self.progress_lab.pack_forget()
+                self.cancel_btn.pack_forget()
+                self._busy_since = None
                 return
             k, n, text = state
             self.progress_bar.configure(maximum=max(n, 1), value=k)
             self.progress_lab.configure(text=f"{text}　{k}/{n}" if n else text)
             if not self.progress_bar.winfo_ismapped():
+                self.cancel_btn.pack(side="right", padx=(0, 8))
                 self.progress_lab.pack(side="right", padx=(4, 8))
                 self.progress_bar.pack(side="right", pady=3)
+                self._busy_since = time.time()
         except tk.TclError:
             pass
 
@@ -4071,13 +4379,15 @@ class App:
             self._apply_fallback_log(a)
             self._apply_ranges(a)
             self._apply_end_labels(a, items)
+            self._decimate_lines(self.fig)
             self._refresh_range_row(a)
             self._bind_general(a)
             self._collect_draggables()
             self._plot_need = self._panel_need()
             self._layout_plot()
             self.root.update_idletasks()
-            self._set_hint(res.hint if not partial else f"計算中，先顯示已完成的 {partial[0]} / {partial[1]} 筆…")
+            self._set_hint(f"計算中，先顯示已完成的 {partial[0]} / {partial[1]} 筆…" if partial
+                           else (res.hint or self._next_hint(a, items)))
             self.canvas.draw()
             self._home_limits = self._remember_view()
             self._fit_view()
@@ -4095,6 +4405,9 @@ class App:
                     and self.item_tree.exists(str(self._hl_run)):
                 self._highlight_item(self._hl_run)
             self.status(f"完成：{a.name}，{len(items)} 筆，{time.time() - t0:.2f} s", "ok")
+        except MemoryError:
+            self.fig.clear()
+            self._memory_error("畫圖")
         except Exception as e:
             if partial:
                 return                      # 部分結果畫不出來沒關係，等完整結果
@@ -4194,7 +4507,9 @@ class App:
         for k, s in enumerate(steps):
             self.fig.text(0.5, 0.52 - k * 0.08, s, ha="center", va="center", fontsize=12, color="#374151",
                           bbox=dict(boxstyle="round,pad=0.6", fc=a["soft"], ec="none"))
-        self.fig.text(0.5, 0.18, "滑鼠移到曲線上可讀數值　·　2D 色圖左鍵加切線、右鍵清除",
+        self.fig.text(0.5, 0.20, "不知道從哪裡開始？按 Ctrl+K 搜尋「我想要…」，或右上角「說明」→ 流程範本 / 範例資料",
+                      ha="center", fontsize=10, color=a["text"])
+        self.fig.text(0.5, 0.13, "滑鼠移到曲線上可讀數值　·　2D 色圖左鍵加切線、右鍵清除　·　Ctrl+滾輪 放大縮小",
                       ha="center", fontsize=9, color="#9ca3af")
         self.canvas.draw_idle()
         self.result = None
@@ -4260,6 +4575,13 @@ class App:
     # ------------------------------------------------------------------ 存圖大小
     def _export_figure(self, fig, path, ex=None):
         """依「存圖大小」存檔；回傳說明文字。畫面上的圖不受影響。"""
+        undo = self._full_data(fig)                  # 舊電腦模式抽點的線：存圖用全部的點
+        try:
+            return self._export_figure_inner(fig, path, ex)
+        finally:
+            undo()
+
+    def _export_figure_inner(self, fig, path, ex=None):
         ex = ex or ST.export_cfg(self.gui_settings)
         dpi = int(self.settings.get("dpi", 300))
         if ex["mode"] != "fixed":

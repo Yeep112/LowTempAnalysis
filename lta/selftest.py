@@ -160,6 +160,119 @@ def gate_map(rng, vg=None, I=None):
     return rows
 
 
+def make_big_db(path, n_iv=60, n_pts=2001, n_maps=3, map_shape=(201, 401), seed=1):
+    """效能測試用的大資料庫：60 筆 2001 點的 IV ＋ 3 張 201 × 401 的磁場色圖（約 24 萬點）。"""
+    rng = np.random.default_rng(seed)
+    con = sqlite3.connect(path)
+    con.executescript("""
+        create table experiments (exp_id INTEGER PRIMARY KEY, name TEXT, sample_name TEXT, start_time INTEGER,
+                                  end_time INTEGER, run_counter INTEGER, format_string TEXT);
+        create table runs (run_id INTEGER PRIMARY KEY, exp_id INTEGER, name TEXT, result_table_name TEXT,
+                           result_counter INTEGER, run_timestamp INTEGER, completed_timestamp INTEGER,
+                           is_completed BOOL, parameters TEXT, guid TEXT, run_description TEXT);
+    """)
+    t0 = time.time() - 86400
+
+    def add(rid, kind, sample, specs, columns, data):
+        con.execute("insert into experiments (exp_id, name, sample_name, run_counter, format_string) "
+                    "values (?, ?, ?, 1, '{}-{}-{}')", (rid, kind, sample))
+        table = f"results-{rid}-1"
+        desc = {"version": 3, "interdependencies": {"paramspecs": [
+            {"name": n, "paramtype": "numeric", "label": n, "unit": u, "inferred_from": [], "depends_on": d}
+            for n, u, d in specs]}}
+        con.execute(f'create table "{table}" (id INTEGER PRIMARY KEY, '
+                    + ", ".join(f'"{c}" numeric' for c in columns) + ")")
+        con.executemany(f'insert into "{table}" ({", ".join(chr(34) + c + chr(34) for c in columns)}) values '
+                        f'({", ".join("?" * len(columns))})', map(tuple, np.asarray(data, float).tolist()))
+        con.execute("insert into runs (run_id, exp_id, name, result_table_name, result_counter, run_timestamp, "
+                    "completed_timestamp, is_completed, parameters, run_description) values (?,?,?,?,?,?,?,1,?,?)",
+                    (rid, rid, "results", table, len(data), t0 + 60 * rid, t0 + 60 * rid + 30,
+                     ",".join(columns), json.dumps(desc)))
+    iv_spec = [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])]
+    rid = 0
+    for k in range(n_iv):
+        T = round(1.6 + 0.05 * k, 2)
+        I, V = iv_curve(min(T, 3.4), rng, n=n_pts)
+        rid += 1
+        add(rid, "IV", f"IV_{CONTACTS}, T_{T}K", iv_spec, ["appl_current", "meas_voltage_K2"], np.column_stack([I, V]))
+    nb, ni = map_shape
+    B = np.linspace(-0.01, 0.01, nb)
+    Ib = np.linspace(-1.5e-3, 1.5e-3, ni)
+    BB, II = np.meshgrid(B, Ib, indexing="ij")
+    ic = 1.2e-3 * np.abs(np.sinc(BB / 0.006)) + 0.1e-3
+    VV = np.where(np.abs(II) < ic, 0.0, np.sign(II) * (1e-3 + 2.0 * (np.abs(II) - ic)))
+    for m in range(n_maps):
+        rid += 1
+        rows = np.column_stack([BB.ravel(), II.ravel(), VV.ravel() + rng.normal(0, 1e-8, VV.size)])
+        add(rid, "IV vs By", f"IV_vs_By_{CONTACTS}, T_1.6K",
+            [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage_K2", "V", ["y_field", "appl_current"])],
+            ["y_field", "appl_current", "meas_voltage_K2"], rows)
+    con.commit()
+    con.close()
+    return rid
+
+
+# 效能預算（秒）：大約是開發電腦實測的 8–10 倍（CI 的電腦比較慢、也會有起伏），
+# 明顯變慢（例如不小心把 imshow 換回 pcolormesh、或每條線重算好幾次）才會失敗
+PERF_BUDGET = {"開檔（列出 run）": 1.5, "讀取全部資料": 3.0, "算範圍與掃描方向": 1.5,
+               "1D 疊圖 60 條": 3.0, "1D 微分 60 條": 3.5, "2D 微分色圖 201×401": 2.5}
+
+
+def perf_check(log=print):
+    import tempfile
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .core.db import QDB, compute_ranges
+    from .core.cache import RunCache
+    from .core.registry import load_analyses, defaults_for, Item
+    tmp = tempfile.mkdtemp(prefix="lta_perf_")
+    try:
+        path = os.path.join(tmp, "perf_2026-01-01_01.db")
+        n = make_big_db(path)
+        times = {}
+
+        def timed(name, fn):
+            t = time.time()
+            out = fn()
+            times[name] = time.time() - t
+            return out
+        db = QDB(path)
+        runs = timed("開檔（列出 run）", db.runs)
+        assert len(runs) == n
+        dss = timed("讀取全部資料", lambda: {r.run_id: db.load(r.run_id) for r in runs})
+        timed("算範圍與掃描方向", lambda: [compute_ranges(d) for d in dss.values()])
+        reg = {a.name: a for lst in load_analyses().values() for a in lst}
+
+        def render(name, ids):
+            a = reg[name]
+            items = [Item(dss[i], f"run {i}", "C0") for i in ids]
+            p = defaults_for(a, items)
+            fig = Figure(figsize=(10, 6))
+            FigureCanvasAgg(fig)
+            if a.compute is not None:
+                p = dict(p)
+                p["_data"] = a.compute(items, dict(p), lambda *x: None)
+            a.func(fig, items, p)
+            fig.canvas.draw()
+        iv_ids = [r.run_id for r in runs if not r.is_2d]
+        map_id = next(r.run_id for r in runs if r.is_2d)
+        timed("1D 疊圖 60 條", lambda: render("曲線（IV / VI）", iv_ids))
+        timed("1D 微分 60 條", lambda: render("微分 dV/dI · dI/dV", iv_ids))
+        timed("2D 微分色圖 201×401", lambda: render("色圖（微分 dZ/dF）+ 點擊切線", [map_id]))
+        # 記憶體上限：快取放不下時要丟掉舊的，不能無限長大
+        cache = RunCache(budget=5 * 1024 ** 2)
+        for rid, d in dss.items():
+            cache[rid] = d
+        assert cache.total <= cache.budget, cache.usage_text()
+        slow = [f"{k} {v:.2f} s（上限 {PERF_BUDGET[k]} s）" for k, v in times.items() if v > PERF_BUDGET[k]]
+        log("      " + "；".join(f"{k} {v:.2f}s" for k, v in times.items()))
+        assert not slow, "比效能預算慢：" + "、".join(slow)
+        return f"{n} 筆（含 3 張 201×401 色圖），全部在效能預算內；記憶體快取 5 MB 上限有遵守"
+    finally:
+        import shutil
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # ---------------------------------------------------------------------------
 # 測試
 # ---------------------------------------------------------------------------
@@ -491,6 +604,34 @@ def main(gui=True, log=print):
             assert sweep_legs(up) == [(0, 51, True)]
             return "−1 → +1、0 → +1 → −1 → 0（來回）、2D 慢軸都判斷正確；去程 / 回程分段正確"
         rep.check("掃描方向判斷", sweep_dir)
+
+        def help_complete():
+            """每個分析功能都有「怎麼用」說明卡、每個參數都有提示（新增功能時忘了寫說明會在這裡被擋下）。"""
+            from .core.registry import load_analyses
+            from . import helptext as H
+            reg = load_analyses()
+            no_card, no_tip = [], []
+            for lst in reg.values():
+                for a in lst:
+                    f = H.feature(a.name)
+                    if not f or not all(f.get(k) for k in ("when", "data", "steps", "read")) or len(f["steps"]) < 2:
+                        no_card.append(a.name)
+                    no_tip += [f"{a.name} → {p.label}" for p in a.params if not (p.tip or H.tip(a.name, p.key))]
+            assert not no_card, f"這些功能沒有完整的說明卡（lta/helptext.py 的 FEATURES）：{no_card}"
+            assert not no_tip, f"這些參數沒有提示（P(..., tip=) 或 lta/helptext.py 的 TIPS）：{no_tip[:8]}"
+            for name, steps in H.FLOWS.items():
+                for title, text, action in steps:
+                    if action and action[0] == "feature":
+                        assert any(a.name == action[1] for lst in reg.values() for a in lst), f"流程範本「{name}」的功能不存在：{action[1]}"
+            n = sum(len(l) for l in reg.values())
+            n_p = sum(len(a.params) for l in reg.values() for a in l)
+            return f"{n} 個功能都有說明卡、{n_p} 個參數都有提示、{len(H.FLOWS)} 個流程範本"
+        rep.check("說明完整", help_complete)
+
+        def perf():
+            """效能預算（大的合成資料庫）：之後新功能讓速度變慢超過門檻，這裡會失敗、GitHub 測試不會過、不會發佈。"""
+            return perf_check(log)
+        rep.check("效能（大資料）", perf)
 
         def imports():
             import importlib

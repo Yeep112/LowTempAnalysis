@@ -366,6 +366,28 @@ class SettingsDialog:
         self.restore_view = tk.BooleanVar(value=self.app.gui_settings.get("restore_view", True))
         ttk.Checkbutton(f, text="開啟資料庫時回到上次的畫面（1D/2D、功能、選的 run、篩選）",
                         variable=self.restore_view).pack(anchor="w", pady=(6, 0))
+        self._h(f, "效能（舊電腦）", "電腦比較舊、資料庫很大時，這裡可以讓軟體比較不卡、不會因為記憶體不足而閃退。")
+        from ..core import sysinfo
+        lite_row = tk.Frame(f, bg=T.CARD)
+        lite_row.pack(fill="x")
+        tk.Label(lite_row, text="舊電腦模式", bg=T.CARD, fg=T.MUTED).pack(side="left")
+        self.lite_var = tk.StringVar(value=self.app.gui_settings.get("lite_mode", "自動"))
+        ttk.Combobox(lite_row, textvariable=self.lite_var, values=["自動", "開", "關"], state="readonly",
+                     width=6).pack(side="left", padx=8)
+        auto_on = sysinfo.is_old_pc()
+        tk.Label(lite_row, text=f"這台電腦：{sysinfo.describe()}（自動 = {'開' if auto_on else '關'}）",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left")
+        tk.Label(f, text="舊電腦模式：螢幕上超過 4000 點的線先抽點顯示（尖峰保留，存圖仍用全部的點）、"
+                         "縮圖不預先算、資料快取上限較小。", bg=T.CARD, fg=T.FAINT, font=T.font(8),
+                 justify="left", wraplength=T.px(520)).pack(anchor="w")
+        cache_row = tk.Frame(f, bg=T.CARD)
+        cache_row.pack(fill="x", pady=(4, 0))
+        tk.Label(cache_row, text="資料快取上限 (MB)", bg=T.CARD, fg=T.MUTED).pack(side="left")
+        self.cache_var = tk.StringVar(value=str(self.app.gui_settings.get("cache_mb", "自動")))
+        ttk.Combobox(cache_row, textvariable=self.cache_var, values=["自動", "256", "512", "1024", "2048"],
+                     width=8).pack(side="left", padx=8)
+        tk.Label(cache_row, text=f"目前：{self.app.cache.usage_text()}", bg=T.CARD, fg=T.FAINT,
+                 font=T.font(8)).pack(side="left")
         self.row_thumbs = tk.BooleanVar(value=self.app.gui_settings.get("row_thumbs", True))
         ttk.Checkbutton(f, text="滑鼠停在清單某一列時顯示那一筆的小縮圖（1D 曲線、2D 微分色圖）",
                         variable=self.row_thumbs).pack(anchor="w")
@@ -576,6 +598,12 @@ class SettingsDialog:
             cfg["restore_view"] = bool(self.restore_view.get())
         if hasattr(self, "row_thumbs"):
             cfg["row_thumbs"] = bool(self.row_thumbs.get())
+        if hasattr(self, "lite_var"):
+            cfg["lite_mode"] = self.lite_var.get()
+            cm = self.cache_var.get().strip()
+            cfg["cache_mb"] = cm if cm and cm != "自動" else "自動"
+            self.app._apply_lite_rc()
+            self.app.cache.set_budget(self.app._cache_budget())
         ST.save_settings(cfg)
 
         # settings.toml
