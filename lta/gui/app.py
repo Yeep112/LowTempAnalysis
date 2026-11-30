@@ -2970,7 +2970,7 @@ class App:
             links.pack(anchor="w", fill="x", pady=(4, 0))
             flows = [n for n, steps in H.FLOWS.items() if any(st[2] == ("feature", a.name) for st in steps)]
             for name in flows[:2]:
-                w = tk.Label(links, text=f"▶ 一步一步帶我做：{name}", bg=bg, fg=acc["text"], cursor="hand2",
+                w = tk.Label(links, text=f"→ 一步一步帶我做：{name}", bg=bg, fg=acc["text"], cursor="hand2",
                              font=T.font(9, "underline"))
                 w.pack(anchor="w")
                 w.bind("<Button-1>", lambda e, n=name: self.start_flow(n))

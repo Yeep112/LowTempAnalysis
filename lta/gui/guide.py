@@ -106,7 +106,7 @@ class FlowGuide:
             pass
         head = tk.Frame(self.win, bg=acc["main"], padx=12, pady=6)
         head.pack(fill="x")
-        tk.Label(head, text=f"▶ {name}", bg=acc["main"], fg="white", font=T.font(10, "bold")).pack(anchor="w")
+        tk.Label(head, text=f"流程範本：{name}", bg=acc["main"], fg="white", font=T.font(10, "bold")).pack(anchor="w")
         self.step_lab = tk.Label(head, text="", bg=acc["main"], fg="white", font=T.font(8))
         self.step_lab.pack(anchor="w")
         body = tk.Frame(self.win, bg=T.CARD, padx=12, pady=8)
@@ -118,9 +118,9 @@ class FlowGuide:
         self.text_lab.pack(anchor="w", fill="x", pady=(4, 8))
         bf = tk.Frame(body, bg=T.CARD)
         bf.pack(fill="x")
-        self.prev_btn = ttk.Button(bf, text="◀ 上一步", style="Small.TButton", command=lambda: self.go(-1))
+        self.prev_btn = ttk.Button(bf, text="← 上一步", style="Small.TButton", command=lambda: self.go(-1))
         self.prev_btn.pack(side="left")
-        self.next_btn = ttk.Button(bf, text="下一步 ▶", style="Accent.TButton", command=lambda: self.go(1))
+        self.next_btn = ttk.Button(bf, text="下一步 →", style="Accent.TButton", command=lambda: self.go(1))
         self.next_btn.pack(side="right")
         ttk.Button(bf, text="幫我做這一步", style="Small.TButton", command=self.do_step).pack(side="right", padx=6)
         tk.Label(body, text="（關掉這個小視窗就結束；隨時可以自己操作）", bg=T.CARD, fg=T.FAINT,
@@ -147,7 +147,7 @@ class FlowGuide:
         self.title_lab.configure(text=title)
         self.text_lab.configure(text=text)
         self.prev_btn.state(["!disabled"] if self.k else ["disabled"])
-        self.next_btn.configure(text="完成 ✓" if self.k == n - 1 else "下一步 ▶")
+        self.next_btn.configure(text="完成" if self.k == n - 1 else "下一步 →")
         self.do_step()
 
     def go(self, d):
@@ -326,7 +326,8 @@ class CommandPalette:
 
     def refresh(self):
         q = self.var.get().strip()
-        scored = [(_score(q, it[2]), k, it) for k, it in enumerate(self.items)]
+        scored = [(_score(q, it[2]) * (1.0 if it[0].startswith("　·") else 1.6), k, it)   # 功能、流程排在參數前面
+                  for k, it in enumerate(self.items)]
         if not q:                                       # 沒打字：先列功能和流程範本（不列參數）
             scored = [s for s in scored if not s[2][0].startswith("　·")]
         scored = [s for s in scored if s[0] > 0]
