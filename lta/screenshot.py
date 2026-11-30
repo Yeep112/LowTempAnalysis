@@ -103,5 +103,21 @@ def main(out_dir, size="1366x768", scale=None):
     return shots
 
 
+def print_b64(paths, quality=72):
+    """把截圖用 base64 印在輸出裡（GitHub Actions 的記錄看得到，不用另外下載 artifact）。"""
+    import base64
+    import io
+    from PIL import Image
+    for p in paths:
+        im = Image.open(p).convert("RGB")
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=quality)
+        data = base64.b64encode(buf.getvalue()).decode("ascii")
+        print(f"===SHOT {os.path.basename(os.path.dirname(p))}/{os.path.basename(p)}===")
+        for i in range(0, len(data), 8000):
+            print(data[i:i + 8000])
+        print("===END===")
+
+
 if __name__ == "__main__":
     main(sys.argv[1] if len(sys.argv) > 1 else "screenshots")

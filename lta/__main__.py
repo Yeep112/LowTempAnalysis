@@ -296,6 +296,8 @@ def cmd_screenshot(a, settings):
     print("=== 介面截圖（合成資料）===")
     shots = screenshot.main(a.out, a.size, a.scale)
     print(f"完成：{len(shots)} 張")
+    if a.print_b64:
+        screenshot.print_b64(shots)
 
 
 def cmd_types(a, settings):
@@ -496,6 +498,7 @@ def main(argv=None):
     s.add_argument("out", nargs="?", default="screenshots")
     s.add_argument("--size", default="1366x768")
     s.add_argument("--scale", default=None, help="介面大小，例如 1.25")
+    s.add_argument("--print-b64", action="store_true", help="把截圖用 base64 印出來（GitHub Actions 用）")
     s = sub.add_parser("verify-release", help="檢查發佈簽章")
     s.add_argument("--zip", help="檢查這個 zip（例如 GitHub 下載的）而不是目前的 commit")
     s.add_argument("--ref", default="HEAD")
