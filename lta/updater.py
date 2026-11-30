@@ -621,8 +621,18 @@ def receive(log=print, ask=input, root=None, test=True):
         return False
     old = run("rev-parse", "HEAD", quiet=True).stdout.strip()
     if run("merge", "--ff-only", f"origin/{pend}", check=False, quiet=True).returncode != 0:
-        log(f"{pend} 不是接在目前的 {branch} 後面（可能 main 之後又有新的發佈）。請告訴 Claude「pending 需要重新整理」。")
-        return False
+        # main 比 pending 多出來的如果只有簽章檔（例如上一版發佈時的簽章 commit），可以安全地合併
+        from . import signing
+        extra = {f for f in run("diff", "--name-only", f"origin/{pend}...HEAD", quiet=True).stdout.split() if f}
+        if extra and extra <= {signing.MANIFEST, signing.SIGNATURE} and \
+                run("merge", "--no-edit", "-m", f"收更新：合併 {pend}", f"origin/{pend}", check=False, quiet=True,
+                    extra=_identity(run, rel)).returncode == 0:
+            log(f"（main 上多了上一版的簽章，已自動合併）")
+        else:
+            run("merge", "--abort", check=False, quiet=True)
+            run("reset", "--hard", old, check=False, quiet=True)
+            log(f"{pend} 不是接在目前的 {branch} 後面（可能 main 之後又有新的發佈）。請告訴 Claude「pending 需要重新整理」。")
+            return False
     rel = read_release(os.path.join(root, "release.json"))
 
     def undo(reason):
