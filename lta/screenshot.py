@@ -89,6 +89,10 @@ def main(out_dir, size="1366x768", scale=None):
             app.plot()
             _wait_plot(root, app)
             shot(name)
+        app._toggle_style_rows()                       # 樣式列收起來的樣子
+        _pump(root, app, 0.8)
+        shot("樣式列收起")
+        app._toggle_style_rows()
         app.open_settings(tab="外觀")
         _pump(root, app, 0.8)
         shot("設定", full=True)

@@ -1250,7 +1250,8 @@ class App:
         if self._fixed_size() and nw and nh:
             W, H = nw, nh                       # 固定大小：不拉伸、不壓縮，放不下就捲動
         else:
-            W, H = max(aw, nw), max(ah, nh)
+            # 填滿視窗，但不小於最小尺寸（視窗很矮時改成捲動，不把圖壓扁）
+            W, H = max(aw, nw, T.px(420)), max(ah, nh, T.px(300))
         self.plot_host.itemconfigure(self._plot_win, width=W, height=H)
         self.plot_host.configure(scrollregion=(0, 0, W, H))
         for sb, need, kw in ((self._hscroll, W > aw, dict(row=1, column=0, sticky="ew")),
@@ -1301,6 +1302,25 @@ class App:
             toolbar.update()
         except Exception:
             pass
+
+    def _set_style_rows(self, opened):
+        bar, bar2, bar3 = self._style_rows
+        self._style_rows_open = opened
+        if opened:
+            bar.pack(fill="x", pady=(8, 0), before=bar3)
+            bar2.pack(fill="x", before=bar3)
+            bar3.pack_configure(pady=0)
+        else:
+            bar.pack_forget()
+            bar2.pack_forget()
+            bar3.pack_configure(pady=(8, 0))
+        self._style_toggle.configure(text="▴ 收起樣式列" if opened else "▾ 圖表樣式、圖的大小")
+
+    def _toggle_style_rows(self):
+        self._set_style_rows(not getattr(self, "_style_rows_open", True))
+        self.gui_settings["style_rows_open"] = self._style_rows_open
+        ST.save_settings(self.gui_settings)
+        self._schedule_layout() if hasattr(self, "_schedule_layout") else None
 
     def _build_style_bar(self, parent):
         """圖上方的三列：圖表樣式、多張圖與圖的大小、通用設定與座標範圍。
@@ -1402,10 +1422,11 @@ class App:
         info = tk.Label(g, text="ⓘ", bg=T.SUBTLE, fg=T.FAINT, font=T.font(10), cursor="question_arrow")
         info.pack(side="left", padx=(8, 0))
         Tooltip(info, tip)
-        g = bar3.group()
-        lab(g, "座標範圍", True)
         self.range_vars = {}
         for axis in ("x", "y"):
+            g = bar3.group()
+            if axis == "x":
+                lab(g, "座標範圍", True)
             tk.Label(g, text=axis.upper(), bg=T.SUBTLE, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
             for end in ("lo", "hi"):
                 var = tk.StringVar()
@@ -1419,6 +1440,18 @@ class App:
         ttk.Button(g, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left")
         ttk.Button(g, text="自動", style="Small.TButton",
                    command=lambda: self._set_range_from_row(clear=True)).pack(side="left", padx=(4, 0))
+        # 圖表樣式、圖的大小兩列可以收起來，讓圖有更多空間（螢幕矮時預設收起）
+        g = bar3.group(right=True)
+        self._style_rows = (bar, bar2, bar3)
+        self._style_toggle = ttk.Button(g, text="", style="Small.TButton", command=self._toggle_style_rows)
+        self._style_toggle.pack(side="left")
+        opened = self.gui_settings.get("style_rows_open")
+        if opened is None:
+            try:
+                opened = self.root.winfo_screenheight() / max(T.PX, 0.5) >= 850
+            except (tk.TclError, TypeError, ValueError):
+                opened = True
+        self._set_style_rows(bool(opened))
 
     def _read_style(self):
         st = {"grid": bool(self.style_vars["grid"].get()), "layout": self.style_vars["layout"].get()}
