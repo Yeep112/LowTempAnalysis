@@ -5,11 +5,12 @@ import numpy as np
 
 from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, CUT_HINT, load_view, derivative_view, color_limits, map_with_cut
+from ._common import CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, load_view, derivative_view, color_limits, map_with_cut
 
 COMMON = [
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",)),
     P("b0_thr", "B₀ 判斷門檻 (mV)", 0.5, conditions=("field",)),
+    P("x0", X0_PARAM_LABEL, "", tip="例如填 7.8 → X 軸變成 B − 7.8 mT；閘極資料也可以用"),
     P("range", "色階範圍", RANGES[0], RANGES),
     P("vmin", "手動下限", 0.0),
     P("vmax", "手動上限", 1.0),
@@ -21,7 +22,7 @@ COMMON = [
 ]
 
 
-GROUP = "▦ 色圖（磁場、電場都適用）"
+GROUP = "▦ 色圖與切線（磁場、電場都適用）"
 
 
 def _sym_ylim(fig, p):
@@ -37,7 +38,7 @@ def _sym_ylim(fig, p):
           help="左鍵點色圖 → 右邊加一條該位置的切線；右鍵清除。")
 def value_map(fig, items, p):
     it = items[0]
-    v = load_view(it, p["shift"], p["b0_thr"])
+    v = load_view(it, p["shift"], p["b0_thr"], p.get("x0"))
     on_click = map_with_cut(fig, v.S, v.F, v.Z, (v.s_label, v.f_label, v.z_label), p["cmap"],
                             color_limits(v.Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}", origin_line=bool(v.origin),
@@ -55,20 +56,27 @@ def value_map(fig, items, p):
                   P("smooth", "微分前平滑（點數，0 = 不平滑）", 0,
                     tip="雜訊大時填 5、7、9…（Savitzky–Golay，沿電流方向）"),
                   P("edge_skip", "去掉每條掃描頭尾的點數", 0,
-                    tip="掃描起點、終點常有很大的假微分（例如 ±150 nA 處的尖峰），填 2–3 可去掉")],
+                    tip="掃描起點、終點常有很大的假微分（例如 ±150 nA 處的尖峰），填 2–3 可去掉"),
+                  P("positive_only", "只用正電流（I > 0；色階也只看正電流）", False,
+                    tip="等同 notebook 的 log10 dV/dI positive I；Y 軸從 0 開始")],
           help="沿快軸微分（例如 dV/dI）。左鍵點色圖加切線。")
 def derivative_map(fig, items, p):
     it = items[0]
-    v = load_view(it, p["shift"], p["b0_thr"])
+    v = load_view(it, p["shift"], p["b0_thr"], p.get("x0"))
     S, F, D, dlabel, _ = derivative_view(v, p.get("smooth", 0), p.get("edge_skip", 0))
+    if p.get("positive_only"):
+        D = np.where(F > 0, D, np.nan)
     if p["log"]:
         with np.errstate(divide="ignore", invalid="ignore"):
             D = np.log10(np.where(D > 0, D, np.nan))
-        dlabel = f"log10({dlabel})"
+        name, _, unit = dlabel.partition(" (")
+        dlabel = f"log$_{{10}}$({name} [{unit.rstrip(')')}])" if unit else f"log$_{{10}}$({dlabel})"
     on_click = map_with_cut(fig, S, F, D, (v.s_label, v.f_label, dlabel), p["cmap"],
                             color_limits(D, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}", origin_line=bool(v.origin), cut_title=dlabel.split(" ")[0],
                             show_origin=p["origin_line"], cut_marks=p["cut_marks"], first_cut=p["first_cut"])
     _sym_ylim(fig, p)
+    if p.get("positive_only") and fig.axes:
+        fig.axes[0].set_ylim(bottom=0)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}\n{v.note}", on_click=on_click,
                   hint=CUT_HINT if on_click else "")

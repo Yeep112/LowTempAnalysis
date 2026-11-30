@@ -11,7 +11,7 @@ import time
 import numpy as np
 from matplotlib import colormaps
 
-from ..core.measurement import is_field, si_scale
+from ..core.measurement import is_field, plain, si_scale
 
 CMAPS = ["magma", "inferno", "viridis", "plasma", "cividis", "hot", "RdBu_r", "coolwarm", "gray"]
 RANGES = ["自動 (1–99%)", "全範圍", "手動"]
@@ -82,13 +82,32 @@ class View:
         return self.S[:, 0]
 
 
-def load_view(it, shift=False, threshold_mV=0.5):
-    """讀一筆 2D 資料並縮放；shift=True 且為 I→V 時以切換電流最大處為慢軸原點。"""
+def to_float(text):
+    """'7.8' → 7.8；空白或看不懂 → None。"""
+    try:
+        s = str(text).strip()
+        return float(s) if s else None
+    except (TypeError, ValueError):
+        return None
+
+
+X0_PARAM_LABEL = "X 軸平移：原點設在（慢軸單位，例如 mT；空白 = 磁場自動找 B₀、其他不平移）"
+
+
+def load_view(it, shift=False, threshold_mV=0.5, manual=None):
+    """讀一筆 2D 資料並縮放。
+    manual：手動原點（慢軸顯示單位，例如 7.8 mT），有填就用它（任何 2D 資料都可以）；
+    沒填且 shift=True、磁場、I→V 時，以切換電流最大處為慢軸原點 B₀。"""
     m = it.map2d()
     origin, note = 0.0, ""
+    x0 = to_float(manual)
     if shift and not is_field(m.slow.name, m.slow.unit):
-        shift = False                     # B₀ 平移只對磁場資料有意義（閘極電壓等不平移）
-    if shift:
+        shift = False                     # 自動 B₀ 只對磁場資料有意義（閘極電壓等不自動平移）
+    if x0 is not None:
+        ps, us = si_scale(m.slow.values, m.slow.unit)
+        origin = x0 * ps
+        note = f"{plain(m.slow.sym)[0]}₀ = {x0:g} {us}（手動）"
+    elif shift:
         if m.mode != "current_bias":
             note = "（平移原點只適用於快軸施加電流、量電壓的資料，已略過）"
         else:

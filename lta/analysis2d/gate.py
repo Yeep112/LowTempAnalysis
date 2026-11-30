@@ -2,18 +2,15 @@
 
   Ic vs Vg（切換電流）   每個閘極電壓找 dV/dI 峰值（或電壓門檻）的位置 → Ic+、Ic− 對 Vg
   R vs Vg（電阻）        零偏壓電阻 R₀、高偏壓電阻 R_N 對 Vg（場效應）
-  指定 Vg 的 IV 疊圖      在幾個閘極電壓切出 IV 與 dV/dI，疊在一起比較
 
-色圖（量測值、微分 dV/dI）用 color_map.py 的共用功能（磁場、電場都適用）。
+色圖（量測值、微分 dV/dI）與「指定位置的 IV / dV/dI 疊圖」是共用功能（color_map.py、overlay.py）。
 閘極是底部或頂部（V_bottom / V_top）由介面的「⚡ 閘極設定」決定，這裡的軸標籤會自動跟著變。
 """
 import numpy as np
-from matplotlib import colormaps
 
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, add_map, color_limits, derivative_view, load_view, smooth_rows, switching_current
-from .cuts import parse_positions, select_nearest
+from ._common import CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows, switching_current
 
 GROUP = "⚡ 電場（閘極 Vg）"
 COND = ("gate",)
@@ -104,10 +101,11 @@ def _ohm(x):
     P("average", "另外畫 (Ic+ + |Ic−|) / 2", False),
     P("left", "左圖", "dV/dI 色圖", ["dV/dI 色圖", "量測值色圖"]),
     P("cmap", "色盤", "magma", CMAPS),
+    P("x0", X0_PARAM_LABEL, "", tip="例如電荷中性點；填 2.5 → X 軸變成 V − 2.5 V"),
 ], help="左：色圖與每個 Vg 找到的 Ic（點）；右：Ic+、|Ic−| 對閘極電壓。")
 def ic_vs_gate(fig, items, p):
     it = items[0]
-    v = load_view(it)
+    v = load_view(it, manual=p.get("x0"))
     m = v.m
     I, V = m.fast.values, m.z.values
     S = v.s_axis
@@ -176,10 +174,11 @@ def ic_vs_gate(fig, items, p):
     P("quantity", "顯示", "電阻 R", ["電阻 R", "電導 G = 1/R"]),
     P("yscale", "Y 軸", "linear", ["linear", "log"]),
     P("ratio", "另外畫 R₀ / R_N", True),
+    P("x0", X0_PARAM_LABEL, ""),
 ], help="每個閘極電壓的零偏壓電阻 R₀ 與高偏壓電阻 R_N（場效應）。")
 def resistance_vs_gate(fig, items, p):
     it = items[0]
-    v = load_view(it)
+    v = load_view(it, manual=p.get("x0"))
     m = v.m
     S = v.s_axis
     R0, RN = resistance_vs_slow(m.fast.values, m.z.values, float(p["r0_pct"]), float(p["rn_pct"]))
@@ -221,50 +220,3 @@ def resistance_vs_gate(fig, items, p):
     rows = [[s, a, b] for s, a, b in zip(S[o], R0[o], RN[o])]
     return Result(text="\n".join(lines),
                   export={"R_vs_Vg": ([plain(v.s_label), "R0 (Ohm)", "RN (Ohm)"], rows)})
-
-
-# ---------------------------------------------------------------------------
-# 指定 Vg 的 IV 疊圖
-# ---------------------------------------------------------------------------
-@analysis("2D", "指定 Vg 的 IV 疊圖", group=GROUP, icon="≋", order=220, multi=False,
-          conditions=COND, family="cuts", params=[
-    P("vgs", "閘極電壓位置（V）", "-15:15:5", tip="起:終:間隔，或用逗號列出：-10, -5, 0, 5, 10"),
-    P("show", "顯示", "IV + dV/dI", ["IV + dV/dI", "只有 IV", "只有 dV/dI"]),
-    P("offset", "每條往上平移（Y 軸單位）", 0.0),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0),
-    P("edge_skip", "去掉每條掃描頭尾的點數", 2),
-    P("cmap", "色盤", "coolwarm", CMAPS),
-], help="在指定的閘極電壓切出 IV（與 dV/dI），疊在一起比較；沒有剛好的 Vg 會用最近的。")
-def gate_cuts(fig, items, p):
-    it = items[0]
-    v = load_view(it)
-    S = v.s_axis
-    targets = parse_positions(p["vgs"])
-    if not targets:
-        raise ValueError("請在「閘極電壓位置」填至少一個數字")
-    sel, notes, _, _ = select_nearest(S, targets)
-    S_d, F_d, D_disp, dlabel, _ = derivative_view(v, p["smooth"], p["edge_skip"])
-    panels = {"IV + dV/dI": ("iv", "d"), "只有 IV": ("iv",), "只有 dV/dI": ("d",)}[p["show"]]
-    axs = [fig.add_subplot(1, len(panels), k + 1) for k in range(len(panels))]
-    cmap = colormaps[p["cmap"]]
-    off = float(p["offset"])
-    g, gu = _gate_text(v)
-    rows = []
-    for n, k in enumerate(sel):
-        col = cmap(n / max(len(sel) - 1, 1))
-        lab = f"{S[k]:+.4g}"
-        for ax, kind in zip(axs, panels):
-            if kind == "iv":
-                ax.plot(v.F[k], v.Z[k] + n * off, color=col, lw=1.3, label=lab)
-            else:
-                ax.plot(F_d[k], D_disp[k] + n * off, color=col, lw=1.3, label=lab)
-        rows += [[S[k], f, z] for f, z in zip(v.F[k], v.Z[k])]
-    for ax, kind in zip(axs, panels):
-        ax.set_xlabel(v.f_label)
-        ax.set_ylabel(v.z_label if kind == "iv" else dlabel)
-    axs[-1].legend(fontsize=8, title=v.s_label, title_fontsize=8)
-    axs[0].set_title(f"run {it.run_id}")
-    text = [f"run {it.run_id}：畫了 {len(sel)} 條（{g} = " + ", ".join(f"{S[k]:+.4g}" for k in sel) + f" {gu}）"]
-    text += notes
-    return Result(text="\n".join(text),
-                  export={"IV_at_Vg": ([plain(v.s_label), plain(v.f_label), plain(v.z_label)], rows)})

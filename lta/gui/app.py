@@ -510,6 +510,27 @@ class App:
         self.export_cb.bind("<<ComboboxSelected>>", self._on_export_choice)
         ttk.Button(exr, text="⚙ 存圖設定", style="Small.TButton", command=self.edit_export).pack(side="left", padx=(6, 0))
         self._refresh_export_choice()
+        rng = tk.Frame(disp, bg=T.CARD)
+        rng.grid(row=3, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        tk.Label(rng, text="座標範圍", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
+        self.range_vars = {}
+        for axis in ("x", "y"):
+            tk.Label(rng, text=axis.upper(), bg=T.CARD, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
+            for end in ("lo", "hi"):
+                var = tk.StringVar()
+                e = ttk.Entry(rng, textvariable=var, width=7)
+                e.pack(side="left")
+                e.bind("<Return>", lambda ev: self._set_range_from_row())
+                self.range_vars[(axis, end)] = var
+                if end == "lo":
+                    tk.Label(rng, text="~", bg=T.CARD, fg=T.MUTED).pack(side="left")
+        ttk.Button(rng, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left", padx=(6, 0))
+        ttk.Button(rng, text="自動", style="Small.TButton", command=lambda: self._set_range_from_row(clear=True)).pack(
+            side="left", padx=(4, 0))
+        self.range_hint = tk.Label(disp, text="第 1 張圖的顯示範圍（圖上的單位；空白 = 自動，例如 Y 填 0 ~ 空白 = 只看正電流）。"
+                                   "每張子圖分別設定：✎ 標題、軸標籤與範圍", bg=T.CARD, fg=T.FAINT, font=T.font(8),
+                                   anchor="w", justify="left", wraplength=T.px(420))
+        self.range_hint.grid(row=4, column=0, columnspan=6, sticky="ew")
 
         btn = tk.Frame(prm, bg=T.CARD)
         btn.pack(side="bottom", fill="x", pady=(8, 0), before=disp)
@@ -637,6 +658,69 @@ class App:
     def _label_value(text):
         return "" if text.strip() == "-" else text
 
+    # ---------------------------------------------------------------- 座標範圍（通用：每個功能、每張子圖各自記住）
+    @staticmethod
+    def _parse_lim(pair):
+        out = []
+        for x in (pair or [None, None])[:2]:
+            try:
+                out.append(float(x) if x not in (None, "") else None)
+            except (TypeError, ValueError):
+                out.append(None)
+        while len(out) < 2:
+            out.append(None)
+        return out
+
+    def _apply_ranges(self, a, fig=None):
+        """把使用者設定的 X / Y 範圍套到各子圖（色條不套）。"""
+        fig = fig or self.fig
+        ov = (self.labels.get(a.name) or {}).get("axes") or {}
+        axes = self._label_axes(fig)
+        cbars = ST.colorbar_axes(fig)
+        for idx, d in ov.items():
+            k = int(idx)
+            if k >= len(axes) or axes[k] in cbars:
+                continue
+            ax = axes[k]
+            for key, setter in (("xlim", ax.set_xlim), ("ylim", ax.set_ylim)):
+                lo, hi = self._parse_lim(d.get(key))
+                if lo is not None and hi is not None and lo == hi:
+                    continue
+                if lo is not None:
+                    setter(left=lo) if key == "xlim" else setter(bottom=lo)
+                if hi is not None:
+                    setter(right=hi) if key == "xlim" else setter(top=hi)
+
+    def _refresh_range_row(self, a=None):
+        a = a or self.current.get(self.category)
+        if a is None or not hasattr(self, "range_vars"):
+            return
+        d = ((self.labels.get(a.name) or {}).get("axes") or {}).get("0", {})
+        for axis in ("x", "y"):
+            lo, hi = self._parse_lim(d.get(axis + "lim"))
+            self.range_vars[(axis, "lo")].set("" if lo is None else f"{lo:g}")
+            self.range_vars[(axis, "hi")].set("" if hi is None else f"{hi:g}")
+
+    def _set_range_from_row(self, clear=False):
+        a = self.current.get(self.category)
+        if a is None:
+            return
+        d = self.labels.setdefault(a.name, {}).setdefault("axes", {}).setdefault("0", {})
+        for axis in ("x", "y"):
+            if clear:
+                for end in ("lo", "hi"):
+                    self.range_vars[(axis, end)].set("")
+            lim = self._parse_lim([self.range_vars[(axis, "lo")].get().strip(),
+                                   self.range_vars[(axis, "hi")].get().strip()])
+            if lim == [None, None]:
+                d.pop(axis + "lim", None)
+            else:
+                d[axis + "lim"] = lim
+        self._save_per_run()
+        self.status("座標範圍：自動" if clear else "已套用座標範圍（依功能記住）", "ok")
+        if self.result is not None or self.tree.selection():
+            self.plot()
+
     def _apply_labels(self, a):
         ov = self.labels.get(a.name) or {}
         if ov.get("suptitle"):
@@ -669,10 +753,11 @@ class App:
         a = self.current[self.category]
         ov = self.labels.setdefault(a.name, {})
         win = tk.Toplevel(self.root)
-        win.title(f"標題與軸標籤 — {a.name}")
+        win.title(f"標題、軸標籤與範圍 — {a.name}")
         win.configure(bg=T.CARD)
         win.transient(self.root)
-        tk.Label(win, text="空白 = 自動（灰字是目前的自動文字）；輸入「-」= 不顯示；可用 $...$ 寫數學式，例如 $I_c$ (mA)",
+        tk.Label(win, text="空白 = 自動（灰字是目前的自動文字）；輸入「-」= 不顯示；可用 $...$ 寫數學式，例如 $I_c$ (mA)。\n"
+                 "範圍用圖上的單位，只填一邊也可以（例如 Y 範圍 0 ~ 空白 = 只看正的部分）。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=680, justify="left").pack(anchor="w", padx=12, pady=(10, 4))
         body = tk.Frame(win, bg=T.CARD)
         body.pack(fill="both", expand=True, padx=12)
@@ -689,6 +774,21 @@ class App:
                      font=T.font(10, "bold")).grid(row=row, column=0, sticky="w", pady=(8, 0))
             row += 1
             keys = (("ylabel", "標籤"),) if ax in cbars else (("title", "標題"), ("xlabel", "X 標籤"), ("ylabel", "Y 標籤"))
+            if ax not in cbars:
+                for key, lab, cur in (("xlim", "X 範圍", ax.get_xlim()), ("ylim", "Y 範圍", ax.get_ylim())):
+                    lo, hi = self._parse_lim(saved_axes.get(str(k), {}).get(key))
+                    fr = tk.Frame(body, bg=T.CARD)
+                    tk.Label(body, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=row, column=0, sticky="w", padx=(12, 0))
+                    fr.grid(row=row, column=1, sticky="w", pady=2)
+                    vlo = tk.StringVar(value="" if lo is None else f"{lo:g}")
+                    vhi = tk.StringVar(value="" if hi is None else f"{hi:g}")
+                    ttk.Entry(fr, textvariable=vlo, width=10).pack(side="left")
+                    tk.Label(fr, text=" ~ ", bg=T.CARD, fg=T.MUTED).pack(side="left")
+                    ttk.Entry(fr, textvariable=vhi, width=10).pack(side="left")
+                    tk.Label(body, text=f"目前 {cur[0]:.4g} ~ {cur[1]:.4g}", bg=T.CARD, fg=T.FAINT,
+                             font=T.font(9)).grid(row=row, column=2, sticky="w", padx=8)
+                    entries[(k, key)] = (vlo, vhi)
+                    row += 1
             for key, lab in keys:
                 auto = {"title": ax.get_title(), "xlabel": ax.get_xlabel(), "ylabel": ax.get_ylabel()}[key]
                 var = tk.StringVar(value=saved_axes.get(str(k), {}).get(key, ""))
@@ -703,7 +803,11 @@ class App:
             ov["suptitle"] = sup_var.get().strip()
             axes = {}
             for (k, key), var in entries.items():
-                if var.get().strip():
+                if isinstance(var, tuple):
+                    lim = self._parse_lim([var[0].get().strip(), var[1].get().strip()])
+                    if lim != [None, None]:
+                        axes.setdefault(str(k), {})[key] = lim
+                elif var.get().strip():
                     axes.setdefault(str(k), {})[key] = var.get().strip()
             ov["axes"] = axes
             self._save_per_run()
@@ -714,7 +818,8 @@ class App:
         def reset():
             sup_var.set("")
             for var in entries.values():
-                var.set("")
+                for v_ in (var if isinstance(var, tuple) else (var,)):
+                    v_.set("")
             apply()
         bf = tk.Frame(win, bg=T.CARD)
         bf.pack(fill="x", padx=12, pady=10)
@@ -1073,7 +1178,7 @@ class App:
         tk.Label(bar2, text="px", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
         ttk.Button(bar2, text="用目前大小", style="Small.TButton",
                    command=self._freeze_size).pack(side="left", padx=(8, 0), pady=2)
-        ttk.Button(bar2, text="✎ 標題與軸標籤", style="Small.TButton",
+        ttk.Button(bar2, text="✎ 標題、軸標籤與範圍", style="Small.TButton",
                    command=self.edit_labels).pack(side="right", padx=6, pady=2)
         for var in self.style_vars.values():
             var.trace_add("write", lambda *a: self._schedule_restyle())
@@ -1676,6 +1781,7 @@ class App:
         a = self.current[self.category]
         self.prm_icon.configure(text=a.icon)
         self.prm_title.configure(text=a.name)
+        self._refresh_range_row(a)
         extra = [] if a.multi else ["一次分析一筆（多選時用第一筆）"]
         if a.modes is not None:
             extra.append(f"支援：{a.modes_text}")
@@ -3047,6 +3153,8 @@ class App:
             self._relayout_panels()
             self._apply_labels(a)
             ST.apply_style(self.fig, self.plot_style)
+            self._apply_ranges(a)
+            self._refresh_range_row(a)
             self._collect_draggables()
             self._plot_need = self._panel_need()
             self._layout_plot()
@@ -3436,6 +3544,7 @@ class App:
             res = self._render(fig, a, self.last_items, self._params())
             self._restore_cuts(res, a, self.last_items)
             ST.apply_style(fig, self.plot_style)
+            self._apply_ranges(a, fig)
             if res.on_click:
                 h = self._wrap_click(res.on_click, tb, win._lta_hover)
                 for ev in self._click_events(res.on_click):

@@ -7,7 +7,7 @@ import numpy as np
 from matplotlib import colormaps
 
 from ..core.registry import P, Result, analysis
-from ._common import load_view
+from ._common import X0_PARAM_LABEL, load_view
 
 
 # ---------------------------------------------------------------------------
@@ -160,12 +160,23 @@ def select_nearest(S, targets, tol=None):
 # 介面
 # ---------------------------------------------------------------------------
 def parse_positions(text):
-    """'-1.5:2.1:0.15' 或 '-1, -0.5, 0, 0.5'"""
-    text = str(text).strip()
-    if ":" in text:
-        a, b, s = (float(x) for x in text.split(":"))
-        return list(np.arange(a, b + s / 2, s))
-    return [float(x) for x in text.replace("，", ",").split(",") if x.strip()]
+    """'-1.5:2.1:0.15'、'-1, -0.5, 0, 0.5'，或混合：'0, -0.2, -0.4, -1:-10:1'。
+    起:終:間隔 的間隔正負都可以（會自動往終點的方向走）；順序照輸入。"""
+    out = []
+    for tok in str(text).replace("，", ",").replace("；", ",").replace(";", ",").split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        if ":" in tok:
+            a, b, s = (float(x) for x in tok.split(":"))
+            if s == 0:
+                raise ValueError(f"間隔不能是 0：{tok}")
+            s = abs(s) if b >= a else -abs(s)
+            n = int(np.floor((b - a) / s + 1e-9)) + 1
+            out += [round(a + k * s, 10) for k in range(max(n, 0))]
+        else:
+            out.append(float(tok))
+    return out
 
 
 @analysis("2D", "指定位置切線 + 轉折點", group="⊗ 磁場 B", icon="▥", order=110, multi=False,
@@ -175,6 +186,7 @@ def parse_positions(text):
     P("tol", "最遠距離（空白 = 一律挑最近的資料）", "",
       tip="沒有剛好的位置時會自動用最近的資料；只有填了數字，超過這個距離的目標才會略過"),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True),
+    P("x0", X0_PARAM_LABEL, ""),
     P("show", "切線顯示", "IV", ["IV", "dV/dI"]),
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
     P("detect", "找 transition point / bulk", True),
@@ -184,7 +196,7 @@ def parse_positions(text):
 ], help="notebook 第 26、27 格。")
 def position_cuts(fig, items, p):
     it = items[0]
-    v = load_view(it, p["shift"])
+    v = load_view(it, p["shift"], manual=p.get("x0"))
     m = v.m
     I, V = m.fast.values, m.z.values                # SI
     S = v.s_axis

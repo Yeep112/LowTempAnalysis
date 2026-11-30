@@ -3,19 +3,20 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, load_view, add_map, color_limits, switching_current
+from ._common import X0_PARAM_LABEL, CMAPS, RANGES, load_view, add_map, color_limits, switching_current
 
 
 @analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="⊗ 磁場 B", icon="↯", order=100, multi=False,
           modes=("current_bias",), conditions=("field",), family="switching", params=[
     P("thr", "切換門檻 |V − V(0)| (mV)", 0.5),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True),
+    P("x0", X0_PARAM_LABEL, ""),
     P("negative", "也算負向 Ic−", True),
     P("cmap", "色盤", "magma", CMAPS),
 ], help="左：色圖與切換點；右：Ic+、|Ic−| 對慢軸。")
 def switching(fig, items, p):
     it = items[0]
-    v = load_view(it, p["shift"], p["thr"])
+    v = load_view(it, p["shift"], p["thr"], p.get("x0"))
     m = v.m
     I, V = m.fast.values, m.z.values                       # SI
     thr = p["thr"] * 1e-3
