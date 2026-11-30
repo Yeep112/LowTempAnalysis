@@ -89,6 +89,21 @@ def main(out_dir, size="1366x768", scale=None):
             app.plot()
             _wait_plot(root, app)
             shot(name)
+            if name == "2D_磁場_微分色圖":           # Ctrl + 滾輪：用真的 Tk 滾輪事件放大色圖中間
+                ax = app.fig.axes[0]
+                before = (ax.get_xlim(), ax.get_ylim())
+                w = app.canvas.get_tk_widget()
+                bb = ax.bbox
+                px, py = (bb.x0 + bb.x1) / 2, app.fig.bbox.height - (bb.y0 + bb.y1) / 2
+                for _ in range(3):
+                    w.event_generate("<MouseWheel>", delta=120, state=0x0004, x=int(px), y=int(py),
+                                     rootx=w.winfo_rootx() + int(px), rooty=w.winfo_rooty() + int(py), when="now")
+                _pump(root, app, 0.5)
+                after = (ax.get_xlim(), ax.get_ylim())
+                print(f"  Ctrl+滾輪：{before} → {after}", "✓" if after != before else "✗ 沒有放大")
+                shot("2D_Ctrl滾輪放大")
+                app.toolbar.home()
+                _pump(root, app, 0.3)
             if name == "1D_曲線":                    # ⇕ 自動平移後的樣子
                 app.auto_offset()
                 _pump(root, app, 0.3)
@@ -110,6 +125,42 @@ def main(out_dir, size="1366x768", scale=None):
         _pump(root, app, 0.8)
         shot("樣式列收起")
         app._toggle_style_rows()
+
+        long_note = "這是一段比較長的更新說明，用來確認一次跳過好幾個版本時，視窗不會超出螢幕、可以用滾輪捲動、按鈕一直看得到。"
+        fake = {"latest": "2.20.0", "current": "2.12.0", "notes": [],
+                "since": [(f"2.{20 - k}.0", "2026-11-30", [long_note, "第二項：" + long_note[:30], "第三項"])
+                          for k in range(8)]}
+
+        def grab_dialog():
+            dlg = next((w for w in root.winfo_children() if isinstance(w, tk.Toplevel) and w.title() == "有新版本"), None)
+            if dlg is None:
+                print("  ✗ 找不到更新視窗")
+                return
+            dlg.update()
+
+            def grab(name):
+                x, y, ww, hh = dlg.winfo_rootx(), dlg.winfo_rooty(), dlg.winfo_width(), dlg.winfo_height()
+                path = os.path.join(out_dir, f"{len(shots) + 1:02d}_{name}.png")
+                ImageGrab.grab(bbox=(x, y, x + ww, y + hh)).save(path)
+                shots.append(path)
+                print(f"  {path}（{ww} × {hh}）")
+            grab("更新視窗")
+            sf = next(w for w in _walk(dlg) if w.__class__.__name__ == "ScrollFrame")
+            lab = next(w for w in _walk(sf.body) if isinstance(w, tk.Label) and len(str(w.cget("text"))) > 20)
+            top0 = sf.canvas.yview()[0]
+            for _ in range(6):                     # 滑鼠停在文字上滾動（真的 Tk 滾輪事件）
+                lab.event_generate("<MouseWheel>", delta=-120, x=5, y=5,
+                                   rootx=lab.winfo_rootx() + 5, rooty=lab.winfo_rooty() + 5, when="now")
+            dlg.update()
+            top1 = sf.canvas.yview()[0]
+            btn_ok = dlg.winfo_rooty() + dlg.winfo_height() <= dlg.winfo_screenheight()
+            print(f"  更新視窗滾輪：{top0:.2f} → {top1:.2f}", "✓" if top1 > top0 else "✗ 沒有捲動",
+                  "| 視窗在螢幕內" if btn_ok else "| ✗ 超出螢幕")
+            grab("更新視窗_捲動後")
+            dlg.destroy()
+        root.after(1500, grab_dialog)
+        app._prompt_update(fake)
+        _pump(root, app, 0.3)
         app.open_settings(tab="外觀")
         _pump(root, app, 0.8)
         shot("設定", full=True)
@@ -122,6 +173,12 @@ def main(out_dir, size="1366x768", scale=None):
             os.environ["LOCALAPPDATA"] = old
         shutil.rmtree(tmp, ignore_errors=True)
     return shots
+
+
+def _walk(w):
+    for c in w.winfo_children():
+        yield c
+        yield from _walk(c)
 
 
 def print_b64(paths, quality=72):

@@ -11,6 +11,85 @@ LAYOUTS = ["疊圖", "分開（子圖）"]
 STYLES = ["線", "點", "線+點"]
 METHODS = ["相鄰點差分", "Savitzky-Golay 平滑微分"]
 PREFIXES = PREFIX_CHOICES
+SWEEP_MODES = ["兩者（回程虛線）", "只看去程", "只看回程", "不分（原本的畫法）"]
+SWEEP_TIP = ("來回掃描（例如 0 → +1 → −1 → 0 mA）時分開畫：去程 = 和第一段同方向（實線），"
+             "回程 = 反方向（虛線，同一個顏色），遲滯一眼就看得出來。微分也是每一段分開算，"
+             "不會把去程、回程平均在一起。單向掃描的資料不受影響。")
+
+
+# ---------------------------------------------------------------------------
+# 去程 / 回程
+# ---------------------------------------------------------------------------
+def sweep_legs(x):
+    """把一次量測依折返點切成幾段。回傳 [(起點, 終點(不含), 是否去程)]；去程 = 和第一段同方向。
+    折返點同時屬於前後兩段（畫出來線是連起來的）。"""
+    x = np.asarray(x, float)
+    n = len(x)
+    if n < 3:
+        return [(0, n, True)]
+    fin = x[np.isfinite(x)]
+    span = float(fin.max() - fin.min()) if fin.size else 0.0
+    if span == 0:
+        return [(0, n, True)]
+    d = np.diff(x)
+    sg = np.sign(np.where(np.isfinite(d) & (np.abs(d) > 1e-9 * span), d, 0))
+    nz = np.flatnonzero(sg)
+    if not nz.size:
+        return [(0, n, True)]
+    for i in range(len(sg)):                       # 停在同一點的步：沿用前一步的方向
+        if sg[i] == 0:
+            sg[i] = sg[i - 1] if i else sg[nz[0]]
+    first = sg[0]
+    legs, start = [], 0
+    for i in range(1, len(sg)):
+        if sg[i] != sg[i - 1]:
+            legs.append((start, i + 1, sg[start] == first))
+            start = i
+    legs.append((start, n, sg[start] == first))
+    return legs
+
+
+def _join(parts):
+    """把好幾段接成一條線，中間用 NaN 斷開（matplotlib 不會把斷點連起來）。"""
+    xs, ys = [], []
+    for k, (a, b) in enumerate(parts):
+        if k:
+            xs.append([np.nan])
+            ys.append([np.nan])
+        xs.append(a)
+        ys.append(b)
+    if not xs:
+        return np.array([]), np.array([])
+    return np.concatenate(xs), np.concatenate(ys)
+
+
+def split_sweep(x, y, mode):
+    """依「去程 / 回程」設定分開。回傳 (去程 x, 去程 y, 回程 x, 回程 y)，每段之間用 NaN 斷開。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if mode == SWEEP_MODES[3] or mode not in SWEEP_MODES:
+        return x, y, np.array([]), np.array([])
+    legs = sweep_legs(x)
+    fwd = [(x[a:b], y[a:b]) for a, b, f in legs if f] if mode != SWEEP_MODES[2] else []
+    back = [(x[a:b], y[a:b]) for a, b, f in legs if not f] if mode != SWEEP_MODES[1] else []
+    return (*_join(fwd), *_join(back))
+
+
+def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, **kw):
+    """畫去程（實線）和回程（虛線）；圖例只出現一次，滑鼠讀值、標亮都算同一筆。"""
+    out = []
+    first = True
+    for xs, ys, back in ((fx, fy, False), (bx, by, True)):
+        if not len(xs):
+            continue
+        style = dict(kw)
+        if back and style.get("ls", "-") not in ("none", "None", ""):
+            style["ls"] = "--"
+        ln, = ax.plot(xs, ys, color=color, lw=lw, label=label if first else f"_{label}（回程）", **style)
+        ln.lta_owner_label = label
+        ln.lta_back = back
+        out.append(ln)
+        first = False
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -87,13 +166,27 @@ def style_kw(style):
             "線+點": dict(ls="-", marker=".", ms=3)}[style]
 
 
+def add_sweep_key(ax):
+    """有分開畫去程 / 回程時，在圖例最後加上「實線：去程」「虛線：回程」。回傳有沒有加。"""
+    kinds = {bool(getattr(ln, "lta_back", False)) for ln in ax.lines if hasattr(ln, "lta_back")}
+    if True not in kinds:
+        return False
+    if False in kinds:
+        ax.plot([], [], color="0.35", lw=1.3, ls="-", label="實線：去程")
+    ax.plot([], [], color="0.35", lw=1.3, ls="--", label="虛線：回程")
+    return True
+
+
 def finish(axs, xlabel, ylabel, overlay, n):
     for ax in axs:
         ax.set_xlabel(xlabel)
         ax.set_ylabel(ylabel)
+    keyed = add_sweep_key(axs[0]) if axs else False
     if overlay and n > 1:
         axs[0].legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1),
                       borderaxespad=0, ncol=1 if n <= 20 else 2)
+    elif keyed:
+        axs[0].legend(fontsize=8, loc="best")
 
 
 # ---------------------------------------------------------------------------

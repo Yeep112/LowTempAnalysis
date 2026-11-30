@@ -3,8 +3,8 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
-from ._common import (LAYOUTS, METHODS, PREFIXES, curves_of, axis_scale, make_axes, finish,
-                      compute_derivative, derivative_label)
+from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, curves_of, axis_scale, make_axes,
+                      finish, compute_derivative, derivative_label, sweep_legs, _join, plot_sweep)
 
 from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
 
@@ -18,21 +18,46 @@ DERIV_PARAMS = [
     P("merge", "同一掃描值取平均", True),
     P("direction", "微分方向", DIRECTIONS[0], DIRECTIONS),
     P("ylog", "Y 軸用 log10", False),
+    P("sweep", "去程 / 回程", SWEEP_MODES[0], SWEEP_MODES, tip=SWEEP_TIP),
 ]
 
 
-def derivatives(curves, p):
-    """回傳 [(x SI, d SI)]、軸標籤、縮放用的除數"""
+def _deriv(x, y, p, inverse):
+    x, d = compute_derivative(x, y, p["method"], p["window"], p["order"], p["merge"])
+    if inverse:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            d = 1.0 / d
+        d[~np.isfinite(d)] = np.nan
+    return x, d
+
+
+def derivative_legs(curves, p):
+    """每條曲線的 (去程 x, 去程 d, 回程 x, 回程 d)：每一段分開微分（不把去程、回程平均在一起）。"""
     inverse = p["direction"] == DIRECTIONS[1]
+    mode = p.get("sweep", SWEEP_MODES[3])
     out = []
     for c in curves:
-        x, d = compute_derivative(c.x.values, c.y.values, p["method"], p["window"], p["order"],
-                                  p["merge"])
-        if inverse:
-            with np.errstate(divide="ignore", invalid="ignore"):
-                d = 1.0 / d
-            d[~np.isfinite(d)] = np.nan
-        out.append((x, d))
+        x, y = c.x.values, c.y.values
+        if mode == SWEEP_MODES[3] or mode not in SWEEP_MODES:
+            out.append((*_deriv(x, y, p, inverse), np.array([]), np.array([])))
+            continue
+        fwd, back = [], []
+        for a, b, f in sweep_legs(x):
+            if b - a < 3 or (f and mode == SWEEP_MODES[2]) or (not f and mode == SWEEP_MODES[1]):
+                continue
+            seg = _deriv(x[a:b], y[a:b], p, inverse)
+            if len(seg[0]):
+                (fwd if f else back).append(seg)
+        out.append((*_join(fwd), *_join(back)))
+    return out
+
+
+def derivatives(curves, p):
+    """回傳 [(x SI, d SI)]（去程、回程接在一起，中間用 NaN 斷開）、軸標籤、縮放用的除數"""
+    legs = derivative_legs(curves, p)
+    out = [_join([(fx, fd)] + ([(bx, bd)] if len(bx) else [])) if len(fx) else (bx, bd)
+           for fx, fd, bx, bd in legs]
+    inverse = p["direction"] == DIRECTIONS[1]
     c0 = curves[0]
     num, den = (c0.x, c0.y) if inverse else (c0.y, c0.x)
     unit = derivative_unit(num.unit, den.unit)
@@ -62,17 +87,18 @@ def derivative(fig, items, p):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves], p["xpre"])
     ders, yl, sd = derivatives(curves, p)
+    legs = derivative_legs(curves, p)
     overlay = p["layout"] == LAYOUTS[0]
     axes, used = make_axes(fig, len(items), p["layout"])
     rows, lines = [], []
-    for k, (it, (x, d), ax) in enumerate(zip(items, ders, axes)):
+    for k, (it, (x, d), (fx, fd, bx, bd), ax) in enumerate(zip(items, ders, legs, axes)):
         if ax is None or not len(x):
             continue
         off = item_value(p, "item_offset", it, k * p["offset"]) if overlay else 0.0
-        ax.plot(x / sx, transform(d, sd) + off, color=it.color, label=it.label, lw=1.2)
+        plot_sweep(ax, fx / sx, transform(fd, sd) + off, bx / sx, transform(bd, sd) + off, it.color, it.label, lw=1.2)
         if not overlay:
             ax.set_title(it.label, fontsize=9)
-        rows += [[it.run_id, it.T, a, b] for a, b in zip(x, d)]
+        rows += [[it.run_id, it.T, a, b] for a, b in zip(x, d) if np.isfinite(a)]
         center = np.abs(x) <= 0.05 * np.nanmax(np.abs(x))
         zero = np.nanmedian(d[center]) if center.any() else np.nan
         k_max = int(np.nanargmax(d)) if np.isfinite(d).any() else 0

@@ -53,7 +53,77 @@ class FitToolbar(NavigationToolbar2Tk):
 
     def home(self, *args):
         self._on_home()
-from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow
+from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip
+
+
+def ctrl_zoom(canvas, toolbar, event, delta=None):
+    """Ctrl + 滾輪：以滑鼠指的位置為中心放大 / 縮小滑鼠底下那張子圖（曲線、色圖、log 軸都可以）。
+    工具列的 🏠 回到原本的範圍。"""
+    d = delta if delta is not None else getattr(event, "delta", 0)
+    if not d:
+        return "break"
+    fig = canvas.figure
+    try:
+        w = canvas.get_tk_widget()
+        # Windows 的滾輪事件座標是相對螢幕的，一律用 x_root / y_root 換算成圖上的像素
+        px = w.canvasx(event.x_root - w.winfo_rootx())
+        py = fig.bbox.height - w.canvasy(event.y_root - w.winfo_rooty())
+        x, y = float(px), float(py)
+    except Exception:
+        return "break"
+    cbars = ST.colorbar_axes(fig)
+    target = None
+    for ax in fig.axes:
+        if ax in cbars or not ax.axison or not ax.get_navigate() or not ax.get_visible():
+            continue
+        if ax.bbox.contains(x, y):
+            target = ax
+    if target is None:
+        return "break"
+    f = 0.8 if d > 0 else 1.25
+    try:
+        if toolbar is not None:
+            toolbar.push_current()
+    except Exception:
+        pass
+    xd, yd = target.transData.inverted().transform((x, y))
+    for axis, c, get, setl in ((target.xaxis, xd, target.get_xlim, target.set_xlim),
+                               (target.yaxis, yd, target.get_ylim, target.set_ylim)):
+        tr = axis.get_transform()
+        lo, hi = tr.transform(get())
+        tc = tr.transform([c])[0]
+        nlo, nhi = tc + (lo - tc) * f, tc + (hi - tc) * f
+        setl(*tr.inverted().transform([nlo, nhi]))
+    canvas.draw_idle()
+    return "break"
+
+
+def install_ctrl_zoom(canvas, toolbar_getter):
+    """讓這張圖支援 Ctrl + 滾輪縮放。圖本身和它所在的視窗都綁定（Windows 的滾輪事件有時候送到有焦點的元件，
+    所以在視窗層再檢查一次滑鼠是不是在圖上）。"""
+    w = canvas.get_tk_widget()
+
+    def on_widget(e, delta=None):
+        return ctrl_zoom(canvas, toolbar_getter(), e, delta)
+
+    def on_window(e, delta=None):
+        try:
+            under = w.winfo_containing(e.x_root, e.y_root)
+        except Exception:
+            return None
+        if under is not w:
+            return None
+        return ctrl_zoom(canvas, toolbar_getter(), e, delta)
+    w.bind("<Control-MouseWheel>", on_widget)
+    w.bind("<Control-Button-4>", lambda e: on_widget(e, 120))
+    w.bind("<Control-Button-5>", lambda e: on_widget(e, -120))
+    try:
+        top = w.winfo_toplevel()
+        top.bind("<Control-MouseWheel>", on_window, add="+")
+        top.bind("<Control-Button-4>", lambda e: on_window(e, 120), add="+")
+        top.bind("<Control-Button-5>", lambda e: on_window(e, -120), add="+")
+    except Exception:
+        pass
 
 
 class SmoothCanvas(FigureCanvasTkAgg):
@@ -189,59 +259,19 @@ class App:
 
     def show_whats_new(self, entries, since=None):
         a = T.ACCENTS[self.category]
-        win = tk.Toplevel(self.root)
-        win.title("這版新增了什麼")
-        win.configure(bg=T.CARD)
-        win.transient(self.root)
-        win.resizable(False, True)
-        head = tk.Frame(win, bg=a["main"], padx=18, pady=12)
-        head.pack(fill="x")
-        tk.Label(head, text=f"已更新到 v{entries[0][0]}", bg=a["main"], fg=a.get("on", "white"),
-                 font=T.font(14, "bold")).pack(anchor="w")
-        if since:
-            tk.Label(head, text=f"上次使用的是 v{since}，以下是這段期間新增的功能", bg=a["main"],
-                     fg=T.mix_color(a.get("on", "#ffffff"), a["main"], 0.25), font=T.font(9)).pack(anchor="w")
-        box = ScrollFrame(win)
-        box.pack(fill="both", expand=True, padx=16, pady=(10, 4))
-        body = box.body
-        body.columnconfigure(1, weight=1)
-        r = 0
-        for k, (v, d, notes) in enumerate(entries[:8]):
-            tk.Label(body, text=f"v{v}" + (f"　{d}" if d else ""), bg=T.CARD, fg=a["text"],
-                     font=T.font(10, "bold")).grid(row=r, column=0, columnspan=2, sticky="w", pady=(10 if k else 0, 3))
-            r += 1
-            for n in notes:
-                tk.Label(body, text="✦", bg=T.CARD, fg=a["main"], font=T.font(9)).grid(row=r, column=0, sticky="nw",
-                                                                                       padx=(2, 6), pady=1)
-                tk.Label(body, text=n, bg=T.CARD, fg=T.TEXT, font=T.font(10), wraplength=T.px(470), justify="left",
-                         anchor="w").grid(row=r, column=1, sticky="w", pady=1)
-                r += 1
-        bf = tk.Frame(win, bg=T.CARD, padx=16, pady=10)
-        bf.pack(fill="x")
         dont = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bf, text="以後更新時不要自動顯示", variable=dont).pack(side="left")
-
-        def close(open_log=False):
-            if dont.get():
-                self.gui_settings["show_whats_new"] = False
-                ST.save_settings(self.gui_settings)
-            win.destroy()
-            if open_log:
-                self.open_settings(tab="更新")
-        ttk.Button(bf, text="知道了", style="Accent.TButton", command=close).pack(side="right")
-        ttk.Button(bf, text="完整更新記錄", style="Ghost.TButton",
-                   command=lambda: close(True)).pack(side="right", padx=6)
-        n_lines = sum(len(n) + 1 for _, _, n in entries[:8])
-        win.geometry(f"{T.px(560)}x{T.px(min(160 + 28 * n_lines, 620))}")
-        try:
-            win.update_idletasks()
-            x = self.root.winfo_rootx() + (self.root.winfo_width() - T.px(560)) // 2
-            y = self.root.winfo_rooty() + 120
-            win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-        except Exception:
-            pass
-        win.bind("<Escape>", lambda e: close())
-        return win
+        blocks = [(f"v{v}" + (f"　{d}" if d else ""), notes) for v, d, notes in entries]
+        ans = notes_dialog(self.root, "這版新增了什麼", f"已更新到 v{entries[0][0]}", blocks,
+                           [("知道了", "ok", "Accent.TButton"), ("完整更新記錄", "log", "Ghost.TButton")],
+                           sub=f"上次使用的是 v{since}，以下是這段期間新增的功能（{len(entries)} 個版本）" if since else None,
+                           accent=a,
+                           extra=lambda f: ttk.Checkbutton(f, text="以後更新時不要自動顯示", variable=dont).pack(side="left"))
+        if dont.get():
+            self.gui_settings["show_whats_new"] = False
+            ST.save_settings(self.gui_settings)
+        if ans == "log":
+            self.open_settings(tab="更新")
+        return ans
 
     # ================================================================== 換配色：重建畫面
     def rebuild(self):
@@ -475,6 +505,8 @@ class App:
         self.tree.bind("<Button-3>", self._tree_menu)
         self.tree.bind("<Button-2>", self._tree_menu)
         self.tree.bind("<Motion>", self._tree_motion, add="+")
+        self.tree.bind("<Configure>", self._schedule_fit_tree, add="+")
+        self._row_tip = RowTip(self.tree, self._row_tip_text)
         bf = tk.Frame(data, bg=T.CARD)
         bf.pack(fill="x", pady=(6, 4))
         ttk.Button(bf, text="全選", style="Small.TButton", command=self._select_all).pack(side="left")
@@ -586,9 +618,7 @@ class App:
         w.bind("<Shift-MouseWheel>", lambda e: self._plot_wheel(e, horizontal=True), add="+")
         w.bind("<Button-4>", lambda e: self._plot_wheel(e, delta=120), add="+")
         w.bind("<Button-5>", lambda e: self._plot_wheel(e, delta=-120), add="+")
-        w.bind("<Control-MouseWheel>", self._zoom_wheel)
-        w.bind("<Control-Button-4>", lambda e: self._zoom_wheel(e, delta=120))
-        w.bind("<Control-Button-5>", lambda e: self._zoom_wheel(e, delta=-120))
+        install_ctrl_zoom(self.canvas, lambda: getattr(self, "toolbar", None))
         self.toolbar = FitToolbar(self.canvas, figf, self._fit_view, pack_toolbar=False)
         tb_bg = T.CARD if not T.DARK else "#e5e7eb"
         try:
@@ -1119,7 +1149,7 @@ class App:
         """把圖例名稱在 hidden 裡的曲線藏起來，圖例那一項變淡；Y 範圍只算看得到的資料。"""
         changed = False
         for art in list(ax.lines) + list(ax.collections) + list(ax.patches):
-            lab = art.get_label()
+            lab = getattr(art, "lta_owner_label", None) or art.get_label()     # 回程的虛線跟著它那一筆
             if not lab or lab.startswith("_"):
                 continue
             vis = lab not in hidden
@@ -1142,43 +1172,7 @@ class App:
 
     # ---------------------------------------------------------------- Ctrl + 滾輪：以滑鼠位置為中心縮放
     def _zoom_wheel(self, event, delta=None):
-        d = delta if delta is not None else getattr(event, "delta", 0)
-        if not d:
-            return "break"
-        try:
-            conv = getattr(self.canvas, "_event_mpl_coords", None)
-            if conv is not None:
-                x, y = conv(event)
-            else:
-                w = self.canvas.get_tk_widget()
-                x, y = w.canvasx(event.x), self.fig.bbox.height - w.canvasy(event.y)
-            x, y = float(x), float(y)
-        except Exception:
-            return "break"
-        cbars = ST.colorbar_axes(self.fig)
-        target = None
-        for ax in self.fig.axes:
-            if ax in cbars or not ax.axison or not ax.get_navigate():
-                continue
-            if ax.bbox.contains(x, y):
-                target = ax
-        if target is None:
-            return "break"
-        f = 0.8 if d > 0 else 1.25
-        try:
-            self.toolbar.push_current()
-        except Exception:
-            pass
-        xd, yd = target.transData.inverted().transform((x, y))
-        for axis, c, get, setl in ((target.xaxis, xd, target.get_xlim, target.set_xlim),
-                                   (target.yaxis, yd, target.get_ylim, target.set_ylim)):
-            tr = axis.get_transform()
-            lo, hi = tr.transform(get())
-            tc = tr.transform([c])[0]
-            nlo, nhi = tc + (lo - tc) * f, tc + (hi - tc) * f
-            setl(*tr.inverted().transform([nlo, nhi]))
-        self.canvas.draw_idle()
-        return "break"
+        return ctrl_zoom(self.canvas, self.toolbar, event, delta)
 
     # ---------------------------------------------------------------- 多張圖的排版與捲動
     def _primary_axes(self, fig=None):
@@ -2118,6 +2112,7 @@ class App:
             except Exception:
                 continue
             self.tree.column(c, width=int(min(max(w + T.px(18), T.px(44)), T.px(260))))
+        self._fit_tree_columns()
 
     def _apply_range_columns(self):
         kind = self._current_kind()
@@ -2126,10 +2121,79 @@ class App:
         cols = ["c", "run", "mode", "T", "rng"] + (["rng2"] if h2 else []) + ["pts", "time", "name"]
         if h2:
             self.tree.heading("rng2", text=h2)
+        self._tree_base_cols = cols
+        self._fit_tree_columns()
+
+    def _fit_tree_columns(self, event=None):
+        """清單太窄時（例如筆電 125% 縮放）：先收起「時間」，再收起「點數」（移到滑鼠提示），
+        實驗描述欄寬度 = 剩下的空間（不夠就左右捲動）。"""
+        cols = list(getattr(self, "_tree_base_cols", None) or self.tree["columns"] or ())
         try:
-            self.tree.configure(displaycolumns=cols)
-        except tk.TclError:
-            pass
+            avail = int(self.tree.winfo_width())
+        except Exception:
+            avail = 0
+        hidden = []
+        if avail > 50:
+            def width(c):
+                try:
+                    return int(self.tree.column(c, "width"))
+                except Exception:
+                    return 0
+            name_min = T.px(150)
+            for drop in ("time", "pts"):
+                if sum(width(c) for c in cols if c != "name") + name_min <= avail:
+                    break
+                if drop in cols:
+                    cols.remove(drop)
+                    hidden.append(drop)
+            rest = avail - sum(width(c) for c in cols if c != "name") - 4
+            try:
+                self.tree.column("name", width=max(rest, name_min))
+            except Exception:
+                pass
+        self._tree_hidden = hidden
+        if cols != getattr(self, "_tree_shown", None):
+            self._tree_shown = cols
+            try:
+                self.tree.configure(displaycolumns=cols)
+            except tk.TclError:
+                pass
+
+    def _schedule_fit_tree(self, event=None):
+        job = getattr(self, "_fit_tree_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        self._fit_tree_job = self.root.after(60, self._fit_tree_columns)
+
+    def _row_tip_text(self, iid):
+        """清單的滑鼠提示：被收起來的欄位（時間、點數）和放不下的實驗描述。"""
+        if not self.db:
+            return ""
+        try:
+            r = self.db.info(int(iid))
+        except (KeyError, ValueError):
+            return ""
+        hidden = getattr(self, "_tree_hidden", [])
+        try:
+            import tkinter.font as tkfont
+            long_name = tkfont.Font(font=T.font(10)).measure(r.exp_name) > int(self.tree.column("name", "width")) - 8
+        except Exception:
+            long_name = False
+        if not hidden and not long_name:
+            return ""
+        lines = [f"run {r.run_id}　{r.mode_short}" + (f"　{r.T_K:g} K" if r.T_K is not None else "")]
+        m, o = self._range_axes(r)
+        rg = r.ranges or {}
+        for ax_name in (m, o):
+            if ax_name and rg.get(ax_name):
+                lines.append(f"{M.plain(M.symbol(ax_name, r.units.get(ax_name, '')))}：{self._fmt_range(rg[ax_name], r.units.get(ax_name, ''))}")
+        lines.append(f"{r.n_points} 點　{r.start}")
+        if r.exp_name:
+            lines.append(r.exp_name)
+        return "\n".join(lines)
 
     def _update_range_cells(self):
         """背景讀完資料後補上範圍欄位（不重建清單、不影響選取）。"""
@@ -2944,7 +3008,7 @@ class App:
         for ax in self.fig.axes:
             for ln in ax.lines:
                 spec = getattr(ln, "lta_drag", None)
-                owner = by_label.get(ln.get_label())
+                owner = by_label.get(getattr(ln, "lta_owner_label", None) or ln.get_label())
                 if owner is None and spec is not None:
                     owner = self._drag_spec(ln).run_id
                 if owner is None:
@@ -3518,14 +3582,30 @@ class App:
         if not manual and key == getattr(self, "_prompted_pending", None):
             return
         self._prompted_pending = key
-        ci = {"success": "✓ GitHub 測試通過（Windows、Mac）", "failure": "✗ GitHub 測試沒有通過，建議先不要發佈",
-              "pending": "GitHub 測試還在跑"}.get(info.get("checks"), "")
-        notes = "\n".join(f"· {n}" for n in (info.get("notes") or info.get("messages") or [])[:8])
-        if messagebox.askyesno("有新版本待發佈",
-                               f"Claude 推了一個待發佈的更新：v{ver}\n\n{notes}\n\n{ci}\n\n"
-                               "現在收下並發佈嗎？（會開一個視窗：自我測試 → 用你的私鑰簽章 → 上傳；"
-                               "測試沒過就不會上傳）", parent=self.root):
+        ci = {"success": "✓ GitHub 測試通過（Windows、Mac）",
+              "failure": "✗ GitHub 測試沒有通過：收更新會停下來，不會發佈",
+              "pending": "GitHub 測試還在跑：收更新會等它跑完，全部通過才發佈"}.get(info.get("checks"),
+                                                                       "收更新會先確認 GitHub 上 Windows、Mac 測試全部通過")
+        blocks = self._pending_blocks(info)
+        ans = notes_dialog(self.root, "有新版本待發佈", f"Claude 推了一個待發佈的更新：v{ver}", blocks,
+                           [("收下並發佈", True, "Accent.TButton"), ("先不要", False, "Ghost.TButton")],
+                           sub=f"{ci}\n收下會開一個視窗：等 GitHub 測試 → 自我測試 → 用你的私鑰簽章 → 上傳",
+                           accent=T.ACCENTS[self.category])
+        if ans is True:
             self.spawn_console("receive", pause=True)
+
+    @staticmethod
+    def _pending_blocks(info):
+        """待發佈的說明：一次推了好幾版時，每一版分開列（比目前發佈的版本新的）。"""
+        try:
+            from .. import updater
+            cur = updater.read_release().get("version", "0")
+            since = [(f"v{v}" + (f"　{d}" if d else ""), n) for v, d, n in updater.notes_since(info.get("release") or {}, cur)]
+            if since:
+                return since
+        except Exception:
+            pass
+        return [("", list(info.get("notes") or info.get("messages") or []))]
 
     def _on_update_info(self, info, manual, error):
         if self._dead:
@@ -3600,20 +3680,20 @@ class App:
             return
         if info.get("by_commit"):
             head = f"GitHub 上有新的修改（版本號仍是 v{info['current']}）"
-            notes = "\n".join("‧ " + n for n in info.get("notes", [])) or "（沒有說明）"
+            blocks = [("", list(info.get("notes", [])) or ["（沒有說明）"])]
+            sub = None
         else:
             head = f"有新版本 v{info['latest']}（目前 v{info['current']}）"
-            blocks = []
-            for v, d, ns in (info.get("since") or [(info["latest"], "", info.get("notes", []))])[:6]:
-                blocks.append(f"v{v}" + (f"（{d}）" if d else "") + "\n" + "\n".join("‧ " + n for n in ns))
-            notes = "\n\n".join(blocks) or "（沒有說明）"
-        ans = messagebox.askyesnocancel(
-            "有新版本", f"{head}\n\n更新內容：\n{notes}\n\n"
-            "是 = 立即更新並重新開啟\n否 = 稍後再說\n取消 = 略過這個版本",
-            parent=self.root)
-        if ans is True:
+            since = info.get("since") or [(info["latest"], "", info.get("notes", []))]
+            blocks = [(f"v{v}" + (f"　{d}" if d else ""), list(ns) or ["（沒有說明）"]) for v, d, ns in since]
+            sub = f"這次會一次更新 {len(since)} 個版本，以下是每一版新增的功能" if len(since) > 1 else None
+        ans = notes_dialog(self.root, "有新版本", head, blocks,
+                           [("立即更新並重新開啟", "now", "Accent.TButton"), ("稍後再說", "later", "Ghost.TButton"),
+                            ("略過這個版本", "skip", "Ghost.TButton")],
+                           sub=sub, accent=T.ACCENTS[self.category])
+        if ans == "now":
             self.do_update(info)
-        elif ans is None:
+        elif ans == "skip":
             self.gui_settings["skip_version"] = info.get("commit") if info.get("by_commit") else info["latest"]
             ST.save_settings(self.gui_settings)
             self.update_btn.pack_forget()
@@ -4305,6 +4385,7 @@ class App:
         tb.update()
         tb.pack(side="top", fill="x")
         canvas.get_tk_widget().pack(fill="both", expand=True)
+        install_ctrl_zoom(canvas, lambda: tb)
         win._lta_hover = Hover(canvas)
         try:
             res = self._render(fig, a, self.last_items, self._params())

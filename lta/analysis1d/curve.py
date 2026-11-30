@@ -3,8 +3,8 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import derivative_unit
-from ._common import (LAYOUTS, STYLES, PREFIXES, curves_of, axis_scale, make_axes,
-                      style_kw, finish)
+from ._common import (LAYOUTS, STYLES, PREFIXES, SWEEP_MODES, SWEEP_TIP, curves_of, axis_scale, make_axes,
+                      style_kw, finish, split_sweep, plot_sweep)
 
 
 def _offset_defaults(items, p):
@@ -22,6 +22,7 @@ ITEM_OFFSET = P("item_offset", "平移（這一筆）", 0.0, per_item=True,
     P("layout", "排列", LAYOUTS[0], LAYOUTS),
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
     P("style", "線型", STYLES[0], STYLES),
+    P("sweep", "去程 / 回程", SWEEP_MODES[0], SWEEP_MODES, tip=SWEEP_TIP),
     ITEM_OFFSET,
 ], help="原始資料：X = 施加的量、Y = 量到的值。")
 def curve(fig, items, p):
@@ -35,8 +36,8 @@ def curve(fig, items, p):
         if ax is None:
             continue
         off = item_value(p, "item_offset", it, k * p["offset"]) if overlay else 0.0
-        ax.plot(c.x.values / sx, c.y.values / sy + off, color=it.color, label=it.label, lw=1.3,
-                **style_kw(p["style"]))
+        fx, fy, bx, by = split_sweep(c.x.values / sx, c.y.values / sy + off, p.get("sweep", SWEEP_MODES[0]))
+        plot_sweep(ax, fx, fy, bx, by, it.color, it.label, lw=1.3, **style_kw(p["style"]))
         if not overlay:
             ax.set_title(it.label, fontsize=9)
         rows += [[it.run_id, it.T, a, b] for a, b in zip(c.x.values, c.y.values)]

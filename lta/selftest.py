@@ -481,7 +481,15 @@ def main(gui=True, log=print):
             assert len(sweep_path(loop)) == 4 and abs(sweep_path(loop)[1] - m) < 1e-12, sweep_path(loop)
             assert sweep_path(_np.repeat(_np.linspace(0, 0.01, 6), 4)) == [0.0, 0.01]   # 2D 慢軸（重複的點）
             assert sweep_path(_np.r_[up, _np.nan]) == [-m, m]
-            return "−1 → +1、0 → +1 → −1 → 0（來回）、2D 慢軸都判斷正確"
+            from .analysis1d._common import sweep_legs, split_sweep, SWEEP_MODES
+            legs = sweep_legs(loop)
+            assert [l[2] for l in legs] == [True, False, True], legs
+            assert legs[0][1] - 1 == legs[1][0], legs                       # 折返點兩段共用（線是連起來的）
+            fx, fy, bx, by = split_sweep(loop, loop * 2, SWEEP_MODES[0])
+            assert _np.isnan(fx).sum() == 1 and len(bx) == 51, (len(fx), len(bx))
+            assert len(split_sweep(loop, loop, SWEEP_MODES[3])[2]) == 0
+            assert sweep_legs(up) == [(0, 51, True)]
+            return "−1 → +1、0 → +1 → −1 → 0（來回）、2D 慢軸都判斷正確；去程 / 回程分段正確"
         rep.check("掃描方向判斷", sweep_dir)
 
         def imports():

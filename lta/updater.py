@@ -530,7 +530,7 @@ def pending_info(timeout=8, root=None):
             "messages": [c.get("commit", {}).get("message", "").splitlines()[0] for c in cmp.get("commits", [])]}
     try:
         prel = json.loads(_get(manifest_url(repo, pend) + f"?t={int(time.time())}", timeout).decode("utf-8"))
-        info.update(version=prel.get("version"), notes=prel.get("notes", []))
+        info.update(version=prel.get("version"), notes=prel.get("notes", []), release=prel)
     except Exception:
         pass
     info["checks"] = ci_status(repo, info.get("sha"), timeout)

@@ -2,8 +2,8 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis
-from ._common import PREFIXES, curves_of, axis_scale
-from .derivative import DERIV_PARAMS, derivatives, transform
+from ._common import PREFIXES, SWEEP_MODES, curves_of, axis_scale, split_sweep, plot_sweep, add_sweep_key
+from .derivative import DERIV_PARAMS, derivatives, derivative_legs, transform
 
 
 @analysis("1D", "曲線 + 微分 上下對照", group="常用", icon="⇅", order=30, params=[
@@ -17,17 +17,23 @@ def curve_and_derivative(fig, items, p):
     sx, xl = axis_scale([c.x for c in curves], p["xpre"])
     sy, yl = axis_scale([c.y for c in curves])
     ders, dl, sd = derivatives(curves, p)
+    legs = derivative_legs(curves, p)
     ax1, ax2 = fig.subplots(2, 1, sharex=True)
     lines = []
-    for k, (it, c, (x, d)) in enumerate(zip(items, curves, ders)):
-        ax1.plot(c.x.values / sx, c.y.values / sy + k * p["offset_c"], color=it.color,
-                 label=it.label, lw=1.2)
+    for k, (it, c, (x, d), (fx, fd, bx, bd)) in enumerate(zip(items, curves, ders, legs)):
+        plot_sweep(ax1, *split_sweep(c.x.values / sx, c.y.values / sy + k * p["offset_c"],
+                                     p.get("sweep", SWEEP_MODES[0])), it.color, it.label, lw=1.2)
         if len(x):
-            ax2.plot(x / sx, transform(d, sd) + k * p["offset_d"], color=it.color, label=it.label, lw=1.1)
+            od = k * p["offset_d"]
+            plot_sweep(ax2, fx / sx, transform(fd, sd) + od, bx / sx, transform(bd, sd) + od,
+                       it.color, it.label, lw=1.1)
             lines.append(f"run {it.run_id:>4}  {it.label:<14} 微分最大值 {np.nanmax(d):.5g}（SI）")
     ax1.set_ylabel(yl)
     ax2.set_ylabel(dl)
     ax2.set_xlabel(xl)
+    keyed = add_sweep_key(ax1)
     if len(items) > 1:
         ax1.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
+    elif keyed:
+        ax1.legend(fontsize=8, loc="best")
     return Result(text="\n".join(lines))

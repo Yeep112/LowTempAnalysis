@@ -39,8 +39,15 @@ class Chip(tk.Label):
             self.configure(bg=bg)
 
 
+_WHEEL_READY = set()
+_SELF_SCROLLING = ("Treeview", "Text", "Listbox", "TCombobox", "TSpinbox", "Spinbox", "Scale", "TScale")
+
+
 class ScrollFrame(tk.Frame):
-    """可上下捲動的區塊；內容放在 self.body。"""
+    """可上下捲動的區塊；內容放在 self.body。
+
+    滾輪：整個程式共用一個處理函式，找滑鼠底下最近的 ScrollFrame 來捲動，所以滑鼠停在文字、按鈕、
+    子元件上也能捲（不用先移到空白處），對話框、更新視窗也一樣。"""
 
     def __init__(self, parent, bg=None, **kw):
         bg = bg or T.CARD
@@ -54,27 +61,142 @@ class ScrollFrame(tk.Frame):
         self.sb.pack(side="right", fill="y")
         self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
-        for w in (self.canvas, self.body):
-            w.bind("<Enter>", self._bind_wheel)
-            w.bind("<Leave>", self._unbind_wheel)
+        key = str(self.tk)
+        if key not in _WHEEL_READY:
+            _WHEEL_READY.add(key)
+            self.bind_all("<MouseWheel>", ScrollFrame._dispatch, add="+")
+            self.bind_all("<Button-4>", lambda e: ScrollFrame._dispatch(e, 120), add="+")
+            self.bind_all("<Button-5>", lambda e: ScrollFrame._dispatch(e, -120), add="+")
 
-    def _bind_wheel(self, _=None):
-        self.canvas.bind_all("<MouseWheel>", self._on_wheel)
-        self.canvas.bind_all("<Button-4>", lambda e: self.canvas.yview_scroll(-2, "units"))
-        self.canvas.bind_all("<Button-5>", lambda e: self.canvas.yview_scroll(2, "units"))
+    @staticmethod
+    def _dispatch(e, delta=None):
+        if int(getattr(e, "state", 0) or 0) & 0x0004:          # Ctrl+滾輪留給圖的放大縮小
+            return None
+        try:
+            w = e.widget.winfo_containing(e.x_root, e.y_root)
+        except Exception:
+            return None
+        first = w
+        while w is not None and not isinstance(w, ScrollFrame):
+            try:
+                w = w.master
+            except Exception:
+                return None
+        if w is None:
+            return None
+        try:                                                    # 清單、文字框自己還能捲的時候讓它自己捲
+            if first is not None and first.winfo_class() in _SELF_SCROLLING:
+                top, bottom = first.yview()
+                if top > 0 or bottom < 1:
+                    return None
+        except Exception:
+            pass
+        w._scroll(delta if delta is not None else getattr(e, "delta", 0))
+        return "break"
 
-    def _unbind_wheel(self, _=None):
-        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self.canvas.unbind_all(ev)
+    def _scroll(self, delta):
+        top, bottom = self.canvas.yview()
+        if (top <= 0 and bottom >= 1) or not delta:
+            return
+        step = -1 if delta > 0 else 1
+        n = max(1, abs(int(delta)) // 120) if abs(int(delta)) >= 120 else 1   # Mac 的滾輪 delta 很小
+        self.canvas.yview_scroll(step * n * 2, "units")
 
     def _on_wheel(self, e):
-        top, bottom = self.canvas.yview()
-        if top <= 0 and bottom >= 1:
-            return
-        self.canvas.yview_scroll(int(-e.delta / 120) * 2, "units")
+        self._scroll(getattr(e, "delta", 0))
 
     def to_top(self):
         self.canvas.yview_moveto(0)
+
+
+def notes_dialog(parent, title, head, blocks, buttons, sub=None, accent=None, width=560, extra=None):
+    """有很多段說明的對話框（例如一次跳過好幾版的更新內容）：說明區可以用滾輪捲動，按鈕固定在最下面，
+    內容再多也不會超出螢幕。
+
+    blocks  = [(小標題, [說明…]), …]
+    buttons = [(文字, 回傳值, ttk 樣式), …]（由右到左排，第一個是主要按鈕）
+    extra   = 可以在按鈕列左邊加東西的函式 extra(frame)
+    回傳按下的按鈕的值；按右上角關閉或 Esc = None。"""
+    a = accent or T.ACCENTS["1D"]
+    main = a.get("main", "#2563eb")
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.configure(bg=T.CARD)
+    try:
+        win.transient(parent.winfo_toplevel())
+    except Exception:
+        pass
+    result = {"v": None}
+    hd = tk.Frame(win, bg=main, padx=18, pady=12)
+    hd.pack(side="top", fill="x")
+    tk.Label(hd, text=head, bg=main, fg=a.get("on", "white"), font=T.font(13, "bold"),
+             justify="left", anchor="w", wraplength=T.px(width - 40)).pack(anchor="w", fill="x")
+    if sub:
+        tk.Label(hd, text=sub, bg=main, fg=a.get("on", "white"), font=T.font(9), justify="left", anchor="w",
+                 wraplength=T.px(width - 40)).pack(anchor="w", fill="x")
+    bf = tk.Frame(win, bg=T.CARD, padx=16, pady=10)
+    bf.pack(side="bottom", fill="x")                       # 先放按鈕列：視窗再矮按鈕都看得到
+    tk.Frame(win, bg=T.BORDER, height=1).pack(side="bottom", fill="x")
+
+    def done(v):
+        result["v"] = v
+        win.destroy()
+    for k, (text, value, style) in enumerate(buttons):
+        ttk.Button(bf, text=text, style=style or "TButton", command=lambda v=value: done(v)).pack(
+            side="right", padx=(6 if k else 0, 0))
+    if extra:
+        extra(bf)
+    box = ScrollFrame(win)
+    box.pack(side="top", fill="both", expand=True, padx=16, pady=(10, 4))
+    body = box.body
+    body.columnconfigure(1, weight=1)
+    labels, r, n_lines = [], 0, 0
+    for k, (title_txt, notes) in enumerate(blocks):
+        if title_txt:
+            tk.Label(body, text=title_txt, bg=T.CARD, fg=a.get("text", T.TEXT), font=T.font(10, "bold"),
+                     anchor="w").grid(row=r, column=0, columnspan=2, sticky="w", pady=(10 if k else 0, 3))
+            r += 1
+            n_lines += 1
+        for n in notes:
+            tk.Label(body, text="✦", bg=T.CARD, fg=main, font=T.font(9)).grid(row=r, column=0, sticky="nw",
+                                                                             padx=(2, 6), pady=1)
+            lab = tk.Label(body, text=n, bg=T.CARD, fg=T.TEXT, font=T.font(10), wraplength=T.px(width - 90),
+                           justify="left", anchor="w")
+            lab.grid(row=r, column=1, sticky="we", pady=1)
+            labels.append(lab)
+            r += 1
+            n_lines += 1 + len(str(n)) // 38
+
+    def rewrap(e):                                          # 視窗拉寬 / 拉窄時文字跟著換行
+        wl = max(e.width - T.px(40), T.px(200))
+        for lab in labels:
+            try:
+                lab.configure(wraplength=wl)
+            except tk.TclError:
+                pass
+    box.canvas.bind("<Configure>", lambda e: (box.canvas.itemconfigure(box._win, width=e.width), rewrap(e)), add="+")
+    try:
+        sh = win.winfo_screenheight()
+        h = min(T.px(150) + T.px(24) * n_lines, int(sh * 0.75))
+        h = max(h, T.px(260))
+        win.geometry(f"{T.px(width)}x{h}")
+        win.minsize(T.px(360), T.px(240))
+        win.update_idletasks()
+        top = parent.winfo_toplevel()
+        x = top.winfo_rootx() + (top.winfo_width() - T.px(width)) // 2
+        y = top.winfo_rooty() + max((top.winfo_height() - h) // 3, 20)
+        win.geometry(f"+{max(x, 0)}+{max(min(y, sh - h - 60), 0)}")
+    except Exception:
+        pass
+    win.bind("<Escape>", lambda e: done(None))
+    win.protocol("WM_DELETE_WINDOW", lambda: done(None))
+    try:
+        win.grab_set()
+        win.focus_set()
+        parent.wait_window(win)
+    except Exception:
+        pass
+    return result["v"]
 
 
 class Segmented(tk.Frame):
@@ -457,6 +579,66 @@ class Tooltip:
                 pass
             self.win = None
 
+
+
+class RowTip:
+    """清單（Treeview）的列提示：滑鼠停在某一列 0.5 秒，顯示 text_for(列 id) 回傳的文字（空字串 = 不顯示）。"""
+
+    def __init__(self, tree, text_for, delay=500):
+        self.tree, self.text_for, self.delay = tree, text_for, delay
+        self.win, self.job, self.row = None, None, None
+        tree.bind("<Motion>", self._move, add="+")
+        tree.bind("<Leave>", self.hide, add="+")
+        tree.bind("<ButtonPress>", self.hide, add="+")
+        tree.bind("<MouseWheel>", self.hide, add="+")
+
+    def _move(self, e):
+        try:
+            row = self.tree.identify_row(e.y)
+        except Exception:
+            return
+        if row == self.row:
+            return
+        self.hide()
+        self.row = row
+        if row:
+            self.job = self.tree.after(self.delay, lambda: self._show(row, e.x_root, e.y_root))
+
+    def _show(self, row, x, y):
+        self.job = None
+        try:
+            text = self.text_for(row)
+        except Exception:
+            text = ""
+        if not text:
+            return
+        try:
+            self.win = tk.Toplevel(self.tree)
+            self.win.wm_overrideredirect(True)
+            tk.Label(self.win, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
+                     wraplength=T.px(460), relief="solid", borderwidth=1, padx=8, pady=5).pack()
+            self.win.update_idletasks()
+            sw = self.win.winfo_screenwidth()
+            w = self.win.winfo_reqwidth()
+            self.win.wm_geometry(f"+{min(x + 14, sw - w - 8)}+{y + 18}")
+        except Exception:
+            self.win = None
+
+    def hide(self, e=None):
+        if self.job is not None:
+            try:
+                self.tree.after_cancel(self.job)
+            except Exception:
+                pass
+            self.job = None
+        if e is not None:                        # 離開、按下、捲動：下次移動時重新計時
+            self.row = None
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+            self.win = None
 
 
 class Flow(tk.Frame):
