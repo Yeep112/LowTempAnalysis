@@ -49,7 +49,7 @@ def transform(d, sd):
     return d / sd
 
 
-@analysis("1D", "微分 dV/dI · dI/dV", group="基本", icon="∂", order=20, params=[
+@analysis("1D", "微分 dV/dI · dI/dV", group="常用", icon="∂", order=20, params=[
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),
     *DERIV_PARAMS,

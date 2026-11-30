@@ -52,7 +52,7 @@ def _color(name, n, total):
     return colormaps[name](n / max(total - 1, 1))
 
 
-@analysis("2D", "指定位置的 IV / dV/dI 疊圖", group="▦ 色圖與切線（磁場、電場都適用）", icon="≋", order=30,
+@analysis("2D", "指定位置的 IV / dV/dI 疊圖", group="常用", icon="≋", order=30,
           multi=False, family="cuts", params=[
     P("positions", "切線位置（慢軸單位，例如 mT）", "0, -0.2, -0.4, -0.6, -0.8, -1:-10:1",
       tip="逗號分開；起:終:間隔 可以混在裡面（例如 -1:-10:1 = −1、−2 … −10）"),
@@ -64,6 +64,7 @@ def _color(name, n, total):
     P("label_fmt", "圖例文字（{x} = 實際位置；空白 = 自動）", "", tip="例如 B = {x:g} mT"),
     P("colors", "顏色", COLOR_SETS[0], COLOR_SETS),
     P("legend_out", "圖例放在圖外右側", True),
+    P("ylog", "Y 軸用 log10", False),
     P("positive_only", "只畫正電流（I > 0）", False),
     P("smooth", "微分前平滑（點數，0 = 不平滑）", 0),
     P("edge_skip", "去掉每條掃描頭尾的點數", 0),
@@ -124,6 +125,8 @@ def position_overlay(fig, items, p):
         ax.set_ylabel(ylab)
         if p["positive_only"]:
             ax.set_xlim(left=0)
+        if p.get("ylog") and kind == "d":
+            ax.set_yscale("log")
     leg_ax = axs[-1]
     if p["legend_out"]:
         leg_ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.02, 1), borderaxespad=0)

@@ -33,6 +33,9 @@ _RE_SWEEP = re.compile(r"_(I[+-])_(I[+-])\s*$")
 _RE_FIELD_TAG = re.compile(r",\s*(B[xyz])\b")
 
 
+_RE_PIN = re.compile(r"(?<![A-Za-z])[IV][+-]?_\d+")
+
+
 def parse_exp_name(name: str) -> dict:
     """從 qcodes 實驗名稱抓出溫度、接點、掃描方向、磁場方向。抓不到就是 None。"""
     info = {"T_K": None, "contacts": None, "sweep": None, "field_tag": None}
@@ -85,6 +88,17 @@ class RunInfo:
         z = symbol(self.measured[0], self.units.get(self.measured[0], ""))
         axes = [symbol(n, self.units.get(n, "")) for n in self.setpoints]
         return plain("×".join(axes) + "→" + z)
+
+    @property
+    def probe(self):
+        """量測方式："4"（4 點，例如 I+_3, V+_4, V-_5, I-_6）或 "2"（2 點，例如 I_20, V_46）。
+        從實驗名稱的接點數判斷；看不出來時：給 I 量 V → 4 點、給 V 量 I → 2 點。"""
+        n = len(_RE_PIN.findall(self.exp_name or ""))
+        if n >= 4:
+            return "4"
+        if n in (2, 3):
+            return "2"
+        return "2" if self.mode == "voltage_bias" else "4"
 
     @property
     def condition(self):

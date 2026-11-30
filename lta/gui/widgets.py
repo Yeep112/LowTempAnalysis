@@ -138,6 +138,90 @@ class Segmented(tk.Frame):
                 s.configure(fg=T.FAINT)
 
 
+class ChoiceBar(tk.Frame):
+    """一組可點選的選項（標題 + 副標）。量測方式（4 點 / 2 點）用橫排，圖的種類（1D / 2D 磁場 / 2D 電場）用直排。
+    options: [(key, 標題, 副標, 顏色 "1D"/"2D")]"""
+
+    def __init__(self, parent, options, command, vertical=False):
+        super().__init__(parent, bg=T.CARD)
+        self.command = command
+        self.vertical = vertical
+        self.items = {}
+        self.order = []
+        self.active = options[0][0]
+        for i, (key, title, sub, accent) in enumerate(options):
+            b = tk.Frame(self, bg=T.CHIP, cursor="hand2", padx=T.px(9), pady=T.px(5))
+            t = tk.Label(b, text=title, bg=T.CHIP, fg=T.MUTED, font=T.font(10, "bold"), cursor="hand2", anchor="w")
+            sl = tk.Label(b, text=sub, bg=T.CHIP, fg=T.FAINT, font=T.font(8), cursor="hand2", anchor="w",
+                          justify="left")
+            t.pack(anchor="w", fill="x")
+            sl.pack(anchor="w", fill="x")
+            for w in (b, t, sl):
+                w.bind("<Button-1>", lambda e, k=key: self.select(k))
+            self.items[key] = dict(frame=b, title=t, sub=sl, accent=accent, visible=True, dim=False)
+            self.order.append(key)
+        self._layout()
+        self.paint()
+
+    def _layout(self):
+        n = 0
+        for key in self.order:
+            it = self.items[key]
+            it["frame"].grid_forget()
+            if not it["visible"]:
+                continue
+            if self.vertical:
+                it["frame"].grid(row=n, column=0, sticky="ew", pady=(0, T.px(3)))
+            else:
+                it["frame"].grid(row=0, column=n, sticky="nsew", padx=(0, T.px(3)))
+                self.columnconfigure(n, weight=1, uniform="choice")
+            n += 1
+        if self.vertical:
+            self.columnconfigure(0, weight=1)
+
+    def select(self, key, notify=True):
+        if key not in self.items:
+            return
+        changed = key != self.active
+        self.active = key
+        self.paint()
+        if notify and changed:
+            self.command(key)
+
+    def set_sub(self, key, text, dim=False):
+        it = self.items.get(key)
+        if it:
+            it["sub"].configure(text=text)
+            it["dim"] = dim
+            self.paint()
+
+    def set_visible(self, key, visible):
+        it = self.items.get(key)
+        if it and it["visible"] != bool(visible):
+            it["visible"] = bool(visible)
+            self._layout()
+
+    def set_wrap(self, width):
+        for it in self.items.values():
+            it["sub"].configure(wraplength=max(width, 80))
+
+    def paint(self):
+        for key, it in self.items.items():
+            ws = (it["frame"], it["title"], it["sub"])
+            if key == self.active:
+                a = T.ACCENTS.get(it["accent"], next(iter(T.ACCENTS.values())))
+                on = a.get("on", "#ffffff")
+                for w in ws:
+                    w.configure(bg=a["main"])
+                it["title"].configure(fg=on)
+                it["sub"].configure(fg=T.mix_color(on, a["main"], 0.25))
+            else:
+                for w in ws:
+                    w.configure(bg=T.CHIP)
+                it["title"].configure(fg=T.BORDER if it["dim"] else T.MUTED)
+                it["sub"].configure(fg=T.BORDER if it["dim"] else T.FAINT)
+
+
 class ChipBar(tk.Frame):
     """一排可點選的小標籤（外加條件：全部 / 磁場 / 電場 / 無外加），每個可顯示筆數。"""
 

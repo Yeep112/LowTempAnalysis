@@ -6,7 +6,7 @@ from ..core.registry import P, Result, analysis
 from ._common import X0_PARAM_LABEL, CMAPS, RANGES, load_view, add_map, color_limits, switching_current
 
 
-@analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="⊗ 磁場 B", icon="↯", order=100, multi=False,
+@analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="進階 · 磁場", icon="↯", order=100, multi=False,
           modes=("current_bias",), conditions=("field",), family="switching", params=[
     P("thr", "切換門檻 |V − V(0)| (mV)", 0.5),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True),

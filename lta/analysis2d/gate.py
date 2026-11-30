@@ -12,7 +12,7 @@ from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
 from ._common import CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows, switching_current
 
-GROUP = "⚡ 電場（閘極 Vg）"
+GROUP = "進階 · 電場"
 COND = ("gate",)
 METHODS = ["dV/dI 峰值", "電壓門檻"]
 

@@ -328,11 +328,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 time.sleep(0.02)
             done = []
             for cat, ids in (("1D", runs["iv"]), ("2D", runs["map"]), ("2D", runs["gate"])):
-                if cat != app.category:
-                    app.segment.select(0 if cat == "1D" else 1)
-                    wait()
-                app.tree.selection_set([str(r) for r in ids])
                 info = app.db.info(ids[0])
+                app.probe_bar.select(info.probe)               # ① 量測方式
+                app.kind_bar.select("1D" if cat == "1D" else f"2D:{info.condition}")   # ② 圖的種類
+                wait()
+                assert app.category == cat, (app.category, cat)
+                app.tree.selection_set([str(r) for r in ids])
+                assert set(app.tree.selection()) == {str(r) for r in ids}, "資料清單裡找不到要測的 run"
                 for a in app.analyses[cat]:
                     if not a.accepts(info):
                         continue

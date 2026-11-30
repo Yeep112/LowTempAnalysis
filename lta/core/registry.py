@@ -90,7 +90,7 @@ class Analysis:
     help: str = ""
     multi: bool = True                  # 可同時分析多筆
     modes: tuple | None = None          # 支援的量測模式；None = 全部
-    group: str = "基本"
+    group: str = "進階"
     icon: str = "•"
     order: int = 100
     item_defaults: Callable | None = None   # (items, p) -> {run_id: {key: 預設值}}，給逐筆設定表顯示
@@ -137,7 +137,7 @@ class Analysis:
 
 
 def analysis(category, name, params=None, help="", multi=True, modes=None,
-             group="基本", icon="•", order=100, item_defaults=None, store=None, compute=None,
+             group="進階", icon="•", order=100, item_defaults=None, store=None, compute=None,
              progressive=False, conditions=None, family=None):
     """登錄一個分析功能（裝飾器）。
 

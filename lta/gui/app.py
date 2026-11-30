@@ -30,7 +30,7 @@ from ..core.db import QDB
 from ..core.common import fmt_T, safe_name, ensure_dir
 from ..core import measurement as M
 from ..core.measurement import MODES, CONDITIONS
-from ..core.registry import load_analyses, Item, Drag, group_params
+from ..core.registry import load_analyses, Item, Drag, P, group_params
 from ..batch.runner import load_settings, TOOL_ROOT
 from ..catalog import find_dbs, db_mtime
 from .hover import Hover
@@ -51,7 +51,7 @@ class FitToolbar(NavigationToolbar2Tk):
 
     def home(self, *args):
         self._on_home()
-from .widgets import card, section_title, Chip, ChipBar, ScrollFrame, Segmented, FeatureList, Paned
+from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned
 
 
 class SmoothCanvas(FigureCanvasTkAgg):
@@ -123,6 +123,7 @@ class App:
         self._sort = ("run", False)
         self._filters = {c: "" for c in CATS}
         self.cond = {c: "all" for c in CATS}   # 外加條件篩選：all / field / gate / none（依 1D、2D 各自記住）
+        self.probe = "4"                         # 量測方式："4"（4 點）/ "2"（2 點）
         self._axes = {}                 # 這個資料庫的閘極設定：參數名稱 -> bottom / top / gate
         self._param_conds = None
         self.gui_settings = ST.load_settings()
@@ -256,7 +257,7 @@ class App:
                      selection=list(self.tree.selection()), filters=dict(self._filters),
                      filter=self.filter_var.get(), db_paths=dict(self._db_paths),
                      update_info=self._update_info, prompted=self._prompted_version,
-                     history=(self._history, self._redo), cond=dict(self.cond))
+                     history=(self._history, self._redo), cond=dict(self.cond), probe=self.probe)
         self._save_sash()
         self._dead = True
         self._gen += 1
@@ -276,6 +277,7 @@ class App:
             self.cache = st["cache"]
             self.open_db(st["db"], cache=st["cache"])
         self.cond.update(st.get("cond") or {})
+        self.probe = st.get("probe", self.probe)
         self.cond_bar.select(self.cond.get(self.category, "all"), notify=False)
         self._filters = st["filters"]
         if st["category"] != self.category:
@@ -373,29 +375,36 @@ class App:
                        selectcolor=T.HEADER_2, activebackground=T.HEADER, activeforeground=T.HEADER_TEXT,
                        font=T.font(10), bd=0, highlightthickness=0).pack(side="left", padx=(10, 0))
 
+    KINDS = [("1D", "1D 曲線", "1D"), ("2D:field", "2D ⊗ 磁場", "2D"), ("2D:gate", "2D ⚡ 電場", "2D"),
+             ("2D:none", "2D 其他", "2D")]
+
     def _build_left(self, parent):
+        # 1D / 2D 與外加條件的切換元件（不顯示；畫面上用下面的「量測方式」「圖的種類」操作它們）
         self.segment = Segmented(parent, [("1D", "1D 資料分析", "曲線：IV、VI…"),
                                           ("2D", "2D 資料分析", "色圖：磁場、閘極 × 電流…")], self._on_category)
-        self.segment.pack(fill="x")
-        tk.Label(parent, text="外加條件", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
-                 anchor="w").pack(fill="x", pady=(12, 2))
-        self.cond_bar = ChipBar(parent, [("all", "全部", "所有資料與功能"),
-                                         ("field", "⊗ 磁場", CONDITIONS["field"]["label"]),
-                                         ("gate", "⚡ 電場", CONDITIONS["gate"]["label"]),
-                                         ("none", "○ 無外加", CONDITIONS["none"]["label"])],
-                                self._on_condition, "1D")
-        self.cond_bar.pack(fill="x")
-        self.cond_hint = tk.Label(parent, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w",
-                                  justify="left", wraplength=T.px(280))
-        self.cond_hint.pack(fill="x", pady=(2, 0))
+        self.cond_bar = ChipBar(parent, [("all", "全部", ""), ("field", "⊗ 磁場", ""), ("gate", "⚡ 電場", ""),
+                                         ("none", "○ 無外加", "")], self._on_condition, "1D")
+
+        def head(text, top):
+            tk.Label(parent, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
+                     anchor="w").pack(fill="x", pady=(top, 2))
+        head("① 量測方式", 0)
+        self.probe_bar = ChoiceBar(parent, [("4", "4 點量測", "給 I 量 V", "1D"), ("2", "2 點量測", "給 V 量 I", "1D")],
+                                   self._on_probe)
+        self.probe_bar.pack(fill="x")
+        head("② 圖的種類", 10)
+        self.kind_bar = ChoiceBar(parent, [(k, t, "", acc) for k, t, acc in self.KINDS], self._on_kind, vertical=True)
+        self.kind_bar.pack(fill="x")
         self.gate_line = tk.Label(parent, text="", bg=T.CARD, fg=T.ACCENTS["2D"]["text"], font=T.font(8, "underline"),
                                   anchor="w", justify="left", cursor="hand2", wraplength=T.px(280))
         self.gate_line.bind("<Button-1>", lambda e: self.edit_gate_roles())
-        parent.bind("<Configure>", lambda e: [w.configure(wraplength=max(e.width - T.px(10), 120))
-                                              for w in (self.cond_hint, self.gate_line)], add="+")
-        tk.Label(parent, text="分析功能", bg=T.CARD, fg=T.TEXT, font=T.font(11, "bold"),
-                 anchor="w").pack(fill="x", pady=(14, 0))
-        tk.Label(parent, text="點選功能；變淡的功能不支援目前選取的資料", bg=T.CARD, fg=T.FAINT,
+        parent.bind("<Configure>", lambda e: (self.gate_line.configure(wraplength=max(e.width - T.px(10), 120)),
+                                              self.kind_bar.set_wrap(e.width - T.px(30)),
+                                              self.probe_bar.set_wrap(e.width // 2 - T.px(24))), add="+")
+        self._kind_anchor = self.kind_bar
+        tk.Label(parent, text="③ 分析功能", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
+                 anchor="w").pack(fill="x", pady=(12, 0))
+        tk.Label(parent, text="常用在上面；變淡的功能不支援目前選取的資料", bg=T.CARD, fg=T.FAINT,
                  font=T.font(8), anchor="w").pack(fill="x")
         sf = ScrollFrame(parent)
         sf.pack(fill="both", expand=True, pady=(2, 0))
@@ -531,6 +540,33 @@ class App:
                                    "每張子圖分別設定：✎ 標題、軸標籤與範圍", bg=T.CARD, fg=T.FAINT, font=T.font(8),
                                    anchor="w", justify="left", wraplength=T.px(420))
         self.range_hint.grid(row=4, column=0, columnspan=6, sticky="ew")
+        gen = tk.Frame(disp, bg=T.CARD)
+        gen.grid(row=5, column=0, columnspan=6, sticky="w", pady=(8, 0))
+        self.gen_vars = dict(offset=tk.StringVar(), ylog=tk.BooleanVar(), smooth=tk.StringVar(),
+                             unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")))
+        self.gen_widgets = {}
+        tk.Label(gen, text="疊圖平移", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        w = ttk.Entry(gen, textvariable=self.gen_vars["offset"], width=7)
+        w.pack(side="left", padx=(3, 10))
+        self.gen_widgets["offset"] = w
+        w = ttk.Checkbutton(gen, text="Y 軸 log", variable=self.gen_vars["ylog"], command=self._commit_general)
+        w.pack(side="left", padx=(0, 10))
+        self.gen_widgets["ylog"] = w
+        tk.Label(gen, text="微分前平滑", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        w = ttk.Entry(gen, textvariable=self.gen_vars["smooth"], width=5)
+        w.pack(side="left", padx=(3, 10))
+        self.gen_widgets["smooth"] = w
+        for key in ("offset", "smooth"):
+            self.gen_widgets[key].bind("<Return>", self._commit_general)
+            self.gen_widgets[key].bind("<FocusOut>", self._commit_general)
+        tk.Label(gen, text="電流單位", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        w = ttk.Combobox(gen, textvariable=self.gen_vars["unit"], values=list(M.UNIT_CHOICES), state="readonly", width=5)
+        w.pack(side="left", padx=(3, 0))
+        w.bind("<<ComboboxSelected>>", self._on_current_unit)
+        self._apply_current_unit()
+        tk.Label(disp, text="通用設定：每個功能都在這裡，數值依功能各自記住；變灰 = 這個功能沒有這項。"
+                 "平移用 Y 軸單位/條，平滑用點數（0 = 不平滑）", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w",
+                 justify="left", wraplength=T.px(420)).grid(row=6, column=0, columnspan=6, sticky="ew")
 
         btn = tk.Frame(prm, bg=T.CARD)
         btn.pack(side="bottom", fill="x", pady=(8, 0), before=disp)
@@ -720,6 +756,128 @@ class App:
         self.status("座標範圍：自動" if clear else "已套用座標範圍（依功能記住）", "ok")
         if self.result is not None or self.tree.selection():
             self.plot()
+
+    # ---------------------------------------------------------------- 通用設定：疊圖平移、Y log、平滑、電流單位
+    YLOG_FALLBACK = P("_ylog", "Y 軸 log", False)
+
+    @staticmethod
+    def _general_map(a):
+        """這個功能的哪些參數由「通用設定」那一列控制。"""
+        keys = {q.key for q in a.global_params}
+        off = next((k for k in ("offset", "d2_offset") if k in keys), None)
+        if "smooth" in keys:
+            sm = "smooth"
+        elif "window" in keys and "method" in keys:
+            sm = "window+method"
+        elif "d2_window" in keys:
+            sm = "d2_window"
+        else:
+            sm = None
+        log = "ylog" if "ylog" in keys else ("_ylog" if a.category == "1D" else None)
+        return {"offset": off, "smooth": sm, "ylog": log}
+
+    def _general_hidden(self, a):
+        g = self._general_map(a)
+        hide = {g["offset"], g["ylog"]} - {None}
+        if g["smooth"] == "window+method":
+            hide |= {"window", "method"}
+        elif g["smooth"]:
+            hide.add(g["smooth"])
+        return hide
+
+    def _bind_general(self, a):
+        if not hasattr(self, "gen_vars"):
+            return
+        g = self._general_map(a)
+        store = a.store_key
+        defs = {q.key: q for q in a.global_params}
+        self._gen_loading = True
+        try:
+            for name, key in g.items():
+                w = self.gen_widgets[name]
+                if key is None:
+                    w.state(["disabled"])
+                    self.gen_vars[name].set(False if name == "ylog" else "")
+                    continue
+                w.state(["!disabled"])
+                if name == "ylog":
+                    q = defs.get(key, self.YLOG_FALLBACK)
+                    self.gen_vars[name].set(bool(q.parse(self._param_var(store, q).get())))
+                elif key == "window+method":
+                    meth = self._param_var(store, defs["method"]).get()
+                    win = self._param_var(store, defs["window"]).get()
+                    self.gen_vars[name].set(win if "Savitzky" in meth else "0")
+                else:
+                    self.gen_vars[name].set(self._param_var(store, defs[key]).get())
+        finally:
+            self._gen_loading = False
+
+    def _commit_general(self, event=None):
+        if getattr(self, "_gen_loading", False):
+            return
+        a = self.current.get(self.category)
+        if a is None:
+            return
+        g = self._general_map(a)
+        store = a.store_key
+        defs = {q.key: q for q in a.global_params}
+        if g["offset"]:
+            v = self.gen_vars["offset"].get().strip() or "0"
+            var = self._param_var(store, defs[g["offset"]])
+            if var.get() != v:
+                var.set(v)
+        if g["ylog"]:
+            var = self._param_var(store, defs.get(g["ylog"], self.YLOG_FALLBACK))
+            if bool(var.get()) != bool(self.gen_vars["ylog"].get()):
+                var.set(bool(self.gen_vars["ylog"].get()))
+        if g["smooth"]:
+            try:
+                n = int(float(self.gen_vars["smooth"].get().strip() or 0))
+            except ValueError:
+                n = 0
+            if g["smooth"] == "window+method":
+                from ..analysis1d._common import METHODS as DM
+                mv = self._param_var(store, defs["method"])
+                want = DM[1] if n >= 3 else DM[0]
+                if n >= 3:
+                    wv = self._param_var(store, defs["window"])
+                    if wv.get() != str(n):
+                        wv.set(str(n))
+                if mv.get() != want:
+                    mv.set(want)
+            else:
+                var = self._param_var(store, defs[g["smooth"]])
+                if var.get() != str(n):
+                    var.set(str(n))
+
+    def _apply_current_unit(self):
+        scale = M.UNIT_CHOICES.get(self.gen_vars["unit"].get() if hasattr(self, "gen_vars") else
+                                   self.gui_settings.get("current_unit", "自動"))
+        M.UNIT_OVERRIDE.clear()
+        if scale is not None:
+            M.UNIT_OVERRIDE["A"] = scale
+
+    def _on_current_unit(self, event=None):
+        self.gui_settings["current_unit"] = self.gen_vars["unit"].get()
+        ST.save_settings(self.gui_settings)
+        self._apply_current_unit()
+        self.status(f"電流單位：{self.gen_vars['unit'].get()}（所有圖）", "ok")
+        if self.result is not None or self.tree.selection():
+            self.plot()
+
+    def _apply_fallback_log(self, a, fig=None):
+        """1D 功能本身沒有「Y 軸 log」時，由通用設定直接把 Y 軸改成 log。"""
+        fig = fig or self.fig
+        if self._general_map(a)["ylog"] != "_ylog":
+            return
+        var = self.param_vars.get(a.store_key, {}).get("_ylog")
+        on = bool(var.get()) if var is not None else bool(self.saved_params.get(a.store_key, {}).get("_ylog"))
+        if not on:
+            return
+        cbars = ST.colorbar_axes(fig)
+        for ax in self._label_axes(fig):
+            if ax not in cbars:
+                ax.set_yscale("log")
 
     def _apply_labels(self, a):
         ov = self.labels.get(a.name) or {}
@@ -1250,6 +1408,9 @@ class App:
     def _apply_accent(self):
         a = T.setup_ttk(self.style, self.category)
         self.cond_bar.set_accent(self.category)
+        for it in self.probe_bar.items.values():
+            it["accent"] = self.category
+        self.probe_bar.paint()
         self.logo_mark.configure(fg=a["main"])
         self.prm_icon.configure(fg=a["main"])
         self.plot_icon.configure(bg=a["soft"], fg=a["main"])
@@ -1349,6 +1510,13 @@ class App:
         keep_view = cache is None and self.gui_settings.get("restore_view", True)
         saved_cond = (self._view.get("cond") or {}) if keep_view else {}
         self.cond = {c: saved_cond.get(c, "all") if cache is None else self.cond.get(c, "all") for c in CATS}
+        self.cond["1D"] = "all"
+        if cache is None:
+            have = {r.probe for r in self.all_runs}
+            saved_probe = self._view.get("probe") if keep_view else None
+            self.probe = saved_probe if saved_probe in have else ("4" if "4" in have or not have else "2")
+        if self.category == "2D" and self.cond.get("2D", "all") == "all":
+            self.cond["2D"] = self._default_2d_cond()
         self.cond_bar.select(self.cond.get(self.category, "all"), notify=False)
         label = next((k for k, v in self._db_paths.items() if v == db.path), None)
         if label is None:
@@ -1364,6 +1532,8 @@ class App:
         self._welcome()
         if cache is None and self.gui_settings.get("restore_view", True):
             self._restore_view()
+        if cache is None:
+            self._ensure_nonempty_kind()
 
     def _preload(self):
         """一次把所有 run 讀進記憶體（背景執行）。"""
@@ -1484,12 +1654,18 @@ class App:
         self.root.after(60 if self._compute_job else 200, self._poll_queue)
 
     # ================================================================== run 清單
-    def _visible_runs(self):
-        want_2d = self.category == "2D"
-        runs = [r for r in self.all_runs if r.is_2d == want_2d]
-        cond = self.cond.get(self.category, "all")
+    def _bucket_runs(self, probe=None, cat=None, cond=None):
+        """量測方式 + 圖的種類 篩出來的 run（還沒套用文字篩選）。"""
+        probe = probe or self.probe
+        cat = cat or self.category
+        cond = cond or self.cond.get(cat, "all")
+        runs = [r for r in self.all_runs if r.is_2d == (cat == "2D") and r.probe == probe]
         if cond != "all":
             runs = [r for r in runs if r.condition == cond]
+        return runs
+
+    def _visible_runs(self):
+        runs = self._bucket_runs()
         for tok in self.filter_var.get().split():
             m = re.fullmatch(r"(\d+)-(\d+)", tok)
             if m:
@@ -1579,9 +1755,12 @@ class App:
     def _feature_items(self):
         cond = self.cond.get(self.category, "all")
         lst = self.analyses[self.category]
-        if cond == "all":
-            return lst
-        return [a for a in lst if a.supports_condition(cond)] or lst
+        if cond != "all":
+            lst = [a for a in lst if a.supports_condition(cond)] or lst
+        bucket = self._bucket_runs() if self.db else []
+        if bucket:                                  # 例如 2 點（給 V 量 I）不列只適用給 I 量 V 的功能
+            lst = [a for a in lst if any(a.accepts(r) for r in bucket)] or lst
+        return lst
 
     def _on_condition(self, key):
         self.cond[self.category] = key
@@ -1591,31 +1770,87 @@ class App:
         self._load_feature_list()
         self._welcome()
 
+    def _current_kind(self):
+        return "1D" if self.category == "1D" else f"2D:{self.cond.get('2D', 'all')}"
+
+    @staticmethod
+    def _axes_text(runs):
+        """這群 run 最常見的 X × Y，例如 B⊥ × I → V。"""
+        if not runs:
+            return ""
+        from collections import Counter
+        ms = Counter(r.mode_short for r in runs).most_common(1)[0][0]
+        return ms.replace("×", " × ").replace("→", " → ")
+
     def _update_conditions(self):
-        """分類的筆數、說明，以及閘極設定那一行。"""
-        if not hasattr(self, "cond_bar"):
+        """量測方式、圖的種類的筆數與 X × Y，以及閘極設定那一行。"""
+        if not hasattr(self, "kind_bar"):
             return
-        want_2d = self.category == "2D"
-        runs = [r for r in self.all_runs if r.is_2d == want_2d] if self.db else []
-        counts = {"all": len(runs)} if self.db else {}
-        for c in CONDITIONS:
-            if self.db:
-                counts[c] = sum(r.condition == c for r in runs)
-        self.cond_bar.set_counts(counts)
-        cond = self.cond.get(self.category, "all")
-        hints = {"all": "依外加條件分類資料與功能；選一筆資料時，不適用的功能會變淡",
-                 "field": "磁場掃描的資料（例如 IV vs By），功能可平移 B₀",
-                 "gate": "閘極電壓掃描的資料（電場；V_bottom / V_top 可以在下面修改）",
-                 "none": "沒有磁場、閘極掃描的資料（例如不同溫度的 IV）"}
-        self.cond_hint.configure(text=hints.get(cond, ""))
-        names = sorted({n for r in runs for n in r.gate_params})
-        if names and cond in ("all", "gate"):
+        runs = self.all_runs if self.db else []
+        for pr in ("4", "2"):
+            rs = [r for r in runs if r.probe == pr]
+            modes = sorted({r.mode for r in rs})
+            how = "、".join({"current_bias": "給 I 量 V", "voltage_bias": "給 V 量 I"}.get(m, m) for m in modes) \
+                or ("給 I 量 V" if pr == "4" else "給 V 量 I")
+            self.probe_bar.set_sub(pr, f"{how} · {len(rs)} 筆" if self.db else how, dim=bool(self.db) and not rs)
+        for key, _t, _a in self.KINDS:
+            cat, _, cond = key.partition(":")
+            rs = self._bucket_runs(cat=cat, cond=cond or "all") if self.db else []
+            self.kind_bar.set_sub(key, (f"{self._axes_text(rs)} · {len(rs)} 筆" if rs else "0 筆") if self.db else "",
+                                  dim=bool(self.db) and not rs)
+            if key == "2D:none":
+                self.kind_bar.set_visible(key, bool(rs) or self._current_kind() == key)
+        self.probe_bar.select(self.probe, notify=False)
+        self.kind_bar.select(self._current_kind(), notify=False)
+        names = sorted({n for r in self._bucket_runs() for n in r.gate_params}) if self.db else []
+        if names and self._current_kind() == "2D:gate":
             txt = "⚡ 閘極：" + "、".join(f"{n} = {M.GATE_ROLES_INFO[M.gate_role(n)]['plain']}" for n in names) + "　✎ 修改"
             self.gate_line.configure(text=txt)
             if not self.gate_line.winfo_ismapped():
-                self.gate_line.pack(fill="x", pady=(2, 0), after=self.cond_hint)
+                self.gate_line.pack(fill="x", pady=(2, 0), after=self._kind_anchor)
         else:
             self.gate_line.pack_forget()
+
+    def _default_2d_cond(self):
+        for c in ("field", "gate", "none"):
+            if self._bucket_runs(cat="2D", cond=c):
+                return c
+        return "field"
+
+    def _on_kind(self, key):
+        """② 圖的種類：1D 曲線 / 2D 磁場 / 2D 電場 / 2D 其他。"""
+        cat, _, cond = key.partition(":")
+        cond = cond or "all"
+        self.cond[cat] = cond
+        self._view.setdefault("cond", {})[cat] = cond
+        if cat != self.category:
+            self.segment.select(0 if cat == "1D" else 1)
+        else:
+            self.cond_bar.select(cond)
+        self._update_conditions()
+
+    def _on_probe(self, key):
+        """① 量測方式：4 點（給 I 量 V）/ 2 點（給 V 量 I）。"""
+        self.probe = key
+        self._view["probe"] = key
+        self._schedule_view_save()
+        self._suspend = True
+        self.tree.selection_remove(self.tree.selection())
+        self._suspend = False
+        self._fill_tree()
+        self._load_feature_list()
+        self._welcome()
+        self._ensure_nonempty_kind()
+
+    def _ensure_nonempty_kind(self):
+        """目前的「量測方式 + 圖的種類」沒有資料時，跳到第一個有資料的圖的種類。"""
+        if not self.db or self._bucket_runs():
+            return
+        for key, _t, _a in self.KINDS:
+            cat, _, cond = key.partition(":")
+            if self._bucket_runs(cat=cat, cond=cond or "all"):
+                self._on_kind(key)
+                return
 
     def _twin(self, a, items):
         """同一種分析（family）裡適用這些資料的版本，例如「Ic vs B」→「Ic vs Vg」。"""
@@ -1692,6 +1927,10 @@ class App:
             return
         self._filters[self.category] = self.filter_var.get()
         self.category = cat
+        if cat == "2D" and self.cond.get("2D", "all") == "all":
+            self.cond["2D"] = self._default_2d_cond()      # 2D 一定分成 磁場 / 電場 / 其他
+        if cat == "1D":
+            self.cond["1D"] = "all"
         self.cond_bar.select(self.cond.get(cat, "all"), notify=False)
         self._apply_accent()
         self._suspend = True
@@ -1738,6 +1977,11 @@ class App:
             for c, k in (v.get("cond") or {}).items():
                 if c in self.cond and k in ("all", *CONDITIONS):
                     self.cond[c] = k
+            if v.get("probe") in ("4", "2") and any(r.probe == v["probe"] for r in self.all_runs):
+                self.probe = v["probe"]
+            self.cond["1D"] = "all"
+            if self.cond.get("2D", "all") == "all":
+                self.cond["2D"] = self._default_2d_cond()
             cat = v.get("category", self.category)
             if cat != self.category and cat in self.analyses:
                 self.segment.select(0 if cat == "1D" else 1, notify=False)
@@ -1782,6 +2026,7 @@ class App:
         self.prm_icon.configure(text=a.icon)
         self.prm_title.configure(text=a.name)
         self._refresh_range_row(a)
+        self._bind_general(a)
         extra = [] if a.multi else ["一次分析一筆（多選時用第一筆）"]
         if a.modes is not None:
             extra.append(f"支援：{a.modes_text}")
@@ -1791,9 +2036,12 @@ class App:
         self._text_boxes = {}
         conds = self._active_conditions()
         self._param_conds = conds
+        general = self._general_hidden(a)
         for prm in a.global_params:
             if prm.conditions and conds and not (set(prm.conditions) & conds):
                 continue                       # 例如 B₀ 平移只在磁場資料顯示
+            if prm.key in general:
+                continue                       # 由下方「通用設定」控制
             var = self._param_var(store, prm)
             if prm.kind == "bool":
                 ttk.Checkbutton(self.param_frame, text=prm.label, variable=var).grid(
@@ -1870,6 +2118,10 @@ class App:
                     box.insert("1.0", val)
             except tk.TclError:
                 pass
+        a_cur = self.current.get(self.category)
+        if (a_cur is not None and store == a_cur.store_key and not getattr(self, "_gen_loading", False)
+                and hasattr(self, "gen_vars") and prm.key in (self._general_hidden(a_cur) | {"_ylog"})):
+            self._bind_general(a_cur)            # 例如復原（Ctrl+Z）時，通用設定那一列跟著更新
         if self._loading_params:
             return
         saved = self.saved_params.setdefault(store, {})
@@ -3153,6 +3405,7 @@ class App:
             self._relayout_panels()
             self._apply_labels(a)
             ST.apply_style(self.fig, self.plot_style)
+            self._apply_fallback_log(a)
             self._apply_ranges(a)
             self._refresh_range_row(a)
             self._collect_draggables()
@@ -3544,6 +3797,7 @@ class App:
             res = self._render(fig, a, self.last_items, self._params())
             self._restore_cuts(res, a, self.last_items)
             ST.apply_style(fig, self.plot_style)
+            self._apply_fallback_log(a, fig)
             self._apply_ranges(a, fig)
             if res.on_click:
                 h = self._wrap_click(res.on_click, tb, win._lta_hover)

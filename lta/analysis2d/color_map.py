@@ -22,7 +22,7 @@ COMMON = [
 ]
 
 
-GROUP = "▦ 色圖與切線（磁場、電場都適用）"
+GROUP = "常用"
 
 
 def _sym_ylim(fig, p):

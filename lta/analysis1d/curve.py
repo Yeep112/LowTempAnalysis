@@ -7,7 +7,7 @@ from ._common import (LAYOUTS, STYLES, PREFIXES, curves_of, axis_scale, make_axe
                       style_kw, finish)
 
 
-@analysis("1D", "曲線（IV / VI）", group="基本", icon="∿", order=10, params=[
+@analysis("1D", "曲線（IV / VI）", group="常用", icon="∿", order=10, params=[
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("ypre", "Y 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),

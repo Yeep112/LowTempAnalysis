@@ -125,10 +125,19 @@ _PREFIXES = [(1e-9, "n"), (1e-6, "μ"), (1e-3, "m"), (1.0, ""), (1e3, "k")]
 PREFIX_CHOICES = ["自動", "n", "μ", "m", "無"]
 
 
+# 介面「電流單位」：{"A": 1e-6} = 所有圖的電流一律用 μA；沒設定 = 自動
+UNIT_OVERRIDE: dict = {}
+UNIT_CHOICES = {"自動": None, "nA": 1e-9, "μA": 1e-6, "mA": 1e-3, "A": 1.0}
+
+
 def si_scale(values, unit: str, choice: str = "自動"):
     """回傳 (除數, 顯示單位)。例：1.2e-3 A → (1e-6, 'μA')"""
     if unit in ("", None):
         return 1.0, ""
+    if (not choice or choice == "自動") and unit in UNIT_OVERRIDE:
+        p = UNIT_OVERRIDE[unit]
+        prefix = {1e-9: "n", 1e-6: "μ", 1e-3: "m", 1.0: ""}.get(p, "")
+        return p, prefix + unit
     if choice and choice != "自動":
         p = {"n": 1e-9, "μ": 1e-6, "u": 1e-6, "m": 1e-3, "無": 1.0, "": 1.0}[choice]
         return p, ("" if p == 1.0 else choice.replace("u", "μ")) + unit
