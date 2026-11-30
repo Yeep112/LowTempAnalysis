@@ -470,6 +470,20 @@ def main(gui=True, log=print):
             return "沒過、沒跑完、少了 Windows 或 Mac、讀不到結果都不會發佈"
         rep.check("發佈前 GitHub 測試把關", ci_gate)
 
+        def sweep_dir():
+            """資料清單的掃描方向：單向、來回、多次折返。"""
+            import numpy as _np
+            from .core.db import sweep_path
+            m = 1e-3
+            up = _np.linspace(-m, m, 51)
+            loop = _np.r_[_np.linspace(0, m, 26), _np.linspace(m, -m, 51)[1:], _np.linspace(-m, 0, 26)[1:]]
+            assert sweep_path(up) == [-m, m], sweep_path(up)
+            assert len(sweep_path(loop)) == 4 and abs(sweep_path(loop)[1] - m) < 1e-12, sweep_path(loop)
+            assert sweep_path(_np.repeat(_np.linspace(0, 0.01, 6), 4)) == [0.0, 0.01]   # 2D 慢軸（重複的點）
+            assert sweep_path(_np.r_[up, _np.nan]) == [-m, m]
+            return "−1 → +1、0 → +1 → −1 → 0（來回）、2D 慢軸都判斷正確"
+        rep.check("掃描方向判斷", sweep_dir)
+
         def imports():
             import importlib
             import pkgutil

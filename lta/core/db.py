@@ -119,19 +119,60 @@ class RunInfo:
         return row
 
 
+def sweep_path(v, rel_tol=1e-6):
+    """掃描的路徑：起點、每個折返點、終點，例如 [0, 1e-3, -1e-3, 0]（0 → +1 → −1 → 0 mA）。"""
+    v = np.asarray(v, float)
+    v = v[np.isfinite(v)]
+    if v.size == 0:
+        return []
+    keep = np.r_[True, np.diff(v) != 0]               # 重複的點（例如 2D 的慢軸）只留一個
+    v = v[keep]
+    if v.size < 3:
+        return [float(x) for x in v]
+    span = float(v.max() - v.min()) or 1.0
+    d = np.diff(v)
+    sg = np.sign(np.where(np.abs(d) > rel_tol * span, d, 0))
+    nz = np.flatnonzero(sg)
+    path = [float(v[0])]
+    for a, b in zip(nz[:-1], nz[1:]):
+        if sg[a] != sg[b]:
+            path.append(float(v[b]))                  # 方向在這裡反轉
+    path.append(float(v[-1]))
+    return path
+
+
 def compute_ranges(ds) -> dict:
-    """每個掃描軸的 (最小, 最大)，給資料清單的「B 範圍」「Vg 範圍」等欄位用。"""
+    """每個掃描軸的 (最小, 最大, 路徑)，給資料清單的「掃描範圍」「B 範圍」「Vg 範圍」等欄位用。
+    路徑見 sweep_path；2D 的快軸只看第一條（第一個慢軸數值的那一段）。"""
     out = {}
+    dep = ds.dependents[0] if ds.dependents else None
+    data = ds.tables.get(dep, ds.data) if dep else ds.data
+    names = [n for n in ds.setpoints if n in data or n in ds.data]
+    slow = None
+    if len(names) >= 2:
+        try:
+            slow = order_setpoints({n: np.asarray(data.get(n, ds.data.get(n)), float) for n in names}, names)[0]
+        except Exception:
+            slow = None
+    first_row = None
+    if slow is not None:
+        sv = np.asarray(data.get(slow, ds.data.get(slow)), float)
+        ch = np.flatnonzero(np.diff(sv) != 0)
+        first_row = int(ch[0]) + 1 if ch.size else sv.size
     for name in ds.setpoints:
-        arr = ds.data.get(name)
+        arr = data.get(name)
+        if arr is None:
+            arr = ds.data.get(name)
         if arr is None:
             arr = next((t[name] for t in ds.tables.values() if name in t), None)
         if arr is None:
             continue
         v = np.asarray(arr, float)
-        v = v[np.isfinite(v)]
-        if v.size:
-            out[name] = (float(v.min()), float(v.max()))
+        fin = v[np.isfinite(v)]
+        if not fin.size:
+            continue
+        seg = v[:first_row] if (first_row and name != slow) else v
+        out[name] = (float(fin.min()), float(fin.max()), sweep_path(seg))
     return out
 
 

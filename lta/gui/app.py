@@ -2010,7 +2010,7 @@ class App:
             else:
                 t = tok.lower()
                 runs = [r for r in runs if t in r.exp_name.lower() or t in r.kind.lower()
-                        or t in r.mode_short.lower()]
+                        or t in r.mode_short.lower() or t in self._mode_compact(r).lower()]
         col, desc = self._sort
         keyf = {"run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
                 "pts": lambda r: r.n_points, "mode": lambda r: r.mode_short, "time": lambda r: r.start,
@@ -2040,10 +2040,12 @@ class App:
         return main, other
 
     @staticmethod
-    def _fmt_range(lohi, unit):
-        if not lohi:
+    def _fmt_range(rng, unit):
+        """(最小, 最大[, 路徑]) → 「−1 → +1 mA」（單向）、「±1 mA ⇄」（來回）、「0 → +1 → −1 mA」等。"""
+        if not rng:
             return ""
-        lo, hi = lohi
+        lo, hi = rng[0], rng[1]
+        path = list(rng[2]) if len(rng) > 2 and rng[2] else []
         mx = max(abs(lo), abs(hi))
         if unit in M.UNIT_OVERRIDE or not unit or mx == 0:
             p, u = M.si_scale([lo, hi], unit)
@@ -2051,12 +2053,32 @@ class App:
             p, pre = next(((q, s_) for q, s_ in reversed(M._PREFIXES) if mx / q >= 0.9995), M._PREFIXES[0])
             u = pre + unit
         a, b = lo / p, hi / p
-        g = lambda v: f"{v:.4g}".replace("-", "−")
+        signed = a < 0 < b
+
+        def g(v, sign=signed):
+            t = f"{v:.4g}"
+            if sign and v > 0:
+                t = "+" + t
+            return t.replace("-", "−")
+        unit_txt = f" {u}" if u else ""
         if a == b:
-            return f"{g(a)} {u}".rstrip()
-        if abs(a + b) <= 1e-3 * max(abs(a), abs(b)):
-            return f"±{g(max(abs(a), abs(b)))} {u}".rstrip()
-        return f"{g(a)} ~ {g(b)} {u}".rstrip()
+            return f"{g(a, False)}{unit_txt}"
+        sym = abs(a + b) <= 1e-3 * max(abs(a), abs(b))
+        span_txt = f"±{g(max(abs(a), abs(b)), False)}" if sym else f"{g(a, False)} ~ {g(b, False)}"
+        if len(path) < 2:
+            return span_txt + unit_txt
+        pts = [x / p for x in path]
+        tol = 0.02 * (b - a)
+        if len(pts) == 2:                                # 單向
+            return f"{g(pts[0])} → {g(pts[1])}{unit_txt}"
+        back = abs(pts[-1] - pts[0]) <= tol              # 回到起點
+        loops = len(pts) - 2                              # 折返次數
+        if back and loops <= 2:                          # 0 → +1 → −1 → 0、−1 → +1 → −1：來回一次
+            core = span_txt if sym else f"{g(a, False)} ⇄ {g(b, False)}"
+            return f"{core}{unit_txt} ⇄" if sym else f"{core}{unit_txt}"
+        if len(pts) <= 4:
+            return " → ".join(g(x) for x in pts) + unit_txt
+        return f"{span_txt}{unit_txt} ⇄×{loops}"
 
     def _range_cells(self, r):
         rg = getattr(r, "ranges", None)
@@ -2070,6 +2092,32 @@ class App:
         ax = self._range_axes(r)[k]
         v = (getattr(r, "ranges", None) or {}).get(ax)
         return (v is None, (v[1] - v[0]) if v else 0, r.run_id)
+
+    @staticmethod
+    def _mode_compact(r):
+        """清單用的短寫法：V_bottom×I→V → Vb×I→V（標題、圖上仍用完整的名字）。"""
+        return r.mode_short.replace("V_bottom", "Vb").replace("V_top", "Vt")
+
+    def _autofit_columns(self):
+        """量測、範圍、T 等欄位的寬度配合內容（不會被切掉，也不會太寬）。"""
+        try:
+            import tkinter.font as tkfont
+            body = tkfont.Font(font=T.font(10))
+            head = tkfont.Font(font=T.font(9, "bold"))
+        except Exception:
+            return
+        cols = list(self.tree["columns"] or ())
+        rows = [self.tree.item(i, "values") for i in self.tree.get_children()]
+        for c in ("mode", "T", "rng", "rng2", "pts"):
+            if c not in cols:
+                continue
+            k = cols.index(c)
+            try:
+                w = max([body.measure(str(v[k])) for v in rows if len(v) > k] or [0])
+                w = max(w, head.measure(str(self.tree.heading(c, "text") or "")))
+            except Exception:
+                continue
+            self.tree.column(c, width=int(min(max(w + T.px(18), T.px(44)), T.px(260))))
 
     def _apply_range_columns(self):
         kind = self._current_kind()
@@ -2087,6 +2135,7 @@ class App:
         """背景讀完資料後補上範圍欄位（不重建清單、不影響選取）。"""
         if not self.db:
             return
+        changed = False
         for iid in self.tree.get_children():
             try:
                 r = self.db.info(int(iid))
@@ -2096,6 +2145,9 @@ class App:
                 rng, rng2 = self._range_cells(r)
                 self.tree.set(iid, "rng", rng)
                 self.tree.set(iid, "rng2", rng2)
+                changed = True
+        if changed:
+            self._autofit_columns()
 
     # ---------------------------------------------------------------- 鍵盤切換 run
     def _nav_runs(self, step):
@@ -2151,11 +2203,12 @@ class App:
                 tags = tags + (ctag,)
             rng, rng2 = self._range_cells(r)
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
-                             values=("●" if col else "", r.run_id, r.mode_short, T_txt, rng, rng2, r.n_points,
+                             values=("●" if col else "", r.run_id, self._mode_compact(r), T_txt, rng, rng2, r.n_points,
                                      r.start[5:16], r.exp_name))
         again = [i for i in keep if self.tree.exists(i)]
         if again:
             self.tree.selection_set(again)
+        self._autofit_columns()
         self._suspend = False
         self._update_count()
         self._update_conditions()
