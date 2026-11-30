@@ -89,6 +89,20 @@ def main(out_dir, size="1366x768", scale=None):
             app.plot()
             _wait_plot(root, app)
             shot(name)
+            if name in ("1D_曲線", "2D_磁場_微分色圖"):     # 清單的滑鼠提示 + 縮圖
+                rows = app.tree.get_children()
+                if rows:
+                    row = rows[min(1, len(rows) - 1)]
+                    bb = app.tree.bbox(row) or (10, 30, 100, 20)
+                    tx, ty = app.tree.winfo_rootx() + bb[0] + 60, app.tree.winfo_rooty() + bb[1] + bb[3]
+                    t0 = time.time()
+                    app._row_tip._show(row, tx, ty)
+                    _pump(root, app, 0.4)
+                    has_img = app._row_tip.win is not None and any(
+                        isinstance(w, tk.Label) and str(w.cget("image")) for w in _walk(app._row_tip.win))
+                    print(f"  清單縮圖（run {row}）：", "✓" if has_img else "✗ 沒有縮圖", f"{time.time() - t0:.2f} s")
+                    shot(f"{name}_清單縮圖")
+                    app._row_tip.hide()
             if name == "2D_磁場_微分色圖":           # Ctrl + 滾輪：用真的 Tk 滾輪事件放大色圖中間
                 ax = app.fig.axes[0]
                 before = (ax.get_xlim(), ax.get_ylim())

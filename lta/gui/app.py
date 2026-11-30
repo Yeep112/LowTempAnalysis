@@ -2169,20 +2169,12 @@ class App:
         self._fit_tree_job = self.root.after(60, self._fit_tree_columns)
 
     def _row_tip_text(self, iid):
-        """清單的滑鼠提示：被收起來的欄位（時間、點數）和放不下的實驗描述。"""
+        """清單的滑鼠提示：那一筆的小縮圖（1D 曲線 / 2D 微分色圖）＋ 被收起來的欄位、放不下的實驗描述。"""
         if not self.db:
             return ""
         try:
             r = self.db.info(int(iid))
         except (KeyError, ValueError):
-            return ""
-        hidden = getattr(self, "_tree_hidden", [])
-        try:
-            import tkinter.font as tkfont
-            long_name = tkfont.Font(font=T.font(10)).measure(r.exp_name) > int(self.tree.column("name", "width")) - 8
-        except Exception:
-            long_name = False
-        if not hidden and not long_name:
             return ""
         lines = [f"run {r.run_id}　{r.mode_short}" + (f"　{r.T_K:g} K" if r.T_K is not None else "")]
         m, o = self._range_axes(r)
@@ -2193,7 +2185,87 @@ class App:
         lines.append(f"{r.n_points} 點　{r.start}")
         if r.exp_name:
             lines.append(r.exp_name)
-        return "\n".join(lines)
+        img = self._thumb_for(r) if self.gui_settings.get("row_thumbs", True) else None
+        if img is None and r.setpoints and int(r.run_id) not in self.cache:
+            lines.append("（縮圖：資料還在背景讀取）")
+        return "\n".join(lines), img
+
+    def _thumb_for(self, r):
+        """一筆 run 的小縮圖（tk.PhotoImage），算過的會記住。資料還沒讀進記憶體時回傳 None（不在這裡讀檔，免得卡住）。"""
+        rid = int(r.run_id)
+        key = (rid, r.n_points)
+        cache = self.__dict__.setdefault("_thumbs", {})
+        if key in cache:
+            return cache[key]
+        ds = self.cache.get(rid)
+        if ds is None:
+            return None
+        try:
+            img = self._render_thumb(ds, r)
+        except Exception:
+            img = None
+        if len(cache) > 300:                       # 不要無限長大
+            cache.pop(next(iter(cache)))
+        cache[key] = img
+        return img
+
+    def _render_thumb(self, ds, r):
+        import base64
+        import io
+        import numpy as np
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        w, h = T.px(230), T.px(140)
+        dpi = 100
+        fig = Figure(figsize=(w / dpi, h / dpi), dpi=dpi, facecolor=T.CARD)
+        FigureCanvasAgg(fig)
+        ax = fig.add_axes([0.17, 0.2, 0.79, 0.68 if len(ds.setpoints) > 1 else 0.75], facecolor="white")
+        fs = 6.5
+        if len(ds.setpoints) == 1:
+            c = ds.curve()
+            x, y = np.asarray(c.x.values, float), np.asarray(c.y.values, float)
+            px_, ux = M.si_scale(x, c.x.unit)
+            py_, uy = M.si_scale(y, c.y.unit)
+            col = self.run_colors.get(r.run_id, T.PLOT_CYCLE[0])
+            from ..analysis1d._common import split_sweep, SWEEP_MODES
+            fx, fy, bx, by = split_sweep(x / px_, y / py_, SWEEP_MODES[0])
+            ax.plot(fx, fy, color=col, lw=1.0)
+            if len(bx):
+                ax.plot(bx, by, color=col, lw=1.0, ls="--")
+            ax.set_xlabel(f"{M.plain(M.symbol(c.x.name, c.x.unit))} ({ux})", fontsize=fs, labelpad=1)
+            ax.set_ylabel(f"{M.plain(M.symbol(c.y.name, c.y.unit))} ({uy})", fontsize=fs, labelpad=1)
+        else:
+            mp = ds.map2d()
+            S, F, Z = (np.asarray(a.values, float) for a in (mp.slow, mp.fast, mp.z))
+            with np.errstate(divide="ignore", invalid="ignore"):
+                dF = np.gradient(F, axis=1)
+                D = np.gradient(Z, axis=1) / np.where(dF == 0, np.nan, dF)       # 沿快軸微分（例如 dV/dI）
+            with np.errstate(divide="ignore", invalid="ignore"):
+                D = np.log10(np.abs(D))                          # 和 notebook 一樣看 log10|dV/dI|，弱的結構也看得到
+            D[~np.isfinite(D)] = np.nan
+            fin = D[np.isfinite(D)]
+            lo, hi = (np.percentile(fin, [2, 98]) if fin.size else (0, 1))
+            ps, us = M.si_scale(S, mp.slow.unit)
+            pf, uf = M.si_scale(F, mp.fast.unit)
+            s1, f1 = S[:, 0] / ps, F[0] / pf
+            ext = (min(s1[0], s1[-1]), max(s1[0], s1[-1]), min(f1[0], f1[-1]), max(f1[0], f1[-1]))
+            img = D.T
+            if s1[0] > s1[-1]:
+                img = img[:, ::-1]
+            if f1[0] > f1[-1]:
+                img = img[::-1, :]
+            ax.imshow(img, origin="lower", aspect="auto", extent=ext, cmap="inferno",
+                      vmin=lo, vmax=hi if hi > lo else lo + 1, interpolation="nearest")
+            ax.set_xlabel(f"{M.plain(M.symbol(mp.slow.name, mp.slow.unit))} ({us})", fontsize=fs, labelpad=1)
+            ax.set_ylabel(f"{M.plain(M.symbol(mp.fast.name, mp.fast.unit))} ({uf})", fontsize=fs, labelpad=1)
+            ax.set_title("log₁₀|沿快軸微分|", fontsize=fs, pad=2)
+            ax.grid(False)
+        ax.tick_params(labelsize=fs - 0.5, length=2, pad=1)
+        for sp in ax.spines.values():
+            sp.set_linewidth(0.6)
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", dpi=dpi, facecolor=fig.get_facecolor())
+        return tk.PhotoImage(master=self.root, data=base64.b64encode(buf.getvalue()).decode("ascii"))
 
     def _update_range_cells(self):
         """背景讀完資料後補上範圍欄位（不重建清單、不影響選取）。"""

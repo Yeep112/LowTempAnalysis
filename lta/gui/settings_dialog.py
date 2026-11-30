@@ -366,6 +366,9 @@ class SettingsDialog:
         self.restore_view = tk.BooleanVar(value=self.app.gui_settings.get("restore_view", True))
         ttk.Checkbutton(f, text="開啟資料庫時回到上次的畫面（1D/2D、功能、選的 run、篩選）",
                         variable=self.restore_view).pack(anchor="w", pady=(6, 0))
+        self.row_thumbs = tk.BooleanVar(value=self.app.gui_settings.get("row_thumbs", True))
+        ttk.Checkbutton(f, text="滑鼠停在清單某一列時顯示那一筆的小縮圖（1D 曲線、2D 微分色圖）",
+                        variable=self.row_thumbs).pack(anchor="w")
 
         self._h(f, "輸出", "「存圖」的解析度，以及批次分析輸出的圖檔格式。")
         grid = tk.Frame(f, bg=T.CARD)
@@ -571,6 +574,8 @@ class SettingsDialog:
             cfg["show_whats_new"] = bool(self.show_new.get())
         if hasattr(self, "restore_view"):
             cfg["restore_view"] = bool(self.restore_view.get())
+        if hasattr(self, "row_thumbs"):
+            cfg["row_thumbs"] = bool(self.row_thumbs.get())
         ST.save_settings(cfg)
 
         # settings.toml

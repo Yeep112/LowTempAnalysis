@@ -610,17 +610,26 @@ class RowTip:
             text = self.text_for(row)
         except Exception:
             text = ""
-        if not text:
+        image = None
+        if isinstance(text, tuple):                  # (文字, 縮圖)
+            text, image = text
+        if not text and image is None:
             return
         try:
             self.win = tk.Toplevel(self.tree)
             self.win.wm_overrideredirect(True)
-            tk.Label(self.win, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
-                     wraplength=T.px(460), relief="solid", borderwidth=1, padx=8, pady=5).pack()
+            box = tk.Frame(self.win, bg=T.CARD, relief="solid", borderwidth=1)
+            box.pack()
+            if image is not None:
+                tk.Label(box, image=image, bg=T.CARD, borderwidth=0).pack(side="top", padx=6, pady=(6, 0))
+            if text:
+                tk.Label(box, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
+                         wraplength=T.px(320 if image is not None else 460), padx=8, pady=5).pack(side="top", anchor="w")
             self.win.update_idletasks()
-            sw = self.win.winfo_screenwidth()
-            w = self.win.winfo_reqwidth()
-            self.win.wm_geometry(f"+{min(x + 14, sw - w - 8)}+{y + 18}")
+            sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+            w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
+            yy = y + 18 if y + 18 + h < sh - 40 else max(y - h - 12, 0)      # 底部放不下就放到滑鼠上方
+            self.win.wm_geometry(f"+{min(x + 14, sw - w - 8)}+{yy}")
         except Exception:
             self.win = None
 
