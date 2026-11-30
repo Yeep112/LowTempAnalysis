@@ -538,21 +538,92 @@ def pending_info(timeout=8, root=None):
 
 
 def ci_status(repo, sha, timeout=8):
-    """GitHub Actions 測試結果：'success' / 'failure' / 'pending' / None（沒有測試或讀不到）。"""
+    """GitHub Actions 測試結果（給介面顯示）：'success' / 'failure' / 'pending' / None（沒有測試或讀不到）。"""
+    state, _jobs = ci_report(repo, sha, timeout)
+    return state if state in ("success", "failure", "pending") else None
+
+
+# ---------------------------------------------------------------------------
+# 發佈前一定要 GitHub 上的 Windows 與 Mac 測試全部通過（持續整合 CI）
+# ---------------------------------------------------------------------------
+CI_PLATFORMS = ("Windows", "Mac")       # 每個平台至少要有一個測試，而且全部通過
+CI_WAIT_S = 20 * 60                     # 測試還在跑時最多等多久
+CI_POLL_S = 20
+
+
+def ci_report(repo, sha, timeout=10, fetch=None):
+    """GitHub Actions 對這個 commit 的測試結果。
+
+    回傳 (狀態, [(名稱, 'queued'/'in_progress'/'completed', 結論), …])，狀態：
+      success  每個平台（Windows、Mac）都有測試，而且全部通過
+      pending  還有測試在跑（或還沒開始）
+      failure  有測試沒過
+      missing  沒有找到某個平台的測試（例如 CI 沒有被觸發）
+      error    連不上 GitHub / 讀不到結果"""
     if not repo or not sha:
-        return None
+        return "error", []
     try:
-        data = json.loads(_get(f"https://api.github.com/repos/{repo}/commits/{sha}/check-runs", timeout))
+        raw = (fetch or _get)(f"https://api.github.com/repos/{repo}/commits/{sha}/check-runs?per_page=100", timeout)
+        data = json.loads(raw)
     except Exception:
-        return None
-    runs = data.get("check_runs", [])
-    if not runs:
-        return None
-    if any(r.get("status") != "completed" for r in runs):
-        return "pending"
-    if all(r.get("conclusion") in ("success", "skipped", "neutral") for r in runs):
-        return "success"
-    return "failure"
+        return "error", []
+    jobs = [(r.get("name", "?"), r.get("status", ""), r.get("conclusion")) for r in data.get("check_runs", [])]
+    jobs = [j for j in jobs if not (j[1] == "completed" and j[2] == "skipped")]   # 例如只在 main 跑的簽章檢查
+    if any(j[1] == "completed" and j[2] not in ("success", "neutral") for j in jobs):
+        return "failure", jobs
+    if any(j[1] != "completed" for j in jobs):
+        return "pending", jobs
+    if not all(any(p.lower() in j[0].lower() for j in jobs) for p in CI_PLATFORMS):
+        return "missing", jobs
+    return "success", jobs
+
+
+def _job_line(job):
+    name, status, concl = job
+    mark = {"success": "✓", "neutral": "✓", "failure": "✗", "cancelled": "✗ 取消", "timed_out": "✗ 逾時"}.get(
+        concl, "✗" if status == "completed" else "… 跑中" if status == "in_progress" else "… 排隊中")
+    return f"    {mark}  {name}"
+
+
+def wait_for_ci(repo, sha, log=print, max_wait=None, poll=None, fetch=None, sleep=time.sleep):
+    """等 GitHub 上的 Windows、Mac 測試跑完。回傳最後的狀態（見 ci_report）。"""
+    max_wait = CI_WAIT_S if max_wait is None else max_wait
+    poll = CI_POLL_S if poll is None else poll
+    t0, shown, errors = time.time(), None, 0
+    log(f"\n--- GitHub 測試（Windows、Mac）：commit {sha[:7]} ---")
+    while True:
+        state, jobs = ci_report(repo, sha, fetch=fetch)
+        if state == "error":
+            errors += 1
+            if errors < 3 and time.time() - t0 < max_wait:          # 偶爾連不上：再試幾次
+                sleep(poll)
+                continue
+        lines = [_job_line(j) for j in jobs]
+        if lines != shown:
+            for ln in lines:
+                log(ln)
+            shown = lines
+        if state != "pending" or time.time() - t0 >= max_wait:
+            return state
+        log(f"  還在跑，{poll} 秒後再看（已等 {int(time.time() - t0)} 秒，最多 {max_wait // 60} 分鐘）…")
+        sleep(poll)
+
+
+def explain_ci(state, repo, log=print):
+    """測試沒有確認通過時，說明為什麼不發佈。"""
+    url = f"https://github.com/{repo}/actions"
+    msg = {"failure": "GitHub 上有測試沒有通過",
+           "pending": "GitHub 上的測試還沒跑完（等太久了）",
+           "missing": "GitHub 上找不到 Windows 或 Mac 的測試結果（測試可能沒有被觸發）",
+           "error": "讀不到 GitHub 上的測試結果（網路或 GitHub 暫時有問題）"}.get(state, f"測試狀態：{state}")
+    log(f"\n✗ {msg}，所以這次不發佈（每一版都要 Windows、Mac 全部通過才會發佈）。")
+    log(f"  細節：{url}")
+    if state == "failure":
+        log("  → 把這段訊息告訴 Claude，修好推上來後再按一次收更新。")
+    elif state in ("pending", "error"):
+        log("  → 等幾分鐘再執行一次就好。")
+    else:
+        log("  → 請告訴 Claude「CI 沒有跑」。")
 
 
 def receive(log=print, ask=input, root=None, test=True):
@@ -609,14 +680,12 @@ def receive(log=print, ask=input, root=None, test=True):
     for note in prel.get("notes", []):
         log(f"  · {note}")
     sha = run("rev-parse", f"origin/{pend}", quiet=True).stdout.strip()
-    ci = ci_status(rel.get("repo", ""), sha)
-    log({"success": "GitHub 測試（Windows、Mac）：✓ 通過", "failure": "GitHub 測試：✗ 沒有通過",
-         "pending": "GitHub 測試：還在跑"}.get(ci, "GitHub 測試：讀不到結果"))
-    if ci == "failure":
-        if (ask("\nGitHub 上的測試沒有通過，建議先不要發佈。仍要繼續請輸入 yes，直接 Enter = 取消：") or "").strip().lower() != "yes":
-            log("已取消。")
-            return False
-    elif (ask("\n收下並發佈？（直接 Enter = 是，輸入 n = 取消）：") or "").strip().lower() in ("n", "no"):
+    ci = wait_for_ci(rel.get("repo", ""), sha, log)
+    if ci != "success":
+        explain_ci(ci, rel.get("repo", ""), log)
+        return False
+    log("  ✓ Windows、Mac 全部通過")
+    if (ask("\n收下並發佈？（直接 Enter = 是，輸入 n = 取消）：") or "").strip().lower() in ("n", "no"):
         log("已取消。")
         return False
     old = run("rev-parse", "HEAD", quiet=True).stdout.strip()
@@ -748,6 +817,21 @@ def publish(log=print, ask=input, root=None, test=True):
         raise RuntimeError(out.stderr.strip() or "commit 失敗")
     log(f"\n已存好：{msg}")
     if not is_signed(git, root):
+        tested = run("rev-parse", "HEAD", quiet=True).stdout.strip()
+        ci_branch = rel.get("ci_branch", "ci-check")
+        log(f"先推到 GitHub 的 {ci_branch} 分支，讓 Windows、Mac 跑測試（同事看不到這個分支）…")
+        try:
+            run("push", "--force", "origin", f"HEAD:refs/heads/{ci_branch}")
+        except RuntimeError as e:
+            log(f"\n上傳到 GitHub 失敗：{e}")
+            log("→ 變更已經存好了，網路或登入好了之後再執行一次 publish.bat。")
+            return False
+        ci = wait_for_ci(rel.get("repo", ""), tested, log)
+        if ci != "success":
+            explain_ci(ci, rel.get("repo", ""), log)
+            log("  （變更已經存在你的電腦，修好後再執行一次 publish.bat）")
+            return False
+        log("  ✓ Windows、Mac 全部通過")
         sign_head(run, git, root, rel, secret, log)
     try:
         run("push", "origin", branch)

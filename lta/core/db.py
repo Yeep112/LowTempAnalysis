@@ -79,6 +79,7 @@ class RunInfo:
     units: dict = field(default_factory=dict)
     mode: str = "generic"           # current_bias / voltage_bias / generic（見 measurement.py）
     ndim: int = 1
+    ranges: dict | None = None      # 掃描軸 -> (最小, 最大)；None = 還沒讀（背景讀完資料後才有，見 compute_ranges）
 
     @property
     def mode_short(self):
@@ -113,9 +114,25 @@ class RunInfo:
     def as_row(self) -> dict:
         row = asdict(self)
         row["parameters"] = ",".join(self.parameters)
-        for k in ("table", "setpoints", "measured", "units"):
+        for k in ("table", "setpoints", "measured", "units", "ranges"):
             row.pop(k)
         return row
+
+
+def compute_ranges(ds) -> dict:
+    """每個掃描軸的 (最小, 最大)，給資料清單的「B 範圍」「Vg 範圍」等欄位用。"""
+    out = {}
+    for name in ds.setpoints:
+        arr = ds.data.get(name)
+        if arr is None:
+            arr = next((t[name] for t in ds.tables.values() if name in t), None)
+        if arr is None:
+            continue
+        v = np.asarray(arr, float)
+        v = v[np.isfinite(v)]
+        if v.size:
+            out[name] = (float(v.min()), float(v.max()))
+    return out
 
 
 @dataclass

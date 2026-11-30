@@ -28,7 +28,7 @@ from matplotlib.figure import Figure
 from matplotlib import colormaps
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
-from ..core.db import QDB
+from ..core.db import QDB, compute_ranges
 from ..core.common import fmt_T, safe_name, ensure_dir
 from ..core import measurement as M
 from ..core.measurement import MODES, CONDITIONS
@@ -441,15 +441,16 @@ class App:
                  bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w").pack(fill="x")
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
-        cols = ("c", "run", "mode", "T", "pts", "time", "name")
-        heads = ("色", "run", "量測", "T (K)", "點數", "時間", "實驗描述")
-        widths = tuple(T.px(w) for w in (26, 46, 74, 50, 56, 88, 250))
+        cols = ("c", "run", "mode", "T", "rng", "rng2", "pts", "time", "name")
+        heads = ("色", "run", "量測", "T (K)", "掃描範圍", "I 範圍", "點數", "時間", "實驗描述")
+        widths = tuple(T.px(w) for w in (26, 46, 74, 50, 112, 96, 56, 88, 250))
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
         for c, hd, w in zip(cols, heads, widths):
             self.tree.heading(c, text=hd, command=lambda c=c: self._sort_by(c))
             self.tree.column(c, width=w if c != "name" else T.px(420), minwidth=T.px(22 if c == "c" else 40),
                              stretch=False,
                              anchor="center" if c == "c" else ("w" if c in ("name", "mode", "time") else "e"))
+        self._tree_heads = dict(zip(cols, heads))
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(tf, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
@@ -463,6 +464,14 @@ class App:
             self.tree.tag_configure(f"m_{m}", foreground=col)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Control-a>", lambda e: (self._select_all(), "break")[1])
+        for key, step in (("<Up>", -1), ("<Down>", 1), ("<Prior>", -10), ("<Next>", 10)):
+            self.tree.bind(key, lambda e, d=step: self._nav_runs(d))
+        for key in ("<Shift-Up>", "<Shift-Down>", "<Shift-Prior>", "<Shift-Next>"):
+            self.tree.bind(key, lambda e: None)          # Shift+↑/↓ 維持原本的「延伸選取」
+        for key, step in (("<Up>", -1), ("<Down>", 1)):
+            self.root.bind(key, lambda e, d=step: self._nav_from_anywhere(e, d), add="+")
+        self.tree.bind("<Home>", lambda e: self._nav_runs(-10 ** 6))
+        self.tree.bind("<End>", lambda e: self._nav_runs(10 ** 6))
         self.tree.bind("<Button-3>", self._tree_menu)
         self.tree.bind("<Button-2>", self._tree_menu)
         self.tree.bind("<Motion>", self._tree_motion, add="+")
@@ -1865,6 +1874,13 @@ class App:
                         self.cache[rid] = db.load(rid)
                     except Exception:
                         pass
+                try:
+                    info = db.info(rid)
+                    if info.ranges is None:
+                        ds = self.cache.get(rid)
+                        info.ranges = compute_ranges(ds) if ds is not None else {}
+                except Exception:
+                    pass
                 if k % 10 == 0 or k == len(ids) - 1:
                     self._queue.put(("loaded", (gen, k + 1, len(ids))))
         threading.Thread(target=work, daemon=True).start()
@@ -1942,6 +1958,7 @@ class App:
                         done = k >= n
                         self.load_chip.set(f"{'✓ ' if done else ''}已載入 {k}/{n}",
                                            fg=T.SUCCESS if done else T.WARNING)
+                        self._update_range_cells()
                         if done and self.status_var.get().endswith("背景載入中…"):
                             self.status(self.status_var.get().replace("背景載入中…", "全部載入完成"), "ok")
                 elif kind == "status":
@@ -1997,10 +2014,129 @@ class App:
         col, desc = self._sort
         keyf = {"run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
                 "pts": lambda r: r.n_points, "mode": lambda r: r.mode_short, "time": lambda r: r.start,
-                "name": lambda r: r.exp_name}[col]
+                "name": lambda r: r.exp_name,
+                "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1)}.get(col, lambda r: r.run_id)
         return sorted(runs, key=keyf, reverse=desc)
 
+    # ---------------------------------------------------------------- 資料清單：依圖的種類換欄位
+    RANGE_HEADS = {"1D": ("掃描範圍", None), "2D:field": ("B 範圍", "I 範圍"), "2D:gate": ("Vg 範圍", "I 範圍"),
+                   "2D:none": ("慢軸範圍", "快軸範圍"), "2D:all": ("慢軸範圍", "快軸範圍")}
+
+    @staticmethod
+    def _range_axes(r):
+        """(主要的軸, 第二個軸)：1D = 掃描軸；2D 磁場 = B、I；2D 電場 = Vg、I；其他 2D = 慢軸、快軸。"""
+        sp = list(r.setpoints)
+        if not sp:
+            return None, None
+        if len(sp) == 1:
+            return sp[0], None
+        u = r.units
+        main = next((n for n in sp if M.is_field(n, u.get(n, ""))), None) if r.condition == "field" else None
+        if main is None and r.condition == "gate" and r.gate_params:
+            main = r.gate_params[0]
+        if main is None:
+            main = sp[0]
+        other = next((n for n in sp[::-1] if n != main), None)
+        return main, other
+
+    @staticmethod
+    def _fmt_range(lohi, unit):
+        if not lohi:
+            return ""
+        lo, hi = lohi
+        mx = max(abs(lo), abs(hi))
+        if unit in M.UNIT_OVERRIDE or not unit or mx == 0:
+            p, u = M.si_scale([lo, hi], unit)
+        else:                                            # 讓數字落在 1–999：1 mA 而不是 1000 μA
+            p, pre = next(((q, s_) for q, s_ in reversed(M._PREFIXES) if mx / q >= 0.9995), M._PREFIXES[0])
+            u = pre + unit
+        a, b = lo / p, hi / p
+        g = lambda v: f"{v:.4g}".replace("-", "−")
+        if a == b:
+            return f"{g(a)} {u}".rstrip()
+        if abs(a + b) <= 1e-3 * max(abs(a), abs(b)):
+            return f"±{g(max(abs(a), abs(b)))} {u}".rstrip()
+        return f"{g(a)} ~ {g(b)} {u}".rstrip()
+
+    def _range_cells(self, r):
+        rg = getattr(r, "ranges", None)
+        if rg is None:
+            return "…" if r.setpoints else "", ""
+        m, o = self._range_axes(r)
+        return (self._fmt_range(rg.get(m), r.units.get(m, "")) if m else "",
+                self._fmt_range(rg.get(o), r.units.get(o, "")) if o else "")
+
+    def _range_key(self, r, k):
+        ax = self._range_axes(r)[k]
+        v = (getattr(r, "ranges", None) or {}).get(ax)
+        return (v is None, (v[1] - v[0]) if v else 0, r.run_id)
+
+    def _apply_range_columns(self):
+        kind = self._current_kind()
+        h1, h2 = self.RANGE_HEADS.get(kind, ("掃描範圍", None))
+        self.tree.heading("rng", text=h1)
+        cols = ["c", "run", "mode", "T", "rng"] + (["rng2"] if h2 else []) + ["pts", "time", "name"]
+        if h2:
+            self.tree.heading("rng2", text=h2)
+        try:
+            self.tree.configure(displaycolumns=cols)
+        except tk.TclError:
+            pass
+
+    def _update_range_cells(self):
+        """背景讀完資料後補上範圍欄位（不重建清單、不影響選取）。"""
+        if not self.db:
+            return
+        for iid in self.tree.get_children():
+            try:
+                r = self.db.info(int(iid))
+            except (KeyError, ValueError):
+                continue
+            if r.ranges is not None and self.tree.set(iid, "rng") == "…":
+                rng, rng2 = self._range_cells(r)
+                self.tree.set(iid, "rng", rng)
+                self.tree.set(iid, "rng2", rng2)
+
+    # ---------------------------------------------------------------- 鍵盤切換 run
+    def _nav_runs(self, step):
+        """↑/↓：換上一筆 / 下一筆並重畫（選了好幾筆時整組一起移動）；PgUp/PgDn 一次 10 筆；Home/End 第一筆 / 最後一筆。"""
+        rows = list(self.tree.get_children())
+        if not rows:
+            return "break"
+        pos = {iid: k for k, iid in enumerate(rows)}
+        idx = sorted(pos[i] for i in self.tree.selection() if i in pos)
+        if not idx:
+            new = [rows[0] if step > 0 else rows[-1]]
+        else:
+            lo, hi = idx[0], idx[-1]
+            step = max(-lo, min(step, len(rows) - 1 - hi))
+            if step == 0:
+                self.status("已經是最後一筆" if hi == len(rows) - 1 else "已經是第一筆", "warn")
+                return "break"
+            new = [rows[k + step] for k in idx]
+        self._nav_fast = True
+        self.tree.selection_set(new)
+        lead = new[-1] if step > 0 else new[0]
+        self.tree.focus(lead)
+        self.tree.see(lead)
+        return "break"
+
+    def _nav_from_anywhere(self, event, step):
+        """焦點在圖或按鈕上時，↑/↓ 也能換 run（在輸入框、下拉選單裡不搶按鍵）。"""
+        if self._dead:
+            return None
+        w = event.widget
+        try:
+            cls = w.winfo_class()
+        except Exception:
+            return None
+        if cls in ("Entry", "TEntry", "Spinbox", "TSpinbox", "TCombobox", "Text", "Listbox", "Treeview",
+                   "Scale", "TScale", "Menu", "TNotebook") or not self.db or w.winfo_toplevel() is not self.root:
+            return None
+        return self._nav_runs(step)
+
     def _fill_tree(self):
+        self._apply_range_columns()
         keep = set(self.tree.selection())
         self._suspend = True
         self.tree.delete(*self.tree.get_children())
@@ -2013,8 +2149,9 @@ class App:
                 ctag = "c_" + col[1:]
                 self.tree.tag_configure(ctag, foreground=col)
                 tags = tags + (ctag,)
+            rng, rng2 = self._range_cells(r)
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
-                             values=("●" if col else "", r.run_id, r.mode_short, T_txt, r.n_points,
+                             values=("●" if col else "", r.run_id, r.mode_short, T_txt, rng, rng2, r.n_points,
                                      r.start[5:16], r.exp_name))
         again = [i for i in keep if self.tree.exists(i)]
         if again:
@@ -2052,7 +2189,8 @@ class App:
         self._update_count()
         self._update_feature_compat()
         self._refresh_item_table()
-        self._schedule_plot()
+        fast, self._nav_fast = getattr(self, "_nav_fast", False), False
+        self._schedule_plot(120 if fast else 300)       # 鍵盤切換時反應快一點；按住不放時只畫最後一筆
 
     def _update_feature_compat(self):
         infos = self._selected_infos()

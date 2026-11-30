@@ -432,6 +432,44 @@ def main(gui=True, log=print):
             return "Ed25519 正確，竄改會被擋下" + ("；已設定發佈公鑰" if pk else "；還沒有發佈公鑰（第一次發佈時產生）")
         rep.check("更新簽章", sig)
 
+        def ci_gate():
+            """發佈前的 GitHub 測試檢查（用假資料，不連網路）：Windows、Mac 全部通過才放行。"""
+            import json as _json
+            from . import updater as U
+
+            def fake(*jobs):
+                return lambda url, timeout=10: _json.dumps({"check_runs": [
+                    dict(name=n, status=st, conclusion=c) for n, st, c in jobs]}).encode()
+            W, W2, Mc = "Windows · Python 3.13", "Windows · Python 3.11", "Mac · Python 3.12"
+            ok, skip = ("completed", "success"), ("completed", "skipped")
+            cases = [((W, *ok), (W2, *ok), (Mc, *ok), ("發佈簽章（main）", *skip)), "success",
+                     ((W, *ok), (Mc, "completed", "failure")), "failure",
+                     ((W, *ok), (Mc, "in_progress", None)), "pending",
+                     ((W, *ok), (W2, *ok)), "missing",
+                     (), "missing",
+                     ((W, *ok), (Mc, "completed", "cancelled")), "failure"]
+            for jobs, want in zip(cases[::2], cases[1::2]):
+                got = U.ci_report("o/r", "abc1234", fetch=fake(*jobs))[0]
+                assert got == want, f"{[j[0] for j in jobs]}：應該是 {want}，結果 {got}"
+
+            def boom(url, timeout=10):
+                raise OSError("離線")
+            assert U.ci_report("o/r", "abc1234", fetch=boom)[0] == "error"
+            seq = iter([fake((W, "queued", None), (Mc, "queued", None)),
+                        fake((W, *ok), (Mc, "in_progress", None)), fake((W, *ok), (Mc, *ok))])
+            cur = [next(seq)]
+
+            def step(_s):
+                cur[0] = next(seq, cur[0])
+            st = U.wait_for_ci("o/r", "abc1234", log=lambda *a: None, max_wait=600, poll=1,
+                               fetch=lambda u, timeout=10: cur[0](u, timeout), sleep=step)
+            assert st == "success", st
+            st = U.wait_for_ci("o/r", "abc1234", log=lambda *a: None, max_wait=0, poll=1,
+                               fetch=fake((W, "in_progress", None)), sleep=lambda s: None)
+            assert st == "pending", st
+            return "沒過、沒跑完、少了 Windows 或 Mac、讀不到結果都不會發佈"
+        rep.check("發佈前 GitHub 測試把關", ci_gate)
+
         def imports():
             import importlib
             import pkgutil

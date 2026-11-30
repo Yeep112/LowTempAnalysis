@@ -296,19 +296,95 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         ln.set_data(Y[i], Z[i])
         ln.set_label(f"{X_axis[i]:+.4g}")
 
-    def blit(canvas, k):
-        d = state.get("drag")
-        if d is None or d.get("bg") is None:
-            canvas.draw_idle()
-            return
+    # ---- 只重畫切線面板：色圖畫一次存成背景，之後加 / 移 / 清切線都只重畫右邊那張和標記線
+    fast = {"bg": None, "own": False, "size": None, "left": None}
+
+    def _invalidate(event=None):
+        if not fast["own"]:
+            fast["bg"] = None
+
+    def _capture(canvas):
+        fig = canvas.figure
+        old = getattr(canvas, "_lta_cut_cid", None)
+        if old is not None and getattr(canvas, "_lta_cut_owner", None) is not on_mouse:
+            try:
+                canvas.mpl_disconnect(old)
+            except Exception:
+                pass
+            old = None
+        if old is None:
+            canvas._lta_cut_cid = canvas.mpl_connect("draw_event", _invalidate)
+            canvas._lta_cut_owner = on_mouse
+        arts = [ax_cut] + state["marks"]
+        for a in arts:
+            a.set_animated(True)
+        fast["own"] = True
         try:
+            canvas.draw()                                   # 唯一一次整張重畫（含色圖）
+            fast["bg"] = canvas.copy_from_bbox(fig.bbox)
+            fast["size"] = canvas.get_width_height()
+            fast["left"] = None
+        finally:
+            fast["own"] = False
+            for a in arts:
+                a.set_animated(False)
+
+    def redraw(canvas):
+        """把目前的切線狀態畫上去；不支援 blitting 時退回整張重畫。"""
+        fig = canvas.figure
+        try:
+            if fast["bg"] is None or fast["size"] != canvas.get_width_height():
+                _capture(canvas)
+            canvas.restore_region(fast["bg"])
+            fig.draw_artist(ax_cut)
+            for mk in state["marks"]:
+                ax.draw_artist(mk)
+            canvas.blit(fig.bbox)
+            renderer = canvas.get_renderer()
+            left = ax_cut.get_tightbbox(renderer).x0          # 刻度字變寬 → 重新排版一次
+            if fast["left"] is None:
+                fast["left"] = left
+            elif left < fast["left"] - 3:
+                fast["bg"] = None
+                canvas.draw_idle()
+                return
+            fast["own"] = True                                # 讓滑鼠讀值框拿到最新的畫面當背景
+            try:
+                from matplotlib.backend_bases import DrawEvent
+                canvas.callbacks.process("draw_event", DrawEvent("draw_event", canvas, renderer))
+            finally:
+                fast["own"] = False
+        except Exception:
+            fast["bg"] = None
+            canvas.draw_idle()
+
+    def drag_frame(canvas, k):
+        """拖曳中：其他切線也存成背景，每一步只畫被拖的那條線和標記（座標範圍變了才重畫右圖）。"""
+        d = state["drag"]
+        ln, mk = state["lines"][k], state["marks"][k]
+        lims = (ax_cut.get_xlim(), ax_cut.get_ylim())
+        try:
+            if d.get("bg") is None or d.get("lims") != lims:
+                if fast["bg"] is None or fast["size"] != canvas.get_width_height():
+                    _capture(canvas)
+                canvas.restore_region(fast["bg"])
+                ln.set_animated(True)
+                try:
+                    canvas.figure.draw_artist(ax_cut)
+                finally:
+                    ln.set_animated(False)
+                for j, m in enumerate(state["marks"]):
+                    if j != k:
+                        ax.draw_artist(m)
+                d["bg"] = canvas.copy_from_bbox(canvas.figure.bbox)
+                d["lims"] = lims
             canvas.restore_region(d["bg"])
-            ax.draw_artist(state["marks"][k])
-            ax_cut.draw_artist(state["lines"][k])
+            ax_cut.draw_artist(ln)
+            ax.draw_artist(mk)
             canvas.blit(canvas.figure.bbox)
         except Exception:
             d["bg"] = None
-            canvas.draw_idle()
+            redraw(canvas)
 
     def on_mouse(event):
         """左鍵點一下：在那個位置加切線（右邊畫 IV）；在切線上按住（或按住拖曳）：把那條切線移到別的位置；
@@ -320,7 +396,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
                 return
             if event.button == 3:
                 clear()
-                canvas.draw_idle()
+                redraw(canvas)
                 notify()
                 return
             if event.button != 1:
@@ -341,36 +417,32 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
                 moved = abs(event.x - press["x"]) > 6
                 if not (held or moved):
                     return
-                k = press["k"]
-                d = state["drag"] = dict(k=k, bg=None)
-                for art in (state["marks"][k], state["lines"][k]):
-                    art.set_animated(True)
-                try:
-                    canvas.draw()
-                    d["bg"] = canvas.copy_from_bbox(canvas.figure.bbox)
-                except Exception:
-                    d["bg"] = None
+                d = state["drag"] = dict(k=press["k"])
             x = event.xdata if event.inaxes is ax else None
             if x is None:
                 inv = ax.transData.inverted()
                 x = inv.transform((event.x, event.y))[0]
                 x = min(max(x, X_axis.min()), X_axis.max())
             move_cut(d["k"], x)
-            blit(canvas, d["k"])
+            yk = np.asarray(state["lines"][d["k"]].get_ydata(), float)
+            yk = yk[np.isfinite(yk)]
+            lo, hi = sorted(ax_cut.get_ylim())
+            if yk.size and (yk.min() < lo or yk.max() > hi):   # 超出範圍才放大（放開時再整理）
+                ax_cut.relim()
+                ax_cut.autoscale_view()
+            drag_frame(canvas, d["k"])
             return
         if name == "button_release_event":
             state["press"] = None
             d, state["drag"] = state.get("drag"), None
             if d is not None:                      # 拖曳結束
-                for art in (state["marks"][d["k"]], state["lines"][d["k"]]):
-                    art.set_animated(False)
                 refresh_legend()
-                canvas.draw_idle()
+                redraw(canvas)
                 notify()
                 return
             if abs(event.x - press["x"]) <= 6 and abs(event.y - press["y"]) <= 6:   # 點一下 → 加切線
                 add_cut(press["xdata"])
-                canvas.draw_idle()
+                redraw(canvas)
                 notify()
 
     def notify():

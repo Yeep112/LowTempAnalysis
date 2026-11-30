@@ -1,11 +1,12 @@
-# 每次推到 pending（Claude 的待發佈更新）或 main（正式版），GitHub 會開真的 Windows 與 Mac 電腦跑自我測試。
-# 結果顯示在 GitHub 網頁的 commit 旁邊（✓ / ✗），收更新.bat 發佈前也會讀這個結果。
+# 每次推到 pending（Claude 的待發佈更新）、ci-check（publish.bat 發佈前的測試）或 main（正式版），
+# GitHub 會開真的 Windows 與 Mac 電腦跑自我測試。結果顯示在 GitHub 網頁的 commit 旁邊（✓ / ✗）。
+# 收更新.bat、publish.bat 一定要等這裡的 Windows、Mac 全部 ✓ 才會簽章發佈（沒過、沒跑完都不發佈）。
 # 這裡完全不需要、也沒有任何私鑰：簽章只在你自己的電腦上做。
 name: 自我測試
 
 on:
   push:
-    branches: [pending, main]
+    branches: [pending, main, ci-check]
   pull_request:
   workflow_dispatch:
 
