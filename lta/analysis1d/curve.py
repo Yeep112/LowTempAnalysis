@@ -1,18 +1,28 @@
 """曲線：原始量測資料（I→V 畫 V vs I；V→I 畫 I vs V），保留掃描順序可看遲滯。"""
 import numpy as np
 
-from ..core.registry import P, Result, analysis
+from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import derivative_unit
 from ._common import (LAYOUTS, STYLES, PREFIXES, curves_of, axis_scale, make_axes,
                       style_kw, finish)
 
 
-@analysis("1D", "曲線（IV / VI）", group="常用", icon="∿", order=10, params=[
+def _offset_defaults(items, p):
+    """逐筆設定表顯示的平移：第 k 條 = k × 疊圖平移；在表裡改某一筆就只動那一條。"""
+    return {it.run_id: {"item_offset": round(k * float(p.get("offset", 0) or 0), 6)} for k, it in enumerate(items)}
+
+
+ITEM_OFFSET = P("item_offset", "平移（這一筆）", 0.0, per_item=True,
+                tip="手動調整某一條的上下位置；沒改的照「疊圖平移」排")
+
+
+@analysis("1D", "曲線（IV / VI）", group="常用", icon="∿", order=10, item_defaults=_offset_defaults, params=[
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("ypre", "Y 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
     P("style", "線型", STYLES[0], STYLES),
+    ITEM_OFFSET,
 ], help="原始資料：X = 施加的量、Y = 量到的值。")
 def curve(fig, items, p):
     curves = curves_of(items)
@@ -24,7 +34,7 @@ def curve(fig, items, p):
     for k, (it, c, ax) in enumerate(zip(items, curves, axes)):
         if ax is None:
             continue
-        off = k * p["offset"] if overlay else 0.0
+        off = item_value(p, "item_offset", it, k * p["offset"]) if overlay else 0.0
         ax.plot(c.x.values / sx, c.y.values / sy + off, color=it.color, label=it.label, lw=1.3,
                 **style_kw(p["style"]))
         if not overlay:

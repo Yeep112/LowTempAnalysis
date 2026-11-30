@@ -291,6 +291,13 @@ def cmd_verify_release(a, settings):
     print(f"✓ 簽章正確：v{body.get('version')}，{len(body.get('files', {}))} 個檔案，{body.get('signed', '')} 簽章")
 
 
+def cmd_screenshot(a, settings):
+    from . import screenshot
+    print("=== 介面截圖（合成資料）===")
+    shots = screenshot.main(a.out, a.size, a.scale)
+    print(f"完成：{len(shots)} 張")
+
+
 def cmd_types(a, settings):
     from .batch.jobs import load_all
     for name, func in sorted(load_all().items()):
@@ -485,6 +492,10 @@ def main(argv=None):
     s.add_argument("--repo"); s.add_argument("--branch"); s.add_argument("--push", action="store_true")
     sub.add_parser("publish", help="一鍵發佈到 GitHub（開發者用）")
     sub.add_parser("receive", help="收更新：pending 分支 → 測試 → 簽章 → 發佈（開發者用）")
+    s = sub.add_parser("screenshot", help="用合成資料開啟軟體並截圖（檢查排版）")
+    s.add_argument("out", nargs="?", default="screenshots")
+    s.add_argument("--size", default="1366x768")
+    s.add_argument("--scale", default=None, help="介面大小，例如 1.25")
     s = sub.add_parser("verify-release", help="檢查發佈簽章")
     s.add_argument("--zip", help="檢查這個 zip（例如 GitHub 下載的）而不是目前的 commit")
     s.add_argument("--ref", default="HEAD")
@@ -502,7 +513,7 @@ def main(argv=None):
         p.print_help()
         return
     settings = load_settings()
-    if a.cmd not in ("release", "publish", "selftest", "receive", "verify-release"):
+    if a.cmd not in ("release", "publish", "selftest", "receive", "verify-release", "screenshot"):
         try:
             import numpy  # noqa: F401   這個 Python 能用才記下來
             from .gui.launcher import register_paths
@@ -514,7 +525,7 @@ def main(argv=None):
      "menu": cmd_menu, "open": cmd_open, "gui": cmd_gui, "app": cmd_gui, "shortcut": cmd_install,
      "install": cmd_install, "uninstall": cmd_uninstall, "diag": cmd_diag, "report": cmd_report,
      "update": cmd_update, "release": cmd_release, "publish": cmd_publish,
-     "receive": cmd_receive, "verify-release": cmd_verify_release, "selftest": cmd_selftest}[a.cmd](a, settings)
+     "receive": cmd_receive, "verify-release": cmd_verify_release, "screenshot": cmd_screenshot, "selftest": cmd_selftest}[a.cmd](a, settings)
 
 
 if __name__ == "__main__":

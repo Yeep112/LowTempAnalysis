@@ -19,6 +19,8 @@ import threading
 import time
 import traceback
 
+import numpy as np
+
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -51,7 +53,7 @@ class FitToolbar(NavigationToolbar2Tk):
 
     def home(self, *args):
         self._on_home()
-from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned
+from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip
 
 
 class SmoothCanvas(FigureCanvasTkAgg):
@@ -420,7 +422,7 @@ class App:
         data = tk.Frame(vp, bg=T.CARD)
         prm = tk.Frame(vp, bg=T.CARD)
         vp.add_pane(data, stretch=True, minsize=T.px(150))
-        vp.add_pane(prm, stretch=True, minsize=T.px(150))
+        vp.add_pane(prm, stretch=True, minsize=T.px(260))
 
         # ---- 資料 ----
         row, _ = section_title(data, "資料", "☰", T.MUTED)
@@ -508,10 +510,9 @@ class App:
             cb.grid(row=0, column=2 * i + 1, padx=(0, 10))
             cb.bind("<<ComboboxSelected>>", lambda e: self._schedule_plot())
         self.autoplot_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(disp, text="選取或改參數時自動重畫", variable=self.autoplot_var).grid(
-            row=1, column=0, columnspan=6, sticky="w", pady=(6, 0))
         exr = tk.Frame(disp, bg=T.CARD)
-        exr.grid(row=2, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        exr.grid(row=1, column=0, columnspan=6, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(exr, text="自動重畫", variable=self.autoplot_var).pack(side="left", padx=(0, 12))
         tk.Label(exr, text="存圖大小", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
         self.export_var = tk.StringVar()
         self.export_cb = ttk.Combobox(exr, textvariable=self.export_var, state="readonly", width=20)
@@ -519,54 +520,6 @@ class App:
         self.export_cb.bind("<<ComboboxSelected>>", self._on_export_choice)
         ttk.Button(exr, text="⚙ 存圖設定", style="Small.TButton", command=self.edit_export).pack(side="left", padx=(6, 0))
         self._refresh_export_choice()
-        rng = tk.Frame(disp, bg=T.CARD)
-        rng.grid(row=3, column=0, columnspan=6, sticky="w", pady=(6, 0))
-        tk.Label(rng, text="座標範圍", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
-        self.range_vars = {}
-        for axis in ("x", "y"):
-            tk.Label(rng, text=axis.upper(), bg=T.CARD, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
-            for end in ("lo", "hi"):
-                var = tk.StringVar()
-                e = ttk.Entry(rng, textvariable=var, width=7)
-                e.pack(side="left")
-                e.bind("<Return>", lambda ev: self._set_range_from_row())
-                self.range_vars[(axis, end)] = var
-                if end == "lo":
-                    tk.Label(rng, text="~", bg=T.CARD, fg=T.MUTED).pack(side="left")
-        ttk.Button(rng, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left", padx=(6, 0))
-        ttk.Button(rng, text="自動", style="Small.TButton", command=lambda: self._set_range_from_row(clear=True)).pack(
-            side="left", padx=(4, 0))
-        self.range_hint = tk.Label(disp, text="第 1 張圖的顯示範圍（圖上的單位；空白 = 自動，例如 Y 填 0 ~ 空白 = 只看正電流）。"
-                                   "每張子圖分別設定：✎ 標題、軸標籤與範圍", bg=T.CARD, fg=T.FAINT, font=T.font(8),
-                                   anchor="w", justify="left", wraplength=T.px(420))
-        self.range_hint.grid(row=4, column=0, columnspan=6, sticky="ew")
-        gen = tk.Frame(disp, bg=T.CARD)
-        gen.grid(row=5, column=0, columnspan=6, sticky="w", pady=(8, 0))
-        self.gen_vars = dict(offset=tk.StringVar(), ylog=tk.BooleanVar(), smooth=tk.StringVar(),
-                             unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")))
-        self.gen_widgets = {}
-        tk.Label(gen, text="疊圖平移", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
-        w = ttk.Entry(gen, textvariable=self.gen_vars["offset"], width=7)
-        w.pack(side="left", padx=(3, 10))
-        self.gen_widgets["offset"] = w
-        w = ttk.Checkbutton(gen, text="Y 軸 log", variable=self.gen_vars["ylog"], command=self._commit_general)
-        w.pack(side="left", padx=(0, 10))
-        self.gen_widgets["ylog"] = w
-        tk.Label(gen, text="微分前平滑", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
-        w = ttk.Entry(gen, textvariable=self.gen_vars["smooth"], width=5)
-        w.pack(side="left", padx=(3, 10))
-        self.gen_widgets["smooth"] = w
-        for key in ("offset", "smooth"):
-            self.gen_widgets[key].bind("<Return>", self._commit_general)
-            self.gen_widgets[key].bind("<FocusOut>", self._commit_general)
-        tk.Label(gen, text="電流單位", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
-        w = ttk.Combobox(gen, textvariable=self.gen_vars["unit"], values=list(M.UNIT_CHOICES), state="readonly", width=5)
-        w.pack(side="left", padx=(3, 0))
-        w.bind("<<ComboboxSelected>>", self._on_current_unit)
-        self._apply_current_unit()
-        tk.Label(disp, text="通用設定：每個功能都在這裡，數值依功能各自記住；變灰 = 這個功能沒有這項。"
-                 "平移用 Y 軸單位/條，平滑用點數（0 = 不平滑）", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w",
-                 justify="left", wraplength=T.px(420)).grid(row=6, column=0, columnspan=6, sticky="ew")
 
         btn = tk.Frame(prm, bg=T.CARD)
         btn.pack(side="bottom", fill="x", pady=(8, 0), before=disp)
@@ -600,7 +553,7 @@ class App:
         figf = tk.Frame(vp, bg=T.CARD)
         txtf = tk.Frame(vp, bg=T.CARD)
         vp.add_pane(figf, stretch=True, minsize=T.px(200))
-        vp.add_pane(txtf, stretch=False, minsize=T.px(60))
+        vp.add_pane(txtf, stretch=False, minsize=T.px(110))
         self._right_paned = vp
         self.root.after(400, self._init_sash)
         self.fig = Figure(figsize=(4, 3), layout="constrained")
@@ -644,11 +597,21 @@ class App:
 
         th = tk.Frame(txtf, bg=T.CARD)
         th.pack(fill="x", pady=(6, 2))
-        tk.Label(th, text="≡ 文字結果", bg=T.CARD, fg=T.MUTED, font=T.font(9, "bold")).pack(side="left")
-        self.text = tk.Text(txtf, height=7, font=(T.MONO_FAMILY, 10), wrap="none", bg=T.TEXT_BG,
+        tk.Label(th, text="≡ 文字結果（拖曳上方分隔線可以放大）", bg=T.CARD, fg=T.MUTED,
+                 font=T.font(9, "bold")).pack(side="left")
+        tbox = tk.Frame(txtf, bg=T.CARD)
+        tbox.pack(fill="both", expand=True)
+        self.text = tk.Text(tbox, height=7, font=(T.MONO_FAMILY, 10), wrap="none", bg=T.TEXT_BG,
                             fg=T.TEXT, bd=0, highlightthickness=1, highlightbackground=T.BORDER,
                             padx=10, pady=8)
-        self.text.pack(fill="both", expand=True)
+        tys = ttk.Scrollbar(tbox, orient="vertical", command=self.text.yview)
+        txs = ttk.Scrollbar(tbox, orient="horizontal", command=self.text.xview)
+        self.text.configure(yscrollcommand=tys.set, xscrollcommand=txs.set)
+        self.text.grid(row=0, column=0, sticky="nsew")
+        tys.grid(row=0, column=1, sticky="ns")
+        txs.grid(row=1, column=0, sticky="ew")
+        tbox.rowconfigure(0, weight=1)
+        tbox.columnconfigure(0, weight=1)
         self.text.tag_configure("head", foreground=T.ACCENTS["1D"]["text"], font=(T.FONT_FAMILY, 10, "bold"))
         self.text.tag_configure("err", foreground=T.ERROR)
 
@@ -663,13 +626,17 @@ class App:
                 self._main_paned.set_sash(0, a)
                 self._main_paned.set_sash(1, b)
             h = int(self._mid_paned.winfo_height() or 0)
-            if saved.get("mid"):
-                self._mid_paned.set_sash(0, saved["mid"])
+            if saved.get("mid"):                       # 參數區至少留 320 px（舊版存的位置可能讓參數被擠掉）
+                mid = int(saved["mid"])
+                if h > 500:
+                    mid = min(mid, h - T.px(320))
+                self._mid_paned.set_sash(0, max(mid, T.px(150)))
             elif h > 200:
                 self._mid_paned.set_sash(0, int(h * 0.58))
             h = int(self._right_paned.winfo_height() or 0)
             if saved.get("right"):
-                self._right_paned.set_sash(0, saved["right"])
+                self._right_paned.set_sash(0, min(int(saved["right"]), max(h - T.px(130), T.px(200)) if h > 300
+                                                  else int(saved["right"])))
             elif h > 200:
                 self._right_paned.set_sash(0, int(h * 0.80))
         except Exception:
@@ -791,6 +758,10 @@ class App:
         g = self._general_map(a)
         store = a.store_key
         defs = {q.key: q for q in a.global_params}
+        try:
+            self.gen_widgets["offset"].configure(increment=self._offset_step())
+        except (tk.TclError, AttributeError):
+            pass
         self._gen_loading = True
         try:
             for name, key in g.items():
@@ -811,6 +782,36 @@ class App:
                     self.gen_vars[name].set(self._param_var(store, defs[key]).get())
         finally:
             self._gen_loading = False
+
+    def _wheel_offset(self, event, direction=None):
+        """疊圖平移：滑鼠滾輪一格加減一個「適當的步長」（依目前圖的 Y 範圍）。"""
+        if "disabled" in str(self.gen_widgets["offset"].state()):
+            return "break"
+        d = direction if direction is not None else (1 if getattr(event, "delta", 0) > 0 else -1)
+        step = self._offset_step()
+        try:
+            v = float(self.gen_vars["offset"].get() or 0)
+        except ValueError:
+            v = 0.0
+        self.gen_vars["offset"].set(f"{round(v + d * step, 10):g}")
+        self._commit_general()
+        return "break"
+
+    def _offset_step(self):
+        """Y 範圍的 1/20，取 1、2、5 × 10ⁿ 的整數步長。"""
+        try:
+            ax = self._label_axes()[0]
+            lo, hi = ax.get_ylim()
+            span = abs(hi - lo) / 20
+        except Exception:
+            span = 1.0
+        if not np.isfinite(span) or span <= 0:
+            return 1.0
+        e = 10 ** np.floor(np.log10(span))
+        for m in (1, 2, 5, 10):
+            if span <= m * e:
+                return float(m * e)
+        return float(10 * e)
 
     def _commit_general(self, event=None):
         if getattr(self, "_gen_loading", False):
@@ -1312,9 +1313,9 @@ class App:
                        highlightthickness=0).pack(side="left", padx=(0, 10))
         for key, label in ST.FIELDS:
             tk.Label(bar, text=label, bg=T.SUBTLE, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(6, 3))
-            var = tk.StringVar(value=str(self.plot_style[key]))
+            var = tk.StringVar(value=f"{float(self.plot_style[key]):g}")
             self.style_vars[key] = var
-            ttk.Spinbox(bar, from_=5, to=40, width=3, textvariable=var,
+            ttk.Spinbox(bar, from_=5, to=40, width=4, textvariable=var,
                         command=self._schedule_restyle).pack(side="left", pady=4)
         ttk.Button(bar, text="恢復預設", style="Small.TButton", command=self._reset_style).pack(side="right", padx=6)
         bar2 = tk.Frame(parent, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
@@ -1340,6 +1341,83 @@ class App:
                    command=self.edit_labels).pack(side="right", padx=6, pady=2)
         for var in self.style_vars.values():
             var.trace_add("write", lambda *a: self._schedule_restyle())
+        self._build_general_bar(parent)
+
+    def _build_general_bar(self, parent):
+        """第三列：通用設定（每個功能都在這裡）＋ 座標範圍。太窄時座標範圍自動換到下一行。"""
+        bar = tk.Frame(parent, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
+        bar.pack(fill="x")
+        g1 = tk.Frame(bar, bg=T.SUBTLE)
+        g2 = tk.Frame(bar, bg=T.SUBTLE)
+
+        def lab(master, text, bold=False, padx=(8, 3)):
+            tk.Label(master, text=text, bg=T.SUBTLE, fg=T.MUTED, font=T.font(9, "bold" if bold else "normal")).pack(
+                side="left", padx=padx)
+        lab(g1, "通用設定", True, (8, 8))
+        self.gen_vars = dict(offset=tk.StringVar(), ylog=tk.BooleanVar(), smooth=tk.StringVar(),
+                             unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")))
+        self.gen_widgets = {}
+        lab(g1, "疊圖平移")
+        w = ttk.Spinbox(g1, textvariable=self.gen_vars["offset"], width=8, from_=-1e9, to=1e9, increment=1,
+                        command=self._commit_general)
+        w.pack(side="left", pady=3)
+        w.bind("<MouseWheel>", self._wheel_offset)
+        w.bind("<Button-4>", lambda e: self._wheel_offset(e, +1))
+        w.bind("<Button-5>", lambda e: self._wheel_offset(e, -1))
+        self.gen_widgets["offset"] = w
+        tk.Label(g1, text="/條", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        w = ttk.Checkbutton(g1, text="Y 軸 log", variable=self.gen_vars["ylog"], command=self._commit_general)
+        w.pack(side="left", padx=(12, 0))
+        self.gen_widgets["ylog"] = w
+        lab(g1, "微分前平滑", padx=(12, 3))
+        w = ttk.Spinbox(g1, textvariable=self.gen_vars["smooth"], width=4, from_=0, to=201, increment=2,
+                        command=self._commit_general)
+        w.pack(side="left")
+        self.gen_widgets["smooth"] = w
+        tk.Label(g1, text="點", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        for key in ("offset", "smooth"):
+            self.gen_widgets[key].bind("<Return>", self._commit_general)
+            self.gen_widgets[key].bind("<FocusOut>", self._commit_general)
+        lab(g1, "電流單位", padx=(12, 3))
+        w = ttk.Combobox(g1, textvariable=self.gen_vars["unit"], values=list(M.UNIT_CHOICES), state="readonly",
+                         width=5, font=T.font(9))
+        w.pack(side="left")
+        w.bind("<<ComboboxSelected>>", self._on_current_unit)
+        self._apply_current_unit()
+
+        lab(g2, "座標範圍", True, (8, 6))
+        self.range_vars = {}
+        for axis in ("x", "y"):
+            tk.Label(g2, text=axis.upper(), bg=T.SUBTLE, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
+            for end in ("lo", "hi"):
+                var = tk.StringVar()
+                e = ttk.Entry(g2, textvariable=var, width=7)
+                e.pack(side="left", pady=3)
+                e.bind("<Return>", lambda ev: self._set_range_from_row())
+                self.range_vars[(axis, end)] = var
+                if end == "lo":
+                    tk.Label(g2, text="~", bg=T.SUBTLE, fg=T.MUTED).pack(side="left")
+        ttk.Button(g2, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left", padx=(6, 0))
+        ttk.Button(g2, text="自動", style="Small.TButton",
+                   command=lambda: self._set_range_from_row(clear=True)).pack(side="left", padx=(4, 6))
+        self._gen_wrapped = None
+
+        def fit(event=None):
+            need = int(g1.winfo_reqwidth() or 0) + int(g2.winfo_reqwidth() or 0) + T.px(20)
+            wrap = int(bar.winfo_width() or 0) < need
+            if wrap == self._gen_wrapped:
+                return
+            self._gen_wrapped = wrap
+            g1.grid(row=0, column=0, sticky="w")
+            g2.grid(row=1 if wrap else 0, column=0 if wrap else 1, sticky="w", padx=(0 if wrap else T.px(16), 0))
+        bar.bind("<Configure>", fit)
+        fit()
+        tip = ("通用設定：數值依功能各自記住（例如 IV 的平移是 mV、dV/dI 是 Ω），變灰 = 這個功能沒有。"
+               "疊圖平移可以用滑鼠滾輪調整；要單獨移動某一條，在逐筆設定表改「平移（這一筆）」。"
+               "座標範圍是第 1 張圖的顯示範圍（只填一邊也可以），每張子圖分別設定在「✎ 標題、軸標籤與範圍」。")
+        info = tk.Label(g1, text="ⓘ", bg=T.SUBTLE, fg=T.FAINT, font=T.font(10), cursor="question_arrow")
+        info.pack(side="left", padx=(10, 0))
+        Tooltip(info, tip)
 
     def _read_style(self):
         st = {"grid": bool(self.style_vars["grid"].get()), "layout": self.style_vars["layout"].get()}
@@ -3408,6 +3486,7 @@ class App:
             self._apply_fallback_log(a)
             self._apply_ranges(a)
             self._refresh_range_row(a)
+            self._bind_general(a)
             self._collect_draggables()
             self._plot_need = self._panel_need()
             self._layout_plot()

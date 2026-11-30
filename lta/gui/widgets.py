@@ -408,3 +408,52 @@ class Paned(tk.PanedWindow):
                 self.sash_place(i, x, int(pos))
         except (tk.TclError, TypeError, ValueError):
             pass
+
+
+class Tooltip:
+    """滑鼠停在元件上 0.6 秒顯示說明。"""
+
+    def __init__(self, widget, text, wrap=480):
+        self.widget, self.text, self.wrap = widget, text, wrap
+        self.win = None
+        self.job = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, event=None):
+        self._cancel()
+        self.job = self.widget.after(600, self._show)
+
+    def _cancel(self):
+        if self.job is not None:
+            try:
+                self.widget.after_cancel(self.job)
+            except Exception:
+                pass
+            self.job = None
+
+    def _show(self):
+        self.job = None
+        if self.win is not None:
+            return
+        try:
+            x = self.widget.winfo_rootx() + 12
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+            self.win = tk.Toplevel(self.widget)
+            self.win.wm_overrideredirect(True)
+            self.win.wm_geometry(f"+{x}+{y}")
+            tk.Label(self.win, text=self.text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
+                     wraplength=T.px(self.wrap), relief="solid", borderwidth=1, padx=8, pady=5).pack()
+        except Exception:
+            self.win = None
+
+    def _hide(self, event=None):
+        self._cancel()
+        if self.win is not None:
+            try:
+                self.win.destroy()
+            except Exception:
+                pass
+            self.win = None
+

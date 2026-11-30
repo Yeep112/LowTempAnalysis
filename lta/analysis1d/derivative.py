@@ -1,10 +1,12 @@
 """微分：I→V 為 dV/dI（Ω），V→I 為 dI/dV（S）；也可以畫倒數（例如 V→I 的 dV/dI）。"""
 import numpy as np
 
-from ..core.registry import P, Result, analysis
+from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
 from ._common import (LAYOUTS, METHODS, PREFIXES, curves_of, axis_scale, make_axes, finish,
                       compute_derivative, derivative_label)
+
+from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
 
 DIRECTIONS = ["dY/dX（I→V 為 dV/dI、V→I 為 dI/dV）", "dX/dY（倒數）"]
 
@@ -49,11 +51,12 @@ def transform(d, sd):
     return d / sd
 
 
-@analysis("1D", "微分 dV/dI · dI/dV", group="常用", icon="∂", order=20, params=[
+@analysis("1D", "微分 dV/dI · dI/dV", group="常用", icon="∂", order=20, item_defaults=_offset_defaults, params=[
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),
     *DERIV_PARAMS,
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
+    ITEM_OFFSET,
 ], help="相鄰點差分 = notebook 做法；Savitzky-Golay = 先平滑再微分，雜訊較小。")
 def derivative(fig, items, p):
     curves = curves_of(items)
@@ -65,7 +68,7 @@ def derivative(fig, items, p):
     for k, (it, (x, d), ax) in enumerate(zip(items, ders, axes)):
         if ax is None or not len(x):
             continue
-        off = k * p["offset"] if overlay else 0.0
+        off = item_value(p, "item_offset", it, k * p["offset"]) if overlay else 0.0
         ax.plot(x / sx, transform(d, sd) + off, color=it.color, label=it.label, lw=1.2)
         if not overlay:
             ax.set_title(it.label, fontsize=9)

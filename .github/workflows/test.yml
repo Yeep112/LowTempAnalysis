@@ -35,6 +35,21 @@ jobs:
       - name: 自我測試（含軟體視窗）
         if: ${{ !matrix.bat }}
         run: python -m lta selftest
+      - name: 介面截圖（檢查文字有沒有被切掉）
+        if: ${{ runner.os == 'Windows' && !matrix.bat }}
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "無法改解析度：$_" }
+          python -m lta screenshot shots/1366x768 --size 1366x768
+          python -m lta screenshot shots/1920x1050 --size 1920x1050
+          python -m lta screenshot shots/1366x768_125 --size 1366x768 --scale 1.25
+      - name: 上傳截圖
+        if: ${{ always() && runner.os == 'Windows' && !matrix.bat }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots/
+          if-no-files-found: ignore
       - name: 自我測試：中文 Windows（cp950）+ run_analysis.bat
         if: ${{ matrix.bat }}
         shell: cmd
