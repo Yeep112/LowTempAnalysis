@@ -764,6 +764,8 @@ class App:
             pass
         self._gen_loading = True
         try:
+            if "offset_auto" in self.gen_widgets:
+                self.gen_widgets["offset_auto"].state(["!disabled"] if g["offset"] else ["disabled"])
             for name, key in g.items():
                 w = self.gen_widgets[name]
                 if key is None:
@@ -1317,10 +1319,127 @@ class App:
         self._style_toggle.configure(text="▴ 收起樣式列" if opened else "▾ 圖表樣式、圖的大小")
 
     def _toggle_style_rows(self):
+        """收起 / 展開樣式列；依功能各自記住（例如色圖展開、曲線收起）。"""
         self._set_style_rows(not getattr(self, "_style_rows_open", True))
-        self.gui_settings["style_rows_open"] = self._style_rows_open
+        a = self.current.get(self.category)
+        by = self.gui_settings.setdefault("style_rows_by", {})
+        if a is not None:
+            by[a.name] = self._style_rows_open
+        self.gui_settings["style_rows_open"] = self._style_rows_open      # 還沒設定過的功能用最後一次的選擇
         ST.save_settings(self.gui_settings)
         self._schedule_layout() if hasattr(self, "_schedule_layout") else None
+
+    def _apply_style_rows_for(self, a):
+        if not hasattr(self, "_style_rows") or a is None:
+            return
+        want = (self.gui_settings.get("style_rows_by") or {}).get(a.name)
+        if want is None:
+            want = self.gui_settings.get("style_rows_open", getattr(self, "_style_rows_open", True))
+        if bool(want) != getattr(self, "_style_rows_open", True):
+            self._set_style_rows(bool(want))
+            self._schedule_layout() if hasattr(self, "_schedule_layout") else None
+
+    # ---------------------------------------------------------------- 一鍵自動平移
+    @staticmethod
+    def _curve_lines(fig, n):
+        """圖裡前 n 條曲線（第一張非色條的子圖、有名字的線）。"""
+        cbars = ST.colorbar_axes(fig)
+        for ax in fig.axes:
+            if ax in cbars:
+                continue
+            lines = [ln for ln in ax.lines if not str(ln.get_label()).startswith("_") and len(ln.get_xdata()) > 3]
+            if lines:
+                return ax, lines[:n]
+        return None, []
+
+    @staticmethod
+    def _offset_for(lines, xlim=None, offsets=None):
+        """曲線依序往上平移 k × d 時，剛好不重疊的 d（再留 5% 高度的空隙；忽略最尖的 0.5% 點）。
+        offsets：每條目前已經加上的平移（會先扣掉）。"""
+        import numpy as np
+        segs = []
+        for k, ln in enumerate(lines):
+            x = np.asarray(ln.get_xdata(), float)
+            y = np.asarray(ln.get_ydata(), float) - (offsets[k] if offsets else 0.0)
+            ok = np.isfinite(x) & np.isfinite(y)
+            if xlim is not None:
+                lo, hi = min(xlim), max(xlim)
+                ok &= (x >= lo) & (x <= hi)
+            if ok.sum() >= 2:
+                segs.append(y[ok])
+        if len(segs) < 2:
+            return None
+        # 用 0.5% / 99.5% 分位數代替最大 / 最小：幾個雜訊尖峰不會讓平移量變得超大
+        top = [float(np.percentile(sg, 99.5)) for sg in segs]
+        bot = [float(np.percentile(sg, 0.5)) for sg in segs]
+        need = max(top[k] - bot[k + 1] for k in range(len(segs) - 1))
+        gap = 0.05 * float(np.median([t - b for t, b in zip(top, bot)]))
+        d = max(need + gap, 0.0)
+        return float(f"{d:.3g}") if d else 0.0
+
+    def auto_offset(self):
+        """⇕ 自動：算出讓曲線剛好不重疊的疊圖平移量。"""
+        a = self.current.get(self.category)
+        g = self._general_map(a) if a is not None else {}
+        if a is None or not g.get("offset"):
+            self.status("這個功能沒有疊圖平移", "warn")
+            return
+        items = list(self.last_items or [])
+        if len(items) < 2:
+            self.status("至少要畫兩條曲線才需要平移", "warn")
+            return
+        defs = {q.key: q for q in a.global_params}
+        xlim = None
+        cur_ax, _ = self._curve_lines(self.fig, len(items))
+        if cur_ax is not None:
+            if cur_ax.get_yscale() == "log":
+                self.status("Y 軸是 log 時不能用加法平移；請先關掉 Y 軸 log", "warn")
+                return
+            xlim = cur_ax.get_xlim()                    # 只看目前顯示的範圍（縮放、座標範圍）
+        d = None
+        if a.compute is None:                          # 不平移重畫一次（在背景的圖上，不影響畫面）
+            try:
+                from matplotlib.figure import Figure
+                params = dict(self._params())
+                params[g["offset"]] = 0.0
+                if "item_offset" in params:
+                    params["item_offset"] = {}
+                tmp = Figure(figsize=(6, 4))
+                a.func(tmp, items, params)
+                _, lines = self._curve_lines(tmp, len(items))
+                d = self._offset_for(lines, xlim)
+            except Exception:
+                traceback.print_exc()
+                d = None
+        if d is None and cur_ax is not None:           # 退而求其次：扣掉目前的平移後估算
+            try:
+                cur = float(self._param_var(a.store_key, defs[g["offset"]]).get() or 0)
+            except (TypeError, ValueError):
+                cur = 0.0
+            _, lines = self._curve_lines(self.fig, len(items))
+            d = self._offset_for(lines, xlim, [k * cur for k in range(len(lines))])
+        if d is None:
+            self.status("找不到可以計算的曲線", "warn")
+            return
+        # 逐筆平移會蓋過整體平移 → 清掉選取 run 的逐筆平移（可以 Ctrl+Z 復原）
+        cleared = 0
+        if any(q.key == "item_offset" for q in a.per_item_params):
+            vals = self.per_run.get(a.store_key, {}).get("item_offset", {})
+            ids = {int(it.run_id) for it in items}
+            self._begin_group()
+            for rid in list(vals):
+                if rid in ids:
+                    self._set_raw(a.store_key, "item_offset", rid, "")
+                    cleared += 1
+            self._end_group()
+            if cleared:
+                self._save_per_run()
+                self._refresh_item_table()
+        self.gen_vars["offset"].set(f"{d:g}")
+        self._commit_general()
+        self._schedule_plot(delay=50)
+        self.status(f"自動平移：每條 {d:g}（Y 軸單位）" + (f"，已清除 {cleared} 筆逐筆平移（Ctrl+Z 可復原）" if cleared else ""),
+                    "ok")
 
     def _build_style_bar(self, parent):
         """圖上方的三列：圖表樣式、多張圖與圖的大小、通用設定與座標範圍。
@@ -1395,6 +1514,11 @@ class App:
         w.bind("<Button-5>", lambda e: self._wheel_offset(e, -1))
         self.gen_widgets["offset"] = w
         tk.Label(g, text="/條", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        w = ttk.Button(g, text="⇕ 自動", style="Small.TButton", command=self.auto_offset)
+        w.pack(side="left", padx=(6, 0))
+        self.gen_widgets["offset_auto"] = w
+        Tooltip(w, "依每條曲線的高度算出剛好不重疊的平移量（只看目前顯示的 X 範圍；忽略最尖的 0.5% 雜訊尖峰），"
+                   "並清除逐筆平移（Ctrl+Z 可復原）")
         g = bar3.group()
         w = ttk.Checkbutton(g, text="Y 軸 log", variable=self.gen_vars["ylog"], command=self._commit_general)
         w.pack(side="left")
@@ -2139,6 +2263,7 @@ class App:
         self.prm_title.configure(text=a.name)
         self._refresh_range_row(a)
         self._bind_general(a)
+        self._apply_style_rows_for(a)
         extra = [] if a.multi else ["一次分析一筆（多選時用第一筆）"]
         if a.modes is not None:
             extra.append(f"支援：{a.modes_text}")
