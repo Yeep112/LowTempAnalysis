@@ -386,3 +386,7 @@ for row in F.summary():
 - 原本 dV/dI 圖有幾處 x 軸標成 nA，實際單位是 μA，已修正。
 - 最後一格（`R_DC1_d`）用到未定義的變數，沒有移植。
 - `pyppt`（貼到 PowerPoint）沒有移植；結果統一存成圖檔與 `index.html`。
+
+## 授權
+
+MIT License（見 [LICENSE](LICENSE)）：任何人都可以自由使用、修改、再發佈（包含商業用途），只要保留著作權與授權聲明；軟體不提供任何保證。
