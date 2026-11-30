@@ -95,6 +95,17 @@ def main(out_dir, size="1366x768", scale=None):
                 app.plot()
                 _wait_plot(root, app)
                 shot("1D_曲線_自動平移")
+                app.stack_var.set("由高溫往上")      # 反向疊 + 曲線旁標溫度
+                app._on_stack_dir()
+                app.endlab_var.set(True)
+                app._on_end_labels()
+                _wait_plot(root, app)
+                shot("1D_曲線_標溫度_高溫往上")
+                app.stack_var.set("由低溫往上")
+                app._on_stack_dir()
+                app.endlab_var.set(False)
+                app._on_end_labels()
+                _wait_plot(root, app)
         app._toggle_style_rows()                       # 樣式列收起來的樣子
         _pump(root, app, 0.8)
         shot("樣式列收起")

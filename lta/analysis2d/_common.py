@@ -166,10 +166,51 @@ def color_limits(Z, mode, vmin=0.0, vmax=1.0):
     return float(vmin), float(vmax)
 
 
+def _even(v):
+    """等間距（容許 2% 誤差）的單調數列 → 回傳間距；否則 None。"""
+    v = np.asarray(v, float)
+    if len(v) < 2 or not np.isfinite(v).all():
+        return None
+    d = np.diff(v)
+    if not (np.all(d > 0) or np.all(d < 0)):
+        return None
+    step = (v[-1] - v[0]) / (len(v) - 1)
+    return step if np.allclose(d, step, rtol=0.02, atol=0) else None
+
+
+def regular_grid(X, Y):
+    """X、Y 是不是規則網格（慢軸、快軸都等間距、每一列的快軸都一樣）。是 → (xs, ys, dx, dy)。"""
+    try:
+        xs, ys = np.asarray(X[:, 0], float), np.asarray(Y[0, :], float)
+        dx, dy = _even(xs), _even(ys)
+        if dx is None or dy is None:
+            return None
+        if np.nanmax(np.abs(np.asarray(Y, float) - ys[None, :])) > 0.1 * abs(dy):
+            return None
+        if np.nanmax(np.abs(np.asarray(X, float) - xs[:, None])) > 0.1 * abs(dx):
+            return None
+        return xs, ys, dx, dy
+    except (IndexError, ValueError, TypeError):
+        return None
+
+
 def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
-    """畫色圖並掛上給滑鼠讀值用的資料。"""
-    mesh = ax.pcolormesh(X, Y, Z, cmap=cmap, shading="auto", vmin=vlim[0], vmax=vlim[1],
-                         rasterized=True)
+    """畫色圖並掛上給滑鼠讀值用的資料。
+    規則網格用 imshow（大色圖畫、縮放、重畫快約 5 倍），不規則的才用 pcolormesh。"""
+    reg = regular_grid(X, Y)
+    if reg is not None:
+        xs, ys, dx, dy = reg
+        Zp = np.asarray(Z, float)
+        if dx < 0:                                      # 由大往小掃 → 翻過來，軸的方向維持由小到大
+            xs, Zp, dx = xs[::-1], Zp[::-1], -dx
+        if dy < 0:
+            ys, Zp, dy = ys[::-1], Zp[:, ::-1], -dy
+        mesh = ax.imshow(Zp.T, origin="lower", aspect="auto", interpolation="nearest", cmap=cmap,
+                         vmin=vlim[0], vmax=vlim[1],
+                         extent=(xs[0] - dx / 2, xs[-1] + dx / 2, ys[0] - dy / 2, ys[-1] + dy / 2))
+    else:
+        mesh = ax.pcolormesh(X, Y, Z, cmap=cmap, shading="auto", vmin=vlim[0], vmax=vlim[1],
+                             rasterized=True)
     mesh.lta_grid = (X[:, 0], Y[0, :], Z, zlabel)
     ax.grid(False)
     cb = fig.colorbar(mesh, ax=ax, pad=0.02)

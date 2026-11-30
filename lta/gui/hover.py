@@ -82,7 +82,7 @@ class Hover:
     def lookup(self, ax, event):
         """回傳 (x, y, 文字) 或 None。"""
         # 色圖
-        for coll in ax.collections:
+        for coll in list(ax.collections) + list(ax.images):
             grid = getattr(coll, "lta_grid", None)
             if grid is not None:
                 X, Y, Z, zlabel = grid
@@ -158,6 +158,6 @@ class Hover:
         ann.set_va("top" if top else "bottom")
         ann.set_text(text)
         ann.set_visible(True)
-        has_grid = any(getattr(c, "lta_grid", None) is not None for c in ax.collections)
+        has_grid = any(getattr(c, "lta_grid", None) is not None for c in list(ax.collections) + list(ax.images))
         dot.set_data([] if has_grid else [x], [] if has_grid else [y])
         self._blit()

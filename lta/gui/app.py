@@ -79,6 +79,7 @@ class SmoothCanvas(FigureCanvasTkAgg):
 LEGENDS = ["溫度 (run)", "溫度", "run", "實驗描述"]
 CMAP_CHOICES = ["自動", "turbo", "viridis", "plasma", "coolwarm", "tab10", "tab20", "jet"]
 SORTS = ["溫度", "run"]
+STACK_DIRS = ["由低溫往上", "由高溫往上"]
 CATS = ["1D", "2D"]
 ASSETS = os.path.join(TOOL_ROOT, "assets")
 
@@ -766,6 +767,9 @@ class App:
         try:
             if "offset_auto" in self.gen_widgets:
                 self.gen_widgets["offset_auto"].state(["!disabled"] if g["offset"] else ["disabled"])
+            for extra in ("stack_dir", "end_labels"):
+                if extra in self.gen_widgets:
+                    self.gen_widgets[extra].state(["!disabled"] if g["offset"] else ["disabled"])
             for name, key in g.items():
                 w = self.gen_widgets[name]
                 if key is None:
@@ -1122,7 +1126,7 @@ class App:
                     h.set_alpha(0.25 if off else 1.0)
                 except Exception:
                     pass
-        if changed and rescale and not any(getattr(c, "lta_grid", None) is not None for c in ax.collections):
+        if changed and rescale and not any(getattr(c, "lta_grid", None) is not None for c in list(ax.collections) + list(ax.images)):
             ax.relim(visible_only=True)
             ax.autoscale_view()
             self._home_limits[ax] = (ax.get_xlim(), ax.get_ylim())
@@ -1339,6 +1343,69 @@ class App:
             self._set_style_rows(bool(want))
             self._schedule_layout() if hasattr(self, "_schedule_layout") else None
 
+    # ---------------------------------------------------------------- 疊圖方向、曲線旁標溫度
+    def _on_stack_dir(self, event=None):
+        self.gui_settings["stack_dir"] = self.stack_var.get()
+        ST.save_settings(self.gui_settings)
+        self.status(f"疊圖方向：{self.stack_var.get()}", "ok")
+        if self.tree.selection():
+            self.plot()
+
+    def _on_end_labels(self):
+        self.gui_settings["end_labels"] = bool(self.endlab_var.get())
+        ST.save_settings(self.gui_settings)
+        if self.tree.selection():
+            self.plot()
+
+    def _apply_end_labels(self, a, items, fig=None):
+        """疊圖時在每條曲線右端寫溫度（字依高度錯開，不會疊在一起），並收起圖例。"""
+        fig = fig or self.fig
+        if not self.gui_settings.get("end_labels") or not self._general_map(a).get("offset"):
+            return
+        import numpy as np
+        ax, lines = self._curve_lines(fig, len(items))
+        lines = [ln for ln in lines if ln.get_visible()]
+        if ax is None or len(lines) < 2:
+            return
+        names = {}
+        for i, it in enumerate(items):
+            T_K = getattr(getattr(it, "info", None), "T_K", None)
+            txt = fmt_T(T_K) if T_K is not None else it.label
+            names[it.label] = txt
+            if i < len(lines) and lines[i].get_label() not in names:
+                names[lines[i].get_label()] = txt
+        lo, hi = sorted(ax.get_xlim())
+        ends = []
+        for ln in lines:
+            x = np.asarray(ln.get_xdata(), float)
+            y = np.asarray(ln.get_ydata(), float)
+            ok = np.isfinite(x) & np.isfinite(y) & (x >= lo) & (x <= hi)
+            if not ok.any():
+                continue
+            k = np.flatnonzero(ok)[np.argmax(x[ok])]
+            ends.append([ln, x[k], y[k]])
+        if len(ends) < 2:
+            return
+        fs = float(self.plot_style.get("legend", 8) or 8)
+        try:
+            disp = ax.transData.transform([(e[1], e[2]) for e in ends])[:, 1]
+        except Exception:
+            disp = np.zeros(len(ends))
+        gap = fs * 1.25 * fig.dpi / 72                          # 字的高度（像素）
+        order = np.argsort(disp)
+        placed = disp.copy()
+        for i in range(1, len(order)):
+            prev, cur = order[i - 1], order[i]
+            placed[cur] = max(placed[cur], placed[prev] + gap)
+        for (ln, xe, ye), d0, d1 in zip(ends, disp, placed):
+            ann = ax.annotate(names.get(ln.get_label(), ln.get_label()), (xe, ye),
+                              xytext=(5, (d1 - d0) * 72 / fig.dpi), textcoords="offset points",
+                              color=ln.get_color(), fontsize=fs, va="center", ha="left", annotation_clip=False)
+            ann.lta_endlabel = True
+        leg = ax.get_legend()
+        if leg is not None:
+            leg.remove()
+
     # ---------------------------------------------------------------- 一鍵自動平移
     @staticmethod
     def _curve_lines(fig, n):
@@ -1517,12 +1584,26 @@ class App:
         w = ttk.Button(g, text="⇕ 自動", style="Small.TButton", command=self.auto_offset)
         w.pack(side="left", padx=(6, 0))
         self.gen_widgets["offset_auto"] = w
+        g = bar3.group()
+        self.stack_var = tk.StringVar(value=self.gui_settings.get("stack_dir", STACK_DIRS[0]))
+        w = ttk.Combobox(g, textvariable=self.stack_var, values=STACK_DIRS, state="readonly", width=10, font=T.font(9))
+        w.pack(side="left")
+        w.bind("<<ComboboxSelected>>", self._on_stack_dir)
+        self.gen_widgets["stack_dir"] = w
+        Tooltip(w, "疊圖的方向：由低溫往上 = 最低溫在最下面；由高溫往上 = 最高溫在最下面。"
+                   "排序選 run 時是 run 由小 / 由大往上。不用重新排序資料，顏色也不會變")
         Tooltip(w, "依每條曲線的高度算出剛好不重疊的平移量（只看目前顯示的 X 範圍；忽略最尖的 0.5% 雜訊尖峰），"
                    "並清除逐筆平移（Ctrl+Z 可復原）")
         g = bar3.group()
         w = ttk.Checkbutton(g, text="Y 軸 log", variable=self.gen_vars["ylog"], command=self._commit_general)
         w.pack(side="left")
         self.gen_widgets["ylog"] = w
+        self.endlab_var = tk.BooleanVar(value=bool(self.gui_settings.get("end_labels", False)))
+        w = ttk.Checkbutton(g, text="曲線旁標溫度", variable=self.endlab_var, command=self._on_end_labels)
+        w.pack(side="left", padx=(10, 0))
+        self.gen_widgets["end_labels"] = w
+        Tooltip(w, "在每條曲線右端寫溫度（例如 1.6 K），並收起圖例；沒有溫度的 run 寫圖例上的名字。"
+                   "只用在疊圖（有疊圖平移的功能）")
         g = bar3.group()
         lab(g, "微分前平滑")
         w = ttk.Spinbox(g, textvariable=self.gen_vars["smooth"], width=4, from_=0, to=201, increment=2,
@@ -3442,6 +3523,8 @@ class App:
                 color = cmap(0.05 + 0.9 * k / max(n - 1, 1)) if n > 1 else cmap(0.25)
             color = self.run_colors.get(info.run_id, color)
             items.append(Item(self._get_ds(info.run_id), self._label(info), color))
+        if self.gui_settings.get("stack_dir") == STACK_DIRS[1]:
+            items.reverse()                  # 由高溫往上：最高溫在最下面（顏色仍跟著原本的順序）
         return items
 
     def _label(self, info):
@@ -3644,6 +3727,7 @@ class App:
             ST.apply_style(self.fig, self.plot_style)
             self._apply_fallback_log(a)
             self._apply_ranges(a)
+            self._apply_end_labels(a, items)
             self._refresh_range_row(a)
             self._bind_general(a)
             self._collect_draggables()
@@ -4037,6 +4121,7 @@ class App:
             ST.apply_style(fig, self.plot_style)
             self._apply_fallback_log(a, fig)
             self._apply_ranges(a, fig)
+            self._apply_end_labels(a, self.last_items, fig)
             if res.on_click:
                 h = self._wrap_click(res.on_click, tb, win._lta_hover)
                 for ev in self._click_events(res.on_click):

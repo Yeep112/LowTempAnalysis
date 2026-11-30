@@ -72,7 +72,7 @@ def apply_style(fig, st):
             continue
         if not ax.axison:
             continue
-        is_map = any(getattr(c, "lta_grid", None) is not None for c in ax.collections)
+        is_map = any(getattr(c, "lta_grid", None) is not None for c in list(ax.collections) + list(ax.images))
         ax.grid(bool(st["grid"]) and not is_map)
         ax.xaxis.label.set_size(st["xlabel"])
         ax.yaxis.label.set_size(st["ylabel"])
