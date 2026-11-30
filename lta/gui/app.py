@@ -53,7 +53,7 @@ class FitToolbar(NavigationToolbar2Tk):
 
     def home(self, *args):
         self._on_home()
-from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip
+from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow
 
 
 class SmoothCanvas(FigureCanvasTkAgg):
@@ -377,7 +377,7 @@ class App:
                        selectcolor=T.HEADER_2, activebackground=T.HEADER, activeforeground=T.HEADER_TEXT,
                        font=T.font(10), bd=0, highlightthickness=0).pack(side="left", padx=(10, 0))
 
-    KINDS = [("1D", "1D 曲線", "1D"), ("2D:field", "2D ⊗ 磁場", "2D"), ("2D:gate", "2D ⚡ 電場", "2D"),
+    KINDS = [("1D", "1D 曲線", "1D"), ("2D:field", "2D 磁場", "2D"), ("2D:gate", "2D 電場", "2D"),
              ("2D:none", "2D 其他", "2D")]
 
     def _build_left(self, parent):
@@ -1303,121 +1303,122 @@ class App:
             pass
 
     def _build_style_bar(self, parent):
-        """圖表樣式列：格線、字體大小（改了立刻套用，不重新計算）。"""
-        bar = tk.Frame(parent, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
-        bar.pack(fill="x", pady=(8, 0))
-        tk.Label(bar, text="圖表樣式", bg=T.SUBTLE, fg=T.MUTED, font=T.font(9, "bold")).pack(side="left", padx=(8, 10))
+        """圖上方的三列：圖表樣式、多張圖與圖的大小、通用設定與座標範圍。
+        每一列都會自動換行：視窗太窄時後面的項目換到下一行，不會被切掉。"""
+        def bar_flow():
+            fr = Flow(parent, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
+            fr.pack(fill="x")
+            return fr
+
+        def lab(master, text, bold=False, fg=None):
+            tk.Label(master, text=text, bg=T.SUBTLE, fg=fg or T.MUTED,
+                     font=T.font(9, "bold" if bold else "normal")).pack(side="left", padx=(0, 4))
+
+        # ---- 第一列：圖表樣式
+        bar = bar_flow()
+        bar.pack_configure(pady=(8, 0))
+        g = bar.group()
+        lab(g, "圖表樣式", True)
         self.style_vars = {"grid": tk.BooleanVar(value=bool(self.plot_style["grid"]))}
-        tk.Checkbutton(bar, text="格線", variable=self.style_vars["grid"], bg=T.SUBTLE, fg=T.TEXT,
+        tk.Checkbutton(g, text="格線", variable=self.style_vars["grid"], bg=T.SUBTLE, fg=T.TEXT,
                        activebackground=T.SUBTLE, selectcolor=T.FIELD, font=T.font(9), bd=0,
-                       highlightthickness=0).pack(side="left", padx=(0, 10))
+                       highlightthickness=0).pack(side="left")
         for key, label in ST.FIELDS:
-            tk.Label(bar, text=label, bg=T.SUBTLE, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(6, 3))
+            g = bar.group()
+            lab(g, label)
             var = tk.StringVar(value=f"{float(self.plot_style[key]):g}")
             self.style_vars[key] = var
-            ttk.Spinbox(bar, from_=5, to=40, width=4, textvariable=var,
-                        command=self._schedule_restyle).pack(side="left", pady=4)
-        ttk.Button(bar, text="恢復預設", style="Small.TButton", command=self._reset_style).pack(side="right", padx=6)
-        bar2 = tk.Frame(parent, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
-        bar2.pack(fill="x")
-        tk.Label(bar2, text="多張圖", bg=T.SUBTLE, fg=T.MUTED, font=T.font(9, "bold")).pack(side="left", padx=(8, 6))
+            ttk.Spinbox(g, from_=5, to=40, width=4, textvariable=var, command=self._schedule_restyle).pack(side="left")
+        g = bar.group(right=True)
+        ttk.Button(g, text="恢復預設", style="Small.TButton", command=self._reset_style).pack(side="left")
+
+        # ---- 第二列：多張圖、圖的大小
+        bar2 = bar_flow()
+        g = bar2.group()
+        lab(g, "多張圖", True)
         self.style_vars["layout"] = tk.StringVar(value=self.plot_style.get("layout", ST.LAYOUTS[0]))
-        ttk.Combobox(bar2, textvariable=self.style_vars["layout"], values=ST.LAYOUTS, state="readonly",
-                     width=18, font=T.font(9)).pack(side="left", pady=3)
-        tk.Label(bar2, text="圖的大小", bg=T.SUBTLE, fg=T.MUTED, font=T.font(9, "bold")).pack(side="left", padx=(14, 6))
+        ttk.Combobox(g, textvariable=self.style_vars["layout"], values=ST.LAYOUTS, state="readonly",
+                     width=18, font=T.font(9)).pack(side="left")
+        g = bar2.group()
+        lab(g, "圖的大小", True)
         self.style_vars["size_mode"] = tk.StringVar(value=self.plot_style.get("size_mode", ST.SIZE_MODES[0]))
-        ttk.Combobox(bar2, textvariable=self.style_vars["size_mode"], values=ST.SIZE_MODES, state="readonly",
-                     width=9, font=T.font(9)).pack(side="left", pady=3)
+        ttk.Combobox(g, textvariable=self.style_vars["size_mode"], values=ST.SIZE_MODES, state="readonly",
+                     width=9, font=T.font(9)).pack(side="left")
+        g = bar2.group()
         for key, label in (("fig_w", "寬"), ("fig_h", "高")):
-            tk.Label(bar2, text=label, bg=T.SUBTLE, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(8, 3))
+            lab(g, label)
             var = tk.StringVar(value=str(int(self.plot_style.get(key, ST.DEFAULT_STYLE[key]))))
             self.style_vars[key] = var
-            ttk.Spinbox(bar2, from_=300, to=6000, increment=50, width=5, textvariable=var,
-                        command=self._schedule_restyle).pack(side="left")
-        tk.Label(bar2, text="px", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
-        ttk.Button(bar2, text="用目前大小", style="Small.TButton",
-                   command=self._freeze_size).pack(side="left", padx=(8, 0), pady=2)
-        ttk.Button(bar2, text="✎ 標題、軸標籤與範圍", style="Small.TButton",
-                   command=self.edit_labels).pack(side="right", padx=6, pady=2)
+            ttk.Spinbox(g, from_=300, to=6000, increment=50, width=5, textvariable=var,
+                        command=self._schedule_restyle).pack(side="left", padx=(0, 6))
+        tk.Label(g, text="px", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left")
+        g = bar2.group()
+        ttk.Button(g, text="用目前大小", style="Small.TButton", command=self._freeze_size).pack(side="left")
+        g = bar2.group(right=True)
+        ttk.Button(g, text="✎ 標題、軸標籤與範圍", style="Small.TButton", command=self.edit_labels).pack(side="left")
         for var in self.style_vars.values():
             var.trace_add("write", lambda *a: self._schedule_restyle())
-        self._build_general_bar(parent)
 
-    def _build_general_bar(self, parent):
-        """第三列：通用設定（每個功能都在這裡）＋ 座標範圍。太窄時座標範圍自動換到下一行。"""
-        bar = tk.Frame(parent, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
-        bar.pack(fill="x")
-        g1 = tk.Frame(bar, bg=T.SUBTLE)
-        g2 = tk.Frame(bar, bg=T.SUBTLE)
-
-        def lab(master, text, bold=False, padx=(8, 3)):
-            tk.Label(master, text=text, bg=T.SUBTLE, fg=T.MUTED, font=T.font(9, "bold" if bold else "normal")).pack(
-                side="left", padx=padx)
-        lab(g1, "通用設定", True, (8, 8))
+        # ---- 第三列：通用設定（每個功能都在這裡）＋ 座標範圍
+        bar3 = bar_flow()
         self.gen_vars = dict(offset=tk.StringVar(), ylog=tk.BooleanVar(), smooth=tk.StringVar(),
                              unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")))
         self.gen_widgets = {}
-        lab(g1, "疊圖平移")
-        w = ttk.Spinbox(g1, textvariable=self.gen_vars["offset"], width=8, from_=-1e9, to=1e9, increment=1,
+        g = bar3.group()
+        lab(g, "通用設定", True)
+        lab(g, "疊圖平移")
+        w = ttk.Spinbox(g, textvariable=self.gen_vars["offset"], width=8, from_=-1e9, to=1e9, increment=1,
                         command=self._commit_general)
-        w.pack(side="left", pady=3)
+        w.pack(side="left")
         w.bind("<MouseWheel>", self._wheel_offset)
         w.bind("<Button-4>", lambda e: self._wheel_offset(e, +1))
         w.bind("<Button-5>", lambda e: self._wheel_offset(e, -1))
         self.gen_widgets["offset"] = w
-        tk.Label(g1, text="/條", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
-        w = ttk.Checkbutton(g1, text="Y 軸 log", variable=self.gen_vars["ylog"], command=self._commit_general)
-        w.pack(side="left", padx=(12, 0))
+        tk.Label(g, text="/條", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        g = bar3.group()
+        w = ttk.Checkbutton(g, text="Y 軸 log", variable=self.gen_vars["ylog"], command=self._commit_general)
+        w.pack(side="left")
         self.gen_widgets["ylog"] = w
-        lab(g1, "微分前平滑", padx=(12, 3))
-        w = ttk.Spinbox(g1, textvariable=self.gen_vars["smooth"], width=4, from_=0, to=201, increment=2,
+        g = bar3.group()
+        lab(g, "微分前平滑")
+        w = ttk.Spinbox(g, textvariable=self.gen_vars["smooth"], width=4, from_=0, to=201, increment=2,
                         command=self._commit_general)
         w.pack(side="left")
         self.gen_widgets["smooth"] = w
-        tk.Label(g1, text="點", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        tk.Label(g, text="點", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
         for key in ("offset", "smooth"):
             self.gen_widgets[key].bind("<Return>", self._commit_general)
             self.gen_widgets[key].bind("<FocusOut>", self._commit_general)
-        lab(g1, "電流單位", padx=(12, 3))
-        w = ttk.Combobox(g1, textvariable=self.gen_vars["unit"], values=list(M.UNIT_CHOICES), state="readonly",
+        g = bar3.group()
+        lab(g, "電流單位")
+        w = ttk.Combobox(g, textvariable=self.gen_vars["unit"], values=list(M.UNIT_CHOICES), state="readonly",
                          width=5, font=T.font(9))
         w.pack(side="left")
         w.bind("<<ComboboxSelected>>", self._on_current_unit)
         self._apply_current_unit()
-
-        lab(g2, "座標範圍", True, (8, 6))
-        self.range_vars = {}
-        for axis in ("x", "y"):
-            tk.Label(g2, text=axis.upper(), bg=T.SUBTLE, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
-            for end in ("lo", "hi"):
-                var = tk.StringVar()
-                e = ttk.Entry(g2, textvariable=var, width=7)
-                e.pack(side="left", pady=3)
-                e.bind("<Return>", lambda ev: self._set_range_from_row())
-                self.range_vars[(axis, end)] = var
-                if end == "lo":
-                    tk.Label(g2, text="~", bg=T.SUBTLE, fg=T.MUTED).pack(side="left")
-        ttk.Button(g2, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left", padx=(6, 0))
-        ttk.Button(g2, text="自動", style="Small.TButton",
-                   command=lambda: self._set_range_from_row(clear=True)).pack(side="left", padx=(4, 6))
-        self._gen_wrapped = None
-
-        def fit(event=None):
-            need = int(g1.winfo_reqwidth() or 0) + int(g2.winfo_reqwidth() or 0) + T.px(20)
-            wrap = int(bar.winfo_width() or 0) < need
-            if wrap == self._gen_wrapped:
-                return
-            self._gen_wrapped = wrap
-            g1.grid(row=0, column=0, sticky="w")
-            g2.grid(row=1 if wrap else 0, column=0 if wrap else 1, sticky="w", padx=(0 if wrap else T.px(16), 0))
-        bar.bind("<Configure>", fit)
-        fit()
         tip = ("通用設定：數值依功能各自記住（例如 IV 的平移是 mV、dV/dI 是 Ω），變灰 = 這個功能沒有。"
                "疊圖平移可以用滑鼠滾輪調整；要單獨移動某一條，在逐筆設定表改「平移（這一筆）」。"
                "座標範圍是第 1 張圖的顯示範圍（只填一邊也可以），每張子圖分別設定在「✎ 標題、軸標籤與範圍」。")
-        info = tk.Label(g1, text="ⓘ", bg=T.SUBTLE, fg=T.FAINT, font=T.font(10), cursor="question_arrow")
-        info.pack(side="left", padx=(10, 0))
+        info = tk.Label(g, text="ⓘ", bg=T.SUBTLE, fg=T.FAINT, font=T.font(10), cursor="question_arrow")
+        info.pack(side="left", padx=(8, 0))
         Tooltip(info, tip)
+        g = bar3.group()
+        lab(g, "座標範圍", True)
+        self.range_vars = {}
+        for axis in ("x", "y"):
+            tk.Label(g, text=axis.upper(), bg=T.SUBTLE, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
+            for end in ("lo", "hi"):
+                var = tk.StringVar()
+                e = ttk.Entry(g, textvariable=var, width=7)
+                e.pack(side="left")
+                e.bind("<Return>", lambda ev: self._set_range_from_row())
+                self.range_vars[(axis, end)] = var
+                if end == "lo":
+                    tk.Label(g, text="~", bg=T.SUBTLE, fg=T.MUTED).pack(side="left")
+        g = bar3.group()
+        ttk.Button(g, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left")
+        ttk.Button(g, text="自動", style="Small.TButton",
+                   command=lambda: self._set_range_from_row(clear=True)).pack(side="left", padx=(4, 0))
 
     def _read_style(self):
         st = {"grid": bool(self.style_vars["grid"].get()), "layout": self.style_vars["layout"].get()}

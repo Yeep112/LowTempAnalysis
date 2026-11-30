@@ -126,7 +126,7 @@ class Analysis:
     def conditions_text(self):
         if self.conditions is None:
             return "所有外加條件"
-        return "、".join(f"{CONDITIONS[c]['icon']} {CONDITIONS[c]['short']}" for c in self.conditions
+        return "、".join(f"{CONDITIONS[c]['icon']} {CONDITIONS[c]['short']}".strip() for c in self.conditions
                         if c in CONDITIONS)
 
     @property

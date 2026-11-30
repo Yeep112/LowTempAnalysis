@@ -49,7 +49,7 @@ _UNIT_SYMBOL = {"A": "I", "V": "V", "T": "B", "K": "T", "deg": "θ", "Hz": "f", 
 # 外加條件：磁場 / 電場（閘極）/ 無外加 —— 介面用它把資料與功能分成三大類
 # ---------------------------------------------------------------------------
 CONDITIONS = {
-    "field": dict(icon="⊗", short="磁場", label="磁場 B"),
+    "field": dict(icon="", short="磁場", label="磁場 B"),
     "gate":  dict(icon="⚡", short="電場", label="電場（閘極電壓 Vg）"),
     "none":  dict(icon="○", short="無外加", label="無外加（只有溫度等）"),
 }

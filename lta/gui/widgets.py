@@ -457,3 +457,70 @@ class Tooltip:
                 pass
             self.win = None
 
+
+
+class Flow(tk.Frame):
+    """會自動換行的一列：放不下時，後面的群組換到下一行（不會被切掉）。
+    用法：g = flow.group(); 在 g 裡 pack 標籤與元件。right=True 的群組靠右（同一行放得下時）。"""
+
+    def __init__(self, parent, bg, gap=None, pady=None, **kw):
+        super().__init__(parent, bg=bg, **kw)
+        self.bg = bg
+        self.gap = T.px(10) if gap is None else gap
+        self.vpad = T.px(3) if pady is None else pady
+        self.groups = []
+        self._last = None
+        self.bind("<Configure>", lambda e: self.reflow())
+
+    def group(self, right=False):
+        g = tk.Frame(self, bg=self.bg)
+        self.groups.append((g, right))
+        self.after_idle(self.reflow)
+        return g
+
+    def reflow(self, event=None):
+        try:
+            width = int(self.winfo_width())
+        except (tk.TclError, TypeError, ValueError):
+            return
+        if width <= 1:
+            width = int(self.winfo_reqwidth() or 600) if isinstance(self.winfo_reqwidth(), int) else 600
+        sizes = []
+        for g, right in self.groups:
+            try:
+                sizes.append((int(g.winfo_reqwidth()), int(g.winfo_reqheight())))
+            except (tk.TclError, TypeError, ValueError):
+                sizes.append((100, 24))
+        key = (width, tuple(sizes))
+        if key == self._last:
+            return
+        self._last = key
+        rows, row, x = [], [], self.gap // 2
+        for (g, right), (w, h) in zip(self.groups, sizes):
+            if row and x + w > width - self.gap // 2:
+                rows.append(row)
+                row, x = [], self.gap // 2
+            row.append((g, right, w, h, x))
+            x += w + self.gap
+        if row:
+            rows.append(row)
+        y = self.vpad
+        for row in rows:
+            rh = max(h for _, _, _, h, _ in row)
+            right_items = [it for it in row if it[1]]
+            rx = width - self.gap // 2
+            for g, right, w, h, x in reversed(right_items):
+                rx -= w
+                if rx < x:
+                    rx = x
+                g.place(x=rx, y=y + (rh - h) // 2)
+                rx -= self.gap
+            for g, right, w, h, x in row:
+                if not right:
+                    g.place(x=x, y=y + (rh - h) // 2)
+            y += rh + self.vpad
+        try:
+            if int(self.cget("height") or 0) != y:
+                self.configure(height=y)
+        except (tk.TclError, TypeError, ValueError):
+            pass
