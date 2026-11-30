@@ -89,6 +89,12 @@ def main(out_dir, size="1366x768", scale=None):
             app.plot()
             _wait_plot(root, app)
             shot(name)
+            if name == "1D_曲線":                    # ⇕ 自動平移後的樣子
+                app.auto_offset()
+                _pump(root, app, 0.3)
+                app.plot()
+                _wait_plot(root, app)
+                shot("1D_曲線_自動平移")
         app._toggle_style_rows()                       # 樣式列收起來的樣子
         _pump(root, app, 0.8)
         shot("樣式列收起")
