@@ -6222,9 +6222,23 @@ class App:
             pass
 
     def _set_hint(self, text):
+        """圖上方的提示：只顯示第一句（最多約兩行，不把圖擠小），完整內容在滑鼠提示。"""
+        self._hint_full = text or ""
+        if not getattr(self, "_hint_tip", None):
+            self._hint_tip = Tooltip(self.plot_hint, lambda: self._hint_full or "")
         try:
             if text:
-                self.plot_hint.configure(text="💡 " + text, fg=T.ACCENTS[self.category]["text"])
+                short = text
+                for sep in ("。", "；", "\n"):
+                    i = short.find(sep)
+                    if 0 < i < len(short) - 1:
+                        short = short[:i + (1 if sep == "。" else 0)]
+                        break
+                if len(short) > 72:
+                    short = short[:70] + "…"
+                if short != text:
+                    short += "（滑鼠移上來看完整說明）"
+                self.plot_hint.configure(text=T.cjk_wrap("💡 " + short), fg=T.ACCENTS[self.category]["text"])
                 self.plot_hint.pack(fill="x")
             else:
                 self.plot_hint.pack_forget()
