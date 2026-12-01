@@ -44,6 +44,10 @@ jobs:
           python -m lta screenshot shots/1366x768 --size 1366x768 --print-b64
           python -m lta screenshot shots/1920x1050 --size 1920x1050 --print-b64
           python -m lta screenshot shots/1366x768_125 --size 1366x768 --scale 1.25 --print-b64
+      - name: 介面操作效能（模擬操作、找卡頓；只是量測，不影響結果）
+        if: ${{ !matrix.bat }}
+        continue-on-error: true
+        run: python -m lta perf --size 1366x768 --scale 1.25
       - name: 上傳截圖
         if: ${{ always() && runner.os == 'Windows' && !matrix.bat }}
         uses: actions/upload-artifact@v4

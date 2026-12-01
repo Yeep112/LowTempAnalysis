@@ -715,7 +715,7 @@ class App:
             tk.Label(g, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
             cb = ttk.Combobox(g, textvariable=var, values=ch, state="readonly", width=w)
             cb.pack(side="left")
-            cb.bind("<<ComboboxSelected>>", lambda e: self._schedule_plot())
+            cb.bind("<<ComboboxSelected>>", lambda e: self._schedule_plot(20))
         self.autoplot_var = tk.BooleanVar(value=True)
         g = disp.group()
         ttk.Checkbutton(g, text="自動重畫", variable=self.autoplot_var).pack(side="left")
@@ -1568,6 +1568,36 @@ class App:
         pw = int(int(self.plot_style.get("panel_w", 520)) * T.PX)       # 設定值以 100% 大小為準
         ph = int(int(self.plot_style.get("panel_h", 380)) * T.PX)
         return (cols * pw if cols > 1 else 0, rows * ph if rows > 1 else 0)
+
+    def _draw_now(self):
+        """畫圖到畫面上，而且只畫一次：先把圖的大小對齊畫布（不等 0.15 秒的延遲），畫完取消已經排隊的重畫。"""
+        c = self.canvas
+        w = c.get_tk_widget()
+        job = getattr(c, "_resize_job", None)
+        if job is not None:
+            try:
+                w.after_cancel(job)
+            except Exception:
+                pass
+            c._resize_job = None
+        try:
+            ww, hh = int(w.winfo_width()), int(w.winfo_height())
+            fw, fh = (c.figure.get_size_inches() * c.figure.dpi).tolist()
+            if ww > 20 and hh > 20 and (abs(fw - ww) > 1 or abs(fh - hh) > 1):
+                if hasattr(c, "_resize_figure_for_canvas_size"):
+                    c._resize_figure_for_canvas_size(ww, hh)
+                else:                                   # 舊版 matplotlib
+                    FigureCanvasTkAgg.resize(c, type("E", (), {"width": ww, "height": hh})())
+        except Exception:
+            pass
+        c.draw()
+        jid = getattr(c, "_idle_draw_id", None)
+        if jid:
+            try:
+                c._tkcanvas.after_cancel(jid)
+            except Exception:
+                pass
+            c._idle_draw_id = None
 
     def _after_resize_redraw(self):
         """大小改變後（等畫布調整完）重新排版重畫。"""
@@ -3198,7 +3228,7 @@ class App:
         self._update_feature_compat()
         self._refresh_item_table()
         fast, self._nav_fast = getattr(self, "_nav_fast", False), False
-        self._schedule_plot(120 if fast else 300)       # 鍵盤切換時反應快一點；按住不放時只畫最後一筆
+        self._schedule_plot(120 if fast else 150)       # 按住 ↓ 或拖曳選取時只畫最後一筆；點一下 0.15 秒內就畫
 
     def _update_feature_compat(self):
         infos = self._selected_infos()
@@ -3537,7 +3567,7 @@ class App:
         self._schedule_view_save()
         self._fill_rail()
         self._build_params()
-        self._schedule_plot()
+        self._schedule_plot(20)                         # 點功能是一次動作：馬上畫（以前等 0.3 秒）
 
     def _build_params(self):
         for w in self.param_frame.winfo_children():
@@ -6059,9 +6089,12 @@ class App:
                 self._show_fixes(self._hint_fixes(a, items))
             if self._draw_on or time.time() - t_draw > 0.3:
                 self._draw_progress(0.8, "繪圖中… 畫到畫面上")
-            self.canvas.draw()
+            self._draw_now()                              # 只畫一次（以前畫好又因為大小同步再畫一次）
             self._home_limits = self._remember_view()
-            self._fit_view()
+            try:
+                self.toolbar.update()
+            except Exception:
+                pass
             if partial:
                 return
             self.result, self.last_items = res, items
