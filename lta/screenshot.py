@@ -148,6 +148,7 @@ def main(out_dir, size="1366x768", scale=None):
         app._toggle_style_rows()
 
         from .gui import guide as G                  # 說明：Ctrl+K 搜尋、流程範本
+        app.probe_bar.select("4")                       # 前面最後是 2 點的截圖，切回 4 點
         app.kind_bar.select("1D")                       # 一鍵解決：參數格式不對 → 標紅 + 恢復預設值
         _pump(root, app, 0.3)
         G.goto_feature(app, "電阻 R（直線擬合）vs T")
