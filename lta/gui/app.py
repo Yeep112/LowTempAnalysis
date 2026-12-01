@@ -1944,6 +1944,16 @@ class App:
         self.log_btn = tk.Label(bar, text="🕘 最近改的設定", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], cursor="hand2",
                                 font=T.font(9, "underline"))
         self.log_btn.pack(side="right", padx=(6, 6))
+        self.sb_redo = tk.Label(bar, text="↷ 重做", bg=T.CARD, fg=T.FAINT, cursor="hand2", font=T.font(9))
+        self.sb_redo.pack(side="right", padx=(2, 2))
+        self.sb_redo.bind("<Button-1>", lambda e: self.redo())
+        self.sb_undo = tk.Label(bar, text="↶ 復原", bg=T.CARD, fg=T.FAINT, cursor="hand2", font=T.font(9))
+        self.sb_undo.pack(side="right", padx=(6, 2))
+        self.sb_undo.bind("<Button-1>", lambda e: self.undo())
+        Tooltip(self.sb_undo, lambda: ("Ctrl+Z 復原：" + self._describe(self._history[-1])) if self._history
+                else "沒有可以復原的動作")
+        Tooltip(self.sb_redo, lambda: ("Ctrl+Y 重做：" + self._describe(self._redo[-1])) if self._redo
+                else "沒有可以重做的動作")
         self.log_btn.bind("<Button-1>", lambda e: self.show_setting_log())
         Tooltip(self.log_btn, "列出最近改過的設定，點「改回」或「回到這之前」就能跳回去")
         self.progress_lab = tk.Label(bar, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9))
@@ -3435,7 +3445,10 @@ class App:
         if self._loading_params:
             self._param_last[(store, prm.key)] = val
             return
-        self._log_setting(store, prm, self._param_last.get((store, prm.key)), val)
+        old_val = self._param_last.get((store, prm.key))
+        self._log_setting(store, prm, old_val, val)
+        if not self._undoing:
+            self._push_param_history(store, prm, old_val, val)
         self._param_last[(store, prm.key)] = val
         if a_cur is not None and store == a_cur.store_key and prm.kind in ("bool", "choice"):
             self._refresh_active(a_cur)
@@ -3581,10 +3594,40 @@ class App:
         group, self._history_group = self._history_group, None
         self._push_history(group)
 
-    @staticmethod
-    def _describe(changes):
-        st, key, rid, old, new = changes[0]
+    def _push_param_history(self, store, prm, old, new):
+        """一般設定（勾選框、下拉選單、輸入框）也放進 Ctrl+Z 的復原紀錄。連續打字合併成一步。"""
+        if old is None or old == new:
+            return
+        change = ("__param__", store, prm.key, old, new)
+        if getattr(self, "_history_group", None) is not None:
+            self._history_group.append(change)
+            return
+        now = time.time()
+        last = self._history[-1] if self._history else None
+        lp = getattr(self, "_last_param_push", None)
+        if (last and len(last) == 1 and last[0][0] == "__param__" and last[0][1:3] == (store, prm.key)
+                and prm.kind not in ("bool", "choice") and lp and lp[0] == (store, prm.key) and now - lp[1] < 3):
+            merged = ("__param__", store, prm.key, last[0][3], new)
+            if merged[3] == merged[4]:
+                self._history.pop()
+            else:
+                self._history[-1] = [merged]
+            self._redo.clear()
+            self._update_undo_buttons()
+        else:
+            self._push_history([change])
+        self._last_param_push = ((store, prm.key), now)
+
+    def _describe(self, changes):
+        c = changes[0]
         more = f"（共 {len(changes)} 項）" if len(changes) > 1 else ""
+        if c[0] == "__param__":
+            _, store, key, old, new = c
+            a = self._analysis_by_store(store)
+            prm = next((q for q in (a.params if a else []) if q.key == key), None)
+            label = self._re_short.sub("", prm.label).strip() if prm else key
+            return f"{label}：{self._fmt_val(old)} → {self._fmt_val(new)}{more}"
+        st, key, rid, old, new = c
         return f"run {rid} {key}：{old or '（預設）'} → {new or '（預設）'}{more}"
 
     def _focus_is_text(self):
@@ -3616,18 +3659,40 @@ class App:
         return "break"
 
     def _apply_changes(self, changes, undo):
+        params = [c for c in changes if c[0] == "__param__"]
+        if params:                                         # 一般設定：先切到那個功能（看得到改了什麼）
+            a = self._analysis_by_store(params[0][1])
+            if a is not None and a.name != self.current[self.category].name:
+                from .guide import goto_feature
+                goto_feature(self, a.name)
         self._undoing = True
         try:
-            for st, key, rid, old, new in (reversed(changes) if undo else changes):
-                self._set_raw(st, key, rid, old if undo else new, record=False)
+            for c in (reversed(changes) if undo else changes):
+                if c[0] == "__param__":
+                    _, store, key, old, new = c
+                    var = self.param_vars.get(store, {}).get(key)
+                    if var is not None:
+                        var.set(old if undo else new)
+                else:
+                    st, key, rid, old, new = c
+                    self._set_raw(st, key, rid, old if undo else new, record=False)
         finally:
             self._undoing = False
+        if params:
+            self._refresh_active()
         self._save_per_run()
         self._refresh_item_table()
         self._update_undo_buttons()
         self._schedule_plot(delay=30)
 
     def _update_undo_buttons(self):
+        for name, stack in (("sb_undo", self._history), ("sb_redo", self._redo)):
+            lab = getattr(self, name, None)
+            if lab is not None:
+                try:
+                    lab.configure(fg=T.ACCENTS[self.category]["text"] if stack else T.FAINT)
+                except (tk.TclError, KeyError):
+                    pass
         for name, stack in (("undo_btn", self._history), ("redo_btn", self._redo)):
             b = getattr(self, name, None)
             if b is None:
@@ -5075,7 +5140,7 @@ class App:
         log = self._setting_log
         last = log[-1] if log else None
         if (last and last["store"] == store and last["key"] == prm.key and prm.kind not in ("bool", "choice")
-                and now - last["t"] < 3 and not self._restoring):
+                and now - last["t"] < 3 and not self._restoring and not self._undoing and not last.get("restore")):
             last["new"], last["t"] = new, now          # 連續打字：合併成一筆
             if last["new"] == last["old"]:
                 log.pop()
@@ -5084,7 +5149,8 @@ class App:
             log.append(dict(t=now, store=store, name=a.name if a else store,
                             title=a.title(self.probe) if a else store,
                             key=prm.key, label=self._re_short.sub("", prm.label).strip() or prm.label,
-                            old=old, new=new, kind=prm.kind, restore=self._restoring))
+                            old=old, new=new, kind=prm.kind,
+                            restore=("Ctrl+Z" if self._undoing else self._restoring)))
             del log[:-80]
         try:
             n = len(log)
@@ -5110,6 +5176,7 @@ class App:
         if a is not None and a.name != self.current[self.category].name:
             goto_feature(self, a.name)
         self._restoring = True
+        self._begin_group()                                # 一次改回好幾個 = Ctrl+Z 一步
         try:
             for (store, key), v in values.items():
                 var = self.param_vars.get(store, {}).get(key)
@@ -5117,6 +5184,7 @@ class App:
                     var.set(v)
         finally:
             self._restoring = False
+            self._end_group()
         self._refresh_active()
         if self._plot_job is not None:                     # 改值時排的重畫取消，直接畫一次
             try:
@@ -5208,7 +5276,8 @@ class App:
             left.pack(side="left", fill="x", expand=True, padx=8, pady=4)
             when = time.strftime("%H:%M:%S", time.localtime(e["t"]))
             feat = e["title"] + ("" if e["name"] == cur_name else "　（另一個功能）")
-            tk.Label(left, text=f"{when}　{feat}" + ("　↶ 改回" if e.get("restore") else ""), bg=T.CARD, fg=T.FAINT,
+            tag = {"Ctrl+Z": "　↶ 復原 / 重做"}.get(e.get("restore"), "　↶ 改回" if e.get("restore") else "")
+            tk.Label(left, text=f"{when}　{feat}{tag}", bg=T.CARD, fg=T.FAINT,
                      font=T.font(8), anchor="w").pack(fill="x")
             tk.Label(left, text=f"{e['label']}：{self._fmt_val(e['old'])} → {self._fmt_val(e['new'])}", bg=T.CARD,
                      fg=T.TEXT, font=T.font(10), anchor="w", justify="left", wraplength=T.px(420)).pack(fill="x")
