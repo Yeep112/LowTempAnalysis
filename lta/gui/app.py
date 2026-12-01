@@ -873,7 +873,7 @@ class App:
         self._schedule_layout() if hasattr(self, "_plot_win") else None
 
     def toggle_text(self):
-        self._rows_manual_t = time.time()
+        self._rows_manual = True
         if getattr(self, "_focus", None):
             self.toggle_focus()
             if self._text_open:
@@ -968,6 +968,7 @@ class App:
             pass
         if self.gui_settings.get("left_rail") and not self._left_rail:
             self._set_left_rail(True)
+        self.root.after(2600, self._guard_plot_space)   # 視窗排好之後檢查一次：圖太矮就先收起樣式列
         if (self.gui_settings.get("ai_enabled") and self.gui_settings.get("ai_consent")
                 and not os.environ.get("LTA_SELFTEST") and self._ai is None):
             self.start_ai()                            # 上次關掉軟體時 AI 連線是開的 → 照樣開（狀態列看得到）
@@ -1590,7 +1591,7 @@ class App:
         now = time.time()
         if now - self.__dict__.setdefault("_t_start", now) < 2.0:          # 剛開啟、視窗還在排版
             return
-        if now - getattr(self, "_rows_manual_t", 0) < 3.0:                # 剛手動展開：照你的意思
+        if getattr(self, "_rows_manual", False):        # 你自己展開的：照你的意思（換功能後才會再自動）
             return
         try:
             h = int(self.plot_host.winfo_height())
@@ -1598,7 +1599,7 @@ class App:
                 return
         except (tk.TclError, TypeError, ValueError):
             return
-        if h <= 1 or h >= T.px(190):
+        if h >= T.px(190):                 # h = 1 代表圖整個被擠掉了（也要處理）
             return
         changed = []
         if self._rows_open:
@@ -1744,7 +1745,7 @@ class App:
         self._schedule_layout() if hasattr(self, "_schedule_layout") else None
 
     def _toggle_row(self, key):
-        self._rows_manual_t = time.time()
+        self._rows_manual = True
         if getattr(self, "_focus", None):
             self.toggle_focus()                            # 專注模式中按樣式按鈕 → 先回到一般畫面
         rows = set(self._rows_open)
@@ -1754,13 +1755,14 @@ class App:
 
     def _toggle_style_rows(self):
         """全部收起 / 全部展開；依功能各自記住（例如色圖展開、曲線收起）。"""
-        self._rows_manual_t = time.time()
+        self._rows_manual = True
         self._set_style_rows(set() if self._rows_open else {"style", "size", "general"})
         self._remember_rows()
 
     def _apply_style_rows_for(self, a):
         if not hasattr(self, "_style_rows") or a is None or getattr(self, "_focus", None):
             return
+        self._rows_manual = False
         want = (self.gui_settings.get("style_rows_by") or {}).get(a.name)
         if want is None:
             want = self.gui_settings.get("style_rows_open", sorted(getattr(self, "_rows_open", set())))
