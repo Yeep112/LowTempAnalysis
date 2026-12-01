@@ -200,6 +200,10 @@ class App:
         self._compute_job = None
         self._history, self._redo = [], []
         self._undoing = False
+        self._setting_log = []          # 最近改過的設定（🕘 狀態列）：dict(t, store, name, key, label, old, new, kind)
+        self._param_last = {}           # (store, key) -> 上一次的值（記錄改之前是什麼）
+        self._restoring = False
+        self._draw_est = {}             # 功能名稱 -> 上次畫圖花的秒數（決定要不要先顯示進度條）
         self._legdrag = None
         self._suspend = False
         self._gen = 0
@@ -660,6 +664,13 @@ class App:
             pass
         self.toolbar.update()
         self.toolbar.pack(side="top", fill="x")
+        # 畫圖進度：圖上方一條細的進度條（平常是空白，不會讓圖跳動）＋工具列右邊的文字
+        self.draw_bar = tk.Canvas(figf, height=T.px(4), bg=T.CARD, highlightthickness=0, bd=0)
+        self.draw_bar.pack(side="top", fill="x")
+        self.draw_lab = tk.Label(self.toolbar, text="", bg=tb_bg, fg=T.ACCENTS["1D"]["text"], font=T.font(9, "bold"))
+        self.draw_lab.pack(side="right", padx=8)
+        self._draw_anim = None
+        self._draw_on = False
         host.pack(side="top", fill="both", expand=True)
         self.hover = Hover(self.canvas)
         self.canvas.mpl_connect("button_press_event", self._drag_press)
@@ -1921,6 +1932,11 @@ class App:
                  anchor="w").pack(side="left", fill="x", expand=True)
         from .. import __version__
         tk.Label(bar, text=f"v{__version__}", bg=T.CARD, fg=T.FAINT, font=T.font(8, "bold")).pack(side="right", padx=(4, 10))
+        self.log_btn = tk.Label(bar, text="🕘 最近改的設定", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], cursor="hand2",
+                                font=T.font(9, "underline"))
+        self.log_btn.pack(side="right", padx=(6, 6))
+        self.log_btn.bind("<Button-1>", lambda e: self.show_setting_log())
+        Tooltip(self.log_btn, "列出最近改過的設定，點「改回」或「回到這之前」就能跳回去")
         self.progress_lab = tk.Label(bar, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9))
         self.progress_bar = ttk.Progressbar(bar, length=160, mode="determinate")
         self.cancel_btn = tk.Label(bar, text="✕ 取消", bg=T.CARD, fg=T.ERROR,
@@ -3381,6 +3397,7 @@ class App:
                 var = tk.StringVar(value=str(prm.default) if saved is None else str(saved))
             var.trace_add("write", lambda *x, st=store, q=prm, v=var: self._on_param_change(st, q, v))
             vars_[prm.key] = var
+            self._param_last[(store, prm.key)] = var.get()
         return var
 
     @staticmethod
@@ -3407,7 +3424,10 @@ class App:
                 and hasattr(self, "gen_vars") and prm.key in (self._general_hidden(a_cur) | {"_ylog"})):
             self._bind_general(a_cur)            # 例如復原（Ctrl+Z）時，通用設定那一列跟著更新
         if self._loading_params:
+            self._param_last[(store, prm.key)] = val
             return
+        self._log_setting(store, prm, self._param_last.get((store, prm.key)), val)
+        self._param_last[(store, prm.key)] = val
         if a_cur is not None and store == a_cur.store_key and prm.kind in ("bool", "choice"):
             self._refresh_active(a_cur)
         saved = self.saved_params.setdefault(store, {})
@@ -4968,6 +4988,231 @@ class App:
         print(tb, file=sys.stderr)
         self._show_error(job["a"], err, tb)
 
+    # ---------------------------------------------------------------- 圖上方的細進度條
+    def _draw_progress(self, frac, text="", background=False):
+        """frac = 0–1（None = 不知道多久，來回跑）。background = 背景計算（介面沒卡住，可以有動畫）。"""
+        try:
+            self._draw_on = True
+            self._draw_frac = frac
+            acc = T.ACCENTS[self.category]
+            self.draw_lab.configure(text="⏳ " + text, fg=acc["text"])
+            self._paint_draw_bar()
+            if frac is None and background and self._draw_anim is None:
+                self._draw_tick(0)
+            if not background:
+                self.draw_bar.update_idletasks()        # 主執行緒馬上要開始畫圖：先把進度條畫出來
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _paint_draw_bar(self, phase=None):
+        c = self.draw_bar
+        c.delete("all")
+        w = max(c.winfo_width(), 1)
+        h = max(c.winfo_height(), 1)
+        acc = T.ACCENTS[self.category]
+        c.create_rectangle(0, 0, w, h, fill=acc["soft"], width=0)
+        frac = getattr(self, "_draw_frac", None)
+        if frac is None:                                  # 不知道要多久：一小段來回跑
+            ph = phase if phase is not None else 0
+            x = (ph % 100) / 100 * (w + w * 0.25) - w * 0.25
+            c.create_rectangle(x, 0, x + w * 0.25, h, fill=acc["main"], width=0)
+        else:
+            c.create_rectangle(0, 0, w * max(0.0, min(frac, 1.0)), h, fill=acc["main"], width=0)
+
+    def _draw_tick(self, phase):
+        if not self._draw_on or getattr(self, "_draw_frac", 0) is not None:
+            self._draw_anim = None
+            return
+        try:
+            self._paint_draw_bar(phase)
+            self._draw_anim = self.root.after(40, lambda: self._draw_tick(phase + 3))
+        except tk.TclError:
+            self._draw_anim = None
+
+    def _draw_done(self):
+        self._draw_on = False
+        try:
+            if self._draw_anim is not None:
+                self.root.after_cancel(self._draw_anim)
+            self._draw_anim = None
+            self.draw_bar.delete("all")
+            self.draw_lab.configure(text="")
+        except (tk.TclError, AttributeError):
+            pass
+
+    # ---------------------------------------------------------------- 🕘 最近改的設定
+    @staticmethod
+    def _fmt_val(v):
+        if v is True:
+            return "打勾"
+        if v is False:
+            return "取消"
+        t = str(v)
+        if not t.strip():
+            return "（空白）"
+        return t if len(t) <= 24 else t[:23] + "…"
+
+    def _analysis_by_store(self, store):
+        for lst in self.analyses.values():
+            for x in lst:
+                if x.store_key == store:
+                    return x
+        return None
+
+    def _log_setting(self, store, prm, old, new):
+        if old is None or old == new:
+            return
+        now = time.time()
+        log = self._setting_log
+        last = log[-1] if log else None
+        if (last and last["store"] == store and last["key"] == prm.key and prm.kind not in ("bool", "choice")
+                and now - last["t"] < 3 and not self._restoring):
+            last["new"], last["t"] = new, now          # 連續打字：合併成一筆
+            if last["new"] == last["old"]:
+                log.pop()
+        else:
+            a = self._analysis_by_store(store)
+            log.append(dict(t=now, store=store, name=a.name if a else store,
+                            title=a.title(self.probe) if a else store,
+                            key=prm.key, label=self._re_short.sub("", prm.label).strip() or prm.label,
+                            old=old, new=new, kind=prm.kind, restore=self._restoring))
+            del log[:-80]
+        try:
+            n = len(log)
+            self.log_btn.configure(text=f"🕘 最近改的設定（{n}）" if n else "🕘 最近改的設定")
+        except (tk.TclError, AttributeError):
+            pass
+        win = getattr(self, "_log_win", None)
+        if win is not None and not self._restoring:
+            try:
+                if win.winfo_exists():
+                    self._fill_setting_log()
+            except tk.TclError:
+                pass
+
+    def _current_value(self, e):
+        var = self.param_vars.get(e["store"], {}).get(e["key"])
+        return None if var is None else var.get()
+
+    def _apply_setting_values(self, values, name, note):
+        """values = {(store, key): 值}；先切到那個功能，再一次改好、重畫。"""
+        from .guide import goto_feature
+        a = self._analysis_by_store(next(iter(values))[0]) if values else None
+        if a is not None and a.name != self.current[self.category].name:
+            goto_feature(self, a.name)
+        self._restoring = True
+        try:
+            for (store, key), v in values.items():
+                var = self.param_vars.get(store, {}).get(key)
+                if var is not None and var.get() != v:
+                    var.set(v)
+        finally:
+            self._restoring = False
+        self._refresh_active()
+        if self._plot_job is not None:                     # 改值時排的重畫取消，直接畫一次
+            try:
+                self.root.after_cancel(self._plot_job)
+            except Exception:
+                pass
+            self._plot_job = None
+        self.plot()
+        self.status(note, "ok")
+        if getattr(self, "_log_win", None) is not None:
+            try:
+                self._fill_setting_log()
+            except tk.TclError:
+                pass
+
+    def revert_setting(self, idx):
+        """改回：只把這一個設定改回改之前的值。"""
+        e = self._setting_log[idx]
+        self._apply_setting_values({(e["store"], e["key"]): e["old"]}, e["name"],
+                                   f"已改回：{e['label']} = {self._fmt_val(e['old'])}（可以在 🕘 再改回來）")
+
+    def revert_to_before(self, idx):
+        """回到這之前：這一筆和之後改的設定全部回到這一筆改之前的樣子。"""
+        vals = {}
+        for e in reversed(self._setting_log[idx:]):         # 從最新往回：最早的那一筆的「改之前」會留下
+            vals[(e["store"], e["key"])] = e["old"]
+        n = len(self._setting_log) - idx
+        e0 = self._setting_log[idx]
+        self._apply_setting_values(vals, e0["name"],
+                                   f"已回到「{e0['label']}」改之前（共 {len(vals)} 個設定、{n} 次修改）")
+
+    def show_setting_log(self):
+        old = getattr(self, "_log_win", None)
+        try:
+            if old is not None and old.winfo_exists():
+                old.lift()
+                self._fill_setting_log()
+                return old
+        except tk.TclError:
+            pass
+        win = tk.Toplevel(self.root)
+        win.title("🕘 最近改的設定")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        self._log_win = win
+        head = tk.Frame(win, bg=T.CARD)
+        head.pack(fill="x", padx=12, pady=(10, 4))
+        tk.Label(head, text="🕘 最近改的設定（新的在上面）", bg=T.CARD, fg=T.ACCENTS[self.category]["text"],
+                 font=T.font(11, "bold")).pack(side="left")
+        ttk.Button(head, text="清空紀錄", style="Ghost.TButton",
+                   command=lambda: (self._setting_log.clear(), self._fill_setting_log(),
+                                    self.log_btn.configure(text="🕘 最近改的設定"))).pack(side="right")
+        tk.Label(win, text="「改回」= 只把那一個設定改回去；「回到這之前」= 那一次和之後改的全部回到那之前。"
+                 "改回去之後也會記在這裡，可以再改回來。", bg=T.CARD, fg=T.MUTED, font=T.font(9),
+                 justify="left", wraplength=T.px(560)).pack(anchor="w", padx=12)
+        from .widgets import ScrollFrame
+        self._log_sf = ScrollFrame(win, bg=T.CARD)
+        self._log_sf.pack(fill="both", expand=True, padx=8, pady=8)
+        win.bind("<Escape>", lambda e: win.destroy())
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        w, h = min(T.px(700), int(sw * 0.9)), min(T.px(460), int(sh * 0.7))
+        try:
+            x = self.root.winfo_rootx() + self.root.winfo_width() - w - 20
+            y = self.root.winfo_rooty() + self.root.winfo_height() - h - 60
+            win.geometry(f"{w}x{h}+{max(x, 0)}+{max(y, 0)}")
+        except Exception:
+            win.geometry(f"{w}x{h}")
+        self._fill_setting_log()
+        return win
+
+    def _fill_setting_log(self):
+        body = self._log_sf.body
+        for w in body.winfo_children():
+            w.destroy()
+        log = self._setting_log
+        if not log:
+            tk.Label(body, text="還沒有改過任何設定。改了參數、勾選框、下拉選單之後會列在這裡。", bg=T.CARD, fg=T.FAINT,
+                     font=T.font(9)).pack(anchor="w", padx=6, pady=10)
+            return
+        cur_name = self.current[self.category].name
+        for idx in range(len(log) - 1, -1, -1):
+            e = log[idx]
+            row = tk.Frame(body, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER)
+            row.pack(fill="x", padx=4, pady=2)
+            left = tk.Frame(row, bg=T.CARD)
+            left.pack(side="left", fill="x", expand=True, padx=8, pady=4)
+            when = time.strftime("%H:%M:%S", time.localtime(e["t"]))
+            feat = e["title"] + ("" if e["name"] == cur_name else "　（另一個功能）")
+            tk.Label(left, text=f"{when}　{feat}" + ("　↶ 改回" if e.get("restore") else ""), bg=T.CARD, fg=T.FAINT,
+                     font=T.font(8), anchor="w").pack(fill="x")
+            tk.Label(left, text=f"{e['label']}：{self._fmt_val(e['old'])} → {self._fmt_val(e['new'])}", bg=T.CARD,
+                     fg=T.TEXT, font=T.font(10), anchor="w", justify="left", wraplength=T.px(420)).pack(fill="x")
+            same = self._current_value(e) == e["old"]
+            b1 = ttk.Button(row, text="目前就是改之前的值" if same else "改回", style="Small.TButton",
+                            command=lambda i=idx: self.revert_setting(i))
+            b1.pack(side="right", padx=(2, 8), pady=4)
+            if same:
+                b1.state(["disabled"])
+            if idx < len(log) - 1:
+                ttk.Button(row, text="回到這之前", style="Small.TButton",
+                           command=lambda i=idx: self.revert_to_before(i)).pack(side="right", padx=2, pady=4)
+
     def _set_busy(self, state):
         """state = (k, n, 說明) 顯示進度；None = 結束。"""
         try:
@@ -4976,8 +5221,10 @@ class App:
                 self.progress_lab.pack_forget()
                 self.cancel_btn.pack_forget()
                 self._busy_since = None
+                self._draw_done()
                 return
             k, n, text = state
+            self._draw_progress(k / n if n else None, f"{text}　{k}/{n}" if n else text, background=True)
             self.progress_bar.configure(maximum=max(n, 1), value=k)
             self.progress_lab.configure(text=f"{text}　{k}/{n}" if n else text)
             if not self.progress_bar.winfo_ismapped():
@@ -5173,14 +5420,20 @@ class App:
     def _show(self, a, items, params, partial=None, t0=None):
         """在主執行緒畫圖（背景計算的結果在 params["_data"]）。"""
         t0 = t0 or time.time()
+        t_draw = time.time()
+        est = self._draw_est.get(a.name, 0.0)
         self.root.config(cursor="watch")
         try:
+            if est > 0.35 and not partial:                  # 上次畫超過 0.35 秒：先把進度條秀出來
+                self._draw_progress(0.12, f"繪圖中…（上次約 {est:.1f} 秒）")
             self.hover.reset()
             if self._click_cid is not None:
                 for cid in (self._click_cid if isinstance(self._click_cid, list) else [self._click_cid]):
                     self.canvas.mpl_disconnect(cid)
                 self._click_cid = None
             res = self._render(self.fig, a, items, params)
+            if self._draw_on or time.time() - t_draw > 0.3:
+                self._draw_progress(0.55, "繪圖中… 排版")
             self._restore_cuts(res, a, items)
             self._relayout_panels()
             self._apply_labels(a)
@@ -5200,6 +5453,8 @@ class App:
             if not partial:
                 self._clear_bad_marks()
                 self._show_fixes(self._hint_fixes(a, items))
+            if self._draw_on or time.time() - t_draw > 0.3:
+                self._draw_progress(0.8, "繪圖中… 畫到畫面上")
             self.canvas.draw()
             self._home_limits = self._remember_view()
             self._fit_view()
@@ -5226,6 +5481,11 @@ class App:
             self._show_error(a, e)
         finally:
             self.root.config(cursor="")
+            if not partial:
+                dt = time.time() - t_draw
+                self._draw_est[a.name] = dt if est == 0 else 0.5 * est + 0.5 * dt
+                if self._compute_job is None:
+                    self._draw_done()
 
     def _set_plot_header(self, a, items):
         a_col = T.ACCENTS[self.category]

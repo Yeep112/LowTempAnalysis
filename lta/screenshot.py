@@ -178,6 +178,17 @@ def main(out_dir, size="1366x768", scale=None):
         print(f"  說明中心滾輪：{top0:.2f} → {top1:.2f}", "✓" if top1 > top0 else "✗ 沒有捲動")
         shot("說明中心_捲動後", full=True)
         hc.win.destroy()
+        a2 = app.current[app.category]                  # 🕘 最近改的設定：改兩個設定再打開
+        vs = app.param_vars.get(a2.store_key, {})
+        for prm in a2.global_params:
+            if prm.kind == "bool" and prm.key in vs and sum(1 for e in app._setting_log) < 2:
+                vs[prm.key].set(not vs[prm.key].get())
+        _pump(root, app, 1.0)
+        lw = app.show_setting_log()
+        _pump(root, app, 0.5)
+        print(f"  最近改的設定：{len(app._setting_log)} 筆", "✓" if app._setting_log else "✗ 沒有記錄")
+        shot("最近改的設定", full=True)
+        lw.destroy()
         pal = G.CommandPalette(app)
         pal.var.set("Ic")
         _pump(root, app, 0.5)

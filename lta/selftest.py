@@ -492,6 +492,61 @@ def _png_size(path):
     return struct.unpack(">II", head[16:24])
 
 
+STARTUP_SCRIPT = r"""
+import os, sys, time, faulthandler, json
+faulthandler.dump_traceback_later(float(os.environ["LTA_STARTUP_LIMIT"]), exit=True)
+import tkinter as tk
+from lta.gui import launcher
+t0 = time.time()
+_orig = tk.Misc.mainloop
+def _ml(self, n=0):
+    print(f"MAINLOOP {time.time() - t0:.1f}s", flush=True)
+    def bye():
+        kids = [w for w in self.winfo_children() if isinstance(w, tk.Toplevel)]
+        print("TOPLEVELS", [w.title() for w in kids], flush=True)
+        self.destroy()
+    self.after(int(os.environ.get("LTA_STARTUP_STAY", "4000")), bye)
+    _orig(self, n)
+tk.Misc.mainloop = _ml
+code = launcher.main(sys.argv[1])
+print("EXIT", code, flush=True)
+"""
+
+
+def run_startup(db_path, runs, rep, tmp):
+    """真正的啟動流程（啟動畫面 → 主視窗）：像使用者剛更新完（會跳「這版新增了什麼」）、上次停在 2D 微分色圖。
+    卡住超過時間就印出每個執行緒停在哪裡（CI 的記錄看得到）。"""
+    import subprocess
+
+    def go():
+        local = os.path.join(tmp, "startup_local")
+        os.makedirs(os.path.join(local, "LowTempAnalysis"), exist_ok=True)
+        with open(os.path.join(local, "LowTempAnalysis", "gui_settings.json"), "w", encoding="utf-8") as f:
+            json.dump({"last_seen_version": "2.0.0", "auto_update_check": False}, f)
+        gui_dir = os.path.join(os.path.dirname(db_path), "01 Figure", "gui")      # 上次停在 2D 微分色圖、選了一筆
+        os.makedirs(gui_dir, exist_ok=True)
+        with open(os.path.join(gui_dir, "per_run_settings.json"), "w", encoding="utf-8") as f:
+            json.dump({os.path.basename(db_path): {"__view__": {
+                "category": "2D", "cond": {"2D": "field"}, "probe": "4",
+                "current": {"2D": "色圖（微分 dZ/dF）+ 點擊切線"},
+                "sel": {"2D": list(runs["map"]), "1D": list(runs["iv"][:3])}}}}, f, ensure_ascii=False)
+        env = dict(os.environ, LOCALAPPDATA=local, LTA_STARTUP_LIMIT="60", PYTHONIOENCODING="utf-8")
+        env.pop("LTA_SELFTEST", None)
+        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        t0 = time.time()
+        r = subprocess.run([sys.executable, "-c", STARTUP_SCRIPT, db_path], cwd=root_dir, env=env,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        out = (r.stdout or "") + (r.stderr or "")
+        if "MAINLOOP" not in out:
+            raise RuntimeError(f"啟動畫面沒有關掉（{time.time() - t0:.0f} s，結束碼 {r.returncode}）：\n{out[-6000:]}")
+        if "EXIT 0" not in out:
+            raise RuntimeError(f"主視窗沒有正常結束：\n{out[-4000:]}")
+        line = next(l for l in out.splitlines() if l.startswith("MAINLOOP"))
+        tops = next((l for l in out.splitlines() if l.startswith("TOPLEVELS")), "")
+        return f"{line.split()[1]} 就進到主視窗；{tops}"
+    rep.check("真正的啟動流程（啟動畫面 → 主視窗）", go)
+
+
 def run_gui(db_path, runs, rep, timeout=60, out=None):
     try:
         import tkinter as tk
@@ -788,6 +843,7 @@ def main(gui=True, log=print):
         rep.check("打包錯誤記錄", report)
         if gui:
             run_gui(db_path, runs, rep, out=tmp)
+            run_startup(db_path, runs, rep, tmp)
     finally:
         os.environ.pop("LTA_SELFTEST", None)
         if old_local is None:

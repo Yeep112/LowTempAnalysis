@@ -246,7 +246,8 @@ def _entries(app):
                                   app._on_stack_dir()),
             "settings_perf": lambda: app.open_settings(tab="資料與輸出"), "settings": app.open_settings,
             "demo": lambda: open_demo(app), "refresh": app.refresh, "undo": lambda: app.undo(None),
-            "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "labels": app.edit_labels}
+            "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "labels": app.edit_labels,
+            "settinglog": app.show_setting_log}
     for title, desc, kw, code in H.ACTIONS:
         if code in acts:
             out.append((f"⚙ {title}", desc, f"{title} {desc} {kw}", acts[code]))
@@ -418,6 +419,8 @@ INTRO = [
         "出錯時圖上方會出現解法按鈕（例如參數格式不對 → 一鍵恢復預設值）",
         "變灰的選項：目前的設定用不到（例如沒勾「顯示切線面板」時，切線相關的選項），後面會寫要先做什麼",
         "勾選框、下拉選單一改就馬上重畫；打字的欄位停手 0.7 秒才重畫",
+        "改錯了？狀態列右下角「🕘 最近改的設定」列出剛剛改過的設定，可以「改回」或「回到這之前」",
+        "圖比較大時，圖上方的細進度條和「⏳ 繪圖中…」表示正在畫",
         "📘 說明 → 開啟範例資料：合成的假資料，可以放心試每個功能"]),
     ("常用快捷鍵", [
         "F1 說明中心　Ctrl+K 搜尋　Ctrl+S 存圖　F5 重新讀資料庫　Ctrl+Z / Ctrl+Y 復原 / 重做",
