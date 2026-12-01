@@ -145,7 +145,10 @@ def notes_dialog(parent, title, head, blocks, buttons, sub=None, accent=None, wi
     win.title(title)
     win.configure(bg=T.CARD)
     try:
-        win.transient(parent.winfo_toplevel())
+        if parent.winfo_toplevel().winfo_viewable():      # 主視窗藏著時不要附在它上面（會一起看不到）
+            win.transient(parent.winfo_toplevel())
+        else:
+            win.attributes("-topmost", True)
     except Exception:
         pass
     result = {"v": None}

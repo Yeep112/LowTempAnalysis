@@ -152,10 +152,13 @@ class Splash:
             pass
         return "TkDefaultFont"
 
-    def step(self, text, frac):
+    def step(self, text, frac, run_callbacks=True):
         self.c.itemconfigure(self.msg, text=text)
         self.c.coords(self.bar, 207, 236, 207 + int(313 * frac), 240)
-        self.win.update()
+        if run_callbacks:
+            self.win.update()
+        else:                      # 主視窗已經建好：只重畫啟動畫面，不執行主視窗排好的工作
+            self.win.update_idletasks()   # （例如「這版新增了什麼」視窗，主視窗還藏著時會看不到、整個卡住）
 
     def close(self):
         try:
@@ -198,11 +201,12 @@ def main(db_path=None):
         prepare(root)
         splash.step("建立視窗…", 0.85)
         app = App(root, db_path)
-        splash.step("完成", 1.0)
+        splash.step("完成", 1.0, run_callbacks=False)
         # 載入畫面至少停留一下，避免一閃而過
         remain = 0.6 - (time.time() - t0)
         if remain > 0:
             time.sleep(remain)
+        app._shown = True
     except Exception:
         tb = traceback.format_exc()
         print(tb, file=sys.stderr)

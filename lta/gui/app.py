@@ -259,10 +259,19 @@ class App:
         if not restore:
             root.after(1500, self._maybe_whats_new)
 
+    def _main_visible(self):
+        try:
+            return bool(self.root.winfo_viewable())
+        except Exception:
+            return True
+
     # ================================================================== 更新後：這版新增了什麼
-    def _maybe_whats_new(self):
+    def _maybe_whats_new(self, tries=0):
         """更新（或手動換成新版）後第一次開啟 → 跳出這次新增的功能。"""
         if self._dead:
+            return
+        if not self._main_visible() and tries < 120:      # 主視窗還沒出現（啟動畫面還在）：等一下再跳
+            self.root.after(500, lambda: self._maybe_whats_new(tries + 1))
             return
         from .. import updater
         cfg = self.gui_settings

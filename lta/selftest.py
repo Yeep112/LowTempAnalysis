@@ -518,6 +518,13 @@ def run_startup(db_path, runs, rep, tmp):
     卡住超過時間就印出每個執行緒停在哪裡（CI 的記錄看得到）。"""
     import subprocess
 
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    probe = subprocess.run([sys.executable, "-c", "import tkinter; tkinter.Tk().destroy()"], cwd=root_dir,
+                           capture_output=True, text=True, timeout=60)
+    if probe.returncode != 0:
+        rep.log("  - 略過真正的啟動流程測試（這個 Python 沒有可以開視窗的 Tk）")
+        return
+
     def go():
         local = os.path.join(tmp, "startup_local")
         os.makedirs(os.path.join(local, "LowTempAnalysis"), exist_ok=True)
@@ -532,7 +539,6 @@ def run_startup(db_path, runs, rep, tmp):
                 "sel": {"2D": list(runs["map"]), "1D": list(runs["iv"][:3])}}}}, f, ensure_ascii=False)
         env = dict(os.environ, LOCALAPPDATA=local, LTA_STARTUP_LIMIT="60", PYTHONIOENCODING="utf-8")
         env.pop("LTA_SELFTEST", None)
-        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         t0 = time.time()
         r = subprocess.run([sys.executable, "-c", STARTUP_SCRIPT, db_path], cwd=root_dir, env=env,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
@@ -543,6 +549,8 @@ def run_startup(db_path, runs, rep, tmp):
             raise RuntimeError(f"主視窗沒有正常結束：\n{out[-4000:]}")
         line = next(l for l in out.splitlines() if l.startswith("MAINLOOP"))
         tops = next((l for l in out.splitlines() if l.startswith("TOPLEVELS")), "")
+        if "這版新增了什麼" not in tops:
+            raise RuntimeError(f"主視窗出現後沒有跳出「這版新增了什麼」：{tops}\n{out[-3000:]}")
         return f"{line.split()[1]} 就進到主視窗；{tops}"
     rep.check("真正的啟動流程（啟動畫面 → 主視窗）", go)
 
