@@ -9,11 +9,43 @@ import tempfile
 import time
 
 
+WATCH = ("_build_params", "_help_card", "_example_slot", "_render", "_draw_now", "_layout_plot", "_relayout_panels",
+         "_refresh_item_table", "_set_text", "_fill_tree", "_update_conditions", "_fill_rail", "_welcome",
+         "_update_feature_compat", "_load_feature_list", "_restore_cuts", "_apply_labels", "_decimate_lines",
+         "_collect_draggables", "_bind_general", "_refresh_range_row", "_save_per_run", "_show", "plot",
+         "_load_then_plot", "_preload", "_finish_open", "_poll_queue")
+
+
 class Probe:
     def __init__(self, root, app):
         self.root, self.app = root, app
         self.rows = []
         self.draws = 0
+        self.spent = {}
+        for name in WATCH:                         # 每個方法花了多少時間（找出慢在哪一步）
+            fn = getattr(app, name, None)
+            if fn is None:
+                continue
+
+            def wrap(*a, _fn=fn, _n=name, **k):
+                t = time.perf_counter()
+                try:
+                    return _fn(*a, **k)
+                finally:
+                    self.spent[_n] = self.spent.get(_n, 0.0) + time.perf_counter() - t
+            setattr(app, name, wrap)
+        import matplotlib.figure as mfig
+        orig_fig_draw = mfig.Figure.draw
+        probe = self
+
+        def fig_draw(fig, renderer):
+            t = time.perf_counter()
+            try:
+                return orig_fig_draw(fig, renderer)
+            finally:
+                probe.spent["Figure.draw（matplotlib 排版＋畫）"] = probe.spent.get(
+                    "Figure.draw（matplotlib 排版＋畫）", 0.0) + time.perf_counter() - t
+        mfig.Figure.draw = fig_draw
         canvas = app.canvas
         orig_draw = canvas.draw
 
@@ -41,23 +73,46 @@ class Probe:
                     return
             time.sleep(0.005)
 
-    def measure(self, name, fn, quiet=0.12):
+    def measure(self, name, fn, quiet=0.12, profile=False):
         self.settle()
         d0 = self.draws
+        self.spent = {}
+        pr = None
+        if profile:
+            import cProfile
+            pr = cProfile.Profile()
+            pr.enable()
         t = time.perf_counter()
         fn()
         self.settle(quiet=quiet)
         dt = time.perf_counter() - t - quiet           # 扣掉最後確認「沒事」的那段
-        self.rows.append((name, max(dt, 0.0), self.draws - d0))
+        if pr is not None:
+            pr.disable()
+            self.profiles.append((name, pr))
+        top = sorted(((v, k) for k, v in self.spent.items() if k not in ("_poll_queue", "plot", "_show")),
+                     reverse=True)[:5]
+        self.rows.append((name, max(dt, 0.0), self.draws - d0, top))
         return dt
+
+    profiles = []
 
     def report(self, log=print):
         log("\n=== 介面操作效能（到畫面穩定的時間；重畫 = 圖完整重畫幾次）===")
-        for name, dt, n in sorted(self.rows, key=lambda r: -r[1]):
+        for name, dt, n, top in sorted(self.rows, key=lambda r: -r[1]):
             flag = "  ◀ 慢" if dt > 0.8 else ""
             log(f"  {dt:6.2f} s  重畫 {n:2d}  {name}{flag}")
+            if dt > 0.45 and top:
+                log("             └ " + "，".join(f"{k} {v:.2f}" for v, k in top))
         tot = sum(r[1] for r in self.rows)
         log(f"  合計 {tot:.1f} s，{len(self.rows)} 個操作")
+        import io
+        import pstats
+        for name, pr in self.profiles:
+            buf = io.StringIO()
+            pstats.Stats(pr, stream=buf).sort_stats("cumulative").print_stats(22)
+            log(f"\n--- cProfile：{name} ---")
+            for ln in buf.getvalue().splitlines()[6:32]:
+                log("  " + ln[:150])
 
 
 def main(size="1366x768", scale=None, log=print):
@@ -83,6 +138,7 @@ def main(size="1366x768", scale=None, log=print):
         root.geometry(f"{size}+0+0")
         A.prepare(root)
         app = A.App(root, db)
+        t_app = time.perf_counter()
         root.geometry(f"{size}+0+0")
         while app.db is None or not app.tree.get_children():
             root.update()
@@ -90,7 +146,8 @@ def main(size="1366x768", scale=None, log=print):
             time.sleep(0.005)
         p = Probe(root, app)
         p.settle(quiet=0.3)
-        p.rows.append(("啟動：建立視窗 → 資料清單出現", time.perf_counter() - t0 - 0.3, p.draws))
+        p.rows.append(("啟動：建立視窗 → 資料清單出現", time.perf_counter() - t0 - 0.3, p.draws,
+                       [(t_app - t0, "建立 App（介面元件）"), (time.perf_counter() - t_app - 0.3, "開檔＋清單")]))
         iv = [str(r) for r in runs["iv"]]
 
         def select(ids, kind="1D", probe="4"):
@@ -101,7 +158,8 @@ def main(size="1366x768", scale=None, log=print):
         p.measure("選 7 筆 IV（曲線）", lambda: (app.features.select("曲線（IV / VI）", notify=False),
                                             app._build_params(), select(iv)))
         for a in app._feature_items():
-            p.measure(f"換功能：{a.name}", lambda n=a.name: app.features.select(n))
+            p.measure(f"換功能：{a.name}", lambda n=a.name: app.features.select(n),
+                      profile=a.name.startswith("微分 dV/dI"))
         app.features.select("微分 dV/dI · dI/dV")
         p.settle()
         app.tree.selection_set([iv[0]])
@@ -143,7 +201,7 @@ def main(size="1366x768", scale=None, log=print):
                          ("開說明中心（F1）", lambda: app._guide().HelpCenter(app, ("feature", app.current["1D"].name))),
                          ("開 Ctrl+K 搜尋", lambda: app._guide().CommandPalette(app))):
             before = set(root.winfo_children())
-            p.measure(name, fn)
+            p.measure(name, fn, profile=name.startswith("開「⚙"))
             for wdg in set(root.winfo_children()) - before:
                 try:
                     if wdg.winfo_class() == "Toplevel":
@@ -156,7 +214,7 @@ def main(size="1366x768", scale=None, log=print):
                   lambda: app.set_pipeline({"on": True, "steps": [PL.new_step("smooth"), PL.new_step("deriv")]}))
         p.measure("資料處理：關掉", lambda: app.set_pipeline({"on": False, "steps": []}))
         info = app.db.info(runs["map"][0])
-        p.measure("2D 磁場：微分色圖", lambda: (app.features.select("色圖（微分 dZ/dF）+ 點擊切線", notify=False),
+        p.measure("2D 磁場：微分色圖", profile=True, fn=lambda: (app.features.select("色圖（微分 dZ/dF）+ 點擊切線", notify=False),
                                            select([str(runs["map"][0])], f"2D:{info.condition}")))
         res = app.result
         if res is not None and res.on_click is not None and app.fig.axes:

@@ -700,6 +700,15 @@ class App:
         self.param_scroll = ScrollFrame(prm)
         self.param_scroll.pack(fill="both", expand=True)
         self.param_frame = self.param_scroll.body
+        self._wrap_labels = []
+
+        def rewrap_params(e):
+            for lab in list(getattr(self, "_wrap_labels", [])):
+                try:
+                    lab.configure(wraplength=max(e.width - T.px(12), T.px(160)))
+                except tk.TclError:
+                    pass
+        self.param_frame.bind("<Configure>", rewrap_params, add="+")
         prm.bind("<Configure>", lambda e: (self.help_lab.configure(wraplength=max(e.width - T.px(16), 120)),
                                           self.prm_title.configure(wraplength=max(e.width - T.px(140), 100))),
                  add="+")
@@ -3574,7 +3583,7 @@ class App:
             w.destroy()
         a = self.current[self.category]
         self.prm_icon.configure(text=a.icon)
-        self.prm_title.configure(text=a.title(self.probe))
+        self.prm_title.configure(text=T.cjk_wrap(a.title(self.probe)))
         self._refresh_range_row(a)
         self._bind_general(a)
         self._apply_style_rows_for(a)
@@ -3582,7 +3591,8 @@ class App:
         if a.modes is not None:
             extra.append(f"支援：{a.modes_text}")
         hidden = a.name in (self.gui_settings.get("help_hidden") or [])
-        self.help_lab.configure(text=("；".join(extra) if hidden else a.help + ("　" + "；".join(extra) if extra else "")))
+        self.help_lab.configure(text=T.cjk_wrap("；".join(extra) if hidden else
+                                                a.help + ("　" + "；".join(extra) if extra else "")))
         if hidden and not extra:
             self.help_lab.pack_forget()
         elif not self.help_lab.winfo_ismapped():
@@ -3593,6 +3603,7 @@ class App:
         row = self._help_card(a, 0)
         inline_tips = bool(self.gui_settings.get("tips_inline", False))
         self._text_boxes = {}
+        self._wrap_labels = []
         conds = self._active_conditions()
         self._param_conds = conds
         general = self._general_hidden(a)
@@ -3626,15 +3637,22 @@ class App:
                 box.grid(row=row, column=0, columnspan=2, sticky="ew", padx=(0, 4), pady=(0, 3))
                 self._text_boxes[(store, prm.key)] = box
             else:
-                lab = tk.Label(self.param_frame, text=prm.label + mark, bg=T.CARD, fg=T.MUTED, font=T.font(9),
-                               anchor="w", justify="left", wraplength=T.px(190))
-                lab.grid(row=row, column=0, sticky="w", pady=3)
+                # 名稱長的參數：名稱一行、輸入框在下一行整排（窄的時候不會擠成三四行的直條）
+                stacked = len(prm.label) > 16
+                lab = tk.Label(self.param_frame, text=T.cjk_wrap(prm.label + mark), bg=T.CARD, fg=T.MUTED,
+                               font=T.font(9), anchor="w", justify="left",
+                               wraplength=T.px(400) if stacked else T.px(190))
+                lab.grid(row=row, column=0, columnspan=2 if stacked else 1, sticky="w", pady=(5, 0) if stacked else 3)
+                self._wrap_labels.append(lab) if stacked else None
+                if stacked:
+                    row += 1
                 if prm.kind == "choice":
                     w = ttk.Combobox(self.param_frame, textvariable=var, values=prm.choices,
                                      state="readonly", width=22)
                 else:
                     w = ttk.Entry(self.param_frame, textvariable=var, width=24)
-                w.grid(row=row, column=1, sticky="ew", padx=(8, 4), pady=3)
+                w.grid(row=row, column=0 if stacked else 1, columnspan=2 if stacked else 1, sticky="ew",
+                       padx=(0 if stacked else 8, 4), pady=(1, 4) if stacked else 3)
                 self._param_widgets[prm.key] = (lab, w)
                 if tip_text and not inline_tips:
                     Tooltip(lab, tip_text)

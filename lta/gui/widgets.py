@@ -476,14 +476,14 @@ class FeatureList(tk.Frame):
         icon.pack(side="left", padx=(6, 4), pady=6)
         txt = tk.Frame(fr, bg=T.CARD, cursor="hand2")
         txt.pack(side="left", fill="x", expand=True, pady=6, padx=(0, 6))
-        title = tk.Label(txt, text=a.title(getattr(self, "probe", None)) if hasattr(a, "title") else a.name,
+        title = tk.Label(txt, text=T.cjk_wrap(a.title(getattr(self, "probe", None)) if hasattr(a, "title") else a.name),
                          bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
                          anchor="w", justify="left", wraplength=self._wrap, cursor="hand2")
         title.pack(fill="x")
         desc_text = (a.help.split("。")[0] if a.help else "")
         if a.modes is not None:
             desc_text = f"[{a.modes_text}] " + desc_text
-        desc = tk.Label(txt, text=desc_text, bg=T.CARD, fg=T.MUTED, font=T.font(8),
+        desc = tk.Label(txt, text=T.cjk_wrap(desc_text), bg=T.CARD, fg=T.MUTED, font=T.font(8),
                         anchor="w", justify="left", wraplength=self._wrap, cursor="hand2")
         desc.pack(fill="x")
         self._wrap_labels += [title, desc]

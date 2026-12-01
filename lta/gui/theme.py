@@ -339,3 +339,12 @@ def apply_theme(cfg):
             PLOT_CYCLE = [parse_color(c) for c in cyc]
         except ValueError:
             pass
+
+
+def cjk_wrap(text):
+    """中文為主的文字換行：把空白換成不換行空白，Tk 就會一個字一個字換行填滿整行，
+    不會在「3D 瀑布圖」的空白斷開、第一行只剩「3D」。"""
+    t = str(text or "")
+    if any("\u3000" <= ch <= "\u9fff" or "\uff00" <= ch <= "\uffef" for ch in t):
+        return t.replace(" ", "\u00a0")
+    return t
