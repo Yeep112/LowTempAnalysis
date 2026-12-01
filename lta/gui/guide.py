@@ -246,7 +246,7 @@ def _entries(app):
                                   app._on_stack_dir()),
             "settings_perf": lambda: app.open_settings(tab="資料與輸出"), "settings": app.open_settings,
             "demo": lambda: open_demo(app), "refresh": app.refresh, "undo": lambda: app.undo(None),
-            "bugreport": app.bug_report}
+            "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "labels": app.edit_labels}
     for title, desc, kw, code in H.ACTIONS:
         if code in acts:
             out.append((f"⚙ {title}", desc, f"{title} {desc} {kw}", acts[code]))
@@ -421,6 +421,8 @@ INTRO = [
         "F1 說明中心　Ctrl+K 搜尋　Ctrl+S 存圖　F5 重新讀資料庫　Ctrl+Z / Ctrl+Y 復原 / 重做",
         "清單按 ↑ / ↓ 換下一筆並重畫",
         "Ctrl + 滾輪：放大 / 縮小滑鼠底下的圖（3D 圖也可以）；🏠 回到原本的範圍",
+        "改標籤：在圖上的 X / Y / Z 軸標籤、色條標籤或標題上「點兩下」直接改名（只改這張圖）",
+        "軸標籤：「✎ 軸名稱（所有圖）」一次改全部（例如 V → V_ds、I → I_ds、閘極 V_g）；「✎ 標題、軸標籤與範圍」只改目前這張圖",
         "3D 圖：按住滑鼠拖曳旋轉"]),
     ("電腦比較舊、覺得卡？", [
         "⚙ 設定 → 資料與輸出 → 舊電腦模式：抽點顯示、快取變小",

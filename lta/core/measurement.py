@@ -64,7 +64,7 @@ GATE_ROLES_INFO = {
     "top":    dict(sym="V$_\\mathrm{top}$", plain="V_top", label="頂部閘極 V_top（電場來自樣品上方）"),
     "gate":   dict(sym="V$_\\mathrm{g}$", plain="Vg", label="一般閘極 Vg（不區分上下）"),
 }
-DEFAULT_GATE_ROLE = "bottom"
+DEFAULT_GATE_ROLE = "gate"       # 沒設定的閘極一律寫 V_g（要區分上下時在「✎ 軸名稱與閘極」改）
 GATE_ROLES: dict = {}            # 參數名稱 → "bottom" / "top" / "gate"；沒列出的用 DEFAULT_GATE_ROLE
 
 # appl_TG、appl_TG7、appl_BG2、vg、gate…（後面可以接編號，例如第 7 號閘極 TG7）
@@ -160,7 +160,30 @@ def deriv_symbol(num_sym: str, den_sym: str, order: int = 1) -> str:
     return f"$d{n}/d{d}$"
 
 
+# 使用者自訂的符號：參數名稱 → 圖上的寫法（例如 appl_voltage → V$_\\mathrm{ds}$）；介面「✎ 軸名稱」設定
+CUSTOM_SYMBOLS: dict = {}
+
+
+def user_symbol(text: str) -> str:
+    """使用者打的符號 → 圖上用的寫法：V_ds → V$_\\mathrm{ds}$、I_{ds} → I$_\\mathrm{ds}$、B⊥、$\\theta$ 照用。"""
+    t = str(text or "").strip()
+    if not t or "$" in t:
+        return t
+    m = re.fullmatch(r"([^_\s]+)_\{?([^{}\s]+)\}?", t)
+    if m:
+        return f"{m.group(1)}$_\\mathrm{{{m.group(2)}}}$"
+    return t
+
+
 def symbol(name: str, unit: str) -> str:
+    custom = CUSTOM_SYMBOLS.get(name)
+    if custom:
+        return user_symbol(custom)
+    return auto_symbol(name, unit)
+
+
+def auto_symbol(name: str, unit: str) -> str:
+    """沒有自訂時的符號（依參數名稱、閘極設定、單位判斷）。"""
     if is_gate(name, unit) and not is_field(name, unit):
         return GATE_ROLES_INFO[gate_role(name)]["sym"]
     if name in SYMBOLS:

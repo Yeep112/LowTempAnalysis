@@ -70,8 +70,11 @@ def apply_style(fig, st):
             ax.xaxis.label.set_size(st["cbar"])
             ax.tick_params(labelsize=st["ticks"])
             continue
-        if not ax.axison:
+        is3d = getattr(ax, "name", "") == "3d"             # 3D 圖的 axison 是 False，但軸標籤一樣要套樣式
+        if not ax.axison and not is3d:
             continue
+        if is3d:
+            ax.zaxis.label.set_size(st["ylabel"])
         is_map = any(getattr(c, "lta_grid", None) is not None for c in list(ax.collections) + list(ax.images))
         ax.grid(bool(st["grid"]) and not is_map)
         ax.xaxis.label.set_size(st["xlabel"])

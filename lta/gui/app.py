@@ -76,7 +76,8 @@ def ctrl_zoom(canvas, toolbar, event, delta=None):
     cbars = ST.colorbar_axes(fig)
     target = None
     for ax in fig.axes:
-        if ax in cbars or not ax.axison or not ax.get_navigate() or not ax.get_visible():
+        if ax in cbars or not (ax.axison or getattr(ax, "name", "") == "3d") or not ax.get_navigate() \
+                or not ax.get_visible():
             continue
         if ax.bbox.contains(x, y):
             target = ax
@@ -210,6 +211,7 @@ class App:
         self.cond = {c: "all" for c in CATS}   # 外加條件篩選：all / field / gate / none（依 1D、2D 各自記住）
         self.probe = "4"                         # 量測方式："4"（4 點）/ "2"（2 點）
         self._axes = {}                 # 這個資料庫的閘極設定：參數名稱 -> bottom / top / gate
+        self._symbols = {}              # 這個資料庫自訂的軸名稱：參數名稱 -> 符號（例如 appl_voltage -> V_ds）
         self._param_conds = None
         self.gui_settings = ST.load_settings()
         self.cache = RunCache(self._cache_budget())
@@ -723,7 +725,7 @@ class App:
     # ---------------------------------------------------------------- 標題與軸標籤
     def _label_axes(self, fig=None):
         fig = fig or self.fig
-        return [ax for ax in fig.axes if ax.axison and ax.get_visible()]
+        return [ax for ax in fig.axes if (ax.axison or getattr(ax, "name", "") == "3d") and ax.get_visible()]
 
     @staticmethod
     def _label_value(text):
@@ -980,7 +982,10 @@ class App:
             if k >= len(axes):
                 continue
             ax = axes[k]
-            for key, setter in (("title", ax.set_title), ("xlabel", ax.set_xlabel), ("ylabel", ax.set_ylabel)):
+            setters = [("title", ax.set_title), ("xlabel", ax.set_xlabel), ("ylabel", ax.set_ylabel)]
+            if hasattr(ax, "set_zlabel"):                         # 3D 圖的 Z 軸
+                setters.append(("zlabel", ax.set_zlabel))
+            for key, setter in setters:
                 if d.get(key):
                     setter(self._label_value(d[key]))
 
@@ -1015,6 +1020,8 @@ class App:
                      font=T.font(10, "bold")).grid(row=row, column=0, sticky="w", pady=(8, 0))
             row += 1
             keys = (("ylabel", "標籤"),) if ax in cbars else (("title", "標題"), ("xlabel", "X 標籤"), ("ylabel", "Y 標籤"))
+            if hasattr(ax, "get_zlabel"):
+                keys = keys + (("zlabel", "Z 標籤"),)
             if ax not in cbars:
                 for key, lab, cur in (("xlim", "X 範圍", ax.get_xlim()), ("ylim", "Y 範圍", ax.get_ylim())):
                     lo, hi = self._parse_lim(saved_axes.get(str(k), {}).get(key))
@@ -1031,7 +1038,8 @@ class App:
                     entries[(k, key)] = (vlo, vhi)
                     row += 1
             for key, lab in keys:
-                auto = {"title": ax.get_title(), "xlabel": ax.get_xlabel(), "ylabel": ax.get_ylabel()}[key]
+                auto = {"title": ax.get_title(), "xlabel": ax.get_xlabel(), "ylabel": ax.get_ylabel(),
+                        "zlabel": ax.get_zlabel() if hasattr(ax, "get_zlabel") else ""}[key]
                 var = tk.StringVar(value=saved_axes.get(str(k), {}).get(key, ""))
                 tk.Label(body, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=row, column=0, sticky="w", padx=(12, 0))
                 ttk.Entry(body, textvariable=var, width=36).grid(row=row, column=1, sticky="ew", pady=2)
@@ -1075,6 +1083,8 @@ class App:
             self.plot()
         ttk.Button(bf, text="顯示隱藏的曲線、圖例回原位", style="Ghost.TButton",
                    command=restore_legends).pack(side="left", padx=6)
+        ttk.Button(bf, text="✎ 軸名稱（所有圖一起改，例如 V → V_ds）", style="Ghost.TButton",
+                   command=lambda: (win.destroy(), self.edit_gate_roles())).pack(side="left", padx=6)
         _sf.fit()
         return win
 
@@ -1732,6 +1742,8 @@ class App:
         ttk.Button(g, text="用目前大小", style="Small.TButton", command=self._freeze_size).pack(side="left")
         g = bar2.group(right=True)
         ttk.Button(g, text="✎ 標題、軸標籤與範圍", style="Small.TButton", command=self.edit_labels).pack(side="left")
+        ttk.Button(g, text="✎ 軸名稱（所有圖）", style="Small.TButton", command=self.edit_gate_roles).pack(
+            side="left", padx=(6, 0))
         for var in self.style_vars.values():
             var.trace_add("write", lambda *a: self._schedule_restyle())
 
@@ -2803,8 +2815,8 @@ class App:
         self.probe_bar.select(self.probe, notify=False)
         self.kind_bar.select(self._current_kind(), notify=False)
         names = sorted({n for r in self._bucket_runs() for n in r.gate_params}) if self.db else []
-        if names and self._current_kind() == "2D:gate":
-            txt = "⚡ 閘極：" + "、".join(f"{n} = {M.GATE_ROLES_INFO[M.gate_role(n)]['plain']}" for n in names) + "　✎ 修改"
+        if names:
+            txt = "⚡ 閘極：" + "、".join(f"{n} = {M.plain(M.symbol(n, 'V'))}" for n in names) + "　✎ 軸名稱"
             self.gate_line.configure(text=txt)
             if not self.gate_line.winfo_ismapped():
                 self.gate_line.pack(fill="x", pady=(2, 0), after=self._kind_anchor)
@@ -2866,62 +2878,111 @@ class App:
         M.GATE_ROLES.clear()
         M.GATE_ROLES.update(self.gui_settings.get("gate_roles") or {})
         M.GATE_ROLES.update(self._axes or {})
+        M.CUSTOM_SYMBOLS.clear()                         # 自訂軸名稱：全部資料庫的預設 → 這個資料庫自己的
+        M.CUSTOM_SYMBOLS.update(self.gui_settings.get("symbols") or {})
+        M.CUSTOM_SYMBOLS.update(self._symbols or {})
 
     def edit_gate_roles(self):
-        """⚡ 閘極設定：每個閘極電壓參數是底部（V_bottom）、頂部（V_top）或一般 Vg。"""
-        names = sorted({n for r in self.all_runs for n in r.gate_params}) if self.db else []
-        if not names:
-            messagebox.showinfo("閘極設定", "這個資料庫裡沒有閘極電壓的量測（例如 appl_TG、appl_BG、gate）")
+        """✎ 軸名稱與閘極：每個參數在圖上的名稱（例如 appl_voltage → V_ds），閘極是 V_g / V_bottom / V_top。
+        所有圖的軸標籤、微分符號（dI_ds/dV_g…）、清單的「量測」欄都會跟著改。"""
+        if not self.db:
+            messagebox.showinfo("軸名稱", "先開一個資料庫")
             return
+        units = {}
+        for r in self.all_runs:
+            for n in list(r.setpoints) + list(r.measured):
+                units.setdefault(n, r.units.get(n, ""))
+        names = sorted(units, key=lambda n: (n not in {g for r in self.all_runs for g in r.gate_params}, n))
+        gates = sorted({n for r in self.all_runs for n in r.gate_params})
         win = tk.Toplevel(self.root)
-        win.title("閘極設定")
+        win.title("軸名稱與閘極")
         win.configure(bg=T.CARD)
         _sf = scroll_dialog(win, bg=T.CARD)        # 內容可以用滾輪捲動（小螢幕也看得到全部）
         dlg = _sf.body
         win.transient(self.root)
-        tk.Label(dlg, text="閘極電壓的電場從樣品哪一側來？圖上的軸標籤會跟著改（V_bottom / V_top）。\n"
-                 "設定存在這個資料庫；勾選下面的選項，之後開啟的其他資料庫也會預設這樣。",
+        tk.Label(dlg, text="每個量測參數在圖上的名稱。所有圖的軸標籤、微分符號（例如 dI_ds/dV_g）、清單的「量測」欄都會跟著改。\n"
+                 "寫法：V_ds → V 加下標 ds；也可以用 $...$ 寫數學式。空白 = 自動。設定存在這個資料庫。\n"
+                 "只想改某一張圖的某一個標籤：用圖上方的「✎ 標題、軸標籤與範圍」。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 6))
-        body = tk.Frame(dlg, bg=T.CARD)
-        body.pack(fill="x", padx=12)
         roles = list(M.GATE_ROLES_INFO)
         labels = [M.GATE_ROLES_INFO[r]["label"] for r in roles]
-        vars_ = {}
-        for k, n in enumerate(names):
-            used = [r.run_id for r in self.all_runs if n in r.gate_params]
-            tk.Label(body, text=n, bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold")).grid(row=2 * k, column=0, sticky="w", pady=(6, 0))
-            var = tk.StringVar(value=labels[roles.index(M.gate_role(n))])
-            ttk.Combobox(body, textvariable=var, values=labels, state="readonly", width=40).grid(
-                row=2 * k, column=1, sticky="w", padx=(10, 0), pady=(6, 0))
-            tk.Label(body, text=f"用在 {len(used)} 筆：run " + ", ".join(map(str, used[:12])) + ("…" if len(used) > 12 else ""),
-                     bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=2 * k + 1, column=1, sticky="w", padx=(10, 0))
-            vars_[n] = var
+        role_vars, sym_vars = {}, {}
+        if gates:
+            tk.Label(dlg, text="⚡ 閘極（沒有自訂名稱時用這個）", bg=T.CARD, fg=T.ACCENTS["2D"]["text"],
+                     font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(4, 2))
+            gb = tk.Frame(dlg, bg=T.CARD)
+            gb.pack(fill="x", padx=12)
+            for k, n in enumerate(gates):
+                tk.Label(gb, text=n, bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold")).grid(row=k, column=0, sticky="w", pady=2)
+                var = tk.StringVar(value=labels[roles.index(M.gate_role(n))])
+                ttk.Combobox(gb, textvariable=var, values=labels, state="readonly", width=40).grid(
+                    row=k, column=1, sticky="w", padx=(10, 0), pady=2)
+                role_vars[n] = var
+        tk.Label(dlg, text="✎ 軸名稱", bg=T.CARD, fg=T.ACCENTS["1D"]["text"],
+                 font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
+        body = tk.Frame(dlg, bg=T.CARD)
+        body.pack(fill="x", padx=12)
+        for c, h in enumerate(("參數", "單位", "自動的名稱", "自訂名稱（例如 V_ds、I_ds、V_g、B_z）", "用在")):
+            tk.Label(body, text=h, bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 10))
+        for k, n in enumerate(names, start=1):
+            u = units[n]
+            used = sum(1 for r in self.all_runs if n in r.setpoints or n in r.measured)
+            tk.Label(body, text=n, bg=T.CARD, fg=T.TEXT, font=T.font(9)).grid(row=k, column=0, sticky="w", padx=(0, 10))
+            tk.Label(body, text=u or "—", bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=k, column=1, sticky="w", padx=(0, 10))
+            tk.Label(body, text=M.plain(M.auto_symbol(n, u)), bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(
+                row=k, column=2, sticky="w", padx=(0, 10))
+            var = tk.StringVar(value=str(M.CUSTOM_SYMBOLS.get(n) or ""))
+            ttk.Entry(body, textvariable=var, width=16).grid(row=k, column=3, sticky="w", padx=(0, 10), pady=1)
+            tk.Label(body, text=f"{used} 筆", bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=k, column=4, sticky="w")
+            sym_vars[n] = var
         as_default = tk.BooleanVar(value=False)
-        ttk.Checkbutton(dlg, text="其他資料庫也預設這樣設定", variable=as_default).pack(anchor="w", padx=12, pady=(10, 0))
+        ttk.Checkbutton(dlg, text="其他資料庫也預設這樣設定（閘極與軸名稱）", variable=as_default).pack(
+            anchor="w", padx=12, pady=(10, 0))
+
+        def clear_all():
+            for var in sym_vars.values():
+                var.set("")
 
         def ok():
-            glob = dict(self.gui_settings.get("gate_roles") or {})
-            for n, var in vars_.items():
+            glob_r = dict(self.gui_settings.get("gate_roles") or {})
+            glob_s = dict(self.gui_settings.get("symbols") or {})
+            for n, var in role_vars.items():
                 role = roles[labels.index(var.get())]
                 self._axes[n] = role
                 if as_default.get():
-                    glob[n] = role
+                    glob_r[n] = role
+            for n, var in sym_vars.items():
+                v = var.get().strip()
+                if as_default.get():
+                    if v:
+                        glob_s[n] = v
+                    else:
+                        glob_s.pop(n, None)
+                if v:
+                    self._symbols[n] = v
+                elif n in glob_s:
+                    self._symbols[n] = ""              # 空白：這個資料庫用自動（蓋過其他資料庫的預設）
+                else:
+                    self._symbols.pop(n, None)
             if as_default.get():
-                self.gui_settings["gate_roles"] = glob
+                self.gui_settings["gate_roles"] = glob_r
+                self.gui_settings["symbols"] = glob_s
                 ST.save_settings(self.gui_settings)
             self._apply_gate_roles()
             self._save_per_run()
             win.destroy()
             self._fill_tree()
-            self.status("閘極設定已更新：" + "、".join(f"{n} = {M.GATE_ROLES_INFO[M.gate_role(n)]['plain']}"
-                                                  for n in names), "ok")
+            self._update_conditions()
+            changed = [f"{n} = {M.plain(M.symbol(n, units[n]))}" for n in names if M.CUSTOM_SYMBOLS.get(n)]
+            self.status("軸名稱已更新" + ("：" + "、".join(changed[:4]) if changed else "（全部自動）"), "ok")
             if self.tree.selection():
                 self._schedule_plot()
         bf = tk.Frame(dlg, bg=T.CARD)
         bf.pack(fill="x", padx=12, pady=10)
         ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bf, text="全部改回自動", style="Ghost.TButton", command=clear_all).pack(side="right", padx=6)
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
-        win._ok, win._vars, win._default = ok, vars_, as_default
+        win._ok, win._vars, win._default, win._syms = ok, role_vars, as_default, sym_vars
         _sf.fit()
         return win
 
@@ -3332,6 +3393,7 @@ class App:
         self.labels = {}
         self._view = {}
         self._axes = {}
+        self._symbols = {}
         path = self._per_run_path()
         try:
             with open(path, encoding="utf-8") as f:
@@ -3341,6 +3403,7 @@ class App:
             self.labels = data.pop("__labels__", {})
             self._view = data.pop("__view__", {})
             self._axes = dict(data.pop("__axes__", {}) or {})
+            self._symbols = dict(data.pop("__symbols__", {}) or {})
             self.per_run = {an: {k: {int(r): v for r, v in vals.items()} for k, vals in keys.items()}
                             for an, keys in data.items()}
         except (OSError, ValueError, TypeError, AttributeError):
@@ -3375,6 +3438,8 @@ class App:
             allc[self.db.name]["__view__"] = self._view
             if self._axes:
                 allc[self.db.name]["__axes__"] = self._axes
+            if self._symbols:
+                allc[self.db.name]["__symbols__"] = self._symbols
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(allc, f, ensure_ascii=False, indent=1)
         except OSError as e:
@@ -3726,9 +3791,143 @@ class App:
         key, rid = tag
         return Drag(key, rid)
 
+    # ---------------------------------------------------------------- 點兩下標籤直接改名（X / Y / Z 軸、色條、標題）
+    LABEL_NAMES = {"title": "標題", "xlabel": "X 軸標籤", "ylabel": "Y 軸標籤", "zlabel": "Z 軸標籤", "suptitle": "整張圖的標題"}
+
+    def _label_at(self, event, near_axis=True):
+        """滑鼠底下的標籤：回傳 (軸序號或 None, 鍵, Text)；鍵 = title / xlabel / ylabel / zlabel / suptitle。
+        near_axis：標籤是空的（或被藏起來）時，點軸旁邊（刻度數字那一帶）也算那一軸的標籤。"""
+        if event.x is None or event.y is None:
+            return None
+        try:
+            r = self.canvas.get_renderer()
+        except Exception:
+            return None
+        pad = 4
+        cands = []
+        sup = getattr(self.fig, "_suptitle", None)
+        if sup is not None and sup.get_visible() and sup.get_text():
+            cands.append((None, "suptitle", sup))
+        cbars = ST.colorbar_axes(self.fig)
+        axes = self._label_axes()
+        for k, ax in enumerate(axes):
+            parts = [("title", ax.title), ("xlabel", ax.xaxis.label), ("ylabel", ax.yaxis.label)]
+            if getattr(ax, "name", "") == "3d":
+                parts.append(("zlabel", ax.zaxis.label))
+            for key, t in parts:
+                cands.append((k, key, t))
+        for k, key, t in cands:
+            try:
+                if not t.get_visible() or not t.get_text():
+                    continue
+                bb = t.get_window_extent(r)
+            except Exception:
+                continue
+            if bb.x0 - pad <= event.x <= bb.x1 + pad and bb.y0 - pad <= event.y <= bb.y1 + pad:
+                return k, key, t
+        if not near_axis or event.inaxes is not None:
+            return None
+        gap = 55
+        for k, ax in enumerate(axes):                          # 標籤是空的：點軸旁邊的空白
+            if getattr(ax, "name", "") == "3d":
+                continue
+            b = ax.bbox
+            if ax in cbars:
+                if b.x1 < event.x <= b.x1 + gap and b.y0 <= event.y <= b.y1:
+                    return k, "ylabel", ax.yaxis.label
+                continue
+            if b.x0 - gap <= event.x < b.x0 and b.y0 <= event.y <= b.y1:
+                return k, "ylabel", ax.yaxis.label
+            if b.y0 - gap <= event.y < b.y0 and b.x0 <= event.x <= b.x1:
+                return k, "xlabel", ax.xaxis.label
+        return None
+
+    def _rename_label(self, hit, event=None):
+        """小視窗改一個標籤（只改這張圖，依資料庫、功能記住；空白 = 恢復自動、「-」= 不顯示）。"""
+        k, key, text = hit
+        a = self.current[self.category]
+        ov = self.labels.setdefault(a.name, {})
+        saved = ov.get("suptitle", "") if key == "suptitle" else \
+            ((ov.get("axes") or {}).get(str(k), {}) or {}).get(key, "")
+        win = tk.Toplevel(self.root)
+        win.title("改標籤名稱")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        what = self.LABEL_NAMES.get(key, key) + ("" if k is None else f"（第 {k + 1} 張圖）")
+        tk.Label(win, text=f"✎ {what}", bg=T.CARD, fg=T.ACCENTS[self.category]["text"],
+                 font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
+        var = tk.StringVar(value=saved or text.get_text())
+        ent = ttk.Entry(win, textvariable=var, width=44, font=T.font(11))
+        ent.pack(fill="x", padx=12)
+        tk.Label(win, text="可以用 $...$ 寫數學式，例如 $dI_{ds}/dV_g$ (nS)、$V_{ds}$ (V)；「-」= 不顯示\n"
+                 "只改這張圖（每個功能、每個資料庫各自記住）；要所有圖一起改名用「✎ 軸名稱（所有圖）」",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(4, 0))
+
+        def store(value):
+            if key == "suptitle":
+                ov["suptitle"] = value
+            else:
+                d = ov.setdefault("axes", {}).setdefault(str(k), {})
+                if value:
+                    d[key] = value
+                else:
+                    d.pop(key, None)
+            self._save_per_run()
+
+        def ok(e=None):
+            v = var.get().strip()
+            store(v)
+            win.destroy()
+            if v:
+                try:
+                    if key == "suptitle":
+                        self.fig.suptitle(self._label_value(v))
+                    else:
+                        text.set_text(self._label_value(v))
+                    self.canvas.draw_idle()
+                except Exception:
+                    self.plot()
+            else:
+                self.plot()
+            self.status(f"{what} 已改成「{v}」" if v else f"{what} 已恢復自動", "ok")
+
+        def auto():
+            var.set("")
+            ok()
+        bf = tk.Frame(win, bg=T.CARD)
+        bf.pack(fill="x", padx=12, pady=10)
+        ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bf, text="恢復自動", style="Ghost.TButton", command=auto).pack(side="right", padx=6)
+        ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
+        ttk.Button(bf, text="✎ 軸名稱（所有圖）", style="Ghost.TButton",
+                   command=lambda: (win.destroy(), self.edit_gate_roles())).pack(side="left", padx=6)
+        ent.bind("<Return>", ok)
+        win.bind("<Escape>", lambda e: win.destroy())
+        try:
+            win.update_idletasks()
+            x = self.root.winfo_pointerx() - win.winfo_reqwidth() // 2
+            y = self.root.winfo_pointery() - win.winfo_reqheight() - 10
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            win.geometry(f"+{min(max(x, 0), sw - win.winfo_reqwidth())}+{min(max(y, 0), sh - win.winfo_reqheight())}")
+        except Exception:
+            pass
+        ent.focus_set()
+        ent.select_range(0, "end")
+        win._ok, win._var, win._auto = ok, var, auto
+        self._rename_win = win
+        return win
+
     def _drag_press(self, event):
         if str(getattr(self.toolbar, "mode", "")):
             return
+        if event.button == 1 and getattr(event, "dblclick", False):      # 點兩下標籤 → 直接改名
+            hit = self._label_at(event)
+            if hit is not None:
+                self._rename_label(hit, event)
+                return
         if event.button == 1 and self._legend_press(event):
             return
         if event.button == 3:
@@ -3785,6 +3984,17 @@ class App:
         if self._drag is None:
             near = self._near_draggable(event) if event.inaxes is not None else None
             cursor = ""
+            now = time.time()
+            over_label = False
+            if near is None and event.inaxes is None and now - getattr(self, "_lab_probe_t", 0) > 0.08:
+                self._lab_probe_t = now                      # 舊電腦：滑鼠移動時最多每 0.08 秒檢查一次
+                over_label = self._label_at(event, near_axis=False) is not None
+                self._over_label = over_label
+            elif near is None and event.inaxes is None:
+                over_label = getattr(self, "_over_label", False)
+            if over_label:
+                cursor = "xterm"                             # 滑鼠在標籤上：點兩下可以改名
+                self.status("點兩下可以改這個標籤的名字（只改這張圖；所有圖一起改用「✎ 軸名稱」）", "info")
             if near is not None:
                 spec = self._drag_spec(near)
                 cursor = "sb_v_double_arrow" if spec.axis == "y" else "sb_h_double_arrow"
@@ -4013,6 +4223,8 @@ class App:
     # ---------------------------------------------------------------- 工具選單（批次分析等）
     def _tools_menu(self, widget):
         m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="✎ 軸名稱與閘極（所有圖的軸標籤，例如 V → V_ds、閘極 V_g）", command=self.edit_gate_roles)
+        m.add_separator()
         m.add_command(label="執行批次分析設定檔…", command=self._tool_run_job)
         m.add_command(label="執行全部批次分析", command=lambda: self.spawn_console("run-all", "--pause"))
         m.add_separator()
@@ -4870,6 +5082,8 @@ class App:
                 return
             if event.name == "button_press_event":
                 if self._legend_at(event) is not None:
+                    return
+                if getattr(event, "dblclick", False) and self._label_at(event) is not None:
                     return
                 hv.paused = event.button == 1 and getattr(handler, "full_events", False)
             elif event.name == "button_release_event":
