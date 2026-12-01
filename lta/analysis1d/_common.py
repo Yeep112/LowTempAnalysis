@@ -5,7 +5,7 @@ import numpy as np
 from scipy.signal import savgol_filter
 
 from ..core.common import clean_sort, derivative
-from ..core.measurement import si_scale, derivative_unit, PREFIX_CHOICES
+from ..core.measurement import si_scale, derivative_unit, deriv_symbol, PREFIX_CHOICES
 
 LAYOUTS = ["疊圖", "分開（子圖）"]
 STYLES = ["線", "點", "線+點"]
@@ -133,13 +133,24 @@ def compute_derivative(x, y, method=METHODS[0], window=11, order=3, merge=True):
     return grid, savgol_filter(yg, w, int(order), deriv=1, delta=step)
 
 
-def derivative_label(c, inverse=False, log=False, unit_text=None):
-    """例如 'dV/dI (Ω)'、'dI/dV (μS)'、'log10(dV/dI / Ω)'"""
+D_ORDERS = ["一次微分", "二次微分"]
+D_ORDER_TIP = ("一次 = dV/dI（4 點：給 I 量 V）或 dI/dV（2 點：給 V 量 I）、轉移曲線是 dI/dV_g；"
+               "二次 = d²V/dI²、d²I/dV²、d²I/dV_g²：台階、轉折變成尖峰，比較好找，但雜訊會放大（建議用 Savitzky-Golay）")
+
+
+def deriv_unit(num_unit, den_unit, order=1):
+    u = derivative_unit(num_unit, den_unit)
+    return derivative_unit(u, den_unit) if order == 2 else u
+
+
+def derivative_label(c, inverse=False, log=False, unit_text=None, order=1):
+    """例如 '$dV/dI$ (Ω)'、'$dI/dV$ (μS)'、'$d^{2}I/dV_{g}^{2}$ (nS/V)'、'log₁₀($dV/dI$ [Ω])'"""
     num, den = (c.x, c.y) if inverse else (c.y, c.x)
-    name = f"d{num.sym}/d{den.sym}"
-    unit = unit_text or derivative_unit(num.unit, den.unit)
+    name = deriv_symbol(num.sym, den.sym, order)
+    base = deriv_unit(num.unit, den.unit, order)
+    unit = unit_text or base
     if log:
-        return f"log10({name} / {derivative_unit(num.unit, den.unit)})"
+        return f"log$_{{10}}$(|{name}| [{base}])" if order == 2 else f"log$_{{10}}$({name} [{base}])"
     return f"{name} ({unit})" if unit else name
 
 

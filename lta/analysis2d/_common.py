@@ -11,7 +11,7 @@ import time
 import numpy as np
 from matplotlib import colormaps
 
-from ..core.measurement import is_field, plain, si_scale
+from ..core.measurement import is_field, plain, si_scale, tex_safe
 
 CMAPS = ["magma", "inferno", "viridis", "plasma", "cividis", "hot", "RdBu_r", "coolwarm", "gray"]
 RANGES = ["自動 (1–99%)", "全範圍", "手動"]
@@ -137,40 +137,67 @@ def smooth_rows(Z, window):
     return out
 
 
-D_AXES = ["沿快軸（例如 dV/dI、dI/dV）", "沿慢軸（例如 dI/dV_g、dV/dB）"]
+D_AXES = ["沿快軸（4 點 dV/dI、2 點 dI/dV）", "沿慢軸（例如 dI/dV_g、dV/dB）"]
+D_AXES_OLD = {"沿快軸（例如 dV/dI、dI/dV）": D_AXES[0]}
 D_ORDERS = ["一次微分", "二次微分"]
 
 
-def derivative_view(v: View, smooth=0, edge_skip=0, axis=D_AXES[0], order=D_ORDERS[0]):
-    """dZ/dF 或 dZ/dS（相鄰點差分），可以做兩次（二次微分）。回傳 (S, F, D, 標籤, 縮放)，D 為 SI 單位再縮放。
-    smooth：微分前沿快軸平滑的點數；edge_skip：每條掃描頭尾各去掉幾點（避免掃描端點的假尖峰）。
-    axis：D_AXES[1] = 沿慢軸（例如閘極電壓 → dI/dVg map，notebook 的 dI/dVg）；order：D_ORDERS[1] = 二次微分。"""
+def gate_axis(m):
+    """閘極是哪一軸："slow" / "fast"；兩軸都不是閘極回傳 None。"""
+    from ..core.measurement import is_gate, is_field
+    if is_gate(m.slow.name, m.slow.unit) and not is_field(m.slow.name, m.slow.unit):
+        return "slow"
+    if is_gate(m.fast.name, m.fast.unit) and not is_field(m.fast.name, m.fast.unit):
+        return "fast"
+    return None
+
+
+def derivative_si(m, smooth=0, axis="fast", order=1):
+    """SI 單位的微分：回傳 (slow 格點, fast 格點, D, 對誰微分的 Axis, 單位)。
+    smooth：沿微分的方向先平滑（Savitzky–Golay 點數）；order 2 = 二次微分。"""
     from ..core.measurement import derivative_unit
-    m = v.m
-    slow = axis == D_AXES[1] or axis in ("slow", 0)
-    n = 2 if order == D_ORDERS[1] or order in (2, "2") else 1
+    slow = axis in ("slow", 0, D_AXES[1])
     ax_i = 0 if slow else 1
-    Z = smooth_rows(m.z.values, smooth)
+    Z = smooth_rows(m.z.values.T, smooth).T if slow else smooth_rows(m.z.values, smooth)
     X = m.slow.values if slow else m.fast.values
-    S, F = v.S, v.F
-    unit, wrt = m.z.unit, (m.slow if slow else m.fast)
-    for _ in range(n):
+    S, F = m.slow.values, m.fast.values
+    wrt = m.slow if slow else m.fast
+    unit = m.z.unit
+    for _ in range(2 if order in (2, "2", D_ORDERS[1]) else 1):
         if Z.shape[ax_i] < 2:
             raise ValueError("這個方向的點太少，沒辦法微分")
         with np.errstate(divide="ignore", invalid="ignore"):
             Z = np.diff(Z, axis=ax_i) / np.diff(X, axis=ax_i)
-        mid = (lambda A: (A[:-1] + A[1:]) / 2) if slow else (lambda A: (A[:, :-1] + A[:, 1:]) / 2)
-        X, S, F = mid(X), mid(S) if slow else S[:, :-1], F[:-1] if slow else mid(F)
+        if slow:
+            mid = lambda A: (A[:-1] + A[1:]) / 2          # noqa: E731
+            X, S, F = mid(X), mid(S), F[:-1]
+        else:
+            mid = lambda A: (A[:, :-1] + A[:, 1:]) / 2    # noqa: E731
+            X, S, F = mid(X), S[:, :-1], mid(F)
         unit = derivative_unit(unit, wrt.unit)
-    D = Z
-    D[~np.isfinite(D)] = np.nan
+    Z = np.where(np.isfinite(Z), Z, np.nan)
+    return S, F, Z, wrt, unit
+
+
+def derivative_view(v: View, smooth=0, edge_skip=0, axis=D_AXES[0], order=D_ORDERS[0]):
+    """dZ/dF 或 dZ/dS（相鄰點差分），可以做兩次（二次微分）。回傳 (S, F, D, 標籤, 縮放)，S、F 是顯示單位。
+    smooth：沿微分方向先平滑的點數；edge_skip：每條掃描頭尾各去掉幾點（避免掃描端點的假尖峰）。
+    axis：D_AXES[1] 或 "slow" = 沿慢軸（例如閘極電壓 → dI/dVg）；"gate" = 自動找閘極那一軸；
+    order：D_ORDERS[1] 或 2 = 二次微分。標籤用 mathtext：$dI/dV$、$d^{2}I/dV_{g}^{2}$。"""
+    from ..core.measurement import deriv_symbol
+    m = v.m
+    axis = D_AXES_OLD.get(axis, axis)
+    if axis == "gate":
+        axis = gate_axis(m) or "fast"
+    n = 2 if order in (2, "2", D_ORDERS[1]) else 1
+    S, F, D, wrt, unit = derivative_si(m, smooth, axis, n)
     k = int(edge_skip or 0)
     if k > 0 and D.shape[1] > 2 * k + 2:
         D[:, :k] = np.nan
         D[:, -k:] = np.nan
     pd, ud = si_scale(D, unit)
-    sup = "²" if n == 2 else ""
-    return S, F, D / pd, f"d{sup}{m.z.sym}/d{wrt.sym}{sup} ({ud})", pd
+    return ((S - v.origin) / v.s_scale, F / v.f_scale, D / pd,
+            f"{deriv_symbol(m.z.sym, wrt.sym, n)} ({ud})", pd)
 
 
 def color_limits(Z, mode, vmin=0.0, vmax=1.0):
@@ -304,7 +331,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             state["marks"].append(ax.axvline(X_axis[i], color=c, lw=1.4, gid="nohover"))
         ax_cut.relim()
         ax_cut.autoscale_view()
-        ax_cut.legend(fontsize=7, title=f"{cut_title} @ {xl}", title_fontsize=7)
+        ax_cut.legend(fontsize=7, title=tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
         select(len(state["lines"]) - 1)
 
     def select(k):
@@ -330,7 +357,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         if state["lines"]:
             ax_cut.relim()
             ax_cut.autoscale_view()
-            ax_cut.legend(fontsize=7, title=f"{cut_title} @ {xl}", title_fontsize=7)
+            ax_cut.legend(fontsize=7, title=tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
             select(min(k, len(state["lines"]) - 1))
         else:
             state["sel"] = None
@@ -350,7 +377,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
     def refresh_legend():
         ax_cut.relim()
         ax_cut.autoscale_view()
-        ax_cut.legend(fontsize=7, title=f"{cut_title} @ {xl}", title_fontsize=7)
+        ax_cut.legend(fontsize=7, title=tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
 
     def mark_near(event, tol=7):
         """滑鼠附近（像素）的切線標記序號。"""

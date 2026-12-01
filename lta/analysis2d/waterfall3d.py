@@ -1,0 +1,130 @@
+"""3D 瀑布圖：把 2D 資料的每一條掃描畫成 3D 空間裡的一條線（notebook 的 dI/dV_g、d²I/dV_g² 3D 圖）。
+
+例如 V_ds × V_g 的資料：每條線 = 一個 V_ds，沿 V_g 畫，高度 = I、dI/dV_g 或 d²I/dV_g²。
+  · 線的方向：沿快軸或沿慢軸（每條線 = 另一軸的一個位置）
+  · 高度：量測值、一次 / 二次微分（對線的方向、對閘極軸、快軸或慢軸）
+  · 線太多時自動挑等距的 ≤ 上限條、每條最多 600 點（舊電腦也不會卡）
+  · 滑鼠在圖上拖曳可以旋轉；Ctrl + 滾輪放大縮小；「仰角」「方位角」可以固定視角（存圖用）
+"""
+import numpy as np
+from matplotlib import colormaps
+
+from ..core.measurement import deriv_symbol, plain, si_scale
+from ..core.registry import P, Result, analysis
+from ._common import derivative_si, gate_axis, smooth_rows, to_float
+
+ALONG = ["沿快軸畫線（每條 = 一個慢軸位置）", "沿慢軸畫線（每條 = 一個快軸位置）"]
+QUANT = ["量測值", "一次微分", "二次微分"]
+D_WRT = ["對線的方向", "對閘極電壓（自動找閘極那一軸）", "對快軸", "對慢軸"]
+COLORS = ["每條不同（tab10）", "viridis", "plasma", "coolwarm", "turbo"]
+MAX_PTS = 600
+
+
+def _pick(n, limit, every):
+    """要畫哪幾條：每隔 every 條；every = 0 → 自動挑等距、最多 limit 條。"""
+    every = int(every or 0)
+    if every > 0:
+        return list(range(0, n, every))
+    limit = max(int(limit or 25), 1)
+    if n <= limit:
+        return list(range(n))
+    return sorted({int(round(k)) for k in np.linspace(0, n - 1, limit)})
+
+
+def _thin(x, y):
+    if len(x) <= MAX_PTS:
+        return x, y
+    k = int(np.ceil(len(x) / MAX_PTS))
+    return x[::k], y[::k]
+
+
+@analysis("2D", "3D 瀑布圖（每條掃描一條線）", group="常用", icon="⛰", order=45, multi=False, params=[
+    P("along", "線的方向", ALONG[0], ALONG,
+      tip="沿快軸 = 每條掃描原本的方向（例如 V_ds × V_g 的資料、快軸是 V_g → 每條線是一個 V_ds）；沿慢軸 = 轉 90°"),
+    P("quantity", "高度（Z 軸）", QUANT[0], QUANT,
+      tip="量測值 = I 或 V；一次微分 = dI/dV_g、dI/dV、dV/dI；二次微分 = d²I/dV_g²…"),
+    P("d_wrt", "微分對哪一軸", D_WRT[0], D_WRT,
+      tip="對線的方向 = 沿著每條線微分（notebook 的 dI/dV_g 圖）；對閘極電壓 = 自動找名稱像 TG、BG、gate 的那一軸"),
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, tip="沿微分方向的 Savitzky–Golay 點數；notebook 用 smooth=15"),
+    P("max_lines", "最多畫幾條", 25, tip="線太多時自動挑等距的幾條（線越多越慢，舊電腦建議 ≤ 30）"),
+    P("every", "每隔幾條畫一條（0 = 自動）", 0),
+    P("lo", "只畫這個位置以上的線（另一軸的顯示單位，空白 = 全部）", ""),
+    P("hi", "只畫這個位置以下的線（空白 = 全部）", ""),
+    P("colors", "顏色", COLORS[0], COLORS),
+    P("elev", "仰角（度）", 20.0, tip="從多高往下看；0 = 水平看過去、90 = 正上方"),
+    P("azim", "方位角（度）", -150.0, tip="繞著 Z 軸轉；notebook 的圖大約 −150 或 30。也可以直接用滑鼠在圖上拖曳旋轉"),
+    P("flip_x", "沿線那一軸反過來（大的在左邊）", True, tip="notebook 的 3D 圖 V_g 是大的在左邊"),
+], help="把 2D 資料的每一條掃描畫成 3D 的一條線，高度可以是量測值或一次 / 二次微分（例如 dI/dV_g、d²I/dV_g²）。"
+        "滑鼠拖曳旋轉、Ctrl + 滾輪縮放。",
+   titles={"2": "3D 瀑布圖（I、dI/dV_g、d²I/dV_g²）", "4": "3D 瀑布圖（V、dV/dI、d²V/dI²）"})
+def waterfall3d(fig, items, p):
+    it = items[0]
+    m = it.map2d()
+    along_fast = p["along"] == ALONG[0]
+    order = {QUANT[1]: 1, QUANT[2]: 2}.get(p["quantity"], 0)
+    if order:
+        wrt = p["d_wrt"]
+        if wrt == D_WRT[1]:
+            ax_name = gate_axis(m)
+            if ax_name is None:
+                raise ValueError("這筆資料看不出哪一軸是閘極（名稱像 appl_TG、appl_BG、gate）；"
+                                 "「微分對哪一軸」改選快軸或慢軸")
+        elif wrt == D_WRT[2]:
+            ax_name = "fast"
+        elif wrt == D_WRT[3]:
+            ax_name = "slow"
+        else:
+            ax_name = "fast" if along_fast else "slow"
+        S, F, Z, wrt_axis, zunit = derivative_si(m, p["smooth"], ax_name, order)
+        zname = deriv_symbol(m.z.sym, wrt_axis.sym, order)
+    else:
+        S, F = m.slow.values, m.fast.values
+        Z = smooth_rows(m.z.values, p["smooth"]) if along_fast else smooth_rows(m.z.values.T, p["smooth"]).T
+        zunit, zname = m.z.unit, m.z.sym
+    if not along_fast:                       # 沿慢軸：轉置，之後一律「列 = 一條線」
+        S, F, Z = F.T, S.T, Z.T
+        line_ax, pos_ax = m.slow, m.fast
+    else:
+        line_ax, pos_ax = m.fast, m.slow
+    # S = 每條線的位置（另一軸）、F = 沿線的座標
+    pos = np.nanmean(S, axis=1)
+    keep = np.isfinite(pos)
+    pp, pu = si_scale(pos[keep] if keep.any() else [1.0], pos_ax.unit)
+    lo, hi = to_float(p["lo"]), to_float(p["hi"])
+    if lo is not None:
+        keep &= pos >= lo * pp
+    if hi is not None:
+        keep &= pos <= hi * pp
+    rows = np.flatnonzero(keep)
+    if not len(rows):
+        raise ValueError("範圍內沒有任何一條線（檢查「只畫這個位置以上 / 以下」）")
+    rows = rows[_pick(len(rows), p["max_lines"], p["every"])]
+    lp, lu = si_scale(F[rows][np.isfinite(F[rows])], line_ax.unit)
+    zp, zu = si_scale(Z[rows][np.isfinite(Z[rows])] if np.isfinite(Z[rows]).any() else [1.0], zunit)
+    ax = fig.add_subplot(111, projection="3d")
+    cmap = None if p["colors"] == COLORS[0] else colormaps[p["colors"]]
+    out = []
+    for n, k in enumerate(rows):
+        x, z = F[k], Z[k]
+        ok = np.isfinite(x) & np.isfinite(z)
+        if ok.sum() < 2:
+            continue
+        o = np.argsort(x[ok])
+        xx, zz = _thin(x[ok][o] / lp, z[ok][o] / zp)
+        col = f"C{n % 10}" if cmap is None else cmap(n / max(len(rows) - 1, 1))
+        ax.plot(xx, np.full_like(xx, pos[k] / pp), zz, color=col, lw=1.3)
+        out += [[pos[k], a * lp, b * zp] for a, b in zip(xx, zz)]
+    ax.set_xlabel(f"{line_ax.sym} ({lu})" if lu else line_ax.sym, labelpad=8)
+    ax.set_ylabel(f"{pos_ax.sym} ({pu})" if pu else pos_ax.sym, labelpad=8)
+    ax.set_zlabel(f"{zname} ({zu})" if zu else zname, labelpad=10)
+    if p.get("flip_x"):
+        ax.invert_xaxis()
+    ax.view_init(elev=float(p["elev"]), azim=float(p["azim"]))
+    title = f"{zname}" + (f", smooth={int(p['smooth'])}" if int(p["smooth"] or 0) >= 3 else "")
+    ax.set_title(f"{title},  run {it.run_id}", fontsize=10)
+    lines = [f"run {it.run_id}：畫了 {len(rows)} 條（共 {int(keep.sum())} 條在範圍內）；"
+             f"高度 = {plain(zname)}（{zu}）",
+             "滑鼠在圖上按住拖曳 = 旋轉；Ctrl + 滾輪 = 放大縮小；存圖前可以在「仰角」「方位角」固定視角"]
+    return Result(text="\n".join(lines), hint="3D 圖：按住滑鼠拖曳旋轉 · Ctrl + 滾輪放大縮小",
+                  export={"waterfall3d": ([f"{plain(pos_ax.sym)} ({pos_ax.unit})", f"{plain(line_ax.sym)} ({line_ax.unit})",
+                                           f"{plain(zname)} ({zunit})"], out)})

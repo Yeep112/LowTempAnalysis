@@ -16,7 +16,8 @@ from ._common import CMAPS, X0_PARAM_LABEL, derivative_view, load_view, to_float
 from .cuts import parse_positions
 
 COLOR_SETS = ["每條不同", "turbo", "viridis", "plasma", "coolwarm", "magma"]
-SHOWS = ["dV/dI", "IV", "IV + dV/dI"]
+SHOWS = ["微分（4 點 dV/dI、2 點 dI/dV）", "原始曲線（IV / VI）", "原始曲線 + 微分"]
+_OLD_SHOWS = {"dV/dI": SHOWS[0], "IV": SHOWS[1], "IV + dV/dI": SHOWS[2]}     # 舊版記住的值
 ORDERS = ["照輸入順序", "由小到大", "由大到小"]
 
 
@@ -54,12 +55,13 @@ def _color(name, n, total):
 
 
 @analysis("2D", "指定位置的 IV / dV/dI 疊圖", group="常用", icon="≋", order=30,
-          multi=False, family="cuts", params=[
+          multi=False, family="cuts", titles={"4": "指定位置的 IV / dV/dI 疊圖", "2": "指定位置的 VI / dI/dV 疊圖"},
+          params=[
     P("positions", "切線位置（慢軸單位，例如 mT）", "0, -0.2, -0.4, -0.6, -0.8, -1:-10:1",
       tip="逗號分開；起:終:間隔 可以混在裡面（例如 -1:-10:1 = −1、−2 … −10）"),
     P("tol", "最遠距離（空白 = 一律用最近的資料）", "0.5", tip="最近的資料離目標超過這個距離就略過"),
     P("order", "排列順序（圖例與平移）", ORDERS[0], ORDERS),
-    P("show", "顯示", SHOWS[0], SHOWS),
+    P("show", "顯示", SHOWS[0], SHOWS, renamed=_OLD_SHOWS),
     P("offset0", "整體平移（全部曲線一起移，Y 軸單位）", 0.0,
       tip="所有曲線一起往上移（曲線之間的距離不變）；要讓曲線分開請調通用設定的「疊圖平移」或用「✎ 逐條」"),
     P("offset", "每條之間的間距（Y 軸單位）", 0.0, tip="notebook 的例子：每條 +50 Ω → 0、50、100 …；0 = 自動等距"),
@@ -89,7 +91,8 @@ def position_overlay(fig, items, p):
         rows.sort(key=lambda r: r[2])
     elif p["order"] == ORDERS[2]:
         rows.sort(key=lambda r: -r[2])
-    panels = {"dV/dI": ("d",), "IV": ("iv",), "IV + dV/dI": ("iv", "d")}[p["show"]]
+    show = _OLD_SHOWS.get(p["show"], p["show"])
+    panels = {SHOWS[0]: ("d",), SHOWS[1]: ("iv",), SHOWS[2]: ("iv", "d")}.get(show, ("d",))
     need_d = "d" in panels
     if need_d:
         _, F_d, D, dlabel, _ = derivative_view(v, p["smooth"], p["edge_skip"])

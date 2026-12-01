@@ -55,7 +55,7 @@ class FitToolbar(NavigationToolbar2Tk):
 
     def home(self, *args):
         self._on_home()
-from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip
+from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog
 
 
 def ctrl_zoom(canvas, toolbar, event, delta=None):
@@ -83,6 +83,16 @@ def ctrl_zoom(canvas, toolbar, event, delta=None):
     if target is None:
         return "break"
     f = 0.8 if d > 0 else 1.25
+    if getattr(target, "name", "") == "3d":                    # 3D 圖：整個立方體放大 / 縮小
+        z = getattr(target, "_lta_zoom", 1.0) / f
+        z = min(max(z, 0.3), 5.0)
+        target._lta_zoom = z
+        try:
+            target.set_box_aspect(None, zoom=z)
+        except Exception:
+            pass
+        canvas.draw_idle()
+        return "break"
     try:
         if toolbar is not None:
             toolbar.push_current()
@@ -361,6 +371,8 @@ class App:
         self.root.bind("<Control-s>", lambda e: self.save_figure())
         self.root.bind("<Control-S>", lambda e: self.edit_export())     # Ctrl+Shift+S：改大小再存
         self.root.bind("<Control-k>", lambda e: (self._guide().CommandPalette(self), "break")[1])
+        self.root.bind("<F1>", lambda e: (self._guide().HelpCenter(self, ("feature", self.current[self.category].name)),
+                                          "break")[1])
         self.root.bind("<Control-K>", lambda e: (self._guide().CommandPalette(self), "break")[1])
         self.root.bind("<Delete>", self._delete_cut, add="+")
         self.root.bind("<BackSpace>", self._delete_cut, add="+")
@@ -982,11 +994,13 @@ class App:
         win = tk.Toplevel(self.root)
         win.title(f"標題、軸標籤與範圍 — {a.name}")
         win.configure(bg=T.CARD)
+        _sf = scroll_dialog(win, bg=T.CARD)        # 內容可以用滾輪捲動（小螢幕也看得到全部）
+        dlg = _sf.body
         win.transient(self.root)
-        tk.Label(win, text="空白 = 自動（灰字是目前的自動文字）；輸入「-」= 不顯示；可用 $...$ 寫數學式，例如 $I_c$ (mA)。\n"
+        tk.Label(dlg, text="空白 = 自動（灰字是目前的自動文字）；輸入「-」= 不顯示；可用 $...$ 寫數學式，例如 $I_c$ (mA)。\n"
                  "範圍用圖上的單位，只填一邊也可以（例如 Y 範圍 0 ~ 空白 = 只看正的部分）。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=680, justify="left").pack(anchor="w", padx=12, pady=(10, 4))
-        body = tk.Frame(win, bg=T.CARD)
+        body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="both", expand=True, padx=12)
         entries = {}
         sup_var = tk.StringVar(value=ov.get("suptitle", ""))
@@ -1048,7 +1062,7 @@ class App:
                 for v_ in (var if isinstance(var, tuple) else (var,)):
                     v_.set("")
             apply()
-        bf = tk.Frame(win, bg=T.CARD)
+        bf = tk.Frame(dlg, bg=T.CARD)
         bf.pack(fill="x", padx=12, pady=10)
         ttk.Button(bf, text="完成", style="Accent.TButton", command=lambda: apply(True)).pack(side="right")
         ttk.Button(bf, text="套用", style="Ghost.TButton", command=apply).pack(side="right", padx=6)
@@ -1061,6 +1075,7 @@ class App:
             self.plot()
         ttk.Button(bf, text="顯示隱藏的曲線、圖例回原位", style="Ghost.TButton",
                    command=restore_legends).pack(side="left", padx=6)
+        _sf.fit()
         return win
 
     # ---------------------------------------------------------------- 圖例：點一下隱藏 / 顯示，拖曳移動
@@ -2861,11 +2876,13 @@ class App:
         win = tk.Toplevel(self.root)
         win.title("閘極設定")
         win.configure(bg=T.CARD)
+        _sf = scroll_dialog(win, bg=T.CARD)        # 內容可以用滾輪捲動（小螢幕也看得到全部）
+        dlg = _sf.body
         win.transient(self.root)
-        tk.Label(win, text="閘極電壓的電場從樣品哪一側來？圖上的軸標籤會跟著改（V_bottom / V_top）。\n"
+        tk.Label(dlg, text="閘極電壓的電場從樣品哪一側來？圖上的軸標籤會跟著改（V_bottom / V_top）。\n"
                  "設定存在這個資料庫；勾選下面的選項，之後開啟的其他資料庫也會預設這樣。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 6))
-        body = tk.Frame(win, bg=T.CARD)
+        body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="x", padx=12)
         roles = list(M.GATE_ROLES_INFO)
         labels = [M.GATE_ROLES_INFO[r]["label"] for r in roles]
@@ -2880,7 +2897,7 @@ class App:
                      bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=2 * k + 1, column=1, sticky="w", padx=(10, 0))
             vars_[n] = var
         as_default = tk.BooleanVar(value=False)
-        ttk.Checkbutton(win, text="其他資料庫也預設這樣設定", variable=as_default).pack(anchor="w", padx=12, pady=(10, 0))
+        ttk.Checkbutton(dlg, text="其他資料庫也預設這樣設定", variable=as_default).pack(anchor="w", padx=12, pady=(10, 0))
 
         def ok():
             glob = dict(self.gui_settings.get("gate_roles") or {})
@@ -2900,11 +2917,12 @@ class App:
                                                   for n in names), "ok")
             if self.tree.selection():
                 self._schedule_plot()
-        bf = tk.Frame(win, bg=T.CARD)
+        bf = tk.Frame(dlg, bg=T.CARD)
         bf.pack(fill="x", padx=12, pady=10)
         ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         win._ok, win._vars, win._default = ok, vars_, as_default
+        _sf.fit()
         return win
 
     def _on_category(self, cat):
@@ -2992,7 +3010,7 @@ class App:
         lst = self._feature_items()
         if self.current[self.category] not in lst:
             self.current[self.category] = lst[0]
-        self.features.set_items(lst, self.category, self.current[self.category].name)
+        self.features.set_items(lst, self.category, self.current[self.category].name, probe=self.probe)
         self._feature_scroll.to_top()
         self._build_params()
         self._update_feature_compat()
@@ -3009,7 +3027,7 @@ class App:
             w.destroy()
         a = self.current[self.category]
         self.prm_icon.configure(text=a.icon)
-        self.prm_title.configure(text=a.name)
+        self.prm_title.configure(text=a.title(self.probe))
         self._refresh_range_row(a)
         self._bind_general(a)
         self._apply_style_rows_for(a)
@@ -3119,6 +3137,10 @@ class App:
                 lab(f"Q：{q}　→ {ans}", fg=T.MUTED, font=T.font(8))
             links = tk.Frame(box, bg=bg)
             links.pack(anchor="w", fill="x", pady=(4, 0))
+            w = tk.Label(links, text="📖 完整說明：每個參數的意思、所有功能（F1 說明中心）", bg=bg, fg=acc["text"],
+                         cursor="hand2", font=T.font(9, "underline"))
+            w.pack(anchor="w")
+            w.bind("<Button-1>", lambda e, n=a.name: self._guide().HelpCenter(self, ("feature", n)))
             flows = [n for n, steps in H.FLOWS.items() if any(st[2] == ("feature", a.name) for st in steps)]
             for name in flows[:2]:
                 w = tk.Label(links, text=f"→ 一步一步帶我做：{name}", bg=bg, fg=acc["text"], cursor="hand2",
@@ -3193,17 +3215,20 @@ class App:
         win = tk.Toplevel(self.root)
         win.title(f"示意圖：{name}")
         win.configure(bg="white")
+        _sf = scroll_dialog(win, bg="white")        # 內容可以用滾輪捲動（小螢幕也看得到全部）
+        dlg = _sf.body
         try:
             img = tk.PhotoImage(master=win, file=path)
         except Exception:
             win.destroy()
             return
-        lab = tk.Label(win, image=img, bg="white")
+        lab = tk.Label(dlg, image=img, bg="white")
         lab.image = img
         lab.pack(padx=8, pady=8)
-        tk.Label(win, text="範例資料（合成的假資料）用這個功能、預設參數跑出來的結果", bg="white", fg=T.MUTED,
+        tk.Label(dlg, text="範例資料（合成的假資料）用這個功能、預設參數跑出來的結果", bg="white", fg=T.MUTED,
                  font=T.font(9)).pack(pady=(0, 8))
         win.bind("<Escape>", lambda e: win.destroy())
+        _sf.fit()
 
     def _toggle_help(self):
         self.gui_settings["help_open"] = not bool(self.gui_settings.get("help_open", True))
@@ -3236,7 +3261,7 @@ class App:
         self._param_defs[(store, prm.key)] = prm
         var = vars_.get(prm.key)
         if var is None:
-            saved = self.saved_params.get(store, {}).get(prm.key)
+            saved = prm.restore(self.saved_params.get(store, {}).get(prm.key))
             if prm.kind == "bool":
                 var = tk.BooleanVar(value=prm.default if saved is None else bool(saved))
             else:
@@ -4095,13 +4120,15 @@ class App:
         win = tk.Toplevel(parent)
         win.title("打包錯誤記錄")
         win.configure(bg=T.CARD)
+        _sf = scroll_dialog(win, bg=T.CARD)        # 內容可以用滾輪捲動（小螢幕也看得到全部）
+        dlg = _sf.body
         win.transient(parent)
-        tk.Label(win, text="會把錯誤記錄、閃退記錄、一般輸出與軟體 / Python 版本壓成一個 zip。\n"
+        tk.Label(dlg, text="會把錯誤記錄、閃退記錄、一般輸出與軟體 / Python 版本壓成一個 zip。\n"
                  "不含任何 .db 量測資料；會包含資料夾路徑與介面設定。", bg=T.CARD, fg=T.MUTED,
                  font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 4))
-        tk.Label(win, text="發生了什麼事？（可留空，例如「開 quad_002 時整個關掉」）", bg=T.CARD, fg=T.TEXT,
+        tk.Label(dlg, text="發生了什麼事？（可留空，例如「開 quad_002 時整個關掉」）", bg=T.CARD, fg=T.TEXT,
                  font=T.font(10)).pack(anchor="w", padx=12)
-        note = tk.Text(win, height=4, width=60, wrap="word", relief="solid", borderwidth=1,
+        note = tk.Text(dlg, height=4, width=60, wrap="word", relief="solid", borderwidth=1,
                        bg=T.TEXT_BG, fg=T.TEXT, font=T.font(10))
         note.pack(fill="both", expand=True, padx=12, pady=4)
 
@@ -4127,12 +4154,13 @@ class App:
             bugreport.reveal(path)
             messagebox.showinfo("打包錯誤記錄", f"已存到：\n{path}\n\n內容：{'、'.join(files)}\n\n"
                                 "請把這個 zip 用 Email / Teams / LINE 傳給維護者。", parent=parent)
-        bf = tk.Frame(win, bg=T.CARD)
+        bf = tk.Frame(dlg, bg=T.CARD)
         bf.pack(fill="x", padx=12, pady=10)
         ttk.Button(bf, text="打包並存檔…", style="Accent.TButton", command=go).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         win._go = go
         win._note = note
+        _sf.fit()
         return win
 
     def check_update(self, manual=False):
@@ -4787,13 +4815,13 @@ class App:
                 h = self._wrap_click(res.on_click, self.toolbar)
                 self._click_cid = [self.canvas.mpl_connect(ev, h) for ev in self._click_events(res.on_click)]
             ids = ", ".join(str(it.run_id) for it in items)
-            self._set_text(f"{a.icon} {a.name}  ·  run {ids}", res.text)
+            self._set_text(f"{a.icon} {a.title(self.probe)}  ·  run {ids}", res.text)
             self._hl_orig = {}
             self._refresh_item_table()
             if getattr(self, "_hl_run", None) is not None and getattr(self, "item_tree", None) is not None \
                     and self.item_tree.exists(str(self._hl_run)):
                 self._highlight_item(self._hl_run)
-            self.status(f"完成：{a.name}，{len(items)} 筆，{time.time() - t0:.2f} s", "ok")
+            self.status(f"完成：{a.title(self.probe)}，{len(items)} 筆，{time.time() - t0:.2f} s", "ok")
         except MemoryError:
             self.fig.clear()
             self._memory_error("畫圖")
@@ -4807,7 +4835,7 @@ class App:
     def _set_plot_header(self, a, items):
         a_col = T.ACCENTS[self.category]
         self.plot_icon.configure(text=a.icon)
-        self.plot_title.configure(text=a.name)
+        self.plot_title.configure(text=a.title(self.probe))
         ids = [it.run_id for it in items]
         sub = f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）"
         self.plot_sub.configure(text=f"{sub}  ·  {self.db.name if self.db else ''}")
@@ -5087,11 +5115,13 @@ class App:
         win = tk.Toplevel(self.root)
         win.title("存圖設定")
         win.configure(bg=T.CARD)
+        _sf = scroll_dialog(win, bg=T.CARD)        # 內容可以用滾輪捲動（小螢幕也看得到全部）
+        dlg = _sf.body
         win.transient(self.root)
-        tk.Label(win, text="存檔的大小可以和畫面上看到的不同，例如畫面上看大圖、存成論文用的 8.5 × 6 cm。\n"
+        tk.Label(dlg, text="存檔的大小可以和畫面上看到的不同，例如畫面上看大圖、存成論文用的 8.5 × 6 cm。\n"
                  "畫面上的圖不會改變；這個設定會記住，之後按「⬇ 存圖」或 Ctrl+S 都用這個大小。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 6))
-        body = tk.Frame(win, bg=T.CARD)
+        body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="x", padx=12)
         mode = tk.StringVar(value=ex["mode"])
         ttk.Radiobutton(body, text="跟畫面上的圖一樣（自動裁掉空白）", value="screen", variable=mode).grid(
@@ -5135,12 +5165,13 @@ class App:
             else:
                 ex2 = ST.export_cfg(self.gui_settings)
                 self.status(f"之後存圖使用：{ST.export_label(ex2)}", "ok")
-        bf = tk.Frame(win, bg=T.CARD)
+        bf = tk.Frame(dlg, bg=T.CARD)
         bf.pack(fill="x", padx=12, pady=10)
         ttk.Button(bf, text="確定並存圖…", style="Accent.TButton", command=lambda: apply(True)).pack(side="right")
         ttk.Button(bf, text="確定", style="Ghost.TButton", command=apply).pack(side="right", padx=6)
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         win._apply = apply
+        _sf.fit()
         return win
 
     def export_csv(self):

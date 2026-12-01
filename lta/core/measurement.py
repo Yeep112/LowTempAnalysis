@@ -104,13 +104,60 @@ def run_condition(setpoints, units) -> str:
     return "none"
 
 
+_SUP = {"2": "²", "3": "³", "1": "¹", "0": "⁰"}
+
+
 def plain(text: str) -> str:
-    """把圖上用的符號（例如 V$_\\mathrm{bottom}$）換成一般文字 V_bottom，給清單、狀態列用。"""
+    """把圖上用的符號（例如 V$_\\mathrm{bottom}$、$d^{2}I/dV_{g}^{2}$）換成一般文字 V_bottom、d²I/dV_g²，
+    給清單、狀態列、匯出的欄位名稱用。"""
     if not text or "$" not in text:
         return text
     t = re.sub(r"\$_\\mathrm\{([^}]*)\}\$", r"_\1", text)
     t = re.sub(r"\$_\{?([^}$]*)\}?\$", r"_\1", t)
-    return t.replace("$", "")
+    t = re.sub(r"\\mathrm\{([^}]*)\}", r"\1", t)
+    t = t.replace("\\perp", "⊥").replace("\\theta", "θ").replace("\\mu", "μ")
+    t = re.sub(r"\^\{?([0-9])\}?", lambda m: _SUP.get(m.group(1), m.group(1)), t)
+    t = re.sub(r"_\{([^}]*)\}", r"_\1", t)
+    return t.replace("$", "").replace("{", "").replace("}", "")
+
+
+def math_sym(sym: str) -> str:
+    """圖上的符號 → mathtext 本體（不含 $）：V$_\\mathrm{bottom}$ → V_{\\mathrm{bottom}}、Vg → V_{g}、B⊥ → B_{\\perp}。
+    看不懂的名稱（例如參數原名）回傳 None。"""
+    s = str(sym or "")
+    m = re.fullmatch(r"([A-Za-zθ])\$_\\mathrm\{([^}]*)\}\$", s)
+    if m:
+        return f"{m.group(1)}_{{\\mathrm{{{m.group(2)}}}}}"
+    s = s.replace("θ", "\\theta")
+    m = re.fullmatch(r"([A-Z]|\\theta)(⊥|[a-z]{1,3}|[0-9])?", s)
+    if not m:
+        return None
+    base, sub = m.group(1), m.group(2)
+    if not sub:
+        return base
+    return f"{base}_{{\\perp}}" if sub == "⊥" else f"{base}_{{{sub}}}"
+
+
+def tex_safe(text: str) -> str:
+    """字串裡有 $...$ 數學式時，其他地方的 ⊥ 也換成數學符號（數學式的字型沒有 ⊥，會變成方塊）。"""
+    t = str(text)
+    if "$" not in t or "⊥" not in t:
+        return t
+    parts = t.split("$")
+    for k in range(0, len(parts), 2):                # 偶數段 = 數學式外面
+        parts[k] = parts[k].replace("⊥", "$_{\\perp}$")
+    return "$".join(parts)
+
+
+def deriv_symbol(num_sym: str, den_sym: str, order: int = 1) -> str:
+    """微分的符號：dV/dI、dI/dV、d²I/dV_g²（mathtext，次方和下標疊在一起，例如 $d^{2}I/dV_{g}^{2}$）。"""
+    n, d = math_sym(num_sym), math_sym(den_sym)
+    if n is None or d is None:                      # 看不懂的名稱：用一般文字
+        sup = "²" if order == 2 else ""
+        return f"d{sup}{plain(num_sym)}/d{plain(den_sym)}{sup}"
+    if order == 2:
+        return f"$d^{{2}}{n}/d{d}^{{2}}$"
+    return f"$d{n}/d{d}$"
 
 
 def symbol(name: str, unit: str) -> str:

@@ -9,12 +9,13 @@ import numpy as np
 from scipy.signal import savgol_filter
 
 from ..core import stacking
-from ..core.measurement import derivative_unit, plain, si_scale
+from ..core.measurement import derivative_unit, deriv_symbol, plain, si_scale
 from ..core.registry import P, Result, analysis, item_value
 from ._common import to_float
 
 DIRS = ["固定慢軸位置 → 畫 Z 對快軸", "固定快軸位置 → 畫 Z 對慢軸"]
-SHOWS = ["量測值", "微分（對畫的那個軸）", "log₁₀|量測值|"]
+SHOWS = ["量測值", "一次微分（對畫的那個軸）", "log₁₀|量測值|", "二次微分（對畫的那個軸）"]
+_OLD_SHOWS = {"微分（對畫的那個軸）": SHOWS[1]}
 
 
 def _cut(m, slow_fixed, pos_si):
@@ -33,7 +34,10 @@ def _cut(m, slow_fixed, pos_si):
     return S[:, k], Z[:, k], float(f[k]), m.slow, m.fast
 
 
-def _deriv(x, z, smooth):
+def _deriv(x, z, smooth, order=1):
+    if order == 2:
+        x1, d1 = _deriv(x, z, smooth)
+        return _deriv(x1, d1, 0)
     o = np.argsort(x)
     x, z = x[o], z[o]
     ok = np.isfinite(x) & np.isfinite(z)
@@ -57,7 +61,7 @@ def _item_defaults(items, p):
       tip="固定慢軸：每筆在同一個慢軸位置（例如 V_g = 10 V、B = 7 T）切出 Z 對快軸；固定快軸：例如固定 V_ds 取出轉移曲線"),
     P("pos", "位置（固定那一軸的顯示單位，例如 10 = 10 V 或 10 mT）", "0",
       tip="單位跟第一筆資料那一軸的顯示單位一樣；每筆要不同位置時在逐筆設定表改"),
-    P("show", "顯示", SHOWS[0], SHOWS),
+    P("show", "顯示", SHOWS[0], SHOWS, renamed=_OLD_SHOWS),
     P("smooth", "微分前平滑（點數，0 = 不平滑）", 0),
     P("ylog", "Y 軸 log", False),
     P("offset", "每條之間的平移（Y 軸單位）", 0.0),
@@ -66,6 +70,8 @@ def _item_defaults(items, p):
     P("item_pos", "位置（這一筆）", "", per_item=True, tip="這一筆用不同位置時填；空白 = 用上面的「位置」"),
 ], help="選好幾筆 2D 資料，在同一個位置各切一條疊在一起比較（例如不同磁場下同一個閘極電壓的 I–V）。")
 def compare_cuts(fig, items, p):
+    show = _OLD_SHOWS.get(p["show"], p["show"])
+    order = 2 if show == SHOWS[3] else 1
     slow_fixed = p["direction"] == DIRS[0]
     m0 = items[0].map2d()
     fixed0 = m0.slow if slow_fixed else m0.fast
@@ -88,24 +94,26 @@ def compare_cuts(fig, items, p):
     ys, xs = [], []
     zunit = m0.z.unit
     for it, x, z, actual, xa, fa, pos in cuts:
-        if p["show"] == SHOWS[1]:
-            xx, yy = _deriv(x, z, p["smooth"])
+        if show in (SHOWS[1], SHOWS[3]):
+            xx, yy = _deriv(x, z, p["smooth"], order)
         else:
             o = np.argsort(x)
             xx, yy = x[o], z[o]
-            if p["show"] == SHOWS[2]:
+            if show == SHOWS[2]:
                 with np.errstate(divide="ignore", invalid="ignore"):
                     yy = np.log10(np.where(np.abs(yy) > 0, np.abs(yy), np.nan))
         xs.append(xx)
         ys.append(yy)
     px, ux = si_scale(np.concatenate(xs), xa0.unit)
-    if p["show"] == SHOWS[2]:
+    if show == SHOWS[2]:
         py, ylab = 1.0, f"log₁₀|{m0.z.sym}| [{zunit}]"
     else:
-        yu = derivative_unit(zunit, xa0.unit) if p["show"] == SHOWS[1] else zunit
+        yu = zunit
+        for _ in range(order if show in (SHOWS[1], SHOWS[3]) else 0):
+            yu = derivative_unit(yu, xa0.unit)
         py, uy = si_scale(np.concatenate([y[np.isfinite(y)] for y in ys]) if any(np.isfinite(y).any() for y in ys)
                           else [1.0], yu)
-        ysym = f"d{m0.z.sym}/d{xa0.sym}" if p["show"] == SHOWS[1] else m0.z.sym
+        ysym = deriv_symbol(m0.z.sym, xa0.sym, order) if show in (SHOWS[1], SHOWS[3]) else m0.z.sym
         ylab = f"{ysym} ({uy})"
     ys_disp = [y / py for y in ys]
     offs, step = stacking.stack(ys_disp, 0.0, p["offset"], p.get("curve_offsets", ""),

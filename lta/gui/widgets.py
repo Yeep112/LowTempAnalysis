@@ -43,6 +43,28 @@ _WHEEL_READY = set()
 _SELF_SCROLLING = ("Treeview", "Text", "Listbox", "TCombobox", "TSpinbox", "Spinbox", "Scale", "TScale")
 
 
+def scroll_dialog(win, bg=None, max_frac=0.88):
+    """對話框的內容放進可以用滾輪捲動的區塊（螢幕小、125% 縮放也看得到全部）。
+    回傳 ScrollFrame；內容放在 .body，建完之後呼叫 .fit() 讓視窗剛好包住內容、但不超過螢幕。"""
+    sf = ScrollFrame(win, bg=bg or T.CARD)
+    sf.pack(fill="both", expand=True)
+
+    def fit(min_w=0):
+        try:
+            win.update_idletasks()
+            w = max(sf.body.winfo_reqwidth() + sf.sb.winfo_reqwidth() + 6, int(min_w))
+            h = sf.body.winfo_reqheight() + 6
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            w, h = min(w, int(sw * max_frac)), min(h, int(sh * max_frac))
+            x = max((sw - w) // 2, 0)
+            y = max((sh - h) // 3, 0)
+            win.geometry(f"{w}x{h}+{x}+{y}")
+        except Exception:
+            pass
+    sf.fit = fit
+    return sf
+
+
 class ScrollFrame(tk.Frame):
     """可上下捲動的區塊；內容放在 self.body。
 
@@ -424,7 +446,8 @@ class FeatureList(tk.Frame):
             except tk.TclError:
                 pass
 
-    def set_items(self, analyses, accent, selected_name):
+    def set_items(self, analyses, accent, selected_name, probe=None):
+        self.probe = probe
         for w in self.winfo_children():
             w.destroy()
         self.cards = {}
@@ -450,7 +473,8 @@ class FeatureList(tk.Frame):
         icon.pack(side="left", padx=(6, 4), pady=6)
         txt = tk.Frame(fr, bg=T.CARD, cursor="hand2")
         txt.pack(side="left", fill="x", expand=True, pady=6, padx=(0, 6))
-        title = tk.Label(txt, text=a.name, bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
+        title = tk.Label(txt, text=a.title(getattr(self, "probe", None)) if hasattr(a, "title") else a.name,
+                         bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
                          anchor="w", justify="left", wraplength=self._wrap, cursor="hand2")
         title.pack(fill="x")
         desc_text = (a.help.split("。")[0] if a.help else "")

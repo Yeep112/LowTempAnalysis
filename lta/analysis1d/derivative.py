@@ -3,12 +3,14 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
-from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, curves_of, axis_scale, make_axes,
-                      finish, compute_derivative, derivative_label, sweep_legs, _join, plot_sweep)
+from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
+                      axis_scale, make_axes, finish, compute_derivative, derivative_label, deriv_unit, sweep_legs,
+                      _join, plot_sweep)
 
 from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
 
-DIRECTIONS = ["dY/dX（I→V 為 dV/dI、V→I 為 dI/dV）", "dX/dY（倒數）"]
+DIRECTIONS = ["dY/dX（4 點 I→V 為 dV/dI、2 點 V→I 為 dI/dV、轉移曲線為 dI/dV_g）", "dX/dY（倒數）"]
+_OLD_DIRECTIONS = {"dY/dX（I→V 為 dV/dI、V→I 為 dI/dV）": DIRECTIONS[0]}   # 舊版記住的值
 
 # 給其他分析共用的參數
 DERIV_PARAMS = [
@@ -16,24 +18,41 @@ DERIV_PARAMS = [
     P("window", "平滑點數（SG）", 11),
     P("order", "多項式階數（SG）", 3),
     P("merge", "同一掃描值取平均", True),
-    P("direction", "微分方向", DIRECTIONS[0], DIRECTIONS),
+    P("direction", "微分方向", DIRECTIONS[0], DIRECTIONS, renamed=_OLD_DIRECTIONS),
+    P("d_order", "微分次數", D_ORDERS[0], D_ORDERS, tip=D_ORDER_TIP),
     P("ylog", "Y 軸用 log10", False),
     P("sweep", "去程 / 回程", SWEEP_MODES[0], SWEEP_MODES, tip=SWEEP_TIP),
 ]
 
 
+def _order(p):
+    return 2 if p.get("d_order") == D_ORDERS[1] else 1
+
+
+def _inverse(p):
+    return _OLD_DIRECTIONS.get(p["direction"], p["direction"]) == DIRECTIONS[1]
+
+
 def _deriv(x, y, p, inverse):
-    x, d = compute_derivative(x, y, p["method"], p["window"], p["order"], p["merge"])
+    x1, d = compute_derivative(x, y, p["method"], p["window"], p["order"], p["merge"])
+    if _order(p) == 2 and len(x1) >= 3:
+        x2, dd = compute_derivative(x1, d, p["method"], p["window"], p["order"], False)
+        if inverse:                     # d²X/dY² = −y″ / y′³（在 x 上算，避免 y 不單調）
+            yp = np.interp(x2, x1, d)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                dd = -dd / yp ** 3
+        dd[~np.isfinite(dd)] = np.nan
+        return x2, dd
     if inverse:
         with np.errstate(divide="ignore", invalid="ignore"):
             d = 1.0 / d
         d[~np.isfinite(d)] = np.nan
-    return x, d
+    return x1, d
 
 
 def derivative_legs(curves, p):
     """每條曲線的 (去程 x, 去程 d, 回程 x, 回程 d)：每一段分開微分（不把去程、回程平均在一起）。"""
-    inverse = p["direction"] == DIRECTIONS[1]
+    inverse = _inverse(p)
     mode = p.get("sweep", SWEEP_MODES[3])
     out = []
     for c in curves:
@@ -57,15 +76,16 @@ def derivatives(curves, p):
     legs = derivative_legs(curves, p)
     out = [_join([(fx, fd)] + ([(bx, bd)] if len(bx) else [])) if len(fx) else (bx, bd)
            for fx, fd, bx, bd in legs]
-    inverse = p["direction"] == DIRECTIONS[1]
+    inverse = _inverse(p)
+    n = _order(p)
     c0 = curves[0]
     num, den = (c0.x, c0.y) if inverse else (c0.y, c0.x)
-    unit = derivative_unit(num.unit, den.unit)
+    unit = deriv_unit(num.unit, den.unit, n)
     if p["ylog"]:
-        return out, derivative_label(c0, inverse, log=True), None
+        return out, derivative_label(c0, inverse, log=True, order=n), (None if n == 1 else "abs")
     allv = np.concatenate([d for _, d in out if len(d)]) if out else np.array([])
     sd, u = si_scale(allv, unit)
-    return out, derivative_label(c0, inverse, unit_text=u), sd
+    return out, derivative_label(c0, inverse, unit_text=u, order=n), sd
 
 
 def transform(d, sd):
@@ -73,6 +93,9 @@ def transform(d, sd):
     if sd is None:
         with np.errstate(divide="ignore", invalid="ignore"):
             return np.log10(np.where(d > 0, d, np.nan))
+    if sd == "abs":                      # 二次微分有正負號：log 取絕對值
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.log10(np.where(np.abs(d) > 0, np.abs(d), np.nan))
     return d / sd
 
 
@@ -82,7 +105,9 @@ def transform(d, sd):
     *DERIV_PARAMS,
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
     ITEM_OFFSET,
-], help="相鄰點差分 = notebook 做法；Savitzky-Golay = 先平滑再微分，雜訊較小。")
+], help="4 點（給 I 量 V）= dV/dI、2 點（給 V 量 I）= dI/dV、轉移曲線 = dI/dV_g；可以選二次微分。"
+        "相鄰點差分 = notebook 做法；Savitzky-Golay = 先平滑再微分，雜訊較小。",
+   titles={"4": "微分 dV/dI · d²V/dI²", "2": "微分 dI/dV · dI/dV_g（含二次微分）"})
 def derivative(fig, items, p):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves], p["xpre"])

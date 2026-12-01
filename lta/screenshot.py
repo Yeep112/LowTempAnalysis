@@ -77,7 +77,10 @@ def main(out_dir, size="1366x768", scale=None):
                 ("1D", runs["iv"], "曲線（IV / VI）", "1D_曲線"),
                 ("2D:field", runs["map"], "色圖（微分 dZ/dF）+ 點擊切線", "2D_磁場_微分色圖"),
                 ("2D:field", runs["map"], "指定位置的 IV / dV/dI 疊圖", "2D_磁場_疊圖"),
-                ("2D:gate", runs["gate"], "Ic vs Vg（切換電流）", "2D_電場_Ic")]
+                ("2D:gate", runs["gate"], "Ic vs Vg（切換電流）", "2D_電場_Ic"),
+                ("1D", runs["fet"], "微分 dV/dI · dI/dV", "2點_1D_dIdVg"),
+                ("2D:gate", runs["vmap"], "閘極微分 dZ/dV_g（色圖 + 切線）", "2點_閘極微分"),
+                ("2D:gate", runs["vmap"], "3D 瀑布圖（每條掃描一條線）", "2點_3D瀑布圖")]
         from .gui import examples as EX              # 說明卡的示意圖先畫好，截圖裡才看得到
         t_ex = time.time()
         ok_ex = [bool(EX.render(feat)) for _c, _r, feat, _n in plan]
@@ -159,6 +162,21 @@ def main(out_dir, size="1366x768", scale=None):
         app._reset_keys(a_r, ["lo"])
         _pump(root, app, 0.3)
 
+        hc = G.HelpCenter(app, ("feature", "3D 瀑布圖（每條掃描一條線）"))   # 說明中心：滑鼠在說明頁上滾動
+        _pump(root, app, 1.5)
+        hc.win.update()
+        top0 = hc.page.canvas.yview()[0]
+        labs = [w for w in _walk(hc.page.body) if isinstance(w, tk.Label) and len(str(w.cget("text"))) > 10]
+        if labs:
+            lab = labs[min(3, len(labs) - 1)]
+            for _ in range(6):
+                lab.event_generate("<MouseWheel>", delta=-120, x=5, y=5,
+                                   rootx=lab.winfo_rootx() + 5, rooty=lab.winfo_rooty() + 5, when="now")
+            _pump(root, app, 0.4)
+        top1 = hc.page.canvas.yview()[0]
+        print(f"  說明中心滾輪：{top0:.2f} → {top1:.2f}", "✓" if top1 > top0 else "✗ 沒有捲動")
+        shot("說明中心_捲動後", full=True)
+        hc.win.destroy()
         pal = G.CommandPalette(app)
         pal.var.set("Ic")
         _pump(root, app, 0.5)

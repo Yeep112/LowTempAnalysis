@@ -36,6 +36,13 @@ def goto_feature(app, name):
     a = next((x for cat in app.analyses.values() for x in cat if x.name == name), None)
     if a is None:
         return False
+    if app.db and getattr(app, "all_runs", None):          # 功能只適用另一種量測方式（例如 2 點的 FET）→ 自動切過去
+        probes = sorted({r.probe for r in app.all_runs if a.accepts(r) and bool(r.is_2d) == (a.category == "2D")})
+        if probes and app.probe not in probes:
+            try:
+                app.probe_bar.select(probes[0])
+            except Exception:
+                pass
     if a.category == "1D":
         kind = "1D"
     else:
@@ -95,7 +102,6 @@ class FlowGuide:
         self.win = tk.Toplevel(app.root)
         self.win.title(f"流程範本：{name}")
         self.win.configure(bg=T.CARD, highlightthickness=2, highlightbackground=acc["main"])
-        self.win.resizable(False, False)
         try:
             self.win.transient(app.root)
             self.win.attributes("-topmost", True)
@@ -106,7 +112,9 @@ class FlowGuide:
         tk.Label(head, text=f"流程範本：{name}", bg=acc["main"], fg="white", font=T.font(10, "bold")).pack(anchor="w")
         self.step_lab = tk.Label(head, text="", bg=acc["main"], fg="white", font=T.font(8))
         self.step_lab.pack(anchor="w")
-        body = tk.Frame(self.win, bg=T.CARD, padx=12, pady=8)
+        from .widgets import scroll_dialog
+        self._sf = scroll_dialog(self.win, max_frac=0.6)        # 說明很長、螢幕很小時可以用滾輪捲
+        body = tk.Frame(self._sf.body, bg=T.CARD, padx=12, pady=8)
         body.pack(fill="both", expand=True)
         self.title_lab = tk.Label(body, text="", bg=T.CARD, fg=acc["text"], font=T.font(11, "bold"), anchor="w")
         self.title_lab.pack(anchor="w", fill="x")
@@ -145,6 +153,8 @@ class FlowGuide:
         self.text_lab.configure(text=text)
         self.prev_btn.state(["!disabled"] if self.k else ["disabled"])
         self.next_btn.configure(text="完成" if self.k == n - 1 else "下一步 →")
+        self._sf.fit()
+        self._place()
         self.do_step()
 
     def go(self, d):
@@ -186,6 +196,9 @@ class FlowGuide:
                     app._on_select()
                 flash(app.tree.master)
             elif kind == "select_first_2d":
+                arg, _, probe = str(arg).partition(":")            # "gate:2" = 2 點量測的閘極 2D
+                if probe and probe != app.probe and any(r.probe == probe for r in app.all_runs):
+                    app.probe_bar.select(probe)
                 app.kind_bar.select(f"2D:{arg}")
                 rows = app.tree.get_children()
                 if rows:
@@ -220,7 +233,9 @@ def _entries(app):
             f = H.feature(a.name) or {}
             text = " ".join([a.name, a.help or "", f.get("when", ""), f.get("keywords", ""), cat,
                              " ".join(p.label for p in a.params)])
-            out.append((f"{a.icon} {a.name}", f"{cat}：{f.get('when') or a.help}", text,
+            title = a.title(getattr(app, "probe", None))
+            text += " " + " ".join((a.titles or {}).values())
+            out.append((f"{a.icon} {title}", f"{cat}：{f.get('when') or a.help}", text,
                         lambda n=a.name: goto_feature(app, n)))
     for name, steps in H.FLOWS.items():
         out.append((f"▶ 流程範本：{name}", " → ".join(s[0] for s in steps), name + " 流程 範本 教學 步驟",
@@ -371,6 +386,7 @@ class CommandPalette:
 def help_menu(app, widget):
     from .. import helptext as H
     m = tk.Menu(app.root, tearoff=0, font=T.font(10))
+    m.add_command(label="📖 說明中心：所有功能、參數、流程（F1）", command=lambda: HelpCenter(app))
     m.add_command(label="🔍 我想要…（Ctrl+K 搜尋功能與設定）", command=lambda: CommandPalette(app))
     m.add_separator()
     for name in H.FLOWS:
@@ -383,3 +399,276 @@ def help_menu(app, widget):
         m.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
     finally:
         m.grab_release()
+
+
+# ---------------------------------------------------------------------------
+# 📖 說明中心：所有功能、參數、流程（左邊目錄、右邊可以用滾輪捲動的說明頁）
+# ---------------------------------------------------------------------------
+INTRO = [
+    ("三個步驟就能畫圖", [
+        "① 量測方式：4 點量測（給 I 量 V，微分是 dV/dI）或 2 點量測（給 V 量 I，微分是 dI/dV；掃閘極是 dI/dV_g）",
+        "② 圖的種類：1D 曲線、2D 磁場、2D 電場（閘極）",
+        "③ 分析功能：常用的在上面；功能名稱會依 4 點 / 2 點自動換成對的寫法（dV/dI ↔ dI/dV）",
+        "然後在中間的清單點資料（Ctrl / Shift 可以多選），圖就會畫出來"]),
+    ("不知道要用哪個功能？", [
+        "Ctrl + K：打關鍵字（例如 遲滯、Ic、電阻、閘極、3D），直接跳到那個功能或參數",
+        "每個功能的參數區最上面有「怎麼用」說明卡（3 個步驟、示意圖、常見問題）",
+        "參數旁邊的 ⓘ：滑鼠移上去看說明；也可以勾「參數說明直接寫在每個參數下面」",
+        "流程範本：一步一步帶著做（例如 Ic vs T 完整流程、2 點 FET 與接觸電阻）",
+        "出錯時圖上方會出現解法按鈕（例如參數格式不對 → 一鍵恢復預設值）",
+        "📘 說明 → 開啟範例資料：合成的假資料，可以放心試每個功能"]),
+    ("常用快捷鍵", [
+        "F1 說明中心　Ctrl+K 搜尋　Ctrl+S 存圖　F5 重新讀資料庫　Ctrl+Z / Ctrl+Y 復原 / 重做",
+        "清單按 ↑ / ↓ 換下一筆並重畫",
+        "Ctrl + 滾輪：放大 / 縮小滑鼠底下的圖（3D 圖也可以）；🏠 回到原本的範圍",
+        "3D 圖：按住滑鼠拖曳旋轉"]),
+    ("電腦比較舊、覺得卡？", [
+        "⚙ 設定 → 資料與輸出 → 舊電腦模式：抽點顯示、快取變小",
+        "多條曲線的功能（3D 瀑布圖、疊圖）把「最多畫幾條」調小",
+        "說明頁、示意圖都是用到才畫，不會拖慢開啟速度"]),
+]
+
+
+class HelpCenter:
+    """F1：所有功能的完整說明。左邊目錄（可搜尋），右邊說明頁用滾輪捲動；只畫目前那一頁（不會卡）。"""
+
+    def __init__(self, app, start=None):
+        from .widgets import ScrollFrame
+        old = getattr(app, "_help_center", None)
+        if old is not None:
+            try:
+                old.win.destroy()
+            except Exception:
+                pass
+        app._help_center = self
+        self.app = app
+        self.acc = T.ACCENTS[app.category]
+        self.win = win = tk.Toplevel(app.root)
+        win.title("📖 說明中心")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(app.root)
+        except Exception:
+            pass
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        w, h = min(T.px(980), int(sw * 0.9)), min(T.px(680), int(sh * 0.85))
+        win.geometry(f"{w}x{h}+{max((sw - w) // 2, 0)}+{max((sh - h) // 3, 0)}")
+        left = tk.Frame(win, bg=T.CARD, width=T.px(300))
+        left.pack(side="left", fill="y", padx=(10, 0), pady=10)
+        left.pack_propagate(False)
+        tk.Label(left, text="🔍 找功能（例如 FET、3D、Ic、平滑）", bg=T.CARD, fg=self.acc["text"],
+                 font=T.font(9, "bold"), anchor="w").pack(fill="x")
+        self.q = tk.StringVar()
+        ent = ttk.Entry(left, textvariable=self.q)
+        ent.pack(fill="x", pady=(2, 6))
+        box = tk.Frame(left, bg=T.CARD)
+        box.pack(fill="both", expand=True)
+        self.lb = tk.Listbox(box, font=T.font(10), activestyle="none", relief="flat", highlightthickness=1,
+                             highlightbackground=T.BORDER, selectbackground=self.acc["soft"], selectforeground=T.TEXT)
+        sb = ttk.Scrollbar(box, orient="vertical", command=self.lb.yview)
+        self.lb.configure(yscrollcommand=sb.set)
+        self.lb.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.page = ScrollFrame(win, bg=T.CARD)
+        self.page.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+        self.entries = self._build_entries()
+        self.shown = []
+        self._img_jobs = {}
+        self.q.trace_add("write", lambda *a: self._fill())
+        self.lb.bind("<<ListboxSelect>>", lambda e: self._on_pick())
+        ent.bind("<Down>", lambda e: (self.lb.focus_set(), "break")[1])
+        win.bind("<Escape>", lambda e: win.destroy())
+        self._fill()
+        self.open(start or ("intro", None))
+        ent.focus_set()
+
+    # ---- 目錄
+    def _build_entries(self):
+        from .. import helptext as H
+        app = self.app
+        out = [("📌 開始之前：怎麼用這個軟體", ("intro", None), "開始 入門 快捷鍵 步驟 卡 慢 舊電腦")]
+        out.append(("— 流程範本（一步一步帶著做）—", None, ""))
+        for name, steps in H.FLOWS.items():
+            out.append((f"▶ {name}", ("flow", name), name + " " + " ".join(f"{a} {b}" for a, b, _ in steps)))
+        for cat, lst in app.analyses.items():
+            group = None
+            for a in lst:
+                if a.group != group:
+                    group = a.group
+                    out.append((f"— {cat} · {group} —", None, ""))
+                f = H.feature(a.name) or {}
+                text = " ".join([a.name, " ".join((a.titles or {}).values()), a.help or "", f.get("when", ""),
+                                 f.get("keywords", ""), cat, " ".join(p.label for p in a.params)])
+                out.append((f"{a.icon} {a.title(app.probe)}", ("feature", a.name), text))
+        return out
+
+    def _fill(self):
+        q = self.q.get().strip()
+        self.lb.delete(0, "end")
+        self.shown = []
+        for title, target, text in self.entries:
+            if q and (target is None or not _score(q, title + " " + text)):
+                continue
+            self.lb.insert("end", title)
+            if target is None:
+                self.lb.itemconfigure("end", fg=T.FAINT)
+            self.shown.append(target)
+        if q:
+            first = next((k for k, t in enumerate(self.shown) if t), None)
+            if first is not None:
+                self.lb.selection_set(first)
+                self.open(self.shown[first])
+
+    def _on_pick(self):
+        sel = self.lb.curselection()
+        if not sel:
+            return
+        t = self.shown[sel[0]]
+        if t is None:                      # 分組標題不能選
+            self.lb.selection_clear(sel[0])
+            return
+        self.open(t)
+
+    # ---- 說明頁
+    def _clear(self):
+        for w in self.page.body.winfo_children():
+            w.destroy()
+        self._labels = []
+        self.page.body.bind("<Configure>", self._rewrap, add="+")
+
+    def _rewrap(self, e=None):
+        w = max(self.page.canvas.winfo_width() - T.px(30), T.px(260))
+        for lab in getattr(self, "_labels", []):
+            try:
+                lab.configure(wraplength=w)
+            except tk.TclError:
+                pass
+
+    def _lab(self, text, fg=None, font=None, pady=(0, 2), padx=0):
+        w = tk.Label(self.page.body, text=text, bg=T.CARD, fg=fg or T.TEXT, font=font or T.font(10),
+                     justify="left", anchor="w", wraplength=T.px(560))
+        w.pack(anchor="w", fill="x", pady=pady, padx=padx)
+        self._labels.append(w)
+        return w
+
+    def _head(self, text):
+        return self._lab(text, fg=self.acc["text"], font=T.font(11, "bold"), pady=(12, 3))
+
+    def _link(self, text, cmd):
+        w = tk.Label(self.page.body, text=text, bg=T.CARD, fg=self.acc["text"], cursor="hand2",
+                     font=T.font(10, "underline"), anchor="w")
+        w.pack(anchor="w", pady=2)
+        w.bind("<Button-1>", lambda e: cmd())
+        return w
+
+    def open(self, target):
+        kind, arg = target
+        self._clear()
+        try:
+            getattr(self, f"_page_{kind}")(arg)
+        except Exception as e:
+            self._lab(f"這一頁畫不出來：{e}", fg=T.MUTED)
+        self.page.to_top()
+        self.win.after(50, self._rewrap)
+
+    def _page_intro(self, _):
+        self._lab("📖 說明中心", fg=self.acc["text"], font=T.font(15, "bold"), pady=(0, 6))
+        self._lab("左邊選一個功能看完整說明（什麼時候用、要選的資料、步驟、怎麼看結果、示意圖、每個參數的意思）。"
+                  "這一頁和每個說明頁都可以用滑鼠滾輪往下捲。", fg=T.MUTED)
+        for title, lines in INTRO:
+            self._head(title)
+            for t in lines:
+                self._lab("• " + t, padx=(6, 0))
+
+    def _page_flow(self, name):
+        from .. import helptext as H
+        self._lab(f"▶ 流程範本：{name}", fg=self.acc["text"], font=T.font(14, "bold"), pady=(0, 6))
+        for k, (title, text, _a) in enumerate(H.FLOWS[name]):
+            self._head(f"第 {k + 1} 步：{title}")
+            self._lab(text)
+        ttk.Button(self.page.body, text="▶ 開始這個流程（小視窗會一步一步帶著做）", style="Accent.TButton",
+                   command=lambda: (self.win.destroy(), FlowGuide(self.app, name))).pack(anchor="w", pady=12)
+
+    def _page_feature(self, name):
+        from .. import helptext as H
+        app = self.app
+        a = next(x for lst in app.analyses.values() for x in lst if x.name == name)
+        f = H.feature(name) or {}
+        self._lab(f"{a.icon} {a.title(app.probe)}", fg=self.acc["text"], font=T.font(14, "bold"), pady=(0, 2))
+        if a.titles and len(set(a.titles.values())) > 1:
+            self._lab("名稱依量測方式：" + "；".join(f"{k} 點 → {v}" for k, v in sorted(a.titles.items(), reverse=True)),
+                      fg=T.MUTED, font=T.font(9))
+        self._lab(f"{a.category} · {a.group}　適用：{a.modes_text}；{a.conditions_text}"
+                  + ("" if a.multi else "　（一次分析一筆）"), fg=T.MUTED, font=T.font(9))
+        ttk.Button(self.page.body, text="→ 前往這個功能", style="Accent.TButton",
+                   command=lambda: (goto_feature(app, name), self.win.lift())).pack(anchor="w", pady=(6, 2))
+        if f:
+            self._head("什麼時候用")
+            self._lab(f["when"])
+            self._head("要選的資料")
+            self._lab(f["data"])
+            self._head("步驟")
+            for k, st in enumerate(f["steps"]):
+                self._lab(f"{'①②③④⑤⑥'[k]} {st}", padx=(6, 0))
+            self._head("怎麼看結果")
+            self._lab(f["read"])
+        self._head("示意圖（範例資料畫出來的樣子）")
+        self._example(name)
+        if f.get("faq"):
+            self._head("常見問題")
+            for q, ans in f["faq"]:
+                self._lab(f"Q：{q}", font=T.font(10, "bold"), pady=(4, 0), padx=(6, 0))
+                self._lab(f"A：{ans}", fg=T.MUTED, padx=(6, 0))
+        if a.params:
+            self._head(f"參數說明（{len(a.params)} 個）")
+            for prm in a.params:
+                tip = prm.tip or H.tip(name, prm.key)
+                extra = f"　選項：{' / '.join(map(str, prm.choices))}" if prm.choices else f"　預設：{prm.default!r}"
+                self._lab(f"• {prm.label}" + ("（逐筆）" if prm.per_item else ""), font=T.font(10, "bold"),
+                          pady=(4, 0), padx=(6, 0))
+                self._lab(f"{tip}{extra}", fg=T.MUTED, font=T.font(9), padx=(18, 0))
+        flows = [n for n, steps in H.FLOWS.items() if any(st[2] == ("feature", name) for st in steps)]
+        if flows:
+            self._head("相關的流程範本")
+            for n in flows:
+                self._link(f"▶ {n}", lambda n=n: self.open(("flow", n)))
+
+    def _example(self, name):
+        from . import examples as EX
+        holder = tk.Frame(self.page.body, bg=T.CARD)
+        holder.pack(anchor="w", pady=4)
+        hit = EX.cached(name)
+        if hit:
+            self._show_img(holder, name, hit)
+            return
+        tk.Label(holder, text="（正在用範例資料畫示意圖…）", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(anchor="w")
+        import threading
+        res = {}
+        threading.Thread(target=lambda: res.setdefault("v", EX.render(name)), daemon=True).start()
+
+        def poll(n=0):
+            if not holder.winfo_exists():
+                return
+            if "v" in res:
+                for w in holder.winfo_children():
+                    w.destroy()
+                if res["v"]:
+                    self._show_img(holder, name, res["v"])
+                else:
+                    tk.Label(holder, text="（這個功能沒辦法用範例資料畫示意圖）", bg=T.CARD, fg=T.FAINT,
+                             font=T.font(9)).pack(anchor="w")
+                return
+            if n < 200:
+                holder.after(150, lambda: poll(n + 1))
+        poll()
+
+    def _show_img(self, holder, name, hit):
+        try:
+            img = tk.PhotoImage(master=self.win, file=hit[0])
+        except Exception:
+            return
+        lab = tk.Label(holder, image=img, bg=T.CARD, relief="solid", borderwidth=1, cursor="hand2")
+        lab.image = img
+        lab.pack(anchor="w")
+        lab.bind("<Button-1>", lambda e: self.app._show_example_large(name, hit[1]))
+        tk.Label(holder, text="↑ 點圖看大圖", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w")

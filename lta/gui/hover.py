@@ -130,7 +130,7 @@ class Hover:
         if self.paused:
             return
         ax = event.inaxes
-        if ax is None or event.xdata is None:
+        if ax is None or event.xdata is None or getattr(ax, "name", "") == "3d":   # 3D 圖用滑鼠拖曳旋轉，不顯示數值
             if self._hide_all():
                 self._blit()
             return
