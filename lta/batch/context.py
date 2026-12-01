@@ -18,6 +18,15 @@ class Context:
         self.files = []          # 這次產生的檔案（給 index.html 用）
         self.notes = []          # 文字結果（印在 index.html）
         self._log = logger
+        self.names, self._units = None, None
+        if self.settings.get("use_gui_names", True) and getattr(db, "path", None):
+            try:                                 # 介面設定的軸名稱、閘極設定（「✎ 軸名稱」）也套用到批次分析的圖
+                from ..core import names as N
+                self.names = N.load(db.path)
+                N.apply(self.names)
+                self._units = N.db_units(db)
+            except Exception:
+                self.names = None
 
     # ---- 輸出 ----
     def log(self, msg=""):
@@ -29,6 +38,12 @@ class Context:
         dpi = self.settings.get("dpi", 300)
         folder = ensure_dir(os.path.join(self.out, subdir)) if subdir else self.out
         path = os.path.join(folder, safe_name(name) + "." + fmt)
+        if self.names and self.names.get("symbols"):
+            try:
+                from ..core import names as N
+                N.relabel_figure(fig, self.names, self._units)
+            except Exception:
+                pass
         fig.savefig(path, dpi=dpi, bbox_inches="tight")
         self.files.append(path)
         if not (self.show or keep_open):

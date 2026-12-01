@@ -212,6 +212,7 @@ class App:
         self.probe = "4"                         # 量測方式："4"（4 點）/ "2"（2 點）
         self._axes = {}                 # 這個資料庫的閘極設定：參數名稱 -> bottom / top / gate
         self._symbols = {}              # 這個資料庫自訂的軸名稱：參數名稱 -> 符號（例如 appl_voltage -> V_ds）
+        self.run_labels = {}            # 這個資料庫自訂的圖例名稱：run_id -> 文字（所有圖都用）
         self._param_conds = None
         self.gui_settings = ST.load_settings()
         self.cache = RunCache(self._cache_budget())
@@ -971,6 +972,16 @@ class App:
             k = int(idx)
             if k < len(axes) and axes[k].get_legend() is not None:
                 self._place_legend(axes[k].get_legend(), axes[k], *pos)
+        for idx, names in (ov.get("legend_names") or {}).items():      # 點兩下圖例改的名字（只改這張圖）
+            k = int(idx)
+            leg = axes[k].get_legend() if k < len(axes) else None
+            if leg is None:
+                continue
+            for t in leg.get_texts():
+                orig = getattr(t, "lta_orig", t.get_text())
+                if orig in names and names[orig]:
+                    t.lta_orig = orig
+                    t.set_text(self._label_value(names[orig]))
         for idx, hidden in (ov.get("hidden") or {}).items():
             k = int(idx)
             if k < len(axes) and hidden:
@@ -1081,6 +1092,12 @@ class App:
             ov.pop("hidden", None)
             self._save_per_run()
             self.plot()
+        def restore_legend_names():
+            ov.pop("legend_names", None)
+            self._save_per_run()
+            self.plot()
+        ttk.Button(bf, text="圖例名稱恢復自動", style="Ghost.TButton", command=restore_legend_names).pack(
+            side="left", padx=6)
         ttk.Button(bf, text="顯示隱藏的曲線、圖例回原位", style="Ghost.TButton",
                    command=restore_legends).pack(side="left", padx=6)
         ttk.Button(bf, text="✎ 軸名稱（所有圖一起改，例如 V → V_ds）", style="Ghost.TButton",
@@ -1177,7 +1194,7 @@ class App:
         for t, h in zip(leg.get_texts(), self._legend_handles(leg)):
             try:
                 if t.get_window_extent().contains(d["x"], d["y"]) or h.get_window_extent().contains(d["x"], d["y"]):
-                    label = t.get_text()
+                    label = getattr(t, "lta_orig", t.get_text())
                     break
             except Exception:
                 continue
@@ -1188,10 +1205,11 @@ class App:
             hidden.remove(label)
         else:
             hidden.append(label)
+        self._last_leg_toggle = (time.time(), idx, label, d["ax"])        # 點兩下改名時把第一下的隱藏還原
         self._apply_hidden(d["ax"], hidden)
         self._save_per_run()
         self.canvas.draw_idle()
-        self.status(f"「{label}」{'已隱藏' if label in hidden else '已顯示'}（再點一下圖例可切換）", "ok")
+        self.status(f"「{label}」{'已隱藏' if label in hidden else '已顯示'}（再點一下圖例可切換；點兩下可以改名）", "ok")
 
     def _apply_hidden(self, ax, hidden, rescale=True):
         """把圖例名稱在 hidden 裡的曲線藏起來，圖例那一項變淡；Y 範圍只算看得到的資料。"""
@@ -1207,7 +1225,7 @@ class App:
         leg = ax.get_legend()
         if leg is not None:
             for t, h in zip(leg.get_texts(), self._legend_handles(leg)):
-                off = t.get_text() in hidden
+                off = getattr(t, "lta_orig", t.get_text()) in hidden
                 t.set_alpha(0.35 if off else 1.0)
                 try:
                     h.set_alpha(0.25 if off else 1.0)
@@ -3394,6 +3412,7 @@ class App:
         self._view = {}
         self._axes = {}
         self._symbols = {}
+        self.run_labels = {}
         path = self._per_run_path()
         try:
             with open(path, encoding="utf-8") as f:
@@ -3404,6 +3423,7 @@ class App:
             self._view = data.pop("__view__", {})
             self._axes = dict(data.pop("__axes__", {}) or {})
             self._symbols = dict(data.pop("__symbols__", {}) or {})
+            self.run_labels = {int(r): v for r, v in (data.pop("__runlabels__", {}) or {}).items() if v}
             self.per_run = {an: {k: {int(r): v for r, v in vals.items()} for k, vals in keys.items()}
                             for an, keys in data.items()}
         except (OSError, ValueError, TypeError, AttributeError):
@@ -3431,7 +3451,8 @@ class App:
             if params:
                 allc[self.db.name]["__params__"] = params
             labels = {an: v for an, v in self.labels.items()
-                      if v.get("suptitle") or v.get("axes") or v.get("legend") or any((v.get("hidden") or {}).values())}
+                      if v.get("suptitle") or v.get("axes") or v.get("legend") or any((v.get("hidden") or {}).values())
+                      or any((v.get("legend_names") or {}).values())}
             if labels:
                 allc[self.db.name]["__labels__"] = labels
             self._view["filters"] = dict(self._filters, **{self.category: self.filter_var.get()})
@@ -3440,6 +3461,8 @@ class App:
                 allc[self.db.name]["__axes__"] = self._axes
             if self._symbols:
                 allc[self.db.name]["__symbols__"] = self._symbols
+            if self.run_labels:
+                allc[self.db.name]["__runlabels__"] = {str(r): v for r, v in self.run_labels.items() if v}
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(allc, f, ensure_ascii=False, indent=1)
         except OSError as e:
@@ -3842,6 +3865,109 @@ class App:
                 return k, "xlabel", ax.xaxis.label
         return None
 
+    def _legend_text_at(self, event):
+        """滑鼠底下的圖例項目 → (legend, ax, 序號, Text, 原本的名字) 或 None。"""
+        hit = self._legend_at(event)
+        if hit is None:
+            return None
+        leg, ax = hit
+        axes = self._label_axes()
+        for t, h in zip(leg.get_texts(), self._legend_handles(leg)):
+            try:
+                if t.get_window_extent().contains(event.x, event.y) or h.get_window_extent().contains(event.x, event.y):
+                    return leg, ax, (axes.index(ax) if ax in axes else None), t, getattr(t, "lta_orig", t.get_text())
+            except Exception:
+                continue
+        return None
+
+    def _rename_legend(self, lh):
+        """點兩下圖例的一項：改這一筆資料的名字（所有圖都用）或只改這張圖的圖例。"""
+        leg, ax, k, t, orig = lh
+        a = self.current[self.category]
+        ov = self.labels.setdefault(a.name, {})
+        last = getattr(self, "_last_leg_toggle", None)        # 第一下會切換隱藏 → 還原
+        if last and time.time() - last[0] < 1.0 and last[2] == orig:
+            hidden = (ov.get("hidden") or {}).get(last[1], [])
+            if orig in hidden:
+                hidden.remove(orig)
+            else:
+                hidden.append(orig)
+            self._apply_hidden(last[3], hidden)
+            self._save_per_run()
+            self._last_leg_toggle = None
+        rid = None
+        try:
+            for it in self._items():
+                if it.label == orig:
+                    rid = it.run_id
+                    break
+        except Exception:
+            rid = None
+        win = tk.Toplevel(self.root)
+        win.title("改圖例名稱")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        tk.Label(win, text=f"✎ 圖例：{orig}", bg=T.CARD, fg=T.ACCENTS[self.category]["text"],
+                 font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
+        var = tk.StringVar(value=t.get_text())
+        ent = ttk.Entry(win, textvariable=var, width=44, font=T.font(11))
+        ent.pack(fill="x", padx=12)
+        scope = tk.StringVar(value="run" if rid is not None else "plot")
+        if rid is not None:
+            ttk.Radiobutton(win, text=f"這筆資料（run {rid}）在所有圖都用這個名字（曲線、微分、疊圖、曲線旁標字…）",
+                            value="run", variable=scope).pack(anchor="w", padx=12, pady=(6, 0))
+        ttk.Radiobutton(win, text="只改這張圖的圖例", value="plot", variable=scope).pack(anchor="w", padx=12)
+        tk.Label(win, text="可以用 $...$ 寫數學式，例如 $V_g$ = 10 V；空白 + 確定 = 恢復自動",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w", padx=12, pady=(4, 0))
+
+        def ok(e=None, value=None):
+            v = var.get().strip() if value is None else value
+            if scope.get() == "run" and rid is not None:
+                if v:
+                    self.run_labels[rid] = v
+                else:
+                    self.run_labels.pop(rid, None)
+            else:
+                names = ov.setdefault("legend_names", {}).setdefault(str(k), {})
+                if v:
+                    names[orig] = v
+                else:
+                    names.pop(orig, None)
+            self._save_per_run()
+            win.destroy()
+            self.plot()
+            self.status(f"圖例「{orig}」→「{v}」" + ("（這筆資料在所有圖都用）" if scope.get() == "run" and rid is not None else "")
+                        if v else f"圖例「{orig}」已恢復自動", "ok")
+
+        def auto():
+            if rid is not None:
+                self.run_labels.pop(rid, None)
+            ((ov.get("legend_names") or {}).get(str(k)) or {}).pop(orig, None)
+            ok(value="")
+        bf = tk.Frame(win, bg=T.CARD)
+        bf.pack(fill="x", padx=12, pady=10)
+        ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bf, text="恢復自動", style="Ghost.TButton", command=auto).pack(side="right", padx=6)
+        ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
+        ent.bind("<Return>", ok)
+        win.bind("<Escape>", lambda e: win.destroy())
+        try:
+            win.update_idletasks()
+            x = self.root.winfo_pointerx() - win.winfo_reqwidth() // 2
+            y = self.root.winfo_pointery() - win.winfo_reqheight() - 10
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            win.geometry(f"+{min(max(x, 0), sw - win.winfo_reqwidth())}+{min(max(y, 0), sh - win.winfo_reqheight())}")
+        except Exception:
+            pass
+        ent.focus_set()
+        ent.select_range(0, "end")
+        win._ok, win._var, win._scope, win._auto = ok, var, scope, auto
+        self._rename_win = win
+        return win
+
     def _rename_label(self, hit, event=None):
         """小視窗改一個標籤（只改這張圖，依資料庫、功能記住；空白 = 恢復自動、「-」= 不顯示）。"""
         k, key, text = hit
@@ -3923,6 +4049,11 @@ class App:
     def _drag_press(self, event):
         if str(getattr(self.toolbar, "mode", "")):
             return
+        if event.button == 1 and getattr(event, "dblclick", False):      # 點兩下圖例的一項 → 改名
+            lh = self._legend_text_at(event)
+            if lh is not None:
+                self._rename_legend(lh)
+                return
         if event.button == 1 and getattr(event, "dblclick", False):      # 點兩下標籤 → 直接改名
             hit = self._label_at(event)
             if hit is not None:
@@ -4623,6 +4754,9 @@ class App:
         return items
 
     def _label(self, info):
+        custom = self.run_labels.get(info.run_id)          # 點兩下圖例改過名字：所有圖都用它
+        if custom:
+            return custom
         mode = self.legend_var.get()
         Tt = fmt_T(info.T_K) if info.T_K is not None else None
         if mode == "溫度" and Tt:

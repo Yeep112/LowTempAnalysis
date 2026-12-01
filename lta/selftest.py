@@ -448,6 +448,42 @@ runs = {runs['map']}
         return f"{n} 個輸出檔"
     rep.check("批次分析", go)
 
+    def names():
+        """介面設的軸名稱（✎ 軸名稱）批次分析也要用：寫一個假的 per_run_settings.json，存圖時標籤要換掉。"""
+        import json as _json
+        from matplotlib.figure import Figure
+        from .core import names as N
+        from .core import measurement as M
+        from .core.db import QDB
+        from .batch.context import Context
+        folder = os.path.join(os.path.dirname(db_path), "01 Figure", "gui")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "per_run_settings.json")
+        old = open(path, encoding="utf-8").read() if os.path.exists(path) else None
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                _json.dump({os.path.basename(db_path): {"__symbols__": {"appl_current": "I_b"},
+                                                          "__runlabels__": {"1": "樣品 A"}}}, f)
+            ctx = Context(QDB(db_path), os.path.join(out, "names"), {"fig_format": "png", "dpi": 30},
+                          logger=lambda *a: None)
+            assert M.plain(M.symbol("appl_current", "A")) == "I_b"
+            fig = Figure()
+            ax = fig.add_subplot(111)
+            ax.set_xlabel(r"I ($\mu$A)")
+            ax.set_ylabel(r"dV/dI ($\Omega$)")
+            ctx.save(fig, "names_check")
+            assert "I_{\\mathrm{b}}" in ax.get_xlabel() and "dV/d$I_" in ax.get_ylabel(), (ax.get_xlabel(), ax.get_ylabel())
+            assert N.load(db_path)["run_labels"] == {1: "樣品 A"}
+            return f"批次圖的軸標籤：{ax.get_xlabel()}、{ax.get_ylabel()}"
+        finally:
+            M.CUSTOM_SYMBOLS.clear()
+            if old is None:
+                os.remove(path)
+            else:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(old)
+    rep.check("批次分析套用介面的軸名稱", names)
+
 
 def _png_size(path):
     import struct

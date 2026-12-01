@@ -502,6 +502,8 @@ ACTIONS = [
     ("打包錯誤記錄", "閃退或錯誤時打包 log 傳給維護者", "bug crash 錯誤 回報", "bugreport"),
     ("改標籤（點兩下）", "在圖上的 X / Y / Z 軸標籤、色條標籤或標題上點兩下，直接改名（只改這張圖）",
      "標籤 label 改名 重新命名 點兩下 雙擊 色條 colorbar Z 軸 標題 xlabel ylabel", "labels"),
+    ("改圖例名稱（點兩下）", "在圖例的一項上點兩下改名（例如 1.6 K (12) → 樣品 A），可以讓這筆資料在所有圖都用這個名字",
+     "圖例 legend 改名 重新命名 點兩下 雙擊 名稱 說明文字", "labels"),
     ("軸名稱與閘極", "所有圖的軸標籤一起改：例如 V → V_ds、I → I_ds、閘極 V_g / V_bottom / V_top",
      "軸 標籤 名稱 符號 label 改名 Vds Ids Vg V_bottom 閘極 下標", "symbols"),
 ]

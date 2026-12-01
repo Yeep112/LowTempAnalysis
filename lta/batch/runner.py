@@ -127,7 +127,8 @@ def run_job_file(job_file, only=None, show=False, out_override=None, log=print):
             continue
         job_db = QDB(resolve_db(job["db"], job_file, settings)) if "db" in raw else db
         out = os.path.join(base, safe_name(name))
-        ctx = Context(job_db, out, settings, show=show, logger=lambda m: log("  " + str(m)))
+        opts = dict(settings, **{k: cfg[k] for k in ("use_gui_names",) if k in cfg})   # jobs 檔也可以寫
+        ctx = Context(job_db, out, opts, show=show, logger=lambda m: log("  " + str(m)))
         t0 = time.time()
         try:
             func(ctx, job)
