@@ -33,6 +33,7 @@ from ..core.cache import RunCache
 from ..core import sysinfo
 from ..core.common import fmt_T, safe_name, ensure_dir
 from ..core import measurement as M
+from ..core import pipeline as PL
 from ..core.measurement import MODES, CONDITIONS
 from ..core.registry import load_analyses, Item, Drag, P, group_params
 from ..batch.runner import load_settings, TOOL_ROOT
@@ -746,6 +747,10 @@ class App:
         self.mode_chip.pack(side="right", padx=(6, 0))
         self.n_chip = Chip(head, "")
         self.n_chip.pack(side="right")
+        self.proc_chip = Chip(head, "", cursor="hand2")      # 有資料處理時才出現，點一下打開設定
+        self.proc_chip.bind("<Button-1>", lambda e: self.open_pipeline())
+        Tooltip(self.proc_chip, lambda: "這張圖用的是處理過的資料：" +
+                (PL.describe(PL.active_steps(self._pipeline, self.category)) or "—") + "。點一下修改或關掉")
 
         self._build_style_bar(parent)
         # 文字結果的標題列放在最下面（不在可拖曳區裡）：收起來時只剩這一行，還看得到第一行結果
@@ -2022,6 +2027,10 @@ class App:
             b.pack(side="left", padx=(0, 4))
             Tooltip(b, tip + "。點一下展開 / 收起這一列（依功能各自記住）")
             self._row_btns[key] = (b, text)
+        self._pipe_btn = ttk.Button(icons, text="🧪 資料處理", style="Small.TButton", command=self.open_pipeline)
+        self._pipe_btn.pack(side="left", padx=(8, 4))
+        Tooltip(self._pipe_btn, "可疊的資料處理：平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，"
+                                "套用到所有分析功能；依資料庫記住")
         self._focus_btn = ttk.Button(icons, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
         self._focus_btn.pack(side="right")
         Tooltip(self._focus_btn, "專注模式（F11，或在圖的空白處點兩下）：暫時藏起左欄、中欄、樣式列和文字結果，"
@@ -3850,6 +3859,7 @@ class App:
         self._axes = {}
         self._symbols = {}
         self.run_labels = {}
+        self._pipeline = PL.normalize(None)
         hist = {}
         path = self._per_run_path()
         try:
@@ -3863,12 +3873,17 @@ class App:
             self._axes = dict(data.pop("__axes__", {}) or {})
             self._symbols = dict(data.pop("__symbols__", {}) or {})
             self.run_labels = {int(r): v for r, v in (data.pop("__runlabels__", {}) or {}).items() if v}
+            self._pipeline = PL.normalize(data.pop("__pipeline__", None))
             self.per_run = {an: {k: {int(r): v for r, v in vals.items()} for k, vals in keys.items()}
                             for an, keys in data.items()}
         except (OSError, ValueError, TypeError, AttributeError):
             pass
         self._load_history(hist)
         self._apply_gate_roles()
+        self._update_proc_chip()
+        dlg = getattr(self, "_pipe_dlg", None)
+        if dlg is not None:
+            dlg.refresh()
 
     # ---------------------------------------------------------------- Ctrl+Z 紀錄：每個資料庫各一條，存在樣品資料夾
     HISTORY_KEEP = 200          # 最多記幾步
@@ -3941,6 +3956,8 @@ class App:
                 allc[self.db.name]["__symbols__"] = self._symbols
             if self.run_labels:
                 allc[self.db.name]["__runlabels__"] = {str(r): v for r, v in self.run_labels.items() if v}
+            if self._pipeline.get("steps") or self._pipeline.get("on"):
+                allc[self.db.name]["__pipeline__"] = self._pipeline
             if self._history or self._redo or self._setting_log:
                 allc[self.db.name]["__history__"] = self._history_json()
             with open(path, "w", encoding="utf-8") as f:
@@ -4023,6 +4040,14 @@ class App:
     def _describe(self, changes):
         c = changes[0]
         more = f"（共 {len(changes)} 項）" if len(changes) > 1 else ""
+        if c[0] == "__pipe__":
+            def d(js):
+                try:
+                    st = PL.active_steps(json.loads(js))
+                except (ValueError, TypeError):
+                    st = []
+                return PL.describe(st) or "不處理"
+            return f"資料處理：{d(c[3])} → {d(c[4])}{more}"
         if c[0] == "__param__":
             _, store, key, old, new = c
             a = self._analysis_by_store(store)
@@ -4075,6 +4100,11 @@ class App:
                     var = self.param_vars.get(store, {}).get(key)
                     if var is not None:
                         var.set(old if undo else new)
+                elif c[0] == "__pipe__":
+                    try:
+                        self.set_pipeline(json.loads(c[3] if undo else c[4]), record=False)
+                    except (ValueError, TypeError):
+                        pass
                 else:
                     st, key, rid, old, new = c
                     self._set_raw(st, key, rid, old if undo else new, record=False)
@@ -5282,6 +5312,7 @@ class App:
             cm = "tab10" if n <= 10 else "turbo"
         cmap = colormaps[cm]
         qualitative = cm in ("tab10", "tab20")
+        steps = PL.active_steps(getattr(self, "_pipeline", None), self.category)
         items = []
         for k, info in enumerate(infos):
             if cm == "tab10" and self.cmap_var.get() == "自動":
@@ -5291,7 +5322,7 @@ class App:
             else:
                 color = cmap(0.05 + 0.9 * k / max(n - 1, 1)) if n > 1 else cmap(0.25)
             color = self.run_colors.get(info.run_id, color)
-            items.append(Item(self._get_ds(info.run_id), self._label(info), color))
+            items.append(Item(self._get_ds(info.run_id), self._label(info), color, steps=steps))
         if self.gui_settings.get("stack_dir") == STACK_DIRS[1]:
             items.reverse()                  # 由高溫往上：最高溫在最下面（顏色仍跟著原本的順序）
         return items
@@ -5973,6 +6004,7 @@ class App:
 
     def _set_plot_header(self, a, items):
         a_col = T.ACCENTS[self.category]
+        self._update_proc_chip()
         self.plot_icon.configure(text=a.icon)
         self.plot_title.configure(text=a.title(self.probe))
         ids = [it.run_id for it in items]
@@ -6150,6 +6182,50 @@ class App:
             return
         self.canvas.draw_idle()
         self.status(f"已存圖（{how}）：{path}", "ok")
+
+    # ------------------------------------------------------------------ 🧪 可疊的資料處理
+    def open_pipeline(self):
+        from .pipeline_ui import PipelineDialog
+        PipelineDialog(self)
+
+    def set_pipeline(self, pipe, record=True):
+        """換資料處理的設定：存到這個資料庫、放進 Ctrl+Z 紀錄、重畫。"""
+        new = PL.normalize(pipe)
+        old = PL.normalize(getattr(self, "_pipeline", None))
+        if new == old:
+            return
+        self._pipeline = new
+        if record and not getattr(self, "_undoing", False):
+            self._push_history([("__pipe__", "", "", json.dumps(old, ensure_ascii=False),
+                                 json.dumps(new, ensure_ascii=False))])
+        self._save_per_run()
+        self._update_proc_chip()
+        dlg = getattr(self, "_pipe_dlg", None)
+        if dlg is not None:
+            dlg.refresh()
+        steps = PL.active_steps(new, self.category)
+        self.status(("🧪 資料處理：" + PL.describe(steps)) if steps else "資料處理：不處理（原始資料）", "ok")
+        self._schedule_plot(delay=30)
+
+    def _update_proc_chip(self):
+        chip = getattr(self, "proc_chip", None)
+        if chip is None:
+            return
+        steps = PL.active_steps(getattr(self, "_pipeline", None), self.category)
+        acc = T.ACCENTS.get(self.category, T.ACCENTS["1D"])
+        try:
+            if steps:
+                text = "🧪 " + PL.describe(steps)
+                chip.set(text if len(text) <= 34 else text[:32] + "…", fg=acc["text"], bg=acc["soft"])
+                if not chip.winfo_ismapped():
+                    chip.pack(side="right", padx=(6, 0))
+            else:
+                chip.pack_forget()
+            btn = getattr(self, "_pipe_btn", None)
+            if btn is not None:
+                btn.configure(text="🧪 資料處理 •" if steps else "🧪 資料處理")
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------------ Ctrl+C 複製圖
     def _ctrl_c(self, event, vector=False):

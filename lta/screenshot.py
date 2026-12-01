@@ -77,6 +77,7 @@ def main(out_dir, size="1366x768", scale=None):
                 ("1D", runs["iv"], "曲線（IV / VI）", "1D_曲線"),
                 ("2D:field", runs["map"], "色圖（微分 dZ/dF）+ 點擊切線", "2D_磁場_微分色圖"),
                 ("2D:field", runs["map"], "指定位置的 IV / dV/dI 疊圖", "2D_磁場_疊圖"),
+                ("2D:field", runs["map"], "超電流分布 J(x)（Dynes–Fulton）", "2D_磁場_DynesFulton"),
                 ("2D:gate", runs["gate"], "Ic vs Vg（切換電流）", "2D_電場_Ic"),
                 ("1D", runs["fet"], "微分 dV/dI · dI/dV", "2點_1D_dIdVg"),
                 ("2D:gate", runs["vmap"], "閘極微分 dZ/dV_g（色圖 + 切線）", "2點_閘極微分"),
@@ -146,6 +147,20 @@ def main(out_dir, size="1366x768", scale=None):
         _pump(root, app, 0.8)
         shot("樣式列切換")
         app._toggle_style_rows()
+        app.probe_bar.select("4")                       # 🧪 資料處理：平滑 → 背景相減 → 微分 → log
+        app.kind_bar.select("1D")
+        _pump(root, app, 0.3)
+        app.tree.selection_set([str(r) for r in runs["iv"]])
+        app._on_select()
+        app.features.select("曲線（IV / VI）")
+        from .core import pipeline as PL
+        app.open_pipeline()
+        app._pipe_dlg._preset(PL.PRESETS["平滑 → 背景相減 → 微分 → log"])
+        _wait_plot(root, app)
+        shot("資料處理_視窗", full=True)
+        app._pipe_dlg.close()
+        app.set_pipeline({"on": False, "steps": []})
+        _wait_plot(root, app)
         app.toggle_focus()                             # 專注模式：圖放到最大
         _pump(root, app, 0.8)
         shot("專注模式")

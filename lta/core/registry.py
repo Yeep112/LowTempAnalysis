@@ -279,29 +279,55 @@ load_gui_analyses = load_analyses
 class Item:
     """一筆被選取的資料：給分析函式用。"""
 
-    def __init__(self, ds, label, color, T=None):
+    def __init__(self, ds, label, color, T=None, steps=None):
         self.ds = ds
         self.info = ds.info
         self.run_id = ds.run_id
         self.label = label
         self.color = color
         self.T = T if T is not None else ds.info.T_K
+        self.steps = list(steps or [])          # 可疊的資料處理（core/pipeline.py）；空 = 原始資料
+        self._proc = {}
+
+    @property
+    def proc_key(self):
+        """快取用：資料處理的步驟（沒有就是空字串）。"""
+        from .pipeline import key_of
+        return key_of(self.steps)
 
     @property
     def mode(self):
         return self.info.mode
 
-    def curve(self):
-        """1D：Curve（x = 掃描軸、y = 量測值，SI 單位）"""
+    def raw_curve(self):
         return self.ds.curve()
 
+    def curve(self):
+        """1D：Curve（x = 掃描軸、y = 量測值，SI 單位）；有資料處理時是處理過的。"""
+        if not self.steps:
+            return self.ds.curve()
+        if "c" not in self._proc:
+            from .pipeline import apply_curve
+            self._proc["c"] = apply_curve(self.ds.curve(), self.steps)
+        c = self._proc["c"]
+        from dataclasses import replace
+        return replace(c, x=replace(c.x, values=c.x.values.copy()), y=replace(c.y, values=c.y.values.copy()))
+
     def map2d(self):
-        """2D：Map2D（slow × fast → z）"""
-        return self.ds.map2d()
+        """2D：Map2D（slow × fast → z）；有資料處理時是處理過的（每條掃描各自處理）。"""
+        if not self.steps:
+            return self.ds.map2d()
+        if "m" not in self._proc:
+            from .pipeline import apply_map
+            self._proc["m"] = apply_map(self.ds.map2d(), self.steps)
+        m = self._proc["m"]
+        from dataclasses import replace
+        return replace(m, slow=replace(m.slow, values=m.slow.values.copy()),
+                       fast=replace(m.fast, values=m.fast.values.copy()), z=replace(m.z, values=m.z.values.copy()))
 
     def iv(self):
         """(I [A], V [V])；不論施加的是電流或電壓都回傳電流、電壓。"""
-        c = self.ds.curve()
+        c = self.curve()
         if c.mode == "voltage_bias":
             return c.y.values, c.x.values
         return c.x.values, c.y.values

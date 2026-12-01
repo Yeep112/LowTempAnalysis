@@ -396,6 +396,76 @@ def run_analyses(db, runs, rep):
                 rep.check(f"{cat} {a.name}（{tag}）", go)
 
 
+def _fraunhofer_map(Jfun, dB=1e-3, B0=0.2e-3, Ic0=10e-6, seed=1):
+    """合成的 Fraunhofer V(B, I)：給定 J(x)（x 以 W 為單位）→ Ic(B) = |∫J e^{iβx}|。只用假資料。"""
+    from .core import measurement as M
+    rng = np.random.default_rng(seed)
+    B = np.linspace(-6 * dB, 6 * dB, 241) + B0
+    xg = np.linspace(-0.5, 0.5, 801)
+    J = Jfun(xg)
+    J = J / np.trapezoid(J, xg) * Ic0 if hasattr(np, "trapezoid") else J / np.trapz(J, xg) * Ic0
+    beta = 2 * np.pi * (B - B0) / dB
+    Ic = np.abs((J[None, :] * np.exp(1j * beta[:, None] * xg[None, :])).sum(axis=1) * (xg[1] - xg[0]))
+    I = np.linspace(-15e-6, 15e-6, 401)
+    S, F = np.meshgrid(B, I, indexing="ij")
+    V = np.where(np.abs(F) > Ic[:, None], 100 * np.sign(F) * np.sqrt(np.maximum(F ** 2 - Ic[:, None] ** 2, 0)), 0)
+    V = V + rng.normal(0, 1e-7, V.shape)
+    return M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("V", "V", V), "current_bias")
+
+
+def check_dynes_fulton():
+    from matplotlib.figure import Figure
+    from .analysis2d import dynes_fulton as DF
+
+    class It:
+        def __init__(self, m):
+            self.m = m
+
+        def map2d(self):
+            return self.m
+    p = {"df_thr": 0.05, "df_branch": DF.BRANCHES[2], "df_x0": "", "df_period": "", "df_W": "2",
+         "df_method": DF.METHODS[0], "df_pad": "8", "df_map": True, "cmap": "magma"}
+    # 均勻接面：J(x) 在接面內是平的、反算的 Ic(B) 要和量到的一樣、沒有警告
+    res = DF.dynes_fulton(Figure(), [It(_fraunhofer_map(lambda x: np.ones_like(x)))], p)
+    t = res.text
+    assert "ΔB = 1 mT（自動）" in t, t.splitlines()[0]
+    rms = float(t.split("RMS = ")[1].split("%")[0])
+    assert rms < 4, f"均勻接面的反算差太多：{rms}%"
+    assert "⚠ 警告" not in t, t
+    # 電流集中在兩邊（像 SQUID）：手動 ΔB，邊緣的 J 要比中間大
+    p2 = dict(p, df_period="1", df_map=False)
+    fig = Figure()
+    DF.dynes_fulton(fig, [It(_fraunhofer_map(lambda x: 1 + 3 * (np.abs(x) > 0.35)))], p2)
+    x, j = fig.axes[1].lines[0].get_data()
+    x, j = np.asarray(x), np.asarray(j)
+    edge = np.max(j[np.abs(np.abs(x) - 0.85) < 0.1])
+    mid = np.mean(j[np.abs(x) < 0.3])
+    assert edge > 2.5 * mid, (edge, mid)
+    # 不對稱：最小值不夠深 → 要出現警告；最小相位法也要能算
+    res3 = DF.dynes_fulton(Figure(), [It(_fraunhofer_map(lambda x: 1 + 2 * (x > 0.2)))],
+                           dict(p2, df_method=DF.METHODS[1]))
+    assert "⚠ 警告" in res3.text and "最小值只降到" in res3.text, res3.text
+    return f"均勻接面反算差 {rms:.1f}%；邊緣電流 / 中間 = {edge / mid:.1f}；不對稱有警告"
+
+
+def check_pipeline():
+    from .core import measurement as M, pipeline as PL
+    I = np.linspace(-1e-5, 1e-5, 401)
+    V = 50 * I + 2e-4 * np.tanh(I / 2e-6)
+    c = M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas_voltage", "V", V), "current_bias")
+    st = [PL.new_step(k) for k in PL.PRESETS["平滑 → 背景相減 → 微分 → log"]]
+    out = PL.apply_curve(c, st)
+    assert out.y.unit == "" and "log" in out.y.sym, (out.y.unit, out.y.sym)
+    d = PL.apply_curve(c, [PL.new_step("deriv")])
+    assert d.y.unit == "Ω" and abs(np.nanmedian(d.y.values[:20]) - 50) < 1, (d.y.unit, np.nanmedian(d.y.values[:20]))
+    bg = PL.apply_curve(c, [dict(PL.new_step("bg"), region="兩端各 20%")])
+    assert np.nanmax(np.abs(bg.y.values)) < 3e-4, np.nanmax(np.abs(bg.y.values))          # 50 Ω 的直線被減掉
+    off = [dict(PL.new_step("smooth"), on=False), PL.new_step("deriv")]
+    assert PL.describe(PL.active_steps({"on": True, "steps": off})) == "微分"
+    assert PL.active_steps({"on": True, "scope": "只有 2D", "steps": off}, "1D") == []
+    return "單位、符號、開關、順序正確"
+
+
 def run_batch(db_path, runs, rep, out):
     def go():
         from .batch.runner import run_job_file
@@ -870,6 +940,8 @@ def main(gui=True, log=print):
             return "量測模式、溫度、2D 判斷正確"
         rep.check("讀取資料庫", detect)
         run_analyses(db, runs, rep)
+        rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
+        rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         run_batch(db_path, runs, rep, tmp)
 
         def report():

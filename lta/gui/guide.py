@@ -248,7 +248,8 @@ def _entries(app):
             "demo": lambda: open_demo(app), "refresh": app.refresh, "undo": lambda: app.undo(None),
             "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "labels": app.edit_labels,
             "settinglog": app.show_setting_log, "copy": app.copy_figure, "focus": app.toggle_focus,
-            "rail": app.toggle_left_rail, "text": app.toggle_text}
+            "rail": app.toggle_left_rail, "text": app.toggle_text,
+            "pipeline": app.open_pipeline}
     for title, desc, kw, code in H.ACTIONS:
         if code in acts:
             out.append((f"⚙ {title}", desc, f"{title} {desc} {kw}", acts[code]))
@@ -422,6 +423,7 @@ INTRO = [
         "勾選框、下拉選單一改就馬上重畫；打字的欄位停手 0.7 秒才重畫",
         "改錯了？Ctrl+Z 一步一步復原（設定、逐筆設定、圖上拖曳都算；每個資料庫各一條、關掉也記得），Ctrl+Y 重做；狀態列「🕘 最近改的設定」可以直接挑一筆改回",
         "圖比較大時，圖上方的細進度條和「⏳ 繪圖中…」表示正在畫",
+        "🧪 資料處理：平滑 → 背景相減 → 微分 → log … 一步一步疊起來，每一步可以開關、調順序，所有分析功能都用處理後的資料",
         "螢幕小？圖上方那排小按鈕（🎨 樣式、▦ 多張圖・大小、⚙ 通用・範圍）各自展開一列；左欄可以「◂ 縮成圖示」；"
         "說明卡會用了就按「✓ 我會用了，收起來」；文字結果按 ▸ 收起",
         "📘 說明 → 開啟範例資料：合成的假資料，可以放心試每個功能"]),

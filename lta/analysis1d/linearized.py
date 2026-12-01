@@ -68,7 +68,7 @@ _LOCK = threading.Lock()    # 背景計算與畫圖同時使用快取
 def process(it, neg, pos, width, ylog=True, despike=True, ranges=()):
     """一筆 run → 線性化 dV/dI。回傳 dict(x_uA, y, I_uA, V_raw, V_clean, fit, n_patch)。
     結果會快取；回傳的陣列請不要直接修改。"""
-    key = (id(it.ds), it.run_id, float(neg), float(pos), float(width), bool(ylog), bool(despike),
+    key = (id(it.ds), it.run_id, getattr(it, "proc_key", ""), float(neg), float(pos), float(width), bool(ylog), bool(despike),
            tuple(tuple(r) for r in ranges))
     with _LOCK:
         hit = _CACHE.get(key)
