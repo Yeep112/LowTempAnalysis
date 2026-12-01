@@ -195,6 +195,8 @@ class App:
         self._loading_params = False
         self.result = None
         self.last_items = []
+        self._pipeline = PL.normalize(None)   # 還沒開資料庫時也要有（AI 讀狀態會用到）
+        self._notes = []
         self._ai = None                 # AI 連線（lta/ai/bridge.py）；None = 關閉
         self._ai_jobs = queue.Queue()
         self._ai_log = []

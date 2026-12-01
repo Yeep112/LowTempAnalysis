@@ -814,6 +814,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert not res["isError"], res
             assert json.loads(res["content"][0]["text"])["database"], res
             assert any(c["type"] == "image" for c in box["shot"]["result"]["content"]), box["shot"]
+            if sys.platform.startswith("win"):        # Windows 用 PrintWindow：被蓋住也拍得到軟體本身
+                shot_txt = box["shot"]["result"]["content"][0]["text"]
+                assert shot_txt.startswith("整個軟體視窗"), shot_txt
             assert box["deny"]["result"]["isError"], "不是擁有者的電腦卻可以修改"
             app.stop_ai()
             from .ai import read_info

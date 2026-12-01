@@ -124,13 +124,79 @@ def _png_figure(app, dpi=90):
     return buf.getvalue()
 
 
+def _printwindow(root):
+    """Windows：用 PrintWindow 直接請視窗把自己畫出來 → 被別的視窗蓋住也拍得到軟體本身。"""
+    import ctypes
+    from ctypes import wintypes
+    from PIL import Image
+    user32, gdi32 = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    user32.GetDC.restype = wintypes.HDC
+    user32.GetDC.argtypes = [wintypes.HWND]
+    user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.PrintWindow.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+    gdi32.CreateCompatibleDC.restype = wintypes.HDC
+    gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+    gdi32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    gdi32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    gdi32.SelectObject.restype = wintypes.HGDIOBJ
+    gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+    gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, ctypes.c_void_p,
+                                ctypes.c_void_p, wintypes.UINT]
+    gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+    gdi32.DeleteDC.argtypes = [wintypes.HDC]
+    hwnd = int(root.wm_frame(), 16)
+    r = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    w, h = r.right - r.left, r.bottom - r.top
+    if w <= 0 or h <= 0:
+        raise OSError("視窗大小是 0")
+
+    class BMI(ctypes.Structure):
+        _fields_ = [("biSize", wintypes.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                    ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+                    ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                    ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wintypes.DWORD),
+                    ("biClrImportant", wintypes.DWORD)]
+    wdc = user32.GetDC(hwnd)
+    mdc = gdi32.CreateCompatibleDC(wdc)
+    bmp = gdi32.CreateCompatibleBitmap(wdc, w, h)
+    old = gdi32.SelectObject(mdc, bmp)
+    try:
+        if not user32.PrintWindow(hwnd, mdc, 2):          # 2 = PW_RENDERFULLCONTENT
+            raise OSError("PrintWindow 失敗")
+        bmi = BMI(ctypes.sizeof(BMI), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        if not gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bmi), 0):
+            raise OSError("GetDIBits 失敗")
+    finally:
+        gdi32.SelectObject(mdc, old)
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mdc)
+        user32.ReleaseDC(hwnd, wdc)
+    im = Image.frombuffer("RGB", (w, h), buf, "raw", "BGRX", 0, 1)
+    if im.getextrema() in (((0, 0), (0, 0), (0, 0)),):
+        raise OSError("拍到全黑的畫面")
+    return im
+
+
 def _png_window(app, max_w):
     import io
-    from PIL import ImageGrab
+    import sys
     root = app.root
     root.update_idletasks()
-    x, y, w, h = root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height()
-    im = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
+    if str(root.state()) == "iconic":
+        raise OSError("軟體視窗縮到最小了（請使用者把它打開，不用放在最上面）")
+    im = None
+    if sys.platform.startswith("win"):
+        try:
+            im = _printwindow(root)
+        except Exception:
+            im = None
+    if im is None:                                       # 其他系統：拍螢幕上那一塊（被蓋住時會拍到上面的視窗）
+        from PIL import ImageGrab
+        x, y, w, h = root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height()
+        im = ImageGrab.grab(bbox=(x, y, x + w, y + h), all_screens=True)
     if im.width > max_w:
         im = im.resize((max_w, int(im.height * max_w / im.width)))
     buf = io.BytesIO()
