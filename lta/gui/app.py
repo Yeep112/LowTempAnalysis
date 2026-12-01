@@ -702,25 +702,25 @@ class App:
                                           self.prm_title.configure(wraplength=max(e.width - T.px(140), 100))),
                  add="+")
 
-        disp = tk.Frame(prm, bg=T.CARD)
+        disp = Flow(prm, bg=T.CARD, gap=T.px(8), pady=T.px(2))     # 放不下時自動換行（125% 也不會被切掉）
         disp.pack(side="bottom", fill="x", pady=(6, 0), before=self.param_scroll)
         self.legend_var = tk.StringVar(value=LEGENDS[0])
         self.cmap_var = tk.StringVar(value="自動")
         self.sort_var = tk.StringVar(value=SORTS[0])
-        for i, (lab, var, ch, w) in enumerate((("圖例", self.legend_var, LEGENDS, 10),
-                                               ("顏色", self.cmap_var, CMAP_CHOICES, 8),
-                                               ("排序", self.sort_var, SORTS, 6))):
-            tk.Label(disp, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=0, column=2 * i, sticky="w", padx=(0, 4))
-            cb = ttk.Combobox(disp, textvariable=var, values=ch, state="readonly", width=w)
-            cb.grid(row=0, column=2 * i + 1, padx=(0, 10))
+        for lab, var, ch, w in (("圖例", self.legend_var, LEGENDS, 10), ("顏色", self.cmap_var, CMAP_CHOICES, 8),
+                                ("排序", self.sort_var, SORTS, 6)):
+            g = disp.group()
+            tk.Label(g, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
+            cb = ttk.Combobox(g, textvariable=var, values=ch, state="readonly", width=w)
+            cb.pack(side="left")
             cb.bind("<<ComboboxSelected>>", lambda e: self._schedule_plot())
         self.autoplot_var = tk.BooleanVar(value=True)
-        exr = tk.Frame(disp, bg=T.CARD)
-        exr.grid(row=1, column=0, columnspan=6, sticky="w", pady=(6, 0))
-        ttk.Checkbutton(exr, text="自動重畫", variable=self.autoplot_var).pack(side="left", padx=(0, 12))
+        g = disp.group()
+        ttk.Checkbutton(g, text="自動重畫", variable=self.autoplot_var).pack(side="left")
+        exr = disp.group()
         tk.Label(exr, text="存圖大小", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
         self.export_var = tk.StringVar()
-        self.export_cb = ttk.Combobox(exr, textvariable=self.export_var, state="readonly", width=20)
+        self.export_cb = ttk.Combobox(exr, textvariable=self.export_var, state="readonly", width=18)
         self.export_cb.pack(side="left")
         self.export_cb.bind("<<ComboboxSelected>>", self._on_export_choice)
         ttk.Button(exr, text="⚙ 存圖設定", style="Small.TButton", command=self.edit_export).pack(side="left", padx=(6, 0))
@@ -741,11 +741,16 @@ class App:
         self.plot_icon.pack(side="left", padx=(0, 10))
         tt = tk.Frame(head, bg=T.CARD)
         tt.pack(side="left", fill="x", expand=True)
-        self.plot_title = tk.Label(tt, text="尚未繪圖", bg=T.CARD, fg=T.TEXT, font=T.font(13, "bold"), anchor="w")
+        # width=1：長標題不會把右邊的「7 筆」「I→V」擠出去；提示文字太長就換行（不會被切掉）
+        self.plot_title = tk.Label(tt, text="尚未繪圖", bg=T.CARD, fg=T.TEXT, font=T.font(13, "bold"), anchor="w",
+                                   width=1)
         self.plot_title.pack(fill="x")
-        self.plot_sub = tk.Label(tt, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
+        self.plot_sub = tk.Label(tt, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", width=1)
         self.plot_sub.pack(fill="x")
-        self.plot_hint = tk.Label(tt, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9), anchor="w")
+        self.plot_hint = tk.Label(tt, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9), anchor="w",
+                                  justify="left", width=1)
+        tt.bind("<Configure>", lambda e: self.plot_hint.configure(wraplength=max(e.width - T.px(6), 120)), add="+")
+        Tooltip(self.plot_title, lambda: self.plot_title.cget("text"))
         self.fix_bar = tk.Frame(tt, bg=T.CARD)          # 一鍵套用解法的按鈕（出錯或筆數不夠時才出現）
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
@@ -760,7 +765,7 @@ class App:
         # 文字結果的標題列放在最下面（不在可拖曳區裡）：收起來時只剩這一行，還看得到第一行結果
         tbar = tk.Frame(parent, bg=T.CARD)
         tbar.pack(side="bottom", fill="x", pady=(4, 0))
-        self._text_toggle = ttk.Button(tbar, text="", style="Small.TButton", command=self.toggle_text)
+        self._text_toggle = ttk.Button(tbar, text="", style="Small.TButton", width=3, command=self.toggle_text)
         self._text_toggle.pack(side="left")
         tk.Label(tbar, text="≡ 文字結果", bg=T.CARD, fg=T.MUTED, font=T.font(9, "bold")).pack(side="left", padx=(6, 6))
         self._text_summary = tk.Label(tbar, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
@@ -868,6 +873,7 @@ class App:
         self._schedule_layout() if hasattr(self, "_plot_win") else None
 
     def toggle_text(self):
+        self._rows_manual_t = time.time()
         if getattr(self, "_focus", None):
             self.toggle_focus()
             if self._text_open:
@@ -1577,8 +1583,37 @@ class App:
                 pass
         self._layout_job = self.root.after(80, self._layout_plot)
 
+    def _guard_plot_space(self):
+        """圖的區域太矮（例如 768 高的螢幕又展開了樣式列）→ 自動收起樣式列、文字結果（不改記住的設定）。"""
+        if getattr(self, "_focus", None) or not hasattr(self, "_rows_open"):
+            return
+        now = time.time()
+        if now - self.__dict__.setdefault("_t_start", now) < 2.0:          # 剛開啟、視窗還在排版
+            return
+        if now - getattr(self, "_rows_manual_t", 0) < 3.0:                # 剛手動展開：照你的意思
+            return
+        try:
+            h = int(self.plot_host.winfo_height())
+            if not self.root.winfo_ismapped():
+                return
+        except (tk.TclError, TypeError, ValueError):
+            return
+        if h <= 1 or h >= T.px(190):
+            return
+        changed = []
+        if self._rows_open:
+            self._set_style_rows(set())
+            changed.append("樣式列")
+        if self._text_open:
+            self._set_text_open(False, save=False)
+            changed.append("文字結果")
+        if changed:
+            self.status(f"圖的空間太小：先收起{'、'.join(changed)}（上面的小按鈕可以再展開；F11 專注模式讓圖最大）",
+                        "warn")
+
     def _layout_plot(self):
         self._layout_job = None
+        self._guard_plot_space()
         try:
             aw, ah = int(self.plot_host.winfo_width() or 0), int(self.plot_host.winfo_height() or 0)
         except (tk.TclError, TypeError, ValueError):
@@ -1709,6 +1744,7 @@ class App:
         self._schedule_layout() if hasattr(self, "_schedule_layout") else None
 
     def _toggle_row(self, key):
+        self._rows_manual_t = time.time()
         if getattr(self, "_focus", None):
             self.toggle_focus()                            # 專注模式中按樣式按鈕 → 先回到一般畫面
         rows = set(self._rows_open)
@@ -1718,6 +1754,7 @@ class App:
 
     def _toggle_style_rows(self):
         """全部收起 / 全部展開；依功能各自記住（例如色圖展開、曲線收起）。"""
+        self._rows_manual_t = time.time()
         self._set_style_rows(set() if self._rows_open else {"style", "size", "general"})
         self._remember_rows()
 
@@ -2048,6 +2085,10 @@ class App:
         g = icons.group()
         self._pipe_btn = ttk.Button(g, text="🧪 資料處理", style="Small.TButton", command=self.open_pipeline)
         self._pipe_btn.pack(side="left")
+        self._notes_btn = ttk.Button(g, text="📝 筆記", style="Small.TButton", command=self.open_notes)
+        self._notes_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self._notes_btn, "分析筆記：每個資料庫一份，自己寫的想法和 AI 給的建議都記在這（附當時的功能、run、圖），"
+                                 "也存成 Markdown 檔放在樣品資料夾")
         Tooltip(self._pipe_btn, "可疊的資料處理：平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，"
                                 "套用到所有分析功能；依資料庫記住")
         g = icons.group(right=True)
@@ -3887,6 +3928,7 @@ class App:
         self._symbols = {}
         self.run_labels = {}
         self._pipeline = PL.normalize(None)
+        self._notes = []
         hist = {}
         path = self._per_run_path()
         try:
@@ -3901,6 +3943,7 @@ class App:
             self._symbols = dict(data.pop("__symbols__", {}) or {})
             self.run_labels = {int(r): v for r, v in (data.pop("__runlabels__", {}) or {}).items() if v}
             self._pipeline = PL.normalize(data.pop("__pipeline__", None))
+            self._notes = [n for n in (data.pop("__notes__", None) or []) if isinstance(n, dict) and n.get("id")]
             self.per_run = {an: {k: {int(r): v for r, v in vals.items()} for k, vals in keys.items()}
                             for an, keys in data.items()}
         except (OSError, ValueError, TypeError, AttributeError):
@@ -3911,6 +3954,7 @@ class App:
         dlg = getattr(self, "_pipe_dlg", None)
         if dlg is not None:
             dlg.refresh()
+        self._refresh_notes_ui()
 
     # ---------------------------------------------------------------- Ctrl+Z 紀錄：每個資料庫各一條，存在樣品資料夾
     HISTORY_KEEP = 200          # 最多記幾步
@@ -3983,6 +4027,8 @@ class App:
                 allc[self.db.name]["__symbols__"] = self._symbols
             if self.run_labels:
                 allc[self.db.name]["__runlabels__"] = {str(r): v for r, v in self.run_labels.items() if v}
+            if self._notes:
+                allc[self.db.name]["__notes__"] = self._notes
             if self._pipeline.get("steps") or self._pipeline.get("on"):
                 allc[self.db.name]["__pipeline__"] = self._pipeline
             if self._history or self._redo or self._setting_log:
@@ -4067,6 +4113,13 @@ class App:
     def _describe(self, changes):
         c = changes[0]
         more = f"（共 {len(changes)} 項）" if len(changes) > 1 else ""
+        if c[0] == "__note__":
+            try:
+                n = json.loads(c[4] or c[3])
+            except (ValueError, TypeError):
+                n = {}
+            head = (n.get("title") or n.get("text", ""))[:30]
+            return f"{'新增' if c[4] else '刪除'}筆記：{head}{more}"
         if c[0] == "__pipe__":
             def d(js):
                 try:
@@ -4127,6 +4180,9 @@ class App:
                     var = self.param_vars.get(store, {}).get(key)
                     if var is not None:
                         var.set(old if undo else new)
+                elif c[0] == "__note__":
+                    old_js, new_js = (c[4], c[3]) if undo else (c[3], c[4])
+                    self._apply_note_change(c[2], old_js, new_js)
                 elif c[0] == "__pipe__":
                     try:
                         self.set_pipeline(json.loads(c[3] if undo else c[4]), record=False)
@@ -4956,6 +5012,7 @@ class App:
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="✎ 軸名稱與閘極（所有圖的軸標籤，例如 V → V_ds、閘極 V_g）", command=self.edit_gate_roles)
         m.add_command(label="🤖 AI 連線（讓 Claude 等 AI 看畫面、幫忙操作）…", command=self.open_ai)
+        m.add_command(label="📝 分析筆記（自己的想法、AI 的建議）…", command=self.open_notes)
         m.add_separator()
         m.add_command(label="執行批次分析設定檔…", command=self._tool_run_job)
         m.add_command(label="執行全部批次分析", command=lambda: self.spawn_console("run-all", "--pause"))
@@ -6333,6 +6390,113 @@ class App:
         win = getattr(self, "_ai_win", None)
         if win is not None:
             win.refresh()
+
+    # ------------------------------------------------------------------ 📝 分析筆記（每個資料庫一份；AI 的建議也寫在這）
+    def open_notes(self):
+        from .notes_ui import NotesDialog
+        NotesDialog(self)
+
+    def _notes_md_path(self):
+        if not self.db:
+            return None
+        stem = os.path.splitext(os.path.basename(self.db.path))[0]
+        return os.path.join(self._out_dir(), f"分析筆記_{safe_name(stem)}.md")
+
+    def _note_path(self, rel):
+        return os.path.join(self._out_dir(), rel)
+
+    def add_note(self, text, author="我", title="", attach_figure=False, source="", record=True):
+        """新增一則筆記：記下目前的功能、選取的 run、資料處理；可以附上目前的圖。回傳筆記。"""
+        if not self.db:
+            raise ValueError("還沒有開啟資料庫")
+        import uuid
+        a = self.current[self.category]
+        steps = PL.active_steps(self._pipeline, self.category)
+        n = {"id": uuid.uuid4().hex[:12], "t": time.time(), "author": author, "source": source,
+             "title": str(title or "").strip()[:120], "text": str(text).strip(),
+             "analysis": a.name, "runs": [i.run_id for i in self._selected_infos()][:200],
+             "pipeline": PL.describe(steps)}
+        if attach_figure and self.result is not None:
+            rel = os.path.join("notes", f"{time.strftime('%Y%m%d_%H%M%S')}_{n['id'][:6]}.png")
+            path = self._note_path(rel)
+            ensure_dir(os.path.dirname(path))
+            self.hover._hide_all()
+            self.fig.savefig(path, dpi=110)
+            self.canvas.draw_idle()
+            n["image"] = rel.replace(os.sep, "/")
+        self._notes.append(n)
+        if record and not getattr(self, "_undoing", False):
+            self._push_history([("__note__", "", n["id"], "", json.dumps(n, ensure_ascii=False))])
+        self._notes_changed()
+        self.status(f"📝 已寫進筆記（{'🤖 AI' if author == 'AI' else '我'}）：{(n['title'] or n['text'])[:40]}", "ok")
+        return n
+
+    def delete_note(self, nid, record=True):
+        n = next((x for x in self._notes if x.get("id") == nid), None)
+        if n is None:
+            return
+        self._notes = [x for x in self._notes if x.get("id") != nid]
+        if record and not getattr(self, "_undoing", False):
+            self._push_history([("__note__", "", nid, json.dumps(n, ensure_ascii=False), "")])
+        self._notes_changed()
+
+    def _apply_note_change(self, nid, old_js, new_js):
+        """Ctrl+Z / Ctrl+Y：new_js 空 = 拿掉這則；有內容 = 放回去。"""
+        self._notes = [x for x in self._notes if x.get("id") != nid]
+        if new_js:
+            try:
+                self._notes.append(json.loads(new_js))
+                self._notes.sort(key=lambda x: x.get("t", 0))
+            except (ValueError, TypeError):
+                pass
+        self._notes_changed()
+
+    def _notes_changed(self):
+        self._save_per_run()
+        self._write_notes_md()
+        self._refresh_notes_ui()
+
+    def _refresh_notes_ui(self):
+        btn = getattr(self, "_notes_btn", None)
+        if btn is not None:
+            try:
+                n = len(getattr(self, "_notes", []))
+                btn.configure(text=f"📝 筆記（{n}）" if n else "📝 筆記")
+                self._icon_row.after_idle(self._icon_row.reflow)
+            except tk.TclError:
+                pass
+        win = getattr(self, "_notes_win", None)
+        if win is not None:
+            win.refresh()
+
+    def _write_notes_md(self):
+        """筆記也寫成 Markdown 檔放在資料庫旁邊（01 Figure\\gui），換電腦、給別人看都帶得走。"""
+        path = self._notes_md_path()
+        if not path:
+            return
+        if not self._notes and not os.path.exists(path):
+            return
+        lines = [f"# 分析筆記：{self.db.name}", "", f"資料庫：`{self.db.path}`", ""]
+        if not self._notes:
+            lines.append("（目前沒有筆記）")
+        for n in reversed(self._notes):
+            who = "🤖 AI" + (f"（{n['source']}）" if n.get("source") else "") if n.get("author") == "AI" else "✎ 我"
+            lines.append(f"## {time.strftime('%Y-%m-%d %H:%M', time.localtime(n.get('t', 0)))}　{who}"
+                         + (f"　{n['title']}" if n.get("title") else ""))
+            meta = [f"功能：{n['analysis']}" if n.get("analysis") else "",
+                    ("run：" + ", ".join(map(str, n["runs"]))) if n.get("runs") else "",
+                    f"資料處理：{n['pipeline']}" if n.get("pipeline") else ""]
+            meta = [m for m in meta if m]
+            if meta:
+                lines.append("*" + "　·　".join(meta) + "*")
+            lines += ["", n.get("text", ""), ""]
+            if n.get("image"):
+                lines += [f"![附圖]({n['image']})", ""]
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+        except OSError as e:
+            self.status(f"沒辦法寫入筆記檔：{e}", "warn")
 
     # ------------------------------------------------------------------ 🧪 可疊的資料處理
     def open_pipeline(self):

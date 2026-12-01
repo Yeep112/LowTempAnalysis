@@ -40,7 +40,13 @@ class SettingsDialog:
         self.cfg = dict(app.gui_settings)
         self.win = win = tk.Toplevel(app.root)
         win.title("設定")
-        win.geometry(geometry or f"{T.px(820)}x{T.px(680)}")
+        if not geometry:                              # 不超過螢幕（1366×768 加 125% 時 680 px 會超出）
+            try:
+                sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+                geometry = f"{min(T.px(820), int(sw * 0.92))}x{min(T.px(680), int(sh * 0.88))}"
+            except (tk.TclError, TypeError, ValueError):
+                geometry = f"{T.px(820)}x{T.px(680)}"
+        win.geometry(geometry)
         win.configure(bg=T.BG)
         win.transient(app.root)
         self.base_var = tk.StringVar(value=self._current_base())
@@ -48,6 +54,8 @@ class SettingsDialog:
         self.acc2_var = tk.StringVar(value=self.cfg.get("theme_accent_2d", ""))
         self.cycle = list(self.cfg.get("cycle") or T.PLOT_CYCLE)
 
+        bf = tk.Frame(win, bg=T.BG)                  # 按鈕列先放在最下面：視窗再矮也看得到「儲存」
+        bf.pack(side="bottom", fill="x", padx=10, pady=(4, 10))
         nb = ttk.Notebook(win)
         nb.pack(fill="both", expand=True, padx=10, pady=(10, 4))
         self.tabs = {}
@@ -71,8 +79,6 @@ class SettingsDialog:
         if tab in self.tabs:
             nb.select(self.tabs[tab])
 
-        bf = tk.Frame(win, bg=T.BG)
-        bf.pack(fill="x", padx=10, pady=(4, 10))
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="right")
         ttk.Button(bf, text="儲存", style="Accent.TButton", command=self.save).pack(side="right", padx=6)
         tk.Label(bf, text="介面顏色點一下就套用；其他分頁的設定按「儲存」生效。", bg=T.BG,

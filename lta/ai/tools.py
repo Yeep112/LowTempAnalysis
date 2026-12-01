@@ -204,6 +204,32 @@ def t_list_databases(ctx, args):
     return [text(ctx.main(go))]
 
 
+def t_get_notes(ctx, args):
+    limit = int(args.get("limit") or 30)
+
+    def go():
+        notes = list(ctx.app._notes)[-limit:]
+        return {"database": ctx.app.db.name if ctx.app.db else None, "count": len(ctx.app._notes),
+                "notes": [{k: v for k, v in n.items() if k != "id"} | {"id": n.get("id")} for n in notes]}
+    return [text(ctx.main(go))]
+
+
+def t_add_note(ctx, args):
+    body = str(args.get("text") or "").strip()
+    if not body:
+        raise ToolError("text 不能是空的")
+    if len(body) > 20000:
+        raise ToolError("筆記太長（最多 20000 字），請精簡")
+
+    def go():
+        n = ctx.app.add_note(body, author="AI", title=str(args.get("title") or ""),
+                             attach_figure=bool(args.get("attach_figure")), source=str(args.get("source") or "")[:40])
+        return n, ctx.app._notes_md_path()
+    n, md = ctx.main(go)
+    return [text(f"已寫進「📝 分析筆記」（資料庫 {ctx.app.db.name if ctx.app.db else ''}）"
+                 + (f"，附圖 {n['image']}" if n.get("image") else "") + f"；也存在 {md}；使用者可以 Ctrl+Z 復原")]
+
+
 # ---------------------------------------------------------------------------- 只有擁有者的電腦
 def t_ci_status(ctx, args):
     """pending 分支（還沒發佈的更新）和 GitHub 上 Windows / Mac 測試的結果。只讀，不會發佈。"""
@@ -492,6 +518,16 @@ TOOLS = {
         description="讀某個分析功能的說明卡：什麼時候用、要選的資料、步驟、怎麼看結果、常見問題。"),
     "list_databases": dict(perm="read", run=t_list_databases, schema=_obj(),
                            description="列出軟體找到的資料庫（.db）與目前開的那一個。"),
+    "get_notes": dict(perm="read", run=t_get_notes, schema=_obj({
+        "limit": {"type": "integer", "description": "最近幾則（預設 30）"}}),
+        description="讀這個資料庫的「📝 分析筆記」（使用者自己寫的想法、之前 AI 留下的建議），給建議前先看一下以前的結論。"),
+    "add_note": dict(perm="write", run=t_add_note, schema=_obj({
+        "text": {"type": "string", "description": "筆記內容（例如分析結論、建議下一步、要注意的問題；可以用 Markdown）"},
+        "title": {"type": "string", "description": "標題（一句話）"},
+        "attach_figure": {"type": "boolean", "description": "附上目前的圖（預設 false）"},
+        "source": {"type": "string", "description": "你是誰（例如 Claude），會顯示在筆記上"}}, ["text"]),
+        description="把分析建議寫進這個資料庫的「📝 分析筆記」，會記下當時的功能、選取的 run、資料處理，可以附圖；"
+                    "筆記跟著資料庫保存（也寫成 Markdown 檔放在樣品資料夾）。"),
     "get_ci_status": dict(perm="owner", run=t_ci_status, schema=_obj(),
                           description="（只有擁有者的電腦）讀待發佈的更新（pending）與 GitHub 上 Windows / Mac 測試結果。"
                                       "只能讀，AI 不能發佈。"),
@@ -565,4 +601,6 @@ def describe_call(name, args):
         return f"開啟資料庫「{a.get('name')}」"
     if name == "plot":
         return "重畫"
+    if name == "add_note":
+        return "寫進分析筆記：" + (a.get("title") or str(a.get("text") or "")[:60])
     return name

@@ -753,6 +753,18 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_text()
             app.toggle_text()
             assert app._text_open == was
+            # 📝 分析筆記：新增（附圖）→ Markdown 檔 → Ctrl+Z 拿掉 → Ctrl+Y 放回
+            n0 = len(app._notes)
+            note = app.add_note("自我測試的筆記", author="AI", title="測試", attach_figure=True, source="selftest")
+            assert len(app._notes) == n0 + 1 and (note.get("image") or app.result is None), note
+            md = app._notes_md_path()
+            assert os.path.isfile(md) and "自我測試的筆記" in open(md, encoding="utf-8").read(), md
+            assert not note.get("image") or os.path.isfile(app._note_path(note["image"])), note.get("image")
+            app.undo()
+            assert len(app._notes) == n0, "Ctrl+Z 沒有拿掉筆記"
+            app.redo()
+            assert len(app._notes) == n0 + 1, "Ctrl+Y 沒有放回筆記"
+            app.delete_note(note["id"])
             # AI 連線（MCP）：開啟 → 用 MCP 協定讀狀態、截圖 → 中斷（這台沒有發佈私鑰 = 只能看）
             app.gui_settings["ai_consent"] = True
             assert app.start_ai(), app.status_var.get()
