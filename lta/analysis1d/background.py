@@ -3,7 +3,7 @@
 notebook 的做法是 10 次多項式擬合原始資料、再相減；這裡可以選階數、範圍，也可以改用寬平滑。
 """
 import numpy as np
-from scipy.signal import savgol_filter
+from ..core.lazy import savgol_filter
 
 from ..core.registry import P, Result, analysis, item_value
 from ._common import curves_of, axis_scale, PREFIXES

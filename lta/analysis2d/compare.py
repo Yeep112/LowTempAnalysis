@@ -6,7 +6,7 @@
 每筆可以在逐筆設定表填自己的位置。
 """
 import numpy as np
-from scipy.signal import savgol_filter
+from ..core.lazy import savgol_filter
 
 from ..core import stacking
 from ..core.measurement import derivative_unit, deriv_symbol, plain, si_scale

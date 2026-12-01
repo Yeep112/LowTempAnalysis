@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.ndimage import median_filter
+from .lazy import median_filter
 
 from .common import by_T
 

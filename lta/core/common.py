@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 
 import numpy as np
-from scipy.optimize import least_squares
+from .lazy import least_squares
 
 
 # ---------------------------------------------------------------------------

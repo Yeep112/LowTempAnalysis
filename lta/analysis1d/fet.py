@@ -11,7 +11,7 @@
 import re
 
 import numpy as np
-from scipy.signal import savgol_filter
+from ..core.lazy import savgol_filter
 
 from ..core.registry import P, Result, analysis
 from ..core.measurement import si_scale, plain

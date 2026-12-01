@@ -793,7 +793,7 @@ class App:
         self._txt_pane = txtf
         self._text_open = True
         self.root.after(400, self._init_sash)
-        self._warm_matplotlib()
+        self.root.after(900, self._warm_matplotlib)      # 視窗出來之後再在背景準備（不拖慢啟動）
         self.fig = Figure(figsize=(4, 3), layout="constrained")
         # 圖放在可捲動的區域裡：多張圖時每張保持最小尺寸，不夠放就出現捲軸，不會被壓扁
         host = tk.Frame(figf, bg=T.CARD)
@@ -1585,6 +1585,11 @@ class App:
             return
 
         def work():
+            try:
+                from ..core.lazy import preload           # scipy 也先載入（第一次微分、擬合不用等）
+                preload()
+            except Exception:
+                pass
             try:
                 from matplotlib.figure import Figure
                 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -2772,6 +2777,8 @@ class App:
                     if og == getattr(self, "_open_gen", 0):
                         self._open_failed(path, err)
                 elif kind == "ready_for_plot":
+                    if data == getattr(self, "_loading", None):
+                        self._loading = None
                     if data == self._compute_gen and not self._dead:
                         self.plot()
                 elif kind == "loaded":
@@ -4344,6 +4351,21 @@ class App:
             return
         a = self.current[self.category]
         tr.delete(*tr.get_children())
+        store = self.per_run.get(a.store_key, {})
+        infos = self._selected_infos()
+        if self.cache is not None and any(i.run_id not in self.cache for i in infos):
+            # 資料還在背景讀（例如剛選了 60 筆）：先列 run 與溫度，不在這裡同步讀檔（以前會卡住畫面）；
+            # 讀完畫圖時會再更新一次，括號裡的預設值那時才出現
+            if self.sort_var.get() == "溫度":
+                infos.sort(key=lambda r: (r.T_K is None, r.T_K or 0, r.run_id))
+            else:
+                infos.sort(key=lambda r: r.run_id)
+            for info in (infos if a.multi else infos[:1]):
+                vals = [info.run_id, f"{info.T_K:g}" if info.T_K is not None else ""]
+                vals += [store.get(q.key, {}).get(info.run_id, "") for q in a.per_item_params]
+                tr.insert("", "end", iid=str(info.run_id), values=vals)
+            tr.configure(height=max(3, min(len(infos), 8)))
+            return
         try:
             items = self._items()
         except Exception:
@@ -4356,7 +4378,6 @@ class App:
                 defaults = a.item_defaults(items, self._params(per_item=False))
             except Exception:
                 defaults = {}
-        store = self.per_run.get(a.store_key, {})
         for it in items:
             vals, manual = [it.run_id, f"{it.T:g}" if it.T is not None else ""], False
             for q in a.per_item_params:
@@ -5581,6 +5602,7 @@ class App:
         """選到還沒讀進來的 run：先在背景讀（畫面不會卡住），讀完再畫。"""
         self._compute_gen += 1
         gen, db = self._compute_gen, self.db
+        self._loading = gen                              # 背景讀檔中（量效能、等畫完時用）
         self._set_busy((0, len(ids), "讀取資料"))
 
         def work():
@@ -5633,10 +5655,17 @@ class App:
         self._set_busy((k, n, text))
         # 每筆獨立的分析：先畫已經算好的那幾筆（至少間隔 0.6 秒，避免一直重畫）
         a = job["a"]
+        # 只有「還要等很久」時才先畫一部分：每畫一次部分結果要花一次完整繪圖的時間，算得快時反而拖慢
+        now = time.time()
+        elapsed = now - job.get("t0", now)
+        remain = elapsed / max(k, 1) * (n - k)
+        cost = job.get("partial_cost", self._draw_est.get(a.name, 0.3))
         if a.progressive and n == len(job["items"]) and k >= 2 and k > job["partial_k"] \
-                and time.time() - job["partial_t"] > 0.6:
+                and now - job["partial_t"] > max(0.8, 3 * cost) and remain > max(1.5, 2 * cost):
             job["partial_k"] = k
+            t = time.time()
             self._show(a, job["items"][:k], job["params"], partial=(k, n))
+            job["partial_cost"] = time.time() - t
             job["partial_t"] = time.time()
 
     def _on_computed(self, gen, data):

@@ -21,6 +21,7 @@ class Probe:
         self.root, self.app = root, app
         self.rows = []
         self.draws = 0
+        self.callers = []
         self.spent = {}
         for name in WATCH:                         # 每個方法花了多少時間（找出慢在哪一步）
             fn = getattr(app, name, None)
@@ -51,11 +52,16 @@ class Probe:
 
         def counted(*a, **k):
             self.draws += 1
+            import traceback
+            st = [f for f in traceback.extract_stack()[:-1] if "lta" in f.filename and "perf.py" not in f.filename]
+            self.callers.append(" ← ".join(f"{f.name}" for f in reversed(st[-4:])))
             return orig_draw(*a, **k)
         canvas.draw = counted
 
     def busy(self):
         a = self.app
+        if getattr(a, "_loading", None) is not None and a._loading == a._compute_gen:
+            return True                                 # 背景讀檔中
         return any(getattr(a, n, None) is not None for n in ("_plot_job", "_compute_job", "_layout_job", "_restyle_job"))
 
     def settle(self, timeout=60, quiet=0.12):
@@ -77,6 +83,7 @@ class Probe:
         self.settle()
         d0 = self.draws
         self.spent = {}
+        self.callers = []
         pr = None
         if profile:
             import cProfile
@@ -91,6 +98,7 @@ class Probe:
             self.profiles.append((name, pr))
         top = sorted(((v, k) for k, v in self.spent.items() if k not in ("_poll_queue", "plot", "_show")),
                      reverse=True)[:5]
+        top = top + ([(0.0, "重畫來源：" + " ｜ ".join(self.callers))] if self.draws - d0 > 1 else [])
         self.rows.append((name, max(dt, 0.0), self.draws - d0, top))
         return dt
 
@@ -101,8 +109,8 @@ class Probe:
         for name, dt, n, top in sorted(self.rows, key=lambda r: -r[1]):
             flag = "  ◀ 慢" if dt > 0.8 else ""
             log(f"  {dt:6.2f} s  重畫 {n:2d}  {name}{flag}")
-            if dt > 0.45 and top:
-                log("             └ " + "，".join(f"{k} {v:.2f}" for v, k in top))
+            if (dt > 0.45 or n > 1) and top:
+                log("             └ " + "，".join(k if k.startswith("重畫來源") else f"{k} {v:.2f}" for v, k in top))
         tot = sum(r[1] for r in self.rows)
         log(f"  合計 {tot:.1f} s，{len(self.rows)} 個操作")
         import io

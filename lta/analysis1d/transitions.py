@@ -3,7 +3,7 @@
 計算核心 track_transitions() 也給批次分析（batch/jobs/tseries.py）使用。
 """
 import numpy as np
-from scipy.signal import savgol_filter, find_peaks
+from ..core.lazy import savgol_filter, find_peaks
 
 from ..core.registry import P, Result, analysis
 from ..core.common import clean_sort

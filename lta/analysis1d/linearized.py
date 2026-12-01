@@ -9,7 +9,7 @@ import threading
 from collections import OrderedDict
 
 import numpy as np
-from scipy.ndimage import median_filter
+from ..core.lazy import median_filter
 
 from ..core.registry import P, Result, analysis, item_value
 from ..core.common import clean_sort, derivative, linearize_edges

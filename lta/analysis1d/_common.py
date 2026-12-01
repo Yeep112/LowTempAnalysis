@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.signal import savgol_filter
+from ..core.lazy import savgol_filter
 
 from ..core.common import clean_sort, derivative
 from ..core.measurement import si_scale, derivative_unit, deriv_symbol, PREFIX_CHOICES

@@ -339,7 +339,9 @@ def _wait_plot(ctx, timeout=90):
     end = time.time() + timeout
     stable = 0
     while time.time() < end:
-        busy, st = ctx.main(lambda: (ctx.app._plot_job is not None or ctx.app._compute_job is not None,
+        busy, st = ctx.main(lambda: (ctx.app._plot_job is not None or ctx.app._compute_job is not None
+                                     or (getattr(ctx.app, "_loading", None) is not None
+                                         and ctx.app._loading == ctx.app._compute_gen),
                                      ctx.app.status_var.get()))
         if not busy and st and "中…" not in st and "中..." not in st:
             stable += 1
