@@ -627,6 +627,7 @@ def main(gui=True, log=print):
             assert fix and "格式" in fix[0], fix
             assert H.suggest_fix("Ic vs T 擬合（power law / AB / SNS）", "Optimal parameters not found")[0] == "擬合沒有收斂"
             assert H.suggest_fix("曲線（IV / VI）", "SomeError: weird") is None          # 不相關就不亂猜
+            assert fix[2] == "bad_param" and H.suggest_fix("x", "需要至少 3 筆")[2] == "select_T"
             n = sum(len(l) for l in reg.values())
             n_p = sum(len(a.params) for l in reg.values() for a in l)
             return f"{n} 個功能都有說明卡、{n_p} 個參數都有提示、{len(H.FLOWS)} 個流程範本"

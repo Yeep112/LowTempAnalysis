@@ -312,33 +312,41 @@ FLOWS = {
 # ---------------------------------------------------------------------------
 # 出錯時的解法：先看錯誤訊息符合哪一種常見狀況（ERROR_HINTS），再找這個功能最相關的常見問題
 # ---------------------------------------------------------------------------
-ERROR_HINTS = [
+ERROR_HINTS = [   # (錯誤訊息的樣子, 標題, 解法, 一鍵動作)
     (r"curve_fit|Optimal parameters|did not converge|maxfev|擬合失敗|OptimizeWarning",
-     "擬合沒有收斂", "通常是點數太少或範圍不對：多選幾個溫度、調整擬合範圍，或換一個模型（「顯示」切到各個 Stage 比較）。"),
+     "擬合沒有收斂", "通常是點數太少或範圍不對：多選幾個溫度、調整擬合範圍，或換一個模型（「顯示」切到各個 Stage 比較）。",
+     "select_T"),
     (r"could not convert|invalid literal|could not be converted|無法解析|格式",
-     "參數格式不對", "數字欄只能填數字；多個數字用逗號分開（例如 -870, 950）；範圍用 起:終:間隔（例如 -1:-10:1）。"),
+     "參數格式不對", "數字欄只能填數字；多個數字用逗號分開（例如 -870, 950）；範圍用 起:終:間隔（例如 -1:-10:1）。",
+     "bad_param"),
     (r"zero-size|size 0|empty|out of bounds|IndexError|沒有資料|是空的|點數太少",
-     "資料是空的或點數太少", "量測可能中斷，或範圍 / 篩選把點都排除了：換一筆資料，或放寬擬合範圍、切線位置。"),
+     "資料是空的或點數太少", "量測可能中斷，或範圍 / 篩選把點都排除了：換一筆資料，或放寬擬合範圍、切線位置。",
+     "next_run"),
     (r"至少|需要.*筆|not enough|too few|少於",
-     "資料筆數不夠", "這個功能要比較好幾筆：多選幾個溫度（篩選框打 T_ 只顯示有溫度的資料，再按「全選」）。"),
+     "資料筆數不夠", "這個功能要比較好幾筆：多選幾個溫度（篩選框打 T_ 只顯示有溫度的資料，再按「全選」）。",
+     "select_T"),
     (r"edge",
-     "edge 設定有問題", "edge 要落在掃描的電流範圍內、而且在轉變區外面；可以在圖上拖曳 ▼ 標記重新設定。"),
+     "edge 設定有問題", "edge 要落在掃描的電流範圍內、而且在轉變區外面；可以在圖上拖曳 ▼ 標記重新設定。",
+     "reset_edges"),
     (r"singular|LinAlgError|SVD did not converge|Polyfit may be poorly conditioned",
-     "無法做直線擬合", "擬合範圍裡的點太少或數值全部一樣：擴大擬合範圍。"),
+     "無法做直線擬合", "擬合範圍裡的點太少或數值全部一樣：擴大擬合範圍。",
+     "reset_params"),
     (r"KeyError|找不到量測值|no such column",
-     "找不到需要的量測欄位", "這筆資料的量測方式可能不適用這個功能：換一筆，或換一個功能（功能清單上變淡的就是不支援目前的資料）。"),
+     "找不到需要的量測欄位", "這筆資料的量測方式可能不適用這個功能：換一筆，或換一個功能（功能清單上變淡的就是不支援目前的資料）。",
+     "next_run"),
     (r"轉折|transition",
-     "轉折點找不到", "調整猜測位置或搜尋寬度，或手動在圖上拖曳 / 補點。"),
+     "轉折點找不到", "調整猜測位置或搜尋寬度，或手動在圖上拖曳 / 補點。",
+     "reset_params"),
 ]
 
 
 def suggest_fix(analysis_name: str, error_text: str):
-    """回傳 (標題, 解法)；找不到相關的就回傳 None（不亂猜）。"""
+    """回傳 (標題, 解法, 一鍵動作或 None)；找不到相關的就回傳 None（不亂猜）。"""
     import re as _re
     text = error_text or ""
-    for pat, title, fix in ERROR_HINTS:
+    for pat, title, fix, action in ERROR_HINTS:
         if _re.search(pat, text, _re.IGNORECASE):
-            return title, fix
+            return title, fix, action
     f = FEATURES.get(analysis_name) or {}
     words = set(_re.findall(r"[A-Za-z][A-Za-z0-9/_-]+", text.lower()))
     cjk = _re.sub(r"[^\u4e00-\u9fff]", "", text)
@@ -348,7 +356,7 @@ def suggest_fix(analysis_name: str, error_text: str):
         blob = (q + ans).lower()
         score = sum(1 for w in words if len(w) > 2 and w in blob) + sum(1 for g in grams if g in blob)
         if score > best_score:
-            best, best_score = (q, ans), score
+            best, best_score = (q, ans, None), score
     if best and best_score >= 2:
         return best
     return None

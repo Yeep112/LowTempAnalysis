@@ -596,6 +596,7 @@ class App:
         self.plot_sub = tk.Label(tt, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
         self.plot_sub.pack(fill="x")
         self.plot_hint = tk.Label(tt, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9), anchor="w")
+        self.fix_bar = tk.Frame(tt, bg=T.CARD)          # 一鍵套用解法的按鈕（出錯或筆數不夠時才出現）
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
         self.n_chip = Chip(head, "")
@@ -2874,6 +2875,7 @@ class App:
         self.help_lab.configure(text=a.help + ("　" + "；".join(extra) if extra else ""))
         store = a.store_key
         from .. import helptext as H
+        self._param_widgets = {}
         row = self._help_card(a, 0)
         inline_tips = bool(self.gui_settings.get("tips_inline", False))
         self._text_boxes = {}
@@ -2897,6 +2899,7 @@ class App:
                 lab = tk.Label(self.param_frame, text=prm.label + mark, bg=T.CARD, fg=T.MUTED, font=T.font(9),
                                anchor="w")
                 lab.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 1))
+                self._param_widgets[prm.key] = (lab, None)
                 if tip_text and not inline_tips:
                     Tooltip(lab, tip_text)
                 row += 1
@@ -2917,6 +2920,7 @@ class App:
                 else:
                     w = ttk.Entry(self.param_frame, textvariable=var, width=24)
                 w.grid(row=row, column=1, sticky="ew", padx=(8, 4), pady=3)
+                self._param_widgets[prm.key] = (lab, w)
                 if tip_text and not inline_tips:
                     Tooltip(lab, tip_text)
                     Tooltip(w, tip_text)
@@ -4429,7 +4433,9 @@ class App:
         self.result = None
         self._draggables = []
         from .. import helptext as H
-        fix = H.suggest_fix(a.name, f"{type(e).__name__}: {e}\n{tb}")
+        err_text = f"{type(e).__name__}: {e}\n{tb}"
+        fix = H.suggest_fix(a.name, err_text)
+        self._show_fixes(self._fix_actions(a, fix[2] if fix else None, err_text))
         body = str(e) or type(e).__name__
         if fix:
             body += f"\n\n可能的解法 — {fix[0]}：\n{fix[1]}"
@@ -4439,6 +4445,150 @@ class App:
         head = (f"可能的解法 — {fix[0]}：{fix[1]}\n\n" if fix else "")
         self._set_text(f"{a.name} 發生錯誤", head + tb, error=True)
         self.status(f"錯誤：{e}" + (f"　→ {fix[0]}" if fix else ""), "error")
+
+    # ---------------------------------------------------------------- 一鍵套用解法
+    import re as _re_mod
+    _re_short = _re_mod.compile(r"（[^）]*）|\([^)]*\)")
+    def _show_fixes(self, actions):
+        """在圖上方顯示解法按鈕；actions = [(按鈕文字, 動作)]，空的就收起來。"""
+        self._fix_actions_shown = [t for t, _ in actions]
+        try:
+            for w in self.fix_bar.winfo_children():
+                w.destroy()
+            if not actions:
+                self.fix_bar.pack_forget()
+                return
+            tk.Label(self.fix_bar, text="一鍵解決：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+            for text, fn in actions:
+                ttk.Button(self.fix_bar, text=text, style="Accent.TButton",
+                           command=lambda f=fn: self._run_fix(f)).pack(side="left", padx=(0, 6), pady=(2, 2))
+            self.fix_bar.pack(fill="x")
+        except tk.TclError:
+            pass
+
+    def _run_fix(self, fn):
+        self._show_fixes([])
+        try:
+            fn()
+        except Exception as e:
+            self.status(f"沒辦法自動解決：{e}", "warn")
+            return
+        if self.tree.selection():
+            self._schedule_plot(60)            # 和選取、參數改變觸發的重畫合併成一次
+
+    def _fix_actions(self, a, action, err_text=""):
+        """依解法的種類產生可以直接按的動作。"""
+        out = []
+        if action == "bad_param":
+            bad = self._find_bad_params(a, err_text)
+            if bad:
+                self._mark_bad_params(bad)
+                short = lambda t: self._re_short.sub("", t).strip() or t               # 去掉括號裡的補充說明
+                names = "、".join(f"「{short(p.label)}」" for p in bad[:3]) + ("等" if len(bad) > 3 else "")
+                out.append((f"把{names}恢復預設值", lambda: self._reset_keys(a, [p.key for p in bad])))
+            else:
+                out.append(("恢復這個功能的預設參數", self._reset_params))
+        elif action == "select_T":
+            n_T = self._rows_with_T()
+            if len(n_T) > len(self.tree.selection()):
+                out.append((f"選取所有有溫度的資料（{len(n_T)} 筆）", self._select_all_T))
+            if any(k in err_text for k in ("Optimal parameters", "maxfev", "converge")):
+                out.append(("恢復這個功能的預設參數", self._reset_params))
+        elif action == "next_run":
+            rows = self.tree.get_children()
+            sel = self.tree.selection()
+            if rows and (not sel or sel[-1] != rows[-1]):
+                out.append(("換下一筆資料", lambda: self._nav_runs(1)))
+        elif action == "reset_edges":
+            keys = [p.key for p in a.global_params if "edge" in p.key]
+            if keys:
+                out.append(("把 edge 恢復預設值", lambda: self._reset_keys(a, keys)))
+        elif action == "reset_params":
+            out.append(("恢復這個功能的預設參數", self._reset_params))
+        return out
+
+    def _find_bad_params(self, a, err_text):
+        """找出格式不對的參數：數字欄填了不是數字的東西，或錯誤訊息裡引號中的那個值。"""
+        import re as _re
+        vars_ = self.param_vars.get(a.store_key, {})
+        quoted = {q.strip() for q in _re.findall(r"'([^']*)'", err_text or "") if q.strip()}
+        bad = []
+        for prm in a.global_params:
+            var = vars_.get(prm.key)
+            if var is None or prm.kind in ("bool", "choice"):
+                continue
+            val = str(var.get()).strip()
+            wrong = False
+            if prm.kind in ("float", "int") and val:
+                try:
+                    prm.parse(val)
+                except Exception:
+                    wrong = True
+            if val and val in quoted:
+                wrong = True
+            if wrong:
+                bad.append(prm)
+        return bad
+
+    def _mark_bad_params(self, prms):
+        for prm in prms:
+            lab, w = getattr(self, "_param_widgets", {}).get(prm.key, (None, None))
+            try:
+                if lab is not None:
+                    lab.configure(fg=T.ERROR)
+                if isinstance(w, ttk.Entry):
+                    w.configure(style="Bad.TEntry")
+                    if prm is prms[0]:
+                        w.focus_set()
+                        w.select_range(0, "end")
+            except tk.TclError:
+                pass
+
+    def _clear_bad_marks(self):
+        for lab, w in getattr(self, "_param_widgets", {}).values():
+            try:
+                if lab is not None and str(lab.cget("fg")) == str(T.ERROR):
+                    lab.configure(fg=T.MUTED)
+                if isinstance(w, ttk.Entry) and str(w.cget("style")) == "Bad.TEntry":
+                    w.configure(style="TEntry")
+            except tk.TclError:
+                pass
+
+    def _reset_keys(self, a, keys):
+        vars_ = self.param_vars.get(a.store_key, {})
+        for prm in a.global_params:
+            if prm.key in keys and prm.key in vars_:
+                vars_[prm.key].set(prm.default if prm.kind == "bool" else str(prm.default))
+        self._clear_bad_marks()
+        self.status("已恢復預設值：" + "、".join(p.label for p in a.global_params if p.key in keys), "ok")
+
+    def _rows_with_T(self):
+        out = []
+        for iid in self.tree.get_children():
+            try:
+                if self.db.info(int(iid)).T_K is not None:
+                    out.append(iid)
+            except (KeyError, ValueError):
+                pass
+        return out
+
+    def _select_all_T(self):
+        rows = self._rows_with_T()
+        if rows:
+            self.tree.selection_set(rows)
+            self.tree.see(rows[0])
+            self._on_select()
+            self.status(f"已選取所有有溫度的資料：{len(rows)} 筆", "ok")
+
+    def _hint_fixes(self, a, items):
+        """下一步提示（筆數不夠）也附上一鍵按鈕。"""
+        from .. import helptext as H
+        need = (H.feature(a.name) or {}).get("min_items", 1)
+        if len(items) < need:
+            rows = self._rows_with_T()
+            if len(rows) > len(items):
+                return [(f"選取所有有溫度的資料（{len(rows)} 筆）", self._select_all_T)]
+        return []
 
     def _show(self, a, items, params, partial=None, t0=None):
         """在主執行緒畫圖（背景計算的結果在 params["_data"]）。"""
@@ -4467,6 +4617,9 @@ class App:
             self.root.update_idletasks()
             self._set_hint(f"計算中，先顯示已完成的 {partial[0]} / {partial[1]} 筆…" if partial
                            else (res.hint or self._next_hint(a, items)))
+            if not partial:
+                self._clear_bad_marks()
+                self._show_fixes(self._hint_fixes(a, items))
             self.canvas.draw()
             self._home_limits = self._remember_view()
             self._fit_view()

@@ -145,6 +145,20 @@ def main(out_dir, size="1366x768", scale=None):
         app._toggle_style_rows()
 
         from .gui import guide as G                  # 說明：Ctrl+K 搜尋、流程範本
+        app.kind_bar.select("1D")                       # 一鍵解決：參數格式不對 → 標紅 + 恢復預設值
+        _pump(root, app, 0.3)
+        G.goto_feature(app, "電阻 R（直線擬合）vs T")
+        app.tree.selection_set([str(r) for r in runs["iv"]])
+        app._on_select()
+        a_r = app.current["1D"]
+        app.param_vars[a_r.store_key]["lo"].set("abc")
+        app.plot()
+        _pump(root, app, 1.0)
+        print(f"  一鍵解決：{getattr(app, '_fix_actions_shown', [])}")
+        shot("一鍵解決_參數格式")
+        app._reset_keys(a_r, ["lo"])
+        _pump(root, app, 0.3)
+
         pal = G.CommandPalette(app)
         pal.var.set("Ic")
         _pump(root, app, 0.5)

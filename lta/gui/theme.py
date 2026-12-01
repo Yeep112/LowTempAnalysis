@@ -158,6 +158,8 @@ def setup_ttk(style, accent):
     style.configure("TEntry", fieldbackground=FIELD, foreground=TEXT, insertcolor=TEXT, bordercolor=BORDER, lightcolor=BORDER,
                     darkcolor=BORDER, padding=(6, 4))
     style.map("TEntry", bordercolor=[("focus", a["main"])], lightcolor=[("focus", a["main"])])
+    style.configure("Bad.TEntry", fieldbackground="#fde8e8", foreground=TEXT, bordercolor=ERROR, lightcolor=ERROR,
+                    darkcolor=ERROR, padding=(6, 4))         # 參數格式不對時標紅
     style.configure("TCombobox", fieldbackground=FIELD, background=FIELD, foreground=TEXT, bordercolor=BORDER,
                     lightcolor=BORDER, darkcolor=BORDER, arrowcolor=MUTED, padding=(6, 3))
     style.map("TCombobox", fieldbackground=[("readonly", FIELD)],
