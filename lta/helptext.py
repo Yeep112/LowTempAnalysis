@@ -493,6 +493,13 @@ def suggest_fix(analysis_name: str, error_text: str):
 # Ctrl+K 搜尋：設定與操作（功能本身由 FEATURES 自動加入）
 ACTIONS = [
     ("存圖", "Ctrl+S；論文固定尺寸在「⚙ 存圖設定」", "save 存檔 輸出 png pdf", "save"),
+    ("複製圖到簡報（Ctrl+C）", "把目前的圖複製到剪貼簿，到 PowerPoint / Word 直接 Ctrl+V；Ctrl+Shift+C 是向量圖",
+     "copy 複製 剪貼簿 clipboard 簡報 ppt powerpoint word 貼上 向量 svg", "copy"),
+    ("專注模式（F11）", "藏起左欄、中欄、樣式列和文字結果，圖放到最大；也可以在圖的空白處點兩下",
+     "focus 全螢幕 放大 小螢幕 筆電 看不到 專注 最大化", "focus"),
+    ("左欄縮成圖示", "熟悉之後把功能清單縮成一排圖示，中間和圖有更多空間",
+     "rail 圖示 收起 左欄 功能清單 縮小 側欄", "rail"),
+    ("文字結果收起 / 展開", "收起時最下面一行還看得到結果的第一行", "文字 結果 收起 展開 text", "text"),
     ("存圖大小（論文尺寸）", "固定寬高（例如 8.5 × 6 cm）、字級", "export 尺寸 cm 論文", "export_cfg"),
     ("自動平移疊圖", "依曲線高度自動算平移量，曲線剛好不重疊", "offset 平移 疊圖 自動", "auto_offset"),
     ("曲線旁標溫度", "疊圖時在每條曲線右端寫溫度", "label 溫度 圖例", "end_labels"),

@@ -142,10 +142,19 @@ def main(out_dir, size="1366x768", scale=None):
                 app.endlab_var.set(False)
                 app._on_end_labels()
                 _wait_plot(root, app)
-        app._toggle_style_rows()                       # 樣式列收起來的樣子
+        app._toggle_style_rows()                       # 樣式列全部切換（小螢幕預設收起成一排小圖示）
         _pump(root, app, 0.8)
-        shot("樣式列收起")
+        shot("樣式列切換")
         app._toggle_style_rows()
+        app.toggle_focus()                             # 專注模式：圖放到最大
+        _pump(root, app, 0.8)
+        shot("專注模式")
+        app.toggle_focus()
+        app.toggle_left_rail()                         # 左欄縮成圖示
+        _pump(root, app, 0.8)
+        shot("左欄縮成圖示")
+        app.toggle_left_rail()
+        _pump(root, app, 0.5)
 
         from .gui import guide as G                  # 說明：Ctrl+K 搜尋、流程範本
         app.probe_bar.select("4")                       # 前面最後是 2 點的截圖，切回 4 點

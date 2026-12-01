@@ -627,6 +627,37 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app.status_var.set("")
                     done.append(a.name)
             app.undo(); app.redo()
+            # 小螢幕版面：專注模式、左欄縮成圖示、文字結果收起，切換後都要回得來
+            left_o = app._panes_lmr[0]
+            app.toggle_focus()
+            root.update()
+            assert not left_o.winfo_ismapped(), "專注模式沒有藏起左欄"
+            app.toggle_focus()
+            for _ in range(5):
+                root.update()
+                time.sleep(0.03)
+            assert left_o.winfo_ismapped(), "離開專注模式後左欄沒有回來"
+            app.toggle_left_rail()
+            root.update()
+            assert app._rail.winfo_ismapped() and app._rail.winfo_children(), "左欄沒有縮成圖示"
+            app.toggle_left_rail()
+            root.update()
+            assert app.features.winfo_ismapped(), "左欄展開後功能清單沒有回來"
+            was = app._text_open
+            app.toggle_text()
+            app.toggle_text()
+            assert app._text_open == was
+            if sys.platform.startswith("win"):        # Ctrl+C 複製圖：剪貼簿裡要有 PNG 和 DIB
+                import ctypes
+                ok = app.copy_figure()
+                assert ok, app.status_var.get()
+                u32 = ctypes.WinDLL("user32")
+                u32.RegisterClipboardFormatW.restype = ctypes.c_uint
+                png_fmt = u32.RegisterClipboardFormatW("PNG")
+                assert u32.IsClipboardFormatAvailable(png_fmt), "剪貼簿裡沒有 PNG"
+                assert u32.IsClipboardFormatAvailable(8), "剪貼簿裡沒有 DIB"
+                assert app.copy_figure(vector=True), app.status_var.get()
+                assert u32.IsClipboardFormatAvailable(u32.RegisterClipboardFormatW("image/svg+xml")), "沒有 SVG"
             if out:                                   # 存圖：指定 8.5 × 6 cm，畫面上的圖大小不能變
                 before = tuple(app.fig.get_size_inches())
                 path = os.path.join(out, "export.png")

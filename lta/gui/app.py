@@ -378,6 +378,8 @@ class App:
         pw.add_pane(left_o, stretch=False, size=T.px(300), minsize=T.px(270))
         pw.add_pane(mid_o, stretch=False, size=T.px(470), minsize=T.px(400))
         pw.add_pane(right_o, stretch=True, minsize=T.px(400))
+        self._panes_lmr = (left_o, mid_o, right_o)
+        self._left_inner = left
         self._build_left(left)
         self._build_middle(mid)
         self._build_right(right)
@@ -392,6 +394,13 @@ class App:
         self.root.bind("<Control-K>", lambda e: (self._guide().CommandPalette(self), "break")[1])
         self.root.bind("<Delete>", self._delete_cut, add="+")
         self.root.bind("<BackSpace>", self._delete_cut, add="+")
+        self.root.bind("<F11>", self.toggle_focus)
+        self.root.bind("<Escape>", lambda e: self.toggle_focus() if getattr(self, "_focus", None) else None, add="+")
+        self.root.bind("<Control-c>", lambda e: self._ctrl_c(e, vector=False))
+        self.root.bind("<Control-C>", lambda e: self._ctrl_c(e, vector=True))      # Ctrl+Shift+C：向量圖
+        if sys.platform == "darwin":
+            self.root.bind("<Command-c>", lambda e: self._ctrl_c(e, vector=False))
+            self.root.bind("<Command-C>", lambda e: self._ctrl_c(e, vector=True))
         self.root.bind("<Control-z>", self.undo)
         self.root.bind("<Control-y>", self.redo)
         self.root.bind("<Control-Z>", self.redo)
@@ -431,6 +440,8 @@ class App:
         self.db_combo = ttk.Combobox(right, textvariable=self.db_var, state="readonly", font=T.font(10))
         self.db_combo.pack(side="left", fill="x", expand=True, ipady=2)
         self.db_combo.bind("<<ComboboxSelected>>", lambda e: self.open_db(self._db_paths.get(self.db_var.get())))
+        Tooltip(self.db_combo, lambda: (self._db_paths.get(self.db_var.get()) or (self.db.path if self.db else ""))
+                or "還沒開啟資料庫")
         ttk.Button(right, text="▤ 開啟檔案", style="Header.TButton", command=self._browse_db).pack(side="left", padx=(8, 4))
         ttk.Button(right, text="⟳ 重新整理", style="Header.TButton", command=self.refresh).pack(side="left", padx=4)
         self.tools_btn = ttk.Button(right, text="▾ 工具", style="Header.TButton",
@@ -462,7 +473,14 @@ class App:
         def head(text, top):
             tk.Label(parent, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
                      anchor="w").pack(fill="x", pady=(top, 2))
-        head("① 量測方式", 0)
+        hr = tk.Frame(parent, bg=T.CARD)
+        hr.pack(fill="x", pady=(0, 2))
+        tk.Label(hr, text="① 量測方式", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"), anchor="w").pack(side="left")
+        b = ttk.Button(hr, text="◂ 縮成圖示", style="Small.TButton", command=self.toggle_left_rail)
+        b.pack(side="right")
+        Tooltip(b, "熟悉之後可以把左欄縮成一排圖示（滑鼠停在圖示上看名稱），中間和右邊就有更多空間")
+        self._rail = tk.Frame(parent, bg=T.CARD)          # 縮成圖示時顯示的那一排（平常不顯示）
+        self._left_rail = False
         self.probe_bar = ChoiceBar(parent, [("4", "4 點量測", "給 I 量 V", "1D"), ("2", "2 點量測", "給 V 量 I", "1D")],
                                    self._on_probe)
         self.probe_bar.pack(fill="x")
@@ -485,6 +503,103 @@ class App:
         self.features = FeatureList(sf.body, self._on_feature)
         self.features.pack(fill="both", expand=True)
         self._feature_scroll = sf
+
+    # ---------------------------------------------------------------- 左欄縮成一排圖示
+    def _left_min(self):
+        return T.px(50) if getattr(self, "_left_rail", False) else T.px(270)
+
+    def toggle_left_rail(self):
+        if getattr(self, "_focus", None):
+            self.toggle_focus()
+        self._set_left_rail(not self._left_rail)
+        self.gui_settings["left_rail"] = self._left_rail
+        ST.save_settings(self.gui_settings)
+
+    def _set_left_rail(self, on):
+        on = bool(on)
+        if on == self._left_rail:
+            return
+        left, pw = self._left_inner, self._main_paned
+        left_o = self._panes_lmr[0]
+        a, b = pw.get_sash(0), pw.get_sash(1)
+        gap = (b - a) if a and b else None
+        if on:
+            self._left_saved = []
+            for w in left.pack_slaves() or []:
+                if w is self._rail:
+                    continue
+                try:
+                    info = dict(w.pack_info())
+                except tk.TclError:
+                    continue
+                info.pop("in", None)
+                self._left_saved.append((w, info))
+                w.pack_forget()
+            if a:
+                self._left_width = a
+            self._left_rail = True
+            self._rail.pack(fill="both", expand=True)
+            width = T.px(66)
+            self._fill_rail()
+        else:
+            self._rail.pack_forget()
+            self._left_rail = False
+            for w, info in getattr(self, "_left_saved", []):
+                try:
+                    w.pack(**info)
+                except tk.TclError:
+                    pass
+            width = getattr(self, "_left_width", None) or T.px(300)
+            self._update_conditions()
+        try:
+            pw.paneconfigure(left_o, minsize=self._left_min())
+        except tk.TclError:
+            pass
+
+        def put():
+            pw.set_sash(0, width)
+            if gap:
+                pw.set_sash(1, width + gap)
+        if not getattr(self, "_focus", None):
+            self.root.after(20, put)
+
+    def _fill_rail(self):
+        if not getattr(self, "_left_rail", False) or not hasattr(self, "features"):
+            return
+        r = self._rail
+        for w in r.winfo_children():
+            w.destroy()
+        acc = T.ACCENTS.get(self.category, T.ACCENTS["1D"])
+
+        def icon(master, text, tip, cmd, on=False, dim=False, size=14):
+            w = tk.Label(master, text=text, bg=acc["soft"] if on else T.CARD,
+                         fg=T.BORDER if dim else (acc["text"] if on else acc["main"]),
+                         font=T.font(size, "bold"), width=3, pady=3, cursor="hand2")
+            w.pack(fill="x", pady=1)
+            w.bind("<Button-1>", lambda e: cmd())
+            Tooltip(w, tip)
+            return w
+        icon(r, "»", "展開左欄（量測方式、圖的種類、功能清單）", self.toggle_left_rail, size=12)
+        pr = getattr(self, "probe", "4")
+        icon(r, "4P" if pr == "4" else "2P",
+             f"量測方式：{'4 點（給 I 量 V）' if pr == '4' else '2 點（給 V 量 I）'}，點一下切換",
+             lambda: self.probe_bar.select("2" if self.probe == "4" else "4"), size=10)
+        cur = self._current_kind()
+        for key, title, _a in self.KINDS:
+            item = getattr(self.kind_bar, "items", {}).get(key) or {}
+            if not item.get("visible", True):
+                continue
+            icon(r, {"1D": "∿", "2D:field": "⊗", "2D:gate": "⚡", "2D:none": "○"}[key], f"圖的種類：{title}",
+                 lambda k=key: self.kind_bar.select(k), on=key == cur, dim=bool(item.get("dim")), size=12)
+        tk.Frame(r, bg=T.BORDER, height=1).pack(fill="x", pady=4)
+        sf = ScrollFrame(r)
+        sf.pack(fill="both", expand=True)
+        cards = getattr(self.features, "cards", {}) or {}
+        for a in self._feature_items():
+            c = cards.get(a.name) or {}
+            icon(sf.body, a.icon, f"{a.title(self.probe)}\n{(a.help or '').split('。')[0]}",
+                 lambda n=a.name: self.features.select(n), on=a.name == self.features.selected,
+                 dim=not c.get("enabled", True))
 
     def _build_middle(self, parent):
         vp = Paned(parent, orient="vertical")
@@ -633,6 +748,15 @@ class App:
         self.n_chip.pack(side="right")
 
         self._build_style_bar(parent)
+        # 文字結果的標題列放在最下面（不在可拖曳區裡）：收起來時只剩這一行，還看得到第一行結果
+        tbar = tk.Frame(parent, bg=T.CARD)
+        tbar.pack(side="bottom", fill="x", pady=(4, 0))
+        self._text_toggle = ttk.Button(tbar, text="", style="Small.TButton", command=self.toggle_text)
+        self._text_toggle.pack(side="left")
+        tk.Label(tbar, text="≡ 文字結果", bg=T.CARD, fg=T.MUTED, font=T.font(9, "bold")).pack(side="left", padx=(6, 6))
+        self._text_summary = tk.Label(tbar, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
+        self._text_summary.pack(side="left", fill="x", expand=True)
+        self._text_summary.bind("<Button-1>", lambda e: None if self._text_open else self.toggle_text())
         vp = Paned(parent, orient="vertical")
         vp.configure(bg=T.CARD)
         vp.pack(fill="both", expand=True, pady=(4, 0))
@@ -641,6 +765,8 @@ class App:
         vp.add_pane(figf, stretch=True, minsize=T.px(200))
         vp.add_pane(txtf, stretch=False, minsize=T.px(110))
         self._right_paned = vp
+        self._txt_pane = txtf
+        self._text_open = True
         self.root.after(400, self._init_sash)
         self.fig = Figure(figsize=(4, 3), layout="constrained")
         # 圖放在可捲動的區域裡：多張圖時每張保持最小尺寸，不夠放就出現捲軸，不會被壓扁
@@ -686,12 +812,8 @@ class App:
         self.canvas.mpl_connect("motion_notify_event", self._drag_motion)
         self.canvas.mpl_connect("button_release_event", self._drag_release)
 
-        th = tk.Frame(txtf, bg=T.CARD)
-        th.pack(fill="x", pady=(6, 2))
-        tk.Label(th, text="≡ 文字結果（拖曳上方分隔線可以放大）", bg=T.CARD, fg=T.MUTED,
-                 font=T.font(9, "bold")).pack(side="left")
         tbox = tk.Frame(txtf, bg=T.CARD)
-        tbox.pack(fill="both", expand=True)
+        tbox.pack(fill="both", expand=True, pady=(6, 0))
         self.text = tk.Text(tbox, height=7, font=(T.MONO_FAMILY, 10), wrap="none", bg=T.TEXT_BG,
                             fg=T.TEXT, bd=0, highlightthickness=1, highlightbackground=T.BORDER,
                             padx=10, pady=8)
@@ -705,6 +827,101 @@ class App:
         tbox.columnconfigure(0, weight=1)
         self.text.tag_configure("head", foreground=T.ACCENTS["1D"]["text"], font=(T.FONT_FAMILY, 10, "bold"))
         self.text.tag_configure("err", foreground=T.ERROR)
+        opened = self.gui_settings.get("text_open")
+        self._set_text_open(not self._small_screen() if opened is None else bool(opened), save=False)
+
+    # ---------------------------------------------------------------- 文字結果收起 / 展開
+    def _set_text_open(self, opened, save=True):
+        vp, pane = self._right_paned, self._txt_pane
+        if opened and not self._text_open:
+            try:
+                vp.add(pane, stretch="never", minsize=T.px(80))
+                h = int(vp.winfo_height() or 0)
+                want = int((self.gui_settings.get("panes") or {}).get("right_text") or T.px(150))
+                if h > T.px(300):
+                    self.root.after(30, lambda: vp.set_sash(0, max(h - want, T.px(200))))
+            except tk.TclError:
+                pass
+        elif not opened and self._text_open:
+            try:
+                h, pos = int(vp.winfo_height() or 0), vp.get_sash(0)
+                if h and pos:
+                    self.gui_settings.setdefault("panes", {})["right_text"] = max(h - pos, T.px(80))
+                vp.forget(pane)
+            except (tk.TclError, TypeError):
+                pass
+        self._text_open = bool(opened)
+        self._text_toggle.configure(text="▾" if opened else "▸")
+        self._update_text_summary()
+        if save:
+            self.gui_settings["text_open"] = self._text_open
+            ST.save_settings(self.gui_settings)
+        self._schedule_layout() if hasattr(self, "_plot_win") else None
+
+    def toggle_text(self):
+        if getattr(self, "_focus", None):
+            self.toggle_focus()
+            if self._text_open:
+                return
+        self._set_text_open(not self._text_open)
+
+    def _update_text_summary(self):
+        """收起時在標題列顯示結果的第一行（點一下展開）。"""
+        if self._text_open:
+            self._text_summary.configure(text="（拖曳上方分隔線可以放大）", fg=T.FAINT, cursor="")
+            return
+        try:
+            lines = [ln.strip() for ln in self.text.get("1.0", "end").splitlines() if ln.strip()]
+        except (tk.TclError, AttributeError):
+            lines = []
+        first = lines[1] if len(lines) > 1 else (lines[0] if lines else "")
+        if len(first) > 110:
+            first = first[:108] + "…"
+        err = bool(getattr(self, "_text_err", False))
+        self._text_summary.configure(text=(first + "　▸ 點一下展開") if first else "▸ 點一下展開",
+                                     fg=T.ERROR if err else T.MUTED, cursor="hand2")
+
+    # ---------------------------------------------------------------- 專注模式（F11）
+    def toggle_focus(self, event=None):
+        """暫時藏起左欄、中欄、樣式列、文字結果，圖放到最大；再按一次回到原本的樣子。"""
+        pw = self._main_paned
+        left_o, mid_o, right_o = self._panes_lmr
+        if not getattr(self, "_focus", None):
+            self._focus = {"sash": [pw.get_sash(i) for i in range(2)], "rows": set(self._rows_open),
+                           "text": self._text_open}
+            for w in (left_o, mid_o):
+                try:
+                    pw.forget(w)
+                except tk.TclError:
+                    pass
+            self._set_style_rows(set())
+            if self._text_open:
+                self._set_text_open(False, save=False)
+            self._focus_btn.configure(text="⛶ 離開專注 (Esc)")
+            self.status("專注模式：F11 或 Esc 回到原本的畫面；樣式按鈕還是可以用", "ok")
+        else:
+            st, self._focus = self._focus, None
+            try:
+                pw.add(left_o, before=right_o, stretch="never", minsize=self._left_min(),
+                       width=st["sash"][0] or T.px(300))
+                pw.add(mid_o, before=right_o, stretch="never", minsize=T.px(400))
+            except tk.TclError:
+                pass
+            sash = st["sash"]
+
+            def put():
+                if sash[0]:
+                    pw.set_sash(0, sash[0])
+                if sash[1]:
+                    pw.set_sash(1, sash[1])
+            self.root.after(30, put)
+            self._set_style_rows(st["rows"])
+            if st["text"]:
+                self._set_text_open(True, save=False)
+            self._focus_btn.configure(text="⛶ 專注")
+            self.status("已離開專注模式", "ok")
+        self._schedule_layout()
+        return "break"
 
     def _init_sash(self):
         """分隔線位置：用上次關閉時的位置，沒有就用預設比例。"""
@@ -722,8 +939,8 @@ class App:
                 if h > 500:
                     mid = min(mid, h - T.px(320))
                 self._mid_paned.set_sash(0, max(mid, T.px(150)))
-            elif h > 200:
-                self._mid_paned.set_sash(0, int(h * 0.58))
+            elif h > 200:                              # 螢幕矮：參數區多留一點
+                self._mid_paned.set_sash(0, int(h * (0.42 if self._small_screen() else 0.58)))
             h = int(self._right_paned.winfo_height() or 0)
             if saved.get("right"):
                 self._right_paned.set_sash(0, min(int(saved["right"]), max(h - T.px(130), T.px(200)) if h > 300
@@ -732,12 +949,25 @@ class App:
                 self._right_paned.set_sash(0, int(h * 0.80))
         except Exception:
             pass
+        if self.gui_settings.get("left_rail") and not self._left_rail:
+            self._set_left_rail(True)
 
     def _save_sash(self):
         try:
-            panes = {"main": [self._main_paned.get_sash(i) for i in range(2)],
-                     "mid": self._mid_paned.get_sash(0), "right": self._right_paned.get_sash(0)}
-            if all(v is not None for v in panes["main"]) and panes["mid"] and panes["right"]:
+            old = dict(self.gui_settings.get("panes") or {})
+            if getattr(self, "_focus", None):             # 專注模式中：存進入專注前的位置
+                main = list(self._focus["sash"])
+            elif getattr(self, "_left_rail", False):      # 左欄縮成圖示：中欄的位置照舊
+                main = [old.get("main", [None, None])[0], None]
+                a, b = (self._main_paned.get_sash(i) for i in range(2))
+                if a and b and main[0]:
+                    main[1] = main[0] + (b - a)
+            else:
+                main = [self._main_paned.get_sash(i) for i in range(2)]
+            panes = dict(old, main=main, mid=self._mid_paned.get_sash(0))
+            if self._text_open and not getattr(self, "_focus", None):
+                panes["right"] = self._right_paned.get_sash(0)
+            if all(v is not None for v in panes["main"]) and panes["mid"]:
                 self.gui_settings["panes"] = panes
                 ST.save_settings(self.gui_settings)
         except Exception:
@@ -1398,38 +1628,86 @@ class App:
         except Exception:
             pass
 
-    def _set_style_rows(self, opened):
-        bar, bar2, bar3 = self._style_rows
-        self._style_rows_open = opened
-        if opened:
-            bar.pack(fill="x", pady=(8, 0), before=bar3)
-            bar2.pack(fill="x", before=bar3)
-            bar3.pack_configure(pady=0)
-        else:
-            bar.pack_forget()
-            bar2.pack_forget()
-            bar3.pack_configure(pady=(8, 0))
-        self._style_toggle.configure(text="▴ 收起樣式列" if opened else "▾ 圖表樣式、圖的大小")
+    @staticmethod
+    def _rows_set(value):
+        """舊版存的是 True / False（全開 / 全收），新版存開著的列名。"""
+        if value is True:
+            return {"style", "size", "general"}
+        if not value:
+            return set()
+        try:
+            return {k for k in value if k in ("style", "size", "general")}
+        except TypeError:
+            return set()
 
-    def _toggle_style_rows(self):
-        """收起 / 展開樣式列；依功能各自記住（例如色圖展開、曲線收起）。"""
-        self._set_style_rows(not getattr(self, "_style_rows_open", True))
-        a = self.current.get(self.category)
+    def _set_style_rows(self, opened):
+        rows = self._style_rows
+        want = self._rows_set(opened)
+        self._rows_open = want
+        self._style_rows_open = bool(want)
+        for key in ("style", "size", "general"):
+            rows[key].pack_forget()
+        for key in ("style", "size", "general"):          # 依固定順序重新排，才不會亂掉
+            if key in want:
+                rows[key].pack(fill="x")
+        if want:
+            rows[[k for k in ("style", "size", "general") if k in want][0]].pack_configure(pady=(4, 0))
+        self._refresh_row_btns()
+
+    def _refresh_row_btns(self):
+        badge = self._general_badge() if hasattr(self, "range_vars") else False
+        for key, (b, text) in getattr(self, "_row_btns", {}).items():
+            on = key in getattr(self, "_rows_open", set())
+            mark = " •" if key == "general" and badge and not on else ""
+            try:
+                b.configure(text=f"{text}{mark} {'▴' if on else '▾'}")
+            except tk.TclError:
+                pass
+
+    def _general_badge(self):
+        """通用設定那一列收起來時，有改過的值（座標範圍、Y log、平移）就在按鈕上加一個點提醒。"""
+        try:
+            if any(str(v.get()).strip() for v in self.range_vars.values()):
+                return True
+            if bool(self.gen_vars["ylog"].get()):
+                return True
+            off = str(self.gen_vars["offset"].get()).strip()
+            return bool(off) and float(off) != 0
+        except (ValueError, TypeError, KeyError, tk.TclError):
+            return False
+
+    def _remember_rows(self):
+        a = self.current.get(self.category) if hasattr(self, "current") else None
         by = self.gui_settings.setdefault("style_rows_by", {})
+        keep = sorted(self._rows_open)
         if a is not None:
-            by[a.name] = self._style_rows_open
-        self.gui_settings["style_rows_open"] = self._style_rows_open      # 還沒設定過的功能用最後一次的選擇
+            by[a.name] = keep
+        self.gui_settings["style_rows_open"] = keep       # 還沒設定過的功能用最後一次的選擇
         ST.save_settings(self.gui_settings)
         self._schedule_layout() if hasattr(self, "_schedule_layout") else None
 
+    def _toggle_row(self, key):
+        if getattr(self, "_focus", None):
+            self.toggle_focus()                            # 專注模式中按樣式按鈕 → 先回到一般畫面
+        rows = set(self._rows_open)
+        rows.symmetric_difference_update({key})
+        self._set_style_rows(rows)
+        self._remember_rows()
+
+    def _toggle_style_rows(self):
+        """全部收起 / 全部展開；依功能各自記住（例如色圖展開、曲線收起）。"""
+        self._set_style_rows(set() if self._rows_open else {"style", "size", "general"})
+        self._remember_rows()
+
     def _apply_style_rows_for(self, a):
-        if not hasattr(self, "_style_rows") or a is None:
+        if not hasattr(self, "_style_rows") or a is None or getattr(self, "_focus", None):
             return
         want = (self.gui_settings.get("style_rows_by") or {}).get(a.name)
         if want is None:
-            want = self.gui_settings.get("style_rows_open", getattr(self, "_style_rows_open", True))
-        if bool(want) != getattr(self, "_style_rows_open", True):
-            self._set_style_rows(bool(want))
+            want = self.gui_settings.get("style_rows_open", sorted(getattr(self, "_rows_open", set())))
+        want = self._rows_set(want)
+        if want != getattr(self, "_rows_open", None):
+            self._set_style_rows(want)
             self._schedule_layout() if hasattr(self, "_schedule_layout") else None
 
     # ---------------------------------------------------------------- 疊圖方向、曲線旁標溫度
@@ -1729,8 +2007,35 @@ class App:
     def _build_style_bar(self, parent):
         """圖上方的三列：圖表樣式、多張圖與圖的大小、通用設定與座標範圍。
         每一列都會自動換行：視窗太窄時後面的項目換到下一行，不會被切掉。"""
+        # 一排小圖示：每個按鈕開關底下的一列（小螢幕預設全部收起，圖才有空間）
+        icons = tk.Frame(parent, bg=T.CARD)
+        icons.pack(fill="x", pady=(6, 0))
+        self._icon_row = icons
+        rows_box = tk.Frame(parent, bg=T.CARD)
+        rows_box.pack(fill="x")
+        self._rows_box = rows_box
+        self._row_btns = {}
+        for key, text, tip in (("style", "🎨 樣式", "圖表樣式：格線、字的大小、線寬…"),
+                               ("size", "▦ 多張圖・大小", "多張圖的排列、圖的大小、標題與軸標籤"),
+                               ("general", "⚙ 通用・範圍", "通用設定（疊圖平移、Y log、微分前平滑、電流單位）與座標範圍")):
+            b = ttk.Button(icons, text=text, style="Small.TButton", command=lambda k=key: self._toggle_row(k))
+            b.pack(side="left", padx=(0, 4))
+            Tooltip(b, tip + "。點一下展開 / 收起這一列（依功能各自記住）")
+            self._row_btns[key] = (b, text)
+        self._focus_btn = ttk.Button(icons, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
+        self._focus_btn.pack(side="right")
+        Tooltip(self._focus_btn, "專注模式（F11，或在圖的空白處點兩下）：暫時藏起左欄、中欄、樣式列和文字結果，"
+                                 "圖放到最大；再按一次 F11 或 Esc 回來")
+        b = ttk.Button(icons, text="⧉ 複製圖", style="Small.TButton", command=self.copy_figure)
+        b.pack(side="right", padx=(0, 4))
+        Tooltip(b, "Ctrl+C：把目前的圖複製到剪貼簿（PNG，依「存圖大小」與 dpi），直接到 PowerPoint / Word 按 Ctrl+V。"
+                   "Ctrl+Shift+C：複製向量圖（Windows / Linux 是 SVG，Mac 是 PDF），放大不會糊")
+        b = ttk.Button(icons, text="✎ 標籤", style="Small.TButton", command=self.edit_labels)
+        b.pack(side="right", padx=(0, 4))
+        Tooltip(b, "標題、軸標籤與每張子圖的範圍（也可以直接在圖上的字點兩下改名）")
+
         def bar_flow():
-            fr = Flow(parent, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
+            fr = Flow(rows_box, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
             fr.pack(fill="x")
             return fr
 
@@ -1740,7 +2045,6 @@ class App:
 
         # ---- 第一列：圖表樣式
         bar = bar_flow()
-        bar.pack_configure(pady=(8, 0))
         g = bar.group()
         lab(g, "圖表樣式", True)
         self.style_vars = {"grid": tk.BooleanVar(value=bool(self.plot_style["grid"]))}
@@ -1870,18 +2174,21 @@ class App:
         ttk.Button(g, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left")
         ttk.Button(g, text="自動", style="Small.TButton",
                    command=lambda: self._set_range_from_row(clear=True)).pack(side="left", padx=(4, 0))
-        # 圖表樣式、圖的大小兩列可以收起來，讓圖有更多空間（螢幕矮時預設收起）
-        g = bar3.group(right=True)
-        self._style_rows = (bar, bar2, bar3)
-        self._style_toggle = ttk.Button(g, text="", style="Small.TButton", command=self._toggle_style_rows)
-        self._style_toggle.pack(side="left")
+        # 三列都可以收起來，讓圖有更多空間（螢幕矮時預設全部收起，只留一排小圖示）
+        self._style_rows = {"style": bar, "size": bar2, "general": bar3}
+        for var in list(self.range_vars.values()) + [self.gen_vars["ylog"], self.gen_vars["offset"]]:
+            var.trace_add("write", lambda *a: self._refresh_row_btns())
         opened = self.gui_settings.get("style_rows_open")
         if opened is None:
-            try:
-                opened = self.root.winfo_screenheight() / max(T.PX, 0.5) >= 850
-            except (tk.TclError, TypeError, ValueError):
-                opened = True
-        self._set_style_rows(bool(opened))
+            opened = not self._small_screen()
+        self._set_style_rows(opened)
+
+    def _small_screen(self):
+        """螢幕矮（例如 1366×768 加上 125% 縮放）→ 預設把樣式列、文字結果收起來。"""
+        try:
+            return self.root.winfo_screenheight() / max(T.PX, 0.5) < 850
+        except (tk.TclError, TypeError, ValueError):
+            return False
 
     def _read_style(self):
         st = {"grid": bool(self.style_vars["grid"].get()), "layout": self.style_vars["layout"].get()}
@@ -1997,13 +2304,19 @@ class App:
 
     def _set_db_list(self, dbs):
         names = {}
-        for p in dbs:
-            label = f"{os.path.basename(os.path.dirname(p))}  ›  {os.path.basename(p)}"
+        base = [os.path.basename(p) for p in dbs]
+        for p, b in zip(dbs, base):              # 只顯示資料庫名稱；同名的才加資料夾名稱（完整路徑在滑鼠提示）
+            label = b if base.count(b) == 1 else f"{b}（{os.path.basename(os.path.dirname(p))}）"
             names[label if label not in names else p] = p
         if self.db and self.db.path not in names.values():
-            names[self.db.path] = self.db.path
+            lab = os.path.basename(self.db.path)
+            names[lab if lab not in names else self.db.path] = self.db.path
         self._db_paths = names
         self.db_combo["values"] = list(names)
+        if self.db:                                  # 名稱的寫法可能變了 → 目前的資料庫跟著換成新名稱
+            cur = next((k for k, v in names.items() if v == self.db.path), None)
+            if cur:
+                self.db_var.set(cur)
 
     def _browse_db(self):
         init = self.db.folder if self.db else (self.settings.get("data_root") or os.getcwd())
@@ -2088,7 +2401,11 @@ class App:
         self.cond_bar.select(self.cond.get(self.category, "all"), notify=False)
         label = next((k for k, v in self._db_paths.items() if v == db.path), None)
         if label is None:
-            label = db.path
+            label = os.path.basename(db.path)
+            if label in self._db_paths:
+                label = f"{label}（{os.path.basename(os.path.dirname(db.path))}）"
+            if label in self._db_paths:
+                label = db.path
             self._db_paths[label] = db.path
             self.db_combo["values"] = list(self._db_paths)
         self.db_var.set(label)
@@ -2806,6 +3123,7 @@ class App:
         infos = self._selected_infos()
         self.features.set_enabled({a.name: all(a.accepts(i) for i in infos)
                                    for a in self.analyses[self.category]})
+        self._fill_rail()
         if self._active_conditions() != self._param_conds and self.current.get(self.category) is not None:
             self._build_params()            # 參數只顯示適用於選取資料的（例如閘極資料不顯示 B₀ 平移）
 
@@ -2872,10 +3190,11 @@ class App:
         if names:
             txt = "⚡ 閘極：" + "、".join(f"{n} = {M.plain(M.symbol(n, 'V'))}" for n in names) + "　✎ 軸名稱"
             self.gate_line.configure(text=txt)
-            if not self.gate_line.winfo_ismapped():
+            if not self.gate_line.winfo_ismapped() and not getattr(self, "_left_rail", False):
                 self.gate_line.pack(fill="x", pady=(2, 0), after=self._kind_anchor)
         else:
             self.gate_line.pack_forget()
+        self._fill_rail()
 
     def _default_2d_cond(self):
         for c in ("field", "gate", "none"):
@@ -3127,6 +3446,7 @@ class App:
             self.current[self.category] = lst[0]
         self.features.set_items(lst, self.category, self.current[self.category].name, probe=self.probe)
         self._feature_scroll.to_top()
+        self._fill_rail()
         self._build_params()
         self._update_feature_compat()
 
@@ -3134,6 +3454,7 @@ class App:
         self.current[self.category] = next(a for a in self.analyses[self.category] if a.name == name)
         self._view.setdefault("current", {})[self.category] = name
         self._schedule_view_save()
+        self._fill_rail()
         self._build_params()
         self._schedule_plot()
 
@@ -3149,7 +3470,12 @@ class App:
         extra = [] if a.multi else ["一次分析一筆（多選時用第一筆）"]
         if a.modes is not None:
             extra.append(f"支援：{a.modes_text}")
-        self.help_lab.configure(text=a.help + ("　" + "；".join(extra) if extra else ""))
+        hidden = a.name in (self.gui_settings.get("help_hidden") or [])
+        self.help_lab.configure(text=("；".join(extra) if hidden else a.help + ("　" + "；".join(extra) if extra else "")))
+        if hidden and not extra:
+            self.help_lab.pack_forget()
+        elif not self.help_lab.winfo_ismapped():
+            self.help_lab.pack(fill="x", pady=(2, 4), before=self.param_scroll)
         store = a.store_key
         from .. import helptext as H
         self._param_widgets = {}
@@ -3261,9 +3587,23 @@ class App:
             return row
         acc = T.ACCENTS[self.category]
         bg = acc["soft"]
+        if a.name in (self.gui_settings.get("help_hidden") or []):      # 「我會用了」→ 只留一行小字
+            line = tk.Frame(self.param_frame, bg=T.CARD)
+            line.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+            w = tk.Label(line, text="ⓘ 顯示這個功能的說明", bg=T.CARD, fg=acc["text"], cursor="hand2",
+                         font=T.font(8, "underline"))
+            w.pack(side="left")
+            w.bind("<Button-1>", lambda e, n=a.name: self._hide_help(n, False))
+            return row + 1
         box = tk.Frame(self.param_frame, bg=bg, padx=10, pady=7)
         box.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         labels = []
+        top = tk.Frame(box, bg=bg)
+        top.pack(anchor="e", fill="x")
+        w = tk.Label(top, text="✓ 我會用了，收起來", bg=bg, fg=T.MUTED, cursor="hand2", font=T.font(8, "underline"))
+        w.pack(side="right")
+        w.bind("<Button-1>", lambda e, n=a.name: self._hide_help(n, True))
+        Tooltip(w, "每個功能各自記住；要再看時點參數上方的「ⓘ 顯示這個功能的說明」，或按 F1")
 
         def lab(text, **kw):
             w = tk.Label(box, text=text, bg=bg, fg=kw.pop("fg", T.TEXT), font=kw.pop("font", T.font(9)),
@@ -3272,7 +3612,7 @@ class App:
             labels.append(w)
             return w
         lab("什麼時候用：" + f["when"])
-        is_open = bool(self.gui_settings.get("help_open", True))
+        is_open = bool(self.gui_settings.get("help_open", not self._small_screen()))
         t = lab(("▾ " if is_open else "▸ ") + "怎麼用（要選的資料 · 3 個步驟 · 怎麼看結果 · 常見問題）",
                 fg=acc["text"], font=T.font(9, "bold"), cursor="hand2")
         t.bind("<Button-1>", lambda e: self._toggle_help())
@@ -3379,8 +3719,18 @@ class App:
         win.bind("<Escape>", lambda e: win.destroy())
         _sf.fit()
 
+    def _hide_help(self, name, hide):
+        hidden = [n for n in (self.gui_settings.get("help_hidden") or []) if n != name]
+        if hide:
+            hidden.append(name)
+        self.gui_settings["help_hidden"] = hidden
+        ST.save_settings(self.gui_settings)
+        self._build_params()
+        if hide:
+            self.status("說明卡已收起（這個功能記住了）；要再看點「ⓘ 顯示這個功能的說明」或按 F1", "ok")
+
     def _toggle_help(self):
-        self.gui_settings["help_open"] = not bool(self.gui_settings.get("help_open", True))
+        self.gui_settings["help_open"] = not bool(self.gui_settings.get("help_open", not self._small_screen()))
         ST.save_settings(self.gui_settings)
         self._build_params()
 
@@ -4248,6 +4598,9 @@ class App:
             hit = self._label_at(event)
             if hit is not None:
                 self._rename_label(hit, event)
+                return
+            if event.inaxes is None:                     # 在圖的空白處（座標軸外）點兩下 → 專注模式
+                self.toggle_focus()
                 return
         if event.button == 1 and self._legend_press(event):
             return
@@ -5757,6 +6110,9 @@ class App:
         self.text.insert("end", head + "\n", ("head",))
         self.text.insert("end", body, ("err",) if error else ())
         self.text.configure(state="disabled")
+        self._text_err = bool(error)
+        if hasattr(self, "_text_summary"):
+            self._update_text_summary()
 
     def status(self, msg, kind="info"):
         self.status_var.set(msg)
@@ -5794,6 +6150,49 @@ class App:
             return
         self.canvas.draw_idle()
         self.status(f"已存圖（{how}）：{path}", "ok")
+
+    # ------------------------------------------------------------------ Ctrl+C 複製圖
+    def _ctrl_c(self, event, vector=False):
+        w = getattr(event, "widget", None)
+        kinds = tuple(k for k in (getattr(tk, n, None) for n in ("Entry", "Text", "Spinbox", "Listbox"))
+                      if isinstance(k, type)) + tuple(k for k in (getattr(ttk, n, None) for n in
+                                                                   ("Entry", "Combobox", "Spinbox")) if isinstance(k, type))
+        if isinstance(w, kinds):
+            return None                                    # 在輸入框裡 → 照常複製文字
+        self.copy_figure(vector=vector)
+        return "break"
+
+    def copy_figure(self, vector=False):
+        """把目前的圖放到剪貼簿：PNG（依「存圖大小」與 dpi）；vector=True 時另外放向量圖（SVG / Mac 是 PDF）。"""
+        if self.result is None:
+            self.status("目前沒有圖可以複製（先畫圖）", "warn")
+            return False
+        import sys
+        import tempfile
+        from . import clipboard
+        tmp = tempfile.mkdtemp(prefix="lta_clip_")
+        png = os.path.join(tmp, "figure.png")
+        extra = {}
+        self.hover._hide_all()
+        try:
+            how = self._export_figure(self.fig, png)
+            if vector:
+                ext = "pdf" if sys.platform == "darwin" else "svg"
+                vec = os.path.join(tmp, f"figure.{ext}")
+                self._export_figure(self.fig, vec)
+                extra[ext] = vec
+            ok, msg = clipboard.copy_image(png, **extra)
+        except Exception as e:
+            traceback.print_exc()
+            ok, msg, how = False, f"複製失敗：{e}", ""
+        self.canvas.draw_idle()
+        if ok:
+            kind = "向量圖＋PNG" if vector else "PNG"
+            self.status(f"{msg}（{kind}，{how}）→ 到 PowerPoint / Word 按 Ctrl+V 貼上", "ok")
+        else:
+            self.status(msg, "error")
+        self.root.after(60000, lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        return ok
 
     # ------------------------------------------------------------------ 存圖大小
     def _export_figure(self, fig, path, ex=None):
