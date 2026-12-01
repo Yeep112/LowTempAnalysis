@@ -31,13 +31,13 @@ def curve(fig, items, p):
     sy, yl = axis_scale([c.y for c in curves], p["ypre"])
     overlay = p["layout"] == LAYOUTS[0]
     axes, used = make_axes(fig, len(items), p["layout"])
-    rows, lines = [], []
+    rows, lines, drawn = [], [], 0
     for k, (it, c, ax) in enumerate(zip(items, curves, axes)):
         if ax is None:
             continue
         off = item_value(p, "item_offset", it, k * p["offset"]) if overlay else 0.0
         fx, fy, bx, by = split_sweep(c.x.values / sx, c.y.values / sy + off, p.get("sweep", SWEEP_MODES[0]))
-        plot_sweep(ax, fx, fy, bx, by, it.color, it.label, lw=1.3, **style_kw(p["style"]))
+        drawn += len(plot_sweep(ax, fx, fy, bx, by, it.color, it.label, lw=1.3, **style_kw(p["style"])))
         if not overlay:
             ax.set_title(it.label, fontsize=9)
         rows += [[it.run_id, it.T, a, b] for a, b in zip(c.x.values, c.y.values)]
@@ -45,6 +45,9 @@ def curve(fig, items, p):
         lines.append(f"run {it.run_id:>4}  {it.label:<14} {c.mode_short}  {len(c.x.values):>6} 點  "
                      f"{c.x.sym}: {c.x.values.min() / sx:+.4g} ~ {c.x.values.max() / sx:+.4g}   "
                      f"直線斜率 d{c.y.sym}/d{c.x.sym} = {slope:.5g} {derivative_unit(c.y.unit, c.x.unit)}")
+    if not drawn:
+        raise ValueError("選的資料沒有回程（只往一個方向掃）：「去程 / 回程」改選「兩者」或「只看去程」"
+                         if p.get("sweep") == SWEEP_MODES[2] else "沒有可以畫的資料點")
     finish(used, xl, yl, overlay, len(items))
     c0 = curves[0]
     return Result(text="\n".join(lines), export={"data": (

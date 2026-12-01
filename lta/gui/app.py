@@ -3134,6 +3134,7 @@ class App:
             if prm.kind == "bool":
                 w = ttk.Checkbutton(self.param_frame, text=prm.label + mark, variable=var)
                 w.grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
+                self._param_widgets[prm.key] = (None, w)
                 if tip_text and not inline_tips:
                     Tooltip(w, tip_text)
             elif prm.kind == "text" and prm.lines > 1:
@@ -3181,6 +3182,39 @@ class App:
             self._build_item_table(a, row)
         self.param_frame.columnconfigure(1, weight=1)
         self.param_scroll.to_top()
+        self._refresh_active(a)
+
+    def _refresh_active(self, a=None):
+        """目前設定下沒有作用的參數變灰（例如沒勾「顯示切線面板」時，切線相關的選項），按了才不會像沒反應。"""
+        a = a or self.current.get(self.category)
+        if a is None or not any(q.active for q in a.params):
+            return
+        try:
+            p = self._params(per_item=False)
+        except Exception:
+            return
+        mark = getattr(self, "_inactive_marks", {})
+        for prm in a.global_params:
+            if prm.active is None or prm.key not in getattr(self, "_param_widgets", {}):
+                continue
+            lab, w = self._param_widgets[prm.key]
+            on = prm.is_active(p)
+            hint = f"（{prm.needs}才有作用）" if prm.needs else "（目前的設定用不到）"
+            try:
+                if w is not None:
+                    w.state(["!disabled"] if on else ["disabled"])
+                tgt = lab if lab is not None else w
+                if tgt is not None:
+                    text = tgt.cget("text")
+                    text = text if isinstance(text, str) and text else prm.label
+                    base = mark.get((a.store_key, prm.key), text.replace(hint, ""))
+                    mark[(a.store_key, prm.key)] = base
+                    tgt.configure(text=base if on else base + hint)
+                    if lab is not None:
+                        lab.configure(fg=T.MUTED if on else T.FAINT)
+            except (tk.TclError, AttributeError):
+                pass
+        self._inactive_marks = mark
 
     # ---------------------------------------------------------------- 「怎麼用」說明卡
     def _help_card(self, a, row):
@@ -3374,6 +3408,8 @@ class App:
             self._bind_general(a_cur)            # 例如復原（Ctrl+Z）時，通用設定那一列跟著更新
         if self._loading_params:
             return
+        if a_cur is not None and store == a_cur.store_key and prm.kind in ("bool", "choice"):
+            self._refresh_active(a_cur)
         saved = self.saved_params.setdefault(store, {})
         default = prm.default if prm.kind == "bool" else str(prm.default)
         if val == default:
@@ -3383,7 +3419,15 @@ class App:
         if self._save_job is not None:
             self.root.after_cancel(self._save_job)
         self._save_job = self.root.after(1000, self._save_per_run)
-        self._schedule_plot(delay=700)
+        if prm.kind in ("bool", "choice"):          # 勾選框、下拉選單：馬上重畫（之前等 0.7 秒，快速點兩下會像沒反應）
+            if self.autoplot_var.get():
+                self.status(f"「{self._re_short.sub('', prm.label).strip() or prm.label}」"
+                            f"{'打勾' if val is True else ('取消' if val is False else '→ ' + str(val))}，重畫中…", "info")
+            else:
+                self.status("已改設定；「自動重畫」關著，按下面的「繪圖」才會更新", "warn")
+            self._schedule_plot(delay=30)
+        else:                                       # 打字的欄位：停手 0.7 秒才重畫（不會每打一個字就重畫）
+            self._schedule_plot(delay=700)
 
     def _apply_saved_params(self):
         """換資料庫後，把已建立的參數變數換成新資料庫記住的值。"""
@@ -5023,6 +5067,11 @@ class App:
                 out.append(("把 edge 恢復預設值", lambda: self._reset_keys(a, keys)))
         elif action == "reset_params":
             out.append(("恢復這個功能的預設參數", self._reset_params))
+        elif action == "sweep_both":
+            var = self.param_vars.get(a.store_key, {}).get("sweep")
+            prm = next((q for q in a.params if q.key == "sweep"), None)
+            if var is not None and prm is not None:
+                out.append(("「去程 / 回程」改成兩者", lambda: (var.set(prm.choices[0]), self.plot())))
         return out
 
     def _find_bad_params(self, a, err_text):

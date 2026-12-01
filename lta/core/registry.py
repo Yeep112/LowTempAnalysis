@@ -44,6 +44,16 @@ class P:
     lines: int = 1              # 文字參數 > 1 時顯示成多行文字框
     conditions: tuple | None = None   # 只對某些外加條件顯示，例如 ("field",)；None = 都顯示
     renamed: dict | None = None       # 下拉選單改過文字時：{舊文字: 新文字}，讀到舊版記住的值會自動換成新的
+    active: Any = None                # (參數 dict) -> bool：目前設定下這個參數有沒有作用；沒作用時介面變灰
+    needs: str = ""                   # 變灰時提示要先做什麼，例如「要先勾「以切換電流…」」
+
+    def is_active(self, p):
+        if self.active is None:
+            return True
+        try:
+            return bool(self.active(p))
+        except Exception:
+            return True
 
     def restore(self, saved):
         """記住的值 → 現在可用的值（下拉選單的選項改過文字、或已經不存在時換成新的 / 預設值）。"""

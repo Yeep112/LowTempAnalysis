@@ -15,8 +15,10 @@ _OLD_DIRECTIONS = {"dY/dX（I→V 為 dV/dI、V→I 為 dI/dV）": DIRECTIONS[0]
 # 給其他分析共用的參數
 DERIV_PARAMS = [
     P("method", "微分方法", METHODS[0], METHODS),
-    P("window", "平滑點數（SG）", 11),
-    P("order", "多項式階數（SG）", 3),
+    P("window", "平滑點數（SG）", 11, active=lambda p: "Savitzky" in str(p.get("method")),
+      needs="微分方法選 Savitzky-Golay"),
+    P("order", "多項式階數（SG）", 3, active=lambda p: "Savitzky" in str(p.get("method")),
+      needs="微分方法選 Savitzky-Golay"),
     P("merge", "同一掃描值取平均", True),
     P("direction", "微分方向", DIRECTIONS[0], DIRECTIONS, renamed=_OLD_DIRECTIONS),
     P("d_order", "微分次數", D_ORDERS[0], D_ORDERS, tip=D_ORDER_TIP),
@@ -71,6 +73,15 @@ def derivative_legs(curves, p):
     return out
 
 
+def _no_leg(p):
+    mode = p.get("sweep", SWEEP_MODES[3])
+    if mode == SWEEP_MODES[2]:
+        raise ValueError("選的資料沒有回程（只往一個方向掃）：「去程 / 回程」改選「兩者」或「只看去程」")
+    if mode == SWEEP_MODES[1]:
+        raise ValueError("選的資料沒有去程可以畫：「去程 / 回程」改選「兩者」")
+    raise ValueError("資料點太少，沒辦法微分")
+
+
 def derivatives(curves, p):
     """回傳 [(x SI, d SI)]（去程、回程接在一起，中間用 NaN 斷開）、軸標籤、縮放用的除數"""
     legs = derivative_legs(curves, p)
@@ -83,7 +94,10 @@ def derivatives(curves, p):
     unit = deriv_unit(num.unit, den.unit, n)
     if p["ylog"]:
         return out, derivative_label(c0, inverse, log=True, order=n), (None if n == 1 else "abs")
-    allv = np.concatenate([d for _, d in out if len(d)]) if out else np.array([])
+    parts = [d for _, d in out if len(d)]
+    if not parts:
+        _no_leg(p)
+    allv = np.concatenate(parts)
     sd, u = si_scale(allv, unit)
     return out, derivative_label(c0, inverse, unit_text=u, order=n), sd
 
