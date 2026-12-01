@@ -737,6 +737,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.undo(); app.redo()
             # 樣式列全部收起時，裝它們的框要縮回去（Tk 預設會維持原本高度，圖會被擠到最下面）
             keep_rows = set(app._rows_open)
+            app._rows_manual_t = time.time() + 30          # 測試期間不要被「圖太矮自動收起」打斷
             app._set_style_rows({"style", "size", "general"})
             root.update()
             h_open = app._rows_box.winfo_height()
@@ -747,6 +748,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert h_open > 20 and h_closed <= 4, f"樣式列收起後還佔 {h_closed} px（展開時 {h_open} px）"
             app._set_style_rows(keep_rows)
             root.update()
+            app._rows_manual_t = 0
             # 小螢幕版面：專注模式、左欄縮成圖示、文字結果收起，切換後都要回得來
             left_o = app._panes_lmr[0]
             app.toggle_focus()
