@@ -2059,8 +2059,9 @@ class App:
     def _finish_open(self, db, runs, cache=None):
         self.root.config(cursor="")
         self._set_busy(None)
-        if self.db is not None and self._save_job is not None:      # 換資料庫前先把舊的存好
-            self.root.after_cancel(self._save_job)
+        if self.db is not None:                          # 換資料庫前先把舊的存好（含 Ctrl+Z 紀錄）
+            if self._save_job is not None:
+                self.root.after_cancel(self._save_job)
             self._save_per_run()
         self._gen += 1
         if isinstance(cache, dict):                     # 舊版留下的 dict
@@ -3499,10 +3500,12 @@ class App:
         self._axes = {}
         self._symbols = {}
         self.run_labels = {}
+        hist = {}
         path = self._per_run_path()
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f).get(self.db.name, {})
+            hist = data.pop("__history__", {}) or {}
             self.run_colors = {int(r): v for r, v in data.pop("__colors__", {}).items()}
             self.saved_params = {st: dict(v) for st, v in data.pop("__params__", {}).items()}
             self.labels = data.pop("__labels__", {})
@@ -3514,7 +3517,46 @@ class App:
                             for an, keys in data.items()}
         except (OSError, ValueError, TypeError, AttributeError):
             pass
+        self._load_history(hist)
         self._apply_gate_roles()
+
+    # ---------------------------------------------------------------- Ctrl+Z 紀錄：每個資料庫各一條，存在樣品資料夾
+    HISTORY_KEEP = 200          # 最多記幾步
+    LOG_KEEP = 80               # 🕘 清單最多幾筆
+
+    def _load_history(self, hist):
+        """換資料庫 / 開啟軟體：換成這個資料庫自己的 Ctrl+Z 紀錄和 🕘 清單（上次關掉時存下來的）。"""
+        def groups(raw):
+            out = []
+            for g in raw or []:
+                try:
+                    out.append([tuple(c) for c in g if len(c) == 5])
+                except TypeError:
+                    continue
+            return [g for g in out if g]
+        self._history = groups(hist.get("undo"))[-self.HISTORY_KEEP:]
+        self._redo = groups(hist.get("redo"))[-self.HISTORY_KEEP:]
+        self._setting_log = [dict(e) for e in (hist.get("log") or []) if isinstance(e, dict) and "key" in e][-self.LOG_KEEP:]
+        self._last_param_push = None
+        self._update_undo_buttons()
+        try:
+            n = len(self._setting_log)
+            self.log_btn.configure(text=f"🕘 最近改的設定（{n}）" if n else "🕘 最近改的設定")
+        except (tk.TclError, AttributeError):
+            pass
+        win = getattr(self, "_log_win", None)
+        try:
+            if win is not None and win.winfo_exists():
+                self._fill_setting_log()
+        except tk.TclError:
+            pass
+
+    def _history_json(self):
+        def clean(v):
+            return v if isinstance(v, (bool, int, float, str)) or v is None else str(v)
+        return {"undo": [[[clean(x) for x in c] for c in g] for g in self._history[-self.HISTORY_KEEP:]],
+                "redo": [[[clean(x) for x in c] for c in g] for g in self._redo[-self.HISTORY_KEEP:]],
+                "log": [{k: clean(v) for k, v in e.items()} for e in self._setting_log[-self.LOG_KEEP:]]}
 
     def _save_per_run(self):
         self._save_job = None
@@ -3549,6 +3591,8 @@ class App:
                 allc[self.db.name]["__symbols__"] = self._symbols
             if self.run_labels:
                 allc[self.db.name]["__runlabels__"] = {str(r): v for r, v in self.run_labels.items() if v}
+            if self._history or self._redo or self._setting_log:
+                allc[self.db.name]["__history__"] = self._history_json()
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(allc, f, ensure_ascii=False, indent=1)
         except OSError as e:
@@ -3579,13 +3623,21 @@ class App:
                 self._push_history([change])
 
     # ---------------------------------------------------------------- 復原 / 重做（逐筆設定）
+    def _schedule_save(self, ms=1000):
+        if not self.db:
+            return
+        if self._save_job is not None:
+            self.root.after_cancel(self._save_job)
+        self._save_job = self.root.after(ms, self._save_per_run)
+
     def _push_history(self, changes):
         if not changes:
             return
         self._history.append(changes)
-        del self._history[:-200]
+        del self._history[:-self.HISTORY_KEEP]
         self._redo.clear()
         self._update_undo_buttons()
+        self._schedule_save()
 
     def _begin_group(self):
         self._history_group = []
@@ -5151,7 +5203,7 @@ class App:
                             key=prm.key, label=self._re_short.sub("", prm.label).strip() or prm.label,
                             old=old, new=new, kind=prm.kind,
                             restore=("Ctrl+Z" if self._undoing else self._restoring)))
-            del log[:-80]
+            del log[:-self.LOG_KEEP]
         try:
             n = len(log)
             self.log_btn.configure(text=f"🕘 最近改的設定（{n}）" if n else "🕘 最近改的設定")
@@ -5239,7 +5291,8 @@ class App:
                  font=T.font(11, "bold")).pack(side="left")
         ttk.Button(head, text="清空紀錄", style="Ghost.TButton",
                    command=lambda: (self._setting_log.clear(), self._fill_setting_log(),
-                                    self.log_btn.configure(text="🕘 最近改的設定"))).pack(side="right")
+                                    self.log_btn.configure(text="🕘 最近改的設定"),
+                                    self._schedule_save(10))).pack(side="right")
         tk.Label(win, text="「改回」= 只把那一個設定改回去；「回到這之前」= 那一次和之後改的全部回到那之前。"
                  "改回去之後也會記在這裡，可以再改回來。", bg=T.CARD, fg=T.MUTED, font=T.font(9),
                  justify="left", wraplength=T.px(560)).pack(anchor="w", padx=12)
