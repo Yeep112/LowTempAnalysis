@@ -200,8 +200,14 @@ def setup_ttk(style, accent):
     return a
 
 
+_CJK_ADDED = None
+
+
 def _windows_cjk_fonts():
-    """直接把 Windows 的中文字型檔加進 matplotlib（舊版 matplotlib 不會自動讀 .ttc）。"""
+    """直接把 Windows 的中文字型檔加進 matplotlib（舊版 matplotlib 不會自動讀 .ttc）。只做一次（讀字型檔很慢）。"""
+    global _CJK_ADDED
+    if _CJK_ADDED is not None:
+        return list(_CJK_ADDED)
     import os
     from matplotlib import font_manager
     fonts_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
@@ -217,6 +223,7 @@ def _windows_cjk_fonts():
                     names.append(name)
             except Exception:
                 pass
+    _CJK_ADDED = list(names)
     return names
 
 
@@ -262,8 +269,11 @@ def apply_mpl_style():
     if (major, minor) >= (3, 6):
         # 字型要「逐一列出名稱」matplotlib 才會逐字備援（寫 "sans-serif" 只會用到一個字型 → 中文變方框）。
         # 英文、符號（⊥ ₀ μ Ω）用 DejaVu Sans，中文自動改用中文字型；使用者指定的字型放最前面。
-        order = ([PLOT_CJK_FONT] if PLOT_CJK_FONT in cjk else []) + ["DejaVu Sans"] + \
-                [f for f in cjk if f != PLOT_CJK_FONT]
+        # 只放「DejaVu Sans ＋ 一個中文字型」：每多一個備援字型，每段文字都要多找一次字型、多載入一個字型檔，
+        # 圖上的字一多（刻度、圖例）畫一次會慢上好幾倍（Windows 上最明顯）
+        main_cjk = PLOT_CJK_FONT if PLOT_CJK_FONT in cjk else (cjk[0] if cjk else None)
+        order = ([main_cjk] if PLOT_CJK_FONT and main_cjk == PLOT_CJK_FONT else []) + ["DejaVu Sans"] + \
+                ([main_cjk] if main_cjk and main_cjk != PLOT_CJK_FONT else [])
     else:
         # 舊版只會用第一個找得到的字型 → 中文字型放第一個
         order = cjk + ["DejaVu Sans"]

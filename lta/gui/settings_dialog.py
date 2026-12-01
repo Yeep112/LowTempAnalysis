@@ -59,23 +59,17 @@ class SettingsDialog:
         nb = ttk.Notebook(win)
         nb.pack(fill="both", expand=True, padx=10, pady=(10, 4))
         self.tabs = {}
+        self._pending = {}                            # 還沒建的分頁：點到才建（開設定視窗快很多）
         for title, builder in (("外觀", self._tab_theme), ("數據顏色", self._tab_colors),
                                ("資料與輸出", self._tab_data), ("啟動與安裝", self._tab_launch),
                                ("更新", self._tab_update), ("關於", self._tab_about)):
-            if title == "更新":                      # 這頁自己有捲動的更新記錄
-                fr = tk.Frame(nb, bg=T.CARD, padx=16, pady=12)
-                nb.add(fr, text=f"  {title}  ")
-                self.tabs[title] = fr
-                builder(fr)
-                continue
-            outer = tk.Frame(nb, bg=T.CARD)            # 內容超出視窗時可以上下捲動
+            outer = tk.Frame(nb, bg=T.CARD)
             nb.add(outer, text=f"  {title}  ")
             self.tabs[title] = outer
-            sf = ScrollFrame(outer, bg=T.CARD)
-            sf.pack(fill="both", expand=True)
-            fr = tk.Frame(sf.body, bg=T.CARD, padx=16, pady=12)
-            fr.pack(fill="both", expand=True)
-            builder(fr)
+            self._pending[title] = builder
+        self._nb = nb
+        nb.bind("<<NotebookTabChanged>>", lambda e: self._build_tab(self._current_tab()), add="+")
+        self._build_tab(tab if tab in self.tabs else "外觀")
         if tab in self.tabs:
             nb.select(self.tabs[tab])
 
@@ -83,6 +77,34 @@ class SettingsDialog:
         ttk.Button(bf, text="儲存", style="Accent.TButton", command=self.save).pack(side="right", padx=6)
         tk.Label(bf, text="介面顏色點一下就套用；其他分頁的設定按「儲存」生效。", bg=T.BG,
                  fg=T.MUTED, font=T.font(9)).pack(side="left")
+
+    def _current_tab(self):
+        try:
+            cur = self._nb.select()
+            return next((t for t, w in self.tabs.items() if str(w) == str(cur)), None)
+        except tk.TclError:
+            return None
+
+    def _build_tab(self, title):
+        builder = self._pending.pop(title, None) if title else None
+        if builder is None:
+            return
+        outer = self.tabs[title]
+        if title == "更新":                          # 這頁自己有捲動的更新記錄
+            fr = tk.Frame(outer, bg=T.CARD, padx=16, pady=12)
+            fr.pack(fill="both", expand=True)
+            builder(fr)
+            return
+        sf = ScrollFrame(outer, bg=T.CARD)            # 內容超出視窗時可以上下捲動
+        sf.pack(fill="both", expand=True)
+        fr = tk.Frame(sf.body, bg=T.CARD, padx=16, pady=12)
+        fr.pack(fill="both", expand=True)
+        builder(fr)
+
+    def _build_all(self):
+        """儲存前把還沒打開過的分頁也建好（它們的設定值才讀得到）。"""
+        for title in list(self._pending):
+            self._build_tab(title)
 
     def _current_base(self):
         base = self.cfg.get("theme_base")
@@ -590,6 +612,7 @@ class SettingsDialog:
 
     # ------------------------------------------------------------------ 儲存
     def save(self, restart=False):
+        self._build_all()
         cfg = self.app.gui_settings
         old_font = cfg.get("plot_cjk_font") or ""
         if hasattr(self, "font_var"):

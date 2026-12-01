@@ -137,7 +137,11 @@ def main(size="1366x768", scale=None, log=print):
         root = tk.Tk()
         root.geometry(f"{size}+0+0")
         A.prepare(root)
+        import cProfile
+        prof_start = cProfile.Profile()
+        prof_start.enable()
         app = A.App(root, db)
+        prof_start.disable()
         t_app = time.perf_counter()
         root.geometry(f"{size}+0+0")
         while app.db is None or not app.tree.get_children():
@@ -145,6 +149,7 @@ def main(size="1366x768", scale=None, log=print):
             app._poll_queue()
             time.sleep(0.005)
         p = Probe(root, app)
+        p.profiles.append(("啟動：建立 App", prof_start))
         p.settle(quiet=0.3)
         p.rows.append(("啟動：建立視窗 → 資料清單出現", time.perf_counter() - t0 - 0.3, p.draws,
                        [(t_app - t0, "建立 App（介面元件）"), (time.perf_counter() - t_app - 0.3, "開檔＋清單")]))

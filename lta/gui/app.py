@@ -793,6 +793,7 @@ class App:
         self._txt_pane = txtf
         self._text_open = True
         self.root.after(400, self._init_sash)
+        self._warm_matplotlib()
         self.fig = Figure(figsize=(4, 3), layout="constrained")
         # 圖放在可捲動的區域裡：多張圖時每張保持最小尺寸，不夠放就出現捲軸，不會被壓扁
         host = tk.Frame(figf, bg=T.CARD)
@@ -1577,6 +1578,28 @@ class App:
         pw = int(int(self.plot_style.get("panel_w", 520)) * T.PX)       # 設定值以 100% 大小為準
         ph = int(int(self.plot_style.get("panel_h", 380)) * T.PX)
         return (cols * pw if cols > 1 else 0, rows * ph if rows > 1 else 0)
+
+    def _warm_matplotlib(self):
+        """背景先把 matplotlib 的數學式解析器、字型準備好：第一次畫有 dV/dI 這種數學式的圖時不會卡 0.5 秒以上。"""
+        if os.environ.get("LTA_NO_WARM"):
+            return
+
+        def work():
+            try:
+                from matplotlib.figure import Figure
+                from matplotlib.backends.backend_agg import FigureCanvasAgg
+                fig = Figure(figsize=(3, 2))
+                FigureCanvasAgg(fig)
+                ax = fig.add_subplot(111)
+                ax.set_xlabel("$dV/dI$ (Ω)  I (μA)")
+                ax.set_ylabel("$d^{2}I/dV_{g}^{2}$")
+                ax.set_title("中文 溫度 1.6 K")
+                ax.plot([0, 1], [0, 1], label="1.6 K (12)")
+                ax.legend()
+                fig.canvas.draw()
+            except Exception:
+                pass
+        threading.Thread(target=work, name="lta-warm-mpl", daemon=True).start()
 
     def _draw_now(self):
         """畫圖到畫面上，而且只畫一次：先把圖的大小對齊畫布（不等 0.15 秒的延遲），畫完取消已經排隊的重畫。"""
