@@ -29,11 +29,27 @@ def read_info():
         return None
 
 
+_OWNER = {}
+
+
 def is_owner():
-    """擁有者的電腦 = 有發佈私鑰的那台（和 signing.key_path() 同一個位置）。
-    擁有者：AI 可以修改（經過同意），也能讀 CI 結果與診斷紀錄；其他使用者：AI 只能看，不能改任何東西。"""
-    p = os.environ.get("LTA_SIGNING_KEY")
-    if not p:
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-        p = os.path.join(base, "LowTempAnalysis", "release_signing_key.txt")
-    return os.path.isfile(p)
+    """擁有者的電腦 = 有「真的」發佈私鑰的那台：私鑰算出的公鑰要和程式附的 lta/release_key.pub 一樣
+    （只放一個同名的假檔案不算）。擁有者：AI 可以修改（經過同意），也能讀 CI 結果與診斷紀錄；
+    其他使用者：AI 只能看，不能改任何東西。結果依私鑰檔的時間快取（純 Python 的 Ed25519 要算一下）。"""
+    from .. import signing
+    path = signing.key_path()
+    try:
+        stamp = (path, os.path.getmtime(path), os.path.getsize(path))
+    except OSError:
+        return False
+    if _OWNER.get("stamp") == stamp:
+        return _OWNER["ok"]
+    ok = False
+    try:
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        sk, pub = signing.load_private_key(path), signing.read_public_key(root)
+        ok = bool(sk and pub and signing.public_key(sk) == pub)
+    except Exception:
+        ok = False
+    _OWNER.update(stamp=stamp, ok=ok)
+    return ok

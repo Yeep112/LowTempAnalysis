@@ -487,7 +487,21 @@ def check_mcp_stdio():
     assert out[0]["result"]["serverInfo"]["name"] == "lowtemp-analysis"
     assert len(out[1]["result"]["tools"]) >= 7
     assert out[2]["result"]["isError"] and "AI 連線" in out[2]["result"]["content"][0]["text"]
-    return f"{len(out[1]['result']['tools'])} 個工具；軟體沒開時會說明怎麼開啟"
+    # 只放一個假的私鑰檔不能變成「擁有者」（AI 修改權限只給真的發佈私鑰）
+    from . import ai as AI
+    fake = os.path.join(tempfile.mkdtemp(prefix="lta_fakekey_"), "release_signing_key.txt")
+    with open(fake, "w", encoding="utf-8") as f:
+        f.write(os.urandom(32).hex())
+    old = os.environ.get("LTA_SIGNING_KEY")
+    os.environ["LTA_SIGNING_KEY"] = fake
+    try:
+        assert not AI.is_owner(), "假的私鑰被當成擁有者"
+    finally:
+        if old is None:
+            os.environ.pop("LTA_SIGNING_KEY", None)
+        else:
+            os.environ["LTA_SIGNING_KEY"] = old
+    return f"{len(out[1]['result']['tools'])} 個工具；軟體沒開時會說明怎麼開啟；假私鑰不算擁有者"
 
 
 def run_batch(db_path, runs, rep, out):
