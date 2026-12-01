@@ -907,6 +907,7 @@ class App:
             if self._text_open:
                 self._set_text_open(False, save=False)
             self._focus_btn.configure(text="⛶ 離開專注 (Esc)")
+            self._icon_row.after_idle(self._icon_row.reflow)
             self.status("專注模式：F11 或 Esc 回到原本的畫面；樣式按鈕還是可以用", "ok")
         else:
             st, self._focus = self._focus, None
@@ -928,6 +929,7 @@ class App:
             if st["text"]:
                 self._set_text_open(True, save=False)
             self._focus_btn.configure(text="⛶ 專注")
+            self._icon_row.after_idle(self._icon_row.reflow)
             self.status("已離開專注模式", "ok")
         self._schedule_layout()
         return "break"
@@ -1662,6 +1664,11 @@ class App:
         for key in ("style", "size", "general"):          # 依固定順序重新排，才不會亂掉
             if key in want:
                 rows[key].pack(fill="x")
+        if not want:                                        # Tk：最後一個子元件拿掉後框框會維持原本大小 → 縮回 1 px
+            try:
+                self._rows_box.configure(height=1)
+            except (tk.TclError, AttributeError):
+                pass
         if want:
             rows[[k for k in ("style", "size", "general") if k in want][0]].pack_configure(pady=(4, 0))
         self._refresh_row_btns()
@@ -1675,6 +1682,9 @@ class App:
                 b.configure(text=f"{text}{mark} {'▴' if on else '▾'}")
             except tk.TclError:
                 pass
+        row = getattr(self, "_icon_row", None)
+        if row is not None:
+            row.after_idle(row.reflow)
 
     def _general_badge(self):
         """通用設定那一列收起來時，有改過的值（座標範圍、Y log、平移）就在按鈕上加一個點提醒。"""
@@ -2020,35 +2030,38 @@ class App:
         """圖上方的三列：圖表樣式、多張圖與圖的大小、通用設定與座標範圍。
         每一列都會自動換行：視窗太窄時後面的項目換到下一行，不會被切掉。"""
         # 一排小圖示：每個按鈕開關底下的一列（小螢幕預設全部收起，圖才有空間）
-        icons = tk.Frame(parent, bg=T.CARD)
+        icons = Flow(parent, bg=T.CARD, gap=T.px(4), pady=T.px(2))      # 放不下時自動換行（125% 的小螢幕也不會被切掉）
         icons.pack(fill="x", pady=(6, 0))
         self._icon_row = icons
-        rows_box = tk.Frame(parent, bg=T.CARD)
+        rows_box = tk.Frame(parent, bg=T.CARD, height=1)
         rows_box.pack(fill="x")
         self._rows_box = rows_box
         self._row_btns = {}
+        g = icons.group()
         for key, text, tip in (("style", "🎨 樣式", "圖表樣式：格線、字的大小、線寬…"),
                                ("size", "▦ 多張圖・大小", "多張圖的排列、圖的大小、標題與軸標籤"),
                                ("general", "⚙ 通用・範圍", "通用設定（疊圖平移、Y log、微分前平滑、電流單位）與座標範圍")):
-            b = ttk.Button(icons, text=text, style="Small.TButton", command=lambda k=key: self._toggle_row(k))
+            b = ttk.Button(g, text=text, style="Small.TButton", command=lambda k=key: self._toggle_row(k))
             b.pack(side="left", padx=(0, 4))
             Tooltip(b, tip + "。點一下展開 / 收起這一列（依功能各自記住）")
             self._row_btns[key] = (b, text)
-        self._pipe_btn = ttk.Button(icons, text="🧪 資料處理", style="Small.TButton", command=self.open_pipeline)
-        self._pipe_btn.pack(side="left", padx=(8, 4))
+        g = icons.group()
+        self._pipe_btn = ttk.Button(g, text="🧪 資料處理", style="Small.TButton", command=self.open_pipeline)
+        self._pipe_btn.pack(side="left")
         Tooltip(self._pipe_btn, "可疊的資料處理：平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，"
                                 "套用到所有分析功能；依資料庫記住")
-        self._focus_btn = ttk.Button(icons, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
-        self._focus_btn.pack(side="right")
-        Tooltip(self._focus_btn, "專注模式（F11，或在圖的空白處點兩下）：暫時藏起左欄、中欄、樣式列和文字結果，"
-                                 "圖放到最大；再按一次 F11 或 Esc 回來")
-        b = ttk.Button(icons, text="⧉ 複製圖", style="Small.TButton", command=self.copy_figure)
-        b.pack(side="right", padx=(0, 4))
+        g = icons.group(right=True)
+        b = ttk.Button(g, text="✎ 標籤", style="Small.TButton", command=self.edit_labels)
+        b.pack(side="left", padx=(0, 4))
+        Tooltip(b, "標題、軸標籤與每張子圖的範圍（也可以直接在圖上的字點兩下改名）")
+        b = ttk.Button(g, text="⧉ 複製圖", style="Small.TButton", command=self.copy_figure)
+        b.pack(side="left", padx=(0, 4))
         Tooltip(b, "Ctrl+C：把目前的圖複製到剪貼簿（PNG，依「存圖大小」與 dpi），直接到 PowerPoint / Word 按 Ctrl+V。"
                    "Ctrl+Shift+C：複製向量圖（Windows / Linux 是 SVG，Mac 是 PDF），放大不會糊")
-        b = ttk.Button(icons, text="✎ 標籤", style="Small.TButton", command=self.edit_labels)
-        b.pack(side="right", padx=(0, 4))
-        Tooltip(b, "標題、軸標籤與每張子圖的範圍（也可以直接在圖上的字點兩下改名）")
+        self._focus_btn = ttk.Button(g, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
+        self._focus_btn.pack(side="left")
+        Tooltip(self._focus_btn, "專注模式（F11，或在圖的空白處點兩下）：暫時藏起左欄、中欄、樣式列和文字結果，"
+                                 "圖放到最大；再按一次 F11 或 Esc 回來")
 
         def bar_flow():
             fr = Flow(rows_box, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
@@ -6362,6 +6375,7 @@ class App:
             btn = getattr(self, "_pipe_btn", None)
             if btn is not None:
                 btn.configure(text="🧪 資料處理 •" if steps else "🧪 資料處理")
+                self._icon_row.after_idle(self._icon_row.reflow)
         except tk.TclError:
             pass
 

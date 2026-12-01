@@ -37,7 +37,7 @@ def background_of(x, y, method, deg, window, lo=None, hi=None):
     return np.polyval(coef, (x - xm) / xs)
 
 
-@analysis("1D", "背景相減（多項式 / 平滑）", group="進階", icon="⌁", order=85, params=[
+@analysis("1D", "背景相減（多項式 / 平滑）", group="進階", icon="⊖", order=85, params=[
     P("bg_method", "背景", METHODS[0], METHODS),
     P("deg", "多項式階數", 10, tip="notebook 用 10；階數太高會把想看的結構也擬合掉，太低則背景扣不乾淨",
       active=lambda p: p.get("bg_method") == METHODS[0], needs="背景選「多項式擬合」"),

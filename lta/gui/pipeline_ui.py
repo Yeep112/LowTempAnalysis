@@ -38,8 +38,8 @@ class PipelineDialog:
         win.bind("<Control-y>", lambda e: app.redo(e))
         self.sf = scroll_dialog(win)
         self.body = self.sf.body
+        self._n = None
         self.refresh()
-        self.sf.fit(min_w=T.px(640))
 
     def close(self):
         try:
@@ -110,6 +110,9 @@ class PipelineDialog:
         txt = ("目前：" + PL.describe(steps)) if steps else "目前：不處理（使用原始資料）"
         tk.Label(self.body, text=txt, bg=T.CARD, fg=acc["text"] if steps else T.FAINT, font=T.font(9, "bold"),
                  anchor="w", justify="left", wraplength=T.px(600)).pack(fill="x", pady=(4, 12), **pad)
+        if n != self._n:                                 # 步驟數變了 → 視窗重新包住內容（不超過螢幕，超過就捲動）
+            self._n = n
+            self.sf.fit(min_w=T.px(640))
 
     def _row(self, parent, i, n, st, acc, master_on):
         name, params, tip = PL.STEPS[st["key"]]
