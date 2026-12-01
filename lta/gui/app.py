@@ -362,6 +362,8 @@ class App:
         self.root.bind("<Control-S>", lambda e: self.edit_export())     # Ctrl+Shift+S：改大小再存
         self.root.bind("<Control-k>", lambda e: (self._guide().CommandPalette(self), "break")[1])
         self.root.bind("<Control-K>", lambda e: (self._guide().CommandPalette(self), "break")[1])
+        self.root.bind("<Delete>", self._delete_cut, add="+")
+        self.root.bind("<BackSpace>", self._delete_cut, add="+")
         self.root.bind("<Control-z>", self.undo)
         self.root.bind("<Control-y>", self.redo)
         self.root.bind("<Control-Z>", self.redo)
@@ -482,15 +484,15 @@ class App:
                  bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w").pack(fill="x")
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
-        cols = ("c", "run", "mode", "T", "rng", "rng2", "pts", "time", "name")
-        heads = ("色", "run", "量測", "T (K)", "掃描範圍", "I 範圍", "點數", "時間", "實驗描述")
-        widths = tuple(T.px(w) for w in (26, 46, 74, 50, 112, 96, 56, 88, 250))
+        # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
+        cols = ("run", "pts", "mode", "T", "rng", "rng2", "time", "name")
+        heads = ("run", "點數", "量測", "T (K)", "掃描範圍", "I 範圍", "時間", "實驗描述")
+        widths = tuple(T.px(w) for w in (46, 56, 74, 50, 112, 96, 88, 250))
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
         for c, hd, w in zip(cols, heads, widths):
             self.tree.heading(c, text=hd, command=lambda c=c: self._sort_by(c))
-            self.tree.column(c, width=w if c != "name" else T.px(420), minwidth=T.px(22 if c == "c" else 40),
-                             stretch=False,
-                             anchor="center" if c == "c" else ("w" if c in ("name", "mode", "time") else "e"))
+            self.tree.column(c, width=w if c != "name" else T.px(420), minwidth=T.px(40), stretch=False,
+                             anchor="w" if c in ("name", "mode", "time") else "e")
         self._tree_heads = dict(zip(cols, heads))
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(tf, orient="horizontal", command=self.tree.xview)
@@ -794,7 +796,8 @@ class App:
             sm = "d2_window"
         else:
             sm = None
-        log = "ylog" if "ylog" in keys else ("_ylog" if a.category == "1D" else None)
+        log = ("ylog" if "ylog" in keys else "log" if "log" in keys      # 色圖：log10 dV/dI（色階＋切線）
+               else ("_ylog" if a.category == "1D" else None))
         return {"offset": off, "smooth": sm, "ylog": log}
 
     def _general_hidden(self, a):
@@ -823,6 +826,12 @@ class App:
             for extra in ("stack_dir", "end_labels"):
                 if extra in self.gen_widgets:
                     self.gen_widgets[extra].state(["!disabled"] if g["offset"] else ["disabled"])
+            try:                                             # 色圖的 log 是取 log10（色階和右邊切線一起）
+                self.gen_widgets["ylog"].configure(text="log₁₀（色階＋切線）" if g["ylog"] == "log" else "Y 軸 log")
+            except (tk.TclError, KeyError):
+                pass
+            if "offset_each" in self.gen_widgets:
+                self.gen_widgets["offset_each"].state(["!disabled"] if g["offset"] else ["disabled"])
             for name, key in g.items():
                 w = self.gen_widgets[name]
                 if key is None:
@@ -1461,6 +1470,135 @@ class App:
         d = max(need + gap, 0.0)
         return float(f"{d:.3g}") if d else 0.0
 
+    # ---------------------------------------------------------------- ✎ 逐條平移
+    def _curves_info(self):
+        """目前這張圖可以逐條平移的曲線：(info dict 或 None, 錯誤訊息)。"""
+        import numpy as np
+        a = self.current.get(self.category)
+        res = self.result
+        if a is None or res is None:
+            return None, "先畫一張圖"
+        cv = getattr(res, "curves", None)
+        if callable(cv):
+            cv = cv()
+        if cv:
+            if len(cv.get("labels", [])) < 2:
+                return None, "這張圖目前只有一條曲線（2D 色圖：先在色圖上多點幾條切線）"
+            return cv, ""
+        g = self._general_map(a)
+        items = self.last_items or []
+        if not g.get("offset") or len(items) < 2:
+            return None, "這張圖沒有多條疊在一起的曲線"
+        params = self._params()
+        step = float(params.get(g["offset"]) or 0.0)
+        from ..core.registry import item_value
+        offs = [float(item_value(params, "item_offset", it, k * step) or 0.0) for k, it in enumerate(items)]
+        ax, lines = self._curve_lines(self.fig, len(items))
+        raws = []
+        for k, ln in enumerate(lines):
+            raws.append(np.asarray(ln.get_ydata(orig=True), float) - (offs[k] if k < len(offs) else 0.0))
+        return dict(key="item_offset", labels=[it.label for it in items], colors=[it.color for it in items],
+                    offsets=offs, step=step, base=0.0, raws=raws, run_ids=[it.run_id for it in items]), ""
+
+    def edit_curve_offsets(self):
+        """✎ 逐條：每條曲線的平移量（預設等距、可以逐條改）。"""
+        info, err = self._curves_info()
+        if info is None:
+            self.status(err, "warn")
+            return
+        from ..core import stacking
+        a = self.current[self.category]
+        acc = T.ACCENTS[self.category]
+        win = tk.Toplevel(self.root)
+        win.title(f"逐條平移：{a.name}")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        tk.Label(win, text="每條曲線往上移多少（Y 軸單位）", bg=T.CARD, fg=acc["text"],
+                 font=T.font(11, "bold")).pack(anchor="w", padx=14, pady=(12, 2))
+        tk.Label(win, text="預設是等距；改了數字按「套用」。想讓曲線剛好不重疊按「自動（不重疊）」。",
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(anchor="w", padx=14)
+        top = tk.Frame(win, bg=T.CARD)
+        top.pack(fill="x", padx=14, pady=8)
+        tk.Label(top, text="每條間距", bg=T.CARD, fg=T.MUTED).pack(side="left")
+        step_var = tk.StringVar(value=f"{float(info.get('step') or 0):.6g}")
+        ttk.Entry(top, textvariable=step_var, width=9).pack(side="left", padx=4)
+        base = float(info.get("base") or 0.0)
+        vars_ = []
+
+        def fill_equal():
+            try:
+                st = float(step_var.get())
+            except ValueError:
+                return
+            for k, v in enumerate(vars_):
+                v.set(f"{base + k * st:.6g}")
+
+        def fill_auto():
+            st = stacking.auto_step(info.get("raws") or [])
+            step_var.set(f"{st:.6g}")
+            fill_equal()
+
+        def fill_zero():
+            step_var.set("0")
+            for v in vars_:
+                v.set("0")
+        ttk.Button(top, text="等距套用", style="Small.TButton", command=fill_equal).pack(side="left", padx=4)
+        ttk.Button(top, text="自動（不重疊）", style="Small.TButton", command=fill_auto).pack(side="left", padx=4)
+        ttk.Button(top, text="全部 0", style="Small.TButton", command=fill_zero).pack(side="left", padx=4)
+        box = ScrollFrame(win)
+        box.pack(fill="both", expand=True, padx=14)
+        for k, (lab, col, off) in enumerate(zip(info["labels"], info["colors"], info["offsets"])):
+            try:
+                import matplotlib.colors as mcolors
+                hexcol = mcolors.to_hex(col)
+            except Exception:
+                hexcol = T.TEXT
+            tk.Label(box.body, text="━━", bg=T.CARD, fg=hexcol, font=T.font(10, "bold")).grid(row=k, column=0, padx=(0, 6))
+            tk.Label(box.body, text=str(lab), bg=T.CARD, fg=T.TEXT, font=T.font(9), anchor="w").grid(row=k, column=1, sticky="w")
+            v = tk.StringVar(value=f"{float(off):.6g}")
+            ttk.Entry(box.body, textvariable=v, width=10).grid(row=k, column=2, padx=(10, 0), pady=1)
+            vars_.append(v)
+        box.body.columnconfigure(1, weight=1)
+
+        def apply(clear=False):
+            try:
+                vals = [float(v.get()) for v in vars_]
+                st = float(step_var.get() or 0)
+            except ValueError:
+                self.status("平移量只能填數字", "error")
+                return
+            g = self._general_map(a)
+            equal = all(abs(vals[k] - (base + k * st)) <= 1e-9 * max(1.0, abs(vals[k])) for k in range(len(vals)))
+            if g.get("offset"):                       # 間距寫回通用設定的「疊圖平移」
+                self.gen_vars["offset"].set(f"{st:g}")
+                self._commit_general()
+            if info["key"] == "curve_offsets":
+                var = self.param_vars.get(a.store_key, {}).get("curve_offsets")
+                if var is not None:
+                    var.set("" if (clear or equal) else stacking.format_offsets(vals))
+            else:                                     # 1D：存在每一筆 run 的逐筆設定（可以 Ctrl+Z）
+                for rid, val in zip(info["run_ids"], vals):
+                    self.set_item_value("item_offset", rid, "" if (clear or equal) else f"{val:g}")
+            win.destroy()
+            self.status("已套用逐條平移" if not (clear or equal) else f"已改成等距：每條 {st:g}", "ok")
+            self.plot()
+        bf = tk.Frame(win, bg=T.CARD)
+        bf.pack(fill="x", padx=14, pady=10)
+        ttk.Button(bf, text="套用", style="Accent.TButton", command=apply).pack(side="right")
+        ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="right", padx=6)
+        ttk.Button(bf, text="清除逐條設定（回到等距）", style="Ghost.TButton",
+                   command=lambda: apply(clear=True)).pack(side="left")
+        n = len(vars_)
+        try:
+            win.geometry(f"{T.px(460)}x{min(T.px(190) + T.px(26) * n, int(win.winfo_screenheight() * 0.7))}")
+        except Exception:
+            pass
+        win.bind("<Escape>", lambda e: win.destroy())
+        self._offset_dialog = (win, vars_, step_var, apply, fill_auto)
+
     def auto_offset(self):
         """⇕ 自動：算出讓曲線剛好不重疊的疊圖平移量。"""
         a = self.current.get(self.category)
@@ -1601,6 +1739,11 @@ class App:
         w = ttk.Button(g, text="⇕ 自動", style="Small.TButton", command=self.auto_offset)
         w.pack(side="left", padx=(6, 0))
         self.gen_widgets["offset_auto"] = w
+        w = ttk.Button(g, text="✎ 逐條", style="Small.TButton", command=self.edit_curve_offsets)
+        w.pack(side="left", padx=(4, 0))
+        Tooltip(w, "每條曲線分別設定平移量：預設等距（剛好不重疊），可以逐條改數字；"
+                   "適用所有有多條曲線疊在一起的圖（1D 疊圖、指定位置疊圖、色圖右邊的切線…）")
+        self.gen_widgets["offset_each"] = w
         g = bar3.group()
         self.stack_var = tk.StringVar(value=self.gui_settings.get("stack_dir", STACK_DIRS[0]))
         w = ttk.Combobox(g, textvariable=self.stack_var, values=STACK_DIRS, state="readonly", width=10, font=T.font(9))
@@ -2272,14 +2415,14 @@ class App:
         kind = self._current_kind()
         h1, h2 = self.RANGE_HEADS.get(kind, ("掃描範圍", None))
         self.tree.heading("rng", text=h1)
-        cols = ["c", "run", "mode", "T", "rng"] + (["rng2"] if h2 else []) + ["pts", "time", "name"]
+        cols = ["run", "pts", "mode", "T", "rng"] + (["rng2"] if h2 else []) + ["time", "name"]
         if h2:
             self.tree.heading("rng2", text=h2)
         self._tree_base_cols = cols
         self._fit_tree_columns()
 
     def _fit_tree_columns(self, event=None):
-        """清單太窄時（例如筆電 125% 縮放）：先收起「時間」，再收起「點數」（移到滑鼠提示），
+        """清單太窄時（例如筆電 125% 縮放）：先收起「時間」，再收起「I 範圍」（移到滑鼠提示；點數一直顯示），
         實驗描述欄寬度 = 剩下的空間（不夠就左右捲動）。"""
         cols = list(getattr(self, "_tree_base_cols", None) or self.tree["columns"] or ())
         try:
@@ -2294,7 +2437,7 @@ class App:
                 except Exception:
                     return 0
             name_min = T.px(150)
-            for drop in ("time", "pts"):
+            for drop in ("time", "rng2"):
                 if sum(width(c) for c in cols if c != "name") + name_min <= avail:
                     break
                 if drop in cols:
@@ -2536,7 +2679,7 @@ class App:
                 tags = tags + (ctag,)
             rng, rng2 = self._range_cells(r)
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
-                             values=("●" if col else "", r.run_id, self._mode_compact(r), T_txt, rng, rng2, r.n_points,
+                             values=(r.run_id, r.n_points, self._mode_compact(r), T_txt, rng, rng2,
                                      r.start[5:16], r.exp_name))
         again = [i for i in keep if self.tree.exists(i)]
         if again:
@@ -4710,6 +4853,24 @@ class App:
         return ("button_press_event", "motion_notify_event", "button_release_event") \
             if getattr(handler, "full_events", False) else ("button_press_event",)
 
+    def _delete_cut(self, event=None):
+        """Delete / Backspace：刪掉 2D 色圖上選取的那一條切線（游標在輸入框、清單裡時不搶按鍵）。"""
+        if self._dead:
+            return None
+        try:
+            if event is not None and event.widget.winfo_class() in (
+                    "Entry", "TEntry", "Spinbox", "TSpinbox", "TCombobox", "Text", "Listbox", "Treeview"):
+                return None
+        except Exception:
+            pass
+        oc = getattr(getattr(self, "result", None), "on_click", None)
+        rm = getattr(oc, "remove_selected", None)
+        if rm is None:
+            return None
+        if rm(self.canvas):
+            self.status("已刪除選取的切線", "ok")
+        return "break"
+
     # ------------------------------------------------------------------ 記住 2D 切線位置
     @staticmethod
     def _cuts_key(a, items):
@@ -4754,7 +4915,7 @@ class App:
                           bbox=dict(boxstyle="round,pad=0.6", fc=a["soft"], ec="none"))
         self.fig.text(0.5, 0.20, "不知道從哪裡開始？按 Ctrl+K 搜尋「我想要…」，或右上角「說明」→ 流程範本 / 範例資料",
                       ha="center", fontsize=10, color=a["text"])
-        self.fig.text(0.5, 0.13, "滑鼠移到曲線上可讀數值　·　2D 色圖左鍵加切線、右鍵清除　·　Ctrl+滾輪 放大縮小",
+        self.fig.text(0.5, 0.13, "滑鼠移到曲線上可讀數值　·　2D 色圖左鍵加切線、在切線上按右鍵刪除　·　Ctrl+滾輪 放大縮小",
                       ha="center", fontsize=9, color="#9ca3af")
         self.canvas.draw_idle()
         self.result = None

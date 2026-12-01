@@ -79,6 +79,7 @@ class Result:
     on_click: Callable | None = None                 # 色圖點擊切線等互動
     title: str = ""
     hint: str = ""                                   # 操作提示（顯示在圖的上方，不會畫進圖裡）
+    curves: object = None                            # 多條曲線疊圖：給「✎ 逐條平移」用（dict 或回傳 dict 的函式）
 
 
 @dataclass

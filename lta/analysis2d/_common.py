@@ -218,12 +218,13 @@ def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
     return mesh
 
 
-CUT_HINT = "左鍵點色圖加切線（右邊畫 IV）· 在切線上按住可拖曳到別的位置 · 右鍵清除"
+CUT_HINT = ("左鍵點色圖加切線 · 在切線上按住可拖曳 · 在切線（色圖上的線或右邊的曲線）上按右鍵刪除那一條、"
+            "Delete 鍵刪除剛選的那一條 · 色圖空白處按右鍵全部清除")
 
 
 def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_line=False,
-                 cut_title="cut", show_origin=True, cut_marks=True, first_cut=True):
-    """色圖（左）＋ 切線面板（右）。回傳點擊處理函式（左鍵加切線、右鍵清除）或 None。
+                 cut_title="cut", show_origin=True, cut_marks=True, first_cut=True, stack=None):
+    """色圖（左）＋ 切線面板（右）。回傳點擊處理函式（左鍵加切線、右鍵刪除）或 None。
     labels = (x 軸, y 軸, z 軸)"""
     xl, yl, zl = labels
     if cut:
@@ -244,28 +245,83 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         return None
 
     X_axis = X[:, 0]
-    state = {"lines": [], "marks": [], "xs": [], "n": 0}
+    state = {"lines": [], "marks": [], "xs": [], "n": 0, "sel": None, "offs": [], "step": 0.0}
     palette = colormaps["tab10"]
     ax_cut.set_xlabel(yl)
     ax_cut.set_ylabel(zl)
+
+    def restack():
+        """右邊好幾條切線：自動等距（剛好不重疊）或照逐條平移的設定往上移。"""
+        lines = state["lines"]
+        if not stack or not lines:
+            state["offs"], state["step"] = [0.0] * len(lines), 0.0
+            for ln in lines:
+                ln.set_ydata(ln.lta_raw)
+                ln.lta_offset = 0.0
+            ax_cut.set_ylabel(zl)
+            return
+        from ..core import stacking
+        offs, used = stacking.stack([ln.lta_raw for ln in lines], 0.0, stack.get("step", 0.0),
+                                    stack.get("manual", ""), stack.get("auto", False))
+        for ln, o in zip(lines, offs):
+            ln.set_ydata(np.asarray(ln.lta_raw, float) + o)
+            ln.lta_offset = o
+        state["offs"], state["step"] = offs, used
+        if any(offs):
+            name, _, u = zl.partition(" (")
+            ax_cut.set_ylabel(f"{name} + shift ({u}" if u else f"{zl} + shift")
+        else:
+            ax_cut.set_ylabel(zl)
 
     def add_cut(x):
         i = int(np.argmin(np.abs(X_axis - x)))
         c = palette(state["n"] % 10)
         state["n"] += 1
         ln, = ax_cut.plot(Y[i], Z[i], color=c, lw=1.3, label=f"{X_axis[i]:+.4g}")
+        ln.lta_raw = np.asarray(Z[i], float)
         state["lines"].append(ln)
+        restack()
         state["xs"].append(float(X_axis[i]))
         if cut_marks:
             state["marks"].append(ax.axvline(X_axis[i], color=c, lw=1.4, gid="nohover"))
         ax_cut.relim()
         ax_cut.autoscale_view()
         ax_cut.legend(fontsize=7, title=f"{cut_title} @ {xl}", title_fontsize=7)
+        select(len(state["lines"]) - 1)
+
+    def select(k):
+        """「選取」的切線畫粗一點（Delete 鍵刪的就是它）。"""
+        state["sel"] = k
+        for j, ln in enumerate(state["lines"]):
+            ln.set_linewidth(2.4 if j == k else 1.3)
+        for j, mk in enumerate(state["marks"]):
+            mk.set_linewidth(2.6 if j == k else 1.4)
+
+    def remove_cut(k):
+        """只刪掉第 k 條切線（色圖上的線和右邊的曲線一起）。"""
+        if k is None or not (0 <= k < len(state["lines"])):
+            return False
+        state["lines"].pop(k).remove()
+        if k < len(state["marks"]):
+            state["marks"].pop(k).remove()
+        state["xs"].pop(k)
+        restack()
+        leg = ax_cut.get_legend()
+        if leg:
+            leg.remove()
+        if state["lines"]:
+            ax_cut.relim()
+            ax_cut.autoscale_view()
+            ax_cut.legend(fontsize=7, title=f"{cut_title} @ {xl}", title_fontsize=7)
+            select(min(k, len(state["lines"]) - 1))
+        else:
+            state["sel"] = None
+        return True
 
     def clear():
         for a in state["lines"] + state["marks"]:
             a.remove()
-        state.update(lines=[], marks=[], xs=[], n=0)
+        state.update(lines=[], marks=[], xs=[], n=0, sel=None)
         leg = ax_cut.get_legend()
         if leg:
             leg.remove()
@@ -288,12 +344,23 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
                 best, k_best = abs(px_ - event.x), k
         return k_best
 
+    def line_near(event):
+        """右邊切線圖上，滑鼠附近的那條曲線序號。"""
+        best, k_best = None, None
+        for k, ln in enumerate(state["lines"]):
+            ln.set_pickradius(6)
+            hit, info = ln.contains(event)
+            if hit:
+                return k
+        return k_best
+
     def move_cut(k, x):
         i = int(np.argmin(np.abs(X_axis - x)))
         state["marks"][k].set_xdata([X_axis[i], X_axis[i]])
         state["xs"][k] = float(X_axis[i])
         ln = state["lines"][k]
-        ln.set_data(Y[i], Z[i])
+        ln.lta_raw = np.asarray(Z[i], float)
+        ln.set_data(Y[i], Z[i] + getattr(ln, "lta_offset", 0.0))   # 拖曳中先用原本的平移，放開再重新等距
         ln.set_label(f"{X_axis[i]:+.4g}")
 
     # ---- 只重畫切線面板：色圖畫一次存成背景，之後加 / 移 / 清切線都只重畫右邊那張和標記線
@@ -392,16 +459,24 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         canvas = event.canvas
         name = event.name
         if name == "button_press_event":
-            if event.inaxes is not ax or event.xdata is None:
-                return
-            if event.button == 3:
-                clear()
+            if event.button == 3 and event.inaxes in (ax, ax_cut):
+                k = mark_near(event, tol=9) if event.inaxes is ax else line_near(event)
+                if k is not None:
+                    remove_cut(k)                  # 在切線上按右鍵：只刪那一條
+                elif event.inaxes is ax:
+                    clear()                        # 色圖空白處按右鍵：全部清除
+                else:
+                    return
                 redraw(canvas)
                 notify()
+                return
+            if event.inaxes is not ax or event.xdata is None:
                 return
             if event.button != 1:
                 return
             k = mark_near(event)
+            if k is not None:
+                select(k)
             state["press"] = dict(x=event.x, y=event.y, t=time.time(), xdata=event.xdata, k=k)
             state["drag"] = None
             return
@@ -436,14 +511,31 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             state["press"] = None
             d, state["drag"] = state.get("drag"), None
             if d is not None:                      # 拖曳結束
+                restack()
                 refresh_legend()
                 redraw(canvas)
                 notify()
                 return
-            if abs(event.x - press["x"]) <= 6 and abs(event.y - press["y"]) <= 6:   # 點一下 → 加切線
-                add_cut(press["xdata"])
+            if abs(event.x - press["x"]) <= 6 and abs(event.y - press["y"]) <= 6:
+                if press["k"] is not None:         # 點在既有的切線上 → 只是選取它（Delete 鍵可刪）
+                    select(press["k"])
+                    redraw(canvas)
+                    return
+                add_cut(press["xdata"])            # 點在空白處 → 加切線
                 redraw(canvas)
                 notify()
+
+    def remove_selected(canvas=None):
+        """Delete 鍵：刪掉選取的那一條（最後加的、點過或拖過的）。回傳有沒有刪。"""
+        k = state.get("sel")
+        if k is None and state["lines"]:
+            k = len(state["lines"]) - 1
+        if not remove_cut(k):
+            return False
+        if canvas is not None:
+            redraw(canvas)
+        notify()
+        return True
 
     def notify():
         cb = getattr(on_mouse, "changed", None)
@@ -466,6 +558,12 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
     on_mouse.drag_ax = ax
     on_mouse.get_cuts = lambda: list(state["xs"])
     on_mouse.set_cuts = set_cuts
+    on_mouse.remove_selected = remove_selected
+    on_mouse.curve_info = lambda: dict(
+        key="curve_offsets", labels=[ln.get_label() for ln in state["lines"]],
+        colors=[ln.get_color() for ln in state["lines"]], offsets=list(state["offs"]),
+        step=(stack or {}).get("step") or state["step"], base=0.0,
+        raws=[ln.lta_raw for ln in state["lines"]]) if stack is not None else None
     on_mouse.changed = None            # 介面設定：切線改變時呼叫 changed([x, …])，用來記住位置
     return on_mouse
 

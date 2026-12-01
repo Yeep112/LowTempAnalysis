@@ -19,7 +19,15 @@ COMMON = [
     P("cut_marks", "色圖上標出切線位置", True),
     P("first_cut", "一開始先畫一條切線（磁場在 B₀，其他在中間）", True),
     P("fast_sym", "Y 軸以 0 為中心對稱", False, tip="電流掃描 ±範圍不對稱時，讓色圖上下對稱"),
+    P("offset", "右邊切線每條之間的間距（Y 軸單位）", 0.0,
+      tip="右邊切線圖有好幾條時，每條往上移多少；0 + 自動等距 = 自動算出剛好不重疊的間距"),
+    P("stack_auto", "右邊切線自動等距（剛好不重疊）", True),
+    P("curve_offsets", "右邊切線逐條平移（逗號分開，依加入順序；空白 = 等距）", ""),
 ]
+
+
+def _stack(p):
+    return dict(step=float(p.get("offset") or 0.0), auto=bool(p.get("stack_auto")), manual=p.get("curve_offsets", ""))
 
 
 GROUP = "常用"
@@ -35,7 +43,7 @@ def _sym_ylim(fig, p):
 
 @analysis("2D", "色圖（量測值）+ 點擊切線", group=GROUP, icon="▦", order=10, multi=False,
           params=[P("cmap", "色盤", "magma", CMAPS), *COMMON],
-          help="左鍵點色圖 → 右邊加一條該位置的切線；右鍵清除。")
+          help="左鍵點色圖 → 右邊加一條該位置的切線；在切線上按右鍵刪除那一條，空白處按右鍵全部清除。")
 def value_map(fig, items, p):
     it = items[0]
     v = load_view(it, p["shift"], p["b0_thr"], p.get("x0"))
@@ -43,11 +51,12 @@ def value_map(fig, items, p):
                             color_limits(v.Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}", origin_line=bool(v.origin),
                             cut_title=f"{v.m.z.sym}–{v.m.fast.sym}", show_origin=p["origin_line"],
-                            cut_marks=p["cut_marks"], first_cut=p["first_cut"])
+                            cut_marks=p["cut_marks"], first_cut=p["first_cut"], stack=_stack(p))
     _sym_ylim(fig, p)
     text = (f"run {it.run_id}  {it.info.mode_short}：{v.S.shape[0]} × {v.S.shape[1]} 點，"
             f"{plain(v.s_label)} {v.s_axis.min():.4g} ~ {v.s_axis.max():.4g}\n{v.note}")
-    return Result(text=text, on_click=on_click, hint=CUT_HINT if on_click else "")
+    return Result(text=text, on_click=on_click, hint=CUT_HINT if on_click else "",
+                  curves=getattr(on_click, "curve_info", None))
 
 
 @analysis("2D", "色圖（微分 dZ/dF）+ 點擊切線", group=GROUP, icon="∂", order=20, multi=False,
@@ -74,9 +83,11 @@ def derivative_map(fig, items, p):
     on_click = map_with_cut(fig, S, F, D, (v.s_label, v.f_label, dlabel), p["cmap"],
                             color_limits(D, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}", origin_line=bool(v.origin), cut_title=dlabel.split(" ")[0],
-                            show_origin=p["origin_line"], cut_marks=p["cut_marks"], first_cut=p["first_cut"])
+                            show_origin=p["origin_line"], cut_marks=p["cut_marks"], first_cut=p["first_cut"],
+                            stack=_stack(p))
     _sym_ylim(fig, p)
     if p.get("positive_only") and fig.axes:
         fig.axes[0].set_ylim(bottom=0)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}\n{v.note}", on_click=on_click,
+                  curves=getattr(on_click, "curve_info", None),
                   hint=CUT_HINT if on_click else "")

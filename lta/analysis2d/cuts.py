@@ -189,6 +189,8 @@ def parse_positions(text):
     P("x0", X0_PARAM_LABEL, ""),
     P("show", "切線顯示", "IV", ["IV", "dV/dI"]),
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
+    P("stack_auto", "疊圖平移是 0 時自動等距（剛好不重疊）", True),
+    P("curve_offsets", "逐條平移（逗號分開；空白 = 等距；可以用通用設定的「✎ 逐條」編輯）", ""),
     P("detect", "找 transition point / bulk", True),
     P("baseline_max_uA", "基線範圍上限 (μA)", 300.0),
     P("kink_threshold_mV", "離開基線門檻 (mV)", 0.05),
@@ -213,6 +215,7 @@ def position_cuts(fig, items, p):
     else:
         ax = fig.add_subplot(111)
     unit_s = v.s_label[v.s_label.rfind("(") + 1:-1]
+    curves_xy = []
     for n, k in enumerate(sel):
         if p["show"] == "IV":
             x, y = I[k] / 1e-6, V[k] / 1e-3
@@ -222,7 +225,13 @@ def position_cuts(fig, items, p):
             with np.errstate(divide="ignore", invalid="ignore"):
                 y = np.diff(Vk) / np.diff(Ik)
             x = (Ik[:-1] + Ik[1:]) / 2 / 1e-6
-        ax.plot(x, y + n * p["offset"], color=colors(n), lw=1.1, label=f"{S_round[k]:+.3g} {unit_s}")
+        curves_xy.append((x, y))
+    from ..core import stacking
+    offs, step_used = stacking.stack([c[1] for c in curves_xy], 0.0, p["offset"], p.get("curve_offsets", ""),
+                                     p.get("stack_auto", False))
+    labels_out = [f"{S_round[k]:+.3g} {unit_s}" for k in sel]
+    for n, (x, y) in enumerate(curves_xy):
+        ax.plot(x, y + offs[n], color=colors(n), lw=1.1, label=labels_out[n])
     lines = [v.note] if v.note else []
     lines.append(f"選到 {len(sel)} 個位置（資料間距 {spacing:.4g}）")
     lines += notes
@@ -236,7 +245,7 @@ def position_cuts(fig, items, p):
             for n in range(len(sel)):
                 for col, mk in ((1, "o"), (3, "s")):
                     if np.isfinite(trans[n, col]):
-                        ax.plot(trans[n, col] / 1e-6, trans[n, col + 1] / 1e-3 + n * p["offset"],
+                        ax.plot(trans[n, col] / 1e-6, trans[n, col + 1] / 1e-3 + offs[n],
                                 mk, ms=6, mfc="none", mec=colors(n), mew=1.4)
         ok_t, ok_b = np.isfinite(trans[:, 1]), np.isfinite(trans[:, 3])
         ax2.plot(trans[ok_t, 0], trans[ok_t, 1] / 1e-6, "o-", ms=5, label="transition point")
@@ -257,6 +266,13 @@ def position_cuts(fig, items, p):
     ax.set_xlabel("I (μA)")
     ax.set_ylabel("V (mV)" if p["show"] == "IV" else "dV/dI (Ω)")
     ax.legend(fontsize=7, ncol=2 if len(sel) > 12 else 1, loc="upper left")
-    return Result(text="\n".join(lines), export=export)
+    hint = ""
+    if p.get("stack_auto") and not p["offset"] and step_used and len(sel) > 1:
+        hint = f"自動等距：每條 {step_used:g}。通用設定的「疊圖平移」可以改間距，「✎ 逐條」可以每條分別調"
+    return Result(text="\n".join(lines), export=export, hint=hint,
+                  curves=dict(key="curve_offsets", labels=labels_out,
+                              colors=[colors(n) for n in range(len(sel))], offsets=offs,
+                              step=step_used if not p["offset"] else p["offset"], base=0.0,
+                              raws=[c[1] for c in curves_xy]))
 
 

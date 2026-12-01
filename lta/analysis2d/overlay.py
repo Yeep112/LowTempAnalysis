@@ -11,6 +11,7 @@ from matplotlib import colormaps
 
 from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
+from ..core import stacking
 from ._common import CMAPS, X0_PARAM_LABEL, derivative_view, load_view, to_float
 from .cuts import parse_positions
 
@@ -59,8 +60,11 @@ def _color(name, n, total):
     P("tol", "最遠距離（空白 = 一律用最近的資料）", "0.5", tip="最近的資料離目標超過這個距離就略過"),
     P("order", "排列順序（圖例與平移）", ORDERS[0], ORDERS),
     P("show", "顯示", SHOWS[0], SHOWS),
-    P("offset0", "第一條平移（Y 軸單位）", 0.0, tip="notebook 的例子：第一條 50 Ω"),
-    P("offset", "之後每條再平移（Y 軸單位）", 0.0, tip="notebook 的例子：每條 +50 Ω → 50、100、150 …"),
+    P("offset0", "整體平移（全部曲線一起移，Y 軸單位）", 0.0,
+      tip="所有曲線一起往上移（曲線之間的距離不變）；要讓曲線分開請調通用設定的「疊圖平移」或用「✎ 逐條」"),
+    P("offset", "每條之間的間距（Y 軸單位）", 0.0, tip="notebook 的例子：每條 +50 Ω → 0、50、100 …；0 = 自動等距"),
+    P("stack_auto", "疊圖平移是 0 時自動等距（剛好不重疊）", True),
+    P("curve_offsets", "逐條平移（逗號分開；空白 = 等距；可以用通用設定的「✎ 逐條」編輯）", ""),
     P("label_fmt", "圖例文字（{x} = 實際位置；空白 = 自動）", "", tip="例如 B = {x:g} mT"),
     P("colors", "顏色", COLOR_SETS[0], COLOR_SETS),
     P("legend_out", "圖例放在圖外右側", True),
@@ -95,6 +99,20 @@ def position_overlay(fig, items, p):
         sym, unit = sym[:sym.rfind("(")].strip(), sym[sym.rfind("(") + 1:].rstrip(")")
     fmt = str(p["label_fmt"]).strip()
     o0, o1 = float(p["offset0"]), float(p["offset"])
+    main = panels[-1]                                   # 平移量依最後一張（主要那張）算
+    ys_main = []
+    for t, k, x in rows:
+        f, z = (v.F[k], v.Z[k]) if main == "iv" else (F_d[k], D[k])
+        ok = np.isfinite(f) & np.isfinite(z) & ((f > 0) if p["positive_only"] else True)
+        ys_main.append(z[ok])
+    offs, step_used = stacking.stack(ys_main, o0, o1, p.get("curve_offsets", ""), p.get("stack_auto", False))
+    if len(panels) == 2:                                  # IV + dV/dI：IV 那張單位不同，另外自動等距
+        ys_iv = [v.Z[k][np.isfinite(v.Z[k])] for _t, k, _x in rows]
+        offs_iv, _ = stacking.stack(ys_iv, 0.0, 0.0 if (p.get("stack_auto") and not o1) else o1, "",
+                                    p.get("stack_auto", False))
+    else:
+        offs_iv = offs
+    labels_out, colors_out = [], []
     export = []
     for n, (t, k, x) in enumerate(rows):
         col = _color(p["colors"], n, len(rows))
@@ -102,8 +120,11 @@ def position_overlay(fig, items, p):
             lab = fmt.format(x=x, t=t) if fmt else f"{sym} = {x:g} {unit}".strip()
         except (KeyError, IndexError, ValueError):
             lab = f"{x:g}"
-        shift = o0 + n * o1
+        shift = offs[n]
+        labels_out.append(lab)
+        colors_out.append(col)
         for ax, kind in zip(axs, panels):
+            sh = shift if kind == main else offs_iv[n]
             if kind == "iv":
                 f, z = v.F[k], v.Z[k]
             else:
@@ -112,14 +133,14 @@ def position_overlay(fig, items, p):
             if p["positive_only"]:
                 ok &= f > 0
             o = np.argsort(f[ok])
-            ax.plot(f[ok][o], z[ok][o] + shift, color=col, lw=1.4, label=lab)
+            ax.plot(f[ok][o], z[ok][o] + sh, color=col, lw=1.4, label=lab)
             if kind == panels[-1]:
                 export += [[x, ff, zz, zz + shift] for ff, zz in zip(f[ok][o], z[ok][o])]
         notes.append(f"目標 {t:+.4g} → 實際 {x:+.4g} {unit}，平移 {shift:+g}")
     for ax, kind in zip(axs, panels):
         ax.set_xlabel(v.f_label)
         ylab = v.z_label if kind == "iv" else dlabel
-        if o0 or o1:
+        if any(offs) or any(offs_iv):
             name, _, u = ylab.partition(" (")
             ylab = f"{name} + shift ({u}" if u else f"{ylab} + shift"
         ax.set_ylabel(ylab)
@@ -138,5 +159,11 @@ def position_overlay(fig, items, p):
         lines.append(v.note)
     lines += notes
     ylab = plain(dlabel if need_d else v.z_label)
-    return Result(text="\n".join(lines),
+    hint = ""
+    if p.get("stack_auto") and not o1 and step_used and len(rows) > 1:
+        hint = (f"自動等距：每條 {step_used:g}（曲線不重疊）。通用設定的「疊圖平移」可以改間距，"
+                "「✎ 逐條」可以每條分別調")
+    return Result(text="\n".join(lines), hint=hint,
+                  curves=dict(key="curve_offsets", labels=labels_out, colors=colors_out, offsets=offs,
+                              step=step_used if not o1 else o1, base=o0, raws=ys_main),
                   export={"curves": ([plain(v.s_label), plain(v.f_label), ylab, ylab + " + shift"], export)})
