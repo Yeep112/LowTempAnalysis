@@ -80,6 +80,7 @@ class RunInfo:
     mode: str = "generic"           # current_bias / voltage_bias / generic（見 measurement.py）
     ndim: int = 1
     ranges: dict | None = None      # 掃描軸 -> (最小, 最大)；None = 還沒讀（背景讀完資料後才有，見 compute_ranges）
+    db_path: str = ""               # 這筆資料所在的 .db（找旁邊的接線表用）
 
     @property
     def mode_short(self):
@@ -99,7 +100,7 @@ class RunInfo:
             return "4"
         if n in (2, 3):
             return "2"
-        return "2" if self.mode == "voltage_bias" else "4"
+        return "2" if self.mode in ("voltage_bias", "transfer") else "4"
 
     @property
     def condition(self):
@@ -230,7 +231,7 @@ class Dataset:
             raise KeyError(f"Run {self.run_id}: 找不到量測值")
         return Curve(Axis(x, self.units.get(x, ""), self.data[x].copy()),
                      Axis(y, self.units.get(y, ""), self.data[y].copy()),
-                     detect_mode(self.units.get(x, ""), self.units.get(y, "")))
+                     detect_mode(self.units.get(x, ""), self.units.get(y, ""), x))
 
     def map2d(self, measured: str | None = None) -> Map2D:
         """2D：回傳 Map2D（慢軸 × 快軸 → 量測值），陣列形狀 (N_slow, N_fast)。"""
@@ -245,7 +246,7 @@ class Dataset:
         S, F, Z = reshape_grid(data[slow], data[fast], data[z])
         u = self.units
         return Map2D(Axis(slow, u.get(slow, ""), S), Axis(fast, u.get(fast, ""), F),
-                     Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, "")))
+                     Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast))
 
     def grid(self, y: str | None = None):
         """2D 量測（磁場 x 電流）整理成 (B, I, V) 三個 (NB, NI) 陣列，單位 T, A, V。
@@ -358,7 +359,8 @@ class QDB:
             if not setpoints:
                 setpoints = [n for n in params_list if n not in measured]
             mode = detect_mode(units.get(setpoints[-1], "") if setpoints else "",
-                               units.get(measured[0], "") if measured else "")
+                               units.get(measured[0], "") if measured else "",
+                               setpoints[-1] if setpoints else "")
             start = (datetime.fromtimestamp(t0).strftime("%Y-%m-%d %H:%M:%S")
                      if t0 else "")
             duration = float(t1 - t0) if (t0 and t1) else float("nan")
@@ -372,7 +374,7 @@ class QDB:
                 sweep=parsed["sweep"], field_axis=field_axis,
                 is_2d=len(setpoints) >= 2, table=table or "",
                 setpoints=setpoints, measured=measured, units=units, mode=mode,
-                ndim=max(len(setpoints), 1),
+                ndim=max(len(setpoints), 1), db_path=self.path,
             ))
         self._runs = out
         return out

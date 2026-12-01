@@ -21,12 +21,16 @@ import numpy as np
 MODES = {
     "current_bias": dict(short="I→V", label="施加電流、量電壓（current bias）"),
     "voltage_bias": dict(short="V→I", label="施加電壓、量電流（voltage bias）"),
+    "transfer":     dict(short="Vg→I", label="掃閘極電壓、量電流（轉移曲線，FET）"),
     "generic":      dict(short="X→Y", label="其他（一般曲線）"),
 }
 
 
-def detect_mode(source_unit: str, measured_unit: str) -> str:
-    """依掃描軸與量測值的單位判斷模式。新的模式在這裡加規則。"""
+def detect_mode(source_unit: str, measured_unit: str, source_name: str = "") -> str:
+    """依掃描軸與量測值的單位判斷模式。新的模式在這裡加規則。
+    掃的是閘極電壓（appl_TG、appl_BG7…）、量電流 → transfer（轉移曲線），不是 V→I 的偏壓量測。"""
+    if source_unit in ("V", "") and measured_unit == "A" and source_name and is_gate(source_name, source_unit):
+        return "transfer"
     if source_unit == "A" and measured_unit == "V":
         return "current_bias"
     if source_unit == "V" and measured_unit == "A":
@@ -63,7 +67,9 @@ GATE_ROLES_INFO = {
 DEFAULT_GATE_ROLE = "bottom"
 GATE_ROLES: dict = {}            # 參數名稱 → "bottom" / "top" / "gate"；沒列出的用 DEFAULT_GATE_ROLE
 
-_GATE_RE = re.compile(r"(^|_)(v?tg|v?bg|vg|gate\w*|v_?gate\w*|top_?gate|bottom_?gate|back_?gate)($|_)", re.I)
+# appl_TG、appl_TG7、appl_BG2、vg、gate…（後面可以接編號，例如第 7 號閘極 TG7）
+_GATE_RE = re.compile(r"(^|_)(v?tg\d*|v?bg\d*|vg\d*|gate\w*|v_?gate\w*|top_?gate\w*|bottom_?gate\w*|back_?gate\w*)($|_)",
+                      re.I)
 
 
 def is_field(name: str, unit: str) -> bool:

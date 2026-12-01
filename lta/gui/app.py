@@ -2774,7 +2774,8 @@ class App:
         for pr in ("4", "2"):
             rs = [r for r in runs if r.probe == pr]
             modes = sorted({r.mode for r in rs})
-            how = "、".join({"current_bias": "給 I 量 V", "voltage_bias": "給 V 量 I"}.get(m, m) for m in modes) \
+            how = "、".join({"current_bias": "給 I 量 V", "voltage_bias": "給 V 量 I", "transfer": "掃 Vg 量 I",
+                            "generic": "其他"}.get(m, m) for m in modes) \
                 or ("給 I 量 V" if pr == "4" else "給 V 量 I")
             self.probe_bar.set_sub(pr, f"{how} · {len(rs)} 筆" if self.db else how, dim=bool(self.db) and not rs)
         for key, _t, _a in self.KINDS:

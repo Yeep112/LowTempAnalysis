@@ -33,7 +33,7 @@ ACCENTS = {
 }
 
 # 清單上量測模式的顏色
-MODE_COLORS = {"current_bias": "#1d4ed8", "voltage_bias": "#047857", "generic": "#6b7280",
+MODE_COLORS = {"current_bias": "#1d4ed8", "voltage_bias": "#047857", "transfer": "#b45309", "generic": "#6b7280",
                "2D": "#6d28d9"}
 
 # 圖的顏色循環

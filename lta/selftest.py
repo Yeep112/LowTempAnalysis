@@ -137,9 +137,61 @@ def make_db(path, seed=0):
                 ("meas_voltage_K1", "V", ["appl_TG", "appl_current"]),
                 ("meas_voltage_K2", "V", ["appl_TG", "appl_current"])],
                ["meas_temperature", "appl_TG", "appl_current", "meas_voltage_K1", "meas_voltage_K2"], gate_rows)
+    # 2D：另一個溫度的 IV vs By（跨 run 比較切線用）
+    rows = []
+    for b in B:
+        ic = 0.8e-3 * abs(np.sinc((b - 0.002) / 0.006)) + 0.05e-3
+        for i in Ib:
+            v = 0.0 if abs(i) < ic else np.sign(i) * (1e-3 + 2.0 * (abs(i) - ic))
+            rows.append((b, i, v + rng.normal(0, 1e-8)))
+    by2 = add("IV vs By", f"IV_vs_By_{CONTACTS}, T_2.4K",
+              [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage_K2", "V", ["y_field", "appl_current"])],
+              ["y_field", "appl_current", "meas_voltage_K2"], rows)
+    # 1D：FET 轉移曲線（掃閘極 0 → 30 → 0 V、量電流；回程 Vth 大 1 V = 遲滯）
+    fet_spec = [("appl_TG7", "V", []), ("meas_current_K2", "A", ["appl_TG7"])]
+    up = np.linspace(0, 30, 301)
+    vg = np.concatenate([up, up[::-1][1:]])
+    fet_runs = []
+    for vds in (1.2, 0.6):
+        i = np.concatenate([fet_current(up, 5.0, vds), fet_current(up[::-1][1:], 6.0, vds)])
+        i = i + rng.normal(0, 2e-13, i.size)
+        fet_runs.append(add("Id-Vg", f"Transfer_I_37, V_38, V_{vds}V, T_1.6K", fet_spec,
+                            ["appl_TG7", "meas_current_K2"], np.column_stack([vg, i])))
+    # 2D：V_ds × V_g（2 點 FET，施加電壓量電流）
+    vmap_rows = []
+    for g in np.linspace(0, 30, 31):
+        for vds in np.linspace(-1, 1, 41):
+            vmap_rows.append((g, vds, fet_current(np.array([g]), 5.0, vds)[0] + rng.normal(0, 2e-13)))
+    vmap = add("Vds vs TG", "Vds_vs_TG_I_37, V_38, T_1.6K",
+               [("appl_TG", "V", []), ("appl_voltage", "V", []), ("meas_current_K2", "A", ["appl_TG", "appl_voltage"])],
+               ["appl_TG", "appl_voltage", "meas_current_K2"], vmap_rows)
+    # 1D：TLM（R_c = 500 Ω、R_sheet = 1000 Ω/□、W = 2 μm、間距 2/4/6/8 μm）
+    tlm_runs = []
+    for (a, b), L in zip(TLM_PADS, TLM_L):
+        R = 2 * 500 + 1000 * L / 2
+        tlm_runs.append(add("VI", f"VI_I_{a}, V_{b}, T_1.6K",
+                            [("appl_voltage", "V", []), ("meas_current", "A", ["appl_voltage"])],
+                            ["appl_voltage", "meas_current"],
+                            np.column_stack([Vb, Vb / R + rng.normal(0, 1e-10, Vb.size)])))
     con.commit()
     con.close()
-    return dict(iv=iv_runs, vi=[vi], map=[by], gate=[gate])
+    with open(os.path.join(os.path.dirname(os.path.abspath(path)), "接線表.csv"), "w", encoding="utf-8-sig") as f:
+        f.write("pad_a,pad_b,length_um,width_um\n")
+        f.writelines(f"{a},{b},{L},2\n" for (a, b), L in zip(TLM_PADS, TLM_L))
+    return dict(iv=iv_runs, vi=[vi], map=[by], gate=[gate], map2=[by, by2], fet=fet_runs, vmap=[vmap],
+                tlm=tlm_runs)
+
+
+TLM_PADS = [(37, 38), (38, 13), (13, 11), (11, 3)]
+TLM_L = [2, 4, 6, 8]
+
+
+def fet_current(vg, vth, vds, k=2e-8, ss=0.3, floor=1e-12):
+    """假 n 型 FET：次臨界 10^((Vg−Vth)/SS)、導通後線性（softplus 平滑接起來），再加漏電流底。"""
+    s = ss / np.log(10)
+    x = (np.asarray(vg, float) - vth) / s
+    soft = np.where(x > 30, x, np.log1p(np.exp(np.minimum(x, 30))))
+    return k * vds * s * soft + floor * np.sign(vds)
 
 
 def gate_ic(vg):
@@ -311,11 +363,14 @@ def run_analyses(db, runs, rep):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from .core.registry import load_analyses, defaults_for
     reg = load_analyses()
-    sets = {"1D": [("IV", runs["iv"]), ("VI", runs["vi"])],
-            "2D": [("map", runs["map"]), ("gate", runs["gate"])]}
+    sets = {"1D": [("IV", runs["iv"]), ("VI", runs["vi"]), ("FET", runs.get("fet", [])), ("TLM", runs.get("tlm", []))],
+            "2D": [("map", runs["map"]), ("gate", runs["gate"]), ("兩張磁場", runs.get("map2", [])),
+                   ("Vds×Vg", runs.get("vmap", []))]}
     for cat, lst in reg.items():
         for a in lst:
             for tag, ids in sets[cat]:
+                if not ids:
+                    continue
                 items = _items(db, ids)
                 if not all(a.accepts(it.info) for it in items):
                     continue

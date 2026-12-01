@@ -65,7 +65,12 @@ def resistance_vs_slow(I, V, r0_pct=5.0, rn_pct=80.0):
         imax = np.nanmax(np.abs(Ik)) if np.isfinite(Ik).any() else np.nan
         if not np.isfinite(imax) or imax == 0:
             continue
-        R0[k] = linear_slope(Ik, Vk, np.abs(Ik) <= r0_pct / 100 * imax)
+        m0 = np.abs(Ik) <= r0_pct / 100 * imax * (1 + 1e-9)
+        if (m0 & np.isfinite(Vk)).sum() < 3:                # 點太稀：改用最靠近零偏壓的 3 點
+            d = np.where(np.isfinite(Ik) & np.isfinite(Vk), np.abs(Ik), np.inf)
+            m0 = np.zeros(len(Ik), bool)
+            m0[np.argsort(d)[:3]] = True
+        R0[k] = linear_slope(Ik, Vk, m0)
         hi = [linear_slope(Ik, Vk, Ik >= rn_pct / 100 * imax), linear_slope(Ik, Vk, Ik <= -rn_pct / 100 * imax)]
         hi = [h for h in hi if np.isfinite(h)]
         RN[k] = float(np.mean(hi)) if hi else np.nan
@@ -168,20 +173,29 @@ def ic_vs_gate(fig, items, p):
 # R vs Vg
 # ---------------------------------------------------------------------------
 @analysis("2D", "R vs Vg（電阻）", group=GROUP, icon="Ω", order=210, multi=False,
-          modes=("current_bias",), conditions=COND, family="resistance", params=[
-    P("r0_pct", "R₀ 擬合範圍：|I| ≤ 最大電流的 (%)", 5.0, tip="零偏壓附近的線性斜率"),
-    P("rn_pct", "R_N 擬合範圍：|I| ≥ 最大電流的 (%)", 80.0, tip="高偏壓（正負兩側平均）的斜率"),
+          modes=("current_bias", "voltage_bias"), conditions=COND, family="resistance", params=[
+    P("r0_pct", "R₀ 擬合範圍：|偏壓| ≤ 最大偏壓的 (%)", 5.0,
+      tip="零偏壓附近的線性斜率（施加電流 → |I|；施加電壓 V_ds → |V|）"),
+    P("rn_pct", "R_N 擬合範圍：|偏壓| ≥ 最大偏壓的 (%)", 80.0, tip="高偏壓（正負兩側平均）的斜率"),
     P("quantity", "顯示", "電阻 R", ["電阻 R", "電導 G = 1/R"]),
     P("yscale", "Y 軸", "linear", ["linear", "log"]),
     P("ratio", "另外畫 R₀ / R_N", True),
     P("x0", X0_PARAM_LABEL, ""),
-], help="每個閘極電壓的零偏壓電阻 R₀ 與高偏壓電阻 R_N（場效應）。")
+], help="每個閘極電壓的零偏壓電阻 R₀ 與高偏壓電阻 R_N（場效應）。施加電流（I→V）或施加電壓（V_ds→I，"
+        "2 點 FET 的 Vds × Vg map）都可以：施加電壓時 R = 1 /（dI/dV 的斜率）。")
 def resistance_vs_gate(fig, items, p):
     it = items[0]
     v = load_view(it, manual=p.get("x0"))
     m = v.m
     S = v.s_axis
-    R0, RN = resistance_vs_slow(m.fast.values, m.z.values, float(p["r0_pct"]), float(p["rn_pct"]))
+    vb = m.mode == "voltage_bias"
+    if vb:                                      # 施加電壓：先擬合 dI/dV（G），R = 1/G
+        G0, GN = resistance_vs_slow(m.fast.values, m.z.values, float(p["r0_pct"]), float(p["rn_pct"]))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            R0, RN = 1 / G0, 1 / GN
+    else:
+        R0, RN = resistance_vs_slow(m.fast.values, m.z.values, float(p["r0_pct"]), float(p["rn_pct"]))
+    bias = "V" if vb else "I"
     o = np.argsort(S)
     conduct = p["quantity"].startswith("電導")
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -195,8 +209,8 @@ def resistance_vs_gate(fig, items, p):
         ax, ax2 = fig.add_subplot(gs[0]), fig.add_subplot(gs[1])
     else:
         ax, ax2 = fig.add_subplot(), None
-    ax.plot(S[o], Y0[o] / sc, "o-", ms=3, label=f"{sym}₀（|I| ≤ {p['r0_pct']:g}%）")
-    ax.plot(S[o], YN[o] / sc, "s-", ms=3, label=f"{sym}_N（|I| ≥ {p['rn_pct']:g}%）")
+    ax.plot(S[o], Y0[o] / sc, "o-", ms=3, label=f"{sym}₀（|{bias}| ≤ {p['r0_pct']:g}%）")
+    ax.plot(S[o], YN[o] / sc, "s-", ms=3, label=f"{sym}_N（|{bias}| ≥ {p['rn_pct']:g}%）")
     ax.set_xlabel(v.s_label)
     ax.set_ylabel(f"{sym} ({u})")
     ax.set_yscale(p["yscale"])
@@ -210,7 +224,7 @@ def resistance_vs_gate(fig, items, p):
         ax2.set_xlabel(v.s_label)
         ax2.set_ylabel("R₀ / R_N")
     g, gu = _gate_text(v)
-    lines = [f"run {it.run_id}：{len(S)} 個閘極電壓"]
+    lines = [f"run {it.run_id}：{len(S)} 個閘極電壓（{'施加電壓 V→I：R = 1/斜率(dI/dV)' if vb else '施加電流 I→V'}）"]
     if np.isfinite(R0).any():
         kmax, kmin = int(np.nanargmax(R0)), int(np.nanargmin(R0))
         lines.append(f"R₀：最大 {_ohm(R0[kmax])}（{g} = {S[kmax]:+.4g} {gu}）；"

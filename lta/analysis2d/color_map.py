@@ -5,7 +5,8 @@ import numpy as np
 
 from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, load_view, derivative_view, color_limits, map_with_cut
+from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_ORDERS, load_view, derivative_view,
+                      color_limits, map_with_cut)
 
 COMMON = [
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",)),
@@ -61,6 +62,10 @@ def value_map(fig, items, p):
 
 @analysis("2D", "色圖（微分 dZ/dF）+ 點擊切線", group=GROUP, icon="∂", order=20, multi=False,
           params=[P("cmap", "色盤", "hot", CMAPS), *COMMON,
+                  P("d_axis", "微分方向", D_AXES[0], D_AXES,
+                    tip="沿快軸 = 每條掃描自己微分（dV/dI）；沿慢軸 = 相鄰兩條掃描相減（閘極 map 的 dI/dV_g、磁場的 dV/dB）"),
+                  P("d_order", "微分次數", D_ORDERS[0], D_ORDERS,
+                    tip="二次微分（例如 d²I/dV_g²）讓台階、轉折變成尖峰，比較好用肉眼找；雜訊會放大，建議搭配平滑"),
                   P("log", "色階用 log10", False),
                   P("smooth", "微分前平滑（點數，0 = 不平滑）", 0,
                     tip="雜訊大時填 5、7、9…（Savitzky–Golay，沿電流方向）"),
@@ -68,21 +73,24 @@ def value_map(fig, items, p):
                     tip="掃描起點、終點常有很大的假微分（例如 ±150 nA 處的尖峰），填 2–3 可去掉"),
                   P("positive_only", "只用正電流（I > 0；色階也只看正電流）", False,
                     tip="等同 notebook 的 log10 dV/dI positive I；Y 軸從 0 開始")],
-          help="沿快軸微分（例如 dV/dI）。左鍵點色圖加切線。")
+          help="沿快軸（例如 dV/dI）或慢軸（例如 dI/dV_g）微分，可選二次微分。左鍵點色圖加切線。")
 def derivative_map(fig, items, p):
     it = items[0]
     v = load_view(it, p["shift"], p["b0_thr"], p.get("x0"))
-    S, F, D, dlabel, _ = derivative_view(v, p.get("smooth", 0), p.get("edge_skip", 0))
+    S, F, D, dlabel, _ = derivative_view(v, p.get("smooth", 0), p.get("edge_skip", 0),
+                                         p.get("d_axis", D_AXES[0]), p.get("d_order", D_ORDERS[0]))
     if p.get("positive_only"):
         D = np.where(F > 0, D, np.nan)
     if p["log"]:
+        signed = p.get("d_order") == D_ORDERS[1] or p.get("d_axis") == D_AXES[1]   # 會有正負號 → 取絕對值
         with np.errstate(divide="ignore", invalid="ignore"):
-            D = np.log10(np.where(D > 0, D, np.nan))
+            D = np.log10(np.where(np.abs(D) > 0, np.abs(D), np.nan) if signed else np.where(D > 0, D, np.nan))
         name, _, unit = dlabel.partition(" (")
+        name = f"|{name}|" if signed else name
         dlabel = f"log$_{{10}}$({name} [{unit.rstrip(')')}])" if unit else f"log$_{{10}}$({dlabel})"
     on_click = map_with_cut(fig, S, F, D, (v.s_label, v.f_label, dlabel), p["cmap"],
                             color_limits(D, p["range"], p["vmin"], p["vmax"]), p["cut"],
-                            title=f"run {it.run_id}", origin_line=bool(v.origin), cut_title=dlabel.split(" ")[0],
+                            title=f"run {it.run_id}", origin_line=bool(v.origin), cut_title=dlabel.split(" (")[0],
                             show_origin=p["origin_line"], cut_marks=p["cut_marks"], first_cut=p["first_cut"],
                             stack=_stack(p))
     _sym_ylim(fig, p)

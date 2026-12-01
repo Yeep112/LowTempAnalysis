@@ -34,7 +34,8 @@ def cached(name):
 def demo_path():
     """範例資料庫放的位置（第一次用時建立）。"""
     base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "LowTempAnalysis", "demo", "示範資料_2026-01-01_01.db")
+    # 範例資料有新增種類時換檔名（舊的範例資料庫沒有新資料，例如 v2.26 的 FET、TLM）
+    return os.path.join(base, "LowTempAnalysis", "demo", "示範資料_2026-12-01_01.db")
 
 
 def _demo_db():
@@ -48,16 +49,18 @@ def _demo_db():
 
 
 def _runs(db):
-    """範例資料庫裡各種資料的 run：IV（多溫度）、VI、磁場色圖、閘極色圖。"""
-    iv, vi, fmap, gate = [], [], [], []
+    """範例資料庫裡各種資料的 run：IV（多溫度）、VI（含 TLM）、轉移曲線、磁場色圖、閘極色圖。"""
+    iv, vi, fet, fmap, gate = [], [], [], [], []
     for r in db.runs():
         if r.is_2d:
             (gate if r.condition == "gate" else fmap).append(r.run_id)
         elif r.mode == "voltage_bias":
             vi.append(r.run_id)
+        elif r.mode == "transfer":
+            fet.append(r.run_id)
         else:
             iv.append(r.run_id)
-    return {"1D": [iv, vi], "2D": [fmap, gate]}
+    return {"1D": [iv, vi, fet], "2D": [fmap, gate]}
 
 
 def render(name):
@@ -80,7 +83,8 @@ def render(name):
         if not ids:
             continue
         items = [Item(db.load(r), f"run {r}", cm(k / max(len(ids) - 1, 1))) for k, r in enumerate(ids)]
-        if not all(a.accepts(it.info) for it in items):
+        items = [it for it in items if a.accepts(it.info)]     # 同一類裡混了不同量測方式時只用適用的
+        if not items:
             continue
         if not a.multi:
             items = items[:1]

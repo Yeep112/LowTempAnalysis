@@ -137,22 +137,40 @@ def smooth_rows(Z, window):
     return out
 
 
-def derivative_view(v: View, smooth=0, edge_skip=0):
-    """dZ/dF（相鄰點差分）。回傳 (S, F_mid, D, 標籤, 縮放)，D 為 SI 單位再縮放。
-    smooth：微分前沿快軸平滑的點數；edge_skip：每條掃描頭尾各去掉幾點（避免掃描端點的假尖峰）。"""
+D_AXES = ["沿快軸（例如 dV/dI、dI/dV）", "沿慢軸（例如 dI/dV_g、dV/dB）"]
+D_ORDERS = ["一次微分", "二次微分"]
+
+
+def derivative_view(v: View, smooth=0, edge_skip=0, axis=D_AXES[0], order=D_ORDERS[0]):
+    """dZ/dF 或 dZ/dS（相鄰點差分），可以做兩次（二次微分）。回傳 (S, F, D, 標籤, 縮放)，D 為 SI 單位再縮放。
+    smooth：微分前沿快軸平滑的點數；edge_skip：每條掃描頭尾各去掉幾點（避免掃描端點的假尖峰）。
+    axis：D_AXES[1] = 沿慢軸（例如閘極電壓 → dI/dVg map，notebook 的 dI/dVg）；order：D_ORDERS[1] = 二次微分。"""
     from ..core.measurement import derivative_unit
     m = v.m
-    with np.errstate(divide="ignore", invalid="ignore"):
-        D = np.diff(smooth_rows(m.z.values, smooth), axis=1) / np.diff(m.fast.values, axis=1)
+    slow = axis == D_AXES[1] or axis in ("slow", 0)
+    n = 2 if order == D_ORDERS[1] or order in (2, "2") else 1
+    ax_i = 0 if slow else 1
+    Z = smooth_rows(m.z.values, smooth)
+    X = m.slow.values if slow else m.fast.values
+    S, F = v.S, v.F
+    unit, wrt = m.z.unit, (m.slow if slow else m.fast)
+    for _ in range(n):
+        if Z.shape[ax_i] < 2:
+            raise ValueError("這個方向的點太少，沒辦法微分")
+        with np.errstate(divide="ignore", invalid="ignore"):
+            Z = np.diff(Z, axis=ax_i) / np.diff(X, axis=ax_i)
+        mid = (lambda A: (A[:-1] + A[1:]) / 2) if slow else (lambda A: (A[:, :-1] + A[:, 1:]) / 2)
+        X, S, F = mid(X), mid(S) if slow else S[:, :-1], F[:-1] if slow else mid(F)
+        unit = derivative_unit(unit, wrt.unit)
+    D = Z
     D[~np.isfinite(D)] = np.nan
     k = int(edge_skip or 0)
     if k > 0 and D.shape[1] > 2 * k + 2:
         D[:, :k] = np.nan
         D[:, -k:] = np.nan
-    unit = derivative_unit(m.z.unit, m.fast.unit)
     pd, ud = si_scale(D, unit)
-    return (v.S[:, :-1], (v.F[:, :-1] + v.F[:, 1:]) / 2, D / pd,
-            f"d{m.z.sym}/d{m.fast.sym} ({ud})", pd)
+    sup = "²" if n == 2 else ""
+    return S, F, D / pd, f"d{sup}{m.z.sym}/d{wrt.sym}{sup} ({ud})", pd
 
 
 def color_limits(Z, mode, vmin=0.0, vmax=1.0):
