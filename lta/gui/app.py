@@ -1628,6 +1628,10 @@ class App:
         except Exception:
             pass
         c.draw()
+        self._cancel_idle_draw()
+
+    def _cancel_idle_draw(self):
+        c = self.canvas
         jid = getattr(c, "_idle_draw_id", None)
         if jid:
             try:
@@ -6151,6 +6155,7 @@ class App:
             self._collect_draggables()
             self._plot_need = self._panel_need()
             self._layout_plot()
+            self._cancel_idle_draw()                     # 前面排隊的重畫（畫到一半的圖）不要在下一行被畫出來
             self.root.update_idletasks()
             self._set_hint(f"計算中，先顯示已完成的 {partial[0]} / {partial[1]} 筆…" if partial
                            else (res.hint or self._next_hint(a, items)))
