@@ -195,6 +195,10 @@ class App:
         self._loading_params = False
         self.result = None
         self.last_items = []
+        self._ai = None                 # AI 連線（lta/ai/bridge.py）；None = 關閉
+        self._ai_jobs = queue.Queue()
+        self._ai_log = []
+        self._ai_allow_session = False
         self._click_cid = None
         self._plot_job = None
         self._compute_gen = 0
@@ -956,6 +960,9 @@ class App:
             pass
         if self.gui_settings.get("left_rail") and not self._left_rail:
             self._set_left_rail(True)
+        if (self.gui_settings.get("ai_enabled") and self.gui_settings.get("ai_consent")
+                and not os.environ.get("LTA_SELFTEST") and self._ai is None):
+            self.start_ai()                            # 上次關掉軟體時 AI 連線是開的 → 照樣開（狀態列看得到）
 
     def _save_sash(self):
         try:
@@ -2257,6 +2264,11 @@ class App:
                  anchor="w").pack(side="left", fill="x", expand=True)
         from .. import __version__
         tk.Label(bar, text=f"v{__version__}", bg=T.CARD, fg=T.FAINT, font=T.font(8, "bold")).pack(side="right", padx=(4, 10))
+        self.ai_lab = tk.Label(bar, text="🤖 AI 連線：關", bg=T.CARD, fg=T.FAINT, cursor="hand2", font=T.font(9))
+        self.ai_lab.pack(side="right", padx=(6, 6))
+        self.ai_lab.bind("<Button-1>", lambda e: self.open_ai())
+        Tooltip(self.ai_lab, lambda: "AI 連線（MCP）：讓 Claude 等 AI 看到軟體畫面、在你允許時幫你操作。點一下設定" +
+                ("" if self._ai is None else f"\n目前：{self._ai_perm_label()}，AI 呼叫了 {self._ai.calls} 次"))
         self.log_btn = tk.Label(bar, text="🕘 最近改的設定", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], cursor="hand2",
                                 font=T.font(9, "underline"))
         self.log_btn.pack(side="right", padx=(6, 6))
@@ -2653,6 +2665,8 @@ class App:
                         self._update_range_cells()
                         if done and self.status_var.get().endswith("背景載入中…"):
                             self.status(self.status_var.get().replace("背景載入中…", "全部載入完成"), "ok")
+                elif kind == "ai_event":
+                    self._ai_on_event(*data)
                 elif kind == "status":
                     self.status(*data)
                 elif kind == "memory_error":
@@ -4928,6 +4942,7 @@ class App:
     def _tools_menu(self, widget):
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="✎ 軸名稱與閘極（所有圖的軸標籤，例如 V → V_ds、閘極 V_g）", command=self.edit_gate_roles)
+        m.add_command(label="🤖 AI 連線（讓 Claude 等 AI 看畫面、幫忙操作）…", command=self.open_ai)
         m.add_separator()
         m.add_command(label="執行批次分析設定檔…", command=self._tool_run_job)
         m.add_command(label="執行全部批次分析", command=lambda: self.spawn_console("run-all", "--pause"))
@@ -6183,6 +6198,129 @@ class App:
         self.canvas.draw_idle()
         self.status(f"已存圖（{how}）：{path}", "ok")
 
+    # ------------------------------------------------------------------ 🤖 AI 連線（MCP）
+    @property
+    def _ai_perm(self):
+        """AI 的權限；不是擁有者的電腦（沒有發佈私鑰）一律「只能看」。"""
+        from ..ai import PERMS, is_owner
+        p = self.gui_settings.get("ai_perm", "read")
+        return p if p in PERMS and is_owner() else "read"
+
+    def _ai_perm_label(self):
+        from ..ai import PERM_LABELS
+        return PERM_LABELS[self._ai_perm]
+
+    def open_ai(self):
+        from .ai_ui import AIPanel
+        AIPanel(self)
+
+    def start_ai(self):
+        """開啟 AI 連線（使用者在 🤖 視窗按開啟、或上次開著時自動開）。"""
+        if self._ai is not None:
+            return True
+        from ..ai.bridge import Bridge
+        try:
+            br = Bridge(self, self._ai_run_on_main, self._ai_perm,
+                        on_event=lambda *a: self._queue.put(("ai_event", a)))
+            br.start()
+        except Exception as e:
+            traceback.print_exc()
+            self.status(f"沒辦法開啟 AI 連線：{e}", "error")
+            return False
+        self._ai = br
+        self._ai_allow_session = False
+        self.gui_settings["ai_enabled"] = True
+        ST.save_settings(self.gui_settings)
+        self.root.after(50, self._ai_pump)
+        self._refresh_ai_lab()
+        self.status(f"🤖 AI 連線已開啟（{self._ai_perm_label()}）：在 Claude 裡就可以叫它看軟體畫面", "ok")
+        return True
+
+    def stop_ai(self):
+        if self._ai is not None:
+            self._ai.stop()
+        self._ai = None
+        self.gui_settings["ai_enabled"] = False
+        ST.save_settings(self.gui_settings)
+        self._refresh_ai_lab()
+        self.status("🤖 AI 連線已中斷", "ok")
+
+    def set_ai_perm(self, perm):
+        from ..ai import PERMS, is_owner
+        if perm not in PERMS or (perm != "read" and not is_owner()):
+            return
+        self.gui_settings["ai_perm"] = perm
+        ST.save_settings(self.gui_settings)
+        if self._ai is not None:
+            self._ai.perm = perm
+        self._ai_allow_session = False
+        self._refresh_ai_lab()
+        self.status(f"🤖 AI 權限：{self._ai_perm_label()}", "ok")
+
+    def _refresh_ai_lab(self):
+        lab = getattr(self, "ai_lab", None)
+        if lab is None:
+            return
+        try:
+            if self._ai is None:
+                lab.configure(text="🤖 AI 連線：關", fg=T.FAINT, font=T.font(9))
+            else:
+                lab.configure(text=f"🤖 AI 連線中（{self._ai_perm_label()}）", fg=T.SUCCESS, font=T.font(9, "bold"))
+        except tk.TclError:
+            pass
+        win = getattr(self, "_ai_win", None)
+        if win is not None:
+            win.refresh()
+
+    def _ai_run_on_main(self, fn, timeout=60):
+        """（連線的執行緒呼叫）把 fn 交給畫面執行緒執行，等結果回來。"""
+        if threading.current_thread() is threading.main_thread():
+            return fn()
+        box = {"done": threading.Event()}
+        self._ai_jobs.put((fn, box))
+        if not box["done"].wait(timeout):
+            from ..ai.tools import ToolError
+            raise ToolError("軟體忙碌中（畫面沒有回應），請稍後再試")
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+    def _ai_pump(self, reschedule=True):
+        if self._dead:
+            return
+        try:
+            while True:
+                fn, box = self._ai_jobs.get_nowait()
+                try:
+                    box["value"] = fn()
+                except BaseException as e:            # 例外交回連線的執行緒，變成給 AI 的錯誤訊息
+                    box["error"] = e
+                finally:
+                    box["done"].set()
+        except queue.Empty:
+            pass
+        if self._ai is not None and reschedule:
+            self.root.after(50, self._ai_pump)
+
+    def _ai_confirm(self, name, args):
+        from .ai_ui import confirm
+        return confirm(self, name, args)
+
+    def _ai_on_event(self, kind, name, args, result):
+        from ..ai.tools import describe_call, TOOLS
+        self._ai_log.append((time.time(), "拒絕" if kind == "denied" else ("修改" if TOOLS.get(name, {}).get("perm") == "write"
+                                                                         else "讀取"), describe_call(name, args), result))
+        del self._ai_log[:-200]
+        if kind == "denied":
+            self.status(f"🤖 AI 想要「{describe_call(name, args)}」：{result}", "warn")
+        try:
+            self.ai_lab.configure(text=f"🤖 AI 連線中（{self._ai_perm_label()}）· {time.strftime('%H:%M')} {name}")
+        except (tk.TclError, AttributeError):
+            pass
+        win = getattr(self, "_ai_win", None)
+        if win is not None:
+            win.refresh()
+
     # ------------------------------------------------------------------ 🧪 可疊的資料處理
     def open_pipeline(self):
         from .pipeline_ui import PipelineDialog
@@ -6500,6 +6638,9 @@ class App:
             canvas.draw()
 
     def _close(self):
+        if self._ai is not None:
+            self._ai.stop()
+            self._ai = None
         self._save_sash()
         if self._save_job is not None and self.db:      # 關閉前把還沒寫入的畫面 / 設定存好
             try:

@@ -10,10 +10,16 @@
   python -m lta run-all              執行 jobs\\ 底下所有設定檔
   python -m lta new [db]             幫一個 db 產生新的分析設定檔
   python -m lta types                列出所有分析功能
+  python -m lta mcp                  AI 連線（MCP 伺服器，給 Claude Desktop / Claude Code 啟動；軟體要開著並開啟 AI 連線）
 """
 from __future__ import annotations
 
 import sys
+
+# AI 連線（MCP stdio）：stdout 只能有 JSON，所以最先處理、不載入其他東西
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "mcp":
+    from .ai.mcp_server import main as _mcp
+    sys.exit(_mcp())
 
 # 軟體模式（開始功能表 / 桌面捷徑）：先出現載入畫面，再載入其他東西
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("app", "gui"):

@@ -249,7 +249,7 @@ def _entries(app):
             "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "labels": app.edit_labels,
             "settinglog": app.show_setting_log, "copy": app.copy_figure, "focus": app.toggle_focus,
             "rail": app.toggle_left_rail, "text": app.toggle_text,
-            "pipeline": app.open_pipeline}
+            "pipeline": app.open_pipeline, "ai": app.open_ai}
     for title, desc, kw, code in H.ACTIONS:
         if code in acts:
             out.append((f"⚙ {title}", desc, f"{title} {desc} {kw}", acts[code]))

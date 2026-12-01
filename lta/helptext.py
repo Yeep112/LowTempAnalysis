@@ -516,6 +516,8 @@ ACTIONS = [
     ("🧪 資料處理（可疊）", "平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，套用到所有分析功能",
      "pipeline 處理 平滑 smooth 背景 background 相減 微分 derivative log 正規化 normalize 對稱化 裁切 crop 前處理",
      "pipeline"),
+    ("🤖 AI 連線（MCP）", "讓 Claude 等 AI 看到軟體畫面與設定、在你允許時幫你操作並給建議；預設關閉，可以選只能看",
+     "ai claude mcp 連線 助理 智慧 自動 建議 截圖 遠端 agent chatgpt copilot", "ai"),
     ("專注模式（F11）", "藏起左欄、中欄、樣式列和文字結果，圖放到最大；也可以在圖的空白處點兩下",
      "focus 全螢幕 放大 小螢幕 筆電 看不到 專注 最大化", "focus"),
     ("左欄縮成圖示", "熟悉之後把功能清單縮成一排圖示，中間和圖有更多空間",

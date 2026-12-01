@@ -161,6 +161,10 @@ def main(out_dir, size="1366x768", scale=None):
         app._pipe_dlg.close()
         app.set_pipeline({"on": False, "steps": []})
         _wait_plot(root, app)
+        app.open_ai()                                   # 🤖 AI 連線視窗
+        _pump(root, app, 0.8)
+        shot("AI連線_視窗", full=True)
+        app._ai_win.close()
         app.toggle_focus()                             # 專注模式：圖放到最大
         _pump(root, app, 0.8)
         shot("專注模式")

@@ -466,6 +466,30 @@ def check_pipeline():
     return "單位、符號、開關、順序正確"
 
 
+def check_mcp_stdio():
+    """啟動真正的 `python -m lta mcp`，用 MCP 協定（JSON-RPC over stdio）初始化、列工具、呼叫（軟體沒開 → 說明）。"""
+    import subprocess
+    msgs = [{"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "selftest", "version": "1"}}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_state", "arguments": {}}}]
+    env = dict(os.environ, PYTHONPATH=TOOL_ROOT, PYTHONIOENCODING="utf-8")
+    from .ai import info_path
+    try:
+        os.remove(info_path())
+    except OSError:
+        pass
+    r = subprocess.run([sys.executable, "-m", "lta", "mcp"], input="".join(json.dumps(m) + "\n" for m in msgs).encode(),
+                       capture_output=True, timeout=60, env=env, cwd=TOOL_ROOT)
+    out = [json.loads(l) for l in r.stdout.decode("utf-8").splitlines() if l.strip()]
+    assert [o.get("id") for o in out] == [1, 2, 3], (out, r.stderr.decode("utf-8", "replace")[-500:])
+    assert out[0]["result"]["serverInfo"]["name"] == "lowtemp-analysis"
+    assert len(out[1]["result"]["tools"]) >= 7
+    assert out[2]["result"]["isError"] and "AI 連線" in out[2]["result"]["content"][0]["text"]
+    return f"{len(out[1]['result']['tools'])} 個工具；軟體沒開時會說明怎麼開啟"
+
+
 def run_batch(db_path, runs, rep, out):
     def go():
         from .batch.runner import run_job_file
@@ -717,6 +741,43 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_text()
             app.toggle_text()
             assert app._text_open == was
+            # AI 連線（MCP）：開啟 → 用 MCP 協定讀狀態、截圖 → 中斷（這台沒有發佈私鑰 = 只能看）
+            app.gui_settings["ai_consent"] = True
+            assert app.start_ai(), app.status_var.get()
+            import threading
+            from .ai import mcp_server as MS
+            box = {}
+
+            def mcp():
+                try:
+                    box["list"] = MS.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+                    box["state"] = MS.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                              "params": {"name": "get_state", "arguments": {}}})
+                    box["shot"] = MS.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                                             "params": {"name": "get_screenshot", "arguments": {"target": "window"}}})
+                    box["deny"] = MS.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                                             "params": {"name": "plot", "arguments": {}}})
+                except Exception as e:
+                    box["err"] = e
+            th = threading.Thread(target=mcp, daemon=True)
+            th.start()
+            t1 = time.time()
+            while th.is_alive() and time.time() - t1 < 90:
+                root.update()
+                app._ai_pump(reschedule=False)
+                time.sleep(0.02)
+            assert not th.is_alive(), "AI 連線沒有回應"
+            assert "err" not in box, box.get("err")
+            names = [t["name"] for t in box["list"]["result"]["tools"]]
+            assert "get_state" in names and "set_params" not in names, names
+            res = box["state"]["result"]
+            assert not res["isError"], res
+            assert json.loads(res["content"][0]["text"])["database"], res
+            assert any(c["type"] == "image" for c in box["shot"]["result"]["content"]), box["shot"]
+            assert box["deny"]["result"]["isError"], "不是擁有者的電腦卻可以修改"
+            app.stop_ai()
+            from .ai import read_info
+            assert read_info() is None, "中斷後連線資訊沒有刪掉"
             if sys.platform.startswith("win"):        # Ctrl+C 複製圖：剪貼簿裡要有 PNG 和 DIB
                 import ctypes
                 ok = app.copy_figure()
@@ -942,6 +1003,7 @@ def main(gui=True, log=print):
         run_analyses(db, runs, rep)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
+        rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
 
         def report():
