@@ -4541,8 +4541,21 @@ class App:
                     if prm is prms[0]:
                         w.focus_set()
                         w.select_range(0, "end")
+                        self._scroll_param_into_view(w)
             except tk.TclError:
                 pass
+
+    def _scroll_param_into_view(self, w):
+        """參數區捲到那一格（說明卡很長、螢幕很小時，標紅的格子可能在下面看不到）。"""
+        try:
+            self.root.update_idletasks()
+            body = self.param_scroll.body
+            total = max(body.winfo_height(), 1)
+            y = w.winfo_rooty() - body.winfo_rooty()
+            view = self.param_scroll.canvas.winfo_height()
+            self.param_scroll.canvas.yview_moveto(max(0.0, (y - view / 3) / total))
+        except Exception:
+            pass
 
     def _clear_bad_marks(self):
         for lab, w in getattr(self, "_param_widgets", {}).values():
