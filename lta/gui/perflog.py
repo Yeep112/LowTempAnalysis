@@ -121,4 +121,7 @@ def summarize(entries):
                      "max_s": round(vals[-1], 3)})
     rows.sort(key=lambda r: -r["median_s"] * r["count"] ** 0.5)
     stalls.sort(key=lambda e: -float(e.get("s", 0)))
-    return {"slowest": rows[:30], "stalls": stalls[:30], "total_entries": len(entries)}
+    # 每次開軟體後的第一張圖（看預先載入字型 / 數學式有沒有用）
+    firsts = [{k: e.get(k) for k in ("t", "analysis", "draw_s", "show_s", "math", "warmed")}
+              for e in entries if e.get("kind") == "plot" and e.get("first")][-10:]
+    return {"slowest": rows[:30], "stalls": stalls[:30], "first_plots": firsts, "total_entries": len(entries)}

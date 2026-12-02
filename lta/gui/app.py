@@ -774,7 +774,13 @@ class App:
         self.plot_sub.pack(fill="x")
         self.plot_hint = tk.Label(tt, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9), anchor="w",
                                   justify="left", width=1)
-        tt.bind("<Configure>", lambda e: self.plot_hint.configure(wraplength=max(e.width - T.px(6), 120)), add="+")
+        self.plot_title.configure(justify="left")
+
+        def _wrap_head(e):                                 # 長標題換成兩行（不會被切掉），提示文字也一樣
+            wl = max(e.width - T.px(6), 120)
+            self.plot_hint.configure(wraplength=wl)
+            self.plot_title.configure(wraplength=wl)
+        tt.bind("<Configure>", _wrap_head, add="+")
         Tooltip(self.plot_title, lambda: self.plot_title.cget("text"))
         self.fix_bar = tk.Frame(tt, bg=T.CARD)          # 一鍵套用解法的按鈕（出錯或筆數不夠時才出現）
         self.mode_chip = Chip(head, "")
@@ -1570,8 +1576,12 @@ class App:
         return [ax for ax in fig.axes if ax.get_subplotspec() is not None and ax.axison]
 
     def _relayout_panels(self):
-        """「上下排列」：把一列並排的子圖改成一欄（不改分析程式）。"""
-        if self.plot_style.get("layout") != ST.LAYOUTS[1]:
+        """「上下排列」：把一列並排的子圖改成一欄（不改分析程式）。
+        「左右並排」但圖的欄位太窄（左右捲動才看得完）→ 自動暫時改成上下排，拉寬後自動回到左右並排。"""
+        self._auto_stacked = False
+        self._panel_orig = None
+        layout = self.plot_style.get("layout")
+        if layout not in (ST.LAYOUTS[0], ST.LAYOUTS[1]):
             return
         prim = self._primary_axes()
         if len(prim) < 2:
@@ -1580,9 +1590,67 @@ class App:
         gs = specs[0].get_gridspec()
         if any(sp.get_gridspec() is not gs for sp in specs) or gs.nrows != 1 or gs.ncols < 2:
             return
+        if layout == ST.LAYOUTS[0]:
+            if self._fixed_size():
+                return
+            self._panel_orig = (list(zip(prim, specs)), gs.ncols)
+            if self._want_auto_stack(gs.ncols):
+                self._stack_panels(True)
+            return
+        self._stack_panels_to(prim, specs, gs)
+
+    def _stack_panels_to(self, prim, specs, gs):
         new = self.fig.add_gridspec(gs.ncols, 1, height_ratios=gs.get_width_ratios())
         for ax, sp in zip(prim, specs):
             ax.set_subplotspec(new[sp.colspan.start:sp.colspan.stop, 0])
+
+    def _want_auto_stack(self, ncols):
+        if not self.gui_settings.get("auto_stack", True):
+            return False
+        try:
+            aw = int(self.plot_host.winfo_width())
+        except (tk.TclError, TypeError, ValueError):
+            return False
+        if aw < 50:
+            return False
+        need = ncols * int(int(self.plot_style.get("panel_w", 520)) * T.PX)
+        # 有一點遲滯：改成上下排的門檻比改回來的門檻寬一點，拖分隔線時不會一直跳來跳去
+        return need > aw * (0.95 if getattr(self, "_auto_stacked", False) else 1.08)
+
+    def _stack_panels(self, on):
+        orig = getattr(self, "_panel_orig", None)
+        if not orig:
+            return
+        pairs, ncols = orig
+        if on:
+            gs = pairs[0][1].get_gridspec()
+            self._stack_panels_to([a for a, _ in pairs], [sp for _, sp in pairs], gs)
+        else:
+            for ax, sp in pairs:
+                ax.set_subplotspec(sp)
+        self._auto_stacked = bool(on)
+
+    def _check_auto_stack(self):
+        """視窗或分隔線改變大小後：該上下排就改成上下排，夠寬了就回到左右並排（不用重新計算）。"""
+        orig = getattr(self, "_panel_orig", None)
+        if not orig or self.plot_style.get("layout") != ST.LAYOUTS[0] or self._fixed_size():
+            return False
+        try:
+            if any(ax.figure is not self.fig for ax, _ in orig[0]):
+                self._panel_orig = None
+                return False
+        except Exception:
+            return False
+        want = self._want_auto_stack(orig[1])
+        if want == bool(getattr(self, "_auto_stacked", False)):
+            return False
+        self._stack_panels(want)
+        self._plot_need = self._panel_need()
+        self._relayout_next()
+        self.canvas.draw_idle()
+        if want:
+            self.status("圖的欄位太窄：多張圖暫時改成上下排（拉寬後自動回到左右並排；設定 → 可以關掉）", "info")
+        return True
 
     def _fixed_size(self):
         return self.plot_style.get("size_mode") == ST.SIZE_MODES[1]
@@ -1618,12 +1686,105 @@ class App:
             rows, cols = max(rows, gs.nrows), max(cols, gs.ncols)
         pw = int(int(self.plot_style.get("panel_w", 520)) * T.PX)       # 設定值以 100% 大小為準
         ph = int(int(self.plot_style.get("panel_h", 380)) * T.PX)
+        if getattr(self, "_auto_stacked", False):        # 自動上下排：每張大約一個畫面高，往下捲一張看一張
+            try:
+                ah = int(self.plot_host.winfo_height())
+            except (tk.TclError, TypeError, ValueError):
+                ah = ph
+            ph = max(T.px(240), min(ph, ah - 4))
         return (cols * pw if cols > 1 else 0, rows * ph if rows > 1 else 0)
 
+    # 常用的數學式軸標籤（第一次開軟體、還沒有自己的紀錄時先準備這些）
+    _MATH_DEFAULT = ("$dV/dI$ (Ω)", "$d^{2}V/dI^{2}$", "$dI/dV$ (S)", "$d^{2}I/dV^{2}$", "$dI/dV_{g}$",
+                     "$d^{2}I/dV_{g}^{2}$", "$I_{c}$ (μA)", "$B_{\\perp}$ (mT)", "$V_{g}$ (V)", "$R$ (Ω)")
+
+    def _remember_math(self):
+        """記住最近的圖用到的數學式（軸標籤、標題、色條），下次開軟體先在背景畫好。回傳這張圖有沒有數學式。"""
+        found = []
+        try:
+            for ax in self.fig.axes:
+                for t in (ax.xaxis.label, ax.yaxis.label, ax.title):
+                    txt = t.get_text()
+                    if "$" in txt and txt not in found:
+                        found.append(txt)
+        except Exception:
+            return False
+        if found:
+            old = list(self.gui_settings.get("math_recent") or [])
+            new = (found + [t for t in old if t not in found])[:24]
+            if new != old:
+                self.gui_settings["math_recent"] = new        # 跟其他設定一起存（不為了這個多寫一次檔）
+        return bool(found)
+
+    def _warm_texts(self):
+        recent = [t for t in (self.gui_settings.get("math_recent") or []) if isinstance(t, str)]
+        return (recent + [t for t in self._MATH_DEFAULT if t not in recent])[:24]
+
+    @staticmethod
+    def _warm_figure(texts, size):
+        """離螢幕畫一張小圖，把數學式解析器、中文字型、數學字型都載入一次。"""
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        fig = Figure(figsize=(3, 2))
+        FigureCanvasAgg(fig)
+        ax = fig.add_subplot(111)
+        ax.set_title("中文 溫度 1.6 K", fontsize=size)
+        ax.plot([0, 1], [0, 1], label="1.6 K (12)")
+        ax.legend()
+        for i, t in enumerate(texts):
+            try:
+                ax.text(0.02, (i % 10) / 10, t, fontsize=size)
+            except Exception:
+                pass
+        try:
+            fig.canvas.draw()
+        except Exception:                                  # 某一個寫壞的數學式 → 一個一個試，壞的跳過
+            for t in list(ax.texts):
+                t.remove()
+            for t in texts:
+                txt = ax.text(0.1, 0.5, t, fontsize=size)
+                try:
+                    fig.canvas.draw()
+                except Exception:
+                    pass
+                txt.remove()
+
     def _warm_matplotlib(self):
-        """背景先把 matplotlib 的數學式解析器、字型準備好：第一次畫有 dV/dI 這種數學式的圖時不會卡 0.5 秒以上。"""
+        """先把 matplotlib 的數學式解析器、字型準備好：第一次畫有 dV/dI 這種數學式的圖時不用等。
+        兩段：背景執行緒載入 scipy、建好數學式文法（大家共用）；
+        matplotlib 的字型快取是「每個執行緒各一份」→ 再趁畫面閒著時在主執行緒畫一張小圖（約 0.1–0.3 秒），
+        用的是你最近的圖實際出現過的數學式和目前的字級。"""
         if os.environ.get("LTA_NO_WARM"):
             return
+        texts = self._warm_texts()
+        try:
+            size = float(self.plot_style.get("xlabel", 12))
+        except (TypeError, ValueError):
+            size = 12.0
+        t_start = time.perf_counter()
+
+        def main_step(tries=0):
+            if self._dead:
+                return
+            busy = (self._compute_job is not None or self._plot_job is not None
+                    or getattr(self, "_loading", None) or getattr(self, "_drag", None))
+            if busy and tries < 20:                        # 正在算 / 畫 / 拖曳 → 晚一點再做
+                self.root.after(500, lambda: main_step(tries + 1))
+                return
+            if self.__dict__.get("_plotted_once"):         # 已經畫過圖：主執行緒的字型早就載入了
+                self._warm_done = True
+                return
+            t = time.perf_counter()
+            try:
+                self._warm_figure(texts, size)
+            except Exception:
+                pass
+            self._warm_done = True
+            try:
+                self.perf.record("warm", s=time.perf_counter() - t, what="主執行緒預先載入字型與數學式", total_s=time.perf_counter() - t_start,
+                                 n_math=len(texts))
+            except Exception:
+                pass
 
         def work():
             try:
@@ -1632,19 +1793,10 @@ class App:
             except Exception:
                 pass
             try:
-                from matplotlib.figure import Figure
-                from matplotlib.backends.backend_agg import FigureCanvasAgg
-                fig = Figure(figsize=(3, 2))
-                FigureCanvasAgg(fig)
-                ax = fig.add_subplot(111)
-                ax.set_xlabel("$dV/dI$ (Ω)  I (μA)")
-                ax.set_ylabel("$d^{2}I/dV_{g}^{2}$")
-                ax.set_title("中文 溫度 1.6 K")
-                ax.plot([0, 1], [0, 1], label="1.6 K (12)")
-                ax.legend()
-                fig.canvas.draw()
+                self._warm_figure(texts[:4], size)        # 數學式文法是共用的，在背景建好最花時間的部分
             except Exception:
                 pass
+            self._queue.put(("warm_main", main_step))     # 回到主執行緒（Tk 只能在主執行緒操作）
         threading.Thread(target=work, name="lta-warm-mpl", daemon=True).start()
 
     def _draw_now(self):
@@ -1849,6 +2001,10 @@ class App:
         self._layout_job = None
         self._guard_plot_space()
         try:
+            self._check_auto_stack()
+        except Exception:
+            pass
+        try:
             aw, ah = int(self.plot_host.winfo_width() or 0), int(self.plot_host.winfo_height() or 0)
         except (tk.TclError, TypeError, ValueError):
             return
@@ -1985,14 +2141,30 @@ class App:
         if getattr(self, "_focus", None):
             self.toggle_focus()                            # 專注模式中按樣式按鈕 → 先回到一般畫面
         rows = set(self._rows_open)
-        rows.symmetric_difference_update({key})
+        if key in rows:
+            rows.discard(key)
+        elif self._rows_exclusive():                       # 小螢幕：一次只展開一列，展開另一列時自動收起前一列
+            rows = {key}
+        else:
+            rows.add(key)
         self._set_style_rows(rows)
         self._remember_rows()
 
+    def _rows_exclusive(self):
+        v = self.gui_settings.get("rows_one_at_a_time")
+        return self._small_screen() if v is None else bool(v)
+
+    def _rows_limit(self, rows):
+        """一次只展開一列時，記住的「多列展開」只留第一列（依 樣式 → 多張圖 → 通用 的順序）。"""
+        rows = set(rows)
+        if len(rows) > 1 and self._rows_exclusive():
+            rows = {next(k for k in ("style", "size", "general") if k in rows)}
+        return rows
+
     def _toggle_style_rows(self):
-        """全部收起 / 全部展開；依功能各自記住（例如色圖展開、曲線收起）。"""
+        """全部收起 / 全部展開；依功能各自記住（例如色圖展開、曲線收起）。一次只展開一列時，展開的是「樣式」。"""
         self._rows_manual = True
-        self._set_style_rows(set() if self._rows_open else {"style", "size", "general"})
+        self._set_style_rows(set() if self._rows_open else self._rows_limit({"style", "size", "general"}))
         self._remember_rows()
 
     def _apply_style_rows_for(self, a):
@@ -2002,7 +2174,7 @@ class App:
         want = (self.gui_settings.get("style_rows_by") or {}).get(a.name)
         if want is None:
             want = self.gui_settings.get("style_rows_open", sorted(getattr(self, "_rows_open", set())))
-        want = self._rows_set(want)
+        want = self._rows_limit(self._rows_set(want))
         if want != getattr(self, "_rows_open", None):
             self._set_style_rows(want)
             self._schedule_layout() if hasattr(self, "_schedule_layout") else None
@@ -2499,7 +2671,7 @@ class App:
         opened = self.gui_settings.get("style_rows_open")
         if opened is None:
             opened = not self._small_screen()
-        self._set_style_rows(opened)
+        self._set_style_rows(self._rows_limit(self._rows_set(opened)))
 
     def _on_icons_resize(self, e):
         """那排小按鈕太窄（例如 1366×768、125%）→ 右邊幾個按鈕只顯示圖示，工具列就能和它們擠進同一行。"""
@@ -3012,6 +3184,8 @@ class App:
                         self._update_range_cells()
                         if done and self.status_var.get().endswith("背景載入中…"):
                             self.status(self.status_var.get().replace("背景載入中…", "全部載入完成"), "ok")
+                elif kind == "warm_main":
+                    self.root.after(300, data)
                 elif kind == "ai_event":
                     self._ai_on_event(*data)
                 elif kind == "status":
@@ -6472,9 +6646,13 @@ class App:
                 dt = time.time() - t_draw
                 self._draw_est[a.name] = dt if est == 0 else 0.5 * est + 0.5 * dt
                 try:
+                    math = self._remember_math()
+                    first = not self.__dict__.get("_plotted_once")
+                    self._plotted_once = True
                     self.perf.record("plot", analysis=a.name, category=self.category, n=len(items),
                                      s=time.time() - t0, show_s=dt, draw_s=self._last_draw[0],
-                                     preview=bool(self._last_draw[1]))
+                                     preview=bool(self._last_draw[1]), math=math, first=first,
+                                     warmed=bool(self.__dict__.get("_warm_done")))
                 except Exception:
                     pass
                 if self._compute_job is None:

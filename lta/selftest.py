@@ -749,6 +749,57 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._set_style_rows(keep_rows)
             root.update()
             app._rows_manual = False
+            # 小螢幕：三列一次只展開一列（展開另一列時自動收起前一列）
+            keep_rows, keep_one = set(app._rows_open), app.gui_settings.get("rows_one_at_a_time")
+            app.gui_settings["rows_one_at_a_time"] = True
+            app._set_style_rows(set())
+            app._toggle_row("style")
+            app._toggle_row("size")
+            assert app._rows_open == {"size"}, f"一次只展開一列沒有作用：{app._rows_open}"
+            app._toggle_row("size")
+            assert app._rows_open == set()
+            app.gui_settings["rows_one_at_a_time"] = False
+            app._toggle_row("style")
+            app._toggle_row("size")
+            assert app._rows_open == {"style", "size"}, app._rows_open
+            if keep_one is None:
+                app.gui_settings.pop("rows_one_at_a_time", None)
+            else:
+                app.gui_settings["rows_one_at_a_time"] = keep_one
+            app._set_style_rows(keep_rows)
+            app._rows_manual = False
+            root.update()
+            # 左右並排的多張圖：欄位太窄 → 自動上下排；夠寬 → 回到左右並排（不重新計算）
+            from .gui import style as STY
+            keep_style = dict(app.plot_style)
+            try:
+                app.plot_style["layout"] = STY.LAYOUTS[0]
+                app.plot_style["size_mode"] = STY.SIZE_MODES[0]
+                app.fig.clear()
+                gs2 = app.fig.add_gridspec(1, 2)
+                axs = [app.fig.add_subplot(gs2[0, i]) for i in range(2)]
+                for ax in axs:
+                    ax.plot([0, 1], [0, 1])
+                app.plot_style["panel_w"] = 5000
+                app._relayout_panels()
+                assert app._auto_stacked, "欄位太窄時沒有自動改成上下排"
+                assert axs[0].get_subplotspec().get_gridspec().nrows == 2
+                app.plot_style["panel_w"] = 50
+                assert app._check_auto_stack() and not app._auto_stacked, "夠寬時沒有回到左右並排"
+                assert axs[0].get_subplotspec().get_gridspec().ncols == 2
+                root.update()
+            finally:
+                app.plot_style.clear()
+                app.plot_style.update(keep_style)
+                app._panel_orig = None
+                app._auto_stacked = False
+            # 數學式預先載入：最近用過的數學式要記住；離螢幕小圖畫得出來（寫壞的數學式會跳過，不會出錯）
+            app.fig.clear()
+            ax = app.fig.add_subplot(111)
+            ax.set_xlabel("$dV/dI$ (Ω)")
+            assert app._remember_math() and "$dV/dI$ (Ω)" in app.gui_settings.get("math_recent", [])
+            app._warm_figure(app._warm_texts()[:6] + ["$\\badcommand{$"], 12)
+            app.fig.clear()
             # 小螢幕版面：專注模式、左欄縮成圖示、文字結果收起，切換後都要回得來
             left_o = app._panes_lmr[0]
             app.toggle_focus()

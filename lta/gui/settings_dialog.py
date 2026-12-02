@@ -419,6 +419,15 @@ class SettingsDialog:
         self.row_thumbs = tk.BooleanVar(value=self.app.gui_settings.get("row_thumbs", True))
         ttk.Checkbutton(f, text="滑鼠停在清單某一列時顯示那一筆的小縮圖（1D 曲線、2D 微分色圖）",
                         variable=self.row_thumbs).pack(anchor="w")
+        self.fast_preview = tk.BooleanVar(value=self.app.gui_settings.get("fast_preview", True))
+        ttk.Checkbutton(f, text="快速預覽：結構一樣的圖先用上次的排版畫出來，停下來 0.45 秒後再完整排版",
+                        variable=self.fast_preview).pack(anchor="w")
+        self.auto_stack = tk.BooleanVar(value=self.app.gui_settings.get("auto_stack", True))
+        ttk.Checkbutton(f, text="圖的欄位太窄時，左右並排的多張圖自動改成上下排（拉寬後自動回來）",
+                        variable=self.auto_stack).pack(anchor="w")
+        self.rows_one = tk.BooleanVar(value=bool(self.app._rows_exclusive()))
+        ttk.Checkbutton(f, text="樣式 / 多張圖 / 通用三列一次只展開一列（小螢幕預設打開，圖才不會被擠掉）",
+                        variable=self.rows_one).pack(anchor="w")
 
         self._h(f, "輸出", "「存圖」的解析度，以及批次分析輸出的圖檔格式。")
         grid = tk.Frame(f, bg=T.CARD)
@@ -627,6 +636,11 @@ class SettingsDialog:
             cfg["restore_view"] = bool(self.restore_view.get())
         if hasattr(self, "row_thumbs"):
             cfg["row_thumbs"] = bool(self.row_thumbs.get())
+        for key in ("fast_preview", "auto_stack"):
+            if hasattr(self, key):
+                cfg[key] = bool(getattr(self, key).get())
+        if hasattr(self, "rows_one"):
+            cfg["rows_one_at_a_time"] = bool(self.rows_one.get())
         if hasattr(self, "lite_var"):
             cfg["lite_mode"] = self.lite_var.get()
             cm = self.cache_var.get().strip()
@@ -659,6 +673,10 @@ class SettingsDialog:
         if changed_root:
             self.app._scan_dbs()
         self.app._schedule_plot(delay=50)
+        try:
+            self.app._check_auto_stack()                 # 「自動上下排」開關馬上生效
+        except Exception:
+            pass
         self.win.destroy()
         if restart:
             self.app.restart()
