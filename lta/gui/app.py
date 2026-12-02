@@ -1595,6 +1595,7 @@ class App:
         「左右並排」但圖的欄位太窄（左右捲動才看得完）→ 自動暫時改成上下排，拉寬後自動回到左右並排。"""
         self._auto_stacked = False
         self._panel_orig = None
+        self._stack_blocks = 0
         layout = self.plot_style.get("layout")
         if layout not in (ST.LAYOUTS[0], ST.LAYOUTS[1]):
             return
@@ -1603,8 +1604,9 @@ class App:
             return
         specs = [ax.get_subplotspec() for ax in prim]
         gs = specs[0].get_gridspec()
-        if any(sp.get_gridspec() is not gs for sp in specs) or gs.nrows != 1 or gs.ncols < 2:
-            return
+        if any(sp.get_gridspec() is not gs for sp in specs) or gs.ncols < 2 \
+                or any(sp.colspan.stop - sp.colspan.start > 1 for sp in specs):
+            return                                       # 有子圖橫跨好幾欄：不能拆成上下排
         if layout == ST.LAYOUTS[0]:
             if self._fixed_size():
                 return
@@ -1615,9 +1617,18 @@ class App:
         self._stack_panels_to(prim, specs, gs)
 
     def _stack_panels_to(self, prim, specs, gs):
-        new = self.fig.add_gridspec(gs.ncols, 1, height_ratios=gs.get_width_ratios())
+        """每一欄變成一塊、由上往下排（欄裡原本的上下分割照舊，例如 TLM 的「擬合 + 殘差」）。"""
+        nr, nc = gs.nrows, gs.ncols
+        if nr == 1:
+            heights = list(gs.get_width_ratios() or [1] * nc)
+        else:
+            hr = list(gs.get_height_ratios() or [1] * nr)
+            heights = [h / sum(hr) for _c in range(nc) for h in hr]
+        new = self.fig.add_gridspec(nr * nc, 1, height_ratios=heights)
         for ax, sp in zip(prim, specs):
-            ax.set_subplotspec(new[sp.colspan.start:sp.colspan.stop, 0])
+            c = sp.colspan.start
+            ax.set_subplotspec(new[c * nr + sp.rowspan.start:c * nr + sp.rowspan.stop, 0])
+        self._stack_blocks = nc
 
     def _want_auto_stack(self, ncols):
         if not self.gui_settings.get("auto_stack", True):
@@ -1643,6 +1654,7 @@ class App:
         else:
             for ax, sp in pairs:
                 ax.set_subplotspec(sp)
+            self._stack_blocks = 0
         self._auto_stacked = bool(on)
 
     def _check_auto_stack(self):
@@ -1698,7 +1710,11 @@ class App:
         rows = cols = 1
         for ax in prim:
             gs = ax.get_subplotspec().get_topmost_subplotspec().get_gridspec()
-            rows, cols = max(rows, gs.nrows), max(cols, gs.ncols)
+            hr = gs.get_height_ratios()
+            nr = 1 if hr is not None and len(set(hr)) > 1 else gs.nrows   # 上下不等高（例如擬合 + 殘差）算一列
+            rows, cols = max(rows, nr), max(cols, gs.ncols)
+        if getattr(self, "_stack_blocks", 0):              # 上下排（手動或自動）：每一欄一塊
+            rows, cols = self._stack_blocks, 1
         pw = int(int(self.plot_style.get("panel_w", 520)) * T.PX)       # 設定值以 100% 大小為準
         ph = int(int(self.plot_style.get("panel_h", 380)) * T.PX)
         if getattr(self, "_auto_stacked", False):        # 自動上下排：每張大約一個畫面高，往下捲一張看一張

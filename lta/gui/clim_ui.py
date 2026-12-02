@@ -143,7 +143,11 @@ class ClimDialog:
         self.meshes = color_meshes(self.app.fig)
         names = []
         for k, m in enumerate(self.meshes):
-            lab = str(m.lta_grid[3] or f"色圖 {k + 1}")
+            try:
+                from ..core.measurement import plain
+                lab = plain(str(m.lta_grid[3] or f"色圖 {k + 1}"))
+            except Exception:
+                lab = str(m.lta_grid[3] or f"色圖 {k + 1}").replace("$", "")
             names.append(f"{k + 1}. {lab}"[:60])
         self.which_cb.configure(values=names)
         if not self.meshes:
