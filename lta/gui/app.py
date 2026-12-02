@@ -1859,7 +1859,8 @@ class App:
             W, H = nw, nh                       # 固定大小：不拉伸、不壓縮，放不下就捲動
         else:
             # 填滿視窗，但不小於最小尺寸（視窗很矮時改成捲動，不把圖壓扁）
-            W, H = max(aw, nw, T.px(420)), max(ah, nh, T.px(300))
+            # 最小寬度不能太大：1366×768、125% 時圖的欄只有約 465 px，舊的 525 px 下限會讓右邊（圖例）被切到要捲動才看得到
+            W, H = max(aw, nw, T.px(320)), max(ah, nh, T.px(300))
         self.plot_host.itemconfigure(self._plot_win, width=W, height=H)
         self.plot_host.configure(scrollregion=(0, 0, W, H))
         for sb, need, kw in ((self._hscroll, W > aw, dict(row=1, column=0, sticky="ew")),
