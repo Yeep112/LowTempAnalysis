@@ -296,6 +296,21 @@ def t_add_note(ctx, args):
                  + (f"，附圖 {n['image']}" if n.get("image") else "") + f"；也存在 {md}；使用者可以 Ctrl+Z 復原")]
 
 
+def t_perf_log(ctx, args):
+    """效能紀錄：平常操作哪一步最慢、畫面卡住的時候在做什麼（只存在使用者電腦上）。"""
+    from ..gui.perflog import summarize
+    limit = max(50, min(int(args.get("limit") or 2000), 2000))
+
+    def go():
+        entries = ctx.app.perf.load(limit)
+        out = summarize(entries)
+        out["recent"] = entries[-int(args.get("recent") or 25):]
+        out["note"] = ("kind：plot = 畫圖（s = 從開始畫到完成，含讀檔與計算；draw_s = 畫到畫面上；preview = 用了快速預覽）、"
+                       "panel = 換功能時的參數區（cached = 用了建好的）、open_db、startup、stall = 畫面卡住（during = 當時在做什麼）")
+        return out
+    return [text(ctx.main(go))]
+
+
 # ---------------------------------------------------------------------------- 只有擁有者的電腦
 def t_ci_status(ctx, args):
     """pending 分支（還沒發佈的更新）和 GitHub 上 Windows / Mac 測試的結果。只讀，不會發佈。"""
@@ -596,6 +611,11 @@ TOOLS = {
         "source": {"type": "string", "description": "你是誰（例如 Claude），會顯示在筆記上"}}, ["text"]),
         description="把分析建議寫進這個資料庫的「📝 分析筆記」，會記下當時的功能、選取的 run、資料處理，可以附圖；"
                     "筆記跟著資料庫保存（也寫成 Markdown 檔放在樣品資料夾）。"),
+    "get_perf_log": dict(perm="read", run=t_perf_log, schema=_obj({
+        "limit": {"type": "integer", "description": "最多讀幾筆紀錄（預設 2000）"},
+        "recent": {"type": "integer", "description": "另外列出最近幾筆原始紀錄（預設 25）"}}),
+        description="讀效能紀錄：使用者平常操作哪一步最慢（畫圖、換功能、開資料庫）和畫面卡住的時候在做什麼。"
+                    "只記功能名稱、筆數、秒數，存在使用者電腦上。用來找要優化的地方。"),
     "get_ci_status": dict(perm="owner", run=t_ci_status, schema=_obj(),
                           description="（只有擁有者的電腦）讀待發佈的更新（pending）與 GitHub 上 Windows / Mac 測試結果。"
                                       "只能讀，AI 不能發佈。"),

@@ -195,6 +195,12 @@ class App:
         self._loading_params = False
         self.result = None
         self.last_items = []
+        from .perflog import PerfLog
+        self.perf = PerfLog(root)             # 效能紀錄（只存在這台電腦；AI 連線可以讀）
+        self._t_init = time.time()
+        self._layout_saved = None             # 排版凍結（_freeze_layout）時存的排版引擎
+        self._layout_memo = {}                # 圖的結構 → 上次完整排版的子圖位置（快速預覽用）
+        self._last_draw = (0.0, False)
         self._pipeline = PL.normalize(None)   # 還沒開資料庫時也要有（AI 讀狀態會用到）
         self._notes = []
         self._ai = None                 # AI 連線（lta/ai/bridge.py）；None = 關閉
@@ -249,7 +255,11 @@ class App:
         root.minsize(1200, 720)
         root.configure(bg=T.BG)
         self._build()
-        self._load_feature_list()
+        if restore:
+            self._load_feature_list()
+        else:
+            # 左欄的功能卡、參數區（含說明卡）在視窗出現之後才補上：先讓使用者看到畫面（啟動快約 0.5 秒）
+            root.after(1, self._load_feature_list)
         self._welcome()
         root.after(200, self._poll_queue)
         root.after(10000, self._auto_update)
@@ -939,7 +949,7 @@ class App:
             self._set_style_rows(set())
             if self._text_open:
                 self._set_text_open(False, save=False)
-            self._focus_btn.configure(text="⛶ 離開專注 (Esc)")
+            self._set_icon_text("focus", "⛶ 離開專注 (Esc)", "⛶ Esc")
             self._icon_row.after_idle(self._icon_row.reflow)
             self.status("專注模式：F11 或 Esc 回到原本的畫面；樣式按鈕還是可以用", "ok")
         else:
@@ -961,7 +971,7 @@ class App:
             self._set_style_rows(st["rows"])
             if st["text"]:
                 self._set_text_open(True, save=False)
-            self._focus_btn.configure(text="⛶ 專注")
+            self._set_icon_text("focus", "⛶ 專注", "⛶")
             self._icon_row.after_idle(self._icon_row.reflow)
             self.status("已離開專注模式", "ok")
         self._schedule_layout()
@@ -996,6 +1006,8 @@ class App:
         if self.gui_settings.get("left_rail") and not self._left_rail:
             self._set_left_rail(True)
         self.root.after(2600, self._guard_plot_space)   # 視窗排好之後檢查一次：圖太矮就先收起樣式列
+        if not os.environ.get("LTA_SELFTEST"):
+            self.root.after(3000, self.perf.start_watchdog)  # 啟動完才開始偵測「畫面卡住」
         if (self.gui_settings.get("ai_enabled") and self.gui_settings.get("ai_consent")
                 and not os.environ.get("LTA_SELFTEST") and self._ai is None):
             self.start_ai()                            # 上次關掉軟體時 AI 連線是開的 → 照樣開（狀態列看得到）
@@ -1644,8 +1656,26 @@ class App:
                     FigureCanvasTkAgg.resize(c, type("E", (), {"width": ww, "height": hh})())
         except Exception:
             pass
-        self._relayout_next()                            # 這次要排版；畫完自動凍結（之後的互動不再重算排版）
-        c.draw()
+        t = time.perf_counter()
+        memo = self._layout_memo_get()
+        if memo is not None:
+            # 快速預覽：圖的結構和上一張一樣（同樣幾張子圖、色條、同樣大小）→ 先用上次算好的位置直接畫（快 5–10 倍），
+            # 停下來 0.45 秒後再完整排版一次（連續按 ↓ 換下一筆時只有最後一張會完整排版）
+            self._relayout_next()
+            self._freeze_layout()
+            self._freeze_after_draw = False
+            for ax, pos in zip(self.fig.axes, memo):
+                try:
+                    ax.set_position(pos)
+                except Exception:
+                    pass
+            c.draw()
+            self._schedule_relayout(450)
+            self._last_draw = (time.perf_counter() - t, True)
+        else:
+            self._relayout_next()                        # 這次要排版；畫完自動凍結（之後的互動不再重算排版）
+            c.draw()
+            self._last_draw = (time.perf_counter() - t, False)
         self._cancel_idle_draw()
 
     # ---- 排版只在需要時算：畫完就凍結，縮放、拖曳、滑鼠提示、隱藏圖例都不用重算整張圖的排版
@@ -1675,8 +1705,50 @@ class App:
             self._freeze_after_draw = False
             try:
                 self._freeze_layout()
+                if self._layout_saved is not None:        # 剛完整排版過 → 記住位置，下一張同樣結構的圖可以先用
+                    key = self._layout_key()
+                    if key is not None:
+                        memo = self.__dict__.setdefault("_layout_memo", {})
+                        memo[key] = [ax.get_position().frozen() for ax in self.fig.axes]
+                        while len(memo) > 40:
+                            memo.pop(next(iter(memo)))
             except Exception:
                 self._layout_saved = None
+
+    def _layout_key(self):
+        """圖的「結構」：子圖的種類與數量、有沒有圖例、畫布大小。一樣的話排版結果幾乎一樣。"""
+        from matplotlib.layout_engine import ConstrainedLayoutEngine
+        fig = self.fig
+        axes = fig.axes
+        if not axes:
+            return None
+        eng = getattr(self, "_layout_saved", None) or fig.get_layout_engine()
+        if not isinstance(eng, ConstrainedLayoutEngine):
+            return None                                   # 只有 constrained 排版的圖才用快速預覽
+        try:
+            size = tuple(int(round(v)) for v in (fig.get_size_inches() * fig.dpi))
+            sig = tuple((type(ax).__name__, ax.get_legend() is not None, bool(ax.get_title()),
+                         bool(ax.get_xlabel()), bool(ax.get_ylabel())) for ax in axes)
+            return size, sig, len(fig.legends), bool(getattr(fig, "_suptitle", None))
+        except Exception:
+            return None
+
+    def _layout_memo_get(self):
+        if os.environ.get("LTA_NO_PREVIEW") or not self.gui_settings.get("fast_preview", True):
+            return None
+        memo = getattr(self, "_layout_memo", None)
+        if not memo:
+            return None
+        from matplotlib.layout_engine import ConstrainedLayoutEngine
+        eng = self.fig.get_layout_engine()
+        if not isinstance(eng, ConstrainedLayoutEngine) and eng is not getattr(self, "_layout_hold", None):
+            return None
+        if eng is getattr(self, "_layout_hold", None) and not isinstance(getattr(self, "_layout_saved", None),
+                                                                         ConstrainedLayoutEngine):
+            return None
+        key = self._layout_key()
+        pos = memo.get(key) if key is not None else None
+        return pos if pos is not None and len(pos) == len(self.fig.axes) else None
 
     def _schedule_relayout(self, delay=400):
         """縮放 / 平移停下來之後才重排一次（刻度字變長時不會壓到軸標籤）。"""
@@ -2238,12 +2310,19 @@ class App:
         b = ttk.Button(g, text="✎ 標籤", style="Small.TButton", command=self.edit_labels)
         b.pack(side="left", padx=(0, 4))
         Tooltip(b, "標題、軸標籤與每張子圖的範圍（也可以直接在圖上的字點兩下改名）")
+        self._icon_btns = {"labels": b}
         b = ttk.Button(g, text="⧉ 複製圖", style="Small.TButton", command=self.copy_figure)
         b.pack(side="left", padx=(0, 4))
+        self._icon_btns["copy"] = b
         Tooltip(b, "Ctrl+C：把目前的圖複製到剪貼簿（PNG，依「存圖大小」與 dpi），直接到 PowerPoint / Word 按 Ctrl+V。"
                    "Ctrl+Shift+C：複製向量圖（Windows / Linux 是 SVG，Mac 是 PDF），放大不會糊")
         self._focus_btn = ttk.Button(g, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
         self._focus_btn.pack(side="left")
+        self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn)
+        self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
+                            "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝")}
+        self._icons_compact = False
+        icons.bind("<Configure>", self._on_icons_resize, add="+")
         Tooltip(self._focus_btn, "專注模式（F11，或在圖的空白處點兩下）：暫時藏起左欄、中欄、樣式列和文字結果，"
                                  "圖放到最大；再按一次 F11 或 Esc 回來")
 
@@ -2395,6 +2474,29 @@ class App:
         if opened is None:
             opened = not self._small_screen()
         self._set_style_rows(opened)
+
+    def _on_icons_resize(self, e):
+        """那排小按鈕太窄（例如 1366×768、125%）→ 右邊幾個按鈕只顯示圖示，工具列就能和它們擠進同一行。"""
+        compact = e.width < T.px(640)
+        if compact != self._icons_compact:
+            self._icons_compact = compact
+            for key in self._icon_texts:
+                self._apply_icon_text(key)
+            self._icon_row.after_idle(self._icon_row.reflow)
+
+    def _set_icon_text(self, key, full, short):
+        self._icon_texts[key] = (full, short)
+        self._apply_icon_text(key)
+
+    def _apply_icon_text(self, key):
+        b = getattr(self, "_icon_btns", {}).get(key)
+        if b is None:
+            return
+        full, short = self._icon_texts[key]
+        try:
+            b.configure(text=short if self._icons_compact else full)
+        except tk.TclError:
+            pass
 
     def _small_screen(self):
         """螢幕矮（例如 1366×768 加上 125% 縮放）→ 預設把樣式列、文字結果收起來。"""
@@ -2550,6 +2652,8 @@ class App:
             return
         self._open_gen = getattr(self, "_open_gen", 0) + 1
         og = self._open_gen
+        self._open_t = time.time()
+        self.perf.action = "開資料庫"
         if sync or cache is not None:
             try:
                 db = QDB(path)
@@ -2591,6 +2695,13 @@ class App:
     def _finish_open(self, db, runs, cache=None):
         self.root.config(cursor="")
         self._set_busy(None)
+        try:
+            if not getattr(self, "_startup_logged", False):
+                self._startup_logged = True
+                self.perf.record("startup", s=time.time() - self._t_init, runs=len(runs))
+            self.perf.record("open_db", s=time.time() - getattr(self, "_open_t", time.time()), runs=len(runs))
+        except Exception:
+            pass
         if self.db is not None:                          # 換資料庫前先把舊的存好（含 Ctrl+Z 紀錄）
             if self._save_job is not None:
                 self.root.after_cancel(self._save_job)
@@ -3682,7 +3793,20 @@ class App:
         self._schedule_plot(20)                         # 點功能是一次動作：馬上畫（以前等 0.3 秒）
 
     def _build_params(self):
+        t = time.perf_counter()
         a = self.current[self.category]
+        self.perf.action = f"換功能：{a.name}"
+        try:
+            return self._build_params_inner(a)
+        finally:
+            try:
+                self.perf.record("panel", analysis=a.name, s=time.perf_counter() - t,
+                                 cached=bool(getattr(self, "_panel_hit", False)))
+            except Exception:
+                pass
+
+    def _build_params_inner(self, a):
+        self._panel_hit = False
         self.prm_icon.configure(text=a.icon)
         self.prm_title.configure(text=T.cjk_wrap(a.title(self.probe)))
         self._refresh_range_row(a)
@@ -3713,6 +3837,7 @@ class App:
         ent = cache.pop(store, None)
         if ent is not None and ent["key"] == key and ent["box"].winfo_exists() not in (0, False):
             cache[store] = ent                                   # 放到最後（最近用過）
+            self._panel_hit = True
             self.param_frame = ent["box"]
             self._param_widgets, self._text_boxes = ent["widgets"], ent["text_boxes"]
             self._wrap_labels, self.item_tree, self._param_conds = ent["wrap"], ent["item_tree"], conds
@@ -5652,6 +5777,7 @@ class App:
             return
         a = self.current[self.category]
         sel_ids = [r.run_id for r in self._selected_infos()]
+        self.perf.action = f"畫圖：{a.name}（{len(sel_ids)} 筆）"
         self.cache.pin(sel_ids)                        # 選取中的 run 不會被快取丟掉
         missing = [rid for rid in sel_ids if rid not in self.cache]
         if missing:
@@ -6309,6 +6435,12 @@ class App:
             if not partial:
                 dt = time.time() - t_draw
                 self._draw_est[a.name] = dt if est == 0 else 0.5 * est + 0.5 * dt
+                try:
+                    self.perf.record("plot", analysis=a.name, category=self.category, n=len(items),
+                                     s=time.time() - t0, show_s=dt, draw_s=self._last_draw[0],
+                                     preview=bool(self._last_draw[1]))
+                except Exception:
+                    pass
                 if self._compute_job is None:
                     self._draw_done()
 
@@ -6702,7 +6834,7 @@ class App:
         if btn is not None:
             try:
                 n = len(getattr(self, "_notes", []))
-                btn.configure(text=f"📝 筆記（{n}）" if n else "📝 筆記")
+                self._set_icon_text("notes", f"📝 筆記（{n}）" if n else "📝 筆記", f"📝{n}" if n else "📝")
                 self._icon_row.after_idle(self._icon_row.reflow)
             except tk.TclError:
                 pass
@@ -6779,7 +6911,7 @@ class App:
                 chip.pack_forget()
             btn = getattr(self, "_pipe_btn", None)
             if btn is not None:
-                btn.configure(text="🧪 資料處理 •" if steps else "🧪 資料處理")
+                self._set_icon_text("pipe", "🧪 資料處理 •" if steps else "🧪 資料處理", "🧪•" if steps else "🧪")
                 self._icon_row.after_idle(self._icon_row.reflow)
         except tk.TclError:
             pass
@@ -7062,6 +7194,10 @@ class App:
             canvas.draw()
 
     def _close(self):
+        try:
+            self.perf.flush()
+        except Exception:
+            pass
         if self._ai is not None:
             self._ai.stop()
             self._ai = None

@@ -155,6 +155,24 @@ class AIPanel:
         log.configure(state="disabled")
         log.see("end")
         log.pack(fill="x", pady=(0, 6), **pad)
+        # ---- 效能紀錄
+        from .perflog import summarize
+        try:
+            summ = summarize(app.perf.load())
+        except Exception:
+            summ = {"slowest": [], "stalls": [], "total_entries": 0}
+        lab("效能紀錄（只存在這台電腦，AI 連線可以讀來找卡頓）", font=T.font(10, "bold"), pady=(10, 2))
+        pr = tk.Frame(body, bg=T.CARD)
+        pr.pack(fill="x", **pad)
+        top = summ["slowest"][:3]
+        txt = f"{summ['total_entries']} 筆紀錄；畫面卡住 {len(summ['stalls'])} 次"
+        if top:
+            txt += "；最常慢的：" + "、".join(f"{r['name'] or r['kind']}（{r['median_s']:.2f} s × {r['count']}）"
+                                          for r in top)
+        tk.Label(pr, text=txt, bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", anchor="w",
+                 wraplength=T.px(540)).pack(side="left", fill="x", expand=True)
+        ttk.Button(pr, text="清除", style="Small.TButton",
+                   command=lambda: (app.perf.clear(), self.refresh())).pack(side="right")
         bot = tk.Frame(body, bg=T.CARD)
         bot.pack(fill="x", pady=(4, 14), **pad)
         ttk.Button(bot, text="關閉", style="Small.TButton", command=self.close).pack(side="right")

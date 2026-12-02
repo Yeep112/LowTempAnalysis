@@ -769,6 +769,10 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_text()
             app.toggle_text()
             assert app._text_open == was
+            # 效能紀錄：畫過的圖要有紀錄（給 AI 連線的 get_perf_log 用）
+            assert any(e.get("kind") == "plot" for e in app.perf.recent), "效能紀錄沒有畫圖的紀錄"
+            from .gui.perflog import summarize
+            assert summarize(app.perf.recent)["slowest"], "效能紀錄整理不出結果"
             # 📝 分析筆記：新增（附圖）→ Markdown 檔 → Ctrl+Z 拿掉 → Ctrl+Y 放回
             n0 = len(app._notes)
             note = app.add_note("自我測試的筆記", author="AI", title="測試", attach_figure=True, source="selftest")
