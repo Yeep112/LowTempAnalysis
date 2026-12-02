@@ -490,12 +490,25 @@ class HelpCenter:
         self.entries = self._build_entries()
         self.shown = []
         self._img_jobs = {}
+        self._pages, self._page_labels = {}, {}
         self.q.trace_add("write", lambda *a: self._fill())
         self.lb.bind("<<ListboxSelect>>", lambda e: self._on_pick())
         ent.bind("<Down>", lambda e: (self.lb.focus_set(), "break")[1])
         win.bind("<Escape>", lambda e: win.destroy())
         self._fill()
-        self.open(start or ("intro", None))
+        self._pf = tk.Frame(self.page.body, bg=T.CARD)       # 視窗先出來，說明頁下一刻才畫（不會覺得按了沒反應）
+        tk.Label(self._pf, text="載入中…", bg=T.CARD, fg=T.FAINT, font=T.font(10)).pack(anchor="w")
+        self._pf.pack(fill="both", expand=True)
+        self._labels = []
+        first = start or ("intro", None)
+
+        def show_first():
+            try:
+                self._pf.destroy()
+                self.open(first)
+            except tk.TclError:
+                pass
+        win.after(15, show_first)
         ent.focus_set()
 
     # ---- 目錄
@@ -547,10 +560,15 @@ class HelpCenter:
 
     # ---- 說明頁
     def _clear(self):
-        for w in self.page.body.winfo_children():
-            w.destroy()
+        """每一頁是自己的框：看過的頁留著（切回來直接顯示，不用重建）。"""
+        for pf in self._pages.values():
+            pf.pack_forget()
+        self._pf = tk.Frame(self.page.body, bg=T.CARD)
+        self._pf.pack(fill="both", expand=True)
         self._labels = []
-        self.page.body.bind("<Configure>", self._rewrap, add="+")
+        if not getattr(self, "_bound", False):
+            self.page.body.bind("<Configure>", self._rewrap, add="+")
+            self._bound = True
 
     def _rewrap(self, e=None):
         w = max(self.page.canvas.winfo_width() - T.px(30), T.px(260))
@@ -561,7 +579,7 @@ class HelpCenter:
                 pass
 
     def _lab(self, text, fg=None, font=None, pady=(0, 2), padx=0):
-        w = tk.Label(self.page.body, text=text, bg=T.CARD, fg=fg or T.TEXT, font=font or T.font(10),
+        w = tk.Label(self._pf, text=text, bg=T.CARD, fg=fg or T.TEXT, font=font or T.font(10),
                      justify="left", anchor="w", wraplength=T.px(560))
         w.pack(anchor="w", fill="x", pady=pady, padx=padx)
         self._labels.append(w)
@@ -571,7 +589,7 @@ class HelpCenter:
         return self._lab(text, fg=self.acc["text"], font=T.font(11, "bold"), pady=(12, 3))
 
     def _link(self, text, cmd):
-        w = tk.Label(self.page.body, text=text, bg=T.CARD, fg=self.acc["text"], cursor="hand2",
+        w = tk.Label(self._pf, text=text, bg=T.CARD, fg=self.acc["text"], cursor="hand2",
                      font=T.font(10, "underline"), anchor="w")
         w.pack(anchor="w", pady=2)
         w.bind("<Button-1>", lambda e: cmd())
@@ -579,11 +597,25 @@ class HelpCenter:
 
     def open(self, target):
         kind, arg = target
-        self._clear()
-        try:
-            getattr(self, f"_page_{kind}")(arg)
-        except Exception as e:
-            self._lab(f"這一頁畫不出來：{e}", fg=T.MUTED)
+        key = (kind, arg)
+        if key in self._pages:
+            for pf in self._pages.values():
+                pf.pack_forget()
+            self._pf = self._pages[key]
+            self._labels = self._page_labels.get(key, [])
+            self._pf.pack(fill="both", expand=True)
+        else:
+            self._clear()
+            try:
+                getattr(self, f"_page_{kind}")(arg)
+            except Exception as e:
+                self._lab(f"這一頁畫不出來：{e}", fg=T.MUTED)
+            self._pages[key] = self._pf
+            self._page_labels[key] = self._labels
+            if len(self._pages) > 15:                    # 最多留 15 頁
+                old = next(k for k in self._pages if k != key)
+                self._pages.pop(old).destroy()
+                self._page_labels.pop(old, None)
         self.page.to_top()
         self.win.after(50, self._rewrap)
 
@@ -602,7 +634,7 @@ class HelpCenter:
         for k, (title, text, _a) in enumerate(H.FLOWS[name]):
             self._head(f"第 {k + 1} 步：{title}")
             self._lab(text)
-        ttk.Button(self.page.body, text="▶ 開始這個流程（小視窗會一步一步帶著做）", style="Accent.TButton",
+        ttk.Button(self._pf, text="▶ 開始這個流程（小視窗會一步一步帶著做）", style="Accent.TButton",
                    command=lambda: (self.win.destroy(), FlowGuide(self.app, name))).pack(anchor="w", pady=12)
 
     def _page_feature(self, name):
@@ -616,7 +648,7 @@ class HelpCenter:
                       fg=T.MUTED, font=T.font(9))
         self._lab(f"{a.category} · {a.group}　適用：{a.modes_text}；{a.conditions_text}"
                   + ("" if a.multi else "　（一次分析一筆）"), fg=T.MUTED, font=T.font(9))
-        ttk.Button(self.page.body, text="→ 前往這個功能", style="Accent.TButton",
+        ttk.Button(self._pf, text="→ 前往這個功能", style="Accent.TButton",
                    command=lambda: (goto_feature(app, name), self.win.lift())).pack(anchor="w", pady=(6, 2))
         if f:
             self._head("什麼時候用")
@@ -651,7 +683,7 @@ class HelpCenter:
 
     def _example(self, name):
         from . import examples as EX
-        holder = tk.Frame(self.page.body, bg=T.CARD)
+        holder = tk.Frame(self._pf, bg=T.CARD)
         holder.pack(anchor="w", pady=4)
         hit = EX.cached(name)
         if hit:

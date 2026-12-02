@@ -699,7 +699,8 @@ class App:
         self.help_lab.pack(fill="x", pady=(2, 4))
         self.param_scroll = ScrollFrame(prm)
         self.param_scroll.pack(fill="both", expand=True)
-        self.param_frame = self.param_scroll.body
+        self._param_root = self.param_scroll.body          # 每個功能的參數區是這裡面的一個框（建過的留著）
+        self.param_frame = self._param_root
         self._wrap_labels = []
 
         def rewrap_params(e):
@@ -708,7 +709,7 @@ class App:
                     lab.configure(wraplength=max(e.width - T.px(12), T.px(160)))
                 except tk.TclError:
                     pass
-        self.param_frame.bind("<Configure>", rewrap_params, add="+")
+        self._param_root.bind("<Configure>", rewrap_params, add="+")
         prm.bind("<Configure>", lambda e: (self.help_lab.configure(wraplength=max(e.width - T.px(16), 120)),
                                           self.prm_title.configure(wraplength=max(e.width - T.px(140), 100))),
                  add="+")
@@ -767,6 +768,7 @@ class App:
         self.mode_chip.pack(side="right", padx=(6, 0))
         self.n_chip = Chip(head, "")
         self.n_chip.pack(side="right")
+        self._plot_head = head
         self.proc_chip = Chip(head, "", cursor="hand2")      # 有資料處理時才出現，點一下打開設定
         self.proc_chip.bind("<Button-1>", lambda e: self.open_pipeline())
         Tooltip(self.proc_chip, lambda: "這張圖用的是處理過的資料：" +
@@ -815,7 +817,7 @@ class App:
         w.bind("<Button-4>", lambda e: self._plot_wheel(e, delta=120), add="+")
         w.bind("<Button-5>", lambda e: self._plot_wheel(e, delta=-120), add="+")
         install_ctrl_zoom(self.canvas, lambda: getattr(self, "toolbar", None))
-        self.toolbar = FitToolbar(self.canvas, figf, self._fit_view, pack_toolbar=False)
+        self.toolbar = FitToolbar(self.canvas, self._tb_group, self._fit_view, pack_toolbar=False)
         tb_bg = T.CARD if not T.DARK else "#e5e7eb"
         try:
             self.toolbar.configure(background=tb_bg)
@@ -824,16 +826,29 @@ class App:
         except Exception:
             pass
         self.toolbar.update()
-        self.toolbar.pack(side="top", fill="x")
+        try:                                                # 座標文字不用（滑鼠移到線上會顯示數值）；留著會把這排撐寬
+            self.toolbar._message_label.pack_forget()
+        except Exception:
+            pass
+        self.toolbar.pack(side="left")
+        Tooltip(self.toolbar, "🏠 回到原本的範圍　← → 上一個 / 下一個範圍　✥ 拖曳平移　🔍 框選放大　☰ 邊界　💾 存圖")
         # 畫圖進度：圖上方一條細的進度條（平常是空白，不會讓圖跳動）＋工具列右邊的文字
         self.draw_bar = tk.Canvas(figf, height=T.px(4), bg=T.CARD, highlightthickness=0, bd=0)
         self.draw_bar.pack(side="top", fill="x")
-        self.draw_lab = tk.Label(self.toolbar, text="", bg=tb_bg, fg=T.ACCENTS["1D"]["text"], font=T.font(9, "bold"))
-        self.draw_lab.pack(side="right", padx=8)
+        self.draw_lab = tk.Label(self._plot_head, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"],
+                                 font=T.font(9, "bold"))
+        self.draw_lab.pack(side="right", padx=(6, 0))
         self._draw_anim = None
         self._draw_on = False
         host.pack(side="top", fill="both", expand=True)
         self.hover = Hover(self.canvas)
+        self.canvas.mpl_connect("draw_event", self._on_draw_event)
+        self.canvas.mpl_connect("resize_event", lambda e: self._relayout_next())
+        self.canvas.mpl_connect("button_release_event",
+                                lambda e: self._schedule_relayout() if str(getattr(self.toolbar, "mode", "")) else None)
+        self.canvas.get_tk_widget().bind("<Control-MouseWheel>", lambda e: self._schedule_relayout(), add="+")
+        self.canvas.get_tk_widget().bind("<Control-Button-4>", lambda e: self._schedule_relayout(), add="+")
+        self.canvas.get_tk_widget().bind("<Control-Button-5>", lambda e: self._schedule_relayout(), add="+")
         self.canvas.mpl_connect("button_press_event", self._drag_press)
         self.canvas.mpl_connect("motion_notify_event", self._drag_motion)
         self.canvas.mpl_connect("button_release_event", self._drag_release)
@@ -1468,6 +1483,7 @@ class App:
             if idx is not None and "pos" in d:
                 ov.setdefault("legend", {})[idx] = [round(v, 4) for v in d["pos"]]
                 self._save_per_run()
+            self._relayout_next()
             self.canvas.draw_idle()
             self.status("圖例已移動（會記住位置；✎ 標題與軸標籤 → 圖例回到原位）", "ok")
             return
@@ -1491,6 +1507,7 @@ class App:
         self._last_leg_toggle = (time.time(), idx, label, d["ax"])        # 點兩下改名時把第一下的隱藏還原
         self._apply_hidden(d["ax"], hidden)
         self._save_per_run()
+        self._relayout_next()
         self.canvas.draw_idle()
         self.status(f"「{label}」{'已隱藏' if label in hidden else '已顯示'}（再點一下圖例可切換；點兩下可以改名）", "ok")
 
@@ -1627,8 +1644,56 @@ class App:
                     FigureCanvasTkAgg.resize(c, type("E", (), {"width": ww, "height": hh})())
         except Exception:
             pass
+        self._relayout_next()                            # 這次要排版；畫完自動凍結（之後的互動不再重算排版）
         c.draw()
         self._cancel_idle_draw()
+
+    # ---- 排版只在需要時算：畫完就凍結，縮放、拖曳、滑鼠提示、隱藏圖例都不用重算整張圖的排版
+    def _freeze_layout(self):
+        from matplotlib.layout_engine import ConstrainedLayoutEngine, TightLayoutEngine
+        fig = self.fig
+        eng = fig.get_layout_engine()
+        if isinstance(eng, (ConstrainedLayoutEngine, TightLayoutEngine)):
+            fig.set_layout_engine("none")
+            self._layout_saved, self._layout_hold = eng, fig.get_layout_engine()
+
+    def _relayout_next(self):
+        """下一次重畫要重新排版（換圖、改大小、改字、改標籤、點擊）；畫完會再凍結。"""
+        fig = self.fig
+        saved = getattr(self, "_layout_saved", None)
+        if saved is not None:
+            if fig.get_layout_engine() is getattr(self, "_layout_hold", None):
+                try:
+                    fig.set_layout_engine(saved)
+                except Exception:
+                    pass
+            self._layout_saved = None
+        self._freeze_after_draw = True
+
+    def _on_draw_event(self, event):
+        if getattr(self, "_freeze_after_draw", False) and getattr(event, "canvas", None) is self.canvas:
+            self._freeze_after_draw = False
+            try:
+                self._freeze_layout()
+            except Exception:
+                self._layout_saved = None
+
+    def _schedule_relayout(self, delay=400):
+        """縮放 / 平移停下來之後才重排一次（刻度字變長時不會壓到軸標籤）。"""
+        job = getattr(self, "_relayout_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+
+        def go():
+            self._relayout_job = None
+            if self._dead or getattr(self, "_drag", None):
+                return
+            self._relayout_next()
+            self.canvas.draw_idle()
+        self._relayout_job = self.root.after(delay, go)
 
     def _cancel_idle_draw(self):
         c = self.canvas
@@ -1745,6 +1810,8 @@ class App:
             if ax in fig.axes:
                 ax.set_xlim(xl)
                 ax.set_ylim(yl)
+        if fig is self.fig:
+            self._relayout_next()
         canvas.draw_idle()
         try:
             toolbar.update()
@@ -2166,6 +2233,7 @@ class App:
                                  "也存成 Markdown 檔放在樣品資料夾")
         Tooltip(self._pipe_btn, "可疊的資料處理：平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，"
                                 "套用到所有分析功能；依資料庫記住")
+        self._tb_group = icons.group()                    # matplotlib 的工具列（🏠←→✥🔍💾）也放在這一排，圖多一行高度
         g = icons.group(right=True)
         b = ttk.Button(g, text="✎ 標籤", style="Small.TButton", command=self.edit_labels)
         b.pack(side="left", padx=(0, 4))
@@ -2377,6 +2445,7 @@ class App:
             ST.apply_style(self.fig, self.plot_style)
             self._plot_need = self._panel_need()
             self._layout_plot()
+            self._relayout_next()
             self.canvas.draw_idle()
 
     def _reset_style(self):
@@ -3613,8 +3682,6 @@ class App:
         self._schedule_plot(20)                         # 點功能是一次動作：馬上畫（以前等 0.3 秒）
 
     def _build_params(self):
-        for w in self.param_frame.winfo_children():
-            w.destroy()
         a = self.current[self.category]
         self.prm_icon.configure(text=a.icon)
         self.prm_title.configure(text=T.cjk_wrap(a.title(self.probe)))
@@ -3633,14 +3700,50 @@ class App:
             self.help_lab.pack(fill="x", pady=(2, 4), before=self.param_scroll)
         store = a.store_key
         from .. import helptext as H
+        inline_tips = bool(self.gui_settings.get("tips_inline", False))
+        conds = self._active_conditions()
+        general = self._general_hidden(a)
+        # 建過的參數區留著：切回同一個功能（而且顯示條件一樣）時直接顯示，不用重建（Windows 上建下拉選單很慢）
+        key = (store, self.probe, tuple(sorted(conds or ())), inline_tips, hidden,
+               bool(self.gui_settings.get("help_open", not self._small_screen())), tuple(sorted(general)))
+        cache = self.__dict__.setdefault("_panel_cache", {})
+        root = self._param_root
+        for ent in cache.values():
+            ent["box"].pack_forget()
+        ent = cache.pop(store, None)
+        if ent is not None and ent["key"] == key and ent["box"].winfo_exists() not in (0, False):
+            cache[store] = ent                                   # 放到最後（最近用過）
+            self.param_frame = ent["box"]
+            self._param_widgets, self._text_boxes = ent["widgets"], ent["text_boxes"]
+            self._wrap_labels, self.item_tree, self._param_conds = ent["wrap"], ent["item_tree"], conds
+            self.item_hint = ent.get("item_hint")
+            self._hl_run, self._hl_orig = None, {}
+            ent["box"].pack(fill="x", anchor="n")
+            for (st, k), box in self._text_boxes.items():    # 藏起來時值可能被復原改過 → 對齊
+                var = self.param_vars.get(st, {}).get(k)
+                try:
+                    if var is not None and box.get("1.0", "end-1c") != var.get():
+                        box.delete("1.0", "end")
+                        box.insert("1.0", var.get())
+                except tk.TclError:
+                    pass
+            if self.item_tree is not None:
+                self._refresh_item_table()
+            self.param_scroll.to_top()
+            self._refresh_active(a)
+            return
+        if ent is not None:
+            try:
+                ent["box"].destroy()
+            except tk.TclError:
+                pass
+        self.param_frame = tk.Frame(root, bg=T.CARD)
+        self.param_frame.pack(fill="x", anchor="n")
         self._param_widgets = {}
         row = self._help_card(a, 0)
-        inline_tips = bool(self.gui_settings.get("tips_inline", False))
         self._text_boxes = {}
         self._wrap_labels = []
-        conds = self._active_conditions()
         self._param_conds = conds
-        general = self._general_hidden(a)
         for prm in a.global_params:
             if prm.conditions and conds and not (set(prm.conditions) & conds):
                 continue                       # 例如 B₀ 平移只在磁場資料顯示
@@ -3706,6 +3809,15 @@ class App:
         if a.per_item_params:
             self._build_item_table(a, row)
         self.param_frame.columnconfigure(1, weight=1)
+        cache[store] = dict(key=key, box=self.param_frame, widgets=self._param_widgets, text_boxes=self._text_boxes,
+                            wrap=self._wrap_labels, item_tree=self.item_tree,
+                            item_hint=getattr(self, "item_hint", None) if self.item_tree is not None else None)
+        while len(cache) > 14:                                   # 最多留 14 個功能的參數區
+            old = next(iter(cache))
+            try:
+                cache.pop(old)["box"].destroy()
+            except tk.TclError:
+                pass
         self.param_scroll.to_top()
         self._refresh_active(a)
 
@@ -4766,6 +4878,7 @@ class App:
                         self.fig.suptitle(self._label_value(v))
                     else:
                         text.set_text(self._label_value(v))
+                    self._relayout_next()
                     self.canvas.draw_idle()
                 except Exception:
                     self.plot()
@@ -6258,6 +6371,8 @@ class App:
                 hv.paused = event.button == 1 and getattr(handler, "full_events", False)
             elif event.name == "button_release_event":
                 hv.paused = False
+            if event.name != "motion_notify_event" and hv is self.hover:
+                self._relayout_next()                # 點擊可能加了切線、圖例：這次重畫要排版（拖曳中不用）
             handler(event)
         return on_click
 
@@ -6716,10 +6831,15 @@ class App:
     def _export_figure(self, fig, path, ex=None):
         """依「存圖大小」存檔；回傳說明文字。畫面上的圖不受影響。"""
         undo = self._full_data(fig)                  # 舊電腦模式抽點的線：存圖用全部的點
+        if fig is self.fig:
+            self._relayout_next()                     # 存圖的大小不一樣：要重新排版
         try:
             return self._export_figure_inner(fig, path, ex)
         finally:
             undo()
+            if fig is self.fig:
+                self._relayout_next()                 # 回到畫面大小也要重新排版
+                self._freeze_after_draw = True
 
     def _export_figure_inner(self, fig, path, ex=None):
         ex = ex or ST.export_cfg(self.gui_settings)
