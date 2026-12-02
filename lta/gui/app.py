@@ -841,6 +841,11 @@ class App:
         self.toolbar.update()
         try:                                                # 座標文字不用（滑鼠移到線上會顯示數值）；留著會把這排撐寬
             self.toolbar._message_label.pack_forget()
+            for w in self.toolbar.pack_slaves():            # 兩行高的空白標籤也拿掉（只為了放座標文字）
+                if isinstance(w, tk.Label):
+                    w.pack_forget()
+            # matplotlib 預設把工具列固定成「圖的寬度」（pack_propagate(False)）→ 只有 5 個按鈕也佔滿一整行；改成照按鈕寬度
+            self.toolbar.pack_propagate(True)
         except Exception:
             pass
         self.toolbar.pack(side="left")
@@ -1673,7 +1678,13 @@ class App:
             self._freeze_after_draw = False
             for ax, pos in zip(self.fig.axes, memo):
                 try:
-                    ax.set_position(pos)
+                    # 不能用 set_position：它會順便把這張子圖「移出自動排版」，之後完整排版也不管它（圖例被切掉）
+                    setp = getattr(ax, "_set_position", None)
+                    if setp is not None:
+                        setp(pos)
+                    else:
+                        ax.set_position(pos)
+                        ax.set_in_layout(True)
                 except Exception:
                     pass
             c.draw()
@@ -1734,7 +1745,12 @@ class App:
             return None                                   # 只有 constrained 排版的圖才用快速預覽
         try:
             size = tuple(int(round(v)) for v in (fig.get_size_inches() * fig.dpi))
-            sig = tuple((type(ax).__name__, ax.get_legend() is not None, bool(ax.get_title()),
+            def leg_w(ax):                                # 圖例最長那行的字數（圖例在圖外時會影響圖的寬度）
+                lg = ax.get_legend()
+                if lg is None:
+                    return -1
+                return max((len(t.get_text()) for t in lg.get_texts()), default=0)
+            sig = tuple((type(ax).__name__, leg_w(ax), bool(ax.get_title()),
                          bool(ax.get_xlabel()), bool(ax.get_ylabel())) for ax in axes)
             return size, sig, len(fig.legends), bool(getattr(fig, "_suptitle", None))
         except Exception:

@@ -769,6 +769,21 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_text()
             app.toggle_text()
             assert app._text_open == was
+            # 快速預覽（用上次的排版位置先畫）之後，子圖還要留在自動排版裡，0.45 秒後的完整排版才會修正（圖例不被切掉）
+            if app.fig.axes:
+                app._draw_now()
+                app._draw_now()
+                assert all(ax.get_in_layout() for ax in app.fig.axes), "快速預覽把子圖移出了自動排版"
+                t_end = time.time() + 0.8
+                while time.time() < t_end:
+                    root.update()
+                    time.sleep(0.02)
+                fb = app.fig.bbox
+                for ax in app.fig.axes:
+                    lg = ax.get_legend()
+                    if lg is not None and lg.get_visible():
+                        bb = lg.get_window_extent()
+                        assert bb.x1 <= fb.x1 + 2 and bb.x0 >= fb.x0 - 2, f"圖例超出圖的範圍：{bb} / {fb}"
             # 效能紀錄：畫過的圖要有紀錄（給 AI 連線的 get_perf_log 用）
             assert any(e.get("kind") == "plot" for e in app.perf.recent), "效能紀錄沒有畫圖的紀錄"
             from .gui.perflog import summarize
