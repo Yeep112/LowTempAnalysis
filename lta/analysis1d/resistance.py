@@ -67,7 +67,19 @@ def resistance(fig, items, p):
     ax_c.set_ylabel(yl)
     ax_r.set_xlabel("T (K)" if all(it.T is not None for it in items) else "run")
     ax_r.set_ylabel("R (Ω)")
-    return Result(text="\n".join(lines), export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
+    cards = []
+    if len(rows) == 1:
+        cards.append(("R", f"{rows[0][2]:.5g} Ω"))
+    elif rows:
+        rs = [r[2] for r in rows if np.isfinite(r[2])]
+        if rs:
+            cards.append(("R", f"{min(rs):.4g} ~ {max(rs):.4g} Ω"))
+    for ln in lines:
+        if ln.startswith("R vs T 直線擬合"):
+            for part in ln.split("，"):
+                if part.startswith("TCR"):
+                    cards.append(("TCR", part.split("=")[-1].strip()))
+    return Result(text="\n".join(lines), cards=cards, export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
                   hint=SPAN_HINT + " · 右邊 R vs T：點一下點排除 / 放回",
                   span=dict(ax=ax_c, lo="lo", hi="hi", label="擬合範圍"),
                   pick=dict(ax=ax_r, key="exclude_runs", points=pick_pts, label=" run"))

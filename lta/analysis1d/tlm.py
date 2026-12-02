@@ -192,7 +192,7 @@ def tlm(fig, items, p):
                       export={"tlm_runs": (["run_id", "pads", "L_um", "W_um", "R_ohm"], rows)}, span=span)
     f, extra = _draw_tlm(ax_t, ax_res, pts, p)
     res = _fit_lines(f) + extra
-    return Result(text="\n".join(head + res + [""] + lines), hint=SPAN_HINT, span=span,
+    return Result(text="\n".join(head + res + [""] + lines), hint=SPAN_HINT, span=span, cards=_cards(f),
                   export={"tlm_runs": (["run_id", "pads", "L_um", "W_um", "R_ohm"], rows),
                           "tlm_fit": (["Rc_ohm", "dRc_ohm", "RcW_ohm_um", "Rsheet_ohm_sq", "dRsheet", "LT_um", "dLT_um",
                                        "rho_c_ohm_cm2", "R2"],
@@ -251,6 +251,13 @@ def _draw_tlm(ax_t, ax_res, pts, p, title="TLM：R 對間距"):
     if f["n"] <= 3:
         extra.append(f"只有 {f['n']} 個點：誤差估計不可靠，建議至少 4–5 個不同間距")
     return f, extra
+
+
+def _cards(f, suffix=""):
+    out = [("R_c" + (f" {suffix}" if suffix else ""), _ohm(f["rc"])), ("R_sheet", _ohm(f["rsh"], "Ω") + "/□")]
+    if np.isfinite(f["lt"]) and f["lt"] > 0:
+        out.append(("L_T", f"{f['lt']:.3g} μm"))
+    return out
 
 
 def _pm(v, d, fmt="{:.4g}"):
@@ -333,5 +340,5 @@ def _tlm_gate(fig, items, p):
     lines += [f"Vg 範圍（各筆重疊的部分）：{lo:.4g} ~ {hi:.4g}，{len(grid)} 點", f"── Vg = {vg_at:.4g} V 的 TLM ──"]
     lines += _fit_lines(f) + extra
     rows = [[v, a, b, c_, d] for v, a, b, c_, d in zip(grid, rc, drc, rsh, drsh)]
-    return Result(text="\n".join(lines),
+    return Result(text="\n".join(lines), cards=_cards(f, f"@ {vg_at:.3g} V"),
                   export={"tlm_vs_vg": (["Vg_V", "Rc_ohm", "dRc_ohm", "Rsheet_ohm_sq", "dRsheet"], rows)})

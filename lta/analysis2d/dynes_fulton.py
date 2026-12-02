@@ -326,4 +326,5 @@ def dynes_fulton(fig, items, p):
     return Result(text="\n".join(l for l in lines if l is not None),
                   export={"Ic_B": ([f"B - B0 ({us})", "Ic (uA)", "Ic signed (uA)", "Ic from J (uA)"], rows_ic),
                           "J_x": ([x_label, f"J ({j_unit})"], rows_j)},
-                  hint=hint)
+                  hint=hint, cards=[("ΔB", f"{dB:.4g} {us}"), ("B₀", f"{B0 / ps:+.4g} {us}"),
+                                    ("自洽 RMS", f"{rms:.1%}")])

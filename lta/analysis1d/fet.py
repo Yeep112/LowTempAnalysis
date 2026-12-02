@@ -143,6 +143,7 @@ def transfer_curve(fig, items, p):
     lines, rows = [], []
     head = f"{'run':>5} {'方向':<4} {'Vth (V)':>9} {'gm (S)':>11} {'on/off':>10} {'SS (mV/dec)':>12} {'μ (cm²/Vs)':>11}"
     lines.append(head)
+    cards_src = []
     for it, c in zip(items, curves):
         vg_all, i_all = c.x.values, c.y.values
         vds = float(p["vds"]) if str(p["vds"]).strip() else vds_from_name(getattr(it.info, "exp_name", ""))
@@ -176,6 +177,8 @@ def transfer_curve(fig, items, p):
             if len(legs) == 1:
                 direction = "單向"
             res_legs.append((fwd, m))
+            if not cards_src:
+                cards_src.append((m, mu))
             lines.append(f"{it.run_id:>5} {direction:<4} {m['vth']:>9.4g} {m['gm']:>11.3e} {m['on_off']:>10.3g} "
                          f"{m['ss']:>12.4g} {mu:>11.4g}")
             rows.append([it.run_id, it.T, direction, vds, m["vth"], m["gm"], m["i_on"], m["i_off"], m["on_off"],
@@ -208,6 +211,17 @@ def transfer_curve(fig, items, p):
     lines.append(("Vth：電流 20–80% 線性區直線外插（▼）" if p["vth_method"] == VTH_METHODS[0]
                   else "Vth：最大跨導處的切線外插（▼）") + "；SS：○ 處最陡的次臨界斜率；"
                  "μ = gm·L / (W·Ci·|Vds|)，Ci = ε0·εr / t_ox")
-    return Result(text="\n".join(lines), export={"fet": (
+    cards = []
+    if cards_src:
+        m0, mu0 = cards_src[0]
+        if np.isfinite(m0["vth"]):
+            cards.append(("Vth", f"{m0['vth']:.4g} V"))
+        if np.isfinite(m0["on_off"]):
+            cards.append(("on/off", f"{m0['on_off']:.3g}"))
+        if np.isfinite(m0["ss"]):
+            cards.append(("SS", f"{m0['ss']:.4g} mV/dec"))
+        if np.isfinite(mu0):
+            cards.append(("μ", f"{mu0:.4g} cm²/Vs"))
+    return Result(text="\n".join(lines), cards=cards, export={"fet": (
         ["run_id", "T_K", "direction", "Vds_V", "Vth_V", "gm_S", "I_on_A", "I_off_A", "on_off", "SS_mV_per_dec",
          "mobility_cm2_per_Vs"], rows)})

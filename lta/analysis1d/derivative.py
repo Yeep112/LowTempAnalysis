@@ -145,8 +145,15 @@ def derivative(fig, items, p):
         lines.append(f"run {it.run_id:>4}  {it.label:<14} 零偏壓附近 {zero:.5g}   "
                      f"最大 {d[k_max]:.5g} @ {x[k_max] / sx:+.4g}   （SI 單位）")
     finish(used, xl, yl, overlay, len(items))
-    lines += [""] + noise_lines(items, curves, p)
-    return Result(text="\n".join(lines), export={"derivative": (
+    nl = noise_lines(items, curves, p)
+    lines += [""] + nl
+    cards = []
+    for ln in nl[1:2]:
+        if "σ =" in ln:
+            cards.append(("雜訊 σ", ln.split("σ =")[1].split("　")[0].strip()))
+        if "SG/σ =" in ln:
+            cards.append(("SG/σ", ln.split("SG/σ =")[1].split("　")[0].strip()))
+    return Result(text="\n".join(lines), cards=cards, export={"derivative": (
         ["run_id", "T_K", "x (SI)", "derivative (SI)"], rows)})
 
 

@@ -99,6 +99,7 @@ class Result:
     curves: object = None                            # 多條曲線疊圖：給「✎ 逐條平移」用（dict 或回傳 dict 的函式）
     span: dict | None = None     # 在圖上拖曳選範圍：{"ax": ax, "lo": "lo", "hi": "hi", "label": "擬合範圍"}
     pick: dict | None = None     # 點一下排除 / 放回點：{"ax": ax, "key": "exclude", "points": [(x, y, id), …]}
+    cards: list = field(default_factory=list)   # 圖上方的結果卡：[(名稱, 數值文字), …]，點一下複製
 
 
 @dataclass

@@ -14,6 +14,10 @@ def _fmt(v):
 class SpanTool:
     def __init__(self, app, spec):
         self.app, self.ax = app, spec["ax"]
+        try:                                                # 有右軸（twinx）時，滑鼠事件落在右軸上也算
+            self.axes = set(self.ax.get_shared_x_axes().get_siblings(self.ax)) | {self.ax}
+        except Exception:
+            self.axes = {self.ax}
         self.lo_key, self.hi_key = spec.get("lo", "lo"), spec.get("hi", "hi")
         self.label = spec.get("label", "範圍")
         self.press = None
@@ -41,7 +45,7 @@ class SpanTool:
         return bool(str(getattr(self.app.toolbar, "mode", "")))
 
     def on_press(self, event):
-        if self._busy() or event.inaxes is not self.ax or not self._shift(event) or event.xdata is None:
+        if self._busy() or event.inaxes not in self.axes or not self._shift(event) or event.xdata is None:
             return
         if event.button == 3:                                   # Shift + 右鍵：清除範圍
             self.app.set_params({self.lo_key: "", self.hi_key: ""}, f"{self.label}：清除（用全部的點）")
@@ -55,7 +59,7 @@ class SpanTool:
             pass
 
     def on_move(self, event):
-        if self.press is None or event.xdata is None or event.inaxes is not self.ax:
+        if self.press is None or event.xdata is None or event.inaxes not in self.axes:
             return
         a, b = sorted((self.press[0], event.xdata))
         if self.patch is None:
@@ -74,7 +78,7 @@ class SpanTool:
             self.app.hover.paused = False
         except AttributeError:
             pass
-        x1 = event.xdata if event.inaxes is self.ax and event.xdata is not None else None
+        x1 = event.xdata if event.inaxes in self.axes and event.xdata is not None else None
         if x1 is None or abs(event.x - px0) < 4:
             self._drop_patch()
             self.app.canvas.draw_idle()

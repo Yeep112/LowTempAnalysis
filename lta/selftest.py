@@ -413,6 +413,22 @@ def _fraunhofer_map(Jfun, dB=1e-3, B0=0.2e-3, Ic0=10e-6, seed=1):
     return M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("V", "V", V), "current_bias")
 
 
+def check_fraunhofer():
+    """合成的 sinc（加一點雜訊、中心偏移）→ 擬合要找回 ΔB、B₀；結果卡與面積換算。"""
+    from .analysis2d._common import fraunhofer_fit, fraunhofer_report, _sinc_abs
+    rng = np.random.default_rng(3)
+    B = np.linspace(-20, 20, 161)                      # mT
+    Ic = _sinc_abs(B, 1.2e-6, 0.8, 5.0) + rng.normal(0, 1e-8, B.size)
+    f = fraunhofer_fit(B, Ic)
+    assert f is not None, "擬合失敗"
+    assert abs(f["dB"] - 5.0) < 0.1 and abs(f["B0"] - 0.8) < 0.1, (f["dB"], f["B0"])
+    lines, cards = fraunhofer_report(f, 1e-3, "mT", 2.0, 0.2)
+    A = 2.067833848e-15 / (f["dB"] * 1e-3) * 1e12
+    assert abs(A - 0.4136) < 0.02 and any(c[0] == "F" for c in cards), (A, cards)
+    f2 = fraunhofer_fit(B, Ic, -8, 8)                  # 只擬合中央 lobe
+    assert f2 is not None and abs(f2["dB"] - 5.0) < 0.2 and f2["n"] < B.size
+
+
 def check_dynes_fulton():
     from matplotlib.figure import Figure
     from .analysis2d import dynes_fulton as DF
@@ -752,6 +768,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._set_style_rows(keep_rows)
             root.update()
             app._rows_manual = False
+            # 結果卡：分析有回傳重要數字時，圖上方要出現小卡（點一下複製）
+            if app.result is not None and getattr(app.result, "cards", None):
+                assert app.cards_row.winfo_children(), "結果卡沒有顯示"
+            app._show_cards([("ΔB", "6.5 mT"), ("A_eff", "0.32 μm²")])
+            assert len(app.cards_row.winfo_children()) == 2
+            app._copy_card("ΔB", "6.5 mT", True)
+            app._show_cards([])
             # 📌 釘選比較、💬 最近的訊息、⌨ 快捷鍵速查表
             if app.result is not None and app.fig.axes:
                 pinned = app.pin_figure()
@@ -1204,6 +1227,7 @@ def main(gui=True, log=print):
         rep.check("讀取資料庫", detect)
         run_analyses(db, runs, rep)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
+        rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

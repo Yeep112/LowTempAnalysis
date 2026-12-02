@@ -169,7 +169,11 @@ def ic_vs_gate(fig, items, p):
         lines.append(f"有 {n_nan} 個 Vg 找不到 Ic+（沒有明顯峰值 / 沒有超過門檻）")
     lines += extra
     rows = [[s, a / v.f_scale, -b / v.f_scale] for s, a, b in zip(S[o], Icp[o], Icn[o])]
-    return Result(text="\n".join(lines),
+    cards = []
+    for name, arr in (("Ic+ 最大", Icp), ("|Ic−| 最大", -Icn)):
+        if np.isfinite(arr).any():
+            cards.append((name, f"{np.nanmax(arr) / v.f_scale:.4g} {unit}"))
+    return Result(text="\n".join(lines), cards=cards,
                   export={"Ic_vs_Vg": ([plain(v.s_label), f"Ic+ ({unit})", f"|Ic-| ({unit})"], rows)})
 
 
@@ -236,5 +240,10 @@ def resistance_vs_gate(fig, items, p):
     if np.isfinite(RN).any():
         lines.append(f"R_N：{_ohm(np.nanmin(RN))} ~ {_ohm(np.nanmax(RN))}")
     rows = [[s, a, b] for s, a, b in zip(S[o], R0[o], RN[o])]
-    return Result(text="\n".join(lines),
+    cards = []
+    if np.isfinite(R0).any():
+        cards.append(("R₀", f"{_ohm(np.nanmin(R0))} ~ {_ohm(np.nanmax(R0))}"))
+    if np.isfinite(RN).any():
+        cards.append(("R_N", f"{_ohm(np.nanmedian(RN))}（中位數）"))
+    return Result(text="\n".join(lines), cards=cards,
                   export={"R_vs_Vg": ([plain(v.s_label), "R0 (Ohm)", "RN (Ohm)"], rows)})

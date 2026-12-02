@@ -450,7 +450,28 @@ def ic_vs_T(fig, items, p):
     text, export = report(d, fitter, missing or [f"{c}: {m}" for c, m in final if fitter.find(c, m) is None])
     hint = "點一下資料點：排除 / 放回（空心 = 排除，擬合馬上更新）· 點圖例可隱藏 / 顯示曲線；拖曳圖例可移動" \
         if pick else "點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置"
-    return Result(text=text, export=export, hint=hint, pick=pick)
+    return Result(text=text, export=export, hint=hint, pick=pick, cards=_best_cards(fitter))
+
+
+def _best_cards(fitter):
+    """結果卡：每條曲線 R² 最高的模型的 Tc（和 Ic(0)）。"""
+    cards = []
+    try:
+        rows = fitter.summary()
+        for n in fitter.curves:
+            best = next((r for r in rows if r["curve"] == n), None)
+            res = fitter.find(n, best["model"]) if best else None
+            if res is None:
+                continue
+            tc, dtc = res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)
+            cards.append((f"Tc（{n}）", f"{tc:.3f}" + (f" ± {dtc:.2g}" if np.isfinite(dtc) and dtc > 0 else "") + " K"))
+        if fitter.curves:
+            n0 = next(iter(fitter.curves))
+            c = fitter.curves[n0]
+            cards.append((f"Ic 最大（{n0}）", f"{np.nanmax(c['Ic']):.4g} mA"))
+    except Exception:
+        pass
+    return cards[:4]
 
 
 def _grid(axs, d, fitter, Ts, final):

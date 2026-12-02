@@ -798,6 +798,7 @@ class App:
             self.plot_title.configure(wraplength=wl)
         tt.bind("<Configure>", _wrap_head, add="+")
         Tooltip(self.plot_title, lambda: self.plot_title.cget("text"))
+        self.cards_row = tk.Frame(tt, bg=T.CARD)        # 結果卡：最重要的幾個數字（點一下複製）
         self.fix_bar = tk.Frame(tt, bg=T.CARD)          # 一鍵套用解法的按鈕（出錯或筆數不夠時才出現）
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
@@ -6961,6 +6962,7 @@ class App:
         tb = tb or traceback.format_exc()
         self.result = None
         self._draggables = []
+        self._show_cards([])
         from .. import helptext as H
         err_text = f"{type(e).__name__}: {e}\n{tb}"
         fix = H.suggest_fix(a.name, err_text)
@@ -7171,6 +7173,7 @@ class App:
             self._layout_plot()
             self._cancel_idle_draw()                     # 前面排隊的重畫（畫到一半的圖）不要在下一行被畫出來
             self.root.update_idletasks()
+            self._show_cards([] if partial else (getattr(res, "cards", None) or []))
             self._set_hint(f"計算中，先顯示已完成的 {partial[0]} / {partial[1]} 筆…" if partial
                            else (res.hint or self._next_hint(a, items)))
             if not partial:
@@ -7240,8 +7243,47 @@ class App:
         mcol = T.MODE_COLORS["2D"] if self.category == "2D" else T.MODE_COLORS.get(items[0].mode, T.MUTED)
         self.mode_chip.set(" · ".join(modes), fg="white", bg=mcol)
 
+    def _show_cards(self, cards):
+        """圖上方的結果卡：[(名稱, 數值文字), …]；點一下複製數值，右鍵複製「名稱 = 數值」。"""
+        row = self.cards_row
+        sig = tuple((str(c[0]), str(c[1])) for c in cards[:6])
+        if sig == getattr(self, "_cards_sig", None):
+            return
+        self._cards_sig = sig
+        for w in row.winfo_children():
+            w.destroy()
+        if not sig:
+            row.pack_forget()
+            return
+        acc = T.ACCENTS[self.category]
+        for name, val in sig:
+            card = tk.Frame(row, bg=acc["soft"], padx=T.px(7), pady=T.px(2), cursor="hand2")
+            card.pack(side="left", padx=(0, T.px(6)), pady=(T.px(3), T.px(2)))
+            l1 = tk.Label(card, text=name, bg=acc["soft"], fg=T.MUTED, font=T.font(8), cursor="hand2")
+            l1.pack(side="left")
+            l2 = tk.Label(card, text=val, bg=acc["soft"], fg=acc["text"], font=T.font(10, "bold"), cursor="hand2")
+            l2.pack(side="left", padx=(T.px(4), 0))
+            for w in (card, l1, l2):
+                w.bind("<Button-1>", lambda e, v=val, n=name: self._copy_card(n, v, False))
+                w.bind("<Button-3>", lambda e, v=val, n=name: self._copy_card(n, v, True))
+            Tooltip(card, f"點一下複製「{val}」· 右鍵複製「{name} = {val}」")
+        try:
+            row.pack(fill="x", before=self.fix_bar) if self.fix_bar.winfo_ismapped() else row.pack(fill="x")
+        except tk.TclError:
+            row.pack(fill="x")
+
+    def _copy_card(self, name, val, full):
+        text = f"{name} = {val}" if full else val
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.status(f"已複製：{text}", "ok")
+        except tk.TclError:
+            pass
+
     def _reset_plot_area(self):
         self._plot_need = (0, 0)
+        self._show_cards([])
         self._set_hint("")
         self._clear_item_highlight(redraw=False)
         try:

@@ -58,13 +58,18 @@ def curve(fig, items, p):
         raise ValueError("選的資料沒有回程（只往一個方向掃）：「去程 / 回程」改選「兩者」或「只看去程」"
                          if p.get("sweep") == SWEEP_MODES[2] else "沒有可以畫的資料點")
     finish(used, xl, yl, overlay, len(items))
+    cards = []
     if p.get("hyst"):
-        lines += [""] + _hysteresis(ax_h, items, curves, sx, sy, xl, yl)
+        hl = _hysteresis(ax_h, items, curves, sx, sy, xl, yl)
+        lines += [""] + hl
+        for ln in hl[1:2]:
+            if "最大差" in ln:
+                cards.append(("最大遲滯", ln.split("最大差")[1].split("　")[0].strip()))
         if ax_h is not None:
             used[0].set_xlabel("")
             used[0].tick_params(labelbottom=False)
     c0 = curves[0]
-    return Result(text="\n".join(lines), export={"data": (
+    return Result(text="\n".join(lines), cards=cards, export={"data": (
         ["run_id", "T_K", f"{c0.x.name} ({c0.x.unit})", f"{c0.y.name} ({c0.y.unit})"], rows)})
 
 

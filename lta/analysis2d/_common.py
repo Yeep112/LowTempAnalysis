@@ -839,3 +839,98 @@ def diode_axis(ax, S, Icp, Icn_abs, scale, unit):
     eta = d[k] / tot if tot else np.nan
     return [f"二極體效應：|ΔIc| 最大 {d[k] / scale:+.4g} {unit} @ {S[k]:+.4g}，"
             f"η = (Ic+ − |Ic−|)/(Ic+ + |Ic−|) = {eta * 100:+.1f}%"]
+
+
+# ---------------------------------------------------------------------------
+# Fraunhofer：Ic(B) = Ic₀ · |sin(π(B − B₀)/ΔB) / (π(B − B₀)/ΔB)|
+# ---------------------------------------------------------------------------
+PHI0 = 2.067833848e-15     # 磁通量子 h/2e (Wb)
+
+
+def _sinc_abs(B, Ic0, B0, dB):
+    x = np.pi * (B - B0) / dB
+    with np.errstate(invalid="ignore", divide="ignore"):
+        y = np.where(np.abs(x) < 1e-9, 1.0, np.sin(x) / x)
+    return Ic0 * np.abs(y)
+
+
+def _first_minima_guess(B, Ic):
+    """中央 lobe 的半寬當 ΔB 的初始猜測：最大值往兩邊走到第一個局部最小值。"""
+    o = np.argsort(B)
+    B, Ic = B[o], Ic[o]
+    k0 = int(np.nanargmax(Ic))
+    w = max(3, len(Ic) // 60) | 1
+    sm = np.convolve(np.nan_to_num(Ic, nan=np.nanmin(Ic)), np.ones(w) / w, mode="same")
+    dists = []
+    for step in (1, -1):
+        k = k0
+        while 0 <= k + step < len(sm) and sm[k + step] <= sm[k]:   # 一路往下走到谷底
+            k += step
+        if k != k0 and sm[k] < 0.6 * sm[k0]:
+            dists.append(abs(B[k] - B[k0]))
+    span = B[-1] - B[0]
+    return B[k0], float(np.mean(dists)) if dists else span / 6, float(np.nanmax(Ic))
+
+
+def fraunhofer_fit(B, Ic, lo=None, hi=None):
+    """B（任意單位）、Ic → dict(Ic0, B0, dB, d_Ic0, d_B0, d_dB, r2, n, func)；擬合失敗回傳 None。
+    lo / hi：只用這個範圍的點（例如只擬合中央幾個 lobe）。"""
+    from ..core.lazy import curve_fit
+    B, Ic = np.asarray(B, float), np.asarray(Ic, float)
+    ok = np.isfinite(B) & np.isfinite(Ic)
+    if lo is not None:
+        ok &= B >= lo
+    if hi is not None:
+        ok &= B <= hi
+    B, Ic = B[ok], Ic[ok]
+    if len(B) < 6 or not np.nanmax(Ic) > 0:
+        return None
+    B0, dB, Ic0 = _first_minima_guess(B, Ic)
+    span = B.max() - B.min()
+    try:
+        popt, pcov = curve_fit(_sinc_abs, B, Ic, p0=[Ic0, B0, dB],
+                               bounds=([0, B.min(), span / 200], [Ic0 * 3, B.max(), span * 2]), maxfev=20000)
+    except Exception:
+        return None
+    err = np.sqrt(np.clip(np.diag(pcov), 0, np.inf)) if pcov is not None and np.all(np.isfinite(pcov)) \
+        else np.full(3, np.nan)
+    pred = _sinc_abs(B, *popt)
+    ss = float(np.sum((Ic - Ic.mean()) ** 2))
+    r2 = 1 - float(np.sum((Ic - pred) ** 2)) / ss if ss > 0 else np.nan
+    return dict(Ic0=float(popt[0]), B0=float(popt[1]), dB=float(abs(popt[2])), d_Ic0=float(err[0]),
+                d_B0=float(err[1]), d_dB=float(err[2]), r2=r2, n=len(B),
+                func=lambda x, q=tuple(popt): _sinc_abs(np.asarray(x, float), *q))
+
+
+def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
+    """擬合結果 → (文字, 結果卡)。s_scale：顯示單位 → T。"""
+    dB_T = f["dB"] * s_scale
+    A = PHI0 / dB_T if dB_T > 0 else np.nan                 # m²
+    A_um2 = A * 1e12
+    lines = [f"Fraunhofer 擬合（{f['n']} 點，R² = {f['r2']:.4f}）：ΔB = {f['dB']:.4g}"
+             + (f" ± {f['d_dB']:.2g}" if np.isfinite(f["d_dB"]) else "") + f" {unit}，"
+             f"B₀ = {(f['B0'] if abs(f['B0']) > 1e-4 * f['dB'] else 0.0):+.4g} {unit}，Ic₀ = {f['Ic0'] / 1e-6:.4g} μA",
+             f"　有效面積 A_eff = Φ₀/ΔB = {A_um2:.4g} μm²"]
+    cards = [("ΔB", f"{f['dB']:.4g} {unit}"), ("A_eff", f"{A_um2:.4g} μm²")]
+    if W_um > 0 and L_um > 0:
+        Ageo = W_um * L_um
+        F = A_um2 / Ageo
+        lines.append(f"　幾何面積 W·L = {Ageo:.4g} μm² → 磁通聚集因子 F = A_eff / (W·L) = {F:.3g}")
+        cards.append(("F", f"{F:.3g}"))
+    if W_um > 0:
+        wide = (PHI0 / (W_um * L_um * 1e-12)) / s_scale if L_um > 0 else np.nan
+        narrow = 1.84 * PHI0 / (W_um * 1e-6) ** 2 / s_scale
+        txt = f"　預期週期：寬接面 Φ₀/(W·L) = {wide:.4g} {unit}　·　窄接面 1.84Φ₀/W² = {narrow:.4g} {unit}" \
+            if np.isfinite(wide) else f"　預期週期（窄接面）1.84Φ₀/W² = {narrow:.4g} {unit}"
+        lines.append(txt)
+        closer = None
+        if np.isfinite(wide):
+            closer = "窄接面" if abs(np.log(f["dB"] / narrow)) < abs(np.log(f["dB"] / wide)) else "寬接面"
+            lines.append(f"　實測 ΔB 比較接近「{closer}」的公式")
+        if closer != "寬接面":
+            lines.append("　⚠ 很窄的接面（寬度小於電極的 Pearl 長度，薄膜常見）週期會改成 ΔB ≈ 1.84Φ₀/W²，"
+                         "這時候 Φ₀/ΔB 不是真的面積，聚集因子也不能這樣算")
+    if f["r2"] < 0.8:
+        lines.append("　注意：R² 偏低，圖案可能不是理想的 sinc（電流分布不均勻、SQUID 形狀等）："
+                     "可以試「超電流分布 J(x)（Dynes–Fulton）」，或用 Shift + 拖曳只擬合中央幾個 lobe")
+    return lines, cards

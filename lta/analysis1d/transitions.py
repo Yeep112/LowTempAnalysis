@@ -228,7 +228,13 @@ def iv_transitions(fig, items, p):
     if note:
         out.append("\n" + note)
     proc_rows = [[T] + [pos[n][k] for n in NAMES] + [Ic["outer"][k], Ic["inner"][k]] for k, T in enumerate(Ts)]
-    return Result(text="\n".join(out), export={
+    cards = []
+    for name in ("outer", "inner"):
+        v = np.isfinite(Ic[name])
+        if v.any():
+            k = int(np.argmin(np.where(v, Ts, np.inf)))
+            cards.append((f"Ic {name} @ {Ts[k]:.3g} K" if data["has_T"] else f"Ic {name}", f"{Ic[name][k]:.4g} mA"))
+    return Result(text="\n".join(out), cards=cards, export={
         "transitions_raw": (["run_id", "T_K", *[f"{n} (mA)" for n in NAMES]], rows),
         "transitions_Ic": (["T_K", *[f"{n} (mA)" for n in NAMES], "Ic_outer_mA", "Ic_inner_mA"], proc_rows)},
         hint="點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置")
