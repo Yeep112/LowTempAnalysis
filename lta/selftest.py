@@ -772,7 +772,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             if app.result is not None and getattr(app.result, "cards", None):
                 assert app.cards_row.winfo_children(), "結果卡沒有顯示"
             app._show_cards([("ΔB", "6.5 mT"), ("A_eff", "0.32 μm²")])
-            assert len(app.cards_row.winfo_children()) == 2
+            assert len(app.cards_row.winfo_children()[0].groups) == 2
             app._copy_card("ΔB", "6.5 mT", True)
             app._show_cards([])
             # 📌 釘選比較、💬 最近的訊息、⌨ 快捷鍵速查表

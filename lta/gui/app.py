@@ -7256,9 +7256,11 @@ class App:
             row.pack_forget()
             return
         acc = T.ACCENTS[self.category]
+        flow = Flow(row, bg=T.CARD, gap=T.px(6), pady=T.px(2))   # 放不下時換行（窄螢幕不會被切掉）
+        flow.pack(fill="x")
         for name, val in sig:
-            card = tk.Frame(row, bg=acc["soft"], padx=T.px(7), pady=T.px(2), cursor="hand2")
-            card.pack(side="left", padx=(0, T.px(6)), pady=(T.px(3), T.px(2)))
+            card = tk.Frame(flow.group(), bg=acc["soft"], padx=T.px(7), pady=T.px(2), cursor="hand2")
+            card.pack()
             l1 = tk.Label(card, text=name, bg=acc["soft"], fg=T.MUTED, font=T.font(8), cursor="hand2")
             l1.pack(side="left")
             l2 = tk.Label(card, text=val, bg=acc["soft"], fg=acc["text"], font=T.font(10, "bold"), cursor="hand2")
