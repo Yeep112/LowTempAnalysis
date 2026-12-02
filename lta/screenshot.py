@@ -175,6 +175,19 @@ def main(out_dir, size="1366x768", scale=None):
         _pump(root, app, 0.8)
         shot("AI連線_視窗", full=True)
         app._ai_win.close()
+        try:                                            # 📌 釘選比較、⌨ 快捷鍵速查表
+            app.pin_figure()
+            _pump(root, app, 0.8)
+            shot("釘選比較_視窗", full=True)
+            app._pins_win.close()
+            app._pins = []
+            from .gui import cheatsheet as CS
+            w = CS.show_shortcuts(app)
+            _pump(root, app, 0.6)
+            shot("快捷鍵速查表", full=True)
+            w.destroy()
+        except Exception as e:
+            print("  ✗ 釘選 / 速查表：", e)
         app.toggle_focus()                             # 專注模式：圖放到最大
         _pump(root, app, 0.8)
         shot("專注模式")
