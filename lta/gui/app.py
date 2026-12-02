@@ -48,7 +48,10 @@ import sys
 
 
 class FitToolbar(NavigationToolbar2Tk):
-    """Home 鍵：回到剛畫好時的範圍，並讓圖剛好填滿視窗。"""
+    """Home 鍵：回到剛畫好時的範圍，並讓圖剛好填滿視窗。
+    只留 🏠 ← → ✥ 🔍：存圖用軟體自己的「💾 存圖 / Ctrl+S」，邊界由自動排版處理（工具列窄一點，窄螢幕放得進一行）。"""
+    toolitems = tuple(t for t in getattr(NavigationToolbar2Tk, "toolitems", ())
+                      if t[0] in ("Home", "Back", "Forward", "Pan", "Zoom"))
 
     def __init__(self, canvas, window, on_home, **kw):
         self._on_home = on_home
@@ -840,8 +843,12 @@ class App:
             self.toolbar._message_label.pack_forget()
         except Exception:
             pass
-        self.toolbar.pack(side="left", padx=(0, 6), before=self._icon_btns["labels"])
-        Tooltip(self.toolbar, "🏠 回到原本的範圍　← → 上一個 / 下一個範圍　✥ 拖曳平移　🔍 框選放大　☰ 邊界　💾 存圖")
+        self.toolbar.pack(side="left")
+        try:
+            self.root.after_idle(self._icon_row.reflow)
+        except Exception:
+            pass
+        Tooltip(self.toolbar, "🏠 回到原本的範圍　← → 上一個 / 下一個範圍　✥ 拖曳平移　🔍 框選放大（存圖用下面的「⬇ 存圖」或 Ctrl+S）")
         # 畫圖進度：圖上方一條細的進度條（平常是空白，不會讓圖跳動）＋工具列右邊的文字
         self.draw_bar = tk.Canvas(figf, height=T.px(4), bg=T.CARD, highlightthickness=0, bd=0)
         self.draw_bar.pack(side="top", fill="x")
@@ -2305,8 +2312,8 @@ class App:
                                  "也存成 Markdown 檔放在樣品資料夾")
         Tooltip(self._pipe_btn, "可疊的資料處理：平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，"
                                 "套用到所有分析功能；依資料庫記住")
+        self._tb_group = icons.group(right=True)          # matplotlib 的工具列（🏠←→✥🔍）自己一組：放不下時整組換行，不會被切掉
         g = icons.group(right=True)
-        self._tb_group = g                                # matplotlib 的工具列（🏠←→✥🔍💾）放在右邊這組的最前面
         b = ttk.Button(g, text="✎ 標籤", style="Small.TButton", command=self.edit_labels)
         b.pack(side="left", padx=(0, 4))
         Tooltip(b, "標題、軸標籤與每張子圖的範圍（也可以直接在圖上的字點兩下改名）")
@@ -2479,7 +2486,16 @@ class App:
 
     def _on_icons_resize(self, e):
         """那排小按鈕太窄（例如 1366×768、125%）→ 右邊幾個按鈕只顯示圖示，工具列就能和它們擠進同一行。"""
-        compact = e.width < T.px(640)
+        row = self._icon_row
+        if not self._icons_compact:                       # 完整文字時量一次整排需要多寬
+            try:
+                need = sum(int(g.winfo_reqwidth()) for g, _ in row.groups) + row.gap * (len(row.groups) + 1)
+                if need > 50:
+                    self._icons_full_need = need
+            except Exception:
+                pass
+        need = getattr(self, "_icons_full_need", None) or T.px(640)
+        compact = e.width < need
         if compact != self._icons_compact:
             self._icons_compact = compact
             for key in self._icon_texts:
