@@ -250,7 +250,9 @@ def _entries(app):
             "settinglog": app.show_setting_log, "copy": app.copy_figure, "focus": app.toggle_focus,
             "rail": app.toggle_left_rail, "text": app.toggle_text,
             "pipeline": app.open_pipeline, "ai": app.open_ai,
-            "notes": app.open_notes}
+            "notes": app.open_notes, "clim": app.open_clim,
+            "cuts": lambda: app._cuts_ui().cut_menu(app, app._cut_btn),
+            "stars": lambda: (app.only_star_var.set(True), app._on_mark_filter())}
     for title, desc, kw, code in H.ACTIONS:
         if code in acts:
             out.append((f"⚙ {title}", desc, f"{title} {desc} {kw}", acts[code]))

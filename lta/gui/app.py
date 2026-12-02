@@ -2514,6 +2514,11 @@ class App:
         self._notes_btn.pack(side="left", padx=(4, 0))
         self._clim_btn = ttk.Button(g, text="🎚 色階", style="Small.TButton", command=self.open_clim)
         self._clim_btn.pack(side="left", padx=(4, 0))
+        self._cut_btn = ttk.Button(g, text="✂ 切線", style="Small.TButton",
+                                   command=lambda: self._cuts_ui().cut_menu(self, self._cut_btn))
+        self._cut_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self._cut_btn, "2D 色圖的切線：一次產生一組（起點、終點、間距，可以用色盤上色）、複製 / 貼上切線位置"
+                               "（貼到別的 run、「指定位置的疊圖」也可以）、斜率清單（Ctrl + 拖曳畫斜線量斜率）")
         Tooltip(self._clim_btn, "色階：看色圖的數值分布（直方圖），拖曳上下限、調 gamma（弱訊號不用 log 也看得到）；"
                                 "依功能記住。也可以在色條上點兩下打開")
         Tooltip(self._notes_btn, "分析筆記：每個資料庫一份，自己寫的想法和 AI 給的建議都記在這（附當時的功能、run、圖），"
@@ -2533,9 +2538,10 @@ class App:
                    "Ctrl+Shift+C：複製向量圖（Windows / Linux 是 SVG，Mac 是 PDF），放大不會糊")
         self._focus_btn = ttk.Button(g, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
         self._focus_btn.pack(side="left")
-        self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn, clim=self._clim_btn)
+        self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn, clim=self._clim_btn,
+                               cut=self._cut_btn)
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
-                            "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚")}
+                            "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂")}
         self._icons_compact = False
         for key in self._icon_texts:
             self._apply_icon_text(key)
@@ -6888,6 +6894,9 @@ class App:
         for t in getattr(self, "_tools", []) or []:
             t.disconnect()
         self._tools = []
+        oc = getattr(res, "on_click", None)
+        if oc is not None and hasattr(oc, "request_params"):
+            oc.request_params = self.set_params          # 圖上的互動（例如拖曳門檻線）改參數
         try:
             if getattr(res, "span", None):
                 self._tools.append(SpanTool(self, res.span))
@@ -6955,6 +6964,32 @@ class App:
             except Exception:
                 pass
         oc.changed = lambda xs, key=key: self._cuts_changed(key, xs)
+        if hasattr(oc, "set_slopes"):
+            sl = (self._view.get("slopes") or {}).get(key)
+            if sl:
+                try:
+                    oc.set_slopes(sl)
+                except Exception:
+                    pass
+            oc.slopes_changed = lambda lst, key=key: self._slopes_changed(key, lst)
+
+    def _slopes_changed(self, key, lst):
+        allc = self._view.setdefault("slopes", {})
+        allc.pop(key, None)
+        if lst:
+            allc[key] = [{k: v for k, v in d.items() if k in ("x0", "y0", "x1", "y1", "note")} for d in lst]
+            last = lst[-1]
+            self.status(f"斜線 #{len(lst)}：m = {last['m']:.5g} {last.get('unit', '')}，t = {last['t']:.5g}"
+                        f"（y = m·x + t；「✂ 切線 → 斜率清單」看全部、寫註解、存 CSV）", "ok")
+        while len(allc) > 200:
+            allc.pop(next(iter(allc)))
+        self._schedule_view_save()
+        dlg = getattr(self, "_slope_dlg", None)
+        if dlg is not None:
+            try:
+                dlg.refresh()
+            except tk.TclError:
+                self._slope_dlg = None
 
     def _cuts_changed(self, key, xs):
         cuts = self._view.setdefault("cuts", {})
@@ -7283,6 +7318,11 @@ class App:
         PipelineDialog(self)
 
     # ---------------------------------------------------------------- 🎚 色階（直方圖 · 上下限 · gamma）
+    @staticmethod
+    def _cuts_ui():
+        from . import cuts_ui
+        return cuts_ui
+
     def open_clim(self):
         from .clim_ui import ClimDialog, color_meshes
         if not color_meshes(self.fig):

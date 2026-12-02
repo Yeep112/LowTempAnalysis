@@ -264,7 +264,8 @@ def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
 
 
 CUT_HINT = ("左鍵點色圖加切線 · 在切線上按住可拖曳 · 在切線（色圖上的線或右邊的曲線）上按右鍵刪除那一條、"
-            "Delete 鍵刪除剛選的那一條 · 色圖空白處按右鍵全部清除")
+            "Delete 鍵刪除剛選的那一條 · 色圖空白處按右鍵全部清除 · Ctrl + 拖曳：任意方向的線（量斜率）· "
+            "上面「✂ 切線」：一次產生一組、複製 / 貼上、斜率清單")
 
 
 def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_line=False,
@@ -290,7 +291,8 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         return None
 
     X_axis = X[:, 0]
-    state = {"lines": [], "marks": [], "xs": [], "n": 0, "sel": None, "offs": [], "step": 0.0}
+    state = {"lines": [], "marks": [], "xs": [], "n": 0, "sel": None, "offs": [], "step": 0.0,
+             "slopes": [], "slope_arts": [], "sdrag": None}
     palette = colormaps["tab10"]
     ax_cut.set_xlabel(yl)
     ax_cut.set_ylabel(zl)
@@ -498,11 +500,110 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             d["bg"] = None
             redraw(canvas)
 
+    # ---- 任意方向的切線 / 量斜率（Ctrl + 拖曳）
+    def _unit(label):
+        return label[label.rfind("(") + 1:label.rfind(")")] if "(" in label and label.endswith(")") else ""
+    s_unit = f"{_unit(yl) or '1'}/{_unit(xl) or '1'}"
+
+    def profile(x0, y0, x1, y1, n=200):
+        """沿著直線取色圖的值（最近的格點）。回傳 (快軸座標, 值)。"""
+        xs_ = np.linspace(x0, x1, n)
+        ys_ = np.linspace(y0, y1, n)
+        Xa = np.asarray(X[:, 0], float)
+        Ya = np.asarray(Y[0, :], float)
+        ix = np.abs(Xa[None, :] - xs_[:, None]).argmin(axis=1)
+        iy = np.abs(Ya[None, :] - ys_[:, None]).argmin(axis=1)
+        return ys_, np.asarray(Z, float)[ix, iy]
+
+    def add_slope(x0, y0, x1, y1, note=""):
+        dx = x1 - x0
+        m = (y1 - y0) / dx if dx else np.inf
+        t = y0 - m * x0 if np.isfinite(m) else np.nan
+        k = len(state["slopes"])
+        art, = ax.plot([x0, x1], [y0, y1], "-", color="white", lw=1.6, gid="nohover")
+        art.set_path_effects([__import__("matplotlib.patheffects", fromlist=["x"]).withStroke(linewidth=3.2,
+                                                                                               foreground="black")])
+        txt = ax.annotate(f"#{k + 1}", (x1, y1), color="white", fontsize=8, gid="nohover",
+                          bbox=dict(boxstyle="round,pad=0.15", fc="black", alpha=0.55, lw=0))
+        prof = None
+        if abs(y1 - y0) > 1e-12 * max(abs(y0), abs(y1), 1):
+            fy, fz = profile(x0, y0, x1, y1)
+            prof, = ax_cut.plot(fy, fz, ls=(0, (5, 2)), color="0.25", lw=1.2, label=f"斜線 #{k + 1}")
+        state["slopes"].append(dict(x0=float(x0), y0=float(y0), x1=float(x1), y1=float(y1), m=float(m), t=float(t),
+                                    note=note, unit=s_unit, xl=xl, yl=yl))
+        state["slope_arts"].append((art, txt, prof))
+
+    def remove_slope(k):
+        if not (0 <= k < len(state["slopes"])):
+            return False
+        state["slopes"].pop(k)
+        for a in state["slope_arts"].pop(k):
+            if a is not None:
+                a.remove()
+        for j, (_, txt, prof) in enumerate(state["slope_arts"]):     # 重新編號
+            txt.set_text(f"#{j + 1}")
+            if prof is not None:
+                prof.set_label(f"斜線 #{j + 1}")
+        return True
+
+    def slope_near(event, tol=7):
+        for k, (art, _, _) in enumerate(state["slope_arts"]):
+            art.set_pickradius(tol)
+            if art.contains(event)[0]:
+                return k
+        return None
+
+    def slope_notify():
+        cb = getattr(on_mouse, "slopes_changed", None)
+        if cb is not None:
+            try:
+                cb([dict(sl) for sl in state["slopes"]])
+            except Exception:
+                pass
+
+    def _ctrl(event):
+        mods = getattr(event, "modifiers", None) or ()
+        return "ctrl" in mods or "control" in str(getattr(event, "key", "") or "")
+
     def on_mouse(event):
         """左鍵點一下：在那個位置加切線（右邊畫 IV）；在切線上按住（或按住拖曳）：把那條切線移到別的位置；
-        右鍵：清除。"""
+        右鍵：清除。Ctrl + 拖曳：畫一條任意方向的線（量斜率、右邊畫沿線的值）。"""
         canvas = event.canvas
         name = event.name
+        sd = state.get("sdrag")
+        if name == "button_press_event" and event.button == 1 and event.inaxes is ax and _ctrl(event) \
+                and event.xdata is not None:
+            ln_, = ax.plot([event.xdata, event.xdata], [event.ydata, event.ydata], "--", color="white", lw=1.4,
+                           gid="nohover")
+            state["sdrag"] = dict(x0=event.xdata, y0=event.ydata, art=ln_)
+            return
+        if sd is not None:
+            if name == "motion_notify_event" and event.inaxes is ax and event.xdata is not None:
+                sd["art"].set_data([sd["x0"], event.xdata], [sd["y0"], event.ydata])
+                canvas.draw_idle()
+                return
+            if name == "button_release_event":
+                state["sdrag"] = None
+                sd["art"].remove()
+                if event.inaxes is ax and event.xdata is not None and \
+                        (abs(event.xdata - sd["x0"]) > 0 or abs(event.ydata - sd["y0"]) > 0):
+                    add_slope(sd["x0"], sd["y0"], event.xdata, event.ydata)
+                    refresh_legend()
+                    slope_notify()
+                fast["bg"] = None
+                canvas.draw_idle()
+                return
+            return
+        if name == "button_press_event" and event.button == 3 and event.inaxes is ax:
+            k = slope_near(event)
+            if k is not None:                          # 在斜線上按右鍵：刪掉那一條
+                remove_slope(k)
+                if state["lines"] or state["slopes"]:
+                    refresh_legend()
+                fast["bg"] = None
+                canvas.draw_idle()
+                slope_notify()
+                return
         if name == "button_press_event":
             if event.button == 3 and event.inaxes in (ax, ax_cut):
                 k = mark_near(event, tol=9) if event.inaxes is ax else line_near(event)
@@ -610,6 +711,75 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         step=(stack or {}).get("step") or state["step"], base=0.0,
         raws=[ln.lta_raw for ln in state["lines"]]) if stack is not None else None
     on_mouse.changed = None            # 介面設定：切線改變時呼叫 changed([x, …])，用來記住位置
+
+    def set_slopes(lst):
+        while state["slopes"]:
+            remove_slope(len(state["slopes"]) - 1)
+        for sl in lst or []:
+            try:
+                add_slope(float(sl["x0"]), float(sl["y0"]), float(sl["x1"]), float(sl["y1"]), sl.get("note", ""))
+            except (KeyError, TypeError, ValueError):
+                pass
+        if state["lines"] or state["slopes"]:
+            refresh_legend()
+
+    def set_note(k, note):
+        if 0 <= k < len(state["slopes"]):
+            state["slopes"][k]["note"] = str(note)
+            slope_notify()
+
+    def recolor(cmap_name=None):
+        """切線重新上色：None = tab10 輪流；色盤名稱 = 依位置由小到大漸層。"""
+        n = len(state["lines"])
+        if not n:
+            return
+        if cmap_name:
+            cm = colormaps[cmap_name]
+            order = np.argsort(np.argsort(state["xs"]))
+            cols = [cm(0.1 + 0.8 * (o / max(n - 1, 1))) for o in order]
+        else:
+            cols = [palette(k % 10) for k in range(n)]
+        for k, c in enumerate(cols):
+            state["lines"][k].set_color(c)
+            if k < len(state["marks"]):
+                state["marks"][k].set_color(c)
+        refresh_legend()
+        fast["bg"] = None
+
+    on_mouse.recolor = recolor
+    on_mouse.get_slopes = lambda: [dict(sl) for sl in state["slopes"]]
+    on_mouse.set_slopes = set_slopes
+    on_mouse.remove_slope = lambda k: (remove_slope(k), slope_notify())[0]
+    on_mouse.set_slope_note = set_note
+    on_mouse.slopes_changed = None     # 介面設定：斜線改變時呼叫 slopes_changed([dict, …])
+    on_mouse.axis_labels = (xl, yl, zl)
     return on_mouse
 
 
+
+
+# ---------------------------------------------------------------------------
+# 二極體效應（非互易）：Ic+ − |Ic−|
+# ---------------------------------------------------------------------------
+def diode_axis(ax, S, Icp, Icn_abs, scale, unit):
+    """在 Ic 圖加右軸：ΔIc = Ic+ − |Ic−|（顯示單位）。回傳文字結果的幾行。"""
+    d = (np.asarray(Icp, float) - np.asarray(Icn_abs, float))
+    if not np.isfinite(d).any():
+        return []
+    o = np.argsort(S)
+    ax_r = ax.twinx()
+    ax_r.plot(S[o], d[o] / scale, "-", color="C3", lw=1.3, alpha=0.85, label="ΔIc = Ic+ − |Ic−|（右軸）")
+    ax_r.axhline(0, color="C3", lw=0.7, ls=":", alpha=0.6, gid="nohover")
+    ax_r.set_ylabel(f"ΔIc ({unit})" if unit else "ΔIc", color="C3")
+    ax_r.tick_params(axis="y", colors="C3")
+    m = float(np.nanmax(np.abs(d)))
+    lim = 1.15 * m if m > 0 else 1.0
+    ax_r.set_ylim(-lim / scale, lim / scale)
+    h1, l1 = ax.get_legend_handles_labels()
+    h2, l2 = ax_r.get_legend_handles_labels()
+    ax.legend(h1 + h2, l1 + l2, fontsize=8)
+    k = int(np.nanargmax(np.abs(d)))
+    tot = Icp[k] + Icn_abs[k]
+    eta = d[k] / tot if tot else np.nan
+    return [f"二極體效應：|ΔIc| 最大 {d[k] / scale:+.4g} {unit} @ {S[k]:+.4g}，"
+            f"η = (Ic+ − |Ic−|)/(Ic+ + |Ic−|) = {eta * 100:+.1f}%"]

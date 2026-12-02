@@ -11,7 +11,7 @@ from matplotlib import colormaps
 
 from ..core.measurement import deriv_symbol, plain, si_scale
 from ..core.registry import P, Result, analysis
-from ._common import derivative_si, gate_axis, smooth_rows, to_float
+from ._common import derivative_si, gate_axis, smooth_rows, to_float, add_map, color_limits, RANGES
 
 ALONG = ["沿快軸畫線（每條 = 一個慢軸位置）", "沿慢軸畫線（每條 = 一個快軸位置）"]
 QUANT = ["量測值", "一次微分", "二次微分"]
@@ -55,6 +55,8 @@ def _thin(x, y):
     P("elev", "仰角（度）", 20.0, tip="從多高往下看；0 = 水平看過去、90 = 正上方"),
     P("azim", "方位角（度）", -150.0, tip="繞著 Z 軸轉；notebook 的圖大約 −150 或 30。也可以直接用滑鼠在圖上拖曳旋轉"),
     P("flip_x", "沿線那一軸反過來（大的在左邊）", True, tip="notebook 的 3D 圖 V_g 是大的在左邊"),
+    P("side_map", "左邊加畫色圖（滑鼠指到線，色圖上標出它的位置）", True,
+      tip="3D 圖不好讀數值：滑鼠移到 3D 的某條線上，左邊色圖會標出那條線在哪；滑鼠在色圖上移動也會標亮 3D 裡最近的那條"),
 ], help="把 2D 資料的每一條掃描畫成 3D 的一條線，高度可以是量測值或一次 / 二次微分（例如 dI/dV_g、d²I/dV_g²）。"
         "滑鼠拖曳旋轉、Ctrl + 滾輪縮放。",
    titles={"2": "3D 瀑布圖（I、dI/dV_g、d²I/dV_g²）", "4": "3D 瀑布圖（V、dV/dI、d²V/dI²）"})
@@ -102,9 +104,22 @@ def waterfall3d(fig, items, p):
     rows = rows[_pick(len(rows), p["max_lines"], p["every"])]
     lp, lu = si_scale(F[rows][np.isfinite(F[rows])], line_ax.unit)
     zp, zu = si_scale(Z[rows][np.isfinite(Z[rows])] if np.isfinite(Z[rows]).any() else [1.0], zunit)
-    ax = fig.add_subplot(111, projection="3d")
+    side = bool(p.get("side_map", True))
+    if side:
+        gs = fig.add_gridspec(1, 2, width_ratios=[1, 1.7])
+        ax_m = fig.add_subplot(gs[0])
+        ax = fig.add_subplot(gs[1], projection="3d")
+        Zd = Z / zp
+        add_map(fig, ax_m, S / pp, F / lp, Zd, "viridis", color_limits(Zd, RANGES[0]),
+                f"{zname} ({zu})" if zu else zname)
+        ax_m.set_xlabel(f"{pos_ax.sym} ({pu})" if pu else pos_ax.sym)
+        ax_m.set_ylabel(f"{line_ax.sym} ({lu})" if lu else line_ax.sym)
+    else:
+        ax_m = None
+        ax = fig.add_subplot(111, projection="3d")
     cmap = None if p["colors"] == COLORS[0] else colormaps[p["colors"]]
     out = []
+    drawn = []
     for n, k in enumerate(rows):
         x, z = F[k], Z[k]
         ok = np.isfinite(x) & np.isfinite(z)
@@ -113,7 +128,8 @@ def waterfall3d(fig, items, p):
         o = np.argsort(x[ok])
         xx, zz = _thin(x[ok][o] / lp, z[ok][o] / zp)
         col = f"C{n % 10}" if cmap is None else cmap(n / max(len(rows) - 1, 1))
-        ax.plot(xx, np.full_like(xx, pos[k] / pp), zz, color=col, lw=1.3)
+        ln, = ax.plot(xx, np.full_like(xx, pos[k] / pp), zz, color=col, lw=1.3)
+        drawn.append((ln, pos[k] / pp, col))
         out += [[pos[k], a * lp, b * zp] for a, b in zip(xx, zz)]
     ax.set_xlabel(f"{line_ax.sym} ({lu})" if lu else line_ax.sym, labelpad=8)
     ax.set_ylabel(f"{pos_ax.sym} ({pu})" if pu else pos_ax.sym, labelpad=8)
@@ -126,6 +142,53 @@ def waterfall3d(fig, items, p):
     lines = [f"run {it.run_id}：畫了 {len(rows)} 條（共 {int(keep.sum())} 條在範圍內）；"
              f"高度 = {plain(zname)}（{zu}）",
              "滑鼠在圖上按住拖曳 = 旋轉；Ctrl + 滾輪 = 放大縮小；存圖前可以在「仰角」「方位角」固定視角"]
-    return Result(text="\n".join(lines), hint="3D 圖：按住滑鼠拖曳旋轉 · Ctrl + 滾輪放大縮小",
+    on_click = _link(ax, ax_m, drawn) if ax_m is not None and drawn else None
+    hint = "3D 圖：按住滑鼠拖曳旋轉 · Ctrl + 滾輪放大縮小" + \
+        (" · 滑鼠指到 3D 的線 → 左邊色圖標出位置（在色圖上移動也會標亮 3D 的線）" if on_click else "")
+    return Result(text="\n".join(lines), hint=hint, on_click=on_click,
                   export={"waterfall3d": ([f"{plain(pos_ax.sym)} ({pos_ax.unit})", f"{plain(line_ax.sym)} ({line_ax.unit})",
                                            f"{plain(zname)} ({zunit})"], out)})
+
+
+def _link(ax3, ax_m, drawn):
+    """滑鼠指到 3D 的某條線 ↔ 左邊色圖上那條線的位置（白色實線）；其他畫出來的線在色圖上是淡淡的虛線。"""
+    for _, x, col in drawn:
+        ax_m.axvline(x, color="white", lw=0.6, ls=":", alpha=0.5, gid="nohover")
+    hl = ax_m.axvline(drawn[0][1], color="white", lw=2.2, gid="nohover", visible=False)
+    state = {"k": None}
+
+    def show(k, canvas):
+        if k == state["k"]:
+            return
+        old = state["k"]
+        if old is not None:
+            drawn[old][0].set_linewidth(1.3)
+        state["k"] = k
+        if k is None:
+            hl.set_visible(False)
+        else:
+            drawn[k][0].set_linewidth(3.2)
+            hl.set_xdata([drawn[k][1]] * 2)
+            hl.set_color(drawn[k][2])
+            hl.set_visible(True)
+        canvas.draw_idle()
+
+    def on_mouse(event):
+        if event.name != "motion_notify_event" or event.button is not None:
+            return
+        if event.inaxes is ax3:
+            for k, (ln, _, _) in enumerate(drawn):
+                ln.set_pickradius(5)
+                try:
+                    if ln.contains(event)[0]:
+                        show(k, event.canvas)
+                        return
+                except Exception:
+                    return
+            show(None, event.canvas)
+        elif event.inaxes is ax_m and event.xdata is not None:
+            xs = np.array([x for _, x, _ in drawn])
+            show(int(np.argmin(np.abs(xs - event.xdata))), event.canvas)
+
+    on_mouse.full_events = True
+    return on_mouse

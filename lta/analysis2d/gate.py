@@ -10,7 +10,7 @@ import numpy as np
 
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows, switching_current
+from ._common import CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows, switching_current, diode_axis
 
 GROUP = "進階 · 電場"
 COND = ("gate",)
@@ -104,6 +104,8 @@ def _ohm(x):
     P("edge_skip", "去掉每條掃描頭尾的點數", 2, tip="掃描端點常有很大的假 dV/dI"),
     P("negative", "也找負向 Ic−", True),
     P("average", "另外畫 (Ic+ + |Ic−|) / 2", False),
+    P("diode", "右軸畫 ΔIc = Ic+ − |Ic−|（二極體效應）", True, active=lambda p: p.get("negative"),
+      needs="勾「也找負向 Ic−」", tip="非互易的超導（超導二極體）：正、負方向的切換電流不一樣大"),
     P("left", "左圖", "dV/dI 色圖", ["dV/dI 色圖", "量測值色圖"]),
     P("cmap", "色盤", "magma", CMAPS),
     P("x0", X0_PARAM_LABEL, "", tip="例如電荷中性點；填 2.5 → X 軸變成 V − 2.5 V"),
@@ -152,6 +154,7 @@ def ic_vs_gate(fig, items, p):
     ax2.set_ylabel(f"Ic ({unit})" if unit else "Ic")
     ax2.legend(fontsize=8)
     ax2.set_ylim(bottom=0)
+    extra = diode_axis(ax2, S, Icp, -Icn, v.f_scale, unit) if p["negative"] and p.get("diode", True) else []
 
     g, gu = _gate_text(v)
     lines = [f"run {it.run_id}  {it.info.mode_short}：{len(S)} 個閘極電壓，{g} = {S.min():.4g} ~ {S.max():.4g} {gu}",
@@ -164,6 +167,7 @@ def ic_vs_gate(fig, items, p):
     n_nan = int(np.sum(~np.isfinite(Icp)))
     if n_nan:
         lines.append(f"有 {n_nan} 個 Vg 找不到 Ic+（沒有明顯峰值 / 沒有超過門檻）")
+    lines += extra
     rows = [[s, a / v.f_scale, -b / v.f_scale] for s, a, b in zip(S[o], Icp[o], Icn[o])]
     return Result(text="\n".join(lines),
                   export={"Ic_vs_Vg": ([plain(v.s_label), f"Ic+ ({unit})", f"|Ic-| ({unit})"], rows)})
