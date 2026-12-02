@@ -730,7 +730,10 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                         wait()
                         time.sleep(0.02)
                     status = app.status_var.get()
-                    if not status.startswith("完成"):
+                    # 畫完之後，其他提示（例如「圖的空間太小：先收起樣式列」）可能蓋掉「完成」→ 看訊息紀錄
+                    recent = [m for _t, m, _k in getattr(app, "_status_log", [])[-6:]]
+                    if not (status.startswith("完成") or any(m.startswith(f"完成：{a.title(app.probe)}")
+                                                             for m in recent)) or app.result is None:
                         raise RuntimeError(f"{a.name}：{status}")
                     app.status_var.set("")
                     done.append(a.name)
