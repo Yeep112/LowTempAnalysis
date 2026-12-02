@@ -749,6 +749,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._set_style_rows(keep_rows)
             root.update()
             app._rows_manual = False
+            # 📌 釘選比較、💬 最近的訊息、⌨ 快捷鍵速查表
+            if app.result is not None and app.fig.axes:
+                pinned = app.pin_figure()
+                assert pinned and pinned["png"][:4] == b"\x89PNG", "釘選沒有存到圖"
+                app._pins_win.refresh()
+                app._pins_win.close()
+                app._pins = []
+            app.status("自我測試的訊息", "ok")
+            assert app._status_log and app._status_log[-1][1] == "自我測試的訊息"
+            from .gui import cheatsheet as CS
+            CS.show_messages(app).destroy()
+            CS.show_shortcuts(app).destroy()
+            # 參數多的功能：常用的放上面，其他收進「進階設定」，展開 / 收起依功能記住
+            adv = getattr(app, "_adv", None)
+            if adv and adv.get("keys"):
+                st = adv["store"]
+                was = app._adv_open(st)
+                app._toggle_adv(st)
+                assert app._adv_open(st) != was
+                app._toggle_adv(st)
             # 小螢幕：三列一次只展開一列（展開另一列時自動收起前一列）
             keep_rows, keep_one = set(app._rows_open), app.gui_settings.get("rows_one_at_a_time")
             app.gui_settings["rows_one_at_a_time"] = True
@@ -830,6 +850,19 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             dlg.percent(1, 99)
             dlg.close()
             app.set_clim_override(0, None)
+            # 很大的色圖：螢幕上降解析度，存圖時換回完整的
+            app.fig.clear()
+            ax = app.fig.add_subplot(111)
+            big = _np.zeros((2400, 3000))
+            imb = ax.imshow(big)
+            imb.lta_grid = (_np.arange(3000.0), _np.arange(2400.0), big.T, "big")
+            app._decimate_maps(app.fig)
+            assert max(imb.get_array().shape) <= app.MAP_MAX_SIDE, imb.get_array().shape
+            undo = app._full_data(app.fig)
+            assert imb.get_array().shape == (2400, 3000)
+            undo()
+            assert max(imb.get_array().shape) <= app.MAP_MAX_SIDE
+            app.fig.clear()
             # 數學式預先載入：最近用過的數學式要記住；離螢幕小圖畫得出來（寫壞的數學式會跳過，不會出錯）
             app.fig.clear()
             ax = app.fig.add_subplot(111)

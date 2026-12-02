@@ -241,12 +241,19 @@ class Dataset:
             raise NotImplementedError(f"Run {self.run_id} 有 {len(self.setpoints)} 個掃描軸，"
                                       "3 維以上的資料還沒有分析功能（見 擴充指南.md）")
         z = measured if measured in self.data else self.dependents[0]
-        data = self.tables.get(z, self.data)
-        slow, fast = order_setpoints(data, self.setpoints)
-        S, F, Z = reshape_grid(data[slow], data[fast], data[z])
-        u = self.units
-        return Map2D(Axis(slow, u.get(slow, ""), S), Axis(fast, u.get(fast, ""), F),
-                     Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast))
+        cache = self.__dict__.setdefault("_map_cache", {})   # 整理成格子只做一次（換功能、換參數都直接用）
+        hit = cache.get(z)
+        if hit is None:
+            data = self.tables.get(z, self.data)
+            slow, fast = order_setpoints(data, self.setpoints)
+            S, F, Z = reshape_grid(data[slow], data[fast], data[z])
+            u = self.units
+            hit = cache[z] = Map2D(Axis(slow, u.get(slow, ""), S), Axis(fast, u.get(fast, ""), F),
+                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast))
+        from dataclasses import replace
+        return replace(hit, slow=replace(hit.slow, values=hit.slow.values.copy()),
+                       fast=replace(hit.fast, values=hit.fast.values.copy()),
+                       z=replace(hit.z, values=hit.z.values.copy()))
 
     def grid(self, y: str | None = None):
         """2D 量測（磁場 x 電流）整理成 (B, I, V) 三個 (NB, NI) 陣列，單位 T, A, V。

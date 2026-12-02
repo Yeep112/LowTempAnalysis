@@ -291,6 +291,19 @@ class Item:
         self.steps = list(steps or [])          # 可疊的資料處理（core/pipeline.py）；空 = 原始資料
         self._proc = {}
 
+    def _shared(self, kind, make):
+        """處理過的資料存在資料本身（同一筆、同樣的處理步驟：換功能、背景預先計算都共用，不重算）。"""
+        try:
+            store = self.ds.__dict__.setdefault("_proc_cache", {})
+        except (AttributeError, TypeError):
+            return make()
+        key = (kind, self.proc_key)
+        if key not in store:
+            if len(store) >= 4:                     # 只留最近幾種處理（記憶體）
+                store.pop(next(iter(store)))
+            store[key] = make()
+        return store[key]
+
     @property
     def proc_key(self):
         """快取用：資料處理的步驟（沒有就是空字串）。"""
@@ -310,7 +323,7 @@ class Item:
             return self.ds.curve()
         if "c" not in self._proc:
             from .pipeline import apply_curve
-            self._proc["c"] = apply_curve(self.ds.curve(), self.steps)
+            self._proc["c"] = self._shared("c", lambda: apply_curve(self.ds.curve(), self.steps))
         c = self._proc["c"]
         from dataclasses import replace
         return replace(c, x=replace(c.x, values=c.x.values.copy()), y=replace(c.y, values=c.y.values.copy()))
@@ -321,7 +334,7 @@ class Item:
             return self.ds.map2d()
         if "m" not in self._proc:
             from .pipeline import apply_map
-            self._proc["m"] = apply_map(self.ds.map2d(), self.steps)
+            self._proc["m"] = self._shared("m", lambda: apply_map(self.ds.map2d(), self.steps))
         m = self._proc["m"]
         from dataclasses import replace
         return replace(m, slow=replace(m.slow, values=m.slow.values.copy()),

@@ -416,6 +416,7 @@ class App:
         self.root.bind("<Delete>", self._delete_cut, add="+")
         self.root.bind("<BackSpace>", self._delete_cut, add="+")
         self.root.bind("<F11>", self.toggle_focus)
+        self.root.bind("<KeyPress-question>", self._key_cheatsheet, add="+")
         self.root.bind("<Escape>", lambda e: self.toggle_focus() if getattr(self, "_focus", None) else None, add="+")
         self.root.bind("<Control-c>", lambda e: self._ctrl_c(e, vector=False))
         self.root.bind("<Control-C>", lambda e: self._ctrl_c(e, vector=True))      # Ctrl+Shift+C：向量圖
@@ -2533,6 +2534,8 @@ class App:
         self._cut_btn = ttk.Button(g, text="✂ 切線", style="Small.TButton",
                                    command=lambda: self._cuts_ui().cut_menu(self, self._cut_btn))
         self._cut_btn.pack(side="left", padx=(4, 0))
+        self._more_btn = ttk.Button(g, text="⋯", style="Small.TButton", width=0, command=self._more_menu)
+        Tooltip(self._more_btn, "更多：📝 筆記、🎚 色階、✂ 切線（窄螢幕時收在這裡）")
         Tooltip(self._cut_btn, "2D 色圖的切線：一次產生一組（起點、終點、間距，可以用色盤上色）、複製 / 貼上切線位置"
                                "（貼到別的 run、「指定位置的疊圖」也可以）、斜率清單（Ctrl + 拖曳畫斜線量斜率）")
         Tooltip(self._clim_btn, "色階：看色圖的數值分布（直方圖），拖曳上下限、調 gamma（弱訊號不用 log 也看得到）；"
@@ -2552,12 +2555,17 @@ class App:
         self._icon_btns["copy"] = b
         Tooltip(b, "Ctrl+C：把目前的圖複製到剪貼簿（PNG，依「存圖大小」與 dpi），直接到 PowerPoint / Word 按 Ctrl+V。"
                    "Ctrl+Shift+C：複製向量圖（Windows / Linux 是 SVG，Mac 是 PDF），放大不會糊")
+        self._pin_btn = ttk.Button(g, text="📌 釘選", style="Small.TButton", command=self.pin_figure)
+        self._pin_btn.pack(side="left", padx=(0, 4))
+        self._icon_btns["pin"] = self._pin_btn
+        Tooltip(self._pin_btn, "把目前的圖釘起來：改參數之後在「📌 比較」視窗和目前的圖並排看（A/B），不用存圖再開")
         self._focus_btn = ttk.Button(g, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
         self._focus_btn.pack(side="left")
         self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn, clim=self._clim_btn,
                                cut=self._cut_btn)
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
-                            "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂")}
+                            "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂"),
+                            "pin": ("📌 釘選", "📌")}
         self._icons_compact = False
         for key in self._icon_texts:
             self._apply_icon_text(key)
@@ -2730,7 +2738,45 @@ class App:
             self._icons_compact = compact
             for key in self._icon_texts:
                 self._apply_icon_text(key)
+            self._apply_overflow()
             self._icon_row.after_idle(self._icon_row.reflow)
+
+    OVERFLOW = ("notes", "clim", "cut")      # 窄螢幕時收進「⋯」的按鈕（比較少用的）
+
+    def _apply_overflow(self):
+        btns = getattr(self, "_icon_btns", {})
+        try:
+            for key in self.OVERFLOW:
+                b = btns.get(key)
+                if b is None:
+                    continue
+                if self._icons_compact:
+                    b.pack_forget()
+                else:
+                    b.pack(side="left", padx=(4, 0))
+            if self._icons_compact:
+                self._more_btn.pack(side="left", padx=(4, 0))
+            else:
+                self._more_btn.pack_forget()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _more_menu(self):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="📝 分析筆記", command=self.open_notes)
+        m.add_command(label="🎚 色階（直方圖 · gamma）", command=self.open_clim)
+        m.add_command(label="✂ 切線（一組切線、複製貼上、斜率）…",
+                      command=lambda: self._cuts_ui().cut_menu(self, self._more_btn))
+        m.add_separator()
+        m.add_command(label="📌 釘選目前的圖（比較用）", command=self.pin_figure)
+        m.add_command(label="⌨ 快捷鍵（?）", command=lambda: self._cheats().show_shortcuts(self))
+        try:
+            m.tk_popup(self._more_btn.winfo_rootx(), self._more_btn.winfo_rooty() + self._more_btn.winfo_height())
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                pass
 
     def _set_icon_text(self, key, full, short):
         self._icon_texts[key] = (full, short)
@@ -2809,8 +2855,14 @@ class App:
         self.status_dot = tk.Label(bar, text="●", bg=T.CARD, fg=T.FAINT, font=T.font(10))
         self.status_dot.pack(side="left", padx=(10, 4), pady=3)
         self.status_var = tk.StringVar(value="")
-        tk.Label(bar, textvariable=self.status_var, bg=T.CARD, fg=T.TEXT, font=T.font(9),
-                 anchor="w").pack(side="left", fill="x", expand=True)
+        self._status_log = []
+        sl = tk.Label(bar, textvariable=self.status_var, bg=T.CARD, fg=T.TEXT, font=T.font(9), anchor="w",
+                      cursor="hand2", width=1)
+        sl.pack(side="left", fill="x", expand=True)
+        for w in (sl, self.status_dot):
+            w.bind("<Button-1>", lambda e: self._cheats().show_messages(self))
+        Tooltip(sl, lambda: (self.status_var.get() + "\n\n" if self.status_var.get() else "")
+                + "點一下看最近的訊息（不會漏看被蓋掉的提示）")
         from .. import __version__
         tk.Label(bar, text=f"v{__version__}", bg=T.CARD, fg=T.FAINT, font=T.font(8, "bold")).pack(side="right", padx=(4, 10))
         self.ai_lab = tk.Label(bar, text="🤖 AI 連線：關", bg=T.CARD, fg=T.FAINT, cursor="hand2", font=T.font(9))
@@ -2838,8 +2890,11 @@ class App:
         self.cancel_btn = tk.Label(bar, text="✕ 取消", bg=T.CARD, fg=T.ERROR,
                                    font=T.font(9, "bold"), cursor="hand2")
         self.cancel_btn.bind("<Button-1>", lambda e: self._cancel_busy())
-        tk.Label(bar, text="Ctrl+K 找功能 · F5 重新整理 · Ctrl+S 存圖 · Ctrl+Z/Y 復原/重做 · Ctrl+滾輪 縮放", bg=T.CARD,
-                 fg=T.FAINT, font=T.font(8)).pack(side="right", padx=6)
+        keys = tk.Label(bar, text="⌨ 快捷鍵（?）", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], cursor="hand2",
+                        font=T.font(9, "underline"))
+        keys.pack(side="right", padx=6)
+        keys.bind("<Button-1>", lambda e: self._cheats().show_shortcuts(self))
+        Tooltip(keys, "所有快捷鍵與滑鼠操作（Ctrl+K 找功能、S/X 標記、Shift + 拖曳選範圍、Ctrl + 拖曳量斜率…）")
 
     # ================================================================== 主色
     def _apply_accent(self):
@@ -3129,19 +3184,46 @@ class App:
             ln.lta_full = (x, y)
             ln.set_data(x[idx], y[idx])
 
+    MAP_MAX_SIDE = 1400          # 螢幕上的色圖每邊最多幾格（再多螢幕也顯示不出來，只會變慢）
+
+    def _decimate_maps(self, fig):
+        """很大的色圖（例如 3000 × 2000）：螢幕上先用每隔幾格取一格的版本畫（快很多），
+        存圖、複製圖時換回完整解析度（見 _full_data）；滑鼠讀值、色階直方圖一律用完整的資料。"""
+        lim = int(self.gui_settings.get("map_max_side", self.MAP_MAX_SIDE) or 0)
+        if lim <= 0:
+            return
+        for ax in fig.axes:
+            for im in ax.images:
+                if getattr(im, "lta_grid", None) is None or getattr(im, "lta_fullimg", None) is not None:
+                    continue
+                A = im.get_array()
+                if A is None or A.ndim != 2 or max(A.shape) <= lim:
+                    continue
+                ky, kx = (max(1, int(np.ceil(n / lim))) for n in A.shape)
+                im.lta_fullimg = A
+                im.set_data(A[::ky, ::kx])
+
     def _full_data(self, fig):
-        """存圖前：把抽點的線換回全部的點。回傳還原用的函式。"""
+        """存圖前：把抽點的線、降解析度的色圖換回全部的資料。回傳還原用的函式。"""
         import matplotlib.lines as mlines
-        swapped = []
+        swapped, imgs = [], []
         for ln in fig.findobj(mlines.Line2D):
             full = getattr(ln, "lta_full", None)
             if full is not None:
                 swapped.append((ln, ln.get_xdata(orig=True), ln.get_ydata(orig=True)))
                 ln.set_data(*full)
+        for ax in fig.axes:
+            for im in ax.images:
+                full = getattr(im, "lta_fullimg", None)
+                if full is not None:
+                    imgs.append((im, im.get_array()))
+                    im.set_data(full)
 
         def undo():
             for ln, x, y in swapped:
                 ln.set_data(x, y)
+            for im, small in imgs:
+                im.set_data(small)
         return undo
 
     def _cancel_busy(self):
@@ -4129,6 +4211,9 @@ class App:
             self._param_widgets, self._text_boxes = ent["widgets"], ent["text_boxes"]
             self._wrap_labels, self.item_tree, self._param_conds = ent["wrap"], ent["item_tree"], conds
             self.item_hint = ent.get("item_hint")
+            self._adv = ent.get("adv")
+            if self._adv and self._adv.get("keys"):
+                self._apply_adv(a)
             self._hl_run, self._hl_orig = None, {}
             ent["box"].pack(fill="x", anchor="n")
             for (st, k), box in self._text_boxes.items():    # 藏起來時值可能被復原改過 → 對齊
@@ -4156,11 +4241,25 @@ class App:
         self._text_boxes = {}
         self._wrap_labels = []
         self._param_conds = conds
-        for prm in a.global_params:
-            if prm.conditions and conds and not (set(prm.conditions) & conds):
-                continue                       # 例如 B₀ 平移只在磁場資料顯示
-            if prm.key in general:
-                continue                       # 由下方「通用設定」控制
+        visible = [q for q in a.global_params
+                   if not (q.conditions and conds and not (set(q.conditions) & conds)) and q.key not in general]
+        n_basic = self.ADV_BASIC if len(visible) > self.ADV_BASIC + 2 else len(visible)
+        adv_keys = [q.key for q in visible[n_basic:]]
+        adv_widgets = []
+        for k_vis, prm in enumerate(visible):
+            if k_vis == n_basic and adv_keys:                # 參數多的功能：常用的放上面，其他收進「進階設定」
+                hdr = tk.Label(self.param_frame, text="", bg=T.CARD, fg=T.ACCENTS[self.category]["text"],
+                               cursor="hand2", font=T.font(9, "bold"), anchor="w")
+                hdr.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+                hdr.bind("<Button-1>", lambda e, st=store: self._toggle_adv(st))
+                Tooltip(hdr, "比較少用的參數；點一下展開 / 收起（依功能記住）。改過的參數會在這裡顯示數量")
+                row += 1
+                before = None
+            if k_vis >= n_basic and adv_keys:
+                try:
+                    before = set(self.param_frame.winfo_children())
+                except Exception:
+                    before = None
             var = self._param_var(store, prm)
             tip_text = prm.tip or H.tip(a.name, prm.key)
             mark = "" if (inline_tips or not tip_text) else "  ⓘ"
@@ -4212,6 +4311,14 @@ class App:
                          wraplength=T.px(400), justify="left", anchor="w").grid(row=row, column=0, columnspan=2,
                                                                           sticky="w", pady=(0, 3))
                 row += 1
+            if k_vis >= n_basic and adv_keys and before is not None:
+                try:
+                    adv_widgets += [w for w in self.param_frame.winfo_children() if w not in before]
+                except Exception:
+                    pass
+        self._adv = dict(store=store, keys=adv_keys, widgets=adv_widgets, hdr=hdr if adv_keys else None)
+        if adv_keys:
+            self._apply_adv(a)
         if not a.params:
             tk.Label(self.param_frame, text="這個功能沒有參數", bg=T.CARD, fg=T.FAINT,
                      font=T.font(9)).grid(row=0, column=0, sticky="w")
@@ -4222,6 +4329,7 @@ class App:
             self._build_item_table(a, row)
         self.param_frame.columnconfigure(1, weight=1)
         cache[store] = dict(key=key, box=self.param_frame, widgets=self._param_widgets, text_boxes=self._text_boxes,
+                            adv=self._adv,
                             wrap=self._wrap_labels, item_tree=self.item_tree,
                             item_hint=getattr(self, "item_hint", None) if self.item_tree is not None else None)
         while len(cache) > 14:                                   # 最多留 14 個功能的參數區
@@ -4232,6 +4340,44 @@ class App:
                 pass
         self.param_scroll.to_top()
         self._refresh_active(a)
+
+    ADV_BASIC = 6        # 參數多的功能：上面先顯示幾個常用的
+
+    def _adv_open(self, store):
+        return bool((self.gui_settings.get("adv_open") or {}).get(store, False))
+
+    def _toggle_adv(self, store):
+        d = dict(self.gui_settings.get("adv_open") or {})
+        d[store] = not d.get(store, False)
+        self.gui_settings["adv_open"] = d
+        ST.save_settings(self.gui_settings)
+        self._apply_adv()
+
+    def _apply_adv(self, a=None):
+        """進階設定展開 / 收起；標題寫幾項、其中幾項改過（不用展開也知道有沒有動過）。"""
+        adv = getattr(self, "_adv", None)
+        if not adv or not adv.get("keys"):
+            return
+        a = a or self.current.get(self.category)
+        store = adv["store"]
+        is_open = self._adv_open(store)
+        for w in adv["widgets"]:
+            try:
+                w.grid() if is_open else w.grid_remove()
+            except (tk.TclError, AttributeError):
+                pass
+        changed = 0
+        saved = self.saved_params.get(store, {})
+        defs = {q.key: q for q in (a.params if a else [])}
+        for k in adv["keys"]:
+            q = defs.get(k)
+            if q is not None and k in saved and str(saved[k]) != str(q.default if q.kind != "bool" else q.default):
+                changed += 1
+        txt = f"{'▾' if is_open else '▸'} 進階設定（{len(adv['keys'])} 項" + (f"，{changed} 項改過" if changed else "") + "）"
+        try:
+            adv["hdr"].configure(text=txt)
+        except (tk.TclError, AttributeError):
+            pass
 
     def _refresh_active(self, a=None):
         """目前設定下沒有作用的參數變灰（例如沒勾「顯示切線面板」時，切線相關的選項），按了才不會像沒反應。"""
@@ -4499,6 +4645,9 @@ class App:
         if self._save_job is not None:
             self.root.after_cancel(self._save_job)
         self._save_job = self.root.after(1000, self._save_per_run)
+        adv = getattr(self, "_adv", None)
+        if adv and prm.key in (adv.get("keys") or ()) and a_cur is not None and store == a_cur.store_key:
+            self._apply_adv(a_cur)                   # 「進階設定（… 項改過）」跟著更新
         if prm.kind in ("bool", "choice"):          # 勾選框、下拉選單：馬上重畫（之前等 0.7 秒，快速點兩下會像沒反應）
             if self.autoplot_var.get():
                 self.status(f"「{self._re_short.sub('', prm.label).strip() or prm.label}」"
@@ -6378,6 +6527,75 @@ class App:
         except tk.TclError:
             self._draw_anim = None
 
+    # ---------------------------------------------------------------- 背景預先算下一筆
+    def _schedule_prefetch(self, a, items, params):
+        """只看一筆時：畫完 0.4 秒後在背景先算好清單裡的下一筆（微分、B₀、資料處理），按 ↓ 時幾乎不用等。
+        只算不畫（畫圖一定要在主執行緒）；結果放在資料本身和計算快取裡。"""
+        if (not self.gui_settings.get("prefetch", True) or len(items) != 1 or a.compute is not None
+                or os.environ.get("LTA_SELFTEST") or self.lite):
+            return
+        job = getattr(self, "_prefetch_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        self._prefetch_job = self.root.after(400, lambda: self._prefetch(a, items[0], dict(params)))
+
+    def _prefetch(self, a, item, params):
+        self._prefetch_job = None
+        if self._dead or self._compute_job is not None or self._plot_job is not None or getattr(self, "_prefetching", False):
+            return
+        rows = list(self.tree.get_children())
+        sel = [i for i in self.tree.selection() if i in rows]
+        if len(sel) != 1:
+            return
+        k = rows.index(sel[0])
+        targets = [int(rows[j]) for j in (k + 1, k - 1) if 0 <= j < len(rows)]
+        if not targets:
+            return
+        db, steps = self.db, list(item.steps)
+        infos = {}
+        for rid in targets:
+            try:
+                info = db.info(rid)
+            except Exception:
+                continue
+            if a.accepts(info):
+                infos[rid] = info
+        if not infos:
+            return
+        self._prefetching = True
+        cache = self.cache
+
+        def work():
+            from matplotlib.figure import Figure
+            t = time.perf_counter()
+            done = 0
+            try:
+                for rid in infos:
+                    if self._dead or self._plot_job is not None or self._compute_job is not None:
+                        break
+                    ds = cache.get(rid)
+                    if ds is None:
+                        ds = db.load(rid)
+                        cache[rid] = ds
+                    it = Item(ds, str(rid), "C0", steps=steps)
+                    try:
+                        a.func(Figure(figsize=(6, 4)), [it], dict(params))
+                        done += 1
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            finally:
+                self._prefetching = False
+                try:
+                    self.perf.record("prefetch", analysis=a.name, s=time.perf_counter() - t, n=done)
+                except Exception:
+                    pass
+        threading.Thread(target=work, name="lta-prefetch", daemon=True).start()
+
     def _draw_done(self):
         self._draw_on = False
         try:
@@ -6797,6 +7015,7 @@ class App:
             self._apply_ranges(a)
             self._apply_end_labels(a, items)
             self._decimate_lines(self.fig)
+            self._decimate_maps(self.fig)
             self._refresh_range_row(a)
             self._bind_general(a)
             self._collect_draggables()
@@ -6857,6 +7076,8 @@ class App:
                 if self._compute_job is None:
                     self._draw_done()
                 self._refresh_clim_dlg()
+                self._schedule_prefetch(a, items, params)
+                self._refresh_pins_soon()
 
     def _set_plot_header(self, a, items):
         a_col = T.ACCENTS[self.category]
@@ -7061,8 +7282,23 @@ class App:
         if hasattr(self, "_text_summary"):
             self._update_text_summary()
 
+    @staticmethod
+    def _cheats():
+        from . import cheatsheet
+        return cheatsheet
+
+    def _key_cheatsheet(self, event=None):
+        if self._focus_is_text():
+            return None
+        self._cheats().show_shortcuts(self)
+        return "break"
+
     def status(self, msg, kind="info"):
         self.status_var.set(msg)
+        log = getattr(self, "_status_log", None)
+        if log is not None and msg and (not log or log[-1][1] != msg):
+            log.append((time.time(), str(msg), kind))
+            del log[:-80]
         self.status_dot.configure(fg={"ok": T.SUCCESS, "error": T.ERROR, "warn": T.WARNING,
                                       "busy": T.WARNING}.get(kind, T.FAINT))
 
@@ -7334,6 +7570,36 @@ class App:
         PipelineDialog(self)
 
     # ---------------------------------------------------------------- 🎚 色階（直方圖 · 上下限 · gamma）
+    # ---------------------------------------------------------------- 📌 釘選比較
+    def pin_figure(self):
+        from . import pins_ui
+        return pins_ui.pin(self)
+
+    def open_pins(self):
+        from . import pins_ui
+        pins_ui.PinsWindow(self)
+
+    def _refresh_pins_soon(self):
+        """比較視窗開著時，「目前的圖」跟著更新（連續換 run 時只更新最後一張）。"""
+        if getattr(self, "_pins_win", None) is None:
+            return
+        job = getattr(self, "_pins_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+
+        def go():
+            self._pins_job = None
+            w = getattr(self, "_pins_win", None)
+            if w is not None:
+                try:
+                    w.refresh()
+                except tk.TclError:
+                    self._pins_win = None
+        self._pins_job = self.root.after(600, go)
+
     @staticmethod
     def _cuts_ui():
         from . import cuts_ui

@@ -39,7 +39,16 @@ def switching_current(I_row, V_row, threshold_V):
 
 def find_B0(B, I, V, threshold_mV=0.5, search_mT=None):
     """正向切換電流最大的慢軸位置。B, I, V 為 SI 的 (N_slow, N_fast) 陣列。
-    回傳 (B0 [SI], Ic_peak [A], 每列的 Ic)"""
+    回傳 (B0 [SI], Ic_peak [A], 每列的 Ic)（有快取）"""
+    try:
+        key = ("b0", _fingerprint(B, I, V), float(threshold_mV), tuple(search_mT) if search_mT else None)
+    except Exception:
+        return _find_B0(B, I, V, threshold_mV, search_mT)
+    b0, ic, arr = _cached(key, lambda: _find_B0(B, I, V, threshold_mV, search_mT))
+    return b0, ic, arr.copy()
+
+
+def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None):
     B_list = B[:, 0]
     Ic = np.array([switching_current(I[k], V[k], threshold_mV * 1e-3) for k in range(len(B_list))])
     search = np.isfinite(Ic)
@@ -152,9 +161,56 @@ def gate_axis(m):
     return None
 
 
+# ---------------------------------------------------------------------------
+# 計算結果快取：同一張圖、同樣的設定（例如在量測值色圖和微分色圖之間切換、背景預先算下一筆）直接用
+# ---------------------------------------------------------------------------
+_CACHE = {}
+_CACHE_MAX = 8
+
+
+def _fingerprint(*arrays):
+    import zlib
+    out = []
+    for a in arrays:
+        a = np.ascontiguousarray(a)
+        out.append((a.shape, str(a.dtype), zlib.crc32(a.view(np.uint8).ravel() if a.size else b"")))
+    return tuple(out)
+
+
+import threading as _threading
+_LOCK = _threading.Lock()
+
+
+def _cached(key, make):
+    with _LOCK:
+        hit = _CACHE.pop(key, None)
+        if hit is not None:
+            _CACHE[key] = hit                         # 移到最新
+            return hit
+    val = make()
+    with _LOCK:
+        _CACHE[key] = val
+        while len(_CACHE) > _CACHE_MAX:
+            _CACHE.pop(next(iter(_CACHE)))
+    return val
+
+
+def _copy_result(res):
+    return tuple(r.copy() if isinstance(r, np.ndarray) else r for r in res)
+
+
 def derivative_si(m, smooth=0, axis="fast", order=1):
     """SI 單位的微分：回傳 (slow 格點, fast 格點, D, 對誰微分的 Axis, 單位)。
-    smooth：沿微分的方向先平滑（Savitzky–Golay 點數）；order 2 = 二次微分。"""
+    smooth：沿微分的方向先平滑（Savitzky–Golay 點數）；order 2 = 二次微分。結果有快取（回傳複本）。"""
+    try:
+        key = ("d", _fingerprint(m.slow.values, m.fast.values, m.z.values), m.z.unit, m.slow.unit, m.fast.unit,
+               m.slow.name, m.fast.name, int(smooth or 0), str(axis), str(order))
+    except Exception:
+        return _derivative_si(m, smooth, axis, order)
+    return _copy_result(_cached(key, lambda: _derivative_si(m, smooth, axis, order)))
+
+
+def _derivative_si(m, smooth=0, axis="fast", order=1):
     from ..core.measurement import derivative_unit
     slow = axis in ("slow", 0, D_AXES[1])
     ax_i = 0 if slow else 1
