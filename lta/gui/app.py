@@ -840,7 +840,7 @@ class App:
             self.toolbar._message_label.pack_forget()
         except Exception:
             pass
-        self.toolbar.pack(side="left")
+        self.toolbar.pack(side="left", padx=(0, 6), before=self._icon_btns["labels"])
         Tooltip(self.toolbar, "🏠 回到原本的範圍　← → 上一個 / 下一個範圍　✥ 拖曳平移　🔍 框選放大　☰ 邊界　💾 存圖")
         # 畫圖進度：圖上方一條細的進度條（平常是空白，不會讓圖跳動）＋工具列右邊的文字
         self.draw_bar = tk.Canvas(figf, height=T.px(4), bg=T.CARD, highlightthickness=0, bd=0)
@@ -2305,8 +2305,8 @@ class App:
                                  "也存成 Markdown 檔放在樣品資料夾")
         Tooltip(self._pipe_btn, "可疊的資料處理：平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，"
                                 "套用到所有分析功能；依資料庫記住")
-        self._tb_group = icons.group()                    # matplotlib 的工具列（🏠←→✥🔍💾）也放在這一排，圖多一行高度
         g = icons.group(right=True)
+        self._tb_group = g                                # matplotlib 的工具列（🏠←→✥🔍💾）放在右邊這組的最前面
         b = ttk.Button(g, text="✎ 標籤", style="Small.TButton", command=self.edit_labels)
         b.pack(side="left", padx=(0, 4))
         Tooltip(b, "標題、軸標籤與每張子圖的範圍（也可以直接在圖上的字點兩下改名）")
