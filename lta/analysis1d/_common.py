@@ -268,3 +268,79 @@ def patch_regions(x, y, ranges):
             y[inside] = np.interp(x[inside], [x[lo], x[hi]], [y[lo], y[hi]])
         n += int(inside.sum())
     return y, n
+
+
+# ---------------------------------------------------------------------------
+# 雜訊估計、去程 − 回程、擬合範圍
+# ---------------------------------------------------------------------------
+def noise_estimate(x, y, method=METHODS[0], window=11, order=3, merge=True):
+    """(σ 逐點雜訊, SG 平滑去掉的 RMS)。σ 用二次差分估計（白雜訊時 var(Δ²y) = 6σ²，訊號的緩慢變化幾乎不影響）。
+    第二個值只在 Savitzky-Golay 時有意義（否則 None）：比 σ 大很多 → 平滑點數過頭，連訊號都被抹掉。"""
+    x, y = clean_sort(x, y, merge)
+    if len(y) < 8:
+        return np.nan, None
+    d2 = np.diff(y, 2)
+    d2 = d2[np.isfinite(d2)]
+    mad = np.median(np.abs(d2 - np.median(d2))) * 1.4826            # 用 MAD：台階、尖峰不會把雜訊估太大
+    sigma = float(mad / np.sqrt(6)) if mad > 0 else float(np.std(d2) / np.sqrt(6))
+    if method == METHODS[0]:
+        return sigma, None
+    step = np.median(np.diff(x))
+    if not step > 0:
+        return sigma, None
+    grid = np.arange(x[0], x[-1] + step / 2, step)
+    yg = np.interp(grid, x, y)
+    w = int(window) + (int(window) % 2 == 0)
+    w = max(w, order + 2 + (order % 2 == 0))
+    w = min(w, len(grid) - (1 - len(grid) % 2))
+    if w <= order:
+        return sigma, None
+    res = yg - savgol_filter(yg, w, int(order))
+    return sigma, float(np.sqrt(np.nanmean(res ** 2)))
+
+
+def sweep_difference(x, y):
+    """去程 − 回程（遲滯）：兩段都內插到共同的掃描值上相減。回傳 (x, 差值)；沒有回程 → 空陣列。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    legs = sweep_legs(x)
+    parts = {True: [], False: []}
+    for a, b, f in legs:
+        if b - a >= 2:
+            parts[f].append((x[a:b], y[a:b]))
+    if not parts[True] or not parts[False]:
+        return np.array([]), np.array([])
+
+    def merged(segs):
+        xs = np.concatenate([s[0] for s in segs])
+        ys = np.concatenate([s[1] for s in segs])
+        return clean_sort(xs, ys, True)
+    xf, yf = merged(parts[True])
+    xb, yb = merged(parts[False])
+    if len(xf) < 2 or len(xb) < 2:
+        return np.array([]), np.array([])
+    lo, hi = max(xf[0], xb[0]), min(xf[-1], xb[-1])
+    grid = xf[(xf >= lo) & (xf <= hi)]
+    if len(grid) < 2:
+        return np.array([]), np.array([])
+    return grid, np.interp(grid, xf, yf) - np.interp(grid, xb, yb)
+
+
+def fit_range(p, sx):
+    """參數 lo / hi（X 軸顯示單位）→ SI 的 (lo, hi)；空白 = ±inf。"""
+    lo = float(p["lo"]) * sx if str(p.get("lo", "")).strip() else -np.inf
+    hi = float(p["hi"]) * sx if str(p.get("hi", "")).strip() else np.inf
+    return (min(lo, hi), max(lo, hi)) if np.isfinite(lo) and np.isfinite(hi) else (lo, hi)
+
+
+def shade_range(ax, lo, hi, sx):
+    """在圖上標出擬合範圍（淡藍色；兩邊都空白就不畫）。lo、hi 是 SI。"""
+    if not (np.isfinite(lo) or np.isfinite(hi)):
+        return
+    x0, x1 = ax.get_xlim()
+    a = lo / sx if np.isfinite(lo) else min(x0, x1)
+    b = hi / sx if np.isfinite(hi) else max(x0, x1)
+    ax.axvspan(a, b, color="#3b82f6", alpha=0.08, lw=0, gid="nohover", zorder=0)
+    ax.set_xlim(x0, x1)
+
+
+SPAN_HINT = "Shift + 拖曳（左邊的圖）：直接選擬合範圍 · Shift + 右鍵：清除範圍（用全部的點）"

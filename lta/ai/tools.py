@@ -93,7 +93,8 @@ def t_list_runs(ctx, args):
         for r in app.all_runs:
             row = {"run_id": r.run_id, "name": r.exp_name, "kind": r.kind, "T_K": r.T_K, "mode": r.mode,
                    "axes": r.mode_short, "is_2d": bool(r.is_2d), "condition": r.condition, "probe": r.probe,
-                   "points": r.n_points, "start": r.start, "ranges": r.ranges, "selected": r.run_id in sel}
+                   "points": r.n_points, "start": r.start, "ranges": r.ranges, "selected": r.run_id in sel,
+                   "mark": getattr(app, "run_marks", {}).get(r.run_id)}       # "star" ⭐ / "x" ✗ / None
             if flt and flt not in json.dumps(row, ensure_ascii=False).lower():
                 continue
             out.append(row)

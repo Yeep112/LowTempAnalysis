@@ -5,7 +5,8 @@ from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
 from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
                       axis_scale, make_axes, finish, compute_derivative, derivative_label, deriv_unit, sweep_legs,
-                      _join, plot_sweep)
+                      _join, plot_sweep, noise_estimate)
+from ..core.measurement import si_scale as _si
 
 from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
 
@@ -144,5 +145,29 @@ def derivative(fig, items, p):
         lines.append(f"run {it.run_id:>4}  {it.label:<14} 零偏壓附近 {zero:.5g}   "
                      f"最大 {d[k_max]:.5g} @ {x[k_max] / sx:+.4g}   （SI 單位）")
     finish(used, xl, yl, overlay, len(items))
+    lines += [""] + noise_lines(items, curves, p)
     return Result(text="\n".join(lines), export={"derivative": (
         ["run_id", "T_K", "x (SI)", "derivative (SI)"], rows)})
+
+
+def noise_lines(items, curves, p):
+    """文字結果：每筆的雜訊估計，以及 Savitzky-Golay 平滑掉的量（判斷平滑點數有沒有過頭）。"""
+    sg = "Savitzky" in str(p.get("method"))
+    out = ["雜訊估計（σ = 逐點雜訊，二次差分；" + ("SG = 平滑去掉的 RMS；SG/σ 遠大於 1 → 平滑點數過頭，連訊號都抹掉）"
+                                               if sg else "改用 Savitzky-Golay 時會一併列出平滑去掉多少）")]
+    worst = 0.0
+    for it, c in zip(items, curves):
+        sigma, rms = noise_estimate(c.x.values, c.y.values, p["method"], p["window"], p["order"], p["merge"])
+        if not np.isfinite(sigma):
+            continue
+        s, u = _si([sigma] + ([rms] if rms else []), c.y.unit)
+        txt = f"  run {it.run_id:>4}  σ = {sigma / s:.3g} {u}"
+        if rms is not None and sigma > 0:
+            r = rms / sigma
+            worst = max(worst, r)
+            flag = "　← 可能過頭" if r > 1.6 else ("　（適中）" if r > 0.6 else "　（平滑很輕）")
+            txt += f"　SG = {rms / s:.3g} {u}　SG/σ = {r:.2f}{flag}"
+        out.append(txt)
+    if worst > 1.6:
+        out.append(f"→ 平滑點數 {int(p['window'])} 可能太大：試著改小（例如 {max(5, int(p['window']) // 2) | 1}）")
+    return out

@@ -97,6 +97,8 @@ class Result:
     title: str = ""
     hint: str = ""                                   # 操作提示（顯示在圖的上方，不會畫進圖裡）
     curves: object = None                            # 多條曲線疊圖：給「✎ 逐條平移」用（dict 或回傳 dict 的函式）
+    span: dict | None = None     # 在圖上拖曳選範圍：{"ax": ax, "lo": "lo", "hi": "hi", "label": "擬合範圍"}
+    pick: dict | None = None     # 點一下排除 / 放回點：{"ax": ax, "key": "exclude", "points": [(x, y, id), …]}
 
 
 @dataclass

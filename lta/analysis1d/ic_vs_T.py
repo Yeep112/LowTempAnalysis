@@ -45,6 +45,8 @@ PARAMS = [
       lines=2, tip="曲線: 模型, 模型; 曲線: 模型。可用的模型名稱列在結果文字的總表裡"),
     P("csv", "改從 CSV 讀轉折點（空白 = 用選取的 run）", "",
       tip="轉折點分析匯出的 transitions.csv 或 transitions_long.csv 的完整路徑"),
+    P("exclude_pts", "排除的點（在圖上點一下資料點就會加進來；曲線@溫度）", "",
+      tip="例如 outer@2.4, inner@3.0：這些點不參加擬合（圖上畫成空心）；在圖上再點一次放回，Ctrl+Z 也可以"),
 ]
 
 
@@ -153,7 +155,28 @@ def gather(items, p, progress=None):
         source = f"選取的 {len(runs)} 筆 run（轉折點追蹤的設定與手動修改）"
         note = duplicate_note(items)
     Ts, pos, Ic = apply_rules(Ts, pos, defs, p, parse_floats(p["extra_zero_T"], "額外 Ic = 0 的溫度"))
-    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note)
+    Ic, excluded = _exclude(Ts, Ic, p.get("exclude_pts", ""))
+    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded)
+
+
+def point_id(curve, T):
+    return f"{curve}@{T:g}"
+
+
+def _exclude(Ts, Ic, text):
+    """在圖上點掉的點：不參加擬合（Ic 換成 NaN），另外記下來畫成空心。"""
+    ids = {t.strip() for t in str(text or "").split(",") if t.strip()}
+    if not ids:
+        return Ic, []
+    out, excluded = {}, []
+    for n, v in Ic.items():
+        v = np.array(v, float)
+        for k, T in enumerate(Ts):
+            if point_id(n, T) in ids and np.isfinite(v[k]):
+                excluded.append((n, float(T), float(v[k])))
+                v[k] = np.nan
+        out[n] = v
+    return out, excluded
 
 
 # ---------------------------------------------------------------------------
@@ -170,10 +193,26 @@ def _T_fine(fitter, Ts):
     return np.linspace(lo, hi, 400)
 
 
-def plot_stage(ax, fitter, Ts, results, title, small=False):
+def _excluded_marks(ax, excluded, col, ms):
+    for k, (n, T, v) in enumerate(excluded or []):
+        ax.plot(T, v, "o", mfc="white", mec=col.get(n, ("0.5", "0.5"))[0], mew=1.4, ms=ms,
+                label="排除的點（點一下放回）" if k == 0 else "_excl", zorder=5)
+
+
+def pick_points(d, fitter, ax):
+    """可以點的點（id = 曲線@溫度）：有參加擬合的、和已經排除的。"""
+    pts = []
+    for n, c in fitter.curves.items():
+        pts += [(T, v, point_id(n, T), ax) for T, v in zip(c["T"], c["Ic"])]
+    pts += [(T, v, point_id(n, T), ax) for n, T, v in d.get("excluded", [])]
+    return pts
+
+
+def plot_stage(ax, fitter, Ts, results, title, small=False, excluded=()):
     col = _colors(fitter)
     for n, c in fitter.curves.items():
         ax.plot(c["T"], c["Ic"], "o", color=col[n][0], ms=4 if small else 6, label=f"Ic {n} (exp.)")
+    _excluded_marks(ax, excluded, col, 4 if small else 6)
     T_fine = _T_fine(fitter, Ts)
     count = {}
     for res in results:
@@ -213,11 +252,16 @@ def plot_data(ax_pos, ax_ic, d, fitter):
     ax_ic.legend(fontsize=8)
 
 
-def plot_final(ax, fitter, Ts, final, small=False):
+_PREV = {"final": None, "cur": None, "prev": None}     # 換模型時，上一個模型的曲線用虛線對照
+
+
+def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None):
     col = _colors(fitter)
     for n, c in fitter.curves.items():
         ax.plot(c["T"], c["Ic"], "o", color=col[n][1], ms=5 if small else 7, label=f"Ic {n} (exp.)")
+    _excluded_marks(ax, excluded, {n: (v[1],) for n, v in col.items()}, 5 if small else 7)
     T_fine = _T_fine(fitter, Ts)
+    drawn = []
     styles = {"0": [("-", "tab:blue")], "1": [("-", "tab:orange"), ("--", "tab:red"), (":", "tab:brown")]}
     used, missing = {}, []
     for curve, label in final:
@@ -233,9 +277,20 @@ def plot_final(ax, fitter, Ts, final, small=False):
         prm = res["params"]
         extra = f", T0 = {prm['T0']:.3g} K" if "T0" in prm else ""
         warn = " (bound)" if res["at_bound"] else ""
-        ax.plot(T_fine, res["func"](T_fine, **prm), ls, color=c, lw=2, gid="nohover",
+        yv = res["func"](T_fine, **prm)
+        ax.plot(T_fine, yv, ls, color=c, lw=2, gid="nohover",
                 label=f"{res['label'].split(' (')[0]} (Ic {curve}): Tc = {prm['Tc']:.2f} K{extra}{warn}, "
                       f"R² = {res['R2']:.3f}")
+        drawn.append((T_fine, yv, f"{res['label']}（Ic {curve}）"))
+    if final_text is not None and not small:
+        if _PREV["final"] is not None and _PREV["final"] != final_text:
+            _PREV["prev"] = _PREV["cur"]
+        _PREV["final"], _PREV["cur"] = final_text, drawn
+        for k, (tx, ty, lab) in enumerate(_PREV["prev"] or []):
+            if lab in {d[2] for d in drawn}:
+                continue                                  # 這個模型現在也有畫：不用再對照
+            ax.plot(tx, ty, ls=(0, (4, 3)), color="0.55", lw=1.3, gid="nohover",
+                    label=f"上一次：{lab}" if k < 3 else "_prev")
     ax.set_xlabel("Temperature (K)")
     ax.set_ylabel("Ic (mA)")
     ax.grid(True, ls=":", alpha=0.5)
@@ -275,6 +330,11 @@ def report(d, fitter, missing):
         if best:
             flag = f"（注意：{best['at_bound']} 貼邊界）" if best["at_bound"] else ""
             out.append(f"Ic {n}：R² 最高 = {best['model']} [{best['stage']}]，R² = {best['R2']:.4f}{flag}")
+            res = fitter.find(n, best["model"])
+            if res is not None:
+                out.append("　" + _ci_line(res, fitter.curves[n]))
+    if d.get("excluded"):
+        out.append("排除的點（圖上空心，不參加擬合）：" + "、".join(f"{n} @ {T:g} K" for n, T, _ in d["excluded"]))
     if missing:
         out.append(f"\n⚠ 最終圖找不到這些擬合：{'; '.join(missing)}（名稱請照上面總表的 model 欄）")
     if fitter.notes:
@@ -288,6 +348,23 @@ def report(d, fitter, missing):
                              r["params"], r["at_bound"]] for r in rows]),
     }
     return "\n".join(out), export
+
+
+def _ci_line(res, c):
+    """Tc 的 ± 1σ、95% 信賴區間（t 分布），以及 χ²（殘差平方和）與 χ²/自由度。"""
+    n_pts = len(c["T_fit"])
+    k = len([q for q in res["params"] if q not in res["fixed"]])
+    dof = max(n_pts - k, 1)
+    ssr = (res["RMSE"] ** 2) * n_pts
+    try:
+        from scipy.stats import t as _t
+        tq = float(_t.ppf(0.975, dof))
+    except Exception:
+        tq = 1.96
+    tc, dtc = res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)
+    ci = (f"Tc = {tc:.3f} ± {dtc:.2g} K（95%：{tc - tq * dtc:.3f} ~ {tc + tq * dtc:.3f} K）"
+          if np.isfinite(dtc) and dtc > 0 else f"Tc = {tc:.3f} K（誤差無法估計：貼邊界或點太少）")
+    return f"{ci}；χ² = {ssr:.3g} mA²，χ²/ν = {ssr / dof:.3g} mA²（ν = {dof}，{n_pts} 點 − {k} 參數）"
 
 
 _FIT_CACHE = {}
@@ -342,8 +419,11 @@ def ic_vs_T(fig, items, p):
     view = p["ic_view"]
     missing = []
     Ts = d["Ts"]
+    pick = None
     if view == VIEWS[0]:
-        missing = plot_final(fig.add_subplot(111), fitter, Ts, final)
+        ax = fig.add_subplot(111)
+        missing = plot_final(ax, fitter, Ts, final, excluded=d.get("excluded"), final_text=str(p["final"]))
+        pick = dict(ax=ax, key="exclude_pts", points=pick_points(d, fitter, ax), label="點")
     elif view == VIEWS[1]:
         a1, a2 = fig.subplots(1, 2)
         plot_data(a1, a2, d, fitter)
@@ -354,9 +434,13 @@ def ic_vs_T(fig, items, p):
                  VIEWS[5]: ("Stage 4", icfit.FILM_MODELS), VIEWS[6]: ("Stage 4", icfit.SNS_MODELS)}[view]
         res = fitter.stage_results(*stage)
         title = view.replace("：", ": ")
-        plot_stage(fig.add_subplot(111), fitter, Ts, res, title)
+        ax = fig.add_subplot(111)
+        plot_stage(ax, fitter, Ts, res, title, excluded=d.get("excluded"))
+        pick = dict(ax=ax, key="exclude_pts", points=pick_points(d, fitter, ax), label="點")
     text, export = report(d, fitter, missing or [f"{c}: {m}" for c, m in final if fitter.find(c, m) is None])
-    return Result(text=text, export=export, hint="點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置")
+    hint = "點一下資料點：排除 / 放回（空心 = 排除，擬合馬上更新）· 點圖例可隱藏 / 顯示曲線；拖曳圖例可移動" \
+        if pick else "點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置"
+    return Result(text=text, export=export, hint=hint, pick=pick)
 
 
 def _grid(axs, d, fitter, Ts, final):

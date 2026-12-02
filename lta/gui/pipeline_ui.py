@@ -101,8 +101,25 @@ class PipelineDialog:
         m2 = tk.Menu(pre, tearoff=False)
         for name, keys in PL.PRESETS.items():
             m2.add_command(label=name, command=lambda ks=keys: self._preset(ks))
+        mine = self._templates()
+        if mine:
+            m2.add_separator()
+            for name in sorted(mine):
+                m2.add_command(label=f"★ {name}", command=lambda n=name: self._use_template(n))
+        m2.add_separator()
+        m2.add_command(label="💾 把目前的步驟存成範本…", command=self._save_template)
+        if mine:
+            dm = tk.Menu(m2, tearoff=False)
+            for name in sorted(mine):
+                dm.add_command(label=name, command=lambda n=name: self._delete_template(n))
+            m2.add_cascade(label="刪除我的範本", menu=dm)
+        m2.add_separator()
+        m2.add_command(label="⇩ 匯出成檔案（給別的電腦 / 同學）…", command=self._export)
+        m2.add_command(label="⇧ 從檔案匯入…", command=self._import)
+        m2.add_command(label="⧉ 用另一個資料庫的設定…", command=self._from_other_db)
         pre["menu"] = m2
         pre.pack(side="left", padx=(6, 0))
+        Tooltip(pre, "內建範本、你存的範本（★，所有資料庫都能用）、匯出 / 匯入成 .json 檔、或直接沿用另一個資料庫的設定")
         ttk.Button(bot, text="全部清除", style="Small.TButton",
                    command=lambda: self._set(steps=[], on=False)).pack(side="left", padx=(6, 0))
         ttk.Button(bot, text="關閉", style="Small.TButton", command=self.close).pack(side="right")
@@ -196,3 +213,108 @@ class PipelineDialog:
         if 0 <= i < len(p["steps"]) and 0 <= j < len(p["steps"]):
             p["steps"][i], p["steps"][j] = p["steps"][j], p["steps"][i]
             self._commit(p)
+
+    # ------------------------------------------------------------------ 我的範本 · 匯出 / 匯入
+    def _templates(self):
+        t = self.app.gui_settings.get("pipe_templates")
+        return t if isinstance(t, dict) else {}
+
+    def _store_templates(self, t):
+        from . import style as ST
+        self.app.gui_settings["pipe_templates"] = t
+        ST.save_settings(self.app.gui_settings)
+
+    def _save_template(self):
+        from tkinter import simpledialog
+        p = self._pipe()
+        if not p["steps"]:
+            self.app.status("目前沒有步驟可以存成範本", "warn")
+            return
+        name = simpledialog.askstring("存成範本", "範本名稱（例如：去背景 + dV/dI）：", parent=self.win,
+                                      initialvalue=PL.describe(p["steps"])[:30])
+        if not name or not name.strip():
+            return
+        t = dict(self._templates())
+        t[name.strip()] = {"steps": p["steps"], "scope": p["scope"]}
+        self._store_templates(t)
+        self.app.status(f"已存成範本「{name.strip()}」（▤ 範本 → ★，每個資料庫都能用）", "ok")
+        self.refresh()
+
+    def _use_template(self, name):
+        t = self._templates().get(name)
+        if not t:
+            return
+        p = self._pipe()
+        p["steps"] = [dict(s) for s in t.get("steps", [])]
+        p["scope"] = t.get("scope", p["scope"])
+        p["on"] = True
+        self._commit(p)
+        self.app.status(f"已套用範本「{name}」（Ctrl+Z 可以復原）", "ok")
+
+    def _delete_template(self, name):
+        t = dict(self._templates())
+        t.pop(name, None)
+        self._store_templates(t)
+        self.refresh()
+
+    def _export(self):
+        import json
+        from tkinter import filedialog
+        p = self._pipe()
+        if not p["steps"]:
+            self.app.status("目前沒有步驟可以匯出", "warn")
+            return
+        path = filedialog.asksaveasfilename(parent=self.win, title="匯出資料處理設定", defaultextension=".json",
+                                            initialfile="資料處理.json", filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"lta_pipeline": 1, "steps": p["steps"], "scope": p["scope"]}, f, ensure_ascii=False, indent=1)
+            self.app.status(f"已匯出：{path}", "ok")
+        except OSError as e:
+            self.app.status(f"匯出失敗：{e}", "error")
+
+    def _import(self):
+        import json
+        from tkinter import filedialog
+        path = filedialog.askopenfilename(parent=self.win, title="匯入資料處理設定", filetypes=[("JSON", "*.json")])
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            self._apply_loaded(data, f"檔案 {path}")
+        except (OSError, ValueError) as e:
+            self.app.status(f"匯入失敗：{e}", "error")
+
+    def _apply_loaded(self, data, source):
+        new = PL.normalize({"steps": data.get("steps"), "scope": data.get("scope"), "on": True})
+        if not new["steps"]:
+            self.app.status(f"{source} 裡沒有可用的步驟", "warn")
+            return
+        self._commit(new)
+        self.app.status(f"已套用 {source} 的資料處理：{PL.describe(new['steps'])}（Ctrl+Z 可以復原）", "ok")
+
+    def _from_other_db(self):
+        """沿用另一個資料庫的設定：讀樣品資料夾裡的 per_run_settings.json。"""
+        import json
+        import os
+        from tkinter import filedialog
+        app = self.app
+        start = os.path.dirname(app.db.folder) if app.db else None
+        path = filedialog.askopenfilename(parent=self.win, title="選另一個資料庫（.db）", initialdir=start,
+                                          filetypes=[("QCoDeS 資料庫", "*.db")])
+        if not path:
+            return
+        name = os.path.basename(path)
+        cfg = os.path.join(os.path.dirname(path), "01 Figure", "gui", "per_run_settings.json")
+        try:
+            with open(cfg, encoding="utf-8") as f:
+                data = (json.load(f).get(name) or {}).get("__pipeline__") or {}
+        except (OSError, ValueError):
+            data = {}
+        if not data.get("steps"):
+            app.status(f"{name} 沒有設定資料處理", "warn")
+            return
+        self._apply_loaded(data, name)

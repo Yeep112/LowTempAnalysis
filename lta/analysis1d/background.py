@@ -6,7 +6,7 @@ import numpy as np
 from ..core.lazy import savgol_filter
 
 from ..core.registry import P, Result, analysis, item_value
-from ._common import curves_of, axis_scale, PREFIXES
+from ._common import curves_of, axis_scale, PREFIXES, shade_range, SPAN_HINT
 from ..core import stacking
 
 METHODS = ["多項式擬合", "寬平滑（Savitzky–Golay）"]
@@ -80,10 +80,8 @@ def background_subtract(fig, items, p):
     for (it, x, r), off in zip(res_list, offs):
         ax_r.plot(x / sx, r / sy + off, color=it.color, lw=1.2, label=it.label)
     for ax in (ax_d, ax_r):
-        if ax is not None and lo is not None:
-            ax.axvline(lo / sx, color="0.6", ls=":", lw=1, gid="nohover")
-        if ax is not None and hi is not None:
-            ax.axvline(hi / sx, color="0.6", ls=":", lw=1, gid="nohover")
+        if ax is not None and (lo is not None or hi is not None):
+            shade_range(ax, lo if lo is not None else -np.inf, hi if hi is not None else np.inf, sx)
     if ax_d is not None:
         ax_d.set_ylabel(yl)
         ax_d.set_title(f"資料（實線）與背景（虛線）：{p['bg_method']}" +
@@ -95,7 +93,9 @@ def background_subtract(fig, items, p):
         ax_r.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
     hint = (f"殘差自動等距：每條 {step:g}；通用設定的「疊圖平移」或「✎ 逐條」可以調"
             if p.get("stack_auto") and not p["offset"] and step and len(items) > 1 else "")
+    hint = SPAN_HINT.replace("左邊的圖", "上面的圖" if ax_d is not None else "圖") + ("　· " + hint if hint else "")
     return Result(text="\n".join(lines), hint=hint,
+                  span=dict(ax=ax_d if ax_d is not None else ax_r, lo="lo", hi="hi", label="背景擬合範圍"),
                   curves=dict(key="curve_offsets", labels=[it.label for it, _, _ in res_list],
                               colors=[it.color for it, _, _ in res_list], offsets=offs,
                               step=step if not p["offset"] else p["offset"], base=0.0,

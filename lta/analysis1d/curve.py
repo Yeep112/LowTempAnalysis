@@ -4,7 +4,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import derivative_unit
 from ._common import (LAYOUTS, STYLES, PREFIXES, SWEEP_MODES, SWEEP_TIP, curves_of, axis_scale, make_axes,
-                      style_kw, finish, split_sweep, plot_sweep)
+                      style_kw, finish, split_sweep, plot_sweep, sweep_difference)
 
 
 def _offset_defaults(items, p):
@@ -23,14 +23,23 @@ ITEM_OFFSET = P("item_offset", "平移（這一筆）", 0.0, per_item=True,
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
     P("style", "線型", STYLES[0], STYLES),
     P("sweep", "去程 / 回程", SWEEP_MODES[0], SWEEP_MODES, tip=SWEEP_TIP),
+    P("hyst", "下面加畫「去程 − 回程」（遲滯）", False,
+      tip="來回掃描時，把去程和回程內插到同樣的掃描值相減：switching 與 retrapping 的差距、遲滯範圍一眼看出來"),
     ITEM_OFFSET,
-], help="原始資料：X = 施加的量、Y = 量到的值。")
+], help="原始資料：X = 施加的量、Y = 量到的值。可以另外畫去程 − 回程看遲滯。")
 def curve(fig, items, p):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves], p["xpre"])
     sy, yl = axis_scale([c.y for c in curves], p["ypre"])
     overlay = p["layout"] == LAYOUTS[0]
-    axes, used = make_axes(fig, len(items), p["layout"])
+    ax_h = None
+    if p.get("hyst") and (overlay or len(items) == 1):
+        gs = fig.add_gridspec(2, 1, height_ratios=[2.2, 1])
+        ax0 = fig.add_subplot(gs[0])
+        ax_h = fig.add_subplot(gs[1], sharex=ax0)
+        axes, used = [ax0] * len(items), [ax0]
+    else:
+        axes, used = make_axes(fig, len(items), p["layout"])
     rows, lines, drawn = [], [], 0
     for k, (it, c, ax) in enumerate(zip(items, curves, axes)):
         if ax is None:
@@ -49,6 +58,37 @@ def curve(fig, items, p):
         raise ValueError("選的資料沒有回程（只往一個方向掃）：「去程 / 回程」改選「兩者」或「只看去程」"
                          if p.get("sweep") == SWEEP_MODES[2] else "沒有可以畫的資料點")
     finish(used, xl, yl, overlay, len(items))
+    if p.get("hyst"):
+        lines += [""] + _hysteresis(ax_h, items, curves, sx, sy, xl, yl)
+        if ax_h is not None:
+            used[0].set_xlabel("")
+            used[0].tick_params(labelbottom=False)
     c0 = curves[0]
     return Result(text="\n".join(lines), export={"data": (
         ["run_id", "T_K", f"{c0.x.name} ({c0.x.unit})", f"{c0.y.name} ({c0.y.unit})"], rows)})
+
+
+def _hysteresis(ax, items, curves, sx, sy, xl, yl):
+    """下面那張：去程 − 回程。文字結果列出最大差距和遲滯範圍（差距 > 10% 最大值的掃描範圍）。"""
+    out = ["去程 − 回程（遲滯）："]
+    if ax is None:
+        return out + ["  「排列」改成疊圖（或只選一筆）才會畫在下面"]
+    any_drawn = False
+    for it, c in zip(items, curves):
+        xg, d = sweep_difference(c.x.values, c.y.values)
+        if not len(xg):
+            out.append(f"  run {it.run_id:>4}：只往一個方向掃，沒有回程")
+            continue
+        any_drawn = True
+        ax.plot(xg / sx, d / sy, color=it.color, lw=1.2, label=it.label)
+        k = int(np.nanargmax(np.abs(d)))
+        big = np.abs(d) > 0.1 * np.nanmax(np.abs(d))
+        rng = (f"{xg[big].min() / sx:+.4g} ~ {xg[big].max() / sx:+.4g}") if big.any() else "—"
+        out.append(f"  run {it.run_id:>4}  最大差 {d[k] / sy:+.4g} @ {xg[k] / sx:+.4g}　遲滯範圍 {rng}")
+    ax.axhline(0, color="0.6", lw=0.8, gid="nohover")
+    name, _, u = yl.partition(" (")
+    ax.set_ylabel(f"Δ{name}（去 − 回）" + (f" ({u}" if u else ""), fontsize=8)
+    ax.set_xlabel(xl)
+    if not any_drawn:
+        ax.text(0.5, 0.5, "沒有回程可以相減", ha="center", va="center", transform=ax.transAxes, color="0.5")
+    return out

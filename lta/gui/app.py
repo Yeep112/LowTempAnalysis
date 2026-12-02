@@ -246,6 +246,7 @@ class App:
         self._restyle_job = None
         self._home_limits = {}
         self.run_colors = {}            # run_id -> '#rrggbb'（使用者自訂，存在樣品資料夾）
+        self.run_marks = {}             # run_id -> "star" / "x"（挑資料用，存在樣品資料夾）
         self.style = ttk.Style(root)
         T.setup_ttk(self.style, "1D")
 
@@ -643,19 +644,29 @@ class App:
         self.filter_var = tk.StringVar()
         ttk.Entry(fr, textvariable=self.filter_var).pack(side="left", fill="x", expand=True, padx=(4, 0))
         self.filter_var.trace_add("write", lambda *a: self._fill_tree())
+        # ⭐ / ✗：挑資料用（點清單最左邊那格、或選好後按 S / X）；只看 ⭐、藏起 ✗
+        self.only_star_var = tk.BooleanVar(value=False)
+        self.hide_x_var = tk.BooleanVar(value=False)
+        b = ttk.Checkbutton(fr, text="只看 ⭐", variable=self.only_star_var, command=self._on_mark_filter)
+        b.pack(side="left", padx=(6, 0))
+        Tooltip(b, "只列出標了 ⭐ 的 run（點清單最左邊那格，或選好後按 S 標星號）")
+        b = ttk.Checkbutton(fr, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
+        b.pack(side="left", padx=(4, 0))
+        Tooltip(b, "藏起打 ✗ 的 run（壞掉、中斷、不要的量測；選好後按 X 打叉）")
         tk.Label(data, text="例：T_1.6K　I+_38　104-116（run 範圍）　多個條件用空白分開",
                  bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w").pack(fill="x")
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
         # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
-        cols = ("run", "pts", "mode", "T", "rng", "rng2", "time", "name")
-        heads = ("run", "點數", "量測", "T (K)", "掃描範圍", "I 範圍", "時間", "實驗描述")
-        widths = tuple(T.px(w) for w in (46, 56, 74, 50, 112, 96, 88, 250))
+        cols = ("mk", "run", "pts", "mode", "T", "rng", "rng2", "time", "name")
+        heads = ("★", "run", "點數", "量測", "T (K)", "掃描範圍", "I 範圍", "時間", "實驗描述")
+        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 112, 96, 88, 250))
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
         for c, hd, w in zip(cols, heads, widths):
             self.tree.heading(c, text=hd, command=lambda c=c: self._sort_by(c))
             self.tree.column(c, width=w if c != "name" else T.px(420), minwidth=T.px(40), stretch=False,
-                             anchor="w" if c in ("name", "mode", "time") else "e")
+                             anchor="w" if c in ("name", "mode", "time") else ("center" if c == "mk" else "e"))
+        self.tree.column("mk", minwidth=T.px(22))
         self._tree_heads = dict(zip(cols, heads))
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(tf, orient="horizontal", command=self.tree.xview)
@@ -666,6 +677,7 @@ class App:
         tf.rowconfigure(0, weight=1)
         tf.columnconfigure(0, weight=1)
         self.tree.tag_configure("odd", background=T.STRIPE)
+        self.tree.tag_configure("crossed", foreground=T.FAINT)
         for m, col in T.MODE_COLORS.items():
             self.tree.tag_configure(f"m_{m}", foreground=col)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
@@ -678,6 +690,9 @@ class App:
             self.root.bind(key, lambda e, d=step: self._nav_from_anywhere(e, d), add="+")
         self.tree.bind("<Home>", lambda e: self._nav_runs(-10 ** 6))
         self.tree.bind("<End>", lambda e: self._nav_runs(10 ** 6))
+        self.tree.bind("<Button-1>", self._tree_click_mark, add="+")
+        for key, mark in (("s", "star"), ("x", "x"), ("S", "star"), ("X", "x")):
+            self.tree.bind(f"<KeyPress-{key}>", lambda e, m=mark: (self.toggle_run_mark(m), "break")[1])
         self.tree.bind("<Button-3>", self._tree_menu)
         self.tree.bind("<Button-2>", self._tree_menu)
         self.tree.bind("<Motion>", self._tree_motion, add="+")
@@ -2497,6 +2512,10 @@ class App:
         self._pipe_btn.pack(side="left")
         self._notes_btn = ttk.Button(g, text="📝 筆記", style="Small.TButton", command=self.open_notes)
         self._notes_btn.pack(side="left", padx=(4, 0))
+        self._clim_btn = ttk.Button(g, text="🎚 色階", style="Small.TButton", command=self.open_clim)
+        self._clim_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self._clim_btn, "色階：看色圖的數值分布（直方圖），拖曳上下限、調 gamma（弱訊號不用 log 也看得到）；"
+                                "依功能記住。也可以在色條上點兩下打開")
         Tooltip(self._notes_btn, "分析筆記：每個資料庫一份，自己寫的想法和 AI 給的建議都記在這（附當時的功能、run、圖），"
                                  "也存成 Markdown 檔放在樣品資料夾")
         Tooltip(self._pipe_btn, "可疊的資料處理：平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，"
@@ -2514,9 +2533,9 @@ class App:
                    "Ctrl+Shift+C：複製向量圖（Windows / Linux 是 SVG，Mac 是 PDF），放大不會糊")
         self._focus_btn = ttk.Button(g, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
         self._focus_btn.pack(side="left")
-        self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn)
+        self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn, clim=self._clim_btn)
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
-                            "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝")}
+                            "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚")}
         self._icons_compact = False
         for key in self._icon_texts:
             self._apply_icon_text(key)
@@ -2831,6 +2850,26 @@ class App:
         if self.db is None:
             self.status(f"正在搜尋 {root_dir} 底下的 .db …", "busy")
 
+    def _watch_new_dbs(self):
+        """追蹤資料夾：量測中新產生的 .db 自動加進資料庫清單（背景掃描，不卡畫面）。"""
+        root_dir = self.settings.get("data_root")
+        if not root_dir or not os.path.isdir(root_dir) or getattr(self, "_watching", False):
+            return
+        self._watching = True
+        known = set((getattr(self, "_db_paths", None) or {}).values())
+
+        def work():
+            try:
+                dbs = sorted(find_dbs(root_dir), key=db_mtime, reverse=True)
+                new = [p for p in dbs if p not in known]
+                if new and known:
+                    self._queue.put(("dblist_new", (dbs, new)))
+            except Exception:
+                pass
+            finally:
+                self._watching = False
+        threading.Thread(target=work, name="lta-watch-dbs", daemon=True).start()
+
     def _set_db_list(self, dbs):
         names = {}
         base = [os.path.basename(p) for p in dbs]
@@ -3144,6 +3183,9 @@ class App:
                 m = db_mtime(self.db.path)
                 if self._mtime is not None and m != self._mtime:
                     self.refresh()
+            self._watch_tick = getattr(self, "_watch_tick", 0) + 1
+            if self.auto_var.get() and self._watch_tick % 6 == 0:          # 每分鐘看一次資料夾有沒有新的 .db
+                self._watch_new_dbs()
         finally:
             self.root.after(10000, self._auto_update)
 
@@ -3160,6 +3202,11 @@ class App:
                         self.open_db(dbs[0])
                     elif not dbs:
                         self.status("data_root 底下沒有找到 .db，請用「開啟檔案」", "warn")
+                elif kind == "dblist_new":
+                    dbs, new = data
+                    self._set_db_list(dbs)
+                    names = "、".join(os.path.basename(p) for p in new[:3]) + ("…" if len(new) > 3 else "")
+                    self.status(f"資料夾裡有新的資料庫：{names}（已加進上面的資料庫選單）", "ok")
                 elif kind == "opened":
                     og, db, runs = data
                     if og == getattr(self, "_open_gen", 0):
@@ -3233,6 +3280,11 @@ class App:
 
     def _visible_runs(self):
         runs = self._bucket_runs()
+        marks = getattr(self, "run_marks", {})
+        if getattr(self, "only_star_var", None) is not None and self.only_star_var.get():
+            runs = [r for r in runs if marks.get(r.run_id) == "star"]
+        if getattr(self, "hide_x_var", None) is not None and self.hide_x_var.get():
+            runs = [r for r in runs if marks.get(r.run_id) != "x"]
         for tok in self.filter_var.get().split():
             m = re.fullmatch(r"(\d+)-(\d+)", tok)
             if m:
@@ -3245,7 +3297,8 @@ class App:
                 runs = [r for r in runs if t in r.exp_name.lower() or t in r.kind.lower()
                         or t in r.mode_short.lower() or t in self._mode_compact(r).lower()]
         col, desc = self._sort
-        keyf = {"run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
+        keyf = {"mk": lambda r: ({"star": 0, None: 1, "x": 2}.get(marks.get(r.run_id), 1), r.run_id),
+                "run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
                 "pts": lambda r: r.n_points, "mode": lambda r: r.mode_short, "time": lambda r: r.start,
                 "name": lambda r: r.exp_name,
                 "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1)}.get(col, lambda r: r.run_id)
@@ -3357,7 +3410,7 @@ class App:
         kind = self._current_kind()
         h1, h2 = self.RANGE_HEADS.get(kind, ("掃描範圍", None))
         self.tree.heading("rng", text=h1)
-        cols = ["run", "pts", "mode", "T", "rng"] + (["rng2"] if h2 else []) + ["time", "name"]
+        cols = ["mk", "run", "pts", "mode", "T", "rng"] + (["rng2"] if h2 else []) + ["time", "name"]
         if h2:
             self.tree.heading("rng2", text=h2)
         self._tree_base_cols = cols
@@ -3614,14 +3667,16 @@ class App:
             T_txt = f"{r.T_K:g}" if r.T_K is not None else ""
             mtag = "m_2D" if r.is_2d else f"m_{r.mode}"
             col = self.run_colors.get(r.run_id)
-            tags = (mtag,) + (("odd",) if k % 2 else ())
+            mark = self.run_marks.get(r.run_id)
+            tags = (mtag,) + (("odd",) if k % 2 else ()) + (("crossed",) if mark == "x" else ())
             if col:
                 ctag = "c_" + col[1:]
                 self.tree.tag_configure(ctag, foreground=col)
                 tags = tags + (ctag,)
             rng, rng2 = self._range_cells(r)
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
-                             values=(r.run_id, r.n_points, self._mode_compact(r), T_txt, rng, rng2,
+                             values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, self._mode_compact(r), T_txt,
+                                     rng, rng2,
                                      r.start[5:16], r.exp_name))
         again = [i for i in keep if self.tree.exists(i)]
         if again:
@@ -4432,6 +4487,39 @@ class App:
         else:                                       # 打字的欄位：停手 0.7 秒才重畫（不會每打一個字就重畫）
             self._schedule_plot(delay=700)
 
+    def current_param(self, key):
+        """目前功能某個參數的值（文字）。"""
+        a = self.current.get(self.category)
+        if a is None:
+            return None
+        var = self.param_vars.get(a.store_key, {}).get(key)
+        if var is not None:
+            try:
+                return var.get()
+            except tk.TclError:
+                return None
+        return self.saved_params.get(a.store_key, {}).get(key)
+
+    def set_params(self, values, message=""):
+        """圖上的互動（拖曳選範圍、點一下排除點）改參數：一次改好幾個算 Ctrl+Z 的一步，馬上重畫。"""
+        a = self.current.get(self.category)
+        if a is None:
+            return
+        vars_ = self.param_vars.get(a.store_key, {})
+        self._begin_group()
+        try:
+            for key, val in values.items():
+                var = vars_.get(key)
+                if var is not None:
+                    var.set(val)
+                else:
+                    self.saved_params.setdefault(a.store_key, {})[key] = val
+        finally:
+            self._end_group()
+        self._schedule_plot(delay=20)
+        if message:
+            self.status(message, "ok")
+
     def _apply_saved_params(self):
         """換資料庫後，把已建立的參數變數換成新資料庫記住的值。"""
         self._loading_params = True
@@ -4454,6 +4542,7 @@ class App:
     def _load_per_run(self):
         self.per_run = {}
         self.run_colors = {}
+        self.run_marks = {}
         self.saved_params = {}
         self.labels = {}
         self._view = {}
@@ -4469,6 +4558,7 @@ class App:
                 data = json.load(f).get(self.db.name, {})
             hist = data.pop("__history__", {}) or {}
             self.run_colors = {int(r): v for r, v in data.pop("__colors__", {}).items()}
+            self.run_marks = {int(r): v for r, v in (data.pop("__marks__", {}) or {}).items() if v in ("star", "x")}
             self.saved_params = {st: dict(v) for st, v in data.pop("__params__", {}).items()}
             self.labels = data.pop("__labels__", {})
             self._view = data.pop("__view__", {})
@@ -4480,6 +4570,12 @@ class App:
             self.per_run = {an: {k: {int(r): v for r, v in vals.items()} for k, vals in keys.items()}
                             for an, keys in data.items()}
         except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        try:                                               # 「只看 ⭐ / 藏 ✗」依資料庫記住（沒有 ⭐ 時不要一開就是空清單）
+            ms, hx = (self._view.get("marks_filter") or [False, False])[:2]
+            self.only_star_var.set(bool(ms) and "star" in self.run_marks.values())
+            self.hide_x_var.set(bool(hx))
+        except (AttributeError, ValueError, TypeError, tk.TclError):
             pass
         self._load_history(hist)
         self._apply_gate_roles()
@@ -4544,6 +4640,8 @@ class App:
             allc[self.db.name] = {an: keys for an, keys in clean.items() if keys}
             if self.run_colors:
                 allc[self.db.name]["__colors__"] = {str(r): c for r, c in self.run_colors.items()}
+            if self.run_marks:
+                allc[self.db.name]["__marks__"] = {str(r): m for r, m in self.run_marks.items()}
             params = {st: v for st, v in self.saved_params.items() if v}
             if params:
                 allc[self.db.name]["__params__"] = params
@@ -4653,6 +4751,9 @@ class App:
                 n = {}
             head = (n.get("title") or n.get("text", ""))[:30]
             return f"{'新增' if c[4] else '刪除'}筆記：{head}{more}"
+        if c[0] == "__mark__":
+            t = {"star": "⭐", "x": "✗"}
+            return f"run {c[2]}：{t.get(c[3], '無標記')} → {t.get(c[4], '無標記')}{more}"
         if c[0] == "__pipe__":
             def d(js):
                 try:
@@ -4716,6 +4817,8 @@ class App:
                 elif c[0] == "__note__":
                     old_js, new_js = (c[4], c[3]) if undo else (c[3], c[4])
                     self._apply_note_change(c[2], old_js, new_js)
+                elif c[0] == "__mark__":
+                    self.set_run_marks({c[2]: c[3] if undo else c[4]}, record=False)
                 elif c[0] == "__pipe__":
                     try:
                         self.set_pipeline(json.loads(c[3] if undo else c[4]), record=False)
@@ -5260,6 +5363,9 @@ class App:
             if hit is not None:
                 self._rename_label(hit, event)
                 return
+            if event.inaxes is not None and getattr(event.inaxes, "_colorbar", None) is not None:
+                self.open_clim()                         # 在色條上點兩下 → 🎚 色階視窗
+                return
             if event.inaxes is None:                     # 在圖的空白處（座標軸外）點兩下 → 專注模式
                 self.toggle_focus()
                 return
@@ -5463,7 +5569,9 @@ class App:
         if key == getattr(self, "_tree_tip", None):
             return
         self._tree_tip = key
-        if col == "#1" and row and int(row) in self.run_colors:
+        if col == "#1" and row:
+            self.status(f"run {row}：點一下這格標 ⭐ / ✗ / 清除（或選好後按 S、X）", "info")
+        elif col == "#2" and row and int(row) in self.run_colors:
             self.status(f"run {row} 有自訂顏色 {self.run_colors[int(row)]}（右鍵 → 清除顏色 可恢復自動）", "info")
 
     # ---------------------------------------------------------------- 數據顏色
@@ -5484,9 +5592,13 @@ class App:
         ids = [int(i) for i in self.tree.selection()]
         m = tk.Menu(self.root, tearoff=0)
         n = len(ids)
+        st = "normal" if ids else "disabled"
+        m.add_command(label="⭐ 標星號（S）", command=lambda: self.set_run_marks({r: "star" for r in ids}), state=st)
+        m.add_command(label="✗ 打叉（X）", command=lambda: self.set_run_marks({r: "x" for r in ids}), state=st)
+        m.add_command(label="清除 ⭐ / ✗", command=lambda: self.set_run_marks({r: None for r in ids}), state=st)
+        m.add_separator()
         m.add_command(label=f"為選取的 {n} 筆設定顏色", state="disabled")
         m.add_separator()
-        st = "normal" if ids else "disabled"
         m.add_command(label="用色盤選擇…", command=lambda: self._pick_color(ids), state=st)
         m.add_command(label="輸入 HEX 或 RGB…", command=lambda: self._type_color(ids), state=st)
         m.add_command(label="依溫度套用漸層（兩個顏色）…", command=lambda: self._gradient_colors(ids),
@@ -5501,6 +5613,69 @@ class App:
                 m.grab_release()
             except Exception:
                 pass
+
+    MARK_TEXT = {"star": "⭐", "x": "✗"}
+
+    def set_run_marks(self, mapping, record=True):
+        """mapping: {run_id: "star" / "x" / None}。可以 Ctrl+Z 復原。"""
+        old = {int(r): self.run_marks.get(int(r)) for r in mapping}
+        for rid, mk in mapping.items():
+            if mk in ("star", "x"):
+                self.run_marks[int(rid)] = mk
+            else:
+                self.run_marks.pop(int(rid), None)
+        if record and any(old[int(r)] != (m if m in ("star", "x") else None) for r, m in mapping.items()):
+            self._push_history([("__mark__", "", int(r), old[int(r)], mapping[r] if mapping[r] in ("star", "x") else None)
+                                for r in mapping])
+        self._save_per_run()
+        self._refresh_mark_cells()
+        n_s = sum(1 for m in mapping.values() if m == "star")
+        n_x = sum(1 for m in mapping.values() if m == "x")
+        self.status(f"⭐ {n_s} 筆" if n_s else (f"✗ {n_x} 筆" if n_x else f"已清除 {len(mapping)} 筆的 ⭐ / ✗"), "ok")
+
+    def _refresh_mark_cells(self):
+        """只改 ★ 那一格（不重建清單、不影響選取）；有「只看 ⭐ / 藏 ✗」時才重建。"""
+        if self.only_star_var.get() or self.hide_x_var.get():
+            self._fill_tree()
+            return
+        for iid in self.tree.get_children():
+            mk = self.run_marks.get(int(iid))
+            self.tree.set(iid, "mk", self.MARK_TEXT.get(mk, ""))
+            tags = [t for t in (self.tree.item(iid, "tags") or ()) if t != "crossed"]
+            if mk == "x":
+                tags.append("crossed")
+            self.tree.item(iid, tags=tags)
+
+    def toggle_run_mark(self, mark, ids=None):
+        """S / X：選取的 run 全部標上（已經全部是這個標記 → 清除）。"""
+        ids = ids if ids is not None else [int(i) for i in self.tree.selection()]
+        if not ids:
+            self.status("先選 run，再按 S 標 ⭐、按 X 打 ✗", "warn")
+            return
+        clear = all(self.run_marks.get(r) == mark for r in ids)
+        self.set_run_marks({r: None if clear else mark for r in ids})
+
+    def _tree_click_mark(self, event):
+        """點清單最左邊那格：空白 → ⭐ → ✗ → 空白。"""
+        try:
+            if self.tree.identify_region(event.x, event.y) != "cell" or self.tree.identify_column(event.x) != "#1":
+                return None
+            row = self.tree.identify_row(event.y)
+        except Exception:
+            return None
+        if not row:
+            return None
+        rid = int(row)
+        nxt = {None: "star", "star": "x", "x": None}[self.run_marks.get(rid)]
+        self.set_run_marks({rid: nxt})
+        return "break"                                     # 點這格不改變選取
+
+    def _on_mark_filter(self):
+        self._view["marks_filter"] = [bool(self.only_star_var.get()), bool(self.hide_x_var.get())]
+        self._schedule_view_save()
+        self._fill_tree()
+        if self.only_star_var.get() and not self.tree.get_children():
+            self.status("沒有標 ⭐ 的 run：點清單最左邊那格，或選好後按 S", "warn")
 
     def set_run_colors(self, mapping):
         """mapping: {run_id: '#rrggbb' 或 None（清除）}"""
@@ -6595,6 +6770,7 @@ class App:
             self._relayout_panels()
             self._apply_labels(a)
             ST.apply_style(self.fig, self.plot_style)
+            self._apply_clims()
             self._apply_fallback_log(a)
             self._apply_ranges(a)
             self._apply_end_labels(a, items)
@@ -6622,6 +6798,7 @@ class App:
             if partial:
                 return
             self.result, self.last_items = res, items
+            self._attach_tools(res)
             if res.on_click:
                 h = self._wrap_click(res.on_click, self.toolbar)
                 self._click_cid = [self.canvas.mpl_connect(ev, h) for ev in self._click_events(res.on_click)]
@@ -6657,6 +6834,7 @@ class App:
                     pass
                 if self._compute_job is None:
                     self._draw_done()
+                self._refresh_clim_dlg()
 
     def _set_plot_header(self, a, items):
         a_col = T.ACCENTS[self.category]
@@ -6702,6 +6880,20 @@ class App:
             else:
                 self.plot_hint.pack_forget()
         except tk.TclError:
+            pass
+
+    def _attach_tools(self, res):
+        """span（Shift + 拖曳選範圍）、pick（點一下排除點）：換圖時先拆掉舊的。"""
+        from .interact import PickTool, SpanTool
+        for t in getattr(self, "_tools", []) or []:
+            t.disconnect()
+        self._tools = []
+        try:
+            if getattr(res, "span", None):
+                self._tools.append(SpanTool(self, res.span))
+            if getattr(res, "pick", None):
+                self._tools.append(PickTool(self, res.pick))
+        except Exception:
             pass
 
     def _wrap_click(self, handler, toolbar, hover=None):
@@ -7090,6 +7282,62 @@ class App:
         from .pipeline_ui import PipelineDialog
         PipelineDialog(self)
 
+    # ---------------------------------------------------------------- 🎚 色階（直方圖 · 上下限 · gamma）
+    def open_clim(self):
+        from .clim_ui import ClimDialog, color_meshes
+        if not color_meshes(self.fig):
+            self.status("目前的圖沒有色圖：畫 2D 色圖類的功能後再調色階（也可以在色條上點兩下）", "warn")
+        ClimDialog(self)
+
+    def _clim_store(self):
+        a = self.current.get(self.category)
+        return a.store_key if a is not None else None
+
+    def clim_override(self, k):
+        lst = (self._view.get("clims") or {}).get(self._clim_store()) or []
+        return lst[k] if 0 <= k < len(lst) and lst[k] else None
+
+    def set_clim_override(self, k, val):
+        """記住色階視窗的調整（依功能，存在這個資料庫）；None = 清掉，回到參數區的色階設定。"""
+        key = self._clim_store()
+        if key is None:
+            return
+        allc = self._view.setdefault("clims", {})
+        lst = list(allc.get(key) or [])
+        while len(lst) <= k:
+            lst.append(None)
+        lst[k] = [float(v) for v in val] if val else None
+        if any(lst):
+            allc[key] = lst
+        else:
+            allc.pop(key, None)
+        self._schedule_view_save()
+
+    def after_clim_reset(self):
+        self._schedule_plot(delay=10)
+        self.status("色階：回到參數區的設定", "ok")
+
+    def _apply_clims(self, fig=None):
+        """重畫後套用色階視窗記住的上下限與 gamma。"""
+        lst = (self._view.get("clims") or {}).get(self._clim_store()) or []
+        if not any(lst):
+            return
+        from .clim_ui import apply_norm, color_meshes
+        for m, v in zip(color_meshes(fig or self.fig), lst):
+            if v:
+                try:
+                    apply_norm(m, *v)
+                except Exception:
+                    pass
+
+    def _refresh_clim_dlg(self):
+        dlg = getattr(self, "_clim_dlg", None)
+        if dlg is not None and dlg.win is not None:
+            try:
+                dlg.refresh()
+            except tk.TclError:
+                self._clim_dlg = None
+
     def set_pipeline(self, pipe, record=True):
         """換資料處理的設定：存到這個資料庫、放進 Ctrl+Z 紀錄、重畫。"""
         new = PL.normalize(pipe)
@@ -7394,6 +7642,7 @@ class App:
             res = self._render(fig, a, self.last_items, self._params())
             self._restore_cuts(res, a, self.last_items)
             ST.apply_style(fig, self.plot_style)
+            self._apply_clims(fig)
             self._apply_fallback_log(a, fig)
             self._apply_ranges(a, fig)
             self._apply_end_labels(a, self.last_items, fig)

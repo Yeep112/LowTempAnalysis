@@ -793,6 +793,43 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.plot_style.update(keep_style)
                 app._panel_orig = None
                 app._auto_stacked = False
+            # ⭐ / ✗：標記、只看 ⭐、藏 ✗、Ctrl+Z 復原
+            kids = list(app.tree.get_children())
+            if len(kids) >= 3:
+                r1, r2 = int(kids[0]), int(kids[1])
+                app.set_run_marks({r1: "star", r2: "x"})
+                assert app.tree.set(str(r1), "mk") == "⭐" and app.tree.set(str(r2), "mk") == "✗"
+                app.only_star_var.set(True)
+                app._on_mark_filter()
+                assert list(app.tree.get_children()) == [str(r1)], app.tree.get_children()
+                app.only_star_var.set(False)
+                app.hide_x_var.set(True)
+                app._on_mark_filter()
+                assert str(r2) not in app.tree.get_children()
+                app.hide_x_var.set(False)
+                app._on_mark_filter()
+                app.undo()
+                assert app.run_marks.get(r1) is None and app.run_marks.get(r2) is None, app.run_marks
+                app.redo()
+                assert app.run_marks.get(r1) == "star"
+                app.set_run_marks({r1: None, r2: None})
+            # 🎚 色階：記住上下限與 gamma，重畫後套用；色階視窗打得開
+            import numpy as _np
+            from .gui.clim_ui import ClimDialog, color_meshes
+            app.fig.clear()
+            ax = app.fig.add_subplot(111)
+            Z = _np.random.default_rng(0).normal(size=(20, 30))
+            im = ax.imshow(Z.T)
+            im.lta_grid = (_np.arange(20.0), _np.arange(30.0), Z, "test")
+            app.fig.colorbar(im, ax=ax)
+            assert color_meshes(app.fig) == [im]
+            app.set_clim_override(0, (-1.0, 1.0, 0.5))
+            app._apply_clims()
+            assert abs(getattr(im.norm, "gamma", 1) - 0.5) < 1e-9 and im.norm.vmin == -1.0
+            dlg = ClimDialog(app)
+            dlg.percent(1, 99)
+            dlg.close()
+            app.set_clim_override(0, None)
             # 數學式預先載入：最近用過的數學式要記住；離螢幕小圖畫得出來（寫壞的數學式會跳過，不會出錯）
             app.fig.clear()
             ax = app.fig.add_subplot(111)

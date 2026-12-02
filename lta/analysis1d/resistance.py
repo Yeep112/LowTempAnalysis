@@ -2,20 +2,24 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis
-from ._common import curves_of, axis_scale
+from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
+
+RT_FITS = ["不擬合", "直線 R = R₀ + α·T"]
 
 
 @analysis("1D", "電阻 R（直線擬合）vs T", group="進階", icon="Ω", order=100,
           modes=("current_bias", "voltage_bias"), params=[
     P("lo", "擬合範圍下限（X 軸顯示單位，空白=全部）", ""),
     P("hi", "擬合範圍上限（X 軸顯示單位，空白=全部）", ""),
-], help="範圍用 X 軸顯示的單位（例如 μA 或 mV）。")
+    P("rt_fit", "R vs T 擬合", RT_FITS[0], RT_FITS, tip="直線：R = R₀ + α·T，列出 α（dR/dT）與 TCR = α/R₀，附 ± 誤差與 95% 信賴區間"),
+    P("exclude_runs", "R vs T 排除的 run（在右邊圖上點一下點就會加進來）", "",
+      tip="例如 105, 112：不參加 R vs T 擬合（畫成空心）；再點一次放回，Ctrl+Z 也可以"),
+], help="範圍用 X 軸顯示的單位（例如 μA 或 mV）；左邊的圖 Shift + 拖曳可以直接選範圍。右邊 R vs T 點一下點可以排除。")
 def resistance(fig, items, p):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
-    lo = float(p["lo"]) * sx if str(p["lo"]).strip() else -np.inf
-    hi = float(p["hi"]) * sx if str(p["hi"]).strip() else np.inf
+    lo, hi = fit_range(p, sx)
     gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
     ax_c = fig.add_subplot(gs[0])
     ax_r = fig.add_subplot(gs[1])
@@ -26,21 +30,78 @@ def resistance(fig, items, p):
         if m.sum() < 2:
             lines.append(f"run {it.run_id}: 範圍內點數不足")
             continue
-        slope, icpt = np.polyfit(x[m], y[m], 1)
+        coef, cov = _polyfit_cov(x[m], y[m])
+        slope, icpt = coef
         R = 1.0 / slope if c.mode == "voltage_bias" else slope
+        dR = (np.sqrt(cov[0, 0]) / slope ** 2 if c.mode == "voltage_bias" else np.sqrt(cov[0, 0])) \
+            if cov is not None else np.nan
+        out = ~m & np.isfinite(x) & np.isfinite(y)
+        if out.any():                                   # 範圍外的點淡淡地畫（拖曳選範圍時看得到全部）
+            ax_c.plot(x[out] / sx, y[out] / sy, ".", ms=2, color=it.color, alpha=0.25, gid="nohover")
         ax_c.plot(x[m] / sx, y[m] / sy, ".", ms=3, color=it.color, label=it.label)
         xx = np.array([x[m].min(), x[m].max()])
         ax_c.plot(xx / sx, (slope * xx + icpt) / sy, "-", color=it.color, lw=1, gid="nohover")
-        pts.append((it.T if it.T is not None else it.run_id, R, it.color))
-        rows.append([it.run_id, it.T, R])
-        lines.append(f"run {it.run_id:>4}  {it.label:<14} R = {R:.6g} Ω")
+        pts.append((it.T if it.T is not None else it.run_id, R, it.color, dR))
+        rows.append([it.run_id, it.T, R, dR])
+        lines.append(f"run {it.run_id:>4}  {it.label:<14} R = {R:.6g} ± {dR:.2g} Ω（{int(m.sum())} 點）")
+    excl = {t.strip() for t in str(p.get("exclude_runs", "")).split(",") if t.strip()}
+    rid_of = {}
+    for it in items:
+        rid_of[(it.T if it.T is not None else it.run_id)] = it.run_id
+    pick_pts = []
     if pts:
         pts.sort(key=lambda t: t[0])
-        ax_r.plot([a for a, _, _ in pts], [b for _, b, _ in pts], "-", color="0.7", gid="nohover")
-        for a, b, col in pts:
-            ax_r.plot(a, b, "o", color=col, ms=6)
+        keep = [q for q in pts if str(rid_of.get(q[0])) not in excl]
+        ax_r.plot([q[0] for q in keep], [q[1] for q in keep], "-", color="0.7", gid="nohover")
+        for a, b, col, db in pts:
+            out_ = str(rid_of.get(a)) in excl
+            ax_r.errorbar(a, b, yerr=db if np.isfinite(db) else None, fmt="o", color=col, ms=6, capsize=2,
+                          mfc="white" if out_ else col, mew=1.4 if out_ else 1.0)
+            pick_pts.append((a, b, rid_of.get(a), ax_r))
+        if excl:
+            lines.append("R vs T 排除：run " + ", ".join(sorted(excl, key=lambda t: (len(t), t))) + "（空心）")
+        if p.get("rt_fit") == RT_FITS[1] and len(keep) >= 3:
+            lines += [""] + _rt_line(ax_r, np.array([q[0] for q in keep], float), np.array([q[1] for q in keep], float))
+    shade_range(ax_c, lo, hi, sx)
     ax_c.set_xlabel(xl)
     ax_c.set_ylabel(yl)
     ax_r.set_xlabel("T (K)" if all(it.T is not None for it in items) else "run")
     ax_r.set_ylabel("R (Ω)")
-    return Result(text="\n".join(lines), export={"resistance": (["run_id", "T_K", "R_ohm"], rows)})
+    return Result(text="\n".join(lines), export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
+                  hint=SPAN_HINT + " · 右邊 R vs T：點一下點排除 / 放回",
+                  span=dict(ax=ax_c, lo="lo", hi="hi", label="擬合範圍"),
+                  pick=dict(ax=ax_r, key="exclude_runs", points=pick_pts, label=" run"))
+
+
+def _rt_line(ax, T, R):
+    """R = R₀ + α·T，± 1σ 與 95% 信賴區間（t 分布）、χ²。"""
+    (alpha, r0), cov = np.polyfit(T, R, 1, cov=True) if len(T) > 3 else (np.polyfit(T, R, 1), None)
+    tt = np.linspace(T.min(), T.max(), 50)
+    ax.plot(tt, r0 + alpha * tt, "--", color="C3", lw=1.2, gid="nohover", label="R = R₀ + α·T")
+    ax.legend(fontsize=7, loc="best")
+    resid = R - (r0 + alpha * T)
+    dof = max(len(T) - 2, 1)
+    ssr = float(np.sum(resid ** 2))
+    out = [f"R vs T 直線擬合（{len(T)} 點）：R₀ = {r0:.6g} Ω，α = dR/dT = {alpha:.4g} Ω/K，"
+           f"TCR = α/R₀ = {alpha / r0 if r0 else np.nan:.3g} 1/K"]
+    if cov is not None:
+        try:
+            from scipy.stats import t as _t
+            tq = float(_t.ppf(0.975, dof))
+        except Exception:
+            tq = 1.96
+        da, d0 = float(np.sqrt(cov[0, 0])), float(np.sqrt(cov[1, 1]))
+        out.append(f"　α = {alpha:.4g} ± {da:.2g} Ω/K（95%：{alpha - tq * da:.4g} ~ {alpha + tq * da:.4g}）；"
+                   f"R₀ = {r0:.6g} ± {d0:.2g} Ω")
+    out.append(f"　χ² = {ssr:.3g} Ω²，χ²/ν = {ssr / dof:.3g} Ω²（ν = {dof}）")
+    return out
+
+
+def _polyfit_cov(x, y):
+    """直線擬合 + 參數的共變異矩陣（點太少時 cov = None）。"""
+    if len(x) > 3:
+        try:
+            return np.polyfit(x, y, 1, cov=True)
+        except (ValueError, np.linalg.LinAlgError):
+            pass
+    return np.polyfit(x, y, 1), None
