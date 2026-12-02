@@ -11,15 +11,16 @@ from . import theme as T
 from .widgets import Tooltip
 
 MAX_PINS = 8
-THUMB_W = 420           # 100% 大小時縮圖寬度（px）
+THUMB_W = 420           # 100% 大小時縮圖最大寬度（px）
+THUMB_H = 290           # 最大高度（標題、說明另外放在下面，整張卡片才看得完）
 
 
 def snapshot(app, width_px=None):
     """目前的圖 → PNG（寬度約 width_px）。"""
     fig = app.fig
-    w_in = fig.get_size_inches()[0]
+    w_in, h_in = fig.get_size_inches()
     width_px = width_px or T.px(THUMB_W)
-    dpi = max(30.0, min(150.0, width_px / max(w_in, 0.5)))
+    dpi = max(25.0, min(150.0, width_px / max(w_in, 0.5), T.px(THUMB_H) / max(h_in, 0.5)))
     buf = io.BytesIO()
     fig.savefig(buf, format="png", dpi=dpi, facecolor=fig.get_facecolor())
     return buf.getvalue()
@@ -91,7 +92,7 @@ class PinsWindow:
         ttk.Button(top, text="全部清除", style="Small.TButton", command=self.clear).pack(side="right", padx=4)
         outer = tk.Frame(win, bg=T.CARD)
         outer.pack(fill="both", expand=True, padx=T.px(10), pady=(0, T.px(10)))
-        self.cv = tk.Canvas(outer, bg=T.CARD, highlightthickness=0, height=T.px(380))
+        self.cv = tk.Canvas(outer, bg=T.CARD, highlightthickness=0, height=T.px(THUMB_H + 110))
         sb = ttk.Scrollbar(outer, orient="horizontal", command=self.cv.xview)
         self.cv.configure(xscrollcommand=sb.set)
         self.cv.pack(fill="both", expand=True)
@@ -103,7 +104,9 @@ class PinsWindow:
         self.refresh()
         try:
             sw = win.winfo_screenwidth()
-            win.geometry(f"{min(int(sw * 0.9), T.px(THUMB_W + 40) * 3)}x{T.px(470)}+{T.px(30)}+{T.px(60)}")
+            sh = win.winfo_screenheight()
+            win.geometry(f"{min(int(sw * 0.9), T.px(THUMB_W + 40) * 3)}x{min(int(sh * 0.8), T.px(THUMB_H + 190))}"
+                         f"+{T.px(30)}+{T.px(60)}")
         except Exception:
             pass
 
