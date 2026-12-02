@@ -2292,7 +2292,7 @@ class App:
         for key, text, tip in (("style", "🎨 樣式", "圖表樣式：格線、字的大小、線寬…"),
                                ("size", "▦ 多張圖・大小", "多張圖的排列、圖的大小、標題與軸標籤"),
                                ("general", "⚙ 通用・範圍", "通用設定（疊圖平移、Y log、微分前平滑、電流單位）與座標範圍")):
-            b = ttk.Button(g, text=text, style="Small.TButton", command=lambda k=key: self._toggle_row(k))
+            b = ttk.Button(g, text=text, style="Small.TButton", width=0, command=lambda k=key: self._toggle_row(k))
             b.pack(side="left", padx=(0, 4))
             Tooltip(b, tip + "。點一下展開 / 收起這一列（依功能各自記住）")
             self._row_btns[key] = (b, text)
@@ -2322,6 +2322,8 @@ class App:
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
                             "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝")}
         self._icons_compact = False
+        for key in self._icon_texts:
+            self._apply_icon_text(key)
         icons.bind("<Configure>", self._on_icons_resize, add="+")
         Tooltip(self._focus_btn, "專注模式（F11，或在圖的空白處點兩下）：暫時藏起左欄、中欄、樣式列和文字結果，"
                                  "圖放到最大；再按一次 F11 或 Esc 回來")
@@ -2494,7 +2496,8 @@ class App:
             return
         full, short = self._icon_texts[key]
         try:
-            b.configure(text=short if self._icons_compact else full)
+            # width=0：照文字的實際寬度（ttk 按鈕預設至少 11 個字寬，只放圖示時會留一大片空白）
+            b.configure(text=short if self._icons_compact else full, width=0)
         except tk.TclError:
             pass
 
