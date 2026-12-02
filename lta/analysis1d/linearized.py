@@ -109,6 +109,7 @@ def _process(it, neg, pos, width, ylog, despike, ranges):
 
 
 @analysis("1D", NAME, group="進階", icon="╱", order=110, compute=_warm, progressive=True,
+          prefetch=lambda items, p: _warm(items, p, lambda *a: None),
           modes=("current_bias",), item_defaults=defaults, params=EDGE_PARAMS[:2] + [
     P("ylog", "Y 軸用 log10", True),
 ] + EDGE_PARAMS[2:] + [

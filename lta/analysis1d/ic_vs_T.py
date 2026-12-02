@@ -159,6 +159,16 @@ def gather(items, p, progress=None):
     return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded)
 
 
+def _prefetch(items, p):
+    """鄰近溫度的逐筆計算先放進快取（二次微分 / 線性化 dV/dI，看 Ic 的來源）。"""
+    if str(p.get("csv", "")).strip():
+        return
+    if p.get("ic_source") == SOURCES[1]:
+        D2.prefetch(items, p)
+    else:
+        ST.warm(items, p)
+
+
 def point_id(curve, T):
     return f"{curve}@{T:g}"
 
@@ -407,7 +417,7 @@ def _compute_hook(items, p, progress):
 
 
 @analysis("1D", "Ic vs T 擬合（power law / AB / SNS）", group="進階", icon="↘", order=114,
-          modes=("current_bias",), store=LIN.STORE, params=PARAMS, compute=_compute_hook,
+          modes=("current_bias",), store=LIN.STORE, params=PARAMS, compute=_compute_hook, prefetch=_prefetch,
           help="轉折位置來自「轉折點追蹤」或「IV 二次微分」（同一組設定，含手動修改的紅點）。Ic = 正側 − 負側。")
 def ic_vs_T(fig, items, p):
     if p.get("_data"):

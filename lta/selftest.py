@@ -765,13 +765,29 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             CS.show_messages(app).destroy()
             CS.show_shortcuts(app).destroy()
             # 參數多的功能：常用的放上面，其他收進「進階設定」，展開 / 收起依功能記住
+            keep_a = app.current[app.category]
+            big = max(app.analyses[app.category], key=lambda x: len(x.global_params))
+            app.current[app.category] = big
+            app._build_params()
             adv = getattr(app, "_adv", None)
+            assert len(big.global_params) <= app.ADV_BASIC + 2 or (adv and adv.get("keys")), "進階設定沒有出現"
             if adv and adv.get("keys"):
                 st = adv["store"]
                 was = app._adv_open(st)
                 app._toggle_adv(st)
                 assert app._adv_open(st) != was
                 app._toggle_adv(st)
+                # 📌 釘到常用：進階裡的參數釘起來 → 跑到常用區（不在進階清單裡）；收進進階 → 反過來
+                k_last = adv["keys"][-1]
+                app._set_pin(st, k_last, "pin")
+                assert k_last not in app._adv["keys"], "釘到常用的參数還在進階設定裡"
+                first = next(k for k in app._param_widgets if k != k_last)
+                app._set_pin(st, first, "demote")
+                assert first in app._adv["keys"], "收進進階的參數沒有在進階設定裡"
+                app._reset_pins(st)
+                assert not app._pin_list("pinned_params", st)
+            app.current[app.category] = keep_a
+            app._build_params()
             # 小螢幕：三列一次只展開一列（展開另一列時自動收起前一列）
             keep_rows, keep_one = set(app._rows_open), app.gui_settings.get("rows_one_at_a_time")
             app.gui_settings["rows_one_at_a_time"] = True

@@ -4198,7 +4198,8 @@ class App:
         general = self._general_hidden(a)
         # 建過的參數區留著：切回同一個功能（而且顯示條件一樣）時直接顯示，不用重建（Windows 上建下拉選單很慢）
         key = (store, self.probe, tuple(sorted(conds or ())), inline_tips, hidden,
-               bool(self.gui_settings.get("help_open", not self._small_screen())), tuple(sorted(general)))
+               bool(self.gui_settings.get("help_open", not self._small_screen())), tuple(sorted(general)),
+               tuple(self._pin_list("pinned_params", store)), tuple(self._pin_list("demoted_params", store)))
         cache = self.__dict__.setdefault("_panel_cache", {})
         root = self._param_root
         for ent in cache.values():
@@ -4243,7 +4244,17 @@ class App:
         self._param_conds = conds
         visible = [q for q in a.global_params
                    if not (q.conditions and conds and not (set(q.conditions) & conds)) and q.key not in general]
-        n_basic = self.ADV_BASIC if len(visible) > self.ADV_BASIC + 2 else len(visible)
+        # 自訂：📌 釘到常用的永遠在最上面；收進進階的永遠在進階設定裡
+        pins = [k for k in self._pin_list("pinned_params", store) if any(q.key == k for q in visible)]
+        dems = set(self._pin_list("demoted_params", store)) - set(pins)
+        pinned = [q for k in pins for q in visible if q.key == k]
+        normal = [q for q in visible if q.key not in pins and q.key not in dems]
+        demoted = [q for q in visible if q.key in dems]
+        visible = pinned + normal + demoted
+        if len(visible) > self.ADV_BASIC + 2 or demoted:
+            n_basic = min(len(pinned) + max(0, self.ADV_BASIC - len(pinned)), len(pinned) + len(normal))
+        else:
+            n_basic = len(visible)
         adv_keys = [q.key for q in visible[n_basic:]]
         adv_widgets = []
         for k_vis, prm in enumerate(visible):
@@ -4252,7 +4263,8 @@ class App:
                                cursor="hand2", font=T.font(9, "bold"), anchor="w")
                 hdr.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
                 hdr.bind("<Button-1>", lambda e, st=store: self._toggle_adv(st))
-                Tooltip(hdr, "比較少用的參數；點一下展開 / 收起（依功能記住）。改過的參數會在這裡顯示數量")
+                Tooltip(hdr, "比較少用的參數；點一下展開 / 收起（依功能記住）。改過的參數會在這裡顯示數量。"
+                             "在任何參數上按右鍵：📌 釘到常用（永遠在最上面）或收進進階設定")
                 row += 1
                 before = None
             if k_vis >= n_basic and adv_keys:
@@ -4263,6 +4275,8 @@ class App:
             var = self._param_var(store, prm)
             tip_text = prm.tip or H.tip(a.name, prm.key)
             mark = "" if (inline_tips or not tip_text) else "  ⓘ"
+            if prm.key in pins:
+                mark = "  📌" + mark
             if prm.kind == "bool":
                 w = ttk.Checkbutton(self.param_frame, text=prm.label + mark, variable=var)
                 w.grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
@@ -4316,6 +4330,13 @@ class App:
                     adv_widgets += [w for w in self.param_frame.winfo_children() if w not in before]
                 except Exception:
                     pass
+        for k_, (lab_, w_) in self._param_widgets.items():   # 右鍵：📌 釘到常用 / 收進進階設定
+            for wid in (lab_, w_):
+                if wid is not None:
+                    try:
+                        wid.bind("<Button-3>", lambda e, key_=k_, st=store: self._param_menu(e, st, key_), add="+")
+                    except (tk.TclError, AttributeError):
+                        pass
         self._adv = dict(store=store, keys=adv_keys, widgets=adv_widgets, hdr=hdr if adv_keys else None)
         if adv_keys:
             self._apply_adv(a)
@@ -4342,6 +4363,66 @@ class App:
         self._refresh_active(a)
 
     ADV_BASIC = 6        # 參數多的功能：上面先顯示幾個常用的
+
+    def _pin_list(self, kind, store):
+        return list((self.gui_settings.get(kind) or {}).get(store) or [])
+
+    def _set_pin(self, store, key, where):
+        """where："pin" 釘到常用、"demote" 收進進階、None 回到原本的位置。"""
+        pins = {k: list(v) for k, v in (self.gui_settings.get("pinned_params") or {}).items()}
+        dems = {k: list(v) for k, v in (self.gui_settings.get("demoted_params") or {}).items()}
+        for d in (pins, dems):
+            if key in d.get(store, []):
+                d[store].remove(key)
+        if where == "pin":
+            pins.setdefault(store, []).append(key)
+        elif where == "demote":
+            dems.setdefault(store, []).append(key)
+        self.gui_settings["pinned_params"] = {k: v for k, v in pins.items() if v}
+        self.gui_settings["demoted_params"] = {k: v for k, v in dems.items() if v}
+        ST.save_settings(self.gui_settings)
+        self._build_params()
+
+    def _reset_pins(self, store):
+        for kind in ("pinned_params", "demoted_params"):
+            d = dict(self.gui_settings.get(kind) or {})
+            d.pop(store, None)
+            self.gui_settings[kind] = d
+        ST.save_settings(self.gui_settings)
+        self._build_params()
+
+    def _param_menu(self, event, store, key):
+        a = self.current.get(self.category)
+        q = next((x for x in (a.params if a else []) if x.key == key), None)
+        name = (q.label if q else key)[:24]
+        pinned = key in self._pin_list("pinned_params", store)
+        demoted = key in self._pin_list("demoted_params", store)
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label=f"「{name}」", state="disabled")
+        m.add_separator()
+        if pinned:
+            m.add_command(label="取消 📌（回到原本的位置）", command=lambda: self._set_pin(store, key, None))
+        else:
+            m.add_command(label="📌 釘到常用（永遠放在最上面）", command=lambda: self._set_pin(store, key, "pin"))
+        if demoted:
+            m.add_command(label="移回原本的位置", command=lambda: self._set_pin(store, key, None))
+        else:
+            m.add_command(label="收進「進階設定」（不常用）", command=lambda: self._set_pin(store, key, "demote"))
+        if self._pin_list("pinned_params", store) or self._pin_list("demoted_params", store):
+            m.add_separator()
+            m.add_command(label="恢復這個功能原本的參數順序", command=lambda: self._reset_pins(store))
+        if q is not None:
+            m.add_separator()
+            m.add_command(label="恢復這個參數的預設值", command=lambda: self.set_params({key: q.default},
+                                                                                f"「{name}」恢復預設值"))
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                pass
+        return "break"
 
     def _adv_open(self, store):
         return bool((self.gui_settings.get("adv_open") or {}).get(store, False))
@@ -6531,8 +6612,13 @@ class App:
     def _schedule_prefetch(self, a, items, params):
         """只看一筆時：畫完 0.4 秒後在背景先算好清單裡的下一筆（微分、B₀、資料處理），按 ↓ 時幾乎不用等。
         只算不畫（畫圖一定要在主執行緒）；結果放在資料本身和計算快取裡。"""
-        if (not self.gui_settings.get("prefetch", True) or len(items) != 1 or a.compute is not None
-                or os.environ.get("LTA_SELFTEST") or self.lite):
+        if not self.gui_settings.get("prefetch", True) or os.environ.get("LTA_SELFTEST") or self.lite:
+            return
+        if a.compute is None and len(items) == 1:
+            fn = lambda: self._prefetch(a, items[0], dict(params))
+        elif a.prefetch is not None:                    # 重的分析（轉折點、二次微分）：先算鄰近溫度的逐筆部分
+            fn = lambda: self._prefetch_heavy(a, items, {k: v for k, v in params.items() if k != "_data"})
+        else:
             return
         job = getattr(self, "_prefetch_job", None)
         if job is not None:
@@ -6540,7 +6626,69 @@ class App:
                 self.root.after_cancel(job)
             except Exception:
                 pass
-        self._prefetch_job = self.root.after(400, lambda: self._prefetch(a, items[0], dict(params)))
+        self._prefetch_job = self.root.after(400, fn)
+
+    def _neighbor_runs(self, k_each=2):
+        """清單裡緊鄰目前選取範圍的 run（上下各 k_each 筆，沒選到的）。"""
+        rows = list(self.tree.get_children())
+        sel = [rows.index(i) for i in self.tree.selection() if i in rows]
+        if not sel:
+            return []
+        lo, hi = min(sel), max(sel)
+        picked = set(sel)
+        out = []
+        for j in list(range(hi + 1, hi + 1 + k_each)) + list(range(lo - 1, lo - 1 - k_each, -1)):
+            if 0 <= j < len(rows) and j not in picked:
+                out.append(int(rows[j]))
+        return out
+
+    def _prefetch_heavy(self, a, items, params):
+        """停在某幾筆時：背景先把清單上下相鄰的 run 的逐筆計算（每筆的二次微分、線性化 dV/dI）放進快取，
+        多選一筆、按 ↓ 換一組時，重的分析只要算追蹤那一步。"""
+        self._prefetch_job = None
+        if self._dead or self._compute_job is not None or self._plot_job is not None or getattr(self, "_prefetching", False):
+            return
+        db, steps = self.db, list(items[0].steps) if items else []
+        targets = []
+        for rid in self._neighbor_runs():
+            try:
+                info = db.info(rid)
+            except Exception:
+                continue
+            if a.accepts(info):
+                targets.append(rid)
+        if not targets:
+            return
+        self._prefetching = True
+        cache = self.cache
+
+        def work():
+            t = time.perf_counter()
+            done = 0
+            try:
+                its = []
+                for rid in targets:
+                    if self._dead or self._plot_job is not None or self._compute_job is not None:
+                        return
+                    ds = cache.get(rid)
+                    if ds is None:
+                        ds = db.load(rid)
+                        cache[rid] = ds
+                    its.append(Item(ds, str(rid), "C0", steps=steps))
+                try:
+                    a.prefetch(its, dict(params))
+                    done = len(its)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+            finally:
+                self._prefetching = False
+                try:
+                    self.perf.record("prefetch", analysis=a.name, s=time.perf_counter() - t, n=done, heavy=True)
+                except Exception:
+                    pass
+        threading.Thread(target=work, name="lta-prefetch-heavy", daemon=True).start()
 
     def _prefetch(self, a, item, params):
         self._prefetch_job = None

@@ -120,6 +120,7 @@ class Analysis:
     conditions: tuple | None = None   # 適用的外加條件 field / gate / none；None = 全部
     family: str | None = None   # 同一種分析在不同外加條件的版本（例如 Ic vs B 與 Ic vs Vg）用同一個名字
     titles: dict | None = None  # 介面顯示的名稱依量測方式變：{"4": "微分 dV/dI", "2": "微分 dI/dV"}（name 不變，設定照舊）
+    prefetch: Callable | None = None   # (items, p)：背景先把這些 run 的逐筆計算放進快取（停在某一筆時預先算鄰近的溫度）
 
     def title(self, probe=None):
         """介面上顯示的名稱：4 點 / 2 點量測各自的寫法（沒設定就用 name）。"""
@@ -163,7 +164,7 @@ class Analysis:
 
 def analysis(category, name, params=None, help="", multi=True, modes=None,
              group="進階", icon="•", order=100, item_defaults=None, store=None, compute=None,
-             progressive=False, conditions=None, family=None, titles=None):
+             progressive=False, conditions=None, family=None, titles=None, prefetch=None):
     """登錄一個分析功能（裝飾器）。
 
     逐筆參數：P(..., per_item=True)。函式收到的 p[key] 是 {run_id: 使用者設定的值}
@@ -177,14 +178,15 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
     progressive=True：計算中先用已完成的那幾筆畫圖（每筆獨立的分析才適合）。
     conditions=("gate",)：只適用某些外加條件（field 磁場、gate 電場、none 無外加）；介面依此分類與擋掉不適用的資料。
     family="switching"：不同外加條件的同一種分析；選到不適用的資料時介面會自動換成同 family 的版本。
-    titles={"4": ..., "2": ...}：介面顯示的名稱依 4 點 / 2 點量測改變（例如 dV/dI ↔ dI/dV），內部名稱不變。"""
+    titles={"4": ..., "2": ...}：介面顯示的名稱依 4 點 / 2 點量測改變（例如 dV/dI ↔ dI/dV），內部名稱不變。
+    prefetch=fn(items, p)：只算逐筆、可以快取的部分（例如每筆的二次微分），介面在背景對鄰近的 run 先算好。"""
     def deco(func):
         lst = ANALYSES[category]
         lst[:] = [a for a in lst if a.name != name]        # 重新載入時不重複
         lst.append(Analysis(category, name, func, params or [], help, multi,
                             tuple(modes) if modes else None, group, icon, order, item_defaults, store,
                             compute, progressive, tuple(conditions) if conditions else None, family,
-                            dict(titles) if titles else None))
+                            dict(titles) if titles else None, prefetch))
         lst.sort(key=lambda a: (a.order, a.name))
         return func
     return deco

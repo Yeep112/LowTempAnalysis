@@ -202,6 +202,7 @@ def report(data):
 
 @analysis("1D", "轉折點追蹤 + I vs T（log dV/dI 台階）", group="進階", icon="◈", order=112,
           modes=("current_bias",), item_defaults=defaults, store=LIN.STORE, compute=_compute_hook,
+          prefetch=lambda items, p: warm(items, p),
           progressive=True,
           params=LIN.EDGE_PARAMS + PARAMS + LIN.ITEM_PARAMS[:3] + [FIX] + LIN.ITEM_PARAMS[3:],
           help="和「線性化 dV/dI」共用 edge 與逐筆設定。紅點可拖曳修改，結果也會用在「Ic vs T 擬合」。")

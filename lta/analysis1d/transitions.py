@@ -2,6 +2,9 @@
 
 計算核心 track_transitions() 也給批次分析（batch/jobs/tseries.py）使用。
 """
+import threading
+from collections import OrderedDict
+
 import numpy as np
 from ..core.lazy import savgol_filter, find_peaks
 
@@ -28,6 +31,32 @@ def _prep_d2(I, V, window_length, poly_order):
     return I_grid, V_s, d2
 
 
+_D2_CACHE = OrderedDict()       # 每筆的二次微分（同樣的資料與平滑設定不重算；背景預先算鄰近溫度時也放這裡）
+_D2_LOCK = threading.Lock()
+
+
+def prep_item(it, window_length, poly_order):
+    """一筆 run → (I_grid, V_s, d2)，單位 mA、mV；有快取。"""
+    key = (id(it.ds), it.run_id, getattr(it, "proc_key", ""), int(window_length), int(poly_order))
+    with _D2_LOCK:
+        hit = _D2_CACHE.get(key)
+        if hit is not None and hit[0] is it.ds:
+            _D2_CACHE.move_to_end(key)
+            return hit[1]
+    I, V = it.iv()
+    out = _prep_d2(I / 1e-3, V / 1e-3, window_length, poly_order)
+    with _D2_LOCK:
+        _D2_CACHE[key] = (it.ds, out)
+        while len(_D2_CACHE) > 400:
+            _D2_CACHE.popitem(last=False)
+    return out
+
+
+def prefetch(items, p):
+    for it in items:
+        prep_item(it, p["d2_window"], p["d2_order"])
+
+
 def _find_one(I, V_s, d2, low, high):
     if not low < high:
         return np.nan, np.nan
@@ -46,7 +75,7 @@ def _find_one(I, V_s, d2, low, high):
 
 
 def track_transitions(curves, initial_guess, window_length=15, poly_order=3,
-                      first_half_width=0.12, step_in=0.20, step_out=0.05, min_gap=0.08, progress=None):
+                      first_half_width=0.12, step_in=0.20, step_out=0.05, min_gap=0.08, progress=None, preps=None):
     """curves: [(I_mA, V_mV), ...]，依溫度由低到高。每條找 4 個轉折，下一條以上一條為猜測。
     回傳 (all_I, all_V)，形狀 (N, 4)，單位 mA、mV。"""
     guesses = np.array(initial_guess, float)
@@ -60,7 +89,7 @@ def track_transitions(curves, initial_guess, window_length=15, poly_order=3,
     for index, (I, V) in enumerate(curves):
         if progress:
             progress(index, len(curves), "二次微分找轉折")
-        Ig, Vs, d2 = _prep_d2(I, V, window_length, poly_order)
+        Ig, Vs, d2 = preps[index] if preps is not None else _prep_d2(I, V, window_length, poly_order)
         tI, tV = np.full(4, np.nan), np.full(4, np.nan)
         for outer, inner in [(0, 1), (3, 2)]:
             side = np.sign(guesses[outer])
@@ -109,9 +138,10 @@ def compute(items, p, progress=None):
     for it in items:
         I, V = it.iv()
         curves.append((I / 1e-3, V / 1e-3))
+    preps = [prep_item(it, p["d2_window"], p["d2_order"]) for it in items]
     all_I, all_V = track_transitions(curves, parse_floats(p["d2_guess"], 4, "初始猜測"),
                                      p["d2_window"], p["d2_order"], p["d2_first_hw"], p["d2_step_in"],
-                                     p["d2_step_out"], p["d2_min_gap"], progress=progress)
+                                     p["d2_step_out"], p["d2_min_gap"], progress=progress, preps=preps)
     xs = np.array([it.T if it.T is not None else it.run_id for it in items], float)
     return dict(items=items, curves=curves, raw_I=all_I, all_V=all_V, xs=xs,
                 has_T=all(it.T is not None for it in items))
@@ -161,7 +191,7 @@ def _compute_hook(items, p, progress):
 
 
 @analysis("1D", "IV 轉折點 + Ic vs T（二次微分）", group="進階", icon="◆", order=120,
-          modes=("current_bias",), store=LIN_STORE, params=PARAMS, compute=_compute_hook,
+          modes=("current_bias",), store=LIN_STORE, params=PARAMS, compute=_compute_hook, prefetch=prefetch,
           help="依溫度由低到高逐條追蹤四個轉折。後處理規則（視為 0、強制為 0、排除溫度）和「Ic vs T 擬合」共用。")
 def iv_transitions(fig, items, p):
     data = p.get("_data") or compute(items, p)
