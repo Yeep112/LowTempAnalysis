@@ -78,10 +78,16 @@ def main(out_dir, size="1366x768", scale=None):
                 ("2D:field", runs["map"], "色圖（微分 dZ/dF）+ 點擊切線", "2D_磁場_微分色圖"),
                 ("2D:field", runs["map"], "指定位置的 IV / dV/dI 疊圖", "2D_磁場_疊圖"),
                 ("2D:field", runs["map"], "超電流分布 J(x)（Dynes–Fulton）", "2D_磁場_DynesFulton"),
+                ("2D:field", runs["map"], "切換電流 Ic vs B（磁場）", "2D_磁場_切換電流_門檻檢查"),
                 ("2D:gate", runs["gate"], "Ic vs Vg（切換電流）", "2D_電場_Ic"),
                 ("1D", runs["fet"], "微分 dV/dI · dI/dV", "2點_1D_dIdVg"),
                 ("2D:gate", runs["vmap"], "閘極微分 dZ/dV_g（色圖 + 切線）", "2點_閘極微分"),
-                ("2D:gate", runs["vmap"], "3D 瀑布圖（每條掃描一條線）", "2點_3D瀑布圖")]
+                ("2D:gate", runs["vmap"], "3D 瀑布圖（每條掃描一條線）", "2點_3D瀑布圖"),
+                ("1D", runs["tlm"], "TLM 接觸電阻（R 對間距 L）", "2點_TLM")]
+        try:                                           # ⭐ / ✗ 欄：先標幾筆（截圖裡看得到）
+            app.set_run_marks({runs["iv"][0]: "star", runs["iv"][2]: "star", runs["iv"][-1]: "x"})
+        except Exception as e:
+            print("  ✗ 標記失敗：", e)
         from .gui import examples as EX              # 說明卡的示意圖先畫好，截圖裡才看得到
         t_ex = time.time()
         ok_ex = [bool(EX.render(feat)) for _c, _r, feat, _n in plan]
@@ -126,6 +132,10 @@ def main(out_dir, size="1366x768", scale=None):
                 shot("2D_Ctrl滾輪放大")
                 app.toolbar.home()
                 _pump(root, app, 0.3)
+                app.open_clim()                          # 🎚 色階視窗
+                _pump(root, app, 0.6)
+                shot("色階_視窗", full=True)
+                app._clim_dlg.close()
             if name == "1D_曲線":                    # ⇕ 自動平移後的樣子
                 app.auto_offset()
                 _pump(root, app, 0.3)
