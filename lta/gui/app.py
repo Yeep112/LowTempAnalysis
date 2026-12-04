@@ -7454,9 +7454,16 @@ class App:
         """選取的 run 有 2 個以上的量測通道時，圖的標題列右邊出現「量測通道」下拉選單。"""
         chans = []
         for it in items or []:
+            data = getattr(it.ds, "data", None) or {}
             for n in getattr(it.ds, "dependents", None) or []:
-                if n not in chans and not n.startswith("meas_temp"):
-                    chans.append(n)
+                if n in chans or n.startswith("meas_temp"):
+                    continue
+                try:                                     # 整欄空白的通道（沒接的儀器）不列
+                    if n in data and not np.isfinite(np.asarray(data[n], float)).any():
+                        continue
+                except (TypeError, ValueError):
+                    pass
+                chans.append(n)
         self._chan_values = chans
         try:
             if len(chans) < 2:
