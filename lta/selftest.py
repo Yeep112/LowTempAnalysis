@@ -764,7 +764,7 @@ def check_cnp_line():
         a = next(x for lst in load_analyses().values() for x in lst if x.name == "雙閘極：電荷中性線的原點與斜率")
         res = CL.cnp_line(Figure(), [It()], defaults_for(a))
         cards = dict(res.cards)
-        assert abs(float(cards["斜率 dV_t/dV_b"]) - a_true) < 0.01 and "頂部厚度（hBN）" in cards, res.cards
+        assert abs(float(cards["斜率"]) - a_true) < 0.01 and "hBN 厚度" in cards, res.cards
         assert len(res.actions) == 2 and "d_t = ε₀ε_r / C_t" in res.text, res.text
         got = {}
 

@@ -260,7 +260,7 @@ def cnp_line(fig, items, p):
     ax.set_xlim(*xr)
     ax.set_ylim(*yr)
     ax.legend(fontsize=7, loc="upper right")
-    ax.set_title(f"run {it.run_id}：斜率 {a:.4g}、原點 V_t0 = {b:+.4g} V、V_b0 = {vb0:+.4g} V", fontsize=9)
+    ax.set_title(f"run {it.run_id}：電荷中性線", fontsize=9)
     if axh is not None:
         o = np.argsort(f["x"][u])
         hs, hu = si_scale(f["h"][u], zunit if mode != ZS[2] else "")
@@ -293,15 +293,14 @@ def cnp_line(fig, items, p):
         lines.append(f"脊線高度最低在 V_b = {f['d0'][0]:+.4g} V、V_t = {f['d0'][1]:+.4g} V：雙層石墨烯這類位移場會打開能隙的材料，"
                      "這裡大約就是 D = 0（雙閘極 n–D 色圖的 V_b0、V_t0）")
     lines += notes
-    cards = [("斜率 dV_t/dV_b", f"{a:.4g}"), ("V_t0（V_b = 0）", f"{b:+.4g} V"), ("V_b0（V_t = 0）", f"{vb0:+.4g} V")]
+    cards = [("斜率", f"{a:.4g}"), ("V_t0", f"{b:+.4g} V"), ("V_b0", f"{vb0:+.4g} V")]
     if np.isfinite(dt):
-        cards += [("C_t/C_b", f"{Ct / Cb:.4g}"), (f"頂部厚度（{cal_t.get('material') or 'ε_r ' + format(cal_t['eps_r'], 'g')}）",
-                                                  f"{dt:.4g} nm")]
+        cards += [("C_t/C_b", f"{Ct / Cb:.4g}"), (f"{cal_t.get('material') or '頂部'} 厚度", f"{dt:.4g} nm")]
     actions = []
     if np.isfinite(dt):
-        actions.append((f"頂部 {Vt_ax.name} 厚度改成 {dt:.3g} nm（由斜率）",
+        actions.append((f"頂部厚度改成 {dt:.3g} nm",
                         lambda app, n=Vt_ax.name, d=round(dt, 2): app.update_gatecal(n, d_nm=d)))
-    actions.append((f"V₀ 填截距（{Vb_ax.name} {vb0:+.3g} V、{Vt_ax.name} {b:+.3g} V）",
+    actions.append((f"V₀ 填截距（{vb0:+.3g}、{b:+.3g} V）",
                     lambda app, nb=Vb_ax.name, nt=Vt_ax.name, v1=round(vb0, 4), v2=round(b, 4):
                     (app.update_gatecal(nb, V0=v1, replot=False), app.update_gatecal(nt, V0=v2))))
     rows = [[x, y, h, int(k)] for x, y, h, k in zip(f["x"], f["y"], f["h"], u)]
