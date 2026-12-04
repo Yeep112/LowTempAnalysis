@@ -939,6 +939,11 @@ def check_b0_fallback():
         (bgl.get_label(), ax3.get_title())
     R_shown = float(bgl.get_label().split("=")[1].split("kΩ")[0])
     assert abs(R_shown - 5.0) < 0.3, bgl.get_label()
+    fig = Figure(figsize=(9, 6))                       # 一般超導（V ≈ 0）：背景小到可以忽略 → 不畫背景線
+    SW.switching(fig, [It(V2)], dict(defaults_for(asw), shift=True, check=True))
+    ax3 = next(x for x in fig.axes if x.get_title().startswith("門檻檢查"))
+    assert not any(ln.get_label().startswith("背景 R") and len(ln.get_xdata()) for ln in ax3.get_lines()), \
+        [ln.get_label() for ln in ax3.get_lines()]
     return "；".join(out) + "；一般超導資料照舊用門檻；lock-in 標 V_ac；門檻檢查畫背景 R"
 
 
@@ -1531,7 +1536,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._set_range_from_row(clear=True)
             _plot_done()
             assert not app.range_fixed(), app.range_fixed()
-            # ⇉ 同類：X 軸一樣的圖（例如換到磁場色圖）也用這個範圍；「自動」一起取消
+            # 套到同類：X 軸一樣的圖（例如換到磁場色圖）也用這個範圍；「自動」一起取消
             ax0 = app._label_axes(app.fig)[app._range_ax_map[0][0]]
             xlab0 = ax0.get_xlabel().strip()
             x_lo, x_hi = ax0.get_xlim()

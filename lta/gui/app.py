@@ -1178,7 +1178,7 @@ class App:
         return out
 
     def _shared_ranges(self):
-        """「⇉ 同類」設定的範圍：{軸名稱（例如 'B⊥ (μT)'）: [下限, 上限]}，所有功能裡同樣軸名稱的圖都用（存在這個資料庫）。"""
+        """「套到同類」設定的範圍：{軸名稱（例如 'B⊥ (μT)'）: [下限, 上限]}，所有功能裡同樣軸名稱的圖都用（存在這個資料庫）。"""
         return self._view.setdefault("shared_ranges", {}) if isinstance(getattr(self, "_view", None), dict) else {}
 
     def _effective_lims(self, a, k, ax):
@@ -1408,7 +1408,7 @@ class App:
             self.plot()
 
     def share_range(self):
-        """「⇉ 同類」：這張圖現在設定的範圍，套到所有功能裡「軸名稱一樣」的圖（例如 X 軸是 B⊥ (μT) 的色圖、切換電流…）。"""
+        """「套到同類」：這張圖現在設定的範圍，套到所有功能裡「軸名稱一樣」的圖（例如 X 軸是 B⊥ (μT) 的色圖、切換電流…）。"""
         a = self.current.get(self.category)
         if a is None:
             return None
@@ -1428,11 +1428,11 @@ class App:
                     sh[lab] = list(self._parse_lim(eff[key][0]))
                     done.append((key[0].upper(), lab))
         if not done:
-            self.status("先在這張圖設定範圍（改數字按 Enter），再按「⇉ 同類」", "warn")
+            self.status("先在這張圖設定範圍（改數字按 Enter），再按「套到同類」", "warn")
             return None
         self._save_per_run()
         txt = "、".join(f"{ax_} 軸是「{M.plain(lab)}」" for ax_, lab in done)
-        self.status(f"⇉ 已套用到所有 {txt} 的圖（換到其他功能也會用這個範圍；那張圖自己改過的優先；「自動」= 一起取消）", "ok")
+        self.status(f"已套用到所有 {txt} 的圖（換到其他功能也會用這個範圍；那張圖自己改過的優先；「自動」= 一起取消）", "ok")
         if self.result is not None or self.tree.selection():
             self.plot()
         return dict(done)
@@ -3120,7 +3120,7 @@ class App:
         ttk.Button(g, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left")
         ttk.Button(g, text="自動", style="Small.TButton",
                    command=lambda: self._set_range_from_row(clear=True)).pack(side="left", padx=(4, 0))
-        sb = ttk.Button(g, text="⇉ 同類", style="Small.TButton", command=self.share_range)
+        sb = ttk.Button(g, text="套到同類", style="Small.TButton", command=self.share_range)
         sb.pack(side="left", padx=(4, 0))
         Tooltip(sb, "把這張圖的範圍套到所有「軸名稱一樣」的圖：例如 X 軸是 B⊥ (μT) → 所有磁場色圖、切換電流、疊圖…都只看這段；"
                     "那張圖自己改過的優先；按「自動」一起取消")

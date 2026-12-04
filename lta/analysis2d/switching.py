@@ -238,6 +238,10 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
         order = np.argsort(I[k])
         curve.set_data(I[k][order] / v.f_scale, V[k][order] / zs)
         bg = background(k)
+        if bg is not None:                              # 背景電阻小到可以忽略（一般超導：V ≈ 0）就不畫
+            ref = bg[2] if np.isfinite(bg[2]) and bg[2] > 0 else float(np.nanmax(np.abs(I[k])))
+            if abs(bg[0]) * ref < 0.05 * max(state["thr"], 1e-12):
+                bg = None
         state["bg"] = bg
         if bg is not None and abs(bg[0]) > 0:
             R, c, ic_true = bg
