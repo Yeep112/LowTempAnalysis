@@ -16,7 +16,8 @@ from ..core import stacking
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis
 from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit, ic_rows,
-                      is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable)
+                      is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable,
+                      bg_compare_param, compare_lines)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -57,8 +58,9 @@ def _label(fmt, it):
     return lab or (f"#{it.run_id} {gate}".strip() if gate else str(it.label))
 
 
-def _item_ic(it, p, why=None):
-    """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。why（list）：門檻法判斷不了這筆時加上原因（背景電阻…）。"""
+def _item_ic(it, p, why=None, alt=None):
+    """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。why（list）：門檻法判斷不了這筆時加上原因（背景電阻…）。
+    alt（list）：比較模式時加上另一種（有扣 ↔ 沒扣背景）的 (Ic+, |Ic−|)。"""
     m = it.map2d()
     if m.mode != "current_bias":
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，不能找切換電流")
@@ -70,6 +72,11 @@ def _item_ic(it, p, why=None):
     bg = bg_on(p) and not is_slope_method(p.get("ic_method")) and not zo
     Icp, Icn = ic_rows(I, V, p.get("ic_method"), float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0), neg,
                        int(p.get("ic_win") or 5), zo, bg)
+    if alt is not None and not zo and not is_slope_method(p.get("ic_method")):
+        alt.append(ic_rows(I, V, p.get("ic_method"), float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0),
+                           neg, int(p.get("ic_win") or 5), 0, not bg))
+    elif alt is not None:
+        alt.append(None)
     if why is not None and not zo and not is_slope_method(p.get("ic_method")):
         w = threshold_unusable(I, V, Icp, float(p.get("thr") or 0.5) * 1e-3, bg)
         if w:
@@ -85,7 +92,7 @@ def _item_ic(it, p, why=None):
     P("side", "畫哪一邊", SIDES[0], SIDES, tip="只掃正電流（0 → +I）的資料只有 Ic+"),
     P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False,
       tip="不同 run 的剩磁、磁通陷入讓中心偏掉時，對齊中央的 lobe 比較好比"),
-    P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False,
+    P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False, hideable=True,
       tip="Ic(B) = Ic₀·|sinc(π(B − B₀)/ΔB)|，每筆分開擬合；虛線畫在各自的曲線上，右邊列出 ΔB 對每一筆"),
     P("label_fmt", "圖例文字", "{gate}", tip=LABEL_TIP),
     P("offset", "每筆之間的間距（Ic 單位，0 = 自動）", 0.0, tip="notebook 的例子：每筆 +60 nA"),
@@ -94,6 +101,7 @@ def _item_ic(it, p, why=None):
     P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, active=lambda p: is_slope_method(p.get("ic_method")),
       needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
     bg_sub_param(tip="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
+    bg_compare_param(),
     P("lo", "磁場範圍下限（顯示單位，空白 = 全部）", "", tip="Shift + 拖曳圖也可以選；擬合也只用這一段"),
     P("hi", "磁場範圍上限（顯示單位，空白 = 全部）", ""),
     P("stack_auto", "間距是 0 時自動等距（剛好不重疊）", True),
@@ -111,9 +119,11 @@ def ic_overlay(fig, items, p):
     m0 = items[0].map2d()
     ps, us = si_scale(m0.slow.values, m0.slow.unit)
     lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
-    data, notes, whys = [], [], []
+    from ..core.registry import HIDDEN_PARAMS
+    compare = bool(p.get("bg_compare")) and not is_slope_method(method) and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
+    data, notes, whys, alts = [], [], [], ([] if compare else None)
     for it in items:
-        S, Icp, Icn, ax_s = _item_ic(it, p, whys)
+        S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts)
         if ax_s.unit != m0.slow.unit:
             notes.append(f"run {it.run_id} 慢軸單位是 {ax_s.unit}，和第一筆（{m0.slow.unit}）不同，照數字直接畫")
         x = S / ps
@@ -132,6 +142,8 @@ def ic_overlay(fig, items, p):
             keep &= x <= hi
         o = np.argsort(x[keep])
         data.append(dict(it=it, x=x[keep][o], p=Icp[keep][o], n=Icn[keep][o], b0=b0, label=_label(p.get("label_fmt"), it)))
+        if compare and alts[-1] is not None:
+            data[-1]["p2"], data[-1]["n2"] = alts[-1][0][keep][o], alts[-1][1][keep][o]
     allI = np.concatenate([np.concatenate([d["p"], d["n"]]) for d in data])
     if not np.isfinite(allI).any():
         raise ValueError("每一筆都找不到切換電流" + ("" if is_slope_method(method) else
@@ -178,6 +190,25 @@ def ic_overlay(fig, items, p):
                 fits.append(dict(n=n, it=it, label=d["label"], col=col, f=f, A=A_um2))
             else:
                 notes.append(f"run {it.run_id}（{d['label']}）擬合失敗：點太少或看不出中央的 lobe")
+    cmp_text = []
+    if compare and any("p2" in d for d in data):           # 比較：虛線 = 另一種（有扣 ↔ 沒扣背景），同顏色、同平移
+        alt, now = ("沒扣背景", "有扣背景") if bg_on(p) else ("有扣背景", "沒扣背景")
+        xs, ys, cols, offl = [], [], [], []
+        for d, c, off in zip(data, colors, offs):
+            if "p2" not in d:
+                continue
+            for key, key2, want in (("p", "p2", side != SIDES[1]), ("n", "n2", side != SIDES[0])):
+                if want:
+                    xs.append(d["x"])
+                    ys.append((d[key], d[key2]))
+                    cols.append(c)
+                    offl.append(off)
+        mean_d, max_d, at, _hs = compare_lines(ax, xs, ys, cols, f"虛線 = {alt}", cs, offl)
+        if np.isfinite(mean_d):
+            cmp_text.append(f"比較（實線 = {now}，虛線 = {alt}）：Ic 平均差 {fmt_current(mean_d)}，"
+                            f"差最多 {max_d / cs:+.3g} {cu} @ {at:+.4g} {us}")
+        else:
+            cmp_text.append(f"比較：{alt}的 Ic 都找不到（虛線沒有點）")
     xlab = f"{m0.slow.sym}{' − ' + m0.slow.sym[0] + '₀' if p.get('center') else ''} ({us})"
     ax.set_xlabel(xlab)
     ax.set_ylabel(f"Ic + shift ({cu})" if any(offs) else f"Ic ({cu})")
@@ -192,6 +223,7 @@ def ic_overlay(fig, items, p):
     bg = bg_on(p) and not is_slope_method(method)
     lines = [f"判斷方式：{method}" + ("" if is_slope_method(method) else
                                     f"（門檻 {float(p.get('thr') or 0):g} mV" + ("，已扣背景 V − R·I" if bg else "") + "）")]
+    lines += cmp_text
     actions = []
     if whys:                                       # 門檻法判斷不了的筆（μV 訊號、超導段有背景電阻）→ 一鍵改法
         from ..core.registry import HIDDEN_PARAMS

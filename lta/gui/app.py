@@ -5049,7 +5049,7 @@ class App:
         self._param_conds = conds
         applies = [q for q in a.global_params
                    if not (q.conditions and conds and not (set(q.conditions) & conds)) and q.key not in general]
-        hidden_here = [q for q in applies if _RG.is_hidden(q)]          # 使用者右鍵隱藏的（例如「扣背景」）
+        hidden_here = [q for q in applies if q.hideable and _RG.is_hidden(q)]   # 使用者右鍵隱藏的（例如「扣背景」）
         visible = [q for q in applies if not _RG.is_hidden(q)]
         # 自訂：📌 釘到常用的永遠在最上面；收進進階的永遠在進階設定裡
         pins = [k for k in self._pin_list("pinned_params", store) if any(q.key == k for q in visible)]
@@ -5071,7 +5071,8 @@ class App:
                 hdr.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
                 hdr.bind("<Button-1>", lambda e, st=store: self._toggle_adv(st))
                 Tooltip(hdr, "比較少用的參數；點一下展開 / 收起（依功能記住）。改過的參數會在這裡顯示數量。"
-                             "在任何參數上按右鍵：📌 釘到常用（永遠在最上面）或收進進階設定")
+                             "在任何參數上按右鍵：📌 釘到常用（永遠在最上面）、收進進階設定，"
+                             "或 🙈 隱藏用不到的選項（扣背景、二極體 ΔIc、Fraunhofer 擬合…）")
                 row += 1
                 before = None
             if k_vis >= n_basic and adv_keys:
@@ -5081,6 +5082,8 @@ class App:
                     before = None
             var = self._param_var(store, prm)
             tip_text = prm.tip or H.tip(a.name, prm.key)
+            if prm.hideable and "隱藏這個選項" not in (tip_text or ""):
+                tip_text = (tip_text + "\n" if tip_text else "") + "（用不到：右鍵 →「隱藏這個選項」，所有分析頁一起隱藏）"
             mark = "" if (inline_tips or not tip_text) else "  ⓘ"
             if prm.key in pins:
                 mark = "  📌" + mark
@@ -5237,7 +5240,8 @@ class App:
                                                                                 f"「{name}」恢復預設值"))
         if q is not None and getattr(q, "hideable", False):
             m.add_separator()
-            m.add_command(label="🙈 隱藏這個選項（所有分析頁一起；當作沒勾）", command=lambda: self.hide_params([key]))
+            m.add_command(label="🙈 隱藏這個選項（所有分析頁一起；" + ("當作沒勾）" if q.kind == "bool" else "用預設值）"),
+                          command=lambda: self.hide_params([key]))
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:
@@ -5247,7 +5251,8 @@ class App:
                 pass
         return "break"
 
-    HIDE_NAMES = {"bg_sub": "扣背景 V − R·I"}
+    HIDE_NAMES = {"bg_sub": "扣背景 V − R·I", "bg_compare": "有扣 / 沒扣比較", "bg_R": "背景電阻 R(B)",
+                  "diode": "二極體 ΔIc", "fraun": "Fraunhofer 擬合", "check": "門檻檢查", "average": "Ic 平均線"}
 
     def _hide_name(self, key, label=""):
         return self.HIDE_NAMES.get(key) or (label.split("（")[0][:14] if label else key)
@@ -7379,10 +7384,10 @@ class App:
         vars_ = self.param_vars.get(a.store_key, {})
         saved = self.saved_params.get(a.store_key, {})
         p = {}
-        from ..core.registry import is_hidden
+        from ..core.registry import is_hidden, hidden_value
         for prm in glob:
-            if is_hidden(prm):                       # 使用者隱藏的選項（例如「扣背景」）：當作預設值
-                p[prm.key] = prm.default
+            if is_hidden(prm):                       # 使用者隱藏的選項（例如「扣背景」「二極體 ΔIc」）：當作沒勾
+                p[prm.key] = hidden_value(prm)
             elif prm.key in vars_:
                 p[prm.key] = prm.parse(vars_[prm.key].get())
             elif prm.key in saved:

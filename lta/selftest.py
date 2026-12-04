@@ -1094,6 +1094,77 @@ def check_bg_everywhere():
     return f"7 頁同一個「扣背景」選項；多筆 Ic(B) 扣背景後 Ic+ 最大 {pk:g} nA（Ic vs B 頁一樣）；隱藏後全部當作不扣"
 
 
+def check_bg_compare_R():
+    """比較模式（虛線 = 另一種扣 / 不扣背景）、背景電阻 R(B) 小圖（跳動、離群、擬合不出來的列標紅）；
+    Ic 很小的列（干涉極小值附近）背景擬合不跨過切換；二極體 ΔIc、Fraunhofer… 可以隱藏（勾選 → 當作沒勾）。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _common as C
+    from .analysis2d import ic_overlay as IO, switching as SW
+    from .core import measurement as M
+    from .core import registry as RG
+    from .core.registry import defaults_for, load_analyses
+    rng = np.random.default_rng(11)
+    Bv = np.linspace(-800e-6, 800e-6, 81)
+    Iv = np.linspace(-220e-9, 220e-9, 201)
+    B2, I2 = np.meshgrid(Bv, Iv, indexing="ij")
+    Ic = 160e-9 * np.clip(np.abs(np.sinc((B2 - 50e-6) / 400e-6)), 0.05, None)
+    jump = int(np.argmin(np.abs(Bv - 300e-6)))
+    Rb = np.full((len(Bv), 1), 5000.0)
+    Rb[jump] = 11000.0                                    # 只有這一列的背景電阻跳一下
+    V = Rb * I2 + np.sign(I2) * np.where(np.abs(I2) > Ic, 1e-3 + 2e4 * (np.abs(I2) - Ic), 0) \
+        + rng.normal(0, 0.3e-6, I2.shape)
+    Rp, Rn = C.background_rows(I2, V)
+    good = np.isfinite(Rp) & (np.arange(len(Bv)) != jump)
+    assert np.nanmax(np.abs(Rp[good] - 5000)) < 600, "Ic 很小的列背景擬合跨過切換了"
+    p1, n1 = C.ic_rows(I2, V, C.IC_METHODS[0], 0.5e-3, 0, True, None, 0, True)
+    assert np.nanmax(np.abs(p1 - Ic[:, 0])) < 5e-9 and np.nanmax(np.abs(n1 - Ic[:, 0])) < 5e-9, "扣背景後 Ic 不準"
+    bad = C.background_jumps(Bv, Rp, p1, 0.5e-3)
+    assert bad[jump] and bad.sum() <= 3, np.flatnonzero(bad)
+    assert not C.background_jumps(Bv, 5000 + 3000 * Bv / 8e-4, p1, 0.5e-3).any(), "R 平滑變化不該算跳動"
+
+    class It:
+        def __init__(self, rid):
+            self.m = M.Map2D(M.Axis("y_field", "T", B2), M.Axis("appl_current", "A", I2),
+                             M.Axis("meas_voltage_K2", "V", V), "current_bias")
+            self.info = type("I", (), dict(exp_name=f"IV, BG_26={rid}V, By, T_50mk", mode_short="B⊥×I→V"))()
+            self.run_id, self.label, self.color, self.T = rid, f"run {rid}", f"C{rid}", 0.05
+
+        def map2d(self):
+            return self.m
+    an = {x.name: x for lst in load_analyses().values() for x in lst}
+    asw = an["切換電流 Ic vs B（磁場）"]
+    fig = Figure(figsize=(11, 7))
+    res = SW.switching(fig, [It(1)], dict(defaults_for(asw), shift=False, bg_sub=True, bg_compare=True, bg_R=True))
+    assert "比較（實線 = 有扣背景，虛線 = 沒扣背景）" in res.text and "背景電阻 R(B)" in res.text, res.text
+    assert "background_R" in res.export and dict(res.cards).get("R 不可靠"), res.cards
+    ax2 = next(a for a in fig.axes if a.get_ylabel().startswith("Ic"))
+    axR = next(a for a in fig.axes if a.get_ylabel().startswith("背景 R"))
+    assert sum(1 for ln in ax2.get_lines() if ln.get_linestyle() == "--" and len(ln.get_xdata())) >= 2, "沒有虛線"
+    assert not any("R（I" in t.get_text() for t in ax2.get_legend().get_texts()), "背景 R 跑進 Ic 圖的圖例"
+    assert any(ln.get_marker() == "x" for ln in axR.get_lines()), "不可靠的列沒有標紅"
+    flagged = [r for r in res.export["background_R"][1] if r[3]]
+    assert any(abs(r[0] - 300) < 30 for r in flagged), flagged        # 背景跳一下的那一列（B = 300 μT）
+    res = SW.switching(Figure(figsize=(11, 7)), [It(1)], dict(defaults_for(asw), shift=False, bg_compare=True, check=False))
+    assert "實線 = 沒扣背景，虛線 = 有扣背景" in res.text, res.text
+    po = dict(defaults_for(an["多筆 Ic(B) 疊圖（干涉圖案比較）"]), ic_method=C.IC_METHODS[0], thr=0.5, bg_sub=True,
+              bg_compare=True)
+    res = IO.ic_overlay(Figure(figsize=(9, 6)), [It(1), It(2)], po)
+    assert "比較（實線 = 有扣背景，虛線 = 沒扣背景）" in res.text, res.text
+    # 隱藏：勾選的功能開關當作沒勾（二極體 ΔIc 預設是勾的）、跟著一起隱藏的參數（Fraunhofer 的 W、L…）
+    old = set(RG.HIDDEN_PARAMS)
+    try:
+        RG.HIDDEN_PARAMS.update({"diode", "fraun", "bg_sub"})
+        q = {x.key: x for x in asw.params}
+        assert RG.is_hidden(q["diode"]) and RG.hidden_value(q["diode"]) is False and RG.is_hidden(q["W_um"])
+        assert RG.is_hidden(q["bg_compare"]) and not RG.is_hidden(q["thr"])
+        res = SW.switching(Figure(figsize=(11, 7)), [It(1)], dict(defaults_for(asw), shift=False, bg_compare=True))
+        assert "比較" not in res.text, "隱藏扣背景後比較模式還在"
+    finally:
+        RG.HIDDEN_PARAMS.clear()
+        RG.HIDDEN_PARAMS.update(old)
+    return f"比較模式、背景 R(B)：跳動的那一列有標出來（共 {int(bad.sum())} 列）；Ic 很小的列也扣得準"
+
+
 def check_runfilter():
     """搜尋框的條件：BG=20、BG=-20..20、TG=..0、T=1..2、單位 mV / mK；不是條件的詞照舊當文字。"""
     from .core.runfilter import value_condition as vc
@@ -2037,6 +2108,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert not isinstance(t_h, str) or "已隱藏" in t_h, t_h
                 app.restore_hidden()
                 assert "bg_sub" in app._param_widgets and app._hidden_row is None, "恢復後沒有回來"
+                if "fraun" in app._param_widgets and "W_um" in app._param_widgets:   # 跟著一起隱藏（W、L、擬合範圍）
+                    app.hide_params("fraun")
+                    assert "fraun" not in app._param_widgets and "W_um" not in app._param_widgets, "W 沒有跟著隱藏"
+                    assert app._params(per_item=False)["fraun"] is False
+                    app.hide_params("fraun", False)
+                    assert "W_um" in app._param_widgets
                 app.gui_settings["hidden_params"] = keep_h
                 _RGh.HIDDEN_PARAMS.clear()
                 _RGh.HIDDEN_PARAMS.update(keep_h)
@@ -2515,6 +2592,7 @@ def main(gui=True, log=print):
         rep.check("找 B₀：門檻用不了時自動改用斜率法（μV 訊號、背景電阻）", check_b0_fallback)
         rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
         rep.check("扣背景用在色圖 / 切線 / 多筆 Ic(B) / Ic vs Vg，可以隱藏", check_bg_everywhere)
+        rep.check("扣背景比較模式、背景電阻 R(B)、隱藏少用的選項", check_bg_compare_R)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

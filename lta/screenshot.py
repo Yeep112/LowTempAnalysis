@@ -192,6 +192,14 @@ def main(out_dir, size="1366x768", scale=None):
                     _wait_plot(root, app)
                 except Exception as e:
                     print("  ✗ 摺疊 / 存圖視窗失敗：", e)
+                try:                                   # 扣背景 + 比較（虛線）+ 背景電阻 R(B) 小圖（右邊三格）
+                    app.set_params({"bg_sub": True, "bg_compare": True, "bg_R": True}, "截圖：扣背景比較")
+                    _wait_plot(root, app)
+                    shot("2D_切換電流_扣背景比較_背景R")
+                    app.set_params({"bg_sub": False, "bg_compare": False, "bg_R": False}, "截圖：還原")
+                    _wait_plot(root, app)
+                except Exception as e:
+                    print("  ✗ 扣背景比較截圖失敗：", e)
             if name == "1D_曲線":                    # ⇕ 自動平移後的樣子
                 app.auto_offset()
                 _pump(root, app, 0.3)

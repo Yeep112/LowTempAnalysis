@@ -72,6 +72,46 @@ def bg_sub_param(b0=False, active=None, needs="判斷方式選「電壓門檻」
              tip=BG_SUB_TIP + tip + BG_HIDE_TIP)
 
 
+def bg_compare_param():
+    """「同時畫另一種 Ic（有扣 ↔ 沒扣背景）」：虛線疊在實線上，看扣背景改變了多少。"""
+    from ..core.registry import P
+    return P("bg_compare", "同時畫有扣 / 沒扣背景的 Ic（另一種用虛線）", False, hideable=True, hide_with="bg_sub",
+             active=lambda p: not is_slope_method(p.get("ic_method")), needs="判斷方式選「電壓門檻」",
+             tip="實線 = 現在用的（勾了扣背景就是有扣），虛線 = 另一種；文字結果寫兩者差多少。"
+                 "差很多的地方要小心：可能是背景擬合得不好（可以搭配「背景電阻 R(B)」看）")
+
+
+def bg_R_param():
+    """「背景電阻 R(B)」小圖：每一列低電流擬合的 R 對慢軸；跳動、離群的列標紅（那幾列扣背景不可靠）。"""
+    from ..core.registry import P
+    return P("bg_R", "畫背景電阻 R(B)（跳動、不可靠的列標紅）", False, hideable=True,
+             tip="每一列（正、負方向各一條）低電流 0 ~ ¼ 個切換電流的 V–I 斜率 R，對慢軸畫在 Ic 圖下面。"
+                 "R 突然跳動、或和其他列差很多（例如 Ic 很小、低電流那段已經碰到切換）的列標紅 ×，"
+                 "勾了扣背景時右上的 Ic 也會在那幾列畫紅圈：那幾列扣背景不可靠")
+
+
+def compare_lines(ax, x, ys, colors, label_alt, scale=1.0, offsets=None):
+    """虛線畫另一種 Ic（和實線同顏色、同平移）。x：共用的慢軸或每條一個（list）；ys：[(主要, 另一種), …]（SI）。
+    回傳 (|差| 平均, 差最大的那個差, 那個位置, 虛線們)；差 = 另一種 − 主要（SI）。"""
+    diffs, handles = [], []
+    for n, (y_main, y_alt) in enumerate(ys):
+        xn = np.asarray(x[n] if isinstance(x, list) else x, float)
+        off = 0.0 if offsets is None else offsets[n]
+        h, = ax.plot(xn, np.asarray(y_alt, float) / scale + off, "--", lw=1.0, alpha=0.8, color=colors[n],
+                     gid="nohover")
+        handles.append(h)
+        diffs.append((xn, np.asarray(y_alt, float) - np.asarray(y_main, float)))
+    if label_alt:
+        ax.plot([], [], "--", lw=1.0, color="0.35", label=label_alt)     # 圖例只放一條灰色虛線（每條顏色同實線）
+    allx = np.concatenate([a for a, _d in diffs]) if diffs else np.array([])
+    alld = np.concatenate([d for _a, d in diffs]) if diffs else np.array([])
+    ok = np.isfinite(alld)
+    if not ok.any():
+        return np.nan, np.nan, np.nan, handles
+    k = int(np.argmax(np.abs(np.where(ok, alld, 0))))
+    return float(np.mean(np.abs(alld[ok]))), float(alld[k]), float(allx[k]), handles
+
+
 def bg_on(p):
     """這次計算要不要扣背景（使用者隱藏了選項就一律不扣）。"""
     from ..core.registry import HIDDEN_PARAMS
@@ -154,11 +194,15 @@ def background_fit(I_row, V_row, smooth=0, window=None):
         return None
     imax = float(np.nanmax(I_row[ok]))
     ic_true = slope_change_current(I_row, V_row, smooth, window=window)
-    lim = 0.25 * ic_true if np.isfinite(ic_true) and ic_true > 0 else 0.25 * imax
-    sel = ok & (I_row <= lim)
-    if sel.sum() < 4:
-        sel = ok & (I_row <= 0.3 * imax)
-    if sel.sum() < 4 or np.ptp(I_row[sel]) <= 0:
+    if np.isfinite(ic_true) and ic_true > 0:
+        sel = ok & (I_row <= 0.25 * ic_true)
+        if sel.sum() < 4:                       # Ic 很小（干涉的旁瓣、極小值附近）：用切換前的全部點，不要跨過切換
+            sel = ok & (I_row < ic_true)
+    else:
+        sel = ok & (I_row <= 0.25 * imax)
+        if sel.sum() < 4:
+            sel = ok & (I_row <= 0.3 * imax)
+    if sel.sum() < 3 or np.ptp(I_row[sel]) <= 0:
         return None
     R, c = np.polyfit(I_row[sel], V_row[sel], 1)
     return float(R), float(c), ic_true
@@ -170,6 +214,72 @@ def subtract_background(I_row, V_row, smooth=0, window=None):
     if fit is None:
         return np.asarray(V_row, float)
     return np.asarray(V_row, float) - fit[0] * np.asarray(I_row, float)
+
+
+def background_rows(I, V, smooth=0, window=None):
+    """每一列兩個方向的背景電阻 (Rp, Rn)（V/A，擬合失敗 = nan；有快取）。Rn 是 (−I, −V) 低電流的斜率。
+    扣背景只要算一次：拖曳門檻、換門檻時不用每次重新擬合。"""
+    I = np.asarray(I, float)
+    V = np.asarray(V, float)
+
+    def make():
+        n = len(I)
+        Rp, Rn = np.full(n, np.nan), np.full(n, np.nan)
+        for k in range(n):
+            f = background_fit(I[k], V[k], smooth, window)
+            if f is not None:
+                Rp[k] = f[0]
+            f = background_fit(-I[k], -V[k], smooth, window)
+            if f is not None:
+                Rn[k] = f[0]
+        return Rp, Rn
+    try:
+        key = ("bgrows", _fingerprint(I, V), int(smooth or 0), int(window or 0))
+    except Exception:
+        return make()
+    a, b = _cached(key, make)
+    return a.copy(), b.copy()
+
+
+def background_jumps(S, R, Ic=None, threshold_V=5e-4, k=4.0, win=7):
+    """背景電阻 R(B) 不可靠的列（那幾列扣背景不準）：
+    · 跳動：和前後幾列的中位數差 > k 倍的穩健標準差（MAD）
+    · 離群：和全部的中位數差超過 |中位數|（R 變兩倍以上或變號，例如 Ic 很小、低電流那段已經碰到切換）
+    兩種都要「差 × Ic ≥ 門檻的 0.2 倍」（真的會改變門檻判斷）才算；其他列大多擬合成功時，擬合失敗的列也算。
+    R 隨 B 平滑、小幅變化不算。回傳 bool 陣列（和 S 同順序）。"""
+    S = np.asarray(S, float)
+    R = np.asarray(R, float)
+    n = len(R)
+    bad = np.zeros(n, bool)
+    if n < 5:
+        return bad
+    o = np.argsort(S, kind="stable")
+    Rs = R[o]
+    ok = np.isfinite(Rs)
+    if ok.sum() < 5:
+        return bad
+    h = max(1, int(win) // 2)
+    with np.errstate(all="ignore"):
+        med = np.array([np.nanmedian(Rs[max(0, i - h):i + h + 1]) if np.isfinite(Rs[max(0, i - h):i + h + 1]).any()
+                        else np.nan for i in range(n)])
+    resid = np.abs(Rs - med)
+    sig = 1.4826 * float(np.nanmedian(resid[ok]))
+    ic = np.full(n, np.nan) if Ic is None else np.asarray(Ic, float)[o]
+    pos = np.isfinite(ic) & (ic > 0)
+    ref = float(np.nanmedian(ic[pos])) if pos.any() else np.nan
+    icr = np.where(pos, ic, ref)
+    Rg = float(np.nanmedian(Rs[ok]))
+    dev = np.abs(Rs - Rg)
+    sig_g = 1.4826 * float(np.nanmedian(dev[ok]))
+    jump = resid > k * max(sig, 1e-15)
+    outl = (dev > abs(Rg)) & (dev > k * max(sig_g, 1e-15))
+    size = np.where(jump, resid, 0.0) + np.where(outl & ~jump, dev, 0.0)
+    matters = (size * icr >= 0.2 * threshold_V) if np.isfinite(ref) else np.ones(n, bool)
+    b = ok & (jump | outl) & matters
+    if ok.sum() >= 0.6 * n:
+        b |= ~ok
+    bad[o] = b
+    return bad
 
 
 def ic_of(I_row, V_row, method=None, threshold_V=5e-4, smooth=0, window=None, zorder=0, bg=False):
@@ -192,6 +302,13 @@ def ic_rows(I, V, method=None, threshold_V=5e-4, smooth=0, negative=True, window
 
     def make():
         n = len(I)
+        if bg and zorder != 1 and not is_slope_method(method):     # 扣背景：每列的 R 只擬合一次（有快取）
+            Rp, Rn = background_rows(I, V, smooth, window)
+            Rp, Rn = np.nan_to_num(Rp), np.nan_to_num(Rn)
+            p = np.array([switching_current(I[k], V[k] - Rp[k] * I[k], threshold_V) for k in range(n)], float)
+            m = (np.array([switching_current(-I[k], -V[k] + Rn[k] * I[k], threshold_V) for k in range(n)], float)
+                 if negative else np.full(n, np.nan))
+            return p, m
         p = np.array([ic_of(I[k], V[k], method, threshold_V, smooth, window, zorder, bg) for k in range(n)], float)
         m = (np.array([ic_of(-I[k], sgn * V[k], method, threshold_V, smooth, window, zorder, bg) for k in range(n)],
                       float) if negative else np.full(n, np.nan))
@@ -1260,6 +1377,8 @@ def diode_axis(ax, S, Icp, Icn_abs, scale, unit):
     d = (np.asarray(Icp, float) - np.asarray(Icn_abs, float))
     if not np.isfinite(d).any():
         return []
+    top = float(np.nanmax(np.abs(np.concatenate([np.asarray(Icp, float), np.asarray(Icn_abs, float)]))))
+    d = np.where(np.abs(d) <= 1e-9 * top, 0.0, d)        # 浮點誤差（1e-14 nA）不要被畫成二極體效應
     o = np.argsort(S)
     ax_r = ax.twinx()
     ax_r.plot(S[o], d[o] / scale, "-", color="C3", lw=1.3, alpha=0.85, label="ΔIc = Ic+ − |Ic−|（右軸）")
@@ -1267,11 +1386,13 @@ def diode_axis(ax, S, Icp, Icn_abs, scale, unit):
     ax_r.set_ylabel(f"ΔIc ({unit})" if unit else "ΔIc", color="C3")
     ax_r.tick_params(axis="y", colors="C3")
     m = float(np.nanmax(np.abs(d)))
-    lim = 1.15 * m if m > 0 else 1.0
+    lim = 1.15 * m if m > 0 else (0.05 * top if top > 0 else scale)
     ax_r.set_ylim(-lim / scale, lim / scale)
     h1, l1 = ax.get_legend_handles_labels()
     h2, l2 = ax_r.get_legend_handles_labels()
     ax.legend(h1 + h2, l1 + l2, fontsize=8)
+    if m == 0:
+        return ["二極體效應：Ic+ 和 |Ic−| 一樣（ΔIc ≈ 0）"]
     k = int(np.nanargmax(np.abs(d)))
     tot = Icp[k] + Icn_abs[k]
     eta = d[k] / tot if tot else np.nan

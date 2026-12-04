@@ -33,8 +33,18 @@ HIDDEN_PARAMS: set = set()        # 使用者隱藏的參數 key（只對 P(hide
 
 
 def is_hidden(prm):
-    """這個參數被使用者隱藏了嗎（隱藏 = 不顯示、計算時當作預設值）。"""
-    return bool(getattr(prm, "hideable", False)) and prm.key in HIDDEN_PARAMS
+    """這個參數被使用者隱藏了嗎（隱藏 = 不顯示、計算時用 hidden_value）。"""
+    if getattr(prm, "hideable", False) and prm.key in HIDDEN_PARAMS:
+        return True
+    w = getattr(prm, "hide_with", "")
+    return bool(w) and w in HIDDEN_PARAMS
+
+
+def hidden_value(prm):
+    """隱藏的參數計算時用的值：勾選（功能開關）→ 沒勾；其他 → 預設值。"""
+    if getattr(prm, "hideable", False) and prm.key in HIDDEN_PARAMS and prm.kind == "bool":
+        return False
+    return prm.default
 CATEGORY_PACKAGES = {"1D": "lta.analysis1d", "2D": "lta.analysis2d"}
 
 
@@ -54,7 +64,8 @@ class P:
     active: Any = None                # (參數 dict) -> bool：目前設定下這個參數有沒有作用；沒作用時介面變灰
     needs: str = ""                   # 變灰時提示要先做什麼，例如「要先勾「以切換電流…」」
     fill: bool | None = None          # 逐筆設定表「一次填」（−20:10:20）可以用；None = 數字參數可以、文字參數不行
-    hideable: bool = False            # True = 右鍵可以「隱藏這個選項」（所有功能頁同一個 key 一起隱藏，隱藏後當作預設值）
+    hideable: bool = False            # True = 右鍵可以「隱藏這個選項」（所有功能頁同一個 key 一起隱藏；勾選 → 當作沒勾）
+    hide_with: str = ""               # 跟著另一個選項一起隱藏（例如 Fraunhofer 擬合的範圍、W、L 跟著 "fraun"）
 
     @property
     def fillable(self):
