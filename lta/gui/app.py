@@ -222,6 +222,7 @@ class App:
         self._draw_est = {}             # 功能名稱 -> 上次畫圖花的秒數（決定要不要先顯示進度條）
         self._legdrag = None
         self._suspend = False
+        self._held_sel, self._last_fill_sel = set(), None    # 被篩選暫時藏起來的選取（取消篩選時選回來）
         self._gen = 0
         self._queue = queue.Queue()
         self._db_paths = {}
@@ -407,6 +408,15 @@ class App:
         self._build_middle(mid)
         self._build_right(right)
         self._build_status()
+
+        def _head_resize(e):                               # 視窗拉高 / 拉矮：自動決定要不要收成一行
+            if e.widget is not self.root or self.gui_settings.get("cards_open") is not None:
+                return
+            now = self._cards_compact_auto()
+            if now != getattr(self, "_compact_auto_last", None):
+                self._compact_auto_last = now
+                self._relayout_head()
+        self.root.bind("<Configure>", _head_resize, add="+")
 
         self.root.bind("<F5>", lambda e: self.refresh())
         self.root.bind("<Control-s>", lambda e: self.save_figure())
@@ -806,6 +816,18 @@ class App:
         Tooltip(self.plot_title, lambda: self.plot_title.cget("text"))
         self.cards_row = tk.Frame(self._head_extra, bg=T.CARD)   # 結果卡：最重要的幾個數字（點一下複製）
         self.fix_bar = tk.Frame(self._head_extra, bg=T.CARD)     # 一鍵按鈕（出錯、筆數不夠、把結果填進設定…）
+        # 矮螢幕：提示、結果卡、一鍵按鈕收成一行（點一下展開），圖區多一點高度
+        self.compact_row = tk.Frame(self._head_extra, bg=T.CARD)
+        self._compact_btn = ttk.Button(self.compact_row, text="▾ 展開", style="Small.TButton",
+                                       command=lambda: self.set_cards_open(True))
+        self._compact_btn.pack(side="right", padx=(T.px(4), 0))
+        self._compact_lab = tk.Label(self.compact_row, text="", bg=T.CARD, fg=T.TEXT, font=T.font(9), anchor="w",
+                                     width=1, cursor="hand2")
+        self._compact_lab.pack(side="left", fill="x", expand=True)
+        self._compact_lab.bind("<Button-1>", lambda e: self.set_cards_open(True))
+        Tooltip(self._compact_lab, lambda: self._compact_tip())
+        self._cards_n = self._fix_n = 0
+        self._hint_on = False
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
         self.chan_var = tk.StringVar(value="")           # 一筆 run 有好幾個量測通道（DC 的 K2、lock-in…）時選用哪個
@@ -3177,6 +3199,8 @@ class App:
             self.db_combo["values"] = list(self._db_paths)
         self.db_var.set(label)
         self.root.title(f"低溫量測分析 — {db.name}")
+        if cache is None:                                  # 換資料庫：上一個資料庫藏起來的選取不帶過來
+            self._held_sel = set()
         self._fill_tree()
         self._preload()
         n2 = sum(r.is_2d for r in runs)
@@ -3877,7 +3901,9 @@ class App:
 
     def _fill_tree(self):
         self._apply_range_columns()
-        keep = set(self.tree.selection())
+        # 篩選（只看 ⭐、藏 ✗、搜尋框）藏起來的選取先記著，取消篩選時選回來
+        held = getattr(self, "_held_sel", set())
+        keep = set(self.tree.selection()) | held
         self._suspend = True
         self.tree.delete(*self.tree.get_children())
         for k, r in enumerate(self._visible_runs()):
@@ -3896,8 +3922,11 @@ class App:
                                      rng, rng2,
                                      r.start[5:16], r.exp_name))
         again = [i for i in keep if self.tree.exists(i)]
+        bucket = {str(r.run_id) for r in self._bucket_runs()} if self.db else set()
+        self._held_sel = {i for i in keep if i not in again and i in bucket}     # 同一類、只是被篩選藏起來的
         if again:
             self.tree.selection_set(again)
+        self._last_fill_sel = set(again)
         self._autofit_columns()
         self._suspend = False
         self._update_count()
@@ -3905,8 +3934,10 @@ class App:
 
     def _update_count(self):
         n, s = len(self.tree.get_children()), len(self.tree.selection())
+        h = len(getattr(self, "_held_sel", ()))
         a = T.ACCENTS[self.category]
-        self.count_chip.set(f"{s} / {n} 已選", fg=a["text"] if s else T.MUTED, bg=a["soft"] if s else T.CHIP)
+        self.count_chip.set(f"{s} / {n} 已選" + (f" · 藏 {h}" if h else ""), fg=a["text"] if s or h else T.MUTED,
+                            bg=a["soft"] if s or h else T.CHIP)
 
     def _sort_by(self, col):
         c, desc = self._sort
@@ -3927,8 +3958,17 @@ class App:
     def _on_select(self, event=None):
         if self._suspend:
             return
-        self._view.setdefault("sel", {})[self.category] = [int(i) for i in self.tree.selection()]
+        cur = set(self.tree.selection())
+        held = getattr(self, "_held_sel", set())
+        if held and cur != getattr(self, "_last_fill_sel", None):
+            held = self._held_sel = set()                  # 篩選中自己改了選取 → 不再記著藏起來的
+        self._last_fill_sel = None
+        self._view.setdefault("sel", {})[self.category] = [int(i) for i in self.tree.selection()] + [int(i) for i in held]
         self._schedule_view_save()
+        if not cur and held:                               # 選取的全部被篩選藏起來：圖留著，取消篩選就選回來
+            self._update_count()
+            self.status(f"選取的 {len(held)} 筆被篩選藏起來了（圖先留著）；取消篩選就會選回來", "info")
+            return
         self._update_count()
         self._update_feature_compat()
         self._refresh_item_table()
@@ -4418,7 +4458,11 @@ class App:
         self._save_job = self.root.after(1200, self._save_per_run)
 
     def _restore_selection(self, cat):
-        ids = [str(r) for r in (self._view.get("sel") or {}).get(cat, []) if self.tree.exists(str(r))]
+        saved = [str(r) for r in (self._view.get("sel") or {}).get(cat, [])]
+        ids = [i for i in saved if self.tree.exists(i)]
+        bucket = {str(r.run_id) for r in self._bucket_runs()} if self.db else set()
+        self._held_sel = {i for i in saved if i not in ids and i in bucket}      # 上次被篩選藏起來的也記著
+        self._update_count()
         if ids:
             self.tree.selection_set(ids)
             self.tree.see(ids[0])
@@ -6349,9 +6393,15 @@ class App:
     def _on_mark_filter(self):
         self._view["marks_filter"] = [bool(self.only_star_var.get()), bool(self.hide_x_var.get())]
         self._schedule_view_save()
+        before = len(getattr(self, "_held_sel", ()))
         self._fill_tree()
+        held = len(self._held_sel)
         if self.only_star_var.get() and not self.tree.get_children():
             self.status("沒有標 ⭐ 的 run：點清單最左邊那格，或選好後按 S", "warn")
+        elif held:
+            self.status(f"選取的 {held} 筆暫時被篩選藏起來；取消篩選會自動選回來", "info")
+        elif before:
+            self.status(f"取消篩選：藏起來的 {before} 筆已經選回來", "ok")
 
     def set_run_colors(self, mapping):
         """mapping: {run_id: '#rrggbb' 或 None（清除）}"""
@@ -7411,16 +7461,15 @@ class App:
         try:
             for w in self.fix_bar.winfo_children():
                 w.destroy()
-            if not actions:
-                self.fix_bar.pack_forget()
-                return
-            flow = Flow(self.fix_bar, bg=T.CARD, gap=T.px(6), pady=T.px(2))     # 按鈕多、字長時換行（窄螢幕不被切掉）
-            flow.pack(fill="x")
-            tk.Label(flow.group(), text="一鍵：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack()
-            for text, fn in actions:
-                ttk.Button(flow.group(), text=text, style="Accent.TButton",
-                           command=lambda f=fn: self._run_fix(f)).pack()
-            self.fix_bar.pack(fill="x")
+            self._fix_n = len(actions)
+            if actions:
+                flow = Flow(self.fix_bar, bg=T.CARD, gap=T.px(6), pady=T.px(2))     # 按鈕多、字長時換行（窄螢幕不被切掉）
+                flow.pack(fill="x")
+                tk.Label(flow.group(), text="一鍵：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack()
+                for text, fn in actions:
+                    ttk.Button(flow.group(), text=text, style="Accent.TButton",
+                               command=lambda f=fn: self._run_fix(f)).pack()
+            self._relayout_head()
         except tk.TclError:
             pass
 
@@ -7872,8 +7921,9 @@ class App:
         self._cards_sig = sig
         for w in row.winfo_children():
             w.destroy()
+        self._cards_n = len(sig)
         if not sig:
-            row.pack_forget()
+            self._relayout_head()
             return
         acc = T.ACCENTS[self.category]
         flow = Flow(row, bg=T.CARD, gap=T.px(6), pady=T.px(2))   # 放不下時換行（窄螢幕不會被切掉）
@@ -7889,10 +7939,12 @@ class App:
                 w.bind("<Button-1>", lambda e, v=val, n=name: self._copy_card(n, v, False))
                 w.bind("<Button-3>", lambda e, v=val, n=name: self._copy_card(n, v, True))
             Tooltip(card, f"點一下複製「{val}」· 右鍵複製「{name} = {val}」")
-        try:
-            row.pack(fill="x", before=self.fix_bar) if self.fix_bar.winfo_ismapped() else row.pack(fill="x")
-        except tk.TclError:
-            row.pack(fill="x")
+        fold = tk.Label(flow.group(), text="▴ 收成一行", bg=T.CARD, fg=T.FAINT, font=T.font(8), cursor="hand2")
+        fold.pack()
+        fold.bind("<Button-1>", lambda e: self.set_cards_open(False))
+        Tooltip(fold, "提示、結果卡、一鍵按鈕收成一行，圖區多一點高度（矮螢幕預設收起；這個選擇會記住）")
+        self._fold_lab = fold
+        self._relayout_head()
 
     def _copy_card(self, name, val, full):
         text = f"{name} = {val}" if full else val
@@ -7931,13 +7983,69 @@ class App:
                 if short != text:
                     short += "（滑鼠移上來看完整說明）"
                 self.plot_hint.configure(text=T.cjk_wrap("💡 " + short), fg=T.ACCENTS[self.category]["text"])
-                after = [w for w in (self.cards_row, self.fix_bar) if w.winfo_ismapped()]
-                if after:
-                    self.plot_hint.pack(fill="x", before=after[0])
-                else:
-                    self.plot_hint.pack(fill="x")
-            else:
-                self.plot_hint.pack_forget()
+            self._hint_on = bool(text)
+            self._relayout_head()
+        except tk.TclError:
+            pass
+
+    # ---------------------------------------------------------------- 標題列下面：一般 / 收成一行
+    def _cards_compact_auto(self):
+        """矮螢幕（例如 1366×768 加 125% 縮放）或視窗拉得很矮時，預設收成一行。"""
+        if self._small_screen():
+            return True
+        try:
+            h = self.root.winfo_height()
+            return isinstance(h, int) and h > 200 and h / max(T.PX, 0.5) < 780
+        except (tk.TclError, TypeError, ValueError):
+            return False
+
+    def cards_compact(self):
+        """現在要不要收成一行：有結果卡時才收；使用者按過展開 / 收起就照他的（記住），否則看螢幕高度。"""
+        if not self._cards_n:
+            return False
+        v = self.gui_settings.get("cards_open")
+        return (not v) if v is not None else self._cards_compact_auto()
+
+    def set_cards_open(self, opened):
+        self.gui_settings["cards_open"] = bool(opened)
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self._relayout_head()
+        try:
+            self._layout_plot()
+        except Exception:
+            pass
+
+    def _compact_tip(self):
+        parts = []
+        if self._hint_on and getattr(self, "_hint_full", ""):
+            parts.append("💡 " + self._hint_full)
+        sig = getattr(self, "_cards_sig", None) or ()
+        if sig:
+            parts.append("　".join(f"{n} = {v}" for n, v in sig))
+        if self._fix_n:
+            parts.append("一鍵：" + "、".join(getattr(self, "_fix_actions_shown", [])))
+        return "\n".join(parts + ["點一下展開"])
+
+    def _relayout_head(self):
+        """標題列下面依序放：提示 → 結果卡 → 一鍵按鈕；收成一行時只放一行摘要（點一下展開）。"""
+        try:
+            for w in (self.plot_hint, self.cards_row, self.fix_bar, self.compact_row):
+                w.pack_forget()
+            if self.cards_compact():
+                sig = getattr(self, "_cards_sig", None) or ()
+                self._compact_lab.configure(text="▸ " + " · ".join(f"{n} {v}" for n, v in sig))
+                self._compact_btn.configure(text="▾ 展開" + (f"（一鍵 {self._fix_n}）" if self._fix_n else ""))
+                self.compact_row.pack(fill="x", pady=(T.px(2), T.px(2)))
+                return
+            if self._hint_on:
+                self.plot_hint.pack(fill="x")
+            if self._cards_n:
+                self.cards_row.pack(fill="x")
+            if self._fix_n:
+                self.fix_bar.pack(fill="x")
         except tk.TclError:
             pass
 

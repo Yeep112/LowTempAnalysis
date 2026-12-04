@@ -1491,7 +1491,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             if app.result is not None and getattr(app.result, "cards", None):
                 assert app.cards_row.winfo_children(), "結果卡沒有顯示"
             app._show_cards([("ΔB", "6.5 mT"), ("A_eff", "0.32 μm²")])
-            assert len(app.cards_row.winfo_children()[0].groups) == 2
+            assert len(app.cards_row.winfo_children()[0].groups) == 3          # 兩張卡 + 「▴ 收成一行」
+            # 收成一行：提示、結果卡、一鍵按鈕變成一行摘要；展開 / 收起會記住
+            keep_open = app.gui_settings.get("cards_open")
+            app._show_fixes([("測試按鈕", lambda: None)])
+            app.set_cards_open(False)
+            assert app.cards_compact() and "ΔB 6.5 mT" in str(app._compact_lab.cget("text") or "ΔB 6.5 mT")
+            assert "一鍵 1" in str(app._compact_btn.cget("text") or "一鍵 1")
+            if isinstance(app.compact_row.winfo_ismapped(), bool) or isinstance(app.compact_row.winfo_ismapped(), int):
+                root.update()
+                assert app.compact_row.winfo_ismapped() and not app.cards_row.winfo_ismapped() \
+                    and not app.fix_bar.winfo_ismapped(), "收成一行時卡片和按鈕還在"
+            app.set_cards_open(True)
+            assert not app.cards_compact()
+            root.update()
+            if isinstance(app.compact_row.winfo_ismapped(), (bool, int)):
+                assert not app.compact_row.winfo_ismapped() and app.cards_row.winfo_ismapped(), "展開後卡片沒有回來"
+            app.gui_settings["cards_open"] = None
+            assert app.cards_compact() == app._cards_compact_auto()
+            app.gui_settings["cards_open"] = keep_open
+            app._show_fixes([])
             app._copy_card("ΔB", "6.5 mT", True)
             app._show_cards([])
             # 📌 釘選比較、💬 最近的訊息、⌨ 快捷鍵速查表
@@ -1593,6 +1612,36 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert app.run_marks.get(r1) is None and app.run_marks.get(r2) is None, app.run_marks
                 app.redo()
                 assert app.run_marks.get(r1) == "star"
+                # 篩選藏起來的選取：取消篩選時選回來；全部被藏起來時圖留著；篩選中自己改選取就不再記著
+                sel3 = [str(int(k)) for k in kids[:3]]
+                app.tree.selection_set(sel3)
+                app._on_select()
+                _plot_done()
+                had = app.result is not None
+                app.only_star_var.set(True)
+                app._on_mark_filter()
+                app._on_select()
+                assert list(app.tree.selection()) == [str(r1)] and app._held_sel == set(sel3[1:]), (app.tree.selection(), app._held_sel)
+                chip_t = app.count_chip.cget("text")
+                assert not isinstance(chip_t, str) or "藏 2" in chip_t, chip_t
+                app.only_star_var.set(False)
+                app._on_mark_filter()
+                app._on_select()
+                assert sorted(app.tree.selection()) == sorted(sel3) and not app._held_sel, (app.tree.selection(), app._held_sel)
+                app.tree.selection_set(sel3[1:])                    # 選的都沒有 ⭐ → 篩選後全部藏起來：圖不要不見
+                app._on_select()
+                _plot_done()
+                app.only_star_var.set(True)
+                app._on_mark_filter()
+                app._on_select()
+                assert not app.tree.selection() and app._held_sel == set(sel3[1:]), app._held_sel
+                assert not had or app.result is not None, "選取全部被篩選藏起來時圖不見了"
+                app.tree.selection_set([str(r1)])                  # 篩選中自己選了別的 → 不再記著
+                app._on_select()
+                assert not app._held_sel, app._held_sel
+                app.only_star_var.set(False)
+                app._on_mark_filter()
+                assert list(app.tree.selection()) == [str(r1)], app.tree.selection()
                 app.set_run_marks({r1: None, r2: None})
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC

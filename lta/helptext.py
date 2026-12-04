@@ -594,6 +594,8 @@ ACTIONS = [
      "clim 色階 colorbar 色條 直方圖 histogram gamma 對比 contrast 範圍 vmin vmax 尖峰", "clim"),
     ("✂ 切線工具", "一次產生一組切線、複製 / 貼上切線位置、斜率清單（Ctrl + 拖曳畫斜線）",
      "cut linecut 切線 一組 series 複製 貼上 copy paste 斜率 slope 斜線 量測", "cuts"),
+    ("▴ 結果卡收成一行", "圖上方的提示、結果卡、一鍵按鈕收成一行摘要（矮螢幕預設收起），點一下展開；選擇會記住",
+     "結果卡 卡片 收起 展開 一行 摺疊 矮螢幕 1366 小螢幕 圖區 cards compact fold", "cards_fold"),
     ("⇶ 逐筆設定一次填", "逐筆設定表下面填 −20:10:20（起點:間距:終點）、−20:10（補滿）或 −20, 0, 20，由上往下填進每一筆",
      "逐筆 每筆 一次填 批次 等差 數列 series fill 間距 另一閘極 平移 offset 間距 L", "fill_series"),
     ("⭐ 只看標星號的 run", "清單最左邊那格點一下標 ⭐ / ✗（或按 S、X），勾「只看 ⭐」",
