@@ -183,22 +183,62 @@ def current_unit(values):
     return 1e-12, "pA"
 
 
-def find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None):
+def find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None, info=None):
     """正向切換電流最大的慢軸位置。B, I, V 為 SI 的 (N_slow, N_fast) 陣列。
-    method：IC_METHODS 之一（預設電壓門檻）。回傳 (B0 [SI], Ic_peak [A], 每列的 Ic)（有快取）"""
+    method：IC_METHODS 之一（預設電壓門檻）。回傳 (B0 [SI], Ic_peak [A], 每列的 Ic)（有快取）。
+    電壓門檻用不了時（訊號只有 μV、或超導那段就有背景電阻，|V| 到不了門檻 / 一開始就超過）自動改用斜率變化最大；
+    info（dict）會填 "how"（"門檻" / "斜率" / "斜率（自動改用）"）與 "why"（為什麼改用）。"""
     slope = is_slope_method(method)
     try:
         key = ("b0", _fingerprint(B, I, V), 0.0 if slope else float(threshold_mV),
                tuple(search_mT) if search_mT else None, slope, int(smooth or 0), int(window or 0))
     except Exception:
-        return _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window)
-    b0, ic, arr = _cached(key, lambda: _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window))
+        b0, ic, arr, how = _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window)
+        if info is not None:
+            info.update(how)
+        return b0, ic, arr
+    b0, ic, arr, how = _cached(key, lambda: _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window))
+    if info is not None:
+        info.update(how)
     return b0, ic, arr.copy()
+
+
+def threshold_unusable(I, V, Ic, threshold_V):
+    """電壓門檻法判斷不了的資料（回傳原因字串；可以用 → ""）：
+    · 大部分的列都找不到 |V − V(0)| > 門檻（訊號只有 μV 等級）
+    · 超導那段本身就有電阻：低電流的 V–I 斜率不小（背景電阻），門檻其實是被背景電壓「爬」過去的，不是切換"""
+    I = np.asarray(I, float)
+    V = np.asarray(V, float)
+    n = len(Ic)
+    found = np.isfinite(Ic)
+    vmax = float(np.nanmax(np.abs(V - np.nanmedian(V[:, :1])))) if V.size else np.nan
+    if found.sum() < max(3, 0.5 * n):
+        return (f"電壓門檻 {threshold_V * 1e3:g} mV 在 {n - int(found.sum())}/{n} 列找不到切換"
+                + (f"（|V| 最大只有 {vmax * 1e3:.3g} mV）" if np.isfinite(vmax) else ""))
+    # 背景電阻：每列 0 ~ 0.25·Ic 的斜率 × Ic 和門檻比（只看找得到的列，取中位數）
+    ratios = []
+    for k in np.flatnonzero(found)[:: max(1, int(found.sum()) // 40)]:
+        x, y = I[k], V[k]
+        ok = np.isfinite(x) & np.isfinite(y) & (x >= 0) & (x <= 0.25 * Ic[k])
+        if ok.sum() >= 4 and np.ptp(x[ok]) > 0:
+            r = np.polyfit(x[ok], y[ok], 1)[0]
+            ratios.append(abs(r) * Ic[k] / threshold_V)
+    if ratios and np.median(ratios) > 0.5:
+        return ("超導那段就有背景電阻（低電流的 V–I 斜率 × Ic 已經是門檻的 "
+                f"{np.median(ratios):.2g} 倍），門檻判斷的是背景電壓爬過去的位置，不是切換")
+    return ""
 
 
 def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None):
     B_list = B[:, 0]
     Ic = np.array([ic_of(I[k], V[k], method, threshold_mV * 1e-3, smooth, window) for k in range(len(B_list))])
+    how = {"how": "斜率" if is_slope_method(method) else "門檻", "why": ""}
+    if not is_slope_method(method):
+        why = threshold_unusable(I, V, Ic, threshold_mV * 1e-3)
+        if why:
+            Ic2 = np.array([slope_change_current(I[k], V[k], smooth, window=window) for k in range(len(B_list))])
+            if np.isfinite(Ic2).sum() >= max(3, np.isfinite(Ic).sum()):
+                Ic, how = Ic2, {"how": "斜率（自動改用）", "why": why}
     search = np.isfinite(Ic)
     if search_mT:
         lo, hi = search_mT
@@ -212,7 +252,7 @@ def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, w
     steps = np.abs(np.diff(np.sort(np.unique(I[0]))))
     dI = np.median(steps) if len(steps) else np.nan
     top = search & (Ic >= Ic_peak - 0.5 * dI) if np.isfinite(dI) else search & (Ic >= Ic_peak)
-    return float(B_list[top].mean()), float(Ic_peak), Ic
+    return float(B_list[top].mean()), float(Ic_peak), Ic, how
 
 
 # ---------------------------------------------------------------------------
@@ -268,11 +308,14 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
         if m.mode != "current_bias":
             note = "（平移原點只適用於快軸施加電流、量電壓的資料，已略過）"
         else:
+            info = {}
             origin, Ic_peak, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV,
-                                         method=method, smooth=smooth, window=window)
+                                         method=method, smooth=smooth, window=window, info=info)
             ps, us = si_scale(m.slow.values, m.slow.unit)
-            how = "，斜率法" if is_slope_method(method) else ""
+            how = "，斜率法" if info.get("how", "").startswith("斜率") else ""
             note = f"{m.slow.sym[0]}₀ = {origin / ps:.4f} {us}（Ic+ max {fmt_current(Ic_peak)}{how}）"
+            if info.get("why"):
+                note += f"\n　↳ 找 B₀：{info['why']} → 自動改用「斜率變化最大」（不用門檻）"
     ps, us = si_scale(m.slow.values, m.slow.unit)
     pf, uf = si_scale(m.fast.values, m.fast.unit)
     pz, uz = si_scale(m.z.values, m.z.unit)

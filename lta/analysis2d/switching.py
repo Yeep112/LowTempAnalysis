@@ -6,7 +6,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis
 from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
-                      current_unit, fmt_current, pre_order)
+                      current_unit, fmt_current, pre_order, threshold_unusable)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
@@ -104,6 +104,13 @@ def switching(fig, items, p):
     if p["negative"] and np.isfinite(Icn).any():
         k = int(np.nanargmax(Icn))
         lines.append(f"|Ic−| 最大 {fmt_current(Icn[k])} @ {v.s_label} = {S[k]:+.4g}")
+    actions = []
+    if not slope and not zo:
+        why = threshold_unusable(I, V, Icp, thr)
+        if why:                                            # 門檻法不適合這筆（μV 訊號、超導段有背景電阻）→ 一鍵改斜率法
+            lines.append(f"⚠ {why}：建議「判斷方式」改用「斜率變化最大」（不用門檻）")
+            actions.append(("改用斜率變化最大", lambda app: app.set_params({"ic_method": IC_METHODS[1]},
+                                                                      "切換電流的判斷方式改成「斜率變化最大」（Ctrl+Z 復原）")))
     if not np.isfinite(Icp).any():
         lines.append("找不到切換點：" + ("每一列正電流的點太少" if slope else
                                          f"門檻 {p['thr']:g} mV 可能太大（訊號是 μV 等級時改小，或改用「斜率變化最大」）"))
@@ -127,7 +134,8 @@ def switching(fig, items, p):
         lines += [""] + fl
         cards = cards[:1] + fc
         hint = ("Shift + 拖曳右上的 Ic 圖：只擬合那一段（Shift + 右鍵清除）· " + hint) if span else hint
-    return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, span=span)
+    return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, span=span,
+                  actions=actions)
 
 
 def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA"):

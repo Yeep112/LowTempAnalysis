@@ -1197,33 +1197,182 @@ class App:
                 if hi is not None:
                     setter(right=hi) if key == "xlim" else setter(top=hi)
 
-    def _refresh_range_row(self, a=None):
+    @staticmethod
+    def _fmt_lim(v):
+        """座標範圍的數字：有效位數夠用但不冗長（例如 -800、0.0123、1.5e-07）。"""
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return ""
+        if not np.isfinite(v):
+            return ""
+        return f"{v:.4g}"
+
+    def _range_axes_list(self, fig=None):
+        """可以調範圍的子圖：[(在 _label_axes 裡的編號, 顯示名稱)]（色條不算）。"""
+        fig = fig or self.fig
+        axes = self._label_axes(fig)
+        cbars = ST.colorbar_axes(fig)
+        out = []
+        for k, ax in enumerate(axes):
+            if ax in cbars:
+                continue
+            t = (ax.get_title() or ax.get_ylabel() or "").strip().replace("\n", " ")
+            t = re.sub(r"\$[^$]*\$", "", t).strip()
+            out.append((k, f"{len(out) + 1}. {t[:14]}" if t else f"第 {len(out) + 1} 張"))
+        return out
+
+    def _range_typed(self, ev, key):
+        if ev.keysym in ("Return", "KP_Enter", "Tab", "Shift_L", "Shift_R", "Control_L", "Control_R"):
+            return
+        self._range_dirty.add(key)                       # 使用者正在改：畫面更新時不要把他打的字蓋掉
+        try:
+            self.range_entries[key].configure(style="TEntry")
+        except (tk.TclError, KeyError):
+            pass
+
+    def _on_range_axis(self):
+        names = [n for _k, n in self._range_ax_map]
+        try:
+            i = names.index(self._range_ax_var.get())
+        except ValueError:
+            i = 0
+        self._range_ax_idx = self._range_ax_map[i][0] if self._range_ax_map else 0
+        self._range_dirty.clear()
+        self._refresh_range_row(live=True)
+
+    def _refresh_range_row(self, a=None, live=None):
+        """座標範圍那一列：使用者設定的值（黑字）；自動的那邊填現在顯示的範圍（灰字，看得到整張圖的範圍，可以直接改）。
+        live=False：還沒畫圖（剛換功能），自動的那邊先空著。"""
         a = a or self.current.get(self.category)
         if a is None or not hasattr(self, "range_vars"):
             return
-        d = ((self.labels.get(a.name) or {}).get("axes") or {}).get("0", {})
+        if live is None:
+            live = True
+        fig_axes = self._label_axes(self.fig) if live else []
+        self._range_ax_map = self._range_axes_list() if live else self._range_ax_map
+        if self._range_ax_map and self._range_ax_idx not in [k for k, _n in self._range_ax_map]:
+            self._range_ax_idx = self._range_ax_map[0][0]
+        try:
+            names = [n for _k, n in self._range_ax_map]
+            self._range_ax_box.configure(values=names)
+            cur = next((n for k, n in self._range_ax_map if k == self._range_ax_idx), "")
+            self._range_ax_var.set(cur)
+            if len(names) > 1:
+                if not self._range_ax_box.winfo_ismapped():
+                    self._range_ax_box.pack(side="left", padx=(4, 0), after=self._range_ax_group.winfo_children()[0])
+            else:
+                self._range_ax_box.pack_forget()
+        except (tk.TclError, IndexError, AttributeError):
+            pass
+        d = ((self.labels.get(a.name) or {}).get("axes") or {}).get(str(self._range_ax_idx), {})
+        ax = fig_axes[self._range_ax_idx] if self._range_ax_idx < len(fig_axes) else None
+        self._range_auto = {}
         for axis in ("x", "y"):
-            lo, hi = self._parse_lim(d.get(axis + "lim"))
-            self.range_vars[(axis, "lo")].set("" if lo is None else f"{lo:g}")
-            self.range_vars[(axis, "hi")].set("" if hi is None else f"{hi:g}")
+            fixed = self._parse_lim(d.get(axis + "lim"))
+            cur = None
+            if ax is not None:
+                try:
+                    cur = ax.get_xlim() if axis == "x" else ax.get_ylim()
+                except Exception:
+                    cur = None
+            for j, end in enumerate(("lo", "hi")):
+                key = (axis, end)
+                if key in self._range_dirty:
+                    continue
+                if fixed[j] is not None:
+                    txt, style = self._fmt_lim(fixed[j]), "TEntry"
+                else:
+                    txt = self._fmt_lim(cur[j]) if cur is not None else ""
+                    style = "Auto.TEntry"
+                    self._range_auto[key] = txt
+                self.range_vars[key].set(txt)
+                try:
+                    self.range_entries[key].configure(style=style)
+                except (tk.TclError, KeyError):
+                    pass
+
+    def _range_follow_view(self):
+        """用工具列縮放 / 平移後：自動的那幾格跟著顯示現在看到的範圍（和整張圖不一樣時變黑字，按「套用」就固定下來）。"""
+        if not hasattr(self, "range_vars") or not self._range_ax_map:
+            return
+        axes = self._label_axes(self.fig)
+        if self._range_ax_idx >= len(axes):
+            return
+        ax = axes[self._range_ax_idx]
+        try:
+            lims = {"x": ax.get_xlim(), "y": ax.get_ylim()}
+        except Exception:
+            return
+        for (axis, end), auto in list(self._range_auto.items()):
+            key = (axis, end)
+            if key in self._range_dirty:
+                continue
+            txt = self._fmt_lim(lims[axis][0 if end == "lo" else 1])
+            if self.range_vars[key].get() != txt:
+                self.range_vars[key].set(txt)
+            try:
+                self.range_entries[key].configure(style="Auto.TEntry" if txt == auto else "TEntry")
+            except (tk.TclError, KeyError):
+                pass
+
+    def focus_axis_range(self):
+        """Ctrl+K「調整圖的顯示範圍」：打開「⚙ 通用・範圍」那一列，游標放在 X 的下限。"""
+        if "general" not in getattr(self, "_rows_open", set()):
+            try:
+                self._toggle_row("general")
+            except Exception:
+                pass
+        try:
+            self.range_entries[("x", "lo")].focus_set()
+        except (tk.TclError, KeyError, AttributeError):
+            pass
+        self.status("座標範圍：灰字是現在整張圖的範圍，改成想要的數字按 Enter；好幾張子圖時先在左邊選哪一張", "info")
+
+    def range_fixed(self, a=None):
+        """這個功能目前固定了哪些範圍：{子圖編號: {"xlim": [lo, hi], "ylim": [...]}}（None = 自動）。"""
+        a = a or self.current.get(self.category)
+        return ((self.labels.get(a.name) or {}).get("axes") or {}) if a is not None else {}
 
     def _set_range_from_row(self, clear=False):
         a = self.current.get(self.category)
         if a is None:
             return
-        d = self.labels.setdefault(a.name, {}).setdefault("axes", {}).setdefault("0", {})
+        idx = str(getattr(self, "_range_ax_idx", 0))
+        d = self.labels.setdefault(a.name, {}).setdefault("axes", {}).setdefault(idx, {})
+        changed = []
         for axis in ("x", "y"):
-            if clear:
-                for end in ("lo", "hi"):
-                    self.range_vars[(axis, end)].set("")
-            lim = self._parse_lim([self.range_vars[(axis, "lo")].get().strip(),
-                                   self.range_vars[(axis, "hi")].get().strip()])
+            old = self._parse_lim(d.get(axis + "lim"))
+            lim = []
+            for j, end in enumerate(("lo", "hi")):
+                key = (axis, end)
+                txt = "" if clear else self.range_vars[key].get().strip()
+                if not txt:
+                    lim.append(None)
+                elif key in self._range_auto and txt == self._range_auto[key] and old[j] is None:
+                    lim.append(None)                     # 灰字沒改 = 還是自動
+                else:
+                    try:
+                        lim.append(float(txt.replace("−", "-")))
+                    except ValueError:
+                        self.status(f"座標範圍「{txt}」不是數字", "error")
+                        return
+            if lim[0] is not None and lim[1] is not None and lim[0] == lim[1]:
+                self.status(f"{axis.upper()} 的兩端一樣（{lim[0]:g}），看不到東西：改一下", "warn")
+                return
             if lim == [None, None]:
                 d.pop(axis + "lim", None)
             else:
                 d[axis + "lim"] = lim
+            if lim != old:
+                changed.append(axis.upper())
+        if not d:
+            self.labels[a.name]["axes"].pop(idx, None)
+        self._range_dirty.clear()
         self._save_per_run()
-        self.status("座標範圍：自動" if clear else "已套用座標範圍（依功能記住）", "ok")
+        which = next((n for k, n in self._range_ax_map if str(k) == idx), "") if len(self._range_ax_map) > 1 else ""
+        self.status(("座標範圍：回到整張圖" if clear else "已套用座標範圍（依功能記住）")
+                    + (f"　{which}" if which else ""), "ok")
         if self.result is not None or self.tree.selection():
             self.plot()
 
@@ -2081,6 +2230,11 @@ class App:
         self._freeze_after_draw = True
 
     def _on_draw_event(self, event):
+        if getattr(event, "canvas", None) is self.canvas:
+            try:
+                self._range_follow_view()
+            except Exception:
+                pass
         if getattr(self, "_freeze_after_draw", False) and getattr(event, "canvas", None) is self.canvas:
             self._freeze_after_draw = False
             try:
@@ -2327,7 +2481,7 @@ class App:
     def _general_badge(self):
         """通用設定那一列收起來時，有改過的值（座標範圍、Y log、平移）就在按鈕上加一個點提醒。"""
         try:
-            if any(str(v.get()).strip() for v in self.range_vars.values()):
+            if any(d.get("xlim") or d.get("ylim") for d in self.range_fixed().values()):
                 return True
             if bool(self.gen_vars["ylog"].get()):
                 return True
@@ -2869,22 +3023,36 @@ class App:
         self._apply_current_unit()
         tip = ("通用設定：數值依功能各自記住（例如 IV 的平移是 mV、dV/dI 是 Ω），變灰 = 這個功能沒有。"
                "疊圖平移可以用滑鼠滾輪調整；要單獨移動某一條，在逐筆設定表改「平移（這一筆）」。"
-               "座標範圍是第 1 張圖的顯示範圍（只填一邊也可以），每張子圖分別設定在「✎ 標題、軸標籤與範圍」。")
+               "座標範圍：灰字 = 現在自動的範圍（整張圖），直接改成想要的數字按 Enter；有好幾張子圖時先在左邊選哪一張；"
+               "用工具列放大鏡框選後按「套用」可以固定那個範圍；「自動」= 回到整張圖。每個功能、每張子圖各自記住。")
         info = tk.Label(g, text="ⓘ", bg=T.SUBTLE, fg=T.FAINT, font=T.font(10), cursor="question_arrow")
         info.pack(side="left", padx=(8, 0))
         Tooltip(info, tip)
-        self.range_vars = {}
+        self.range_vars, self.range_entries = {}, {}
+        self._range_auto, self._range_dirty, self._range_ax_idx, self._range_ax_map = {}, set(), 0, []
         for axis in ("x", "y"):
             g = bar3.group()
             if axis == "x":
                 lab(g, "座標範圍", True)
+                # 哪一張子圖（色圖、右邊的切線…每張各自記住）；只有一張圖時不顯示
+                self._range_ax_var = tk.StringVar()
+                self._range_ax_box = ttk.Combobox(g, textvariable=self._range_ax_var, state="readonly", width=10,
+                                                  font=T.font(9))
+                self._range_ax_box.bind("<<ComboboxSelected>>", lambda e: self._on_range_axis())
+                Tooltip(self._range_ax_box, "要調整哪一張圖的範圍（每張子圖各自記住）")
+                self._range_ax_group = g
             tk.Label(g, text=axis.upper(), bg=T.SUBTLE, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
             for end in ("lo", "hi"):
                 var = tk.StringVar()
-                e = ttk.Entry(g, textvariable=var, width=7)
+                e = ttk.Entry(g, textvariable=var, width=7, style="Auto.TEntry")
                 e.pack(side="left")
                 e.bind("<Return>", lambda ev: self._set_range_from_row())
+                e.bind("<KP_Enter>", lambda ev: self._set_range_from_row())
+                e.bind("<Key>", lambda ev, k=(axis, end): self._range_typed(ev, k), add="+")
+                Tooltip(e, "灰字 = 現在自動的範圍（看得到整張圖）；直接改成想要的數字，按 Enter 或「套用」。"
+                           "用工具列的放大鏡框選後按「套用」也可以把那個範圍固定下來；「自動」= 回到整張圖")
                 self.range_vars[(axis, end)] = var
+                self.range_entries[(axis, end)] = e
                 if end == "lo":
                     tk.Label(g, text="~", bg=T.SUBTLE, fg=T.MUTED).pack(side="left")
         g = bar3.group()
@@ -4740,7 +4908,9 @@ class App:
         self._panel_hit = False
         self.prm_icon.configure(text=a.icon)
         self.prm_title.configure(text=T.cjk_wrap(a.title(self.probe)))
-        self._refresh_range_row(a)
+        self._range_dirty.clear() if hasattr(self, "_range_dirty") else None
+        self._range_ax_idx = 0
+        self._refresh_range_row(a, live=False)
         self._bind_general(a)
         self._apply_style_rows_for(a)
         extra = [] if a.multi else ["一次分析一筆（多選時用第一筆）"]
@@ -8148,7 +8318,8 @@ class App:
             self._apply_end_labels(a, items)
             self._decimate_lines(self.fig)
             self._decimate_maps(self.fig)
-            self._refresh_range_row(a)
+            self._range_dirty.clear()
+            self._refresh_range_row(a, live=True)
             self._bind_general(a)
             self._collect_draggables()
             self._plot_need = self._panel_need()
@@ -8224,7 +8395,14 @@ class App:
         self.plot_title.configure(text=a.title(self.probe))
         ids = [it.run_id for it in items]
         sub = f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）"
-        self.plot_sub.configure(text=f"{sub}  ·  {self.db.name if self.db else ''}")
+        used = []                                          # 用的量測通道（meas_voltage_K2、meas_voltage_Lockin1…）
+        for it in items:
+            deps = list(getattr(getattr(it, "ds", None), "dependents", None) or [])
+            ch = it.measured or (deps[0] if deps else "")
+            if ch and ch not in used:
+                used.append(ch)
+        chan = ("  ·  量測值 " + "、".join(used[:2]) + ("…" if len(used) > 2 else "")) if used else ""
+        self.plot_sub.configure(text=f"{sub}{chan}  ·  {self.db.name if self.db else ''}")
         self.n_chip.set(f"{len(items)} 筆", fg=a_col["text"], bg=a_col["soft"])
         modes = sorted({it.info.mode_short for it in items})
         mcol = T.MODE_COLORS["2D"] if self.category == "2D" else T.MODE_COLORS.get(items[0].mode, T.MUTED)

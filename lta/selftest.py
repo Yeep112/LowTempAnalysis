@@ -881,6 +881,50 @@ def check_cnp_line():
         G.apply(old)
 
 
+def check_b0_fallback():
+    """找 B₀：電壓門檻用不了（μV 訊號、超導段有背景電阻）時自動改用斜率變化最大；一般超導資料照舊用門檻。
+    假資料仿照只掃正電流、有 640 Ω 背景、切換只跳幾 μV 的 lock-in 量測（run 215 那種）。"""
+    from .analysis2d import _common as C
+    rng = np.random.default_rng(11)
+    Bv = np.linspace(-800e-6, 800e-6, 161)
+    Iv = np.linspace(0, 220e-9, 100)
+    B2, I2 = np.meshgrid(Bv, Iv, indexing="ij")
+    Ic = 160e-9 * np.clip(1 - np.abs(B2 - 50e-6) / 900e-6, 0.05, None)
+    jump = np.where(I2 > Ic, 6e-6 + 30 * (I2 - Ic), 0)
+    out = []
+    for R_bg, thr_mV, why in ((640, 0.5, "找不到切換"), (5000, 0.5, "背景電阻")):
+        V = R_bg * I2 + jump + rng.normal(0, 0.15e-6, I2.shape)
+        info = {}
+        b0, pk, _ = C.find_B0(B2, I2, V, thr_mV, info=info)
+        assert info["how"] == "斜率（自動改用）" and why in info["why"], info
+        assert abs(b0 - 50e-6) < 25e-6 and abs(pk - 160e-9) < 6e-9, (R_bg, b0, pk)
+        out.append(f"{R_bg} Ω → B₀ {b0 * 1e6:.0f} μT")
+    V2 = np.where(I2 > Ic, 2e-3 + 5e5 * (I2 - Ic), 0) + rng.normal(0, 1e-6, I2.shape)   # 一般超導：V ≈ 0 → 跳 mV
+    info = {}
+    b0, pk, _ = C.find_B0(B2, I2, V2, 0.5, info=info)
+    assert info["how"] == "門檻" and not info["why"] and abs(b0 - 50e-6) < 25e-6, (info, b0)
+    # 色圖頁面：shift 打勾也畫得出來，文字結果說明改用斜率法
+    from matplotlib.figure import Figure
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    from .analysis2d import color_map as CM
+
+    class It:
+        def __init__(self, V):
+            self.m = M.Map2D(M.Axis("y_field", "T", B2), M.Axis("appl_current", "A", I2), M.Axis("meas_voltage_Lockin1", "V", V),
+                             "current_bias")
+            self.info = type("I", (), dict(exp_name="IV_I+_17, V+_16, V-_28, I-_27, BG_26=-20V, TG_10=-15V, By, T_150mk",
+                                           mode_short="B⊥×I→V"))()
+            self.run_id, self.label, self.color, self.T = 215, "run 215", "C0", 0.15
+
+        def map2d(self):
+            return self.m
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == "色圖（量測值）+ 點擊切線")
+    res = CM.value_map(Figure(), [It(640 * I2 + jump)], dict(defaults_for(a), shift=True))
+    assert "自動改用「斜率變化最大」" in res.text, res.text
+    return "；".join(out) + "；一般超導資料照舊用門檻"
+
+
 def check_runfilter():
     """搜尋框的條件：BG=20、BG=-20..20、TG=..0、T=1..2、單位 mV / mK；不是條件的詞照舊當文字。"""
     from .core.runfilter import value_condition as vc
@@ -1430,6 +1474,46 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.show_all_panels()
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            # 座標範圍：灰字 = 現在自動的範圍；只改一邊 → 另一邊還是自動；每張子圖各自設定；「自動」回到整張圖
+            assert len(app._range_ax_map) >= 2, app._range_ax_map
+            ax0 = app._label_axes(app.fig)[app._range_ax_map[0][0]]
+            x_lo, x_hi = ax0.get_xlim()
+            assert app._range_auto[("x", "lo")] == app._fmt_lim(x_lo), (app._range_auto, x_lo)
+            assert app.range_vars[("x", "hi")].get() == app._fmt_lim(x_hi), app.range_vars[("x", "hi")].get()
+            new_hi = float(f"{x_lo + 0.5 * (x_hi - x_lo):.4g}")
+            app.range_vars[("x", "hi")].set(f"{new_hi:g}")
+            app._range_dirty.add(("x", "hi"))
+            app._set_range_from_row()
+            _plot_done()
+            fx = app.range_fixed()[str(app._range_ax_map[0][0])]
+            assert fx["xlim"] == [None, new_hi] and "ylim" not in fx, fx               # 灰字沒改的那邊還是自動
+            ax0 = app._label_axes(app.fig)[app._range_ax_map[0][0]]
+            assert abs(ax0.get_xlim()[1] - new_hi) < 1e-9 * max(1, abs(new_hi)), ax0.get_xlim()
+            k2, n2 = app._range_ax_map[1]                                              # 第 2 張子圖
+            app._range_ax_var.set(n2)
+            app._on_range_axis()
+            assert app._range_ax_idx == k2
+            ax2_ = app._label_axes(app.fig)[k2]
+            y_lo, y_hi = ax2_.get_ylim()
+            new_lo = float(f"{y_lo + 0.25 * (y_hi - y_lo):.4g}")
+            app.range_vars[("y", "lo")].set(f"{new_lo:g}")
+            app._range_dirty.add(("y", "lo"))
+            app._set_range_from_row()
+            _plot_done()
+            assert app.range_fixed()[str(k2)]["ylim"] == [new_lo, None], app.range_fixed()
+            assert abs(app._label_axes(app.fig)[k2].get_ylim()[0] - new_lo) < 1e-9 * max(1, abs(new_lo))
+            app.range_vars[("y", "lo")].set("abc")                                    # 打錯不會亂改
+            app._range_dirty.add(("y", "lo"))
+            app._set_range_from_row()
+            assert app.range_fixed()[str(k2)]["ylim"] == [new_lo, None]
+            app._set_range_from_row(clear=True)                                       # 第 2 張回到整張圖
+            _plot_done()
+            assert str(k2) not in app.range_fixed(), app.range_fixed()
+            app._range_ax_var.set(app._range_ax_map[0][1])
+            app._on_range_axis()
+            app._set_range_from_row(clear=True)
+            _plot_done()
+            assert not app.range_fixed(), app.range_fixed()
             # 電場 × 電場（雙閘極）：分在自己的種類、量測通道（K2 / lock-in）可以選、lock-in 有一鍵處理
             if runs.get("dual"):
                 app.probe_bar.select(app.db.info(runs["dual"][0]).probe)
@@ -2157,6 +2241,7 @@ def main(gui=True, log=print):
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
         rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)
+        rep.check("找 B₀：門檻用不了時自動改用斜率法（μV 訊號、背景電阻）", check_b0_fallback)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
