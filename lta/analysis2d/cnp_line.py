@@ -266,13 +266,13 @@ def cnp_line(fig, items, p):
     else:
         xd, yd = (-b / (2 * a), b / 2) if a else (0.0, b)
         d0_src = "兩截距中點"
-    star, = ax.plot([xd], [yd], "*", color="lime", mec="k", ms=14, gid="nohover", label=f"D = 0（{d0_src}，可以拖曳）")
+    star, = ax.plot([xd], [yd], "*", color="lime", mec="k", ms=14, gid="nohover", label="D = 0（可以拖曳）")
     if lo is not None or hi is not None:
         ax.axvspan(lo if lo is not None else xr[0], hi if hi is not None else xr[1], color="#3b82f6", alpha=0.08,
                    lw=0, gid="nohover", zorder=0)
     ax.set_xlim(*xr)
     ax.set_ylim(*yr)
-    ax.legend(fontsize=7, loc="upper right")
+    ax.legend(fontsize=7, loc="lower left", framealpha=0.75)        # 中性線通常從左上到右下：左下角比較空
     ax.set_title(f"{tag}：電荷中性線", fontsize=9)
     if axh is not None:
         o = np.argsort(f["x"][u])
