@@ -126,8 +126,10 @@ def switching(fig, items, p):
             cols.append(ln_n.get_color())
         mean_d, max_d, at, hs = compare_lines(ax2, S[o], ys, cols, f"虛線 = {alt}", cs)
         alt_lines = dict(p=hs[0], n=hs[1] if len(hs) > 1 else None, bg=not bg)
-        if np.isfinite(mean_d):
-            ref = float(np.nanmax(Icp)) if np.isfinite(Icp).any() else np.nan
+        ref = float(np.nanmax(Icp)) if np.isfinite(Icp).any() else np.nan
+        if np.isfinite(mean_d) and np.isfinite(ref) and abs(max_d) <= 1e-6 * ref:
+            cmp_text.append(f"比較：有扣、沒扣背景的 Ic 完全一樣（背景電阻可以忽略，扣不扣都可以）")
+        elif np.isfinite(mean_d):
             rel = f"（約 Ic 最大的 {mean_d / ref * 100:.0f}%）" if np.isfinite(ref) and ref > 0 else ""
             cmp_text.append(f"比較（實線 = {now}，虛線 = {alt}）：Ic 平均差 {fmt_current(mean_d)}{rel}，"
                             f"差最多 {max_d / cs:+.3g} {cu} @ {v.s_label} = {at:+.4g}")
@@ -284,8 +286,14 @@ def _background_R(axR, ax2, S, o, I, V, Icp, Icn, thr, sm, win, negative, bg, cs
     axR.tick_params(labelsize=7)
     axR.legend(fontsize=7, loc="upper right", ncol=3)
     bad = bad_p | bad_n
-    lines = [f"背景電阻 R(B)：中位數 {_fmt_ohm(float(np.nanmedian(Rp)))}（I > 0）"
-             + (f"、{_fmt_ohm(float(np.nanmedian(Rn)))}（I < 0）" if negative and np.isfinite(Rn).any() else "")]
+    icmax = float(np.nanmax(np.concatenate([Icp, Icn]))) if np.isfinite(np.concatenate([Icp, Icn])).any() else 0.0
+
+    def ohm(R):                                          # R·Ic 比門檻小很多：一般超導（V ≈ 0），寫「≈ 0」不要寫 −4e-06 Ω
+        if not np.isfinite(R):
+            return "—"
+        return "≈ 0 Ω" if abs(R) * icmax < 0.01 * thr else _fmt_ohm(R)
+    lines = [f"背景電阻 R(B)：中位數 {ohm(float(np.nanmedian(Rp)))}（I > 0）"
+             + (f"、{ohm(float(np.nanmedian(Rn)))}（I < 0）" if negative and np.isfinite(Rn).any() else "")]
     if bad.any():
         where = ", ".join(f"{x:+.4g}" for x in np.sort(S[bad])[:8]) + (" …" if bad.sum() > 8 else "")
         lines.append(f"⚠ {int(bad.sum())} 列的背景 R 跳動、離群或擬合不出來（{v.s_label} = {where}）"
@@ -294,7 +302,7 @@ def _background_R(axR, ax2, S, o, I, V, Icp, Icn, thr, sm, win, negative, bg, cs
         lines.append("背景 R 沒有明顯跳動：每一列扣的背景一致")
     export["background_R"] = ([v.s_label, "R+ (ohm)", "R- (ohm)", "unreliable+", "unreliable-"],
                               [[s_, a, b, int(c), int(d)] for s_, a, b, c, d in zip(S, Rp, Rn, bad_p, bad_n)])
-    cards = [("背景 R", _fmt_ohm(float(np.nanmedian(Rp))) if np.isfinite(Rp).any() else "—")]
+    cards = [("背景 R", ohm(float(np.nanmedian(Rp))) if np.isfinite(Rp).any() else "—")]
     if bad.any():
         cards.append(("R 不可靠", f"{int(bad.sum())} 列"))
     return lines, cards

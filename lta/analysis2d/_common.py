@@ -245,7 +245,8 @@ def background_jumps(S, R, Ic=None, threshold_V=5e-4, k=4.0, win=7):
     """背景電阻 R(B) 不可靠的列（那幾列扣背景不準）：
     · 跳動：和前後幾列的中位數差 > k 倍的穩健標準差（MAD）
     · 離群：和全部的中位數差超過 |中位數|（R 變兩倍以上或變號，例如 Ic 很小、低電流那段已經碰到切換）
-    兩種都要「差 × Ic ≥ 門檻的 0.2 倍」（真的會改變門檻判斷）才算；其他列大多擬合成功時，擬合失敗的列也算。
+    兩種都要「差 × Ic ≥ 門檻的 0.2 倍」（真的會改變門檻判斷）才算；其他列大多擬合成功時，擬合失敗的列
+    （背景 × Ic 也夠大時）也算。
     R 隨 B 平滑、小幅變化不算。回傳 bool 陣列（和 S 同順序）。"""
     S = np.asarray(S, float)
     R = np.asarray(R, float)
@@ -276,8 +277,8 @@ def background_jumps(S, R, Ic=None, threshold_V=5e-4, k=4.0, win=7):
     size = np.where(jump, resid, 0.0) + np.where(outl & ~jump, dev, 0.0)
     matters = (size * icr >= 0.2 * threshold_V) if np.isfinite(ref) else np.ones(n, bool)
     b = ok & (jump | outl) & matters
-    if ok.sum() >= 0.6 * n:
-        b |= ~ok
+    if ok.sum() >= 0.6 * n:                     # 擬合不出來（沒扣到）：背景大到會影響門檻判斷才算
+        b |= ~ok & ((abs(Rg) * icr >= 0.2 * threshold_V) if np.isfinite(ref) else True)
     bad[o] = b
     return bad
 

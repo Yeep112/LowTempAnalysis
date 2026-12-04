@@ -204,7 +204,10 @@ def ic_overlay(fig, items, p):
                     cols.append(c)
                     offl.append(off)
         mean_d, max_d, at, _hs = compare_lines(ax, xs, ys, cols, f"虛線 = {alt}", cs, offl)
-        if np.isfinite(mean_d):
+        top = float(np.nanmax(np.abs(allI))) if np.isfinite(allI).any() else np.nan
+        if np.isfinite(mean_d) and np.isfinite(top) and abs(max_d) <= 1e-6 * top:
+            cmp_text.append("比較：有扣、沒扣背景的 Ic 完全一樣（背景電阻可以忽略，扣不扣都可以）")
+        elif np.isfinite(mean_d):
             cmp_text.append(f"比較（實線 = {now}，虛線 = {alt}）：Ic 平均差 {fmt_current(mean_d)}，"
                             f"差最多 {max_d / cs:+.3g} {cu} @ {at:+.4g} {us}")
         else:
