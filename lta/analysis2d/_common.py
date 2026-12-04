@@ -389,7 +389,7 @@ def gate_cards(v, p):
     out = []
     for ax in (v.m.slow, v.m.fast):
         if is_gate(ax.name, ax.unit) and not is_field(ax.name, ax.unit):
-            out.append((f"介電層 {ax.name}", G.short(ax.name)))
+            out.append((ax.name.split("_")[-1] if "_" in ax.name else ax.name, G.short(ax.name)))
     return out
 
 

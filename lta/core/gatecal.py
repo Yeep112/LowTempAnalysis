@@ -147,8 +147,8 @@ def mu_formula(vF=None):
 def short(name, cal=None):
     """結果卡用：'SiO₂ 280 nm · V₀ −2.09 V'"""
     cal = cal or get(name)
-    return (f"{cal.get('material') or '自訂'} {cal['d_nm']:g} nm · V₀ {float(cal.get('V0') or 0):+.3g} V"
-            + ("（預設）" if cal.get("default") else "")).replace("+-", "−").replace("-", "−")
+    return (f"{cal.get('material') or '自訂'} {cal['d_nm']:g} nm, V₀ {float(cal.get('V0') or 0):+.3g}"
+            + ("*" if cal.get("default") else "")).replace("+-", "−").replace("-", "−")
 
 
 def gate_labels(ax_b, ax_t):

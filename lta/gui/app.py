@@ -806,7 +806,7 @@ class App:
         self.chan_var = tk.StringVar(value="")           # 一筆 run 有好幾個量測通道（DC 的 K2、lock-in…）時選用哪個
         self.chan_row = tk.Frame(tt, bg=T.CARD)          # 放在標題下面自己一行（不擠標題的寬度）
         tk.Label(self.chan_row, text="量測通道", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
-        self.chan_cb = ttk.Combobox(self.chan_row, textvariable=self.chan_var, state="readonly", width=22)
+        self.chan_cb = ttk.Combobox(self.chan_row, textvariable=self.chan_var, state="readonly", width=18)
         self.chan_cb.pack(side="left", padx=(6, 0))
         self.chan_cb.bind("<<ComboboxSelected>>", lambda e: self.set_channel(self.chan_var.get()))
         Tooltip(self.chan_cb, "量測通道：這筆資料同時記了好幾個量測值（例如 DC 的 meas_voltage_K2 和 lock-in 的 "
@@ -892,6 +892,12 @@ class App:
         self.draw_lab = tk.Label(self._plot_head, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"],
                                  font=T.font(9, "bold"))
         self.draw_lab.pack(side="right", padx=(6, 0))
+        try:                                               # 標題欄最後才排：右邊的「1 筆」「I→V」等小標籤先拿到位置，不會被擠出去
+            tt.pack_forget()
+            tt.pack(side="left", fill="x", expand=True)
+            self._plot_tt = tt
+        except tk.TclError:
+            pass
         self._draw_anim = None
         self._draw_on = False
         self.panel_strip = tk.Frame(figf, bg=T.CARD)       # 多張圖：每張可以摺疊（隱藏）、其他的放大填滿
@@ -7398,7 +7404,7 @@ class App:
                 self.chan_row.pack_forget()
                 return
             cur = next((it.measured for it in items if it.measured), None) or chans[0]
-            self.chan_cb.configure(values=chans, width=max(14, min(28, max(len(c) for c in chans) + 2)))
+            self.chan_cb.configure(values=chans, width=max(12, min(20, max(len(c) for c in chans) + 1)))
             self.chan_var.set(cur)
             if not self.chan_row.winfo_ismapped():
                 self.chan_row.pack(fill="x", anchor="w", pady=(2, 0), after=self.plot_sub)
@@ -8284,7 +8290,11 @@ class App:
                 text = "🧪 " + PL.describe(steps)
                 chip.set(text if len(text) <= 34 else text[:32] + "…", fg=acc["text"], bg=acc["soft"])
                 if not chip.winfo_ismapped():
-                    chip.pack(side="right", padx=(6, 0))
+                    tt = getattr(self, "_plot_tt", None)
+                    if tt is not None:
+                        chip.pack(side="right", padx=(6, 0), before=tt)
+                    else:
+                        chip.pack(side="right", padx=(6, 0))
             else:
                 chip.pack_forget()
             btn = getattr(self, "_pipe_btn", None)

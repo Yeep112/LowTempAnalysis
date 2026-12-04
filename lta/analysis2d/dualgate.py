@@ -137,9 +137,9 @@ def dual_gate_map(fig, items, p):
     lines += notes
     if cal_b.get("default") or cal_t.get("default"):
         lines.append("⚠ 有閘極用的是預設介電層：到「工具 → ⚡ 閘極換算」填實際的材料、厚度與 V₀（頂部 hBN 的厚度每個樣品不同）")
-    cards = [(f"底部 {Vb_ax.name}", G.short(Vb_ax.name, cal_b)), (f"頂部 {Vt_ax.name}", G.short(Vt_ax.name, cal_t)),
-             ("n 範圍", f"{np.nanmin(nd):+.3g} ~ {np.nanmax(nd):+.3g} ×10¹² cm⁻²"),
-             ("D 範圍", f"{np.nanmin(Dd):+.3g} ~ {np.nanmax(Dd):+.3g} V/nm")]
+    cards = [("底部", G.short(Vb_ax.name, cal_b)), ("頂部", G.short(Vt_ax.name, cal_t)),
+             ("n", f"{np.nanmin(nd):+.3g} ~ {np.nanmax(nd):+.3g} ×10¹²"),
+             ("D", f"{np.nanmin(Dd):+.3g} ~ {np.nanmax(Dd):+.3g} V/nm")]
     rows = [list(r) for r in zip(Vb_ax.values.ravel(), Vt_ax.values.ravel(), nb.ravel(), nt.ravel(), nd.ravel(),
                                  Dd.ravel(), Z.ravel())]
     return Result(text="\n".join(lines), cards=cards,
