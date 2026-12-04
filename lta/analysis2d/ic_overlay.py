@@ -1,0 +1,242 @@
+"""多筆 Ic(B) 疊圖：比較不同閘極電壓（或不同 run）的干涉圖案（Fraunhofer / SQUID 振盪）。
+
+和 notebook 的做法一樣，但不用自己 reshape、對齊：
+  · 每一筆 IV vs B 的 2D 資料，每個磁場找切換電流：預設「斜率變化最大」（dV/dI 跳最多的地方，
+    不用設門檻，μV / nA 等級的小訊號也穩）；也可以改用電壓門檻
+  · 每筆往上平移疊在一起：自動剛好不重疊，或用「✎ 逐條」每筆填自己的平移量（例如 0、60、120 … nA）
+  · 圖例自動從實驗名稱抓閘極設定（BG_26=20V, TG_10=15V → BG=20V, TG=15V）
+  · 可以每筆以自己的 B₀（Ic 最大處）為中心、只看一段磁場（Shift + 拖曳）
+  · 可以每筆做 Fraunhofer sinc 擬合，列出 ΔB、Ic₀、有效面積對每一筆的變化
+"""
+import re
+
+import numpy as np
+
+from ..core import stacking
+from ..core.measurement import is_field, plain, si_scale
+from ..core.registry import P, Result, analysis
+from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit, ic_rows,
+                      is_slope_method, peak_center, to_float)
+from .overlay import COLOR_SETS, _color
+
+SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
+STYLES = ["點", "點 + 線", "線"]
+COLORS = ["清單上的顏色"] + COLOR_SETS
+LABEL_TIP = ("可以用：{gate} = 名稱裡的閘極設定（BG=20V, TG=15V）、{run} = run 編號、{T} = 溫度、"
+             "{label} = 清單上的名字、{name} = 完整實驗名稱。例如 #{run} {gate}")
+
+_KV = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z]*)(?:_\d+)?\s*=\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*"
+                 r"([A-Za-zμΩ]*)")
+
+
+def name_settings(name):
+    """實驗名稱裡的「名稱_接腳=值單位」：'BG_26=20V, TG_10=15V' → [('BG', 20.0, 'V'), ('TG', 15.0, 'V')]"""
+    out = []
+    for key, val, unit in _KV.findall(str(name or "")):
+        try:
+            out.append((key, float(val), unit))
+        except ValueError:
+            pass
+    return out
+
+
+def gate_text(name):
+    """'..., BG_26=20V, TG_10=-15V, By, T_50mk' → 'BG=20V, TG=−15V'（沒有就空字串）"""
+    return ", ".join(f"{k}={v:g}{u}".replace("-", "−") for k, v, u in name_settings(name))
+
+
+def _label(fmt, it):
+    name = getattr(it.info, "exp_name", "") or ""
+    gate = gate_text(name)
+    T = it.T
+    t_txt = (f"{T * 1e3:.0f} mK" if T < 1 else f"{T:.3g} K") if isinstance(T, (int, float)) and T else ""
+    try:
+        lab = str(fmt or "").format(gate=gate, run=it.run_id, T=t_txt, label=it.label, name=name).strip(" ,")
+    except (KeyError, IndexError, ValueError):
+        lab = ""
+    return lab or (f"#{it.run_id} {gate}".strip() if gate else str(it.label))
+
+
+def _item_ic(it, p):
+    """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。"""
+    m = it.map2d()
+    if m.mode != "current_bias":
+        raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，不能找切換電流")
+    I, V = m.fast.values, m.z.values
+    S = np.nanmean(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values
+    side = p.get("side", SIDES[0])
+    neg = side != SIDES[0]
+    Icp, Icn = ic_rows(I, V, p.get("ic_method"), float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0), neg,
+                       int(p.get("ic_win") or 5))
+    return np.asarray(S, float), Icp, Icn, m.slow
+
+
+@analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="進階 · 磁場", icon="≋", order=105, multi=True,
+          modes=("current_bias",), conditions=("field",), params=[
+    P("ic_method", "切換電流怎麼判斷", IC_METHODS[1], IC_METHODS, tip=IC_METHOD_TIP),
+    P("thr", "切換門檻 |V − V(0)| (mV)", 0.05, active=lambda p: not is_slope_method(p.get("ic_method")),
+      needs="判斷方式選「電壓門檻」"),
+    P("side", "畫哪一邊", SIDES[0], SIDES, tip="只掃正電流（0 → +I）的資料只有 Ic+"),
+    P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False,
+      tip="不同 run 的剩磁、磁通陷入讓中心偏掉時，對齊中央的 lobe 比較好比"),
+    P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False,
+      tip="Ic(B) = Ic₀·|sinc(π(B − B₀)/ΔB)|，每筆分開擬合；虛線畫在各自的曲線上，右邊列出 ΔB 對每一筆"),
+    P("label_fmt", "圖例文字", "{gate}", tip=LABEL_TIP),
+    P("offset", "每筆之間的間距（Ic 單位，0 = 自動）", 0.0, tip="notebook 的例子：每筆 +60 nA"),
+    P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5,
+      active=lambda p: is_slope_method(p.get("ic_method")), needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
+    P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, active=lambda p: is_slope_method(p.get("ic_method")),
+      needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
+    P("lo", "磁場範圍下限（顯示單位，空白 = 全部）", "", tip="Shift + 拖曳圖也可以選；擬合也只用這一段"),
+    P("hi", "磁場範圍上限（顯示單位，空白 = 全部）", ""),
+    P("stack_auto", "間距是 0 時自動等距（剛好不重疊）", True),
+    P("curve_offsets", "逐筆平移（逗號分開；空白 = 等距；可以用通用設定的「✎ 逐條」編輯）", "",
+      tip="例如 0, 60, 120, 170, 90, 180, 280, 300（照清單順序，Ic 的單位）"),
+    P("style", "樣式", STYLES[0], STYLES),
+    P("ms", "點的大小", 3.0, tip="notebook 的例子：每筆用不同大小（3–4）；點很密時調小"),
+    P("colors", "顏色", COLORS[0], COLORS),
+    P("legend_out", "圖例放在圖外右側", True),
+], help="選好幾筆 IV vs 磁場的 2D 資料：每筆找切換電流 Ic(B)，往上平移疊在一起比較干涉圖案；"
+        "圖例自動寫閘極設定，可以每筆做 sinc 擬合比較 ΔB / 有效面積。")
+def ic_overlay(fig, items, p):
+    method = p.get("ic_method", IC_METHODS[1])
+    side = p.get("side", SIDES[0])
+    m0 = items[0].map2d()
+    ps, us = si_scale(m0.slow.values, m0.slow.unit)
+    lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
+    data, notes = [], []
+    for it in items:
+        S, Icp, Icn, ax_s = _item_ic(it, p)
+        if ax_s.unit != m0.slow.unit:
+            notes.append(f"run {it.run_id} 慢軸單位是 {ax_s.unit}，和第一筆（{m0.slow.unit}）不同，照數字直接畫")
+        x = S / ps
+        b0 = 0.0
+        if p.get("center"):
+            ref = Icp if np.isfinite(Icp).any() else Icn
+            try:
+                b0, _pk = peak_center(x, ref, it.map2d().fast.values[0])
+            except ValueError:
+                notes.append(f"run {it.run_id} 找不到切換電流，沒有平移中心")
+        x = x - b0
+        keep = np.isfinite(x)
+        if lo is not None:
+            keep &= x >= lo
+        if hi is not None:
+            keep &= x <= hi
+        o = np.argsort(x[keep])
+        data.append(dict(it=it, x=x[keep][o], p=Icp[keep][o], n=Icn[keep][o], b0=b0, label=_label(p.get("label_fmt"), it)))
+    allI = np.concatenate([np.concatenate([d["p"], d["n"]]) for d in data])
+    if not np.isfinite(allI).any():
+        raise ValueError("每一筆都找不到切換電流" + ("" if is_slope_method(method) else
+                                                  "：門檻可能太大（訊號是 μV 等級時改小，或改用「斜率變化最大」）"))
+    cs, cu = current_unit(allI)
+    main = [(d["n"] if side == SIDES[1] else d["p"]) / cs for d in data]
+    if side == SIDES[2]:
+        main = [np.concatenate([d["p"], d["n"]]) / cs for d in data]
+    offs, step = stacking.stack(main, 0.0, float(p.get("offset") or 0.0), p.get("curve_offsets", ""),
+                                bool(p.get("stack_auto")) and len(items) > 1)
+    fits = []
+    want_fit = bool(p.get("fraun")) and is_field(m0.slow.name, m0.slow.unit)
+    if want_fit:
+        gs = fig.add_gridspec(1, 2, width_ratios=[2.6, 1])
+        ax = fig.add_subplot(gs[0])
+        axf = fig.add_subplot(gs[1])
+    else:
+        ax = fig.add_subplot(111)
+        axf = None
+    style = p.get("style", STYLES[0])
+    ls = "-" if style != STYLES[0] else "none"
+    mk = "o" if style != STYLES[2] else "none"
+    ms = float(p.get("ms") or 3.0)
+    labels, colors, rows = [], [], []
+    for n, (d, off) in enumerate(zip(data, offs)):
+        it = d["it"]
+        col = it.color if p.get("colors", COLORS[0]) == COLORS[0] else _color(p["colors"], n, len(data))
+        labels.append(d["label"])
+        colors.append(col)
+        if side != SIDES[1]:
+            ax.plot(d["x"], d["p"] / cs + off, ls=ls, marker=mk, ms=ms, lw=1.0, color=col, label=d["label"])
+        if side != SIDES[0]:
+            ax.plot(d["x"], d["n"] / cs + off, ls=ls if side == SIDES[1] else (":" if ls == "-" else "none"),
+                    marker=mk, ms=ms, lw=1.0, color=col, mfc=col if side == SIDES[1] else "none",
+                    label=d["label"] if side == SIDES[1] else None)
+        rows += [[it.run_id, d["label"], x, a / cs, b / cs, off] for x, a, b in zip(d["x"], d["p"], d["n"])]
+        if want_fit:
+            y = d["n"] if side == SIDES[1] else d["p"]
+            f = fraunhofer_fit(d["x"], y)
+            if f is not None:
+                xx = np.linspace(np.nanmin(d["x"]), np.nanmax(d["x"]), 500)
+                ax.plot(xx, f["func"](xx) / cs + off, "--", color=col, lw=1.0, alpha=0.8, gid="nohover")
+                A_um2 = PHI0 / (f["dB"] * ps) * 1e12 if f["dB"] > 0 else np.nan
+                fits.append(dict(n=n, it=it, label=d["label"], col=col, f=f, A=A_um2))
+            else:
+                notes.append(f"run {it.run_id}（{d['label']}）擬合失敗：點太少或看不出中央的 lobe")
+    xlab = f"{m0.slow.sym}{' − ' + m0.slow.sym[0] + '₀' if p.get('center') else ''} ({us})"
+    ax.set_xlabel(xlab)
+    ax.set_ylabel(f"Ic + shift ({cu})" if any(offs) else f"Ic ({cu})")
+    if lo is not None or hi is not None:
+        allx = np.concatenate([d["x"] for d in data]) if data else np.array([0.0])
+        ax.set_xlim(lo if lo is not None else np.nanmin(allx), hi if hi is not None else np.nanmax(allx))
+    ax.set_title(f"Ic({plain(m0.slow.sym)}) 疊圖：{method.split('（')[0]}", fontsize=9)
+    if p.get("legend_out", True):
+        ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0, markerscale=1.5)
+    else:
+        ax.legend(fontsize=8, markerscale=1.5)
+    lines = [f"判斷方式：{method}" + ("" if is_slope_method(method) else f"（門檻 {float(p.get('thr') or 0):g} mV）")]
+    for d, off in zip(data, offs):
+        pk = np.nanmax(d["p"]) if np.isfinite(d["p"]).any() else np.nan
+        nk = np.nanmax(d["n"]) if np.isfinite(d["n"]).any() else np.nan
+        lines.append(f"run {d['it'].run_id:>4}  {d['label']:<22} Ic+ 最大 {fmt_current(pk)}"
+                     + (f"，|Ic−| 最大 {fmt_current(nk)}" if side != SIDES[0] else "")
+                     + (f"，B₀ = {d['b0']:+.4g} {us}" if p.get("center") else "")
+                     + (f"，平移 {off:+g} {cu}" if off else ""))
+    cards = [("筆數", str(len(data)))]
+    export = {"ic_overlay": (["run_id", "label", f"B ({us})", f"Ic+ ({cu.replace('μ', 'u')})",
+                              f"|Ic-| ({cu.replace('μ', 'u')})", "offset"], rows)}
+    if want_fit:
+        lines += [""] + _fit_table(axf, fits, us, cu, cs)
+        if fits:
+            dB = np.array([q["f"]["dB"] for q in fits])
+            cards += [("ΔB 平均", f"{np.mean(dB):.4g} {us}" + (f" ± {np.std(dB):.2g}" if len(dB) > 1 else "")),
+                      ("A_eff 平均", f"{np.nanmean([q['A'] for q in fits]):.4g} μm²")]
+            export["fraunhofer_fits"] = (["run_id", "label", f"dB ({us})", "d_dB", f"B0 ({us})", "Ic0 (A)",
+                                          "A_eff (um2)", "R2"],
+                                         [[q["it"].run_id, q["label"], q["f"]["dB"], q["f"]["d_dB"], q["f"]["B0"],
+                                           q["f"]["Ic0"], q["A"], q["f"]["r2"]] for q in fits])
+    elif p.get("fraun"):
+        notes.append("Fraunhofer 擬合：慢軸不是磁場，略過")
+    hint = (f"自動等距：每筆 {step:g} {cu}；「✎ 逐條」可以每筆填自己的平移量 · " if step and not p.get("offset") else "") \
+        + "Shift + 拖曳：只看 / 只擬合一段磁場（Shift + 右鍵清除）"
+    if len(items) == 1:
+        hint = "多選幾筆 IV vs 磁場的 2D 資料（Ctrl / Shift + 點清單）就能疊在一起比較 · " + hint
+    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards,
+                  span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
+                  curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
+                              step=step if not p.get("offset") else float(p["offset"]), base=0.0, raws=main))
+
+
+def _fit_table(axf, fits, us, cu, cs):
+    """右邊：每筆的 ΔB（誤差棒）＋ 文字表。"""
+    if not fits:
+        axf.text(0.5, 0.5, "沒有成功的擬合", ha="center", va="center", transform=axf.transAxes, fontsize=9)
+        axf.set_axis_off()
+        return ["Fraunhofer 擬合：每一筆都失敗（可以 Shift + 拖曳只留中央幾個 lobe）"]
+    ys = np.arange(len(fits))
+    dB = np.array([q["f"]["dB"] for q in fits])
+    err = np.array([q["f"]["d_dB"] if np.isfinite(q["f"]["d_dB"]) else 0.0 for q in fits])
+    for y, q, e in zip(ys, fits, err):
+        axf.errorbar([q["f"]["dB"]], [y], xerr=[e], fmt="o", color=q["col"], ms=6, capsize=3)
+    axf.set_yticks(ys)
+    axf.set_yticklabels([q["label"] for q in fits], fontsize=7)
+    axf.invert_yaxis()
+    axf.set_xlabel(f"ΔB ({us})")
+    axf.set_title("sinc 擬合的週期", fontsize=9)
+    axf.grid(axis="x", alpha=0.3)
+    out = [f"Fraunhofer 擬合（每筆分開）：", f"  {'run':>5}  {'設定':<22} {'ΔB':>10}  {'Ic₀':>10}  {'A_eff':>10}  R²"]
+    for q in fits:
+        f = q["f"]
+        out.append(f"  {q['it'].run_id:>5}  {q['label']:<22} {f['dB']:>8.4g} {us}  {fmt_current(f['Ic0']):>10}  "
+                   f"{q['A']:>7.4g} μm²  {f['r2']:.3f}")
+    if len(fits) > 1:
+        out.append(f"  ΔB 範圍 {dB.min():.4g} – {dB.max():.4g} {us}（相差 {100 * (dB.max() / dB.min() - 1):.1f}%）")
+    return out

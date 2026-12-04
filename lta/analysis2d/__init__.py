@@ -7,7 +7,8 @@
                    色圖（微分 dZ/dF）+ 點擊切線      任何 2D 資料
     overlay.py     指定位置的 IV / dV/dI 疊圖         任何 2D 資料
   ⊗ 磁場 B（conditions=("field",)）
-    switching.py   切換電流 Ic vs B（磁場）          快軸 I → 量 V
+    switching.py   切換電流 Ic vs B（磁場）          快軸 I → 量 V（電壓門檻或斜率變化最大）
+    ic_overlay.py  多筆 Ic(B) 疊圖（干涉圖案比較）    多筆、平移、閘極圖例、逐筆 sinc 擬合
     cuts.py        指定位置切線 + 轉折點              快軸 I → 量 V
   ⚡ 電場（閘極 Vg，conditions=("gate",)）
     gate.py        Ic vs Vg（切換電流）、R vs Vg（電阻）

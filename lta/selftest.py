@@ -427,6 +427,91 @@ def check_fraunhofer():
     assert abs(A - 0.4136) < 0.02 and any(c[0] == "F" for c in cards), (A, cards)
     f2 = fraunhofer_fit(B, Ic, -8, 8)                  # 只擬合中央 lobe
     assert f2 is not None and abs(f2["dB"] - 5.0) < 0.2 and f2["n"] < B.size
+    # nA 等級的 Ic、μT 等級的 B（數量級差很多）：ΔB、B₀ 不能卡在初始猜測
+    Bu = np.linspace(-800, 800, 81)                    # μT
+    Iu = _sinc_abs(Bu, 60e-9, 37.0, 287.0) + rng.normal(0, 5e-10, Bu.size)
+    f3 = fraunhofer_fit(Bu, Iu)
+    assert f3 is not None and abs(f3["dB"] - 287.0) < 3 and abs(f3["B0"] - 37.0) < 3, (f3["dB"], f3["B0"])
+    assert abs(f3["Ic0"] - 60e-9) < 2e-9, f3["Ic0"]
+
+
+def _small_signal_map(Ic0=100e-9, dB=0.3e-3, B0=0.05e-3, seed=2, positive_only=False):
+    """μV / nA 等級的合成 V(B, I)（像真實的小接面）：每一列背景電壓不同、Ic(B) = Ic₀|sinc|。只用假資料。"""
+    from .core import measurement as M
+    rng = np.random.default_rng(seed)
+    B = np.linspace(-0.8e-3, 0.8e-3, 81)
+    I = np.round(np.linspace(0 if positive_only else -150e-9, 150e-9, 151 if positive_only else 301), 12)
+    Ic = Ic0 * np.abs(np.sinc((B - B0) / dB)) + 3e-9
+    S, F = np.meshgrid(B, I, indexing="ij")
+    V = np.where(np.abs(F) < Ic[:, None], 0.0, np.sign(F) * (0.3e-6 + 200 * (np.abs(F) - Ic[:, None])))
+    V = V + rng.uniform(-2e-6, 2e-6, (len(B), 1)) + rng.normal(0, 3e-8, V.shape)
+    return M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("V", "V", V), "current_bias"), Ic
+
+
+def check_ic_slope_method():
+    """不用門檻的切換電流（斜率變化最大）：μV / nA 小訊號要找得到、B₀ 要對；多筆 Ic(B) 疊圖、閘極圖例、逐筆擬合。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _common as C
+    from .analysis2d import ic_overlay as O
+    from .analysis2d import switching as SW
+    from .core.registry import defaults_for, load_analyses
+    m, Ic_true = _small_signal_map()
+    I, V = m.fast.values, m.z.values
+    p_, n_ = C.ic_rows(I, V, C.IC_METHODS[1], 0, 0, True, 5)
+    big = Ic_true > 15e-9
+    err = np.nanmedian(np.abs(p_[big] - Ic_true[big]))
+    errn = np.nanmedian(np.abs(n_[big] - Ic_true[big]))
+    assert err < 3e-9 and errn < 3e-9, (err, errn)
+    t_, _ = C.ic_rows(I, V, C.IC_METHODS[0], 0.5e-3, 0, False)
+    assert not np.isfinite(t_).any(), "0.5 mV 門檻對 μV 訊號應該找不到"
+    b0, pk, _ = C.find_B0(m.slow.values, I, V, method=C.IC_METHODS[1], window=5)
+    assert abs(b0 - 0.05e-3) < 0.04e-3 and abs(pk - 103e-9) < 6e-9, (b0, pk)
+    # notebook 原本的做法（w = 1）也要能跑
+    assert np.isfinite(C.slope_change_current(I[40], V[40], window=1))
+    assert O.gate_text("IV_I+_17, V+_16, V-_28, I-_27, BG_26=20V, TG_10=-15V, By, T_50mk") == "BG=20V, TG=−15V"
+    assert O.gate_text("IV_vs_By_I_1, T_1.6K") == ""
+
+    class Info:
+        def __init__(self, name):
+            self.exp_name = name
+
+    class It:
+        def __init__(self, rid, name, mm):
+            self.run_id, self.label, self.color, self.T = rid, f"run {rid}", "C0", 0.05
+            self.info, self._m = Info(name), mm
+
+        def map2d(self):
+            return self._m
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    a = reg["切換電流 Ic vs B（磁場）"]
+    p = defaults_for(a)
+    p.update(ic_method=C.IC_METHODS[1], fraun=True, check=True)
+    res = SW.switching(Figure(figsize=(11, 6.5)), [It(1, "x", m)], p)
+    assert "斜率" in res.text and any("nA" in str(c[1]) for c in res.cards), (res.text[:300], res.cards)
+    assert "ΔB" in [c[0] for c in res.cards], res.cards
+    a = reg["多筆 Ic(B) 疊圖（干涉圖案比較）"]
+    p = defaults_for(a)
+    p.update(fraun=True, side=O.SIDES[2], center=True)
+    names = ["IV_A, BG_26=20V, TG_10=15V, By, T_50mk", "IV_A, BG_26=-20V, By, T_50mk", "IV_A, TG_10=15V, By, T_50mk"]
+    its = [It(10 + k, nm, _small_signal_map(Ic0=(60 + 30 * k) * 1e-9, dB=(0.25 + 0.05 * k) * 1e-3, seed=k,
+                                            positive_only=(k == 1))[0]) for k, nm in enumerate(names)]
+    fig = Figure(figsize=(11, 6.5))
+    res = O.ic_overlay(fig, its, p)
+    labels = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
+    assert labels == ["BG=20V, TG=15V", "BG=−20V", "TG=15V"], labels
+    assert res.curves and len(res.curves["offsets"]) == 3 and res.curves["offsets"][1] > 0, res.curves
+    head, rows = res.export["fraunhofer_fits"]
+    to_mT = 1e-3 if "μT" in head[2] else 1.0
+    assert len(rows) == 3, res.text
+    for k, r in enumerate(rows):
+        assert abs(r[2] * to_mT - (0.25 + 0.05 * k)) < 0.012, rows
+    assert res.span and res.span["ax"] is fig.axes[0]
+    lim = 0.5 / to_mT
+    p.update(curve_offsets="0, 60, 120", lo=f"{-lim:g}", hi=f"{lim:g}", fraun=False, side=O.SIDES[0])
+    fig = Figure(figsize=(11, 6.5))
+    res = O.ic_overlay(fig, its, p)
+    assert res.curves["offsets"] == [0.0, 60.0, 120.0], res.curves["offsets"]
+    assert tuple(round(x, 3) for x in fig.axes[0].get_xlim()) == (-lim, lim)
 
 
 def check_dynes_fulton():
@@ -1228,6 +1313,7 @@ def main(gui=True, log=print):
         run_analyses(db, runs, rep)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
+        rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

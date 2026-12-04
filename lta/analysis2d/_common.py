@@ -37,20 +37,146 @@ def switching_current(I_row, V_row, threshold_V):
     return I_p[max(sw[0] - 1, 0)]
 
 
-def find_B0(B, I, V, threshold_mV=0.5, search_mT=None):
-    """正向切換電流最大的慢軸位置。B, I, V 為 SI 的 (N_slow, N_fast) 陣列。
-    回傳 (B0 [SI], Ic_peak [A], 每列的 Ic)（有快取）"""
+IC_METHODS = ["電壓門檻 |V − V(0)|", "斜率變化最大（d²V/dI² 峰，不用門檻）"]
+IC_WIN_TIP = ("比較切換點前後各幾點的平均斜率：1 = notebook 原本的 diff(slope)（最尖但最怕雜訊）；"
+              "3–7 比較穩，切換不夠陡（圓滑）時用大一點")
+IC_METHOD_TIP = ("電壓門檻：從 I = 0 往外走，|V − V(0)| 第一次超過門檻前的電流（訊號是 mV 等級時好用）。\n"
+                 "斜率變化最大：每一列算 dV/dI，取 dV/dI 跳最多的地方（超導 → 有電阻），不用設門檻，"
+                 "μV / nA 等級的小訊號、或每一列的背景電壓不一樣時比較穩。")
+
+
+def is_slope_method(method):
+    return str(method or "").startswith("斜率")
+
+
+def slope_change_current(I_row, V_row, smooth=0, mode="increase", window=None, min_snr=0.0):
+    """不用門檻的切換電流：只看 I > 0，dV/dI 變化最大（d²V/dI² 最大）的位置。
+    · 同一個電流值有好幾點（來回掃、0 附近四捨五入）先平均，避免 dI = 0
+    · smooth ≥ 3：先對 V 做 Savitzky–Golay 平滑（點數）
+    · window：比較「後面 w 點的平均斜率 − 前面 w 點的平均斜率」（w = 1 就是 notebook 的 diff(slope)；
+      預設 5，雜訊大、切換不夠陡時不會被單一點的斜率尖峰騙走；點太少時自動縮小）
+    · mode="increase"：找 dV/dI 增加最多的點（超導 → 有電阻）；都沒有增加時改用 |變化| 最大
+    · min_snr：斜率的跳躍小於雜訊（MAD 估計）的這麼多倍時當作沒有切換 → NaN；預設 0 = 不檢查（和 notebook 一樣一定給一個點）
+    負方向：slope_change_current(−I, −V)。單位隨輸入。"""
+    I_row = np.asarray(I_row, float)
+    V_row = np.asarray(V_row, float)
+    ok = np.isfinite(I_row) & np.isfinite(V_row) & (I_row > 0)
+    if ok.sum() < 4:
+        return np.nan
+    Iu, inv = np.unique(I_row[ok], return_inverse=True)
+    if len(Iu) < 4:
+        return np.nan
+    Vu = np.bincount(inv, weights=V_row[ok]) / np.bincount(inv)
+    w = int(smooth or 0)
+    if w >= 3 and len(Vu) > w + 2:
+        from scipy.signal import savgol_filter
+        w += (w % 2 == 0)
+        Vu = savgol_filter(Vu, w, 2)
+    slope = np.diff(Vu) / np.diff(Iu)
+    n = len(slope)
+    if n < 2 or not np.isfinite(slope).all():
+        return np.nan
+    win = int(window) if window else 5
+    win = max(1, min(win, n // 8 if n >= 16 else 1))
+    cs = np.concatenate([[0.0], np.cumsum(slope)])
+    k = np.arange(n - 1)                       # 切換點在 Iu[k + 1]：前面 slope[k−w+1 … k]，後面 slope[k+1 … k+w]
+    a0 = np.maximum(k + 1 - win, 0)
+    b1 = np.minimum(k + 1 + win, n)
+    before = (cs[k + 1] - cs[a0]) / (k + 1 - a0)
+    after = (cs[b1] - cs[k + 1]) / (b1 - k - 1)
+    c = after - before
+    if mode == "increase" and np.nanmax(c) > 0:
+        idx = int(np.nanargmax(c))
+    else:
+        idx = int(np.nanargmax(np.abs(c)))
+    if min_snr and n >= 8:
+        d = np.diff(slope)
+        # V 的白雜訊 σ：diff(slope) 的 sd = √6·σ/dI；跳躍量 c 的 sd = √6·σ/(w·dI)
+        sd_d = 1.4826 * np.median(np.abs(d - np.median(d)))
+        if sd_d > 0 and abs(c[idx]) < min_snr * sd_d / win:
+            return np.nan
+    return float(Iu[idx + 1])
+
+
+def ic_of(I_row, V_row, method=None, threshold_V=5e-4, smooth=0, window=None):
+    """一列的正向切換電流（依方法）。負向：ic_of(−I, −V, …)。"""
+    if is_slope_method(method):
+        return slope_change_current(I_row, V_row, smooth, window=window)
+    return switching_current(I_row, V_row, threshold_V)
+
+
+def ic_rows(I, V, method=None, threshold_V=5e-4, smooth=0, negative=True, window=None):
+    """每一列的 (Ic+, |Ic−|)（SI，有快取）。I, V：(N_slow, N_fast)。"""
+    def make():
+        n = len(I)
+        p = np.array([ic_of(I[k], V[k], method, threshold_V, smooth, window) for k in range(n)], float)
+        m = (np.array([ic_of(-I[k], -V[k], method, threshold_V, smooth, window) for k in range(n)], float)
+             if negative else np.full(n, np.nan))
+        return p, m
     try:
-        key = ("b0", _fingerprint(B, I, V), float(threshold_mV), tuple(search_mT) if search_mT else None)
+        key = ("icrows", _fingerprint(I, V), bool(is_slope_method(method)),
+               0.0 if is_slope_method(method) else float(threshold_V), int(smooth or 0), bool(negative),
+               int(window or 0))
     except Exception:
-        return _find_B0(B, I, V, threshold_mV, search_mT)
-    b0, ic, arr = _cached(key, lambda: _find_B0(B, I, V, threshold_mV, search_mT))
+        return make()
+    a, b = _cached(key, make)
+    return a.copy(), b.copy()
+
+
+def peak_center(S, Ic, I_row=None):
+    """Ic 最大處的慢軸位置（Ic 差不到半個電流步階的點一起平均）。回傳 (位置, Ic 最大)。"""
+    S = np.asarray(S, float)
+    Ic = np.asarray(Ic, float)
+    ok = np.isfinite(Ic) & np.isfinite(S)
+    if not ok.any():
+        raise ValueError("找不到切換電流")
+    peak = float(np.nanmax(Ic[ok]))
+    dI = np.nan
+    if I_row is not None:
+        steps = np.abs(np.diff(np.unique(np.asarray(I_row, float)[np.isfinite(I_row)])))
+        dI = float(np.median(steps)) if len(steps) else np.nan
+    top = ok & (Ic >= peak - 0.5 * dI) if np.isfinite(dI) else ok & (Ic >= peak)
+    return float(S[top].mean()), peak
+
+
+def fmt_current(A):
+    """1.23e-7 → '123 nA'（自動單位）。"""
+    if not np.isfinite(A):
+        return "—"
+    a = abs(A)
+    for s, u in ((1e-3, "mA"), (1e-6, "μA"), (1e-9, "nA")):
+        if a >= s:
+            return f"{A / s:.4g} {u}"
+    return f"{A / 1e-12:.4g} pA"
+
+
+def current_unit(values):
+    """顯示 Ic 用的 (除數, 單位)：依最大值挑 μA / nA …"""
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)]
+    mx = float(np.max(np.abs(v))) if v.size else 1e-6
+    for s, u in ((1e-3, "mA"), (1e-6, "μA"), (1e-9, "nA")):
+        if mx >= s:
+            return s, u
+    return 1e-12, "pA"
+
+
+def find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None):
+    """正向切換電流最大的慢軸位置。B, I, V 為 SI 的 (N_slow, N_fast) 陣列。
+    method：IC_METHODS 之一（預設電壓門檻）。回傳 (B0 [SI], Ic_peak [A], 每列的 Ic)（有快取）"""
+    slope = is_slope_method(method)
+    try:
+        key = ("b0", _fingerprint(B, I, V), 0.0 if slope else float(threshold_mV),
+               tuple(search_mT) if search_mT else None, slope, int(smooth or 0), int(window or 0))
+    except Exception:
+        return _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window)
+    b0, ic, arr = _cached(key, lambda: _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window))
     return b0, ic, arr.copy()
 
 
-def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None):
+def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None):
     B_list = B[:, 0]
-    Ic = np.array([switching_current(I[k], V[k], threshold_mV * 1e-3) for k in range(len(B_list))])
+    Ic = np.array([ic_of(I[k], V[k], method, threshold_mV * 1e-3, smooth, window) for k in range(len(B_list))])
     search = np.isfinite(Ic)
     if search_mT:
         lo, hi = search_mT
@@ -103,7 +229,7 @@ def to_float(text):
 X0_PARAM_LABEL = "X 軸平移：原點設在（慢軸單位，例如 mT；空白 = 磁場自動找 B₀、其他不平移）"
 
 
-def load_view(it, shift=False, threshold_mV=0.5, manual=None):
+def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smooth=0, window=None):
     """讀一筆 2D 資料並縮放。
     manual：手動原點（慢軸顯示單位，例如 7.8 mT），有填就用它（任何 2D 資料都可以）；
     沒填且 shift=True、磁場、I→V 時，以切換電流最大處為慢軸原點 B₀。"""
@@ -120,9 +246,11 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None):
         if m.mode != "current_bias":
             note = "（平移原點只適用於快軸施加電流、量電壓的資料，已略過）"
         else:
-            origin, Ic_peak, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV)
+            origin, Ic_peak, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV,
+                                         method=method, smooth=smooth, window=window)
             ps, us = si_scale(m.slow.values, m.slow.unit)
-            note = f"{m.slow.sym[0]}₀ = {origin / ps:.4f} {us}（Ic+ max {Ic_peak / 1e-6:.1f} μA）"
+            how = "，斜率法" if is_slope_method(method) else ""
+            note = f"{m.slow.sym[0]}₀ = {origin / ps:.4f} {us}（Ic+ max {fmt_current(Ic_peak)}{how}）"
     ps, us = si_scale(m.slow.values, m.slow.unit)
     pf, uf = si_scale(m.fast.values, m.fast.unit)
     pz, uz = si_scale(m.z.values, m.z.unit)
@@ -887,13 +1015,17 @@ def fraunhofer_fit(B, Ic, lo=None, hi=None):
         return None
     B0, dB, Ic0 = _first_minima_guess(B, Ic)
     span = B.max() - B.min()
+    # 先把 Ic 正規化成 ~1（nA 等級的 Ic 和 μT 等級的 B 差 10¹¹ 倍，不正規化時 B₀、ΔB 會卡在初始猜測不動）
+    y = Ic / Ic0
     try:
-        popt, pcov = curve_fit(_sinc_abs, B, Ic, p0=[Ic0, B0, dB],
-                               bounds=([0, B.min(), span / 200], [Ic0 * 3, B.max(), span * 2]), maxfev=20000)
+        popt, pcov = curve_fit(_sinc_abs, B, y, p0=[1.0, B0, dB], x_scale=[1.0, max(dB, 1e-300), max(dB, 1e-300)],
+                               bounds=([0, B.min(), span / 200], [3.0, B.max(), span * 2]), maxfev=20000)
     except Exception:
         return None
     err = np.sqrt(np.clip(np.diag(pcov), 0, np.inf)) if pcov is not None and np.all(np.isfinite(pcov)) \
         else np.full(3, np.nan)
+    popt = np.array([popt[0] * Ic0, popt[1], popt[2]])
+    err = np.array([err[0] * Ic0, err[1], err[2]])
     pred = _sinc_abs(B, *popt)
     ss = float(np.sum((Ic - Ic.mean()) ** 2))
     r2 = 1 - float(np.sum((Ic - pred) ** 2)) / ss if ss > 0 else np.nan
@@ -909,7 +1041,7 @@ def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
     A_um2 = A * 1e12
     lines = [f"Fraunhofer 擬合（{f['n']} 點，R² = {f['r2']:.4f}）：ΔB = {f['dB']:.4g}"
              + (f" ± {f['d_dB']:.2g}" if np.isfinite(f["d_dB"]) else "") + f" {unit}，"
-             f"B₀ = {(f['B0'] if abs(f['B0']) > 1e-4 * f['dB'] else 0.0):+.4g} {unit}，Ic₀ = {f['Ic0'] / 1e-6:.4g} μA",
+             f"B₀ = {(f['B0'] if abs(f['B0']) > 1e-4 * f['dB'] else 0.0):+.4g} {unit}，Ic₀ = {fmt_current(f['Ic0'])}",
              f"　有效面積 A_eff = Φ₀/ΔB = {A_um2:.4g} μm²"]
     cards = [("ΔB", f"{f['dB']:.4g} {unit}"), ("A_eff", f"{A_um2:.4g} μm²")]
     if W_um > 0 and L_um > 0:
