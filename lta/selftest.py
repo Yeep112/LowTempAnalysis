@@ -184,12 +184,14 @@ def make_db(path, seed=0):
                [("appl_BG", "V", []), ("appl_TG", "V", []), ("meas_voltage_K2", "V", ["appl_BG", "appl_TG"]),
                 ("meas_voltage_Lockin1", "V", ["appl_BG", "appl_TG"])],
                ["appl_BG", "appl_TG", "meas_voltage_K2", "meas_voltage_Lockin1"], dual_rows)
-    # 2D：R vs TG，底部閘極固定在 −20 / 0 / +20 V（名稱裡的 BG_26=…V）→ 中性點連成電荷中性線（斜率 −0.23）
+    # 2D：R vs TG，底部閘極固定在 −24 … +24 V（名稱裡的 BG_26=…V）→ 中性點連成電荷中性線（斜率 −0.23）；
+    # 峰值電阻沿著中性線以 V_b = 6 V 左右對稱（= D = 0）
     gate_bg = []
-    for gb in (-20, 0, 20):
+    for gb in (-24, -16, -8, 0, 8, 16, 24):
         rows = []
+        hgt = 2000 + 2500 * ((gb - 6) / 15) ** 2
         for gt in np.linspace(-10, 10, 41):
-            r = 800 + 3000 / (1 + ((gt - (-0.23 * gb - 0.4)) / 1.0) ** 2)
+            r = 800 + hgt / (1 + ((gt - (-0.23 * gb - 0.4)) / 1.0) ** 2)
             for i in np.linspace(-1e-7, 1e-7, 21):
                 rows.append((gt, i, r * i + rng.normal(0, 2e-6)))
         gate_bg.append(add("IV vs TG", f"IV_vs_TG_{CONTACTS}, BG_26={gb}V, T_1.6K",
@@ -924,7 +926,10 @@ def check_cnp_shapes():
         f = CL.ridge_fit(B2, T2, mk(hinge))
         mh = CL.fit_model(f, CL.MODELS[2])
         assert abs(mh["xb"] - 4) < 1.0 and abs(mh["coef"][1] + 0.3) < 0.02 and abs(mh["coef"][2] - 0.15) < 0.03, mh["text"]
-        cx, sl = CL.local_slopes(f["x"][mh["used"]], f["y"][mh["used"]])
+        cx, sl, se = CL.local_slopes(f["x"][mh["used"]], f["y"][mh["used"]])
+        assert len(se) == len(sl) and np.all(se > 0) and np.median(se) < 0.05, se
+        ct = CL.curvature_test(f, mh)
+        assert ct["p"] < 1e-3, ct                                     # 真的有轉折：檢定要說是真的
         assert np.median(sl[cx < 0]) < -0.27 and np.median(sl[cx > 10]) > -0.18, sl
         # R(D) 對稱：高度以 V_b = 5 V 為中心（不在兩截距中點、比脊線最低的格點準）；平的 → 不可靠
         line = (lambda x: -0.23 * x - 0.45)
@@ -934,6 +939,8 @@ def check_cnp_shapes():
             assert sc["ok"] and abs(sc["x0"] - 5) < 0.6, sc
         f = CL.ridge_fit(B2, T2, mk(line))
         assert not CL.symmetric_center(f["x"][f["used"]], f["h"][f["used"]])["ok"]
+        ct0 = CL.curvature_test(f, CL.fit_model(f, CL.MODELS[1]))
+        assert ct0["p"] > 0.01, ct0                                   # 直的脊線硬套二次曲線：檢定要說分不出來
         f = CL.ridge_fit(B2, T2, mk(line, lambda x: 60 + 3 * x))
         assert not CL.symmetric_center(f["x"][f["used"]], f["h"][f["used"]])["ok"], "單調的高度不該有對稱中心"
         # 整個功能：二次曲線 + 自動 D = 0（R(D) 對稱）+ 右邊多一張局部斜率；星號沿著曲線拖
@@ -965,11 +972,12 @@ def check_cnp_shapes():
         d_true = G.EPS0 * 3.5 / (G.capacitance(G.get("appl_BG")) / -a_true) * 1e9
 
         class R1:
-            def __init__(self, rid, vbv, named=True):
+            def __init__(self, rid, vbv, named=True, x0=None):
                 t = np.linspace(-8, 8, 161)
                 cur = np.linspace(-1e-7, 1e-7, 41)
                 T, I = np.meshgrid(t, cur, indexing="ij")
-                R = 1e3 + 8e3 / (1 + ((T - (a_true * vbv + b_true)) / 0.5) ** 2)
+                hgt = 8e3 if x0 is None else 4e3 + 6e3 * ((vbv - x0) / 15) ** 2       # 峰值電阻隨 D 變（以 x0 對稱）
+                R = 1e3 + hgt / (1 + ((T - (a_true * vbv + b_true)) / 0.5) ** 2)
                 self.m = M.Map2D(M.Axis("appl_TG", "V", T), M.Axis("I", "A", I), M.Axis("V", "V", R * I), "current_bias")
                 nm_ = "IV, I+_1, V+_2, V-_3, I-_4" + (f", BG={vbv:g}V" if named else "") + ", T_1.6K"
                 self.info = type("I", (), dict(exp_name=nm_, condition="gate"))()
@@ -1000,6 +1008,18 @@ def check_cnp_shapes():
         p = dict(defaults_for(ar), other_v={20: "-15", 21: "0", 22: "15"})
         res = GT.resistance_vs_gate(Figure(), items2, p)
         assert abs(float(dict(res.cards)["斜率"]) - a_true) < 0.01, res.cards
+        assert "D = 0" not in dict(res.cards) and "≥ 6 筆" in res.text, res.text           # 只有 3 筆：還不判斷 D = 0
+        # ≥ 6 筆：每筆的峰值電阻 R_CNP 沿著中性線以 V_b = 6 V 對稱 → D = 0 點，校正時一起填雙閘極中性點
+        items7 = [R1(30 + k, v_, x0=6.0) for k, v_ in enumerate((-24, -16, -8, 0, 8, 16, 24))]
+        fig = Figure()
+        res = GT.resistance_vs_gate(fig, items7, defaults_for(ar))
+        d0 = dict(res.cards).get("D = 0", "")
+        assert d0 and abs(float(d0.strip("()V ").split(",")[0]) - 6) < 1.0, res.cards
+        assert len(fig.axes) == 3 and "峰值電阻" in fig.axes[2].get_title(), [x.get_title() for x in fig.axes]
+        got.clear()
+        res.actions[0][1](type("A7", (), dict(calibrate_gates=lambda self, ch, dual=None, replot=True, msg="", src="":
+                                                 got.update(ch, dual=dual)))())
+        assert got["dual"] and abs(got["dual"][2] - 6) < 1.0 and "R_CNP 對稱" in got["dual"][4], got
         res = GT.resistance_vs_gate(Figure(), items[:1], defaults_for(ar))           # 一筆：跟以前一樣
         assert "中性點 V₀" in dict(res.cards) and len(res.actions) == 1, res.cards
         return (f"二次曲線誤差 {e2:.3f} V（直線 {e1:.2f} V）、轉折點 {mh['xb']:.2f} V（真值 4）、"
@@ -1412,6 +1432,38 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert rid not in app._lockin_amp, "Ctrl+Z 沒有復原激發振幅"
                 app.set_pipeline(old_pipe)
                 app.set_channel("")
+            # R vs Vg 多筆（底部閘極固定在 −20 / 0 / +20 V）：逐筆設定表「一次填」等差數列、Ctrl+Z 一次復原
+            if runs.get("gate_bg"):
+                app.probe_bar.select(app.db.info(runs["gate_bg"][0]).probe)
+                app.kind_bar.select("2D:gate")
+                wait()
+                app.tree.selection_set([str(r) for r in runs["gate_bg"]])
+                app._on_select()
+                app.features.select("R vs Vg（電阻）")
+                _plot_done()
+                assert app.item_tree is not None and app._fill_entry is not None, "R vs Vg 沒有逐筆設定表 / 一次填"
+                assert "斜率" in dict(app.result.cards), app.result.cards
+                assert "D = 0" in dict(app.result.cards), app.result.cards        # 7 筆：R_CNP 對稱找 D = 0
+                order = [int(i) for i in app.item_tree.get_children()]
+                n_ = len(order)
+                want1 = [f"{-30 + 10 * k:g}" for k in range(n_)]
+                assert app.fill_item_series("other_v", f"−30:10:{-30 + 10 * (n_ - 1)}") is not None
+                st = app.per_run[app.current[app.category].store_key]["other_v"]
+                assert [st[r] for r in order] == want1, st
+                assert app.fill_item_series("other_v", "−30:30:900") is None, "個數對不上要拒絕"
+                app._fill_entry.delete(0, "end")
+                app._fill_entry.insert(0, "-20:20")
+                if isinstance(app._fill_entry.get(), str):          # 真的 Tk：從輸入框按「填入」
+                    app._fill_from_entry()
+                else:
+                    app.fill_item_series("other_v", "-20:20")
+                assert [st[r] for r in order] == [f"{-20 + 20 * k:g}" for k in range(n_)], st
+                _plot_done()
+                app.undo()
+                assert [st.get(r) for r in order] == want1, "Ctrl+Z 要一次復原整組"
+                app.undo()
+                assert not any(st.get(r) for r in order), st
+                _plot_done()
             # 樣式列全部收起時，裝它們的框要縮回去（Tk 預設會維持原本高度，圖會被擠到最下面）
             keep_rows = set(app._rows_open)
             app._rows_manual = True                        # 測試期間不要被「圖太矮自動收起」打斷

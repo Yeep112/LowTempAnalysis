@@ -253,6 +253,7 @@ def _entries(app):
             "notes": app.open_notes, "clim": app.open_clim,
             "cuts": lambda: app._cuts_ui().cut_menu(app, app._cut_btn),
             "stars": lambda: (app.only_star_var.set(True), app._on_mark_filter()),
+            "fill_series": app.focus_fill_series,
             "panels": app.show_all_panels, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
             "pins": app.open_pins, "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app)}

@@ -68,7 +68,7 @@ def _item_defaults(items, p):
     P("offset", "每條之間的平移（Y 軸單位）", 0.0),
     P("stack_auto", "平移是 0 時自動等距（剛好不重疊）", True),
     P("curve_offsets", "逐條平移（逗號分開；空白 = 等距；可以用通用設定的「✎ 逐條」編輯）", ""),
-    P("item_pos", "位置（這一筆）", "", per_item=True, tip="這一筆用不同位置時填；空白 = 用上面的「位置」"),
+    P("item_pos", "位置（這一筆）", "", per_item=True, fill=True, tip="這一筆用不同位置時填；空白 = 用上面的「位置」"),
     *gate_x_params(),
 ], help="選好幾筆 2D 資料，在同一個位置各切一條疊在一起比較（例如不同磁場下同一個閘極電壓的 I–V）。")
 def compare_cuts(fig, items, p):

@@ -78,6 +78,36 @@ def resistance_vs_slow(I, V, r0_pct=5.0, rn_pct=80.0):
     return R0, RN
 
 
+def cnp_peak(Vg, R0):
+    """中性點的位置和峰值電阻：峰頂（高於基線 + 70% 峰高的那一段，至少 5 點）做二次擬合，回傳 (V, R_峰)；
+    比單點的最大值穩（雜訊不會被挑成峰值）。找不到 → None。"""
+    Vg, R0 = np.asarray(Vg, float), np.asarray(R0, float)
+    ok = np.isfinite(Vg) & np.isfinite(R0)
+    if ok.sum() < 5:
+        return None
+    o = np.argsort(Vg[ok])
+    x, y = Vg[ok][o], R0[ok][o]
+    k = int(np.argmax(y))
+    if k == 0 or k == len(y) - 1:
+        return None
+    base = float(np.median(y))
+    thr = base + 0.7 * (y[k] - base)
+    lo_, hi_ = k, k
+    while lo_ > 0 and y[lo_ - 1] >= thr:
+        lo_ -= 1
+    while hi_ < len(y) - 1 and y[hi_ + 1] >= thr:
+        hi_ += 1
+    while hi_ - lo_ + 1 < 5 and (lo_ > 0 or hi_ < len(y) - 1):
+        lo_, hi_ = max(lo_ - 1, 0), min(hi_ + 1, len(y) - 1)
+    xs, ys = x[lo_:hi_ + 1], y[lo_:hi_ + 1]
+    c = np.polyfit(xs - x[k], ys, 2)
+    if c[0] < 0:
+        xv = -c[1] / (2 * c[0])
+        if xs[0] - x[k] <= xv <= xs[-1] - x[k]:
+            return float(x[k] + xv), float(np.polyval(c, xv))
+    return float(x[k]), float(y[k])
+
+
 def charge_neutrality(Vg, R0):
     """R₀ 最大處的閘極電壓（SI，最大點與兩側鄰點做拋物線內插）；峰在邊緣或資料不夠 → None。"""
     Vg, R0 = np.asarray(Vg, float), np.asarray(R0, float)
@@ -256,8 +286,14 @@ def resistance_multi(fig, items, p):
     from ..core import gatecal as G
     from .cnp_line import _robust_line, thickness_from_slope
     conduct = p["quantity"].startswith("電導")
-    gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
-    ax, ax2 = fig.add_subplot(gs[0]), fig.add_subplot(gs[1])
+    from .cnp_line import symmetric_center
+    show_r = bool(p.get("r_sym", True)) and len(items) >= 3
+    if show_r:
+        gs = fig.add_gridspec(2, 2, width_ratios=[1.3, 1])
+        ax, ax2, ax3 = fig.add_subplot(gs[:, 0]), fig.add_subplot(gs[0, 1]), fig.add_subplot(gs[1, 1])
+    else:
+        gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
+        ax, ax2, ax3 = fig.add_subplot(gs[0]), fig.add_subplot(gs[1]), None
     pts, lines, rows, swept_names, notes = [], [], [], set(), []
     vals = []
     for k, it in enumerate(items):
@@ -277,19 +313,20 @@ def resistance_multi(fig, items, p):
         ln, = ax.plot(S[o], Y[o] / sc, "o-", ms=2.5, lw=1, label=lab, color=getattr(it, "color", None))
         Vraw = v0.s_axis * v0.s_scale + v0.origin
         cnp = charge_neutrality(Vraw, R0)
-        rmax = float(np.nanmax(R0)) if np.isfinite(R0).any() else np.nan
+        pk = cnp_peak(Vraw, R0)
+        rmax = pk[1] if pk is not None else (float(np.nanmax(R0)) if np.isfinite(R0).any() else np.nan)
         if cnp is not None:
             j = int(np.nanargmin(np.abs(Vraw - cnp)))
             ax.plot([S[j]], [Y[j] / sc], "*", ms=10, color=ln.get_color(), mec="k", gid="nohover")
         rows.append([it.run_id, ov if ov is not None else np.nan, cnp if cnp is not None else np.nan, rmax])
         txt = (f"run {it.run_id}：{v0.m.slow.name} 掃描、中性點 V₀ = {cnp:+.4g} V" if cnp is not None
                else f"run {it.run_id}：找不到中性點（R₀ 最大在邊緣）")
-        txt += (f"，R₀ 最大 {_ohm(rmax)}" if np.isfinite(rmax) else "")
+        txt += (f"，峰值 R_CNP {_ohm(rmax)}" if np.isfinite(rmax) else "")
         txt += (f"；另一閘極 {other_name or ''} = {ov:+g} V（{osrc}）" if ov is not None
                 else "；另一閘極電壓：名稱裡沒有（在下面逐筆設定表填）")
         lines.append(txt)
         if cnp is not None and ov is not None:
-            pts.append((v0.m.slow.name, other_name, ov, cnp, it.run_id))
+            pts.append((v0.m.slow.name, other_name, ov, cnp, it.run_id, rmax))
     ax.set_xlabel(vals[0][2].s_label)
     ax.set_ylabel(f"{sym}₀ ({u})")
     ax.set_yscale(p["yscale"])
@@ -297,7 +334,7 @@ def resistance_multi(fig, items, p):
     ax.set_title(f"{len(items)} 筆 R vs Vg（★ = 中性點）", fontsize=9)
     head = [f"{len(items)} 筆 R vs Vg：每筆找中性點 V₀（R₀ 最大），對另一個閘極的固定電壓畫出來 → 電荷中性線"]
     cards, actions = [("筆數", f"{len(items)}（{len(pts)} 筆可用）")], []
-    export = {"cnp_vs_other_gate": (["run", "other gate (V)", "CNP V0 (V)", "R0 max (Ohm)"], rows)}
+    export = {"cnp_vs_other_gate": (["run", "other gate (V)", "CNP V0 (V)", "R_CNP peak (Ohm)"], rows)}
     if len(swept_names) > 1:
         notes.append("⚠ 選的 run 掃的閘極不一樣（" + "、".join(sorted(swept_names)) + "）：只用和第一筆相同的")
     swept = vals[0][1].m.slow.name
@@ -358,21 +395,63 @@ def resistance_multi(fig, items, p):
             cards += [("斜率", f"{a:.4g}"), ("V_t0", f"{b:+.4g} V"), ("V_b0", f"{vb0:+.4g} V")]
             if np.isfinite(dt):
                 cards.append((f"{cal_t.get('material') or '頂部'} 厚度", f"{dt:.4g} nm"))
+            # D = 0：每筆的峰值電阻 R_CNP 是中性線上不同位置（不同 D）的電阻 → 沿著中性線應該左右對稱
+            rc = np.array([q[5] for q in pts], float)
+            ok_r = used & np.isfinite(rc)
+            d0 = None
+            sym_ = symmetric_center(xb[ok_r], rc[ok_r]) if ok_r.sum() >= 6 else None
+            if sym_ is not None and sym_["ok"]:
+                d0 = (sym_["x0"], a * sym_["x0"] + b)
+            Ct_ = Ct if np.isfinite(Ct) else G.capacitance(cal_t)
+            if ax3 is not None:
+                if ok_r.sum() >= 1:
+                    o3 = np.argsort(xb[ok_r])
+                    rs, ru = si_scale(rc[ok_r], "Ω")
+                    ax3.plot(xb[ok_r][o3], rc[ok_r][o3] / rs, "o-", ms=5, color="C3", mec="k", label="每筆的 R_CNP")
+                    for q, x_, r_ in zip(pts, xb, rc):
+                        if np.isfinite(r_):
+                            ax3.annotate(f"{q[4]}", (x_, r_ / rs), textcoords="offset points", xytext=(3, 3), fontsize=7)
+                    if sym_ is not None:
+                        xm = 2 * sym_["x0"] - xb[ok_r][o3]
+                        inr = (xm >= xb[ok_r].min()) & (xm <= xb[ok_r].max())
+                        ax3.plot(xm[inr], rc[ok_r][o3][inr] / rs, "--", color="0.45", lw=1, label="以 D = 0 鏡射")
+                        ax3.axvline(sym_["x0"], color="green" if sym_["ok"] else "0.6", ls="--", lw=1.2,
+                                    label=f"D = 0（V_b = {sym_['x0']:+.3g} V）" + ("" if sym_["ok"] else "（不可靠）"))
+                    ax3.set_ylabel(f"R_CNP ({ru})")
+                    ax3.legend(fontsize=7)
+                ax3.set_xlabel(f"{lb} (V)")
+                ax3.set_title("沿著中性線：中性點的峰值電阻（不同 D）", fontsize=9)
+            if sym_ is not None:
+                Ds = (Cb * (xb[ok_r] - sym_["x0"]) - Ct_ * (yt[ok_r] - (a * sym_["x0"] + b))) / (2 * G.EPS0) / 1e9
+                head.append(f"D = 0（R_CNP 左右對稱）：以 V_b = {sym_['x0']:+.4g} V、V_t = {a * sym_['x0'] + b:+.4g} V 為中心最對稱"
+                            f"（不對稱程度 {sym_['asym']:.2f}、高度變化 {100 * sym_['var']:.0f}%）；這幾筆涵蓋 "
+                            f"D = {np.min(Ds):+.3g} ~ {np.max(Ds):+.3g} V/nm"
+                            + ("" if sym_["ok"] else "　⚠ 對稱性不明顯（太平或單調），不採用"))
+            elif ok_r.sum() >= 3:
+                head.append(f"D = 0：要 ≥ 6 筆有中性點的 run 才用 R_CNP 對稱判斷（目前 {int(ok_r.sum())} 筆）；"
+                            "右下的 R_CNP 可以先看趨勢")
+            if d0 is not None:
+                cards.append(("D = 0", f"({d0[0]:+.3g}, {d0[1]:+.3g}) V"))
+                ax2.plot([d0[0]], [d0[1]], "*", color="lime", mec="k", ms=13, label="D = 0（R_CNP 對稱）")
+                ax2.legend(fontsize=7)
             rids = ",".join(str(q[4]) for q in pts)
-            src = f"R vs Vg 多筆中性點 run {rids}"
+            src = f"R vs Vg 多筆中性點 run {rids}" + ("（D = 0：R_CNP 對稱）" if d0 is not None else "")
             kw = {"d_nm": round(dt, 2)} if np.isfinite(dt) else {}
-            actions.append(("V₀、厚度一起校正",
-                            lambda app, nb=nb, nt=nt, kw=kw, v1=round(vb0, 4), v2=round(b, 4), s=src:
-                            app.calibrate_gates({nb: {"V0": v1}, nt: dict(kw, V0=v2)}, src=s)))
+            dual = (nb, nt, round(d0[0], 4), round(d0[1], 4), src) if d0 is not None else None
+            actions.append(("V₀、厚度、D = 0 一起校正" if d0 is not None else "V₀、厚度一起校正",
+                            lambda app, nb=nb, nt=nt, kw=kw, v1=round(vb0, 4), v2=round(b, 4), s=src, du=dual:
+                            app.calibrate_gates({nb: {"V0": v1}, nt: dict(kw, V0=v2)}, dual=du, src=s)))
             if np.isfinite(dt):
                 actions.append((f"只改厚度 {dt:.3g} nm",
                                 lambda app, n=nt, d=round(dt, 2), s=src: app.calibrate_gates({n: {"d_nm": d}}, src=s)))
-            export["cnp_line_from_runs"] = (["slope", "d_slope", "Vt0 (V)", "Vb0 (V)", "d_top (nm)"],
-                                            [[a, da, b, vb0, dt]])
+            export["cnp_line_from_runs"] = (["slope", "d_slope", "Vt0 (V)", "Vb0 (V)", "d_top (nm)", "D0_Vb (V)", "D0_Vt (V)"],
+                                            [[a, da, b, vb0, dt, d0[0] if d0 else np.nan, d0[1] if d0 else np.nan]])
     else:
         ax2.text(0.5, 0.5, "要 ≥ 2 筆有中性點、\n也知道另一閘極電壓\n（名稱裡的 BG=20V，或在逐筆設定表填）",
                  ha="center", va="center", transform=ax2.transAxes, fontsize=9, color="0.4")
         ax2.set_axis_off()
+        if ax3 is not None:
+            ax3.set_axis_off()
         head.append("還不能畫中性線：要 ≥ 2 筆同時有中性點和另一閘極的固定電壓")
     return Result(text="\n".join(head + lines + notes), cards=cards, actions=actions, export=export,
                   hint="另一個閘極的電壓：名稱裡有 BG=20V、TG=-3V 這種就自動讀；沒有的話在參數區下面的逐筆設定表填")
@@ -388,7 +467,10 @@ def resistance_multi(fig, items, p):
     P("ratio", "另外畫 R₀ / R_N", True),
     P("x0", X0_PARAM_LABEL, ""),
     *gate_x_params(),
-    P("other_v", "另一個閘極的固定電壓（V，這一筆）", "", per_item=True,
+    P("r_sym", "多筆：右下畫中性點電阻 R_CNP（≥ 6 筆時用左右對稱找 D = 0）", True,
+      tip="每筆的中性點峰值電阻就是中性線上不同位置（不同位移場 D）的電阻；沿著中性線應該以 D = 0 左右對稱。"
+          "≥ 6 筆而且有明顯的對稱形狀才採用，校正時一起填雙閘極中性點"),
+    P("other_v", "另一個閘極的固定電壓（V，這一筆）", "", per_item=True, fill=True,
       tip="選好幾筆時用：每筆的另一個閘極固定在不同電壓 → 中性點 V₀ 對它畫出來就是電荷中性線（斜率 → 頂部厚度）。"
           "空白 = 從名稱讀（例如 BG=20V、TG_10=-3V）"),
 ], help="每個閘極電壓的零偏壓電阻 R₀ 與高偏壓電阻 R_N（場效應），自動找電荷中性點（R₀ 最大）。施加電流（I→V）或施加電壓（V_ds→I，"

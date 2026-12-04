@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+import numpy as np
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -46,6 +47,11 @@ class P:
     renamed: dict | None = None       # 下拉選單改過文字時：{舊文字: 新文字}，讀到舊版記住的值會自動換成新的
     active: Any = None                # (參數 dict) -> bool：目前設定下這個參數有沒有作用；沒作用時介面變灰
     needs: str = ""                   # 變灰時提示要先做什麼，例如「要先勾「以切換電流…」」
+    fill: bool | None = None          # 逐筆設定表「一次填」（−20:10:20）可以用；None = 數字參數可以、文字參數不行
+
+    @property
+    def fillable(self):
+        return self.kind in ("int", "float") if self.fill is None else bool(self.fill)
 
     def is_active(self, p):
         if self.active is None:
@@ -211,6 +217,51 @@ def item_value(p, key, it, default=None):
     if not isinstance(values, dict):
         return default
     return values.get(it.run_id, default)
+
+
+def series_values(text, n):
+    """逐筆設定表一次填：'−20:10:20'（起點:間距:終點）、'−20:10'（起點:間距，補滿 n 筆）、'−20, 0, 20'（逐一）、
+    '5'（全部一樣）→ n 個字串。個數對不上 → ValueError（訊息說怎麼改）。"""
+    t = str(text or "").strip()
+    for a_, b_ in (("−", "-"), ("－", "-"), ("：", ":"), ("，", ","), ("、", ","), (";", ","), ("；", ",")):
+        t = t.replace(a_, b_)
+    if not t:
+        raise ValueError("沒有填值：例如 −20:10:20（起點:間距:終點）或 −20, 0, 20")
+    if n <= 0:
+        raise ValueError("表格裡沒有 run")
+
+    def num(x):
+        try:
+            return float(x)
+        except ValueError:
+            raise ValueError(f"「{x.strip()}」不是數字") from None
+
+    def fmt(v):
+        return f"{float(f'{v:.10g}'):g}"
+    if ":" in t:
+        parts = [num(x) for x in t.split(":")]
+        if len(parts) not in (2, 3):
+            raise ValueError("等差要寫成 起點:間距:終點（例如 −20:10:20）或 起點:間距（例如 −20:10，自動補滿）")
+        start, step = parts[0], parts[1]
+        if step == 0:
+            raise ValueError("間距不能是 0")
+        if len(parts) == 2:
+            return [fmt(start + step * k) for k in range(n)]
+        stop = parts[2]
+        m = int(np.floor((stop - start) / step + 1e-9)) + 1
+        if m <= 0:
+            raise ValueError(f"從 {fmt(start)} 用間距 {fmt(step)} 走不到 {fmt(stop)}（間距的正負號反了？）")
+        if m != n:
+            end_ok = fmt(start + step * (n - 1))
+            raise ValueError(f"「{text}」會產生 {m} 個值，但表格有 {n} 筆：改成 {fmt(start)}:{fmt(step)}:{end_ok}，"
+                             f"或只寫 {fmt(start)}:{fmt(step)}（自動補滿 {n} 筆）")
+        return [fmt(start + step * k) for k in range(n)]
+    if "," in t or " " in t:
+        vals = [num(x) for x in t.replace(" ", ",").split(",") if x.strip()]
+        if len(vals) != n:
+            raise ValueError(f"填了 {len(vals)} 個值，但表格有 {n} 筆（由上往下依序對應）")
+        return [fmt(v) for v in vals]
+    return [fmt(num(t))] * n
 
 
 def group_params(analysis_obj):

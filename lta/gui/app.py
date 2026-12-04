@@ -4535,6 +4535,7 @@ class App:
             self._param_widgets, self._text_boxes = ent["widgets"], ent["text_boxes"]
             self._wrap_labels, self.item_tree, self._param_conds = ent["wrap"], ent["item_tree"], conds
             self.item_hint = ent.get("item_hint")
+            self._fill_entry, self._fill_key = ent.get("fill") or (None, None)
             self._adv = ent.get("adv")
             if self._adv and self._adv.get("keys"):
                 self._apply_adv(a)
@@ -4667,6 +4668,7 @@ class App:
             tk.Label(self.param_frame, text="這個功能沒有參數", bg=T.CARD, fg=T.FAINT,
                      font=T.font(9)).grid(row=0, column=0, sticky="w")
         self.item_tree = None
+        self._fill_entry = self._fill_key = None
         self._hl_run = None
         self._hl_orig = {}
         if a.per_item_params:
@@ -4675,7 +4677,8 @@ class App:
         cache[store] = dict(key=key, box=self.param_frame, widgets=self._param_widgets, text_boxes=self._text_boxes,
                             adv=self._adv,
                             wrap=self._wrap_labels, item_tree=self.item_tree,
-                            item_hint=getattr(self, "item_hint", None) if self.item_tree is not None else None)
+                            item_hint=getattr(self, "item_hint", None) if self.item_tree is not None else None,
+                            fill=(self._fill_entry, self._fill_key))
         while len(cache) > 14:                                   # 最多留 14 個功能的參數區
             old = next(iter(cache))
             try:
@@ -5493,13 +5496,35 @@ class App:
             xsb.grid(row=row + 3, column=0, columnspan=2, sticky="ew")
             for q in a.per_item_params:
                 tr.column(q.key, stretch=False)
-        self._item_hint_row = row + 4
+        fillable = [q for q in a.per_item_params if q.fillable]
+        if fillable:                                     # 一次填：−20:10:20 → 由上往下填進每一筆
+            fb = tk.Frame(self.param_frame, bg=T.CARD)
+            fb.grid(row=row + 4, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+            tk.Label(fb, text="⇶ 一次填", bg=T.CARD, fg=acc["text"], font=T.font(9, "bold")).pack(side="left")
+            self._fill_key = tk.StringVar(value=fillable[0].key)
+            if len(fillable) > 1:
+                labels = {q.label: q.key for q in fillable}
+                cb = ttk.Combobox(fb, values=list(labels), state="readonly", width=12)
+                cb.set(fillable[0].label)
+                cb.bind("<<ComboboxSelected>>", lambda e, c=cb, m=labels: self._fill_key.set(m[c.get()]))
+                cb.pack(side="left", padx=(4, 0))
+            self._fill_entry = ttk.Entry(fb, width=14)
+            self._fill_entry.pack(side="left", padx=4, fill="x", expand=True)
+            self._fill_entry.bind("<Return>", lambda e: self._fill_from_entry())
+            self._fill_entry.bind("<KP_Enter>", lambda e: self._fill_from_entry())
+            ttk.Button(fb, text="填入", style="Small.TButton", command=self._fill_from_entry).pack(side="left")
+            tip = ("由上往下依序填進表格的每一筆：−20:10:20 = 起點:間距:終點；−20:10 = 起點:間距（自動補滿）；"
+                   "−20, 0, 20 = 逐一；只填一個數字 = 全部一樣。可以 Ctrl+Z 復原")
+            Tooltip(self._fill_entry, tip)
+            tk.Label(self.param_frame, text="例：−20:10:20（起點:間距:終點）、−20:10（補滿）、−20, 0, 20", bg=T.CARD,
+                     fg=T.FAINT, font=T.font(8), anchor="w").grid(row=row + 5, column=0, columnspan=2, sticky="w")
+        self._item_hint_row = row + 6
         tr.bind("<Double-1>", self._edit_item_cell)
         tr.bind("<<TreeviewSelect>>", lambda e: self._on_item_row_select())
         tips = [f"{q.label}：{q.tip}" for q in a.per_item_params if q.tip]
         if tips:
             tk.Label(self.param_frame, text="↳ " + "　".join(tips), bg=T.CARD, fg=T.FAINT, font=T.font(8),
-                     wraplength=T.px(410), justify="left", anchor="w").grid(row=row + 5, column=0, columnspan=2, sticky="w")
+                     wraplength=T.px(410), justify="left", anchor="w").grid(row=row + 7, column=0, columnspan=2, sticky="w")
         self.item_tree = tr
         self._item_cols = cols
         self._refresh_item_table()
@@ -5674,6 +5699,52 @@ class App:
         ent.bind("<KP_Enter>", commit)
         ent.bind("<FocusOut>", commit)
         ent.bind("<Escape>", cancel)
+
+    def focus_fill_series(self):
+        ent = getattr(self, "_fill_entry", None)
+        try:
+            if ent is not None and getattr(self, "item_tree", None) is not None and ent.winfo_exists():
+                ent.focus_set()
+                self.status("一次填：例如 −20:10:20（起點:間距:終點），按 Enter 由上往下填進每一筆", "info")
+                return
+        except tk.TclError:
+            pass
+        self.status("這個功能沒有逐筆設定表（例如 R vs Vg 多筆、曲線平移、TLM 間距才有）", "warn")
+
+    def _fill_from_entry(self):
+        ent = getattr(self, "_fill_entry", None)
+        if ent is None or self._fill_key is None:
+            return
+        self.fill_item_series(self._fill_key.get(), ent.get())
+
+    def fill_item_series(self, key, text):
+        """逐筆設定表一次填（由上往下）：'−20:10:20'、'−20:10'、'−20, 0, 20'、'5'。回傳填進去的 {run_id: 值}；格式錯 → None。"""
+        from ..core.registry import series_values
+        a = self.current[self.category]
+        prm = next((q for q in a.per_item_params if q.key == key), None)
+        if prm is None:
+            return None
+        tr = getattr(self, "item_tree", None)
+        rids = [int(i) for i in tr.get_children()] if tr is not None else []
+        if not rids:
+            rids = [it.run_id for it in (self._items() if a.multi else self._items()[:1])]
+        try:
+            vals = series_values(text, len(rids))
+            for v in vals:
+                prm.parse(v)
+        except ValueError as e:
+            self.status(f"一次填：{e}", "error")
+            return None
+        self._begin_group()
+        for rid, v in zip(rids, vals):
+            self._set_raw(a.store_key, key, rid, v)
+        self._end_group()
+        self._save_per_run()
+        self._refresh_item_table()
+        self._schedule_plot(delay=100)
+        shown = "、".join(f"{r}→{v}" for r, v in list(zip(rids, vals))[:6]) + ("…" if len(rids) > 6 else "")
+        self.status(f"「{prm.label}」填了 {len(rids)} 筆：{shown}（Ctrl+Z 復原）", "ok")
+        return dict(zip(rids, vals))
 
     def _clear_item_values(self):
         a = self.current[self.category]

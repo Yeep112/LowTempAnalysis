@@ -179,9 +179,13 @@ def symmetric_center(x, h, min_frac=0.25, n=160):
     """沿著中性線的高度 h(x)：找最對稱的中心 x0（比較 h(x0 + δ) 和 h(x0 − δ)，兩邊至少各有 min_frac 的範圍）。
     回傳 dict(x0, asym, var, ok)：asym = 不對稱的 RMS / 高度的標準差（越小越對稱），var = 高度變化 /中位數；
     高度幾乎是平的（單層石墨烯）或單調（沒有對稱中心）→ ok = False。點太少 → None。"""
-    if len(x) < 12:
+    if len(x) < 6:
         return None
-    xs, hm = _smooth_curve(x, h)
+    if len(x) >= 12:
+        xs, hm = _smooth_curve(x, h)
+    else:                                                      # 點少（例如 R vs Vg 每筆一點）：不平滑
+        o = np.argsort(x)
+        xs, hm = np.asarray(x, float)[o], np.asarray(h, float)[o]
     span = xs[-1] - xs[0]
     if not span > 0:
         return None
@@ -284,19 +288,50 @@ def model_roots(mdl, xr):
 
 
 def local_slopes(x, y, k=None):
-    """脊線上的點直接算局部斜率（每 k 點做一次直線擬合）。回傳 (x 中心, 斜率)。"""
+    """脊線上的點直接算局部斜率（每 k 點做一次直線擬合，視窗之間有重疊）。
+    回傳 (x 中心, 斜率, 斜率的標準誤)；標準誤 = √(殘差變異 / Σ(x − x̄)²)。"""
     o = np.argsort(x)
     x, y = np.asarray(x, float)[o], np.asarray(y, float)[o]
     k = int(k or max(5, len(x) // 10))
     if len(x) < k + 2:
-        return np.array([]), np.array([])
-    cx, sl = [], []
+        return np.array([]), np.array([]), np.array([])
+    cx, sl, se = [], [], []
     for i in range(0, len(x) - k + 1, max(1, k // 3)):
         xx, yy = x[i:i + k], y[i:i + k]
-        if np.ptp(xx) > 0:
+        sxx = float(np.sum((xx - xx.mean()) ** 2))
+        if sxx > 0:
+            c = np.polyfit(xx, yy, 1)
+            r = yy - np.polyval(c, xx)
             cx.append(float(np.mean(xx)))
-            sl.append(float(np.polyfit(xx, yy, 1)[0]))
-    return np.array(cx), np.array(sl)
+            sl.append(float(c[0]))
+            se.append(float(np.sqrt(np.sum(r ** 2) / max(k - 2, 1) / sxx)))
+    return np.array(cx), np.array(sl), np.array(se)
+
+
+def curvature_test(f, mdl):
+    """彎曲是真的還是雜訊：同一批點比較直線和模型的殘差（F 檢定）。回傳 dict(F, p, n, extra) 或 None（直線、點太少）。"""
+    if mdl["kind"] == MODELS[0]:
+        return None
+    x, y = np.asarray(f["x"], float), np.asarray(f["y"], float)
+    w = np.clip(np.asarray(f.get("w", np.ones_like(x)), float), 0.1, None)
+    u = mdl["used"] & np.isfinite(x) & np.isfinite(y)
+    extra = 1 if mdl["kind"] == MODELS[1] else 2                 # 二次：多 1 個參數；兩段：斜率差 + 轉折點
+    n = int(u.sum())
+    if n < 3 + extra + 2:
+        return None
+    c = np.polyfit(x[u], y[u], 1, w=np.sqrt(w[u]))
+    sse1 = float(np.sum(w[u] * (y[u] - np.polyval(c, x[u])) ** 2))
+    sse2 = float(np.sum(w[u] * (y[u] - mdl["fn"](x[u])) ** 2))
+    dof = n - 2 - extra
+    if not (sse2 > 0 and dof > 0):
+        return None
+    F = max((sse1 - sse2) / extra / (sse2 / dof), 0.0)
+    try:
+        from scipy.stats import f as fdist
+        pval = float(fdist.sf(F, extra, dof))
+    except Exception:
+        pval = float("nan")
+    return dict(F=F, p=pval, n=n, extra=extra)
 
 
 def thickness_from_slope(a, cal_b, eps_t):
@@ -457,9 +492,10 @@ def cnp_line(fig, items, p):
     else:
         dline = None
     if axs is not None:
-        cx, sl = local_slopes(f["x"][u], f["y"][u])
+        cx, sl, se = local_slopes(f["x"][u], f["y"][u])
         if len(cx):
-            axs.plot(cx, sl, "o", ms=3, color="C0", label="脊線上的點（局部擬合）")
+            axs.errorbar(cx, sl, yerr=se, fmt="o", ms=3, color="C0", ecolor="C0", elinewidth=0.8, capsize=2,
+                         label="脊線上的點（局部擬合 ± 1σ）")
         xs2 = np.linspace(np.nanmin(f["x"][u]), np.nanmax(f["x"][u]), 300)
         axs.plot(xs2, dfn(xs2), "-", color="0.15", lw=1.4, label=f"{mdl['kind'].split('（')[0]}模型")
         axs.axhline(a, color="0.6", ls=":", lw=1, gid="nohover", label=f"整體直線 {a:.4g}")
@@ -485,6 +521,7 @@ def cnp_line(fig, items, p):
              f"{'V_b 沿 V_t' if f['along'] == 't' else 'V_t 沿 V_b'} 找，{int(u.sum())} 點擬合（{int((~u).sum())} 點離群）",
              f"　整體直線 V_t = a·V_b + b：a = {a:.5g}" + (f" ± {f['da']:.2g}" if np.isfinite(f["da"]) else "")
              + f"，b = {f['b']:+.5g}" + (f" ± {f['db']:.2g}" if np.isfinite(f["db"]) else "") + " V"]
+    ct = curvature_test(f, mdl)
     if mdl["kind"] != MODELS[0]:
         sl_all = dfn(np.linspace(np.nanmin(f["x"][u]), np.nanmax(f["x"][u]), 200))
         lines += [f"　{mdl['kind']}：{mdl['text']}",
@@ -492,6 +529,13 @@ def cnp_line(fig, items, p):
                   f"D = 0 點 {float(dfn(xd)):.4g}）→ C_t/C_b = −1/斜率 在 {-1 / np.nanmin(sl_all):.4g} ~ "
                   f"{-1 / np.nanmax(sl_all):.4g} 之間變化" if np.nanmax(sl_all) < 0 else
                   f"　局部斜率 {np.nanmin(sl_all):.4g} ~ {np.nanmax(sl_all):.4g}（有正有負：中性線轉彎了）"]
+        if ct is not None:
+            verdict = ("彎曲是真的（p < 0.01）" if ct["p"] < 0.01 else "可能有彎曲（0.01 ≤ p < 0.05）" if ct["p"] < 0.05
+                       else "和直線分不出來，彎曲可能只是雜訊（p ≥ 0.05）") if np.isfinite(ct["p"]) else ""
+            lines.append(f"　彎曲檢定（同一批 {ct['n']} 點，直線 vs {mdl['kind'].split('（')[0]}，F 檢定）：F = {ct['F']:.3g}、"
+                         f"p = {ct['p']:.2g} → {verdict}"
+                         + ("（轉折點是挑最好的，p 值偏樂觀，p 接近 0.01 時保守看）" if ct["extra"] == 2 else "")
+                         + "；局部斜率的誤差棒 = 每段擬合的 ±1σ（相鄰段有重疊、不完全獨立）")
     lines += [
              f"原點（截距，{'模型' if mdl['kind'] != MODELS[0] else '直線'}）：V_b = 0 → V_t0 = {b:+.4g} V（只用頂部閘極時的中性點）；"
              f"V_t = 0 → V_b0 = {'−b/a = ' if mdl['kind'] == MODELS[0] else ''}{vb0:+.4g} V（只用底部閘極時的中性點）",
@@ -537,13 +581,18 @@ def cnp_line(fig, items, p):
                         app.calibrate_gates({n: {"d_nm": d}}, src=s)))
     on_click = _drag_d0(ax, star, fn, xr, Cb, Ct_eff, (xd, yd), mesh, axn, dline, Vb_ax.name, Vt_ax.name, tag)
     rows = [[x, y, h, int(k)] for x, y, h, k in zip(f["x"], f["y"], f["h"], u)]
+    export_x = {}
+    if mdl["kind"] != MODELS[0]:
+        cx, sl, se = local_slopes(f["x"][u], f["y"][u])
+        export_x["cnp_local_slope"] = ([f"{Vb_ax.name} (V)", "local slope", "slope SE", "model slope"],
+                                       [[c_, s_, e_, float(dfn(c_))] for c_, s_, e_ in zip(cx, sl, se)])
     return Result(text="\n".join(lines), cards=cards, span=span, actions=actions, on_click=on_click,
                   hint="拖曳綠色星號：沿著中性線移動 D = 0 點（右下 n–D 預覽跟著動）· Shift + 拖曳色圖：只用那一段 V_b 擬合",
                   export={"cnp_ridge": ([f"{Vb_ax.name} (V)", f"{Vt_ax.name} (V)", f"height ({zunit})", "used"], rows),
                           "cnp_line_fit": (["model", "slope", "d_slope", "Vt0 (V)", "Vb0 (V)", "Ct/Cb", "d_top (nm)",
                                             "D0_Vb (V)", "D0_Vt (V)", "D0_method"],
                                            [[mdl["kind"], a, f["da"], b, vb0, Ct / Cb if np.isfinite(Ct) else np.nan, dt,
-                                             xd, yd, d0_src]])})
+                                             xd, yd, d0_src]]), **export_x})
 
 
 def _drag_d0(ax, star, fn, xr, Cb, Ct, start, mesh, axn, dline, name_b, name_t, tag):
