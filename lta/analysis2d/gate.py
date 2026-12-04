@@ -202,7 +202,183 @@ def ic_vs_gate(fig, items, p):
 # ---------------------------------------------------------------------------
 # R vs Vg
 # ---------------------------------------------------------------------------
-@analysis("2D", "R vs Vg（電阻）", group=GROUP, icon="Ω", order=210, multi=False,
+def _other_gate_value(it, p):
+    """這一筆另一個閘極的固定電壓：逐筆設定表填的 → 名稱裡的（例如 BG=20V）。回傳 (參數名稱或 None, 值 V 或 None, 來源)。"""
+    from ..core.registry import item_value
+    from ._common import _other_gate, to_float
+    swept = it.map2d().slow.name
+    hit = _other_gate(it.map2d(), swept, it.info.exp_name)
+    raw = to_float(item_value(p, "other_v", it, None))
+    if raw is not None:
+        return (hit[0] if hit else None), raw, "逐筆設定表"
+    if hit:
+        return hit[0], hit[1], "名稱"
+    return None, None, ""
+
+
+def _other_defaults(items, p):
+    out = {}
+    for it in items:
+        try:
+            _n, v, src = _other_gate_value(it, {})
+        except Exception:
+            v = None
+        out[it.run_id] = {"other_v": f"{v:g}" if v is not None else ""}
+    return out
+
+
+def _pair_names(swept, other):
+    """(底部閘極名稱, 頂部閘極名稱)：另一個閘極名稱不知道時，從「⚡ 閘極換算」找另一側的閘極，沒有 → appl_BG / appl_TG。"""
+    from ..core import gatecal as G
+    side = G._side(swept)
+    if other is None:
+        want = "top" if side == "bottom" else "bottom"
+        cand = [n for n in G.GATE_CAL if not n.startswith("__") and G._side(n) == want and n != swept]
+        other = cand[0] if cand else ("appl_TG" if want == "top" else "appl_BG")
+    return (swept, other) if side == "bottom" else (other, swept)
+
+
+def _r0_of(it, p):
+    """一筆 R vs Vg：(view v0, 換算後的 view, R0, RN)。"""
+    v0 = load_view(it, manual=p.get("x0"))
+    v = convert_view(v0, p, it.info.exp_name)
+    m = v.m
+    if m.mode == "voltage_bias":
+        G0, GN = resistance_vs_slow(m.fast.values, m.z.values, float(p["r0_pct"]), float(p["rn_pct"]))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return v0, v, 1 / G0, 1 / GN
+    R0, RN = resistance_vs_slow(m.fast.values, m.z.values, float(p["r0_pct"]), float(p["rn_pct"]))
+    return v0, v, R0, RN
+
+
+def resistance_multi(fig, items, p):
+    """好幾筆 R vs Vg（每筆另一個閘極固定在不同電壓）：中性點 V₀ 對另一個閘極 → 電荷中性線的斜率與截距（不用雙閘極掃描）。"""
+    from ..core import gatecal as G
+    from .cnp_line import _robust_line, thickness_from_slope
+    conduct = p["quantity"].startswith("電導")
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
+    ax, ax2 = fig.add_subplot(gs[0]), fig.add_subplot(gs[1])
+    pts, lines, rows, swept_names, notes = [], [], [], set(), []
+    vals = []
+    for k, it in enumerate(items):
+        v0, v, R0, RN = _r0_of(it, p)
+        vals.append((it, v0, v, R0))
+        swept_names.add(v0.m.slow.name)
+    sc, u = si_scale(np.concatenate([np.ravel(r[np.isfinite(r)]) for *_x, r in vals] or [np.array([1.0])]),
+                     "S" if conduct else "Ω")
+    sym = "G" if conduct else "R"
+    for k, (it, v0, v, R0) in enumerate(vals):
+        other_name, ov, osrc = _other_gate_value(it, p)
+        S = v.s_axis
+        o = np.argsort(S)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            Y = 1 / R0 if conduct else R0
+        lab = f"run {it.run_id}" + (f"：另一閘極 {ov:+g} V" if ov is not None else "")
+        ln, = ax.plot(S[o], Y[o] / sc, "o-", ms=2.5, lw=1, label=lab, color=getattr(it, "color", None))
+        Vraw = v0.s_axis * v0.s_scale + v0.origin
+        cnp = charge_neutrality(Vraw, R0)
+        rmax = float(np.nanmax(R0)) if np.isfinite(R0).any() else np.nan
+        if cnp is not None:
+            j = int(np.nanargmin(np.abs(Vraw - cnp)))
+            ax.plot([S[j]], [Y[j] / sc], "*", ms=10, color=ln.get_color(), mec="k", gid="nohover")
+        rows.append([it.run_id, ov if ov is not None else np.nan, cnp if cnp is not None else np.nan, rmax])
+        txt = (f"run {it.run_id}：{v0.m.slow.name} 掃描、中性點 V₀ = {cnp:+.4g} V" if cnp is not None
+               else f"run {it.run_id}：找不到中性點（R₀ 最大在邊緣）")
+        txt += (f"，R₀ 最大 {_ohm(rmax)}" if np.isfinite(rmax) else "")
+        txt += (f"；另一閘極 {other_name or ''} = {ov:+g} V（{osrc}）" if ov is not None
+                else "；另一閘極電壓：名稱裡沒有（在下面逐筆設定表填）")
+        lines.append(txt)
+        if cnp is not None and ov is not None:
+            pts.append((v0.m.slow.name, other_name, ov, cnp, it.run_id))
+    ax.set_xlabel(vals[0][2].s_label)
+    ax.set_ylabel(f"{sym}₀ ({u})")
+    ax.set_yscale(p["yscale"])
+    ax.legend(fontsize=7)
+    ax.set_title(f"{len(items)} 筆 R vs Vg（★ = 中性點）", fontsize=9)
+    head = [f"{len(items)} 筆 R vs Vg：每筆找中性點 V₀（R₀ 最大），對另一個閘極的固定電壓畫出來 → 電荷中性線"]
+    cards, actions = [("筆數", f"{len(items)}（{len(pts)} 筆可用）")], []
+    export = {"cnp_vs_other_gate": (["run", "other gate (V)", "CNP V0 (V)", "R0 max (Ohm)"], rows)}
+    if len(swept_names) > 1:
+        notes.append("⚠ 選的 run 掃的閘極不一樣（" + "、".join(sorted(swept_names)) + "）：只用和第一筆相同的")
+    swept = vals[0][1].m.slow.name
+    pts = [q for q in pts if q[0] == swept]
+    oname = next((q[1] for q in pts if q[1]), None)
+    nb, nt = _pair_names(swept, oname)
+    swept_bottom = swept == nb
+    lb, lt = (f"V$_\\mathrm{{{n_.split('_')[-1]}}}$" for n_ in (nb, nt))
+    if len(pts) >= 2:
+        xb = np.array([q[3] if swept_bottom else q[2] for q in pts])      # V_b
+        yt = np.array([q[2] if swept_bottom else q[3] for q in pts])      # V_t
+        if swept_bottom:                                                 # 量到的是 V_b（中性點）：V_b = a'·V_t + b'
+            a1, b1, da1, db1, used = _robust_line(yt, xb)
+            a, b = (1 / a1, -b1 / a1) if a1 else (np.nan, np.nan)
+            da = abs(da1 / a1 ** 2) if a1 and np.isfinite(da1) else np.nan
+        else:
+            a, b, da, db, used = _robust_line(xb, yt)
+        if len(pts) == 2:
+            used = np.ones(2, bool)
+        ax2.plot(xb[used], yt[used], "o", ms=7, color="C3", mec="k", label="每筆的中性點")
+        if (~used).any():
+            ax2.plot(xb[~used], yt[~used], "x", ms=8, color="0.5", label="離群（沒用）")
+        for q, x_, y_ in zip(pts, xb, yt):
+            ax2.annotate(f"{q[4]}", (x_, y_), textcoords="offset points", xytext=(4, 4), fontsize=7)
+        if np.isfinite(a):
+            xs = np.linspace(min(xb.min(), 0, -b / a if a else 0), max(xb.max(), 0, -b / a if a else 0), 50)
+            pad = 0.08 * (np.ptp(xs) or 1)
+            xs = np.linspace(xs[0] - pad, xs[-1] + pad, 50)
+            ax2.plot(xs, a * xs + b, "-", color="C0", lw=1.5, label=f"V_t = {a:.4g}·V_b {b:+.4g} V")
+            ax2.plot([0], [b], "o", color="cyan", mec="k", ms=6)
+            ax2.plot([-b / a], [0], "o", color="cyan", mec="k", ms=6)
+        ax2.axhline(0, color="k", lw=0.8)
+        ax2.axvline(0, color="k", lw=0.8)
+        ax2.set_xlabel(f"{lb} (V)")
+        ax2.set_ylabel(f"{lt} (V)")
+        ax2.set_title("中性點：等於雙閘極圖上的電荷中性線", fontsize=9)
+        ax2.legend(fontsize=7)
+        if np.isfinite(a):
+            cal_b, cal_t = G.get(nb), G.get(nt)
+            Ct, dt = thickness_from_slope(a, cal_b, cal_t["eps_r"])
+            Cb = G.capacitance(cal_b)
+            vb0 = -b / a if a else np.nan
+            head += [f"中性線 V_t = a·V_b + b：a = {a:.5g}" + (f" ± {da:.2g}" if np.isfinite(da) else "")
+                     + f"，b = {b:+.5g} V（{int(used.sum())} 點" + ("，兩點只能剛好連線、沒有誤差" if len(pts) == 2 else "")
+                     + "）",
+                     f"原點：V_b = 0 → V_t0 = {b:+.4g} V；V_t = 0 → V_b0 = {vb0:+.4g} V",
+                     "斜率的意義：中性線上 C_b·ΔV_b + C_t·ΔV_t = 0 → a = −C_b / C_t"]
+            if np.isfinite(dt):
+                head.append(f"→ C_t = C_b/(−a) = {Cb:.4g}/{-a:.4g} = {Ct:.4g} F/m²，頂部介電層（{cal_t.get('material') or '自訂'}，"
+                            f"ε_r = {cal_t['eps_r']:g}）厚度 d_t = ε₀ε_r/C_t = {dt:.4g} nm")
+            else:
+                head.append("斜率不是負的：兩個閘極的極性設定可能相反（或另一閘極電壓填反了），沒辦法反推厚度")
+            if len(pts) >= 4:
+                o = np.argsort(xb)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    segs = np.diff(yt[o]) / np.diff(xb[o])
+                head.append("相鄰兩點的斜率（看中性線有沒有彎）：" + "、".join(f"{s_:.3g}" for s_ in segs if np.isfinite(s_)))
+            cards += [("斜率", f"{a:.4g}"), ("V_t0", f"{b:+.4g} V"), ("V_b0", f"{vb0:+.4g} V")]
+            if np.isfinite(dt):
+                cards.append((f"{cal_t.get('material') or '頂部'} 厚度", f"{dt:.4g} nm"))
+            rids = ",".join(str(q[4]) for q in pts)
+            src = f"R vs Vg 多筆中性點 run {rids}"
+            kw = {"d_nm": round(dt, 2)} if np.isfinite(dt) else {}
+            actions.append(("V₀、厚度一起校正",
+                            lambda app, nb=nb, nt=nt, kw=kw, v1=round(vb0, 4), v2=round(b, 4), s=src:
+                            app.calibrate_gates({nb: {"V0": v1}, nt: dict(kw, V0=v2)}, src=s)))
+            if np.isfinite(dt):
+                actions.append((f"只改厚度 {dt:.3g} nm",
+                                lambda app, n=nt, d=round(dt, 2), s=src: app.calibrate_gates({n: {"d_nm": d}}, src=s)))
+            export["cnp_line_from_runs"] = (["slope", "d_slope", "Vt0 (V)", "Vb0 (V)", "d_top (nm)"],
+                                            [[a, da, b, vb0, dt]])
+    else:
+        ax2.text(0.5, 0.5, "要 ≥ 2 筆有中性點、\n也知道另一閘極電壓\n（名稱裡的 BG=20V，或在逐筆設定表填）",
+                 ha="center", va="center", transform=ax2.transAxes, fontsize=9, color="0.4")
+        ax2.set_axis_off()
+        head.append("還不能畫中性線：要 ≥ 2 筆同時有中性點和另一閘極的固定電壓")
+    return Result(text="\n".join(head + lines + notes), cards=cards, actions=actions, export=export,
+                  hint="另一個閘極的電壓：名稱裡有 BG=20V、TG=-3V 這種就自動讀；沒有的話在參數區下面的逐筆設定表填")
+
+
+@analysis("2D", "R vs Vg（電阻）", group=GROUP, icon="Ω", order=210, multi=True, item_defaults=_other_defaults,
           modes=("current_bias", "voltage_bias"), conditions=COND, family="resistance", params=[
     P("r0_pct", "R₀ 擬合範圍：|偏壓| ≤ 最大偏壓的 (%)", 5.0,
       tip="零偏壓附近的線性斜率（施加電流 → |I|；施加電壓 V_ds → |V|）"),
@@ -212,9 +388,15 @@ def ic_vs_gate(fig, items, p):
     P("ratio", "另外畫 R₀ / R_N", True),
     P("x0", X0_PARAM_LABEL, ""),
     *gate_x_params(),
+    P("other_v", "另一個閘極的固定電壓（V，這一筆）", "", per_item=True,
+      tip="選好幾筆時用：每筆的另一個閘極固定在不同電壓 → 中性點 V₀ 對它畫出來就是電荷中性線（斜率 → 頂部厚度）。"
+          "空白 = 從名稱讀（例如 BG=20V、TG_10=-3V）"),
 ], help="每個閘極電壓的零偏壓電阻 R₀ 與高偏壓電阻 R_N（場效應），自動找電荷中性點（R₀ 最大）。施加電流（I→V）或施加電壓（V_ds→I，"
-        "2 點 FET 的 Vds × Vg map）都可以：施加電壓時 R = 1 /（dI/dV 的斜率）。")
+        "2 點 FET 的 Vds × Vg map）都可以：施加電壓時 R = 1 /（dI/dV 的斜率）。"
+        "選好幾筆（另一個閘極固定在不同電壓）→ 中性點對另一閘極畫出電荷中性線，不用雙閘極掃描也能得到斜率與頂部厚度。")
 def resistance_vs_gate(fig, items, p):
+    if len(items) > 1:
+        return resistance_multi(fig, items, p)
     it = items[0]
     v0 = load_view(it, manual=p.get("x0"))
     v = convert_view(v0, p, it.info.exp_name)

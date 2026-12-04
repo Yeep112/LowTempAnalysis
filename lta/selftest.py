@@ -184,13 +184,25 @@ def make_db(path, seed=0):
                [("appl_BG", "V", []), ("appl_TG", "V", []), ("meas_voltage_K2", "V", ["appl_BG", "appl_TG"]),
                 ("meas_voltage_Lockin1", "V", ["appl_BG", "appl_TG"])],
                ["appl_BG", "appl_TG", "meas_voltage_K2", "meas_voltage_Lockin1"], dual_rows)
+    # 2D：R vs TG，底部閘極固定在 −20 / 0 / +20 V（名稱裡的 BG_26=…V）→ 中性點連成電荷中性線（斜率 −0.23）
+    gate_bg = []
+    for gb in (-20, 0, 20):
+        rows = []
+        for gt in np.linspace(-10, 10, 41):
+            r = 800 + 3000 / (1 + ((gt - (-0.23 * gb - 0.4)) / 1.0) ** 2)
+            for i in np.linspace(-1e-7, 1e-7, 21):
+                rows.append((gt, i, r * i + rng.normal(0, 2e-6)))
+        gate_bg.append(add("IV vs TG", f"IV_vs_TG_{CONTACTS}, BG_26={gb}V, T_1.6K",
+                           [("appl_TG", "V", []), ("appl_current", "A", []),
+                            ("meas_voltage_K2", "V", ["appl_TG", "appl_current"])],
+                           ["appl_TG", "appl_current", "meas_voltage_K2"], rows))
     con.commit()
     con.close()
     with open(os.path.join(os.path.dirname(os.path.abspath(path)), "接線表.csv"), "w", encoding="utf-8-sig") as f:
         f.write("pad_a,pad_b,length_um,width_um\n")
         f.writelines(f"{a},{b},{L},2\n" for (a, b), L in zip(TLM_PADS, TLM_L))
     return dict(iv=iv_runs, vi=[vi], map=[by], gate=[gate], map2=[by, by2], fet=fet_runs, vmap=[vmap],
-                tlm=tlm_runs, dual=[dual])
+                tlm=tlm_runs, dual=[dual], gate_bg=gate_bg)
 
 
 TLM_PADS = [(37, 38), (38, 13), (13, 11), (11, 3)]
@@ -863,6 +875,135 @@ def check_cnp_line():
         lt = G.log_text(g)
         assert "厚度 d" in lt and "V₀" in lt and lt.index("R vs Vg") < lt.index("斜率反推"), lt
         return f"斜率 {f['a']:.4f}（真值 {a_true:.4f}）→ hBN {dt:.1f} nm（真值 {d_true} nm）"
+    finally:
+        G.apply(old)
+
+
+def check_cnp_shapes():
+    """中性線彎曲（二次曲線、兩段直線）、R(D) 對稱找 D = 0、R vs Vg 多筆 → 中性線斜率。只用假資料。"""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.backend_bases import MouseEvent
+    from .core import gatecal as G
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    from .analysis2d import cnp_line as CL
+    from .analysis2d import gate as GT
+    rng = np.random.default_rng(7)
+    old = dict(G.GATE_CAL)
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    try:
+        G.apply({"appl_BG": dict(material="SiO₂", eps_r=3.9, d_nm=280, V0=0.0),
+                 "appl_TG": dict(material="hBN", eps_r=3.5, d_nm=30, V0=0.0)})
+        vb = np.linspace(-20, 20, 81)
+        vt = np.linspace(-15, 15, 241)
+        B2, T2 = np.meshgrid(vb, vt, indexing="ij")
+
+        def mk(line, hfun=lambda x: 100 + 0 * x):
+            return (40 + hfun(B2) / (1 + ((T2 - line(B2)) / 0.8) ** 2)) * 1e-6 + rng.normal(0, 3e-6, B2.shape)
+
+        class It:
+            def __init__(self, Z):
+                self.m = M.Map2D(M.Axis("appl_BG", "V", B2), M.Axis("appl_TG", "V", T2), M.Axis("V", "V", Z), "generic")
+                self.info = type("I", (), dict(exp_name="IV, I=4e-8, BG_26, TG_10"))()
+                self.run_id, self.label, self.color, self.T = 1, "run 1", "C0", 0.04
+
+            def map2d(self):
+                return self.m
+        xs = np.linspace(-18, 18, 9)
+        # 二次曲線：直線擬合差很多、二次曲線要貼合；局部斜率 = 2c·V_b + b
+        quad = (lambda x: 0.006 * x ** 2 - 0.23 * x - 0.45)
+        f = CL.ridge_fit(B2, T2, mk(quad))
+        m1, m2 = CL.fit_model(f, CL.MODELS[0]), CL.fit_model(f, CL.MODELS[1])
+        e1, e2 = np.max(np.abs(m1["fn"](xs) - quad(xs))), np.max(np.abs(m2["fn"](xs) - quad(xs)))
+        assert e2 < 0.05 and e1 > 0.5, (e1, e2)
+        assert abs(float(m2["dfn"](10.0)) - (0.12 - 0.23)) < 0.01, m2["dfn"](10.0)
+        assert abs(CL.model_roots(m2, (-20, 20)) - (-1.875)) < 0.1, CL.model_roots(m2, (-20, 20))   # 0.006x²−0.23x−0.45 = 0
+        # 兩段直線：轉折點、兩邊斜率
+        hinge = (lambda x: -0.3 * x + 0.15 * np.maximum(0, x - 4) - 0.5)
+        f = CL.ridge_fit(B2, T2, mk(hinge))
+        mh = CL.fit_model(f, CL.MODELS[2])
+        assert abs(mh["xb"] - 4) < 1.0 and abs(mh["coef"][1] + 0.3) < 0.02 and abs(mh["coef"][2] - 0.15) < 0.03, mh["text"]
+        cx, sl = CL.local_slopes(f["x"][mh["used"]], f["y"][mh["used"]])
+        assert np.median(sl[cx < 0]) < -0.27 and np.median(sl[cx > 10]) > -0.18, sl
+        # R(D) 對稱：高度以 V_b = 5 V 為中心（不在兩截距中點、比脊線最低的格點準）；平的 → 不可靠
+        line = (lambda x: -0.23 * x - 0.45)
+        for hf in ((lambda x: 60 + 60 * ((x - 5) / 12) ** 2), (lambda x: 150 - 60 * ((x - 5) / 12) ** 2)):
+            f = CL.ridge_fit(B2, T2, mk(line, hf))
+            sc = CL.symmetric_center(f["x"][f["used"]], f["h"][f["used"]])
+            assert sc["ok"] and abs(sc["x0"] - 5) < 0.6, sc
+        f = CL.ridge_fit(B2, T2, mk(line))
+        assert not CL.symmetric_center(f["x"][f["used"]], f["h"][f["used"]])["ok"]
+        f = CL.ridge_fit(B2, T2, mk(line, lambda x: 60 + 3 * x))
+        assert not CL.symmetric_center(f["x"][f["used"]], f["h"][f["used"]])["ok"], "單調的高度不該有對稱中心"
+        # 整個功能：二次曲線 + 自動 D = 0（R(D) 對稱）+ 右邊多一張局部斜率；星號沿著曲線拖
+        a = reg["雙閘極：電荷中性線的原點與斜率"]
+        fig = Figure(figsize=(10, 6), layout="constrained")
+        FigureCanvasAgg(fig)
+        res = CL.cnp_line(fig, [It(mk(quad, lambda x: 60 + 60 * ((x - 5) / 12) ** 2))], dict(defaults_for(a), model=CL.MODELS[1]))
+        fig.canvas.draw()
+        assert len(fig.axes) >= 5 and any("局部斜率" in ax_.get_title() for ax_ in fig.axes), [x.get_title() for x in fig.axes]
+        assert "R(D) 對稱" in res.text and "二次曲線" in res.text, res.text
+        d0 = dict(res.cards)["D = 0"]
+        assert abs(float(d0.strip("()V ").split(",")[0]) - 5) < 0.6, d0
+        ax_m = fig.axes[0]
+        star = next(ln for ln in ax_m.lines if ln.get_marker() == "*")
+        x0_, y0_ = star.get_xdata()[0], star.get_ydata()[0]
+        req = {}
+        res.on_click.request_params = lambda d, msg="": req.update(d)
+        px, py = ax_m.transData.transform((x0_, y0_))
+        tx, ty = ax_m.transData.transform((x0_ - 10, y0_ + 2))
+        for nm, (xx_, yy_) in (("button_press_event", (px, py)), ("motion_notify_event", (tx, ty)),
+                               ("button_release_event", (tx, ty))):
+            res.on_click(MouseEvent(nm, fig.canvas, xx_, yy_, button=1))
+        xn = star.get_xdata()[0]
+        assert abs(float(req["d0_vb"]) - (x0_ - 10)) < 0.3 and abs(star.get_ydata()[0] - quad(xn)) < 0.05, (req, xn)
+        res2 = CL.cnp_line(Figure(), [It(mk(line))], dict(defaults_for(a), d0_method=CL.D0_METHODS[3]))
+        assert "兩個截距的中點" in res2.text, res2.text
+        # R vs Vg 多筆：每筆底部閘極固定在不同電壓 → 中性點對 V_b 的斜率 = 中性線斜率 → 頂部厚度
+        a_true, b_true = -0.2134, -0.45
+        d_true = G.EPS0 * 3.5 / (G.capacitance(G.get("appl_BG")) / -a_true) * 1e9
+
+        class R1:
+            def __init__(self, rid, vbv, named=True):
+                t = np.linspace(-8, 8, 161)
+                cur = np.linspace(-1e-7, 1e-7, 41)
+                T, I = np.meshgrid(t, cur, indexing="ij")
+                R = 1e3 + 8e3 / (1 + ((T - (a_true * vbv + b_true)) / 0.5) ** 2)
+                self.m = M.Map2D(M.Axis("appl_TG", "V", T), M.Axis("I", "A", I), M.Axis("V", "V", R * I), "current_bias")
+                nm_ = "IV, I+_1, V+_2, V-_3, I-_4" + (f", BG={vbv:g}V" if named else "") + ", T_1.6K"
+                self.info = type("I", (), dict(exp_name=nm_, condition="gate"))()
+                self.run_id, self.label, self.color, self.T = rid, f"run {rid}", "C1", 1.6
+
+            def map2d(self):
+                return self.m
+        ar = reg["R vs Vg（電阻）"]
+        assert ar.multi and any(q.key == "other_v" for q in ar.per_item_params)
+        items = [R1(10 + k, v_) for k, v_ in enumerate((-20, -10, 0, 10, 20))]
+        assert GT._other_defaults(items, {})[10]["other_v"] == "-20"
+        fig = Figure()
+        res = GT.resistance_vs_gate(fig, items, defaults_for(ar))
+        cards = dict(res.cards)
+        assert abs(float(cards["斜率"]) - a_true) < 0.005 and abs(float(cards["V_t0"].split()[0]) - b_true) < 0.05, cards
+        assert abs(float(cards["hBN 厚度"].split()[0]) - d_true) < 1.5, (cards, d_true)
+        got = {}
+
+        class App:
+            def calibrate_gates(self, changes, dual=None, replot=True, msg="", src=""):
+                got.update(changes)
+                got["src"] = src
+        res.actions[0][1](App())
+        assert abs(got["appl_TG"]["d_nm"] - d_true) < 1.5 and "多筆中性點" in got["src"], got
+        items2 = [R1(20 + k, v_, named=False) for k, v_ in enumerate((-15, 0, 15))]   # 名稱沒有 → 逐筆設定表填
+        res = GT.resistance_vs_gate(Figure(), items2, defaults_for(ar))
+        assert "斜率" not in dict(res.cards) and "逐筆設定表" in res.text, res.text
+        p = dict(defaults_for(ar), other_v={20: "-15", 21: "0", 22: "15"})
+        res = GT.resistance_vs_gate(Figure(), items2, p)
+        assert abs(float(dict(res.cards)["斜率"]) - a_true) < 0.01, res.cards
+        res = GT.resistance_vs_gate(Figure(), items[:1], defaults_for(ar))           # 一筆：跟以前一樣
+        assert "中性點 V₀" in dict(res.cards) and len(res.actions) == 1, res.cards
+        return (f"二次曲線誤差 {e2:.3f} V（直線 {e1:.2f} V）、轉折點 {mh['xb']:.2f} V（真值 4）、"
+                f"R vs Vg 5 筆斜率 {float(cards['斜率']):.4f}（真值 {a_true}）")
     finally:
         G.apply(old)
 
@@ -1763,6 +1904,7 @@ def main(gui=True, log=print):
         rep.check("閘極換算：n、μ、量子電容、雙閘極 D、中性點", check_gate_conversion)
         rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
+        rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

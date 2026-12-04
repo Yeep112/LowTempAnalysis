@@ -81,6 +81,7 @@ def main(out_dir, size="1366x768", scale=None):
                 ("2D:field", runs["map"], "切換電流 Ic vs B（磁場）", "2D_磁場_切換電流_門檻檢查"),
                 ("2D:field", runs.get("map2") or runs["map"], "多筆 Ic(B) 疊圖（干涉圖案比較）", "2D_磁場_多筆Ic疊圖"),
                 ("2D:gate", runs["gate"], "Ic vs Vg（切換電流）", "2D_電場_Ic"),
+                ("2D:gate", runs.get("gate_bg") or runs["gate"], "R vs Vg（電阻）", "2D_電場_R多筆中性線"),
                 ("1D", runs["fet"], "微分 dV/dI · dI/dV", "2點_1D_dIdVg"),
                 ("2D:gate", runs["vmap"], "閘極微分 dZ/dV_g（色圖 + 切線）", "2點_閘極微分"),
                 ("2D:gate", runs["vmap"], "3D 瀑布圖（每條掃描一條線）", "2點_3D瀑布圖"),
