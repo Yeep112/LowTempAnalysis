@@ -333,7 +333,7 @@ def resistance_multi(fig, items, p):
     ax.legend(fontsize=7)
     ax.set_title(f"{len(items)} 筆 R vs Vg（★ = 中性點）", fontsize=9)
     head = [f"{len(items)} 筆 R vs Vg：每筆找中性點 V₀（R₀ 最大），對另一個閘極的固定電壓畫出來 → 電荷中性線"]
-    cards, actions = [("筆數", f"{len(items)}（{len(pts)} 筆可用）")], []
+    cards, actions = [("筆數", f"{len(items)}" if len(pts) == len(items) else f"{len(pts)}/{len(items)} 可用")], []
     export = {"cnp_vs_other_gate": (["run", "other gate (V)", "CNP V0 (V)", "R_CNP peak (Ohm)"], rows)}
     if len(swept_names) > 1:
         notes.append("⚠ 選的 run 掃的閘極不一樣（" + "、".join(sorted(swept_names)) + "）：只用和第一筆相同的")
@@ -438,11 +438,11 @@ def resistance_multi(fig, items, p):
             src = f"R vs Vg 多筆中性點 run {rids}" + ("（D = 0：R_CNP 對稱）" if d0 is not None else "")
             kw = {"d_nm": round(dt, 2)} if np.isfinite(dt) else {}
             dual = (nb, nt, round(d0[0], 4), round(d0[1], 4), src) if d0 is not None else None
-            actions.append(("V₀、厚度、D = 0 一起校正" if d0 is not None else "V₀、厚度一起校正",
+            actions.append(("校正 V₀、厚度、D=0" if d0 is not None else "校正 V₀、厚度",
                             lambda app, nb=nb, nt=nt, kw=kw, v1=round(vb0, 4), v2=round(b, 4), s=src, du=dual:
                             app.calibrate_gates({nb: {"V0": v1}, nt: dict(kw, V0=v2)}, dual=du, src=s)))
             if np.isfinite(dt):
-                actions.append((f"只改厚度 {dt:.3g} nm",
+                actions.append((f"只改厚度 {dt:.3g}",
                                 lambda app, n=nt, d=round(dt, 2), s=src: app.calibrate_gates({n: {"d_nm": d}}, src=s)))
             export["cnp_line_from_runs"] = (["slope", "d_slope", "Vt0 (V)", "Vb0 (V)", "d_top (nm)", "D0_Vb (V)", "D0_Vt (V)"],
                                             [[a, da, b, vb0, dt, d0[0] if d0 else np.nan, d0[1] if d0 else np.nan]])
