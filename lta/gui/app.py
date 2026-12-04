@@ -9810,9 +9810,10 @@ class App:
         tk.Label(body, text=f"解析度：{int(self.settings.get('dpi', 300))} dpi（在 ⚙ 設定 → 資料與輸出 修改）",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=6, column=0, columnspan=5, sticky="w", pady=(8, 0))
         rem_var = tk.BooleanVar(value=bool(self.gui_settings.get("save_ranges", True)))
-        ttk.Checkbutton(body, text="存圖時記住座標範圍：之後重存同一張圖（同一個功能、同樣的 run）自動用那個範圍",
-                        variable=rem_var).grid(row=7, column=0, columnspan=5, sticky="w", pady=(8, 0))
-        tk.Label(body, text="（例如用放大鏡框好一段存圖，下次打開同一張圖按存圖不用重新框；畫面上自己縮放過就用現在看到的）",
+        ttk.Checkbutton(body, text="存圖時記住座標範圍", variable=rem_var).grid(row=7, column=0, columnspan=5, sticky="w",
+                                                                         pady=(8, 0))
+        tk.Label(body, text="（同一張圖 = 同一個功能、同樣的 run：用放大鏡框好一段存圖，下次再存自動用那一段；"
+                            "畫面上自己縮放過就用現在看到的）",
                  bg=T.CARD, fg=T.FAINT, font=T.font(9), wraplength=T.px(460), justify="left").grid(
             row=8, column=0, columnspan=5, sticky="w", padx=(18, 0))
 
