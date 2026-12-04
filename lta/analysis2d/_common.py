@@ -49,6 +49,35 @@ def is_slope_method(method):
     return str(method or "").startswith("斜率")
 
 
+BG_SUB_LABEL = "扣掉背景 V = R·I 再用門檻判斷（超導段有電阻時）"
+BG_SUB_TIP = ("每一列（每個方向）用低電流（0 ~ ¼ 個切換電流）的 V–I 斜率當背景電阻 R，扣掉 R·I 之後超導段 ≈ 平的，"
+              "門檻就只會在真正切換的地方被超過。")
+BG_HIDE_TIP = ("\n覺得不準：取消勾選就回到原本的判斷。不想再看到這個選項：在選項上按右鍵 →「隱藏這個選項」"
+               "（所有分析頁一起隱藏、當作不扣；參數區最下面可以再恢復）。")
+
+
+def bg_sub_param(b0=False, active=None, needs="判斷方式選「電壓門檻」", tip=""):
+    """「扣掉背景 V = R·I」選項（每一頁都用同一個 key bg_sub，結果才會和 Ic vs B 頁一致）。
+    b0=True：這一頁只有找 B₀ 時用到門檻（色圖、切線、疊圖），勾「以切換電流最大處為慢軸原點」才有作用。
+    hideable：使用者右鍵隱藏後，所有頁都不顯示、計算時當作不扣。"""
+    from ..core.registry import P
+    if b0:
+        return P("bg_sub", "找 B₀ 時扣掉背景 V = R·I（同 Ic vs B 頁）", False, conditions=("field",),
+                 hideable=True, active=lambda p: bool(p.get("shift")) and not str(p.get("x0", "") or "").strip(),
+                 needs="勾「以切換電流最大處為慢軸原點」且 X 軸平移空白",
+                 tip="找 B₀（切換電流最大處）用電壓門檻；超導段有電阻（背景電壓）時門檻會提早被超過，B₀ 會找偏。\n"
+                     + BG_SUB_TIP + tip + BG_HIDE_TIP)
+    return P("bg_sub", BG_SUB_LABEL, False, hideable=True,
+             active=active or (lambda p: not is_slope_method(p.get("ic_method"))), needs=needs,
+             tip=BG_SUB_TIP + tip + BG_HIDE_TIP)
+
+
+def bg_on(p):
+    """這次計算要不要扣背景（使用者隱藏了選項就一律不扣）。"""
+    from ..core.registry import HIDDEN_PARAMS
+    return bool(p.get("bg_sub")) and "bg_sub" not in HIDDEN_PARAMS
+
+
 def slope_change_current(I_row, V_row, smooth=0, mode="increase", window=None, min_snr=0.0):
     """不用門檻的切換電流：只看 I > 0，dV/dI 變化最大（d²V/dI² 最大）的位置。
     · 同一個電流值有好幾點（來回掃、0 附近四捨五入）先平均，避免 dI = 0
@@ -351,7 +380,8 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
             origin, Ic_peak, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV,
                                          method=method, smooth=smooth, window=window, info=info, bg=bg)
             ps, us = si_scale(m.slow.values, m.slow.unit)
-            how = "，斜率法" if info.get("how", "").startswith("斜率") else ""
+            how = ("，斜率法" if info.get("how", "").startswith("斜率") else
+                   "，扣背景" if "扣背景" in info.get("how", "") else "")
             note = f"{m.slow.sym[0]}₀ = {origin / ps:.4f} {us}（Ic+ max {fmt_current(Ic_peak)}{how}）"
             if info.get("why"):
                 note += f"\n　↳ 找 B₀：{info['why']} → 自動改用「斜率變化最大」（不用門檻）"

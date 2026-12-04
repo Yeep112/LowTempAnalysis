@@ -6,7 +6,8 @@ import numpy as np
 from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OLD, D_ORDERS, load_view, derivative_view,
-                      color_limits, map_with_cut, gate_x_params, gate_arrays, convert_view, gate_cards)
+                      color_limits, map_with_cut, gate_x_params, gate_arrays, convert_view, gate_cards,
+                      bg_sub_param, bg_on)
 
 COMMON = [
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",)),
@@ -31,6 +32,7 @@ COMMON = [
       active=lambda p: p.get("cut") and not float(p.get("offset") or 0), needs="勾「顯示切線面板」且間距是 0"),
     P("curve_offsets", "右邊切線逐條平移（逗號分開，依加入順序；空白 = 等距）", "",
       active=lambda p: p.get("cut"), needs="勾「顯示切線面板」"),
+    bg_sub_param(b0=True),               # 放最後（進階設定）；不準可以右鍵隱藏
 ]
 
 
@@ -54,7 +56,7 @@ def _sym_ylim(fig, p):
           help="左鍵點色圖 → 右邊加一條該位置的切線；在切線上按右鍵刪除那一條，空白處按右鍵全部清除。")
 def value_map(fig, items, p):
     it = items[0]
-    v = convert_view(load_view(it, p["shift"], p["b0_thr"], p.get("x0")), p, it.info.exp_name)
+    v = convert_view(load_view(it, p["shift"], p["b0_thr"], p.get("x0"), bg=bg_on(p)), p, it.info.exp_name)
     on_click = map_with_cut(fig, v.S, v.F, v.Z, (v.s_label, v.f_label, v.z_label), p["cmap"],
                             color_limits(v.Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}", origin_line=bool(v.origin),
@@ -80,7 +82,7 @@ DERIV_TAIL = [
 
 def _deriv_map(fig, items, p, axis, order):
     it = items[0]
-    v = load_view(it, p.get("shift", False), p.get("b0_thr", 0.5), p.get("x0"))
+    v = load_view(it, p.get("shift", False), p.get("b0_thr", 0.5), p.get("x0"), bg=bg_on(p))
     S, F, D, dlabel, _ = derivative_view(v, p.get("smooth", 0), p.get("edge_skip", 0), axis, order)
     S, F, s_label, f_label, gnote = gate_arrays(v, S, F, p.get("gate_x"), bool(p.get("gate_other")),
                                                 it.info.exp_name)                  # 先微分（對 V_g）再換軸

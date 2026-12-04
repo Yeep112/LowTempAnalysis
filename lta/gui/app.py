@@ -239,6 +239,9 @@ class App:
         self.run_labels = {}            # 這個資料庫自訂的圖例名稱：run_id -> 文字（所有圖都用）
         self._param_conds = None
         self.gui_settings = ST.load_settings()
+        from ..core import registry as _RG
+        _RG.HIDDEN_PARAMS.clear()                # 右鍵隱藏的選項（例如「扣背景」）：所有分析頁都不顯示、當作預設值
+        _RG.HIDDEN_PARAMS.update(self.gui_settings.get("hidden_params") or [])
         self.cache = RunCache(self._cache_budget())
         self._thumb_png = {}            # (run_id, 點數) -> 縮圖 PNG（背景算好的）
         self._thumb_busy = set()
@@ -4995,9 +4998,11 @@ class App:
         conds = self._active_conditions()
         general = self._general_hidden(a)
         # 建過的參數區留著：切回同一個功能（而且顯示條件一樣）時直接顯示，不用重建（Windows 上建下拉選單很慢）
+        from ..core import registry as _RG
         key = (store, self.probe, tuple(sorted(conds or ())), inline_tips, hidden,
                bool(self.gui_settings.get("help_open", not self._small_screen())), tuple(sorted(general)),
-               tuple(self._pin_list("pinned_params", store)), tuple(self._pin_list("demoted_params", store)))
+               tuple(self._pin_list("pinned_params", store)), tuple(self._pin_list("demoted_params", store)),
+               tuple(sorted(_RG.HIDDEN_PARAMS)))
         cache = self.__dict__.setdefault("_panel_cache", {})
         root = self._param_root
         for ent in cache.values():
@@ -5012,6 +5017,7 @@ class App:
             self.item_hint = ent.get("item_hint")
             self._fill_entry, self._fill_key = ent.get("fill") or (None, None)
             self._adv = ent.get("adv")
+            self._hidden_row = ent.get("hidden_row")
             if self._adv and self._adv.get("keys"):
                 self._apply_adv(a)
             self._hl_run, self._hl_orig = None, {}
@@ -5041,8 +5047,10 @@ class App:
         self._text_boxes = {}
         self._wrap_labels = []
         self._param_conds = conds
-        visible = [q for q in a.global_params
+        applies = [q for q in a.global_params
                    if not (q.conditions and conds and not (set(q.conditions) & conds)) and q.key not in general]
+        hidden_here = [q for q in applies if _RG.is_hidden(q)]          # 使用者右鍵隱藏的（例如「扣背景」）
+        visible = [q for q in applies if not _RG.is_hidden(q)]
         # 自訂：📌 釘到常用的永遠在最上面；收進進階的永遠在進階設定裡
         pins = [k for k in self._pin_list("pinned_params", store) if any(q.key == k for q in visible)]
         dems = set(self._pin_list("demoted_params", store)) - set(pins)
@@ -5139,6 +5147,17 @@ class App:
         self._adv = dict(store=store, keys=adv_keys, widgets=adv_widgets, hdr=hdr if adv_keys else None)
         if adv_keys:
             self._apply_adv(a)
+        self._hidden_row = None
+        if hidden_here:                                          # 最下面一行：隱藏了哪些選項、點一下恢復
+            names = "、".join(self._hide_name(q.key, q.label) for q in hidden_here)
+            hl = tk.Label(self.param_frame, text=f"🙈 已隱藏：{names} · 點這裡恢復", bg=T.CARD, fg=T.FAINT,
+                          font=T.font(8), cursor="hand2", anchor="w", justify="left", wraplength=T.px(380))
+            hl.grid(row=row, column=0, columnspan=2, sticky="w", pady=(8, 2))
+            hl.bind("<Button-1>", lambda e, ks=[q.key for q in hidden_here]: self.hide_params(ks, False))
+            Tooltip(hl, "這些選項是在右鍵選單「隱藏這個選項」藏起來的：所有分析頁一起隱藏、計算時當作沒勾。"
+                        "點一下恢復顯示（勾選狀態回到隱藏前）")
+            self._hidden_row = hl
+            row += 1
         if not a.params:
             tk.Label(self.param_frame, text="這個功能沒有參數", bg=T.CARD, fg=T.FAINT,
                      font=T.font(9)).grid(row=0, column=0, sticky="w")
@@ -5150,7 +5169,7 @@ class App:
             self._build_item_table(a, row)
         self.param_frame.columnconfigure(1, weight=1)
         cache[store] = dict(key=key, box=self.param_frame, widgets=self._param_widgets, text_boxes=self._text_boxes,
-                            adv=self._adv,
+                            adv=self._adv, hidden_row=self._hidden_row,
                             wrap=self._wrap_labels, item_tree=self.item_tree,
                             item_hint=getattr(self, "item_hint", None) if self.item_tree is not None else None,
                             fill=(self._fill_entry, self._fill_key))
@@ -5216,6 +5235,9 @@ class App:
             m.add_separator()
             m.add_command(label="恢復這個參數的預設值", command=lambda: self.set_params({key: q.default},
                                                                                 f"「{name}」恢復預設值"))
+        if q is not None and getattr(q, "hideable", False):
+            m.add_separator()
+            m.add_command(label="🙈 隱藏這個選項（所有分析頁一起；當作沒勾）", command=lambda: self.hide_params([key]))
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:
@@ -5224,6 +5246,38 @@ class App:
             except Exception:
                 pass
         return "break"
+
+    HIDE_NAMES = {"bg_sub": "扣背景 V − R·I"}
+
+    def _hide_name(self, key, label=""):
+        return self.HIDE_NAMES.get(key) or (label.split("（")[0][:14] if label else key)
+
+    def hide_params(self, keys, hide=True):
+        """右鍵「隱藏這個選項」（P(hideable=True)）：所有分析頁同一個 key 一起隱藏，計算時當作預設值（例如不扣背景）；
+        hide=False 恢復顯示（勾選狀態回到隱藏前）。存在設定裡，重開也記得。"""
+        from ..core import registry as _RG
+        keys = [keys] if isinstance(keys, str) else list(keys)
+        cur = set(self.gui_settings.get("hidden_params") or [])
+        cur = (cur | set(keys)) if hide else (cur - set(keys))
+        self.gui_settings["hidden_params"] = sorted(cur)
+        _RG.HIDDEN_PARAMS.clear()
+        _RG.HIDDEN_PARAMS.update(cur)
+        ST.save_settings(self.gui_settings)
+        self._build_params()
+        self._schedule_plot(50)
+        names = "、".join(self._hide_name(k) for k in keys)
+        if hide:
+            self.status(f"已隱藏「{names}」：所有分析頁都不顯示、計算時當作沒勾 · 要恢復：參數區最下面「🙈 已隱藏…」"
+                        "或 Ctrl+K 搜尋「隱藏」", "ok")
+        else:
+            self.status(f"已恢復顯示「{names}」（勾選狀態回到隱藏前）", "ok")
+
+    def restore_hidden(self):
+        hid = list(self.gui_settings.get("hidden_params") or [])
+        if not hid:
+            self.status("沒有隱藏的選項（在參數上按右鍵 →「隱藏這個選項」可以把不用的選項藏起來，例如「扣背景」）", "info")
+            return
+        self.hide_params(hid, False)
 
     def _adv_open(self, store):
         return bool((self.gui_settings.get("adv_open") or {}).get(store, False))
@@ -7325,8 +7379,11 @@ class App:
         vars_ = self.param_vars.get(a.store_key, {})
         saved = self.saved_params.get(a.store_key, {})
         p = {}
+        from ..core.registry import is_hidden
         for prm in glob:
-            if prm.key in vars_:
+            if is_hidden(prm):                       # 使用者隱藏的選項（例如「扣背景」）：當作預設值
+                p[prm.key] = prm.default
+            elif prm.key in vars_:
                 p[prm.key] = prm.parse(vars_[prm.key].get())
             elif prm.key in saved:
                 p[prm.key] = prm.parse(saved[prm.key])

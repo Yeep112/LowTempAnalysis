@@ -33,7 +33,7 @@ def image(png_bytes):
 
 # ---------------------------------------------------------------------------- 讀取
 def _param_rows(app, a):
-    from ..core.registry import group_params
+    from ..core.registry import group_params, is_hidden
     from .. import helptext as H
     glob, per = group_params(a)
     vars_ = app.param_vars.get(a.store_key, {})
@@ -43,6 +43,7 @@ def _param_rows(app, a):
         rows.append({"key": prm.key, "label": prm.label, "value": p.get(prm.key),
                      "choices": list(prm.choices) if prm.choices else None,
                      "type": prm.kind, "shown": prm.key in vars_, "active": prm.is_active(p),
+                     **({"hidden_by_user": True} if is_hidden(prm) else {}),
                      "tip": (prm.tip or H.tip(a.name, prm.key) or "")[:200]})
     for prm in per:
         rows.append({"key": prm.key, "label": prm.label, "per_run": True,
@@ -476,6 +477,10 @@ def t_set_params(ctx, args):
                 prm = by.get(k) or next((p for p in glob if p.label == k), None)
                 if prm is None:
                     errs.append(f"{k}：這個功能沒有這個參數")
+                    continue
+                from ..core.registry import is_hidden
+                if is_hidden(prm):
+                    errs.append(f"{k}：使用者隱藏了這個選項（計算時當作預設值）；要用的話請使用者先恢復顯示")
                     continue
                 var = vars_.get(prm.key)
                 if var is None:

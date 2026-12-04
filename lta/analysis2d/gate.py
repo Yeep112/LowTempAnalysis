@@ -11,7 +11,8 @@ import numpy as np
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows,
-                      switching_current, diode_axis, gate_x_params, gate_arrays, convert_view, gate_cards)
+                      switching_current, diode_axis, gate_x_params, gate_arrays, convert_view, gate_cards,
+                      subtract_background, bg_sub_param, bg_on)
 
 GROUP = "進階 · 電場"
 COND = ("gate",)
@@ -45,7 +46,12 @@ def ic_from_peaks(Fm, D, min_I=0.0, prominence=3.0):
     return out[0], out[1], out[2], out[3]
 
 
-def ic_from_threshold(I, V, thr_V):
+def ic_from_threshold(I, V, thr_V, bg=False):
+    """bg=True：每一列（每個方向）先扣掉低電流的背景 V = R·I 再用門檻（和 Ic vs B 頁同一個判斷）。"""
+    if bg:
+        Icp = np.array([switching_current(I[k], subtract_background(I[k], V[k]), thr_V) for k in range(len(I))])
+        Icn = -np.array([switching_current(-I[k], subtract_background(-I[k], -V[k]), thr_V) for k in range(len(I))])
+        return Icp, Icn
     Icp = np.array([switching_current(I[k], V[k], thr_V) for k in range(len(I))])
     Icn = -np.array([switching_current(-I[k], -V[k], thr_V) for k in range(len(I))])
     return Icp, Icn
@@ -159,6 +165,7 @@ def _ohm(x):
     P("cmap", "色盤", "magma", CMAPS),
     P("x0", X0_PARAM_LABEL, "", tip="例如電荷中性點；填 2.5 → X 軸變成 V − 2.5 V"),
     *gate_x_params(),
+    bg_sub_param(active=lambda p: p.get("method") == METHODS[1], needs="找 Ic 的方法選「電壓門檻」"),
 ], help="左：色圖與每個 Vg 找到的 Ic（點）；右：Ic+、|Ic−| 對閘極電壓（也可以換成載子濃度 n、化學勢 μ）。")
 def ic_vs_gate(fig, items, p):
     it = items[0]
@@ -174,7 +181,7 @@ def ic_vs_gate(fig, items, p):
         Fm = F_d * v.f_scale                                   # SI
         Icp, Icn, _, _ = ic_from_peaks(Fm, D_disp * d_scale, min_I, float(p["prominence"]))
     else:
-        Icp, Icn = ic_from_threshold(I, smooth_rows(V, p["smooth"]), float(p["thr_uV"]) * 1e-6)
+        Icp, Icn = ic_from_threshold(I, smooth_rows(V, p["smooth"]), float(p["thr_uV"]) * 1e-6, bg_on(p))
         if min_I > 0:
             Icp[Icp < min_I] = np.nan
             Icn[Icn > -min_I] = np.nan
@@ -210,7 +217,8 @@ def ic_vs_gate(fig, items, p):
 
     g, gu = _gate_text(v)
     lines = [f"run {it.run_id}  {it.info.mode_short}：{len(S)} 個閘極電壓，{g} = {S.min():.4g} ~ {S.max():.4g} {gu}",
-             f"方法：{p['method']}"] + ([v.note] if v.note else [])
+             f"方法：{p['method']}" + ("（已扣背景 V − R·I）" if p["method"] == METHODS[1] and bg_on(p) else "")] \
+        + ([v.note] if v.note else [])
     for name, arr in (("Ic+", Icp), ("|Ic−|", -Icn)):
         if np.isfinite(arr).any():
             kmax, kmin = int(np.nanargmax(arr)), int(np.nanargmin(arr))

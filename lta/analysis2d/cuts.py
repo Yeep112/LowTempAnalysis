@@ -7,7 +7,7 @@ import numpy as np
 from matplotlib import colormaps
 
 from ..core.registry import P, Result, analysis
-from ._common import X0_PARAM_LABEL, load_view
+from ._common import X0_PARAM_LABEL, load_view, bg_sub_param, bg_on
 
 
 # ---------------------------------------------------------------------------
@@ -195,10 +195,11 @@ def parse_positions(text):
     P("baseline_max_uA", "基線範圍上限 (μA)", 300.0),
     P("kink_threshold_mV", "離開基線門檻 (mV)", 0.05),
     P("bulk_threshold_mV", "bulk 門檻 (mV)", 1.2),
+    bg_sub_param(b0=True),
 ], help="notebook 第 26、27 格。")
 def position_cuts(fig, items, p):
     it = items[0]
-    v = load_view(it, p["shift"], manual=p.get("x0"))
+    v = load_view(it, p["shift"], manual=p.get("x0"), bg=bg_on(p))
     m = v.m
     I, V = m.fast.values, m.z.values                # SI
     S = v.s_axis

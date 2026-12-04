@@ -16,7 +16,7 @@ from ..core import stacking
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis
 from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit, ic_rows,
-                      is_slope_method, peak_center, to_float, pre_order)
+                      is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -57,8 +57,8 @@ def _label(fmt, it):
     return lab or (f"#{it.run_id} {gate}".strip() if gate else str(it.label))
 
 
-def _item_ic(it, p):
-    """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。"""
+def _item_ic(it, p, why=None):
+    """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。why（list）：門檻法判斷不了這筆時加上原因（背景電阻…）。"""
     m = it.map2d()
     if m.mode != "current_bias":
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，不能找切換電流")
@@ -66,8 +66,14 @@ def _item_ic(it, p):
     S = np.nanmean(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values
     side = p.get("side", SIDES[0])
     neg = side != SIDES[0]
+    zo = 1 if pre_order(m) == 1 else 0
+    bg = bg_on(p) and not is_slope_method(p.get("ic_method")) and not zo
     Icp, Icn = ic_rows(I, V, p.get("ic_method"), float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0), neg,
-                       int(p.get("ic_win") or 5), 1 if pre_order(m) == 1 else 0)
+                       int(p.get("ic_win") or 5), zo, bg)
+    if why is not None and not zo and not is_slope_method(p.get("ic_method")):
+        w = threshold_unusable(I, V, Icp, float(p.get("thr") or 0.5) * 1e-3, bg)
+        if w:
+            why.append((it.run_id, w))
     return np.asarray(S, float), Icp, Icn, m.slow
 
 
@@ -87,6 +93,7 @@ def _item_ic(it, p):
       active=lambda p: is_slope_method(p.get("ic_method")), needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
     P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, active=lambda p: is_slope_method(p.get("ic_method")),
       needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
+    bg_sub_param(tip="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     P("lo", "磁場範圍下限（顯示單位，空白 = 全部）", "", tip="Shift + 拖曳圖也可以選；擬合也只用這一段"),
     P("hi", "磁場範圍上限（顯示單位，空白 = 全部）", ""),
     P("stack_auto", "間距是 0 時自動等距（剛好不重疊）", True),
@@ -104,9 +111,9 @@ def ic_overlay(fig, items, p):
     m0 = items[0].map2d()
     ps, us = si_scale(m0.slow.values, m0.slow.unit)
     lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
-    data, notes = [], []
+    data, notes, whys = [], [], []
     for it in items:
-        S, Icp, Icn, ax_s = _item_ic(it, p)
+        S, Icp, Icn, ax_s = _item_ic(it, p, whys)
         if ax_s.unit != m0.slow.unit:
             notes.append(f"run {it.run_id} 慢軸單位是 {ax_s.unit}，和第一筆（{m0.slow.unit}）不同，照數字直接畫")
         x = S / ps
@@ -182,7 +189,20 @@ def ic_overlay(fig, items, p):
         ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0, markerscale=1.5)
     else:
         ax.legend(fontsize=8, markerscale=1.5)
-    lines = [f"判斷方式：{method}" + ("" if is_slope_method(method) else f"（門檻 {float(p.get('thr') or 0):g} mV）")]
+    bg = bg_on(p) and not is_slope_method(method)
+    lines = [f"判斷方式：{method}" + ("" if is_slope_method(method) else
+                                    f"（門檻 {float(p.get('thr') or 0):g} mV" + ("，已扣背景 V − R·I" if bg else "") + "）")]
+    actions = []
+    if whys:                                       # 門檻法判斷不了的筆（μV 訊號、超導段有背景電阻）→ 一鍵改法
+        from ..core.registry import HIDDEN_PARAMS
+        back = [r for r, w in whys if "背景電阻" in w]
+        lines.append(f"⚠ 門檻法判斷不了：" + "；".join(f"run {r}：{w}" for r, w in whys[:3])
+                     + (f" …（共 {len(whys)} 筆）" if len(whys) > 3 else ""))
+        if back and not bg and "bg_sub" not in HIDDEN_PARAMS:
+            actions.append(("扣掉背景再用門檻", lambda app: app.set_params(
+                {"bg_sub": True}, "多筆 Ic(B)：先扣掉低電流的背景 V = R·I 再用門檻（Ctrl+Z 復原）")))
+        actions.append(("改用斜率變化最大", lambda app: app.set_params(
+            {"ic_method": IC_METHODS[1]}, "多筆 Ic(B)：判斷方式改成「斜率變化最大」（Ctrl+Z 復原）")))
     for d, off in zip(data, offs):
         pk = np.nanmax(d["p"]) if np.isfinite(d["p"]).any() else np.nan
         nk = np.nanmax(d["n"]) if np.isfinite(d["n"]).any() else np.nan
@@ -209,7 +229,7 @@ def ic_overlay(fig, items, p):
         + "Shift + 拖曳：只看 / 只擬合一段磁場（Shift + 右鍵清除）"
     if len(items) == 1:
         hint = "多選幾筆 IV vs 磁場的 2D 資料（Ctrl / Shift + 點清單）就能疊在一起比較 · " + hint
-    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards,
+    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, actions=actions,
                   span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
                               step=step if not p.get("offset") else float(p["offset"]), base=0.0, raws=main))

@@ -7,7 +7,7 @@ from ..core.registry import P, Result, analysis
 from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, slope_change_current,
-                      subtract_background, background_fit)
+                      subtract_background, background_fit, bg_sub_param, bg_on)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
@@ -18,10 +18,7 @@ FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
     P("ic_method", "切換電流怎麼判斷", IC_METHODS[0], IC_METHODS, tip=IC_METHOD_TIP),
     P("thr", "切換門檻 |V − V(0)| (mV)", 0.5, active=lambda p: not is_slope_method(p.get("ic_method")),
       needs="判斷方式選「電壓門檻」"),
-    P("bg_sub", "扣掉背景 V = R·I 再用門檻判斷（超導段有電阻時）", False,
-      active=lambda p: not is_slope_method(p.get("ic_method")), needs="判斷方式選「電壓門檻」",
-      tip="每一列（每個方向）用低電流（0 ~ ¼ 個切換電流）的 V–I 斜率當背景電阻 R，扣掉 R·I 之後超導段 ≈ 平的，"
-          "門檻就只會在真正切換的地方被超過。右下的門檻檢查會畫扣掉背景後的曲線"),
+    bg_sub_param(tip="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True),
     P("x0", X0_PARAM_LABEL, ""),
     P("negative", "也算負向 Ic−", True),
@@ -55,7 +52,7 @@ def switching(fig, items, p):
     slope = is_slope_method(method)
     sm = int(p.get("ic_smooth") or 0)
     win = int(p.get("ic_win") or 5)
-    bg = bool(p.get("bg_sub")) and not slope
+    bg = bg_on(p) and not slope
     v = load_view(it, p["shift"], p["thr"], p.get("x0"), method=method, smooth=sm, window=win, bg=bg)
     m = v.m
     I, V = m.fast.values, m.z.values                       # SI
@@ -114,7 +111,8 @@ def switching(fig, items, p):
     if not slope and not zo:
         why = threshold_unusable(I, V, Icp, thr, bg)
         if why:                                            # 門檻法不適合這筆（μV 訊號、超導段有背景電阻）→ 一鍵改法
-            if "背景電阻" in why and not bg:
+            from ..core.registry import HIDDEN_PARAMS
+            if "背景電阻" in why and not bg and "bg_sub" not in HIDDEN_PARAMS:      # 使用者隱藏了扣背景就不推薦
                 lines.append(f"⚠ {why}：可以「扣掉背景 V = R·I 再用門檻」，或改用「斜率變化最大」（不用門檻）")
                 actions.append(("扣掉背景再用門檻", lambda app: app.set_params({"bg_sub": True},
                                                                          "切換電流：先扣掉低電流的背景 V = R·I 再用門檻（Ctrl+Z 復原）")))

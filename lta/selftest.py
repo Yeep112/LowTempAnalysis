@@ -1017,6 +1017,83 @@ def check_bg_and_iac():
     return f"扣背景後 Ic 誤差 {e1 * 1e9:.1f} nA（沒扣 {e0 * 1e9:.0f} nA）；lock-in 單邊電流標 I_ac"
 
 
+def check_bg_everywhere():
+    """「扣背景」在色圖（量測值 / 微分）、切線、多筆 Ic(B)、Ic vs Vg 也有，結果和 Ic vs B 頁一致；
+    使用者隱藏選項（registry.HIDDEN_PARAMS）後每一頁都當作不扣、也不再推薦。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _common as C
+    from .analysis2d import color_map as CM, cuts as CU, gate as GT, ic_overlay as IO, switching as SW
+    from .core import measurement as M
+    from .core import registry as RG
+    from .core.registry import defaults_for, load_analyses
+    rng = np.random.default_rng(7)
+    Bv = np.linspace(-800e-6, 800e-6, 81)
+    Iv = np.linspace(-220e-9, 220e-9, 201)
+    B2, I2 = np.meshgrid(Bv, Iv, indexing="ij")
+    Ic = 160e-9 * np.clip(1 - np.abs(B2 - 50e-6) / 900e-6, 0.05, None)
+    V = 5000 * I2 + np.sign(I2) * np.where(np.abs(I2) > Ic, 1e-3 + 2e4 * (np.abs(I2) - Ic), 0) \
+        + rng.normal(0, 0.3e-6, I2.shape)
+
+    class It:
+        def __init__(self, rid, VV=V):
+            self.m = M.Map2D(M.Axis("y_field", "T", B2), M.Axis("appl_current", "A", I2), M.Axis("meas_voltage_K2", "V", VV),
+                             "current_bias")
+            self.info = type("I", (), dict(exp_name=f"IV_I+_17, V+_16, BG_26={rid}V, By, T_50mk", mode_short="B⊥×I→V"))()
+            self.run_id, self.label, self.color, self.T = rid, f"run {rid}", "C0", 0.05
+
+        def map2d(self):
+            return self.m
+    an = {x.name: x for lst in load_analyses().values() for x in lst}
+    pages = ["色圖（量測值）+ 點擊切線", "色圖（微分 dZ/dF）+ 點擊切線", "指定位置切線 + 轉折點", "指定位置的 IV / dV/dI 疊圖",
+             "多筆 Ic(B) 疊圖（干涉圖案比較）", "Ic vs Vg（切換電流）", "切換電流 Ic vs B（磁場）"]
+    for name in pages:                                    # 同一個 key、同一個預設（不勾）、可以隱藏
+        q = next((q for q in an[name].params if q.key == "bg_sub"), None)
+        assert q is not None and q.default is False and q.hideable, name
+    # 色圖找 B₀：沒扣 → 門檻被背景先超過 → 自動改用斜率；扣了 → 門檻（扣背景），B₀ 都在 0.05 mT 附近
+    notes = {}
+    for bg in (False, True):
+        fig = Figure(figsize=(9, 6))
+        res = CM.value_map(fig, [It(9)], dict(defaults_for(an[pages[0]]), shift=True, bg_sub=bg, cut=False))
+        notes[bg] = res.text
+        num, unit = res.text.split("B₀ = ")[1].split()[:2] if "B₀ = " in res.text else ("nan", "μT")
+        b0 = float(num) * {"μT": 1e-6, "mT": 1e-3, "T": 1.0}.get(unit[:2].rstrip("（"), 1e-6)
+        assert abs(b0 - 50e-6) < 30e-6, (bg, res.text[:300])
+    assert "自動改用" in notes[False] and "扣背景" in notes[True] and "自動改用" not in notes[True], notes
+    res = CM.derivative_map(Figure(figsize=(9, 6)), [It(9)], dict(defaults_for(an[pages[1]]), shift=True, bg_sub=True, cut=False))
+    assert "扣背景" in res.text, res.text[:300]
+    CU.position_cuts(Figure(figsize=(9, 6)), [It(9)], dict(defaults_for(an[pages[2]]), bg_sub=True, fields="-0.5:0.5:0.25"))
+    # 多筆 Ic(B)：門檻法沒扣 → 推薦「扣掉背景再用門檻」；扣了 → Ic+ 最大 ≈ 160 nA、和 Ic vs B 頁一樣
+    po = dict(defaults_for(an[pages[4]]), ic_method=C.IC_METHODS[0], thr=0.5)
+    res = IO.ic_overlay(Figure(figsize=(9, 6)), [It(1), It(2)], po)
+    assert [t for t, _f in res.actions][:1] == ["扣掉背景再用門檻"], res.actions
+    res = IO.ic_overlay(Figure(figsize=(9, 6)), [It(1), It(2)], dict(po, bg_sub=True))
+    assert "已扣背景" in res.text and not res.actions, (res.text[:300], res.actions)
+    pk = float(res.text.split("Ic+ 最大 ")[1].split()[0])
+    rs = SW.switching(Figure(figsize=(9, 6)), [It(1)], dict(defaults_for(an[pages[6]]), shift=False, bg_sub=True, thr=0.5))
+    assert abs(pk - 160) < 5 and abs(float(dict(rs.cards)["Ic+ 最大"].split()[0]) - pk) < 1.5, (pk, rs.cards)
+    # Ic vs Vg 的門檻法也可以扣
+    p0, _ = GT.ic_from_threshold(I2, V, 0.5e-3)
+    p1, n1 = GT.ic_from_threshold(I2, V, 0.5e-3, True)
+    hi = Ic[:, 0] > 110e-9
+    assert np.nanmedian(np.abs(p1[hi] - Ic[hi, 0])) < 5e-9 < np.nanmedian(np.abs(p0[hi] - Ic[hi, 0])), "Ic vs Vg 扣背景"
+    assert np.nanmedian(np.abs(-n1[hi] - Ic[hi, 0])) < 5e-9
+    # 使用者隱藏「扣背景」：每一頁都當作不扣、也不推薦
+    old = set(RG.HIDDEN_PARAMS)
+    try:
+        RG.HIDDEN_PARAMS.add("bg_sub")
+        assert not C.bg_on({"bg_sub": True}) and RG.is_hidden(next(q for q in an[pages[0]].params if q.key == "bg_sub"))
+        res = CM.value_map(Figure(figsize=(9, 6)), [It(9)], dict(defaults_for(an[pages[0]]), shift=True, bg_sub=True, cut=False))
+        assert "自動改用" in res.text, res.text[:300]
+        res = IO.ic_overlay(Figure(figsize=(9, 6)), [It(1), It(2)], dict(po, bg_sub=True))
+        assert "已扣背景" not in res.text and "扣掉背景再用門檻" not in [t for t, _f in res.actions], res.actions
+        rs = SW.switching(Figure(figsize=(9, 6)), [It(1)], dict(defaults_for(an[pages[6]]), shift=False, bg_sub=True))
+        assert "扣掉背景再用門檻" not in [t for t, _f in rs.actions], rs.actions
+    finally:
+        RG.HIDDEN_PARAMS.clear()
+        RG.HIDDEN_PARAMS.update(old)
+    return f"7 頁同一個「扣背景」選項；多筆 Ic(B) 扣背景後 Ic+ 最大 {pk:g} nA（Ic vs B 頁一樣）；隱藏後全部當作不扣"
+
+
 def check_runfilter():
     """搜尋框的條件：BG=20、BG=-20..20、TG=..0、T=1..2、單位 mV / mK；不是條件的詞照舊當文字。"""
     from .core.runfilter import value_condition as vc
@@ -1944,6 +2021,25 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert first in app._adv["keys"], "收進進階的參數沒有在進階設定裡"
                 app._reset_pins(st)
                 assert not app._pin_list("pinned_params", st)
+            # 🙈 隱藏「扣背景」：右鍵隱藏 → 所有頁都不顯示、計算當作沒勾，最下面有「已隱藏 · 點這裡恢復」
+            hid_a = next((x for x in app.analyses.get(app.category, [])
+                          if any(q.hideable and not q.conditions for q in x.global_params)), None)
+            if hid_a is not None:
+                from .core import registry as _RGh
+                keep_h = list(app.gui_settings.get("hidden_params") or [])
+                app.current[app.category] = hid_a
+                app._build_params()
+                assert "bg_sub" in app._param_widgets, "扣背景選項沒有顯示"
+                app.hide_params(["bg_sub"])
+                assert "bg_sub" not in app._param_widgets and app._hidden_row is not None, "隱藏後還看得到"
+                assert app._params(per_item=False)["bg_sub"] is False and "bg_sub" in _RGh.HIDDEN_PARAMS
+                t_h = app._hidden_row.cget("text")
+                assert not isinstance(t_h, str) or "已隱藏" in t_h, t_h
+                app.restore_hidden()
+                assert "bg_sub" in app._param_widgets and app._hidden_row is None, "恢復後沒有回來"
+                app.gui_settings["hidden_params"] = keep_h
+                _RGh.HIDDEN_PARAMS.clear()
+                _RGh.HIDDEN_PARAMS.update(keep_h)
             app.current[app.category] = keep_a
             app._build_params()
             # 小螢幕：三列一次只展開一列（展開另一列時自動收起前一列）
@@ -2418,6 +2514,7 @@ def main(gui=True, log=print):
         rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)
         rep.check("找 B₀：門檻用不了時自動改用斜率法（μV 訊號、背景電阻）", check_b0_fallback)
         rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
+        rep.check("扣背景用在色圖 / 切線 / 多筆 Ic(B) / Ic vs Vg，可以隱藏", check_bg_everywhere)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
