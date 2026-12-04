@@ -49,7 +49,9 @@ def load(db_path):
                 runl[int(r)] = v
         except ValueError:
             pass
-    return {"symbols": symbols, "gate_roles": roles, "run_labels": runl, "gatecal": dict(per.get("__gatecal__") or {})}
+    gatecal = dict(glob.get("gatecal_default") or {})
+    gatecal.update(per.get("__gatecal__") or {})
+    return {"symbols": symbols, "gate_roles": roles, "run_labels": runl, "gatecal": gatecal}
 
 
 def apply(names):

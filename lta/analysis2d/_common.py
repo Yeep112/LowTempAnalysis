@@ -296,7 +296,7 @@ GATE_OTHER_TIP = ("例如掃 TG、名稱裡有 BG_26=20V：n 加上 C_BG(20 V �
 
 def gate_x_params():
     from ..core.registry import P
-    return [P("gate_x", "閘極軸顯示成", GATE_X[0], GATE_X, conditions=("gate",), tip=GATE_X_TIP),
+    return [P("gate_x", "閘極軸顯示成", GATE_X[0], GATE_X, conditions=("gate", "dualgate"), tip=GATE_X_TIP),
             P("gate_other", "n、D 加上名稱裡另一個閘極的固定電壓（例如 BG_26=20V）", False, conditions=("gate",),
               active=lambda p: str(p.get("gate_x") or GATE_X[0]) != GATE_X[0], needs="閘極軸選 n、μ 或 D",
               tip=GATE_OTHER_TIP)]
@@ -341,8 +341,9 @@ def gate_arrays(v, S, F, mode, other=False, name="", only_slow=False):
             continue
         Vg = to_si(np.asarray(out[k], float))
         cal = G.get(ax.name)
-        notes.append(G.describe(ax.name, cal))
-        sub = "" if len(gates) == 1 else ("_{b}" if G._side(ax.name) == "bottom" else "_{t}")
+        notes += G.formula_lines(ax.name, cal)
+        ma = G.mat_ascii(cal) or ("b" if G._side(ax.name) == "bottom" else "t")
+        sub = "" if len(gates) == 1 else f"_{{\\mathrm{{{ma}}}}}"
         n = G.density(Vg, cal)
         q_other = 0.0
         if other and len(gates) == 1:
@@ -350,7 +351,8 @@ def gate_arrays(v, S, F, mode, other=False, name="", only_slow=False):
             if hit:
                 cal_o = G.get(hit[0])
                 q_other = G.capacitance(cal_o) * (hit[1] - float(cal_o.get("V0") or 0.0))
-                notes.append(f"加上另一個閘極 {hit[0]} = {hit[1]:g} V：" + G.describe(hit[0], cal_o))
+                notes.append(f"加上另一個閘極 {hit[0]} = {hit[1]:g} V（名稱裡的固定值）：n += C_o·(V_o − V_o0)/e")
+                notes += G.formula_lines(hit[0], cal_o)
                 n = n + q_other / G.E
             else:
                 notes.append("名稱裡找不到另一個閘極的固定電壓（例如 BG_26=20V），只用掃的那個閘極")
@@ -370,10 +372,25 @@ def gate_arrays(v, S, F, mode, other=False, name="", only_slow=False):
             out[k] = D
             out[2 + k] = "$D$ (V/nm)"
     if mode == GATE_X[2]:
-        notes.append(f"μ = sgn(n)·ħv_F·√(π|n|)，v_F = {o['vF']:.3g} m/s" + ("，含量子電容" if o["qc"] else ""))
+        notes.append(G.mu_formula(o["vF"]) + ("；n 含量子電容" if o["qc"] else ""))
+    elif mode == GATE_X[3]:
+        notes.append("D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)] / (2ε₀)  [V/nm]")
     elif o["qc"] and mode == GATE_X[1]:
         notes.append("n 含石墨烯量子電容（e ΔV = e²n/C + μ）")
     return out[0], out[1], out[2], out[3], "\n".join(notes)
+
+
+def gate_cards(v, p):
+    """閘極軸有換算時的結果卡：每個閘極用的介電層（讓人一眼看到是用什麼算的）。"""
+    from ..core import gatecal as G
+    from ..core.measurement import is_gate, is_field
+    if not p or str(p.get("gate_x") or GATE_X[0]) == GATE_X[0]:
+        return []
+    out = []
+    for ax in (v.m.slow, v.m.fast):
+        if is_gate(ax.name, ax.unit) and not is_field(ax.name, ax.unit):
+            out.append((f"介電層 {ax.name}", G.short(ax.name)))
+    return out
 
 
 def convert_view(v, p, name="", only_slow=False):

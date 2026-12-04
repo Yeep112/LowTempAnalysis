@@ -594,14 +594,25 @@ def check_gate_conversion():
         Z = (2000 + 8000 / (1 + (nn / 1e16 / 0.3) ** 2)) * 4e-8
         md = M.Map2D(M.Axis("appl_BG", "V", B2), M.Axis("appl_TG", "V", T2), M.Axis("V", "V", Z), "generic")
         itd = It(md, "IV, I=4e-8, BG_26, TG_10, T_40mk", ["appl_BG", "appl_TG"])
-        ad = reg["雙閘極 n–D 色圖（V_b × V_t → 載子濃度、位移場）"]
-        assert ad.accepts(type("I", (), dict(mode="generic", condition="gate", is_2d=True, setpoints=["appl_BG", "appl_TG"],
+        ad = reg["雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）"]
+        assert ad.accepts(type("I", (), dict(mode="generic", condition="dualgate", is_2d=True, setpoints=["appl_BG", "appl_TG"],
                                              units={"appl_BG": "V", "appl_TG": "V"}))())
         assert not ad.accepts(type("I", (), dict(mode="current_bias", condition="gate", is_2d=True,
                                                  setpoints=["appl_TG", "appl_current"],
                                                  units={"appl_TG": "V", "appl_current": "A"}))())
+        assert M.run_condition(["appl_BG", "appl_TG"], {"appl_BG": "V", "appl_TG": "V"}) == "dualgate"
+        assert M.run_condition(["appl_TG", "appl_current"], {"appl_TG": "V", "appl_current": "A"}) == "gate"
         fig = Figure()
-        res = DG.dual_gate_map(fig, [itd], defaults_for(ad))
+        res0 = DG.dual_gate_map(fig, [itd], defaults_for(ad))           # 預設 n_b – n_t（notebook 的 n_SiO2 – n_hBN）
+        assert "SiO2" in fig.axes[0].get_xlabel() and "hBN" in fig.axes[0].get_ylabel(), fig.axes[0].get_xlabel()
+        assert "C = ε₀·ε_r / d" in res0.text and "280 nm" in res0.text, res0.text[:400]
+        x0 = next(c for c in list(fig.axes[0].collections) + list(fig.axes[0].images)
+                  if getattr(c, "lta_grid", None) is not None).lta_grid[0]
+        nb_ = 8.854e-12 * 3.9 / 280e-9 / 1.602e-19 * (b + 2.09229) / 1e16
+        assert np.allclose(np.asarray(x0).ravel()[:len(b)] if np.ndim(x0) == 1 else np.asarray(x0)[:, 0], nb_,
+                           rtol=2e-3), "n_SiO2 和 notebook 不一樣"
+        fig = Figure()
+        res = DG.dual_gate_map(fig, [itd], dict(defaults_for(ad), coords=DG.COORDS[1], show_raw=True))
         grids = [c for ax in fig.axes for c in list(ax.collections) + list(ax.images) if getattr(c, "lta_grid", None)]
         assert any(len(g.lta_grid) == 5 for g in grids), "n–D 色圖要有 2D 滑鼠讀值"
         assert "R" in "".join(str(g.lta_grid[3]) for g in grids) and "÷ I" in res.text, res.text
@@ -669,7 +680,28 @@ def check_lockin():
     p_, n_ = C.ic_rows(m2.fast.values, m2.z.values, C.IC_METHODS[0], 5e-4, 0, True, None, 1)
     assert np.nanmax(np.abs(p_ - icb)) < 1.5e-9 and np.nanmax(np.abs(n_ - icb)) < 1.5e-9, (p_ - icb)
     assert PL.is_lockin("meas_voltage_Lockin1") and PL.is_lockin("meas_X_SR830") and not PL.is_lockin("meas_voltage_K2")
-    return "÷ 激發 → dV/dI、二次微分只再微分一次、Ic = dV/dI 峰"
+    # 同一筆有兩個量測通道（DC 的 K2、lock-in）：介面選的通道優先
+    from .core import registry as RG
+
+    class DS:
+        def __init__(self):
+            self.dependents = ["meas_voltage_K2", "meas_voltage_Lockin1"]
+            self.info = type("I", (), dict(T_K=0.04))()
+            self.run_id = 1
+
+        def curve(self, measured=None):
+            return measured or self.dependents[0]
+    old = list(RG.PREFERRED_MEASURED)
+    try:
+        it = RG.Item(DS(), "run 1", "C0")
+        assert it.measured is None and it.curve() == "meas_voltage_K2"
+        RG.PREFERRED_MEASURED[:] = ["meas_voltage_Lockin1"]
+        assert it.measured == "meas_voltage_Lockin1" and it.curve() == "meas_voltage_Lockin1"
+        RG.PREFERRED_MEASURED[:] = ["meas_voltage_X"]
+        assert it.measured is None
+    finally:
+        RG.PREFERRED_MEASURED[:] = old
+    return "÷ 激發 → dV/dI、二次微分只再微分一次、Ic = dV/dI 峰、量測通道可以選"
 
 
 def check_dynes_fulton():

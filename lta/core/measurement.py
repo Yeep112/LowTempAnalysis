@@ -54,7 +54,8 @@ _UNIT_SYMBOL = {"A": "I", "V": "V", "T": "B", "K": "T", "deg": "θ", "Hz": "f", 
 # ---------------------------------------------------------------------------
 CONDITIONS = {
     "field": dict(icon="", short="磁場", label="磁場 B"),
-    "gate":  dict(icon="⚡", short="電場", label="電場（閘極電壓 Vg）"),
+    "gate":  dict(icon="⚡", short="電場 × 電流", label="電場 × 電流（閘極電壓 Vg × I 或 V_ds）"),
+    "dualgate": dict(icon="⧉", short="電場 × 電場", label="電場 × 電場（雙閘極 V_bottom × V_top）"),
     "none":  dict(icon="○", short="無外加", label="無外加（只有溫度等）"),
 }
 
@@ -95,8 +96,12 @@ def axis_condition(name: str, unit: str):
 
 
 def run_condition(setpoints, units) -> str:
-    """一筆量測的外加條件：有磁場掃描軸 → field；有閘極掃描軸 → gate；都沒有 → none。"""
-    conds = {axis_condition(n, (units or {}).get(n, "")) for n in setpoints}
+    """一筆量測的外加條件：有磁場掃描軸 → field；兩個以上掃描軸是閘極 → dualgate（電場 × 電場）；
+    有一個閘極掃描軸 → gate（電場 × 電流 等）；都沒有 → none。"""
+    conds_l = [axis_condition(n, (units or {}).get(n, "")) for n in setpoints]
+    conds = set(conds_l)
+    if "field" not in conds and conds_l.count("gate") >= 2:
+        return "dualgate"
     if "field" in conds:
         return "field"
     if "gate" in conds:

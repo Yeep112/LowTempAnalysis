@@ -110,6 +110,47 @@ def describe(name, cal=None):
     return txt + ("（⚠ 預設值，請在「⚡ 閘極換算」填實際的介電層與 Dirac 點）" if cal.get("default") else "")
 
 
+def mat_ascii(cal):
+    """'SiO₂' → 'SiO2'（圖上下標用的 mathtext）。"""
+    m = str(cal.get("material") or "")
+    if not m or m == "自訂":
+        return ""
+    return m.translate(str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789"))
+
+
+def side_text(name):
+    return "底部閘極（基板背面）" if _side(name) == "bottom" else "頂部閘極（樣品正面）"
+
+
+def formula_lines(name, cal=None):
+    """給使用者看的計算方式（帶入實際的數字）：介電層、電容、n 的換算式。"""
+    cal = cal or get(name)
+    C = capacitance(cal)
+    k = C / E / 1e16                                     # 每伏特多少 10¹² cm⁻²
+    V0 = float(cal.get("V0") or 0.0)
+    mat = cal.get("material") or "自訂"
+    lines = [f"{name}：{side_text(name)}，介電層 {mat}，d = {cal['d_nm']:g} nm，ε_r = {cal['eps_r']:g}，V₀ = {V0:+g} V"
+             + ("　⚠ 預設值：請到「工具 → ⚡ 閘極換算」填這個樣品的實際值" if cal.get("default") else ""),
+             f"　C = ε₀·ε_r / d = 8.854×10⁻¹² × {cal['eps_r']:g} / ({cal['d_nm']:g}×10⁻⁹ m) = {C:.4g} F/m²"
+             f"（{C * 1e5:.4g} nF/cm²）",
+             f"　n = C·(V_g − V₀) / e = {k:.4g} × (V_g − ({V0:+g} V))  [10¹² cm⁻²]（e = 1.602×10⁻¹⁹ C）"]
+    return [t.replace("+-", "−").replace("(-", "(−") for t in lines]
+
+
+def mu_formula(vF=None):
+    vF = opts()["vF"] if vF is None else vF
+    k = HBAR * vF * np.sqrt(np.pi * 1e16) / E               # n = 1×10¹² cm⁻² 時的 μ
+    return (f"μ = sgn(n)·ħ·v_F·√(π|n|)（石墨烯 Dirac 能帶），v_F = {vF:.3g} m/s → "
+            f"μ = {k:.4g} eV × sgn(n)·√|n / 10¹² cm⁻²|")
+
+
+def short(name, cal=None):
+    """結果卡用：'SiO₂ 280 nm · V₀ −2.09 V'"""
+    cal = cal or get(name)
+    return (f"{cal.get('material') or '自訂'} {cal['d_nm']:g} nm · V₀ {float(cal.get('V0') or 0):+.3g} V"
+            + ("（預設）" if cal.get("default") else "")).replace("+-", "−").replace("-", "−")
+
+
 def apply(data):
     GATE_CAL.clear()
     GATE_CAL.update(data or {})

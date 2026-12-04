@@ -11,7 +11,7 @@ import numpy as np
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows,
-                      switching_current, diode_axis, gate_x_params, gate_arrays, convert_view)
+                      switching_current, diode_axis, gate_x_params, gate_arrays, convert_view, gate_cards)
 
 GROUP = "進階 · 電場"
 COND = ("gate",)
@@ -195,7 +195,7 @@ def ic_vs_gate(fig, items, p):
     for name, arr in (("Ic+ 最大", Icp), ("|Ic−| 最大", -Icn)):
         if np.isfinite(arr).any():
             cards.append((name, f"{np.nanmax(arr) / v.f_scale:.4g} {unit}"))
-    return Result(text="\n".join(lines), cards=cards,
+    return Result(text="\n".join(lines), cards=cards + gate_cards(v0, p),
                   export={"Ic_vs_Vg": ([plain(v.s_label), f"Ic+ ({unit})", f"|Ic-| ({unit})"], rows)})
 
 
@@ -277,5 +277,6 @@ def resistance_vs_gate(fig, items, p):
         cards.append(("R_N", f"{_ohm(np.nanmedian(RN))}（中位數）"))
     if cnp is not None:
         cards.append(("中性點 V₀", f"{cnp:+.4g} V"))
+    cards += gate_cards(v0, p)
     return Result(text="\n".join(lines), cards=cards,
                   export={"R_vs_Vg": ([plain(v.s_label), "R0 (Ohm)", "RN (Ohm)"], rows)})

@@ -237,13 +237,15 @@ FEATURES = {
              ("擬合失敗", "Shift + 拖曳只留中央幾個 lobe 再擬合；點太亂時先把斜率法的「前後各比較幾點」調大。")],
         keywords="Ic B Fraunhofer SQUID 干涉 interference oscillation 疊圖 多筆 閘極 gate 週期 有效面積 斜率",
         min_items=2),
-    "雙閘極 n–D 色圖（V_b × V_t → 載子濃度、位移場）": dict(
-        when="雙閘極掃描（例如 BG × TG）想看載子濃度 n 和位移場 D 各自的影響：同一個 n 下改變 D（能隙打開、層極化）。",
+    "雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）": dict(
+        when="雙閘極掃描（電場 × 電場，例如 BG × TG）：換成每個閘極各自的載子濃度（n_SiO2 – n_hBN），"
+             "或總載子濃度 n 與位移場 D（同一個 n 下改變 D：能隙打開、層極化）。",
         data="一筆兩個掃描軸都是閘極的 2D 資料（例如 IV_BG vs TG，定電流量電壓）。",
         steps=["先到「工具 → ⚡ 閘極換算」填每個閘極的介電層（材料 / ε_r / 厚度）和 V₀",
                "選一筆 BG × TG 的 2D 資料，功能選「雙閘極 n–D 色圖」",
                "顏色選「量測值 ÷ 名稱裡的電流」就是電阻（名稱要有 I=4e-8 這種寫法）"],
-        read="左：原始的 V_b × V_t 色圖，青線 = n = 0（電荷中性線）、白虛線 = D = 0；右：換到 (n, D) 的色圖。"
+        read="色圖的座標可以選 n_b – n_t、n – D 或原始電壓；青線 = n = 0（電荷中性線）。文字結果列出每個閘極用的介電層、"
+             "電容與換算式（帶入實際數字）。勾「左邊也畫原始色圖」可以同時看 V_b × V_t。"
              "中性線上電阻隨 |D| 變大 → 有能隙被位移場打開（例如雙層石墨烯）。",
         faq=[("V₀ 要填什麼", "雙閘極的定義裡 V_b0、V_t0 是「中性點而且 D = 0」的位置；只有單一閘極的中性點時，"
                             "先填單閘極量到的值，再看左圖的青線有沒有對準電阻最大的那條脊線來微調。"),
@@ -549,6 +551,8 @@ ACTIONS = [
     ("⚡ 閘極換算（n、μ、D）", "每個閘極的介電層厚度、ε_r、Dirac 點 V₀ → 圖的閘極軸可以換成載子濃度、化學勢、位移場",
      "gate 閘極 載子濃度 carrier density 化學勢 chemical potential 位移場 displacement Dirac 中性點 hBN SiO2 介電",
      "gatecal"),
+    ("量測通道（DC / lock-in）", "同一筆 run 有好幾個量測值時，圖的標題列右邊選要分析哪一個",
+     "channel 通道 量測值 measured K2 lockin lock-in 選", "lockin"),
     ("〰 lock-in 訊號當作 dV/dI", "資料處理加上「lock-in → dV/dI」：÷ 交流激發振幅，之後要 dV/dI 直接用、二次微分只再微分一次",
      "lockin lock-in 鎖相 交流 AC dV/dI 微分電阻 激發 excitation", "lockin"),
     ("複製圖到簡報（Ctrl+C）", "把目前的圖複製到剪貼簿，到 PowerPoint / Word 直接 Ctrl+V；Ctrl+Shift+C 是向量圖",

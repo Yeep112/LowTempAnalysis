@@ -14,6 +14,8 @@ from ..core.registry import P, Result, analysis
 from ._common import CMAPS, RANGES, add_map, color_limits
 
 ZS = ["量測值", "量測值 ÷ 名稱裡的電流 I（→ 電阻）", "log₁₀|量測值|"]
+COORDS = ["n_b – n_t（每個閘極各自的載子濃度，例如 n_SiO2 – n_hBN）", "n – D（總載子濃度、位移場）",
+          "V_b – V_t（原始閘極電壓）"]
 
 
 def _both_gates(info):
@@ -31,10 +33,13 @@ def _bias_current(name):
     return val if val != 0 else None
 
 
-@analysis("2D", "雙閘極 n–D 色圖（V_b × V_t → 載子濃度、位移場）", group="進階 · 電場", icon="⧉", order=220, multi=False,
-          conditions=("gate",), requires=_both_gates, params=[
+@analysis("2D", "雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）", group="進階 · 電場", icon="⧉", order=220, multi=False,
+          conditions=("dualgate",), requires=_both_gates, params=[
+    P("coords", "座標", COORDS[0], COORDS,
+      tip="n_b – n_t：底部、頂部閘極各自感應的載子濃度（notebook 的 n_SiO2 vs n_hBN）；"
+          "n – D：總載子濃度 n = n_b + n_t 與位移場 D（同一個 n 下比較不同 D）；V_b – V_t：不換算"),
     P("z", "顏色", ZS[1], ZS, tip="定電流量電壓時（名稱裡有 I=4e-8），除以電流就是電阻；找不到電流就照原本的量測值"),
-    P("show_raw", "左邊也畫原始的 V_b × V_t 色圖（含 n = 0、D = 0 的線）", True,
+    P("show_raw", "左邊也畫原始的 V_b × V_t 色圖（含 n = 0、D = 0 的線）", False,
       tip="用來檢查 V₀：青線（n = 0）應該對準電阻最大的那條脊線"),
     P("range", "色階範圍", RANGES[0], RANGES),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
@@ -54,7 +59,9 @@ def dual_gate_map(fig, items, p):
     zname, zunit = m.z.sym, m.z.unit
     notes = []
     mode = p.get("z", ZS[1])
-    if mode == ZS[1]:
+    if mode == ZS[1] and getattr(m.z, "d_order", 0):
+        notes.append("量測值已經是 lock-in 的 dV/dI（資料處理除過交流激發），不再除以電流")
+    elif mode == ZS[1]:
         I = _bias_current(getattr(it.info, "exp_name", ""))
         if I:
             Z = Z / I
@@ -90,22 +97,49 @@ def dual_gate_map(fig, items, p):
         ax0.set_title("原始：青線 n = 0、白虛線 D = 0", fontsize=9)
     else:
         ax = fig.add_subplot(111)
-    add_map(fig, ax, nd, Dd, Z, p["cmap"], vl, zlabel)
-    ax.axhline(0, color="white", lw=0.8, ls="--", gid="nohover")
-    ax.axvline(0, color="cyan", lw=0.8, ls="--", gid="nohover")
-    ax.set_xlabel("$n$ ($10^{12}$ cm$^{-2}$)")
-    ax.set_ylabel("$D$ (V/nm)")
-    ax.set_title(f"run {it.run_id}：n–D", fontsize=9)
-    lines = [f"run {it.run_id}：底部閘極 {Vb_ax.name}、頂部閘極 {Vt_ax.name}",
-             "　" + G.describe(Vb_ax.name, cal_b), "　" + G.describe(Vt_ax.name, cal_t),
-             f"n = {np.nanmin(nd):+.3g} ~ {np.nanmax(nd):+.3g} ×10¹² cm⁻²，D = {np.nanmin(Dd):+.3g} ~ {np.nanmax(Dd):+.3g} V/nm",
-             "D 的定義：D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)]/(2ε₀)；V_b0、V_t0 = 中性點且 D = 0 的位置"] + notes
+    coords = p.get("coords", COORDS[0])
+    nb = G.density(Vb_ax.values, cal_b) / 1e16
+    nt = G.density(Vt_ax.values, cal_t) / 1e16
+    sb, st = G.mat_ascii(cal_b) or "b", G.mat_ascii(cal_t) or "t"
+    if coords == COORDS[0]:
+        X, Y = nb, nt
+        xl, yl = f"$n_{{\\mathrm{{{sb}}}}}$ ($10^{{12}}$ cm$^{{-2}}$)", f"$n_{{\\mathrm{{{st}}}}}$ ($10^{{12}}$ cm$^{{-2}}$)"
+        title = f"run {it.run_id}：n_{sb} – n_{st}"
+    elif coords == COORDS[1]:
+        X, Y = nd, Dd
+        xl, yl = "$n$ ($10^{12}$ cm$^{-2}$)", "$D$ (V/nm)"
+        title = f"run {it.run_id}：n – D"
+    else:
+        X, Y = Vb_ax.values, Vt_ax.values
+        xl, yl = f"{Vb_ax.sym} (V)", f"{Vt_ax.sym} (V)"
+        title = f"run {it.run_id}：V_b – V_t"
+    add_map(fig, ax, X, Y, Z, p["cmap"], vl, zlabel)
+    if coords == COORDS[1]:
+        ax.axhline(0, color="white", lw=0.8, ls="--", gid="nohover")
+        ax.axvline(0, color="cyan", lw=0.8, ls="--", gid="nohover")
+    else:
+        try:
+            ax.contour(X, Y, nd, levels=[0], colors="cyan", linewidths=1.0)
+        except Exception:
+            pass
+    ax.set_xlabel(xl)
+    ax.set_ylabel(yl)
+    ax.set_title(title + "（青線：n = 0）" if coords != COORDS[1] else title, fontsize=9)
+    lines = [f"run {it.run_id}：座標 = {coords.split('（')[0]}",
+             "計算方式（每個閘極的介電層在「工具 → ⚡ 閘極換算」設定，存在這個資料庫）："]
+    lines += ["　" + t for t in G.formula_lines(Vb_ax.name, cal_b)]
+    lines += ["　" + t for t in G.formula_lines(Vt_ax.name, cal_t)]
+    lines += ["　總載子濃度 n = n_b + n_t；位移場 D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)] / (2ε₀)",
+              f"n_b = {np.nanmin(nb):+.3g} ~ {np.nanmax(nb):+.3g}、n_t = {np.nanmin(nt):+.3g} ~ {np.nanmax(nt):+.3g}、"
+              f"n = {np.nanmin(nd):+.3g} ~ {np.nanmax(nd):+.3g} ×10¹² cm⁻²；D = {np.nanmin(Dd):+.3g} ~ {np.nanmax(Dd):+.3g} V/nm"]
+    lines += notes
     if cal_b.get("default") or cal_t.get("default"):
-        lines.append("⚠ 有閘極用的是預設介電層：到「工具 → ⚡ 閘極換算」填實際的厚度、ε_r 與 V₀")
-    cards = [("n 範圍", f"{np.nanmin(nd):+.3g} ~ {np.nanmax(nd):+.3g} ×10¹² cm⁻²"),
+        lines.append("⚠ 有閘極用的是預設介電層：到「工具 → ⚡ 閘極換算」填實際的材料、厚度與 V₀（頂部 hBN 的厚度每個樣品不同）")
+    cards = [(f"底部 {Vb_ax.name}", G.short(Vb_ax.name, cal_b)), (f"頂部 {Vt_ax.name}", G.short(Vt_ax.name, cal_t)),
+             ("n 範圍", f"{np.nanmin(nd):+.3g} ~ {np.nanmax(nd):+.3g} ×10¹² cm⁻²"),
              ("D 範圍", f"{np.nanmin(Dd):+.3g} ~ {np.nanmax(Dd):+.3g} V/nm")]
-    rows = [[a, b, c, d, z] for a, b, c, d, z in zip(Vb_ax.values.ravel(), Vt_ax.values.ravel(), nd.ravel(),
-                                                      Dd.ravel(), Z.ravel())]
+    rows = [list(r) for r in zip(Vb_ax.values.ravel(), Vt_ax.values.ravel(), nb.ravel(), nt.ravel(), nd.ravel(),
+                                 Dd.ravel(), Z.ravel())]
     return Result(text="\n".join(lines), cards=cards,
-                  export={"n_D_map": ([f"{Vb_ax.name} (V)", f"{Vt_ax.name} (V)", "n (1e12 cm^-2)", "D (V/nm)",
-                                       plain(zlabel)], rows)})
+                  export={"dual_gate_map": ([f"{Vb_ax.name} (V)", f"{Vt_ax.name} (V)", "n_b (1e12 cm^-2)",
+                                             "n_t (1e12 cm^-2)", "n (1e12 cm^-2)", "D (V/nm)", plain(zlabel)], rows)})

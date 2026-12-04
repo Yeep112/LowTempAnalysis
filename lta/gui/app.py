@@ -483,15 +483,15 @@ class App:
                        selectcolor=T.HEADER_2, activebackground=T.HEADER, activeforeground=T.HEADER_TEXT,
                        font=T.font(10), bd=0, highlightthickness=0).pack(side="left", padx=(10, 0))
 
-    KINDS = [("1D", "1D 曲線", "1D"), ("2D:field", "2D 磁場", "2D"), ("2D:gate", "2D 電場", "2D"),
-             ("2D:none", "2D 其他", "2D")]
+    KINDS = [("1D", "1D 曲線", "1D"), ("2D:field", "2D 磁場", "2D"), ("2D:gate", "2D 電場 × 電流", "2D"),
+             ("2D:dualgate", "2D 電場 × 電場", "2D"), ("2D:none", "2D 其他", "2D")]
 
     def _build_left(self, parent):
         # 1D / 2D 與外加條件的切換元件（不顯示；畫面上用下面的「量測方式」「圖的種類」操作它們）
         self.segment = Segmented(parent, [("1D", "1D 資料分析", "曲線：IV、VI…"),
                                           ("2D", "2D 資料分析", "色圖：磁場、閘極 × 電流…")], self._on_category)
-        self.cond_bar = ChipBar(parent, [("all", "全部", ""), ("field", "⊗ 磁場", ""), ("gate", "⚡ 電場", ""),
-                                         ("none", "○ 無外加", "")], self._on_condition, "1D")
+        self.cond_bar = ChipBar(parent, [("all", "全部", ""), ("field", "⊗ 磁場", ""), ("gate", "⚡ 電場 × 電流", ""),
+                                         ("dualgate", "⧉ 電場 × 電場", ""), ("none", "○ 無外加", "")], self._on_condition, "1D")
 
         def head(text, top):
             tk.Label(parent, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
@@ -612,7 +612,7 @@ class App:
             item = getattr(self.kind_bar, "items", {}).get(key) or {}
             if not item.get("visible", True):
                 continue
-            icon(r, {"1D": "∿", "2D:field": "⊗", "2D:gate": "⚡", "2D:none": "○"}[key], f"圖的種類：{title}",
+            icon(r, {"1D": "∿", "2D:field": "⊗", "2D:gate": "⚡", "2D:dualgate": "⧉", "2D:none": "○"}[key], f"圖的種類：{title}",
                  lambda k=key: self.kind_bar.select(k), on=key == cur, dim=bool(item.get("dim")), size=12)
         tk.Frame(r, bg=T.BORDER, height=1).pack(fill="x", pady=4)
         sf = ScrollFrame(r)
@@ -803,6 +803,11 @@ class App:
         self.fix_bar = tk.Frame(tt, bg=T.CARD)          # 一鍵套用解法的按鈕（出錯或筆數不夠時才出現）
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
+        self.chan_var = tk.StringVar(value="")           # 一筆 run 有好幾個量測通道（DC 的 K2、lock-in…）時選用哪個
+        self.chan_cb = ttk.Combobox(head, textvariable=self.chan_var, state="readonly", width=22)
+        self.chan_cb.bind("<<ComboboxSelected>>", lambda e: self.set_channel(self.chan_var.get()))
+        Tooltip(self.chan_cb, "量測通道：這筆資料同時記了好幾個量測值（例如 DC 的 meas_voltage_K2 和 lock-in 的 "
+                "meas_voltage_Lockin1），選要分析哪一個；lock-in 通道可以在資料處理加「lock-in → dV/dI」")
         self.n_chip = Chip(head, "")
         self.n_chip.pack(side="right")
         self._plot_head = head
@@ -3503,7 +3508,7 @@ class App:
         return sorted(runs, key=keyf, reverse=desc)
 
     # ---------------------------------------------------------------- 資料清單：依圖的種類換欄位
-    RANGE_HEADS = {"1D": ("掃描範圍", None), "2D:field": ("B 範圍", "I 範圍"), "2D:gate": ("Vg 範圍", "I 範圍"),
+    RANGE_HEADS = {"1D": ("掃描範圍", None), "2D:field": ("B 範圍", "I 範圍"), "2D:gate": ("Vg 範圍", "I 範圍"), "2D:dualgate": ("V_b 範圍", "V_t 範圍"),
                    "2D:none": ("慢軸範圍", "快軸範圍"), "2D:all": ("慢軸範圍", "快軸範圍")}
 
     @staticmethod
@@ -3516,7 +3521,7 @@ class App:
             return sp[0], None
         u = r.units
         main = next((n for n in sp if M.is_field(n, u.get(n, ""))), None) if r.condition == "field" else None
-        if main is None and r.condition == "gate" and r.gate_params:
+        if main is None and r.condition in ("gate", "dualgate") and r.gate_params:
             main = r.gate_params[0]
         if main is None:
             main = sp[0]
@@ -3979,7 +3984,7 @@ class App:
             rs = self._bucket_runs(cat=cat, cond=cond or "all") if self.db else []
             self.kind_bar.set_sub(key, (f"{self._axes_text(rs)} · {len(rs)} 筆" if rs else "0 筆") if self.db else "",
                                   dim=bool(self.db) and not rs)
-            if key == "2D:none":
+            if key in ("2D:none", "2D:dualgate"):
                 self.kind_bar.set_visible(key, bool(rs) or self._current_kind() == key)
         self.probe_bar.select(self.probe, notify=False)
         self.kind_bar.select(self._current_kind(), notify=False)
@@ -3994,7 +3999,7 @@ class App:
         self._fill_rail()
 
     def _default_2d_cond(self):
-        for c in ("field", "gate", "none"):
+        for c in ("field", "gate", "dualgate", "none"):
             if self._bucket_runs(cat="2D", cond=c):
                 return c
         return "field"
@@ -4052,7 +4057,10 @@ class App:
         M.CUSTOM_SYMBOLS.update(self.gui_settings.get("symbols") or {})
         M.CUSTOM_SYMBOLS.update(self._symbols or {})
         from ..core import gatecal as GC
-        GC.apply(getattr(self, "_gatecal", None) or {})
+        merged = {k: v for k, v in (self.gui_settings.get("gatecal_default") or {}).items()}   # 其他資料庫也用的預設
+        for k, v in (getattr(self, "_gatecal", None) or {}).items():
+            merged[k] = v
+        GC.apply(merged)
 
     def edit_gate_cal(self):
         """⚡ 閘極換算：每個閘極的介電層（材料 / ε_r / 厚度）與 Dirac 點 V₀、石墨烯 v_F → 圖上可以換成 n、μ、D。"""
@@ -4123,6 +4131,14 @@ class App:
         qc_var = tk.BooleanVar(value=bool(o["qc"]))
         ttk.Checkbutton(ob, text="n 含量子電容（e ΔV = e²n/C + μ；介電層很薄時差比較多）", variable=qc_var).pack(
             side="left", padx=(10, 0))
+        glob_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(dlg, text="其他資料庫也預設用這些介電層（例如底部閘極一律 SiO₂ 280 nm；"
+                        "每個資料庫自己填的值優先）", variable=glob_var).pack(anchor="w", padx=12, pady=(8, 0))
+        tk.Label(dlg, text="計算方式：C = ε₀·ε_r / d，n = C·(V_g − V₀) / e；μ = sgn(n)·ħ·v_F·√(π|n|)；"
+                 "D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)] / (2ε₀)。\n"
+                 "ε_r 跟著材料（SiO₂ 3.9、hBN 3.5、Al₂O₃ 9、HfO₂ 25），選「自訂」可以填任意值；"
+                 "頂部 hBN 是轉移的，厚度每個樣品不同（用 AFM 量）。",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(6, 0))
 
         def ok():
             new = {}
@@ -4138,6 +4154,9 @@ class App:
                 return
             new["__opts__"] = dict(vF=vf, qc=bool(qc_var.get()))
             self._gatecal = new
+            if glob_var.get():
+                self.gui_settings["gatecal_default"] = new
+                ST.save_settings(self.gui_settings)
             self._apply_gate_roles()
             self._save_per_run()
             win.destroy()
@@ -4149,7 +4168,7 @@ class App:
         bf.pack(fill="x", padx=12, pady=10)
         ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
-        win._ok, win._rows, win._vf, win._qc = ok, rows, vf_var, qc_var
+        win._ok, win._rows, win._vf, win._qc, win._glob = ok, rows, vf_var, qc_var, glob_var
         self._gatecal_dlg = win
         _sf.fit()
         return win
@@ -5020,6 +5039,12 @@ class App:
             self.per_run = {an: {k: {int(r): v for r, v in vals.items()} for k, vals in keys.items()}
                             for an, keys in data.items()}
         except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        try:
+            from ..core import registry as _RG
+            ch = str(self._view.get("channel") or "")
+            _RG.PREFERRED_MEASURED[:] = [ch] if ch else []
+        except Exception:
             pass
         try:                                               # 「只看 ⭐ / 藏 ✗」依資料庫記住（沒有 ⭐ 時不要一開就是空清單）
             ms, hx = (self._view.get("marks_filter") or [False, False])[:2]
@@ -7329,6 +7354,37 @@ class App:
             self._on_select()
             self.status(f"已選取所有有溫度的資料：{len(rows)} 筆", "ok")
 
+    def _refresh_channel_box(self, items):
+        """選取的 run 有 2 個以上的量測通道時，圖的標題列右邊出現「量測通道」下拉選單。"""
+        chans = []
+        for it in items or []:
+            for n in getattr(it.ds, "dependents", None) or []:
+                if n not in chans and not n.startswith("meas_temp"):
+                    chans.append(n)
+        try:
+            if len(chans) < 2:
+                self.chan_cb.pack_forget()
+                return
+            cur = next((it.measured for it in items if it.measured), None) or chans[0]
+            self.chan_cb.configure(values=chans, width=max(14, min(28, max(len(c) for c in chans) + 2)))
+            self.chan_var.set(cur)
+            if not self.chan_cb.winfo_ismapped():
+                self.chan_cb.pack(side="right", padx=(6, 0))
+        except tk.TclError:
+            pass
+
+    def set_channel(self, name):
+        """選量測通道（記在這個資料庫）；之後所有分析都用這個通道（沒有這個通道的 run 用第一個）。"""
+        from ..core import registry as RG
+        name = str(name or "").strip()
+        RG.PREFERRED_MEASURED[:] = [name] if name else []
+        self._view["channel"] = name
+        self._save_per_run()
+        self.status(f"量測通道：{name}" + ("（lock-in：可以在資料處理加「lock-in → dV/dI」）" if PL.is_lockin(name) else ""),
+                    "ok")
+        if self.tree.selection():
+            self.plot()
+
     def _lockin_fix(self):
         """lock-in 訊號：資料處理加上「lock-in → dV/dI」（放在最前面）並打開設定填激發振幅。"""
         pipe = PL.normalize(self._pipeline)
@@ -7350,7 +7406,8 @@ class App:
         from .. import helptext as H
         fixes = []
         try:
-            lock = any(PL.is_lockin((it.info.measured or [""])[0]) for it in items)
+            lock = any(PL.is_lockin(it.measured or (list(getattr(it.ds, "dependents", None) or [""]) or [""])[0])
+                       for it in items)
         except Exception:
             lock = False
         if lock and not any(st["key"] == "lockin" for st in PL.active_steps(self._pipeline, self.category)):
@@ -7399,6 +7456,7 @@ class App:
             self.root.update_idletasks()
             self._show_cards([] if partial else (getattr(res, "cards", None) or []))
             self._refresh_panel_strip()
+            self._refresh_channel_box(items)
             self._set_hint(f"計算中，先顯示已完成的 {partial[0]} / {partial[1]} 筆…" if partial
                            else (res.hint or self._next_hint(a, items)))
             if not partial:

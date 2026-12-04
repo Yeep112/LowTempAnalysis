@@ -10,7 +10,7 @@
     switching.py   切換電流 Ic vs B（磁場）          快軸 I → 量 V（電壓門檻或斜率變化最大）
     ic_overlay.py  多筆 Ic(B) 疊圖（干涉圖案比較）    多筆、平移、閘極圖例、逐筆 sinc 擬合
     cuts.py        指定位置切線 + 轉折點              快軸 I → 量 V
-  ⚡ 電場（閘極 Vg，conditions=("gate",)）
+  ⚡ 電場 × 電流（閘極 Vg × I，conditions=("gate",)）、⧉ 電場 × 電場（雙閘極，conditions=("dualgate",)）
     gate.py        Ic vs Vg（切換電流）、R vs Vg（電阻）
 
 資料一律透過 it.map2d() 取得 Map2D（slow / fast / z 三個 Axis），所以慢軸換成閘極電壓、

@@ -289,6 +289,9 @@ def check_groups():
 load_gui_analyses = load_analyses
 
 
+PREFERRED_MEASURED: list = []   # 一筆 run 有好幾個量測通道（例如 meas_voltage_K2 與 meas_voltage_Lockin1）時優先用哪個（介面「量測通道」）
+
+
 class Item:
     """一筆被選取的資料：給分析函式用。"""
 
@@ -308,7 +311,7 @@ class Item:
             store = self.ds.__dict__.setdefault("_proc_cache", {})
         except (AttributeError, TypeError):
             return make()
-        key = (kind, self.proc_key)
+        key = (kind, self.proc_key, self.measured)
         if key not in store:
             if len(store) >= 4:                     # 只留最近幾種處理（記憶體）
                 store.pop(next(iter(store)))
@@ -325,16 +328,25 @@ class Item:
     def mode(self):
         return self.info.mode
 
+    @property
+    def measured(self):
+        """這筆要用的量測通道（介面選的、這筆有的那個）；None = 第一個。"""
+        deps = list(getattr(self.ds, "dependents", None) or [])
+        for name in PREFERRED_MEASURED:
+            if name in deps:
+                return name
+        return None
+
     def raw_curve(self):
-        return self.ds.curve()
+        return self.ds.curve(self.measured)
 
     def curve(self):
         """1D：Curve（x = 掃描軸、y = 量測值，SI 單位）；有資料處理時是處理過的。"""
         if not self.steps:
-            return self.ds.curve()
+            return self.ds.curve(self.measured)
         if "c" not in self._proc:
             from .pipeline import apply_curve
-            self._proc["c"] = self._shared("c", lambda: apply_curve(self.ds.curve(), self.steps))
+            self._proc["c"] = self._shared("c", lambda: apply_curve(self.ds.curve(self.measured), self.steps))
         c = self._proc["c"]
         from dataclasses import replace
         return replace(c, x=replace(c.x, values=c.x.values.copy()), y=replace(c.y, values=c.y.values.copy()))
@@ -342,10 +354,10 @@ class Item:
     def map2d(self):
         """2D：Map2D（slow × fast → z）；有資料處理時是處理過的（每條掃描各自處理）。"""
         if not self.steps:
-            return self.ds.map2d()
+            return self.ds.map2d(self.measured)
         if "m" not in self._proc:
             from .pipeline import apply_map
-            self._proc["m"] = self._shared("m", lambda: apply_map(self.ds.map2d(), self.steps))
+            self._proc["m"] = self._shared("m", lambda: apply_map(self.ds.map2d(self.measured), self.steps))
         m = self._proc["m"]
         from dataclasses import replace
         return replace(m, slow=replace(m.slow, values=m.slow.values.copy()),
