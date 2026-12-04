@@ -6,7 +6,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis
 from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
-                      current_unit, fmt_current, pre_order, threshold_unusable)
+                      current_unit, fmt_current, pre_order, threshold_unusable, slope_change_current)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
@@ -175,6 +175,14 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA"):
     return lines, cards, span
 
 
+def _fmt_ohm(R):
+    a = abs(R)
+    for s_, u in ((1e6, "MΩ"), (1e3, "kΩ")):
+        if a >= s_:
+            return f"{R / s_:.3g} {u}"
+    return f"{R:.3g} Ω"
+
+
 def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=None, sm=0, win=None):
     """右下：某一列的 V–I，虛線 = V(0) ± 門檻；拖曳虛線改門檻（即時重算全部的 Ic），點色圖換列。
     斜率法：沒有門檻線，右軸畫 dV/dI，點 = 斜率變化最大的位置。"""
@@ -189,6 +197,8 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
         return float(Vk[ok][np.argmin(np.abs(Ik[ok]))]) if ok.any() else 0.0
 
     curve, = ax3.plot([], [], "-", color="0.25", lw=1.1)
+    bg_line, = ax3.plot([], [], ":", color="C2", lw=1.6, gid="nohover")     # 低電流的背景斜率（超導段的電阻）
+    bg_cross, = ax3.plot([], [], "x", color="C2", ms=8, mew=2, gid="nohover")
     up = ax3.axhline(0, color="C1", ls="--", lw=1.4, gid="nohover")
     dn = ax3.axhline(0, color="C1", ls="--", lw=1.4, gid="nohover")
     mk_p, = ax3.plot([], [], "o", color="cyan", mec="k", ms=7, gid="nohover")
@@ -205,11 +215,44 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
         tw.set_ylabel("dV/dI (Ω)", fontsize=8, color="C3")
         tw.tick_params(axis="y", labelsize=7, colors="C3")
 
+    def background(k):
+        """這一列低電流（0 ~ ¼ 個真正的切換電流）的 V–I 斜率：超導段如果有電阻，門檻會被這條線「爬」過去。"""
+        Ik, Vk = I[k], V[k]
+        ok = np.isfinite(Ik) & np.isfinite(Vk) & (Ik >= 0)
+        if ok.sum() < 6:
+            return None
+        imax = float(np.nanmax(Ik[ok]))
+        ic_true = slope_change_current(Ik, Vk, sm, window=win)
+        lim = 0.25 * ic_true if np.isfinite(ic_true) and ic_true > 0 else 0.25 * imax
+        sel = ok & (Ik <= lim)
+        if sel.sum() < 4:
+            sel = ok & (Ik <= 0.3 * imax)
+        if sel.sum() < 4 or np.ptp(Ik[sel]) <= 0:
+            return None
+        R, c = np.polyfit(Ik[sel], Vk[sel], 1)
+        return float(R), float(c), ic_true
+
     def draw_row():
         k = state["k"]
         V0 = V0_of(k)
         order = np.argsort(I[k])
         curve.set_data(I[k][order] / v.f_scale, V[k][order] / zs)
+        bg = background(k)
+        state["bg"] = bg
+        if bg is not None and abs(bg[0]) > 0:
+            R, c, ic_true = bg
+            xs = np.array([np.nanmin(I[k]), np.nanmax(I[k])])
+            bg_line.set_data(xs / v.f_scale, (c + R * xs) / zs)
+            bg_line.set_label(f"背景 R = {_fmt_ohm(R)}（低電流的斜率）")
+            ix = (V0 + state["thr"] - c) / R if R > 0 else np.nan          # 背景線碰到門檻的電流
+            if not slope and np.isfinite(ix) and np.nanmin(I[k]) <= ix <= np.nanmax(I[k]):
+                bg_cross.set_data([ix / v.f_scale], [(c + R * ix) / zs])
+            else:
+                bg_cross.set_data([], [])
+        else:
+            bg_line.set_data([], [])
+            bg_line.set_label("_nolegend_")
+            bg_cross.set_data([], [])
         up.set_ydata([(V0 + state["thr"]) / zs] * 2)
         dn.set_ydata([(V0 - state["thr"]) / zs] * 2)
         ip = ic_of(I[k], V[k], method, state["thr"], sm, win)
@@ -234,7 +277,14 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
                 dvdi.axes.autoscale_view()
             ax3.set_title(f"斜率法檢查 @ {S[k]:+.4g}：Ic+ = {fmt_current(ip)}", fontsize=8)
         else:
-            ax3.set_title(f"門檻檢查 @ {S[k]:+.4g}：|V − V(0)| = {state['thr'] * 1e3:.3g} mV", fontsize=8)
+            warn = ""
+            if bg is not None and np.isfinite(bg[2]) and abs(bg[0]) * bg[2] >= 0.5 * state["thr"]:
+                warn = "　⚠ 背景電阻：門檻被綠線爬過去（×），不是切換"
+            ax3.set_title(f"門檻檢查 @ {S[k]:+.4g}：|V − V(0)| = {state['thr'] * 1e3:.3g} mV{warn}", fontsize=8)
+        if bg_line.get_label() != "_nolegend_" and len(bg_line.get_xdata()):
+            ax3.legend(handles=[bg_line], fontsize=7, loc="upper left")
+        elif ax3.get_legend() is not None:
+            ax3.get_legend().remove()
 
     def recompute():
         t = state["thr"]

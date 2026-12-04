@@ -1177,17 +1177,38 @@ class App:
             out.append(None)
         return out
 
+    def _shared_ranges(self):
+        """「⇉ 同類」設定的範圍：{軸名稱（例如 'B⊥ (μT)'）: [下限, 上限]}，所有功能裡同樣軸名稱的圖都用（存在這個資料庫）。"""
+        return self._view.setdefault("shared_ranges", {}) if isinstance(getattr(self, "_view", None), dict) else {}
+
+    def _effective_lims(self, a, k, ax):
+        """一張子圖實際要用的範圍：這個功能自己設定的 > 同類（依軸名稱）> 自動。回傳 {"xlim": (值, 來源), …}。"""
+        own = ((self.labels.get(a.name) or {}).get("axes") or {}).get(str(k), {})
+        shared = self._shared_ranges()
+        out = {}
+        for key, getlab in (("xlim", ax.get_xlabel), ("ylim", ax.get_ylabel)):
+            if own.get(key) and self._parse_lim(own.get(key)) != [None, None]:
+                out[key] = (own[key], "own")
+            else:
+                try:
+                    lab = getlab().strip()
+                except Exception:
+                    lab = ""
+                if lab and shared.get(lab):
+                    out[key] = (shared[lab], "shared")
+        return out
+
     def _apply_ranges(self, a, fig=None):
-        """把使用者設定的 X / Y 範圍套到各子圖（色條不套）。"""
+        """把使用者設定的 X / Y 範圍套到各子圖（色條不套）：這個功能自己的設定優先，沒有的話用「同類」（依軸名稱）。"""
         fig = fig or self.fig
-        ov = (self.labels.get(a.name) or {}).get("axes") or {}
         axes = self._label_axes(fig)
         cbars = ST.colorbar_axes(fig)
-        for idx, d in ov.items():
-            k = int(idx)
-            if k >= len(axes) or axes[k] in cbars:
+        for k, ax in enumerate(axes):
+            if ax in cbars:
                 continue
-            ax = axes[k]
+            d = {key: val for key, (val, _src) in self._effective_lims(a, k, ax).items()}
+            if not d:
+                continue
             for key, setter in (("xlim", ax.set_xlim), ("ylim", ax.set_ylim)):
                 lo, hi = self._parse_lim(d.get(key))
                 if lo is not None and hi is not None and lo == hi:
@@ -1267,9 +1288,11 @@ class App:
             pass
         d = ((self.labels.get(a.name) or {}).get("axes") or {}).get(str(self._range_ax_idx), {})
         ax = fig_axes[self._range_ax_idx] if self._range_ax_idx < len(fig_axes) else None
+        eff = self._effective_lims(a, self._range_ax_idx, ax) if ax is not None else {}
         self._range_auto = {}
+        self._range_from_shared = {k[0] for k, (_v, src) in eff.items() if src == "shared"}
         for axis in ("x", "y"):
-            fixed = self._parse_lim(d.get(axis + "lim"))
+            fixed = self._parse_lim((eff.get(axis + "lim") or (d.get(axis + "lim"), ""))[0])
             cur = None
             if ax is not None:
                 try:
@@ -1334,11 +1357,19 @@ class App:
         a = a or self.current.get(self.category)
         return ((self.labels.get(a.name) or {}).get("axes") or {}) if a is not None else {}
 
-    def _set_range_from_row(self, clear=False):
+    def _set_range_from_row(self, clear=False, replot=True):
         a = self.current.get(self.category)
         if a is None:
             return
         idx = str(getattr(self, "_range_ax_idx", 0))
+        if clear:                                        # 「自動」：同類（依軸名稱）設定的這張圖的軸也一起取消
+            axes = self._label_axes(self.fig)
+            k = int(idx)
+            if k < len(axes):
+                sh = self._shared_ranges()
+                for lab in (axes[k].get_xlabel().strip(), axes[k].get_ylabel().strip()):
+                    if lab and sh.pop(lab, None) is not None:
+                        self.status(f"「{lab}」的同類範圍也取消了", "info")
         d = self.labels.setdefault(a.name, {}).setdefault("axes", {}).setdefault(idx, {})
         changed = []
         for axis in ("x", "y"):
@@ -1373,8 +1404,38 @@ class App:
         which = next((n for k, n in self._range_ax_map if str(k) == idx), "") if len(self._range_ax_map) > 1 else ""
         self.status(("座標範圍：回到整張圖" if clear else "已套用座標範圍（依功能記住）")
                     + (f"　{which}" if which else ""), "ok")
+        if replot and (self.result is not None or self.tree.selection()):
+            self.plot()
+
+    def share_range(self):
+        """「⇉ 同類」：這張圖現在設定的範圍，套到所有功能裡「軸名稱一樣」的圖（例如 X 軸是 B⊥ (μT) 的色圖、切換電流…）。"""
+        a = self.current.get(self.category)
+        if a is None:
+            return None
+        self._set_range_from_row(replot=False)           # 先把格子裡的值存起來
+        axes = self._label_axes(self.fig)
+        k = int(getattr(self, "_range_ax_idx", 0))
+        if k >= len(axes):
+            return None
+        ax = axes[k]
+        eff = self._effective_lims(a, k, ax)
+        sh = self._shared_ranges()
+        done = []
+        for key, getlab in (("xlim", ax.get_xlabel), ("ylim", ax.get_ylabel)):
+            if key in eff:
+                lab = getlab().strip()
+                if lab:
+                    sh[lab] = list(self._parse_lim(eff[key][0]))
+                    done.append((key[0].upper(), lab))
+        if not done:
+            self.status("先在這張圖設定範圍（改數字按 Enter），再按「⇉ 同類」", "warn")
+            return None
+        self._save_per_run()
+        txt = "、".join(f"{ax_} 軸是「{M.plain(lab)}」" for ax_, lab in done)
+        self.status(f"⇉ 已套用到所有 {txt} 的圖（換到其他功能也會用這個範圍；那張圖自己改過的優先；「自動」= 一起取消）", "ok")
         if self.result is not None or self.tree.selection():
             self.plot()
+        return dict(done)
 
     # ---------------------------------------------------------------- 通用設定：疊圖平移、Y log、平滑、電流單位
     YLOG_FALLBACK = P("_ylog", "Y 軸 log", False)
@@ -3059,6 +3120,10 @@ class App:
         ttk.Button(g, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left")
         ttk.Button(g, text="自動", style="Small.TButton",
                    command=lambda: self._set_range_from_row(clear=True)).pack(side="left", padx=(4, 0))
+        sb = ttk.Button(g, text="⇉ 同類", style="Small.TButton", command=self.share_range)
+        sb.pack(side="left", padx=(4, 0))
+        Tooltip(sb, "把這張圖的範圍套到所有「軸名稱一樣」的圖：例如 X 軸是 B⊥ (μT) → 所有磁場色圖、切換電流、疊圖…都只看這段；"
+                    "那張圖自己改過的優先；按「自動」一起取消")
         # 三列都可以收起來，讓圖有更多空間（螢幕矮時預設全部收起，只留一排小圖示）
         self._style_rows = {"style": bar, "size": bar2, "general": bar3}
         for var in list(self.range_vars.values()) + [self.gen_vars["ylog"], self.gen_vars["offset"]]:
@@ -5458,6 +5523,14 @@ class App:
             saved.pop(prm.key, None)
         else:
             saved[prm.key] = val
+        if prm.key == "range" and str(val).startswith("手動"):     # 切到手動：預填的上下限（整張圖）也存起來
+            vs_ = self.param_vars.get(store, {})
+            for k_ in ("vmin", "vmax"):
+                try:
+                    if k_ in vs_:
+                        saved[k_] = vs_[k_].get()
+                except tk.TclError:
+                    pass
         if self._save_job is not None:
             self.root.after_cancel(self._save_job)
         self._save_job = self.root.after(1000, self._save_per_run)
@@ -8315,6 +8388,7 @@ class App:
             self._apply_clims()
             self._apply_fallback_log(a)
             self._apply_ranges(a)
+            self._prefill_clim_params(a)
             self._apply_end_labels(a, items)
             self._decimate_lines(self.fig)
             self._decimate_maps(self.fig)
@@ -8402,6 +8476,9 @@ class App:
             if ch and ch not in used:
                 used.append(ch)
         chan = ("  ·  量測值 " + "、".join(used[:2]) + ("…" if len(used) > 2 else "")) if used else ""
+        if used and any(PL.is_lockin(c) for c in used):          # lock-in：交流振幅（和直流 V–I、dV/dI 物理意義不同）
+            li = any(st.get("key") == "lockin" for st in PL.active_steps(self._pipeline, self.category))
+            chan += "（lock-in → 已換成 dV/dI）" if li else "（lock-in 交流振幅 V_ac）"
         self.plot_sub.configure(text=f"{sub}{chan}  ·  {self.db.name if self.db else ''}")
         self.n_chip.set(f"{len(items)} 筆", fg=a_col["text"], bg=a_col["soft"])
         modes = sorted({it.info.mode_short for it in items})
@@ -9318,6 +9395,37 @@ class App:
     def after_clim_reset(self):
         self._schedule_plot(delay=10)
         self.status("色階：回到參數區的設定", "ok")
+
+    def _prefill_clim_params(self, a):
+        """色階範圍不是「手動」時：把現在色圖的上下限填進「手動下限 / 上限」（灰字、不會重畫）；切到手動就從整張圖開始改。"""
+        keys = {q.key for q in a.global_params}
+        if not {"range", "vmin", "vmax"} <= keys:
+            return
+        vars_ = self.param_vars.get(a.store_key, {})
+        rv, lo_v, hi_v = vars_.get("range"), vars_.get("vmin"), vars_.get("vmax")
+        if rv is None or lo_v is None or hi_v is None:
+            return
+        try:
+            if str(rv.get()).startswith("手動"):
+                return
+            from .clim_ui import color_meshes
+            ms = color_meshes(self.fig)
+            if not ms:
+                return
+            lo, hi = ms[0].get_clim()
+            if not (np.isfinite(lo) and np.isfinite(hi)):
+                return
+        except Exception:
+            return
+        old = self._loading_params
+        self._loading_params = True                      # 只是顯示：不記進 Ctrl+Z、不重畫、不存
+        try:
+            lo_v.set(f"{lo:.4g}")
+            hi_v.set(f"{hi:.4g}")
+        except tk.TclError:
+            pass
+        finally:
+            self._loading_params = old
 
     def _apply_clims(self, fig=None):
         """重畫後套用色階視窗記住的上下限與 gamma。"""

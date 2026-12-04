@@ -340,6 +340,8 @@ def axis_after(y_axis, x_axis, steps, values):
     for st in steps:
         k = st["key"]
         if k == "lockin" and order == 0:
+            if base_sym in ("V$_\\mathrm{ac}$", "I$_\\mathrm{ac}$"):     # V_ac ÷ I_ac 就是 dV/dI：用一般的 V、I
+                base_sym = base_sym[0]
             if (base_unit, x_axis.unit) in (("V", "A"), ("A", "V")):
                 # 掃描軸就是直流偏壓（I 或 V）：lock-in 量到的是對它的微分 → 之後要二次微分時只再微分一次
                 order, d_order = 1, 1

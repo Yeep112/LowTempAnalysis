@@ -920,9 +920,26 @@ def check_b0_fallback():
         def map2d(self):
             return self.m
     a = next(x for lst in load_analyses().values() for x in lst if x.name == "色圖（量測值）+ 點擊切線")
-    res = CM.value_map(Figure(), [It(640 * I2 + jump)], dict(defaults_for(a), shift=True))
+    fig = Figure()
+    res = CM.value_map(fig, [It(640 * I2 + jump)], dict(defaults_for(a), shift=True))
     assert "自動改用「斜率變化最大」" in res.text, res.text
-    return "；".join(out) + "；一般超導資料照舊用門檻"
+    # lock-in 通道：標成交流振幅 V_ac（和直流 V–I、dV/dI 物理意義不同）
+    assert "交流電壓振幅 V_ac" in res.text, res.text
+    labs = [x.get_ylabel() for x in fig.axes] + [x.get_xlabel() for x in fig.axes]
+    assert any("V$_\\mathrm{ac}$" in t for t in labs), labs
+    # 切換電流頁：門檻法不適合 → 一鍵改斜率法；右下門檻檢查畫背景斜率線，門檻被背景爬過去時警告
+    from .analysis2d import switching as SW
+    asw = next(x for lst in load_analyses().values() for x in lst if x.name == "切換電流 Ic vs B（磁場）")
+    fig = Figure(figsize=(9, 6))
+    res = SW.switching(fig, [It(5000 * I2 + jump)], dict(defaults_for(asw), shift=True, check=True))
+    assert any(t.startswith("改用斜率") for t, _f in res.actions), res.actions
+    ax3 = next(x for x in fig.axes if x.get_title().startswith("門檻檢查"))
+    bgl = next(ln for ln in ax3.get_lines() if ln.get_label().startswith("背景 R"))
+    assert len(bgl.get_xdata()) == 2 and "kΩ" in bgl.get_label() and "背景電阻" in ax3.get_title(), \
+        (bgl.get_label(), ax3.get_title())
+    R_shown = float(bgl.get_label().split("=")[1].split("kΩ")[0])
+    assert abs(R_shown - 5.0) < 0.3, bgl.get_label()
+    return "；".join(out) + "；一般超導資料照舊用門檻；lock-in 標 V_ac；門檻檢查畫背景 R"
 
 
 def check_runfilter():
@@ -1514,6 +1531,43 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._set_range_from_row(clear=True)
             _plot_done()
             assert not app.range_fixed(), app.range_fixed()
+            # ⇉ 同類：X 軸一樣的圖（例如換到磁場色圖）也用這個範圍；「自動」一起取消
+            ax0 = app._label_axes(app.fig)[app._range_ax_map[0][0]]
+            xlab0 = ax0.get_xlabel().strip()
+            x_lo, x_hi = ax0.get_xlim()
+            sh_hi = float(f"{x_lo + 0.4 * (x_hi - x_lo):.4g}")
+            app.range_vars[("x", "hi")].set(f"{sh_hi:g}")
+            app._range_dirty.add(("x", "hi"))
+            done = app.share_range()
+            _plot_done()
+            assert done and done.get("X") == xlab0 and app._shared_ranges().get(xlab0) == [None, sh_hi], \
+                (done, app._shared_ranges())
+            app.features.select("色圖（量測值）+ 點擊切線")
+            _plot_done()
+            axm = app._label_axes(app.fig)[0]
+            assert axm.get_xlabel().strip() == xlab0, (axm.get_xlabel(), xlab0)
+            assert abs(axm.get_xlim()[1] - sh_hi) < 1e-9 * max(1, abs(sh_hi)), (axm.get_xlim(), sh_hi)
+            # 手動色階的上下限：不是手動時預填現在色圖的範圍（不記進 Ctrl+Z）；切到手動時存起來
+            from .gui.clim_ui import color_meshes as _cm
+            lo_c, hi_c = _cm(app.fig)[0].get_clim()
+            pv = app.param_vars[app.current[app.category].store_key]
+            assert pv["vmin"].get() == f"{lo_c:.4g}" and pv["vmax"].get() == f"{hi_c:.4g}", \
+                (pv["vmin"].get(), lo_c, pv["vmax"].get(), hi_c)
+            n_hist = len(app._history)
+            pv["range"].set("手動")
+            _plot_done()
+            sp = app.saved_params[app.current[app.category].store_key]
+            assert sp.get("vmin") == f"{lo_c:.4g}" and sp.get("vmax") == f"{hi_c:.4g}", sp
+            lo2, hi2 = _cm(app.fig)[0].get_clim()
+            assert abs(lo2 - float(f"{lo_c:.4g}")) <= 1e-6 * max(abs(lo_c), 1.0), (lo2, lo_c)    # 切到手動：畫面不變
+            app.undo()                                      # 色階範圍改回來
+            _plot_done()
+            assert len(app._history) <= n_hist + 1
+            app._set_range_from_row(clear=True)             # 這張圖按「自動」：同類的範圍一起取消
+            _plot_done()
+            assert xlab0 not in app._shared_ranges(), app._shared_ranges()
+            app.features.select("切換電流 Ic vs B（磁場）")
+            _plot_done()
             # 電場 × 電場（雙閘極）：分在自己的種類、量測通道（K2 / lock-in）可以選、lock-in 有一鍵處理
             if runs.get("dual"):
                 app.probe_bar.select(app.db.info(runs["dual"][0]).probe)

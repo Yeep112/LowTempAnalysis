@@ -288,6 +288,10 @@ def to_float(text):
         return None
 
 
+LOCKIN_VAC_NOTE = ("量測值是 lock-in 量到的交流電壓振幅 V_ac（不是直流電壓，也不是 dV/dI）：V_ac–I 和直流 V–I 看起來差不多，"
+                   "但物理意義不同——量到的是交流響應。如果施加的是直流偏壓 + 小交流激發，V_ac = (dV/dI)·I_ac，"
+                   "可以在「資料處理」加「lock-in → dV/dI」換成微分電阻")
+
 X0_PARAM_LABEL = "X 軸平移：原點設在（慢軸單位，例如 mT；空白 = 磁場自動找 B₀、其他不平移）"
 
 
@@ -316,6 +320,9 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
             note = f"{m.slow.sym[0]}₀ = {origin / ps:.4f} {us}（Ic+ max {fmt_current(Ic_peak)}{how}）"
             if info.get("why"):
                 note += f"\n　↳ 找 B₀：{info['why']} → 自動改用「斜率變化最大」（不用門檻）"
+    from ..core.measurement import is_lockin_name
+    if is_lockin_name(m.z.name) and m.z.unit == "V":
+        note = "\n".join(x for x in (note, LOCKIN_VAC_NOTE) if x)
     ps, us = si_scale(m.slow.values, m.slow.unit)
     pf, uf = si_scale(m.fast.values, m.fast.unit)
     pz, uz = si_scale(m.z.values, m.z.unit)

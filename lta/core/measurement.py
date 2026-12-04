@@ -197,8 +197,19 @@ def symbol(name: str, unit: str) -> str:
     return auto_symbol(name, unit)
 
 
+_LOCKIN_NAME = re.compile(r"lock.?in|lockin|sr8[36]0|sr7265|_li\d*($|_)", re.I)
+
+
+def is_lockin_name(name: str) -> bool:
+    """量測參數名稱看起來是 lock-in 通道（例如 meas_voltage_Lockin1）。"""
+    return bool(_LOCKIN_NAME.search(str(name or "")))
+
+
 def auto_symbol(name: str, unit: str) -> str:
-    """沒有自訂時的符號（依參數名稱、閘極設定、單位判斷）。"""
+    """沒有自訂時的符號（依參數名稱、閘極設定、單位判斷）。
+    lock-in 量的電壓 / 電流標成 V_ac / I_ac：交流振幅和直流的 V、I 看起來像，但物理意義不同（也不是 dV/dI）。"""
+    if is_lockin_name(name) and unit in ("V", "A") and name not in CUSTOM_SYMBOLS:
+        return "V$_\\mathrm{ac}$" if unit == "V" else "I$_\\mathrm{ac}$"
     if is_gate(name, unit) and not is_field(name, unit):
         role = gate_role(name)
         if role == "name":
