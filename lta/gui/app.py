@@ -417,6 +417,10 @@ class App:
             if now != getattr(self, "_compact_auto_last", None):
                 self._compact_auto_last = now
                 self._relayout_head()
+                if getattr(self, "_compute_job", None) is None:     # 不是在畫圖中：直接顯示提醒
+                    tip = self._take_hint_pending()
+                    if tip:
+                        self.status(tip, "info")
         self.root.bind("<Configure>", _head_resize, add="+")
 
         self.root.bind("<F5>", lambda e: self.refresh())
@@ -7922,7 +7926,9 @@ class App:
             if getattr(self, "_hl_run", None) is not None and getattr(self, "item_tree", None) is not None \
                     and self.item_tree.exists(str(self._hl_run)):
                 self._highlight_item(self._hl_run)
-            self.status(f"完成：{a.title(self.probe)}，{len(items)} 筆，{time.time() - t0:.2f} s", "ok")
+            tip = self._take_hint_pending()
+            self.status(f"完成：{a.title(self.probe)}，{len(items)} 筆，{time.time() - t0:.2f} s"
+                        + (f"　{tip}" if tip else ""), "ok")
         except MemoryError:
             self.fig.clear()
             self._memory_error("畫圖")
@@ -8065,6 +8071,9 @@ class App:
         except Exception:
             pass
         self._relayout_head()
+        tip = self._take_hint_pending()
+        if tip:
+            self.status(tip, "info")
         try:
             self._layout_plot()
         except Exception:
@@ -8092,10 +8101,11 @@ class App:
             text = text[:88] + "…"
         msg = f"💡 {text}（提示收在圖上方那一行，滑鼠移上去看完整；按「▾ 展開」全部打開）"
         self._hint_told_msg = msg
-        try:                                               # 等畫完、其他訊息出完再顯示，才不會馬上被蓋掉
-            self.root.after(700, lambda: self.status(msg, "info"))
-        except tk.TclError:
-            pass
+        self._hint_pending = msg                           # 畫完時接在「完成：…」後面（不另外蓋掉狀態列）
+
+    def _take_hint_pending(self):
+        msg, self._hint_pending = getattr(self, "_hint_pending", None), None
+        return msg
 
     def _compact_tip(self):
         parts = []

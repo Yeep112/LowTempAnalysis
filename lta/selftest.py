@@ -1543,6 +1543,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._relayout_head()
             assert app.current[app.category].name in app.gui_settings["hint_told"], "收成一行時沒有提醒操作提示"
             assert "拖曳綠色星號" in getattr(app, "_hint_told_msg", ""), getattr(app, "_hint_told_msg", "")
+            assert "拖曳綠色星號" in (app._take_hint_pending() or ""), "提醒要接在下一次「完成：…」後面"
             app.gui_settings["hint_told"] = told0
             app._hint_on = False
             if isinstance(app.compact_row.winfo_ismapped(), bool) or isinstance(app.compact_row.winfo_ismapped(), int):
