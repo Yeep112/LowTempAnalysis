@@ -54,6 +54,7 @@ def get(name):
         out = dict(DEFAULTS[_side(name)])
         out.update({k: cal[k] for k in ("material", "eps_r", "d_nm", "V0") if cal.get(k) is not None})
         out["default"] = False
+        out["hist"] = dict(cal.get("hist") or {})
         return out
     out = dict(DEFAULTS[_side(name)])
     out["default"] = True
@@ -99,7 +100,8 @@ def dual_offsets(name_b, name_t):
     d = GATE_CAL.get("__dual__")
     if isinstance(d, dict) and d.get("b") == name_b and d.get("t") == name_t \
             and d.get("Vb0") is not None and d.get("Vt0") is not None:
-        return float(d["Vb0"]), float(d["Vt0"]), str(d.get("src") or "雙閘極中性點（閘極換算）")
+        return (float(d["Vb0"]), float(d["Vt0"]),
+                str(d.get("src") or "雙閘極中性點（閘極換算）") + (f"，{d['time']}" if d.get("time") else ""))
     return float(get(name_b).get("V0") or 0.0), float(get(name_t).get("V0") or 0.0), "各閘極的 V₀"
 
 
@@ -145,6 +147,8 @@ def formula_lines(name, cal=None):
              f"　C = ε₀·ε_r / d = 8.854×10⁻¹² × {cal['eps_r']:g} / ({cal['d_nm']:g}×10⁻⁹ m) = {C:.4g} F/m²"
              f"（{C * 1e5:.4g} nF/cm²）",
              f"　n = C·(V_g − V₀) / e = {k:.4g} × (V_g − ({V0:+g} V))  [10¹² cm⁻²]（e = 1.602×10⁻¹⁹ C）"]
+    if not cal.get("default"):
+        lines.append("　來源：" + provenance_text(name))
     return [t.replace("+-", "−").replace("(-", "(−") for t in lines]
 
 
@@ -171,6 +175,95 @@ def gate_labels(ax_b, ax_t):
             return f"V$_\\mathrm{{{tail}}}$"
         sb, st = nm(ax_b), nm(ax_t)
     return sb, st
+
+
+KEYS = ("material", "eps_r", "d_nm", "V0")
+KEY_TEXT = {"material": "材料", "eps_r": "ε_r", "d_nm": "厚度 d", "V0": "V₀"}
+LOG_MAX = 120
+
+
+def _now():
+    import time
+    return time.strftime("%Y-%m-%d %H:%M")
+
+
+def record_changes(g, changes, src):
+    """把 changes（{參數: {key: 值}}）寫進 g，有變的值記下來源與時間（hist），並加進變更紀錄（__log__）。回傳新的 g。"""
+    g = dict(g)
+    log = list(g.get("__log__") or [])
+    t = _now()
+    for name, kw in changes.items():
+        base = get(name)
+        old = dict(g.get(name) or {})
+        explicit = bool(old.get("d_nm"))
+        new = {k: base[k] for k in KEYS if k in base}
+        new.update({k: old[k] for k in KEYS if k in old})
+        hist = dict(old.get("hist") or {})
+        for k, v in kw.items():
+            if k not in KEYS or v is None:
+                continue
+            before = new.get(k)
+            changed = before != v
+            if changed or not explicit or k not in hist:
+                if changed or not explicit:
+                    hist[k] = {"src": str(src or "手動"), "t": t}
+                if changed:
+                    log.append({"t": t, "name": name, "key": k, "old": before, "new": v, "src": str(src or "手動")})
+            new[k] = v
+        new["hist"] = hist
+        g[name] = new
+    g["__log__"] = log[-LOG_MAX:]
+    return g
+
+
+def record_dual(g, nb, nt, vb0, vt0, src, keep_time=False, old=None):
+    """雙閘極 n–D 的中性點（含來源、時間），有變的話加進變更紀錄。"""
+    g = dict(g)
+    old = old if old is not None else (g.get("__dual__") or {})
+    t = old.get("t") if keep_time and old.get("t") else _now()
+    g["__dual__"] = dict(b=nb, t=nt, Vb0=float(vb0), Vt0=float(vt0), src=str(src or ""), time=t)
+    if (old.get("Vb0"), old.get("Vt0")) != (float(vb0), float(vt0)):
+        log = list(g.get("__log__") or [])
+        log.append({"t": _now(), "name": f"{nb} × {nt}", "key": "雙閘極中性點",
+                    "old": None if old.get("Vb0") is None else f"({old.get('Vb0'):+.4g}, {old.get('Vt0'):+.4g})",
+                    "new": f"({float(vb0):+.4g}, {float(vt0):+.4g})", "src": str(src or "")})
+        g["__log__"] = log[-LOG_MAX:]
+    return g
+
+
+def provenance_text(name, long=False):
+    """'厚度 d：斜率反推 run 228（2026-12-04 13:20）· V₀：手動（…）'；沒設定 → '預設值'。"""
+    cal = GATE_CAL.get(name)
+    if not isinstance(cal, dict) or not cal.get("d_nm"):
+        return f"{name}：預設值（還沒設定）" if long else "預設值（還沒設定）"
+    hist = cal.get("hist") or {}
+    parts = []
+    for k in ("d_nm", "V0", "eps_r", "material"):
+        h = hist.get(k)
+        if h:
+            parts.append(f"{KEY_TEXT[k]}：{h.get('src')}（{h.get('t')}）")
+    if not parts:
+        parts = ["（舊版設定，沒有來源紀錄）"]
+    txt = " · ".join(parts)
+    return f"{name}：{txt}" if long else txt
+
+
+def dual_provenance_text():
+    d = GATE_CAL.get("__dual__")
+    if not isinstance(d, dict) or d.get("Vb0") is None:
+        return ""
+    return (f"雙閘極中性點（D = 0）{d.get('b')} = {d['Vb0']:+.4g} V、{d.get('t')} = {d['Vt0']:+.4g} V："
+            f"{d.get('src') or '手動'}" + (f"（{d.get('time')}）" if d.get("time") else ""))
+
+
+def log_text(g):
+    """變更紀錄（新的在上面）。"""
+    rows = []
+    for e in reversed(list(g.get("__log__") or [])):
+        k = KEY_TEXT.get(e.get("key"), e.get("key"))
+        fmt = (lambda v: "—" if v is None else (f"{v:g}" if isinstance(v, (int, float)) else str(v)))
+        rows.append(f"{e.get('t')}　{e.get('name')}　{k}：{fmt(e.get('old'))} → {fmt(e.get('new'))}　（{e.get('src')}）")
+    return "\n".join(rows)
 
 
 def apply(data):

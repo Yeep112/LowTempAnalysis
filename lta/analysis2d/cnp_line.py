@@ -13,7 +13,7 @@ from ..core import gatecal as G
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
 from ._common import CMAPS, RANGES, add_map, color_limits, to_float
-from .dualgate import ZS, _both_gates, _bias_current
+from .dualgate import ZS, _both_gates, dual_data
 
 FINDS = ["最大（電阻峰 = 電荷中性點）", "最小（電導 / 電流的谷）"]
 
@@ -171,7 +171,7 @@ def thickness_from_slope(a, cal_b, eps_t):
     return Ct, G.EPS0 * float(eps_t) / Ct * 1e9
 
 
-@analysis("2D", "雙閘極：電荷中性線的原點與斜率", group="進階 · 電場", icon="↘", order=225, multi=False,
+@analysis("2D", "雙閘極：電荷中性線的原點與斜率", group="進階 · 電場", icon="↘", order=225, multi=True,
           conditions=("dualgate",), requires=_both_gates, params=[
     P("find", "找", FINDS[0], FINDS, tip="施加電流量電壓（4 點）時電荷中性點是電阻最大；施加電壓量電流（2 點）時是電流最小"),
     P("z", "顏色", ZS[1], ZS, tip="定電流量電壓時（名稱裡有 I=4e-8），除以電流就是電阻；找脊線的位置不受影響"),
@@ -179,6 +179,11 @@ def thickness_from_slope(a, cal_b, eps_t):
     P("edge", "峰太靠近掃描邊緣就不用（點數）", 2, tip="脊線跑出掃描範圍的那幾條會把峰卡在邊緣"),
     P("lo", "只用 V_b ≥（V，空白 = 全部）", "", tip="Shift + 拖曳色圖也可以選範圍"),
     P("hi", "只用 V_b ≤（V，空白 = 全部）", ""),
+    P("d0_vb", "D = 0 點的 V_b（V；空白 = 自動）", "",
+      tip="在色圖上拖曳綠色星號（只能沿著中性線移動）也會改這裡；例如用霍爾或其他量測判斷 D = 0 的位置。"
+          "空白 = 自動：脊線電阻最低處（雙層石墨烯這類），沒有的話用兩個截距的中點"),
+    P("nd", "右下畫 n–D 預覽（拖曳星號時跟著動）", True,
+      tip="用斜率反推的 C_t 和星號當 D = 0 點換算的 n–D 色圖；n = 0 線一定對準脊線，拖曳星號只會上下平移 D"),
     P("cross", "畫 V_b = 0、V_t = 0 的十字線", True, tip="黑色十字：看電荷中性線離原點（0, 0）多遠"),
     P("height", "右邊畫「脊線高度 vs V_b」（找 D = 0：雙層石墨烯這類的電阻最低處）", True,
       tip="沿著電荷中性線的電阻：位移場會打開能隙的材料（雙層石墨烯等），電阻最低的地方大約是 D = 0"),
@@ -187,23 +192,14 @@ def thickness_from_slope(a, cal_b, eps_t):
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
     P("cmap", "色盤", "magma", CMAPS),
 ], help="V_b × V_t 色圖上電阻最大的那條線（電荷中性線）：自動找每一點、穩健直線擬合，給出原點（截距）與斜率；"
-        "斜率 = −C_b/C_t，可以反推頂部介電層（例如 hBN）的厚度，一鍵填進「⚡ 閘極換算」。")
+        "斜率 = −C_b/C_t，可以反推頂部介電層（例如 hBN）的厚度，一鍵填進「⚡ 閘極換算」。"
+        "選好幾筆（例如 BG 分段掃的）會自動合併成一張圖再找。")
 def cnp_line(fig, items, p):
-    it = items[0]
-    m = it.map2d()
-    slow_b = G._side(m.slow.name) == "bottom" or G._side(m.slow.name) == G._side(m.fast.name)
-    Vb_ax, Vt_ax = (m.slow, m.fast) if slow_b else (m.fast, m.slow)
-    cal_b, cal_t = G.get(Vb_ax.name), G.get(Vt_ax.name)
-    Z = np.asarray(m.z.values, float)
-    zname, zunit = m.z.sym, m.z.unit
-    notes = []
     mode = p.get("z", ZS[1])
-    if mode == ZS[1] and not getattr(m.z, "d_order", 0) and m.z.unit not in ("Ω", "S"):
-        I = _bias_current(getattr(it.info, "exp_name", ""))
-        if I:
-            Z = Z / I
-            zname, zunit = "R", "Ω"
-            notes.append(f"顏色 = 量測值 ÷ I（I = {I:g} A，從名稱讀的）")
+    dd = dual_data(items, mode)
+    Vb_ax, Vt_ax, Z, zname, zunit, notes = dd["Vb_ax"], dd["Vt_ax"], dd["Z"], dd["zname"], dd["zunit"], dd["notes"]
+    tag = dd["label"]
+    cal_b, cal_t = G.get(Vb_ax.name), G.get(Vt_ax.name)
     if mode == ZS[2]:
         with np.errstate(divide="ignore", invalid="ignore"):
             Zc = np.log10(np.where(np.abs(Z) > 0, np.abs(Z), np.nan))
@@ -214,18 +210,27 @@ def cnp_line(fig, items, p):
         zlabel = f"{zname} ({uz})"
     find_max = p.get("find", FINDS[0]) == FINDS[0]
     lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
-    f = ridge_fit(Vb_ax.values, Vt_ax.values, Z, find_max, int(p.get("smooth") or 0), int(p.get("edge") or 0), lo, hi)
+    X, Y = Vb_ax.values, Vt_ax.values
+    f = ridge_fit(X, Y, Z, find_max, int(p.get("smooth") or 0), int(p.get("edge") or 0), lo, hi)
     show_h = bool(p.get("height", True))
-    if show_h:
-        gs = fig.add_gridspec(1, 2, width_ratios=[1.6, 1])
+    show_nd = bool(p.get("nd", True)) and f is not None
+    axh = axn = None
+    if show_h and show_nd:
+        gs = fig.add_gridspec(2, 2, width_ratios=[1.5, 1])
+        ax = fig.add_subplot(gs[:, 0])
+        axh = fig.add_subplot(gs[0, 1])
+        axn = fig.add_subplot(gs[1, 1])
+    elif show_h or show_nd:
+        gs = fig.add_gridspec(1, 2, width_ratios=[1.5, 1])
         ax = fig.add_subplot(gs[0])
-        axh = fig.add_subplot(gs[1])
+        if show_h:
+            axh = fig.add_subplot(gs[1])
+        else:
+            axn = fig.add_subplot(gs[1])
     else:
         ax = fig.add_subplot(111)
-        axh = None
-    X, Y = Vb_ax.values, Vt_ax.values
     vl = color_limits(Zc, p["range"], p["vmin"], p["vmax"])
-    add_map(fig, ax, X if slow_b else X.T, Y if slow_b else Y.T, Zc if slow_b else Zc.T, p["cmap"], vl, zlabel)
+    add_map(fig, ax, X, Y, Zc, p["cmap"], vl, zlabel)
     lb, lt = G.gate_labels(Vb_ax, Vt_ax)
     ax.set_xlabel(f"{lb} (V)")
     ax.set_ylabel(f"{lt} (V)")
@@ -236,9 +241,9 @@ def cnp_line(fig, items, p):
         ax.axhline(0, color="black", lw=1.6, gid="nohover")
     span = dict(ax=ax, lo="lo", hi="hi", label="擬合用的 V_b 範圍")
     if f is None:
-        ax.set_title(f"run {it.run_id}：找不到脊線", fontsize=9)
-        return Result(text="找不到電荷中性線：每一條掃描的峰都在邊緣或點太少（試試「找」改成最小、或把平滑加大）",
-                      span=span)
+        ax.set_title(f"{tag}：找不到脊線", fontsize=9)
+        return Result(text="\n".join(["找不到電荷中性線：每一條掃描的峰都在邊緣或點太少（試試「找」改成最小、或把平滑加大）"]
+                                     + notes), span=span)
     a, b = f["a"], f["b"]
     u = f["used"]
     ax.plot(f["x"][u], f["y"][u], ".", color="white", ms=3, label="脊線上的點", gid="nohover")
@@ -252,30 +257,48 @@ def cnp_line(fig, items, p):
     ax.plot([0], [b], "o", color="cyan", mec="k", ms=7, gid="nohover")
     if np.isfinite(vb0) and xr[0] <= vb0 <= xr[1]:
         ax.plot([vb0], [0], "o", color="cyan", mec="k", ms=7, gid="nohover")
-    if f["d0"] is not None:
-        ax.plot([f["d0"][0]], [f["d0"][1]], "*", color="lime", mec="k", ms=12, gid="nohover", label="D = 0（脊線最低）")
-    elif a:
-        ax.plot([-b / (2 * a)], [b / 2], "*", color="lime", mec="k", ms=11, gid="nohover", label="D = 0（截距中點）")
+    # D = 0 點：填的（或拖曳的）→ 脊線最低 → 兩截距中點
+    d0_user = to_float(p.get("d0_vb"))
+    if d0_user is not None:
+        xd, yd, d0_src = d0_user, a * d0_user + b, "手動（拖曳星號或填的）"
+    elif f["d0"] is not None:
+        (xd, yd), d0_src = f["d0"], "脊線高度最低"
+    else:
+        xd, yd = (-b / (2 * a), b / 2) if a else (0.0, b)
+        d0_src = "兩截距中點"
+    star, = ax.plot([xd], [yd], "*", color="lime", mec="k", ms=14, gid="nohover", label=f"D = 0（{d0_src}，可以拖曳）")
     if lo is not None or hi is not None:
         ax.axvspan(lo if lo is not None else xr[0], hi if hi is not None else xr[1], color="#3b82f6", alpha=0.08,
                    lw=0, gid="nohover", zorder=0)
     ax.set_xlim(*xr)
     ax.set_ylim(*yr)
     ax.legend(fontsize=7, loc="upper right")
-    ax.set_title(f"run {it.run_id}：電荷中性線", fontsize=9)
+    ax.set_title(f"{tag}：電荷中性線", fontsize=9)
     if axh is not None:
         o = np.argsort(f["x"][u])
         hs, hu = si_scale(f["h"][u], zunit if mode != ZS[2] else "")
         axh.plot(f["x"][u][o], f["h"][u][o] / hs, "o-", ms=3, lw=1)
-        if f["d0"] is not None:
-            axh.axvline(f["d0"][0], color="green", ls="--", lw=1)
+        dline = axh.axvline(xd, color="green", ls="--", lw=1, gid="nohover")
         axh.set_xlabel(f"{lb} (V)")
         axh.set_ylabel(f"脊線高度 {plain(zname)} ({hu})" if hu else "脊線高度")
         axh.set_title("沿著電荷中性線的高度", fontsize=9)
+    else:
+        dline = None
     Ct, dt = thickness_from_slope(a, cal_b, cal_t["eps_r"])
     Cb = G.capacitance(cal_b)
     exp_a = -Cb / G.capacitance(cal_t)
-    lines = [f"run {it.run_id}：電荷中性線（{'電阻最大' if find_max else '最小'}）每個 "
+    cal_t_eff = dict(cal_t, d_nm=dt) if np.isfinite(dt) else cal_t
+    Ct_eff = G.capacitance(cal_t_eff)
+    mesh = None
+    if axn is not None:
+        n, D = G.dual(X, Y, cal_b, cal_t_eff, (xd, yd))
+        mesh = add_map(fig, axn, n / 1e16, D / 1e9, Zc, p["cmap"], vl, zlabel)
+        axn.axhline(0, color="white", lw=0.8, ls="--", gid="nohover")
+        axn.axvline(0, color="cyan", lw=0.8, ls="--", gid="nohover")
+        axn.set_xlabel("$n$ ($10^{12}$ cm$^{-2}$)")
+        axn.set_ylabel("$D$ (V/nm)")
+        axn.set_title("n–D 預覽（C_t 用斜率、D = 0 = 星號）", fontsize=9)
+    lines = [f"{tag}：電荷中性線（{'電阻最大' if find_max else '最小'}）每個 "
              f"{'V_b 沿 V_t' if f['along'] == 't' else 'V_t 沿 V_b'} 找，{int(u.sum())} 點擬合（{int((~u).sum())} 點離群）",
              f"　V_t = a·V_b + b：a = {a:.5g}" + (f" ± {f['da']:.2g}" if np.isfinite(f["da"]) else "")
              + f"，b = {b:+.5g}" + (f" ± {f['db']:.2g}" if np.isfinite(f["db"]) else "") + " V",
@@ -291,35 +314,99 @@ def cnp_line(fig, items, p):
         lines.append("　斜率不是負的：兩個閘極的極性設定可能相反，沒辦法反推厚度")
     lines.append(f"目前「⚡ 閘極換算」的頂部 {Vt_ax.name}：{G.short(Vt_ax.name, cal_t)}、d = {cal_t['d_nm']:g} nm "
                  f"→ 預期斜率 −C_b/C_t = {exp_a:.4g}（量到的 {a:.4g}，差 {100 * (a / exp_a - 1):+.1f}%）")
-    if f["d0"] is not None:
-        xd, yd = f["d0"]
+    if d0_src == "脊線高度最低":
         lines.append(f"D = 0 點：脊線高度最低在 V_b = {xd:+.4g} V、V_t = {yd:+.4g} V（雙層石墨烯這類位移場會打開能隙的材料，"
                      "電阻最低的地方就是 D = 0）")
-        d0_src = "脊線高度最低"
-    else:
-        xd, yd = (-b / (2 * a), b / 2) if a else (0.0, b)
+    elif d0_src == "兩截距中點":
         lines.append(f"D = 0 點（假設沒有內建的位移場，C_b·V_b = C_t·V_t）：中性線上兩個截距的中點 "
                      f"V_b = −b/(2a) = {xd:+.4g} V、V_t = b/2 = {yd:+.4g} V")
-        d0_src = "兩截距中點"
+    else:
+        lines.append(f"D = 0 點（手動）：V_b = {xd:+.4g} V、V_t = a·V_b + b = {yd:+.4g} V（拖曳星號或改「D = 0 點的 V_b」）")
     lines.append("「n–D 自動校正」會：頂部厚度用斜率反推的值（C_t/C_b 對上）、各閘極的 V₀ = 截距（單閘極用）、"
                  "雙閘極 n–D 的中性點 = D = 0 點 → n–D 色圖的 n = 0 線就正好落在這條脊線上")
     lines += notes
     cards = [("斜率", f"{a:.4g}"), ("V_t0", f"{b:+.4g} V"), ("V_b0", f"{vb0:+.4g} V")]
     if np.isfinite(dt):
         cards += [("C_t/C_b", f"{Ct / Cb:.4g}"), (f"{cal_t.get('material') or '頂部'} 厚度", f"{dt:.4g} nm")]
+    cards.append(("D = 0", f"({xd:+.3g}, {yd:+.3g}) V"))
     actions = []
-    src = f"run {it.run_id} 中性線擬合（{d0_src}）"
+    src = f"{tag} 中性線擬合（D = 0：{d0_src}）"
     top_kw = {"d_nm": round(dt, 2)} if np.isfinite(dt) else {}
     actions.append(("n–D 自動校正" + (f"（頂部 {dt:.3g} nm）" if np.isfinite(dt) else "（V₀）"),
                     lambda app, nb=Vb_ax.name, nt=Vt_ax.name, kw=top_kw, v1=round(vb0, 4), v2=round(b, 4),
                     d=(round(xd, 4), round(yd, 4)), s=src:
-                    app.calibrate_gates({nb: {"V0": v1}, nt: dict(kw, V0=v2)}, dual=(nb, nt, d[0], d[1], s))))
+                    app.calibrate_gates({nb: {"V0": v1}, nt: dict(kw, V0=v2)}, dual=(nb, nt, d[0], d[1], s), src=s)))
     if np.isfinite(dt):
         actions.append((f"只改頂部厚度 {dt:.3g} nm",
-                        lambda app, n=Vt_ax.name, d=round(dt, 2): app.update_gatecal(n, d_nm=d)))
+                        lambda app, n=Vt_ax.name, d=round(dt, 2), s=f"{tag} 中性線斜率反推":
+                        app.calibrate_gates({n: {"d_nm": d}}, src=s)))
+    on_click = _drag_d0(ax, star, a, b, xr, Cb, Ct_eff, (xd, yd), mesh, axn, dline, Vb_ax.name, Vt_ax.name, tag)
     rows = [[x, y, h, int(k)] for x, y, h, k in zip(f["x"], f["y"], f["h"], u)]
-    return Result(text="\n".join(lines), cards=cards, span=span, actions=actions,
-                  hint="Shift + 拖曳色圖：只用那一段 V_b 擬合（Shift + 右鍵清除）",
+    return Result(text="\n".join(lines), cards=cards, span=span, actions=actions, on_click=on_click,
+                  hint="拖曳綠色星號：沿著中性線移動 D = 0 點（右下 n–D 預覽跟著動）· Shift + 拖曳色圖：只用那一段 V_b 擬合",
                   export={"cnp_ridge": ([f"{Vb_ax.name} (V)", f"{Vt_ax.name} (V)", f"height ({zunit})", "used"], rows),
-                          "cnp_line_fit": (["slope", "d_slope", "Vt0 (V)", "d_Vt0", "Vb0 (V)", "Ct/Cb", "d_top (nm)"],
-                                           [[a, f["da"], b, f["db"], vb0, Ct / Cb if np.isfinite(Ct) else np.nan, dt]])})
+                          "cnp_line_fit": (["slope", "d_slope", "Vt0 (V)", "d_Vt0", "Vb0 (V)", "Ct/Cb", "d_top (nm)",
+                                            "D0_Vb (V)", "D0_Vt (V)"],
+                                           [[a, f["da"], b, f["db"], vb0, Ct / Cb if np.isfinite(Ct) else np.nan, dt,
+                                             xd, yd]])})
+
+
+def _drag_d0(ax, star, a, b, xr, Cb, Ct, start, mesh, axn, dline, name_b, name_t, tag):
+    """拖曳綠色星號：只能沿著中性線 V_t = a·V_b + b 移動；右下 n–D 預覽跟著上下平移（n 不變、D 平移）。
+    放開 → 存成參數「D = 0 點的 V_b」（Ctrl+Z 可以復原）；閘極換算已經有這一對閘極的雙閘極中性點時一起更新。"""
+    from matplotlib.transforms import Affine2D
+    state = {"drag": False, "x": start[0]}
+    base_tf = mesh.get_transform() if mesh is not None else None
+    grid0 = getattr(mesh, "lta_grid", None) if mesh is not None else None
+
+    def shift_of(x):
+        dx = x - start[0]
+        dy = a * dx
+        return (Cb * dx - Ct * dy) / (2 * G.EPS0) / 1e9        # 新的 D = 舊的 D − shift
+
+    def move(x, canvas):
+        x = float(np.clip(x, *xr))
+        state["x"] = x
+        star.set_data([x], [a * x + b])
+        if dline is not None:
+            dline.set_xdata([x, x])
+        if mesh is not None:
+            sh = shift_of(x)
+            mesh.set_transform(Affine2D().translate(0, -sh) + base_tf)
+            if grid0 is not None:
+                g = list(grid0)
+                g[1] = np.asarray(grid0[1]) - sh
+                mesh.lta_grid = tuple(g)
+        canvas.draw_idle()
+
+    def on_mouse(event):
+        name = event.name
+        if name == "button_press_event" and event.button == 1 and event.inaxes is ax:
+            px, py = ax.transData.transform((state["x"], a * state["x"] + b))
+            if np.hypot(px - event.x, py - event.y) <= 12:
+                state["drag"] = True
+            return
+        if name == "motion_notify_event" and state["drag"] and event.inaxes is ax and event.xdata is not None:
+            move(event.xdata, event.canvas)
+            return
+        if name == "button_release_event" and state["drag"]:
+            state["drag"] = False
+            x = state["x"]
+            app = getattr(on_mouse, "app", None)
+            if app is not None:
+                d = (G.GATE_CAL.get("__dual__") or {})
+                if d.get("b") == name_b and d.get("t") == name_t:          # 已經校正過：雙閘極中性點一起移過去
+                    try:
+                        app.calibrate_gates({}, dual=(name_b, name_t, round(x, 4), round(a * x + b, 4),
+                                                      f"{tag} 拖曳 D = 0 點"), replot=False,
+                                            src=f"{tag} 拖曳 D = 0 點")
+                    except Exception:
+                        pass
+            req = getattr(on_mouse, "request_params", None)
+            if req is not None:
+                req({"d0_vb": f"{x:.4g}"}, f"D = 0 點移到 V_b = {x:.4g} V、V_t = {a * x + b:.4g} V（Ctrl+Z 復原）")
+
+    on_mouse.full_events = True
+    on_mouse.request_params = None
+    on_mouse.app = None
+    return on_mouse

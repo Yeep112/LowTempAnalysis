@@ -278,5 +278,11 @@ def resistance_vs_gate(fig, items, p):
     if cnp is not None:
         cards.append(("中性點 V₀", f"{cnp:+.4g} V"))
     cards += gate_cards(v0, p)
-    return Result(text="\n".join(lines), cards=cards,
+    actions = []
+    if cnp is not None:
+        gname = v0.m.slow.name
+        actions.append((f"V₀ 填中性點 {cnp:+.4g} V（{gname}）",
+                        lambda app, n=gname, val=round(cnp, 4), rid=it.run_id:
+                        app.calibrate_gates({n: {"V0": val}}, src=f"R vs Vg 中性點 run {rid}")))
+    return Result(text="\n".join(lines), cards=cards, actions=actions,
                   export={"R_vs_Vg": ([plain(v.s_label), "R0 (Ohm)", "RN (Ohm)"], rows)})

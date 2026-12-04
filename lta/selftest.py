@@ -794,10 +794,11 @@ def check_cnp_line():
             def update_gatecal(self, name, replot=True, **kw):
                 got.setdefault(name, {}).update(kw)
 
-            def calibrate_gates(self, changes, dual=None, replot=True, msg=""):
+            def calibrate_gates(self, changes, dual=None, replot=True, msg="", src=""):
                 for k, v in changes.items():
                     got.setdefault(k, {}).update(v)
                 got["__dual__"] = dual
+                got["__src__"] = src
         res.actions[0][1](App())
         assert abs(got["appl_TG"]["d_nm"] - d_true) < 1.5 and "V0" in got["appl_BG"], got
         # 自動校正之後：n–D 的 n = 0 線就是擬合的中性線
@@ -810,6 +811,57 @@ def check_cnp_line():
         nline, _D = G.dual(xs, f["a"] * xs + f["b"], G.get("appl_BG"), G.get("appl_TG"), off[:2])
         assert np.all(np.abs(nline) < 0.02 * 1e16), nline / 1e16
         assert abs(G.density(-f["b"] / f["a"], G.get("appl_BG"))) < 1e13      # 單閘極 V₀ = 截距
+        assert "中性線" in got["__src__"], got["__src__"]
+        # 拖曳 D = 0 星號：只能沿著中性線動，放開 → 參數 d0_vb；n–D 預覽跟著平移
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.backend_bases import MouseEvent
+        G.apply(old)
+        G.apply({"appl_BG": dict(material="SiO₂", eps_r=3.9, d_nm=280, V0=0.0),
+                 "appl_TG": dict(material="hBN", eps_r=3.5, d_nm=30, V0=0.0)})
+        fig = Figure(figsize=(11, 6.5))
+        FigureCanvasAgg(fig)
+        res = CL.cnp_line(fig, [It()], defaults_for(a))
+        fig.canvas.draw()
+        ax_m = fig.axes[0]
+        star = next(ln for ln in ax_m.lines if ln.get_marker() == "*")
+        x0_, y0_ = star.get_xdata()[0], star.get_ydata()[0]
+        req = {}
+        res.on_click.request_params = lambda d, msg="": req.update(d)
+        px, py = ax_m.transData.transform((x0_, y0_))
+        tx, ty = ax_m.transData.transform((x0_ + 6, y0_ + 3))
+        for nm, (xx_, yy_) in (("button_press_event", (px, py)), ("motion_notify_event", (tx, ty)),
+                               ("button_release_event", (tx, ty))):
+            ev = MouseEvent(nm, fig.canvas, xx_, yy_, button=1)
+            res.on_click(ev)
+        x1 = float(req.get("d0_vb", "nan"))
+        assert abs(x1 - (x0_ + 6)) < 0.3, (req, x0_)
+        assert abs(star.get_ydata()[0] - (f["a"] * star.get_xdata()[0] + f["b"])) < 1e-6, "星號離開了中性線"
+        res2 = CL.cnp_line(Figure(), [It()], dict(defaults_for(a), d0_vb=req["d0_vb"]))
+        assert "手動" in res2.text and any(c[0] == "D = 0" for c in res2.cards), res2.cards
+        # 好幾筆分段掃的 run 合併成一張再找（步階不同、範圍不同）
+        class Part:
+            def __init__(self, rid, sl, step):
+                Bp, Tp = B2[sl][::step], T2[sl][::step]
+                self.m = M.Map2D(M.Axis("appl_BG", "V", Bp), M.Axis("appl_TG", "V", Tp), M.Axis("V", "V", Z[sl][::step]),
+                                 "generic")
+                self.info = type("I", (), dict(exp_name="IV, I=4e-8, BG_26, TG_10"))()
+                self.run_id, self.label, self.color, self.T = rid, f"run {rid}", "C0", 0.04
+
+            def map2d(self):
+                return self.m
+        parts = [Part(1, slice(0, 30), 1), Part(2, slice(30, 55), 1), Part(3, slice(55, 81), 2)]
+        res3 = CL.cnp_line(Figure(), parts, defaults_for(a))
+        assert "合併 3 筆" in res3.text, res3.text[:300]
+        assert abs(float(dict(res3.cards)["斜率"]) - a_true) < 0.01, res3.cards
+        # 來源紀錄：每個值是從哪裡來的、什麼時候；變更紀錄
+        g = G.record_changes({}, {"appl_TG": {"d_nm": 57.8}}, "run 228 中性線斜率反推")
+        g = G.record_changes(g, {"appl_TG": {"V0": -2.0}}, "R vs Vg 中性點 run 139")
+        assert g["appl_TG"]["hist"]["d_nm"]["src"] == "run 228 中性線斜率反推"
+        assert g["appl_TG"]["hist"]["V0"]["src"] == "R vs Vg 中性點 run 139"
+        G.apply(g)
+        assert "斜率反推" in "".join(G.formula_lines("appl_TG")) and "R vs Vg" in G.provenance_text("appl_TG")
+        lt = G.log_text(g)
+        assert "厚度 d" in lt and "V₀" in lt and lt.index("R vs Vg") < lt.index("斜率反推"), lt
         return f"斜率 {f['a']:.4f}（真值 {a_true:.4f}）→ hBN {dt:.1f} nm（真值 {d_true} nm）"
     finally:
         G.apply(old)
@@ -1159,6 +1211,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.probe_bar.select(info.probe)
             app.kind_bar.select("2D:field")
             wait()
+            hidden = [k for k, v in app.kind_bar.items.items() if not v.get("visible", True)]
+            assert not hidden, f"圖的種類有選項不見了：{hidden}"
             app.tree.selection_set([str(runs["map"][0])])
             app.features.select("切換電流 Ic vs B（磁場）")
             _plot_done()

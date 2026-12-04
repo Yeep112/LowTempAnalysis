@@ -3994,8 +3994,7 @@ class App:
             rs = self._bucket_runs(cat=cat, cond=cond or "all") if self.db else []
             self.kind_bar.set_sub(key, (f"{self._axes_text(rs)} · {len(rs)} 筆" if rs else "0 筆") if self.db else "",
                                   dim=bool(self.db) and not rs)
-            if key in ("2D:none", "2D:dualgate"):
-                self.kind_bar.set_visible(key, bool(rs) or self._current_kind() == key)
+            self.kind_bar.set_visible(key, True)          # 每一種都一直顯示（沒有資料的變淡），切換時不會有選項消失
         self.probe_bar.select(self.probe, notify=False)
         self.kind_bar.select(self._current_kind(), notify=False)
         names = sorted({n for r in self._bucket_runs() for n in r.gate_params}) if self.db else []
@@ -4079,20 +4078,16 @@ class App:
         """改一個閘極的換算設定（例如由電荷中性線的斜率算出的 hBN 厚度、截距當 V₀）：存在這個資料庫、可以 Ctrl+Z。"""
         return self.calibrate_gates({name: kw}, replot=replot)
 
-    def calibrate_gates(self, changes, dual=None, replot=True, msg=""):
+    def calibrate_gates(self, changes, dual=None, replot=True, msg="", src="手動"):
         """一次改好幾個閘極的換算設定（一個 Ctrl+Z 復原全部）。
-        changes = {參數名稱: {d_nm / V0 / eps_r / material: 值}}；dual = (底部名稱, 頂部名稱, V_b0, V_t0, 說明) = 雙閘極 n–D 的中性點。"""
+        changes = {參數名稱: {d_nm / V0 / eps_r / material: 值}}；dual = (底部名稱, 頂部名稱, V_b0, V_t0, 說明) = 雙閘極 n–D 的中性點。
+        src：這些值是從哪裡來的（手動、斜率反推、R vs Vg 中性點…），和時間一起記在每個值上、也記進變更紀錄。"""
         from ..core import gatecal as GC
         old = json.dumps(self._gatecal, ensure_ascii=False, sort_keys=True)
-        g = dict(self._gatecal)
-        for name, kw in (changes or {}).items():
-            cur = GC.get(name)
-            new = {k: cur[k] for k in ("material", "eps_r", "d_nm", "V0") if k in cur}
-            new.update({k: v for k, v in kw.items() if v is not None})
-            g[name] = new
+        g = GC.record_changes(dict(self._gatecal), changes or {}, src)
         if dual is not None:
-            nb, nt, vb0, vt0, src = dual
-            g["__dual__"] = dict(b=nb, t=nt, Vb0=float(vb0), Vt0=float(vt0), src=str(src or ""))
+            nb, nt, vb0, vt0, dsrc = dual
+            g = GC.record_dual(g, nb, nt, float(vb0), float(vt0), str(dsrc or src or ""))
         self._gatecal = g
         self._apply_gate_roles()
         self._save_per_run()
@@ -4107,6 +4102,22 @@ class App:
         self.status(msg + "（Ctrl+Z 復原）", "ok")
         if replot and self.tree.selection():
             self._schedule_plot(60)
+
+    def show_gatecal_log(self):
+        """📜 閘極換算的變更紀錄：每一次改了哪個值、從多少改成多少、從哪裡來、什麼時候。"""
+        from ..core import gatecal as GC
+        txt = GC.log_text(self._gatecal) or "還沒有變更紀錄（之後在這個資料庫改閘極換算都會記下來）"
+        win = tk.Toplevel(self.root)
+        win.title("📜 閘極換算的變更紀錄")
+        win.configure(bg=T.CARD)
+        box = tk.Text(win, width=96, height=min(30, txt.count("\n") + 3), bg=T.CARD, fg=T.TEXT, font=T.font(9),
+                      wrap="word", relief="flat")
+        box.insert("1.0", txt)
+        box.configure(state="disabled")
+        box.pack(fill="both", expand=True, padx=12, pady=10)
+        ttk.Button(win, text="關閉", style="Ghost.TButton", command=win.destroy).pack(pady=(0, 10))
+        self._gatecal_log_win = win
+        return txt
 
     def edit_gate_cal(self):
         """⚡ 閘極換算：每個閘極的介電層（材料 / ε_r / 厚度）與 Dirac 點 V₀、石墨烯 v_F → 圖上可以換成 n、μ、D。"""
@@ -4158,6 +4169,9 @@ class App:
             ttk.Entry(body, textvariable=r["V0"], width=9).grid(row=2 * k - 1, column=4, sticky="w", padx=(0, 8), pady=(4, 0))
             lab = tk.Label(body, text=info_text(r), bg=T.CARD, fg=T.FAINT, font=T.font(8))
             lab.grid(row=2 * k, column=1, columnspan=5, sticky="w")
+            prov = GC.provenance_text(n)
+            if prov:
+                Tooltip(lab, prov)
             r["lab"] = lab
 
             def on_mat(*_a, r=r):
@@ -4218,17 +4232,28 @@ class App:
                 self.status("ε_r、厚度要是正數，V₀、v_F 要是數字", "error")
                 return
             new["__opts__"] = dict(vF=vf, qc=bool(qc_var.get()))
+            # 記來源：跟原本不一樣的值記成「手動（閘極換算視窗）」，沒改的保留原本的來源與時間
+            merged = GC.record_changes(dict(self._gatecal),
+                                       {n: {k: v for k, v in c.items()} for n, c in new.items() if not n.startswith("__")},
+                                       "手動（閘極換算視窗）")
+            merged["__opts__"] = new["__opts__"]
+            merged.pop("__dual__", None)
             if dual_vars is not None:
                 nb, nt, vb_var, vt_var, src = dual_vars
                 try:
                     if vb_var.get().strip() and vt_var.get().strip():
-                        new["__dual__"] = dict(b=nb, t=nt, Vb0=float(vb_var.get()), Vt0=float(vt_var.get()), src=src)
+                        vb_new, vt_new = float(vb_var.get()), float(vt_var.get())
+                        d_old = self._gatecal.get("__dual__") or {}
+                        same = (d_old.get("b"), d_old.get("t"), d_old.get("Vb0"), d_old.get("Vt0")) == (nb, nt, vb_new, vt_new)
+                        merged = GC.record_dual(merged, nb, nt, vb_new, vt_new,
+                                                src if same else "手動（閘極換算視窗）", keep_time=same, old=d_old)
                 except ValueError:
                     self.status("雙閘極中性點要是數字", "error")
                     return
+            new = merged
             self._gatecal = new
             if glob_var.get():
-                self.gui_settings["gatecal_default"] = {k: v for k, v in new.items() if k != "__dual__"}
+                self.gui_settings["gatecal_default"] = {k: v for k, v in new.items() if k not in ("__dual__", "__log__")}
                 ST.save_settings(self.gui_settings)
             self._apply_gate_roles()
             self._save_per_run()
@@ -4237,10 +4262,16 @@ class App:
                                                    for n, c in new.items() if not n.startswith("__"))[:160], "ok")
             if self.tree.selection():
                 self._schedule_plot()
+        prov_all = "\n".join(t for t in (GC.provenance_text(n, long=True) for n in gates) if t)
+        dsrc = GC.dual_provenance_text()
+        if prov_all or dsrc:
+            tk.Label(dlg, text="目前的值從哪裡來：\n" + "\n".join(t for t in (prov_all, dsrc) if t), bg=T.CARD, fg=T.MUTED,
+                     font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(6, 0))
         bf = tk.Frame(dlg, bg=T.CARD)
         bf.pack(fill="x", padx=12, pady=10)
         ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
+        ttk.Button(bf, text="📜 變更紀錄", style="Ghost.TButton", command=self.show_gatecal_log).pack(side="left", padx=6)
         win._ok, win._rows, win._vf, win._qc, win._glob = ok, rows, vf_var, qc_var, glob_var
         self._gatecal_dlg = win
         _sf.fit()
@@ -7840,6 +7871,8 @@ class App:
         oc = getattr(res, "on_click", None)
         if oc is not None and hasattr(oc, "request_params"):
             oc.request_params = self.set_params          # 圖上的互動（例如拖曳門檻線）改參數
+        if oc is not None and hasattr(oc, "app"):
+            oc.app = self                                # 圖上的互動要改軟體設定（例如拖曳 D = 0 點更新閘極換算）
         try:
             if getattr(res, "span", None):
                 self._tools.append(SpanTool(self, res.span))
