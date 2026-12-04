@@ -666,8 +666,13 @@ class App:
         self.filter_var = tk.StringVar()
         self._filter_entry = ttk.Entry(fr, textvariable=self.filter_var)
         self._filter_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
-        Tooltip(self._filter_entry, "文字：名稱裡有這段字（T_1.6K、I+_38）；104-116：run 範圍；"
-                "BG=20、BG=-20..20、TG=..0、T=1..2、T=40..60mK：名稱裡的值（或溫度）在這個範圍；空白分開 = 全部都要符合")
+        search_tip = ("搜尋的寫法：\n"
+                      "・文字：名稱裡有這段字，例如 T_1.6K、I+_38、By\n"
+                      "・104-116：run 範圍\n"
+                      "・BG=20、BG=-20..20、BG=-20~0、TG=..0、TG=500mV：名稱裡的閘極電壓（單位自動換算）\n"
+                      "・T=1..2、T=40..60mK：溫度範圍\n"
+                      "・好幾個條件用空白分開 = 全部都要符合")
+        Tooltip(self._filter_entry, search_tip)
         self.filter_var.trace_add("write", lambda *a: self._fill_tree())
         # ⭐ / ✗：挑資料用（點清單最左邊那格、或選好後按 S / X）；只看 ⭐、藏起 ✗
         self.only_star_var = tk.BooleanVar(value=False)
@@ -678,8 +683,12 @@ class App:
         b = ttk.Checkbutton(fr, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
         b.pack(side="left", padx=(4, 0))
         Tooltip(b, "藏起打 ✗ 的 run（壞掉、中斷、不要的量測；選好後按 X 打叉）")
-        tk.Label(data, text="例：T_1.6K　I+_38　104-116（run 範圍）　BG=-20..20（名稱裡的值）　空白分開多個條件",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w").pack(fill="x")
+        # 只放最常用的兩個例子（1366 寬也放得下）；其他寫法在滑鼠提示，太窄時換行而不是被切掉
+        ex = tk.Label(data, text="例：T_1.6K　BG=-20..20　（其他寫法：滑鼠移到搜尋框）", bg=T.CARD, fg=T.FAINT,
+                      font=T.font(8), anchor="w", justify="left")
+        ex.pack(fill="x")
+        ex.bind("<Configure>", lambda e: ex.configure(wraplength=max(e.width - T.px(4), 120)), add="+")
+        Tooltip(ex, search_tip)
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
         # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
