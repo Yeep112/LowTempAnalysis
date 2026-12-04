@@ -1464,6 +1464,15 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.undo()
                 assert not any(st.get(r) for r in order), st
                 _plot_done()
+                assert app.result is not None, app.status_var.get()
+                if runs.get("dual"):                               # 還原成原本的狀態（後面的測試接著用這張圖）
+                    app.probe_bar.select(app.db.info(runs["dual"][0]).probe)
+                    app.kind_bar.select("2D:dualgate")
+                    wait()
+                    app.tree.selection_set([str(runs["dual"][0])])
+                    app._on_select()
+                    app.features.select("雙閘極：電荷中性線的原點與斜率")
+                    _plot_done()
             # 樣式列全部收起時，裝它們的框要縮回去（Tk 預設會維持原本高度，圖會被擠到最下面）
             keep_rows = set(app._rows_open)
             app._rows_manual = True                        # 測試期間不要被「圖太矮自動收起」打斷
