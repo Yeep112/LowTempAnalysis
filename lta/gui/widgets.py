@@ -708,6 +708,8 @@ class Flow(tk.Frame):
         g = tk.Frame(self, bg=self.bg)
         self.groups.append((g, right))
         self.after_idle(self.reflow)
+        # 群組裡之後才放進 / 拿掉元件（例如座標範圍的子圖選單）時寬度會變：重新排，才不會和旁邊的群組疊在一起
+        g.bind("<Configure>", lambda e: self.after_idle(self.reflow), add="+")
         return g
 
     def reflow(self, event=None):
