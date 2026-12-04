@@ -609,6 +609,69 @@ def check_gate_conversion():
         G.apply(old)
 
 
+def check_lockin():
+    """lock-in 訊號：÷ 激發 → dV/dI（Ω）、當成已經微分一次（要 dV/dI 直接用、二次只再微分一次）、Ic 找 dV/dI 峰。"""
+    from matplotlib.figure import Figure
+    from .core import measurement as M
+    from .core import pipeline as PL
+    from .core.registry import defaults_for, load_analyses
+    from .analysis1d import derivative as D1
+    from .analysis2d import _common as C
+    I = np.linspace(-100e-9, 100e-9, 401)
+    Ic = 40e-9
+    dvdi = np.where(np.abs(I) < Ic, 50.0, 2000.0) + 3000.0 * np.exp(-((np.abs(I) - Ic) / 2e-9) ** 2)
+    amp = 5e-10
+    c = M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas_voltage_Lockin1", "V", dvdi * amp), "current_bias")
+    st = [dict(PL.new_step("lockin"), amp="5e-10")]
+    c2 = PL.apply_curve(c, st)
+    assert np.allclose(c2.y.values, dvdi) and c2.y.unit == "Ω" and c2.y.d_order == 1, (c2.y.unit, c2.y.sym)
+    assert "dV/dI" in c2.y.sym, c2.y.sym
+    plain_c = M.Curve(c.x, M.Axis("meas_voltage_K2", "V", dvdi * amp), "current_bias")
+    assert PL.apply_curve(plain_c, st) is plain_c, "不是 lock-in 通道不應該被處理"
+    st2 = st + [PL.new_step("deriv")]
+    c3 = PL.apply_curve(c, st2)
+    assert c3.y.sym == "$d^{2}V/dI^{2}$" and c3.y.unit == "Ω/A", (c3.y.sym, c3.y.unit)
+
+    class It:
+        def __init__(self, cc=None, mm=None):
+            self.c, self.m, self.run_id, self.label, self.color, self.T = cc, mm, 1, "run 1", "C0", 0.04
+
+        def curve(self):
+            return self.c
+
+        def map2d(self):
+            return self.m
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    a = reg["微分 dV/dI · dI/dV"]
+    p = defaults_for(a)
+    ders, yl, sd = D1.derivatives([c2], p)
+    x, d = ders[0]
+    assert np.allclose(np.interp(I, x, d), dvdi) and "dV/dI" in yl and "Ω" in yl, yl   # 一次 = 直接用
+    p2 = dict(p, d_order="二次微分")
+    ders, yl2, _ = D1.derivatives([c2], p2)
+    assert "d^{2}V/dI^{2}" in yl2 and len(ders[0][0]) >= len(I) - 3, yl2
+    Res = D1.derivative(Figure(), [It(c2)], p)
+    assert Res.text
+    # 2D：Ic(B) 直接找 dV/dI 峰
+    B = np.linspace(-1e-3, 1e-3, 21)
+    icb = 40e-9 * np.abs(np.sinc(B / 0.6e-3)) + 5e-9
+    S, F = np.meshgrid(B, I, indexing="ij")
+    Z = (np.where(np.abs(F) < icb[:, None], 50.0, 2000.0)
+         + 3000.0 * np.exp(-((np.abs(F) - icb[:, None]) / 2e-9) ** 2)) * amp
+    m = M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("meas_voltage_Lockin1", "V", Z),
+                "current_bias")
+    m2 = PL.apply_map(m, st)
+    assert C.pre_order(m2) == 1
+    _s, _f, Dz, _w, unit = C.derivative_si(m2, 0, "fast", 1)
+    assert unit == "Ω" and np.allclose(Dz, Z / amp), unit
+    _s, _f, D2, _w, unit2 = C.derivative_si(m2, 0, "fast", 2)
+    assert unit2 == "Ω/A" and D2.shape[1] == Z.shape[1] - 1, (unit2, D2.shape)
+    p_, n_ = C.ic_rows(m2.fast.values, m2.z.values, C.IC_METHODS[0], 5e-4, 0, True, None, 1)
+    assert np.nanmax(np.abs(p_ - icb)) < 1.5e-9 and np.nanmax(np.abs(n_ - icb)) < 1.5e-9, (p_ - icb)
+    assert PL.is_lockin("meas_voltage_Lockin1") and PL.is_lockin("meas_X_SR830") and not PL.is_lockin("meas_voltage_K2")
+    return "÷ 激發 → dV/dI、二次微分只再微分一次、Ic = dV/dI 峰"
+
+
 def check_dynes_fulton():
     from matplotlib.figure import Figure
     from .analysis2d import dynes_fulton as DF
@@ -934,6 +997,46 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app.status_var.set("")
                     done.append(a.name)
             app.undo(); app.redo()
+            # 多張圖：摺疊一張（其他放大）、存圖只存選的那張（標題可以拿掉）
+            import tempfile as _tf
+            from .gui import panels as _PN
+
+            def _plot_done():
+                app.plot()
+                for _ in range(300):
+                    root.update()
+                    app._poll_queue()
+                    if app._plot_job is not None:
+                        app.plot()
+                    wait()
+                    if app.result is not None and app._compute_job is None and app._plot_job is None:
+                        break
+                    time.sleep(0.02)
+            info = app.db.info(runs["map"][0])
+            app.probe_bar.select(info.probe)
+            app.kind_bar.select("2D:field")
+            wait()
+            app.tree.selection_set([str(runs["map"][0])])
+            app.features.select("切換電流 Ic vs B（磁場）")
+            _plot_done()
+            g = _PN.groups(app.fig)
+            assert len(g) >= 3 and len(app._panel_buttons) == len(g), (len(g), len(getattr(app, "_panel_buttons", [])))
+            app.set_panel_hidden(0, True)
+            _plot_done()
+            g = _PN.groups(app.fig)
+            assert not g[0]["main"].get_visible() and g[1]["main"].get_visible(), "摺疊的那張還看得到"
+            assert app._hidden_panels() == [0]
+            dlg = app.open_save_panels()
+            for k, v in enumerate(dlg._vars):
+                v.set(k == 0)                                  # 只存目前摺疊的那一張（色圖）
+            dlg._titles.set(False)
+            only = os.path.join(_tf.mkdtemp(prefix="lta_save_"), "only_map.png")
+            assert dlg._go(path=only) == only and os.path.getsize(only) > 1000, "只存一張圖失敗"
+            assert not _PN.groups(app.fig)[0]["main"].get_visible(), "存完圖畫面要回到原本的樣子"
+            app.gui_settings["save_titles"] = True
+            app.show_all_panels()
+            _plot_done()
+            assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
             # 樣式列全部收起時，裝它們的框要縮回去（Tk 預設會維持原本高度，圖會被擠到最下面）
             keep_rows = set(app._rows_open)
             app._rows_manual = True                        # 測試期間不要被「圖太矮自動收起」打斷
@@ -1424,6 +1527,7 @@ def main(gui=True, log=print):
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)
         rep.check("閘極換算：n、μ、量子電容、雙閘極 D、中性點", check_gate_conversion)
+        rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

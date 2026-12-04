@@ -143,11 +143,25 @@ def deriv_unit(num_unit, den_unit, order=1):
     return derivative_unit(u, den_unit) if order == 2 else u
 
 
+def pre_order(axis):
+    """量測值已經是幾次微分（lock-in 量到的 dV/dI = 1；pipeline 的 lock-in 步驟）。"""
+    return int(getattr(axis, "d_order", 0) or 0)
+
+
+def base_of(axis):
+    """(符號, 單位)：lock-in 的 dV/dI → 原本的 V（算微分的名稱、單位用）。"""
+    if pre_order(axis):
+        return (axis.d_base_sym or axis.sym), (axis.d_base_unit or axis.unit)
+    return axis.sym, axis.unit
+
+
 def derivative_label(c, inverse=False, log=False, unit_text=None, order=1):
-    """例如 '$dV/dI$ (Ω)'、'$dI/dV$ (μS)'、'$d^{2}I/dV_{g}^{2}$ (nS/V)'、'log₁₀($dV/dI$ [Ω])'"""
+    """例如 '$dV/dI$ (Ω)'、'$dI/dV$ (μS)'、'$d^{2}I/dV_{g}^{2}$ (nS/V)'、'log₁₀($dV/dI$ [Ω])'
+    lock-in 的 dV/dI（已經微分過一次）：order 一樣是對原本的量 V 的次數。"""
     num, den = (c.x, c.y) if inverse else (c.y, c.x)
-    name = deriv_symbol(num.sym, den.sym, order)
-    base = deriv_unit(num.unit, den.unit, order)
+    nsym, nunit = base_of(num) if not inverse else (num.sym, num.unit)
+    name = deriv_symbol(nsym, den.sym, order)
+    base = deriv_unit(nunit, den.unit, order)
     unit = unit_text or base
     if log:
         return f"log$_{{10}}$(|{name}| [{base}])" if order == 2 else f"log$_{{10}}$({name} [{base}])"

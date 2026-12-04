@@ -542,7 +542,15 @@ def suggest_fix(analysis_name: str, error_text: str):
 
 # Ctrl+K 搜尋：設定與操作（功能本身由 FEATURES 自動加入）
 ACTIONS = [
-    ("存圖", "Ctrl+S；論文固定尺寸在「⚙ 存圖設定」", "save 存檔 輸出 png pdf", "save"),
+    ("存圖", "Ctrl+S；論文固定尺寸在「⚙ 存圖設定」；有好幾張子圖時可以只存其中幾張、標題留或不留",
+     "save 存檔 輸出 png pdf 只存一張 子圖 標題", "save"),
+    ("多張圖：摺疊某一張", "圖上方「多張圖：☑ …」點一下摺疊那張，其他的放大填滿；再點一下顯示",
+     "panel 子圖 摺疊 隱藏 收起 fold hide 放大 多張圖", "panels"),
+    ("⚡ 閘極換算（n、μ、D）", "每個閘極的介電層厚度、ε_r、Dirac 點 V₀ → 圖的閘極軸可以換成載子濃度、化學勢、位移場",
+     "gate 閘極 載子濃度 carrier density 化學勢 chemical potential 位移場 displacement Dirac 中性點 hBN SiO2 介電",
+     "gatecal"),
+    ("〰 lock-in 訊號當作 dV/dI", "資料處理加上「lock-in → dV/dI」：÷ 交流激發振幅，之後要 dV/dI 直接用、二次微分只再微分一次",
+     "lockin lock-in 鎖相 交流 AC dV/dI 微分電阻 激發 excitation", "lockin"),
     ("複製圖到簡報（Ctrl+C）", "把目前的圖複製到剪貼簿，到 PowerPoint / Word 直接 Ctrl+V；Ctrl+Shift+C 是向量圖",
      "copy 複製 剪貼簿 clipboard 簡報 ppt powerpoint word 貼上 向量 svg", "copy"),
     ("🧪 資料處理（可疊）", "平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，套用到所有分析功能",

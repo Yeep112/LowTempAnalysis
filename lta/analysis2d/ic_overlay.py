@@ -16,7 +16,7 @@ from ..core import stacking
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis
 from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit, ic_rows,
-                      is_slope_method, peak_center, to_float)
+                      is_slope_method, peak_center, to_float, pre_order)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -67,7 +67,7 @@ def _item_ic(it, p):
     side = p.get("side", SIDES[0])
     neg = side != SIDES[0]
     Icp, Icn = ic_rows(I, V, p.get("ic_method"), float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0), neg,
-                       int(p.get("ic_win") or 5))
+                       int(p.get("ic_win") or 5), 1 if pre_order(m) == 1 else 0)
     return np.asarray(S, float), Icp, Icn, m.slow
 
 

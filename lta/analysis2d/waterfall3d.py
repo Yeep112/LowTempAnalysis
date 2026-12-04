@@ -9,9 +9,9 @@
 import numpy as np
 from matplotlib import colormaps
 
-from ..core.measurement import deriv_symbol, plain, si_scale
+from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
-from ._common import derivative_si, gate_axis, smooth_rows, to_float, add_map, color_limits, RANGES
+from ._common import derivative_si, deriv_name, gate_axis, smooth_rows, to_float, add_map, color_limits, RANGES
 
 ALONG = ["沿快軸畫線（每條 = 一個慢軸位置）", "沿慢軸畫線（每條 = 一個快軸位置）"]
 QUANT = ["量測值", "一次微分", "二次微分"]
@@ -79,7 +79,7 @@ def waterfall3d(fig, items, p):
         else:
             ax_name = "fast" if along_fast else "slow"
         S, F, Z, wrt_axis, zunit = derivative_si(m, p["smooth"], ax_name, order)
-        zname = deriv_symbol(m.z.sym, wrt_axis.sym, order)
+        zname = deriv_name(m, wrt_axis, order, ax_name)
     else:
         S, F = m.slow.values, m.fast.values
         Z = smooth_rows(m.z.values, p["smooth"]) if along_fast else smooth_rows(m.z.values.T, p["smooth"]).T

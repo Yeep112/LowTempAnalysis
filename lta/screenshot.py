@@ -137,6 +137,36 @@ def main(out_dir, size="1366x768", scale=None):
                 _pump(root, app, 0.6)
                 shot("色階_視窗", full=True)
                 app._clim_dlg.close()
+            if name == "2D_電場_Ic":                  # 閘極軸換成載子濃度 n（預設介電層）
+                try:
+                    from .analysis2d._common import GATE_X
+                    a_ = app.current[app.category]
+                    var = app.param_vars.get(a_.store_key, {}).get("gate_x")
+                    if var is not None:
+                        var.set(GATE_X[1])
+                        app.plot()
+                        _wait_plot(root, app)
+                        shot("2D_電場_Ic_載子濃度n")
+                        var.set(GATE_X[0])
+                    app.edit_gate_cal()
+                    _pump(root, app, 0.4)
+                    shot("閘極換算_視窗", full=True)
+                    app._gatecal_dlg.destroy()
+                except Exception as e:
+                    print("  ✗ 閘極換算截圖失敗：", e)
+            if name == "2D_磁場_切換電流_門檻檢查":     # 多張圖：摺疊色圖（其他放大）、存圖選要存哪幾張
+                try:
+                    app.set_panel_hidden(0, True)
+                    _wait_plot(root, app)
+                    shot("2D_切換電流_摺疊色圖")
+                    dlg = app.open_save_panels()
+                    _pump(root, app, 0.4)
+                    shot("存圖_選要存的圖", full=True)
+                    dlg.destroy()
+                    app.show_all_panels()
+                    _wait_plot(root, app)
+                except Exception as e:
+                    print("  ✗ 摺疊 / 存圖視窗失敗：", e)
             if name == "1D_曲線":                    # ⇕ 自動平移後的樣子
                 app.auto_offset()
                 _pump(root, app, 0.3)

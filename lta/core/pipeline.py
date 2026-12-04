@@ -20,8 +20,13 @@ SCOPES = ("全部", "只有 1D", "只有 2D")
 
 @dataclass
 class ProcAxis(M.Axis):
-    """處理過的軸：自己帶圖上的符號（例如 dV/dI、log|V|）。"""
+    """處理過的軸：自己帶圖上的符號（例如 dV/dI、log|V|）。
+    d_order / d_base_sym / d_base_unit：這個量已經是「原本的量」對掃描軸的幾次微分（lock-in 量到的 dV/dI 是 1 次），
+    之後的分析要 dV/dI 時直接用它、要 d²V/dI² 時只再微分一次。"""
     sym_text: str = ""
+    d_order: int = 0
+    d_base_sym: str = ""
+    d_base_unit: str = ""
 
     @property
     def sym(self):
@@ -30,7 +35,21 @@ class ProcAxis(M.Axis):
 
 # ---------------------------------------------------------------- 每一步
 # key: (名稱, [(參數 key, 標籤, 預設, 選項或 None, 說明)], 說明)
+LOCKIN_RE = __import__("re").compile(r"lock.?in|lockin|sr8[36]0|sr7265|_li\d*($|_)", __import__("re").I)
+
+
+def is_lockin(name):
+    """量測參數名稱看起來是 lock-in 通道（例如 meas_voltage_Lockin1）。"""
+    return bool(LOCKIN_RE.search(str(name or "")))
+
+
 STEPS = {
+    "lockin": ("lock-in → dV/dI（÷ 交流激發）", [
+        ("amp", "交流激發振幅（A；2 點給 V 量 I 時填 V）", "1e-9", None,
+         "例如 lock-in 的 sine out 串 10 MΩ、1 V → 100 nA；notebook 的 V/5e-10 就填 5e-10（rms 或峰值跟 lock-in 的讀數一致）"),
+        ("only", "只套用在 lock-in 通道", "是", ("是", "否"), "是 = 量測參數名稱有 Lockin（例如 meas_voltage_Lockin1）才處理")],
+        "lock-in 量到的 δV ÷ 激發電流 δI = dV/dI（2 點：δI ÷ δV = dI/dV）。之後的分析把它當成已經微分過一次："
+        "要 dV/dI 時直接用（不用數值微分、雜訊小很多），要 d²V/dI² 時只再微分一次"),
     "crop": ("裁切 x 範圍", [("lo", "x 下限", "", None, "x 軸（掃描軸）顯示單位，空白 = 不限"),
                          ("hi", "x 上限", "", None, "空白 = 不限")],
              "只保留 x 在範圍內的點（2D 是快軸）。單位跟圖上的 x 軸一樣（例如 μA、mV）"),
@@ -53,13 +72,15 @@ STEPS = {
     "symx": ("對稱化", [("how", "方式", "反對稱（奇函數）", ("反對稱（奇函數）", "對稱（偶函數）"), "")],
              "y(x) 和 y(−x) 平均：反對稱 = [y(x) − y(−x)]/2，對稱 = [y(x) + y(−x)]/2（例如霍爾、去掉熱電壓）"),
 }
-ORDER = ("crop", "smooth", "bg", "deriv", "abs", "log", "norm", "offset", "symx")
+ORDER = ("lockin", "crop", "smooth", "bg", "deriv", "abs", "log", "norm", "offset", "symx")
 PRESETS = {
     "平滑 → 背景相減 → 微分 → log": ["smooth", "bg", "deriv", "log"],
     "平滑 → 微分": ["smooth", "deriv"],
     "減直線背景": ["bg"],
     "二次微分（平滑後微分兩次）": ["smooth", "deriv", "deriv"],
     "對稱化（反對稱）": ["symx"],
+    "lock-in 訊號當作 dV/dI": ["lockin"],
+    "lock-in → 二次微分 d²V/dI²": ["lockin", "smooth", "deriv"],
 }
 
 
@@ -208,7 +229,10 @@ def run_1d(x, y, steps, x_scale=1.0):
     y = np.asarray(y, float).copy()
     for st in steps:
         k = st["key"]
-        if k == "crop":
+        if k == "lockin":
+            amp = _f(st.get("amp"), 1.0) or 1.0
+            y = y / amp
+        elif k == "crop":
             lo, hi = _f(st.get("lo"), None), _f(st.get("hi"), None)
             keep = np.ones(x.size, bool)
             if lo is not None:
@@ -258,12 +282,23 @@ def _unit_div(yu, xu):
     return f"{yu}/{xu}"
 
 
+def lockin_steps(steps, y_name):
+    """這條資料要做的步驟：lock-in 那一步只對 lock-in 通道做（設定「只套用在 lock-in 通道」時）。"""
+    return [st for st in steps if st["key"] != "lockin" or str(st.get("only", "是")) != "是" or is_lockin(y_name)]
+
+
 def axis_after(y_axis, x_axis, steps, values):
     """處理後 y 軸的名稱、單位、符號。"""
     name, unit, sym = y_axis.name, y_axis.unit, y_axis.sym
     order, base_sym, base_unit = 0, sym, unit
+    d_order = 0
     for st in steps:
         k = st["key"]
+        if k == "lockin" and order == 0:
+            order, d_order = 1, 1
+            unit = _unit_div(base_unit, x_axis.unit)
+            sym = M.deriv_symbol(base_sym, x_axis.sym, 1)
+            continue
         if k == "deriv":
             order += 1
             if order <= 2:
@@ -285,11 +320,16 @@ def axis_after(y_axis, x_axis, steps, values):
             pass
         if order == 99:
             base_sym, base_unit, order = sym, unit, 0
+    if d_order and 0 < order <= 2:                  # 微分的次數（給之後要 dV/dI、d²V/dI² 的分析用）
+        return ProcAxis(name, unit, values, sym_text=sym, d_order=order, d_base_sym=base_sym, d_base_unit=base_unit)
     return ProcAxis(name, unit, values, sym_text=sym)
 
 
 def apply_curve(curve, steps):
     """registry.Item.curve() 用：回傳處理過的 Curve（沒有步驟就原樣回傳）。"""
+    if not steps:
+        return curve
+    steps = lockin_steps(steps, curve.y.name)
     if not steps:
         return curve
     xs, ux = M.si_scale(curve.x.values, curve.x.unit)
@@ -300,6 +340,7 @@ def apply_curve(curve, steps):
 
 def apply_map(m, steps):
     """registry.Item.map2d() 用：每一條掃描（快軸）各自處理；裁切時長度不同的列補 NaN。"""
+    steps = lockin_steps(steps, m.z.name)
     if not steps:
         return m
     F = np.asarray(m.fast.values, float)

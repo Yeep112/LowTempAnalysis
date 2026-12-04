@@ -5,7 +5,7 @@ from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
 from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
                       axis_scale, make_axes, finish, compute_derivative, derivative_label, deriv_unit, sweep_legs,
-                      _join, plot_sweep, noise_estimate)
+                      _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort)
 from ..core.measurement import si_scale as _si
 
 from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
@@ -36,7 +36,12 @@ def _inverse(p):
     return _OLD_DIRECTIONS.get(p["direction"], p["direction"]) == DIRECTIONS[1]
 
 
-def _deriv(x, y, p, inverse):
+def _deriv(x, y, p, inverse, k=0):
+    if k and not inverse:                       # lock-in 量到的 dV/dI：要一次微分 → 直接用；二次 → 只再微分一次
+        need = _order(p) - k
+        if need <= 0:
+            return clean_sort(x, y, p["merge"])
+        return compute_derivative(x, y, p["method"], p["window"], p["order"], p["merge"])
     x1, d = compute_derivative(x, y, p["method"], p["window"], p["order"], p["merge"])
     if _order(p) == 2 and len(x1) >= 3:
         x2, dd = compute_derivative(x1, d, p["method"], p["window"], p["order"], False)
@@ -60,14 +65,15 @@ def derivative_legs(curves, p):
     out = []
     for c in curves:
         x, y = c.x.values, c.y.values
+        k = pre_order(c.y)
         if mode == SWEEP_MODES[3] or mode not in SWEEP_MODES:
-            out.append((*_deriv(x, y, p, inverse), np.array([]), np.array([])))
+            out.append((*_deriv(x, y, p, inverse, k), np.array([]), np.array([])))
             continue
         fwd, back = [], []
         for a, b, f in sweep_legs(x):
             if b - a < 3 or (f and mode == SWEEP_MODES[2]) or (not f and mode == SWEEP_MODES[1]):
                 continue
-            seg = _deriv(x[a:b], y[a:b], p, inverse)
+            seg = _deriv(x[a:b], y[a:b], p, inverse, k)
             if len(seg[0]):
                 (fwd if f else back).append(seg)
         out.append((*_join(fwd), *_join(back)))
@@ -92,7 +98,7 @@ def derivatives(curves, p):
     n = _order(p)
     c0 = curves[0]
     num, den = (c0.x, c0.y) if inverse else (c0.y, c0.x)
-    unit = deriv_unit(num.unit, den.unit, n)
+    unit = deriv_unit(num.unit if inverse else base_of(num)[1], den.unit, n)
     if p["ylog"]:
         return out, derivative_label(c0, inverse, log=True, order=n), (None if n == 1 else "abs")
     parts = [d for _, d in out if len(d)]

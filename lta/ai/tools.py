@@ -59,6 +59,12 @@ def _state(app):
     except Exception:
         body = ""
     sel = [i.run_id for i in app._selected_infos()]
+    try:
+        from ..gui import panels as PN
+        panels = [dict(n=k + 1, label=g["label"], visible=bool(g["main"].get_visible()))
+                  for k, g in enumerate(PN.groups(app.fig))]
+    except Exception:
+        panels = []
     return {
         "software": f"低溫量測分析 LowTempAnalysis v{__version__}",
         "database": {"name": app.db.name, "path": app.db.path} if app.db else None,
@@ -72,6 +78,7 @@ def _state(app):
         "plot_title": app.plot_title.cget("text"), "plot_sub": app.plot_sub.cget("text"),
         "status": app.status_var.get(),
         "result_text": body[:4000],
+        "panels": panels,
         "ai_permission": app._ai_perm,
     }
 
@@ -531,7 +538,18 @@ def t_save_figure(ctx, args):
         while os.path.exists(path):
             path = os.path.join(folder, f"{name}_{k}.{fmt}")
             k += 1
-        how = app._export_figure(app.fig, path)
+        from ..gui import panels as PN
+        n = len(PN.groups(app.fig))
+        keep = None
+        if args.get("panels"):
+            keep = sorted({int(k) - 1 for k in args["panels"] if 1 <= int(k) <= n})
+            if not keep:
+                raise ToolError(f"panels 要是 1 到 {n} 的編號（這張圖有 {n} 張子圖）")
+        titles = args.get("titles")
+        with PN.Keep(app.fig, keep, titles=True if titles is None else bool(titles),
+                     suptitle=str(args.get("suptitle") or "") or None):
+            how = app._export_figure(app.fig, path)
+        app._relayout_next()
         app.canvas.draw_idle()
         app.status(f"🤖 AI 存了圖：{path}", "ok")
         return path, how
@@ -645,8 +663,13 @@ TOOLS = {
         description="設定可疊的資料處理（平滑 → 背景相減 → 微分 → log…），套用到所有分析功能。"),
     "save_figure": dict(perm="write", run=t_save_figure, schema=_obj({
         "filename": {"type": "string", "description": "檔名（不含資料夾；空白 = 自動）"},
-        "format": {"type": "string", "enum": ["png", "pdf", "svg", "jpg"]}}),
-        description="把目前的圖存到資料庫旁邊的「01 Figure\\gui」資料夾（依存圖大小設定；同名不覆蓋，自動加編號）。"),
+        "format": {"type": "string", "enum": ["png", "pdf", "svg", "jpg"]},
+        "panels": {"type": "array", "items": {"type": "integer"},
+                   "description": "只存這幾張子圖（1 起算，照 get_state 的 panels；空 = 畫面上看得到的）"},
+        "titles": {"type": "boolean", "description": "false = 拿掉圖上的標題（預設保留）"},
+        "suptitle": {"type": "string", "description": "另外加的大標題（空白 = 不加）"}}),
+        description="把目前的圖存到資料庫旁邊的「01 Figure\\gui」資料夾（依存圖大小設定；同名不覆蓋，自動加編號）。"
+                    "有好幾張子圖時可以只存其中幾張。"),
     "undo": dict(perm="write", run=t_undo, schema=_obj(dict({
         "steps": {"type": "integer", "description": "幾步（預設 1，最多 20）"},
         "redo": {"type": "boolean", "description": "true = 重做（Ctrl+Y）"}}, **_WAIT)),

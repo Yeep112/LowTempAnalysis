@@ -6,7 +6,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis
 from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
-                      current_unit, fmt_current)
+                      current_unit, fmt_current, pre_order)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
@@ -54,7 +54,8 @@ def switching(fig, items, p):
     m = v.m
     I, V = m.fast.values, m.z.values                       # SI
     thr = p["thr"] * 1e-3
-    Icp, Icn = ic_rows(I, V, method, thr, sm, bool(p["negative"]), win)
+    zo = 1 if pre_order(m) == 1 else 0                      # lock-in 的 dV/dI：直接找峰
+    Icp, Icn = ic_rows(I, V, method, thr, sm, bool(p["negative"]), win, zo)
     cs, cu = current_unit(np.concatenate([Icp, Icn]))       # Ic 的顯示單位（μA / nA …）
     S = v.s_axis
     check = bool(p.get("check", True))
@@ -92,6 +93,8 @@ def switching(fig, items, p):
         on_click = _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, (pts_p, pts_n, ln_p, ln_n, o, cs),
                                     method, sm, win)
     lines = [v.note] if v.note else []
+    if zo:
+        lines.append("量測值是 lock-in 的 dV/dI：切換電流 = 每一列 I > 0（I < 0）裡 dV/dI 峰的位置（不用門檻、不用數值微分）")
     lines.append(f"判斷方式：{method}" + (f"（前後各 {win} 點" + (f"、平滑 {sm} 點" if sm >= 3 else "") + "）"
                                           if slope else "")
                  + ("" if slope else f"，門檻 {p['thr']:g} mV"))

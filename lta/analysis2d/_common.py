@@ -98,25 +98,47 @@ def slope_change_current(I_row, V_row, smooth=0, mode="increase", window=None, m
     return float(Iu[idx + 1])
 
 
-def ic_of(I_row, V_row, method=None, threshold_V=5e-4, smooth=0, window=None):
-    """一列的正向切換電流（依方法）。負向：ic_of(−I, −V, …)。"""
+def peak_current(I_row, D_row, smooth=0):
+    """量測值已經是 dV/dI（lock-in）：I > 0 裡 dV/dI 最大的位置就是切換電流。"""
+    I_row = np.asarray(I_row, float)
+    D_row = np.asarray(D_row, float)
+    ok = np.isfinite(I_row) & np.isfinite(D_row) & (I_row > 0)
+    if ok.sum() < 3:
+        return np.nan
+    Iu, inv = np.unique(I_row[ok], return_inverse=True)
+    Du = np.bincount(inv, weights=D_row[ok]) / np.bincount(inv)
+    w = int(smooth or 0)
+    if w >= 3 and len(Du) > w + 2:
+        from scipy.signal import savgol_filter
+        w += (w % 2 == 0)
+        Du = savgol_filter(Du, w, 2)
+    return float(Iu[int(np.nanargmax(Du))])
+
+
+def ic_of(I_row, V_row, method=None, threshold_V=5e-4, smooth=0, window=None, zorder=0):
+    """一列的正向切換電流（依方法）。負向：ic_of(−I, −V, …)。
+    zorder=1：量測值是 lock-in 的 dV/dI → 不管方法，直接找 dV/dI 的峰（負向時呼叫端傳 (−I, D)）。"""
+    if zorder == 1:
+        return peak_current(I_row, V_row, smooth)
     if is_slope_method(method):
         return slope_change_current(I_row, V_row, smooth, window=window)
     return switching_current(I_row, V_row, threshold_V)
 
 
-def ic_rows(I, V, method=None, threshold_V=5e-4, smooth=0, negative=True, window=None):
-    """每一列的 (Ic+, |Ic−|)（SI，有快取）。I, V：(N_slow, N_fast)。"""
+def ic_rows(I, V, method=None, threshold_V=5e-4, smooth=0, negative=True, window=None, zorder=0):
+    """每一列的 (Ic+, |Ic−|)（SI，有快取）。I, V：(N_slow, N_fast)。zorder=1：V 其實是 lock-in 的 dV/dI。"""
+    sgn = 1.0 if zorder == 1 else -1.0                  # dV/dI 是偶函數：負向時不用變號
+
     def make():
         n = len(I)
-        p = np.array([ic_of(I[k], V[k], method, threshold_V, smooth, window) for k in range(n)], float)
-        m = (np.array([ic_of(-I[k], -V[k], method, threshold_V, smooth, window) for k in range(n)], float)
+        p = np.array([ic_of(I[k], V[k], method, threshold_V, smooth, window, zorder) for k in range(n)], float)
+        m = (np.array([ic_of(-I[k], sgn * V[k], method, threshold_V, smooth, window, zorder) for k in range(n)], float)
              if negative else np.full(n, np.nan))
         return p, m
     try:
         key = ("icrows", _fingerprint(I, V), bool(is_slope_method(method)),
                0.0 if is_slope_method(method) else float(threshold_V), int(smooth or 0), bool(negative),
-               int(window or 0))
+               int(window or 0), int(zorder or 0))
     except Exception:
         return make()
     a, b = _cached(key, make)
@@ -431,9 +453,32 @@ def _copy_result(res):
     return tuple(r.copy() if isinstance(r, np.ndarray) else r for r in res)
 
 
+def pre_order(m, axis="fast"):
+    """量測值已經是對快軸的幾次微分（lock-in 量到的 dV/dI → 1；見 pipeline 的 lock-in 步驟）。"""
+    if axis in ("slow", 0, D_AXES[1]):
+        return 0
+    return int(getattr(m.z, "d_order", 0) or 0)
+
+
+def deriv_name(m, wrt, n, axis="fast"):
+    """n 次微分的符號（lock-in 的 dV/dI 再微分一次 → d²V/dI²，不是 d(dV/dI)/dI）。"""
+    from ..core.measurement import deriv_symbol
+    if pre_order(m, axis):
+        return deriv_symbol(m.z.d_base_sym or m.z.sym, wrt.sym, n)
+    return deriv_symbol(m.z.sym, wrt.sym, n)
+
+
 def derivative_si(m, smooth=0, axis="fast", order=1):
     """SI 單位的微分：回傳 (slow 格點, fast 格點, D, 對誰微分的 Axis, 單位)。
-    smooth：沿微分的方向先平滑（Savitzky–Golay 點數）；order 2 = 二次微分。結果有快取（回傳複本）。"""
+    smooth：沿微分的方向先平滑（Savitzky–Golay 點數）；order 2 = 二次微分。結果有快取（回傳複本）。
+    order 是對「原本的量」的次數：lock-in 量到的 dV/dI（已經微分過一次）要 dV/dI 時直接用、要二次時只再微分一次。"""
+    n = 2 if order in (2, "2", D_ORDERS[1]) else 1
+    k = pre_order(m, axis)
+    if k:
+        if n <= k:
+            Z = smooth_rows(np.asarray(m.z.values, float), smooth)
+            return m.slow.values.copy(), m.fast.values.copy(), np.where(np.isfinite(Z), Z, np.nan), m.fast, m.z.unit
+        order = n - k
     try:
         key = ("d", _fingerprint(m.slow.values, m.fast.values, m.z.values), m.z.unit, m.slow.unit, m.fast.unit,
                m.slow.name, m.fast.name, int(smooth or 0), str(axis), str(order))
@@ -472,7 +517,6 @@ def derivative_view(v: View, smooth=0, edge_skip=0, axis=D_AXES[0], order=D_ORDE
     smooth：沿微分方向先平滑的點數；edge_skip：每條掃描頭尾各去掉幾點（避免掃描端點的假尖峰）。
     axis：D_AXES[1] 或 "slow" = 沿慢軸（例如閘極電壓 → dI/dVg）；"gate" = 自動找閘極那一軸；
     order：D_ORDERS[1] 或 2 = 二次微分。標籤用 mathtext：$dI/dV$、$d^{2}I/dV_{g}^{2}$。"""
-    from ..core.measurement import deriv_symbol
     m = v.m
     axis = D_AXES_OLD.get(axis, axis)
     if axis == "gate":
@@ -485,7 +529,7 @@ def derivative_view(v: View, smooth=0, edge_skip=0, axis=D_AXES[0], order=D_ORDE
         D[:, -k:] = np.nan
     pd, ud = si_scale(D, unit)
     return ((S - v.origin) / v.s_scale, F / v.f_scale, D / pd,
-            f"{deriv_symbol(m.z.sym, wrt.sym, n)} ({ud})", pd)
+            f"{deriv_name(m, wrt, n, axis)} ({ud})", pd)
 
 
 def color_limits(Z, mode, vmin=0.0, vmax=1.0):

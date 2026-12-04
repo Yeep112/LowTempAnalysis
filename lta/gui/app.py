@@ -886,7 +886,9 @@ class App:
         self.draw_lab.pack(side="right", padx=(6, 0))
         self._draw_anim = None
         self._draw_on = False
+        self.panel_strip = tk.Frame(figf, bg=T.CARD)       # 多張圖：每張可以摺疊（隱藏）、其他的放大填滿
         host.pack(side="top", fill="both", expand=True)
+        self._panel_host = host
         self.hover = Hover(self.canvas)
         self.canvas.mpl_connect("draw_event", self._on_draw_event)
         self.canvas.mpl_connect("resize_event", lambda e: self._relayout_next())
@@ -1591,7 +1593,97 @@ class App:
     # ---------------------------------------------------------------- 多張圖的排版與捲動
     def _primary_axes(self, fig=None):
         fig = fig or self.fig
-        return [ax for ax in fig.axes if ax.get_subplotspec() is not None and ax.axison]
+        return [ax for ax in fig.axes if ax.get_subplotspec() is not None and ax.axison and ax.get_visible()]
+
+    # ---------------------------------------------------------------- 多張圖：摺疊 / 顯示每一張
+    def _hidden_panels(self, a=None):
+        a = a or self.current.get(self.category)
+        if a is None:
+            return []
+        return [int(k) for k in ((self._view.get("panels_hidden") or {}).get(a.store_key) or [])]
+
+    def _apply_panel_hide(self, a):
+        from . import panels as PN
+        hid = self._hidden_panels(a)
+        n = PN.hide(self.fig, hid) if hid else 0
+        self._panels_hidden_now = n
+        return n
+
+    def set_panel_hidden(self, k, hidden=True, replot=True):
+        """第 k 張子圖（0 起算）摺疊 / 顯示；記在這個資料庫、這個功能。"""
+        a = self.current.get(self.category)
+        if a is None:
+            return
+        from . import panels as PN
+        n = len(PN.groups(self.fig))
+        cur = set(self._hidden_panels(a))
+        if hidden:
+            cur.add(int(k))
+        else:
+            cur.discard(int(k))
+        if n and len([i for i in cur if i < n]) >= n:
+            self.status("至少要留一張圖", "warn")
+            return
+        allh = dict(self._view.get("panels_hidden") or {})
+        if cur:
+            allh[a.store_key] = sorted(cur)
+        else:
+            allh.pop(a.store_key, None)
+        self._view["panels_hidden"] = allh
+        self._save_per_run()
+        if replot and self.result is not None:
+            self.plot()
+
+    def show_all_panels(self):
+        a = self.current.get(self.category)
+        allh = dict(self._view.get("panels_hidden") or {})
+        if a is not None and allh.pop(a.store_key, None) is not None:
+            self._view["panels_hidden"] = allh
+            self._save_per_run()
+            if self.result is not None:
+                self.plot()
+
+    def _refresh_panel_strip(self):
+        """圖的正上方：每張子圖一個開關（☑ 顯示 / ☐ 摺疊）。只有 2 張以上才出現。"""
+        from . import panels as PN
+        strip = self.panel_strip
+        try:
+            for w in strip.winfo_children():
+                w.destroy()
+        except tk.TclError:
+            return
+        gs_all = PN.groups(self.fig)
+        if len(gs_all) < 2:
+            try:
+                strip.pack_forget()
+            except tk.TclError:
+                pass
+            self._panel_buttons = []
+            return
+        acc = T.ACCENTS[self.category]
+        flow = Flow(strip, bg=T.CARD, gap=T.px(4), pady=T.px(1))
+        flow.pack(fill="x")
+        tk.Label(flow.group(), text="多張圖：", bg=T.CARD, fg=T.MUTED, font=T.font(8)).pack()
+        self._panel_buttons = []
+        for k, g in enumerate(gs_all):
+            vis = g["main"].get_visible()
+            b = tk.Label(flow.group(), text=("☑ " if vis else "☐ ") + g["label"], cursor="hand2",
+                         bg=acc["soft"] if vis else T.SUBTLE, fg=acc["text"] if vis else T.FAINT,
+                         font=T.font(8, "bold" if vis else "normal"), padx=T.px(6), pady=T.px(1))
+            b.pack()
+            b.bind("<Button-1>", lambda e, k=k, v=vis: self.set_panel_hidden(k, v))
+            Tooltip(b, ("點一下摺疊這張圖（其他的放大填滿）" if vis else "點一下顯示這張圖")
+                    + "；存圖時可以選要存哪幾張")
+            self._panel_buttons.append(b)
+        if any(not g["main"].get_visible() for g in gs_all):
+            b = tk.Label(flow.group(), text="全部顯示", cursor="hand2", bg=T.CARD, fg=acc["text"],
+                         font=T.font(8, "underline"))
+            b.pack()
+            b.bind("<Button-1>", lambda e: self.show_all_panels())
+        try:
+            strip.pack(side="top", fill="x", before=self._panel_host)
+        except tk.TclError:
+            pass
 
     def _relayout_panels(self):
         """「上下排列」：把一列並排的子圖改成一欄（不改分析程式）。
@@ -1937,7 +2029,7 @@ class App:
                     return -1
                 return max((len(t.get_text()) for t in lg.get_texts()), default=0)
             sig = tuple((type(ax).__name__, leg_w(ax), bool(ax.get_title()),
-                         bool(ax.get_xlabel()), bool(ax.get_ylabel())) for ax in axes)
+                         bool(ax.get_xlabel()), bool(ax.get_ylabel()), ax.get_visible()) for ax in axes)
             return size, sig, len(fig.legends), bool(getattr(fig, "_suptitle", None))
         except Exception:
             return None
@@ -7237,15 +7329,38 @@ class App:
             self._on_select()
             self.status(f"已選取所有有溫度的資料：{len(rows)} 筆", "ok")
 
+    def _lockin_fix(self):
+        """lock-in 訊號：資料處理加上「lock-in → dV/dI」（放在最前面）並打開設定填激發振幅。"""
+        pipe = PL.normalize(self._pipeline)
+        if not any(st["key"] == "lockin" for st in pipe["steps"]):
+            pipe["steps"].insert(0, PL.new_step("lockin"))
+        for st in pipe["steps"]:
+            if st["key"] == "lockin":
+                st["on"] = True
+        pipe["on"] = True
+        self.set_pipeline(pipe)
+        self.status("已加上「lock-in → dV/dI」：請在資料處理填交流激發振幅（notebook 的 V/5e-10 → 5e-10）", "ok")
+        try:
+            self.open_pipeline()
+        except Exception:
+            pass
+
     def _hint_fixes(self, a, items):
-        """下一步提示（筆數不夠）也附上一鍵按鈕。"""
+        """下一步提示（筆數不夠）也附上一鍵按鈕；lock-in 訊號提示當作 dV/dI。"""
         from .. import helptext as H
+        fixes = []
+        try:
+            lock = any(PL.is_lockin((it.info.measured or [""])[0]) for it in items)
+        except Exception:
+            lock = False
+        if lock and not any(st["key"] == "lockin" for st in PL.active_steps(self._pipeline, self.category)):
+            fixes.append(("〰 這是 lock-in 訊號：當作 dV/dI（÷ 交流激發）", self._lockin_fix))
         need = (H.feature(a.name) or {}).get("min_items", 1)
         if len(items) < need:
             rows = self._rows_with_T()
             if len(rows) > len(items):
-                return [(f"選取所有有溫度的資料（{len(rows)} 筆）", self._select_all_T)]
-        return []
+                return fixes + [(f"選取所有有溫度的資料（{len(rows)} 筆）", self._select_all_T)]
+        return fixes
 
     def _show(self, a, items, params, partial=None, t0=None):
         """在主執行緒畫圖（背景計算的結果在 params["_data"]）。"""
@@ -7265,6 +7380,7 @@ class App:
             if self._draw_on or time.time() - t_draw > 0.3:
                 self._draw_progress(0.55, "繪圖中… 排版")
             self._restore_cuts(res, a, items)
+            self._apply_panel_hide(a)
             self._relayout_panels()
             self._apply_labels(a)
             ST.apply_style(self.fig, self.plot_style)
@@ -7282,6 +7398,7 @@ class App:
             self._cancel_idle_draw()                     # 前面排隊的重畫（畫到一半的圖）不要在下一行被畫出來
             self.root.update_idletasks()
             self._show_cards([] if partial else (getattr(res, "cards", None) or []))
+            self._refresh_panel_strip()
             self._set_hint(f"計算中，先顯示已完成的 {partial[0]} / {partial[1]} 筆…" if partial
                            else (res.hint or self._next_hint(a, items)))
             if not partial:
@@ -7614,25 +7731,111 @@ class App:
                f"run{min(ids)}-{max(ids)}_{len(ids)}runs" if ids else "plot")
         return safe_name(f"{a.name.split('（')[0].split(' ')[0]}_{tag}")
 
-    def save_figure(self):
+    def _save_opts(self):
+        """存圖的標題選項（記住上次的）：titles = 保留圖上的標題、suptitle = 另外加的大標題（空白 = 不加）。"""
+        return dict(titles=bool(self.gui_settings.get("save_titles", True)),
+                    suptitle=str(self.gui_settings.get("save_suptitle") or ""))
+
+    def save_figure(self, ask=True):
+        """⬇ 存圖：有 2 張以上的子圖時先問要存哪幾張、標題要不要留；只有一張就直接存。"""
         if self.result is None:
             messagebox.showinfo("存圖", "目前沒有圖可以存")
             return
-        path = filedialog.asksaveasfilename(
-            title="存圖", initialdir=self._out_dir(), initialfile=self._default_name() + ".png",
-            defaultextension=".png", filetypes=[("PNG", "*.png"), ("JPEG", "*.jpg"), ("PDF", "*.pdf"),
-                                                ("SVG", "*.svg")])
+        from . import panels as PN
+        if ask and len(PN.groups(self.fig)) >= 2:
+            return self.open_save_panels()
+        return self._save_with(None, **self._save_opts())
+
+    def _save_with(self, keep, titles=True, suptitle="", path=None):
+        """keep：要存的子圖編號（None = 畫面上看得到的）；titles=False 把圖上的標題拿掉；suptitle：加一個大標題。"""
+        from . import panels as PN
+        if path is None:
+            name = self._default_name()
+            if keep is not None and len(keep) == 1:
+                name += f"_圖{int(list(keep)[0]) + 1}"
+            path = filedialog.asksaveasfilename(
+                title="存圖", initialdir=self._out_dir(), initialfile=name + ".png",
+                defaultextension=".png", filetypes=[("PNG", "*.png"), ("JPEG", "*.jpg"), ("PDF", "*.pdf"),
+                                                    ("SVG", "*.svg")])
         if not path:
-            return
+            return None
         self.hover._hide_all()
         try:
-            how = self._export_figure(self.fig, path)
+            with PN.Keep(self.fig, keep, titles=titles, suptitle=suptitle or None):
+                how = self._export_figure(self.fig, path)
         except Exception as e:
             traceback.print_exc()
             messagebox.showerror("存圖", f"存圖失敗：{e}")
-            return
+            return None
+        self._relayout_next()
         self.canvas.draw_idle()
-        self.status(f"已存圖（{how}）：{path}", "ok")
+        part = "" if keep is None else f"，存了第 {'、'.join(str(int(k) + 1) for k in sorted(keep))} 張"
+        self.status(f"已存圖（{how}{part}）：{path}", "ok")
+        return path
+
+    def open_save_panels(self):
+        """存圖前的小視窗：勾要存的子圖（預設 = 畫面上看得到的）、標題留不留、要不要加大標題。"""
+        from . import panels as PN
+        gs_all = PN.groups(self.fig)
+        win = tk.Toplevel(self.root)
+        win.title("存圖：選要存的圖")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        _sf = scroll_dialog(win, bg=T.CARD)
+        dlg = _sf.body
+        acc = T.ACCENTS[self.category]
+        tk.Label(dlg, text="這張圖有好幾張子圖：勾要存的（只勾一張 = 只存那張分析圖，放大成整張）。",
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 4))
+        vars_ = []
+        for k, g in enumerate(gs_all):
+            v = tk.BooleanVar(value=bool(g["main"].get_visible()))
+            ttk.Checkbutton(dlg, text=g["label"] + ("" if g["main"].get_visible() else "（目前摺疊）"),
+                            variable=v).pack(anchor="w", padx=18, pady=1)
+            vars_.append(v)
+        opts = self._save_opts()
+        tk.Frame(dlg, bg=T.BORDER, height=1).pack(fill="x", padx=12, pady=6)
+        t_var = tk.BooleanVar(value=opts["titles"])
+        ttk.Checkbutton(dlg, text="保留圖上的標題（每張圖的小標題、整張圖的大標題）", variable=t_var).pack(anchor="w", padx=12)
+        sf = tk.Frame(dlg, bg=T.CARD)
+        sf.pack(fill="x", padx=12, pady=(4, 0))
+        tk.Label(sf, text="另外加大標題（空白 = 不加）", bg=T.CARD, fg=T.TEXT, font=T.font(9)).pack(side="left")
+        s_var = tk.StringVar(value=opts["suptitle"])
+        ttk.Entry(sf, textvariable=s_var, width=34).pack(side="left", padx=6, fill="x", expand=True)
+
+        def auto_title():
+            a = self.current[self.category]
+            ids = [it.run_id for it in self.last_items]
+            tag = f"run {ids[0]}" if len(ids) == 1 else (f"run {min(ids)}–{max(ids)}" if ids else "")
+            s_var.set(f"{a.title(self.probe)} · {tag}".strip(" ·"))
+        ttk.Button(sf, text="用功能名稱 + run", style="Small.TButton", command=auto_title).pack(side="left")
+        tk.Label(dlg, text=f"大小：{ST.export_label(ST.export_cfg(self.gui_settings))}（Ctrl+Shift+S 可以改）",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w", padx=12, pady=(6, 0))
+
+        def go(path=None):
+            keep = [k for k, v in enumerate(vars_) if v.get()]
+            if not keep:
+                self.status("至少勾一張圖", "warn")
+                return None
+            self.gui_settings["save_titles"] = bool(t_var.get())
+            self.gui_settings["save_suptitle"] = s_var.get().strip()
+            ST.save_settings(self.gui_settings)
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+            return self._save_with(keep if len(keep) < len(gs_all) else None, bool(t_var.get()), s_var.get().strip(),
+                                   path=path)
+        bf = tk.Frame(dlg, bg=T.CARD)
+        bf.pack(fill="x", padx=12, pady=10)
+        ttk.Button(bf, text="⬇ 存圖…", style="Accent.TButton", command=go).pack(side="right")
+        ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
+        win._go, win._vars, win._titles, win._sup = go, vars_, t_var, s_var
+        self._save_dlg = win
+        _sf.fit()
+        return win
 
     # ------------------------------------------------------------------ 🤖 AI 連線（MCP）
     @property
