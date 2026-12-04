@@ -1486,12 +1486,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert app.gui_settings["search_history"][0] == "BG=-10..10", app.gui_settings.get("search_history")
                 app.filter_var.set("")
                 assert sorted(int(i) for i in app.tree.selection()) == sorted(runs["gate_bg"]), app.tree.selection()
-                menu = app.show_search_history()                    # ↓ 叫出最近的搜尋
+                menu = app.show_search_history(post=False)          # ↓ 叫出最近的搜尋（測試時不彈出：彈出會等人點）
                 assert menu is not None
-                try:
-                    menu.unpost()
-                except Exception:
-                    pass
+                n_items = menu.index("end")
+                assert not isinstance(n_items, int) or n_items >= 2, n_items        # 紀錄 + 分隔線 + 清除
+                menu.destroy()
                 app.filter_var.set("BG=2O")                         # 打錯：搜尋框下面說原因、不記進紀錄
                 assert "2O 不是數字" in app._search_problem, app._search_problem
                 ex_t = app._search_ex.cget("text")

@@ -4019,8 +4019,8 @@ class App:
             except Exception:
                 pass
 
-    def show_search_history(self):
-        """搜尋框按 ↓：最近用過的搜尋（最新的在上面），點一下套用。"""
+    def show_search_history(self, post=True):
+        """搜尋框按 ↓：最近用過的搜尋（最新的在上面），點一下套用。post=False：只建立選單不彈出（彈出會等使用者點）。"""
         hist = list(self.gui_settings.get("search_history") or [])
         if not hist:
             self.status("還沒有搜尋紀錄：打好搜尋按 Enter（或點到別的地方）就會記住", "info")
@@ -4038,6 +4038,8 @@ class App:
                 pass
             self.status("已清除搜尋紀錄", "ok")
         menu.add_command(label="清除搜尋紀錄", command=clear)
+        if not post:
+            return menu
         try:
             e = self._filter_entry
             menu.tk_popup(e.winfo_rootx(), e.winfo_rooty() + e.winfo_height())
