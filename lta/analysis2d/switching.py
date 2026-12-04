@@ -6,7 +6,8 @@ import numpy as np
 from ..core.registry import P, Result, analysis
 from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
-                      current_unit, fmt_current, pre_order, threshold_unusable, slope_change_current)
+                      current_unit, fmt_current, pre_order, threshold_unusable, slope_change_current,
+                      subtract_background, background_fit)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
@@ -17,6 +18,10 @@ FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
     P("ic_method", "切換電流怎麼判斷", IC_METHODS[0], IC_METHODS, tip=IC_METHOD_TIP),
     P("thr", "切換門檻 |V − V(0)| (mV)", 0.5, active=lambda p: not is_slope_method(p.get("ic_method")),
       needs="判斷方式選「電壓門檻」"),
+    P("bg_sub", "扣掉背景 V = R·I 再用門檻判斷（超導段有電阻時）", False,
+      active=lambda p: not is_slope_method(p.get("ic_method")), needs="判斷方式選「電壓門檻」",
+      tip="每一列（每個方向）用低電流（0 ~ ¼ 個切換電流）的 V–I 斜率當背景電阻 R，扣掉 R·I 之後超導段 ≈ 平的，"
+          "門檻就只會在真正切換的地方被超過。右下的門檻檢查會畫扣掉背景後的曲線"),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True),
     P("x0", X0_PARAM_LABEL, ""),
     P("negative", "也算負向 Ic−", True),
@@ -50,12 +55,13 @@ def switching(fig, items, p):
     slope = is_slope_method(method)
     sm = int(p.get("ic_smooth") or 0)
     win = int(p.get("ic_win") or 5)
-    v = load_view(it, p["shift"], p["thr"], p.get("x0"), method=method, smooth=sm, window=win)
+    bg = bool(p.get("bg_sub")) and not slope
+    v = load_view(it, p["shift"], p["thr"], p.get("x0"), method=method, smooth=sm, window=win, bg=bg)
     m = v.m
     I, V = m.fast.values, m.z.values                       # SI
     thr = p["thr"] * 1e-3
     zo = 1 if pre_order(m) == 1 else 0                      # lock-in 的 dV/dI：直接找峰
-    Icp, Icn = ic_rows(I, V, method, thr, sm, bool(p["negative"]), win, zo)
+    Icp, Icn = ic_rows(I, V, method, thr, sm, bool(p["negative"]), win, zo, bg and not zo)
     cs, cu = current_unit(np.concatenate([Icp, Icn]))       # Ic 的顯示單位（μA / nA …）
     S = v.s_axis
     check = bool(p.get("check", True))
@@ -91,13 +97,13 @@ def switching(fig, items, p):
     on_click = None
     if ax3 is not None:
         on_click = _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, (pts_p, pts_n, ln_p, ln_n, o, cs),
-                                    method, sm, win)
+                                    method, sm, win, bg and not zo)
     lines = [v.note] if v.note else []
     if zo:
         lines.append("量測值是 lock-in 的 dV/dI：切換電流 = 每一列 I > 0（I < 0）裡 dV/dI 峰的位置（不用門檻、不用數值微分）")
     lines.append(f"判斷方式：{method}" + (f"（前後各 {win} 點" + (f"、平滑 {sm} 點" if sm >= 3 else "") + "）"
                                           if slope else "")
-                 + ("" if slope else f"，門檻 {p['thr']:g} mV"))
+                 + ("" if slope else f"，門檻 {p['thr']:g} mV" + ("，先扣掉每一列低電流的背景 V = R·I" if bg else "")))
     if np.isfinite(Icp).any():
         k = int(np.nanargmax(Icp))
         lines.append(f"Ic+ 最大 {fmt_current(Icp[k])} @ {v.s_label} = {S[k]:+.4g}")
@@ -106,9 +112,14 @@ def switching(fig, items, p):
         lines.append(f"|Ic−| 最大 {fmt_current(Icn[k])} @ {v.s_label} = {S[k]:+.4g}")
     actions = []
     if not slope and not zo:
-        why = threshold_unusable(I, V, Icp, thr)
-        if why:                                            # 門檻法不適合這筆（μV 訊號、超導段有背景電阻）→ 一鍵改斜率法
-            lines.append(f"⚠ {why}：建議「判斷方式」改用「斜率變化最大」（不用門檻）")
+        why = threshold_unusable(I, V, Icp, thr, bg)
+        if why:                                            # 門檻法不適合這筆（μV 訊號、超導段有背景電阻）→ 一鍵改法
+            if "背景電阻" in why and not bg:
+                lines.append(f"⚠ {why}：可以「扣掉背景 V = R·I 再用門檻」，或改用「斜率變化最大」（不用門檻）")
+                actions.append(("扣掉背景再用門檻", lambda app: app.set_params({"bg_sub": True},
+                                                                         "切換電流：先扣掉低電流的背景 V = R·I 再用門檻（Ctrl+Z 復原）")))
+            else:
+                lines.append(f"⚠ {why}：建議「判斷方式」改用「斜率變化最大」（不用門檻）")
             actions.append(("改用斜率變化最大", lambda app: app.set_params({"ic_method": IC_METHODS[1]},
                                                                       "切換電流的判斷方式改成「斜率變化最大」（Ctrl+Z 復原）")))
     if not np.isfinite(Icp).any():
@@ -183,7 +194,7 @@ def _fmt_ohm(R):
     return f"{R:.3g} Ω"
 
 
-def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=None, sm=0, win=None):
+def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=None, sm=0, win=None, bg_sub=False):
     """右下：某一列的 V–I，虛線 = V(0) ± 門檻；拖曳虛線改門檻（即時重算全部的 Ic），點色圖換列。
     斜率法：沒有門檻線，右軸畫 dV/dI，點 = 斜率變化最大的位置。"""
     pts_p, pts_n, ln_p, ln_n, o, cs = arts
@@ -191,8 +202,17 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
     state = {"k": int(np.nanargmax(Icp)) if np.isfinite(Icp).any() else len(S) // 2, "thr": thr, "drag": False}
     zs = v.z_scale
 
-    def V0_of(k):
+    def row_V(k):
+        """畫、判斷用的 V：扣背景時是 V − R·I（正、負方向各自用自己低電流的背景）。"""
+        if not bg_sub:
+            return V[k]
         Ik, Vk = I[k], V[k]
+        pos = subtract_background(Ik, Vk, sm, win)
+        neg = -subtract_background(-Ik, -Vk, sm, win)
+        return np.where(Ik >= 0, pos, neg)
+
+    def V0_of(k):
+        Ik, Vk = I[k], row_V(k)
         ok = np.isfinite(Ik) & np.isfinite(Vk)
         return float(Vk[ok][np.argmin(np.abs(Ik[ok]))]) if ok.any() else 0.0
 
@@ -217,27 +237,15 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
 
     def background(k):
         """這一列低電流（0 ~ ¼ 個真正的切換電流）的 V–I 斜率：超導段如果有電阻，門檻會被這條線「爬」過去。"""
-        Ik, Vk = I[k], V[k]
-        ok = np.isfinite(Ik) & np.isfinite(Vk) & (Ik >= 0)
-        if ok.sum() < 6:
-            return None
-        imax = float(np.nanmax(Ik[ok]))
-        ic_true = slope_change_current(Ik, Vk, sm, window=win)
-        lim = 0.25 * ic_true if np.isfinite(ic_true) and ic_true > 0 else 0.25 * imax
-        sel = ok & (Ik <= lim)
-        if sel.sum() < 4:
-            sel = ok & (Ik <= 0.3 * imax)
-        if sel.sum() < 4 or np.ptp(Ik[sel]) <= 0:
-            return None
-        R, c = np.polyfit(Ik[sel], Vk[sel], 1)
-        return float(R), float(c), ic_true
+        return background_fit(I[k], V[k], sm, win)
 
     def draw_row():
         k = state["k"]
         V0 = V0_of(k)
         order = np.argsort(I[k])
-        curve.set_data(I[k][order] / v.f_scale, V[k][order] / zs)
-        bg = background(k)
+        Vr = row_V(k)
+        curve.set_data(I[k][order] / v.f_scale, Vr[order] / zs)
+        bg = None if bg_sub else background(k)            # 已經扣掉背景：不再畫背景線
         if bg is not None:                              # 背景電阻小到可以忽略（一般超導：V ≈ 0）就不畫
             ref = bg[2] if np.isfinite(bg[2]) and bg[2] > 0 else float(np.nanmax(np.abs(I[k])))
             if abs(bg[0]) * ref < 0.05 * max(state["thr"], 1e-12):
@@ -259,13 +267,13 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
             bg_cross.set_data([], [])
         up.set_ydata([(V0 + state["thr"]) / zs] * 2)
         dn.set_ydata([(V0 - state["thr"]) / zs] * 2)
-        ip = ic_of(I[k], V[k], method, state["thr"], sm, win)
-        mk_p.set_data([ip / v.f_scale] if np.isfinite(ip) else [], [np.interp(ip, I[k][order], V[k][order]) / zs]
+        ip = ic_of(I[k], V[k], method, state["thr"], sm, win, 0, bg_sub)
+        mk_p.set_data([ip / v.f_scale] if np.isfinite(ip) else [], [np.interp(ip, I[k][order], Vr[order]) / zs]
                       if np.isfinite(ip) else [])
         if pts_n is not None:
-            im = ic_of(-I[k], -V[k], method, state["thr"], sm, win)
+            im = ic_of(-I[k], -V[k], method, state["thr"], sm, win, 0, bg_sub)
             mk_n.set_data([-im / v.f_scale] if np.isfinite(im) else [],
-                          [np.interp(-im, I[k][order], V[k][order]) / zs] if np.isfinite(im) else [])
+                          [np.interp(-im, I[k][order], Vr[order]) / zs] if np.isfinite(im) else [])
         sel.set_xdata([S[k], S[k]])
         ax3.relim(visible_only=True)            # 斜率法時門檻線是隱藏的，不要把 Y 範圍撐大
         ax3.autoscale_view()
@@ -284,7 +292,8 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
             warn = ""
             if bg is not None and np.isfinite(bg[2]) and abs(bg[0]) * bg[2] >= 0.5 * state["thr"]:
                 warn = "　⚠ 背景電阻：門檻被綠線爬過去（×），不是切換"
-            ax3.set_title(f"門檻檢查 @ {S[k]:+.4g}：|V − V(0)| = {state['thr'] * 1e3:.3g} mV{warn}", fontsize=8)
+            ax3.set_title(f"門檻檢查 @ {S[k]:+.4g}：|V − V(0)| = {state['thr'] * 1e3:.3g} mV{warn}"
+                          + ("（已扣背景 V − R·I）" if bg_sub else ""), fontsize=8)
         if bg_line.get_label() != "_nolegend_" and len(bg_line.get_xdata()):
             ax3.legend(handles=[bg_line], fontsize=7, loc="upper left")
         elif ax3.get_legend() is not None:
@@ -292,7 +301,7 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
 
     def recompute():
         t = state["thr"]
-        ip, im = ic_rows(I, V, method, t, sm, pts_n is not None, win)
+        ip, im = ic_rows(I, V, method, t, sm, pts_n is not None, win, 0, bg_sub)
         pts_p.set_ydata(ip / v.f_scale)
         ln_p.set_ydata(ip[o] / cs)
         if pts_n is not None:

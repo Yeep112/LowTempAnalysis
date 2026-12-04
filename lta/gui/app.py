@@ -4539,6 +4539,7 @@ class App:
         from ..core import registry as _RG
         _RG.LOCKIN_AMP.clear()
         _RG.LOCKIN_AMP.update(getattr(self, "_lockin_amp", None) or {})
+        _RG.IAC_LABEL["on"] = bool((getattr(self, "_view", None) or {}).get("iac"))
         from ..core import gatecal as GC
         merged = {k: v for k, v in (self.gui_settings.get("gatecal_default") or {}).items()}   # 其他資料庫也用的預設
         for k, v in (getattr(self, "_gatecal", None) or {}).items():
@@ -8333,6 +8334,26 @@ class App:
         else:
             self.status("已加上「lock-in → dV/dI」：每一筆的激發振幅從名稱的 Iac=… 讀（「〰 每筆的激發振幅」可以改）", "ok")
 
+    def set_iac(self, value):
+        """lock-in 量、電流只從 0 往正掃的資料：True = 施加的是交流振幅（電流軸標成 I_ac、不建議當 dV/dI）；
+        False = 直流偏壓 + 小交流（照舊建議「lock-in → dV/dI」）；None = 下次再問。存在這個資料庫。"""
+        from ..core import registry as _RG
+        if value is None:
+            self._view.pop("iac", None)
+        else:
+            self._view["iac"] = bool(value)
+        _RG.IAC_LABEL["on"] = bool(value)
+        self._save_per_run()
+        self.status({True: "lock-in 的電流當作交流振幅：電流軸標成 I_ac（V_ac–I_ac）；Ctrl+K 搜尋「I_ac」可以改",
+                     False: "lock-in 的電流當作直流偏壓：量到的 V_ac = (dV/dI)·I_ac，可以用「lock-in → dV/dI」換成微分電阻",
+                     None: "下次畫 lock-in 資料時會再問一次電流是不是交流振幅"}[value], "ok")
+        if self.tree.selection():
+            self._schedule_plot(60)
+
+    def _iac_no(self):
+        self.set_iac(False)
+        self._lockin_fix()
+
     def _hint_fixes(self, a, items):
         """下一步提示（筆數不夠）也附上一鍵按鈕；lock-in 訊號提示當作 dV/dI。"""
         from .. import helptext as H
@@ -8343,7 +8364,18 @@ class App:
         except Exception:
             lock = False
         act = PL.active_steps(self._pipeline, self.category)
-        if lock and not any(st["key"] == "lockin" for st in act):
+        iac = self._view.get("iac")
+        try:
+            cand = lock and any(it.iac_candidate() for it in items)
+        except Exception:
+            cand = False
+        if cand and iac is None and not any(st["key"] == "lockin" for st in act):
+            # 問一次：電流只從 0 往正掃 → 多半是交流振幅（V_ac–I_ac，和直流 V–I、dV/dI 物理意義都不同）
+            fixes.append(("〰 電流只從 0 往正掃：是交流振幅 → 標成 I_ac", lambda: self.set_iac(True)))
+            fixes.append(("不是：直流偏壓 + 交流 → 當作 dV/dI", self._iac_no))
+        elif lock and cand and iac:
+            pass                                             # 使用者說過是交流振幅：不建議當 dV/dI
+        elif lock and not any(st["key"] == "lockin" for st in act):
             fixes.append(("〰 這是 lock-in 訊號：當作 dV/dI（÷ 交流激發）", self._lockin_fix))
         elif lock:
             st = next(st for st in act if st["key"] == "lockin")
@@ -8394,6 +8426,7 @@ class App:
             self._decimate_maps(self.fig)
             self._range_dirty.clear()
             self._refresh_range_row(a, live=True)
+            self._home_lims = self._view_lims()             # 剛畫好的範圍（之後用工具列縮放過就會不一樣）
             self._bind_general(a)
             self._collect_draggables()
             self._plot_need = self._panel_need()
@@ -8939,6 +8972,70 @@ class App:
             return self.open_save_panels()
         return self._save_with(None, **self._save_opts())
 
+    # ---------------------------------------------------------------- 存圖時記住座標範圍（同一張圖下次存直接用）
+    def _view_lims(self, fig=None):
+        """每張可以調範圍的子圖現在的 (xlim, ylim)：{子圖編號: ((x0, x1), (y0, y1))}。"""
+        fig = fig or self.fig
+        axes = self._label_axes(fig)
+        out = {}
+        try:
+            for k, _n in self._range_axes_list(fig):
+                ax = axes[k]
+                out[k] = (tuple(float(v) for v in ax.get_xlim()), tuple(float(v) for v in ax.get_ylim()))
+        except Exception:
+            pass
+        return out
+
+    @staticmethod
+    def _lims_same(a, b):
+        if set(a) != set(b):
+            return False
+        for k in a:
+            if not np.allclose(np.ravel(a[k]), np.ravel(b[k]), rtol=1e-6, atol=0):
+                return False
+        return True
+
+    def _fig_key(self):
+        """「同一張圖」= 同一個功能、同樣選的 run。"""
+        a = self.current.get(self.category)
+        ids = sorted(int(it.run_id) for it in (getattr(self, "last_items", None) or []))
+        return f"{a.name if a else ''}|{','.join(map(str, ids))}"
+
+    def _save_ranges_store(self):
+        return self._view.setdefault("save_ranges", {})
+
+    def _ranges_for_save(self):
+        """存圖前：這張圖上次存的時候用的範圍；畫面上沒有自己縮放過（還是剛畫好的範圍）才用。
+        回傳 (要套的範圍 or None, 說明)。"""
+        if not self.gui_settings.get("save_ranges", True):
+            return None, ""
+        saved = self._save_ranges_store().get(self._fig_key())
+        if not saved:
+            return None, ""
+        try:
+            want = {int(k): (tuple(v[0]), tuple(v[1])) for k, v in (saved.get("lims") or {}).items()}
+        except (TypeError, ValueError, IndexError, AttributeError):
+            return None, ""
+        cur = self._view_lims()
+        home = getattr(self, "_home_lims", None) or {}
+        if not want or set(want) - set(cur) or self._lims_same(want, cur):
+            return None, ""
+        if home and not self._lims_same(cur, home):
+            return None, ""                              # 畫面上自己縮放過：用現在看到的
+        return want, f"用了上次存這張圖時的座標範圍（{saved.get('time', '')}）"
+
+    def _remember_save_ranges(self, lims):
+        if not self.gui_settings.get("save_ranges", True) or not lims:
+            return
+        st = self._save_ranges_store()
+        key = self._fig_key()
+        st.pop(key, None)
+        st[key] = {"lims": {str(k): [list(v[0]), list(v[1])] for k, v in lims.items()},
+                   "time": time.strftime("%m/%d %H:%M")}
+        while len(st) > 200:
+            st.pop(next(iter(st)))
+        self._schedule_save()
+
     def _save_with(self, keep, titles=True, suptitle="", path=None):
         """keep：要存的子圖編號（None = 畫面上看得到的）；titles=False 把圖上的標題拿掉；suptitle：加一個大標題。"""
         from . import panels as PN
@@ -8953,17 +9050,34 @@ class App:
         if not path:
             return None
         self.hover._hide_all()
+        want, used_note = self._ranges_for_save()
+        before = self._view_lims()
+        axes = self._label_axes(self.fig)
         try:
+            if want:                                     # 暫時套上次存圖的範圍（存完放回畫面原本的範圍）
+                for k, (xl, yl) in want.items():
+                    axes[k].set_xlim(*xl)
+                    axes[k].set_ylim(*yl)
+            used = self._view_lims()
             with PN.Keep(self.fig, keep, titles=titles, suptitle=suptitle or None):
                 how = self._export_figure(self.fig, path)
         except Exception as e:
             traceback.print_exc()
             messagebox.showerror("存圖", f"存圖失敗：{e}")
             return None
+        finally:
+            if want:
+                for k, (xl, yl) in before.items():
+                    try:
+                        axes[k].set_xlim(*xl)
+                        axes[k].set_ylim(*yl)
+                    except Exception:
+                        pass
+        self._remember_save_ranges(used)
         self._relayout_next()
         self.canvas.draw_idle()
         part = "" if keep is None else f"，存了第 {'、'.join(str(int(k) + 1) for k in sorted(keep))} 張"
-        self.status(f"已存圖（{how}{part}）：{path}", "ok")
+        self.status(f"已存圖（{how}{part}）：{path}" + (f"　{used_note}" if used_note else ""), "ok")
         return path
 
     def open_save_panels(self):
@@ -9029,11 +9143,24 @@ class App:
             ex = ST.export_cfg(self.gui_settings)
             w_in = ex["w_cm"] / 2.54 if ex["mode"] == "fixed" else float(self.fig.get_size_inches()[0])
             dpi = max(20, min(150, int(T.px(430) / max(w_in, 0.5))))
+            want, _note = self._ranges_for_save()          # 預覽也用「上次存這張圖的範圍」（和真的存出來一樣）
+            before = self._view_lims()
+            axes_ = self._label_axes(self.fig)
             try:
                 self.hover._hide_all()
-                with PN.Keep(self.fig, keep if len(keep) < len(gs_all) else None, titles=bool(t_var.get()),
-                             suptitle=s_var.get().strip() or None):
-                    self._export_figure(self.fig, state["tmp"], dpi=dpi)
+                if want:
+                    for k_, (xl, yl) in want.items():
+                        axes_[k_].set_xlim(*xl)
+                        axes_[k_].set_ylim(*yl)
+                try:
+                    with PN.Keep(self.fig, keep if len(keep) < len(gs_all) else None, titles=bool(t_var.get()),
+                                 suptitle=s_var.get().strip() or None):
+                        self._export_figure(self.fig, state["tmp"], dpi=dpi)
+                finally:
+                    if want:
+                        for k_, (xl, yl) in before.items():
+                            axes_[k_].set_xlim(*xl)
+                            axes_[k_].set_ylim(*yl)
                 self._relayout_next()
                 self.canvas.draw_idle()
                 img = tk.PhotoImage(file=state["tmp"])
@@ -9682,6 +9809,12 @@ class App:
                  font=T.font(9)).grid(row=5, column=0, columnspan=5, sticky="w", padx=(18, 0))
         tk.Label(body, text=f"解析度：{int(self.settings.get('dpi', 300))} dpi（在 ⚙ 設定 → 資料與輸出 修改）",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=6, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        rem_var = tk.BooleanVar(value=bool(self.gui_settings.get("save_ranges", True)))
+        ttk.Checkbutton(body, text="存圖時記住座標範圍：之後重存同一張圖（同一個功能、同樣的 run）自動用那個範圍",
+                        variable=rem_var).grid(row=7, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        tk.Label(body, text="（例如用放大鏡框好一段存圖，下次打開同一張圖按存圖不用重新框；畫面上自己縮放過就用現在看到的）",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(9), wraplength=T.px(460), justify="left").grid(
+            row=8, column=0, columnspan=5, sticky="w", padx=(18, 0))
 
         def apply(save=False):
             try:
@@ -9692,6 +9825,11 @@ class App:
                 messagebox.showerror("存圖設定", "寬和高請輸入 2–100 之間的數字（cm）", parent=win)
                 return
             self._set_export(mode=mode.get(), w_cm=w, h_cm=h, font=font_var.get())
+            self.gui_settings["save_ranges"] = bool(rem_var.get())
+            try:
+                ST.save_settings(self.gui_settings)
+            except Exception:
+                pass
             win.destroy()
             if save:
                 self.save_figure()

@@ -947,6 +947,76 @@ def check_b0_fallback():
     return "；".join(out) + "；一般超導資料照舊用門檻；lock-in 標 V_ac；門檻檢查畫背景 R"
 
 
+def check_bg_and_iac():
+    """門檻法先扣背景 V = R·I（超導段有電阻）；lock-in 量、電流只從 0 往正掃 → 使用者說是交流振幅時電流軸標 I_ac。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _common as C
+    from .analysis2d import switching as SW
+    from .core import measurement as M
+    from .core import registry as RG
+    from .core.db import Dataset
+    from .core.registry import defaults_for, load_analyses
+    rng = np.random.default_rng(5)
+    Bv = np.linspace(-800e-6, 800e-6, 81)
+    Iv = np.linspace(-220e-9, 220e-9, 201)
+    B2, I2 = np.meshgrid(Bv, Iv, indexing="ij")
+    Ic = 160e-9 * np.clip(1 - np.abs(B2 - 50e-6) / 900e-6, 0.05, None)
+    V = 5000 * I2 + np.sign(I2) * np.where(np.abs(I2) > Ic, 1e-3 + 2e4 * (np.abs(I2) - Ic), 0) \
+        + rng.normal(0, 0.3e-6, I2.shape)
+    true = Ic[:, 0]
+    p0, _n0 = C.ic_rows(I2, V, C.IC_METHODS[0], 0.5e-3, 0, True)
+    p1, n1 = C.ic_rows(I2, V, C.IC_METHODS[0], 0.5e-3, 0, True, None, 0, True)
+    hi = true > 110e-9                                  # 背景 5 kΩ × 100 nA = 門檻 0.5 mV：Ic 比 100 nA 大的列門檻會被背景先超過
+    e0, e1 = np.nanmedian(np.abs(p0[hi] - true[hi])), np.nanmedian(np.abs(p1[hi] - true[hi]))
+    assert e0 > 20e-9 and e1 < 5e-9 and np.nanmedian(np.abs(n1[hi] - true[hi])) < 5e-9, (e0, e1)
+    assert "背景電阻" in C.threshold_unusable(I2, V, p0, 0.5e-3) and not C.threshold_unusable(I2, V, p1, 0.5e-3, True)
+
+    class It:
+        def __init__(self, VV):
+            self.m = M.Map2D(M.Axis("y_field", "T", B2), M.Axis("appl_current", "A", I2), M.Axis("meas_voltage_K2", "V", VV),
+                             "current_bias")
+            self.info = type("I", (), dict(exp_name="IV_I+_17, V+_16, V-_28, I-_27, By, T_50mk", mode_short="B⊥×I→V"))()
+            self.run_id, self.label, self.color, self.T = 9, "run 9", "C0", 0.05
+
+        def map2d(self):
+            return self.m
+    asw = next(x for lst in load_analyses().values() for x in lst if x.name == "切換電流 Ic vs B（磁場）")
+    res = SW.switching(Figure(figsize=(9, 6)), [It(V)], dict(defaults_for(asw), shift=False, check=True))
+    assert [t for t, _f in res.actions][:1] == ["扣掉背景再用門檻"], res.actions
+    fig = Figure(figsize=(9, 6))
+    res = SW.switching(fig, [It(V)], dict(defaults_for(asw), shift=False, check=True, bg_sub=True))
+    assert "扣掉每一列低電流的背景" in res.text and not res.actions, (res.text, res.actions)
+    ax3 = next(x for x in fig.axes if x.get_title().startswith("門檻檢查"))
+    assert "已扣背景" in ax3.get_title(), ax3.get_title()
+    icp = float(dict(res.cards)["Ic+ 最大"].split()[0])
+    assert abs(icp - 160) < 5, res.cards
+    # I_ac：lock-in 通道、電流只從 0 往正掃（交流振幅）
+    Ib = np.repeat(np.linspace(0, 200e-9, 50)[None, :], 5, 0)
+    Bb = np.repeat(np.linspace(-1e-4, 1e-4, 5)[:, None], 50, 1)
+    info = type("RI", (), dict(exp_name="IV, By", is_2d=True, mode="current_bias", T_K=0.05))()
+    ds = Dataset(run_id=1, info=info, data={"y_field": Bb.ravel(), "appl_current": Ib.ravel(),
+                                            "meas_voltage_Lockin1": 640 * Ib.ravel()},
+                 units={"y_field": "T", "appl_current": "A", "meas_voltage_Lockin1": "V"},
+                 dependents=["meas_voltage_Lockin1"], setpoints=["y_field", "appl_current"])
+    it = RG.Item(ds, "run 1", "C0")
+    old = dict(RG.IAC_LABEL)
+    try:
+        RG.IAC_LABEL["on"] = False
+        assert it.iac_candidate() and it.map2d().fast.sym == "I", it.map2d().fast.sym
+        RG.IAC_LABEL["on"] = True
+        m = it.map2d()
+        assert m.fast.sym == "I$_\\mathrm{ac}$" and m.z.sym == "V$_\\mathrm{ac}$" and np.allclose(m.fast.values, Ib), \
+            (m.fast.sym, m.z.sym)
+        ds2 = Dataset(run_id=2, info=info, data={"y_field": Bb.ravel(), "appl_current": (Ib - 1e-7).ravel(),
+                                                 "meas_voltage_Lockin1": 640 * Ib.ravel()},
+                      units=ds.units, dependents=["meas_voltage_Lockin1"], setpoints=["y_field", "appl_current"])
+        assert not RG.Item(ds2, "run 2", "C0").iac_candidate(), "正負都掃的電流不是交流振幅"
+    finally:
+        RG.IAC_LABEL.clear()
+        RG.IAC_LABEL.update(old)
+    return f"扣背景後 Ic 誤差 {e1 * 1e9:.1f} nA（沒扣 {e0 * 1e9:.0f} nA）；lock-in 單邊電流標 I_ac"
+
+
 def check_runfilter():
     """搜尋框的條件：BG=20、BG=-20..20、TG=..0、T=1..2、單位 mV / mK；不是條件的詞照舊當文字。"""
     from .core.runfilter import value_condition as vc
@@ -1572,6 +1642,52 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             assert xlab0 not in app._shared_ranges(), app._shared_ranges()
             app.features.select("切換電流 Ic vs B（磁場）")
+            _plot_done()
+            # 存圖時記住座標範圍：用放大鏡框一段存圖 → 重畫（回到整張圖）→ 再存同一張圖自動用那一段；存完畫面放回原樣
+            axs_ = app._label_axes(app.fig)
+            k0_ = app._range_ax_map[0][0]
+            home_ = app._view_lims()
+            xa, xb = axs_[k0_].get_xlim()
+            zx = (xa + 0.25 * (xb - xa), xa + 0.5 * (xb - xa))
+            axs_[k0_].set_xlim(*zx)                         # 像用工具列的放大鏡框一段
+            d_sv = _tf.mkdtemp(prefix="lta_saverange_")
+            keep_sr = app.gui_settings.get("save_ranges")
+            app.gui_settings["save_ranges"] = True
+            assert app._save_with(None, path=os.path.join(d_sv, "a.png"))
+            assert app._fig_key() in app._save_ranges_store()
+            _plot_done()
+            assert app._lims_same(app._view_lims(), home_), "重畫要回到整張圖"
+            want_, _note = app._ranges_for_save()
+            assert want_ and np.allclose(want_[k0_][0], zx), want_
+            assert app._save_with(None, path=os.path.join(d_sv, "b.png"))
+            assert "上次存這張圖" in app.status_var.get(), app.status_var.get()
+            assert app._lims_same(app._view_lims(), home_), "存完要回到畫面原本的範圍"
+            app.gui_settings["save_ranges"] = False
+            assert app._ranges_for_save() == (None, ""), "關掉「記住座標範圍」就不用"
+            app.gui_settings["save_ranges"] = keep_sr
+            app._save_ranges_store().pop(app._fig_key(), None)
+            # lock-in、電流只從 0 往正掃：圖上方問一次「是交流振幅？」，回答後記住（是 → 標 I_ac、不再建議當 dV/dI）
+            from .core import registry as _RGx
+
+            class _StubIt:
+                measured, run_id = "meas_voltage_Lockin1", 1
+                ds = type("D", (), {"dependents": ["meas_voltage_Lockin1"]})()
+                info = type("I", (), {"exp_name": "IV, By", "T_K": 0.05})()
+
+                def iac_candidate(self):
+                    return True
+            keep_iac = app._view.get("iac", "—")
+            app._view.pop("iac", None)
+            fx = app._hint_fixes(app.current[app.category], [_StubIt()])
+            assert any("交流振幅" in t for t, _f in fx) and any("dV/dI" in t for t, _f in fx), fx
+            app.set_iac(True)
+            assert _RGx.IAC_LABEL["on"] and app._view.get("iac") is True
+            fx = app._hint_fixes(app.current[app.category], [_StubIt()])
+            assert not any("dV/dI" in t or "交流振幅" in t for t, _f in fx), fx
+            app.set_iac(None)
+            assert "iac" not in app._view and not _RGx.IAC_LABEL["on"]
+            if keep_iac != "—":
+                app._view["iac"] = keep_iac
             _plot_done()
             # 電場 × 電場（雙閘極）：分在自己的種類、量測通道（K2 / lock-in）可以選、lock-in 有一鍵處理
             if runs.get("dual"):
@@ -2301,6 +2417,7 @@ def main(gui=True, log=print):
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
         rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)
         rep.check("找 B₀：門檻用不了時自動改用斜率法（μV 訊號、背景電阻）", check_b0_fallback)
+        rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

@@ -594,6 +594,9 @@ ACTIONS = [
      "clim 色階 colorbar 色條 直方圖 histogram gamma 對比 contrast 範圍 vmin vmax 尖峰", "clim"),
     ("✂ 切線工具", "一次產生一組切線、複製 / 貼上切線位置、斜率清單（Ctrl + 拖曳畫斜線）",
      "cut linecut 切線 一組 series 複製 貼上 copy paste 斜率 slope 斜線 量測", "cuts"),
+    ("〰 lock-in 的電流是交流振幅（I_ac）嗎？重新選", "lock-in 量、電流只從 0 往正掃時會在圖上方問一次（交流振幅 → 標成 I_ac；"
+     "直流偏壓 + 交流 → 當作 dV/dI）；選錯了按這裡，下次畫圖會再問",
+     "lock-in 交流 振幅 I_ac V_ac 直流 偏壓 dV/dI 電流軸 重新選", "iac_ask"),
     ("↔ 調整圖的顯示範圍（X / Y）", "「⚙ 通用・範圍」那一列的座標範圍：灰字是現在整張圖的範圍，直接改數字按 Enter；"
      "好幾張子圖時先選哪一張；放大鏡框選後按「套用」固定；「套到同類」套到所有軸名稱一樣的圖；「自動」回到整張圖",
      "座標範圍 範圍 xlim ylim 顯示範圍 放大 縮放 軸範圍 X 軸 Y 軸 limit zoom 子圖 同類 全部 套用", "axis_range"),

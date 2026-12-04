@@ -343,6 +343,27 @@ load_gui_analyses = load_analyses
 
 LOCKIN_AMP: dict = {}           # run_id → 這一筆手動填的 lock-in 交流激發振幅（介面「〰 每筆的激發振幅」；每個資料庫各自存）
 PREFERRED_MEASURED: list = []   # 一筆 run 有好幾個量測通道（例如 meas_voltage_K2 與 meas_voltage_Lockin1）時優先用哪個（介面「量測通道」）
+IAC_LABEL: dict = {"on": False}   # 使用者回答過「lock-in 量、電流只從 0 往正掃 = 交流振幅」：電流軸標成 I_ac（每個資料庫各自記）
+
+
+def one_sided_current(ax):
+    """電流軸只從 0 往正（允許 0 附近一點點負的雜訊）：多半是 lock-in 的交流振幅。"""
+    try:
+        if getattr(ax, "unit", "") != "A":
+            return False
+        v = np.asarray(ax.values, float)
+        v = v[np.isfinite(v)]
+        if v.size < 3:
+            return False
+        mx = float(np.max(np.abs(v)))
+        return mx > 0 and float(np.min(v)) >= -1e-3 * mx and float(np.max(v)) > 0
+    except Exception:
+        return False
+
+
+def _iac_axis(ax):
+    from .pipeline import ProcAxis
+    return ProcAxis(ax.name, ax.unit, ax.values, sym_text="I$_\\mathrm{ac}$")
 
 
 class Item:
@@ -390,11 +411,55 @@ class Item:
                 return name
         return None
 
+    def iac_candidate(self):
+        """量測值是 lock-in、施加的電流只從 0 往正掃：可能是交流振幅（要問使用者一次）。"""
+        from .measurement import is_lockin_name
+        deps = list(getattr(self.ds, "dependents", None) or [])
+        ch = self.measured or (deps[0] if deps else "")
+        if not is_lockin_name(ch):
+            return False
+        try:
+            memo = self.ds.__dict__.setdefault("_iac_cand", {})
+        except (AttributeError, TypeError):
+            memo = {}
+        if ch in memo:
+            return memo[ch]
+        ok = False
+        try:                                             # 直接看原始資料的電流掃描軸（不要為了判斷整理一次格子）
+            data = (getattr(self.ds, "tables", None) or {}).get(ch) or self.ds.data
+            units = getattr(self.ds, "units", {}) or {}
+            from .measurement import Axis
+            ok = any(one_sided_current(Axis(n, "A", np.asarray(data[n], float)))
+                     for n in (getattr(self.ds, "setpoints", None) or []) if units.get(n) == "A" and n in data)
+        except Exception:
+            ok = False
+        memo[ch] = ok
+        return ok
+
+    def _iac(self, obj, is_map):
+        """使用者說過是交流振幅：電流軸換成 I_ac 的符號（數值不變）。"""
+        if not IAC_LABEL.get("on") or not self.iac_candidate():
+            return obj
+        from dataclasses import replace
+        try:
+            if is_map:
+                if one_sided_current(obj.fast):
+                    return replace(obj, fast=_iac_axis(obj.fast))
+                if one_sided_current(obj.slow):
+                    return replace(obj, slow=_iac_axis(obj.slow))
+                return obj
+            return replace(obj, x=_iac_axis(obj.x)) if one_sided_current(obj.x) else obj
+        except Exception:
+            return obj
+
     def raw_curve(self):
         return self.ds.curve(self.measured)
 
     def curve(self):
         """1D：Curve（x = 掃描軸、y = 量測值，SI 單位）；有資料處理時是處理過的。"""
+        return self._iac(self._curve(), False)
+
+    def _curve(self):
         if not self.steps:
             return self.ds.curve(self.measured)
         if "c" not in self._proc:
@@ -408,6 +473,9 @@ class Item:
 
     def map2d(self):
         """2D：Map2D（slow × fast → z）；有資料處理時是處理過的（每條掃描各自處理）。"""
+        return self._iac(self._map2d(), True)
+
+    def _map2d(self):
         if not self.steps:
             return self.ds.map2d(self.measured)
         if "m" not in self._proc:

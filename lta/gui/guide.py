@@ -259,6 +259,7 @@ def _entries(app):
                                      app.status("搜尋框：BG=20、BG=-20..20、TG=..0、T=1..2（名稱裡的值或溫度）", "info")),
             "cards_fold": lambda: app.set_cards_open(app.cards_compact()),
             "axis_range": app.focus_axis_range,
+            "iac_ask": lambda: app.set_iac(None),
             "panels": app.show_all_panels, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
             "pins": app.open_pins, "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app)}

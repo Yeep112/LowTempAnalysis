@@ -115,30 +115,62 @@ def peak_current(I_row, D_row, smooth=0):
     return float(Iu[int(np.nanargmax(Du))])
 
 
-def ic_of(I_row, V_row, method=None, threshold_V=5e-4, smooth=0, window=None, zorder=0):
+def background_fit(I_row, V_row, smooth=0, window=None):
+    """一列低電流（0 ~ ¼ 個真正的切換電流，切換電流用斜率法找）的 V–I 直線：超導段的背景電阻。
+    回傳 (R [V/A], 截距 [V], 斜率法的切換電流) 或 None（點太少）。負向：background_fit(−I, −V)。"""
+    I_row = np.asarray(I_row, float)
+    V_row = np.asarray(V_row, float)
+    ok = np.isfinite(I_row) & np.isfinite(V_row) & (I_row >= 0)
+    if ok.sum() < 6:
+        return None
+    imax = float(np.nanmax(I_row[ok]))
+    ic_true = slope_change_current(I_row, V_row, smooth, window=window)
+    lim = 0.25 * ic_true if np.isfinite(ic_true) and ic_true > 0 else 0.25 * imax
+    sel = ok & (I_row <= lim)
+    if sel.sum() < 4:
+        sel = ok & (I_row <= 0.3 * imax)
+    if sel.sum() < 4 or np.ptp(I_row[sel]) <= 0:
+        return None
+    R, c = np.polyfit(I_row[sel], V_row[sel], 1)
+    return float(R), float(c), ic_true
+
+
+def subtract_background(I_row, V_row, smooth=0, window=None):
+    """V − R·I（R = 低電流的背景斜率）：超導段有電阻時，扣掉之後超導段 ≈ 平的，門檻法就能用。"""
+    fit = background_fit(I_row, V_row, smooth, window)
+    if fit is None:
+        return np.asarray(V_row, float)
+    return np.asarray(V_row, float) - fit[0] * np.asarray(I_row, float)
+
+
+def ic_of(I_row, V_row, method=None, threshold_V=5e-4, smooth=0, window=None, zorder=0, bg=False):
     """一列的正向切換電流（依方法）。負向：ic_of(−I, −V, …)。
-    zorder=1：量測值是 lock-in 的 dV/dI → 不管方法，直接找 dV/dI 的峰（負向時呼叫端傳 (−I, D)）。"""
+    zorder=1：量測值是 lock-in 的 dV/dI → 不管方法，直接找 dV/dI 的峰（負向時呼叫端傳 (−I, D)）。
+    bg=True（門檻法）：先扣掉低電流的背景 V = R·I 再判斷（超導段有電阻時）。"""
     if zorder == 1:
         return peak_current(I_row, V_row, smooth)
     if is_slope_method(method):
         return slope_change_current(I_row, V_row, smooth, window=window)
+    if bg:
+        V_row = subtract_background(I_row, V_row, smooth, window)
     return switching_current(I_row, V_row, threshold_V)
 
 
-def ic_rows(I, V, method=None, threshold_V=5e-4, smooth=0, negative=True, window=None, zorder=0):
-    """每一列的 (Ic+, |Ic−|)（SI，有快取）。I, V：(N_slow, N_fast)。zorder=1：V 其實是 lock-in 的 dV/dI。"""
+def ic_rows(I, V, method=None, threshold_V=5e-4, smooth=0, negative=True, window=None, zorder=0, bg=False):
+    """每一列的 (Ic+, |Ic−|)（SI，有快取）。I, V：(N_slow, N_fast)。zorder=1：V 其實是 lock-in 的 dV/dI。
+    bg=True：門檻法先扣掉每一列（每個方向）低電流的背景 V = R·I。"""
     sgn = 1.0 if zorder == 1 else -1.0                  # dV/dI 是偶函數：負向時不用變號
 
     def make():
         n = len(I)
-        p = np.array([ic_of(I[k], V[k], method, threshold_V, smooth, window, zorder) for k in range(n)], float)
-        m = (np.array([ic_of(-I[k], sgn * V[k], method, threshold_V, smooth, window, zorder) for k in range(n)], float)
-             if negative else np.full(n, np.nan))
+        p = np.array([ic_of(I[k], V[k], method, threshold_V, smooth, window, zorder, bg) for k in range(n)], float)
+        m = (np.array([ic_of(-I[k], sgn * V[k], method, threshold_V, smooth, window, zorder, bg) for k in range(n)],
+                      float) if negative else np.full(n, np.nan))
         return p, m
     try:
         key = ("icrows", _fingerprint(I, V), bool(is_slope_method(method)),
                0.0 if is_slope_method(method) else float(threshold_V), int(smooth or 0), bool(negative),
-               int(window or 0), int(zorder or 0))
+               int(window or 0), int(zorder or 0), bool(bg) and not is_slope_method(method))
     except Exception:
         return make()
     a, b = _cached(key, make)
@@ -183,7 +215,7 @@ def current_unit(values):
     return 1e-12, "pA"
 
 
-def find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None, info=None):
+def find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None, info=None, bg=False):
     """正向切換電流最大的慢軸位置。B, I, V 為 SI 的 (N_slow, N_fast) 陣列。
     method：IC_METHODS 之一（預設電壓門檻）。回傳 (B0 [SI], Ic_peak [A], 每列的 Ic)（有快取）。
     電壓門檻用不了時（訊號只有 μV、或超導那段就有背景電阻，|V| 到不了門檻 / 一開始就超過）自動改用斜率變化最大；
@@ -191,19 +223,20 @@ def find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, wi
     slope = is_slope_method(method)
     try:
         key = ("b0", _fingerprint(B, I, V), 0.0 if slope else float(threshold_mV),
-               tuple(search_mT) if search_mT else None, slope, int(smooth or 0), int(window or 0))
+               tuple(search_mT) if search_mT else None, slope, int(smooth or 0), int(window or 0),
+               bool(bg) and not slope)
     except Exception:
-        b0, ic, arr, how = _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window)
+        b0, ic, arr, how = _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window, bg)
         if info is not None:
             info.update(how)
         return b0, ic, arr
-    b0, ic, arr, how = _cached(key, lambda: _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window))
+    b0, ic, arr, how = _cached(key, lambda: _find_B0(B, I, V, threshold_mV, search_mT, method, smooth, window, bg))
     if info is not None:
         info.update(how)
     return b0, ic, arr.copy()
 
 
-def threshold_unusable(I, V, Ic, threshold_V):
+def threshold_unusable(I, V, Ic, threshold_V, bg=False):
     """電壓門檻法判斷不了的資料（回傳原因字串；可以用 → ""）：
     · 大部分的列都找不到 |V − V(0)| > 門檻（訊號只有 μV 等級）
     · 超導那段本身就有電阻：低電流的 V–I 斜率不小（背景電阻），門檻其實是被背景電壓「爬」過去的，不是切換"""
@@ -215,6 +248,8 @@ def threshold_unusable(I, V, Ic, threshold_V):
     if found.sum() < max(3, 0.5 * n):
         return (f"電壓門檻 {threshold_V * 1e3:g} mV 在 {n - int(found.sum())}/{n} 列找不到切換"
                 + (f"（|V| 最大只有 {vmax * 1e3:.3g} mV）" if np.isfinite(vmax) else ""))
+    if bg:                                             # 已經扣掉背景了：只看找不找得到
+        return ""
     # 背景電阻：每列 0 ~ 0.25·Ic 的斜率 × Ic 和門檻比（只看找得到的列，取中位數）
     ratios = []
     for k in np.flatnonzero(found)[:: max(1, int(found.sum()) // 40)]:
@@ -229,12 +264,12 @@ def threshold_unusable(I, V, Ic, threshold_V):
     return ""
 
 
-def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None):
+def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None, bg=False):
     B_list = B[:, 0]
-    Ic = np.array([ic_of(I[k], V[k], method, threshold_mV * 1e-3, smooth, window) for k in range(len(B_list))])
-    how = {"how": "斜率" if is_slope_method(method) else "門檻", "why": ""}
+    Ic = np.array([ic_of(I[k], V[k], method, threshold_mV * 1e-3, smooth, window, 0, bg) for k in range(len(B_list))])
+    how = {"how": "斜率" if is_slope_method(method) else ("門檻（扣背景）" if bg else "門檻"), "why": ""}
     if not is_slope_method(method):
-        why = threshold_unusable(I, V, Ic, threshold_mV * 1e-3)
+        why = threshold_unusable(I, V, Ic, threshold_mV * 1e-3, bg)
         if why:
             Ic2 = np.array([slope_change_current(I[k], V[k], smooth, window=window) for k in range(len(B_list))])
             if np.isfinite(Ic2).sum() >= max(3, np.isfinite(Ic).sum()):
@@ -295,7 +330,7 @@ LOCKIN_VAC_NOTE = ("量測值是 lock-in 量到的交流電壓振幅 V_ac（不�
 X0_PARAM_LABEL = "X 軸平移：原點設在（慢軸單位，例如 mT；空白 = 磁場自動找 B₀、其他不平移）"
 
 
-def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smooth=0, window=None):
+def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smooth=0, window=None, bg=False):
     """讀一筆 2D 資料並縮放。
     manual：手動原點（慢軸顯示單位，例如 7.8 mT），有填就用它（任何 2D 資料都可以）；
     沒填且 shift=True、磁場、I→V 時，以切換電流最大處為慢軸原點 B₀。"""
@@ -314,7 +349,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
         else:
             info = {}
             origin, Ic_peak, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV,
-                                         method=method, smooth=smooth, window=window, info=info)
+                                         method=method, smooth=smooth, window=window, info=info, bg=bg)
             ps, us = si_scale(m.slow.values, m.slow.unit)
             how = "，斜率法" if info.get("how", "").startswith("斜率") else ""
             note = f"{m.slow.sym[0]}₀ = {origin / ps:.4f} {us}（Ic+ max {fmt_current(Ic_peak)}{how}）"
