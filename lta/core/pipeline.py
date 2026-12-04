@@ -43,10 +43,47 @@ def is_lockin(name):
     return bool(LOCKIN_RE.search(str(name or "")))
 
 
+_AC_RE = __import__("re").compile(
+    r"(?<![A-Za-z0-9])([IV])[_ ]?ac\s*[=:_]?\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*(pA|nA|uA|μA|mA|A|nV|uV|μV|mV|V)?(?![A-Za-z0-9])",
+    __import__("re").I)
+_PREF = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "μ": 1e-6, "m": 1e-3}
+
+
+def ac_from_name(name):
+    """實驗名稱裡的交流激發：'..., Iac=5e-10, ...' → 5e-10；'I_ac=0.5nA' → 5e-10；沒有 → None。"""
+    m = _AC_RE.search(str(name or ""))
+    if not m:
+        return None
+    v = float(m.group(2))
+    unit = m.group(3) or ""
+    if len(unit) == 2:
+        v *= _PREF.get(unit[0].lower() if unit[0] != "μ" else "μ", 1.0)
+    return v if v else None
+
+
+LOCKIN_SRC_NONE = "沒找到（先用 1 nA）"
+
+
+def lockin_amp(st, run_name="", override=None):
+    """這一筆實際用的激發振幅與來源：這一筆手動填的 → 名稱裡的 Iac=… → 步驟的預設值 → 1 nA。回傳 (振幅, 來源文字)。"""
+    o = _f(override, None) if override not in (None, "") else None
+    if o:
+        return o, "這一筆手動填的"
+    v = ac_from_name(run_name)
+    if v:
+        return v, "名稱裡的 Iac"
+    raw = str(st.get("amp", "") or "").strip()
+    if raw and _f(raw, None):
+        return _f(raw, 1e-9), "資料處理的預設值"
+    return 1e-9, LOCKIN_SRC_NONE
+
+
 STEPS = {
     "lockin": ("lock-in → dV/dI（÷ 交流激發）", [
-        ("amp", "交流激發振幅（A；2 點給 V 量 I 時填 V）", "1e-9", None,
-         "例如 lock-in 的 sine out 串 10 MΩ、1 V → 100 nA；notebook 的 V/5e-10 就填 5e-10（rms 或峰值跟 lock-in 的讀數一致）"),
+        ("amp", "預設交流激發振幅（A；2 點填 V；名稱裡沒有 Iac=… 時用）", "", None,
+         "每一筆依序找：①「〰 每筆的激發振幅」裡這一筆填的值 → ② 實驗名稱裡的 Iac=5e-10、I_ac=0.5nA、Vac=100uV → "
+         "③ 這裡填的預設值 → ④ 都沒有就用 1 nA 並在圖上方提醒。notebook 的 V/5e-10 就是 5e-10"
+         "（rms 或峰值跟 lock-in 的讀數一致）"),
         ("only", "只套用在 lock-in 通道", "是", ("是", "否"), "是 = 量測參數名稱有 Lockin（例如 meas_voltage_Lockin1）才處理")],
         "lock-in 量到的 δV ÷ 激發電流 δI = dV/dI（2 點：δI ÷ δV = dI/dV）。之後的分析把它當成已經微分過一次："
         "要 dV/dI 時直接用（不用數值微分、雜訊小很多），要 d²V/dI² 時只再微分一次"),
@@ -230,7 +267,7 @@ def run_1d(x, y, steps, x_scale=1.0):
     for st in steps:
         k = st["key"]
         if k == "lockin":
-            amp = _f(st.get("amp"), 1.0) or 1.0
+            amp = _f(st.get("amp"), 1e-9) or 1e-9
             y = y / amp
         elif k == "crop":
             lo, hi = _f(st.get("lo"), None), _f(st.get("hi"), None)
@@ -282,9 +319,17 @@ def _unit_div(yu, xu):
     return f"{yu}/{xu}"
 
 
-def lockin_steps(steps, y_name):
-    """這條資料要做的步驟：lock-in 那一步只對 lock-in 通道做（設定「只套用在 lock-in 通道」時）。"""
-    return [st for st in steps if st["key"] != "lockin" or str(st.get("only", "是")) != "是" or is_lockin(y_name)]
+def lockin_steps(steps, y_name, run_name="", override=None):
+    """這條資料要做的步驟：lock-in 那一步只對 lock-in 通道做（設定「只套用在 lock-in 通道」時）；
+    激發振幅換成這一筆實際用的（這一筆手動填的 → 名稱裡的 Iac=… → 預設值）。"""
+    out = []
+    for st in steps:
+        if st["key"] == "lockin":
+            if str(st.get("only", "是")) == "是" and not is_lockin(y_name):
+                continue
+            st = dict(st, amp=f"{lockin_amp(st, run_name, override)[0]:.12g}")
+        out.append(st)
+    return out
 
 
 def axis_after(y_axis, x_axis, steps, values):
@@ -295,9 +340,17 @@ def axis_after(y_axis, x_axis, steps, values):
     for st in steps:
         k = st["key"]
         if k == "lockin" and order == 0:
-            order, d_order = 1, 1
-            unit = _unit_div(base_unit, x_axis.unit)
-            sym = M.deriv_symbol(base_sym, x_axis.sym, 1)
+            if (base_unit, x_axis.unit) in (("V", "A"), ("A", "V")):
+                # 掃描軸就是直流偏壓（I 或 V）：lock-in 量到的是對它的微分 → 之後要二次微分時只再微分一次
+                order, d_order = 1, 1
+                unit = _unit_div(base_unit, x_axis.unit)
+                sym = M.deriv_symbol(base_sym, x_axis.sym, 1)
+            else:
+                # 掃描軸不是偏壓（例如閘極 × 閘極、定電流）：就是那個偏壓點的微分電阻（電導），當成一般的量
+                exc = "I" if base_unit == "V" else "V"
+                unit = "Ω" if base_unit == "V" else ("S" if base_unit == "A" else _unit_div(base_unit, ""))
+                sym = M.deriv_symbol(base_sym, exc, 1)
+                base_sym, base_unit = sym, unit
             continue
         if k == "deriv":
             order += 1
@@ -325,11 +378,12 @@ def axis_after(y_axis, x_axis, steps, values):
     return ProcAxis(name, unit, values, sym_text=sym)
 
 
-def apply_curve(curve, steps):
-    """registry.Item.curve() 用：回傳處理過的 Curve（沒有步驟就原樣回傳）。"""
+def apply_curve(curve, steps, run_name="", amp=None):
+    """registry.Item.curve() 用：回傳處理過的 Curve（沒有步驟就原樣回傳）。
+    run_name：實驗名稱（lock-in 的 Iac=…）；amp：這一筆手動填的激發振幅。"""
     if not steps:
         return curve
-    steps = lockin_steps(steps, curve.y.name)
+    steps = lockin_steps(steps, curve.y.name, run_name, amp)
     if not steps:
         return curve
     xs, ux = M.si_scale(curve.x.values, curve.x.unit)
@@ -338,9 +392,9 @@ def apply_curve(curve, steps):
     return replace(curve, x=replace(curve.x, values=x), y=ya)
 
 
-def apply_map(m, steps):
+def apply_map(m, steps, run_name="", amp=None):
     """registry.Item.map2d() 用：每一條掃描（快軸）各自處理；裁切時長度不同的列補 NaN。"""
-    steps = lockin_steps(steps, m.z.name)
+    steps = lockin_steps(steps, m.z.name, run_name, amp)
     if not steps:
         return m
     F = np.asarray(m.fast.values, float)

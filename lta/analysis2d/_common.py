@@ -313,7 +313,7 @@ def _other_gate(m, swept, name):
         k = key.lower()
         if k in ("i", "t", "b"):
             continue
-        cand = [n for n in G.GATE_CAL if n != "__opts__" and k in n.lower()] or [f"appl_{key}"]
+        cand = [n for n in G.GATE_CAL if not n.startswith("__") and k in n.lower()] or [f"appl_{key}"]
         pname = cand[0]
         if G._side(pname) == want and pname != swept:
             return pname, float(val) * (1e-3 if unit == "mV" else 1.0)
@@ -346,12 +346,21 @@ def gate_arrays(v, S, F, mode, other=False, name="", only_slow=False):
         sub = "" if len(gates) == 1 else f"_{{\\mathrm{{{ma}}}}}"
         n = G.density(Vg, cal)
         q_other = 0.0
+        v_s0 = float(cal.get("V0") or 0.0)
         if other and len(gates) == 1:
             hit = _other_gate(m, ax.name, name)
             if hit:
                 cal_o = G.get(hit[0])
-                q_other = G.capacitance(cal_o) * (hit[1] - float(cal_o.get("V0") or 0.0))
-                notes.append(f"加上另一個閘極 {hit[0]} = {hit[1]:g} V（名稱裡的固定值）：n += C_o·(V_o − V_o0)/e")
+                pair = (ax.name, hit[0]) if G._side(ax.name) == "bottom" else (hit[0], ax.name)
+                vb0, vt0, src = G.dual_offsets(*pair)
+                if src != "各閘極的 V₀":                 # 有雙閘極中性點（電荷中性線校正過）：兩個閘極都用它
+                    v_s0, v_o0 = (vb0, vt0) if pair[0] == ax.name else (vt0, vb0)
+                    n = G.capacitance(cal) * (Vg - v_s0) / G.E
+                else:
+                    v_o0 = float(cal_o.get("V0") or 0.0)
+                q_other = G.capacitance(cal_o) * (hit[1] - v_o0)
+                notes.append(f"加上另一個閘極 {hit[0]} = {hit[1]:g} V（名稱裡的固定值）：n += C_o·(V_o − V_o0)/e，"
+                             f"中性點用 {src}")
                 notes += G.formula_lines(hit[0], cal_o)
                 n = n + q_other / G.E
             else:
@@ -366,7 +375,7 @@ def gate_arrays(v, S, F, mode, other=False, name="", only_slow=False):
             if len(gates) == 2:
                 notes.append("位移場 D 要兩個閘極一起算：用「雙閘極 n–D 色圖」")
                 continue
-            q = G.capacitance(cal) * (Vg - float(cal.get("V0") or 0.0))
+            q = G.capacitance(cal) * (Vg - v_s0)
             sign = 1.0 if G._side(ax.name) == "bottom" else -1.0
             D = (sign * q - sign * q_other) / (2 * G.EPS0) / 1e9 if other else sign * q / (2 * G.EPS0) / 1e9
             out[k] = D

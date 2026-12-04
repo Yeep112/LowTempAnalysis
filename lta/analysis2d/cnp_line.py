@@ -198,7 +198,7 @@ def cnp_line(fig, items, p):
     zname, zunit = m.z.sym, m.z.unit
     notes = []
     mode = p.get("z", ZS[1])
-    if mode == ZS[1] and not getattr(m.z, "d_order", 0):
+    if mode == ZS[1] and not getattr(m.z, "d_order", 0) and m.z.unit not in ("Ω", "S"):
         I = _bias_current(getattr(it.info, "exp_name", ""))
         if I:
             Z = Z / I
@@ -253,7 +253,9 @@ def cnp_line(fig, items, p):
     if np.isfinite(vb0) and xr[0] <= vb0 <= xr[1]:
         ax.plot([vb0], [0], "o", color="cyan", mec="k", ms=7, gid="nohover")
     if f["d0"] is not None:
-        ax.plot([f["d0"][0]], [f["d0"][1]], "*", color="lime", mec="k", ms=12, gid="nohover", label="脊線最低（D = 0？）")
+        ax.plot([f["d0"][0]], [f["d0"][1]], "*", color="lime", mec="k", ms=12, gid="nohover", label="D = 0（脊線最低）")
+    elif a:
+        ax.plot([-b / (2 * a)], [b / 2], "*", color="lime", mec="k", ms=11, gid="nohover", label="D = 0（截距中點）")
     if lo is not None or hi is not None:
         ax.axvspan(lo if lo is not None else xr[0], hi if hi is not None else xr[1], color="#3b82f6", alpha=0.08,
                    lw=0, gid="nohover", zorder=0)
@@ -290,19 +292,31 @@ def cnp_line(fig, items, p):
     lines.append(f"目前「⚡ 閘極換算」的頂部 {Vt_ax.name}：{G.short(Vt_ax.name, cal_t)}、d = {cal_t['d_nm']:g} nm "
                  f"→ 預期斜率 −C_b/C_t = {exp_a:.4g}（量到的 {a:.4g}，差 {100 * (a / exp_a - 1):+.1f}%）")
     if f["d0"] is not None:
-        lines.append(f"脊線高度最低在 V_b = {f['d0'][0]:+.4g} V、V_t = {f['d0'][1]:+.4g} V：雙層石墨烯這類位移場會打開能隙的材料，"
-                     "這裡大約就是 D = 0（雙閘極 n–D 色圖的 V_b0、V_t0）")
+        xd, yd = f["d0"]
+        lines.append(f"D = 0 點：脊線高度最低在 V_b = {xd:+.4g} V、V_t = {yd:+.4g} V（雙層石墨烯這類位移場會打開能隙的材料，"
+                     "電阻最低的地方就是 D = 0）")
+        d0_src = "脊線高度最低"
+    else:
+        xd, yd = (-b / (2 * a), b / 2) if a else (0.0, b)
+        lines.append(f"D = 0 點（假設沒有內建的位移場，C_b·V_b = C_t·V_t）：中性線上兩個截距的中點 "
+                     f"V_b = −b/(2a) = {xd:+.4g} V、V_t = b/2 = {yd:+.4g} V")
+        d0_src = "兩截距中點"
+    lines.append("「n–D 自動校正」會：頂部厚度用斜率反推的值（C_t/C_b 對上）、各閘極的 V₀ = 截距（單閘極用）、"
+                 "雙閘極 n–D 的中性點 = D = 0 點 → n–D 色圖的 n = 0 線就正好落在這條脊線上")
     lines += notes
     cards = [("斜率", f"{a:.4g}"), ("V_t0", f"{b:+.4g} V"), ("V_b0", f"{vb0:+.4g} V")]
     if np.isfinite(dt):
         cards += [("C_t/C_b", f"{Ct / Cb:.4g}"), (f"{cal_t.get('material') or '頂部'} 厚度", f"{dt:.4g} nm")]
     actions = []
+    src = f"run {it.run_id} 中性線擬合（{d0_src}）"
+    top_kw = {"d_nm": round(dt, 2)} if np.isfinite(dt) else {}
+    actions.append(("n–D 自動校正" + (f"（頂部 {dt:.3g} nm）" if np.isfinite(dt) else "（V₀）"),
+                    lambda app, nb=Vb_ax.name, nt=Vt_ax.name, kw=top_kw, v1=round(vb0, 4), v2=round(b, 4),
+                    d=(round(xd, 4), round(yd, 4)), s=src:
+                    app.calibrate_gates({nb: {"V0": v1}, nt: dict(kw, V0=v2)}, dual=(nb, nt, d[0], d[1], s))))
     if np.isfinite(dt):
-        actions.append((f"頂部厚度改成 {dt:.3g} nm",
+        actions.append((f"只改頂部厚度 {dt:.3g} nm",
                         lambda app, n=Vt_ax.name, d=round(dt, 2): app.update_gatecal(n, d_nm=d)))
-    actions.append((f"V₀ 填截距（{vb0:+.3g}、{b:+.3g} V）",
-                    lambda app, nb=Vb_ax.name, nt=Vt_ax.name, v1=round(vb0, 4), v2=round(b, 4):
-                    (app.update_gatecal(nb, V0=v1, replot=False), app.update_gatecal(nt, V0=v2))))
     rows = [[x, y, h, int(k)] for x, y, h, k in zip(f["x"], f["y"], f["h"], u)]
     return Result(text="\n".join(lines), cards=cards, span=span, actions=actions,
                   hint="Shift + 拖曳色圖：只用那一段 V_b 擬合（Shift + 右鍵清除）",

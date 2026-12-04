@@ -54,12 +54,13 @@ def dual_gate_map(fig, items, p):
         slow_b = True
     Vb_ax, Vt_ax = (m.slow, m.fast) if slow_b else (m.fast, m.slow)
     cal_b, cal_t = G.get(Vb_ax.name), G.get(Vt_ax.name)
-    n, D = G.dual(Vb_ax.values, Vt_ax.values, cal_b, cal_t)
+    vb0, vt0, off_src = G.dual_offsets(Vb_ax.name, Vt_ax.name)
+    n, D = G.dual(Vb_ax.values, Vt_ax.values, cal_b, cal_t, (vb0, vt0))
     Z = np.asarray(m.z.values, float)
     zname, zunit = m.z.sym, m.z.unit
     notes = []
     mode = p.get("z", ZS[1])
-    if mode == ZS[1] and getattr(m.z, "d_order", 0):
+    if mode == ZS[1] and (getattr(m.z, "d_order", 0) or m.z.unit in ("Ω", "S")):
         notes.append("量測值已經是 lock-in 的 dV/dI（資料處理除過交流激發），不再除以電流")
     elif mode == ZS[1]:
         I = _bias_current(getattr(it.info, "exp_name", ""))
@@ -131,7 +132,9 @@ def dual_gate_map(fig, items, p):
              "計算方式（每個閘極的介電層在「工具 → ⚡ 閘極換算」設定，存在這個資料庫）："]
     lines += ["　" + t for t in G.formula_lines(Vb_ax.name, cal_b)]
     lines += ["　" + t for t in G.formula_lines(Vt_ax.name, cal_t)]
-    lines += ["　總載子濃度 n = n_b + n_t；位移場 D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)] / (2ε₀)",
+    lines += [f"　總載子濃度 n = [C_b(V_b − V_b0) + C_t(V_t − V_t0)]/e、位移場 D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)] / (2ε₀)，"
+              f"V_b0 = {vb0:+.4g} V、V_t0 = {vt0:+.4g} V（{off_src}）",
+              "　（n_b – n_t 座標是每個閘極各自用自己的 V₀：n_b = C_b(V_b − V₀,b)/e、n_t = C_t(V_t − V₀,t)/e）",
               f"n_b = {np.nanmin(nb):+.3g} ~ {np.nanmax(nb):+.3g}、n_t = {np.nanmin(nt):+.3g} ~ {np.nanmax(nt):+.3g}、"
               f"n = {np.nanmin(nd):+.3g} ~ {np.nanmax(nd):+.3g} ×10¹² cm⁻²；D = {np.nanmin(Dd):+.3g} ~ {np.nanmax(Dd):+.3g} V/nm"]
     lines += notes

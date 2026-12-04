@@ -232,6 +232,7 @@ class App:
         self.probe = "4"                         # 量測方式："4"（4 點）/ "2"（2 點）
         self._axes = {}                 # 這個資料庫的閘極設定：參數名稱 -> bottom / top / gate
         self._gatecal = {}              # 這個資料庫的閘極換算（介電層、Dirac 點）：參數名稱 -> dict（core/gatecal.py）
+        self._lockin_amp = {}           # 這個資料庫每一筆手動填的 lock-in 交流激發振幅：run_id -> 數值
         self._symbols = {}              # 這個資料庫自訂的軸名稱：參數名稱 -> 符號（例如 appl_voltage -> V_ds）
         self.run_labels = {}            # 這個資料庫自訂的圖例名稱：run_id -> 文字（所有圖都用）
         self._param_conds = None
@@ -4065,6 +4066,9 @@ class App:
         M.CUSTOM_SYMBOLS.clear()                         # 自訂軸名稱：全部資料庫的預設 → 這個資料庫自己的
         M.CUSTOM_SYMBOLS.update(self.gui_settings.get("symbols") or {})
         M.CUSTOM_SYMBOLS.update(self._symbols or {})
+        from ..core import registry as _RG
+        _RG.LOCKIN_AMP.clear()
+        _RG.LOCKIN_AMP.update(getattr(self, "_lockin_amp", None) or {})
         from ..core import gatecal as GC
         merged = {k: v for k, v in (self.gui_settings.get("gatecal_default") or {}).items()}   # 其他資料庫也用的預設
         for k, v in (getattr(self, "_gatecal", None) or {}).items():
@@ -4073,19 +4077,34 @@ class App:
 
     def update_gatecal(self, name, replot=True, **kw):
         """改一個閘極的換算設定（例如由電荷中性線的斜率算出的 hBN 厚度、截距當 V₀）：存在這個資料庫、可以 Ctrl+Z。"""
+        return self.calibrate_gates({name: kw}, replot=replot)
+
+    def calibrate_gates(self, changes, dual=None, replot=True, msg=""):
+        """一次改好幾個閘極的換算設定（一個 Ctrl+Z 復原全部）。
+        changes = {參數名稱: {d_nm / V0 / eps_r / material: 值}}；dual = (底部名稱, 頂部名稱, V_b0, V_t0, 說明) = 雙閘極 n–D 的中性點。"""
         from ..core import gatecal as GC
         old = json.dumps(self._gatecal, ensure_ascii=False, sort_keys=True)
-        cur = GC.get(name)
-        new = {k: cur[k] for k in ("material", "eps_r", "d_nm", "V0") if k in cur}
-        new.update({k: v for k, v in kw.items() if v is not None})
-        self._gatecal = dict(self._gatecal)
-        self._gatecal[name] = new
+        g = dict(self._gatecal)
+        for name, kw in (changes or {}).items():
+            cur = GC.get(name)
+            new = {k: cur[k] for k in ("material", "eps_r", "d_nm", "V0") if k in cur}
+            new.update({k: v for k, v in kw.items() if v is not None})
+            g[name] = new
+        if dual is not None:
+            nb, nt, vb0, vt0, src = dual
+            g["__dual__"] = dict(b=nb, t=nt, Vb0=float(vb0), Vt0=float(vt0), src=str(src or ""))
+        self._gatecal = g
         self._apply_gate_roles()
         self._save_per_run()
         if not getattr(self, "_undoing", False):
             self._push_history([("__gatecal__", "", "", old, json.dumps(self._gatecal, ensure_ascii=False, sort_keys=True))])
-        self.status(f"⚡ 閘極換算：{name} " + "、".join(f"{k} = {v:g}" if isinstance(v, (int, float)) else f"{k} = {v}"
-                                                   for k, v in kw.items()) + "（Ctrl+Z 復原）", "ok")
+        if not msg:
+            parts = [f"{n} " + "、".join(f"{k} = {v:g}" if isinstance(v, (int, float)) else f"{k} = {v}" for k, v in kw.items())
+                     for n, kw in (changes or {}).items()]
+            if dual is not None:
+                parts.append(f"雙閘極中性點 ({dual[2]:+.4g}, {dual[3]:+.4g}) V")
+            msg = "⚡ 閘極換算：" + "；".join(parts)
+        self.status(msg + "（Ctrl+Z 復原）", "ok")
         if replot and self.tree.selection():
             self._schedule_plot(60)
 
@@ -4095,7 +4114,7 @@ class App:
         if not self.db:
             messagebox.showinfo("閘極換算", "先開一個資料庫")
             return
-        gates = sorted({n for r in self.all_runs for n in r.gate_params} | {k for k in self._gatecal if k != "__opts__"})
+        gates = sorted({n for r in self.all_runs for n in r.gate_params} | {k for k in self._gatecal if not k.startswith("__")})
         win = tk.Toplevel(self.root)
         win.title("⚡ 閘極換算（載子濃度 n、化學勢 μ、位移場 D）")
         win.configure(bg=T.CARD)
@@ -4149,6 +4168,25 @@ class App:
             for key in ("eps", "d", "V0"):
                 r[key].trace_add("write", lambda *_a, r=r: r["lab"].configure(text=info_text(r)))
             rows[n] = r
+        bots = [n for n in gates if GC._side(n) == "bottom"]
+        tops = [n for n in gates if GC._side(n) == "top"]
+        dual_vars = None
+        if bots and tops:                                   # 雙閘極 n–D 的中性點（D = 0）
+            d = self._gatecal.get("__dual__") or {}
+            nb = d.get("b") if d.get("b") in bots else bots[0]
+            nt = d.get("t") if d.get("t") in tops else tops[0]
+            db_ = tk.Frame(dlg, bg=T.CARD)
+            db_.pack(fill="x", padx=12, pady=(8, 0))
+            tk.Label(db_, text=f"雙閘極 n–D 的中性點（D = 0）：{nb} =", bg=T.CARD, fg=T.TEXT,
+                     font=T.font(9)).pack(side="left")
+            vb_var = tk.StringVar(value="" if d.get("Vb0") is None else f"{d['Vb0']:g}")
+            ttk.Entry(db_, textvariable=vb_var, width=8).pack(side="left", padx=4)
+            tk.Label(db_, text=f"V、{nt} =", bg=T.CARD, fg=T.TEXT, font=T.font(9)).pack(side="left")
+            vt_var = tk.StringVar(value="" if d.get("Vt0") is None else f"{d['Vt0']:g}")
+            ttk.Entry(db_, textvariable=vt_var, width=8).pack(side="left", padx=4)
+            tk.Label(db_, text="V（空白 = 用各自的 V₀；「電荷中性線」頁的 n–D 自動校正會填）", bg=T.CARD, fg=T.FAINT,
+                     font=T.font(8)).pack(side="left")
+            dual_vars = (nb, nt, vb_var, vt_var, d.get("src") or "手動")
         o = GC.opts()
         ob = tk.Frame(dlg, bg=T.CARD)
         ob.pack(fill="x", padx=12, pady=(10, 0))
@@ -4180,15 +4218,23 @@ class App:
                 self.status("ε_r、厚度要是正數，V₀、v_F 要是數字", "error")
                 return
             new["__opts__"] = dict(vF=vf, qc=bool(qc_var.get()))
+            if dual_vars is not None:
+                nb, nt, vb_var, vt_var, src = dual_vars
+                try:
+                    if vb_var.get().strip() and vt_var.get().strip():
+                        new["__dual__"] = dict(b=nb, t=nt, Vb0=float(vb_var.get()), Vt0=float(vt_var.get()), src=src)
+                except ValueError:
+                    self.status("雙閘極中性點要是數字", "error")
+                    return
             self._gatecal = new
             if glob_var.get():
-                self.gui_settings["gatecal_default"] = new
+                self.gui_settings["gatecal_default"] = {k: v for k, v in new.items() if k != "__dual__"}
                 ST.save_settings(self.gui_settings)
             self._apply_gate_roles()
             self._save_per_run()
             win.destroy()
             self.status("閘極換算已更新：" + "；".join(f"{n} {c['d_nm']:g} nm ε_r {c['eps_r']:g} V₀ {c['V0']:+g} V"
-                                                   for n, c in new.items() if n != "__opts__")[:160], "ok")
+                                                   for n, c in new.items() if not n.startswith("__"))[:160], "ok")
             if self.tree.selection():
                 self._schedule_plot()
         bf = tk.Frame(dlg, bg=T.CARD)
@@ -5042,6 +5088,7 @@ class App:
         self._view = {}
         self._axes = {}
         self._gatecal = {}
+        self._lockin_amp = {}
         self._symbols = {}
         self.run_labels = {}
         self._pipeline = PL.normalize(None)
@@ -5059,6 +5106,7 @@ class App:
             self._view = data.pop("__view__", {})
             self._axes = dict(data.pop("__axes__", {}) or {})
             self._gatecal = dict(data.pop("__gatecal__", {}) or {})
+            self._lockin_amp = {int(r): float(v) for r, v in (data.pop("__lockin_amp__", {}) or {}).items() if v}
             self._symbols = dict(data.pop("__symbols__", {}) or {})
             self.run_labels = {int(r): v for r, v in (data.pop("__runlabels__", {}) or {}).items() if v}
             self._pipeline = PL.normalize(data.pop("__pipeline__", None))
@@ -5158,6 +5206,8 @@ class App:
                 allc[self.db.name]["__axes__"] = self._axes
             if self._gatecal:
                 allc[self.db.name]["__gatecal__"] = self._gatecal
+            if self._lockin_amp:
+                allc[self.db.name]["__lockin_amp__"] = {str(r): v for r, v in self._lockin_amp.items()}
             if self._symbols:
                 allc[self.db.name]["__symbols__"] = self._symbols
             if self.run_labels:
@@ -5260,6 +5310,8 @@ class App:
             return f"run {c[2]}：{t.get(c[3], '無標記')} → {t.get(c[4], '無標記')}{more}"
         if c[0] == "__gatecal__":
             return f"⚡ 閘極換算{more}"
+        if c[0] == "__lockinamp__":
+            return f"lock-in 激發振幅{more}"
         if c[0] == "__pipe__":
             def d(js):
                 try:
@@ -5330,6 +5382,12 @@ class App:
                         self.set_pipeline(json.loads(c[3] if undo else c[4]), record=False)
                     except (ValueError, TypeError):
                         pass
+                elif c[0] == "__lockinamp__":
+                    try:
+                        self._lockin_amp = {int(k): float(v) for k, v in (json.loads(c[3] if undo else c[4]) or {}).items()}
+                    except (ValueError, TypeError):
+                        pass
+                    self._apply_gate_roles()
                 elif c[0] == "__gatecal__":
                     try:
                         self._gatecal = json.loads(c[3] if undo else c[4]) or {}
@@ -6247,6 +6305,7 @@ class App:
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="✎ 軸名稱與閘極（所有圖的軸標籤，例如 V → V_ds、閘極 V_g）", command=self.edit_gate_roles)
         m.add_command(label="⚡ 閘極換算（介電層、Dirac 點 → 載子濃度 n、化學勢 μ、位移場 D）…", command=self.edit_gate_cal)
+        m.add_command(label="〰 每筆的 lock-in 交流激發振幅…", command=self.edit_lockin_amps)
         m.add_command(label="🤖 AI 連線（讓 Claude 等 AI 看畫面、幫忙操作）…", command=self.open_ai)
         m.add_command(label="📝 分析筆記（自己的想法、AI 的建議）…", command=self.open_notes)
         m.add_separator()
@@ -7423,6 +7482,115 @@ class App:
         if self.tree.selection():
             self.plot()
 
+    def set_lockin_amp(self, run_id, amp, replot=True):
+        """這一筆的 lock-in 交流激發振幅（None / 空白 = 自動：名稱裡的 Iac=… → 資料處理的預設值）。可以 Ctrl+Z。"""
+        old = json.dumps({str(k): v for k, v in self._lockin_amp.items()}, sort_keys=True)
+        try:
+            v = float(amp) if amp not in (None, "") else None
+        except (TypeError, ValueError):
+            raise ValueError("激發振幅要是數字（例如 5e-10）")
+        if v:
+            self._lockin_amp[int(run_id)] = v
+        else:
+            self._lockin_amp.pop(int(run_id), None)
+        self._apply_gate_roles()
+        self._save_per_run()
+        if not getattr(self, "_undoing", False):
+            self._push_history([("__lockinamp__", "", "", old,
+                                 json.dumps({str(k): v for k, v in self._lockin_amp.items()}, sort_keys=True))])
+        if replot and self.tree.selection():
+            self._schedule_plot(60)
+
+    def edit_lockin_amps(self):
+        """〰 每筆的 lock-in 交流激發振幅：列出有 lock-in 通道的 run，名稱裡讀到的值、這一筆要用的值（空白 = 自動）。"""
+        if not self.db:
+            messagebox.showinfo("lock-in 激發振幅", "先開一個資料庫")
+            return
+        st = next((x for x in PL.normalize(self._pipeline)["steps"] if x["key"] == "lockin"), PL.new_step("lockin"))
+        runs = [r for r in self.all_runs if any(PL.is_lockin(n) for n in (r.measured or []))]
+        sel = {i.run_id for i in self._selected_infos()}
+        runs.sort(key=lambda r: (r.run_id not in sel, r.run_id))
+        win = tk.Toplevel(self.root)
+        win.title("〰 每筆的 lock-in 交流激發振幅")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        _sf = scroll_dialog(win, bg=T.CARD)
+        dlg = _sf.body
+        tk.Label(dlg, text="dV/dI = lock-in 量到的 δV ÷ 交流激發 δI。每一筆依序找：這裡填的值 → 名稱裡的 Iac=… "
+                 "→ 資料處理的預設值 → 1 nA。\n空白 = 自動；選取中的 run 排在最上面。存在這個資料庫，可以 Ctrl+Z。",
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 6))
+        body = tk.Frame(dlg, bg=T.CARD)
+        body.pack(fill="x", padx=12)
+        for c, h in enumerate(("run", "名稱", "名稱裡讀到", "這一筆用（A；空白 = 自動）", "目前用")):
+            tk.Label(body, text=h, bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 8))
+        vars_ = {}
+        if not runs:
+            tk.Label(body, text="這個資料庫沒有 lock-in 通道（名稱有 Lockin 的量測值）", bg=T.CARD, fg=T.MUTED).grid(
+                row=1, column=0, columnspan=5, sticky="w")
+        for k, r in enumerate(runs[:300], start=1):
+            name = r.exp_name or ""
+            ac = PL.ac_from_name(name)
+            amp, src = PL.lockin_amp(st, name, self._lockin_amp.get(r.run_id))
+            fg = T.TEXT if r.run_id in sel else T.MUTED
+            tk.Label(body, text=str(r.run_id), bg=T.CARD, fg=fg, font=T.font(9, "bold" if r.run_id in sel else "normal")
+                     ).grid(row=k, column=0, sticky="w", padx=(0, 8))
+            tk.Label(body, text=name[:46] + ("…" if len(name) > 46 else ""), bg=T.CARD, fg=fg, font=T.font(8)).grid(
+                row=k, column=1, sticky="w", padx=(0, 8))
+            tk.Label(body, text=f"{ac:g}" if ac else "—", bg=T.CARD, fg=fg, font=T.font(9)).grid(row=k, column=2, sticky="w")
+            v = tk.StringVar(value=f"{self._lockin_amp[r.run_id]:g}" if r.run_id in self._lockin_amp else "")
+            ttk.Entry(body, textvariable=v, width=10).grid(row=k, column=3, sticky="w", padx=(0, 8), pady=1)
+            tk.Label(body, text=f"{amp:g}（{src}）", bg=T.CARD, fg=T.FAINT if src != PL.LOCKIN_SRC_NONE else T.ERROR,
+                     font=T.font(8)).grid(row=k, column=4, sticky="w")
+            vars_[r.run_id] = v
+        allf = tk.Frame(dlg, bg=T.CARD)
+        allf.pack(fill="x", padx=12, pady=(8, 0))
+        all_var = tk.StringVar(value="")
+        tk.Label(allf, text="選取中的 run 全部填", bg=T.CARD, fg=T.TEXT, font=T.font(9)).pack(side="left")
+        ttk.Entry(allf, textvariable=all_var, width=10).pack(side="left", padx=6)
+
+        def fill_sel():
+            for rid in sel:
+                if rid in vars_:
+                    vars_[rid].set(all_var.get().strip())
+        ttk.Button(allf, text="套到選取的", style="Small.TButton", command=fill_sel).pack(side="left")
+
+        def ok():
+            old = json.dumps({str(k): v for k, v in self._lockin_amp.items()}, sort_keys=True)
+            new = dict(self._lockin_amp)
+            try:
+                for rid, v in vars_.items():
+                    t = v.get().strip()
+                    if t:
+                        x = float(t)
+                        if not x:
+                            raise ValueError
+                        new[rid] = x
+                    else:
+                        new.pop(rid, None)
+            except ValueError:
+                self.status("激發振幅要是不是 0 的數字（例如 5e-10）", "error")
+                return
+            self._lockin_amp = new
+            self._apply_gate_roles()
+            self._save_per_run()
+            self._push_history([("__lockinamp__", "", "", old,
+                                 json.dumps({str(k): v for k, v in new.items()}, sort_keys=True))])
+            win.destroy()
+            self.status(f"lock-in 激發振幅：{len(new)} 筆手動填的（其他自動）", "ok")
+            if self.tree.selection():
+                self._schedule_plot(60)
+        bf = tk.Frame(dlg, bg=T.CARD)
+        bf.pack(fill="x", padx=12, pady=10)
+        ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
+        win._ok, win._vars, win._all = ok, vars_, all_var
+        self._lockin_dlg = win
+        _sf.fit()
+        return win
+
     def _lockin_fix(self):
         """lock-in 訊號：資料處理加上「lock-in → dV/dI」（放在最前面）並打開設定填激發振幅。"""
         pipe = PL.normalize(self._pipeline)
@@ -7433,11 +7601,16 @@ class App:
                 st["on"] = True
         pipe["on"] = True
         self.set_pipeline(pipe)
-        self.status("已加上「lock-in → dV/dI」：請在資料處理填交流激發振幅（notebook 的 V/5e-10 → 5e-10）", "ok")
-        try:
-            self.open_pipeline()
-        except Exception:
-            pass
+        infos = self._selected_infos()
+        miss = [i.run_id for i in infos if not PL.ac_from_name(i.exp_name) and i.run_id not in self._lockin_amp]
+        if miss:
+            self.status(f"已加上「lock-in → dV/dI」：run {miss[0]} 的名稱裡沒有 Iac=…，請填這一筆的交流激發振幅", "warn")
+            try:
+                self.edit_lockin_amps()
+            except Exception:
+                pass
+        else:
+            self.status("已加上「lock-in → dV/dI」：每一筆的激發振幅從名稱的 Iac=… 讀（「〰 每筆的激發振幅」可以改）", "ok")
 
     def _hint_fixes(self, a, items):
         """下一步提示（筆數不夠）也附上一鍵按鈕；lock-in 訊號提示當作 dV/dI。"""
@@ -7448,8 +7621,20 @@ class App:
                        for it in items)
         except Exception:
             lock = False
-        if lock and not any(st["key"] == "lockin" for st in PL.active_steps(self._pipeline, self.category)):
+        act = PL.active_steps(self._pipeline, self.category)
+        if lock and not any(st["key"] == "lockin" for st in act):
             fixes.append(("〰 這是 lock-in 訊號：當作 dV/dI（÷ 交流激發）", self._lockin_fix))
+        elif lock:
+            st = next(st for st in act if st["key"] == "lockin")
+            found = [(it.run_id, *PL.lockin_amp(st, getattr(it.info, "exp_name", ""), self._lockin_amp.get(it.run_id)))
+                     for it in items]
+            miss = [r for r, _a, src in found if src == PL.LOCKIN_SRC_NONE]
+            if miss:
+                fixes.append((f"〰 run {miss[0]} 找不到激發振幅（先用 1 nA）：每筆填…", self.edit_lockin_amps))
+            elif found:
+                r, amp, src = found[0]
+                more = f" 等 {len(found)} 筆" if len(found) > 1 else ""
+                fixes.append((f"〰 激發振幅 run {r}{more}：{amp:g}（{src}）· 每筆可以改…", self.edit_lockin_amps))
         need = (H.feature(a.name) or {}).get("min_items", 1)
         if len(items) < need:
             rows = self._rows_with_T()

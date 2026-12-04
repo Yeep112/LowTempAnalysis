@@ -93,10 +93,21 @@ def density(Vg, cal, qc=None, vF=None):
     return np.sign(dV) * x * x
 
 
-def dual(Vb, Vt, cal_b, cal_t):
-    """雙閘極 → (n [m⁻²], D [V/m])。D 正 = 從底部指向頂部。"""
-    qb = capacitance(cal_b) * (np.asarray(Vb, float) - float(cal_b.get("V0") or 0.0))
-    qt = capacitance(cal_t) * (np.asarray(Vt, float) - float(cal_t.get("V0") or 0.0))
+def dual_offsets(name_b, name_t):
+    """雙閘極 n–D 用的中性點 (V_b0, V_t0, 說明)：「⚡ 閘極換算」有設定這一對閘極的雙閘極中性點（例如電荷中性線擬合
+    自動校正的 D = 0 點）就用它，否則用兩個閘極各自的 V₀。"""
+    d = GATE_CAL.get("__dual__")
+    if isinstance(d, dict) and d.get("b") == name_b and d.get("t") == name_t \
+            and d.get("Vb0") is not None and d.get("Vt0") is not None:
+        return float(d["Vb0"]), float(d["Vt0"]), str(d.get("src") or "雙閘極中性點（閘極換算）")
+    return float(get(name_b).get("V0") or 0.0), float(get(name_t).get("V0") or 0.0), "各閘極的 V₀"
+
+
+def dual(Vb, Vt, cal_b, cal_t, offsets=None):
+    """雙閘極 → (n [m⁻²], D [V/m])。D 正 = 從底部指向頂部。offsets = (V_b0, V_t0)；None = 各自的 V₀。"""
+    vb0, vt0 = offsets if offsets is not None else (float(cal_b.get("V0") or 0.0), float(cal_t.get("V0") or 0.0))
+    qb = capacitance(cal_b) * (np.asarray(Vb, float) - vb0)
+    qt = capacitance(cal_t) * (np.asarray(Vt, float) - vt0)
     return (qb + qt) / E, (qb - qt) / (2 * EPS0)
 
 

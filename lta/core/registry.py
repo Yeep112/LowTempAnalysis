@@ -290,6 +290,7 @@ def check_groups():
 load_gui_analyses = load_analyses
 
 
+LOCKIN_AMP: dict = {}           # run_id → 這一筆手動填的 lock-in 交流激發振幅（介面「〰 每筆的激發振幅」；每個資料庫各自存）
 PREFERRED_MEASURED: list = []   # 一筆 run 有好幾個量測通道（例如 meas_voltage_K2 與 meas_voltage_Lockin1）時優先用哪個（介面「量測通道」）
 
 
@@ -312,7 +313,7 @@ class Item:
             store = self.ds.__dict__.setdefault("_proc_cache", {})
         except (AttributeError, TypeError):
             return make()
-        key = (kind, self.proc_key, self.measured)
+        key = (kind, self.proc_key, self.measured, LOCKIN_AMP.get(self.run_id))
         if key not in store:
             if len(store) >= 4:                     # 只留最近幾種處理（記憶體）
                 store.pop(next(iter(store)))
@@ -347,7 +348,9 @@ class Item:
             return self.ds.curve(self.measured)
         if "c" not in self._proc:
             from .pipeline import apply_curve
-            self._proc["c"] = self._shared("c", lambda: apply_curve(self.ds.curve(self.measured), self.steps))
+            self._proc["c"] = self._shared("c", lambda: apply_curve(self.ds.curve(self.measured), self.steps,
+                                                                          getattr(self.info, "exp_name", ""),
+                                                                          LOCKIN_AMP.get(self.run_id)))
         c = self._proc["c"]
         from dataclasses import replace
         return replace(c, x=replace(c.x, values=c.x.values.copy()), y=replace(c.y, values=c.y.values.copy()))
@@ -358,7 +361,9 @@ class Item:
             return self.ds.map2d(self.measured)
         if "m" not in self._proc:
             from .pipeline import apply_map
-            self._proc["m"] = self._shared("m", lambda: apply_map(self.ds.map2d(self.measured), self.steps))
+            self._proc["m"] = self._shared("m", lambda: apply_map(self.ds.map2d(self.measured), self.steps,
+                                                                      getattr(self.info, "exp_name", ""),
+                                                                      LOCKIN_AMP.get(self.run_id)))
         m = self._proc["m"]
         from dataclasses import replace
         return replace(m, slow=replace(m.slow, values=m.slow.values.copy()),

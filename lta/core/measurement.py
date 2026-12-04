@@ -61,11 +61,12 @@ CONDITIONS = {
 
 # 閘極電壓的來源（電場從樣品哪一側來）。介面「⚡ 閘極設定」可以逐個參數修改。
 GATE_ROLES_INFO = {
+    "name":   dict(sym="V$_\\mathrm{g}$", plain="Vg", label="依參數名稱（appl_BG → V_BG、appl_TG → V_TG，其他 → V_g）"),
     "bottom": dict(sym="V$_\\mathrm{bottom}$", plain="V_bottom", label="底部閘極 V_bottom（電場來自樣品底部）"),
     "top":    dict(sym="V$_\\mathrm{top}$", plain="V_top", label="頂部閘極 V_top（電場來自樣品上方）"),
     "gate":   dict(sym="V$_\\mathrm{g}$", plain="Vg", label="一般閘極 Vg（不區分上下）"),
 }
-DEFAULT_GATE_ROLE = "gate"       # 沒設定的閘極一律寫 V_g（要區分上下時在「✎ 軸名稱與閘極」改）
+DEFAULT_GATE_ROLE = "name"       # 沒設定的閘極：名稱有 BG / TG 寫 V_BG / V_TG，其他寫 V_g（「✎ 軸名稱與閘極」可以改）
 GATE_ROLES: dict = {}            # 參數名稱 → "bottom" / "top" / "gate"；沒列出的用 DEFAULT_GATE_ROLE
 
 # appl_TG、appl_TG7、appl_BG2、vg、gate…（後面可以接編號，例如第 7 號閘極 TG7）
@@ -80,6 +81,15 @@ def is_field(name: str, unit: str) -> bool:
 def is_gate(name: str, unit: str = "V") -> bool:
     """閘極電壓參數：名稱像 appl_TG、appl_BG、gate、Vg…，單位是 V。"""
     return unit in ("V", "") and bool(_GATE_RE.search(name or ""))
+
+
+_GATE_TAG_RE = re.compile(r"(?:^|_)v?((?:tg|bg)\d*)(?:$|_)", re.I)
+
+
+def gate_tag(name: str) -> str:
+    """'appl_BG' → 'BG'、'appl_TG7' → 'TG7'；名稱裡沒有 BG / TG → ''。"""
+    m = _GATE_TAG_RE.search(name or "")
+    return m.group(1).upper() if m else ""
 
 
 def gate_role(name: str) -> str:
@@ -190,7 +200,11 @@ def symbol(name: str, unit: str) -> str:
 def auto_symbol(name: str, unit: str) -> str:
     """沒有自訂時的符號（依參數名稱、閘極設定、單位判斷）。"""
     if is_gate(name, unit) and not is_field(name, unit):
-        return GATE_ROLES_INFO[gate_role(name)]["sym"]
+        role = gate_role(name)
+        if role == "name":
+            tag = gate_tag(name)
+            return f"V$_\\mathrm{{{tag}}}$" if tag else GATE_ROLES_INFO["gate"]["sym"]
+        return GATE_ROLES_INFO[role]["sym"]
     if name in SYMBOLS:
         return SYMBOLS[name]
     for key, sym in SYMBOLS.items():

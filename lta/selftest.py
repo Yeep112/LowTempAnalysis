@@ -691,6 +691,17 @@ def check_lockin():
     p_, n_ = C.ic_rows(m2.fast.values, m2.z.values, C.IC_METHODS[0], 5e-4, 0, True, None, 1)
     assert np.nanmax(np.abs(p_ - icb)) < 1.5e-9 and np.nanmax(np.abs(n_ - icb)) < 1.5e-9, (p_ - icb)
     assert PL.is_lockin("meas_voltage_Lockin1") and PL.is_lockin("meas_X_SR830") and not PL.is_lockin("meas_voltage_K2")
+    # 激發振幅：這一筆手動填的 → 名稱裡的 Iac=… → 資料處理的預設值 → 1 nA
+    st0 = PL.new_step("lockin")
+    assert PL.lockin_amp(st0, "IV, Iac=5e-10, BG")[0] == 5e-10
+    assert PL.lockin_amp(st0, "IV, I_ac=2nA")[0] == 2e-9
+    assert PL.lockin_amp(st0, "IV, Iac=5e-10", 1e-9) == (1e-9, "這一筆手動填的")
+    assert PL.lockin_amp(dict(st0, amp="3e-10"), "IV")[0] == 3e-10 and PL.lockin_amp(dict(st0, amp="3e-10"), "Iac=4e-10")[0] == 4e-10
+    assert PL.lockin_amp(st0, "IV")[1] == PL.LOCKIN_SRC_NONE
+    c_auto = PL.apply_curve(c, [PL.new_step("lockin")], "IV, Iac=5e-10")
+    assert np.allclose(c_auto.y.values, dvdi), "從名稱讀的 Iac 沒有用上"
+    c_over = PL.apply_curve(c, [PL.new_step("lockin")], "IV, Iac=5e-10", 1e-9)
+    assert np.allclose(c_over.y.values, dvdi / 2), "這一筆手動填的振幅沒有用上"
     # 同一筆有兩個量測通道（DC 的 K2、lock-in）：介面選的通道優先
     from .core import registry as RG
 
@@ -771,9 +782,23 @@ def check_cnp_line():
         class App:
             def update_gatecal(self, name, replot=True, **kw):
                 got.setdefault(name, {}).update(kw)
-        for _t, fn in res.actions:
-            fn(App())
+
+            def calibrate_gates(self, changes, dual=None, replot=True, msg=""):
+                for k, v in changes.items():
+                    got.setdefault(k, {}).update(v)
+                got["__dual__"] = dual
+        res.actions[0][1](App())
         assert abs(got["appl_TG"]["d_nm"] - d_true) < 1.5 and "V0" in got["appl_BG"], got
+        # 自動校正之後：n–D 的 n = 0 線就是擬合的中性線
+        nb, nt, vb0_, vt0_, _src = got["__dual__"]
+        G.apply({"appl_BG": dict(material="SiO₂", eps_r=3.9, d_nm=280, V0=got["appl_BG"]["V0"]),
+                 "appl_TG": dict(material="hBN", eps_r=3.5, d_nm=got["appl_TG"]["d_nm"], V0=got["appl_TG"]["V0"]),
+                 "__dual__": dict(b=nb, t=nt, Vb0=vb0_, Vt0=vt0_)})
+        off = G.dual_offsets("appl_BG", "appl_TG")
+        xs = np.array([-15.0, 0.0, 12.0])
+        nline, _D = G.dual(xs, f["a"] * xs + f["b"], G.get("appl_BG"), G.get("appl_TG"), off[:2])
+        assert np.all(np.abs(nline) < 0.02 * 1e16), nline / 1e16
+        assert abs(G.density(-f["b"] / f["a"], G.get("appl_BG"))) < 1e13      # 單閘極 V₀ = 截距
         return f"斜率 {f['a']:.4f}（真值 {a_true:.4f}）→ hBN {dt:.1f} nm（真值 {d_true} nm）"
     finally:
         G.apply(old)
@@ -1159,6 +1184,24 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.set_channel("meas_voltage_Lockin1")
                 _plot_done()
                 assert any("lock-in" in t for t in app._fix_actions_shown), app._fix_actions_shown
+                # 一鍵當作 dV/dI：名稱裡沒有 Iac → 打開「每筆的激發振幅」，填 5e-10 → 量測值變成 Ω
+                old_pipe = json.loads(json.dumps(app._pipeline))
+                app._lockin_fix()
+                dlg = app._lockin_dlg
+                rid = runs["dual"][0]
+                dlg._vars[rid].set("5e-10")
+                dlg._ok()
+                from .core import registry as _RG
+                assert app._lockin_amp.get(rid) == 5e-10 and _RG.LOCKIN_AMP.get(rid) == 5e-10, app._lockin_amp
+                _plot_done()
+                it_ = app._items()[0] if hasattr(app, "_items") else None
+                if it_ is not None:
+                    mz = it_.map2d().z
+                    assert mz.unit == "Ω" and 700 < float(np.nanmedian(mz.values)) < 5000, (mz.unit, np.nanmedian(mz.values))
+                assert any("激發振幅" in t for t in app._fix_actions_shown), app._fix_actions_shown
+                app.undo()
+                assert rid not in app._lockin_amp, "Ctrl+Z 沒有復原激發振幅"
+                app.set_pipeline(old_pipe)
                 app.set_channel("")
             # 樣式列全部收起時，裝它們的框要縮回去（Tk 預設會維持原本高度，圖會被擠到最下面）
             keep_rows = set(app._rows_open)
