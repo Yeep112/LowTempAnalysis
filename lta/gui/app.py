@@ -790,18 +790,22 @@ class App:
         self.plot_title.pack(fill="x")
         self.plot_sub = tk.Label(tt, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", width=1)
         self.plot_sub.pack(fill="x")
-        self.plot_hint = tk.Label(tt, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9), anchor="w",
-                                  justify="left", width=1)
+        # 提示、結果卡、一鍵按鈕放在標題列下面、整個寬度（不擠在標題那一欄：窄螢幕時才不會一個一行把圖擠掉）
+        self._head_extra = tk.Frame(parent, bg=T.CARD)
+        self._head_extra.pack(fill="x")
+        self.plot_hint = tk.Label(self._head_extra, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9),
+                                  anchor="w", justify="left", width=1)
         self.plot_title.configure(justify="left")
 
-        def _wrap_head(e):                                 # 長標題換成兩行（不會被切掉），提示文字也一樣
+        def _wrap_head(e):                                 # 長標題換成兩行（不會被切掉）
             wl = max(e.width - T.px(6), 120)
-            self.plot_hint.configure(wraplength=wl)
             self.plot_title.configure(wraplength=wl)
         tt.bind("<Configure>", _wrap_head, add="+")
+        self._head_extra.bind("<Configure>", lambda e: self.plot_hint.configure(wraplength=max(e.width - T.px(6), 120)),
+                              add="+")
         Tooltip(self.plot_title, lambda: self.plot_title.cget("text"))
-        self.cards_row = tk.Frame(tt, bg=T.CARD)        # 結果卡：最重要的幾個數字（點一下複製）
-        self.fix_bar = tk.Frame(tt, bg=T.CARD)          # 一鍵套用解法的按鈕（出錯或筆數不夠時才出現）
+        self.cards_row = tk.Frame(self._head_extra, bg=T.CARD)   # 結果卡：最重要的幾個數字（點一下複製）
+        self.fix_bar = tk.Frame(self._head_extra, bg=T.CARD)     # 一鍵按鈕（出錯、筆數不夠、把結果填進設定…）
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
         self.chan_var = tk.StringVar(value="")           # 一筆 run 有好幾個量測通道（DC 的 K2、lock-in…）時選用哪個
@@ -7856,7 +7860,11 @@ class App:
                 if short != text:
                     short += "（滑鼠移上來看完整說明）"
                 self.plot_hint.configure(text=T.cjk_wrap("💡 " + short), fg=T.ACCENTS[self.category]["text"])
-                self.plot_hint.pack(fill="x")
+                after = [w for w in (self.cards_row, self.fix_bar) if w.winfo_ismapped()]
+                if after:
+                    self.plot_hint.pack(fill="x", before=after[0])
+                else:
+                    self.plot_hint.pack(fill="x")
             else:
                 self.plot_hint.pack_forget()
         except tk.TclError:

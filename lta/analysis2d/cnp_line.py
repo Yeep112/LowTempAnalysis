@@ -327,17 +327,17 @@ def cnp_line(fig, items, p):
     lines += notes
     cards = [("斜率", f"{a:.4g}"), ("V_t0", f"{b:+.4g} V"), ("V_b0", f"{vb0:+.4g} V")]
     if np.isfinite(dt):
-        cards += [("C_t/C_b", f"{Ct / Cb:.4g}"), (f"{cal_t.get('material') or '頂部'} 厚度", f"{dt:.4g} nm")]
+        cards.append((f"{cal_t.get('material') or '頂部'} 厚度", f"{dt:.4g} nm"))
     cards.append(("D = 0", f"({xd:+.3g}, {yd:+.3g}) V"))
     actions = []
     src = f"{tag} 中性線擬合（D = 0：{d0_src}）"
     top_kw = {"d_nm": round(dt, 2)} if np.isfinite(dt) else {}
-    actions.append(("n–D 自動校正" + (f"（頂部 {dt:.3g} nm）" if np.isfinite(dt) else "（V₀）"),
+    actions.append(("n–D 自動校正",
                     lambda app, nb=Vb_ax.name, nt=Vt_ax.name, kw=top_kw, v1=round(vb0, 4), v2=round(b, 4),
                     d=(round(xd, 4), round(yd, 4)), s=src:
                     app.calibrate_gates({nb: {"V0": v1}, nt: dict(kw, V0=v2)}, dual=(nb, nt, d[0], d[1], s), src=s)))
     if np.isfinite(dt):
-        actions.append((f"只改頂部厚度 {dt:.3g} nm",
+        actions.append((f"只改厚度 {dt:.3g} nm",
                         lambda app, n=Vt_ax.name, d=round(dt, 2), s=f"{tag} 中性線斜率反推":
                         app.calibrate_gates({n: {"d_nm": d}}, src=s)))
     on_click = _drag_d0(ax, star, a, b, xr, Cb, Ct_eff, (xd, yd), mesh, axn, dline, Vb_ax.name, Vt_ax.name, tag)
