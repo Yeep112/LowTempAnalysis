@@ -320,10 +320,66 @@ def _other_gate(m, swept, name):
     return None
 
 
+def gate_axis_fn(m, ax, mode, other=False, name="", n_gates=1):
+    """一個閘極軸的換算：回傳 (fn(V_g [V] 陣列) → 顯示值, 軸標籤, 說明 list)；不換（V_g、或兩個閘極時的 D）→ None。
+    給色圖、3D 瀑布圖、跨 run 比較等共用。"""
+    from ..core import gatecal as G
+    mode = str(mode or GATE_X[0])
+    if mode == GATE_X[0]:
+        return None
+    notes = []
+    o = G.opts()
+    cal = G.get(ax.name)
+    notes += G.formula_lines(ax.name, cal)
+    ma = G.mat_ascii(cal) or ("b" if G._side(ax.name) == "bottom" else "t")
+    sub = "" if n_gates == 1 else f"_{{\\mathrm{{{ma}}}}}"
+    v_s0 = float(cal.get("V0") or 0.0)
+    q_other = 0.0
+    dual_v0 = None
+    if other and n_gates == 1:
+        hit = _other_gate(m, ax.name, name)
+        if hit:
+            cal_o = G.get(hit[0])
+            pair = (ax.name, hit[0]) if G._side(ax.name) == "bottom" else (hit[0], ax.name)
+            vb0, vt0, src = G.dual_offsets(*pair)
+            if src != "各閘極的 V₀":                     # 有雙閘極中性點（電荷中性線校正過）：兩個閘極都用它
+                v_s0, v_o0 = (vb0, vt0) if pair[0] == ax.name else (vt0, vb0)
+                dual_v0 = v_s0
+            else:
+                v_o0 = float(cal_o.get("V0") or 0.0)
+            q_other = G.capacitance(cal_o) * (hit[1] - v_o0)
+            notes.append(f"加上另一個閘極 {hit[0]} = {hit[1]:g} V（名稱裡的固定值）：n += C_o·(V_o − V_o0)/e，中性點用 {src}")
+            notes += G.formula_lines(hit[0], cal_o)
+        else:
+            notes.append("名稱裡找不到另一個閘極的固定電壓（例如 BG_26=20V），只用掃的那個閘極")
+
+    def dens(Vg):
+        Vg = np.asarray(Vg, float)
+        n = G.capacitance(cal) * (Vg - dual_v0) / G.E if dual_v0 is not None else G.density(Vg, cal)
+        return n + q_other / G.E
+    if mode == GATE_X[1]:
+        fn, lab = (lambda Vg: dens(Vg) / 1e16), f"$n{sub}$ ($10^{{12}}$ cm$^{{-2}}$)"
+        if o["qc"]:
+            notes.append("n 含石墨烯量子電容（e ΔV = e²n/C + μ）")
+    elif mode == GATE_X[2]:
+        fn, lab = (lambda Vg: G.mu_of_n(dens(Vg), o["vF"])), f"$\\mu{sub}$ (eV)"
+        notes.append(G.mu_formula(o["vF"]) + ("；n 含量子電容" if o["qc"] else ""))
+    else:
+        if n_gates == 2:
+            return None
+        sign = 1.0 if G._side(ax.name) == "bottom" else -1.0
+
+        def fn(Vg):
+            q = G.capacitance(cal) * (np.asarray(Vg, float) - v_s0)
+            return sign * (q - q_other) / (2 * G.EPS0) / 1e9
+        lab = "$D$ (V/nm)"
+        notes.append("D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)] / (2ε₀)  [V/nm]")
+    return fn, lab, notes
+
+
 def gate_arrays(v, S, F, mode, other=False, name="", only_slow=False):
     """顯示用的 S、F（顯示單位）→ 換算後的 (S, F, s_label, f_label, 說明)。不是閘極的軸不動。
     S、F 可以是 derivative_view 的輸出（先微分再換軸，微分還是對 V_g）。"""
-    from ..core import gatecal as G
     from ..core.measurement import is_gate, is_field
     mode = str(mode or GATE_X[0])
     if mode == GATE_X[0]:
@@ -331,7 +387,6 @@ def gate_arrays(v, S, F, mode, other=False, name="", only_slow=False):
     m = v.m
     out = [S, F, v.s_label, v.f_label]
     notes = []
-    o = G.opts()
     axes = [(0, m.slow, lambda a: a * v.s_scale + v.origin), (1, m.fast, lambda a: a * v.f_scale)]
     gates = [k for k, ax, _ in axes if is_gate(ax.name, ax.unit) and not is_field(ax.name, ax.unit)]
     if only_slow:
@@ -339,53 +394,14 @@ def gate_arrays(v, S, F, mode, other=False, name="", only_slow=False):
     for k, ax, to_si in axes:
         if k not in gates:
             continue
-        Vg = to_si(np.asarray(out[k], float))
-        cal = G.get(ax.name)
-        notes += G.formula_lines(ax.name, cal)
-        ma = G.mat_ascii(cal) or ("b" if G._side(ax.name) == "bottom" else "t")
-        sub = "" if len(gates) == 1 else f"_{{\\mathrm{{{ma}}}}}"
-        n = G.density(Vg, cal)
-        q_other = 0.0
-        v_s0 = float(cal.get("V0") or 0.0)
-        if other and len(gates) == 1:
-            hit = _other_gate(m, ax.name, name)
-            if hit:
-                cal_o = G.get(hit[0])
-                pair = (ax.name, hit[0]) if G._side(ax.name) == "bottom" else (hit[0], ax.name)
-                vb0, vt0, src = G.dual_offsets(*pair)
-                if src != "各閘極的 V₀":                 # 有雙閘極中性點（電荷中性線校正過）：兩個閘極都用它
-                    v_s0, v_o0 = (vb0, vt0) if pair[0] == ax.name else (vt0, vb0)
-                    n = G.capacitance(cal) * (Vg - v_s0) / G.E
-                else:
-                    v_o0 = float(cal_o.get("V0") or 0.0)
-                q_other = G.capacitance(cal_o) * (hit[1] - v_o0)
-                notes.append(f"加上另一個閘極 {hit[0]} = {hit[1]:g} V（名稱裡的固定值）：n += C_o·(V_o − V_o0)/e，"
-                             f"中性點用 {src}")
-                notes += G.formula_lines(hit[0], cal_o)
-                n = n + q_other / G.E
-            else:
-                notes.append("名稱裡找不到另一個閘極的固定電壓（例如 BG_26=20V），只用掃的那個閘極")
-        if mode == GATE_X[1]:
-            out[k] = n / 1e16
-            out[2 + k] = f"$n{sub}$ ($10^{{12}}$ cm$^{{-2}}$)"
-        elif mode == GATE_X[2]:
-            out[k] = G.mu_of_n(n, o["vF"])
-            out[2 + k] = f"$\\mu{sub}$ (eV)"
-        else:
-            if len(gates) == 2:
-                notes.append("位移場 D 要兩個閘極一起算：用「雙閘極 n–D 色圖」")
-                continue
-            q = G.capacitance(cal) * (Vg - v_s0)
-            sign = 1.0 if G._side(ax.name) == "bottom" else -1.0
-            D = (sign * q - sign * q_other) / (2 * G.EPS0) / 1e9 if other else sign * q / (2 * G.EPS0) / 1e9
-            out[k] = D
-            out[2 + k] = "$D$ (V/nm)"
-    if mode == GATE_X[2]:
-        notes.append(G.mu_formula(o["vF"]) + ("；n 含量子電容" if o["qc"] else ""))
-    elif mode == GATE_X[3]:
-        notes.append("D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)] / (2ε₀)  [V/nm]")
-    elif o["qc"] and mode == GATE_X[1]:
-        notes.append("n 含石墨烯量子電容（e ΔV = e²n/C + μ）")
+        got = gate_axis_fn(m, ax, mode, other, name, len(gates))
+        if got is None:
+            notes.append("位移場 D 要兩個閘極一起算：用「雙閘極色圖」")
+            continue
+        fn, lab, nts = got
+        out[k] = fn(to_si(np.asarray(out[k], float)))
+        out[2 + k] = lab
+        notes += [t for t in nts if t not in notes]
     return out[0], out[1], out[2], out[3], "\n".join(notes)
 
 

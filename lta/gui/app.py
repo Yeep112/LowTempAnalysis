@@ -8095,6 +8095,61 @@ class App:
         ttk.Button(sf, text="用功能名稱 + run", style="Small.TButton", command=auto_title).pack(side="left")
         tk.Label(dlg, text=f"大小：{ST.export_label(ST.export_cfg(self.gui_settings))}（Ctrl+Shift+S 可以改）",
                  bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w", padx=12, pady=(6, 0))
+        pv = tk.Frame(dlg, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER, height=T.px(310))
+        pv.pack(fill="x", padx=12, pady=(6, 0))
+        try:
+            pv.pack_propagate(False)                       # 先留好預覽的位置（視窗大小一開始就對）
+        except Exception:
+            pass
+        pv_lab = tk.Label(pv, text="預覽產生中…", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8))
+        pv_lab.pack(padx=4, pady=4)
+        state = {"job": None, "img": None, "tmp": None}
+
+        def render_preview():
+            """存出來的樣子（低解析度）：勾選、標題改了就重畫。"""
+            state["job"] = None
+            keep = [k for k, v in enumerate(vars_) if v.get()]
+            if not keep:
+                pv_lab.configure(text="至少勾一張圖", image="")
+                return
+            import tempfile
+            if state["tmp"] is None:
+                state["tmp"] = os.path.join(tempfile.mkdtemp(prefix="lta_prev_"), "preview.png")
+            ex = ST.export_cfg(self.gui_settings)
+            w_in = ex["w_cm"] / 2.54 if ex["mode"] == "fixed" else float(self.fig.get_size_inches()[0])
+            dpi = max(20, min(150, int(T.px(430) / max(w_in, 0.5))))
+            try:
+                self.hover._hide_all()
+                with PN.Keep(self.fig, keep if len(keep) < len(gs_all) else None, titles=bool(t_var.get()),
+                             suptitle=s_var.get().strip() or None):
+                    self._export_figure(self.fig, state["tmp"], dpi=dpi)
+                self._relayout_next()
+                self.canvas.draw_idle()
+                img = tk.PhotoImage(file=state["tmp"])
+                k = max(1, int(np.ceil(img.height() / T.px(300))))
+                if k > 1:
+                    img = img.subsample(k, k)
+                state["img"] = img
+                pv_lab.configure(image=img, text="")
+                win._preview_ok = True
+            except Exception as e:
+                pv_lab.configure(text=f"（沒辦法預覽：{e}）", image="")
+                win._preview_ok = False
+
+        def schedule(*_a):
+            if state["job"] is not None:
+                try:
+                    win.after_cancel(state["job"])
+                except Exception:
+                    pass
+            try:
+                state["job"] = win.after(350, render_preview)
+            except Exception:
+                render_preview()
+        for v in vars_:
+            v.trace_add("write", schedule)
+        t_var.trace_add("write", schedule)
+        s_var.trace_add("write", schedule)
 
         def go(path=None):
             keep = [k for k, v in enumerate(vars_) if v.get()]
@@ -8115,8 +8170,14 @@ class App:
         ttk.Button(bf, text="⬇ 存圖…", style="Accent.TButton", command=go).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         win._go, win._vars, win._titles, win._sup = go, vars_, t_var, s_var
+        win._preview = render_preview
+        win._preview_ok = None
         self._save_dlg = win
         _sf.fit()
+        try:
+            win.after(80, render_preview)
+        except Exception:
+            pass
         return win
 
     # ------------------------------------------------------------------ 🤖 AI 連線（MCP）
@@ -8533,22 +8594,22 @@ class App:
         return ok
 
     # ------------------------------------------------------------------ 存圖大小
-    def _export_figure(self, fig, path, ex=None):
-        """依「存圖大小」存檔；回傳說明文字。畫面上的圖不受影響。"""
+    def _export_figure(self, fig, path, ex=None, dpi=None):
+        """依「存圖大小」存檔；回傳說明文字。畫面上的圖不受影響。dpi：指定解析度（存圖視窗的預覽用低解析度）。"""
         undo = self._full_data(fig)                  # 舊電腦模式抽點的線：存圖用全部的點
         if fig is self.fig:
             self._relayout_next()                     # 存圖的大小不一樣：要重新排版
         try:
-            return self._export_figure_inner(fig, path, ex)
+            return self._export_figure_inner(fig, path, ex, dpi)
         finally:
             undo()
             if fig is self.fig:
                 self._relayout_next()                 # 回到畫面大小也要重新排版
                 self._freeze_after_draw = True
 
-    def _export_figure_inner(self, fig, path, ex=None):
+    def _export_figure_inner(self, fig, path, ex=None, dpi=None):
         ex = ex or ST.export_cfg(self.gui_settings)
-        dpi = int(self.settings.get("dpi", 300))
+        dpi = int(dpi or self.settings.get("dpi", 300))
         if ex["mode"] != "fixed":
             fig.savefig(path, dpi=dpi, bbox_inches="tight")
             return f"同畫面大小，{dpi} dpi"

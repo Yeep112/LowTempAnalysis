@@ -11,7 +11,7 @@ from ..core.lazy import savgol_filter
 from ..core import stacking
 from ..core.measurement import derivative_unit, deriv_symbol, plain, si_scale
 from ..core.registry import P, Result, analysis, item_value
-from ._common import to_float
+from ._common import to_float, gate_x_params, gate_axis_fn
 
 DIRS = ["固定慢軸位置 → 畫 Z 對快軸", "固定快軸位置 → 畫 Z 對慢軸"]
 SHOWS = ["量測值", "一次微分（對畫的那個軸）", "log₁₀|量測值|", "二次微分（對畫的那個軸）"]
@@ -69,6 +69,7 @@ def _item_defaults(items, p):
     P("stack_auto", "平移是 0 時自動等距（剛好不重疊）", True),
     P("curve_offsets", "逐條平移（逗號分開；空白 = 等距；可以用通用設定的「✎ 逐條」編輯）", ""),
     P("item_pos", "位置（這一筆）", "", per_item=True, tip="這一筆用不同位置時填；空白 = 用上面的「位置」"),
+    *gate_x_params(),
 ], help="選好幾筆 2D 資料，在同一個位置各切一條疊在一起比較（例如不同磁場下同一個閘極電壓的 I–V）。")
 def compare_cuts(fig, items, p):
     show = _OLD_SHOWS.get(p["show"], p["show"])
@@ -121,15 +122,27 @@ def compare_cuts(fig, items, p):
                                 p.get("stack_auto", False) and len(items) > 1 and not p.get("ylog"))
     ax = fig.add_subplot(111)
     labels, colors, rows, lines = [], [], [], []
+    from ..core.measurement import is_gate, is_field
+    xlab_conv, gnotes = None, []
     for (it, x, z, actual, xa, fa, pos), xx, yy, off in zip(cuts, xs, ys_disp, offs):
         lab = f"{it.label} @ {actual / pf:.4g} {uf}".strip()
-        ax.plot(xx / px, yy + off, color=it.color, lw=1.3, label=lab)
+        xd = xx / px
+        if is_gate(xa.name, xa.unit) and not is_field(xa.name, xa.unit):     # X 軸是閘極：可以換成 n / μ / D
+            m_it = it.map2d()
+            n_g = sum(1 for a_ in (m_it.slow, m_it.fast) if is_gate(a_.name, a_.unit) and not is_field(a_.name, a_.unit))
+            got = gate_axis_fn(m_it, xa, p.get("gate_x"), bool(p.get("gate_other")),
+                               getattr(it.info, "exp_name", ""), n_g)
+            if got is not None:
+                fn, xlab_conv, nts = got
+                xd = fn(xx)
+                gnotes += [t for t in nts if t not in gnotes]
+        ax.plot(xd, yy + off, color=it.color, lw=1.3, label=lab)
         labels.append(lab)
         colors.append(it.color)
         lines.append(f"run {it.run_id:>4}  {it.label:<14} 目標 {pos:g} → 實際 {actual / pf:.5g} {uf}"
                      f"（{plain(fa.sym)}），{len(xx)} 點" + (f"，平移 {off:+g}" if off else ""))
         rows += [[it.run_id, actual, a, b] for a, b in zip(xx, yy * py)]
-    ax.set_xlabel(f"{xa0.sym} ({ux})" if ux else xa0.sym)
+    ax.set_xlabel(xlab_conv or (f"{xa0.sym} ({ux})" if ux else xa0.sym))
     name, _, u = ylab.partition(" (")
     ax.set_ylabel(f"{name} + shift ({u}" if any(offs) and u else (f"{ylab} + shift" if any(offs) else ylab))
     if p.get("ylog"):
@@ -140,7 +153,7 @@ def compare_cuts(fig, items, p):
             if p.get("stack_auto") and not p["offset"] and step and len(items) > 1 else "")
     if len(items) == 1:
         hint = "多選幾筆 2D 資料（Ctrl / Shift + 點清單）就能疊在一起比較"
-    return Result(text="\n".join(notes + lines), hint=hint,
+    return Result(text="\n".join(notes + lines + gnotes), hint=hint,
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
                               step=step if not p["offset"] else p["offset"], base=0.0, raws=ys_disp),
                   export={"compare_cuts": (["run_id", f"fixed ({fixed0.unit})", f"x ({xa0.unit})",

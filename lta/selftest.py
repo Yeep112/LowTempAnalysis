@@ -597,6 +597,17 @@ def check_gate_conversion():
         fig = Figure()
         res = a.func(fig, [it], p)
         assert "mu" in fig.axes[0].get_xlabel() and "v_F" in res.text, (fig.axes[0].get_xlabel(), res.text)
+        # 3D 瀑布圖、跨 run 比較也可以換成 n
+        from .analysis2d import waterfall3d as W3, compare as CP
+        a = reg["3D 瀑布圖（每條掃描一條線）"]
+        fig = Figure()
+        res = W3.waterfall3d(fig, [it], dict(defaults_for(a), gate_x=C.GATE_X[1], side_map=True))
+        labs = [ax_.get_xlabel() + ax_.get_ylabel() for ax_ in fig.axes]
+        assert any("$n$" in t for t in labs), labs
+        a = reg["跨 run 比較切線（同一位置）"]
+        fig = Figure()
+        CP.compare_cuts(fig, [it], dict(defaults_for(a), gate_x=C.GATE_X[2], direction=CP.DIRS[1], pos="20"))
+        assert "mu" in fig.axes[0].get_xlabel(), fig.axes[0].get_xlabel()
         # 雙閘極
         b = np.linspace(-20, 20, 41)
         t = np.linspace(-15, 15, 31)
@@ -1162,6 +1173,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             for k, v in enumerate(dlg._vars):
                 v.set(k == 0)                                  # 只存目前摺疊的那一張（色圖）
             dlg._titles.set(False)
+            dlg._preview()                                     # 預覽：存出來的樣子（畫完畫面要回到原樣）
+            assert dlg._preview_ok is not None
+            assert not _PN.groups(app.fig)[0]["main"].get_visible(), "預覽之後畫面要回到原本的樣子"
             only = os.path.join(_tf.mkdtemp(prefix="lta_save_"), "only_map.png")
             assert dlg._go(path=only) == only and os.path.getsize(only) > 1000, "只存一張圖失敗"
             assert not _PN.groups(app.fig)[0]["main"].get_visible(), "存完圖畫面要回到原本的樣子"

@@ -140,6 +140,27 @@ def main(out_dir, size="1366x768", scale=None):
                 _pump(root, app, 0.6)
                 shot("色階_視窗", full=True)
                 app._clim_dlg.close()
+            if name == "2D_雙閘極_中性線斜率":           # n–D 自動校正 → 雙閘極色圖 n–D：n = 0 線對準脊線
+                try:
+                    acts = getattr(app.result, "actions", None) or []
+                    if acts:
+                        acts[0][1](app)
+                        _pump(root, app, 0.3)
+                    app.features.select("雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）")
+                    from .analysis2d.dualgate import COORDS
+                    a_ = app.current[app.category]
+                    var = app.param_vars.get(a_.store_key, {}).get("coords")
+                    if var is not None:
+                        var.set(COORDS[1])
+                    app.plot()
+                    _wait_plot(root, app)
+                    shot("2D_雙閘極_nD_自動校正後")
+                    app.edit_lockin_amps()
+                    _pump(root, app, 0.4)
+                    shot("lockin_每筆激發振幅", full=True)
+                    app._lockin_dlg.destroy()
+                except Exception as e:
+                    print("  ✗ 雙閘極校正截圖失敗：", e)
             if name == "2D_電場_Ic":                  # 閘極軸換成載子濃度 n（預設介電層）
                 try:
                     from .analysis2d._common import GATE_X
