@@ -514,6 +514,101 @@ def check_ic_slope_method():
     assert tuple(round(x, 3) for x in fig.axes[0].get_xlim()) == (-lim, lim)
 
 
+def check_gate_conversion():
+    """閘極換算：n、μ、量子電容、雙閘極 D；圖的 X 軸換成 n、R vs Vg 找中性點、雙閘極 n–D 色圖。只用假資料。"""
+    from matplotlib.figure import Figure
+    from .core import gatecal as G
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    from .analysis2d import _common as C
+    from .analysis2d import gate as GT
+    from .analysis2d import dualgate as DG
+    old = dict(G.GATE_CAL)
+    try:
+        G.apply({"appl_BG": dict(material="SiO₂", eps_r=3.9, d_nm=280, V0=-2.09229),
+                 "appl_TG": dict(material="hBN", eps_r=3.5, d_nm=57.8, V0=-2.0159), "__opts__": dict(vF=1e6, qc=False)})
+        # 和 notebook 的公式一樣（ε₀ = 8.854e-12、e = 1.602e-19）
+        Vg = np.linspace(-20, 20, 11)
+        nb = 8.854e-12 * 3.9 / 280e-9 / 1.602e-19 * (Vg + 2.09229) / 1e16
+        assert np.allclose(G.density(Vg, G.get("appl_BG")) / 1e16, nb, rtol=2e-3), "n 和 notebook 不一樣"
+        mu = G.mu_of_n(1e16)                                      # 1×10¹² cm⁻² → 約 0.117 eV
+        assert abs(mu - 0.1167) < 0.001 and G.mu_of_n(-1e16) < 0, mu
+        thin = dict(eps_r=3.5, d_nm=5.0, V0=0.0)
+        nq = G.density(1.0, thin, qc=True)
+        lhs = G.E * 1.0
+        rhs = G.E ** 2 * nq / G.capacitance(thin) + G.mu_of_n(nq) * G.E
+        assert abs(lhs - rhs) < 1e-6 * lhs and nq < G.density(1.0, thin), (lhs, rhs)
+        n0, D0 = G.dual(-2.09229, -2.0159, G.get("appl_BG"), G.get("appl_TG"))
+        assert abs(n0) < 1e6 and abs(D0) < 1e-3, (n0, D0)
+        n1, D1 = G.dual(10.0, -2.0159, G.get("appl_BG"), G.get("appl_TG"))
+        assert n1 > 0 and D1 > 0
+        assert G.get("appl_XG")["default"] and not G.get("appl_BG")["default"]
+
+        class Info:
+            def __init__(self, name, sp):
+                self.exp_name, self.setpoints, self.is_2d = name, sp, True
+                self.units = {k: "V" for k in sp}
+                self.mode_short = "V_g×I→V"
+
+        class It:
+            def __init__(self, m, name, sp):
+                self.m, self.info, self.run_id, self.label, self.color, self.T = m, Info(name, sp), 1, "run 1", "C0", 0.04
+
+            def map2d(self):
+                return self.m
+        vg = np.linspace(-15, 15, 61)
+        I = np.linspace(-100e-9, 100e-9, 41)
+        S, F = np.meshgrid(vg, I, indexing="ij")
+        R = 1000 + 5000 / (1 + ((S - 2.5) / 1.5) ** 2)
+        m = M.Map2D(M.Axis("appl_TG", "V", S), M.Axis("appl_current", "A", F), M.Axis("V", "V", R * F), "current_bias")
+        it = It(m, "IV, BG_26=20V, TG_10, T_40mk", ["appl_TG", "appl_current"])
+        assert C._other_gate(m, "appl_TG", it.info.exp_name) == ("appl_BG", 20.0)
+        reg = {a.name: a for lst in load_analyses().values() for a in lst}
+        a = reg["R vs Vg（電阻）"]
+        p = defaults_for(a)
+        p.update(gate_x=C.GATE_X[1])
+        fig = Figure()
+        res = GT.resistance_vs_gate(fig, [it], p)
+        cnp = dict(res.cards).get("中性點 V₀", "")
+        assert cnp and abs(float(cnp.split()[0].replace("+", "")) - 2.5) < 0.05, res.cards
+        assert "$n$" in fig.axes[0].get_xlabel(), fig.axes[0].get_xlabel()
+        x = fig.axes[0].lines[0].get_xdata()
+        want = G.density(np.sort(vg), G.get("appl_TG")) / 1e16
+        assert np.allclose(np.sort(x), want), "X 軸不是 n"
+        p.update(gate_other=True)                                 # 加上 BG = 20 V 的貢獻
+        fig = Figure()
+        GT.resistance_vs_gate(fig, [it], p)
+        add = G.capacitance(G.get("appl_BG")) * (20 + 2.09229) / G.E / 1e16
+        assert np.allclose(np.sort(fig.axes[0].lines[0].get_xdata()), want + add)
+        a = reg["色圖（微分 dZ/dF）+ 點擊切線"]
+        p = defaults_for(a)
+        p.update(gate_x=C.GATE_X[2], cut=False)
+        fig = Figure()
+        res = a.func(fig, [it], p)
+        assert "mu" in fig.axes[0].get_xlabel() and "v_F" in res.text, (fig.axes[0].get_xlabel(), res.text)
+        # 雙閘極
+        b = np.linspace(-20, 20, 41)
+        t = np.linspace(-15, 15, 31)
+        B2, T2 = np.meshgrid(b, t, indexing="ij")
+        nn, DD = G.dual(B2, T2, G.get("appl_BG"), G.get("appl_TG"))
+        Z = (2000 + 8000 / (1 + (nn / 1e16 / 0.3) ** 2)) * 4e-8
+        md = M.Map2D(M.Axis("appl_BG", "V", B2), M.Axis("appl_TG", "V", T2), M.Axis("V", "V", Z), "generic")
+        itd = It(md, "IV, I=4e-8, BG_26, TG_10, T_40mk", ["appl_BG", "appl_TG"])
+        ad = reg["雙閘極 n–D 色圖（V_b × V_t → 載子濃度、位移場）"]
+        assert ad.accepts(type("I", (), dict(mode="generic", condition="gate", is_2d=True, setpoints=["appl_BG", "appl_TG"],
+                                             units={"appl_BG": "V", "appl_TG": "V"}))())
+        assert not ad.accepts(type("I", (), dict(mode="current_bias", condition="gate", is_2d=True,
+                                                 setpoints=["appl_TG", "appl_current"],
+                                                 units={"appl_TG": "V", "appl_current": "A"}))())
+        fig = Figure()
+        res = DG.dual_gate_map(fig, [itd], defaults_for(ad))
+        grids = [c for ax in fig.axes for c in list(ax.collections) + list(ax.images) if getattr(c, "lta_grid", None)]
+        assert any(len(g.lta_grid) == 5 for g in grids), "n–D 色圖要有 2D 滑鼠讀值"
+        assert "R" in "".join(str(g.lta_grid[3]) for g in grids) and "÷ I" in res.text, res.text
+    finally:
+        G.apply(old)
+
+
 def check_dynes_fulton():
     from matplotlib.figure import Figure
     from .analysis2d import dynes_fulton as DF
@@ -960,6 +1055,20 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.redo()
                 assert app.run_marks.get(r1) == "star"
                 app.set_run_marks({r1: None, r2: None})
+            # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
+            from .core import gatecal as _GC
+            dlg = app.edit_gate_cal()
+            assert "appl_TG" in dlg._rows, list(dlg._rows)
+            r = dlg._rows["appl_TG"]
+            r["mat"].set("hBN")
+            r["d"].set("57.8")
+            r["V0"].set("-2.0159")
+            dlg._ok()
+            assert app._gatecal["appl_TG"]["d_nm"] == 57.8 and app._gatecal["appl_TG"]["eps_r"] == 3.5, app._gatecal
+            assert not _GC.get("appl_TG")["default"] and abs(_GC.get("appl_TG")["V0"] + 2.0159) < 1e-9
+            app._save_per_run()
+            app._load_per_run()
+            assert app._gatecal.get("appl_TG", {}).get("d_nm") == 57.8, "閘極換算沒有存在資料庫"
             # 🎚 色階：記住上下限與 gamma，重畫後套用；色階視窗打得開
             import numpy as _np
             from .gui.clim_ui import ClimDialog, color_meshes
@@ -1314,6 +1423,7 @@ def main(gui=True, log=print):
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)
+        rep.check("閘極換算：n、μ、量子電容、雙閘極 D、中性點", check_gate_conversion)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

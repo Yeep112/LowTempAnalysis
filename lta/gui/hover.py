@@ -84,8 +84,20 @@ class Hover:
         # 色圖
         for coll in list(ax.collections) + list(ax.images):
             grid = getattr(coll, "lta_grid", None)
+            if grid is not None and len(grid) >= 5 and grid[4] == "2d":      # 斜的網格（雙閘極 n–D 等）
+                X, Y, Z, zlabel = grid[:4]
+                sx = np.nanmax(X) - np.nanmin(X) or 1.0
+                sy = np.nanmax(Y) - np.nanmin(Y) or 1.0
+                d = ((X - event.xdata) / sx) ** 2 + ((Y - event.ydata) / sy) ** 2
+                if not np.isfinite(d).any():
+                    continue
+                i, j = np.unravel_index(int(np.nanargmin(d)), d.shape)
+                return (event.xdata, event.ydata,
+                        f"{_clean(self._xlabel(ax))} = {X[i, j]:+.4g}\n"
+                        f"{_clean(ax.get_ylabel())} = {Y[i, j]:+.4g}\n"
+                        f"{_clean(zlabel)} = {Z[i, j]:+.5g}")
             if grid is not None:
-                X, Y, Z, zlabel = grid
+                X, Y, Z, zlabel = grid[:4]
                 i = int(np.argmin(np.abs(X - event.xdata)))
                 j = int(np.argmin(np.abs(Y - event.ydata)))
                 return (event.xdata, event.ydata,

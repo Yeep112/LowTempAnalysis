@@ -10,7 +10,8 @@ import numpy as np
 
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows, switching_current, diode_axis
+from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows,
+                      switching_current, diode_axis, gate_x_params, gate_arrays, convert_view)
 
 GROUP = "進階 · 電場"
 COND = ("gate",)
@@ -77,6 +78,24 @@ def resistance_vs_slow(I, V, r0_pct=5.0, rn_pct=80.0):
     return R0, RN
 
 
+def charge_neutrality(Vg, R0):
+    """R₀ 最大處的閘極電壓（SI，最大點與兩側鄰點做拋物線內插）；峰在邊緣或資料不夠 → None。"""
+    Vg, R0 = np.asarray(Vg, float), np.asarray(R0, float)
+    ok = np.isfinite(Vg) & np.isfinite(R0)
+    if ok.sum() < 5:
+        return None
+    o = np.argsort(Vg[ok])
+    x, y = Vg[ok][o], R0[ok][o]
+    k = int(np.argmax(y))
+    if k == 0 or k == len(y) - 1:
+        return None
+    x3, y3 = x[k - 1:k + 2], y[k - 1:k + 2]
+    a, b, _c = np.polyfit(x3 - x[k], y3, 2)
+    if a >= 0:
+        return float(x[k])
+    return float(x[k] - b / (2 * a))
+
+
 def _gate_text(v):
     """(符號, 單位)，例如 ("V_bottom", "V")，給文字說明用。"""
     lab = plain(v.s_label)
@@ -109,15 +128,18 @@ def _ohm(x):
     P("left", "左圖", "dV/dI 色圖", ["dV/dI 色圖", "量測值色圖"]),
     P("cmap", "色盤", "magma", CMAPS),
     P("x0", X0_PARAM_LABEL, "", tip="例如電荷中性點；填 2.5 → X 軸變成 V − 2.5 V"),
-], help="左：色圖與每個 Vg 找到的 Ic（點）；右：Ic+、|Ic−| 對閘極電壓。")
+    *gate_x_params(),
+], help="左：色圖與每個 Vg 找到的 Ic（點）；右：Ic+、|Ic−| 對閘極電壓（也可以換成載子濃度 n、化學勢 μ）。")
 def ic_vs_gate(fig, items, p):
     it = items[0]
-    v = load_view(it, manual=p.get("x0"))
+    v0 = load_view(it, manual=p.get("x0"))
+    S_d, F_d, D_disp, dlabel, d_scale = derivative_view(v0, p["smooth"], p["edge_skip"])
+    S_d, F_d, _sl, _fl, _gn = gate_arrays(v0, S_d, F_d, p.get("gate_x"), bool(p.get("gate_other")), it.info.exp_name)
+    v = convert_view(v0, p, it.info.exp_name)
     m = v.m
     I, V = m.fast.values, m.z.values
     S = v.s_axis
     min_I = float(p["min_I"]) * v.f_scale
-    S_d, F_d, D_disp, dlabel, d_scale = derivative_view(v, p["smooth"], p["edge_skip"])
     if p["method"] == METHODS[0]:
         Fm = F_d * v.f_scale                                   # SI
         Icp, Icn, _, _ = ic_from_peaks(Fm, D_disp * d_scale, min_I, float(p["prominence"]))
@@ -158,7 +180,7 @@ def ic_vs_gate(fig, items, p):
 
     g, gu = _gate_text(v)
     lines = [f"run {it.run_id}  {it.info.mode_short}：{len(S)} 個閘極電壓，{g} = {S.min():.4g} ~ {S.max():.4g} {gu}",
-             f"方法：{p['method']}"]
+             f"方法：{p['method']}"] + ([v.note] if v.note else [])
     for name, arr in (("Ic+", Icp), ("|Ic−|", -Icn)):
         if np.isfinite(arr).any():
             kmax, kmin = int(np.nanargmax(arr)), int(np.nanargmin(arr))
@@ -189,11 +211,13 @@ def ic_vs_gate(fig, items, p):
     P("yscale", "Y 軸", "linear", ["linear", "log"]),
     P("ratio", "另外畫 R₀ / R_N", True),
     P("x0", X0_PARAM_LABEL, ""),
-], help="每個閘極電壓的零偏壓電阻 R₀ 與高偏壓電阻 R_N（場效應）。施加電流（I→V）或施加電壓（V_ds→I，"
+    *gate_x_params(),
+], help="每個閘極電壓的零偏壓電阻 R₀ 與高偏壓電阻 R_N（場效應），自動找電荷中性點（R₀ 最大）。施加電流（I→V）或施加電壓（V_ds→I，"
         "2 點 FET 的 Vds × Vg map）都可以：施加電壓時 R = 1 /（dI/dV 的斜率）。")
 def resistance_vs_gate(fig, items, p):
     it = items[0]
-    v = load_view(it, manual=p.get("x0"))
+    v0 = load_view(it, manual=p.get("x0"))
+    v = convert_view(v0, p, it.info.exp_name)
     m = v.m
     S = v.s_axis
     vb = m.mode == "voltage_bias"
@@ -239,11 +263,19 @@ def resistance_vs_gate(fig, items, p):
                      f"最小 {_ohm(R0[kmin])}（{g} = {S[kmin]:+.4g} {gu}）")
     if np.isfinite(RN).any():
         lines.append(f"R_N：{_ohm(np.nanmin(RN))} ~ {_ohm(np.nanmax(RN))}")
+    cnp = charge_neutrality(v0.s_axis * v0.s_scale + v0.origin, R0)
+    if cnp is not None:
+        lines.append(f"電荷中性點（R₀ 最大，拋物線內插）：{plain(v0.m.slow.sym)} = {cnp:+.4g} V"
+                     f" → 可以填到「工具 → ⚡ 閘極換算」的 V₀（{v0.m.slow.name}）")
+    if v.note:
+        lines.append(v.note)
     rows = [[s, a, b] for s, a, b in zip(S[o], R0[o], RN[o])]
     cards = []
     if np.isfinite(R0).any():
         cards.append(("R₀", f"{_ohm(np.nanmin(R0))} ~ {_ohm(np.nanmax(R0))}"))
     if np.isfinite(RN).any():
         cards.append(("R_N", f"{_ohm(np.nanmedian(RN))}（中位數）"))
+    if cnp is not None:
+        cards.append(("中性點 V₀", f"{cnp:+.4g} V"))
     return Result(text="\n".join(lines), cards=cards,
                   export={"R_vs_Vg": ([plain(v.s_label), "R0 (Ohm)", "RN (Ohm)"], rows)})

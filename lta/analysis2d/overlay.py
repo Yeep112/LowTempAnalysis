@@ -12,7 +12,7 @@ from matplotlib import colormaps
 from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ..core import stacking
-from ._common import CMAPS, X0_PARAM_LABEL, derivative_view, load_view, to_float
+from ._common import CMAPS, X0_PARAM_LABEL, derivative_view, load_view, to_float, gate_x_params, convert_view
 from .cuts import parse_positions
 
 COLOR_SETS = ["每條不同", "turbo", "viridis", "plasma", "coolwarm", "magma"]
@@ -76,10 +76,11 @@ def _color(name, n, total):
     P("edge_skip", "去掉每條掃描頭尾的點數", 0),
     P("shift", "以切換電流最大處為慢軸原點（B₀，磁場）", True, conditions=("field",)),
     P("x0", X0_PARAM_LABEL, "", tip="notebook 的例子：7.8（以 7.8 mT 為中心）"),
+    *gate_x_params(),
 ], help="在指定的慢軸位置切出 dV/dI（或 IV），疊在一起比較；磁場、閘極資料都可以用。")
 def position_overlay(fig, items, p):
     it = items[0]
-    v = load_view(it, p.get("shift", False), manual=p.get("x0"))
+    v = convert_view(load_view(it, p.get("shift", False), manual=p.get("x0")), p, it.info.exp_name, only_slow=True)
     S = v.s_axis
     targets = parse_positions(p["positions"])
     if not targets:

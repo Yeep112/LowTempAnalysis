@@ -231,6 +231,7 @@ class App:
         self.cond = {c: "all" for c in CATS}   # 外加條件篩選：all / field / gate / none（依 1D、2D 各自記住）
         self.probe = "4"                         # 量測方式："4"（4 點）/ "2"（2 點）
         self._axes = {}                 # 這個資料庫的閘極設定：參數名稱 -> bottom / top / gate
+        self._gatecal = {}              # 這個資料庫的閘極換算（介電層、Dirac 點）：參數名稱 -> dict（core/gatecal.py）
         self._symbols = {}              # 這個資料庫自訂的軸名稱：參數名稱 -> 符號（例如 appl_voltage -> V_ds）
         self.run_labels = {}            # 這個資料庫自訂的圖例名稱：run_id -> 文字（所有圖都用）
         self._param_conds = None
@@ -3958,6 +3959,108 @@ class App:
         M.CUSTOM_SYMBOLS.clear()                         # 自訂軸名稱：全部資料庫的預設 → 這個資料庫自己的
         M.CUSTOM_SYMBOLS.update(self.gui_settings.get("symbols") or {})
         M.CUSTOM_SYMBOLS.update(self._symbols or {})
+        from ..core import gatecal as GC
+        GC.apply(getattr(self, "_gatecal", None) or {})
+
+    def edit_gate_cal(self):
+        """⚡ 閘極換算：每個閘極的介電層（材料 / ε_r / 厚度）與 Dirac 點 V₀、石墨烯 v_F → 圖上可以換成 n、μ、D。"""
+        from ..core import gatecal as GC
+        if not self.db:
+            messagebox.showinfo("閘極換算", "先開一個資料庫")
+            return
+        gates = sorted({n for r in self.all_runs for n in r.gate_params} | {k for k in self._gatecal if k != "__opts__"})
+        win = tk.Toplevel(self.root)
+        win.title("⚡ 閘極換算（載子濃度 n、化學勢 μ、位移場 D）")
+        win.configure(bg=T.CARD)
+        _sf = scroll_dialog(win, bg=T.CARD)
+        dlg = _sf.body
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        tk.Label(dlg, text="n = C(V_g − V₀)/e，C = ε₀ε_r/d（平行板電容）；μ = sgn(n)·ħv_F·√(π|n|)（石墨烯 Dirac 能帶）。\n"
+                 "每個閘極各一組，存在這個資料庫。圖的參數「閘極軸顯示成」選 n / μ / D 就會用這裡的值。\n"
+                 "V₀ = 電荷中性點（Dirac 點）的閘極電壓：「R vs Vg（電阻）」會自動找 R₀ 最大的位置。",
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 6))
+        body = tk.Frame(dlg, bg=T.CARD)
+        body.pack(fill="x", padx=12)
+        for c, h in enumerate(("閘極參數", "介電層", "ε_r", "厚度 d (nm)", "V₀ (V)", "")):
+            tk.Label(body, text=h, bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 8))
+        rows = {}
+        mats = list(GC.MATERIALS)
+
+        def info_text(r):
+            try:
+                cal = dict(eps_r=float(r["eps"].get()), d_nm=float(r["d"].get()), V0=float(r["V0"].get() or 0))
+                C = GC.capacitance(cal)
+                return f"C = {C * 1e5:.3g} nF/cm²，每 1 V = {C / GC.E / 1e16:.3g}×10¹² cm⁻²"
+            except (ValueError, ZeroDivisionError):
+                return "（數字不對）"
+        if not gates:
+            tk.Label(body, text="這個資料庫沒有閘極掃描軸", bg=T.CARD, fg=T.MUTED).grid(row=1, column=0, columnspan=5, sticky="w")
+        for k, n in enumerate(gates, start=1):
+            cal = GC.get(n)
+            r = {"mat": tk.StringVar(value=cal.get("material") if cal.get("material") in mats else "自訂"),
+                 "eps": tk.StringVar(value=f"{cal['eps_r']:g}"), "d": tk.StringVar(value=f"{cal['d_nm']:g}"),
+                 "V0": tk.StringVar(value=f"{cal.get('V0') or 0:g}")}
+            tk.Label(body, text=n + ("　（預設值）" if cal.get("default") else ""), bg=T.CARD, fg=T.TEXT,
+                     font=T.font(9, "bold")).grid(row=2 * k - 1, column=0, sticky="w", padx=(0, 8), pady=(4, 0))
+            cb = ttk.Combobox(body, textvariable=r["mat"], values=mats, state="readonly", width=8)
+            cb.grid(row=2 * k - 1, column=1, sticky="w", padx=(0, 8), pady=(4, 0))
+            ttk.Entry(body, textvariable=r["eps"], width=6).grid(row=2 * k - 1, column=2, sticky="w", padx=(0, 8), pady=(4, 0))
+            ttk.Entry(body, textvariable=r["d"], width=8).grid(row=2 * k - 1, column=3, sticky="w", padx=(0, 8), pady=(4, 0))
+            ttk.Entry(body, textvariable=r["V0"], width=9).grid(row=2 * k - 1, column=4, sticky="w", padx=(0, 8), pady=(4, 0))
+            lab = tk.Label(body, text=info_text(r), bg=T.CARD, fg=T.FAINT, font=T.font(8))
+            lab.grid(row=2 * k, column=1, columnspan=5, sticky="w")
+            r["lab"] = lab
+
+            def on_mat(*_a, r=r):
+                e = GC.MATERIALS.get(r["mat"].get())
+                if e:
+                    r["eps"].set(f"{e:g}")
+            r["mat"].trace_add("write", on_mat)
+            for key in ("eps", "d", "V0"):
+                r[key].trace_add("write", lambda *_a, r=r: r["lab"].configure(text=info_text(r)))
+            rows[n] = r
+        o = GC.opts()
+        ob = tk.Frame(dlg, bg=T.CARD)
+        ob.pack(fill="x", padx=12, pady=(10, 0))
+        tk.Label(ob, text="石墨烯 v_F (m/s)", bg=T.CARD, fg=T.TEXT, font=T.font(9)).pack(side="left")
+        vf_var = tk.StringVar(value=f"{o['vF']:g}")
+        ttk.Entry(ob, textvariable=vf_var, width=9).pack(side="left", padx=6)
+        qc_var = tk.BooleanVar(value=bool(o["qc"]))
+        ttk.Checkbutton(ob, text="n 含量子電容（e ΔV = e²n/C + μ；介電層很薄時差比較多）", variable=qc_var).pack(
+            side="left", padx=(10, 0))
+
+        def ok():
+            new = {}
+            try:
+                for n, r in rows.items():
+                    eps, d = float(r["eps"].get()), float(r["d"].get())
+                    if eps <= 0 or d <= 0:
+                        raise ValueError
+                    new[n] = dict(material=r["mat"].get(), eps_r=eps, d_nm=d, V0=float(r["V0"].get() or 0))
+                vf = float(vf_var.get())
+            except ValueError:
+                self.status("ε_r、厚度要是正數，V₀、v_F 要是數字", "error")
+                return
+            new["__opts__"] = dict(vF=vf, qc=bool(qc_var.get()))
+            self._gatecal = new
+            self._apply_gate_roles()
+            self._save_per_run()
+            win.destroy()
+            self.status("閘極換算已更新：" + "；".join(f"{n} {c['d_nm']:g} nm ε_r {c['eps_r']:g} V₀ {c['V0']:+g} V"
+                                                   for n, c in new.items() if n != "__opts__")[:160], "ok")
+            if self.tree.selection():
+                self._schedule_plot()
+        bf = tk.Frame(dlg, bg=T.CARD)
+        bf.pack(fill="x", padx=12, pady=10)
+        ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
+        win._ok, win._rows, win._vf, win._qc = ok, rows, vf_var, qc_var
+        self._gatecal_dlg = win
+        _sf.fit()
+        return win
 
     def edit_gate_roles(self):
         """✎ 軸名稱與閘極：每個參數在圖上的名稱（例如 appl_voltage → V_ds），閘極是 V_g / V_bottom / V_top。
@@ -4800,6 +4903,7 @@ class App:
         self.labels = {}
         self._view = {}
         self._axes = {}
+        self._gatecal = {}
         self._symbols = {}
         self.run_labels = {}
         self._pipeline = PL.normalize(None)
@@ -4816,6 +4920,7 @@ class App:
             self.labels = data.pop("__labels__", {})
             self._view = data.pop("__view__", {})
             self._axes = dict(data.pop("__axes__", {}) or {})
+            self._gatecal = dict(data.pop("__gatecal__", {}) or {})
             self._symbols = dict(data.pop("__symbols__", {}) or {})
             self.run_labels = {int(r): v for r, v in (data.pop("__runlabels__", {}) or {}).items() if v}
             self._pipeline = PL.normalize(data.pop("__pipeline__", None))
@@ -4907,6 +5012,8 @@ class App:
             allc[self.db.name]["__view__"] = self._view
             if self._axes:
                 allc[self.db.name]["__axes__"] = self._axes
+            if self._gatecal:
+                allc[self.db.name]["__gatecal__"] = self._gatecal
             if self._symbols:
                 allc[self.db.name]["__symbols__"] = self._symbols
             if self.run_labels:
@@ -5987,6 +6094,7 @@ class App:
     def _tools_menu(self, widget):
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="✎ 軸名稱與閘極（所有圖的軸標籤，例如 V → V_ds、閘極 V_g）", command=self.edit_gate_roles)
+        m.add_command(label="⚡ 閘極換算（介電層、Dirac 點 → 載子濃度 n、化學勢 μ、位移場 D）…", command=self.edit_gate_cal)
         m.add_command(label="🤖 AI 連線（讓 Claude 等 AI 看畫面、幫忙操作）…", command=self.open_ai)
         m.add_command(label="📝 分析筆記（自己的想法、AI 的建議）…", command=self.open_notes)
         m.add_separator()

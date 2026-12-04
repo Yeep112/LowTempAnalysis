@@ -1,0 +1,115 @@
+"""閘極電壓 → 載子濃度 n、化學勢 μ、位移場 D（平行板電容模型）。
+
+每個閘極參數（例如 appl_BG、appl_TG）有自己的介電層：材料（ε_r）、厚度 d、電荷中性點（Dirac 點）V₀。
+設定存在每個資料庫（介面「⚡ 閘極換算」；per_run_settings.json 的 "__gatecal__"），批次分析也讀得到。
+
+  幾何電容   C = ε₀ ε_r / d                                  [F/m²]
+  載子濃度   n = C (V_g − V₀) / e                           [m⁻²]（正 = 電子、負 = 電洞）
+  雙閘極     n = [C_b (V_b − V_b0) + C_t (V_t − V_t0)] / e
+             D = [C_b (V_b − V_b0) − C_t (V_t − V_t0)] / (2 ε₀)  [V/m]（常用 V/nm）
+  化學勢     μ = sgn(n) ħ v_F √(π |n|)                        （石墨烯的線性 Dirac 能帶，g = 4）
+  量子電容   e (V_g − V₀) = e² n / C + μ(n)                   （勾選時解這個二次方程式；介電層很薄時差比較多）
+"""
+from __future__ import annotations
+
+import numpy as np
+
+EPS0 = 8.8541878128e-12          # F/m
+E = 1.602176634e-19              # C
+HBAR = 1.054571817e-34           # J·s
+
+# 常見介電層的相對介電常數（介面下拉選單）
+MATERIALS = {
+    "SiO₂": 3.9,
+    "hBN": 3.5,
+    "Al₂O₃": 9.0,
+    "HfO₂": 25.0,
+    "自訂": None,
+}
+# 沒設定時的預設（依參數名稱 / 閘極設定猜：底部閘極 → 280 nm SiO₂，頂部閘極 → 30 nm hBN）
+DEFAULTS = {
+    "bottom": dict(material="SiO₂", eps_r=3.9, d_nm=280.0, V0=0.0),
+    "top": dict(material="hBN", eps_r=3.5, d_nm=30.0, V0=0.0),
+}
+OPTS_DEFAULT = dict(vF=1.0e6, qc=False)
+
+GATE_CAL: dict = {}              # 參數名稱 → dict(material, eps_r, d_nm, V0)；"__opts__" → dict(vF, qc)
+
+
+def _side(name):
+    from .measurement import gate_role
+    role = gate_role(name)
+    if role in ("bottom", "top"):
+        return role
+    low = (name or "").lower()
+    if "tg" in low or "top" in low:
+        return "top"
+    return "bottom"
+
+
+def get(name):
+    """這個閘極參數的介電層設定（沒設定 → 預設值，回傳的 dict 有 default=True）。"""
+    cal = GATE_CAL.get(name)
+    if isinstance(cal, dict) and cal.get("d_nm"):
+        out = dict(DEFAULTS[_side(name)])
+        out.update({k: cal[k] for k in ("material", "eps_r", "d_nm", "V0") if cal.get(k) is not None})
+        out["default"] = False
+        return out
+    out = dict(DEFAULTS[_side(name)])
+    out["default"] = True
+    return out
+
+
+def opts():
+    o = dict(OPTS_DEFAULT)
+    o.update({k: v for k, v in (GATE_CAL.get("__opts__") or {}).items() if v is not None})
+    return o
+
+
+def capacitance(cal):
+    """幾何電容 [F/m²]。"""
+    return EPS0 * float(cal["eps_r"]) / (float(cal["d_nm"]) * 1e-9)
+
+
+def mu_of_n(n_m2, vF=None):
+    """化學勢 [eV]：μ = sgn(n) ħ v_F √(π|n|)。"""
+    vF = opts()["vF"] if vF is None else vF
+    n = np.asarray(n_m2, float)
+    return np.sign(n) * HBAR * vF * np.sqrt(np.pi * np.abs(n)) / E
+
+
+def density(Vg, cal, qc=None, vF=None):
+    """閘極電壓 [V] → 載子濃度 [m⁻²]。qc=True：含石墨烯量子電容（e ΔV = e²n/C + μ）。"""
+    o = opts()
+    qc = o["qc"] if qc is None else qc
+    vF = o["vF"] if vF is None else vF
+    C = capacitance(cal)
+    dV = np.asarray(Vg, float) - float(cal.get("V0") or 0.0)
+    if not qc:
+        return C * dV / E
+    a = E ** 2 / C                       # J·m²
+    b = HBAR * vF * np.sqrt(np.pi)       # J·m
+    x = (-b + np.sqrt(b * b + 4 * a * E * np.abs(dV))) / (2 * a)     # √|n|
+    return np.sign(dV) * x * x
+
+
+def dual(Vb, Vt, cal_b, cal_t):
+    """雙閘極 → (n [m⁻²], D [V/m])。D 正 = 從底部指向頂部。"""
+    qb = capacitance(cal_b) * (np.asarray(Vb, float) - float(cal_b.get("V0") or 0.0))
+    qt = capacitance(cal_t) * (np.asarray(Vt, float) - float(cal_t.get("V0") or 0.0))
+    return (qb + qt) / E, (qb - qt) / (2 * EPS0)
+
+
+def describe(name, cal=None):
+    """'appl_BG：SiO₂ 280 nm（ε_r 3.9），V₀ = −2.09 V，C = 12.3 nF/cm²' """
+    cal = cal or get(name)
+    C = capacitance(cal)
+    txt = (f"{name}：{cal.get('material') or ''} {cal['d_nm']:g} nm（ε_r {cal['eps_r']:g}），"
+           f"V₀ = {cal.get('V0') or 0:+g} V，C = {C * 1e5:.3g} nF/cm²，"
+           f"每 1 V = {C / E / 1e16:.3g}×10¹² cm⁻²").replace("-", "−")
+    return txt + ("（⚠ 預設值，請在「⚡ 閘極換算」填實際的介電層與 Dirac 點）" if cal.get("default") else "")
+
+
+def apply(data):
+    GATE_CAL.clear()
+    GATE_CAL.update(data or {})

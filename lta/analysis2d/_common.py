@@ -260,6 +260,110 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
                 ps, pf, pz, origin, note, m)
 
 
+# ---------------------------------------------------------------------------
+# 閘極軸換算：V_g → 載子濃度 n、化學勢 μ、位移場 D（介電層設定在 core/gatecal.py，介面「⚡ 閘極換算」）
+# ---------------------------------------------------------------------------
+GATE_X = ["閘極電壓 V_g（原始）", "載子濃度 n（10¹² cm⁻²）", "化學勢 μ（eV，石墨烯 Dirac 能帶）",
+          "位移場 D（V/nm，雙閘極）"]
+GATE_X_TIP = ("n = C(V_g − V₀)/e，C = ε₀ε_r/d（平行板電容）；μ = sgn(n)·ħv_F·√(π|n|)（石墨烯）；"
+              "D = [C_b(V_b − V_b0) − C_t(V_t − V_t0)]/(2ε₀)。介電層厚度、ε_r、Dirac 點 V₀、v_F 在「工具 → ⚡ 閘極換算」"
+              "設定（每個閘極各一組，存在這個資料庫）")
+GATE_OTHER_TIP = ("例如掃 TG、名稱裡有 BG_26=20V：n 加上 C_BG(20 V − V_BG0)/e（這時 V₀ 是雙閘極的中性點座標）。"
+                  "沒勾 = 和 notebook 一樣只看掃的那個閘極")
+
+
+def gate_x_params():
+    from ..core.registry import P
+    return [P("gate_x", "閘極軸顯示成", GATE_X[0], GATE_X, conditions=("gate",), tip=GATE_X_TIP),
+            P("gate_other", "n、D 加上名稱裡另一個閘極的固定電壓（例如 BG_26=20V）", False, conditions=("gate",),
+              active=lambda p: str(p.get("gate_x") or GATE_X[0]) != GATE_X[0], needs="閘極軸選 n、μ 或 D",
+              tip=GATE_OTHER_TIP)]
+
+
+def _other_gate(m, swept, name):
+    """實驗名稱裡另一個閘極的固定電壓：'BG_26=20V' → ('appl_BG' 之類的參數名稱, 20.0)；找不到 → None。"""
+    import re
+    from ..core import gatecal as G
+    side = G._side(swept)
+    want = "bottom" if side == "top" else "top"
+    for key, val, unit in re.findall(r"(?<![A-Za-z0-9])([A-Za-z]+)(?:_\d+)?\s*=\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*(m?V)\b",
+                                     str(name or "")):
+        k = key.lower()
+        if k in ("i", "t", "b"):
+            continue
+        cand = [n for n in G.GATE_CAL if n != "__opts__" and k in n.lower()] or [f"appl_{key}"]
+        pname = cand[0]
+        if G._side(pname) == want and pname != swept:
+            return pname, float(val) * (1e-3 if unit == "mV" else 1.0)
+    return None
+
+
+def gate_arrays(v, S, F, mode, other=False, name="", only_slow=False):
+    """顯示用的 S、F（顯示單位）→ 換算後的 (S, F, s_label, f_label, 說明)。不是閘極的軸不動。
+    S、F 可以是 derivative_view 的輸出（先微分再換軸，微分還是對 V_g）。"""
+    from ..core import gatecal as G
+    from ..core.measurement import is_gate, is_field
+    mode = str(mode or GATE_X[0])
+    if mode == GATE_X[0]:
+        return S, F, v.s_label, v.f_label, ""
+    m = v.m
+    out = [S, F, v.s_label, v.f_label]
+    notes = []
+    o = G.opts()
+    axes = [(0, m.slow, lambda a: a * v.s_scale + v.origin), (1, m.fast, lambda a: a * v.f_scale)]
+    gates = [k for k, ax, _ in axes if is_gate(ax.name, ax.unit) and not is_field(ax.name, ax.unit)]
+    if only_slow:
+        gates = [k for k in gates if k == 0]
+    for k, ax, to_si in axes:
+        if k not in gates:
+            continue
+        Vg = to_si(np.asarray(out[k], float))
+        cal = G.get(ax.name)
+        notes.append(G.describe(ax.name, cal))
+        sub = "" if len(gates) == 1 else ("_{b}" if G._side(ax.name) == "bottom" else "_{t}")
+        n = G.density(Vg, cal)
+        q_other = 0.0
+        if other and len(gates) == 1:
+            hit = _other_gate(m, ax.name, name)
+            if hit:
+                cal_o = G.get(hit[0])
+                q_other = G.capacitance(cal_o) * (hit[1] - float(cal_o.get("V0") or 0.0))
+                notes.append(f"加上另一個閘極 {hit[0]} = {hit[1]:g} V：" + G.describe(hit[0], cal_o))
+                n = n + q_other / G.E
+            else:
+                notes.append("名稱裡找不到另一個閘極的固定電壓（例如 BG_26=20V），只用掃的那個閘極")
+        if mode == GATE_X[1]:
+            out[k] = n / 1e16
+            out[2 + k] = f"$n{sub}$ ($10^{{12}}$ cm$^{{-2}}$)"
+        elif mode == GATE_X[2]:
+            out[k] = G.mu_of_n(n, o["vF"])
+            out[2 + k] = f"$\\mu{sub}$ (eV)"
+        else:
+            if len(gates) == 2:
+                notes.append("位移場 D 要兩個閘極一起算：用「雙閘極 n–D 色圖」")
+                continue
+            q = G.capacitance(cal) * (Vg - float(cal.get("V0") or 0.0))
+            sign = 1.0 if G._side(ax.name) == "bottom" else -1.0
+            D = (sign * q - sign * q_other) / (2 * G.EPS0) / 1e9 if other else sign * q / (2 * G.EPS0) / 1e9
+            out[k] = D
+            out[2 + k] = "$D$ (V/nm)"
+    if mode == GATE_X[2]:
+        notes.append(f"μ = sgn(n)·ħv_F·√(π|n|)，v_F = {o['vF']:.3g} m/s" + ("，含量子電容" if o["qc"] else ""))
+    elif o["qc"] and mode == GATE_X[1]:
+        notes.append("n 含石墨烯量子電容（e ΔV = e²n/C + μ）")
+    return out[0], out[1], out[2], out[3], "\n".join(notes)
+
+
+def convert_view(v, p, name="", only_slow=False):
+    """load_view 的結果依 p["gate_x"] 換閘極軸（n、μ、D）；回傳新的 View（note 多一行換算說明）。"""
+    mode = p.get("gate_x") if p else None
+    if not mode or mode == GATE_X[0]:
+        return v
+    S, F, sl, fl, note = gate_arrays(v, v.S, v.F, mode, bool(p.get("gate_other")), name, only_slow)
+    from dataclasses import replace
+    return replace(v, S=S, F=F, s_label=sl, f_label=fl, note="\n".join(x for x in (v.note, note) if x))
+
+
 def smooth_rows(Z, window):
     """沿快軸（每一列）做 Savitzky–Golay 平滑；window < 3 不處理。"""
     window = int(window or 0)
@@ -440,7 +544,12 @@ def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
     else:
         mesh = ax.pcolormesh(X, Y, Z, cmap=cmap, shading="auto", vmin=vlim[0], vmax=vlim[1],
                              rasterized=True)
-    mesh.lta_grid = (X[:, 0], Y[0, :], Z, zlabel)
+    X2, Y2 = np.asarray(X, float), np.asarray(Y, float)
+    if (X2.ndim == 2 and Y2.ndim == 2 and X2.shape == np.shape(Z)
+            and not (np.allclose(X2, X2[:, :1], equal_nan=True) and np.allclose(Y2, Y2[:1, :], equal_nan=True))):
+        mesh.lta_grid = (X2, Y2, Z, zlabel, "2d")          # 斜的網格（例如雙閘極 n–D）：滑鼠讀值找 2D 最近點
+    else:
+        mesh.lta_grid = (X[:, 0], Y[0, :], Z, zlabel)
     ax.grid(False)
     cb = fig.colorbar(mesh, ax=ax, pad=0.02)
     cb.set_label(zlabel)

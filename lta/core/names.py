@@ -49,7 +49,7 @@ def load(db_path):
                 runl[int(r)] = v
         except ValueError:
             pass
-    return {"symbols": symbols, "gate_roles": roles, "run_labels": runl}
+    return {"symbols": symbols, "gate_roles": roles, "run_labels": runl, "gatecal": dict(per.get("__gatecal__") or {})}
 
 
 def apply(names):
@@ -58,6 +58,8 @@ def apply(names):
     M.GATE_ROLES.update(names.get("gate_roles") or {})
     M.CUSTOM_SYMBOLS.clear()
     M.CUSTOM_SYMBOLS.update(names.get("symbols") or {})
+    from . import gatecal as GC
+    GC.apply(names.get("gatecal") or {})
 
 
 def mapping(names, units=None):

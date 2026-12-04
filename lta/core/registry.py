@@ -122,6 +122,7 @@ class Analysis:
     family: str | None = None   # 同一種分析在不同外加條件的版本（例如 Ic vs B 與 Ic vs Vg）用同一個名字
     titles: dict | None = None  # 介面顯示的名稱依量測方式變：{"4": "微分 dV/dI", "2": "微分 dI/dV"}（name 不變，設定照舊）
     prefetch: Callable | None = None   # (items, p)：背景先把這些 run 的逐筆計算放進快取（停在某一筆時預先算鄰近的溫度）
+    requires: Callable | None = None   # (RunInfo) -> bool：額外的條件（例如兩個掃描軸都是閘極）
 
     def title(self, probe=None):
         """介面上顯示的名稱：4 點 / 2 點量測各自的寫法（沒設定就用 name）。"""
@@ -147,7 +148,14 @@ class Analysis:
 
     def accepts(self, info):
         """這筆 run（RunInfo）能不能用這個功能分析：量測模式 + 外加條件。"""
-        return self.supports(info.mode) and self.supports_condition(info.condition)
+        if not (self.supports(info.mode) and self.supports_condition(info.condition)):
+            return False
+        if self.requires is not None:
+            try:
+                return bool(self.requires(info))
+            except Exception:
+                return False
+        return True
 
     @property
     def conditions_text(self):
@@ -165,7 +173,7 @@ class Analysis:
 
 def analysis(category, name, params=None, help="", multi=True, modes=None,
              group="進階", icon="•", order=100, item_defaults=None, store=None, compute=None,
-             progressive=False, conditions=None, family=None, titles=None, prefetch=None):
+             progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None):
     """登錄一個分析功能（裝飾器）。
 
     逐筆參數：P(..., per_item=True)。函式收到的 p[key] 是 {run_id: 使用者設定的值}
@@ -187,7 +195,7 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
         lst.append(Analysis(category, name, func, params or [], help, multi,
                             tuple(modes) if modes else None, group, icon, order, item_defaults, store,
                             compute, progressive, tuple(conditions) if conditions else None, family,
-                            dict(titles) if titles else None, prefetch))
+                            dict(titles) if titles else None, prefetch, requires))
         lst.sort(key=lambda a: (a.order, a.name))
         return func
     return deco

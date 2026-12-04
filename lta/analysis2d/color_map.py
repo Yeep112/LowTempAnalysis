@@ -6,13 +6,14 @@ import numpy as np
 from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OLD, D_ORDERS, load_view, derivative_view,
-                      color_limits, map_with_cut)
+                      color_limits, map_with_cut, gate_x_params, gate_arrays, convert_view)
 
 COMMON = [
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",)),
     P("b0_thr", "B₀ 判斷門檻 (mV)", 0.5, conditions=("field",),
       active=lambda p: p.get("shift") and not str(p.get("x0", "")).strip(), needs="勾「以切換電流最大處為慢軸原點」且 X 軸平移空白"),
     P("x0", X0_PARAM_LABEL, "", tip="例如填 7.8 → X 軸變成 B − 7.8 mT；閘極資料也可以用"),
+    *gate_x_params(),
     P("range", "色階範圍", RANGES[0], RANGES),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
@@ -53,7 +54,7 @@ def _sym_ylim(fig, p):
           help="左鍵點色圖 → 右邊加一條該位置的切線；在切線上按右鍵刪除那一條，空白處按右鍵全部清除。")
 def value_map(fig, items, p):
     it = items[0]
-    v = load_view(it, p["shift"], p["b0_thr"], p.get("x0"))
+    v = convert_view(load_view(it, p["shift"], p["b0_thr"], p.get("x0")), p, it.info.exp_name)
     on_click = map_with_cut(fig, v.S, v.F, v.Z, (v.s_label, v.f_label, v.z_label), p["cmap"],
                             color_limits(v.Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}", origin_line=bool(v.origin),
@@ -81,6 +82,8 @@ def _deriv_map(fig, items, p, axis, order):
     it = items[0]
     v = load_view(it, p.get("shift", False), p.get("b0_thr", 0.5), p.get("x0"))
     S, F, D, dlabel, _ = derivative_view(v, p.get("smooth", 0), p.get("edge_skip", 0), axis, order)
+    S, F, s_label, f_label, gnote = gate_arrays(v, S, F, p.get("gate_x"), bool(p.get("gate_other")),
+                                                it.info.exp_name)                  # 先微分（對 V_g）再換軸
     if p.get("positive_only"):
         D = np.where(F > 0, D, np.nan)
     ax_r = D_AXES_OLD.get(axis, axis)
@@ -91,7 +94,7 @@ def _deriv_map(fig, items, p, axis, order):
         name, _, unit = dlabel.partition(" (")
         name = f"|{name}|" if signed else name
         dlabel = f"log$_{{10}}$({name} [{unit.rstrip(')')}])" if unit else f"log$_{{10}}$({dlabel})"
-    on_click = map_with_cut(fig, S, F, D, (v.s_label, v.f_label, dlabel), p["cmap"],
+    on_click = map_with_cut(fig, S, F, D, (s_label, f_label, dlabel), p["cmap"],
                             color_limits(D, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}", origin_line=bool(v.origin), cut_title=dlabel.split(" (")[0],
                             show_origin=p.get("origin_line", True), cut_marks=p["cut_marks"],
@@ -99,7 +102,8 @@ def _deriv_map(fig, items, p, axis, order):
     _sym_ylim(fig, p)
     if p.get("positive_only") and fig.axes:
         fig.axes[0].set_ylim(bottom=0)
-    return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{v.note}",
+    note = "\n".join(x for x in (v.note, gnote) if x)
+    return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{note}",
                   on_click=on_click, curves=getattr(on_click, "curve_info", None),
                   hint=CUT_HINT if on_click else "")
 
