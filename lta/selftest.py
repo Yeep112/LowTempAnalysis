@@ -881,6 +881,24 @@ def check_cnp_line():
         G.apply(old)
 
 
+def check_runfilter():
+    """搜尋框的條件：BG=20、BG=-20..20、TG=..0、T=1..2、單位 mV / mK；不是條件的詞照舊當文字。"""
+    from .core.runfilter import value_condition as vc
+    names = ["IV_I+_17, V+_16, BG_26=20V, TG_10=-15V, By, T_50mk", "IV, BG_26=-20V, T_1.6K", "IV, TG=500mV", "IV_T_1.6K"]
+    temps = [0.05, 1.6, None, 1.6]
+
+    def hits(tok):
+        c = vc(tok)
+        return None if c is None else [i for i, (n, t) in enumerate(zip(names, temps)) if c.match(n, t)]
+    assert hits("BG=20") == [0] and hits("bg=20V") == [0], hits("BG=20")
+    assert hits("BG=-20..20") == [0, 1] and hits("BG=20..-20") == [0, 1] and hits("BG=−20~0") == [1]
+    assert hits("TG=0.5") == [2] and hits("TG=500mV") == [2] and hits("TG=..0") == [0] and hits("BG=5..") == [0]
+    assert hits("T=1..2") == [1, 3] and hits("T=40..60mK") == [0], (hits("T=1..2"), hits("T=40..60mK"))
+    for tok in ("BG=", "I+_38", "T_1.6K", "BG=abc", "104-116"):
+        assert vc(tok) is None, tok
+    return "BG=20、BG=-20..20、TG=500mV、T=40..60mK 都對；其他照舊當文字搜尋"
+
+
 def check_cnp_shapes():
     """中性線彎曲（二次曲線、兩段直線）、R(D) 對稱找 D = 0、R vs Vg 多筆 → 中性線斜率。只用假資料。"""
     from matplotlib.figure import Figure
@@ -1444,6 +1462,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert app.item_tree is not None and app._fill_entry is not None, "R vs Vg 沒有逐筆設定表 / 一次填"
                 assert "斜率" in dict(app.result.cards), app.result.cards
                 assert "D = 0" in dict(app.result.cards), app.result.cards        # 7 筆：R_CNP 對稱找 D = 0
+                # 搜尋框 BG=-10..10：名稱裡 BG_26=-8 / 0 / +8 V 的三筆；選取的其他四筆先藏著，清掉搜尋就選回來
+                app.filter_var.set("BG=-10..10")
+                vis = [int(i) for i in app.tree.get_children()]
+                want_vis = [r for r in runs["gate_bg"] if any(f"BG_26={v}V" in app.db.info(r).exp_name for v in (-8, 0, 8))]
+                assert sorted(vis) == sorted(want_vis), (vis, want_vis)
+                assert len(app._held_sel) == 4, app._held_sel
+                app.filter_var.set("")
+                assert sorted(int(i) for i in app.tree.selection()) == sorted(runs["gate_bg"]), app.tree.selection()
+                # 只看選取：取消選取兩筆 → 還留在清單裡；再按一次回到全部，選取照現在的
+                app.toggle_only_selected()
+                assert sorted(int(i) for i in app.tree.get_children()) == sorted(runs["gate_bg"])
+                app.tree.selection_set([str(r) for r in runs["gate_bg"][2:]])
+                app._on_select()
+                assert sorted(int(i) for i in app.tree.get_children()) == sorted(runs["gate_bg"]), "取消選取的不該不見"
+                app.toggle_only_selected()
+                assert app._only_sel is None and len(app.tree.get_children()) > len(runs["gate_bg"])
+                assert sorted(int(i) for i in app.tree.selection()) == sorted(runs["gate_bg"][2:])
+                app.tree.selection_set([str(r) for r in runs["gate_bg"]])
+                app._on_select()
+                _plot_done()
                 order = [int(i) for i in app.item_tree.get_children()]
                 n_ = len(order)
                 want1 = [f"{-30 + 10 * k:g}" for k in range(n_)]
@@ -1497,7 +1535,16 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._show_fixes([("測試按鈕", lambda: None)])
             app.set_cards_open(False)
             assert app.cards_compact() and "ΔB 6.5 mT" in str(app._compact_lab.cget("text") or "ΔB 6.5 mT")
-            assert "一鍵 1" in str(app._compact_btn.cget("text") or "一鍵 1")
+            fx = app._compact_fix.cget("text")
+            assert not isinstance(fx, str) or fx.startswith("⚡ 測試按鈕"), fx                # 第一個一鍵直接在這一行
+            app._hint_on, app._hint_full = True, "拖曳綠色星號：沿著中性線移動 D = 0 點"
+            told0 = list(app.gui_settings.get("hint_told") or [])
+            app.gui_settings["hint_told"] = [x for x in told0 if x != app.current[app.category].name]
+            app._relayout_head()
+            assert app.current[app.category].name in app.gui_settings["hint_told"], "收成一行時沒有提醒操作提示"
+            assert "拖曳綠色星號" in getattr(app, "_hint_told_msg", ""), getattr(app, "_hint_told_msg", "")
+            app.gui_settings["hint_told"] = told0
+            app._hint_on = False
             if isinstance(app.compact_row.winfo_ismapped(), bool) or isinstance(app.compact_row.winfo_ismapped(), int):
                 root.update()
                 assert app.compact_row.winfo_ismapped() and not app.cards_row.winfo_ismapped() \
@@ -1511,6 +1558,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app.cards_compact() == app._cards_compact_auto()
             app.gui_settings["cards_open"] = keep_open
             app._show_fixes([])
+            # 文字結果開在獨立視窗：換圖時跟著更新
+            tw = app.show_text_window()
+            app._set_text("測試標題", "測試內容 123")
+            got_t = app._text_win_box.get("1.0", "end")
+            assert not isinstance(got_t, str) or "測試內容 123" in got_t, got_t
+            assert app.show_text_window() is tw, "再按一次應該叫出同一個視窗"
+            tw.destroy()
+            app._text_win = None
             app._copy_card("ΔB", "6.5 mT", True)
             app._show_cards([])
             # 📌 釘選比較、💬 最近的訊息、⌨ 快捷鍵速查表
@@ -2015,6 +2070,7 @@ def main(gui=True, log=print):
         rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
+        rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

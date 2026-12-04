@@ -223,6 +223,7 @@ class App:
         self._legdrag = None
         self._suspend = False
         self._held_sel, self._last_fill_sel = set(), None    # 被篩選暫時藏起來的選取（取消篩選時選回來）
+        self._only_sel = None                                # 「只看選取」：按下時選的 run（None = 沒開）
         self._gen = 0
         self._queue = queue.Queue()
         self._db_paths = {}
@@ -650,12 +651,19 @@ class App:
         row.pack(fill="x")
         self.count_chip = Chip(row, "")
         self.count_chip.pack(side="right")
+        self.count_chip.configure(cursor="hand2")
+        self.count_chip.bind("<Button-1>", lambda e: self.toggle_only_selected())
+        Tooltip(self.count_chip, lambda: "點一下回到全部的 run" if getattr(self, "_only_sel", None) is not None else
+                "點一下「只看選取」：清單只列選取的 run，檢查有沒有選錯（取消選取的還留著，可以再選回來）")
         self._list_head = row
         fr = tk.Frame(data, bg=T.CARD)
         fr.pack(fill="x", pady=(8, 2))
         tk.Label(fr, text="⌕", bg=T.CARD, fg=T.MUTED, font=T.font(10)).pack(side="left")
         self.filter_var = tk.StringVar()
-        ttk.Entry(fr, textvariable=self.filter_var).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self._filter_entry = ttk.Entry(fr, textvariable=self.filter_var)
+        self._filter_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        Tooltip(self._filter_entry, "文字：名稱裡有這段字（T_1.6K、I+_38）；104-116：run 範圍；"
+                "BG=20、BG=-20..20、TG=..0、T=1..2、T=40..60mK：名稱裡的值（或溫度）在這個範圍；空白分開 = 全部都要符合")
         self.filter_var.trace_add("write", lambda *a: self._fill_tree())
         # ⭐ / ✗：挑資料用（點清單最左邊那格、或選好後按 S / X）；只看 ⭐、藏起 ✗
         self.only_star_var = tk.BooleanVar(value=False)
@@ -666,7 +674,7 @@ class App:
         b = ttk.Checkbutton(fr, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
         b.pack(side="left", padx=(4, 0))
         Tooltip(b, "藏起打 ✗ 的 run（壞掉、中斷、不要的量測；選好後按 X 打叉）")
-        tk.Label(data, text="例：T_1.6K　I+_38　104-116（run 範圍）　多個條件用空白分開",
+        tk.Label(data, text="例：T_1.6K　I+_38　104-116（run 範圍）　BG=-20..20（名稱裡的值）　空白分開多個條件",
                  bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w").pack(fill="x")
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
@@ -821,6 +829,8 @@ class App:
         self._compact_btn = ttk.Button(self.compact_row, text="▾ 展開", style="Small.TButton",
                                        command=lambda: self.set_cards_open(True))
         self._compact_btn.pack(side="right", padx=(T.px(4), 0))
+        self._compact_fix = ttk.Button(self.compact_row, text="", style="SmallAccent.TButton")   # 第一個一鍵動作
+        self._compact_fix_tip = Tooltip(self._compact_fix, lambda: getattr(self, "_compact_fix_full", ""))
         self._compact_lab = tk.Label(self.compact_row, text="", bg=T.CARD, fg=T.TEXT, font=T.font(9), anchor="w",
                                      width=1, cursor="hand2")
         self._compact_lab.pack(side="left", fill="x", expand=True)
@@ -853,7 +863,10 @@ class App:
         self._text_toggle = ttk.Button(tbar, text="", style="Small.TButton", width=3, command=self.toggle_text)
         self._text_toggle.pack(side="left")
         tk.Label(tbar, text="≡ 文字結果", bg=T.CARD, fg=T.MUTED, font=T.font(9, "bold")).pack(side="left", padx=(6, 6))
-        self._text_summary = tk.Label(tbar, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
+        pop = ttk.Button(tbar, text="↗ 視窗", style="Small.TButton", command=self.show_text_window)
+        pop.pack(side="right")
+        Tooltip(pop, "在獨立視窗看文字結果（不佔圖的空間；換圖時跟著更新，可以放到另一個螢幕）")
+        self._text_summary = tk.Label(tbar, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", width=1)
         self._text_summary.pack(side="left", fill="x", expand=True)
         self._text_summary.bind("<Button-1>", lambda e: None if self._text_open else self.toggle_text())
         vp = Paned(parent, orient="vertical")
@@ -3199,8 +3212,9 @@ class App:
             self.db_combo["values"] = list(self._db_paths)
         self.db_var.set(label)
         self.root.title(f"低溫量測分析 — {db.name}")
-        if cache is None:                                  # 換資料庫：上一個資料庫藏起來的選取不帶過來
+        if cache is None:                                  # 換資料庫：上一個資料庫藏起來的選取、只看選取不帶過來
             self._held_sel = set()
+            self._only_sel = None
         self._fill_tree()
         self._preload()
         n2 = sum(r.is_2d for r in runs)
@@ -3526,8 +3540,16 @@ class App:
             runs = [r for r in runs if marks.get(r.run_id) == "star"]
         if getattr(self, "hide_x_var", None) is not None and self.hide_x_var.get():
             runs = [r for r in runs if marks.get(r.run_id) != "x"]
+        only = getattr(self, "_only_sel", None)
+        if only is not None:                                 # 「只看選取」：只列按下時選的那幾筆（檢查有沒有選錯）
+            runs = [r for r in runs if str(r.run_id) in only]
+        from ..core.runfilter import value_condition
         for tok in self.filter_var.get().split():
             m = re.fullmatch(r"(\d+)-(\d+)", tok)
+            cond = None if m else value_condition(tok)
+            if cond is not None:                             # BG=20、BG=-20..20、T=1..2：名稱裡的值（或溫度）
+                runs = [r for r in runs if cond.match(r.exp_name, r.T_K)]
+                continue
             if m:
                 a, b = sorted((int(m.group(1)), int(m.group(2))))
                 runs = [r for r in runs if a <= r.run_id <= b]
@@ -3936,8 +3958,35 @@ class App:
         n, s = len(self.tree.get_children()), len(self.tree.selection())
         h = len(getattr(self, "_held_sel", ()))
         a = T.ACCENTS[self.category]
+        if getattr(self, "_only_sel", None) is not None:
+            self.count_chip.set(f"只看選取 {s} / {n} ✕", fg=a.get("on", "white"), bg=a["main"])
+            return
         self.count_chip.set(f"{s} / {n} 已選" + (f" · 藏 {h}" if h else ""), fg=a["text"] if s or h else T.MUTED,
                             bg=a["soft"] if s or h else T.CHIP)
+
+    def toggle_only_selected(self, on=None):
+        """「只看選取」：清單只列目前選取的 run（看有沒有選錯：取消選取的那幾筆還留在清單裡，可以再選回來）；
+        再按一次回到全部，選取照現在的。"""
+        cur = getattr(self, "_only_sel", None)
+        on = (cur is None) if on is None else bool(on)
+        if on:
+            sel = set(self.tree.selection())
+            if not sel:
+                self.status("先選 run，再按「只看選取」", "warn")
+                return False
+            self._only_sel = sel
+            self._fill_tree()
+            self.status(f"只看選取的 {len(sel)} 筆：取消選取不要的，再按一次清單上方的「只看選取 ✕」回到全部", "info")
+        else:
+            if cur is None:
+                return False
+            self._only_sel = None
+            self._fill_tree()
+            sel = self.tree.selection()
+            if sel:
+                self.tree.see(sel[0])
+            self.status(f"回到全部的 run（選取 {len(sel)} 筆）", "ok")
+        return True
 
     def _sort_by(self, col):
         c, desc = self._sort
@@ -4002,6 +4051,7 @@ class App:
         return lst
 
     def _on_condition(self, key):
+        self._only_sel = None
         self.cond[self.category] = key
         self._view.setdefault("cond", {})[self.category] = key
         self._schedule_view_save()
@@ -4429,6 +4479,7 @@ class App:
         if cat == self.category:
             return
         self._filters[self.category] = self.filter_var.get()
+        self._only_sel = None
         self.category = cat
         if cat == "2D" and self.cond.get("2D", "all") == "all":
             self.cond["2D"] = self._default_2d_cond()      # 2D 一定分成 磁場 / 電場 / 其他
@@ -7458,6 +7509,7 @@ class App:
     def _show_fixes(self, actions):
         """在圖上方顯示解法按鈕；actions = [(按鈕文字, 動作)]，空的就收起來。"""
         self._fix_actions_shown = [t for t, _ in actions]
+        self._fix_list = list(actions)
         try:
             for w in self.fix_bar.winfo_children():
                 w.destroy()
@@ -8018,6 +8070,33 @@ class App:
         except Exception:
             pass
 
+    def _remind_hint_once(self):
+        """收成一行時操作提示只剩滑鼠提示：每個功能第一次在狀態列提醒一次（例如「可以拖曳綠色星號」）。"""
+        if not self._hint_on or not getattr(self, "_hint_full", ""):
+            return
+        try:
+            name = self.current[self.category].name
+        except (KeyError, AttributeError):
+            return
+        told = list(self.gui_settings.get("hint_told") or [])
+        if name in told:
+            return
+        told.append(name)
+        self.gui_settings["hint_told"] = told[-200:]
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        text = self._hint_full.split("\n")[0]
+        if len(text) > 90:
+            text = text[:88] + "…"
+        msg = f"💡 {text}（提示收在圖上方那一行，滑鼠移上去看完整；按「▾ 展開」全部打開）"
+        self._hint_told_msg = msg
+        try:                                               # 等畫完、其他訊息出完再顯示，才不會馬上被蓋掉
+            self.root.after(700, lambda: self.status(msg, "info"))
+        except tk.TclError:
+            pass
+
     def _compact_tip(self):
         parts = []
         if self._hint_on and getattr(self, "_hint_full", ""):
@@ -8037,8 +8116,20 @@ class App:
             if self.cards_compact():
                 sig = getattr(self, "_cards_sig", None) or ()
                 self._compact_lab.configure(text="▸ " + " · ".join(f"{n} {v}" for n, v in sig))
-                self._compact_btn.configure(text="▾ 展開" + (f"（一鍵 {self._fix_n}）" if self._fix_n else ""))
+                self._compact_fix.pack_forget()
+                acts = getattr(self, "_fix_list", None) or []
+                if acts:                                   # 第一個一鍵動作直接放在這一行，不用先展開
+                    t0, fn0 = acts[0]
+                    short = self._re_short.sub("", t0).strip() or t0
+                    if len(short) > 12:
+                        short = short[:11] + "…"
+                    self._compact_fix_full = f"{t0}（一鍵）"
+                    self._compact_fix.configure(text="⚡ " + short, command=lambda f=fn0: self._run_fix(f))
+                    self._compact_fix.pack(side="right", after=self._compact_btn, padx=(T.px(4), 0))
+                more = len(acts) - 1
+                self._compact_btn.configure(text="▾ 展開" + (f"（+{more}）" if more > 0 else ""))
                 self.compact_row.pack(fill="x", pady=(T.px(2), T.px(2)))
+                self._remind_hint_once()
                 return
             if self._hint_on:
                 self.plot_hint.pack(fill="x")
@@ -8205,8 +8296,73 @@ class App:
         self.text.insert("end", body, ("err",) if error else ())
         self.text.configure(state="disabled")
         self._text_err = bool(error)
+        self._text_last = (head, body, bool(error))
         if hasattr(self, "_text_summary"):
             self._update_text_summary()
+        self._refresh_text_window()
+
+    def show_text_window(self):
+        """文字結果開在獨立視窗：不佔圖的空間（矮螢幕好用），換圖時跟著更新；再按一次叫到最前面。"""
+        win = getattr(self, "_text_win", None)
+        try:
+            if win is not None and win.winfo_exists() not in (0, False):
+                win.deiconify()
+                win.lift()
+                return win
+        except tk.TclError:
+            pass
+        win = tk.Toplevel(self.root)
+        win.title("文字結果 — 低溫量測分析")
+        win.configure(bg=T.CARD)
+        try:
+            win.geometry(f"{T.px(720)}x{T.px(420)}")
+        except tk.TclError:
+            pass
+        bar = tk.Frame(win, bg=T.CARD)
+        bar.pack(fill="x", padx=8, pady=(6, 2))
+        tk.Label(bar, text="≡ 文字結果（換圖時自動更新）", bg=T.CARD, fg=T.MUTED, font=T.font(9, "bold")).pack(side="left")
+
+        def copy_all():
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(box.get("1.0", "end-1c"))
+                self.status("已複製文字結果", "ok")
+            except tk.TclError:
+                pass
+        ttk.Button(bar, text="複製全部", style="Small.TButton", command=copy_all).pack(side="right")
+        frm = tk.Frame(win, bg=T.CARD)
+        frm.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        box = tk.Text(frm, font=(T.MONO_FAMILY, 10), wrap="word", bg=T.TEXT_BG, fg=T.TEXT, bd=0, highlightthickness=1,
+                      highlightbackground=T.BORDER, padx=10, pady=8)
+        ys = ttk.Scrollbar(frm, orient="vertical", command=box.yview)
+        box.configure(yscrollcommand=ys.set)
+        box.pack(side="left", fill="both", expand=True)
+        ys.pack(side="right", fill="y")
+        box.tag_configure("head", foreground=T.ACCENTS[self.category]["text"], font=(T.FONT_FAMILY, 10, "bold"))
+        box.tag_configure("err", foreground=T.ERROR)
+        self._text_win, self._text_win_box = win, box
+        win.protocol("WM_DELETE_WINDOW", lambda: (win.destroy(), setattr(self, "_text_win", None)))
+        win.bind("<Escape>", lambda e: (win.destroy(), setattr(self, "_text_win", None)))
+        self._refresh_text_window()
+        return win
+
+    def _refresh_text_window(self):
+        win = getattr(self, "_text_win", None)
+        if win is None:
+            return
+        try:
+            if win.winfo_exists() in (0, False):
+                self._text_win = None
+                return
+            head, body, err = getattr(self, "_text_last", ("", "", False))
+            box = self._text_win_box
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            box.insert("end", head + "\n", ("head",))
+            box.insert("end", body, ("err",) if err else ())
+            box.configure(state="disabled")
+        except tk.TclError:
+            self._text_win = None
 
     @staticmethod
     def _cheats():

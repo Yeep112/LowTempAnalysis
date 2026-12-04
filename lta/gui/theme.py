@@ -170,6 +170,9 @@ def setup_ttk(style, accent):
     style.configure("Accent.TButton", background=a["main"], foreground=a.get("on", "white"), borderwidth=0,
                     focusthickness=0, padding=(16, 8), font=font(10, "bold"))
     style.map("Accent.TButton", background=[("pressed", a["dark"]), ("active", a["dark"])])
+    style.configure("SmallAccent.TButton", background=a["main"], foreground=a.get("on", "white"), borderwidth=0,
+                    focusthickness=0, padding=(8, 3), font=font(9, "bold"))
+    style.map("SmallAccent.TButton", background=[("pressed", a["dark"]), ("active", a["dark"])])
     style.configure("Ghost.TButton", background=CARD, foreground=a["text"], borderwidth=1,
                     bordercolor=BORDER, lightcolor=CARD, darkcolor=CARD, padding=(10, 7))
     style.map("Ghost.TButton", background=[("active", a["soft"])],
