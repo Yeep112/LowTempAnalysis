@@ -734,6 +734,7 @@ class App:
         self.tree.bind("<Button-1>", self._tree_click_mark, add="+")
         for key, mark in (("s", "star"), ("x", "x"), ("S", "star"), ("X", "x")):
             self.tree.bind(f"<KeyPress-{key}>", lambda e, m=mark: (self.toggle_run_mark(m), "break")[1])
+        self.tree.bind("<Double-1>", self._tree_double, add="+")
         self.tree.bind("<Button-3>", self._tree_menu)
         self.tree.bind("<Button-2>", self._tree_menu)
         self.tree.bind("<Motion>", self._tree_motion, add="+")
@@ -859,8 +860,14 @@ class App:
         self._cards_n = self._fix_n = 0
         self._hint_on = False
         self._done_msg = ""
-        self._done_lab = tk.Label(self._head_extra, text="", bg="#dcfce7", fg="#166534", font=T.font(9, "bold"),
+        self._done_row = tk.Frame(self._head_extra, bg="#dcfce7")
+        self._done_undo = tk.Label(self._done_row, text="↶ 復原", bg="#dcfce7", fg="#166534", font=(T.FONT_FAMILY, 9, "bold underline"),
+                                   cursor="hand2", padx=T.px(8))
+        self._done_undo.pack(side="right")
+        self._done_undo.bind("<Button-1>", lambda e: self.undo_done())
+        self._done_lab = tk.Label(self._done_row, text="", bg="#dcfce7", fg="#166534", font=T.font(9, "bold"),
                                   anchor="w", padx=T.px(8), pady=T.px(2), width=1)
+        self._done_lab.pack(side="left", fill="x", expand=True)
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
         self.chan_var = tk.StringVar(value="")           # 一筆 run 有好幾個量測通道（DC 的 K2、lock-in…）時選用哪個
@@ -4019,25 +4026,64 @@ class App:
             except Exception:
                 pass
 
+    def _save_gui(self):
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+
+    def pin_search(self, text, pin=True):
+        """釘選常用的搜尋：固定在 ↓ 選單最上面，不會被新的擠掉（最多 10 個）。"""
+        text = " ".join(str(text or "").split())
+        if not text:
+            return False
+        pins = [p for p in (self.gui_settings.get("search_pinned") or []) if p != text]
+        if pin:
+            pins.append(text)
+            self.status(f"📌 已釘選「{text}」（搜尋框按 ↓ 最上面）", "ok")
+        else:
+            self.status(f"已取消釘選「{text}」", "ok")
+        self.gui_settings["search_pinned"] = pins[-10:]
+        self._save_gui()
+        return True
+
     def show_search_history(self, post=True):
-        """搜尋框按 ↓：最近用過的搜尋（最新的在上面），點一下套用。post=False：只建立選單不彈出（彈出會等使用者點）。"""
-        hist = list(self.gui_settings.get("search_history") or [])
-        if not hist:
+        """搜尋框按 ↓：📌 釘選的在最上面，再來是最近用過的（最新的在上面），點一下套用；下面可以釘選 / 取消釘選。
+        post=False：只建立選單不彈出（彈出會等使用者點）。"""
+        pins = list(self.gui_settings.get("search_pinned") or [])
+        hist = [h for h in (self.gui_settings.get("search_history") or []) if h not in pins]
+        cur = " ".join(self.filter_var.get().split())
+        if not hist and not pins and not cur:
             self.status("還沒有搜尋紀錄：打好搜尋按 Enter（或點到別的地方）就會記住", "info")
             return None
         menu = tk.Menu(self.root, tearoff=0)
+        use = (lambda t: (self.filter_var.set(t), self._remember_search(), self._filter_entry.icursor("end")))
+        for h in pins:
+            menu.add_command(label="📌 " + h, command=lambda t=h: use(t))
+        if pins and hist:
+            menu.add_separator()
         for h in hist:
-            menu.add_command(label=h, command=lambda t=h: (self.filter_var.set(t), self._filter_entry.icursor("end")))
+            menu.add_command(label=h, command=lambda t=h: use(t))
         menu.add_separator()
+        if cur and cur not in pins and not getattr(self, "_search_problem", ""):
+            menu.add_command(label=f"📌 釘選目前的搜尋「{cur}」", command=lambda t=cur: self.pin_search(t))
+        if hist:
+            sub = tk.Menu(menu, tearoff=0)
+            for h in hist:
+                sub.add_command(label=h, command=lambda t=h: self.pin_search(t))
+            menu.add_cascade(label="📌 釘選…", menu=sub)
+        if pins:
+            sub2 = tk.Menu(menu, tearoff=0)
+            for h in pins:
+                sub2.add_command(label=h, command=lambda t=h: self.pin_search(t, pin=False))
+            menu.add_cascade(label="取消釘選…", menu=sub2)
 
         def clear():
             self.gui_settings["search_history"] = []
-            try:
-                ST.save_settings(self.gui_settings)
-            except Exception:
-                pass
-            self.status("已清除搜尋紀錄", "ok")
-        menu.add_command(label="清除搜尋紀錄", command=clear)
+            self._save_gui()
+            self.status("已清除最近的搜尋（釘選的留著）", "ok")
+        if hist:
+            menu.add_command(label="清除最近的搜尋（釘選的留著）", command=clear)
         if not post:
             return menu
         try:
@@ -4107,9 +4153,9 @@ class App:
             return
         cur = set(self.tree.selection())
         held = getattr(self, "_held_sel", set())
+        # 重填清單時 Tk 會連送好幾個選取事件（刪除、重新選取），都和重填後的選取一樣 → 不算使用者改的
         if held and cur != getattr(self, "_last_fill_sel", None):
             held = self._held_sel = set()                  # 篩選中自己改了選取 → 不再記著藏起來的
-        self._last_fill_sel = None
         self._view.setdefault("sel", {})[self.category] = [int(i) for i in self.tree.selection()] + [int(i) for i in held]
         self._schedule_view_save()
         if not cur and held:                               # 選取的全部被篩選藏起來：圖留著，取消篩選就選回來
@@ -5706,6 +5752,11 @@ class App:
             self._fill_entry.bind("<Return>", lambda e: self._fill_from_entry())
             self._fill_entry.bind("<KP_Enter>", lambda e: self._fill_from_entry())
             ttk.Button(fb, text="填入", style="Small.TButton", command=self._fill_from_entry).pack(side="left")
+            if a.item_defaults is not None:                # 括號裡的預設值（例如名稱讀到的 BG=-20V）一次帶進來，再改
+                bt = ttk.Button(fb, text="⇩ 從名稱帶入", style="Small.TButton",
+                                command=lambda: self.fill_from_defaults(self._fill_key.get()))
+                bt.pack(side="left", padx=(4, 0))
+                Tooltip(bt, "表格裡灰色括號的值（例如從名稱讀到的另一閘極電壓）一次填進去，之後可以再逐格修改；Ctrl+Z 復原")
             tip = ("由上往下依序填進表格的每一筆：−20:10:20 = 起點:間距:終點；−20:10 = 起點:間距（自動補滿）；"
                    "−20, 0, 20 = 逐一；只填一個數字 = 全部一樣。可以 Ctrl+Z 復原")
             Tooltip(self._fill_entry, tip)
@@ -5909,6 +5960,44 @@ class App:
         if ent is None or self._fill_key is None:
             return
         self.fill_item_series(self._fill_key.get(), ent.get())
+
+    def fill_from_defaults(self, key):
+        """逐筆設定表：括號裡的預設值（item_defaults，例如從名稱讀到的電壓）全部填成正式的值，方便在這個基礎上修改。"""
+        a = self.current[self.category]
+        prm = next((q for q in a.per_item_params if q.key == key), None)
+        if prm is None or a.item_defaults is None:
+            return None
+        try:
+            items = self._items()
+        except Exception:
+            items = []
+        if not a.multi:
+            items = items[:1]
+        try:
+            defaults = a.item_defaults(items, self._params(per_item=False)) if items else {}
+        except Exception:
+            defaults = {}
+        tr = getattr(self, "item_tree", None)
+        order = [int(i) for i in tr.get_children()] if tr is not None else [it.run_id for it in items]
+        got = {}
+        for rid in order:
+            dv = (defaults.get(rid) or {}).get(key, "")
+            if dv not in ("", None):
+                got[rid] = f"{dv:g}" if isinstance(dv, (int, float)) else str(dv)
+        if not got:
+            self.status(f"「{prm.label}」：名稱裡讀不到可以帶入的值（用上面的「⇶ 一次填」或逐格填）", "warn")
+            return None
+        self._begin_group()
+        for rid, v in got.items():
+            self._set_raw(a.store_key, key, rid, v)
+        self._end_group()
+        self._save_per_run()
+        self._refresh_item_table()
+        self._schedule_plot(delay=100)
+        miss = len(order) - len(got)
+        self.status(f"「{prm.label}」從名稱帶入 {len(got)} 筆" + (f"（{miss} 筆名稱裡沒有，還是空的）" if miss else "")
+                    + "；可以再逐格修改，Ctrl+Z 復原", "ok")
+        return got
 
     def fill_item_series(self, key, text):
         """逐筆設定表一次填（由上往下）：'−20:10:20'、'−20:10'、'−20, 0, 20'、'5'。回傳填進去的 {run_id: 值}；格式錯 → None。"""
@@ -6428,6 +6517,36 @@ class App:
         self.status(msg, "ok")
         return [r.run_id for r in drop]
 
+    def _tree_double(self, event):
+        """雙擊「閘極」欄：把那一筆名稱裡的電壓填進搜尋框（BG=-24），同一個代號的舊條件換掉、其他條件留著。"""
+        try:
+            if self.tree.identify_region(event.x, event.y) != "cell":
+                return None
+            col, row = self.tree.identify_column(event.x), self.tree.identify_row(event.y)
+            shown = list(getattr(self, "_tree_shown", None) or self.tree["columns"])
+            name = shown[int(str(col).lstrip("#")) - 1]
+        except (tk.TclError, ValueError, IndexError):
+            return None
+        if name != "gv" or not row:
+            return None
+        return self.filter_by_gate(int(row))
+
+    def filter_by_gate(self, run_id):
+        from ..core.runfilter import voltage_settings, value_condition
+        r = self.db.info(run_id) if self.db else None
+        vs = voltage_settings(r.exp_name) if r is not None else []
+        if not vs:
+            self.status(f"run {run_id} 的名稱裡沒有固定的電壓", "warn")
+            return "break"
+        keys = {k.lower() for k, _v in vs}
+        keep = [t for t in self.filter_var.get().split()
+                if not (value_condition(t) is not None and value_condition(t).key.lower() in keys)]
+        new = " ".join(keep + [f"{k}={v:g}" for k, v in vs])
+        self.filter_var.set(new)
+        self._remember_search()
+        self.status(f"搜尋：{new}（清掉搜尋框回到全部；選取的會記著）", "ok")
+        return "break"
+
     def _tree_motion(self, event):
         """滑鼠移到「色」欄的圓點：說明這筆有自訂顏色、怎麼清除。"""
         try:
@@ -6438,7 +6557,14 @@ class App:
         if key == getattr(self, "_tree_tip", None):
             return
         self._tree_tip = key
-        if col == "#1" and row:
+        shown = list(getattr(self, "_tree_shown", None) or ())
+        try:
+            cname = shown[int(str(col).lstrip("#")) - 1] if col else ""
+        except (ValueError, IndexError):
+            cname = ""
+        if cname == "gv" and row and self.tree.set(row, "gv"):
+            self.status(f"雙擊「{self.tree.set(row, 'gv')}」：只看同樣電壓的 run（填進搜尋框）", "info")
+        elif col == "#1" and row:
             self.status(f"run {row}：點一下這格標 ⭐ / ✗ / 清除（或選好後按 S、X）", "info")
         elif col == "#2" and row and int(row) in self.run_colors:
             self.status(f"run {row} 有自訂顏色 {self.run_colors[int(row)]}（右鍵 → 清除顏色 可恢復自動）", "info")
@@ -7634,7 +7760,9 @@ class App:
             return
         hist = getattr(self, "_history", None) or []
         if text and hist and hist[-1] is not last:       # 真的改了設定（可以復原）才顯示「已完成」
-            self._flash_done(f"✓ 已完成：{self._re_short.sub('', text).strip() or text}（Ctrl+Z 復原）")
+            self._done_hist = hist[-1]
+            self._flash_done(f"✓ 已完成：{self._re_short.sub('', text).strip() or text}（Ctrl+Z 或右邊的「↶ 復原」）",
+                             ms=8000)
         if self.tree.selection():
             self._schedule_plot(60)            # 和選取、參數改變觸發的重畫合併成一次
 
@@ -7651,6 +7779,19 @@ class App:
             self._done_job = self.root.after(ms + 50, self._clear_done)
         except tk.TclError:
             pass
+
+    def undo_done(self):
+        """「✓ 已完成」旁邊的「↶ 復原」：只復原剛剛那個一鍵動作；之後又改了別的就提醒用 Ctrl+Z 一步步來。"""
+        target = getattr(self, "_done_hist", None)
+        hist = getattr(self, "_history", None) or []
+        self._done_msg = ""
+        self._relayout_head()
+        if target is None or not hist or hist[-1] is not target:
+            self.status("之後又改了別的設定：請用 Ctrl+Z 一步一步復原（才不會復原錯）", "warn")
+            return False
+        self._done_hist = None
+        self.undo()
+        return True
 
     def _clear_done(self):
         self._done_job = None
@@ -8240,11 +8381,11 @@ class App:
     def _relayout_head(self):
         """標題列下面依序放：提示 → 結果卡 → 一鍵按鈕；收成一行時只放一行摘要（點一下展開）。"""
         try:
-            for w in (self.plot_hint, self.cards_row, self.fix_bar, self.compact_row, self._done_lab):
+            for w in (self.plot_hint, self.cards_row, self.fix_bar, self.compact_row, self._done_row):
                 w.pack_forget()
             if getattr(self, "_done_msg", "") and time.time() < getattr(self, "_done_until", 0):
                 self._done_lab.configure(text=self._done_msg)
-                self._done_lab.pack(fill="x", pady=(T.px(2), 0))
+                self._done_row.pack(fill="x", pady=(T.px(2), 0))
             if self.cards_compact():
                 sig = getattr(self, "_cards_sig", None) or ()
                 self._compact_lab.configure(text="▸ " + " · ".join(f"{n} {v}" for n, v in sig))

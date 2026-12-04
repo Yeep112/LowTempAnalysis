@@ -1478,12 +1478,28 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert "D = 0" in dict(app.result.cards), app.result.cards        # 7 筆：R_CNP 對稱找 D = 0
                 # 搜尋框 BG=-10..10：名稱裡 BG_26=-8 / 0 / +8 V 的三筆；選取的其他四筆先藏著，清掉搜尋就選回來
                 app.filter_var.set("BG=-10..10")
+                root.update()                                       # 重填清單送出的選取事件處理過，藏起來的還要記著
                 vis = [int(i) for i in app.tree.get_children()]
                 want_vis = [r for r in runs["gate_bg"] if any(f"BG_26={v}V" in app.db.info(r).exp_name for v in (-8, 0, 8))]
                 assert sorted(vis) == sorted(want_vis), (vis, want_vis)
                 assert len(app._held_sel) == 4, app._held_sel
                 app._remember_search()                              # 搜尋紀錄：Enter / 離開搜尋框時記住
                 assert app.gui_settings["search_history"][0] == "BG=-10..10", app.gui_settings.get("search_history")
+                # 釘選：固定在 ↓ 選單最上面
+                keep_pins = list(app.gui_settings.get("search_pinned") or [])
+                app.pin_search("BG=-10..10")
+                mp = app.show_search_history(post=False)
+                lab0 = mp.entrycget(0, "label")
+                assert not isinstance(lab0, str) or lab0 == "📌 BG=-10..10", lab0
+                mp.destroy()
+                for k_ in range(20):                                 # 新的搜尋很多也不會把釘選的擠掉
+                    app.filter_var.set(f"T_{k_}K")
+                    app._remember_search()
+                assert "BG=-10..10" in app.gui_settings["search_pinned"]
+                app.pin_search("BG=-10..10", pin=False)
+                assert "BG=-10..10" not in app.gui_settings["search_pinned"]
+                app.gui_settings["search_pinned"] = keep_pins
+                app.filter_var.set("BG=-10..10")
                 app.filter_var.set("")
                 assert sorted(int(i) for i in app.tree.selection()) == sorted(runs["gate_bg"]), app.tree.selection()
                 menu = app.show_search_history(post=False)          # ↓ 叫出最近的搜尋（測試時不彈出：彈出會等人點）
@@ -1503,12 +1519,36 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app._on_select()
                 # 清單多一欄「閘極」：名稱裡有 BG_26=…V
                 assert "gv" in app._tree_base_cols, app._tree_base_cols
+                # 雙擊閘極欄 → 搜尋框填 BG=-24（同代號的舊條件換掉、其他留著）
+                app.filter_var.set("T_1.6K BG=-20..20")
+                app.filter_by_gate(runs["gate_bg"][0])
+                assert app.filter_var.get() == "T_1.6K BG=-24", app.filter_var.get()
+                assert [int(i) for i in app.tree.get_children()] == [runs["gate_bg"][0]], app.tree.get_children()
+                app.filter_var.set("")
+                assert sorted(int(i) for i in app.tree.selection()) == sorted(runs["gate_bg"]), app.tree.selection()
+                # 逐筆設定表「⇩ 從名稱帶入」：括號裡的值（名稱讀到的 BG=…V）一次填成正式的值
+                got_d = app.fill_from_defaults("other_v")
+                st2 = app.per_run[app.current[app.category].store_key]["other_v"]
+                assert got_d and len(got_d) == len(runs["gate_bg"]) and st2[runs["gate_bg"][0]] == "-24", (got_d, st2)
+                app.undo()
+                assert not any(st2.get(r) for r in runs["gate_bg"]), st2
                 gv_t = app.tree.set(str(runs["gate_bg"][0]), "gv")
                 assert not isinstance(gv_t, str) or gv_t == "BG=−24", gv_t
                 # 一鍵動作做完：標題列下面短暫顯示「✓ 已完成：…」（只有真的改了設定才顯示）
+                from .core import gatecal as GCx
+                d_before = GCx.get("appl_TG")["d_nm"]
                 app._run_fix(lambda: app.calibrate_gates({"appl_TG": {"d_nm": 33.3}}, src="自我測試"), "測試校正（V₀）")
                 assert app._done_msg.startswith("✓ 已完成：測試校正") and "Ctrl+Z" in app._done_msg, app._done_msg
+                assert abs(GCx.get("appl_TG")["d_nm"] - 33.3) < 1e-9
+                assert app.undo_done() and abs(GCx.get("appl_TG")["d_nm"] - d_before) < 1e-9, "「↶ 復原」沒有復原"
+                assert not app._done_msg
+                # 之後又改了別的 → 「↶ 復原」不亂復原，提醒用 Ctrl+Z
+                app._run_fix(lambda: app.calibrate_gates({"appl_TG": {"d_nm": 33.3}}, src="自我測試"), "測試校正（V₀）")
+                app.calibrate_gates({"appl_TG": {"d_nm": 44.4}}, src="自我測試 2")
+                assert not app.undo_done() and abs(GCx.get("appl_TG")["d_nm"] - 44.4) < 1e-9
                 app.undo()
+                app.undo()
+                assert abs(GCx.get("appl_TG")["d_nm"] - d_before) < 1e-9
                 app._done_msg = ""
                 app._run_fix(lambda: None, "只是打開視窗")
                 assert not app._done_msg, "沒有改設定卻顯示已完成"
@@ -1719,11 +1759,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.only_star_var.set(True)
                 app._on_mark_filter()
                 app._on_select()
+                root.update()                                       # 真的 Tk：重填清單送出的選取事件也要處理過
+                app._on_select()
                 assert list(app.tree.selection()) == [str(r1)] and app._held_sel == set(sel3[1:]), (app.tree.selection(), app._held_sel)
                 chip_t = app.count_chip.cget("text")
                 assert not isinstance(chip_t, str) or "藏 2" in chip_t, chip_t
                 app.only_star_var.set(False)
                 app._on_mark_filter()
+                root.update()
                 app._on_select()
                 assert sorted(app.tree.selection()) == sorted(sel3) and not app._held_sel, (app.tree.selection(), app._held_sel)
                 app.tree.selection_set(sel3[1:])                    # 選的都沒有 ⭐ → 篩選後全部藏起來：圖不要不見
