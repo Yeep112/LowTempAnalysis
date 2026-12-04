@@ -671,9 +671,14 @@ class App:
                       "・104-116：run 範圍\n"
                       "・BG=20、BG=-20..20、BG=-20~0、TG=..0、TG=500mV：名稱裡的閘極電壓（單位自動換算）\n"
                       "・T=1..2、T=40..60mK：溫度範圍\n"
-                      "・好幾個條件用空白分開 = 全部都要符合")
+                      "・好幾個條件用空白分開 = 全部都要符合\n"
+                      "・按 ↓ 叫出最近用過的搜尋（按 Enter 或離開搜尋框時記住）")
         Tooltip(self._filter_entry, search_tip)
-        self.filter_var.trace_add("write", lambda *a: self._fill_tree())
+        self.filter_var.trace_add("write", lambda *a: (self._fill_tree(), self._check_search()))
+        self._filter_entry.bind("<Down>", lambda e: (self.show_search_history(), "break")[1])
+        self._filter_entry.bind("<Return>", lambda e: self._remember_search())
+        self._filter_entry.bind("<KP_Enter>", lambda e: self._remember_search())
+        self._filter_entry.bind("<FocusOut>", lambda e: self._remember_search(), add="+")
         # ⭐ / ✗：挑資料用（點清單最左邊那格、或選好後按 S / X）；只看 ⭐、藏起 ✗
         self.only_star_var = tk.BooleanVar(value=False)
         self.hide_x_var = tk.BooleanVar(value=False)
@@ -684,17 +689,19 @@ class App:
         b.pack(side="left", padx=(4, 0))
         Tooltip(b, "藏起打 ✗ 的 run（壞掉、中斷、不要的量測；選好後按 X 打叉）")
         # 只放最常用的兩個例子（1366 寬也放得下）；其他寫法在滑鼠提示，太窄時換行而不是被切掉
-        ex = tk.Label(data, text="例：T_1.6K　BG=-20..20　（其他寫法：滑鼠移到搜尋框）", bg=T.CARD, fg=T.FAINT,
+        self._search_ex_text = "例：T_1.6K　BG=-20..20　（其他寫法：滑鼠移到搜尋框；↓ 最近的搜尋）"
+        ex = tk.Label(data, text=self._search_ex_text, bg=T.CARD, fg=T.FAINT,
                       font=T.font(8), anchor="w", justify="left")
+        self._search_ex = ex
         ex.pack(fill="x")
         ex.bind("<Configure>", lambda e: ex.configure(wraplength=max(e.width - T.px(4), 120)), add="+")
         Tooltip(ex, search_tip)
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
         # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
-        cols = ("mk", "run", "pts", "mode", "T", "rng", "rng2", "time", "name")
-        heads = ("★", "run", "點數", "量測", "T (K)", "掃描範圍", "I 範圍", "時間", "實驗描述")
-        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 112, 96, 88, 250))
+        cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "rng2", "time", "name")
+        heads = ("★", "run", "點數", "量測", "T (K)", "閘極 (V)", "掃描範圍", "I 範圍", "時間", "實驗描述")
+        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 80, 112, 96, 88, 250))
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
         for c, hd, w in zip(cols, heads, widths):
             self.tree.heading(c, text=hd, command=lambda c=c: self._sort_by(c))
@@ -851,6 +858,9 @@ class App:
         Tooltip(self._compact_lab, lambda: self._compact_tip())
         self._cards_n = self._fix_n = 0
         self._hint_on = False
+        self._done_msg = ""
+        self._done_lab = tk.Label(self._head_extra, text="", bg="#dcfce7", fg="#166534", font=T.font(9, "bold"),
+                                  anchor="w", padx=T.px(8), pady=T.px(2), width=1)
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
         self.chan_var = tk.StringVar(value="")           # 一筆 run 有好幾個量測通道（DC 的 K2、lock-in…）時選用哪個
@@ -3572,10 +3582,12 @@ class App:
                 t = tok.lower()
                 runs = [r for r in runs if t in r.exp_name.lower() or t in r.kind.lower()
                         or t in r.mode_short.lower() or t in self._mode_compact(r).lower()]
+        from ..core.runfilter import voltage_settings
         col, desc = self._sort
         keyf = {"mk": lambda r: ({"star": 0, None: 1, "x": 2}.get(marks.get(r.run_id), 1), r.run_id),
                 "run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
                 "pts": lambda r: r.n_points, "mode": lambda r: r.mode_short, "time": lambda r: r.start,
+                "gv": lambda r: (not voltage_settings(r.exp_name), [v for _k, v in voltage_settings(r.exp_name)], r.run_id),
                 "name": lambda r: r.exp_name,
                 "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1)}.get(col, lambda r: r.run_id)
         return sorted(runs, key=keyf, reverse=desc)
@@ -3670,7 +3682,7 @@ class App:
             return
         cols = list(self.tree["columns"] or ())
         rows = [self.tree.item(i, "values") for i in self.tree.get_children()]
-        for c in ("mode", "T", "rng", "rng2", "pts"):
+        for c in ("mode", "T", "gv", "rng", "rng2", "pts"):
             if c not in cols:
                 continue
             k = cols.index(c)
@@ -3686,7 +3698,11 @@ class App:
         kind = self._current_kind()
         h1, h2 = self.RANGE_HEADS.get(kind, ("掃描範圍", None))
         self.tree.heading("rng", text=h1)
-        cols = ["mk", "run", "pts", "mode", "T", "rng"] + (["rng2"] if h2 else []) + ["time", "name"]
+        # 名稱裡有固定的電壓（BG_26=20V、TG=-3V）時多一欄「閘極」：一眼看出每筆是哪個電壓（可以排序）
+        from ..core.runfilter import voltage_settings
+        gv = any(voltage_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False
+        cols = ["mk", "run", "pts", "mode", "T"] + (["gv"] if gv else []) + ["rng"] + (["rng2"] if h2 else []) \
+            + ["time", "name"]
         if h2:
             self.tree.heading("rng2", text=h2)
         self._tree_base_cols = cols
@@ -3750,6 +3766,9 @@ class App:
         for ax_name in (m, o):
             if ax_name and rg.get(ax_name):
                 lines.append(f"{M.plain(M.symbol(ax_name, r.units.get(ax_name, '')))}：{self._fmt_range(rg[ax_name], r.units.get(ax_name, ''))}")
+        from ..core.runfilter import voltage_text
+        if voltage_text(r.exp_name):
+            lines.append(f"名稱裡的電壓：{voltage_text(r.exp_name)} V")
         lines.append(f"{r.n_points} 點　{r.start}")
         if r.exp_name:
             lines.append(r.exp_name)
@@ -3935,6 +3954,7 @@ class App:
         return self._nav_runs(step)
 
     def _fill_tree(self):
+        from ..core.runfilter import voltage_text
         self._apply_range_columns()
         # 篩選（只看 ⭐、藏 ✗、搜尋框）藏起來的選取先記著，取消篩選時選回來
         held = getattr(self, "_held_sel", set())
@@ -3954,6 +3974,7 @@ class App:
             rng, rng2 = self._range_cells(r)
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, self._mode_compact(r), T_txt,
+                                     voltage_text(r.exp_name),
                                      rng, rng2,
                                      r.start[5:16], r.exp_name))
         again = [i for i in keep if self.tree.exists(i)]
@@ -3966,6 +3987,68 @@ class App:
         self._suspend = False
         self._update_count()
         self._update_conditions()
+
+    # ---------------------------------------------------------------- 搜尋框：打錯提示、最近的搜尋
+    def _check_search(self):
+        """有看不懂的條件（例如 BG=2O）時，在搜尋框下面那行說原因；沒問題就回到範例文字。"""
+        from ..core.runfilter import token_problem
+        ex = getattr(self, "_search_ex", None)
+        probs = [m for m in (token_problem(t) for t in self.filter_var.get().split()) if m]
+        self._search_problem = probs[0] if probs else ""
+        if ex is None:
+            return
+        try:
+            if probs:
+                ex.configure(text="⚠ " + probs[0] + ("（這個詞先當成一般文字找）" if len(probs[0]) < 40 else ""),
+                             fg=T.WARNING)
+            else:
+                ex.configure(text=self._search_ex_text, fg=T.FAINT)
+        except tk.TclError:
+            pass
+
+    def _remember_search(self):
+        text = " ".join(self.filter_var.get().split())
+        if not text or getattr(self, "_search_problem", ""):
+            return
+        hist = [h for h in (self.gui_settings.get("search_history") or []) if h != text]
+        hist.insert(0, text)
+        if hist[:15] != (self.gui_settings.get("search_history") or []):
+            self.gui_settings["search_history"] = hist[:15]
+            try:
+                ST.save_settings(self.gui_settings)
+            except Exception:
+                pass
+
+    def show_search_history(self):
+        """搜尋框按 ↓：最近用過的搜尋（最新的在上面），點一下套用。"""
+        hist = list(self.gui_settings.get("search_history") or [])
+        if not hist:
+            self.status("還沒有搜尋紀錄：打好搜尋按 Enter（或點到別的地方）就會記住", "info")
+            return None
+        menu = tk.Menu(self.root, tearoff=0)
+        for h in hist:
+            menu.add_command(label=h, command=lambda t=h: (self.filter_var.set(t), self._filter_entry.icursor("end")))
+        menu.add_separator()
+
+        def clear():
+            self.gui_settings["search_history"] = []
+            try:
+                ST.save_settings(self.gui_settings)
+            except Exception:
+                pass
+            self.status("已清除搜尋紀錄", "ok")
+        menu.add_command(label="清除搜尋紀錄", command=clear)
+        try:
+            e = self._filter_entry
+            menu.tk_popup(e.winfo_rootx(), e.winfo_rooty() + e.winfo_height())
+        except (tk.TclError, TypeError):
+            pass
+        finally:
+            try:
+                menu.grab_release()
+            except tk.TclError:
+                pass
+        return menu
 
     def _update_count(self):
         n, s = len(self.tree.get_children()), len(self.tree.selection())
@@ -7533,20 +7616,45 @@ class App:
                 tk.Label(flow.group(), text="一鍵：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack()
                 for text, fn in actions:
                     ttk.Button(flow.group(), text=text, style="Accent.TButton",
-                               command=lambda f=fn: self._run_fix(f)).pack()
+                               command=lambda f=fn, t=text: self._run_fix(f, t)).pack()
             self._relayout_head()
         except tk.TclError:
             pass
 
-    def _run_fix(self, fn):
+    def _run_fix(self, fn, text=""):
+        hist = getattr(self, "_history", None) or []
+        last = hist[-1] if hist else None                  # 紀錄滿了長度不變：用最後一筆是不是換了判斷
         self._show_fixes([])
         try:
             fn()
         except Exception as e:
             self.status(f"沒辦法自動解決：{e}", "warn")
             return
+        hist = getattr(self, "_history", None) or []
+        if text and hist and hist[-1] is not last:       # 真的改了設定（可以復原）才顯示「已完成」
+            self._flash_done(f"✓ 已完成：{self._re_short.sub('', text).strip() or text}（Ctrl+Z 復原）")
         if self.tree.selection():
             self._schedule_plot(60)            # 和選取、參數改變觸發的重畫合併成一次
+
+    def _flash_done(self, msg, ms=4500):
+        """一鍵動作做完：標題列下面短暫顯示一行綠色的「✓ 已完成：…」（重畫圖之後還看得到，幾秒後自己消失）。"""
+        self._done_msg = msg
+        self._done_until = time.time() + ms / 1000
+        self.status(msg, "ok")
+        self._relayout_head()
+        job = getattr(self, "_done_job", None)
+        try:
+            if job is not None:
+                self.root.after_cancel(job)
+            self._done_job = self.root.after(ms + 50, self._clear_done)
+        except tk.TclError:
+            pass
+
+    def _clear_done(self):
+        self._done_job = None
+        if time.time() >= getattr(self, "_done_until", 0):
+            self._done_msg = ""
+            self._relayout_head()
 
     def _fix_actions(self, a, action, err_text=""):
         """依解法的種類產生可以直接按的動作。"""
@@ -8130,8 +8238,11 @@ class App:
     def _relayout_head(self):
         """標題列下面依序放：提示 → 結果卡 → 一鍵按鈕；收成一行時只放一行摘要（點一下展開）。"""
         try:
-            for w in (self.plot_hint, self.cards_row, self.fix_bar, self.compact_row):
+            for w in (self.plot_hint, self.cards_row, self.fix_bar, self.compact_row, self._done_lab):
                 w.pack_forget()
+            if getattr(self, "_done_msg", "") and time.time() < getattr(self, "_done_until", 0):
+                self._done_lab.configure(text=self._done_msg)
+                self._done_lab.pack(fill="x", pady=(T.px(2), 0))
             if self.cards_compact():
                 sig = getattr(self, "_cards_sig", None) or ()
                 self._compact_lab.configure(text="▸ " + " · ".join(f"{n} {v}" for n, v in sig))
@@ -8143,7 +8254,7 @@ class App:
                     if len(short) > 12:
                         short = short[:11] + "…"
                     self._compact_fix_full = f"{t0}（一鍵）"
-                    self._compact_fix.configure(text="⚡ " + short, command=lambda f=fn0: self._run_fix(f))
+                    self._compact_fix.configure(text="⚡ " + short, command=lambda f=fn0, t=t0: self._run_fix(f, t))
                     self._compact_fix.pack(side="right", after=self._compact_btn, padx=(T.px(4), 0))
                 more = len(acts) - 1
                 self._compact_btn.configure(text="▾ 展開" + (f"（+{more}）" if more > 0 else ""))

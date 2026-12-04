@@ -896,7 +896,17 @@ def check_runfilter():
     assert hits("T=1..2") == [1, 3] and hits("T=40..60mK") == [0], (hits("T=1..2"), hits("T=40..60mK"))
     for tok in ("BG=", "I+_38", "T_1.6K", "BG=abc", "104-116"):
         assert vc(tok) is None, tok
-    return "BG=20、BG=-20..20、TG=500mV、T=40..60mK 都對；其他照舊當文字搜尋"
+    # 打錯時說原因；不是條件的詞不吵
+    from .core.runfilter import token_problem as tp, voltage_text, voltage_settings
+    assert "2O 不是數字" in tp("BG=2O") and "0 打成字母 O" in tp("BG=2O"), tp("BG=2O")
+    assert "X 不是認得的單位" in tp("BG=20X") and "要填數字" in tp("BG=") and "a 不是數字" in tp("BG=a..b")
+    assert "左邊" in tp("1BG=3")
+    for tok in ("BG=20", "BG=-20..20", "T_1.6K", "I+_38", "104-116"):
+        assert tp(tok) is None, tok
+    # 清單的「閘極」欄：只取電壓（V / mV），不取 I=4e-8 這種
+    assert voltage_text(names[0]) == "BG=20, TG=−15" and voltage_text("IV, I=4e-8, BG_26, TG_10") == ""
+    assert voltage_settings("IV, TG=500mV") == [("TG", 0.5)]
+    return "BG=20、BG=-20..20、TG=500mV、T=40..60mK 都對；打錯會說原因（BG=2O）；清單閘極欄只取電壓"
 
 
 def check_cnp_shapes():
@@ -1024,8 +1034,12 @@ def check_cnp_shapes():
         res = GT.resistance_vs_gate(Figure(), items2, defaults_for(ar))
         assert "斜率" not in dict(res.cards) and "逐筆設定表" in res.text, res.text
         p = dict(defaults_for(ar), other_v={20: "-15", 21: "0", 22: "15"})
-        res = GT.resistance_vs_gate(Figure(), items2, p)
+        fig = Figure()
+        res = GT.resistance_vs_gate(fig, items2, p)
         assert abs(float(dict(res.cards)["斜率"]) - a_true) < 0.01, res.cards
+        legend = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
+        assert legend[0] == "run 20：BG = -15 V", legend                       # 圖例用逐筆設定表填的值
+        assert "另一閘極 appl_BG = -15 V（逐筆設定表）" in res.text, res.text
         assert "D = 0" not in dict(res.cards) and "≥ 6 筆" in res.text, res.text           # 只有 3 筆：還不判斷 D = 0
         # ≥ 6 筆：每筆的峰值電阻 R_CNP 沿著中性線以 V_b = 6 V 對稱 → D = 0 點，校正時一起填雙閘極中性點
         items7 = [R1(30 + k, v_, x0=6.0) for k, v_ in enumerate((-24, -16, -8, 0, 8, 16, 24))]
@@ -1468,8 +1482,37 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 want_vis = [r for r in runs["gate_bg"] if any(f"BG_26={v}V" in app.db.info(r).exp_name for v in (-8, 0, 8))]
                 assert sorted(vis) == sorted(want_vis), (vis, want_vis)
                 assert len(app._held_sel) == 4, app._held_sel
+                app._remember_search()                              # 搜尋紀錄：Enter / 離開搜尋框時記住
+                assert app.gui_settings["search_history"][0] == "BG=-10..10", app.gui_settings.get("search_history")
                 app.filter_var.set("")
                 assert sorted(int(i) for i in app.tree.selection()) == sorted(runs["gate_bg"]), app.tree.selection()
+                menu = app.show_search_history()                    # ↓ 叫出最近的搜尋
+                assert menu is not None
+                try:
+                    menu.unpost()
+                except Exception:
+                    pass
+                app.filter_var.set("BG=2O")                         # 打錯：搜尋框下面說原因、不記進紀錄
+                assert "2O 不是數字" in app._search_problem, app._search_problem
+                ex_t = app._search_ex.cget("text")
+                assert not isinstance(ex_t, str) or ex_t.startswith("⚠"), ex_t
+                app._remember_search()
+                assert "BG=2O" not in app.gui_settings["search_history"]
+                app.filter_var.set("")
+                assert not app._search_problem
+                app.tree.selection_set([str(r) for r in runs["gate_bg"]])
+                app._on_select()
+                # 清單多一欄「閘極」：名稱裡有 BG_26=…V
+                assert "gv" in app._tree_base_cols, app._tree_base_cols
+                gv_t = app.tree.set(str(runs["gate_bg"][0]), "gv")
+                assert not isinstance(gv_t, str) or gv_t == "BG=−24", gv_t
+                # 一鍵動作做完：標題列下面短暫顯示「✓ 已完成：…」（只有真的改了設定才顯示）
+                app._run_fix(lambda: app.calibrate_gates({"appl_TG": {"d_nm": 33.3}}, src="自我測試"), "測試校正（V₀）")
+                assert app._done_msg.startswith("✓ 已完成：測試校正") and "Ctrl+Z" in app._done_msg, app._done_msg
+                app.undo()
+                app._done_msg = ""
+                app._run_fix(lambda: None, "只是打開視窗")
+                assert not app._done_msg, "沒有改設定卻顯示已完成"
                 # 只看選取：取消選取兩筆 → 還留在清單裡；再按一次回到全部，選取照現在的
                 app.toggle_only_selected()
                 assert sorted(int(i) for i in app.tree.get_children()) == sorted(runs["gate_bg"])

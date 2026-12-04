@@ -64,3 +64,52 @@ def value_condition(token):
     if lo is not None and hi is not None and lo > hi:
         lo, hi = hi, lo
     return ValueCondition(key, lo, hi, False)
+
+
+_UNITS_TEXT = "V、mV、K、mK、T、mT、A、mA、μA、nA"
+
+
+def token_problem(token):
+    """看起來想寫條件（有 =）但看不懂時，回傳一句說明；沒問題或不是條件 → None。
+    例：'BG=2O' → '「BG=2O」：2O 不是數字（例如 BG=20、BG=-20..20）'"""
+    t = str(token or "").strip().replace("−", "-").replace("～", "~")
+    if "=" not in t or value_condition(t) is not None:
+        return None
+    key, _, val = t.partition("=")
+    key, val = key.strip(), val.strip()
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*(?:_\d+)?", key):
+        return f"「{token}」：= 左邊要是名稱裡的代號（例如 BG、TG、T）"
+    k = key.split("_")[0]
+    if not val:
+        return f"「{token}」：= 後面要填數字或範圍（例如 {k}=20、{k}=-20..20）"
+    m = re.fullmatch(rf"(.*?)\s*([a-zA-Zμ]*)", val)
+    body, unit = (m.group(1), m.group(2)) if m else (val, "")
+    if unit and _scale(unit) is None and re.fullmatch(rf"{_NUM}(?:\s*(?:\.\.|~|:)\s*{_NUM})?", body or ""):
+        if re.search(r"[oO]", unit):                   # 2O、4OmK：多半是把 0 打成字母 O
+            last = re.split(r"\.\.|~|:", val)[-1].strip()
+            return f"「{token}」：{last} 不是數字（0 打成字母 O 了嗎？例如 {k}=20）"
+        return f"「{token}」：{unit} 不是認得的單位（可以用 {_UNITS_TEXT}）"
+    parts = re.split(r"\.\.|~|:", val, maxsplit=1)
+    for part in parts:
+        p_ = part.strip()
+        if p_ and not re.fullmatch(rf"{_NUM}\s*[a-zA-Zμ]*", p_):
+            return f"「{token}」：{p_} 不是數字（例如 {k}=20、{k}=-20..20）"
+    if re.search(r"\.{3,}|\.\.\s*\.\.", val):
+        return f"「{token}」：範圍寫成 {k}=-20..20（兩個點）"
+    return f"「{token}」看不懂：寫成 {k}=20、{k}=-20..20 或 {k}=..0"
+
+
+_VSET = re.compile(rf"(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9]*?)(?:_\d+)?\s*=\s*({_NUM})\s*(mV|V)(?![A-Za-z])")
+
+
+def voltage_settings(name):
+    """名稱裡固定的電壓設定（單位 V / mV）：'IV, BG_26=20V, TG_10=-15V, I=4e-8' → [('BG', 20.0), ('TG', -15.0)]（V）。"""
+    out = []
+    for key, num, unit in _VSET.findall(str(name or "")):
+        out.append((key, float(num) * (1e-3 if unit == "mV" else 1.0)))
+    return out
+
+
+def voltage_text(name):
+    """清單的「閘極」欄：'BG=20, TG=−15'（V；沒有就空字串）。"""
+    return ", ".join(f"{k}={v:g}".replace("-", "−") for k, v in voltage_settings(name))

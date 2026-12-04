@@ -305,11 +305,16 @@ def resistance_multi(fig, items, p):
     sym = "G" if conduct else "R"
     for k, (it, v0, v, R0) in enumerate(vals):
         other_name, ov, osrc = _other_gate_value(it, p)
+        swept_i = v0.m.slow.name
+        if other_name is None:                             # 名稱裡讀不到是哪個閘極（例如逐筆設定表填的）：用另一側的閘極
+            nb_i, nt_i = _pair_names(swept_i, None)
+            other_name = nt_i if nb_i == swept_i else nb_i
+        o_tail = other_name.split("_")[-1] if "_" in other_name else other_name
         S = v.s_axis
         o = np.argsort(S)
         with np.errstate(divide="ignore", invalid="ignore"):
             Y = 1 / R0 if conduct else R0
-        lab = f"run {it.run_id}" + (f"：另一閘極 {ov:+g} V" if ov is not None else "")
+        lab = f"run {it.run_id}" + (f"：{o_tail} = {ov:+g} V" if ov is not None else "：另一閘極 ?")
         ln, = ax.plot(S[o], Y[o] / sc, "o-", ms=2.5, lw=1, label=lab, color=getattr(it, "color", None))
         Vraw = v0.s_axis * v0.s_scale + v0.origin
         cnp = charge_neutrality(Vraw, R0)
@@ -322,7 +327,7 @@ def resistance_multi(fig, items, p):
         txt = (f"run {it.run_id}：{v0.m.slow.name} 掃描、中性點 V₀ = {cnp:+.4g} V" if cnp is not None
                else f"run {it.run_id}：找不到中性點（R₀ 最大在邊緣）")
         txt += (f"，峰值 R_CNP {_ohm(rmax)}" if np.isfinite(rmax) else "")
-        txt += (f"；另一閘極 {other_name or ''} = {ov:+g} V（{osrc}）" if ov is not None
+        txt += (f"；另一閘極 {other_name} = {ov:+g} V（{osrc}）" if ov is not None
                 else "；另一閘極電壓：名稱裡沒有（在下面逐筆設定表填）")
         lines.append(txt)
         if cnp is not None and ov is not None:
