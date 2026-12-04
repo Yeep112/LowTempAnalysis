@@ -171,7 +171,7 @@ def thickness_from_slope(a, cal_b, eps_t):
     return Ct, G.EPS0 * float(eps_t) / Ct * 1e9
 
 
-@analysis("2D", "雙閘極：電荷中性線的原點與斜率", group="進階 · 電場", icon="⟋", order=225, multi=False,
+@analysis("2D", "雙閘極：電荷中性線的原點與斜率", group="進階 · 電場", icon="↘", order=225, multi=False,
           conditions=("dualgate",), requires=_both_gates, params=[
     P("find", "找", FINDS[0], FINDS, tip="施加電流量電壓（4 點）時電荷中性點是電阻最大；施加電壓量電流（2 點）時是電流最小"),
     P("z", "顏色", ZS[1], ZS, tip="定電流量電壓時（名稱裡有 I=4e-8），除以電流就是電阻；找脊線的位置不受影響"),

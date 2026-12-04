@@ -491,7 +491,7 @@ class App:
         self.segment = Segmented(parent, [("1D", "1D 資料分析", "曲線：IV、VI…"),
                                           ("2D", "2D 資料分析", "色圖：磁場、閘極 × 電流…")], self._on_category)
         self.cond_bar = ChipBar(parent, [("all", "全部", ""), ("field", "⊗ 磁場", ""), ("gate", "⚡ 電場 × 電流", ""),
-                                         ("dualgate", "⧉ 電場 × 電場", ""), ("none", "○ 無外加", "")], self._on_condition, "1D")
+                                         ("dualgate", "⚡⚡ 電場 × 電場", ""), ("none", "○ 無外加", "")], self._on_condition, "1D")
 
         def head(text, top):
             tk.Label(parent, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
@@ -612,7 +612,7 @@ class App:
             item = getattr(self.kind_bar, "items", {}).get(key) or {}
             if not item.get("visible", True):
                 continue
-            icon(r, {"1D": "∿", "2D:field": "⊗", "2D:gate": "⚡", "2D:dualgate": "⧉", "2D:none": "○"}[key], f"圖的種類：{title}",
+            icon(r, {"1D": "∿", "2D:field": "⊗", "2D:gate": "⚡", "2D:dualgate": "⚡²", "2D:none": "○"}[key], f"圖的種類：{title}",
                  lambda k=key: self.kind_bar.select(k), on=key == cur, dim=bool(item.get("dim")), size=12)
         tk.Frame(r, bg=T.BORDER, height=1).pack(fill="x", pady=4)
         sf = ScrollFrame(r)
@@ -804,7 +804,10 @@ class App:
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
         self.chan_var = tk.StringVar(value="")           # 一筆 run 有好幾個量測通道（DC 的 K2、lock-in…）時選用哪個
-        self.chan_cb = ttk.Combobox(head, textvariable=self.chan_var, state="readonly", width=22)
+        self.chan_row = tk.Frame(tt, bg=T.CARD)          # 放在標題下面自己一行（不擠標題的寬度）
+        tk.Label(self.chan_row, text="量測通道", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        self.chan_cb = ttk.Combobox(self.chan_row, textvariable=self.chan_var, state="readonly", width=22)
+        self.chan_cb.pack(side="left", padx=(6, 0))
         self.chan_cb.bind("<<ComboboxSelected>>", lambda e: self.set_channel(self.chan_var.get()))
         Tooltip(self.chan_cb, "量測通道：這筆資料同時記了好幾個量測值（例如 DC 的 meas_voltage_K2 和 lock-in 的 "
                 "meas_voltage_Lockin1），選要分析哪一個；lock-in 通道可以在資料處理加「lock-in → dV/dI」")
@@ -7392,13 +7395,13 @@ class App:
         self._chan_values = chans
         try:
             if len(chans) < 2:
-                self.chan_cb.pack_forget()
+                self.chan_row.pack_forget()
                 return
             cur = next((it.measured for it in items if it.measured), None) or chans[0]
             self.chan_cb.configure(values=chans, width=max(14, min(28, max(len(c) for c in chans) + 2)))
             self.chan_var.set(cur)
-            if not self.chan_cb.winfo_ismapped():
-                self.chan_cb.pack(side="right", padx=(6, 0))
+            if not self.chan_row.winfo_ismapped():
+                self.chan_row.pack(fill="x", anchor="w", pady=(2, 0), after=self.plot_sub)
         except tk.TclError:
             pass
 

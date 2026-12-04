@@ -33,7 +33,7 @@ def _bias_current(name):
     return val if val != 0 else None
 
 
-@analysis("2D", "雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）", group="進階 · 電場", icon="⧉", order=220, multi=False,
+@analysis("2D", "雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）", group="進階 · 電場", icon="▦", order=220, multi=False,
           conditions=("dualgate",), requires=_both_gates, params=[
     P("coords", "座標", COORDS[0], COORDS,
       tip="n_b – n_t：底部、頂部閘極各自感應的載子濃度（notebook 的 n_SiO2 vs n_hBN）；"
