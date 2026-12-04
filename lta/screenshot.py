@@ -85,6 +85,9 @@ def main(out_dir, size="1366x768", scale=None):
                 ("2D:gate", runs["vmap"], "閘極微分 dZ/dV_g（色圖 + 切線）", "2點_閘極微分"),
                 ("2D:gate", runs["vmap"], "3D 瀑布圖（每條掃描一條線）", "2點_3D瀑布圖"),
                 ("1D", runs["tlm"], "TLM 接觸電阻（R 對間距 L）", "2點_TLM")]
+        if runs.get("dual"):
+            plan += [("2D:dualgate", runs["dual"], "雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）", "2D_雙閘極_n色圖"),
+                     ("2D:dualgate", runs["dual"], "雙閘極：電荷中性線的原點與斜率", "2D_雙閘極_中性線斜率")]
         try:                                           # ⭐ / ✗ 欄：先標幾筆（截圖裡看得到）
             app.set_run_marks({runs["iv"][0]: "star", runs["iv"][2]: "star", runs["iv"][-1]: "x"})
         except Exception as e:

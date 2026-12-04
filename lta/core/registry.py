@@ -100,6 +100,7 @@ class Result:
     span: dict | None = None     # 在圖上拖曳選範圍：{"ax": ax, "lo": "lo", "hi": "hi", "label": "擬合範圍"}
     pick: dict | None = None     # 點一下排除 / 放回點：{"ax": ax, "key": "exclude", "points": [(x, y, id), …]}
     cards: list = field(default_factory=list)   # 圖上方的結果卡：[(名稱, 數值文字), …]，點一下複製
+    actions: list = field(default_factory=list)  # 圖上方的一鍵按鈕：[(按鈕文字, fn(app))]，例如把擬合結果填進設定
 
 
 @dataclass

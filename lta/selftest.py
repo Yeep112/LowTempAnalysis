@@ -173,13 +173,24 @@ def make_db(path, seed=0):
                             [("appl_voltage", "V", []), ("meas_current", "A", ["appl_voltage"])],
                             ["appl_voltage", "meas_current"],
                             np.column_stack([Vb, Vb / R + rng.normal(0, 1e-10, Vb.size)])))
+    # 2D：雙閘極 BG × TG（電場 × 電場），同時記 DC（K2）和 lock-in（Lockin1）兩個量測值；電荷中性線 V_t = −0.23·V_b − 0.4
+    vbs, vts = np.linspace(-20, 20, 41), np.linspace(-15, 15, 61)
+    dual_rows = []
+    for gb in vbs:
+        for gt in vts:
+            r = 800 + 3000 / (1 + ((gt - (-0.23 * gb - 0.4)) / 1.2) ** 2)
+            dual_rows.append((gb, gt, r * 4e-8 + rng.normal(0, 2e-6), r * 5e-10 * (1 + rng.normal(0, 0.01))))
+    dual = add("IV_BG vs TG", f"IV_BG vs TG_{CONTACTS}, I=4e-8, BG_26, TG_10, T_1.6K",
+               [("appl_BG", "V", []), ("appl_TG", "V", []), ("meas_voltage_K2", "V", ["appl_BG", "appl_TG"]),
+                ("meas_voltage_Lockin1", "V", ["appl_BG", "appl_TG"])],
+               ["appl_BG", "appl_TG", "meas_voltage_K2", "meas_voltage_Lockin1"], dual_rows)
     con.commit()
     con.close()
     with open(os.path.join(os.path.dirname(os.path.abspath(path)), "接線表.csv"), "w", encoding="utf-8-sig") as f:
         f.write("pad_a,pad_b,length_um,width_um\n")
         f.writelines(f"{a},{b},{L},2\n" for (a, b), L in zip(TLM_PADS, TLM_L))
     return dict(iv=iv_runs, vi=[vi], map=[by], gate=[gate], map2=[by, by2], fet=fet_runs, vmap=[vmap],
-                tlm=tlm_runs)
+                tlm=tlm_runs, dual=[dual])
 
 
 TLM_PADS = [(37, 38), (38, 13), (13, 11), (11, 3)]
@@ -365,7 +376,7 @@ def run_analyses(db, runs, rep):
     reg = load_analyses()
     sets = {"1D": [("IV", runs["iv"]), ("VI", runs["vi"]), ("FET", runs.get("fet", [])), ("TLM", runs.get("tlm", []))],
             "2D": [("map", runs["map"]), ("gate", runs["gate"]), ("兩張磁場", runs.get("map2", [])),
-                   ("Vds×Vg", runs.get("vmap", []))]}
+                   ("Vds×Vg", runs.get("vmap", [])), ("雙閘極", runs.get("dual", []))]}
     for cat, lst in reg.items():
         for a in lst:
             for tag, ids in sets[cat]:
@@ -702,6 +713,70 @@ def check_lockin():
     finally:
         RG.PREFERRED_MEASURED[:] = old
     return "÷ 激發 → dV/dI、二次微分只再微分一次、Ic = dV/dI 峰、量測通道可以選"
+
+
+def check_cnp_line():
+    """雙閘極電荷中性線：找回斜率、截距，由斜率反推頂部 hBN 厚度；陡的脊線、軸對調也要對。只用假資料。"""
+    from matplotlib.figure import Figure
+    from .core import gatecal as G
+    from .core import measurement as M
+    from .analysis2d import cnp_line as CL
+    rng = np.random.default_rng(4)
+    old = dict(G.GATE_CAL)
+    try:
+        G.apply({"appl_BG": dict(material="SiO₂", eps_r=3.9, d_nm=280, V0=0.0),
+                 "appl_TG": dict(material="hBN", eps_r=3.5, d_nm=30, V0=0.0)})
+        Cb = G.capacitance(G.get("appl_BG"))
+        d_true = 57.8
+        a_true = -Cb / (G.EPS0 * 3.5 / (d_true * 1e-9))           # ≈ −0.23
+        b_true = -0.45
+
+        def mk(a, b, nb=81, nt=241, swap=False):
+            vb = np.linspace(-20, 20, nb)
+            vt = np.linspace(-15, 15, nt)
+            B2, T2 = np.meshgrid(vb, vt, indexing="ij")
+            dist = (T2 - (a * B2 + b)) / np.sqrt(1 + a * a)
+            Z = (40 + 100 / (1 + (dist / 0.8) ** 2)) * 1e-6 + rng.normal(0, 3e-6, B2.shape)
+            if swap:
+                return T2.T, B2.T, Z.T                               # 慢軸 = TG、快軸 = BG
+            return B2, T2, Z
+        B2, T2, Z = mk(a_true, b_true)
+        f = CL.ridge_fit(B2, T2, Z)
+        assert abs(f["a"] - a_true) < 0.01 * abs(a_true) and abs(f["b"] - b_true) < 0.05, (f["a"], a_true, f["b"])
+        Ct, dt = CL.thickness_from_slope(f["a"], G.get("appl_BG"), 3.5)
+        assert abs(dt - d_true) < 1.5, dt
+        T2s, B2s, Zs = mk(a_true, b_true, swap=True)
+        f2 = CL.ridge_fit(B2s, T2s, Zs)
+        assert abs(f2["a"] - a_true) < 0.01 * abs(a_true), f2["a"]
+        B3, T3, Z3 = mk(-3.0, 1.0)                                   # 很陡：改成沿 V_b 找
+        f3 = CL.ridge_fit(B3, T3, Z3)
+        assert f3["along"] == "b" and abs(f3["a"] + 3.0) < 0.06 and abs(f3["b"] - 1.0) < 0.3, (f3["a"], f3["b"])
+
+        class It:
+            def __init__(self):
+                self.m = M.Map2D(M.Axis("appl_BG", "V", B2), M.Axis("appl_TG", "V", T2), M.Axis("V", "V", Z), "generic")
+                self.info = type("I", (), dict(exp_name="IV, I=4e-8, BG_26, TG_10"))()
+                self.run_id, self.label, self.color, self.T = 1, "run 1", "C0", 0.04
+
+            def map2d(self):
+                return self.m
+        from .core.registry import defaults_for, load_analyses
+        a = next(x for lst in load_analyses().values() for x in lst if x.name == "雙閘極：電荷中性線的原點與斜率")
+        res = CL.cnp_line(Figure(), [It()], defaults_for(a))
+        cards = dict(res.cards)
+        assert abs(float(cards["斜率 dV_t/dV_b"]) - a_true) < 0.01 and "頂部厚度（hBN）" in cards, res.cards
+        assert len(res.actions) == 2 and "d_t = ε₀ε_r / C_t" in res.text, res.text
+        got = {}
+
+        class App:
+            def update_gatecal(self, name, replot=True, **kw):
+                got.setdefault(name, {}).update(kw)
+        for _t, fn in res.actions:
+            fn(App())
+        assert abs(got["appl_TG"]["d_nm"] - d_true) < 1.5 and "V0" in got["appl_BG"], got
+        return f"斜率 {f['a']:.4f}（真值 {a_true:.4f}）→ hBN {dt:.1f} nm（真值 {d_true} nm）"
+    finally:
+        G.apply(old)
 
 
 def check_dynes_fulton():
@@ -1069,6 +1144,22 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.show_all_panels()
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            # 電場 × 電場（雙閘極）：分在自己的種類、量測通道（K2 / lock-in）可以選、lock-in 有一鍵處理
+            if runs.get("dual"):
+                app.probe_bar.select(app.db.info(runs["dual"][0]).probe)
+                app.kind_bar.select("2D:dualgate")
+                wait()
+                assert str(runs["dual"][0]) in app.tree.get_children(), "雙閘極的資料不在「電場 × 電場」"
+                assert str(runs["gate"][0]) not in app.tree.get_children()
+                app.tree.selection_set([str(runs["dual"][0])])
+                app.features.select("雙閘極：電荷中性線的原點與斜率")
+                _plot_done()
+                assert app._chan_values == ["meas_voltage_K2", "meas_voltage_Lockin1"], app._chan_values
+                assert any("厚度" in t for t in app._fix_actions_shown), app._fix_actions_shown
+                app.set_channel("meas_voltage_Lockin1")
+                _plot_done()
+                assert any("lock-in" in t for t in app._fix_actions_shown), app._fix_actions_shown
+                app.set_channel("")
             # 樣式列全部收起時，裝它們的框要縮回去（Tk 預設會維持原本高度，圖會被擠到最下面）
             keep_rows = set(app._rows_open)
             app._rows_manual = True                        # 測試期間不要被「圖太矮自動收起」打斷
@@ -1560,6 +1651,7 @@ def main(gui=True, log=print):
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)
         rep.check("閘極換算：n、μ、量子電容、雙閘極 D、中性點", check_gate_conversion)
         rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
+        rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

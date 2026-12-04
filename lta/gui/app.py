@@ -4062,6 +4062,24 @@ class App:
             merged[k] = v
         GC.apply(merged)
 
+    def update_gatecal(self, name, replot=True, **kw):
+        """改一個閘極的換算設定（例如由電荷中性線的斜率算出的 hBN 厚度、截距當 V₀）：存在這個資料庫、可以 Ctrl+Z。"""
+        from ..core import gatecal as GC
+        old = json.dumps(self._gatecal, ensure_ascii=False, sort_keys=True)
+        cur = GC.get(name)
+        new = {k: cur[k] for k in ("material", "eps_r", "d_nm", "V0") if k in cur}
+        new.update({k: v for k, v in kw.items() if v is not None})
+        self._gatecal = dict(self._gatecal)
+        self._gatecal[name] = new
+        self._apply_gate_roles()
+        self._save_per_run()
+        if not getattr(self, "_undoing", False):
+            self._push_history([("__gatecal__", "", "", old, json.dumps(self._gatecal, ensure_ascii=False, sort_keys=True))])
+        self.status(f"⚡ 閘極換算：{name} " + "、".join(f"{k} = {v:g}" if isinstance(v, (int, float)) else f"{k} = {v}"
+                                                   for k, v in kw.items()) + "（Ctrl+Z 復原）", "ok")
+        if replot and self.tree.selection():
+            self._schedule_plot(60)
+
     def edit_gate_cal(self):
         """⚡ 閘極換算：每個閘極的介電層（材料 / ε_r / 厚度）與 Dirac 點 V₀、石墨烯 v_F → 圖上可以換成 n、μ、D。"""
         from ..core import gatecal as GC
@@ -5231,6 +5249,8 @@ class App:
         if c[0] == "__mark__":
             t = {"star": "⭐", "x": "✗"}
             return f"run {c[2]}：{t.get(c[3], '無標記')} → {t.get(c[4], '無標記')}{more}"
+        if c[0] == "__gatecal__":
+            return f"⚡ 閘極換算{more}"
         if c[0] == "__pipe__":
             def d(js):
                 try:
@@ -5301,6 +5321,12 @@ class App:
                         self.set_pipeline(json.loads(c[3] if undo else c[4]), record=False)
                     except (ValueError, TypeError):
                         pass
+                elif c[0] == "__gatecal__":
+                    try:
+                        self._gatecal = json.loads(c[3] if undo else c[4]) or {}
+                    except (ValueError, TypeError):
+                        pass
+                    self._apply_gate_roles()
                 else:
                     st, key, rid, old, new = c
                     self._set_raw(st, key, rid, old if undo else new, record=False)
@@ -7214,10 +7240,12 @@ class App:
             if not actions:
                 self.fix_bar.pack_forget()
                 return
-            tk.Label(self.fix_bar, text="一鍵解決：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+            flow = Flow(self.fix_bar, bg=T.CARD, gap=T.px(6), pady=T.px(2))     # 按鈕多、字長時換行（窄螢幕不被切掉）
+            flow.pack(fill="x")
+            tk.Label(flow.group(), text="一鍵：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack()
             for text, fn in actions:
-                ttk.Button(self.fix_bar, text=text, style="Accent.TButton",
-                           command=lambda f=fn: self._run_fix(f)).pack(side="left", padx=(0, 6), pady=(2, 2))
+                ttk.Button(flow.group(), text=text, style="Accent.TButton",
+                           command=lambda f=fn: self._run_fix(f)).pack()
             self.fix_bar.pack(fill="x")
         except tk.TclError:
             pass
@@ -7361,6 +7389,7 @@ class App:
             for n in getattr(it.ds, "dependents", None) or []:
                 if n not in chans and not n.startswith("meas_temp"):
                     chans.append(n)
+        self._chan_values = chans
         try:
             if len(chans) < 2:
                 self.chan_cb.pack_forget()
@@ -7461,7 +7490,8 @@ class App:
                            else (res.hint or self._next_hint(a, items)))
             if not partial:
                 self._clear_bad_marks()
-                self._show_fixes(self._hint_fixes(a, items))
+                acts = [(t, (lambda f=f: f(self))) for t, f in (getattr(res, "actions", None) or [])]
+                self._show_fixes(self._hint_fixes(a, items) + acts)
             if self._draw_on or time.time() - t_draw > 0.3:
                 self._draw_progress(0.8, "繪圖中… 畫到畫面上")
             self._draw_now()                              # 只畫一次（以前畫好又因為大小同步再畫一次）

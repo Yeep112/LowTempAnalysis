@@ -92,8 +92,9 @@ def dual_gate_map(fig, items, p):
             ax0.contour(X0, Y0, Dd, levels=[0], colors="white", linewidths=1.0, linestyles="--")
         except Exception:
             pass
-        ax0.set_xlabel(f"{m.slow.sym} ({us})")
-        ax0.set_ylabel(f"{m.fast.sym} ({uf})")
+        ls_, lf_ = G.gate_labels(m.slow, m.fast)
+        ax0.set_xlabel(f"{ls_} ({us})")
+        ax0.set_ylabel(f"{lf_} ({uf})")
         ax0.set_title("原始：青線 n = 0、白虛線 D = 0", fontsize=9)
     else:
         ax = fig.add_subplot(111)
@@ -111,7 +112,8 @@ def dual_gate_map(fig, items, p):
         title = f"run {it.run_id}：n – D"
     else:
         X, Y = Vb_ax.values, Vt_ax.values
-        xl, yl = f"{Vb_ax.sym} (V)", f"{Vt_ax.sym} (V)"
+        lb, lt = G.gate_labels(Vb_ax, Vt_ax)
+        xl, yl = f"{lb} (V)", f"{lt} (V)"
         title = f"run {it.run_id}：V_b – V_t"
     add_map(fig, ax, X, Y, Z, p["cmap"], vl, zlabel)
     if coords == COORDS[1]:

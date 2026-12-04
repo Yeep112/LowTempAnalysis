@@ -151,6 +151,17 @@ def short(name, cal=None):
             + ("（預設）" if cal.get("default") else "")).replace("+-", "−").replace("-", "−")
 
 
+def gate_labels(ax_b, ax_t):
+    """雙閘極兩個軸的符號：兩個都是預設的 V_g 時改用名稱（appl_BG → V_BG、appl_TG → V_TG），才分得出來。"""
+    sb, st = ax_b.sym, ax_t.sym
+    if sb == st:
+        def nm(a):
+            tail = a.name.split("_")[-1] if "_" in a.name else a.name
+            return f"V$_\\mathrm{{{tail}}}$"
+        sb, st = nm(ax_b), nm(ax_t)
+    return sb, st
+
+
 def apply(data):
     GATE_CAL.clear()
     GATE_CAL.update(data or {})
