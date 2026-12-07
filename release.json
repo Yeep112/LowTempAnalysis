@@ -10,7 +10,7 @@
     "可以從命令列直接開某一個 run：LowTempAnalysis.pyw（或 run_analysis.bat、python -m lta app）--db \"檔案.db\" --run 153，或 --guid <GUID>（--db 給資料夾就在裡面找、沒給就在設定的資料夾找）；找不到時照常開軟體、狀態列說明原因，舊的「只給 .db」用法照樣可以",
     "量測進行中讀 .db 遇到「database is locked」會自動等一下再讀（約 3 秒內重試 4 次），不用自己按重新整理；清單也會讀出每個 run 的 qcodes GUID",
     "收更新.bat、publish.bat 加上統一的發佈前檢查：commit 作者是 GitHub noreply email（簽章 commit 也改用 noreply，公開 repo 不露出真的 email）、文件都在、要發佈的檔案裡沒有 .db / token / 寫死的 IP / Google Sheet 網址、本機沒有還沒推上去的版本；任何一項沒過就停下來說明原因、不簽章",
-    "雲端測試多一台「Windows · Python 3.9（量測電腦，numpy 1.x）」：確認在量測電腦（qcodes 0.38.1 + Python 3.9）上也能正常執行"
+    "雲端測試多一台「Windows · Python 3.9（量測電腦，numpy 1.x）」：確認在量測電腦（qcodes 0.38.1 + Python 3.9）上也能正常執行；Python 3.9 沒有內建 tomllib 又沒裝 tomli 時，改用內建的小型 TOML 讀取器讀 settings.toml 和批次設定檔（以前會直接停下來說要 Python 3.11）"
   ],
   "history": [
     {

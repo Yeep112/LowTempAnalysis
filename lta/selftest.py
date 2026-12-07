@@ -1279,6 +1279,29 @@ def check_integration_prep(db_path):
             raise AssertionError("較新的 schema 應該說要更新軟體")
         except ValueError as e:
             assert "更新" in str(e)
+        # --- Python 3.9 沒有 tomllib：內建的小型 TOML 讀取器（和 tomllib 讀出來一樣）
+        from .core import minitoml as MT
+        sample = ('# c\na = "x\\ty\\u00e9" # c\nb = \'C:\\data\\x\'\nc = [1, 2.5, -3e2, true, "s",  # c\n  [1,2],\n]\n'
+                  'd = {x = 1, y.z = "q"}\n[t]\nk = 1_000\n[[job]]\nv = 1\n  [job.select]\n  w = 2\n[[job]]\nv = 2\n')
+        got_t = MT.loads(sample)
+        assert got_t["b"] == "C:\\data\\x" and got_t["job"][0]["select"]["w"] == 2 and got_t["t"]["k"] == 1000, got_t
+        texts = [sample] + [open(os.path.join(TOOL_ROOT, f_), encoding="utf-8").read()
+                            for f_ in ("settings.example.toml", os.path.join("jobs", "quad_002.toml"))
+                            if os.path.exists(os.path.join(TOOL_ROOT, f_))]
+        try:
+            import tomllib as _tl
+        except ImportError:
+            _tl = None
+        for t_ in texts:
+            mine_t = MT.loads(t_)
+            if _tl is not None:
+                assert mine_t == _tl.loads(t_), "小型 TOML 讀取器和 tomllib 不一樣"
+        for bad_t in ('a = 1\na = 2', 'a = "x', 'x = "C:\\data"', 'a = [1 2]'):
+            try:
+                MT.loads(bad_t)
+                raise AssertionError(f"應該說格式錯誤：{bad_t!r}")
+            except MT.TOMLDecodeError:
+                pass
         # --- 發佈前檢查
         assert RC.is_noreply("Yeep112@users.noreply.github.com") and RC.is_noreply("noreply@anthropic.com")
         assert not RC.is_noreply("someone@gmail.com")

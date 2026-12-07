@@ -17,11 +17,11 @@ TOOL_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 def load_toml(path):
     try:
         import tomllib
-    except ImportError:          # Python 3.10 以前
+    except ImportError:          # Python 3.10 以前（量測電腦 Python 3.9）：有 tomli 用 tomli，沒有就用內建的小型讀取器
         try:
             import tomli as tomllib
         except ImportError:
-            raise SystemExit("需要 Python 3.11 以上，或先執行：pip install tomli")
+            from ..core import minitoml as tomllib
     with open(path, "rb") as f:
         try:
             return tomllib.load(f)
