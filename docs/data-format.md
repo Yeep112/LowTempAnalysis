@@ -116,3 +116,19 @@ LowTempAnalysis.pyw --url "yeep://lta/open?db=…&run=153"
    ```
 3. 接手的軟體收到不是給自己的連結（例如 `yeep://magic/…`），就照 `handlers.json` 轉給那個軟體。
    **其他軟體要收連結**：在 `handlers.json` 加上自己那一行（保留別人的），並在自己接手時照同樣規則轉送。
+
+## 6. Telegram 設定 `telegram.json`（共用）
+
+位置：`identity.json` 同一個資料夾（Windows `%LOCALAPPDATA%\Yeep\telegram.json`）。所有自製軟體共用同一個 bot。
+
+```json
+{"bot": "yeep_assistant_bot", "chat_id": 123456789, "name": "Yeep",
+ "token_dpapi": "<base64>", "notify_runs": true, "notify_batch": true}
+```
+
+- **token**：Windows 用 DPAPI（`CryptProtectData`，目前的 Windows 帳號才解得開）加密後存在 `token_dpapi`；
+  Mac / Linux 存 `token`，檔案權限 600。程式：`lta/core/telegram.py`（`load()` / `save()` 會處理加解密）。
+- **chat_id**：只傳給這個人（設定時從使用者對 bot 按的 Start 找到）。
+- token 不能出現在畫面、log、錯誤訊息、GitHub（`telegram.redact()` 會遮掉；發佈前檢查也會擋）。
+- 訊息用 HTML 格式；`yeep://` 連結放在 `<code>` 裡：Telegram 不會把自訂開頭的網址變成可以點的連結，
+  使用者點一下複製 → Win+R → 貼上 → Enter 開啟。

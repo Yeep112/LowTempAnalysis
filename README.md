@@ -60,7 +60,10 @@ LowTempAnalysis\
 **結果檔**：存圖或 CSV 之後會問要不要順便存一份 `.mtres.json`（資料庫、run、GUID、完整參數、結果），存在哪由你選；
 ⚙ 存圖設定可以改成自動存或不存。格式見 `docs/data-format.md`。
 **▾ 工具 →「開啟結果檔」**可以回到當時的資料庫、run、功能和參數，把那張圖重畫出來；
-Telegram 或其他軟體裡的 `yeep://lta/open?...` 連結點一下也會直接開（Windows 啟動時自動設定）。使用者名稱存在所有自製軟體共用的
+其他軟體裡的 `yeep://lta/open?...` 連結點一下也會直接開（Windows 啟動時自動設定）。
+
+**Telegram 通知**：▾ 工具 →「📨 Telegram 通知」貼上自己 bot 的 token，量完一個 run、批次分析做完時傳訊息給你
+（token 只存在這台電腦，Windows 會加密）。使用者名稱存在所有自製軟體共用的
 `%LOCALAPPDATA%\Yeep\identity.json`。
 
 **給開發者 / AI 工具**：`CLAUDE.md`、`AGENTS.md`（規則）、`docs/README.md`（架構、測試、發佈）。

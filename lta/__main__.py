@@ -30,6 +30,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("app", "gui"
 import argparse
 import glob
 import os
+import time
 from collections import Counter
 
 try:
@@ -147,12 +148,20 @@ def cmd_run_all(a, settings):
     files = [f for f in _job_files() if not os.path.basename(f).startswith("_")]
     if not files:
         raise SystemExit(f"{JOBS_DIR} 裡沒有設定檔")
+    fails = []
+    t0 = time.time()
     for f in files:
         print("\n" + "#" * 70)
         try:
             run_job_file(f)
         except SystemExit as e:
+            fails.append(os.path.basename(f))
             print(f"✗ {os.path.basename(f)}: {e}")
+    from .core import telegram as TG               # 有設定 Telegram 通知才會傳
+    if TG.notify("batch", "📊 批次分析做完了" if not fails else f"⚠ 批次分析做完了（{len(fails)} 個失敗）",
+                 [f"{len(files)} 個設定檔，{(time.time() - t0) / 60:.1f} 分鐘"]
+                 + ([f"失敗：{'、'.join(fails[:5])}"] if fails else [])):
+        print("（已用 Telegram 通知你）")
     if getattr(a, "pause", False):
         _ask("\n完成，按 Enter 關閉視窗…")
 

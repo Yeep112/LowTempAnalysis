@@ -3458,6 +3458,7 @@ class App:
                 rc[k] = v
             cache = rc
         self.db, self.cache, self.all_runs = db, (cache if cache is not None else RunCache(self._cache_budget())), runs
+        self._tg_done = {r.run_id for r in runs if r.duration_s == r.duration_s}   # 已經量完的不通知
         self._thumb_png = {}
         self.__dict__.pop("_thumbs", None)
         self._mtime = db_mtime(db.path)
@@ -3818,6 +3819,10 @@ class App:
         self.all_runs = runs
         self._mtime = db_mtime(self.db.path)
         new = [r.run_id for r in runs if r.run_id not in old]
+        try:
+            self._notify_finished_runs(runs, getattr(self, "_tg_done", None))
+        except Exception:
+            traceback.print_exc()
         self._fill_tree()
         self._preload()
         self.status(f"已重新整理：{len(runs)} 筆" + (f"，新增 run {', '.join(map(str, new))}" if new else ""),
@@ -7181,6 +7186,7 @@ class App:
         m.add_command(label="🤖 AI 連線（讓 Claude 等 AI 看畫面、幫忙操作）…", command=self.open_ai)
         m.add_command(label="📝 分析筆記（自己的想法、AI 的建議）…", command=self.open_notes)
         m.add_command(label="📄 開啟結果檔（.mtres.json，重現當時的圖）…", command=self.open_result_file)
+        m.add_command(label="📨 Telegram 通知（量完 run、批次做完）…", command=self.open_telegram)
         m.add_separator()
         m.add_command(label="執行批次分析設定檔…", command=self._tool_run_job)
         m.add_command(label="執行全部批次分析", command=lambda: self.spawn_console("run-all", "--pause"))
@@ -9546,6 +9552,205 @@ class App:
             win.refresh()
 
     # ------------------------------------------------------------------ 📝 分析筆記（每個資料庫一份；AI 的建議也寫在這）
+    # ---------------------------------------------------------------- Telegram 通知
+    def _bg(self, work, done):
+        """work() 在背景執行（網路），做完在主執行緒呼叫 done(結果, 錯誤)。"""
+        box = {}
+
+        def run():
+            try:
+                box["r"] = work()
+            except Exception as e:                       # noqa: BLE001  網路錯誤交給 done 顯示
+                box["e"] = e
+            box["done"] = True
+        threading.Thread(target=run, daemon=True).start()
+
+        def poll():
+            if self._dead:
+                return
+            if box.get("done"):
+                done(box.get("r"), box.get("e"))
+            else:
+                self.root.after(100, poll)
+        self.root.after(100, poll)
+
+    def open_telegram(self):
+        """▾ 工具 →「Telegram 通知」：貼 bot 的 token → 找你的帳號 → 傳測試訊息；選要通知什麼。"""
+        from ..core import telegram as TG
+        cfg = TG.load()
+        win = tk.Toplevel(self.root)
+        win.title("Telegram 通知")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        _sf = scroll_dialog(win, bg=T.CARD)
+        dlg = _sf.body
+        wrap = T.px(470)
+
+        def lab(text, fg=T.MUTED, size=9, pady=(0, 0)):
+            w = tk.Label(dlg, text=text, bg=T.CARD, fg=fg, font=T.font(size), justify="left", wraplength=wrap)
+            w.pack(anchor="w", padx=12, pady=pady)
+            return w
+        lab("用你自己的 bot 傳訊息給你自己：量完一個 run、批次分析做完時通知你。只會傳給你，Telegram 和 bot 都免費。",
+            pady=(10, 6))
+        lab("① 貼上 @BotFather 給你的 token（像「數字:一長串英數字」）", fg=T.TEXT, size=10)
+        tf = tk.Frame(dlg, bg=T.CARD)
+        tf.pack(fill="x", padx=12, pady=(2, 0))
+        tok_var = tk.StringVar(value=cfg.get("token", ""))
+        te = ttk.Entry(tf, textvariable=tok_var, width=40, show="•")
+        te.pack(side="left", fill="x", expand=True)
+        Tooltip(te, "token 等於 bot 的密碼：只存在這台電腦（Windows 會加密），不會上傳、不會顯示在任何地方")
+        b_conn = ttk.Button(tf, text="連線", style="Small.TButton")
+        b_conn.pack(side="left", padx=(6, 0))
+        Tooltip(b_conn, "確認 token 對不對，顯示 bot 的名稱")
+        st1 = lab(f"✓ 已連上 @{cfg['bot']}" if cfg.get("bot") and cfg.get("token") else
+                  (cfg.get("token_problem") or "還沒連線"), fg=T.FAINT, size=8)
+        lab("② 在 Telegram 打開你的 bot、按 Start（或傳任何一句話），再按「找我的帳號」", fg=T.TEXT, size=10,
+            pady=(10, 0))
+        ff = tk.Frame(dlg, bg=T.CARD)
+        ff.pack(fill="x", padx=12, pady=(2, 0))
+        b_find = ttk.Button(ff, text="找我的帳號", style="Small.TButton")
+        b_find.pack(side="left")
+        Tooltip(b_find, "從你對 bot 傳的訊息找到你（之後只傳給這個帳號）")
+        st2 = tk.Label(ff, text=f"✓ 會傳給：{cfg.get('name') or cfg.get('chat_id')}" if cfg.get("chat_id") else "還沒找到",
+                       bg=T.CARD, fg=T.FAINT, font=T.font(8))
+        st2.pack(side="left", padx=8)
+        lab("③ 要通知什麼", fg=T.TEXT, size=10, pady=(10, 0))
+        runs_var = tk.BooleanVar(value=bool(cfg.get("notify_runs", True)))
+        batch_var = tk.BooleanVar(value=bool(cfg.get("notify_batch", True)))
+        cb1 = ttk.Checkbutton(dlg, text="量完一個 run（開著軟體、勾「量測中自動更新」時）", variable=runs_var)
+        cb1.pack(anchor="w", padx=18)
+        cb2 = ttk.Checkbutton(dlg, text="批次分析（全部設定檔）做完", variable=batch_var)
+        cb2.pack(anchor="w", padx=18)
+        lab("訊息裡會附上 yeep:// 連結：Telegram 不會讓它變成可以點的連結，點一下複製 → Win+R → 貼上 → Enter 就會開。",
+            fg=T.FAINT, size=8, pady=(4, 0))
+        st3 = lab("", fg=T.FAINT, size=8, pady=(6, 0))
+        state = dict(cfg)
+
+        def cur_token():
+            t = tok_var.get()
+            return t.strip() if isinstance(t, str) else ""
+
+        def connect():
+            tok = cur_token()
+            if not TG.valid_token(tok):
+                st1.config(text="✗ token 格式不對：從 @BotFather 的訊息完整複製「數字:一長串英數字」", fg=T.ERROR)
+                return
+            st1.config(text="連線中…", fg=T.FAINT)
+
+            def done(me, err):
+                if err:
+                    st1.config(text=f"✗ {TG.redact(err)}", fg=T.ERROR)
+                    return
+                state.update(token=tok, bot=me.get("username", ""))
+                st1.config(text=f"✓ 已連上 @{me.get('username')}（{me.get('first_name', '')}）", fg=T.SUCCESS)
+            self._bg(lambda: TG.get_me(tok), done)
+
+        def find():
+            tok = cur_token() or state.get("token", "")
+            if not TG.valid_token(tok):
+                st2.config(text="先完成 ①", fg=T.ERROR)
+                return
+            st2.config(text="尋找中…", fg=T.FAINT)
+
+            def done(who, err):
+                if err:
+                    st2.config(text=f"✗ {TG.redact(err)}", fg=T.ERROR)
+                    return
+                state.update(token=tok, chat_id=who["chat_id"], name=who["name"])
+                st2.config(text=f"✓ 會傳給：{who['name'] or who['chat_id']}", fg=T.SUCCESS)
+            self._bg(lambda: TG.find_chat(tok), done)
+
+        def collect():
+            out = dict(state)
+            tok = cur_token()
+            if tok:
+                out["token"] = tok
+            out.update(notify_runs=bool(runs_var.get()), notify_batch=bool(batch_var.get()))
+            return out
+
+        def save(close=True):
+            c = collect()
+            if not TG.ready(c):
+                st3.config(text="✗ 還沒完成 ① ②（要有 token、找到你的帳號）", fg=T.ERROR)
+                return False
+            try:
+                TG.save(c)
+            except Exception as e:
+                st3.config(text=f"✗ 沒有存成功：{TG.redact(e)}", fg=T.ERROR)
+                return False
+            self.status("已儲存 Telegram 通知設定（token 只存在這台電腦）", "ok")
+            if close:
+                win.destroy()
+            return True
+
+        def test():
+            c = collect()
+            if not TG.ready(c):
+                st3.config(text="✗ 還沒完成 ① ②", fg=T.ERROR)
+                return
+            st3.config(text="傳送中…", fg=T.FAINT)
+            from ..core import yeepurl
+            link = yeepurl.build("lta", "open", db=self.db.path) if self.db else None
+            text = TG.format_message("LowTempAnalysis 測試訊息", ["收到這則就設定好了 🎉"], link)
+
+            def done(_r, err):
+                if err:
+                    st3.config(text=f"✗ {TG.redact(err)}", fg=T.ERROR)
+                else:
+                    st3.config(text="✓ 已傳出，看一下 Telegram", fg=T.SUCCESS)
+                    save(close=False)
+            self._bg(lambda: TG.send(text, c), done)
+
+        def remove():
+            if messagebox.askyesno("Telegram 通知", "移除這台電腦上的 Telegram 設定（含 token）？\n"
+                                   "bot 本身不會被刪掉。", parent=win):
+                TG.clear()
+                self.status("已移除 Telegram 通知設定", "ok")
+                win.destroy()
+        b_conn.config(command=connect)
+        b_find.config(command=find)
+        bf = tk.Frame(dlg, bg=T.CARD)
+        bf.pack(fill="x", padx=12, pady=10)
+        b_save = ttk.Button(bf, text="儲存", style="Accent.TButton", command=save)
+        b_save.pack(side="right")
+        b_test = ttk.Button(bf, text="傳測試訊息", style="Ghost.TButton", command=test)
+        b_test.pack(side="right", padx=6)
+        Tooltip(b_test, "傳一則測試訊息給你；成功會順便儲存")
+        b_rm = ttk.Button(bf, text="移除設定", style="Ghost.TButton", command=remove)
+        b_rm.pack(side="left")
+        Tooltip(b_rm, "刪掉這台電腦上的 token 與設定")
+        win._tg = dict(connect=connect, find=find, save=save, test=test, tok=tok_var, state=state, st1=st1, st2=st2,
+                       st3=st3, runs=runs_var, batch=batch_var)
+        _sf.fit()
+        self._tg_dlg = win
+        return win
+
+    def _notify_finished_runs(self, runs, before):
+        """量測中自動更新：上一輪還沒量完（或剛出現）、這一輪量完的 run → Telegram 通知（有設定才傳）。"""
+        done_now = {r.run_id for r in runs if r.duration_s == r.duration_s}       # 有 completed_timestamp = 量完
+        new_done = sorted(done_now - before) if before is not None else []
+        self._tg_done = done_now
+        if not new_done or self.db is None:
+            return []
+        from ..core import telegram as TG, yeepurl
+        cfg = TG.load()
+        if not TG.ready(cfg) or not cfg.get("notify_runs", True):
+            return []
+        infos = {r.run_id: r for r in runs}
+        msgs = []
+        for rid in new_done[-5:]:                                   # 一次最多 5 則（重新開檔不會補傳舊的）
+            r = infos[rid]
+            lines = [f"{self.db.name} · run {rid}", r.exp_name, f"{r.n_points} 點" + (
+                f"，{r.duration_s / 60:.1f} 分鐘" if r.duration_s == r.duration_s else "")]
+            link = yeepurl.build("lta", "open", db=self.db.path, run=rid)
+            msgs.append(TG.format_message(f"✅ run {rid} 量完了", lines, link))
+        self._bg(lambda: [TG.send(m, cfg) for m in msgs], lambda _r, err: err and self.status(
+            f"Telegram 通知沒有傳出去：{TG.redact(err)}", "warn"))
+        return new_done
+
     def open_notes(self):
         from .notes_ui import NotesDialog
         NotesDialog(self)

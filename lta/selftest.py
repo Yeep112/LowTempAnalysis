@@ -1425,6 +1425,90 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_telegram():
+    """Telegram 通知（不連網路，用假的 Telegram 回應）：token 格式、遮掉 token、加密存檔、
+    找你的帳號、傳訊息的內容、開關、錯誤訊息。"""
+    import io
+    import tempfile
+    import urllib.error
+    from .core import telegram as TG
+    tok = "123456789" + ":" + "AA" + "x" * 33
+    assert TG.valid_token(tok) and not TG.valid_token("abc") and not TG.valid_token("123:short")
+    assert tok not in TG.redact(f"https://api.telegram.org/bot{tok}/getMe 錯誤") and "<token>" in TG.redact(tok)
+    tmp = tempfile.mkdtemp(prefix="lta_tg_")
+    keep = os.environ.get(TG.ENV)
+    os.environ[TG.ENV] = os.path.join(tmp, "Yeep", "telegram.json")
+    calls = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake(answers):
+        def opener(req, timeout=10):
+            method = req.full_url.rsplit("/", 1)[-1]
+            body = urllib.parse.parse_qs(req.data.decode()) if req.data else {}
+            calls.append((method, {k: v[-1] for k, v in body.items()}))
+            a = answers.get(method)
+            if isinstance(a, Exception):
+                raise a
+            return Resp(json.dumps(a).encode())
+        return opener
+    import urllib.parse
+    try:
+        assert TG.load() == {} and not TG.ready()
+        op = fake({"getMe": {"ok": True, "result": {"username": "yeep_assistant_bot", "first_name": "Yeep 助手"}},
+                   "getUpdates": {"ok": True, "result": [
+                       {"message": {"chat": {"id": -100, "type": "group"}}},
+                       {"message": {"chat": {"id": 42, "type": "private", "first_name": "Yeep"}, "text": "/start"}}]},
+                   "sendMessage": {"ok": True, "result": {"message_id": 1}}})
+        assert TG.get_me(tok, opener=op)["username"] == "yeep_assistant_bot"
+        who = TG.find_chat(tok, opener=op)
+        assert who == {"chat_id": 42, "name": "Yeep", "username": ""}, who
+        cfg = {"token": tok, "chat_id": 42, "name": "Yeep", "bot": "yeep_assistant_bot", "notify_runs": True,
+               "notify_batch": False}
+        TG.save(cfg)
+        raw = open(TG.path(), encoding="utf-8").read()
+        assert tok not in raw if os.name == "nt" else '"token"' in raw, "Windows 上 token 要加密"
+        back = TG.load()
+        assert back["token"] == tok and back["chat_id"] == 42 and TG.ready(back)
+        msg = TG.format_message("run 5 <量完>", ["a & b"], "yeep://lta/open?run=5")
+        assert "&lt;量完&gt;" in msg and "a &amp; b" in msg and "<code>yeep://lta/open?run=5</code>" in msg
+        TG.send(msg, back, opener=op)
+        m, params = calls[-1]
+        assert m == "sendMessage" and params["chat_id"] == "42" and params["parse_mode"] == "HTML"
+        n0 = len(calls)
+        assert not TG.notify("batch", "x", opener=op) and len(calls) == n0, "關掉的通知不該傳"
+        assert TG.notify("runs", "x", opener=op) and calls[-1][0] == "sendMessage"
+        err401 = urllib.error.HTTPError("u", 401, "Unauthorized", {}, io.BytesIO(b'{"ok":false}'))
+        for answers, want in (({"getMe": err401}, "token 不對"),
+                              ({"getMe": urllib.error.URLError(f"no route bot{tok}")}, "連不上"),
+                              ({"getMe": {"ok": False, "description": f"Bad Request bot{tok}"}}, "Bad Request"),
+                              ({"getUpdates": {"ok": True, "result": []}}, "Start")):
+            try:
+                (TG.get_me if "getMe" in answers else TG.find_chat)(tok, opener=fake(answers))
+                raise AssertionError(f"應該失敗：{want}")
+            except TG.TelegramError as e:
+                assert want in str(e) and tok not in str(e), str(e)
+        try:
+            TG.call("abc", "getMe")
+            raise AssertionError("格式不對的 token 不該送出")
+        except TG.TelegramError as e:
+            assert "格式" in str(e)
+        TG.clear()
+        assert TG.load() == {}
+        return "token 遮掉、" + ("Windows 加密存檔" if os.name == "nt" else "存檔（權限 600）") + "、找帳號、傳訊息、開關、錯誤說明都正常"
+    finally:
+        if keep is None:
+            os.environ.pop(TG.ENV, None)
+        else:
+            os.environ[TG.ENV] = keep
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def check_runfilter():
     """搜尋框的條件：BG=20、BG=-20..20、TG=..0、T=1..2、單位 mV / mK；不是條件的詞照舊當文字。"""
     from .core.runfilter import value_condition as vc
@@ -2137,6 +2221,54 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert float(got_thr) == 0.37, got_thr
             assert [int(x) for x in app.tree.selection()] == sel_ro, (app.tree.selection(), sel_ro)
             assert "重現結果" in app.status_var.get() or "完成" in app.status_var.get(), app.status_var.get()
+            # Telegram 通知設定視窗（假的 Telegram，不連網路）：連線 → 找帳號 → 傳測試訊息（成功順便儲存）；量完 run 會通知
+            from .core import telegram as _TG
+            keep_tg = {k: getattr(_TG, k) for k in ("get_me", "find_chat", "send")}
+            keep_env_tg = os.environ.get(_TG.ENV)
+            os.environ[_TG.ENV] = os.path.join(d_ro, "telegram.json")
+            sent = []
+            try:
+                _TG.get_me = lambda t, **k: {"username": "yeep_assistant_bot", "first_name": "Yeep 助手"}
+                _TG.find_chat = lambda t, **k: {"chat_id": 42, "name": "Yeep", "username": ""}
+                _TG.send = lambda text, cfg=None, **k: sent.append(text) or {"message_id": len(sent)}
+                tg_tok = "123456789" + ":" + "AA" + "y" * 33
+                wtg = app.open_telegram()
+                wtg._tg["tok"].set(tg_tok)
+
+                def _wait_tg(cond):
+                    for _ in range(100):
+                        root.update()
+                        time.sleep(0.02)
+                        if cond():
+                            return True
+                    return False
+                wtg._tg["connect"]()
+                assert _wait_tg(lambda: wtg._tg["state"].get("bot") == "yeep_assistant_bot"), wtg._tg["state"]
+                wtg._tg["find"]()
+                assert _wait_tg(lambda: wtg._tg["state"].get("chat_id") == 42)
+                wtg._tg["test"]()
+                assert _wait_tg(lambda: sent and os.path.exists(_TG.path())), "測試訊息 / 儲存"
+                assert "測試訊息" in sent[-1] and tg_tok not in sent[-1]
+                assert _TG.ready(_TG.load()) and _TG.load()["bot"] == "yeep_assistant_bot"
+                try:
+                    wtg.destroy()
+                except Exception:
+                    pass
+                runs_now = list(app.all_runs)
+                before = {r.run_id for r in runs_now} - {runs_now[-1].run_id}      # 假裝最後一筆剛量完
+                n_sent = len(sent)
+                got_new = app._notify_finished_runs(runs_now, before)
+                assert got_new == [runs_now[-1].run_id], got_new
+                assert _wait_tg(lambda: len(sent) > n_sent) and f"run {runs_now[-1].run_id} 量完了" in sent[-1]
+                assert "yeep://lta/open" in sent[-1]
+                assert app._notify_finished_runs(runs_now, None) == [], "剛開檔不補傳舊的 run"
+            finally:
+                for k_, v_ in keep_tg.items():
+                    setattr(_TG, k_, v_)
+                if keep_env_tg is None:
+                    os.environ.pop(_TG.ENV, None)
+                else:
+                    os.environ[_TG.ENV] = keep_env_tg
             # 命令列 --run：開好資料庫後直接選那個 run；不存在的 run 只在狀態列說明、不當掉
             first_r = app.last_items[0].run_id                  # 同一種資料（2D 磁場），換回原本的功能頁
             app._open_req = dict(run=first_r, problem="", path=app.db.path)
@@ -2932,6 +3064,7 @@ def main(gui=True, log=print):
         rep.check("整合準備：GUID、命令列開 run、鎖住重試、identity.json、結果檔 schema 2、發佈前檢查",
                   lambda: check_integration_prep(db_path))
         rep.check("yeep:// 連結（解析、轉送、Windows 登錄）與開啟結果檔", lambda: check_yeep_and_reopen(db_path))
+        rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

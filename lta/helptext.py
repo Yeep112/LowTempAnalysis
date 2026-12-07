@@ -603,6 +603,9 @@ ACTIONS = [
     ("📄 開啟結果檔（重現當時的圖）", "選一個 .mtres.json：自動開當時的資料庫（搬走了用 GUID 找）、選同樣的 run、"
      "切到同一個分析功能、套回當時的參數，把那張圖重畫出來",
      "開啟 結果檔 重現 mtres json 回到 當時 參數 provenance GUID 打開", "open_result"),
+    ("📨 Telegram 通知（量完 run、批次做完）", "用你自己的 bot 傳訊息給你：貼上 @BotFather 給的 token → 對 bot 按 Start、"
+     "按「找我的帳號」→ 傳測試訊息。開著軟體、勾「量測中自動更新」時，每量完一個 run 通知你；批次分析做完也會通知",
+     "Telegram 通知 bot token BotFather 量完 run 批次 訊息 手機 提醒", "telegram"),
     ("🙈 恢復隱藏的選項（扣背景、二極體 ΔIc、Fraunhofer 擬合…）", "在參數上按右鍵 →「隱藏這個選項」可以把不準、用不到的選項藏起來"
      "（所有分析頁一起、當作沒勾）；按這裡全部恢復顯示，也可以點參數區最下面的「🙈 已隱藏…」",
      "隱藏 恢復 選項 參數 扣背景 背景 R·I 不準 移除 hide 顯示 二極體 ΔIc Fraunhofer 擬合 門檻檢查 比較 背景電阻", "hidden_params"),
