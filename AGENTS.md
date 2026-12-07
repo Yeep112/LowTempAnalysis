@@ -1,0 +1,70 @@
+# LowTempAnalysis：給 AI 工具（Codex、Cursor、Copilot…）的專案說明
+
+> 內容和 `CLAUDE.md` 相同（兩份一起更新）。
+
+低溫量測分析工具（Python + Tk），讀 qcodes 的 `.db`，分 1D、2D 分析。使用者是實驗室的研究生；
+介面、訊息、回覆一律用**繁體中文**（技術名詞、專有名詞可以保留英文）。
+
+## 固定規則（所有 Yeep 軟體共用）
+
+- 回覆用繁體中文、條列式；每次回答最後附上「目前版本可改進的地方」。
+- 在使用者說「開始」或「給更新版」之前只討論，不產生檔案。
+- 發佈前一定要實際測試：`python -m lta selftest`（含開視窗的 GUI 自我測試）、雲端截圖檢查排版；沒通過不交付。
+- 交付時告訴使用者版本號；commit 第一行就是 GitHub Desktop 看到的 Summary，格式「LowTempAnalysis vX.Y.Z：重點」。
+- **真實量測資料不進 repo**：自我測試只用程式產生的合成資料（`selftest.make_db`）。
+- 設定檔、token、密碼、簽章私鑰存在 `%LOCALAPPDATA%`（Mac：`~/Library/Application Support`），
+  不放在程式資料夾、不寫進程式碼；表格網址、儀器 IP 也不寫死。
+- 任何要花錢的東西先問使用者，以免費的做法為主。
+
+## 發佈流程（維持 pending 流程）
+
+```
+Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windows 3.13、Mac 3.12、Windows 3.9 量測電腦）
+→ 使用者雙擊 D:\LowTempAnalysis\收更新.bat（發佈前檢查 → 自我測試 → 用本機私鑰簽章）→ 發佈到 main
+```
+
+- 推之前先 `git fetch`，接在最新的 `origin/main` 後面（main 上會多出「vX 簽章」commit）。
+- main 已經是「vX 簽章」→ 新的修改用下一個版本號：`updater.push_history(rel)`，release.json 開新的 notes、日期。
+- 不要直接推 main、不要在 GitHub 上按 Merge；簽章私鑰永遠不上 GitHub。
+- 推到 pending 後提醒使用者雙擊 `D:\LowTempAnalysis\收更新.bat`。
+
+## 發佈前檢查（`lta/release_check.py`，收更新.bat、publish.bat 都會跑；任何一項沒過就停止並說明原因）
+
+1. 這次要發佈的 commit 作者 email 是 GitHub 的 noreply 地址（收更新自己做的簽章 commit 也一律用 noreply）
+2. `CLAUDE.md`、`AGENTS.md`、`docs/README.md`、`docs/data-format.md` 都在
+3. 要發佈的檔案裡沒有 `.db`、token / 私鑰格式的字串、寫死的 IP（127.0.0.1 除外）、Google Sheet 網址
+4. 本機沒有還沒推上 GitHub 的版本
+5. 自我測試全部通過
+
+## 資料約定（這一輪起所有軟體遵守）
+
+- 結果檔 `*.mtres.json`（格式 `magic-sample-result`）**schema 2**，含 provenance：
+  `qcodes_guid`、`db_path`、`run_id`、`params`（完整分析參數）、`app`、`app_version`、`user`。舊的 schema 1 要讀得到。
+  欄位說明：`docs/data-format.md`；程式：`lta/core/results.py`。
+- 使用者身分：所有軟體共用 `%LOCALAPPDATA%\Yeep\identity.json`，內容 `{"name": "顯示名稱"}`；
+  不存在時才請使用者設定，已存在就直接讀（`lta/core/identity.py`），只改 `name`、其他欄位原封不動。
+- 軟體互相呼叫的網址格式 `yeep://<軟體>/<動作>?參數`，例如
+  `yeep://lta/open?db=<編碼後路徑>&run=153&guid=<GUID>`。這一輪只先定格式；LowTempAnalysis 先做命令列開啟：
+  `LowTempAnalysis --db "<路徑>" --run 153`、`--guid <GUID>`（`lta/core/openrun.py`）。
+
+## 程式規則
+
+- 讀寫文字檔一定寫 `encoding="utf-8"`（繁體中文 Windows 預設 cp950）。
+- Tk 只能在主執行緒碰：背景工作的結果用 `self._queue.put(...)` 回到主執行緒再更新畫面。
+- 要能在 **Python 3.9**（量測電腦 qcodes 0.38.1）執行：每個檔案開頭 `from __future__ import annotations`，
+  不用 `match`、`zip(strict=)`、`tomllib`（要有 tomli 備援）、numpy 2 才有的函式（`np.trapezoid` 要有備援）。
+- 新功能要有測試：數值放 `selftest.py` 的 `check_*`，介面流程放 GUI 自我測試（雲端會實際開視窗）。
+- 新按鈕要有 `Tooltip`；新的一鍵動作加進 `helptext.ACTIONS` 與 `gui/guide.py`（Ctrl+K 搜尋得到）。
+- 改了功能要更新 `release.json` 的 notes，必要時更新 `README.md`、說明卡片。
+- AI 連線（MCP）權限：擁有者的電腦可以讀和改（走可以復原的介面路徑）；其他使用者只能看；發佈只有擁有者。
+
+## 常用指令
+
+```
+python -m lta selftest                      # 全部自我測試（含開視窗）
+python -c "import sys; sys.path.insert(0,'.'); from lta import selftest as S; S.main(gui=False)"   # 不開視窗
+python -m lta screenshot shots/1366x768_125 --size 1366x768 --scale 1.25   # 截圖檢查排版
+python -m lta app --db "檔案.db" --run 153  # 開啟並直接選 run
+```
+
+更多：`docs/README.md`（架構、資料夾、測試、發佈）、`擴充指南.md`（加新分析功能）、`發佈與更新.md`（收更新與自動更新）。

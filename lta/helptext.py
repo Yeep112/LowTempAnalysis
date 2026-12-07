@@ -597,6 +597,9 @@ ACTIONS = [
     ("〰 lock-in 的電流是交流振幅（I_ac）嗎？重新選", "lock-in 量、電流只從 0 往正掃時會在圖上方問一次（交流振幅 → 標成 I_ac；"
      "直流偏壓 + 交流 → 當作 dV/dI）；選錯了按這裡，下次畫圖會再問",
      "lock-in 交流 振幅 I_ac V_ac 直流 偏壓 dV/dI 電流軸 重新選", "iac_ask"),
+    ("📄 結果檔（存圖 / CSV 時順便存 .mtres.json）", "存好圖或 CSV 後會問要不要順便存一份結果檔、存在哪："
+     "記下資料庫、run、GUID、完整分析參數和結果，Magic Tool 等軟體可以讀。這裡可以改成每次自動存或不存",
+     "結果檔 mtres json provenance GUID 樣品 存圖 CSV 紀錄 Magic Tool 使用者 identity", "result_file"),
     ("🙈 恢復隱藏的選項（扣背景、二極體 ΔIc、Fraunhofer 擬合…）", "在參數上按右鍵 →「隱藏這個選項」可以把不準、用不到的選項藏起來"
      "（所有分析頁一起、當作沒勾）；按這裡全部恢復顯示，也可以點參數區最下面的「🙈 已隱藏…」",
      "隱藏 恢復 選項 參數 扣背景 背景 R·I 不準 移除 hide 顯示 二極體 ΔIc Fraunhofer 擬合 門檻檢查 比較 背景電阻", "hidden_params"),

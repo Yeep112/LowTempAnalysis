@@ -178,9 +178,10 @@ class _Cancelled(Exception):
 class App:
     UPDATE_INTERVAL_MS = 30 * 60 * 1000      # 執行中每 30 分鐘檢查一次新版本
 
-    def __init__(self, root, db_path=None, restore=None):
+    def __init__(self, root, db_path=None, restore=None, open_run=None, open_problem=""):
         self.root = root
         self._dead = False
+        self._open_req = dict(run=open_run, problem=open_problem, path=db_path) if (open_run or open_problem) else None
         self.settings = load_settings()
         self.analyses = load_analyses()
         self.db = None
@@ -3490,6 +3491,47 @@ class App:
             self._restore_view()
         if cache is None:
             self._ensure_nonempty_kind()
+        if cache is None and self._open_req:
+            self.root.after(50, self._apply_open_request)
+
+    def _apply_open_request(self):
+        """命令列 --run / --guid：資料庫開好之後直接選那個 run；找不到就在狀態列說明（不當掉）。"""
+        req, self._open_req = self._open_req, None
+        if not req or self.db is None:
+            return
+        if req.get("problem"):
+            self.status(f"⚠ 啟動參數：{req['problem']}", "error")
+            return
+        rid = req.get("run")
+        if rid is None:
+            return
+        ids = [r.run_id for r in self.all_runs]
+        if rid not in ids:
+            rng = f"（這個資料庫有 run {min(ids)}–{max(ids)}）" if ids else "（這個資料庫沒有任何 run）"
+            self.status(f"⚠ {self.db.name} 裡沒有 run {rid}{rng}", "error")
+            return
+        try:
+            self.select_run_ids([rid])
+            self.status(f"已開啟 {self.db.name} 的 run {rid}", "ok")
+        except Exception as e:
+            self.status(f"⚠ 選不到 run {rid}：{e}", "error")
+
+    def select_run_ids(self, ids):
+        """切到這幾筆 run 的量測方式、種類並選取（篩選把它藏起來時先清掉篩選）。"""
+        infos = [self.db.info(r) for r in ids]
+        first = infos[0]
+        self.probe_bar.select(first.probe)
+        self.kind_bar.select("1D" if not first.is_2d else f"2D:{first.condition}")
+        shown = set(self.tree.get_children())
+        if any(str(r) not in shown for r in ids):
+            self.filter_var.set("")
+            shown = set(self.tree.get_children())
+        missing = [str(r) for r in ids if str(r) not in shown]
+        if missing:
+            raise ValueError(f"清單裡找不到 run {', '.join(missing)}（可能量測方式或種類不同，請分開選）")
+        self.tree.selection_set([str(r) for r in ids])
+        self.tree.see(str(ids[0]))
+        self._on_select()
 
     def _preload(self):
         """背景掃過每一筆 run：算範圍（掃描方向）、縮圖；記憶體快取還有空間才留在記憶體。
@@ -9101,6 +9143,7 @@ class App:
     def _save_with(self, keep, titles=True, suptitle="", path=None):
         """keep：要存的子圖編號（None = 畫面上看得到的）；titles=False 把圖上的標題拿掉；suptitle：加一個大標題。"""
         from . import panels as PN
+        asked = path is None                        # 使用者自己選位置存的才問要不要存結果檔（AI、程式存圖不問）
         if path is None:
             name = self._default_name()
             if keep is not None and len(keep) == 1:
@@ -9140,6 +9183,8 @@ class App:
         self.canvas.draw_idle()
         part = "" if keep is None else f"，存了第 {'、'.join(str(int(k) + 1) for k in sorted(keep))} 張"
         self.status(f"已存圖（{how}{part}）：{path}" + (f"　{used_note}" if used_note else ""), "ok")
+        if asked:
+            self.offer_result_file({"figure": path})
         return path
 
     def open_save_panels(self):
@@ -9878,6 +9923,15 @@ class App:
                             "畫面上自己縮放過就用現在看到的）",
                  bg=T.CARD, fg=T.FAINT, font=T.font(9), wraplength=T.px(460), justify="left").grid(
             row=8, column=0, columnspan=5, sticky="w", padx=(18, 0))
+        tk.Label(body, text="存圖 / CSV 時的結果檔", bg=T.CARD, fg=T.TEXT).grid(row=9, column=0, columnspan=2,
+                                                                         sticky="w", pady=(8, 0))
+        rf_var = tk.StringVar(value=self.RESULT_MODES[("ask", "auto", "off").index(self._result_mode())])
+        rf_box = ttk.Combobox(body, textvariable=rf_var, values=self.RESULT_MODES, state="readonly", width=18)
+        rf_box.grid(row=9, column=2, columnspan=3, sticky="w", pady=(8, 0))
+        Tooltip(rf_box, "結果檔（.mtres.json）記下資料庫、run、GUID、分析參數和結果，Magic Tool 等軟體可以讀")
+        tk.Label(body, text="（每次詢問：存好圖 / CSV 後問要不要存、存在哪；自動：直接存在圖旁邊）",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(9), wraplength=T.px(460), justify="left").grid(
+            row=10, column=0, columnspan=5, sticky="w", padx=(18, 0))
 
         def apply(save=False):
             try:
@@ -9889,6 +9943,9 @@ class App:
                 return
             self._set_export(mode=mode.get(), w_cm=w, h_cm=h, font=font_var.get())
             self.gui_settings["save_ranges"] = bool(rem_var.get())
+            rf = rf_var.get()
+            if rf in self.RESULT_MODES:
+                self.gui_settings["result_file"] = ("ask", "auto", "off")[self.RESULT_MODES.index(rf)]
             try:
                 ST.save_settings(self.gui_settings)
             except Exception:
@@ -9931,6 +9988,151 @@ class App:
                 w.writerows(rows)
         if targets:
             self.status("已匯出：" + "、".join(os.path.basename(t[0]) for t in targets), "ok")
+            self.offer_result_file({"csv" if len(targets) == 1 else f"csv_{k + 1}": t[0]
+                                    for k, t in enumerate(targets)})
+
+    # ---------------------------------------------------------------- 結果檔（*.mtres.json，schema 2）
+    RESULT_MODES = ("每次詢問", "自動存到同一個資料夾", "不存")
+
+    def _result_mode(self):
+        m = self.gui_settings.get("result_file", "ask")
+        return m if m in ("ask", "auto", "off") else "ask"
+
+    def _result_data(self, files):
+        """目前這張圖的結果檔內容：資料庫、run、GUID、完整參數、結果卡片、存的檔案。"""
+        from ..core import results as RS, identity as ID
+        from .. import __version__
+        a = self.current[self.category]
+        items = list(getattr(self, "last_items", None) or [])
+        runs = []
+        for it in items:
+            info = getattr(it, "info", None)
+            runs.append((it.run_id, getattr(info, "guid", "") or ""))
+        db_path = self.db.path if self.db else ""
+        try:
+            params = self._params()
+        except Exception:
+            params = {}
+        res = self.result
+        return RS.build(a.name, self.category, runs, db_path, params,
+                        cards=list(getattr(res, "cards", None) or []), text=getattr(res, "text", "") or "",
+                        files=files, user=ID.name(), app_version=__version__)
+
+    def _result_name(self):
+        from ..core import results as RS
+        items = list(getattr(self, "last_items", None) or [])
+        exp = getattr(getattr(items[0], "info", None), "exp_name", "") if items else ""
+        return RS.default_name([(it.run_id, "") for it in items], self.current[self.category].name, exp)
+
+    def write_result_file(self, folder, files):
+        """把結果檔寫到 folder，回傳路徑（失敗丟出例外）。"""
+        from ..core import results as RS
+        path = RS.write(folder, self._result_data(files), self._result_name())
+        self.gui_settings["result_dir"] = folder
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        return path
+
+    def offer_result_file(self, files, mode=None):
+        """存圖 / CSV 之後：問要不要順便存結果檔、存在哪（存圖設定可以改成自動存或不存）。回傳小視窗（測試用）。"""
+        if self.result is None or not getattr(self, "last_items", None) or not files:
+            return None
+        mode = mode or self._result_mode()
+        same = os.path.dirname(next(iter(files.values())))
+        if mode == "off":
+            return None
+        if mode == "auto":
+            try:
+                p = self.write_result_file(same, files)
+                self.status(f"已存圖並存結果檔：{os.path.basename(p)}", "ok")
+            except Exception as e:
+                self.status(f"結果檔沒有存成功：{e}", "error")
+            return None
+        return self._result_dialog(files, same)
+
+    def _result_dialog(self, files, same):
+        from ..core import identity as ID
+        win = tk.Toplevel(self.root)
+        win.title("也存一份結果檔？")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        _sf = scroll_dialog(win, bg=T.CARD)
+        dlg = _sf.body
+        tk.Label(dlg, text="結果檔（.mtres.json）記下這個結果是怎麼來的：資料庫、run、GUID、完整的分析參數和結果，"
+                           "之後 Magic Tool 等軟體可以讀進樣品紀錄。",
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=T.px(440)).pack(
+            anchor="w", padx=12, pady=(10, 6))
+        tk.Label(dlg, text=f"檔名：{self._result_name()}", bg=T.CARD, fg=T.TEXT, font=T.font(9),
+                 justify="left", wraplength=T.px(440)).pack(anchor="w", padx=12)
+        uf = tk.Frame(dlg, bg=T.CARD)
+        uf.pack(fill="x", padx=12, pady=(6, 0))
+        tk.Label(uf, text="使用者", bg=T.CARD, fg=T.TEXT, font=T.font(9)).pack(side="left")
+        user_var = tk.StringVar(value=ID.name())
+        ue = ttk.Entry(uf, textvariable=user_var, width=22)
+        ue.pack(side="left", padx=6)
+        Tooltip(ue, "所有 Yeep 軟體共用的顯示名稱（存在 %LOCALAPPDATA%\\Yeep\\identity.json）；"
+                    "結果檔的 user 欄位用這個")
+        tk.Label(uf, text="" if ID.exists() else "（第一次使用：輸入你的名字，之後所有軟體共用）",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left")
+        last = self.gui_settings.get("result_dir")
+        other0 = last if last and os.path.isdir(last) else same
+        state = {"done": False}
+
+        def save_user():
+            n = (user_var.get() or "").strip() if isinstance(user_var.get(), str) else ""
+            if n and n != ID.name():
+                try:
+                    ID.save_name(n)
+                except Exception as e:
+                    self.status(f"使用者名稱沒有存成功：{e}", "error")
+
+        def choose(how, folder=None):
+            if state["done"]:
+                return None
+            if how == "skip":
+                state["done"] = True
+                win.destroy()
+                self.status("這次沒有存結果檔（存圖設定可以改成每次自動存或不再詢問）", "info")
+                return None
+            if how == "other" and folder is None:
+                folder = filedialog.askdirectory(parent=win, title="結果檔存在哪個資料夾", initialdir=other0)
+                if not folder:
+                    return None
+            folder = folder or same
+            save_user()
+            try:
+                p = self.write_result_file(folder, files)
+            except Exception as e:
+                messagebox.showerror("結果檔", f"結果檔沒有存成功：{e}", parent=win)
+                return None
+            state["done"] = True
+            win.destroy()
+            self.status(f"已存結果檔：{p}", "ok")
+            return p
+        bf = tk.Frame(dlg, bg=T.CARD)
+        bf.pack(fill="x", padx=12, pady=(10, 4))
+        b1 = ttk.Button(bf, text="存到同一個資料夾", style="Accent.TButton", command=lambda: choose("same"))
+        b1.pack(side="left")
+        Tooltip(b1, f"存在剛剛存的圖 / CSV 旁邊：{same}")
+        b2 = ttk.Button(bf, text="選其他資料夾…", style="Ghost.TButton", command=lambda: choose("other"))
+        b2.pack(side="left", padx=6)
+        Tooltip(b2, "例如存到樣品資料夾；會記住這次選的資料夾")
+        b3 = ttk.Button(bf, text="這次不存", style="Ghost.TButton", command=lambda: choose("skip"))
+        b3.pack(side="right")
+        Tooltip(b3, "不存結果檔（圖 / CSV 已經存好了）")
+        tk.Label(dlg, text="不想每次都問：⚙ 存圖設定 →「存圖 / CSV 時的結果檔」改成自動存或不存",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left", wraplength=T.px(440)).pack(
+            anchor="w", padx=12, pady=(2, 10))
+        win.protocol("WM_DELETE_WINDOW", lambda: choose("skip"))
+        win._choose = choose
+        _sf.fit()
+        self._result_dlg = win
+        return win
 
     def pop_out(self):
         """目前的圖在新視窗再畫一次，方便並排比較。"""

@@ -1,0 +1,67 @@
+# LowTempAnalysis 開發說明
+
+給要修改程式的人（以及 AI 工具）看的：架構、資料夾、怎麼測試、怎麼發佈。
+一般使用方式請看根目錄的 `README.md`；加新分析功能請看 `擴充指南.md`。
+
+## 架構
+
+```
+qcodes .db ──▶ core/db.py（QDB：唯讀、量測寫入中會自動重試）
+                 │  RunInfo（run_id、GUID、量測描述、掃描軸、量測值…）
+                 ▼
+         core/registry.py（Item、P 參數、@analysis 註冊）
+                 │
+     ┌───────────┴───────────┐
+analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回傳 Result（文字、卡片、匯出、互動）
+     └───────────┬───────────┘
+                 ▼
+          gui/app.py（介面）── 存圖 / CSV ──▶ core/results.py（*.mtres.json，schema 2）
+                 │                              core/identity.py（共用身分檔）
+                 ├── ai/（AI 連線：MCP，只聽 127.0.0.1）
+                 └── batch/（批次分析：jobs/*.toml）
+```
+
+- **讀資料**：`core/db.py` 直接讀 SQLite，不需要安裝 qcodes；以唯讀模式開啟，不會修改原始資料。
+  遇到 `database is locked`（量測程式正在寫入）會等 0.2、0.4、0.8、1.6 秒重試。
+- **量測模式**：`core/measurement.py` 判斷 給 I 量 V（4 點）或 給 V 量 I（2 點），功能名稱跟著改寫。
+- **分析功能**：`@analysis(...)` 註冊，參數用 `P(...)` 宣告，介面自動產生參數區、說明、Ctrl+K 搜尋。
+- **結果檔**：存圖或匯出 CSV 後，依「存圖設定」詢問／自動存一份 `*.mtres.json`（格式見 `docs/data-format.md`）。
+- **命令列開啟**：`core/openrun.py` 解析 `--db`、`--run`、`--guid`，`gui/launcher.py` 開啟後由 `App._apply_open_request` 選 run。
+
+## 資料夾
+
+| 位置 | 內容 |
+|---|---|
+| `lta/core/` | 資料層：讀 .db、量測模式、參數註冊、快取、結果檔、身分檔、命令列開啟 |
+| `lta/analysis1d/`、`lta/analysis2d/` | 分析功能（一個功能一個檔案；`_template.py` 是範本） |
+| `lta/gui/` | 分析介面（`app.py` 主視窗、`launcher.py` 啟動畫面、`guide.py` 說明與 Ctrl+K） |
+| `lta/batch/` | 批次分析（`jobs/*.toml` → 一次產生所有圖和 `index.html`） |
+| `lta/ai/` | AI 連線（MCP 伺服器、工具清單、權限） |
+| `lta/selftest.py` | 自我測試（合成資料 + 開視窗的 GUI 測試） |
+| `lta/updater.py`、`lta/signing.py`、`lta/release_check.py` | 收更新、簽章、發佈前檢查、自動更新 |
+| `.github/workflows/test.yml` | 雲端測試（推到 pending、main、ci-check 時執行） |
+| `%LOCALAPPDATA%\LowTempAnalysis\` | 每台電腦自己的設定（settings.toml、介面設定、簽章私鑰、log） |
+| `%LOCALAPPDATA%\Yeep\identity.json` | 所有 Yeep 軟體共用的使用者身分 |
+
+## 怎麼測試
+
+```
+python -m lta selftest            # 全部（含開視窗的 GUI 測試），約 1–3 分鐘
+python -c "import sys; sys.path.insert(0,'.'); from lta import selftest as S; S.main(gui=False)"
+python -m lta screenshot shots/1366x768_125 --size 1366x768 --scale 1.25   # 截圖檢查文字有沒有被切掉
+python -m lta perf --size 1366x768 --scale 1.25                            # 介面操作效能
+```
+
+- 只用合成資料：`selftest.make_db()` 產生 qcodes 0.38 格式的小資料庫（含 GUID）。
+- 雲端（GitHub Actions）跑四台：Windows 3.11（中文 cp950、用 bat 啟動）、Windows 3.13（含截圖、效能）、
+  Mac 3.12、Windows 3.9（量測電腦的版本，numpy 1.x）。
+
+## 怎麼發佈
+
+```
+Claude 推到 pending → 雲端測試全過 → 使用者雙擊 收更新.bat → 發佈前檢查 → 自我測試 → 簽章 → main
+```
+
+- 發佈前檢查的項目見 `CLAUDE.md`；沒過會列出原因、還原，不會上傳。
+- 同事的軟體只接受用擁有者私鑰簽章的版本（`release_manifest.json` + `.sig`）。
+- 詳細步驟（第一次設定、同事怎麼更新、出問題怎麼辦）：`發佈與更新.md`。

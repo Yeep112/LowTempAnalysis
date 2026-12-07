@@ -167,7 +167,24 @@ class Splash:
             pass
 
 
-def main(db_path=None):
+def _open_request(db_path, argv):
+    """啟動參數 → (db 路徑, 要選的 run, 問題說明)。--db / --run / --guid 見 core/openrun.py。"""
+    if argv is None:
+        return db_path, None, ""
+    from ..core import openrun
+    req = openrun.parse_args(argv)
+    root = None
+    if req.guid:
+        try:
+            from ..batch.runner import load_settings
+            root = load_settings().get("data_root")
+        except BaseException:                    # 設定檔讀不到（SystemExit）也照常開
+            root = None
+    return openrun.resolve(req, root)
+
+
+def main(db_path=None, argv=None):
+    db_path, open_run, open_problem = _open_request(db_path, argv)
     setup_environment()
     try:
         import tkinter as tk
@@ -200,7 +217,7 @@ def main(db_path=None):
         from .app import App, prepare
         prepare(root)
         splash.step("建立視窗…", 0.85)
-        app = App(root, db_path)
+        app = App(root, db_path, open_run=open_run, open_problem=open_problem)
         splash.step("完成", 1.0, run_callbacks=False)
         # 載入畫面至少停留一下，避免一閃而過
         remain = 0.6 - (time.time() - t0)

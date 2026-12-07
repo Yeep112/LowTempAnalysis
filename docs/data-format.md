@@ -1,0 +1,94 @@
+# 資料格式
+
+## 1. 結果檔 `*.mtres.json`（格式 `magic-sample-result`，schema 2）
+
+LowTempAnalysis 按「⬇ 存圖」或「CSV」時，可以順便存一份結果檔（每次詢問存在哪；
+「⚙ 存圖設定 → 存圖 / CSV 時的結果檔」可以改成自動存在圖旁邊或不存）。
+其他 Yeep 軟體（Magic Tool 的樣品紀錄等）讀寫同一個格式。程式：`lta/core/results.py`。
+
+```json
+{
+  "format": "magic-sample-result",
+  "schema": 2,
+  "created": "2026-12-07T10:45:12+08:00",
+  "provenance": {
+    "app": "LowTempAnalysis",
+    "app_version": "2.43.0",
+    "user": "顯示名稱",
+    "db_path": "D:\\data\\<使用者>\\<樣品編號>\\quad_002.db",
+    "run_id": 153,
+    "qcodes_guid": "aaaaaaaa-0000-0000-0000-000000000000",
+    "runs": [
+      {"run_id": 153, "qcodes_guid": "aaaaaaaa-0000-0000-0000-000000000000"},
+      {"run_id": 154, "qcodes_guid": "bbbbbbbb-0000-0000-0000-000000000000"}
+    ],
+    "params": {"ic_method": "電壓門檻 |V − V(0)|", "thr": 0.5, "shift": true}
+  },
+  "analysis": {"name": "切換電流 Ic vs B（磁場）", "category": "2D"},
+  "results": {
+    "cards": [{"label": "Ic+ 最大", "value": "1.28 mA"}, {"label": "ΔB", "value": "6.107 mT"}],
+    "text": "B₀ = 2.0000 mT（Ic+ max 1.28 mA，扣背景）\n…"
+  },
+  "files": {"figure": "IV_I+_17_run153_切換電流IcvsB.png", "csv": "…"}
+}
+```
+
+| 欄位 | 說明 |
+|---|---|
+| `format` | 固定 `magic-sample-result` |
+| `schema` | 2。讀到比自己新的 schema → 請使用者更新軟體 |
+| `created` | 建立時間（ISO 8601，含時區） |
+| `provenance.app`、`app_version` | 哪個軟體、哪一版算的 |
+| `provenance.user` | `identity.json` 的 `name`；沒設定是空字串 |
+| `provenance.db_path` | 原始資料的 `.db` 完整路徑（換電腦後可能不同，找資料以 GUID 為準） |
+| `provenance.run_id`、`qcodes_guid` | 主要（第一筆）run 的編號與 qcodes GUID |
+| `provenance.runs` | 全部用到的 run（多筆分析，例如疊圖） |
+| `provenance.params` | 完整的分析參數（介面上每一個參數的值；NaN 存成 null、陣列存成 list） |
+| `analysis.name`、`category` | 分析功能名稱、1D / 2D |
+| `results.cards` | 結果卡片上的數字（已含單位的文字） |
+| `results.text` | 文字結果（最多 2 萬字） |
+| `files` | 同時存的圖、CSV 檔名（只存檔名；和結果檔放同一個資料夾時用相對路徑找） |
+
+**schema 1**（舊格式，沒有 provenance）照樣讀得到：讀的時候補上空的 `provenance`
+（`run_id` = null、其他是空字串 / 空清單），其他欄位照原樣。
+
+**檔名**：`<量測描述>_run153_<分析功能>.mtres.json`（多筆：`run153-160`）；同名時加 ` (2)`、` (3)`，不會蓋掉舊檔。
+
+## 2. 共用身分檔 `identity.json`
+
+| 系統 | 位置 |
+|---|---|
+| Windows | `%LOCALAPPDATA%\Yeep\identity.json` |
+| Mac | `~/Library/Application Support/Yeep/identity.json` |
+| Linux | `~/.local/share/Yeep/identity.json` |
+
+內容 `{"name": "顯示名稱"}`。已存在就直接讀；不存在時，LowTempAnalysis 在第一次存結果檔時請使用者輸入。
+只改 `name`，其他軟體加的欄位原封不動。測試時可以用環境變數 `YEEP_IDENTITY` 指定別的檔案。
+
+## 3. qcodes `.db` 的相容性（qcodes 0.38）
+
+LowTempAnalysis 直接用 SQLite 讀，不需要安裝 qcodes，以唯讀模式開啟、不修改檔案。用到的表格與欄位：
+
+| 表格 | 欄位 |
+|---|---|
+| `experiments` | `exp_id`、`name`（量測種類，例如 `IV`、`IV vs By`）、`sample_name`（描述，溫度、接點在這裡） |
+| `runs` | `run_id`、`exp_id`、`result_table_name`、`run_timestamp`、`completed_timestamp`、`parameters`、`run_description`（版本 3 的 interdependencies：單位、depends_on）、`guid` |
+| `results-<run>-<n>` | 每個參數一欄；量測值空白的列會丟掉（和 `get_parameter_data` 一樣） |
+
+- 很舊的資料庫沒有 `guid` 欄：照樣讀，GUID 是空字串（結果檔的 `qcodes_guid` 也是空的）。
+- qcodes 0.38 另外有的欄位（`snapshot`、`captured_run_id`、`captured_counter`、`parent_datasets`）不影響讀取。
+- 量測進行中被寫入鎖住（`database is locked`）：自動重試約 3 秒；還是不行就提示稍後按「重新整理」。
+- 目前量測沒有記錄 `set_shapes`（qcodes_shape 是 None）：2D 的網格由掃描軸的值自己推出來（`measurement.reshape_grid`）。
+
+## 4. 命令列開啟
+
+```
+LowTempAnalysis.pyw --db "D:\data\王小明\TaS2_01\quad_002.db" --run 153
+LowTempAnalysis.pyw --db "D:\data" --guid <GUID>     # --db 給資料夾：在裡面（含子資料夾）的 .db 找
+LowTempAnalysis.pyw --guid <GUID>                    # 沒給 --db：在 ⚙ 設定的資料夾（data_root）找
+run_analysis.bat --db "…\quad_002.db" --run 153       # 一樣的參數
+python -m lta app --db "…\quad_002.db" --run 153
+```
+
+找不到檔案、run 或 GUID 時照常開軟體，狀態列說明哪裡不對，不會當掉。
+之後軟體互相呼叫的網址 `yeep://lta/open?db=<編碼後路徑>&run=153&guid=<GUID>` 會轉成上面的參數（這一輪只定格式）。

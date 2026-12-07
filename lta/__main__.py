@@ -2,6 +2,7 @@
 
   python -m lta gui [db]             開啟分析介面（1D / 2D）
   python -m lta app [db]             以軟體模式開啟（載入畫面 → 分析介面）
+  python -m lta app --db 檔案.db --run 153     開啟並直接選 run 153（或 --guid <GUID>；--db 也可以給資料夾）
   python -m lta install / uninstall  安裝 / 移除 開始功能表與桌面捷徑
   python -m lta catalog              更新資料總表（掃描 data_root 下所有 .db）
   python -m lta list [db]            列出 db 裡所有 run（不給 db = 最新的 db）
@@ -24,7 +25,7 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "mcp":
 # 軟體模式（開始功能表 / 桌面捷徑）：先出現載入畫面，再載入其他東西
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in ("app", "gui"):
     from .gui.launcher import main as _launch
-    sys.exit(_launch(sys.argv[2].strip('"') if len(sys.argv) > 2 else None))
+    sys.exit(_launch(argv=sys.argv[2:]))
 
 import argparse
 import glob

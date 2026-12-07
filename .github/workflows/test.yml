@@ -23,21 +23,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）", os: windows-latest, python: "3.11", bat: true }
-          - { name: "Windows · Python 3.13", os: windows-latest, python: "3.13", bat: false }
-          - { name: "Mac · Python 3.12", os: macos-latest, python: "3.12", bat: false }
+          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
+          - { name: "Windows · Python 3.13", os: windows-latest, python: "3.13", bat: false, shots: true, pkgs: "numpy scipy matplotlib openpyxl" }
+          - { name: "Mac · Python 3.12", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
+          # 量測電腦：qcodes 0.38.1 + Python 3.9（套件也用那時候的版本：numpy 1.x）
+          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x）", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib<3.9\" openpyxl" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
       - name: 安裝套件
-        run: python -m pip install --quiet numpy scipy matplotlib openpyxl
+        run: python -m pip install --quiet ${{ matrix.pkgs }}
       - name: 自我測試（含軟體視窗）
         if: ${{ !matrix.bat }}
         run: python -m lta selftest
       - name: 介面截圖（檢查文字有沒有被切掉）
-        if: ${{ runner.os == 'Windows' && !matrix.bat }}
+        if: ${{ matrix.shots }}
         shell: pwsh
         run: |
           try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "無法改解析度：$_" }
@@ -45,11 +47,11 @@ jobs:
           python -m lta screenshot shots/1920x1050 --size 1920x1050 --print-b64
           python -m lta screenshot shots/1366x768_125 --size 1366x768 --scale 1.25 --print-b64
       - name: 介面操作效能（模擬操作、找卡頓；只是量測，不影響結果）
-        if: ${{ !matrix.bat }}
+        if: ${{ matrix.shots }}
         continue-on-error: true
         run: python -m lta perf --size 1366x768 --scale 1.25
       - name: 上傳截圖
-        if: ${{ always() && runner.os == 'Windows' && !matrix.bat }}
+        if: ${{ always() && matrix.shots }}
         uses: actions/upload-artifact@v4
         with:
           name: screenshots

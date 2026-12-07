@@ -81,6 +81,7 @@ class RunInfo:
     ndim: int = 1
     ranges: dict | None = None      # 掃描軸 -> (最小, 最大)；None = 還沒讀（背景讀完資料後才有，見 compute_ranges）
     db_path: str = ""               # 這筆資料所在的 .db（找旁邊的接線表用）
+    guid: str = ""                  # qcodes 的 run GUID（跨資料庫唯一；結果檔的 provenance 用）
 
     @property
     def mode_short(self):
@@ -278,6 +279,28 @@ class Dataset:
                 V[:used].reshape(NB, NI))
 
 
+LOCK_RETRY_S = (0.2, 0.4, 0.8, 1.6)      # 「database is locked」：量測程式正在寫入時，短暫等一下再讀
+
+
+def is_locked_error(e):
+    """量測進行中常見的暫時錯誤（寫入中被鎖住），等一下就好。"""
+    msg = str(e).lower()
+    return isinstance(e, sqlite3.OperationalError) and ("locked" in msg or "busy" in msg)
+
+
+def with_lock_retry(fn, waits=LOCK_RETRY_S, sleep=None):
+    """執行 fn()；遇到 database is locked 就等 0.2、0.4、0.8、1.6 秒重試（共約 3 秒），其他錯誤直接丟出。"""
+    import time as _t
+    sleep = sleep or _t.sleep
+    for w in (*waits, None):
+        try:
+            return fn()
+        except sqlite3.OperationalError as e:
+            if w is None or not is_locked_error(e):
+                raise
+            sleep(w)
+
+
 def _parse_description(text):
     """run_description（JSON）→ (units, depends_on)"""
     units, deps = {}, {}
@@ -308,7 +331,9 @@ class QDB:
             con = sqlite3.connect(uri, uri=True)
             con.execute("select 1 from runs limit 1")
             return con
-        except sqlite3.Error:
+        except sqlite3.Error as e:
+            if is_locked_error(e):                  # 寫入中：交給 with_lock_retry 等一下再試
+                raise
             return sqlite3.connect(self.path)
 
     @property
@@ -322,28 +347,10 @@ class QDB:
     def runs(self, refresh: bool = False) -> list[RunInfo]:
         if self._runs is not None and not refresh:
             return self._runs
-        con = self._connect()
-        try:
-            rows = con.execute(
-                """select r.run_id, r.exp_id, e.name, e.sample_name,
-                          r.result_table_name, r.result_counter,
-                          r.run_timestamp, r.completed_timestamp, r.parameters,
-                          r.run_description
-                   from runs r left join experiments e on r.exp_id = e.exp_id
-                   order by r.run_id"""
-            ).fetchall()
-            counts = {}
-            for row in rows:          # 每個 run 的資料點數（result_counter 不是點數）
-                table = row[4]
-                try:
-                    counts[table] = con.execute(f'select count(*) from "{table}"').fetchone()[0]
-                except sqlite3.Error:
-                    counts[table] = 0
-        finally:
-            con.close()
+        rows, counts = with_lock_retry(self._read_runs)
         out = []
         for (run_id, exp_id, exp_name, sample, table, counter,
-             t0, t1, params, desc_text) in rows:
+             t0, t1, params, desc_text, guid) in rows:
             params_list = [p for p in (params or "").split(",") if p]
             # qcodes: load_or_create_experiment(name, sample_name)
             #   name        → 'IV'、'IV vs By'（量測種類）
@@ -381,10 +388,43 @@ class QDB:
                 sweep=parsed["sweep"], field_axis=field_axis,
                 is_2d=len(setpoints) >= 2, table=table or "",
                 setpoints=setpoints, measured=measured, units=units, mode=mode,
-                ndim=max(len(setpoints), 1), db_path=self.path,
+                ndim=max(len(setpoints), 1), db_path=self.path, guid=str(guid or ""),
             ))
         self._runs = out
         return out
+
+    def _read_runs(self):
+        con = self._connect()
+        try:
+            cols = {c[1] for c in con.execute("pragma table_info(runs)")}
+            guid = "r.guid" if "guid" in cols else "''"           # 很舊的 qcodes 沒有 guid 欄
+            rows = con.execute(
+                f"""select r.run_id, r.exp_id, e.name, e.sample_name,
+                          r.result_table_name, r.result_counter,
+                          r.run_timestamp, r.completed_timestamp, r.parameters,
+                          r.run_description, {guid}
+                   from runs r left join experiments e on r.exp_id = e.exp_id
+                   order by r.run_id"""
+            ).fetchall()
+            counts = {}
+            for row in rows:          # 每個 run 的資料點數（result_counter 不是點數）
+                table = row[4]
+                try:
+                    counts[table] = con.execute(f'select count(*) from "{table}"').fetchone()[0]
+                except sqlite3.OperationalError as e:
+                    if is_locked_error(e):
+                        raise                        # 寫入中：整個重讀，不要把點數記成 0
+                    counts[table] = 0
+                except sqlite3.Error:
+                    counts[table] = 0
+            return rows, counts
+        finally:
+            con.close()
+
+    def run_by_guid(self, guid: str):
+        """用 qcodes GUID 找 run；找不到回傳 None。"""
+        g = str(guid or "").strip().lower()
+        return next((r for r in self.runs() if g and r.guid.lower() == g), None)
 
     def info(self, run_id: int) -> RunInfo:
         for r in self.runs():
@@ -394,19 +434,23 @@ class QDB:
 
     def load(self, run_id: int) -> Dataset:
         info = self.info(run_id)
-        con = self._connect()
-        try:
-            desc_text = con.execute(
-                "select run_description from runs where run_id=?", (int(run_id),)
-            ).fetchone()[0]
-            cols = [c[1] for c in con.execute(f'pragma table_info("{info.table}")')]
-            cols = [c for c in cols if c != "id"]
-            rows = con.execute(
-                f'select {", ".join(chr(34) + c + chr(34) for c in cols)} '
-                f'from "{info.table}" order by id'
-            ).fetchall()
-        finally:
-            con.close()
+
+        def read():
+            con = self._connect()
+            try:
+                desc_text = con.execute(
+                    "select run_description from runs where run_id=?", (int(run_id),)
+                ).fetchone()[0]
+                cols = [c[1] for c in con.execute(f'pragma table_info("{info.table}")')]
+                cols = [c for c in cols if c != "id"]
+                rows = con.execute(
+                    f'select {", ".join(chr(34) + c + chr(34) for c in cols)} '
+                    f'from "{info.table}" order by id'
+                ).fetchall()
+                return desc_text, cols, rows
+            finally:
+                con.close()
+        desc_text, cols, rows = with_lock_retry(read)
 
         units, labels, deps = {}, {}, {}
         try:

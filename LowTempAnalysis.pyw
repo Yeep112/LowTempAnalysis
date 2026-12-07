@@ -9,4 +9,4 @@ if ROOT not in sys.path:
 
 from lta.gui.launcher import main  # noqa: E402
 
-main(sys.argv[1] if len(sys.argv) > 1 else None)
+main(argv=sys.argv[1:])            # 也可以：LowTempAnalysis.pyw --db "檔案.db" --run 153（或 --guid <GUID>）

@@ -21,6 +21,8 @@ LowTempAnalysis\
 ├─ 發佈與更新.md          ← 透過 GitHub 發佈新版、讓其他人自動更新
 ├─ settings.toml         ← 這台電腦的設定（第一次開啟時由 settings.example.toml 自動建立）
 ├─ 擴充指南.md            ← 之後要加功能、新量測方式時看這份
+├─ CLAUDE.md、AGENTS.md  ← 給 AI 工具的專案規則（兩份內容相同）
+├─ docs\                 ← 開發說明（README.md）、資料格式（data-format.md）
 ├─ jobs\                 ← 批次分析設定檔（每個樣品一個）
 ├─ lta\                  ← 程式本體（Python 原始檔，可以直接改）
 │   ├─ core\             資料層：讀 .db、量測模式（I→V、V→I）
@@ -51,6 +53,15 @@ LowTempAnalysis\
 | `LowTempAnalysis.pyw` | 直接開啟軟體（不會有黑色視窗）。工作列釘選的圖示執行的就是它 |
 
 需要的 Python 套件：numpy、scipy、matplotlib、tkinter（Anaconda 都內建）。啟動檔會自動尋找電腦上的 Python（Anaconda、Miniconda、python.org…）並檢查套件；找不到時會說明原因，並可以自動安裝。
+
+**直接開某一個 run**：`run_analysis.bat --db "檔案.db" --run 153`（或 `--guid <GUID>`；`--db` 給資料夾就在裡面找）。
+找不到時照常開軟體，狀態列說明原因。
+
+**結果檔**：存圖或 CSV 之後會問要不要順便存一份 `.mtres.json`（資料庫、run、GUID、完整參數、結果），存在哪由你選；
+⚙ 存圖設定可以改成自動存或不存。格式見 `docs/data-format.md`。使用者名稱存在所有自製軟體共用的
+`%LOCALAPPDATA%\Yeep\identity.json`。
+
+**給開發者 / AI 工具**：`CLAUDE.md`、`AGENTS.md`（規則）、`docs/README.md`（架構、測試、發佈）。
 
 **自動更新**：軟體開啟時會到 GitHub 檢查新版本，有的話跳出提示，按「是」就自動更新並重新開啟（設定與資料不會被覆蓋）。發佈方式請看 **`發佈與更新.md`**。
 

@@ -434,10 +434,29 @@ def _git_runner(git, root, log):
 
 
 def _identity(run, rel):
-    if run("config", "user.email", check=False, quiet=True).returncode != 0:
-        owner = (rel.get("repo") or "user/x").split("/")[0]
-        return ("-c", f"user.name={owner}", "-c", f"user.email={owner}@users.noreply.github.com")
-    return ()
+    """收更新 / 發佈時自己做的 commit（簽章…）一律用 GitHub 的 noreply email：公開 repo 不露出真的 email。"""
+    from .release_check import is_noreply
+    email = (run("config", "user.email", check=False, quiet=True).stdout or "").strip()
+    if email and is_noreply(email):
+        return ()
+    owner = (rel.get("repo") or "user/x").split("/")[0]
+    name = (run("config", "user.name", check=False, quiet=True).stdout or "").strip() or owner
+    return ("-c", f"user.name={name}", "-c", f"user.email={owner}@users.noreply.github.com")
+
+
+def pre_release_check(run, root, log, base_ref=None, untracked=False):
+    """共用的發佈前檢查（release_check.py）；沒過回傳 False 並列出原因。"""
+    from . import release_check as RC
+    log("\n--- 發佈前檢查（noreply email、文件、沒有 .db / token / IP / Google Sheet 網址）---")
+    probs = RC.check(run, root, base_ref=base_ref, untracked=untracked)
+    if probs:
+        for p in probs[:20]:
+            log("  ✗ " + p)
+        if len(probs) > 20:
+            log(f"  …共 {len(probs)} 項")
+        return False
+    log("  ✓ 全部通過")
+    return True
 
 
 def ensure_signing_key(root, log=print):
@@ -668,6 +687,11 @@ def receive(log=print, ask=input, root=None, test=True):
     if run("merge", "--ff-only", f"origin/{branch}", check=False, quiet=True).returncode != 0:
         log(f"本機的 {branch} 和 GitHub 上的不一致（兩邊各有不同的修改）。請在 GitHub Desktop 按 Pull 處理後再試。")
         return False
+    ahead = run("rev-list", "--count", f"origin/{branch}..HEAD", check=False, quiet=True).stdout.strip()
+    if ahead not in ("", "0"):
+        log(f"\n本機的 {branch} 有 {ahead} 個還沒推上 GitHub 的版本，先停在這裡（避免一起發佈出去）。"
+            "→ 打開 GitHub Desktop 看一下：要保留就按 Push origin，不要了就告訴 Claude。")
+        return False
     n = run("rev-list", "--count", f"HEAD..origin/{pend}", quiet=True).stdout.strip()
     if n in ("", "0"):
         log("\n✓ 沒有待發佈的更新（pending 已經都發佈了）。")
@@ -708,6 +732,10 @@ def receive(log=print, ask=input, root=None, test=True):
         run("reset", "--hard", old, check=False, quiet=True)
         log(f"\n{reason}，已還原，main 沒有改變、也沒有上傳。")
 
+    if not pre_release_check(run, root, log, base_ref=old):
+        undo("發佈前檢查沒有通過")
+        log("把上面 ✗ 的項目貼給 Claude 就可以修正。")
+        return False
     if test:
         log("\n--- 自我測試（約 15–40 秒）---")
         if not run_selftest(root, log):
@@ -801,6 +829,9 @@ def publish(log=print, ask=input, root=None, test=True):
         if run("ls-files", "--error-unmatch", f, check=False, quiet=True).returncode == 0:
             run("rm", "--cached", "--quiet", f, check=False)
             log(f"停止上傳 {f}（檔案仍留在你的電腦）")
+    if not pre_release_check(run, root, log, base_ref=f"origin/{branch}", untracked=True):
+        log("沒有上傳。把上面 ✗ 的項目貼給 Claude 就可以修正。")
+        return False
 
     try:
         secret = ensure_signing_key(root, log)

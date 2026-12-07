@@ -69,6 +69,12 @@ def iv_curve(T, rng, n=1001):
     return I_uA * 1e-6, V
 
 
+def fake_guid(path, run_id):
+    """合成資料的 qcodes GUID（同一個檔名、同一個 run 每次都一樣；格式和 qcodes 一樣是 UUID）。"""
+    import uuid
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"lta-selftest/{os.path.basename(str(path))}/{int(run_id)}"))
+
+
 def make_db(path, seed=0):
     """產生一個 qcodes 格式的小資料庫（IV × 溫度、VI、IV vs By 色圖）。"""
     rng = np.random.default_rng(seed)
@@ -78,7 +84,9 @@ def make_db(path, seed=0):
                                   end_time INTEGER, run_counter INTEGER, format_string TEXT);
         create table runs (run_id INTEGER PRIMARY KEY, exp_id INTEGER, name TEXT, result_table_name TEXT,
                            result_counter INTEGER, run_timestamp INTEGER, completed_timestamp INTEGER,
-                           is_completed BOOL, parameters TEXT, guid TEXT, run_description TEXT);
+                           is_completed BOOL, parameters TEXT, guid TEXT, run_description TEXT,
+                           snapshot TEXT, captured_run_id INTEGER, captured_counter INTEGER,
+                           parent_datasets TEXT);   -- qcodes 0.38 的 runs 欄位
     """)
     t0 = time.time() - 86400
     run_id = 0
@@ -97,9 +105,10 @@ def make_db(path, seed=0):
         con.executemany(f'insert into "{table}" ({", ".join(chr(34) + c + chr(34) for c in columns)}) values '
                         f'({", ".join("?" * len(columns))})', [tuple(None if x is None else float(x) for x in row) for row in data])
         con.execute("insert into runs (run_id, exp_id, name, result_table_name, result_counter, run_timestamp, "
-                    "completed_timestamp, is_completed, parameters, run_description) values (?,?,?,?,?,?,?,1,?,?)",
+                    "completed_timestamp, is_completed, parameters, run_description, guid, captured_run_id, "
+                    "captured_counter) values (?,?,?,?,?,?,?,1,?,?,?,?,?)",
                     (run_id, run_id, "results", table, len(data), t0 + 60 * run_id, t0 + 60 * run_id + 30,
-                     ",".join(columns), json.dumps(desc)))
+                     ",".join(columns), json.dumps(desc), fake_guid(path, run_id), run_id, run_id))
         return run_id
 
     iv_spec = [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])]
@@ -246,7 +255,9 @@ def make_big_db(path, n_iv=60, n_pts=2001, n_maps=3, map_shape=(201, 401), seed=
                                   end_time INTEGER, run_counter INTEGER, format_string TEXT);
         create table runs (run_id INTEGER PRIMARY KEY, exp_id INTEGER, name TEXT, result_table_name TEXT,
                            result_counter INTEGER, run_timestamp INTEGER, completed_timestamp INTEGER,
-                           is_completed BOOL, parameters TEXT, guid TEXT, run_description TEXT);
+                           is_completed BOOL, parameters TEXT, guid TEXT, run_description TEXT,
+                           snapshot TEXT, captured_run_id INTEGER, captured_counter INTEGER,
+                           parent_datasets TEXT);   -- qcodes 0.38 的 runs 欄位
     """)
     t0 = time.time() - 86400
 
@@ -262,9 +273,10 @@ def make_big_db(path, n_iv=60, n_pts=2001, n_maps=3, map_shape=(201, 401), seed=
         con.executemany(f'insert into "{table}" ({", ".join(chr(34) + c + chr(34) for c in columns)}) values '
                         f'({", ".join("?" * len(columns))})', map(tuple, np.asarray(data, float).tolist()))
         con.execute("insert into runs (run_id, exp_id, name, result_table_name, result_counter, run_timestamp, "
-                    "completed_timestamp, is_completed, parameters, run_description) values (?,?,?,?,?,?,?,1,?,?)",
+                    "completed_timestamp, is_completed, parameters, run_description, guid, captured_run_id, "
+                    "captured_counter) values (?,?,?,?,?,?,?,1,?,?,?,?,?)",
                     (rid, rid, "results", table, len(data), t0 + 60 * rid, t0 + 60 * rid + 30,
-                     ",".join(columns), json.dumps(desc)))
+                     ",".join(columns), json.dumps(desc), fake_guid(path, rid), rid, rid))
     iv_spec = [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])]
     rid = 0
     for k in range(n_iv):
@@ -1165,6 +1177,140 @@ def check_bg_compare_R():
     return f"比較模式、背景 R(B)：跳動的那一列有標出來（共 {int(bad.sum())} 列）；Ic 很小的列也扣得準"
 
 
+def check_integration_prep(db_path):
+    """整合準備（v2.43）：qcodes 0.38 的 GUID、命令列 --db/--run/--guid、database is locked 重試、
+    共用身分檔 identity.json、結果檔 schema 2（舊的 schema 1 讀得到）、發佈前檢查。只用合成資料。"""
+    import shutil
+    import tempfile
+    import threading
+    from .core import identity as ID, openrun as OR, results as RS
+    from .core.db import QDB, with_lock_retry
+    from . import release_check as RC
+    tmp = tempfile.mkdtemp(prefix="lta_prep_")
+    old_env = os.environ.get(ID.ENV)
+    try:
+        # --- qcodes 0.38 .db：每個 run 都有 GUID，可以用 GUID 找 run
+        db = QDB(db_path)
+        runs = db.runs()
+        assert runs and all(r.guid == fake_guid(db_path, r.run_id) for r in runs), "GUID 沒讀到"
+        r2 = runs[1]
+        assert db.run_by_guid(r2.guid.upper()).run_id == r2.run_id and db.run_by_guid("nope") is None
+        # --- 命令列
+        p = OR.parse_args(["--db", db_path, "--run", str(r2.run_id)])
+        assert (p.db, p.run, p.problem) == (db_path, r2.run_id, "")
+        assert OR.parse_args([f"--run={r2.run_id}", f"--db={db_path}"]).run == r2.run_id
+        assert OR.parse_args([db_path]).db == db_path and OR.parse_args([db_path]).run is None   # 舊用法
+        assert "數字" in OR.parse_args(["--db", db_path, "--run", "abc"]).problem
+        assert "不認得" in OR.parse_args(["--bogus"]).problem
+        assert OR.resolve(OR.parse_args(["--db", db_path, "--run", "7"])) == (os.path.abspath(db_path), 7, "")
+        d, r, prob = OR.resolve(OR.parse_args(["--db", os.path.join(tmp, "沒有.db"), "--run", "3"]))
+        assert d is None and r is None and "找不到" in prob
+        assert OR.resolve(OR.parse_args(["--db", db_path, "--guid", r2.guid]))[:2] == (os.path.abspath(db_path), r2.run_id)
+        sub = os.path.join(tmp, "data", "王小明", "TaS2_01")
+        os.makedirs(sub)
+        shutil.copy(db_path, os.path.join(sub, "copy.db"))
+        g_copy = fake_guid(db_path, 3)                       # 複製的檔案裡 GUID 一樣
+        d, r, prob = OR.resolve(OR.parse_args(["--db", os.path.join(tmp, "data"), "--guid", g_copy]))
+        assert d and d.endswith("copy.db") and r == 3 and not prob, (d, r, prob)
+        d, r, prob = OR.resolve(OR.parse_args(["--guid", g_copy]), data_root=os.path.join(tmp, "data"))
+        assert r == 3 and not prob, "data_root 裡找 GUID"
+        d, r, prob = OR.resolve(OR.parse_args(["--db", os.path.join(tmp, "data"), "--guid", "0000-none"]))
+        assert r is None and "找不到 GUID" in prob
+        # --- database is locked：量測程式寫入中 → 短暫重試
+        calls = []
+
+        def flaky():
+            calls.append(1)
+            if len(calls) < 3:
+                raise sqlite3.OperationalError("database is locked")
+            return "ok"
+        assert with_lock_retry(flaky, sleep=lambda s: None) == "ok" and len(calls) == 3
+        try:
+            with_lock_retry(lambda: (_ for _ in ()).throw(sqlite3.OperationalError("no such table: x")),
+                            sleep=lambda s: None)
+            raise AssertionError("其他錯誤不該重試")
+        except sqlite3.OperationalError as e:
+            assert "no such table" in str(e)
+        lock_db = os.path.join(tmp, "locked.db")
+        shutil.copy(db_path, lock_db)
+        w = sqlite3.connect(lock_db, timeout=0, isolation_level=None, check_same_thread=False)
+        w.execute("begin exclusive")                       # 模擬量測程式正在寫入
+        threading.Timer(0.7, lambda: w.execute("commit")).start()
+        t0 = time.time()
+        got = QDB(lock_db).runs()
+        assert len(got) == len(runs), "鎖住時讀不到"
+        w.close()
+        # --- 共用身分檔
+        os.environ[ID.ENV] = os.path.join(tmp, "Yeep", "identity.json")
+        assert ID.name() == "" and not ID.exists()
+        os.makedirs(os.path.dirname(os.environ[ID.ENV]), exist_ok=True)
+        with open(os.environ[ID.ENV], "w", encoding="utf-8") as f:
+            json.dump({"name": "測試者", "theme": "dark"}, f)
+        assert ID.name() == "測試者"
+        ID.save_name("陳小明")
+        with open(os.environ[ID.ENV], encoding="utf-8") as f:
+            assert json.load(f) == {"name": "陳小明", "theme": "dark"}, "其他軟體的欄位被蓋掉"
+        # --- 結果檔 schema 2
+        params = {"thr": 0.5, "shift": True, "arr": np.array([1.0, 2.0]), "x": np.float64(np.nan), "t": (1, 2)}
+        data = RS.build("切換電流 Ic vs B（磁場）", "2D", [(r2.run_id, r2.guid), (5, "g5")], db_path, params,
+                        cards=[("Ic+ 最大", "1.28 mA")], text="結果", files={"figure": os.path.join(tmp, "a.png")},
+                        user=ID.name(), app_version="2.43.0")
+        name = RS.default_name([(r2.run_id, ""), (5, "")], "切換電流 Ic vs B（磁場）", r2.exp_name)
+        assert name.endswith(".mtres.json") and f"run{min(r2.run_id, 5)}-" in name and "/" not in name, name
+        p1 = RS.write(tmp, data, name)
+        p2 = RS.write(tmp, data, name)
+        assert p1 != p2 and os.path.exists(p2), "同名蓋掉了"
+        back = RS.read(p1)
+        pv = back["provenance"]
+        assert back["schema"] == 2 and back["format"] == RS.FORMAT
+        assert (pv["run_id"], pv["qcodes_guid"], pv["user"], pv["app"]) == (r2.run_id, r2.guid, "陳小明", "LowTempAnalysis")
+        assert pv["params"]["arr"] == [1.0, 2.0] and pv["params"]["x"] is None and len(pv["runs"]) == 2
+        assert back["files"]["figure"] == "a.png" and back["results"]["cards"][0]["value"] == "1.28 mA"
+        old1 = os.path.join(tmp, "old.mtres.json")
+        with open(old1, "w", encoding="utf-8") as f:
+            json.dump({"format": RS.FORMAT, "schema": 1, "results": {"text": "舊"}}, f, ensure_ascii=False)
+        o = RS.read(old1)
+        assert o["schema_read"] == 1 and o["provenance"]["run_id"] is None and o["results"]["text"] == "舊"
+        new3 = os.path.join(tmp, "new.mtres.json")
+        with open(new3, "w", encoding="utf-8") as f:
+            json.dump({"format": RS.FORMAT, "schema": 3}, f)
+        try:
+            RS.read(new3)
+            raise AssertionError("較新的 schema 應該說要更新軟體")
+        except ValueError as e:
+            assert "更新" in str(e)
+        # --- 發佈前檢查
+        assert RC.is_noreply("Yeep112@users.noreply.github.com") and RC.is_noreply("noreply@anthropic.com")
+        assert not RC.is_noreply("someone@gmail.com")
+        tok = "gh" + "p_" + "a" * 36
+        bad = RC.scan_text(f"x = '{tok}'\nip = '" + "192.168." + "50.54" + "'\nurl = 'https://docs.google.com/" + "spreadsheets/d/"
+                           + "b" * 30 + "'\nhost = '127.0.0.1'")
+        kinds = {k for k, _f in bad}
+        assert kinds == {"GitHub token", "寫死的 IP", "Google Sheet 網址"}, bad
+        assert not RC.scan_text("version 2.43.0, 3.9.4; 10.5 μm; 1.2.3")
+        rel_dir = os.path.join(tmp, "rel")
+        os.makedirs(rel_dir)
+        with open(os.path.join(rel_dir, "a.db"), "w"):
+            pass
+        assert RC.scan_files(rel_dir, ["a.db"]) and len(RC.missing_docs(rel_dir)) == 4
+        assert not RC.missing_docs(TOOL_ROOT), f"缺少文件：{RC.missing_docs(TOOL_ROOT)}"
+        mine = []
+        if os.path.isdir(os.path.join(TOOL_ROOT, ".git")):
+            from . import updater as U
+            git = U.find_git()
+            if git:
+                mine = RC.check(U._git_runner(git, TOOL_ROOT, lambda *a: None), TOOL_ROOT)
+                assert not mine, "這個 repo 自己沒通過發佈前檢查：" + "；".join(mine[:5])
+        return (f"GUID、命令列（--db/--run/--guid）、鎖住時重試（{time.time() - t0:.1f} s）、identity.json、"
+                f"schema 2 結果檔、發佈前檢查都正常")
+    finally:
+        if old_env is None:
+            os.environ.pop(ID.ENV, None)
+        else:
+            os.environ[ID.ENV] = old_env
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def check_runfilter():
     """搜尋框的條件：BG=20、BG=-20..20、TG=..0、T=1..2、單位 mV / mK；不是條件的詞照舊當文字。"""
     from .core.runfilter import value_condition as vc
@@ -1814,6 +1960,57 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app._ranges_for_save() == (None, ""), "關掉「記住座標範圍」就不用"
             app.gui_settings["save_ranges"] = keep_sr
             app._save_ranges_store().pop(app._fig_key(), None)
+            # 結果檔（schema 2）：存圖後問要不要存、存在哪；identity.json 沒有時在小視窗輸入名字
+            from .core import identity as _IDx, results as _RSx
+            keep_env = os.environ.get(_IDx.ENV)
+            os.environ[_IDx.ENV] = os.path.join(d_sv, "Yeep", "identity.json")
+            keep_rf = app.gui_settings.get("result_file")
+            try:
+                assert app._save_with(None, path=os.path.join(d_sv, "c.png"))    # 程式指定路徑存圖：不問
+                assert not [f for f in os.listdir(d_sv) if f.endswith(".mtres.json")]
+                win_r = app.offer_result_file({"figure": os.path.join(d_sv, "c.png")}, mode="ask")
+                assert win_r is not None and hasattr(win_r, "_choose")
+                p_r = win_r._choose("same")
+                assert p_r and os.path.dirname(p_r) == d_sv and p_r.endswith(".mtres.json"), p_r
+                rr = _RSx.read(p_r)
+                ids_r = [it.run_id for it in app.last_items]
+                assert rr["provenance"]["run_id"] == ids_r[0] and rr["provenance"]["qcodes_guid"], rr["provenance"]
+                assert rr["provenance"]["db_path"] == app.db.path and rr["provenance"]["params"], "provenance 不完整"
+                assert rr["analysis"]["name"] == app.current[app.category].name and rr["files"]["figure"] == "c.png"
+                d_other = os.path.join(d_sv, "樣品資料夾")
+                win_r = app.offer_result_file({"figure": os.path.join(d_sv, "c.png")}, mode="ask")
+                p_o = win_r._choose("other", d_other)                 # 選其他資料夾（測試直接給資料夾）
+                assert p_o and os.path.dirname(p_o) == d_other and app.gui_settings.get("result_dir") == d_other
+                win_r = app.offer_result_file({"figure": os.path.join(d_sv, "c.png")}, mode="ask")
+                assert win_r._choose("skip") is None
+                n_before = len([f for f in os.listdir(d_sv) if f.endswith(".mtres.json")])
+                assert app.offer_result_file({"csv": os.path.join(d_sv, "c.csv")}, mode="auto") is None
+                assert len([f for f in os.listdir(d_sv) if f.endswith(".mtres.json")]) == n_before + 1, "自動存"
+                assert app.offer_result_file({"csv": os.path.join(d_sv, "c.csv")}, mode="off") is None
+                app.gui_settings["result_file"] = "off"
+                assert app._result_mode() == "off"
+            finally:
+                if keep_env is None:
+                    os.environ.pop(_IDx.ENV, None)
+                else:
+                    os.environ[_IDx.ENV] = keep_env
+                if keep_rf is None:
+                    app.gui_settings.pop("result_file", None)
+                else:
+                    app.gui_settings["result_file"] = keep_rf
+            # 命令列 --run：開好資料庫後直接選那個 run；不存在的 run 只在狀態列說明、不當掉
+            first_r = app.last_items[0].run_id                  # 同一種資料（2D 磁場），換回原本的功能頁
+            app._open_req = dict(run=first_r, problem="", path=app.db.path)
+            app._apply_open_request()
+            root.update()
+            assert [int(x) for x in app.tree.selection()] == [first_r], app.tree.selection()
+            app._open_req = dict(run=99999, problem="", path=app.db.path)
+            app._apply_open_request()
+            assert "沒有 run 99999" in app.status_var.get(), app.status_var.get()
+            app._open_req = dict(run=None, problem="--run 後面要是 run 編號", path=None)
+            app._apply_open_request()
+            assert "啟動參數" in app.status_var.get()
+            app.features.select("切換電流 Ic vs B（磁場）")
             # lock-in、電流只從 0 往正掃：圖上方問一次「是交流振幅？」，回答後記住（是 → 標 I_ac、不再建議當 dV/dI）
             from .core import registry as _RGx
 
@@ -2593,6 +2790,8 @@ def main(gui=True, log=print):
         rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
         rep.check("扣背景用在色圖 / 切線 / 多筆 Ic(B) / Ic vs Vg，可以隱藏", check_bg_everywhere)
         rep.check("扣背景比較模式、背景電阻 R(B)、隱藏少用的選項", check_bg_compare_R)
+        rep.check("整合準備：GUID、命令列開 run、鎖住重試、identity.json、結果檔 schema 2、發佈前檢查",
+                  lambda: check_integration_prep(db_path))
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

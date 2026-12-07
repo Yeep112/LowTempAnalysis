@@ -188,6 +188,10 @@ def main(out_dir, size="1366x768", scale=None):
                     _pump(root, app, 0.4)
                     shot("存圖_選要存的圖", full=True)
                     dlg.destroy()
+                    rdlg = app.offer_result_file({"figure": os.path.join(out_dir, "demo.png")}, mode="ask")
+                    _pump(root, app, 0.4)
+                    shot("存圖後_結果檔_存在哪", full=True)
+                    rdlg.destroy()
                     app.show_all_panels()
                     _wait_plot(root, app)
                 except Exception as e:
