@@ -2,7 +2,7 @@
 
 任何一項沒過就停下來、說明原因，不簽章、不上傳：
   1. 這次要發佈的 commit 作者 email 都是 GitHub 的 noreply 地址（公開 repo 不要露出真的 email）
-  2. CLAUDE.md、AGENTS.md、docs/README.md、docs/data-format.md 都在
+  2. CLAUDE.md、AGENTS.md、docs/README.md、docs/data-format.md、docs/worklog.md 都在
   3. 要發佈的檔案裡沒有量測資料（.db）、token / 私鑰格式的字串、寫死的 IP、Google Sheet 網址
   4. 本機沒有還沒推上 GitHub 的版本（由 updater 在合併前檢查）
   5. 自我測試全部通過（由 updater 接著跑）
@@ -14,7 +14,8 @@ from __future__ import annotations
 import os
 import re
 
-REQUIRED_DOCS = ("CLAUDE.md", "AGENTS.md", os.path.join("docs", "README.md"), os.path.join("docs", "data-format.md"))
+REQUIRED_DOCS = ("CLAUDE.md", "AGENTS.md", os.path.join("docs", "README.md"), os.path.join("docs", "data-format.md"),
+                 os.path.join("docs", "worklog.md"))
 DATA_EXT = (".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm")
 TEXT_EXT = (".py", ".pyw", ".md", ".txt", ".toml", ".json", ".yml", ".yaml", ".bat", ".command", ".sh", ".ipynb",
             ".cfg", ".ini", ".html", ".js", ".csv")

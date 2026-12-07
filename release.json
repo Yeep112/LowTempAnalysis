@@ -1,16 +1,24 @@
 {
-  "version": "2.45.0",
+  "version": "2.46.0",
   "repo": "Yeep112/LowTempAnalysis",
   "branch": "main",
   "date": "2026-12-07",
   "notes": [
-    "新增「▾ 工具 → 📨 Telegram 通知」：用你自己的 bot 傳訊息給你自己。貼上 @BotFather 給的 token →「連線」→ 在 Telegram 對 bot 按 Start →「找我的帳號」→「傳測試訊息」（成功就順便儲存）。只會傳給你一個人",
-    "開著軟體、勾「量測中自動更新」時，每量完一個 run 傳一則通知（資料庫、run、量測描述、點數、花了幾分鐘），附上打開那個 run 的 yeep:// 連結；剛開檔時不會補傳以前的 run，一次最多 5 則",
-    "批次分析（執行全部設定檔）做完時通知，有失敗的會列出是哪幾個設定檔",
-    "token 等於 bot 的密碼：只存在這台電腦的 %LOCALAPPDATA%\\Yeep\\telegram.json，Windows 用 DPAPI 加密（換 Windows 帳號或電腦就解不開，要重新貼）；畫面、錯誤訊息都會把 token 遮掉，不會上傳到 GitHub。之後「實驗室助手」也用同一個設定",
-    "Telegram 不會把 yeep:// 變成可以點的連結：訊息裡的連結點一下就會複製，在電腦按 Win+R → 貼上 → Enter 就會打開 LowTempAnalysis 到那個 run"
+    "Telegram 通知可以離線：沒有網路時（例如在外面網路不穩）通知先存在這台電腦，連上網路後自動照順序補傳（訊息會標「離線時排隊，幾點發生」）；最多存 50 則、超過 3 天的不補傳。token 錯這類問題不會排隊，會直接告訴你",
+    "新增開發紀錄 docs/worklog.md（和 Magic Tool 同樣的規則）：每次改程式都記下改了什麼、為什麼、還沒做完的，其他對話讀 repo 就看得到；收更新的發佈前檢查也會確認這份文件在"
   ],
   "history": [
+    {
+      "version": "2.45.0",
+      "date": "2026-12-07",
+      "notes": [
+        "新增「▾ 工具 → 📨 Telegram 通知」：用你自己的 bot 傳訊息給你自己。貼上 @BotFather 給的 token →「連線」→ 在 Telegram 對 bot 按 Start →「找我的帳號」→「傳測試訊息」（成功就順便儲存）。只會傳給你一個人",
+        "開著軟體、勾「量測中自動更新」時，每量完一個 run 傳一則通知（資料庫、run、量測描述、點數、花了幾分鐘），附上打開那個 run 的 yeep:// 連結；剛開檔時不會補傳以前的 run，一次最多 5 則",
+        "批次分析（執行全部設定檔）做完時通知，有失敗的會列出是哪幾個設定檔",
+        "token 等於 bot 的密碼：只存在這台電腦的 %LOCALAPPDATA%\\Yeep\\telegram.json，Windows 用 DPAPI 加密（換 Windows 帳號或電腦就解不開，要重新貼）；畫面、錯誤訊息都會把 token 遮掉，不會上傳到 GitHub。之後「實驗室助手」也用同一個設定",
+        "Telegram 不會把 yeep:// 變成可以點的連結：訊息裡的連結點一下就會複製，在電腦按 Win+R → 貼上 → Enter 就會打開 LowTempAnalysis 到那個 run"
+      ]
+    },
     {
       "version": "2.44.0",
       "date": "2026-12-07",

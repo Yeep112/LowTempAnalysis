@@ -5,14 +5,16 @@
 
 ## 固定規則（所有 Yeep 軟體共用）
 
+- **開始改之前先讀 `docs/worklog.md`**（開發紀錄），再看 GitHub 上 `pending` 和 `claude/*` 分支有沒有還沒發佈的工作，新的工作接在它們後面；改完把這次改了什麼、改哪些檔案、為什麼、還沒做完的記進 `docs/worklog.md`，讓其他對話看得到。
 - 回覆用繁體中文、條列式；每次回答最後附上「目前版本可改進的地方」。
-- 在使用者說「開始」或「給更新版」之前只討論，不產生檔案。
+- 在使用者說「開始」或「給更新版」之前只討論，不產生檔案。（2026-12-07 起使用者同意：可以直接做、推新版本，直到使用者說「要等」再停下來討論。）
 - 發佈前一定要實際測試：`python -m lta selftest`（含開視窗的 GUI 自我測試）、雲端截圖檢查排版；沒通過不交付。
 - 交付時告訴使用者版本號；commit 第一行就是 GitHub Desktop 看到的 Summary，格式「LowTempAnalysis vX.Y.Z：重點」。
 - **真實量測資料不進 repo**：自我測試只用程式產生的合成資料（`selftest.make_db`）。
 - 設定檔、token、密碼、簽章私鑰存在 `%LOCALAPPDATA%`（Mac：`~/Library/Application Support`），
   不放在程式資料夾、不寫進程式碼；表格網址、儀器 IP 也不寫死。
 - 任何要花錢的東西先問使用者，以免費的做法為主。
+- 每個功能都要能離線用（使用者常在外面、網路不穩）：要連網的功能（Telegram…）沒網路時先存在本機、連上再補。
 
 ## 發佈流程（維持 pending 流程）
 
@@ -29,7 +31,7 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
 ## 發佈前檢查（`lta/release_check.py`，收更新.bat、publish.bat 都會跑；任何一項沒過就停止並說明原因）
 
 1. 這次要發佈的 commit 作者 email 是 GitHub 的 noreply 地址（收更新自己做的簽章 commit 也一律用 noreply）
-2. `CLAUDE.md`、`AGENTS.md`、`docs/README.md`、`docs/data-format.md` 都在
+2. `CLAUDE.md`、`AGENTS.md`、`docs/README.md`、`docs/data-format.md`、`docs/worklog.md` 都在
 3. 要發佈的檔案裡沒有 `.db`、token / 私鑰格式的字串、寫死的 IP（127.0.0.1 除外）、Google Sheet 網址
 4. 本機沒有還沒推上 GitHub 的版本
 5. 自我測試全部通過
@@ -65,4 +67,4 @@ python -m lta screenshot shots/1366x768_125 --size 1366x768 --scale 1.25   # 截
 python -m lta app --db "檔案.db" --run 153  # 開啟並直接選 run
 ```
 
-更多：`docs/README.md`（架構、資料夾、測試、發佈）、`擴充指南.md`（加新分析功能）、`發佈與更新.md`（收更新與自動更新）。
+更多：`docs/worklog.md`（開發紀錄，先讀）、`docs/README.md`（架構、資料夾、測試、發佈）、`擴充指南.md`（加新分析功能）、`發佈與更新.md`（收更新與自動更新）。

@@ -3850,6 +3850,8 @@ class App:
             self._watch_tick = getattr(self, "_watch_tick", 0) + 1
             if self.auto_var.get() and self._watch_tick % 6 == 0:          # 每分鐘看一次資料夾有沒有新的 .db
                 self._watch_new_dbs()
+            if self._watch_tick % 30 == 1:                                 # 每 5 分鐘補傳離線時排隊的通知
+                self._flush_telegram()
         finally:
             self.root.after(10000, self._auto_update)
 
@@ -9747,9 +9749,24 @@ class App:
                 f"，{r.duration_s / 60:.1f} 分鐘" if r.duration_s == r.duration_s else "")]
             link = yeepurl.build("lta", "open", db=self.db.path, run=rid)
             msgs.append(TG.format_message(f"✅ run {rid} 量完了", lines, link))
-        self._bg(lambda: [TG.send(m, cfg) for m in msgs], lambda _r, err: err and self.status(
-            f"Telegram 通知沒有傳出去：{TG.redact(err)}", "warn"))
+        def done(res, err):
+            if err:
+                self.status(f"Telegram 通知沒有傳出去：{TG.redact(err)}", "warn")
+            elif res and "queued" in res:
+                self.status(f"沒有網路：Telegram 通知先排隊（{TG.queued()} 則），連上網路會自動補傳", "warn")
+        self._bg(lambda: [TG.deliver(m, cfg) for m in msgs], done)
         return new_done
+
+    def _flush_telegram(self):
+        """每 5 分鐘：有排隊的 Telegram 通知就在背景補傳（沒網路就下次再試）。"""
+        from ..core import telegram as TG
+        if not TG.queued():
+            return
+
+        def done(n, err):
+            if n:
+                self.status(f"網路回來了：補傳 {n} 則 Telegram 通知", "ok")
+        self._bg(TG.flush, done)
 
     def open_notes(self):
         from .notes_ui import NotesDialog

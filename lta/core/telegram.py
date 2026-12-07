@@ -8,7 +8,7 @@
 
 · token 等於 bot 的密碼：不印在畫面、log、錯誤訊息裡（一律遮掉），不進 GitHub。
 · 只會傳給 chat_id 這一個人（設定時按「找我的帳號」，從你對 bot 按的 Start 找到你）。
-· Telegram 和 bot 都免費；網路不通時通知失敗也不影響軟體。
+· Telegram 和 bot 都免費；沒網路時通知先排隊（telegram_outbox.json，最多 50 則、3 天），連上再補傳，不影響軟體。
 """
 from __future__ import annotations
 
@@ -186,13 +186,98 @@ def send(text, cfg=None, html=True, **kw):
     return call(cfg["token"], "sendMessage", params, **kw)
 
 
+# ---------------------------------------------------------------- 離線排隊（沒網路時先存著，連上再補傳）
+OUTBOX_MAX = 50                    # 最多排 50 則
+OUTBOX_DAYS = 3                    # 超過 3 天的就不補傳了
+
+
+def outbox_path():
+    return os.path.join(os.path.dirname(path()), "telegram_outbox.json")
+
+
+def _read_outbox():
+    try:
+        with open(outbox_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _write_outbox(items):
+    p = outbox_path()
+    if not items:
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+        return
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(items[-OUTBOX_MAX:], f, ensure_ascii=False, indent=1)
+    os.replace(tmp, p)
+
+
+def queued():
+    """排隊中（還沒傳出去）的通知數。"""
+    return len(_read_outbox())
+
+
+def _offline(err):
+    return "連不上" in str(err)
+
+
+def deliver(text, cfg=None, now=None, **kw):
+    """傳訊息；沒網路就排隊（之後 flush() 補傳）。回傳 "sent" / "queued"；其他錯誤（token 錯…）照樣丟出。"""
+    import time as _t
+    cfg = load() if cfg is None else cfg
+    try:
+        send(text, cfg, **kw)
+    except TelegramError as e:
+        if not _offline(e):
+            raise
+        items = _read_outbox()
+        items.append({"t": float(now if now is not None else _t.time()), "text": text})
+        _write_outbox(items)
+        return "queued"
+    flush(cfg, **kw)                              # 網路回來了：順便把之前排隊的補傳
+    return "sent"
+
+
+def flush(cfg=None, now=None, **kw):
+    """補傳排隊的通知（太舊的丟掉）。回傳補傳了幾則；還是沒網路就留著。"""
+    import time as _t
+    items = _read_outbox()
+    if not items:
+        return 0
+    cfg = load() if cfg is None else cfg
+    if not ready(cfg):
+        return 0
+    now = float(now if now is not None else _t.time())
+    keep = [x for x in items if now - float(x.get("t", 0)) < OUTBOX_DAYS * 86400]
+    sent = 0
+    while keep:
+        x = keep[0]
+        stamp = _t.strftime("%m/%d %H:%M", _t.localtime(float(x["t"])))
+        try:
+            send(f"<i>（離線時排隊，{stamp} 發生）</i>\n" + x["text"], cfg, **kw)
+        except TelegramError:
+            break                                 # 還是不通（或其他錯誤）：剩下的留著下次再試
+        keep.pop(0)
+        sent += 1
+    _write_outbox(keep)
+    return sent
+
+
 def notify(kind, title, lines=(), link=None, **kw):
-    """依設定的開關傳通知（kind："runs" / "batch"）；沒設定、關掉或失敗 → 回傳 False，不丟例外。"""
+    """依設定的開關傳通知（kind："runs" / "batch"）；沒網路先排隊。
+    回傳 True（傳出或排隊）/ False（沒設定、關掉、其他錯誤），不丟例外。"""
     try:
         cfg = load()
         if not ready(cfg) or not cfg.get(f"notify_{kind}", True):
             return False
-        send(format_message(title, lines, link), cfg, **kw)
+        deliver(format_message(title, lines, link), cfg, **kw)
         return True
     except Exception:
         return False

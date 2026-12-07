@@ -1315,7 +1315,7 @@ def check_integration_prep(db_path):
         os.makedirs(rel_dir)
         with open(os.path.join(rel_dir, "a.db"), "w"):
             pass
-        assert RC.scan_files(rel_dir, ["a.db"]) and len(RC.missing_docs(rel_dir)) == 4
+        assert RC.scan_files(rel_dir, ["a.db"]) and len(RC.missing_docs(rel_dir)) == len(RC.REQUIRED_DOCS)
         assert not RC.missing_docs(TOOL_ROOT), f"缺少文件：{RC.missing_docs(TOOL_ROOT)}"
         mine = []
         if os.path.isdir(os.path.join(TOOL_ROOT, ".git")):
@@ -1498,9 +1498,29 @@ def check_telegram():
             raise AssertionError("格式不對的 token 不該送出")
         except TG.TelegramError as e:
             assert "格式" in str(e)
+        # 沒網路：先排隊（最多 50 則、3 天），連上網路再補傳；token 錯這類錯誤不排隊
+        TG.save(cfg)
+        offline = fake({"sendMessage": urllib.error.URLError("network unreachable")})
+        assert TG.deliver("第一則", cfg, opener=offline) == "queued"
+        assert TG.deliver("第二則", cfg, opener=offline) == "queued" and TG.queued() == 2
+        assert TG.flush(cfg, opener=offline) == 0 and TG.queued() == 2, "還是沒網路時要留著"
+        assert TG.notify("runs", "第三則", opener=offline) and TG.queued() == 3
+        n0 = len(calls)
+        assert TG.deliver("恢復後", cfg, opener=op) == "sent" and TG.queued() == 0
+        texts = [p_.get("text", "") for m_, p_ in calls[n0:]]
+        assert texts[0] == "恢復後" and len(texts) == 4 and all("離線時排隊" in t_ for t_ in texts[1:]), texts
+        assert "第一則" in texts[1] and "第三則" in texts[3], "要照順序補傳"
+        TG.deliver("很舊的", cfg, now=time.time() - 4 * 86400, opener=offline)
+        assert TG.flush(cfg, opener=op) == 0 and TG.queued() == 0, "超過 3 天的不補傳"
+        bad_tok = fake({"sendMessage": err401})
+        try:
+            TG.deliver("x", cfg, opener=bad_tok)
+            raise AssertionError("token 錯不該排隊")
+        except TG.TelegramError:
+            assert TG.queued() == 0
         TG.clear()
         assert TG.load() == {}
-        return "token 遮掉、" + ("Windows 加密存檔" if os.name == "nt" else "存檔（權限 600）") + "、找帳號、傳訊息、開關、錯誤說明都正常"
+        return "離線排隊與補傳、token 遮掉、" + ("Windows 加密存檔" if os.name == "nt" else "存檔（權限 600）") + "、找帳號、傳訊息、開關、錯誤說明都正常"
     finally:
         if keep is None:
             os.environ.pop(TG.ENV, None)
