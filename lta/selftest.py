@@ -1334,6 +1334,97 @@ def check_integration_prep(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_yeep_and_reopen(db_path):
+    """yeep:// 連結（解析、組網址、handlers.json 轉送、Windows 登錄）與「開啟結果檔」的解析（找回資料庫、run、參數）。"""
+    import shutil
+    import tempfile
+    from .core import openrun as OR, results as RS, yeepurl as YU
+    from .core.db import QDB
+    from .gui import launcher as LA
+    tmp = tempfile.mkdtemp(prefix="lta_yeep_")
+    keep_h = os.environ.get(YU.ENV_HANDLERS)
+    try:
+        # --- 網址
+        assert YU.parse("yeep://lta/open?run=153") == ("lta", "open", {"run": "153"})
+        assert YU.parse("YEEP://LTA/Open/") [:2] == ("lta", "open")
+        weird = os.path.join(tmp, "王 小明", "a&b%25 #1.db")
+        url = YU.build("lta", "open", db=weird, run=7, guid="", result=None)
+        app_, act_, q_ = YU.parse(url)
+        assert (app_, act_, q_.get("db"), q_.get("run"), "guid" in q_) == ("lta", "open", weird, "7", False), (url, q_)
+        for bad in ("http://x/y", "yeep://", ""):
+            try:
+                YU.parse(bad)
+                raise AssertionError(f"應該不接受 {bad!r}")
+            except ValueError:
+                pass
+        r_ = OR.from_url(YU.build("lta", "open", db=db_path, run=3))
+        assert (r_.db, r_.run, r_.problem) == (db_path, 3, "")
+        assert "magic" in OR.from_url("yeep://magic/sample?id=1").problem
+        assert "不認得" in OR.from_url("yeep://lta/delete?run=1").problem
+        assert OR.parse_args(["yeep://lta/open?run=2"]).url == "yeep://lta/open?run=2"     # Windows 直接傳網址
+        # --- handlers.json：每個軟體一行，不蓋掉別人的；給別的軟體的連結轉過去
+        os.environ[YU.ENV_HANDLERS] = os.path.join(tmp, "Yeep", "handlers.json")
+        YU.save_handler("magic", "Magic Tool", ["magic.exe", "--url"])
+        YU.save_handler("lta", "LowTempAnalysis", YU.lta_command(TOOL_ROOT, sys.executable))
+        hs = YU.load_handlers()
+        assert set(hs) == {"magic", "lta"} and hs["lta"]["command"][-1] == "--url"
+        calls = []
+        ok_, msg_ = YU.dispatch("yeep://magic/sample?id=5", popen=calls.append)
+        assert ok_ and calls == [["magic.exe", "--url", "yeep://magic/sample?id=5"]], (ok_, msg_, calls)
+        ok_, msg_ = YU.dispatch("yeep://tallomi/x", popen=calls.append)
+        assert not ok_ and "tallomi" in msg_
+        YU.save_handler("magic", "Magic Tool", [sys.executable, "-c", "pass"])            # 真的轉一次（不會做任何事）
+        db_, req_, handed = LA._open_request(None, ["--url", "yeep://magic/sample?id=5"])
+        assert handed and db_ is None
+        db_, req_, handed = LA._open_request(None, ["--url", YU.build("lta", "open", db=db_path, run=2)])
+        assert not handed and db_ == os.path.abspath(db_path) and req_["runs"] == [2] and not req_["problem"], req_
+        YU.remove_handler("magic")
+        assert set(YU.load_handlers()) == {"lta"}
+        # --- Windows 登錄（只有 Windows；用測試專用的開頭，不動真的 yeep://）
+        sch = "yeep-lta-selftest"
+        cmd = YU.lta_command(TOOL_ROOT, sys.executable)
+        if os.name == "nt":
+            YU.unregister_windows(sch)
+            assert YU.register_windows(cmd, scheme=sch) == "registered"
+            assert YU.registered_command(sch).endswith('"--url" "%1"') and YU.is_lta_command(YU.registered_command(sch))
+            assert YU.register_windows(cmd, scheme=sch) == "same"
+            other = ["C:\\Other\\magic.exe", "--url"]
+            assert YU.register_windows(other, scheme=sch, mine=YU.is_lta_command) == "registered"   # 舊的 LTA → 換掉
+            assert YU.register_windows(cmd, scheme=sch, mine=YU.is_lta_command) == "kept"           # 別人的 → 不搶
+            assert not YU.unregister_windows(sch, mine=YU.is_lta_command)                          # 別人的不刪
+            assert YU.unregister_windows(sch) and YU.registered_command(sch) is None
+            reg = "登錄註冊、不搶別人的、只刪自己的"
+        else:
+            assert YU.register_windows(cmd, scheme=sch) == "unsupported"
+            reg = "（登錄只在 Windows 測）"
+        # --- 開啟結果檔：找回資料庫、run、分析、參數；資料庫搬走了用 GUID 找
+        db = QDB(db_path)
+        r2 = db.runs()[1]
+        params = {"thr": 0.7, "shift": False}
+        data = RS.build("切換電流 Ic vs B（磁場）", "2D", [(r2.run_id, r2.guid)], db_path, params)
+        p_res = RS.write(tmp, data, "a.mtres.json")
+        info = OR.resolve_full(OR.OpenRequest(result=p_res))
+        assert (info["db"], info["runs"], info["analysis"], info["params"], info["problem"]) == \
+            (os.path.abspath(db_path), [r2.run_id], "切換電流 Ic vs B（磁場）", params, ""), info
+        moved = os.path.join(tmp, "樣品", "結果")
+        os.makedirs(moved)
+        shutil.copy(db_path, os.path.join(tmp, "樣品", "搬過來.db"))
+        data["provenance"]["db_path"] = os.path.join(tmp, "已經不在這裡.db")
+        p_mv = RS.write(moved, data, "b.mtres.json")
+        info = OR.resolve_full(OR.OpenRequest(result=p_mv))
+        assert info["db"] and info["db"].endswith("搬過來.db") and info["runs"] == [r2.run_id], info
+        data["provenance"]["app"] = "Magic Tool"
+        assert "Magic Tool" in OR.resolve_full(OR.OpenRequest(result=RS.write(tmp, data, "c.mtres.json")))["problem"]
+        assert OR.parse_args([p_res]).result == p_res                                     # 把結果檔拖到啟動檔上
+        return f"網址解析、handlers.json 轉送、{reg}、開啟結果檔（含資料庫搬走用 GUID 找）都正常"
+    finally:
+        if keep_h is None:
+            os.environ.pop(YU.ENV_HANDLERS, None)
+        else:
+            os.environ[YU.ENV_HANDLERS] = keep_h
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def check_runfilter():
     """搜尋框的條件：BG=20、BG=-20..20、TG=..0、T=1..2、單位 mV / mK；不是條件的詞照舊當文字。"""
     from .core.runfilter import value_condition as vc
@@ -1782,6 +1873,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             pass
         root.geometry("1500x950+20+20")
         root.deiconify()
+        os.environ["LTA_NO_YEEP_REGISTER"] = "1"           # 測試不動真的 yeep:// 登錄（另外用測試專用的開頭測）
         app = App(root, db_path)
         app.gui_settings["auto_update_check"] = False
 
@@ -2021,6 +2113,30 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app.gui_settings.pop("result_file", None)
                 else:
                     app.gui_settings["result_file"] = keep_rf
+            # 開啟結果檔：換了功能、改了參數之後，開剛剛存的結果檔 → 回到當時的功能、run、參數
+            from .core import results as _RS2
+            app.features.select("切換電流 Ic vs B（磁場）")
+            _plot_done()
+            a_rs = app.current[app.category]
+            thr_var = app.param_vars[a_rs.store_key].get("thr")
+            thr_var.set("0.37")
+            _plot_done()
+            d_ro = _tf.mkdtemp(prefix="lta_reopen_")
+            p_ro = app.write_result_file(d_ro, {"figure": os.path.join(d_ro, "x.png")})
+            sel_ro = [int(x) for x in app.tree.selection()]
+            assert _RS2.read(p_ro)["provenance"]["params"]["thr"] == 0.37
+            thr_var.set("0.9")
+            app.features.select("色圖（量測值）+ 點擊切線")
+            _plot_done()
+            info_ro = app.open_result_file(p_ro)
+            root.update()
+            _plot_done()
+            assert not info_ro["problem"], info_ro
+            assert app.current[app.category].name == "切換電流 Ic vs B（磁場）", app.current[app.category].name
+            got_thr = app.param_vars[a_rs.store_key]["thr"].get()
+            assert float(got_thr) == 0.37, got_thr
+            assert [int(x) for x in app.tree.selection()] == sel_ro, (app.tree.selection(), sel_ro)
+            assert "重現結果" in app.status_var.get() or "完成" in app.status_var.get(), app.status_var.get()
             # 命令列 --run：開好資料庫後直接選那個 run；不存在的 run 只在狀態列說明、不當掉
             first_r = app.last_items[0].run_id                  # 同一種資料（2D 磁場），換回原本的功能頁
             app._open_req = dict(run=first_r, problem="", path=app.db.path)
@@ -2032,7 +2148,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert "沒有 run 99999" in app.status_var.get(), app.status_var.get()
             app._open_req = dict(run=None, problem="--run 後面要是 run 編號", path=None)
             app._apply_open_request()
-            assert "啟動參數" in app.status_var.get()
+            assert "開啟：" in app.status_var.get(), app.status_var.get()
             app.features.select("切換電流 Ic vs B（磁場）")
             # lock-in、電流只從 0 往正掃：圖上方問一次「是交流振幅？」，回答後記住（是 → 標 I_ac、不再建議當 dV/dI）
             from .core import registry as _RGx
@@ -2815,6 +2931,7 @@ def main(gui=True, log=print):
         rep.check("扣背景比較模式、背景電阻 R(B)、隱藏少用的選項", check_bg_compare_R)
         rep.check("整合準備：GUID、命令列開 run、鎖住重試、identity.json、結果檔 schema 2、發佈前檢查",
                   lambda: check_integration_prep(db_path))
+        rep.check("yeep:// 連結（解析、轉送、Windows 登錄）與開啟結果檔", lambda: check_yeep_and_reopen(db_path))
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

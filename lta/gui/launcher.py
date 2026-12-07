@@ -168,23 +168,38 @@ class Splash:
 
 
 def _open_request(db_path, argv):
-    """啟動參數 → (db 路徑, 要選的 run, 問題說明)。--db / --run / --guid 見 core/openrun.py。"""
+    """啟動參數 → (db 路徑, 開啟要求 dict, 是否已經轉給別的軟體)。
+    --db / --run / --guid / --result / --url（yeep://）見 core/openrun.py、core/yeepurl.py。"""
     if argv is None:
-        return db_path, None, ""
-    from ..core import openrun
+        return db_path, None, False
+    from ..core import openrun, yeepurl
     req = openrun.parse_args(argv)
+    if req.url and not req.problem:
+        try:
+            app_key = yeepurl.parse(req.url)[0]
+        except ValueError:
+            app_key = yeepurl.APP_KEY
+        if app_key != yeepurl.APP_KEY:                 # 給別的軟體的連結：轉過去，自己不開
+            ok, msg = yeepurl.dispatch(req.url)
+            if not ok:
+                fatal(msg)
+            return None, None, True
     root = None
-    if req.guid:
+    if req.guid or req.result or req.url:
         try:
             from ..batch.runner import load_settings
             root = load_settings().get("data_root")
         except BaseException:                    # 設定檔讀不到（SystemExit）也照常開
             root = None
-    return openrun.resolve(req, root)
+    info = openrun.resolve_full(req, root)
+    return info["db"], dict(runs=info["runs"], analysis=info["analysis"], params=info["params"],
+                            problem=info["problem"]), False
 
 
 def main(db_path=None, argv=None):
-    db_path, open_run, open_problem = _open_request(db_path, argv)
+    db_path, open_req, handed_off = _open_request(db_path, argv)
+    if handed_off:
+        return 0
     setup_environment()
     try:
         import tkinter as tk
@@ -217,7 +232,7 @@ def main(db_path=None, argv=None):
         from .app import App, prepare
         prepare(root)
         splash.step("建立視窗…", 0.85)
-        app = App(root, db_path, open_run=open_run, open_problem=open_problem)
+        app = App(root, db_path, open_request=open_req)
         splash.step("完成", 1.0, run_callbacks=False)
         # 載入畫面至少停留一下，避免一閃而過
         remain = 0.6 - (time.time() - t0)

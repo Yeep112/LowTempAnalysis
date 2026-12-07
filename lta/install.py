@@ -9,7 +9,7 @@
     python -m lta install       安裝（開始功能表 + 桌面）
     python -m lta uninstall     移除捷徑（不會刪除任何資料或程式）
 
-不會修改登錄檔、不需要系統管理員權限；程式仍然是資料夾裡的 Python 原始檔，改了就生效。
+只在目前使用者的登錄（HKCU）註冊 yeep:// 連結、不需要系統管理員權限；程式仍然是資料夾裡的 Python 原始檔，改了就生效。
 """
 from __future__ import annotations
 
@@ -117,6 +117,8 @@ def install(where=("開始功能表", "桌面"), log=print):
             ok.append(path)
         except Exception as e:
             log(f"  ✗ {label}：{e}")
+    from .core import yeepurl
+    log("  " + yeepurl.setup_lta(TOOL_ROOT, target))
     if ok:
         log("")
         log(f"完成！之後可以從「開始」搜尋「{APP_NAME}」或雙擊桌面圖示開啟，")
@@ -132,6 +134,10 @@ def uninstall(log=print):
             os.remove(path)
             log(f"  已移除 {label}：{path}")
             removed += 1
+    from .core import yeepurl
+    if yeepurl.unregister_windows(mine=yeepurl.is_lta_command):
+        log("  已移除 yeep:// 連結的設定")
+    yeepurl.remove_handler(yeepurl.APP_KEY)
     if not removed:
         log("沒有找到已安裝的捷徑")
     log("（程式與資料都沒有刪除）")

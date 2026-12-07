@@ -22,6 +22,8 @@ class OpenRequest:
     db: str | None = None         # .db 檔或資料夾
     run: int | None = None
     guid: str | None = None
+    result: str | None = None     # 結果檔（.mtres.json）：回到當時的資料庫、run、分析和參數
+    url: str | None = None        # yeep://… 網址（不是給 LowTempAnalysis 的會轉給別的軟體）
     problem: str = ""             # 參數本身的錯誤（例如 --run 後面不是數字）
 
 
@@ -33,7 +35,7 @@ def parse_args(argv):
     while i < len(args):
         a = str(args[i]).strip().strip('"')
         key, _, val = a.partition("=")
-        if key in ("--db", "--run", "--guid"):
+        if key in ("--db", "--run", "--guid", "--result", "--url"):
             if not val:
                 i += 1
                 val = str(args[i]).strip().strip('"') if i < len(args) else ""
@@ -43,13 +45,21 @@ def parse_args(argv):
                 req.db = val
             elif key == "--guid":
                 req.guid = val.strip("{}").lower()
+            elif key == "--result":
+                req.result = val
+            elif key == "--url":
+                req.url = val
             else:
                 try:
                     req.run = int(val)
                 except ValueError:
                     req.problem = f"--run 後面要是 run 編號（數字），收到「{val}」"
         elif a.startswith("--"):
-            req.problem = f"不認得的參數 {a}（可以用 --db、--run、--guid）"
+            req.problem = f"不認得的參數 {a}（可以用 --db、--run、--guid、--result、--url）"
+        elif a.lower().startswith("yeep:"):
+            req.url = a                                 # 瀏覽器 / Telegram 點 yeep:// 連結時 Windows 直接傳網址
+        elif a.lower().endswith(".mtres.json") and req.result is None:
+            req.result = a                              # 把結果檔拖到啟動檔上
         elif a and req.db is None:
             req.db = a                                  # 舊用法：第一個參數就是 .db
         i += 1
@@ -84,6 +94,76 @@ def find_guid(guid, folders):
             if rid is not None:
                 return os.path.abspath(p), rid
     return None, None
+
+
+def from_url(url):
+    """yeep://lta/open?db=<路徑>&run=153&guid=<GUID>&result=<結果檔> → OpenRequest。
+    不是給 LowTempAnalysis 的網址：problem 說明（由 yeepurl.dispatch 轉給別的軟體）。"""
+    from . import yeepurl
+    req = OpenRequest(url=url)
+    try:
+        app, action, q = yeepurl.parse(url)
+    except ValueError as e:
+        req.problem = str(e)
+        return req
+    if app != "lta":
+        req.problem = f"這個連結是給「{app}」的，不是 LowTempAnalysis"
+        return req
+    if action not in ("open", ""):
+        req.problem = f"LowTempAnalysis 不認得「{action}」（目前只有 open）"
+        return req
+    req.db = q.get("db") or None
+    req.guid = (q.get("guid") or "").strip("{}").lower() or None
+    req.result = q.get("result") or None
+    if q.get("run"):
+        try:
+            req.run = int(q["run"])
+        except ValueError:
+            req.problem = f"run 要是數字，收到「{q['run']}」"
+    return req
+
+
+def resolve_full(req, data_root=None):
+    """resolve 的完整版：也處理結果檔（.mtres.json）與 yeep:// 網址。回傳 dict：
+    db、runs（要選的 run 清單）、analysis、params（結果檔裡的）、problem。"""
+    out = dict(db=None, runs=[], analysis=None, params=None, problem="")
+    if req.url and not (req.db or req.result or req.guid or req.run):
+        u = from_url(req.url)
+        u.problem = u.problem or req.problem
+        req = u
+    if req.result and not req.problem:
+        from . import results as RS
+        try:
+            data = RS.read(req.result)
+        except (OSError, ValueError) as e:
+            out["problem"] = f"結果檔讀不到：{e}"
+            return out
+        prov = data.get("provenance") or {}
+        if prov.get("app") and prov.get("app") != RS.APP:
+            out["problem"] = f"這個結果檔是 {prov.get('app')} 做的，LowTempAnalysis 只能重現自己的結果"
+            return out
+        runs = [int(r["run_id"]) for r in prov.get("runs") or [] if r.get("run_id") is not None]
+        if not runs and prov.get("run_id") is not None:
+            runs = [int(prov["run_id"])]
+        out.update(runs=runs, analysis=(data.get("analysis") or {}).get("name"), params=prov.get("params") or {})
+        db = prov.get("db_path") or ""
+        guid = prov.get("qcodes_guid") or ""
+        if db and os.path.isfile(db):
+            out["db"] = os.path.abspath(db)
+            return out
+        if guid:                                         # 換電腦、搬資料夾：用 GUID 在結果檔附近和 data_root 找
+            here = os.path.dirname(os.path.abspath(req.result))
+            folders = [here, os.path.dirname(here)] + ([data_root] if data_root else [])
+            path, rid = find_guid(guid, folders)
+            if path:
+                out["db"] = path
+                return out
+        out["problem"] = (f"找不到結果檔用的資料庫 {db or '（沒有記錄）'}"
+                          + ("；用 GUID 在結果檔附近與設定的資料夾也沒找到" if guid else ""))
+        return out
+    db, run, problem = resolve(req, data_root)
+    out.update(db=db, runs=[run] if run is not None else [], problem=problem)
+    return out
 
 
 def resolve(req, data_root=None):

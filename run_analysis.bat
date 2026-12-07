@@ -7,6 +7,7 @@ REM
 REM  run_analysis.bat              open the program
 REM  run_analysis.bat some.db      open the program with that database
 REM  run_analysis.bat --db some.db --run 153   open and select run 153 (or --guid GUID)
+REM  run_analysis.bat result.mtres.json        reopen a saved result (same db, runs, analysis, settings)
 REM  run_analysis.bat some.toml    run a batch job file (in this window)
 REM  run_analysis.bat menu         text menu (same as tools.bat)
 REM  run_analysis.bat install      Start menu + desktop shortcuts
@@ -44,6 +45,7 @@ if /i "%ARG%"=="receive" goto receive
 if /i "%ARG%"=="selftest" goto selftest
 if /i "%~x1"==".db" goto guidb
 if "%ARG:~0,2%"=="--" goto guiargs
+if /i "%~x1"==".json" goto guiargs
 "%PYEXE%" -m lta open "%~1"
 pause
 exit /b

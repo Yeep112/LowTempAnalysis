@@ -90,5 +90,29 @@ run_analysis.bat --db "…\quad_002.db" --run 153       # 一樣的參數
 python -m lta app --db "…\quad_002.db" --run 153
 ```
 
+LowTempAnalysis.pyw --result "…\xxx.mtres.json"       # 開結果檔：回到當時的資料庫、run、功能和參數
+LowTempAnalysis.pyw --url "yeep://lta/open?db=…&run=153"
+```
+
 找不到檔案、run 或 GUID 時照常開軟體，狀態列說明哪裡不對，不會當掉。
-之後軟體互相呼叫的網址 `yeep://lta/open?db=<編碼後路徑>&run=153&guid=<GUID>` 會轉成上面的參數（這一輪只定格式）。
+
+## 5. `yeep://` 連結（軟體互相呼叫、Telegram 一鍵開啟）
+
+格式 `yeep://<軟體>/<動作>?參數`（參數要 URL 編碼，程式：`lta/core/yeepurl.py` 的 `build()`）。
+
+| 連結 | 作用 |
+|---|---|
+| `yeep://lta/open?db=<路徑>&run=153` | 開資料庫、選 run 153 |
+| `yeep://lta/open?db=<資料夾>&guid=<GUID>` | 在資料夾裡用 GUID 找 run |
+| `yeep://lta/open?result=<結果檔路徑>` | 重現結果檔的那張圖 |
+
+**Windows 怎麼接手**：
+1. `yeep` 這個開頭由第一個註冊的軟體接手（`HKCU\Software\Classes\yeep`，不需要系統管理員）。
+   LowTempAnalysis 每次啟動、或執行 install 時會檢查：還沒人註冊、或登錄指到舊位置的 LowTempAnalysis → 註冊成自己；
+   已經是別的軟體 → 不搶。
+2. 共用的轉送表 `%LOCALAPPDATA%\Yeep\handlers.json`，每個軟體一行（`command` 最後會接上網址）：
+   ```json
+   {"lta": {"name": "LowTempAnalysis", "command": ["…\\pythonw.exe", "D:\\LowTempAnalysis\\LowTempAnalysis.pyw", "--url"]}}
+   ```
+3. 接手的軟體收到不是給自己的連結（例如 `yeep://magic/…`），就照 `handlers.json` 轉給那個軟體。
+   **其他軟體要收連結**：在 `handlers.json` 加上自己那一行（保留別人的），並在自己接手時照同樣規則轉送。

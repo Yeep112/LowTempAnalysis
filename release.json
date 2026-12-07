@@ -1,18 +1,27 @@
 {
-  "version": "2.43.0",
+  "version": "2.44.0",
   "repo": "Yeep112/LowTempAnalysis",
   "branch": "main",
   "date": "2026-12-07",
   "notes": [
-    "整合準備（和 Magic Tool、Tallomi 等自製軟體統一規則與資料約定）：新增 CLAUDE.md、AGENTS.md、docs/README.md（架構、資料夾、測試、發佈）、docs/data-format.md（結果檔、身分檔、qcodes 0.38 相容性）",
-    "存圖或 CSV 之後會問要不要順便存一份「結果檔」（.mtres.json，schema 2）、存在哪：同一個資料夾／選其他資料夾（會記住）／這次不存。內容是資料庫、run、qcodes GUID、完整分析參數、使用者、結果卡片的數字，之後 Magic Tool 可以讀進樣品紀錄；⚙ 存圖設定可以改成每次自動存或不存",
-    "使用者名稱改用所有自製軟體共用的 %LOCALAPPDATA%\\Yeep\\identity.json：已經有就直接用，沒有的話第一次存結果檔時輸入一次",
-    "可以從命令列直接開某一個 run：LowTempAnalysis.pyw（或 run_analysis.bat、python -m lta app）--db \"檔案.db\" --run 153，或 --guid <GUID>（--db 給資料夾就在裡面找、沒給就在設定的資料夾找）；找不到時照常開軟體、狀態列說明原因，舊的「只給 .db」用法照樣可以",
-    "量測進行中讀 .db 遇到「database is locked」會自動等一下再讀（約 3 秒內重試 4 次），不用自己按重新整理；清單也會讀出每個 run 的 qcodes GUID",
-    "收更新.bat、publish.bat 加上統一的發佈前檢查：commit 作者是 GitHub noreply email（簽章 commit 也改用 noreply，公開 repo 不露出真的 email）、文件都在、要發佈的檔案裡沒有 .db / token / 寫死的 IP / Google Sheet 網址、本機沒有還沒推上去的版本；任何一項沒過就停下來說明原因、不簽章",
-    "雲端測試多一台「Windows · Python 3.9（量測電腦，numpy 1.x）」：確認在量測電腦（qcodes 0.38.1 + Python 3.9）上也能正常執行；Python 3.9 沒有內建 tomllib 又沒裝 tomli 時，改用內建的小型 TOML 讀取器讀 settings.toml 和批次設定檔（以前會直接停下來說要 Python 3.11）"
+    "新增「▾ 工具 → 📄 開啟結果檔」：選一個 .mtres.json，自動開當時的資料庫、選同樣的 run、切到同一個分析功能、套回當時的參數（逐筆設定也會套回），把那張圖重畫出來。資料庫搬了位置或換電腦時，用 qcodes GUID 在結果檔附近和設定的資料夾找；別的軟體做的結果檔會說明不能重現。也可以把結果檔拖到 run_analysis.bat 上，或用 --result 開啟",
+    "yeep:// 連結：在 Telegram 或其他自製軟體裡點 yeep://lta/open?db=…&run=153（或 guid=、result=）就會直接開 LowTempAnalysis 到那個 run。Windows 上軟體啟動時自動設定（只寫目前使用者的登錄，不需要系統管理員）；已經被別的自製軟體接手時不會搶，改由共用的 %LOCALAPPDATA%\\Yeep\\handlers.json 互相轉送",
+    "Ctrl+K 搜尋「結果檔」「重現」也找得到開啟結果檔；docs/data-format.md 加上 yeep:// 連結與 handlers.json 的規則，其他軟體照同一份規則就能互相開啟"
   ],
   "history": [
+    {
+      "version": "2.43.0",
+      "date": "2026-12-07",
+      "notes": [
+        "整合準備（和 Magic Tool、Tallomi 等自製軟體統一規則與資料約定）：新增 CLAUDE.md、AGENTS.md、docs/README.md（架構、資料夾、測試、發佈）、docs/data-format.md（結果檔、身分檔、qcodes 0.38 相容性）",
+        "存圖或 CSV 之後會問要不要順便存一份「結果檔」（.mtres.json，schema 2）、存在哪：同一個資料夾／選其他資料夾（會記住）／這次不存。內容是資料庫、run、qcodes GUID、完整分析參數、使用者、結果卡片的數字，之後 Magic Tool 可以讀進樣品紀錄；⚙ 存圖設定可以改成每次自動存或不存",
+        "使用者名稱改用所有自製軟體共用的 %LOCALAPPDATA%\\Yeep\\identity.json：已經有就直接用，沒有的話第一次存結果檔時輸入一次",
+        "可以從命令列直接開某一個 run：LowTempAnalysis.pyw（或 run_analysis.bat、python -m lta app）--db \"檔案.db\" --run 153，或 --guid <GUID>（--db 給資料夾就在裡面找、沒給就在設定的資料夾找）；找不到時照常開軟體、狀態列說明原因，舊的「只給 .db」用法照樣可以",
+        "量測進行中讀 .db 遇到「database is locked」會自動等一下再讀（約 3 秒內重試 4 次），不用自己按重新整理；清單也會讀出每個 run 的 qcodes GUID",
+        "收更新.bat、publish.bat 加上統一的發佈前檢查：commit 作者是 GitHub noreply email（簽章 commit 也改用 noreply，公開 repo 不露出真的 email）、文件都在、要發佈的檔案裡沒有 .db / token / 寫死的 IP / Google Sheet 網址、本機沒有還沒推上去的版本；任何一項沒過就停下來說明原因、不簽章",
+        "雲端測試多一台「Windows · Python 3.9（量測電腦，numpy 1.x）」：確認在量測電腦（qcodes 0.38.1 + Python 3.9）上也能正常執行；Python 3.9 沒有內建 tomllib 又沒裝 tomli 時，改用內建的小型 TOML 讀取器讀 settings.toml 和批次設定檔（以前會直接停下來說要 Python 3.11）"
+      ]
+    },
     {
       "version": "2.42.0",
       "date": "2026-12-04",

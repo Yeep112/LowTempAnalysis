@@ -600,6 +600,9 @@ ACTIONS = [
     ("📄 結果檔（存圖 / CSV 時順便存 .mtres.json）", "存好圖或 CSV 後會問要不要順便存一份結果檔、存在哪："
      "記下資料庫、run、GUID、完整分析參數和結果，Magic Tool 等軟體可以讀。這裡可以改成每次自動存或不存",
      "結果檔 mtres json provenance GUID 樣品 存圖 CSV 紀錄 Magic Tool 使用者 identity", "result_file"),
+    ("📄 開啟結果檔（重現當時的圖）", "選一個 .mtres.json：自動開當時的資料庫（搬走了用 GUID 找）、選同樣的 run、"
+     "切到同一個分析功能、套回當時的參數，把那張圖重畫出來",
+     "開啟 結果檔 重現 mtres json 回到 當時 參數 provenance GUID 打開", "open_result"),
     ("🙈 恢復隱藏的選項（扣背景、二極體 ΔIc、Fraunhofer 擬合…）", "在參數上按右鍵 →「隱藏這個選項」可以把不準、用不到的選項藏起來"
      "（所有分析頁一起、當作沒勾）；按這裡全部恢復顯示，也可以點參數區最下面的「🙈 已隱藏…」",
      "隱藏 恢復 選項 參數 扣背景 背景 R·I 不準 移除 hide 顯示 二極體 ΔIc Fraunhofer 擬合 門檻檢查 比較 背景電阻", "hidden_params"),

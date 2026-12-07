@@ -178,10 +178,15 @@ class _Cancelled(Exception):
 class App:
     UPDATE_INTERVAL_MS = 30 * 60 * 1000      # 執行中每 30 分鐘檢查一次新版本
 
-    def __init__(self, root, db_path=None, restore=None, open_run=None, open_problem=""):
+    def __init__(self, root, db_path=None, restore=None, open_run=None, open_problem="", open_request=None):
         self.root = root
         self._dead = False
-        self._open_req = dict(run=open_run, problem=open_problem, path=db_path) if (open_run or open_problem) else None
+        req = dict(open_request or {})
+        if open_run is not None:
+            req.setdefault("runs", [open_run])
+        if open_problem:
+            req.setdefault("problem", open_problem)
+        self._open_req = req if (req.get("runs") or req.get("problem") or req.get("analysis")) else None
         self.settings = load_settings()
         self.analyses = load_analyses()
         self.db = None
@@ -274,6 +279,7 @@ class App:
             root.after(1, self._load_feature_list)
         self._welcome()
         root.after(200, self._poll_queue)
+        root.after(4000, self._setup_yeep_links)
         root.after(10000, self._auto_update)
         root.protocol("WM_DELETE_WINDOW", self._close)
         if restore:
@@ -3494,27 +3500,117 @@ class App:
         if cache is None and self._open_req:
             self.root.after(50, self._apply_open_request)
 
+    def _setup_yeep_links(self):
+        """yeep:// 連結（Telegram、其他自製軟體一鍵開啟）：背景註冊到 HKCU，不需要系統管理員；只有 Windows。"""
+        if os.name != "nt" or os.environ.get("LTA_NO_YEEP_REGISTER"):
+            return
+        from ..core import yeepurl
+
+        def work():
+            self._yeep_status = yeepurl.setup_lta(TOOL_ROOT)
+        threading.Thread(target=work, daemon=True).start()
+
     def _apply_open_request(self):
-        """命令列 --run / --guid：資料庫開好之後直接選那個 run；找不到就在狀態列說明（不當掉）。"""
+        """命令列 --run / --guid / --result、yeep:// 連結、「開啟結果檔」：資料庫開好之後選 run、
+        切到當時的分析功能、套回參數；找不到就在狀態列說明（不當掉）。"""
         req, self._open_req = self._open_req, None
         if not req or self.db is None:
             return
         if req.get("problem"):
-            self.status(f"⚠ 啟動參數：{req['problem']}", "error")
+            self.status(f"⚠ 開啟：{req['problem']}", "error")
             return
-        rid = req.get("run")
-        if rid is None:
+        rids = list(req.get("runs") or ([req["run"]] if req.get("run") is not None else []))
+        if not rids:
             return
-        ids = [r.run_id for r in self.all_runs]
-        if rid not in ids:
+        ids = {r.run_id for r in self.all_runs}
+        bad = [r for r in rids if r not in ids]
+        if bad:
             rng = f"（這個資料庫有 run {min(ids)}–{max(ids)}）" if ids else "（這個資料庫沒有任何 run）"
-            self.status(f"⚠ {self.db.name} 裡沒有 run {rid}{rng}", "error")
+            self.status(f"⚠ {self.db.name} 裡沒有 run {'、'.join(map(str, bad))}{rng}", "error")
+            rids = [r for r in rids if r in ids]
+            if not rids:
+                return
+        try:
+            self.select_run_ids(rids)
+        except Exception as e:
+            self.status(f"⚠ 選不到 run {rids[0]}：{e}", "error")
+            return
+        tag = f"run {rids[0]}" if len(rids) == 1 else f"run {min(rids)}–{max(rids)}（{len(rids)} 筆）"
+        name = req.get("analysis")
+        if not name:
+            if not bad:
+                self.status(f"已開啟 {self.db.name} 的 {tag}", "ok")
+            return
+        cat = "1D" if not self.db.info(rids[0]).is_2d else "2D"
+        a = next((x for x in self.analyses.get(cat, []) if x.name == name), None)
+        if a is None:
+            self.status(f"已選 {tag}；這一版沒有「{name}」這個功能（可能改名了），請自己選功能", "error")
             return
         try:
-            self.select_run_ids([rid])
-            self.status(f"已開啟 {self.db.name} 的 run {rid}", "ok")
+            from .guide import goto_feature
+            goto_feature(self, a.name)
+            n = self.restore_params(req.get("params") or {})
+            self.status(f"已重現結果：{self.db.name} 的 {tag} ·「{a.name}」，套回 {n} 個參數", "ok")
         except Exception as e:
-            self.status(f"⚠ 選不到 run {rid}：{e}", "error")
+            traceback.print_exc()
+            self.status(f"⚠ 重現結果時出錯：{e}", "error")
+
+    def restore_params(self, params):
+        """把結果檔裡的參數套回目前的功能（不認得的參數略過；逐筆參數依 run 套回）。回傳套用的數量。"""
+        a = self.current[self.category]
+        glob, per = group_params(a)
+        gkeys = {q.key: q for q in glob}
+        vals = {}
+        for k, v in (params or {}).items():
+            q = gkeys.get(k)
+            if q is None or isinstance(v, dict):
+                continue
+            if v is None:
+                v = q.default
+            vals[k] = bool(v) if q.kind == "bool" else ("" if v == "" else str(v) if not isinstance(v, str) else v)
+        n = len(vals)
+        pkeys = {q.key for q in per}
+        per_done = False
+        for k, mapping in (params or {}).items():
+            if k in pkeys and isinstance(mapping, dict) and mapping:
+                for rid, v in mapping.items():
+                    try:
+                        self._set_raw(a.store_key, k, int(rid), "" if v is None else str(v))
+                        per_done = True
+                    except (TypeError, ValueError):
+                        continue
+                n += 1
+        if vals:
+            self.set_params(vals)
+        if per_done:
+            self._save_per_run()
+            self._refresh_item_table()
+            self._schedule_plot(delay=50)
+        return n
+
+    def open_result_file(self, path=None):
+        """▾ 工具 →「開啟結果檔」：讀 .mtres.json，回到當時的資料庫、run、分析功能和參數，重畫那張圖。"""
+        from ..core import openrun as OR
+        if path is None:
+            path = filedialog.askopenfilename(
+                parent=self.root, title="開啟結果檔（重現當時的圖）",
+                initialdir=self.gui_settings.get("result_dir") or (self.db.folder if self.db else None),
+                filetypes=[("結果檔", "*.mtres.json"), ("JSON", "*.json")])
+        if not path:
+            return None
+        info = OR.resolve_full(OR.OpenRequest(result=path), self.settings.get("data_root"))
+        if info["problem"]:
+            messagebox.showerror("開啟結果檔", info["problem"], parent=self.root)
+            self.status(f"⚠ {info['problem']}", "error")
+            return info
+        self._open_req = dict(runs=info["runs"], analysis=info["analysis"], params=info["params"])
+        same = self.db is not None and os.path.normcase(os.path.abspath(self.db.path)) == os.path.normcase(info["db"])
+        if same:
+            self._apply_open_request()
+        else:
+            self.status(f"開啟結果檔：讀取 {os.path.basename(info['db'])}…", "busy")
+            self.open_db(info["db"])
+        return info
 
     def select_run_ids(self, ids):
         """切到這幾筆 run 的量測方式、種類並選取（篩選把它藏起來時先清掉篩選）。"""
@@ -7084,6 +7180,7 @@ class App:
         m.add_command(label="〰 每筆的 lock-in 交流激發振幅…", command=self.edit_lockin_amps)
         m.add_command(label="🤖 AI 連線（讓 Claude 等 AI 看畫面、幫忙操作）…", command=self.open_ai)
         m.add_command(label="📝 分析筆記（自己的想法、AI 的建議）…", command=self.open_notes)
+        m.add_command(label="📄 開啟結果檔（.mtres.json，重現當時的圖）…", command=self.open_result_file)
         m.add_separator()
         m.add_command(label="執行批次分析設定檔…", command=self._tool_run_job)
         m.add_command(label="執行全部批次分析", command=lambda: self.spawn_console("run-all", "--pause"))
