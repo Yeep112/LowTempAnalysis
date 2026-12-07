@@ -3852,6 +3852,8 @@ class App:
                 self._watch_new_dbs()
             if self._watch_tick % 30 == 1:                                 # 每 5 分鐘補傳離線時排隊的通知
                 self._flush_telegram()
+            if getattr(self, "_offline", False) and self._watch_tick % 6 == 3:   # 離線中：每分鐘看網路回來了沒
+                self._probe_network()
         finally:
             self.root.after(10000, self._auto_update)
 
@@ -7351,7 +7353,8 @@ class App:
                 info = updater.check()
                 self._queue.put(("update", (info, manual, None)))
             except Exception as e:
-                self._queue.put(("update", (None, manual, str(e))))
+                from ..core import netstate as NS
+                self._queue.put(("update", (None, manual, str(e), NS.is_offline_error(e))))
             try:
                 from .. import updater
                 if updater.is_dev_folder():          # 開發資料夾：看 Claude 有沒有推「待發佈」的更新
@@ -7396,13 +7399,21 @@ class App:
             pass
         return [("", list(info.get("notes") or info.get("messages") or []))]
 
-    def _on_update_info(self, info, manual, error):
+    def _on_update_info(self, info, manual, error, offline=False):
         if self._dead:
             return
         if error or info is None:
-            if manual:
+            if offline:                                  # 沒有網路：不是壞掉，連上網路後自動再檢查
+                self._set_offline("檢查軟體更新", retry_update=True)
+                if manual:
+                    from ..core import netstate as NS
+                    messagebox.showinfo("檢查更新", f"目前沒有網路（連不到 GitHub）。\n\n{NS.OFFLINE_MSG}："
+                                        "網路回來後軟體會自己再檢查一次，不用再按。", parent=self.root)
+            elif manual:
                 messagebox.showwarning("檢查更新", f"無法連線到 GitHub：{error}", parent=self.root)
             return
+        if getattr(self, "_offline", False):
+            self._back_online(check=False)
         if info.get("error"):
             if manual:
                 messagebox.showinfo("檢查更新", info["error"], parent=self.root)
@@ -9466,7 +9477,19 @@ class App:
         self.root.after(50, self._ai_pump)
         self._refresh_ai_lab()
         self.status(f"🤖 AI 連線已開啟（{self._ai_perm_label()}）：在 Claude 裡就可以叫它看軟體畫面", "ok")
+        self._check_ai_network()
         return True
+
+    def _check_ai_network(self):
+        """AI 連線本身在本機（離線也開得起來），但 Claude 等 AI 服務要網路：沒網路就在狀態列說明，不是壞掉。"""
+        if os.environ.get("LTA_SELFTEST"):
+            return
+        from ..core import netstate as NS
+
+        def done(ok, err):
+            if ok is False and self._ai is not None:
+                self._set_offline("AI 連線")
+        self._bg(NS.probe, done)
 
     def stop_ai(self):
         if self._ai is not None:
@@ -9497,7 +9520,11 @@ class App:
             if self._ai is None:
                 lab.configure(text="🤖 AI 連線：關", fg=T.FAINT, font=T.font(9))
             else:
-                lab.configure(text=f"🤖 AI 連線中（{self._ai_perm_label()}）", fg=T.SUCCESS, font=T.font(9, "bold"))
+                if getattr(self, "_offline", False):
+                    lab.configure(text=f"🤖 AI 連線中（{self._ai_perm_label()}）· 🌐 離線中", fg=T.WARNING,
+                                  font=T.font(9, "bold"))
+                else:
+                    lab.configure(text=f"🤖 AI 連線中（{self._ai_perm_label()}）", fg=T.SUCCESS, font=T.font(9, "bold"))
         except tk.TclError:
             pass
         win = getattr(self, "_ai_win", None)
@@ -9754,8 +9781,69 @@ class App:
                 self.status(f"Telegram 通知沒有傳出去：{TG.redact(err)}", "warn")
             elif res and "queued" in res:
                 self.status(f"沒有網路：Telegram 通知先排隊（{TG.queued()} 則），連上網路會自動補傳", "warn")
+                self._set_offline("Telegram 通知", quiet=True)
         self._bg(lambda: [TG.deliver(m, cfg) for m in msgs], done)
         return new_done
+
+    # ---------------------------------------------------------------- 離線
+    def _set_offline(self, what, retry_update=False, quiet=False):
+        """沒有網路：狀態列說明「離線中，連上網路再自動檢查」（不是壞掉）；之後每分鐘看一次網路回來了沒。"""
+        from ..core import netstate as NS
+        was = getattr(self, "_offline", False)
+        self._offline = True
+        whats = getattr(self, "_offline_what", None)
+        if whats is None:
+            whats = self._offline_what = []
+        if what and what not in whats:
+            whats.append(what)
+        self._offline_retry_update = getattr(self, "_offline_retry_update", False) or retry_update
+        if quiet:                                       # 呼叫的地方已經自己說明了
+            self._offline_said = tuple(whats)
+        elif not was or what not in getattr(self, "_offline_said", ()):
+            self._offline_said = tuple(whats)
+            self.status(f"🌐 {NS.OFFLINE_MSG}（{'、'.join(whats)}）", "warn")
+        self._refresh_ai_lab()
+        self._refresh_ai_panel()
+
+    def _probe_network(self):
+        """離線中：在背景試一下網路（很小的要求），回來了就自動補做剛剛沒做成的事。"""
+        if getattr(self, "_probing_net", False):
+            return
+        self._probing_net = True
+        from ..core import netstate as NS
+
+        def done(ok, err):
+            self._probing_net = False
+            if ok and getattr(self, "_offline", False):
+                self._back_online()
+        self._bg(NS.probe, done)
+
+    def _back_online(self, check=True):
+        """網路回來了：清掉離線狀態；剛才沒檢查成的更新再檢查一次、排隊的 Telegram 通知補傳。"""
+        whats = list(getattr(self, "_offline_what", None) or [])
+        retry = getattr(self, "_offline_retry_update", False)
+        self._offline = False
+        self._offline_what = []
+        self._offline_said = ()
+        self._offline_retry_update = False
+        msg = "🌐 已連上網路"
+        if check and retry:
+            msg += "：重新檢查軟體更新…"
+            self.check_update()
+        elif whats:
+            msg += f"（{'、'.join(whats)}恢復正常）"
+        self.status(msg, "ok")
+        self._flush_telegram()
+        self._refresh_ai_lab()
+        self._refresh_ai_panel()
+
+    def _refresh_ai_panel(self):
+        win = getattr(self, "_ai_win", None)
+        if win is not None:
+            try:
+                win.refresh()
+            except Exception:
+                pass
 
     def _flush_telegram(self):
         """每 5 分鐘：有排隊的 Telegram 通知就在背景補傳（沒網路就下次再試）。"""

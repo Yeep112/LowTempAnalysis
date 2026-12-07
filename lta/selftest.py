@@ -1425,6 +1425,40 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_offline():
+    """沒有網路時：分辨「離線」和「真的壞了」（不連網路，用假的回應）；兩邊共用程式碼的紀錄在。"""
+    import socket
+    import urllib.error
+    from .core import netstate as NS
+    off = [urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed")),
+           urllib.error.URLError(socket.timeout("timed out")), urllib.error.URLError("no host"),
+           socket.timeout(), ConnectionRefusedError(), ConnectionResetError(), TimeoutError(),
+           OSError(getattr(__import__("errno"), "ENETUNREACH", 101), "Network is unreachable")]
+    for e in off:
+        assert NS.is_offline_error(e), repr(e)
+    not_off = [urllib.error.HTTPError("https://api.github.com/", 403, "rate limit", None, None),
+               ValueError("JSON 格式錯"), KeyError("version"), None]
+    for e in not_off:
+        assert not NS.is_offline_error(e), repr(e)
+
+    def opener_ok(req, timeout=None):
+        assert req.get_method() == "HEAD" and "github" in req.full_url
+        return type("R", (), {"close": lambda self: None})()
+
+    def opener_off(req, timeout=None):
+        raise urllib.error.URLError(socket.gaierror(-2, "Name or service not known"))
+
+    def opener_403(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 403, "rate limit", None, None)
+    assert NS.probe(opener=opener_ok) and NS.probe(opener=opener_403) and not NS.probe(opener=opener_off)
+    assert "離線中" in NS.OFFLINE_MSG and "自動" in NS.OFFLINE_MSG
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "shared-code.md"), encoding="utf-8") as f:
+        sc = f.read()
+    assert "numbering.py" in sc and "兩個 repo 的 `docs/worklog.md` 都要記一筆" in sc
+    return "斷網、逾時、被拒絕 → 離線；HTTP 403、格式錯 → 不是離線；網路探測、共用程式碼紀錄都正常"
+
+
 def check_telegram():
     """Telegram 通知（不連網路，用假的 Telegram 回應）：token 格式、遮掉 token、加密存檔、
     找你的帳號、傳訊息的內容、開關、錯誤訊息。"""
@@ -2289,6 +2323,50 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     os.environ.pop(_TG.ENV, None)
                 else:
                     os.environ[_TG.ENV] = keep_env_tg
+            # 沒有網路：檢查更新 / AI 連線 / Telegram 失敗 → 狀態列說「離線中，連上網路再自動檢查」；網路回來自動再檢查
+            from .core import netstate as _NS
+            from .gui import app as _appmod
+            keep_probe, keep_info = _NS.probe, _appmod.messagebox.showinfo
+            said, checks = [], []
+            keep_check = app.check_update
+            try:
+                app.check_update = lambda manual=False: checks.append(manual)
+                _appmod.messagebox.showinfo = lambda *a, **k: said.append(a)
+                app._on_update_info(None, False, "<urlopen error [Errno 11001] getaddrinfo failed>", True)
+                assert app._offline and _NS.OFFLINE_MSG in app.status_var.get(), app.status_var.get()
+                assert "檢查軟體更新" in app.status_var.get() and not said
+                app._on_update_info(None, True, "<urlopen error timed out>", True)       # 手動按：說清楚、不是錯誤
+                assert said and "沒有網路" in said[-1][1] and "不用再按" in said[-1][1], said
+                ai_keep = app._ai
+                app._ai = type("FakeAI", (), {"stop": lambda self: None})()
+                app._set_offline("AI 連線")
+                _t = app.ai_lab.cget("text")
+                assert "AI 連線" in app.status_var.get() and (not isinstance(_t, str) or "離線中" in _t), _t
+                app._ai = ai_keep
+                _NS.probe = lambda *a, **k: False                     # 還是沒網路：維持離線
+                app._probe_network()
+                for _ in range(40):
+                    root.update()
+                    time.sleep(0.02)
+                    if not getattr(app, "_probing_net", False):
+                        break
+                assert app._offline and not checks
+                _NS.probe = lambda *a, **k: True                      # 網路回來了 → 自動再檢查一次更新
+                app._probe_network()
+                for _ in range(40):
+                    root.update()
+                    time.sleep(0.02)
+                    if not app._offline:
+                        break
+                assert not app._offline and checks == [False], checks
+                assert "已連上網路" in app.status_var.get(), app.status_var.get()
+                app._refresh_ai_lab()
+                _t = app.ai_lab.cget("text")
+                assert not isinstance(_t, str) or "離線中" not in _t, _t
+            finally:
+                _NS.probe, _appmod.messagebox.showinfo = keep_probe, keep_info
+                app.check_update = keep_check
+                app._offline = False
             # 命令列 --run：開好資料庫後直接選那個 run；不存在的 run 只在狀態列說明、不當掉
             first_r = app.last_items[0].run_id                  # 同一種資料（2D 磁場），換回原本的功能頁
             app._open_req = dict(run=first_r, problem="", path=app.db.path)
@@ -3085,6 +3163,7 @@ def main(gui=True, log=print):
                   lambda: check_integration_prep(db_path))
         rep.check("yeep:// 連結（解析、轉送、Windows 登錄）與開啟結果檔", lambda: check_yeep_and_reopen(db_path))
         rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
+        rep.check("沒有網路時：狀態列說「離線中」、網路回來自動再檢查（不連網路）", check_offline)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)

@@ -8,7 +8,38 @@
 
 ---
 
-## v2.46.0（推到 pending，等使用者收更新）
+## v2.47.0（推到 pending，等使用者收更新）
+
+接在 main 的 1d6d02c（v2.46.0 簽章）後面；推之前 pending 沒有未發佈的工作、也沒有 `claude/*` 分支。
+
+- **共用程式碼紀錄**（使用者要求：之後 numbering.py 抽成兩邊共用時，兩個 repo 的 worklog 都要記）：
+  - 新增 `docs/shared-code.md`，和 Magic Tool repo 的 `docs/shared-code.md` **一模一樣**：共用的程式碼 / 檔案格式、正本在哪、
+    另一邊有沒有在用、最近一次改、指紋（換行統一成 `\n` 的 SHA-256 前 12 碼）。
+  - 第一筆：`numbering.py`，正本在 Magic Tool `magic/yeep_core/numbering.py`（v0.54.0 新增，pending 上還沒發佈），
+    能從 .db 路徑 / 檔名找出樣品編號（`find_in_name`）與使用者（`user_from_path`）。**這邊還沒用、還沒複製**；
+    做「樣品資料夾」時整個複製成 `lta/core/numbering.py`（不要改內容），並在 selftest 加指紋比對（Magic Tool 的
+    `tests/test_shared_code.py` 已經在比對正本）。複製那次兩個 repo 的 worklog 都要記一筆。
+  - 也列了兩邊各自寫、格式要一樣的：identity.json、結果檔 schema 2、yeep://。
+  - `CLAUDE.md`、`AGENTS.md` 共用規則加一條；Magic Tool 那邊同時記在它的 v0.54.0 worklog（commit 75d57b3，推到它的 pending）。
+- **離線說明**（使用者的規則：每個功能都要有離線版本）：
+  - 新增 `lta/core/netstate.py`：`is_offline_error(例外)`（找不到主機、逾時、被拒絕、網路斷了 → 離線；HTTP 錯誤碼、格式錯 → 不是）、
+    `probe()`（HEAD https://api.github.com/，走系統 proxy；有回應就算有網路，包含 403）、`OFFLINE_MSG`。沒有寫死 IP。
+  - `lta/gui/app.py`：
+    - `check_update` 背景失敗時用 `is_offline_error` 分類，`_on_update_info(..., offline)`：離線 → `_set_offline("檢查軟體更新", retry_update=True)`；
+      手動按時改成說明「目前沒有網路…不用再按」（不是看不懂的 urlopen 錯誤）。之後檢查成功也會清掉離線狀態。
+    - `_set_offline(what, retry_update, quiet)`：狀態列「🌐 離線中，連上網路再自動檢查（檢查軟體更新、AI 連線…）」，同一件事不重複說。
+    - `_auto_update`：離線中每分鐘（`_watch_tick % 6 == 3`）`_probe_network()` 背景探測；回來 → `_back_online()`：
+      狀態列「🌐 已連上網路」、剛才沒檢查成的更新再檢查一次、補傳 Telegram、更新 AI 標籤 / 視窗。
+    - `start_ai` 後 `_check_ai_network()`（自我測試時不跑）：AI 連線本身在本機（離線也開得起來），沒網路就標離線；
+      `_refresh_ai_lab` 離線時「🤖 AI 連線中（…）· 🌐 離線中」（橘色）；`ai_ui.py` 視窗多一行說明。
+    - Telegram 排隊時 `_set_offline("Telegram 通知", quiet=True)`（原本的排隊說明不蓋掉），網路回來會馬上補傳、不用等 5 分鐘。
+  - `lta/ai/tools.py` `get_ci_status`：讀不到 GitHub 時分「離線中」和「網路通但 GitHub 額度用完 / 暫時有問題」。
+  - `lta/__main__.py` `cmd_update`：沒網路時印說明，不丟 traceback。
+  - 測試：`selftest.check_offline`（各種例外分類、假的 HEAD 回應、shared-code.md 在）；GUI 自我測試：離線狀態列、手動按的說明、
+    AI 標籤、還是沒網路維持離線、網路回來自動再檢查一次更新。
+- 還沒做：Magic Tool 的「檢查更新」離線說明（同樣的做法可以搬過去，最好等 netstate 也放進共用模組時一起）。
+
+## v2.46.0（已發佈：1d6d02c v2.46.0 簽章）
 
 接在 main 的 9387e7e（v2.45.0 簽章）後面；推之前 pending 沒有未發佈的工作、也沒有 `claude/*` 分支。
 

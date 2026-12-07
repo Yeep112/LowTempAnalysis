@@ -8,6 +8,7 @@
 ## 固定規則（所有 Yeep 軟體共用）
 
 - **開始改之前先讀 `docs/worklog.md`**（開發紀錄），再看 GitHub 上 `pending` 和 `claude/*` 分支有沒有還沒發佈的工作，新的工作接在它們後面；改完把這次改了什麼、改哪些檔案、為什麼、還沒做完的記進 `docs/worklog.md`，讓其他對話看得到。
+- **和 Magic Tool 共用的程式碼 / 檔案格式**（例如 Magic Tool 的 `magic/yeep_core/numbering.py`、identity.json、結果檔 schema 2）記在 `docs/shared-code.md`（兩個 repo 一模一樣）：改了要更新那份表格，並在**兩個 repo** 的 `docs/worklog.md` 都記一筆，才不會兩邊各改各的。
 - 回覆用繁體中文、條列式；每次回答最後附上「目前版本可改進的地方」。
 - 在使用者說「開始」或「給更新版」之前只討論，不產生檔案。（2026-12-07 起使用者同意：可以直接做、推新版本，直到使用者說「要等」再停下來討論。）
 - 發佈前一定要實際測試：`python -m lta selftest`（含開視窗的 GUI 自我測試）、雲端截圖檢查排版；沒通過不交付。

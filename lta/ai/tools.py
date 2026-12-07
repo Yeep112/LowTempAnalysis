@@ -330,7 +330,9 @@ def t_ci_status(ctx, args):
     info = U.pending_info(timeout=10)
     out = {"installed_version": __version__}
     if info is None:
-        out["pending"] = "讀不到 GitHub（沒有網路或額度用完）"
+        from ..core import netstate as NS
+        out["pending"] = (f"讀不到 GitHub：{NS.OFFLINE_MSG}" if not NS.probe(timeout=4) else
+                          "讀不到 GitHub（網路是通的：可能是 GitHub 額度用完或暫時有問題，等一下再試）")
     elif not info.get("ahead"):
         out["pending"] = "沒有待發佈的更新（pending 和 main 一樣）"
     else:

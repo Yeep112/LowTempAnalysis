@@ -94,6 +94,11 @@ class AIPanel:
         else:
             ttk.Button(row, text="▶ 開啟 AI 連線", style="Accent.TButton", command=self._start).pack(side="right")
 
+        if getattr(app, "_offline", False):
+            from ..core import netstate as NS
+            lab(f"🌐 {NS.OFFLINE_MSG}：本機的 AI 連線是好的，但 Claude 等 AI 服務要網路才能回答。"
+                "網路回來後軟體會自己發現，不用重開、也不用重新連線。", fg=T.WARNING, pady=(0, 4))
+
         # ---- 權限
         pf = tk.Frame(body, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER, padx=10, pady=6)
         pf.pack(fill="x", pady=(6, 6), **pad)

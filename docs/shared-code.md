@@ -1,0 +1,38 @@
+# 兩邊共用的程式碼紀錄（Magic Tool ↔ LowTempAnalysis）
+
+這份檔案在兩個 repo 裡**內容一樣**：`Yeep112/MagicTool` 的 `docs/shared-code.md`、`Yeep112/LowTempAnalysis` 的 `docs/shared-code.md`。
+目的：同一段程式碼、同一個檔案格式，不要兩邊各改各的。
+
+## 規則
+
+1. 下面表格裡的模組 / 格式，**改之前先看這份**：誰是正本、另一邊有沒有在用。
+2. 改了之後，**兩個 repo 的 `docs/worklog.md` 都要記一筆**（就算另一邊這次沒改程式，也要記「Magic Tool vX 改了 numbering.py 的 ○○，
+   這邊還沒跟上 / 不受影響」），並更新這份表格的「最近一次改」和指紋，兩個 repo 的這份檔案一起改。
+3. 正本只有一份：還沒抽成獨立套件之前，以表格寫的「正本」為準；另一邊要用就**整個檔案複製過去、不要改內容**，
+   要改就先改正本，再複製一次。
+4. 指紋 = 檔案內容（換行統一成 `\n`）的 SHA-256 前 12 碼。Magic Tool 的 pytest（`tests/test_shared_code.py`）會比對正本的指紋，
+   改了正本卻沒更新這份紀錄 → 測試失敗，提醒你兩邊都要記。
+   LowTempAnalysis 複製過去之後，它的自我測試也要加同樣的比對。
+
+## 共用的程式碼
+
+| 模組 | 正本 | 做什麼 | 另一邊 | 最近一次改 | 指紋 |
+|---|---|---|---|---|---|
+| `numbering.py` | Magic Tool `magic/yeep_core/numbering.py` | 樣品編號：每個使用者的編號系列、簡寫展開（P038,39）、從 .db / 照片檔名找編號（`find_in_name`）、從 `D:\data\<使用者>\` 找使用者（`user_from_path`） | LowTempAnalysis：**還沒用**。之後「樣品資料夾」（從 .db 路徑知道是哪一顆樣品）會用，到時複製成 `lta/core/numbering.py` | Magic Tool v0.54.0 新增 | `4754d2cde218` |
+
+計畫抽成獨立套件 `yeep_core` 的其他模組（目前只在 Magic Tool）：見 Magic Tool 的 `docs/core-modules.md`。
+
+## 兩邊各自寫、但格式要一樣的
+
+這些沒有共用程式碼，但檔案格式兩邊都要讀得懂；改格式時一樣兩個 repo 的 worklog 都記一筆。
+
+| 格式 | Magic Tool | LowTempAnalysis | 說明 |
+|---|---|---|---|
+| 使用者身分 `%LOCALAPPDATA%\Yeep\identity.json`（`{"name": ...}`，只改 `name`，其他欄位原封不動） | `magic/yeep_core/identity.py` | `lta/core/identity.py` | 兩邊的 CLAUDE.md |
+| 結果檔 schema 2（provenance：`qcodes_guid`、`db_path`、`run_id`、`params`、`app`、`app_version`、`user`） | `magic/yeep_core/result.py` | `lta/core/results.py` | LowTempAnalysis `docs/data-format.md` |
+| 軟體互相呼叫 `yeep://<軟體>/<動作>?參數`、共用路由表 `%LOCALAPPDATA%\Yeep\handlers.json` | （還沒做） | `lta/core/yeepurl.py` | LowTempAnalysis `docs/data-format.md` |
+
+## 紀錄（新的寫在最上面）
+
+- 2026-12-07：建立這份紀錄。`numbering.py` 正本在 Magic Tool（v0.54.0 新增），LowTempAnalysis 還沒用。
+  兩個 repo 的 worklog 都記了一筆（Magic Tool v0.54.0、LowTempAnalysis v2.47.0）。

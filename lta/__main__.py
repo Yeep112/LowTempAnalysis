@@ -236,7 +236,14 @@ def cmd_report(a, settings):
 
 def cmd_update(a, settings):
     from . import updater
-    info = updater.check()
+    from .core import netstate as NS
+    try:
+        info = updater.check()
+    except Exception as e:
+        if NS.is_offline_error(e):
+            print(f"目前沒有網路（連不到 GitHub）：{NS.OFFLINE_MSG}。軟體開著時網路回來會自己再檢查。")
+            return
+        raise
     print(f"目前版本 {info['current']}，最新版本 {info['latest']}")
     if not info["newer"]:
         print("已經是最新版本")
