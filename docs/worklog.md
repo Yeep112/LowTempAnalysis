@@ -38,6 +38,17 @@
   - 測試：`selftest.check_offline`（各種例外分類、假的 HEAD 回應、shared-code.md 在）；GUI 自我測試：離線狀態列、手動按的說明、
     AI 標籤、還是沒網路維持離線、網路回來自動再檢查一次更新。
 - 還沒做：Magic Tool 的「檢查更新」離線說明（同樣的做法可以搬過去，最好等 netstate 也放進共用模組時一起）。
+- **暫存資料用完就刪**（2026-12-10 使用者要求，寫進 repo；同一個 v2.47.0，還沒發佈所以沒換版本號）：
+  - 新增 `lta/core/tmpfiles.py`，和 Magic Tool 的 `magic/yeep_core/tmpfiles.py` **一模一樣**（正本在 Magic Tool，記在 `docs/shared-code.md`，
+    自我測試比對指紋）：`mkdtemp(prefix)` 記下來、`remove()`、atexit `cleanup()`、`sweep_old("lta_")` 清掉超過兩天沒動過的殘留。
+  - 以前會留下的：`perf.py` 的 `lta_perf_`（沒刪）、存圖預覽 `lta_prev_`（每開一次存圖視窗留一個，現在視窗關掉就刪）、
+    自我測試的 `lta_fakekey_`、`lta_save_`、`lta_saverange_`、`lta_reopen_`（收更新每跑一次留幾個）。
+  - 全部 `tempfile.mkdtemp` 改成 `TMP.mkdtemp`（selftest、app、perf、screenshot、updater）；複製圖 60 秒後 `TMP.remove`。
+  - `app.py` 啟動 6 秒後背景 `sweep_old("lta_")`（自我測試時不跑）。
+  - 測試：`check_tmpfiles`（建立 / 刪除 / prefix 一定要給 / 清兩天前殘留只動 lta_ / 程式裡不能自己 mkdtemp / 指紋）；
+    `main()` 最後「測試的暫存資料用完都刪掉」：cleanup 刪不掉就失敗，並 `sweep_old("lta_")`（使用者電腦上以前留下的也會清）。
+  - `CLAUDE.md`、`AGENTS.md` 加規則：暫存一律用 tmpfiles、用完刪；Claude 在雲端或使用者電腦上測試留下的東西做完也要刪。
+  - Magic Tool 同時做了一樣的事（v0.60.0）：它的自我測試以前每跑一次留下約 30 個 `magic_*` 暫存資料夾。
 
 ## v2.46.0（已發佈：1d6d02c v2.46.0 簽章）
 

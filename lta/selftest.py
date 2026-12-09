@@ -22,6 +22,7 @@ import traceback
 import numpy as np
 
 from .gui.launcher import TOOL_ROOT
+from .core import tmpfiles as TMP
 
 TEMPS = [1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8]
 CONTACTS = "I+_38, V+_39, V-_40, I-_41"
@@ -314,7 +315,7 @@ def perf_check(log=print):
     from .core.db import QDB, compute_ranges
     from .core.cache import RunCache
     from .core.registry import load_analyses, defaults_for, Item
-    tmp = tempfile.mkdtemp(prefix="lta_perf_")
+    tmp = TMP.mkdtemp(prefix="lta_perf_")
     try:
         path = os.path.join(tmp, "perf_2026-01-01_01.db")
         n = make_big_db(path)
@@ -1186,7 +1187,7 @@ def check_integration_prep(db_path):
     from .core import identity as ID, openrun as OR, results as RS
     from .core.db import QDB, with_lock_retry
     from . import release_check as RC
-    tmp = tempfile.mkdtemp(prefix="lta_prep_")
+    tmp = TMP.mkdtemp(prefix="lta_prep_")
     old_env = os.environ.get(ID.ENV)
     try:
         # --- qcodes 0.38 .db：每個 run 都有 GUID，可以用 GUID 找 run
@@ -1341,7 +1342,7 @@ def check_yeep_and_reopen(db_path):
     from .core import openrun as OR, results as RS, yeepurl as YU
     from .core.db import QDB
     from .gui import launcher as LA
-    tmp = tempfile.mkdtemp(prefix="lta_yeep_")
+    tmp = TMP.mkdtemp(prefix="lta_yeep_")
     keep_h = os.environ.get(YU.ENV_HANDLERS)
     try:
         # --- 網址
@@ -1425,6 +1426,61 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def check_tmpfiles():
+    """暫存資料用完就刪：mkdtemp 都經過 core/tmpfiles（會記下來、結束時刪）、以前留下的殘留會清掉。"""
+    import time as _t
+    d = TMP.mkdtemp(prefix="lta_unit_")
+    assert os.path.basename(d).startswith("lta_") and d in TMP.tracked()
+    with open(os.path.join(d, "x.txt"), "w", encoding="utf-8") as f:
+        f.write("暫存")
+    assert TMP.remove(d) and not os.path.exists(d) and d not in TMP.tracked()
+    for bad_prefix in ("", "lta"):                      # 一定要給自己的開頭、以 _ 結尾（sweep_old 才不會刪到別人的）
+        try:
+            TMP.mkdtemp(prefix=bad_prefix)
+            raise AssertionError("prefix 不對應該拒絕")
+        except ValueError:
+            pass
+    # 以前當掉留下的：超過兩天的 lta_* 刪掉；新的、不是 lta_ 開頭的不動
+    root = TMP.mkdtemp(prefix="lta_sweeproot_")
+    old_d, new_d, other = (os.path.join(root, n) for n in ("lta_selftest_old", "lta_prev_new", "keep_me"))
+    old_f = os.path.join(root, "lta_note.tmp")
+    for p in (old_d, new_d, other):
+        os.makedirs(os.path.join(p, "sub"))
+    with open(old_f, "w", encoding="utf-8") as f:
+        f.write("x")
+    past = _t.time() - 3 * 86400
+    for p in (old_d, old_f, other):
+        os.utime(p, (past, past))
+    assert TMP.sweep_old("lta_", root=root) == 2
+    assert not os.path.exists(old_d) and not os.path.exists(old_f) and os.path.exists(new_d) and os.path.exists(other)
+    TMP.remove(root)
+    # 程式裡不能自己 mkdtemp（一定要經過 tmpfiles，才會被記下來、刪掉）
+    here = os.path.dirname(os.path.abspath(__file__))
+    bad = []
+    for dp, _dn, fn_ in os.walk(here):
+        for name in fn_:
+            if not name.endswith(".py") or name == "tmpfiles.py":
+                continue
+            p = os.path.join(dp, name)
+            with open(p, encoding="utf-8") as f:
+                src = f.read()
+            for pat in ("tempfile." + "mkdtemp(", "_tf." + "mkdtemp(", "Temporary" + "Directory(", "NamedTemporary" + "File("):
+                if pat in src:
+                    bad.append(f"{os.path.relpath(p, here)}：{pat}")
+    assert not bad, "請改用 core/tmpfiles.mkdtemp()（用完會刪）：" + "、".join(bad)
+    # 和 Magic Tool 共用的同一份：指紋要和 docs/shared-code.md 一樣（改了要兩個 repo 都記一筆）
+    import hashlib
+    import re as _re
+    with open(os.path.join(here, "core", "tmpfiles.py"), "rb") as f:
+        fp = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
+    with open(os.path.join(os.path.dirname(here), "docs", "shared-code.md"), encoding="utf-8") as f:
+        row = next((l for l in f.read().splitlines() if l.startswith("| `tmpfiles.py`")), "")
+    rec = _re.findall(r"`([0-9a-f]{12})`", row)
+    assert rec and rec[-1] == fp, (f"lta/core/tmpfiles.py 改過了（指紋 {fp}，紀錄 {rec[-1] if rec else '沒有'}）：這是和 Magic Tool "
+                                   "共用的程式碼，請兩個 repo 一起改、更新 docs/shared-code.md，兩邊的 worklog 都記一筆")
+    return "建立、刪除、清掉兩天前的殘留都正常；程式裡沒有自己建暫存資料夾的地方；和 Magic Tool 是同一份"
+
+
 def check_offline():
     """沒有網路時：分辨「離線」和「真的壞了」（不連網路，用假的回應）；兩邊共用程式碼的紀錄在。"""
     import socket
@@ -1469,7 +1525,7 @@ def check_telegram():
     tok = "123456789" + ":" + "AA" + "x" * 33
     assert TG.valid_token(tok) and not TG.valid_token("abc") and not TG.valid_token("123:short")
     assert tok not in TG.redact(f"https://api.telegram.org/bot{tok}/getMe 錯誤") and "<token>" in TG.redact(tok)
-    tmp = tempfile.mkdtemp(prefix="lta_tg_")
+    tmp = TMP.mkdtemp(prefix="lta_tg_")
     keep = os.environ.get(TG.ENV)
     os.environ[TG.ENV] = os.path.join(tmp, "Yeep", "telegram.json")
     calls = []
@@ -1818,7 +1874,7 @@ def check_mcp_stdio():
     assert out[2]["result"]["isError"] and "AI 連線" in out[2]["result"]["content"][0]["text"]
     # 只放一個假的私鑰檔不能變成「擁有者」（AI 修改權限只給真的發佈私鑰）
     from . import ai as AI
-    fake = os.path.join(tempfile.mkdtemp(prefix="lta_fakekey_"), "release_signing_key.txt")
+    fake = os.path.join(TMP.mkdtemp(prefix="lta_fakekey_"), "release_signing_key.txt")
     with open(fake, "w", encoding="utf-8") as f:
         f.write(os.urandom(32).hex())
     old = os.environ.get("LTA_SIGNING_KEY")
@@ -1830,6 +1886,7 @@ def check_mcp_stdio():
             os.environ.pop("LTA_SIGNING_KEY", None)
         else:
             os.environ["LTA_SIGNING_KEY"] = old
+        TMP.remove(os.path.dirname(fake))               # 假私鑰用完就刪
     return f"{len(out[1]['result']['tools'])} 個工具；軟體沒開時會說明怎麼開啟；假私鑰不算擁有者"
 
 
@@ -2106,7 +2163,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             dlg._preview()                                     # 預覽：存出來的樣子（畫完畫面要回到原樣）
             assert dlg._preview_ok is not None
             assert not _PN.groups(app.fig)[0]["main"].get_visible(), "預覽之後畫面要回到原本的樣子"
-            only = os.path.join(_tf.mkdtemp(prefix="lta_save_"), "only_map.png")
+            only = os.path.join(TMP.mkdtemp(prefix="lta_save_"), "only_map.png")
             assert dlg._go(path=only) == only and os.path.getsize(only) > 1000, "只存一張圖失敗"
             assert not _PN.groups(app.fig)[0]["main"].get_visible(), "存完圖畫面要回到原本的樣子"
             app.gui_settings["save_titles"] = True
@@ -2197,7 +2254,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             xa, xb = axs_[k0_].get_xlim()
             zx = (xa + 0.25 * (xb - xa), xa + 0.5 * (xb - xa))
             axs_[k0_].set_xlim(*zx)                         # 像用工具列的放大鏡框一段
-            d_sv = _tf.mkdtemp(prefix="lta_saverange_")
+            d_sv = TMP.mkdtemp(prefix="lta_saverange_")
             keep_sr = app.gui_settings.get("save_ranges")
             app.gui_settings["save_ranges"] = True
             assert app._save_with(None, path=os.path.join(d_sv, "a.png"))
@@ -2259,7 +2316,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             thr_var = app.param_vars[a_rs.store_key].get("thr")
             thr_var.set("0.37")
             _plot_done()
-            d_ro = _tf.mkdtemp(prefix="lta_reopen_")
+            d_ro = TMP.mkdtemp(prefix="lta_reopen_")
             p_ro = app.write_result_file(d_ro, {"figure": os.path.join(d_ro, "x.png")})
             sel_ro = [int(x) for x in app.tree.selection()]
             assert _RS2.read(p_ro)["provenance"]["params"]["thr"] == 0.37
@@ -2954,7 +3011,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
 
 def main(gui=True, log=print):
     os.environ.setdefault("MPLBACKEND", "Agg")
-    tmp = tempfile.mkdtemp(prefix="lta_selftest_")
+    tmp = TMP.mkdtemp(prefix="lta_selftest_")
     old_local = os.environ.get("LOCALAPPDATA")
     os.environ["LOCALAPPDATA"] = os.path.join(tmp, "appdata")        # 不動到你自己的設定
     os.environ["LTA_SELFTEST"] = "1"            # 軟體不檢查更新、不跳出詢問視窗（避免測試卡住）
@@ -3164,6 +3221,7 @@ def main(gui=True, log=print):
         rep.check("yeep:// 連結（解析、轉送、Windows 登錄）與開啟結果檔", lambda: check_yeep_and_reopen(db_path))
         rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
         rep.check("沒有網路時：狀態列說「離線中」、網路回來自動再檢查（不連網路）", check_offline)
+        rep.check("暫存資料用完就刪（core/tmpfiles）", check_tmpfiles)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
@@ -3186,6 +3244,15 @@ def main(gui=True, log=print):
         else:
             os.environ["LOCALAPPDATA"] = old_local
         shutil.rmtree(tmp, ignore_errors=True)
+
+    def temp_gone():
+        late = len(TMP.tracked())                      # 測試本身沒刪、留給最後清理的
+        left = TMP.cleanup()
+        assert not left, f"測試的暫存資料刪不掉（檔案還開著？）：{left}"
+        old_n = TMP.sweep_old("lta_")                        # 以前的測試 / 當掉留下、超過兩天的 lta_* 殘留也一起清
+        return ("這次測試建的暫存資料夾都刪掉了，沒有留在電腦上" + (f"（{late} 個由最後的清理刪掉）" if late else "")
+                + (f"；另外清掉 {old_n} 個以前留下的殘留" if old_n else ""))
+    rep.check("測試的暫存資料用完都刪掉", temp_gone)
     if rep.fails:
         log(f"\n✗ 自我測試失敗：{len(rep.fails)} 項（{time.time() - t0:.0f} s）")
         for name, tb in rep.fails:

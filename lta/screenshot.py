@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import time
+from .core import tmpfiles as TMP
 
 
 def _pump(root, app, seconds):
@@ -36,7 +37,7 @@ def _wait_plot(root, app, timeout=30):
 def main(out_dir, size="1366x768", scale=None):
     from . import selftest
     os.makedirs(out_dir, exist_ok=True)
-    tmp = tempfile.mkdtemp(prefix="lta_shot_")
+    tmp = TMP.mkdtemp(prefix="lta_shot_")
     old = os.environ.get("LOCALAPPDATA")
     os.environ["LOCALAPPDATA"] = os.path.join(tmp, "appdata")
     os.environ["LTA_SELFTEST"] = "1"

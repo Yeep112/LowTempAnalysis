@@ -28,6 +28,7 @@ import urllib.request
 import zipfile
 
 from .gui.launcher import TOOL_ROOT
+from .core import tmpfiles as TMP
 
 RELEASE_FILE = os.path.join(TOOL_ROOT, "release.json")
 INSTALLED_FILE = ".installed_commit"     # 目前安裝的是 GitHub 上哪一個 commit（沒改版本號的修改也能更新）
@@ -212,7 +213,7 @@ def apply_update(info=None, log=print, zip_source=None, root=TOOL_ROOT):
         if not local.get("repo"):
             raise RuntimeError("尚未設定 GitHub 儲存庫")
         zip_source = zip_url(local["repo"], local.get("branch", "main"))
-    tmp = tempfile.mkdtemp(prefix="lta_update_")
+    tmp = TMP.mkdtemp(prefix="lta_update_")
     try:
         log("下載新版本…")
         zpath = os.path.join(tmp, "update.zip")
@@ -487,7 +488,7 @@ def ensure_signing_key(root, log=print):
 def head_files(git, root, ref="HEAD"):
     """用 git archive 取得某個 commit 的所有檔案（和 GitHub 下載的 zip 內容相同）。"""
     from . import signing
-    tmp = tempfile.mkdtemp(prefix="lta_sign_")
+    tmp = TMP.mkdtemp(prefix="lta_sign_")
     try:
         zpath = os.path.join(tmp, "head.zip")
         out = subprocess.run([git, "-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=zip",

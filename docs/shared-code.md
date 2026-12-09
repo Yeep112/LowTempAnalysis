@@ -11,14 +11,14 @@
 3. 正本只有一份：還沒抽成獨立套件之前，以表格寫的「正本」為準；另一邊要用就**整個檔案複製過去、不要改內容**，
    要改就先改正本，再複製一次。
 4. 指紋 = 檔案內容（換行統一成 `\n`）的 SHA-256 前 12 碼。Magic Tool 的 pytest（`tests/test_shared_code.py`）會比對正本的指紋，
-   改了正本卻沒更新這份紀錄 → 測試失敗，提醒你兩邊都要記。
-   LowTempAnalysis 複製過去之後，它的自我測試也要加同樣的比對。
+   LowTempAnalysis 的自我測試（`check_tmpfiles`）會比對它那份的指紋：改了卻沒更新這份紀錄 → 測試失敗，提醒你兩邊都要記。
 
 ## 共用的程式碼
 
 | 模組 | 正本 | 做什麼 | 另一邊 | 最近一次改 | 指紋 |
 |---|---|---|---|---|---|
 | `numbering.py` | Magic Tool `magic/yeep_core/numbering.py` | 樣品編號：每個使用者的編號系列、簡寫展開（P038,39）、從 .db / 照片檔名找編號（`find_in_name`）、從 `D:\data\<使用者>\` 找使用者（`user_from_path`） | LowTempAnalysis：**還沒用**。之後「樣品資料夾」（從 .db 路徑知道是哪一顆樣品）會用，到時複製成 `lta/core/numbering.py` | Magic Tool v0.54.0 新增 | `4754d2cde218` |
+| `tmpfiles.py` | Magic Tool `magic/yeep_core/tmpfiles.py` | 暫存資料用完就刪：`mkdtemp(prefix)` 記下來、`remove`、結束時 `cleanup`（atexit）、`sweep_old(prefix)` 清掉超過兩天的殘留（只碰自己的開頭 `magic_` / `lta_`） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/tmpfiles.py`（它的自我測試也比對指紋） | 2026-12-10 新增（Magic Tool v0.60.0、LowTempAnalysis v2.47.0） | `710ec4050ad0` |
 
 計畫抽成獨立套件 `yeep_core` 的其他模組（目前只在 Magic Tool）：見 Magic Tool 的 `docs/core-modules.md`。
 
@@ -34,5 +34,7 @@
 
 ## 紀錄（新的寫在最上面）
 
+- 2026-12-10：新增共用的 `tmpfiles.py`（暫存資料用完就刪；使用者要求寫進 repo）。正本在 Magic Tool `magic/yeep_core/`，
+  LowTempAnalysis 複製成 `lta/core/tmpfiles.py`（內容一樣）。兩個 repo 的 worklog 都記了一筆（Magic Tool v0.60.0、LowTempAnalysis v2.47.0）。
 - 2026-12-07：建立這份紀錄。`numbering.py` 正本在 Magic Tool（v0.54.0 新增），LowTempAnalysis 還沒用。
   兩個 repo 的 worklog 都記了一筆（Magic Tool v0.54.0、LowTempAnalysis v2.47.0）。

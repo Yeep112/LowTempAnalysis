@@ -7,6 +7,7 @@
 import os
 import tempfile
 import time
+from .core import tmpfiles as TMP
 
 
 WATCH = ("_build_params", "_help_card", "_example_slot", "_render", "_draw_now", "_layout_plot", "_relayout_panels",
@@ -125,7 +126,7 @@ class Probe:
 
 def main(size="1366x768", scale=None, log=print):
     from . import selftest
-    tmp = tempfile.mkdtemp(prefix="lta_perf_")
+    tmp = TMP.mkdtemp(prefix="lta_perf_")
     old = os.environ.get("LOCALAPPDATA")
     os.environ["LOCALAPPDATA"] = os.path.join(tmp, "appdata")
     os.environ["LTA_SELFTEST"] = "1"
@@ -263,3 +264,4 @@ def main(size="1366x768", scale=None, log=print):
             os.environ.pop("LOCALAPPDATA", None)
         else:
             os.environ["LOCALAPPDATA"] = old
+        TMP.remove(tmp)                                   # 合成資料、假的設定用完就刪

@@ -60,6 +60,7 @@ class FitToolbar(NavigationToolbar2Tk):
     def home(self, *args):
         self._on_home()
 from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog
+from ..core import tmpfiles as TMP
 
 
 def ctrl_zoom(canvas, toolbar, event, delta=None):
@@ -280,6 +281,7 @@ class App:
         self._welcome()
         root.after(200, self._poll_queue)
         root.after(4000, self._setup_yeep_links)
+        root.after(6000, self._sweep_temp)                 # 清掉以前當掉 / 測試中斷留下的暫存（超過兩天的 lta_*）
         root.after(10000, self._auto_update)
         root.protocol("WM_DELETE_WINDOW", self._close)
         if restore:
@@ -3500,6 +3502,11 @@ class App:
             self._ensure_nonempty_kind()
         if cache is None and self._open_req:
             self.root.after(50, self._apply_open_request)
+
+    def _sweep_temp(self):
+        if os.environ.get("LTA_SELFTEST") or self._dead:
+            return
+        self._bg(lambda: TMP.sweep_old("lta_"), lambda n, err: None)
 
     def _setup_yeep_links(self):
         """yeep:// 連結（Telegram、其他自製軟體一鍵開啟）：背景註冊到 HKCU，不需要系統管理員；只有 Windows。"""
@@ -9353,6 +9360,12 @@ class App:
         pv_lab.pack(padx=4, pady=4)
         state = {"job": None, "img": None, "tmp": None}
 
+        def _drop_preview(e=None):                       # 關掉視窗就刪預覽暫存
+            if (e is None or e.widget is win) and state.get("tmp"):
+                TMP.remove(os.path.dirname(state["tmp"]))
+                state["tmp"] = None
+        win.bind("<Destroy>", _drop_preview, add="+")
+
         def render_preview():
             """存出來的樣子（低解析度）：勾選、標題改了就重畫。"""
             state["job"] = None
@@ -9362,7 +9375,7 @@ class App:
                 return
             import tempfile
             if state["tmp"] is None:
-                state["tmp"] = os.path.join(tempfile.mkdtemp(prefix="lta_prev_"), "preview.png")
+                state["tmp"] = os.path.join(TMP.mkdtemp(prefix="lta_prev_"), "preview.png")
             ex = ST.export_cfg(self.gui_settings)
             w_in = ex["w_cm"] / 2.54 if ex["mode"] == "fixed" else float(self.fig.get_size_inches()[0])
             dpi = max(20, min(150, int(T.px(430) / max(w_in, 0.5))))
@@ -10152,7 +10165,7 @@ class App:
         import sys
         import tempfile
         from . import clipboard
-        tmp = tempfile.mkdtemp(prefix="lta_clip_")
+        tmp = TMP.mkdtemp(prefix="lta_clip_")
         png = os.path.join(tmp, "figure.png")
         extra = {}
         self.hover._hide_all()
@@ -10173,7 +10186,7 @@ class App:
             self.status(f"{msg}（{kind}，{how}）→ 到 PowerPoint / Word 按 Ctrl+V 貼上", "ok")
         else:
             self.status(msg, "error")
-        self.root.after(60000, lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        self.root.after(60000, lambda: TMP.remove(tmp))   # 貼上的程式讀完就刪（沒刪到的軟體關掉時刪）
         return ok
 
     # ------------------------------------------------------------------ 存圖大小
