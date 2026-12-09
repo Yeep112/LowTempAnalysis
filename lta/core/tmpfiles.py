@@ -10,7 +10,7 @@
   cleanup()                    刪掉這次執行建的、還沒刪的全部；回傳刪不掉的（atexit 會自動呼叫）
   sweep_old(prefix, max_age_s) 刪掉系統暫存資料夾裡 prefix 開頭、超過 max_age_s 秒沒動過的殘留；回傳刪了幾個
 
-只用標準函式庫；能在 Python 3.9 跑。這個檔案兩個 repo 要一模一樣（改了照 docs/shared-code.md 兩邊都記）。
+依賴：只用標準函式庫（os、shutil、tempfile、threading、atexit）；能在 Python 3.9 跑。這個檔案兩個 repo 要一模一樣（改了照 docs/shared-code.md 兩邊都記）。
 """
 from __future__ import annotations
 
