@@ -412,7 +412,8 @@ class Report:
         self.prev = dict(prev or {})
         self.times = []
         self.skipped = []
-        self._eta_at = time.time()
+        self.cur = None                                # (正在跑的項目, 開始時間)：算預計時間用
+        self._stop = None
 
     def wanted(self, name):
         return not self.only or any(k in name.lower() for k in self.only)
@@ -423,6 +424,7 @@ class Report:
             self.skipped.append(name)
             return True
         t = time.time()
+        self.cur = (name, t)
         try:
             note = fn()
             self.log(f"  ✓ {name}（{time.time() - t:.1f} s）" + (f"　{note}" if note else ""))
@@ -432,22 +434,47 @@ class Report:
             self.log(f"  ✗ {name}：{type(e).__name__}: {e}")
             return False
         finally:
+            self.cur = None
             self.times.append((name, time.time() - t))
-            self._eta()
 
-    def remaining(self):
-        """照上次每一項的時間，還沒跑的加起來（秒）；沒有上次的紀錄 → None。"""
+    def remaining(self, now=None):
+        """照上次每一項的時間：還沒跑的加起來，正在跑的那一項扣掉已經跑的（秒）；沒有上次的紀錄 → None。"""
         if not self.prev or self.only:
             return None
         done = {n for n, _ in self.times}
-        return sum(v for k, v in self.prev.items() if not k.startswith("_") and k not in done)
+        cur = self.cur
+        rem = sum(v for k, v in self.prev.items() if not k.startswith("_") and k not in done
+                  and not (cur and k == cur[0]))
+        if cur and cur[0] in self.prev:
+            rem += max(self.prev[cur[0]] - ((now or time.time()) - cur[1]), 0)
+        return rem
 
-    def _eta(self):
-        rem = self.remaining()
-        if rem is None or rem < 45 or time.time() - self._eta_at < 20:
+    def eta_line(self, now=None):
+        rem = self.remaining(now)
+        if rem is None or rem < 45:
+            return None
+        return f"  ⏱ 預計還要約 {max(1, round(rem / 60))} 分鐘"
+
+    def start_ticker(self, every=60):
+        """每 every 秒印一次「⏱ 預計還要約 N 分鐘」（開視窗的大測試跑很久時也看得到進度）。"""
+        if not self.prev or self.only:
             return
-        self._eta_at = time.time()
-        self.log(f"  ⏱ 預計還要約 {max(1, round(rem / 60))} 分鐘")
+        import threading
+        self._stop = threading.Event()
+
+        def loop():
+            while not self._stop.wait(every):
+                line = self.eta_line()
+                if line:
+                    try:
+                        self.log(line)
+                    except Exception:
+                        pass
+        threading.Thread(target=loop, daemon=True).start()
+
+    def stop_ticker(self):
+        if self._stop is not None:
+            self._stop.set()
 
     def slowest(self, k=5):
         agg = {}
@@ -1633,9 +1660,11 @@ def check_report_timing():
     """自我測試本身：只跑某幾項（開發途中）、預計還要幾分鐘、最慢的 5 項、時間紀錄存讀。"""
     lines = []
     r = Report(lines.append, prev={"甲": 120.0, "乙": 60.0, "丙": 30.0, "_total": 210.0})
-    r._eta_at = 0
+    r.cur = ("甲", 1000.0)                               # 甲跑了 30 秒：還要 90 + 60 + 30 = 180 秒
+    assert r.remaining(now=1030.0) == 180.0 and "預計還要約 3 分鐘" in r.eta_line(now=1030.0)
+    r.cur = None
     r.check("甲", lambda: None)
-    assert r.remaining() == 90.0 and any("預計還要約 2 分鐘" in x for x in lines), lines
+    assert r.remaining() == 90.0 and "約 2 分鐘" in r.eta_line()
     r.times[-1] = ("甲", 5.0)
     r.check("乙", lambda: None)
     r.summary(10.0)
@@ -3247,6 +3276,7 @@ def main(gui=True, log=print, only=None):
     if isinstance(only, str):
         only = only.split(",")
     rep = Report(log, only=only, prev=load_times(tpath))
+    rep.start_ticker(60)
     t0 = time.time()
     try:
         from . import __version__
@@ -3491,6 +3521,7 @@ def main(gui=True, log=print, only=None):
         return ("這次測試建的暫存資料夾都刪掉了，沒有留在電腦上" + (f"（{late} 個由最後的清理刪掉）" if late else "")
                 + (f"；另外清掉 {old_n} 個以前留下的殘留" if old_n else ""))
     rep.check("測試的暫存資料用完都刪掉", temp_gone)
+    rep.stop_ticker()
     total = time.time() - t0
     rep.summary(total)
     if not rep.only:                                   # 整套跑完才記時間（下次算「預計還要幾分鐘」）
