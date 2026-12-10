@@ -23,6 +23,17 @@
     （還沒跑的項目上次的時間加起來 + 正在跑的那項扣掉已經跑的；剩不到 45 秒就不印）。開視窗的大測試是一整項，跑很久時也看得到進度。
     收更新.bat 是用子行程跑 `python -m lta selftest`，畫面會直接看到這些行。
   - 測試：`check_report_timing`。
+- **分段計時、兩邊共用、列出項目**（2026-12-11 02:00 使用者要求；同一個 v2.48.0）：
+  - Magic Tool 另一個對話先做了更細的計時（每個 `_gui_` 測試各自計時、巢狀扣掉裡面的）；抽成共用的 `testtiming.py`
+    （正本 Magic Tool `magic/yeep_core/testtiming.py`，這邊複製成 `lta/core/testtiming.py`，記在 `docs/shared-code.md`，自我測試比對指紋）。
+    這邊原本自己寫的計時（Report 的 prev / ticker / slowest、`_fmt_dur`、`load_times` / `save_times`）全部換成它。
+  - 「軟體視窗：開啟並畫圖」用 `_lap("名稱")` 分成 35 段（`run_gui` 的 `go()` 裡每個頂層註解前面自動插一行，名稱取註解開頭；
+    第一段「開啟軟體、每個分析畫一次」在 `go_timed` 開頭；`Report.check` 結束時 `lap_end`）。新加介面測試的段落也要加 `_lap`。
+  - 預計時間：照上次每一段的時間扣掉這次做完的，再乘這次比上次快慢（0.5 ～ 2 倍），每做完一段、最多每 45 秒印一次（不用背景執行緒了）。
+    只有整套跑、全部通過才存時間（舊格式也讀得懂；key 改成 `check:名稱`、`gui:段落`，所以第一次的預計時間不準，跑過一次就好）。
+  - `python -m lta selftest --list`（`list_items`）：列出 `rep.check("…")` 和 `_lap("…")` 的名稱（`item_names` 從原始碼找），
+    加上上次整套跑才知道的名稱（例如每個分析功能一項），附上次花多久。`--only` 選到其中一段時跑整個開視窗的測試（`check(..., also=段落)`）。
+  - Magic Tool 同時記在它的 v0.62.0 worklog（`--list`、selftest 改用 `yeep_core/testtiming.py`）。
 
 ## v2.47.0（推到 pending，等使用者收更新）
 

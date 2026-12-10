@@ -12,6 +12,7 @@ from __future__ import annotations
 import compileall
 import json
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -22,6 +23,7 @@ import traceback
 import numpy as np
 
 from .gui.launcher import TOOL_ROOT
+from .core import testtiming as TT
 from .core import tmpfiles as TMP
 
 TEMPS = [1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8]
@@ -366,11 +368,18 @@ def perf_check(log=print):
 # ---------------------------------------------------------------------------
 # 測試
 # ---------------------------------------------------------------------------
-def _fmt_dur(s):
-    if s < 10:
-        return f"{s:.1f} 秒"
-    s = int(round(s))
-    return f"{s // 60} 分 {s % 60:02d} 秒" if s >= 60 else f"{s} 秒"
+# ---------------------------------------------------------------------------------------------- 花多久、還要多久
+# 計時本身在 core/testtiming.py（和 Magic Tool 共用）。
+_ETA = TT.new_state()
+
+
+def _lap(label):
+    """「軟體視窗：開啟並畫圖」這一大項裡分段計時：從這裡開始是下一段（看哪一段最慢）。"""
+    TT.lap(_ETA, "gui:" + label, label)
+
+
+def _lap_end():
+    TT.lap_end(_ETA)
 
 
 def times_path(local=None, mode="gui"):
@@ -379,52 +388,53 @@ def times_path(local=None, mode="gui"):
     return os.path.join(base, "LowTempAnalysis", f"selftest_times_{mode}.json")
 
 
-def load_times(path):
-    try:
-        with open(path, encoding="utf-8") as f:
-            d = json.load(f)
-        return {str(k): float(v) for k, v in d.items()} if isinstance(d, dict) else {}
-    except Exception:
-        return {}
+def item_names():
+    """所有可以用 --only 挑的項目名稱（從這個檔案裡找 rep.check("…") 和 _lap("…")）。→ (項目, 開視窗那一大項裡的各段)"""
+    with open(os.path.abspath(__file__), encoding="utf-8") as f:
+        src = f.read()
+    checks = [n for n in dict.fromkeys(re.findall(r'rep\.check\(\s*"([^"]+)"', src)) if n != "…"]
+    laps = [n for n in dict.fromkeys(re.findall(r'_lap\("([^"]+)"\)', src)) if n != "…"]
+    return checks, laps
 
 
-def save_times(path, times, total):
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        d = {}
-        for k, v in times:
-            d[k] = round(d.get(k, 0) + v, 2)
-        d["_total"] = round(total, 1)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=1)
-    except OSError:
-        pass
+def list_items(log=print, local=None):
+    """python -m lta selftest --list：列出所有項目（上次整套跑過的話附上花多久），方便挑 --only 的關鍵字。"""
+    checks, laps = item_names()
+    hist = TT.load_times(times_path(local or os.environ.get("LOCALAPPDATA"), "gui"))
+    for k in hist:                                     # 名字是程式組出來的（例如每個分析功能一項）：上次整套跑過才知道
+        if k.startswith("check:") and k[6:] not in checks:
+            checks.append(k[6:])
+    took = lambda k: f"　上次 {TT.fmt_dur(hist[k])}" if k in hist else ""    # noqa: E731
+    log("自我測試的項目（--only 用名稱裡的字，逗號分開）：")
+    for n in checks:
+        log(f"  · {n}{took('check:' + n)}")
+    log("\n「軟體視窗：開啟並畫圖」裡的各段（--only 選到其中一段時，會跑整個開視窗的測試）：")
+    for n in laps:
+        log(f"  · {n}{took('gui:' + n)}")
+    log("\n例：python -m lta selftest --only Telegram,暫存（載入模組、產生測試資料一定會跑；發佈前一定整套跑）")
+    return checks, laps
 
 
 class Report:
-    """一項一項跑、記時間。only = 只跑名字含這些字的項目（開發途中只跑受影響的；發佈前一定整套跑）。
-    prev = 上次整套跑每一項花多久 → 跑的時候印「⏱ 預計還要約 N 分鐘」；結束時列最慢的 5 項。"""
+    """一項一項跑、記時間。only = 只跑名字含這些字的項目（開發途中只跑受影響的；發佈前一定整套跑）。"""
 
-    def __init__(self, log, only=None, prev=None):
+    def __init__(self, log, only=None):
         self.log = log
         self.fails = []
         self.only = [k.strip().lower() for k in (only or []) if k.strip()]
-        self.prev = dict(prev or {})
-        self.times = []
         self.skipped = []
-        self.cur = None                                # (正在跑的項目, 開始時間)：算預計時間用
-        self._stop = None
 
-    def wanted(self, name):
-        return not self.only or any(k in name.lower() for k in self.only)
+    def wanted(self, name, also=()):
+        return not self.only or any(k in n.lower() for k in self.only for n in (name, *also))
 
-    def check(self, name, fn, always=False):
-        """always=True：後面的項目要用到的準備工作（載入模組、產生測試資料），只跑某幾項時也一定跑。"""
-        if not always and not self.wanted(name):
+    def check(self, name, fn, always=False, also=()):
+        """always=True：後面的項目要用到的準備工作（載入模組、產生測試資料），只跑某幾項時也一定跑。
+        also = 這一項裡面各段的名字（--only 選到其中一段也算選到這一項）。"""
+        if not always and not self.wanted(name, also):
             self.skipped.append(name)
             return True
         t = time.time()
-        self.cur = (name, t)
+        te = TT.begin(_ETA) if _ETA["on"] else None
         try:
             note = fn()
             self.log(f"  ✓ {name}（{time.time() - t:.1f} s）" + (f"　{note}" if note else ""))
@@ -434,61 +444,16 @@ class Report:
             self.log(f"  ✗ {name}：{type(e).__name__}: {e}")
             return False
         finally:
-            self.cur = None
-            self.times.append((name, time.time() - t))
+            if te is not None:
+                TT.lap_end(_ETA)
+                TT.end(_ETA, "check:" + name, te, name)
 
-    def remaining(self, now=None):
-        """照上次每一項的時間：還沒跑的加起來，正在跑的那一項扣掉已經跑的（秒）；沒有上次的紀錄 → None。"""
-        if not self.prev or self.only:
-            return None
-        done = {n for n, _ in self.times}
-        cur = self.cur
-        rem = sum(v for k, v in self.prev.items() if not k.startswith("_") and k not in done
-                  and not (cur and k == cur[0]))
-        if cur and cur[0] in self.prev:
-            rem += max(self.prev[cur[0]] - ((now or time.time()) - cur[1]), 0)
-        return rem
-
-    def eta_line(self, now=None):
-        rem = self.remaining(now)
-        if rem is None or rem < 45:
-            return None
-        return f"  ⏱ 預計還要約 {max(1, round(rem / 60))} 分鐘"
-
-    def start_ticker(self, every=60):
-        """每 every 秒印一次「⏱ 預計還要約 N 分鐘」（開視窗的大測試跑很久時也看得到進度）。"""
-        if not self.prev or self.only:
-            return
-        import threading
-        self._stop = threading.Event()
-
-        def loop():
-            while not self._stop.wait(every):
-                line = self.eta_line()
-                if line:
-                    try:
-                        self.log(line)
-                    except Exception:
-                        pass
-        threading.Thread(target=loop, daemon=True).start()
-
-    def stop_ticker(self):
-        if self._stop is not None:
-            self._stop.set()
-
-    def slowest(self, k=5):
-        agg = {}
-        for n, v in self.times:
-            agg[n] = agg.get(n, 0) + v
-        return sorted(agg.items(), key=lambda x: -x[1])[:k]
-
-    def summary(self, total):
-        top = self.slowest(5)
-        if top:
-            self.log("\n最慢的 5 項（最值得加快的）：")
-            for i, (n, v) in enumerate(top, 1):
-                pct = f"，佔 {v / total * 100:.0f}%" if total > 0 else ""
-                self.log(f"  {i}. {n}：{_fmt_dur(v)}{pct}")
+    def summary(self):
+        lines = TT.summary_lines(_ETA["rec"], 5) if _ETA["on"] else []
+        if lines:
+            self.log("")
+            for ln in lines:
+                self.log(ln)
         if self.skipped:
             self.log(f"（只跑名字含「{'、'.join(self.only)}」的項目；略過 {len(self.skipped)} 項。發佈前一定要整套跑）")
 
@@ -1657,35 +1622,51 @@ def check_housekeep():
 
 
 def check_report_timing():
-    """自我測試本身：只跑某幾項（開發途中）、預計還要幾分鐘、最慢的 5 項、時間紀錄存讀。"""
+    """自我測試本身：只跑某幾項（開發途中）、列出項目名稱、分段計時（core/testtiming，和 Magic Tool 共用）。"""
+    import hashlib
     lines = []
-    r = Report(lines.append, prev={"甲": 120.0, "乙": 60.0, "丙": 30.0, "_total": 210.0})
-    r.cur = ("甲", 1000.0)                               # 甲跑了 30 秒：還要 90 + 60 + 30 = 180 秒
-    assert r.remaining(now=1030.0) == 180.0 and "預計還要約 3 分鐘" in r.eta_line(now=1030.0)
-    r.cur = None
-    r.check("甲", lambda: None)
-    assert r.remaining() == 90.0 and "約 2 分鐘" in r.eta_line()
-    r.times[-1] = ("甲", 5.0)
-    r.check("乙", lambda: None)
-    r.summary(10.0)
-    out = "\n".join(lines)
-    assert "最慢的 5 項" in out and "1. 甲：5.0 秒，佔 50%" in out, out
-    lines.clear()
-    r2 = Report(lines.append, only=["Telegram", "暫存"])
+    r2 = Report(lines.append, only=["Telegram", "結果卡"])
     assert r2.check("Telegram 通知", lambda: None) and r2.check("清理 bat 格式", lambda: 1 / 0)   # 沒選到的不跑
-    assert not r2.fails and r2.skipped == ["清理 bat 格式"] and r2.remaining() is None
-    r2.summary(1.0)
+    assert r2.wanted("軟體視窗：開啟並畫圖", also=["多張圖", "結果卡"])                              # 選到裡面一段
+    assert not r2.fails and r2.skipped == ["清理 bat 格式"]
+    r2.summary()
     assert any("發佈前一定要整套跑" in x for x in lines)
+    checks, laps = item_names()
+    assert "產生測試資料" in checks and "軟體視窗：開啟並畫圖" in checks and len(laps) >= 30 and "結果卡" in laps
+    out = []
+    list_items(out.append, local=TMP.mkdtemp(prefix="lta_list_"))
+    assert any("Telegram" in x for x in out) and any("--only" in x for x in out)
+    # 共用的計時：分段（外層扣掉裡面）、預計時間、最花時間的 5 項、存讀
+    st = TT.new_state()
+    TT.reset(st, None, {"check:甲": 120.0, "gui:乙": 60.0})
+    t0 = TT.begin(st)
+    TT.lap(st, "gui:乙", "乙")
+    TT.lap(st, "gui:丙", "丙")
+    TT.lap_end(st)
+    TT.end(st, "check:甲", t0, "甲")
+    assert [k for k, *_ in st["rec"]] == ["gui:乙", "gui:丙", "check:甲"] and st["done"] == 180.0
+    assert st["rec"][2][2] <= st["rec"][2][1]
+    assert abs(TT.eta_minutes(600, 120, 240) - 16.0) < 1e-9 and TT.eta_text(0.4) == "不到 1 分鐘"
+    assert TT.summary_lines(st["rec"])[0].startswith("最花時間的 5 項")
     d = TMP.mkdtemp(prefix="lta_times_")
     try:
         p = times_path(d, "gui")
-        save_times(p, [("甲", 1.25), ("甲", 1.0), ("乙", 2.0)], 4.5)
-        t = load_times(p)
-        assert t == {"甲": 2.25, "乙": 2.0, "_total": 4.5}, t
-        assert load_times(os.path.join(d, "沒有.json")) == {}
+        TT.save_times(p, [("a", 3.0, 1.25, "a"), ("a", 1.0, 1.0, "a")], "x")
+        assert TT.load_times(p) == {"a": 2.25}
+        with open(p, "w", encoding="utf-8") as f:                       # 舊格式（v2.48 第一版）也讀得懂
+            json.dump({"甲": 2.0, "_total": 2.0}, f)
+        assert TT.load_times(p) == {"甲": 2.0}
     finally:
         TMP.remove(d)
-    return "只跑某幾項、預計還要幾分鐘、最慢的 5 項都正常"
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "core", "testtiming.py"), "rb") as f:
+        fp = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
+    with open(os.path.join(os.path.dirname(here), "docs", "shared-code.md"), encoding="utf-8") as f:
+        row = next((l for l in f.read().splitlines() if l.startswith("| `testtiming.py`")), "")
+    rec = re.findall(r"`([0-9a-f]{12})`", row)
+    assert rec and rec[-1] == fp, (f"lta/core/testtiming.py 改過了（指紋 {fp}，紀錄 {rec[-1] if rec else '沒有'}）："
+                                   "和 Magic Tool 共用，請兩個 repo 一起改、更新 docs/shared-code.md、兩邊 worklog 都記")
+    return f"只跑某幾項、列出 {len(checks)} 項 + {len(laps)} 段、分段計時都正常；和 Magic Tool 是同一份"
 
 
 def check_offline():
@@ -2332,6 +2313,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app.status_var.set("")
                     done.append(a.name)
             app.undo(); app.redo()
+            _lap("多張圖")
             # 多張圖：摺疊一張（其他放大）、存圖只存選的那張（標題可以拿掉）
             import tempfile as _tf
             from .gui import panels as _PN
@@ -2377,6 +2359,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.show_all_panels()
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            _lap("座標範圍")
             # 座標範圍：灰字 = 現在自動的範圍；只改一邊 → 另一邊還是自動；每張子圖各自設定；「自動」回到整張圖
             assert len(app._range_ax_map) >= 2, app._range_ax_map
             ax0 = app._label_axes(app.fig)[app._range_ax_map[0][0]]
@@ -2417,6 +2400,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._set_range_from_row(clear=True)
             _plot_done()
             assert not app.range_fixed(), app.range_fixed()
+            _lap("套到同類")
             # 套到同類：X 軸一樣的圖（例如換到磁場色圖）也用這個範圍；「自動」一起取消
             ax0 = app._label_axes(app.fig)[app._range_ax_map[0][0]]
             xlab0 = ax0.get_xlabel().strip()
@@ -2433,6 +2417,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             axm = app._label_axes(app.fig)[0]
             assert axm.get_xlabel().strip() == xlab0, (axm.get_xlabel(), xlab0)
             assert abs(axm.get_xlim()[1] - sh_hi) < 1e-9 * max(1, abs(sh_hi)), (axm.get_xlim(), sh_hi)
+            _lap("手動色階的上下限")
             # 手動色階的上下限：不是手動時預填現在色圖的範圍（不記進 Ctrl+Z）；切到手動時存起來
             from .gui.clim_ui import color_meshes as _cm
             lo_c, hi_c = _cm(app.fig)[0].get_clim()
@@ -2454,6 +2439,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert xlab0 not in app._shared_ranges(), app._shared_ranges()
             app.features.select("切換電流 Ic vs B（磁場）")
             _plot_done()
+            _lap("存圖時記住座標範圍")
             # 存圖時記住座標範圍：用放大鏡框一段存圖 → 重畫（回到整張圖）→ 再存同一張圖自動用那一段；存完畫面放回原樣
             axs_ = app._label_axes(app.fig)
             k0_ = app._range_ax_map[0][0]
@@ -2477,6 +2463,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app._ranges_for_save() == (None, ""), "關掉「記住座標範圍」就不用"
             app.gui_settings["save_ranges"] = keep_sr
             app._save_ranges_store().pop(app._fig_key(), None)
+            _lap("結果檔")
             # 結果檔（schema 2）：存圖後問要不要存、存在哪；identity.json 沒有時在小視窗輸入名字
             from .core import identity as _IDx, results as _RSx
             keep_env = os.environ.get(_IDx.ENV)
@@ -2515,6 +2502,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app.gui_settings.pop("result_file", None)
                 else:
                     app.gui_settings["result_file"] = keep_rf
+            _lap("開啟結果檔")
             # 開啟結果檔：換了功能、改了參數之後，開剛剛存的結果檔 → 回到當時的功能、run、參數
             from .core import results as _RS2
             app.features.select("切換電流 Ic vs B（磁場）")
@@ -2539,6 +2527,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert float(got_thr) == 0.37, got_thr
             assert [int(x) for x in app.tree.selection()] == sel_ro, (app.tree.selection(), sel_ro)
             assert "重現結果" in app.status_var.get() or "完成" in app.status_var.get(), app.status_var.get()
+            _lap("Telegram 通知設定視窗")
             # Telegram 通知設定視窗（假的 Telegram，不連網路）：連線 → 找帳號 → 傳測試訊息（成功順便儲存）；量完 run 會通知
             from .core import telegram as _TG
             keep_tg = {k: getattr(_TG, k) for k in ("get_me", "find_chat", "send")}
@@ -2587,6 +2576,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     os.environ.pop(_TG.ENV, None)
                 else:
                     os.environ[_TG.ENV] = keep_env_tg
+            _lap("沒有網路")
             # 沒有網路：檢查更新 / AI 連線 / Telegram 失敗 → 狀態列說「離線中，連上網路再自動檢查」；網路回來自動再檢查
             from .core import netstate as _NS
             from .gui import app as _appmod
@@ -2631,6 +2621,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _NS.probe, _appmod.messagebox.showinfo = keep_probe, keep_info
                 app.check_update = keep_check
                 app._offline = False
+            _lap("▾ 工具 →「清理暫存」")
             # ▾ 工具 →「清理暫存」：背景刪掉沒在用的 lta_* 殘留，狀態列寫找到幾個、刪了幾個（用假的暫存資料夾）
             fake_tmp = TMP.mkdtemp(prefix="lta_fakeroot_")
             for n_ in ("lta_save_old", "keep_other_app"):
@@ -2661,6 +2652,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     break
                 time.sleep(0.02)
             assert isinstance(app._temp_count, int), app._temp_count
+            _lap("看大小再清")
             # 看大小再清：舊紀錄、舊備份預設不勾、列出檔名；勾了才清
             hk_root = TMP.mkdtemp(prefix="lta_hkgui_")
             logs_, bk_, tmpr_ = _cleanup_fixture(hk_root)
@@ -2681,6 +2673,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert len(os.listdir(bk_)) == 3 and os.listdir(tmpr_), "沒勾的不能刪"
             dlg_.destroy()
             TMP.remove(hk_root)
+            _lap("命令列 --run")
             # 命令列 --run：開好資料庫後直接選那個 run；不存在的 run 只在狀態列說明、不當掉
             first_r = app.last_items[0].run_id                  # 同一種資料（2D 磁場），換回原本的功能頁
             app._open_req = dict(run=first_r, problem="", path=app.db.path)
@@ -2694,6 +2687,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._apply_open_request()
             assert "開啟：" in app.status_var.get(), app.status_var.get()
             app.features.select("切換電流 Ic vs B（磁場）")
+            _lap("lock-in、電流只從 0 往正掃")
             # lock-in、電流只從 0 往正掃：圖上方問一次「是交流振幅？」，回答後記住（是 → 標 I_ac、不再建議當 dV/dI）
             from .core import registry as _RGx
 
@@ -2717,6 +2711,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             if keep_iac != "—":
                 app._view["iac"] = keep_iac
             _plot_done()
+            _lap("電場 × 電場")
             # 電場 × 電場（雙閘極）：分在自己的種類、量測通道（K2 / lock-in）可以選、lock-in 有一鍵處理
             if runs.get("dual"):
                 app.probe_bar.select(app.db.info(runs["dual"][0]).probe)
@@ -2751,6 +2746,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert rid not in app._lockin_amp, "Ctrl+Z 沒有復原激發振幅"
                 app.set_pipeline(old_pipe)
                 app.set_channel("")
+            _lap("R vs Vg 多筆")
             # R vs Vg 多筆（底部閘極固定在 −20 / 0 / +20 V）：逐筆設定表「一次填」等差數列、Ctrl+Z 一次復原
             if runs.get("gate_bg"):
                 app.probe_bar.select(app.db.info(runs["gate_bg"][0]).probe)
@@ -2880,6 +2876,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app._on_select()
                     app.features.select("雙閘極：電荷中性線的原點與斜率")
                     _plot_done()
+            _lap("樣式列全部收起時")
             # 樣式列全部收起時，裝它們的框要縮回去（Tk 預設會維持原本高度，圖會被擠到最下面）
             keep_rows = set(app._rows_open)
             app._rows_manual = True                        # 測試期間不要被「圖太矮自動收起」打斷
@@ -2894,11 +2891,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._set_style_rows(keep_rows)
             root.update()
             app._rows_manual = False
+            _lap("結果卡")
             # 結果卡：分析有回傳重要數字時，圖上方要出現小卡（點一下複製）
             if app.result is not None and getattr(app.result, "cards", None):
                 assert app.cards_row.winfo_children(), "結果卡沒有顯示"
             app._show_cards([("ΔB", "6.5 mT"), ("A_eff", "0.32 μm²")])
             assert len(app.cards_row.winfo_children()[0].groups) == 3          # 兩張卡 + 「▴ 收成一行」
+            _lap("收成一行")
             # 收成一行：提示、結果卡、一鍵按鈕變成一行摘要；展開 / 收起會記住
             keep_open = app.gui_settings.get("cards_open")
             app._show_fixes([("測試按鈕", lambda: None)])
@@ -2928,6 +2927,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app.cards_compact() == app._cards_compact_auto()
             app.gui_settings["cards_open"] = keep_open
             app._show_fixes([])
+            _lap("文字結果開在獨立視窗")
             # 文字結果開在獨立視窗：換圖時跟著更新
             tw = app.show_text_window()
             app._set_text("測試標題", "測試內容 123")
@@ -2938,6 +2938,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._text_win = None
             app._copy_card("ΔB", "6.5 mT", True)
             app._show_cards([])
+            _lap("📌 釘選比較、💬 最近的訊息、⌨ 快捷鍵速查表")
             # 📌 釘選比較、💬 最近的訊息、⌨ 快捷鍵速查表
             if app.result is not None and app.fig.axes:
                 pinned = app.pin_figure()
@@ -2950,6 +2951,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             from .gui import cheatsheet as CS
             CS.show_messages(app).destroy()
             CS.show_shortcuts(app).destroy()
+            _lap("參數多的功能")
             # 參數多的功能：常用的放上面，其他收進「進階設定」，展開 / 收起依功能記住
             keep_a = app.current[app.category]
             big = max(app.analyses[app.category], key=lambda x: len(x.global_params))
@@ -2972,6 +2974,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert first in app._adv["keys"], "收進進階的參數沒有在進階設定裡"
                 app._reset_pins(st)
                 assert not app._pin_list("pinned_params", st)
+            _lap("🙈 隱藏「扣背景」")
             # 🙈 隱藏「扣背景」：右鍵隱藏 → 所有頁都不顯示、計算當作沒勾，最下面有「已隱藏 · 點這裡恢復」
             hid_a = next((x for x in app.analyses.get(app.category, [])
                           if any(q.hideable and not q.conditions for q in x.global_params)), None)
@@ -2999,6 +3002,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _RGh.HIDDEN_PARAMS.update(keep_h)
             app.current[app.category] = keep_a
             app._build_params()
+            _lap("小螢幕")
             # 小螢幕：三列一次只展開一列（展開另一列時自動收起前一列）
             keep_rows, keep_one = set(app._rows_open), app.gui_settings.get("rows_one_at_a_time")
             app.gui_settings["rows_one_at_a_time"] = True
@@ -3019,6 +3023,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._set_style_rows(keep_rows)
             app._rows_manual = False
             root.update()
+            _lap("左右並排的多張圖")
             # 左右並排的多張圖：欄位太窄 → 自動上下排；夠寬 → 回到左右並排（不重新計算）
             from .gui import style as STY
             keep_style = dict(app.plot_style)
@@ -3043,6 +3048,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.plot_style.update(keep_style)
                 app._panel_orig = None
                 app._auto_stacked = False
+            _lap("⭐ / ✗")
             # ⭐ / ✗：標記、只看 ⭐、藏 ✗、Ctrl+Z 復原
             kids = list(app.tree.get_children())
             if len(kids) >= 3:
@@ -3096,6 +3102,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app._on_mark_filter()
                 assert list(app.tree.selection()) == [str(r1)], app.tree.selection()
                 app.set_run_marks({r1: None, r2: None})
+            _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
             dlg = app.edit_gate_cal()
@@ -3110,6 +3117,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._save_per_run()
             app._load_per_run()
             assert app._gatecal.get("appl_TG", {}).get("d_nm") == 57.8, "閘極換算沒有存在資料庫"
+            _lap("🎚 色階")
             # 🎚 色階：記住上下限與 gamma，重畫後套用；色階視窗打得開
             import numpy as _np
             from .gui.clim_ui import ClimDialog, color_meshes
@@ -3127,6 +3135,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             dlg.percent(1, 99)
             dlg.close()
             app.set_clim_override(0, None)
+            _lap("很大的色圖")
             # 很大的色圖：螢幕上降解析度，存圖時換回完整的
             app.fig.clear()
             ax = app.fig.add_subplot(111)
@@ -3140,6 +3149,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             undo()
             assert max(imb.get_array().shape) <= app.MAP_MAX_SIDE
             app.fig.clear()
+            _lap("數學式預先載入")
             # 數學式預先載入：最近用過的數學式要記住；離螢幕小圖畫得出來（寫壞的數學式會跳過，不會出錯）
             app.fig.clear()
             ax = app.fig.add_subplot(111)
@@ -3147,6 +3157,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app._remember_math() and "$dV/dI$ (Ω)" in app.gui_settings.get("math_recent", [])
             app._warm_figure(app._warm_texts()[:6] + ["$\\badcommand{$"], 12)
             app.fig.clear()
+            _lap("小螢幕版面")
             # 小螢幕版面：專注模式、左欄縮成圖示、文字結果收起，切換後都要回得來
             left_o = app._panes_lmr[0]
             app.toggle_focus()
@@ -3167,6 +3178,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_text()
             app.toggle_text()
             assert app._text_open == was
+            _lap("快速預覽")
             # 快速預覽（用上次的排版位置先畫）之後，子圖還要留在自動排版裡，0.45 秒後的完整排版才會修正（圖例不被切掉）
             if app.fig.axes:
                 app._draw_now()
@@ -3182,10 +3194,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     if lg is not None and lg.get_visible():
                         bb = lg.get_window_extent()
                         assert bb.x1 <= fb.x1 + 2 and bb.x0 >= fb.x0 - 2, f"圖例超出圖的範圍：{bb} / {fb}"
+            _lap("效能紀錄")
             # 效能紀錄：畫過的圖要有紀錄（給 AI 連線的 get_perf_log 用）
             assert any(e.get("kind") == "plot" for e in app.perf.recent), "效能紀錄沒有畫圖的紀錄"
             from .gui.perflog import summarize
             assert summarize(app.perf.recent)["slowest"], "效能紀錄整理不出結果"
+            _lap("📝 分析筆記")
             # 📝 分析筆記：新增（附圖）→ Markdown 檔 → Ctrl+Z 拿掉 → Ctrl+Y 放回
             n0 = len(app._notes)
             note = app.add_note("自我測試的筆記", author="AI", title="測試", attach_figure=True, source="selftest")
@@ -3198,6 +3212,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.redo()
             assert len(app._notes) == n0 + 1, "Ctrl+Y 沒有放回筆記"
             app.delete_note(note["id"])
+            _lap("AI 連線")
             # AI 連線（MCP）：開啟 → 用 MCP 協定讀狀態、截圖 → 中斷（這台沒有發佈私鑰 = 只能看）
             app.gui_settings["ai_consent"] = True
             assert app.start_ai(), app.status_var.get()
@@ -3263,7 +3278,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app._close()
             except Exception:
                 pass
-    rep.check("軟體視窗：開啟並畫圖", go)
+    def go_timed():
+        _lap("開啟軟體、每個分析畫一次")
+        try:
+            return go()
+        finally:
+            _lap_end()
+    rep.check("軟體視窗：開啟並畫圖", go_timed, also=item_names()[1])
 
 
 def main(gui=True, log=print, only=None):
@@ -3275,16 +3296,17 @@ def main(gui=True, log=print, only=None):
     os.environ["LTA_SELFTEST"] = "1"            # 軟體不檢查更新、不跳出詢問視窗（避免測試卡住）
     if isinstance(only, str):
         only = only.split(",")
-    rep = Report(log, only=only, prev=load_times(tpath))
-    rep.start_ticker(60)
+    rep = Report(log, only=only)
+    hist = {} if rep.only else TT.load_times(tpath)
+    TT.reset(_ETA, log, hist)                          # 每一項花多久、預計還要幾分鐘（開視窗那一大項也分段）
     t0 = time.time()
     try:
         from . import __version__
         log(f"自我測試 v{__version__}（{TOOL_ROOT}）")
         if rep.only:
             log(f"只跑名字含「{'、'.join(rep.only)}」的項目（開發途中用；發佈前一定整套跑）")
-        elif rep.prev.get("_total"):
-            log(f"上次整套跑了 {_fmt_dur(rep.prev['_total'])}，這次預計差不多（每跑一段會更新還要多久）")
+        elif hist:
+            log(f"上次整套跑了 {TT.fmt_dur(sum(hist.values()))}，跑的時候會寫預計還要多久")
         rep.check("程式檔語法", lambda: None if compileall.compile_dir(
             os.path.join(TOOL_ROOT, "lta"), quiet=1, force=False) else (_ for _ in ()).throw(SyntaxError("有語法錯誤，見上方")))
         pyw = os.path.join(TOOL_ROOT, "LowTempAnalysis.pyw")
@@ -3521,11 +3543,11 @@ def main(gui=True, log=print, only=None):
         return ("這次測試建的暫存資料夾都刪掉了，沒有留在電腦上" + (f"（{late} 個由最後的清理刪掉）" if late else "")
                 + (f"；另外清掉 {old_n} 個以前留下的殘留" if old_n else ""))
     rep.check("測試的暫存資料用完都刪掉", temp_gone)
-    rep.stop_ticker()
-    total = time.time() - t0
-    rep.summary(total)
-    if not rep.only:                                   # 整套跑完才記時間（下次算「預計還要幾分鐘」）
-        save_times(tpath, rep.times, total)
+    rep.summary()
+    if not rep.only and not rep.fails and _ETA["rec"]:  # 整套跑完、全過才記時間（下次算「預計還要幾分鐘」）
+        from . import __version__ as _v
+        TT.save_times(tpath, _ETA["rec"], _v)
+    _ETA["on"] = False
     if rep.fails:
         log(f"\n✗ 自我測試失敗：{len(rep.fails)} 項（{time.time() - t0:.0f} s）")
         for name, tb in rep.fails:
