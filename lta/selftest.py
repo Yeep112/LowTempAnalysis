@@ -1452,6 +1452,24 @@ def check_tmpfiles():
     for p in (old_d, old_f, other):
         os.utime(p, (past, past))
     assert TMP.sweep_old("lta_", root=root) == 2
+    # 「清理暫存」：找到幾個、刪了幾個；空的 tmpXXXXXXXX 只有 empty_tmp=True 才清、有東西的不碰
+    old2 = os.path.join(root, "lta_prev_old")
+    os.makedirs(old2)
+    with open(os.path.join(old2, "p.png"), "wb") as f:
+        f.write(b"x" * 1024)
+    empty_py, full_py = os.path.join(root, "tmp_3uqqey1"), os.path.join(root, "tmpab12cd34")
+    os.makedirs(empty_py)
+    os.makedirs(full_py)
+    with open(os.path.join(full_py, "k.txt"), "w", encoding="utf-8") as f:
+        f.write("別的程式的")
+    hour_ago = _t.time() - 2 * 3600
+    for p in (old2, empty_py, full_py):
+        os.utime(p, (hour_ago, hour_ago))
+    assert TMP.find_old("lta_", TMP.MANUAL_AGE_S, root=root) == [old2]          # 剛建的 lta_prev_new 不算
+    r = TMP.clean("lta_", TMP.MANUAL_AGE_S, root=root, empty_tmp=True)
+    assert r["found"] == 2 and r["deleted"] == 2 and r["bytes"] == 1024 and not r["failed"], r
+    assert os.path.exists(full_py) and os.path.exists(new_d) and not os.path.exists(empty_py)
+    assert "刪了 2 個" in TMP.describe(r) and "乾淨" in TMP.describe({"found": 0, "deleted": 0, "failed": [], "bytes": 0})
     assert not os.path.exists(old_d) and not os.path.exists(old_f) and os.path.exists(new_d) and os.path.exists(other)
     TMP.remove(root)
     # 程式裡不能自己 mkdtemp（一定要經過 tmpfiles，才會被記下來、刪掉）
@@ -2424,6 +2442,28 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _NS.probe, _appmod.messagebox.showinfo = keep_probe, keep_info
                 app.check_update = keep_check
                 app._offline = False
+            # ▾ 工具 →「清理暫存」：背景刪掉沒在用的 lta_* 殘留，狀態列寫找到幾個、刪了幾個（用假的暫存資料夾）
+            fake_tmp = TMP.mkdtemp(prefix="lta_fakeroot_")
+            for n_ in ("lta_save_old", "keep_other_app"):
+                os.makedirs(os.path.join(fake_tmp, n_))
+            t_old = time.time() - 2 * 3600
+            for n_ in ("lta_save_old", "keep_other_app"):
+                os.utime(os.path.join(fake_tmp, n_), (t_old, t_old))
+            real_clean = TMP.clean
+            TMP.clean = lambda prefix, age, root=None, now=None, empty_tmp=False: real_clean(prefix, age, fake_tmp, now, empty_tmp)
+            try:
+                app._last_clean = None
+                app.clean_temp(quiet=True)
+                for _ in range(100):
+                    root.update()
+                    if app._last_clean:
+                        break
+                    time.sleep(0.02)
+            finally:
+                TMP.clean = real_clean
+            assert app._last_clean and app._last_clean["deleted"] == 1, app._last_clean
+            assert "刪了 1 個" in app.status_var.get() and os.listdir(fake_tmp) == ["keep_other_app"], app.status_var.get()
+            TMP.remove(fake_tmp)
             # 命令列 --run：開好資料庫後直接選那個 run；不存在的 run 只在狀態列說明、不當掉
             first_r = app.last_items[0].run_id                  # 同一種資料（2D 磁場），換回原本的功能頁
             app._open_req = dict(run=first_r, problem="", path=app.db.path)

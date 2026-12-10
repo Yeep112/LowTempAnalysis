@@ -7198,6 +7198,7 @@ class App:
         m.add_command(label="📝 分析筆記（自己的想法、AI 的建議）…", command=self.open_notes)
         m.add_command(label="📄 開啟結果檔（.mtres.json，重現當時的圖）…", command=self.open_result_file)
         m.add_command(label="📨 Telegram 通知（量完 run、批次做完）…", command=self.open_telegram)
+        m.add_command(label="🧹 清理暫存（沒有在用的）", command=self.clean_temp)
         m.add_separator()
         m.add_command(label="執行批次分析設定檔…", command=self._tool_run_job)
         m.add_command(label="執行全部批次分析", command=lambda: self.spawn_console("run-all", "--pause"))
@@ -9594,6 +9595,23 @@ class App:
             win.refresh()
 
     # ------------------------------------------------------------------ 📝 分析筆記（每個資料庫一份；AI 的建議也寫在這）
+    # ---------------------------------------------------------------- 清理暫存
+    def clean_temp(self, quiet=False):
+        """▾ 工具 →「清理暫存」：在背景刪掉暫存資料夾裡沒在用的 lta_* 殘留（超過 1 小時沒動過），顯示找到幾個、刪了幾個。"""
+        self.status("🧹 清理暫存中…")
+
+        def done(res, err):
+            if err or not res:
+                self.status(f"清理暫存沒有完成：{err}", "warn")
+                return
+            self._last_clean = res
+            msg = TMP.describe(res)
+            self.status("🧹 " + msg, "warn" if res["failed"] else "ok")
+            if not quiet:
+                messagebox.showinfo("清理暫存", msg + "\n\n只會動 lta_ 開頭、超過 1 小時沒動過的暫存資料夾"
+                                    "（以前測試、預覽留下的）；正在用的、別的程式的都不會動。", parent=self.root)
+        self._bg(lambda: TMP.clean("lta_", TMP.MANUAL_AGE_S), done)
+
     # ---------------------------------------------------------------- Telegram 通知
     def _bg(self, work, done):
         """work() 在背景執行（網路），做完在主執行緒呼叫 done(結果, 錯誤)。"""

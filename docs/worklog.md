@@ -49,6 +49,12 @@
     `main()` 最後「測試的暫存資料用完都刪掉」：cleanup 刪不掉就失敗，並 `sweep_old("lta_")`（使用者電腦上以前留下的也會清）。
   - `CLAUDE.md`、`AGENTS.md` 加規則：暫存一律用 tmpfiles、用完刪；Claude 在雲端或使用者電腦上測試留下的東西做完也要刪。
   - Magic Tool 同時做了一樣的事（v0.60.0）：它的自我測試以前每跑一次留下約 30 個 `magic_*` 暫存資料夾。
+- **🧹 清理暫存按鈕**（2026-12-10 使用者要求「Low Temp 也可以照做」；同一個 v2.47.0）：
+  - `lta/core/tmpfiles.py` 同步 Magic Tool 的新版（`find_old` / `clean` / `describe` / `empty_tmp`，指紋已更新在 `docs/shared-code.md`）。
+  - `app.clean_temp(quiet=False)`：▾ 工具 →「🧹 清理暫存（沒有在用的）」，背景 `TMP.clean("lta_", MANUAL_AGE_S)`（超過 1 小時沒動過），
+    狀態列＋對話框顯示找到幾個、刪了幾個、空出多少。LowTempAnalysis 沒有留下沒 prefix 的 tmp，所以不開 `empty_tmp`
+    （Magic Tool 的自動清理和按鈕會清那些）。`helptext.ACTIONS` + `guide.py`（Ctrl+K 搜「暫存」）。
+  - 測試：`check_tmpfiles` 加 clean / describe / 空 tmp；GUI 自我測試按清理（假的暫存資料夾）。
 
 ## v2.46.0（已發佈：1d6d02c v2.46.0 簽章）
 
