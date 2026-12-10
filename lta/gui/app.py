@@ -3506,7 +3506,7 @@ class App:
     def _sweep_temp(self):
         if os.environ.get("LTA_SELFTEST") or self._dead:
             return
-        self._bg(lambda: TMP.sweep_old("lta_"), lambda n, err: None)
+        self._bg(lambda: TMP.sweep_old("lta_"), lambda n, err: self._refresh_temp_count())
 
     def _setup_yeep_links(self):
         """yeep:// 連結（Telegram、其他自製軟體一鍵開啟）：背景註冊到 HKCU，不需要系統管理員；只有 Windows。"""
@@ -7198,7 +7198,12 @@ class App:
         m.add_command(label="📝 分析筆記（自己的想法、AI 的建議）…", command=self.open_notes)
         m.add_command(label="📄 開啟結果檔（.mtres.json，重現當時的圖）…", command=self.open_result_file)
         m.add_command(label="📨 Telegram 通知（量完 run、批次做完）…", command=self.open_telegram)
-        m.add_command(label="🧹 清理暫存（沒有在用的）", command=self.clean_temp)
+        n_tmp = getattr(self, "_temp_count", None)                  # 先顯示目前有幾個可以清（背景算好的）
+        m.add_command(label="🧹 清理暫存（沒有在用的）" + ("" if n_tmp is None else
+                                                      f"　目前 {n_tmp} 個可以清" if n_tmp else "　目前沒有要清的"),
+                      command=self.clean_temp)
+        m.add_command(label="🧹 看大小再清（暫存、超過 90 天的錯誤紀錄和舊備份）…", command=self.open_cleanup)
+        self._refresh_temp_count()                                   # 下次打開選單時是最新的
         m.add_separator()
         m.add_command(label="執行批次分析設定檔…", command=self._tool_run_job)
         m.add_command(label="執行全部批次分析", command=lambda: self.spawn_console("run-all", "--pause"))
@@ -9610,7 +9615,24 @@ class App:
             if not quiet:
                 messagebox.showinfo("清理暫存", msg + "\n\n只會動 lta_ 開頭、超過 1 小時沒動過的暫存資料夾"
                                     "（以前測試、預覽留下的）；正在用的、別的程式的都不會動。", parent=self.root)
-        self._bg(lambda: TMP.clean("lta_", TMP.MANUAL_AGE_S), done)
+        self._bg(lambda: TMP.clean("lta_", TMP.MANUAL_AGE_S), lambda res, err: (done(res, err), self._refresh_temp_count()))
+
+    def _refresh_temp_count(self):
+        """背景算「目前有幾個可以清」（工具選單的「清理暫存」旁邊顯示）。"""
+        if getattr(self, "_counting_temp", False) or self._dead:
+            return
+        self._counting_temp = True
+
+        def done(n, err):
+            self._counting_temp = False
+            if not err and n is not None:
+                self._temp_count = n
+        self._bg(lambda: len(TMP.find_old("lta_", TMP.MANUAL_AGE_S)), done)
+
+    def open_cleanup(self, **kw):
+        """▾ 工具 →「看大小再清」：列出暫存、超過 90 天的錯誤紀錄、舊備份各有幾個、多大，勾了再清。"""
+        from .cleanup_dialog import open_dialog
+        return open_dialog(self, **kw)
 
     # ---------------------------------------------------------------- Telegram 通知
     def _bg(self, work, done):

@@ -55,6 +55,16 @@
     狀態列＋對話框顯示找到幾個、刪了幾個、空出多少。LowTempAnalysis 沒有留下沒 prefix 的 tmp，所以不開 `empty_tmp`
     （Magic Tool 的自動清理和按鈕會清那些）。`helptext.ACTIONS` + `guide.py`（Ctrl+K 搜「暫存」）。
   - 測試：`check_tmpfiles` 加 clean / describe / 空 tmp；GUI 自我測試按清理（假的暫存資料夾）。
+- **先顯示有幾個可以清、看大小再清（超過 90 天的錯誤紀錄 / 舊備份）**（2026-12-10 11:00 使用者要求；同一個 v2.47.0）：
+  - `lta/core/tmpfiles.py` 同步 Magic Tool（`old_log_blocks` / `trim_log_blocks`：只刪日期在 90 天前的「===== YYYY-MM-DD」段落，
+    原地 r+b 改寫，軟體開著也可以；`old_backups(folder, days, keep_newest=1)`），指紋已更新。
+  - 新增 `lta/core/housekeep.py`：`scan(log_dir, backup_dir, tmp_root)` 三組 tmp（預設勾）/ old_logs / backups（預設不勾、`names` 列檔名）、
+    `delete_groups`、`human`。只有這邊用（Magic Tool 有自己的 `magic/core/cleanup.py`，規則一樣）。
+  - 新增 `lta/gui/cleanup_dialog.py`：▾ 工具 →「🧹 看大小再清…」，背景 `_bg` 算，勾了按「🧹 清掉勾的」；按鈕都有 Tooltip。
+  - `app.py`：工具選單「🧹 清理暫存」後面接「目前 N 個可以清」（`_temp_count`，`_refresh_temp_count` 背景算：開軟體清完、打開選單、清完都會再算）；
+    `open_cleanup`；`helptext.ACTIONS` + `guide.py`（Ctrl+K 搜「紀錄」「備份」）。
+  - 測試：`check_housekeep`（合成的紀錄檔、三份備份、舊暫存，`_cleanup_fixture`）；GUI：數量、看大小再清預設不勾、勾了才清；
+    截圖多「清理暫存_看大小再清」。
 
 ## v2.46.0（已發佈：1d6d02c v2.46.0 簽章）
 

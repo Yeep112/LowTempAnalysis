@@ -11,6 +11,8 @@
   sweep_old(prefix, max_age_s) 刪掉系統暫存資料夾裡 prefix 開頭、超過 max_age_s 秒沒動過的殘留；回傳刪了幾個
   find_old / clean(...)        「清理暫存」按鈕用：找到幾個、刪了幾個、空出多少（clean 回傳 dict）；describe() 變成一句話
   empty_tmp=True               也清「空的」tmpXXXXXXXX（舊版沒給 prefix 留下的；用 os.rmdir，有東西的一定刪不掉）
+  old_log_blocks / trim_log_blocks(path, days)  紀錄檔裡超過 days 天（預設 90）的段落：算有幾段 / 刪掉（最近的留著）
+  old_backups(folder, days, keep_newest=1)      備份資料夾裡超過 days 天的（最新一份一定留著）
 
 依賴：只用標準函式庫（os、re、shutil、tempfile、threading、atexit）；能在 Python 3.9 跑。這個檔案兩個 repo 要一模一樣（改了照 docs/shared-code.md 兩邊都記）。
 """
@@ -166,3 +168,82 @@ def describe(result) -> str:
     if result["failed"]:
         msg += f"；{len(result['failed'])} 個正在用、刪不掉（關掉其他視窗後再按一次）"
     return msg
+
+
+# ---------------------------------------------------------------------------------------------- 舊紀錄、舊備份
+# 紀錄檔（error.log、crash.log、app.log…）每一段開頭是「===== 2026-12-10 10:00:00」或「2026-12-10 …」「[2026-12-10 …」
+_DATE_LINE = re.compile(rb"^(?:=+\s*|\[)?(\d{4}-\d{2}-\d{2})")
+OLD_LOG_DAYS = 90
+
+
+def _cutoff(days, now):
+    return time.strftime("%Y-%m-%d", time.localtime((time.time() if now is None else now) - days * 86400)).encode()
+
+
+def _log_parts(data, cutoff):
+    """→ (留下的 bytes, 刪掉幾段, 刪掉多少 bytes)。第一個有日期的行之前的內容（沒有日期）留著。"""
+    keep, old_n, old_b = [], 0, 0
+    cur, cur_old = [], False
+    for line in data.splitlines(keepends=True):
+        m = _DATE_LINE.match(line)
+        if m:
+            if cur:
+                if cur_old:
+                    old_n += 1
+                    old_b += sum(len(x) for x in cur)
+                else:
+                    keep.extend(cur)
+            cur, cur_old = [line], m.group(1) < cutoff
+        else:
+            cur.append(line)
+    if cur:
+        if cur_old:
+            old_n += 1
+            old_b += sum(len(x) for x in cur)
+        else:
+            keep.extend(cur)
+    return b"".join(keep), old_n, old_b
+
+
+def old_log_blocks(path, days=OLD_LOG_DAYS, now=None):
+    """紀錄檔裡超過 days 天的段落 → (幾段, 多少 bytes)；讀不到 → (0, 0)。"""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return 0, 0
+    _keep, n, b = _log_parts(data, _cutoff(days, now))
+    return n, b
+
+
+def trim_log_blocks(path, days=OLD_LOG_DAYS, now=None) -> int:
+    """刪掉紀錄檔裡超過 days 天的段落、留下最近的（原地改寫：軟體正開著這個檔也可以）；回傳刪掉多少 bytes。"""
+    try:
+        with open(path, "r+b") as f:                    # 二進位（和 "rb" 一樣不用 encoding），原地改寫
+            data = f.read()
+            keep, n, b = _log_parts(data, _cutoff(days, now))
+            if not n:
+                return 0
+            f.seek(0)
+            f.write(keep)
+            f.truncate()
+        return b
+    except OSError:
+        return 0
+
+
+def old_backups(folder, days=OLD_LOG_DAYS, now=None, keep_newest=1) -> list:
+    """備份資料夾（例如更新前的 _backup）裡超過 days 天沒動過的；最新的 keep_newest 份不管多舊都留著。"""
+    now = time.time() if now is None else now
+    try:
+        entries = [os.path.join(folder, n) for n in os.listdir(folder)]
+    except OSError:
+        return []
+    dated = []
+    for p in entries:
+        try:
+            dated.append((os.path.getmtime(p), p))
+        except OSError:
+            pass
+    dated.sort(reverse=True)
+    return sorted(p for t, p in dated[max(int(keep_newest), 0):] if now - t > days * 86400)

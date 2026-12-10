@@ -193,6 +193,14 @@ def main(out_dir, size="1366x768", scale=None):
                     _pump(root, app, 0.4)
                     shot("存圖後_結果檔_存在哪", full=True)
                     rdlg.destroy()
+                    from .selftest import _cleanup_fixture       # 看大小再清（合成的紀錄檔、備份、暫存）
+                    hk = TMP.mkdtemp(prefix="lta_hkshot_")
+                    lg_, bk_, tr_ = _cleanup_fixture(hk)
+                    cdl = app.open_cleanup(log_dir=lg_, backup_dir=bk_, tmp_root=tr_)
+                    _pump(root, app, 0.6)
+                    shot("清理暫存_看大小再清", full=True)
+                    cdl.destroy()
+                    TMP.remove(hk)
                     app.show_all_panels()
                     _wait_plot(root, app)
                 except Exception as e:

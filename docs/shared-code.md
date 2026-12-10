@@ -18,7 +18,7 @@
 | 模組 | 正本 | 做什麼 | 另一邊 | 最近一次改 | 指紋 |
 |---|---|---|---|---|---|
 | `numbering.py` | Magic Tool `magic/yeep_core/numbering.py` | 樣品編號：每個使用者的編號系列、簡寫展開（P038,39）、從 .db / 照片檔名找編號（`find_in_name`）、從 `D:\data\<使用者>\` 找使用者（`user_from_path`） | LowTempAnalysis：**還沒用**。之後「樣品資料夾」（從 .db 路徑知道是哪一顆樣品）會用，到時複製成 `lta/core/numbering.py` | Magic Tool v0.54.0 新增 | `4754d2cde218` |
-| `tmpfiles.py` | Magic Tool `magic/yeep_core/tmpfiles.py` | 暫存資料用完就刪：`mkdtemp(prefix)` 記下來、`remove`、結束時 `cleanup`（atexit）、`sweep_old(prefix)` 清掉超過兩天的殘留（只碰自己的開頭 `magic_` / `lta_`）；`clean()` / `describe()` 給「清理暫存」按鈕（找到幾個、刪了幾個），`empty_tmp=True` 也清空的 `tmpXXXXXXXX` | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/tmpfiles.py`（它的自我測試也比對指紋） | 2026-12-10 加 `clean` / `describe` / 空的 tmp（Magic Tool v0.60.0、LowTempAnalysis v2.47.0） | `0f9e6c1a2f23` |
+| `tmpfiles.py` | Magic Tool `magic/yeep_core/tmpfiles.py` | 暫存資料用完就刪：`mkdtemp(prefix)` 記下來、`remove`、結束時 `cleanup`（atexit）、`sweep_old(prefix)` 清掉超過兩天的殘留（只碰自己的開頭 `magic_` / `lta_`）；`clean()` / `describe()` 給「清理暫存」按鈕（找到幾個、刪了幾個），`empty_tmp=True` 也清空的 `tmpXXXXXXXX`；`old_log_blocks` / `trim_log_blocks`（紀錄檔超過 90 天的段落）、`old_backups`（超過 90 天的備份，最新一份留著） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/tmpfiles.py`（它的自我測試也比對指紋） | 2026-12-10 加 `clean` / `describe` / 空的 tmp / 舊紀錄段落 / 舊備份（Magic Tool v0.60.0、LowTempAnalysis v2.47.0） | `9bc65e8fd69c` |
 
 計畫抽成獨立套件 `yeep_core` 的其他模組（目前只在 Magic Tool）：見 Magic Tool 的 `docs/core-modules.md`。
 
@@ -34,6 +34,8 @@
 
 ## 紀錄（新的寫在最上面）
 
+- 2026-12-10：`tmpfiles.py` 加 `old_log_blocks` / `trim_log_blocks` / `old_backups`（兩邊「看大小再清」列出超過 90 天的錯誤紀錄段落、舊版本備份，
+  預設不勾、列出檔名讓使用者確認）。兩個 repo 的 worklog 都記了一筆。
 - 2026-12-10：`tmpfiles.py` 加 `find_old` / `clean` / `describe`（兩邊的「清理暫存」按鈕用）和 `empty_tmp`（空的 `tmpXXXXXXXX` 用 `os.rmdir`，
   有東西就刪不掉）。兩個 repo 的 worklog 都記了一筆。
 - 2026-12-10：新增共用的 `tmpfiles.py`（暫存資料用完就刪；使用者要求寫進 repo）。正本在 Magic Tool `magic/yeep_core/`，

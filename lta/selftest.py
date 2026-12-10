@@ -1499,6 +1499,53 @@ def check_tmpfiles():
     return "建立、刪除、清掉兩天前的殘留都正常；程式裡沒有自己建暫存資料夾的地方；和 Magic Tool 是同一份"
 
 
+def _cleanup_fixture(root):
+    """看大小再清的合成資料：舊暫存、紀錄檔（舊段落 + 新段落）、三份舊版本備份。→ (log_dir, backup_dir, tmp_root)"""
+    import time as _t
+    logs, bk, tmpr = (os.path.join(root, n) for n in ("logs", "_backup", "tmp"))
+    for d in (logs, tmpr):
+        os.makedirs(d)
+    old = _t.strftime("%Y-%m-%d", _t.localtime(_t.time() - 200 * 86400))
+    new = _t.strftime("%Y-%m-%d")
+    with open(os.path.join(logs, "error.log"), "w", encoding="utf-8") as f:
+        f.write(f"\n===== {old} 10:00:00\nTraceback 舊的錯誤\n\n===== {new} 09:00:00\n新的錯誤\n")
+    with open(os.path.join(logs, "crash.log"), "w", encoding="utf-8") as f:
+        f.write(f"===== {new} 08:00:00 啟動\n")
+    for name, age in (("v2.40.0_a", 300), ("v2.41.0_b", 200), ("v2.46.0_c", 150)):
+        os.makedirs(os.path.join(bk, name))
+        with open(os.path.join(bk, name, "x.py"), "w", encoding="utf-8") as f:
+            f.write("# 舊版\n")
+        t = _t.time() - age * 86400
+        os.utime(os.path.join(bk, name), (t, t))
+    os.makedirs(os.path.join(tmpr, "lta_prev_old"))
+    t = _t.time() - 2 * 3600
+    os.utime(os.path.join(tmpr, "lta_prev_old"), (t, t))
+    return logs, bk, tmpr
+
+
+def check_housekeep():
+    """看大小再清：暫存（預設勾）、超過 90 天的錯誤紀錄段落和舊版本備份（預設不勾、列出檔名）；只刪舊段落、最新備份留著。"""
+    from .core import housekeep as HK
+    root = TMP.mkdtemp(prefix="lta_hk_")
+    try:
+        logs, bk, tmpr = _cleanup_fixture(root)
+        g = {x["key"]: x for x in HK.scan(logs, bk, tmp_root=tmpr)}
+        assert g["tmp"]["default"] and g["tmp"]["n"] == 1
+        assert not g["old_logs"]["default"] and not g["backups"]["default"], "舊紀錄、舊備份要使用者自己勾"
+        assert [os.path.basename(p) for p in g["old_logs"]["items"]] == ["error.log"] and "1 段" in g["old_logs"]["names"][0]
+        assert sorted(os.path.basename(p) for p in g["backups"]["items"]) == ["v2.40.0_a", "v2.41.0_b"], "最新一份要留著"
+        n, freed, failed = HK.delete_groups([g["tmp"], g["old_logs"], g["backups"]])
+        assert n == 4 and freed > 0 and not failed, (n, freed, failed)
+        with open(os.path.join(logs, "error.log"), encoding="utf-8") as f:
+            text = f.read()
+        assert "新的錯誤" in text and "舊的錯誤" not in text, "只刪 90 天以前的段落"
+        assert os.listdir(bk) == ["v2.46.0_c"] and not os.listdir(tmpr)
+        assert HK.human(1536) == "1.5 KB"
+    finally:
+        TMP.remove(root)
+    return "暫存、超過 90 天的錯誤紀錄段落、舊版本備份都列得出來；只刪舊段落、最新備份留著"
+
+
 def check_offline():
     """沒有網路時：分辨「離線」和「真的壞了」（不連網路，用假的回應）；兩邊共用程式碼的紀錄在。"""
     import socket
@@ -2464,6 +2511,34 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app._last_clean and app._last_clean["deleted"] == 1, app._last_clean
             assert "刪了 1 個" in app.status_var.get() and os.listdir(fake_tmp) == ["keep_other_app"], app.status_var.get()
             TMP.remove(fake_tmp)
+            app._temp_count = None                                      # 工具選單旁邊的「目前有幾個可以清」
+            app._refresh_temp_count()
+            for _ in range(100):
+                root.update()
+                if app._temp_count is not None:
+                    break
+                time.sleep(0.02)
+            assert isinstance(app._temp_count, int), app._temp_count
+            # 看大小再清：舊紀錄、舊備份預設不勾、列出檔名；勾了才清
+            hk_root = TMP.mkdtemp(prefix="lta_hkgui_")
+            logs_, bk_, tmpr_ = _cleanup_fixture(hk_root)
+            dlg_ = app.open_cleanup(log_dir=logs_, backup_dir=bk_, tmp_root=tmpr_)
+            for _ in range(100):
+                root.update()
+                if dlg_.groups:
+                    break
+                time.sleep(0.02)
+            assert [g_["key"] for g_ in dlg_.groups] == ["tmp", "old_logs", "backups"], dlg_.groups
+            assert dlg_.vars["tmp"].get() and not dlg_.vars["old_logs"].get() and not dlg_.vars["backups"].get()
+            dlg_.vars["tmp"].set(False)
+            dlg_.vars["old_logs"].set(True)
+            dlg_._update_msg()
+            assert dlg_.clean() == 1 and dlg_.last[0] == 1
+            with open(os.path.join(logs_, "error.log"), encoding="utf-8") as f_:
+                assert "舊的錯誤" not in f_.read()
+            assert len(os.listdir(bk_)) == 3 and os.listdir(tmpr_), "沒勾的不能刪"
+            dlg_.destroy()
+            TMP.remove(hk_root)
             # 命令列 --run：開好資料庫後直接選那個 run；不存在的 run 只在狀態列說明、不當掉
             first_r = app.last_items[0].run_id                  # 同一種資料（2D 磁場），換回原本的功能頁
             app._open_req = dict(run=first_r, problem="", path=app.db.path)
@@ -3262,6 +3337,7 @@ def main(gui=True, log=print):
         rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
         rep.check("沒有網路時：狀態列說「離線中」、網路回來自動再檢查（不連網路）", check_offline)
         rep.check("暫存資料用完就刪（core/tmpfiles）", check_tmpfiles)
+        rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
