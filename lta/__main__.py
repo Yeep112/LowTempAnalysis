@@ -262,7 +262,7 @@ def cmd_release(a, settings):
 
 def cmd_selftest(a, settings):
     from . import selftest
-    sys.exit(0 if selftest.main(gui=not a.no_gui) else 1)
+    sys.exit(0 if selftest.main(gui=not a.no_gui, only=getattr(a, "only", None)) else 1)
 
 
 def cmd_publish(a, settings):
@@ -536,6 +536,7 @@ def main(argv=None):
     s.add_argument("--allow-missing", action="store_true", help="還沒有公鑰時不算失敗")
     s = sub.add_parser("selftest", help="自我測試（publish 前會自動執行）")
     s.add_argument("--no-gui", action="store_true")
+    s.add_argument("--only", default=None, help="只跑名字含這些字的項目，用逗號分開（開發途中用；發佈前一定整套跑）")
     sub.add_parser("install")
     sub.add_parser("uninstall")
     sub.add_parser("shortcut")

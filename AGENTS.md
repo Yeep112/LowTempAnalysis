@@ -13,6 +13,11 @@
   （和 Magic Tool 共用的同一份），用完 `remove()`；程式結束時會刪掉沒刪的，軟體開啟、自我測試結束時會清掉以前留下超過兩天的 `lta_*`。
   自我測試會檢查程式裡沒有自己 `tempfile.mkdtemp`、測試完暫存都刪掉了。Claude 在雲端或使用者電腦上測試時留下的東西
   （截圖、log、合成資料、測試用的結果檔或筆記）做完也要刪掉，不要留著。
+- **開發途中的測試**（使用者同意，2026-12-11）：改到哪裡就先跑相關的項目（`python -m lta selftest --only 關鍵字,關鍵字`，
+  名字含這些字的才跑；載入模組、產生測試資料一定會跑），不用每加一個小功能就整套重跑；一批功能做完才推一次 pending
+  （中途不要每個小功能都推，雲端會一直被取消重跑）。**要給使用者收更新的最後那一版一定整套跑**：本機完整自我測試 + 雲端全部平台都過；
+  收更新.bat 也照樣整套跑（要省收更新的測試得先問使用者）。自我測試結束會列「最慢的 5 項」，跑的時候印「⏱ 預計還要約 N 分鐘」
+  （每項時間記在 `%LOCALAPPDATA%\LowTempAnalysis\selftest_times_gui.json`）。
 - 回覆用繁體中文、條列式；每次回答最後附上「目前版本可改進的地方」。
 - 在使用者說「開始」或「給更新版」之前只討論，不產生檔案。（2026-12-07 起使用者同意：可以直接做、推新版本，直到使用者說「要等」再停下來討論。）
 - 發佈前一定要實際測試：`python -m lta selftest`（含開視窗的 GUI 自我測試）、雲端截圖檢查排版；沒通過不交付。
@@ -69,6 +74,7 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
 
 ```
 python -m lta selftest                      # 全部自我測試（含開視窗）
+python -m lta selftest --only Telegram,暫存  # 開發途中只跑相關的項目（發佈前一定整套跑）
 python -c "import sys; sys.path.insert(0,'.'); from lta import selftest as S; S.main(gui=False)"   # 不開視窗
 python -m lta screenshot shots/1366x768_125 --size 1366x768 --scale 1.25   # 截圖檢查排版
 python -m lta app --db "檔案.db" --run 153  # 開啟並直接選 run

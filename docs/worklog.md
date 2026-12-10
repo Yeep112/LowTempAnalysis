@@ -8,6 +8,22 @@
 
 ---
 
+## v2.48.0（推到 pending，等使用者收更新）
+
+接在 main 的 23000f7（v2.47.0 簽章）後面；pending 上沒有未發佈的工作。
+
+- **開發途中只跑受影響的測試、一批做完才推 pending**（2026-12-11 使用者同意，寫進 CLAUDE.md / AGENTS.md）：
+  - `selftest.Report(log, only=, prev=)`：`only` = 只跑名字含這些字的項目；`check(..., always=True)` 的準備工作（載入所有模組、產生測試資料）一定跑。
+  - `python -m lta selftest --only Telegram,暫存`（`__main__.py` 加 `--only`）。結束時印「略過 N 項。發佈前一定要整套跑」。
+  - 要給使用者收更新的最後一版照樣整套跑（本機 + 雲端全部平台）；收更新.bat 也整套跑（要省得先問使用者）。
+- **最慢的 5 項、預計還要幾分鐘**（使用者要求）：
+  - `Report.summary(total)`：結束時列最慢的 5 項（時間、佔整體 %）。
+  - 每項時間存在真的 `%LOCALAPPDATA%\LowTempAnalysis\selftest_times_gui.json`（`--no-gui` 另存 `_nogui`；只有整套跑才存）；
+    下次跑時開頭說「上次整套跑了 N」，每跑完一項、距離上次提示超過 20 秒且還剩 45 秒以上就印「⏱ 預計還要約 N 分鐘」。
+    收更新.bat 是用子行程跑 `python -m lta selftest`，畫面會直接看到這些行。
+  - 注意：開視窗的 GUI 測試是一整項（「軟體視窗：開啟並畫圖」），它跑的那段時間不會更新預計時間。
+  - 測試：`check_report_timing`。
+
 ## v2.47.0（推到 pending，等使用者收更新）
 
 接在 main 的 1d6d02c（v2.46.0 簽章）後面；推之前 pending 沒有未發佈的工作、也沒有 `claude/*` 分支。

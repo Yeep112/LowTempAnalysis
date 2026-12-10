@@ -366,12 +366,62 @@ def perf_check(log=print):
 # ---------------------------------------------------------------------------
 # 測試
 # ---------------------------------------------------------------------------
+def _fmt_dur(s):
+    if s < 10:
+        return f"{s:.1f} 秒"
+    s = int(round(s))
+    return f"{s // 60} 分 {s % 60:02d} 秒" if s >= 60 else f"{s} 秒"
+
+
+def times_path(local=None, mode="gui"):
+    """每一項花多久（上次整套跑的），用來算「預計還要幾分鐘」。放在真的 %LOCALAPPDATA%\\LowTempAnalysis（不是測試用的假資料夾）。"""
+    base = local or os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "Library", "Application Support")
+    return os.path.join(base, "LowTempAnalysis", f"selftest_times_{mode}.json")
+
+
+def load_times(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return {str(k): float(v) for k, v in d.items()} if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_times(path, times, total):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        d = {}
+        for k, v in times:
+            d[k] = round(d.get(k, 0) + v, 2)
+        d["_total"] = round(total, 1)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
 class Report:
-    def __init__(self, log):
+    """一項一項跑、記時間。only = 只跑名字含這些字的項目（開發途中只跑受影響的；發佈前一定整套跑）。
+    prev = 上次整套跑每一項花多久 → 跑的時候印「⏱ 預計還要約 N 分鐘」；結束時列最慢的 5 項。"""
+
+    def __init__(self, log, only=None, prev=None):
         self.log = log
         self.fails = []
+        self.only = [k.strip().lower() for k in (only or []) if k.strip()]
+        self.prev = dict(prev or {})
+        self.times = []
+        self.skipped = []
+        self._eta_at = time.time()
 
-    def check(self, name, fn):
+    def wanted(self, name):
+        return not self.only or any(k in name.lower() for k in self.only)
+
+    def check(self, name, fn, always=False):
+        """always=True：後面的項目要用到的準備工作（載入模組、產生測試資料），只跑某幾項時也一定跑。"""
+        if not always and not self.wanted(name):
+            self.skipped.append(name)
+            return True
         t = time.time()
         try:
             note = fn()
@@ -381,6 +431,39 @@ class Report:
             self.fails.append((name, traceback.format_exc()))
             self.log(f"  ✗ {name}：{type(e).__name__}: {e}")
             return False
+        finally:
+            self.times.append((name, time.time() - t))
+            self._eta()
+
+    def remaining(self):
+        """照上次每一項的時間，還沒跑的加起來（秒）；沒有上次的紀錄 → None。"""
+        if not self.prev or self.only:
+            return None
+        done = {n for n, _ in self.times}
+        return sum(v for k, v in self.prev.items() if not k.startswith("_") and k not in done)
+
+    def _eta(self):
+        rem = self.remaining()
+        if rem is None or rem < 45 or time.time() - self._eta_at < 20:
+            return
+        self._eta_at = time.time()
+        self.log(f"  ⏱ 預計還要約 {max(1, round(rem / 60))} 分鐘")
+
+    def slowest(self, k=5):
+        agg = {}
+        for n, v in self.times:
+            agg[n] = agg.get(n, 0) + v
+        return sorted(agg.items(), key=lambda x: -x[1])[:k]
+
+    def summary(self, total):
+        top = self.slowest(5)
+        if top:
+            self.log("\n最慢的 5 項（最值得加快的）：")
+            for i, (n, v) in enumerate(top, 1):
+                pct = f"，佔 {v / total * 100:.0f}%" if total > 0 else ""
+                self.log(f"  {i}. {n}：{_fmt_dur(v)}{pct}")
+        if self.skipped:
+            self.log(f"（只跑名字含「{'、'.join(self.only)}」的項目；略過 {len(self.skipped)} 項。發佈前一定要整套跑）")
 
 
 def overrides(a):
@@ -1544,6 +1627,36 @@ def check_housekeep():
     finally:
         TMP.remove(root)
     return "暫存、超過 90 天的錯誤紀錄段落、舊版本備份都列得出來；只刪舊段落、最新備份留著"
+
+
+def check_report_timing():
+    """自我測試本身：只跑某幾項（開發途中）、預計還要幾分鐘、最慢的 5 項、時間紀錄存讀。"""
+    lines = []
+    r = Report(lines.append, prev={"甲": 120.0, "乙": 60.0, "丙": 30.0, "_total": 210.0})
+    r._eta_at = 0
+    r.check("甲", lambda: None)
+    assert r.remaining() == 90.0 and any("預計還要約 2 分鐘" in x for x in lines), lines
+    r.times[-1] = ("甲", 5.0)
+    r.check("乙", lambda: None)
+    r.summary(10.0)
+    out = "\n".join(lines)
+    assert "最慢的 5 項" in out and "1. 甲：5.0 秒，佔 50%" in out, out
+    lines.clear()
+    r2 = Report(lines.append, only=["Telegram", "暫存"])
+    assert r2.check("Telegram 通知", lambda: None) and r2.check("清理 bat 格式", lambda: 1 / 0)   # 沒選到的不跑
+    assert not r2.fails and r2.skipped == ["清理 bat 格式"] and r2.remaining() is None
+    r2.summary(1.0)
+    assert any("發佈前一定要整套跑" in x for x in lines)
+    d = TMP.mkdtemp(prefix="lta_times_")
+    try:
+        p = times_path(d, "gui")
+        save_times(p, [("甲", 1.25), ("甲", 1.0), ("乙", 2.0)], 4.5)
+        t = load_times(p)
+        assert t == {"甲": 2.25, "乙": 2.0, "_total": 4.5}, t
+        assert load_times(os.path.join(d, "沒有.json")) == {}
+    finally:
+        TMP.remove(d)
+    return "只跑某幾項、預計還要幾分鐘、最慢的 5 項都正常"
 
 
 def check_offline():
@@ -3124,17 +3237,24 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
     rep.check("軟體視窗：開啟並畫圖", go)
 
 
-def main(gui=True, log=print):
+def main(gui=True, log=print, only=None):
     os.environ.setdefault("MPLBACKEND", "Agg")
     tmp = TMP.mkdtemp(prefix="lta_selftest_")
     old_local = os.environ.get("LOCALAPPDATA")
+    tpath = times_path(old_local, "gui" if gui else "nogui")         # 真的資料夾（算預計時間用）
     os.environ["LOCALAPPDATA"] = os.path.join(tmp, "appdata")        # 不動到你自己的設定
     os.environ["LTA_SELFTEST"] = "1"            # 軟體不檢查更新、不跳出詢問視窗（避免測試卡住）
-    rep = Report(log)
+    if isinstance(only, str):
+        only = only.split(",")
+    rep = Report(log, only=only, prev=load_times(tpath))
     t0 = time.time()
     try:
         from . import __version__
         log(f"自我測試 v{__version__}（{TOOL_ROOT}）")
+        if rep.only:
+            log(f"只跑名字含「{'、'.join(rep.only)}」的項目（開發途中用；發佈前一定整套跑）")
+        elif rep.prev.get("_total"):
+            log(f"上次整套跑了 {_fmt_dur(rep.prev['_total'])}，這次預計差不多（每跑一段會更新還要多久）")
         rep.check("程式檔語法", lambda: None if compileall.compile_dir(
             os.path.join(TOOL_ROOT, "lta"), quiet=1, force=False) else (_ for _ in ()).throw(SyntaxError("有語法錯誤，見上方")))
         pyw = os.path.join(TOOL_ROOT, "LowTempAnalysis.pyw")
@@ -3293,7 +3413,7 @@ def main(gui=True, log=print):
             check_groups()
             from .batch.jobs import load_all
             return f"{n} 個模組、{len(load_all())} 種批次分析" + (f"（沒有 Tk，略過 {len(skipped)} 個介面模組）" if skipped else "")
-        if not rep.check("載入所有模組", imports):
+        if not rep.check("載入所有模組", imports, always=True):
             return False
         from matplotlib import use
         use("Agg")
@@ -3301,7 +3421,8 @@ def main(gui=True, log=print):
         T.apply_mpl_style()
         db_path = os.path.join(tmp, "selftest.db")
         runs = {}
-        rep.check("產生測試資料", lambda: runs.update(make_db(db_path)) or f"{sum(map(len, runs.values()))} 筆 run")
+        rep.check("產生測試資料", lambda: runs.update(make_db(db_path)) or f"{sum(map(len, runs.values()))} 筆 run",
+                  always=True)
         from .core.db import QDB
         db = QDB(db_path)
 
@@ -3337,6 +3458,7 @@ def main(gui=True, log=print):
         rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
         rep.check("沒有網路時：狀態列說「離線中」、網路回來自動再檢查（不連網路）", check_offline)
         rep.check("暫存資料用完就刪（core/tmpfiles）", check_tmpfiles)
+        rep.check("自我測試本身：只跑某幾項、預計時間、最慢的 5 項", check_report_timing)
         rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
@@ -3369,6 +3491,10 @@ def main(gui=True, log=print):
         return ("這次測試建的暫存資料夾都刪掉了，沒有留在電腦上" + (f"（{late} 個由最後的清理刪掉）" if late else "")
                 + (f"；另外清掉 {old_n} 個以前留下的殘留" if old_n else ""))
     rep.check("測試的暫存資料用完都刪掉", temp_gone)
+    total = time.time() - t0
+    rep.summary(total)
+    if not rep.only:                                   # 整套跑完才記時間（下次算「預計還要幾分鐘」）
+        save_times(tpath, rep.times, total)
     if rep.fails:
         log(f"\n✗ 自我測試失敗：{len(rep.fails)} 項（{time.time() - t0:.0f} s）")
         for name, tb in rep.fails:
