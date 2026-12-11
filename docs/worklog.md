@@ -24,6 +24,21 @@
     加上上次整套跑才知道的名稱（例如每個分析功能一項），附上次花多久。`--only` 選到其中一段時跑整個開視窗的測試（`check(..., also=段落)`）。
   - Magic Tool 同時記在它的 v0.62.0 worklog（`--list`、selftest 改用 `yeep_core/testtiming.py`）。
 
+- **離線模式、狀態列常駐網路狀態、收更新先看網路**（2026-12-11 12:46 使用者要求）：
+  - `lta/core/netstate.py` 換成和 Magic Tool 共用的一份（正本 `magic/yeep_core/netstate.py`；原本這邊 v2.47 寫的搬過去加了離線模式）：
+    `offline_mode` / `set_offline_mode`（`%LOCALAPPDATA%\Yeep\network.json`，只改 offline；`YEEP_NETWORK` 測試用）、`MODE_MSG`、
+    `state_text`，`is_offline_error` 也認得別的套件包過一層的連線錯誤。記在 `docs/shared-code.md`，自我測試比對指紋。
+    Magic Tool v0.63.0 的離線模式（另一個對話做的待送清單）也跟著這個共用開關。
+  - `app.py`：`offline_mode()` / `set_offline_mode()`、`sync_now()`（立刻補傳 Telegram）、狀態列右下角 `net_lab`
+    （「🌐 已連線 / 🌐 離線 / ✈ 離線模式・N 筆待同步」，`_refresh_net` 每 30 秒；點一下 `net_menu`：離線模式、立刻同步、檢查網路）、
+    開軟體 5 秒後 `_net_start`（看一次網路）。離線模式時：`check_update(manual=False)` 不查、`_probe_network` 不自動試、
+    `_flush_telegram` 不補傳、AI 連線不看網路、Telegram `deliver(offline_mode=…)` 直接排隊不連網。
+  - `core/telegram.py`：`deliver(..., offline_mode=None)`（None = 看共用開關）、`_enqueue`。
+  - `settings_dialog.py`「更新」分頁：「✈ 離線模式」勾選框（馬上生效）+ 說明；`helptext.ACTIONS` + `guide.py`（Ctrl+K 搜「離線」「同步」）。
+  - `updater.receive`：開始前 `NS.probe`，沒網路 → 「現在離線，連上網路再收」，資料夾不動。
+  - selftest `main` 把 `YEEP_NETWORK` 指到暫存；`check_offline`（開關、state_text、包過一層的錯誤、指紋、收更新先看網路）、
+    `check_telegram`（離線模式不連網、立刻同步才傳）、GUI（狀態列、離線模式不自動檢查更新、排隊數）。
+
 ## v2.48.0（已發佈：40150ab v2.48.0 簽章）
 
 接在 main 的 23000f7（v2.47.0 簽章）後面；pending 上沒有未發佈的工作。

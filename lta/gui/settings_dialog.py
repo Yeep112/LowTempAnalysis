@@ -536,6 +536,12 @@ class SettingsDialog:
                  fg=T.MUTED).pack(anchor="w", pady=(2, 8))
         self.auto_upd = tk.BooleanVar(value=self.app.gui_settings.get("auto_update_check", True))
         ttk.Checkbutton(f, text="開啟軟體時與執行中（每 30 分鐘）自動檢查更新", variable=self.auto_upd).pack(anchor="w")
+        self.offline = tk.BooleanVar(value=self.app.offline_mode())
+        ttk.Checkbutton(f, text="✈ 離線模式（只在收更新、你自己按的時候連網）", variable=self.offline,
+                        command=lambda: self.app.set_offline_mode(self.offline.get())).pack(anchor="w")
+        tk.Label(f, text="打開後不自動檢查更新、Telegram 通知先存在本機；按「收更新」「立即檢查更新」或狀態列右下角的"
+                 "「立刻同步」才連網。量測電腦可以一直開著；同一台電腦的 Magic Tool 也會一起切換。",
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=T.px(620)).pack(anchor="w", padx=(22, 0))
         self.show_new = tk.BooleanVar(value=self.app.gui_settings.get("show_whats_new", True))
         ttk.Checkbutton(f, text="更新後第一次開啟時，顯示「這版新增了什麼」", variable=self.show_new).pack(anchor="w")
         row = tk.Frame(f, bg=T.CARD)

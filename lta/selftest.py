@@ -1700,7 +1700,48 @@ def check_offline():
     with open(os.path.join(here, "docs", "shared-code.md"), encoding="utf-8") as f:
         sc = f.read()
     assert "numbering.py" in sc and "兩個 repo 的 `docs/worklog.md` 都要記一筆" in sc
-    return "斷網、逾時、被拒絕 → 離線；HTTP 403、格式錯 → 不是離線；網路探測、共用程式碼紀錄都正常"
+    # 離線模式：同一台電腦共用一個開關（network.json，只改 offline、其他欄位不動）
+    d = TMP.mkdtemp(prefix="lta_netmode_")
+    try:
+        mp = os.path.join(d, "Yeep", "network.json")
+        assert not NS.offline_mode(mp)
+        os.makedirs(os.path.dirname(mp))
+        with open(mp, "w", encoding="utf-8") as f:
+            json.dump({"note": "別的軟體寫的"}, f)
+        assert NS.set_offline_mode(True, mp) and NS.offline_mode(mp)
+        with open(mp, encoding="utf-8") as f:
+            assert json.load(f) == {"note": "別的軟體寫的", "offline": True}
+        assert NS.set_offline_mode(False, mp) and not NS.offline_mode(mp)
+    finally:
+        TMP.remove(d)
+    assert NS.state_text(True) == "已連線" and NS.state_text(False, queued=2) == "離線・2 筆待同步"
+    assert NS.state_text(None, mode=True) == "離線模式"
+    # 別的套件包過一層的連線錯誤也認得出來
+    assert NS.is_offline_error(RuntimeError("HTTPSConnectionPool: Max retries exceeded (Failed to establish a new connection)"))
+    # 和 Magic Tool 共用的同一份
+    import hashlib
+    with open(os.path.join(here, "lta", "core", "netstate.py"), "rb") as f:
+        fp = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
+    row = next((l for l in sc.splitlines() if l.startswith("| `netstate.py`")), "")
+    rec = re.findall(r"`([0-9a-f]{12})`", row)
+    assert rec and rec[-1] == fp, (f"lta/core/netstate.py 改過了（指紋 {fp}，紀錄 {rec[-1] if rec else '沒有'}）："
+                                   "和 Magic Tool 共用，請兩個 repo 一起改、更新 docs/shared-code.md、兩邊 worklog 都記")
+    # 收更新：開始前先看網路，沒網路就直接停（不用跑到一半才失敗），資料夾不動
+    from . import updater as U
+    if U.find_git():
+        r0 = TMP.mkdtemp(prefix="lta_recv_")
+        keep_probe = NS.probe
+        logs = []
+        try:
+            os.makedirs(os.path.join(r0, ".git"))
+            NS.probe = lambda *a, **k: False
+            assert U.receive(log=logs.append, root=r0) is False
+            assert any("現在離線" in x and "連上網路再收" in x for x in logs), logs
+            assert os.listdir(r0) == [".git"]
+        finally:
+            NS.probe = keep_probe
+            TMP.remove(r0)
+    return "斷網、逾時、被拒絕 → 離線；HTTP 403、格式錯 → 不是離線；網路探測、離線模式開關、收更新先看網路、共用程式碼紀錄都正常"
 
 
 def check_telegram():
@@ -1785,9 +1826,14 @@ def check_telegram():
         assert TG.notify("runs", "第三則", opener=offline) and TG.queued() == 3
         n0 = len(calls)
         assert TG.deliver("恢復後", cfg, opener=op) == "sent" and TG.queued() == 0
+
         texts = [p_.get("text", "") for m_, p_ in calls[n0:]]
         assert texts[0] == "恢復後" and len(texts) == 4 and all("離線時排隊" in t_ for t_ in texts[1:]), texts
         assert "第一則" in texts[1] and "第三則" in texts[3], "要照順序補傳"
+        def no_net(*a, **k):
+            raise AssertionError("離線模式不能連網")
+        assert TG.deliver("離線模式", cfg, opener=no_net, offline_mode=True) == "queued" and TG.queued() == 1
+        assert TG.flush(cfg, opener=op) == 1 and TG.queued() == 0, "你按「立刻同步」時才傳"
         TG.deliver("很舊的", cfg, now=time.time() - 4 * 86400, opener=offline)
         assert TG.flush(cfg, opener=op) == 0 and TG.queued() == 0, "超過 3 天的不補傳"
         bad_tok = fake({"sendMessage": err401})
@@ -2674,6 +2720,37 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             dlg_.destroy()
             TMP.remove(hk_root)
             _lap("命令列 --run")
+            # 離線模式：狀態列常駐「已連線 / 離線 / 離線模式」和幾筆待同步；打開時不自動檢查更新、Telegram 先存本機
+            from .gui import app as _appmod2
+            from .core import telegram as _TG
+            app._refresh_net()
+            _t = app.net_lab.cget("text")
+            assert not isinstance(_t, str) or "網路" in _t or "連線" in _t or "離線" in _t, _t
+            called = []
+            keep_chk = _appmod2.threading.Thread if hasattr(_appmod2, "threading") else None
+            app.set_offline_mode(True)
+            assert app.offline_mode()
+            _t = app.net_lab.cget("text")
+            assert not isinstance(_t, str) or "離線模式" in _t, _t
+            keep_env = os.environ.pop("LTA_SELFTEST", None)
+            try:
+                import threading as _th
+                real_thread = _th.Thread
+                _th.Thread = lambda *a, **k: called.append(1) or real_thread(target=lambda: None)
+                app.check_update(manual=False)                  # 離線模式：不自動連網
+            finally:
+                _th.Thread = real_thread
+                if keep_env is not None:
+                    os.environ["LTA_SELFTEST"] = keep_env
+            assert not called, "離線模式不能自動檢查更新"
+            _TG._enqueue("離線模式排隊的通知")
+            app._refresh_net()
+            _t = app.net_lab.cget("text")
+            assert not isinstance(_t, str) or "1 筆待同步" in _t, _t
+            assert "立刻同步" in app._net_tip() and "1 則" in app._net_tip()
+            _TG._write_outbox([])
+            app.set_offline_mode(False)
+            assert not app.offline_mode() and "已關" in app.status_var.get(), app.status_var.get()
             # 命令列 --run：開好資料庫後直接選那個 run；不存在的 run 只在狀態列說明、不當掉
             first_r = app.last_items[0].run_id                  # 同一種資料（2D 磁場），換回原本的功能頁
             app._open_req = dict(run=first_r, problem="", path=app.db.path)
@@ -3293,6 +3370,8 @@ def main(gui=True, log=print, only=None):
     old_local = os.environ.get("LOCALAPPDATA")
     tpath = times_path(old_local, "gui" if gui else "nogui")         # 真的資料夾（算預計時間用）
     os.environ["LOCALAPPDATA"] = os.path.join(tmp, "appdata")        # 不動到你自己的設定
+    old_net = os.environ.get("YEEP_NETWORK")
+    os.environ["YEEP_NETWORK"] = os.path.join(tmp, "appdata", "Yeep", "network.json")   # 離線模式開關也用假的
     os.environ["LTA_SELFTEST"] = "1"            # 軟體不檢查更新、不跳出詢問視窗（避免測試卡住）
     if isinstance(only, str):
         only = only.split(",")
@@ -3533,6 +3612,10 @@ def main(gui=True, log=print, only=None):
             os.environ.pop("LOCALAPPDATA", None)
         else:
             os.environ["LOCALAPPDATA"] = old_local
+        if old_net is None:
+            os.environ.pop("YEEP_NETWORK", None)
+        else:
+            os.environ["YEEP_NETWORK"] = old_net
         shutil.rmtree(tmp, ignore_errors=True)
 
     def temp_gone():

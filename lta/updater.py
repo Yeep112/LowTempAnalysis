@@ -663,6 +663,10 @@ def receive(log=print, ask=input, root=None, test=True):
     rel = read_release(os.path.join(root, "release.json"))
     branch, pend = rel.get("branch", "main"), rel.get("pending_branch", "pending")
     log(f"工具資料夾：{root}")
+    from .core import netstate as NS
+    if not NS.probe(timeout=6):                     # 先看有沒有網路：沒有就直接停，不用跑到一半才失敗
+        log("\n現在離線（連不到 GitHub），連上網路再收。這次什麼都沒改，你的資料夾也沒動。")
+        return False
     log("讀取 GitHub 上的待發佈更新…")
     if run("fetch", "origin", branch, check=False, quiet=True).returncode != 0:
         log("連不上 GitHub（git fetch 失敗）。請確認網路，或先打開 GitHub Desktop 登入一次。")

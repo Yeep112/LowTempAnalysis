@@ -228,18 +228,29 @@ def _offline(err):
     return "連不上" in str(err)
 
 
-def deliver(text, cfg=None, now=None, **kw):
-    """傳訊息；沒網路就排隊（之後 flush() 補傳）。回傳 "sent" / "queued"；其他錯誤（token 錯…）照樣丟出。"""
+def _enqueue(text, now=None):
     import time as _t
+    items = _read_outbox()
+    items.append({"t": float(now if now is not None else _t.time()), "text": text})
+    _write_outbox(items)
+
+
+def deliver(text, cfg=None, now=None, offline_mode=None, **kw):
+    """傳訊息；沒網路就排隊（之後 flush() 補傳）。回傳 "sent" / "queued"；其他錯誤（token 錯…）照樣丟出。
+    離線模式（netstate.offline_mode()）打開時不連網，直接排隊，等你按「立刻同步」才傳。"""
+    if offline_mode is None:
+        from . import netstate
+        offline_mode = netstate.offline_mode()
+    if offline_mode:
+        _enqueue(text, now)
+        return "queued"
     cfg = load() if cfg is None else cfg
     try:
         send(text, cfg, **kw)
     except TelegramError as e:
         if not _offline(e):
             raise
-        items = _read_outbox()
-        items.append({"t": float(now if now is not None else _t.time()), "text": text})
-        _write_outbox(items)
+        _enqueue(text, now)
         return "queued"
     flush(cfg, **kw)                              # 網路回來了：順便把之前排隊的補傳
     return "sent"
