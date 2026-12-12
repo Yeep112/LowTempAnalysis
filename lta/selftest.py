@@ -2861,7 +2861,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 for _ in range(100):
                     root.update()
                     time.sleep(0.02)
-                    if len(qd.tree.get_children()) == 1:
+                    if len(qd.tree.get_children()) == 1 and "已補傳" in app.status_var.get():   # 背景送完、回到主執行緒
                         break
                 assert sent_q and sent_q[-1] == picked and len(qd.tree.get_children()) == 1, (sent_q, picked)
                 _t = app.net_lab.cget("text")
