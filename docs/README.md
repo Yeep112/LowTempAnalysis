@@ -41,7 +41,8 @@ analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回
 | `lta/selftest.py` | 自我測試（合成資料 + 開視窗的 GUI 測試） |
 | `lta/updater.py`、`lta/signing.py`、`lta/release_check.py` | 收更新、簽章、發佈前檢查、自動更新 |
 | `.github/workflows/test.yml` | 雲端測試（推到 pending、main、ci-check 時執行） |
-| `%LOCALAPPDATA%\LowTempAnalysis\` | 每台電腦自己的設定（settings.toml、介面設定、簽章私鑰、log） |
+| `%LOCALAPPDATA%\LowTempAnalysis\`（Mac：`~/Library/Application Support/LowTempAnalysis/`） | 每台電腦自己的設定（settings.toml、介面設定、簽章私鑰、log）；位置只由 `lta/core/paths.py` 決定 |
+| `%LOCALAPPDATA%\LowTempAnalysis\plugins\` | 外部擴充（自己加的分析 .py，自動更新不會蓋掉；`registry.load_plugins`，見 `擴充指南.md` 4.1） |
 | `%LOCALAPPDATA%\Yeep\identity.json` | 所有 Yeep 軟體共用的使用者身分 |
 
 ## 怎麼測試

@@ -1,30 +1,34 @@
-# 兩邊共用的程式碼紀錄（Magic Tool ↔ LowTempAnalysis）
+# 兩邊共用的程式碼紀錄（Magic Tool ↔ LowTempAnalysis ↔ yeep-core）
 
 這份檔案在兩個 repo 裡**內容一樣**：`Yeep112/MagicTool` 的 `docs/shared-code.md`、`Yeep112/LowTempAnalysis` 的 `docs/shared-code.md`。
 目的：同一段程式碼、同一個檔案格式，不要兩邊各改各的。
 
+**2026-12-12 起共用的程式正本搬到獨立 repo `Yeep112/yeep-core`**（1.0.0，從 Magic Tool v0.63.0 的 `magic/yeep_core/` 抽出來）。
+兩個軟體裡的都是**複製來的固定版本**：旁邊的 `_yeep_core.json` 記 yeep-core 的版本和每個檔案的指紋，測試會擋住直接改複製來的檔。
+
 ## 規則
 
-1. 下面表格裡的模組 / 格式，**改之前先看這份**：誰是正本、另一邊有沒有在用。
-2. 改了之後，**兩個 repo 的 `docs/worklog.md` 都要記一筆**（就算另一邊這次沒改程式，也要記「Magic Tool vX 改了 numbering.py 的 ○○，
-   這邊還沒跟上 / 不受影響」），並更新這份表格的「最近一次改」和指紋，兩個 repo 的這份檔案一起改。
-3. 正本只有一份：還沒抽成獨立套件之前，以表格寫的「正本」為準；另一邊要用就**整個檔案複製過去、不要改內容**，
-   要改就先改正本，再複製一次。
-4. 指紋 = 檔案內容（換行統一成 `\n`）的 SHA-256 前 12 碼。Magic Tool 的 pytest（`tests/test_shared_code.py`）會比對正本的指紋，
-   LowTempAnalysis 的自我測試（`check_tmpfiles`）會比對它那份的指紋：改了卻沒更新這份紀錄 → 測試失敗，提醒你兩邊都要記。
+1. 下面表格裡的模組，**不要在軟體裡直接改**：先到 `Yeep112/yeep-core` 改、發新版本號（見那個 repo 的 `CLAUDE.md`），
+   再用 yeep-core 的 `python tools/vendor.py <位置>` 重新複製到兩個軟體（Magic Tool：`magic/yeep_core`；
+   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs`）。
+2. 改了之後，**兩個 repo 的 `docs/worklog.md` 都要記一筆**（就算另一邊這次沒跟上，也要記「yeep-core X 改了 ○○，這邊還沒跟上 / 不受影響」），
+   並更新這份表格的「最近一次改」和指紋，兩個 repo 的這份檔案一起改。
+3. 指紋 = 檔案內容（換行統一成 `\n`）的 SHA-256 前 12 碼（和 `yeep_core.vendor.fingerprint` 一樣）。
+   Magic Tool 的 pytest（`tests/test_shared_code.py`）、LowTempAnalysis 的自我測試比對這份紀錄和 `_yeep_core.json`；
+   雲端的 `tools/check_shared_remote.py` 比對另一個 repo main / pending 的這份紀錄。
 
 ## 共用的程式碼
 
 | 模組 | 正本 | 做什麼 | 另一邊 | 最近一次改 | 指紋 |
 |---|---|---|---|---|---|
-| `numbering.py` | Magic Tool `magic/yeep_core/numbering.py` | 樣品編號：每個使用者的編號系列、簡寫展開（P038,39）、從 .db / 照片檔名找編號（`find_in_name`）、從 `D:\data\<使用者>\` 找使用者（`user_from_path`） | LowTempAnalysis：**還沒用**。之後「樣品資料夾」（從 .db 路徑知道是哪一顆樣品）會用，到時複製成 `lta/core/numbering.py` | Magic Tool v0.54.0 新增 | `4754d2cde218` |
-| `tmpfiles.py` | Magic Tool `magic/yeep_core/tmpfiles.py` | 暫存資料用完就刪：`mkdtemp(prefix)` 記下來、`remove`、結束時 `cleanup`（atexit）、`sweep_old(prefix)` 清掉超過兩天的殘留（只碰自己的開頭 `magic_` / `lta_`）；`clean()` / `describe()` 給「清理暫存」按鈕（找到幾個、刪了幾個），`empty_tmp=True` 也清空的 `tmpXXXXXXXX`；`old_log_blocks` / `trim_log_blocks`（紀錄檔超過 90 天的段落）、`old_backups`（超過 90 天的備份，最新一份留著） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/tmpfiles.py`（它的自我測試也比對指紋） | 2026-12-10 加 `clean` / `describe` / 空的 tmp / 舊紀錄段落 / 舊備份（Magic Tool v0.60.0、LowTempAnalysis v2.47.0） | `9bc65e8fd69c` |
-| `testtiming.py` | Magic Tool `magic/yeep_core/testtiming.py` | 自我測試計時：每一段花多久（巢狀的外層扣掉裡面的）、`summary_lines` 最花時間的 5 項、`eta_minutes` 預計還要幾分鐘（照上次每一項的時間，0.5 ～ 2 倍速度修正）、`lap` 一大段測試裡分段（不用重新縮排）、`load_times` / `save_times` | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/testtiming.py`（它的自我測試也比對指紋） | 2026-12-11 新增（Magic Tool v0.62.0、LowTempAnalysis v2.49.0） | `e7e0027b8918` |
-| `netstate.py` | Magic Tool `magic/yeep_core/netstate.py` | 網路狀態：`is_offline_error`（分辨沒網路和真的壞了）、`probe`（HEAD GitHub）、`OFFLINE_MSG`；離線模式開關 `offline_mode` / `set_offline_mode`（同一台電腦共用 `%LOCALAPPDATA%\Yeep\network.json`）、`state_text`（狀態列那一句） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/netstate.py`（原本 v2.47.0 自己寫的，搬到 Magic Tool 當正本） | 2026-12-11 新增（Magic Tool v0.63.0、LowTempAnalysis v2.49.0） | `850db0a98372` |
-| `sharedqueue.py` | Magic Tool `magic/yeep_core/sharedqueue.py` | 待同步摘要：每個軟體把還沒送出去的寫一份小摘要到 `%LOCALAPPDATA%\Yeep\queues\<軟體>.json`（只有種類、時間、一句說明），別的軟體讀得到（任何一個軟體都看得到全部待送的）；`stale` / `remind_due`（排超過 7 天提醒一次，同一批只提醒一次）、`recovered_text`（「已連線，補送 N 筆」） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/sharedqueue.py`（它的自我測試也比對指紋） | 2026-12-12 新增（Magic Tool v0.63.0、LowTempAnalysis v2.50.0） | `7aa1eca41645` |
-| `helprefs.py` | Magic Tool `magic/yeep_core/helprefs.py` | 說明對照介面：原始碼裡「⚙ 設定 → 分頁 →「選項」」這種說明，自我測試打開設定視窗比對分頁、選項真的存在（介面改了說明沒跟著改 → 測試失敗） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/helprefs.py` | 2026-12-12 新增（Magic Tool v0.63.0、LowTempAnalysis v2.50.0） | `f90342463219` |
+| `numbering.py` | yeep-core 1.0.0 `yeep_core/numbering.py`（Magic Tool `magic/yeep_core/` 是複製） | 樣品編號：每個使用者的編號系列、簡寫展開（P038,39）、從 .db / 照片檔名找編號（`find_in_name`）、從 `D:\data\<使用者>\` 找使用者（`user_from_path`） | LowTempAnalysis：**還沒用**。之後「樣品資料夾」（從 .db 路徑知道是哪一顆樣品）會用，到時複製成 `lta/core/numbering.py` | Magic Tool v0.54.0 新增 | `4754d2cde218` |
+| `tmpfiles.py` | yeep-core 1.0.0 `yeep_core/tmpfiles.py`（Magic Tool `magic/yeep_core/` 是複製） | 暫存資料用完就刪：`mkdtemp(prefix)` 記下來、`remove`、結束時 `cleanup`（atexit）、`sweep_old(prefix)` 清掉超過兩天的殘留（只碰自己的開頭 `magic_` / `lta_`）；`clean()` / `describe()` 給「清理暫存」按鈕（找到幾個、刪了幾個），`empty_tmp=True` 也清空的 `tmpXXXXXXXX`；`old_log_blocks` / `trim_log_blocks`（紀錄檔超過 90 天的段落）、`old_backups`（超過 90 天的備份，最新一份留著） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/tmpfiles.py`（它的自我測試也比對指紋） | 2026-12-10 加 `clean` / `describe` / 空的 tmp / 舊紀錄段落 / 舊備份（Magic Tool v0.60.0、LowTempAnalysis v2.47.0） | `9bc65e8fd69c` |
+| `testtiming.py` | yeep-core 1.0.0 `yeep_core/testtiming.py`（Magic Tool `magic/yeep_core/` 是複製） | 自我測試計時：每一段花多久（巢狀的外層扣掉裡面的）、`summary_lines` 最花時間的 5 項、`eta_minutes` 預計還要幾分鐘（照上次每一項的時間，0.5 ～ 2 倍速度修正）、`lap` 一大段測試裡分段（不用重新縮排）、`load_times` / `save_times` | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/testtiming.py`（它的自我測試也比對指紋） | 2026-12-11 新增（Magic Tool v0.62.0、LowTempAnalysis v2.49.0） | `e7e0027b8918` |
+| `netstate.py` | yeep-core 1.0.0 `yeep_core/netstate.py`（Magic Tool `magic/yeep_core/` 是複製） | 網路狀態：`is_offline_error`（分辨沒網路和真的壞了）、`probe`（HEAD GitHub）、`OFFLINE_MSG`；離線模式開關 `offline_mode` / `set_offline_mode`（同一台電腦共用 `%LOCALAPPDATA%\Yeep\network.json`）、`state_text`（狀態列那一句） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/netstate.py`（原本 v2.47.0 自己寫的，搬到 Magic Tool 當正本） | 2026-12-11 新增（Magic Tool v0.63.0、LowTempAnalysis v2.49.0） | `850db0a98372` |
+| `sharedqueue.py` | yeep-core 1.0.0 `yeep_core/sharedqueue.py`（Magic Tool `magic/yeep_core/` 是複製） | 待同步摘要：每個軟體把還沒送出去的寫一份小摘要到 `%LOCALAPPDATA%\Yeep\queues\<軟體>.json`（只有種類、時間、一句說明），別的軟體讀得到（任何一個軟體都看得到全部待送的）；`stale` / `remind_due`（排超過 7 天提醒一次，同一批只提醒一次）、`recovered_text`（「已連線，補送 N 筆」） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/sharedqueue.py`（它的自我測試也比對指紋） | 2026-12-12 新增（Magic Tool v0.63.0、LowTempAnalysis v2.50.0） | `7aa1eca41645` |
+| `helprefs.py` | yeep-core 1.0.0 `yeep_core/helprefs.py`（Magic Tool `magic/yeep_core/` 是複製） | 說明對照介面：原始碼裡「⚙ 設定 → 分頁 →「選項」」這種說明，自我測試打開設定視窗比對分頁、選項真的存在（介面改了說明沒跟著改 → 測試失敗） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/helprefs.py` | 2026-12-12 新增（Magic Tool v0.63.0、LowTempAnalysis v2.50.0） | `f90342463219` |
 
-計畫抽成獨立套件 `yeep_core` 的其他模組（目前只在 Magic Tool）：見 Magic Tool 的 `docs/core-modules.md`。
+其他 yeep_core 模組（settings、identity、journal…）也都在 yeep-core，Magic Tool 整包複製；LowTempAnalysis 目前只複製上面五個（numbering 還沒用）。說明：yeep-core 的 `yeep_core/README.md`、Magic Tool 的 `docs/core-modules.md`。
 
 ## 兩邊各自寫、但格式要一樣的
 
@@ -39,6 +43,10 @@
 | 軟體互相呼叫 `yeep://<軟體>/<動作>?參數`、共用路由表 `%LOCALAPPDATA%\Yeep\handlers.json` | （還沒做） | `lta/core/yeepurl.py` | LowTempAnalysis `docs/data-format.md` |
 
 ## 紀錄（新的寫在最上面）
+
+- 2026-12-12：整合第 2 階段——共用程式的正本搬到獨立 repo `Yeep112/yeep-core` 1.0.0（從 Magic Tool v0.63.0 的 `magic/yeep_core/` 原封不動抽出，指紋都沒變）。
+  Magic Tool v0.64.0 的 `magic/yeep_core/` 換成 vendor 複製的整包（多了 `vendor.py`、`_yeep_core.json`）；LowTempAnalysis v2.51.0 的 `lta/core/` 五個共用模組
+  換成 vendor 複製（`_yeep_core.json`）。以後改共用程式先改 yeep-core。兩個 repo 的 worklog 都記了一筆。
 
 - 2026-12-12：新增共用的 `sharedqueue.py`（待同步摘要：兩個軟體互相看得到對方排隊的東西、排超過 7 天提醒一次、恢復連線的提示文字）
   和 `helprefs.py`（說明對照介面的自我測試）。正本在 Magic Tool `yeep_core/`，LowTempAnalysis 複製成 `lta/core/`。

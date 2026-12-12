@@ -19,11 +19,8 @@ from . import measurement as M
 
 
 def _settings_path():
-    base = os.environ.get("LOCALAPPDATA")
-    if base:
-        return os.path.join(base, "LowTempAnalysis", "gui_settings.json")
-    from ..gui.launcher import TOOL_ROOT
-    return os.path.join(TOOL_ROOT, "logs", "gui_settings.json")
+    from . import paths as P                   # 和介面的 gui_settings.json 同一個（core/paths.py）
+    return P.file("gui_settings.json")
 
 
 def _read(path):

@@ -141,8 +141,12 @@ def key_path():
     """私鑰位置：環境變數 LTA_SIGNING_KEY，否則 %LOCALAPPDATA%\\LowTempAnalysis\\release_signing_key.txt。"""
     if os.environ.get("LTA_SIGNING_KEY"):
         return os.environ["LTA_SIGNING_KEY"]
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "LowTempAnalysis", "release_signing_key.txt")
+    from .core import paths as P
+    path = os.path.join(P.user_dir(), "release_signing_key.txt")
+    old = os.path.join(os.path.expanduser("~"), "LowTempAnalysis", "release_signing_key.txt")   # v2.51.0 以前的 Mac / Linux
+    if not os.path.exists(path) and not os.environ.get("LOCALAPPDATA") and os.path.exists(old):
+        return old
+    return path
 
 
 def load_private_key(path=None):

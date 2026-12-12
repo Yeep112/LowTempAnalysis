@@ -5,6 +5,8 @@
 
 調整結果依「功能」記住（存在樣品資料夾，每個資料庫各一份），之後重畫、換 run 都會套用；
 按「自動」就回到參數區的色階設定。"""
+from __future__ import annotations
+
 import math
 import tkinter as tk
 from tkinter import ttk
@@ -12,7 +14,7 @@ from tkinter import ttk
 import numpy as np
 
 from . import theme as T
-from .widgets import Tooltip
+from .widgets import ScrollFrame, Tooltip, fit_scroll_dialog
 
 
 def color_meshes(fig):
@@ -69,21 +71,26 @@ class ClimDialog:
             win.transient(app.root)
         except tk.TclError:
             pass
-        win.resizable(False, False)
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda e: self.close())
         self.w, self.h = T.px(self.W), T.px(self.H)
         pad = T.px(10)
-        top = tk.Frame(win, bg=T.CARD)
+        # 按鈕固定在最下面；其他放在可以捲動的區塊（150% 縮放、768 高的螢幕也放得下，視窗可以拖大拖小）
+        btns = tk.Frame(win, bg=T.CARD)
+        btns.pack(side="bottom", fill="x", padx=pad, pady=(6, pad))
+        self.sf = ScrollFrame(win, bg=T.CARD)
+        self.sf.pack(fill="both", expand=True)
+        body = self.sf.body
+        top = tk.Frame(body, bg=T.CARD)
         top.pack(fill="x", padx=pad, pady=(pad, 4))
         tk.Label(top, text="色圖", bg=T.CARD, fg=T.MUTED).pack(side="left")
         self.which = tk.StringVar()
         self.which_cb = ttk.Combobox(top, textvariable=self.which, state="readonly", width=28)
         self.which_cb.pack(side="left", padx=(6, 0))
         self.which_cb.bind("<<ComboboxSelected>>", lambda e: self._load_mesh())
-        self.info = tk.Label(win, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w", justify="left")
+        self.info = tk.Label(body, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w", justify="left")
         self.info.pack(fill="x", padx=pad)
-        self.cv = tk.Canvas(win, width=self.w, height=self.h, bg="white", highlightthickness=1,
+        self.cv = tk.Canvas(body, width=self.w, height=self.h, bg="white", highlightthickness=1,
                             highlightbackground=T.BORDER, cursor="sb_h_double_arrow")
         self.cv.pack(padx=pad, pady=4)
         for ev, fn in (("<ButtonPress-1>", self._press), ("<B1-Motion>", self._drag),
@@ -91,7 +98,7 @@ class ClimDialog:
             self.cv.bind(ev, fn)
         Tooltip(self.cv, "拖曳兩條直線調整下限 / 上限；拖曳反白區整段平移；在外面點一下把最近的那條移過去。"
                          "灰色曲線 = 色階轉換（gamma）；點兩下 = 自動")
-        row = tk.Frame(win, bg=T.CARD)
+        row = tk.Frame(body, bg=T.CARD)
         row.pack(fill="x", padx=pad, pady=2)
         self.lo_var, self.hi_var = tk.StringVar(), tk.StringVar()
         for lab, var in (("下限", self.lo_var), ("上限", self.hi_var)):
@@ -100,7 +107,7 @@ class ClimDialog:
             e.pack(side="left", padx=(4, 10))
             e.bind("<Return>", lambda ev: self._from_entries())
             e.bind("<FocusOut>", lambda ev: self._from_entries())
-        grow = tk.Frame(win, bg=T.CARD)
+        grow = tk.Frame(body, bg=T.CARD)
         grow.pack(fill="x", padx=pad, pady=2)
         tk.Label(grow, text="gamma", bg=T.CARD, fg=T.MUTED).pack(side="left")
         self.gvar = tk.DoubleVar(value=0.0)                       # log10(gamma)
@@ -109,8 +116,6 @@ class ClimDialog:
         Tooltip(sc, "gamma < 1：放大暗部（弱訊號看得見，不用改成 log）；gamma > 1：壓低背景、突顯最強的訊號")
         self.glab = tk.Label(grow, text="1.00", bg=T.CARD, fg=T.TEXT, width=5)
         self.glab.pack(side="left")
-        btns = tk.Frame(win, bg=T.CARD)
-        btns.pack(fill="x", padx=pad, pady=(6, pad))
         for text, cmd, tip in (("自動（回到參數設定）", self.auto, "清掉這裡的調整，回到參數區的「色階範圍」"),
                                ("1–99%", lambda: self.percent(1, 99), "上下限 = 第 1 與第 99 百分位（去掉尖峰）"),
                                ("全部", lambda: self.percent(0, 100), "上下限 = 最小值與最大值"),
@@ -127,13 +132,11 @@ class ClimDialog:
         self._job = None
         self._grab = None
         self.refresh()
-        try:
-            win.update_idletasks()
-            x = app.root.winfo_rootx() + app.root.winfo_width() - win.winfo_reqwidth() - T.px(40)
-            y = app.root.winfo_rooty() + T.px(120)
-            win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
-        except Exception:
-            pass
+        self._btns = btns
+
+        def place(w, h):                         # 放在主視窗右邊、圖的上方
+            return (app.root.winfo_rootx() + app.root.winfo_width() - w - T.px(40), app.root.winfo_rooty() + T.px(120))
+        fit_scroll_dialog(win, self.sf, bottom=btns, place=place)
 
     # ------------------------------------------------------------------ 資料
     def refresh(self):

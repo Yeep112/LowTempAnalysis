@@ -14,7 +14,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser
 
 from . import theme as T
-from .widgets import ScrollFrame
+from .widgets import ScrollFrame, Tooltip
 from . import style as ST
 from .colors import THEME_PRESETS, DEFAULT_CYCLE, SWATCHES, parse_color, describe_base
 from .launcher import TOOL_ROOT, log_dir
@@ -436,8 +436,8 @@ class SettingsDialog:
         self.dpi_var = tk.StringVar(value=str(s.get("dpi", 300)))
         ttk.Spinbox(grid, from_=72, to=1200, increment=50, width=8, textvariable=self.dpi_var).grid(row=0, column=1, padx=8)
         tk.Label(grid, text="批次圖檔格式", bg=T.CARD, fg=T.MUTED).grid(row=1, column=0, sticky="w", pady=3)
-        self.fmt_var = tk.StringVar(value=s.get("fig_format", "jpg"))
-        ttk.Combobox(grid, textvariable=self.fmt_var, values=["jpg", "png", "pdf", "svg"], state="readonly",
+        self.fmt_var = tk.StringVar(value=s.get("fig_format", "png"))     # 沒選過 → png；選過的照舊
+        ttk.Combobox(grid, textvariable=self.fmt_var, values=["png", "jpg", "pdf", "svg"], state="readonly",
                      width=8).grid(row=1, column=1, padx=8, sticky="w")
         from ..batch.runner import settings_path
         sp = settings_path()
@@ -460,8 +460,9 @@ class SettingsDialog:
         self._h(f, "位置", "啟動檔（run_analysis.bat）複製到任何地方都能用：每次啟動都會記下下面的程式與 Python 位置。")
         info = tk.Frame(f, bg=T.CARD)
         info.pack(fill="x")
+        from ..core.registry import plugin_dir
         for r, (lab, val) in enumerate((("程式資料夾", TOOL_ROOT), ("Python", sys.executable),
-                                        ("記錄與設定", log_dir()))):
+                                        ("記錄與設定", log_dir()), ("外部擴充", plugin_dir()))):
             tk.Label(info, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=r, column=0, sticky="w", pady=2)
             e = ttk.Entry(info, width=70)
             e.insert(0, val)
@@ -482,6 +483,16 @@ class SettingsDialog:
                    command=lambda: self._open(TOOL_ROOT)).pack(side="left")
         ttk.Button(row, text="開啟記錄資料夾", style="Small.TButton",
                    command=lambda: self._open(log_dir())).pack(side="left", padx=6)
+        pb = ttk.Button(row, text="開啟外部擴充資料夾", style="Small.TButton", command=self._open_plugins)
+        pb.pack(side="left")
+        Tooltip(pb, "自己加的分析功能（.py）放這裡：自動更新會整個換掉程式資料夾的 lta\\，放在這裡的不會消失。"
+                    "寫法見程式資料夾的「擴充指南.md」4.1；放好後重新開軟體")
+
+    def _open_plugins(self):
+        from ..core.registry import plugin_dir
+        d = plugin_dir()
+        os.makedirs(d, exist_ok=True)
+        self._open(d)
 
     def _capture(self, func):
         lines = []

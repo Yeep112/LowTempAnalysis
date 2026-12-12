@@ -14,6 +14,6 @@ data_root = ''
 # 預設存在樣品資料夾的 01 Figure 底下，跟原本 notebook 一樣
 output_dir = '{db_dir}\01 Figure\{job_file}'
 
-# 圖片格式與解析度
-fig_format = "jpg"
+# 圖片格式與解析度（png：色圖不會有 jpg 的壓縮雜點；要小檔案可以改成 "jpg"）
+fig_format = "png"
 dpi = 300

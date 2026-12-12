@@ -6,6 +6,41 @@ from tkinter import ttk
 
 from . import theme as T
 
+CURSOR_END_CLASSES = ("Entry", "TEntry", "Spinbox", "TSpinbox", "TCombobox", "Text")
+
+
+def _cursor_end(event):
+    """點進（或 Tab 進）輸入框：游標放在文字最後、不全選（使用者 2026-12-11 的規則，所有 Yeep 軟體都一樣）。
+    等滑鼠點下去的預設動作（把游標放在點的位置）做完才移，所以用 after_idle。"""
+    w = event.widget
+
+    def later():
+        try:
+            if str(w.cget("state")) in ("disabled", "readonly"):
+                return                                    # 只能看的（唯讀的下拉選單、顯示用的文字框）不動
+            if isinstance(w, tk.Text):
+                w.mark_set("insert", "end-1c")
+                return
+            w.selection_clear()
+            w.icursor("end")
+            w.xview_moveto(1.0)                           # 字很長時看得到最後面
+        except (tk.TclError, AttributeError):
+            pass
+    try:
+        w.after_idle(later)
+    except (tk.TclError, AttributeError):
+        pass
+
+
+def install_cursor_end(root):
+    """所有文字輸入框（之後才建的也算）：點進去游標放在文字最後。用 bind_class 一次套全部，建立 App 之前呼叫一次。"""
+    if getattr(root, "_lta_cursor_end", False):
+        return
+    for cls in CURSOR_END_CLASSES:
+        root.bind_class(cls, "<FocusIn>", _cursor_end, add="+")
+    root._lta_cursor_end = True
+
+
 
 def card(parent, pad=12):
     """白色卡片（細邊框）。回傳外框與內容框。"""
@@ -63,6 +98,31 @@ def scroll_dialog(win, bg=None, max_frac=0.88):
             pass
     sf.fit = fit
     return sf
+
+
+def fit_scroll_dialog(win, sf, bottom=None, place=None, max_frac=0.88, min_size=(260, 160)):
+    """可以調大小的對話框：內容在 ScrollFrame（sf.body），按鈕列（bottom）固定在最下面。
+    視窗剛好包住內容、但不超過螢幕的 max_frac（150% 縮放、768 高也放得下，放不下就捲動）；可以拖大拖小。
+    place(w, h) → (x, y) 決定位置（沒給就置中偏上）。回傳 (w, h)。"""
+    try:
+        win.update_idletasks()
+        # 視窗要的大小 = 視窗現在要的（含按鈕列和它的間距）− 捲動區塊預設的大小 + 內容真正要的
+        bw = bottom.winfo_reqwidth() + 6 if bottom is not None else 0
+        w = max(sf.body.winfo_reqwidth() + sf.sb.winfo_reqwidth() + 6, bw)
+        h = win.winfo_reqheight() - sf.winfo_reqheight() + sf.body.winfo_reqheight() + 4
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        w, h = min(w, int(sw * max_frac)), min(h, int(sh * max_frac))
+        if place is not None:
+            x, y = place(w, h)
+        else:
+            x, y = (sw - w) // 2, (sh - h) // 3
+        x, y = min(max(int(x), 0), max(sw - w, 0)), min(max(int(y), 0), max(sh - h, 0))
+        win.resizable(True, True)
+        win.minsize(min(T.px(min_size[0]), w), min(T.px(min_size[1]), h))
+        win.geometry(f"{w}x{h}+{x}+{y}")
+        return w, h
+    except Exception:
+        return 0, 0
 
 
 class ScrollFrame(tk.Frame):

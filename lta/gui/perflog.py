@@ -3,6 +3,8 @@
 只存在這台電腦（%LOCALAPPDATA%\\LowTempAnalysis\\perf_log.jsonl，最多約 2000 筆），不記資料內容，
 只記功能名稱、筆數、秒數。AI 連線的 get_perf_log 工具可以讀，用來找出真正慢的地方。
 """
+from __future__ import annotations
+
 import json
 import os
 import threading
@@ -12,10 +14,8 @@ KEEP = 2000
 
 
 def log_path():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    d = os.path.join(base, "LowTempAnalysis")
-    os.makedirs(d, exist_ok=True)
-    return os.path.join(d, "perf_log.jsonl")
+    from ..core import paths as P
+    return P.file("perf_log.jsonl")
 
 
 class PerfLog:

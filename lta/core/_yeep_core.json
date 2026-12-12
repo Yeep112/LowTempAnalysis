@@ -1,0 +1,13 @@
+{
+  "package": "yeep-core",
+  "version": "1.0.0",
+  "source": "https://github.com/Yeep112/yeep-core",
+  "files": {
+    "helprefs.py": "f90342463219",
+    "netstate.py": "850db0a98372",
+    "sharedqueue.py": "7aa1eca41645",
+    "testtiming.py": "e7e0027b8918",
+    "tmpfiles.py": "9bc65e8fd69c"
+  },
+  "note": "這個資料夾列在 files 的檔案是從 yeep-core 複製來的固定版本，不要直接改；要改先改 yeep-core、發新版本，再重新複製。"
+}

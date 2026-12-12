@@ -314,6 +314,19 @@ def _parse_description(text):
     return units, deps
 
 
+def table_rows(con, table) -> int:
+    """結果表的資料點數。qcodes 的結果表只會往後加（id INTEGER PRIMARY KEY 從 1 連號），所以最大的 rowid 就是筆數：
+    只讀 B-tree 最後一頁，不用像 count(*) 把整張表讀一遍（.db 放在 SynologyDrive / 網路磁碟時差很多）。
+    沒有 rowid 的表（WITHOUT ROWID）才退回 count(*)。"""
+    try:
+        n = con.execute(f'select max(rowid) from "{table}"').fetchone()[0]
+    except sqlite3.OperationalError as e:
+        if is_locked_error(e) or "rowid" not in str(e).lower():
+            raise
+        n = con.execute(f'select count(*) from "{table}"').fetchone()[0]
+    return int(n or 0)
+
+
 class QDB:
     """一個 qcodes .db 檔。只讀，不會修改檔案。"""
 
@@ -410,7 +423,7 @@ class QDB:
             for row in rows:          # 每個 run 的資料點數（result_counter 不是點數）
                 table = row[4]
                 try:
-                    counts[table] = con.execute(f'select count(*) from "{table}"').fetchone()[0]
+                    counts[table] = table_rows(con, table)
                 except sqlite3.OperationalError as e:
                     if is_locked_error(e):
                         raise                        # 寫入中：整個重讀，不要把點數記成 0

@@ -8,8 +8,11 @@
 ## 固定規則（所有 Yeep 軟體共用）
 
 - **開始改之前先讀 `docs/worklog.md`**（開發紀錄），再看 GitHub 上 `pending` 和 `claude/*` 分支有沒有還沒發佈的工作，新的工作接在它們後面；改完把這次改了什麼、改哪些檔案、為什麼、還沒做完的記進 `docs/worklog.md`，讓其他對話看得到。
-- **和 Magic Tool 共用的程式碼 / 檔案格式**（例如 Magic Tool 的 `magic/yeep_core/numbering.py`、identity.json、結果檔 schema 2）記在 `docs/shared-code.md`（兩個 repo 一模一樣）：改了要更新那份表格，並在**兩個 repo** 的 `docs/worklog.md` 都記一筆，才不會兩邊各改各的。
-  雲端測試會跑 `tools/check_shared_remote.py`：讀另一個 repo main / pending 的 shared-code.md 比對指紋（2026-12-12）。
+- **和 Magic Tool 共用的程式碼**：正本在獨立 repo `Yeep112/yeep-core`（2026-12-12 起）；`lta/core/` 裡的 tmpfiles、testtiming、netstate、sharedqueue、helprefs
+  是從 yeep-core **複製來的固定版本**（`lta/core/_yeep_core.json` 記版本和每個檔的指紋，自我測試會擋住直接改）。要改先到 yeep-core 改、發新版本，
+  再用 yeep-core 的 `python tools/vendor.py <這裡>/lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs` 重新複製。
+  共用的程式碼 / 檔案格式（identity.json、結果檔 schema 2…）記在 `docs/shared-code.md`（和 Magic Tool 一模一樣）：改了要更新那份表格，
+  並在**兩個 repo** 的 `docs/worklog.md` 都記一筆。雲端測試會跑 `tools/check_shared_remote.py`：讀另一個 repo main / pending 的 shared-code.md 比對指紋。
 - **暫存資料用完就刪**（使用者要求）：程式和測試要用暫存資料夾一律用 `lta/core/tmpfiles.py` 的 `mkdtemp("lta_xxx_")`
   （和 Magic Tool 共用的同一份），用完 `remove()`；程式結束時會刪掉沒刪的，軟體開啟、自我測試結束時會清掉以前留下超過兩天的 `lta_*`。
   自我測試會檢查程式裡沒有自己 `tempfile.mkdtemp`、測試完暫存都刪掉了。Claude 在雲端或使用者電腦上測試時留下的東西
@@ -20,17 +23,36 @@
   收更新.bat 也照樣整套跑（要省收更新的測試得先問使用者）。`python -m lta selftest --list` 列出所有項目名稱（挑關鍵字用）。
   自我測試結束會列「最花時間的 5 項」，跑的時候寫「預計還要約 N 分鐘」（計時是和 Magic Tool 共用的 `lta/core/testtiming.py`；
   開視窗那一大項用 `_lap("名稱")` 分段，新加的介面測試段落前面也加一行 `_lap`；每項時間記在 `%LOCALAPPDATA%\LowTempAnalysis\selftest_times_gui.json`）。
+- **文字輸入框：點進去游標放在文字最後**（使用者 2026-12-11 的規則，所有 Yeep 軟體都要）：不全選、不放在開頭，方便接著改或加字。
+  `lta/gui/widgets.py` 的 `install_cursor_end(root)` 用 `bind_class` 一次套到所有 Entry / ttk.Entry / Spinbox / ttk.Combobox（可以打字的），
+  新的輸入框自動有；自我測試會點進每一個輸入框檢查。
+- **「展開／收起」點整列都可以**（使用者 2026-12-11 的規則）：不要只有文字或小三角形能點，展開後點同一列也要能收起；新的可展開區塊照這樣做，加測試。
 - 回覆用繁體中文、條列式；每次回答最後附上「目前版本可改進的地方」。
 - 在使用者說「開始」或「給更新版」之前只討論，不產生檔案。（2026-12-07 起使用者同意：可以直接做、推新版本，直到使用者說「要等」再停下來討論。）
 - 發佈前一定要實際測試：`python -m lta selftest`（含開視窗的 GUI 自我測試）、雲端截圖檢查排版；沒通過不交付。
 - 交付時告訴使用者版本號；commit 第一行就是 GitHub Desktop 看到的 Summary，格式「LowTempAnalysis vX.Y.Z：重點」。
 - **真實量測資料不進 repo**：自我測試只用程式產生的合成資料（`selftest.make_db`）。
-- 設定檔、token、密碼、簽章私鑰存在 `%LOCALAPPDATA%`（Mac：`~/Library/Application Support`），
+- 設定檔、token、密碼、簽章私鑰存在 `%LOCALAPPDATA%`（Mac：`~/Library/Application Support`；位置一律用 `lta/core/paths.py` 的 `user_dir()`，自我測試會擋自己組路徑的），
   不放在程式資料夾、不寫進程式碼；表格網址、儀器 IP 也不寫死。
 - 任何要花錢的東西先問使用者，以免費的做法為主。
 - 每個功能都要能離線用（使用者常在外面、網路不穩）：要連網的功能（Telegram…）沒網路時先存在本機、連上再補。
   網路判斷和「離線模式」開關是和 Magic Tool 共用的 `lta/core/netstate.py`（同一台電腦共用 `%LOCALAPPDATA%\Yeep\network.json`）；
   離線模式打開時，只有使用者自己按的動作（收更新、立即檢查更新、立刻同步）才連網。狀態列右下角常駐網路狀態（`app.net_lab`）。
+
+## 好幾個對話同時更新（2026-12-12 起，所有 Yeep 軟體都一樣）
+
+使用者常同時開好幾個對話改不同的軟體或同一個軟體的不同地方。為了不互相蓋掉：
+
+- **先佔版本號**：開工前從最新的 `main`（`pending` 上有還沒收的版本就從 `pending`）推一個 `claim/<版本>` 分支（例如 `claim/v0.64.0`，內容不用改），
+  別的對話看到這個分支就知道這個號碼有人在做，自己用下一個號碼或接在後面；推上 `pending` 之後把自己的 `claim/<版本>` 刪掉。
+- **`pending` 只往上疊，不覆蓋**：推之前一定先 `git fetch` 最新的 `pending`，接在它後面做；別人剛推了新的，就把自己的改動接上去、
+  版本號往上加（或併進同一版的更新說明）、重新跑受影響的測試再推。不要 `--force` 推 `pending`。
+- **`docs/worklog.md` 最上面的「進行中」**：開工時寫一行「誰（哪個對話／主題）、佔了哪個版本、正在改哪些檔案、開始時間」，
+  做完（推上 `pending`）就移掉。開工前先看這一節；要改的檔案別人正在改，就接在對方後面做或先問使用者。
+- **共用的程式只在 `Yeep112/yeep-core` 改**：各軟體裡複製來的 yeep_core 檔案（旁邊的 `_yeep_core.json` 有列）不能直接改，測試會擋；
+  要改先到 yeep-core 改、發新版本號，再用 yeep-core 的 `tools/vendor.py` 重新複製到每個有用到的軟體，各軟體的 worklog 都記一筆。
+- **收更新一次收一個軟體**：提醒使用者一次雙擊一個收更新（收完、`pending` 清空再收下一個）；有軟體的 `pending` 還沒收，
+  需要它最新 `main` 的工作（例如整合、共用程式）就先等。
 
 ## 發佈流程（維持 pending 流程）
 

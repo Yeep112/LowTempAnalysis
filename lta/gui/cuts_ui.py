@@ -2,6 +2,8 @@
 
 做法參考 InSpectra Gadget（起點、終點、間距一次產生一系列切線，套用色盤上色；切線在圖之間複製貼上）
 與 colorview2d（點兩點量斜率 y = m·x + t，加註解存成清單）。"""
+from __future__ import annotations
+
 import csv
 import tkinter as tk
 from tkinter import filedialog, simpledialog, ttk
@@ -9,7 +11,7 @@ from tkinter import filedialog, simpledialog, ttk
 import numpy as np
 
 from . import theme as T
-from .widgets import Tooltip
+from .widgets import ScrollFrame, Tooltip, fit_scroll_dialog
 
 CMAPS = ["（輪流：tab10）", "viridis", "plasma", "coolwarm", "turbo", "cividis"]
 
@@ -66,13 +68,18 @@ def series_dialog(app):
     win.title("⫼ 一次產生一組切線")
     win.configure(bg=T.CARD)
     win.transient(app.root)
-    win.resizable(False, False)
     pad = T.px(12)
+    # 按鈕固定在最下面；其他放在可以捲動的區塊（150% 縮放、768 高的螢幕也放得下，視窗可以拖大拖小）
+    b = tk.Frame(win, bg=T.CARD)
+    b.pack(side="bottom", fill="x", padx=pad, pady=(6, pad))
+    sf = ScrollFrame(win, bg=T.CARD)
+    sf.pack(fill="both", expand=True)
+    body = sf.body
     xl = (getattr(oc, "axis_labels", ("慢軸",))[0])
-    tk.Label(win, text=f"位置用色圖橫軸的單位：{xl}", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(anchor="w", padx=pad,
+    tk.Label(body, text=f"位置用色圖橫軸的單位：{xl}", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(anchor="w", padx=pad,
                                                                                          pady=(pad, 4))
-    grid = tk.Frame(win, bg=T.CARD)
-    grid.pack(padx=pad)
+    grid = tk.Frame(body, bg=T.CARD)
+    grid.pack(anchor="w", padx=pad)
     span = hi - lo
     vars_ = {}
     for r, (key, lab, val) in enumerate((("start", "起點", lo + 0.1 * span), ("stop", "終點", hi - 0.1 * span),
@@ -82,13 +89,13 @@ def series_dialog(app):
         ttk.Entry(grid, textvariable=v, width=12).grid(row=r, column=1, padx=6, pady=2)
         vars_[key] = v
     keep = tk.BooleanVar(value=False)
-    ttk.Checkbutton(win, text="保留原本的切線（加在後面）", variable=keep).pack(anchor="w", padx=pad, pady=(6, 0))
+    ttk.Checkbutton(body, text="保留原本的切線（加在後面）", variable=keep).pack(anchor="w", padx=pad, pady=(6, 0))
     cmv = tk.StringVar(value=CMAPS[1])
-    row = tk.Frame(win, bg=T.CARD)
+    row = tk.Frame(body, bg=T.CARD)
     row.pack(fill="x", padx=pad, pady=4)
     tk.Label(row, text="顏色", bg=T.CARD, fg=T.TEXT).pack(side="left")
     ttk.Combobox(row, textvariable=cmv, values=CMAPS, state="readonly", width=16).pack(side="left", padx=6)
-    msg = tk.Label(win, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9))
+    msg = tk.Label(body, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), justify="left", wraplength=T.px(320))
     msg.pack(anchor="w", padx=pad)
 
     def ok():
@@ -115,12 +122,17 @@ def series_dialog(app):
         app.status(f"已產生 {len(xs)} 條切線（右鍵在切線上可以刪除單一條；Ctrl+Z 不會復原切線）", "ok")
         win.destroy()
 
-    b = tk.Frame(win, bg=T.CARD)
-    b.pack(fill="x", padx=pad, pady=(6, pad))
     ttk.Button(b, text="產生", style="Accent.TButton", command=ok).pack(side="right")
     ttk.Button(b, text="取消", command=win.destroy).pack(side="right", padx=6)
     win.bind("<Return>", lambda e: ok())
     win.bind("<Escape>", lambda e: win.destroy())
+    win.lta_scroll = sf
+
+    def place(w, h):                             # 主視窗中間
+        return (app.root.winfo_rootx() + (app.root.winfo_width() - w) // 2,
+                app.root.winfo_rooty() + (app.root.winfo_height() - h) // 3)
+    fit_scroll_dialog(win, sf, bottom=b, place=place)
+    return win
 
 
 def recolor_menu(app, widget):

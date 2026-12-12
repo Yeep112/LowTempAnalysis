@@ -5,6 +5,8 @@
   mcp_server.py  `python -m lta mcp`：給 Claude Desktop / Claude Code 啟動的 MCP 伺服器（stdio），
                  把 AI 的要求轉給開著的軟體
 """
+from __future__ import annotations
+
 import json
 import os
 
@@ -15,10 +17,8 @@ SERVER_NAME = "lowtemp-analysis"
 
 def info_path():
     """和 batch.runner.user_dir() 同一個資料夾（這裡自己算，MCP 伺服器啟動時才不用載入 numpy 等）。"""
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    d = os.path.join(base, "LowTempAnalysis")
-    os.makedirs(d, exist_ok=True)
-    return os.path.join(d, "ai_bridge.json")
+    from ..core import paths as P              # 只用標準函式庫（core/__init__ 不載入 numpy）
+    return P.file("ai_bridge.json")
 
 
 def read_info():

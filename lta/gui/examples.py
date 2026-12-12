@@ -16,8 +16,8 @@ FIGSIZE = (8.0, 4.4)
 
 def cache_dir():
     from .. import __version__
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "LowTempAnalysis", "help_imgs", f"v{__version__}")
+    from ..core import paths as P
+    return os.path.join(P.user_dir(), "help_imgs", f"v{__version__}")
 
 
 def paths(name):
@@ -33,9 +33,9 @@ def cached(name):
 
 def demo_path():
     """範例資料庫放的位置（第一次用時建立）。"""
-    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    from ..core import paths as P
     # 範例資料有新增種類時換檔名（舊的範例資料庫沒有新資料，例如 v2.26 的 FET、TLM）
-    return os.path.join(base, "LowTempAnalysis", "demo", "示範資料_2026-12-01_01.db")
+    return os.path.join(P.user_dir(), "demo", "示範資料_2026-12-01_01.db")
 
 
 def _demo_db():

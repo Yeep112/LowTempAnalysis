@@ -21,7 +21,10 @@
 from __future__ import annotations
 
 import importlib
+import importlib.util
+import os
 import pkgutil
+import sys
 import numpy as np
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -328,8 +331,8 @@ class Drag:
         return self.group if self.group is not None else (self.key, self.run_id)
 
 
-def load_analyses(reload=False):
-    """自動匯入 analysis1d/、analysis2d/ 底下所有不以 _ 開頭的模組。"""
+def load_analyses(reload=False, plugins=True):
+    """自動匯入 analysis1d/、analysis2d/ 底下所有不以 _ 開頭的模組，再載入外部擴充資料夾（plugin_dir()）的 .py。"""
     for cat, pkg_name in CATEGORY_PACKAGES.items():
         pkg = importlib.import_module(pkg_name)
         for m in pkgutil.iter_modules(pkg.__path__):
@@ -339,7 +342,54 @@ def load_analyses(reload=False):
             if reload:
                 importlib.reload(mod)
     check_groups()
+    if plugins:
+        load_plugins(reload=reload)
     return ANALYSES
+
+
+# ---------------------------------------------------------------- 外部擴充（自動更新不會蓋掉）
+PLUGIN_ERRORS: list = []        # [(檔名, 錯誤說明)]：載入失敗的擴充（軟體照常開，狀態列提醒）
+PLUGINS: list = []              # 這次載入成功的擴充檔名
+
+
+def plugin_dir() -> str:
+    """外部擴充資料夾：%LOCALAPPDATA%\\LowTempAnalysis\\plugins（Mac：~/Library/Application Support/LowTempAnalysis/plugins）。
+    自動更新會整個換掉工具資料夾的 lta\\，自己加的分析放這裡才不會消失。"""
+    from . import paths as P
+    return os.path.join(P.user_dir(), "plugins")
+
+
+def load_plugins(folder=None, reload=False) -> list:
+    """載入外部擴充資料夾裡每個不以 _ 開頭的 .py（寫法和 analysis1d/_template.py 一樣，但 import 要寫完整的
+    `from lta.core.registry import analysis, P, Result`）。某一個壞掉只略過它（記在 PLUGIN_ERRORS），
+    不影響其他功能；和內建功能的參數衝突也算壞掉（還原成載入它之前的樣子）。回傳這次載入成功的檔名。"""
+    import re
+    folder = folder or plugin_dir()
+    if folder == (getattr(load_plugins, "_last", None)) and not reload:
+        return list(PLUGINS)
+    load_plugins._last = folder
+    del PLUGIN_ERRORS[:]
+    del PLUGINS[:]
+    if not os.path.isdir(folder):
+        return []
+    for name in sorted(os.listdir(folder)):
+        if not name.endswith(".py") or name.startswith(("_", ".")):
+            continue
+        modname = "lta_plugins." + re.sub(r"\W", "_", name[:-3])
+        before = {k: list(v) for k, v in ANALYSES.items()}
+        spec = importlib.util.spec_from_file_location(modname, os.path.join(folder, name))
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[modname] = mod
+        try:
+            spec.loader.exec_module(mod)
+            check_groups()
+            PLUGINS.append(name)
+        except Exception as e:                                      # noqa: BLE001  擴充是使用者自己寫的，什麼錯都可能
+            sys.modules.pop(modname, None)
+            for k, v in before.items():
+                ANALYSES[k][:] = v
+            PLUGIN_ERRORS.append((name, f"{type(e).__name__}: {e}"))
+    return list(PLUGINS)
 
 
 def check_groups():

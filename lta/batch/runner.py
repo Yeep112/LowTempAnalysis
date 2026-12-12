@@ -31,10 +31,8 @@ def load_toml(path):
 
 def user_dir():
     """每台電腦、每個使用者自己的資料夾（%LOCALAPPDATA%\\LowTempAnalysis），不在工具資料夾裡。"""
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    d = os.path.join(base, "LowTempAnalysis")
-    os.makedirs(d, exist_ok=True)
-    return d
+    from ..core import paths as P              # Mac：~/Library/Application Support/LowTempAnalysis（core/paths.py）
+    return P.user_dir()
 
 
 def settings_path():

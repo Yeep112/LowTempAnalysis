@@ -19,10 +19,9 @@ ASSETS = os.path.join(TOOL_ROOT, "assets")
 
 
 def log_dir():
-    base = os.environ.get("LOCALAPPDATA") or os.path.join(TOOL_ROOT, "logs")
-    path = os.path.join(base, "LowTempAnalysis") if os.environ.get("LOCALAPPDATA") else base
-    os.makedirs(path, exist_ok=True)
-    return path
+    """記錄、介面設定的資料夾 = 使用者資料夾（Windows %LOCALAPPDATA%\\LowTempAnalysis；Mac 見 core/paths.py）。"""
+    from ..core import paths as P
+    return P.user_dir()
 
 
 def register_paths():

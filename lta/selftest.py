@@ -384,8 +384,10 @@ def _lap_end():
 
 def times_path(local=None, mode="gui"):
     """每一項花多久（上次整套跑的），用來算「預計還要幾分鐘」。放在真的 %LOCALAPPDATA%\\LowTempAnalysis（不是測試用的假資料夾）。"""
-    base = local or os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "Library", "Application Support")
-    return os.path.join(base, "LowTempAnalysis", f"selftest_times_{mode}.json")
+    if local:
+        return os.path.join(local, "LowTempAnalysis", f"selftest_times_{mode}.json")
+    from .core import paths as P                       # 沒有 %LOCALAPPDATA%（Mac）：和其他設定同一個資料夾
+    return os.path.join(P.base_dir(env={}), f"selftest_times_{mode}.json")
 
 
 def item_names():
@@ -1253,6 +1255,65 @@ def check_bg_compare_R():
     return f"比較模式、背景 R(B)：跳動的那一列有標出來（共 {int(bad.sum())} 列）；Ic 很小的列也扣得準"
 
 
+def check_fig_format(db_path):
+    """批次圖檔預設 png（jpg 的色圖有壓縮雜點）；設定檔已經選了格式（例如 jpg）就照舊。"""
+    from matplotlib.figure import Figure
+    from .batch.context import Context
+    from .core.db import QDB
+    from .core.minitoml import loads as _loads
+    with open(os.path.join(TOOL_ROOT, "settings.example.toml"), encoding="utf-8") as f:
+        assert _loads(f.read()).get("fig_format") == "png", "settings.example.toml 的 fig_format 要是 png"
+    d = TMP.mkdtemp(prefix="lta_fmt_")
+    try:
+        got = []
+        for st in ({"dpi": 20}, {"fig_format": "jpg", "dpi": 20}):
+            fig = Figure(figsize=(1, 1))
+            fig.add_subplot(111).plot([0, 1])
+            got.append(os.path.splitext(Context(QDB(db_path), d, st, logger=lambda *a: None).save(fig, "f"))[1])
+        assert got == [".png", ".jpg"], got
+    finally:
+        TMP.remove(d)
+    return "沒設定 → png；設定檔選了 jpg → 照舊 jpg"
+
+
+def check_point_counts(db_path):
+    """開 .db 時每筆 run 的資料點數用 max(rowid)，不對每張結果表 count(*)（等於整個檔讀一遍）；數字要和 count(*) 一樣。"""
+    import sqlite3
+    from .core import db as D
+    stmts = []
+    keep = D.QDB._connect
+
+    def traced(self):
+        con = keep(self)
+        con.set_trace_callback(stmts.append)
+        return con
+    D.QDB._connect = traced
+    try:
+        runs = D.QDB(db_path).runs()
+    finally:
+        D.QDB._connect = keep
+    assert runs and not [q for q in stmts if "count(" in q.lower()], [q for q in stmts if "count(" in q.lower()][:3]
+    con = sqlite3.connect(db_path)
+    try:
+        for r in runs:
+            want = con.execute(f'select count(*) from "{r.table}"').fetchone()[0]
+            assert r.n_points == want, (r.run_id, r.n_points, want)
+        # 沒有 rowid 的表退回 count(*)；不存在的表丟錯（外面記成 0）
+        con.execute("create temp table wr (k INTEGER PRIMARY KEY, v REAL) without rowid")
+        con.executemany("insert into wr values (?, ?)", [(5, 1.0), (9, 2.0)])
+        assert D.table_rows(con, "wr") == 2
+        con.execute("create temp table em (id INTEGER PRIMARY KEY, v REAL)")
+        assert D.table_rows(con, "em") == 0
+        try:
+            D.table_rows(con, "沒有這張表")
+            raise AssertionError("不存在的表應該丟錯")
+        except sqlite3.OperationalError:
+            pass
+    finally:
+        con.close()
+    return f"{len(runs)} 筆 run 的點數和 count(*) 一樣，開檔時沒有 count(*)"
+
+
 def check_integration_prep(db_path):
     """整合準備（v2.43）：qcodes 0.38 的 GUID、命令列 --db/--run/--guid、database is locked 重試、
     共用身分檔 identity.json、結果檔 schema 2（舊的 schema 1 讀得到）、發佈前檢查。只用合成資料。"""
@@ -1501,6 +1562,181 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py")
+
+
+def yeep_core_problems(names=None, root=None):
+    """從 yeep-core 複製來的檔（lta/core/_yeep_core.json 列的）沒被直接改過、和 docs/shared-code.md 的指紋一樣。
+    names=None → 全部；回傳問題清單（空的 = 都對）。指紋 = 換行統一成 \\n 的 SHA-256 前 12 碼（和 yeep_core.vendor 一樣）。"""
+    import hashlib
+    root = root or os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    core = os.path.join(root, "lta", "core")
+    try:
+        with open(os.path.join(core, "_yeep_core.json"), encoding="utf-8") as f:
+            man = json.load(f)
+    except (OSError, ValueError) as e:
+        return [f"lta/core/_yeep_core.json 讀不到（{e}）：這個檔記著從 yeep-core 複製來的版本和指紋，不能刪"]
+    files = man.get("files", {})
+    try:
+        with open(os.path.join(root, "docs", "shared-code.md"), encoding="utf-8") as f:
+            sc = f.read()
+    except OSError:
+        sc = ""
+    probs = []
+    for name in (names or sorted(files)):
+        if name not in files:
+            probs.append(f"lta/core/{name} 沒有列在 _yeep_core.json（應該是從 yeep-core 複製來的）")
+            continue
+        p = os.path.join(core, name)
+        if not os.path.exists(p):
+            probs.append(f"lta/core/{name} 不見了")
+            continue
+        with open(p, "rb") as f:
+            fp = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
+        if fp != files[name]:
+            probs.append(f"lta/core/{name} 被直接改過（指紋 {fp}，yeep-core {man.get('version', '?')} 是 {files[name]}）："
+                         "不要直接改複製來的檔，先改 Yeep112/yeep-core、發新版本，再用它的 tools/vendor.py 重新複製")
+            continue
+        row = next((l for l in sc.splitlines() if l.startswith(f"| `{name}`")), "")
+        rec = re.findall(r"`([0-9a-f]{12})`", row)
+        if not rec or rec[-1] != fp:
+            probs.append(f"docs/shared-code.md 的 {name} 指紋（{rec[-1] if rec else '沒有'}）和 _yeep_core.json（{fp}）不一樣："
+                         "重新複製 yeep-core 後要更新那份表格（兩個 repo 一起改）")
+    return probs
+
+
+def check_yeep_core():
+    """lta/core 裡從 yeep-core 複製來的五個檔（tmpfiles、testtiming、netstate、sharedqueue、helprefs）：
+    _yeep_core.json 都有列、指紋都對、docs/shared-code.md 一樣；被直接改 → 失敗（要改先改 yeep-core）。"""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "lta", "core", "_yeep_core.json"), encoding="utf-8") as f:
+        man = json.load(f)
+    assert man.get("package") == "yeep-core" and man.get("version"), man
+    assert sorted(man["files"]) == sorted(YEEP_CORE_MODULES), sorted(man["files"])
+    bad = yeep_core_problems()
+    assert not bad, "；".join(bad)
+    # 偵測得到：假裝被改過的一份
+    d = TMP.mkdtemp(prefix="lta_yc_")
+    try:
+        os.makedirs(os.path.join(d, "lta", "core"))
+        os.makedirs(os.path.join(d, "docs"))
+        for n in list(YEEP_CORE_MODULES) + ["_yeep_core.json"]:
+            shutil.copyfile(os.path.join(here, "lta", "core", n), os.path.join(d, "lta", "core", n))
+        shutil.copyfile(os.path.join(here, "docs", "shared-code.md"), os.path.join(d, "docs", "shared-code.md"))
+        assert not yeep_core_problems(root=d)
+        with open(os.path.join(d, "lta", "core", "netstate.py"), "a", encoding="utf-8") as f:
+            f.write("\n# 直接改\n")
+        bad = yeep_core_problems(root=d)
+        assert len(bad) == 1 and "netstate.py" in bad[0] and "先改 Yeep112/yeep-core" in bad[0], bad
+        os.remove(os.path.join(d, "lta", "core", "_yeep_core.json"))
+        assert "_yeep_core.json" in yeep_core_problems(root=d)[0]
+    finally:
+        TMP.remove(d)
+    # 發佈的檔案清單（簽章 manifest = git 追蹤的所有檔）要包含 _yeep_core.json：不能被 .gitignore 擋掉
+    from . import updater as U
+    git = U.find_git()
+    if git and os.path.isdir(os.path.join(here, ".git")):
+        import subprocess
+        r = subprocess.run([git, "check-ignore", "-q", "lta/core/_yeep_core.json"], cwd=here, capture_output=True)
+        assert r.returncode == 1, "lta/core/_yeep_core.json 被 .gitignore 擋掉了（要跟著發佈、簽章）"
+    return f"yeep-core {man['version']} 的 {len(man['files'])} 個檔都沒被直接改，shared-code.md 一致"
+
+
+def check_plugins():
+    """外部擴充資料夾（自動更新不會蓋掉）：好的載入、壞的只略過它（記原因）、和內建參數衝突的還原；位置在使用者資料夾。"""
+    from .core import registry as RG
+    from .core import paths as P
+    assert RG.plugin_dir() == os.path.join(P.user_dir(), "plugins")
+    d = TMP.mkdtemp(prefix="lta_plug_")
+    keep = {k: list(v) for k, v in RG.ANALYSES.items()}
+    try:
+        with open(os.path.join(d, "a_good.py"), "w", encoding="utf-8") as f:
+            f.write("from lta.core.registry import P, Result, analysis\n\n\n"
+                    "@analysis('1D', '測試擴充 G0', group='進階', params=[P('window', '範圍', 0.5)])\n"
+                    "def g0(fig, items, p):\n    return Result(text='ok')\n")
+        with open(os.path.join(d, "broken.py"), "w", encoding="utf-8") as f:
+            f.write("def oops(:\n")
+        with open(os.path.join(d, "z_clash.py"), "w", encoding="utf-8") as f:        # 同群組同名參數、設定不同
+            f.write("from lta.core.registry import P, Result, analysis\n\n\n"
+                    "@analysis('1D', '測試擴充 衝突', group='進階', store='測試擴充 G0', params=[P('window', '範圍', 'abc')])\n"
+                    "def c(fig, items, p):\n    return Result(text='x')\n")
+        with open(os.path.join(d, "_skip.py"), "w", encoding="utf-8") as f:
+            f.write("raise SystemExit('不應該載入')\n")
+        ok = RG.load_plugins(d, reload=True)
+        names = {a.name for a in RG.ANALYSES["1D"]}
+        assert ok == ["a_good.py"], (ok, RG.PLUGIN_ERRORS)
+        assert "測試擴充 G0" in names and "測試擴充 衝突" not in names, names
+        errs = dict(RG.PLUGIN_ERRORS)
+        assert set(errs) == {"broken.py", "z_clash.py"} and "SyntaxError" in errs["broken.py"], errs
+        assert len(RG.ANALYSES["1D"]) == len(keep["1D"]) + 1 and len(RG.ANALYSES["2D"]) == len(keep["2D"])
+        assert RG.load_plugins(os.path.join(d, "沒有這個資料夾"), reload=True) == [] and not RG.PLUGIN_ERRORS
+    finally:
+        for k, v in keep.items():
+            RG.ANALYSES[k][:] = v
+        RG.load_plugins._last = None
+        for m in [m for m in sys.modules if m.startswith("lta_plugins.")]:
+            sys.modules.pop(m, None)
+        TMP.remove(d)
+    return "好的擴充出現在功能清單；語法錯、參數衝突的只略過那一個（說明原因）；_ 開頭的不載入"
+
+
+def check_user_paths():
+    """使用者資料夾只有一個位置：Windows %LOCALAPPDATA%，Mac ~/Library/Application Support（以前 Mac 分散在三個地方，
+    第一次用時複製過來、新位置已有的不蓋、只複製一次）；程式裡不能再自己組 ~/.local/share、~/LowTempAnalysis。"""
+    from .core import paths as P
+    d = TMP.mkdtemp(prefix="lta_paths_")
+    try:
+        assert P.base_dir({"LOCALAPPDATA": d}) == os.path.join(d, "LowTempAnalysis")
+        assert P.old_dirs({"LOCALAPPDATA": d}) == []                          # Windows 不搬
+        home, tool = os.path.join(d, "home"), os.path.join(d, "tool")
+        mac = os.path.join(home, "Library", "Application Support", "LowTempAnalysis")
+        assert P.base_dir({}, "darwin", home) == mac
+        assert P.base_dir({}, "linux", home) == os.path.join(home, ".local", "share", "LowTempAnalysis")
+        olds = {os.path.join(home, ".local", "share", "LowTempAnalysis"): {"settings.toml": "a", "ai_bridge.json": "{}"},
+                os.path.join(tool, "logs"): {"gui_settings.json": "{\"x\": 1}", "settings.toml": "舊的工具資料夾"},
+                os.path.join(home, "LowTempAnalysis"): {"release_signing_key.txt": "k"}}
+        for folder, files in olds.items():
+            os.makedirs(folder)
+            for n, t in files.items():
+                with open(os.path.join(folder, n), "w", encoding="utf-8") as f:
+                    f.write(t)
+        os.makedirs(os.path.join(home, ".local", "share", "LowTempAnalysis", "plugins"))
+        os.makedirs(mac)
+        with open(os.path.join(mac, "selftest_times_gui.json"), "w", encoding="utf-8") as f:   # 新位置本來就有的
+            f.write("{}")
+        with open(os.path.join(mac, "ai_bridge.json"), "w", encoding="utf-8") as f:
+            f.write("新的")
+        got = P.user_dir(True, {}, "darwin", home, tool)
+        assert got == mac
+        rd = lambda n: open(os.path.join(mac, n), encoding="utf-8").read()                 # noqa: E731
+        assert rd("settings.toml") == "a" and rd("ai_bridge.json") == "新的" and rd("gui_settings.json") == '{"x": 1}'
+        assert rd("release_signing_key.txt") == "k" and os.path.isdir(os.path.join(mac, "plugins"))
+        assert os.path.exists(os.path.join(home, "LowTempAnalysis", "release_signing_key.txt")), "舊的不能刪"
+        os.remove(os.path.join(mac, "settings.toml"))
+        P._DONE.discard(mac)
+        P.user_dir(True, {}, "darwin", home, tool)
+        assert not os.path.exists(os.path.join(mac, "settings.toml")), "只複製一次（.paths_migrated）"
+    finally:
+        TMP.remove(d)
+    # 程式裡其他地方不能自己算使用者資料夾（以前 Mac 就是這樣分散到三個地方）
+    here = os.path.dirname(os.path.abspath(__file__))
+    allowed = {"paths.py", "selftest.py", "perf.py", "screenshot.py", "netstate.py", "identity.py", "sharedqueue.py",
+               "tmpfiles.py", "signing.py"}
+    bad = []
+    for dp, dn, fn in os.walk(here):
+        dn[:] = [x for x in dn if x != "__pycache__"]
+        for name in fn:
+            if not name.endswith(".py") or name in allowed:
+                continue
+            with open(os.path.join(dp, name), encoding="utf-8") as f:
+                src = f.read()
+            if ('LOCALAPPDATA") or' in src or '".local", "share"' in src
+                    or re.search(r'expanduser\("~"\), "LowTempAnalysis"', src)):
+                bad.append(os.path.relpath(os.path.join(dp, name), here))
+    assert not bad, "使用者資料夾請用 core/paths.py 的 user_dir()：" + "、".join(bad)
+    return "Windows 不變；Mac 統一到 ~/Library/Application Support/LowTempAnalysis（舊的複製過來、不蓋新的、只複製一次）"
+
+
 def check_tmpfiles():
     """暫存資料用完就刪：mkdtemp 都經過 core/tmpfiles（會記下來、結束時刪）、以前留下的殘留會清掉。"""
     import time as _t
@@ -1561,17 +1797,10 @@ def check_tmpfiles():
                 if pat in src:
                     bad.append(f"{os.path.relpath(p, here)}：{pat}")
     assert not bad, "請改用 core/tmpfiles.mkdtemp()（用完會刪）：" + "、".join(bad)
-    # 和 Magic Tool 共用的同一份：指紋要和 docs/shared-code.md 一樣（改了要兩個 repo 都記一筆）
-    import hashlib
-    import re as _re
-    with open(os.path.join(here, "core", "tmpfiles.py"), "rb") as f:
-        fp = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
-    with open(os.path.join(os.path.dirname(here), "docs", "shared-code.md"), encoding="utf-8") as f:
-        row = next((l for l in f.read().splitlines() if l.startswith("| `tmpfiles.py`")), "")
-    rec = _re.findall(r"`([0-9a-f]{12})`", row)
-    assert rec and rec[-1] == fp, (f"lta/core/tmpfiles.py 改過了（指紋 {fp}，紀錄 {rec[-1] if rec else '沒有'}）：這是和 Magic Tool "
-                                   "共用的程式碼，請兩個 repo 一起改、更新 docs/shared-code.md，兩邊的 worklog 都記一筆")
-    return "建立、刪除、清掉兩天前的殘留都正常；程式裡沒有自己建暫存資料夾的地方；和 Magic Tool 是同一份"
+    # 從 yeep-core 複製來的固定版本：指紋要和 lta/core/_yeep_core.json、docs/shared-code.md 一樣
+    bad = yeep_core_problems(["tmpfiles.py"])
+    assert not bad, "；".join(bad)
+    return "建立、刪除、清掉兩天前的殘留都正常；程式裡沒有自己建暫存資料夾的地方；和 yeep-core 是同一份"
 
 
 def _cleanup_fixture(root):
@@ -1622,8 +1851,7 @@ def check_housekeep():
 
 
 def check_report_timing():
-    """自我測試本身：只跑某幾項（開發途中）、列出項目名稱、分段計時（core/testtiming，和 Magic Tool 共用）。"""
-    import hashlib
+    """自我測試本身：只跑某幾項（開發途中）、列出項目名稱、分段計時（core/testtiming，從 yeep-core 複製來的）。"""
     lines = []
     r2 = Report(lines.append, only=["Telegram", "結果卡"])
     assert r2.check("Telegram 通知", lambda: None) and r2.check("清理 bat 格式", lambda: 1 / 0)   # 沒選到的不跑
@@ -1658,15 +1886,9 @@ def check_report_timing():
         assert TT.load_times(p) == {"甲": 2.0}
     finally:
         TMP.remove(d)
-    here = os.path.dirname(os.path.abspath(__file__))
-    with open(os.path.join(here, "core", "testtiming.py"), "rb") as f:
-        fp = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
-    with open(os.path.join(os.path.dirname(here), "docs", "shared-code.md"), encoding="utf-8") as f:
-        row = next((l for l in f.read().splitlines() if l.startswith("| `testtiming.py`")), "")
-    rec = re.findall(r"`([0-9a-f]{12})`", row)
-    assert rec and rec[-1] == fp, (f"lta/core/testtiming.py 改過了（指紋 {fp}，紀錄 {rec[-1] if rec else '沒有'}）："
-                                   "和 Magic Tool 共用，請兩個 repo 一起改、更新 docs/shared-code.md、兩邊 worklog 都記")
-    return f"只跑某幾項、列出 {len(checks)} 項 + {len(laps)} 段、分段計時都正常；和 Magic Tool 是同一份"
+    bad = yeep_core_problems(["testtiming.py"])
+    assert not bad, "；".join(bad)
+    return f"只跑某幾項、列出 {len(checks)} 項 + {len(laps)} 段、分段計時都正常；和 yeep-core 是同一份"
 
 
 def check_offline():
@@ -1718,14 +1940,9 @@ def check_offline():
     assert NS.state_text(None, mode=True) == "離線模式"
     # 別的套件包過一層的連線錯誤也認得出來
     assert NS.is_offline_error(RuntimeError("HTTPSConnectionPool: Max retries exceeded (Failed to establish a new connection)"))
-    # 和 Magic Tool 共用的同一份
-    import hashlib
-    with open(os.path.join(here, "lta", "core", "netstate.py"), "rb") as f:
-        fp = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
-    row = next((l for l in sc.splitlines() if l.startswith("| `netstate.py`")), "")
-    rec = re.findall(r"`([0-9a-f]{12})`", row)
-    assert rec and rec[-1] == fp, (f"lta/core/netstate.py 改過了（指紋 {fp}，紀錄 {rec[-1] if rec else '沒有'}）："
-                                   "和 Magic Tool 共用，請兩個 repo 一起改、更新 docs/shared-code.md、兩邊 worklog 都記")
+    # 從 yeep-core 複製來的固定版本
+    bad = yeep_core_problems(["netstate.py"])
+    assert not bad, "；".join(bad)
     # 收更新：開始前先看網路，沒網路就直接停（不用跑到一半才失敗），資料夾不動
     from . import updater as U
     if U.find_git():
@@ -1745,22 +1962,13 @@ def check_offline():
 
 
 def check_sharedqueue():
-    """共用的待同步摘要（core/sharedqueue.py）與說明對照介面（core/helprefs.py）：兩個都和 Magic Tool 一模一樣（比對指紋）。
+    """共用的待同步摘要（core/sharedqueue.py）與說明對照介面（core/helprefs.py）：兩個都是從 yeep-core 複製來的固定版本（比對 _yeep_core.json 指紋）。
     全部在暫存資料夾，不碰你電腦上的。"""
-    import hashlib
     import time as _t
     from .core import helprefs as H
     from .core import sharedqueue as SQ
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    with open(os.path.join(here, "docs", "shared-code.md"), encoding="utf-8") as f:
-        sc = f.read()
-    for name in ("sharedqueue.py", "helprefs.py"):
-        with open(os.path.join(here, "lta", "core", name), "rb") as f:
-            fp = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
-        row = next((l for l in sc.splitlines() if l.startswith(f"| `{name}`")), "")
-        rec = re.findall(r"`([0-9a-f]{12})`", row)
-        assert rec and rec[-1] == fp, (f"lta/core/{name} 改過了（指紋 {fp}，紀錄 {rec[-1] if rec else '沒有'}）："
-                                       "和 Magic Tool 共用，請兩個 repo 一起改、更新 docs/shared-code.md、兩邊 worklog 都記")
+    bad = yeep_core_problems(["sharedqueue.py", "helprefs.py"])
+    assert not bad, "；".join(bad)
     d = TMP.mkdtemp(prefix="lta_sq_")
     keep = os.environ.get("YEEP_QUEUES")
     os.environ["YEEP_QUEUES"] = os.path.join(d, "queues")
@@ -1787,7 +1995,7 @@ def check_sharedqueue():
     assert H.check(src, tabs) == [] and H.find_refs(src[0][1], tabs) == [("更新", "📦 打包錯誤記錄")]
     bad = H.check([("b:1", "⚙ 設定 →「外觀」勾「自動關機」"), ("b:2", "⚙ 設定 → 網路 打開")], tabs)
     assert [w for w, _ in bad] == ["b:1", "b:2"], bad
-    return "待同步摘要（寫 / 讀 / 太舊不算 / 排超過 7 天只提醒一次）、說明對照介面、和 Magic Tool 同一份（指紋）都正常"
+    return "待同步摘要（寫 / 讀 / 太舊不算 / 排超過 7 天只提醒一次）、說明對照介面、和 yeep-core 同一份（指紋）都正常"
 
 
 def check_telegram():
@@ -2356,6 +2564,60 @@ def run_startup(db_path, runs, rep, tmp):
     rep.check("真正的啟動流程（啟動畫面 → 主視窗）", go)
 
 
+def _dialog_fits(root, win, sf, btns, name):
+    """對話框：可以調大小、一開始就包住內容（不超過螢幕）、拖到很小時按鈕還在最下面看得到、內容可以捲動。"""
+    root.update()
+    assert win.resizable() in ((True, True), (1, 1)), f"{name}視窗不能調大小"
+    h0 = win.winfo_height()
+    assert h0 <= win.winfo_screenheight() * 0.9 + 2, f"{name}視窗比螢幕還高"
+    need = sf.body.winfo_reqheight()
+    assert sf.canvas.winfo_height() + 4 >= min(need, int(win.winfo_screenheight() * 0.88) - 80), \
+        f"{name}視窗一開始就要包住內容（{sf.canvas.winfo_height()} < {need}）"
+    win.geometry(f"{max(win.winfo_width(), 200)}x{max(need // 2, 120)}")
+    for _ in range(4):
+        root.update()
+    if btns is None:
+        btns = next((w for w in win.pack_slaves() if w is not sf), None)
+    assert btns is not None and btns.winfo_ismapped(), f"{name}視窗變小時按鈕不見了"
+    assert btns.winfo_y() + btns.winfo_height() <= win.winfo_height() + 1, f"{name}視窗變小時按鈕被切掉"
+    top_, bot_ = sf.canvas.yview()
+    assert bot_ < 1.0, f"{name}視窗變小時內容不能捲動（{top_}, {bot_}）"
+
+
+def cursor_end_problems(root, top=None):
+    """點進每一個可以打字的輸入框（Entry / ttk.Entry / Spinbox / 可以打字的 Combobox）：游標要在文字最後、沒有全選。
+    回傳 (檢查了幾個, 問題清單)。值不改（空的暫時填字、檢查完還原）。"""
+    import tkinter as tk
+    from .gui.widgets import CURSOR_END_CLASSES
+    seen, bad = 0, []
+
+    def walk(w):
+        yield w
+        for k in w.winfo_children():
+            yield from walk(k)
+    for w in walk(top or root):
+        cls = w.winfo_class()
+        if cls not in CURSOR_END_CLASSES or cls == "Text":
+            continue
+        try:
+            if str(w.cget("state")) in ("disabled", "readonly"):
+                continue
+            before = w.get()
+            if not before:
+                w.insert(0, "測試文字 123")
+            w.icursor(0)
+            w.event_generate("<FocusIn>")
+            root.update()
+            if w.index("insert") != len(w.get()) or w.selection_present():
+                bad.append(f"{w}（{cls}）：游標在 {w.index('insert')}／{len(w.get())}")
+            if not before:
+                w.delete(0, "end")
+            seen += 1
+        except tk.TclError as e:
+            bad.append(f"{w}：{e}")
+    return seen, bad
+
+
 def run_gui(db_path, runs, rep, timeout=60, out=None):
     try:
         import tkinter as tk
@@ -2908,6 +3170,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                         out_ += _texts(k_)
                     return out_
                 tab_texts = {name_: _texts(fr_) for name_, fr_ in sd_.tabs.items()}
+                n_, bad_ = cursor_end_problems(root, sd_.win)       # 設定視窗的輸入框也是點進去游標在最後
+                assert not bad_, "設定視窗：點進去游標不在最後：" + "；".join(bad_[:5])
+                assert n_ >= 5, f"設定視窗只找到 {n_} 個輸入框"
             finally:
                 sd_.win.destroy()
             src_ = _H.scan_sources(os.path.dirname(os.path.abspath(__file__)))
@@ -3373,7 +3638,32 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert abs(getattr(im.norm, "gamma", 1) - 0.5) < 1e-9 and im.norm.vmin == -1.0
             dlg = ClimDialog(app)
             dlg.percent(1, 99)
+            _dialog_fits(root, dlg.win, dlg.sf, dlg._btns, "色階")
             dlg.close()
+            _lap("一組切線視窗")
+            # ✂ 一次產生一組切線：可以調大小、內容可以捲動、按鈕一直在最下面看得到
+            from .gui import cuts_ui as _CU
+
+            class _FakeCuts:
+                axis_labels = ("B (T)",)
+                drag_ax = ax
+                cuts = []
+
+                def set_cuts(self, xs):
+                    self.cuts = list(xs)
+
+                def get_cuts(self):
+                    return list(self.cuts)
+            keep_oc = _CU._oc
+            _CU._oc = lambda a_: _FakeCuts()
+            try:
+                sw_ = _CU.series_dialog(app)
+            finally:
+                _CU._oc = keep_oc
+            try:
+                _dialog_fits(root, sw_, sw_.lta_scroll, None, "一組切線")
+            finally:
+                sw_.destroy()
             app.set_clim_override(0, None)
             _lap("很大的色圖")
             # 很大的色圖：螢幕上降解析度，存圖時換回完整的
@@ -3418,6 +3708,35 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_text()
             app.toggle_text()
             assert app._text_open == was
+            _lap("文字結果整列可點")
+            # 「≡ 文字結果」那一列：點標題、點說明文字、點列的空白處都可以展開，展開後點同一列也能收起
+            for w_ in (app._text_title, app._text_summary, app._text_bar):
+                was = app._text_open
+                w_.event_generate("<Button-1>", x=2, y=2)
+                root.update()
+                assert app._text_open != was, f"點「≡ 文字結果」那一列（{w_}）沒有切換展開／收起"
+                w_.event_generate("<Button-1>", x=2, y=2)
+                root.update()
+                assert app._text_open == was, f"展開後點同一列（{w_}）收不起來"
+            assert "收起" in app._text_summary.cget("text") or not app._text_open
+            _lap("輸入框游標放最後")
+            # 每個文字輸入框：點進去游標在最後（bind_class 一次套全部；之後才建的也算）
+            n_, bad_ = cursor_end_problems(root)
+            assert not bad_, "點進去游標不在最後：" + "；".join(bad_[:5])
+            assert n_ >= 5, f"主視窗只找到 {n_} 個輸入框（檢查範圍不對？）"
+            ent_ = app._filter_entry
+            app.filter_var.set("abcdef")
+            ent_.icursor(0)
+            root.focus_force()
+            ent_.focus_force()
+            ent_.event_generate("<Button-1>", x=2, y=4)          # 真的用滑鼠點在最前面
+            ent_.event_generate("<ButtonRelease-1>", x=2, y=4)
+            for _ in range(3):
+                root.update()
+            assert ent_.index("insert") == len(ent_.get()), f"滑鼠點進搜尋框游標在 {ent_.index('insert')}"
+            app.filter_var.set("")
+            root.focus_force()
+            root.update()
             _lap("快速預覽")
             # 快速預覽（用上次的排版位置先畫）之後，子圖還要留在自動排版裡，0.45 秒後的完整排版才會修正（圖例不被切掉）
             if app.fig.axes:
@@ -3746,13 +4065,18 @@ def main(gui=True, log=print, only=None):
         rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
         rep.check("扣背景用在色圖 / 切線 / 多筆 Ic(B) / Ic vs Vg，可以隱藏", check_bg_everywhere)
         rep.check("扣背景比較模式、背景電阻 R(B)、隱藏少用的選項", check_bg_compare_R)
+        rep.check("開 .db 的點數不掃整張表（max(rowid)）", lambda: check_point_counts(db_path))
+        rep.check("批次圖檔預設 png（選過的格式照舊）", lambda: check_fig_format(db_path))
         rep.check("整合準備：GUID、命令列開 run、鎖住重試、identity.json、結果檔 schema 2、發佈前檢查",
                   lambda: check_integration_prep(db_path))
         rep.check("yeep:// 連結（解析、轉送、Windows 登錄）與開啟結果檔", lambda: check_yeep_and_reopen(db_path))
         rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
         rep.check("沒有網路時：狀態列說「離線中」、網路回來自動再檢查（不連網路）", check_offline)
-        rep.check("待同步摘要（和 Magic Tool 共用）、說明對照介面", check_sharedqueue)
+        rep.check("待同步摘要（yeep-core）、說明對照介面", check_sharedqueue)
+        rep.check("從 yeep-core 複製來的檔沒被直接改（_yeep_core.json）", check_yeep_core)
         rep.check("暫存資料用完就刪（core/tmpfiles）", check_tmpfiles)
+        rep.check("外部擴充資料夾（自動更新不會蓋掉）", check_plugins)
+        rep.check("使用者資料夾只有一個位置（Mac 統一、舊的搬過來）", check_user_paths)
         rep.check("自我測試本身：只跑某幾項、預計時間、最慢的 5 項", check_report_timing)
         rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)

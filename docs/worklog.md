@@ -8,7 +8,69 @@
 
 ---
 
-## v2.50.0（推到 pending，等使用者收更新）
+## 進行中
+
+（目前沒有）
+
+## v2.51.0（推到 pending，等使用者收更新）
+
+接在 main 的 4171025（v2.50.0 簽章）後面；pending（3f6caaa）比 main 舊、已經收過，沒有未發佈的工作。
+整合第 1、2 階段（使用者 2026-12-12「開始整合」，主對話派的整合任務）；開工時推 `claim/v2.51.0` 佔版本號，推上 pending 後刪掉。
+
+**第 2 階段：共用程式改從 yeep-core 複製（yeep-core 1.0.0）**
+- 共用程式的正本搬到獨立 repo `Yeep112/yeep-core`（private，1.0.0，從 Magic Tool v0.63.0 的 `magic/yeep_core/` 原封不動抽出，指紋都沒變）。
+  這邊用 `python <yeep-core>/tools/vendor.py lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs` 重新複製，
+  五個檔內容沒變，多了 `lta/core/_yeep_core.json`（版本、來源、每個檔的指紋；git 追蹤 → 自動進簽章 manifest）。
+- 自我測試：`yeep_core_problems(names)`（`selftest.py`）比對 `_yeep_core.json` 和 `docs/shared-code.md` 的指紋，取代原本四個地方各自比對 shared-code.md；
+  被直接改 → 「不要直接改複製來的檔，先改 Yeep112/yeep-core、發新版本，再用它的 tools/vendor.py 重新複製」。
+  新項目 `check_yeep_core`：五個都列在 manifest、假裝改一個抓得到、manifest 不見抓得到、`_yeep_core.json` 沒被 .gitignore 擋。
+- `docs/shared-code.md` 整份換成整合任務給的版本（和 Magic Tool 那份一模一樣，沒改文字）；`tools/check_shared_remote.py` 照樣通過。
+- `CLAUDE.md` / `AGENTS.md`「和 Magic Tool 共用的程式碼」改成：正本在 yeep-core，`lta/core/` 是複製的固定版本。
+- Magic Tool 那邊同時由另一個對話換成 yeep-core 整包（它的 worklog 記它的）。
+- **Mac 使用者資料夾統一**（整合規劃說「Mac 路徑有兩種」，實際是四種）：以前沒有 `%LOCALAPPDATA%` 時各檔案自己算——
+  `~/.local/share/LowTempAnalysis`（runner、AI、perflog）、工具資料夾 `logs/`（launcher、names：介面設定、記錄）、
+  `~/LowTempAnalysis`（簽章私鑰、說明圖、範例資料庫）、`~/Library/Application Support`（自我測試計時）。
+  新增 `lta/core/paths.py`：`user_dir()` = `%LOCALAPPDATA%\LowTempAnalysis`（Windows 不變）／Mac `~/Library/Application Support/LowTempAnalysis`／
+  其他 `~/.local/share/LowTempAnalysis`；第一次用時把舊位置的檔案**複製**過來（新位置已有的不蓋、舊的不刪、工具資料夾 logs/ 只搬小檔），
+  留 `.paths_migrated` 只做一次。`launcher.log_dir`、`names._settings_path`、`runner.user_dir`、`ai.info_path`、`perflog.log_path`、
+  `signing.key_path`（新位置沒有、舊的有就用舊的）、`examples.cache_dir/demo_path`、`selftest.times_path` 都改用它。
+  測試 `check_user_paths`（假的 home 模擬 Mac 搬移、只搬一次、程式裡不能再自己組路徑）。
+
+**第 1 階段：規則修正**
+- **游標放最後**（使用者 2026-12-11 的規則）：`widgets.install_cursor_end(root)`（`prepare()` 呼叫）用 `bind_class` 把 `<FocusIn>` 套到
+  Entry / TEntry / Spinbox / TSpinbox / TCombobox / Text（after_idle：等滑鼠點下去的預設動作做完才把游標移到最後、清掉全選、`xview_moveto(1)`；
+  唯讀、disabled 的不動）。之前只有搜尋框的歷史選單會 `icursor("end")`。
+  GUI 測試 `_lap("輸入框游標放最後")`：`cursor_end_problems()` 點進主視窗每個可以打字的輸入框、真的用滑鼠點搜尋框最前面；
+  「說明對照介面」那段也檢查設定視窗全部分頁的輸入框。
+- **「≡ 文字結果」整列可點**：標題、說明文字、列的空白處都綁 `toggle_text`（展開 ↔ 收起；以前展開後點說明文字沒反應）；
+  展開時說明寫「▾ 點這一列收起（拖曳上方分隔線可以放大）」。GUI 測試 `_lap("文字結果整列可點")`。
+- 兩條規則寫進 `CLAUDE.md` / `AGENTS.md` 固定規則；「好幾個對話同時更新」整節（整合任務給的原文）加在固定規則後面；worklog 加「## 進行中」。
+
+**第 1 階段：⚡ 快速改善**
+- **開 .db 不再 count(*)**（`core/db.py`）：`table_rows(con, table)` 用 `select max(rowid)`（qcodes 結果表只往後加、id 從 1 連號，等於筆數；
+  只讀 B-tree 最後一頁），WITHOUT ROWID 的表才退回 count(*)。`n_points` 的用途（清單點數、縮圖快取 key、偵測 run 變長、min_points、重複取最多點）都要的是筆數，結果一樣。
+  測試 `check_point_counts`：每筆和 count(*) 一樣、開檔時沒有任何 count(、WITHOUT ROWID 和不存在的表。
+- **色階、一組切線視窗可以調大小 + 捲動**（`clim_ui.py`、`cuts_ui.py`）：按鈕列固定在最下面，其他放 `ScrollFrame`；
+  新的 `widgets.fit_scroll_dialog(win, sf, bottom, place)`：剛好包住內容但不超過螢幕 88%、`resizable(True, True)`、minsize。
+  `series_dialog` 回傳視窗（測試用）。GUI 測試 `_dialog_fits`：能調大小、一開始包住內容、拖很小時按鈕還在、內容能捲。兩個檔案補 `from __future__ import annotations`。
+- **批次圖檔預設 png**：`settings.example.toml`、`batch/context.py`、設定視窗的預設都改 png（下拉選單 png 排第一）；
+  已經有 `settings.toml` 的照舊（範本複製來的 `jpg` 和自己選的 `jpg` 分不出來，所以一律照舊；要換在 ⚙ 設定 → 資料與輸出）。GUI 的「存圖」本來就預設 png。
+  測試 `check_fig_format`。
+- **外部擴充資料夾**（自動更新會整個換掉 `lta\`，同事自己加的分析會消失）：`registry.plugin_dir()` = `user_dir()/plugins`；
+  `load_analyses()` 最後 `load_plugins()`：載入每個不以 `_` 開頭的 `.py`（模組名 `lta_plugins.*`），壞掉的（語法錯、import 錯、和內建參數衝突）
+  只略過那一個並還原 ANALYSES，記在 `PLUGIN_ERRORS`；App 開啟 3 秒後 `_plugin_notice` 在狀態列說哪個檔、什麼錯。
+  ⚙ 設定 → 啟動與安裝：多一行「外部擴充」位置和「開啟外部擴充資料夾」按鈕；Ctrl+K「開啟外部擴充資料夾」（`helptext.ACTIONS` `plugins` → `app.open_plugin_dir`）。
+  `擴充指南.md` 加 4.1（位置、import 要寫完整、錯誤怎麼顯示、同名會取代內建）。測試 `check_plugins`。
+
+**測試**：開發途中 `--only`；推之前本機完整 `python -m lta selftest`（xvfb，含 GUI）、`--no-gui`、截圖 1366×768 125% / 150%、`tools/check_shared_remote.py`。
+雲端上一次 full：每次推 pending 都是四台全部（public repo）。
+
+**還沒做**：
+- 已經有 `settings.toml` 的電腦批次圖檔還是 jpg（分不出是不是自己選的）；要的話在設定改一次。
+- 外部擴充只支援單一 `.py`（不支援資料夾 / 套件）；擴充沒有自己的自我測試。
+- `numbering.py` 這邊還是沒用（之後做「樣品資料夾」時用 vendor 多複製一個）。
+
+## v2.50.0（已發佈：4171025 v2.50.0 簽章）
 
 接在 main 的 d182d92（v2.49.0 簽章）後面；pending 上沒有未發佈的工作。使用者 12-12 13:11「可以更新了」（上一輪提的 6 + 4 項）。
 

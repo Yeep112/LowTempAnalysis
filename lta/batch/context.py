@@ -34,7 +34,7 @@ class Context:
         self.notes.append(str(msg))
 
     def save(self, fig, name, subdir=None, keep_open=False):
-        fmt = self.settings.get("fig_format", "jpg")
+        fmt = self.settings.get("fig_format", "png")      # 沒設定過 → png（色圖不會有 jpg 的雜點）
         dpi = self.settings.get("dpi", 300)
         folder = ensure_dir(os.path.join(self.out, subdir)) if subdir else self.out
         path = os.path.join(folder, safe_name(name) + "." + fmt)

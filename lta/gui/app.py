@@ -190,6 +190,7 @@ class App:
         self._open_req = req if (req.get("runs") or req.get("problem") or req.get("analysis")) else None
         self.settings = load_settings()
         self.analyses = load_analyses()
+        self.root.after(3000, self._plugin_notice)        # 外部擴充有壞掉的：狀態列提醒（軟體照常用）
         self.db = None
         self.cache = None                # RunCache：建好 gui_settings 之後再建（上限依電腦記憶體）
         self.all_runs = []
@@ -905,13 +906,18 @@ class App:
         tbar.pack(side="bottom", fill="x", pady=(4, 0))
         self._text_toggle = ttk.Button(tbar, text="", style="Small.TButton", width=3, command=self.toggle_text)
         self._text_toggle.pack(side="left")
-        tk.Label(tbar, text="≡ 文字結果", bg=T.CARD, fg=T.MUTED, font=T.font(9, "bold")).pack(side="left", padx=(6, 6))
+        self._text_title = tk.Label(tbar, text="≡ 文字結果", bg=T.CARD, fg=T.MUTED, font=T.font(9, "bold"), cursor="hand2")
+        self._text_title.pack(side="left", padx=(6, 6))
         pop = ttk.Button(tbar, text="↗ 視窗", style="Small.TButton", command=self.show_text_window)
         pop.pack(side="right")
         Tooltip(pop, "在獨立視窗看文字結果（不佔圖的空間；換圖時跟著更新，可以放到另一個螢幕）")
         self._text_summary = tk.Label(tbar, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", width=1)
         self._text_summary.pack(side="left", fill="x", expand=True)
-        self._text_summary.bind("<Button-1>", lambda e: None if self._text_open else self.toggle_text())
+        # 整列都可以點：展開 ↔ 收起（不只小三角形；兩個按鈕各做自己的事）
+        self._text_bar = tbar
+        tbar.configure(cursor="hand2")
+        for w in (tbar, self._text_title, self._text_summary):
+            w.bind("<Button-1>", lambda e: self.toggle_text())
         vp = Paned(parent, orient="vertical")
         vp.configure(bg=T.CARD)
         vp.pack(fill="both", expand=True, pady=(4, 0))
@@ -1055,7 +1061,7 @@ class App:
     def _update_text_summary(self):
         """收起時在標題列顯示結果的第一行（點一下展開）。"""
         if self._text_open:
-            self._text_summary.configure(text="（拖曳上方分隔線可以放大）", fg=T.FAINT, cursor="")
+            self._text_summary.configure(text="▾ 點這一列收起（拖曳上方分隔線可以放大）", fg=T.FAINT, cursor="hand2")
             return
         try:
             lines = [ln.strip() for ln in self.text.get("1.0", "end").splitlines() if ln.strip()]
@@ -9180,6 +9186,28 @@ class App:
         self._cheats().show_shortcuts(self)
         return "break"
 
+    def open_plugin_dir(self):
+        """開啟外部擴充資料夾（沒有就建立）：自己加的分析放這裡，自動更新不會蓋掉。"""
+        from ..core.registry import plugin_dir
+        d = plugin_dir()
+        os.makedirs(d, exist_ok=True)
+        self._open_path(d)
+        self.status(f"外部擴充資料夾：{d}（放好 .py 後重新開軟體）", "info")
+
+    def _plugin_notice(self):
+        """外部擴充資料夾（plugin_dir()）裡有載入失敗的 .py：狀態列說哪一個、什麼錯（詳細寫進記錄檔）。"""
+        from ..core import registry as RG
+        if not RG.PLUGIN_ERRORS:
+            return
+        for name, err in RG.PLUGIN_ERRORS:
+            print(f"外部擴充 {name} 載入失敗：{err}", file=sys.stderr)
+        name, err = RG.PLUGIN_ERRORS[0]
+        more = f"（還有 {len(RG.PLUGIN_ERRORS) - 1} 個）" if len(RG.PLUGIN_ERRORS) > 1 else ""
+        try:
+            self.status(f"外部擴充 {name} 載入失敗{more}：{err[:120]}　其他功能照常（擴充資料夾：{RG.plugin_dir()}）", "warn")
+        except Exception:
+            pass
+
     def status(self, msg, kind="info"):
         self.status_var.set(msg)
         log = getattr(self, "_status_log", None)
@@ -10856,6 +10884,8 @@ def prepare(root):
     T.apply_scaling(root, cfg.get("ui_scale", "auto"))   # 依螢幕解析度 / 設定調整介面大小
     T.apply_theme(cfg)                      # 使用者選的介面配色、數據顏色循環
     T.apply_mpl_style()
+    from .widgets import install_cursor_end
+    install_cursor_end(root)                # 每個文字輸入框：點進去游標放在文字最後
 
 
 def run_gui(db_path=None):
