@@ -7,6 +7,7 @@
 
 - **開始改之前先讀 `docs/worklog.md`**（開發紀錄），再看 GitHub 上 `pending` 和 `claude/*` 分支有沒有還沒發佈的工作，新的工作接在它們後面；改完把這次改了什麼、改哪些檔案、為什麼、還沒做完的記進 `docs/worklog.md`，讓其他對話看得到。
 - **和 Magic Tool 共用的程式碼 / 檔案格式**（例如 Magic Tool 的 `magic/yeep_core/numbering.py`、identity.json、結果檔 schema 2）記在 `docs/shared-code.md`（兩個 repo 一模一樣）：改了要更新那份表格，並在**兩個 repo** 的 `docs/worklog.md` 都記一筆，才不會兩邊各改各的。
+  雲端測試會跑 `tools/check_shared_remote.py`：讀另一個 repo main / pending 的 shared-code.md 比對指紋（2026-12-12）。
 - **暫存資料用完就刪**（使用者要求）：程式和測試要用暫存資料夾一律用 `lta/core/tmpfiles.py` 的 `mkdtemp("lta_xxx_")`
   （和 Magic Tool 共用的同一份），用完 `remove()`；程式結束時會刪掉沒刪的，軟體開啟、自我測試結束時會清掉以前留下超過兩天的 `lta_*`。
   自我測試會檢查程式裡沒有自己 `tempfile.mkdtemp`、測試完暫存都刪掉了。Claude 在雲端或使用者電腦上測試時留下的東西

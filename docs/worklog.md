@@ -8,6 +8,30 @@
 
 ---
 
+## v2.50.0（推到 pending，等使用者收更新）
+
+接在 main 的 d182d92（v2.49.0 簽章）後面；pending 上沒有未發佈的工作。使用者 12-12 13:11「可以更新了」（上一輪提的 6 + 4 項）。
+
+- **📋 待同步清單**（`lta/gui/queue_dialog.py`，新）：狀態列右下角選單第一項、Ctrl+K「待同步清單」（`helptext.ACTIONS` 的 `queue_list` → `app.open_queue`）。
+  Treeview 列出排隊的 Telegram 通知（時間、種類、內容；合併過的寫「N 則合併」）：⇪ 全部送出（`sync_now()`）、⇪ 送出選的（`sync_now(ids=…)`）、
+  ✕ 刪除選的（先問；`telegram.remove(ids)`）、離線模式勾選；下面列出同一台電腦 Magic Tool 排隊的（共用摘要，只能看）。
+  按鈕放最下面、內容可以捲動；`_refresh_net` 時清單開著就 `fill()`。
+- **手動送出規則和 Magic Tool 一樣**：本來就是離線模式下按「立刻同步」也送（送完還是離線模式）；Magic Tool 這次改成一樣。
+- **共用的待同步摘要** `lta/core/sharedqueue.py`（和 Magic Tool `magic/yeep_core/sharedqueue.py` 一模一樣，正本在 Magic Tool）：
+  `app._share_queue()`（`_refresh_net` 時，內容變了才寫）寫 `%LOCALAPPDATA%\Yeep\queues\lta.json`；滑鼠提示寫「同一台電腦：Magic Tool 有 N 筆待送」。
+- **恢復提示**：`_net_flash(text)` 讓狀態列右下角顯示「🌐 已連線，補送 N 筆」約 8 秒（`sync_now` 補傳成功、`_flush_telegram` 自動補傳成功時）。
+- **排太久提醒**：Telegram 通知排超過 7 天 → 狀態列提醒一次（`sharedqueue.remind_due`，同一批只提醒一次，`queues/lta.remind.json`），清單上面也寫著。
+- **Telegram 排隊上限**（`lta/core/telegram.py`）：`OUTBOX_MAX` 50 → 200，超過時最舊的 `merge()` 成一則摘要（`merged` 則數、`titles`，`queued()` 照實際則數算）；
+  補傳時超過 3 天的合併成一則「離線時排了超過 3 天的 N 則通知」（以前直接丟掉）。每則有 `id`（舊的沒有就用時間補），
+  `items()` / `remove(ids)` / `flush(ids=…)` / `summary_items()` 給清單和共用摘要用。
+- **說明對照介面** `lta/core/helprefs.py`（共用）：GUI 自我測試「說明對照介面」段落打開設定視窗、建好所有分頁，收集每個分頁的字，
+  掃 `lta/` 原始碼裡「⚙ 設定 → 分頁 →「選項」」：分頁不存在、選項找不到就失敗。
+- **CI 互相比對共用指紋**：`tools/check_shared_remote.py`（兩個 repo 一模一樣）讀 Magic Tool main / pending 的 `docs/shared-code.md`，
+  這邊共用檔案的指紋要和其中一個一樣；Magic Tool 還沒有的模組略過；讀不到只提醒。`test.yml` 在「Windows · Python 3.13」那一台跑。
+- 測試：`check_sharedqueue`（摘要、7 天只提醒一次、說明對照、兩份指紋）、`check_telegram`（3 天合併、200 上限合併、只送選的、刪除）、
+  GUI `_lap("待同步清單")`、`_lap("說明對照介面")`。
+- Magic Tool 同時記在它的 v0.63.0 worklog（共用 `sharedqueue.py`、`helprefs.py`、`check_shared_remote.py`）。
+
 ## v2.49.0（推到 pending，等使用者收更新）
 
 接在 main 的 40150ab（v2.48.0 簽章）後面（本來接在 v2.48.0 後面做，使用者先收了 v2.48.0，所以 rebase 並換成下一個版本號）。

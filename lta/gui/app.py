@@ -9936,8 +9936,10 @@ class App:
             self._probe_network(force=True)
         self._refresh_net()
 
-    def sync_now(self):
-        """立刻同步：補傳排隊的 Telegram 通知（離線模式也會連網，因為是你按的）。"""
+    def sync_now(self, ids=None):
+        """立刻同步：補傳排隊的 Telegram 通知（離線模式也會連網，因為是你按的；送完還是離線模式）。
+        ids：只傳待同步清單裡選的那幾則。和 Magic Tool 的「⇪ 現在送出」同一個規則。"""
+        from ..core import sharedqueue as SQ
         from ..core import telegram as TG
         n0 = TG.queued()
         self.status("🌐 立刻同步中…")
@@ -9945,17 +9947,68 @@ class App:
         def done(n, err):
             left = TG.queued()
             if err:
-                self.status(f"同步沒有完成：{TG.redact(err)}", "warn")
+                self._sync_last = f"沒有完成：{TG.redact(err)}"
+                self.status(f"同步{self._sync_last}", "warn")
             elif n:
                 self._net_online = True
+                self._sync_last = f"補傳 {n} 則" + (f"，還有 {left} 則沒傳出去" if left else "")
                 self.status(f"🌐 已補傳 {n} 則 Telegram 通知" + (f"，還有 {left} 則沒傳出去（還是連不上）" if left else ""), "ok")
+                self._net_flash(SQ.recovered_text(n))
             elif n0:
                 self._net_online = False
+                self._sync_last = "連不上網路，等一下再按一次"
                 self.status(f"🌐 {left} 則 Telegram 通知還是傳不出去：連不上網路，等一下再按一次", "warn")
             else:
+                self._sync_last = ""
                 self.status("🌐 沒有排隊等同步的東西", "ok")
             self._refresh_net()
-        self._bg(TG.flush, done)
+        self._bg(lambda: TG.flush(ids=ids), done)
+
+    def _net_state(self):
+        """None = 還沒檢查；True / False = 連得上 / 連不上（離線模式時是 None）。"""
+        if self.offline_mode():
+            return None
+        return False if getattr(self, "_offline", False) else getattr(self, "_net_online", None)
+
+    def _net_flash(self, text, ms=8000):
+        """狀態列右下角短暫顯示（例如「已連線，補送 3 筆」），約 8 秒後回到常駐的「已連線 / 離線 / N 筆待同步」。"""
+        import time as _time
+        self._net_flash_until = (text, _time.time() + ms / 1000.0)
+        self._refresh_net()
+        try:
+            self.root.after(ms + 50, self._refresh_net)
+        except tk.TclError:
+            pass
+
+    def open_queue(self):
+        """📋 待同步清單：排隊的 Telegram 通知一則一則看、全部送出 / 送出選的 / 刪掉；也看得到 Magic Tool 排隊的。"""
+        from .queue_dialog import open_dialog
+        return open_dialog(self)
+
+    def _share_queue(self):
+        """寫共用的待同步摘要（core/sharedqueue.py，Magic Tool 看得到；內容變了才寫）；排超過 7 天的提醒一次。"""
+        from ..core import sharedqueue as SQ
+        from ..core import telegram as TG
+        try:
+            items = TG.summary_items()
+        except Exception:
+            return
+        sig = tuple((x["t"], x["label"]) for x in items)
+        if sig != getattr(self, "_sq_sig", None):
+            self._sq_sig = sig
+            try:
+                SQ.write("lta", items)
+            except Exception:
+                pass
+        n = SQ.stale(items)
+        self._stale_note = SQ.stale_text(n) if n else ""
+        if n:
+            try:
+                due = SQ.remind_due("lta", items)
+            except Exception:
+                due = False
+            if due:
+                self.status(f"⏰ Telegram 通知{self._stale_note}：點狀態列右下角 →「📋 待同步清單」", "warn")
 
     def _net_queued(self):
         try:
@@ -9968,16 +10021,26 @@ class App:
         lab = getattr(self, "net_lab", None)
         if lab is None:
             return
+        import time as _time
         from ..core import netstate as NS
+        self._share_queue()
         mode = self.offline_mode()
-        online = None if mode else (False if getattr(self, "_offline", False) else getattr(self, "_net_online", None))
+        online = self._net_state()
         q = self._net_queued()
         icon = "✈" if mode else "🌐"
-        fg = T.WARNING if (mode or online is False or q) else (T.SUCCESS if online else T.FAINT)
+        fl = getattr(self, "_net_flash_until", None)
         try:
-            lab.configure(text=f"{icon} {NS.state_text(online, mode, q)}", fg=fg)
+            if fl is not None and _time.time() < fl[1]:
+                lab.configure(text=f"🌐 {fl[0]}", fg=T.SUCCESS)
+            else:
+                self._net_flash_until = None
+                fg = T.WARNING if (mode or online is False or q) else (T.SUCCESS if online else T.FAINT)
+                lab.configure(text=f"{icon} {NS.state_text(online, mode, q)}", fg=fg)
         except tk.TclError:
             pass
+        d = getattr(self, "_queue_dlg", None)
+        if d is not None and d.alive():
+            d.fill()
 
     def _net_tip(self):
         from ..core import netstate as NS
@@ -9990,11 +10053,16 @@ class App:
             s = "已連上網路"
         else:
             s = "還沒檢查過網路"
-        return s + (f"\n{q} 則 Telegram 通知排隊中（還沒傳出去）" if q else "") + "\n點一下：離線模式開關、立刻同步"
+        from ..core import sharedqueue as SQ
+        other = SQ.others_text(exclude="lta")
+        stale = getattr(self, "_stale_note", "")
+        return (s + (f"\n{q} 則 Telegram 通知排隊中（還沒傳出去）" if q else "") + (f"\n⏰ {stale}" if stale else "")
+                + (f"\n同一台電腦：{other}" if other else "") + "\n點一下：待同步清單、離線模式開關、立刻同步")
 
     def net_menu(self, event=None):
         m = tk.Menu(self.root, tearoff=0)
         mode = self.offline_mode()
+        m.add_command(label="📋 待同步清單…（一則一則看、送出、刪除）", command=self.open_queue)
         m.add_command(label=("✓ " if mode else "　") + "離線模式（只在收更新、你按的時候連網）",
                       command=lambda: self.set_offline_mode(not mode))
         q = self._net_queued()
@@ -10024,7 +10092,10 @@ class App:
 
         def done(n, err):
             if n:
+                from ..core import sharedqueue as SQ
+                self._sync_last = f"自動補傳 {n} 則"
                 self.status(f"網路回來了：補傳 {n} 則 Telegram 通知", "ok")
+                self._net_flash(SQ.recovered_text(n))
             self._refresh_net()
         self._bg(TG.flush, done)
 

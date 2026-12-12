@@ -1744,6 +1744,52 @@ def check_offline():
     return "斷網、逾時、被拒絕 → 離線；HTTP 403、格式錯 → 不是離線；網路探測、離線模式開關、收更新先看網路、共用程式碼紀錄都正常"
 
 
+def check_sharedqueue():
+    """共用的待同步摘要（core/sharedqueue.py）與說明對照介面（core/helprefs.py）：兩個都和 Magic Tool 一模一樣（比對指紋）。
+    全部在暫存資料夾，不碰你電腦上的。"""
+    import hashlib
+    import time as _t
+    from .core import helprefs as H
+    from .core import sharedqueue as SQ
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "docs", "shared-code.md"), encoding="utf-8") as f:
+        sc = f.read()
+    for name in ("sharedqueue.py", "helprefs.py"):
+        with open(os.path.join(here, "lta", "core", name), "rb") as f:
+            fp = hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:12]
+        row = next((l for l in sc.splitlines() if l.startswith(f"| `{name}`")), "")
+        rec = re.findall(r"`([0-9a-f]{12})`", row)
+        assert rec and rec[-1] == fp, (f"lta/core/{name} 改過了（指紋 {fp}，紀錄 {rec[-1] if rec else '沒有'}）："
+                                       "和 Magic Tool 共用，請兩個 repo 一起改、更新 docs/shared-code.md、兩邊 worklog 都記")
+    d = TMP.mkdtemp(prefix="lta_sq_")
+    keep = os.environ.get("YEEP_QUEUES")
+    os.environ["YEEP_QUEUES"] = os.path.join(d, "queues")
+    try:
+        now = _t.time()
+        items = [{"kind": "Telegram 通知", "t": now - 60, "label": "run 1"}, {"kind": "Telegram 通知", "t": now, "label": "run 2"}]
+        assert SQ.write("lta", items, now=now) and not SQ.write("lta", items, now=now), "沒變就不寫"
+        assert SQ.read("lta", now=now)["count"] == 2 and SQ.read("lta", now=now + 31 * 86400) is None
+        SQ.write("magic", [{"kind": "蝕刻紀錄", "t": now, "label": "新增　SynthA"}], now=now)
+        assert SQ.others_text(exclude="lta", now=now) == "Magic Tool 有 1 筆待送"
+        old = [{"kind": "k", "t": now - 8 * 86400, "label": "a"}, {"kind": "k", "t": 0}]
+        assert SQ.stale(old, now) == 1 and SQ.remind_due("lta", old, now) and not SQ.remind_due("lta", old, now + 60)
+        assert SQ.remind_due("lta", [{"kind": "k", "t": now - 7.5 * 86400}], now), "換了一批又排太久：再提醒"
+        assert SQ.recovered_text(3) == "已連線，補送 3 筆" and SQ.stale_text(2) == "有 2 筆排了超過 7 天還沒送出"
+        assert SQ.write("lta", [], now=now) and SQ.read("lta", now=now) is None
+    finally:
+        if keep is None:
+            os.environ.pop("YEEP_QUEUES", None)
+        else:
+            os.environ["YEEP_QUEUES"] = keep
+        TMP.remove(d)
+    tabs = {"外觀": ["✈ 離線模式（只在收更新、你自己按的時候連網）"], "更新": ["📦 打包錯誤記錄"], "資料與輸出": ["舊電腦模式"]}
+    src = [("a:1", "⚙ 設定 → 更新 →「📦 打包錯誤記錄」"), ("a:2", "⚙ 設定 → 資料與輸出 → 舊電腦模式"), ("a:3", "⚙ 設定 裡改")]
+    assert H.check(src, tabs) == [] and H.find_refs(src[0][1], tabs) == [("更新", "📦 打包錯誤記錄")]
+    bad = H.check([("b:1", "⚙ 設定 →「外觀」勾「自動關機」"), ("b:2", "⚙ 設定 → 網路 打開")], tabs)
+    assert [w for w, _ in bad] == ["b:1", "b:2"], bad
+    return "待同步摘要（寫 / 讀 / 太舊不算 / 排超過 7 天只提醒一次）、說明對照介面、和 Magic Tool 同一份（指紋）都正常"
+
+
 def check_telegram():
     """Telegram 通知（不連網路，用假的 Telegram 回應）：token 格式、遮掉 token、加密存檔、
     找你的帳號、傳訊息的內容、開關、錯誤訊息。"""
@@ -1817,7 +1863,7 @@ def check_telegram():
             raise AssertionError("格式不對的 token 不該送出")
         except TG.TelegramError as e:
             assert "格式" in str(e)
-        # 沒網路：先排隊（最多 50 則、3 天），連上網路再補傳；token 錯這類錯誤不排隊
+        # 沒網路：先排隊（最多 200 則），連上網路再補傳；token 錯這類錯誤不排隊
         TG.save(cfg)
         offline = fake({"sendMessage": urllib.error.URLError("network unreachable")})
         assert TG.deliver("第一則", cfg, opener=offline) == "queued"
@@ -1834,8 +1880,35 @@ def check_telegram():
             raise AssertionError("離線模式不能連網")
         assert TG.deliver("離線模式", cfg, opener=no_net, offline_mode=True) == "queued" and TG.queued() == 1
         assert TG.flush(cfg, opener=op) == 1 and TG.queued() == 0, "你按「立刻同步」時才傳"
-        TG.deliver("很舊的", cfg, now=time.time() - 4 * 86400, opener=offline)
-        assert TG.flush(cfg, opener=op) == 0 and TG.queued() == 0, "超過 3 天的不補傳"
+        # 超過 3 天的：補傳時合併成一則摘要（不洗版、也不會不見）
+        n0 = len(calls)
+        TG.deliver("很舊的 A", cfg, now=time.time() - 5 * 86400, opener=offline)
+        TG.deliver("很舊的 B", cfg, now=time.time() - 4 * 86400, opener=offline)
+        TG.deliver("新的 C", cfg, opener=offline)
+        n0 = len(calls)                                   # （排隊時沒傳成功的那幾次也記在 calls 裡）
+        assert TG.flush(cfg, opener=op) == 3 and TG.queued() == 0
+        texts = [p_.get("text", "") for m_, p_ in calls[n0:]]
+        assert len(texts) == 2 and "合併成一則" in texts[0] and "很舊的 A" in texts[0] and "很舊的 B" in texts[0], texts
+        assert "新的 C" in texts[1], texts
+        # 最多排 200 則：再多的話最舊的合併成一則摘要（數量照算、不會不見）
+        TG._write_outbox([{"id": f"x{i}", "t": 1000.0 + i, "text": f"<b>SynthRun {i}</b>"} for i in range(TG.OUTBOX_MAX + 25)])
+        raw = TG._read_outbox()
+        assert len(raw) == TG.OUTBOX_MAX and raw[0]["merged"] == 26 and TG.queued() == TG.OUTBOX_MAX + 25, (len(raw), raw[0])
+        assert "SynthRun 0" in raw[0]["text"] and "SynthRun 26" not in raw[0]["text"] and raw[1]["id"] == "x26"
+        TG._write_outbox(raw + [{"id": "y", "t": 9e9, "text": "多一則"}])
+        assert len(TG._read_outbox()) == TG.OUTBOX_MAX and TG._read_outbox()[0]["merged"] == 27 and TG.queued() == TG.OUTBOX_MAX + 26
+        assert len(TG.summary_items()) == TG.queued()
+        # 清單：只送選的、刪掉選的
+        TG._write_outbox([])
+        for w in ("甲", "乙", "丙"):
+            TG.deliver(f"<b>{w}</b>", cfg, offline_mode=True)
+        its = TG.items()
+        assert [x["title"] for x in its] == ["甲", "乙", "丙"]
+        n0 = len(calls)
+        assert TG.flush(cfg, opener=op, ids=[its[1]["id"]]) == 1 and [x["title"] for x in TG.items()] == ["甲", "丙"]
+        assert "乙" in calls[n0][1]["text"]
+        assert TG.remove([its[0]["id"]]) == 1 and [x["title"] for x in TG.items()] == ["丙"]
+        TG._write_outbox([])
         bad_tok = fake({"sendMessage": err401})
         try:
             TG.deliver("x", cfg, opener=bad_tok)
@@ -2751,6 +2824,96 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _TG._write_outbox([])
             app.set_offline_mode(False)
             assert not app.offline_mode() and "已關" in app.status_var.get(), app.status_var.get()
+            _lap("待同步清單")
+            # 📋 待同步清單（排隊的通知一則一則看、只送選的、刪掉）、看得到 Magic Tool 排隊的、恢復提示、排超過 7 天提醒一次
+            import time as _time
+            from .core import sharedqueue as _SQ
+            keep_flush = _TG.flush
+            sent_q = []
+            try:
+                _TG.flush = lambda cfg=None, now=None, ids=None, **kw: sent_q.append(ids) or (
+                    _TG.remove(ids or [x["id"] for x in _TG.items()]))
+                for w_ in ("SynthA", "SynthB", "SynthC"):
+                    _TG._enqueue(f"<b>{w_} 量完了</b>")
+                _SQ.write("magic", [{"kind": "蝕刻紀錄", "t": _time.time(), "label": "新增　SynthEtch"}])
+                app._refresh_net()
+                assert (_SQ.read("lta") or {}).get("count") == 3, _SQ.read("lta")
+                assert "Magic Tool 有 1 筆待送" in app._net_tip(), app._net_tip()
+                qd = app.open_queue()
+                root.update()
+                kids = qd.tree.get_children()
+                _o = qd.others.cget("text")
+                assert len(kids) == 3 and (not isinstance(_o, str) or "SynthEtch" in _o), (kids, _o)
+                assert qd.sel_btn.instate(["disabled"]) is not False and qd.all_btn.instate(["!disabled"]) is not False
+                from .gui import theme as _Tm
+                qd.geometry(f"{_Tm.px(400)}x{_Tm.px(300)}")
+                root.update()
+                for b_ in (qd.all_btn, qd.sel_btn, qd.del_btn):          # 最小大小時按鈕不能被切掉
+                    _x, _w, _qx, _qw = b_.winfo_rootx(), b_.winfo_width(), qd.winfo_rootx(), qd.winfo_width()
+                    if all(isinstance(v_, int) for v_ in (_x, _w, _qx, _qw)):
+                        assert b_.winfo_ismapped() and _x + _w <= _qx + _qw + 2, f"待同步清單縮小時按鈕被切掉：{b_.cget('text')}"
+                qd.tree.selection_set(kids[0])
+                root.update()
+                assert qd.delete_selected(confirm=False) == 1 and len(qd.tree.get_children()) == 2
+                qd.tree.selection_set(qd.tree.get_children()[0])
+                root.update()
+                picked = qd.send_selected()
+                for _ in range(100):
+                    root.update()
+                    time.sleep(0.02)
+                    if len(qd.tree.get_children()) == 1:
+                        break
+                assert sent_q and sent_q[-1] == picked and len(qd.tree.get_children()) == 1, (sent_q, picked)
+                _t = app.net_lab.cget("text")
+                assert not isinstance(_t, str) or "已連線，補送 1 筆" in _t, _t           # 補傳成功：右下角短暫提示
+                app._net_flash_until = None
+                # 排超過 7 天：提醒一次（同一批不再提醒）
+                its = _TG._read_outbox()
+                its[0]["t"] = _time.time() - 8 * 86400
+                _TG._write_outbox(its)
+                app.status("")
+                app._refresh_net()
+                _h = qd.head.cget("text")
+                assert "超過 7 天" in app.status_var.get() and (not isinstance(_h, str) or "超過 7 天" in _h), app.status_var.get()
+                app.status("")
+                app._refresh_net()
+                assert app.status_var.get() == "", "同一批只提醒一次：" + app.status_var.get()
+                qd.destroy()
+            finally:
+                _TG.flush = keep_flush
+                _TG._write_outbox([])
+                _SQ.write("magic", [])
+                app._refresh_net()
+            assert _SQ.read("lta") is None
+            _lap("說明對照介面")
+            # 說明（helptext、guide、訊息）寫的「⚙ 設定 → 分頁 →「選項」」要真的有那個分頁、那個選項（介面改了說明也要改）
+            from .core import helprefs as _H
+            from .gui.settings_dialog import SettingsDialog as _SD
+            sd_ = _SD(app)
+            try:
+                sd_._build_all()
+                root.update()
+
+                def _texts(w_):
+                    out_ = []
+                    try:
+                        t_ = w_.cget("text")
+                        if not isinstance(t_, str):                     # （沒有真的 Tk 的測試環境）
+                            t_ = (getattr(w_, "kw", None) or {}).get("text")
+                        if t_:
+                            out_.append(str(t_))
+                    except Exception:
+                        pass
+                    for k_ in w_.winfo_children():
+                        out_ += _texts(k_)
+                    return out_
+                tab_texts = {name_: _texts(fr_) for name_, fr_ in sd_.tabs.items()}
+            finally:
+                sd_.win.destroy()
+            src_ = _H.scan_sources(os.path.dirname(os.path.abspath(__file__)))
+            bad_ = _H.check(src_, tab_texts)
+            assert not bad_, "說明和介面對不上（改介面時說明也要改）：\n" + "\n".join(f"{w_}：{m_}" for w_, m_ in bad_[:20])
+            assert sum(len(_H.find_refs(t_, list(tab_texts))) for _, t_ in src_) >= 3, "找不到「⚙ 設定 →」：掃描範圍不對？"
             # 命令列 --run：開好資料庫後直接選那個 run；不存在的 run 只在狀態列說明、不當掉
             first_r = app.last_items[0].run_id                  # 同一種資料（2D 磁場），換回原本的功能頁
             app._open_req = dict(run=first_r, problem="", path=app.db.path)
@@ -3588,6 +3751,7 @@ def main(gui=True, log=print, only=None):
         rep.check("yeep:// 連結（解析、轉送、Windows 登錄）與開啟結果檔", lambda: check_yeep_and_reopen(db_path))
         rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
         rep.check("沒有網路時：狀態列說「離線中」、網路回來自動再檢查（不連網路）", check_offline)
+        rep.check("待同步摘要（和 Magic Tool 共用）、說明對照介面", check_sharedqueue)
         rep.check("暫存資料用完就刪（core/tmpfiles）", check_tmpfiles)
         rep.check("自我測試本身：只跑某幾項、預計時間、最慢的 5 項", check_report_timing)
         rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)

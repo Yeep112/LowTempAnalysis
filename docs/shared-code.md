@@ -21,6 +21,8 @@
 | `tmpfiles.py` | Magic Tool `magic/yeep_core/tmpfiles.py` | 暫存資料用完就刪：`mkdtemp(prefix)` 記下來、`remove`、結束時 `cleanup`（atexit）、`sweep_old(prefix)` 清掉超過兩天的殘留（只碰自己的開頭 `magic_` / `lta_`）；`clean()` / `describe()` 給「清理暫存」按鈕（找到幾個、刪了幾個），`empty_tmp=True` 也清空的 `tmpXXXXXXXX`；`old_log_blocks` / `trim_log_blocks`（紀錄檔超過 90 天的段落）、`old_backups`（超過 90 天的備份，最新一份留著） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/tmpfiles.py`（它的自我測試也比對指紋） | 2026-12-10 加 `clean` / `describe` / 空的 tmp / 舊紀錄段落 / 舊備份（Magic Tool v0.60.0、LowTempAnalysis v2.47.0） | `9bc65e8fd69c` |
 | `testtiming.py` | Magic Tool `magic/yeep_core/testtiming.py` | 自我測試計時：每一段花多久（巢狀的外層扣掉裡面的）、`summary_lines` 最花時間的 5 項、`eta_minutes` 預計還要幾分鐘（照上次每一項的時間，0.5 ～ 2 倍速度修正）、`lap` 一大段測試裡分段（不用重新縮排）、`load_times` / `save_times` | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/testtiming.py`（它的自我測試也比對指紋） | 2026-12-11 新增（Magic Tool v0.62.0、LowTempAnalysis v2.49.0） | `e7e0027b8918` |
 | `netstate.py` | Magic Tool `magic/yeep_core/netstate.py` | 網路狀態：`is_offline_error`（分辨沒網路和真的壞了）、`probe`（HEAD GitHub）、`OFFLINE_MSG`；離線模式開關 `offline_mode` / `set_offline_mode`（同一台電腦共用 `%LOCALAPPDATA%\Yeep\network.json`）、`state_text`（狀態列那一句） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/netstate.py`（原本 v2.47.0 自己寫的，搬到 Magic Tool 當正本） | 2026-12-11 新增（Magic Tool v0.63.0、LowTempAnalysis v2.49.0） | `850db0a98372` |
+| `sharedqueue.py` | Magic Tool `magic/yeep_core/sharedqueue.py` | 待同步摘要：每個軟體把還沒送出去的寫一份小摘要到 `%LOCALAPPDATA%\Yeep\queues\<軟體>.json`（只有種類、時間、一句說明），別的軟體讀得到（任何一個軟體都看得到全部待送的）；`stale` / `remind_due`（排超過 7 天提醒一次，同一批只提醒一次）、`recovered_text`（「已連線，補送 N 筆」） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/sharedqueue.py`（它的自我測試也比對指紋） | 2026-12-12 新增（Magic Tool v0.63.0、LowTempAnalysis v2.50.0） | `7aa1eca41645` |
+| `helprefs.py` | Magic Tool `magic/yeep_core/helprefs.py` | 說明對照介面：原始碼裡「⚙ 設定 → 分頁 →「選項」」這種說明，自我測試打開設定視窗比對分頁、選項真的存在（介面改了說明沒跟著改 → 測試失敗） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/helprefs.py` | 2026-12-12 新增（Magic Tool v0.63.0、LowTempAnalysis v2.50.0） | `f90342463219` |
 
 計畫抽成獨立套件 `yeep_core` 的其他模組（目前只在 Magic Tool）：見 Magic Tool 的 `docs/core-modules.md`。
 
@@ -32,11 +34,16 @@
 |---|---|---|---|
 | 使用者身分 `%LOCALAPPDATA%\Yeep\identity.json`（`{"name": ...}`，只改 `name`，其他欄位原封不動） | `magic/yeep_core/identity.py` | `lta/core/identity.py` | 兩邊的 CLAUDE.md |
 | 結果檔 schema 2（provenance：`qcodes_guid`、`db_path`、`run_id`、`params`、`app`、`app_version`、`user`） | `magic/yeep_core/result.py` | `lta/core/results.py` | LowTempAnalysis `docs/data-format.md` |
+| 待同步摘要 `%LOCALAPPDATA%\Yeep\queues\<軟體>.json`（`{"app", "name", "count", "updated", "items": [{"kind", "t", "label"}]}`）、`<軟體>.remind.json`（上次提醒的那一批） | `magic/yeep_core/sharedqueue.py`（`magic`） | `lta/core/sharedqueue.py`（`lta`） | 共用程式碼，格式在那個檔案開頭 |
 | 離線模式 `%LOCALAPPDATA%\Yeep\network.json`（`{"offline": true}`，只改 `offline`，其他欄位原封不動） | `magic/yeep_core/netstate.py` | `lta/core/netstate.py` | 同一台電腦的軟體共用一個開關 |
 | 軟體互相呼叫 `yeep://<軟體>/<動作>?參數`、共用路由表 `%LOCALAPPDATA%\Yeep\handlers.json` | （還沒做） | `lta/core/yeepurl.py` | LowTempAnalysis `docs/data-format.md` |
 
 ## 紀錄（新的寫在最上面）
 
+- 2026-12-12：新增共用的 `sharedqueue.py`（待同步摘要：兩個軟體互相看得到對方排隊的東西、排超過 7 天提醒一次、恢復連線的提示文字）
+  和 `helprefs.py`（說明對照介面的自我測試）。正本在 Magic Tool `yeep_core/`，LowTempAnalysis 複製成 `lta/core/`。
+  兩邊的 CI 也會讀對方 repo 的這份紀錄互相比對指紋（`tools/check_shared_remote.py`）。兩個 repo 的 worklog 都記了一筆
+  （Magic Tool v0.63.0、LowTempAnalysis v2.50.0）。
 - 2026-12-11：新增共用的 `netstate.py`（網路狀態 + 離線模式開關）。原本是 LowTempAnalysis v2.47.0 的 `lta/core/netstate.py`，
   加上離線模式後放到 Magic Tool `yeep_core/` 當正本（Magic Tool v0.63.0 的待送清單 / 離線模式另外在 `magic/core/offline.py`，
   離線模式的開關跟著這份共用的 `network.json`），LowTempAnalysis 換成一模一樣的一份。兩個 repo 的 worklog 都記了一筆。

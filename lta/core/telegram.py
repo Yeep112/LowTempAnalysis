@@ -8,7 +8,8 @@
 
 · token 等於 bot 的密碼：不印在畫面、log、錯誤訊息裡（一律遮掉），不進 GitHub。
 · 只會傳給 chat_id 這一個人（設定時按「找我的帳號」，從你對 bot 按的 Start 找到你）。
-· Telegram 和 bot 都免費；沒網路時通知先排隊（telegram_outbox.json，最多 50 則、3 天），連上再補傳，不影響軟體。
+· Telegram 和 bot 都免費；沒網路時通知先排隊（telegram_outbox.json，最多 200 則，再多的最舊的合併成一則摘要；超過 3 天的補傳時合併成一則），
+  連上再補傳，不影響軟體。
 """
 from __future__ import annotations
 
@@ -187,21 +188,34 @@ def send(text, cfg=None, html=True, **kw):
 
 
 # ---------------------------------------------------------------- 離線排隊（沒網路時先存著，連上再補傳）
-OUTBOX_MAX = 50                    # 最多排 50 則
-OUTBOX_DAYS = 3                    # 超過 3 天的就不補傳了
+OUTBOX_MAX = 200                   # 最多排 200 則；再多的話，最舊的合併成一則摘要（不會不見）
+OUTBOX_DAYS = 3                    # 補傳時，超過 3 天的合併成一則「離線時另外排了 N 則」摘要（不一則一則洗版）
+MERGE_SHOW = 30                    # 摘要裡最多列 30 個標題
 
 
 def outbox_path():
     return os.path.join(os.path.dirname(path()), "telegram_outbox.json")
 
 
+def _new_id():
+    import uuid
+    return uuid.uuid4().hex[:10]
+
+
 def _read_outbox():
     try:
         with open(outbox_path(), encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, list) else []
     except (OSError, ValueError):
         return []
+    if not isinstance(data, list):
+        return []
+    out = []
+    for x in data:
+        if isinstance(x, dict) and "text" in x:
+            x.setdefault("id", f"t{float(x.get('t', 0)):.3f}")      # 舊版排的沒有 id
+            out.append(x)
+    return out
 
 
 def _write_outbox(items):
@@ -215,13 +229,70 @@ def _write_outbox(items):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(items[-OUTBOX_MAX:], f, ensure_ascii=False, indent=1)
+        json.dump(_cap(items), f, ensure_ascii=False, indent=1)
     os.replace(tmp, p)
 
 
+def title_of(x):
+    """一則通知的標題（第一行，拿掉 HTML）。"""
+    import html
+    first = str(x.get("text", "")).strip().split("\n", 1)[0]
+    return html.unescape(re.sub(r"<[^>]+>", "", first)).strip() or "（通知）"
+
+
+def _stamp(t):
+    import time as _t
+    return _t.strftime("%m/%d %H:%M", _t.localtime(float(t or 0)))
+
+
+def merge(items, why="離線時另外排了"):
+    """好幾則合併成一則摘要（照時間排，列前 30 個標題；本來就是摘要的，算進總數、列出它裡面的標題）。"""
+    items = sorted(items, key=lambda x: float(x.get("t", 0)))
+    total = sum(int(x.get("merged") or 1) for x in items)
+    titles = []
+    for x in items:
+        titles += x.get("titles") or [f"{_stamp(x.get('t'))}　{title_of(x)}"]
+    lines = [f"<b>{html_escape(f'📦 {why} {total} 則通知（合併成一則）')}</b>"]
+    lines += [html_escape(f"• {t}") for t in titles[:MERGE_SHOW]]
+    if len(titles) > MERGE_SHOW:
+        lines.append(html_escape(f"…還有 {len(titles) - MERGE_SHOW} 則"))
+    return {"id": _new_id(), "t": float(items[0].get("t", 0)) if items else 0.0, "text": "\n".join(lines),
+            "merged": total, "titles": titles[:200]}
+
+
+def _cap(items):
+    """超過 OUTBOX_MAX 則：最舊的合併成一則摘要放在最前面（不會不見，也不會一直變大）。"""
+    if len(items) <= OUTBOX_MAX:
+        return items
+    k = len(items) - OUTBOX_MAX + 1
+    return [merge(items[:k])] + items[k:]
+
+
 def queued():
-    """排隊中（還沒傳出去）的通知數。"""
-    return len(_read_outbox())
+    """排隊中（還沒傳出去）的通知數（合併過的照原本的則數算）。"""
+    return sum(int(x.get("merged") or 1) for x in _read_outbox())
+
+
+def items():
+    """排隊的通知（給「待同步清單」顯示）：[{"id", "t", "title", "text", "merged"}]，舊的在前面。"""
+    return [dict(x, title=title_of(x)) for x in _read_outbox()]
+
+
+def remove(ids):
+    """從排隊裡拿掉（你在清單裡按「刪除」）。回傳拿掉幾則。"""
+    ids = set(ids)
+    all_ = _read_outbox()
+    keep = [x for x in all_ if x["id"] not in ids]
+    _write_outbox(keep)
+    return len(all_) - len(keep)
+
+
+def summary_items():
+    """給共用的待同步摘要（sharedqueue）：[{"kind", "t", "label"}]，合併過的照則數展開。"""
+    out = []
+    for x in _read_outbox():
+        out += [{"kind": "Telegram 通知", "t": float(x.get("t", 0)), "label": title_of(x)}] * int(x.get("merged") or 1)
+    return out
 
 
 def _offline(err):
@@ -230,9 +301,9 @@ def _offline(err):
 
 def _enqueue(text, now=None):
     import time as _t
-    items = _read_outbox()
-    items.append({"t": float(now if now is not None else _t.time()), "text": text})
-    _write_outbox(items)
+    items_ = _read_outbox()
+    items_.append({"id": _new_id(), "t": float(now if now is not None else _t.time()), "text": text})
+    _write_outbox(items_)
 
 
 def deliver(text, cfg=None, now=None, offline_mode=None, **kw):
@@ -256,28 +327,34 @@ def deliver(text, cfg=None, now=None, offline_mode=None, **kw):
     return "sent"
 
 
-def flush(cfg=None, now=None, **kw):
-    """補傳排隊的通知（太舊的丟掉）。回傳補傳了幾則；還是沒網路就留著。"""
+def flush(cfg=None, now=None, ids=None, **kw):
+    """補傳排隊的通知。回傳補傳了幾則（合併過的照則數算）；還是沒網路就留著下次。
+    ids：只傳這幾則（清單裡選的）。超過 3 天的先合併成一則摘要再傳（不一則一則洗版，也不會不見）。"""
     import time as _t
-    items = _read_outbox()
-    if not items:
+    all_ = _read_outbox()
+    if not all_:
         return 0
     cfg = load() if cfg is None else cfg
     if not ready(cfg):
         return 0
     now = float(now if now is not None else _t.time())
-    keep = [x for x in items if now - float(x.get("t", 0)) < OUTBOX_DAYS * 86400]
+    pick = [x for x in all_ if ids is None or x["id"] in set(ids)]
+    rest = [x for x in all_ if x not in pick]
+    old = [x for x in pick if now - float(x.get("t", 0)) >= OUTBOX_DAYS * 86400]
+    if len(old) > 1:
+        m = merge(old, "離線時排了超過 3 天的")
+        pick = [m] + [x for x in pick if x not in old]
     sent = 0
-    while keep:
-        x = keep[0]
-        stamp = _t.strftime("%m/%d %H:%M", _t.localtime(float(x["t"])))
+    while pick:
+        x = pick[0]
         try:
-            send(f"<i>（離線時排隊，{stamp} 發生）</i>\n" + x["text"], cfg, **kw)
+            head = "" if x.get("merged") else f"<i>（離線時排隊，{_stamp(x['t'])} 發生）</i>\n"
+            send(head + x["text"], cfg, **kw)
         except TelegramError:
             break                                 # 還是不通（或其他錯誤）：剩下的留著下次再試
-        keep.pop(0)
-        sent += 1
-    _write_outbox(keep)
+        pick.pop(0)
+        sent += int(x.get("merged") or 1)
+    _write_outbox(sorted(pick + rest, key=lambda x: float(x.get("t", 0))))
     return sent
 
 

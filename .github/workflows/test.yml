@@ -33,6 +33,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: 和 Magic Tool 比對共用程式碼（docs/shared-code.md 的指紋，對方 main 或 pending 其中一個一樣才過）
+        if: ${{ matrix.shots }}
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python tools/check_shared_remote.py
       - name: 安裝套件
         run: python -m pip install --quiet ${{ matrix.pkgs }}
       - name: 自我測試（含軟體視窗）
