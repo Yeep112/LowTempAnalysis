@@ -8,6 +8,10 @@
 
 ---
 
+## 進行中
+
+- 整合第 1、2 階段（主對話的整合任務）、佔 v2.51.0、改 `CLAUDE.md`、`AGENTS.md`、`docs/shared-code.md`、`docs/worklog.md`、`lta/core/`（`_yeep_core.json`、`db.py`、新 `paths.py`、`registry.py`、`names.py`）、`lta/gui/`（`app.py`、`widgets.py`、`clim_ui.py`、`cuts_ui.py`、`settings_dialog.py`、`launcher.py`、`perflog.py`、`examples.py`、`guide.py`）、`lta/selftest.py`、`lta/signing.py`、`lta/batch/`、`lta/ai/__init__.py`、`擴充指南.md`、`settings.example.toml`、`release.json`；開始 2026-12-12 19:56（台灣時間）
+
 ## v2.50.0（推到 pending，等使用者收更新）
 
 接在 main 的 d182d92（v2.49.0 簽章）後面；pending 上沒有未發佈的工作。使用者 12-12 13:11「可以更新了」（上一輪提的 6 + 4 項）。
