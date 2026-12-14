@@ -14,6 +14,8 @@
 
 ## v2.52.0（推到 pending，等使用者收更新）— yeep.json、Yeep Hub 卡片的即時數據（yeep-core 1.1.1 hubstatus）
 
+- 13:15 追加：yeep-core 1.3.0 receivemark 多一次性標記（Mac 的 Yeep Hub 用 Terminal 開 .command，環境變數傳不過去；`by_now(folder=)` 讀、`start` 用過就刪），重新複製。
+
 - **收更新兩邊互相提醒**（使用者 12:29、12:35：資料夾收更新保留，以後可能從 Yeep Hub 或各自收，一邊收時互相提醒）：
   yeep-core 1.3.0 `receivemark` 重新 vendor 進 `lta/core`（`YEEP_CORE_MODULES` 8 個、`docs/shared-code.md` 兩個 repo 一起加一列）。
   `updater.receive` 包一層：開始 `RM.start`（Yeep Hub 或另一個視窗正在收 → 不開始）、印「上次收更新」、結束 `finish`／沒東西可收 `cancel`；原本的流程改名 `_receive(out=)`。

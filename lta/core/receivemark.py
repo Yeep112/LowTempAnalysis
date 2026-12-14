@@ -25,6 +25,8 @@
     # 沒有東西可收（沒有 pending、main 已經是這一版）→ RM.cancel(root, prev)：不蓋掉上一次的紀錄
 
 Yeep Hub：`busy(folder)` 決定收更新按鈕能不能按；`read(folder)` 的 finished 比上次看過的新 → 卡片和動態島說「剛在資料夾收了 …」。
+- Mac：Yeep Hub 用 Terminal 打開 .command，環境變數傳不過去 → Yeep Hub 開之前呼叫 `mark_hub(folder)` 留一個一次性標記
+  （`.git/yeep-receive-by-hub`），收更新 `start` 時讀到（三分鐘內）就記成 yeephub、並把標記刪掉。Windows 一樣會留，不衝突。
 - 「正在收」只有在那個程式還活著（pid）而且開始不到 STALE_S 才算數；視窗被關掉、當掉留下來的不擋人（describe 會說沒有正常結束）。
 - 所有錯誤都吞掉（寫不了紀錄不能讓收更新失敗）：start 只會丟 Busy。
 - 依賴：只用標準函式庫（json、os、sys、time；Windows 用 ctypes 看 pid 還在不在）。
@@ -37,6 +39,8 @@ import sys
 import time
 
 FILE = "yeep-receive.json"
+HUB_MARK = "yeep-receive-by-hub"
+HUB_MARK_MAX_S = 180          # Yeep Hub 留的「這次是我叫的」標記：三分鐘內才算（Terminal 開得慢也夠）
 STALE_S = 3 * 3600            # 收更新最多等雲端一兩個小時；超過三小時的「正在收」一定是沒有正常結束
 WHO = {"yeephub": "Yeep Hub", "folder": "資料夾的收更新"}
 RESULT = {"published": "已發佈", "not_published": "沒有發佈", "busy": "另一邊正在收，沒有開始"}
@@ -51,15 +55,48 @@ class Busy(Exception):
                          f"（{_hm(record.get('started'))} 開始）：等它跑完再收，不要同時收。")
 
 
-def by_now(environ=None):
-    """這次是誰在收：Yeep Hub 跑的（環境變數 YEEP_RECEIVE_BY=yeephub）或資料夾直接雙擊的。"""
+def by_now(environ=None, folder=None, now=None):
+    """這次是誰在收：Yeep Hub 跑的（環境變數 YEEP_RECEIVE_BY=yeephub，或 Mac 上 Yeep Hub 留的一次性標記）或資料夾直接雙擊的。"""
     env = os.environ if environ is None else environ
-    return "yeephub" if str(env.get("YEEP_RECEIVE_BY", "")).strip().lower() == "yeephub" else "folder"
+    if str(env.get("YEEP_RECEIVE_BY", "")).strip().lower() == "yeephub":
+        return "yeephub"
+    if folder:
+        try:
+            age = (time.time() if now is None else now) - os.path.getmtime(_hub_mark_path(folder))
+            if -60 < age < HUB_MARK_MAX_S:
+                return "yeephub"
+        except OSError:
+            pass
+    return "folder"
 
 
 def path(folder):
     git = os.path.join(folder, ".git")
     return os.path.join(git, FILE) if os.path.isdir(git) else os.path.join(folder, "." + FILE)
+
+
+def _hub_mark_path(folder):
+    git = os.path.join(folder, ".git")
+    return os.path.join(git, HUB_MARK) if os.path.isdir(git) else os.path.join(folder, "." + HUB_MARK)
+
+
+def mark_hub(folder):
+    """Yeep Hub 要開收更新之前呼叫：留「這次是 Yeep Hub 叫的」（Mac 的 Terminal 傳不了環境變數）。"""
+    try:
+        p = _hub_mark_path(folder)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write("yeephub\n")
+        return True
+    except OSError:
+        return False
+
+
+def clear_hub_mark(folder):
+    try:
+        os.remove(_hub_mark_path(folder))
+        return True
+    except OSError:
+        return False
 
 
 def read(folder):
@@ -142,8 +179,10 @@ def start(folder, version="", by=None, pid=None, now=None, alive=pid_alive):
     if other and int(other.get("pid") or 0) != int(pid or os.getpid()):
         raise Busy(other)
     prev = read(folder)
+    by = by or by_now(folder=folder, now=now)
+    clear_hub_mark(folder)                                 # 一次性：用過就刪
     now = time.time() if now is None else now
-    _write(folder, {"state": "running", "by": by or by_now(), "pid": int(pid or os.getpid()),
+    _write(folder, {"state": "running", "by": by, "pid": int(pid or os.getpid()),
                     "version": str(version or ""), "started": now, "previous": _brief(prev)})
     return prev
 
@@ -154,7 +193,7 @@ def finish(folder, result, version="", note="", now=None):
     now = time.time() if now is None else now
     rec.update({"state": "done", "finished": now, "result": result or "not_published",
                 "version": str(version or rec.get("version") or ""), "note": str(note or "")[:300]})
-    rec.setdefault("by", by_now())
+    rec.setdefault("by", "folder")
     rec.setdefault("started", now)
     rec.pop("pid", None)
     return _write(folder, rec)
