@@ -7,7 +7,8 @@
     "Yeep Hub 的 LowTempAnalysis 卡片會顯示最近分析的檔、哪種分析、哪幾個 run（畫完圖就更新；只寫在這台電腦）",
     "Yeep Hub 外掛的按鈕可以用 {db}、{folder}、{run} 帶入最近分析的檔名、.db 所在資料夾的名稱和 run（例如一鍵打開那顆樣品的資料夾；只帶名稱，不帶完整路徑）",
     "資料夾多一個 yeep.json：Yeep Hub 可以用「加入既有資料夾」或自動找到 LowTempAnalysis 裝在哪裡",
-    "和 Magic Tool 共用的程式更新到 yeep-core 1.1.1（多一個寫 Yeep Hub 卡片的小模組 hubstatus）"
+    "和 Magic Tool 共用的程式更新到 yeep-core 1.1.1（多一個寫 Yeep Hub 卡片的小模組 hubstatus）",
+    "收更新等 GitHub 測試時：偶爾讀不到不會馬上放棄；GitHub 每小時的查詢次數用完時，會說幾點恢復並等到那時候（以前讀不到 3 次就停）"
   ],
   "history": [
     {

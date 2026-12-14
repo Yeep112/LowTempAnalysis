@@ -3968,7 +3968,32 @@ def main(gui=True, log=print, only=None):
             st = U.wait_for_ci("o/r", "abc1234", log=lambda *a: None, max_wait=0, poll=1,
                                fetch=fake((W, "in_progress", None)), sleep=lambda s: None)
             assert st == "pending", st
-            return "沒過、沒跑完、少了 Windows 或 Mac、讀不到結果都不會發佈"
+            # v2.52.0：偶爾讀不到不會馬上放棄（中間讀到一次就重算）；GitHub 查詢次數用完 → 等到恢復
+            import urllib.error as _ue
+            import email.message as _em
+
+            def limited(url, timeout=10):
+                h = _em.Message()
+                h["X-RateLimit-Remaining"] = "0"
+                h["X-RateLimit-Reset"] = str(int(time.time()) + 120)
+                raise _ue.HTTPError(url, 403, "rate limit", h, None)
+            assert U.ci_report("o/r", "abc1234", fetch=limited)[0] == "ratelimit"
+            seq2 = iter([boom, boom, fake((W, "in_progress", None), (Mc, "queued", None)), boom, boom, limited,
+                         fake((W, *ok), (Mc, *ok))])
+            cur2, slept, said = [next(seq2)], [], []
+
+            def step2(s):
+                slept.append(s)
+                cur2[0] = next(seq2, cur2[0])
+            st = U.wait_for_ci("o/r", "abc1234", log=said.append, max_wait=600, poll=1,
+                               fetch=lambda u, timeout=10: cur2[0](u, timeout), sleep=step2)
+            assert st == "success", st
+            assert any("查詢次數用完" in str(x) for x in said), said
+            assert any(s >= 100 for s in slept), slept                  # 等到恢復（約 2 分鐘）
+            st = U.wait_for_ci("o/r", "abc1234", log=lambda *a: None, max_wait=30, poll=1,
+                               fetch=limited, sleep=lambda s: None)
+            assert st == "ratelimit", st                                 # 等不到恢復：停下來、說幾點再收
+            return "沒過、沒跑完、少了 Windows 或 Mac、讀不到結果都不會發佈；查詢次數用完會等到恢復"
         rep.check("發佈前 GitHub 測試把關", ci_gate)
 
         def sweep_dir():

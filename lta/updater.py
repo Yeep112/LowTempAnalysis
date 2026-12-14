@@ -568,7 +568,26 @@ def ci_status(repo, sha, timeout=8):
 # ---------------------------------------------------------------------------
 CI_PLATFORMS = ("Windows", "Mac")       # 每個平台至少要有一個測試，而且全部通過
 CI_WAIT_S = 20 * 60                     # 測試還在跑時最多等多久
-CI_POLL_S = 20
+CI_POLL_S = 30                          # v2.52.0：20 → 30 秒（沒登入的 GitHub API 一小時只有 60 次，Yeep Hub 也在用）
+CI_MAX_ERRORS = 6                       # 連續讀不到幾次才放棄（中間讀到一次就重算）
+_RATE = {"reset": 0}                    # GitHub 每小時查詢次數用完時，幾點恢復（epoch 秒）
+
+
+def _rate_limited(err):
+    """HTTP 403／429 而且 X-RateLimit-Remaining = 0 → 恢復的時間（epoch 秒）；不是 → None。"""
+    code = getattr(err, "code", None)
+    headers = getattr(err, "headers", None)
+    if code not in (403, 429) or headers is None:
+        return None
+    try:
+        if str(headers.get("X-RateLimit-Remaining", "")) != "0" and code != 429:
+            return None
+        reset = int(headers.get("X-RateLimit-Reset") or 0)
+        if not reset and headers.get("Retry-After"):
+            reset = int(time.time()) + int(headers.get("Retry-After"))
+        return reset or int(time.time()) + 60 * 60
+    except (TypeError, ValueError):
+        return int(time.time()) + 60 * 60
 
 
 def ci_report(repo, sha, timeout=10, fetch=None):
@@ -579,13 +598,18 @@ def ci_report(repo, sha, timeout=10, fetch=None):
       pending  還有測試在跑（或還沒開始）
       failure  有測試沒過
       missing  沒有找到某個平台的測試（例如 CI 沒有被觸發）
+      ratelimit  GitHub 每小時的查詢次數用完了（幾點恢復在 _RATE["reset"]）
       error    連不上 GitHub / 讀不到結果"""
     if not repo or not sha:
         return "error", []
     try:
         raw = (fetch or _get)(f"https://api.github.com/repos/{repo}/commits/{sha}/check-runs?per_page=100", timeout)
         data = json.loads(raw)
-    except Exception:
+    except Exception as e:
+        reset = _rate_limited(e)
+        if reset:
+            _RATE["reset"] = reset
+            return "ratelimit", []
         return "error", []
     jobs = [(r.get("name", "?"), r.get("status", ""), r.get("conclusion")) for r in data.get("check_runs", [])]
     jobs = [j for j in jobs if not (j[1] == "completed" and j[2] == "skipped")]   # 例如只在 main 跑的簽章檢查
@@ -613,11 +637,22 @@ def wait_for_ci(repo, sha, log=print, max_wait=None, poll=None, fetch=None, slee
     log(f"\n--- GitHub 測試（Windows、Mac）：commit {sha[:7]} ---")
     while True:
         state, jobs = ci_report(repo, sha, fetch=fetch)
+        if state == "ratelimit":
+            # 沒登入的程式查 GitHub 一小時只有 60 次（Yeep Hub、各軟體的收更新一起算）：等到恢復再看（v2.52.0）
+            wait = max(5, int(_RATE["reset"] - time.time()) + 5)
+            if time.time() - t0 + wait <= max_wait:
+                log(f"  GitHub 每小時的查詢次數用完了，{time.strftime('%H:%M', time.localtime(_RATE['reset']))} 恢復，"
+                    f"先等 {max(1, wait // 60)} 分鐘…")
+                sleep(wait)
+                continue
+            return state
         if state == "error":
             errors += 1
-            if errors < 3 and time.time() - t0 < max_wait:          # 偶爾連不上：再試幾次
+            if errors < CI_MAX_ERRORS and time.time() - t0 < max_wait:   # 偶爾連不上：再試幾次
                 sleep(poll)
                 continue
+        else:
+            errors = 0
         lines = [_job_line(j) for j in jobs]
         if lines != shown:
             for ln in lines:
@@ -635,13 +670,18 @@ def explain_ci(state, repo, log=print):
     msg = {"failure": "GitHub 上有測試沒有通過",
            "pending": "GitHub 上的測試還沒跑完（等太久了）",
            "missing": "GitHub 上找不到 Windows 或 Mac 的測試結果（測試可能沒有被觸發）",
-           "error": "讀不到 GitHub 上的測試結果（網路或 GitHub 暫時有問題）"}.get(state, f"測試狀態：{state}")
+           "error": "讀不到 GitHub 上的測試結果（網路或 GitHub 暫時有問題）",
+           "ratelimit": "GitHub 每小時的查詢次數用完了（沒登入的程式一小時 60 次，Yeep Hub 和各軟體的收更新一起算）"
+           }.get(state, f"測試狀態：{state}")
     log(f"\n✗ {msg}，所以這次不發佈（每一版都要 Windows、Mac 全部通過才會發佈）。")
     log(f"  細節：{url}")
     if state == "failure":
         log("  → 把這段訊息告訴 Claude，修好推上來後再按一次收更新。")
     elif state in ("pending", "error"):
         log("  → 等幾分鐘再執行一次就好。")
+    elif state == "ratelimit":
+        log(f"  → {time.strftime('%H:%M', time.localtime(_RATE['reset'] or time.time() + 3600))} 以後再收一次就好"
+            "（什麼都沒改，你的資料夾也沒動）。")
     else:
         log("  → 請告訴 Claude「CI 沒有跑」。")
 
