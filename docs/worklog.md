@@ -10,6 +10,8 @@
 
 ## 進行中
 
+- 2026-12-14 12:50 Yeep Hub 那個對話：收更新接上 yeep-core receivemark（資料夾和 Yeep Hub 兩邊收更新互相提醒）＋寫進 CLAUDE.md；併進還沒收的這一版；會改收更新程式、CLAUDE.md、worklog。這段時間請先別改收更新的檔案。
+
 （目前沒有）
 
 ## v2.52.0（推到 pending，等使用者收更新）— yeep.json、Yeep Hub 卡片的即時數據（yeep-core 1.1.1 hubstatus）
