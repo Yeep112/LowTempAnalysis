@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -106,10 +107,20 @@ def is_dev_folder(root=None):
 
 
 def _get(url, timeout=10):
-    req = urllib.request.Request(url, headers={"User-Agent": "LowTempAnalysis-updater",
-                                               "Cache-Control": "no-cache"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read()
+    """api.github.com 借用這台電腦已登入 GitHub 的帳號（v2.52.0，使用者同意；yeep-core ghauth：只放記憶體、
+    只加在 api.github.com）。登入過期（401）就不借用再試一次。"""
+    from .core import ghauth
+    base = {"User-Agent": "LowTempAnalysis-updater", "Cache-Control": "no-cache"}
+    hdr = ghauth.headers(url, base)
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        if e.code != 401 or "Authorization" not in hdr:
+            raise
+        ghauth.forget()
+        with urllib.request.urlopen(urllib.request.Request(url, headers=base), timeout=timeout) as r:
+            return r.read()
 
 
 # ---------------------------------------------------------------------------
@@ -118,11 +129,7 @@ def _get(url, timeout=10):
 def remote_commit(repo, branch="main", timeout=8):
     """GitHub 上最新的 commit → (sha, 第一行說明)；讀不到回傳 (None, "")。"""
     try:
-        req = urllib.request.Request(f"https://api.github.com/repos/{repo}/commits/{branch}",
-                                     headers={"User-Agent": "LowTempAnalysis-updater",
-                                              "Accept": "application/vnd.github+json"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8"))
+        data = json.loads(_get(f"https://api.github.com/repos/{repo}/commits/{branch}", timeout).decode("utf-8"))
         return data.get("sha"), (data.get("commit", {}).get("message", "") or "").strip()
     except Exception:
         return None, ""
@@ -574,7 +581,8 @@ _RATE = {"reset": 0}                    # GitHub 每小時查詢次數用完時�
 
 
 def _rate_limited(err):
-    """HTTP 403／429 而且 X-RateLimit-Remaining = 0 → 恢復的時間（epoch 秒）；不是 → None。"""
+    """HTTP 403／429 而且 X-RateLimit-Remaining = 0 → 恢復的時間（epoch 秒）；不是 → None。
+    （和 yeep-core 的 ghauth.rate_limited 一樣的判斷；這裡留著是因為自我測試直接測它。）"""
     code = getattr(err, "code", None)
     headers = getattr(err, "headers", None)
     if code not in (403, 429) or headers is None:

@@ -29,6 +29,7 @@
   畫完圖後讀回來檢查內容、位置在暫存資料夾裡、拿掉環境變數時不寫。
 - 追加（同一版、還沒收；使用者 11:14 的清單）：context 多 `folder` = .db 所在資料夾的**名稱**（不是完整路徑；字元不在 Yeep Hub 接受的範圍就不放），外掛可以寫 `D:\\Data\\{folder}`。GUI 自我測試多檢查一行。
 - 追加（使用者 11:39 從 Yeep Hub 收 v2.52.0，雲端還在跑，等了 83 秒就「讀不到 GitHub 上的測試結果」停了）：原因多半是沒登入的 GitHub API 一小時只有 60 次，Yeep Hub（每個軟體查 check-runs、compare）和收更新每 20 秒查一次一起用。`updater.wait_for_ci`：連續讀不到 6 次才放棄（中間讀到一次就重算；以前累計 3 次）、每 30 秒查一次（以前 20）；`ci_report` 認得 HTTP 403／429 + `X-RateLimit-Remaining: 0` → `ratelimit`，等到 `X-RateLimit-Reset`（在 20 分鐘內）再查，等不到就說幾點再收（`explain_ci`）。自我測試「發佈前 GitHub 測試把關」多兩段。
+- 追加（使用者 12:03 收 Yeep Hub 也遇到「rate limit exceeded」，同意借用已登入的 GitHub 帳號）：yeep-core 1.2.0 `ghauth` 重新複製（`--modules …,hubstatus,ghauth`）；`updater._get` 對 api.github.com 加 Authorization、401 就不借用再試；`remote_commit` 改用 `_get`。自我測試設 `YEEP_NO_GH_TOKEN=1`（結束還原）、`YEEP_CORE_MODULES` 加 ghauth。`docs/shared-code.md` 加一列（和 Magic Tool 那份一樣）。
 - release.json：v2.52.0（`updater.push_history`）。
 - 測試：本機完整自我測試（含開視窗，Linux + xvfb + Python 3.12）全部通過；雲端四個平台見 Actions。
 - 追加：yeep-core 1.1.1（hubstatus 只補說明的「依賴」，程式沒變）重新複製、shared-code.md 指紋改 `711471654183`；`--only yeep,共用,使用者資料夾` 通過（1.1.0 時已跑過完整自我測試）。

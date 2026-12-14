@@ -1562,7 +1562,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -1606,7 +1606,7 @@ def yeep_core_problems(names=None, root=None):
 
 
 def check_yeep_core():
-    """lta/core 裡從 yeep-core 複製來的六個檔（tmpfiles、testtiming、netstate、sharedqueue、helprefs、hubstatus）：
+    """lta/core 裡從 yeep-core 複製來的七個檔（tmpfiles、testtiming、netstate、sharedqueue、helprefs、hubstatus、ghauth）：
     _yeep_core.json 都有列、指紋都對、docs/shared-code.md 一樣；被直接改 → 失敗（要改先改 yeep-core）。"""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "lta", "core", "_yeep_core.json"), encoding="utf-8") as f:
@@ -3874,6 +3874,8 @@ def main(gui=True, log=print, only=None):
     old_net = os.environ.get("YEEP_NETWORK")
     os.environ["YEEP_NETWORK"] = os.path.join(tmp, "appdata", "Yeep", "network.json")   # 離線模式開關也用假的
     os.environ["LTA_SELFTEST"] = "1"            # 軟體不檢查更新、不跳出詢問視窗（避免測試卡住）
+    old_gh = os.environ.get("YEEP_NO_GH_TOKEN")
+    os.environ["YEEP_NO_GH_TOKEN"] = "1"        # 測試不借用這台電腦的 GitHub 登入（v2.52.0）
     old_hub = os.environ.get("YEEPHUB_STATUS_DIR")
     os.environ["YEEPHUB_STATUS_DIR"] = os.path.join(tmp, "appdata", "Yeep", "status")   # Yeep Hub 卡片的即時數據也寫假的
     if isinstance(only, str):
@@ -4142,6 +4144,10 @@ def main(gui=True, log=print, only=None):
             run_startup(db_path, runs, rep, tmp)
     finally:
         os.environ.pop("LTA_SELFTEST", None)
+        if old_gh is None:
+            os.environ.pop("YEEP_NO_GH_TOKEN", None)
+        else:
+            os.environ["YEEP_NO_GH_TOKEN"] = old_gh
         if old_hub is None:
             os.environ.pop("YEEPHUB_STATUS_DIR", None)
         else:
