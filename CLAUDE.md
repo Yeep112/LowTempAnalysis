@@ -43,6 +43,9 @@
   （Python 用 yeep-core 的 `receivemark`；PowerShell 等照 Yeep Hub `docs/integration.md`「收更新」一節的格式）：另一邊正在收就不開始、說是誰在收，
   開始時印「上次收更新：…」，沒東西可收不蓋掉上一次的紀錄。改收更新程式時這段不能拿掉；叫使用者收之前用 Yeep Hub 的 `tools/check_receive.py` 確認收得了。
 
+- **推 pending 之前跑 `python tools/prepush.py`**（使用者 2026-12-14：收過的版號不要再推）：版本號要比 GitHub 上 main 的新、要接在最新的 pending 和 main 後面；
+  ✗ 就不要推（內容在 yeep-core 的 `prepush`）。
+
 ## 好幾個對話同時更新（2026-12-12 起，所有 Yeep 軟體都一樣）
 
 使用者常同時開好幾個對話改不同的軟體或同一個軟體的不同地方。為了不互相蓋掉：

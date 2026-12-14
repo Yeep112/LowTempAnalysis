@@ -14,6 +14,8 @@
 
 ## v2.52.0（推到 pending，等使用者收更新）— yeep.json、Yeep Hub 卡片的即時數據（yeep-core 1.1.1 hubstatus）
 
+- 16:44 追加：推 pending 之前的檢查 `tools/prepush.py`（yeep-core 1.3.0 `prepush` 重新複製）：版本號要比 main 新（收過的版號不再推）、接在最新的 pending 和 main 後面。CLAUDE.md／AGENTS.md 加一條。只給 Claude 推之前用，不影響軟體本身。
+
 - 13:15 追加：yeep-core 1.3.0 receivemark 多一次性標記（Mac 的 Yeep Hub 用 Terminal 開 .command，環境變數傳不過去；`by_now(folder=)` 讀、`start` 用過就刪），重新複製。
 
 - **收更新兩邊互相提醒**（使用者 12:29、12:35：資料夾收更新保留，以後可能從 Yeep Hub 或各自收，一邊收時互相提醒）：
