@@ -9,7 +9,8 @@
     "資料夾多一個 yeep.json：Yeep Hub 可以用「加入既有資料夾」或自動找到 LowTempAnalysis 裝在哪裡",
     "和 Magic Tool 共用的程式更新到 yeep-core 1.2.0（多了寫 Yeep Hub 卡片的 hubstatus、借用 GitHub 登入的 ghauth）",
     "收更新等 GitHub 測試時：偶爾讀不到不會馬上放棄；GitHub 每小時的查詢次數用完時，會說幾點恢復並等到那時候（以前讀不到 3 次就停）",
-    "收更新查 GitHub 時借用這台電腦 GitHub Desktop／Git 已經登入的帳號（一小時 5000 次，不再受 60 次限制；只放在記憶體、只用在 GitHub）"
+    "收更新查 GitHub 時借用這台電腦 GitHub Desktop／Git 已經登入的帳號（一小時 5000 次，不再受 60 次限制；只放在記憶體、只用在 GitHub）",
+    "收更新（開發者用）：在資料夾雙擊收更新.bat 和從 Yeep Hub 收互相提醒——一邊正在收另一邊不會同時開始；開始時會說上次是誰、幾點收了哪一版、有沒有發佈"
   ],
   "history": [
     {

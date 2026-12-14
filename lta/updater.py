@@ -698,8 +698,32 @@ def receive(log=print, ask=input, root=None, test=True):
     """收更新：把 Claude 推到 pending 分支的更新收下來 → 自我測試 → 簽章 → 發佈到 main。
 
     · 不會動到你資料夾裡還沒發佈的修改（有的話會先停下來請你處理）
-    · 測試沒過就還原，main 不會變"""
+    · 測試沒過就還原，main 不會變
+    · 可以在資料夾雙擊「收更新.bat」，也可以從 Yeep Hub 收（同一個 bat，Yeep Hub 多設 YEEP_RECEIVE_BY=yeephub）；
+      兩邊用 .git/yeep-receive.json 互相提醒（yeep-core receivemark）：另一邊正在收就不開始，收完記下誰收了哪一版"""
     root = root or TOOL_ROOT
+    from .core import receivemark as RM
+    prev = None
+    if os.path.isdir(os.path.join(root, ".git")):
+        try:
+            prev = RM.start(root)
+        except RM.Busy as e:
+            log(str(e))
+            return False
+        if prev and prev.get("state") == "done":
+            log(f"（上次收更新：{RM.describe(prev)}）")
+    out = {}
+    try:
+        return _receive(log, ask, root, test, out)
+    finally:
+        if out.get("version"):
+            RM.finish(root, "published" if out.get("published") else "not_published", out["version"],
+                      out.get("note", ""))
+        else:
+            RM.cancel(root, prev)                     # 沒有東西可收：不蓋掉上一次的紀錄
+
+
+def _receive(log, ask, root, test, out):
     if not os.path.isdir(os.path.join(root, ".git")):
         log("這個資料夾不是用 GitHub Desktop 複製（Clone）下來的，沒辦法收更新。請照「發佈與更新.md」設定。")
         return False
@@ -754,6 +778,7 @@ def receive(log=print, ask=input, root=None, test=True):
     except (ValueError, RuntimeError):
         prel = {}
     log(f"\n待發佈：v{prel.get('version', '?')}（目前 v{rel.get('version', '?')}），{n} 個修改")
+    out["version"] = prel.get("version", "?")
     for note in prel.get("notes", []):
         log(f"  · {note}")
     sha = run("rev-parse", f"origin/{pend}", quiet=True).stdout.strip()
@@ -811,6 +836,7 @@ def receive(log=print, ask=input, root=None, test=True):
         log(f"\n上傳到 GitHub 失敗：{e}")
         log("→ 已經收好、測試、簽章完成。打開 GitHub Desktop 按「Push origin」就完成。")
         return False
+    out["published"] = True
     log(f"\n✓ 已發佈 v{rel.get('version')} 到 GitHub（{rel.get('repo')}），同事幾分鐘內會收到更新提示。")
     return True
 

@@ -1,0 +1,207 @@
+"""收更新的「正在收」和「上次收」紀錄（yeep-core 1.3.0；使用者 2026-12-14）。
+
+收更新有兩種收法，以後都可能用：在軟體的開發資料夾雙擊收更新 bat，或從 Yeep Hub 按「收更新」（Yeep Hub 在新視窗跑同一個 bat，
+另外設環境變數 YEEP_RECEIVE_BY=yeephub）。兩邊互相提醒靠開發資料夾裡的一個檔：
+
+    <開發資料夾>/.git/yeep-receive.json     （放在 .git 裡：git 不追蹤、reset／clean 也不會刪；沒有 .git 資料夾時放在資料夾本身）
+
+    {"state": "running" | "done", "by": "yeephub" | "folder", "pid": 1234, "version": "0.64.0",
+     "started": 1765690000, "finished": 1765690300, "result": "published" | "not_published" | "busy", "note": "…"}
+
+用法（收更新程式）：
+
+    from yeep_core import receivemark as RM
+    try:
+        prev = RM.start(root, version)          # 別人正在收 → RM.Busy（訊息可以直接印給使用者）
+    except RM.Busy as e:
+        print(e); return 1
+    if prev: print("上次收更新：" + RM.describe(prev))
+    ok = False
+    try:
+        ... 收更新 ...
+        ok = True
+    finally:
+        RM.finish(root, "published" if ok else "not_published", version, note)
+    # 沒有東西可收（沒有 pending、main 已經是這一版）→ RM.cancel(root, prev)：不蓋掉上一次的紀錄
+
+Yeep Hub：`busy(folder)` 決定收更新按鈕能不能按；`read(folder)` 的 finished 比上次看過的新 → 卡片和動態島說「剛在資料夾收了 …」。
+- 「正在收」只有在那個程式還活著（pid）而且開始不到 STALE_S 才算數；視窗被關掉、當掉留下來的不擋人（describe 會說沒有正常結束）。
+- 所有錯誤都吞掉（寫不了紀錄不能讓收更新失敗）：start 只會丟 Busy。
+- 依賴：只用標準函式庫（json、os、sys、time；Windows 用 ctypes 看 pid 還在不在）。
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+
+FILE = "yeep-receive.json"
+STALE_S = 3 * 3600            # 收更新最多等雲端一兩個小時；超過三小時的「正在收」一定是沒有正常結束
+WHO = {"yeephub": "Yeep Hub", "folder": "資料夾的收更新"}
+RESULT = {"published": "已發佈", "not_published": "沒有發佈", "busy": "另一邊正在收，沒有開始"}
+
+
+class Busy(Exception):
+    """另一邊正在收同一個軟體。str(e) 是給使用者看的一句話；e.record 是對方的紀錄。"""
+
+    def __init__(self, record):
+        self.record = record
+        super().__init__(f"{WHO.get(record.get('by'), '另一個視窗')}正在收這個軟體的更新"
+                         f"（{_hm(record.get('started'))} 開始）：等它跑完再收，不要同時收。")
+
+
+def by_now(environ=None):
+    """這次是誰在收：Yeep Hub 跑的（環境變數 YEEP_RECEIVE_BY=yeephub）或資料夾直接雙擊的。"""
+    env = os.environ if environ is None else environ
+    return "yeephub" if str(env.get("YEEP_RECEIVE_BY", "")).strip().lower() == "yeephub" else "folder"
+
+
+def path(folder):
+    git = os.path.join(folder, ".git")
+    return os.path.join(git, FILE) if os.path.isdir(git) else os.path.join(folder, "." + FILE)
+
+
+def read(folder):
+    """紀錄（dict）或 None。"""
+    try:
+        p = path(folder)
+        with open(p, encoding="utf-8") as f:
+            rec = json.load(f)
+        return rec if isinstance(rec, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def pid_alive(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            k = ctypes.windll.kernel32
+            h = k.OpenProcess(0x1000, False, pid)          # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            try:
+                code = ctypes.c_ulong()
+                return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
+            finally:
+                k.CloseHandle(h)
+        except Exception:  # noqa: BLE001
+            return True                                    # 查不了：當它還在（寧可多等，不要兩邊同時收）
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def busy(folder, now=None, alive=pid_alive):
+    """正在收（而且是真的還在跑）→ 紀錄；沒有 → None。"""
+    rec = read(folder)
+    if not rec or rec.get("state") != "running":
+        return None
+    now = time.time() if now is None else now
+    try:
+        fresh = now - float(rec.get("started") or 0) < STALE_S
+    except (TypeError, ValueError):
+        fresh = False
+    return rec if fresh and alive(rec.get("pid")) else None
+
+
+def _write(folder, rec):
+    p = path(folder)
+    tmp = p + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False)
+        os.replace(tmp, p)
+        return True
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def start(folder, version="", by=None, pid=None, now=None, alive=pid_alive):
+    """開始收：別人正在收 → 丟 Busy；不然寫「正在收」，回傳上一次的紀錄（給使用者看「上次是誰收的」）。"""
+    other = busy(folder, now=now, alive=alive)
+    if other and int(other.get("pid") or 0) != int(pid or os.getpid()):
+        raise Busy(other)
+    prev = read(folder)
+    now = time.time() if now is None else now
+    _write(folder, {"state": "running", "by": by or by_now(), "pid": int(pid or os.getpid()),
+                    "version": str(version or ""), "started": now, "previous": _brief(prev)})
+    return prev
+
+
+def finish(folder, result, version="", note="", now=None):
+    """收完（不論成功與否都要呼叫）：寫「上次收」。result：published／not_published。"""
+    rec = read(folder) or {}
+    now = time.time() if now is None else now
+    rec.update({"state": "done", "finished": now, "result": result or "not_published",
+                "version": str(version or rec.get("version") or ""), "note": str(note or "")[:300]})
+    rec.setdefault("by", by_now())
+    rec.setdefault("started", now)
+    rec.pop("pid", None)
+    return _write(folder, rec)
+
+
+def cancel(folder, prev):
+    """這次其實沒有東西可收（沒有 pending、已經發佈過）：把紀錄放回開始前的樣子，不蓋掉上一次真正的收更新。"""
+    if prev:
+        return _write(folder, prev)
+    try:
+        os.remove(path(folder))
+        return True
+    except OSError:
+        return False
+
+
+def _brief(rec):
+    if not rec:
+        return None
+    return {k: rec.get(k) for k in ("state", "by", "version", "started", "finished", "result")}
+
+
+def _hm(t, now=None):
+    try:
+        t = float(t)
+    except (TypeError, ValueError):
+        return "?"
+    now = time.time() if now is None else now
+    lt, ln = time.localtime(t), time.localtime(now)
+    if lt[:3] == ln[:3]:
+        return time.strftime("%H:%M", lt)
+    return time.strftime("%m/%d %H:%M", lt)
+
+
+def describe(rec, now=None, alive=pid_alive):
+    """一句話：「12:40 從 Yeep Hub 收了 v0.64.0（已發佈）」／「資料夾的收更新正在收 v0.64.0（12:40 開始）」。"""
+    if not rec:
+        return ""
+    who = WHO.get(rec.get("by"), "某個視窗")
+    ver = f" v{rec['version']}" if rec.get("version") else ""
+    if rec.get("state") == "running":
+        try:
+            fresh = (time.time() if now is None else now) - float(rec.get("started") or 0) < STALE_S
+        except (TypeError, ValueError):
+            fresh = False
+        if fresh and alive(rec.get("pid")):
+            return f"{who}正在收{ver}（{_hm(rec.get('started'), now)} 開始）"
+        return f"{_hm(rec.get('started'), now)} 從{who}收{ver}，沒有正常結束（視窗被關掉或當掉）"
+    res = RESULT.get(rec.get("result"), rec.get("result") or "")
+    return f"{_hm(rec.get('finished'), now)} 從{who}收了{ver}" + (f"（{res}）" if res else "")

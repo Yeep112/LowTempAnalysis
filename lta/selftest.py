@@ -1562,7 +1562,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -1955,10 +1955,30 @@ def check_offline():
             assert U.receive(log=logs.append, root=r0) is False
             assert any("現在離線" in x and "連上網路再收" in x for x in logs), logs
             assert os.listdir(r0) == [".git"]
+            assert os.listdir(os.path.join(r0, ".git")) == []           # 沒東西可收：不留紀錄
+            # 兩邊收更新互相提醒（yeep-core receivemark）：Yeep Hub（或另一個視窗）正在收 → 不開始、對方的紀錄不動
+            import subprocess as _sp
+            from .core import receivemark as RM
+            other = _sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            try:
+                RM.start(r0, "9.9.9", by="yeephub", pid=other.pid)
+                logs.clear()
+                assert U.receive(log=logs.append, root=r0) is False
+                assert any("Yeep Hub正在收" in x and "不要同時收" in x for x in logs), logs
+                assert RM.read(r0)["pid"] == other.pid
+            finally:
+                other.kill()
+                other.wait()
+            RM.finish(r0, "published", "9.9.9")                          # 對方收完了：這邊開始時說一聲
+            logs.clear()
+            assert U.receive(log=logs.append, root=r0) is False         # （還是離線，停在網路那一步）
+            assert any("上次收更新：" in x and "從Yeep Hub收了 v9.9.9（已發佈）" in x for x in logs), logs
+            assert RM.read(r0)["version"] == "9.9.9"                     # 沒東西可收：不蓋掉
         finally:
             NS.probe = keep_probe
             TMP.remove(r0)
-    return "斷網、逾時、被拒絕 → 離線；HTTP 403、格式錯 → 不是離線；網路探測、離線模式開關、收更新先看網路、共用程式碼紀錄都正常"
+    return ("斷網、逾時、被拒絕 → 離線；HTTP 403、格式錯 → 不是離線；網路探測、離線模式開關、收更新先看網路、"
+            "兩邊收更新互相提醒、共用程式碼紀錄都正常")
 
 
 def check_sharedqueue():

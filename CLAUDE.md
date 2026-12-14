@@ -37,6 +37,12 @@
   網路判斷和「離線模式」開關是和 Magic Tool 共用的 `lta/core/netstate.py`（同一台電腦共用 `%LOCALAPPDATA%\Yeep\network.json`）；
   離線模式打開時，只有使用者自己按的動作（收更新、立即檢查更新、立刻同步）才連網。狀態列右下角常駐網路狀態（`app.net_lab`）。
 
+- **收更新兩種收法都要能用，而且互相提醒**（使用者 2026-12-14）：以後可能從 Yeep Hub 收（卡片的「收更新」、「一個一個收」），也可能在這個資料夾雙擊收更新 bat。
+  Yeep Hub 跑的就是同一個 bat（不帶參數，只多一個環境變數 `YEEP_RECEIVE_BY=yeephub`），所以 bat 不能變成要 Yeep Hub 才跑得了。
+  收更新程式開始時寫「正在收」、結束時寫「誰收了哪一版、有沒有發佈」到開發資料夾的 `.git/yeep-receive.json`
+  （Python 用 yeep-core 的 `receivemark`；PowerShell 等照 Yeep Hub `docs/integration.md`「收更新」一節的格式）：另一邊正在收就不開始、說是誰在收，
+  開始時印「上次收更新：…」，沒東西可收不蓋掉上一次的紀錄。改收更新程式時這段不能拿掉；叫使用者收之前用 Yeep Hub 的 `tools/check_receive.py` 確認收得了。
+
 ## 好幾個對話同時更新（2026-12-12 起，所有 Yeep 軟體都一樣）
 
 使用者常同時開好幾個對話改不同的軟體或同一個軟體的不同地方。為了不互相蓋掉：
