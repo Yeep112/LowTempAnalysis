@@ -1994,6 +1994,11 @@ def check_offline():
         finally:
             NS.probe = keep_probe
             TMP.remove(r0)
+    # v2.53.0：Yeep Hub 已經問過（YEEP_RECEIVE_CONFIRMED=1）才不再問「收下並發佈？」；AI 叫的、資料夾雙擊的照舊問
+    from . import updater as U2
+    assert U2.confirmed_in_hub({"YEEP_RECEIVE_BY": "yeephub", "YEEP_RECEIVE_CONFIRMED": "1"})
+    assert not U2.confirmed_in_hub({"YEEP_RECEIVE_BY": "yeephub"})
+    assert not U2.confirmed_in_hub({"YEEP_RECEIVE_CONFIRMED": "1"}) and not U2.confirmed_in_hub({})
     # v2.53.0：加進 Claude Desktop 的設定（yeep-core mcpconfig）：只動自己那一項、其他設定原封不動、寫完再讀確認
     from .ai import mcp_server as MS
     d2 = TMP.mkdtemp(prefix="lta_claudecfg_")

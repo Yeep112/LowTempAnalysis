@@ -5,7 +5,8 @@
   "date": "2026-12-14",
   "notes": [
     "AI 連線：「加到 Claude Desktop」前先看 Claude Desktop 是不是開著（開著的時候它會把設定存回去、蓋掉剛加的），寫完再讀一次確認；Microsoft Store 版的 Claude Desktop 設定位置也找得到",
-    "收更新會把最後幾行留給 Yeep Hub：在資料夾雙擊收的那次沒發佈，Yeep Hub 卡片、通知和 AI 也看得到原因"
+    "收更新會把最後幾行留給 Yeep Hub：在資料夾雙擊收的那次沒發佈，Yeep Hub 卡片、通知和 AI 也看得到原因",
+    "收更新（開發者用）：從 Yeep Hub 收時（Yeep Hub 已經問過你）不再問「收下並發佈？」，Yeep Hub 可以在背景收；直接在資料夾雙擊照舊會問"
   ],
   "history": [
     {

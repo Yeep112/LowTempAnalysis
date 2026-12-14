@@ -694,6 +694,14 @@ def explain_ci(state, repo, log=print):
         log("  → 請告訴 Claude「CI 沒有跑」。")
 
 
+def confirmed_in_hub(environ=None):
+    """Yeep Hub 按「收更新」前已經問過你（不是 AI 叫的）：YEEP_RECEIVE_BY=yeephub 而且 YEEP_RECEIVE_CONFIRMED=1（v2.53.0）。
+    這時不再問「收下並發佈？」，Yeep Hub 才能在背景收；直接在資料夾雙擊沒有這個變數，照舊會問。"""
+    env = os.environ if environ is None else environ
+    return (str(env.get("YEEP_RECEIVE_BY", "")).strip().lower() == "yeephub"
+            and str(env.get("YEEP_RECEIVE_CONFIRMED", "")).strip() == "1")
+
+
 def receive(log=print, ask=input, root=None, test=True):
     """收更新：把 Claude 推到 pending 分支的更新收下來 → 自我測試 → 簽章 → 發佈到 main。
 
@@ -713,6 +721,13 @@ def receive(log=print, ask=input, root=None, test=True):
         if prev and prev.get("state") == "done":
             log(f"（上次收更新：{RM.describe(prev)}）")
     out = {}
+    real_ask = ask
+
+    def ask(q):                   # 在背景收（Yeep Hub，沒有人可以回答）讀到檔尾 → 當成直接按 Enter／空白，不要整個當掉
+        try:
+            return real_ask(q)
+        except EOFError:
+            return ""
     seen = []           # 印出來的最後幾行（v2.53.0，yeep-core 1.5.0）：在資料夾雙擊收的那次沒發佈，Yeep Hub 卡片和 AI 也看得到原因
 
     def tee(*parts, **kw):
@@ -793,7 +808,9 @@ def _receive(log, ask, root, test, out):
         explain_ci(ci, rel.get("repo", ""), log)
         return False
     log("  ✓ Windows、Mac 全部通過")
-    if (ask("\n收下並發佈？（直接 Enter = 是，輸入 n = 取消）：") or "").strip().lower() in ("n", "no"):
+    if confirmed_in_hub():
+        log("（已經在 Yeep Hub 確認過要收，這裡不再問）")
+    elif (ask("\n收下並發佈？（直接 Enter = 是，輸入 n = 取消）：") or "").strip().lower() in ("n", "no"):
         log("已取消。")
         return False
     old = run("rev-parse", "HEAD", quiet=True).stdout.strip()

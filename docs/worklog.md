@@ -20,7 +20,9 @@
 - `lta/ai/mcp_server.py`：`desktop_config_path`／`add_to_desktop_config` 改用 `mcpconfig`（只動自己那一項、留 .bak、寫完再讀確認、Store 版位置），多 `desktop_has_us`。
 - `lta/gui/ai_ui.py` `_add_desktop`：先 `claude_running()`，Claude Desktop 開著就請你先完全結束（它開著會把設定存回去、蓋掉剛加的；2026-12-14 Yeep Hub 就是這樣）。
 - `lta/updater.receive`：印出來的最後幾行存進 `.git/yeep-receive.json`（`RM.finish(tail=)`）。Yeep Hub v0.11.0 起在卡片、通知、AI 說原因。
-- 注意：Yeep Hub v0.12.0 起收更新預設在背景跑，但 LowTempAnalysis 的收更新會問「收下並發佈？」，所以 Yeep Hub 照舊開視窗（Yeep Hub 的 apps.json `receive_asks`）。
+- 22:16 追加（Yeep Hub 清單第 2 項）：`updater.confirmed_in_hub()`——`YEEP_RECEIVE_BY=yeephub` 而且 `YEEP_RECEIVE_CONFIRMED=1`（Yeep Hub 按「收更新」前問過你，不是 AI 叫的）
+  就不再問「收下並發佈？」，Yeep Hub 可以在背景收（Yeep Hub 看到 `lta/updater.py` 裡有 `YEEP_RECEIVE_CONFIRMED` 才在背景收，所以舊版的收更新照舊開視窗）。
+  直接在資料夾雙擊照舊問。`receive` 的 `ask` 讀到檔尾（背景沒有人回答）當成空白：「強制上傳？」那一題空白＝取消。
 - 自我測試：網路那一項多「收更新留下最後幾行」「加進 Claude Desktop 不動別的設定」。
 
 ## v2.52.0（已發佈）— yeep.json、Yeep Hub 卡片的即時數據（yeep-core 1.1.1 hubstatus）
