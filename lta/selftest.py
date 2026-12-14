@@ -1562,7 +1562,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -1974,11 +1974,50 @@ def check_offline():
             assert U.receive(log=logs.append, root=r0) is False         # （還是離線，停在網路那一步）
             assert any("上次收更新：" in x and "從Yeep Hub收了 v9.9.9（已發佈）" in x for x in logs), logs
             assert RM.read(r0)["version"] == "9.9.9"                     # 沒東西可收：不蓋掉
+            # v2.53.0：收完把印出來的最後幾行存進紀錄（在資料夾雙擊收的那次沒發佈，Yeep Hub 卡片和 AI 也看得到原因）
+            keep_recv = U._receive
+
+            def fake_receive(log, ask, root, test, out):
+                log("--- 上傳前自我測試 ---")
+                log("⚠ 自我測試沒有通過，所以沒有發佈。")
+                out["version"] = "9.9.10"
+                return False
+            U._receive = fake_receive
+            try:
+                logs.clear()
+                assert U.receive(log=logs.append, root=r0) is False
+            finally:
+                U._receive = keep_recv
+            rec = RM.read(r0)
+            assert rec["result"] == "not_published" and rec["version"] == "9.9.10", rec
+            assert "自我測試沒有通過" in "\n".join(rec.get("tail") or []), rec
         finally:
             NS.probe = keep_probe
             TMP.remove(r0)
+    # v2.53.0：加進 Claude Desktop 的設定（yeep-core mcpconfig）：只動自己那一項、其他設定原封不動、寫完再讀確認
+    from .ai import mcp_server as MS
+    d2 = TMP.mkdtemp(prefix="lta_claudecfg_")
+    old_env = os.environ.get("YEEP_CLAUDE_CONFIG")
+    cfg = os.path.join(d2, "claude_desktop_config.json")
+    os.environ["YEEP_CLAUDE_CONFIG"] = cfg
+    try:
+        with open(cfg, "w", encoding="utf-8") as f:
+            json.dump({"mcpServers": {"yeep-hub": {"command": "py"}}, "preferences": {"sidebarMode": "chat"}}, f)
+        assert not MS.desktop_has_us()
+        assert MS.add_to_desktop_config() == cfg
+        assert MS.desktop_has_us()
+        with open(cfg, encoding="utf-8") as f:
+            data = json.load(f)
+        assert data["preferences"] == {"sidebarMode": "chat"} and "yeep-hub" in data["mcpServers"], data
+        assert os.path.isfile(cfg + ".bak")
+    finally:
+        if old_env is None:
+            os.environ.pop("YEEP_CLAUDE_CONFIG", None)
+        else:
+            os.environ["YEEP_CLAUDE_CONFIG"] = old_env
+        TMP.remove(d2)
     return ("斷網、逾時、被拒絕 → 離線；HTTP 403、格式錯 → 不是離線；網路探測、離線模式開關、收更新先看網路、"
-            "兩邊收更新互相提醒、共用程式碼紀錄都正常")
+            "兩邊收更新互相提醒、收更新留下最後幾行、加進 Claude Desktop 不動別的設定、共用程式碼紀錄都正常")
 
 
 def check_sharedqueue():

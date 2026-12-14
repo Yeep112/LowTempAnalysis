@@ -204,13 +204,23 @@ class AIPanel:
         except tk.TclError:
             pass
 
-    def _add_desktop(self):
+    def _add_desktop(self, running=None):
         from ..ai import mcp_server as MS
+        from ..core import mcpconfig as MC
         path = MS.desktop_config_path()
-        if not messagebox.askyesno("加到 Claude Desktop",
-                                   f"要在 Claude Desktop 的設定檔加上這個軟體嗎？\n\n{path}\n\n"
-                                   "原本的設定會保留，舊檔另存成 .bak。加完請把 Claude Desktop 完全關掉（含工作列圖示）再打開。",
-                                   parent=self.win):
+        # v2.53.0：Claude Desktop 開著的時候會把整份設定存回去、蓋掉剛加的（2026-12-14 Yeep Hub 就是這樣）→ 先請你結束它
+        running = MC.claude_running() if running is None else running
+        if running:
+            if not messagebox.askokcancel("加到 Claude Desktop",
+                                          "Claude Desktop 現在開著。它開著的時候會把設定存回去，剛加進去的會被蓋掉。\n\n"
+                                          "請先完全結束 Claude Desktop：\n" + MC.quit_hint() +
+                                          "\n\n結束之後按「確定」；開著的其實是 Claude Code（終端機）的話，也可以直接按「確定」。",
+                                          parent=self.win):
+                return
+        elif not messagebox.askyesno("加到 Claude Desktop",
+                                     f"要在 Claude Desktop 的設定檔加上這個軟體嗎？\n\n{path}\n\n"
+                                     "原本的設定會保留，舊檔另存成 .bak。加完再打開 Claude Desktop。",
+                                     parent=self.win):
             return
         try:
             p = MS.add_to_desktop_config()
@@ -218,7 +228,7 @@ class AIPanel:
             messagebox.showerror("加到 Claude Desktop", f"沒辦法寫入設定檔：{e}\n\n可以改用「複製設定 JSON」手動貼上。",
                                  parent=self.win)
             return
-        self.app.status(f"已加到 Claude Desktop 設定：{p}（重新打開 Claude Desktop 生效）", "ok")
+        self.app.status(f"已加到 Claude Desktop 設定，也再讀了一次確認在裡面 ✓：{p}（打開 Claude Desktop 生效）", "ok")
         if self.app._ai is None and messagebox.askyesno("AI 連線", "AI 連線目前是關的，要現在開啟嗎？", parent=self.win):
             self._start()
             return

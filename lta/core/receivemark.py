@@ -29,10 +29,14 @@ Yeep Hub：`busy(folder)` 決定收更新按鈕能不能按；`read(folder)` 的
   （`.git/yeep-receive-by-hub`），收更新 `start` 時讀到（三分鐘內）就記成 yeephub、並把標記刪掉。Windows 一樣會留，不衝突。
 - 「正在收」只有在那個程式還活著（pid）而且開始不到 STALE_S 才算數；視窗被關掉、當掉留下來的不擋人（describe 會說沒有正常結束）。
 - 所有錯誤都吞掉（寫不了紀錄不能讓收更新失敗）：start 只會丟 Busy。
-- 依賴：只用標準函式庫（json、os、sys、time；Windows 用 ctypes 看 pid 還在不在）。
+- 1.5.0：`finish(..., tail=)` 存收更新視窗最後幾行（`tail` 欄位，最多 TAIL_LINES 行），Yeep Hub 看得到「在資料夾雙擊收的那次為什麼沒發佈」。
+  收更新程式用 `with RM.Capture() as cap:` 把印出來的字同時留一份（原本的輸出照舊），結束時 `RM.finish(..., tail=cap.lines())`。
+  只留自己 print 的字；子程式直接寫到主控台的（例如另外開的 pytest）抓不到，所以結尾的結論要自己 print 一行。
+- 依賴：只用標準函式庫（collections、json、os、sys、time；Windows 用 ctypes 看 pid 還在不在）。
 """
 from __future__ import annotations
 
+import collections
 import json
 import os
 import sys
@@ -44,6 +48,67 @@ HUB_MARK_MAX_S = 180          # Yeep Hub 留的「這次是我叫的」標記：
 STALE_S = 3 * 3600            # 收更新最多等雲端一兩個小時；超過三小時的「正在收」一定是沒有正常結束
 WHO = {"yeephub": "Yeep Hub", "folder": "資料夾的收更新"}
 RESULT = {"published": "已發佈", "not_published": "沒有發佈", "busy": "另一邊正在收，沒有開始"}
+TAIL_LINES = 30
+TAIL_CHARS = 300
+
+
+def clean_tail(lines, n=TAIL_LINES):
+    """最後 n 行（去掉結尾空行、每行最多 TAIL_CHARS 字）。"""
+    out = [str(x).rstrip()[:TAIL_CHARS] for x in (lines or [])]
+    while out and not out[-1]:
+        out.pop()
+    return out[-n:]
+
+
+class _Tee:
+    """寫到原本的輸出，同時留一份最後幾行。其他屬性（encoding、fileno…）都照原本的。"""
+
+    def __init__(self, orig, sink):
+        self._orig, self._sink = orig, sink
+
+    def write(self, text):
+        try:
+            self._sink(text)
+        except Exception:  # noqa: BLE001 — 留紀錄出錯不能讓收更新失敗
+            pass
+        return self._orig.write(text) if self._orig is not None else len(text)
+
+    def flush(self):
+        if self._orig is not None:
+            self._orig.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._orig, name)
+
+
+class Capture:
+    """`with Capture() as cap:` 期間 print 的字照常印，另外留最後幾行；`cap.lines()` 拿回來給 finish(tail=)。"""
+
+    def __init__(self, keep=200):
+        self._buf = collections.deque(maxlen=keep)
+        self._part = ""
+        self._saved = None
+
+    def _sink(self, text):
+        text = self._part + str(text)
+        parts = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        self._part = parts.pop()
+        self._buf.extend(parts)
+
+    def __enter__(self):
+        self._saved = (sys.stdout, sys.stderr)
+        sys.stdout = _Tee(sys.stdout, self._sink)
+        sys.stderr = _Tee(sys.stderr, self._sink)
+        return self
+
+    def __exit__(self, *exc):
+        if self._saved is not None:
+            sys.stdout, sys.stderr = self._saved
+            self._saved = None
+        return False
+
+    def lines(self, n=TAIL_LINES):
+        return clean_tail(list(self._buf) + ([self._part] if self._part else []), n)
 
 
 class Busy(Exception):
@@ -187,12 +252,17 @@ def start(folder, version="", by=None, pid=None, now=None, alive=pid_alive):
     return prev
 
 
-def finish(folder, result, version="", note="", now=None):
-    """收完（不論成功與否都要呼叫）：寫「上次收」。result：published／not_published。"""
+def finish(folder, result, version="", note="", now=None, tail=None):
+    """收完（不論成功與否都要呼叫）：寫「上次收」。result：published／not_published。
+    tail：收更新視窗最後幾行（1.5.0；Capture().lines()），沒發佈時 Yeep Hub 拿來說原因。"""
     rec = read(folder) or {}
     now = time.time() if now is None else now
     rec.update({"state": "done", "finished": now, "result": result or "not_published",
                 "version": str(version or rec.get("version") or ""), "note": str(note or "")[:300]})
+    if tail is not None:
+        rec["tail"] = clean_tail(tail)
+    else:
+        rec.pop("tail", None)
     rec.setdefault("by", "folder")
     rec.setdefault("started", now)
     rec.pop("pid", None)

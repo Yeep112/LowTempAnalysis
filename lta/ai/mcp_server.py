@@ -131,12 +131,9 @@ def server_command():
 
 
 def desktop_config_path():
-    import os
-    if sys.platform.startswith("win"):
-        return os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Claude", "claude_desktop_config.json")
-    if sys.platform == "darwin":
-        return os.path.expanduser("~/Library/Application Support/Claude/claude_desktop_config.json")
-    return os.path.expanduser("~/.config/Claude/claude_desktop_config.json")
+    """Claude Desktop 主要的設定檔（v2.53.0 起由 yeep-core mcpconfig 找；Microsoft Store 版的位置也找）。"""
+    from ..core import mcpconfig as MC
+    return MC.config_path()
 
 
 def desktop_entry():
@@ -145,24 +142,19 @@ def desktop_entry():
 
 
 def add_to_desktop_config():
-    """把這個 MCP 伺服器加進 Claude Desktop 的設定檔（保留其他設定；先備份）。回傳設定檔路徑。"""
-    import os
-    import shutil
+    """把這個 MCP 伺服器加進 Claude Desktop 的設定檔（v2.53.0 起 yeep-core mcpconfig：只動自己那一項、留 .bak、
+    寫完再讀一次確認，沒寫進去會丟錯）。回傳設定檔路徑。Claude Desktop 開著會把設定存回去、蓋掉剛加的：
+    先確認它關著是畫面（ai_ui）的事。"""
+    from ..core import mcpconfig as MC
     from . import SERVER_NAME
-    path = desktop_config_path()
-    cfg = {}
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            text = f.read().strip()
-        cfg = json.loads(text) if text else {}
-        shutil.copy2(path, path + ".bak")
-    cfg.setdefault("mcpServers", {})[SERVER_NAME] = desktop_entry()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
-    return path
+    return MC.add_server(SERVER_NAME, desktop_entry())[0]
+
+
+def desktop_has_us():
+    """Claude Desktop 的設定裡還有沒有這個軟體。"""
+    from ..core import mcpconfig as MC
+    from . import SERVER_NAME
+    return MC.has_server(SERVER_NAME)
 
 
 def claude_code_command():

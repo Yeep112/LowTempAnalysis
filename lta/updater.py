@@ -713,12 +713,18 @@ def receive(log=print, ask=input, root=None, test=True):
         if prev and prev.get("state") == "done":
             log(f"（上次收更新：{RM.describe(prev)}）")
     out = {}
+    seen = []           # 印出來的最後幾行（v2.53.0，yeep-core 1.5.0）：在資料夾雙擊收的那次沒發佈，Yeep Hub 卡片和 AI 也看得到原因
+
+    def tee(*parts, **kw):
+        seen.append(" ".join(str(x) for x in parts))
+        del seen[:-200]
+        return log(*parts, **kw)
     try:
-        return _receive(log, ask, root, test, out)
+        return _receive(tee, ask, root, test, out)
     finally:
         if out.get("version"):
             RM.finish(root, "published" if out.get("published") else "not_published", out["version"],
-                      out.get("note", ""))
+                      out.get("note", ""), tail=RM.clean_tail([ln for x in seen for ln in x.splitlines()]))
         else:
             RM.cancel(root, prev)                     # 沒有東西可收：不蓋掉上一次的紀錄
 

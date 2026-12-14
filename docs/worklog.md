@@ -12,7 +12,18 @@
 
 （目前沒有）
 
-## v2.52.0（推到 pending，等使用者收更新）— yeep.json、Yeep Hub 卡片的即時數據（yeep-core 1.1.1 hubstatus）
+## v2.53.0（2026-12-14，推到 pending）— 加進 Claude Desktop 前先檢查、收更新留下最後幾行（yeep-core 1.5.0）
+
+使用者 20:45 貼回 Yeep Hub 的改進清單第 3、4 項（這兩項在 LowTempAnalysis 的部分）。
+
+- `lta/core` 重新複製 yeep-core 1.5.0，`--modules` 多 `mcpconfig`（`selftest.YEEP_CORE_MODULES`、CLAUDE.md／AGENTS.md、`docs/shared-code.md` 跟著改；shared-code.md 和 Magic Tool 一起改）。
+- `lta/ai/mcp_server.py`：`desktop_config_path`／`add_to_desktop_config` 改用 `mcpconfig`（只動自己那一項、留 .bak、寫完再讀確認、Store 版位置），多 `desktop_has_us`。
+- `lta/gui/ai_ui.py` `_add_desktop`：先 `claude_running()`，Claude Desktop 開著就請你先完全結束（它開著會把設定存回去、蓋掉剛加的；2026-12-14 Yeep Hub 就是這樣）。
+- `lta/updater.receive`：印出來的最後幾行存進 `.git/yeep-receive.json`（`RM.finish(tail=)`）。Yeep Hub v0.11.0 起在卡片、通知、AI 說原因。
+- 注意：Yeep Hub v0.12.0 起收更新預設在背景跑，但 LowTempAnalysis 的收更新會問「收下並發佈？」，所以 Yeep Hub 照舊開視窗（Yeep Hub 的 apps.json `receive_asks`）。
+- 自我測試：網路那一項多「收更新留下最後幾行」「加進 Claude Desktop 不動別的設定」。
+
+## v2.52.0（已發佈）— yeep.json、Yeep Hub 卡片的即時數據（yeep-core 1.1.1 hubstatus）
 
 - 16:44 追加：推 pending 之前的檢查 `tools/prepush.py`（yeep-core 1.3.0 `prepush` 重新複製）：版本號要比 main 新（收過的版號不再推）、接在最新的 pending 和 main 後面。CLAUDE.md／AGENTS.md 加一條。只給 Claude 推之前用，不影響軟體本身。
 
