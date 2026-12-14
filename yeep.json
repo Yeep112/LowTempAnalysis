@@ -1,0 +1,17 @@
+{
+  "yeep": 1,
+  "id": "lowtempanalysis",
+  "name": "LowTempAnalysis",
+  "tagline": "低溫量測（qcodes .db）的 1D／2D 分析",
+  "color": "#2563eb",
+  "group": "lab",
+  "repo": "Yeep112/LowTempAnalysis",
+  "launch": [
+    "run_analysis.bat",
+    "LowTempAnalysis.pyw"
+  ],
+  "version": {
+    "file": "release.json",
+    "json": "version"
+  }
+}

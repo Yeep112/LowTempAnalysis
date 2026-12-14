@@ -7803,6 +7803,28 @@ class App:
         self._set_busy(None)
         self._show(job["a"], job["items"], params, t0=job["t0"])
 
+    def _hub_status(self, a, items):
+        """Yeep Hub 卡片的即時數據（yeep-core 的 hubstatus）：最近分析的檔、哪種分析、哪幾個 run。
+        context 的 db（檔名不含副檔名）、run 給 Yeep Hub 外掛的按鈕用（例如 {db}）。自我測試沒指定位置時不寫；任何錯誤都不影響畫圖。"""
+        if os.environ.get("LTA_SELFTEST") and not os.environ.get("YEEPHUB_STATUS_DIR"):
+            return None
+        try:
+            from ..core import hubstatus
+            name = os.path.basename(getattr(self.db, "path", "") or "")
+            ids = ", ".join(str(it.run_id) for it in items[:6]) + ("…" if len(items) > 6 else "")
+            title = a.title(self.probe)
+            ctx = {"run": items[0].run_id} if items else {}
+            stem = os.path.splitext(name)[0]
+            if stem and re.match(r"^[A-Za-z0-9_. -]{1,80}$", stem):     # Yeep Hub 只接受這些字元
+                ctx["db"] = stem
+            return hubstatus.write(
+                "lowtempanalysis",
+                [("最近分析", name or "—"), ("分析", f"{self.category} {title}"), ("run", ids or "—")],
+                line=f"最近一次分析：{name}（{self.category} {title}，run {ids}）{time.strftime('%m/%d %H:%M')}",
+                context=ctx)
+        except Exception:
+            return None
+
     def _on_compute_error(self, gen, err, tb):
         job = self._compute_job
         if job is None or gen != job["gen"]:
@@ -8717,6 +8739,7 @@ class App:
             tip = self._take_hint_pending()
             self.status(f"完成：{a.title(self.probe)}，{len(items)} 筆，{time.time() - t0:.2f} s"
                         + (f"　{tip}" if tip else ""), "ok")
+            self._hub_status(a, items)
         except MemoryError:
             self.fig.clear()
             self._memory_error("畫圖")

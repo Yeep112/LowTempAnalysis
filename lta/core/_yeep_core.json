@@ -1,9 +1,10 @@
 {
   "package": "yeep-core",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "source": "https://github.com/Yeep112/yeep-core",
   "files": {
     "helprefs.py": "f90342463219",
+    "hubstatus.py": "0d8c18d84435",
     "netstate.py": "850db0a98372",
     "sharedqueue.py": "7aa1eca41645",
     "testtiming.py": "e7e0027b8918",

@@ -10,7 +10,7 @@
 
 1. 下面表格裡的模組，**不要在軟體裡直接改**：先到 `Yeep112/yeep-core` 改、發新版本號（見那個 repo 的 `CLAUDE.md`），
    再用 yeep-core 的 `python tools/vendor.py <位置>` 重新複製到兩個軟體（Magic Tool：`magic/yeep_core`；
-   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs`）。
+   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus`）。
 2. 改了之後，**兩個 repo 的 `docs/worklog.md` 都要記一筆**（就算另一邊這次沒跟上，也要記「yeep-core X 改了 ○○，這邊還沒跟上 / 不受影響」），
    並更新這份表格的「最近一次改」和指紋，兩個 repo 的這份檔案一起改。
 3. 指紋 = 檔案內容（換行統一成 `\n`）的 SHA-256 前 12 碼（和 `yeep_core.vendor.fingerprint` 一樣）。
@@ -27,8 +27,9 @@
 | `netstate.py` | yeep-core 1.0.0 `yeep_core/netstate.py`（Magic Tool `magic/yeep_core/` 是複製） | 網路狀態：`is_offline_error`（分辨沒網路和真的壞了）、`probe`（HEAD GitHub）、`OFFLINE_MSG`；離線模式開關 `offline_mode` / `set_offline_mode`（同一台電腦共用 `%LOCALAPPDATA%\Yeep\network.json`）、`state_text`（狀態列那一句） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/netstate.py`（原本 v2.47.0 自己寫的，搬到 Magic Tool 當正本） | 2026-12-11 新增（Magic Tool v0.63.0、LowTempAnalysis v2.49.0） | `850db0a98372` |
 | `sharedqueue.py` | yeep-core 1.0.0 `yeep_core/sharedqueue.py`（Magic Tool `magic/yeep_core/` 是複製） | 待同步摘要：每個軟體把還沒送出去的寫一份小摘要到 `%LOCALAPPDATA%\Yeep\queues\<軟體>.json`（只有種類、時間、一句說明），別的軟體讀得到（任何一個軟體都看得到全部待送的）；`stale` / `remind_due`（排超過 7 天提醒一次，同一批只提醒一次）、`recovered_text`（「已連線，補送 N 筆」） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/sharedqueue.py`（它的自我測試也比對指紋） | 2026-12-12 新增（Magic Tool v0.63.0、LowTempAnalysis v2.50.0） | `7aa1eca41645` |
 | `helprefs.py` | yeep-core 1.0.0 `yeep_core/helprefs.py`（Magic Tool `magic/yeep_core/` 是複製） | 說明對照介面：原始碼裡「⚙ 設定 → 分頁 →「選項」」這種說明，自我測試打開設定視窗比對分頁、選項真的存在（介面改了說明沒跟著改 → 測試失敗） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/helprefs.py` | 2026-12-12 新增（Magic Tool v0.63.0、LowTempAnalysis v2.50.0） | `f90342463219` |
+| `hubstatus.py` | yeep-core 1.1.0 `yeep_core/hubstatus.py`（Magic Tool `magic/yeep_core/` 是複製） | 寫給 Yeep Hub 卡片的即時數據 `%LOCALAPPDATA%\Yeep\status\<軟體>.json`（items、line、context；`YEEPHUB_STATUS_DIR` 改位置；錯誤一律吞掉） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/hubstatus.py`（最近分析的檔）；Magic Tool：樣品數、最近一次蝕刻速率 | 2026-12-14 yeep-core 1.1.0 新增（Magic Tool v0.65.0、LowTempAnalysis v2.52.0） | `0d8c18d84435` |
 
-其他 yeep_core 模組（settings、identity、journal…）也都在 yeep-core，Magic Tool 整包複製；LowTempAnalysis 目前只複製上面五個（numbering 還沒用）。說明：yeep-core 的 `yeep_core/README.md`、Magic Tool 的 `docs/core-modules.md`。
+其他 yeep_core 模組（settings、identity、journal…）也都在 yeep-core，Magic Tool 整包複製；LowTempAnalysis 目前只複製上面六個（numbering 還沒用）。說明：yeep-core 的 `yeep_core/README.md`、Magic Tool 的 `docs/core-modules.md`。
 
 ## 兩邊各自寫、但格式要一樣的
 
@@ -43,6 +44,9 @@
 | 軟體互相呼叫 `yeep://<軟體>/<動作>?參數`、共用路由表 `%LOCALAPPDATA%\Yeep\handlers.json` | （還沒做） | `lta/core/yeepurl.py` | LowTempAnalysis `docs/data-format.md` |
 
 ## 紀錄（新的寫在最上面）
+
+- 2026-12-14：yeep-core 1.1.0 新增 `hubstatus.py`（寫給 Yeep Hub 卡片的即時數據，格式見 Yeep112/YeepHub 的 `docs/integration.md`）。
+  Magic Tool 整包重新複製（樣品數、最近一次蝕刻速率），LowTempAnalysis `--modules` 加 hubstatus（最近分析的檔）。兩個 repo 的 worklog 都記了一筆。
 
 - 2026-12-12：整合第 2 階段——共用程式的正本搬到獨立 repo `Yeep112/yeep-core` 1.0.0（從 Magic Tool v0.63.0 的 `magic/yeep_core/` 原封不動抽出，指紋都沒變）。
   Magic Tool v0.64.0 的 `magic/yeep_core/` 換成 vendor 複製的整包（多了 `vendor.py`、`_yeep_core.json`）；LowTempAnalysis v2.51.0 的 `lta/core/` 五個共用模組

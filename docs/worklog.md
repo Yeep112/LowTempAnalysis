@@ -12,6 +12,24 @@
 
 （目前沒有）
 
+## v2.52.0（推到 pending，等使用者收更新）— yeep.json、Yeep Hub 卡片的即時數據（yeep-core 1.1.0 hubstatus）
+
+接在 main 的 048816d（v2.51.0 簽章）後面；pending 比 main 舊、沒有未發佈的工作。`claim/v2.51.0` 是舊的（v2.51.0 已發佈），請使用者在 GitHub 的 Branches 頁刪。
+這版沒推 `claim/v2.52.0`：Claude 的環境刪不了 GitHub 上的分支，推了會留一個要使用者手動刪的；同一個對話一次只做一個軟體。
+
+- 使用者 2026-12-14：每個 Yeep 軟體放一份 `yeep.json`，並寫即時數據給 Yeep Hub 的卡片（LowTempAnalysis：最近分析的檔）。格式見 YeepHub 的 `docs/integration.md`。
+- `yeep.json`（新，repo 最上層）：YeepHub 的 `tools/make_yeep_json.py lowtempanalysis` 產生；git 追蹤 → 自動進簽章 manifest、裝好的資料夾也有。
+- **共用程式**：yeep-core 1.1.0 新增 `hubstatus.py`；`python <yeep-core>/tools/vendor.py lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus`
+  重新複製（其他五個指紋沒變）。`selftest.YEEP_CORE_MODULES` 加 hubstatus；`check_user_paths` 的 allowed 加 hubstatus.py（它寫的是共用的 `%LOCALAPPDATA%\Yeep\status`，跟 netstate 一樣）。
+  `docs/shared-code.md` 加一列、改「六個」、紀錄一筆（**和 Magic Tool 那份一起改**；Magic Tool v0.65.0 同一個對話接著做）。
+- `lta/gui/app.py`：`_hub_status(a, items)`，在 `_show` 畫完（狀態列「完成：…」之後）呼叫：items = 最近分析（檔名）、分析（1D／2D + 分析名稱）、run；
+  line = 一行摘要加時間；context = `run`、`db`（檔名不含副檔名，只在字元是 Yeep Hub 接受的那些時才放）給 Yeep Hub 外掛的 `{db}`、`{run}` 用。
+  `LTA_SELFTEST` 而且沒設 `YEEPHUB_STATUS_DIR` 時不寫（screenshot、perf 也設 LTA_SELFTEST）；任何錯誤都不影響畫圖。
+- `selftest.main`：`YEEPHUB_STATUS_DIR` 指到這次測試的暫存資料夾，結束還原。GUI 自我測試新段落 `_lap("Yeep Hub 卡片的即時數據")`：
+  畫完圖後讀回來檢查內容、位置在暫存資料夾裡、拿掉環境變數時不寫。
+- release.json：v2.52.0（`updater.push_history`）。
+- 測試：本機完整自我測試（含開視窗，Linux + xvfb + Python 3.12）全部通過；雲端四個平台見 Actions。
+
 ## v2.51.0（推到 pending，等使用者收更新）
 
 接在 main 的 4171025（v2.50.0 簽章）後面；pending（3f6caaa）比 main 舊、已經收過，沒有未發佈的工作。

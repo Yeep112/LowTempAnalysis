@@ -1562,7 +1562,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -1606,7 +1606,7 @@ def yeep_core_problems(names=None, root=None):
 
 
 def check_yeep_core():
-    """lta/core 裡從 yeep-core 複製來的五個檔（tmpfiles、testtiming、netstate、sharedqueue、helprefs）：
+    """lta/core 裡從 yeep-core 複製來的六個檔（tmpfiles、testtiming、netstate、sharedqueue、helprefs、hubstatus）：
     _yeep_core.json 都有列、指紋都對、docs/shared-code.md 一樣；被直接改 → 失敗（要改先改 yeep-core）。"""
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "lta", "core", "_yeep_core.json"), encoding="utf-8") as f:
@@ -1721,7 +1721,7 @@ def check_user_paths():
     # 程式裡其他地方不能自己算使用者資料夾（以前 Mac 就是這樣分散到三個地方）
     here = os.path.dirname(os.path.abspath(__file__))
     allowed = {"paths.py", "selftest.py", "perf.py", "screenshot.py", "netstate.py", "identity.py", "sharedqueue.py",
-               "tmpfiles.py", "signing.py"}
+               "tmpfiles.py", "signing.py", "hubstatus.py"}
     bad = []
     for dp, dn, fn in os.walk(here):
         dn[:] = [x for x in dn if x != "__pycache__"]
@@ -2694,6 +2694,22 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app.status_var.set("")
                     done.append(a.name)
             app.undo(); app.redo()
+            _lap("Yeep Hub 卡片的即時數據")
+            # 畫完圖寫了 Yeep Hub 卡片的即時數據（測試寫在暫存的 YEEPHUB_STATUS_DIR，不動到真的 Yeep Hub）
+            from .core import hubstatus as _HS
+            _hs_dir = os.environ.get("YEEPHUB_STATUS_DIR", "")
+            assert _hs_dir and (not out or os.path.realpath(_hs_dir).startswith(os.path.realpath(out))), _hs_dir
+            _hs = _HS.read("lowtempanalysis")
+            assert _hs and _hs["items"][0]["label"] == "最近分析", _hs
+            assert _hs["items"][0]["value"] == os.path.basename(app.db.path)[:24] or _hs["items"][0]["value"].endswith("…"), _hs
+            assert _hs["items"][1]["value"].startswith(("1D", "2D")), _hs
+            assert str(app.last_items[0].run_id) in _hs["items"][2]["value"], _hs
+            assert _hs["context"]["run"] == str(app.last_items[0].run_id), _hs
+            _keep_hs = os.environ.pop("YEEPHUB_STATUS_DIR")
+            try:
+                assert app._hub_status(app.analyses[app.category][0], app.last_items) is None, "自我測試沒指定位置時不能寫"
+            finally:
+                os.environ["YEEPHUB_STATUS_DIR"] = _keep_hs
             _lap("多張圖")
             # 多張圖：摺疊一張（其他放大）、存圖只存選的那張（標題可以拿掉）
             import tempfile as _tf
@@ -3855,6 +3871,8 @@ def main(gui=True, log=print, only=None):
     old_net = os.environ.get("YEEP_NETWORK")
     os.environ["YEEP_NETWORK"] = os.path.join(tmp, "appdata", "Yeep", "network.json")   # 離線模式開關也用假的
     os.environ["LTA_SELFTEST"] = "1"            # 軟體不檢查更新、不跳出詢問視窗（避免測試卡住）
+    old_hub = os.environ.get("YEEPHUB_STATUS_DIR")
+    os.environ["YEEPHUB_STATUS_DIR"] = os.path.join(tmp, "appdata", "Yeep", "status")   # Yeep Hub 卡片的即時數據也寫假的
     if isinstance(only, str):
         only = only.split(",")
     rep = Report(log, only=only)
@@ -4096,6 +4114,10 @@ def main(gui=True, log=print, only=None):
             run_startup(db_path, runs, rep, tmp)
     finally:
         os.environ.pop("LTA_SELFTEST", None)
+        if old_hub is None:
+            os.environ.pop("YEEPHUB_STATUS_DIR", None)
+        else:
+            os.environ["YEEPHUB_STATUS_DIR"] = old_hub
         if old_local is None:
             os.environ.pop("LOCALAPPDATA", None)
         else:
