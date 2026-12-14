@@ -12,6 +12,15 @@
 
 （目前沒有）
 
+
+## v2.53.1（2026-12-15，Yeep Hub 對話）— 用完的 claim 分支由 GitHub Actions 自動刪｜狀態：已推 pending
+
+使用者 00:10「除了 Tallomi 都加上去吧」：Claude 在雲端刪不了分支（代理擋，HTTP 403），`claim/` 分支一直留著要使用者手動刪。只加 CI，軟體本身沒有改。
+
+- `.github/workflows/claim-cleanup.yml`、`.github/claim_cleanup.py`（各 Yeep repo 同一份，測試在 Yeep Hub 的 `tests/test_claim_cleanup.py`）：每次推 pending／發佈到 main 時，
+  從 commit 第一行找出最大的版本號，`claim/<版本>` ≤ 它的刪掉，比較大的（別的對話正在做的）留著；只碰 `claim/x.y.z`，`claude/*`、main、pending 都不動。
+- CLAUDE.md／AGENTS.md 的多對話規則改成「推上 pending 之後由 Actions 自動刪」。release.json 2.53.1。
+
 ## v2.53.0（2026-12-14，推到 pending）— 加進 Claude Desktop 前先檢查、收更新留下最後幾行（yeep-core 1.5.0）
 
 使用者 20:45 貼回 Yeep Hub 的改進清單第 3、4 項（這兩項在 LowTempAnalysis 的部分）。

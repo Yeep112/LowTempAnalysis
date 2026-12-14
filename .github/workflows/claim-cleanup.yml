@@ -1,0 +1,23 @@
+# 清掉用完的 claim 分支（多對話規則：claim/<版本> 推上 pending 之後就用完了）。
+# Claude 在雲端刪不了分支，所以由這裡在每次推 pending、發佈到 main 時自動刪；只刪版本號已經在 pending／main 上的，
+# 別的對話正在做的（版本號比較大）留著。邏輯在 .github/claim_cleanup.py，各 Yeep repo 放同一份。
+name: 清掉用完的 claim 分支
+on:
+  push:
+    branches: [pending, main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: claim-cleanup
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: 刪掉用完的 claim 分支
+        run: python3 .github/claim_cleanup.py
