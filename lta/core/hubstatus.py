@@ -15,6 +15,7 @@
   跟 Yeep Hub 讀的時候的限制一樣。tone：good、warn、bad、info。
 - 先寫暫存檔再換名（Yeep Hub 不會讀到寫一半的）。`write` 任何錯誤都吞掉回傳 None：給卡片看的東西不能讓軟體本身壞掉。
 - 卡片在別人看得到的螢幕上：金額、樣品名這類要不要寫，由軟體自己決定（例如設定裡的開關）。
+- 依賴：只用標準函式庫（json、os、re、sys、time）；不 import yeep_core 的其他模組，單獨複製也能用。
 """
 from __future__ import annotations
 
