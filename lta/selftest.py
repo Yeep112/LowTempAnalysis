@@ -2705,6 +2705,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _hs["items"][1]["value"].startswith(("1D", "2D")), _hs
             assert str(app.last_items[0].run_id) in _hs["items"][2]["value"], _hs
             assert _hs["context"]["run"] == str(app.last_items[0].run_id), _hs
+            _fd = os.path.basename(os.path.dirname(app.db.path))
+            if re.match(r"^[A-Za-z0-9_. -]{1,80}$", _fd):
+                assert _hs["context"].get("folder") == _fd, _hs                 # {folder}：只有資料夾名稱
             _keep_hs = os.environ.pop("YEEPHUB_STATUS_DIR")
             try:
                 assert app._hub_status(app.analyses[app.category][0], app.last_items) is None, "自我測試沒指定位置時不能寫"

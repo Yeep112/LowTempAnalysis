@@ -27,6 +27,7 @@
   `LTA_SELFTEST` 而且沒設 `YEEPHUB_STATUS_DIR` 時不寫（screenshot、perf 也設 LTA_SELFTEST）；任何錯誤都不影響畫圖。
 - `selftest.main`：`YEEPHUB_STATUS_DIR` 指到這次測試的暫存資料夾，結束還原。GUI 自我測試新段落 `_lap("Yeep Hub 卡片的即時數據")`：
   畫完圖後讀回來檢查內容、位置在暫存資料夾裡、拿掉環境變數時不寫。
+- 追加（同一版、還沒收；使用者 11:14 的清單）：context 多 `folder` = .db 所在資料夾的**名稱**（不是完整路徑；字元不在 Yeep Hub 接受的範圍就不放），外掛可以寫 `D:\\Data\\{folder}`。GUI 自我測試多檢查一行。
 - release.json：v2.52.0（`updater.push_history`）。
 - 測試：本機完整自我測試（含開視窗，Linux + xvfb + Python 3.12）全部通過；雲端四個平台見 Actions。
 - 追加：yeep-core 1.1.1（hubstatus 只補說明的「依賴」，程式沒變）重新複製、shared-code.md 指紋改 `711471654183`；`--only yeep,共用,使用者資料夾` 通過（1.1.0 時已跑過完整自我測試）。

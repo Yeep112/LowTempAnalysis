@@ -7805,7 +7805,8 @@ class App:
 
     def _hub_status(self, a, items):
         """Yeep Hub 卡片的即時數據（yeep-core 的 hubstatus）：最近分析的檔、哪種分析、哪幾個 run。
-        context 的 db（檔名不含副檔名）、run 給 Yeep Hub 外掛的按鈕用（例如 {db}）。自我測試沒指定位置時不寫；任何錯誤都不影響畫圖。"""
+        context 的 db（檔名不含副檔名）、folder（.db 所在資料夾的名稱，只有名稱、不是完整路徑）、run
+        給 Yeep Hub 外掛的按鈕用（例如 D:\\Data\\{folder}）。自我測試沒指定位置時不寫；任何錯誤都不影響畫圖。"""
         if os.environ.get("LTA_SELFTEST") and not os.environ.get("YEEPHUB_STATUS_DIR"):
             return None
         try:
@@ -7815,8 +7816,12 @@ class App:
             title = a.title(self.probe)
             ctx = {"run": items[0].run_id} if items else {}
             stem = os.path.splitext(name)[0]
-            if stem and re.match(r"^[A-Za-z0-9_. -]{1,80}$", stem):     # Yeep Hub 只接受這些字元
+            safe = re.compile(r"^[A-Za-z0-9_. -]{1,80}$")                 # Yeep Hub 只接受這些字元（不能有 / \ ..）
+            if stem and safe.match(stem):
                 ctx["db"] = stem
+            folder = os.path.basename(os.path.dirname(getattr(self.db, "path", "") or ""))
+            if folder and safe.match(folder) and ".." not in folder:      # .db 所在的資料夾名稱（不是完整路徑）
+                ctx["folder"] = folder
             return hubstatus.write(
                 "lowtempanalysis",
                 [("最近分析", name or "—"), ("分析", f"{self.category} {title}"), ("run", ids or "—")],
