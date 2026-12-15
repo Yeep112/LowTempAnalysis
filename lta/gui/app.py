@@ -1186,6 +1186,19 @@ class App:
     def _label_value(text):
         return "" if text.strip() == "-" else text
 
+    def _guard_mathtext(self, fig):
+        """數學式（$...$）寫錯的標籤、標題、圖例：先當一般文字顯示，狀態列說哪裡要改（不再整張圖畫不出來）。"""
+        from ..core import mathsafe as MS
+        bad = MS.sanitize(fig)
+        if bad:                                  # 等「完成：…」那一行之後再說（不然馬上被蓋掉）
+            msg = f"⚠ 這個數學式看不懂，先照原樣顯示：{bad[0][:40]}　→ 到「✎ 標題、軸標籤與範圍」改（{MS.HINT}）"
+            self._mathtext_warn = msg
+            try:
+                self.root.after(1, lambda: self.status(msg, "warn"))
+            except Exception:
+                self.status(msg, "warn")
+        return bad
+
     # ---------------------------------------------------------------- 座標範圍（通用：每個功能、每張子圖各自記住）
     @staticmethod
     def _parse_lim(pair):
@@ -1692,10 +1705,21 @@ class App:
 
     def edit_labels(self):
         """✎ 修改圖的標題與軸標籤（依資料庫、分析各自記住；空白 = 自動，「-」= 不顯示）。"""
+        a = self.current[self.category]
         if self.result is None:
+            ov = self.labels.get(a.name) or {}
+            if any(ov.get(k) for k in ("axes", "suptitle", "legend_names")):   # 可能就是存的標籤讓圖畫不出來：給一條路救回來
+                if messagebox.askyesno("標題、軸標籤與範圍",
+                                       f"這張圖現在畫不出來，所以打不開這個視窗。\n\n要把「{a.name}」存的標題、軸標籤、範圍、"
+                                       "圖例名稱都恢復自動，再畫一次嗎？（只改這個分析，其他分析不動）", parent=self.root):
+                    for k in ("axes", "suptitle", "legend_names"):
+                        ov.pop(k, None)
+                    self._save_per_run()
+                    self.plot()
+                    self.status(f"「{a.name}」的標題、軸標籤、範圍已恢復自動", "ok")
+                return
             self.status("先畫出圖，再修改標題與軸標籤", "warn")
             return
-        a = self.current[self.category]
         ov = self.labels.setdefault(a.name, {})
         win = tk.Toplevel(self.root)
         win.title(f"標題、軸標籤與範圍 — {a.name}")
@@ -1765,6 +1789,19 @@ class App:
         body.columnconfigure(1, weight=1)
 
         def apply(close=False):
+            from ..core import mathsafe as MS
+            bad = [v_.get().strip() for v_ in [sup_var] + [x for x in entries.values() if not isinstance(x, tuple)]
+                   if not MS.ok(v_.get().strip())]
+            if bad:                                          # 數學式寫錯：不存，說哪裡要改（存了會整張圖畫不出來）
+                try:
+                    err_lab.configure(text=f"⚠ 這個看不懂：{bad[0][:50]}\n{MS.HINT}")
+                except tk.TclError:
+                    pass
+                return False
+            try:
+                err_lab.configure(text="")
+            except tk.TclError:
+                pass
             if bool(auto_var.get()) != bool(self.gui_settings.get("auto_title", True)):
                 self.gui_settings["auto_title"] = bool(auto_var.get())
                 ST.save_settings(self.gui_settings)
@@ -1783,6 +1820,7 @@ class App:
             if close:
                 win.destroy()
             self.plot()
+            return True
 
         def reset():
             sup_var.set(self.auto_title())
@@ -1792,6 +1830,8 @@ class App:
             apply()
         bf = tk.Frame(dlg, bg=T.CARD)
         bf.pack(fill="x", padx=12, pady=10)
+        err_lab = tk.Label(dlg, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), anchor="w", justify="left")
+        err_lab.pack(fill="x", padx=12, before=bf)
         ttk.Button(bf, text="完成", style="Accent.TButton", command=lambda: apply(True)).pack(side="right")
         ttk.Button(bf, text="套用", style="Ghost.TButton", command=apply).pack(side="right", padx=6)
         ttk.Button(bf, text="全部恢復自動", style="Ghost.TButton", command=reset).pack(side="left")
@@ -1813,6 +1853,7 @@ class App:
                    command=lambda: (win.destroy(), self.edit_gate_roles())).pack(side="left", padx=6)
         _sf.fit()
         win._title_var, win._auto_var, win._apply = sup_var, auto_var, apply      # （自我測試用）
+        win._entries, win._err = entries, err_lab
         return win
 
     # ---------------------------------------------------------------- 圖例：點一下隱藏 / 顯示，拖曳移動
@@ -2290,6 +2331,7 @@ class App:
     def _draw_now(self):
         """畫圖到畫面上，而且只畫一次：先把圖的大小對齊畫布（不等 0.15 秒的延遲），畫完取消已經排隊的重畫。"""
         c = self.canvas
+        self._guard_mathtext(c.figure)
         w = c.get_tk_widget()
         job = getattr(c, "_resize_job", None)
         if job is not None:
@@ -6709,8 +6751,15 @@ class App:
         tk.Label(win, text="可以用 $...$ 寫數學式，例如 $V_g$ = 10 V；空白 + 確定 = 恢復自動",
                  bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w", padx=12, pady=(4, 0))
 
+        lerr = tk.Label(win, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), justify="left", anchor="w")
+        lerr.pack(fill="x", padx=12)
+
         def ok(e=None, value=None):
+            from ..core import mathsafe as MS
             v = var.get().strip() if value is None else value
+            if not MS.ok(v):                     # 數學式寫錯：不存，說怎麼改
+                lerr.configure(text=f"⚠ 這個數學式看不懂。{MS.HINT}")
+                return "break"
             if scope.get() == "run" and rid is not None:
                 if v:
                     self.run_labels[rid] = v
@@ -6789,8 +6838,15 @@ class App:
                     d.pop(key, None)
             self._save_per_run()
 
+        err = tk.Label(win, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), justify="left", anchor="w")
+        err.pack(fill="x", padx=12)
+
         def ok(e=None):
+            from ..core import mathsafe as MS
             v = var.get().strip()
+            if not MS.ok(v):                     # 數學式寫錯：不存（存了這個分析每一筆都畫不出來），說怎麼改
+                err.configure(text=f"⚠ 這個數學式看不懂。{MS.HINT}")
+                return "break"
             store(v)
             win.destroy()
             if v:
@@ -6829,7 +6885,7 @@ class App:
             pass
         ent.focus_set()
         ent.select_range(0, "end")
-        win._ok, win._var, win._auto = ok, var, auto
+        win._ok, win._var, win._auto, win._err = ok, var, auto, err
         self._rename_win = win
         return win
 

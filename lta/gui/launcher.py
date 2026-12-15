@@ -195,11 +195,34 @@ def _open_request(db_path, argv):
                             problem=info["problem"]), False
 
 
+def _startup_failed(tb):
+    """還沒有視窗就出錯：寫進 error.log，再用 Windows 原生訊息框說（pythonw 沒有黑色視窗，不說就會安靜消失）。"""
+    try:
+        print(tb, file=sys.stderr)
+    except Exception:
+        pass
+    log = ""
+    try:
+        log = os.path.join(log_dir(), "error.log")
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} 啟動前\n{tb}")
+    except Exception:
+        pass
+    last = tb.strip().splitlines()[-1] if tb.strip() else "?"
+    fatal(f"啟動失敗：\n\n{last}\n\n詳細記錄：{log}\n\n可以改用程式資料夾裡的 run_analysis.bat 開啟。")
+
+
 def main(db_path=None, argv=None):
-    db_path, open_req, handed_off = _open_request(db_path, argv)
+    # 一定先做：pythonw、工作列釘選的圖示、直接雙擊 LowTempAnalysis.pyw 都沒經過 run_analysis.bat，
+    # 要先補上 Anaconda 的 DLL 路徑，才能載入 sqlite3 這些（2026-12-15：順序反了，釘選圖示開不起來、什麼都沒顯示）
+    setup_environment()
+    try:
+        db_path, open_req, handed_off = _open_request(db_path, argv)
+    except Exception:
+        _startup_failed(traceback.format_exc())
+        return 1
     if handed_off:
         return 0
-    setup_environment()
     try:
         import tkinter as tk
     except Exception as e:

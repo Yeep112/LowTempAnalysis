@@ -13,6 +13,23 @@
 （目前沒有）
 
 
+## v2.55.1（2026-12-15，量測電腦開不起來）— 啟動順序、數學式寫錯不再整個出錯｜狀態：已推 pending
+
+使用者 13:54：量測電腦（`D:\LowTempAnalysis-main`，Anaconda3 Python 3.9，用自動更新收到 v2.55.0）X 標籤在「改標籤名稱」打成
+`V$_\mathrm BG}$ (V)`（少一個 {）→ 這個分析每一筆都「發生錯誤」；之後用工作列釘選的圖示開，完全開不起來（工作管理員也沒有）。
+`crash.log` 最後的「啟動」停在 13:32；用 cmd 跑 `python -m lta app` 看到 `ImportError: DLL load failed while importing _sqlite3`。
+
+- **啟動順序**（`lta/gui/launcher.py` `main`）：以前先 `_open_request`（import `core/openrun` → `sqlite3`）才 `setup_environment()`（補 Anaconda 的
+  `Library\bin` 等 DLL 路徑）。用 `run_analysis.bat` 開時 bat 已經設好 PATH 所以沒事；釘選圖示（RelaunchCommand = pythonw LowTempAnalysis.pyw）、
+  直接雙擊 `.pyw` 沒經過 bat → sqlite3 載入失敗 → pythonw 安靜結束。現在 `setup_environment()` 一定最先做；`_open_request` 出錯用 `_startup_failed`
+  寫 `error.log`（「啟動前」）＋ Windows 訊息框。`check_mathsafe` 檢查 main 裡的順序。
+- **數學式寫錯**（`lta/core/mathsafe.py`，新）：`ok`（用 `cbook.is_math_text` 判斷是不是數學式，再用 `MathTextParser` 試；有快取）、`plain`（$ → \$）、
+  `sanitize(fig)`（整張圖的 Text 都檢查，看不懂的換成一般文字）。`app._draw_now` 先 `_guard_mathtext`，換掉的在狀態列提醒（`after(1)`，等「完成：」之後）。
+  「改標籤名稱」（`_rename_label`）、「改圖例名稱」、「標題、軸標籤與範圍」（`edit_labels.apply` 回傳 False）寫錯不存，紅字說怎麼改。
+- **圖畫不出來時**：「✎ 標題、軸標籤與範圍」以前只在狀態列說「先畫出圖」（看起來沒反應）；現在這個分析有存標題/標籤/範圍就問要不要全部恢復自動再畫。
+- 自我測試：`check_mathsafe`、GUI `_lap("標籤數學式寫錯")`。
+- 給量測電腦的暫時解法（已告訴使用者）：用 `run_analysis.bat` 開；`<db 資料夾>\01 Figure\gui\per_run_settings.json` 把 `mathrm BG}` 換成 `mathrm{BG}`。
+
 ## v2.55.0（2026-12-15，Yeep Hub 對話）— 跟著 Yeep Hub 的外觀、把樣品傳給 Magic Tool｜狀態：已推 pending
 
 使用者 10:49 貼回改進清單（第 3、4 項）。2.54.0 還沒收，接在它後面（說明搬到 history）。同一批：yeep-core 1.7.0、Yeep Hub v0.18.0、Magic Tool v0.65.0。

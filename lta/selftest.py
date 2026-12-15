@@ -2116,6 +2116,36 @@ def check_offline():
             "軟體之間的訊息（帶資料打開、新版發佈、把樣品傳給 Magic Tool、跟著 Yeep Hub 的外觀）都正常")
 
 
+def check_mathsafe():
+    """標籤的數學式寫錯不能讓圖畫不出來（2026-12-15 量測電腦：X 標籤變成 V$_\\mathrm BG}$ 後每一筆都「發生錯誤」）；
+    啟動時先補 DLL 路徑才載入 sqlite3（工作列釘選圖示、.pyw 沒經過 run_analysis.bat → 安靜關掉）。"""
+    import matplotlib
+    matplotlib.use("Agg")
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .core import mathsafe as MS
+    good, bad, bad2 = "V$_\\mathrm{BG}$ (V)", "V$_\\mathrm BG}$ (V)", "SynthTitle $x_{1$"
+    assert MS.ok(good) and MS.ok("I (µA)") and MS.ok("100% 的 $5") and not MS.ok(bad) and not MS.ok(bad2)
+    fig = Figure()
+    ax = fig.add_subplot(111)
+    ax.plot([0, 1], [0, 1], label="$dV/dI$")
+    ax.set_xlabel(bad)
+    ax.set_title(bad2)
+    ax.legend()
+    assert sorted(MS.sanitize(fig)) == sorted([bad, bad2])
+    FigureCanvasAgg(fig).draw()                            # 換成一般文字後畫得出來
+    assert ax.get_xlabel() == MS.plain(bad) and "\\$" in ax.get_xlabel()
+    assert ax.get_legend().get_texts()[0].get_text() == "$dV/dI$", "看得懂的不動"
+    assert MS.sanitize(fig) == [], "換過的不會再換"
+    here = os.path.dirname(os.path.abspath(__file__))
+    with open(os.path.join(here, "gui", "launcher.py"), encoding="utf-8") as f:
+        src = f.read()
+    body = src[src.index("def main(db_path=None, argv=None):"):]
+    assert body.index("setup_environment()") < body.index("_open_request("), \
+        "launcher.main 要先 setup_environment()（補 Anaconda 的 DLL 路徑）才能 _open_request（會載入 sqlite3）"
+    return "寫錯的數學式當一般文字畫得出來、看得懂的不動、啟動先補 DLL 路徑"
+
+
 def check_sharedqueue():
     """共用的待同步摘要（core/sharedqueue.py）與說明對照介面（core/helprefs.py）：兩個都是從 yeep-core 複製來的固定版本（比對 _yeep_core.json 指紋）。
     全部在暫存資料夾，不碰你電腦上的。"""
@@ -3128,6 +3158,33 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             assert _sup() == "", ("取消「沒填時用資料名稱」：不加標題", _sup())
             app.gui_settings["auto_title"] = True
+            app.labels.pop(a_t.name, None)
+            app._save_per_run()
+            _lap("標籤數學式寫錯")
+            # 2026-12-15 量測電腦：X 標籤存成 V$_\\mathrm BG}$ → 這個分析每一筆都「發生錯誤」。現在：存了的照樣畫得出來（當一般文字、狀態列說怎麼改）；
+            # 「改標籤名稱」「標題、軸標籤與範圍」寫錯的不讓存
+            bad_lab = "V$_\\mathrm BG}$ (V)"
+            app.labels[a_t.name] = {"axes": {"0": {"xlabel": bad_lab}}}
+            app.tree.selection_set([str(runs["iv"][0])])
+            _plot_done()
+            assert app.fig.axes and "\\$" in app.fig.axes[0].get_xlabel(), app.fig.axes[0].get_xlabel() if app.fig.axes else None
+            for _ in range(5):
+                root.update()
+            assert "看不懂" in app.status_var.get() and "發生錯誤" not in app.status_var.get(), app.status_var.get()
+            app.labels.pop(a_t.name, None)
+            _plot_done()
+            hit_ = (0, "xlabel", app.fig.axes[0].xaxis.label)
+            rw_ = app._rename_label(hit_)
+            rw_._var.set(bad_lab)
+            assert rw_._ok() == "break" and not (app.labels.get(a_t.name) or {}).get("axes"), app.labels.get(a_t.name)
+            rw_._var.set("V$_\\mathrm{BG}$ (V)")
+            rw_._ok()
+            assert app.labels[a_t.name]["axes"]["0"]["xlabel"] == "V$_\\mathrm{BG}$ (V)"
+            w_ = app.edit_labels()
+            root.update()
+            w_._title_var.set("SynthTitle $x_{1$")
+            assert w_._apply(True) is False and app.labels[a_t.name].get("suptitle", "") == "", app.labels[a_t.name]
+            w_.destroy()
             app.labels.pop(a_t.name, None)
             app._save_per_run()
             info_m = app.db.info(runs["map"][0])                                 # 回到前一段的畫面（後面的測試接著用）
@@ -4332,6 +4389,7 @@ def main(gui=True, log=print, only=None):
         rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
         rep.check("沒有網路時：狀態列說「離線中」、網路回來自動再檢查（不連網路）", check_offline)
         rep.check("待同步摘要（yeep-core）、說明對照介面", check_sharedqueue)
+        rep.check("標籤數學式寫錯也畫得出來、啟動順序（工作列圖示開得起來）", check_mathsafe)
         rep.check("從 yeep-core 複製來的檔沒被直接改（_yeep_core.json）", check_yeep_core)
         rep.check("暫存資料用完就刪（core/tmpfiles）", check_tmpfiles)
         rep.check("外部擴充資料夾（自動更新不會蓋掉）", check_plugins)
