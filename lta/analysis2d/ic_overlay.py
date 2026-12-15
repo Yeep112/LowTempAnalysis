@@ -95,7 +95,7 @@ def _item_ic(it, p, why=None, alt=None):
     P("side", "畫哪一邊", SIDES[0], SIDES, tip="只掃正電流（0 → +I）的資料只有 Ic+"),
     P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False, section=B0_SECTION,
       tip="不同 run 的剩磁、磁通陷入讓中心偏掉時，對齊中央的 lobe 比較好比"),
-    cross_param(conditions=None, active=lambda p: bool(p.get("center")), needs="勾「每筆以自己的 B₀（Ic 最大處）為中心」"),
+    cross_param(conditions=None, active=lambda p: bool(p.get("center")), needs="上面勾了每筆以自己的 B₀ 為中心"),
     P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5,
       active=lambda p: is_slope_method(p.get("ic_method")), needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
     P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, active=lambda p: is_slope_method(p.get("ic_method")),

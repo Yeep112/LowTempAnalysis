@@ -23,6 +23,11 @@
 - `copy_figure(vector, panel=None)`：panel 有給、子圖 ≥ 2 張時用 `PN.Keep(fig, [panel])`（和「⬇ 存圖」選幾張同一套）暫時只留那張排滿再存，結束還原、重新排版。
   狀態列寫「…：「名稱」這張圖」或「整張圖」。Shift + 點 → 向量圖（SVG / Mac PDF）。
 - helptext「複製圖到簡報」加說明與搜尋字（子圖、plottr…）。
+- **量測電腦排版**（使用者 01:02 截圖，v2.57.0、matplotlib 3.5）：
+  - `app.flat_toolbar(tb)`（`FitToolbar.__init__` 呼叫）：工具列的 Button / Checkbutton 改 relief flat、overrelief groove、bd 1
+    （3.6 起 matplotlib 預設就是這樣；3.5 是凸起的粗框，看起來很重、像跑版）。測試看 `toolbar._buttons` 5 個都是 flat。
+  - 「…才有作用」接在標籤後面，太長會讓左欄標籤擠成三行：B₀ 那區的 needs 改短「上面勾了自動找 B₀、X 軸平移空白」（多筆 Ic(B)：「上面勾了每筆以自己的 B₀ 為中心」）。
+  - 截圖裡勾選框右邊很淡、有細框的字：看起來是工具提示正在淡出時剛好被截到（Windows 關提示框的動畫），不是排版；使用者若說一直都在再查。
 - 測試：GUI `_lap("每張子圖右上角的 ⧉ 複製")`：第 1 張、色條算第 0 張、只匯出 1 張、整張照舊、可見狀態還原。本機假 Tk 照舊停在「色階視窗不能調大小」（假 Tk 限制）。
 
 ## v2.57.0（2026-12-15）— 參數區同一類放一起、B₀ 平移的後續｜狀態：已推 pending

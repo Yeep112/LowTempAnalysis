@@ -3229,6 +3229,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert not app._axcopy_shown and "這張圖" in app.status_var.get() or "整張圖" in app.status_var.get(), \
                 app.status_var.get()
             app._axcopy_motion(type("E", (), dict(inaxes=None, button=None))())   # 移出子圖：一下子就收起來
+            # 🏠←→✥🔍 是平的（量測電腦的 matplotlib 3.5 預設是凸起的粗框，看起來像跑版）
+            _tb_b = getattr(app.toolbar, "_buttons", None)
+            if isinstance(_tb_b, dict):                      # 本機的假 Tk 沒有真的工具列
+                _tb_rel = [w.cget("relief") for w in _tb_b.values()]
+                assert len(_tb_rel) == 5 and all(r == "flat" for r in _tb_rel), _tb_rel
             _lap("同一類的參數放一起")
             # 使用者 2026-12-15：同一類功能放一起比較好找 →「對準磁場中心 B₀」「色階」「右邊的切線」各一區、上面有小標題
             app._panel_cache = {}                           # 重建參數區（不用快取）

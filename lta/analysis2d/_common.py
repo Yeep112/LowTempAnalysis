@@ -64,7 +64,7 @@ def bg_sub_param(b0=False, active=None, needs="判斷方式選「電壓門檻」
     if b0:
         return P("bg_sub", "找 B₀ 時扣掉背景 V = R·I（同 Ic vs B 頁）", False, conditions=("field",),
                  hideable=True, section=B0_SECTION, active=lambda p: bool(p.get("shift")) and not str(p.get("x0", "") or "").strip(),
-                 needs="勾「以切換電流最大處為慢軸原點」且 X 軸平移空白",
+                 needs="上面勾了自動找 B₀、X 軸平移空白",
                  tip="找 B₀（切換電流最大處）用電壓門檻；超導段有電阻（背景電壓）時門檻會提早被超過，B₀ 會找偏。\n"
                      + BG_SUB_TIP + tip + BG_HIDE_TIP)
     return P("bg_sub", BG_SUB_LABEL, False, hideable=True, section=BG_SECTION,
@@ -423,7 +423,7 @@ def cross_param(**kw):
     from ..core.registry import P
     kw.setdefault("conditions", ("field",))
     kw.setdefault("active", lambda p: bool(p.get("shift")) and not str(p.get("x0", "") or "").strip())
-    kw.setdefault("needs", "勾「以切換電流最大處為慢軸原點」且 X 軸平移空白")
+    kw.setdefault("needs", "上面勾了自動找 B₀、X 軸平移空白")
     return P("cross_pct", "跨過 0 太少就提醒：短的那邊 < 掃場範圍的幾 %", 10, section=B0_SECTION, shared=True,
              tip="例如掃 −0.05 → 1 mT：跨過 0 的那邊只有整段的 5%，找到的 B₀ 可能不準，文字結果會提醒。"
                  "0 = 不提醒；所有功能共用這個值", **kw)

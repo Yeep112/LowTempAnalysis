@@ -47,6 +47,25 @@ import subprocess
 import sys
 
 
+def flat_toolbar(tb):
+    """🏠←→✥🔍 平的按鈕（滑鼠移上去才有框）：matplotlib 3.6 起預設就是這樣；量測電腦的 3.5 是凸起的粗框，
+    和軟體其他按鈕不搭、看起來像跑版。回傳改了幾個。"""
+    n = 0
+    for w in list(getattr(tb, "winfo_children", lambda: [])()):
+        try:
+            cls = w.winfo_class()
+            if cls == "Button":
+                w.configure(relief="flat", overrelief="groove", borderwidth=1, highlightthickness=0)
+            elif cls == "Checkbutton":
+                w.configure(relief="flat", offrelief="flat", overrelief="groove", borderwidth=1, highlightthickness=0)
+            else:
+                continue
+            n += 1
+        except (tk.TclError, AttributeError):
+            continue
+    return n
+
+
 class FitToolbar(NavigationToolbar2Tk):
     """Home 鍵：回到剛畫好時的範圍，並讓圖剛好填滿視窗。
     只留 🏠 ← → ✥ 🔍：存圖用軟體自己的「💾 存圖 / Ctrl+S」，邊界由自動排版處理（工具列窄一點，窄螢幕放得進一行）。"""
@@ -56,6 +75,7 @@ class FitToolbar(NavigationToolbar2Tk):
     def __init__(self, canvas, window, on_home, **kw):
         self._on_home = on_home
         super().__init__(canvas, window, **kw)
+        flat_toolbar(self)                        # 每個工具列（主畫面、另開的視窗）都一樣平
 
     def home(self, *args):
         self._on_home()
