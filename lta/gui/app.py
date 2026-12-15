@@ -1006,6 +1006,8 @@ class App:
         self.canvas.mpl_connect("button_press_event", self._drag_press)
         self.canvas.mpl_connect("motion_notify_event", self._drag_motion)
         self.canvas.mpl_connect("button_release_event", self._drag_release)
+        self.canvas.mpl_connect("motion_notify_event", self._axcopy_motion)     # 每張子圖右上角的 ⧉（像 plottr 的 Copy Figure）
+        self.canvas.mpl_connect("figure_leave_event", lambda e: self._axcopy_hide_later(900))
 
         tbox = tk.Frame(txtf, bg=T.CARD)
         tbox.pack(fill="both", expand=True, pady=(6, 0))
@@ -9347,6 +9349,7 @@ class App:
                         + (f"　{tip}" if tip else ""), "ok")
             self._hub_status(a, items)
         except MemoryError:
+            self._axcopy_hide()
             self.fig.clear()
             self._memory_error("畫圖")
         except Exception as e:
@@ -9732,6 +9735,7 @@ class App:
         """還沒選資料時的引導畫面。"""
         self._draggables = []
         self._reset_plot_area()
+        self._axcopy_hide()
         self.fig.clear()
         self.hover.reset()
         a = T.ACCENTS[self.category]
@@ -9756,6 +9760,7 @@ class App:
 
     def _message(self, title, body, error=False):
         self._reset_plot_area()
+        self._axcopy_hide()
         self.fig.clear()
         self.hover.reset()
         col = T.ERROR if error else T.WARNING
@@ -11079,37 +11084,140 @@ class App:
         self.copy_figure(vector=vector)
         return "break"
 
-    def copy_figure(self, vector=False):
-        """把目前的圖放到剪貼簿：PNG（依「存圖大小」與 dpi）；vector=True 時另外放向量圖（SVG / Mac 是 PDF）。"""
+    def copy_figure(self, vector=False, panel=None):
+        """把目前的圖放到剪貼簿：PNG（依「存圖大小」與 dpi）；vector=True 時另外放向量圖（SVG / Mac 是 PDF）。
+        panel：只複製第幾張子圖（和「⬇ 存圖」選幾張一樣，暫時只留那張、排滿，複製完原樣還原）；None = 整張圖。"""
         if self.result is None:
             self.status("目前沒有圖可以複製（先畫圖）", "warn")
             return False
         import sys
-        import tempfile
         from . import clipboard
+        from . import panels as PN
         tmp = TMP.mkdtemp(prefix="lta_clip_")
         png = os.path.join(tmp, "figure.png")
         extra = {}
         self.hover._hide_all()
+        gs_all = PN.groups(self.fig)
+        keep = [panel] if (panel is not None and len(gs_all) >= 2 and 0 <= panel < len(gs_all)) else None
+        what = f"「{gs_all[panel]['label']}」這張圖" if keep else "整張圖"
         try:
-            how = self._export_figure(self.fig, png)
-            if vector:
-                ext = "pdf" if sys.platform == "darwin" else "svg"
-                vec = os.path.join(tmp, f"figure.{ext}")
-                self._export_figure(self.fig, vec)
-                extra[ext] = vec
+            with PN.Keep(self.fig, keep):
+                how = self._export_figure(self.fig, png)
+                if vector:
+                    ext = "pdf" if sys.platform == "darwin" else "svg"
+                    vec = os.path.join(tmp, f"figure.{ext}")
+                    self._export_figure(self.fig, vec)
+                    extra[ext] = vec
             ok, msg = clipboard.copy_image(png, **extra)
         except Exception as e:
             traceback.print_exc()
             ok, msg, how = False, f"複製失敗：{e}", ""
+        if keep:
+            self._relayout_next()
         self.canvas.draw_idle()
         if ok:
             kind = "向量圖＋PNG" if vector else "PNG"
-            self.status(f"{msg}（{kind}，{how}）→ 到 PowerPoint / Word 按 Ctrl+V 貼上", "ok")
+            self.status(f"{msg}：{what}（{kind}，{how}）→ 到 PowerPoint / Word 按 Ctrl+V 貼上", "ok")
         else:
             self.status(msg, "error")
         self.root.after(60000, lambda: TMP.remove(tmp))   # 貼上的程式讀完就刪（沒刪到的軟體關掉時刪）
         return ok
+
+    # ------------------------------------------------------------------ 每張子圖右上角的 ⧉ 複製
+    def _axcopy_btn(self):
+        b = getattr(self, "_axcopy_b", None)
+        if b is not None:
+            return b
+        acc = T.ACCENTS[self.category]
+        b = tk.Label(self.canvas.get_tk_widget(), text="⧉ 複製", cursor="hand2", bg=T.CARD, fg=acc["text"],
+                     font=T.font(8, "bold"), padx=T.px(4), pady=0, bd=1, relief="solid", highlightthickness=0)
+        b.bind("<Button-1>", lambda e: self._axcopy_click(vector=False))
+        b.bind("<Shift-Button-1>", lambda e: (self._axcopy_click(vector=True), "break")[1])
+        b.bind("<Enter>", lambda e: self._axcopy_cancel_hide())
+        b.bind("<Leave>", lambda e: self._axcopy_hide_later(700))
+        Tooltip(b, "把這張圖複製到剪貼簿（PNG），到 PowerPoint / Word 按 Ctrl+V 貼上；Shift + 點：向量圖（放大不會糊）。"
+                   "有好幾張子圖時只複製這一張；整張圖用上面的「⧉ 複製圖」或 Ctrl+C")
+        self._axcopy_b = b
+        return b
+
+    def _axcopy_panel_of(self, ax):
+        """滑鼠所在的軸屬於第幾張子圖（色條、右軸算在它的主圖）；不屬於任何一張 → None。"""
+        from . import panels as PN
+        for k, g in enumerate(PN.groups(self.fig)):
+            if ax is g["main"] or ax in g["axes"]:
+                return k, g
+        return None
+
+    def _axcopy_motion(self, event):
+        """滑鼠移到某張子圖上：右上角出現「⧉ 複製」。拖曳、框選放大時不出現。"""
+        if getattr(event, "button", None) or str(getattr(self.toolbar, "mode", "")) or self._drag is not None:
+            return
+        ax = event.inaxes
+        if ax is None:
+            self._axcopy_hide_later(500)
+            return
+        if ax is getattr(self, "_axcopy_ax", None) and getattr(self, "_axcopy_shown", False):
+            self._axcopy_cancel_hide()
+            return
+        hit = self._axcopy_panel_of(ax)
+        if hit is None:
+            return
+        k, g = hit
+        self._axcopy_ax, self._axcopy_k = ax, k
+        self._axcopy_place(g["main"])
+
+    def _axcopy_place(self, main):
+        try:
+            w = self.canvas.get_tk_widget()
+            fw, fh = self.fig.bbox.width, self.fig.bbox.height
+            ww = w.winfo_width() or 0
+            sc = (ww / fw) if fw and ww > 1 else 1.0
+            bb = main.get_window_extent()
+            x, y = bb.x1 * sc - T.px(2), (fh - bb.y1) * sc + T.px(2)
+            self._axcopy_btn().configure(fg=T.ACCENTS[self.category]["text"])
+            self._axcopy_btn().place(x=max(0, x), y=max(0, y), anchor="ne")
+            self._axcopy_btn().lift()
+            self._axcopy_shown = True
+            self._axcopy_cancel_hide()
+        except (tk.TclError, AttributeError, ValueError, TypeError):
+            pass
+
+    def _axcopy_cancel_hide(self):
+        j = getattr(self, "_axcopy_job", None)
+        if j is not None:
+            try:
+                self.root.after_cancel(j)
+            except (tk.TclError, ValueError):
+                pass
+            self._axcopy_job = None
+
+    def _axcopy_hide_later(self, ms=500):
+        if not getattr(self, "_axcopy_shown", False):
+            return
+        self._axcopy_cancel_hide()
+        try:
+            self._axcopy_job = self.root.after(ms, self._axcopy_hide)
+        except tk.TclError:
+            pass
+
+    def _axcopy_hide(self):
+        self._axcopy_job = None
+        self._axcopy_shown = False
+        self._axcopy_ax = None
+        b = getattr(self, "_axcopy_b", None)
+        if b is not None:
+            try:
+                b.place_forget()
+            except tk.TclError:
+                pass
+
+    def _axcopy_click(self, vector=False):
+        k = getattr(self, "_axcopy_k", None)
+        ax = getattr(self, "_axcopy_ax", None)
+        self._axcopy_hide()
+        if ax is None or ax not in self.fig.axes:            # 圖已經換了
+            return self.copy_figure(vector=vector)
+        return self.copy_figure(vector=vector, panel=k)
 
     # ------------------------------------------------------------------ 存圖大小
     def _export_figure(self, fig, path, ex=None, dpi=None):

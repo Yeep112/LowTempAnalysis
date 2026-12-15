@@ -3198,6 +3198,37 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             axm = app._label_axes(app.fig)[0]
             assert app._axis_key(axm.get_xlabel()) == app._axis_key(xlab0), (axm.get_xlabel(), xlab0)
             assert abs(axm.get_xlim()[1] - sh_hi) < 1e-9 * max(1, abs(sh_hi)), (axm.get_xlim(), sh_hi)
+            _lap("每張子圖右上角的 ⧉ 複製")
+            # 使用者 2026-12-16（plottr 的 Copy Figure）：滑鼠移到哪張子圖，右上角就有「⧉ 複製」，只複製那一張
+            from .gui import panels as _PNc
+            from .gui import clipboard as _CBc
+            _gs = _PNc.groups(app.fig)
+            assert len(_gs) >= 2, [g["label"] for g in _gs]
+            _vis0 = [g["main"].get_visible() for g in _gs]
+            app._axcopy_motion(type("E", (), dict(inaxes=_gs[1]["main"], button=None))())
+            root.update()
+            assert app._axcopy_shown and app._axcopy_k == 1
+            _cb_ax = [x for x in _gs[0]["axes"] if x is not _gs[0]["main"]]
+            if _cb_ax:                                       # 移到色條上：算在它的主圖（第 0 張）
+                app._axcopy_motion(type("E", (), dict(inaxes=_cb_ax[0], button=None))())
+                assert app._axcopy_k == 0
+            _seen_c, _old_cb, _old_ex = [], _CBc.copy_image, app._export_figure
+
+            def _fake_ex(fig, path, *a_, **k_):
+                _seen_c.append(sum(1 for g in _PNc.groups(fig) if g["main"].get_visible()))
+                return _old_ex(fig, path, *a_, **k_)
+            _CBc.copy_image = lambda png, **kw: (os.path.getsize(png) > 0, "已複製到剪貼簿")
+            app._export_figure = _fake_ex
+            try:
+                assert app._axcopy_click() and _seen_c == [1], _seen_c       # 只有那一張
+                assert app.copy_figure() and _seen_c[-1] == sum(_vis0), _seen_c   # 整張圖照舊
+            finally:
+                _CBc.copy_image = _old_cb
+                del app._export_figure
+            assert [g["main"].get_visible() for g in _PNc.groups(app.fig)] == _vis0   # 複製完原樣還原
+            assert not app._axcopy_shown and "這張圖" in app.status_var.get() or "整張圖" in app.status_var.get(), \
+                app.status_var.get()
+            app._axcopy_motion(type("E", (), dict(inaxes=None, button=None))())   # 移出子圖：一下子就收起來
             _lap("同一類的參數放一起")
             # 使用者 2026-12-15：同一類功能放一起比較好找 →「對準磁場中心 B₀」「色階」「右邊的切線」各一區、上面有小標題
             app._panel_cache = {}                           # 重建參數區（不用快取）

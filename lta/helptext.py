@@ -590,8 +590,9 @@ ACTIONS = [
      "lockin lock-in 鎖相 交流 AC dV/dI 微分電阻 激發 excitation", "lockin"),
     ("〰 每筆的 lock-in 激發振幅", "每一筆自動從名稱讀 Iac=…，也可以每筆自己填（工具選單）",
      "lockin lock-in 激發 振幅 excitation amplitude Iac 每筆", "lockin_amp"),
-    ("複製圖到簡報（Ctrl+C）", "把目前的圖複製到剪貼簿，到 PowerPoint / Word 直接 Ctrl+V；Ctrl+Shift+C 是向量圖",
-     "copy 複製 剪貼簿 clipboard 簡報 ppt powerpoint word 貼上 向量 svg", "copy"),
+    ("複製圖到簡報（Ctrl+C）", "把目前的圖複製到剪貼簿，到 PowerPoint / Word 直接 Ctrl+V；Ctrl+Shift+C 是向量圖。"
+     "只要其中一張子圖：滑鼠移到那張圖上，按右上角出現的「⧉ 複製」（Shift + 點是向量圖）",
+     "copy 複製 剪貼簿 clipboard 簡報 ppt powerpoint word 貼上 向量 svg 子圖 單張 一張 copy figure plottr", "copy"),
     ("🧪 資料處理（可疊）", "平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，套用到所有分析功能",
      "pipeline 處理 平滑 smooth 背景 background 相減 微分 derivative log 正規化 normalize 對稱化 裁切 crop 前處理",
      "pipeline"),
