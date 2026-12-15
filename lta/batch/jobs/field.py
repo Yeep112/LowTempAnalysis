@@ -30,6 +30,26 @@ def _search_mT(job):
     return [None if (x is None or str(x).lower() == "none") else float(x) for x in s]
 
 
+def _cross_pct(ctx, job):
+    """「跨過 0 太少就提醒」的門檻（%）：設定檔的 small_cross_pct > 這個資料庫在介面設的（所有功能共用的 cross_pct）> 預設 10。
+    回傳 (值或 None, 來源)。"""
+    if job.get("small_cross_pct") not in (None, ""):
+        return job.get("small_cross_pct"), "設定檔"
+    try:
+        import json
+        import os
+        path = os.path.abspath(ctx.db.path)
+        cfg = os.path.join(os.path.dirname(path), "01 Figure", "gui", "per_run_settings.json")
+        with open(cfg, encoding="utf-8") as f:
+            per = (json.load(f).get(os.path.basename(path)) or {}).get("__params__") or {}
+        for d in per.values():
+            if isinstance(d, dict) and str(d.get("cross_pct", "")).strip():
+                return d["cross_pct"], "介面的設定"
+    except Exception:
+        pass
+    return None, "預設"
+
+
 def _b0(ctx, B, I, V, job, default=False):
     """每一筆有沒有平移、平移多少（寫法和介面的文字結果一樣）：回傳 (B0 [T], 說明, 有沒有平移)。
     只掃一邊（沒跨過 0）→ 照原始數據；跨過 0 但很少（< small_cross_pct %，預設 10）→ 平移但提醒可能不準。"""
@@ -41,8 +61,10 @@ def _b0(ctx, B, I, V, job, default=False):
     else:
         B0, Ic_peak, _ = find_B0(B, I, V, float(job.get("B0_threshold_mV", 0.5)), _search_mT(job))
         how = f"平移 {B0 / 1e-3:+.4g} mT（B0 = {B0 / 1e-3:.4f} mT，Ic+ max {Ic_peak / 1e-6:.1f} uA）"
-        if small_cross(Bl, cross_frac(job.get("small_cross_pct"))) is not None:
-            how += "　⚠ 跨過 0 的範圍很小，可能不準"
+        pct, src = _cross_pct(ctx, job)
+        frac = cross_frac(pct)
+        if small_cross(Bl, frac) is not None:
+            how += f"　⚠ 跨過 0 的範圍很小（短的那邊 < {frac * 100:g}%，{src}），可能不準"
     ctx.log(f"  平移：{how}")
     return B0, how, bool(job.get("shift_B0", default)) and not one_sided(Bl)
 
@@ -55,7 +77,7 @@ def _log_shifts(ctx, shifts):
             ctx.log(f"  run {rid:>4}：{how}")
 
 
-@register("field_map", "V(B, I) 色圖；shift_B0 = true 時以 B0 為原點")
+@register("field_map", "V(B, I) 色圖；shift_B0 = true 時以 B0 為原點（small_cross_pct：跨過 0 太少就提醒，不寫 = 用介面設的）")
 def field_map(ctx, job):
     shifts = []
     for r in ctx.resolve_runs(job):
@@ -100,7 +122,7 @@ def field_map(ctx, job):
     _log_shifts(ctx, shifts)
 
 
-@register("field_dvdi_map", "dV/dI(B, I) 色圖")
+@register("field_dvdi_map", "dV/dI(B, I) 色圖（shift_B0、small_cross_pct 同 field_map）")
 def field_dvdi_map(ctx, job):
     shifts = []
     for r in ctx.resolve_runs(job):

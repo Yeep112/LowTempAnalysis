@@ -5466,7 +5466,8 @@ class App:
             self.item_hint = ent.get("item_hint")
             self._fill_entry, self._fill_key = ent.get("fill") or (None, None)
             self._adv = ent.get("adv")
-            self._section_heads = ent.get("sections") or {}
+            (self._section_heads, self._section_all, self._section_widgets, self._section_keys,
+             self._section_store) = ent.get("sections") or ({}, [], {}, {}, store)
             self._hidden_row = ent.get("hidden_row")
             if self._adv and self._adv.get("keys"):
                 self._apply_adv(a)
@@ -5513,11 +5514,17 @@ class App:
             if q.section and q.key not in pins:
                 sec_count[q.section] = sec_count.get(q.section, 0) + 1
         prev_sec = None
-        self._section_heads = {}
+        self._section_heads, self._section_all, self._section_widgets, self._section_keys = {}, [], {}, {}
+        self._section_store = store
         self._param_order = [q.key for q in visible]           # 測試用：畫面上的順序
         if len(visible) > self.ADV_BASIC + 2 or demoted:
             n_basic = min(len(pinned) + max(0, self.ADV_BASIC - len(pinned)), len(pinned) + len(normal))
         else:
+            n_basic = len(visible)
+        while (0 < n_basic < len(visible) and visible[n_basic].section and visible[n_basic].key not in dems
+               and visible[n_basic].section == visible[n_basic - 1].section and visible[n_basic - 1].key not in pins):
+            n_basic += 1                                     # 同一類不要被「進階設定」切成兩半
+        if n_basic >= len(visible) - 1 and not demoted:
             n_basic = len(visible)
         adv_keys = [q.key for q in visible[n_basic:]]
         adv_widgets = []
@@ -5539,14 +5546,26 @@ class App:
                 except Exception:
                     before = None
             sec = prm.section if (prm.key not in pins and sec_count.get(prm.section, 0) >= 2) else ""
-            if sec and sec != prev_sec:                      # 同一類的參數上面一行小標題（只有一個的不用）
+            if sec and sec != prev_sec:                      # 同一類的參數上面一行小標題（只有一個的不用）；點整列收起 / 展開
                 again = sec in self._section_heads
-                sh = tk.Label(self.param_frame, text=f"▪ {sec}" + ("（續）" if again else ""), bg=T.CARD,
-                              fg=T.MUTED, font=T.font(8, "bold"), anchor="w")
+                sh = tk.Frame(self.param_frame, bg=T.CARD, cursor="hand2")
                 sh.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+                t_lab = tk.Label(sh, text="", bg=T.CARD, fg=T.MUTED, font=T.font(8, "bold"), anchor="w", cursor="hand2")
+                t_lab.pack(side="left")
+                s_lab = tk.Label(sh, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w", cursor="hand2")
+                s_lab.pack(side="left", padx=(8, 0), fill="x", expand=True)
+                for w_ in (sh, t_lab, s_lab):
+                    w_.bind("<Button-1>", lambda e, st=store, sc=sec: self._toggle_section(st, sc))
+                Tooltip(t_lab, "點一下收起 / 展開這一區（依功能記住）")
                 self._section_heads.setdefault(sec, sh)
+                self._section_all.append(dict(sec=sec, frame=sh, title=t_lab, status=s_lab, again=again))
                 row += 1
             prev_sec = sec
+            if sec:
+                try:
+                    kids0 = set(self.param_frame.winfo_children())
+                except Exception:
+                    kids0 = None
             var = self._param_var(store, prm)
             tip_text = prm.tip or H.tip(a.name, prm.key)
             if prm.hideable and "隱藏這個選項" not in (tip_text or ""):
@@ -5607,6 +5626,13 @@ class App:
                     adv_widgets += [w for w in self.param_frame.winfo_children() if w not in before]
                 except Exception:
                     pass
+            if sec and kids0 is not None:                    # 這一區的參數（小標題收起時藏起來）
+                try:
+                    self._section_widgets.setdefault(sec, []).extend(
+                        w for w in self.param_frame.winfo_children() if w not in kids0)
+                except Exception:
+                    pass
+                self._section_keys.setdefault(sec, []).append(prm.key)
         for k_, (lab_, w_) in self._param_widgets.items():   # 右鍵：📌 釘到常用 / 收進進階設定
             for wid in (lab_, w_):
                 if wid is not None:
@@ -5617,6 +5643,8 @@ class App:
         self._adv = dict(store=store, keys=adv_keys, widgets=adv_widgets, hdr=hdr if adv_keys else None)
         if adv_keys:
             self._apply_adv(a)
+        else:
+            self._apply_sections()
         self._hidden_row = None
         if hidden_here:                                          # 最下面一行：隱藏了哪些選項、點一下恢復
             names = "、".join(self._hide_name(q.key, q.label) for q in hidden_here)
@@ -5639,7 +5667,9 @@ class App:
             self._build_item_table(a, row)
         self.param_frame.columnconfigure(1, weight=1)
         cache[store] = dict(key=key, box=self.param_frame, widgets=self._param_widgets, text_boxes=self._text_boxes,
-                            adv=self._adv, hidden_row=self._hidden_row, sections=self._section_heads,
+                            adv=self._adv, hidden_row=self._hidden_row, sections=(self._section_heads, self._section_all,
+                                                                               self._section_widgets, self._section_keys,
+                                                                               self._section_store),
                             wrap=self._wrap_labels, item_tree=self.item_tree,
                             item_hint=getattr(self, "item_hint", None) if self.item_tree is not None else None,
                             fill=(self._fill_entry, self._fill_key))
@@ -5761,10 +5791,69 @@ class App:
         ST.save_settings(self.gui_settings)
         self._apply_adv()
 
+    # ---------------------------------------------------------------- 參數區的小標題（同一類放一起）
+    def _section_closed(self, store, sec):
+        return sec in ((self.gui_settings.get("sec_closed") or {}).get(store) or [])
+
+    def _toggle_section(self, store, sec):
+        """點小標題那一整列：收起 / 展開那一區（依功能記住，存在使用者設定）。"""
+        d = dict(self.gui_settings.get("sec_closed") or {})
+        lst = list(d.get(store) or [])
+        if sec in lst:
+            lst.remove(sec)
+        else:
+            lst.append(sec)
+        d[store] = lst
+        self.gui_settings["sec_closed"] = d
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self._apply_adv() if (getattr(self, "_adv", None) or {}).get("keys") else self._apply_sections()
+        self.status(f"「{sec}」{'收起來了（點小標題再展開）' if sec in lst else '展開'}", "info")
+
+    def set_section_status(self, status):
+        """畫完圖：小標題右邊寫目前狀態（例如「對準磁場中心 B₀」→「自動：B₀ = 0.012 mT」）；{區名: 文字}。"""
+        self._sec_status = dict(status or {})
+        for h in getattr(self, "_section_all", None) or []:
+            try:
+                h["status"].configure(text=self._sec_status.get(h["sec"], ""))
+            except (tk.TclError, AttributeError):
+                pass
+
+    def _apply_sections(self):
+        """收起的區：參數藏起來，小標題寫「▸ 名稱（N 項）」；展開的寫「▾ 名稱」。在進階設定收起時不動（交給進階設定）。"""
+        store = getattr(self, "_section_store", None)
+        adv = getattr(self, "_adv", None) or {}
+        adv_hidden = set(adv.get("widgets") or []) if adv.get("keys") and not self._adv_open(adv.get("store")) else set()
+        self._sec_hidden_keys = set()
+        for sec, ws in (getattr(self, "_section_widgets", None) or {}).items():
+            closed = self._section_closed(store, sec)
+            if closed:
+                self._sec_hidden_keys |= set(self._section_keys.get(sec, []))
+            for w in ws:
+                if w in adv_hidden:
+                    continue
+                try:
+                    w.grid_remove() if closed else w.grid()
+                except (tk.TclError, AttributeError):
+                    pass
+        st = getattr(self, "_sec_status", None) or {}
+        for h in getattr(self, "_section_all", None) or []:
+            closed = self._section_closed(store, h["sec"])
+            n = len(self._section_keys.get(h["sec"], []))
+            txt = f"{'▸' if closed else '▾'} {h['sec']}" + ("（續）" if h["again"] else "") + (f"（{n} 項）" if closed else "")
+            try:
+                h["title"].configure(text=txt)
+                h["status"].configure(text=st.get(h["sec"], ""))
+            except (tk.TclError, AttributeError):
+                pass
+
     def _apply_adv(self, a=None):
         """進階設定展開 / 收起；標題寫幾項、其中幾項改過（不用展開也知道有沒有動過）。"""
         adv = getattr(self, "_adv", None)
         if not adv or not adv.get("keys"):
+            self._apply_sections()
             return
         a = a or self.current.get(self.category)
         store = adv["store"]
@@ -5786,6 +5875,7 @@ class App:
             adv["hdr"].configure(text=txt)
         except (tk.TclError, AttributeError):
             pass
+        self._apply_sections()                   # 收起的小標題那一區：進階設定展開時也維持收起
 
     def _refresh_active(self, a=None):
         """目前設定下沒有作用的參數變灰（例如沒勾「顯示切線面板」時，切線相關的選項），按了才不會像沒反應。"""
@@ -8744,6 +8834,7 @@ class App:
         err_text = f"{type(e).__name__}: {e}\n{tb}"
         fix = H.suggest_fix(a.name, err_text)
         self._show_fixes(self._fix_actions(a, fix[2] if fix else None, err_text))
+        self.set_section_status({})
         body = str(e) or type(e).__name__
         if fix:
             body += f"\n\n可能的解法 — {fix[0]}：\n{fix[1]}"
@@ -9225,6 +9316,7 @@ class App:
                 self._clear_bad_marks()
                 acts = [(t, (lambda f=f: f(self))) for t, f in (getattr(res, "actions", None) or [])]
                 self._show_fixes(self._hint_fixes(a, items) + acts)
+                self.set_section_status(getattr(res, "section_status", None))   # 小標題右邊的狀態（例如 B₀ 怎麼對準的）
             if self._draw_on or time.time() - t_draw > 0.3:
                 self._draw_progress(0.8, "繪圖中… 畫到畫面上")
             self._draw_now()                              # 只畫一次（以前畫好又因為大小同步再畫一次）
@@ -9240,6 +9332,9 @@ class App:
             if res.on_click:
                 h = self._wrap_click(res.on_click, self.toolbar)
                 self._click_cid = [self.canvas.mpl_connect(ev, h) for ev in self._click_events(res.on_click)]
+            elif any(getattr(t, "_b0_align", None) is not None for ax_ in self.fig.axes for t in ax_.texts):
+                h = self._wrap_click(lambda e: None, self.toolbar)       # 沒有切線面板也能點「建議 B₀」
+                self._click_cid = [self.canvas.mpl_connect("button_press_event", h)]
             ids = ", ".join(str(it.run_id) for it in items)
             self._set_text(f"{a.icon} {a.title(self.probe)}  ·  run {ids}", res.text)
             self._hl_orig = {}
@@ -9512,6 +9607,8 @@ class App:
             if event.name == "button_press_event":
                 if self._legend_at(event) is not None:
                     return
+                if self._suggest_click(event):          # 點「建議 B₀」虛線 / 小字 = 按「對準 B₀」
+                    return
                 if getattr(event, "dblclick", False) and self._label_at(event) is not None:
                     return
                 hv.paused = event.button == 1 and getattr(handler, "full_events", False)
@@ -9521,6 +9618,39 @@ class App:
                 self._relayout_next()                # 點擊可能加了切線、圖例：這次重畫要排版（拖曳中不用）
             handler(event)
         return on_click
+
+    def _suggest_hit(self, event):
+        """左鍵點在色圖的「建議 B₀」虛線（左右 4 像素內）或小字上：回傳那個位置（慢軸顯示單位）；沒點到 → None。"""
+        if getattr(event, "button", None) != 1:
+            return None
+        for ax in list(getattr(self.fig, "axes", []) or []):
+            for art in list(ax.texts) + list(ax.lines):
+                x = getattr(art, "_b0_align", None)
+                if x is None:
+                    continue
+                try:
+                    if art in ax.texts and art.contains(event)[0]:
+                        return x
+                    if event.inaxes is ax and abs(event.x - ax.transData.transform((x, 0))[0]) <= T.px(4):
+                        return x
+                except Exception:
+                    continue
+        return None
+
+    def _suggest_click(self, event):
+        x = self._suggest_hit(event)
+        if x is None:
+            return False
+        a = self.current.get(self.category)
+        unit = ""
+        try:
+            lab = self.fig.axes[0].get_xlabel()
+            unit = lab.rsplit("(", 1)[-1].rstrip(")") if "(" in lab else ""
+        except Exception:
+            pass
+        self.set_params({"x0": f"{x:.6g}"}, f"對準 B₀：X 軸平移填 {x:.4g} {M.plain(unit)}（點了建議 B₀ 的虛線；"
+                                             "按「↺ 回到不平移」或 Ctrl+Z 復原）")
+        return a is not None
 
     @staticmethod
     def _click_events(handler):

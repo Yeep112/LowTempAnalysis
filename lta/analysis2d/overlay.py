@@ -10,10 +10,11 @@ import numpy as np
 from matplotlib import colormaps
 
 from ..core.measurement import plain
-from ..core.registry import P, Result, analysis
+from ..core.registry import P, Result, analysis, sections
 from ..core import stacking
 from ._common import (CMAPS, X0_PARAM_LABEL, derivative_view, load_view, to_float, gate_x_params, convert_view,
-                      bg_sub_param, bg_on, shift_actions, B0_SECTION, cross_param)
+                      bg_sub_param, bg_on, shift_actions, B0_SECTION, cross_param, b0_status,
+                      STACK_SECTION, STYLE_SECTION)
 from .cuts import parse_positions
 
 COLOR_SETS = ["每條不同", "turbo", "viridis", "plasma", "coolwarm", "magma"]
@@ -57,7 +58,8 @@ def _color(name, n, total):
 
 @analysis("2D", "指定位置的 IV / dV/dI 疊圖", group="常用", icon="≋", order=30,
           multi=False, family="cuts", titles={"4": "指定位置的 IV / dV/dI 疊圖", "2": "指定位置的 VI / dI/dV 疊圖"},
-          params=[
+          params=sections({"offset0": STACK_SECTION, "offset": STACK_SECTION, "stack_auto": STACK_SECTION, "curve_offsets": STACK_SECTION,
+               "label_fmt": STYLE_SECTION, "colors": STYLE_SECTION, "legend_out": STYLE_SECTION}, [
     P("positions", "切線位置（慢軸單位，例如 mT）", "0, -0.2, -0.4, -0.6, -0.8, -1:-10:1",
       tip="逗號分開；起:終:間隔 可以混在裡面（例如 -1:-10:1 = −1、−2 … −10）"),
     P("tol", "最遠距離（空白 = 一律用最近的資料）", "0.5", tip="最近的資料離目標超過這個距離就略過"),
@@ -80,7 +82,7 @@ def _color(name, n, total):
     cross_param(),
     *gate_x_params(),
     bg_sub_param(b0=True),
-], help="在指定的慢軸位置切出 dV/dI（或 IV），疊在一起比較；磁場、閘極資料都可以用。")
+]), help="在指定的慢軸位置切出 dV/dI（或 IV），疊在一起比較；磁場、閘極資料都可以用。")
 def position_overlay(fig, items, p):
     it = items[0]
     v = convert_view(load_view(it, p.get("shift", False), manual=p.get("x0"), bg=bg_on(p), cross=p.get("cross_pct")),
@@ -172,7 +174,7 @@ def position_overlay(fig, items, p):
     if p.get("stack_auto") and not o1 and step_used and len(rows) > 1:
         hint = (f"自動等距：每條 {step_used:g}（曲線不重疊）。通用設定的「疊圖平移」可以改間距，"
                 "「✎ 逐條」可以每條分別調")
-    return Result(text="\n".join(lines), hint=hint, actions=shift_actions(v),
+    return Result(text="\n".join(lines), hint=hint, actions=shift_actions(v), section_status=b0_status(v),
                   curves=dict(key="curve_offsets", labels=labels_out, colors=colors_out, offsets=offs,
                               step=step_used if not o1 else o1, base=o0, raws=ys_main),
                   export={"curves": ([plain(v.s_label), plain(v.f_label), ylab, ylab + " + shift"], export)})

@@ -67,7 +67,7 @@ def bg_sub_param(b0=False, active=None, needs="判斷方式選「電壓門檻」
                  needs="勾「以切換電流最大處為慢軸原點」且 X 軸平移空白",
                  tip="找 B₀（切換電流最大處）用電壓門檻；超導段有電阻（背景電壓）時門檻會提早被超過，B₀ 會找偏。\n"
                      + BG_SUB_TIP + tip + BG_HIDE_TIP)
-    return P("bg_sub", BG_SUB_LABEL, False, hideable=True,
+    return P("bg_sub", BG_SUB_LABEL, False, hideable=True, section=BG_SECTION,
              active=active or (lambda p: not is_slope_method(p.get("ic_method"))), needs=needs,
              tip=BG_SUB_TIP + tip + BG_HIDE_TIP)
 
@@ -76,6 +76,7 @@ def bg_compare_param():
     """「同時畫另一種 Ic（有扣 ↔ 沒扣背景）」：虛線疊在實線上，看扣背景改變了多少。"""
     from ..core.registry import P
     return P("bg_compare", "同時畫有扣 / 沒扣背景的 Ic（另一種用虛線）", False, hideable=True, hide_with="bg_sub",
+             section=BG_SECTION,
              active=lambda p: not is_slope_method(p.get("ic_method")), needs="判斷方式選「電壓門檻」",
              tip="實線 = 現在用的（勾了扣背景就是有扣），虛線 = 另一種；文字結果寫兩者差多少。"
                  "差很多的地方要小心：可能是背景擬合得不好（可以搭配「背景電阻 R(B)」看）")
@@ -84,7 +85,7 @@ def bg_compare_param():
 def bg_R_param():
     """「背景電阻 R(B)」小圖：每一列低電流擬合的 R 對慢軸；跳動、離群的列標紅（那幾列扣背景不可靠）。"""
     from ..core.registry import P
-    return P("bg_R", "畫背景電阻 R(B)（跳動、不可靠的列標紅）", False, hideable=True,
+    return P("bg_R", "畫背景電阻 R(B)（跳動、不可靠的列標紅）", False, hideable=True, section=BG_SECTION,
              tip="每一列（正、負方向各一條）低電流 0 ~ ¼ 個切換電流的 V–I 斜率 R，對慢軸畫在 Ic 圖下面。"
                  "R 突然跳動、或和其他列差很多（例如 Ic 很小、低電流那段已經碰到切換）的列標紅 ×，"
                  "勾了扣背景時右上的 Ic 也會在那幾列畫紅圈：那幾列扣背景不可靠")
@@ -400,7 +401,12 @@ def one_sided(B):
 
 
 SMALL_CROSS = 0.10          # 跨過 0 的那一邊不到整段的 10%：B₀ 可能不準（提醒）；介面「跨過 0 太少就提醒」可以改
-B0_SECTION = "對準磁場中心 B₀"   # 參數面板裡同一類放一起（自動找 B₀、門檻、X 軸平移、虛線、提醒門檻）
+B0_SECTION = "對準磁場中心 B₀"
+BG_SECTION = "扣背景（超導段有電阻）"
+SLOPE_SECTION = "斜率法"
+FRAUN_SECTION = "Fraunhofer 擬合"
+STACK_SECTION = "曲線間距"
+STYLE_SECTION = "樣式、圖例"   # 參數面板裡同一類放一起（自動找 B₀、門檻、X 軸平移、虛線、提醒門檻）
 
 
 def cross_frac(pct=None):
@@ -455,6 +461,28 @@ def shift_actions(v):
             {"x0": ""}, ("清掉 X 軸平移，回到自動找 B₀" if "自動" in t else "清掉 X 軸平移，回到原始數據（沒有平移）")
             + "（Ctrl+Z 復原）")))
     return acts
+
+
+def shift_status(v):
+    """參數區「對準磁場中心 B₀」小標題右邊的狀態：自動 B₀ = …、手動 …、只掃一邊沒有平移、沒有平移。"""
+    st = getattr(v, "shift_state", "")
+    unit = plain(v.s_label).rsplit("(", 1)[-1].rstrip(")") if "(" in v.s_label else ""
+    o = v.origin / v.s_scale if v.s_scale else 0.0
+    if st == "manual":
+        return f"手動：原點 {o:.4g} {unit}"
+    if st in ("auto", "small_cross"):
+        return f"自動：B₀ = {o:.4g} {unit}" + ("　⚠ 可能不準" if st == "small_cross" else "")
+    if st == "one_sided":
+        return "只掃一邊，沒有平移"
+    return "沒有平移"
+
+
+def b0_status(v):
+    """Result.section_status 用：只有磁場資料才寫（閘極資料這一區沒有小標題）。"""
+    m = getattr(v, "m", None)
+    if m is None or not is_field(m.slow.name, m.slow.unit):
+        return {}
+    return {B0_SECTION: shift_status(v)}
 
 
 def shift_tag(v):
@@ -638,10 +666,11 @@ GATE_OTHER_TIP = ("例如掃 TG、名稱裡有 BG_26=20V：n 加上 C_BG(20 V �
 
 def gate_x_params():
     from ..core.registry import P
-    return [P("gate_x", "閘極軸顯示成", GATE_X[0], GATE_X, conditions=("gate", "dualgate"), tip=GATE_X_TIP),
+    return [P("gate_x", "閘極軸顯示成", GATE_X[0], GATE_X, conditions=("gate", "dualgate"), tip=GATE_X_TIP,
+              section="閘極軸換算"),
             P("gate_other", "n、D 加上名稱裡另一個閘極的固定電壓（例如 BG_26=20V）", False, conditions=("gate",),
               active=lambda p: str(p.get("gate_x") or GATE_X[0]) != GATE_X[0], needs="閘極軸選 n、μ 或 D",
-              tip=GATE_OTHER_TIP)]
+              tip=GATE_OTHER_TIP, section="閘極軸換算")]
 
 
 def _other_gate(m, swept, name):
@@ -990,10 +1019,13 @@ CUT_HINT = ("左鍵點色圖加切線 · 在切線上按住可拖曳 · 在切�
 
 
 def suggest_mark(ax, x):
-    """色圖上標出建議的 B₀（只掃一邊、沒有平移時）：點虛線＋上方小字。"""
-    ax.axvline(x, color="cyan", ls=":", lw=1.1, alpha=0.85, gid="nohover")
-    ax.text(x, 0.98, " 建議 B₀", transform=ax.get_xaxis_transform(), color="cyan", fontsize=7, va="top",
-            ha="left", gid="b0_suggest", clip_on=True)
+    """色圖上標出建議的 B₀（只掃一邊、沒有平移時）：點虛線＋上方小字。
+    在介面上點這條虛線（或小字）一下 = 按「對準 B₀」（app._suggest_hit 認 _b0_align）。"""
+    ln = ax.axvline(x, color="cyan", ls=":", lw=1.1, alpha=0.85, gid="nohover")
+    t = ax.text(x, 0.98, " 建議 B₀（點一下對準）", transform=ax.get_xaxis_transform(), color="cyan", fontsize=7,
+                va="top", ha="left", gid="b0_suggest", clip_on=True)
+    t._b0_align = ln._b0_align = float(x)
+    return t
 
 
 def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_line=False,

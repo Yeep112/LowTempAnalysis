@@ -7,8 +7,8 @@ import numpy as np
 from matplotlib import colormaps
 
 from ..core.common import cmap_n
-from ..core.registry import P, Result, analysis
-from ._common import X0_PARAM_LABEL, load_view, bg_sub_param, bg_on, shift_actions, B0_SECTION, cross_param
+from ..core.registry import P, Result, analysis, sections
+from ._common import X0_PARAM_LABEL, load_view, bg_sub_param, bg_on, shift_actions, B0_SECTION, cross_param, b0_status, STACK_SECTION
 
 
 # ---------------------------------------------------------------------------
@@ -181,7 +181,8 @@ def parse_positions(text):
 
 
 @analysis("2D", "指定位置切線 + 轉折點", group="進階 · 磁場", icon="▥", order=110, multi=False,
-          modes=("current_bias",), conditions=("field",), family="cuts", params=[
+          modes=("current_bias",), conditions=("field",), family="cuts", params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION, "curve_offsets": STACK_SECTION, "detect": "找轉折點",
+               "baseline_max_uA": "找轉折點", "kink_threshold_mV": "找轉折點", "bulk_threshold_mV": "找轉折點"}, [
     P("fields", "切線位置（慢軸顯示單位，例如 mT）", "-1.5:2.1:0.15",
       tip="起:終:間隔，或用逗號列出：-1, 0, 1"),
     P("tol", "最遠距離（空白 = 一律挑最近的資料）", "",
@@ -198,7 +199,7 @@ def parse_positions(text):
     P("kink_threshold_mV", "離開基線門檻 (mV)", 0.05),
     P("bulk_threshold_mV", "bulk 門檻 (mV)", 1.2),
     bg_sub_param(b0=True),
-], help="notebook 第 26、27 格。")
+]), help="notebook 第 26、27 格。")
 def position_cuts(fig, items, p):
     it = items[0]
     v = load_view(it, p["shift"], manual=p.get("x0"), bg=bg_on(p), cross=p.get("cross_pct"))
@@ -272,7 +273,7 @@ def position_cuts(fig, items, p):
     hint = ""
     if p.get("stack_auto") and not p["offset"] and step_used and len(sel) > 1:
         hint = f"自動等距：每條 {step_used:g}。通用設定的「疊圖平移」可以改間距，「✎ 逐條」可以每條分別調"
-    return Result(text="\n".join(lines), export=export, hint=hint, actions=shift_actions(v),
+    return Result(text="\n".join(lines), export=export, hint=hint, actions=shift_actions(v), section_status=b0_status(v),
                   curves=dict(key="curve_offsets", labels=labels_out,
                               colors=[colors(n) for n in range(len(sel))], offsets=offs,
                               step=step_used if not p["offset"] else p["offset"], base=0.0,

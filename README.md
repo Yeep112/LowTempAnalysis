@@ -408,13 +408,17 @@ edges = [[1.6, -870, 950], [2.8, -666, 718]]   # 依溫度內插
 `I_range_uA = [-100, 100]`（不寫 = 全部點）
 
 **`field_map`**：V(B, I) 色圖（notebook 第 23–25 格）
-`shift_B0`（false）、`B0_threshold_mV`（0.5）、`B0_search_mT`（例如 `[2, 6]`）、`cmap`（"magma"）、`vmin`／`vmax`、`field_index_range`、`field_label`
+`shift_B0`（false）、`B0_threshold_mV`（0.5）、`B0_search_mT`（例如 `[2, 6]`）、`cmap`（"magma"）、`vmin`／`vmax`、`field_index_range`、`field_label`、`small_cross_pct`（見下面）
 
 **`field_dvdi_map`**：dV/dI(B, I) 色圖（notebook 第 28 格）
 `cmap`（"hot"）、`vmin`（0）、`vmax`（1）、`shift_B0`（false）
 
 **`field_cuts`**：指定磁場切 IV，找 transition point 與 bulk transition（notebook 第 26、27 格）
 `fields_mT = [...]` 或 `{ start = -1.5, stop = 2.1, step = 0.15 }`、`field_tolerance_mT`（"auto"：沒有剛好的磁場就用最近的資料；填數字則超過該距離才略過）、`shift_B0`（true）、`bulk`（true），以及 `baseline_max_uA`、`kink_threshold_mV`、`n_sigma`、`consecutive`、`jump_mV`、`kink_fit_points`、`bulk_threshold_mV`、`bulk_lookback`、`bulk_window_uA`、`bulk_min_step_mV`（預設值與 notebook 相同）
+
+磁場的三種（`field_map`、`field_dvdi_map`、`field_cuts`）共用：`shift_B0` 時只掃一邊（沒跨過 0）不平移；跨過 0 但短的那邊不到整段的
+`small_cross_pct`％ 會提醒 B₀ 可能不準。**不寫 `small_cross_pct` 就用介面設的**（參數區「▪ 對準磁場中心 B₀」的「跨過 0 太少就提醒」，
+存在那個資料庫），介面也沒設才用 10；0 = 不提醒。文字結果每一筆都寫「平移：…」，好幾筆時最後列「每一筆有沒有平移」。
 
 `python -m lta types` 可以列出所有分析種類。
 

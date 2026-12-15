@@ -3,26 +3,33 @@
 （閘極電壓的版本在 gate.py：「Ic vs Vg（切換電流）」，兩者 family="switching"。）"""
 import numpy as np
 
-from ..core.registry import P, Result, analysis
+from ..core.registry import P, Result, analysis, sections
 from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
-                      background_rows, background_jumps, compare_lines, shift_actions, B0_SECTION, cross_param)
+                      background_rows, background_jumps, compare_lines, shift_actions, B0_SECTION, cross_param, b0_status,
+                      SLOPE_SECTION, FRAUN_SECTION)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
 
 
 @analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="進階 · 磁場", icon="↯", order=100, multi=False,
-          modes=("current_bias",), conditions=("field",), family="switching", params=[
+          modes=("current_bias",), conditions=("field",), family="switching", params=sections({
+              "ic_win": SLOPE_SECTION, "ic_smooth": SLOPE_SECTION, "fraun": FRAUN_SECTION, "fit_on": FRAUN_SECTION,
+              "W_um": FRAUN_SECTION, "L_um": FRAUN_SECTION, "lo": FRAUN_SECTION, "hi": FRAUN_SECTION}, [
     P("ic_method", "切換電流怎麼判斷", IC_METHODS[0], IC_METHODS, tip=IC_METHOD_TIP),
     P("thr", "切換門檻 |V − V(0)| (mV)", 0.5, active=lambda p: not is_slope_method(p.get("ic_method")),
       needs="判斷方式選「電壓門檻」"),
-    bg_sub_param(tip="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True, section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
     P("x0", X0_PARAM_LABEL, "", section=B0_SECTION),
     cross_param(conditions=None),
+    P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5,
+      active=lambda p: is_slope_method(p.get("ic_method")), needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
+    P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, active=lambda p: is_slope_method(p.get("ic_method")),
+      needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
+    bg_sub_param(tip="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
     P("negative", "也算負向 Ic−", True),
     P("check", "右下加畫「門檻檢查」（點色圖選位置，拖曳門檻線重算）", True, hideable=True,
       tip="某一個慢軸位置的 V–I：虛線 = V(0) ± 門檻，點 = 判斷出來的切換電流；拖曳虛線直接改門檻。"
@@ -34,10 +41,6 @@ FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
       needs="勾「也算負向 Ic−」", tip="非互易的超導（超導二極體）：正、負方向的切換電流不一樣大"),
     bg_compare_param(),
     bg_R_param(),
-    P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5,
-      active=lambda p: is_slope_method(p.get("ic_method")), needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
-    P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, active=lambda p: is_slope_method(p.get("ic_method")),
-      needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
     P("fit_on", "擬合用", FIT_ON[0], FIT_ON, active=lambda p: p.get("fraun"), hide_with="fraun",
       needs="勾「Fraunhofer sinc 擬合」",
       tip="用 Ic+、|Ic−| 或兩者平均擬合（有二極體效應時兩邊的 Ic 不一樣大，可以分開看）"),
@@ -54,7 +57,7 @@ FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
       hide_with="fraun",
       needs="勾「Fraunhofer sinc 擬合」"),
     P("cmap", "色盤", "magma", CMAPS),
-], help="左：色圖與切換點；右：Ic+、|Ic−| 對慢軸（Fraunhofer sinc 擬合、右軸 ΔIc 看二極體效應）；右下：門檻檢查（拖曳門檻線重算）。")
+]), help="左：色圖與切換點；右：Ic+、|Ic−| 對慢軸（Fraunhofer sinc 擬合、右軸 ΔIc 看二極體效應）；右下：門檻檢查（拖曳門檻線重算）。")
 def switching(fig, items, p):
     it = items[0]
     method = p.get("ic_method", IC_METHODS[0])
@@ -200,7 +203,7 @@ def switching(fig, items, p):
         hint = ("Shift + 拖曳右上的 Ic 圖：只擬合那一段（Shift + 右鍵清除）· " + hint) if span else hint
     cards += r_cards                                         # 背景 R 的卡片放最後（Fraunhofer 會換掉前面的卡片）
     return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, span=span,
-                  actions=actions + shift_actions(v))
+                  actions=actions + shift_actions(v), section_status=b0_status(v))
 
 
 def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA"):

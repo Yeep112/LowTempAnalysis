@@ -17,6 +17,22 @@
 
 使用者 18:57 貼回 v2.56.1 的「可以改進的地方」5 點；18:58 補充「對準磁場中心的功能看要不要放在一起」「同一種類功能放一起比較好找」。
 
+**第二批（19:17，v2.57.0 還沒收，併進同一版）**：使用者貼回 5 點。
+- **小標題收起／展開**：小標題改成 Frame（左：`▾/▸ 名稱`，右：狀態小字），整列點一下 `_toggle_section(store, sec)`；
+  `gui_settings["sec_closed"][store]` 記收起的區。`_apply_sections()` 藏 / 顯示那一區的 widget（`_section_widgets`，建參數時用 children 差集收集），
+  進階設定收起時不動那些 widget（交給 `_apply_adv`；`_apply_adv` 最後一定呼叫 `_apply_sections`）。`_sec_hidden_keys` 給測試。
+  快取的參數區 `ent["sections"]` 存 (heads, all, widgets, keys, store)。
+- **小標題狀態**：`Result.section_status = {區名: 文字}`；`app.set_section_status()` 在畫完（不是先畫一部分）時更新，錯誤時清空。
+  `_common.shift_status(v)`／`b0_status(v)`（只有磁場資料）；色圖、微分色圖、切線、疊圖、切換電流用 `b0_status`，多筆 Ic(B) 寫「每筆各自對準：n / N 筆有平移」。
+- **其他頁分區**：`registry.sections({key: 區名}, [...])` 標上去；`_common` 加 `BG_SECTION`、`SLOPE_SECTION`、`FRAUN_SECTION`、`STACK_SECTION`、`STYLE_SECTION`，
+  `bg_sub_param()`（非 b0）、`bg_compare_param`、`bg_R_param` 在「扣背景」，`gate_x_params` 在「閘極軸換算」。切換電流頁順序改成
+  判斷方式 → B₀ → 斜率法 → 扣背景 → … → Fraunhofer；多筆 Ic(B) 斜率法移到 B₀ 後面。`app._build_params_inner`：常用／進階的分界不切開同一區
+  （往後延到那一區結束；只剩一項在進階就全部放常用）。
+- **點建議 B₀ 對準**：`suggest_mark` 的虛線、小字帶 `_b0_align`；`app._wrap_click` 先 `_suggest_click(event)`（小字 contains 或虛線左右 4 px）→
+  `set_params({"x0": …})`。沒有切線面板（沒有 on_click）時也接一個只認建議 B₀ 的點擊。
+- **批次 small_cross_pct**：`field._cross_pct(ctx, job)`：設定檔 > 介面在這個資料庫設的（per_run_settings.json `__params__` 裡任何一個 cross_pct）> 預設；
+  提醒寫出門檻和來源。README、`jobs/_template.toml`（註解）、helptext FAQ、`python -m lta types` 的說明都有寫。
+
 - **參數分區**：`registry.P` 加 `section`（同一類，上面一行小標題）、`shared`（所有功能共用同一個值）；`registry.by_section()` 把同一類排在一起
   （放在那一類第一個出現的位置）。`app._build_params_inner` 在常用 / 進階各自分區，小標題 `▪ <名稱>`，同一類在進階設定裡接著的寫「（續）」；
   只有一個參數的類別不寫小標題（例如閘極資料只剩「X 軸平移」）。📌 釘到常用的不分區。`app._section_heads`、`app._param_order` 給測試用。

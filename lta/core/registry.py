@@ -130,6 +130,7 @@ class Result:
     pick: dict | None = None     # 點一下排除 / 放回點：{"ax": ax, "key": "exclude", "points": [(x, y, id), …]}
     cards: list = field(default_factory=list)   # 圖上方的結果卡：[(名稱, 數值文字), …]，點一下複製
     actions: list = field(default_factory=list)  # 圖上方的一鍵按鈕：[(按鈕文字, fn(app))]，例如把擬合結果填進設定
+    section_status: dict = field(default_factory=dict)  # 參數區小標題右邊的狀態：{區名: 文字}，例如 B₀ 自動 / 手動 / 只掃一邊
 
 
 @dataclass
@@ -285,6 +286,14 @@ def series_values(text, n):
             raise ValueError(f"填了 {len(vals)} 個值，但表格有 {n} 筆（由上往下依序對應）")
         return [fmt(v) for v in vals]
     return [fmt(num(t))] * n
+
+
+def sections(mapping, params):
+    """幫一串參數標上同一類（{key: 區名}），回傳同一個 list；寫在 @analysis(params=sections({...}, [...]))。"""
+    for q in params:
+        if q.key in mapping:
+            q.section = mapping[q.key]
+    return params
 
 
 def by_section(params):

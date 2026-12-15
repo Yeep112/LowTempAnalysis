@@ -7,7 +7,7 @@ from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OLD, D_ORDERS, load_view, derivative_view,
                       color_limits, map_with_cut, gate_x_params, gate_arrays, convert_view, gate_cards,
-                      bg_sub_param, bg_on, shift_actions, shift_tag, B0_SECTION, cross_param)
+                      bg_sub_param, bg_on, shift_actions, shift_tag, B0_SECTION, cross_param, b0_status)
 
 COMMON = [
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
@@ -74,7 +74,8 @@ def value_map(fig, items, p):
     text = (f"run {it.run_id}  {it.info.mode_short}：{v.S.shape[0]} × {v.S.shape[1]} 點，"
             f"{plain(v.s_label)} {v.s_axis.min():.4g} ~ {v.s_axis.max():.4g}\n{v.note}")
     return Result(text=text, on_click=on_click, hint=CUT_HINT if on_click else "",
-                  curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p), actions=shift_actions(v))
+                  curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p), actions=shift_actions(v),
+                  section_status=b0_status(v))
 
 
 DERIV_TAIL = [
@@ -116,7 +117,8 @@ def _deriv_map(fig, items, p, axis, order):
     note = "\n".join(x for x in (v.note, gnote) if x)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{note}",
                   on_click=on_click, curves=getattr(on_click, "curve_info", None),
-                  hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=shift_actions(v))
+                  hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=shift_actions(v),
+                  section_status=b0_status(v))
 
 
 @analysis("2D", "色圖（微分 dZ/dF）+ 點擊切線", group=GROUP, icon="∂", order=20, multi=False,

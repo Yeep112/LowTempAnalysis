@@ -14,10 +14,11 @@ import numpy as np
 
 from ..core import stacking
 from ..core.measurement import is_field, plain, si_scale
-from ..core.registry import P, Result, analysis
+from ..core.registry import P, Result, analysis, sections
 from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable,
-                      bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac)
+                      bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
+                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -85,7 +86,9 @@ def _item_ic(it, p, why=None, alt=None):
 
 
 @analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="進階 · 磁場", icon="≋", order=105, multi=True,
-          modes=("current_bias",), conditions=("field",), params=[
+          modes=("current_bias",), conditions=("field",), params=sections({"ic_win": SLOPE_SECTION, "ic_smooth": SLOPE_SECTION, "offset": STACK_SECTION, "stack_auto": STACK_SECTION,
+               "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
+               "colors": STYLE_SECTION, "legend_out": STYLE_SECTION}, [
     P("ic_method", "切換電流怎麼判斷", IC_METHODS[1], IC_METHODS, tip=IC_METHOD_TIP),
     P("thr", "切換門檻 |V − V(0)| (mV)", 0.05, active=lambda p: not is_slope_method(p.get("ic_method")),
       needs="判斷方式選「電壓門檻」"),
@@ -93,14 +96,14 @@ def _item_ic(it, p, why=None, alt=None):
     P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False, section=B0_SECTION,
       tip="不同 run 的剩磁、磁通陷入讓中心偏掉時，對齊中央的 lobe 比較好比"),
     cross_param(conditions=None, active=lambda p: bool(p.get("center")), needs="勾「每筆以自己的 B₀（Ic 最大處）為中心」"),
-    P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False, hideable=True,
-      tip="Ic(B) = Ic₀·|sinc(π(B − B₀)/ΔB)|，每筆分開擬合；虛線畫在各自的曲線上，右邊列出 ΔB 對每一筆"),
-    P("label_fmt", "圖例文字", "{gate}", tip=LABEL_TIP),
-    P("offset", "每筆之間的間距（Ic 單位，0 = 自動）", 0.0, tip="notebook 的例子：每筆 +60 nA"),
     P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5,
       active=lambda p: is_slope_method(p.get("ic_method")), needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
     P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, active=lambda p: is_slope_method(p.get("ic_method")),
       needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
+    P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False, hideable=True,
+      tip="Ic(B) = Ic₀·|sinc(π(B − B₀)/ΔB)|，每筆分開擬合；虛線畫在各自的曲線上，右邊列出 ΔB 對每一筆"),
+    P("label_fmt", "圖例文字", "{gate}", tip=LABEL_TIP),
+    P("offset", "每筆之間的間距（Ic 單位，0 = 自動）", 0.0, tip="notebook 的例子：每筆 +60 nA"),
     bg_sub_param(tip="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     bg_compare_param(),
     P("lo", "磁場範圍下限（顯示單位，空白 = 全部）", "", tip="Shift + 拖曳圖也可以選；擬合也只用這一段"),
@@ -112,7 +115,7 @@ def _item_ic(it, p, why=None, alt=None):
     P("ms", "點的大小", 3.0, tip="notebook 的例子：每筆用不同大小（3–4）；點很密時調小"),
     P("colors", "顏色", COLORS[0], COLORS),
     P("legend_out", "圖例放在圖外右側", True),
-], help="選好幾筆 IV vs 磁場的 2D 資料：每筆找切換電流 Ic(B)，往上平移疊在一起比較干涉圖案；"
+]), help="選好幾筆 IV vs 磁場的 2D 資料：每筆找切換電流 Ic(B)，往上平移疊在一起比較干涉圖案；"
         "圖例自動寫閘極設定，可以每筆做 sinc 擬合比較 ΔB / 有效面積。")
 def ic_overlay(fig, items, p):
     method = p.get("ic_method", IC_METHODS[1])
@@ -270,7 +273,11 @@ def ic_overlay(fig, items, p):
         + "Shift + 拖曳：只看 / 只擬合一段磁場（Shift + 右鍵清除）"
     if len(items) == 1:
         hint = "多選幾筆 IV vs 磁場的 2D 資料（Ctrl / Shift + 點清單）就能疊在一起比較 · " + hint
+    n_sh = sum(1 for d in data if d["how"].startswith("平移"))
+    sec_st = ({B0_SECTION: f"每筆各自對準：{n_sh} / {len(data)} 筆有平移"} if p.get("center")
+              else {B0_SECTION: "沒有平移"})
     return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, actions=actions,
+                  section_status=sec_st,
                   span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
                               step=step if not p.get("offset") else float(p["offset"]), base=0.0, raws=main))

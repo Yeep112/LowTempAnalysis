@@ -61,3 +61,4 @@ type = "field_map"
 enabled = {{HAS2D}}
 runs = [{{RUN2D}}]
 shift_B0 = true
+# small_cross_pct = 10   # 跨過 0 太少就提醒（短的那邊 < 掃場範圍的幾 %）；不寫 = 用介面設的，0 = 不提醒

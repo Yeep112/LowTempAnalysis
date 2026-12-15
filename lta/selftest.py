@@ -1130,7 +1130,38 @@ def check_b0_fallback():
     BF._log_shifts(cx, [(36, "只掃一邊（沒有跨過 0），沒有平移"), (216, "平移 +0.05 mT")])
     assert cx.notes[-3] == "每一筆有沒有平移：" and cx.notes[-2].startswith("  run   36：只掃一邊"), cx.notes
     assert BF._b0(cx, B2, I2, V2, {})[1] == "沒有平移（shift_B0 = false）"
-    out.append("建議 B₀ 虛線、↺ 回到不平移、提醒門檻可調、批次每筆寫平移")
+    # 小標題右邊的狀態
+    assert C.shift_status(v1) == "只掃一邊，沒有平移" and C.shift_status(v1m).startswith("手動：原點 ")
+    assert C.shift_status(v2).startswith("自動：B₀ = ") and "可能不準" in C.shift_status(v3), C.shift_status(v3)
+    assert C.b0_status(v1) == {C.B0_SECTION: "只掃一邊，沒有平移"}
+    # 「建議 B₀」小字、虛線帶著位置（介面點一下就對準）
+    fig = Figure()
+    CM.value_map(fig, [it1], dict(defaults_for(a), shift=True))
+    assert [getattr(t, "_b0_align", None) for ax in fig.axes for t in ax.texts if "建議 B" in t.get_text()] \
+        == [v1.b0_suggest]
+    # 批次的提醒門檻：設定檔寫了用設定檔，沒寫用介面在這個資料庫設的（per_run_settings.json 的 cross_pct），都沒有用 10
+    assert BF._cross_pct(cx, {"small_cross_pct": 3}) == (3, "設定檔") and BF._cross_pct(cx, {}) == (None, "預設")
+    from .core import tmpfiles as _TMPc
+    d_cr = _TMPc.mkdtemp("lta_crosspct_")
+    try:
+        os.makedirs(os.path.join(d_cr, "01 Figure", "gui"))
+        with open(os.path.join(d_cr, "01 Figure", "gui", "per_run_settings.json"), "w", encoding="utf-8") as f:
+            json.dump({"s.db": {"__params__": {"色圖": {"cross_pct": "20"}}}}, f)
+        cx.db = type("D", (), dict(path=os.path.join(d_cr, "s.db")))()
+        assert BF._cross_pct(cx, {}) == ("20", "介面的設定"), BF._cross_pct(cx, {})
+        how20 = BF._b0(cx, B3, I3, it3.m.z.values, {"shift_B0": True})[1]
+        assert "< 20%，介面的設定" in how20, how20
+        assert "不準" not in BF._b0(cx, B3, I3, it3.m.z.values, {"shift_B0": True, "small_cross_pct": 0})[1]
+    finally:
+        _TMPc.remove(d_cr)
+    # 其他頁也分區：切換電流頁「斜率法」「Fraunhofer 擬合」「扣背景」各一區，同一類排在一起
+    from .core import registry as RGs
+    order_sw = RGs.by_section(asw.params)
+    secs = [q.section for q in order_sw if q.section]
+    assert [k for k in ("對準磁場中心 B₀", "斜率法", "扣背景（超導段有電阻）", "Fraunhofer 擬合") if k in secs] == \
+        ["對準磁場中心 B₀", "斜率法", "扣背景（超導段有電阻）", "Fraunhofer 擬合"], secs
+    assert all(secs[i] == secs[i - 1] or secs[i] not in secs[:i] for i in range(1, len(secs))), secs   # 不會分兩段
+    out.append("建議 B₀ 虛線（點一下對準）、↺ 回到不平移、提醒門檻可調（批次跟著介面）、批次每筆寫平移、小標題狀態、切換電流頁分區")
     return "；".join(out) + "；一般超導資料照舊用門檻；lock-in 標 V_ac；門檻檢查畫背景 R；只掃一邊不平移"
 
 
@@ -3179,8 +3210,47 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert order_[i0_:i0_ + 5] == b0_keys or set(order_[i0_:i0_ + 6]) >= set(b0_keys), order_
             assert order_.index("vmin") == order_.index("range") + 1 and order_.index("vmax") == order_.index("vmin") + 1, order_
             assert "對準磁場中心 B₀" in app._section_heads and "色階" in app._section_heads, list(app._section_heads)
-            _sh_txt = app._section_heads["對準磁場中心 B₀"].cget("text")
-            assert _sh_txt is None or str(_sh_txt).startswith("▪ 對準磁場中心 B₀"), _sh_txt
+            _h_b0 = next(h for h in app._section_all if h["sec"] == "對準磁場中心 B₀")
+            _sh_txt = _h_b0["title"].cget("text")
+            assert _sh_txt is None or str(_sh_txt).startswith("▾ 對準磁場中心 B₀"), _sh_txt
+            # 小標題點一下收起那一區（依功能記住），再點一下展開
+            st_cm0 = app.current[app.category].store_key
+            app._toggle_section(st_cm0, "對準磁場中心 B₀")
+            root.update()
+            assert {"shift", "x0", "cross_pct"} <= app._sec_hidden_keys, app._sec_hidden_keys
+            assert "對準磁場中心 B₀" in app.gui_settings["sec_closed"][st_cm0]
+            _sh_txt = _h_b0["title"].cget("text")
+            assert _sh_txt is None or (str(_sh_txt).startswith("▸ 對準磁場中心 B₀") and "項）" in str(_sh_txt)), _sh_txt
+            app._panel_cache = {}                           # 重建也記得收起來
+            app._build_params()
+            root.update()
+            assert {"shift", "x0"} <= app._sec_hidden_keys, app._sec_hidden_keys
+            app._toggle_section(st_cm0, "對準磁場中心 B₀")
+            root.update()
+            assert not app._sec_hidden_keys and "對準磁場中心 B₀" not in app.gui_settings["sec_closed"][st_cm0]
+            # 畫完圖：小標題右邊寫目前狀態（自動 B₀ = … / 手動 / 只掃一邊）
+            _plot_done()
+            assert app._sec_status.get("對準磁場中心 B₀", "").startswith(("自動", "手動", "只掃一邊", "沒有平移")), \
+                app._sec_status
+            # 點色圖上「建議 B₀」的虛線 = 按「對準 B₀」（X 軸平移填那個位置）
+            from .analysis2d._common import suggest_mark as _smk
+            _axm = app.fig.axes[0]
+            _xs = float(np.mean(_axm.get_xlim()))
+            _smk(_axm, _xs)
+            _ev = type("E", (), dict(name="button_press_event", button=1, inaxes=_axm,
+                                     x=float(_axm.transData.transform((_xs, 0))[0]),
+                                     y=float(_axm.transAxes.transform((0, 0.5))[1])))()
+            assert app._suggest_hit(_ev) is not None and abs(app._suggest_hit(_ev) - _xs) < 1e-9
+            _ev.x += 40
+            assert app._suggest_hit(_ev) is None                # 離虛線遠的地方照舊（加切線）
+            _ev.x -= 40
+            _pv = app.param_vars[app.current[app.category].store_key]
+            _x0_old = _pv["x0"].get()
+            assert app._suggest_click(_ev) and abs(float(_pv["x0"].get()) - _xs) < 1e-4 * max(1, abs(_xs)), _pv["x0"].get()
+            _plot_done()
+            app.undo()
+            _plot_done()
+            assert _pv["x0"].get() == _x0_old, (_pv["x0"].get(), _x0_old)
             # 「跨過 0 太少就提醒」所有功能共用：色圖改了，切換電流頁也跟著改；Ctrl+Z 兩邊一起回來
             st_cm = app.current[app.category].store_key
             from .core import registry as _RGs
