@@ -1612,17 +1612,38 @@ class App:
                     var.set(str(n))
 
     def _apply_current_unit(self):
-        scale = M.UNIT_CHOICES.get(self.gen_vars["unit"].get() if hasattr(self, "gen_vars") else
-                                   self.gui_settings.get("current_unit", "自動"))
+        """電流單位、磁場單位（v2.56.0）→ M.UNIT_OVERRIDE（所有圖、run 清單的範圍都照它）。"""
+        have = hasattr(self, "gen_vars")
+        scale = M.UNIT_CHOICES.get(self.gen_vars["unit"].get() if have else self.gui_settings.get("current_unit", "自動"))
+        bscale = M.FIELD_CHOICES.get(self.gen_vars["bunit"].get() if have else self.gui_settings.get("field_unit", "自動"))
         M.UNIT_OVERRIDE.clear()
         if scale is not None:
             M.UNIT_OVERRIDE["A"] = scale
+        if bscale is not None:
+            M.UNIT_OVERRIDE["T"] = bscale
 
     def _on_current_unit(self, event=None):
         self.gui_settings["current_unit"] = self.gen_vars["unit"].get()
         ST.save_settings(self.gui_settings)
         self._apply_current_unit()
         self.status(f"電流單位：{self.gen_vars['unit'].get()}（所有圖）", "ok")
+        try:
+            self._fill_tree()                                 # run 清單的範圍欄也換單位（v2.56.0）
+        except Exception:
+            pass
+        if self.result is not None or self.tree.selection():
+            self.plot()
+
+    def _on_field_unit(self, event=None):
+        """磁場單位（v2.56.0，使用者 2026-12-15「磁場的大小也要能更改 mT、μT 等等」）：所有圖的磁場軸、run 清單的 B 範圍。"""
+        self.gui_settings["field_unit"] = self.gen_vars["bunit"].get()
+        ST.save_settings(self.gui_settings)
+        self._apply_current_unit()
+        self.status(f"磁場單位：{self.gen_vars['bunit'].get()}（所有圖）", "ok")
+        try:
+            self._fill_tree()                                 # run 清單的「B 範圍」也換單位（選取保留）
+        except Exception:
+            pass
         if self.result is not None or self.tree.selection():
             self.plot()
 
@@ -3137,7 +3158,7 @@ class App:
         g = icons.group()
         for key, text, tip in (("style", "🎨 樣式", "圖表樣式：格線、字的大小、線寬…"),
                                ("size", "▦ 多張圖・大小", "多張圖的排列、圖的大小、標題與軸標籤"),
-                               ("general", "⚙ 通用・範圍", "通用設定（疊圖平移、Y log、微分前平滑、電流單位）與座標範圍")):
+                               ("general", "⚙ 通用・範圍", "通用設定（疊圖平移、Y log、微分前平滑、電流單位、磁場單位）與座標範圍")):
             b = ttk.Button(g, text=text, style="Small.TButton", width=0, command=lambda k=key: self._toggle_row(k))
             b.pack(side="left", padx=(0, 4))
             Tooltip(b, tip + "。點一下展開 / 收起這一列（依功能各自記住）")
@@ -3249,7 +3270,8 @@ class App:
         # ---- 第三列：通用設定（每個功能都在這裡）＋ 座標範圍
         bar3 = bar_flow()
         self.gen_vars = dict(offset=tk.StringVar(), ylog=tk.BooleanVar(), smooth=tk.StringVar(),
-                             unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")))
+                             unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")),
+                             bunit=tk.StringVar(value=self.gui_settings.get("field_unit", "自動")))
         self.gen_widgets = {}
         g = bar3.group()
         lab(g, "通用設定", True)
@@ -3306,6 +3328,12 @@ class App:
                          width=5, font=T.font(9))
         w.pack(side="left")
         w.bind("<<ComboboxSelected>>", self._on_current_unit)
+        lab(g, "磁場單位")                                   # v2.56.0
+        w = ttk.Combobox(g, textvariable=self.gen_vars["bunit"], values=list(M.FIELD_CHOICES), state="readonly",
+                         width=5, font=T.font(9))
+        w.pack(side="left")
+        w.bind("<<ComboboxSelected>>", self._on_field_unit)
+        self.gen_widgets["bunit"] = w
         self._apply_current_unit()
         tip = ("通用設定：數值依功能各自記住（例如 IV 的平移是 mV、dV/dI 是 Ω），變灰 = 這個功能沒有。"
                "疊圖平移可以用滑鼠滾輪調整；要單獨移動某一條，在逐筆設定表改「平移（這一筆）」。"

@@ -1201,6 +1201,57 @@ def check_bg_everywhere():
     return f"7 頁同一個「扣背景」選項；多筆 Ic(B) 扣背景後 Ic+ 最大 {pk:g} nA（Ic vs B 頁一樣）；隱藏後全部當作不扣"
 
 
+def check_field_unit():
+    """磁場單位（v2.56.0，使用者「磁場的大小也要能更改 mT、μT 等等」）：選了就所有圖的磁場軸、run 清單的 B 範圍都用那個單位，
+    電流單位照舊各自管；選「自動」回到自動挑。不改存的資料（磁場一律存 T）。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import color_map as CM
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    from .gui import app as A
+    Bv = np.linspace(0, 1e-3, 41)                       # 0 → 1 mT（像使用者的 run 36）
+    Iv = np.linspace(-150e-9, 150e-9, 61)
+    B2, I2 = np.meshgrid(Bv, Iv, indexing="ij")
+
+    class It:
+        m = M.Map2D(M.Axis("y_field", "T", B2), M.Axis("appl_current", "A", I2), M.Axis("meas_voltage_K2", "V", 2000 * I2),
+                    "current_bias")
+        info = type("I", (), dict(exp_name="IV_I+_21, By, T_30mk", mode_short="B⊥×I→V"))()
+        run_id, label, color, T = 36, "run 36", "C0", 0.03
+
+        def map2d(self):
+            return self.m
+    an = {x.name: x for lst in load_analyses().values() for x in lst}
+    po = dict(defaults_for(an["色圖（量測值）+ 點擊切線"]), cut=False)
+    keep = dict(M.UNIT_OVERRIDE)
+
+    def xlabel():
+        fig = Figure(figsize=(8, 5))
+        CM.value_map(fig, [It()], po)
+        return fig.axes[0].get_xlabel(), fig.axes[0].get_ylabel()
+    try:
+        M.UNIT_OVERRIDE.clear()
+        x0, y0 = xlabel()
+        assert "(μT)" in x0, x0                             # 自動：1 mT 以內挑 μT
+        for choice, want in (("mT", "(mT)"), ("T", "(T)"), ("nT", "(nT)"), ("μT", "(μT)")):
+            M.UNIT_OVERRIDE.clear()
+            M.UNIT_OVERRIDE["T"] = M.FIELD_CHOICES[choice]
+            x, y = xlabel()
+            assert want in x, (choice, x)
+            assert y == y0, (choice, y, y0)                 # 電流單位不受影響
+        M.UNIT_OVERRIDE.clear()
+        M.UNIT_OVERRIDE["T"] = 1e-6
+        assert "μT" in A.App._fmt_range((0.0, 1e-3), "T"), A.App._fmt_range((0.0, 1e-3), "T")   # run 清單的 B 範圍
+        M.UNIT_OVERRIDE["A"] = 1e-9
+        assert M.si_scale([1e-7], "A")[1] == "nA" and M.si_scale([1e-3], "T")[1] == "μT"     # 兩個各自管
+        assert M.si_scale([300.0], "K")[1] == "K"           # 溫度（K）不是磁場，不受影響
+    finally:
+        M.UNIT_OVERRIDE.clear()
+        M.UNIT_OVERRIDE.update(keep)
+    assert list(M.FIELD_CHOICES)[0] == "自動" and set(M.FIELD_CHOICES) >= {"nT", "μT", "mT", "T"}
+    return "自動 μT；選 nT／μT／mT／T 就照它（色圖的軸、run 清單的 B 範圍），電流單位各自管"
+
+
 def check_bg_compare_R():
     """比較模式（虛線 = 另一種扣 / 不扣背景）、背景電阻 R(B) 小圖（跳動、離群、擬合不出來的列標紅）；
     Ic 很小的列（干涉極小值附近）背景擬合不跨過切換；二極體 ΔIc、Fraunhofer… 可以隱藏（勾選 → 當作沒勾）。"""
@@ -4458,6 +4509,7 @@ def main(gui=True, log=print, only=None):
         rep.check("找 B₀：門檻用不了時自動改用斜率法（μV 訊號、背景電阻）", check_b0_fallback)
         rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
         rep.check("扣背景用在色圖 / 切線 / 多筆 Ic(B) / Ic vs Vg，可以隱藏", check_bg_everywhere)
+        rep.check("磁場單位（nT／μT／mT／T）：所有圖和 run 清單照它", check_field_unit)
         rep.check("扣背景比較模式、背景電阻 R(B)、隱藏少用的選項", check_bg_compare_R)
         rep.check("開 .db 的點數不掃整張表（max(rowid)）", lambda: check_point_counts(db_path))
         rep.check("批次圖檔預設 png（選過的格式照舊）", lambda: check_fig_format(db_path))

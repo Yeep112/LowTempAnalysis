@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.56.0（2026-12-15，Yeep Hub 對話）— 磁場單位可以選｜狀態：已推 pending
+
+使用者 16:54（截圖：run 36 的色圖，X 軸 B⊥ (μT)、0→1 mT）：「磁場的大小也要能更改 mT、μT 等等」。接在另一個對話的 v2.55.2（還沒收）後面，說明搬到 history。
+- `core/measurement.py`：`FIELD_CHOICES`（自動／nT／μT／mT／T）；`UNIT_OVERRIDE` 本來就是照基本單位（電流 "A"），磁場用 "T"（磁場軸一律存 T，`is_field`）。溫度是 "K"，不受影響。
+- `gui/app.py`：通用設定那一列「電流單位」旁邊多「磁場單位」下拉（`gen_vars["bunit"]`、`gen_widgets["bunit"]`、設定存 `field_unit`）；`_apply_current_unit` 兩個一起套；
+  `_on_field_unit`（存設定、套用、重畫 run 清單 `_fill_tree`（「B 範圍」欄跟著換）、重畫圖）；`_on_current_unit` 也重畫 run 清單。
+  「套到同類」的範圍是照軸名稱（例如 `B⊥ (μT)`）記的：換單位後名稱不同，不會把 μT 的數字套到 mT 的軸上。
+- `helptext.py` 提到磁場單位。自我測試 `check_field_unit`（「磁場單位（nT／μT／mT／T）：所有圖和 run 清單照它」）：色圖的軸、run 清單的範圍、電流單位各自管、溫度不受影響。
+- 測試：本機完整自我測試全過（1920×1080 的虛擬螢幕；沙盒預設 640×480 的「真正的啟動流程」本來就會 BadAlloc，和這版無關）。
+
 ## v2.55.2（2026-12-15）— 磁場只掃一邊不自動對準 B₀｜狀態：已推 pending
 
 使用者 16:41：run 36（B⊥ 0 → 1 mT）被「以切換電流最大處為慢軸原點」平移了 45 μT，但只掃一邊本來就判斷不了；

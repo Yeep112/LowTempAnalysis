@@ -231,9 +231,10 @@ _PREFIXES = [(1e-9, "n"), (1e-6, "μ"), (1e-3, "m"), (1.0, ""), (1e3, "k")]
 PREFIX_CHOICES = ["自動", "n", "μ", "m", "無"]
 
 
-# 介面「電流單位」：{"A": 1e-6} = 所有圖的電流一律用 μA；沒設定 = 自動
+# 介面「電流單位」「磁場單位」：{"A": 1e-6, "T": 1e-3} = 所有圖的電流用 μA、磁場用 mT；沒設定 = 自動
 UNIT_OVERRIDE: dict = {}
 UNIT_CHOICES = {"自動": None, "nA": 1e-9, "μA": 1e-6, "mA": 1e-3, "A": 1.0}
+FIELD_CHOICES = {"自動": None, "nT": 1e-9, "μT": 1e-6, "mT": 1e-3, "T": 1.0}     # v2.56.0（磁場存的是 T）
 
 
 def si_scale(values, unit: str, choice: str = "自動"):
