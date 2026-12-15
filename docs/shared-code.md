@@ -10,7 +10,7 @@
 
 1. 下面表格裡的模組，**不要在軟體裡直接改**：先到 `Yeep112/yeep-core` 改、發新版本號（見那個 repo 的 `CLAUDE.md`），
    再用 yeep-core 的 `python tools/vendor.py <位置>` 重新複製到兩個軟體（Magic Tool：`magic/yeep_core`；
-   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig`）。
+   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg`）。
 2. 改了之後，**兩個 repo 的 `docs/worklog.md` 都要記一筆**（就算另一邊這次沒跟上，也要記「yeep-core X 改了 ○○，這邊還沒跟上 / 不受影響」），
    並更新這份表格的「最近一次改」和指紋，兩個 repo 的這份檔案一起改。
 3. 指紋 = 檔案內容（換行統一成 `\n`）的 SHA-256 前 12 碼（和 `yeep_core.vendor.fingerprint` 一樣）。

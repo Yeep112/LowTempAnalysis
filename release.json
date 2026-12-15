@@ -1,9 +1,13 @@
 {
-  "version": "2.53.1",
+  "version": "2.54.0",
   "repo": "Yeep112/LowTempAnalysis",
   "branch": "main",
   "date": "2026-12-15",
   "notes": [
+    "從 Yeep Hub「用 LowTempAnalysis 打開」：在你知道的資料庫裡找到那個檔（或檔名裡有那個樣品編號的），打開、選好那個 run（只比對下拉清單裡的資料庫，不會開別的路徑）",
+    "收更新發佈了新版：開著的 LowTempAnalysis 回到前面時，狀態列會說「關掉再打開就是新版」",
+    "Yeep Hub 卡片多一個樣品編號（從檔名開頭猜，例如 P038_RT → P038），可以從 Yeep Hub 帶到 Magic Tool",
+    "Yeep Hub 的 AI 連線可以幫你看 LowTempAnalysis（只能看的工具）",
     "（開發者用）多個 Claude 對話同時改時用來佔版本號的 claim 分支，推上 pending 之後由 GitHub 自動刪掉，不用再手動刪；軟體本身沒有改變"
   ],
   "history": [

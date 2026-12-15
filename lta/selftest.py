@@ -1562,7 +1562,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -2021,8 +2021,61 @@ def check_offline():
         else:
             os.environ["YEEP_CLAUDE_CONFIG"] = old_env
         TMP.remove(d2)
+    # v2.54.0：軟體之間的訊息（yeep-core yeepmsg）：只比對已經知道的資料庫，找不到就說；新版發佈 → 狀態列
+    from .core import yeepmsg as YM
+    from .gui.app import App as _App
+    d3 = TMP.mkdtemp(prefix="lta_inbox_")
+    old_msg = os.environ.get("YEEP_MSG_DIR")
+    os.environ["YEEP_MSG_DIR"] = d3
+    try:
+        class _Fake:
+            pass
+        fk = _Fake()
+        dbdir = os.path.join(d3, "Data")
+        os.makedirs(dbdir)
+        for nm in ("P038_RT.db", "P038_4K.db", "Q101.db"):
+            with open(os.path.join(dbdir, nm), "w", encoding="utf-8") as f:
+                f.write("")
+        fk._db_paths = {nm: os.path.join(dbdir, nm) for nm in ("P038_RT.db", "P038_4K.db", "Q101.db")}
+        said, opened = [], []
+        fk.status = lambda msg, kind="info": said.append((msg, kind))
+        fk.open_db = opened.append
+        fk.db, fk.all_runs = None, []
+        fk.root = type("R", (), {"deiconify": lambda s: None, "lift": lambda s: None})()
+        for name in ("_find_db", "_handle_message", "_select_pending_run", "_check_inbox"):
+            setattr(fk, name, getattr(_App, name).__get__(fk))
+        fk.INBOX_EVERY_S, fk.SAMPLE_IN_NAME = _App.INBOX_EVERY_S, _App.SAMPLE_IN_NAME
+        assert os.path.basename(fk._find_db({"db": "Q101"})) == "Q101.db"
+        assert fk._find_db({"sample": "p038"}).endswith(".db") and fk._find_db({"sample": "Z999"}) is None
+        assert fk._find_db({"db": "../../Windows"}) is None
+        YM.send("lowtempanalysis", "open", "yeephub", {"db": "Q101", "run": "12"})
+        YM.send("lowtempanalysis", "open", "yeephub", {"sample": "Z999"})
+        YM.send("lowtempanalysis", "updated", "yeephub", {"version": "9.9.9"})
+        keep_st = os.environ.pop("LTA_SELFTEST", None)
+        try:
+            got = fk._check_inbox(now=1000.0)
+        finally:
+            if keep_st is not None:
+                os.environ["LTA_SELFTEST"] = keep_st
+        assert [m["kind"] for m in got] == ["open", "open", "updated"], got
+        assert [os.path.basename(p) for p in opened] == ["Q101.db"], opened
+        assert fk._pending_run == 12                                                # 開好之後選 run 12
+        assert any("找不到" in m and k == "warn" for m, k in said), said
+        assert any("v9.9.9" in m and "關掉" in m for m, _k in said), said
+        assert YM.inbox("lowtempanalysis") == []                                    # 拿走了
+        assert _App.SAMPLE_IN_NAME.match("P038_RT").group(1) == "P038" and not _App.SAMPLE_IN_NAME.match("data_2024")
+        from .ai import tools as TL
+        ro = {t["name"]: t["annotations"]["readOnlyHint"] for t in TL.specs("write", True)}
+        assert ro.get("list_databases") is True and ro.get("select_runs") is False, ro
+    finally:
+        if old_msg is None:
+            os.environ.pop("YEEP_MSG_DIR", None)
+        else:
+            os.environ["YEEP_MSG_DIR"] = old_msg
+        TMP.remove(d3)
     return ("斷網、逾時、被拒絕 → 離線；HTTP 403、格式錯 → 不是離線；網路探測、離線模式開關、收更新先看網路、"
-            "兩邊收更新互相提醒、收更新留下最後幾行、加進 Claude Desktop 不動別的設定、共用程式碼紀錄都正常")
+            "兩邊收更新互相提醒、收更新留下最後幾行、加進 Claude Desktop 不動別的設定、共用程式碼紀錄、"
+            "軟體之間的訊息（帶資料打開、新版發佈）都正常")
 
 
 def check_sharedqueue():

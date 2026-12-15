@@ -13,6 +13,18 @@
 （目前沒有）
 
 
+## v2.54.0（2026-12-15，Yeep Hub 對話）— 軟體之間：收別的軟體傳來的訊息（帶資料打開、新版發佈）｜狀態：已推 pending
+
+使用者 2026-12-14 22:55「軟體間溝通流暢」清單 21～30、12-15 09:15「繼續」。2.53.1 還沒收，併進這一版（release.json 的說明合在一起）。
+
+- `lta/core` 重新複製 yeep-core 1.6.0，`--modules` 多 `yeepmsg`（`selftest.YEEP_CORE_MODULES`、CLAUDE.md／AGENTS.md、docs/shared-code.md 一起改；
+  **Magic Tool 的 docs/shared-code.md 還沒改**，等它那邊「切頁變快」的對話推完再補，兩邊要一樣）。
+- `lta/gui/app.py`：`_check_inbox`（打開 1.5 秒後、視窗回到前面時，最多 2 秒一次，不輪詢）、`_find_db`（只比對 `_db_paths` 裡已經知道的資料庫：db 名字＋資料夾名，
+  或名字裡有 sample 的最新一個）、`_handle_message`（open／updated／note）、`_select_pending_run`（開好資料庫後選 run，`_finish_open` 裡排）。
+- `_hub_status`：context 多 `sample`（檔名開頭像樣品編號才放，`SAMPLE_IN_NAME`）、`meta=yeepmsg.stamp(版本)`（Yeep Hub 體檢比對訊息格式）。
+- `lta/ai/tools.py specs`：每個工具多 `annotations.readOnlyHint`（Yeep Hub v0.17.0 的 AI 連線只轉只能看的）。
+- 自我測試「沒有網路」多一段：假的 App 收三封訊息（找得到、找不到、新版），`readOnlyHint`。本機 `--only 沒有網路` 通過。
+
 ## v2.53.1（2026-12-15，Yeep Hub 對話）— 用完的 claim 分支由 GitHub Actions 自動刪｜狀態：已推 pending
 
 使用者 00:10「除了 Tallomi 都加上去吧」：Claude 在雲端刪不了分支（代理擋，HTTP 403），`claim/` 分支一直留著要使用者手動刪。只加 CI，軟體本身沒有改。

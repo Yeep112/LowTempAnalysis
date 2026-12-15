@@ -698,7 +698,9 @@ def specs(perm="write", owner=True):
         if t["perm"] == "write" and perm == "read":
             continue
         desc = t["description"] + ("（修改：可以 Ctrl+Z 復原）" if t["perm"] == "write" else "")
-        out.append({"name": name, "description": desc, "inputSchema": t["schema"]})
+        out.append({"name": name, "description": desc, "inputSchema": t["schema"],
+                    # 只看的工具標 readOnlyHint（v2.54.0）：Yeep Hub 的 AI 連線只轉這些（「一個 AI 連線看全部」）
+                    "annotations": {"readOnlyHint": t["perm"] == "read"}})
     return out
 
 

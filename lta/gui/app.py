@@ -447,6 +447,9 @@ class App:
         self.root.bind("<Delete>", self._delete_cut, add="+")
         self.root.bind("<BackSpace>", self._delete_cut, add="+")
         self.root.bind("<F11>", self.toggle_focus)
+        # 別的軟體傳來的訊息（yeep-core yeepmsg，v2.54.0）：打開時、視窗回到前面時看一次收件匣（不輪詢）
+        self.root.bind("<FocusIn>", lambda e: e.widget is self.root and self._check_inbox(), add="+")
+        self.root.after(1500, self._check_inbox)
         self.root.bind("<KeyPress-question>", self._key_cheatsheet, add="+")
         self.root.bind("<Escape>", lambda e: self.toggle_focus() if getattr(self, "_focus", None) else None, add="+")
         self.root.bind("<Control-c>", lambda e: self._ctrl_c(e, vector=False))
@@ -3471,6 +3474,8 @@ class App:
                 rc[k] = v
             cache = rc
         self.db, self.cache, self.all_runs = db, (cache if cache is not None else RunCache(self._cache_budget())), runs
+        if getattr(self, "_pending_run", None) is not None:   # 別的軟體叫我開這個資料庫的某個 run（v2.54.0）
+            self.root.after(300, self._select_pending_run)
         self._tg_done = {r.run_id for r in runs if r.duration_s == r.duration_s}   # 已經量完的不通知
         self._thumb_png = {}
         self.__dict__.pop("_thumbs", None)
@@ -7822,13 +7827,109 @@ class App:
             folder = os.path.basename(os.path.dirname(getattr(self.db, "path", "") or ""))
             if folder and safe.match(folder) and ".." not in folder:      # .db 所在的資料夾名稱（不是完整路徑）
                 ctx["folder"] = folder
+            m = self.SAMPLE_IN_NAME.match(stem or "")                     # 檔名開頭像樣品編號（P038_RT → P038）
+            if m:                                                         # Yeep Hub 可以帶到 Magic Tool（v2.54.0）
+                ctx["sample"] = m.group(1)
+            from ..core import yeepmsg
+            from .. import __version__ as _ver
             return hubstatus.write(
                 "lowtempanalysis",
                 [("最近分析", name or "—"), ("分析", f"{self.category} {title}"), ("run", ids or "—")],
                 line=f"最近一次分析：{name}（{self.category} {title}，run {ids}）{time.strftime('%m/%d %H:%M')}",
-                context=ctx)
+                context=ctx, meta=yeepmsg.stamp(_ver))
         except Exception:
             return None
+
+    # ---------------------------------------------------------------- 軟體之間（v2.54.0，yeep-core yeepmsg）
+    INBOX_EVERY_S = 2.0
+    SAMPLE_IN_NAME = re.compile(r"^([A-Za-z]{1,3}\d{2,4})(?=[_\- .]|$)")
+
+    def _check_inbox(self, now=None):
+        """拿走收件匣裡給 LowTempAnalysis 的訊息：
+        open（Yeep Hub「用 LowTempAnalysis 打開」：db／folder／sample／run）→ 在知道的資料庫裡找、打開、選那個 run；
+        updated（收更新發佈了新版）→ 狀態列說「關掉再打開就是新版」；note → 狀態列。
+        只做這幾件事：訊息不能叫它開任意的路徑或執行什麼（只比對已經知道的資料庫名字）。任何錯誤都不影響軟體。"""
+        now = time.time() if now is None else now
+        if os.environ.get("LTA_SELFTEST") and not os.environ.get("YEEPHUB_STATUS_DIR"):
+            return []
+        if now - getattr(self, "_inbox_t", 0) < self.INBOX_EVERY_S:
+            return []
+        self._inbox_t = now
+        try:
+            from ..core import yeepmsg
+            msgs = yeepmsg.take("lowtempanalysis")
+        except Exception:
+            return []
+        for m in msgs:
+            try:
+                self._handle_message(m)
+            except Exception:
+                pass
+        return msgs
+
+    def _find_db(self, ctx):
+        """在知道的資料庫（下拉清單）裡找訊息說的那一個：db 名字一樣 → 同資料夾名的優先；不然名字裡有 sample 的、最新的那個。"""
+        paths = dict(getattr(self, "_db_paths", None) or {})
+        stem = lambda p: os.path.splitext(os.path.basename(p))[0]                      # noqa: E731
+        folder = lambda p: os.path.basename(os.path.dirname(p))                         # noqa: E731
+        if ctx.get("db"):
+            hits = [p for p in paths.values() if stem(p) == ctx["db"]]
+            if ctx.get("folder"):
+                hits = [p for p in hits if folder(p) == ctx["folder"]] or hits
+            if hits:
+                return hits[0]
+        if ctx.get("sample"):
+            want = ctx["sample"].lower()
+            hits = [p for p in paths.values() if want in stem(p).lower()]
+            if hits:
+                return max(hits, key=lambda p: db_mtime(p) or 0)
+        return None
+
+    def _handle_message(self, m):
+        ctx, frm = m.get("context") or {}, m.get("from") or ""
+        who = {"yeephub": "Yeep Hub", "magictool": "Magic Tool"}.get(frm, frm)
+        if m["kind"] == "updated":
+            ver = ctx.get("version") or ""
+            self.status(f"新版{(' v' + ver) if ver else ''} 已發佈：關掉 LowTempAnalysis 再打開就是新版", "ok")
+            return "updated"
+        if m["kind"] == "note":
+            self.status(f"{who}：{m.get('text') or ''}", "info")
+            return "note"
+        if m["kind"] != "open":
+            return None
+        path = self._find_db(ctx)
+        what = "、".join(f"{k} {v}" for k, v in ctx.items())
+        if not path:
+            self.status(f"{who} 要我打開 {what}，但下拉清單裡的資料庫找不到：請自己開一下（之後就記得了）", "warn")
+            return "missing"
+        run = ctx.get("run")
+        self._pending_run = int(run) if run and str(run).isdigit() else None
+        if self.db is not None and os.path.normcase(getattr(self.db, "path", "")) == os.path.normcase(path):
+            self._select_pending_run()
+        else:
+            self.open_db(path)
+        self.status(f"{who} 叫我打開 {os.path.basename(path)}" + (f"、run {run}" if run else ""), "ok")
+        try:
+            self.root.deiconify()
+            self.root.lift()
+        except tk.TclError:
+            pass
+        return "open"
+
+    def _select_pending_run(self):
+        run, self._pending_run = getattr(self, "_pending_run", None), None
+        if run is None or self.db is None:
+            return False
+        if run not in {r.run_id for r in self.all_runs}:
+            self.status(f"這個資料庫裡沒有 run {run}", "warn")
+            return False
+        try:
+            from ..ai.tools import _switch_to_runs
+            _switch_to_runs(self, [run])
+            return True
+        except Exception as e:
+            self.status(f"選不到 run {run}：{e}", "warn")
+            return False
 
     def _on_compute_error(self, gen, err, tb):
         job = self._compute_job
