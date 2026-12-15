@@ -21,7 +21,9 @@
   **Magic Tool 的 docs/shared-code.md 還沒改**，等它那邊「切頁變快」的對話推完再補，兩邊要一樣）。
 - `lta/gui/app.py`：`_check_inbox`（打開 1.5 秒後、視窗回到前面時，最多 2 秒一次，不輪詢）、`_find_db`（只比對 `_db_paths` 裡已經知道的資料庫：db 名字＋資料夾名，
   或名字裡有 sample 的最新一個）、`_handle_message`（open／updated／note）、`_select_pending_run`（開好資料庫後選 run，`_finish_open` 裡排）。
-- `_hub_status`：context 多 `sample`（檔名開頭像樣品編號才放，`SAMPLE_IN_NAME`）、`meta=yeepmsg.stamp(版本)`（Yeep Hub 體檢比對訊息格式）。
+- `_hub_status`：context 多 `sample`（檔名開頭像樣品編號才放，`SAMPLE_IN_NAME`）。`_check_inbox` 第一次時 `yeepmsg.announce`（Yeep Hub 體檢比對訊息格式）。
+- 雲端第一次沒過：hubstatus 指紋和 docs/shared-code.md 不一樣（yeep-core 1.6.0 一開始改了 hubstatus）→ yeep-core 改回不動 hubstatus、改用 `announce`；
+  `check_user_paths` 的 allowed 加 `yeepmsg.py`（和 hubstatus 一樣要算 `%LOCALAPPDATA%\Yeep`）；shared-code.md 加 yeepmsg 那一列。
 - `lta/ai/tools.py specs`：每個工具多 `annotations.readOnlyHint`（Yeep Hub v0.17.0 的 AI 連線只轉只能看的）。
 - 自我測試「沒有網路」多一段：假的 App 收三封訊息（找得到、找不到、新版），`readOnlyHint`。本機 `--only 沒有網路` 通過。
 

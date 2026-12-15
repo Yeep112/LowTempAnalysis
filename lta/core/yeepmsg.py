@@ -22,6 +22,7 @@
 - 7 天沒人拿的訊息不算（`inbox` 不列、`take` 順便刪）。每個收件匣最多 50 封，多的丟最舊的。
 - `_log.jsonl`：誰傳了什麼給誰、什麼時候被拿走（Yeep Hub 的「動態」→「軟體間」看得到）；最多留 300 行。
 - 共用設定 `prefs.json`：read_prefs / write_prefs（theme：light／dark；font_scale：0.8～1.6）。各軟體自己決定怎麼對應到自己的外觀。
+- `announce(app, version)`：軟體打開時說「我認得第幾版的訊息格式」（`_apps/<id>.json`），Yeep Hub 用 `announced()` 比對。
 - 任何讀寫錯誤都吞掉：傳不出去回傳 None、讀不到回傳空的——不能讓軟體本身壞掉。
 - 依賴：只用標準函式庫（json、os、re、secrets、sys、time）；不 import yeep_core 的其他模組，單獨複製也能用。Python 3.9 能跑。
 """
@@ -265,9 +266,41 @@ def write_prefs(frm, theme=None, font_scale=None, base=None, now=None):
         return None
 
 
-def stamp(core_version=None) -> dict:
-    """放進 hubstatus 的 meta：這個軟體認得的訊息格式（Yeep Hub 體檢比對用）。"""
-    out = {"msg": FORMAT}
-    if core_version:
-        out["core"] = str(core_version)
+def announce(app, version=None, base=None, now=None):
+    """說「我認得第幾版的訊息格式」（軟體打開時呼叫一次）：寫 <收件匣>/_apps/<id>.json {msg, version, t}。
+    Yeep Hub 體檢比對（對不上就說先更新哪一個）。成功回傳路徑，失敗 None。"""
+    try:
+        if not _ID.match(str(app)):
+            return None
+        d = os.path.join(base or base_dir(), "_apps")
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, f"{app}.json")
+        _write_json(path, {"msg": FORMAT, "version": _text(version or "", 20),
+                           "t": time.time() if now is None else float(now)})
+        return path
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def announced(base=None) -> dict:
+    """{軟體 id: {msg, version, t}}：各軟體說過自己認得的格式（壞掉的略過）。"""
+    out = {}
+    d = os.path.join(base or base_dir(), "_apps")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for n in names:
+        app = n[:-5] if n.endswith(".json") else ""
+        if not _ID.match(app):
+            continue
+        p = os.path.join(d, n)
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = json.load(f)
+            msg = data.get("msg")
+            if isinstance(msg, int) and not isinstance(msg, bool):
+                out[app] = {"msg": msg, "version": str(data.get("version") or "")[:20], "t": float(data.get("t") or 0)}
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
     return out

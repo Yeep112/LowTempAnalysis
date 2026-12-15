@@ -7830,13 +7830,11 @@ class App:
             m = self.SAMPLE_IN_NAME.match(stem or "")                     # 檔名開頭像樣品編號（P038_RT → P038）
             if m:                                                         # Yeep Hub 可以帶到 Magic Tool（v2.54.0）
                 ctx["sample"] = m.group(1)
-            from ..core import yeepmsg
-            from .. import __version__ as _ver
             return hubstatus.write(
                 "lowtempanalysis",
                 [("最近分析", name or "—"), ("分析", f"{self.category} {title}"), ("run", ids or "—")],
                 line=f"最近一次分析：{name}（{self.category} {title}，run {ids}）{time.strftime('%m/%d %H:%M')}",
-                context=ctx, meta=yeepmsg.stamp(_ver))
+                context=ctx)
         except Exception:
             return None
 
@@ -7857,6 +7855,9 @@ class App:
         self._inbox_t = now
         try:
             from ..core import yeepmsg
+            if not getattr(self, "_announced", False):          # 說一次「我認得第幾版的訊息格式」（Yeep Hub 體檢比對）
+                from .. import __version__ as _ver
+                self._announced = bool(yeepmsg.announce("lowtempanalysis", _ver))
             msgs = yeepmsg.take("lowtempanalysis")
         except Exception:
             return []

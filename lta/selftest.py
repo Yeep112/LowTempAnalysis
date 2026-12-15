@@ -1721,7 +1721,7 @@ def check_user_paths():
     # 程式裡其他地方不能自己算使用者資料夾（以前 Mac 就是這樣分散到三個地方）
     here = os.path.dirname(os.path.abspath(__file__))
     allowed = {"paths.py", "selftest.py", "perf.py", "screenshot.py", "netstate.py", "identity.py", "sharedqueue.py",
-               "tmpfiles.py", "signing.py", "hubstatus.py"}
+               "tmpfiles.py", "signing.py", "hubstatus.py", "yeepmsg.py"}
     bad = []
     for dp, dn, fn in os.walk(here):
         dn[:] = [x for x in dn if x != "__pycache__"]
@@ -2063,6 +2063,7 @@ def check_offline():
         assert any("找不到" in m and k == "warn" for m, k in said), said
         assert any("v9.9.9" in m and "關掉" in m for m, _k in said), said
         assert YM.inbox("lowtempanalysis") == []                                    # 拿走了
+        assert YM.announced()["lowtempanalysis"]["msg"] == YM.FORMAT                # 說了認得哪一版的格式
         assert _App.SAMPLE_IN_NAME.match("P038_RT").group(1) == "P038" and not _App.SAMPLE_IN_NAME.match("data_2024")
         from .ai import tools as TL
         ro = {t["name"]: t["annotations"]["readOnlyHint"] for t in TL.specs("write", True)}

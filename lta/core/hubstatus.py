@@ -57,9 +57,8 @@ def item(label, value, tone=None) -> dict:
     return out
 
 
-def build(items, line="", context=None, now=None, meta=None) -> dict:
-    """組出要寫的內容。items 是 (label, value) 或 (label, value, tone) 或 dict。
-    meta（1.6.0）：{"msg": 認得的訊息格式, "core": yeep-core 版本}（yeepmsg.stamp() 給的），Yeep Hub 體檢比對用；只收字串和整數。"""
+def build(items, line="", context=None, now=None) -> dict:
+    """組出要寫的內容。items 是 (label, value) 或 (label, value, tone) 或 dict。"""
     rows = []
     for it in list(items or [])[:MAX_ITEMS]:
         if isinstance(it, dict):
@@ -76,13 +75,10 @@ def build(items, line="", context=None, now=None, meta=None) -> dict:
             ctx[k] = _text(v, 80)
     if ctx:
         data["context"] = ctx
-    m = {k: v for k, v in (meta or {}).items() if k in ("msg", "core") and isinstance(v, (int, str)) and len(str(v)) <= 20}
-    if m:
-        data["yeep"] = m
     return data
 
 
-def write(app_id, items, line="", context=None, base=None, now=None, meta=None):
+def write(app_id, items, line="", context=None, base=None, now=None):
     """寫 <base>/<app_id>.json；成功回傳路徑，任何錯誤回傳 None。"""
     try:
         if not _ID.match(str(app_id)):
@@ -92,7 +88,7 @@ def write(app_id, items, line="", context=None, base=None, now=None, meta=None):
         path = os.path.join(d, f"{app_id}.json")
         tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(build(items, line, context, now, meta), f, ensure_ascii=False, indent=1)
+            json.dump(build(items, line, context, now), f, ensure_ascii=False, indent=1)
         os.replace(tmp, path)
         return path
     except Exception:  # noqa: BLE001 — 給卡片看的，壞了也不能影響軟體
