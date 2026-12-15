@@ -107,11 +107,13 @@ def make_db(path, seed=0):
                     + ", ".join(f'"{c}" numeric' for c in columns) + ")")
         con.executemany(f'insert into "{table}" ({", ".join(chr(34) + c + chr(34) for c in columns)}) values '
                         f'({", ".join("?" * len(columns))})', [tuple(None if x is None else float(x) for x in row) for row in data])
+        from .core import snapshot as _SNP              # 假的儀器設定（測試「ⓘ 量測時的儀器設定」；不是真的儀器）
         con.execute("insert into runs (run_id, exp_id, name, result_table_name, result_counter, run_timestamp, "
                     "completed_timestamp, is_completed, parameters, run_description, guid, captured_run_id, "
-                    "captured_counter) values (?,?,?,?,?,?,?,1,?,?,?,?,?)",
+                    "captured_counter, snapshot) values (?,?,?,?,?,?,?,1,?,?,?,?,?,?)",
                     (run_id, run_id, "results", table, len(data), t0 + 60 * run_id, t0 + 60 * run_id + 30,
-                     ",".join(columns), json.dumps(desc), fake_guid(path, run_id), run_id, run_id))
+                     ",".join(columns), json.dumps(desc), fake_guid(path, run_id), run_id, run_id,
+                     _SNP.dumps(_SNP.fake(run_id))))
         return run_id
 
     iv_spec = [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])]
@@ -975,6 +977,7 @@ def check_b0_fallback():
     """找 B₀：電壓門檻用不了（μV 訊號、超導段有背景電阻）時自動改用斜率變化最大；一般超導資料照舊用門檻。
     假資料仿照只掃正電流、有 640 Ω 背景、切換只跳幾 μV 的 lock-in 量測（run 215 那種）。"""
     from .analysis2d import _common as C
+    from .core import measurement as M
     rng = np.random.default_rng(11)
     Bv = np.linspace(-800e-6, 800e-6, 161)
     Iv = np.linspace(0, 220e-9, 100)
@@ -1130,6 +1133,19 @@ def check_b0_fallback():
     BF._log_shifts(cx, [(36, "只掃一邊（沒有跨過 0），沒有平移"), (216, "平移 +0.05 mT")])
     assert cx.notes[-3] == "每一筆有沒有平移：" and cx.notes[-2].startswith("  run   36：只掃一邊"), cx.notes
     assert BF._b0(cx, B2, I2, V2, {})[1] == "沒有平移（shift_B0 = false）"
+    # ⇄ 交換 X / Y：掃描軸（電流）放 X、磁場放 Y；只掃一邊的建議 B₀ 虛線（垂直線）不畫
+    from .core import registry as RGw
+    for fn_ in (CM.value_map, CM.derivative_map):
+        a_w = next(x for lst in RGw.ANALYSES.values() for x in lst if x.func is fn_)
+        fig = Figure()
+        fn_(fig, [it1], dict(defaults_for(a_w), shift=True, swap=True))
+        ax_s = fig.axes[0]
+        assert "I" in M.plain(ax_s.get_xlabel()) and "B" in M.plain(ax_s.get_ylabel()), (ax_s.get_xlabel(), ax_s.get_ylabel())
+        assert not [t for t in ax_s.texts if "建議 B" in t.get_text()]
+        fig0 = Figure()
+        fn_(fig0, [it1], dict(defaults_for(a_w), shift=True))
+        assert "B" in M.plain(fig0.axes[0].get_xlabel()) and "I" in M.plain(fig0.axes[0].get_ylabel())
+        assert np.allclose(sorted(ax_s.get_ylim()), sorted(fig0.axes[0].get_xlim()), rtol=0.05)
     # 小標題右邊的狀態
     assert C.shift_status(v1) == "只掃一邊，沒有平移" and C.shift_status(v1m).startswith("手動：原點 ")
     assert C.shift_status(v2).startswith("自動：B₀ = ") and "可能不準" in C.shift_status(v3), C.shift_status(v3)
@@ -2744,7 +2760,66 @@ def check_pipeline():
     off = [dict(PL.new_step("smooth"), on=False), PL.new_step("deriv")]
     assert PL.describe(PL.active_steps({"on": True, "steps": off})) == "微分"
     assert PL.active_steps({"on": True, "scope": "只有 2D", "steps": off}, "1D") == []
-    return "單位、符號、開關、順序正確"
+    # 減平均（plottr 的 Subtract average）：每條掃描減自己的平均 / 每欄減沿慢軸的平均；1D 整條減平均
+    Bv, Iv = np.meshgrid(np.linspace(-1e-3, 1e-3, 21), np.linspace(-1e-6, 1e-6, 31), indexing="ij")
+    Zv = 3e-3 * Bv / 1e-3 + 50 * Iv + 1e-5 * np.sin(Iv / 2e-7)          # 每條各自有偏移 + 共同的形狀
+    mp = M.Map2D(M.Axis("y_field", "T", Bv), M.Axis("appl_current", "A", Iv), M.Axis("meas_voltage", "V", Zv),
+                 "current_bias")
+    rows = PL.apply_map(mp, [PL.new_step("submean")])
+    assert np.allclose(np.nanmean(rows.z.values, axis=1), 0, atol=1e-12), np.nanmean(rows.z.values, axis=1)[:3]
+    assert rows.z.sym.startswith("Δ") and rows.z.unit == "V", (rows.z.sym, rows.z.unit)
+    cols = PL.apply_map(mp, [dict(PL.new_step("submean"), how="每欄減平均（沿慢軸）")])
+    assert np.allclose(np.nanmean(cols.z.values, axis=0), 0, atol=1e-12)
+    assert np.allclose(cols.z.values[:, 5] - cols.z.values[:, 9], 0, atol=1e-9)   # 只剩隨慢軸變的部分
+    med = PL.apply_map(mp, [dict(PL.new_step("submean"), how="每條掃描減自己的中位數")])
+    assert np.allclose(np.nanmedian(med.z.values, axis=1), 0, atol=1e-12)
+    mix = PL.apply_map(mp, [PL.new_step("deriv"), dict(PL.new_step("submean"), how="每欄減平均（沿慢軸）")])
+    assert mix.z.unit == "Ω" and np.allclose(np.nanmean(mix.z.values, axis=0), 0, atol=1e-9), mix.z.unit
+    c1 = PL.apply_curve(c, [PL.new_step("submean")])
+    assert abs(np.nanmean(c1.y.values)) < 1e-15 and "submean" in PL.ORDER
+    # lock-in 的 X、Y → 多兩個算出來的通道 R、θ（像 plottr 的 Mag / Phase）
+    from .core import db as DBm
+    Bg, Ig = np.meshgrid(np.linspace(-1e-3, 1e-3, 5), np.linspace(-1e-6, 1e-6, 7), indexing="ij")
+    Xv, Yv = 3e-6 * np.cos(Bg * 1e3), 3e-6 * np.sin(Bg * 1e3)
+    dsx = DBm.Dataset(9, None, {"y_field": Bg.ravel(), "appl_current": Ig.ravel(), "lockin_X": Xv.ravel(),
+                               "lockin_Y": Yv.ravel()},
+                      units={"y_field": "T", "appl_current": "A", "lockin_X": "V", "lockin_Y": "V"},
+                      dependents=["lockin_X", "lockin_Y"], setpoints=["y_field", "appl_current"])
+    DBm.add_polar(dsx)
+    assert dsx.dependents == ["lockin_X", "lockin_Y", "lockin_R", "lockin_θ"], dsx.dependents
+    assert np.allclose(dsx.data["lockin_R"], 3e-6) and dsx.units["lockin_θ"] == "deg"
+    mth = dsx.map2d("lockin_θ")
+    assert mth.z.values.shape == (5, 7) and np.allclose(mth.z.values[:, 0], np.degrees(np.linspace(-1, 1, 5)))
+    assert M.symbol("lockin_θ", "deg") == "θ", M.symbol("lockin_θ", "deg")
+    assert DBm.xy_pairs(["SR830_x", "SR830_y", "meas_voltage_K2"], {}) == [("SR830_x", "SR830_y", "SR830_R", "SR830_θ")]
+    assert DBm.xy_pairs(["a_X", "b_Y", "x_field"], {}) == [] and DBm.xy_pairs(["X", "Y"], {}) == []
+    assert DBm.xy_pairs(["p_X", "p_Y"], {"p_X": "V", "p_Y": "A"}) == []          # 單位不一樣不算一對
+    return "單位、符號、開關、順序正確；減平均（每條 / 每欄 / 中位數）；lock-in X、Y → R、θ"
+
+
+def check_snapshot(db_path):
+    """qcodes 存的儀器設定：從 .db 讀出來（合成資料庫有假的 snapshot）、攤平成「儀器 › 參數：值 單位」、兩筆比較差在哪。"""
+    from .core import snapshot as SNP, db as DBm
+    q = DBm.QDB(db_path)
+    rid = q.runs()[0].run_id
+    snap = q.snapshot(rid)
+    assert isinstance(snap, dict) and "station" in snap, type(snap)
+    flat = SNP.flatten(snap)
+    d = dict(flat)
+    assert d[("lockin", "frequency")] == "17.77 Hz" and d[("fridge", "ch1", "heater")] == "0 W", flat
+    assert not any(p[-1] in ("ts", "__class__") for p, _v in flat) and ("config",) not in d
+    rid2 = q.runs()[1].run_id
+    df = SNP.diff(flat, SNP.flatten(q.snapshot(rid2)))
+    keys = [p for p, *_ in df]
+    assert ("gate", "volt") in keys and ("lockin", "frequency") not in keys, keys
+    txt = SNP.text_of(df, True, (f"run {rid}", f"run {rid2}"))
+    assert txt.startswith(f"（run {rid} → run {rid2}）") and "gate › volt：" in txt, txt
+    # 叫 offset、name 的參數（lock-in 常有）不能被當成雜訊丟掉；沒存 snapshot → None
+    odd = {"station": {"instruments": {"li": {"parameters": {"offset": {"value": 1.5, "unit": "V"},
+                                                               "name": {"value": "x", "unit": ""}}}}}}
+    assert dict(SNP.flatten(odd)) == {("li", "offset"): "1.5 V", ("li", "name"): "x"}, SNP.flatten(odd)
+    assert SNP.flatten(None) == [] and SNP.diff([], []) == []
+    return f"run {rid}：{len(flat)} 項；和 run {rid2} 比 {len(df)} 項不一樣"
 
 
 def check_mcp_stdio():
@@ -3230,6 +3305,49 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.status_var.get()
             app._axcopy_motion(type("E", (), dict(inaxes=None, button=None))())   # 移出子圖：一下子就收起來
             # 🏠←→✥🔍 是平的（量測電腦的 matplotlib 3.5 預設是凸起的粗框，看起來像跑版）
+            _lap("複製資訊、儀器設定、自動更新間隔")
+            # 像 plottr 的 Copy Meta / Show Info：圖右上角「ⓘ」、run 清單右鍵
+            _ids_p = app._plotted_ids()
+            assert _ids_p and getattr(app, "_axinfo_lab", None) is not None, _ids_p
+            _CBc.copy_image = lambda png, **kw: (os.path.getsize(png) > 0, "已複製到剪貼簿")
+            try:
+                _info = app.copy_run_info(_ids_p)
+                assert f"資料庫：{app.db.name}" in _info and "GUID：" in _info and f"run {_ids_p[0]}" in _info \
+                    and "實驗描述：" in _info and "開啟：yeep://lta/open?" in _info, _info
+                assert app.copy_run_figure(_ids_p) is True              # 已經畫好的：直接複製
+            finally:
+                _CBc.copy_image = _old_cb
+            _sw = app.show_snapshot(_ids_p[:1])
+            root.update()
+            assert any(r[0] == ("lockin", "frequency") for r in app._snap_rows), app._snap_rows[:3]
+            _sw.q.set("frequency")
+            root.update()
+            assert [r[0] for r in app._snap_rows] == [("lockin", "frequency")], app._snap_rows
+            _two = [r.run_id for r in app.db.runs()[:2]]
+            _sw2 = app.show_snapshot(_two)                             # 兩筆：只看不一樣的
+            root.update()
+            assert _sw2.two and ("gate", "volt") in [r[0] for r in app._snap_rows] and \
+                ("lockin", "frequency") not in [r[0] for r in app._snap_rows], app._snap_rows
+            assert "gate › volt：" in _sw2.copy()
+            _sw2.win.destroy()
+            # 自動更新間隔、正在量的那筆標「● 量測中…」（不會進圖檔）
+            _keep_live = app.gui_settings.get("live_s")
+            app.set_live_s(5)
+            assert app.live_s() == 5
+            if _keep_live is None:
+                app.gui_settings.pop("live_s", None)
+            else:
+                app.gui_settings["live_s"] = _keep_live
+            assert not any(app._run_in_progress(r) for r in _ids_p)    # 合成資料都量完了
+            _rip = app._run_in_progress
+            app._run_in_progress = lambda r: True
+            try:
+                app._update_live_badge()
+                assert app._live_text.startswith("● 量測中… run ") and "秒更新" in app._live_text, app._live_text
+            finally:
+                app._run_in_progress = _rip
+            app._update_live_badge()
+            assert app._live_text == ""
             _tb_b = getattr(app.toolbar, "_buttons", None)
             if isinstance(_tb_b, dict):                      # 本機的假 Tk 沒有真的工具列
                 _tb_rel = [w.cget("relief") for w in _tb_b.values()]
@@ -4774,6 +4892,7 @@ def main(gui=True, log=print, only=None):
         rep.check("自我測試本身：只跑某幾項、預計時間、最慢的 5 項", check_report_timing)
         rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
+        rep.check("量測時的儀器設定（snapshot：讀、攤平、比較）", lambda: check_snapshot(db_path))
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
 

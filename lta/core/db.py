@@ -279,6 +279,52 @@ class Dataset:
                 V[:used].reshape(NB, NI))
 
 
+_XY_RE = re.compile(r"^(.*?)([ _]?)([XxYy])$")
+
+
+def xy_pairs(names, units=None):
+    """lock-in 的 X、Y 兩個通道（例如 lockin_X / lockin_Y、SR830_x / SR830_y）：回傳 [(X 名稱, Y 名稱, R 名稱, θ 名稱)]。
+    單位要一樣（都是 V 或都是 A）。"""
+    units = units or {}
+    found = {}
+    for n in names:
+        m = _XY_RE.match(str(n))
+        if m and m.group(1):
+            found.setdefault((m.group(1), m.group(2)), {})[m.group(3).upper()] = n
+    out = []
+    for (base, sep), d in found.items():
+        if "X" in d and "Y" in d and units.get(d["X"], "") == units.get(d["Y"], ""):
+            out.append((d["X"], d["Y"], f"{base}{sep}R", f"{base}{sep}θ"))
+    return out
+
+
+def polar(x, y):
+    """(R, θ [deg])：R = √(X² + Y²)、θ = atan2(Y, X)（像 plottr 的 Mag / Phase）。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    return np.hypot(x, y), np.degrees(np.arctan2(y, x))
+
+
+def add_polar(ds):
+    """有 X、Y 兩個通道時多兩個算出來的量測值 R、θ（介面「量測通道」選得到；已經有量 R 的就不另外算 R）。"""
+    for xn, yn, rn, tn in xy_pairs(ds.dependents, ds.units):
+        if xn not in ds.data or yn not in ds.data or len(ds.data[xn]) != len(ds.data[yn]):
+            continue
+        R, TH = polar(ds.data[xn], ds.data[yn])
+        for name, vals, unit in ((rn, R, ds.units.get(xn, "")), (tn, TH, "deg")):
+            if name in ds.data:
+                continue
+            ds.data[name] = vals
+            ds.units[name] = unit
+            ds.labels[name] = name
+            ds.dependents.append(name)
+            tx, ty = ds.tables.get(xn), ds.tables.get(yn)
+            if tx is not None and ty is not None and len(tx[xn]) == len(ty[yn]):
+                t = dict(tx)
+                t[name] = polar(tx[xn], ty[yn])[0 if name == rn else 1]
+                ds.tables[name] = t
+    return ds
+
+
 LOCK_RETRY_S = (0.2, 0.4, 0.8, 1.6)      # 「database is locked」：量測程式正在寫入時，短暫等一下再讀
 
 
@@ -439,6 +485,27 @@ class QDB:
         g = str(guid or "").strip().lower()
         return next((r for r in self.runs() if g and r.guid.lower() == g), None)
 
+    def snapshot(self, run_id: int):
+        """量測時的儀器設定（qcodes runs 表的 snapshot 欄，JSON）；沒有存、看不懂 → None。"""
+        def read():
+            con = self._connect()
+            try:
+                cols = {c[1] for c in con.execute("pragma table_info(runs)")}
+                if "snapshot" not in cols:
+                    return None
+                row = con.execute("select snapshot from runs where run_id=?", (int(run_id),)).fetchone()
+                return row[0] if row else None
+            finally:
+                con.close()
+        text = with_lock_retry(read)
+        if not text:
+            return None
+        try:
+            snap = json.loads(text)
+        except (TypeError, ValueError):
+            return None
+        return snap if isinstance(snap, dict) and snap else None
+
     def info(self, run_id: int) -> RunInfo:
         for r in self.runs():
             if r.run_id == int(run_id):
@@ -494,8 +561,8 @@ class QDB:
                 tables = {d: {c: arr[fin[d], i].copy() for i, c in enumerate(cols)} for d in dependents}
                 arr = arr[fin[dependents[0]]]
         data = {c: arr[:, i].copy() for i, c in enumerate(cols)}
-        return Dataset(run_id=int(run_id), info=info, data=data, units=units,
-                       labels=labels, dependents=dependents, setpoints=setpoints, tables=tables)
+        return add_polar(Dataset(run_id=int(run_id), info=info, data=data, units=units,
+                                 labels=labels, dependents=dependents, setpoints=setpoints, tables=tables))
 
     # ---- 依條件挑 run ----
     def select(self, kind=None, name_contains=None, contacts=None, T_range=None,

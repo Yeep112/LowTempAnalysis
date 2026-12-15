@@ -593,6 +593,14 @@ ACTIONS = [
     ("複製圖到簡報（Ctrl+C）", "把目前的圖複製到剪貼簿，到 PowerPoint / Word 直接 Ctrl+V；Ctrl+Shift+C 是向量圖。"
      "只要其中一張子圖：滑鼠移到那張圖上，按右上角出現的「⧉ 複製」（Shift + 點是向量圖）",
      "copy 複製 剪貼簿 clipboard 簡報 ppt powerpoint word 貼上 向量 svg 子圖 單張 一張 copy figure plottr", "copy"),
+    ("複製 run 的資訊（資料庫、run、GUID、實驗描述…）", "run 清單右鍵「📋 複製這筆的資訊」，或圖右上角的「ⓘ」：資料庫、run、GUID、"
+     "實驗描述、量測時間、點數、掃描軸範圍、檔案位置和開啟連結，貼到筆記或報告（像 plottr 的 Copy Meta）",
+     "copy meta 資訊 guid 實驗描述 時間 點數 筆記 報告 複製文字 run 資訊 plottr", "copy_info"),
+    ("量測中自動更新：每幾秒看一次", "右鍵上方的「量測中自動更新」或 ⚙ 設定 →「資料與輸出」：2、5、10、30、60 秒；"
+     "正在量的那筆在圖的左上角標「● 量測中…」", "自動更新 間隔 refresh interval 即時 量測中 秒 live", "settings_perf"),
+    ("量測時的儀器設定（snapshot）", "run 清單右鍵「ⓘ 量測時的儀器設定」，或圖右上角的「ⓘ」：qcodes 存的儀器設定（lock-in 頻率、"
+     "閘極電壓、溫度…）樹狀清單、可以搜尋；選兩筆時比較差在哪（像 plottr 的 Show Info）",
+     "snapshot 儀器 設定 station show info lock-in 頻率 time constant 比較 差異 參數 plottr", "snapshot"),
     ("🧪 資料處理（可疊）", "平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，套用到所有分析功能",
      "pipeline 處理 平滑 smooth 背景 background 相減 微分 derivative log 正規化 normalize 對稱化 裁切 crop 前處理",
      "pipeline"),

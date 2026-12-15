@@ -27,6 +27,9 @@ COMMON = [
     P("first_cut", "一開始先畫一條切線（磁場在 B₀，其他在中間）", True, active=lambda p: p.get("cut"),
       needs="勾「顯示切線面板」", section="右邊的切線"),
     P("fast_sym", "Y 軸以 0 為中心對稱", False, tip="電流掃描 ±範圍不對稱時，讓色圖上下對稱"),
+    P("swap", "⇄ 交換 X / Y 軸（掃描軸放 X、慢軸放 Y）", False,
+      tip="例如磁場 × 電流的色圖變成電流在 X 軸、磁場在 Y 軸；點色圖加的切線變成「固定電流、沿磁場」的曲線。"
+          "依資料庫記住（像 plottr 的 Dimension assignment）"),
     P("offset", "右邊切線每條之間的間距（Y 軸單位）", 0.0,
       tip="右邊切線圖有好幾條時，每條往上移多少；0 + 自動等距 = 自動算出剛好不重疊的間距",
       active=lambda p: p.get("cut"), needs="勾「顯示切線面板」", section="右邊的切線"),
@@ -37,6 +40,13 @@ COMMON = [
       active=lambda p: p.get("cut"), needs="勾「顯示切線面板」", section="右邊的切線"),
     bg_sub_param(b0=True),               # 放最後（進階設定）；不準可以右鍵隱藏
 ]
+
+
+def _swap(p, S, F, Z, s_label, f_label):
+    """「⇄ 交換 X / Y 軸」：資料轉置、軸名稱對調（點色圖的切線就變成沿原本的慢軸）。回傳 (S, F, Z, s_label, f_label, 有沒有換)。"""
+    if not p.get("swap"):
+        return S, F, Z, s_label, f_label, False
+    return (np.asarray(F).T.copy(), np.asarray(S).T.copy(), np.asarray(Z).T.copy(), f_label, s_label, True)
 
 
 def _suggest(v):
@@ -51,12 +61,12 @@ def _stack(p):
 GROUP = "常用"
 
 
-def _sym_ylim(fig, p):
-    if p.get("fast_sym") and fig.axes:
+def _sym_ylim(fig, p, swapped=False):
+    if p.get("fast_sym") and fig.axes:          # 交換 X / Y 之後掃描軸（快軸）在 X 軸
         ax = fig.axes[0]
-        lo, hi = ax.get_ylim()
+        lo, hi = ax.get_xlim() if swapped else ax.get_ylim()
         m = max(abs(lo), abs(hi))
-        ax.set_ylim(-m, m)
+        ax.set_xlim(-m, m) if swapped else ax.set_ylim(-m, m)
 
 
 @analysis("2D", "色圖（量測值）+ 點擊切線", group=GROUP, icon="▦", order=10, multi=False,
@@ -65,12 +75,15 @@ def _sym_ylim(fig, p):
 def value_map(fig, items, p):
     it = items[0]
     v = convert_view(load_view(it, p["shift"], p["b0_thr"], p.get("x0"), bg=bg_on(p), cross=p.get("cross_pct")), p, it.info.exp_name)
-    on_click = map_with_cut(fig, v.S, v.F, v.Z, (v.s_label, v.f_label, v.z_label), p["cmap"],
-                            color_limits(v.Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
-                            title=f"run {it.run_id}{shift_tag(v)}", origin_line=bool(v.origin),
-                            cut_title=f"{v.m.z.sym}–{v.m.fast.sym}", show_origin=p["origin_line"],
-                            cut_marks=p["cut_marks"], first_cut=p["first_cut"], stack=_stack(p), suggest=_suggest(v))
-    _sym_ylim(fig, p)
+    S, F, Z, sl, fl, sw = _swap(p, v.S, v.F, v.Z, v.s_label, v.f_label)
+    on_click = map_with_cut(fig, S, F, Z, (sl, fl, v.z_label), p["cmap"],
+                            color_limits(Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
+                            title=f"run {it.run_id}{shift_tag(v)}" + ("（X、Y 對調）" if sw else ""),
+                            origin_line=bool(v.origin) and not sw,
+                            cut_title=f"{v.m.z.sym}–{(v.m.slow if sw else v.m.fast).sym}", show_origin=p["origin_line"],
+                            cut_marks=p["cut_marks"], first_cut=p["first_cut"], stack=_stack(p),
+                            suggest=None if sw else _suggest(v))
+    _sym_ylim(fig, p, sw)
     text = (f"run {it.run_id}  {it.info.mode_short}：{v.S.shape[0]} × {v.S.shape[1]} 點，"
             f"{plain(v.s_label)} {v.s_axis.min():.4g} ~ {v.s_axis.max():.4g}\n{v.note}")
     return Result(text=text, on_click=on_click, hint=CUT_HINT if on_click else "",
@@ -98,6 +111,7 @@ def _deriv_map(fig, items, p, axis, order):
                                                 it.info.exp_name)                  # 先微分（對 V_g）再換軸
     if p.get("positive_only"):
         D = np.where(F > 0, D, np.nan)
+    S, F, D, s_label, f_label, sw = _swap(p, S, F, D, s_label, f_label)
     ax_r = D_AXES_OLD.get(axis, axis)
     signed = order == D_ORDERS[1] or axis == "gate" or ax_r in ("slow", D_AXES[1])   # 會有正負號的微分
     if p["log"]:
@@ -108,12 +122,13 @@ def _deriv_map(fig, items, p, axis, order):
         dlabel = f"log$_{{10}}$({name} [{unit.rstrip(')')}])" if unit else f"log$_{{10}}$({dlabel})"
     on_click = map_with_cut(fig, S, F, D, (s_label, f_label, dlabel), p["cmap"],
                             color_limits(D, p["range"], p["vmin"], p["vmax"]), p["cut"],
-                            title=f"run {it.run_id}{shift_tag(v)}", origin_line=bool(v.origin), cut_title=dlabel.split(" (")[0],
+                            title=f"run {it.run_id}{shift_tag(v)}" + ("（X、Y 對調）" if sw else ""),
+                            origin_line=bool(v.origin) and not sw, cut_title=dlabel.split(" (")[0],
                             show_origin=p.get("origin_line", True), cut_marks=p["cut_marks"],
-                            first_cut=p["first_cut"], stack=_stack(p), suggest=_suggest(v))
-    _sym_ylim(fig, p)
+                            first_cut=p["first_cut"], stack=_stack(p), suggest=None if sw else _suggest(v))
+    _sym_ylim(fig, p, sw)
     if p.get("positive_only") and fig.axes:
-        fig.axes[0].set_ylim(bottom=0)
+        (fig.axes[0].set_xlim(left=0) if sw else fig.axes[0].set_ylim(bottom=0))
     note = "\n".join(x for x in (v.note, gnote) if x)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{note}",
                   on_click=on_click, curves=getattr(on_click, "curve_info", None),

@@ -306,6 +306,7 @@ class App:
         root.after(6000, self._sweep_temp)                 # 清掉以前當掉 / 測試中斷留下的暫存（超過兩天的 lta_*）
         root.after(5000, self._net_start)                  # 狀態列的網路狀態：開軟體時看一次（離線模式不連網）
         root.after(10000, self._auto_update)
+        root.after(self.live_s() * 1000, self._live_loop)        # 量測中自動更新：每幾秒看一次資料庫（⚙ 設定可以改）
         root.protocol("WM_DELETE_WINDOW", self._close)
         if restore:
             self._restore(restore)
@@ -532,9 +533,14 @@ class App:
         self._update_info = None
         self._prompted_version = None
         self.auto_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(right, text="量測中自動更新", variable=self.auto_var, bg=T.HEADER, fg=T.HEADER_TEXT,
-                       selectcolor=T.HEADER_2, activebackground=T.HEADER, activeforeground=T.HEADER_TEXT,
-                       font=T.font(10), bd=0, highlightthickness=0).pack(side="left", padx=(10, 0))
+        acb = tk.Checkbutton(right, text="量測中自動更新", variable=self.auto_var, bg=T.HEADER, fg=T.HEADER_TEXT,
+                             selectcolor=T.HEADER_2, activebackground=T.HEADER, activeforeground=T.HEADER_TEXT,
+                             font=T.font(10), bd=0, highlightthickness=0, command=self._update_live_badge)
+        acb.pack(side="left", padx=(10, 0))
+        acb.bind("<Button-3>", lambda e: self._live_menu(e.x_root, e.y_root))
+        acb.bind("<Button-2>", lambda e: self._live_menu(e.x_root, e.y_root))
+        Tooltip(acb, lambda: f"量測中自動更新：每 {self.live_s()} 秒看一次資料庫有沒有新的點，有就重新讀、重畫；"
+                             "正在量的那筆在圖的左上角標「● 量測中…」。按右鍵（或 ⚙ 設定 →「資料與輸出」）改成幾秒看一次")
 
     KINDS = [("1D", "1D 曲線", "1D"), ("2D:field", "2D 磁場", "2D"), ("2D:gate", "2D 電場 × 電流", "2D"),
              ("2D:dualgate", "2D 電場 × 電場", "2D"), ("2D:none", "2D 其他", "2D")]
@@ -914,7 +920,8 @@ class App:
         self.chan_cb.pack(side="left", padx=(6, 0))
         self.chan_cb.bind("<<ComboboxSelected>>", lambda e: self.set_channel(self.chan_var.get()))
         Tooltip(self.chan_cb, "量測通道：這筆資料同時記了好幾個量測值（例如 DC 的 meas_voltage_K2 和 lock-in 的 "
-                "meas_voltage_Lockin1），選要分析哪一個；lock-in 通道可以在資料處理加「lock-in → dV/dI」")
+                "meas_voltage_Lockin1），選要分析哪一個；lock-in 通道可以在資料處理加「lock-in → dV/dI」。"
+                "有 X、Y 兩個通道時多兩個算出來的：R = √(X²+Y²)（振幅）、θ = atan2(Y, X)（相位，度）")
         self.n_chip = Chip(head, "")
         self.n_chip.pack(side="right")
         self._plot_head = head
@@ -4154,10 +4161,6 @@ class App:
         except Exception:
             pass
         try:
-            if self.auto_var.get() and self.db and os.path.exists(self.db.path):
-                m = db_mtime(self.db.path)
-                if self._mtime is not None and m != self._mtime:
-                    self.refresh()
             self._watch_tick = getattr(self, "_watch_tick", 0) + 1
             if self.auto_var.get() and self._watch_tick % 6 == 0:          # 每分鐘看一次資料夾有沒有新的 .db
                 self._watch_new_dbs()
@@ -4169,6 +4172,94 @@ class App:
                 self._probe_network()
         finally:
             self.root.after(10000, self._auto_update)
+
+    # ------------------------------------------------------------------ 量測中自動更新（間隔可以改）
+    LIVE_CHOICES = (2, 5, 10, 30, 60)
+
+    def live_s(self):
+        """量測中自動更新：每幾秒看一次資料庫（⚙ 設定、右鍵「量測中自動更新」可以改；預設 10）。"""
+        try:
+            v = int(float(self.gui_settings.get("live_s", 10)))
+        except (TypeError, ValueError, AttributeError):
+            v = 10
+        return min(max(v, 1), 600)
+
+    def set_live_s(self, sec):
+        self.gui_settings["live_s"] = int(sec)
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self.status(f"量測中自動更新：每 {int(sec)} 秒看一次資料庫", "ok")
+        self._update_live_badge()
+
+    def _live_menu(self, x, y):
+        m = tk.Menu(self.root, tearoff=0)
+        cur = self.live_s()
+        m.add_command(label="量測中自動更新：每幾秒看一次", state="disabled")
+        for sec in self.LIVE_CHOICES:
+            m.add_command(label=("● " if sec == cur else "　 ") + f"{sec} 秒" + ("（預設）" if sec == 10 else ""),
+                          command=lambda s_=sec: self.set_live_s(s_))
+        try:
+            m.tk_popup(x, y)
+        finally:
+            try:
+                m.grab_release()
+            except tk.TclError:
+                pass
+
+    def _live_loop(self):
+        """每 live_s 秒：資料庫有變（量測程式寫了新的點）就重新讀、重畫。"""
+        if self._dead:
+            return
+        try:
+            if self.auto_var.get() and self.db and os.path.exists(self.db.path):
+                m = db_mtime(self.db.path)
+                if self._mtime is not None and m != self._mtime:
+                    self.refresh()
+        except Exception:
+            pass
+        finally:
+            try:
+                self.root.after(self.live_s() * 1000, self._live_loop)
+            except tk.TclError:
+                pass
+
+    def _run_in_progress(self, rid):
+        """這筆還在量：沒有完成時間、是資料庫最後一筆、資料庫 15 分鐘內有寫入（量到一半中斷的舊資料不算）。"""
+        try:
+            info = self.db.info(int(rid))
+            if info.duration_s == info.duration_s:                  # 有完成時間 = 量完了
+                return False
+            last = max(r.run_id for r in self.db.runs())
+            return info.run_id == last and time.time() - db_mtime(self.db.path) < 900
+        except Exception:
+            return False
+
+    def _update_live_badge(self):
+        """圖的左上角：正在量的那筆標「● 量測中…」（不會存進圖檔、不會被複製）。"""
+        ids = [r for r in self._plotted_ids() if self._run_in_progress(r)] if self.db is not None else []
+        lab = getattr(self, "_live_lab", None)
+        if not ids:
+            if lab is not None:
+                try:
+                    lab.place_forget()
+                except tk.TclError:
+                    pass
+            self._live_text = ""
+            return
+        if lab is None:
+            lab = self._live_lab = tk.Label(self.canvas.get_tk_widget(), text="", bg="#fff7ed", fg="#c2410c",
+                                            font=T.font(8, "bold"), padx=T.px(6), pady=T.px(1), bd=1, relief="solid")
+            Tooltip(lab, "這筆還在量：勾著「量測中自動更新」時，資料庫一有新的點就自動重畫（右鍵「量測中自動更新」改間隔）")
+        how = f"每 {self.live_s()} 秒更新" if self.auto_var.get() else "自動更新已關，按 F5 重新整理"
+        self._live_text = f"● 量測中… run {', '.join(map(str, ids))}（{how}）"
+        try:
+            lab.configure(text=self._live_text)
+            lab.place(x=T.px(4), y=T.px(4), anchor="nw")
+            lab.lift()
+        except tk.TclError:
+            pass
 
     def _poll_queue(self):
         if self._dead:
@@ -7535,6 +7626,13 @@ class App:
         m.add_command(label="✗ 打叉（X）", command=lambda: self.set_run_marks({r: "x" for r in ids}), state=st)
         m.add_command(label="清除 ⭐ / ✗", command=lambda: self.set_run_marks({r: None for r in ids}), state=st)
         m.add_separator()
+        m.add_command(label="📋 複製這" + ("筆" if n == 1 else f" {n} 筆") + "的資訊（資料庫、run、GUID、實驗描述…）",
+                      command=lambda: self.copy_run_info(ids), state=st)
+        m.add_command(label="⧉ 複製這" + ("筆" if n == 1 else f" {n} 筆") + "的圖（目前的分析功能）",
+                      command=lambda: self.copy_run_figure(ids), state=st)
+        m.add_command(label="ⓘ 量測時的儀器設定…" if n != 2 else "ⓘ 比較這兩筆的儀器設定…",
+                      command=lambda: self.show_snapshot(ids), state="normal" if 1 <= n <= 2 else "disabled")
+        m.add_separator()
         m.add_command(label=f"為選取的 {n} 筆設定顏色", state="disabled")
         m.add_separator()
         m.add_command(label="用色盤選擇…", command=lambda: self._pick_color(ids), state=st)
@@ -9339,6 +9437,10 @@ class App:
                 acts = [(t, (lambda f=f: f(self))) for t, f in (getattr(res, "actions", None) or [])]
                 self._show_fixes(self._hint_fixes(a, items) + acts)
                 self.set_section_status(getattr(res, "section_status", None))   # 小標題右邊的狀態（例如 B₀ 怎麼對準的）
+                self._update_live_badge()                                   # 正在量的那筆：左上角「● 量測中…」
+                if getattr(self, "_copy_after_plot", None):                  # run 清單右鍵「複製這筆的圖」：畫好就複製
+                    self._copy_after_plot = None
+                    self.root.after(1, self.copy_figure)
             if self._draw_on or time.time() - t_draw > 0.3:
                 self._draw_progress(0.8, "繪圖中… 畫到畫面上")
             self._draw_now()                              # 只畫一次（以前畫好又因為大小同步再畫一次）
@@ -11145,20 +11247,137 @@ class App:
 
     # ------------------------------------------------------------------ 每張子圖右上角的 ⧉ 複製
     def _axcopy_btn(self):
-        b = getattr(self, "_axcopy_b", None)
-        if b is not None:
-            return b
+        """子圖右上角的小工具：「⧉ 複製」＋「ⓘ」（這張圖的 run 資訊、量測時的儀器設定）。回傳外框。"""
+        f = getattr(self, "_axcopy_b", None)
+        if f is not None:
+            return f
         acc = T.ACCENTS[self.category]
-        b = tk.Label(self.canvas.get_tk_widget(), text="⧉ 複製", cursor="hand2", bg=T.CARD, fg=acc["text"],
+        f = tk.Frame(self.canvas.get_tk_widget(), bg=T.CARD, bd=0, highlightthickness=0)
+        b = tk.Label(f, text="⧉ 複製", cursor="hand2", bg=T.CARD, fg=acc["text"],
                      font=T.font(8, "bold"), padx=T.px(4), pady=0, bd=1, relief="solid", highlightthickness=0)
+        b.pack(side="left")
         b.bind("<Button-1>", lambda e: self._axcopy_click(vector=False))
         b.bind("<Shift-Button-1>", lambda e: (self._axcopy_click(vector=True), "break")[1])
-        b.bind("<Enter>", lambda e: self._axcopy_cancel_hide())
-        b.bind("<Leave>", lambda e: self._axcopy_hide_later(700))
         Tooltip(b, "把這張圖複製到剪貼簿（PNG），到 PowerPoint / Word 按 Ctrl+V 貼上；Shift + 點：向量圖（放大不會糊）。"
                    "有好幾張子圖時只複製這一張；整張圖用上面的「⧉ 複製圖」或 Ctrl+C")
-        self._axcopy_b = b
-        return b
+        i = tk.Label(f, text="ⓘ", cursor="hand2", bg=T.CARD, fg=acc["text"], font=T.font(8, "bold"),
+                     padx=T.px(4), pady=0, bd=1, relief="solid", highlightthickness=0)
+        i.pack(side="left", padx=(T.px(3), 0))
+        i.bind("<Button-1>", lambda e: self._axinfo_menu(i))
+        Tooltip(i, "這張圖的資料：複製資訊（資料庫、run、GUID、實驗描述、量測時間、點數）、看量測時的儀器設定")
+        for w in (f, b, i):
+            w.bind("<Enter>", lambda e: self._axcopy_cancel_hide(), add="+")
+            w.bind("<Leave>", lambda e: self._axcopy_hide_later(700), add="+")
+        self._axcopy_b, self._axcopy_lab, self._axinfo_lab = f, b, i
+        return f
+
+    def _plotted_ids(self):
+        out = []
+        for it in getattr(self, "last_items", None) or []:
+            rid = getattr(getattr(it, "info", None), "run_id", None)
+            if rid is not None and int(rid) not in out:
+                out.append(int(rid))
+        return out
+
+    def _axinfo_menu(self, w):
+        ids = self._plotted_ids()
+        n = len(ids)
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="⧉ 複製這張圖", command=lambda: self._axcopy_click(vector=False))
+        m.add_command(label="📋 複製資訊（資料庫、run、GUID、實驗描述…）" + ("" if n <= 1 else f"：{n} 筆"),
+                      command=lambda: self.copy_run_info(ids), state="normal" if ids else "disabled")
+        m.add_separator()
+        m.add_command(label=("ⓘ 比較這兩筆的儀器設定…" if n == 2 else "ⓘ 量測時的儀器設定…") +
+                      (f"（第一筆 run {ids[0]}）" if n > 2 else ""),
+                      command=lambda: self.show_snapshot(ids[:2] if n == 2 else ids[:1]),
+                      state="normal" if ids else "disabled")
+        self._axcopy_cancel_hide()
+        try:
+            m.tk_popup(w.winfo_rootx(), w.winfo_rooty() + w.winfo_height())
+        finally:
+            try:
+                m.grab_release()
+            except tk.TclError:
+                pass
+
+    # ------------------------------------------------------------------ 複製資訊（像 plottr 的 Copy Meta）
+    def run_info_text(self, ids):
+        """選的 run 的資訊文字：資料庫、run、GUID、實驗描述、量測種類、時間、點數、掃描軸與範圍、檔案、開啟連結。"""
+        from ..core import yeepurl
+        blocks = []
+        for rid in ids or []:
+            try:
+                info = self.db.info(int(rid))
+            except Exception:
+                continue
+            dur = info.duration_s
+            dur_t = (f"{dur / 60:.1f} 分" if dur >= 120 else f"{dur:g} 秒") if dur == dur else "—"
+            ax = []
+            for n_ in info.setpoints:
+                u = info.units.get(n_, "")
+                rng = (info.ranges or {}).get(n_)
+                if rng:
+                    ps, pu = M.si_scale(np.array(rng[:2], float), u)
+                    ax.append(f"{n_}（{rng[0] / ps:.4g} → {rng[1] / ps:.4g} {pu}）")
+                else:
+                    ax.append(f"{n_} ({u})" if u else n_)
+            meas = "、".join(f"{n_} ({info.units.get(n_, '')})" for n_ in info.measured) or "—"
+            lines = [f"資料庫：{self.db.name}",
+                     f"run {info.run_id}　GUID：{info.guid or '—'}",
+                     f"實驗描述：{info.exp_name or '—'}"]
+            if info.kind and info.kind != info.exp_name:
+                lines.append(f"量測種類：{info.kind}")
+            lines += [f"量測時間：{info.start or '—'}（{dur_t}）　點數：{info.n_points}",
+                      f"掃描軸：{' × '.join(ax) or '—'}　→　量測值：{meas}"]
+            if info.T_K is not None:
+                lines.append(f"溫度：{fmt_T(info.T_K)}")
+            lines.append(f"檔案：{self.db.path}")
+            try:
+                lines.append("開啟：" + yeepurl.build("lta", "open", db=self.db.path, run=info.run_id,
+                                                    guid=info.guid or None))
+            except Exception:
+                pass
+            blocks.append("\n".join(lines))
+        return "\n\n".join(blocks)
+
+    def copy_run_info(self, ids):
+        """把選的 run 的資訊複製成文字（貼到筆記、報告）。"""
+        text = self.run_info_text(ids)
+        if not text:
+            self.status("沒有選 run", "warn")
+            return ""
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+        except tk.TclError:
+            pass
+        n = text.count("資料庫：")
+        self.status(f"已複製 {n} 筆的資訊（資料庫、run、GUID、實驗描述、量測時間、點數…）→ 可以貼到筆記或報告", "ok")
+        return text
+
+    def copy_run_figure(self, ids):
+        """run 清單右鍵「複製這筆的圖」：已經畫好的就直接複製，還沒畫的先畫（目前的分析功能）再複製。"""
+        ids = [int(r) for r in ids or []]
+        if not ids:
+            return False
+        if self.result is not None and sorted(self._plotted_ids()) == sorted(ids):
+            return self.copy_figure()
+        cur = sorted(int(i) for i in self.tree.selection())
+        if cur != sorted(ids):
+            self.tree.selection_set([str(r) for r in ids])
+        self._copy_after_plot = True
+        self.status("畫好就複製…", "info")
+        self.plot()
+        return None
+
+    def show_snapshot(self, ids):
+        """ⓘ 量測時的儀器設定（一筆：看；兩筆：比較）。"""
+        ids = [int(r) for r in ids or []][:2]
+        if not ids or self.db is None:
+            self.status("先選一筆 run", "warn")
+            return None
+        from .snapshot_ui import SnapshotWindow
+        return SnapshotWindow(self, ids)
 
     def _axcopy_panel_of(self, ax):
         """滑鼠所在的軸屬於第幾張子圖（色條、右軸算在它的主圖）；不屬於任何一張 → None。"""
@@ -11194,7 +11413,9 @@ class App:
             sc = (ww / fw) if fw and ww > 1 else 1.0
             bb = main.get_window_extent()
             x, y = bb.x1 * sc - T.px(2), (fh - bb.y1) * sc + T.px(2)
-            self._axcopy_btn().configure(fg=T.ACCENTS[self.category]["text"])
+            self._axcopy_btn()
+            for lab in (self._axcopy_lab, self._axinfo_lab):
+                lab.configure(fg=T.ACCENTS[self.category]["text"])
             self._axcopy_btn().place(x=max(0, x), y=max(0, y), anchor="ne")
             self._axcopy_btn().lift()
             self._axcopy_shown = True

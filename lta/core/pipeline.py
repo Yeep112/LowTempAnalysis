@@ -16,6 +16,24 @@ import numpy as np
 from . import measurement as M
 
 SCOPES = ("全部", "只有 1D", "只有 2D")
+SUBMEAN = ("每條掃描減自己的平均", "每條掃描減自己的中位數", "每欄減平均（沿慢軸）", "每欄減中位數（沿慢軸）")
+
+
+def _is_col(st):
+    """「每欄」減平均：要整張 2D 一起算（不是一條一條）。"""
+    return st.get("key") == "submean" and str(st.get("how", "")).startswith("每欄")
+
+
+def _center(v, how, axis=None):
+    """減平均 / 中位數（忽略 NaN；整條都是 NaN 就不動）。"""
+    v = np.asarray(v, float)
+    if not np.isfinite(v).any():
+        return v
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        c = (np.nanmedian if "中位數" in str(how) else np.nanmean)(v, axis=axis, keepdims=axis is not None)
+    return v - np.where(np.isfinite(c), c, 0.0)
 
 
 @dataclass
@@ -106,10 +124,14 @@ STEPS = {
     "offset": ("平移 y", [("how", "減去", "平均", ("平均", "x = 0 的值", "最小值", "第一點", "固定值"), ""),
                         ("value", "固定值", "0", None, "「減去」選固定值時用（y 的 SI 單位）")],
                "y 減去一個值，例如把每條曲線的 x = 0 對齊到 0"),
+    "submean": ("減平均（每條 / 每欄）", [("how", "減哪個平均", SUBMEAN[0], SUBMEAN,
+                                         "每條 = 一條掃描（快軸，例如一條 IV）減自己的平均，去掉每條的偏移；"
+                                         "每欄 = 每個快軸位置減掉沿慢軸（例如磁場）的平均，去掉不隨慢軸變的背景")],
+                "像 plottr 的 Subtract average：色圖每一條掃描減掉自己的平均（或中位數），細小的變化比較看得出來；1D 就是整條減平均"),
     "symx": ("對稱化", [("how", "方式", "反對稱（奇函數）", ("反對稱（奇函數）", "對稱（偶函數）"), "")],
              "y(x) 和 y(−x) 平均：反對稱 = [y(x) − y(−x)]/2，對稱 = [y(x) + y(−x)]/2（例如霍爾、去掉熱電壓）"),
 }
-ORDER = ("lockin", "crop", "smooth", "bg", "deriv", "abs", "log", "norm", "offset", "symx")
+ORDER = ("lockin", "crop", "smooth", "bg", "deriv", "abs", "log", "norm", "offset", "submean", "symx")
 PRESETS = {
     "平滑 → 背景相減 → 微分 → log": ["smooth", "bg", "deriv", "log"],
     "平滑 → 微分": ["smooth", "deriv"],
@@ -118,6 +140,7 @@ PRESETS = {
     "對稱化（反對稱）": ["symx"],
     "lock-in 訊號當作 dV/dI": ["lockin"],
     "lock-in → 二次微分 d²V/dI²": ["lockin", "smooth", "deriv"],
+    "每條掃描減平均（看細小的變化）": ["submean"],
 }
 
 
@@ -302,6 +325,8 @@ def run_1d(x, y, steps, x_scale=1.0):
             how = str(st.get("how", ""))
             v = _f(st.get("value"), 0.0) if how.startswith("固定") else _value_at(x, y, how)
             y = y - (v if np.isfinite(v) else 0.0)
+        elif k == "submean":                       # 1D、2D 的每一條：整條減自己的平均（「每欄」在 apply_map 整張一起算）
+            y = _center(y, st.get("how", ""))
         elif k == "symx":
             y = _symx(x, y, str(st.get("how", "")).startswith("反"))
     return x, y
@@ -371,6 +396,8 @@ def axis_after(y_axis, x_axis, steps, values):
             sym, unit, order = f"{M.plain(sym)} (norm.)", "", 99
         elif k == "bg" and order == 0:
             sym = f"Δ{M.plain(sym)}" if "$" not in sym else sym
+        elif k == "submean" and order == 0:
+            sym = f"Δ{M.plain(sym)}" if "$" not in sym and not M.plain(sym).startswith("Δ") else sym
         elif k == "symx":
             pass
         if order == 99:
@@ -394,15 +421,8 @@ def apply_curve(curve, steps, run_name="", amp=None):
     return replace(curve, x=replace(curve.x, values=x), y=ya)
 
 
-def apply_map(m, steps, run_name="", amp=None):
-    """registry.Item.map2d() 用：每一條掃描（快軸）各自處理；裁切時長度不同的列補 NaN。"""
-    steps = lockin_steps(steps, m.z.name, run_name, amp)
-    if not steps:
-        return m
-    F = np.asarray(m.fast.values, float)
-    Z = np.asarray(m.z.values, float)
-    S = np.asarray(m.slow.values, float)
-    xs, _u = M.si_scale(F, m.fast.unit)
+def _rows(F, Z, S, steps, xs):
+    """2D 的每一條掃描（快軸）各自做 steps；裁切時長度不同的列補 NaN。回傳 (F, Z, S)。"""
     rows = [run_1d(F[i], Z[i], steps, x_scale=xs) for i in range(Z.shape[0])]
     n = max((r[0].size for r in rows), default=0)
     Fo = np.full((Z.shape[0], n), np.nan)
@@ -414,5 +434,28 @@ def apply_map(m, steps, run_name="", amp=None):
     if n and np.isnan(Fo).any():               # 補上的格子：快軸用同一欄其他列的值，畫色圖時才不會破洞
         col = np.nanmedian(np.where(np.isfinite(Fo), Fo, np.nan), axis=0)
         Fo = np.where(np.isfinite(Fo), Fo, col[None, :])
+    return Fo, Zo, So
+
+
+def apply_map(m, steps, run_name="", amp=None):
+    """registry.Item.map2d() 用：每一條掃描（快軸）各自處理；裁切時長度不同的列補 NaN。"""
+    steps = lockin_steps(steps, m.z.name, run_name, amp)
+    if not steps:
+        return m
+    F = np.asarray(m.fast.values, float)
+    Z = np.asarray(m.z.values, float)
+    S = np.asarray(m.slow.values, float)
+    xs, _u = M.si_scale(F, m.fast.unit)
+    Fo, Zo, So = F, Z, S
+    seg = []
+    for st in list(steps) + [None]:            # 「每欄減平均」要整張一起算：前後的步驟照常一條一條做
+        if st is not None and not _is_col(st):
+            seg.append(st)
+            continue
+        if seg:
+            Fo, Zo, So = _rows(Fo, Zo, So, seg, xs)
+            seg = []
+        if st is not None:
+            Zo = _center(Zo, st.get("how", ""), axis=0)
     za = axis_after(m.z, m.fast, steps, Zo)
     return replace(m, slow=replace(m.slow, values=So), fast=replace(m.fast, values=Fo), z=za)

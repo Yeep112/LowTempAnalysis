@@ -394,6 +394,14 @@ class SettingsDialog:
         self.restore_view = tk.BooleanVar(value=self.app.gui_settings.get("restore_view", True))
         ttk.Checkbutton(f, text="開啟資料庫時回到上次的畫面（1D/2D、功能、選的 run、篩選）",
                         variable=self.restore_view).pack(anchor="w", pady=(6, 0))
+        live_row = tk.Frame(f, bg=T.CARD)
+        live_row.pack(fill="x", pady=(4, 0))
+        tk.Label(live_row, text="量測中自動更新：每", bg=T.CARD, fg=T.MUTED).pack(side="left")
+        self.live_var = tk.StringVar(value=str(self.app.live_s()))
+        ttk.Combobox(live_row, textvariable=self.live_var, values=[str(x) for x in self.app.LIVE_CHOICES],
+                     width=5).pack(side="left", padx=6)
+        tk.Label(live_row, text="秒看一次資料庫（量測中想看得更即時就調小；資料庫放在網路磁碟時別太小）",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left")
         self._h(f, "效能（舊電腦）", "電腦比較舊、資料庫很大時，這裡可以讓軟體比較不卡、不會因為記憶體不足而閃退。")
         from ..core import sysinfo
         lite_row = tk.Frame(f, bg=T.CARD)
@@ -653,6 +661,11 @@ class SettingsDialog:
             cfg["restore_view"] = bool(self.restore_view.get())
         if hasattr(self, "row_thumbs"):
             cfg["row_thumbs"] = bool(self.row_thumbs.get())
+        if hasattr(self, "live_var"):
+            try:
+                cfg["live_s"] = min(max(int(float(self.live_var.get())), 1), 600)
+            except (TypeError, ValueError):
+                pass
         for key in ("fast_preview", "auto_stack"):
             if hasattr(self, key):
                 cfg[key] = bool(getattr(self, key).get())
