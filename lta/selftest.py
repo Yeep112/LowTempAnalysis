@@ -1049,8 +1049,39 @@ def check_b0_fallback():
     fig = Figure()
     res = CM.value_map(fig, [it1], dict(defaults_for(a), shift=True))
     assert "只掃一邊" in res.text and "₀ = " not in res.text.split("只掃一邊")[0][-30:], res.text
+    assert v1.shift_state == "one_sided" and v1.b0_suggest is not None and abs(v1.b0_suggest) < 50, v1.b0_suggest
+    assert any(t.startswith("對準 B₀") for t, _f in res.actions), res.actions          # 一鍵：把切換電流最大的位置填進 X 軸平移
+    assert any("原始數據，沒有平移" in ax.get_title() for ax in fig.axes), [ax.get_title() for ax in fig.axes]
+    got = {}
+
+    class _App:
+        def set_params(self, values, message=""):
+            got.update(values)
+    next(f for t, f in res.actions if t.startswith("對準 B₀"))(_App())
+    assert abs(float(got["x0"]) - v1.b0_suggest) < 1e-6, got
     v2 = C.load_view(It(V2), shift=True)                       # 跨過 0 的照舊平移
-    assert abs(v2.origin - 50e-6) < 25e-6, v2.origin
+    assert abs(v2.origin - 50e-6) < 25e-6 and v2.shift_state == "auto", (v2.origin, v2.shift_state)
+    # 跨過 0 只有一點點（−0.05 → 1 mT）：平移但提醒可能不準，一鍵「不要平移」
+    assert C.small_cross(np.linspace(-0.05e-3, 1e-3, 11)) and not C.small_cross(np.linspace(-0.8e-3, 0.8e-3, 11))
+    B3, I3 = np.meshgrid(np.linspace(-0.05e-3, 1e-3, 106), Iv, indexing="ij")
+    Ic3 = 90e-9 * (1 - 0.5 * np.abs(B3) / 1e-3)
+    it3 = It(V1)
+    it3.m = M.Map2D(M.Axis("y_field", "T", B3), M.Axis("appl_current", "A", I3),
+                    M.Axis("meas_voltage_K2", "V", np.where(I3 > Ic3, 2e-3 + 5e5 * (I3 - Ic3), 0)), "current_bias")
+    v3 = C.load_view(it3, shift=True)
+    assert v3.shift_state == "small_cross" and "可能不準" in v3.note, v3.note
+    assert [t for t, _f in C.shift_actions(v3)] == ["不要平移（照原始數據）"]
+    # 多筆 Ic(B) 疊圖「每筆以自己的 B₀ 為中心」：有的只掃一邊、有的跨過 0 → 每一筆寫有沒有平移、平移多少
+    from .analysis2d import ic_overlay as ICO
+    aic = next(x for lst in load_analyses().values() for x in lst if x.name == "多筆 Ic(B) 疊圖（干涉圖案比較）")
+    it2 = It(V2)
+    it2.run_id, it2.label = 216, "run 216"
+    it1.run_id, it1.label = 36, "run 36"
+    res = ICO.ic_overlay(Figure(figsize=(9, 6)), [it1, it2], dict(defaults_for(aic), center=True,
+                                                                     ic_method=C.IC_METHODS[0]))
+    l36 = next(l for l in res.text.splitlines() if l.startswith("run   36"))
+    l216 = next(l for l in res.text.splitlines() if l.startswith("run  216"))
+    assert "只掃一邊，沒有平移" in l36 and "平移 " in l216 and "沒有平移" not in l216, (l36, l216)
     return "；".join(out) + "；一般超導資料照舊用門檻；lock-in 標 V_ac；門檻檢查畫背景 R；只掃一邊不平移"
 
 

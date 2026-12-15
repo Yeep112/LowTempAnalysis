@@ -13,7 +13,7 @@ from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ..core import stacking
 from ._common import (CMAPS, X0_PARAM_LABEL, derivative_view, load_view, to_float, gate_x_params, convert_view,
-                      bg_sub_param, bg_on)
+                      bg_sub_param, bg_on, shift_actions)
 from .cuts import parse_positions
 
 COLOR_SETS = ["每條不同", "turbo", "viridis", "plasma", "coolwarm", "magma"]
@@ -170,7 +170,7 @@ def position_overlay(fig, items, p):
     if p.get("stack_auto") and not o1 and step_used and len(rows) > 1:
         hint = (f"自動等距：每條 {step_used:g}（曲線不重疊）。通用設定的「疊圖平移」可以改間距，"
                 "「✎ 逐條」可以每條分別調")
-    return Result(text="\n".join(lines), hint=hint,
+    return Result(text="\n".join(lines), hint=hint, actions=shift_actions(v),
                   curves=dict(key="curve_offsets", labels=labels_out, colors=colors_out, offsets=offs,
                               step=step_used if not o1 else o1, base=o0, raws=ys_main),
                   export={"curves": ([plain(v.s_label), plain(v.f_label), ylab, ylab + " + shift"], export)})

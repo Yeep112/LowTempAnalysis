@@ -399,6 +399,42 @@ def one_sided(B):
     return lo >= -tol or hi <= tol
 
 
+SMALL_CROSS = 0.10          # 跨過 0 的那一邊不到整段的 10%：B₀ 可能不準（提醒）
+
+
+def small_cross(B):
+    """有跨過 0、但跨過去的那一邊很短（例如 −0.05 → 1 mT）：回傳 (短的那邊長度, 整段長度)；不是這種情況 → None。"""
+    if one_sided(B):
+        return None
+    b = np.asarray(B, float).ravel()
+    b = b[np.isfinite(b)]
+    lo, hi = float(b.min()), float(b.max())
+    short = min(-lo, hi)
+    span = hi - lo
+    return (short, span) if span > 0 and short < SMALL_CROSS * span else None
+
+
+def shift_actions(v):
+    """文字結果上面的一鍵按鈕：只掃一邊但想對準 → 把切換電流最大的位置填進「X 軸平移」；跨過 0 太少 → 不要平移。"""
+    acts = []
+    st = getattr(v, "shift_state", "")
+    if st == "one_sided" and v.b0_suggest is not None:
+        b = float(v.b0_suggest)
+        unit = plain(v.s_label).rsplit("(", 1)[-1].rstrip(")") if "(" in v.s_label else ""
+        acts.append((f"對準 B₀（X 軸平移填 {b:.4g} {unit}）",
+                     lambda app, b=b: app.set_params({"x0": f"{b:.6g}"},
+                                                     f"X 軸平移填 {b:.4g} {unit}（切換電流最大的位置；Ctrl+Z 復原）")))
+    elif st == "small_cross":
+        acts.append(("不要平移（照原始數據）",
+                     lambda app: app.set_params({"shift": False}, "取消「以切換電流最大處為慢軸原點」（Ctrl+Z 復原）")))
+    return acts
+
+
+def shift_tag(v):
+    """圖上 run 編號旁邊的小字：只掃一邊、沒有平移時寫「原始數據，沒有平移」。"""
+    return "（原始數據，沒有平移）" if getattr(v, "shift_state", "") == "one_sided" else ""
+
+
 def threshold_unusable(I, V, Ic, threshold_V, bg=False):
     """電壓門檻法判斷不了的資料（回傳原因字串；可以用 → ""）：
     · 大部分的列都找不到 |V − V(0)| > 門檻（訊號只有 μV 等級）
@@ -471,6 +507,8 @@ class View:
     origin: float          # 平移量（SI）
     note: str
     m: object              # 原始 Map2D
+    shift_state: str = ""  # "one_sided"（只掃一邊，沒平移）/ "small_cross"（跨過 0 很少，B₀ 可能不準）/ "auto" / "manual" / ""
+    b0_suggest: object = None   # 只掃一邊時：切換電流最大的位置（顯示單位），給「對準 B₀」按鈕
 
     @property
     def s_axis(self):
@@ -498,7 +536,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
     manual：手動原點（慢軸顯示單位，例如 7.8 mT），有填就用它（任何 2D 資料都可以）；
     沒填且 shift=True、磁場、I→V 時，以切換電流最大處為慢軸原點 B₀。"""
     m = it.map2d()
-    origin, note = 0.0, ""
+    origin, note, state, suggest = 0.0, "", "", None
     x0 = to_float(manual)
     if shift and not is_field(m.slow.name, m.slow.unit):
         shift = False                     # 自動 B₀ 只對磁場資料有意義（閘極電壓等不自動平移）
@@ -506,14 +544,23 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
         ps, us = si_scale(m.slow.values, m.slow.unit)
         origin = x0 * ps
         note = f"{plain(m.slow.sym)[0]}₀ = {x0:g} {us}（手動）"
+        state = "manual"
     elif shift:
         if m.mode != "current_bias":
             note = "（平移原點只適用於快軸施加電流、量電壓的資料，已略過）"
         elif one_sided(m.slow.values):
             ps, us = si_scale(m.slow.values, m.slow.unit)
             lo, hi = np.nanmin(m.slow.values) / ps, np.nanmax(m.slow.values) / ps
+            state = "one_sided"
             note = (f"{plain(m.slow.sym)[0]} 只掃一邊（{lo:.4g} → {hi:.4g} {us}，沒有跨過 0），找不出對稱中心 B₀："
-                    "原點照量測的、不平移（要平移就在「X 軸平移」填原點）")
+                    "原始數據，沒有平移")
+            try:                                          # 硬要對準時給一個參考位置（按鈕一鍵填進「X 軸平移」）
+                cand, _pk, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV,
+                                       method=method, smooth=smooth, window=window, bg=bg)
+                suggest = cand / ps
+                note += f"\n　↳ 切換電流最大在 {plain(m.slow.sym)} = {suggest:.4g} {us}；確定要對準就按上面的「對準 B₀」"
+            except Exception:
+                pass
         else:
             info = {}
             origin, Ic_peak, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV,
@@ -524,6 +571,13 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
             note = f"{m.slow.sym[0]}₀ = {origin / ps:.4f} {us}（Ic+ max {fmt_current(Ic_peak)}{how}）"
             if info.get("why"):
                 note += f"\n　↳ 找 B₀：{info['why']} → 自動改用「斜率變化最大」（不用門檻）"
+            state = "auto"
+            sc = small_cross(m.slow.values)
+            if sc is not None:
+                state = "small_cross"
+                lo, hi = np.nanmin(m.slow.values) / ps, np.nanmax(m.slow.values) / ps
+                note += (f"\n⚠ 跨過 0 的範圍很小（{lo:.4g} → {hi:.4g} {us}），B₀ 可能不準；"
+                         "不對的話按上面的「不要平移」，或在「X 軸平移」填原點")
     from ..core.measurement import is_lockin_name
     if is_lockin_name(m.z.name) and m.z.unit == "V":
         note = "\n".join(x for x in (note, LOCKIN_VAC_NOTE) if x)
@@ -533,7 +587,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
     s_sym = m.slow.sym + (f" − {m.slow.sym[0]}₀" if origin else "")
     return View((m.slow.values - origin) / ps, m.fast.values / pf, m.z.values / pz,
                 f"{s_sym} ({us})", f"{m.fast.sym} ({uf})", f"{m.z.sym} ({uz})",
-                ps, pf, pz, origin, note, m)
+                ps, pf, pz, origin, note, m, state, suggest)
 
 
 # ---------------------------------------------------------------------------

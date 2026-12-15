@@ -7,7 +7,7 @@ from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OLD, D_ORDERS, load_view, derivative_view,
                       color_limits, map_with_cut, gate_x_params, gate_arrays, convert_view, gate_cards,
-                      bg_sub_param, bg_on)
+                      bg_sub_param, bg_on, shift_actions, shift_tag)
 
 COMMON = [
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",), tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
@@ -59,14 +59,14 @@ def value_map(fig, items, p):
     v = convert_view(load_view(it, p["shift"], p["b0_thr"], p.get("x0"), bg=bg_on(p)), p, it.info.exp_name)
     on_click = map_with_cut(fig, v.S, v.F, v.Z, (v.s_label, v.f_label, v.z_label), p["cmap"],
                             color_limits(v.Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
-                            title=f"run {it.run_id}", origin_line=bool(v.origin),
+                            title=f"run {it.run_id}{shift_tag(v)}", origin_line=bool(v.origin),
                             cut_title=f"{v.m.z.sym}–{v.m.fast.sym}", show_origin=p["origin_line"],
                             cut_marks=p["cut_marks"], first_cut=p["first_cut"], stack=_stack(p))
     _sym_ylim(fig, p)
     text = (f"run {it.run_id}  {it.info.mode_short}：{v.S.shape[0]} × {v.S.shape[1]} 點，"
             f"{plain(v.s_label)} {v.s_axis.min():.4g} ~ {v.s_axis.max():.4g}\n{v.note}")
     return Result(text=text, on_click=on_click, hint=CUT_HINT if on_click else "",
-                  curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p))
+                  curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p), actions=shift_actions(v))
 
 
 DERIV_TAIL = [
@@ -98,7 +98,7 @@ def _deriv_map(fig, items, p, axis, order):
         dlabel = f"log$_{{10}}$({name} [{unit.rstrip(')')}])" if unit else f"log$_{{10}}$({dlabel})"
     on_click = map_with_cut(fig, S, F, D, (s_label, f_label, dlabel), p["cmap"],
                             color_limits(D, p["range"], p["vmin"], p["vmax"]), p["cut"],
-                            title=f"run {it.run_id}", origin_line=bool(v.origin), cut_title=dlabel.split(" (")[0],
+                            title=f"run {it.run_id}{shift_tag(v)}", origin_line=bool(v.origin), cut_title=dlabel.split(" (")[0],
                             show_origin=p.get("origin_line", True), cut_marks=p["cut_marks"],
                             first_cut=p["first_cut"], stack=_stack(p))
     _sym_ylim(fig, p)
@@ -107,7 +107,7 @@ def _deriv_map(fig, items, p, axis, order):
     note = "\n".join(x for x in (v.note, gnote) if x)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{note}",
                   on_click=on_click, curves=getattr(on_click, "curve_info", None),
-                  hint=CUT_HINT if on_click else "", cards=gate_cards(v, p))
+                  hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=shift_actions(v))
 
 
 @analysis("2D", "色圖（微分 dZ/dF）+ 點擊切線", group=GROUP, icon="∂", order=20, multi=False,

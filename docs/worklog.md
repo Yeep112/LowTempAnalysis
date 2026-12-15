@@ -13,6 +13,18 @@
 （目前沒有）
 
 
+## v2.56.1（2026-12-15）— B₀ 平移的提示與按鈕、舊 matplotlib 方框字｜狀態：已推 pending
+
+使用者 17:06 貼回 v2.55.2 的「可以改進的地方」4 點。另外 v2.56.0 收更新時（main 72246ed）還沒包含 c85eddf（方框字修正，推上 pending 晚了一步），
+所以那一條搬到這一版（merge main 接上，不 force push）。
+
+- `analysis2d/_common.py`：`View` 多 `shift_state`（one_sided / small_cross / auto / manual）、`b0_suggest`（只掃一邊時照樣算切換電流最大的位置，顯示單位）；
+  `small_cross(B)`（跨過 0 的那邊 < 10%）、`shift_actions(v)`（「對準 B₀（X 軸平移填 …）」→ `set_params({"x0": …})`；跨過 0 很少 →「不要平移」→ `shift=False`）、
+  `shift_tag(v)`（「（原始數據，沒有平移）」）。`load_view` 的 note 跟著寫。
+- 色圖（量測值、微分）的標題 `run N（原始數據，沒有平移）`；色圖、微分色圖、指定位置切線、疊圖、Ic vs B 的 `Result.actions` 加 `shift_actions(v)`。
+- `ic_overlay`：`center` 勾選時只掃一邊的那筆不平移，每一筆的結果行寫「只掃一邊，沒有平移」或「平移 +45.2 μT（跨過 0 的範圍很小，可能不準）」。
+- 自我測試 `check_b0_fallback` 加：按鈕把 B₀ 填進 x0、標題小字、small_cross、多筆 Ic(B) 每筆說明。
+
 ## v2.56.0（2026-12-15，Yeep Hub 對話）— 磁場單位可以選｜狀態：已推 pending
 
 - **（另一個對話，併進還沒收的 v2.56.0）舊 matplotlib 的方框字**：使用者 17:04 截圖量測電腦 run 37 的 X 軸「B⊥ − B₀ (μT)」畫成「B⊥ □ B□ (μT)」，

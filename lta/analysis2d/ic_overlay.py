@@ -17,7 +17,7 @@ from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis
 from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable,
-                      bg_compare_param, compare_lines)
+                      bg_compare_param, compare_lines, one_sided, small_cross)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -127,13 +127,17 @@ def ic_overlay(fig, items, p):
         if ax_s.unit != m0.slow.unit:
             notes.append(f"run {it.run_id} 慢軸單位是 {ax_s.unit}，和第一筆（{m0.slow.unit}）不同，照數字直接畫")
         x = S / ps
-        b0 = 0.0
-        if p.get("center"):
+        b0, how = 0.0, ""
+        if p.get("center") and one_sided(S):              # 只掃一邊：找不出對稱中心，照原始數據（使用者 2026-12-15）
+            how = "只掃一邊，沒有平移"
+        elif p.get("center"):
             ref = Icp if np.isfinite(Icp).any() else Icn
             try:
                 b0, _pk = peak_center(x, ref, it.map2d().fast.values[0])
+                how = f"平移 {b0:+.4g} {us}" + ("（跨過 0 的範圍很小，可能不準）" if small_cross(S) is not None else "")
             except ValueError:
                 notes.append(f"run {it.run_id} 找不到切換電流，沒有平移中心")
+                how = "找不到切換電流，沒有平移"
         x = x - b0
         keep = np.isfinite(x)
         if lo is not None:
@@ -141,7 +145,8 @@ def ic_overlay(fig, items, p):
         if hi is not None:
             keep &= x <= hi
         o = np.argsort(x[keep])
-        data.append(dict(it=it, x=x[keep][o], p=Icp[keep][o], n=Icn[keep][o], b0=b0, label=_label(p.get("label_fmt"), it)))
+        data.append(dict(it=it, x=x[keep][o], p=Icp[keep][o], n=Icn[keep][o], b0=b0, how=how,
+                         label=_label(p.get("label_fmt"), it)))
         if compare and alts[-1] is not None:
             data[-1]["p2"], data[-1]["n2"] = alts[-1][0][keep][o], alts[-1][1][keep][o]
     allI = np.concatenate([np.concatenate([d["p"], d["n"]]) for d in data])
@@ -243,7 +248,7 @@ def ic_overlay(fig, items, p):
         nk = np.nanmax(d["n"]) if np.isfinite(d["n"]).any() else np.nan
         lines.append(f"run {d['it'].run_id:>4}  {d['label']:<22} Ic+ 最大 {fmt_current(pk)}"
                      + (f"，|Ic−| 最大 {fmt_current(nk)}" if side != SIDES[0] else "")
-                     + (f"，B₀ = {d['b0']:+.4g} {us}" if p.get("center") else "")
+                     + (f"，{d['how']}" if p.get("center") and d.get("how") else "")     # 每一筆有沒有平移、平移多少
                      + (f"，平移 {off:+g} {cu}" if off else ""))
     cards = [("筆數", str(len(data)))]
     export = {"ic_overlay": (["run_id", "label", f"B ({us})", f"Ic+ ({cu.replace('μ', 'u')})",

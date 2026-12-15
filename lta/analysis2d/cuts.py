@@ -8,7 +8,7 @@ from matplotlib import colormaps
 
 from ..core.common import cmap_n
 from ..core.registry import P, Result, analysis
-from ._common import X0_PARAM_LABEL, load_view, bg_sub_param, bg_on
+from ._common import X0_PARAM_LABEL, load_view, bg_sub_param, bg_on, shift_actions
 
 
 # ---------------------------------------------------------------------------
@@ -271,7 +271,7 @@ def position_cuts(fig, items, p):
     hint = ""
     if p.get("stack_auto") and not p["offset"] and step_used and len(sel) > 1:
         hint = f"自動等距：每條 {step_used:g}。通用設定的「疊圖平移」可以改間距，「✎ 逐條」可以每條分別調"
-    return Result(text="\n".join(lines), export=export, hint=hint,
+    return Result(text="\n".join(lines), export=export, hint=hint, actions=shift_actions(v),
                   curves=dict(key="curve_offsets", labels=labels_out,
                               colors=[colors(n) for n in range(len(sel))], offsets=offs,
                               step=step_used if not p["offset"] else p["offset"], base=0.0,
