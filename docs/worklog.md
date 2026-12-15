@@ -13,6 +13,27 @@
 （目前沒有）
 
 
+## v2.59.0（2026-12-16）— plottr 的功能：複製資訊、儀器設定、減平均、R/θ、交換 X/Y、自動更新間隔｜狀態：已推 pending
+
+使用者 01:20 貼回 6 點。原本要併進 v2.58.0，但使用者剛好收了 v2.58.0：prepush 說 ✗，指令卻用 `| tail -1 && git push` 串起來（tail 的結束碼是 0）→
+還是推上了 pending（0ed58c8，標 v2.58.0）。馬上接上 main（merge）、改成 v2.59.0 再推一個 commit（沒有 force push）。
+**以後 prepush 一定單獨跑、看結束碼：`python3 tools/prepush.py && git push …`，不要接 `| tail`。**
+
+- **plottr 的其他功能**（使用者 01:20 貼回 6 點）：
+  - **複製資訊**：`app.run_info_text(ids)`／`copy_run_info(ids)`（資料庫、run、GUID、實驗描述、量測種類、時間、點數、掃描軸範圍、溫度、檔案、`yeepurl.build` 連結）。
+    run 清單右鍵（`_color_menu`）加「📋 複製這筆的資訊」「⧉ 複製這筆的圖」（`copy_run_figure`：畫好的直接 `copy_figure`，沒畫的設 `_copy_after_plot` 畫完再複製）、
+    「ⓘ 量測時的儀器設定…」（兩筆 = 比較）。子圖右上角的 `_axcopy_b` 改成 Frame（`_axcopy_lab` ⧉ ＋ `_axinfo_lab` ⓘ → `_axinfo_menu`）；`_plotted_ids()`。
+  - **儀器設定**：`QDB.snapshot(run_id)`（runs 表 snapshot 欄）；新 `core/snapshot.py`（`flatten` 去掉 station / instruments / parameters 這些容器層、
+    參數寫「值 單位」、時間戳記等不顯示；`parameters` 底下的名稱不過濾，lock-in 的 offset 不會不見；`diff`、`text_of`、`fake` 給測試）；
+    新 `gui/snapshot_ui.py`（樹狀、搜尋、兩筆比較只看不一樣的、複製）。合成資料庫 `make_db` 每筆存 `snapshot.fake(run_id)`。
+  - **減平均**：`pipeline.STEPS["submean"]`（每條掃描減平均 / 中位數、每欄減沿慢軸的平均 / 中位數）；`apply_map` 拆段：「每欄」要整張一起算（`_rows` 一條一條做）。
+  - **R、θ**：`db.xy_pairs`（名稱 …X / …Y、單位一樣）、`add_polar`（`QDB.load` 讀完自動加；量測值分開存時 tables 也加）；θ 單位 deg → 符號 θ。
+  - **交換 X / Y**：`color_map` 的 COMMON 加 `swap`，`_swap()` 轉置 S、F、Z、對調軸名稱；交換時不畫 B₀ 垂直虛線和建議 B₀、`fast_sym`／只用正偏壓改用 X 軸。
+  - **自動更新間隔**：`app.live_s()`（gui_settings `live_s`，預設 10）、`_live_loop` 另外排（原本在 10 秒一次的 `_auto_update` 裡）、`_live_menu`（右鍵勾選框）、
+    設定「資料與輸出」；`_run_in_progress`（沒有完成時間、最後一筆、15 分鐘內有寫入）→ `_update_live_badge` 在畫布左上角放 Tk 標籤（不會進圖檔）。
+  - 測試：`check_pipeline`（減平均、R/θ）、新 `check_snapshot`、`check_b0_fallback`（交換 X / Y）、GUI `_lap("複製資訊、儀器設定、自動更新間隔")`。
+    本機假 Tk 的 Treeview.insert 補上 text / 自動 iid（只在 /tmp 的測試工具）。
+
 ## v2.58.0（2026-12-16）— 每張子圖右上角「⧉ 複製」｜狀態：已推 pending
 
 使用者 00:53 貼 plottr 的截圖：Copy Figure 很方便，每張分析的圖都要有；其他好用的功能先提出來討論（還沒做）。
@@ -28,20 +49,6 @@
     （3.6 起 matplotlib 預設就是這樣；3.5 是凸起的粗框，看起來很重、像跑版）。測試看 `toolbar._buttons` 5 個都是 flat。
   - 「…才有作用」接在標籤後面，太長會讓左欄標籤擠成三行：B₀ 那區的 needs 改短「上面勾了自動找 B₀、X 軸平移空白」（多筆 Ic(B)：「上面勾了每筆以自己的 B₀ 為中心」）。
   - 截圖裡勾選框右邊很淡、有細框的字：看起來是工具提示正在淡出時剛好被截到（Windows 關提示框的動畫），不是排版；使用者若說一直都在再查。
-- **plottr 的其他功能**（使用者 01:20 貼回 6 點，併進 v2.58.0）：
-  - **複製資訊**：`app.run_info_text(ids)`／`copy_run_info(ids)`（資料庫、run、GUID、實驗描述、量測種類、時間、點數、掃描軸範圍、溫度、檔案、`yeepurl.build` 連結）。
-    run 清單右鍵（`_color_menu`）加「📋 複製這筆的資訊」「⧉ 複製這筆的圖」（`copy_run_figure`：畫好的直接 `copy_figure`，沒畫的設 `_copy_after_plot` 畫完再複製）、
-    「ⓘ 量測時的儀器設定…」（兩筆 = 比較）。子圖右上角的 `_axcopy_b` 改成 Frame（`_axcopy_lab` ⧉ ＋ `_axinfo_lab` ⓘ → `_axinfo_menu`）；`_plotted_ids()`。
-  - **儀器設定**：`QDB.snapshot(run_id)`（runs 表 snapshot 欄）；新 `core/snapshot.py`（`flatten` 去掉 station / instruments / parameters 這些容器層、
-    參數寫「值 單位」、時間戳記等不顯示；`parameters` 底下的名稱不過濾，lock-in 的 offset 不會不見；`diff`、`text_of`、`fake` 給測試）；
-    新 `gui/snapshot_ui.py`（樹狀、搜尋、兩筆比較只看不一樣的、複製）。合成資料庫 `make_db` 每筆存 `snapshot.fake(run_id)`。
-  - **減平均**：`pipeline.STEPS["submean"]`（每條掃描減平均 / 中位數、每欄減沿慢軸的平均 / 中位數）；`apply_map` 拆段：「每欄」要整張一起算（`_rows` 一條一條做）。
-  - **R、θ**：`db.xy_pairs`（名稱 …X / …Y、單位一樣）、`add_polar`（`QDB.load` 讀完自動加；量測值分開存時 tables 也加）；θ 單位 deg → 符號 θ。
-  - **交換 X / Y**：`color_map` 的 COMMON 加 `swap`，`_swap()` 轉置 S、F、Z、對調軸名稱；交換時不畫 B₀ 垂直虛線和建議 B₀、`fast_sym`／只用正偏壓改用 X 軸。
-  - **自動更新間隔**：`app.live_s()`（gui_settings `live_s`，預設 10）、`_live_loop` 另外排（原本在 10 秒一次的 `_auto_update` 裡）、`_live_menu`（右鍵勾選框）、
-    設定「資料與輸出」；`_run_in_progress`（沒有完成時間、最後一筆、15 分鐘內有寫入）→ `_update_live_badge` 在畫布左上角放 Tk 標籤（不會進圖檔）。
-  - 測試：`check_pipeline`（減平均、R/θ）、新 `check_snapshot`、`check_b0_fallback`（交換 X / Y）、GUI `_lap("複製資訊、儀器設定、自動更新間隔")`。
-    本機假 Tk 的 Treeview.insert 補上 text / 自動 iid（只在 /tmp 的測試工具）。
 - 測試：GUI `_lap("每張子圖右上角的 ⧉ 複製")`：第 1 張、色條算第 0 張、只匯出 1 張、整張照舊、可見狀態還原。本機假 Tk 照舊停在「色階視窗不能調大小」（假 Tk 限制）。
 
 ## v2.57.0（2026-12-15）— 參數區同一類放一起、B₀ 平移的後續｜狀態：已推 pending
