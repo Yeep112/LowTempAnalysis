@@ -3135,13 +3135,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             w_ = app.edit_labels()
             root.update()
             assert w_._title_var.get() == name1, w_._title_var.get()            # 先填好資料名稱
+            w_._scope.set("analysis")                                            # （這一段測「這個分析的所有圖」）
             w_._title_var.set("SynthTitle 改過的")
             w_._apply(True)
             _plot_done()
             assert _sup() == "SynthTitle 改過的" and app.labels[a_t.name]["suptitle"] == "SynthTitle 改過的"
             w_ = app.edit_labels()
             root.update()
-            assert w_._title_var.get() == "SynthTitle 改過的"
+            assert w_._title_var.get() == "SynthTitle 改過的" and w_._scope.get() == "analysis"
             w_._title_var.set(name1)                                             # 改回資料名稱 = 沒改（換資料會跟著換）
             w_._apply(True)
             _plot_done()
@@ -3177,6 +3178,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             rw_ = app._rename_label(hit_)
             rw_._var.set(bad_lab)
             assert rw_._ok() == "break" and not (app.labels.get(a_t.name) or {}).get("axes"), app.labels.get(a_t.name)
+            rw_._scope.set("analysis")
             rw_._var.set("V$_\\mathrm{BG}$ (V)")
             rw_._ok()
             assert app.labels[a_t.name]["axes"]["0"]["xlabel"] == "V$_\\mathrm{BG}$ (V)"
@@ -3187,6 +3189,65 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             w_.destroy()
             app.labels.pop(a_t.name, None)
             app._save_per_run()
+            _lap("標籤改在哪裡")
+            # 使用者 2026-12-15：改軸標籤時可以選「只有這張圖」或「這個分析的所有圖」（以前一律整個分析都改）
+            id0, id1 = str(runs["iv"][0]), str(runs["iv"][1])
+            app.labels.pop(a_t.name, None)
+            app.gui_settings.pop("label_scope", None)
+            app.tree.selection_set([id0])
+            _plot_done()
+            rw_ = app._rename_label((0, "xlabel", app.fig.axes[0].xaxis.label))
+            assert rw_._scope.get() == "plot", "預設：只有這張圖"
+            rw_._var.set("SynthX 這張")
+            rw_._ok()
+            assert app.labels[a_t.name]["plots"]["runs:" + id0]["axes"]["0"]["xlabel"] == "SynthX 這張"
+            assert not (app.labels[a_t.name].get("axes") or {}).get("0", {}).get("xlabel")
+            app.tree.selection_set([id1])
+            _plot_done()
+            assert app.fig.axes[0].get_xlabel() != "SynthX 這張", "別筆資料不受影響"
+            app.tree.selection_set([id0])
+            _plot_done()
+            assert app.fig.axes[0].get_xlabel() == "SynthX 這張"
+            rw_ = app._rename_label((0, "xlabel", app.fig.axes[0].xaxis.label))
+            assert rw_._scope.get() == "plot" and rw_._var.get() == "SynthX 這張"
+            rw_._scope.set("analysis")
+            rw_._var.set("SynthX 全部")
+            rw_._ok()
+            assert app.labels[a_t.name]["axes"]["0"]["xlabel"] == "SynthX 全部"
+            assert "runs:" + id0 not in (app.labels[a_t.name].get("plots") or {}), "改成整個分析：這張圖自己的拿掉"
+            app.tree.selection_set([id1])
+            _plot_done()
+            assert app.fig.axes[0].get_xlabel() == "SynthX 全部"
+            w_ = app.edit_labels()                                             # 標題、軸標籤與範圍：也可以選
+            root.update()
+            assert w_._scope.get() == "analysis", "記住上次選的"
+            w_._scope.set("plot")
+            w_._title_var.set("SynthT 只有 run1")
+            assert w_._apply(True) is not False
+            _plot_done()
+            assert _sup() == "SynthT 只有 run1" and app.labels[a_t.name]["plots"]["runs:" + id1]["suptitle"] == "SynthT 只有 run1"
+            assert "axes" not in app.labels[a_t.name]["plots"]["runs:" + id1], "和這個分析一樣的不另外存"
+            app.tree.selection_set([id0])
+            _plot_done()
+            assert _sup() != "SynthT 只有 run1" and app.fig.axes[0].get_xlabel() == "SynthX 全部"
+            app.gui_settings.pop("label_scope", None)
+            app.labels.pop(a_t.name, None)
+            app._save_per_run()
+            _lap("新量測在別的分類")
+            # 使用者 2026-12-15：在看 1D 時量到 2D 的 run，以為沒更新 → 那一格標「🆕 N」、狀态列說在哪裡；點過去就不標
+            info_m = app.db.info(runs["map"][0])
+            kind_m = f"2D:{info_m.condition}"
+            app.all_runs = [r for r in app.all_runs if r.run_id != info_m.run_id]      # 假裝是剛量好的
+            app.refresh()
+            st_ = app.status_var.get()
+            assert f"run {info_m.run_id}" in st_ and "在「" in st_, st_
+            assert app._fresh_runs.get(info_m.run_id) == (info_m.probe, kind_m), app._fresh_runs
+            sub_ = app.kind_bar.items[kind_m]["sub"].cget("text")
+            assert not isinstance(sub_, str) or "🆕 1" in sub_, sub_
+            app.probe_bar.select(info_m.probe)
+            app.kind_bar.select(kind_m)
+            wait()
+            assert info_m.run_id not in app._fresh_runs, "點過去看了：不再標"
             info_m = app.db.info(runs["map"][0])                                 # 回到前一段的畫面（後面的測試接著用）
             app.probe_bar.select(info_m.probe)
             app.kind_bar.select("2D:field")

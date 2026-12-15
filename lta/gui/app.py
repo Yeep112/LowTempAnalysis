@@ -1654,10 +1654,65 @@ class App:
                 names.append(n)
         return names[0] if len(names) == 1 else ""
 
+    # ---------------------------------------------------------------- 文字標籤改在哪裡：這張圖 / 這個分析的所有圖（使用者 2026-12-15）
+    TEXT_KEYS = ("title", "xlabel", "ylabel", "zlabel")
+
+    def _plot_key(self, items=None):
+        """「這張圖」= 這個分析 + 選的這幾筆資料（run 編號排好）。"""
+        items = self.last_items if items is None else items
+        ids = sorted({int(getattr(getattr(it, "info", None), "run_id", 0) or 0) for it in items or ()})
+        return "runs:" + ",".join(str(i) for i in ids) if ids else ""
+
+    def _plot_labels(self, a, items=None, create=False):
+        """只給這張圖的標題、軸標籤：labels[分析]["plots"][「runs:16」或「runs:7,8」]（比這個分析的設定優先）。"""
+        key = self._plot_key(items)
+        if not key:
+            return {}
+        if create:
+            return self.labels.setdefault(a.name, {}).setdefault("plots", {}).setdefault(key, {})
+        return ((self.labels.get(a.name) or {}).get("plots") or {}).get(key) or {}
+
+    def _drop_plot_labels(self, a, items=None, keys=None, k=None):
+        """這張圖自己的設定拿掉（改成「這個分析的所有圖」時），空了就整個刪掉。"""
+        plots = (self.labels.get(a.name) or {}).get("plots") or {}
+        key = self._plot_key(items)
+        d = plots.get(key)
+        if not d:
+            return
+        if keys is None or "suptitle" in keys:
+            d.pop("suptitle", None)
+        for idx, ad in list((d.get("axes") or {}).items()):
+            if k is not None and str(k) != idx:
+                continue
+            for kk in (keys or self.TEXT_KEYS):
+                ad.pop(kk, None)
+            if not ad:
+                d["axes"].pop(idx, None)
+        if not d.get("axes"):
+            d.pop("axes", None)
+        if not d:
+            plots.pop(key, None)
+
+    def label_scope(self):
+        """上次選的「改在哪裡」：plot = 只有這張圖（預設）、analysis = 這個分析的所有圖。"""
+        return "analysis" if self.gui_settings.get("label_scope") == "analysis" else "plot"
+
+    def _set_label_scope(self, scope):
+        if scope != self.gui_settings.get("label_scope"):
+            self.gui_settings["label_scope"] = scope
+            ST.save_settings(self.gui_settings)
+
+    def _scope_text(self, a, items=None):
+        ids = self._plot_key(items)[5:]
+        return (f"只有這張圖（run {ids}）" if ids else "只有這張圖"), f"「{a.name}」的所有圖（換資料也一樣）"
+
     def _suptitle_for(self, a, items=None):
         """(要顯示的標題, 自動的標題, 有沒有自己改過)。存的標題剛好是這個資料庫「另一筆」資料的名稱
         （以前要自己打資料名稱，換一筆資料標題就不對了）→ 當成沒改過，用這一筆的名稱。"""
         auto = self.auto_title(items)
+        own = str(self._plot_labels(a, items).get("suptitle") or "").strip()
+        if own:                                          # 只給這張圖的標題最優先
+            return own, auto, True
         saved = str((self.labels.get(a.name) or {}).get("suptitle") or "").strip()
         if saved and saved != auto and saved in {str(getattr(r, "exp_name", "") or "").strip() for r in self.all_runs}:
             saved = ""
@@ -1702,6 +1757,17 @@ class App:
             for key, setter in setters:
                 if d.get(key):
                     setter(self._label_value(d[key]))
+        for idx, d in (self._plot_labels(a, items).get("axes") or {}).items():   # 只給這張圖的（最優先）
+            k = int(idx)
+            if k >= len(axes):
+                continue
+            ax = axes[k]
+            for key in self.TEXT_KEYS:
+                if d.get(key):
+                    setter = {"title": ax.set_title, "xlabel": ax.set_xlabel, "ylabel": ax.set_ylabel,
+                              "zlabel": getattr(ax, "set_zlabel", None)}[key]
+                    if setter is not None:
+                        setter(self._label_value(d[key]))
 
     def edit_labels(self):
         """✎ 修改圖的標題與軸標籤（依資料庫、分析各自記住；空白 = 自動，「-」= 不顯示）。"""
@@ -1731,6 +1797,19 @@ class App:
                  "輸入「-」= 不顯示；可用 $...$ 寫數學式，例如 $I_c$ (mA)。\n"
                  "範圍用圖上的單位，只填一邊也可以（例如 Y 範圍 0 ~ 空白 = 只看正的部分）。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=680, justify="left").pack(anchor="w", padx=12, pady=(10, 4))
+        own = self._plot_labels(a)
+        scope_var = tk.StringVar(value="plot" if own else self.label_scope())
+        sc = tk.Frame(dlg, bg=T.CARD)
+        sc.pack(fill="x", padx=12, pady=(0, 4))
+        tk.Label(sc, text="標題、軸標籤改在：", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold")).pack(side="left")
+        t_plot, t_ana = self._scope_text(a)
+        for val, txt, tip in (("plot", t_plot, "只改現在選的這幾筆資料的這張圖；換別筆資料不受影響"),
+                              ("analysis", t_ana, "這個分析的每一張圖都用這些標籤（換一筆資料也一樣）；這張圖自己改過的會改回跟著這裡")):
+            rb_ = ttk.Radiobutton(sc, text=txt, value=val, variable=scope_var)
+            rb_.pack(side="left", padx=(8, 0))
+            Tooltip(rb_, tip)
+        tk.Label(dlg, text="範圍（X / Y 範圍）一律是這個分析的所有圖；所有圖裡同一個參數一起改名：用「✎ 軸名稱（所有圖）」。",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left").pack(anchor="w", padx=12)
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="both", expand=True, padx=12)
         entries = {}
@@ -1780,7 +1859,8 @@ class App:
             for key, lab in keys:
                 auto = {"title": ax.get_title(), "xlabel": ax.get_xlabel(), "ylabel": ax.get_ylabel(),
                         "zlabel": ax.get_zlabel() if hasattr(ax, "get_zlabel") else ""}[key]
-                var = tk.StringVar(value=saved_axes.get(str(k), {}).get(key, ""))
+                var = tk.StringVar(value=((own.get("axes") or {}).get(str(k), {}) or {}).get(key)
+                                   or saved_axes.get(str(k), {}).get(key, ""))
                 tk.Label(body, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=row, column=0, sticky="w", padx=(12, 0))
                 ttk.Entry(body, textvariable=var, width=36).grid(row=row, column=1, sticky="ew", pady=2)
                 tk.Label(body, text=auto[:40], bg=T.CARD, fg=T.FAINT, font=T.font(9)).grid(row=row, column=2, sticky="w", padx=8)
@@ -1806,16 +1886,49 @@ class App:
                 self.gui_settings["auto_title"] = bool(auto_var.get())
                 ST.save_settings(self.gui_settings)
             v = sup_var.get().strip()
-            ov["suptitle"] = "" if v == self.auto_title() else v      # 和資料名稱一樣 = 沒改（換一筆資料會跟著換）
-            axes = {}
+            sup_val = "" if v == self.auto_title() else v      # 和資料名稱一樣 = 沒改（換一筆資料會跟著換）
+            scope = scope_var.get()
+            self._set_label_scope(scope)
+            old = ov.get("axes") or {}
+            ranges, texts = {}, {}
             for (k, key), var in entries.items():
                 if isinstance(var, tuple):
                     lim = self._parse_lim([var[0].get().strip(), var[1].get().strip()])
                     if lim != [None, None]:
-                        axes.setdefault(str(k), {})[key] = lim
+                        ranges.setdefault(str(k), {})[key] = lim
                 elif var.get().strip():
-                    axes.setdefault(str(k), {})[key] = var.get().strip()
-            ov["axes"] = axes
+                    texts.setdefault(str(k), {})[key] = var.get().strip()
+            if scope == "plot":                       # 只有這張圖：和這個分析的設定一樣的不另外存（之後那邊改了還會跟著）
+                axes = {i: dict(d) for i, d in ranges.items()}
+                for i, d in old.items():
+                    for kk in self.TEXT_KEYS:
+                        if d.get(kk):
+                            axes.setdefault(i, {})[kk] = d[kk]
+                ov["axes"] = axes
+                pl = self._plot_labels(a, create=True)
+                base_sup = str(ov.get("suptitle") or "")
+                if sup_val and sup_val != base_sup:
+                    pl["suptitle"] = sup_val
+                else:
+                    pl.pop("suptitle", None)
+                own_axes = {}
+                for i, d in texts.items():
+                    for kk, vv in d.items():
+                        if vv != (old.get(i) or {}).get(kk, ""):
+                            own_axes.setdefault(i, {})[kk] = vv
+                if own_axes:
+                    pl["axes"] = own_axes
+                else:
+                    pl.pop("axes", None)
+                if not pl:
+                    self._drop_plot_labels(a)
+            else:                                     # 這個分析的所有圖：這張圖自己改過的也改回跟著這裡
+                ov["suptitle"] = sup_val
+                axes = {i: dict(d) for i, d in ranges.items()}
+                for i, d in texts.items():
+                    axes.setdefault(i, {}).update(d)
+                ov["axes"] = axes
+                self._drop_plot_labels(a)
             self._save_per_run()
             if close:
                 win.destroy()
@@ -1823,6 +1936,7 @@ class App:
             return True
 
         def reset():
+            self._drop_plot_labels(a)
             sup_var.set(self.auto_title())
             for var in entries.values():
                 for v_ in (var if isinstance(var, tuple) else (var,)):
@@ -1853,7 +1967,7 @@ class App:
                    command=lambda: (win.destroy(), self.edit_gate_roles())).pack(side="left", padx=6)
         _sf.fit()
         win._title_var, win._auto_var, win._apply = sup_var, auto_var, apply      # （自我測試用）
-        win._entries, win._err = entries, err_lab
+        win._entries, win._err, win._scope = entries, err_lab, scope_var
         return win
 
     # ---------------------------------------------------------------- 圖例：點一下隱藏 / 顯示，拖曳移動
@@ -1996,7 +2110,8 @@ class App:
     # ---------------------------------------------------------------- 多張圖的排版與捲動
     def _primary_axes(self, fig=None):
         fig = fig or self.fig
-        return [ax for ax in fig.axes if ax.get_subplotspec() is not None and ax.axison and ax.get_visible()]
+        from .panels import spec_of
+        return [ax for ax in fig.axes if spec_of(ax) is not None and ax.axison and ax.get_visible()]
 
     # ---------------------------------------------------------------- 多張圖：摺疊 / 顯示每一張
     def _hidden_panels(self, a=None):
@@ -3938,10 +4053,25 @@ class App:
             self._notify_finished_runs(runs, getattr(self, "_tg_done", None))
         except Exception:
             traceback.print_exc()
+        fresh = getattr(self, "_fresh_runs", None)
+        if fresh is None:
+            fresh = self._fresh_runs = {}
+        elsewhere = {}
+        for r in runs:                         # 新量測放在別的分類：那一格標「🆕 N」，狀態列說在哪裡（使用者 2026-12-15：以為沒更新）
+            if r.run_id in new:
+                kind = "1D" if not r.is_2d else f"2D:{r.condition}"
+                if kind != self._current_kind() or r.probe != self.probe:
+                    fresh[r.run_id] = (r.probe, kind)
+                    title = dict((k, t) for k, t, _a in self.KINDS).get(kind, kind)
+                    if r.probe != self.probe:
+                        title = ("4 點量測" if r.probe == "4" else "2 點量測") + " · " + title
+                    elsewhere.setdefault(title, []).append(r.run_id)
         self._fill_tree()
         self._preload()
-        self.status(f"已重新整理：{len(runs)} 筆" + (f"，新增 run {', '.join(map(str, new))}" if new else ""),
-                    "ok")
+        self._update_conditions()
+        where = "；".join(f"run {', '.join(map(str, ids))} 在「{t}」" for t, ids in elsewhere.items())
+        self.status(f"已重新整理：{len(runs)} 筆" + (f"，新增 run {', '.join(map(str, new))}" if new else "")
+                    + (f"（{where}，點左邊那一格看）" if where else ""), "ok")
         if self.autoplot_var.get() and self.tree.selection():
             self._schedule_plot()
 
@@ -4726,11 +4856,19 @@ class App:
             how = "、".join({"current_bias": "給 I 量 V", "voltage_bias": "給 V 量 I", "transfer": "掃 Vg 量 I",
                             "generic": "其他"}.get(m, m) for m in modes) \
                 or ("給 I 量 V" if pr == "4" else "給 V 量 I")
-            self.probe_bar.set_sub(pr, f"{how} · {len(rs)} 筆" if self.db else how, dim=bool(self.db) and not rs)
+            n_new = sum(1 for p_, _k in (getattr(self, "_fresh_runs", None) or {}).values() if p_ == pr) if pr != self.probe else 0
+            self.probe_bar.set_sub(pr, (f"{how} · {len(rs)} 筆" + (f"　🆕 {n_new}" if n_new else "")) if self.db else how,
+                                   dim=bool(self.db) and not rs)
+        fresh = getattr(self, "_fresh_runs", None) or {}
+        here = self._current_kind()
+        for rid in [rid for rid, (pr, kd) in fresh.items() if pr == self.probe and kd == here]:
+            fresh.pop(rid, None)                     # 已經在看那一格了：不用再標
         for key, _t, _a in self.KINDS:
             cat, _, cond = key.partition(":")
             rs = self._bucket_runs(cat=cat, cond=cond or "all") if self.db else []
-            self.kind_bar.set_sub(key, (f"{self._axes_text(rs)} · {len(rs)} 筆" if rs else "0 筆") if self.db else "",
+            n_new = sum(1 for pr, kd in fresh.values() if pr == self.probe and kd == key)
+            self.kind_bar.set_sub(key, ((f"{self._axes_text(rs)} · {len(rs)} 筆" if rs else "0 筆")
+                                        + (f"　🆕 {n_new}" if n_new else "")) if self.db else "",
                                   dim=bool(self.db) and not rs)
             self.kind_bar.set_visible(key, True)          # 每一種都一直顯示（沒有資料的變淡），切換時不會有選項消失
         self.probe_bar.select(self.probe, notify=False)
@@ -5036,7 +5174,8 @@ class App:
         win.transient(self.root)
         tk.Label(dlg, text="每個量測參數在圖上的名稱。所有圖的軸標籤、微分符號（例如 dI_ds/dV_g）、清單的「量測」欄都會跟著改。\n"
                  "寫法：V_ds → V 加下標 ds；也可以用 $...$ 寫數學式。空白 = 自動。設定存在這個資料庫。\n"
-                 "只想改某一張圖的某一個標籤：用圖上方的「✎ 標題、軸標籤與範圍」。",
+                 "這裡改的是「所有圖」。只想改這一張圖、或只改這個分析的圖：在圖上點兩下那個軸標籤，"
+                 "或用圖上方的「✎ 標題、軸標籤與範圍」，可以選「只有這張圖」或「這個分析的所有圖」。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 6))
         roles = list(M.GATE_ROLES_INFO)
         labels = [M.GATE_ROLES_INFO[r]["label"] for r in roles]
@@ -6808,8 +6947,10 @@ class App:
         k, key, text = hit
         a = self.current[self.category]
         ov = self.labels.setdefault(a.name, {})
-        saved = ov.get("suptitle", "") if key == "suptitle" else \
-            ((ov.get("axes") or {}).get(str(k), {}) or {}).get(key, "")
+        own = self._plot_labels(a)
+        own_v = own.get("suptitle", "") if key == "suptitle" else (((own.get("axes") or {}).get(str(k)) or {}).get(key, ""))
+        saved = own_v or (ov.get("suptitle", "") if key == "suptitle" else
+                          ((ov.get("axes") or {}).get(str(k), {}) or {}).get(key, ""))
         win = tk.Toplevel(self.root)
         win.title("改標籤名稱")
         win.configure(bg=T.CARD)
@@ -6823,19 +6964,38 @@ class App:
         var = tk.StringVar(value=saved or text.get_text())
         ent = ttk.Entry(win, textvariable=var, width=44, font=T.font(11))
         ent.pack(fill="x", padx=12)
+        scope = tk.StringVar(value="plot" if own_v else self.label_scope())
+        t_plot, t_ana = self._scope_text(a)
+        for val, txt in (("plot", t_plot), ("analysis", t_ana)):
+            ttk.Radiobutton(win, text=txt, value=val, variable=scope).pack(anchor="w", padx=12, pady=(4 if val == "plot" else 0, 0))
         tk.Label(win, text="可以用 $...$ 寫數學式，例如 $dI_{ds}/dV_g$ (nS)、$V_{ds}$ (V)；「-」= 不顯示\n"
-                 "只改這張圖（每個功能、每個資料庫各自記住）；要所有圖一起改名用「✎ 軸名稱（所有圖）」",
+                 "所有圖裡同一個參數一起改名（例如 appl_TG 都叫 V_BG）：用「✎ 軸名稱（所有圖）」",
                  bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(4, 0))
 
         def store(value):
+            sc_ = scope.get()
+            self._set_label_scope(sc_)
             if key == "suptitle":
-                ov["suptitle"] = "" if value == self.auto_title() else value    # 和資料名稱一樣 = 沒改
-            else:
-                d = ov.setdefault("axes", {}).setdefault(str(k), {})
+                value = "" if value == self.auto_title() else value    # 和資料名稱一樣 = 沒改
+            if sc_ == "plot":                         # 只有這張圖
                 if value:
-                    d[key] = value
+                    pl = self._plot_labels(a, create=True)
+                    if key == "suptitle":
+                        pl["suptitle"] = value
+                    else:
+                        pl.setdefault("axes", {}).setdefault(str(k), {})[key] = value
                 else:
-                    d.pop(key, None)
+                    self._drop_plot_labels(a, keys=[key], k=k)
+            else:                                     # 這個分析的所有圖（這張圖自己改過的這一個也改回跟著）
+                if key == "suptitle":
+                    ov["suptitle"] = value
+                else:
+                    d = ov.setdefault("axes", {}).setdefault(str(k), {})
+                    if value:
+                        d[key] = value
+                    else:
+                        d.pop(key, None)
+                self._drop_plot_labels(a, keys=[key], k=k)
             self._save_per_run()
 
         err = tk.Label(win, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), justify="left", anchor="w")
@@ -6885,7 +7045,7 @@ class App:
             pass
         ent.focus_set()
         ent.select_range(0, "end")
-        win._ok, win._var, win._auto, win._err = ok, var, auto, err
+        win._ok, win._var, win._auto, win._err, win._scope = ok, var, auto, err, scope
         self._rename_win = win
         return win
 

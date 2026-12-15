@@ -26,8 +26,9 @@ jobs:
           - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
           - { name: "Windows · Python 3.13", os: windows-latest, python: "3.13", bat: false, shots: true, pkgs: "numpy scipy matplotlib openpyxl" }
           - { name: "Mac · Python 3.12", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
-          # 量測電腦：qcodes 0.38.1 + Python 3.9（套件也用那時候的版本：numpy 1.x）
-          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x）", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib<3.9\" openpyxl" }
+          # 量測電腦：qcodes 0.38.1 + Python 3.9（套件也用那時候的版本：numpy 1.x、matplotlib 3.5.x；
+          # 2026-12-15 量測電腦的 Anaconda 是 matplotlib 3.5：色條沒有 get_subplotspec、沒有 matplotlib.layout_engine，改用一樣的版本測）
+          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" openpyxl" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

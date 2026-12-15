@@ -28,6 +28,15 @@
   「改標籤名稱」（`_rename_label`）、「改圖例名稱」、「標題、軸標籤與範圍」（`edit_labels.apply` 回傳 False）寫錯不存，紅字說怎麼改。
 - **圖畫不出來時**：「✎ 標題、軸標籤與範圍」以前只在狀態列說「先畫出圖」（看起來沒反應）；現在這個分析有存標題/標籤/範圍就問要不要全部恢復自動再畫。
 - 自我測試：`check_mathsafe`、GUI `_lap("標籤數學式寫錯")`。
+- **改在哪裡**（使用者 14:23「按確定所有圖的軸都會被改；有時只想改同類型或單一張」）：`labels[分析]["plots"]["runs:16"]` 放「只有這張圖」的
+  `suptitle` / `axes[k].title|xlabel|ylabel|zlabel`（`_plot_key`、`_plot_labels`、`_drop_plot_labels`），`_apply_labels`、`_suptitle_for` 最後套用（最優先）。
+  `_rename_label`、`edit_labels` 多一排「只有這張圖（run …）／「分析」的所有圖」（`gui_settings["label_scope"]` 記住，預設 plot）；選「所有圖」會把這張圖
+  自己的同一個標籤拿掉。「只有這張圖」只存和這個分析不一樣的。範圍（xlim/ylim）照舊是整個分析。參數改名（所有圖）照舊在 `edit_gate_roles`。
+- **新量測在別的分類**（使用者 14:25「量測的 data 沒有即時更新」：其實讀到了 28/28，run 27、28 是 2D 電場×電流，人在 1D）：`refresh` 把不在目前
+  分類 / 量測方式的新 run 記在 `_fresh_runs`，狀態列寫「run 27, 28 在「2D 電場 × 電流」」；`_update_conditions` 在那一格、量測方式加「🆕 N」，看過就拿掉。
+- **舊 matplotlib**（使用者 14:29 量測電腦 2D 色圖 `'Axes' object has no attribute 'get_subplotspec'`；量測電腦 Anaconda 是 matplotlib 3.5）：
+  `gui/panels.spec_of(ax)`（沒有這個方法 → None）取代直接呼叫；雲端「量測電腦」那一台改 `matplotlib>=3.5,<3.6`。
+- 自我測試：`_lap("標籤改在哪裡")`、`_lap("新量測在別的分類")`。
 - 給量測電腦的暫時解法（已告訴使用者）：用 `run_analysis.bat` 開；`<db 資料夾>\01 Figure\gui\per_run_settings.json` 把 `mathrm BG}` 換成 `mathrm{BG}`。
 
 ## v2.55.0（2026-12-15，Yeep Hub 對話）— 跟著 Yeep Hub 的外觀、把樣品傳給 Magic Tool｜狀態：已推 pending

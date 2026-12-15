@@ -9,6 +9,18 @@ from __future__ import annotations
 import numpy as np
 
 
+def spec_of(ax):
+    """ax 的 subplotspec；沒有就 None。舊的 matplotlib（3.5 以前，量測電腦的 Anaconda）只有子圖有 get_subplotspec，
+    色條、add_axes 加的軸沒有這個方法（2026-12-15 量測電腦 2D 色圖：'Axes' object has no attribute 'get_subplotspec'）。"""
+    f = getattr(ax, "get_subplotspec", None)
+    if f is None:
+        return None
+    try:
+        return f()
+    except Exception:
+        return None
+
+
 def _twins(ax):
     try:
         return [a for a in ax._twinned_axes.get_siblings(ax) if a is not ax]
@@ -21,7 +33,7 @@ def groups(fig):
     out, seen = [], set()
     axes = list(fig.axes)
     for ax in axes:
-        if id(ax) in seen or ax.get_subplotspec() is None:
+        if id(ax) in seen or spec_of(ax) is None:
             continue
         if getattr(ax, "_colorbar_info", None) is not None:
             continue
@@ -75,14 +87,14 @@ def hide(fig, hidden):
         return 0
     for a in fig.axes:                                  # 原本的位置（存圖時要把藏起來的那張拿出來用）
         if not hasattr(a, "_lta_spec0"):
-            a._lta_spec0 = a.get_subplotspec()
+            a._lta_spec0 = spec_of(a)
     for k in hidden:
         for a in gs_all[k]["axes"]:
             a.set_visible(False)
             a.set_in_layout(False)
             a._lta_folded = True
     vis = [g for k, g in enumerate(gs_all) if k not in hidden]
-    specs = [g["main"].get_subplotspec() for g in vis]
+    specs = [spec_of(g["main"]) for g in vis]
     gs = specs[0].get_gridspec()
     if any(sp.get_gridspec() is not gs for sp in specs):
         return len(hidden)                              # 巢狀的排版：只藏起來，不重排
@@ -125,7 +137,7 @@ def hide(fig, hidden):
     new = fig.add_gridspec(nr, nc, height_ratios=[hr[r] for r in rows], width_ratios=[wr[c] for c in cols])
     for g, (r0, r1, c0, c1) in zip(vis, spans):
         for a in g["axes"]:
-            if a.get_subplotspec() is not None:
+            if spec_of(a) is not None:
                 a.set_subplotspec(new[r0:r1, c0:c1])
     return len(hidden)
 
@@ -140,7 +152,7 @@ class Keep:
     def __enter__(self):
         fig = self.fig
         for a in fig.axes:
-            self._saved.append((a, a.get_subplotspec(), a.get_visible(), a.get_in_layout()))
+            self._saved.append((a, spec_of(a), a.get_visible(), a.get_in_layout()))
         st = getattr(fig, "_suptitle", None)
         self._sup = (st, st.get_text() if st is not None else None, st.get_visible() if st is not None else None,
                      st.get_in_layout() if st is not None else None)
@@ -183,7 +195,7 @@ class Keep:
     def __exit__(self, *exc):
         fig = self.fig
         for a, sp, vis, inl in self._saved:
-            if sp is not None and a.get_subplotspec() is not sp:
+            if sp is not None and spec_of(a) is not sp:
                 a.set_subplotspec(sp)
             a.set_visible(vis)
             a.set_in_layout(inl)
