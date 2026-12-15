@@ -49,6 +49,16 @@ def _swap(p, S, F, Z, s_label, f_label):
     return (np.asarray(F).T.copy(), np.asarray(S).T.copy(), np.asarray(Z).T.copy(), f_label, s_label, True)
 
 
+def _mark_last(fig, S, swapped=False):
+    """記下最後一條掃描（量測中最新量到的）在色圖上的位置；介面在正在量的那筆畫一條細線（app._update_live_badge）。"""
+    try:
+        last = float(np.asarray(S, float)[-1, 0])
+        if fig.axes and np.isfinite(last):
+            fig.axes[0]._lta_last_scan = ("h" if swapped else "v", last)
+    except (IndexError, TypeError, ValueError):
+        pass
+
+
 def _suggest(v):
     """只掃一邊、沒有平移：色圖上用虛線標出建議的 B₀（切換電流最大的位置）。"""
     return v.b0_suggest if getattr(v, "shift_state", "") == "one_sided" else None
@@ -83,6 +93,7 @@ def value_map(fig, items, p):
                             cut_title=f"{v.m.z.sym}–{(v.m.slow if sw else v.m.fast).sym}", show_origin=p["origin_line"],
                             cut_marks=p["cut_marks"], first_cut=p["first_cut"], stack=_stack(p),
                             suggest=None if sw else _suggest(v))
+    _mark_last(fig, v.S, sw)
     _sym_ylim(fig, p, sw)
     text = (f"run {it.run_id}  {it.info.mode_short}：{v.S.shape[0]} × {v.S.shape[1]} 點，"
             f"{plain(v.s_label)} {v.s_axis.min():.4g} ~ {v.s_axis.max():.4g}\n{v.note}")
@@ -111,6 +122,7 @@ def _deriv_map(fig, items, p, axis, order):
                                                 it.info.exp_name)                  # 先微分（對 V_g）再換軸
     if p.get("positive_only"):
         D = np.where(F > 0, D, np.nan)
+    S_last = np.asarray(S)
     S, F, D, s_label, f_label, sw = _swap(p, S, F, D, s_label, f_label)
     ax_r = D_AXES_OLD.get(axis, axis)
     signed = order == D_ORDERS[1] or axis == "gate" or ax_r in ("slow", D_AXES[1])   # 會有正負號的微分
@@ -126,6 +138,7 @@ def _deriv_map(fig, items, p, axis, order):
                             origin_line=bool(v.origin) and not sw, cut_title=dlabel.split(" (")[0],
                             show_origin=p.get("origin_line", True), cut_marks=p["cut_marks"],
                             first_cut=p["first_cut"], stack=_stack(p), suggest=None if sw else _suggest(v))
+    _mark_last(fig, S_last, sw)
     _sym_ylim(fig, p, sw)
     if p.get("positive_only") and fig.axes:
         (fig.axes[0].set_xlim(left=0) if sw else fig.axes[0].set_ylim(bottom=0))

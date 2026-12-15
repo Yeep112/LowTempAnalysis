@@ -60,8 +60,10 @@ def _color(name, n, total):
           multi=False, family="cuts", titles={"4": "指定位置的 IV / dV/dI 疊圖", "2": "指定位置的 VI / dI/dV 疊圖"},
           params=sections({"offset0": STACK_SECTION, "offset": STACK_SECTION, "stack_auto": STACK_SECTION, "curve_offsets": STACK_SECTION,
                "label_fmt": STYLE_SECTION, "colors": STYLE_SECTION, "legend_out": STYLE_SECTION}, [
-    P("positions", "切線位置（慢軸單位，例如 mT）", "0, -0.2, -0.4, -0.6, -0.8, -1:-10:1",
+    P("positions", "切線位置（慢軸單位，例如 mT；交換 X / Y 時是掃描軸，例如 μA）", "0, -0.2, -0.4, -0.6, -0.8, -1:-10:1",
       tip="逗號分開；起:終:間隔 可以混在裡面（例如 -1:-10:1 = −1、−2 … −10）"),
+    P("swap", "⇄ 交換 X / Y：在掃描軸（例如電流）選位置，曲線對慢軸（例如磁場）", False,
+      tip="例如固定幾個電流，畫 V 或 dV/dI 對磁場；dV/dI 照樣是對電流微分。依資料庫記住"),
     P("tol", "最遠距離（空白 = 一律用最近的資料）", "0.5", tip="最近的資料離目標超過這個距離就略過"),
     P("order", "排列順序（圖例與平移）", ORDERS[0], ORDERS),
     P("show", "顯示", SHOWS[0], SHOWS, renamed=_OLD_SHOWS),
@@ -88,7 +90,29 @@ def position_overlay(fig, items, p):
     v = convert_view(load_view(it, p.get("shift", False), manual=p.get("x0"), bg=bg_on(p), cross=p.get("cross_pct")),
                      p, it.info.exp_name,
                      only_slow=True)
-    S = v.s_axis
+    show = _OLD_SHOWS.get(p["show"], p["show"])
+    panels = {SHOWS[0]: ("d",), SHOWS[1]: ("iv",), SHOWS[2]: ("iv", "d")}.get(show, ("d",))
+    need_d = "d" in panels
+    if need_d:
+        S_d, F_d, D, dlabel, _ = derivative_view(v, p["smooth"], p["edge_skip"])
+    sw = bool(p.get("swap"))
+    if sw:                       # ⇄ 位置選在掃描軸（例如電流），曲線對慢軸（例如磁場）；微分照樣是沿掃描軸
+        S = np.nanmedian(np.asarray(v.F, float), axis=0)
+        pos_label, x_label = v.f_label, v.s_label
+        Fd_axis = np.nanmedian(np.asarray(F_d, float), axis=0) if need_d else None
+
+        def cut(kind, k):
+            if kind == "iv":
+                return np.asarray(v.S)[:, k], np.asarray(v.Z)[:, k]
+            kd = int(np.nanargmin(np.abs(Fd_axis - S[k])))
+            return np.asarray(S_d)[:, kd], np.asarray(D)[:, kd]
+    else:
+        S = v.s_axis
+        pos_label, x_label = v.s_label, v.f_label
+
+        def cut(kind, k):
+            return (v.F[k], v.Z[k]) if kind == "iv" else (F_d[k], D[k])
+    pos_only = bool(p["positive_only"]) and not sw
     targets = parse_positions(p["positions"])
     if not targets:
         raise ValueError("請在「切線位置」填至少一個數字")
@@ -99,13 +123,8 @@ def position_overlay(fig, items, p):
         rows.sort(key=lambda r: r[2])
     elif p["order"] == ORDERS[2]:
         rows.sort(key=lambda r: -r[2])
-    show = _OLD_SHOWS.get(p["show"], p["show"])
-    panels = {SHOWS[0]: ("d",), SHOWS[1]: ("iv",), SHOWS[2]: ("iv", "d")}.get(show, ("d",))
-    need_d = "d" in panels
-    if need_d:
-        _, F_d, D, dlabel, _ = derivative_view(v, p["smooth"], p["edge_skip"])
     axs = [fig.add_subplot(1, len(panels), k + 1) for k in range(len(panels))]
-    sym, unit = plain(v.s_label), ""
+    sym, unit = plain(pos_label), ""
     if "(" in sym:
         sym, unit = sym[:sym.rfind("(")].strip(), sym[sym.rfind("(") + 1:].rstrip(")")
     fmt = str(p["label_fmt"]).strip()
@@ -113,12 +132,12 @@ def position_overlay(fig, items, p):
     main = panels[-1]                                   # 平移量依最後一張（主要那張）算
     ys_main = []
     for t, k, x in rows:
-        f, z = (v.F[k], v.Z[k]) if main == "iv" else (F_d[k], D[k])
-        ok = np.isfinite(f) & np.isfinite(z) & ((f > 0) if p["positive_only"] else True)
+        f, z = cut(main, k)
+        ok = np.isfinite(f) & np.isfinite(z) & ((f > 0) if pos_only else True)
         ys_main.append(z[ok])
     offs, step_used = stacking.stack(ys_main, o0, o1, p.get("curve_offsets", ""), p.get("stack_auto", False))
     if len(panels) == 2:                                  # IV + dV/dI：IV 那張單位不同，另外自動等距
-        ys_iv = [v.Z[k][np.isfinite(v.Z[k])] for _t, k, _x in rows]
+        ys_iv = [cut("iv", k)[1][np.isfinite(cut("iv", k)[1])] for _t, k, _x in rows]
         offs_iv, _ = stacking.stack(ys_iv, 0.0, 0.0 if (p.get("stack_auto") and not o1) else o1, "",
                                     p.get("stack_auto", False))
     else:
@@ -136,12 +155,9 @@ def position_overlay(fig, items, p):
         colors_out.append(col)
         for ax, kind in zip(axs, panels):
             sh = shift if kind == main else offs_iv[n]
-            if kind == "iv":
-                f, z = v.F[k], v.Z[k]
-            else:
-                f, z = F_d[k], D[k]
+            f, z = cut(kind, k)
             ok = np.isfinite(f) & np.isfinite(z)
-            if p["positive_only"]:
+            if pos_only:
                 ok &= f > 0
             o = np.argsort(f[ok])
             ax.plot(f[ok][o], z[ok][o] + sh, color=col, lw=1.4, label=lab)
@@ -149,7 +165,7 @@ def position_overlay(fig, items, p):
                 export += [[x, ff, zz, zz + shift] for ff, zz in zip(f[ok][o], z[ok][o])]
         notes.append(f"目標 {t:+.4g} → 實際 {x:+.4g} {unit}，平移 {shift:+g}")
     for ax, kind in zip(axs, panels):
-        ax.set_xlabel(v.f_label)
+        ax.set_xlabel(x_label)
         ylab = v.z_label if kind == "iv" else dlabel
         if any(offs) or any(offs_iv):
             name, _, u = ylab.partition(" (")
@@ -177,4 +193,4 @@ def position_overlay(fig, items, p):
     return Result(text="\n".join(lines), hint=hint, actions=shift_actions(v), section_status=b0_status(v),
                   curves=dict(key="curve_offsets", labels=labels_out, colors=colors_out, offsets=offs,
                               step=step_used if not o1 else o1, base=o0, raws=ys_main),
-                  export={"curves": ([plain(v.s_label), plain(v.f_label), ylab, ylab + " + shift"], export)})
+                  export={"curves": ([plain(pos_label), plain(x_label), ylab, ylab + " + shift"], export)})

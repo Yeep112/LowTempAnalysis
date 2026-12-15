@@ -34,6 +34,7 @@ from ..core import sysinfo
 from ..core.common import fmt_T, safe_name, ensure_dir
 from ..core import measurement as M
 from ..core import pipeline as PL
+from ..core import snapshot as SNP
 from ..core.measurement import MODES, CONDITIONS
 from ..core.registry import load_analyses, Item, Drag, P, group_params
 from ..batch.runner import load_settings, TOOL_ROOT
@@ -265,6 +266,7 @@ class App:
         self._lockin_amp = {}           # 這個資料庫每一筆手動填的 lock-in 交流激發振幅：run_id -> 數值
         self._symbols = {}              # 這個資料庫自訂的軸名稱：參數名稱 -> 符號（例如 appl_voltage -> V_ds）
         self.run_labels = {}            # 這個資料庫自訂的圖例名稱：run_id -> 文字（所有圖都用）
+        self._snap_col_vals = {}        # run 清單「ⓘ 儀器設定」那一欄的值（背景讀）
         self._param_conds = None
         self.gui_settings = ST.load_settings()
         from ..core import registry as _RG
@@ -742,9 +744,9 @@ class App:
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
         # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
-        cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "rng2", "time", "name")
-        heads = ("★", "run", "點數", "量測", "T (K)", "閘極 (V)", "掃描範圍", "I 範圍", "時間", "實驗描述")
-        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 80, 112, 96, 88, 250))
+        cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "rng2", "snap", "time", "name")
+        heads = ("★", "run", "點數", "量測", "T (K)", "閘極 (V)", "掃描範圍", "I 範圍", "儀器設定", "時間", "實驗描述")
+        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 80, 112, 96, 96, 88, 250))
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
         for c, hd, w in zip(cols, heads, widths):
             self.tree.heading(c, text=hd, command=lambda c=c: self._sort_by(c))
@@ -1791,6 +1793,15 @@ class App:
             self.fig.suptitle(self._label_value(shown))
         elif auto and not getattr(self.fig, "_suptitle", None):          # 功能自己沒有標題：用資料名稱
             self.fig.suptitle(auto, fontsize=11)
+        line = self.snap_fig_line(items)                                 # ⓘ 儀器設定「加到圖上」：標題下面一行
+        if line:
+            st = getattr(self.fig, "_suptitle", None)
+            old = st.get_text() if st is not None else ""
+            if not old.endswith(line):
+                if st is None:
+                    self.fig.suptitle(line, fontsize=10)
+                else:
+                    st.set_text((old + "\n" if old else "") + line)
         axes = self._label_axes()
         for idx, pos in (ov.get("legend") or {}).items():
             k = int(idx)
@@ -3215,6 +3226,11 @@ class App:
         self._notes_btn.pack(side="left", padx=(4, 0))
         self._clim_btn = ttk.Button(g, text="🎚 色階", style="Small.TButton", command=self.open_clim)
         self._clim_btn.pack(side="left", padx=(4, 0))
+        self._submean_btn = ttk.Button(g, text="Δ 減平均", style="Small.TButton", command=self.toggle_submean)
+        self._submean_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self._submean_btn, lambda: "一鍵開關「減平均」（資料處理裡的「減平均（每條 / 每欄）」）：每條掃描減掉自己的平均，"
+                "細小的變化比較看得出來；要改成每欄減、中位數，打開「🧪 資料處理」。目前：" +
+                ("開" if self.submean_on() else "關") + "（Ctrl+Z 復原）")
         self._cut_btn = ttk.Button(g, text="✂ 切線", style="Small.TButton",
                                    command=lambda: self._cuts_ui().cut_menu(self, self._cut_btn))
         self._cut_btn.pack(side="left", padx=(4, 0))
@@ -3246,10 +3262,10 @@ class App:
         self._focus_btn = ttk.Button(g, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
         self._focus_btn.pack(side="left")
         self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn, clim=self._clim_btn,
-                               cut=self._cut_btn)
+                               cut=self._cut_btn, submean=self._submean_btn)
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
                             "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂"),
-                            "pin": ("📌 釘選", "📌")}
+                            "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ")}
         self._icons_compact = False
         for key in self._icon_texts:
             self._apply_icon_text(key)
@@ -3450,7 +3466,7 @@ class App:
             self._apply_overflow()
             self._icon_row.after_idle(self._icon_row.reflow)
 
-    OVERFLOW = ("notes", "clim", "cut")      # 窄螢幕時收進「⋯」的按鈕（比較少用的）
+    OVERFLOW = ("notes", "clim", "submean", "cut")      # 窄螢幕時收進「⋯」的按鈕（比較少用的）
 
     def _apply_overflow(self):
         btns = getattr(self, "_icon_btns", {})
@@ -3474,6 +3490,8 @@ class App:
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="📝 分析筆記", command=self.open_notes)
         m.add_command(label="🎚 色階（直方圖 · gamma）", command=self.open_clim)
+        m.add_command(label=("✓ " if self.submean_on() else "") + "Δ 減平均（每條掃描減自己的平均）",
+                      command=self.toggle_submean)
         m.add_command(label="✂ 切線（一組切線、複製貼上、斜率）…",
                       command=lambda: self._cuts_ui().cut_menu(self, self._more_btn))
         m.add_separator()
@@ -3761,6 +3779,9 @@ class App:
         self.__dict__.pop("_thumbs", None)
         self._mtime = db_mtime(db.path)
         self._load_per_run()
+        self._snap_col_vals = {}
+        self.__dict__.pop("_snap_cache", None)
+        self._load_snap_col()                          # 這個資料庫選過清單的「ⓘ 儀器設定」欄：背景讀
         self._apply_saved_params()
         keep_view = cache is None and self.gui_settings.get("restore_view", True)
         saved_cond = (self._view.get("cond") or {}) if keep_view else {}
@@ -4140,6 +4161,8 @@ class App:
                         title = ("4 點量測" if r.probe == "4" else "2 點量測") + " · " + title
                     elsewhere.setdefault(title, []).append(r.run_id)
         self._fill_tree()
+        if new and self.snap_col():                    # 新的 run：清單的「ⓘ 儀器設定」欄也讀一下
+            self._load_snap_col()
         self._preload()
         self._update_conditions()
         where = "；".join(f"run {', '.join(map(str, ids))} 在「{t}」" for t, ids in elsewhere.items())
@@ -4172,6 +4195,136 @@ class App:
                 self._probe_network()
         finally:
             self.root.after(10000, self._auto_update)
+
+    # ------------------------------------------------------------------ ⓘ 儀器設定：加到圖上、清單的一欄
+    def _snap_flat(self, rid):
+        """這一筆的儀器設定（{路徑: 值文字}），讀過就記著（量測中的那筆每次重新讀）。"""
+        cache = self.__dict__.setdefault("_snap_cache", {})
+        key = (getattr(self.db, "path", ""), int(rid))
+        if key in cache and not self._run_in_progress(rid):
+            return cache[key]
+        try:
+            d = dict(SNP.flatten(self.db.snapshot(int(rid)) or {}))
+        except Exception:
+            d = {}
+        cache[key] = d
+        return d
+
+    def snap_fig_paths(self):
+        return [tuple(p) for p in (self._view.get("snap_fig") or []) if p]
+
+    def set_snap_on_fig(self, path, on=True, replot=True):
+        """ⓘ 儀器設定的某一項加到圖上（標題下面一行）／拿掉；依資料庫記住。"""
+        path = list(path)
+        cur = [list(p) for p in (self._view.get("snap_fig") or [])]
+        if on and path not in cur:
+            cur.append(path)
+        elif not on:
+            cur = [p for p in cur if p != path]
+        self._view["snap_fig"] = cur
+        self._save_per_run()
+        self.status(("加到圖上：" if on else "從圖上拿掉：") + SNP.short_name(path) + "（標題下面那一行）", "ok")
+        if replot and self.result is not None and self.tree.selection():
+            self.plot()
+
+    def snap_fig_line(self, items):
+        paths = self.snap_fig_paths()
+        if not paths or self.db is None:
+            return ""
+        ids = []
+        for it in items or []:
+            rid = getattr(getattr(it, "info", None), "run_id", None)
+            if rid is not None and rid not in ids:
+                ids.append(rid)
+        flats = [self._snap_flat(r) for r in ids]
+        return SNP.fig_line([(p, [f.get(p, "") for f in flats]) for p in paths], paths)
+
+    def snap_col(self):
+        p = self._view.get("snap_col") if isinstance(getattr(self, "_view", None), dict) else None
+        return tuple(p) if p else None
+
+    def set_snap_col(self, path):
+        """run 清單多一欄「ⓘ 儀器設定的某一項」（None = 拿掉）；背景讀每一筆的值，可以排序、搜尋框篩選。"""
+        self._view["snap_col"] = list(path) if path else None
+        self._snap_col_vals = {}
+        self._save_per_run()
+        self._apply_range_columns()
+        self._fill_tree()
+        if path:
+            self._load_snap_col()
+            self.status(f"清單多一欄「ⓘ {SNP.short_name(path)}」：點欄名排序；搜尋框打 {SNP.short_name(path)}=-20..-10 篩選", "ok")
+        else:
+            self.status("拿掉清單的儀器設定欄", "ok")
+
+    def _load_snap_col(self):
+        """背景讀每一筆的那一項（讀完一次更新清單）；資料庫很大時不會卡住畫面。"""
+        path, db = self.snap_col(), self.db
+        if not path or db is None:
+            return
+        gen = self.__dict__["_snap_gen"] = getattr(self, "_snap_gen", 0) + 1
+        runs = [r.run_id for r in db.runs()]
+
+        def work():
+            out = {}
+            for rid in runs:
+                try:
+                    out[rid] = dict(SNP.flatten(db.snapshot(rid) or {})).get(path, "—")
+                except Exception:
+                    out[rid] = "—"
+            return out
+
+        def done(vals):
+            if gen != getattr(self, "_snap_gen", 0) or db is not self.db:
+                return
+            self._snap_col_vals = vals
+            self._fill_tree()
+        self.submit(work, done)
+
+    def submit(self, work, done):
+        """背景執行 work()，做完在主執行緒呼叫 done(結果)（Tk 只能在主執行緒碰）。"""
+        def run():
+            try:
+                res = work()
+            except Exception:
+                traceback.print_exc()
+                return
+            self._queue.put(("call", (done, res)))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _snap_key(self, rid):
+        v = self._snap_col_vals.get(rid, "")
+        n = SNP.number(v)
+        return (n is None, n if n is not None else 0.0, str(v), rid)
+
+    def _snap_filter(self, tok):
+        """搜尋框的「名稱=值」「名稱=a..b」「名稱>a」對儀器設定那一欄（名稱 = 欄名，或打「儀器」）；不是 → None。"""
+        path = self.snap_col()
+        if not path:
+            return None
+        m = re.fullmatch(r"([^=<>]+)(=|>=|<=|>|<)(.+)", tok)
+        if not m:
+            return None
+        key = m.group(1).strip().lower()
+        if key not in (SNP.short_name(path).lower(), path[-1].lower(), "儀器"):
+            return None
+        op, rhs = m.group(2), m.group(3).strip()
+        vals = self._snap_col_vals
+
+        def num(x):
+            try:
+                return float(x)
+            except ValueError:
+                return None
+        if op == "=" and ".." in rhs:
+            a_, b_ = (num(x) for x in rhs.split("..", 1))
+            return lambda rid: (SNP.number(vals.get(rid)) is not None and (a_ is None or SNP.number(vals.get(rid)) >= a_)
+                                and (b_ is None or SNP.number(vals.get(rid)) <= b_))
+        target = num(rhs)
+        if target is None:
+            return lambda rid: rhs.lower() in str(vals.get(rid, "")).lower()
+        cmp = {"=": lambda v: abs(v - target) <= 1e-9 * max(1.0, abs(target)), ">": lambda v: v > target,
+               "<": lambda v: v < target, ">=": lambda v: v >= target, "<=": lambda v: v <= target}[op]
+        return lambda rid: SNP.number(vals.get(rid)) is not None and cmp(SNP.number(vals.get(rid)))
 
     # ------------------------------------------------------------------ 量測中自動更新（間隔可以改）
     LIVE_CHOICES = (2, 5, 10, 30, 60)
@@ -4225,6 +4378,34 @@ class App:
             except tk.TclError:
                 pass
 
+    def _draw_live_scan(self, on):
+        """量測中：色圖上用細線標出最新量到的那一條掃描（不會存進圖檔、不會被複製）。"""
+        changed = False
+        for ax in list(getattr(self.fig, "axes", []) or []):
+            for art in list(ax.lines) + list(ax.texts):
+                if art.get_gid() == "lta_live":
+                    art.remove()
+                    changed = True
+            last = getattr(ax, "_lta_last_scan", None) if on else None
+            if not last:
+                continue
+            how, x = last
+            kw = dict(color="#f97316", lw=1.0, alpha=0.95, gid="lta_live")
+            if how == "h":
+                ax.axhline(x, **kw)
+                ax.text(0.995, x, "最新 ", transform=ax.get_yaxis_transform(), ha="right", va="bottom",
+                        color="#f97316", fontsize=7, gid="lta_live", clip_on=True)
+            else:
+                ax.axvline(x, **kw)
+                ax.text(x, 0.01, " 最新", transform=ax.get_xaxis_transform(), ha="left", va="bottom",
+                        color="#f97316", fontsize=7, gid="lta_live", clip_on=True)
+            changed = True
+        if changed:
+            try:
+                self.canvas.draw_idle()
+            except Exception:
+                pass
+
     def _run_in_progress(self, rid):
         """這筆還在量：沒有完成時間、是資料庫最後一筆、資料庫 15 分鐘內有寫入（量到一半中斷的舊資料不算）。"""
         try:
@@ -4239,6 +4420,7 @@ class App:
     def _update_live_badge(self):
         """圖的左上角：正在量的那筆標「● 量測中…」（不會存進圖檔、不會被複製）。"""
         ids = [r for r in self._plotted_ids() if self._run_in_progress(r)] if self.db is not None else []
+        self._draw_live_scan(bool(ids))
         lab = getattr(self, "_live_lab", None)
         if not ids:
             if lab is not None:
@@ -4274,6 +4456,12 @@ class App:
                         self.open_db(dbs[0])
                     elif not dbs:
                         self.status("data_root 底下沒有找到 .db，請用「開啟檔案」", "warn")
+                elif kind == "call":                     # submit()：背景做完，回到主執行緒更新畫面
+                    fn, arg = data
+                    try:
+                        fn(arg)
+                    except Exception:
+                        traceback.print_exc()
                 elif kind == "dblist_new":
                     dbs, new = data
                     self._set_db_list(dbs)
@@ -4362,6 +4550,10 @@ class App:
             runs = [r for r in runs if str(r.run_id) in only]
         from ..core.runfilter import value_condition
         for tok in self.filter_var.get().split():
+            sf = self._snap_filter(tok)
+            if sf is not None:                               # ⓘ 儀器設定那一欄：volt=-20..-10、frequency=17.77
+                runs = [r for r in runs if sf(r.run_id)]
+                continue
             m = re.fullmatch(r"(\d+)-(\d+)", tok)
             cond = None if m else value_condition(tok)
             if cond is not None:                             # BG=20、BG=-20..20、T=1..2：名稱裡的值（或溫度）
@@ -4383,7 +4575,8 @@ class App:
                 "pts": lambda r: r.n_points, "mode": lambda r: r.mode_short, "time": lambda r: r.start,
                 "gv": lambda r: (not voltage_settings(r.exp_name), [v for _k, v in voltage_settings(r.exp_name)], r.run_id),
                 "name": lambda r: r.exp_name,
-                "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1)}.get(col, lambda r: r.run_id)
+                "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1),
+                "snap": lambda r: self._snap_key(r.run_id)}.get(col, lambda r: r.run_id)
         return sorted(runs, key=keyf, reverse=desc)
 
     # ---------------------------------------------------------------- 資料清單：依圖的種類換欄位
@@ -4495,10 +4688,13 @@ class App:
         # 名稱裡有固定的電壓（BG_26=20V、TG=-3V）時多一欄「閘極」：一眼看出每筆是哪個電壓（可以排序）
         from ..core.runfilter import voltage_settings
         gv = any(voltage_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False
+        sc = self.snap_col()
         cols = ["mk", "run", "pts", "mode", "T"] + (["gv"] if gv else []) + ["rng"] + (["rng2"] if h2 else []) \
-            + ["time", "name"]
+            + (["snap"] if sc else []) + ["time", "name"]
         if h2:
             self.tree.heading("rng2", text=h2)
+        if sc:
+            self.tree.heading("snap", text="ⓘ " + SNP.short_name(sc))
         self._tree_base_cols = cols
         self._fit_tree_columns()
 
@@ -4771,7 +4967,7 @@ class App:
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, self._mode_compact(r), T_txt,
                                      voltage_text(r.exp_name),
-                                     rng, rng2,
+                                     rng, rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
                                      r.start[5:16], r.exp_name))
         again = [i for i in keep if self.tree.exists(i)]
         bucket = {str(r.run_id) for r in self._bucket_runs()} if self.db else set()
@@ -11151,6 +11347,32 @@ class App:
             except tk.TclError:
                 self._clim_dlg = None
 
+    def submean_on(self):
+        """資料處理的「減平均」現在有沒有在做（總開關、套用範圍、那一步都要開）。"""
+        return any(st["key"] == "submean" for st in PL.active_steps(getattr(self, "_pipeline", None), self.category))
+
+    def toggle_submean(self):
+        """🎚 色階旁邊的「Δ 減平均」：開 → 資料處理加（或打開）「減平均」；關 → 那一步關掉（其他步驟不動）。可以 Ctrl+Z。"""
+        pipe = PL.normalize(getattr(self, "_pipeline", None))
+        steps = [st for st in pipe["steps"] if st["key"] == "submean"]
+        if self.submean_on():
+            for st in steps:
+                st["on"] = False
+            msg = "減平均：關（資料處理裡那一步關掉，Ctrl+Z 復原）"
+        else:
+            if steps:
+                steps[0]["on"] = True
+            else:
+                pipe["steps"].append(PL.new_step("submean"))
+            pipe["on"] = True
+            if (pipe["scope"] == "只有 1D" and self.category != "1D") or (pipe["scope"] == "只有 2D" and self.category != "2D"):
+                pipe["scope"] = PL.SCOPES[0]
+            how = next((st.get("how") for st in pipe["steps"] if st["key"] == "submean" and st["on"]), PL.SUBMEAN[0])
+            msg = f"減平均：開（{how}；要改成每欄減、中位數，打開「🧪 資料處理」；Ctrl+Z 復原）"
+        self.set_pipeline(pipe)
+        self._update_proc_chip()
+        self.status(msg, "ok")
+
     def set_pipeline(self, pipe, record=True):
         """換資料處理的設定：存到這個資料庫、放進 Ctrl+Z 紀錄、重畫。"""
         new = PL.normalize(pipe)
@@ -11191,6 +11413,9 @@ class App:
             btn = getattr(self, "_pipe_btn", None)
             if btn is not None:
                 self._set_icon_text("pipe", "🧪 資料處理 •" if steps else "🧪 資料處理", "🧪•" if steps else "🧪")
+            if getattr(self, "_submean_btn", None) is not None:
+                on = self.submean_on()
+                self._set_icon_text("submean", "Δ 減平均 ✓" if on else "Δ 減平均", "Δ✓" if on else "Δ")
                 self._icon_row.after_idle(self._icon_row.reflow)
         except tk.TclError:
             pass
@@ -11464,12 +11689,18 @@ class App:
     def _export_figure(self, fig, path, ex=None, dpi=None):
         """依「存圖大小」存檔；回傳說明文字。畫面上的圖不受影響。dpi：指定解析度（存圖視窗的預覽用低解析度）。"""
         undo = self._full_data(fig)                  # 舊電腦模式抽點的線：存圖用全部的點
+        live = [a_ for ax_ in fig.axes for a_ in list(ax_.lines) + list(ax_.texts)
+                if a_.get_gid() == "lta_live" and a_.get_visible()]
+        for a_ in live:                              # 量測中「最新」那條線只在畫面上，不存進圖檔
+            a_.set_visible(False)
         if fig is self.fig:
             self._relayout_next()                     # 存圖的大小不一樣：要重新排版
         try:
             return self._export_figure_inner(fig, path, ex, dpi)
         finally:
             undo()
+            for a_ in live:
+                a_.set_visible(True)
             if fig is self.fig:
                 self._relayout_next()                 # 回到畫面大小也要重新排版
                 self._freeze_after_draw = True

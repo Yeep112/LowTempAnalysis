@@ -63,6 +63,16 @@ class SnapshotWindow:
             b = ttk.Button(bar, text=txt, style="Small.TButton", command=cmd)
             b.pack(side="right", padx=(4, 0))
             Tooltip(b, tip)
+        bar2 = tk.Frame(top, bg=T.CARD)
+        bar2.pack(fill="x", pady=(6, 0))
+        self.fig_btn = ttk.Button(bar2, text="📌 加到圖上", style="Small.TButton", command=self.toggle_fig)
+        self.fig_btn.pack(side="left")
+        Tooltip(self.fig_btn, "選好的參數（可以按 Ctrl 選好幾個）寫在圖的標題下面一行，例如「frequency = 17.77 Hz、volt = −20 V」；"
+                              "已經在圖上的再按一次拿掉。依資料庫記住；點兩下參數也可以")
+        self.col_btn = ttk.Button(bar2, text="▦ 當清單的一欄", style="Small.TButton", command=self.toggle_col)
+        self.col_btn.pack(side="left", padx=(6, 0))
+        Tooltip(self.col_btn, "選好的參數變成 run 清單的一欄：點欄名排序，搜尋框打「名稱=-20..-10」「名稱>5」篩選；"
+                              "再按一次拿掉。依資料庫記住")
         body = tk.Frame(win, bg=T.CARD, padx=T.px(10))
         body.pack(fill="both", expand=True)
         cols = ("a", "b") if self.two else ("a",)
@@ -73,6 +83,9 @@ class SnapshotWindow:
             self.tree.heading(c, text=f"run {r}" if self.two else "值")
             self.tree.column(c, width=T.px(170), stretch=True)
         self.tree.tag_configure("diff", foreground=T.ACCENTS[app.category]["text"], font=T.font(9, "bold"))
+        self.tree.tag_configure("onfig", background=T.ACCENTS[app.category]["soft"])
+        self.tree.bind("<Double-1>", lambda e: self.toggle_fig())
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._update_btns(), add="+")
         ys = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
         xs = ttk.Scrollbar(body, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
@@ -118,6 +131,8 @@ class SnapshotWindow:
         self.rows = {}
         rows = self.visible()
         q = bool(self.q.get().strip())
+        fig_paths = set(self.app.snap_fig_paths())
+        col = self.app.snap_col()
         nodes = {}
         for r in rows:
             path = r[0]
@@ -128,7 +143,10 @@ class SnapshotWindow:
                     nodes[key] = t.insert(parent, "end", text=path[i], open=q or len(rows) <= 60 or i == 0)
                 parent = nodes[key]
             diff = self.two and r[1] != r[2]
-            iid = t.insert(parent, "end", text=path[-1], values=tuple(r[1:]), tags=("diff",) if diff else ())
+            onfig = path in fig_paths
+            mark = ("📌 " if onfig else "") + ("▦ " if path == col else "")
+            iid = t.insert(parent, "end", text=mark + path[-1], values=tuple(r[1:]),
+                           tags=(("diff",) if diff else ()) + (("onfig",) if onfig else ()))
             self.rows[iid] = r
         n_all = len(self.snaps[self.ids[0]]) if not self.two else len({p for r in self.ids for p, _v in self.snaps[r]})
         if not any(self.snaps.values()):
@@ -144,6 +162,46 @@ class SnapshotWindow:
                 "　·　在 run 清單選兩筆、按右鍵可以比較差在哪"
         self.note.configure(text=msg)
         self.app._snap_rows = rows                       # 測試、AI 用
+        self._update_btns()
+
+    # ---------------------------------------------------------------- 加到圖上、清單的一欄
+    def selected_paths(self):
+        return [self.rows[i][0] for i in self.tree.selection() if i in self.rows]
+
+    def _update_btns(self):
+        sel = self.selected_paths()
+        try:
+            on = bool(sel) and all(p in set(self.app.snap_fig_paths()) for p in sel)
+            self.fig_btn.configure(text="📌 從圖上拿掉" if on else "📌 加到圖上",
+                                   state="normal" if sel else "disabled")
+            col = self.app.snap_col()
+            self.col_btn.configure(text="▦ 拿掉清單的這一欄" if sel and sel[0] == col else "▦ 當清單的一欄",
+                                   state="normal" if len(sel) == 1 or col else "disabled")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def toggle_fig(self, paths=None):
+        """選好的參數加到圖上（標題下面一行）；全部都已經在圖上就拿掉。"""
+        paths = list(paths) if paths else self.selected_paths()
+        if not paths:
+            self.app.status("先在清單裡選參數（Ctrl 可以選好幾個）", "warn")
+            return
+        on = not all(p in set(self.app.snap_fig_paths()) for p in paths)
+        for p in paths:
+            self.app.set_snap_on_fig(p, on, replot=False)
+        if self.app.result is not None and self.app.tree.selection():
+            self.app.plot()
+        self.fill()
+
+    def toggle_col(self, path=None):
+        """選好的參數當 run 清單的一欄；已經是那一欄（或沒選）就拿掉。"""
+        sel = [path] if path else self.selected_paths()
+        cur = self.app.snap_col()
+        if (sel and sel[0] == cur) or (not sel and cur):
+            self.app.set_snap_col(None)
+        elif sel:
+            self.app.set_snap_col(sel[0])
+        self.fill()
 
     def _open_all(self, on):
         def walk(iid):

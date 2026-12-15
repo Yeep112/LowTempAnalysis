@@ -57,6 +57,8 @@ FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
       hide_with="fraun",
       needs="勾「Fraunhofer sinc 擬合」"),
     P("cmap", "色盤", "magma", CMAPS),
+    P("swap", "⇄ 交換左邊色圖的 X / Y 軸（電流放 X、磁場放 Y）", False,
+      tip="只換左邊的色圖（切換點跟著換）；右邊的 Ic 圖、門檻檢查不變。依資料庫記住"),
 ]), help="左：色圖與切換點；右：Ic+、|Ic−| 對慢軸（Fraunhofer sinc 擬合、右軸 ΔIc 看二極體效應）；右下：門檻檢查（拖曳門檻線重算）。")
 def switching(fig, items, p):
     it = items[0]
@@ -104,14 +106,26 @@ def switching(fig, items, p):
         ax = fig.add_subplot(gs[0])
         ax2 = fig.add_subplot(gs[1])
         ax3 = None
-    add_map(fig, ax, v.S, v.F, v.Z, p["cmap"], color_limits(v.Z, RANGES[0]), v.z_label)
-    pts_p, = ax.plot(S, Icp / v.f_scale, ".", color="cyan", ms=3, label="Ic+")
+    sw = bool(p.get("swap"))                               # ⇄ 左邊色圖：電流放 X、磁場放 Y
+    if sw:
+        add_map(fig, ax, np.asarray(v.F).T, np.asarray(v.S).T, np.asarray(v.Z).T, p["cmap"],
+                color_limits(v.Z, RANGES[0]), v.z_label)
+    else:
+        add_map(fig, ax, v.S, v.F, v.Z, p["cmap"], color_limits(v.Z, RANGES[0]), v.z_label)
+
+    def _pts(y, **kw):
+        return ax.plot(*((y, S) if sw else (S, y)), ".", ms=3, **kw)[0]
+    pts_p = _pts(Icp / v.f_scale, color="cyan", label="Ic+")
+    pts_p._lta_swap = sw
     pts_n = None
     if p["negative"]:
-        pts_n, = ax.plot(S, -Icn / v.f_scale, ".", color="lime", ms=3, label="Ic−")
+        pts_n = _pts(-Icn / v.f_scale, color="lime", label="Ic−")
+        pts_n._lta_swap = sw
     ax.legend(fontsize=8, loc="lower right")
-    ax.set_xlabel(v.s_label)
-    ax.set_ylabel(v.f_label)
+    ax.set_xlabel(v.f_label if sw else v.s_label)
+    ax.set_ylabel(v.s_label if sw else v.f_label)
+    if np.size(S) and np.isfinite(S[-1]):
+        ax._lta_last_scan = ("h" if sw else "v", float(S[-1]))     # 量測中：最新量到的那一條（介面畫細線）
     o = np.argsort(S)
     ln_p, = ax2.plot(S[o], Icp[o] / cs, "o-", ms=3, label="Ic+")
     ln_n = None
@@ -343,7 +357,8 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
     dn = ax3.axhline(0, color="C1", ls="--", lw=1.4, gid="nohover")
     mk_p, = ax3.plot([], [], "o", color="cyan", mec="k", ms=7, gid="nohover")
     mk_n, = ax3.plot([], [], "o", color="lime", mec="k", ms=7, gid="nohover")
-    sel = ax.axvline(S[state["k"]], color="white", lw=1, ls=":", gid="nohover")
+    sw = bool(p.get("swap"))                             # 左邊色圖交換了 X / Y：磁場在 Y 軸
+    sel = (ax.axhline if sw else ax.axvline)(S[state["k"]], color="white", lw=1, ls=":", gid="nohover")
     ax3.set_xlabel(v.f_label)
     ax3.set_ylabel(v.z_label)
     dvdi = None
@@ -394,7 +409,7 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
             im = ic_of(-I[k], -V[k], method, state["thr"], sm, win, 0, bg_sub)
             mk_n.set_data([-im / v.f_scale] if np.isfinite(im) else [],
                           [np.interp(-im, I[k][order], Vr[order]) / zs] if np.isfinite(im) else [])
-        sel.set_xdata([S[k], S[k]])
+        (sel.set_ydata if sw else sel.set_xdata)([S[k], S[k]])
         ax3.relim(visible_only=True)            # 斜率法時門檻線是隱藏的，不要把 Y 範圍撐大
         ax3.autoscale_view()
         if dvdi is not None:
@@ -422,10 +437,10 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
     def recompute():
         t = state["thr"]
         ip, im = ic_rows(I, V, method, t, sm, pts_n is not None, win, 0, bg_sub)
-        pts_p.set_ydata(ip / v.f_scale)
+        (pts_p.set_xdata if sw else pts_p.set_ydata)(ip / v.f_scale)
         ln_p.set_ydata(ip[o] / cs)
         if pts_n is not None:
-            pts_n.set_ydata(-im / v.f_scale)
+            (pts_n.set_xdata if sw else pts_n.set_ydata)(-im / v.f_scale)
             if ln_n is not None:
                 ln_n.set_ydata(im[o] / cs)
         if alt_lines:                                    # 比較的虛線（另一種扣 / 不扣）也跟著門檻重算
@@ -439,8 +454,8 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
     def on_mouse(event):
         name = event.name
         if name == "button_press_event" and event.button == 1:
-            if event.inaxes is ax and event.xdata is not None:
-                state["k"] = int(np.argmin(np.abs(S - event.xdata)))
+            if event.inaxes is ax and (event.ydata if sw else event.xdata) is not None:
+                state["k"] = int(np.argmin(np.abs(S - (event.ydata if sw else event.xdata))))
                 draw_row()
                 event.canvas.draw_idle()
                 return

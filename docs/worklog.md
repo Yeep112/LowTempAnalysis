@@ -34,6 +34,22 @@
   - 測試：`check_pipeline`（減平均、R/θ）、新 `check_snapshot`、`check_b0_fallback`（交換 X / Y）、GUI `_lap("複製資訊、儀器設定、自動更新間隔")`。
     本機假 Tk 的 Treeview.insert 補上 text / 自動 iid（只在 /tmp 的測試工具）。
 
+**第二批（01:43，v2.59.0 還沒收，併進同一版）**：使用者貼回 5 點。
+- **儀器設定加到圖上**：`app.snap_fig_paths()`／`set_snap_on_fig(path, on, replot)`（存在 `_view["snap_fig"]`，每個資料庫）、`snap_fig_line(items)`
+  → `snapshot.fig_line`（一樣寫一個值、不一樣寫最小 … 最大、文字不同寫「各筆不同」；同名參數加儀器名 `short_name`）。`_apply_labels` 把這行接在 suptitle 下面。
+  `_snap_flat(rid)` 快取（量測中的那筆每次重讀）。視窗：「📌 加到圖上／從圖上拿掉」（多選、點兩下）、列前面標 📌、底色。
+- **清單的儀器設定欄**：Treeview 加 `snap` 欄（`_apply_range_columns` 有選才顯示，欄名「ⓘ 名稱」）；`set_snap_col(path)`（`_view["snap_col"]`）、
+  `_load_snap_col()` 用新的 `app.submit(work, done)`（背景執行緒 → queue 的 "call" → 主執行緒）；開資料庫、重新整理有新 run 時重讀。
+  排序 `_snap_key`（數字優先）；搜尋框 `_snap_filter`：「名稱=值」「名稱=a..b」「名稱>a」（名稱 = 欄名、參數名或「儀器」）。
+- **減平均快速開關**：`_submean_btn`（🎚 色階旁邊，窄螢幕收進「⋯」，OVERFLOW 加 submean）、`submean_on()`、`toggle_submean()`（加或打開那一步、總開關打開、
+  套用範圍不含這一類就改成全部；關 = 那一步關掉），走 `set_pipeline` 所以有 Ctrl+Z；`_update_proc_chip` 更新按鈕文字（✓）。
+- **交換 X / Y**：`switching` 加 `swap`（左邊色圖轉置、Ic 點 (Ic, B)、選取線 axhline、點色圖用 ydata；右邊不變）；`overlay.position_overlay` 加 `swap`
+  （位置在快軸：`cut(kind, k)` 取欄；dV/dI 照樣沿快軸微分、取最近的那一欄；只畫正電流在交換時不用）。
+- **最新掃描線**：`color_map._mark_last`、`switching` 在色圖軸記 `_lta_last_scan = ("v"|"h", 位置)`；`app._draw_live_scan(on)`（`_update_live_badge` 呼叫）
+  畫橘色細線＋「最新」（gid `lta_live`），`_export_figure` 存圖／複製時先藏起來；hover 不讀這條線。
+- 測試：`check_b0_fallback`（switching、overlay 交換）；GUI 複製資訊那一段加：最新線（存圖時藏起來）、加到圖上（標題下面那行）、清單欄（背景讀、篩選）、
+  減平均開關＋Ctrl+Z、視窗的兩顆按鈕。
+
 ## v2.58.0（2026-12-16）— 每張子圖右上角「⧉ 複製」｜狀態：已推 pending
 
 使用者 00:53 貼 plottr 的截圖：Copy Figure 很方便，每張分析的圖都要有；其他好用的功能先提出來討論（還沒做）。

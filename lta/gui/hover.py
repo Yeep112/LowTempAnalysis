@@ -109,7 +109,7 @@ class Hover:
         mouse = np.array([event.x, event.y])
         cands = []
         for ln in ax.lines:
-            if ln.get_gid() == "nohover" or not ln.get_visible():
+            if ln.get_gid() in ("nohover", "lta_live") or not ln.get_visible():
                 continue
             if ln.get_transform() is not ax.transData:      # axvline/axhline 等參考線
                 continue

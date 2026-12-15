@@ -91,6 +91,50 @@ def text_of(rows, two=False, names=("A", "B")):
     return "\n".join(lines)
 
 
+def short_name(path, others=()):
+    """畫面上用的短名字：參數名稱（例如 frequency）；別的儀器也有同名參數時加上儀器（lockin.frequency）。"""
+    path = tuple(path)
+    if not path:
+        return ""
+    clash = any(tuple(o) != path and tuple(o)[-1:] == path[-1:] for o in others)
+    return ".".join(path[-2:]) if clash and len(path) >= 2 else path[-1]
+
+
+def number(text):
+    """「17.77 Hz」→ 17.77、「True」→ 1、看不懂 → None（排序、篩選用）。"""
+    t = str(text or "").strip()
+    if t in ("True", "False"):
+        return 1.0 if t == "True" else 0.0
+    try:
+        return float(t.split()[0]) if t else None
+    except (ValueError, IndexError):
+        return None
+
+
+def fig_line(values, others=()):
+    """圖的標題下面那一行：values = [(路徑, [每一筆的值文字…])] → 「frequency = 17.77 Hz、volt = −20 … −17 V」。
+    每一筆都一樣寫一個值；不一樣寫最小 … 最大（數字）或「各筆不同」。"""
+    parts = []
+    for path, vals in values:
+        vals = [v for v in vals if v not in (None, "", "—")]
+        if not vals:
+            continue
+        name = short_name(path, others)
+        uniq = list(dict.fromkeys(vals))
+        if len(uniq) == 1:
+            txt = uniq[0]
+        else:
+            nums = [(number(v), v) for v in uniq]
+            if all(n is not None for n, _v in nums):
+                lo, hi = min(nums)[1], max(nums)[1]
+                unit = " ".join(str(hi).split()[1:])
+                txt = f"{str(lo).split()[0]} … {str(hi).split()[0]}" + (f" {unit}" if unit else "")
+            else:
+                txt = "各筆不同"
+        parts.append(f"{name} = {txt.replace('-', '−') if number(txt) is not None or '…' in txt else txt}")
+    return "、".join(parts)
+
+
 def fake(run_id):
     """自我測試、示範用的假 snapshot（不是真的儀器）：頻率固定、閘極電壓和溫度依 run 改變。"""
     return {"station": {

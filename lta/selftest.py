@@ -1146,6 +1146,25 @@ def check_b0_fallback():
         fn_(fig0, [it1], dict(defaults_for(a_w), shift=True))
         assert "B" in M.plain(fig0.axes[0].get_xlabel()) and "I" in M.plain(fig0.axes[0].get_ylabel())
         assert np.allclose(sorted(ax_s.get_ylim()), sorted(fig0.axes[0].get_xlim()), rtol=0.05)
+    # ⇄ 也在「切換電流」（只換左邊色圖、切換點跟著換）和「指定位置疊圖」（在電流選位置、曲線對磁場）
+    from .analysis2d import switching as SWm, overlay as OVm
+    a_sw = next(x for lst in RGw.ANALYSES.values() for x in lst if x.func is SWm.switching)
+    for swp in (False, True):
+        fig = Figure()
+        SWm.switching(fig, [It(V2)], dict(defaults_for(a_sw), swap=swp))
+        ax_l = fig.axes[0]
+        xl, yl = M.plain(ax_l.get_xlabel()), M.plain(ax_l.get_ylabel())
+        assert (("B" in yl and "I" in xl) if swp else ("B" in xl and "I" in yl)), (swp, xl, yl)
+        pts = [ln for ln in ax_l.lines if ln.get_label() == "Ic+"][0]
+        fin = np.isfinite(np.asarray(pts.get_xdata() if swp else pts.get_ydata(), float))
+        assert fin.any() and np.nanmax(np.abs(np.asarray(pts.get_xdata() if swp else pts.get_ydata(), float))) > 0
+    a_ov = next(x for lst in RGw.ANALYSES.values() for x in lst if x.func is OVm.position_overlay)
+    fig = Figure()
+    res_ov = OVm.position_overlay(fig, [It(V2)], dict(defaults_for(a_ov), swap=True, positions="50, 150", tol="",
+                                                       shift=False))
+    ax_o = fig.axes[-1]
+    assert "B" in M.plain(ax_o.get_xlabel()) and len(ax_o.lines) == 2, (ax_o.get_xlabel(), len(ax_o.lines))
+    assert "I" in res_ov.text.split("目標")[1] or "μA" in res_ov.text or "nA" in res_ov.text, res_ov.text[:200]
     # 小標題右邊的狀態
     assert C.shift_status(v1) == "只掃一邊，沒有平移" and C.shift_status(v1m).startswith("手動：原點 ")
     assert C.shift_status(v2).startswith("自動：B₀ = ") and "可能不準" in C.shift_status(v3), C.shift_status(v3)
@@ -3306,6 +3325,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._axcopy_motion(type("E", (), dict(inaxes=None, button=None))())   # 移出子圖：一下子就收起來
             # 🏠←→✥🔍 是平的（量測電腦的 matplotlib 3.5 預設是凸起的粗框，看起來像跑版）
             _lap("複製資訊、儀器設定、自動更新間隔")
+            from .core import snapshot as SNPt
             # 像 plottr 的 Copy Meta / Show Info：圖右上角「ⓘ」、run 清單右鍵
             _ids_p = app._plotted_ids()
             assert _ids_p and getattr(app, "_axinfo_lab", None) is not None, _ids_p
@@ -3323,6 +3343,15 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _sw.q.set("frequency")
             root.update()
             assert [r[0] for r in app._snap_rows] == [("lockin", "frequency")], app._snap_rows
+            _sw.toggle_fig([("lockin", "frequency")])                # 視窗的「📌 加到圖上」：再按一次拿掉
+            assert app.snap_fig_paths() == [("lockin", "frequency")]
+            _sw.toggle_fig([("lockin", "frequency")])
+            assert app.snap_fig_paths() == []
+            _sw.toggle_col(("lockin", "amplitude"))                  # 「▦ 當清單的一欄」：再按一次拿掉
+            assert app.snap_col() == ("lockin", "amplitude")
+            _sw.toggle_col(("lockin", "amplitude"))
+            assert app.snap_col() is None
+            _plot_done()
             _two = [r.run_id for r in app.db.runs()[:2]]
             _sw2 = app.show_snapshot(_two)                             # 兩筆：只看不一樣的
             root.update()
@@ -3346,8 +3375,63 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert app._live_text.startswith("● 量測中… run ") and "秒更新" in app._live_text, app._live_text
             finally:
                 app._run_in_progress = _rip
+            # 量測中：色圖上「最新」那條細線（不存進圖檔）
+            _ax_live = next((x for x in app.fig.axes if getattr(x, "_lta_last_scan", None)), None)
+            assert _ax_live is not None, [getattr(x, "_lta_last_scan", None) for x in app.fig.axes]
+            app._run_in_progress = lambda r: True
+            _vis_exp = []
+            app._export_figure_inner = lambda fig, path, ex=None, dpi=None: (_vis_exp.append(
+                [a_.get_visible() for x in fig.axes for a_ in list(x.lines) + list(x.texts) if a_.get_gid() == "lta_live"]),
+                "test")[1]
+            try:
+                app._update_live_badge()
+                _live_arts = [a_ for a_ in _ax_live.lines if a_.get_gid() == "lta_live"]
+                assert len(_live_arts) == 1, _live_arts
+                _tmp_live = TMP.mkdtemp("lta_live_")
+                try:
+                    app._export_figure(app.fig, os.path.join(_tmp_live, "x.png"))
+                finally:
+                    TMP.remove(_tmp_live)
+                assert _vis_exp and _vis_exp[0] and not any(_vis_exp[0]), _vis_exp     # 存圖時藏起來
+                assert all(a_.get_visible() for a_ in _live_arts)                         # 存完回來
+            finally:
+                app._run_in_progress = _rip
+                del app._export_figure_inner
             app._update_live_badge()
-            assert app._live_text == ""
+            assert app._live_text == "" and not [a_ for a_ in _ax_live.lines if a_.get_gid() == "lta_live"]
+            # ⓘ 儀器設定「加到圖上」：標題下面一行；「當清單的一欄」：背景讀、可以篩選
+            app.set_snap_on_fig(("lockin", "frequency"), True, replot=False)
+            assert app.snap_fig_line(app.last_items) == "frequency = 17.77 Hz", app.snap_fig_line(app.last_items)
+            app.plot()
+            _plot_done()
+            _st_txt = app.fig._suptitle.get_text() if getattr(app.fig, "_suptitle", None) is not None else ""
+            assert _st_txt.endswith("frequency = 17.77 Hz"), _st_txt
+            app.set_snap_on_fig(("lockin", "frequency"), False, replot=False)
+            assert app.snap_fig_paths() == []
+            app.set_snap_col(("gate", "volt"))
+            for _ in range(300):
+                app._poll_queue() if hasattr(app, "_poll_queue") else None
+                root.update()
+                if app._snap_col_vals:
+                    break
+                time.sleep(0.01)
+            assert app._snap_col_vals and "snap" in app._tree_base_cols, (len(app._snap_col_vals), app._tree_base_cols)
+            _rid0 = app.db.runs()[0].run_id
+            _v0 = SNPt.number(app._snap_col_vals[_rid0])
+            app.filter_var.set(f"volt={_v0 - 0.5:g}..{_v0 + 0.5:g}")
+            assert [r.run_id for r in app._visible_runs()] == [_rid0] or \
+                all(abs(SNPt.number(app._snap_col_vals[r.run_id]) - _v0) <= 0.5 for r in app._visible_runs()), \
+                [r.run_id for r in app._visible_runs()]
+            app.filter_var.set("")
+            app.set_snap_col(None)
+            assert "snap" not in app._tree_base_cols
+            # 🎚 色階旁邊的「Δ 減平均」一鍵開關，Ctrl+Z 復原
+            _sm0 = app.submean_on()
+            app.toggle_submean()
+            assert app.submean_on() != _sm0 and any(st["key"] == "submean" for st in app._pipeline["steps"])
+            app.undo()
+            assert app.submean_on() == _sm0
+            _plot_done()
             _tb_b = getattr(app.toolbar, "_buttons", None)
             if isinstance(_tb_b, dict):                      # 本機的假 Tk 沒有真的工具列
                 _tb_rel = [w.cget("relief") for w in _tb_b.values()]
