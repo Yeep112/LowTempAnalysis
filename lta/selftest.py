@@ -3093,6 +3093,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.gui_settings["auto_title"] = True
             app.labels.pop(a_t.name, None)
             app._save_per_run()
+            info_m = app.db.info(runs["map"][0])                                 # 回到前一段的畫面（後面的測試接著用）
+            app.probe_bar.select(info_m.probe)
+            app.kind_bar.select("2D:field")
+            wait()
+            app.tree.selection_set([str(x) for x in sel_ro])
+            app.features.select("切換電流 Ic vs B（磁場）")
+            _plot_done()
+            assert app.current[app.category].name == "切換電流 Ic vs B（磁場）"
             _lap("Telegram 通知設定視窗")
             # Telegram 通知設定視窗（假的 Telegram，不連網路）：連線 → 找帳號 → 傳測試訊息（成功順便儲存）；量完 run 會通知
             from .core import telegram as _TG
