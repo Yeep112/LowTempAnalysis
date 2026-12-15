@@ -2205,13 +2205,30 @@ def check_mathsafe():
     assert ax.get_xlabel() == MS.plain(bad) and "\\$" in ax.get_xlabel()
     assert ax.get_legend().get_texts()[0].get_text() == "$dV/dI$", "看得懂的不動"
     assert MS.sanitize(fig) == [], "換過的不會再換"
+    # 舊 matplotlib（3.5，量測電腦）不會借字型：−、₀ 變方框 → 數學式外面換成 -、$_{0}$（數學式裡面不動）
+    assert MS.safe_glyphs("B⊥ − B₀ (μT)") == "B⊥ - B$_{0}$ (μT)"
+    assert MS.safe_glyphs("$B_0$ − B₁₂") == "$B_0$ - B$_{12}$" and MS.safe_glyphs("I (µA)") == "I (µA)"
+    assert MS.safe_glyphs("價格 $5 − B₀") == "價格 $5 - B0", "$ 不成對：下標換成一般數字"
+    keep = MS.FORCE_GLYPH_FIX
+    try:
+        MS.FORCE_GLYPH_FIX = True
+        fig2 = Figure()
+        ax2 = fig2.add_subplot(111)
+        ax2.set_xlabel("B⊥ − B₀ (μT)")
+        assert MS.fix_glyphs(fig2) >= 1 and ax2.get_xlabel() == "B⊥ - B$_{0}$ (μT)" and MS.ok(ax2.get_xlabel())
+        FigureCanvasAgg(fig2).draw()
+        MS.FORCE_GLYPH_FIX = False
+        ax2.set_xlabel("B⊥ − B₀ (μT)")
+        assert MS.fix_glyphs(fig2) == 0 and ax2.get_xlabel() == "B⊥ − B₀ (μT)", "新版 matplotlib 會借字型：不用改"
+    finally:
+        MS.FORCE_GLYPH_FIX = keep
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(here, "gui", "launcher.py"), encoding="utf-8") as f:
         src = f.read()
     body = src[src.index("def main(db_path=None, argv=None):"):]
     assert body.index("setup_environment()") < body.index("_open_request("), \
         "launcher.main 要先 setup_environment()（補 Anaconda 的 DLL 路徑）才能 _open_request（會載入 sqlite3）"
-    return "寫錯的數學式當一般文字畫得出來、看得懂的不動、啟動先補 DLL 路徑"
+    return "寫錯的數學式當一般文字畫得出來、看得懂的不動、舊 matplotlib 的 −、₀ 換成畫得出來的、啟動先補 DLL 路徑"
 
 
 def check_sharedqueue():

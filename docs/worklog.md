@@ -15,6 +15,11 @@
 
 ## v2.56.0（2026-12-15，Yeep Hub 對話）— 磁場單位可以選｜狀態：已推 pending
 
+- **（另一個對話，併進還沒收的 v2.56.0）舊 matplotlib 的方框字**：使用者 17:04 截圖量測電腦 run 37 的 X 軸「B⊥ − B₀ (μT)」畫成「B⊥ □ B□ (μT)」，
+  「不用翻譯英文沒關係」。matplotlib 3.6 以後主字型沒有的字會借別的字型畫，3.5（量測電腦 Anaconda）不會 → 「−」（U+2212）、「₀」（下標）變方框。
+  `core/mathsafe.py`：`needs_glyph_fix()`（matplotlib < 3.6；`FORCE_GLYPH_FIX` 給測試）、`safe_glyphs`（數學式外面「−」→「-」、₀…₉ → `$_{0}$`；
+  $ 不成對就換成一般數字）、`fix_glyphs(fig)`。`app._guard_mathtext`（每次畫）、`_export_figure_inner`（存圖）、縮圖都先跑。`check_mathsafe` 加測試。
+
 使用者 16:54（截圖：run 36 的色圖，X 軸 B⊥ (μT)、0→1 mT）：「磁場的大小也要能更改 mT、μT 等等」。接在另一個對話的 v2.55.2（還沒收）後面，說明搬到 history。
 - `core/measurement.py`：`FIELD_CHOICES`（自動／nT／μT／mT／T）；`UNIT_OVERRIDE` 本來就是照基本單位（電流 "A"），磁場用 "T"（磁場軸一律存 T，`is_field`）。溫度是 "K"，不受影響。
 - `gui/app.py`：通用設定那一列「電流單位」旁邊多「磁場單位」下拉（`gen_vars["bunit"]`、`gen_widgets["bunit"]`、設定存 `field_unit`）；`_apply_current_unit` 兩個一起套；

@@ -55,3 +55,68 @@ def sanitize(fig):
         except Exception:
             continue
     return bad
+
+
+# ---------------------------------------------------------------- 舊 matplotlib 沒有「借字型」：字型裡沒有的字變方框
+# matplotlib 3.6 以後，主字型（微軟正黑體…）沒有的字會自動用別的字型畫；3.5 以前（量測電腦的 Anaconda）不會，
+# 「−」（數學減號）、「₀」（下標 0）就畫成 □（使用者 2026-12-15：X 軸「B⊥ − B₀ (μT)」變成「B⊥ □ B□ (μT)」）。
+# 舊版就把數學式外面的這些字換成一定畫得出來的寫法：「−」→「-」、₀…₉ → $_{0}$（數學式用 matplotlib 自己的字型）。
+_SUBS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+FORCE_GLYPH_FIX = None          # 測試用：True / False 蓋過版本判斷
+
+
+def needs_glyph_fix():
+    if FORCE_GLYPH_FIX is not None:
+        return bool(FORCE_GLYPH_FIX)
+    try:
+        import matplotlib
+        v = tuple(int("".join(ch for ch in x if ch.isdigit()) or 0) for x in matplotlib.__version__.split(".")[:2])
+        return v < (3, 6)
+    except Exception:
+        return False
+
+
+def safe_glyphs(text):
+    """數學式（$…$）外面：「−」→「-」、下標數字 → $_{…}$；數學式裡面不動。"""
+    import re
+    s = str(text or "")
+    if "−" not in s and not any(c in s for c in "₀₁₂₃₄₅₆₇₈₉"):
+        return s
+    parts = re.split(r"(?<!\\)(\$)", s)
+    n_dollar = sum(1 for p in parts if p == "$")
+    if n_dollar % 2:                                  # $ 不成對：整段當一般文字，下標換成一般數字就好
+        return s.replace("−", "-").translate(_SUBS)
+    out, in_math = [], False
+    for p in parts:
+        if p == "$":
+            in_math = not in_math
+            out.append(p)
+        elif in_math:
+            out.append(p)
+        else:
+            p = p.replace("−", "-")
+            p = re.sub(r"[₀₁₂₃₄₅₆₇₈₉]+", lambda m: "$_{" + m.group(0).translate(_SUBS) + "}$", p)
+            out.append(p)
+    return "".join(out)
+
+
+def fix_glyphs(fig):
+    """舊 matplotlib：整張圖的文字換成畫得出來的寫法；回傳改了幾個。新版不用改（回傳 0）。"""
+    if not needs_glyph_fix():
+        return 0
+    try:
+        from matplotlib.text import Text
+        texts = fig.findobj(Text)
+    except Exception:
+        return 0
+    n = 0
+    for t in texts:
+        try:
+            s = t.get_text()
+            new = safe_glyphs(s)
+            if new != s and not t.get_usetex():
+                t.set_text(new)
+                n += 1
+        except Exception:
+            continue
+    return n

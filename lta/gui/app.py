@@ -1189,6 +1189,7 @@ class App:
     def _guard_mathtext(self, fig):
         """數學式（$...$）寫錯的標籤、標題、圖例：先當一般文字顯示，狀態列說哪裡要改（不再整張圖畫不出來）。"""
         from ..core import mathsafe as MS
+        MS.fix_glyphs(fig)                       # 舊 matplotlib（量測電腦）：−、₀ 這些字型裡沒有的字換成畫得出來的寫法
         bad = MS.sanitize(fig)
         if bad:                                  # 等「完成：…」那一行之後再說（不然馬上被蓋掉）
             msg = f"⚠ 這個數學式看不懂，先照原樣顯示：{bad[0][:40]}　→ 到「✎ 標題、軸標籤與範圍」改（{MS.HINT}）"
@@ -4558,6 +4559,8 @@ class App:
         ax.tick_params(labelsize=fs - 0.5, length=2, pad=1)
         for sp in ax.spines.values():
             sp.set_linewidth(0.6)
+        from ..core import mathsafe as MS
+        MS.fix_glyphs(fig)
         buf = io.BytesIO()
         fig.savefig(buf, format="png", dpi=dpi, facecolor=fig.get_facecolor())
         return buf.getvalue()
@@ -10934,6 +10937,9 @@ class App:
                 self._freeze_after_draw = True
 
     def _export_figure_inner(self, fig, path, ex=None, dpi=None):
+        from ..core import mathsafe as MS
+        MS.fix_glyphs(fig)                           # 存圖（可能是另外開的圖）也一樣：舊 matplotlib 畫不出來的字先換掉
+        MS.sanitize(fig)
         ex = ex or ST.export_cfg(self.gui_settings)
         dpi = int(dpi or self.settings.get("dpi", 300))
         if ex["mode"] != "fixed":
