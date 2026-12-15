@@ -8,7 +8,7 @@ from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, 
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
-                      background_rows, background_jumps, compare_lines, shift_actions)
+                      background_rows, background_jumps, compare_lines, shift_actions, B0_SECTION, cross_param)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
@@ -20,8 +20,9 @@ FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
     P("thr", "切換門檻 |V − V(0)| (mV)", 0.5, active=lambda p: not is_slope_method(p.get("ic_method")),
       needs="判斷方式選「電壓門檻」"),
     bg_sub_param(tip="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
-    P("shift", "以切換電流最大處為慢軸原點（B₀）", True, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
-    P("x0", X0_PARAM_LABEL, ""),
+    P("shift", "以切換電流最大處為慢軸原點（B₀）", True, section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
+    P("x0", X0_PARAM_LABEL, "", section=B0_SECTION),
+    cross_param(conditions=None),
     P("negative", "也算負向 Ic−", True),
     P("check", "右下加畫「門檻檢查」（點色圖選位置，拖曳門檻線重算）", True, hideable=True,
       tip="某一個慢軸位置的 V–I：虛線 = V(0) ± 門檻，點 = 判斷出來的切換電流；拖曳虛線直接改門檻。"
@@ -61,7 +62,8 @@ def switching(fig, items, p):
     sm = int(p.get("ic_smooth") or 0)
     win = int(p.get("ic_win") or 5)
     bg = bg_on(p) and not slope
-    v = load_view(it, p["shift"], p["thr"], p.get("x0"), method=method, smooth=sm, window=win, bg=bg)
+    v = load_view(it, p["shift"], p["thr"], p.get("x0"), method=method, smooth=sm, window=win, bg=bg,
+                  cross=p.get("cross_pct"))
     m = v.m
     I, V = m.fast.values, m.z.values                       # SI
     thr = p["thr"] * 1e-3

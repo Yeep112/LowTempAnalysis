@@ -100,6 +100,10 @@ def safe_glyphs(text):
     return "".join(out)
 
 
+GLYPH_NOTE = ("ⓘ 這台的 matplotlib 比較舊（3.6 以前），字型裡沒有的「−」「₀」這類符號改用畫得出來的寫法顯示；"
+              "標籤本身沒有被改（存的還是原本的文字）")
+
+
 def fix_glyphs(fig):
     """舊 matplotlib：整張圖的文字換成畫得出來的寫法；回傳改了幾個。新版不用改（回傳 0）。"""
     if not needs_glyph_fix():

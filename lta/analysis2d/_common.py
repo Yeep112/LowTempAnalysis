@@ -63,7 +63,7 @@ def bg_sub_param(b0=False, active=None, needs="判斷方式選「電壓門檻」
     from ..core.registry import P
     if b0:
         return P("bg_sub", "找 B₀ 時扣掉背景 V = R·I（同 Ic vs B 頁）", False, conditions=("field",),
-                 hideable=True, active=lambda p: bool(p.get("shift")) and not str(p.get("x0", "") or "").strip(),
+                 hideable=True, section=B0_SECTION, active=lambda p: bool(p.get("shift")) and not str(p.get("x0", "") or "").strip(),
                  needs="勾「以切換電流最大處為慢軸原點」且 X 軸平移空白",
                  tip="找 B₀（切換電流最大處）用電壓門檻；超導段有電阻（背景電壓）時門檻會提早被超過，B₀ 會找偏。\n"
                      + BG_SUB_TIP + tip + BG_HIDE_TIP)
@@ -399,11 +399,34 @@ def one_sided(B):
     return lo >= -tol or hi <= tol
 
 
-SMALL_CROSS = 0.10          # 跨過 0 的那一邊不到整段的 10%：B₀ 可能不準（提醒）
+SMALL_CROSS = 0.10          # 跨過 0 的那一邊不到整段的 10%：B₀ 可能不準（提醒）；介面「跨過 0 太少就提醒」可以改
+B0_SECTION = "對準磁場中心 B₀"   # 參數面板裡同一類放一起（自動找 B₀、門檻、X 軸平移、虛線、提醒門檻）
 
 
-def small_cross(B):
-    """有跨過 0、但跨過去的那一邊很短（例如 −0.05 → 1 mT）：回傳 (短的那邊長度, 整段長度)；不是這種情況 → None。"""
+def cross_frac(pct=None):
+    """「跨過 0 太少就提醒（%）」→ 比例；空白、看不懂、超出 0–50% → 預設 SMALL_CROSS。"""
+    try:
+        v = float(pct)
+    except (TypeError, ValueError):
+        return SMALL_CROSS
+    return v / 100.0 if 0 <= v <= 50 else SMALL_CROSS
+
+
+def cross_param(**kw):
+    """「跨過 0 太少就提醒」的門檻（所有功能共用同一個值），放在「對準磁場中心 B₀」那一區。"""
+    from ..core.registry import P
+    kw.setdefault("conditions", ("field",))
+    kw.setdefault("active", lambda p: bool(p.get("shift")) and not str(p.get("x0", "") or "").strip())
+    kw.setdefault("needs", "勾「以切換電流最大處為慢軸原點」且 X 軸平移空白")
+    return P("cross_pct", "跨過 0 太少就提醒：短的那邊 < 掃場範圍的幾 %", 10, section=B0_SECTION, shared=True,
+             tip="例如掃 −0.05 → 1 mT：跨過 0 的那邊只有整段的 5%，找到的 B₀ 可能不準，文字結果會提醒。"
+                 "0 = 不提醒；所有功能共用這個值", **kw)
+
+
+def small_cross(B, frac=None):
+    """有跨過 0、但跨過去的那一邊很短（例如 −0.05 → 1 mT）：回傳 (短的那邊長度, 整段長度)；不是這種情況 → None。
+    frac：門檻（整段的比例），None = SMALL_CROSS。"""
+    frac = SMALL_CROSS if frac is None else frac
     if one_sided(B):
         return None
     b = np.asarray(B, float).ravel()
@@ -411,7 +434,7 @@ def small_cross(B):
     lo, hi = float(b.min()), float(b.max())
     short = min(-lo, hi)
     span = hi - lo
-    return (short, span) if span > 0 and short < SMALL_CROSS * span else None
+    return (short, span) if span > 0 and short < frac * span else None
 
 
 def shift_actions(v):
@@ -427,6 +450,10 @@ def shift_actions(v):
     elif st == "small_cross":
         acts.append(("不要平移（照原始數據）",
                      lambda app: app.set_params({"shift": False}, "取消「以切換電流最大處為慢軸原點」（Ctrl+Z 復原）")))
+    elif st == "manual" and getattr(v, "revert", ""):           # 按過「對準 B₀」（或自己填了平移）：一鍵清掉
+        acts.append((v.revert, lambda app, t=v.revert: app.set_params(
+            {"x0": ""}, ("清掉 X 軸平移，回到自動找 B₀" if "自動" in t else "清掉 X 軸平移，回到原始數據（沒有平移）")
+            + "（Ctrl+Z 復原）")))
     return acts
 
 
@@ -508,7 +535,8 @@ class View:
     note: str
     m: object              # 原始 Map2D
     shift_state: str = ""  # "one_sided"（只掃一邊，沒平移）/ "small_cross"（跨過 0 很少，B₀ 可能不準）/ "auto" / "manual" / ""
-    b0_suggest: object = None   # 只掃一邊時：切換電流最大的位置（顯示單位），給「對準 B₀」按鈕
+    b0_suggest: object = None   # 只掃一邊時：切換電流最大的位置（顯示單位），給「對準 B₀」按鈕、色圖上的虛線
+    revert: str = ""            # 磁場資料填了「X 軸平移」：「↺ 回到不平移」按鈕的文字（清掉平移之後會怎樣）
 
     @property
     def s_axis(self):
@@ -531,20 +559,26 @@ LOCKIN_VAC_NOTE = ("量測值是 lock-in 量到的交流電壓振幅 V_ac（不�
 X0_PARAM_LABEL = "X 軸平移：原點設在（慢軸單位，例如 mT；空白 = 磁場自動找 B₀、其他不平移）"
 
 
-def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smooth=0, window=None, bg=False):
+def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smooth=0, window=None, bg=False,
+              cross=None):
     """讀一筆 2D 資料並縮放。
     manual：手動原點（慢軸顯示單位，例如 7.8 mT），有填就用它（任何 2D 資料都可以）；
-    沒填且 shift=True、磁場、I→V 時，以切換電流最大處為慢軸原點 B₀。"""
+    沒填且 shift=True、磁場、I→V 時，以切換電流最大處為慢軸原點 B₀。
+    cross：「跨過 0 太少就提醒」的門檻（%），None = 預設 10%。"""
     m = it.map2d()
-    origin, note, state, suggest = 0.0, "", "", None
+    origin, note, state, suggest, revert = 0.0, "", "", None, ""
     x0 = to_float(manual)
-    if shift and not is_field(m.slow.name, m.slow.unit):
+    field = is_field(m.slow.name, m.slow.unit)
+    if shift and not field:
         shift = False                     # 自動 B₀ 只對磁場資料有意義（閘極電壓等不自動平移）
     if x0 is not None:
         ps, us = si_scale(m.slow.values, m.slow.unit)
         origin = x0 * ps
         note = f"{plain(m.slow.sym)[0]}₀ = {x0:g} {us}（手動）"
         state = "manual"
+        if field:                         # 「↺ 回到不平移」：清掉之後會自動找 B₀ 還是照原始數據
+            auto = shift and m.mode == "current_bias" and not one_sided(m.slow.values)
+            revert = "↺ 清掉 X 軸平移（回到自動找 B₀）" if auto else "↺ 回到不平移（原始數據）"
     elif shift:
         if m.mode != "current_bias":
             note = "（平移原點只適用於快軸施加電流、量電壓的資料，已略過）"
@@ -572,7 +606,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
             if info.get("why"):
                 note += f"\n　↳ 找 B₀：{info['why']} → 自動改用「斜率變化最大」（不用門檻）"
             state = "auto"
-            sc = small_cross(m.slow.values)
+            sc = small_cross(m.slow.values, cross_frac(cross))
             if sc is not None:
                 state = "small_cross"
                 lo, hi = np.nanmin(m.slow.values) / ps, np.nanmax(m.slow.values) / ps
@@ -587,7 +621,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
     s_sym = m.slow.sym + (f" − {m.slow.sym[0]}₀" if origin else "")
     return View((m.slow.values - origin) / ps, m.fast.values / pf, m.z.values / pz,
                 f"{s_sym} ({us})", f"{m.fast.sym} ({uf})", f"{m.z.sym} ({uz})",
-                ps, pf, pz, origin, note, m, state, suggest)
+                ps, pf, pz, origin, note, m, state, suggest, revert)
 
 
 # ---------------------------------------------------------------------------
@@ -955,10 +989,18 @@ CUT_HINT = ("左鍵點色圖加切線 · 在切線上按住可拖曳 · 在切�
             "上面「✂ 切線」：一次產生一組、複製 / 貼上、斜率清單")
 
 
+def suggest_mark(ax, x):
+    """色圖上標出建議的 B₀（只掃一邊、沒有平移時）：點虛線＋上方小字。"""
+    ax.axvline(x, color="cyan", ls=":", lw=1.1, alpha=0.85, gid="nohover")
+    ax.text(x, 0.98, " 建議 B₀", transform=ax.get_xaxis_transform(), color="cyan", fontsize=7, va="top",
+            ha="left", gid="b0_suggest", clip_on=True)
+
+
 def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_line=False,
-                 cut_title="cut", show_origin=True, cut_marks=True, first_cut=True, stack=None):
+                 cut_title="cut", show_origin=True, cut_marks=True, first_cut=True, stack=None, suggest=None):
     """色圖（左）＋ 切線面板（右）。回傳點擊處理函式（左鍵加切線、右鍵刪除）或 None。
-    labels = (x 軸, y 軸, z 軸)"""
+    labels = (x 軸, y 軸, z 軸)
+    suggest：只掃一邊、沒有平移時「切換電流最大的位置」（建議的 B₀）：色圖上畫點虛線，按「對準 B₀」之前就看得到"""
     xl, yl, zl = labels
     if cut:
         gs = fig.add_gridspec(1, 2, width_ratios=[1.45, 1], wspace=0.04)   # 色條與右圖之間留空間
@@ -974,6 +1016,8 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         ax.set_title(title, fontsize=9)
     if origin_line and show_origin:
         ax.axvline(0, color="cyan", ls="--", lw=0.8, alpha=0.7, gid="nohover")
+    elif suggest is not None and show_origin and np.isfinite(suggest):
+        suggest_mark(ax, suggest)
     if ax_cut is None:
         return None
 

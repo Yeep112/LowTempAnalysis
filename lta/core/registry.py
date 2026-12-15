@@ -69,6 +69,8 @@ class P:
     fill: bool | None = None          # 逐筆設定表「一次填」（−20:10:20）可以用；None = 數字參數可以、文字參數不行
     hideable: bool = False            # True = 右鍵可以「隱藏這個選項」（所有功能頁同一個 key 一起隱藏；勾選 → 當作沒勾）
     hide_with: str = ""               # 跟著另一個選項一起隱藏（例如 Fraunhofer 擬合的範圍、W、L 跟著 "fraun"）
+    section: str = ""                 # 同一類的參數放在一起、上面一行小標題（例如「對準磁場中心 B₀」；使用者 2026-12-15：比較好找）
+    shared: bool = False              # 所有功能共用同一個值（改一個地方，其他功能的同一個參數跟著改）
 
     @property
     def fillable(self):
@@ -283,6 +285,19 @@ def series_values(text, n):
             raise ValueError(f"填了 {len(vals)} 個值，但表格有 {n} 筆（由上往下依序對應）")
         return [fmt(v) for v in vals]
     return [fmt(num(t))] * n
+
+
+def by_section(params):
+    """同一類（section 一樣）的參數排在一起：放在那一類第一個出現的位置，其他順序不變。"""
+    out, done = [], set()
+    for q in params:
+        sec = getattr(q, "section", "")
+        if not sec:
+            out.append(q)
+        elif sec not in done:
+            done.add(sec)
+            out += [r for r in params if getattr(r, "section", "") == sec]
+    return out
 
 
 def group_params(analysis_obj):

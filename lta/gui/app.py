@@ -1189,15 +1189,21 @@ class App:
     def _guard_mathtext(self, fig):
         """數學式（$...$）寫錯的標籤、標題、圖例：先當一般文字顯示，狀態列說哪裡要改（不再整張圖畫不出來）。"""
         from ..core import mathsafe as MS
-        MS.fix_glyphs(fig)                       # 舊 matplotlib（量測電腦）：−、₀ 這些字型裡沒有的字換成畫得出來的寫法
+        n_fix = MS.fix_glyphs(fig)               # 舊 matplotlib（量測電腦）：−、₀ 這些字型裡沒有的字換成畫得出來的寫法
         bad = MS.sanitize(fig)
+        msg = kind = None
         if bad:                                  # 等「完成：…」那一行之後再說（不然馬上被蓋掉）
             msg = f"⚠ 這個數學式看不懂，先照原樣顯示：{bad[0][:40]}　→ 到「✎ 標題、軸標籤與範圍」改（{MS.HINT}）"
+            kind = "warn"
             self._mathtext_warn = msg
+        elif n_fix and not getattr(self, "_glyph_told", False):   # 每次開軟體只說一次，免得以為標籤被改掉
+            self._glyph_told = True
+            msg, kind = MS.GLYPH_NOTE, "info"
+        if msg:
             try:
-                self.root.after(1, lambda: self.status(msg, "warn"))
+                self.root.after(1, lambda: self.status(msg, kind))
             except Exception:
-                self.status(msg, "warn")
+                self.status(msg, kind)
         return bad
 
     # ---------------------------------------------------------------- 座標範圍（通用：每個功能、每張子圖各自記住）
@@ -5460,6 +5466,7 @@ class App:
             self.item_hint = ent.get("item_hint")
             self._fill_entry, self._fill_key = ent.get("fill") or (None, None)
             self._adv = ent.get("adv")
+            self._section_heads = ent.get("sections") or {}
             self._hidden_row = ent.get("hidden_row")
             if self._adv and self._adv.get("keys"):
                 self._apply_adv(a)
@@ -5498,9 +5505,16 @@ class App:
         pins = [k for k in self._pin_list("pinned_params", store) if any(q.key == k for q in visible)]
         dems = set(self._pin_list("demoted_params", store)) - set(pins)
         pinned = [q for k in pins for q in visible if q.key == k]
-        normal = [q for q in visible if q.key not in pins and q.key not in dems]
-        demoted = [q for q in visible if q.key in dems]
+        normal = _RG.by_section([q for q in visible if q.key not in pins and q.key not in dems])   # 同一類放一起
+        demoted = _RG.by_section([q for q in visible if q.key in dems])
         visible = pinned + normal + demoted
+        sec_count = {}
+        for q in visible:
+            if q.section and q.key not in pins:
+                sec_count[q.section] = sec_count.get(q.section, 0) + 1
+        prev_sec = None
+        self._section_heads = {}
+        self._param_order = [q.key for q in visible]           # 測試用：畫面上的順序
         if len(visible) > self.ADV_BASIC + 2 or demoted:
             n_basic = min(len(pinned) + max(0, self.ADV_BASIC - len(pinned)), len(pinned) + len(normal))
         else:
@@ -5518,11 +5532,21 @@ class App:
                              "或 🙈 隱藏用不到的選項（扣背景、二極體 ΔIc、Fraunhofer 擬合…）")
                 row += 1
                 before = None
+                prev_sec = None                              # 進階設定裡同一類接著的：小標題再寫一次（續）
             if k_vis >= n_basic and adv_keys:
                 try:
                     before = set(self.param_frame.winfo_children())
                 except Exception:
                     before = None
+            sec = prm.section if (prm.key not in pins and sec_count.get(prm.section, 0) >= 2) else ""
+            if sec and sec != prev_sec:                      # 同一類的參數上面一行小標題（只有一個的不用）
+                again = sec in self._section_heads
+                sh = tk.Label(self.param_frame, text=f"▪ {sec}" + ("（續）" if again else ""), bg=T.CARD,
+                              fg=T.MUTED, font=T.font(8, "bold"), anchor="w")
+                sh.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+                self._section_heads.setdefault(sec, sh)
+                row += 1
+            prev_sec = sec
             var = self._param_var(store, prm)
             tip_text = prm.tip or H.tip(a.name, prm.key)
             if prm.hideable and "隱藏這個選項" not in (tip_text or ""):
@@ -5615,7 +5639,7 @@ class App:
             self._build_item_table(a, row)
         self.param_frame.columnconfigure(1, weight=1)
         cache[store] = dict(key=key, box=self.param_frame, widgets=self._param_widgets, text_boxes=self._text_boxes,
-                            adv=self._adv, hidden_row=self._hidden_row,
+                            adv=self._adv, hidden_row=self._hidden_row, sections=self._section_heads,
                             wrap=self._wrap_labels, item_tree=self.item_tree,
                             item_hint=getattr(self, "item_hint", None) if self.item_tree is not None else None,
                             fill=(self._fill_entry, self._fill_key))
@@ -6026,6 +6050,8 @@ class App:
             saved.pop(prm.key, None)
         else:
             saved[prm.key] = val
+        if getattr(prm, "shared", False):            # 所有功能共用的參數（例如「跨過 0 太少就提醒」）：其他功能跟著改
+            self._sync_shared(store, prm, val, default)
         if prm.key == "range" and str(val).startswith("手動"):     # 切到手動：預填的上下限（整張圖）也存起來
             vs_ = self.param_vars.get(store, {})
             for k_ in ("vmin", "vmax"):
@@ -6049,6 +6075,30 @@ class App:
             self._schedule_plot(delay=30)
         else:                                       # 打字的欄位：停手 0.7 秒才重畫（不會每打一個字就重畫）
             self._schedule_plot(delay=700)
+
+    def _sync_shared(self, store, prm, val, default):
+        """共用參數改了：其他功能（設定群組）的同一個參數也改成這個值（不另外記進 Ctrl+Z，復原時一起回來）。"""
+        from ..core import registry as _RG
+        stores = {a.store_key for lst in _RG.ANALYSES.values() for a in lst
+                  if any(q.key == prm.key and getattr(q, "shared", False) for q in a.params)}
+        was = self._loading_params
+        self._loading_params = True
+        try:
+            for st in stores - {store}:
+                sv = self.saved_params.setdefault(st, {})
+                if val == default:
+                    sv.pop(prm.key, None)
+                else:
+                    sv[prm.key] = val
+                var = self.param_vars.get(st, {}).get(prm.key)
+                if var is not None:
+                    try:
+                        if var.get() != val:
+                            var.set(val)
+                    except tk.TclError:
+                        pass
+        finally:
+            self._loading_params = was
 
     def current_param(self, key):
         """目前功能某個參數的值（文字）。"""

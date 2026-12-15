@@ -1082,6 +1082,55 @@ def check_b0_fallback():
     l36 = next(l for l in res.text.splitlines() if l.startswith("run   36"))
     l216 = next(l for l in res.text.splitlines() if l.startswith("run  216"))
     assert "只掃一邊，沒有平移" in l36 and "平移 " in l216 and "沒有平移" not in l216, (l36, l216)
+    # v2.57.0：只掃一邊時色圖上用點虛線標出建議的 B₀（按「對準 B₀」之前就看得到）；關掉「在 B₀ 畫虛線」就不畫
+    fig = Figure()
+    CM.value_map(fig, [it1], dict(defaults_for(a), shift=True))
+    marks = [t for ax in fig.axes for t in ax.texts if "建議 B" in t.get_text()]
+    assert len(marks) == 1 and abs(marks[0].get_position()[0] - v1.b0_suggest) < 1e-9, marks
+    fig = Figure()
+    CM.value_map(fig, [it1], dict(defaults_for(a), shift=True, origin_line=False))
+    assert not [t for ax in fig.axes for t in ax.texts if "建議 B" in t.get_text()]
+    fig = Figure()                                             # 跨過 0 的（有平移）：照舊在 0 畫虛線，不畫「建議」
+    CM.value_map(fig, [It(V2)], dict(defaults_for(a), shift=True))
+    assert not [t for ax in fig.axes for t in ax.texts if "建議 B" in t.get_text()]
+    # 按過「對準 B₀」（X 軸平移有填）：「↺ 回到不平移」一鍵清掉；跨過 0 的資料清掉後是回到自動找 B₀
+    v1m = C.load_view(it1, shift=True, manual=f"{v1.b0_suggest:.6g}")
+    acts = C.shift_actions(v1m)
+    assert v1m.shift_state == "manual" and [t for t, _f in acts] == ["↺ 回到不平移（原始數據）"], acts
+    got.clear()
+    acts[0][1](_App())
+    assert got == {"x0": ""}, got
+    v2m = C.load_view(It(V2), shift=True, manual="0.05")
+    assert [t for t, _f in C.shift_actions(v2m)] == ["↺ 清掉 X 軸平移（回到自動找 B₀）"], C.shift_actions(v2m)
+    assert C.load_view(It(V2), shift=False, manual="0.05").revert == "↺ 回到不平移（原始數據）"
+    # 「跨過 0 太少就提醒」的門檻可以調（%）：0 = 不提醒；看不懂的值用預設 10%
+    assert C.cross_frac("") == C.SMALL_CROSS and C.cross_frac("abc") == C.SMALL_CROSS and C.cross_frac("3") == 0.03
+    assert C.small_cross(np.linspace(-0.05e-3, 1e-3, 11), 0.03) is None
+    assert C.load_view(it3, shift=True, cross=0).shift_state == "auto"
+    assert C.load_view(it3, shift=True, cross="20").shift_state == "small_cross"
+    # 批次分析（磁場）：每一筆寫有沒有平移、平移多少，和介面的文字一致；只掃一邊時軸名稱不寫 −B0
+    from .batch.jobs import field as BF
+
+    class _Ctx:
+        def __init__(self):
+            self.notes = []
+
+        def log(self, m):
+            self.notes.append(str(m))
+    cx = _Ctx()
+    for rid, (Bg, Ig, Vg) in ((36, (B1, I1, V1)), (216, (B2, I2, V2)), (17, (B3, I3, it3.m.z.values))):
+        b0_, how_, sh_ = BF._b0(cx, Bg, Ig, Vg, {"shift_B0": True})
+        if rid == 36:
+            assert b0_ == 0 and not sh_ and "只掃一邊" in how_ and "沒有平移" in how_, how_
+        elif rid == 216:
+            assert sh_ and how_.startswith("平移 ") and abs(b0_ - 50e-6) < 25e-6 and "不準" not in how_, how_
+        else:
+            assert sh_ and "可能不準" in how_, how_
+        BF._log_shifts(cx, [])
+    BF._log_shifts(cx, [(36, "只掃一邊（沒有跨過 0），沒有平移"), (216, "平移 +0.05 mT")])
+    assert cx.notes[-3] == "每一筆有沒有平移：" and cx.notes[-2].startswith("  run   36：只掃一邊"), cx.notes
+    assert BF._b0(cx, B2, I2, V2, {})[1] == "沒有平移（shift_B0 = false）"
+    out.append("建議 B₀ 虛線、↺ 回到不平移、提醒門檻可調、批次每筆寫平移")
     return "；".join(out) + "；一般超導資料照舊用門檻；lock-in 標 V_ac；門檻檢查畫背景 R；只掃一邊不平移"
 
 
@@ -3118,6 +3167,31 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             axm = app._label_axes(app.fig)[0]
             assert app._axis_key(axm.get_xlabel()) == app._axis_key(xlab0), (axm.get_xlabel(), xlab0)
             assert abs(axm.get_xlim()[1] - sh_hi) < 1e-9 * max(1, abs(sh_hi)), (axm.get_xlim(), sh_hi)
+            _lap("同一類的參數放一起")
+            # 使用者 2026-12-15：同一類功能放一起比較好找 →「對準磁場中心 B₀」「色階」「右邊的切線」各一區、上面有小標題
+            app._panel_cache = {}                           # 重建參數區（不用快取）
+            app._build_params()
+            root.update()
+            order_ = app._param_order
+            b0_keys = [k for k in ("shift", "b0_thr", "x0", "cross_pct", "origin_line") if k in order_]
+            assert len(b0_keys) == 5, order_
+            i0_ = order_.index(b0_keys[0])
+            assert order_[i0_:i0_ + 5] == b0_keys or set(order_[i0_:i0_ + 6]) >= set(b0_keys), order_
+            assert order_.index("vmin") == order_.index("range") + 1 and order_.index("vmax") == order_.index("vmin") + 1, order_
+            assert "對準磁場中心 B₀" in app._section_heads and "色階" in app._section_heads, list(app._section_heads)
+            _sh_txt = app._section_heads["對準磁場中心 B₀"].cget("text")
+            assert _sh_txt is None or str(_sh_txt).startswith("▪ 對準磁場中心 B₀"), _sh_txt
+            # 「跨過 0 太少就提醒」所有功能共用：色圖改了，切換電流頁也跟著改；Ctrl+Z 兩邊一起回來
+            st_cm = app.current[app.category].store_key
+            from .core import registry as _RGs
+            st_sw = next(x.store_key for lst in _RGs.ANALYSES.values() for x in lst if x.name == "切換電流 Ic vs B（磁場）")
+            app.param_vars[st_cm]["cross_pct"].set("20")
+            root.update()
+            assert app.saved_params.get(st_sw, {}).get("cross_pct") == "20", app.saved_params.get(st_sw)
+            app.undo()
+            _plot_done()
+            assert "cross_pct" not in app.saved_params.get(st_sw, {}) and \
+                app.param_vars[st_cm]["cross_pct"].get() == "10", (app.saved_params.get(st_sw), )
             _lap("手動色階的上下限")
             # 手動色階的上下限：不是手動時預填現在色圖的範圍（不記進 Ctrl+Z）；切到手動時存起來
             from .gui.clim_ui import color_meshes as _cm
@@ -3290,6 +3364,25 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert "看不懂" in app.status_var.get() and "發生錯誤" not in app.status_var.get(), app.status_var.get()
             app.labels.pop(a_t.name, None)
             _plot_done()
+            # 舊 matplotlib 換掉「−」「₀」：狀態列說一次（每次開軟體一次），不會以為標籤被改掉
+            from .core import mathsafe as _MSg
+            from matplotlib.figure import Figure as _Fg
+            _keep_g, _seen_g = _MSg.FORCE_GLYPH_FIX, []
+            _st_orig = app.status
+            try:
+                _MSg.FORCE_GLYPH_FIX = True
+                app._glyph_told = False
+                app.status = lambda m, k="info", *a_, **k_: _seen_g.append(m)
+                for _ in range(2):
+                    _fg = _Fg()
+                    _fg.add_subplot(111).set_xlabel("B⊥ − B₀ (μT)")
+                    app._guard_mathtext(_fg)
+                    for _ in range(3):
+                        root.update()
+            finally:
+                _MSg.FORCE_GLYPH_FIX = _keep_g
+                app.status = _st_orig
+            assert sum("matplotlib 比較舊" in m for m in _seen_g) == 1, _seen_g
             hit_ = (0, "xlabel", app.fig.axes[0].xaxis.label)
             rw_ = app._rename_label(hit_)
             rw_._var.set(bad_lab)

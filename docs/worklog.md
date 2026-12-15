@@ -13,6 +13,28 @@
 （目前沒有）
 
 
+## v2.57.0（2026-12-15）— 參數區同一類放一起、B₀ 平移的後續｜狀態：已推 pending
+
+使用者 18:57 貼回 v2.56.1 的「可以改進的地方」5 點；18:58 補充「對準磁場中心的功能看要不要放在一起」「同一種類功能放一起比較好找」。
+
+- **參數分區**：`registry.P` 加 `section`（同一類，上面一行小標題）、`shared`（所有功能共用同一個值）；`registry.by_section()` 把同一類排在一起
+  （放在那一類第一個出現的位置）。`app._build_params_inner` 在常用 / 進階各自分區，小標題 `▪ <名稱>`，同一類在進階設定裡接著的寫「（續）」；
+  只有一個參數的類別不寫小標題（例如閘極資料只剩「X 軸平移」）。📌 釘到常用的不分區。`app._section_heads`、`app._param_order` 給測試用。
+  - 「對準磁場中心 B₀」（`_common.B0_SECTION`）：shift、b0_thr、x0、cross_pct、origin_line、bg_sub(b0=True)；色圖、切換電流、切線、疊圖、多筆 Ic(B)（center）。
+  - 色圖另外分「色階」（range、vmin、vmax）、「右邊的切線」（cut、cut_marks、first_cut、offset、stack_auto、curve_offsets）。
+- **↺ 回到不平移**：`View.revert`（磁場資料、X 軸平移有填時）；`shift_actions` 對 manual 加按鈕，`set_params({"x0": ""})`。
+  跨過 0、勾自動 B₀ 的資料寫「↺ 清掉 X 軸平移（回到自動找 B₀）」，其他寫「↺ 回到不平移（原始數據）」。閘極資料不加。
+- **建議 B₀ 虛線**：`map_with_cut(..., suggest=)` → `suggest_mark(ax, x)`：點虛線（gid nohover）＋「 建議 B₀」小字；只在 one_sided、有建議位置、
+  「在 B₀ 畫虛線」（origin_line，標籤改了、key 不變）打勾時畫。
+- **提醒門檻**：`cross_param()`（key `cross_pct`，預設 10 %，shared=True）；`cross_frac(pct)`（空白、看不懂、超出 0–50 → 預設）；
+  `small_cross(B, frac)`、`load_view(..., cross=)`。共用：`app._sync_shared` 改其他設定群組的 saved_params / 變數（`_loading_params` 擋掉 Ctrl+Z 重複記），
+  復原時再走一次同步，兩邊一起回來。批次用 job 的 `small_cross_pct`。
+- **批次（磁場）**：`batch/jobs/field.py` 的 `_b0()`（回傳 B0、說明、有沒有平移，記一行「平移：…」）、`_log_shifts()`（好幾筆時最後列「每一筆有沒有平移：」）；
+  field_map / field_dvdi_map / field_cuts 都用。順便修：只掃一邊沒平移時 field_map、field_dvdi_map 的軸名稱還寫「−B0」、檔名加 _shifted。
+- **舊 matplotlib 提示**：`mathsafe.GLYPH_NOTE`；`app._guard_mathtext` 在 `fix_glyphs` 有換時說一次（`app._glyph_told`），數學式寫錯的警告優先。
+- 測試：`check_b0_fallback` 加虛線、回到不平移、門檻、批次 `_b0`／`_log_shifts`；GUI 加 `_lap("同一類的參數放一起")`（順序、小標題、共用值同步＋Ctrl+Z）、
+  標籤數學式那段加「舊 matplotlib 說一次」。本機假 Tk 跑到「色階視窗不能調大小」停（假 Tk 的限制，沒改之前也一樣），雲端用真的 Tk。
+
 ## v2.56.1（2026-12-15）— B₀ 平移的提示與按鈕、舊 matplotlib 方框字｜狀態：已推 pending
 
 使用者 17:06 貼回 v2.55.2 的「可以改進的地方」4 點。另外 v2.56.0 收更新時（main 72246ed）還沒包含 c85eddf（方框字修正，推上 pending 晚了一步），

@@ -13,7 +13,7 @@ from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ..core import stacking
 from ._common import (CMAPS, X0_PARAM_LABEL, derivative_view, load_view, to_float, gate_x_params, convert_view,
-                      bg_sub_param, bg_on, shift_actions)
+                      bg_sub_param, bg_on, shift_actions, B0_SECTION, cross_param)
 from .cuts import parse_positions
 
 COLOR_SETS = ["每條不同", "turbo", "viridis", "plasma", "coolwarm", "magma"]
@@ -75,14 +75,16 @@ def _color(name, n, total):
     P("positive_only", "只畫正電流（I > 0）", False),
     P("smooth", "微分前平滑（點數，0 = 不平滑）", 0),
     P("edge_skip", "去掉每條掃描頭尾的點數", 0),
-    P("shift", "以切換電流最大處為慢軸原點（B₀，磁場）", True, conditions=("field",), tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
-    P("x0", X0_PARAM_LABEL, "", tip="notebook 的例子：7.8（以 7.8 mT 為中心）"),
+    P("shift", "以切換電流最大處為慢軸原點（B₀，磁場）", True, conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
+    P("x0", X0_PARAM_LABEL, "", section=B0_SECTION, tip="notebook 的例子：7.8（以 7.8 mT 為中心）"),
+    cross_param(),
     *gate_x_params(),
     bg_sub_param(b0=True),
 ], help="在指定的慢軸位置切出 dV/dI（或 IV），疊在一起比較；磁場、閘極資料都可以用。")
 def position_overlay(fig, items, p):
     it = items[0]
-    v = convert_view(load_view(it, p.get("shift", False), manual=p.get("x0"), bg=bg_on(p)), p, it.info.exp_name,
+    v = convert_view(load_view(it, p.get("shift", False), manual=p.get("x0"), bg=bg_on(p), cross=p.get("cross_pct")),
+                     p, it.info.exp_name,
                      only_slow=True)
     S = v.s_axis
     targets = parse_positions(p["positions"])

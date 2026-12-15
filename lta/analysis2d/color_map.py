@@ -7,33 +7,41 @@ from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OLD, D_ORDERS, load_view, derivative_view,
                       color_limits, map_with_cut, gate_x_params, gate_arrays, convert_view, gate_cards,
-                      bg_sub_param, bg_on, shift_actions, shift_tag)
+                      bg_sub_param, bg_on, shift_actions, shift_tag, B0_SECTION, cross_param)
 
 COMMON = [
-    P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",), tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
-    P("b0_thr", "B₀ 判斷門檻 (mV)", 0.5, conditions=("field",),
+    P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
+    P("b0_thr", "B₀ 判斷門檻 (mV)", 0.5, conditions=("field",), section=B0_SECTION,
       active=lambda p: p.get("shift") and not str(p.get("x0", "")).strip(), needs="勾「以切換電流最大處為慢軸原點」且 X 軸平移空白"),
-    P("x0", X0_PARAM_LABEL, "", tip="例如填 7.8 → X 軸變成 B − 7.8 mT；閘極資料也可以用"),
+    P("x0", X0_PARAM_LABEL, "", section=B0_SECTION, tip="例如填 7.8 → X 軸變成 B − 7.8 mT；閘極資料也可以用"),
+    cross_param(),
     *gate_x_params(),
-    P("range", "色階範圍", RANGES[0], RANGES),
-    P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
-    P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
-    P("cut", "顯示切線面板", True),
-    P("origin_line", "平移後在 0 畫虛線（B₀ 位置）", True, conditions=("field",),
+    P("range", "色階範圍", RANGES[0], RANGES, section="色階"),
+    P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section="色階"),
+    P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section="色階"),
+    P("cut", "顯示切線面板", True, section="右邊的切線"),
+    P("origin_line", "在 B₀ 畫虛線（平移後在 0；只掃一邊時畫建議的 B₀）", True, conditions=("field",), section=B0_SECTION,
       active=lambda p: p.get("shift") or str(p.get("x0", "")).strip(), needs="有平移（勾 B₀ 或填 X 軸平移）"),
-    P("cut_marks", "色圖上標出切線位置", True, active=lambda p: p.get("cut"), needs="勾「顯示切線面板」"),
+    P("cut_marks", "色圖上標出切線位置", True, active=lambda p: p.get("cut"), needs="勾「顯示切線面板」",
+      section="右邊的切線"),
     P("first_cut", "一開始先畫一條切線（磁場在 B₀，其他在中間）", True, active=lambda p: p.get("cut"),
-      needs="勾「顯示切線面板」"),
+      needs="勾「顯示切線面板」", section="右邊的切線"),
     P("fast_sym", "Y 軸以 0 為中心對稱", False, tip="電流掃描 ±範圍不對稱時，讓色圖上下對稱"),
     P("offset", "右邊切線每條之間的間距（Y 軸單位）", 0.0,
       tip="右邊切線圖有好幾條時，每條往上移多少；0 + 自動等距 = 自動算出剛好不重疊的間距",
-      active=lambda p: p.get("cut"), needs="勾「顯示切線面板」"),
+      active=lambda p: p.get("cut"), needs="勾「顯示切線面板」", section="右邊的切線"),
     P("stack_auto", "右邊切線自動等距（剛好不重疊）", True,
-      active=lambda p: p.get("cut") and not float(p.get("offset") or 0), needs="勾「顯示切線面板」且間距是 0"),
+      active=lambda p: p.get("cut") and not float(p.get("offset") or 0), needs="勾「顯示切線面板」且間距是 0",
+      section="右邊的切線"),
     P("curve_offsets", "右邊切線逐條平移（逗號分開，依加入順序；空白 = 等距）", "",
-      active=lambda p: p.get("cut"), needs="勾「顯示切線面板」"),
+      active=lambda p: p.get("cut"), needs="勾「顯示切線面板」", section="右邊的切線"),
     bg_sub_param(b0=True),               # 放最後（進階設定）；不準可以右鍵隱藏
 ]
+
+
+def _suggest(v):
+    """只掃一邊、沒有平移：色圖上用虛線標出建議的 B₀（切換電流最大的位置）。"""
+    return v.b0_suggest if getattr(v, "shift_state", "") == "one_sided" else None
 
 
 def _stack(p):
@@ -56,12 +64,12 @@ def _sym_ylim(fig, p):
           help="左鍵點色圖 → 右邊加一條該位置的切線；在切線上按右鍵刪除那一條，空白處按右鍵全部清除。")
 def value_map(fig, items, p):
     it = items[0]
-    v = convert_view(load_view(it, p["shift"], p["b0_thr"], p.get("x0"), bg=bg_on(p)), p, it.info.exp_name)
+    v = convert_view(load_view(it, p["shift"], p["b0_thr"], p.get("x0"), bg=bg_on(p), cross=p.get("cross_pct")), p, it.info.exp_name)
     on_click = map_with_cut(fig, v.S, v.F, v.Z, (v.s_label, v.f_label, v.z_label), p["cmap"],
                             color_limits(v.Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}{shift_tag(v)}", origin_line=bool(v.origin),
                             cut_title=f"{v.m.z.sym}–{v.m.fast.sym}", show_origin=p["origin_line"],
-                            cut_marks=p["cut_marks"], first_cut=p["first_cut"], stack=_stack(p))
+                            cut_marks=p["cut_marks"], first_cut=p["first_cut"], stack=_stack(p), suggest=_suggest(v))
     _sym_ylim(fig, p)
     text = (f"run {it.run_id}  {it.info.mode_short}：{v.S.shape[0]} × {v.S.shape[1]} 點，"
             f"{plain(v.s_label)} {v.s_axis.min():.4g} ~ {v.s_axis.max():.4g}\n{v.note}")
@@ -82,7 +90,8 @@ DERIV_TAIL = [
 
 def _deriv_map(fig, items, p, axis, order):
     it = items[0]
-    v = load_view(it, p.get("shift", False), p.get("b0_thr", 0.5), p.get("x0"), bg=bg_on(p))
+    v = load_view(it, p.get("shift", False), p.get("b0_thr", 0.5), p.get("x0"), bg=bg_on(p),
+                  cross=p.get("cross_pct"))
     S, F, D, dlabel, _ = derivative_view(v, p.get("smooth", 0), p.get("edge_skip", 0), axis, order)
     S, F, s_label, f_label, gnote = gate_arrays(v, S, F, p.get("gate_x"), bool(p.get("gate_other")),
                                                 it.info.exp_name)                  # 先微分（對 V_g）再換軸
@@ -100,7 +109,7 @@ def _deriv_map(fig, items, p, axis, order):
                             color_limits(D, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}{shift_tag(v)}", origin_line=bool(v.origin), cut_title=dlabel.split(" (")[0],
                             show_origin=p.get("origin_line", True), cut_marks=p["cut_marks"],
-                            first_cut=p["first_cut"], stack=_stack(p))
+                            first_cut=p["first_cut"], stack=_stack(p), suggest=_suggest(v))
     _sym_ylim(fig, p)
     if p.get("positive_only") and fig.axes:
         fig.axes[0].set_ylim(bottom=0)

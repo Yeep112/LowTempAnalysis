@@ -17,7 +17,7 @@ from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis
 from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable,
-                      bg_compare_param, compare_lines, one_sided, small_cross)
+                      bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -90,8 +90,9 @@ def _item_ic(it, p, why=None, alt=None):
     P("thr", "切換門檻 |V − V(0)| (mV)", 0.05, active=lambda p: not is_slope_method(p.get("ic_method")),
       needs="判斷方式選「電壓門檻」"),
     P("side", "畫哪一邊", SIDES[0], SIDES, tip="只掃正電流（0 → +I）的資料只有 Ic+"),
-    P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False,
+    P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False, section=B0_SECTION,
       tip="不同 run 的剩磁、磁通陷入讓中心偏掉時，對齊中央的 lobe 比較好比"),
+    cross_param(conditions=None, active=lambda p: bool(p.get("center")), needs="勾「每筆以自己的 B₀（Ic 最大處）為中心」"),
     P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False, hideable=True,
       tip="Ic(B) = Ic₀·|sinc(π(B − B₀)/ΔB)|，每筆分開擬合；虛線畫在各自的曲線上，右邊列出 ΔB 對每一筆"),
     P("label_fmt", "圖例文字", "{gate}", tip=LABEL_TIP),
@@ -134,7 +135,7 @@ def ic_overlay(fig, items, p):
             ref = Icp if np.isfinite(Icp).any() else Icn
             try:
                 b0, _pk = peak_center(x, ref, it.map2d().fast.values[0])
-                how = f"平移 {b0:+.4g} {us}" + ("（跨過 0 的範圍很小，可能不準）" if small_cross(S) is not None else "")
+                how = f"平移 {b0:+.4g} {us}" + ("（跨過 0 的範圍很小，可能不準）" if small_cross(S, cross_frac(p.get("cross_pct"))) is not None else "")
             except ValueError:
                 notes.append(f"run {it.run_id} 找不到切換電流，沒有平移中心")
                 how = "找不到切換電流，沒有平移"

@@ -11,7 +11,7 @@ from matplotlib import colormaps
 
 from . import register
 from ...core.common import coord, cmap_n
-from ...analysis2d._common import switching_current, find_B0, one_sided  # noqa: F401
+from ...analysis2d._common import switching_current, find_B0, one_sided, small_cross, cross_frac  # noqa: F401
 from ...analysis2d.cuts import (find_transition_point, bulk_transition, bulk_in_window,  # noqa: F401
                                detect_cut_transitions, _CUT_DEFAULTS, select_nearest)
 
@@ -30,8 +30,34 @@ def _search_mT(job):
     return [None if (x is None or str(x).lower() == "none") else float(x) for x in s]
 
 
+def _b0(ctx, B, I, V, job, default=False):
+    """每一筆有沒有平移、平移多少（寫法和介面的文字結果一樣）：回傳 (B0 [T], 說明, 有沒有平移)。
+    只掃一邊（沒跨過 0）→ 照原始數據；跨過 0 但很少（< small_cross_pct %，預設 10）→ 平移但提醒可能不準。"""
+    Bl = np.asarray(B)[:, 0]
+    if not job.get("shift_B0", default):
+        B0, how = 0.0, "沒有平移（shift_B0 = false）"
+    elif one_sided(Bl):
+        B0, how = 0.0, "只掃一邊（沒有跨過 0），沒有平移"
+    else:
+        B0, Ic_peak, _ = find_B0(B, I, V, float(job.get("B0_threshold_mV", 0.5)), _search_mT(job))
+        how = f"平移 {B0 / 1e-3:+.4g} mT（B0 = {B0 / 1e-3:.4f} mT，Ic+ max {Ic_peak / 1e-6:.1f} uA）"
+        if small_cross(Bl, cross_frac(job.get("small_cross_pct"))) is not None:
+            how += "　⚠ 跨過 0 的範圍很小，可能不準"
+    ctx.log(f"  平移：{how}")
+    return B0, how, bool(job.get("shift_B0", default)) and not one_sided(Bl)
+
+
+def _log_shifts(ctx, shifts):
+    """好幾筆時最後再列一次：每一筆有沒有平移、平移多少（和介面「多筆 Ic(B)」的文字結果一致）。"""
+    if len(shifts) > 1:
+        ctx.log("每一筆有沒有平移：")
+        for rid, how in shifts:
+            ctx.log(f"  run {rid:>4}：{how}")
+
+
 @register("field_map", "V(B, I) 色圖；shift_B0 = true 時以 B0 為原點")
 def field_map(ctx, job):
+    shifts = []
     for r in ctx.resolve_runs(job):
         rid = r["run_id"]
         ds = ctx.db.load(rid)
@@ -39,12 +65,8 @@ def field_map(ctx, job):
         ctx.log(f"run {rid}: {B.shape[0]} fields x {B.shape[1]} currents, "
                 f"B = {B.min() / 1e-3:.2f} ~ {B.max() / 1e-3:.2f} mT")
         label = _field_label(ds, job)
-        B0 = 0.0
-        if job.get("shift_B0", False) and one_sided(B[:, 0]):
-            ctx.log("  磁場只掃一邊（沒有跨過 0），找不出 B0：不平移")
-        elif job.get("shift_B0", False):
-            B0, Ic_peak, _ = find_B0(B, I, V, float(job.get("B0_threshold_mV", 0.5)), _search_mT(job))
-            ctx.log(f"  Peak: Ic = {Ic_peak / 1e-6:.1f} uA at B0 = {B0 / 1e-3:.4f} mT")
+        B0, how, shifted = _b0(ctx, B, I, V, job)
+        shifts.append((rid, how))
         a, b = job.get("field_index_range", [0, B.shape[0]])
         Bp, Ip, Vp = (B[a:b] - B0) / 1e-3, I[a:b] / 1e-6, V[a:b] / 1e-3
         fig, ax = plt.subplots(figsize=(9, 7), constrained_layout=True)
@@ -53,7 +75,7 @@ def field_map(ctx, job):
         cbar = fig.colorbar(mesh, ax=ax)
         cbar.set_label("V (mV)", fontsize=18)
         cbar.ax.tick_params(labelsize=16)
-        if job.get("shift_B0", False):
+        if shifted:                     # 只掃一邊沒有平移：軸名稱照原始數據寫（不寫 −B0）
             if job.get("mark_B0", True):
                 ax.axvline(0, color="cyan", ls="--", lw=1, alpha=0.6)
             ax.set_xlabel(label + r"$-B_0$ (mT)", fontsize=18)
@@ -73,22 +95,23 @@ def field_map(ctx, job):
             j = int(np.argmin(np.abs(Iaxis - y)))
             return f"B = {x:+.4f} mT, I = {y:+.3f} uA, V = {Vp[i, j]:+.4f} mV"
         ax.format_coord = fmt
-        suffix = "_shifted" if job.get("shift_B0", False) else ""
+        suffix = "_shifted" if shifted else ""
         ctx.save(fig, f"field_map_run{rid}{suffix}")
+    _log_shifts(ctx, shifts)
 
 
 @register("field_dvdi_map", "dV/dI(B, I) 色圖")
 def field_dvdi_map(ctx, job):
+    shifts = []
     for r in ctx.resolve_runs(job):
         rid = r["run_id"]
         ds = ctx.db.load(rid)
         B, I, V = ds.grid(y=job.get("voltage"))
         with np.errstate(divide="ignore", invalid="ignore"):
             d = np.diff(V, axis=1) / np.diff(I, axis=1)
-        B0 = 0.0
-        if job.get("shift_B0", False) and not one_sided(B[:, 0]):
-            B0, _, _ = find_B0(B, I, V, float(job.get("B0_threshold_mV", 0.5)), _search_mT(job))
-            ctx.log(f"run {rid}: B0 = {B0 / 1e-3:.4f} mT")
+        ctx.log(f"run {rid}:")
+        B0, how, shifted = _b0(ctx, B, I, V, job)
+        shifts.append((rid, how))
         a, b = job.get("field_index_range", [0, B.shape[0]])
         X = (B[a:b, :-1] - B0) / 1e-3
         Y = I[a:b, :-1] / 1e-6
@@ -99,7 +122,7 @@ def field_dvdi_map(ctx, job):
         cbar = fig.colorbar(im, ax=ax)
         cbar.set_label(r"dV/dI ($\Omega$)", fontsize=22)
         cbar.ax.tick_params(labelsize=20)
-        label = _field_label(ds, job) + (r"$-B_0$" if job.get("shift_B0", False) else "")
+        label = _field_label(ds, job) + (r"$-B_0$" if shifted else "")
         ax.set_xlabel(label + " (mT)", fontsize=22)
         ax.set_ylabel(r"I ($\mu$A)", fontsize=22)
         ax.tick_params(labelsize=20)
@@ -108,6 +131,7 @@ def field_dvdi_map(ctx, job):
         ax.format_coord = coord("B = {x:+.4f} mT, I = {y:+.3f} uA")
         fig.tight_layout()
         ctx.save(fig, f"field_dVdI_map_run{rid}")
+    _log_shifts(ctx, shifts)
 
 
 # ---- field_cuts ----
@@ -117,7 +141,7 @@ def field_cuts(ctx, job):
     t_label = job.get("transition_label", "transition point")
     b_label = job.get("bulk_label", "bulk transition")
     use_bulk = job.get("bulk", True)
-
+    shifts = []
     for r in ctx.resolve_runs(job):
         rid = r["run_id"]
         ds = ctx.db.load(rid)
@@ -125,14 +149,8 @@ def field_cuts(ctx, job):
         B_list = B[:, 0]
         ctx.log(f"run {rid}: {B.shape[0]} fields x {B.shape[1]} currents, "
                 f"B = {B_list.min() / 1e-3:.2f} ~ {B_list.max() / 1e-3:.2f} mT")
-        if job.get("shift_B0", True) and one_sided(B_list):
-            ctx.log("  磁場只掃一邊（沒有跨過 0），找不出 B0：不平移")
-            B0 = 0.0
-        elif job.get("shift_B0", True):
-            B0, Ic_peak, _ = find_B0(B, I, V, float(job.get("B0_threshold_mV", 0.5)), _search_mT(job))
-            ctx.log(f"  B0 = {B0 / 1e-3:.4f} mT  (switching current {Ic_peak / 1e-6:.1f} uA)")
-        else:
-            B0 = 0.0
+        B0, how, _shifted = _b0(ctx, B, I, V, job, default=True)
+        shifts.append((rid, how))
         B_shift_mT = np.round((B_list - B0) / 1e-3, 6) + 0.0
 
         targets = job.get("fields_mT")
@@ -267,3 +285,4 @@ def field_cuts(ctx, job):
         ax.tick_params(labelsize=12)
         fig.tight_layout()
         ctx.save(fig, f"transition_current_vs_field{tag}")
+    _log_shifts(ctx, shifts)
