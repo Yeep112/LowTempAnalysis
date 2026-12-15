@@ -13,6 +13,19 @@
 （目前沒有）
 
 
+## v2.55.0（2026-12-15，Yeep Hub 對話）— 跟著 Yeep Hub 的外觀、把樣品傳給 Magic Tool｜狀態：已推 pending
+
+使用者 10:49 貼回改進清單（第 3、4 項）。2.54.0 還沒收，接在它後面（說明搬到 history）。同一批：yeep-core 1.7.0、Yeep Hub v0.18.0、Magic Tool v0.65.0。
+
+- `lta/core` 重新複製 yeep-core 1.7.0（yeepmsg 多 `forget_taken`、`clear_prefs`）；docs/shared-code.md 的 yeepmsg 指紋、「另一邊」改成 Magic Tool 也有在用（Magic Tool 那份一起改）。
+- 共用外觀：`gui/app.py` 的 `shared_prefs`／`look_settings`／`apply_look`（`prepare` 和 `rebuild` 都走它；`_LOOK` 記這次套用的 prefs 的 t）。
+  深淺色和自己的不一樣才換基準色（深 `SHARED_DARK_BASE`、淺 `SHARED_LIGHT_BASE`），字大小乘在介面大小上；**存檔的設定不改**。
+  `_check_inbox`（打開、回到前面，2 秒最多一次）順便 `_check_shared_look`：prefs 的 t 變了 → `after_idle` 重建一次、狀態列說。舊的 App（重建過）不再收（`_dead`）。
+  自我測試（沒設 YEEPHUB_STATUS_DIR）不讀這台電腦的共用設定。
+- 把樣品傳給 Magic Tool：`send_sample_to_magictool`／`current_sample`；圖的「⋯」多一項（看不出樣品編號就灰掉）。只傳 `{"sample": …}`。
+  Magic Tool 不會被叫起來（LowTempAnalysis 不碰 Yeep Hub 的內部），打開或切過去時才收。
+- 自我測試「沒有網路」那一項加：傳給 Magic Tool、看不出樣品編號時警告、`look_settings` 四種情況、prefs 開／沒變／關的重建次數。
+
 ## v2.54.0（2026-12-15，Yeep Hub 對話）— 軟體之間：收別的軟體傳來的訊息（帶資料打開、新版發佈）｜狀態：已推 pending
 
 - **整張圖的標題預設用資料名稱**（另一個對話，使用者 2026-12-15 11:01「每個 data 都會有名稱，標題先預設 data 標題、可以修改」；併進還沒收的 v2.54.0，

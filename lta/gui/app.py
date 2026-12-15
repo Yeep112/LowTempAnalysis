@@ -259,6 +259,7 @@ class App:
         self._drag = None
         self._draggables = []
         self._restyle_job = None
+        self._shared_look_job = None
         self._home_limits = {}
         self.run_colors = {}            # run_id -> '#rrggbb'（使用者自訂，存在樣品資料夾）
         self.run_marks = {}             # run_id -> "star" / "x"（挑資料用，存在樣品資料夾）
@@ -368,8 +369,7 @@ class App:
         for w in self.root.winfo_children():
             if not isinstance(w, tk.Toplevel):
                 w.destroy()
-        T.apply_scaling(self.root, self.gui_settings.get("ui_scale", "auto"))
-        T.apply_theme(self.gui_settings)
+        apply_look(self.root, self.gui_settings)          # 自己的設定＋（有的話）Yeep Hub 共用的外觀
         T.apply_mpl_style()
         self.root.configure(bg=T.BG)
         return App(self.root, restore=state)
@@ -3249,6 +3249,10 @@ class App:
         m.add_separator()
         m.add_command(label="📌 釘選目前的圖（比較用）", command=self.pin_figure)
         m.add_command(label="⌨ 快捷鍵（?）", command=lambda: self._cheats().show_shortcuts(self))
+        m.add_separator()
+        sample = self.current_sample()                   # v2.55.0：不用回到 Yeep Hub 再按
+        m.add_command(label=f"📤 把樣品 {sample} 傳給 Magic Tool" if sample else "📤 傳給 Magic Tool（檔名看不出樣品編號）",
+                      command=self.send_sample_to_magictool, state="normal" if sample else "disabled")
         try:
             m.tk_popup(self._more_btn.winfo_rootx(), self._more_btn.winfo_rooty() + self._more_btn.winfo_height())
         finally:
@@ -7894,11 +7898,14 @@ class App:
         updated（收更新發佈了新版）→ 狀態列說「關掉再打開就是新版」；note → 狀態列。
         只做這幾件事：訊息不能叫它開任意的路徑或執行什麼（只比對已經知道的資料庫名字）。任何錯誤都不影響軟體。"""
         now = time.time() if now is None else now
+        if getattr(self, "_dead", False):                   # 換配色重建過：舊的這個不再收（新的 App 會收）
+            return []
         if os.environ.get("LTA_SELFTEST") and not os.environ.get("YEEPHUB_STATUS_DIR"):
             return []
         if now - getattr(self, "_inbox_t", 0) < self.INBOX_EVERY_S:
             return []
         self._inbox_t = now
+        self._check_shared_look()
         try:
             from ..core import yeepmsg
             if not getattr(self, "_announced", False):          # 說一次「我認得第幾版的訊息格式」（Yeep Hub 體檢比對）
@@ -7913,6 +7920,51 @@ class App:
             except Exception:
                 pass
         return msgs
+
+    def _check_shared_look(self):
+        """Yeep Hub 的共用外觀改了（開、關、換深淺色、換字大小）→ 重建畫面一次（資料和選取都保留）。回傳有沒有重建。"""
+        prefs = shared_prefs()
+        if prefs.get("t") == _LOOK["t"]:
+            return False
+        if self._shared_look_job is not None:
+            return False
+        def go():
+            self._shared_look_job = None
+            if getattr(self, "_dead", False):
+                return
+            new = self.rebuild()
+            if prefs:
+                look = "深色" if prefs.get("theme") == "dark" else "淺色"
+                new.status(f"跟著 Yeep Hub 的外觀：{look}、字 {float(prefs.get('font_scale') or 1):.0%}"
+                           "（Yeep Hub「外觀」可以關）", "ok")
+            else:
+                new.status("回到自己的外觀設定（Yeep Hub 不再共用外觀）", "ok")
+        self._shared_look_job = self.root.after_idle(go)
+        return True
+
+    def send_sample_to_magictool(self):
+        """把現在這個資料庫的樣品編號傳給 Magic Tool（v2.55.0）：Magic Tool 打開或回到前面時就跳到那個樣品。
+        只傳樣品編號（檔名開頭像 P038 才有），不傳路徑或檔案。回傳訊息 id；沒有樣品編號回傳 None。"""
+        sample = self.current_sample()
+        if not sample:
+            self.status("這個資料庫的檔名看不出樣品編號（要像 P038_RT 這樣開頭）", "warn")
+            return None
+        try:
+            from ..core import yeepmsg
+            mid = yeepmsg.send("magictool", "open", "lowtempanalysis", {"sample": sample},
+                               f"從 LowTempAnalysis：sample {sample}")
+        except Exception:
+            mid = None
+        if mid:
+            self.status(f"已傳給 Magic Tool：打開 Magic Tool（或切到它）就會跳到樣品 {sample}", "ok")
+        else:
+            self.status("傳不出去（寫不了這台電腦的收件匣）", "warn")
+        return mid
+
+    def current_sample(self):
+        stem = os.path.splitext(os.path.basename(getattr(self.db, "path", "") or ""))[0]
+        m = self.SAMPLE_IN_NAME.match(stem or "")
+        return m.group(1) if m else None
 
     def _find_db(self, ctx):
         """在知道的資料庫（下拉清單）裡找訊息說的那一個：db 名字一樣 → 同資料夾名的優先；不然名字裡有 sample 的、最新的那個。"""
@@ -11047,6 +11099,49 @@ class App:
         self.root.destroy()
 
 
+# ---- Yeep Hub 共用的外觀（v2.55.0，yeep-core yeepmsg prefs.json）----
+SHARED_DARK_BASE = "#151a24"     # 跟著 Yeep Hub 的深色：很深的基準色 → derive_theme 自動切成深色版面
+SHARED_LIGHT_BASE = "#eef2f8"    # 跟著淺色、而自己選的是深色時：用預設藍
+_LOOK = {"t": None, "theme": None, "font_scale": None}
+
+
+def shared_prefs():
+    """Yeep Hub「其他軟體跟著 Yeep Hub 的外觀」開著時的共用設定 {theme, font_scale, t}；沒開 → {}。
+    自我測試（沒設 YEEPHUB_STATUS_DIR）不讀，免得讀到這台電腦真的設定。"""
+    if os.environ.get("LTA_SELFTEST") and not os.environ.get("YEEPHUB_STATUS_DIR"):
+        return {}
+    try:
+        from ..core import yeepmsg
+        return yeepmsg.read_prefs()
+    except Exception:
+        return {}
+
+
+def look_settings(cfg, prefs):
+    """自己的設定 → 這次要套用的設定（不改存檔的設定）：共用的深淺色和自己選的不一樣才換基準色；字大小乘上去。"""
+    out = dict(cfg or {})
+    theme = prefs.get("theme")
+    if theme in ("dark", "light"):
+        dark_now = bool(T.theme_palette(cfg)["dark"])
+        if theme == "dark" and not dark_now:
+            out["theme_base"] = SHARED_DARK_BASE
+        elif theme == "light" and dark_now:
+            out["theme_base"] = SHARED_LIGHT_BASE
+    return out
+
+
+def apply_look(root, cfg):
+    """介面大小＋配色：自己的設定，Yeep Hub 開了共用外觀就照它（深淺色、字大小）。回傳套用的共用設定（沒有 = {}）。"""
+    prefs = shared_prefs()
+    T.apply_scaling(root, cfg.get("ui_scale", "auto"))
+    fs = prefs.get("font_scale")
+    if fs and abs(float(fs) - 1.0) > 1e-6:
+        T.apply_scaling(root, round(T.UI_FACTOR * float(fs), 3))
+    T.apply_theme(look_settings(cfg, prefs))
+    _LOOK.update(t=prefs.get("t"), theme=prefs.get("theme"), font_scale=prefs.get("font_scale"))
+    return prefs
+
+
 def prepare(root):
     """字型、ttk 與 matplotlib 樣式（建立 App 之前呼叫一次）。"""
     try:
@@ -11057,8 +11152,7 @@ def prepare(root):
     except Exception:
         pass
     cfg = ST.load_settings()
-    T.apply_scaling(root, cfg.get("ui_scale", "auto"))   # 依螢幕解析度 / 設定調整介面大小
-    T.apply_theme(cfg)                      # 使用者選的介面配色、數據顏色循環
+    apply_look(root, cfg)                   # 介面大小、配色（使用者選的＋Yeep Hub 共用的外觀）
     T.apply_mpl_style()
     from .widgets import install_cursor_end
     install_cursor_end(root)                # 每個文字輸入框：點進去游標放在文字最後

@@ -2041,8 +2041,13 @@ def check_offline():
         fk.status = lambda msg, kind="info": said.append((msg, kind))
         fk.open_db = opened.append
         fk.db, fk.all_runs = None, []
-        fk.root = type("R", (), {"deiconify": lambda s: None, "lift": lambda s: None})()
-        for name in ("_find_db", "_handle_message", "_select_pending_run", "_check_inbox"):
+        rebuilt = []
+        fk.root = type("R", (), {"deiconify": lambda s: None, "lift": lambda s: None,
+                                 "after_idle": lambda s, fn: fn()})()
+        fk._shared_look_job = None
+        fk.rebuild = lambda: (rebuilt.append(1), fk)[1]
+        for name in ("_find_db", "_handle_message", "_select_pending_run", "_check_inbox", "_check_shared_look",
+                     "current_sample", "send_sample_to_magictool"):
             setattr(fk, name, getattr(_App, name).__get__(fk))
         fk.INBOX_EVERY_S, fk.SAMPLE_IN_NAME = _App.INBOX_EVERY_S, _App.SAMPLE_IN_NAME
         assert os.path.basename(fk._find_db({"db": "Q101"})) == "Q101.db"
@@ -2064,6 +2069,38 @@ def check_offline():
         assert any("v9.9.9" in m and "關掉" in m for m, _k in said), said
         assert YM.inbox("lowtempanalysis") == []                                    # 拿走了
         assert YM.announced()["lowtempanalysis"]["msg"] == YM.FORMAT                # 說了認得哪一版的格式
+        # v2.55.0：把樣品傳給 Magic Tool（只有樣品編號）
+        fk.db = type("D", (), {"path": os.path.join(dbdir, "P038_RT.db")})()
+        assert fk.send_sample_to_magictool() and YM.inbox("magictool")[-1]["context"] == {"sample": "P038"}
+        fk.db = type("D", (), {"path": os.path.join(dbdir, "data_2024.db")})()
+        assert fk.send_sample_to_magictool() is None and said[-1][1] == "warn"
+        YM.take("magictool")
+        # v2.55.0：Yeep Hub 共用外觀：深淺色和自己的不一樣才換基準色；開、關都重建一次
+        from .gui import app as _A
+        from .gui import theme as _T
+        light_cfg, dark_cfg = {"theme_base": "#eef2f8"}, {"theme_base": "#111318"}
+        assert _T.theme_palette(_A.look_settings(light_cfg, {"theme": "dark"}))["dark"]
+        assert _A.look_settings(dark_cfg, {"theme": "dark"}) == dark_cfg               # 本來就是深色：不動
+        assert not _T.theme_palette(_A.look_settings(dark_cfg, {"theme": "light"}))["dark"]
+        assert _A.look_settings(light_cfg, {}) == light_cfg                           # 沒開共用：照自己的
+        keep_look = dict(_A._LOOK)
+        keep_st = os.environ.pop("LTA_SELFTEST", None)
+        try:
+            _A._LOOK["t"] = None
+            assert YM.write_prefs("yeephub", theme="dark", font_scale=1.15)
+            fk._check_inbox(now=2000.0)
+            assert rebuilt and any("跟著 Yeep Hub 的外觀：深色" in m for m, _k in said), said
+            _A._LOOK["t"] = YM.read_prefs()["t"]                                    # 重建後 apply_look 會記下來
+            n = len(rebuilt)
+            fk._check_inbox(now=3000.0)
+            assert len(rebuilt) == n                                                # 沒變：不重建
+            YM.clear_prefs()
+            fk._check_inbox(now=4000.0)
+            assert len(rebuilt) == n + 1 and "自己的外觀" in said[-1][0], said[-1]
+        finally:
+            _A._LOOK.update(keep_look)
+            if keep_st is not None:
+                os.environ["LTA_SELFTEST"] = keep_st
         assert _App.SAMPLE_IN_NAME.match("P038_RT").group(1) == "P038" and not _App.SAMPLE_IN_NAME.match("data_2024")
         from .ai import tools as TL
         ro = {t["name"]: t["annotations"]["readOnlyHint"] for t in TL.specs("write", True)}
@@ -2076,7 +2113,7 @@ def check_offline():
         TMP.remove(d3)
     return ("斷網、逾時、被拒絕 → 離線；HTTP 403、格式錯 → 不是離線；網路探測、離線模式開關、收更新先看網路、"
             "兩邊收更新互相提醒、收更新留下最後幾行、加進 Claude Desktop 不動別的設定、共用程式碼紀錄、"
-            "軟體之間的訊息（帶資料打開、新版發佈）都正常")
+            "軟體之間的訊息（帶資料打開、新版發佈、把樣品傳給 Magic Tool、跟著 Yeep Hub 的外觀）都正常")
 
 
 def check_sharedqueue():

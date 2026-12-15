@@ -1,6 +1,6 @@
 {
   "package": "yeep-core",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "source": "https://github.com/Yeep112/yeep-core",
   "files": {
     "ghauth.py": "00d3fdc28c2b",
@@ -13,7 +13,7 @@
     "sharedqueue.py": "7aa1eca41645",
     "testtiming.py": "e7e0027b8918",
     "tmpfiles.py": "9bc65e8fd69c",
-    "yeepmsg.py": "825da0f4492e"
+    "yeepmsg.py": "cefc3a1e5e9a"
   },
   "note": "這個資料夾列在 files 的檔案是從 yeep-core 複製來的固定版本，不要直接改；要改先改 yeep-core、發新版本，再重新複製。"
 }

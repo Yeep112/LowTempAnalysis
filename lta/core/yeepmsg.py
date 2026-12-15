@@ -1,4 +1,4 @@
-"""軟體之間互傳的小訊息（yeep-core 1.6.0 新增；格式見 Yeep112/YeepHub 的 docs/integration.md「軟體之間」）。
+"""軟體之間互傳的小訊息（yeep-core 1.6.0 新增，1.7.0 多 forget_taken、clear_prefs；格式見 Yeep112/YeepHub 的 docs/integration.md「軟體之間」）。
 
 用途（使用者 2026-12-15「軟體間溝通流暢」）：
   open     帶著資料打開另一個軟體：例如 Yeep Hub 叫 LowTempAnalysis 打開某個 .db、某個 run（只傳名字和編號，不傳檔案內容）
@@ -21,7 +21,9 @@
 - context 跟 hubstatus 一樣：key 小寫英文開頭（最多 24 字）、最多 8 個；值最多 80 字，不能有 / \\ ..、換行或控制字元（不能拿來指到別的地方）。
 - 7 天沒人拿的訊息不算（`inbox` 不列、`take` 順便刪）。每個收件匣最多 50 封，多的丟最舊的。
 - `_log.jsonl`：誰傳了什麼給誰、什麼時候被拿走（Yeep Hub 的「動態」→「軟體間」看得到）；最多留 300 行。
+  `forget_taken()`：紀錄裡拿走了的整筆刪掉（還沒人拿的留著）。
 - 共用設定 `prefs.json`：read_prefs / write_prefs（theme：light／dark；font_scale：0.8～1.6）。各軟體自己決定怎麼對應到自己的外觀。
+  `clear_prefs()`：不再共用（刪掉 prefs.json，各軟體回到自己的設定）。
 - `announce(app, version)`：軟體打開時說「我認得第幾版的訊息格式」（`_apps/<id>.json`），Yeep Hub 用 `announced()` 比對。
 - 任何讀寫錯誤都吞掉：傳不出去回傳 None、讀不到回傳空的——不能讓軟體本身壞掉。
 - 依賴：只用標準函式庫（json、os、re、secrets、sys、time）；不 import yeep_core 的其他模組，單獨複製也能用。Python 3.9 能跑。
@@ -217,6 +219,42 @@ def log(base=None, limit=200):
     return sorted(rows.values(), key=lambda r: -(r["sent"] or 0))[:limit]
 
 
+def forget_taken(base=None) -> int:
+    """紀錄裡已經被拿走的訊息整筆刪掉（sent 和 taken 兩行都刪）；還沒人拿的留著。回傳刪了幾筆，失敗 0。"""
+    path = os.path.join(base or base_dir(), "_log.jsonl")
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return 0
+    taken = set()
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("event") == "taken" and e.get("id"):
+            taken.add(e["id"])
+    if not taken:
+        return 0
+    keep = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue                                            # 壞掉的行順便丟
+        if e.get("id") not in taken:
+            keep.append(line if line.endswith("\n") else line + "\n")
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(keep)
+        os.replace(tmp, path)
+    except OSError:
+        return 0
+    return len(taken)
+
+
 # ---- 共用的外觀設定 ----
 def read_prefs(base=None) -> dict:
     """{theme, font_scale, by, t}；沒設過 → {}。值不合的不回傳。"""
@@ -264,6 +302,18 @@ def write_prefs(frm, theme=None, font_scale=None, base=None, now=None):
         return cur
     except Exception:  # noqa: BLE001
         return None
+
+
+def clear_prefs(base=None) -> bool:
+    """不再共用外觀（刪掉 prefs.json；各軟體回到自己的設定）。本來就沒有也算成功。"""
+    path = os.path.join(base or base_dir(), "prefs.json")
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 def announce(app, version=None, base=None, now=None):
