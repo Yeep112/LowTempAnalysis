@@ -1627,10 +1627,36 @@ class App:
             if ax not in cbars:
                 ax.set_yscale("log")
 
-    def _apply_labels(self, a):
+    # ---------------------------------------------------------------- 整張圖的標題：預設用資料名稱（實驗描述），可以改
+    def auto_title(self, items=None):
+        """沒改過標題時用的「資料名稱」：選的資料都是同一個名稱（實驗描述）→ 那個名稱；名稱不一樣（圖例分得出來）或沒有名稱 → 空白。
+        ⚙ 標題視窗的「沒填時用資料名稱當標題」取消勾選 → 一律空白（使用者 2026-12-15）。"""
+        if not self.gui_settings.get("auto_title", True):
+            return ""
+        items = self.last_items if items is None else items
+        names = []
+        for it in items or ():
+            n = str(getattr(getattr(it, "info", None), "exp_name", "") or "").strip()
+            if n and n not in names:
+                names.append(n)
+        return names[0] if len(names) == 1 else ""
+
+    def _suptitle_for(self, a, items=None):
+        """(要顯示的標題, 自動的標題, 有沒有自己改過)。存的標題剛好是這個資料庫「另一筆」資料的名稱
+        （以前要自己打資料名稱，換一筆資料標題就不對了）→ 當成沒改過，用這一筆的名稱。"""
+        auto = self.auto_title(items)
+        saved = str((self.labels.get(a.name) or {}).get("suptitle") or "").strip()
+        if saved and saved != auto and saved in {str(getattr(r, "exp_name", "") or "").strip() for r in self.all_runs}:
+            saved = ""
+        return (saved or auto), auto, bool(saved)
+
+    def _apply_labels(self, a, items=None):
         ov = self.labels.get(a.name) or {}
-        if ov.get("suptitle"):
-            self.fig.suptitle(self._label_value(ov["suptitle"]))
+        shown, auto, custom = self._suptitle_for(a, items)
+        if custom:
+            self.fig.suptitle(self._label_value(shown))
+        elif auto and not getattr(self.fig, "_suptitle", None):          # 功能自己沒有標題：用資料名稱
+            self.fig.suptitle(auto, fontsize=11)
         axes = self._label_axes()
         for idx, pos in (ov.get("legend") or {}).items():
             k = int(idx)
@@ -1677,17 +1703,32 @@ class App:
         _sf = scroll_dialog(win, bg=T.CARD)        # 內容可以用滾輪捲動（小螢幕也看得到全部）
         dlg = _sf.body
         win.transient(self.root)
-        tk.Label(dlg, text="空白 = 自動（灰字是目前的自動文字）；輸入「-」= 不顯示；可用 $...$ 寫數學式，例如 $I_c$ (mA)。\n"
+        tk.Label(dlg, text="整張圖的標題預設是資料名稱（實驗描述），可以直接改；空白 = 自動（灰字是目前的自動文字）；"
+                 "輸入「-」= 不顯示；可用 $...$ 寫數學式，例如 $I_c$ (mA)。\n"
                  "範圍用圖上的單位，只填一邊也可以（例如 Y 範圍 0 ~ 空白 = 只看正的部分）。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=680, justify="left").pack(anchor="w", padx=12, pady=(10, 4))
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="both", expand=True, padx=12)
         entries = {}
-        sup_var = tk.StringVar(value=ov.get("suptitle", ""))
+        sup_shown, sup_auto, _sup_custom = self._suptitle_for(a)
+        sup_var = tk.StringVar(value=sup_shown)             # 先填好資料名稱（或改過的標題），直接改就好
         tk.Label(body, text="整張圖的標題", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold")).grid(row=0, column=0, sticky="w")
-        ttk.Entry(body, textvariable=sup_var, width=50).grid(row=0, column=1, columnspan=2, sticky="ew", pady=3)
+        sup_ent = ttk.Entry(body, textvariable=sup_var, width=50)
+        sup_ent.grid(row=0, column=1, columnspan=2, sticky="ew", pady=3)
+        auto_var = tk.BooleanVar(value=bool(self.gui_settings.get("auto_title", True)))
+        tr = tk.Frame(body, bg=T.CARD)
+        tr.grid(row=1, column=1, columnspan=2, sticky="w")
+        tk.Label(tr, text=f"資料名稱：{sup_auto[:60]}" if sup_auto else "資料名稱：（選的資料名稱不一樣或沒有名稱，不自動加標題）",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(side="left")
+        rb = ttk.Button(tr, text="↺ 用資料名稱", style="Ghost.TButton",
+                        command=lambda: sup_var.set(self.auto_title() if auto_var.get() else ""))
+        rb.pack(side="left", padx=6)
+        Tooltip(rb, "把上面的標題換回資料名稱（實驗描述）；之後換一筆資料，標題會跟著換")
+        acb = ttk.Checkbutton(tr, text="沒填時用資料名稱當標題（所有圖）", variable=auto_var)
+        acb.pack(side="left", padx=6)
+        Tooltip(acb, "勾選：沒改過標題的圖，自動用資料名稱（實驗描述）當整張圖的標題；取消勾選：不自動加標題")
         cbars = ST.colorbar_axes(self.fig)
-        row = 1
+        row = 2
         saved_axes = ov.get("axes") or {}
         for k, ax in enumerate(self._label_axes()):
             kind = "色條" if ax in cbars else "子圖"
@@ -1724,7 +1765,11 @@ class App:
         body.columnconfigure(1, weight=1)
 
         def apply(close=False):
-            ov["suptitle"] = sup_var.get().strip()
+            if bool(auto_var.get()) != bool(self.gui_settings.get("auto_title", True)):
+                self.gui_settings["auto_title"] = bool(auto_var.get())
+                ST.save_settings(self.gui_settings)
+            v = sup_var.get().strip()
+            ov["suptitle"] = "" if v == self.auto_title() else v      # 和資料名稱一樣 = 沒改（換一筆資料會跟著換）
             axes = {}
             for (k, key), var in entries.items():
                 if isinstance(var, tuple):
@@ -1740,7 +1785,7 @@ class App:
             self.plot()
 
         def reset():
-            sup_var.set("")
+            sup_var.set(self.auto_title())
             for var in entries.values():
                 for v_ in (var if isinstance(var, tuple) else (var,)):
                     v_.set("")
@@ -1767,6 +1812,7 @@ class App:
         ttk.Button(bf, text="✎ 軸名稱（所有圖一起改，例如 V → V_ds）", style="Ghost.TButton",
                    command=lambda: (win.destroy(), self.edit_gate_roles())).pack(side="left", padx=6)
         _sf.fit()
+        win._title_var, win._auto_var, win._apply = sup_var, auto_var, apply      # （自我測試用）
         return win
 
     # ---------------------------------------------------------------- 圖例：點一下隱藏 / 顯示，拖曳移動
@@ -6730,7 +6776,7 @@ class App:
 
         def store(value):
             if key == "suptitle":
-                ov["suptitle"] = value
+                ov["suptitle"] = "" if value == self.auto_title() else value    # 和資料名稱一樣 = 沒改
             else:
                 d = ov.setdefault("axes", {}).setdefault(str(k), {})
                 if value:
@@ -8794,7 +8840,7 @@ class App:
             self._restore_cuts(res, a, items)
             self._apply_panel_hide(a)
             self._relayout_panels()
-            self._apply_labels(a)
+            self._apply_labels(a, items)
             ST.apply_style(self.fig, self.plot_style)
             self._apply_clims()
             self._apply_fallback_log(a)

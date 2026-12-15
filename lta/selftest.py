@@ -3045,6 +3045,54 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert float(got_thr) == 0.37, got_thr
             assert [int(x) for x in app.tree.selection()] == sel_ro, (app.tree.selection(), sel_ro)
             assert "重現結果" in app.status_var.get() or "完成" in app.status_var.get(), app.status_var.get()
+            _lap("整張圖的標題用資料名稱")
+            # 整張圖的標題（使用者 2026-12-15）：預設是資料名稱（實驗描述）；標題視窗先填好、可以改；換一筆資料跟著換；
+            # 以前自己打的「別筆資料的名稱」當成沒改；選的資料名稱不一樣 → 不自動加；取消勾選 → 都不自動加
+            from . import helptext as _HT
+            info1, info2 = app.db.info(runs["iv"][0]), app.db.info(runs["iv"][1])
+            app.probe_bar.select(info1.probe)
+            app.kind_bar.select("1D")
+            wait()
+            a_t = next((x for x in app.analyses["1D"] if x.accepts(info1) and "微分" in x.name), None) or \
+                next(x for x in app.analyses["1D"] if x.accepts(info1) and (_HT.feature(x.name) or {}).get("min_items", 1) == 1)
+            app.labels.pop(a_t.name, None)
+            app.tree.selection_set([str(runs["iv"][0])])
+            app.features.select(a_t.name)
+            _plot_done()
+
+            def _sup():
+                t_ = getattr(app.fig, "_suptitle", None)
+                return t_.get_text() if t_ is not None and t_.get_visible() else ""
+            name1, name2 = info1.exp_name.strip(), info2.exp_name.strip()
+            assert name1 and name1 != name2 and _sup() == name1, (name1, _sup())
+            w_ = app.edit_labels()
+            root.update()
+            assert w_._title_var.get() == name1, w_._title_var.get()            # 先填好資料名稱
+            w_._title_var.set("SynthTitle 改過的")
+            w_._apply(True)
+            _plot_done()
+            assert _sup() == "SynthTitle 改過的" and app.labels[a_t.name]["suptitle"] == "SynthTitle 改過的"
+            w_ = app.edit_labels()
+            root.update()
+            assert w_._title_var.get() == "SynthTitle 改過的"
+            w_._title_var.set(name1)                                             # 改回資料名稱 = 沒改（換資料會跟著換）
+            w_._apply(True)
+            _plot_done()
+            assert app.labels[a_t.name]["suptitle"] == "", app.labels[a_t.name]
+            app.labels[a_t.name]["suptitle"] = name1                             # 以前自己打的名稱
+            app.tree.selection_set([str(runs["iv"][1])])
+            _plot_done()
+            assert _sup() == name2, ("換一筆資料，標題要換成這一筆的名稱", _sup())
+            app.tree.selection_set([str(runs["iv"][0]), str(runs["iv"][1])])
+            _plot_done()
+            assert _sup() == "", ("名稱不一樣的好幾筆：不自動加標題", _sup())
+            app.gui_settings["auto_title"] = False
+            app.tree.selection_set([str(runs["iv"][0])])
+            _plot_done()
+            assert _sup() == "", ("取消「沒填時用資料名稱」：不加標題", _sup())
+            app.gui_settings["auto_title"] = True
+            app.labels.pop(a_t.name, None)
+            app._save_per_run()
             _lap("Telegram 通知設定視窗")
             # Telegram 通知設定視窗（假的 Telegram，不連網路）：連線 → 找帳號 → 傳測試訊息（成功順便儲存）；量完 run 會通知
             from .core import telegram as _TG
