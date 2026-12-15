@@ -36,6 +36,7 @@
   分類 / 量測方式的新 run 記在 `_fresh_runs`，狀態列寫「run 27, 28 在「2D 電場 × 電流」」；`_update_conditions` 在那一格、量測方式加「🆕 N」，看過就拿掉。
 - **舊 matplotlib**（使用者 14:29 量測電腦 2D 色圖 `'Axes' object has no attribute 'get_subplotspec'`；量測電腦 Anaconda 是 matplotlib 3.5）：
   `gui/panels.spec_of(ax)`（沒有這個方法 → None）取代直接呼叫；雲端「量測電腦」那一台改 `matplotlib>=3.5,<3.6`。
+  matplotlib 3.5 也沒有 `Colormap.resampled`：`core/common.cmap_n(名稱, n)`（有就 resampled，沒有用 `_resample`），切線、批次 iv/field/tseries 改用它。
 - 自我測試：`_lap("標籤改在哪裡")`、`_lap("新量測在別的分類")`。
 - 給量測電腦的暫時解法（已告訴使用者）：用 `run_analysis.bat` 開；`<db 資料夾>\01 Figure\gui\per_run_settings.json` 把 `mathrm BG}` 換成 `mathrm{BG}`。
 

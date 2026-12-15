@@ -12,7 +12,7 @@ from scipy.signal import savgol_filter
 
 from . import register
 from .iv import get_edges
-from ...core.common import clean_sort, linearize_edges, coord, enable_hover
+from ...core.common import clean_sort, linearize_edges, coord, enable_hover, cmap_n
 from ...core import steps
 from ...analysis1d.transitions import track_transitions
 
@@ -238,7 +238,7 @@ def iv_transitions(ctx, job):
         float(job.get("first_half_width_mA", 0.12)), float(job.get("step_in_mA", 0.20)),
         float(job.get("step_out_mA", 0.05)), float(job.get("min_gap_mA", 0.08)))
 
-    colors = colormaps[job.get("cmap", "tab20")].resampled(max(len(runs), 2))
+    colors = cmap_n(job.get("cmap", "tab20"), len(runs))
     fig_iv, ax_iv = plt.subplots(figsize=(7, 5))
     temps = []
     for index, r in enumerate(runs):

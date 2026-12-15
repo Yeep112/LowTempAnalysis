@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 from matplotlib import colormaps
 
 from . import register
-from ...core.common import (clean_sort, derivative, linearize_edges, by_T, coord,
+from ...core.common import (cmap_n, clean_sort, derivative, linearize_edges, by_T, coord,
                       enable_hover)
 
 _SCALE = {"uA": 1e-6, "mA": 1e-3, "nA": 1e-9, "A": 1.0}
@@ -27,7 +27,7 @@ def get_edges(job, r):
 
 
 def _colors(n, cmap="tab20"):
-    return colormaps[cmap].resampled(max(n, 2))
+    return cmap_n(cmap, n)
 
 
 @register("iv", "IV 曲線（個別圖 + 疊圖）")

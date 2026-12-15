@@ -6,6 +6,7 @@
 import numpy as np
 from matplotlib import colormaps
 
+from ..core.common import cmap_n
 from ..core.registry import P, Result, analysis
 from ._common import X0_PARAM_LABEL, load_view, bg_sub_param, bg_on
 
@@ -208,7 +209,7 @@ def position_cuts(fig, items, p):
     sel, notes, missing, spacing = select_nearest(S_round, parse_positions(p["fields"]), tol)
     if not sel:
         raise ValueError("沒有找到任何指定位置")
-    colors = colormaps["turbo"].resampled(max(len(sel), 2))
+    colors = cmap_n("turbo", len(sel))
     if p["detect"]:
         gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
         ax = fig.add_subplot(gs[0])

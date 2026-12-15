@@ -10,7 +10,7 @@ import matplotlib.pyplot as plt
 from matplotlib import colormaps
 
 from . import register
-from ...core.common import coord
+from ...core.common import coord, cmap_n
 from ...analysis2d._common import switching_current, find_B0  # noqa: F401
 from ...analysis2d.cuts import (find_transition_point, bulk_transition, bulk_in_window,  # noqa: F401
                                detect_cut_transitions, _CUT_DEFAULTS, select_nearest)
@@ -165,7 +165,7 @@ def field_cuts(ctx, job):
                      [[f"{a:.6g}", f"{b_ / 1e-6:.4f}", f"{c / 1e-3:.5f}",
                        f"{d / 1e-6:.4f}", f"{e / 1e-3:.5f}"] for a, b_, c, d, e in trans])
 
-        colors = colormaps["turbo"].resampled(max(len(sel), 2))
+        colors = cmap_n("turbo", len(sel))
         fcol = {k: colors(i) for i, k in enumerate(sel)}
 
         # 檢查圖

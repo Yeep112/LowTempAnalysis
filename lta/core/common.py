@@ -140,3 +140,14 @@ def safe_name(text):
 def ensure_dir(path):
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def cmap_n(name, n):
+    """色階取 n 個顏色（Colormap 物件，cmap(i) 拿第 i 個）。matplotlib 3.6 以後用 resampled；
+    量測電腦的 Anaconda 是 3.5，沒有 resampled（2026-12-15：2D 切線、批次分析「ListedColormap has no attribute resampled」）。"""
+    from matplotlib import colormaps
+    cm = colormaps[name]
+    n = max(int(n), 2)
+    if hasattr(cm, "resampled"):
+        return cm.resampled(n)
+    return cm._resample(n)
