@@ -24,6 +24,9 @@
 - 色圖（量測值、微分）的標題 `run N（原始數據，沒有平移）`；色圖、微分色圖、指定位置切線、疊圖、Ic vs B 的 `Result.actions` 加 `shift_actions(v)`。
 - `ic_overlay`：`center` 勾選時只掃一邊的那筆不平移，每一筆的結果行寫「只掃一邊，沒有平移」或「平移 +45.2 μT（跨過 0 的範圍很小，可能不準）」。
 - 自我測試 `check_b0_fallback` 加：按鈕把 B₀ 填進 x0、標題小字、small_cross、多筆 Ic(B) 每筆說明。
+- 雲端「量測電腦」那台（matplotlib 3.5）抓到兩件事：(1) pyparsing 3.1 以後和 matplotlib 3.5 的數學式不相容（`_state_stack` None）→ 那台釘 `pyparsing<3.1`
+  （量測電腦的 Anaconda 是 3.0.x，error.log 裡數學式能正常解析）；`fix_glyphs` 換之前也先 `ok()`，這台畫不了數學式就不換。
+  (2) 「套到同類」照軸名稱記範圍，舊 matplotlib 畫完軸名稱被換成 `B$_{0}$`，前後對不上 → `app._axis_key`（`safe_glyphs` 正規化）存、找、取消都用它（舊的 key 也找得到）。
 
 ## v2.56.0（2026-12-15，Yeep Hub 對話）— 磁場單位可以選｜狀態：已推 pending
 

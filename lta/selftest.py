@@ -3111,12 +3111,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._range_dirty.add(("x", "hi"))
             done = app.share_range()
             _plot_done()
-            assert done and done.get("X") == xlab0 and app._shared_ranges().get(xlab0) == [None, sh_hi], \
+            assert done and done.get("X") == xlab0 and app._shared_ranges().get(app._axis_key(xlab0)) == [None, sh_hi], \
                 (done, app._shared_ranges())
             app.features.select("色圖（量測值）+ 點擊切線")
             _plot_done()
             axm = app._label_axes(app.fig)[0]
-            assert axm.get_xlabel().strip() == xlab0, (axm.get_xlabel(), xlab0)
+            assert app._axis_key(axm.get_xlabel()) == app._axis_key(xlab0), (axm.get_xlabel(), xlab0)
             assert abs(axm.get_xlim()[1] - sh_hi) < 1e-9 * max(1, abs(sh_hi)), (axm.get_xlim(), sh_hi)
             _lap("手動色階的上下限")
             # 手動色階的上下限：不是手動時預填現在色圖的範圍（不記進 Ctrl+Z）；切到手動時存起來
@@ -3137,7 +3137,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert len(app._history) <= n_hist + 1
             app._set_range_from_row(clear=True)             # 這張圖按「自動」：同類的範圍一起取消
             _plot_done()
-            assert xlab0 not in app._shared_ranges(), app._shared_ranges()
+            assert app._axis_key(xlab0) not in app._shared_ranges() and xlab0 not in app._shared_ranges(), app._shared_ranges()
             app.features.select("切換電流 Ic vs B（磁場）")
             _plot_done()
             _lap("存圖時記住座標範圍")

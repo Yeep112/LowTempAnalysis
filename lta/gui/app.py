@@ -1213,6 +1213,13 @@ class App:
             out.append(None)
         return out
 
+    @staticmethod
+    def _axis_key(lab):
+        """「套到同類」用的軸名稱：舊 matplotlib 畫完會把「−」「₀」換成畫得出來的寫法（mathsafe.fix_glyphs），
+        換之前、換之後要當成同一個名稱。"""
+        from ..core import mathsafe as MS
+        return MS.safe_glyphs(str(lab or "").strip())
+
     def _shared_ranges(self):
         """「套到同類」設定的範圍：{軸名稱（例如 'B⊥ (μT)'）: [下限, 上限]}，所有功能裡同樣軸名稱的圖都用（存在這個資料庫）。"""
         return self._view.setdefault("shared_ranges", {}) if isinstance(getattr(self, "_view", None), dict) else {}
@@ -1230,8 +1237,9 @@ class App:
                     lab = getlab().strip()
                 except Exception:
                     lab = ""
-                if lab and shared.get(lab):
-                    out[key] = (shared[lab], "shared")
+                got = (shared.get(self._axis_key(lab)) or shared.get(lab)) if lab else None
+                if got:
+                    out[key] = (got, "shared")
         return out
 
     def _apply_ranges(self, a, fig=None):
@@ -1404,7 +1412,7 @@ class App:
             if k < len(axes):
                 sh = self._shared_ranges()
                 for lab in (axes[k].get_xlabel().strip(), axes[k].get_ylabel().strip()):
-                    if lab and sh.pop(lab, None) is not None:
+                    if lab and (sh.pop(self._axis_key(lab), None) is not None) | (sh.pop(lab, None) is not None):
                         self.status(f"「{lab}」的同類範圍也取消了", "info")
         d = self.labels.setdefault(a.name, {}).setdefault("axes", {}).setdefault(idx, {})
         changed = []
@@ -1461,7 +1469,8 @@ class App:
             if key in eff:
                 lab = getlab().strip()
                 if lab:
-                    sh[lab] = list(self._parse_lim(eff[key][0]))
+                    sh.pop(lab, None)
+                    sh[self._axis_key(lab)] = list(self._parse_lim(eff[key][0]))
                     done.append((key[0].upper(), lab))
         if not done:
             self.status("先在這張圖設定範圍（改數字按 Enter），再按「套到同類」", "warn")

@@ -114,7 +114,7 @@ def fix_glyphs(fig):
         try:
             s = t.get_text()
             new = safe_glyphs(s)
-            if new != s and not t.get_usetex():
+            if new != s and not t.get_usetex() and ok(new):   # 這台的數學式畫不了（套件版本不合）就不換
                 t.set_text(new)
                 n += 1
         except Exception:
