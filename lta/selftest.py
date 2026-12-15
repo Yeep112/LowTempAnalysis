@@ -1034,7 +1034,24 @@ def check_b0_fallback():
     ax3 = next(x for x in fig.axes if x.get_title().startswith("門檻檢查"))
     assert not any(ln.get_label().startswith("背景 R") and len(ln.get_xdata()) for ln in ax3.get_lines()), \
         [ln.get_label() for ln in ax3.get_lines()]
-    return "；".join(out) + "；一般超導資料照舊用門檻；lock-in 標 V_ac；門檻檢查畫背景 R"
+    # 磁場只掃一邊（0 → 1 mT，使用者 2026-12-15 run 36）：找不出對稱中心 B₀ → 不平移，0 在最左邊（和 plottr 一樣）
+    assert C.one_sided(np.linspace(0, 1e-3, 11)) and C.one_sided(np.linspace(-2e-3, 0, 11)) \
+        and C.one_sided(np.linspace(0.5e-3, 1.5e-3, 11)) and C.one_sided(np.linspace(-1e-5, 1e-3, 11)) \
+        and not C.one_sided(np.linspace(-0.8e-3, 0.8e-3, 11)) and not C.one_sided(np.linspace(-0.2e-3, 1e-3, 11))
+    B1, I1 = np.meshgrid(np.linspace(0, 1e-3, 101), Iv, indexing="ij")
+    Ic1 = 90e-9 * (1 - 0.5 * B1 / 1e-3)
+    V1 = np.where(I1 > Ic1, 2e-3 + 5e5 * (I1 - Ic1), 0)
+    it1 = It(V1)
+    it1.m = M.Map2D(M.Axis("y_field", "T", B1), M.Axis("appl_current", "A", I1), M.Axis("meas_voltage_K2", "V", V1),
+                    "current_bias")
+    v1 = C.load_view(it1, shift=True)
+    assert v1.origin == 0 and "只掃一邊" in v1.note and abs(v1.s_axis[0]) < 1e-9, (v1.origin, v1.note)
+    fig = Figure()
+    res = CM.value_map(fig, [it1], dict(defaults_for(a), shift=True))
+    assert "只掃一邊" in res.text and "₀ = " not in res.text.split("只掃一邊")[0][-30:], res.text
+    v2 = C.load_view(It(V2), shift=True)                       # 跨過 0 的照舊平移
+    assert abs(v2.origin - 50e-6) < 25e-6, v2.origin
+    return "；".join(out) + "；一般超導資料照舊用門檻；lock-in 標 V_ac；門檻檢查畫背景 R；只掃一邊不平移"
 
 
 def check_bg_and_iac():

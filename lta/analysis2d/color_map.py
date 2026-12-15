@@ -10,7 +10,7 @@ from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OL
                       bg_sub_param, bg_on)
 
 COMMON = [
-    P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",)),
+    P("shift", "以切換電流最大處為慢軸原點（B₀）", True, conditions=("field",), tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
     P("b0_thr", "B₀ 判斷門檻 (mV)", 0.5, conditions=("field",),
       active=lambda p: p.get("shift") and not str(p.get("x0", "")).strip(), needs="勾「以切換電流最大處為慢軸原點」且 X 軸平移空白"),
     P("x0", X0_PARAM_LABEL, "", tip="例如填 7.8 → X 軸變成 B − 7.8 mT；閘極資料也可以用"),

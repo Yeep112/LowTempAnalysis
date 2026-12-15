@@ -11,7 +11,7 @@ from matplotlib import colormaps
 
 from . import register
 from ...core.common import coord, cmap_n
-from ...analysis2d._common import switching_current, find_B0  # noqa: F401
+from ...analysis2d._common import switching_current, find_B0, one_sided  # noqa: F401
 from ...analysis2d.cuts import (find_transition_point, bulk_transition, bulk_in_window,  # noqa: F401
                                detect_cut_transitions, _CUT_DEFAULTS, select_nearest)
 
@@ -40,7 +40,9 @@ def field_map(ctx, job):
                 f"B = {B.min() / 1e-3:.2f} ~ {B.max() / 1e-3:.2f} mT")
         label = _field_label(ds, job)
         B0 = 0.0
-        if job.get("shift_B0", False):
+        if job.get("shift_B0", False) and one_sided(B[:, 0]):
+            ctx.log("  磁場只掃一邊（沒有跨過 0），找不出 B0：不平移")
+        elif job.get("shift_B0", False):
             B0, Ic_peak, _ = find_B0(B, I, V, float(job.get("B0_threshold_mV", 0.5)), _search_mT(job))
             ctx.log(f"  Peak: Ic = {Ic_peak / 1e-6:.1f} uA at B0 = {B0 / 1e-3:.4f} mT")
         a, b = job.get("field_index_range", [0, B.shape[0]])
@@ -84,7 +86,7 @@ def field_dvdi_map(ctx, job):
         with np.errstate(divide="ignore", invalid="ignore"):
             d = np.diff(V, axis=1) / np.diff(I, axis=1)
         B0 = 0.0
-        if job.get("shift_B0", False):
+        if job.get("shift_B0", False) and not one_sided(B[:, 0]):
             B0, _, _ = find_B0(B, I, V, float(job.get("B0_threshold_mV", 0.5)), _search_mT(job))
             ctx.log(f"run {rid}: B0 = {B0 / 1e-3:.4f} mT")
         a, b = job.get("field_index_range", [0, B.shape[0]])
@@ -123,7 +125,10 @@ def field_cuts(ctx, job):
         B_list = B[:, 0]
         ctx.log(f"run {rid}: {B.shape[0]} fields x {B.shape[1]} currents, "
                 f"B = {B_list.min() / 1e-3:.2f} ~ {B_list.max() / 1e-3:.2f} mT")
-        if job.get("shift_B0", True):
+        if job.get("shift_B0", True) and one_sided(B_list):
+            ctx.log("  磁場只掃一邊（沒有跨過 0），找不出 B0：不平移")
+            B0 = 0.0
+        elif job.get("shift_B0", True):
             B0, Ic_peak, _ = find_B0(B, I, V, float(job.get("B0_threshold_mV", 0.5)), _search_mT(job))
             ctx.log(f"  B0 = {B0 / 1e-3:.4f} mT  (switching current {Ic_peak / 1e-6:.1f} uA)")
         else:

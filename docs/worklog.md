@@ -13,6 +13,18 @@
 （目前沒有）
 
 
+## v2.55.2（2026-12-15）— 磁場只掃一邊不自動對準 B₀｜狀態：已推 pending
+
+使用者 16:41：run 36（B⊥ 0 → 1 mT）被「以切換電流最大處為慢軸原點」平移了 45 μT，但只掃一邊本來就判斷不了；
+16:43：「只有掃場範圍有過 0（例如 −1 ~ 1 mT）才需要判斷 B 的偏移量，要看原始數據決定」。
+
+- `analysis2d/_common.one_sided(B)`：原始慢軸沒有跨過 0（容許跨過去的那邊不到整段 2% 的雜訊）→ True。
+- `load_view(shift=True)`：磁場、I→V、`one_sided` → 不找 B₀、origin 0，note 寫「只掃一邊（0 → 1 mT，沒有跨過 0），找不出對稱中心 B₀：原點照量測的」。
+  手動「X 軸平移」優先順序不變。色圖、切線、切換電流、疊圖都經過 `load_view`。
+- 批次 `batch/jobs/field.py`（三個 job）：`shift_B0` 也先看 `one_sided`，log「磁場只掃一邊，不平移」。
+- 四個分析的 `P("shift")` 加 tip、helptext FAQ 補一句。
+- 自我測試 `check_b0_fallback` 加：`one_sided` 各種範圍、0 → 1 mT 的 `load_view` / `value_map` 不平移、跨過 0 的照舊平移。
+
 ## v2.55.1（2026-12-15，量測電腦開不起來）— 啟動順序、數學式寫錯不再整個出錯｜狀態：已推 pending
 
 使用者 13:54：量測電腦（`D:\LowTempAnalysis-main`，Anaconda3 Python 3.9，用自動更新收到 v2.55.0）X 標籤在「改標籤名稱」打成

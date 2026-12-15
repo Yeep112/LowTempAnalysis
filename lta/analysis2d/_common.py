@@ -383,6 +383,22 @@ def find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, wi
     return b0, ic, arr.copy()
 
 
+def one_sided(B):
+    """磁場只掃一邊（例如 0 → 1 mT、−2 → 0 mT、0.5 → 1.5 mT，不跨過 0）：切換電流對稱的中心 B₀ 找不出來
+    （找到的只是掃描範圍邊上），就不要自動平移（使用者 2026-12-15：0~1 mT 的圖被平移了 45 μT，原點應該照量測的）。
+    容許一點點雜訊：跨過 0 的那一邊不到整段的 2% 也算一邊。"""
+    b = np.asarray(B, float).ravel()
+    b = b[np.isfinite(b)]
+    if b.size < 2:
+        return True
+    lo, hi = float(b.min()), float(b.max())
+    span = hi - lo
+    if span <= 0:
+        return True
+    tol = 0.02 * span
+    return lo >= -tol or hi <= tol
+
+
 def threshold_unusable(I, V, Ic, threshold_V, bg=False):
     """電壓門檻法判斷不了的資料（回傳原因字串；可以用 → ""）：
     · 大部分的列都找不到 |V − V(0)| > 門檻（訊號只有 μV 等級）
@@ -493,6 +509,11 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
     elif shift:
         if m.mode != "current_bias":
             note = "（平移原點只適用於快軸施加電流、量電壓的資料，已略過）"
+        elif one_sided(m.slow.values):
+            ps, us = si_scale(m.slow.values, m.slow.unit)
+            lo, hi = np.nanmin(m.slow.values) / ps, np.nanmax(m.slow.values) / ps
+            note = (f"{plain(m.slow.sym)[0]} 只掃一邊（{lo:.4g} → {hi:.4g} {us}，沒有跨過 0），找不出對稱中心 B₀："
+                    "原點照量測的、不平移（要平移就在「X 軸平移」填原點）")
         else:
             info = {}
             origin, Ic_peak, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV,
