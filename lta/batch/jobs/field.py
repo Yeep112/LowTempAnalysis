@@ -35,6 +35,21 @@ def _holder(ctx, job):
     return h if h in M.HOLDERS else "平行板"
 
 
+def _dir_tag(ds, job, ctx=None):
+    """檔名裡的磁場方向：_Bperp（垂直樣品）、_Bpar_z（平行樣品、z 方向）；不分方向 _Bz；不是 x/y/z 磁場 → ""。
+    設定檔 dir_in_name = false 就不加（照以前的檔名）。"""
+    from ...core import measurement as M
+    if job.get("dir_in_name", True) is False:
+        return ""
+    ax = M.field_axis(ds.field_name())
+    if not ax:
+        return ""
+    perp = M.HOLDER_PERP.get(_holder(ctx, job) if ctx is not None else "平行板")
+    if perp is None:
+        return f"_B{ax}"
+    return "_Bperp" if ax == perp else f"_Bpar_{ax}"
+
+
 def _field_label(ds, job, ctx=None):
     """磁場軸的名稱：垂直樣品 B⊥、平行樣品 B∥x / B∥y / B∥z（依樣品的 holder）；field_label 可以自己寫。"""
     if job.get("field_label"):
@@ -142,7 +157,7 @@ def field_map(ctx, job):
             return f"B = {x:+.4f} mT, I = {y:+.3f} uA, V = {Vp[i, j]:+.4f} mV"
         ax.format_coord = fmt
         suffix = "_shifted" if shifted else ""
-        ctx.save(fig, f"field_map_run{rid}{suffix}")
+        ctx.save(fig, f"field_map_run{rid}{_dir_tag(ds, job, ctx)}{suffix}")
     _log_shifts(ctx, shifts)
 
 
@@ -176,7 +191,7 @@ def field_dvdi_map(ctx, job):
             ax.set_ylim(*job["ylim"])
         ax.format_coord = coord("B = {x:+.4f} mT, I = {y:+.3f} uA")
         fig.tight_layout()
-        ctx.save(fig, f"field_dVdI_map_run{rid}")
+        ctx.save(fig, f"field_dVdI_map_run{rid}{_dir_tag(ds, job, ctx)}")
     _log_shifts(ctx, shifts)
 
 
@@ -227,7 +242,7 @@ def field_cuts(ctx, job):
             note = "  (bulk searched near peak)" if same[row] else ""
             ctx.log(f"    B - B0 = {B_shift_mT[k]:+.4f} mT : {tt} | {bt}{note}")
 
-        tag = f"_run{rid}"
+        tag = f"_run{rid}{_dir_tag(ds, job, ctx)}"
         ctx.save_csv(f"transition_current_vs_field{tag}",
                      ["B-B0 (mT)", f"I {t_label} (uA)", f"V {t_label} (mV)",
                       f"I {b_label} (uA)", f"V {b_label} (mV)"],

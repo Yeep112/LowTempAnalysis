@@ -2850,9 +2850,56 @@ def check_holder():
         fig = Figure()
         fig.add_subplot(111).set_xlabel("$" + M.math_sym("B∥z") + "$ (mT)")
         fig.canvas.draw()                                       # mathtext 看得懂 \parallel
+        # 中途換 holder：畫某一筆時暫時用那一段的（只影響這個執行緒）
+        with M.holder_as("垂直板"):
+            assert M.symbol("z_field", "T") == "B⊥" and M.current_holder() == "垂直板"
+            with M.holder_as(None):                             # None = 不改
+                assert M.current_holder() == "垂直板"
+        assert M.symbol("z_field", "T") == "B∥z" and M.current_holder() == "平行板"
+        import threading as _th
+        seen = []
+        with M.holder_as("垂直板"):
+            t_ = _th.Thread(target=lambda: seen.append(M.symbol("z_field", "T")))
+            t_.start()
+            t_.join()
+        assert seen == ["B∥z"], seen                            # 別的執行緒不受影響
+        # 描述寫的方向和實際磁鐵不一樣（使用者的 run 58：寫 By，掃的是 z）
+        assert M.desc_dirs("IV_I+_21, BG_30_-20V, T_30mk, By") == {"y"} and M.desc_dirs("Bypass, B_z scan") == {"z"}
+        assert M.dir_mismatch("T_30mk, By", "z") == "實驗描述寫 By，但這筆掃的是 z 方向的磁鐵（B∥z）"
+        assert M.dir_mismatch("T_30mk, Bz", "z") == "" and M.dir_mismatch("T_30mk", "z") == ""
+        # 批次檔名帶方向
+        assert BF._dir_tag(_DS(), {}, _Ctx()) == "_Bpar_z" and BF._dir_tag(_DS(), {"holder": "垂直板"}, _Ctx()) == "_Bperp"
+        assert BF._dir_tag(_DS(), {"holder": "不分方向"}, _Ctx()) == "_Bz" and BF._dir_tag(_DS(), {"dir_in_name": False}, _Ctx()) == ""
+        # 磁場方向並排：B⊥ 放最左邊、同一個色階（只留一條色條）
+        from .core.registry import defaults_for, load_analyses
+        load_analyses(plugins=False)
+        from .analysis2d import field_dirs as FD
+        from .core import registry as RGh
+
+        class _It:
+            def __init__(self, fname, rid, exp, scale):
+                Bv, Iv = np.meshgrid(np.linspace(-1e-3, 1e-3, 21), np.linspace(-1e-6, 1e-6, 31), indexing="ij")
+                V = scale * np.where(np.abs(Iv) > 4e-7 * (1 - np.abs(Bv) / 2e-3), Iv * 1e3, 0)
+                self.m = M.Map2D(M.Axis(fname, "T", Bv), M.Axis("appl_current", "A", Iv),
+                                 M.Axis("meas_voltage_K2", "V", V), "current_bias")
+                self.info = type("Info", (), dict(run_id=rid, exp_name=exp, T_K=0.03))()
+
+            def map2d(self, *a, **k):
+                return self.m
+        a_fd = next(x for lst in RGh.ANALYSES.values() for x in lst if x.func is FD.field_dirs)
+        fig = Figure()
+        res = FD.field_dirs(fig, [_It("z_field", 58, "T_30mk, By", 1.0), _It("y_field", 50, "T_30mk, By", 2.0),
+                                  _It("x_field", 60, "T_30mk", 1.0)], dict(defaults_for(a_fd)))
+        tops = [M.plain(x.get_title()).split("\n")[0] for x in fig.axes if x.get_title()]
+        assert tops == ["B⊥（垂直樣品）", "B∥x（平行樣品）", "B∥z（平行樣品）"], tops
+        clims = {tuple(np.round(x.images[0].get_clim() if x.images else x.collections[0].get_clim(), 9))
+                 for x in fig.axes if x.get_title()}
+        assert len(clims) == 1, clims                                   # 同一個色階
+        assert sum(1 for x in fig.axes if not x.get_title()) == 1, len(fig.axes)   # 只有一條色條
+        assert "⚠ 實驗描述寫 By，但這筆掃的是 z 方向的磁鐵" in res.text, res.text
     finally:
         M.FIELD_HOLDER = keep
-    return "平行板 / 垂直板 / 不分方向的軸名稱、微分符號、批次都對"
+    return "平行板 / 垂直板 / 不分方向的軸名稱、微分符號、批次都對；分段、描述提醒、檔名帶方向、方向並排"
 
 
 def check_snapshot(db_path):
@@ -3377,6 +3424,33 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             assert any("B∥y" in M.plain(x.get_xlabel()) for x in app.fig.axes), [x.get_xlabel() for x in app.fig.axes]
             app.set_holder("平行板")
+            # 中途換 holder：從某一筆開始改成垂直板（之前的照平行板）；清單「只看 B⊥ / 只看 B∥」照每一段
+            _fr = [r for r in app.db.runs() if app.run_field_axis(r)]
+            assert len(_fr) >= 2, len(_fr)
+            _split = _fr[len(_fr) // 2].run_id
+            app.set_holder_from(_split, "垂直板")
+            root.update()
+            assert app.holder_for(_fr[0].run_id) == "平行板" and app.holder_for(_split) == "垂直板"
+            assert f"run {_split} 起" in app.holder_summary(), app.holder_summary()
+            _cells = {int(i): str(app.tree.set(i, "mode")) for i in app.tree.get_children()}
+            if _fr[0].run_id in _cells and _split in _cells:
+                assert "B⊥" in _cells[_fr[0].run_id] and "B∥y" in _cells[_split], _cells
+            app.dir_var.set("只看 B⊥")
+            app._fill_tree()
+            _vis = app._visible_runs()
+            assert _vis and all(app.run_field_role(r) == "perp" for r in _vis) and _split not in [r.run_id for r in _vis]
+            app.dir_var.set("只看 B∥")
+            app._fill_tree()
+            assert {r.run_id for r in app._visible_runs()} == {r.run_id for r in _fr if r.run_id >= _split}
+            app.dir_var.set(app.DIR_FILTERS[0])
+            app._fill_tree()
+            with M.holder_as(app.holder_for(_split)):
+                assert M.symbol(app.run_field_axis(app.db.info(_split)) + "_field", "T") == "B∥y"
+            _r_fake = type("R", (), dict(run_id=_split, exp_name="T_30mk, Bz", setpoints=["y_field"]))()
+            assert app.run_dir_warning(_r_fake).startswith("實驗描述寫 Bz，但這筆掃的是 y 方向的磁鐵（B∥y）"), \
+                app.run_dir_warning(_r_fake)
+            app.set_holder_from(_split, None)
+            assert app.holder_segments() == []
             app._view.pop("holder_ok", None)
             app._view.pop("holder", None)
             app._update_holder_bar()

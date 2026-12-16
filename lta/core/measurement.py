@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import re
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
@@ -62,6 +64,40 @@ HOLDER_HELP = {"平行板": "y 垂直樣品（B⊥）；x、z 平行樣品（B�
                "不分方向": "照磁鐵的方向寫 Bx、By、Bz"}
 FIELD_HOLDER = "平行板"
 _FIELD_AXIS = re.compile(r"(?:^|_)([xyz])_?field$", re.I)
+_HOLDER_TL = threading.local()          # 畫某一筆時暫時用那一段 run 的 holder（同一個資料庫中途換過 holder）
+
+
+def current_holder():
+    """現在用的 holder：holder_as() 暫時指定的（這個執行緒）> FIELD_HOLDER（這個資料庫的預設）。"""
+    return getattr(_HOLDER_TL, "holder", None) or FIELD_HOLDER
+
+
+@contextmanager
+def holder_as(h):
+    """with holder_as("垂直板"): …　這段裡的軸名稱照這個 holder（只影響這個執行緒；None = 不改）。"""
+    old = getattr(_HOLDER_TL, "holder", None)
+    _HOLDER_TL.holder = h if h in HOLDERS else old
+    try:
+        yield
+    finally:
+        _HOLDER_TL.holder = old
+
+
+_DESC_DIR = re.compile(r"(?<![A-Za-z0-9])B_?([xyzXYZ])(?![A-Za-z0-9])")
+
+
+def desc_dirs(text):
+    """實驗描述裡寫的磁場方向：「…, T_30mk, By」→ {'y'}；沒寫 → set()。"""
+    return {m.group(1).lower() for m in _DESC_DIR.finditer(str(text or ""))}
+
+
+def dir_mismatch(desc, axis, holder=None):
+    """描述寫的方向（By、Bz…）和實際磁鐵的方向不一樣 → 提醒文字；一樣或沒寫 → ""。"""
+    said = desc_dirs(desc)
+    if not axis or not said or axis in said:
+        return ""
+    w = "、".join("B" + a for a in sorted(said))
+    return f"實驗描述寫 {w}，但這筆掃的是 {axis} 方向的磁鐵（{field_symbol(axis, holder)}）"
 
 
 def field_axis(name):
@@ -72,7 +108,7 @@ def field_axis(name):
 
 def field_symbol(axis, holder=None):
     """某個方向的磁場在圖上的符號：垂直樣品 B⊥、平行樣品 B∥x / B∥y / B∥z（兩個平行方向分得出來）。"""
-    perp = HOLDER_PERP.get(holder or FIELD_HOLDER, "y")
+    perp = HOLDER_PERP.get(holder or current_holder(), "y")
     if perp is None:
         return f"B{axis}"
     return "B⊥" if axis == perp else f"B∥{axis}"
@@ -81,7 +117,7 @@ def field_symbol(axis, holder=None):
 def field_role(name, holder=None):
     """'perp'（垂直樣品）、'inplane'（平行樣品）、None（不是 x/y/z 磁場或不分方向）。"""
     ax = field_axis(name)
-    perp = HOLDER_PERP.get(holder or FIELD_HOLDER, "y")
+    perp = HOLDER_PERP.get(holder or current_holder(), "y")
     if ax is None or perp is None:
         return None
     return "perp" if ax == perp else "inplane"

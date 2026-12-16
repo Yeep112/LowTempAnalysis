@@ -732,6 +732,12 @@ class App:
         Tooltip(b, "只列出標了 ⭐ 的 run（點清單最左邊那格，或選好後按 S 標星號）")
         b = ttk.Checkbutton(fr, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
         b.pack(side="left", padx=(4, 0))
+        self.dir_var = tk.StringVar(value=self.DIR_FILTERS[0])     # 只看 B⊥ / 只看 B∥（有 x/y/z 磁場的資料庫才出現）
+        self._dir_cb = ttk.Combobox(fr, textvariable=self.dir_var, values=list(self.DIR_FILTERS), state="readonly",
+                                    width=8, font=T.font(9))
+        self._dir_cb.bind("<<ComboboxSelected>>", lambda e: self._fill_tree())
+        Tooltip(self._dir_cb, lambda: "磁場方向：只看垂直樣品（B⊥，out-of-plane）或只看平行樣品（B∥，in-plane）的量測；"
+                                      f"依樣品的 holder（目前 {self.holder()}，有分段時照每一段）。沒有 x / y / z 磁場的 run 會藏起來")
         Tooltip(b, "藏起打 ✗ 的 run（壞掉、中斷、不要的量測；選好後按 X 打叉）")
         # 只放最常用的兩個例子（1366 寬也放得下）；其他寫法在滑鼠提示，太窄時換行而不是被切掉
         self._search_ex_text = "例：T_1.6K　BG=-20..20　（其他寫法：滑鼠移到搜尋框；↓ 最近的搜尋）"
@@ -4397,6 +4403,24 @@ class App:
             except tk.TclError:
                 pass
 
+    def _warn_dirs(self):
+        """畫好的 run 裡，實驗描述寫的磁場方向（By、Bz）和實際磁鐵不一樣 → 狀態列提醒（等「完成」那行之後）。"""
+        msgs = []
+        for rid in self._plotted_ids():
+            try:
+                w = self.run_dir_warning(self.db.info(rid))
+            except Exception:
+                w = ""
+            if w:
+                msgs.append(f"run {rid}：{w}")
+        self._dir_warn_text = "；".join(msgs)
+        if msgs:
+            text = "⚠ " + "；".join(msgs[:2]) + ("…" if len(msgs) > 2 else "") + "（描述寫錯就不用管；磁鐵接錯要檢查）"
+            try:
+                self.root.after(1, lambda: self.status(text, "warn"))
+            except tk.TclError:
+                pass
+
     def _draw_live_scan(self, on):
         """量測中：色圖上用細線標出最新量到的那一條掃描（不會存進圖檔、不會被複製）。"""
         changed = False
@@ -4564,6 +4588,10 @@ class App:
             runs = [r for r in runs if marks.get(r.run_id) == "star"]
         if getattr(self, "hide_x_var", None) is not None and self.hide_x_var.get():
             runs = [r for r in runs if marks.get(r.run_id) != "x"]
+        dv = self.dir_var.get() if getattr(self, "dir_var", None) is not None else self.DIR_FILTERS[0]
+        if dv != self.DIR_FILTERS[0]:                        # 只看 B⊥ / 只看 B∥
+            want = "perp" if "⊥" in dv else "inplane"
+            runs = [r for r in runs if self.run_field_role(r) == want]
         only = getattr(self, "_only_sel", None)
         if only is not None:                                 # 「只看選取」：只列按下時選的那幾筆（檢查有沒有選錯）
             runs = [r for r in runs if str(r.run_id) in only]
@@ -4769,7 +4797,11 @@ class App:
             r = self.db.info(int(iid))
         except (KeyError, ValueError):
             return ""
-        lines = [f"run {r.run_id}　{r.mode_short}" + (f"　{r.T_K:g} K" if r.T_K is not None else "")]
+        with M.holder_as(self.holder_for(r.run_id)):
+            lines = [f"run {r.run_id}　{r.mode_short}" + (f"　{r.T_K:g} K" if r.T_K is not None else "")]
+        warn = self.run_dir_warning(r)
+        if warn:
+            lines.append("⚠ " + warn)
         m, o = self._range_axes(r)
         rg = r.ranges or {}
         for ax_name in (m, o):
@@ -4983,8 +5015,10 @@ class App:
                 self.tree.tag_configure(ctag, foreground=col)
                 tags = tags + (ctag,)
             rng, rng2 = self._range_cells(r)
+            with M.holder_as(self.holder_for(r.run_id)):     # 中途換過 holder：照那一段的
+                mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "")
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
-                             values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, self._mode_compact(r), T_txt,
+                             values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
                                      voltage_text(r.exp_name),
                                      rng, rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
                                      r.start[5:16], r.exp_name))
@@ -5332,6 +5366,89 @@ class App:
         h = (getattr(self, "_view", None) or {}).get("holder")
         return h if h in M.HOLDERS else "平行板"
 
+    DIR_FILTERS = ("全部方向", "只看 B⊥", "只看 B∥")
+
+    def holder_segments(self):
+        """同一個資料庫中途換過 holder：[(從哪一個 run 開始, holder)]，照 run 排好。"""
+        out = []
+        for seg in (getattr(self, "_view", None) or {}).get("holder_segs") or []:
+            try:
+                if seg[1] in M.HOLDERS:
+                    out.append((int(seg[0]), seg[1]))
+            except (TypeError, ValueError, IndexError):
+                continue
+        return sorted(out)
+
+    def holder_for(self, rid):
+        """某一筆量的時候樣品在哪一種 holder：最後一個「從 run N 開始」（N ≤ 這筆）的分段；沒有分段 = 這個資料庫的 holder。"""
+        h = self.holder()
+        try:
+            rid = int(rid)
+        except (TypeError, ValueError):
+            return h
+        for start, hh in self.holder_segments():
+            if rid >= start:
+                h = hh
+        return h
+
+    def holder_for_items(self, items):
+        for it in items or []:
+            rid = getattr(getattr(it, "info", None), "run_id", None)
+            if rid is not None:
+                return self.holder_for(rid)
+        return None
+
+    def set_holder_from(self, rid, h):
+        """從 run rid 開始（含）換成 holder h（例如回溫換樣品座）；h = None：拿掉從這筆開始的分段。"""
+        segs = [s_ for s_ in self.holder_segments() if s_[0] != int(rid)]
+        if h in M.HOLDERS:
+            segs.append((int(rid), h))
+        self._view["holder_segs"] = [list(s_) for s_ in sorted(segs)]
+        self._view["holder_ok"] = True
+        self._apply_gate_roles()
+        self._save_per_run()
+        self._update_holder_bar()
+        self._fill_tree()
+        self._update_conditions()
+        self.status((f"從 run {rid} 開始換成「{h}」（{M.HOLDER_HELP[h]}）" if h in M.HOLDERS
+                     else f"拿掉從 run {rid} 開始的 holder 分段") + "；" + self.holder_summary(), "ok")
+        if self.tree.selection():
+            self._schedule_plot()
+
+    def holder_summary(self):
+        """「平行板（run 1–57）、垂直板（run 58 起）」。"""
+        segs = self.holder_segments()
+        if not segs:
+            return f"整個資料庫都是{self.holder()}"
+        parts, prev_h, prev_s = [], self.holder(), None
+        for start, h in segs:
+            parts.append(f"{prev_h}（run {'1' if prev_s is None else prev_s}–{start - 1}）")
+            prev_h, prev_s = h, start
+        parts.append(f"{prev_h}（run {prev_s} 起）")
+        return "、".join(parts)
+
+    def run_field_axis(self, r):
+        """這一筆掃的是哪個方向的磁鐵（'x' / 'y' / 'z'）；不是 x/y/z 磁場 → None。"""
+        for n in list(getattr(r, "setpoints", None) or []):
+            ax = M.field_axis(n)
+            if ax:
+                return ax
+        return None
+
+    def run_field_role(self, r):
+        """'perp'（B⊥）/ 'inplane'（B∥）/ None：照這一筆那一段的 holder。"""
+        ax = self.run_field_axis(r)
+        if not ax:
+            return None
+        perp = M.HOLDER_PERP.get(self.holder_for(r.run_id))
+        if perp is None:
+            return None
+        return "perp" if ax == perp else "inplane"
+
+    def run_dir_warning(self, r):
+        """實驗描述寫的 By / Bz 和實際磁鐵的方向不一樣 → 提醒文字；一樣或沒寫 → ""。"""
+        return M.dir_mismatch(getattr(r, "exp_name", ""), self.run_field_axis(r), self.holder_for(r.run_id))
+
     def _has_xyz_field(self):
         try:
             return any(M.field_axis(n) for r in (self.db.runs() if self.db else []) for n in r.setpoints)
@@ -5388,7 +5505,18 @@ class App:
         bar = getattr(self, "_holder_bar", None)
         if bar is None:
             return
-        show = self.db is not None and not (self._view or {}).get("holder_ok") and self._has_xyz_field()
+        has = self.db is not None and self._has_xyz_field()
+        show = has and not (self._view or {}).get("holder_ok")
+        cb = getattr(self, "_dir_cb", None)
+        try:
+            if cb is not None:
+                if has and not cb.winfo_ismapped():
+                    cb.pack(side="left", padx=(6, 0))
+                elif not has and cb.winfo_ismapped():
+                    self.dir_var.set(self.DIR_FILTERS[0])
+                    cb.pack_forget()
+        except tk.TclError:
+            pass
         try:
             if show:
                 axes = sorted({M.field_axis(n) for r in self.db.runs() for n in r.setpoints if M.field_axis(n)})
@@ -5408,9 +5536,24 @@ class App:
         """工具 →「🧲 樣品的 holder」：三選一（目前的打勾）。"""
         m = tk.Menu(self.root, tearoff=0)
         cur = self.holder()
+        segs = self.holder_segments()
+        if segs:
+            m.add_command(label="目前：" + self.holder_summary(), state="disabled")
+            m.add_command(label="一開始（第一段）的 holder：", state="disabled")
         for h in M.HOLDERS:
             m.add_command(label=("● " if cur == h else "　 ") + f"{h}：{M.HOLDER_HELP[h]}",
                           command=lambda h_=h: self.set_holder(h_))
+        sel = sorted(int(i) for i in self.tree.selection())
+        m.add_separator()
+        if sel:
+            sub = tk.Menu(m, tearoff=0)
+            for h in M.HOLDERS:
+                sub.add_command(label=f"{h}：{M.HOLDER_HELP[h]}", command=lambda h_=h: self.set_holder_from(sel[0], h_))
+            m.add_cascade(label=f"從 run {sel[0]} 開始換成…（例如回溫換樣品座）", menu=sub)
+        else:
+            m.add_command(label="從某一筆開始換 holder：先在清單選那一筆（或在那一筆按右鍵）", state="disabled")
+        for start, h in segs:
+            m.add_command(label=f"拿掉「從 run {start} 開始是{h}」", command=lambda s_=start: self.set_holder_from(s_, None))
         try:
             m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
         finally:
@@ -7941,6 +8084,16 @@ class App:
                       command=lambda: self.copy_run_figure(ids), state=st)
         m.add_command(label="ⓘ 量測時的儀器設定…" if n != 2 else "ⓘ 比較這兩筆的儀器設定…",
                       command=lambda: self.show_snapshot(ids), state="normal" if 1 <= n <= 2 else "disabled")
+        if ids and self._has_xyz_field():
+            first = min(ids)
+            sub = tk.Menu(m, tearoff=0)
+            for h in M.HOLDERS:
+                sub.add_command(label=("● " if self.holder_for(first) == h else "　 ") + f"{h}：{M.HOLDER_HELP[h]}",
+                                command=lambda h_=h: self.set_holder_from(first, h_))
+            if any(s_[0] == first for s_ in self.holder_segments()):
+                sub.add_separator()
+                sub.add_command(label=f"拿掉從 run {first} 開始的分段", command=lambda: self.set_holder_from(first, None))
+            m.add_cascade(label=f"🧲 從 run {first} 開始換 holder（目前：{self.holder_for(first)}）", menu=sub)
         m.add_separator()
         m.add_command(label=f"為選取的 {n} 筆設定顏色", state="disabled")
         m.add_separator()
@@ -8529,7 +8682,8 @@ class App:
 
     def _render(self, fig, analysis, items, params):
         fig.clear()
-        res = analysis.func(fig, items, params)
+        with M.holder_as(self.holder_for_items(items)):     # 這幾筆量的時候樣品在哪一種 holder（中途換過時照那一段）
+            res = analysis.func(fig, items, params)
         if res.title:
             fig.suptitle(res.title, fontsize=10)
         return res
@@ -9747,7 +9901,8 @@ class App:
                 acts = [(t, (lambda f=f: f(self))) for t, f in (getattr(res, "actions", None) or [])]
                 self._show_fixes(self._hint_fixes(a, items) + acts)
                 self.set_section_status(getattr(res, "section_status", None))   # 小標題右邊的狀態（例如 B₀ 怎麼對準的）
-                self._update_live_badge()                                   # 正在量的那筆：左上角「● 量測中…」
+                self._update_live_badge()                                   # 正在量的那筆：左下角「● 量測中…」
+                self._warn_dirs()                                           # 描述寫 By、其實是 z 方向的磁鐵
                 if getattr(self, "_copy_after_plot", None):                  # run 清單右鍵「複製這筆的圖」：畫好就複製
                     self._copy_after_plot = None
                     self.root.after(1, self.copy_figure)
@@ -11664,6 +11819,12 @@ class App:
             lines = [f"資料庫：{self.db.name}",
                      f"run {info.run_id}　GUID：{info.guid or '—'}",
                      f"實驗描述：{info.exp_name or '—'}"]
+            fax = self.run_field_axis(info)
+            if fax:
+                lines.append(f"磁場方向：{fax} 方向的磁鐵 = {M.field_symbol(fax, self.holder_for(info.run_id))}"
+                             f"（樣品在{self.holder_for(info.run_id)}）")
+                if self.run_dir_warning(info):
+                    lines.append("⚠ " + self.run_dir_warning(info))
             if info.kind and info.kind != info.exp_name:
                 lines.append(f"量測種類：{info.kind}")
             lines += [f"量測時間：{info.start or '—'}（{dur_t}）　點數：{info.n_points}",

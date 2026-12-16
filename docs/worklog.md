@@ -27,6 +27,20 @@
 - 截圖順便：「● 量測中…」放左下角（原本左上角蓋住標題）；「最新」線改半透明虛線（只量了兩條時整條蓋住資料）。
 - 測試：新 `check_holder`（三種 holder 的符號、微分、plain、tex_safe、批次、mathtext 畫得出 \parallel）；GUI `_lap("樣品的 holder")`（問題列、垂直板 → 清單 B∥y、圖的軸名稱）。
 
+**第二批（14:37，v2.60.0 還沒收，併進同一版）**：使用者貼回 5 點。
+- **holder 分段**：`_view["holder_segs"] = [[從哪個 run 開始, holder], …]`；`app.holder_segments()`、`holder_for(rid)`、`holder_for_items(items)`、
+  `set_holder_from(rid, h | None)`、`holder_summary()`。`measurement.current_holder()` / `holder_as(h)`（thread-local：畫某一筆、清單每一列、滑鼠提示時
+  暫時用那一段的 holder；`field_symbol`、`field_role` 都問 `current_holder()`）。`_render` 包 `holder_as(holder_for_items(items))`。
+  清單右鍵「🧲 從 run N 開始換 holder」、`holder_menu` 列分段、可以拿掉。
+- **方向篩選**：`DIR_FILTERS`、`dir_var`、`_dir_cb`（`_update_holder_bar` 有 x/y/z 磁場才放）；`_visible_runs` 照 `run_field_role(r)`（每一段的 holder）。
+- **描述提醒**：`measurement.desc_dirs(text)`（「…, By」→ {'y'}，前後不能是英數字，Bypass 不算）、`dir_mismatch(desc, axis, holder)`；
+  `app.run_field_axis`、`run_dir_warning`；清單「量測」加 ⚠、`_row_tip_text`、畫完 `_warn_dirs()`（狀態列）、`run_info_text` 寫磁場方向和提醒。
+- **方向並排**：新 `analysis2d/field_dirs.py`（multi、最多 6 筆；B⊥ → B∥x → B∥y → B∥z → run 排；同一個色階 `color_limits(全部)`、只留最右邊色條；
+  微分或量測值、每筆 B₀）。helptext FEATURES 有說明卡。
+- **批次檔名**：`field._dir_tag(ds, job, ctx)` → `_Bperp` / `_Bpar_z` / 不分方向 `_Bz`；field_map、field_dVdI_map、field_cuts 的 tag；`dir_in_name = false` 關掉。
+- 測試：`check_holder` 加 thread-local、別的執行緒不受影響、描述提醒、檔名、方向並排（順序、同一個色階、一條色條、⚠）；
+  GUI holder 那段加分段（清單 B⊥ / B∥y）、方向篩選、`run_dir_warning`。
+
 ## v2.59.0（2026-12-16）— plottr 的功能：複製資訊、儀器設定、減平均、R/θ、交換 X/Y、自動更新間隔｜狀態：已推 pending
 
 使用者 01:20 貼回 6 點。原本要併進 v2.58.0，但使用者剛好收了 v2.58.0：prepush 說 ✗，指令卻用 `| tail -1 && git push` 串起來（tail 的結束碼是 0）→
