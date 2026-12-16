@@ -31,6 +31,23 @@
   GUI holder 那段加分隔線位置、改描述的顯示（⚠ 消失、run_info「原本寫」、還原）。
 - 中途犯錯：插分隔線的程式時把 `def run_field_axis` 那一行蓋掉了（函式本體接到上一個函式後面），假 Tk 測試抓到，補回來。
 
+**第二批（使用者 15:30，v2.62.0 還沒收 → 併進同一版）**：貼回「可改進」5 點 + 「功能很多，多一點說明，例如怎麼手動調整 B₀」。
+- 方向並排切線（`field_dirs._cut_panel`）：`right` 多「同一個磁場的切線」（`CUT_B`，每個方向取最近的那一列，電流換成第一筆的單位、色圖上直的虛線）；
+  新參數 `cut_at`（空白 = 中間），區「右邊的切線」；`on_click.step(±1)`（照第一筆的格子）、`position()`、`label()`；
+  `_LAST_CUT`（module 層的 dict，key = run＋描述、切法、磁場軸）記住點過 / 移過的位置，打的數字沒變就用記住的（換參數重畫後還在）。
+  `Result.actions`：◀ 上一格、▶ 下一格（`_step` 只重畫 canvas，不重算）、📌 填進「切線位置」、📋 複製 B_c、B₀ 表（`app.copy_text`，新的）。
+  注意：`draw_cut` 的單位從 SI 改成色圖的電流單位（測試跟著改）。
+- B_c、B₀：`Result.export["方向的臨界場"]`（CSV）；新的 `Result.file_cards`（只進結果檔 `results.cards`、不顯示在圖上方）→ `app._result_data` 併進去。
+  結果檔格式沒變（還是 cards 的 label / value），`docs/data-format.md` 補一句，所以不用動 Magic Tool。
+- `app.seg_range(rid)`、`seg_warn_ids(rid)`：同一個 holder 分段裡描述寫錯的 run；`_warn_dirs` 多一顆「✎ 這一段（…）全部改」，清單右鍵也有。
+- 批次 `field_dirs`：照溫度（`fmt_T`）分子圖、`field_dirs_Bc_bar`（橫軸溫度、每個方向一根，B∥ 斜線）、`field_dirs_Bc.csv`；範本加 `temperatures`。
+- 說明：`helptext.HOWTO`（9 則：why / steps / tips / feature / action / sections）、`SECTION_HELP`（區名 → 那一則）、`howto_text`；
+  說明中心目錄多一組「❔ 怎麼做」（`HelpCenter._page_howto`：→ 前往功能、→ 打開、📋 複製這段說明、其他則的連結）；
+  `guide.action_map(app)` 從 `_entries` 抽出來共用；Ctrl+K 多「❔ 怎麼做：…」；📘 說明選單、⋯ 更多選單多一項；
+  參數區小標題右邊的 ❔（`app._section_help`，進參數區快取）→ `app.show_howto(名稱)`。
+- 測試：`check_field_dirs` 加 ◀ ▶、打數字、重畫後記住、同一個磁場的切線、CSV 表、file_cards、複製表、批次兩個溫度和 B_c 長條圖 / CSV；
+  GUI：小標題的 ❔、seg_warn_ids、說明中心「怎麼做」那一頁、每則的功能 / 動作存在、Ctrl+K 找得到。
+
 ## v2.61.0（2026-12-16）— holder 分段、方向篩選、描述提醒、方向並排、批次檔名帶方向｜狀態：已推 pending
 
 使用者 14:37 貼回 5 點（原本要併進 v2.60.0，推之前使用者剛好收了 v2.60.0：prepush 擋下來、沒有推，改成 v2.61.0）。

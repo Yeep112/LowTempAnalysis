@@ -2,8 +2,10 @@
 
 哪個方向是 B⊥、哪兩個是 B∥ 由樣品的 holder 決定（平行板：y ⊥；垂直板：z ⊥；介面「樣品 holder」）。
 排列：B⊥ 在最左邊，再來 B∥ 照 x、y、z；同一個方向好幾筆照 run 排。
-右邊（v2.62.0）：點任一張色圖 → 同一個電流位置的切線一起畫（每個方向一條）；或每個方向的 Ic(B) 疊在一起。
+右邊（v2.62.0）：點任一張色圖 → 同一個電流位置的切線一起畫（每個方向一條）；或同一個磁場的 V–I（dV/dI–I）、
+每個方向的 Ic(B) 疊在一起。切線的位置可以直接打數字、按 ◀ ▶ 一格一格移（換參數重畫後還在）。
 磁場軸（v2.62.0）：原本的磁場 / 每張同一個範圍 / (B − B₀) / B_c（各方向自己的臨界場，比形狀）。
+每個方向的 B_c、B₀：文字結果、CSV（「方向的臨界場」）、結果檔、一鍵複製成表格。
 """
 from __future__ import annotations
 
@@ -16,7 +18,10 @@ from ._common import CMAPS, IC_METHODS, RANGES, add_map, color_limits, derivativ
 SHOWS = ["微分 dV/dI", "量測值 V"]
 SCALES = ["同一個色階（直接比大小）", "每張自己的色階"]
 AXES = ["原本的磁場", "每張同一個範圍", "(B − B₀) / B_c（各方向自己的臨界場）"]
-RIGHTS = ["同一個電流的切線（點色圖換位置）", "Ic(B)（每個方向疊在一起）", "不要"]
+RIGHTS = ["同一個電流的切線（點色圖換位置）", "Ic(B)（每個方向疊在一起）", "不要",
+          "同一個磁場的切線（每個方向的 V–I 疊在一起）"]
+CUT_I, CUT_B = RIGHTS[0], RIGHTS[3]
+_LAST_CUT = {}          # 點色圖、◀ ▶ 移過的切線位置：換參數重畫後還在（key：選的 run、切法、磁場軸）
 COLORS = ["C0", "C3", "C2", "C1", "C4", "C5"]
 
 
@@ -91,8 +96,14 @@ def critical_field(B, I, V, level=0.5):
     P("scale", "色階", SCALES[0], SCALES, tip="同一個色階：顏色一樣 = 數值一樣，B⊥、B∥ 直接比；每張自己的：各自看清楚細節"),
     P("axis", "磁場軸", AXES[0], AXES,
       tip="每張同一個範圍：寬度一樣，比大小；(B − B₀) / B_c：各方向除以自己的臨界場（零偏壓電阻升到一半的地方），比形狀"),
-    P("right", "右邊畫", RIGHTS[0], RIGHTS,
-      tip="切線：點任一張色圖，每個方向在同一個電流的 dV/dI（或 V）對磁場畫在一起；Ic(B)：每個方向的切換電流疊在一起"),
+    P("right", "右邊畫", RIGHTS[0], RIGHTS, section="右邊的切線",
+      tip="同一個電流的切線：點任一張色圖，每個方向在同一個電流的 dV/dI（或 V）對磁場畫在一起；"
+          "同一個磁場的切線：固定一個磁場，每個方向的 dV/dI（或 V）對電流疊在一起，比同一個 B 下的轉變；"
+          "Ic(B)：每個方向的切換電流疊在一起"),
+    P("cut_at", "切線位置（空白 = 中間）", "", section="右邊的切線",
+      active=lambda p: p.get("right") in (CUT_I, CUT_B), needs="「右邊畫」選切線",
+      tip="直接打數字：同一個電流的切線打電流（色圖電流軸的單位，例如 2.5 = 2.5 μA）；同一個磁場的切線打磁場"
+          "（磁場軸的單位；磁場軸選 (B − B₀) / B_c 時打 0.5 這種比例）。點色圖、按圖上方的 ◀ ▶ 也會換位置"),
     P("range", "色階範圍", RANGES[0], RANGES),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
@@ -144,6 +155,12 @@ def field_dirs(fig, items, p):
         lines.append(f"run {it.info.run_id}：{M.field_axis(v.m.slow.name) or '?'} 方向的磁鐵 = {sym}"
                      + (f"（{tag}）" if tag else "") + f"，B₀ = {B0:+.3g} {unit}{bc_txt}" + (f"　⚠ {warn}" if warn else ""))
     n = len(panels)
+    bc_rows = [[q["it"].info.run_id, M.field_axis(q["v"].m.slow.name) or "", q["sym"], q["tag"],
+                f"{q['B0']:.6g}", f"{q['Bc']:.6g}" if q["Bc"] else "", q["unit"], "是" if q["found"] else "否（用掃描範圍）"]
+               for q in panels]
+    bc_head = ["run", "磁鐵", "方向", "垂直 / 平行", "B₀", "B_c", "單位", "找到轉變"]
+    file_cards = [(f"B₀ {q['sym']}（run {q['it'].info.run_id}）", f"{q['B0']:.4g} {q['unit']}") for q in panels] + \
+                 [(f"B_c {q['sym']}（run {q['it'].info.run_id}）", f"{q['Bc']:.4g} {q['unit']}") for q in panels if q["Bc"]]
     same = p.get("scale", SCALES[0]) == SCALES[0]
     allz = np.concatenate([q["Z"][np.isfinite(q["Z"])].ravel() for q in panels]) if panels else np.array([])
     shared = color_limits(allz, p["range"], p["vmin"], p["vmax"]) if same and allz.size else None
@@ -187,42 +204,11 @@ def field_dirs(fig, items, p):
                          label=f"{q['sym']}（run {q['it'].info.run_id}）")
             axr.set_ylabel(f"Ic ({cu})")
             axr.set_title("Ic(B)：每個方向", fontsize=10)
-        else:                                       # 同一個電流的切線
-            fmax = max(float(np.nanmax(q["F"]) * q["v"].f_scale) for q in panels)
-            state = {"I": 0.5 * fmax}
-            cut_lines, marks = [], []
-            for q in panels:
-                ln, = axr.plot([], [], lw=1.4, color=q["color"], label=f"{q['sym']}（run {q['it'].info.run_id}）")
-                cut_lines.append(ln)
-                marks.append(q["ax"].axhline(0.0, color=q["color"], lw=1, ls="--", gid="nohover"))
-
-            def draw_cut(I_si):
-                state["I"] = I_si
-                for q, ln, mk in zip(panels, cut_lines, marks):
-                    fcol = np.nanmedian(q["F"], axis=0) * q["v"].f_scale
-                    if not np.isfinite(fcol).any():
-                        continue
-                    k = int(np.nanargmin(np.abs(fcol - I_si)))
-                    x, z = q["S"][:, k], q["Z"][:, k]
-                    o = np.argsort(x)
-                    ln.set_data(x[o], z[o])
-                    mk.set_ydata([fcol[k] / q["v"].f_scale] * 2)
-                axr.relim()
-                axr.autoscale_view()
-                cs_, cu_ = M.si_scale(np.array([abs(I_si) or 1e-9]), "A")
-                axr.set_title(f"同一個電流 I = {I_si / cs_:.3g} {cu_} 的切線（點色圖換位置）", fontsize=9)
-            draw_cut(state["I"])
-            axr.set_ylabel(panels[0]["zlabel"] if panels else "")
-
-            def on_click(event):
-                for q in panels:
-                    if event.inaxes is q["ax"] and event.ydata is not None and getattr(event, "button", 1) == 1:
-                        draw_cut(float(event.ydata) * q["v"].f_scale)
-                        event.canvas.draw_idle()
-                        return
-            on_click.curve_state = state
-            on_click.draw_cut = draw_cut
-        axr.set_xlabel("(B − B₀) / B_c" if axis_mode == AXES[2] else (f"B ({ref_unit})" if ref_unit else "B"))
+        else:                                       # 切線：同一個電流（對磁場）或同一個磁場（對電流）
+            on_click, xlab_r = _cut_panel(fig, axr, panels, items, p, axis_mode, ref_unit)
+        if right == RIGHTS[1]:
+            xlab_r = "(B − B₀) / B_c" if axis_mode == AXES[2] else (f"B ({ref_unit})" if ref_unit else "B")
+        axr.set_xlabel(xlab_r)
         axr.legend(fontsize=7)
     if len(items) > 6:
         lines.append(f"一次最多並排 6 筆（選了 {len(items)} 筆，只畫前 6 筆）")
@@ -232,5 +218,111 @@ def field_dirs(fig, items, p):
     if shared is not None and shared[0] is not None:
         lines.append(f"同一個色階：{shared[0]:.4g} ~ {shared[1]:.4g}（{M.plain(panels[0]['zlabel'])}）")
     lines.append(f"樣品的 holder：{M.current_holder()}（{M.HOLDER_HELP.get(M.current_holder(), '')}）")
-    hint = "點任一張色圖：右邊換成那個電流的切線（每個方向一條）" if on_click is not None else ""
-    return Result(text="\n".join(lines), cards=cards[:4], on_click=on_click, hint=hint)
+    actions = []
+    if on_click is not None:
+        hint = ("點任一張色圖：右邊換成那個" + ("電流" if p.get("right") == CUT_I else "磁場")
+                + "的切線（每個方向一條）；◀ ▶ 一格一格移，或在「切線位置」打數字")
+        actions += [("◀ 上一格", lambda app, f=on_click: _step(app, f, -1)),
+                    ("▶ 下一格", lambda app, f=on_click: _step(app, f, +1)),
+                    ("📌 把位置填進「切線位置」", lambda app, f=on_click: app.set_params(
+                        {"cut_at": f"{f.position():.6g}"}, f"切線位置填 {f.position():.4g}（Ctrl+Z 復原）"))]
+    else:
+        hint = ""
+    tsv = "\n".join("\t".join(map(str, r)) for r in [bc_head] + bc_rows)
+    actions.append(("📋 複製 B_c、B₀ 表（貼到 Excel）", lambda app, t=tsv: app.copy_text(t, "已複製每個方向的 B_c、B₀（Tab 分隔，貼到 Excel）")))
+    return Result(text="\n".join(lines), cards=cards[:4], on_click=on_click, hint=hint, actions=actions,
+                  export={"方向的臨界場": (bc_head, bc_rows)}, file_cards=file_cards)
+
+
+def _step(app, f, d):
+    f.step(d)
+    try:
+        app.canvas.draw_idle()
+    except Exception:
+        pass
+    app.status(f"切線移到 {f.label()}", "info")
+
+
+def _cut_panel(fig, axr, panels, items, p, axis_mode, ref_unit):
+    """右邊的切線：CUT_I = 同一個電流（每個方向的 Z 對磁場），CUT_B = 同一個磁場（每個方向的 Z 對電流）。
+    回傳 (on_click, 右邊的 X 軸名稱)。on_click 帶 draw(值)、step(±1)、position()、label() 給 ◀ ▶ 和測試用。"""
+    by_B = p.get("right") == CUT_B
+    f0 = panels[0]["v"].f_scale or 1.0                              # 電流都換成第一筆的單位
+    f_unit = panels[0]["v"].f_label.rsplit("(", 1)[-1].rstrip(")") if "(" in panels[0]["v"].f_label else ""
+    for q in panels:
+        q["fcol"] = np.nanmedian(q["F"], axis=0) * (q["v"].f_scale / f0)   # 每一欄的電流（第一筆的單位）
+        q["srow"] = np.nanmedian(q["S"], axis=1)                          # 每一列的磁場（顯示的磁場軸）
+    grid = panels[0]["srow"] if by_B else panels[0]["fcol"]             # ◀ ▶ 照第一筆的格子走
+    grid = np.unique(grid[np.isfinite(grid)])
+    key = (tuple((it.info.run_id, getattr(it.info, "exp_name", "")) for it in items[:6]), p.get("right"), axis_mode)
+    typed = str(p.get("cut_at") or "").strip()
+    try:
+        want = float(typed) if typed else None
+    except ValueError:
+        want = None
+    last = _LAST_CUT.get(key)
+    if last is not None and last[1] == typed:
+        want = last[0]
+    if want is None:
+        want = float(np.median(grid)) if by_B else 0.5 * float(np.nanmax(grid)) if grid.size else 0.0
+    state = {"val": want}
+    cut_lines, marks = [], []
+    for q in panels:
+        ln, = axr.plot([], [], lw=1.4, color=q["color"], label=f"{q['sym']}（run {q['it'].info.run_id}）")
+        cut_lines.append(ln)
+        mk = q["ax"].axvline(0.0, color=q["color"], lw=1, ls="--", gid="nohover") if by_B else \
+            q["ax"].axhline(0.0, color=q["color"], lw=1, ls="--", gid="nohover")
+        marks.append(mk)
+    b_name = "(B − B₀) / B_c" if axis_mode == AXES[2] else "B"
+    b_unit = "" if axis_mode == AXES[2] else ref_unit
+
+    def label():
+        v = state["val"]
+        return (f"{b_name} = {v:.4g}" + (f" {b_unit}" if b_unit else "")) if by_B else (f"I = {v:.4g} {f_unit}")
+
+    def draw(val):
+        state["val"] = float(val)
+        _LAST_CUT[key] = (state["val"], typed)
+        for q, ln, mk in zip(panels, cut_lines, marks):
+            if by_B:
+                if not np.isfinite(q["srow"]).any():
+                    continue
+                k = int(np.nanargmin(np.abs(q["srow"] - val)))
+                x, z = q["F"][k] * (q["v"].f_scale / f0), q["Z"][k]
+                mk.set_xdata([q["srow"][k]] * 2)
+            else:
+                if not np.isfinite(q["fcol"]).any():
+                    continue
+                k = int(np.nanargmin(np.abs(q["fcol"] - val)))
+                x, z = q["S"][:, k], q["Z"][:, k]
+                mk.set_ydata([q["fcol"][k] * f0 / q["v"].f_scale] * 2)
+            o = np.argsort(x)
+            ln.set_data(x[o], z[o])
+        axr.relim()
+        axr.autoscale_view()
+        axr.set_title(("同一個磁場 " if by_B else "同一個電流 ") + label() + " 的切線", fontsize=9)
+
+    def step(d):
+        if not grid.size:
+            return
+        k = int(np.argmin(np.abs(grid - state["val"])))
+        draw(float(grid[min(max(k + int(d), 0), grid.size - 1)]))
+
+    def on_click(event):
+        for q in panels:
+            if event.inaxes is q["ax"] and getattr(event, "button", 1) == 1:
+                v = event.xdata if by_B else (None if event.ydata is None else event.ydata * q["v"].f_scale / f0)
+                if v is None:
+                    return
+                draw(float(v))
+                event.canvas.draw_idle()
+                return
+    draw(state["val"])
+    axr.set_ylabel(panels[0]["zlabel"] if panels else "")
+    on_click.curve_state = state
+    on_click.draw_cut = draw
+    on_click.step = step
+    on_click.position = lambda: state["val"]
+    on_click.label = label
+    return on_click, (f"I ({f_unit})" if f_unit else "I") if by_B else \
+        ("(B − B₀) / B_c" if axis_mode == AXES[2] else (f"B ({ref_unit})" if ref_unit else "B"))

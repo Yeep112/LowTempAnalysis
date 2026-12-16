@@ -349,10 +349,14 @@ def field_cuts(ctx, job):
     _log_shifts(ctx, shifts)
 
 
-@register("field_dirs", "每個方向各一張的總表：B⊥、B∥x、B∥z（或 B∥y）的 Ic(B) 疊在同一張（normalize = true：(B − B₀)/B_c 比形狀）")
+@register("field_dirs", "每個方向各一張的總表：B⊥、B∥x、B∥z（或 B∥y）的 Ic(B) 疊在同一張（normalize = true：(B − B₀)/B_c 比形狀）；"
+                        "不同溫度各一組；另存每個方向 B_c 的長條圖和 CSV")
 def field_dirs(ctx, job):
     """選的 run（runs = [...]，或不寫 = 全部有 x/y/z 磁場的 2D run）每一筆找 Ic+(B)，照方向分顏色疊在同一張，存成一個檔。
-    B⊥ 實線、B∥ 虛線；normalize = true 時橫軸是 (B − B₀) / B_c（各方向自己的臨界場）。"""
+    B⊥ 實線、B∥ 虛線；normalize = true 時橫軸是 (B − B₀) / B_c（各方向自己的臨界場）。
+    不同溫度（v2.62.0）：每個溫度一張子圖（同一個溫度的 B⊥ / B∥ 疊在一起）；另存 B_c 長條圖（橫軸溫度、每個方向一根）
+    和 field_dirs_Bc.csv（run、溫度、方向、B₀、B_c）。"""
+    from ...core.common import fmt_T
     from ...core import measurement as M
     from ...analysis2d._common import ic_rows, IC_METHODS
     from ...analysis2d.field_dirs import critical_field
@@ -380,28 +384,74 @@ def field_dirs(ctx, job):
         Bc, B0, found = critical_field(Bl, I, V)
         h = _holder(ctx, job)
         sym = M.field_symbol(ax_name, h)
+        T = r.get("T")
         rows.append(dict(rid=rid, ax=ax_name, sym=sym, role=M.field_role(ds.field_name(), h), B=Bl, Ic=Icp,
-                         Bc=Bc, B0=B0, found=found))
+                         Bc=Bc, B0=B0, found=found, T=T, Tl=fmt_T(T) if T is not None else "沒有溫度"))
         ctx.log(f"run {rid}: {ax_name} 方向 = {sym}；Ic+ 最大 {np.nanmax(Icp) / 1e-6:.3g} uA @ {B0 / 1e-3:+.4g} mT"
                 + (f"；B_c ≈ {Bc / 1e-3:.3g} mT" + ("" if found else "（零偏壓電阻沒有轉變，用掃描範圍）") if Bc else ""))
     if not rows:
         raise ValueError("沒有 x / y / z 方向磁場的 2D run（runs 寫要比較的那幾筆）")
     rows.sort(key=lambda d: (0 if d["role"] == "perp" else 1, d["ax"], d["rid"]))
     norm = bool(job.get("normalize", False))
-    fig, ax = plt.subplots(figsize=(9, 6.5), constrained_layout=True)
+    groups = {}                                                         # 溫度 → 那個溫度的幾筆（低溫在前）
+    for d in sorted(rows, key=lambda d: (d["T"] is None, d["T"] or 0)):
+        groups.setdefault(d["Tl"], []).append(d)
+    ng = len(groups)
+    ncol = min(ng, 3)
+    nrow = -(-ng // ncol)
+    fig, axs = plt.subplots(nrow, ncol, figsize=(9 if ng == 1 else 5.2 * ncol, 6.5 if ng == 1 else 4.4 * nrow),
+                            constrained_layout=True, squeeze=False, sharey=True)
     colors = {"x": "C3", "y": "C2", "z": "C0"}
-    for d in rows:
-        if norm and d["Bc"]:
-            x = (d["B"] - d["B0"]) / d["Bc"]
-        else:
-            x = d["B"] / 1e-3
-        o = np.argsort(x)
-        ax.plot(x[o], d["Ic"][o] / 1e-6, "-" if d["role"] == "perp" else "--", marker="o", ms=3, lw=1.5,
-                color=colors.get(d["ax"], "C4"), label=f"{d['sym'].replace('∥', '||')} (run {d['rid']})")
-    ax.set_xlabel(r"$(B - B_0)/B_c$" if norm else "B (mT)", fontsize=16)
-    ax.set_ylabel(r"$I_c^+$ ($\mu$A)", fontsize=16)
-    ax.set_title(f"Ic(B) by field direction  ({_holder(ctx, job)})", fontsize=14)
-    ax.legend(fontsize=11)
+    for k, (Tl, ds_) in enumerate(groups.items()):
+        ax = axs[k // ncol][k % ncol]
+        for d in ds_:
+            if norm and d["Bc"]:
+                x = (d["B"] - d["B0"]) / d["Bc"]
+            else:
+                x = d["B"] / 1e-3
+            o = np.argsort(x)
+            ax.plot(x[o], d["Ic"][o] / 1e-6, "-" if d["role"] == "perp" else "--", marker="o", ms=3, lw=1.5,
+                    color=colors.get(d["ax"], "C4"), label=f"{d['sym'].replace('∥', '||')} (run {d['rid']})")
+        ax.set_xlabel(r"$(B - B_0)/B_c$" if norm else "B (mT)", fontsize=16 if ng == 1 else 12)
+        if k % ncol == 0:
+            ax.set_ylabel(r"$I_c^+$ ($\mu$A)", fontsize=16 if ng == 1 else 12)
+        if ng > 1:
+            ax.set_title(Tl, fontsize=12)
+        ax.legend(fontsize=11 if ng == 1 else 8)
+    for k in range(ng, nrow * ncol):
+        axs[k // ncol][k % ncol].set_visible(False)
+    fig.suptitle(f"Ic(B) by field direction  ({_holder(ctx, job)})", fontsize=14)
     tag = "_norm" if norm else ""
     ctx.save(fig, f"field_dirs_Ic_summary{tag}")
+    # B_c 長條圖：橫軸溫度，每個方向一根（同一個溫度同一個方向好幾筆 → 取平均）
+    syms = []
+    for d in rows:
+        if d["sym"] not in syms:
+            syms.append(d["sym"])
+    with_bc = [d for d in rows if d["Bc"]]
+    if with_bc:
+        fig2, ax2 = plt.subplots(figsize=(max(5.0, 1.6 * ng * max(len(syms), 1) * 0.6 + 2.5), 4.8), constrained_layout=True)
+        w = 0.8 / max(len(syms), 1)
+        for j, sym in enumerate(syms):
+            hs = []
+            for Tl, ds_ in groups.items():
+                v = [d["Bc"] for d in ds_ if d["sym"] == sym and d["Bc"]]
+                hs.append(np.mean(v) / 1e-3 if v else np.nan)
+            ax_ = next(d["ax"] for d in rows if d["sym"] == sym)
+            role = next(d["role"] for d in rows if d["sym"] == sym)
+            xs = np.arange(ng) + (j - (len(syms) - 1) / 2) * w
+            bars = ax2.bar(xs, hs, w * 0.92, color=colors.get(ax_, "C4"), hatch="" if role == "perp" else "//",
+                           edgecolor="k", lw=0.6, label=sym.replace("∥", "||"))
+            for x_, h_ in zip(xs, hs):
+                if np.isfinite(h_):
+                    ax2.text(x_, h_, f"{h_:.3g}", ha="center", va="bottom", fontsize=8)
+        ax2.set_xticks(np.arange(ng))
+        ax2.set_xticklabels(list(groups), fontsize=11)
+        ax2.set_ylabel(r"$B_c$ (mT)", fontsize=14)
+        ax2.set_title(f"B_c by field direction  ({_holder(ctx, job)})", fontsize=13)
+        ax2.legend(fontsize=10)
+        ctx.save(fig2, "field_dirs_Bc_bar")
+    ctx.save_csv("field_dirs_Bc", ["run_id", "T_K", "magnet", "direction", "B0_mT", "Bc_mT", "found"],
+                 [[d["rid"], "" if d["T"] is None else f"{d['T']:.6g}", d["ax"], d["sym"], f"{d['B0'] / 1e-3:.6g}",
+                   f"{d['Bc'] / 1e-3:.6g}" if d["Bc"] else "", "yes" if d["found"] else "no"] for d in rows])
     ctx.log("每個方向：" + "、".join(f"{d['sym']} = run {d['rid']}" for d in rows))

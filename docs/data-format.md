@@ -45,7 +45,7 @@ LowTempAnalysis 按「⬇ 存圖」或「CSV」時，可以順便存一份結果
 | `provenance.runs` | 全部用到的 run（多筆分析，例如疊圖） |
 | `provenance.params` | 完整的分析參數（介面上每一個參數的值；NaN 存成 null、陣列存成 list） |
 | `analysis.name`、`category` | 分析功能名稱、1D / 2D |
-| `results.cards` | 結果卡片上的數字（已含單位的文字） |
+| `results.cards` | 結果卡片上的數字（已含單位的文字）；有些功能會多放不顯示在圖上方的數值（例如「磁場方向並排」每個方向的 `B₀ B⊥（run 50）`、`B_c …`），格式一樣 |
 | `results.text` | 文字結果（最多 2 萬字） |
 | `files` | 同時存的圖、CSV 檔名（只存檔名；和結果檔放同一個資料夾時用相對路徑找） |
 

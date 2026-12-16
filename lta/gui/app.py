@@ -3517,6 +3517,7 @@ class App:
         m.add_separator()
         m.add_command(label="📌 釘選目前的圖（比較用）", command=self.pin_figure)
         m.add_command(label="⌨ 快捷鍵（?）", command=lambda: self._cheats().show_shortcuts(self))
+        m.add_command(label="❔ 怎麼做（手動調 B₀、holder、切線…）", command=lambda: self.show_howto(None))
         m.add_separator()
         sample = self.current_sample()                   # v2.55.0：不用回到 Yeep Hub 再按
         m.add_command(label=f"📤 把樣品 {sample} 傳給 Magic Tool" if sample else "📤 傳給 Magic Tool（檔名看不出樣品編號）",
@@ -4421,6 +4422,9 @@ class App:
         acts = [a_ for a_ in (getattr(self, "_fix_list", None) or []) if not str(a_[0]).startswith("✎ 改描述的顯示")]
         if bad:
             acts.append(("✎ 改描述的顯示（照實際的磁鐵方向，資料庫不動）", lambda b_=tuple(bad): self.fix_desc_dir(b_)))
+            seg_ids, seg_name = self.seg_warn_ids(bad[0])
+            if len(set(seg_ids) - set(bad)) > 0:              # 同一段還有別筆也寫錯：一次改完
+                acts.append((f"✎ {seg_name}全部改（{len(seg_ids)} 筆）", lambda s_=tuple(seg_ids): self.fix_desc_dir(s_)))
         if [t for t, _f in acts] != [t for t, _f in (getattr(self, "_fix_list", None) or [])]:
             self._show_fixes(acts)
         if msgs and not quiet:
@@ -5511,6 +5515,36 @@ class App:
             return ""
         return M.dir_mismatch(getattr(r, "exp_name", ""), self.run_field_axis(r), self.holder_for(r.run_id))
 
+    def seg_range(self, rid):
+        """rid 所在的 holder 分段：(第一筆, 最後一筆)（None = 沒有邊界），沒有分段 = 整個資料庫。"""
+        starts = [s_ for s_, _h in self.holder_segments()]
+        lo = max([s_ for s_ in starts if s_ <= int(rid)], default=None)
+        hi = min([s_ for s_ in starts if s_ > int(rid)], default=None)
+        return lo, (hi - 1 if hi is not None else None)
+
+    def seg_warn_ids(self, rid):
+        """和 rid 同一個 holder 分段裡、描述方向和磁鐵不一致的所有 run：(run 清單, 「這一段（垂直板，run 58 起）」)。"""
+        lo, hi = self.seg_range(rid)
+        out = []
+        try:
+            runs = self.db.runs() if self.db else []
+        except Exception:
+            runs = []
+        for r in runs:
+            if (lo is None or r.run_id >= lo) and (hi is None or r.run_id <= hi):
+                try:
+                    if self.run_dir_warning(r):
+                        out.append(r.run_id)
+                except Exception:
+                    continue
+        h = self.holder_for(rid)
+        if lo is None and hi is None:
+            name = "整個資料庫（" + h + "）"
+        else:
+            rng = (f"run {lo if lo is not None else 1}–{hi}" if hi is not None else f"run {lo} 起")
+            name = f"這一段（{h}，{rng}）"
+        return out, name
+
     def _desc_fixes(self):
         return (getattr(self, "_view", None) or {}).get("desc_fix") or {}
 
@@ -6133,6 +6167,7 @@ class App:
             self._adv = ent.get("adv")
             (self._section_heads, self._section_all, self._section_widgets, self._section_keys,
              self._section_store) = ent.get("sections") or ({}, [], {}, {}, store)
+            self._section_help = ent.get("section_help") or {}
             self._hidden_row = ent.get("hidden_row")
             if self._adv and self._adv.get("keys"):
                 self._apply_adv(a)
@@ -6180,6 +6215,7 @@ class App:
                 sec_count[q.section] = sec_count.get(q.section, 0) + 1
         prev_sec = None
         self._section_heads, self._section_all, self._section_widgets, self._section_keys = {}, [], {}, {}
+        self._section_help = {}
         self._section_store = store
         self._param_order = [q.key for q in visible]           # 測試用：畫面上的順序
         if len(visible) > self.ADV_BASIC + 2 or demoted:
@@ -6222,6 +6258,14 @@ class App:
                 for w_ in (sh, t_lab, s_lab):
                     w_.bind("<Button-1>", lambda e, st=store, sc=sec: self._toggle_section(st, sc))
                 Tooltip(t_lab, "點一下收起 / 展開這一區（依功能記住）")
+                hw = H.SECTION_HELP.get(sec)
+                if hw:                                     # ❔ 這一區怎麼用（使用者 2026-12-16：多一點說明）
+                    q_lab = tk.Label(sh, text="❔", bg=T.CARD, fg=T.ACCENTS[self.category]["text"], font=T.font(9),
+                                     cursor="hand2")
+                    q_lab.pack(side="right", padx=(4, 2))
+                    q_lab.bind("<Button-1>", lambda e, n=hw: (self.show_howto(n), "break")[1])
+                    Tooltip(q_lab, f"怎麼做：{hw}（一步一步的說明）")
+                    self._section_help[sec] = q_lab
                 self._section_heads.setdefault(sec, sh)
                 self._section_all.append(dict(sec=sec, frame=sh, title=t_lab, status=s_lab, again=again))
                 row += 1
@@ -6335,6 +6379,7 @@ class App:
                             adv=self._adv, hidden_row=self._hidden_row, sections=(self._section_heads, self._section_all,
                                                                                self._section_widgets, self._section_keys,
                                                                                self._section_store),
+                            section_help=self._section_help,
                             wrap=self._wrap_labels, item_tree=self.item_tree,
                             item_hint=getattr(self, "item_hint", None) if self.item_tree is not None else None,
                             fill=(self._fill_entry, self._fill_key))
@@ -8189,6 +8234,11 @@ class App:
         if warn_ids:
             m.add_command(label=f"✎ 改描述的顯示：照實際的磁鐵方向（{len(warn_ids)} 筆，資料庫不動）",
                           command=lambda: self.fix_desc_dir(warn_ids))
+        if ids and self.db and self._has_xyz_field():
+            seg_ids, seg_name = self.seg_warn_ids(ids[0])
+            if seg_ids and set(seg_ids) != set(warn_ids):
+                m.add_command(label=f"✎ {seg_name}描述寫錯方向的全部改（{len(seg_ids)} 筆，資料庫不動）",
+                              command=lambda: self.fix_desc_dir(seg_ids))
         if fixed_ids:
             m.add_command(label=f"↺ 還原成原本的描述（{len(fixed_ids)} 筆）", command=lambda: self.fix_desc_dir(fixed_ids, False))
         if ids and self._has_xyz_field():
@@ -10127,6 +10177,22 @@ class App:
         Tooltip(fold, "提示、結果卡、一鍵按鈕收成一行，圖區多一點高度（矮螢幕預設收起；這個選擇會記住）")
         self._fold_lab = fold
         self._relayout_head()
+
+    def show_howto(self, name=None):
+        """❔ 怎麼做：打開說明中心的那一則（name = None → 第一則）。"""
+        from .. import helptext as H
+        name = name if name in H.HOWTO else next(iter(H.HOWTO))
+        return self._guide().HelpCenter(self, ("howto", name))
+
+    def copy_text(self, text, message="已複製"):
+        """把文字放到剪貼簿（一鍵按鈕用，例如每個方向的 B_c、B₀ 表）。"""
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.status(message, "ok")
+        except tk.TclError:
+            pass
+        return text
 
     def _copy_card(self, name, val, full):
         text = f"{name} = {val}" if full else val
@@ -12322,8 +12388,11 @@ class App:
         except Exception:
             params = {}
         res = self.result
+        cards = list(getattr(res, "cards", None) or [])
+        names = {str(k) for k, _v in cards}
+        cards += [c for c in (getattr(res, "file_cards", None) or []) if str(c[0]) not in names]   # 例如每個方向的 B₀、B_c
         return RS.build(a.name, self.category, runs, db_path, params,
-                        cards=list(getattr(res, "cards", None) or []), text=getattr(res, "text", "") or "",
+                        cards=cards, text=getattr(res, "text", "") or "",
                         files=files, user=ID.name(), app_version=__version__)
 
     def _result_name(self):

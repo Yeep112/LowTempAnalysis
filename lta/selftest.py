@@ -2942,8 +2942,45 @@ def check_field_dirs(db_path):
         axr = next(x for x in fig.axes if getattr(x, "_lta_dirs_right", False))
         assert res.on_click is not None and len(axr.lines) == 3, len(axr.lines)
         before = [np.asarray(ln.get_ydata()).copy() for ln in axr.lines]
-        res.on_click.draw_cut(0.1e-6)                                       # 點色圖：換成 0.1 μA 的切線
+        p_mid = res.on_click.position()                                     # 預設：最大電流的一半（色圖的電流單位）
+        res.on_click.draw_cut(0.2 * p_mid)                                  # 點色圖：換到別的電流
         assert any(not np.allclose(b, np.asarray(ln.get_ydata()), equal_nan=True) for b, ln in zip(before, axr.lines))
+        assert f"I = {0.2 * p_mid:.4g}" in axr.get_title(), axr.get_title()
+        p0 = res.on_click.position()
+        res.on_click.step(+1)                                               # ▶ 下一格：第一筆的下一個電流
+        p1 = res.on_click.position()
+        assert p1 > p0 and res.on_click.label().startswith("I = "), (p0, p1)
+        res.on_click.step(-1)
+        assert abs(res.on_click.position() - p0) <= (p1 - p0) + 1e-12, (p0, p1, res.on_click.position())
+        _msgs = []
+        _fake_app = type("A", (), dict(canvas=type("C", (), dict(draw_idle=lambda self: None))(),
+                                       status=lambda self, m, k="": _msgs.append(m),
+                                       copy_text=lambda self, t, m="": _msgs.append(t)))()
+        dict(res.actions)["▶ 下一格"](_fake_app)                            # 圖上方的 ▶：往下一格、狀態列說移到哪
+        assert res.on_click.position() > p0 and _msgs[-1].startswith("切線移到 I = "), _msgs
+        dict(res.actions)["◀ 上一格"](_fake_app)
+        next(f_ for t_, f_ in res.actions if t_.startswith("📋"))(_fake_app)
+        assert _msgs[-1].startswith("run\t磁鐵\t方向") and _msgs[-1].count("\n") == 3, _msgs[-1]
+        acts = [t for t, _f in res.actions]
+        assert acts[:2] == ["◀ 上一格", "▶ 下一格"] and any(t.startswith("📋 複製 B_c") for t in acts), acts
+        head, rows = res.export["方向的臨界場"]
+        assert head[:3] == ["run", "磁鐵", "方向"] and [r_[0] for r_ in rows] == [50, 60, 58], rows
+        assert sum(1 for n_, _v in res.file_cards if n_.startswith("B₀ ")) == 3, res.file_cards
+        # 換參數重畫：點過的位置還在（同一個「切線位置」）；打了新的數字 → 用打的
+        res.on_click.draw_cut(0.7)
+        res2 = FD.field_dirs(Figure(), its, dict(defaults_for(a_fd), smooth=1))
+        assert abs(res2.on_click.position() - 0.7) < 1e-9, res2.on_click.position()
+        res3 = FD.field_dirs(Figure(), its, dict(defaults_for(a_fd), cut_at="0.3"))
+        assert abs(res3.on_click.position() - 0.3) < 1e-9, res3.on_click.position()
+        # 同一個磁場的切線：每個方向的 V–I（dV/dI–I）疊在一起，色圖上是直的虛線
+        fig = Figure()
+        resB = FD.field_dirs(fig, its, dict(defaults_for(a_fd), right=FD.CUT_B, show=FD.SHOWS[1], cut_at="0"))
+        axr = next(x for x in fig.axes if getattr(x, "_lta_dirs_right", False))
+        assert len(axr.lines) == 3 and axr.get_xlabel().startswith("I"), axr.get_xlabel()
+        _mx = [float(np.nanmax(np.abs(np.asarray(ln.get_xdata(), float)))) for ln in axr.lines]
+        assert max(_mx) <= 1.1 * min(_mx), _mx                              # 電流都換成第一筆的單位
+        resB.on_click.step(+1)
+        assert resB.on_click.position() > 0 and "同一個磁場" in axr.get_title(), axr.get_title()
         maps = [x for x in fig.axes if x.get_title() and x is not axr]
         assert [M.plain(x.get_title()).split("\n")[0] for x in maps] == ["B⊥（垂直樣品）", "B∥x（平行樣品）", "B∥z（平行樣品）"]
         # 每張同一個範圍
@@ -2970,9 +3007,19 @@ def check_field_dirs(db_path):
         assert any(os.path.basename(f).startswith("field_dirs_Ic_summary") for f in ctx.files), ctx.files
         BF.field_dirs(ctx, {"name": "方向總表", "normalize": True})
         assert any("field_dirs_Ic_summary_norm" in f for f in ctx.files), ctx.files
+        assert any("field_dirs_Bc_bar" in f for f in ctx.files) and any(f.endswith("field_dirs_Bc.csv") for f in ctx.files), ctx.files
+        ids = [i.run_id for i in ctx.db.runs() if i.is_2d and any(M.field_axis(n) for n in i.setpoints)]
+        temps = {str(r_): (0.03 if k % 2 == 0 else 1.6) for k, r_ in enumerate(ids)}      # 兩個溫度：各一張子圖
+        n0 = len(ctx.files)
+        BF.field_dirs(ctx, {"name": "方向總表", "temperatures": temps})
+        assert len(ctx.files) > n0, ctx.files
+        with open(next(f for f in ctx.files if f.endswith("field_dirs_Bc.csv")), encoding="utf-8-sig") as fh:
+            body = fh.read()
+        assert body.startswith("run_id,T_K,magnet,direction,B0_mT,Bc_mT,found") and "1.6" in body, body[:300]
     finally:
         TMP.remove(out)
-    return "切線（點色圖換位置）、Ic(B) 疊圖、(B − B₀)/B_c、同一個範圍；批次總表存成一個檔"
+    return "切線（點色圖、◀ ▶、打數字、重畫後還在；同一個電流 / 同一個磁場）、Ic(B) 疊圖、(B − B₀)/B_c、同一個範圍、" \
+           "B_c 表（CSV、結果檔）；批次總表（照溫度分開）、B_c 長條圖"
 
 
 def check_snapshot(db_path):
@@ -3539,6 +3586,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     assert "⚠" not in str(app.tree.set(str(_ri.run_id), "mode"))
                 assert "原本寫" in app.run_info_text([_ri.run_id])
                 assert app.fix_desc_dir([_ri.run_id], False) == [_ri.run_id] and app.run_dir_warning(_ri)
+                # 同一個 holder 分段裡寫錯的全部一起改（「✎ 這一段（…）全部改」）
+                _sids, _snm = app.seg_warn_ids(_ri.run_id)
+                assert _ri.run_id in _sids and _snm.startswith("這一段（") and "run " in _snm, (_sids, _snm)
+                _lo, _hi = app.seg_range(_ri.run_id)
+                assert (_lo is None or _lo <= _ri.run_id) and (_hi is None or _ri.run_id <= _hi), (_lo, _hi)
+                assert app.fix_desc_dir(_sids) and not app.seg_warn_ids(_ri.run_id)[0]
             finally:
                 _ri.exp_name = _old_name
                 app._view.pop("desc_fix", None)
@@ -3551,6 +3604,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert M.FIELD_HOLDER == "平行板"
             app.plot()
             _plot_done()
+            _lap("怎麼做（說明）")
+            from . import helptext as Hh
+            _hn = "手動調整磁場中心 B₀"
+            assert Hh.SECTION_HELP.get("對準磁場中心 B₀") == _hn and "X 軸平移" in Hh.howto_text(_hn)
+            for _n, _h in Hh.HOWTO.items():                 # 每一則：有原因、步驟；「→ 前往」的功能、「→ 打開」的動作都存在
+                assert _h["why"] and len(_h["steps"]) >= 2, _n
+                if _h.get("feature"):
+                    assert any(a_.name == _h["feature"] for l_ in app.analyses.values() for a_ in l_), (_n, _h["feature"])
+                if _h.get("action"):
+                    assert _h["action"] in app._guide().action_map(app), (_n, _h["action"])
+            _hc = app.show_howto(_hn)
+            try:
+                _hc.open(("howto", _hn))
+                _txt = " ".join(str(w_.cget("text") or "") for w_ in _hc._labels)
+                assert len(_hc._labels) >= len(Hh.HOWTO[_hn]["steps"]) + 2, len(_hc._labels)
+                assert not _txt.strip() or ("X 軸平移" in _txt and "清掉 X 軸平移" in _txt), _txt[:300]
+                assert any(t_ == ("howto", _hn) for _t, t_, _x in _hc.entries)
+            finally:
+                _hc.win.destroy()
+            assert any(e_[0] == f"❔ 怎麼做：{_hn}" for e_ in app._guide()._entries(app))
             _lap("複製資訊、儀器設定、自動更新間隔")
             from .core import snapshot as SNPt
             # 像 plottr 的 Copy Meta / Show Info：圖右上角「ⓘ」、run 清單右鍵
@@ -3675,6 +3748,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert order_[i0_:i0_ + 5] == b0_keys or set(order_[i0_:i0_ + 6]) >= set(b0_keys), order_
             assert order_.index("vmin") == order_.index("range") + 1 and order_.index("vmax") == order_.index("vmin") + 1, order_
             assert "對準磁場中心 B₀" in app._section_heads and "色階" in app._section_heads, list(app._section_heads)
+            # 使用者 2026-12-16：多一點說明 → 小標題旁的 ❔ 打開「怎麼做」那一則（例如怎麼手動調 B₀）
+            assert {"對準磁場中心 B₀", "色階", "右邊的切線"} <= set(app._section_help), list(app._section_help)
             _h_b0 = next(h for h in app._section_all if h["sec"] == "對準磁場中心 B₀")
             _sh_txt = _h_b0["title"].cget("text")
             assert _sh_txt is None or str(_sh_txt).startswith("▾ 對準磁場中心 B₀"), _sh_txt

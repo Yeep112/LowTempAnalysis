@@ -70,3 +70,5 @@ shift_B0 = true
 # type = "field_dirs"
 # runs = []            # 空的 = 全部有 x / y / z 磁場的 2D run
 # normalize = false    # true：橫軸 (B − B₀)/B_c（各方向自己的臨界場）
+# temperatures = {}    # 名稱讀不到溫度時自己填，例如 {50 = 0.03, 58 = 1.6}；不同溫度各一張子圖
+# 另外存 field_dirs_Bc_bar（每個方向 B_c 的長條圖，橫軸溫度）和 field_dirs_Bc.csv（run、溫度、方向、B₀、B_c）

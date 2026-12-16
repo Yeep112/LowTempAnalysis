@@ -240,7 +240,21 @@ def _entries(app):
     for name, steps in H.FLOWS.items():
         out.append((f"▶ 流程範本：{name}", " → ".join(s[0] for s in steps), name + " 流程 範本 教學 步驟",
                     lambda n=name: FlowGuide(app, n)))
-    acts = {"save": app.save_figure, "export_cfg": app.edit_export, "auto_offset": app.auto_offset,
+    for name, h in H.HOWTO.items():                     # ❔ 怎麼做（v2.62.0）
+        out.append((f"❔ 怎麼做：{name}", h["why"], " ".join([name, h["why"], " ".join(h["steps"]), h.get("keywords", ""),
+                                                           "怎麼做 怎麼 說明 教學 how to"]),
+                    lambda n=name: HelpCenter(app, ("howto", n))))
+    acts = action_map(app)
+    for title, desc, kw, code in H.ACTIONS:
+        if code in acts:
+            out.append((f"⚙ {title}", desc, f"{title} {desc} {kw}", acts[code]))
+    _param_entries(app, out)
+    return out
+
+
+def action_map(app):
+    """ACTIONS 的代碼 → 要做的事（Ctrl+K、說明中心「怎麼做」的「→ 打開」共用）。"""
+    return {"save": app.save_figure, "export_cfg": app.edit_export, "auto_offset": app.auto_offset,
             "end_labels": lambda: (app.endlab_var.set(not app.endlab_var.get()), app._on_end_labels()),
             "stack_dir": lambda: (app.stack_var.set("由高溫往上" if app.stack_var.get() == "由低溫往上" else "由低溫往上"),
                                   app._on_stack_dir()),
@@ -270,9 +284,10 @@ def _entries(app):
             "panels": app.show_all_panels, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
             "pins": app.open_pins, "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app)}
-    for title, desc, kw, code in H.ACTIONS:
-        if code in acts:
-            out.append((f"⚙ {title}", desc, f"{title} {desc} {kw}", acts[code]))
+
+
+def _param_entries(app, out):
+    from .. import helptext as H
     # 參數：找得到「平滑」「門檻」就跳到那個功能（同名的參數合併成一項）
     params = {}
     for cat, lst in app.analyses.items():
@@ -411,6 +426,7 @@ def help_menu(app, widget):
     m = tk.Menu(app.root, tearoff=0, font=T.font(10))
     m.add_command(label="📖 說明中心：所有功能、參數、流程（F1）", command=lambda: HelpCenter(app))
     m.add_command(label="🔍 我想要…（Ctrl+K 搜尋功能與設定）", command=lambda: CommandPalette(app))
+    m.add_command(label="❔ 怎麼做：手動調 B₀、holder、切線、色階…（一步一步）", command=lambda: app.show_howto(None))
     m.add_separator()
     for name in H.FLOWS:
         m.add_command(label=f"▶ 流程範本：{name}", command=lambda n=name: FlowGuide(app, n))
@@ -438,6 +454,7 @@ INTRO = [
         "每個功能的參數區最上面有「怎麼用」說明卡（3 個步驟、示意圖、常見問題）",
         "參數旁邊的 ⓘ：滑鼠移上去看說明；也可以勾「參數說明直接寫在每個參數下面」",
         "流程範本：一步一步帶著做（例如 Ic vs T 完整流程、2 點 FET 與接觸電阻）",
+        "❔ 怎麼做：常見操作一步一步（手動調 B₀、設定 holder、切線、色階…）；參數區小標題旁的 ❔ 直接打開那一則",
         "出錯時圖上方會出現解法按鈕（例如參數格式不對 → 一鍵恢復預設值）",
         "變灰的選項：目前的設定用不到（例如沒勾「顯示切線面板」時，切線相關的選項），後面會寫要先做什麼",
         "勾選框、下拉選單一改就馬上重畫；打字的欄位停手 0.7 秒才重畫",
@@ -535,6 +552,10 @@ class HelpCenter:
         from .. import helptext as H
         app = self.app
         out = [("📌 開始之前：怎麼用這個軟體", ("intro", None), "開始 入門 快捷鍵 步驟 卡 慢 舊電腦")]
+        out.append(("— ❔ 怎麼做（常見操作一步一步）—", None, ""))
+        for name, h in H.HOWTO.items():
+            out.append((f"❔ {name}", ("howto", name), " ".join([name, h["why"], " ".join(h["steps"]),
+                                                               " ".join(h.get("tips", [])), h.get("keywords", "")])))
         out.append(("— 流程範本（一步一步帶著做）—", None, ""))
         for name, steps in H.FLOWS.items():
             out.append((f"▶ {name}", ("flow", name), name + " " + " ".join(f"{a} {b}" for a, b, _ in steps)))
@@ -646,6 +667,33 @@ class HelpCenter:
             self._head(title)
             for t in lines:
                 self._lab("• " + t, padx=(6, 0))
+
+    def _page_howto(self, name):
+        from .. import helptext as H
+        h = H.HOWTO[name]
+        self._lab(f"❔ 怎麼做：{name}", fg=self.acc["text"], font=T.font(14, "bold"), pady=(0, 4))
+        self._lab(h["why"], fg=T.MUTED)
+        self._head("步驟")
+        for k, st in enumerate(h["steps"]):
+            self._lab(f"{k + 1}. {st}", padx=(6, 0), pady=(0, 3))
+        if h.get("tips"):
+            self._head("小提示")
+            for t in h["tips"]:
+                self._lab("• " + t, padx=(6, 0))
+        bar = tk.Frame(self._pf, bg=T.CARD)
+        bar.pack(anchor="w", pady=(12, 2))
+        if h.get("feature") and any(a.name == h["feature"] for lst in self.app.analyses.values() for a in lst):
+            ttk.Button(bar, text="→ 前往這個功能", style="Accent.TButton",
+                       command=lambda: (goto_feature(self.app, h["feature"]), self.win.lift())).pack(side="left")
+        act = action_map(self.app).get(h.get("action") or "")
+        if act is not None:
+            ttk.Button(bar, text="→ 打開", style="Accent.TButton", command=act).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="📋 複製這段說明", style="Ghost.TButton",
+                   command=lambda: self.app.copy_text(H.howto_text(name), "已複製這段說明")).pack(side="left", padx=(6, 0))
+        others = [n for n in H.HOWTO if n != name]
+        self._head("其他「怎麼做」")
+        for n in others:
+            self._link(f"❔ {n}", lambda n=n: self.open(("howto", n)))
 
     def _page_flow(self, name):
         from .. import helptext as H

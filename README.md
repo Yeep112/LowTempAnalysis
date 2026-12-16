@@ -73,6 +73,7 @@ LowTempAnalysis\
 ## 不知道怎麼用？
 
 - **F1 說明中心**：所有功能的用途、步驟、示意圖、常見問題、每個參數的意思，左邊可以搜尋，右邊用滾輪捲動。
+- **❔ 怎麼做**（說明中心、📘 說明選單、Ctrl+K）：常見操作一步一步，例如手動調整磁場中心 B₀、設定樣品 holder、描述寫錯方向、切線一格一格移、調色階、批次方向總表；參數區小標題（例如「▪ 對準磁場中心 B₀」）旁的 ❔ 直接打開那一則。
 - 功能名稱會依「① 量測方式」改寫：4 點（給 I 量 V）→ dV/dI、d²V/dI²；2 點（給 V 量 I）→ dI/dV、d²I/dV²；
   掃閘極 → dI/dV_g、d²I/dV_g²。
 
@@ -408,7 +409,7 @@ edges = [[1.6, -870, 950], [2.8, -666, 718]]   # 依溫度內插
 `I_range_uA = [-100, 100]`（不寫 = 全部點）
 
 **`field_map`**：V(B, I) 色圖（notebook 第 23–25 格）
-`holder`（"平行板" / "垂直板" / "不分方向"；不寫 = 用介面在這個資料庫選的，沒選過當平行板）、`dir_in_name`（true：檔名帶方向，例如 `field_map_run58_Bpar_z`、`_Bperp`；false 照以前的檔名）、（`field_dirs`：每個方向各一張的總表，B⊥、B∥ 的 Ic(B) 疊在同一張、存成一個檔；`runs` 不寫 = 全部有 x / y / z 磁場的 2D run，`normalize = true` 橫軸 (B − B₀)/B_c）、`shift_B0`（false）、`B0_threshold_mV`（0.5）、`B0_search_mT`（例如 `[2, 6]`）、`cmap`（"magma"）、`vmin`／`vmax`、`field_index_range`、`field_label`、`small_cross_pct`（見下面）
+`holder`（"平行板" / "垂直板" / "不分方向"；不寫 = 用介面在這個資料庫選的，沒選過當平行板）、`dir_in_name`（true：檔名帶方向，例如 `field_map_run58_Bpar_z`、`_Bperp`；false 照以前的檔名）、（`field_dirs`：每個方向各一張的總表，B⊥、B∥ 的 Ic(B) 疊在同一張、存成一個檔，不同溫度各一張子圖；另存 `field_dirs_Bc_bar`（B_c 長條圖）和 `field_dirs_Bc.csv`；`runs` 不寫 = 全部有 x / y / z 磁場的 2D run，`normalize = true` 橫軸 (B − B₀)/B_c）、`shift_B0`（false）、`B0_threshold_mV`（0.5）、`B0_search_mT`（例如 `[2, 6]`）、`cmap`（"magma"）、`vmin`／`vmax`、`field_index_range`、`field_label`、`small_cross_pct`（見下面）
 
 **`field_dvdi_map`**：dV/dI(B, I) 色圖（notebook 第 28 格）
 `cmap`（"hot"）、`vmin`（0）、`vmax`（1）、`shift_B0`（false）

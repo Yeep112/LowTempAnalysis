@@ -131,6 +131,7 @@ class Result:
     cards: list = field(default_factory=list)   # 圖上方的結果卡：[(名稱, 數值文字), …]，點一下複製
     actions: list = field(default_factory=list)  # 圖上方的一鍵按鈕：[(按鈕文字, fn(app))]，例如把擬合結果填進設定
     section_status: dict = field(default_factory=dict)  # 參數區小標題右邊的狀態：{區名: 文字}，例如 B₀ 自動 / 手動 / 只掃一邊
+    file_cards: list = field(default_factory=list)  # 只存進結果檔（.mtres.json 的 results.cards）、不顯示在圖上方的數值：[(名稱, 文字), …]
 
 
 @dataclass
