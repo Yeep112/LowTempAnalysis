@@ -5,10 +5,45 @@ X 標籤打到一半變成 `V$_\\mathrm BG}$`，matplotlib 看不懂，之後這
   plain(文字)     看不懂的 → 當一般文字顯示（$ 前面加 \\，原樣印出來）
   sanitize(fig)   整張圖所有文字（標題、軸標籤、圖例、色條、註解…）看不懂的換成一般文字；回傳換掉的原文
   HINT            給使用者看的一句話：怎麼改
+  harden_parser() matplotlib 的數學式解析器一次只讓一個執行緒用、看不懂之後把快取清掉（v2.62.0）
 """
 from __future__ import annotations
 
+import threading
+
 _cache = {}
+_LOCK = threading.RLock()
+
+
+def harden_parser():
+    """matplotlib 的數學式解析器（pyparsing，packrat 快取）是共用的、不能同時兩個執行緒用；舊版（3.5，量測電腦）
+    看不懂一個式子之後快取沒有清，之後看得懂的式子也可能「看不懂」（2026-12-16 雲端 Windows 3.9：
+    dV/dV_{\mathrm{TG}} 突然畫不出來）。包一層：同一時間只有一個在解析；失敗時清掉快取再丟出錯誤。可以重複呼叫。"""
+    try:
+        from matplotlib import _mathtext
+        P = _mathtext.Parser
+    except Exception:
+        return False
+    if getattr(P.parse, "_lta_safe", False):
+        return True
+    orig = P.parse
+
+    def parse(self, *a, **k):
+        with _LOCK:
+            try:
+                return orig(self, *a, **k)
+            except Exception:
+                for fn in ("reset_cache", "resetCache"):
+                    try:
+                        getattr(self._expression, fn)()
+                        break
+                    except Exception:
+                        continue
+                raise
+    parse._lta_safe = True
+    parse.__doc__ = orig.__doc__
+    P.parse = parse
+    return True
 HINT = "數學式要寫在一對 $…$ 裡，{ } 要成對，例如 V$_\\mathrm{BG}$ (V)；不要數學式就把 $ 拿掉"
 
 
@@ -18,6 +53,7 @@ def ok(text):
         return True
     if s in _cache:
         return _cache[s]
+    harden_parser()
     try:
         from matplotlib import cbook
         if not cbook.is_math_text(s):                   # $ 是單數（例如「$5」）：matplotlib 本來就當一般文字

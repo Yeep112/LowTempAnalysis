@@ -47,6 +47,11 @@
   參數區小標題右邊的 ❔（`app._section_help`，進參數區快取）→ `app.show_howto(名稱)`。
 - 測試：`check_field_dirs` 加 ◀ ▶、打數字、重畫後記住、同一個磁場的切線、CSV 表、file_cards、複製表、批次兩個溫度和 B_c 長條圖 / CSV；
   GUI：小標題的 ❔、seg_warn_ids、說明中心「怎麼做」那一頁、每則的功能 / 動作存在、Ctrl+K 找得到。
+- 雲端 Windows 3.9（matplotlib 3.5）第一次推第二批時沒過：「閘極微分」的 `dV/dV_{\mathrm{TG}}`、`V$_\mathrm{TG}$ (V)` 突然「看不懂」
+  （同一份程式第一批時過了 → 偶發）。原因：matplotlib 的數學式解析器（pyparsing packrat 快取）是共用的，不能兩個執行緒同時用，
+  舊版看不懂一個式子之後快取也沒清。修法：`mathsafe.harden_parser()` 包住 `_mathtext.Parser.parse`（RLock、失敗時清快取），
+  `mathsafe.ok` 和 `app._guard_mathtext` 都會呼叫；`check_mathsafe` 加 4 個執行緒同時解析（夾著看不懂的）、之後畫有下標的標籤。
+  量測電腦也會遇到（量測中自動更新在背景算、畫面在畫），所以是真的修，不是只讓測試過。
 
 ## v2.61.0（2026-12-16）— holder 分段、方向篩選、描述提醒、方向並排、批次檔名帶方向｜狀態：已推 pending
 

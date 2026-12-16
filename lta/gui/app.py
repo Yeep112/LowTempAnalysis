@@ -1230,6 +1230,7 @@ class App:
     def _guard_mathtext(self, fig):
         """數學式（$...$）寫錯的標籤、標題、圖例：先當一般文字顯示，狀態列說哪裡要改（不再整張圖畫不出來）。"""
         from ..core import mathsafe as MS
+        MS.harden_parser()                       # 解析器一次一個執行緒、看不懂之後清快取（舊 matplotlib 會連帶壞掉）
         n_fix = MS.fix_glyphs(fig)               # 舊 matplotlib（量測電腦）：−、₀ 這些字型裡沒有的字換成畫得出來的寫法
         bad = MS.sanitize(fig)
         msg = kind = None

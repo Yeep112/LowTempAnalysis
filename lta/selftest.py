@@ -2351,6 +2351,37 @@ def check_mathsafe():
     assert ax.get_xlabel() == MS.plain(bad) and "\\$" in ax.get_xlabel()
     assert ax.get_legend().get_texts()[0].get_text() == "$dV/dI$", "看得懂的不動"
     assert MS.sanitize(fig) == [], "換過的不會再換"
+    # 看不懂一個式子之後，看得懂的（有下標）還是看得懂、畫得出來；好幾個執行緒同時解析也不會互相弄壞
+    # （2026-12-16 雲端 Windows 3.9 / matplotlib 3.5：dV/dV_{\mathrm{TG}} 突然「看不懂」）
+    assert MS.harden_parser() and MS.harden_parser()
+    from matplotlib.mathtext import MathTextParser
+    errs = []
+
+    def _worker(k):
+        for j in range(25):
+            for t_ in ("$dV/dV_{\\mathrm{TG%d}}$" % (k * 100 + j), "V$_\\mathrm{B%d}$ (V)" % j):
+                try:
+                    MathTextParser("path").parse(t_, dpi=72)
+                except Exception as e_:
+                    errs.append((t_, str(e_)[:80]))
+            try:
+                MathTextParser("path").parse("V$_\\mathrm B%d}$ (V)" % j, dpi=72)     # 看不懂的：要失敗
+                errs.append(("bad parsed", j))
+            except Exception:
+                pass
+    import threading as _th
+    ths = [_th.Thread(target=_worker, args=(k,)) for k in range(4)]
+    for t_ in ths:
+        t_.start()
+    for t_ in ths:
+        t_.join()
+    assert not errs, errs[:3]
+    fig3 = Figure()
+    ax3 = fig3.add_subplot(111)
+    ax3.set_xlabel("V$_\\mathrm{TG}$ (V)")
+    ax3.set_ylabel("$dV/dV_{\\mathrm{TG}}$")
+    assert not MS.ok("V$_\\mathrm TG}$ (V)") and MS.sanitize(fig3) == []
+    FigureCanvasAgg(fig3).draw()
     # 舊 matplotlib（3.5，量測電腦）不會借字型：−、₀ 變方框 → 數學式外面換成 -、$_{0}$（數學式裡面不動）
     assert MS.safe_glyphs("B⊥ − B₀ (μT)") == "B⊥ - B$_{0}$ (μT)"
     assert MS.safe_glyphs("$B_0$ − B₁₂") == "$B_0$ - B$_{12}$" and MS.safe_glyphs("I (µA)") == "I (µA)"
