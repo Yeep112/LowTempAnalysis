@@ -89,6 +89,8 @@
 - 合併功能（卡片）：`lta/core/flow.py` 的 `MERGES` / `merge_map` / `merge_of`；`widgets.FeatureList._make_merged_card`（選項 chips、`members`、`active`），
   `cards` 每個成員都指到同一張卡片；`select` / `set_enabled` 照唯一的卡片走。底下的功能沒改（設定、結果檔、批次、MCP 不用對應）。
 - ACTIONS 多：presets、param_filter、intro、找不到的字（map）。selftest：GUI 段加上面每一項；`check_where` 加 MERGES 檢查。
+- 雲端（92e38de）：Windows 3.9 那台 Tk 一直報「bad window path name …!flow.!frame」：步驟列重建時把 Flow 的群組元件刪掉，
+  Flow 還記著舊的群組去排 → `Flow.clear()`，`reflow` 也跳過已經不在的群組；同一台「待同步清單」背景送完等太久（被那些錯誤拖慢）→ 等到 6 秒。
 
 ## v2.66.0（2026-12-16）— FFT 只看一段 / 自動分段、另外設的預覽（並排）、色塊換量 / 點格子、排除的點存檔（讀回先確認）、批次 HTML 總表｜狀態：已推 pending
 

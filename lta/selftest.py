@@ -5304,7 +5304,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 qd.tree.selection_set(qd.tree.get_children()[0])
                 root.update()
                 picked = qd.send_selected()
-                for _ in range(100):
+                for _ in range(300):                                     # 背景送：慢的雲端機器最多等 6 秒
                     root.update()
                     time.sleep(0.02)
                     if len(qd.tree.get_children()) == 1 and "已補傳" in app.status_var.get():   # 背景送完、回到主執行緒

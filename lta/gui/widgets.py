@@ -953,11 +953,30 @@ class Flow(tk.Frame):
         g.bind("<Configure>", lambda e: self.after_idle(self.reflow), add="+")
         return g
 
+    def clear(self):
+        """拿掉全部的群組（重建內容用；v2.68.0）。"""
+        for g, _r in self.groups:
+            try:
+                g.destroy()
+            except tk.TclError:
+                pass
+        self.groups = []
+        self._last = None
+
     def reflow(self, event=None):
         try:
             width = int(self.winfo_width())
         except (tk.TclError, TypeError, ValueError):
             return
+        alive = []
+        for g, r in self.groups:                       # 被拿掉的群組（元件已經不在）不排
+            try:
+                gone = g.winfo_exists() in (0, False)
+            except tk.TclError:
+                gone = True
+            if not gone:
+                alive.append((g, r))
+        self.groups = alive
         if width <= 1:
             width = int(self.winfo_reqwidth() or 600) if isinstance(self.winfo_reqwidth(), int) else 600
         sizes = []

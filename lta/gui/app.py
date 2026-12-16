@@ -6416,8 +6416,7 @@ class App:
     def _build_step_bar(self, a):
         steps = self._steps_of(a)
         try:
-            for w in self._step_bar.winfo_children():
-                w.destroy()
+            self._step_bar.clear()
         except tk.TclError:
             return
         self._step_btns = []
