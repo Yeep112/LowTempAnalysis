@@ -90,3 +90,6 @@ shift_B0 = true
 # exclude = []         # 排除的點，例如 ["58+120", "58-3"]（run+列 = I>0、run-列 = I<0）
 # order = "gate"       # list（照 runs）/ gate（照 V_BG、再照 V_TG）/ tg / ic
 # fft = true           # 振盪的週期 ΔB、有效面積 → ic_edges_fft.csv、ΔB 對 V_TG 的圖
+# fft_lo_mT = -0.3     # FFT 只用這段磁場（不寫 = 全部）
+# fft_hi_mT = 0.3
+# html = true          # 多存 ic_edges_summary.html：一頁裡有疊圖、ΔB、每一筆的表和描邊圖（可以直接寄）

@@ -10273,9 +10273,10 @@ class App:
         self._fold_lab = fold
         self._relayout_head()
 
-    def ask_fields(self, title, fields, on_ok, note=""):
+    def ask_fields(self, title, fields, on_ok, note="", preview=None):
         """小視窗：幾個欄位（[(key, 名稱, 目前的值, 選項 list 或 None, 提示)]），按「好」→ on_ok({key: 文字})。
-        不擋住主視窗（回傳視窗；測試用 win._vars、win._ok()）。"""
+        preview(fig, {key: 文字}) → 視窗裡多一張圖和「👁 預覽」（v2.65.0：先看新設定的結果，滿意再按「好」）。
+        不擋住主視窗（回傳視窗；測試用 win._vars、win._ok()、win._preview()、win._fig）。"""
         win = tk.Toplevel(self.root)
         win.title(title)
         win.configure(bg=T.CARD)
@@ -10311,10 +10312,90 @@ class App:
             on_ok(vals)
         win._ok = ok
         bar = tk.Frame(win, bg=T.CARD)
-        bar.pack(fill="x", padx=12, pady=(6, 10))
+        win._fig = None
+        if preview is not None:
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+            fig = Figure(figsize=(6.2, 3.6), dpi=80)
+            cv = FigureCanvasTkAgg(fig, master=win)
+            win._fig, win._canvas = fig, cv
+
+            def show():
+                fig.clear()
+                try:
+                    preview(fig, {k: v.get() for k, v in win._vars.items()})
+                except Exception as e:                      # 填錯的數字：圖上說，不跳錯誤
+                    fig.clear()
+                    fig.text(0.5, 0.5, f"預覽不了：{e}", ha="center", va="center", fontsize=9, wrap=True)
+                try:
+                    cv.draw_idle()
+                except Exception:
+                    pass
+                return fig
+            win._preview = show
+            bar.pack(fill="x", padx=12, pady=(6, 4))
+            cv.get_tk_widget().pack(fill="both", expand=True, padx=12, pady=(0, 10))
+            b_ = ttk.Button(bar, text="👁 預覽", style="Ghost.TButton", command=show)
+            b_.pack(side="left")
+            Tooltip(b_, "用上面的設定先描一次給你看（實線 = 新設定，虛線 = 現在的），還沒有存")
+            show()
+        else:
+            bar.pack(fill="x", padx=12, pady=(6, 10))
         ttk.Button(bar, text="好", style="Accent.TButton", command=ok).pack(side="right")
         ttk.Button(bar, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="right", padx=6)
         return win
+
+    def export_edge_settings(self, path=None):
+        """干涉圖案：排除的點、每一筆另外設 → 一個小檔（.json，每一筆記 GUID），換電腦或重新分析時讀回來，不用重點。"""
+        from ..analysis2d import ic_edges as E
+        if not self.db:
+            return None
+        exc, per = self.current_param("edge_exclude") or "", self.current_param("edge_per_run") or ""
+        if not str(exc).strip() and not str(per).strip():
+            self.status("還沒有排除的點、也沒有哪一筆另外設，不用存", "info")
+            return None
+        if path is None:
+            stem = os.path.splitext(os.path.basename(self.db.path))[0]
+            path = filedialog.asksaveasfilename(title="存排除的點和每一筆另外設", initialdir=self._out_dir(),
+                                                initialfile=f"{stem}_描邊設定.json", defaultextension=".json",
+                                                filetypes=[("描邊設定", "*.json")])
+            if not path:
+                return None
+        data = E.edges_to_json(exc, per, {r.run_id: r.guid for r in self.db.runs()}, self.db.path)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        n = sum(len(r["exclude"]) for r in data["runs"].values())
+        self.status(f"已存：{len(data['runs'])} 筆、排除 {n} 個點 → {os.path.basename(path)}", "ok")
+        return path
+
+    def import_edge_settings(self, path=None, replace=False):
+        """讀回 export_edge_settings 存的檔：照 GUID 對到這個資料庫的 run（對不上再照 run 編號），和現在的合在一起
+        （replace=True：整個換掉）。"""
+        from ..analysis2d import ic_edges as E
+        if not self.db:
+            return None
+        if path is None:
+            path = filedialog.askopenfilename(title="讀回排除的點和每一筆另外設", initialdir=self._out_dir(),
+                                              filetypes=[("描邊設定", "*.json"), ("全部", "*.*")])
+            if not path:
+                return None
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            runs = self.db.runs()
+            exc, per, notes = E.edges_from_json(data, {r.guid: r.run_id for r in runs if r.guid},
+                                                {r.run_id for r in runs})
+        except (OSError, ValueError) as e:
+            self.status(f"讀不了 {os.path.basename(path)}：{e}", "warn")
+            return None
+        if not replace:
+            exc = E.merge_exclude(self.current_param("edge_exclude") or "", exc)
+            d = E.parse_per_run(self.current_param("edge_per_run") or "")
+            d.update(E.parse_per_run(per))
+            per = E.format_per_run(d)
+        self.set_params({"edge_exclude": exc, "edge_per_run": per},
+                        f"讀回 {os.path.basename(path)}" + ("；" + "；".join(notes[:3]) if notes else "") + "（Ctrl+Z 復原）")
+        return exc, per, notes
 
     def show_howto(self, name=None):
         """❔ 怎麼做：打開說明中心的那一則（name = None → 跟目前的功能最有關的那一則，沒有就第一則）。"""

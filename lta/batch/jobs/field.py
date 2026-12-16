@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib import colormaps
@@ -468,7 +470,8 @@ def ic_edges(ctx, job):
     despike（3）、smooth（0）、env_mT（包絡寬度，不寫 = 掃描範圍的 1/8）、env（"gauss" 高斯平滑 / "minima" 通過 lobe 谷底的連線）、
     exclude（["58+120", "58-3"]：排除的點，和介面「排除的點」同樣的寫法）、per_run（某幾筆另外設：
     "61: smooth=5, min_step=0.25" 或 {61 = {smooth = 5}}）、env 也可以 "fraunhofer"（|sinc| 擬合當包絡）、order（"list" / "gate" 照 V_BG 再 V_TG / "tg" / "ic"）、
-    fft（true：振盪做 FFT，存 ic_edges_fft.csv 和 ΔB 對閘極的圖）、side（"pos" / "neg" / "both"）、
+    fft（true：振盪做 FFT，存 ic_edges_fft.csv 和 ΔB 對閘極的圖）、fft_lo_mT / fft_hi_mT（FFT 只用這段磁場）、
+    html（true，預設：多存 ic_edges_summary.html，一頁裡有疊圖、ΔB、每一筆的表和描邊圖）、side（"pos" / "neg" / "both"）、
     what（"ic" / "osc" / "ratio"）、offset_nA（每筆間距，0 = 自動）、label（"{vg}" / "{gate}" / "#{run}"）、maps（true：每筆存描邊圖）。"""
     from ...core import measurement as M
     from ...analysis2d import ic_edges as E
@@ -524,7 +527,9 @@ def ic_edges(ctx, job):
                       + [note(fc, wc)]
                       for b, a, e, fa, wa, c, f, fc, wc in zip(Bm, tr["p"], ep, tr["fp"], tr["wp"], tr["n"], en, tr["fn"],
                                                                tr["wn"])])
-        if job.get("maps"):
+        want_html = job.get("html", True)
+        png = ""
+        if job.get("maps") or want_html:
             fig, ax = plt.subplots(figsize=(7, 5.5), constrained_layout=True)
             Rm = np.gradient(V, axis=1) / np.gradient(I, axis=1)
             ax.pcolormesh(Bm, I[0] / 1e-9, Rm.T, cmap=job.get("cmap", "hot"), shading="auto", rasterized=True)
@@ -534,10 +539,16 @@ def ic_edges(ctx, job):
             ax.set_xlabel("B (mT)", fontsize=14)
             ax.set_ylabel("I (nA)", fontsize=14)
             ax.set_title(f"run {rid}  {lab}", fontsize=12)
-            ctx.save(fig, f"ic_edges_run{rid}", subdir="individual")
+            png = _png64(fig) if want_html else ""
+            if job.get("maps"):
+                ctx.save(fig, f"ic_edges_run{rid}", subdir="individual")
+            else:
+                plt.close(fig)
         ctx.log(f"run {rid}（{lab}）：I>0 {E.flags_text(tr['fp'])}；I<0 {E.flags_text(tr['fn'])}")
         bg, tg = E.gate_values(name)
-        out.append(dict(rid=rid, lab=lab, B=Bm, p=tr["p"], n=tr["n"], ep=ep, en=en, bg=bg, tg=tg))
+        out.append(dict(rid=rid, lab=lab, B=Bm, p=tr["p"], n=tr["n"], ep=ep, en=en, bg=bg, tg=tg, png=png,
+                        n_exc=int((tr["fp"] == 4).sum() + (tr["fn"] == 4).sum()),
+                        n_weak=int(tr["wp"].sum() + tr["wn"].sum()), own=own.get(rid, {}), name=name))
     if not out:
         raise ValueError("沒有磁場的 2D 量測（runs 寫要比較的那幾筆）")
     od = str(job.get("order", "list")).lower()
@@ -547,11 +558,15 @@ def ic_edges(ctx, job):
                                 if od in ("gate", "bg") else
                                 (d["tg"] if d["tg"] is not None else big, d["bg"] if d["bg"] is not None else big)
                                 if od == "tg" else (float(np.nanmax(np.abs(d["p"]))) if np.isfinite(d["p"]).any() else big, 0)))
+    for d in out:                                                       # 振盪的週期（總表、FFT 都用）
+        d["q"] = E.osc_period(d["B"], np.abs(d["p"]) - np.abs(d["ep"]),
+                              float(job["fft_lo_mT"]) if job.get("fft_lo_mT") not in (None, "") else None,
+                              float(job["fft_hi_mT"]) if job.get("fft_hi_mT") not in (None, "") else None)
+    fft_png = ""
     if job.get("fft"):                                                  # 振盪的週期 → ΔB 對閘極
         rows_f = []
         for d in out:
-            q = E.osc_period(d["B"], np.abs(d["p"]) - np.abs(d["ep"]))
-            d["q"] = q
+            q = d["q"]
             if q:
                 rows_f.append([d["rid"], d["lab"], "" if d["bg"] is None else d["bg"], "" if d["tg"] is None else d["tg"],
                                f"{q['dB']:.6g}", f"{q['d_dB']:.3g}", f"{E.PHI0 / (q['dB'] * 1e-3) * 1e12:.6g}"])
@@ -572,6 +587,7 @@ def ic_edges(ctx, job):
                 axq.set_xticks(range(len(okq)))
                 axq.set_xticklabels([d["lab"] for d in okq], rotation=45, ha="right")
             axq.set_ylabel("ΔB (mT)", fontsize=14)
+            fft_png = _png64(figq) if job.get("html", True) else ""
             ctx.save(figq, "ic_edges_fft_dB")
     curves = []
     for d in out:
@@ -603,4 +619,73 @@ def ic_edges(ctx, job):
     ax.set_xlabel("B (mT)", fontsize=14)
     ax.set_ylabel({"osc": "Ic − envelope + shift (nA)", "ratio": "Ic / envelope + shift"}.get(what, "Ic + shift (nA)"),
                   fontsize=14)
+    ov_png = _png64(fig) if job.get("html", True) else ""
     ctx.save(fig, "ic_edges_overlay" + {"osc": "_osc", "ratio": "_ratio"}.get(what, ""))
+    if job.get("html", True):                                           # 一頁的總表（給老師、同學看）
+        path = os.path.join(ctx.out, "ic_edges_summary.html")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(_edges_html(ctx, job, out, ov_png, fft_png, method))
+        ctx.files.append(path)
+        ctx.log(f"總表：{os.path.basename(path)}（用瀏覽器打開；圖都在檔案裡，可以直接寄）")
+
+
+def _png64(fig, dpi=90):
+    """圖 → base64 的 PNG（HTML 總表直接放在檔案裡，不用另外帶圖檔）。"""
+    import base64
+    import io
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", dpi=dpi, bbox_inches="tight")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _edges_html(ctx, job, out, ov_png, fft_png, method):
+    """ic_edges 的 HTML 總表：設定、疊圖、ΔB 對閘極、每一筆的表（ΔB、A_eff、Ic 最大值、排除幾個點、另外設），每一筆的描邊圖。"""
+    import html as H
+    import time as _t
+    from ...analysis2d import ic_edges as E
+    esc = H.escape
+
+    def img(b64, w="100%"):
+        return f'<img src="data:image/png;base64,{b64}" style="max-width:{w}">' if b64 else ""
+    rows = []
+    for d in out:
+        q = d.get("q")
+        ipm = np.nanmax(np.abs(d["p"])) if np.isfinite(d["p"]).any() else np.nan
+        inm = np.nanmax(np.abs(d["n"])) if np.isfinite(d["n"]).any() else np.nan
+        own = E.format_per_run({d["rid"]: d["own"]}).split(": ", 1)[-1] if d["own"] else ""
+        cells = [d["rid"], d["lab"], "" if d["bg"] is None else f"{d['bg']:g}", "" if d["tg"] is None else f"{d['tg']:g}",
+                 f"{q['dB'] * 1e3:.4g} ± {q['d_dB'] * 1e3:.2g}" if q else "—",
+                 f"{E.PHI0 / (q['dB'] * 1e-3) * 1e12:.4g}" if q else "—",
+                 f"{ipm / 1e-9:.4g}" if np.isfinite(ipm) else "—", f"{inm / 1e-9:.4g}" if np.isfinite(inm) else "—",
+                 d["n_exc"], d["n_weak"], own]
+        rows.append("<tr>" + "".join(f"<td>{esc(str(c))}</td>" for c in cells) + "</tr>")
+    head = ["run", "設定", "V_BG (V)", "V_TG (V)", "ΔB (μT)", "A_eff (μm²)", "Ic+ 最大 (nA)", "|Ic−| 最大 (nA)",
+            "排除的點", "邊界不明顯的點", "另外設"]
+    cards = "".join(f'<div class="card"><h3>run {d["rid"]}　{esc(d["lab"])}</h3><p class="muted">{esc(d["name"])}</p>'
+                    f'{img(d.get("png"))}<p>排除 {d["n_exc"]} 個點、邊界不明顯 {d["n_weak"]} 個'
+                    + (f"、另外設：{esc(E.format_per_run({d['rid']: d['own']}).split(': ', 1)[-1])}" if d["own"] else "")
+                    + "</p></div>" for d in out)
+    sets = (f"描邊：{esc(method)}；超導才描 {job.get('min_step', 0.15)}；往兩邊追 {job.get('track', 8)}；"
+            f"去尖刺 {job.get('despike', 3)}；平滑 {job.get('smooth', 0)}；包絡 {esc(str(job.get('env', 'gauss')))}")
+    db = os.path.basename(getattr(ctx.db, "path", "") or "")
+    return f"""<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><title>干涉圖案總表 {esc(db)}</title>
+<style>
+body{{font-family:"Microsoft JhengHei","Noto Sans TC",sans-serif;margin:24px;color:#1f2937;background:#f8fafc}}
+h1{{font-size:22px;margin:0 0 4px}} h2{{font-size:17px;margin:28px 0 8px}} h3{{font-size:14px;margin:0 0 4px}}
+.muted{{color:#6b7280;font-size:12px;margin:2px 0 8px}}
+table{{border-collapse:collapse;background:#fff;font-size:13px}} td,th{{border:1px solid #e5e7eb;padding:4px 8px;text-align:right}}
+th{{background:#f1f5f9}} td:nth-child(2){{text-align:left}}
+.grid{{display:flex;flex-wrap:wrap;gap:16px}} .card{{background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:12px;width:460px}}
+.figs{{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}} .figs img{{background:#fff;border:1px solid #e5e7eb}}
+</style></head><body>
+<h1>干涉圖案總表</h1>
+<p class="muted">資料庫 {esc(db)}　·　{len(out)} 筆　·　{_t.strftime('%Y-%m-%d %H:%M')}　·　LowTempAnalysis 批次 ic_edges</p>
+<p class="muted">{sets}</p>
+<h2>疊圖、週期</h2><div class="figs">{img(ov_png, "560px")}{img(fft_png, "460px")}</div>
+<h2>每一筆</h2>
+<table><tr>{"".join(f"<th>{esc(h)}</th>" for h in head)}</tr>{"".join(rows)}</table>
+<p class="muted">ΔB：振盪（|Ic| − 包絡）的 FFT 週期，A_eff = Φ₀/ΔB；排除的點、另外設照設定檔的 exclude、per_run。</p>
+<h2>每一筆的描邊</h2><div class="grid">{cards}</div>
+</body></html>
+"""

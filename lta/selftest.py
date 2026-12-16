@@ -3236,14 +3236,46 @@ def check_ic_edges(db_path):
             self.cur.update(d)
             self.msgs.append(msg)
 
-        def ask_fields(self, title, fields, ok, note=""):
+        def ask_fields(self, title, fields, ok, note="", preview=None):
             vals = {f[0]: str(f[2]) for f in fields}
             vals["edge_smooth"] = "5"
+            self.preview = preview
             ok(vals)
             return title
     fa = _FA({"edge_per_run": "61: track=12"})
-    E.edit_run_override(fa, 60, dict(defaults_for(a_e), edge_per_run="61: track=12"))
+    E.edit_run_override(fa, 60, dict(defaults_for(a_e), edge_per_run="61: track=12"), its[0])
     assert E.parse_per_run(fa.cur["edge_per_run"]) == {60: {"edge_smooth": 5}, 61: {"edge_track": 12}}, fa.cur
+    # 預覽：視窗裡用新設定描一次（實線），和現在的（白色虛線）比；填錯的數字 → 錯誤（視窗裡寫出來）
+    figp = Figure()
+    vals_p = {k: str(v) for k, v in E.run_params(dict(defaults_for(a_e)), 60).items() if k in E.EDGE_KEYS}
+    vals_p["edge_smooth"] = "3"
+    assert E.preview_edges(figp, its[0], dict(defaults_for(a_e)), vals_p) > 100
+    assert "預覽 run 60" in figp.axes[0].get_title() and len(figp.axes[0].lines) >= 6, figp.axes[0].get_title()
+    assert fa.preview is not None
+    try:
+        E.preview_edges(Figure(), its[0], dict(defaults_for(a_e)), dict(vals_p, edge_track="亂打"))
+        raise AssertionError("填錯的數字應該要說")
+    except ValueError as e_:
+        assert "不是數字" in str(e_)
+    # 排除的點、每一筆另外設 → 小檔 → 讀回（照 GUID 對到另一個資料庫的 run 編號）
+    dj = E.edges_to_json("60+3, 60-4, 61+7", "60: smooth=5", {60: "g-60", 61: "g-61"}, "/x/a.db")
+    assert dj["format"] == E.EDGES_FORMAT and dj["runs"]["60"]["exclude"] == ["+3", "-4"] and \
+        dj["runs"]["60"]["settings"] == {"smooth": 5} and dj["db"] == "a.db", dj
+    import json as _js
+    dj = _js.loads(_js.dumps(dj))
+    exc_j, per_j, notes_j = E.edges_from_json(dj, {"g-60": 160}, {160, 61})
+    assert exc_j == "160+3, 160-4, 61+7" and E.parse_per_run(per_j) == {160: {"edge_smooth": 5}}, (exc_j, per_j)
+    assert any("run 160" in n_ for n_ in notes_j), notes_j
+    assert E.edges_from_json(dj, {}, {1, 2})[0] == "" and E.merge_exclude("1+2, 1+3", "1+3,2-4") == "1+2, 1+3, 2-4"
+    try:
+        E.edges_from_json({"format": "x"}, {})
+        raise AssertionError("格式不對應該要說")
+    except ValueError:
+        pass
+    # FFT 只用一段磁場（Shift + 拖曳）：色圖上標出來、文字和全部的比
+    res_r = E.ic_edges(Figure(), its[:1], dict(defaults_for(a_e), fft_lo="-400", fft_hi="0", right=E.RIGHTS[3]))
+    assert res_r.span and res_r.span["lo"] == "fft_lo" and "只用 -400.0 ~ 0.0" in res_r.text and "全部的磁場" in res_r.text, \
+        res_r.text
     acts["↺ run 60 用回共用的描邊設定"](fa)
     assert E.parse_per_run(fa.cur["edge_per_run"]) == {61: {"edge_track": 12}}, fa.cur
     # 右邊畫振盪的頻譜
@@ -3283,6 +3315,14 @@ def check_ic_edges(db_path):
     res = O.ic_overlay(fig, its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, fft=True, fft_view=O.FFT_VIEWS[2],
                                        env_method=E.ENV_METHODS[1], edge_per_run="60: smooth=2"))
     assert "頻譜" in fig.axes[1].get_title() and len(fig.axes[1].lines) >= 8 and "60: smooth=2" in res.text, res.text
+    assert any(t_.startswith("⇩ 存排除的點") for t_, _f in res.actions)
+    for qty in O.FFT_QTYS[1:]:                                     # 2D 色塊的顏色可以換：A_eff、Ic 最大值、偏離 Fraunhofer
+        fig = Figure()
+        res = O.ic_overlay(fig, its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, fft=True, fft_view=O.FFT_VIEWS[1],
+                                           fft_qty=qty, env_method=E.ENV_METHODS[1]))
+        cb = fig.axes[-1]
+        assert qty.split("（")[0].split(" ")[0] in fig.axes[1].get_title() and fig.axes[1].images, (qty, fig.axes[1].get_title())
+    assert "偏離 Fraunhofer" in res.text and len(res.export["fft_periods"][0]) == 9, res.text
     res = O.ic_overlay(Figure(), its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, order=O.ORDERS[1], order_desc=True))
     assert res.text.index("run   60") < res.text.index("run   62"), res.text
     # 批次：每一筆一個 CSV、一張疊圖
@@ -3295,7 +3335,10 @@ def check_ic_edges(db_path):
         names = [os.path.basename(f) for f in ctx.files]
         assert any(n_.startswith("ic_edges_run") and n_.endswith(".csv") for n_ in names), names
         assert any(n_.startswith("ic_edges_overlay_osc") for n_ in names), names
-        assert "ic_edges_fft.csv" in names, names
+        assert "ic_edges_fft.csv" in names and "ic_edges_summary.html" in names, names
+        with open(os.path.join(out, "ic_edges_summary.html"), encoding="utf-8") as fh:
+            page = fh.read()
+        assert "<table>" in page and page.count("data:image/png;base64,") >= 3 and "排除的點" in page, page[:300]
     finally:
         TMP.remove(out)
     return ("描邊（I>0 誤差中位數 < 1 nA、不超導的不畫、三種定義、去尖刺、實心 / 空心）、排除的點、包絡（高斯 / 谷底連線）、"
@@ -3940,6 +3983,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _rid = runs["map"][0]
             _w = dict(app.result.actions)[f"✎ 只有 run {_rid} 另外設描邊…"](app)
             _w._vars["edge_smooth"].set("4")
+            _fp = _w._preview()                               # 👁 預覽：視窗裡先描一次
+            assert _fp is _w._fig and _fp.axes and "預覽 run" in _fp.axes[0].get_title(), [a_.get_title() for a_ in _fp.axes]
             _w._ok()
             _plot_done()
             assert _IE.parse_per_run(app.current_param("edge_per_run")) == {_rid: {"edge_smooth": 4}}, \
@@ -3948,6 +3993,24 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             dict(app.result.actions)[f"↺ run {_rid} 用回共用的描邊設定"](app)
             _plot_done()
             assert not str(app.current_param("edge_per_run") or "").strip()
+            # 排除的點存成小檔、讀回來（換電腦、重新分析不用重點）
+            app.set_params({"edge_exclude": f"{_rid}+5, {_rid}-6", "edge_per_run": f"{_rid}: smooth=2"})
+            _plot_done()
+            _tmpd = TMP.mkdtemp(prefix="lta_edgeset_")
+            try:
+                _pth = app.export_edge_settings(os.path.join(_tmpd, "e.json"))
+                assert _pth and os.path.isfile(_pth)
+                app.set_params({"edge_exclude": "", "edge_per_run": ""})
+                _plot_done()
+                _r = app.import_edge_settings(_pth)
+                _plot_done()
+                assert _r and set(str(app.current_param("edge_exclude")).replace(" ", "").split(",")) == \
+                    {f"{_rid}+5", f"{_rid}-6"}, app.current_param("edge_exclude")
+                assert _IE.parse_per_run(app.current_param("edge_per_run")) == {_rid: {"edge_smooth": 2}}
+            finally:
+                TMP.remove(_tmpd)
+            app.set_params({"edge_exclude": "", "edge_per_run": ""})
+            _plot_done()
             app.tree.selection_set(_prev_sel)                 # 回到原本的功能、選取（後面的測試接著用）
             app._on_select()
             app.features.select(_prev_feat)

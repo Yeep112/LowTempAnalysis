@@ -13,7 +13,24 @@
 （目前沒有）
 
 
-## v2.65.0（2026-12-16）— 干涉圖案：點一下 / 框選排除、實心 / 空心、谷底 / Fraunhofer 包絡、FFT 週期和頻譜、照閘極排、每一筆另外設｜狀態：已推 pending
+## v2.66.0（2026-12-16）— FFT 只看一段、另外設的預覽、色塊換量、排除的點存檔、批次 HTML 總表｜狀態：已推 pending
+
+本來要併進 v2.65.0，做完時使用者剛好收了 v2.65.0 → 改成 v2.66.0。
+使用者 22:43：貼回「可改進」5 點。
+- FFT 只用一段：`fft_range_params`（shared、區「振盪的週期（FFT）」：`fft_lo` / `fft_hi`），描邊頁 `Result.span`（Shift + 拖曳在色圖上，
+  和 PickTool 不衝突：PickTool 遇到 Shift 不動作）、色圖上 axvspan、文字寫和全部的差幾 %、頻譜實線 / 虛線；`osc_period(x, y, lo, hi)`；
+  疊圖的 `_fft_panel` 也照（疊圖自己的 lo / hi 是整張圖的顯示範圍，不一樣）。
+- 預覽：`app.ask_fields(..., preview=fn(fig, vals))` → 視窗裡 Figure + FigureCanvasTkAgg 和「👁 預覽」（打開時先畫一次；填錯的數字在圖上說）；
+  `ic_edges.preview_edges`（新設定實線、實心 / 空心，現在的白色虛線，標題寫描到幾點）、`_vals_to_params`。
+- 疊圖 `fft_qty`（`FFT_QTYS`：ΔB / A_eff / Ic 最大值 / 偏離 Fraunhofer 的 RMS %）→ 線圖、2D 色塊都照；`_fft_panel` 重寫（每筆都算 Ic 最大值，
+  選 RMS 時每筆 `fraunhofer_fit`）；export `fft_periods` 9 欄（找不到週期的也列）。
+- 存 / 讀回：`ic_edges.edges_to_json` / `edges_from_json`（format = lta-edge-settings，每一筆 GUID、exclude ["+120", "-3"]、settings）、
+  `merge_exclude`；`app.export_edge_settings(path)` / `import_edge_settings(path, replace)`（預設合在一起）；描邊頁、疊圖（描邊）的按鈕。
+- 批次 HTML：`_png64`、`_edges_html`（設定、疊圖 + ΔB 圖、每一筆的表、每一筆的描邊圖，圖用 base64 放在檔案裡）；`html`（預設 true）、`fft_lo_mT` / `fft_hi_mT`。
+- 測試：預覽、存 / 讀回（GUID 對到別的 run 編號）、FFT 一段、fft_qty 三種、HTML；GUI 加預覽、存 / 讀回（暫存資料夾用完刪）。
+
+
+## v2.65.0（2026-12-16）— 干涉圖案：點一下 / 框選排除、實心 / 空心、谷底 / Fraunhofer 包絡、FFT 週期和頻譜、照閘極排、每一筆另外設｜狀態：已發佈（main「v2.65.0 簽章」）
 
 使用者 20:18 貼回 v2.64.0 的「可改進」5 點。
 - `ic_edges.py`：`_one_side` 回傳多一個「邊界不明顯」（看不到亮線改用升到中間、(R_n − R_s) < 2 × min_step、跟丟後重新接上）→ `trace_edges` 的 `wp` / `wn`；
@@ -43,7 +60,6 @@
   頻譜往上平移）。2D 色塊要每筆都有 V_BG、V_TG，不然改畫線圖。
 - 測試：`check_ic_edges` 加每一筆另外設（解析、往返、run_params、按鈕、假 app 的 ask_fields）、Fraunhofer 包絡、頻譜、2D 色塊、批次 per_run / fraunhofer；
   GUI 的排除那段加框選（排除 → 放回；重畫後座標軸換新的要重新拿）和「✎ 只有這一筆另外設」小視窗。
-
 
 ## v2.64.0（2026-12-16）— 干涉圖案（Ic 邊界）一組、描法改善、滾輪不換選項｜狀態：已發佈（main「v2.64.0 簽章」）
 
