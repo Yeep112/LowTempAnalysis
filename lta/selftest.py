@@ -3053,6 +3053,33 @@ def check_field_dirs(db_path):
            "B_c 表（CSV、結果檔）；批次總表（照溫度分開）、B_c 長條圖"
 
 
+def check_howto_related():
+    """「❔ 怎麼做」照目前的功能推薦（使用者 2026-12-16：畫 Ic vs B 時，說明中心先列跟 B₀、門檻有關的那幾則）；
+    每一則提到的功能、參數、參數區都真的存在（介面改了說明沒跟著改 → 測試失敗）。"""
+    from . import helptext as H
+    from .core import registry as RG
+    RG.load_analyses(plugins=False)
+    alls = [a for lst in RG.ANALYSES.values() for a in lst]
+    by = {a.name: a for a in alls}
+    keys = {q.key for a in alls for q in a.params}
+    secs = {q.section for a in alls for q in a.params if q.section}
+    for n, h in H.HOWTO.items():
+        assert not h.get("feature") or h["feature"] in by, (n, h.get("feature"))
+        assert set(h.get("params", [])) <= keys, (n, set(h.get("params", [])) - keys)
+        assert set(h.get("sections", [])) <= secs, (n, set(h.get("sections", [])) - secs)
+        assert H.related_howtos(by[h["feature"]]) if h.get("feature") else True, n
+    ic = H.related_howtos(by["切換電流 Ic vs B（磁場）"])
+    assert set(ic[:3]) >= {"找切換電流 Ic：門檻、斜率法", "手動調整磁場中心 B₀"}, ic
+    assert "超導段有電阻：扣掉背景 V = R·I" in ic and "Fraunhofer 擬合（ΔB、有效面積）" in ic, ic
+    cm = H.related_howtos(by["色圖（微分 dZ/dF）+ 點擊切線"])
+    assert set(cm[:4]) >= {"手動調整磁場中心 B₀", "切線：點色圖、打數值、一格一格移", "調色階（顏色的範圍）"}, cm
+    fd = H.related_howtos(by["磁場方向並排（B⊥、B∥ 同一個色階）"])
+    assert fd[0] == "比較 B⊥ 和 B∥：磁場方向並排", fd
+    assert H.related_howtos(None) == [] and H.related_howtos(by["切換電流 Ic vs B（磁場）"], 2) == ic[:2]
+    assert set(H.SECTION_HELP) >= {"對準磁場中心 B₀", "斜率法", "扣背景（超導段有電阻）", "Fraunhofer 擬合"}, H.SECTION_HELP
+    return f"{len(H.HOWTO)} 則；Ic vs B 先列：{'、'.join(ic[:3])}"
+
+
 def check_snapshot(db_path):
     """qcodes 存的儀器設定：從 .db 讀出來（合成資料庫有假的 snapshot）、攤平成「儀器 › 參數：值 單位」、兩筆比較差在哪。"""
     from .core import snapshot as SNP, db as DBm
@@ -3655,6 +3682,23 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             finally:
                 _hc.win.destroy()
             assert any(e_[0] == f"❔ 怎麼做：{_hn}" for e_ in app._guide()._entries(app))
+            # 照目前的功能推薦：從 Ic vs B 的說明打開 → 目錄最上面先列「和「Ic vs B」有關的怎麼做」（門檻、B₀ 在前面）
+            _hc = app._guide().HelpCenter(app, ("feature", "切換電流 Ic vs B（磁場）"))
+            try:
+                _stars = [t_[1] for _t, t_, _x in _hc.entries if _t.startswith("★ ")]
+                assert set(_stars[:2]) == {"找切換電流 Ic：門檻、斜率法", "手動調整磁場中心 B₀"}, _stars
+                assert _hc.entries[1][0].startswith("— ❔ 和「") and _hc.entries[1][1] is None, _hc.entries[1]
+                _hc.open(("feature", "切換電流 Ic vs B（磁場）"))       # 功能說明頁：「❔ 怎麼做（這個功能常用到的）」
+            finally:
+                _hc.win.destroy()
+            _cp = app._guide().CommandPalette(app)          # Ctrl+K 沒打字：跟目前功能有關的「怎麼做」在最上面
+            try:
+                _cp.var.set("")
+                _cp.refresh()
+                if _cp.related:
+                    assert _cp.shown[0][0] in _cp.related, (_cp.shown[0][0], _cp.related)
+            finally:
+                _cp.win.destroy()
             _lap("複製資訊、儀器設定、自動更新間隔")
             from .core import snapshot as SNPt
             # 像 plottr 的 Copy Meta / Show Info：圖右上角「ⓘ」、run 清單右鍵
@@ -5312,6 +5356,7 @@ def main(gui=True, log=print, only=None):
         rep.check("量測時的儀器設定（snapshot：讀、攤平、比較）", lambda: check_snapshot(db_path))
         rep.check("樣品的 holder（平行板 / 垂直板）決定 B⊥、B∥x、B∥y、B∥z", check_holder)
         rep.check("磁場方向並排：切線、(B − B₀)/B_c、同一個範圍；批次的方向總表", lambda: check_field_dirs(db_path))
+        rep.check("❔ 怎麼做：照目前的功能推薦（Ic vs B 先列 B₀、門檻）", check_howto_related)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
 

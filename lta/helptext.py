@@ -557,7 +557,8 @@ HOWTO = {
               "找偏了但想留在自動：調「B₀ 判斷門檻 (mV)」，超導段有電阻時勾「找 B₀ 時扣掉背景 V = R·I」",
               "多筆疊圖、方向並排：勾「每筆以自己的 B₀ 為原點」，每筆各自對齊"],
         keywords="B0 B₀ 磁場中心 原點 平移 對準 手動 x0 剩磁 偏移 中心 offset",
-        feature="色圖（微分 dZ/dF）+ 點擊切線", sections=["對準磁場中心 B₀"]),
+        feature="色圖（微分 dZ/dF）+ 點擊切線", sections=["對準磁場中心 B₀"],
+        params=["shift", "x0", "b0_thr", "center"], core=True),
     "設定樣品的 holder（哪個方向是 B⊥）": dict(
         why="磁鐵有 x、y、z 三個方向，哪個垂直樣品要看樣品放在哪一種 holder；設對了圖、清單、批次檔名才會寫 B⊥ / B∥。",
         steps=["第一次開有 x / y / z 磁場的資料庫，清單上面會問；之後在「工具」或通用設定的「樣品 holder」改",
@@ -566,7 +567,7 @@ HOWTO = {
                "清單上方的方向篩選可以只看 B⊥ 或只看 B∥"],
         tips=["實驗描述寫的方向和磁鐵不一樣時清單有 ⚠：描述寫錯就用「改描述的顯示」（下一則），磁鐵接錯要檢查"],
         keywords="holder 平行板 垂直板 B⊥ B∥ 方向 分段 換樣品座 Bx By Bz 垂直 平行",
-        action="holder"),
+        action="holder", conditions=["field"]),
     "描述寫錯方向：改描述的顯示": dict(
         why="實驗描述寫 By，但其實掃的是 z 方向的磁鐵（量測時打錯字），清單一直出現 ⚠。",
         steps=["畫有 ⚠ 的那幾筆，圖上方會出現「✎ 改描述的顯示」：按一下，只改這幾筆",
@@ -576,7 +577,7 @@ HOWTO = {
                "改錯了：右鍵 →「↺ 還原成原本的描述」"],
         tips=[],
         keywords="描述 寫錯 方向 By Bz ⚠ 警告 改名 實驗描述 exp_name 還原 一段 全部",
-        feature="磁場方向並排（B⊥、B∥ 同一個色階）"),
+        conditions=["field"]),
     "比較 B⊥ 和 B∥：磁場方向並排": dict(
         why="同一個樣品量了垂直和平行的磁場，想看它們差在哪：大小（臨界場）還是形狀。",
         steps=["2D、外加條件選磁場，在清單選好幾筆不同方向的量測（例如 B⊥、B∥x、B∥z 各一筆）",
@@ -587,7 +588,7 @@ HOWTO = {
         tips=["B_c = 零偏壓電阻升到超導和正常態中間的磁場；寫「用掃描範圍」= 那一筆在掃描範圍裡沒有轉變",
               "不同筆的磁場單位不一樣時，自動換成第一筆的單位"],
         keywords="方向 並排 B⊥ B∥ 垂直 平行 比較 臨界場 Bc B_c 形狀 範圍 normalize",
-        feature="磁場方向並排（B⊥、B∥ 同一個色階）"),
+        feature="磁場方向並排（B⊥、B∥ 同一個色階）", conditions=["field"]),
     "切線：點色圖、打數值、一格一格移": dict(
         why="想看色圖某一個位置的曲線，或一格一格掃過去找變化。",
         steps=["色圖類的功能：左鍵點色圖加一條切線，拖曳移動；在切線上按右鍵（或選取後按 Delete）刪掉；色圖空白處右鍵全部清除",
@@ -596,7 +597,7 @@ HOWTO = {
                "「✂ 切線」（圖上方的工具）可以一次產生一組切線、複製 / 貼上切線位置"],
         tips=["切線的位置會記住：換參數重畫後還在；色圖的切線每一筆各自記住"],
         keywords="切線 linecut cut 點 位置 一格 上一格 下一格 移動 電流 磁場 數值",
-        feature="色圖（微分 dZ/dF）+ 點擊切線", sections=["右邊的切線"]),
+        feature="色圖（微分 dZ/dF）+ 點擊切線", sections=["右邊的切線"], params=["cut", "cut_at"]),
     "調色階（顏色的範圍）": dict(
         why="色圖太暗、太亮，或被幾個尖峰拉走，細節看不到。",
         steps=["參數區「▪ 色階」那一區：「色階範圍」選自動（1–99 %）或手動，手動時打上下限",
@@ -604,7 +605,7 @@ HOWTO = {
                "上方通用設定的「log₁₀」看弱的結構；「Δ 減平均」讓每條掃描的小變化看得出來"],
         tips=["好幾張並排（方向並排）：「色階」選同一個色階才能直接比大小"],
         keywords="色階 顏色 範圍 vmin vmax 對比 太暗 太亮 gamma log colorbar 色條",
-        action="clim", sections=["色階"]),
+        action="clim", sections=["色階"], params=["range", "vmin", "vmax"]),
     "閘極軸換算成載子濃度、位移場": dict(
         why="想把閘極電壓換成 n、D、化學勢來看。",
         steps=["「工具 → ⚡ 閘極換算」：填每個閘極的介電層厚度、ε_r、Dirac 點 V₀（每個資料庫存一組）",
@@ -612,7 +613,41 @@ HOWTO = {
                "名稱裡有另一個閘極的固定電壓（例如 BG_26=20V）時，勾「n、D 加上名稱裡另一個閘極的固定電壓」"],
         tips=["底閘極通常是 SiO₂ 280 nm；頂閘極 hBN 的厚度每顆樣品不一樣，可以用 R vs Vg 的中性線斜率反推"],
         keywords="閘極 換算 載子濃度 n D 位移場 化學勢 介電 厚度 hBN SiO2 V0",
-        action="gatecal", sections=["閘極軸換算"]),
+        action="gatecal", sections=["閘極軸換算"], params=["gate_x"]),
+    "找切換電流 Ic：門檻、斜率法": dict(
+        why="Ic 的點沒有落在超導的邊界上（太早、太晚、跳來跳去），要調判斷的方法或門檻。",
+        steps=["「切換電流怎麼判斷」：電壓門檻（|V − V(0)| 第一次超過門檻前的電流，訊號是 mV 等級時好用），"
+               "或斜率變化最大（不用門檻，μV / nA 的小訊號、每一列背景不一樣時比較穩）",
+               "電壓門檻：改「切換門檻 |V − V(0)| (mV)」；勾著「右下加畫門檻檢查」時，點色圖選一個位置，"
+               "右下會畫那一條的 V–I 和 V(0) ± 門檻的虛線，直接拖曳虛線改門檻",
+               "斜率法：參數區「▪ 斜率法」那一區，前後比較的點數調大（3–7）比較穩，雜訊大時先平滑 V",
+               "超導段有電阻（V 一直慢慢上升）：看下一則「超導段有電阻：扣掉背景 V = R·I」"],
+        tips=["負向也要：勾「也算負向 Ic−」，右軸可以畫 ΔIc = Ic+ − |Ic−|（二極體效應）",
+              "門檻改了不知道對不對：Ctrl+Z 一步一步復原；📌 釘選目前的圖可以和改之前並排比"],
+        keywords="Ic 切換電流 門檻 threshold 斜率 判斷 臨界電流 找不準 跳 mV 二極體 Ic−",
+        feature="切換電流 Ic vs B（磁場）", sections=["斜率法"],
+        params=["ic_method", "thr", "ic_win", "ic_smooth", "check", "negative"], core=True),
+    "超導段有電阻：扣掉背景 V = R·I": dict(
+        why="超導段的 V 不是平的（接觸電阻、量到串聯的電阻），電壓門檻會提早被超過，Ic、B₀ 都找偏。",
+        steps=["參數區「▪ 扣背景（超導段有電阻）」那一區，勾「扣掉背景 V = R·I 再用門檻判斷」：每一列用低電流那段的斜率當 R，扣掉之後超導段 ≈ 平的",
+               "想知道扣了差多少：勾「同時畫有扣 / 沒扣背景的 Ic」，另一種用虛線",
+               "勾「畫背景電阻 R(B)」：R 跳動或和其他列差很多的列標紅 ×，那幾列扣背景不可靠",
+               "色圖、切線、疊圖頁找 B₀ 時也可以扣（「找 B₀ 時扣掉背景」，在「▪ 對準磁場中心 B₀」那一區）"],
+        tips=["覺得不準：取消勾選就回到原本的判斷；用不到可以在選項上按右鍵 →「隱藏這個選項」",
+              "或改用斜率法（不用門檻，背景電壓不影響）"],
+        keywords="背景 電阻 R·I 扣背景 接觸電阻 串聯 超導段 斜 提早 門檻 bg",
+        feature="切換電流 Ic vs B（磁場）", sections=["扣背景（超導段有電阻）"],
+        params=["bg_sub", "bg_compare", "bg_R"]),
+    "Fraunhofer 擬合（ΔB、有效面積）": dict(
+        why="Ic(B) 有 Fraunhofer 干涉圖案，要得到週期 ΔB、有效面積、磁通聚集因子。",
+        steps=["「切換電流 Ic vs B」勾「Fraunhofer sinc 擬合」（參數區「▪ Fraunhofer 擬合」那一區）",
+               "擬合不好（旁邊的 lobe 不像 sinc）：Shift + 拖曳右上的 Ic 圖，只擬合中央幾個 lobe（Shift + 右鍵清除）；也可以打「擬合範圍上下限」",
+               "填接面寬度 W、長度 L（μm）：會算幾何面積 W·L、磁通聚集因子 F = A_eff / (W·L)、窄接面的預期週期",
+               "「擬合用」選 Ic+、|Ic−| 或平均（有二極體效應時分開看）"],
+        tips=["中心沒對準時先看「手動調整磁場中心 B₀」；B₀ 也是擬合的自由參數"],
+        keywords="Fraunhofer sinc 擬合 週期 ΔB 有效面積 磁通聚集 flux focusing lobe 干涉 W L",
+        feature="切換電流 Ic vs B（磁場）", sections=["Fraunhofer 擬合"],
+        params=["fraun", "fit_on", "W_um", "L_um", "lo", "hi"]),
     "批次分析：每個方向的總表": dict(
         why="一次把好幾個方向、好幾個溫度的 Ic(B) 和 B_c 存成圖和表，不用一筆一筆存。",
         steps=["打開批次設定檔（jobs/*.toml），加一段 [[job]] type = \"field_dirs\"（範本 jobs/_template.toml 有寫）",
@@ -620,7 +655,8 @@ HOWTO = {
                "normalize = true：橫軸換成 (B − B₀) / B_c",
                "存出來：field_dirs_Ic_summary（不同溫度各一張子圖）、field_dirs_Bc_bar（B_c 長條圖）、field_dirs_Bc.csv"],
         tips=["溫度從名稱讀（T_30mk）；讀不到可以在 job 寫 temperatures = {50 = 0.03}"],
-        keywords="批次 batch jobs toml field_dirs 總表 方向 B_c 長條圖 溫度 CSV"),
+        keywords="批次 batch jobs toml field_dirs 總表 方向 B_c 長條圖 溫度 CSV",
+        feature="磁場方向並排（B⊥、B∥ 同一個色階）"),
     "把結果複製到報告": dict(
         why="寫報告、筆記時要貼圖和數字。",
         steps=["Ctrl+C 複製整張圖，Ctrl+Shift+C 是向量圖；只要一張子圖：滑鼠移到那張圖，按右上角「⧉ 複製」",
@@ -632,6 +668,34 @@ HOWTO = {
         action="copy"),
 }
 SECTION_HELP = {sec: name for name, h in HOWTO.items() for sec in h.get("sections", [])}
+
+
+def related_howtos(analysis, limit=None):
+    """跟這個分析功能有關的「怎麼做」，最相關的在前面（使用者 2026-12-16：畫 Ic vs B 時先列 B₀、門檻那幾則）。
+    分數：就是這個功能的說明 +4；這個功能有那一則的參數區（小標題）+3，那一則又是最常用的（core：B₀、找 Ic 的門檻）再 +5；
+    有那一則提到的參數 +1（最多 +2）；外加條件對得上（例如磁場）+1。沒分數的不列。
+    analysis：registry 的 Analysis（或有 name、params、conditions 的物件）。"""
+    if analysis is None:
+        return []
+    name = getattr(analysis, "name", "")
+    params = list(getattr(analysis, "params", None) or [])
+    keys = {getattr(q, "key", "") for q in params}
+    secs = {getattr(q, "section", "") for q in params} - {""}
+    conds = set(getattr(analysis, "conditions", None) or ())
+    scored = []
+    for k, (title, h) in enumerate(HOWTO.items()):
+        sc = 0
+        if h.get("feature") == name:
+            sc += 4
+        hit_sec = secs & set(h.get("sections", []))
+        sc += 3 * len(hit_sec) + (5 if hit_sec and h.get("core") else 0)
+        sc += min(len(keys & set(h.get("params", []))), 2)
+        if conds & set(h.get("conditions", [])):
+            sc += 1
+        if sc:
+            scored.append((-sc, k, title))
+    out = [t for _s, _k, t in sorted(scored)]
+    return out[:limit] if limit else out
 
 
 def howto_text(name: str) -> str:

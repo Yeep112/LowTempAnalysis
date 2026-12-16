@@ -6672,6 +6672,11 @@ class App:
                          cursor="hand2", font=T.font(9, "underline"))
             w.pack(anchor="w")
             w.bind("<Button-1>", lambda e, n=a.name: self._guide().HelpCenter(self, ("feature", n)))
+            for name in H.related_howtos(a, 2):            # 跟這個功能最有關的「怎麼做」（使用者 2026-12-16）
+                w = tk.Label(links, text=f"❔ 怎麼做：{name}", bg=bg, fg=acc["text"], cursor="hand2",
+                             font=T.font(9, "underline"))
+                w.pack(anchor="w")
+                w.bind("<Button-1>", lambda e, n=name: self.show_howto(n))
             flows = [n for n, steps in H.FLOWS.items() if any(st[2] == ("feature", a.name) for st in steps)]
             for name in flows[:2]:
                 w = tk.Label(links, text=f"→ 一步一步帶我做：{name}", bg=bg, fg=acc["text"], cursor="hand2",
@@ -10180,9 +10185,11 @@ class App:
         self._relayout_head()
 
     def show_howto(self, name=None):
-        """❔ 怎麼做：打開說明中心的那一則（name = None → 第一則）。"""
+        """❔ 怎麼做：打開說明中心的那一則（name = None → 跟目前的功能最有關的那一則，沒有就第一則）。"""
         from .. import helptext as H
-        name = name if name in H.HOWTO else next(iter(H.HOWTO))
+        if name not in H.HOWTO:
+            rel = H.related_howtos(self.current.get(self.category))
+            name = rel[0] if rel else next(iter(H.HOWTO))
         return self._guide().HelpCenter(self, ("howto", name))
 
     def copy_text(self, text, message="已複製"):

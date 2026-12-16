@@ -330,6 +330,12 @@ class CommandPalette:
                 pass
         app._palette = self
         self.items = _entries(app)
+        try:                                            # 跟目前功能有關的「怎麼做」排前面（沒打字時列在最上面）
+            from .. import helptext as H
+            rel = H.related_howtos(app.current.get(app.category))
+        except Exception:
+            rel = []
+        self.related = {f"❔ 怎麼做：{n}": len(rel) - k for k, n in enumerate(rel)}
         self.shown = []
         acc = T.ACCENTS[app.category]
         self.win = tk.Toplevel(app.root)
@@ -376,7 +382,9 @@ class CommandPalette:
 
     def refresh(self):
         q = self.var.get().strip()
-        scored = [(_score(q, it[2]) * (1.0 if it[0].startswith("　·") else 1.6), k, it)   # 功能、流程排在參數前面
+        rel = getattr(self, "related", {})
+        scored = [(_score(q, it[2]) * (1.0 if it[0].startswith("　·") else 1.6)   # 功能、流程排在參數前面
+                   * ((1.25 if q else 100 + rel[it[0]]) if it[0] in rel else 1.0), k, it)
                   for k, it in enumerate(self.items)]
         if not q:                                       # 沒打字：先列功能和流程範本（不列參數）
             scored = [s for s in scored if not s[2][0].startswith("　·")]
@@ -523,6 +531,7 @@ class HelpCenter:
         sb.pack(side="right", fill="y")
         self.page = ScrollFrame(win, bg=T.CARD)
         self.page.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+        self._start = start
         self.entries = self._build_entries()
         self.shown = []
         self._img_jobs = {}
@@ -552,6 +561,14 @@ class HelpCenter:
         from .. import helptext as H
         app = self.app
         out = [("📌 開始之前：怎麼用這個軟體", ("intro", None), "開始 入門 快捷鍵 步驟 卡 慢 舊電腦")]
+        a_ctx = self._context_analysis()
+        rel = H.related_howtos(a_ctx)
+        if rel:                                     # 跟目前的功能有關的先列（使用者 2026-12-16）
+            out.append((f"— ❔ 和「{a_ctx.title(app.probe)}」有關的怎麼做 —", None, ""))
+            for name in rel:
+                h = H.HOWTO[name]
+                out.append((f"★ {name}", ("howto", name), " ".join([name, h["why"], h.get("keywords", "")])))
+        self.related = rel
         out.append(("— ❔ 怎麼做（常見操作一步一步）—", None, ""))
         for name, h in H.HOWTO.items():
             out.append((f"❔ {name}", ("howto", name), " ".join([name, h["why"], " ".join(h["steps"]),
@@ -570,6 +587,19 @@ class HelpCenter:
                                  f.get("keywords", ""), cat, " ".join(p.label for p in a.params)])
                 out.append((f"{a.icon} {a.title(app.probe)}", ("feature", a.name), text))
         return out
+
+    def _context_analysis(self):
+        """說明中心的「目前的功能」：從某個功能的說明打開的就是那個功能，否則是主視窗現在選的功能。"""
+        app = self.app
+        start = getattr(self, "_start", None)
+        if start and start[0] == "feature":
+            hit = next((a for lst in app.analyses.values() for a in lst if a.name == start[1]), None)
+            if hit is not None:
+                return hit
+        try:
+            return app.current.get(app.category)
+        except Exception:
+            return None
 
     def _fill(self):
         q = self.q.get().strip()
@@ -717,6 +747,11 @@ class HelpCenter:
                   + ("" if a.multi else "　（一次分析一筆）"), fg=T.MUTED, font=T.font(9))
         ttk.Button(self._pf, text="→ 前往這個功能", style="Accent.TButton",
                    command=lambda: (goto_feature(app, name), self.win.lift())).pack(anchor="w", pady=(6, 2))
+        rel = H.related_howtos(a, 4)
+        if rel:                                     # 這個功能常用到的「怎麼做」
+            self._head("❔ 怎麼做（這個功能常用到的）")
+            for n in rel:
+                self._link(f"❔ {n}", lambda n=n: self.open(("howto", n)))
         if f:
             self._head("什麼時候用")
             self._lab(f["when"])
