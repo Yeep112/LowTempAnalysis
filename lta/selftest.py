@@ -4085,9 +4085,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _cur == set(_want), (_cur, _want)
             _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
             _ax = app.result.pick["points"][0][3]
+            # 重畫後版面可能動了一點（Mac 雲端）：框的像素位置用新的座標軸重算，才會框到同樣那幾點
+            (_qx0, _qy0), (_qx1, _qy1) = (_ax.transData.transform((_x0, min(_ys) - 1e-12)),
+                                          _ax.transData.transform((_x1, max(_ys) + 1e-12)))
             assert _tool.toggle_box(_ax, _qx0 - 1, _qy0 - 1, _qx1 + 1, _qy1 + 1)[0] == "放回"
             _plot_done()
-            assert not str(app.current_param("edge_exclude") or "").strip()
+            assert not str(app.current_param("edge_exclude") or "").strip(), (app.current_param("edge_exclude"), _want)
             # 只有這一筆另外設：小視窗按「好」→ 寫進「每一筆另外設」
             _rid = runs["map"][0]
             _w = dict(app.result.actions)[f"✎ 只有 run {_rid} 另外設描邊…"](app)
