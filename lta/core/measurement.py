@@ -42,11 +42,49 @@ def detect_mode(source_unit: str, measured_unit: str, source_name: str = "") -> 
 SYMBOLS = {
     "appl_current": "I", "meas_current_K1": "I", "meas_current_K2": "I",
     "appl_voltage": "V", "meas_voltage_K1": "V", "meas_voltage_K2": "V",
-    "x_field": "Bx", "y_field": "B⊥", "z_field": "Bz", "field": "B",
+    "field": "B",                      # x_field / y_field / z_field 依樣品的 holder（field_symbol）
     "gate": "Vg", "appl_gate": "Vg", "gate_voltage": "Vg",
     "temperature": "T", "angle": "θ",
 }
 _UNIT_SYMBOL = {"A": "I", "V": "V", "T": "B", "K": "T", "deg": "θ", "Hz": "f", "Ohm": "R"}
+
+
+# ---------------------------------------------------------------------------
+# 樣品放在哪一種 holder → 三個方向的磁場哪個垂直樣品（使用者 2026-12-16）
+#   平行板：y 垂直樣品（B⊥）、x、z 平行樣品（B∥x、B∥z）
+#   垂直板：z 垂直樣品（B⊥）、x、y 平行樣品（B∥x、B∥y）
+# 每個資料庫（樣品）記一個，介面開資料庫時設定 FIELD_HOLDER；沒設過當平行板（和以前一樣 y = B⊥），介面會問。
+# ---------------------------------------------------------------------------
+HOLDERS = ("平行板", "垂直板", "不分方向")
+HOLDER_PERP = {"平行板": "y", "垂直板": "z", "不分方向": None}
+HOLDER_HELP = {"平行板": "y 垂直樣品（B⊥）；x、z 平行樣品（B∥x、B∥z）",
+               "垂直板": "z 垂直樣品（B⊥）；x、y 平行樣品（B∥x、B∥y）",
+               "不分方向": "照磁鐵的方向寫 Bx、By、Bz"}
+FIELD_HOLDER = "平行板"
+_FIELD_AXIS = re.compile(r"(?:^|_)([xyz])_?field$", re.I)
+
+
+def field_axis(name):
+    """磁場參數是哪個方向的磁鐵：x_field、magnet_z_field、zfield → 'z'；不是 → None。"""
+    m = _FIELD_AXIS.search(str(name or ""))
+    return m.group(1).lower() if m else None
+
+
+def field_symbol(axis, holder=None):
+    """某個方向的磁場在圖上的符號：垂直樣品 B⊥、平行樣品 B∥x / B∥y / B∥z（兩個平行方向分得出來）。"""
+    perp = HOLDER_PERP.get(holder or FIELD_HOLDER, "y")
+    if perp is None:
+        return f"B{axis}"
+    return "B⊥" if axis == perp else f"B∥{axis}"
+
+
+def field_role(name, holder=None):
+    """'perp'（垂直樣品）、'inplane'（平行樣品）、None（不是 x/y/z 磁場或不分方向）。"""
+    ax = field_axis(name)
+    perp = HOLDER_PERP.get(holder or FIELD_HOLDER, "y")
+    if ax is None or perp is None:
+        return None
+    return "perp" if ax == perp else "inplane"
 
 
 # ---------------------------------------------------------------------------
@@ -130,7 +168,8 @@ def plain(text: str) -> str:
     t = re.sub(r"\$_\\mathrm\{([^}]*)\}\$", r"_\1", text)
     t = re.sub(r"\$_\{?([^}$]*)\}?\$", r"_\1", t)
     t = re.sub(r"\\mathrm\{([^}]*)\}", r"\1", t)
-    t = t.replace("\\perp", "⊥").replace("\\theta", "θ").replace("\\mu", "μ")
+    t = t.replace("\\perp", "⊥").replace("\\parallel ", "∥").replace("\\parallel", "∥")
+    t = t.replace("\\theta", "θ").replace("\\mu", "μ")
     t = re.sub(r"\^\{?([0-9])\}?", lambda m: _SUP.get(m.group(1), m.group(1)), t)
     t = re.sub(r"_\{([^}]*)\}", r"_\1", t)
     return t.replace("$", "").replace("{", "").replace("}", "")
@@ -144,23 +183,26 @@ def math_sym(sym: str) -> str:
     if m:
         return f"{m.group(1)}_{{\\mathrm{{{m.group(2)}}}}}"
     s = s.replace("θ", "\\theta")
-    m = re.fullmatch(r"([A-Z]|\\theta)(⊥|[a-z]{1,3}|[0-9])?", s)
+    m = re.fullmatch(r"([A-Z]|\\theta)(⊥|∥[xyz]?|[a-z]{1,3}|[0-9])?", s)
     if not m:
         return None
     base, sub = m.group(1), m.group(2)
     if not sub:
         return base
+    if sub.startswith("∥"):
+        return f"{base}_{{\\parallel {sub[1:]}}}" if sub[1:] else f"{base}_{{\\parallel}}"
     return f"{base}_{{\\perp}}" if sub == "⊥" else f"{base}_{{{sub}}}"
 
 
 def tex_safe(text: str) -> str:
     """字串裡有 $...$ 數學式時，其他地方的 ⊥ 也換成數學符號（數學式的字型沒有 ⊥，會變成方塊）。"""
     t = str(text)
-    if "$" not in t or "⊥" not in t:
+    if "$" not in t or ("⊥" not in t and "∥" not in t):
         return t
     parts = t.split("$")
     for k in range(0, len(parts), 2):                # 偶數段 = 數學式外面
-        parts[k] = parts[k].replace("⊥", "$_{\\perp}$")
+        parts[k] = re.sub(r"∥([xyz]?)", lambda m_: f"$_{{\\parallel {m_.group(1)}}}$" if m_.group(1)
+                          else "$_{\\parallel}$", parts[k].replace("⊥", "$_{\\perp}$"))
     return "$".join(parts)
 
 
@@ -216,6 +258,8 @@ def auto_symbol(name: str, unit: str) -> str:
             tag = gate_tag(name)
             return f"V$_\\mathrm{{{tag}}}$" if tag else GATE_ROLES_INFO["gate"]["sym"]
         return GATE_ROLES_INFO[role]["sym"]
+    if field_axis(name) and unit in ("T", "mT", "G", "Oe", ""):
+        return field_symbol(field_axis(name))
     if name in SYMBOLS:
         return SYMBOLS[name]
     for key, sym in SYMBOLS.items():

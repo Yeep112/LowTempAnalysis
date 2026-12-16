@@ -2816,6 +2816,45 @@ def check_pipeline():
     return "單位、符號、開關、順序正確；減平均（每條 / 每欄 / 中位數）；lock-in X、Y → R、θ"
 
 
+def check_holder():
+    """樣品放在平行板：y ⊥ 樣品、x、z ∥；垂直板：z ⊥、x、y ∥（使用者 2026-12-16）。軸名稱、微分、批次都跟著。"""
+    from .core import measurement as M
+    from .batch.jobs import field as BF
+    from matplotlib.figure import Figure
+    keep = M.FIELD_HOLDER
+    try:
+        want = {"平行板": ("B∥x", "B⊥", "B∥z"), "垂直板": ("B∥x", "B∥y", "B⊥"), "不分方向": ("Bx", "By", "Bz")}
+        for h, syms in want.items():
+            M.FIELD_HOLDER = h
+            got = tuple(M.symbol(n, "T") for n in ("x_field", "y_field", "z_field"))
+            assert got == syms, (h, got)
+            assert M.symbol("magnet_z_field", "T") == syms[2]
+        M.FIELD_HOLDER = "垂直板"
+        ax = M.Axis("y_field", "T", np.linspace(-1e-3, 1e-3, 5))
+        assert ax.scaled()[1].startswith("B∥y ("), ax.scaled()
+        assert M.deriv_symbol("V", "B∥y") == "$dV/dB_{\\parallel y}$" and M.math_sym("B⊥") == "B_{\\perp}"
+        assert M.plain("$dV/dB_{\\parallel y}$") == "dV/dB_∥y" and M.tex_safe("B∥z (μT) $x$") == "B$_{\\parallel z}$ (μT) $x$"
+        assert M.field_role("z_field") == "perp" and M.field_role("x_field") == "inplane" and M.field_role("I") is None
+        M.FIELD_HOLDER = "平行板"
+        assert M.field_role("y_field") == "perp" and M.field_axis("appl_current") is None
+
+        class _DS:
+            def field_name(self):
+                return "z_field"
+
+        class _Ctx:
+            db = type("D", (), dict(path="/nonexistent/x.db"))()
+        assert BF._field_label(_DS(), {}, _Ctx()) == "$B_{\\parallel z}$"                # 沒設：平行板
+        assert BF._field_label(_DS(), {"holder": "垂直板"}, _Ctx()) == "$B_{\\perp}$"
+        assert BF._field_label(_DS(), {"field_label": "B"}, _Ctx()) == "B"
+        fig = Figure()
+        fig.add_subplot(111).set_xlabel("$" + M.math_sym("B∥z") + "$ (mT)")
+        fig.canvas.draw()                                       # mathtext 看得懂 \parallel
+    finally:
+        M.FIELD_HOLDER = keep
+    return "平行板 / 垂直板 / 不分方向的軸名稱、微分符號、批次都對"
+
+
 def check_snapshot(db_path):
     """qcodes 存的儀器設定：從 .db 讀出來（合成資料庫有假的 snapshot）、攤平成「儀器 › 參數：值 單位」、兩筆比較差在哪。"""
     from .core import snapshot as SNP, db as DBm
@@ -3324,6 +3363,27 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.status_var.get()
             app._axcopy_motion(type("E", (), dict(inaxes=None, button=None))())   # 移出子圖：一下子就收起來
             # 🏠←→✥🔍 是平的（量測電腦的 matplotlib 3.5 預設是凸起的粗框，看起來像跑版）
+            _lap("樣品的 holder")
+            from .core import measurement as M
+            # 使用者 2026-12-16：有 x / y / z 磁場的資料，一開始問樣品放在平行板還是垂直板；選了就不再問
+            assert app._has_xyz_field() and app._holder_bar.winfo_ismapped() in (True, 1, None), "holder 沒有問"
+            _h0 = dict(app._view)
+            app.set_holder("垂直板")
+            root.update()
+            assert app.holder() == "垂直板" and app._view.get("holder_ok") and M.FIELD_HOLDER == "垂直板"
+            _modes = {app.tree.set(i, "mode") for i in app.tree.get_children()}
+            assert any("B∥y" in str(x) for x in _modes), _modes
+            app.plot()
+            _plot_done()
+            assert any("B∥y" in M.plain(x.get_xlabel()) for x in app.fig.axes), [x.get_xlabel() for x in app.fig.axes]
+            app.set_holder("平行板")
+            app._view.pop("holder_ok", None)
+            app._view.pop("holder", None)
+            app._update_holder_bar()
+            app._apply_gate_roles()
+            assert M.FIELD_HOLDER == "平行板"
+            app.plot()
+            _plot_done()
             _lap("複製資訊、儀器設定、自動更新間隔")
             from .core import snapshot as SNPt
             # 像 plottr 的 Copy Meta / Show Info：圖右上角「ⓘ」、run 清單右鍵
@@ -4977,6 +5037,7 @@ def main(gui=True, log=print, only=None):
         rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("量測時的儀器設定（snapshot：讀、攤平、比較）", lambda: check_snapshot(db_path))
+        rep.check("樣品的 holder（平行板 / 垂直板）決定 B⊥、B∥x、B∥y、B∥z", check_holder)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
 

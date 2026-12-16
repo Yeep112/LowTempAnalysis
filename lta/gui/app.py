@@ -741,8 +741,10 @@ class App:
         ex.pack(fill="x")
         ex.bind("<Configure>", lambda e: ex.configure(wraplength=max(e.width - T.px(4), 120)), add="+")
         Tooltip(ex, search_tip)
+        self._build_holder_bar(data)                    # 🧲 樣品放在哪一種 holder（有磁場資料、還沒回答時才出現）
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
+        self._tree_frame = tf
         # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
         cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "rng2", "snap", "time", "name")
         heads = ("★", "run", "點數", "量測", "T (K)", "閘極 (V)", "掃描範圍", "I 範圍", "儀器設定", "時間", "實驗描述")
@@ -3395,6 +3397,16 @@ class App:
         w.pack(side="left")
         w.bind("<<ComboboxSelected>>", self._on_field_unit)
         self.gen_widgets["bunit"] = w
+        g = bar3.group()                                     # 🧲 樣品的 holder（每個資料庫）：B⊥ / B∥ 是哪個方向
+        lab(g, "樣品 holder")
+        self._holder_var = tk.StringVar(value="平行板")
+        w = ttk.Combobox(g, textvariable=self._holder_var, values=list(M.HOLDERS), state="readonly", width=7,
+                         font=T.font(9))
+        w.pack(side="left")
+        w.bind("<<ComboboxSelected>>", lambda e: self.set_holder(self._holder_var.get()))
+        Tooltip(w, lambda: "樣品放在哪一種量測 holder（這個資料庫）：平行板 = y 垂直樣品（B⊥）、x、z 平行（B∥x、B∥z）；"
+                           "垂直板 = z 垂直樣品（B⊥）、x、y 平行（B∥x、B∥y）。清單、所有圖的軸名稱跟著改。目前：" + self.holder())
+        self._holder_cb = w
         self._apply_current_unit()
         tip = ("通用設定：數值依功能各自記住（例如 IV 的平移是 mV、dV/dI 是 Ω），變灰 = 這個功能沒有。"
                "疊圖平移可以用滑鼠滾輪調整；要單獨移動某一條，在逐筆設定表改「平移（這一筆）」。"
@@ -3782,6 +3794,11 @@ class App:
         self._snap_col_vals = {}
         self.__dict__.pop("_snap_cache", None)
         self._load_snap_col()                          # 這個資料庫選過清單的「ⓘ 儀器設定」欄：背景讀
+        try:
+            self._holder_var.set(self.holder())
+        except (AttributeError, tk.TclError):
+            pass
+        self._update_holder_bar()                      # 有 x / y / z 磁場、還沒選過 holder → 清單上面問
         self._apply_saved_params()
         keep_view = cache is None and self.gui_settings.get("restore_view", True)
         saved_cond = (self._view.get("cond") or {}) if keep_view else {}
@@ -4163,6 +4180,8 @@ class App:
         self._fill_tree()
         if new and self.snap_col():                    # 新的 run：清單的「ⓘ 儀器設定」欄也讀一下
             self._load_snap_col()
+        if new:
+            self._update_holder_bar()
         self._preload()
         self._update_conditions()
         where = "；".join(f"run {', '.join(map(str, ids))} 在「{t}」" for t, ids in elsewhere.items())
@@ -4390,7 +4409,7 @@ class App:
             if not last:
                 continue
             how, x = last
-            kw = dict(color="#f97316", lw=1.0, alpha=0.95, gid="lta_live")
+            kw = dict(color="#f97316", lw=0.9, alpha=0.6, ls=(0, (4, 3)), gid="lta_live")   # 虛線、半透明：底下的資料看得到
             if how == "h":
                 ax.axhline(x, **kw)
                 ax.text(0.995, x, "最新 ", transform=ax.get_yaxis_transform(), ha="right", va="bottom",
@@ -4418,7 +4437,7 @@ class App:
             return False
 
     def _update_live_badge(self):
-        """圖的左上角：正在量的那筆標「● 量測中…」（不會存進圖檔、不會被複製）。"""
+        """圖的左下角：正在量的那筆標「● 量測中…」（不會存進圖檔、不會被複製）。"""
         ids = [r for r in self._plotted_ids() if self._run_in_progress(r)] if self.db is not None else []
         self._draw_live_scan(bool(ids))
         lab = getattr(self, "_live_lab", None)
@@ -4438,7 +4457,7 @@ class App:
         self._live_text = f"● 量測中… run {', '.join(map(str, ids))}（{how}）"
         try:
             lab.configure(text=self._live_text)
-            lab.place(x=T.px(4), y=T.px(4), anchor="nw")
+            lab.place(relx=0, rely=1, x=T.px(4), y=-T.px(4), anchor="sw")   # 左下角：不蓋住標題（使用者 12-16 截圖）
             lab.lift()
         except tk.TclError:
             pass
@@ -5296,6 +5315,7 @@ class App:
         M.CUSTOM_SYMBOLS.clear()                         # 自訂軸名稱：全部資料庫的預設 → 這個資料庫自己的
         M.CUSTOM_SYMBOLS.update(self.gui_settings.get("symbols") or {})
         M.CUSTOM_SYMBOLS.update(self._symbols or {})
+        M.FIELD_HOLDER = self.holder()                   # 樣品放在哪一種 holder → B⊥ / B∥x / B∥y / B∥z
         from ..core import registry as _RG
         _RG.LOCKIN_AMP.clear()
         _RG.LOCKIN_AMP.update(getattr(self, "_lockin_amp", None) or {})
@@ -5305,6 +5325,99 @@ class App:
         for k, v in (getattr(self, "_gatecal", None) or {}).items():
             merged[k] = v
         GC.apply(merged)
+
+    # ---------------------------------------------------------------- 樣品的 holder（磁場方向）
+    def holder(self):
+        """這個資料庫（樣品）的 holder：平行板（y ⊥ 樣品）/ 垂直板（z ⊥ 樣品）/ 不分方向；沒設過當平行板。"""
+        h = (getattr(self, "_view", None) or {}).get("holder")
+        return h if h in M.HOLDERS else "平行板"
+
+    def _has_xyz_field(self):
+        try:
+            return any(M.field_axis(n) for r in (self.db.runs() if self.db else []) for n in r.setpoints)
+        except Exception:
+            return False
+
+    def set_holder(self, h, confirm=True):
+        """設定樣品的 holder（每個資料庫記一個）：決定 x / y / z 哪個是 B⊥、哪兩個是 B∥；清單、所有圖、匯出跟著改。"""
+        if h not in M.HOLDERS:
+            return
+        self._view["holder"] = h
+        if confirm:
+            self._view["holder_ok"] = True
+        self._apply_gate_roles()
+        self._save_per_run()
+        self._update_holder_bar()
+        try:
+            self._holder_var.set(h)
+        except (AttributeError, tk.TclError):
+            pass
+        self._fill_tree()
+        self._update_conditions()
+        self.status(f"樣品的 holder：{h}（{M.HOLDER_HELP[h]}）", "ok")
+        if self.tree.selection():
+            self._schedule_plot()
+
+    def _build_holder_bar(self, parent):
+        acc = T.ACCENTS[self.category]
+        bar = self._holder_bar = tk.Frame(parent, bg=acc["soft"], padx=T.px(8), pady=T.px(6),
+                                          highlightthickness=1, highlightbackground=acc["main"])
+        self._holder_q = tk.Label(bar, text="", bg=acc["soft"], fg=acc["text"], font=T.font(9, "bold"),
+                                  anchor="w", justify="left")
+        self._holder_q.pack(fill="x")
+        self._holder_q.bind("<Configure>", lambda e: self._holder_q.configure(wraplength=max(e.width - T.px(4), 160)),
+                            add="+")
+        flow = Flow(bar, bg=acc["soft"], gap=T.px(6))
+        flow.pack(fill="x", pady=(T.px(4), 0))
+        self._holder_btns = {}
+        for h, txt in (("平行板", "平行板：y ⊥ 樣品（x、z ∥）"), ("垂直板", "垂直板：z ⊥ 樣品（x、y ∥）"),
+                       ("不分方向", "不分方向（Bx、By、Bz）")):
+            g = flow.group()
+            b = ttk.Button(g, text=txt, style="Small.TButton", command=lambda h_=h: self.set_holder(h_))
+            b.pack(side="left")
+            Tooltip(b, f"{h}：{M.HOLDER_HELP[h]}。每個資料庫（樣品）記一個；之後可以在「工具 → 🧲 樣品的 holder」改")
+            self._holder_btns[h] = b
+        self._holder_note = tk.Label(bar, text="", bg=acc["soft"], fg=T.MUTED, font=T.font(8), anchor="w",
+                                     justify="left")
+        self._holder_note.pack(fill="x", pady=(T.px(3), 0))
+        self._holder_note.bind("<Configure>",
+                               lambda e: self._holder_note.configure(wraplength=max(e.width - T.px(4), 160)), add="+")
+
+    def _update_holder_bar(self):
+        """有 x / y / z 方向磁場的資料、這個資料庫還沒回答過 → 資料清單上面問一次。"""
+        bar = getattr(self, "_holder_bar", None)
+        if bar is None:
+            return
+        show = self.db is not None and not (self._view or {}).get("holder_ok") and self._has_xyz_field()
+        try:
+            if show:
+                axes = sorted({M.field_axis(n) for r in self.db.runs() for n in r.setpoints if M.field_axis(n)})
+                self._holder_q.configure(text="🧲 這個樣品放在哪一種量測 holder？（決定哪個方向的磁場垂直樣品："
+                                              f"這個資料庫有 {'、'.join(a + ' 方向' for a in axes)} 的磁場）")
+                self._holder_note.configure(text=f"還沒選之前先當作「{self.holder()}」：{M.HOLDER_HELP[self.holder()]}。"
+                                                 "選了就不會再問（每個資料庫記一個），之後在「工具 → 🧲 樣品的 holder」可以改")
+                if not bar.winfo_ismapped():
+                    tf = getattr(self, "_tree_frame", None)
+                    bar.pack(fill="x", pady=(6, 0), **({"before": tf} if tf is not None else {}))
+            elif bar.winfo_ismapped():
+                bar.pack_forget()
+        except tk.TclError:
+            pass
+
+    def holder_menu(self):
+        """工具 →「🧲 樣品的 holder」：三選一（目前的打勾）。"""
+        m = tk.Menu(self.root, tearoff=0)
+        cur = self.holder()
+        for h in M.HOLDERS:
+            m.add_command(label=("● " if cur == h else "　 ") + f"{h}：{M.HOLDER_HELP[h]}",
+                          command=lambda h_=h: self.set_holder(h_))
+        try:
+            m.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
+        finally:
+            try:
+                m.grab_release()
+            except tk.TclError:
+                pass
 
     def update_gatecal(self, name, replot=True, **kw):
         """改一個閘極的換算設定（例如由電荷中性線的斜率算出的 hBN 厚度、截距當 V₀）：存在這個資料庫、可以 Ctrl+Z。"""
@@ -7972,6 +8085,7 @@ class App:
     def _tools_menu(self, widget):
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="✎ 軸名稱與閘極（所有圖的軸標籤，例如 V → V_ds、閘極 V_g）", command=self.edit_gate_roles)
+        m.add_command(label=f"🧲 樣品的 holder（目前：{self.holder()}；決定 B⊥、B∥ 是哪個方向）…", command=self.holder_menu)
         m.add_command(label="⚡ 閘極換算（介電層、Dirac 點 → 載子濃度 n、化學勢 μ、位移場 D）…", command=self.edit_gate_cal)
         m.add_command(label="〰 每筆的 lock-in 交流激發振幅…", command=self.edit_lockin_amps)
         m.add_command(label="🤖 AI 連線（讓 Claude 等 AI 看畫面、幫忙操作）…", command=self.open_ai)

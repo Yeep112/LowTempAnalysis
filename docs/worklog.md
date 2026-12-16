@@ -13,6 +13,20 @@
 （目前沒有）
 
 
+## v2.60.0（2026-12-16）— 樣品的 holder 決定 B⊥、B∥｜狀態：已推 pending
+
+使用者 14:20：磁場有三個方向，依樣品放的 holder 決定——平行板：y 垂直樣品、x 和 z 平行樣品；垂直板：z 垂直樣品、x 和 y 平行樣品。
+都要能畫，一開始要能告訴軟體樣品在哪一種 holder，平行場通常有兩個方向，要標清楚。（截圖：run 58 是 Bz × I → V，量測中。）
+
+- `measurement`：`HOLDERS`、`HOLDER_PERP`、`HOLDER_HELP`、`FIELD_HOLDER`（介面開資料庫時設定；沒設當平行板 = 以前的 y = B⊥）、
+  `field_axis(name)`（…x_field / magnet_z_field → 'z'）、`field_symbol(axis)`（B⊥ / B∥x / B∥y / B∥z；不分方向 Bx / By / Bz）、`field_role`。
+  `SYMBOLS` 拿掉 x/y/z_field（`auto_symbol` 先問 `field_axis`）。`math_sym`「B∥z」→ `B_{\parallel z}`；`plain` 認 `\parallel`；`tex_safe` 數學式外面的 ∥ 也換。
+- 介面：`app.holder()`（`_view["holder"]`，每個資料庫）、`set_holder(h)`（`holder_ok` = 回答過；套用 → 存 → 清單 → 重畫）、`_apply_gate_roles` 設 `M.FIELD_HOLDER`。
+  資料清單上面的問題列 `_holder_bar`（有 x/y/z 磁場、還沒回答才出現；三顆按鈕用 `Flow` 會換行）、通用設定「樣品 holder」下拉、工具選單、Ctrl+K「holder」（`holder_menu`）。
+- 批次：`field._field_label(ds, job, ctx)` 依 `_holder(ctx, job)`（設定檔 holder > 介面 `__view__` > 平行板）；`_gui_view(ctx)` 讀 per_run_settings。README、範本有寫。
+- 截圖順便：「● 量測中…」放左下角（原本左上角蓋住標題）；「最新」線改半透明虛線（只量了兩條時整條蓋住資料）。
+- 測試：新 `check_holder`（三種 holder 的符號、微分、plain、tex_safe、批次、mathtext 畫得出 \parallel）；GUI `_lap("樣品的 holder")`（問題列、垂直板 → 清單 B∥y、圖的軸名稱）。
+
 ## v2.59.0（2026-12-16）— plottr 的功能：複製資訊、儀器設定、減平均、R/θ、交換 X/Y、自動更新間隔｜狀態：已推 pending
 
 使用者 01:20 貼回 6 點。原本要併進 v2.58.0，但使用者剛好收了 v2.58.0：prepush 說 ✗，指令卻用 `| tail -1 && git push` 串起來（tail 的結束碼是 0）→

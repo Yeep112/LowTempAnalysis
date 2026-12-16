@@ -15,11 +15,35 @@ from ...analysis2d._common import switching_current, find_B0, one_sided, small_c
 from ...analysis2d.cuts import (find_transition_point, bulk_transition, bulk_in_window,  # noqa: F401
                                detect_cut_transitions, _CUT_DEFAULTS, select_nearest)
 
-_AXIS_LABEL = {"x_field": r"$B_x$", "y_field": r"$B_\perp$", "z_field": r"$B_z$"}
+def _gui_view(ctx):
+    """介面存在這個資料庫的畫面設定（per_run_settings.json 的 __view__）；讀不到 → {}。"""
+    try:
+        import json
+        import os
+        path = os.path.abspath(ctx.db.path)
+        cfg = os.path.join(os.path.dirname(path), "01 Figure", "gui", "per_run_settings.json")
+        with open(cfg, encoding="utf-8") as f:
+            return (json.load(f).get(os.path.basename(path)) or {}).get("__view__") or {}
+    except Exception:
+        return {}
 
 
-def _field_label(ds, job):
-    return job.get("field_label") or _AXIS_LABEL.get(ds.field_name(), "B")
+def _holder(ctx, job):
+    """樣品的 holder：設定檔的 holder（平行板 / 垂直板 / 不分方向）> 介面在這個資料庫選的 > 平行板。"""
+    from ...core import measurement as M
+    h = job.get("holder") or _gui_view(ctx).get("holder")
+    return h if h in M.HOLDERS else "平行板"
+
+
+def _field_label(ds, job, ctx=None):
+    """磁場軸的名稱：垂直樣品 B⊥、平行樣品 B∥x / B∥y / B∥z（依樣品的 holder）；field_label 可以自己寫。"""
+    if job.get("field_label"):
+        return job["field_label"]
+    from ...core import measurement as M
+    ax = M.field_axis(ds.field_name())
+    if not ax:
+        return "B"
+    return "$" + M.math_sym(M.field_symbol(ax, _holder(ctx, job) if ctx is not None else None)) + "$"
 
 
 # ---- B0：正向切換電流最大的磁場 ----
@@ -86,7 +110,7 @@ def field_map(ctx, job):
         B, I, V = ds.grid(y=job.get("voltage"))
         ctx.log(f"run {rid}: {B.shape[0]} fields x {B.shape[1]} currents, "
                 f"B = {B.min() / 1e-3:.2f} ~ {B.max() / 1e-3:.2f} mT")
-        label = _field_label(ds, job)
+        label = _field_label(ds, job, ctx)
         B0, how, shifted = _b0(ctx, B, I, V, job)
         shifts.append((rid, how))
         a, b = job.get("field_index_range", [0, B.shape[0]])
@@ -144,7 +168,7 @@ def field_dvdi_map(ctx, job):
         cbar = fig.colorbar(im, ax=ax)
         cbar.set_label(r"dV/dI ($\Omega$)", fontsize=22)
         cbar.ax.tick_params(labelsize=20)
-        label = _field_label(ds, job) + (r"$-B_0$" if shifted else "")
+        label = _field_label(ds, job, ctx) + (r"$-B_0$" if shifted else "")
         ax.set_xlabel(label + " (mT)", fontsize=22)
         ax.set_ylabel(r"I ($\mu$A)", fontsize=22)
         ax.tick_params(labelsize=20)
@@ -191,7 +215,7 @@ def field_cuts(ctx, job):
         if not sel:
             raise ValueError("沒有找到任何指定磁場")
         ctx.log(f"  選到 {len(sel)} 個磁場（資料間距 {spacing:.4g} mT）")
-        flabel = _field_label(ds, job)
+        flabel = _field_label(ds, job, ctx)
 
         trans, same = detect_cut_transitions(I, V, sel, B_shift_mT, p, use_bulk)
 
