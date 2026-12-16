@@ -26,7 +26,9 @@ EDGE_SECTION = "描邊（Ic 邊界怎麼找）"
 SIDES = ["兩邊都要（I>0、I<0）", "只要 I>0", "只要 I<0"]
 METHODS = ["dV/dI 的峰（亮線）", "R 升到超導和正常態中間", "電壓門檻 |V − V(0)|"]
 RIGHTS = ["擷取出來的 Ic(B)（虛線 = 包絡）", "振盪：Ic − 包絡", "不要"]
-FLAG_TEXT = {0: "", 1: "不超導（R_n − R_s 太小）", 2: "找不到邊界", 3: "突出的點（拿掉）"}
+FLAG_TEXT = {0: "", 1: "不超導（R_n − R_s 太小）", 2: "找不到邊界", 3: "突出的點（拿掉）", 4: "你排除的"}
+ENV_METHODS = ["高斯平滑", "通過每個 lobe 谷底的連線"]
+PHI0 = 2.067833848e-15
 COL_P, COL_N = "#f59e0b", "#9ca3af"
 
 METHOD_TIP = ("dV/dI 的峰：超導 → 正常的那條亮線，用峰頂附近三點的拋物線找真正的峰頂（線比較平順）；亮線不夠明顯時自動改用「升到中間」。\n"
@@ -51,9 +53,52 @@ def edge_params(active=None, needs=""):
         P("edge_despike", "拿掉突出的點：和旁邊幾列比（0 = 不拿）", 3,
           tip="每個點和前後這麼多列的中位數比，差超過 3 倍的離散度就拿掉（單獨一點的尖刺）", **kw),
         P("edge_smooth", "先沿電流平滑 V（點數，0 = 不平滑）", 0, tip="雜訊很大時試 3–5；太大會把邊界抹寬", **kw),
-        P("env_w", "包絡的平滑寬度（磁場單位，空白 = 自動：掃描範圍的 1/8）", "",
-          tip="虛線的包絡 = 沿磁場的高斯平滑；寬一點 → 包絡比較平、振盪比較明顯", **kw),
+        P("env_method", "包絡怎麼算", ENV_METHODS[0], ENV_METHODS,
+          tip="高斯平滑：沿磁場平滑，振盪在包絡上下；通過每個 lobe 谷底的連線：找每個 lobe 的谷底連起來，"
+              "振盪 = Ic − 谷底連線（都 ≥ 0），比較接近干涉本身。谷底少於兩個時自動改用高斯平滑", **kw),
+        P("env_w", "包絡的寬度（磁場單位，空白 = 自動：掃描範圍的 1/8）", "",
+          tip="高斯平滑：平滑的寬度，寬一點 → 包絡比較平、振盪比較明顯；谷底連線：兩個谷底至少隔這個寬度的一半（小的起伏不算谷底）",
+          **kw),
+        P("edge_exclude", "排除的點（在色圖上點一下邊界的點就會加進來；run+列 / run−列）", "",
+          tip="在「描出 Ic 邊界」的色圖上點一下描錯的點 → 排除（紅色 ×），再點一下放回；例如 58+120 = run 58 的 I>0、第 120 列。"
+              "每一筆分開記，疊圖、CSV、批次（exclude）都照這裡", **kw),
     ]
+
+
+def parse_exclude(text):
+    """'58+120, 58-3' → {(58, 1): {120}, (58, -1): {3}}。看不懂的略過。"""
+    out = {}
+    for tok in str(text or "").replace("，", ",").split(","):
+        t = tok.strip().replace("−", "-")
+        k = max(t.rfind("+"), t.rfind("-"))
+        if k <= 0:
+            continue
+        try:
+            rid, row = int(t[:k]), int(t[k + 1:])
+        except ValueError:
+            continue
+        out.setdefault((rid, 1 if t[k] == "+" else -1), set()).add(row)
+    return out
+
+
+def point_id(rid, sgn, row):
+    return f"{int(rid)}{'+' if sgn > 0 else '-'}{int(row)}"
+
+
+def apply_exclude(tr, rid, text):
+    """把使用者排除的點拿掉（旗標 4），排除前的值留在 raw_p / raw_n（畫紅色 ×、點一下放回用）。"""
+    ex = parse_exclude(text)
+    for sgn, key in ((1, "p"), (-1, "n")):
+        tr["raw_" + key] = np.array(tr[key], float)
+        rows = [r for r in ex.get((int(rid), sgn), ()) if 0 <= r < len(tr[key])]
+        if rows:
+            tr[key] = np.array(tr[key], float)
+            tr[key][rows] = np.nan
+            tr["f" + key] = np.array(tr["f" + key])
+            tr["f" + key][rows] = 4
+            tr["w" + key] = np.array(tr["w" + key])
+            tr["w" + key][rows] = False
+    return tr
 
 
 # ---------------------------------------------------------------- 描邊（純數值，批次、測試也用）
@@ -111,11 +156,11 @@ def _one_side(I, V, R, sgn, method, thr, min_step, prev=None, window=0):
     Rs = float(np.nanmedian(R[zero]))
     side = np.where(sgn * I > 0)[0]
     if side.size < 4:
-        return np.nan, 2, None
+        return np.nan, 2, None, False
     far = side[np.abs(I[side]) >= 0.8 * np.nanmax(np.abs(I[side]))]
     Rn = float(np.nanmedian(R[far])) if far.size else float(np.nanmedian(R[side]))
     if not np.isfinite(Rs) or not np.isfinite(Rn) or (Rn - Rs) < min_step * max(abs(Rn), 1e-30):
-        return np.nan, 1, None
+        return np.nan, 1, None, False
     out_idx = side if sgn > 0 else side[::-1]                         # 從 0 往外走的順序
     out_idx = out_idx[(np.abs(I[out_idx]) > 0.05 * imax * 0.5) & (np.abs(I[out_idx]) < 0.97 * imax)]   # 掃描兩端的微分不準
     lo_hi = None
@@ -123,8 +168,8 @@ def _one_side(I, V, R, sgn, method, thr, min_step, prev=None, window=0):
         lo_hi = (prev - window, prev + window)
         out_idx = out_idx[(out_idx >= lo_hi[0] - 1) & (out_idx <= lo_hi[1] + 1)]
     if out_idx.size < 3:
-        return np.nan, 2, None
-    x = None
+        return np.nan, 2, None, False
+    x, weak = None, False
     mid = Rs + 0.5 * (Rn - Rs)
     Rsm = _smooth1(R, 3)                                              # 找轉變的位置用稍微平滑過的（單點雜訊不算）
     pick = (lambda cr: min(cr, key=lambda c: abs(c - prev)) if (prev is not None and window) else cr[0])
@@ -141,22 +186,25 @@ def _one_side(I, V, R, sgn, method, thr, min_step, prev=None, window=0):
                 y0, y1, y2 = R[k - 1], R[k], R[k + 1]
                 den = y0 - 2 * y1 + y2
                 x = float(np.clip(k + (0.5 * (y0 - y2) / den if den < 0 else 0.0), k - 1, k + 1))
+            else:
+                weak = True                                           # 看不到亮線，用升到中間的位置
     if method == METHODS[2]:                                          # 電壓門檻
         V0 = float(np.interp(0.0, I, V))
         cr = _crossings(np.abs(V - V0), float(thr), out_idx, hold=2)
         if cr:
             x = pick(cr)
     if x is None:
-        return np.nan, 2, None
+        return np.nan, 2, None, False
     # 檢查：邊界裡面（0 到邊界）大多是超導、外面幾點是正常態；不是的話是雜訊的峰，不算
     k = int(round(x))
     inner = side[(sgn * (k - side) > 1)] if sgn > 0 else side[(side - k) > 1]
     outer = side[(sgn * (side - k) > 1) & (np.abs(side - k) <= 6)]
     if inner.size >= 2 and np.nanmedian(R[inner]) >= mid:
-        return np.nan, 2, None
+        return np.nan, 2, None, False
     if outer.size >= 2 and np.nanmedian(R[outer]) <= mid:
-        return np.nan, 2, None
-    return _at(I, x), 0, x
+        return np.nan, 2, None, False
+    weak = weak or (Rn - Rs) < 2 * max(min_step, 0.1) * max(abs(Rn), 1e-30)   # 超導和正常態差不多 → 邊界不明顯
+    return _at(I, x), 0, x, bool(weak)
 
 
 def _despike(y, k):
@@ -180,8 +228,9 @@ def _despike(y, k):
 
 
 def trace_edges(I, V, method=METHODS[0], thr_V=5e-5, min_step=0.15, track=6, despike=3, smooth=0):
-    """2D 的 I（N_慢 × N_快，SI）、V → 每一列的邊界：dict(p=Ic+（正）, n=Ic−（負）, fp, fn=旗標, start=從哪一列開始追)。
-    旗標：0 好、1 不超導、2 找不到、3 突出的點（拿掉）。"""
+    """2D 的 I（N_慢 × N_快，SI）、V → 每一列的邊界：dict(p=Ic+（正）, n=Ic−（負）, fp, fn=旗標, wp, wn=邊界不明顯,
+    start=從哪一列開始追)。旗標：0 好、1 不超導、2 找不到、3 突出的點（拿掉）。
+    邊界不明顯（v2.65.0）：看不到亮線（用升到中間的位置）、超導和正常態差不多、或跟丟後重新接上的點 → 畫成空心。"""
     I, V = np.asarray(I, float), np.asarray(V, float)
     n = I.shape[0]
     rows = [_row(I[k], V[k], smooth) for k in range(n)]
@@ -190,7 +239,8 @@ def trace_edges(I, V, method=METHODS[0], thr_V=5e-5, min_step=0.15, track=6, des
         ic = np.full(n, np.nan)
         fl = np.full(n, 2, int)
         idx = [None] * n
-        free = [(_one_side(*r, sgn, method, thr_V, min_step) if r is not None else (np.nan, 2, None)) for r in rows]
+        wk = np.zeros(n, bool)
+        free = [(_one_side(*r, sgn, method, thr_V, min_step) if r is not None else (np.nan, 2, None, False)) for r in rows]
         strength = np.array([abs(f[0]) if f[1] == 0 else np.nan for f in free])
         if np.isfinite(strength).any() and track:
             # 從哪一列開始追：|Ic| 和前後幾列的中位數最大的那一列（單獨一列找錯的大值不會被選到）
@@ -198,7 +248,7 @@ def trace_edges(I, V, method=METHODS[0], thr_V=5e-5, min_step=0.15, track=6, des
                             for j in range(n)])
             near = np.where(np.isfinite(med) & np.isfinite(strength))[0]
             start = int(near[np.argmax(med[near] - 0.5 * np.abs(strength[near] - med[near]))])
-            ic[start], fl[start], idx[start] = free[start]
+            ic[start], fl[start], idx[start], wk[start] = free[start]
             for direction in (1, -1):
                 prev, before = idx[start], None
                 miss = 0
@@ -211,11 +261,12 @@ def trace_edges(I, V, method=METHODS[0], thr_V=5e-5, min_step=0.15, track=6, des
                         fl[k] = 2
                         miss += 1
                     else:
-                        v, f, x = _one_side(*r, sgn, method, thr_V, min_step, guess, int(track))
+                        v, f, x, w_ = _one_side(*r, sgn, method, thr_V, min_step, guess, int(track))
                         if f == 0:
-                            ic[k], fl[k], idx[k], before, prev, miss = v, 0, x, prev, x, 0
+                            ic[k], fl[k], idx[k], wk[k], before, prev, miss = v, 0, x, w_, prev, x, 0
                         elif f == 2 and miss >= 3 and free[k][1] == 0:     # 跟丟好幾列：用這一列自己找的重新接上
                             ic[k], fl[k], idx[k], before, prev, miss = free[k][0], 0, free[k][2], None, free[k][2], 0
+                            wk[k] = True
                         else:
                             fl[k] = f
                             miss += 1
@@ -223,12 +274,12 @@ def trace_edges(I, V, method=METHODS[0], thr_V=5e-5, min_step=0.15, track=6, des
             res["start_" + key] = start
         else:
             for k, f in enumerate(free):
-                ic[k], fl[k] = f[0], f[1]
+                ic[k], fl[k], wk[k] = f[0], f[1], f[3]
             res["start_" + key] = None
         spike = _despike(ic, despike)
         ic[spike] = np.nan
         fl[spike] = 3
-        res[key], res["f" + key] = ic, fl
+        res[key], res["f" + key], res["w" + key] = ic, fl, wk & (fl == 0)
     return res
 
 
@@ -248,6 +299,93 @@ def envelope(x, y, width):
         if w.sum() > 1e-3:
             out[j] = float((w * ys).sum() / w.sum())
     return out
+
+
+def minima_envelope(x, y, width):
+    """通過每個 lobe 谷底的連線：谷底 = 前後 width/2 之內最小的點（小起伏不算）。回傳 (包絡, 谷底的 index)；
+    谷底少於 2 個 → (None, 谷底)。包絡在第一個、最後一個谷底外面照端點的值延伸。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.where(np.isfinite(x) & np.isfinite(y))[0]
+    if ok.size < 5 or not width or width <= 0:
+        return None, []
+    xs, ys = x[ok], y[ok]
+    half = width / 2.0
+    mins = []
+    for j in range(1, xs.size - 1):
+        win = np.abs(xs - xs[j]) <= half
+        if ys[j] <= ys[win].min() and ys[j] < ys[max(j - 1, 0)] + 1e-30 and not (mins and xs[j] - xs[mins[-1]] < half):
+            mins.append(j)
+    if len(mins) < 2:
+        return None, [int(ok[j]) for j in mins]
+    env = np.full(x.shape, np.nan)
+    good = np.isfinite(x)
+    env[good] = np.interp(x[good], xs[mins], ys[mins])
+    return env, [int(ok[j]) for j in mins]
+
+
+def make_env(x, y, p, width=None):
+    """照「包絡怎麼算」算包絡：(包絡, 說明)。width：顯示單位（None = env_width(p, x)）。"""
+    w = env_width(p, x) if width is None else width
+    if p.get("env_method") == ENV_METHODS[1]:
+        env, mins = minima_envelope(x, y, w)
+        if env is not None:
+            return env, f"通過 {len(mins)} 個 lobe 谷底的連線（谷底至少隔 {w / 2:.4g}）"
+        return envelope(x, y, w), f"谷底不到兩個，改用高斯平滑（寬 {w:.4g}）"
+    return envelope(x, y, w), f"高斯平滑（寬 {w:.4g}）"
+
+
+def osc_period(x, y):
+    """振盪（已經減掉包絡）的主要週期：均勻重新取樣、Hann 窗、補零 16 倍的 FFT，找最大的峰（至少看得到 1.5 個週期），
+    拋物線找峰頂。先減掉寬度 L/5 的平滑（包絡沒扣乾淨的慢起伏），週期至少要看得到 2 個。
+    回傳 dict(dB, d_dB, f, spec_f, spec_a) 或 None。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if ok.sum() < 12:
+        return None
+    xs, ys = x[ok], y[ok]
+    o = np.argsort(xs)
+    xs, ys = xs[o], ys[o]
+    L = float(xs[-1] - xs[0])
+    if L <= 0:
+        return None
+    n = max(64, int(xs.size))
+    xu = np.linspace(xs[0], xs[-1], n)
+    yu = np.interp(xu, xs, ys)
+    yu = yu - envelope(xu, yu, L / 5.0)                              # 去掉很慢的起伏（包絡沒扣乾淨的那種），只留振盪
+    yu = (yu - np.nanmean(yu)) * np.hanning(n)
+    m = 16 * n
+    spec = np.abs(np.fft.rfft(yu, m))
+    f = np.fft.rfftfreq(m, d=(xu[1] - xu[0]))
+    sel = f >= 2.0 / L
+    if not sel.any() or not np.isfinite(spec[sel]).any() or spec[sel].max() <= 0:
+        return None
+    k = int(np.where(sel)[0][np.argmax(spec[sel])])
+    if 0 < k < f.size - 1:
+        a0, a1, a2 = spec[k - 1], spec[k], spec[k + 1]
+        den = a0 - 2 * a1 + a2
+        dk = 0.5 * (a0 - a2) / den if den < 0 else 0.0
+    else:
+        dk = 0.0
+    f0 = float(f[k] + dk * (f[1] - f[0]))
+    if f0 <= 0:
+        return None
+    dB = 1.0 / f0
+    d_dB = dB ** 2 * (0.5 / L)                                        # 頻率解析度的一半
+    return dict(dB=dB, d_dB=d_dB, f=f0, spec_f=f, spec_a=spec)
+
+
+def gate_values(name):
+    """實驗名稱裡的閘極電壓：(V_BG, V_TG)（認 BG / TG 開頭；沒有的話照名稱裡的順序；沒有就 None）。"""
+    from .ic_overlay import name_settings
+    vals = [(k.upper(), v) for k, v, u in name_settings(name or "") if u.upper().endswith("V") or not u]
+    bg = next((v for k, v in vals if k.startswith("BG") or "BACK" in k), None)
+    tg = next((v for k, v in vals if k.startswith("TG") or "TOP" in k), None)
+    rest = [v for k, v in vals if not (k.startswith("BG") or "BACK" in k or k.startswith("TG") or "TOP" in k)]
+    if bg is None and rest:
+        bg = rest.pop(0)
+    if tg is None and rest:
+        tg = rest.pop(0)
+    return bg, tg
 
 
 def sweep_note(I_row):
@@ -288,14 +426,16 @@ def extract(it, p, shift=None):
                      float(p.get("edge_thr") or 0.05) * 1e-3, float(p.get("edge_min_step") or 0.0),
                      int(p.get("edge_track") or 0), int(p.get("edge_despike") or 0), int(p.get("edge_smooth") or 0))
     S = np.asarray(v.s_axis, float)
-    return dict(v=v, S=S, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], note=sweep_note(m.fast.values[0]),
+    apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""))
+    return dict(v=v, S=S, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], wp=tr["wp"], wn=tr["wn"],
+                raw_p=tr["raw_p"], raw_n=tr["raw_n"], note=sweep_note(m.fast.values[0]),
                 env_w=env_width(p, S), start=(tr.get("start_p"), tr.get("start_n")))
 
 
 def flags_text(fl):
-    c = {k: int((np.asarray(fl) == k).sum()) for k in (0, 1, 2, 3)}
+    c = {k: int((np.asarray(fl) == k).sum()) for k in (0, 1, 2, 3, 4)}
     parts = [f"{c[0]} 列有描到"]
-    parts += [f"{c[k]} 列{FLAG_TEXT[k]}" for k in (1, 2, 3) if c[k]]
+    parts += [f"{c[k]} 列{FLAG_TEXT[k]}" for k in (1, 2, 3, 4) if c[k]]
     return "，".join(parts)
 
 
@@ -328,23 +468,44 @@ def ic_edges(fig, items, p):
     x = ex["S"]
     fs = v.f_scale or 1.0
     w = ex["env_w"]
+    rid = it.info.run_id
+    if np.isfinite(x).any():
+        ax._lta_last_scan = ("v", float(x[np.isfinite(x)][-1]))      # 量測中：最新量到的那一條（介面畫細線）
     sym = M.plain(M.symbol(v.m.slow.name, v.m.slow.unit))
-    curves, cards, lines = {}, [], []
-    for key, want, col, lab in (("p", want_p, COL_P, "I>0"), ("n", want_n, COL_N, "I<0")):
+    curves, cards, lines, env_notes, pick_pts = {}, [], [], [], []
+    for key, sgn, want, col, lab in (("p", 1, want_p, COL_P, "I>0"), ("n", -1, want_n, COL_N, "I<0")):
         if not want:
             continue
         y = ex[key]
-        env = envelope(x, y, w)
+        env_a, how = make_env(x, np.abs(y), p, w)                     # 包絡用 |Ic| 算（谷底連線在 I<0 也對）
+        env = sgn * env_a
+        env_notes.append(f"{lab} {how}")
         curves[key] = (y, env)
-        ax.plot(x, y / fs, "-", color=col, lw=1.4, label=f"邊界（{lab}）")
+        ax.plot(x, y / fs, "-", color=col, lw=1.2, label=f"邊界（{lab}）")
+        weak = np.asarray(ex["w" + key], bool) & np.isfinite(y)
+        strong = ~np.asarray(ex["w" + key], bool) & np.isfinite(y)
+        # 描邊的品質（v2.65.0）：可靠的點實心、邊界不明顯的空心；你排除的紅色 ×（點一下放回）
+        ax.plot(x[strong], y[strong] / fs, "o", ms=2.6, color=col, mec=col, ls="none", gid="nohover")
+        if weak.any():
+            ax.plot(x[weak], y[weak] / fs, "o", ms=3.2, mfc="none", mec=col, mew=0.9, ls="none", gid="nohover",
+                    label=f"邊界不明顯（{lab}）")
+        exc = (np.asarray(ex["f" + key]) == 4) & np.isfinite(ex["raw_" + key])
+        if exc.any():
+            ax.plot(x[exc], ex["raw_" + key][exc] / fs, "x", ms=5, color="#ef4444", mew=1.4, ls="none", gid="nohover",
+                    label="你排除的（點一下放回）" if key == "p" or not want_p else None)
+        for j in np.where(np.isfinite(y) | exc)[0]:
+            yy = y[j] if np.isfinite(y[j]) else ex["raw_" + key][j]
+            pick_pts.append((float(x[j]), float(yy / fs), point_id(rid, sgn, j), ax))
         if np.isfinite(env).any():
             ax.plot(x, env / fs, "--", color=col, lw=1.4, label=f"包絡（{lab}）")
         fl = ex["f" + key]
-        lines.append(f"{lab}：{flags_text(fl)}；最大 |Ic| = {fmt_current(np.nanmax(np.abs(y)) if np.isfinite(y).any() else np.nan)}")
+        nw = int(weak.sum())
+        lines.append(f"{lab}：{flags_text(fl)}" + (f"（其中 {nw} 列邊界不明顯，空心）" if nw else "")
+                     + f"；最大 |Ic| = {fmt_current(np.nanmax(np.abs(y)) if np.isfinite(y).any() else np.nan)}")
         if np.isfinite(y).any():
             cards.append((f"|Ic{'+' if key == 'p' else '−'}| 最大", fmt_current(float(np.nanmax(np.abs(y))))))
     ax.legend(fontsize=7, loc="lower left")
-    ax.set_title(f"run {it.info.run_id}：Ic 邊界", fontsize=10)
+    ax.set_title(f"run {rid}：Ic 邊界（點一下描錯的點排除 / 放回）", fontsize=10)
     ax.set_xlabel(v.s_label)
     ax.set_ylabel(v.f_label)
     if has_right:
@@ -354,22 +515,32 @@ def ic_edges(fig, items, p):
         for key, (y, env) in curves.items():
             col, lab = (COL_P, "Ic+") if key == "p" else (COL_N, "|Ic−|")
             ya, ea = np.abs(y), np.abs(env)
-            if right == RIGHTS[0]:
-                axr.plot(x, ya / cs, "o-", ms=2.5, lw=1.0, color=col, label=lab)
-                if np.isfinite(ea).any():
-                    axr.plot(x, ea / cs, "--", lw=1.4, color=col, label=f"{lab} 包絡")
-            else:
-                axr.plot(x, (ya - ea) / cs, "o-", ms=2.5, lw=1.0, color=col, label=f"{lab} − 包絡")
+            wk = np.asarray(ex["w" + key], bool)
+            yy = ya if right == RIGHTS[0] else ya - ea
+            axr.plot(x, yy / cs, "-", lw=1.0, color=col, label=lab if right == RIGHTS[0] else f"{lab} − 包絡")
+            axr.plot(x[~wk], yy[~wk] / cs, "o", ms=2.5, color=col, ls="none", gid="nohover")
+            if wk.any():
+                axr.plot(x[wk], yy[wk] / cs, "o", ms=3, mfc="none", mec=col, ls="none", gid="nohover")
+            if right == RIGHTS[0] and np.isfinite(ea).any():
+                axr.plot(x, ea / cs, "--", lw=1.4, color=col, label=f"{lab} 包絡")
         if right == RIGHTS[1]:
             axr.axhline(0, color="k", lw=0.6, alpha=0.5)
         axr.set_xlabel(v.s_label)
         axr.set_ylabel((f"Ic ({cu})" if right == RIGHTS[0] else f"Ic − 包絡 ({cu})"))
-        axr.set_title("擷取出來的 Ic(B)" if right == RIGHTS[0] else "振盪（Ic − 包絡）", fontsize=10)
+        axr.set_title("擷取出來的 Ic(B)（空心 = 邊界不明顯）" if right == RIGHTS[0] else "振盪（Ic − 包絡）", fontsize=10)
         if curves:
             axr.legend(fontsize=7)
+    unit_s = v.s_label.rsplit('(', 1)[-1].rstrip(')') if '(' in v.s_label else ''
     head = [f"描邊：{p.get('edge_method', METHODS[0])}；超導才描 (R_n − R_s)/R_n ≥ {float(p.get('edge_min_step') or 0):g}；"
             f"往兩邊追 ±{int(p.get('edge_track') or 0)} 點；拿掉突出的點 ±{int(p.get('edge_despike') or 0)} 列",
-            f"包絡：沿 {sym} 高斯平滑，寬 {w:.4g}（{v.s_label.rsplit('(', 1)[-1].rstrip(')') if '(' in v.s_label else ''}）"]
+            f"包絡（沿 {sym}，{unit_s}）：" + "；".join(env_notes)]
+    for key, (y, env) in curves.items():                              # 振盪的週期（FFT）
+        q = osc_period(x, np.abs(y) - np.abs(env))
+        if q is not None:
+            A = PHI0 / (q["dB"] * v.s_scale) * 1e12 if q["dB"] > 0 else np.nan
+            head.append(f"{'I>0' if key == 'p' else 'I<0'} 振盪的週期（FFT）：ΔB = {q['dB']:.4g} ± {q['d_dB']:.2g} {unit_s}"
+                        f"，有效面積 Φ₀/ΔB = {A:.4g} μm²")
+            cards.append((f"ΔB（{'I>0' if key == 'p' else 'I<0'}）", f"{q['dB']:.4g} {unit_s}"))
     if ex["note"]:
         head.append("ⓘ " + ex["note"])
     if v.note:
@@ -379,14 +550,28 @@ def ic_edges(fig, items, p):
     for j in range(len(x)):
         def g(a):
             return "" if a is None or not np.isfinite(a[j]) else f"{a[j]:.6g}"
+
+        def note(key, want):
+            if not want:
+                return ""
+            t = FLAG_TEXT.get(int(ex["f" + key][j]), "")
+            return t or ("邊界不明顯" if ex["w" + key][j] else "")
         rows.append([f"{x[j]:.6g}", g(ex["p"] if want_p else None), g(envs.get("p")),
-                     g(ex["p"] - envs["p"] if "p" in envs else None), FLAG_TEXT.get(int(ex["fp"][j]), "") if want_p else "",
+                     g(ex["p"] - envs["p"] if "p" in envs else None), note("p", want_p),
                      g(ex["n"] if want_n else None), g(envs.get("n")),
-                     g(ex["n"] - envs["n"] if "n" in envs else None), FLAG_TEXT.get(int(ex["fn"][j]), "") if want_n else ""])
+                     g(ex["n"] - envs["n"] if "n" in envs else None), note("n", want_n)])
     export = {"ic_edges": ([v.s_label, "Ic+ (A)", "包絡+ (A)", "振盪+ (A)", "I>0 註記",
                             "Ic- (A)", "包絡- (A)", "振盪- (A)", "I<0 註記"], rows)}
     actions = [("→ 好幾個 Vg 疊在一起（多筆 Ic(B) 疊圖，同樣的描邊）",
                 lambda app: app._guide().goto_feature(app, OVERLAY_NAME))]
     file_cards = [(f"run {it.info.run_id} {k}", t) for k, t in cards]
-    return Result(text="\n".join(head + lines), cards=cards, export=export, actions=actions, file_cards=file_cards,
-                  hint="實線 = 描到的邊界、虛線 = 包絡；描得不好：調參數區「▪ 描邊」（❔ 有一步一步的說明）")
+    n_exc = sum(len(r_) for (r0, _s), r_ in parse_exclude(p.get("edge_exclude")).items() if r0 == rid)
+    if n_exc:
+        actions.append((f"↺ 放回 run {rid} 排除的 {n_exc} 個點", lambda app, r_=rid: app.set_params(
+            {"edge_exclude": ", ".join(t for t in str(app.current_param("edge_exclude") or "").replace("，", ",").split(",")
+                                       if t.strip() and not t.strip().replace("−", "-").startswith((f"{r_}+", f"{r_}-")))},
+            f"放回 run {r_} 排除的點（Ctrl+Z 復原）")))
+    return Result(text="\n".join(head + lines), cards=cards[:4], export=export, actions=actions, file_cards=file_cards,
+                  pick=dict(ax=ax, key="edge_exclude", points=pick_pts, label="點") if pick_pts else None,
+                  hint="實線 = 描到的邊界（實心 = 可靠、空心 = 邊界不明顯）、虛線 = 包絡；"
+                       "點一下描錯的點排除（紅 ×），再點一下放回；描得不好：調參數區「▪ 描邊」（❔ 有一步一步的說明）")

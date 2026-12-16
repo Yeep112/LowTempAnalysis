@@ -28,6 +28,7 @@ EDGE_M = "描邊（往兩邊追、不超導的不畫；和「描出 Ic 邊界」
 METHODS = IC_METHODS + [EDGE_M]
 WHATS = ["Ic（原本的）", "振盪：Ic − 包絡", "Ic ÷ 包絡（比形狀）"]
 LABEL_AT = ["圖例", "曲線旁邊（左右交錯）"]
+ORDERS = ["照清單的順序", "照 V_BG、再照 V_TG（名稱裡的閘極）", "照 V_TG、再照 V_BG", "照 Ic 最大值"]
 STYLES = ["點", "點 + 線", "線"]
 COLORS = ["清單上的顏色"] + COLOR_SETS
 LABEL_TIP = ("可以用：{gate} = 名稱裡的閘極設定（BG=20V, TG=15V）、{vg} = 只寫數字 (20, 15)（照名稱裡的順序）、"
@@ -113,7 +114,8 @@ def _edge_params():
 @analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="干涉圖案（Ic 邊界）", icon="≋", order=112, multi=True,
           modes=("current_bias",), conditions=("field",), params=sections({"ic_win": SLOPE_SECTION, "ic_smooth": SLOPE_SECTION, "offset": STACK_SECTION, "stack_auto": STACK_SECTION,
                "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
-               "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION}, [
+               "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION,
+               "order": STACK_SECTION, "order_desc": STACK_SECTION}, [
     P("ic_method", "切換電流怎麼判斷", IC_METHODS[1], METHODS,
       tip=IC_METHOD_TIP + "\n描邊：和「描出 Ic 邊界」同一套（往兩邊追、不超導的尾巴不畫、拿掉突出的點），下面「▪ 描邊」的設定兩頁共用"),
     *_edge_params(),
@@ -134,6 +136,14 @@ def _edge_params():
     P("label_fmt", "圖例文字", "{gate}", tip=LABEL_TIP),
     P("label_at", "標籤放在", LABEL_AT[0], LABEL_AT,
       tip="曲線旁邊：每條曲線的標籤寫在曲線的右端 / 左端（一條右、一條左，比較不會擠），像論文的疊圖"),
+    P("order", "由下往上的順序", ORDERS[0], ORDERS,
+      tip="照閘極：從名稱讀 V_BG、V_TG（BG_30=20V, TG_10=15V），先照第一個排、一樣的再照第二個排，自動等距平移；"
+          "照 Ic 最大值：小的在下面"),
+    P("order_desc", "反過來（大的在下面）", False, active=lambda p: p.get("order", ORDERS[0]) != ORDERS[0],
+      needs="「由下往上的順序」不是照清單", tip="例如照 V_BG 排時，V_BG 大的放在最下面"),
+    P("fft", "振盪做 FFT：每筆的週期 ΔB、有效面積（右邊畫 ΔB 對閘極）", False,
+      tip="每筆 Ic − 包絡（「▪ 描邊」的包絡）做 FFT，找最大的週期 ΔB，有效面積 = Φ₀ / ΔB；"
+          "右邊畫 ΔB 對 V_TG（每個 V_BG 一條線；只有一個閘極就對那個閘極）"),
     P("offset", "每筆之間的間距（Ic 單位，0 = 自動）", 0.0, tip="notebook 的例子：每筆 +60 nA"),
     bg_sub_param(tip="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     bg_compare_param(),
@@ -185,15 +195,35 @@ def ic_overlay(fig, items, p):
                          label=_label(p.get("label_fmt"), it)))
         if compare and alts[-1] is not None:
             data[-1]["p2"], data[-1]["n2"] = alts[-1][0][keep][o], alts[-1][1][keep][o]
+    from .ic_edges import make_env, env_width, gate_values, osc_period, PHI0 as _PHI0
+    order = p.get("order", ORDERS[0])
+    if order != ORDERS[0] and len(data) > 1:              # 照閘極 / Ic 排順序（由下往上），自動等距
+        def key_of(d):
+            bg, tg = gate_values(getattr(d["it"].info, "exp_name", "") or "")
+            big = 1e30
+            if order == ORDERS[1]:
+                return (bg if bg is not None else big, tg if tg is not None else big)
+            if order == ORDERS[2]:
+                return (tg if tg is not None else big, bg if bg is not None else big)
+            y = np.concatenate([d["p"], d["n"]])
+            return (float(np.nanmax(np.abs(y))) if np.isfinite(y).any() else big, 0)
+        data.sort(key=key_of, reverse=bool(p.get("order_desc")))
+        items = [d["it"] for d in data]
+        if str(p.get("curve_offsets") or "").strip():
+            notes.append("排了順序：「逐筆平移」還是照清單順序的數字，要照新的順序請清空讓它自動等距")
+    w_env = env_width(p, np.concatenate([d["x"] for d in data]) if data else np.array([0.0]))
+    for d in data:
+        d["p0"], d["n0"] = d["p"], d["n"]
     what = p.get("what", WHATS[0])
-    if what != WHATS[0]:                                   # 振盪 / 比形狀：每筆減掉（除以）自己的平滑包絡
-        from .ic_edges import envelope, env_width
-        w_env = env_width(p, np.concatenate([d["x"] for d in data]) if data else np.array([0.0]))
+    env_how = ""
+    if what != WHATS[0] or p.get("fft"):                   # 振盪 / 比形狀 / FFT：每筆自己的包絡
         for d in data:
             for key in ("p", "n"):
-                env = envelope(d["x"], d[key], w_env)
-                d[key] = d[key] - env if what == WHATS[1] else d[key] / env
-        notes.append(f"{what}：包絡 = 沿磁場的高斯平滑，寬 {w_env:.4g} {us}（「▪ 描邊」的包絡寬度，空白 = 掃描範圍的 1/8）")
+                env, env_how = make_env(d["x"], np.abs(d[key]), p, w_env)
+                d["env_" + key] = env
+                if what != WHATS[0]:
+                    d[key] = np.abs(d[key]) - env if what == WHATS[1] else np.abs(d[key]) / env
+        notes.append(f"包絡：{env_how.split('（')[0]}，寬 {w_env:.4g} {us}（「▪ 描邊」的包絡設定，兩頁共用）")
     allI = np.concatenate([np.concatenate([d["p"], d["n"]]) for d in data])
     if not np.isfinite(allI).any():
         raise ValueError("每一筆都找不到切換電流" + ("" if not thrm else
@@ -210,13 +240,12 @@ def ic_overlay(fig, items, p):
     want_fit = bool(p.get("fraun")) and is_field(m0.slow.name, m0.slow.unit) and what == WHATS[0]
     if p.get("fraun") and what != WHATS[0]:
         notes.append("Fraunhofer 擬合只在「畫什麼」選 Ic（原本的）時做")
-    if want_fit:
-        gs = fig.add_gridspec(1, 2, width_ratios=[2.6, 1])
-        ax = fig.add_subplot(gs[0])
-        axf = fig.add_subplot(gs[1])
-    else:
-        ax = fig.add_subplot(111)
-        axf = None
+    want_fft = bool(p.get("fft")) and is_field(m0.slow.name, m0.slow.unit)
+    ncol = 1 + int(want_fit) + int(want_fft)
+    gs = fig.add_gridspec(1, ncol, width_ratios=[2.6] + [1] * (ncol - 1))
+    ax = fig.add_subplot(gs[0])
+    axf = fig.add_subplot(gs[1]) if want_fit else None
+    axq = fig.add_subplot(gs[ncol - 1]) if want_fft else None
     style = p.get("style", STYLES[0])
     ls = "-" if style != STYLES[0] else "none"
     mk = "o" if style != STYLES[2] else "none"
@@ -313,6 +342,8 @@ def ic_overlay(fig, items, p):
     cards = [("筆數", str(len(data)))]
     export = {"ic_overlay": (["run_id", "label", f"B ({us})", f"Ic+ ({cu.replace('μ', 'u')})",
                               f"|Ic-| ({cu.replace('μ', 'u')})", "offset"], rows)}
+    if want_fft:                                           # 振盪的週期（FFT）→ ΔB 對閘極
+        lines += [""] + _fft_panel(axq, data, colors, side, us, ps, export)
     if want_fit:
         lines += [""] + _fit_table(axf, fits, us, cu, cs)
         if fits:
@@ -337,6 +368,59 @@ def ic_overlay(fig, items, p):
                   span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
                               step=step if not p.get("offset") else float(p["offset"]), base=0.0, raws=main))
+
+
+def _fft_panel(axq, data, colors, side, us, ps, export):
+    """每筆的振盪（|Ic| − 包絡）做 FFT → 週期 ΔB、有效面積；右邊畫 ΔB 對閘極（兩個閘極：橫軸 V_TG、每個 V_BG 一條線）。"""
+    from .ic_edges import osc_period, gate_values, PHI0 as _P
+    res = []
+    for d, col in zip(data, colors):
+        key = "n" if side == SIDES[1] else "p"
+        y0, env = np.abs(d[key + "0"]), d.get("env_" + key)
+        if env is None:
+            continue
+        q = osc_period(d["x"], y0 - env)
+        bg, tg = gate_values(getattr(d["it"].info, "exp_name", "") or "")
+        res.append(dict(d=d, col=col, q=q, bg=bg, tg=tg,
+                        A=(_P / (q["dB"] * ps) * 1e12) if q and q["dB"] > 0 else np.nan))
+    ok = [r for r in res if r["q"] is not None]
+    export["fft_periods"] = (["run_id", "label", "V_BG", "V_TG", f"dB ({us})", "d_dB", "A_eff (um2)"],
+                             [[r["d"]["it"].run_id, r["d"]["label"], "" if r["bg"] is None else r["bg"],
+                               "" if r["tg"] is None else r["tg"], r["q"]["dB"], r["q"]["d_dB"], r["A"]] for r in ok])
+    if not ok:
+        axq.text(0.5, 0.5, "振盪太少，找不到週期", ha="center", va="center", transform=axq.transAxes, fontsize=9)
+        axq.set_axis_off()
+        return ["振盪的週期（FFT）：每一筆都找不到（磁場範圍裡至少要看得到 2 個週期）"]
+    two = all(r["bg"] is not None and r["tg"] is not None for r in ok)
+    one = all(r["bg"] is not None for r in ok)
+    if two:                                                # 橫軸 V_TG、每個 V_BG 一條線
+        for k, bg in enumerate(sorted({r["bg"] for r in ok})):
+            g = sorted([r for r in ok if r["bg"] == bg], key=lambda r: r["tg"])
+            axq.errorbar([r["tg"] for r in g], [r["q"]["dB"] for r in g], yerr=[r["q"]["d_dB"] for r in g],
+                         fmt="o-", ms=5, capsize=3, color=f"C{k % 10}", label=f"V_BG = {bg:g} V")
+        axq.set_xlabel("V_TG (V)")
+        axq.legend(fontsize=7)
+    elif one:
+        g = sorted(ok, key=lambda r: r["bg"])
+        axq.errorbar([r["bg"] for r in g], [r["q"]["dB"] for r in g], yerr=[r["q"]["d_dB"] for r in g],
+                     fmt="o-", ms=5, capsize=3, color="C0")
+        axq.set_xlabel("V_g (V)")
+    else:
+        for k, r in enumerate(ok):
+            axq.errorbar([k], [r["q"]["dB"]], yerr=[r["q"]["d_dB"]], fmt="o", ms=5, capsize=3, color=r["col"])
+        axq.set_xticks(range(len(ok)))
+        axq.set_xticklabels([r["d"]["label"] for r in ok], rotation=60, fontsize=7, ha="right")
+    axq.set_ylabel(f"ΔB ({us})")
+    axq.set_title("振盪的週期（FFT）", fontsize=9)
+    axq.grid(alpha=0.3)
+    out = ["振盪的週期（FFT，|Ic| − 包絡）：", f"  {'run':>5}  {'設定':<18} {'ΔB':>12}  {'A_eff':>10}"]
+    for r in res:
+        if r["q"] is None:
+            out.append(f"  {r['d']['it'].run_id:>5}  {r['d']['label']:<18} 找不到週期")
+        else:
+            out.append(f"  {r['d']['it'].run_id:>5}  {r['d']['label']:<18} {r['q']['dB']:>8.4g} ± {r['q']['d_dB']:.2g} {us}"
+                       f"  {r['A']:>7.4g} μm²")
+    return out
 
 
 def _fit_table(axf, fits, us, cu, cs):

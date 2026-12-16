@@ -465,7 +465,9 @@ _EDGE_METHODS = {"peak": 0, "峰": 0, "half": 1, "中間": 1, "threshold": 2, "�
 def ic_edges(ctx, job):
     """和介面的「描出 Ic 邊界」「多筆 Ic(B) 疊圖」同一套描邊（analysis2d/ic_edges.py）。
     設定：method（"peak" 亮線 / "half" 升到中間 / "threshold" 電壓門檻）、threshold_mV、min_step（0.15）、track（8）、
-    despike（3）、smooth（0）、env_mT（包絡寬度，不寫 = 掃描範圍的 1/8）、side（"pos" / "neg" / "both"）、
+    despike（3）、smooth（0）、env_mT（包絡寬度，不寫 = 掃描範圍的 1/8）、env（"gauss" 高斯平滑 / "minima" 通過 lobe 谷底的連線）、
+    exclude（["58+120", "58-3"]：排除的點，和介面「排除的點」同樣的寫法）、order（"list" / "gate" 照 V_BG 再 V_TG / "tg" / "ic"）、
+    fft（true：振盪做 FFT，存 ic_edges_fft.csv 和 ΔB 對閘極的圖）、side（"pos" / "neg" / "both"）、
     what（"ic" / "osc" / "ratio"）、offset_nA（每筆間距，0 = 自動）、label（"{vg}" / "{gate}" / "#{run}"）、maps（true：每筆存描邊圖）。"""
     from ...core import measurement as M
     from ...analysis2d import ic_edges as E
@@ -491,20 +493,27 @@ def ic_edges(ctx, job):
             continue
         tr = E.trace_edges(I, V, method, float(job.get("threshold_mV", 0.05)) * 1e-3, float(job.get("min_step", 0.15)),
                            int(job.get("track", 8)), int(job.get("despike", 3)), int(job.get("smooth", 0)))
+        E.apply_exclude(tr, rid, ", ".join(map(str, job.get("exclude") or [])) if isinstance(job.get("exclude"), list)
+                        else str(job.get("exclude") or ""))
         Bm = B[:, 0] / 1e-3
         w = float(job["env_mT"]) if job.get("env_mT") else (float(np.nanmax(Bm) - np.nanmin(Bm)) / 8.0)
-        ep, en = E.envelope(Bm, tr["p"], w), E.envelope(Bm, tr["n"], w)
+        pe = {"env_method": E.ENV_METHODS[1] if str(job.get("env", "gauss")).lower().startswith("min") else E.ENV_METHODS[0]}
+        ep = E.make_env(Bm, np.abs(tr["p"]), pe, w)[0]
+        en = -E.make_env(Bm, np.abs(tr["n"]), pe, w)[0]
         name = r["info"].exp_name or ""
         try:
             lab = fmt.format(vg=vg_text(name), gate=gate_text(name), run=rid, label=r["label"]) or f"run {rid}"
         except (KeyError, IndexError, ValueError):
             lab = f"run {rid}"
+        def note(fl, wk):
+            return E.FLAG_TEXT.get(int(fl), "") or ("weak" if wk else "")
         ctx.save_csv(f"ic_edges_run{rid}", ["B_mT", "Ic+_nA", "env+_nA", "osc+_nA", "flag+", "Ic-_nA", "env-_nA", "osc-_nA",
                                             "flag-"],
                      [[f"{b:.6g}"] + [("" if not np.isfinite(v) else f"{v / 1e-9:.6g}") for v in (a, e, a - e)]
-                      + [E.FLAG_TEXT.get(int(fa), "")] + [("" if not np.isfinite(v) else f"{v / 1e-9:.6g}") for v in (c, f, c - f)]
-                      + [E.FLAG_TEXT.get(int(fc), "")]
-                      for b, a, e, fa, c, f, fc in zip(Bm, tr["p"], ep, tr["fp"], tr["n"], en, tr["fn"])])
+                      + [note(fa, wa)] + [("" if not np.isfinite(v) else f"{v / 1e-9:.6g}") for v in (c, f, c - f)]
+                      + [note(fc, wc)]
+                      for b, a, e, fa, wa, c, f, fc, wc in zip(Bm, tr["p"], ep, tr["fp"], tr["wp"], tr["n"], en, tr["fn"],
+                                                               tr["wn"])])
         if job.get("maps"):
             fig, ax = plt.subplots(figsize=(7, 5.5), constrained_layout=True)
             Rm = np.gradient(V, axis=1) / np.gradient(I, axis=1)
@@ -517,9 +526,43 @@ def ic_edges(ctx, job):
             ax.set_title(f"run {rid}  {lab}", fontsize=12)
             ctx.save(fig, f"ic_edges_run{rid}", subdir="individual")
         ctx.log(f"run {rid}（{lab}）：I>0 {E.flags_text(tr['fp'])}；I<0 {E.flags_text(tr['fn'])}")
-        out.append(dict(rid=rid, lab=lab, B=Bm, p=tr["p"], n=tr["n"], ep=ep, en=en))
+        bg, tg = E.gate_values(name)
+        out.append(dict(rid=rid, lab=lab, B=Bm, p=tr["p"], n=tr["n"], ep=ep, en=en, bg=bg, tg=tg))
     if not out:
         raise ValueError("沒有磁場的 2D 量測（runs 寫要比較的那幾筆）")
+    od = str(job.get("order", "list")).lower()
+    if od in ("gate", "bg", "tg", "ic"):
+        big = 1e30
+        out.sort(key=lambda d: ((d["bg"] if d["bg"] is not None else big, d["tg"] if d["tg"] is not None else big)
+                                if od in ("gate", "bg") else
+                                (d["tg"] if d["tg"] is not None else big, d["bg"] if d["bg"] is not None else big)
+                                if od == "tg" else (float(np.nanmax(np.abs(d["p"]))) if np.isfinite(d["p"]).any() else big, 0)))
+    if job.get("fft"):                                                  # 振盪的週期 → ΔB 對閘極
+        rows_f = []
+        for d in out:
+            q = E.osc_period(d["B"], np.abs(d["p"]) - np.abs(d["ep"]))
+            d["q"] = q
+            if q:
+                rows_f.append([d["rid"], d["lab"], "" if d["bg"] is None else d["bg"], "" if d["tg"] is None else d["tg"],
+                               f"{q['dB']:.6g}", f"{q['d_dB']:.3g}", f"{E.PHI0 / (q['dB'] * 1e-3) * 1e12:.6g}"])
+        ctx.save_csv("ic_edges_fft", ["run_id", "label", "V_BG", "V_TG", "dB_mT", "d_dB_mT", "A_eff_um2"], rows_f)
+        okq = [d for d in out if d.get("q")]
+        if okq:
+            figq, axq = plt.subplots(figsize=(6, 4.5), constrained_layout=True)
+            if all(d["bg"] is not None and d["tg"] is not None for d in okq):
+                for k, bg in enumerate(sorted({d["bg"] for d in okq})):
+                    g = sorted([d for d in okq if d["bg"] == bg], key=lambda d: d["tg"])
+                    axq.errorbar([d["tg"] for d in g], [d["q"]["dB"] for d in g], yerr=[d["q"]["d_dB"] for d in g],
+                                 fmt="o-", capsize=3, label=f"V_BG = {bg:g} V")
+                axq.set_xlabel("V_TG (V)", fontsize=14)
+                axq.legend(fontsize=10)
+            else:
+                axq.errorbar(range(len(okq)), [d["q"]["dB"] for d in okq], yerr=[d["q"]["d_dB"] for d in okq], fmt="o",
+                             capsize=3)
+                axq.set_xticks(range(len(okq)))
+                axq.set_xticklabels([d["lab"] for d in okq], rotation=45, ha="right")
+            axq.set_ylabel("ΔB (mT)", fontsize=14)
+            ctx.save(figq, "ic_edges_fft_dB")
     curves = []
     for d in out:
         ys = []

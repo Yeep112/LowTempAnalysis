@@ -3152,6 +3152,28 @@ def check_ic_edges(db_path):
     t3 = E.trace_edges(II, V0, E.METHODS[2], 2e-7, 0.15, 8, 3, 0)
     ok3 = np.isfinite(t3["p"])
     assert ok3.sum() > 0.6 * len(B) and np.median(np.abs(t3["p"][ok3] - ip[ok3])) < 1.5e-9, ok3.sum()
+    # 描邊的品質（v2.65.0）：大部分是可靠的點；不超導邊緣、看不到亮線的才空心
+    assert tr["wp"].dtype == bool and tr["wp"].sum() < 0.3 * np.isfinite(tr["p"]).sum(), tr["wp"].sum()
+    assert not (tr["wp"] & ~np.isfinite(tr["p"])).any()
+    # 排除的點：run+列 / run−列，每一筆分開
+    assert E.parse_exclude("58+120, 58−3,61+7, 亂寫, 5-") == {(58, 1): {120}, (58, -1): {3}, (61, 1): {7}}
+    tx = E.apply_exclude(dict(tr), 58, "58+60, 59+61, 58-62")
+    assert tx["fp"][60] == 4 and not np.isfinite(tx["p"][60]) and np.isfinite(tx["raw_p"][60]) and tx["fp"][61] != 4
+    assert tx["fn"][62] == 4 and E.point_id(58, -1, 62) == "58-62"
+    # 包絡：通過每個 lobe 谷底的連線（振盪 ≥ 0、谷底大約一個週期一個）
+    yy = icb(B, 35e-9)
+    envm, mins = E.minima_envelope(B, yy, 0.12e-3)
+    assert envm is not None and 10 <= len(mins) <= 24 and np.nanmin(yy - envm) > -0.1 * np.nanmax(yy), \
+        (len(mins), np.nanmin(yy - envm))                       # 尾巴往下掉得比振盪快時谷底會不見，連線會稍微高過去
+    e2, how2 = E.make_env(B, yy, {"env_method": E.ENV_METHODS[1], "env_w": ""}, 0.12e-3)
+    assert how2.startswith("通過") and np.allclose(e2, envm, equal_nan=True)
+    assert E.make_env(B[:4], yy[:4], {"env_method": E.ENV_METHODS[1]}, 1.0)[1].startswith("谷底不到兩個")
+    # 振盪的週期（FFT）：0.12 mT 的週期
+    q = E.osc_period(B, yy - envm)
+    assert q and abs(q["dB"] - 0.12e-3) < 0.06 * 0.12e-3, q and q["dB"]
+    assert E.osc_period(B[:5], yy[:5]) is None
+    assert E.gate_values("IV, BG_30=20V, TG_10=-15V") == (20, -15) and E.gate_values("TG_1=3V") == (None, 3)
+    assert E.gate_values("Vg=5V") == (5, None) and E.gate_values("T_30mk") == (None, None)
     sp = np.array([1.0, 1.0, 1.1, 9.0, 1.0, 0.9, 1.0])
     assert list(np.where(E._despike(sp, 3))[0]) == [3]
     env = E.envelope(B, ip, 0.3e-3)
@@ -3178,7 +3200,13 @@ def check_ic_edges(db_path):
     head, rows = res.export["ic_edges"]
     assert head[1] == "Ic+ (A)" and len(rows) == len(B) and sum(1 for r_ in rows if r_[1]) > 0.7 * len(B), len(rows)
     assert any(t_.startswith("→ 好幾個 Vg") for t_, _f in res.actions) and "retrapping" in res.text, res.text
-    assert len(fig.axes[0].lines) == 4, [ln.get_label() for ln in fig.axes[0].lines]          # 兩條實線、兩條包絡
+    _labs = [ln.get_label() for ln in fig.axes[0].lines]
+    assert {"邊界（I>0）", "邊界（I<0）", "包絡（I>0）", "包絡（I<0）"} <= set(_labs), _labs   # 兩條實線、兩條包絡、實心 / 空心的點
+    assert res.pick and res.pick["key"] == "edge_exclude" and res.pick["points"][0][2].startswith("60"), res.pick
+    assert "ΔB" in res.text and "有效面積" in res.text, res.text
+    res = E.ic_edges(Figure(), its[:1], dict(defaults_for(a_e), edge_exclude="60+90, 61+90"))
+    assert res.export["ic_edges"][1][90][4] == "你排除的" and "1 列你排除的" in res.text, res.text
+    assert any(t_.startswith("↺ 放回 run 60 排除的 1 個點") for t_, _f in res.actions), [t_ for t_, _f in res.actions]
     res = E.ic_edges(Figure(), its[:1], dict(defaults_for(a_e), side=E.SIDES[1], right=E.RIGHTS[1]))
     assert "I<0：" not in res.text and res.export["ic_edges"][1][90][5] == "" and res.export["ic_edges"][1][90][1]
     # 多筆疊圖：描邊、振盪、(V_BG, V_TG) 寫在曲線旁邊
@@ -3193,17 +3221,32 @@ def check_ic_edges(db_path):
     fig = Figure()
     O.ic_overlay(fig, its, dict(defaults_for(a_o), ic_method=O.EDGE_M, what=O.WHATS[2]))
     assert "÷" in fig.axes[0].get_ylabel()
+    # 照 V_BG 再 V_TG 排（由下往上）、振盪做 FFT → 右邊 ΔB 對 V_TG（每個 V_BG 一條）
+    its2 = its + [_It(63, 20, 0, 20e-9), _It(64, -20, 15, 30e-9)]
+    fig = Figure()
+    res = O.ic_overlay(fig, its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, label_fmt="{vg}", label_at=O.LABEL_AT[1],
+                                       order=O.ORDERS[1], fft=True, env_method=E.ENV_METHODS[1]))
+    assert [t_.get_text() for t_ in fig.axes[0].texts] == ["(−20, 0)", "(−20, 15)", "(0, 15)", "(20, 0)", "(20, 15)"]
+    head_f, rows_f = res.export["fft_periods"]
+    assert head_f[2:4] == ["V_BG", "V_TG"] and len(rows_f) >= 4, rows_f
+    assert all(abs(r_[4] - 120) < 15 for r_ in rows_f), [r_[4] for r_ in rows_f]          # 0.12 mT = 120 μT
+    assert len(fig.axes) == 2 and "ΔB" in fig.axes[1].get_ylabel() and fig.axes[1].get_xlabel() == "V_TG (V)"
+    res = O.ic_overlay(Figure(), its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, order=O.ORDERS[1], order_desc=True))
+    assert res.text.index("run   60") < res.text.index("run   62"), res.text
     # 批次：每一筆一個 CSV、一張疊圖
     out = TMP.mkdtemp("lta_icedges_")
     try:
         ctx = Context(QDB(db_path), out, {"fig_format": "png", "dpi": 30}, logger=lambda *a: None)
-        BF.ic_edges(ctx, {"name": "干涉圖案", "what": "osc", "maps": True})
+        BF.ic_edges(ctx, {"name": "干涉圖案", "what": "osc", "maps": True, "env": "minima", "fft": True, "order": "gate",
+                          "exclude": ["1+3"]})
         names = [os.path.basename(f) for f in ctx.files]
         assert any(n_.startswith("ic_edges_run") and n_.endswith(".csv") for n_ in names), names
         assert any(n_.startswith("ic_edges_overlay_osc") for n_ in names), names
+        assert "ic_edges_fft.csv" in names, names
     finally:
         TMP.remove(out)
-    return "描邊（I>0 誤差中位數 < 1 nA、不超導的不畫、三種定義、去尖刺）、包絡、掃描方向；描邊頁、疊圖（描邊、振盪、÷ 包絡、(V_BG, V_TG)）、批次"
+    return ("描邊（I>0 誤差中位數 < 1 nA、不超導的不畫、三種定義、去尖刺、實心 / 空心）、排除的點、包絡（高斯 / 谷底連線）、"
+            "FFT 週期、掃描方向；描邊頁、疊圖（描邊、振盪、÷ 包絡、(V_BG, V_TG)、照閘極排、ΔB 對閘極）、批次")
 
 
 def check_snapshot(db_path):
@@ -3787,6 +3830,40 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._apply_gate_roles()
             assert M.FIELD_HOLDER == "平行板"
             app.plot()
+            _plot_done()
+            _lap("干涉圖案：點一下排除描錯的點")
+            # 使用者 2026-12-16：描錯的點在色圖上點一下排除 / 再點放回，每一筆記住，疊圖、CSV 也跟著用
+            from .analysis2d import ic_edges as _IE
+            _prev_feat = app.current[app.category].name
+            _prev_sel = list(app.tree.selection())
+            info = app.db.info(runs["map"][0])
+            app.probe_bar.select(info.probe)
+            app.kind_bar.select("2D:field")
+            wait()
+            app.tree.selection_set([str(runs["map"][0])])
+            app.features.select(_IE.NAME)
+            _plot_done()
+            _pk = getattr(app.result, "pick", None)
+            assert _pk and _pk.get("key") == "edge_exclude" and _pk.get("points"), "描邊頁沒有可以點的點"
+            _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
+            _x, _y, _pid, _ax = _pk["points"][len(_pk["points"]) // 2]
+            _px, _py = _ax.transData.transform((_x, _y))
+            _ev = type("Ev", (), dict(x=float(_px), y=float(_py), inaxes=_ax, button=1, dblclick=False, key=None,
+                                      guiEvent=None))()
+            _tool.on_press(_ev)
+            _tool.on_release(_ev)
+            _plot_done()
+            assert _pid in str(app.current_param("edge_exclude") or ""), app.current_param("edge_exclude")
+            assert "你排除的" in app.result.text and any(t_.startswith("↺ 放回") for t_, _f in app.result.actions)
+            _rows = app.result.export["ic_edges"][1]
+            _row = int(_pid.replace("-", "+").split("+")[1])
+            assert "你排除的" in (_rows[_row][4] + _rows[_row][8]), _rows[_row]
+            app.set_params({"edge_exclude": ""})
+            _plot_done()
+            assert not str(app.current_param("edge_exclude") or "").strip()
+            app.tree.selection_set(_prev_sel)                 # 回到原本的功能、選取（後面的測試接著用）
+            app._on_select()
+            app.features.select(_prev_feat)
             _plot_done()
             _lap("怎麼做（說明）")
             from . import helptext as Hh

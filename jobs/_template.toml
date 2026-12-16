@@ -85,3 +85,7 @@ shift_B0 = true
 # what = "ic"          # ic / osc（振盪：Ic − 包絡）/ ratio（Ic ÷ 包絡）
 # label = "{vg}"       # {vg} → (20, 15)；{gate} → BG=20V, TG=15V
 # maps = false         # true：每一筆再存一張描邊的色圖（individual 資料夾）
+# env = "gauss"        # gauss（高斯平滑）/ minima（通過每個 lobe 谷底的連線）
+# exclude = []         # 排除的點，例如 ["58+120", "58-3"]（run+列 = I>0、run-列 = I<0）
+# order = "gate"       # list（照 runs）/ gate（照 V_BG、再照 V_TG）/ tg / ic
+# fft = true           # 振盪的週期 ΔB、有效面積 → ic_edges_fft.csv、ΔB 對 V_TG 的圖
