@@ -3080,6 +3080,34 @@ def check_howto_related():
     return f"{len(H.HOWTO)} 則；Ic vs B 先列：{'、'.join(ic[:3])}"
 
 
+def check_eta():
+    """量測中的那一筆：已量多久、還要多久、幾點量完（shapes、自己填、前一筆同樣的量測；最近的速度）。"""
+    from .core import eta as E
+    assert E.shape_points('{"shapes": {"meas_voltage_K2": [201, 161]}}') == 32361
+    assert E.shape_points('{"interdependencies": {}}') is None and E.shape_points("壞掉") is None
+    assert [E.fmt_dur(x) for x in (5, 125, 3900, 200000)] == ["5 s", "2 m", "1 h 05 m", "2 d 7 h"]
+    now = 1_800_000_000.0
+    e = E.estimate(600, now - 3600, 1000, [(now - 300, 500), (now, 600)], now, "測試")
+    assert abs(e["frac"] - 0.6) < 1e-9 and abs(e["remaining"] - 1200) < 1e-6 and e["rate_how"].startswith("最近"), e
+    assert "60 %" in e["text"] and "已量 1 h 00 m" in e["text"] and "還要約 20 m" in e["text"], e["text"]
+    e2 = E.estimate(600, now - 600, None, [], now)                   # 不知道總點數：只有已量多久、速度
+    assert e2["remaining"] is None and abs(e2["rate"] - 1.0) < 1e-9 and "總點數不知道" in e2["text"], e2
+    e3 = E.estimate(600, now - 600, 1000, [(now - 30, 600), (now, 600)], now)   # 最近沒變（停下來等）：用平均速度
+    assert e3["rate_how"].startswith("從開始") and abs(e3["remaining"] - 400) < 1e-6, e3
+    R = type("R", (), {})
+
+    def mk(rid, kind, sp, n, dur):
+        r = R()
+        r.run_id, r.kind, r.setpoints, r.n_points, r.duration_s = rid, kind, sp, n, dur
+        return r
+    runs = [mk(1, "IV vs By", ["y_field", "I"], 900, 10.0), mk(2, "IV vs By", ["y_field", "I"], 1200, 12.0),
+            mk(3, "IV", ["I"], 50, 1.0), mk(4, "IV vs By", ["y_field", "I"], 300, float("nan"))]
+    assert E.similar_total(runs, runs[3]) == (1200, "照 run 2（同樣的量測）")
+    assert E.similar_total(runs, mk(5, "VI", ["V"], 3, float("nan"))) == (None, "")
+    assert abs(E.parse_start("2026-12-16 15:04:05") - E.parse_start("2026-12-16 15:04:00") - 5) < 1e-9
+    return "shapes、自己填、前一筆同樣的量測；最近的速度 / 平均速度；幾 %、還要約…、幾點量完"
+
+
 def check_snapshot(db_path):
     """qcodes 存的儀器設定：從 .db 讀出來（合成資料庫有假的 snapshot）、攤平成「儀器 › 參數：值 單位」、兩筆比較差在哪。"""
     from .core import snapshot as SNP, db as DBm
@@ -3748,6 +3776,15 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             try:
                 app._update_live_badge()
                 assert app._live_text.startswith("● 量測中… run ") and "秒更新" in app._live_text, app._live_text
+                # 已量多久、還要多久（使用者 2026-12-16）：自己填總點數 → 寫幾 %、還要約…；清掉回到自動
+                _r_live = app._live_ids[0]
+                _n_live = app.db.info(_r_live).n_points
+                app.set_eta_total(_r_live, _n_live * 2)
+                assert "50 %" in app._live_text and "已量" in app._live_text, app._live_text
+                assert app._live_eta[_r_live]["total"] == _n_live * 2 and "你填的" in app._live_eta[_r_live]["detail"]
+                assert getattr(app, "_eta_job", None) is not None                  # 每 30 秒倒數一次
+                app.set_eta_total(_r_live, None)
+                assert str(_r_live) not in (app._view.get("eta_total") or {})
             finally:
                 app._run_in_progress = _rip
             # 量測中：色圖上「最新」那條細線（不存進圖檔）
@@ -5357,6 +5394,7 @@ def main(gui=True, log=print, only=None):
         rep.check("樣品的 holder（平行板 / 垂直板）決定 B⊥、B∥x、B∥y、B∥z", check_holder)
         rep.check("磁場方向並排：切線、(B − B₀)/B_c、同一個範圍；批次的方向總表", lambda: check_field_dirs(db_path))
         rep.check("❔ 怎麼做：照目前的功能推薦（Ic vs B 先列 B₀、門檻）", check_howto_related)
+        rep.check("量測中：已量多久、還要多久、幾點量完", check_eta)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
 

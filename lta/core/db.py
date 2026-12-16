@@ -82,6 +82,7 @@ class RunInfo:
     ranges: dict | None = None      # 掃描軸 -> (最小, 最大)；None = 還沒讀（背景讀完資料後才有，見 compute_ranges）
     db_path: str = ""               # 這筆資料所在的 .db（找旁邊的接線表用）
     guid: str = ""                  # qcodes 的 run GUID（跨資料庫唯一；結果檔的 provenance 用）
+    shape_total: int | None = None  # run_description 的 shapes 算出來的總點數（doNd / dond 才有；量測中估計剩餘時間用）
 
     @property
     def mode_short(self):
@@ -347,6 +348,11 @@ def with_lock_retry(fn, waits=LOCK_RETRY_S, sleep=None):
             sleep(w)
 
 
+def shape_points(text):
+    from .eta import shape_points as _sp
+    return _sp(text)
+
+
 def _parse_description(text):
     """run_description（JSON）→ (units, depends_on)"""
     units, deps = {}, {}
@@ -448,6 +454,7 @@ class QDB:
                 is_2d=len(setpoints) >= 2, table=table or "",
                 setpoints=setpoints, measured=measured, units=units, mode=mode,
                 ndim=max(len(setpoints), 1), db_path=self.path, guid=str(guid or ""),
+                shape_total=shape_points(desc_text),
             ))
         self._runs = out
         return out

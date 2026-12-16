@@ -13,7 +13,7 @@
 （目前沒有）
 
 
-## v2.63.0（2026-12-16）— ❔ 怎麼做照目前的功能推薦｜狀態：已推 pending
+## v2.63.0（2026-12-16）— ❔ 怎麼做照目前的功能推薦、量測中的剩餘時間｜狀態：已推 pending
 
 原本當 v2.62.0 的第三批推上 pending，但使用者剛好收了第二批（main = v2.62.0 簽章）→ 併 main、改成 v2.63.0。
 使用者 16:03：「❔ 怎麼做」照目前的功能自動推薦（畫 Ic vs B 時先列 B₀、門檻）。
@@ -24,6 +24,16 @@
   功能說明頁「❔ 怎麼做（這個功能常用到的）」、參數區說明卡的連結（前 2 則）、`app.show_howto(None)` 開最相關的、
   Ctrl+K 沒打字時排最上面（打字時分數 ×1.25）。
 - 測試：`check_howto_related`（每則的功能 / 參數 / 參數區都存在；Ic vs B 前三名有門檻和 B₀；色圖、方向並排的順序），GUI 測說明中心的 ★ 和 Ctrl+K。
+
+**量測中的剩餘時間（使用者 16:24，v2.63.0 還沒收 → 併進來）**
+- 新的 `lta/core/eta.py`：`shape_points`（run_description 的 shapes → 總點數）、`estimate`（幾 %、已量、速度、還要多久、幾點量完、一行文字 + 提示）、
+  `rate_from`（最近 10 分鐘、至少隔 20 秒、點數有增加的兩次；否則平均）、`similar_total`（前一筆同種實驗名稱、同樣掃描軸、量完的點數）、`fmt_dur`。
+- `RunInfo.shape_total`（db.py 讀 run_description 時算）。總點數優先順序：自己填（`_view["eta_total"]`）→ shapes → 前一筆同樣的量測。
+- app：`run_eta(rid, record)`（`_eta_hist` 記每次重新讀的點數，最多 60 筆）、`_update_live_badge` 的文字和提示、
+  標籤右鍵 `_eta_menu`（⏱ 總共幾點… / ↺ 回到自動）、`set_eta_total`、`_eta_schedule`（每 30 秒倒數，資料庫沒變也更新）；
+  Yeep Hub 卡片多一列「量測中」。HOWTO 多一則「量測中：看還要多久」。
+- 限制：qcodes 每次 add_result 一列；量測程式把每個量測值分開 add_result 時，列數會是點數的好幾倍（自己填總點數時填列數就好）。
+- 測試：`check_eta`；GUI 的量測中那段加自己填總點數 → 50 %、清掉。
 
 
 ## v2.62.0（2026-12-16）— 改描述的顯示、方向並排加切線和 B/B_c、holder 分隔線、批次方向總表｜狀態：已發佈（使用者收了，main「v2.62.0 簽章」）

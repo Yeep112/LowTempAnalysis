@@ -4474,6 +4474,78 @@ class App:
         except Exception:
             return False
 
+    def run_eta(self, rid, record=False):
+        """量測中的那一筆：已量多久、還要多久（core/eta.py）。record=True：記下這次的點數（算最近的速度用）。"""
+        from ..core import eta as E
+        info = self.db.info(int(rid))
+        hist = self.__dict__.setdefault("_eta_hist", {}).setdefault(int(rid), [])
+        now = time.time()
+        if record and (not hist or hist[-1][1] != info.n_points or now - hist[-1][0] > 60):
+            hist.append((now, info.n_points))
+            del hist[:-60]
+        manual = ((getattr(self, "_view", None) or {}).get("eta_total") or {}).get(str(rid))
+        if manual:
+            total, how = int(manual), "你填的"
+        elif info.shape_total:
+            total, how = int(info.shape_total), "量測程式存的 shapes"
+        else:
+            total, how = E.similar_total(self.db.runs(), info)
+        return E.estimate(info.n_points, E.parse_start(info.start), total, hist, now, how)
+
+    def set_eta_total(self, rid, n):
+        """量測中那一筆的總點數（自己填；None / 0 = 清掉，回到自動）。存在這個資料庫的設定裡。"""
+        d = dict((self._view.get("eta_total") or {}))
+        if n:
+            d[str(int(rid))] = int(n)
+        else:
+            d.pop(str(int(rid)), None)
+        self._view["eta_total"] = d
+        self._save_per_run()
+        self._update_live_badge()
+        self.status((f"run {rid} 總共 {int(n)} 點：" + (self._live_eta.get(int(rid), {}).get("text") or "")) if n
+                    else f"run {rid} 的總點數回到自動估計", "ok")
+
+    def _eta_menu(self, e):
+        ids = list(getattr(self, "_live_ids", []) or [])
+        if not ids:
+            return
+        m = tk.Menu(self.root, tearoff=0)
+        for rid in ids:
+            m.add_command(label=f"⏱ run {rid} 總共幾點…（估計剩餘時間用）", command=lambda r=rid: self._ask_eta_total(r))
+            if str(rid) in ((self._view.get("eta_total") or {})):
+                m.add_command(label=f"↺ run {rid} 回到自動估計", command=lambda r=rid: self.set_eta_total(r, None))
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+
+    def _ask_eta_total(self, rid):
+        from tkinter import simpledialog
+        e = self.run_eta(rid)
+        n = simpledialog.askinteger("這筆總共幾點", f"run {rid} 總共要量幾點？（2D = 掃描點 × 條數，例如 201 × 161 = 32361）\n"
+                                    f"目前 {self.db.info(rid).n_points} 點" + (f"，現在估計總共 {e['total']} 點" if e.get("total") else ""),
+                                    parent=self.root, minvalue=1)
+        if n:
+            self.set_eta_total(rid, n)
+
+    def _eta_schedule(self):
+        """量測中：每 30 秒更新一次「還要約…」（資料庫沒變也要倒數）。"""
+        if getattr(self, "_eta_job", None) is not None:
+            return
+
+        def tick():
+            self._eta_job = None
+            if self._dead or not getattr(self, "_live_ids", None):
+                return
+            try:
+                self._update_live_badge()
+            except Exception:
+                pass
+        try:
+            self._eta_job = self.root.after(30000, tick)
+        except tk.TclError:
+            self._eta_job = None
+
     def _update_live_badge(self):
         """圖的左下角：正在量的那筆標「● 量測中…」（不會存進圖檔、不會被複製）。"""
         ids = [r for r in self._plotted_ids() if self._run_in_progress(r)] if self.db is not None else []
@@ -4486,13 +4558,26 @@ class App:
                 except tk.TclError:
                     pass
             self._live_text = ""
+            self._live_ids = []
             return
         if lab is None:
             lab = self._live_lab = tk.Label(self.canvas.get_tk_widget(), text="", bg="#fff7ed", fg="#c2410c",
                                             font=T.font(8, "bold"), padx=T.px(6), pady=T.px(1), bd=1, relief="solid")
-            Tooltip(lab, "這筆還在量：勾著「量測中自動更新」時，資料庫一有新的點就自動重畫（右鍵「量測中自動更新」改間隔）")
+            self._live_tip = Tooltip(lab, "")
+            lab.bind("<Button-3>", lambda e: self._eta_menu(e))
+        self._live_ids = list(ids)
         how = f"每 {self.live_s()} 秒更新" if self.auto_var.get() else "自動更新已關，按 F5 重新整理"
-        self._live_text = f"● 量測中… run {', '.join(map(str, ids))}（{how}）"
+        etas = {r: self.run_eta(r, record=True) for r in ids}
+        eta_txt = "；".join(e["text"] for e in etas.values() if e.get("text"))
+        self._live_text = f"● 量測中… run {', '.join(map(str, ids))}" + (f"　{eta_txt}" if eta_txt else "") + f"（{how}）"
+        self._live_eta = etas
+        try:
+            self._live_tip.text = ("這筆還在量：勾著「量測中自動更新」時，資料庫一有新的點就自動重畫（右鍵「量測中自動更新」改間隔）。\n"
+                                   + "\n".join(f"run {r}：\n" + e["detail"] for r, e in etas.items())
+                                   + "\n右鍵：⏱ 這筆總共幾點…（不知道總點數、或估錯時自己填）")
+        except Exception:
+            pass
+        self._eta_schedule()
         try:
             lab.configure(text=self._live_text)
             lab.place(relx=0, rely=1, x=T.px(4), y=-T.px(4), anchor="sw")   # 左下角：不蓋住標題（使用者 12-16 截圖）
@@ -9023,9 +9108,13 @@ class App:
             m = self.SAMPLE_IN_NAME.match(stem or "")                     # 檔名開頭像樣品編號（P038_RT → P038）
             if m:                                                         # Yeep Hub 可以帶到 Magic Tool（v2.54.0）
                 ctx["sample"] = m.group(1)
+            rows = [("最近分析", name or "—"), ("分析", f"{self.category} {title}"), ("run", ids or "—")]
+            live = {r: e for r, e in (getattr(self, "_live_eta", None) or {}).items()
+                    if r in (getattr(self, "_live_ids", None) or [])}
+            if live:                                                      # 量測中：Yeep Hub 卡片也看得到還要多久
+                rows.append(("量測中", "；".join(f"run {r}：{e.get('text') or '…'}" for r, e in live.items())))
             return hubstatus.write(
-                "lowtempanalysis",
-                [("最近分析", name or "—"), ("分析", f"{self.category} {title}"), ("run", ids or "—")],
+                "lowtempanalysis", rows,
                 line=f"最近一次分析：{name}（{self.category} {title}，run {ids}）{time.strftime('%m/%d %H:%M')}",
                 context=ctx)
         except Exception:
