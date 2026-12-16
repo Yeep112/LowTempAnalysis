@@ -6195,7 +6195,19 @@ def main(gui=True, log=print, only=None):
     def temp_gone():
         late = len(TMP.tracked())                      # 測試本身沒刪、留給最後清理的
         left = TMP.cleanup()
-        assert not left, f"測試的暫存資料刪不掉（檔案還開著？）：{left}"
+        for _k in range(6):                            # Windows：剛關掉的檔案（防毒掃描、還沒被回收的物件）晚一點才放開
+            if not left:
+                break
+            import gc
+            gc.collect()
+            time.sleep(0.5)
+            left = TMP.cleanup()
+        if left:
+            files = []
+            for d_ in left:
+                for dp, _dn, fs in os.walk(d_):
+                    files += [os.path.relpath(os.path.join(dp, f_), d_) for f_ in fs]
+            raise AssertionError(f"測試的暫存資料刪不掉（檔案還開著？）：{left}；裡面還有：{files[:20]}")
         old_n = TMP.sweep_old("lta_")                        # 以前的測試 / 當掉留下、超過兩天的 lta_* 殘留也一起清
         return ("這次測試建的暫存資料夾都刪掉了，沒有留在電腦上" + (f"（{late} 個由最後的清理刪掉）" if late else "")
                 + (f"；另外清掉 {old_n} 個以前留下的殘留" if old_n else ""))
