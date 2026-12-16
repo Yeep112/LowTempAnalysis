@@ -72,3 +72,16 @@ shift_B0 = true
 # normalize = false    # true：橫軸 (B − B₀)/B_c（各方向自己的臨界場）
 # temperatures = {}    # 名稱讀不到溫度時自己填，例如 {50 = 0.03, 58 = 1.6}；不同溫度各一張子圖
 # 另外存 field_dirs_Bc_bar（每個方向 B_c 的長條圖，橫軸溫度）和 field_dirs_Bc.csv（run、溫度、方向、B₀、B_c）
+
+# 干涉圖案：每一筆描出 I>0 / I<0 的 Ic 邊界存 CSV，不同 Vg 疊成一張（和介面的「描出 Ic 邊界」同一套）：拿掉 # 就會跑
+# [[job]]
+# name = "干涉圖案"
+# type = "ic_edges"
+# runs = []            # 空的 = 全部有磁場、施加電流的 2D run
+# method = "peak"      # peak（dV/dI 的峰）/ half（R 升到中間）/ threshold（電壓門檻，threshold_mV）
+# min_step = 0.15      # 超導才描：(R_n − R_s)/R_n 至少多少（尾巴亂跳就調大）
+# track = 8            # 往兩邊追：只在上一格附近幾個電流點裡找（0 = 不追）
+# side = "both"        # both / pos（只要 I>0）/ neg（只要 I<0）
+# what = "ic"          # ic / osc（振盪：Ic − 包絡）/ ratio（Ic ÷ 包絡）
+# label = "{vg}"       # {vg} → (20, 15)；{gate} → BG=20V, TG=15V
+# maps = false         # true：每一筆再存一張描邊的色圖（individual 資料夾）

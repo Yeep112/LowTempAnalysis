@@ -12722,8 +12722,9 @@ def prepare(root):
     cfg = ST.load_settings()
     apply_look(root, cfg)                   # 介面大小、配色（使用者選的＋Yeep Hub 共用的外觀）
     T.apply_mpl_style()
-    from .widgets import install_cursor_end
+    from .widgets import install_cursor_end, install_no_wheel_change
     install_cursor_end(root)                # 每個文字輸入框：點進去游標放在文字最後
+    install_no_wheel_change(root)           # 下拉選單、數字框：滾輪不換選項，照樣捲動參數區（使用者 2026-12-16）
 
 
 def run_gui(db_path=None):

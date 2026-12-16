@@ -455,3 +455,99 @@ def field_dirs(ctx, job):
                  [[d["rid"], "" if d["T"] is None else f"{d['T']:.6g}", d["ax"], d["sym"], f"{d['B0'] / 1e-3:.6g}",
                    f"{d['Bc'] / 1e-3:.6g}" if d["Bc"] else "", "yes" if d["found"] else "no"] for d in rows])
     ctx.log("每個方向：" + "、".join(f"{d['sym']} = run {d['rid']}" for d in rows))
+
+
+_EDGE_METHODS = {"peak": 0, "峰": 0, "half": 1, "中間": 1, "threshold": 2, "門檻": 2}
+
+
+@register("ic_edges", "干涉圖案：每一筆描出 I>0 / I<0 的 Ic 邊界（往兩邊追、不超導的不畫），存 CSV，"
+                      "好幾筆（不同 Vg）疊成一張；what = \"osc\" 畫振盪（Ic − 包絡）、\"ratio\" 畫 Ic ÷ 包絡")
+def ic_edges(ctx, job):
+    """和介面的「描出 Ic 邊界」「多筆 Ic(B) 疊圖」同一套描邊（analysis2d/ic_edges.py）。
+    設定：method（"peak" 亮線 / "half" 升到中間 / "threshold" 電壓門檻）、threshold_mV、min_step（0.15）、track（8）、
+    despike（3）、smooth（0）、env_mT（包絡寬度，不寫 = 掃描範圍的 1/8）、side（"pos" / "neg" / "both"）、
+    what（"ic" / "osc" / "ratio"）、offset_nA（每筆間距，0 = 自動）、label（"{vg}" / "{gate}" / "#{run}"）、maps（true：每筆存描邊圖）。"""
+    from ...core import measurement as M
+    from ...analysis2d import ic_edges as E
+    from ...analysis2d.ic_overlay import gate_text, vg_text
+    if job.get("runs") in (None, "", []) and "select" not in job:      # 不寫：全部有磁場的 2D、施加電流的 run
+        ids = [i.run_id for i in ctx.db.runs() if i.is_2d and i.mode == "current_bias"
+               and any(M.is_field(n, i.units.get(n, "")) for n in i.setpoints)]
+        job = dict(job, runs=ids)
+    runs = ctx.resolve_runs(job)
+    mk = str(job.get("method", "peak")).strip().lower()
+    method = E.METHODS[_EDGE_METHODS.get(mk, 0)]
+    side = str(job.get("side", "both")).lower()
+    what = str(job.get("what", "ic")).lower()
+    fmt = str(job.get("label", "{vg}"))
+    out = []
+    for r in runs:
+        rid = r["run_id"]
+        ds = ctx.db.load(rid)
+        try:
+            B, I, V = ds.grid(y=job.get("voltage"))
+        except Exception as e:
+            ctx.log(f"run {rid}: 讀不到 2D 資料（{e}），略過")
+            continue
+        tr = E.trace_edges(I, V, method, float(job.get("threshold_mV", 0.05)) * 1e-3, float(job.get("min_step", 0.15)),
+                           int(job.get("track", 8)), int(job.get("despike", 3)), int(job.get("smooth", 0)))
+        Bm = B[:, 0] / 1e-3
+        w = float(job["env_mT"]) if job.get("env_mT") else (float(np.nanmax(Bm) - np.nanmin(Bm)) / 8.0)
+        ep, en = E.envelope(Bm, tr["p"], w), E.envelope(Bm, tr["n"], w)
+        name = r["info"].exp_name or ""
+        try:
+            lab = fmt.format(vg=vg_text(name), gate=gate_text(name), run=rid, label=r["label"]) or f"run {rid}"
+        except (KeyError, IndexError, ValueError):
+            lab = f"run {rid}"
+        ctx.save_csv(f"ic_edges_run{rid}", ["B_mT", "Ic+_nA", "env+_nA", "osc+_nA", "flag+", "Ic-_nA", "env-_nA", "osc-_nA",
+                                            "flag-"],
+                     [[f"{b:.6g}"] + [("" if not np.isfinite(v) else f"{v / 1e-9:.6g}") for v in (a, e, a - e)]
+                      + [E.FLAG_TEXT.get(int(fa), "")] + [("" if not np.isfinite(v) else f"{v / 1e-9:.6g}") for v in (c, f, c - f)]
+                      + [E.FLAG_TEXT.get(int(fc), "")]
+                      for b, a, e, fa, c, f, fc in zip(Bm, tr["p"], ep, tr["fp"], tr["n"], en, tr["fn"])])
+        if job.get("maps"):
+            fig, ax = plt.subplots(figsize=(7, 5.5), constrained_layout=True)
+            Rm = np.gradient(V, axis=1) / np.gradient(I, axis=1)
+            ax.pcolormesh(Bm, I[0] / 1e-9, Rm.T, cmap=job.get("cmap", "hot"), shading="auto", rasterized=True)
+            for y, e, col in ((tr["p"], ep, E.COL_P), (tr["n"], en, E.COL_N)):
+                ax.plot(Bm, y / 1e-9, "-", color=col, lw=1.4)
+                ax.plot(Bm, e / 1e-9, "--", color=col, lw=1.4)
+            ax.set_xlabel("B (mT)", fontsize=14)
+            ax.set_ylabel("I (nA)", fontsize=14)
+            ax.set_title(f"run {rid}  {lab}", fontsize=12)
+            ctx.save(fig, f"ic_edges_run{rid}", subdir="individual")
+        ctx.log(f"run {rid}（{lab}）：I>0 {E.flags_text(tr['fp'])}；I<0 {E.flags_text(tr['fn'])}")
+        out.append(dict(rid=rid, lab=lab, B=Bm, p=tr["p"], n=tr["n"], ep=ep, en=en))
+    if not out:
+        raise ValueError("沒有磁場的 2D 量測（runs 寫要比較的那幾筆）")
+    curves = []
+    for d in out:
+        ys = []
+        if side != "neg":
+            ys.append(("p", d["p"], d["ep"]))
+        if side != "pos":
+            ys.append(("n", np.abs(d["n"]), np.abs(d["en"])))
+        for key, y, e in ys:
+            yy = y - e if what == "osc" else (y / e if what == "ratio" else y)
+            curves.append((d, key, yy if what == "ratio" else yy / 1e-9))
+    span = max((np.nanmax(c[2]) - np.nanmin(c[2]) for c in curves if np.isfinite(c[2]).any()), default=1.0)
+    step = float(job.get("offset_nA", 0) or 0) or 1.1 * span
+    fig, ax = plt.subplots(figsize=(6.5, 2.0 + 1.1 * len(out)), constrained_layout=True)
+    for k, d in enumerate(out):
+        col = f"C{k % 10}"
+        for dd, key, yy in curves:
+            if dd is not d:
+                continue
+            ax.plot(d["B"], yy + k * step, "o-" if key == "p" else "o:", ms=2.5, lw=1.0, color=col,
+                    mfc=col if key == "p" else "none")
+        y0 = next((yy for dd, _k, yy in curves if dd is d), None)
+        if y0 is not None and np.isfinite(y0).any():
+            j = np.where(np.isfinite(y0))[0][-1 if k % 2 == 0 else 0]
+            ax.annotate(d["lab"], (d["B"][j], y0[j] + k * step), xytext=(4 if k % 2 == 0 else -4, 4),
+                        textcoords="offset points", ha="left" if k % 2 == 0 else "right", fontsize=11, color=col,
+                        fontweight="bold")
+    ax.margins(x=0.15)
+    ax.set_xlabel("B (mT)", fontsize=14)
+    ax.set_ylabel({"osc": "Ic − envelope + shift (nA)", "ratio": "Ic / envelope + shift"}.get(what, "Ic + shift (nA)"),
+                  fontsize=14)
+    ctx.save(fig, "ic_edges_overlay" + {"osc": "_osc", "ratio": "_ratio"}.get(what, ""))

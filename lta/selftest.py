@@ -3108,6 +3108,104 @@ def check_eta():
     return "shapes、自己填、前一筆同樣的量測；最近的速度 / 平均速度；幾 %、還要約…、幾點量完"
 
 
+def check_ic_edges(db_path):
+    """干涉圖案（使用者 2026-12-16）：描出 I>0 / I<0 的 Ic 邊界（追蹤、不超導的尾巴不畫、拿掉突出的點、拋物線峰頂），
+    包絡、振盪；多筆 Ic(B) 疊圖用「描邊」、(V_BG, V_TG) 標籤寫在曲線旁邊；批次 ic_edges 存 CSV 和疊圖。"""
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses, ANALYSES
+    from .analysis2d import ic_edges as E, ic_overlay as O
+    from .batch.context import Context
+    from .batch.jobs import field as BF
+    from .core.db import QDB
+    from matplotlib.figure import Figure
+    load_analyses(plugins=False)
+    rng = np.random.default_rng(7)
+    B = np.linspace(-1.3e-3, 1.3e-3, 181)
+    I = np.linspace(-50e-9, 50e-9, 201)
+    BB, II = np.meshgrid(B, I, indexing="ij")
+
+    def icb(b, amp):
+        return amp * np.exp(-(b / 0.7e-3) ** 2) * (1 + 0.12 * np.cos(2 * np.pi * b / 0.12e-3)) + 1e-9
+
+    def make(amp, noise, k_neg=0.85):
+        ip, inn = icb(B, amp), -k_neg * icb(B, amp)
+        R = np.where((II < ip[:, None]) & (II > inn[:, None]), 300.0, 600.0)
+        R = R + 500 * np.exp(-((II - ip[:, None]) / 0.6e-9) ** 2) + 500 * np.exp(-((II - inn[:, None]) / 0.6e-9) ** 2)
+        V = np.cumsum(R, axis=1) * (I[1] - I[0])
+        return V + rng.normal(0, noise, V.shape), ip, inn
+    V, ip, inn = make(35e-9, 6e-8)
+    tr = E.trace_edges(II, V, E.METHODS[0], 5e-5, 0.15, 8, 3, 0)
+    for key, true in (("p", ip), ("n", inn)):
+        ok = np.isfinite(tr[key])
+        err = np.abs(tr[key][ok] - true[ok])
+        assert ok.sum() > 0.8 * len(B) and np.median(err) < 1e-9 and np.percentile(err, 95) < 3e-9, \
+            (key, ok.sum(), np.median(err), np.percentile(err, 95))
+    # 不超導（R_n − R_s 太小）的列不畫
+    Vn = np.cumsum(np.full(II.shape, 600.0), axis=1) * (I[1] - I[0])
+    tn = E.trace_edges(II, Vn, E.METHODS[0])
+    assert not np.isfinite(tn["p"]).any() and (tn["fp"] == 1).all()
+    t2 = E.trace_edges(II, V, E.METHODS[1], 2e-6, 0.15, 8, 3, 0)                 # R 升到中間
+    assert np.isfinite(t2["p"]).sum() > 0.6 * len(B), np.isfinite(t2["p"]).sum()
+    R0 = np.where((II < ip[:, None]) & (II > inn[:, None]), 0.0, 600.0)          # 電壓門檻（超導段 V ≈ 0 才有意義）
+    V0 = np.cumsum(R0, axis=1) * (I[1] - I[0])
+    V0 = V0 - V0[:, 100:101]
+    t3 = E.trace_edges(II, V0, E.METHODS[2], 2e-7, 0.15, 8, 3, 0)
+    ok3 = np.isfinite(t3["p"])
+    assert ok3.sum() > 0.6 * len(B) and np.median(np.abs(t3["p"][ok3] - ip[ok3])) < 1.5e-9, ok3.sum()
+    sp = np.array([1.0, 1.0, 1.1, 9.0, 1.0, 0.9, 1.0])
+    assert list(np.where(E._despike(sp, 3))[0]) == [3]
+    env = E.envelope(B, ip, 0.3e-3)
+    assert np.nanmax(np.abs(env - ip)) < 0.2 * np.nanmax(ip) and np.isfinite(env).all()
+    assert "retrapping" in E.sweep_note(I) and E.sweep_note(I[::-1]).startswith("電流從 +I")
+    assert O.vg_text("IV, BG_30=20V, TG_10=-15V, T_30mk") == "(20, −15)" and O.vg_text("T_1.6K") == ""
+
+    class _It:
+        def __init__(self, rid, bg, tg, amp):
+            Vv, *_ = make(amp, 3e-8)
+            self.m = M.Map2D(M.Axis("y_field", "T", BB), M.Axis("appl_current", "A", II),
+                             M.Axis("meas_voltage_K2", "V", Vv), "current_bias")
+            self.info = type("Info", (), dict(run_id=rid, exp_name=f"IV, BG_30={bg}V, TG_10={tg}V, T_30mk", T_K=0.03))()
+            self.run_id, self.color, self.label, self.T = rid, f"C{rid % 10}", f"run {rid}", 0.03
+
+        def map2d(self, *a, **k):
+            return self.m
+    its = [_It(60, 20, 15, 35e-9), _It(61, 0, 15, 25e-9), _It(62, -20, 0, 15e-9)]
+    a_e = next(x for x in ANALYSES["2D"] if x.func is E.ic_edges)
+    a_o = next(x for x in ANALYSES["2D"] if x.func is O.ic_overlay)
+    assert a_e.group == a_o.group == E.GROUP
+    fig = Figure()
+    res = E.ic_edges(fig, its[:1], dict(defaults_for(a_e)))
+    head, rows = res.export["ic_edges"]
+    assert head[1] == "Ic+ (A)" and len(rows) == len(B) and sum(1 for r_ in rows if r_[1]) > 0.7 * len(B), len(rows)
+    assert any(t_.startswith("→ 好幾個 Vg") for t_, _f in res.actions) and "retrapping" in res.text, res.text
+    assert len(fig.axes[0].lines) == 4, [ln.get_label() for ln in fig.axes[0].lines]          # 兩條實線、兩條包絡
+    res = E.ic_edges(Figure(), its[:1], dict(defaults_for(a_e), side=E.SIDES[1], right=E.RIGHTS[1]))
+    assert "I<0：" not in res.text and res.export["ic_edges"][1][90][5] == "" and res.export["ic_edges"][1][90][1]
+    # 多筆疊圖：描邊、振盪、(V_BG, V_TG) 寫在曲線旁邊
+    fig = Figure()
+    res = O.ic_overlay(fig, its, dict(defaults_for(a_o), ic_method=O.EDGE_M, what=O.WHATS[1], label_fmt="{vg}",
+                                      label_at=O.LABEL_AT[1]))
+    ax = fig.axes[0]
+    assert [t_.get_text() for t_ in ax.texts] == ["(20, 15)", "(0, 15)", "(−20, 0)"], [t_.get_text() for t_ in ax.texts]
+    assert ax.get_legend() is None and "Ic − 包絡" in ax.get_ylabel() and "包絡" in res.text, ax.get_ylabel()
+    y0 = np.asarray(ax.lines[0].get_ydata(), float)
+    assert abs(np.nanmean(y0)) < 0.5 * np.nanmax(np.abs(y0)) + 1e-12, "振盪：平均大約 0"
+    fig = Figure()
+    O.ic_overlay(fig, its, dict(defaults_for(a_o), ic_method=O.EDGE_M, what=O.WHATS[2]))
+    assert "÷" in fig.axes[0].get_ylabel()
+    # 批次：每一筆一個 CSV、一張疊圖
+    out = TMP.mkdtemp("lta_icedges_")
+    try:
+        ctx = Context(QDB(db_path), out, {"fig_format": "png", "dpi": 30}, logger=lambda *a: None)
+        BF.ic_edges(ctx, {"name": "干涉圖案", "what": "osc", "maps": True})
+        names = [os.path.basename(f) for f in ctx.files]
+        assert any(n_.startswith("ic_edges_run") and n_.endswith(".csv") for n_ in names), names
+        assert any(n_.startswith("ic_edges_overlay_osc") for n_ in names), names
+    finally:
+        TMP.remove(out)
+    return "描邊（I>0 誤差中位數 < 1 nA、不超導的不畫、三種定義、去尖刺）、包絡、掃描方向；描邊頁、疊圖（描邊、振盪、÷ 包絡、(V_BG, V_TG)）、批次"
+
+
 def check_snapshot(db_path):
     """qcodes 存的儀器設定：從 .db 讀出來（合成資料庫有假的 snapshot）、攤平成「儀器 › 參數：值 單位」、兩筆比較差在哪。"""
     from .core import snapshot as SNP, db as DBm
@@ -3862,6 +3960,20 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert "對準磁場中心 B₀" in app._section_heads and "色階" in app._section_heads, list(app._section_heads)
             # 使用者 2026-12-16：多一點說明 → 小標題旁的 ❔ 打開「怎麼做」那一則（例如怎麼手動調 B₀）
             assert {"對準磁場中心 B₀", "色階", "右邊的切線"} <= set(app._section_help), list(app._section_help)
+            # 使用者 2026-12-16（影片）：捲參數區時滑鼠剛好在下拉選單上，色盤 hot → magma → cividis 跟著換 → 滾輪不換選項
+            assert getattr(root, "_lta_no_wheel", False)
+            _cbs = [w_ for w_ in app.param_frame.winfo_children()
+                    if w_.winfo_class() == "TCombobox" and len(w_.cget("values") or ()) > 1]
+            if _cbs:
+                _cb = _cbs[0]
+                _v0 = _cb.get()
+                for _d in (-120, 120, -120):
+                    try:
+                        _cb.event_generate("<MouseWheel>", delta=_d, x=3, y=3)
+                    except tk.TclError:
+                        pass
+                    root.update()
+                assert _cb.get() == _v0, (_v0, _cb.get())
             _h_b0 = next(h for h in app._section_all if h["sec"] == "對準磁場中心 B₀")
             _sh_txt = _h_b0["title"].cget("text")
             assert _sh_txt is None or str(_sh_txt).startswith("▾ 對準磁場中心 B₀"), _sh_txt
@@ -5395,6 +5507,7 @@ def main(gui=True, log=print, only=None):
         rep.check("磁場方向並排：切線、(B − B₀)/B_c、同一個範圍；批次的方向總表", lambda: check_field_dirs(db_path))
         rep.check("❔ 怎麼做：照目前的功能推薦（Ic vs B 先列 B₀、門檻）", check_howto_related)
         rep.check("量測中：已量多久、還要多久、幾點量完", check_eta)
+        rep.check("干涉圖案：描出 I>0 / I<0 的 Ic 邊界、疊圖比較不同 Vg、批次", lambda: check_ic_edges(db_path))
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
 

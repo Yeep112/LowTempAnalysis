@@ -7,6 +7,8 @@
   · 圖例自動從實驗名稱抓閘極設定（BG_26=20V, TG_10=15V → BG=20V, TG=15V）
   · 可以每筆以自己的 B₀（Ic 最大處）為中心、只看一段磁場（Shift + 拖曳）
   · 可以每筆做 Fraunhofer sinc 擬合，列出 ΔB、Ic₀、有效面積對每一筆的變化
+  · v2.64.0（使用者 2026-12-16）：搬到「干涉圖案（Ic 邊界）」那一組；切換電流可以用「描邊」（和「描出 Ic 邊界」同一套：
+    往兩邊追、不超導的尾巴不畫、拿掉突出的點）；可以畫振盪（Ic − 包絡）或 Ic ÷ 包絡；標籤可以寫 (V_BG, V_TG)、寫在曲線旁邊
 """
 import re
 
@@ -22,10 +24,14 @@ from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit,
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
+EDGE_M = "描邊（往兩邊追、不超導的不畫；和「描出 Ic 邊界」同一套設定）"
+METHODS = IC_METHODS + [EDGE_M]
+WHATS = ["Ic（原本的）", "振盪：Ic − 包絡", "Ic ÷ 包絡（比形狀）"]
+LABEL_AT = ["圖例", "曲線旁邊（左右交錯）"]
 STYLES = ["點", "點 + 線", "線"]
 COLORS = ["清單上的顏色"] + COLOR_SETS
-LABEL_TIP = ("可以用：{gate} = 名稱裡的閘極設定（BG=20V, TG=15V）、{run} = run 編號、{T} = 溫度、"
-             "{label} = 清單上的名字、{name} = 完整實驗名稱。例如 #{run} {gate}")
+LABEL_TIP = ("可以用：{gate} = 名稱裡的閘極設定（BG=20V, TG=15V）、{vg} = 只寫數字 (20, 15)（照名稱裡的順序）、"
+             "{run} = run 編號、{T} = 溫度、{label} = 清單上的名字、{name} = 完整實驗名稱。例如 #{run} {gate}、{vg}")
 
 _KV = re.compile(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z]*)(?:_\d+)?\s*=\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*"
                  r"([A-Za-zμΩ]*)")
@@ -47,13 +53,20 @@ def gate_text(name):
     return ", ".join(f"{k}={v:g}{u}".replace("-", "−") for k, v, u in name_settings(name))
 
 
+def vg_text(name):
+    """'..., BG_26=20V, TG_10=-15V, ...' → '(20, −15)'（只寫電壓的數字；沒有就空字串）。"""
+    vals = [v for _k, v, u in name_settings(name) if u.upper().endswith("V") or not u]
+    return "(" + ", ".join(f"{v:g}".replace("-", "−") for v in vals) + ")" if vals else ""
+
+
 def _label(fmt, it):
     name = getattr(it.info, "exp_name", "") or ""
     gate = gate_text(name)
     T = it.T
     t_txt = (f"{T * 1e3:.0f} mK" if T < 1 else f"{T:.3g} K") if isinstance(T, (int, float)) and T else ""
     try:
-        lab = str(fmt or "").format(gate=gate, run=it.run_id, T=t_txt, label=it.label, name=name).strip(" ,")
+        lab = str(fmt or "").format(gate=gate, vg=vg_text(name), run=it.run_id, T=t_txt, label=it.label,
+                                    name=name).strip(" ,")
     except (KeyError, IndexError, ValueError):
         lab = ""
     return lab or (f"#{it.run_id} {gate}".strip() if gate else str(it.label))
@@ -62,6 +75,13 @@ def _label(fmt, it):
 def _item_ic(it, p, why=None, alt=None):
     """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。why（list）：門檻法判斷不了這筆時加上原因（背景電阻…）。
     alt（list）：比較模式時加上另一種（有扣 ↔ 沒扣背景）的 (Ic+, |Ic−|)。"""
+    if p.get("ic_method") == EDGE_M:                                  # 描邊：和「描出 Ic 邊界」同一套
+        from .ic_edges import extract
+        ex = extract(it, p, shift=False)
+        v = ex["v"]
+        if alt is not None:
+            alt.append(None)
+        return ex["S"] * v.s_scale + v.origin, ex["p"], np.abs(ex["n"]), v.m.slow
     m = it.map2d()
     if m.mode != "current_bias":
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，不能找切換電流")
@@ -85,11 +105,20 @@ def _item_ic(it, p, why=None, alt=None):
     return np.asarray(S, float), Icp, Icn, m.slow
 
 
-@analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="進階 · 磁場", icon="≋", order=105, multi=True,
+def _edge_params():
+    from .ic_edges import edge_params
+    return edge_params(active=lambda p: p.get("ic_method") == EDGE_M, needs="切換電流選「描邊」")
+
+
+@analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="干涉圖案（Ic 邊界）", icon="≋", order=112, multi=True,
           modes=("current_bias",), conditions=("field",), params=sections({"ic_win": SLOPE_SECTION, "ic_smooth": SLOPE_SECTION, "offset": STACK_SECTION, "stack_auto": STACK_SECTION,
                "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
-               "colors": STYLE_SECTION, "legend_out": STYLE_SECTION}, [
-    P("ic_method", "切換電流怎麼判斷", IC_METHODS[1], IC_METHODS, tip=IC_METHOD_TIP),
+               "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION}, [
+    P("ic_method", "切換電流怎麼判斷", IC_METHODS[1], METHODS,
+      tip=IC_METHOD_TIP + "\n描邊：和「描出 Ic 邊界」同一套（往兩邊追、不超導的尾巴不畫、拿掉突出的點），下面「▪ 描邊」的設定兩頁共用"),
+    *_edge_params(),
+    P("what", "畫什麼", WHATS[0], WHATS,
+      tip="振盪：每筆減掉自己的平滑包絡（寬度在「▪ 描邊」的包絡寬度），只看干涉的起伏；Ic ÷ 包絡：大小不同的也能比形狀"),
     P("thr", "切換門檻 |V − V(0)| (mV)", 0.05, active=lambda p: not is_slope_method(p.get("ic_method")),
       needs="判斷方式選「電壓門檻」"),
     P("side", "畫哪一邊", SIDES[0], SIDES, tip="只掃正電流（0 → +I）的資料只有 Ic+"),
@@ -103,6 +132,8 @@ def _item_ic(it, p, why=None, alt=None):
     P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False, hideable=True,
       tip="Ic(B) = Ic₀·|sinc(π(B − B₀)/ΔB)|，每筆分開擬合；虛線畫在各自的曲線上，右邊列出 ΔB 對每一筆"),
     P("label_fmt", "圖例文字", "{gate}", tip=LABEL_TIP),
+    P("label_at", "標籤放在", LABEL_AT[0], LABEL_AT,
+      tip="曲線旁邊：每條曲線的標籤寫在曲線的右端 / 左端（一條右、一條左，比較不會擠），像論文的疊圖"),
     P("offset", "每筆之間的間距（Ic 單位，0 = 自動）", 0.0, tip="notebook 的例子：每筆 +60 nA"),
     bg_sub_param(tip="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     bg_compare_param(),
@@ -124,7 +155,8 @@ def ic_overlay(fig, items, p):
     ps, us = si_scale(m0.slow.values, m0.slow.unit)
     lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
     from ..core.registry import HIDDEN_PARAMS
-    compare = bool(p.get("bg_compare")) and not is_slope_method(method) and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
+    thrm = not is_slope_method(method) and method != EDGE_M          # 電壓門檻（描邊、斜率法沒有門檻）
+    compare = bool(p.get("bg_compare")) and thrm and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
     data, notes, whys, alts = [], [], [], ([] if compare else None)
     for it in items:
         S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts)
@@ -153,18 +185,31 @@ def ic_overlay(fig, items, p):
                          label=_label(p.get("label_fmt"), it)))
         if compare and alts[-1] is not None:
             data[-1]["p2"], data[-1]["n2"] = alts[-1][0][keep][o], alts[-1][1][keep][o]
+    what = p.get("what", WHATS[0])
+    if what != WHATS[0]:                                   # 振盪 / 比形狀：每筆減掉（除以）自己的平滑包絡
+        from .ic_edges import envelope, env_width
+        w_env = env_width(p, np.concatenate([d["x"] for d in data]) if data else np.array([0.0]))
+        for d in data:
+            for key in ("p", "n"):
+                env = envelope(d["x"], d[key], w_env)
+                d[key] = d[key] - env if what == WHATS[1] else d[key] / env
+        notes.append(f"{what}：包絡 = 沿磁場的高斯平滑，寬 {w_env:.4g} {us}（「▪ 描邊」的包絡寬度，空白 = 掃描範圍的 1/8）")
     allI = np.concatenate([np.concatenate([d["p"], d["n"]]) for d in data])
     if not np.isfinite(allI).any():
-        raise ValueError("每一筆都找不到切換電流" + ("" if is_slope_method(method) else
+        raise ValueError("每一筆都找不到切換電流" + ("" if not thrm else
                                                   "：門檻可能太大（訊號是 μV 等級時改小，或改用「斜率變化最大」）"))
     cs, cu = current_unit(allI)
+    if what == WHATS[2]:                                   # Ic ÷ 包絡：沒有單位
+        cs, cu = 1.0, ""
     main = [(d["n"] if side == SIDES[1] else d["p"]) / cs for d in data]
     if side == SIDES[2]:
         main = [np.concatenate([d["p"], d["n"]]) / cs for d in data]
     offs, step = stacking.stack(main, 0.0, float(p.get("offset") or 0.0), p.get("curve_offsets", ""),
                                 bool(p.get("stack_auto")) and len(items) > 1)
     fits = []
-    want_fit = bool(p.get("fraun")) and is_field(m0.slow.name, m0.slow.unit)
+    want_fit = bool(p.get("fraun")) and is_field(m0.slow.name, m0.slow.unit) and what == WHATS[0]
+    if p.get("fraun") and what != WHATS[0]:
+        notes.append("Fraunhofer 擬合只在「畫什麼」選 Ic（原本的）時做")
     if want_fit:
         gs = fig.add_gridspec(1, 2, width_ratios=[2.6, 1])
         ax = fig.add_subplot(gs[0])
@@ -223,17 +268,28 @@ def ic_overlay(fig, items, p):
             cmp_text.append(f"比較：{alt}的 Ic 都找不到（虛線沒有點）")
     xlab = f"{m0.slow.sym}{' − ' + m0.slow.sym[0] + '₀' if p.get('center') else ''} ({us})"
     ax.set_xlabel(xlab)
-    ax.set_ylabel(f"Ic + shift ({cu})" if any(offs) else f"Ic ({cu})")
+    ylab = {WHATS[0]: "Ic", WHATS[1]: "Ic − 包絡", WHATS[2]: "Ic ÷ 包絡"}[what]
+    ax.set_ylabel(f"{ylab} + shift" + (f" ({cu})" if cu else "") if any(offs) else f"{ylab}" + (f" ({cu})" if cu else ""))
     if lo is not None or hi is not None:
         allx = np.concatenate([d["x"] for d in data]) if data else np.array([0.0])
         ax.set_xlim(lo if lo is not None else np.nanmin(allx), hi if hi is not None else np.nanmax(allx))
     ax.set_title(f"Ic({plain(m0.slow.sym)}) 疊圖：{method.split('（')[0]}", fontsize=9)
-    if p.get("legend_out", True):
+    if p.get("label_at", LABEL_AT[0]) == LABEL_AT[1]:   # 標籤寫在曲線旁邊：一條右端、一條左端（像論文的疊圖）
+        for n, (d, off, col) in enumerate(zip(data, offs, colors)):
+            y = (d["n"] if side == SIDES[1] else d["p"]) / cs + off
+            ok = np.isfinite(y) & np.isfinite(d["x"])
+            if not ok.any():
+                continue
+            j = np.where(ok)[0][-1 if n % 2 == 0 else 0]
+            ax.annotate(d["label"], (d["x"][j], y[j]), xytext=(4 if n % 2 == 0 else -4, 4), textcoords="offset points",
+                        ha="left" if n % 2 == 0 else "right", va="bottom", fontsize=9, fontweight="bold", color=col)
+        ax.margins(x=0.12)
+    elif p.get("legend_out", True):
         ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0, markerscale=1.5)
     else:
         ax.legend(fontsize=8, markerscale=1.5)
-    bg = bg_on(p) and not is_slope_method(method)
-    lines = [f"判斷方式：{method}" + ("" if is_slope_method(method) else
+    bg = bg_on(p) and thrm
+    lines = [f"判斷方式：{method}" + ("" if not thrm else
                                     f"（門檻 {float(p.get('thr') or 0):g} mV" + ("，已扣背景 V − R·I" if bg else "") + "）")]
     lines += cmp_text
     actions = []

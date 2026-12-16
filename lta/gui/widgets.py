@@ -42,6 +42,28 @@ def install_cursor_end(root):
 
 
 
+NO_WHEEL_CLASSES = ("TCombobox", "TSpinbox", "Spinbox")
+
+
+def _wheel_pass(event):
+    """下拉選單、數字框上滾滾輪：不換選項、不改數字（使用者 2026-12-16 影片：捲參數區時色盤從 hot 變 magma、cividis），
+    交給外面的可以捲動的區塊捲（ScrollFrame 用 bind_all 收）。不回傳 "break"，事件會繼續傳到 all。"""
+    return None
+
+
+def install_no_wheel_change(root):
+    """所有下拉選單、數字框（之後才建的也算）：滾輪不改值，照樣捲動整個參數區。用 bind_class 蓋掉 ttk 預設的「滾輪換選項」。"""
+    if getattr(root, "_lta_no_wheel", False):
+        return
+    for cls in NO_WHEEL_CLASSES:
+        for ev in ("<MouseWheel>", "<Shift-MouseWheel>", "<Button-4>", "<Button-5>"):
+            try:
+                root.bind_class(cls, ev, _wheel_pass)
+            except tk.TclError:
+                pass
+    root._lta_no_wheel = True
+
+
 def card(parent, pad=12):
     """白色卡片（細邊框）。回傳外框與內容框。"""
     outer = tk.Frame(parent, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER,

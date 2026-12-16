@@ -13,7 +13,28 @@
 （目前沒有）
 
 
-## v2.63.0（2026-12-16）— ❔ 怎麼做照目前的功能推薦、量測中的剩餘時間｜狀態：已推 pending
+## v2.64.0（2026-12-16）— 干涉圖案（Ic 邊界）一組、描法改善、滾輪不換選項｜狀態：已推 pending
+
+使用者 16:09–16:32：磁場 2D 圖要描出 I<0、I>0 的干涉圖案、單獨擷取、照不同 Vg 疊圖（建議獨立一組），自己描的方法（橘、灰）
+在尾巴亂跳、有鋸齒，問怎麼改善；影片：捲參數區時色盤跟著滾輪換。回「開始」。
+- 新的 `lta/analysis2d/ic_edges.py`（組「干涉圖案（Ic 邊界）」，order 111）：`trace_edges`（每一列 `_row` 排序、dV/dI；`_one_side`：
+  R_s = |I| < 5% 的中位數、R_n = 最外 20%，(R_n − R_s)/R_n < min_step → 旗標 1 不畫；找「升到中間」的位置（R 先 3 點平滑、
+  之後還要連續 2 點 ≥ 中間 = `_crossings(hold=2)`），dV/dI 的峰在那附近 ±3 點找、亮線夠明顯（≥ R_n + 0.15(R_n − R_s)）才用拋物線峰頂；
+  檢查邊界裡面大多超導、外面是正常態；從「|Ic| 和前後幾列的中位數最大」的那一列往兩邊追，照前兩列的走勢往前推再在 ±track 點裡找，
+  跟丟 3 列以上用那一列自己找的重新接上；Hampel 去尖刺 → 旗標 3）、`envelope`（沿 B 的高斯平滑）、`sweep_note`、`extract`、`edge_params`（shared=True，兩頁共用）。
+  掃描兩端（|I| > 97%）不找（np.gradient 的端點不準）。
+- 模擬資料（Fraunhofer 狀 + 0.12 振盪、R_s 300、R_n 600、亮線 +500 Ω）：V 雜訊 6e-8（dV/dI ≈ 85 Ω）時 I>0 誤差中位數 0.1 nA、
+  以前的單純 argmax 在 1e-7 時中位數 20 nA。雜訊再大（1.5e-7）會開始斷，那時用「先沿電流平滑 V」。
+- `ic_overlay.py`：組改成「干涉圖案（Ic 邊界）」order 112；`ic_method` 多 `EDGE_M`（`_item_ic` 用 `ic_edges.extract`）；
+  `what`（Ic / 振盪 / ÷ 包絡；Fraunhofer 只在 Ic 時做）；`{vg}` 標籤（`vg_text`）；`label_at`（曲線旁邊左右交錯，`annotate`）；
+  `thrm`（只有電壓門檻才有門檻相關的文字、比較）。
+- 批次 `ic_edges`（`batch/jobs/field.py`）。README、範本、helptext（FEATURES 卡、HOWTO 一則、疊圖的步驟）。
+- `widgets.install_no_wheel_change(root)`：TCombobox / TSpinbox / Spinbox 的滾輪 class binding 換成什麼都不做（不回傳 break，
+  ScrollFrame 的 bind_all 照樣捲）；`prepare(root)` 呼叫。GUI 測試對參數區的下拉選單送 MouseWheel，值不能變。
+- 測試：`check_ic_edges`（精度、不超導、三種定義、去尖刺、包絡、掃描方向、描邊頁、疊圖、批次）；分析功能逐一畫圖的測試自動包含新功能。
+
+
+## v2.63.0（2026-12-16）— ❔ 怎麼做照目前的功能推薦、量測中的剩餘時間｜狀態：已推 pending（還沒收，併在 v2.64.0 一起收）
 
 原本當 v2.62.0 的第三批推上 pending，但使用者剛好收了第二批（main = v2.62.0 簽章）→ 併 main、改成 v2.63.0。
 使用者 16:03：「❔ 怎麼做」照目前的功能自動推薦（畫 Ic vs B 時先列 B₀、門檻）。
