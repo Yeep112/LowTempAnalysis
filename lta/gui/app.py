@@ -764,7 +764,9 @@ class App:
         self._tree_heads = dict(zip(cols, heads))
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(tf, orient="horizontal", command=self.tree.xview)
-        self.tree.configure(yscrollcommand=sb.set, xscrollcommand=hsb.set)
+        self.tree.configure(yscrollcommand=lambda *a_: (sb.set(*a_), self._place_seg_marks()),
+                            xscrollcommand=hsb.set)
+        self.tree.bind("<Configure>", lambda e: self._place_seg_marks(), add="+")
         self.tree.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
         hsb.grid(row=1, column=0, sticky="ew")          # 描述太長時可以左右捲動
@@ -4403,9 +4405,10 @@ class App:
             except tk.TclError:
                 pass
 
-    def _warn_dirs(self):
-        """畫好的 run 裡，實驗描述寫的磁場方向（By、Bz）和實際磁鐵不一樣 → 狀態列提醒（等「完成」那行之後）。"""
-        msgs = []
+    def _warn_dirs(self, quiet=False):
+        """畫好的 run 裡，實驗描述寫的磁場方向（By、Bz）和實際磁鐵不一樣 → 狀態列提醒（等「完成」那行之後），
+        圖上方的一鍵按鈕多一顆「改描述的顯示」。"""
+        msgs, bad = [], []
         for rid in self._plotted_ids():
             try:
                 w = self.run_dir_warning(self.db.info(rid))
@@ -4413,8 +4416,14 @@ class App:
                 w = ""
             if w:
                 msgs.append(f"run {rid}：{w}")
+                bad.append(rid)
         self._dir_warn_text = "；".join(msgs)
-        if msgs:
+        acts = [a_ for a_ in (getattr(self, "_fix_list", None) or []) if not str(a_[0]).startswith("✎ 改描述的顯示")]
+        if bad:
+            acts.append(("✎ 改描述的顯示（照實際的磁鐵方向，資料庫不動）", lambda b_=tuple(bad): self.fix_desc_dir(b_)))
+        if [t for t, _f in acts] != [t for t, _f in (getattr(self, "_fix_list", None) or [])]:
+            self._show_fixes(acts)
+        if msgs and not quiet:
             text = "⚠ " + "；".join(msgs[:2]) + ("…" if len(msgs) > 2 else "") + "（描述寫錯就不用管；磁鐵接錯要檢查）"
             try:
                 self.root.after(1, lambda: self.status(text, "warn"))
@@ -4812,7 +4821,9 @@ class App:
             lines.append(f"名稱裡的電壓：{voltage_text(r.exp_name)} V")
         lines.append(f"{r.n_points} 點　{r.start}")
         if r.exp_name:
-            lines.append(r.exp_name)
+            lines.append(self.desc_shown(r))
+            if str(r.run_id) in self._desc_fixes():
+                lines.append(f"（原本的描述：{r.exp_name}）")
         img = self._thumb_for(r) if self.gui_settings.get("row_thumbs", True) else None
         if img is None and r.setpoints and self.gui_settings.get("row_thumbs", True):
             lines.append("（縮圖畫好後會自動出現）")
@@ -5021,7 +5032,7 @@ class App:
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
                                      voltage_text(r.exp_name),
                                      rng, rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
-                                     r.start[5:16], r.exp_name))
+                                     r.start[5:16], self.desc_shown(r)))
         again = [i for i in keep if self.tree.exists(i)]
         bucket = {str(r.run_id) for r in self._bucket_runs()} if self.db else set()
         self._held_sel = {i for i in keep if i not in again and i in bucket}     # 同一類、只是被篩選藏起來的
@@ -5032,6 +5043,10 @@ class App:
         self._suspend = False
         self._update_count()
         self._update_conditions()
+        try:
+            self.root.after_idle(self._place_seg_marks)   # holder 換了的地方畫分隔線（等清單排好位置）
+        except tk.TclError:
+            pass
 
     # ---------------------------------------------------------------- 搜尋框：打錯提示、最近的搜尋
     def _check_search(self):
@@ -5427,6 +5442,51 @@ class App:
         parts.append(f"{prev_h}（run {prev_s} 起）")
         return "、".join(parts)
 
+    def _seg_boundaries(self):
+        """清單裡 holder 換了的地方：[(那一列的 iid, 換成的 holder)]（照清單現在的順序，上一列和這一列 holder 不一樣）。"""
+        if not self.holder_segments():
+            return []
+        out, prev = [], None
+        for iid in self.tree.get_children():
+            try:
+                h = self.holder_for(int(iid))
+            except ValueError:
+                continue
+            if prev is not None and h != prev:
+                out.append((iid, h))
+            prev = h
+        return out
+
+    def _place_seg_marks(self):
+        """在 holder 換了的那一列上面畫一條分隔線、寫「以下是垂直板」（蓋在清單上面，捲動時跟著移）。"""
+        marks = self.__dict__.setdefault("_seg_marks", [])
+        for w in marks:
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+        marks.clear()
+        try:
+            bounds = self._seg_boundaries()
+        except (tk.TclError, AttributeError):
+            return
+        acc = T.ACCENTS.get(getattr(self, "category", "2D"), T.ACCENTS["2D"])
+        for iid, h in bounds:
+            try:
+                bb = self.tree.bbox(iid)
+            except tk.TclError:
+                bb = None
+            if not bb:
+                continue                                   # 捲到看不到的列
+            x, y, w, _hh = bb
+            ln = tk.Frame(self.tree, bg=acc["main"], height=2)
+            ln.place(x=0, y=max(y - 1, 0), relwidth=1.0, height=2)
+            lab = tk.Label(self.tree, text=f"▼ 以下是{h}（run {iid} 起）", bg=acc["main"], fg="white",
+                           font=T.font(8, "bold"), padx=T.px(4), pady=0)
+            lab.place(relx=1.0, x=-T.px(18), y=max(y - 1, 0), anchor="e")
+            marks += [ln, lab]
+        self._seg_mark_text = [f"以下是{h}（run {iid} 起）" for iid, h in bounds]
+
     def run_field_axis(self, r):
         """這一筆掃的是哪個方向的磁鐵（'x' / 'y' / 'z'）；不是 x/y/z 磁場 → None。"""
         for n in list(getattr(r, "setpoints", None) or []):
@@ -5446,8 +5506,48 @@ class App:
         return "perp" if ax == perp else "inplane"
 
     def run_dir_warning(self, r):
-        """實驗描述寫的 By / Bz 和實際磁鐵的方向不一樣 → 提醒文字；一樣或沒寫 → ""。"""
+        """實驗描述寫的 By / Bz 和實際磁鐵的方向不一樣 → 提醒文字；一樣、沒寫、或按過「改描述的顯示」→ ""。"""
+        if str(getattr(r, "run_id", "")) in self._desc_fixes():
+            return ""
         return M.dir_mismatch(getattr(r, "exp_name", ""), self.run_field_axis(r), self.holder_for(r.run_id))
+
+    def _desc_fixes(self):
+        return (getattr(self, "_view", None) or {}).get("desc_fix") or {}
+
+    def desc_shown(self, r):
+        """清單上顯示的實驗描述：按過「改描述的顯示」的，把寫錯的 By / Bz 換成實際的方向（後面加 ✎，資料庫不動）。"""
+        name = getattr(r, "exp_name", "") or ""
+        ax = self._desc_fixes().get(str(getattr(r, "run_id", "")))
+        if not ax:
+            return name
+        new = re.sub(r"(?<![A-Za-z0-9])(B_?)([xyzXYZ])(?![A-Za-z0-9])", lambda m_: m_.group(1) + ax, name)
+        return new + "　✎"
+
+    def fix_desc_dir(self, ids, on=True):
+        """「改描述的顯示」：描述寫的方向（By）換成實際磁鐵的方向（Bz），只在這個軟體裡（存在這個資料庫的設定，資料庫不動）；
+        清單、滑鼠提示、複製資訊都用改過的，不再出現 ⚠。on=False：還原成原本的描述。"""
+        fixes = dict(self._desc_fixes())
+        done = []
+        for rid in ids or []:
+            try:
+                r = self.db.info(int(rid))
+            except Exception:
+                continue
+            if on:
+                ax = self.run_field_axis(r)
+                if ax and M.dir_mismatch(r.exp_name, ax):
+                    fixes[str(r.run_id)] = ax
+                    done.append(r.run_id)
+            elif fixes.pop(str(r.run_id), None):
+                done.append(r.run_id)
+        self._view["desc_fix"] = fixes
+        self._save_per_run()
+        self._fill_tree()
+        if done:
+            self.status(("描述的方向改成實際的磁鐵（只在軟體裡，資料庫不動）：" if on else "還原成原本的描述：")
+                        + "、".join(f"run {r}" for r in done), "ok")
+        self._warn_dirs(quiet=True)
+        return done
 
     def _has_xyz_field(self):
         try:
@@ -8084,6 +8184,13 @@ class App:
                       command=lambda: self.copy_run_figure(ids), state=st)
         m.add_command(label="ⓘ 量測時的儀器設定…" if n != 2 else "ⓘ 比較這兩筆的儀器設定…",
                       command=lambda: self.show_snapshot(ids), state="normal" if 1 <= n <= 2 else "disabled")
+        warn_ids = [r_ for r_ in ids if self.run_dir_warning(self.db.info(r_))] if self.db else []
+        fixed_ids = [r_ for r_ in ids if str(r_) in self._desc_fixes()]
+        if warn_ids:
+            m.add_command(label=f"✎ 改描述的顯示：照實際的磁鐵方向（{len(warn_ids)} 筆，資料庫不動）",
+                          command=lambda: self.fix_desc_dir(warn_ids))
+        if fixed_ids:
+            m.add_command(label=f"↺ 還原成原本的描述（{len(fixed_ids)} 筆）", command=lambda: self.fix_desc_dir(fixed_ids, False))
         if ids and self._has_xyz_field():
             first = min(ids)
             sub = tk.Menu(m, tearoff=0)
@@ -11818,7 +11925,8 @@ class App:
             meas = "、".join(f"{n_} ({info.units.get(n_, '')})" for n_ in info.measured) or "—"
             lines = [f"資料庫：{self.db.name}",
                      f"run {info.run_id}　GUID：{info.guid or '—'}",
-                     f"實驗描述：{info.exp_name or '—'}"]
+                     f"實驗描述：{self.desc_shown(info) or '—'}"
+                     + (f"（原本寫：{info.exp_name}）" if str(info.run_id) in self._desc_fixes() else "")]
             fax = self.run_field_axis(info)
             if fax:
                 lines.append(f"磁場方向：{fax} 方向的磁鐵 = {M.field_symbol(fax, self.holder_for(info.run_id))}"

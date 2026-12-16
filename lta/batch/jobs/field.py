@@ -347,3 +347,61 @@ def field_cuts(ctx, job):
         fig.tight_layout()
         ctx.save(fig, f"transition_current_vs_field{tag}")
     _log_shifts(ctx, shifts)
+
+
+@register("field_dirs", "每個方向各一張的總表：B⊥、B∥x、B∥z（或 B∥y）的 Ic(B) 疊在同一張（normalize = true：(B − B₀)/B_c 比形狀）")
+def field_dirs(ctx, job):
+    """選的 run（runs = [...]，或不寫 = 全部有 x/y/z 磁場的 2D run）每一筆找 Ic+(B)，照方向分顏色疊在同一張，存成一個檔。
+    B⊥ 實線、B∥ 虛線；normalize = true 時橫軸是 (B − B₀) / B_c（各方向自己的臨界場）。"""
+    from ...core import measurement as M
+    from ...analysis2d._common import ic_rows, IC_METHODS
+    from ...analysis2d.field_dirs import critical_field
+    if job.get("runs") in (None, "", []) and "select" not in job:      # 不寫：全部有 x / y / z 磁場的 2D run
+        ids = [i.run_id for i in ctx.db.runs() if i.is_2d and any(M.field_axis(n) for n in i.setpoints)]
+        job = dict(job, runs=ids)
+    runs = ctx.resolve_runs(job)
+    rows = []
+    for r in runs:
+        rid = r["run_id"]
+        ds = ctx.db.load(rid)
+        ax_name = M.field_axis(ds.field_name() or "")
+        if not ax_name:
+            ctx.log(f"run {rid}: 不是 x / y / z 方向的磁場，略過")
+            continue
+        try:
+            B, I, V = ds.grid(y=job.get("voltage"))
+        except Exception as e:
+            ctx.log(f"run {rid}: 讀不到 2D 資料（{e}），略過")
+            continue
+        Icp, _ = ic_rows(I, V, IC_METHODS[1], 5e-4, 0, False, int(job.get("ic_window", 5)))
+        from ...analysis2d.field_dirs import normal_rows
+        Icp = np.where(normal_rows(I, V), np.nan, Icp)                 # 正常態沒有超電流（斜率法的假峰不要畫）
+        Bl = B[:, 0]
+        Bc, B0, found = critical_field(Bl, I, V)
+        h = _holder(ctx, job)
+        sym = M.field_symbol(ax_name, h)
+        rows.append(dict(rid=rid, ax=ax_name, sym=sym, role=M.field_role(ds.field_name(), h), B=Bl, Ic=Icp,
+                         Bc=Bc, B0=B0, found=found))
+        ctx.log(f"run {rid}: {ax_name} 方向 = {sym}；Ic+ 最大 {np.nanmax(Icp) / 1e-6:.3g} uA @ {B0 / 1e-3:+.4g} mT"
+                + (f"；B_c ≈ {Bc / 1e-3:.3g} mT" + ("" if found else "（零偏壓電阻沒有轉變，用掃描範圍）") if Bc else ""))
+    if not rows:
+        raise ValueError("沒有 x / y / z 方向磁場的 2D run（runs 寫要比較的那幾筆）")
+    rows.sort(key=lambda d: (0 if d["role"] == "perp" else 1, d["ax"], d["rid"]))
+    norm = bool(job.get("normalize", False))
+    fig, ax = plt.subplots(figsize=(9, 6.5), constrained_layout=True)
+    colors = {"x": "C3", "y": "C2", "z": "C0"}
+    for d in rows:
+        if norm and d["Bc"]:
+            x = (d["B"] - d["B0"]) / d["Bc"]
+        else:
+            x = d["B"] / 1e-3
+        o = np.argsort(x)
+        ax.plot(x[o], d["Ic"][o] / 1e-6, "-" if d["role"] == "perp" else "--", marker="o", ms=3, lw=1.5,
+                color=colors.get(d["ax"], "C4"), label=f"{d['sym'].replace('∥', '||')} (run {d['rid']})")
+    ax.set_xlabel(r"$(B - B_0)/B_c$" if norm else "B (mT)", fontsize=16)
+    ax.set_ylabel(r"$I_c^+$ ($\mu$A)", fontsize=16)
+    ax.set_title(f"Ic(B) by field direction  ({_holder(ctx, job)})", fontsize=14)
+    ax.legend(fontsize=11)
+    tag = "_norm" if norm else ""
+    ctx.save(fig, f"field_dirs_Ic_summary{tag}")
+    ctx.log("每個方向：" + "、".join(f"{d['sym']} = run {d['rid']}" for d in rows))

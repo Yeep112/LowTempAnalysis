@@ -2890,16 +2890,89 @@ def check_holder():
         fig = Figure()
         res = FD.field_dirs(fig, [_It("z_field", 58, "T_30mk, By", 1.0), _It("y_field", 50, "T_30mk, By", 2.0),
                                   _It("x_field", 60, "T_30mk", 1.0)], dict(defaults_for(a_fd)))
-        tops = [M.plain(x.get_title()).split("\n")[0] for x in fig.axes if x.get_title()]
+        maps_ = [x for x in fig.axes if x.get_title() and not getattr(x, "_lta_dirs_right", False)]
+        tops = [M.plain(x.get_title()).split("\n")[0] for x in maps_]
         assert tops == ["B⊥（垂直樣品）", "B∥x（平行樣品）", "B∥z（平行樣品）"], tops
         clims = {tuple(np.round(x.images[0].get_clim() if x.images else x.collections[0].get_clim(), 9))
-                 for x in fig.axes if x.get_title()}
+                 for x in maps_}
         assert len(clims) == 1, clims                                   # 同一個色階
         assert sum(1 for x in fig.axes if not x.get_title()) == 1, len(fig.axes)   # 只有一條色條
         assert "⚠ 實驗描述寫 By，但這筆掃的是 z 方向的磁鐵" in res.text, res.text
     finally:
         M.FIELD_HOLDER = keep
     return "平行板 / 垂直板 / 不分方向的軸名稱、微分符號、批次都對；分段、描述提醒、檔名帶方向、方向並排"
+
+
+def check_field_dirs(db_path):
+    """「磁場方向並排」右邊的切線（點色圖換電流）、Ic(B) 疊圖、(B − B₀)/B_c 和同一個範圍；臨界場；批次 field_dirs 存成一個檔。"""
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    from .analysis2d import field_dirs as FD
+    from .batch.context import Context
+    from .batch.jobs import field as BF
+    from .core.db import QDB
+    from matplotlib.figure import Figure
+    load_analyses(plugins=False)
+    # 臨界場：零偏壓電阻從超導升到超導和正常態中間的地方（B₀ = 兩邊的中間）
+    Bg, Ig = np.meshgrid(np.linspace(-2e-3, 2e-3, 201), np.linspace(-1e-6, 1e-6, 81), indexing="ij")
+    Rg = np.where(np.abs(Bg - 0.2e-3) < 1e-3, 1.0, 1000.0)              # |B − 0.2 mT| < 1 mT 超導
+    Bc, B0, found = FD.critical_field(Bg[:, 0], Ig, Rg * Ig)
+    assert found and abs(B0 - 0.2e-3) < 3e-5 and abs(Bc - 1e-3) < 3e-5, (Bc, B0)
+    assert FD.critical_field(Bg[:, 0], Ig, 1.0 * Ig)[2] is False              # 一直超導：用掃描範圍
+
+    class _It:
+        def __init__(self, fname, rid, bc, unit_scale=1.0):
+            Bv, Iv = np.meshgrid(np.linspace(-2e-3, 2e-3, 41) * unit_scale, np.linspace(-1e-6, 1e-6, 41), indexing="ij")
+            icb = 8e-7 * np.clip(1 - np.abs(Bv) / (bc * unit_scale), 0, None)
+            V = np.where(np.abs(Iv) > icb, 1e3 * (Iv - np.sign(Iv) * icb) + 2e-3 * np.sign(Iv) * (icb > 0), 0.0)
+            self.m = M.Map2D(M.Axis(fname, "T", Bv), M.Axis("appl_current", "A", Iv),
+                             M.Axis("meas_voltage_K2", "V", V), "current_bias")
+            self.info = type("Info", (), dict(run_id=rid, exp_name="T_30mk", T_K=0.03))()
+
+        def map2d(self, *a, **k):
+            return self.m
+    from .core import registry as RGd
+    a_fd = next(x for lst in RGd.ANALYSES.values() for x in lst if x.func is FD.field_dirs)
+    keep = M.FIELD_HOLDER
+    try:
+        M.FIELD_HOLDER = "平行板"
+        its = [_It("y_field", 50, 0.6e-3), _It("z_field", 58, 1.6e-3), _It("x_field", 60, 1.2e-3, 0.5)]
+        fig = Figure()
+        res = FD.field_dirs(fig, its, dict(defaults_for(a_fd)))
+        axr = next(x for x in fig.axes if getattr(x, "_lta_dirs_right", False))
+        assert res.on_click is not None and len(axr.lines) == 3, len(axr.lines)
+        before = [np.asarray(ln.get_ydata()).copy() for ln in axr.lines]
+        res.on_click.draw_cut(0.1e-6)                                       # 點色圖：換成 0.1 μA 的切線
+        assert any(not np.allclose(b, np.asarray(ln.get_ydata()), equal_nan=True) for b, ln in zip(before, axr.lines))
+        maps = [x for x in fig.axes if x.get_title() and x is not axr]
+        assert [M.plain(x.get_title()).split("\n")[0] for x in maps] == ["B⊥（垂直樣品）", "B∥x（平行樣品）", "B∥z（平行樣品）"]
+        # 每張同一個範圍
+        fig = Figure()
+        FD.field_dirs(fig, its, dict(defaults_for(a_fd), axis=FD.AXES[1], right=FD.RIGHTS[2]))
+        lims = {tuple(np.round(x.get_xlim(), 6)) for x in fig.axes if x.get_title()}
+        assert len(lims) == 1, lims
+        # (B − B₀)/B_c：各方向除以自己的臨界場 → 範圍大約 ±(掃描範圍 / B_c) 都不一樣，但臨界場的位置都在 ±1 附近
+        fig = Figure()
+        res = FD.field_dirs(fig, its, dict(defaults_for(a_fd), axis=FD.AXES[2], right=FD.RIGHTS[1]))
+        axr = next(x for x in fig.axes if getattr(x, "_lta_dirs_right", False))
+        assert "B_c" in axr.get_xlabel() and len(axr.lines) == 3 and "B_c ≈" in res.text, res.text
+        for ln in axr.lines:                                   # 掃描範圍超過 B_c：橫軸超過 ±1；正常態那幾列沒有 Ic
+            x, y = np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)
+            assert 1.0 < np.nanmax(np.abs(x)) < 10 and np.isnan(y).any() and np.isfinite(y).any(), \
+                (ln.get_label(), np.nanmax(np.abs(x)))
+    finally:
+        M.FIELD_HOLDER = keep
+    # 批次：每個方向各一張的總表（合成資料都是 y_field）
+    out = TMP.mkdtemp("lta_fielddirs_")
+    try:
+        ctx = Context(QDB(db_path), out, {"fig_format": "png", "dpi": 30}, logger=lambda *a: None)
+        BF.field_dirs(ctx, {"name": "方向總表"})
+        assert any(os.path.basename(f).startswith("field_dirs_Ic_summary") for f in ctx.files), ctx.files
+        BF.field_dirs(ctx, {"name": "方向總表", "normalize": True})
+        assert any("field_dirs_Ic_summary_norm" in f for f in ctx.files), ctx.files
+    finally:
+        TMP.remove(out)
+    return "切線（點色圖換位置）、Ic(B) 疊圖、(B − B₀)/B_c、同一個範圍；批次總表存成一個檔"
 
 
 def check_snapshot(db_path):
@@ -3449,8 +3522,28 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _r_fake = type("R", (), dict(run_id=_split, exp_name="T_30mk, Bz", setpoints=["y_field"]))()
             assert app.run_dir_warning(_r_fake).startswith("實驗描述寫 Bz，但這筆掃的是 y 方向的磁鐵（B∥y）"), \
                 app.run_dir_warning(_r_fake)
+            # 換 holder 的那一列：清單上面畫分隔線「以下是垂直板」（照 run 排的時候剛好一條）
+            app.set_holder_from(_split, "垂直板")
+            _bd = app._seg_boundaries()
+            assert (str(_split), "垂直板") in _bd, _bd
+            app._place_seg_marks()
+            # 描述寫錯方向（寫 Bz，其實是 y）：「改描述的顯示」只在軟體裡改，清單不再有 ⚠，可以還原
+            _ri = app.db.info(_fr[0].run_id)
+            _old_name = _ri.exp_name
+            try:
+                _ri.exp_name = "IV_test, T_30mk, Bz"
+                assert app.run_dir_warning(_ri)
+                assert app.fix_desc_dir([_ri.run_id]) == [_ri.run_id]
+                assert not app.run_dir_warning(_ri) and app.desc_shown(_ri).endswith(", By　✎"), app.desc_shown(_ri)
+                if app.tree.exists(str(_ri.run_id)):
+                    assert "⚠" not in str(app.tree.set(str(_ri.run_id), "mode"))
+                assert "原本寫" in app.run_info_text([_ri.run_id])
+                assert app.fix_desc_dir([_ri.run_id], False) == [_ri.run_id] and app.run_dir_warning(_ri)
+            finally:
+                _ri.exp_name = _old_name
+                app._view.pop("desc_fix", None)
             app.set_holder_from(_split, None)
-            assert app.holder_segments() == []
+            assert app.holder_segments() == [] and app._seg_boundaries() == []
             app._view.pop("holder_ok", None)
             app._view.pop("holder", None)
             app._update_holder_bar()
@@ -5112,6 +5205,7 @@ def main(gui=True, log=print, only=None):
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
         rep.check("量測時的儀器設定（snapshot：讀、攤平、比較）", lambda: check_snapshot(db_path))
         rep.check("樣品的 holder（平行板 / 垂直板）決定 B⊥、B∥x、B∥y、B∥z", check_holder)
+        rep.check("磁場方向並排：切線、(B − B₀)/B_c、同一個範圍；批次的方向總表", lambda: check_field_dirs(db_path))
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
 

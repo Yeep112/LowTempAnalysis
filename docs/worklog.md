@@ -13,6 +13,24 @@
 （目前沒有）
 
 
+## v2.62.0（2026-12-16）— 改描述的顯示、方向並排加切線和 B/B_c、holder 分隔線、批次方向總表｜狀態：已推 pending
+
+使用者 15:05 貼回 v2.61.0 的 5 點。
+
+- **改描述的顯示**：`_view["desc_fix"] = {run_id 字串: 實際方向}`；`app.desc_shown(r)`（By → Bz、後面 ✎）用在清單的實驗描述、滑鼠提示（加「原本的描述」）、
+  `run_info_text`（「原本寫」）；`run_dir_warning` 對改過的回 ""。`fix_desc_dir(ids, on)`；`_warn_dirs` 在圖上方一鍵按鈕加「✎ 改描述的顯示」
+  （`_show_fixes`，換掉舊的那一顆），清單右鍵「✎ 改描述的顯示」「↺ 還原成原本的描述」。資料庫不動。
+- **方向並排**（`analysis2d/field_dirs.py`）：`right`（同一個電流的切線 / Ic(B) / 不要）、`axis`（原本 / 每張同一個範圍 / (B − B₀)/B_c）。
+  切線：`on_click` 點任一張色圖 → `draw_cut(I)` 每個方向取最近的那一欄（色圖上同色虛線），`on_click.draw_cut` 給測試。
+  不同筆的磁場單位換成第一筆的（`ref_scale`）。B_c：新的 `zero_bias_R`（|I| < 10% 的直線斜率）、`critical_field(B, I, V)`（R₀ 升到最小 + 50%（正常 − 最小），
+  兩邊交點的中間 = B₀）——一開始用 Ic 掉到 10%，但斜率法在正常態會在掃描端點找到假的 Ic，改用零偏壓電阻；`normal_rows` 把正常態那幾列的 Ic 設成 NaN。
+- **清單分隔線**：`_seg_boundaries()`（照清單現在的順序，上一列和這一列 holder 不一樣）、`_place_seg_marks()`（`tk.Frame` 線 + 標籤 `place` 在 Treeview 上，
+  `tree.bbox` 定位；捲動（yscrollcommand）、`<Configure>`、`_fill_tree` 之後重畫）。沒用假的列，清單的 iid 還是全部都是 run。
+- **批次 field_dirs**：`batch/jobs/field.py` 新的 job（Ic+ 斜率法、正常態不畫、照方向分顏色，B⊥ 實線、B∥ 虛線；`normalize`；存 `field_dirs_Ic_summary[_norm]`）。
+- 測試：新 `check_field_dirs`（臨界場、切線換位置、同一個範圍、B/B_c、批次存檔）；`check_holder` 的方向並排排除右邊那張；
+  GUI holder 那段加分隔線位置、改描述的顯示（⚠ 消失、run_info「原本寫」、還原）。
+- 中途犯錯：插分隔線的程式時把 `def run_field_axis` 那一行蓋掉了（函式本體接到上一個函式後面），假 Tk 測試抓到，補回來。
+
 ## v2.61.0（2026-12-16）— holder 分段、方向篩選、描述提醒、方向並排、批次檔名帶方向｜狀態：已推 pending
 
 使用者 14:37 貼回 5 點（原本要併進 v2.60.0，推之前使用者剛好收了 v2.60.0：prepush 擋下來、沒有推，改成 v2.61.0）。

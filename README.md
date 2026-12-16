@@ -408,7 +408,7 @@ edges = [[1.6, -870, 950], [2.8, -666, 718]]   # 依溫度內插
 `I_range_uA = [-100, 100]`（不寫 = 全部點）
 
 **`field_map`**：V(B, I) 色圖（notebook 第 23–25 格）
-`holder`（"平行板" / "垂直板" / "不分方向"；不寫 = 用介面在這個資料庫選的，沒選過當平行板）、`dir_in_name`（true：檔名帶方向，例如 `field_map_run58_Bpar_z`、`_Bperp`；false 照以前的檔名）、`shift_B0`（false）、`B0_threshold_mV`（0.5）、`B0_search_mT`（例如 `[2, 6]`）、`cmap`（"magma"）、`vmin`／`vmax`、`field_index_range`、`field_label`、`small_cross_pct`（見下面）
+`holder`（"平行板" / "垂直板" / "不分方向"；不寫 = 用介面在這個資料庫選的，沒選過當平行板）、`dir_in_name`（true：檔名帶方向，例如 `field_map_run58_Bpar_z`、`_Bperp`；false 照以前的檔名）、（`field_dirs`：每個方向各一張的總表，B⊥、B∥ 的 Ic(B) 疊在同一張、存成一個檔；`runs` 不寫 = 全部有 x / y / z 磁場的 2D run，`normalize = true` 橫軸 (B − B₀)/B_c）、`shift_B0`（false）、`B0_threshold_mV`（0.5）、`B0_search_mT`（例如 `[2, 6]`）、`cmap`（"magma"）、`vmin`／`vmax`、`field_index_range`、`field_label`、`small_cross_pct`（見下面）
 
 **`field_dvdi_map`**：dV/dI(B, I) 色圖（notebook 第 28 格）
 `cmap`（"hot"）、`vmin`（0）、`vmax`（1）、`shift_B0`（false）
