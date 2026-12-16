@@ -200,7 +200,7 @@ def report(data):
     return "\n".join(out), export
 
 
-@analysis("1D", "轉折點追蹤 + I vs T（log dV/dI 台階）", group="進階", icon="◈", order=112,
+@analysis("1D", "轉折點追蹤 + I vs T（log dV/dI 台階）", group="超導 × 溫度", icon="◈", order=102,
           modes=("current_bias",), item_defaults=defaults, store=LIN.STORE, compute=_compute_hook,
           prefetch=lambda items, p: warm(items, p),
           progressive=True,

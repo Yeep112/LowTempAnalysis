@@ -16,7 +16,7 @@ ITEM_OFFSET = P("item_offset", "平移（這一筆）", 0.0, per_item=True,
                 tip="手動調整某一條的上下位置；沒改的照「疊圖平移」排")
 
 
-@analysis("1D", "曲線（IV / VI）", group="常用", icon="∿", order=10, item_defaults=_offset_defaults, params=[
+@analysis("1D", "曲線（IV / VI）", group="看資料", icon="∿", order=10, item_defaults=_offset_defaults, params=[
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("ypre", "Y 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),

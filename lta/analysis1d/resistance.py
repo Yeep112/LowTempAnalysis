@@ -7,7 +7,7 @@ from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
 RT_FITS = ["不擬合", "直線 R = R₀ + α·T"]
 
 
-@analysis("1D", "電阻 R（直線擬合）vs T", group="進階", icon="Ω", order=100,
+@analysis("1D", "電阻 R（直線擬合）vs T", group="超導 × 溫度", icon="Ω", order=108,
           modes=("current_bias", "voltage_bias"), params=[
     P("lo", "擬合範圍下限（X 軸顯示單位，空白=全部）", ""),
     P("hi", "擬合範圍上限（X 軸顯示單位，空白=全部）", ""),

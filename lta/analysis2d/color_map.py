@@ -68,7 +68,7 @@ def _stack(p):
     return dict(step=float(p.get("offset") or 0.0), auto=bool(p.get("stack_auto")), manual=p.get("curve_offsets", ""))
 
 
-GROUP = "常用"
+GROUP = "看資料"
 
 
 def _sym_ylim(fig, p, swapped=False):

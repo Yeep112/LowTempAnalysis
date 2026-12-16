@@ -56,7 +56,41 @@ BG_HIDE_TIP = ("\n覺得不準：取消勾選就回到原本的判斷。不想�
                "（所有分析頁一起隱藏、當作不扣；參數區最下面可以再恢復）。")
 
 
-def bg_sub_param(b0=False, active=None, needs="判斷方式選「電壓門檻」", tip=""):
+IC_EDGE_M = "描邊（往兩邊追、不超導的不畫；和「描出 Ic 邊界」同一套設定）"
+IC_ALL = IC_METHODS + [IC_EDGE_M]
+IC_SECTION = "切換電流怎麼找"      # v2.67.0：Ic vs B、多筆 Ic(B) 疊圖、J(x) 用同一套（shared，改一頁其他頁跟著改）
+
+
+def uses_threshold(method):
+    """這個判斷方式有沒有用到電壓門檻（描邊、斜率法不用）。"""
+    return not is_slope_method(method) and method != IC_EDGE_M
+
+
+def ic_find_params(default_method=None, default_thr=0.5, edge=True, thr_old=(), tip_bg=""):
+    """「切換電流怎麼找」：判斷方式、門檻、斜率法的點數 / 平滑、扣背景；所有找 Ic 的頁共用同一個值（shared）。
+    edge=True：多一個「描邊」（和「描出 Ic 邊界」同一套，描邊的參數另外放）。thr_old：門檻以前的 key（例如 J(x) 的 df_thr）。"""
+    from ..core.registry import P
+    ch = IC_ALL if edge else IC_METHODS
+    tip = IC_METHOD_TIP + ("\n描邊：從 B₀ 往兩邊一列一列追 dV/dI 的峰，不超導的尾巴不畫、突出的點拿掉；"
+                           "設定在「描邊（Ic 邊界怎麼找）」那一區，和「描出 Ic 邊界」同一套" if edge else "") + \
+        "\n這一區所有找 Ic 的頁共用（Ic vs B、多筆 Ic(B) 疊圖、J(x)）：改一頁，其他頁跟著改"
+    slope = lambda p: is_slope_method(p.get("ic_method"))      # noqa: E731
+    return [
+        P("ic_method", "切換電流怎麼判斷", default_method or IC_METHODS[0], ch, tip=tip, section=IC_SECTION,
+          shared=True),
+        P("thr", "切換門檻 |V − V(0)| (mV)", float(default_thr), section=IC_SECTION, shared=True,
+          old_keys=tuple(thr_old), active=lambda p: uses_threshold(p.get("ic_method")), needs="判斷方式選「電壓門檻」",
+          tip="電壓離開 V(0) 超過這個值就算切換；訊號是 μV 等級時改小，或改用「斜率變化最大」"),
+        P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5, section=IC_SECTION, shared=True,
+          active=slope, needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
+        P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, section=IC_SECTION, shared=True,
+          active=slope, needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
+        bg_sub_param(tip=tip_bg, section=IC_SECTION, shared=True,
+                     active=lambda p: uses_threshold(p.get("ic_method"))),
+    ]
+
+
+def bg_sub_param(b0=False, active=None, needs="判斷方式選「電壓門檻」", tip="", section=None, shared=False):
     """「扣掉背景 V = R·I」選項（每一頁都用同一個 key bg_sub，結果才會和 Ic vs B 頁一致）。
     b0=True：這一頁只有找 B₀ 時用到門檻（色圖、切線、疊圖），勾「以切換電流最大處為慢軸原點」才有作用。
     hideable：使用者右鍵隱藏後，所有頁都不顯示、計算時當作不扣。"""
@@ -67,8 +101,8 @@ def bg_sub_param(b0=False, active=None, needs="判斷方式選「電壓門檻」
                  needs="上面勾了自動找 B₀、X 軸平移空白",
                  tip="找 B₀（切換電流最大處）用電壓門檻；超導段有電阻（背景電壓）時門檻會提早被超過，B₀ 會找偏。\n"
                      + BG_SUB_TIP + tip + BG_HIDE_TIP)
-    return P("bg_sub", BG_SUB_LABEL, False, hideable=True, section=BG_SECTION,
-             active=active or (lambda p: not is_slope_method(p.get("ic_method"))), needs=needs,
+    return P("bg_sub", BG_SUB_LABEL, False, hideable=True, section=section or BG_SECTION, shared=shared,
+             active=active or (lambda p: uses_threshold(p.get("ic_method"))), needs=needs,
              tip=BG_SUB_TIP + tip + BG_HIDE_TIP)
 
 
@@ -77,7 +111,7 @@ def bg_compare_param():
     from ..core.registry import P
     return P("bg_compare", "同時畫有扣 / 沒扣背景的 Ic（另一種用虛線）", False, hideable=True, hide_with="bg_sub",
              section=BG_SECTION,
-             active=lambda p: not is_slope_method(p.get("ic_method")), needs="判斷方式選「電壓門檻」",
+             active=lambda p: uses_threshold(p.get("ic_method")), needs="判斷方式選「電壓門檻」",
              tip="實線 = 現在用的（勾了扣背景就是有扣），虛線 = 另一種；文字結果寫兩者差多少。"
                  "差很多的地方要小心：可能是背景擬合得不好（可以搭配「背景電阻 R(B)」看）")
 

@@ -310,6 +310,7 @@ class App:
         root.after(10000, self._auto_update)
         root.after(self.live_s() * 1000, self._live_loop)        # 量測中自動更新：每幾秒看一次資料庫（⚙ 設定可以改）
         root.protocol("WM_DELETE_WINDOW", self._close)
+        self._init_usage()
         if restore:
             self._restore(restore)
         else:
@@ -321,6 +322,61 @@ class App:
         root.after(self.UPDATE_INTERVAL_MS, self._periodic_update_check)
         if not restore:
             root.after(1500, self._maybe_whats_new)
+
+    # ---------------------------------------------------------------- v2.67.0：用了幾次（找功能：最常用、最近用過、匯出）
+    def _init_usage(self):
+        """用了幾次、找不到的字（yeep-core findhelp；只存在這台電腦的使用者資料夾，不上傳）。"""
+        from ..core import findhelp as FH
+        from ..core.paths import user_dir
+        try:
+            base = user_dir()
+        except Exception:
+            base = None
+        self.usage = FH.UseLog(os.path.join(base, "usage.json") if base else None)
+        self.misses = FH.MissLog(os.path.join(base, "search_misses.json") if base else None)
+        self._btn_actions = []
+        try:
+            from .. import helptext as H
+            for _t, _d, _k, code, where in H.ACTIONS:
+                c, _det = H.split_where(where)
+                tok = H.where_token(where).rstrip("…").strip()
+                if c not in ("tools", "settings", "listmenu", "keys", "figure") and len(tok) >= 2:
+                    self._btn_actions.append((tok, code))
+            for cls in ("TButton", "Button", "TCheckbutton", "Label"):
+                self.root.bind_class(cls, "<ButtonRelease-1>", self._count_click, add="+")
+        except Exception:
+            pass
+        self.root.after(60000, self._save_usage_loop)
+
+    def use(self, key):
+        """用了一次（功能、按鈕、參數…）；一分鐘存一次、關掉時存。"""
+        u = getattr(self, "usage", None)
+        if u is not None and key:
+            u.add(key)
+
+    def _count_click(self, event):
+        """按了主視窗上的按鈕：對得到 ACTIONS 的就記一次（例如「🎚 色階」→ action:clim）。"""
+        try:
+            text = str(event.widget.cget("text") or "").strip()
+        except Exception:
+            return None
+        if not text:
+            return None
+        for tok, code in getattr(self, "_btn_actions", ()):
+            if text.startswith(tok):
+                self.use(f"action:{code}")
+                break
+        return None
+
+    def _save_usage_loop(self):
+        try:
+            self.usage.save()
+        except Exception:
+            pass
+        try:
+            self.root.after(60000, self._save_usage_loop)
+        except Exception:
+            pass
 
     def _main_visible(self):
         try:
@@ -467,6 +523,7 @@ class App:
         self.root.bind("<Control-k>", lambda e: (self._guide().CommandPalette(self), "break")[1])
         self.root.bind("<F1>", lambda e: (self._guide().HelpCenter(self, ("feature", self.current[self.category].name)),
                                           "break")[1])
+        self.root.bind("<Shift-F1>", lambda e: (self._guide().WhatIs(self), "break")[1])     # v2.67.0：這是什麼？
         self.root.bind("<Control-K>", lambda e: (self._guide().CommandPalette(self), "break")[1])
         self.root.bind("<Delete>", self._delete_cut, add="+")
         self.root.bind("<BackSpace>", self._delete_cut, add="+")
@@ -490,6 +547,7 @@ class App:
         h = tk.Frame(self.root, bg=T.HEADER, height=T.px(64))
         h.pack(fill="x")
         h._lta_region = "header"                         # v2.67.0：區域（helptext.REGIONS；F1 功能地圖、盤點表）
+        self._header = h
         logo = tk.Frame(h, bg=T.HEADER)
         logo.pack(side="left", padx=(16, 24), pady=8)
         self.logo_mark = tk.Label(logo, text="◢", bg=T.HEADER, fg=T.ACCENTS["1D"]["main"],
@@ -825,6 +883,21 @@ class App:
         self.help_lab = tk.Label(prm, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w",
                                  justify="left", wraplength=T.px(430))
         self.help_lab.pack(fill="x", pady=(2, 4))
+        # v2.67.0：參數多的功能上面一個「篩選參數」小搜尋框（打幾個字只留相關的；同義字、打錯一個字也找得到）
+        pf = self._pf_frame = tk.Frame(prm, bg=T.CARD)
+        tk.Label(pf, text="⌕ 篩選參數", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        self.param_filter_var = tk.StringVar()
+        self._pf_entry = ttk.Entry(pf, textvariable=self.param_filter_var, width=16)
+        self._pf_entry.pack(side="left", fill="x", expand=True, padx=(4, 4))
+        self._pf_clear = ttk.Button(pf, text="✕", width=3, style="Small.TButton",
+                                    command=lambda: self.param_filter_var.set(""))
+        self._pf_clear.pack(side="left")
+        Tooltip(self._pf_entry, "打幾個字（例如「門檻」「平滑」「Fraunhofer」）只留下名稱或說明有這些字的參數；"
+                                "收在「進階設定」、收起來那一區的也找得到。清空就回到原本的樣子")
+        Tooltip(self._pf_clear, "清掉篩選，回到原本的參數區")
+        self._pf_active = False
+        self._pf_n = None
+        self.param_filter_var.trace_add("write", lambda *a: self._apply_param_filter())
         self.param_scroll = ScrollFrame(prm)
         self.param_scroll.pack(fill="both", expand=True)
         self._param_root = self.param_scroll.body          # 每個功能的參數區是這裡面的一個框（建過的留著）
@@ -3923,6 +3996,8 @@ class App:
         glob, per = group_params(a)
         gkeys = {q.key: q for q in glob}
         vals = {}
+        from ..core.registry import migrate_params as _mig
+        params = _mig(params or {}, [a])                  # 舊版結果檔的參數名字 → 現在的
         for k, v in (params or {}).items():
             q = gkeys.get(k)
             if q is None or isinstance(v, dict):
@@ -6190,26 +6265,154 @@ class App:
         lst = self._feature_items()
         if self.current[self.category] not in lst:
             self.current[self.category] = lst[0]
-        self.features.set_items(lst, self.category, self.current[self.category].name, probe=self.probe)
+        self.features.set_items(lst, self.category, self.current[self.category].name, probe=self.probe,
+                                pins=self._feat_list("feat_pins"), recent=self._feat_list("feat_recent"),
+                                on_pin=self.toggle_feature_pin)
         self._feature_scroll.to_top()
         self._fill_rail()
         self._build_params()
         self._update_feature_compat()
 
+    # ---------------------------------------------------------------- 功能清單：⭐ 釘選、最近用過（v2.67.0）
+    def _feat_list(self, key, cat=None):
+        return list(((self.gui_settings.get(key) or {}).get(cat or self.category)) or [])
+
+    def _set_feat_list(self, key, lst, cat=None):
+        d = dict(self.gui_settings.get(key) or {})
+        d[cat or self.category] = list(lst)
+        self.gui_settings[key] = d
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+
+    def toggle_feature_pin(self, name):
+        """功能卡片右鍵「⭐ 釘選到最上面」/「取消釘選」（1D、2D 分開記）。"""
+        pins = self._feat_list("feat_pins")
+        if name in pins:
+            pins.remove(name)
+            self.status(f"取消釘選「{name}」", "info")
+        else:
+            pins.append(name)
+            self.status(f"⭐ 已釘選「{name}」：放在功能清單最上面（右鍵可以取消）", "ok")
+        self._set_feat_list("feat_pins", pins)
+        self.features.refresh_quick(pins, self._feat_list("feat_recent"))
+
+    def _remember_recent(self, name):
+        rec = [n for n in self._feat_list("feat_recent") if n != name]
+        rec.insert(0, name)
+        rec = rec[:8]
+        self._set_feat_list("feat_recent", rec)
+        try:
+            self.features.refresh_quick(self._feat_list("feat_pins"), rec)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _next_steps(self, a, existing=()):
+        """圖上方一鍵列的「下一步 → …」（lta/core/flow.py）；結果自己已經有同一個跳轉按鈕就不重複。"""
+        from ..core import flow as FL
+        from . import guide as G
+        have = {x.name for x in self._feature_items()} | {x.name for lst in self.analyses.values() for x in lst}
+        out = []
+        for n in FL.next_steps(a.name, have):
+            sh = FL.short(n)
+            if any(sh in str(t) for t in existing):
+                continue
+            out.append((f"下一步 → {sh}", (lambda n=n: G.goto_feature(self, n))))
+        return out
+
     def _on_feature(self, name):
+        self.use(f"feature:{name}")
         self.current[self.category] = next(a for a in self.analyses[self.category] if a.name == name)
         self._view.setdefault("current", {})[self.category] = name
         self._schedule_view_save()
+        self._remember_recent(name)
         self._fill_rail()
         self._build_params()
         self._schedule_plot(20)                         # 點功能是一次動作：馬上畫（以前等 0.3 秒）
+
+    PARAM_FILTER_MIN = 9                                  # 參數這麼多才出現「篩選參數」
+
+    def _after_params_built(self):
+        """換功能：篩選清掉；參數多才顯示篩選框。"""
+        try:
+            if self.param_filter_var.get():
+                self.param_filter_var.set("")
+            n = len(getattr(self, "_param_widgets", None) or {})
+            want = n >= self.PARAM_FILTER_MIN
+            shown = bool(getattr(self, "_pf_shown", False))
+            if want and not shown:
+                self._pf_frame.pack(fill="x", pady=(0, 4), before=self.param_scroll)
+            elif not want and shown:
+                self._pf_frame.pack_forget()
+            self._pf_shown = want
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _apply_param_filter(self):
+        """只留下名稱 / 說明 / 小標題對得到的參數（收在進階設定、收起來的那一區也找得到）；清空 → 回到原本的樣子。"""
+        q = self.param_filter_var.get().strip()
+        widgets = getattr(self, "_param_widgets", None) or {}
+        heads = [h.get("frame") for h in (getattr(self, "_section_all", None) or [])]
+        adv = getattr(self, "_adv", None) or {}
+        if adv.get("hdr") is not None:
+            heads.append(adv["hdr"])
+        if not q:
+            if self._pf_active:
+                self._pf_active = False
+                for lab, w in widgets.values():
+                    for x in (lab, w):
+                        try:
+                            if x is not None:
+                                x.grid()
+                        except tk.TclError:
+                            pass
+                for h in heads:
+                    try:
+                        if h is not None:
+                            h.grid()
+                    except tk.TclError:
+                        pass
+                self._apply_adv()
+                self._pf_n = None
+            return None
+        from .. import helptext as H
+        from ..core import findhelp as FH
+        a = self.current.get(self.category)
+        defs = {p.key: p for p in (a.params if a else [])}
+        self._pf_active = True
+        n = 0
+        for key, (lab, w) in widgets.items():
+            p = defs.get(key)
+            label = p.label if p is not None else key
+            tip = (p.tip or H.tip(a.name, key)) if p is not None else ""
+            sec = getattr(p, "section", "") or ""
+            ok = FH.score(q, (label, sec, tip), synonyms=H.SYNONYMS, fuzzy=True) > 0
+            n += ok
+            for x in (lab, w):
+                try:
+                    if x is not None:
+                        x.grid() if ok else x.grid_remove()
+                except tk.TclError:
+                    pass
+        for h in heads:
+            try:
+                if h is not None:
+                    h.grid_remove()
+            except tk.TclError:
+                pass
+        self._pf_n = n
+        self.status(f"⌕ 篩選參數「{q}」：{n} 個" + ("（換個說法試試，或清掉篩選）" if not n else ""), "info" if n else "warn")
+        return n
 
     def _build_params(self):
         t = time.perf_counter()
         a = self.current[self.category]
         self.perf.action = f"換功能：{a.name}"
         try:
-            return self._build_params_inner(a)
+            r = self._build_params_inner(a)
+            self._after_params_built()
+            return r
         finally:
             try:
                 self.perf.record("panel", analysis=a.name, s=time.perf_counter() - t,
@@ -6590,6 +6793,12 @@ class App:
     def reveal_param(self, key):
         """v2.67.0（F1 功能地圖、Ctrl+K 搜尋參數）：目前功能的某個參數 → 打開收起來的進階設定 / 小標題那一區、捲過去、閃一下。
         回傳找不找得到（被隱藏、不適用於目前資料的找不到）。"""
+        try:
+            if self.param_filter_var.get():
+                self.param_filter_var.set("")              # 篩選中：先清掉（不然要找的那一格可能被藏起來）
+        except (tk.TclError, AttributeError):
+            pass
+        self.use(f"param:{next((p.label for p in self.current[self.category].params if p.key == key), key)}")
         adv = getattr(self, "_adv", None) or {}
         if key in (adv.get("keys") or ()) and not self._adv_open(adv.get("store")):
             self._toggle_adv(adv.get("store"))
@@ -7003,14 +7212,23 @@ class App:
     def _sync_shared(self, store, prm, val, default):
         """共用參數改了：其他功能（設定群組）的同一個參數也改成這個值（不另外記進 Ctrl+Z，復原時一起回來）。"""
         from ..core import registry as _RG
-        stores = {a.store_key for lst in _RG.ANALYSES.values() for a in lst
-                  if any(q.key == prm.key and getattr(q, "shared", False) for q in a.params)}
+        stores = {}
+        for lst in _RG.ANALYSES.values():
+            for a in lst:
+                for q in a.params:
+                    if q.key == prm.key and getattr(q, "shared", False):
+                        stores.setdefault(a.store_key, q)
         was = self._loading_params
         self._loading_params = True
         try:
-            for st in stores - {store}:
+            for st, q_st in stores.items():
+                if st == store:
+                    continue
+                if q_st.kind == "choice" and str(val) not in [str(c) for c in q_st.choices]:
+                    continue                     # 這一頁沒有這個選項（例如「描邊」）：不跟
+                d_st = q_st.default if q_st.kind == "bool" else str(q_st.default)   # 各頁的預設可以不一樣
                 sv = self.saved_params.setdefault(st, {})
-                if val == default:
+                if val == d_st:
                     sv.pop(prm.key, None)
                 else:
                     sv[prm.key] = val
@@ -7043,6 +7261,8 @@ class App:
         if a is None:
             return
         vars_ = self.param_vars.get(a.store_key, {})
+        from ..core.registry import migrate_params as _mig
+        values = _mig(values, [a])                        # 舊的參數名字（MCP、批次、舊版說明）也可以
         self._begin_group()
         try:
             for key, val in values.items():
@@ -7098,7 +7318,8 @@ class App:
             hist = data.pop("__history__", {}) or {}
             self.run_colors = {int(r): v for r, v in data.pop("__colors__", {}).items()}
             self.run_marks = {int(r): v for r, v in (data.pop("__marks__", {}) or {}).items() if v in ("star", "x")}
-            self.saved_params = {st: dict(v) for st, v in data.pop("__params__", {}).items()}
+            from ..core.registry import migrate_store as _mig     # v2.67.0：參數改過名字，舊的換成新的
+            self.saved_params = {st: _mig(st, dict(v)) for st, v in data.pop("__params__", {}).items()}
             self.labels = data.pop("__labels__", {})
             self._view = data.pop("__view__", {})
             self._axes = dict(data.pop("__axes__", {}) or {})
@@ -8339,6 +8560,17 @@ class App:
             self._color_menu(0, 0)
 
     def _color_menu(self, x, y):
+        m = self._run_menu_build()
+        try:
+            m.tk_popup(x, y)
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                pass
+
+    def _run_menu_build(self):
+        """run 清單的右鍵選單（v2.67.0 拆出來：自我測試檢查功能地圖記的選單項目真的在裡面）。"""
         ids = [int(i) for i in self.tree.selection()]
         m = tk.Menu(self.root, tearoff=0)
         n = len(ids)
@@ -8385,13 +8617,7 @@ class App:
         m.add_separator()
         m.add_command(label="清除顏色（恢復自動）", command=lambda: self.set_run_colors({r: None for r in ids}),
                       state=st)
-        try:
-            m.tk_popup(x, y)
-        finally:
-            try:
-                m.grab_release()
-            except Exception:
-                pass
+        return m
 
     MARK_TEXT = {"star": "⭐", "x": "✗"}
 
@@ -8517,6 +8743,17 @@ class App:
 
     # ---------------------------------------------------------------- 工具選單（批次分析等）
     def _tools_menu(self, widget):
+        m = self._tools_menu_build()
+        try:
+            m.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                pass
+
+    def _tools_menu_build(self):
+        """「▾ 工具」選單（v2.67.0 拆出來：自我測試檢查功能地圖記的選單項目真的在裡面）。"""
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="✎ 軸名稱與閘極（所有圖的軸標籤，例如 V → V_ds、閘極 V_g）", command=self.edit_gate_roles)
         m.add_command(label=f"🧲 樣品的 holder（目前：{self.holder()}；決定 B⊥、B∥ 是哪個方向）…", command=self.holder_menu)
@@ -8546,13 +8783,7 @@ class App:
         m.add_separator()
         m.add_command(label="文字選單（tools.bat）", command=lambda: self.spawn_console("menu"))
         m.add_command(label="環境檢查（diag）", command=lambda: self.spawn_console("diag", pause=True))
-        try:
-            m.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
-        finally:
-            try:
-                m.grab_release()
-            except Exception:
-                pass
+        return m
 
     def import_jobs(self, folder=None):
         """把另一個（舊的）工具資料夾裡自己寫的批次設定檔複製過來；同名的不覆蓋。"""
@@ -9514,6 +9745,8 @@ class App:
     def _log_setting(self, store, prm, old, new):
         if old is None or old == new:
             return
+        if not getattr(self, "_undoing", False):
+            self.use(f"param:{prm.label}")
         now = time.time()
         log = self._setting_log
         last = log[-1] if log else None
@@ -10184,6 +10417,7 @@ class App:
             if not partial:
                 self._clear_bad_marks()
                 acts = [(t, (lambda f=f: f(self))) for t, f in (getattr(res, "actions", None) or [])]
+                acts += self._next_steps(a, [t for t, _f in acts])
                 self._show_fixes(self._hint_fixes(a, items) + acts)
                 self.set_section_status(getattr(res, "section_status", None))   # 小標題右邊的狀態（例如 B₀ 怎麼對準的）
                 self._update_live_badge()                                   # 正在量的那筆：左下角「● 量測中…」
@@ -12813,6 +13047,10 @@ class App:
     def _close(self):
         try:
             self.perf.flush()
+        except Exception:
+            pass
+        try:
+            self.usage.save()
         except Exception:
             pass
         if self._ai is not None:

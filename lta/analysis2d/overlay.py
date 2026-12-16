@@ -56,7 +56,7 @@ def _color(name, n, total):
     return colormaps[name](n / max(total - 1, 1))
 
 
-@analysis("2D", "指定位置的 IV / dV/dI 疊圖", group="常用", icon="≋", order=30,
+@analysis("2D", "指定位置的 IV / dV/dI 疊圖", group="切線", icon="≋", order=40,
           multi=False, family="cuts", titles={"4": "指定位置的 IV / dV/dI 疊圖", "2": "指定位置的 VI / dI/dV 疊圖"},
           params=sections({"offset0": STACK_SECTION, "offset": STACK_SECTION, "stack_auto": STACK_SECTION, "curve_offsets": STACK_SECTION,
                "label_fmt": STYLE_SECTION, "colors": STYLE_SECTION, "legend_out": STYLE_SECTION}, [

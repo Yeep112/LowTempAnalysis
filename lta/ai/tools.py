@@ -471,6 +471,9 @@ def t_set_params(ctx, args):
         a = app.current[app.category]
         glob, _per = group_params(a)
         by = {p.key: p for p in glob}
+        for p_ in glob:                                     # 舊的參數名字（v2.67.0 起，例如 J(x) 的 df_thr → thr）
+            for old in getattr(p_, "old_keys", ()) or ():
+                by.setdefault(old, p_)
         vars_ = app.param_vars.get(a.store_key, {})
         done, errs = [], []
         app._begin_group()

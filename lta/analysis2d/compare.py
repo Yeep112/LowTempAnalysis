@@ -55,7 +55,7 @@ def _item_defaults(items, p):
     return {it.run_id: {"item_pos": str(p.get("pos", ""))} for it in items}
 
 
-@analysis("2D", "跨 run 比較切線（同一位置）", group="常用", icon="⇶", order=40, item_defaults=_item_defaults,
+@analysis("2D", "跨 run 比較切線（同一位置）", group="切線", icon="⇶", order=45, item_defaults=_item_defaults,
           params=[
     P("direction", "切的方向", DIRS[0], DIRS,
       tip="固定慢軸：每筆在同一個慢軸位置（例如 V_g = 10 V、B = 7 T）切出 Z 對快軸；固定快軸：例如固定 V_ds 取出轉移曲線"),

@@ -7,7 +7,7 @@
   · 圖例自動從實驗名稱抓閘極設定（BG_26=20V, TG_10=15V → BG=20V, TG=15V）
   · 可以每筆以自己的 B₀（Ic 最大處）為中心、只看一段磁場（Shift + 拖曳）
   · 可以每筆做 Fraunhofer sinc 擬合，列出 ΔB、Ic₀、有效面積對每一筆的變化
-  · v2.64.0（使用者 2026-12-16）：搬到「干涉圖案（Ic 邊界）」那一組；切換電流可以用「描邊」（和「描出 Ic 邊界」同一套：
+  · v2.64.0（使用者 2026-12-16）：搬到「干涉圖案（Ic 邊界）」那一組（v2.67.0 起分組叫「超導 × 磁場」）；切換電流可以用「描邊」（和「描出 Ic 邊界」同一套：
     往兩邊追、不超導的尾巴不畫、拿掉突出的點）；可以畫振盪（Ic − 包絡）或 Ic ÷ 包絡；標籤可以寫 (V_BG, V_TG)、寫在曲線旁邊
 """
 import re
@@ -20,12 +20,12 @@ from ..core.registry import P, Result, analysis, sections
 from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
-                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION)
+                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
-EDGE_M = "描邊（往兩邊追、不超導的不畫；和「描出 Ic 邊界」同一套設定）"
-METHODS = IC_METHODS + [EDGE_M]
+EDGE_M = IC_EDGE_M
+METHODS = IC_ALL
 WHATS = ["Ic（原本的）", "振盪：Ic − 包絡", "Ic ÷ 包絡（比形狀）"]
 LABEL_AT = ["圖例", "曲線旁邊（左右交錯）"]
 ORDERS = ["照清單的順序", "照 V_BG、再照 V_TG（名稱裡的閘極）", "照 V_TG、再照 V_BG", "照 Ic 最大值"]
@@ -118,26 +118,19 @@ def _edge_params():
     return edge_params(active=lambda p: p.get("ic_method") == EDGE_M, needs="切換電流選「描邊」")
 
 
-@analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="干涉圖案（Ic 邊界）", icon="≋", order=112, multi=True,
-          modes=("current_bias",), conditions=("field",), params=sections({"ic_win": SLOPE_SECTION, "ic_smooth": SLOPE_SECTION, "offset": STACK_SECTION, "stack_auto": STACK_SECTION,
+@analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="超導 × 磁場", icon="≋", order=103, multi=True,
+          modes=("current_bias",), conditions=("field",), params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION,
                "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
                "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION,
                "order": STACK_SECTION, "order_desc": STACK_SECTION}, [
-    P("ic_method", "切換電流怎麼判斷", IC_METHODS[1], METHODS,
-      tip=IC_METHOD_TIP + "\n描邊：和「描出 Ic 邊界」同一套（往兩邊追、不超導的尾巴不畫、拿掉突出的點），下面「▪ 描邊」的設定兩頁共用"),
+    *ic_find_params(IC_METHODS[1], 0.05, tip_bg="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     *_edge_params(),
     P("what", "畫什麼", WHATS[0], WHATS,
       tip="振盪：每筆減掉自己的平滑包絡（寬度在「▪ 描邊」的包絡寬度），只看干涉的起伏；Ic ÷ 包絡：大小不同的也能比形狀"),
-    P("thr", "切換門檻 |V − V(0)| (mV)", 0.05, active=lambda p: not is_slope_method(p.get("ic_method")),
-      needs="判斷方式選「電壓門檻」"),
     P("side", "畫哪一邊", SIDES[0], SIDES, tip="只掃正電流（0 → +I）的資料只有 Ic+"),
     P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False, section=B0_SECTION,
       tip="不同 run 的剩磁、磁通陷入讓中心偏掉時，對齊中央的 lobe 比較好比"),
     cross_param(conditions=None, active=lambda p: bool(p.get("center")), needs="上面勾了每筆以自己的 B₀ 為中心"),
-    P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5,
-      active=lambda p: is_slope_method(p.get("ic_method")), needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
-    P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, active=lambda p: is_slope_method(p.get("ic_method")),
-      needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
     P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False, hideable=True,
       tip="Ic(B) = Ic₀·|sinc(π(B − B₀)/ΔB)|，每筆分開擬合；虛線畫在各自的曲線上，右邊列出 ΔB 對每一筆"),
     P("label_fmt", "圖例文字", "{gate}", tip=LABEL_TIP),
@@ -161,7 +154,6 @@ def _edge_params():
           "（每筆 |Ic| 用 Ic₀|sinc| 擬合，RMS(Ic − 理論)/Ic₀）"),
     *_fft_range(),
     P("offset", "每筆之間的間距（Ic 單位，0 = 自動）", 0.0, tip="notebook 的例子：每筆 +60 nA"),
-    bg_sub_param(tip="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     bg_compare_param(),
     P("lo", "磁場範圍下限（顯示單位，空白 = 全部）", "", tip="Shift + 拖曳圖也可以選；擬合也只用這一段"),
     P("hi", "磁場範圍上限（顯示單位，空白 = 全部）", ""),

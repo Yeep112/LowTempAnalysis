@@ -15,7 +15,8 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, add_map, color_limits, switching_current, to_float
+from ._common import (CMAPS, RANGES, IC_METHODS, IC_EDGE_M, add_map, color_limits, switching_current, to_float,
+                      ic_find_params, ic_rows, bg_on, is_slope_method, pre_order)
 
 BRANCHES = ["Ic+", "|Ic−|", "平均 (Ic+ + |Ic−|)/2"]
 METHODS = ["標準 Dynes–Fulton（假設 J(x) 對稱）", "最小相位（Hilbert，可以不對稱）"]
@@ -37,6 +38,20 @@ def _ic_branches(m, thr):
     icp = np.array([switching_current(I[k], V[k], thr) for k in range(n)])
     icn = np.array([switching_current(-I[k], -V[k], thr) for k in range(n)])
     return icp, icn
+
+
+def _ic_shared(it, m, p):
+    """v2.67.0：和「切換電流 Ic vs B」同一套「切換電流怎麼找」（門檻 / 斜率 / 描邊、扣背景）。回傳 (Ic+, |Ic−|) SI。"""
+    method = p.get("ic_method", IC_METHODS[0])
+    if method == IC_EDGE_M:
+        from .ic_edges import extract
+        ex = extract(it, p, shift=False)
+        return np.asarray(ex["p"], float), np.abs(np.asarray(ex["n"], float))
+    thr = float(p.get("thr") if p.get("thr") not in (None, "") else 0.5) * 1e-3
+    zo = 1 if pre_order(m) == 1 else 0
+    bg = bg_on(p) and not is_slope_method(method) and not zo
+    return ic_rows(m.fast.values, m.z.values, method, thr, int(p.get("ic_smooth") or 0), True,
+                   int(p.get("ic_win") or 5), zo, bg)
 
 
 def _minima(b, ic, dB):
@@ -153,9 +168,15 @@ def back_calc(x, J, beta, half=0.5):
     return np.abs(np.exp(1j * np.outer(beta, xs)) @ js) * dx
 
 
-@analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="進階 · 磁場", icon="∫", order=105, multi=False,
+def _edge_params():
+    from .ic_edges import edge_params
+    return edge_params(active=lambda p: p.get("ic_method") == IC_EDGE_M, needs="切換電流選「描邊」")
+
+
+@analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="超導 × 磁場", icon="∫", order=105, multi=False,
           modes=("current_bias",), conditions=("field",), params=[
-    P("df_thr", "切換門檻 |V − V(0)| (mV)", 0.5, tip="和「切換電流 Ic vs B」一樣：電壓離開 V(0) 超過這個值就算切換"),
+    *ic_find_params(IC_METHODS[0], 0.5, thr_old=("df_thr",)),
+    *_edge_params(),
     P("df_branch", "用哪一支 Ic", BRANCHES[2], BRANCHES,
       tip="平均可以減少遲滯、雜訊的影響；兩支差很多時代表有自場或不對稱，DF 的結果要小心"),
     P("df_x0", "中心 B₀（慢軸單位，例如 mT；空白 = Ic 最大處）", "",
@@ -176,8 +197,9 @@ def dynes_fulton(fig, items, p):
     m = it.map2d()
     from ..core.measurement import si_scale
     ps, us = si_scale(m.slow.values, m.slow.unit)
-    thr = float(p["df_thr"]) * 1e-3
-    icp, icn = _ic_branches(m, thr)
+    if "df_thr" in p and "thr" not in p:                    # 舊的呼叫方式（selftest、外部程式）
+        p = dict(p, thr=p["df_thr"])
+    icp, icn = _ic_shared(it, m, p)
     br = p["df_branch"]
     if br == BRANCHES[0]:
         ic = icp

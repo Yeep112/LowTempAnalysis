@@ -37,6 +37,31 @@
 - 雲端第一次（be86ae2）：Windows 3.9 的「干涉圖案：點一下排除」框選放回那一步沒過（v2.66.0 簽章後 main 的 Mac 也是同一個）：
   重畫後版面動了一點，第二次框選還用舊座標軸算的像素位置 → 有幾點沒框到、沒放回。改成用新的座標軸重算框的位置（只改測試）。
 
+## v2.68.0（2026-12-17 00:59「看起來不錯 都做吧」：「目前版本可改進」14 項；做完時使用者已經收了 v2.67.0 → 換下一個版本號）
+
+- **yeep-core 1.8.0 `findhelp`**（新模組，vendor 進 `lta/core`；`YEEP_CORE_MODULES`、`docs/shared-code.md` 多一列 `findhelp.py`。
+  Magic Tool 還沒用（它的 v0.66.0 `featuremap.py` 有自己的同義字、次數）：**Magic Tool 的 worklog 這次沒寫**（另一個對話正在改 Magic Tool，
+  只推 LTA）；之後 Magic Tool 換成 findhelp 時兩邊 shared-code.md 那一列才會一樣（`check_shared_remote` 遇到對方沒有的模組會略過）。
+- `helptext.SYNONYMS`（Ic ↔ 臨界電流 …）；ACTIONS 多：whatis（keys: Shift+F1）、run_menu（listmenu）、set_theme / set_colors / set_data /
+  set_launch / set_update（settings 各分頁）；HOWTO 多「找不到某個功能、按鈕、參數在哪裡」（action map）。`where_token`：先切到「（」「 →」「、」之前，
+  那段有「…」才取引號裡的（「🧪 資料處理 →「lock-in → dV/dI」」→「🧪 資料處理」）。
+- `guide.py`：`_entries` 每項多 key（feature: / flow: / howto: / action: / param:）和 point（Shift+Enter）；`_rank`（findhelp.score、
+  完全有的太少才容錯、用過次數加分）、`_miss`、`top_used` / `recent_used`；`region_widget`、`_find_text`、`flash_box`（ttk 按鈕也看得到的閃框：
+  四條 tk.Frame place 在外面）、`point_region`、`point_action`；CommandPalette（沒打字 ⭐ / 🕘 在最上面 `labels`、找不到 → nearest + 功能地圖 `nearest`、
+  `run(point=True)`、Shift+Enter）；HelpCenter（⭐ 你最常用的、`_fill` 用 `_rank`、找不到最接近的、`_key_of`、地圖每區 `_region_head` 的「👁 指給我看」
+  `eyes`、匯出 CSV / PDF 按鈕）；`map_rows`、`export_map_csv`（utf-8-sig）、`export_map_pdf`（matplotlib 一頁 A4 橫、三欄框）；
+  `WhatIs`（bindtags 最前面加 LtaWhatIs：點下去不會按到按鈕；`describe`、`show`、`stop`；Shift+F1、📘 說明選單）。
+- `app.py`：`_init_usage`（`usage` = UseLog（使用者資料夾 usage.json）、`misses` = MissLog（search_misses.json）、一分鐘存一次、關掉時存）、
+  `use(key)`（功能切換、參數改（不含復原）、reveal、palette / 地圖執行）、`_count_click`（bind_class TButton / Button / TCheckbutton / Label 的
+  ButtonRelease，字開頭對到 ACTIONS 的就記）；`_tools_menu_build`、`_run_menu_build`（拆出來，自我測試讀選單項目）；`_header`；
+  「⌕ 篩選參數」（`_pf_frame`、`param_filter_var`、`_apply_param_filter`、`_after_params_built`，參數 ≥ 9 個才出現；`_pf_shown` 自己記，
+  `reveal_param` 先清掉篩選）。`widgets.Tooltip` 記在元件上（`_lta_tip`，這是什麼讀得到）。
+- 整理 A（原本在本機 `wip/v2.67-organize` 的 ed744c4）cherry-pick 進來：分組改「我想知道什麼」、共用找 Ic（含描邊、`old_keys`、`migrate_params`）、
+  `lta/core/flow.py` 下一步、功能清單 ⭐ 釘選 / 🕘 最近用過（gui_settings feat_pins / feat_recent）、`check_organize`。
+- selftest：`check_where` 加同義字 / 容錯 / nearest；`_check_regions` 也檢查「▾ 工具」和 run 清單右鍵選單（`_menu_labels`，真的 Tk / 假的都可以），
+  記了位置但畫面上沒看到的印出來（`app._regions_unseen`）；GUI 段加 Ctrl+K 同義字、找不到、Shift+Enter 不執行不計次、⭐ 最常用、
+  HelpCenter 最常用 / 找不到 / 👁、匯出 CSV / PDF（暫存用完刪）、這是什麼、篩選參數（用參數最多的功能，做完切回來）。
+
 ## v2.66.0（2026-12-16）— FFT 只看一段 / 自動分段、另外設的預覽（並排）、色塊換量 / 點格子、排除的點存檔（讀回先確認）、批次 HTML 總表｜狀態：已推 pending
 
 本來要併進 v2.65.0，做完時使用者剛好收了 v2.65.0 → 改成 v2.66.0。

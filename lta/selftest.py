@@ -1193,8 +1193,8 @@ def check_b0_fallback():
     from .core import registry as RGs
     order_sw = RGs.by_section(asw.params)
     secs = [q.section for q in order_sw if q.section]
-    assert [k for k in ("對準磁場中心 B₀", "斜率法", "扣背景（超導段有電阻）", "Fraunhofer 擬合") if k in secs] == \
-        ["對準磁場中心 B₀", "斜率法", "扣背景（超導段有電阻）", "Fraunhofer 擬合"], secs
+    assert [k for k in ("切換電流怎麼找", "對準磁場中心 B₀", "Fraunhofer 擬合", "扣背景（超導段有電阻）") if k in secs] == \
+        ["切換電流怎麼找", "對準磁場中心 B₀", "Fraunhofer 擬合", "扣背景（超導段有電阻）"], secs     # v2.67.0：怎麼找 → 對準 → 顯示
     assert all(secs[i] == secs[i - 1] or secs[i] not in secs[:i] for i in range(1, len(secs))), secs   # 不會分兩段
     out.append("建議 B₀ 虛線（點一下對準）、↺ 回到不平移、提醒門檻可調（批次跟著介面）、批次每筆寫平移、小標題狀態、切換電流頁分區")
     return "；".join(out) + "；一般超導資料照舊用門檻；lock-in 標 V_ac；門檻檢查畫背景 R；只掃一邊不平移"
@@ -1776,7 +1776,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py", "findhelp.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -3080,17 +3080,30 @@ def _check_regions(app, H):
         for c in kids:
             walk(c)
     walk(app.root)
-    bad, ok, unseen = [], 0, 0
+    bad, ok, unseen, unseen_names = [], 0, 0, []
+    menus = {}
+    for code, build in (("tools", getattr(app, "_tools_menu_build", None)), ("listmenu", getattr(app, "_run_menu_build", None))):
+        try:
+            menus[code] = _menu_labels(build()) if build is not None else None
+        except Exception:
+            menus[code] = None
     for title, _d, _k, _c, where in H.ACTIONS:
         code, _det = H.split_where(where)
+        tok = H.where_token(where).rstrip("…").strip()
+        if code in menus and menus[code]:              # v2.67.0：選單也檢查（記的選單項目真的在那個選單裡）
+            if any(lb.startswith(tok) for lb in menus[code]):
+                ok += 1
+            else:
+                bad.append(f"「{title}」記在 {code} 選單的「{tok}」，選單裡沒有（{menus[code][:4]}…）")
+            continue
         if code not in CHECK_REGIONS:
             continue
-        tok = H.where_token(where).rstrip("…").strip()
         if not tok:
             continue
         hits = [w for w in allw if _wtext(w).strip().startswith(tok)]
         if not hits:
             unseen += 1
+            unseen_names.append(f"{title}（{code}：{tok}）")
             continue
         regs = {H.region_of(w) for w in hits}
         if code in regs:
@@ -3099,7 +3112,35 @@ def _check_regions(app, H):
             bad.append(f"「{title}」記在 {code}，畫面上「{tok}」在 {sorted(regs)}")
     assert not bad, "按鈕的區域和畫面上不一樣（改 lta/helptext.py 的 ACTIONS 最後一欄）：\n" + "\n".join(bad)
     assert ok >= 10, (ok, unseen)
+    if unseen_names:                                   # 記了位置但這次畫面上找不到（只有某些資料才出現的）：列出來一個一個確認
+        print("    （記了位置、這次畫面上沒看到的 %d 個：%s）" % (len(unseen_names), "；".join(unseen_names)))
+    app._regions_unseen = unseen_names
     return ok, unseen
+
+
+def _menu_labels(m):
+    """選單裡每一項的字（真的 Tk 選單、測試用的假選單都可以）。"""
+    cmds = getattr(m, "cmds", None)
+    if isinstance(cmds, list):
+        return [str(lb) for lb, _c in cmds]
+    out = []
+    try:
+        end = m.index("end")
+    except Exception:
+        return out
+    if end is None:
+        return out
+    for i in range(int(end) + 1):
+        try:
+            if m.type(i) in ("command", "cascade", "checkbutton", "radiobutton"):
+                out.append(str(m.entrycget(i, "label")))
+        except Exception:
+            pass
+    try:
+        m.destroy()
+    except Exception:
+        pass
+    return out
 
 
 def check_where():
@@ -3129,6 +3170,19 @@ def check_where():
     q = next(q for q in a_sw.params if q.section)
     assert H.param_where(a_sw, q) == f"左欄選「{a_sw.name}」→ 中間下半：參數 ›「{q.section}」那一區"
     assert H.param_where(None, type("Q", (), {"section": ""})()) == "中間下半：參數"
+    # 找功能（yeep-core findhelp + 這裡的同義字）：口語、打錯一個字、找不到時最接近的
+    from .core import findhelp as FH
+    items = [(a.name, a.group, a.help or "") for v in ANALYSES.values() for a in v] + \
+        [(t, H.where_text(w), d) for t, d, _k, _c, w in H.ACTIONS]
+    top = [e[0] for e in FH.search(items, "臨界電流", synonyms=H.SYNONYMS)[:4]]
+    assert any(t.startswith("切換電流 Ic vs B") for t in top), top
+    assert FH.search(items, "直方團", synonyms=H.SYNONYMS)[0][0].startswith("🎚 色階"), FH.search(items, "直方團")[:2]
+    assert FH.search(items, "colorbar", synonyms=H.SYNONYMS)[0][0].startswith("🎚 色階")
+    assert FH.search(items, "zzqq 不存在", synonyms=H.SYNONYMS) == []
+    assert any(e[0].startswith("🎚 色階") for e in FH.nearest(items, "色階 zzqq", synonyms=H.SYNONYMS))
+    codes_a = [a[3] for a in H.ACTIONS]
+    for c in ("whatis", "run_menu", "set_theme", "set_update", "map"):
+        assert c in codes_a, c
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     spec = importlib.util.spec_from_file_location("lta_inventory", os.path.join(root, "tools", "inventory.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -3162,7 +3216,7 @@ def check_howto_related():
     fd = H.related_howtos(by["磁場方向並排（B⊥、B∥ 同一個色階）"])
     assert fd[0] == "比較 B⊥ 和 B∥：磁場方向並排", fd
     assert H.related_howtos(None) == [] and H.related_howtos(by["切換電流 Ic vs B（磁場）"], 2) == ic[:2]
-    assert set(H.SECTION_HELP) >= {"對準磁場中心 B₀", "斜率法", "扣背景（超導段有電阻）", "Fraunhofer 擬合"}, H.SECTION_HELP
+    assert set(H.SECTION_HELP) >= {"對準磁場中心 B₀", "切換電流怎麼找", "扣背景（超導段有電阻）", "Fraunhofer 擬合"}, H.SECTION_HELP
     return f"{len(H.HOWTO)} 則；Ic vs B 先列：{'、'.join(ic[:3])}"
 
 
@@ -3192,6 +3246,98 @@ def check_eta():
     assert E.similar_total(runs, mk(5, "VI", ["V"], 3, float("nan"))) == (None, "")
     assert abs(E.parse_start("2026-12-16 15:04:05") - E.parse_start("2026-12-16 15:04:00") - 5) < 1e-9
     return "shapes、自己填、前一筆同樣的量測；最近的速度 / 平均速度；幾 %、還要約…、幾點量完"
+
+
+def check_organize():
+    """功能整理（v2.67.0，使用者 2026-12-16「整理一下 都做」）：
+    分組照「我想知道什麼」、同一組排在一起；「切換電流怎麼找」所有找 Ic 的頁共用（Ic vs B 也能描邊）；
+    舊的參數名字（J(x) 的 df_thr）讀得到；下一步；功能清單的短名稱。"""
+    from .core import measurement as M, flow as FL
+    from .core.registry import defaults_for, load_analyses, ANALYSES, migrate_params, migrate_store
+    from .analysis2d import _common as C, switching as SW, ic_overlay as O, dynes_fulton as DF, ic_edges as E
+    from matplotlib.figure import Figure
+    short_name = FL.short
+    load_analyses(plugins=False)
+    want = {"1D": ["看資料", "前處理", "超導 × 溫度", "元件（2 點）"],
+            "2D": ["看資料", "切線", "超導 × 磁場", "閘極"]}
+    for cat, groups in want.items():
+        seen = []
+        for a in ANALYSES[cat]:
+            if not seen or seen[-1] != a.group:
+                seen.append(a.group)
+        assert seen == groups, (cat, seen)                    # 同一組只出現一次（排序 order 對）
+    # 共用的「切換電流怎麼找」
+    by = {a.func: a for a in ANALYSES["2D"]}
+    pages = [by[SW.switching], by[O.ic_overlay], by[DF.dynes_fulton]]
+    for key in ("ic_method", "thr", "ic_win", "ic_smooth", "bg_sub"):
+        qs = [next(q for q in a.params if q.key == key) for a in pages]
+        assert all(q.shared and q.section == C.IC_SECTION for q in qs), key
+        if key == "ic_method":
+            assert all(list(q.choices) == C.IC_ALL for q in qs) and C.IC_EDGE_M == O.EDGE_M
+    q_thr = next(q for q in by[DF.dynes_fulton].params if q.key == "thr")
+    assert "df_thr" in q_thr.old_keys
+    assert migrate_params({"df_thr": 0.1, "df_W": "2"}, [by[DF.dynes_fulton]]) == {"thr": 0.1, "df_W": "2"}
+    assert migrate_params({"df_thr": 0.1, "thr": 0.3}, [by[DF.dynes_fulton]]) == {"thr": 0.3}   # 新的已經有就不蓋
+    assert migrate_store(by[DF.dynes_fulton].store_key, {"df_thr": "0.2"}) == {"thr": "0.2"}
+    assert migrate_store("沒有這個群組", {"df_thr": 1}) == {"df_thr": 1}
+    assert C.uses_threshold(C.IC_METHODS[0]) and not C.uses_threshold(C.IC_METHODS[1]) \
+        and not C.uses_threshold(C.IC_EDGE_M)
+    # Ic vs B 用「描邊」：和「描出 Ic 邊界」描到的一樣
+    B = np.linspace(-1.3e-3, 1.3e-3, 121)
+    I = np.linspace(-50e-9, 50e-9, 161)
+    BB, II = np.meshgrid(B, I, indexing="ij")
+    ip = 30e-9 * np.exp(-(B / 0.7e-3) ** 2) * (1 + 0.12 * np.cos(2 * np.pi * B / 0.12e-3)) + 1e-9
+    inn = -0.85 * ip
+    R = np.where((II < ip[:, None]) & (II > inn[:, None]), 300.0, 600.0)
+    R = R + 500 * np.exp(-((II - ip[:, None]) / 0.6e-9) ** 2) + 500 * np.exp(-((II - inn[:, None]) / 0.6e-9) ** 2)
+    V = np.cumsum(R, axis=1) * (I[1] - I[0]) + np.random.default_rng(3).normal(0, 2e-8, II.shape)
+
+    class _It:
+        def __init__(self, Vz=None):
+            self.m = M.Map2D(M.Axis("y_field", "T", BB), M.Axis("appl_current", "A", II),
+                             M.Axis("meas_voltage_K2", "V", V if Vz is None else Vz), "current_bias")
+            self.info = type("Info", (), dict(run_id=70, exp_name="IV, BG_30=5V", T_K=0.03))()
+            self.run_id, self.color, self.label, self.T = 70, "C0", "run 70", 0.03
+
+        def map2d(self, *a, **k):
+            return self.m
+    it = _It()
+    p = dict(defaults_for(by[SW.switching]), ic_method=C.IC_EDGE_M, shift=False, check=True, bg_R=True)
+    res = SW.switching(Figure(), [it], p)
+    ex = E.extract(it, dict(defaults_for(by[E.ic_edges]), center=False), shift=False)
+    Ic_sw = np.array([r_[1] for r_ in res.export["Ic"][1]], float)
+    head = res.export["Ic"][0]
+    sc = {"(nA)": 1e-9, "(uA)": 1e-6, "(pA)": 1e-12}[head[1].split()[-1]]
+    assert np.allclose(Ic_sw * sc, ex["p"], equal_nan=True, rtol=1e-6, atol=1e-15)
+    assert "描邊" in res.text and "列有描到" in res.text, res.text
+    ok = np.isfinite(ex["p"])
+    assert ok.sum() > 0.7 * len(B) and np.median(np.abs(ex["p"][ok] - ip[ok])) < 1.5e-9
+    # J(x) 也可以用共用的判斷（門檻：舊的 df_thr 一樣能用）
+    pdf = dict(defaults_for(by[DF.dynes_fulton]))
+    pdf.pop("thr")
+    pdf["df_period"] = "0.12"
+    pdf["df_thr"] = 0.002                                     # 600 Ω × 幾 nA = μV 等級
+    R0 = np.where((II < ip[:, None]) & (II > inn[:, None]), 0.0, 600.0)        # 超導段 V = 0（門檻法）
+    V0 = np.cumsum(R0, axis=1) * (I[1] - I[0])
+    it0 = _It(V0 - V0[:, 80:81])
+    r_df = DF.dynes_fulton(Figure(), [it0], pdf)
+    assert "ΔB" in r_df.text
+    r_df2 = DF.dynes_fulton(Figure(), [it], dict(defaults_for(by[DF.dynes_fulton]), ic_method=C.IC_EDGE_M,
+                                                            df_period="0.12"))
+    assert "ΔB" in r_df2.text
+    # 下一步：名稱都存在；Ic vs B → J(x) → 描出 Ic 邊界 → 多筆疊圖
+    names = {a.name for v in ANALYSES.values() for a in v}
+    for k, v in FL.NEXT.items():
+        assert k in names and set(v) <= names, (k, set(v) - names)
+    chain, n = [by[SW.switching].name], by[SW.switching].name
+    for _ in range(3):
+        n = FL.next_steps(n, names)[0]
+        chain.append(n)
+    assert [FL.short(x) for x in chain] == ["切換電流 Ic vs B", "超電流分布 J(x)", "描出 Ic 邊界", "多筆 Ic(B) 疊圖"], chain
+    assert FL.next_steps("沒有這個", names) == [] and FL.next_steps(by[SW.switching].name, set()) == []
+    assert short_name("超電流分布 J(x)（Dynes–Fulton）") == "超電流分布 J(x)" and short_name("abc") == "abc"
+    return ("1D 4 組、2D 4 組；Ic vs B / 多筆疊圖 / J(x) 共用「切換電流怎麼找」（含描邊，和描出 Ic 邊界一樣）；"
+            "df_thr → thr；下一步 Ic vs B → J(x) → 描邊 → 疊圖")
 
 
 def check_ic_edges(db_path):
@@ -4131,6 +4277,39 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _IE.goto_run(app, _rid) and app.current[app.category].name == _IE.NAME
             _plot_done()
             assert [int(i_) for i_ in app.tree.selection()] == [_rid]
+            _lap("功能整理：釘選、最近用過、下一步、共用找 Ic")
+            # v2.67.0（使用者 2026-12-16「整理一下 都做」）
+            from .analysis2d import _common as _C2, switching as _SW2, dynes_fulton as _DF2
+            _an = {a_.func: a_ for a_ in app.analyses["2D"]}
+            _a_sw, _a_df = _an[_SW2.switching], _an[_DF2.dynes_fulton]
+            _keep = {st_: dict(app.saved_params.get(st_, {})) for st_ in {a_.store_key for a_ in app.analyses["2D"]}}
+            _pins0, _rec0 = dict(app.gui_settings.get("feat_pins") or {}), dict(app.gui_settings.get("feat_recent") or {})
+            app.features.select(_a_sw.name)
+            _plot_done()
+            assert app._feat_list("feat_recent")[0] == _a_sw.name and _a_sw.name in app.features.quick
+            app.toggle_feature_pin(_a_sw.name)
+            assert _a_sw.name in app._feat_list("feat_pins") and app.features.pins == [_a_sw.name]
+            assert _a_sw.name not in app.features.recent                # 釘選的不重複列在最近用過
+            app.toggle_feature_pin(_a_sw.name)
+            assert _a_sw.name not in app._feat_list("feat_pins")
+            _nx = [t_ for t_ in app._fix_actions_shown if t_.startswith("下一步 → ")]
+            assert "下一步 → 超電流分布 J(x)" in _nx, app._fix_actions_shown
+            _fn = dict(app._fix_list)["下一步 → 超電流分布 J(x)"]
+            app._run_fix(_fn, "下一步 → 超電流分布 J(x)")
+            _plot_done()
+            assert app.current[app.category].name == _a_df.name
+            # 共用「切換電流怎麼找」：J(x) 改成斜率法，Ic vs B 跟著改；舊的 df_thr 也可以用
+            app.set_params({"ic_method": _C2.IC_METHODS[1]})
+            _plot_done()
+            assert app.saved_params.get(_a_sw.store_key, {}).get("ic_method") == _C2.IC_METHODS[1]
+            app.set_params({"ic_method": _C2.IC_METHODS[0], "df_thr": 0.3})
+            _plot_done()
+            assert str(app.current_param("thr")) == "0.3" and "ic_method" not in app.saved_params.get(_a_sw.store_key, {}), \
+                (app.current_param("thr"), app.saved_params.get(_a_sw.store_key, {}).get("ic_method"))
+            for st_, v_ in _keep.items():                               # 不影響後面的測試
+                app.saved_params[st_] = v_
+            app._apply_saved_params()
+            app.gui_settings["feat_pins"], app.gui_settings["feat_recent"] = _pins0, _rec0
             app.tree.selection_set(_prev_sel)                 # 回到原本的功能、選取（後面的測試接著用）
             app._on_select()
             app.features.select(_prev_feat)
@@ -4168,8 +4347,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             try:
                 _cp.var.set("")
                 _cp.refresh()
-                if _cp.related:
-                    assert _cp.shown[0][0] in _cp.related, (_cp.shown[0][0], _cp.related)
+                if _cp.related:                          # ⭐ 最常用、🕘 最近用過（有 label 的）之後，第一個是有關的「怎麼做」
+                    _first = next(e_ for e_ in _cp.shown if id(e_) not in _cp.labels)
+                    assert _first[0] in _cp.related, (_first[0], _cp.related)
             finally:
                 _cp.win.destroy()
             _lap("功能地圖、按鈕和參數在哪一區")
@@ -4205,6 +4385,94 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app._toggle_adv(_adv["store"])
             _ent = [e_ for e_ in app._guide()._entries(app) if e_[0].startswith("⚙ 🎚 色階")]
             assert _ent and _ent[0][1].startswith("在：右邊：圖上方那一排按鈕"), _ent[:1]
+            # 第二批（使用者 00:59「都做吧」）：Ctrl+K 同義字、找不到時最接近的、Shift+Enter 只帶我去、最常用
+            _G = app._guide()
+            _cp = _G.CommandPalette(app)
+            try:
+                _cp.var.set("colorbar")
+                _cp.refresh()
+                assert _cp.shown and _cp.shown[0][0].startswith("⚙ 🎚 色階"), [e_[0] for e_ in _cp.shown[:3]]
+                _cp.var.set("zzqq 色階")
+                _cp.refresh()
+                assert _cp.nearest and any(e_[4] == "action:map" for e_ in _cp.shown), [e_[0] for e_ in _cp.shown]
+                assert app.misses.list()[0]["q"] == "zzqq 色階"
+                _cp.var.set("colorbar")
+                _cp.refresh()
+                _n_clim = app.usage.count("action:clim")
+                _cp.lb.selection_clear(0, "end")
+                _cp.lb.selection_set(0)
+                _cp.run(point=True)                      # 只帶我去：不執行、不算用了一次
+                assert app.usage.count("action:clim") == _n_clim
+            finally:
+                try:
+                    _cp.win.destroy()
+                except Exception:
+                    pass
+            _top0 = app.usage.top(1)
+            for _i in range((app.usage.count(_top0[0]) if _top0 else 0) + 2):    # 比目前用最多的還多
+                app.use("howto:手動調整磁場中心 B₀")
+            _items = _G._entries(app)
+            assert _G.top_used(app, _items, 3)[0][4] == "howto:手動調整磁場中心 B₀"
+            _cp = _G.CommandPalette(app)
+            try:
+                _cp.var.set("")
+                _cp.refresh()
+                assert _cp.labels.get(id(_cp.shown[0]), "").startswith("⭐ ❔ 怎麼做：手動調整磁場中心"), _cp.shown[0][0]
+            finally:
+                _cp.win.destroy()
+            _hc = _G.HelpCenter(app, ("map", None))
+            try:
+                assert any(t_.startswith("⭐ ❔ 手動調整磁場中心") for t_, _g, _x in _hc.entries)
+                _hc.q.set("zzqq 色階")
+                assert _hc.nearest and ("map", None) in _hc.shown
+                _hc.q.set("")
+                _hc.open(("map", None))
+                assert "icons" in getattr(_hc, "eyes", {}) and "keys" not in _hc.eyes
+                _G.point_region(app, "icons")
+                _G.point_action(app, "icons: 🎚 色階")
+                _tmpm = TMP.mkdtemp("lta_map_")
+                try:
+                    _p1 = _G.export_map_csv(app, os.path.join(_tmpm, "map.csv"))
+                    with open(_p1, encoding="utf-8-sig") as f_:
+                        _lines = f_.read().splitlines()
+                    assert _lines[0].startswith("在哪裡,種類,名稱,用了幾次") and len(_lines) > 80, _lines[:2]
+                    assert any("手動調整" not in l_ and ",按鈕 / 選單,🎚 色階" in l_ for l_ in _lines)
+                    _p2 = _G.export_map_pdf(app, os.path.join(_tmpm, "map.pdf"))
+                    assert os.path.getsize(_p2) > 2000
+                finally:
+                    TMP.remove(_tmpm)
+            finally:
+                _hc.win.destroy()
+            # ❓ 這是什麼？：點到的東西在哪一區、做什麼；按鈕不會被按到（bindtags 最前面多一層，結束時拿掉）
+            _wi = _G.WhatIs(app)
+            _bt = app.tree.bindtags()
+            if isinstance(_bt, tuple):
+                assert _bt[0] == _G.WhatIs.TAG
+            _wi.stop()
+            _bt = app.tree.bindtags()
+            if isinstance(_bt, tuple):
+                assert _G.WhatIs.TAG not in _bt
+            _d = _wi.describe(app._pin_btn)
+            assert _d[0] == "icons" and "📌 釘選" in _d[2] and _d[3] and "🎚 色階（直方圖 · gamma）" in _d[4], _d
+            _ww = _wi.show(app._pin_btn)
+            _ww.destroy()
+            # 參數篩選：參數多的功能才出現；打字只留相關的，清掉回到原本的樣子
+            _pf_prev = app.current[app.category].name
+            _many = max(app.analyses[app.category], key=lambda a_: len(a_.params)).name
+            if _many in getattr(app.features, "cards", {}):
+                app.features.select(_many)
+                _plot_done()
+            _np = len(app._param_widgets)
+            if _np >= app.PARAM_FILTER_MIN:
+                assert app._pf_shown, "參數多的功能要出現「篩選參數」"
+                _lab0 = next(q_.label for q_ in app.current[app.category].params if q_.key in app._param_widgets)
+                app.param_filter_var.set(_lab0[:3])
+                assert app._pf_active and 1 <= app._pf_n <= _np, (app._pf_n, _np, _lab0)
+                app.param_filter_var.set("")
+                assert not app._pf_active and app._pf_n is None
+            if app.current[app.category].name != _pf_prev:
+                app.features.select(_pf_prev)
+                _plot_done()
             _lap("複製資訊、儀器設定、自動更新間隔")
             from .core import snapshot as SNPt
             # 像 plottr 的 Copy Meta / Show Info：圖右上角「ⓘ」、run 清單右鍵
@@ -5889,6 +6157,7 @@ def main(gui=True, log=print, only=None):
         rep.check("功能地圖：按鈕、選單、參數都記在哪一區（盤點表）", check_where)
         rep.check("量測中：已量多久、還要多久、幾點量完", check_eta)
         rep.check("干涉圖案：描出 I>0 / I<0 的 Ic 邊界、疊圖比較不同 Vg、批次", lambda: check_ic_edges(db_path))
+        rep.check("功能整理：分組、共用找 Ic（含描邊）、舊參數名字、下一步", check_organize)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
 

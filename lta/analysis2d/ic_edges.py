@@ -21,7 +21,7 @@ from ..core.registry import P, Result, analysis
 from ._common import CMAPS, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, \
     to_float, B0_SECTION
 
-GROUP = "干涉圖案（Ic 邊界）"
+GROUP = "超導 × 磁場"
 NAME = "描出 Ic 邊界（I>0 / I<0 干涉圖案）"
 OVERLAY_NAME = "多筆 Ic(B) 疊圖（干涉圖案比較）"
 EDGE_SECTION = "描邊（Ic 邊界怎麼找）"
@@ -703,7 +703,7 @@ def flags_text(fl):
     return "，".join(parts)
 
 
-@analysis("2D", NAME, group=GROUP, icon="⌇", order=111, multi=False, modes=("current_bias",), conditions=("field",),
+@analysis("2D", NAME, group=GROUP, icon="⌇", order=102, multi=False, modes=("current_bias",), conditions=("field",),
           params=[
     P("side", "擷取哪一邊", SIDES[0], SIDES, tip="I>0 實線（橘）、I<0 實線（灰）；虛線是平滑的包絡"),
     *edge_params(),

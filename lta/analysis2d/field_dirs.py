@@ -90,7 +90,7 @@ def critical_field(B, I, V, level=0.5):
     return float(abs(one - Bs[k])), float(Bs[k]), True
 
 
-@analysis("2D", "磁場方向並排（B⊥、B∥ 同一個色階）", group="進階 · 磁場", icon="⊥∥", order=108, multi=True,
+@analysis("2D", "磁場方向並排（B⊥、B∥ 同一個色階）", group="超導 × 磁場", icon="⊥∥", order=108, multi=True,
           modes=("current_bias",), conditions=("field",), params=[
     P("show", "畫什麼", SHOWS[0], SHOWS),
     P("scale", "色階", SCALES[0], SCALES, tip="同一個色階：顏色一樣 = 數值一樣，B⊥、B∥ 直接比；每張自己的：各自看清楚細節"),

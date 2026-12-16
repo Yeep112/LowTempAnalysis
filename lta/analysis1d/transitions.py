@@ -190,7 +190,7 @@ def _compute_hook(items, p, progress):
     return compute(items, p, progress)
 
 
-@analysis("1D", "IV 轉折點 + Ic vs T（二次微分）", group="進階", icon="◆", order=120,
+@analysis("1D", "IV 轉折點 + Ic vs T（二次微分）", group="超導 × 溫度", icon="◆", order=104,
           modes=("current_bias",), store=LIN_STORE, params=PARAMS, compute=_compute_hook, prefetch=prefetch,
           help="依溫度由低到高逐條追蹤四個轉折。後處理規則（視為 0、強制為 0、排除溫度）和「Ic vs T 擬合」共用。")
 def iv_transitions(fig, items, p):

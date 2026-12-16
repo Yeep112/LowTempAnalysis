@@ -8,7 +8,7 @@
 - **開始改之前先讀 `docs/worklog.md`**（開發紀錄），再看 GitHub 上 `pending` 和 `claude/*` 分支有沒有還沒發佈的工作，新的工作接在它們後面；改完把這次改了什麼、改哪些檔案、為什麼、還沒做完的記進 `docs/worklog.md`，讓其他對話看得到。
 - **和 Magic Tool 共用的程式碼**：正本在獨立 repo `Yeep112/yeep-core`（2026-12-12 起）；`lta/core/` 裡的 tmpfiles、testtiming、netstate、sharedqueue、helprefs
   是從 yeep-core **複製來的固定版本**（`lta/core/_yeep_core.json` 記版本和每個檔的指紋，自我測試會擋住直接改）。要改先到 yeep-core 改、發新版本，
-  再用 yeep-core 的 `python tools/vendor.py <這裡>/lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg` 重新複製。
+  再用 yeep-core 的 `python tools/vendor.py <這裡>/lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp` 重新複製（findhelp：yeep-core 1.8.0 起）。
   共用的程式碼 / 檔案格式（identity.json、結果檔 schema 2…）記在 `docs/shared-code.md`（和 Magic Tool 一模一樣）：改了要更新那份表格，
   並在**兩個 repo** 的 `docs/worklog.md` 都記一筆。雲端測試會跑 `tools/check_shared_remote.py`：讀另一個 repo main / pending 的 shared-code.md 比對指紋。
 - **暫存資料用完就刪**（使用者要求）：程式和測試要用暫存資料夾一律用 `lta/core/tmpfiles.py` 的 `mkdtemp("lta_xxx_")`

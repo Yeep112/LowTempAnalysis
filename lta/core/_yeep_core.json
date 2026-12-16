@@ -1,8 +1,9 @@
 {
   "package": "yeep-core",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "source": "https://github.com/Yeep112/yeep-core",
   "files": {
+    "findhelp.py": "b51ca69d1cdd",
     "ghauth.py": "00d3fdc28c2b",
     "helprefs.py": "f90342463219",
     "hubstatus.py": "711471654183",

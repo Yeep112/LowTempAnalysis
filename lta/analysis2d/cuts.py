@@ -180,7 +180,7 @@ def parse_positions(text):
     return out
 
 
-@analysis("2D", "指定位置切線 + 轉折點", group="進階 · 磁場", icon="▥", order=110, multi=False,
+@analysis("2D", "指定位置切線 + 轉折點", group="切線", icon="▥", order=48, multi=False,
           modes=("current_bias",), conditions=("field",), family="cuts", params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION, "curve_offsets": STACK_SECTION, "detect": "找轉折點",
                "baseline_max_uA": "找轉折點", "kink_threshold_mV": "找轉折點", "bulk_threshold_mV": "找轉折點"}, [
     P("fields", "切線位置（慢軸顯示單位，例如 mT）", "-1.5:2.1:0.15",

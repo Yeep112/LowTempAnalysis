@@ -9,27 +9,26 @@ from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, 
                       current_unit, fmt_current, pre_order, threshold_unusable, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
                       background_rows, background_jumps, compare_lines, shift_actions, B0_SECTION, cross_param, b0_status,
-                      SLOPE_SECTION, FRAUN_SECTION)
+                      SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, ic_find_params, uses_threshold)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
 
 
-@analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="進階 · 磁場", icon="↯", order=100, multi=False,
+def _edge_params():
+    from .ic_edges import edge_params
+    return edge_params(active=lambda p: p.get("ic_method") == IC_EDGE_M, needs="切換電流選「描邊」")
+
+
+@analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="超導 × 磁場", icon="↯", order=100, multi=False,
           modes=("current_bias",), conditions=("field",), family="switching", params=sections({
-              "ic_win": SLOPE_SECTION, "ic_smooth": SLOPE_SECTION, "fraun": FRAUN_SECTION, "fit_on": FRAUN_SECTION,
+              "fraun": FRAUN_SECTION, "fit_on": FRAUN_SECTION,
               "W_um": FRAUN_SECTION, "L_um": FRAUN_SECTION, "lo": FRAUN_SECTION, "hi": FRAUN_SECTION}, [
-    P("ic_method", "切換電流怎麼判斷", IC_METHODS[0], IC_METHODS, tip=IC_METHOD_TIP),
-    P("thr", "切換門檻 |V − V(0)| (mV)", 0.5, active=lambda p: not is_slope_method(p.get("ic_method")),
-      needs="判斷方式選「電壓門檻」"),
+    *ic_find_params(IC_METHODS[0], 0.5, tip_bg="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
+    *_edge_params(),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", True, section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
     P("x0", X0_PARAM_LABEL, "", section=B0_SECTION),
     cross_param(conditions=None),
-    P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5,
-      active=lambda p: is_slope_method(p.get("ic_method")), needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
-    P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, active=lambda p: is_slope_method(p.get("ic_method")),
-      needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
-    bg_sub_param(tip="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
     P("negative", "也算負向 Ic−", True),
     P("check", "右下加畫「門檻檢查」（點色圖選位置，拖曳門檻線重算）", True, hideable=True,
       tip="某一個慢軸位置的 V–I：虛線 = V(0) ± 門檻，點 = 判斷出來的切換電流；拖曳虛線直接改門檻。"
@@ -63,23 +62,36 @@ FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
 def switching(fig, items, p):
     it = items[0]
     method = p.get("ic_method", IC_METHODS[0])
-    slope = is_slope_method(method)
+    edge = method == IC_EDGE_M                              # v2.67.0：和「描出 Ic 邊界」同一套描邊
+    slope = is_slope_method(method) or edge                 # 描邊也不用門檻（門檻檢查、扣背景比較不適用）
     sm = int(p.get("ic_smooth") or 0)
     win = int(p.get("ic_win") or 5)
     bg = bg_on(p) and not slope
-    v = load_view(it, p["shift"], p["thr"], p.get("x0"), method=method, smooth=sm, window=win, bg=bg,
-                  cross=p.get("cross_pct"))
+    edge_ex = None
+    if edge:
+        from .ic_edges import extract
+        edge_ex = extract(it, p, shift=bool(p["shift"]) and not str(p.get("x0", "") or "").strip())
+        v = edge_ex["v"]
+        if str(p.get("x0", "") or "").strip():
+            v = load_view(it, False, p["thr"], p.get("x0"), cross=p.get("cross_pct"))
+    else:
+        v = load_view(it, p["shift"], p["thr"], p.get("x0"), method=method, smooth=sm, window=win, bg=bg,
+                      cross=p.get("cross_pct"))
     m = v.m
     I, V = m.fast.values, m.z.values                       # SI
     thr = p["thr"] * 1e-3
     zo = 1 if pre_order(m) == 1 else 0                      # lock-in 的 dV/dI：直接找峰
-    Icp, Icn = ic_rows(I, V, method, thr, sm, bool(p["negative"]), win, zo, bg and not zo)
+    if edge:
+        Icp = np.asarray(edge_ex["p"], float)
+        Icn = np.abs(np.asarray(edge_ex["n"], float)) if p["negative"] else np.full(len(Icp), np.nan)
+    else:
+        Icp, Icn = ic_rows(I, V, method, thr, sm, bool(p["negative"]), win, zo, bg and not zo)
     cs, cu = current_unit(np.concatenate([Icp, Icn]))       # Ic 的顯示單位（μA / nA …）
     S = v.s_axis
-    check = bool(p.get("check", True))
+    check = bool(p.get("check", True)) and not edge         # 描邊：檢查描得對不對到「描出 Ic 邊界」頁（點一下排除）
     from ..core.registry import HIDDEN_PARAMS
     compare = bool(p.get("bg_compare")) and not slope and not zo and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
-    show_R = bool(p.get("bg_R")) and not zo and "bg_R" not in HIDDEN_PARAMS
+    show_R = bool(p.get("bg_R")) and not zo and not edge and "bg_R" not in HIDDEN_PARAMS
     axR = None
     if check:
         if show_R:                                          # 右邊三格：Ic、背景 R(B)、門檻檢查
@@ -169,7 +181,12 @@ def switching(fig, items, p):
     lines = [v.note] if v.note else []
     if zo:
         lines.append("量測值是 lock-in 的 dV/dI：切換電流 = 每一列 I > 0（I < 0）裡 dV/dI 峰的位置（不用門檻、不用數值微分）")
-    lines.append(f"判斷方式：{method}" + (f"（前後各 {win} 點" + (f"、平滑 {sm} 點" if sm >= 3 else "") + "）"
+    if edge:
+        from .ic_edges import flags_text
+        lines.append("判斷方式：描邊（和「描出 Ic 邊界」同一套設定）；I>0：" + flags_text(edge_ex["fp"])
+                     + ("；I<0：" + flags_text(edge_ex["fn"]) if p["negative"] else ""))
+    else:
+        lines.append(f"判斷方式：{method}" + (f"（前後各 {win} 點" + (f"、平滑 {sm} 點" if sm >= 3 else "") + "）"
                                           if slope else "")
                  + ("" if slope else f"，門檻 {p['thr']:g} mV" + ("，先扣掉每一列低電流的背景 V = R·I" if bg else "")))
     if np.isfinite(Icp).any():
@@ -192,7 +209,8 @@ def switching(fig, items, p):
             actions.append(("改用斜率變化最大", lambda app: app.set_params({"ic_method": IC_METHODS[1]},
                                                                       "切換電流的判斷方式改成「斜率變化最大」（Ctrl+Z 復原）")))
     if not np.isfinite(Icp).any():
-        lines.append("找不到切換點：" + ("每一列正電流的點太少" if slope else
+        lines.append("找不到切換點：" + ("描邊沒有描到（到「描出 Ic 邊界」看哪裡描不到、調「描邊」的設定）" if edge else
+                                         "每一列正電流的點太少" if slope else
                                          f"門檻 {p['thr']:g} mV 可能太大（訊號是 μV 等級時改小，或改用「斜率變化最大」）"))
     lines += cmp_text + r_text + extra
     cards = []

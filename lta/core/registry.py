@@ -71,6 +71,7 @@ class P:
     hide_with: str = ""               # 跟著另一個選項一起隱藏（例如 Fraunhofer 擬合的範圍、W、L 跟著 "fraun"）
     section: str = ""                 # 同一類的參數放在一起、上面一行小標題（例如「對準磁場中心 B₀」；使用者 2026-12-15：比較好找）
     shared: bool = False              # 所有功能共用同一個值（改一個地方，其他功能的同一個參數跟著改）
+    old_keys: tuple = ()              # 這個參數以前叫什麼（v2.67.0 起：舊設定、結果檔、批次、MCP 用舊名字也讀得到）
 
     @property
     def fillable(self):
@@ -143,7 +144,7 @@ class Analysis:
     help: str = ""
     multi: bool = True                  # 可同時分析多筆
     modes: tuple | None = None          # 支援的量測模式；None = 全部
-    group: str = "進階"
+    group: str = "其他"
     icon: str = "•"
     order: int = 100
     item_defaults: Callable | None = None   # (items, p) -> {run_id: {key: 預設值}}，給逐筆設定表顯示
@@ -587,3 +588,25 @@ class Item:
         if c.mode == "voltage_bias":
             return c.y.values, c.x.values
         return c.x.values, c.y.values
+
+
+def migrate_params(params, analyses=None):
+    """舊的參數名字 → 現在的（P.old_keys）：{舊 key: 值} 換成 {新 key: 值}；新 key 已經有值就不蓋掉。
+    analyses：要看哪些功能的參數（None = 全部）。回傳新的 dict（不改原本的）。"""
+    if not params:
+        return dict(params or {})
+    out = dict(params)
+    lst = analyses if analyses is not None else [a for v in ANALYSES.values() for a in v]
+    for a in lst:
+        for q in getattr(a, "params", ()) or ():
+            for old in getattr(q, "old_keys", ()) or ():
+                if old in out and old != q.key:
+                    val = out.pop(old)
+                    out.setdefault(q.key, val)
+    return out
+
+
+def migrate_store(store, params):
+    """設定群組（store_key）記住的參數：舊 key 換成新 key。"""
+    lst = [a for v in ANALYSES.values() for a in v if a.store_key == store]
+    return migrate_params(params, lst) if lst else dict(params or {})

@@ -40,7 +40,7 @@ def _thin(x, y):
     return x[::k], y[::k]
 
 
-@analysis("2D", "3D 瀑布圖（每條掃描一條線）", group="常用", icon="⛰", order=45, multi=False, params=[
+@analysis("2D", "3D 瀑布圖（每條掃描一條線）", group="看資料", icon="⛰", order=28, multi=False, params=[
     P("along", "線的方向", ALONG[0], ALONG,
       tip="沿快軸 = 每條掃描原本的方向（例如 V_ds × V_g 的資料、快軸是 V_g → 每條線是一個 V_ds）；沿慢軸 = 轉 90°"),
     P("quantity", "高度（Z 軸）", QUANT[0], QUANT,

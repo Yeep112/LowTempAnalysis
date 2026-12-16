@@ -506,6 +506,12 @@ class ChipBar(tk.Frame):
                                   fg=acc.get("on", "#ffffff") if on else (T.MUTED if it["enabled"] else T.BORDER))
 
 
+def short_name(name):
+    """功能的短名稱（括號前面那段）：「超電流分布 J(x)（Dynes–Fulton）」→「超電流分布 J(x)」。"""
+    from ..core.flow import short
+    return short(name)
+
+
 class FeatureList(tk.Frame):
     """依分組列出分析功能的卡片清單。"""
 
@@ -531,13 +537,20 @@ class FeatureList(tk.Frame):
             except tk.TclError:
                 pass
 
-    def set_items(self, analyses, accent, selected_name, probe=None):
+    def set_items(self, analyses, accent, selected_name, probe=None, pins=(), recent=(), on_pin=None):
+        """pins：⭐ 釘選的功能；recent：最近用過的（新的在前）。兩者放在最上面一列小按鈕（點一下就切過去）。
+        on_pin(name)：卡片右鍵「⭐ 釘選 / 取消釘選」。"""
         self.probe = probe
         for w in self.winfo_children():
             w.destroy()
         self.cards = {}
         self._wrap_labels = []
         self.accent = accent
+        self.on_pin = on_pin
+        self._names = {a.name: a for a in analyses}
+        self._quick_fr = tk.Frame(self, bg=T.CARD)
+        self._quick_fr.pack(fill="x")
+        self.refresh_quick(pins, recent)
         group = None
         for a in analyses:
             if a.group != group:
@@ -546,6 +559,54 @@ class FeatureList(tk.Frame):
                          anchor="w").pack(fill="x", pady=(10, 3), padx=2)
             self.cards[a.name] = self._make_card(a)
         self.select(selected_name, notify=False)
+
+    def refresh_quick(self, pins=(), recent=()):
+        """只重做最上面的「⭐ 釘選」「🕘 最近用過」（不重建整個清單，換功能時不會閃、不會捲回最上面）。"""
+        names = getattr(self, "_names", {})
+        fr = getattr(self, "_quick_fr", None)
+        if fr is None:
+            return
+        for w in fr.winfo_children():
+            w.destroy()
+        self.pins = [n for n in pins if n in names]
+        self.recent = [n for n in recent if n in names and n not in self.pins][:4]
+        self.quick = {}
+        self._quick_row(fr, "⭐ 釘選", self.pins, names)
+        self._quick_row(fr, "🕘 最近用過", self.recent, names)
+        if self.selected:
+            acc = T.ACCENTS[self.accent]
+            for lab in self.quick.get(self.selected, []):
+                lab.configure(bg=acc["soft"], fg=acc["text"])
+
+    def _quick_row(self, parent, title, lst, names):
+        """最上面的捷徑：一行標題 + 每個功能一個小按鈕（圖示 + 短名稱；換行，窄欄也不會被切掉）。"""
+        if not lst:
+            return
+        tk.Label(parent, text=title, bg=T.CARD, fg=T.FAINT, font=T.font(9, "bold"), anchor="w").pack(
+            fill="x", pady=(6, 2), padx=2)
+        flow = Flow(parent, bg=T.CARD, gap=T.px(4), pady=T.px(1))
+        flow.pack(fill="x", padx=2)
+        for n in lst:
+            a = names[n]
+            lab = tk.Label(flow.group(), text=f"{a.icon} {short_name(n)}", bg=T.HOVER, fg=T.TEXT, font=T.font(9),
+                           padx=T.px(6), pady=T.px(2), cursor="hand2")
+            lab.pack()
+            lab.bind("<Button-1>", lambda e, n=n: self.select(n))
+            if title.startswith("⭐"):
+                lab.bind("<Button-3>", lambda e, n=n: self._pin_menu(e, n))
+            Tooltip(lab, n + ("（右鍵：取消釘選）" if title.startswith("⭐") else ""))
+            self.quick.setdefault(n, []).append(lab)
+
+    def _pin_menu(self, event, name):
+        if self.on_pin is None:
+            return
+        m = tk.Menu(self, tearoff=0)
+        pinned = name in getattr(self, "pins", [])
+        m.add_command(label="取消釘選" if pinned else "⭐ 釘選到最上面", command=lambda: self.on_pin(name))
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
 
     def _make_card(self, a):
         acc = T.ACCENTS[self.accent]
@@ -572,6 +633,7 @@ class FeatureList(tk.Frame):
         widgets = (fr, txt, icon, title, desc)
         for w in widgets:
             w.bind("<Button-1>", lambda e, n=a.name: self.select(n))
+            w.bind("<Button-3>", lambda e, n=a.name: self._pin_menu(e, n))
             w.bind("<Enter>", lambda e, n=a.name: self._hover(n, True))
             w.bind("<Leave>", lambda e, n=a.name: self._hover(n, False))
         return dict(frame=fr, bar=bar, icon=icon, title=title, desc=desc, txt=txt, enabled=True)
@@ -593,6 +655,12 @@ class FeatureList(tk.Frame):
             self._paint(n, acc["soft"] if on else T.CARD)
             c["bar"].configure(bg=acc["main"] if on else T.CARD)
             c["title"].configure(fg=acc["text"] if on else (T.TEXT if c["enabled"] else T.FAINT))
+        for n, labs in (getattr(self, "quick", None) or {}).items():
+            for lab in labs:
+                try:
+                    lab.configure(bg=acc["soft"] if n == name else T.HOVER, fg=acc["text"] if n == name else T.TEXT)
+                except tk.TclError:
+                    pass
         self.selected = name
         if notify:
             self.on_select(name)
@@ -646,6 +714,10 @@ class Tooltip:
 
     def __init__(self, widget, text, wrap=480):
         self.widget, self.text, self.wrap = widget, text, wrap
+        try:
+            widget._lta_tip = self                       # v2.67.0：「這是什麼？」讀得到說明
+        except Exception:
+            pass
         self.win = None
         self.job = None
         widget.bind("<Enter>", self._schedule, add="+")

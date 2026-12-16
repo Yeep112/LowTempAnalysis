@@ -6,7 +6,7 @@ from ._common import PREFIXES, SWEEP_MODES, curves_of, axis_scale, split_sweep, 
 from .derivative import DERIV_PARAMS, derivatives, derivative_legs, transform
 
 
-@analysis("1D", "曲線 + 微分 上下對照", group="常用", icon="⇅", order=30, params=[
+@analysis("1D", "曲線 + 微分 上下對照", group="看資料", icon="⇅", order=30, params=[
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     *DERIV_PARAMS,
     P("offset_c", "曲線平移（Y 單位/條）", 0.0),

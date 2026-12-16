@@ -14,7 +14,7 @@ from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, deri
                       switching_current, diode_axis, gate_x_params, gate_arrays, convert_view, gate_cards,
                       subtract_background, bg_sub_param, bg_on)
 
-GROUP = "進階 · 電場"
+GROUP = "閘極"
 COND = ("gate",)
 METHODS = ["dV/dI 峰值", "電壓門檻"]
 

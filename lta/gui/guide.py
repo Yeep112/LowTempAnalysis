@@ -235,32 +235,234 @@ class FlowGuide:
 # Ctrl+K「我想要…」
 # ---------------------------------------------------------------------------
 def _entries(app):
-    """搜尋清單：(標題, 說明, 搜尋用文字, 動作函式)。"""
+    """搜尋清單：(標題, 說明, 搜尋用文字, 動作函式, 記次數的 key, 只帶我去的函式)。
+    v2.67.0：多兩欄——key（用了幾次：feature: / flow: / howto: / action: / param:）、point（Shift+Enter：只帶過去、閃一下，不執行）。"""
     from .. import helptext as H
     out = []
     for cat, lst in app.analyses.items():
         for a in lst:
             f = H.feature(a.name) or {}
-            text = " ".join([a.name, a.help or "", f.get("when", ""), f.get("keywords", ""), cat,
+            text = " ".join([a.name, a.help or "", f.get("when", ""), f.get("keywords", ""), cat, a.group or "",
                              " ".join(p.label for p in a.params)])
             title = a.title(getattr(app, "probe", None))
             text += " " + " ".join((a.titles or {}).values())
-            out.append((f"{a.icon} {title}", f"{cat}：{f.get('when') or a.help}", text,
-                        lambda n=a.name: goto_feature(app, n)))
+            go = (lambda n=a.name: goto_feature(app, n))
+            out.append((f"{a.icon} {title}", f"在：左欄 ③ 分析功能 ›「{a.group}」那一組\n{cat}：{f.get('when') or a.help}",
+                        text, go, f"feature:{a.name}", go))
     for name, steps in H.FLOWS.items():
-        out.append((f"▶ 流程範本：{name}", " → ".join(s[0] for s in steps), name + " 流程 範本 教學 步驟",
-                    lambda n=name: FlowGuide(app, n)))
+        fn = (lambda n=name: FlowGuide(app, n))
+        out.append((f"▶ 流程範本：{name}", " → ".join(s[0] for s in steps), name + " 流程 範本 教學 步驟", fn,
+                    f"flow:{name}", fn))
     for name, h in H.HOWTO.items():                     # ❔ 怎麼做（v2.62.0）
+        fn = (lambda n=name: HelpCenter(app, ("howto", n)))
         out.append((f"❔ 怎麼做：{name}", h["why"], " ".join([name, h["why"], " ".join(h["steps"]), h.get("keywords", ""),
-                                                           "怎麼做 怎麼 說明 教學 how to"]),
-                    lambda n=name: HelpCenter(app, ("howto", n))))
+                                                           "怎麼做 怎麼 說明 教學 how to"]), fn, f"howto:{name}", fn))
     acts = action_map(app)
     for title, desc, kw, code, where in H.ACTIONS:
         if code in acts:
             w = H.where_text(where)                       # v2.67.0：在哪裡（搜尋也比對區域的字）
-            out.append((f"⚙ {title}", f"在：{w}\n{desc}", f"{title} {desc} {kw} {w}", acts[code]))
+            out.append((f"⚙ {title}", f"在：{w}\n{desc}", f"{title} {desc} {kw} {w}", acts[code], f"action:{code}",
+                        (lambda wh=where: point_action(app, wh))))
     _param_entries(app, out)
     return out
+
+
+def use(app, key):
+    """用了一次（app.usage：yeep-core findhelp.UseLog；只存在這台電腦）。"""
+    try:
+        app.use(key)
+    except Exception:
+        pass
+
+
+def _rank(app, items, query, fields, boost=None, limit=60):
+    """找功能（yeep-core findhelp）：同義字、完全有的太少再容錯（打錯一個字）、用過的次數加分；boost(項目) 再乘一個倍數。"""
+    from .. import helptext as H
+    from ..core import findhelp as FH
+    usage = getattr(app, "usage", None)
+
+    def run(fuzzy):
+        out = []
+        for k, e in enumerate(items):
+            sc = FH.score(query, fields(e), synonyms=H.SYNONYMS, fuzzy=fuzzy)
+            if sc <= 0:
+                continue
+            if boost is not None:
+                sc *= boost(e)
+            n = usage.count(e[4]) if usage is not None and len(e) > 4 and e[4] else 0
+            out.append((-(sc + min(3.0, (n ** 0.5) / 2)), k, e))
+        out.sort(key=lambda x: (x[0], x[1]))
+        return [e for _s, _k, e in out]
+    res = run(False)
+    if len(res) < 3:
+        res += [e for e in run(True) if not any(e is r for r in res)]
+    return res[:limit]
+
+
+def _miss(app, query):
+    """找不到的字記下來（之後補同義字、說明）；回傳最接近的 3 個。"""
+    try:
+        app.misses.add(query)
+    except Exception:
+        pass
+
+
+def top_used(app, items, k=6):
+    """用最多的 k 個（有記到次數的才算），一樣多的比最近。"""
+    usage = getattr(app, "usage", None)
+    if usage is None:
+        return []
+    by_key = {e[4]: e for e in items if len(e) > 4 and e[4]}
+    return [by_key[x] for x in usage.top(200) if x in by_key][:k]
+
+
+def recent_used(app, items, k=4):
+    usage = getattr(app, "usage", None)
+    if usage is None:
+        return []
+    by_key = {e[4]: e for e in items if len(e) > 4 and e[4]}
+    return [by_key[x] for x in usage.recent(200) if x in by_key][:k]
+
+
+# ---------------------------------------------------------------------------
+# 指給我看：區域、按鈕閃一下（ttk 的按鈕不能改框線 → 在外面畫一個閃的框）
+# ---------------------------------------------------------------------------
+def region_widget(app, code):
+    """REGIONS 的代碼 → 畫面上那一區的元件（選單、設定視窗 → 打開它的按鈕；鍵盤 → None）。"""
+    if code == "tools":
+        return getattr(app, "tools_btn", None)
+    if code == "settings":
+        return _find_text(getattr(app, "_header", None) or app.root, "⚙ 設定")
+    if code == "listmenu":
+        return getattr(app, "tree", None)
+    if code == "figure":
+        cv = getattr(app, "canvas", None)
+        try:
+            return cv.get_tk_widget()
+        except Exception:
+            return None
+    if code == "keys":
+        return None
+
+    def walk(w):
+        r = getattr(w, "_lta_region", None)
+        if isinstance(r, str) and r == code:
+            return w
+        try:
+            kids = w.winfo_children()
+        except Exception:
+            kids = []
+        for c in kids:
+            hit = walk(c)
+            if hit is not None:
+                return hit
+        return None
+    return walk(app.root)
+
+
+def _wtext(w):
+    try:
+        t = w.cget("text")
+    except Exception:
+        t = None
+    if not isinstance(t, str):
+        t = (getattr(w, "kw", None) or {}).get("text") if isinstance(getattr(w, "kw", None), dict) else None
+    return str(t or "")
+
+
+def _find_text(root, token):
+    """root 底下第一個文字開頭是 token 的元件（按鈕、標籤、勾選框）。"""
+    tok = str(token or "").rstrip("…").strip()
+    if not tok or root is None:
+        return None
+    stack = [root]
+    while stack:
+        w = stack.pop(0)
+        if w is not root and _wtext(w).strip().startswith(tok):
+            return w
+        try:
+            stack.extend(w.winfo_children())
+        except Exception:
+            pass
+    return None
+
+
+def flash_box(app, widget, times=6, color=None):
+    """在元件外面畫一個會閃的框（任何元件都可以，ttk 按鈕也看得到）。回傳有沒有畫。"""
+    if widget is None:
+        return False
+    color = color or T.ACCENTS[getattr(app, "category", "1D")]["main"]
+    try:
+        top = widget.winfo_toplevel()
+        x = widget.winfo_rootx() - top.winfo_rootx()
+        y = widget.winfo_rooty() - top.winfo_rooty()
+        w, h = widget.winfo_width(), widget.winfo_height()
+    except Exception:
+        return False
+    if not isinstance(w, int) or not isinstance(h, int) or w <= 1 or h <= 1:
+        return False
+    t = max(T.px(3), 2)
+    bars = []
+    try:
+        for (bx, by, bw, bh) in ((x - t, y - t, w + 2 * t, t), (x - t, y + h, w + 2 * t, t),
+                                 (x - t, y, t, h), (x + w, y, t, h)):
+            f = tk.Frame(top, bg=color, width=bw, height=bh)
+            f.place(x=bx, y=by)
+            f.lift()
+            bars.append(f)
+    except Exception:
+        return False
+    app._flash_bars = bars                                # 測試用
+
+    for f, (bx, by, bw, bh) in zip(bars, ((x - t, y - t, w + 2 * t, t), (x - t, y + h, w + 2 * t, t),
+                                          (x - t, y, t, h), (x + w, y, t, h))):
+        f._xy = (bx, by)
+
+    def show(k):
+        try:
+            for f in bars:
+                if k % 2 == 0:
+                    f.place(x=f._xy[0], y=f._xy[1])
+                    f.lift()
+                else:
+                    f.place_forget()
+            if k < times:
+                top.after(280, lambda: show(k + 1))
+            else:
+                for f in bars:
+                    f.destroy()
+        except Exception:
+            pass
+    show(0)
+    return True
+
+
+def point_region(app, code):
+    """功能地圖「👁 指給我看」：那一區閃一下框線。鍵盤 → 狀態列說一聲。"""
+    from .. import helptext as H
+    w = region_widget(app, code)
+    name = H.REGION_NAMES.get(code, code)
+    if w is None:
+        app.status(f"「{name}」：用鍵盤（沒有固定的位置）", "info")
+        return False
+    ok = flash_box(app, w)
+    app.status(f"👁 {name}（閃框線的那一塊）", "info")
+    return ok
+
+
+def point_action(app, where):
+    """Shift+Enter「只帶我去」：找到那個按鈕閃一下（在選單、設定視窗裡的：閃打開它的按鈕），不執行。"""
+    from .. import helptext as H
+    code, _d = H.split_where(where)
+    box = region_widget(app, code)
+    target = None
+    if code not in ("tools", "settings", "listmenu", "keys", "figure"):
+        target = _find_text(box, H.where_token(where))
+    w = target if target is not None else box
+    app.status(f"👉 在：{H.where_text(where)}", "info")
+    if w is None:
+        return False
+    return flash_box(app, w)
 
 
 def action_map(app):
@@ -295,7 +497,12 @@ def action_map(app):
             "panels": app.show_all_panels, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
             "pins": app.open_pins, "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
-            "map": lambda: HelpCenter(app, ("map", None))}
+            "map": lambda: HelpCenter(app, ("map", None)),
+            "whatis": lambda: WhatIs(app),
+            "run_menu": lambda: app._color_menu_at(app.tree),
+            "set_theme": lambda: app.open_settings(tab="外觀"), "set_colors": lambda: app.open_settings(tab="數據顏色"),
+            "set_data": lambda: app.open_settings(tab="資料與輸出"), "set_launch": lambda: app.open_settings(tab="啟動與安裝"),
+            "set_update": lambda: app.open_settings(tab="更新")}
 
 
 def _param_entries(app, out):
@@ -313,8 +520,9 @@ def _param_entries(app, out):
         names = "、".join(f"「{w}」" for w in where[:3]) + ("等" if len(where) > 3 else "")
         sec = ent.get("sec") or ""
         loc = f"參數區 ›「{sec}」那一區" if sec else "參數區"
-        out.append((f"　· {label}", f"參數，在 {names}的{loc}：{ent['tip']}", f"{label} {ent['tip']} {sec}",
-                    lambda n=where[0], k=ent["key"]: reveal_param(app, n, k)))
+        fn = (lambda n=where[0], k=ent["key"]: reveal_param(app, n, k))
+        out.append((f"　· {label}", f"參數，在 {names}的{loc}：{ent['tip']}", f"{label} {ent['tip']} {sec}", fn,
+                    f"param:{label}", fn))
     return out
 
 
@@ -377,12 +585,14 @@ class CommandPalette:
         self.desc = tk.Label(self.win, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", anchor="w",
                              wraplength=w - T.px(30))
         self.desc.pack(fill="x", padx=12, pady=(0, 4))
-        tk.Label(self.win, text="↑ ↓ 選擇　Enter 前往　Esc 關閉", bg=T.CARD, fg=T.FAINT,
+        tk.Label(self.win, text="↑ ↓ 選擇　Enter 直接做　Shift+Enter 只帶我去（閃一下在哪裡）　Esc 關閉", bg=T.CARD, fg=T.FAINT,
                  font=T.font(8)).pack(anchor="e", padx=12, pady=(0, 8))
         self.var.trace_add("write", lambda *a: self.refresh())
         self.entry.bind("<Down>", lambda e: self.move(1))
         self.entry.bind("<Up>", lambda e: self.move(-1))
         self.entry.bind("<Return>", lambda e: self.run())
+        self.entry.bind("<Shift-Return>", lambda e: (self.run(point=True), "break")[1])
+        self.lb.bind("<Shift-Return>", lambda e: (self.run(point=True), "break")[1])
         self.lb.bind("<Double-Button-1>", lambda e: self.run())
         self.lb.bind("<<ListboxSelect>>", lambda e: self.describe())
         self.win.bind("<Escape>", lambda e: self.win.destroy())
@@ -395,19 +605,38 @@ class CommandPalette:
         self.entry.focus_set()
 
     def refresh(self):
+        """v2.67.0：沒打字 → ⭐ 最常用、🕘 最近用過、跟目前功能有關的「怎麼做」、其他功能；打字 → 同義字、打錯一個字也找得到、
+        用過的排前面；找不到 → 最接近的 3 個 ＋「🗺 看功能地圖」（找不到的字記下來）。"""
         q = self.var.get().strip()
         rel = getattr(self, "related", {})
-        scored = [(_score(q, it[2]) * (1.0 if it[0].startswith("　·") else 1.6)   # 功能、流程排在參數前面
-                   * ((1.25 if q else 100 + rel[it[0]]) if it[0] in rel else 1.0), k, it)
-                  for k, it in enumerate(self.items)]
-        if not q:                                       # 沒打字：先列功能和流程範本（不列參數）
-            scored = [s for s in scored if not s[2][0].startswith("　·")]
-        scored = [s for s in scored if s[0] > 0]
-        scored.sort(key=lambda s: (-s[0], s[1]))
-        self.shown = [s[2] for s in scored[:60]]
+        self.labels, self.nearest = {}, False
+        if not q:
+            first, seen = [], set()
+            for tag, lst in (("⭐ ", top_used(self.app, self.items, 6)), ("🕘 ", recent_used(self.app, self.items, 4))):
+                for e in lst:
+                    if id(e) not in seen:
+                        seen.add(id(e))
+                        first.append(e)
+                        self.labels[id(e)] = tag + e[0].strip()
+            rest = [it for it in self.items if not it[0].startswith("　·") and id(it) not in seen]
+            rest.sort(key=lambda it: -(100 + rel[it[0]]) if it[0] in rel else 0)
+            self.shown = (first + rest)[:60]
+        else:
+            self.shown = _rank(self.app, self.items, q, lambda e: (e[0], "", e[2]),
+                               boost=lambda e: 1.0 if e[0].startswith("　·") else (2.0 if e[0] in rel else 1.6))
+            if not self.shown:                          # 找不到：最接近的 3 個 + 功能地圖
+                from .. import helptext as H
+                from ..core import findhelp as FH
+                _miss(self.app, q)
+                near = FH.nearest(self.items, q, lambda e: (e[0], "", e[2]), synonyms=H.SYNONYMS, k=3)
+                mp = next((e for e in self.items if e[4] == "action:map"), None)
+                self.shown = near + ([mp] if mp is not None and mp not in near else [])
+                self.nearest = True
+                for e in near:
+                    self.labels[id(e)] = "≈ " + e[0].strip()
         self.lb.delete(0, "end")
-        for title, *_ in self.shown:
-            self.lb.insert("end", title)
+        for it in self.shown:
+            self.lb.insert("end", self.labels.get(id(it), it[0]))
         if self.shown:
             self.lb.selection_set(0)
         self.describe()
@@ -425,19 +654,29 @@ class CommandPalette:
 
     def describe(self):
         sel = self.lb.curselection()
-        self.desc.configure(text=self.shown[sel[0]][1] if sel and self.shown else
-                            ("找不到；換個說法試試，例如「微分」「色圖」「閘極」" if self.var.get().strip() else ""))
+        if sel and self.shown:
+            e = self.shown[sel[0]]
+            usage = getattr(self.app, "usage", None)
+            n = usage.count(e[4]) if usage is not None and len(e) > 4 and e[4] else 0
+            head = f"找不到「{self.var.get().strip()}」；最接近的是這幾個（或看功能地圖）\n" if self.nearest else ""
+            self.desc.configure(text=head + e[1] + (f"\n（用過 {n} 次）" if n else ""))
+        else:
+            self.desc.configure(text="找不到；換個說法試試，例如「微分」「色圖」「閘極」" if self.var.get().strip() else "")
 
-    def run(self):
+    def run(self, point=False):
+        """Enter：直接做；Shift+Enter：只帶我去（切過去、閃一下那個按鈕，不執行）。"""
         sel = self.lb.curselection()
         if not sel or not self.shown:
             return
-        action = self.shown[sel[0]][3]
+        e = self.shown[sel[0]]
+        action = e[5] if point and len(e) > 5 and e[5] is not None else e[3]
         self.win.destroy()
+        if not point and len(e) > 4:
+            use(self.app, e[4])
         try:
             action()
-        except Exception as e:
-            self.app.status(f"沒辦法執行：{e}", "warn")
+        except Exception as ex:
+            self.app.status(f"沒辦法執行：{ex}", "warn")
 
 
 # ---------------------------------------------------------------------------
@@ -449,6 +688,7 @@ def help_menu(app, widget):
     m.add_command(label="📖 說明中心：所有功能、參數、流程（F1）", command=lambda: HelpCenter(app))
     m.add_command(label="🔍 我想要…（Ctrl+K 搜尋功能與設定）", command=lambda: CommandPalette(app))
     m.add_command(label="🗺 功能地圖：每一區有什麼（按鈕、選單、參數在哪裡）", command=lambda: HelpCenter(app, ("map", None)))
+    m.add_command(label="❓ 這是什麼？點畫面上任何地方（Shift+F1）", command=lambda: WhatIs(app))
     m.add_command(label="❔ 怎麼做：手動調 B₀、holder、切線、色階…（一步一步）", command=lambda: app.show_howto(None))
     m.add_separator()
     for name in H.FLOWS:
@@ -502,6 +742,242 @@ INTRO = [
         "多條曲線的功能（3D 瀑布圖、疊圖）把「最多畫幾條」調小",
         "說明頁、示意圖都是用到才畫，不會拖慢開啟速度"]),
 ]
+
+
+# ---------------------------------------------------------------------------
+# 功能清單匯出（含用了幾次）、一頁速查表 PDF
+# ---------------------------------------------------------------------------
+def map_rows(app):
+    """[(區域, 種類, 名稱, 用了幾次, 最後一次, 說明)]：功能地圖的每一項，照主視窗的順序。"""
+    import time as _t
+    from .. import helptext as H
+    usage = getattr(app, "usage", None)
+
+    def n_last(key):
+        if usage is None:
+            return 0, ""
+        t = usage.last(key)
+        return usage.count(key), (_t.strftime("%Y-%m-%d %H:%M", _t.localtime(t)) if t else "")
+    by_region = {}
+    for title, desc, _kw, code, where in H.ACTIONS:
+        c, detail = H.split_where(where)
+        by_region.setdefault(c, []).append((title, code, detail, desc))
+    rows = []
+    for code, rname in H.REGIONS:
+        if code == "left":
+            for cat, lst in app.analyses.items():
+                for a in lst:
+                    n, last = n_last(f"feature:{a.name}")
+                    rows.append((f"{rname} › {cat} ·{a.group}", "分析功能", a.name, n, last, (a.help or "").split("。")[0]))
+        elif code == H.PARAM_REGION:
+            seen = set()
+            for lst in app.analyses.values():
+                for a in lst:
+                    for prm in a.params:
+                        if prm.label in seen:
+                            continue
+                        seen.add(prm.label)
+                        n, last = n_last(f"param:{prm.label}")
+                        rows.append((H.param_where(a, prm), "參數", prm.label, n, last,
+                                     prm.tip or H.tip(a.name, prm.key)))
+        for title, acode, detail, desc in by_region.get(code, []):
+            n, last = n_last(f"action:{acode}")
+            rows.append((H.where_text(f"{code}: {detail}"), "按鈕 / 選單", title, n, last, desc))
+    return rows
+
+
+def export_map_csv(app, path=None, ask=False):
+    """功能清單（含用了幾次）存成 CSV（utf-8-sig：Excel 直接開不會亂碼）。回傳路徑；取消 → None。"""
+    import csv
+    if path is None:
+        if not ask:
+            return None
+        from tkinter import filedialog
+        path = filedialog.asksaveasfilename(parent=app.root, title="匯出功能清單", defaultextension=".csv",
+                                            initialfile="LowTempAnalysis 功能清單.csv", filetypes=[("CSV", "*.csv")])
+        if not path:
+            return None
+    rows = map_rows(app)
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["在哪裡", "種類", "名稱", "用了幾次", "最後一次", "做什麼"])
+        w.writerows(rows)
+    app.status(f"⇩ 功能清單存好了：{os.path.basename(path)}（{len(rows)} 項）", "ok")
+    return path
+
+
+def export_map_pdf(app, path=None, ask=False):
+    """功能地圖存成一頁 A4 橫的 PDF 速查表：每一區一個框（區名、裡面的按鈕 / 選單；分析功能照分組；參數只寫怎麼找）。"""
+    from matplotlib.figure import Figure
+    from matplotlib.patches import FancyBboxPatch
+    from .. import helptext as H
+    if path is None:
+        if not ask:
+            return None
+        from tkinter import filedialog
+        path = filedialog.asksaveasfilename(parent=app.root, title="存成速查表", defaultextension=".pdf",
+                                            initialfile="LowTempAnalysis 功能地圖.pdf", filetypes=[("PDF", "*.pdf")])
+        if not path:
+            return None
+    by_region = {}
+    for title, _desc, _kw, _code, where in H.ACTIONS:
+        c, detail = H.split_where(where)
+        by_region.setdefault(c, []).append(f"{title}　→ {detail}")
+    blocks = []
+    for code, rname in H.REGIONS:
+        if code == "left":
+            lines = []
+            for cat, lst in app.analyses.items():
+                groups = {}
+                for a in lst:
+                    groups.setdefault(a.group, []).append(a.name.split("（")[0])
+                lines += [f"{cat}·{g}：" + "、".join(v) for g, v in groups.items()]
+            blocks.append((rname, lines))
+        elif code == H.PARAM_REGION:
+            blocks.append((rname, ["選了哪個功能就是它的參數，照小標題分區；F1 或 Ctrl+K 搜參數名稱會帶過去"]
+                           + by_region.get(code, [])))
+        elif by_region.get(code):
+            blocks.append((rname, by_region[code]))
+    fig = Figure(figsize=(11.69, 8.27))
+    fig.text(0.02, 0.975, "LowTempAnalysis 功能地圖（F1 → 🗺 功能地圖；Ctrl+K 搜尋；Shift+F1 這是什麼？）",
+             fontsize=11, weight="bold", va="top")
+    cols = 3
+    col_lines = [[] for _ in range(cols)]
+    for name, lines in blocks:                       # 照順序填到最短的那一欄
+        k = min(range(cols), key=lambda c: sum(len(b[1]) + 2 for b in col_lines[c]))
+        col_lines[k].append((name, lines))
+    total = max(sum(len(b[1]) + 2 for b in c) for c in col_lines) or 1
+    fs = max(4.0, min(7.0, 0.92 * 8.27 * 72 / (total * 1.45)))
+    step = fs * 1.45 / (8.27 * 72)
+    for c, col in enumerate(col_lines):
+        x0 = 0.02 + c * (0.96 / cols)
+        y = 0.94
+        for name, lines in col:
+            h = (len(lines) + 1.3) * step
+            fig.patches.append(FancyBboxPatch((x0, y - h), 0.96 / cols - 0.01, h, boxstyle="round,pad=0.004",
+                                              transform=fig.transFigure, fill=False, lw=0.6, ec="#6b7280"))
+            fig.text(x0 + 0.004, y - 0.6 * step, name, fontsize=fs + 0.5, weight="bold", va="center")
+            for k, ln in enumerate(lines):
+                t = ln if len(ln) <= 46 else ln[:45] + "…"
+                fig.text(x0 + 0.008, y - (k + 1.6) * step, t, fontsize=fs, va="center")
+            y -= h + step
+    fig.savefig(path)
+    app.status(f"⇩ 速查表存好了：{os.path.basename(path)}", "ok")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# ❓ 這是什麼？（Shift+F1）：點畫面上任何地方 → 那一區叫什麼、點到的東西做什麼、這一區還有什麼
+# ---------------------------------------------------------------------------
+class WhatIs:
+    TAG = "LtaWhatIs"
+
+    def __init__(self, app):
+        self.app = app
+        self.win = None
+        self.tagged = []
+        old = getattr(app, "_whatis", None)
+        if old is not None:
+            old.stop()
+        app._whatis = self
+        root = app.root
+        root.bind_class(self.TAG, "<Button-1>", self._click)
+        root.bind_class(self.TAG, "<Button-3>", lambda e: (self.stop(), "break")[1])
+
+        def tag(w):
+            try:
+                tags = w.bindtags()
+                if self.TAG not in tags:
+                    w.bindtags((self.TAG,) + tuple(tags))
+                    self.tagged.append(w)
+                for c in w.winfo_children():
+                    if not isinstance(c, tk.Toplevel):
+                        tag(c)
+            except Exception:
+                pass
+        tag(root)
+        self._esc = root.bind("<Escape>", lambda e: self.stop(), add="+")
+        try:
+            root.configure(cursor="question_arrow")
+        except Exception:
+            pass
+        app.status("❓ 這是什麼？點畫面上任何地方（按鈕不會被按到）；Esc 或右鍵取消", "info")
+
+    def stop(self):
+        for w in self.tagged:
+            try:
+                w.bindtags(tuple(t for t in w.bindtags() if t != self.TAG))
+            except Exception:
+                pass
+        self.tagged = []
+        try:
+            self.app.root.configure(cursor="")
+        except Exception:
+            pass
+        if getattr(self.app, "_whatis", None) is self:
+            self.app._whatis = None
+
+    def describe(self, w):
+        """點到的元件 → (區域名稱, 點到的字, 它的說明, 這一區的其他功能)。"""
+        from .. import helptext as H
+        code = H.region_of(w)
+        text = _wtext(w).strip()
+        tip = ""
+        tt = getattr(w, "_lta_tip", None)
+        if tt is not None:
+            try:
+                tip = tt.text() if callable(tt.text) else str(tt.text or "")
+            except Exception:
+                tip = ""
+        others = []
+        for title, desc, _kw, acode, where in H.ACTIONS:
+            c, detail = H.split_where(where)
+            if c == code:
+                others.append(title)
+                if not tip and text and H.where_token(where) and text.startswith(H.where_token(where).rstrip("…")):
+                    tip = desc
+        return code, H.REGION_NAMES.get(code, "（沒有分區的地方）"), text, tip, others
+
+    def _click(self, event):
+        self.stop()
+        self.show(event.widget, event.x_root, event.y_root)
+        return "break"
+
+    def show(self, w, x=0, y=0):
+        code, rname, text, tip, others = self.describe(w)
+        use(self.app, "action:whatis")
+        win = self.win = tk.Toplevel(self.app.root)
+        win.title("❓ 這是什麼？")
+        win.configure(bg=T.CARD, padx=12, pady=10)
+        try:
+            win.transient(self.app.root)
+            win.geometry(f"+{max(int(x) - 40, 0)}+{max(int(y) + 16, 0)}")
+        except Exception:
+            pass
+        acc = T.ACCENTS[getattr(self.app, "category", "1D")]
+        wl = T.px(420)
+
+        def lab(t, fg=None, font=None, pady=(0, 2)):
+            x_ = tk.Label(win, text=t, bg=T.CARD, fg=fg or T.TEXT, font=font or T.font(10), anchor="w",
+                          justify="left", wraplength=wl)
+            x_.pack(fill="x", pady=pady)
+            return x_
+        lab(f"在：{rname}", fg=acc["text"], font=T.font(11, "bold"))
+        if text:
+            lab(f"點到的是「{text[:60]}」", font=T.font(10, "bold"), pady=(6, 0))
+        lab(tip or "（這個沒有另外的說明；滑鼠停在按鈕上 0.6 秒也會跳說明）", fg=T.MUTED)
+        if others:
+            lab("這一區還有：" + "、".join(others[:12]) + ("…" if len(others) > 12 else ""), fg=T.MUTED, pady=(6, 0))
+        bf = tk.Frame(win, bg=T.CARD)
+        bf.pack(fill="x", pady=(8, 0))
+        ttk.Button(bf, text="🗺 在功能地圖看", style="Small.TButton",
+                   command=lambda: (win.destroy(), HelpCenter(self.app, ("map", None)))).pack(side="left")
+        ttk.Button(bf, text="再點一個", style="Small.TButton",
+                   command=lambda: (win.destroy(), WhatIs(self.app))).pack(side="left", padx=(6, 0))
+        ttk.Button(bf, text="關閉", style="Small.TButton", command=win.destroy).pack(side="right")
+        win.bind("<Escape>", lambda e: win.destroy())
+        self.last = (code, rname, text, tip, others)        # 測試用
+        return win
 
 
 class HelpCenter:
@@ -585,6 +1061,25 @@ class HelpCenter:
                 h = H.HOWTO[name]
                 out.append((f"★ {name}", ("howto", name), " ".join([name, h["why"], h.get("keywords", "")])))
         self.related = rel
+        usage = getattr(app, "usage", None)             # v2.67.0：你最常用的（這台電腦記的次數）
+        if usage is not None:
+            tops = []
+            names = {a.name: a for lst in app.analyses.values() for a in lst}
+            acts = {a[3]: k for k, a in enumerate(H.ACTIONS)}
+            for key in usage.top(40):
+                kind, _sep, arg = key.partition(":")
+                if kind == "feature" and arg in names:
+                    a = names[arg]
+                    tops.append((f"⭐ {a.icon} {a.title(app.probe)}", ("feature", arg), a.name))
+                elif kind == "howto" and arg in H.HOWTO:
+                    tops.append((f"⭐ ❔ {arg}", ("howto", arg), arg))
+                elif kind == "action" and arg in acts:
+                    tops.append((f"⭐ ⚙ {H.ACTIONS[acts[arg]][0]}", ("action", acts[arg]), arg))
+                if len(tops) >= 6:
+                    break
+            if tops:
+                out.append(("— ⭐ 你最常用的（這台電腦記的次數）—", None, ""))
+                out += tops
         out.append(("— ❔ 怎麼做（常見操作一步一步）—", None, ""))
         for name, h in H.HOWTO.items():
             out.append((f"❔ {name}", ("howto", name), " ".join([name, h["why"], " ".join(h["steps"]),
@@ -631,13 +1126,43 @@ class HelpCenter:
         except Exception:
             return None
 
+    @staticmethod
+    def _key_of(target):
+        """說明中心的一項 → 記次數的 key（和 Ctrl+K 同一種）。"""
+        if not target:
+            return None
+        kind, arg = target
+        if kind == "feature":
+            return f"feature:{arg}"
+        if kind in ("howto", "flow"):
+            return f"{kind}:{arg}"
+        if kind == "action":
+            from .. import helptext as H
+            return f"action:{H.ACTIONS[arg][3]}"
+        return None
+
     def _fill(self):
+        """v2.67.0：打字 → 同義字、打錯一個字也找得到、用過的排前面；找不到 → 最接近的 3 個 ＋ 功能地圖。"""
         q = self.q.get().strip()
         self.lb.delete(0, "end")
         self.shown = []
-        for title, target, text in self.entries:
-            if q and (target is None or not _score(q, title + " " + text)):
-                continue
+        self.nearest = False
+        if not q:
+            rows = [(t, g) for t, g, _x in self.entries]
+        else:
+            items = [(t, g, x, None, self._key_of(g)) for t, g, x in self.entries if g is not None]
+            hits = _rank(self.app, items, q, lambda e: (e[0], "", e[2]))
+            if not hits:
+                from .. import helptext as H
+                from ..core import findhelp as FH
+                _miss(self.app, q)
+                near = FH.nearest(items, q, lambda e: (e[0], "", e[2]), synonyms=H.SYNONYMS, k=3)
+                rows = [(f"— 找不到「{q}」，最接近的 —", None)] + [("≈ " + e[0], e[1]) for e in near] + \
+                    [("🗺 功能地圖：每一區有什麼", ("map", None))]
+                self.nearest = True
+            else:
+                rows = [(e[0], e[1]) for e in hits]
+        for title, target in rows:
             self.lb.insert("end", title)
             if target is None:
                 self.lb.itemconfigure("end", fg=T.FAINT)
@@ -781,12 +1306,29 @@ class HelpCenter:
             self._labels.append(d)
         return lk
 
+    def _region_head(self, code, name):
+        """一區的標題 ＋「👁 指給我看」（主視窗那一區閃一下框線）。"""
+        row = tk.Frame(self._pf, bg=T.CARD)
+        row.pack(anchor="w", fill="x", pady=(12, 3))
+        h = tk.Label(row, text=name, bg=T.CARD, fg=self.acc["text"], font=T.font(11, "bold"), anchor="w",
+                     justify="left", wraplength=T.px(460))
+        h.pack(side="left")
+        self._labels.append(h)
+        if code != "keys":
+            eye = tk.Label(row, text="👁 指給我看", bg=T.CARD, fg=T.MUTED, cursor="hand2", font=T.font(9, "underline"))
+            eye.pack(side="left", padx=(8, 0))
+            eye.bind("<Button-1>", lambda e, c=code: point_region(self.app, c))
+            self.eyes = getattr(self, "eyes", {})
+            self.eyes[code] = eye
+        return h
+
     def _run_action(self, k):
         from .. import helptext as H
         code = H.ACTIONS[k][3]
         fn = action_map(self.app).get(code)
         if fn is None:
             return False
+        use(self.app, f"action:{code}")
         try:
             fn()
         except Exception as e:
@@ -800,7 +1342,23 @@ class HelpCenter:
         app = self.app
         self._lab("🗺 功能地圖：每一區有什麼", fg=self.acc["text"], font=T.font(15, "bold"), pady=(0, 4))
         self._lab("照主視窗由上往下、由左往右排。藍字點了帶你過去（參數會打開收起來的那一區、閃一下）；"
-                  "左邊的搜尋也找得到每個按鈕、參數，說明頁會寫它在哪一區。", fg=T.MUTED)
+                  "每一區標題旁的「👁」閃一下那一區在主視窗的哪裡。左邊的搜尋也找得到每個按鈕、參數，說明頁會寫它在哪一區。",
+                  fg=T.MUTED)
+        bar = tk.Frame(self._pf, bg=T.CARD)
+        bar.pack(anchor="w", pady=(4, 2))
+        b1 = ttk.Button(bar, text="⇩ 匯出功能清單（含用了幾次，CSV）", style="Small.TButton",
+                        command=lambda: export_map_csv(app, ask=True))
+        b1.pack(side="left")
+        b2 = ttk.Button(bar, text="⇩ 存成一頁速查表（PDF）", style="Small.TButton",
+                        command=lambda: export_map_pdf(app, ask=True))
+        b2.pack(side="left", padx=(6, 0))
+        try:
+            from .widgets import Tooltip
+            Tooltip(b1, "每一區的按鈕、選單、分析功能、參數，和這台電腦記的用了幾次、最後一次；"
+                        "要決定哪些放常用、哪些收進進階、哪些可以合併時看這個")
+            Tooltip(b2, "功能地圖存成一頁 A4（橫）的 PDF：每一區一個框，可以印出來貼在量測電腦旁邊")
+        except Exception:
+            pass
         by_region = {}
         for k, act in enumerate(H.ACTIONS):
             code, detail = H.split_where(act[4])
@@ -808,7 +1366,7 @@ class HelpCenter:
         self.map_regions = []                              # 測試用：畫出來的區
         for code, rname in H.REGIONS:
             if code == "left":
-                self._head(rname)
+                self._region_head(code, rname)
                 self.map_regions.append(code)
                 for cat, lst in app.analyses.items():
                     group = None
@@ -819,7 +1377,7 @@ class HelpCenter:
                         self._go_link(f"{a.icon} {a.title(app.probe)}",
                                       lambda n=a.name: (goto_feature(app, n), self.win.lift()))
             elif code == H.PARAM_REGION:
-                self._head(rname)
+                self._region_head(code, rname)
                 self.map_regions.append(code)
                 cur = self._context_analysis()
                 if cur is not None and cur.params:
@@ -837,7 +1395,7 @@ class HelpCenter:
                 for k, title, detail in by_region.get(code, []):
                     self._go_link(f"⚙ {title}", lambda k=k: self._run_action(k), detail)
             elif by_region.get(code):
-                self._head(rname)
+                self._region_head(code, rname)
                 self.map_regions.append(code)
                 for k, title, detail in by_region[code]:
                     self._go_link(f"⚙ {title}", lambda k=k: self._run_action(k), detail)

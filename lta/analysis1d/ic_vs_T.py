@@ -416,7 +416,7 @@ def _compute_hook(items, p, progress):
     return dict(d=d, fitter=fit_all(d, p, progress))
 
 
-@analysis("1D", "Ic vs T 擬合（power law / AB / SNS）", group="進階", icon="↘", order=114,
+@analysis("1D", "Ic vs T 擬合（power law / AB / SNS）", group="超導 × 溫度", icon="↘", order=106,
           modes=("current_bias",), store=LIN.STORE, params=PARAMS, compute=_compute_hook, prefetch=_prefetch,
           help="轉折位置來自「轉折點追蹤」或「IV 二次微分」（同一組設定，含手動修改的紅點）。Ic = 正側 − 負側。")
 def ic_vs_T(fig, items, p):
