@@ -13,7 +13,7 @@
 （目前沒有）
 
 
-## v2.65.0（2026-12-16）— 干涉圖案：點一下排除、實心 / 空心、谷底包絡、FFT 週期、照閘極排｜狀態：已推 pending
+## v2.65.0（2026-12-16）— 干涉圖案：點一下 / 框選排除、實心 / 空心、谷底 / Fraunhofer 包絡、FFT 週期和頻譜、照閘極排、每一筆另外設｜狀態：已推 pending
 
 使用者 20:18 貼回 v2.64.0 的「可改進」5 點。
 - `ic_edges.py`：`_one_side` 回傳多一個「邊界不明顯」（看不到亮線改用升到中間、(R_n − R_s) < 2 × min_step、跟丟後重新接上）→ `trace_edges` 的 `wp` / `wn`；
@@ -30,6 +30,19 @@
 - 測試：`check_ic_edges` 加實心 / 空心、排除、谷底包絡、FFT（0.12 mT ± 6%）、閘極排序、ΔB 面板、批次 fft；
   GUI 新段「干涉圖案：點一下排除描錯的點」（PickTool 送點擊 → edge_exclude、文字和 CSV 有「你排除的」、清掉；最後回到原本的功能，
   不然後面「同一類的參數放一起」那段會拿到描邊頁的參數）。
+
+**第二批（使用者 22:05，v2.65.0 還沒收 → 併進同一版）**：貼回「可改進」5 點。
+- `interact.PickTool`：spec 的 `box=True` → 拖曳（> 8 px）畫框（`on_motion` 畫淡藍 Rectangle），放開 `toggle_box`：框裡還有沒排除的 → 全部排除，
+  全部都排除了 → 全部放回。只有描邊頁開（其他頁的 pick 行為不變）。
+- 每一筆另外設：`edge_per_run`（shared 文字參數「61: smooth=5, min_step=0.25; 63: method=half」，中英名字都認）、`parse_per_run`、
+  `format_per_run`、`run_params`；`extract` 先套這一筆的（結果多 `own`）→ 描邊頁、疊圖都照；描邊頁按鈕「✎ 只有 run N 另外設描邊…」
+  （`edit_run_override` → 新的 `app.ask_fields(title, fields, on_ok)` 小視窗，不擋主視窗；和共用的一樣的不記）、「↺ 用回共用的」
+  （`set_run_override`）。疊圖的文字列出哪幾筆用自己的。批次 `per_run`（文字或 TOML 表）。
+- 包絡 `ENV_METHODS[2]` Fraunhofer 理論曲線：`_common.fraunhofer_fit` 的 func 當包絡，說明寫 ΔB、B₀、R²、RMS(Ic − 理論)/Ic₀。批次 `env = "fraunhofer"`。
+- 頻譜：描邊頁 `RIGHTS[3]`（每邊一條、最大 = 1、峰的位置虛線）；疊圖 `fft_view`（`FFT_VIEWS`：線 / 2D 色塊 imshow + 格子寫 ΔB + 色條 /
+  頻譜往上平移）。2D 色塊要每筆都有 V_BG、V_TG，不然改畫線圖。
+- 測試：`check_ic_edges` 加每一筆另外設（解析、往返、run_params、按鈕、假 app 的 ask_fields）、Fraunhofer 包絡、頻譜、2D 色塊、批次 per_run / fraunhofer；
+  GUI 的排除那段加框選（排除 → 放回；重畫後座標軸換新的要重新拿）和「✎ 只有這一筆另外設」小視窗。
 
 
 ## v2.64.0（2026-12-16）— 干涉圖案（Ic 邊界）一組、描法改善、滾輪不換選項｜狀態：已發佈（main「v2.64.0 簽章」）

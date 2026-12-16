@@ -104,10 +104,14 @@ class PickTool:
         self.key = spec.get("key", "exclude")
         self.points = list(spec.get("points") or [])
         self.label = spec.get("label", "點")
+        self.box = bool(spec.get("box"))          # 拖曳框選一段點：一次排除 / 放回（使用者 2026-12-16）
         self.press = None
+        self._rect = None
         c = app.canvas
         self.cids = [c.mpl_connect("button_press_event", self.on_press),
                      c.mpl_connect("button_release_event", self.on_release)]
+        if self.box:
+            self.cids.append(c.mpl_connect("motion_notify_event", self.on_motion))
 
     def disconnect(self):
         for cid in self.cids:
@@ -137,13 +141,61 @@ class PickTool:
             return
         if SpanTool._shift(event) or getattr(event, "dblclick", False):
             return
-        self.press = (event.x, event.y, self._near(event))
+        self.press = (event.x, event.y, self._near(event), event.inaxes)
+
+    def _in_box(self, ax, x0, y0, x1, y1):
+        """框（像素座標）裡面的點。"""
+        lo_x, hi_x, lo_y, hi_y = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+        out = []
+        for pt in self.points:
+            if (pt[3] if len(pt) > 3 else self.ax) is not ax:
+                continue
+            try:
+                px, py = ax.transData.transform((pt[0], pt[1]))
+            except Exception:
+                continue
+            if lo_x <= px <= hi_x and lo_y <= py <= hi_y:
+                out.append(str(pt[2]))
+        return out
+
+    def on_motion(self, event):
+        if self.press is None or not self.box or len(self.press) < 4:
+            return
+        x, y, _hit, ax = self.press
+        if abs(event.x - x) < 6 and abs(event.y - y) < 6:
+            return
+        try:
+            inv = ax.transData.inverted()
+            (dx0, dy0), (dx1, dy1) = inv.transform((x, y)), inv.transform((event.x, event.y))
+            if self._rect is None:
+                from matplotlib.patches import Rectangle
+                self._rect = Rectangle((dx0, dy0), dx1 - dx0, dy1 - dy0, fill=True, fc="#38bdf8", alpha=0.15,
+                                       ec="#0284c7", lw=1, ls="--", gid="nohover")
+                ax.add_patch(self._rect)
+            else:
+                self._rect.set_bounds(dx0, dy0, dx1 - dx0, dy1 - dy0)
+            self.app.canvas.draw_idle()
+        except Exception:
+            pass
+
+    def _drop_rect(self):
+        if self._rect is not None:
+            try:
+                self._rect.remove()
+            except Exception:
+                pass
+            self._rect = None
 
     def on_release(self, event):
         if self.press is None:
             return
-        x, y, hit = self.press
+        x, y, hit = self.press[:3]
+        ax = self.press[3] if len(self.press) > 3 else None
         self.press = None
+        self._drop_rect()
+        if self.box and ax is not None and (abs(event.x - x) > 8 or abs(event.y - y) > 8):
+            self.toggle_box(ax, x, y, event.x, event.y)
+            return
         if hit is None or abs(event.x - x) > 5 or abs(event.y - y) > 5:
             return
         pid = str(hit[2])
@@ -155,6 +207,24 @@ class PickTool:
             cur.append(pid)
             what = "排除"
         self.app.set_params({self.key: ", ".join(cur)}, f"{what}{self.label} {pid}（再點一下{'排除' if what == '放回' else '放回'}；Ctrl+Z 復原）")
+
+
+    def toggle_box(self, ax, x0, y0, x1, y1):
+        """框裡的點：還有沒排除的 → 全部排除；全部都已經排除 → 全部放回。回傳 (做了什麼, 幾個)。"""
+        ids = self._in_box(ax, x0, y0, x1, y1)
+        if not ids:
+            self.app.status("框裡沒有可以排除的" + self.label, "info")
+            return None, 0
+        cur = [t.strip() for t in str(self.app.current_param(self.key) or "").split(",") if t.strip()]
+        if all(i in cur for i in ids):
+            cur = [t for t in cur if t not in ids]
+            what = "放回"
+        else:
+            cur += [i for i in ids if i not in cur]
+            what = "排除"
+        self.app.set_params({self.key: ", ".join(cur)},
+                            f"框選{what} {len(ids)} 個{self.label}（同一個框再拖一次{'排除' if what == '放回' else '放回'}；Ctrl+Z 復原）")
+        return what, len(ids)
 
 
 def parse_ids(text):

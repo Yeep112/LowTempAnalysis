@@ -25,9 +25,18 @@ OVERLAY_NAME = "多筆 Ic(B) 疊圖（干涉圖案比較）"
 EDGE_SECTION = "描邊（Ic 邊界怎麼找）"
 SIDES = ["兩邊都要（I>0、I<0）", "只要 I>0", "只要 I<0"]
 METHODS = ["dV/dI 的峰（亮線）", "R 升到超導和正常態中間", "電壓門檻 |V − V(0)|"]
-RIGHTS = ["擷取出來的 Ic(B)（虛線 = 包絡）", "振盪：Ic − 包絡", "不要"]
+RIGHTS = ["擷取出來的 Ic(B)（虛線 = 包絡）", "振盪：Ic − 包絡", "不要", "振盪的頻譜（FFT，橫軸 1/ΔB）"]
 FLAG_TEXT = {0: "", 1: "不超導（R_n − R_s 太小）", 2: "找不到邊界", 3: "突出的點（拿掉）", 4: "你排除的"}
-ENV_METHODS = ["高斯平滑", "通過每個 lobe 谷底的連線"]
+ENV_METHODS = ["高斯平滑", "通過每個 lobe 谷底的連線", "Fraunhofer 理論曲線（|sinc| 擬合）"]
+EDGE_KEYS = ["edge_method", "edge_thr", "edge_min_step", "edge_track", "edge_despike", "edge_smooth"]
+# 每一筆另外設：文字裡的名字（中英都認）→ 參數
+OVR_NAMES = {"method": "edge_method", "方法": "edge_method", "thr": "edge_thr", "門檻": "edge_thr",
+             "min_step": "edge_min_step", "超導": "edge_min_step", "超導才描": "edge_min_step",
+             "track": "edge_track", "追": "edge_track", "despike": "edge_despike", "去尖刺": "edge_despike",
+             "smooth": "edge_smooth", "平滑": "edge_smooth"}
+OVR_SHORT = {"edge_method": "method", "edge_thr": "thr", "edge_min_step": "min_step", "edge_track": "track",
+             "edge_despike": "despike", "edge_smooth": "smooth"}
+METHOD_SHORT = {"peak": 0, "峰": 0, "half": 1, "中間": 1, "threshold": 2, "門檻": 2}
 PHI0 = 2.067833848e-15
 COL_P, COL_N = "#f59e0b", "#9ca3af"
 
@@ -55,14 +64,84 @@ def edge_params(active=None, needs=""):
         P("edge_smooth", "先沿電流平滑 V（點數，0 = 不平滑）", 0, tip="雜訊很大時試 3–5；太大會把邊界抹寬", **kw),
         P("env_method", "包絡怎麼算", ENV_METHODS[0], ENV_METHODS,
           tip="高斯平滑：沿磁場平滑，振盪在包絡上下；通過每個 lobe 谷底的連線：找每個 lobe 的谷底連起來，"
-              "振盪 = Ic − 谷底連線（都 ≥ 0），比較接近干涉本身。谷底少於兩個時自動改用高斯平滑", **kw),
+              "振盪 = Ic − 谷底連線（都 ≥ 0），比較接近干涉本身（谷底少於兩個時自動改用高斯平滑）；"
+              "Fraunhofer 理論曲線：用 Ic₀|sinc(π(B − B₀)/ΔB)| 擬合，振盪 = Ic − 理論曲線，看偏離理想 Fraunhofer 多少（文字結果寫 R²、偏離的 RMS）",
+          **kw),
         P("env_w", "包絡的寬度（磁場單位，空白 = 自動：掃描範圍的 1/8）", "",
           tip="高斯平滑：平滑的寬度，寬一點 → 包絡比較平、振盪比較明顯；谷底連線：兩個谷底至少隔這個寬度的一半（小的起伏不算谷底）",
           **kw),
+        P("edge_per_run", "每一筆另外設（run: 參數=值; …）", "",
+          tip="某一筆雜訊比較大、要用不同的描邊設定時寫在這裡，其他筆照上面共用的。例如 61: smooth=5, min_step=0.25; 63: method=half。"
+              "名字：method（peak / half / threshold）、thr（mV）、min_step、track、despike、smooth；"
+              "在「描出 Ic 邊界」按圖上方「✎ 只有這一筆另外設…」用表格填比較方便", **kw),
         P("edge_exclude", "排除的點（在色圖上點一下邊界的點就會加進來；run+列 / run−列）", "",
           tip="在「描出 Ic 邊界」的色圖上點一下描錯的點 → 排除（紅色 ×），再點一下放回；例如 58+120 = run 58 的 I>0、第 120 列。"
               "每一筆分開記，疊圖、CSV、批次（exclude）都照這裡", **kw),
     ]
+
+
+def parse_per_run(text):
+    """'61: smooth=5, min_step=0.25; 63: method=half' → {61: {"edge_smooth": 5, "edge_min_step": 0.25}, 63: {...}}。"""
+    out = {}
+    for blk in str(text or "").replace("；", ";").replace("：", ":").replace("，", ",").split(";"):
+        if ":" not in blk:
+            continue
+        head, body = blk.split(":", 1)
+        try:
+            rid = int(head.strip().lstrip("#").replace("run", "").strip())
+        except ValueError:
+            continue
+        d = {}
+        for kv in body.split(","):
+            if "=" not in kv:
+                continue
+            k, v = (t.strip() for t in kv.split("=", 1))
+            key = OVR_NAMES.get(k.lower(), OVR_NAMES.get(k)) or (k if k in EDGE_KEYS else None)
+            if not key or not v:
+                continue
+            if key == "edge_method":
+                if v.lower() in METHOD_SHORT or v in METHOD_SHORT:
+                    d[key] = METHODS[METHOD_SHORT.get(v.lower(), METHOD_SHORT.get(v))]
+                elif v in METHODS:
+                    d[key] = v
+                continue
+            try:
+                d[key] = int(float(v)) if key in ("edge_track", "edge_despike", "edge_smooth") else float(v)
+            except ValueError:
+                continue
+        if d:
+            out.setdefault(rid, {}).update(d)
+    return out
+
+
+def format_per_run(d):
+    """parse_per_run 的反向：{61: {...}} → '61: smooth=5, min_step=0.25; 63: method=half'。"""
+    names = {0: "peak", 1: "half", 2: "threshold"}
+    parts = []
+    for rid in sorted(d):
+        kv = []
+        for key in EDGE_KEYS:
+            if key not in d[rid]:
+                continue
+            v = d[rid][key]
+            if key == "edge_method":
+                txt = names[METHODS.index(v)] if v in METHODS else str(v)
+            else:
+                txt = f"{float(v):g}"
+            kv.append(f"{OVR_SHORT[key]}={txt}")
+        if kv:
+            parts.append(f"{rid}: " + ", ".join(kv))
+    return "; ".join(parts)
+
+
+def run_params(p, rid):
+    """這一筆實際用的描邊設定：共用的 + 「每一筆另外設」裡這一筆的。"""
+    ov = parse_per_run(p.get("edge_per_run", "")).get(int(rid))
+    if not ov:
+        return p
+    q = dict(p)
+    q.update(ov)
+    return q
 
 
 def parse_exclude(text):
@@ -326,6 +405,18 @@ def minima_envelope(x, y, width):
 def make_env(x, y, p, width=None):
     """照「包絡怎麼算」算包絡：(包絡, 說明)。width：顯示單位（None = env_width(p, x)）。"""
     w = env_width(p, x) if width is None else width
+    if p.get("env_method") == ENV_METHODS[2]:                         # Fraunhofer 理論曲線
+        from ._common import fraunhofer_fit
+        f = fraunhofer_fit(x, y)
+        if f is not None:
+            xx = np.asarray(x, float)
+            env = np.where(np.isfinite(xx), f["func"](np.nan_to_num(xx)), np.nan)
+            yy = np.asarray(y, float)
+            ok = np.isfinite(yy) & np.isfinite(env)
+            dev = float(np.sqrt(np.mean((yy[ok] - env[ok]) ** 2)) / f["Ic0"]) if ok.any() and f["Ic0"] > 0 else np.nan
+            return env, (f"Fraunhofer |sinc| 擬合（ΔB = {f['dB']:.4g}、B₀ = {f['B0']:.4g}、R² = {f['r2']:.3f}，"
+                         f"偏離 = RMS(Ic − 理論) / Ic₀ = {dev * 100:.1f} %）")
+        return envelope(x, y, w), f"Fraunhofer 擬合失敗，改用高斯平滑（寬 {w:.4g}）"
     if p.get("env_method") == ENV_METHODS[1]:
         env, mins = minima_envelope(x, y, w)
         if env is not None:
@@ -416,8 +507,10 @@ def env_width(p, x):
 
 
 def extract(it, p, shift=None):
-    """一筆 → dict(v=View, S=磁場（顯示單位）, p, n（SI；n 是負的）, fp, fn, note, env_w)。
-    shift：以自己的 B₀ 為原點（None = 照 p["center"]）。"""
+    """一筆 → dict(v=View, S=磁場（顯示單位）, p, n（SI；n 是負的）, fp, fn, note, env_w, own=這一筆另外設的)。
+    shift：以自己的 B₀ 為原點（None = 照 p["center"]）。描邊設定：共用的 + 「每一筆另外設」裡這一筆的。"""
+    own = parse_per_run(p.get("edge_per_run", "")).get(int(it.info.run_id), {})
+    p = run_params(p, it.info.run_id)
     v = load_view(it, bool(p.get("center")) if shift is None else bool(shift))
     m = v.m
     if m.mode != "current_bias":
@@ -428,7 +521,7 @@ def extract(it, p, shift=None):
     S = np.asarray(v.s_axis, float)
     apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""))
     return dict(v=v, S=S, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], wp=tr["wp"], wn=tr["wn"],
-                raw_p=tr["raw_p"], raw_n=tr["raw_n"], note=sweep_note(m.fast.values[0]),
+                raw_p=tr["raw_p"], raw_n=tr["raw_n"], note=sweep_note(m.fast.values[0]), own=own,
                 env_w=env_width(p, S), start=(tr.get("start_p"), tr.get("start_n")))
 
 
@@ -508,7 +601,28 @@ def ic_edges(fig, items, p):
     ax.set_title(f"run {rid}：Ic 邊界（點一下描錯的點排除 / 放回）", fontsize=10)
     ax.set_xlabel(v.s_label)
     ax.set_ylabel(v.f_label)
-    if has_right:
+    unit_s = v.s_label.rsplit('(', 1)[-1].rstrip(')') if '(' in v.s_label else ''
+    periods = {}
+    for key, (y, env) in curves.items():                              # 振盪的週期（FFT）
+        periods[key] = osc_period(x, np.abs(y) - np.abs(env))
+    if has_right and right == RIGHTS[3]:                              # 振盪的頻譜：橫軸 1/ΔB，峰的位置 = 週期
+        axr = fig.add_subplot(gs[0, 1])
+        for key, q in periods.items():
+            col, lab = (COL_P, "I>0") if key == "p" else (COL_N, "I<0")
+            if q is None:
+                continue
+            a_ = q["spec_a"] / (np.nanmax(q["spec_a"][q["spec_f"] >= 2.0 / max(np.ptp(x[np.isfinite(x)]), 1e-30)]) or 1.0)
+            axr.plot(q["spec_f"], a_, "-", color=col, lw=1.2, label=f"{lab}（ΔB = {q['dB']:.4g} {unit_s}）")
+            axr.axvline(q["f"], color=col, ls=":", lw=1)
+        fmax = max([3.0 * q["f"] for q in periods.values() if q] or [1.0])
+        axr.set_xlim(0, fmax)
+        axr.set_ylim(0, 1.15)
+        axr.set_xlabel(f"1 / ΔB (1/{unit_s})" if unit_s else "1 / ΔB")
+        axr.set_ylabel("振盪的頻譜（最大 = 1）")
+        axr.set_title("振盪的頻譜（FFT）：有兩個峰 = 兩個週期", fontsize=10)
+        if any(periods.values()):
+            axr.legend(fontsize=7)
+    elif has_right:
         axr = fig.add_subplot(gs[0, 1])
         allv = np.concatenate([np.abs(c[0]) for c in curves.values()]) if curves else np.array([np.nan])
         cs, cu = current_unit(allv)
@@ -530,12 +644,13 @@ def ic_edges(fig, items, p):
         axr.set_title("擷取出來的 Ic(B)（空心 = 邊界不明顯）" if right == RIGHTS[0] else "振盪（Ic − 包絡）", fontsize=10)
         if curves:
             axr.legend(fontsize=7)
-    unit_s = v.s_label.rsplit('(', 1)[-1].rstrip(')') if '(' in v.s_label else ''
     head = [f"描邊：{p.get('edge_method', METHODS[0])}；超導才描 (R_n − R_s)/R_n ≥ {float(p.get('edge_min_step') or 0):g}；"
             f"往兩邊追 ±{int(p.get('edge_track') or 0)} 點；拿掉突出的點 ±{int(p.get('edge_despike') or 0)} 列",
             f"包絡（沿 {sym}，{unit_s}）：" + "；".join(env_notes)]
-    for key, (y, env) in curves.items():                              # 振盪的週期（FFT）
-        q = osc_period(x, np.abs(y) - np.abs(env))
+    if ex.get("own"):
+        head.append(f"run {rid} 用自己的描邊設定（「每一筆另外設」）：" + format_per_run({rid: ex["own"]}).split(": ", 1)[-1])
+    for key, (y, env) in curves.items():
+        q = periods.get(key)
         if q is not None:
             A = PHI0 / (q["dB"] * v.s_scale) * 1e12 if q["dB"] > 0 else np.nan
             head.append(f"{'I>0' if key == 'p' else 'I<0'} 振盪的週期（FFT）：ΔB = {q['dB']:.4g} ± {q['d_dB']:.2g} {unit_s}"
@@ -563,7 +678,10 @@ def ic_edges(fig, items, p):
     export = {"ic_edges": ([v.s_label, "Ic+ (A)", "包絡+ (A)", "振盪+ (A)", "I>0 註記",
                             "Ic- (A)", "包絡- (A)", "振盪- (A)", "I<0 註記"], rows)}
     actions = [("→ 好幾個 Vg 疊在一起（多筆 Ic(B) 疊圖，同樣的描邊）",
-                lambda app: app._guide().goto_feature(app, OVERLAY_NAME))]
+                lambda app: app._guide().goto_feature(app, OVERLAY_NAME)),
+               (f"✎ 只有 run {rid} 另外設描邊…", lambda app, r_=rid, q_=dict(p): edit_run_override(app, r_, q_))]
+    if ex.get("own"):
+        actions.append((f"↺ run {rid} 用回共用的描邊設定", lambda app, r_=rid: set_run_override(app, r_, None)))
     file_cards = [(f"run {it.info.run_id} {k}", t) for k, t in cards]
     n_exc = sum(len(r_) for (r0, _s), r_ in parse_exclude(p.get("edge_exclude")).items() if r0 == rid)
     if n_exc:
@@ -572,6 +690,48 @@ def ic_edges(fig, items, p):
                                        if t.strip() and not t.strip().replace("−", "-").startswith((f"{r_}+", f"{r_}-")))},
             f"放回 run {r_} 排除的點（Ctrl+Z 復原）")))
     return Result(text="\n".join(head + lines), cards=cards[:4], export=export, actions=actions, file_cards=file_cards,
-                  pick=dict(ax=ax, key="edge_exclude", points=pick_pts, label="點") if pick_pts else None,
+                  pick=dict(ax=ax, key="edge_exclude", points=pick_pts, label="點", box=True) if pick_pts else None,
                   hint="實線 = 描到的邊界（實心 = 可靠、空心 = 邊界不明顯）、虛線 = 包絡；"
-                       "點一下描錯的點排除（紅 ×），再點一下放回；描得不好：調參數區「▪ 描邊」（❔ 有一步一步的說明）")
+                       "點一下描錯的點排除（紅 ×）、拖曳框選一段一次排除，再點 / 框一次放回；描得不好：調參數區「▪ 描邊」（❔ 有一步一步的說明）")
+
+
+def set_run_override(app, rid, values):
+    """「每一筆另外設」裡 run 的那一段：values = {參數: 值}（None = 拿掉，用回共用的）。"""
+    d = parse_per_run(app.current_param("edge_per_run") or "")
+    if values:
+        d[int(rid)] = dict(values)
+    else:
+        d.pop(int(rid), None)
+    txt = format_per_run(d)
+    app.set_params({"edge_per_run": txt}, (f"run {rid} 用自己的描邊設定" if values else f"run {rid} 用回共用的描邊設定")
+                   + "（Ctrl+Z 復原）")
+    return txt
+
+
+def edit_run_override(app, rid, p):
+    """小視窗：這一筆自己的描邊設定（預設 = 現在實際用的），按「好」寫進「每一筆另外設」；和共用的一樣的不寫。"""
+    q = run_params(p, rid)
+    fields = [("edge_method", "邊界怎麼定", q.get("edge_method", METHODS[0]), METHODS, METHOD_TIP),
+              ("edge_thr", "電壓門檻 (mV)", q.get("edge_thr", 0.05), None, ""),
+              ("edge_min_step", "超導才描：(R_n − R_s) / R_n 至少", q.get("edge_min_step", 0.15), None, ""),
+              ("edge_track", "往兩邊追（點數）", q.get("edge_track", 8), None, ""),
+              ("edge_despike", "拿掉突出的點（列數）", q.get("edge_despike", 3), None, ""),
+              ("edge_smooth", "先沿電流平滑 V（點數）", q.get("edge_smooth", 0), None, "雜訊大的那筆試 3–5")]
+
+    def ok(vals):
+        out = {}
+        for key, txt in vals.items():
+            if key == "edge_method":
+                v = txt
+            else:
+                try:
+                    v = int(float(txt)) if key in ("edge_track", "edge_despike", "edge_smooth") else float(txt)
+                except ValueError:
+                    continue
+            base = p.get(key)
+            if key == "edge_method" and v != base or key != "edge_method" and (base is None or float(v) != float(base)):
+                out[key] = v
+        set_run_override(app, rid, out or None)
+    return app.ask_fields(f"run {rid} 自己的描邊設定", fields, ok,
+                          note=f"只改 run {rid}，其他筆照共用的設定（參數區「▪ 描邊」）。和共用的一樣的不會另外記。"
+                               "之後在「每一筆另外設」看得到、也可以直接改文字。")

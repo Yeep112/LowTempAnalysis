@@ -272,8 +272,8 @@ LowTempAnalysis\
 | 進階 · 磁場 | 切換電流 Ic vs B（磁場） | 快軸施加電流、量電壓 |
 | 進階 · 磁場 | 超電流分布 J(x)（Dynes–Fulton）：由 Fraunhofer 的 Ic(B) 反推電流在接面裡怎麼分布；標準法（對稱 J）或最小相位法（可不對稱）；附自洽檢查（由 J(x) 反算 Ic(B)）、接面外電流比例、負 J 與最小值深度的警告 | 同上 |
 | 進階 · 磁場 | 指定位置切線 + 轉折點（沒有剛好的位置就用最近的資料） | 同上 |
-| 干涉圖案（Ic 邊界） | 描出 Ic 邊界：I>0、I<0 的邊界（實線）和平滑包絡（虛線）畫在色圖上，單獨擷取（只要 I>0 / 只要 I<0 / 兩邊）、右邊畫 Ic(B) 或振盪（Ic − 包絡）、⇩ CSV。描法：dV/dI 的峰（拋物線找峰頂）/ R 升到中間 / 電壓門檻，從 B₀ 往兩邊追、不超導的尾巴不畫、拿掉突出的點；實心 = 可靠、空心 = 邊界不明顯；在色圖上點一下描錯的點排除（紅 ×）/ 放回，每一筆記住；包絡可以選高斯平滑或通過 lobe 谷底的連線；振盪的週期 ΔB（FFT）和有效面積；會說電流怎麼掃（I<0 是不是 retrapping） | 快軸施加電流、量電壓 |
-| 干涉圖案（Ic 邊界） | 多筆 Ic(B) 疊圖：不同 Vg 疊在一起，切換電流可以用同一套「描邊」；畫 Ic、振盪或 Ic ÷ 包絡；標籤 `{vg}` = (20, 15) 可以寫在曲線旁邊；照 V_BG、再照 V_TG 自動排順序；振盪做 FFT → ΔB 對 V_TG（每個 V_BG 一條）；每筆 Fraunhofer 擬合 | 同上 |
+| 干涉圖案（Ic 邊界） | 描出 Ic 邊界：I>0、I<0 的邊界（實線）和平滑包絡（虛線）畫在色圖上，單獨擷取（只要 I>0 / 只要 I<0 / 兩邊）、右邊畫 Ic(B) 或振盪（Ic − 包絡）、⇩ CSV。描法：dV/dI 的峰（拋物線找峰頂）/ R 升到中間 / 電壓門檻，從 B₀ 往兩邊追、不超導的尾巴不畫、拿掉突出的點；實心 = 可靠、空心 = 邊界不明顯；在色圖上點一下描錯的點排除（紅 ×）/ 放回、拖曳框選一段一次排除，每一筆記住；某一筆可以另外設描邊參數（「每一筆另外設」）；包絡可以選高斯平滑、通過 lobe 谷底的連線或 Fraunhofer 理論曲線；右邊可以畫振盪的頻譜；振盪的週期 ΔB（FFT）和有效面積；會說電流怎麼掃（I<0 是不是 retrapping） | 快軸施加電流、量電壓 |
+| 干涉圖案（Ic 邊界） | 多筆 Ic(B) 疊圖：不同 Vg 疊在一起，切換電流可以用同一套「描邊」；畫 Ic、振盪或 Ic ÷ 包絡；標籤 `{vg}` = (20, 15) 可以寫在曲線旁邊；照 V_BG、再照 V_TG 自動排順序；振盪做 FFT → ΔB 對 V_TG（每個 V_BG 一條）、2D 色塊（V_TG × V_BG）或每筆的頻譜；每筆 Fraunhofer 擬合 | 同上 |
 | 進階 · 電場 | Ic vs Vg（切換電流）：每個 Vg 找 dV/dI 峰值（或電壓門檻） | 同上 |
 | 進階 · 電場 | R vs Vg（電阻）：零偏壓 R₀、高偏壓 R_N、R₀/R_N，可切換電導 | 快軸施加電流（I→V）或施加電壓（V_ds→I） |
 
@@ -411,7 +411,7 @@ edges = [[1.6, -870, 950], [2.8, -666, 718]]   # 依溫度內插
 `I_range_uA = [-100, 100]`（不寫 = 全部點）
 
 **`ic_edges`**：干涉圖案（和介面的「描出 Ic 邊界」同一套描邊）：每一筆存 `ic_edges_run<N>.csv`（B、Ic+、包絡、振盪、Ic−、描不到的原因），好幾筆疊成 `ic_edges_overlay`
-`method`（"peak" 亮線 / "half" 升到中間 / "threshold"）、`threshold_mV`（0.05）、`min_step`（0.15）、`track`（8）、`despike`（3）、`smooth`（0）、`env_mT`（包絡寬度，不寫 = 掃描範圍的 1/8）、`side`（"both" / "pos" / "neg"）、`what`（"ic" / "osc" 振盪 / "ratio" Ic ÷ 包絡）、`offset_nA`（0 = 自動）、`label`（"{vg}" → (20, 15)、"{gate}"、"#{run}"）、`maps`（true：每筆再存一張描邊的色圖）、`env`（"gauss" / "minima" 通過 lobe 谷底的連線）、`exclude`（`["58+120", "58-3"]`，和介面「排除的點」一樣）、`order`（"list" / "gate" 照 V_BG 再 V_TG / "tg" / "ic"）、`fft`（true：振盪的週期 → `ic_edges_fft.csv`、`ic_edges_fft_dB`）；`runs` 不寫 = 全部有磁場、施加電流的 2D run
+`method`（"peak" 亮線 / "half" 升到中間 / "threshold"）、`threshold_mV`（0.05）、`min_step`（0.15）、`track`（8）、`despike`（3）、`smooth`（0）、`env_mT`（包絡寬度，不寫 = 掃描範圍的 1/8）、`side`（"both" / "pos" / "neg"）、`what`（"ic" / "osc" 振盪 / "ratio" Ic ÷ 包絡）、`offset_nA`（0 = 自動）、`label`（"{vg}" → (20, 15)、"{gate}"、"#{run}"）、`maps`（true：每筆再存一張描邊的色圖）、`env`（"gauss" / "minima" 通過 lobe 谷底的連線 / "fraunhofer" |sinc| 擬合）、`per_run`（某幾筆另外設，`"61: smooth=5"` 或 `{61 = {smooth = 5}}`）、`exclude`（`["58+120", "58-3"]`，和介面「排除的點」一樣）、`order`（"list" / "gate" 照 V_BG 再 V_TG / "tg" / "ic"）、`fft`（true：振盪的週期 → `ic_edges_fft.csv`、`ic_edges_fft_dB`）；`runs` 不寫 = 全部有磁場、施加電流的 2D run
 
 **`field_map`**：V(B, I) 色圖（notebook 第 23–25 格）
 `holder`（"平行板" / "垂直板" / "不分方向"；不寫 = 用介面在這個資料庫選的，沒選過當平行板）、`dir_in_name`（true：檔名帶方向，例如 `field_map_run58_Bpar_z`、`_Bperp`；false 照以前的檔名）、（`field_dirs`：每個方向各一張的總表，B⊥、B∥ 的 Ic(B) 疊在同一張、存成一個檔，不同溫度各一張子圖；另存 `field_dirs_Bc_bar`（B_c 長條圖）和 `field_dirs_Bc.csv`；`runs` 不寫 = 全部有 x / y / z 磁場的 2D run，`normalize = true` 橫軸 (B − B₀)/B_c）、`shift_B0`（false）、`B0_threshold_mV`（0.5）、`B0_search_mT`（例如 `[2, 6]`）、`cmap`（"magma"）、`vmin`／`vmax`、`field_index_range`、`field_label`、`small_cross_pct`（見下面）

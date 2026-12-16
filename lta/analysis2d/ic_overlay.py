@@ -29,6 +29,7 @@ METHODS = IC_METHODS + [EDGE_M]
 WHATS = ["Ic（原本的）", "振盪：Ic − 包絡", "Ic ÷ 包絡（比形狀）"]
 LABEL_AT = ["圖例", "曲線旁邊（左右交錯）"]
 ORDERS = ["照清單的順序", "照 V_BG、再照 V_TG（名稱裡的閘極）", "照 V_TG、再照 V_BG", "照 Ic 最大值"]
+FFT_VIEWS = ["ΔB 對 V_TG（每個 V_BG 一條線）", "2D 色塊（橫軸 V_TG、縱軸 V_BG、顏色 = ΔB）", "頻譜（每筆一條，橫軸 1/ΔB）"]
 STYLES = ["點", "點 + 線", "線"]
 COLORS = ["清單上的顏色"] + COLOR_SETS
 LABEL_TIP = ("可以用：{gate} = 名稱裡的閘極設定（BG=20V, TG=15V）、{vg} = 只寫數字 (20, 15)（照名稱裡的順序）、"
@@ -144,6 +145,9 @@ def _edge_params():
     P("fft", "振盪做 FFT：每筆的週期 ΔB、有效面積（右邊畫 ΔB 對閘極）", False,
       tip="每筆 Ic − 包絡（「▪ 描邊」的包絡）做 FFT，找最大的週期 ΔB，有效面積 = Φ₀ / ΔB；"
           "右邊畫 ΔB 對 V_TG（每個 V_BG 一條線；只有一個閘極就對那個閘極）"),
+    P("fft_view", "FFT 右邊畫", FFT_VIEWS[0], FFT_VIEWS, active=lambda p: bool(p.get("fft")), needs="勾「振盪做 FFT」",
+      tip="ΔB 對閘極：線圖；2D 色塊：閘極組合多的時候比較清楚（格子裡寫 ΔB）；"
+          "頻譜：每筆的 FFT 疊在一起（照疊圖的順序往上平移），有兩個峰 = 兩個週期"),
     P("offset", "每筆之間的間距（Ic 單位，0 = 自動）", 0.0, tip="notebook 的例子：每筆 +60 nA"),
     bg_sub_param(tip="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     bg_compare_param(),
@@ -211,6 +215,11 @@ def ic_overlay(fig, items, p):
         items = [d["it"] for d in data]
         if str(p.get("curve_offsets") or "").strip():
             notes.append("排了順序：「逐筆平移」還是照清單順序的數字，要照新的順序請清空讓它自動等距")
+    if p.get("ic_method") == EDGE_M and str(p.get("edge_per_run") or "").strip():
+        from .ic_edges import parse_per_run, format_per_run
+        own = {k: v for k, v in parse_per_run(p.get("edge_per_run")).items() if k in [d["it"].run_id for d in data]}
+        if own:
+            notes.append("這幾筆用自己的描邊設定（「每一筆另外設」）：" + format_per_run(own))
     w_env = env_width(p, np.concatenate([d["x"] for d in data]) if data else np.array([0.0]))
     for d in data:
         d["p0"], d["n0"] = d["p"], d["n"]
@@ -343,7 +352,7 @@ def ic_overlay(fig, items, p):
     export = {"ic_overlay": (["run_id", "label", f"B ({us})", f"Ic+ ({cu.replace('μ', 'u')})",
                               f"|Ic-| ({cu.replace('μ', 'u')})", "offset"], rows)}
     if want_fft:                                           # 振盪的週期（FFT）→ ΔB 對閘極
-        lines += [""] + _fft_panel(axq, data, colors, side, us, ps, export)
+        lines += [""] + _fft_panel(axq, data, colors, side, us, ps, export, p.get("fft_view", FFT_VIEWS[0]), fig)
     if want_fit:
         lines += [""] + _fit_table(axf, fits, us, cu, cs)
         if fits:
@@ -370,7 +379,7 @@ def ic_overlay(fig, items, p):
                               step=step if not p.get("offset") else float(p["offset"]), base=0.0, raws=main))
 
 
-def _fft_panel(axq, data, colors, side, us, ps, export):
+def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None):
     """每筆的振盪（|Ic| − 包絡）做 FFT → 週期 ΔB、有效面積；右邊畫 ΔB 對閘極（兩個閘極：橫軸 V_TG、每個 V_BG 一條線）。"""
     from .ic_edges import osc_period, gate_values, PHI0 as _P
     res = []
@@ -393,7 +402,43 @@ def _fft_panel(axq, data, colors, side, us, ps, export):
         return ["振盪的週期（FFT）：每一筆都找不到（磁場範圍裡至少要看得到 2 個週期）"]
     two = all(r["bg"] is not None and r["tg"] is not None for r in ok)
     one = all(r["bg"] is not None for r in ok)
-    if two:                                                # 橫軸 V_TG、每個 V_BG 一條線
+    view = view or FFT_VIEWS[0]
+    if view == FFT_VIEWS[2]:                               # 頻譜：每筆一條，照疊圖的順序往上平移
+        L = max(float(np.ptp(r["d"]["x"][np.isfinite(r["d"]["x"])])) for r in ok)
+        fmax = 3.0 * max(r["q"]["f"] for r in ok)
+        for k, r in enumerate(ok):
+            f_, a_ = r["q"]["spec_f"], r["q"]["spec_a"]
+            sel = f_ >= 2.0 / L
+            a_ = a_ / (np.nanmax(a_[sel]) or 1.0)
+            axq.plot(f_, a_ + 1.1 * k, "-", color=r["col"], lw=1.1)
+            axq.plot([r["q"]["f"]], [1.0 + 1.1 * k], "v", color=r["col"], ms=5)
+            axq.text(fmax * 0.98, 1.1 * k + 0.5, r["d"]["label"], ha="right", fontsize=7, color=r["col"])
+        axq.set_xlim(0, fmax)
+        axq.set_yticks([])
+        axq.set_xlabel(f"1 / ΔB (1/{us})")
+        axq.set_ylabel("振盪的頻譜（每筆最大 = 1，往上平移）")
+    elif view == FFT_VIEWS[1] and two:                     # 2D 色塊：橫軸 V_TG、縱軸 V_BG、顏色 = ΔB
+        tgs, bgs = sorted({r["tg"] for r in ok}), sorted({r["bg"] for r in ok})
+        Z = np.full((len(bgs), len(tgs)), np.nan)
+        for r in ok:
+            Z[bgs.index(r["bg"]), tgs.index(r["tg"])] = r["q"]["dB"]
+        im = axq.imshow(Z, origin="lower", aspect="auto", cmap="viridis", interpolation="nearest")
+        for i in range(len(bgs)):
+            for j in range(len(tgs)):
+                if np.isfinite(Z[i, j]):
+                    zn = (Z[i, j] - np.nanmin(Z)) / ((np.nanmax(Z) - np.nanmin(Z)) or 1.0)
+                    axq.text(j, i, f"{Z[i, j]:.3g}", ha="center", va="center", fontsize=8,
+                             color="k" if zn > 0.55 else "w")
+        axq.set_xticks(range(len(tgs)))
+        axq.set_xticklabels([f"{v:g}" for v in tgs])
+        axq.set_yticks(range(len(bgs)))
+        axq.set_yticklabels([f"{v:g}" for v in bgs])
+        axq.set_xlabel("V_TG (V)")
+        axq.set_ylabel("V_BG (V)")
+        if fig is not None:
+            cb = fig.colorbar(im, ax=axq, fraction=0.08, pad=0.02)
+            cb.set_label(f"ΔB ({us})")
+    elif two:                                              # 橫軸 V_TG、每個 V_BG 一條線
         for k, bg in enumerate(sorted({r["bg"] for r in ok})):
             g = sorted([r for r in ok if r["bg"] == bg], key=lambda r: r["tg"])
             axq.errorbar([r["tg"] for r in g], [r["q"]["dB"] for r in g], yerr=[r["q"]["d_dB"] for r in g],
@@ -410,10 +455,13 @@ def _fft_panel(axq, data, colors, side, us, ps, export):
             axq.errorbar([k], [r["q"]["dB"]], yerr=[r["q"]["d_dB"]], fmt="o", ms=5, capsize=3, color=r["col"])
         axq.set_xticks(range(len(ok)))
         axq.set_xticklabels([r["d"]["label"] for r in ok], rotation=60, fontsize=7, ha="right")
-    axq.set_ylabel(f"ΔB ({us})")
-    axq.set_title("振盪的週期（FFT）", fontsize=9)
-    axq.grid(alpha=0.3)
-    out = ["振盪的週期（FFT，|Ic| − 包絡）：", f"  {'run':>5}  {'設定':<18} {'ΔB':>12}  {'A_eff':>10}"]
+    if view != FFT_VIEWS[1] or not two:
+        if view != FFT_VIEWS[2]:
+            axq.set_ylabel(f"ΔB ({us})")
+        axq.grid(alpha=0.3)
+    axq.set_title("振盪的頻譜（FFT）" if view == FFT_VIEWS[2] else "振盪的週期（FFT）", fontsize=9)
+    out_note = [] if view != FFT_VIEWS[1] or two else ["（2D 色塊要每一筆的名稱都有 V_BG、V_TG，改畫線圖）"]
+    out = ["振盪的週期（FFT，|Ic| − 包絡）：", f"  {'run':>5}  {'設定':<18} {'ΔB':>12}  {'A_eff':>10}"] + out_note
     for r in res:
         if r["q"] is None:
             out.append(f"  {r['d']['it'].run_id:>5}  {r['d']['label']:<18} 找不到週期")

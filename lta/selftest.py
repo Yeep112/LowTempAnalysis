@@ -3174,6 +3174,18 @@ def check_ic_edges(db_path):
     assert E.osc_period(B[:5], yy[:5]) is None
     assert E.gate_values("IV, BG_30=20V, TG_10=-15V") == (20, -15) and E.gate_values("TG_1=3V") == (None, 3)
     assert E.gate_values("Vg=5V") == (5, None) and E.gate_values("T_30mk") == (None, None)
+    # 每一筆另外設（v2.65.0）
+    d_pr = E.parse_per_run("61: smooth=5, min_step=0.25; 63: method=half, 追=12；#64：平滑=3; 亂寫")
+    assert d_pr == {61: {"edge_smooth": 5, "edge_min_step": 0.25}, 63: {"edge_method": E.METHODS[1], "edge_track": 12},
+                    64: {"edge_smooth": 3}}, d_pr
+    assert E.parse_per_run(E.format_per_run(d_pr)) == d_pr
+    q_pr = E.run_params({"edge_smooth": 0, "edge_per_run": "61: smooth=5"}, 61)
+    assert q_pr["edge_smooth"] == 5 and E.run_params({"edge_smooth": 0}, 61)["edge_smooth"] == 0
+    # Fraunhofer 理論曲線當包絡：振盪 = 偏離理想 Fraunhofer 多少
+    xf = np.linspace(-1.0, 1.0, 201)
+    yf = np.abs(np.sinc(xf / 0.25)) * 40 + 0.5 * np.cos(2 * np.pi * xf / 0.07)
+    ef, hf = E.make_env(xf, yf, {"env_method": E.ENV_METHODS[2]}, 0.2)
+    assert hf.startswith("Fraunhofer |sinc| 擬合") and "R² = 0.9" in hf and np.nanmax(np.abs(yf - ef)) < 3, hf
     sp = np.array([1.0, 1.0, 1.1, 9.0, 1.0, 0.9, 1.0])
     assert list(np.where(E._despike(sp, 3))[0]) == [3]
     env = E.envelope(B, ip, 0.3e-3)
@@ -3207,6 +3219,37 @@ def check_ic_edges(db_path):
     res = E.ic_edges(Figure(), its[:1], dict(defaults_for(a_e), edge_exclude="60+90, 61+90"))
     assert res.export["ic_edges"][1][90][4] == "你排除的" and "1 列你排除的" in res.text, res.text
     assert any(t_.startswith("↺ 放回 run 60 排除的 1 個點") for t_, _f in res.actions), [t_ for t_, _f in res.actions]
+    # 這一筆另外設：文字結果寫、✎ / ↺ 按鈕；按鈕的小視窗寫進「每一筆另外設」（和共用的一樣的不寫）
+    res = E.ic_edges(Figure(), its[:1], dict(defaults_for(a_e), edge_per_run="60: smooth=3; 61: track=12"))
+    assert "run 60 用自己的描邊設定" in res.text and "smooth=3" in res.text, res.text
+    acts = dict(res.actions)
+    assert "✎ 只有 run 60 另外設描邊…" in acts and "↺ run 60 用回共用的描邊設定" in acts, list(acts)
+
+    class _FA:
+        def __init__(self, cur):
+            self.cur, self.msgs = dict(cur), []
+
+        def current_param(self, k):
+            return self.cur.get(k, "")
+
+        def set_params(self, d, msg=""):
+            self.cur.update(d)
+            self.msgs.append(msg)
+
+        def ask_fields(self, title, fields, ok, note=""):
+            vals = {f[0]: str(f[2]) for f in fields}
+            vals["edge_smooth"] = "5"
+            ok(vals)
+            return title
+    fa = _FA({"edge_per_run": "61: track=12"})
+    E.edit_run_override(fa, 60, dict(defaults_for(a_e), edge_per_run="61: track=12"))
+    assert E.parse_per_run(fa.cur["edge_per_run"]) == {60: {"edge_smooth": 5}, 61: {"edge_track": 12}}, fa.cur
+    acts["↺ run 60 用回共用的描邊設定"](fa)
+    assert E.parse_per_run(fa.cur["edge_per_run"]) == {61: {"edge_track": 12}}, fa.cur
+    # 右邊畫振盪的頻譜
+    fig = Figure()
+    E.ic_edges(fig, its[:1], dict(defaults_for(a_e), right=E.RIGHTS[3]))
+    assert "頻譜" in fig.axes[-1].get_title() and fig.axes[-1].get_xlabel().startswith("1 / ΔB"), fig.axes[-1].get_title()
     res = E.ic_edges(Figure(), its[:1], dict(defaults_for(a_e), side=E.SIDES[1], right=E.RIGHTS[1]))
     assert "I<0：" not in res.text and res.export["ic_edges"][1][90][5] == "" and res.export["ic_edges"][1][90][1]
     # 多筆疊圖：描邊、振盪、(V_BG, V_TG) 寫在曲線旁邊
@@ -3231,6 +3274,15 @@ def check_ic_edges(db_path):
     assert head_f[2:4] == ["V_BG", "V_TG"] and len(rows_f) >= 4, rows_f
     assert all(abs(r_[4] - 120) < 15 for r_ in rows_f), [r_[4] for r_ in rows_f]          # 0.12 mT = 120 μT
     assert len(fig.axes) == 2 and "ΔB" in fig.axes[1].get_ylabel() and fig.axes[1].get_xlabel() == "V_TG (V)"
+    fig = Figure()                                                 # ΔB 換成 2D 色塊（橫軸 V_TG、縱軸 V_BG）
+    O.ic_overlay(fig, its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, fft=True, fft_view=O.FFT_VIEWS[1],
+                                 env_method=E.ENV_METHODS[1]))
+    axq = fig.axes[1]
+    assert axq.images and axq.get_xlabel() == "V_TG (V)" and axq.get_ylabel() == "V_BG (V)" and len(axq.texts) >= 4
+    fig = Figure()                                                 # 頻譜：每筆一條
+    res = O.ic_overlay(fig, its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, fft=True, fft_view=O.FFT_VIEWS[2],
+                                       env_method=E.ENV_METHODS[1], edge_per_run="60: smooth=2"))
+    assert "頻譜" in fig.axes[1].get_title() and len(fig.axes[1].lines) >= 8 and "60: smooth=2" in res.text, res.text
     res = O.ic_overlay(Figure(), its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, order=O.ORDERS[1], order_desc=True))
     assert res.text.index("run   60") < res.text.index("run   62"), res.text
     # 批次：每一筆一個 CSV、一張疊圖
@@ -3238,7 +3290,8 @@ def check_ic_edges(db_path):
     try:
         ctx = Context(QDB(db_path), out, {"fig_format": "png", "dpi": 30}, logger=lambda *a: None)
         BF.ic_edges(ctx, {"name": "干涉圖案", "what": "osc", "maps": True, "env": "minima", "fft": True, "order": "gate",
-                          "exclude": ["1+3"]})
+                          "exclude": ["1+3"], "per_run": {"1": {"smooth": 3}}})
+        BF.ic_edges(ctx, {"name": "干涉圖案", "env": "fraunhofer", "per_run": "1: method=half"})
         names = [os.path.basename(f) for f in ctx.files]
         assert any(n_.startswith("ic_edges_run") and n_.endswith(".csv") for n_ in names), names
         assert any(n_.startswith("ic_edges_overlay_osc") for n_ in names), names
@@ -3861,6 +3914,40 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.set_params({"edge_exclude": ""})
             _plot_done()
             assert not str(app.current_param("edge_exclude") or "").strip()
+            # 拖曳框選一段：一次排除；同一個框再拖一次 → 全部放回
+            _pk = app.result.pick
+            assert _pk.get("box")
+            _ax = _pk["points"][0][3]                          # 重畫過：用新的座標軸
+            _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
+            _xs = sorted({round(pt_[0], 9) for pt_ in _pk["points"]})
+            _x0, _x1 = _xs[len(_xs) // 3], _xs[len(_xs) // 3 + 4]
+            _ys = [pt_[1] for pt_ in _pk["points"]]
+            (_qx0, _qy0), (_qx1, _qy1) = (_ax.transData.transform((_x0, min(_ys) - 1e-12)),
+                                          _ax.transData.transform((_x1, max(_ys) + 1e-12)))
+            _want = _tool._in_box(_ax, _qx0 - 1, _qy0 - 1, _qx1 + 1, _qy1 + 1)
+            assert len(_want) >= len([pt_ for pt_ in _pk["points"] if _x0 <= pt_[0] <= _x1]) >= 2, len(_want)
+            _tb = _tool.toggle_box(_ax, _qx0 - 1, _qy0 - 1, _qx1 + 1, _qy1 + 1)
+            assert _tb == ("排除", len(_want)), (_tb, len(_want), _x0, _x1)
+            _plot_done()
+            _cur = {t_.strip() for t_ in str(app.current_param("edge_exclude")).split(",") if t_.strip()}
+            assert _cur == set(_want), (_cur, _want)
+            _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
+            _ax = app.result.pick["points"][0][3]
+            assert _tool.toggle_box(_ax, _qx0 - 1, _qy0 - 1, _qx1 + 1, _qy1 + 1)[0] == "放回"
+            _plot_done()
+            assert not str(app.current_param("edge_exclude") or "").strip()
+            # 只有這一筆另外設：小視窗按「好」→ 寫進「每一筆另外設」
+            _rid = runs["map"][0]
+            _w = dict(app.result.actions)[f"✎ 只有 run {_rid} 另外設描邊…"](app)
+            _w._vars["edge_smooth"].set("4")
+            _w._ok()
+            _plot_done()
+            assert _IE.parse_per_run(app.current_param("edge_per_run")) == {_rid: {"edge_smooth": 4}}, \
+                app.current_param("edge_per_run")
+            assert f"run {_rid} 用自己的描邊設定" in app.result.text, app.result.text
+            dict(app.result.actions)[f"↺ run {_rid} 用回共用的描邊設定"](app)
+            _plot_done()
+            assert not str(app.current_param("edge_per_run") or "").strip()
             app.tree.selection_set(_prev_sel)                 # 回到原本的功能、選取（後面的測試接著用）
             app._on_select()
             app.features.select(_prev_feat)

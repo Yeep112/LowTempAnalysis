@@ -466,7 +466,8 @@ def ic_edges(ctx, job):
     """和介面的「描出 Ic 邊界」「多筆 Ic(B) 疊圖」同一套描邊（analysis2d/ic_edges.py）。
     設定：method（"peak" 亮線 / "half" 升到中間 / "threshold" 電壓門檻）、threshold_mV、min_step（0.15）、track（8）、
     despike（3）、smooth（0）、env_mT（包絡寬度，不寫 = 掃描範圍的 1/8）、env（"gauss" 高斯平滑 / "minima" 通過 lobe 谷底的連線）、
-    exclude（["58+120", "58-3"]：排除的點，和介面「排除的點」同樣的寫法）、order（"list" / "gate" 照 V_BG 再 V_TG / "tg" / "ic"）、
+    exclude（["58+120", "58-3"]：排除的點，和介面「排除的點」同樣的寫法）、per_run（某幾筆另外設：
+    "61: smooth=5, min_step=0.25" 或 {61 = {smooth = 5}}）、env 也可以 "fraunhofer"（|sinc| 擬合當包絡）、order（"list" / "gate" 照 V_BG 再 V_TG / "tg" / "ic"）、
     fft（true：振盪做 FFT，存 ic_edges_fft.csv 和 ΔB 對閘極的圖）、side（"pos" / "neg" / "both"）、
     what（"ic" / "osc" / "ratio"）、offset_nA（每筆間距，0 = 自動）、label（"{vg}" / "{gate}" / "#{run}"）、maps（true：每筆存描邊圖）。"""
     from ...core import measurement as M
@@ -482,6 +483,10 @@ def ic_edges(ctx, job):
     side = str(job.get("side", "both")).lower()
     what = str(job.get("what", "ic")).lower()
     fmt = str(job.get("label", "{vg}"))
+    pr = job.get("per_run") or ""
+    if isinstance(pr, dict):                                            # TOML：per_run = {61 = {smooth = 5}}
+        pr = "; ".join(f"{k}: " + ", ".join(f"{a}={b}" for a, b in (v or {}).items()) for k, v in pr.items())
+    own = E.parse_per_run(pr)
     out = []
     for r in runs:
         rid = r["run_id"]
@@ -491,13 +496,18 @@ def ic_edges(ctx, job):
         except Exception as e:
             ctx.log(f"run {rid}: 讀不到 2D 資料（{e}），略過")
             continue
-        tr = E.trace_edges(I, V, method, float(job.get("threshold_mV", 0.05)) * 1e-3, float(job.get("min_step", 0.15)),
-                           int(job.get("track", 8)), int(job.get("despike", 3)), int(job.get("smooth", 0)))
+        q = dict(edge_method=method, edge_thr=float(job.get("threshold_mV", 0.05)), edge_min_step=float(job.get("min_step", 0.15)),
+                 edge_track=int(job.get("track", 8)), edge_despike=int(job.get("despike", 3)), edge_smooth=int(job.get("smooth", 0)))
+        q.update(own.get(rid, {}))                                       # 每一筆另外設
+        tr = E.trace_edges(I, V, q["edge_method"], float(q["edge_thr"]) * 1e-3, float(q["edge_min_step"]),
+                           int(q["edge_track"]), int(q["edge_despike"]), int(q["edge_smooth"]))
         E.apply_exclude(tr, rid, ", ".join(map(str, job.get("exclude") or [])) if isinstance(job.get("exclude"), list)
                         else str(job.get("exclude") or ""))
         Bm = B[:, 0] / 1e-3
         w = float(job["env_mT"]) if job.get("env_mT") else (float(np.nanmax(Bm) - np.nanmin(Bm)) / 8.0)
-        pe = {"env_method": E.ENV_METHODS[1] if str(job.get("env", "gauss")).lower().startswith("min") else E.ENV_METHODS[0]}
+        envk = str(job.get("env", "gauss")).lower()
+        pe = {"env_method": E.ENV_METHODS[1] if envk.startswith("min") else E.ENV_METHODS[2] if envk.startswith("fraun")
+              else E.ENV_METHODS[0]}
         ep = E.make_env(Bm, np.abs(tr["p"]), pe, w)[0]
         en = -E.make_env(Bm, np.abs(tr["n"]), pe, w)[0]
         name = r["info"].exp_name or ""

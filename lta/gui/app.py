@@ -10273,6 +10273,49 @@ class App:
         self._fold_lab = fold
         self._relayout_head()
 
+    def ask_fields(self, title, fields, on_ok, note=""):
+        """小視窗：幾個欄位（[(key, 名稱, 目前的值, 選項 list 或 None, 提示)]），按「好」→ on_ok({key: 文字})。
+        不擋住主視窗（回傳視窗；測試用 win._vars、win._ok()）。"""
+        win = tk.Toplevel(self.root)
+        win.title(title)
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            pass
+        if note:
+            tk.Label(win, text=note, bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left",
+                     wraplength=T.px(460)).pack(anchor="w", padx=12, pady=(10, 4))
+        body = tk.Frame(win, bg=T.CARD)
+        body.pack(fill="x", padx=12, pady=4)
+        win._vars = {}
+        for r, f in enumerate(fields):
+            key, lab, val, choices = f[0], f[1], f[2], (f[3] if len(f) > 3 else None)
+            tk.Label(body, text=lab, bg=T.CARD, fg=T.TEXT, font=T.font(9)).grid(row=r, column=0, sticky="w", padx=(0, 8), pady=2)
+            var = tk.StringVar(value="" if val is None else str(val))
+            if choices:
+                w = ttk.Combobox(body, textvariable=var, values=list(choices), state="readonly", width=30)
+            else:
+                w = ttk.Entry(body, textvariable=var, width=14)
+            w.grid(row=r, column=1, sticky="w", pady=2)
+            if len(f) > 4 and f[4]:
+                Tooltip(w, f[4])
+            win._vars[key] = var
+
+        def ok():
+            vals = {k: v.get() for k, v in win._vars.items()}
+            try:
+                win.destroy()
+            except tk.TclError:
+                pass
+            on_ok(vals)
+        win._ok = ok
+        bar = tk.Frame(win, bg=T.CARD)
+        bar.pack(fill="x", padx=12, pady=(6, 10))
+        ttk.Button(bar, text="好", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bar, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="right", padx=6)
+        return win
+
     def show_howto(self, name=None):
         """❔ 怎麼做：打開說明中心的那一則（name = None → 跟目前的功能最有關的那一則，沒有就第一則）。"""
         from .. import helptext as H
