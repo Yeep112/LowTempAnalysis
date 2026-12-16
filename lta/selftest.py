@@ -3053,6 +3053,92 @@ def check_field_dirs(db_path):
            "B_c 表（CSV、結果檔）；批次總表（照溫度分開）、B_c 長條圖"
 
 
+CHECK_REGIONS = ("header", "left", "list", "params", "plotbar", "icons", "general", "figtitle", "cards", "status", "text")
+
+
+def _wtext(w):
+    try:
+        t = w.cget("text")
+    except Exception:
+        t = None
+    if t is None:
+        t = (getattr(w, "kw", None) or {}).get("text")
+    return str(t or "")
+
+
+def _check_regions(app, H):
+    """ACTIONS 記的區域（主視窗上看得到按鈕的那幾區）和畫面上的位置一樣：找得到那個按鈕 / 字，至少一個在記的那一區。
+    找不到的（例如只有某些資料才出現）不算錯；在別區找到就錯（按鈕搬家了要改 helptext.ACTIONS 的最後一欄）。"""
+    allw = []
+
+    def walk(w):
+        allw.append(w)
+        try:
+            kids = w.winfo_children()
+        except Exception:
+            kids = []
+        for c in kids:
+            walk(c)
+    walk(app.root)
+    bad, ok, unseen = [], 0, 0
+    for title, _d, _k, _c, where in H.ACTIONS:
+        code, _det = H.split_where(where)
+        if code not in CHECK_REGIONS:
+            continue
+        tok = H.where_token(where).rstrip("…").strip()
+        if not tok:
+            continue
+        hits = [w for w in allw if _wtext(w).strip().startswith(tok)]
+        if not hits:
+            unseen += 1
+            continue
+        regs = {H.region_of(w) for w in hits}
+        if code in regs:
+            ok += 1
+        else:
+            bad.append(f"「{title}」記在 {code}，畫面上「{tok}」在 {sorted(regs)}")
+    assert not bad, "按鈕的區域和畫面上不一樣（改 lta/helptext.py 的 ACTIONS 最後一欄）：\n" + "\n".join(bad)
+    assert ok >= 10, (ok, unseen)
+    return ok, unseen
+
+
+def check_where():
+    """v2.67.0：每個 ACTIONS 都有區域（REGIONS 裡的代碼）、參數的區域照 P.section、功能盤點表是最新的。"""
+    import importlib.util
+    from . import helptext as H
+    from .core.registry import ANALYSES, load_analyses
+    load_analyses(plugins=False)
+    codes = [c for c, _n in H.REGIONS]
+    assert len(codes) == len(set(codes)) and H.PARAM_REGION in codes
+    for a in H.ACTIONS:
+        assert len(a) == 5, a[0]
+        code, detail = H.split_where(a[4])
+        assert code in H.REGION_NAMES and detail, (a[0], a[4])
+        assert H.where_text(a[4]).endswith(detail)
+    assert H.split_where("icons: 🎚 色階") == ("icons", "🎚 色階") and H.split_where("keys") == ("keys", "")
+    assert H.where_token("plotbar: ⬇ 存圖（或 Ctrl+S）") == "⬇ 存圖"
+    assert H.where_token("left: 「◂ 縮成圖示」") == "◂ 縮成圖示" and H.where_token("icons: 🧪 資料處理 → x") == "🧪 資料處理"
+
+    class _W:
+        def __init__(self, master=None, region=None):
+            self.master = master
+            if region:
+                self._lta_region = region
+    assert H.region_of(_W(_W(_W(None, "icons")))) == "icons" and H.region_of(_W()) == ""
+    a_sw = next(a for a in ANALYSES["2D"] if a.name.startswith("切換電流 Ic vs B"))
+    q = next(q for q in a_sw.params if q.section)
+    assert H.param_where(a_sw, q) == f"左欄選「{a_sw.name}」→ 中間下半：參數 ›「{q.section}」那一區"
+    assert H.param_where(None, type("Q", (), {"section": ""})()) == "中間下半：參數"
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location("lta_inventory", os.path.join(root, "tools", "inventory.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    text = mod.render()
+    assert "## 中間下半：參數" in text and "| 參數區的哪一區 | 參數 | 說明 |" in text
+    assert mod.main(["--check"]) == 0, "docs/功能盤點.md 過期了：跑 python tools/inventory.py"
+    return f"{len(H.ACTIONS)} 個按鈕 / 選單都有區域（{len(codes)} 區）；參數照小標題；盤點表是最新的"
+
+
 def check_howto_related():
     """「❔ 怎麼做」照目前的功能推薦（使用者 2026-12-16：畫 Ic vs B 時，說明中心先列跟 B₀、門檻有關的那幾則）；
     每一則提到的功能、參數、參數區都真的存在（介面改了說明沒跟著改 → 測試失敗）。"""
@@ -4071,7 +4157,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             try:
                 _stars = [t_[1] for _t, t_, _x in _hc.entries if _t.startswith("★ ")]
                 assert set(_stars[:2]) == {"找切換電流 Ic：門檻、斜率法", "手動調整磁場中心 B₀"}, _stars
-                assert _hc.entries[1][0].startswith("— ❔ 和「") and _hc.entries[1][1] is None, _hc.entries[1]
+                assert _hc.entries[2][0].startswith("— ❔ 和「") and _hc.entries[2][1] is None, _hc.entries[2]   # 0 = 功能地圖、1 = 開始之前
                 _hc.open(("feature", "切換電流 Ic vs B（磁場）"))       # 功能說明頁：「❔ 怎麼做（這個功能常用到的）」
             finally:
                 _hc.win.destroy()
@@ -4083,6 +4169,39 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     assert _cp.shown[0][0] in _cp.related, (_cp.shown[0][0], _cp.related)
             finally:
                 _cp.win.destroy()
+            _lap("功能地圖、按鈕和參數在哪一區")
+            # v2.67.0（使用者 2026-12-17「方便使用者找到想找的功能」）：F1 的「🗺 功能地圖」、每個按鈕記的區域和畫面上一樣
+            _check_regions(app, Hh)
+            _hc = app._guide().HelpCenter(app, ("map", None))
+            try:
+                root.update()
+                _hc.open(("map", None))
+                assert {"header", "left", "params", "icons", "status"} <= set(_hc.map_regions), _hc.map_regions
+                assert _hc.entries[0][1] == ("map", None), _hc.entries[0]
+                _ka = next(k_ for k_, a_ in enumerate(Hh.ACTIONS) if a_[3] == "clim")
+                assert any(t_ == ("action", _ka) for _t, t_, _x in _hc.entries)
+                _hc.open(("action", _ka))
+                _txt = " ".join(str(w_.cget("text") or "") for w_ in _hc._labels)
+                assert not _txt.strip() or "圖上方那一排按鈕" in _txt, _txt[:200]
+                _cur = app.current[app.category]
+                _p0 = next((q_ for q_ in _cur.params if not getattr(q_, "per_item", False)), None)
+                if _p0 is not None:
+                    _hc.open(("param", (_cur.name, _p0.key)))
+            finally:
+                _hc.win.destroy()
+            _cur = app.current[app.category]
+            _adv = getattr(app, "_adv", None) or {}
+            if _adv.get("keys"):                             # 收在「進階設定」裡的參數：帶過去時自動打開、捲過去
+                _was = app._adv_open(_adv["store"])
+                if _was:
+                    app._toggle_adv(_adv["store"])
+                _k_adv = _adv["keys"][-1]
+                assert app._guide().reveal_param(app, _cur.name, _k_adv) and app._revealed_param == _k_adv
+                assert app._adv_open(_adv["store"]), "帶到進階設定裡的參數時要自動打開"
+                if not _was:
+                    app._toggle_adv(_adv["store"])
+            _ent = [e_ for e_ in app._guide()._entries(app) if e_[0].startswith("⚙ 🎚 色階")]
+            assert _ent and _ent[0][1].startswith("在：右邊：圖上方那一排按鈕"), _ent[:1]
             _lap("複製資訊、儀器設定、自動更新間隔")
             from .core import snapshot as SNPt
             # 像 plottr 的 Copy Meta / Show Info：圖右上角「ⓘ」、run 清單右鍵
@@ -5764,6 +5883,7 @@ def main(gui=True, log=print, only=None):
         rep.check("樣品的 holder（平行板 / 垂直板）決定 B⊥、B∥x、B∥y、B∥z", check_holder)
         rep.check("磁場方向並排：切線、(B − B₀)/B_c、同一個範圍；批次的方向總表", lambda: check_field_dirs(db_path))
         rep.check("❔ 怎麼做：照目前的功能推薦（Ic vs B 先列 B₀、門檻）", check_howto_related)
+        rep.check("功能地圖：按鈕、選單、參數都記在哪一區（盤點表）", check_where)
         rep.check("量測中：已量多久、還要多久、幾點量完", check_eta)
         rep.check("干涉圖案：描出 I>0 / I<0 的 Ic 邊界、疊圖比較不同 Vg、批次", lambda: check_ic_edges(db_path))
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)

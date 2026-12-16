@@ -13,6 +13,28 @@
 （目前沒有）
 
 
+## v2.67.0（2026-12-17）— 找功能：F1「🗺 功能地圖」、按鈕記「區域」、參數帶過去、功能盤點表（按鈕都沒搬）
+
+使用者 23:59「整理一下 都做」後，00:09 改成「先做 F1 加強和功能地圖：馬上就比較好找，不用先搬任何按鈕；TIPS 只記了說明文字，
+沒記在哪個畫面、哪一區：每項多一個「區域」欄位，以後盤點表和 F1 功能地圖都能自動產生，位置也會準確」，00:24「方便使用者找到想找的功能」。
+所以這版**沒有搬按鈕、沒有改分組**。之前做到一半的「功能整理 A」（分組改「我想知道什麼」、共用找 Ic、下一步、⭐ 釘選 / 最近用過）
+留在**本機分支 `wip/v2.67-organize`**（ed744c4，沒推），等使用者說要搬再接著做（要從新的 main 重新套）。
+
+- `lta/helptext.py`：`REGIONS`（主視窗由上往下、由左往右 16 區的代碼和名稱）、`REGION_NAMES`、`PARAM_REGION`；
+  **ACTIONS 每一項多第 5 欄「區域」**：「代碼: 細節」（例如 `"icons: 🎚 色階（或在色條上點兩下）"`）；
+  `split_where`、`where_text`、`where_token`（細節裡要找的按鈕字）、`region_of(元件)`（往上找 `_lta_region`）、`param_where`
+  （參數的區域不用寫：照 registry 的 `P.section`）。ACTIONS 多一項「🗺 功能地圖」（代碼 map）。
+- `lta/gui/app.py`：主視窗的容器標 `_lta_region`（header、left、list、params、plotbar（▶ 繪圖那列和存圖大小那列）、icons、general（第三列）、
+  figtitle、cards（_head_extra）、status、text）；`reveal_param(key)`：打開收起來的進階設定 / 小標題那一區、捲過去、閃一下（`_revealed_param` 給測試）。
+- `lta/gui/guide.py`：`reveal_param(app, 功能, key)`；`action_map` 加 map；`_entries`（Ctrl+K）ACTIONS 的說明第一行「在：…」、搜尋比對區域的字、
+  參數項目改成帶到那一格；HelpCenter：目錄第一項「🗺 功能地圖」（`_page_map`：每一區的 ACTIONS、③ 分析功能照分組、目前功能的參數照小標題，藍字帶過去；
+  `map_regions` 給測試）、目錄最後列所有 ACTIONS（`_page_action`：在哪裡、做什麼、→ 打開）和參數（`_page_param`：哪些功能有、在哪一區）；
+  功能說明頁的參數照小標題分區、點名稱帶過去；開頭頁、功能頁、📘 說明選單都有功能地圖的連結。
+- `tools/inventory.py` → `docs/功能盤點.md`（自動產生；`--check`）。
+- selftest：`check_where`（每個 ACTIONS 有區域、REGIONS 不重複、token、region_of、param_where、盤點表是最新的）；
+  GUI 段「功能地圖、按鈕和參數在哪一區」：`_check_regions`（主視窗看得到的那幾區：找得到那個按鈕字，至少一個要在記的那一區，在別區找到就失敗）、
+  開功能地圖頁、action / param 頁、進階設定裡的參數帶過去會自動打開、Ctrl+K 的「在：」。HelpCenter 目錄多一項 → 「和「…」有關」那一列改看 entries[2]。
+
 ## v2.66.0（2026-12-16）— FFT 只看一段 / 自動分段、另外設的預覽（並排）、色塊換量 / 點格子、排除的點存檔（讀回先確認）、批次 HTML 總表｜狀態：已推 pending
 
 本來要併進 v2.65.0，做完時使用者剛好收了 v2.65.0 → 改成 v2.66.0。

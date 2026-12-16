@@ -65,6 +65,16 @@ def goto_feature(app, name):
     return True
 
 
+def reveal_param(app, name, key):
+    """v2.67.0：帶到某個功能的某個參數：切到那個功能、打開收起來的「進階設定」或小標題那一區、捲過去、閃一下。"""
+    if not goto_feature(app, name):
+        return False
+    try:
+        return bool(app.reveal_param(key))
+    except Exception:
+        return False
+
+
 def flash(widget, times=6, color=None):
     """把元件閃幾下（提示「按這裡」）。只對 tk 元件有效，ttk 元件會略過。"""
     color = color or T.ACCENTS["1D"]["main"]
@@ -245,9 +255,10 @@ def _entries(app):
                                                            "怎麼做 怎麼 說明 教學 how to"]),
                     lambda n=name: HelpCenter(app, ("howto", n))))
     acts = action_map(app)
-    for title, desc, kw, code in H.ACTIONS:
+    for title, desc, kw, code, where in H.ACTIONS:
         if code in acts:
-            out.append((f"⚙ {title}", desc, f"{title} {desc} {kw}", acts[code]))
+            w = H.where_text(where)                       # v2.67.0：在哪裡（搜尋也比對區域的字）
+            out.append((f"⚙ {title}", f"在：{w}\n{desc}", f"{title} {desc} {kw} {w}", acts[code]))
     _param_entries(app, out)
     return out
 
@@ -283,7 +294,8 @@ def action_map(app):
             "plugins": app.open_plugin_dir,
             "panels": app.show_all_panels, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
             "pins": app.open_pins, "shortcuts": lambda: app._cheats().show_shortcuts(app),
-            "messages": lambda: app._cheats().show_messages(app)}
+            "messages": lambda: app._cheats().show_messages(app),
+            "map": lambda: HelpCenter(app, ("map", None))}
 
 
 def _param_entries(app, out):
@@ -294,13 +306,15 @@ def _param_entries(app, out):
         for a in lst:
             for p in a.params:
                 tip = p.tip or H.tip(a.name, p.key)
-                ent = params.setdefault(p.label, {"tip": tip, "where": []})
+                ent = params.setdefault(p.label, {"tip": tip, "where": [], "key": p.key, "sec": p.section})
                 ent["where"].append(a.name)
     for label, ent in params.items():
         where = ent["where"]
         names = "、".join(f"「{w}」" for w in where[:3]) + ("等" if len(where) > 3 else "")
-        out.append((f"　· {label}", f"參數，在 {names}：{ent['tip']}", f"{label} {ent['tip']}",
-                    lambda n=where[0]: goto_feature(app, n)))
+        sec = ent.get("sec") or ""
+        loc = f"參數區 ›「{sec}」那一區" if sec else "參數區"
+        out.append((f"　· {label}", f"參數，在 {names}的{loc}：{ent['tip']}", f"{label} {ent['tip']} {sec}",
+                    lambda n=where[0], k=ent["key"]: reveal_param(app, n, k)))
     return out
 
 
@@ -434,6 +448,7 @@ def help_menu(app, widget):
     m = tk.Menu(app.root, tearoff=0, font=T.font(10))
     m.add_command(label="📖 說明中心：所有功能、參數、流程（F1）", command=lambda: HelpCenter(app))
     m.add_command(label="🔍 我想要…（Ctrl+K 搜尋功能與設定）", command=lambda: CommandPalette(app))
+    m.add_command(label="🗺 功能地圖：每一區有什麼（按鈕、選單、參數在哪裡）", command=lambda: HelpCenter(app, ("map", None)))
     m.add_command(label="❔ 怎麼做：手動調 B₀、holder、切線、色階…（一步一步）", command=lambda: app.show_howto(None))
     m.add_separator()
     for name in H.FLOWS:
@@ -560,7 +575,8 @@ class HelpCenter:
     def _build_entries(self):
         from .. import helptext as H
         app = self.app
-        out = [("📌 開始之前：怎麼用這個軟體", ("intro", None), "開始 入門 快捷鍵 步驟 卡 慢 舊電腦")]
+        out = [("🗺 功能地圖：每一區有什麼", ("map", None), "地圖 功能地圖 在哪裡 哪裡 找不到 位置 區域 按鈕 選單 map"),
+               ("📌 開始之前：怎麼用這個軟體", ("intro", None), "開始 入門 快捷鍵 步驟 卡 慢 舊電腦")]
         a_ctx = self._context_analysis()
         rel = H.related_howtos(a_ctx)
         if rel:                                     # 跟目前的功能有關的先列（使用者 2026-12-16）
@@ -586,6 +602,20 @@ class HelpCenter:
                 text = " ".join([a.name, " ".join((a.titles or {}).values()), a.help or "", f.get("when", ""),
                                  f.get("keywords", ""), cat, " ".join(p.label for p in a.params)])
                 out.append((f"{a.icon} {a.title(app.probe)}", ("feature", a.name), text))
+        # v2.67.0：按鈕、選單（ACTIONS）和每個參數也找得到，頁面上寫在哪一區
+        out.append(("— ⚙ 按鈕、選單、設定（寫在哪一區）—", None, ""))
+        for k, (title, desc, kw, _code, where) in enumerate(H.ACTIONS):
+            out.append((f"⚙ {title}", ("action", k), f"{title} {desc} {kw} {H.where_text(where)}"))
+        out.append(("— · 參數（寫在哪個功能的哪一區）—", None, ""))
+        seen = set()
+        for lst in app.analyses.values():
+            for a in lst:
+                for prm in a.params:
+                    if prm.label in seen:
+                        continue
+                    seen.add(prm.label)
+                    out.append((f"· {prm.label}", ("param", (a.name, prm.key)),
+                                f"{prm.label} {prm.tip or H.tip(a.name, prm.key)} {prm.section} 參數"))
         return out
 
     def _context_analysis(self):
@@ -693,6 +723,7 @@ class HelpCenter:
         self._lab("📖 說明中心", fg=self.acc["text"], font=T.font(15, "bold"), pady=(0, 6))
         self._lab("左邊選一個功能看完整說明（什麼時候用、要選的資料、步驟、怎麼看結果、示意圖、每個參數的意思）。"
                   "這一頁和每個說明頁都可以用滑鼠滾輪往下捲。", fg=T.MUTED)
+        self._link("🗺 功能地圖：每一區有什麼（找不到按鈕、參數在哪裡時看這裡）", lambda: self.open(("map", None)))
         for title, lines in INTRO:
             self._head(title)
             for t in lines:
@@ -734,6 +765,114 @@ class HelpCenter:
         ttk.Button(self._pf, text="▶ 開始這個流程（小視窗會一步一步帶著做）", style="Accent.TButton",
                    command=lambda: (self.win.destroy(), FlowGuide(self.app, name))).pack(anchor="w", pady=12)
 
+    # ---- v2.67.0：🗺 功能地圖、按鈕 / 參數在哪裡
+    def _go_link(self, text, cmd, detail=""):
+        """一行：藍字（點了帶過去）＋ 灰字的位置細節。"""
+        row = tk.Frame(self._pf, bg=T.CARD)
+        row.pack(anchor="w", fill="x", padx=(8, 0), pady=1)
+        lk = tk.Label(row, text=text, bg=T.CARD, fg=self.acc["text"], cursor="hand2", font=T.font(10, "underline"),
+                      anchor="w")
+        lk.pack(side="left")
+        lk.bind("<Button-1>", lambda e: cmd())
+        if detail:
+            d = tk.Label(row, text="　" + detail, bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", justify="left",
+                         wraplength=T.px(420))
+            d.pack(side="left", fill="x", expand=True)
+            self._labels.append(d)
+        return lk
+
+    def _run_action(self, k):
+        from .. import helptext as H
+        code = H.ACTIONS[k][3]
+        fn = action_map(self.app).get(code)
+        if fn is None:
+            return False
+        try:
+            fn()
+        except Exception as e:
+            self.app.status(f"沒辦法打開：{e}", "warn")
+            return False
+        return True
+
+    def _page_map(self, _):
+        """主視窗由上往下、由左往右：每一區有哪些功能、按鈕、設定；點了帶過去（參數會打開那一區、閃一下）。"""
+        from .. import helptext as H
+        app = self.app
+        self._lab("🗺 功能地圖：每一區有什麼", fg=self.acc["text"], font=T.font(15, "bold"), pady=(0, 4))
+        self._lab("照主視窗由上往下、由左往右排。藍字點了帶你過去（參數會打開收起來的那一區、閃一下）；"
+                  "左邊的搜尋也找得到每個按鈕、參數，說明頁會寫它在哪一區。", fg=T.MUTED)
+        by_region = {}
+        for k, act in enumerate(H.ACTIONS):
+            code, detail = H.split_where(act[4])
+            by_region.setdefault(code, []).append((k, act[0], detail))
+        self.map_regions = []                              # 測試用：畫出來的區
+        for code, rname in H.REGIONS:
+            if code == "left":
+                self._head(rname)
+                self.map_regions.append(code)
+                for cat, lst in app.analyses.items():
+                    group = None
+                    for a in lst:
+                        if a.group != group:
+                            group = a.group
+                            self._lab(f"{cat} · {group}", fg=T.MUTED, font=T.font(9, "bold"), pady=(4, 0), padx=(6, 0))
+                        self._go_link(f"{a.icon} {a.title(app.probe)}",
+                                      lambda n=a.name: (goto_feature(app, n), self.win.lift()))
+            elif code == H.PARAM_REGION:
+                self._head(rname)
+                self.map_regions.append(code)
+                cur = self._context_analysis()
+                if cur is not None and cur.params:
+                    from ..core.registry import by_section
+                    self._lab(f"目前的功能「{cur.title(app.probe)}」的參數（照小標題分區；別的功能的參數在它自己的說明頁）",
+                              fg=T.MUTED, font=T.font(9))
+                    secs = {}
+                    for prm in by_section(list(cur.params)):
+                        secs.setdefault(prm.section or "（沒有小標題的）", []).append(prm)
+                    for sec, prms in secs.items():
+                        self._lab(f"▪ {sec}", font=T.font(9, "bold"), pady=(4, 0), padx=(6, 0))
+                        for prm in prms:
+                            self._go_link(prm.label, lambda n=cur.name, k=prm.key: (reveal_param(app, n, k),
+                                                                                  self.win.lift()))
+                for k, title, detail in by_region.get(code, []):
+                    self._go_link(f"⚙ {title}", lambda k=k: self._run_action(k), detail)
+            elif by_region.get(code):
+                self._head(rname)
+                self.map_regions.append(code)
+                for k, title, detail in by_region[code]:
+                    self._go_link(f"⚙ {title}", lambda k=k: self._run_action(k), detail)
+
+    def _page_action(self, k):
+        from .. import helptext as H
+        title, desc, _kw, code, where = H.ACTIONS[k]
+        self._lab(f"⚙ {title}", fg=self.acc["text"], font=T.font(14, "bold"), pady=(0, 4))
+        self._head("在哪裡")
+        self._lab(H.where_text(where))
+        self._head("做什麼")
+        self._lab(desc)
+        if code in action_map(self.app):
+            ttk.Button(self._pf, text="→ 打開", style="Accent.TButton",
+                       command=lambda: self._run_action(k)).pack(anchor="w", pady=(8, 2))
+        self._link("🗺 看功能地圖（每一區有什麼）", lambda: self.open(("map", None)))
+
+    def _page_param(self, arg):
+        from .. import helptext as H
+        app = self.app
+        label = next((p.label for lst in app.analyses.values() for a in lst for p in a.params if p.key == arg[1]
+                      and a.name == arg[0]), arg[1])
+        self._lab(f"· {label}", fg=self.acc["text"], font=T.font(14, "bold"), pady=(0, 4))
+        self._head("在哪裡（有這個參數的功能）")
+        for a in (x for lst in app.analyses.values() for x in lst):
+            prm = next((p for p in a.params if p.label == label), None)
+            if prm is None:
+                continue
+            self._go_link(f"{a.icon} {a.title(app.probe)}", lambda n=a.name, k=prm.key: (reveal_param(app, n, k),
+                                                                                       self.win.lift()),
+                          H.param_where(None, prm))
+            tip = prm.tip or H.tip(a.name, prm.key)
+            if tip:
+                self._lab(tip, fg=T.MUTED, font=T.font(9), padx=(24, 0))
+
     def _page_feature(self, name):
         from .. import helptext as H
         app = self.app
@@ -747,6 +886,7 @@ class HelpCenter:
                   + ("" if a.multi else "　（一次分析一筆）"), fg=T.MUTED, font=T.font(9))
         ttk.Button(self._pf, text="→ 前往這個功能", style="Accent.TButton",
                    command=lambda: (goto_feature(app, name), self.win.lift())).pack(anchor="w", pady=(6, 2))
+        self._link("🗺 功能地圖（每一區有什麼；參數照小標題分區，點了帶過去）", lambda: self.open(("map", None)))
         rel = H.related_howtos(a, 4)
         if rel:                                     # 這個功能常用到的「怎麼做」
             self._head("❔ 怎麼做（這個功能常用到的）")
@@ -770,12 +910,20 @@ class HelpCenter:
                 self._lab(f"Q：{q}", font=T.font(10, "bold"), pady=(4, 0), padx=(6, 0))
                 self._lab(f"A：{ans}", fg=T.MUTED, padx=(6, 0))
         if a.params:
-            self._head(f"參數說明（{len(a.params)} 個）")
-            for prm in a.params:
+            from ..core.registry import by_section
+            self._head(f"參數說明（{len(a.params)} 個；在「中間下半：參數」，照小標題分區）")
+            sec_prev = None
+            for prm in by_section(list(a.params)):
+                if prm.section != sec_prev:                # v2.67.0：照參數區的小標題分區（和畫面上一樣）
+                    sec_prev = prm.section
+                    self._lab(f"▪ {prm.section or '（沒有小標題的）'}", fg=self.acc["text"], font=T.font(9, "bold"),
+                              pady=(6, 0), padx=(2, 0))
                 tip = prm.tip or H.tip(name, prm.key)
                 extra = f"　選項：{' / '.join(map(str, prm.choices))}" if prm.choices else f"　預設：{prm.default!r}"
-                self._lab(f"• {prm.label}" + ("（逐筆）" if prm.per_item else ""), font=T.font(10, "bold"),
-                          pady=(4, 0), padx=(6, 0))
+                lk = self._link(f"• {prm.label}" + ("（逐筆）" if prm.per_item else ""),
+                                lambda k=prm.key: (reveal_param(app, name, k), self.win.lift()))
+                lk.pack_configure(padx=(6, 0), pady=(2, 0))
+                lk.configure(font=T.font(10, "bold"))
                 self._lab(f"{tip}{extra}", fg=T.MUTED, font=T.font(9), padx=(18, 0))
         flows = [n for n, steps in H.FLOWS.items() if any(st[2] == ("feature", name) for st in steps)]
         if flows:

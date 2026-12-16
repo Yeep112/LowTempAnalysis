@@ -442,6 +442,7 @@ class App:
         pw.add_pane(right_o, stretch=True, minsize=T.px(400))
         self._panes_lmr = (left_o, mid_o, right_o)
         self._left_inner = left
+        left._lta_region = "left"
         self._build_left(left)
         self._build_middle(mid)
         self._build_right(right)
@@ -488,6 +489,7 @@ class App:
     def _build_header(self):
         h = tk.Frame(self.root, bg=T.HEADER, height=T.px(64))
         h.pack(fill="x")
+        h._lta_region = "header"                         # v2.67.0：區域（helptext.REGIONS；F1 功能地圖、盤點表）
         logo = tk.Frame(h, bg=T.HEADER)
         logo.pack(side="left", padx=(16, 24), pady=8)
         self.logo_mark = tk.Label(logo, text="◢", bg=T.HEADER, fg=T.ACCENTS["1D"]["main"],
@@ -692,6 +694,7 @@ class App:
         self._mid_paned = vp
         data = tk.Frame(vp, bg=T.CARD)
         prm = tk.Frame(vp, bg=T.CARD)
+        data._lta_region, prm._lta_region = "list", "params"
         vp.add_pane(data, stretch=True, minsize=T.px(150))
         vp.add_pane(prm, stretch=True, minsize=T.px(260))
 
@@ -865,6 +868,7 @@ class App:
 
         btn = tk.Frame(prm, bg=T.CARD)
         btn.pack(side="bottom", fill="x", pady=(8, 0), before=disp)
+        btn._lta_region = disp._lta_region = "plotbar"
         ttk.Button(btn, text="▶  繪圖", style="Accent.TButton", command=self.plot).pack(side="left", fill="x", expand=True)
         ttk.Button(btn, text="⬇ 存圖", style="Ghost.TButton", command=self.save_figure).pack(side="left", padx=(6, 0))
         ttk.Button(btn, text="⇩ CSV", style="Ghost.TButton", command=self.export_csv).pack(side="left", padx=(6, 0))
@@ -873,6 +877,7 @@ class App:
     def _build_right(self, parent):
         head = tk.Frame(parent, bg=T.CARD)
         head.pack(fill="x")
+        head._lta_region = "figtitle"
         self.plot_icon = tk.Label(head, text="◢", bg=T.ACCENTS["1D"]["soft"], fg=T.ACCENTS["1D"]["main"],
                                   font=T.font(16, "bold"), width=2, pady=2)
         self.plot_icon.pack(side="left", padx=(0, 10))
@@ -887,6 +892,7 @@ class App:
         # 提示、結果卡、一鍵按鈕放在標題列下面、整個寬度（不擠在標題那一欄：窄螢幕時才不會一個一行把圖擠掉）
         self._head_extra = tk.Frame(parent, bg=T.CARD)
         self._head_extra.pack(fill="x")
+        self._head_extra._lta_region = "cards"
         self.plot_hint = tk.Label(self._head_extra, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9),
                                   anchor="w", justify="left", width=1)
         self.plot_title.configure(justify="left")
@@ -1049,6 +1055,7 @@ class App:
         self.canvas.mpl_connect("figure_leave_event", lambda e: self._axcopy_hide_later(900))
 
         tbox = tk.Frame(txtf, bg=T.CARD)
+        txtf._lta_region = "text"
         tbox.pack(fill="both", expand=True, pady=(6, 0))
         self.text = tk.Text(tbox, height=7, font=(T.MONO_FAMILY, 10), wrap="none", bg=T.TEXT_BG,
                             fg=T.TEXT, bd=0, highlightthickness=1, highlightbackground=T.BORDER,
@@ -3218,6 +3225,7 @@ class App:
         icons = Flow(parent, bg=T.CARD, gap=T.px(4), pady=T.px(2))      # 放不下時自動換行（125% 的小螢幕也不會被切掉）
         icons.pack(fill="x", pady=(6, 0))
         self._icon_row = icons
+        icons._lta_region = "icons"
         rows_box = tk.Frame(parent, bg=T.CARD, height=1)
         rows_box.pack(fill="x")
         self._rows_box = rows_box
@@ -3341,6 +3349,7 @@ class App:
 
         # ---- 第三列：通用設定（每個功能都在這裡）＋ 座標範圍
         bar3 = bar_flow()
+        bar3._lta_region = "general"
         self.gen_vars = dict(offset=tk.StringVar(), ylog=tk.BooleanVar(), smooth=tk.StringVar(),
                              unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")),
                              bunit=tk.StringVar(value=self.gui_settings.get("field_unit", "自動")))
@@ -3604,6 +3613,7 @@ class App:
 
     def _build_status(self):
         bar = tk.Frame(self.root, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER)
+        bar._lta_region = "status"
         bar.pack(fill="x", side="bottom")
         self.status_dot = tk.Label(bar, text="●", bg=T.CARD, fg=T.FAINT, font=T.font(10))
         self.status_dot.pack(side="left", padx=(10, 4), pady=3)
@@ -6576,6 +6586,29 @@ class App:
             self.status("沒有隱藏的選項（在參數上按右鍵 →「隱藏這個選項」可以把不用的選項藏起來，例如「扣背景」）", "info")
             return
         self.hide_params(hid, False)
+
+    def reveal_param(self, key):
+        """v2.67.0（F1 功能地圖、Ctrl+K 搜尋參數）：目前功能的某個參數 → 打開收起來的進階設定 / 小標題那一區、捲過去、閃一下。
+        回傳找不找得到（被隱藏、不適用於目前資料的找不到）。"""
+        adv = getattr(self, "_adv", None) or {}
+        if key in (adv.get("keys") or ()) and not self._adv_open(adv.get("store")):
+            self._toggle_adv(adv.get("store"))
+        store = getattr(self, "_section_store", None)
+        for sec, keys in (getattr(self, "_section_keys", None) or {}).items():
+            if key in keys and self._section_closed(store, sec):
+                self._toggle_section(store, sec)
+        lab, w = (getattr(self, "_param_widgets", None) or {}).get(key, (None, None))
+        target = w if w is not None else lab
+        if target is None:
+            self.status("這個參數現在沒有顯示（被隱藏了、或不適用於目前選的資料）", "warn")
+            return False
+        self._scroll_param_into_view(target)
+        from . import guide as _G
+        for x in (lab, w):
+            if x is not None:
+                _G.flash(x)
+        self._revealed_param = key                          # 測試用
+        return True
 
     def _adv_open(self, store):
         return bool((self.gui_settings.get("adv_open") or {}).get(store, False))

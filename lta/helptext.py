@@ -825,121 +825,196 @@ def suggest_fix(analysis_name: str, error_text: str):
 
 
 # Ctrl+K 搜尋：設定與操作（功能本身由 FEATURES 自動加入）
+# ---------------------------------------------------------------------------
+# 區域（v2.67.0，使用者 2026-12-17：說明只記了做什麼，沒記在哪個畫面、哪一區）
+# ACTIONS 每一項最後一欄 = 區域：「代碼: 細節」，代碼是下面 REGIONS 的一個（主視窗由上往下、由左往右）。
+# 參數的區域不用寫：照 registry 的 P.section 自動來（參數區的哪一個小標題）。
+# F1 說明中心的「🗺 功能地圖」、Ctrl+K 的「在哪裡」、docs/功能盤點.md（python tools/inventory.py）都從這裡產生。
+# ---------------------------------------------------------------------------
+REGIONS = [
+    ("header", "上方工具列"),
+    ("tools", "上方工具列 ›「▾ 工具」選單"),
+    ("settings", "上方工具列 ›「⚙ 設定」視窗"),
+    ("left", "左欄（① 量測方式、② 圖的種類、③ 分析功能）"),
+    ("list", "中間上半：資料（run 清單、搜尋框）"),
+    ("listmenu", "中間上半：run 清單上按右鍵"),
+    ("params", "中間下半：參數"),
+    ("plotbar", "中間最下面：▶ 繪圖、⬇ 存圖、⇩ CSV、存圖大小"),
+    ("icons", "右邊：圖上方那一排按鈕（🎨 樣式、▦ 多張圖・大小、⚙ 通用・範圍、🧪 資料處理、🎚 色階…）"),
+    ("general", "右邊：圖上方 ›「⚙ 通用・範圍」那一列"),
+    ("figtitle", "右邊：圖的標題列"),
+    ("cards", "右邊：圖上方的提示、結果卡、一鍵按鈕"),
+    ("figure", "右邊：圖上（滑鼠移上去、點兩下）"),
+    ("text", "右邊：圖下面的文字結果"),
+    ("status", "最下面的狀態列"),
+    ("keys", "鍵盤"),
+]
+REGION_NAMES = dict(REGIONS)
+PARAM_REGION = "params"
+
+
+def split_where(where):
+    """「icons: 🎚 色階」→ ("icons", "🎚 色階")；沒有細節 → (代碼, "")。"""
+    code, _sep, detail = str(where or "").partition(":")
+    return code.strip(), detail.strip()
+
+
+def where_text(where):
+    """ACTIONS 的區域 → 給人看的位置：「右邊：圖上方那一排按鈕 › 🎚 色階」。"""
+    code, detail = split_where(where)
+    name = REGION_NAMES.get(code, code)
+    if code in ("icons",):
+        name = "右邊：圖上方那一排按鈕"
+    return f"{name} › {detail}" if detail else name
+
+
+def region_of(widget):
+    """畫面上的元件在哪一區（主視窗的容器上標的 _lta_region）；不在標過的區 → ""。"""
+    w = widget
+    while w is not None:
+        r = getattr(w, "_lta_region", None)
+        if isinstance(r, str) and r:
+            return r
+        w = getattr(w, "master", None)
+    return ""
+
+
+def where_token(where):
+    """區域細節裡要找的按鈕文字：有「…」用第一個；不然取到「（」「 →」「、」之前（「⬇ 存圖（或 Ctrl+S）」→「⬇ 存圖」）。"""
+    _code, detail = split_where(where)
+    if "「" in detail and "」" in detail.split("「", 1)[1]:
+        return detail.split("「", 1)[1].split("」", 1)[0].strip()
+    for sep in ("（", " →", "、", "("):
+        detail = detail.split(sep, 1)[0]
+    return detail.strip()
+
+
+def param_where(analysis, prm):
+    """參數在哪裡：「③ 分析功能選「…」→ 中間下半：參數 ›「扣背景」那一區」。"""
+    sec = str(getattr(prm, "section", "") or "")
+    base = REGION_NAMES[PARAM_REGION]
+    inner = f"{base} ›「{sec}」那一區" if sec else base
+    name = getattr(analysis, "name", "")
+    return f"左欄選「{name}」→ {inner}" if name else inner
+
+
 ACTIONS = [
+    ("🗺 功能地圖（每一區有什麼）", "照主視窗由上往下、由左往右列出每一區的按鈕、選單、參數，點了帶過去；找不到某個功能在哪裡時看這裡",
+     "地圖 功能地圖 在哪裡 哪裡 找不到 位置 區域 按鈕 選單 全部功能 map", "map", "header: 📘 說明 → 🗺 功能地圖（或 F1 目錄最上面）"),
     ("存圖", "Ctrl+S；論文固定尺寸在「⚙ 存圖設定」；有好幾張子圖時可以只存其中幾張、標題留或不留",
-     "save 存檔 輸出 png pdf 只存一張 子圖 標題", "save"),
+     "save 存檔 輸出 png pdf 只存一張 子圖 標題", "save", "plotbar: ⬇ 存圖（或 Ctrl+S）"),
     ("多張圖：摺疊某一張", "圖上方「多張圖：☑ …」點一下摺疊那張，其他的放大填滿；再點一下顯示",
-     "panel 子圖 摺疊 隱藏 收起 fold hide 放大 多張圖", "panels"),
+     "panel 子圖 摺疊 隱藏 收起 fold hide 放大 多張圖", "panels", "figure: 圖上方的「多張圖：☑ …」"),
     ("⚡ 閘極換算（n、μ、D）", "每個閘極的介電層厚度、ε_r、Dirac 點 V₀ → 圖的閘極軸可以換成載子濃度、化學勢、位移場",
      "gate 閘極 載子濃度 carrier density 化學勢 chemical potential 位移場 displacement Dirac 中性點 hBN SiO2 介電",
-     "gatecal"),
+     "gatecal", "tools: ⚡ 閘極換算…"),
     ("量測通道（DC / lock-in）", "同一筆 run 有好幾個量測值時，圖的標題列右邊選要分析哪一個",
-     "channel 通道 量測值 measured K2 lockin lock-in 選", "lockin"),
+     "channel 通道 量測值 measured K2 lockin lock-in 選", "lockin", "figtitle: 「量測通道」下拉選單（有 2 個以上通道才出現）"),
     ("〰 lock-in 訊號當作 dV/dI", "資料處理加上「lock-in → dV/dI」：÷ 交流激發振幅，之後要 dV/dI 直接用、二次微分只再微分一次",
-     "lockin lock-in 鎖相 交流 AC dV/dI 微分電阻 激發 excitation", "lockin"),
+     "lockin lock-in 鎖相 交流 AC dV/dI 微分電阻 激發 excitation", "lockin", "icons: 🧪 資料處理 →「lock-in → dV/dI」"),
     ("〰 每筆的 lock-in 激發振幅", "每一筆自動從名稱讀 Iac=…，也可以每筆自己填（工具選單）",
-     "lockin lock-in 激發 振幅 excitation amplitude Iac 每筆", "lockin_amp"),
+     "lockin lock-in 激發 振幅 excitation amplitude Iac 每筆", "lockin_amp", "tools: 〰 每筆的 lock-in 交流激發振幅…"),
     ("複製圖到簡報（Ctrl+C）", "把目前的圖複製到剪貼簿，到 PowerPoint / Word 直接 Ctrl+V；Ctrl+Shift+C 是向量圖。"
      "只要其中一張子圖：滑鼠移到那張圖上，按右上角出現的「⧉ 複製」（Shift + 點是向量圖）",
-     "copy 複製 剪貼簿 clipboard 簡報 ppt powerpoint word 貼上 向量 svg 子圖 單張 一張 copy figure plottr", "copy"),
+     "copy 複製 剪貼簿 clipboard 簡報 ppt powerpoint word 貼上 向量 svg 子圖 單張 一張 copy figure plottr", "copy", "figure: 每張子圖右上角的「⧉ 複製」（整張圖：Ctrl+C）"),
     ("複製 run 的資訊（資料庫、run、GUID、實驗描述…）", "run 清單右鍵「📋 複製這筆的資訊」，或圖右上角的「ⓘ」：資料庫、run、GUID、"
      "實驗描述、量測時間、點數、掃描軸範圍、檔案位置和開啟連結，貼到筆記或報告（像 plottr 的 Copy Meta）",
-     "copy meta 資訊 guid 實驗描述 時間 點數 筆記 報告 複製文字 run 資訊 plottr", "copy_info"),
+     "copy meta 資訊 guid 實驗描述 時間 點數 筆記 報告 複製文字 run 資訊 plottr", "copy_info", "listmenu: 📋 複製這筆的資訊（或圖右上角的 ⓘ）"),
     ("樣品的 holder（B⊥、B∥ 是哪個方向）", "平行板：y 垂直樣品（B⊥）、x、z 平行（B∥x、B∥z）；垂直板：z 垂直樣品（B⊥）、x、y 平行（B∥x、B∥y）。"
      "每個資料庫記一個；第一次開有 x / y / z 磁場的資料庫會在清單上面問，之後在「工具」或通用設定的「樣品 holder」改",
-     "holder 平行板 垂直板 磁場 方向 垂直 平行 in-plane out-of-plane Bx By Bz 樣品 B⊥ B∥", "holder"),
+     "holder 平行板 垂直板 磁場 方向 垂直 平行 in-plane out-of-plane Bx By Bz 樣品 B⊥ B∥", "holder", "tools: 🧲 樣品的 holder…"),
     ("減平均（一鍵開關）", "🎚 色階旁邊的「Δ 減平均」：每條掃描減掉自己的平均，細小的變化比較看得出來；再按一次關掉。"
-     "要每欄減、中位數在「🧪 資料處理」改", "減平均 subtract average 偏移 每條 背景 細節 offset 平均 中位數", "submean"),
+     "要每欄減、中位數在「🧪 資料處理」改", "減平均 subtract average 偏移 每條 背景 細節 offset 平均 中位數", "submean", "icons: Δ 減平均"),
     ("量測中自動更新：每幾秒看一次", "右鍵上方的「量測中自動更新」或 ⚙ 設定 →「資料與輸出」：2、5、10、30、60 秒；"
-     "正在量的那筆在圖的左上角標「● 量測中…」", "自動更新 間隔 refresh interval 即時 量測中 秒 live", "settings_perf"),
+     "正在量的那筆在圖的左上角標「● 量測中…」", "自動更新 間隔 refresh interval 即時 量測中 秒 live", "settings_perf", "header: 「量測中自動更新」按右鍵（或 ⚙ 設定 →「資料與輸出」）"),
     ("量測時的儀器設定（snapshot）", "run 清單右鍵「ⓘ 量測時的儀器設定」，或圖右上角的「ⓘ」：qcodes 存的儀器設定（lock-in 頻率、"
      "閘極電壓、溫度…）樹狀清單、可以搜尋；選兩筆時比較差在哪（像 plottr 的 Show Info）",
-     "snapshot 儀器 設定 station show info lock-in 頻率 time constant 比較 差異 參數 plottr", "snapshot"),
+     "snapshot 儀器 設定 station show info lock-in 頻率 time constant 比較 差異 參數 plottr", "snapshot", "listmenu: ⓘ 量測時的儀器設定（或圖右上角的 ⓘ）"),
     ("🧪 資料處理（可疊）", "平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，套用到所有分析功能",
      "pipeline 處理 平滑 smooth 背景 background 相減 微分 derivative log 正規化 normalize 對稱化 裁切 crop 前處理",
-     "pipeline"),
+     "pipeline", "icons: 🧪 資料處理"),
     ("🎚 色階（直方圖 · gamma）", "看色圖的數值分布，拖曳上下限、調 gamma；也可以在色條上點兩下",
-     "clim 色階 colorbar 色條 直方圖 histogram gamma 對比 contrast 範圍 vmin vmax 尖峰", "clim"),
+     "clim 色階 colorbar 色條 直方圖 histogram gamma 對比 contrast 範圍 vmin vmax 尖峰", "clim", "icons: 🎚 色階（或在色條上點兩下）"),
     ("✂ 切線工具", "一次產生一組切線、複製 / 貼上切線位置、斜率清單（Ctrl + 拖曳畫斜線）",
-     "cut linecut 切線 一組 series 複製 貼上 copy paste 斜率 slope 斜線 量測", "cuts"),
+     "cut linecut 切線 一組 series 複製 貼上 copy paste 斜率 slope 斜線 量測", "cuts", "icons: ✂ 切線"),
     ("〰 lock-in 的電流是交流振幅（I_ac）嗎？重新選", "lock-in 量、電流只從 0 往正掃時會在圖上方問一次（交流振幅 → 標成 I_ac；"
      "直流偏壓 + 交流 → 當作 dV/dI）；選錯了按這裡，下次畫圖會再問",
-     "lock-in 交流 振幅 I_ac V_ac 直流 偏壓 dV/dI 電流軸 重新選", "iac_ask"),
+     "lock-in 交流 振幅 I_ac V_ac 直流 偏壓 dV/dI 電流軸 重新選", "iac_ask", "cards: 圖上方問「I_ac 還是 dV/dI」那一列"),
     ("📄 結果檔（存圖 / CSV 時順便存 .mtres.json）", "存好圖或 CSV 後會問要不要順便存一份結果檔、存在哪："
      "記下資料庫、run、GUID、完整分析參數和結果，Magic Tool 等軟體可以讀。這裡可以改成每次自動存或不存",
-     "結果檔 mtres json provenance GUID 樣品 存圖 CSV 紀錄 Magic Tool 使用者 identity", "result_file"),
+     "結果檔 mtres json provenance GUID 樣品 存圖 CSV 紀錄 Magic Tool 使用者 identity", "result_file", "plotbar: ⚙ 存圖設定 →「存圖 / CSV 時的結果檔」"),
     ("📄 開啟結果檔（重現當時的圖）", "選一個 .mtres.json：自動開當時的資料庫（搬走了用 GUID 找）、選同樣的 run、"
      "切到同一個分析功能、套回當時的參數，把那張圖重畫出來",
-     "開啟 結果檔 重現 mtres json 回到 當時 參數 provenance GUID 打開", "open_result"),
+     "開啟 結果檔 重現 mtres json 回到 當時 參數 provenance GUID 打開", "open_result", "tools: 📄 開啟結果檔…"),
     ("📨 Telegram 通知（量完 run、批次做完）", "用你自己的 bot 傳訊息給你：貼上 @BotFather 給的 token → 對 bot 按 Start、"
      "按「找我的帳號」→ 傳測試訊息。開著軟體、勾「量測中自動更新」時，每量完一個 run 通知你；批次分析做完也會通知",
-     "Telegram 通知 bot token BotFather 量完 run 批次 訊息 手機 提醒", "telegram"),
+     "Telegram 通知 bot token BotFather 量完 run 批次 訊息 手機 提醒", "telegram", "tools: 📨 Telegram 通知…"),
     ("✈ 離線模式（只在收更新、你按的時候連網）", "打開後不自動檢查更新、Telegram 通知先存在本機；按「收更新」「立即檢查更新」"
      "或「立刻同步」才連網。同一台電腦的 Magic Tool 也會一起切換。狀態列右下角隨時看得到「已連線 / 離線 / 離線模式」和幾筆待同步",
-     "離線 離線模式 網路 斷線 量測電腦 不要連網 飛航 offline", "offline_mode"),
+     "離線 離線模式 網路 斷線 量測電腦 不要連網 飛航 offline", "offline_mode", "status: 右下角「🌐」點一下（或 ⚙ 設定 →「更新」）"),
     ("🌐 立刻同步（補傳排隊的通知）", "把沒網路或離線模式時排隊的 Telegram 通知馬上傳出去（狀態列右下角也點得到）",
-     "同步 立刻同步 補傳 排隊 Telegram 通知 網路", "sync_now"),
+     "同步 立刻同步 補傳 排隊 Telegram 通知 網路", "sync_now", "status: 右下角「🌐」點一下 → 立刻同步"),
     ("📋 待同步清單（排隊的通知一則一則看）", "還沒傳出去的 Telegram 通知一則一則列出來：全部送出、只送選的、刪掉選的；"
      "同一台電腦 Magic Tool 排隊的蝕刻紀錄也看得到。最多排 200 則，再多的最舊的合併成一則；排超過 7 天會提醒一次",
-     "待同步 清單 排隊 待送 刪除 Telegram 通知 Magic Tool 蝕刻 網路 離線", "queue_list"),
+     "待同步 清單 排隊 待送 刪除 Telegram 通知 Magic Tool 蝕刻 網路 離線", "queue_list", "status: 右下角「🌐」點一下 → 待同步清單"),
     ("🧹 清理暫存（沒有在用的）", "刪掉電腦暫存資料夾裡 LowTempAnalysis 留下、沒在用的資料夾（lta_ 開頭、超過 1 小時沒動過，"
      "例如以前的測試、存圖預覽），顯示找到幾個、刪了幾個；正在用的、別的程式的都不會動",
-     "清理 暫存 temp tmp 垃圾 空間 磁碟 刪除 測試 殘留", "clean_temp"),
+     "清理 暫存 temp tmp 垃圾 空間 磁碟 刪除 測試 殘留", "clean_temp", "tools: 🧹 清理暫存"),
     ("開啟外部擴充資料夾", "自己加的分析功能（.py）放這裡，自動更新不會蓋掉（寫法見「擴充指南.md」4.1）",
-     "plugin 擴充 外掛 外部 自己加 分析功能 資料夾 更新 消失", "plugins"),
+     "plugin 擴充 外掛 外部 自己加 分析功能 資料夾 更新 消失", "plugins", "settings: 「啟動與安裝」分頁 → 開啟外部擴充資料夾"),
     ("🧹 看大小再清（暫存、超過 90 天的錯誤紀錄和舊備份）", "先列出可以清的東西各有幾個、多大：沒在用的暫存（預設勾）、"
      "error.log 等紀錄檔裡 90 天以前的段落、收更新前留的超過 90 天的舊版本備份（最新一份一定留著）；後兩項預設不勾、"
      "列出要刪哪些檔案，看過自己勾了才清",
-     "清理 暫存 紀錄 log 錯誤紀錄 備份 backup 舊版本 空間 磁碟 90 天 大小", "cleanup"),
+     "清理 暫存 紀錄 log 錯誤紀錄 備份 backup 舊版本 空間 磁碟 90 天 大小", "cleanup", "tools: 🧹 看大小再清…"),
     ("🙈 恢復隱藏的選項（扣背景、二極體 ΔIc、Fraunhofer 擬合…）", "在參數上按右鍵 →「隱藏這個選項」可以把不準、用不到的選項藏起來"
      "（所有分析頁一起、當作沒勾）；按這裡全部恢復顯示，也可以點參數區最下面的「🙈 已隱藏…」",
-     "隱藏 恢復 選項 參數 扣背景 背景 R·I 不準 移除 hide 顯示 二極體 ΔIc Fraunhofer 擬合 門檻檢查 比較 背景電阻", "hidden_params"),
+     "隱藏 恢復 選項 參數 扣背景 背景 R·I 不準 移除 hide 顯示 二極體 ΔIc Fraunhofer 擬合 門檻檢查 比較 背景電阻", "hidden_params", "params: 參數區最下面的「🙈 已隱藏…」（參數上按右鍵可以隱藏）"),
     ("↔ 調整圖的顯示範圍（X / Y）", "「⚙ 通用・範圍」那一列的座標範圍：灰字是現在整張圖的範圍，直接改數字按 Enter；"
      "好幾張子圖時先選哪一張；放大鏡框選後按「套用」固定；「套到同類」套到所有軸名稱一樣的圖；「自動」回到整張圖",
-     "座標範圍 範圍 xlim ylim 顯示範圍 放大 縮放 軸範圍 X 軸 Y 軸 limit zoom 子圖 同類 全部 套用", "axis_range"),
+     "座標範圍 範圍 xlim ylim 顯示範圍 放大 縮放 軸範圍 X 軸 Y 軸 limit zoom 子圖 同類 全部 套用", "axis_range", "general: 座標範圍"),
     ("▴ 結果卡收成一行", "圖上方的提示、結果卡、一鍵按鈕收成一行摘要（矮螢幕預設收起），點一下展開；選擇會記住",
-     "結果卡 卡片 收起 展開 一行 摺疊 矮螢幕 1366 小螢幕 圖區 cards compact fold", "cards_fold"),
+     "結果卡 卡片 收起 展開 一行 摺疊 矮螢幕 1366 小螢幕 圖區 cards compact fold", "cards_fold", "cards: 結果卡右邊的「▴」"),
     ("⇶ 逐筆設定一次填", "逐筆設定表下面填 −20:10:20（起點:間距:終點）、−20:10（補滿）或 −20, 0, 20，由上往下填進每一筆；"
      "「⇩ 從名稱帶入」把灰色括號的值（名稱讀到的電壓）一次填進去",
-     "逐筆 每筆 一次填 批次 等差 數列 series fill 間距 另一閘極 平移 offset 間距 L", "fill_series"),
+     "逐筆 每筆 一次填 批次 等差 數列 series fill 間距 另一閘極 平移 offset 間距 L", "fill_series", "params: 逐筆設定表下面的「一次填」"),
     ("☑ 只看選取的 run", "點清單上方的「7 / 8 已選」：只列選取的 run，檢查有沒有選錯；再點一次回到全部",
-     "只看選取 選取 檢查 選錯 selected only 篩選 清單", "only_sel"),
+     "只看選取 選取 檢查 選錯 selected only 篩選 清單", "only_sel", "list: 清單上方的「7 / 8 已選」"),
     ("🔎 搜尋名稱裡的電壓（BG=-20..20）", "搜尋框打 BG=20、BG=-20..20、TG=..0、T=1..2：照名稱裡的閘極電壓或溫度篩選；"
      "按 ↓ 叫出最近用過的搜尋（常用的可以 📌 釘選在最上面）；雙擊清單的「閘極」欄直接填進搜尋框；打錯（例如 BG=2O）會在搜尋框下面說原因",
-     "搜尋 篩選 BG TG 閘極 電壓 範圍 溫度 filter search 名稱 條件 歷史 最近 紀錄 history", "search_value"),
+     "搜尋 篩選 BG TG 閘極 電壓 範圍 溫度 filter search 名稱 條件 歷史 最近 紀錄 history", "search_value", "list: 搜尋框（⌕）"),
     ("⭐ 只看標星號的 run", "清單最左邊那格點一下標 ⭐ / ✗（或按 S、X），勾「只看 ⭐」",
-     "star 星號 標記 mark 挑選 篩選 好的 壞的 cross 打叉 隱藏", "stars"),
+     "star 星號 標記 mark 挑選 篩選 好的 壞的 cross 打叉 隱藏", "stars", "list: 清單最左邊那格（⭐ / ✗）、勾「只看 ⭐」"),
     ("📌 釘選比較（A/B）", "把目前的圖釘起來，改參數後和目前的圖並排看",
-     "pin 釘選 比較 compare ab 前後 並排 對照 截圖 快照 snapshot", "pins"),
+     "pin 釘選 比較 compare ab 前後 並排 對照 截圖 快照 snapshot", "pins", "icons: 📌 釘選"),
     ("⌨ 快捷鍵速查表", "所有快捷鍵與滑鼠操作（按 ? 打開）",
-     "shortcut 快捷鍵 熱鍵 鍵盤 keyboard 滑鼠 操作 cheat sheet 速查", "shortcuts"),
+     "shortcut 快捷鍵 熱鍵 鍵盤 keyboard 滑鼠 操作 cheat sheet 速查", "shortcuts", "keys: 按 ?（或 📘 說明 → 快捷鍵）"),
     ("💬 最近的訊息", "狀態列被蓋掉的提示可以回頭看（點狀態列的文字）",
-     "message 訊息 狀態列 status 提示 log 紀錄 剛剛", "messages"),
+     "message 訊息 狀態列 status 提示 log 紀錄 剛剛", "messages", "status: 點狀態列的文字"),
     ("🤖 AI 連線（MCP）", "讓 Claude 等 AI 看到軟體畫面與設定、在你允許時幫你操作並給建議；預設關閉，可以選只能看",
-     "ai claude mcp 連線 助理 智慧 自動 建議 截圖 遠端 agent chatgpt copilot", "ai"),
+     "ai claude mcp 連線 助理 智慧 自動 建議 截圖 遠端 agent chatgpt copilot", "ai", "status: 「🤖 AI 連線」（或 ▾ 工具 → 🤖 AI 連線）"),
     ("📝 分析筆記", "每個資料庫一份筆記：自己的想法和 AI 的建議（附當時的功能、run、圖），也存成 Markdown 檔",
-     "筆記 note 備註 紀錄 建議 結論 markdown 日誌 log", "notes"),
+     "筆記 note 備註 紀錄 建議 結論 markdown 日誌 log", "notes", "icons: 📝 筆記（或 ▾ 工具 → 📝 分析筆記）"),
     ("專注模式（F11）", "藏起左欄、中欄、樣式列和文字結果，圖放到最大；也可以在圖的空白處點兩下",
-     "focus 全螢幕 放大 小螢幕 筆電 看不到 專注 最大化", "focus"),
+     "focus 全螢幕 放大 小螢幕 筆電 看不到 專注 最大化", "focus", "keys: F11（或在圖的空白處點兩下）"),
     ("左欄縮成圖示", "熟悉之後把功能清單縮成一排圖示，中間和圖有更多空間",
-     "rail 圖示 收起 左欄 功能清單 縮小 側欄", "rail"),
-    ("文字結果收起 / 展開", "收起時最下面一行還看得到結果的第一行", "文字 結果 收起 展開 text", "text"),
-    ("存圖大小（論文尺寸）", "固定寬高（例如 8.5 × 6 cm）、字級", "export 尺寸 cm 論文", "export_cfg"),
-    ("自動平移疊圖", "依曲線高度自動算平移量，曲線剛好不重疊", "offset 平移 疊圖 自動", "auto_offset"),
-    ("曲線旁標溫度", "疊圖時在每條曲線右端寫溫度", "label 溫度 圖例", "end_labels"),
-    ("疊圖方向", "由低溫往上 / 由高溫往上", "方向 順序 stack", "stack_dir"),
-    ("舊電腦模式", "比較不卡：抽點顯示、快取變小", "效能 卡 慢 記憶體 lite", "settings_perf"),
-    ("設定", "外觀、配色、更新、效能", "settings 偏好 配色", "settings"),
-    ("範例資料", "打開內建的示範資料庫，安全地試每個功能", "demo 範例 示範 教學", "demo"),
-    ("重新整理", "F5：量測進行中重新讀資料庫", "refresh 更新 F5", "refresh"),
-    ("復原 / 重做", "Ctrl+Z / Ctrl+Y：參數、選取都可以復原", "undo redo", "undo"),
-    ("打包錯誤記錄", "閃退或錯誤時打包 log 傳給維護者", "bug crash 錯誤 回報", "bugreport"),
+     "rail 圖示 收起 左欄 功能清單 縮小 側欄", "rail", "left: 「◂ 縮成圖示」"),
+    ("文字結果收起 / 展開", "收起時最下面一行還看得到結果的第一行", "文字 結果 收起 展開 text", "text", "text: 文字結果的標題列（點一下收起 / 展開）"),
+    ("存圖大小（論文尺寸）", "固定寬高（例如 8.5 × 6 cm）、字級", "export 尺寸 cm 論文", "export_cfg", "plotbar: ⚙ 存圖設定"),
+    ("自動平移疊圖", "依曲線高度自動算平移量，曲線剛好不重疊", "offset 平移 疊圖 自動", "auto_offset", "general: ⇕ 自動"),
+    ("曲線旁標溫度", "疊圖時在每條曲線右端寫溫度", "label 溫度 圖例", "end_labels", "general: 曲線旁標溫度"),
+    ("疊圖方向", "由低溫往上 / 由高溫往上", "方向 順序 stack", "stack_dir", "general: 疊圖方向"),
+    ("舊電腦模式", "比較不卡：抽點顯示、快取變小", "效能 卡 慢 記憶體 lite", "settings_perf", "settings: 「資料與輸出」分頁 → 舊電腦模式"),
+    ("設定", "外觀、配色、更新、效能", "settings 偏好 配色", "settings", "header: ⚙ 設定"),
+    ("範例資料", "打開內建的示範資料庫，安全地試每個功能", "demo 範例 示範 教學", "demo", "header: 📘 說明 → 開啟範例資料"),
+    ("重新整理", "F5：量測進行中重新讀資料庫", "refresh 更新 F5", "refresh", "header: ⟳ 重新整理（F5）"),
+    ("復原 / 重做", "Ctrl+Z / Ctrl+Y：參數、選取都可以復原", "undo redo", "undo", "status: ↶ 復原、↷ 重做（Ctrl+Z / Ctrl+Y）"),
+    ("打包錯誤記錄", "閃退或錯誤時打包 log 傳給維護者", "bug crash 錯誤 回報", "bugreport", "settings: 「更新」分頁 → 📦 打包錯誤記錄"),
     ("改標籤（點兩下）", "在圖上的 X / Y / Z 軸標籤、色條標籤或標題上點兩下，直接改名（只改這張圖）",
-     "標籤 label 改名 重新命名 點兩下 雙擊 色條 colorbar Z 軸 標題 xlabel ylabel", "labels"),
+     "標籤 label 改名 重新命名 點兩下 雙擊 色條 colorbar Z 軸 標題 xlabel ylabel", "labels", "figure: 在軸標籤、色條、標題上點兩下"),
     ("最近改的設定", "列出剛剛改過的參數，可以改回某一個，或回到某一次修改之前",
-     "復原 undo 改回 設定 紀錄 歷史 剛剛 改錯 回到", "settinglog"),
+     "復原 undo 改回 設定 紀錄 歷史 剛剛 改錯 回到", "settinglog", "status: 🕘 最近改的設定"),
     ("改圖例名稱（點兩下）", "在圖例的一項上點兩下改名（例如 1.6 K (12) → 樣品 A），可以讓這筆資料在所有圖都用這個名字",
-     "圖例 legend 改名 重新命名 點兩下 雙擊 名稱 說明文字", "labels"),
+     "圖例 legend 改名 重新命名 點兩下 雙擊 名稱 說明文字", "labels", "figure: 在圖例的一項上點兩下"),
     ("軸名稱與閘極", "所有圖的軸標籤一起改：例如 V → V_ds、I → I_ds、閘極 V_g / V_bottom / V_top",
-     "軸 標籤 名稱 符號 label 改名 Vds Ids Vg V_bottom 閘極 下標", "symbols"),
+     "軸 標籤 名稱 符號 label 改名 Vds Ids Vg V_bottom 閘極 下標", "symbols", "tools: ✎ 軸名稱與閘極（或 ▦ 多張圖・大小 → ✎ 軸名稱（所有圖））"),
 ]
