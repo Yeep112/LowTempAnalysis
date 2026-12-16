@@ -4453,7 +4453,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             if isinstance(_bt, tuple):
                 assert _G.WhatIs.TAG not in _bt
             _d = _wi.describe(app._pin_btn)
-            assert _d[0] == "icons" and "📌 釘選" in _d[2] and _d[3] and "🎚 色階（直方圖 · gamma）" in _d[4], _d
+            assert _d[0] == "icons" and _d[2].startswith("📌") and _d[3] and "🎚 色階（直方圖 · gamma）" in _d[4], _d   # 窄的時候只剩圖示
             _ww = _wi.show(app._pin_btn)
             _ww.destroy()
             # 參數篩選：參數多的功能才出現；打字只留相關的，清掉回到原本的樣子

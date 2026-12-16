@@ -61,6 +61,8 @@
 - selftest：`check_where` 加同義字 / 容錯 / nearest；`_check_regions` 也檢查「▾ 工具」和 run 清單右鍵選單（`_menu_labels`，真的 Tk / 假的都可以），
   記了位置但畫面上沒看到的印出來（`app._regions_unseen`）；GUI 段加 Ctrl+K 同義字、找不到、Shift+Enter 不執行不計次、⭐ 最常用、
   HelpCenter 最常用 / 找不到 / 👁、匯出 CSV / PDF（暫存用完刪）、這是什麼、篩選參數（用參數最多的功能，做完切回來）。
+- 雲端第一次（36f1d73）：「這是什麼」測試點的「📌 釘選」在雲端的視窗寬度只剩圖示「📌」→ 測試改看開頭；
+  `_count_click`、`WhatIs.describe` 也認只剩圖示的按鈕（字 ≤ 3 個、是那個按鈕字的開頭）。
 
 ## v2.66.0（2026-12-16）— FFT 只看一段 / 自動分段、另外設的預覽（並排）、色塊換量 / 點格子、排除的點存檔（讀回先確認）、批次 HTML 總表｜狀態：已推 pending
 

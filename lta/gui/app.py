@@ -363,7 +363,7 @@ class App:
         if not text:
             return None
         for tok, code in getattr(self, "_btn_actions", ()):
-            if text.startswith(tok):
+            if text.startswith(tok) or (len(text) <= 3 and tok.startswith(text)):     # 窄的時候按鈕只剩圖示（「📌」）
                 self.use(f"action:{code}")
                 break
         return None

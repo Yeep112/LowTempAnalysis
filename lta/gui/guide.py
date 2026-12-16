@@ -934,7 +934,8 @@ class WhatIs:
             c, detail = H.split_where(where)
             if c == code:
                 others.append(title)
-                if not tip and text and H.where_token(where) and text.startswith(H.where_token(where).rstrip("…")):
+                tok = H.where_token(where).rstrip("…").strip()
+                if not tip and text and tok and (text.startswith(tok) or (len(text) <= 3 and tok.startswith(text))):
                     tip = desc
         return code, H.REGION_NAMES.get(code, "（沒有分區的地方）"), text, tip, others
 
