@@ -247,7 +247,10 @@ def _entries(app):
             title = a.title(getattr(app, "probe", None))
             text += " " + " ".join((a.titles or {}).values())
             go = (lambda n=a.name: goto_feature(app, n))
-            out.append((f"{a.icon} {title}", f"在：左欄 ③ 分析功能 ›「{a.group}」那一組\n{cat}：{f.get('when') or a.help}",
+            from ..core.flow import merge_of
+            mg = merge_of(a.name)
+            card = f" ›「{mg[0]}」卡片選「{mg[1]}」" if mg else ""
+            out.append((f"{a.icon} {title}", f"在：左欄 ③ 分析功能 ›「{a.group}」那一組{card}\n{cat}：{f.get('when') or a.help}",
                         text, go, f"feature:{a.name}", go))
     for name, steps in H.FLOWS.items():
         fn = (lambda n=name: FlowGuide(app, n))
@@ -267,6 +270,14 @@ def _entries(app):
     return out
 
 
+def synonyms(app):
+    """內建的同義字（helptext.SYNONYMS）＋ 使用者自己加的（功能地圖最下面「找不到的字」→「＋ 意思和…」）。"""
+    from .. import helptext as H
+    from ..core import findhelp as FH
+    path = getattr(app, "synonyms_path", None)
+    return tuple(H.SYNONYMS) + (FH.load_synonyms(path) if path else ())
+
+
 def use(app, key):
     """用了一次（app.usage：yeep-core findhelp.UseLog；只存在這台電腦）。"""
     try:
@@ -280,11 +291,12 @@ def _rank(app, items, query, fields, boost=None, limit=60):
     from .. import helptext as H
     from ..core import findhelp as FH
     usage = getattr(app, "usage", None)
+    syn = synonyms(app)
 
     def run(fuzzy):
         out = []
         for k, e in enumerate(items):
-            sc = FH.score(query, fields(e), synonyms=H.SYNONYMS, fuzzy=fuzzy)
+            sc = FH.score(query, fields(e), synonyms=syn, fuzzy=fuzzy)
             if sc <= 0:
                 continue
             if boost is not None:
@@ -502,7 +514,11 @@ def action_map(app):
             "run_menu": lambda: app._color_menu_at(app.tree),
             "set_theme": lambda: app.open_settings(tab="外觀"), "set_colors": lambda: app.open_settings(tab="數據顏色"),
             "set_data": lambda: app.open_settings(tab="資料與輸出"), "set_launch": lambda: app.open_settings(tab="啟動與安裝"),
-            "set_update": lambda: app.open_settings(tab="更新")}
+            "set_update": lambda: app.open_settings(tab="更新"),
+            "presets": lambda: app._preset_popup(app.preset_btn),
+            "param_filter": lambda: (app._pf_entry.focus_set() if getattr(app, "_pf_shown", False) else
+                                     app.status("這個功能的參數不多（9 個以上才有「⌕ 篩選參數」）", "info")),
+            "intro": lambda: app.show_intro_tour(0)}
 
 
 def _param_entries(app, out):
@@ -513,17 +529,39 @@ def _param_entries(app, out):
         for a in lst:
             for p in a.params:
                 tip = p.tip or H.tip(a.name, p.key)
-                ent = params.setdefault(p.label, {"tip": tip, "where": [], "key": p.key, "sec": p.section})
+                ent = params.setdefault(p.label, {"tip": tip, "where": [], "key": p.key, "sec": p.section,
+                                                  "default": p.default})
                 ent["where"].append(a.name)
     for label, ent in params.items():
         where = ent["where"]
+        val = param_value(app, where[0], ent["key"])
         names = "、".join(f"「{w}」" for w in where[:3]) + ("等" if len(where) > 3 else "")
         sec = ent.get("sec") or ""
         loc = f"參數區 ›「{sec}」那一區" if sec else "參數區"
         fn = (lambda n=where[0], k=ent["key"]: reveal_param(app, n, k))
-        out.append((f"　· {label}", f"參數，在 {names}的{loc}：{ent['tip']}", f"{label} {ent['tip']} {sec}", fn,
-                    f"param:{label}", fn))
+        shown = f" ＝ {val}" if val not in (None, "") else ""          # v2.67.0：現在的值（打數字、單位也找得到）
+        out.append((f"　· {label}{shown}", f"參數，在 {names}的{loc}：{ent['tip']}" + (f"\n現在：{val}" if shown else ""),
+                    f"{label} {ent['tip']} {sec} {val} 預設 {ent.get('default', '')}", fn, f"param:{label}", fn))
     return out
+
+
+def param_value(app, name, key):
+    """某個功能的某個參數現在的值（這個資料庫記住的，沒有就是預設）；找不到 → None。"""
+    a = next((x for lst in app.analyses.values() for x in lst if x.name == name), None)
+    if a is None:
+        return None
+    q = next((p for p in a.params if p.key == key), None)
+    if q is None:
+        return None
+    try:
+        v = (getattr(app, "saved_params", None) or {}).get(a.store_key, {}).get(key)
+    except Exception:
+        v = None
+    if v is None:
+        v = q.default
+    if q.kind == "bool":
+        return "✓" if v in (True, "True", "1", 1) else "✗"
+    return str(v)
 
 
 def _score(query, text):
@@ -628,7 +666,7 @@ class CommandPalette:
                 from .. import helptext as H
                 from ..core import findhelp as FH
                 _miss(self.app, q)
-                near = FH.nearest(self.items, q, lambda e: (e[0], "", e[2]), synonyms=H.SYNONYMS, k=3)
+                near = FH.nearest(self.items, q, lambda e: (e[0], "", e[2]), synonyms=synonyms(self.app), k=3)
                 mp = next((e for e in self.items if e[4] == "action:map"), None)
                 self.shown = near + ([mp] if mp is not None and mp not in near else [])
                 self.nearest = True
@@ -689,6 +727,7 @@ def help_menu(app, widget):
     m.add_command(label="🔍 我想要…（Ctrl+K 搜尋功能與設定）", command=lambda: CommandPalette(app))
     m.add_command(label="🗺 功能地圖：每一區有什麼（按鈕、選單、參數在哪裡）", command=lambda: HelpCenter(app, ("map", None)))
     m.add_command(label="❓ 這是什麼？點畫面上任何地方（Shift+F1）", command=lambda: WhatIs(app))
+    m.add_command(label="▶ 找功能的三個方法（30 秒小導覽）", command=lambda: app.show_intro_tour(0))
     m.add_command(label="❔ 怎麼做：手動調 B₀、holder、切線、色階…（一步一步）", command=lambda: app.show_howto(None))
     m.add_separator()
     for name in H.FLOWS:
@@ -762,27 +801,45 @@ def map_rows(app):
     for title, desc, _kw, code, where in H.ACTIONS:
         c, detail = H.split_where(where)
         by_region.setdefault(c, []).append((title, code, detail, desc))
+    from ..core.registry import by_section
+    basic_n = getattr(type(app), "ADV_BASIC", 6)
+    p_counts = [usage.count(k) for k in usage.n if k.startswith("param:")] if usage is not None else []
+    enough = sum(p_counts) >= 20                          # 參數改了 20 次以上才給建議（次數太少看不出什麼）
+    hot = max(3, sorted(p_counts)[int(len(p_counts) * 0.75)] if p_counts else 3)
+
+    def advice_param(n, basic):
+        if not enough:
+            return "（用的次數還太少，先不建議）"
+        if basic and n == 0:
+            return "很少用：可以收進進階"
+        if not basic and n >= hot:
+            return "常用：可以拿出來（參數上按右鍵 → 📌 釘到常用）"
+        return ""
     rows = []
     for code, rname in H.REGIONS:
         if code == "left":
             for cat, lst in app.analyses.items():
                 for a in lst:
                     n, last = n_last(f"feature:{a.name}")
-                    rows.append((f"{rname} › {cat} ·{a.group}", "分析功能", a.name, n, last, (a.help or "").split("。")[0]))
+                    rows.append((f"{rname} › {cat} ·{a.group}", "分析功能", a.name, n, last, (a.help or "").split("。")[0],
+                                 "" if n or usage is None else "還沒用過"))
         elif code == H.PARAM_REGION:
             seen = set()
             for lst in app.analyses.values():
                 for a in lst:
+                    order = [q.key for q in by_section(list(a.global_params))]
                     for prm in a.params:
                         if prm.label in seen:
                             continue
                         seen.add(prm.label)
                         n, last = n_last(f"param:{prm.label}")
-                        rows.append((H.param_where(a, prm), "參數", prm.label, n, last,
-                                     prm.tip or H.tip(a.name, prm.key)))
+                        basic = prm.key in order[:basic_n]
+                        rows.append((H.param_where(a, prm) + ("" if basic else " › 進階設定"), "參數", prm.label, n, last,
+                                     prm.tip or H.tip(a.name, prm.key), advice_param(n, basic)))
         for title, acode, detail, desc in by_region.get(code, []):
             n, last = n_last(f"action:{acode}")
-            rows.append((H.where_text(f"{code}: {detail}"), "按鈕 / 選單", title, n, last, desc))
+            rows.append((H.where_text(f"{code}: {detail}"), "按鈕 / 選單", title, n, last, desc,
+                         "" if n or usage is None else "還沒用過"))
     return rows
 
 
@@ -800,7 +857,7 @@ def export_map_csv(app, path=None, ask=False):
     rows = map_rows(app)
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["在哪裡", "種類", "名稱", "用了幾次", "最後一次", "做什麼"])
+        w.writerow(["在哪裡", "種類", "名稱", "用了幾次", "最後一次", "做什麼", "建議"])
         w.writerows(rows)
     app.status(f"⇩ 功能清單存好了：{os.path.basename(path)}（{len(rows)} 項）", "ok")
     return path
@@ -941,11 +998,77 @@ class WhatIs:
 
     def _click(self, event):
         self.stop()
-        self.show(event.widget, event.x_root, event.y_root)
+        self.show(event.widget, event.x_root, event.y_root, event.x, event.y)
         return "break"
 
-    def show(self, w, x=0, y=0):
+    FIG_PARTS = {
+        "xaxis": ("X 軸", "在軸標籤上點兩下改名；範圍在「⚙ 通用・範圍」那一列改（或放大鏡框選）；Ctrl + 滾輪以滑鼠位置縮放"),
+        "yaxis": ("Y 軸", "在軸標籤上點兩下改名；範圍在「⚙ 通用・範圍」改；1D 可以勾「Y 軸 log」"),
+        "colorbar": ("色條（色階）", "在色條上點兩下或按「🎚 色階」：拖曳上下限、調 gamma；色盤在參數區的「色盤」"),
+        "legend": ("圖例", "點一下圖例的一項隱藏 / 顯示那條線；拖曳搬位置；點兩下改名字（例如 1.6 K → 樣品 A）"),
+        "axes": ("圖（座標區）", "滑鼠移上去左下角有座標；拖曳、Shift + 拖曳選範圍（看功能）；右上角「⧉ 複製」只複製這一張"),
+        "title": ("標題", "點兩下改；整張圖的標題預設用資料名稱"),
+        "figure": ("圖的空白處", "點兩下進專注模式（圖放到最大，F11 也可以）"),
+    }
+
+    def figure_part(self, x, y):
+        """圖上 (x, y)（Tk 元件的像素，左上為原點）點到哪一部分：xaxis / yaxis / colorbar / legend / title / axes / figure。"""
+        fig = getattr(self.app, "fig", None)
+        if fig is None:
+            return "figure"
+        try:
+            h = fig.canvas.get_width_height()[1]
+            fx, fy = float(x), float(h - y)                    # matplotlib 的像素：左下為原點
+            renderer = fig.canvas.get_renderer()
+        except Exception:
+            return "figure"
+        for ax in fig.axes:
+            try:
+                leg = ax.get_legend()
+                if leg is not None and leg.get_visible() and leg.get_window_extent(renderer).contains(fx, fy):
+                    return "legend"
+            except Exception:
+                pass
+        for ax in fig.axes:
+            try:
+                bb = ax.get_window_extent(renderer)
+            except Exception:
+                continue
+            is_cb = bool(getattr(ax, "_colorbar", None)) or ax.get_label() == "<colorbar>"
+            if bb.contains(fx, fy):
+                return "colorbar" if is_cb else "axes"
+            try:
+                if ax.title.get_text() and ax.title.get_window_extent(renderer).contains(fx, fy):
+                    return "title"
+                tb = ax.get_tightbbox(renderer)
+            except Exception:
+                tb = None
+            if tb is not None and tb.contains(fx, fy):
+                if is_cb:
+                    return "colorbar"
+                if bb.x0 <= fx <= bb.x1 and fy < bb.y0:
+                    return "xaxis"
+                if bb.y0 <= fy <= bb.y1 and fx < bb.x0:
+                    return "yaxis"
+        return "figure"
+
+    def show(self, w, x=0, y=0, wx=None, wy=None):
         code, rname, text, tip, others = self.describe(w)
+        try:                                             # 點在圖裡面：說是軸、色條、圖例…，可以怎麼改
+            cv = self.app.canvas.get_tk_widget()
+        except Exception:
+            cv = None
+        if cv is not None and w is cv and wx is not None:
+            part = self.figure_part(wx, wy)
+            name, how = self.FIG_PARTS.get(part, self.FIG_PARTS["figure"])
+            code, rname, text, tip = "figure", "右邊：圖", name, how
+            from .. import helptext as _H
+            others = [a[0] for a in _H.ACTIONS if a[4].startswith("figure:")]
+        elif code == "text" or getattr(self.app, "text", None) is w:
+            code, rname = "text", "右邊：圖下面的文字結果"
+            text = "文字結果"
+            tip = ("分析算出來的數字和說明：第一行是摘要；▸ 開頭的小標題點一下展開 / 收起那一段（⚠ 注意事項預設打開）；"
+                   "可以選取複製；「文字結果收起 / 展開」在標題列")
         use(self.app, "action:whatis")
         win = self.win = tk.Toplevel(self.app.root)
         win.title("❓ 這是什麼？")
@@ -1157,7 +1280,7 @@ class HelpCenter:
                 from .. import helptext as H
                 from ..core import findhelp as FH
                 _miss(self.app, q)
-                near = FH.nearest(items, q, lambda e: (e[0], "", e[2]), synonyms=H.SYNONYMS, k=3)
+                near = FH.nearest(items, q, lambda e: (e[0], "", e[2]), synonyms=synonyms(self.app), k=3)
                 rows = [(f"— 找不到「{q}」，最接近的 —", None)] + [("≈ " + e[0], e[1]) for e in near] + \
                     [("🗺 功能地圖：每一區有什麼", ("map", None))]
                 self.nearest = True
@@ -1375,8 +1498,11 @@ class HelpCenter:
                         if a.group != group:
                             group = a.group
                             self._lab(f"{cat} · {group}", fg=T.MUTED, font=T.font(9, "bold"), pady=(4, 0), padx=(6, 0))
+                        from ..core.flow import merge_of
+                        mg = merge_of(a.name)
                         self._go_link(f"{a.icon} {a.title(app.probe)}",
-                                      lambda n=a.name: (goto_feature(app, n), self.win.lift()))
+                                      lambda n=a.name: (goto_feature(app, n), self.win.lift()),
+                                      f"在「{mg[0]}」卡片選「{mg[1]}」" if mg else "")
             elif code == H.PARAM_REGION:
                 self._region_head(code, rname)
                 self.map_regions.append(code)
@@ -1400,6 +1526,66 @@ class HelpCenter:
                 self.map_regions.append(code)
                 for k, title, detail in by_region[code]:
                     self._go_link(f"⚙ {title}", lambda k=k: self._run_action(k), detail)
+        self._misses_section()
+
+    def _misses_section(self):
+        """功能地圖最下面：大家搜過、找不到的字（這台電腦記的）→「＋ 意思和…」加成同義字、「✕ 不用管」。"""
+        app = self.app
+        ml = getattr(app, "misses", None)
+        items = ml.list() if ml is not None else []
+        self._head(f"🔎 找不到的字（最近 {len(items)} 個）")
+        self.miss_links = {}
+        if not items:
+            self._lab("目前沒有：Ctrl+K、F1 搜尋找不到東西時會記在這裡，可以把它加成同義字（例如「鎖相」= lock-in）", fg=T.MUTED,
+                      font=T.font(9))
+            return
+        self._lab("點「＋ 意思和…」填它想找的是哪個字（例如功能或參數的名字），之後搜這個字就找得到", fg=T.MUTED, font=T.font(9))
+        for it in items[:20]:
+            row = tk.Frame(self._pf, bg=T.CARD)
+            row.pack(anchor="w", fill="x", padx=(8, 0), pady=1)
+            tk.Label(row, text=f"「{it['q']}」× {it.get('n', 1)}", bg=T.CARD, fg=T.TEXT, font=T.font(10)).pack(side="left")
+            add = tk.Label(row, text="＋ 意思和…", bg=T.CARD, fg=self.acc["text"], cursor="hand2",
+                           font=T.font(9, "underline"))
+            add.pack(side="left", padx=(8, 0))
+            add.bind("<Button-1>", lambda e, q=it["q"]: self.ask_synonym(q))
+            drop = tk.Label(row, text="✕ 不用管", bg=T.CARD, fg=T.MUTED, cursor="hand2", font=T.font(9, "underline"))
+            drop.pack(side="left", padx=(8, 0))
+            drop.bind("<Button-1>", lambda e, q=it["q"]: self.drop_miss(q))
+            self.miss_links[it["q"]] = (add, drop)
+
+    def ask_synonym(self, q, means=None):
+        """「q」的意思和哪個字一樣 → 加成同義字（使用者資料夾 synonyms.json），從找不到的清單拿掉。means 給了就不問（測試用）。"""
+        from ..core import findhelp as FH
+        app = self.app
+
+        def done(vals):
+            m = str(vals.get("means", "")).strip()
+            if not m:
+                return
+            FH.add_synonym(getattr(app, "synonyms_path", None), q, m)
+            try:
+                app.misses.remove(q)
+            except Exception:
+                pass
+            app.status(f"✓ 以後搜「{q}」也會找到「{m}」", "ok")
+            self._pages.pop(("map", None), None)
+            self.open(("map", None))
+        if means is not None:
+            done({"means": means})
+            return None
+        near = FH.nearest([(e[0], "", e[2]) for e in _entries(app)], q, synonyms=synonyms(app), k=1)
+        guess = near[0][0].lstrip("⚙❔▶ ").split("（")[0].strip() if near else ""
+        return app.ask_fields("加成同義字", [("means", f"「{q}」的意思和這個字一樣", guess, None,
+                                         "功能、按鈕或參數名稱裡的一個字，例如「色階」「臨界電流」")], done,
+                              note=f"以後搜「{q}」就會找到有這個字的功能、按鈕、參數（只存在這台電腦）。")
+
+    def drop_miss(self, q):
+        try:
+            self.app.misses.remove(q)
+        except Exception:
+            pass
+        self._pages.pop(("map", None), None)
+        self.open(("map", None))
 
     def _page_action(self, k):
         from .. import helptext as H

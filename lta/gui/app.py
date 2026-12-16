@@ -334,6 +334,7 @@ class App:
             base = None
         self.usage = FH.UseLog(os.path.join(base, "usage.json") if base else None)
         self.misses = FH.MissLog(os.path.join(base, "search_misses.json") if base else None)
+        self.synonyms_path = os.path.join(base, "synonyms.json") if base else None     # 自己加的同義字
         self._btn_actions = []
         try:
             from .. import helptext as H
@@ -347,6 +348,66 @@ class App:
         except Exception:
             pass
         self.root.after(60000, self._save_usage_loop)
+        if not self.gui_settings.get("intro_seen") and not os.environ.get("LTA_SELFTEST"):
+            self.root.after(2500, self.show_intro_tour)          # 第一次開：30 秒的小導覽（看過就不再跳）
+
+    INTRO_TOUR = [
+        ("🗺 功能地圖（F1）", "按 F1，說明中心最上面的「🗺 功能地圖」照主視窗由上往下、由左往右列出每一區有什麼；"
+                           "藍字點了直接帶你過去，「👁 指給我看」閃那一區。", "map"),
+        ("🔍 我想要…（Ctrl+K）", "打幾個字找功能、按鈕、參數（口語、英文、打錯一個字也可以）：Enter 直接做，"
+                              "Shift+Enter 只帶你過去閃一下。常用的會排到最上面。", "palette"),
+        ("❓ 這是什麼？（Shift+F1）", "按 Shift+F1 再點畫面上任何地方：說那一區叫什麼、點到的是什麼、可以怎麼改。", "whatis"),
+    ]
+
+    def show_intro_tour(self, step=0):
+        """第一次開軟體：三張小卡（功能地圖、Ctrl+K、這是什麼），每張有「試試看」；「知道了」就不再跳。回傳視窗。"""
+        old = getattr(self, "_intro_win", None)
+        try:
+            if old is not None:
+                old.destroy()
+        except tk.TclError:
+            pass
+        if step >= len(self.INTRO_TOUR):
+            self.gui_settings["intro_seen"] = True
+            try:
+                ST.save_settings(self.gui_settings)
+            except Exception:
+                pass
+            self._intro_win = None
+            return None
+        title, body, what = self.INTRO_TOUR[step]
+        win = self._intro_win = tk.Toplevel(self.root)
+        win.title("找功能的三個方法")
+        win.configure(bg=T.CARD, padx=14, pady=12, highlightthickness=2,
+                      highlightbackground=T.ACCENTS[self.category]["main"])
+        try:
+            win.transient(self.root)
+            win.resizable(False, False)
+            r = self.root
+            win.geometry(f"+{r.winfo_rootx() + T.px(80)}+{r.winfo_rooty() + T.px(90)}")
+        except Exception:
+            pass
+        tk.Label(win, text=f"{step + 1} / {len(self.INTRO_TOUR)}　{title}", bg=T.CARD,
+                 fg=T.ACCENTS[self.category]["text"], font=T.font(12, "bold"), anchor="w").pack(fill="x")
+        tk.Label(win, text=body, bg=T.CARD, fg=T.TEXT, font=T.font(10), justify="left", anchor="w",
+                 wraplength=T.px(380)).pack(fill="x", pady=(6, 10))
+        bf = tk.Frame(win, bg=T.CARD)
+        bf.pack(fill="x")
+        G = self._guide()
+        tries = {"map": lambda: G.HelpCenter(self, ("map", None)), "palette": lambda: G.CommandPalette(self),
+                 "whatis": lambda: G.WhatIs(self)}
+        b_try = ttk.Button(bf, text="試試看", style="Small.TButton", command=tries[what])
+        b_try.pack(side="left")
+        b_next = ttk.Button(bf, text="下一個 ›" if step + 1 < len(self.INTRO_TOUR) else "知道了 ✓", style="Accent.TButton",
+                            command=lambda: self.show_intro_tour(step + 1))
+        b_next.pack(side="right")
+        b_skip = ttk.Button(bf, text="不用了", style="Small.TButton", command=lambda: self.show_intro_tour(len(self.INTRO_TOUR)))
+        b_skip.pack(side="right", padx=(0, 6))
+        Tooltip(b_try, "現在打開看看（這個小卡不會關）")
+        Tooltip(b_next, "下一張；最後一張按了就不再跳（📘 說明選單可以再看）")
+        Tooltip(b_skip, "不看了，以後也不再跳（📘 說明選單可以再看）")
+        win.protocol("WM_DELETE_WINDOW", lambda: self.show_intro_tour(len(self.INTRO_TOUR)))
+        return win
 
     def use(self, key):
         """用了一次（功能、按鈕、參數…）；一分鐘存一次、關掉時存。"""
@@ -880,6 +941,15 @@ class App:
                                   anchor="w", justify="left", wraplength=T.px(360))
         self.prm_title.pack(side="left", fill="x", expand=True)
         ttk.Button(head, text="恢復預設", style="Small.TButton", command=self._reset_params).pack(side="right")
+        self.preset_btn = ttk.Button(head, text="☰ 組合", style="Small.TButton",
+                                     command=lambda: self._preset_popup(self.preset_btn))
+        self.preset_btn.pack(side="right", padx=(0, 4))
+        Tooltip(self.preset_btn, "設定組合：把這個功能目前的一組參數取名字存起來（例如「小訊號 Ic」），之後一鍵套用；"
+                                 "每個功能各自記，存在這台電腦")
+        self.prm_changed = tk.Label(head, text="", bg=T.CARD, fg=T.WARNING, font=T.font(9), cursor="hand2")
+        self.prm_changed.pack(side="right", padx=(0, 6))
+        self.prm_changed.bind("<Button-1>", lambda e: self._show_changed())
+        Tooltip(self.prm_changed, "這個功能有幾個參數和預設不一樣；點一下列出是哪些（「恢復預設」全部改回）")
         self.help_lab = tk.Label(prm, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w",
                                  justify="left", wraplength=T.px(430))
         self.help_lab.pack(fill="x", pady=(2, 4))
@@ -898,6 +968,11 @@ class App:
         self._pf_active = False
         self._pf_n = None
         self.param_filter_var.trace_add("write", lambda *a: self._apply_param_filter())
+        self._step_bar = Flow(prm, bg=T.CARD, gap=T.px(4), pady=T.px(2))   # v2.68.0：有步驟的功能（干涉圖案）的步驟列
+        self._step_shown = False
+        self._step_btns = []
+        self._step_i = {}                               # 功能 → 現在在第幾步（None = 全部）
+        self._steps_done = {}                           # 功能 → 看過的步驟
         self.param_scroll = ScrollFrame(prm)
         self.param_scroll.pack(fill="both", expand=True)
         self._param_root = self.param_scroll.body          # 每個功能的參數區是這裡面的一個框（建過的留著）
@@ -6333,8 +6408,129 @@ class App:
 
     PARAM_FILTER_MIN = 9                                  # 參數這麼多才出現「篩選參數」
 
+    # ---------------------------------------------------------------- v2.68.0：步驟列（干涉圖案：① 描邊 → ② 檢查 → ③ 週期 → ④ 多筆比較）
+    def _steps_of(self, a=None):
+        a = a or self.current.get(self.category)
+        return getattr(getattr(a, "func", None), "steps", None) if a is not None else None
+
+    def _build_step_bar(self, a):
+        steps = self._steps_of(a)
+        try:
+            for w in self._step_bar.winfo_children():
+                w.destroy()
+        except tk.TclError:
+            return
+        self._step_btns = []
+        if not steps:
+            if self._step_shown:
+                self._step_bar.pack_forget()
+                self._step_shown = False
+            return
+        g = self._step_bar.group()
+        tk.Label(g, text="步驟：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        cur = self._step_i.get(a.name)
+        done = self._steps_done.setdefault(getattr(a.func, "steps_home", a.name), set())
+        for i, st in enumerate(steps):
+            g = self._step_bar.group()
+            here = st[4] is None and cur == i
+            b = ttk.Button(g, text=("✓ " if st[0] in done else "") + st[0],
+                           style="Accent.TButton" if here else "Small.TButton", command=lambda i_=i: self.set_step(i_))
+            b.pack(side="left")
+            Tooltip(b, ("跳到「" + st[4].split("（")[0] + "」的這一步" if st[4] else
+                        "只留這一步的參數和一鍵按鈕；看過的打 ✓") + "（「全部」回到原本的樣子）")
+            self._step_btns.append(b)
+        g = self._step_bar.group()
+        b_all = ttk.Button(g, text="全部", style="Accent.TButton" if cur is None else "Small.TButton",
+                           command=lambda: self.set_step(None))
+        b_all.pack(side="left")
+        Tooltip(b_all, "顯示這個功能全部的參數和按鈕（原本的樣子）")
+        self._step_btns.append(b_all)
+        if not self._step_shown:
+            self._step_bar.pack(fill="x", pady=(0, 4), before=self.param_scroll)
+            self._step_shown = True
+
+    def set_step(self, i):
+        """切到第 i 步（None = 全部）：只留那一步的參數和一鍵按鈕、改那一步要的參數；是另一頁的步驟就跳過去。回傳現在在哪一頁。"""
+        a = self.current.get(self.category)
+        steps = self._steps_of(a)
+        if not steps:
+            return None
+        if i is None:
+            self._step_i[a.name] = None
+            self._apply_step_filter(a, None)
+            self._build_step_bar(a)
+            return a.name
+        name, keys, _acts, setp, jump = steps[i]
+        home = getattr(a.func, "steps_home", a.name)
+        if jump:
+            self._pending_step = (jump, i)
+            self._guide().goto_feature(self, jump)
+            return jump
+        self._step_i[a.name] = i
+        self._steps_done.setdefault(home, set()).add(name)
+        if setp:
+            cur = {k: self.current_param(k) for k in setp}
+            if any(str(cur[k]) != str(v) for k, v in setp.items()):
+                self.set_params(setp, f"{name}：{'、'.join(f'{k} → {v}' for k, v in setp.items())}")
+        self._apply_step_filter(a, None if keys == "*" else keys)
+        self._build_step_bar(a)
+        if getattr(self, "_fix_list", None):
+            self._show_fixes(list(self._fix_list), keep=0)
+        return a.name
+
+    def _apply_step_filter(self, a, keys):
+        """步驟的參數：只留 keys（None = 全部，回到原本的樣子；和「篩選參數」一樣的做法）。"""
+        if keys is None:
+            self._step_keys = None
+            if self.param_filter_var.get():
+                self.param_filter_var.set("")
+            else:
+                self._pf_active = True                 # 讓 _apply_param_filter 走「清空 → 全部放回」
+                self._apply_param_filter()
+            return
+        self._step_keys = set(keys)
+        self._filtered_stores = getattr(self, "_filtered_stores", set()) | {a.store_key}
+        widgets = getattr(self, "_param_widgets", None) or {}
+        for key, (lab, w) in widgets.items():
+            ok = key in self._step_keys
+            for x in (lab, w):
+                try:
+                    if x is not None:
+                        x.grid() if ok else x.grid_remove()
+                except tk.TclError:
+                    pass
+        heads = [h.get("frame") for h in (getattr(self, "_section_all", None) or [])]
+        adv = getattr(self, "_adv", None) or {}
+        if adv.get("hdr") is not None:
+            heads.append(adv["hdr"])
+        for h in heads:
+            try:
+                if h is not None:
+                    h.grid_remove()
+            except tk.TclError:
+                pass
+        self._pf_active = True                          # 清掉步驟時一起放回
+
     def _after_params_built(self):
         """換功能：篩選清掉；參數多才顯示篩選框。"""
+        self._refresh_changed()
+        a_ = self.current.get(self.category)
+        dirty = getattr(self, "_filtered_stores", set())
+        if a_ is not None and a_.store_key in dirty and self._step_i.get(a_.name) is None:
+            dirty.discard(a_.store_key)                 # 上次離開時還在篩選 / 步驟（參數區是留著重用的）：先全部放回
+            self._pf_active = True
+            if not self.param_filter_var.get():
+                self._apply_param_filter()
+        try:
+            self._build_step_bar(a_)
+            pend = getattr(self, "_pending_step", None)
+            if pend and a_ is not None and pend[0] == a_.name:
+                self._pending_step = None
+                self.set_step(pend[1])
+            elif a_ is not None and self._step_i.get(a_.name) is not None:
+                self.set_step(self._step_i[a_.name])
+        except Exception:
+            pass
         try:
             if self.param_filter_var.get():
                 self.param_filter_var.set("")
@@ -6381,13 +6577,15 @@ class App:
         a = self.current.get(self.category)
         defs = {p.key: p for p in (a.params if a else [])}
         self._pf_active = True
+        if a is not None:
+            self._filtered_stores = getattr(self, "_filtered_stores", set()) | {a.store_key}
         n = 0
         for key, (lab, w) in widgets.items():
             p = defs.get(key)
             label = p.label if p is not None else key
             tip = (p.tip or H.tip(a.name, key)) if p is not None else ""
             sec = getattr(p, "section", "") or ""
-            ok = FH.score(q, (label, sec, tip), synonyms=H.SYNONYMS, fuzzy=True) > 0
+            ok = FH.score(q, (label, sec, tip), synonyms=self._guide().synonyms(self), fuzzy=True) > 0
             n += ok
             for x in (lab, w):
                 try:
@@ -6504,6 +6702,8 @@ class App:
         # 自訂：📌 釘到常用的永遠在最上面；收進進階的永遠在進階設定裡
         pins = [k for k in self._pin_list("pinned_params", store) if any(q.key == k for q in visible)]
         dems = set(self._pin_list("demoted_params", store)) - set(pins)
+        self._auto_pins = self._auto_basic(visible, pins, dems)      # v2.68.0：照用了幾次，常用的自動放上面
+        pins = pins + self._auto_pins
         pinned = [q for k in pins for q in visible if q.key == k]
         normal = _RG.by_section([q for q in visible if q.key not in pins and q.key not in dems])   # 同一類放一起
         demoted = _RG.by_section([q for q in visible if q.key in dems])
@@ -6692,6 +6892,146 @@ class App:
         self._refresh_active(a)
 
     ADV_BASIC = 6        # 參數多的功能：上面先顯示幾個常用的
+
+    AUTO_BASIC_MIN = 3              # 一個參數改過這麼多次才算常用
+    AUTO_BASIC_N = 4                # 最多自動放上面幾個（加上自己 📌 釘的）
+
+    def _auto_basic(self, visible, pins, dems):
+        """參數區：這台電腦用得多的參數（改過 ≥ AUTO_BASIC_MIN 次）自動排到最上面（和 📌 釘選一樣，不分小標題）；
+        自己 📌 釘的、收進進階的照舊。參數多（會有「進階設定」）的功能才做；設定裡可以關掉（auto_basic）。"""
+        if not self.gui_settings.get("auto_basic", True) or len(visible) <= self.ADV_BASIC + 2:
+            return []
+        if os.environ.get("LTA_SELFTEST") and not getattr(self, "_auto_basic_test", False):
+            return []                                   # 自我測試：參數順序要固定（測試自己打開時才做）
+        u = getattr(self, "usage", None)
+        if u is None:
+            return []
+        room = max(0, self.AUTO_BASIC_N - len(pins))
+        cand = [(u.count(f"param:{q.label}"), k, q.key) for k, q in enumerate(visible)
+                if q.key not in pins and q.key not in dems]
+        cand = [c for c in cand if c[0] >= self.AUTO_BASIC_MIN]
+        cand.sort(key=lambda c: (-c[0], c[1]))
+        return [c[2] for c in cand[:room]]
+
+    def changed_params(self, a=None):
+        """目前功能和預設不一樣的參數 [(名稱, 現在的值)]（參數區標題旁「● 改過 N 項」）。"""
+        a = a or self.current.get(self.category)
+        if a is None:
+            return []
+        saved = self.saved_params.get(a.store_key, {})
+        out = []
+        for q in a.global_params:
+            if q.key in saved:
+                d = q.default if q.kind == "bool" else str(q.default)
+                if str(saved[q.key]) != str(d):
+                    out.append((q.label, saved[q.key]))
+        return out
+
+    def _refresh_changed(self):
+        lab = getattr(self, "prm_changed", None)
+        if lab is None:
+            return
+        n = len(self.changed_params())
+        try:
+            lab.configure(text=f"● 改過 {n} 項" if n else "")
+        except tk.TclError:
+            pass
+
+    def _show_changed(self):
+        ch = self.changed_params()
+        if not ch:
+            self.status("這個功能的參數都是預設值", "info")
+            return
+        self.status("改過的參數：" + "、".join(f"{k} = {v}" for k, v in ch[:8]) + ("…" if len(ch) > 8 else "")
+                    + "（「恢復預設」全部改回；Ctrl+Z 一步一步）", "info")
+
+    # ---------------------------------------------------------------- v2.68.0：設定組合（命名的一組參數）
+    def presets(self, a=None):
+        a = a or self.current.get(self.category)
+        return dict(((self.gui_settings.get("presets") or {}).get(a.store_key) or {})) if a else {}
+
+    def save_preset(self, name, a=None):
+        """目前和預設不一樣的參數存成一個組合（同名蓋掉）。回傳存了幾個參數。"""
+        a = a or self.current.get(self.category)
+        name = str(name or "").strip()
+        if a is None or not name:
+            return 0
+        saved = self.saved_params.get(a.store_key, {})
+        vals = {q.key: saved[q.key] for q in a.global_params if q.key in saved}
+        allp = dict(self.gui_settings.get("presets") or {})
+        mine = dict(allp.get(a.store_key) or {})
+        mine[name] = vals
+        allp[a.store_key] = mine
+        self.gui_settings["presets"] = allp
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self.status(f"☰ 存成組合「{name}」（{len(vals)} 個和預設不一樣的參數）", "ok")
+        return len(vals)
+
+    def apply_preset(self, name, a=None):
+        """套用組合：組合裡的參數照組合，其他回到預設（一次算一步，Ctrl+Z 復原）。"""
+        a = a or self.current.get(self.category)
+        vals = self.presets(a).get(name)
+        if a is None or vals is None:
+            return False
+        out = {}
+        for q in a.global_params:
+            if q.per_item:
+                continue
+            v = vals.get(q.key, q.default)
+            out[q.key] = bool(v) if q.kind == "bool" else ("" if v is None else str(v))
+        self.set_params(out, f"☰ 套用組合「{name}」（Ctrl+Z 復原）")
+        return True
+
+    def delete_preset(self, name, a=None):
+        a = a or self.current.get(self.category)
+        allp = dict(self.gui_settings.get("presets") or {})
+        mine = dict(allp.get(a.store_key) or {}) if a else {}
+        if name not in mine:
+            return False
+        mine.pop(name)
+        allp[a.store_key] = mine
+        self.gui_settings["presets"] = allp
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self.status(f"刪掉組合「{name}」", "info")
+        return True
+
+    def _ask_preset_name(self):
+        ex = list(self.presets())
+        return self.ask_fields("存成設定組合", [("name", "組合的名字", "", None, "例如：小訊號 Ic、論文 Fig. 2")],
+                               lambda v: self.save_preset(v.get("name", "")),
+                               note="把這個功能目前和預設不一樣的參數存成一個組合，之後在「☰ 組合」一鍵套用。"
+                                    + (f"已經有：{'、'.join(ex)}（同名會蓋掉）" if ex else ""))
+
+    def _preset_menu(self):
+        m = tk.Menu(self.root, tearoff=0)
+        ps = self.presets()
+        for name in ps:
+            m.add_command(label=f"☰ {name}（{len(ps[name])} 個參數）", command=lambda n=name: self.apply_preset(n))
+        if ps:
+            m.add_separator()
+        m.add_command(label="＋ 把目前的設定存成組合…", command=self._ask_preset_name)
+        if ps:
+            sub = tk.Menu(m, tearoff=0)
+            for name in ps:
+                sub.add_command(label=name, command=lambda n=name: self.delete_preset(n))
+            m.add_cascade(label="✕ 刪掉組合", menu=sub)
+        return m
+
+    def _preset_popup(self, widget):
+        m = self._preset_menu()
+        try:
+            m.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                pass
 
     def _pin_list(self, kind, store):
         return list((self.gui_settings.get(kind) or {}).get(store) or [])
@@ -6914,6 +7254,7 @@ class App:
         except (tk.TclError, AttributeError):
             pass
         self._apply_sections()                   # 收起的小標題那一區：進階設定展開時也維持收起
+        self._refresh_changed()
 
     def _refresh_active(self, a=None):
         """目前設定下沒有作用的參數變灰（例如沒勾「顯示切線面板」時，切線相關的選項），按了才不會像沒反應。"""
@@ -7185,6 +7526,7 @@ class App:
             saved[prm.key] = val
         if getattr(prm, "shared", False):            # 所有功能共用的參數（例如「跨過 0 太少就提醒」）：其他功能跟著改
             self._sync_shared(store, prm, val, default)
+        self._refresh_changed()
         if prm.key == "range" and str(val).startswith("手動"):     # 切到手動：預填的上下限（整張圖）也存起來
             vs_ = self.param_vars.get(store, {})
             for k_ in ("vmin", "vmax"):
@@ -9935,7 +10277,8 @@ class App:
         from .. import helptext as H
         err_text = f"{type(e).__name__}: {e}\n{tb}"
         fix = H.suggest_fix(a.name, err_text)
-        self._show_fixes(self._fix_actions(a, fix[2] if fix else None, err_text))
+        _fx = self._fix_actions(a, fix[2] if fix else None, err_text)
+        self._show_fixes(_fx, keep=len(_fx))                # 解法：全部直接顯示
         self.set_section_status({})
         body = str(e) or type(e).__name__
         if fix:
@@ -9950,10 +10293,66 @@ class App:
     # ---------------------------------------------------------------- 一鍵套用解法
     import re as _re_mod
     _re_short = _re_mod.compile(r"（[^）]*）|\([^)]*\)")
-    def _show_fixes(self, actions):
-        """在圖上方顯示解法按鈕；actions = [(按鈕文字, 動作)]，空的就收起來。"""
+    FIX_VISIBLE = 3                                       # 圖上方一鍵按鈕：最多直接顯示幾個（其他收進「⋯ 更多」）
+    FIX_GROUPS = (("存檔、讀回", ("⇩", "⇧", "存", "讀回", "匯出", "CSV")), ("跳轉", ("→", "下一步", "跳")),
+                  ("復原", ("↺", "放回", "用回", "復原", "清掉")))
+
+    @staticmethod
+    def _fix_key(text):
+        return "fix:" + re.sub(r"\d+", "#", str(text)).strip()
+
+    def _fix_group(self, text):
+        for name, words in self.FIX_GROUPS:
+            if any(w in str(text) for w in words):
+                return name
+        return "其他"
+
+    def _fix_split(self, actions, keep=0):
+        """(直接顯示的, 收進「⋯ 更多」的)：解法（keep 個）一定顯示；其他照用了幾次排，最多顯示到 FIX_VISIBLE 個。"""
+        a_ = self.current.get(self.category)
+        steps = self._steps_of(a_)
+        i_ = self._step_i.get(a_.name) if (steps and a_ is not None) else None
+        if i_ is not None and steps[i_][2] is not None:   # 步驟列：只直接顯示這一步的按鈕，其他收進「⋯ 更多」
+            pre = tuple(steps[i_][2])
+            head = list(actions[:keep])
+            mine = [x for x in actions[keep:] if pre and str(x[0]).startswith(pre)]
+            other = [x for x in actions[keep:] if x not in mine]
+            return head + mine, other
+        if len(actions) <= self.FIX_VISIBLE + 1:
+            return list(actions), []
+        head, rest = list(actions[:keep]), list(actions[keep:])
+        u = getattr(self, "usage", None)
+        order = sorted(range(len(rest)), key=lambda i: (-(u.count(self._fix_key(rest[i][0])) if u else 0), i))
+        n_show = max(2, self.FIX_VISIBLE - len(head))
+        show = [rest[i] for i in sorted(order[:n_show])]
+        more = [rest[i] for i in order[n_show:]]
+        return head + show, more
+
+    def _fix_more_menu(self, more):
+        """「⋯ 更多」的選單：分成存檔讀回、跳轉、復原、其他，每組照用了幾次排（_fix_split 已經排好）。"""
+        m = tk.Menu(self.root, tearoff=0)
+        groups = {}
+        for text, fn in more:
+            groups.setdefault(self._fix_group(text), []).append((text, fn))
+        first = True
+        for name in [g for g, _w in self.FIX_GROUPS] + ["其他"]:
+            if name not in groups:
+                continue
+            if not first:
+                m.add_separator()
+            first = False
+            m.add_command(label=f"— {name} —", state="disabled")
+            for text, fn in groups[name]:
+                m.add_command(label=text, command=lambda f=fn, t=text: self._run_fix(f, t))
+        return m
+
+    def _show_fixes(self, actions, keep=0):
+        """在圖上方顯示解法按鈕；actions = [(按鈕文字, 動作)]，空的就收起來。
+        v2.68.0：按鈕多時只顯示解法 ＋ 最常用的幾個，其他收進「⋯ 更多（N）」（分組、照用了幾次排）。"""
         self._fix_actions_shown = [t for t, _ in actions]
         self._fix_list = list(actions)
+        show, more = self._fix_split(list(actions), keep)
+        self._fix_visible, self._fix_more = [t for t, _f in show], [t for t, _f in more]
         try:
             for w in self.fix_bar.winfo_children():
                 w.destroy()
@@ -9962,14 +10361,32 @@ class App:
                 flow = Flow(self.fix_bar, bg=T.CARD, gap=T.px(6), pady=T.px(2))     # 按鈕多、字長時換行（窄螢幕不被切掉）
                 flow.pack(fill="x")
                 tk.Label(flow.group(), text="一鍵：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack()
-                for text, fn in actions:
+                for text, fn in show:
                     ttk.Button(flow.group(), text=text, style="Accent.TButton",
                                command=lambda f=fn, t=text: self._run_fix(f, t)).pack()
+                if more:
+                    mb = ttk.Button(flow.group(), text=f"⋯ 更多（{len(more)}）", style="Small.TButton")
+                    mb.configure(command=lambda b=mb, mm=more: self._popup_fix_more(b, mm))
+                    mb.pack()
+                    Tooltip(mb, "其他一鍵動作：分成存檔讀回、跳轉、復原、其他，常用的排前面"
+                                "（常用的會自己跑到外面來）")
             self._relayout_head()
         except tk.TclError:
             pass
 
+    def _popup_fix_more(self, widget, more):
+        m = self._fix_more_menu(more)
+        try:
+            m.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                pass
+
     def _run_fix(self, fn, text=""):
+        if text:
+            self.use(self._fix_key(text))
         hist = getattr(self, "_history", None) or []
         last = hist[-1] if hist else None                  # 紀錄滿了長度不變：用最後一筆是不是換了判斷
         self._show_fixes([])
@@ -10418,7 +10835,8 @@ class App:
                 self._clear_bad_marks()
                 acts = [(t, (lambda f=f: f(self))) for t, f in (getattr(res, "actions", None) or [])]
                 acts += self._next_steps(a, [t for t, _f in acts])
-                self._show_fixes(self._hint_fixes(a, items) + acts)
+                hints = self._hint_fixes(a, items)
+                self._show_fixes(hints + acts, keep=len(hints))
                 self.set_section_status(getattr(res, "section_status", None))   # 小標題右邊的狀態（例如 B₀ 怎麼對準的）
                 self._update_live_badge()                                   # 正在量的那筆：左下角「● 量測中…」
                 self._warn_dirs()                                           # 描述寫 By、其實是 z 方向的磁鐵
@@ -11023,17 +11441,81 @@ class App:
         self.fig.text(0.5, 0.45, body, ha="center", va="center", fontsize=10, color="#4b5563", wrap=True)
         self.canvas.draw_idle()
 
+    FOLD_OPEN_WORDS = ("⚠", "注意", "警告", "提醒", "不準")
+
     def _set_text(self, head, body, error=False):
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("end", head + "\n", ("head",))
-        self.text.insert("end", body, ("err",) if error else ())
+        self._folds = []
+        blocks = str(body).split("\n\n")
+        if error or len(blocks) < 3 or str(body).count("\n") < 8:
+            self.text.insert("end", body, ("err",) if error else ())
+        else:                                            # v2.68.0：第一段是摘要；其他每一段可以收起（⚠ 注意事項預設打開）
+            self._insert_folded(blocks)
         self.text.configure(state="disabled")
         self._text_err = bool(error)
         self._text_last = (head, body, bool(error))
         if hasattr(self, "_text_summary"):
             self._update_text_summary()
         self._refresh_text_window()
+
+    def _fold_open(self, key, default):
+        v = (self.gui_settings.get("text_folds") or {}).get(key)
+        return default if v is None else bool(v)
+
+    def _insert_folded(self, blocks):
+        """文字結果分段：第一段（摘要）照常；其他段的第一行當小標題（▸ / ▾，點一下收起 / 展開，依小標題記住）。"""
+        t = self.text
+        acc = T.ACCENTS[self.category]["text"]
+        t.tag_configure("foldhdr", foreground=acc)
+        t.insert("end", blocks[0] + "\n\n")
+        last = len(blocks) - 1
+        for k, blk in enumerate(blocks[1:], 1):
+            lines = blk.split("\n")
+            hdr, rest = lines[0], "\n".join(lines[1:])
+            sep = "" if k == last else "\n\n"
+            if not rest.strip() or not hdr.strip():
+                t.insert("end", blk + sep)
+                continue
+            key = hdr.strip()[:24]
+            opened = self._fold_open(key, any(w in blk for w in self.FOLD_OPEN_WORDS))
+            th, tb = f"fh{k}", f"fb{k}"
+            t.insert("end", ("▾ " if opened else "▸ "), (th, "foldhdr"))
+            t.insert("end", hdr + f"（{len(lines) - 1} 行）\n", (th, "foldhdr"))
+            t.insert("end", rest, (tb,))
+            t.insert("end", sep)
+            t.tag_configure(tb, elide=not opened)
+            t.tag_bind(th, "<Button-1>", lambda e, k_=k: self.toggle_text_fold(k_))
+            t.tag_bind(th, "<Enter>", lambda e: t.configure(cursor="hand2"))
+            t.tag_bind(th, "<Leave>", lambda e: t.configure(cursor=""))
+            self._folds.append(dict(k=k, key=key, open=opened, title=hdr.strip()))
+
+    def toggle_text_fold(self, k, opened=None):
+        """文字結果的第 k 段收起 / 展開（記住：下次同一個小標題照這樣）。回傳現在有沒有打開。"""
+        f = next((x for x in getattr(self, "_folds", []) if x["k"] == k), None)
+        if f is None:
+            return None
+        f["open"] = (not f["open"]) if opened is None else bool(opened)
+        t = self.text
+        try:
+            t.tag_configure(f"fb{k}", elide=not f["open"])
+            rng = t.tag_ranges(f"fh{k}")
+            if rng:
+                t.configure(state="normal")
+                t.delete(rng[0], f"{rng[0]}+1c")
+                t.insert(rng[0], "▾" if f["open"] else "▸", (f"fh{k}", "foldhdr"))
+                t.configure(state="disabled")
+        except (tk.TclError, TypeError):
+            pass
+        d = dict(self.gui_settings.get("text_folds") or {})
+        d[f["key"]] = f["open"]
+        self.gui_settings["text_folds"] = dict(list(d.items())[-200:])
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        return f["open"]
 
     def show_text_window(self):
         """文字結果開在獨立視窗：不佔圖的空間（矮螢幕好用），換圖時跟著更新；再按一次叫到最前面。"""

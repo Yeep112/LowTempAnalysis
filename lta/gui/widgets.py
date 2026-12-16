@@ -552,13 +552,82 @@ class FeatureList(tk.Frame):
         self._quick_fr.pack(fill="x")
         self.refresh_quick(pins, recent)
         group = None
+        from ..core.flow import merge_map
+        mmap = merge_map()
         for a in analyses:
+            if a.name in self.cards:                       # 已經在合起來的卡片裡
+                continue
             if a.group != group:
                 group = a.group
                 tk.Label(self, text=group, bg=T.CARD, fg=T.FAINT, font=T.font(9, "bold"),
                          anchor="w").pack(fill="x", pady=(10, 3), padx=2)
-            self.cards[a.name] = self._make_card(a)
+            m = mmap.get(a.name)
+            here = [(n, lab) for n, lab in (m[2] if m else []) if n in self._names]
+            if len(here) >= 2:                             # v2.68.0：相近的功能合成一張卡片，上面選一種
+                card = self._make_merged_card(m[0], m[1], here)
+                for n, _lab in here:
+                    self.cards[n] = card
+            else:
+                self.cards[a.name] = self._make_card(a)
         self.select(selected_name, notify=False)
+
+    def _uniq(self):
+        out, seen = [], set()
+        for c in self.cards.values():
+            if id(c) not in seen:
+                seen.add(id(c))
+                out.append(c)
+        return out
+
+    def _make_merged_card(self, title, icon_text, members):
+        """一張卡片、幾個選項（例如「IV 曲線」：曲線｜微分｜上下對照）；點選項 = 選那個功能，點卡片 = 上次選的那一種。"""
+        acc = T.ACCENTS[self.accent]
+        names = [n for n, _l in members]
+        c = dict(members=names, active=names[0], chips={}, enabled=True, merged=title)
+        fr = tk.Frame(self, bg=T.CARD, cursor="hand2")
+        fr.pack(fill="x", pady=2)
+        bar = tk.Frame(fr, bg=T.CARD, width=4)
+        bar.pack(side="left", fill="y")
+        icon = tk.Label(fr, text=icon_text, bg=T.CARD, fg=acc["main"], font=T.font(15, "bold"), width=2, cursor="hand2")
+        icon.pack(side="left", padx=(6, 4), pady=6)
+        txt = tk.Frame(fr, bg=T.CARD, cursor="hand2")
+        txt.pack(side="left", fill="x", expand=True, pady=6, padx=(0, 6))
+        tl = tk.Label(txt, text=T.cjk_wrap(title), bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"), anchor="w",
+                      justify="left", wraplength=self._wrap, cursor="hand2")
+        tl.pack(fill="x")
+        chips = Flow(txt, bg=T.CARD, gap=T.px(3), pady=T.px(1))
+        chips.pack(fill="x", pady=(2, 0))
+        for n, lab in members:
+            ch = tk.Label(chips.group(), text=lab, bg=T.HOVER, fg=T.TEXT, font=T.font(8), padx=T.px(5), pady=T.px(1),
+                          cursor="hand2")
+            ch.pack()
+            ch.bind("<Button-1>", lambda e, n_=n: (self.select(n_), "break")[1])
+            ch.bind("<Button-3>", lambda e, n_=n: self._pin_menu(e, n_))
+            a = self._names.get(n)
+            Tooltip(ch, (a.help.split("。")[0] if a is not None and a.help else n) + f"（{n}）")
+            c["chips"][n] = ch
+        desc = tk.Label(txt, text="", bg=T.CARD, fg=T.MUTED, font=T.font(8), anchor="w", justify="left",
+                        wraplength=self._wrap, cursor="hand2")
+        desc.pack(fill="x")
+        self._wrap_labels += [tl, desc]
+        c.update(frame=fr, bar=bar, icon=icon, title=tl, desc=desc, txt=txt)
+        for w in (fr, txt, icon, tl, desc):
+            w.bind("<Button-1>", lambda e, c_=c: self.select(c_["active"]))
+            w.bind("<Button-3>", lambda e, c_=c: self._pin_menu(e, c_["active"]))
+            w.bind("<Enter>", lambda e, c_=c: self._hover(c_["active"], True))
+            w.bind("<Leave>", lambda e, c_=c: self._hover(c_["active"], False))
+        self._merged_desc(c)
+        return c
+
+    def _merged_desc(self, c):
+        a = self._names.get(c["active"])
+        text = (a.help.split("。")[0] if a is not None and a.help else "")
+        if a is not None and a.modes is not None:
+            text = f"[{a.modes_text}] " + text
+        try:
+            c["desc"].configure(text=T.cjk_wrap(text))
+        except tk.TclError:
+            pass
 
     def refresh_quick(self, pins=(), recent=()):
         """只重做最上面的「⭐ 釘選」「🕘 最近用過」（不重建整個清單，換功能時不會閃、不會捲回最上面）。"""
@@ -636,7 +705,7 @@ class FeatureList(tk.Frame):
             w.bind("<Button-3>", lambda e, n=a.name: self._pin_menu(e, n))
             w.bind("<Enter>", lambda e, n=a.name: self._hover(n, True))
             w.bind("<Leave>", lambda e, n=a.name: self._hover(n, False))
-        return dict(frame=fr, bar=bar, icon=icon, title=title, desc=desc, txt=txt, enabled=True)
+        return dict(frame=fr, bar=bar, icon=icon, title=title, desc=desc, txt=txt, enabled=True, members=[a.name])
 
     def _paint(self, name, bg):
         c = self.cards[name]
@@ -644,17 +713,28 @@ class FeatureList(tk.Frame):
             c[k].configure(bg=bg)
 
     def _hover(self, name, inside):
-        if name == self.selected or name not in self.cards:
+        if name not in self.cards or self.selected in self.cards[name]["members"]:
             return
         self._paint(name, T.HOVER if inside else T.CARD)
 
     def select(self, name, notify=True):
         acc = T.ACCENTS[self.accent]
-        for n, c in self.cards.items():
-            on = n == name
-            self._paint(n, acc["soft"] if on else T.CARD)
+        for c in self._uniq():
+            on = name in c["members"]
+            if on and c.get("merged"):
+                c["active"] = name
+                self._merged_desc(c)
+            for k in ("frame", "icon", "title", "desc", "txt"):
+                c[k].configure(bg=acc["soft"] if on else T.CARD)
             c["bar"].configure(bg=acc["main"] if on else T.CARD)
             c["title"].configure(fg=acc["text"] if on else (T.TEXT if c["enabled"] else T.FAINT))
+            for n, ch in (c.get("chips") or {}).items():
+                act = on and n == name
+                try:
+                    ch.configure(bg=acc["main"] if act else T.HOVER, fg="white" if act else
+                                 (T.TEXT if c.get("en", {}).get(n, True) else T.FAINT))
+                except tk.TclError:
+                    pass
         for n, labs in (getattr(self, "quick", None) or {}).items():
             for lab in labs:
                 try:
@@ -666,15 +746,22 @@ class FeatureList(tk.Frame):
             self.on_select(name)
 
     def set_enabled(self, enabled: dict):
-        """依目前選取的資料，把不支援的功能變淡。enabled: 名稱 -> bool"""
+        """依目前選取的資料，把不支援的功能變淡。enabled: 名稱 -> bool（合起來的卡片：有一種可以用就算可以）"""
         acc = T.ACCENTS[self.accent]
-        for n, c in self.cards.items():
-            ok = enabled.get(n, True)
-            c["enabled"] = ok
+        for c in self._uniq():
+            en = {n: enabled.get(n, True) for n in c["members"]}
+            ok = any(en.values())
+            c["enabled"], c["en"] = ok, en
             c["icon"].configure(fg=acc["main"] if ok else T.BORDER)
-            if n != self.selected:
+            if self.selected not in c["members"]:
                 c["title"].configure(fg=T.TEXT if ok else T.FAINT)
             c["desc"].configure(fg=T.MUTED if ok else T.BORDER)
+            for n, ch in (c.get("chips") or {}).items():
+                if not (self.selected == n):
+                    try:
+                        ch.configure(fg=T.TEXT if en[n] else T.FAINT)
+                    except tk.TclError:
+                        pass
 
 
 class Paned(tk.PanedWindow):

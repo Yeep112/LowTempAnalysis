@@ -31,3 +31,31 @@ def short(name):
     s = str(name)
     k = s.find("（")
     return s[:k].strip() if k > 0 else s
+
+
+# v2.68.0：相近的功能在左邊清單合成一張卡片，卡片上選一種（使用者 2026-12-16「合併功能」）。
+# 底下還是原本的功能（名字、設定、結果檔、批次、AI 連線都照舊），所以舊的設定、結果檔一定對得上。
+MERGES = [
+    ("IV 曲線", "∿", [("曲線（IV / VI）", "曲線"), ("微分 dV/dI · dI/dV", "微分"), ("曲線 + 微分 上下對照", "上下對照")]),
+    ("色圖 + 點擊切線", "▦", [("色圖（量測值）+ 點擊切線", "量測值"), ("色圖（微分 dZ/dF）+ 點擊切線", "微分"),
+                         ("閘極微分 dZ/dV_g（色圖 + 切線）", "閘極微分"), ("3D 瀑布圖（每條掃描一條線）", "3D 瀑布")]),
+    ("找轉折點 + Ic vs T", "◈", [("轉折點追蹤 + I vs T（log dV/dI 台階）", "log dV/dI 台階"),
+                             ("IV 轉折點 + Ic vs T（二次微分）", "二次微分")]),
+]
+
+
+def merge_map():
+    """功能名稱 → (卡片名稱, 圖示, [(成員名稱, 選項名稱)…])。"""
+    out = {}
+    for title, icon, members in MERGES:
+        for name, _lab in members:
+            out[name] = (title, icon, members)
+    return out
+
+
+def merge_of(name):
+    """這個功能在哪一張合起來的卡片、選哪一種：(卡片名稱, 選項名稱)；沒有合 → None。"""
+    m = merge_map().get(name)
+    if m is None:
+        return None
+    return m[0], dict(m[2])[name]

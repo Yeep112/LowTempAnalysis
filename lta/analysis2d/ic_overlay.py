@@ -561,3 +561,13 @@ def _fit_table(axf, fits, us, cu, cs):
     if len(fits) > 1:
         out.append(f"  ΔB 範圍 {dB.min():.4g} – {dB.max():.4g} {us}（相差 {100 * (dB.max() / dB.min() - 1):.1f}%）")
     return out
+
+
+# ---- v2.68.0：和「描出 Ic 邊界」同一排步驟列（①②③ 跳回描邊頁的那一步，④ 是這一頁）
+def _overlay_steps():
+    from .ic_edges import NAME as EDGES_NAME, STEPS as ES
+    return [(n, None, (), {}, EDGES_NAME) for n, *_r in ES[:3]] + [("④ 多筆比較", "*", (), {}, None)]
+
+
+ic_overlay.steps = _overlay_steps()
+ic_overlay.steps_home = "多筆 Ic(B) 疊圖（干涉圖案比較）"

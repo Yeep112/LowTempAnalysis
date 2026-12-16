@@ -1004,3 +1004,20 @@ def edit_run_override(app, rid, p, it=None):
                                "之後在「每一筆另外設」看得到、也可以直接改文字。"
                                + ("按「👁 預覽」先看新設定描出來的線，滿意再按「好」。" if it is not None else ""),
                           **({"preview": lambda fig, vals: preview_edges(fig, it, p, vals)} if it is not None else {}))
+
+
+# ---- v2.68.0：步驟列（使用者 2026-12-16「① 描邊 → ② 檢查 → ③ 週期 → ④ 多筆比較」）
+# 每一步：(名稱, 只顯示的參數, 一鍵按鈕的開頭字, 進到這一步時改的參數, 跳到哪個功能)。參數區上面一排，點了只留那一步的參數和按鈕，看過的打勾；
+# 「全部」= 原本的樣子。兩頁（描出 Ic 邊界、多筆 Ic(B) 疊圖）共用同一排：在另一頁的步驟點了就跳過去。
+STEP_EDGE = ("side", "edge_method", "edge_thr", "edge_min_step", "edge_track", "edge_despike", "edge_smooth", "center",
+             "range", "vmin", "vmax", "cmap")
+STEP_CHECK = ("edge_exclude", "edge_per_run", "env_method", "env_w", "right")
+STEP_FFT = ("fft_lo", "fft_hi", "fft_seg", "env_method", "env_w", "right")
+STEPS = [
+    ("① 描邊", STEP_EDGE, ("→",), {}, None),
+    ("② 檢查", STEP_CHECK, ("✎", "↺", "⇩", "⇧"), {"right": RIGHTS[0]}, None),
+    ("③ 週期", STEP_FFT, ("→",), {"right": RIGHTS[3]}, None),
+    ("④ 多筆比較", None, (), {}, OVERLAY_NAME),
+]
+ic_edges.steps = STEPS
+ic_edges.steps_home = NAME

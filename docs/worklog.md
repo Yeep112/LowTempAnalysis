@@ -66,6 +66,30 @@
 - 雲端第二次（c1be420）：只有「Windows 3.11 cp950 + bat」那一台在最後「測試的暫存資料用完都刪掉」沒過（lta_selftest_ 刪不掉，其他 3 台都過）：
   Windows 剛關掉的檔案晚一點才放開 → `temp_gone` 再試 6 次（gc、等 0.5 秒），還是刪不掉就列出裡面剩哪些檔（下次看得出是誰）。
 
+## v2.68.0 第三批（2026-12-17 01:42 使用者貼回「目前版本可改進」12 項；v2.68.0 還沒收 → 同一版）
+
+- 第 1 項（Magic Tool 改用 findhelp）**沒做**：使用者寫「另一個對話改完 Magic Tool 之後再做」，那個對話（v0.66.0）還在進行中。
+- yeep-core 1.8.0（還是同一號，只有 LTA 用）：`MissLog.remove`、`load_synonyms`、`add_synonym`；重新 vendor、shared-code.md 指紋更新。
+- 找不到的字：`guide.synonyms(app)`（內建 + 使用者 `synonyms.json`）、地圖最下面 `_misses_section`（`miss_links`、`ask_synonym(q, means=)`、`drop_miss`）。
+- `map_rows` / CSV 多「建議」欄（參數改 ≥ 20 次才建議；前 ADV_BASIC 個算基本；常用 = ≥ max(3, 四分位)）。
+- Ctrl+K 參數：`param_value`，標題「＝ 現在的值」，搜尋文字含現在的值和預設。
+- 第一次小導覽：`App.show_intro_tour(step)`、`INTRO_TOUR`、gui_settings `intro_seen`（自我測試環境不自動跳）、📘 說明選單、ACTIONS intro。
+- 這是什麼點圖裡：`WhatIs.figure_part(x, y)`（legend / axes / colorbar / title / xaxis / yaxis / figure）、`FIG_PARTS`；文字結果也有說明。
+- 參數區照用了幾次：`_auto_basic`（param:名稱 ≥ AUTO_BASIC_MIN=3 次，最多 AUTO_BASIC_N=4 個連同 📌；只在有進階設定的功能；
+  gui_settings `auto_basic` 可以關；自我測試環境要 `_auto_basic_test` 才做）；參數區是留著重用的（`_panel_cache`），新的順序下次建的時候才換。
+  「● 改過 N 項」：`changed_params`、`prm_changed`、`_refresh_changed`（參數改、建好時）。
+- ☰ 組合：`presets` / `save_preset` / `apply_preset`（組合裡的照組合，其他回預設，一次算一步）/ `delete_preset`、`_preset_menu`（gui_settings presets[store]）。
+- 一鍵按鈕：`_show_fixes(actions, keep=)`、`_fix_split`（解法 keep 個一定顯示；其他照 `fix:`（數字換成 #）用了幾次，最多 FIX_VISIBLE=3）、
+  `_fix_more_menu`（FIX_GROUPS 分組）、`_run_fix` 記次數；`_fix_visible` / `_fix_more`（測試）。錯誤的解法全部顯示（keep = 全部）。
+- 文字結果分段：`_set_text` → `_insert_folded`（≥ 3 段而且 ≥ 8 行才分；第一段摘要；每段第一行加「▸ / ▾」和「（N 行）」，內容用 tag elide）、
+  `toggle_text_fold`（gui_settings text_folds 記住，最多 200 個）。注意 AI 連線讀 `app.text` 會看到 ▸ / ▾。
+- 步驟列：`ic_edges.STEPS`（名稱、參數、按鈕開頭、進到這一步改的參數、跳到哪頁）、`ic_edges.steps` / `ic_overlay.steps`（①②③ 跳回描邊頁）；
+  app `_build_step_bar`、`set_step(i)`（None = 全部）、`_apply_step_filter`、`_steps_done`、`_pending_step`（跳頁後接著切那一步，同步做）；
+  `_filtered_stores`：離開時還在篩選 / 步驟的參數區，回來先全部放回。
+- 合併功能（卡片）：`lta/core/flow.py` 的 `MERGES` / `merge_map` / `merge_of`；`widgets.FeatureList._make_merged_card`（選項 chips、`members`、`active`），
+  `cards` 每個成員都指到同一張卡片；`select` / `set_enabled` 照唯一的卡片走。底下的功能沒改（設定、結果檔、批次、MCP 不用對應）。
+- ACTIONS 多：presets、param_filter、intro、找不到的字（map）。selftest：GUI 段加上面每一項；`check_where` 加 MERGES 檢查。
+
 ## v2.66.0（2026-12-16）— FFT 只看一段 / 自動分段、另外設的預覽（並排）、色塊換量 / 點格子、排除的點存檔（讀回先確認）、批次 HTML 總表｜狀態：已推 pending
 
 本來要併進 v2.65.0，做完時使用者剛好收了 v2.65.0 → 改成 v2.66.0。

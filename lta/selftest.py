@@ -3180,6 +3180,17 @@ def check_where():
     assert FH.search(items, "colorbar", synonyms=H.SYNONYMS)[0][0].startswith("🎚 色階")
     assert FH.search(items, "zzqq 不存在", synonyms=H.SYNONYMS) == []
     assert any(e[0].startswith("🎚 色階") for e in FH.nearest(items, "色階 zzqq", synonyms=H.SYNONYMS))
+    # 合起來的卡片（v2.68.0）：成員都存在、在清單上排在一起、同一組；merge_of 對得上
+    from .core import flow as FLw
+    for title, _icon, members in FLw.MERGES:
+        names = [n for n, _l in members]
+        for cat, lst in ANALYSES.items():
+            idx = [k for k, a in enumerate(lst) if a.name in names]
+            if idx:
+                assert len(idx) == len(names) and idx == list(range(idx[0], idx[0] + len(idx))), (title, idx)
+                assert len({lst[k].group for k in idx}) == 1, title
+        assert all(FLw.merge_of(n) == (title, lab) for n, lab in members)
+    assert FLw.merge_of("沒有這個") is None
     codes_a = [a[3] for a in H.ACTIONS]
     for c in ("whatis", "run_menu", "set_theme", "set_update", "map"):
         assert c in codes_a, c
@@ -4271,6 +4282,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 TMP.remove(_tmpd)
             app.set_params({"edge_exclude": "", "edge_per_run": ""})
             _plot_done()
+            # v2.68.0 步驟列：① 描邊 → ② 檢查 → ③ 週期 → ④ 多筆比較（每一步只留那一步的參數和按鈕，看過的打 ✓）
+            assert app.current[app.category].name == _IE.NAME and app._steps_of() is _IE.STEPS and app._step_shown
+            assert app.set_step(1) == _IE.NAME and app._step_keys == set(_IE.STEP_CHECK)
+            _plot_done()
+            assert app.current_param("right") == _IE.RIGHTS[0]
+            assert app._fix_visible and all(t_.startswith(("✎", "↺", "⇩", "⇧")) for t_ in app._fix_visible), app._fix_visible
+            assert "② 檢查" in app._steps_done[_IE.NAME]
+            assert app.set_step(2) == _IE.NAME and app.current_param("right") == _IE.RIGHTS[3]
+            _plot_done()
+            assert app.set_step(3) == _IE.OVERLAY_NAME
+            _plot_done()
+            root.update()
+            assert app.current[app.category].name == _IE.OVERLAY_NAME and app._steps_of() is not None
+            assert app.set_step(0) == _IE.NAME                      # 疊圖頁的 ① → 跳回描邊頁的那一步
+            _plot_done()
+            root.update()
+            assert app.current[app.category].name == _IE.NAME and app._step_i.get(_IE.NAME) == 0, app._step_i
+            assert app.set_step(None) == _IE.NAME and app._step_keys is None
+            app.set_params({"right": _IE.RIGHTS[0]})
+            _plot_done()
             # 2D 色塊點一下格子 → 跳到那一筆的描邊頁
             app.features.select(_prev_feat)
             _plot_done()
@@ -4435,7 +4466,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     _p1 = _G.export_map_csv(app, os.path.join(_tmpm, "map.csv"))
                     with open(_p1, encoding="utf-8-sig") as f_:
                         _lines = f_.read().splitlines()
-                    assert _lines[0].startswith("在哪裡,種類,名稱,用了幾次") and len(_lines) > 80, _lines[:2]
+                    assert _lines[0].startswith("在哪裡,種類,名稱,用了幾次") and _lines[0].endswith(",建議") and len(_lines) > 80, _lines[:2]
                     assert any("手動調整" not in l_ and ",按鈕 / 選單,🎚 色階" in l_ for l_ in _lines)
                     _p2 = _G.export_map_pdf(app, os.path.join(_tmpm, "map.pdf"))
                     assert os.path.getsize(_p2) > 2000
@@ -4470,9 +4501,123 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert app._pf_active and 1 <= app._pf_n <= _np, (app._pf_n, _np, _lab0)
                 app.param_filter_var.set("")
                 assert not app._pf_active and app._pf_n is None
+            # 第三批（使用者 01:42 貼回 12 項）：參數照用了幾次排上面、● 改過 N 項、☰ 組合
+            if _np >= app.PARAM_FILTER_MIN:
+                _cur3 = app.current[app.category]
+                app._panel_cache = {}                      # _param_order 是建參數區時記的：重建一次才是這個功能的
+                app._build_params()
+                _vis_keys = list(app._param_order)
+                _last = next(q_ for q_ in _cur3.params if q_.key == _vis_keys[-1])
+                for _i in range(app.AUTO_BASIC_MIN):
+                    app.use(f"param:{_last.label}")
+                app._auto_basic_test = True
+                try:
+                    app._panel_cache = {}
+                    app._build_params()
+                    _np_pins = len(app._pin_list("pinned_params", _cur3.store_key))
+                    assert _last.key in app._auto_pins and _last.key in app._param_order[:_np_pins + len(app._auto_pins)], \
+                        (app._param_order[:4], _last.key, app._auto_pins)
+                finally:
+                    app._auto_basic_test = False
+                    app._panel_cache = {}
+                    app._build_params()
+                assert app._param_order == _vis_keys, (app._param_order[:4], _vis_keys[:4])   # 關掉自動就回到原本的順序
+            _cur3 = app.current[app.category]
+            _q3 = next((q_ for q_ in _cur3.global_params if q_.kind == "bool" and not q_.per_item), None)
+            if _q3 is not None:
+                _n0 = len(app.changed_params())
+                app.set_params({_q3.key: not bool(_q3.default)})
+                _plot_done()
+                assert len(app.changed_params()) == _n0 + 1 and "改過" in app.prm_changed.cget("text") if \
+                    isinstance(app.prm_changed.cget("text"), str) else len(app.changed_params()) == _n0 + 1
+                assert app.save_preset("測試組合") >= 1 and "測試組合" in app.presets()
+                assert any("測試組合" in l_ for l_ in _menu_labels(app._preset_menu()))
+                app.set_params({_q3.key: bool(_q3.default)})
+                _plot_done()
+                assert app.apply_preset("測試組合")
+                _plot_done()
+                assert str(app.current_param(_q3.key)) == str(not bool(_q3.default)), app.current_param(_q3.key)
+                app.undo(None)
+                _plot_done()
+                assert app.delete_preset("測試組合") and "測試組合" not in app.presets()
+                app.set_params({_q3.key: bool(_q3.default)})
+                _plot_done()
             if app.current[app.category].name != _pf_prev:
                 app.features.select(_pf_prev)
                 _plot_done()
+            # 文字結果分段：摘要一行 + 可以收起的段落（⚠ 預設打開）
+            _body = "摘要：Ic = 1 μA\n\n描邊\na\nb\nc\n\n週期\nd\ne\n\n⚠ 注意事項\nf\ng"
+            app._set_text("測試", _body)
+            _fd = {f_["title"]: f_ for f_ in app._folds}
+            assert set(_fd) == {"描邊", "週期", "⚠ 注意事項"} and _fd["⚠ 注意事項"]["open"], _fd
+            _k1 = _fd["描邊"]["k"]
+            _was1 = _fd["描邊"]["open"]
+            assert app.toggle_text_fold(_k1) is (not _was1) and app.toggle_text_fold(_k1) is _was1
+            # 一鍵按鈕很多：只顯示 3 個，其他收進「⋯ 更多」（分組、照用了幾次排）
+            _acts = [(f"⇩ 存檔 {i_}", lambda: None) for i_ in range(3)] + [("→ 跳過去", lambda: None),
+                                                                          ("↺ 放回", lambda: None), ("其他東西", lambda: None)]
+            for _i in range(4):
+                app.use(app._fix_key("↺ 放回"))
+            app._show_fixes(_acts)
+            assert len(app._fix_visible) == app.FIX_VISIBLE and "↺ 放回" in app._fix_visible, app._fix_visible
+            assert len(app._fix_actions_shown) == 6 and len(app._fix_more) == 3
+            _ml = _menu_labels(app._fix_more_menu([(t_, f_) for t_, f_ in _acts if t_ in app._fix_more]))
+            assert any(l_.startswith("— ") for l_ in _ml), _ml
+            app._show_fixes([])
+            # 第一次開的小導覽：三張小卡，「知道了」之後不再跳
+            _seen0 = app.gui_settings.get("intro_seen")
+            _iw = app.show_intro_tour(0)
+            assert _iw is not None and app._intro_win is _iw
+            assert app.show_intro_tour(1) is not None and app.show_intro_tour(3) is None and app.gui_settings["intro_seen"]
+            if _seen0 is None:
+                app.gui_settings.pop("intro_seen", None)
+            # 這是什麼：點圖裡面（座標區、X 軸…）
+            _wi = _G.WhatIs(app)
+            _wi.stop()
+            try:
+                _cvw = app.canvas.get_tk_widget()
+                _ax0 = next(a_ for a_ in app.fig.axes if a_.get_visible())
+                _bb = _ax0.get_window_extent(app.fig.canvas.get_renderer())
+                _hh = app.fig.canvas.get_width_height()[1]
+                _part = _wi.figure_part(_bb.x0 + _bb.width / 2, _hh - (_bb.y0 + _bb.height / 2))
+            except Exception:
+                _cvw, _part = None, "figure"
+            if _part != "figure":
+                assert _part in ("axes", "colorbar", "legend"), _part
+                _wwin = _wi.show(_cvw, 0, 0, _bb.x0 + _bb.width / 2, _hh - (_bb.y0 + _bb.height / 2))
+                assert _wi.last[0] == "figure" and _wi.last[2] in ("圖（座標區）", "色條（色階）", "圖例"), _wi.last
+                _wwin.destroy()
+            _wwin = _wi.show(app.text)
+            assert _wi.last[0] == "text" and "摘要" in _wi.last[3], _wi.last
+            _wwin.destroy()
+            # 找不到的字 → 加成同義字；Ctrl+K 打數字也找得到參數（旁邊寫現在的值）
+            _cp = _G.CommandPalette(app)
+            try:
+                _cp.var.set("qqzz")
+                _cp.refresh()
+                assert _cp.nearest
+            finally:
+                _cp.win.destroy()
+            _hc = _G.HelpCenter(app, ("map", None))
+            try:
+                _hc.open(("map", None))
+                assert "qqzz" in _hc.miss_links, list(_hc.miss_links)
+                _hc.ask_synonym("qqzz", means="色階")
+                assert "qqzz" not in [x_["q"] for x_ in app.misses.list()]
+                assert "qqzz" not in getattr(_hc, "miss_links", {})
+            finally:
+                _hc.win.destroy()
+            _cp = _G.CommandPalette(app)
+            try:
+                _cp.var.set("qqzz")
+                _cp.refresh()
+                assert not _cp.nearest and _cp.shown[0][0].startswith("⚙ 🎚 色階"), [e_[0] for e_ in _cp.shown[:3]]
+                _cp.var.set("曲線 間距")
+                _cp.refresh()
+                _pe = [e_ for e_ in _cp.shown if e_[0].startswith("　·")]
+                assert not _pe or "＝" in _pe[0][0], _pe[:1]
+            finally:
+                _cp.win.destroy()
             _lap("複製資訊、儀器設定、自動更新間隔")
             from .core import snapshot as SNPt
             # 像 plottr 的 Copy Meta / Show Info：圖右上角「ⓘ」、run 清單右鍵

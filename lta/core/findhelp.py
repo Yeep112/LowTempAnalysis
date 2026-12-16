@@ -9,7 +9,8 @@
   keys_of(文字)                         說明裡的快捷鍵（「Ctrl+S」「F1」）
   UseLog(路徑)                          用了幾次、最後一次什麼時候（只存在這台電腦；最多 MAX 個，超過丟最少用的）
      .add(key) .count(key) .top(k, prefix) .recent(k, prefix) .rows() .save()
-  MissLog(路徑)                         找不到的字（最近 200 個，同一個字合併計數）：之後補同義字、說明
+  MissLog(路徑)                         找不到的字（最近 200 個，同一個字合併計數）：之後補同義字、說明；.remove(字)
+  load_synonyms(路徑) / add_synonym(路徑, 字, 意思和哪個字一樣)   使用者自己加的同義字（json）
 
 怎麼用
   items = [(標題, 在哪裡, 說明, …), …]
@@ -291,3 +292,42 @@ class MissLog:
 
     def list(self):
         return list(self.items)
+
+    def remove(self, query, save=True):
+        """拿掉一個（已經處理了：加成同義字、或不用管）。回傳有沒有拿掉。"""
+        q = " ".join(str(query or "").split())
+        n = len(self.items)
+        self.items = [x for x in self.items if x.get("q") != q]
+        if save and self.path and len(self.items) != n:
+            _write_json(self.path, {"items": self.items})
+        return len(self.items) != n
+
+
+# ---------------------------------------------------------------------------------------------- 自己加的同義字
+def load_synonyms(path):
+    """使用者自己加的同義字（json：{"groups": [[字, 字…], …]}）→ tuple of tuple；讀不到 → ()。"""
+    d = _read_json(path) if path else {}
+    out = []
+    for g in d.get("groups") or []:
+        if isinstance(g, list):
+            words = [str(w).strip() for w in g if str(w).strip()]
+            if len(words) >= 2:
+                out.append(tuple(words))
+    return tuple(out)
+
+
+def add_synonym(path, word, means):
+    """「word」的意思和「means」一樣：加進 means 所在的那一組（沒有就新開一組）。回傳新的那一組。"""
+    word, means = str(word or "").strip(), str(means or "").strip()
+    if not word or not means or word == means:
+        return None
+    groups = [list(g) for g in load_synonyms(path)]
+    hit = next((g for g in groups if means in g or word in g), None)
+    if hit is None:
+        hit = [means]
+        groups.append(hit)
+    for w in (means, word):
+        if w not in hit:
+            hit.append(w)
+    _write_json(path, {"groups": groups})
+    return tuple(hit)
