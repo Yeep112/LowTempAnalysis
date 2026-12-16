@@ -10368,9 +10368,9 @@ class App:
         self.status(f"已存：{len(data['runs'])} 筆、排除 {n} 個點 → {os.path.basename(path)}", "ok")
         return path
 
-    def import_edge_settings(self, path=None, replace=False):
+    def import_edge_settings(self, path=None, replace=False, confirm=True):
         """讀回 export_edge_settings 存的檔：照 GUID 對到這個資料庫的 run（對不上再照 run 編號），和現在的合在一起
-        （replace=True：整個換掉）。"""
+        （replace=True：整個換掉）。confirm：先列出會套到哪幾筆，按「確定」才套（v2.66.0）。"""
         from ..analysis2d import ic_edges as E
         if not self.db:
             return None
@@ -10383,10 +10383,16 @@ class App:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             runs = self.db.runs()
-            exc, per, notes = E.edges_from_json(data, {r.guid: r.run_id for r in runs if r.guid},
-                                                {r.run_id for r in runs})
+            g2r, have = {r.guid: r.run_id for r in runs if r.guid}, {r.run_id for r in runs}
+            plan = E.edges_plan(data, g2r, have)
+            exc, per, notes = E.edges_from_json(data, g2r, have)
         except (OSError, ValueError) as e:
             self.status(f"讀不了 {os.path.basename(path)}：{e}", "warn")
+            return None
+        self._edge_plan = plan
+        if confirm and not messagebox.askokcancel("讀回排除的點", E.plan_text(plan, os.path.basename(self.db.path)),
+                                                  parent=self.root):
+            self.status("沒有讀回（取消）", "info")
             return None
         if not replace:
             exc = E.merge_exclude(self.current_param("edge_exclude") or "", exc)

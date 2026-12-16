@@ -381,13 +381,25 @@ def ic_overlay(fig, items, p):
         + "Shift + 拖曳：只看 / 只擬合一段磁場（Shift + 右鍵清除）"
     if len(items) == 1:
         hint = "多選幾筆 IV vs 磁場的 2D 資料（Ctrl / Shift + 點清單）就能疊在一起比較 · " + hint
+    on_click = None
+    cells_ax = next((a_ for a_ in fig.axes if getattr(a_, "_lta_cells", None)), None)
+    if cells_ax is not None:                               # 2D 色塊：點一下格子 → 跳到那一筆的描邊頁
+        def on_click(event, _ax=cells_ax):
+            if event.inaxes is not _ax or getattr(event, "button", 1) != 1 or event.xdata is None:
+                return
+            rid = _ax._lta_cells.get((int(round(event.ydata)), int(round(event.xdata))))
+            if rid is not None and on_click.app is not None:
+                from .ic_edges import goto_run
+                goto_run(on_click.app, rid)
+        on_click.app = None
+        on_click.cell = lambda i, j, _ax=cells_ax: _ax._lta_cells.get((i, j))
     if p.get("ic_method") == EDGE_M:                       # 描邊：排除的點、每一筆另外設可以存成小檔、讀回來
         actions = list(actions or []) + [("⇩ 存排除的點和每一筆另外設…", lambda app: app.export_edge_settings()),
                                          ("⇧ 讀回排除的點…", lambda app: app.import_edge_settings())]
     n_sh = sum(1 for d in data if d["how"].startswith("平移"))
     sec_st = ({B0_SECTION: f"每筆各自對準：{n_sh} / {len(data)} 筆有平移"} if p.get("center")
               else {B0_SECTION: "沒有平移"})
-    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, actions=actions,
+    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, actions=actions, on_click=on_click,
                   section_status=sec_st,
                   span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
@@ -397,7 +409,7 @@ def ic_overlay(fig, items, p):
 def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=None):
     """每筆的振盪（|Ic| − 包絡）做 FFT → 週期 ΔB、有效面積；右邊畫選的量（ΔB / A_eff / Ic 最大值 / 偏離 Fraunhofer）對閘極：
     線（橫軸 V_TG、每個 V_BG 一條）、2D 色塊（V_TG × V_BG）或每筆的頻譜。p 的 fft_lo / fft_hi：FFT 只用這段磁場。"""
-    from .ic_edges import osc_period, gate_values, PHI0 as _P
+    from .ic_edges import osc_period, gate_values, segment_periods, SEGMENTS, PHI0 as _P
     from ._common import fraunhofer_fit, current_unit
     p = p or {}
     lo, hi = to_float(p.get("fft_lo")), to_float(p.get("fft_hi"))
@@ -464,6 +476,8 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
         for r in use:
             Z[bgs.index(r["bg"]), tgs.index(r["tg"])] = r["val"]
         im = axq.imshow(Z, origin="lower", aspect="auto", cmap="viridis", interpolation="nearest")
+        cell = {(bgs.index(r["bg"]), tgs.index(r["tg"])): r["d"]["it"].run_id for r in use}
+        axq._lta_cells = cell                              # 點一下格子 → 跳到那一筆的「描出 Ic 邊界」
         for i in range(len(bgs)):
             for j in range(len(tgs)):
                 if np.isfinite(Z[i, j]):
@@ -501,6 +515,19 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
             axq.set_xticklabels([r["d"]["label"] for r in use], rotation=60, fontsize=7, ha="right")
         axq.set_ylabel(qlab)
         axq.grid(alpha=0.3)
+    seg_mode = p.get("fft_seg")
+    seg_lines, seg_rows = [], []
+    if seg_mode and seg_mode != SEGMENTS[0]:               # 自動分段：每筆每一段的 ΔB
+        for r in res:
+            key = "n" if side == SIDES[1] else "p"
+            y0, env = np.abs(r["d"][key + "0"]), r["d"].get("env_" + key)
+            parts = []
+            for nm, a_, b_, qs in segment_periods(r["d"]["x"], y0 - env, y0, seg_mode):
+                parts.append(f"{nm} {qs['dB']:.4g}" if qs else f"{nm} —")
+                seg_rows.append([r["d"]["it"].run_id, r["d"]["label"], nm, a_, b_, qs["dB"] if qs else "",
+                                 qs["d_dB"] if qs else ""])
+            seg_lines.append(f"  {r['d']['it'].run_id:>5}  {r['d']['label']:<18} " + "、".join(parts))
+        export["fft_segments"] = (["run_id", "label", "段", f"下限 ({us})", f"上限 ({us})", f"dB ({us})", "d_dB"], seg_rows)
     rng = (f"，只用 {lo if lo is not None else '…'} ~ {hi if hi is not None else '…'} {us}" if lo is not None or hi is not None else "")
     axq.set_title(("振盪的頻譜（FFT）" if view == FFT_VIEWS[2] else qty.split("（")[0]) + rng, fontsize=9)
     out = [f"振盪的週期（FFT，|Ic| − 包絡{rng}）：", f"  {'run':>5}  {'設定':<18} {'ΔB':>12}  {'A_eff':>10}"] + out_note
@@ -510,6 +537,10 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
         else:
             out.append(f"  {r['d']['it'].run_id:>5}  {r['d']['label']:<18} {r['q']['dB']:>8.4g} ± {r['q']['d_dB']:.2g} {us}"
                        f"  {r['A']:>7.4g} μm²" + (f"  偏離 Fraunhofer {r['dev']:.1f} %" if np.isfinite(r["dev"]) else ""))
+    if seg_lines:
+        out += [f"各段的週期 ΔB（{us}，{seg_mode.split('（')[0]}）："] + seg_lines
+    if view == FFT_VIEWS[1] and two:
+        out.append("點一下色塊的格子：跳到那一筆的「描出 Ic 邊界」檢查描邊")
     return out
 
 

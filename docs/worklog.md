@@ -13,7 +13,7 @@
 （目前沒有）
 
 
-## v2.66.0（2026-12-16）— FFT 只看一段、另外設的預覽、色塊換量、排除的點存檔、批次 HTML 總表｜狀態：已推 pending
+## v2.66.0（2026-12-16）— FFT 只看一段 / 自動分段、另外設的預覽（並排）、色塊換量 / 點格子、排除的點存檔（讀回先確認）、批次 HTML 總表｜狀態：已推 pending
 
 本來要併進 v2.65.0，做完時使用者剛好收了 v2.65.0 → 改成 v2.66.0。
 使用者 22:43：貼回「可改進」5 點。
@@ -28,6 +28,18 @@
   `merge_exclude`；`app.export_edge_settings(path)` / `import_edge_settings(path, replace)`（預設合在一起）；描邊頁、疊圖（描邊）的按鈕。
 - 批次 HTML：`_png64`、`_edges_html`（設定、疊圖 + ΔB 圖、每一筆的表、每一筆的描邊圖，圖用 base64 放在檔案裡）；`html`（預設 true）、`fft_lo_mT` / `fft_hi_mT`。
 - 測試：預覽、存 / 讀回（GUID 對到別的 run 編號）、FFT 一段、fft_qty 三種、HTML；GUI 加預覽、存 / 讀回（暫存資料夾用完刪）。
+
+**第二批（使用者 23:38，v2.66.0 還沒收 → 併進同一版）**：貼回「可改進」5 點。
+- 自動分段：`ic_edges.SEGMENTS`、`fft_segments`（中央 lobe = |Ic| 先平滑（寬 L/6）從最大值往兩邊走到第一個谷底，找不到用 ± L/6；等分 3 段）、
+  `segment_periods`；參數 `fft_seg`（在 `fft_range_params` 裡，兩頁共用）。描邊頁：色圖頂端色帶 + 名稱、文字「各段的週期」、
+  頻譜每段一條細線（x 範圍也照分段的頻率）、export `fft_segments`；疊圖 `_fft_panel` 文字 + export；批次 `segments`（lobe / thirds）。
+  模擬 sinc 包絡時：整段 FFT 抓到 sinc 的 lobe（452 μT），分段後中央、右邊都是正確的 60 μT —— 分段的用處。
+- 預覽並排：`preview_edges` 改 1×2（左現在、右新設定，`_edge_counts` 描到 / 描不到 / 不明顯，suptitle「預覽 run N」）。
+- 色塊點格子：`_fft_panel` 在色塊的 ax 上記 `_lta_cells`（(V_BG 索引, V_TG 索引) → run）；疊圖 `Result.on_click`（有 `.app`，
+  `_attach_tools` 會塞進 app）→ `ic_edges.goto_run(app, rid)`（goto_feature 到描邊頁、選那一筆；不在清單裡就說）。
+- 批次 HTML：每筆頻譜小圖（`spec_png`）、「ΔB 偏離平均」欄、偏離最多的 1/4 標色（tr.hot ≥ 10 %、tr.warm）、「各段 ΔB」欄。
+- 讀回確認：`edges_plan` / `plan_text`；`app.import_edge_settings(confirm=True)` 先 `messagebox.askokcancel` 列出要套到哪幾筆
+  （`app._edge_plan` 給測試看），測試用 confirm=False。
 
 
 ## v2.65.0（2026-12-16）— 干涉圖案：點一下 / 框選排除、實心 / 空心、谷底 / Fraunhofer 包絡、FFT 週期和頻譜、照閘極排、每一筆另外設｜狀態：已發佈（main「v2.65.0 簽章」）

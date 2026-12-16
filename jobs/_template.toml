@@ -92,4 +92,5 @@ shift_B0 = true
 # fft = true           # 振盪的週期 ΔB、有效面積 → ic_edges_fft.csv、ΔB 對 V_TG 的圖
 # fft_lo_mT = -0.3     # FFT 只用這段磁場（不寫 = 全部）
 # fft_hi_mT = 0.3
-# html = true          # 多存 ic_edges_summary.html：一頁裡有疊圖、ΔB、每一筆的表和描邊圖（可以直接寄）
+# html = true          # 多存 ic_edges_summary.html：一頁裡有疊圖、ΔB、每一筆的表和描邊圖、頻譜小圖（可以直接寄）
+# segments = "lobe"    # lobe（中央 lobe、左邊、右邊）/ thirds（等分 3 段）：各段的 ΔB → ic_edges_fft_segments.csv

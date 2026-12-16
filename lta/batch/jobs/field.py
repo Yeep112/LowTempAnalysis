@@ -471,6 +471,7 @@ def ic_edges(ctx, job):
     exclude（["58+120", "58-3"]：排除的點，和介面「排除的點」同樣的寫法）、per_run（某幾筆另外設：
     "61: smooth=5, min_step=0.25" 或 {61 = {smooth = 5}}）、env 也可以 "fraunhofer"（|sinc| 擬合當包絡）、order（"list" / "gate" 照 V_BG 再 V_TG / "tg" / "ic"）、
     fft（true：振盪做 FFT，存 ic_edges_fft.csv 和 ΔB 對閘極的圖）、fft_lo_mT / fft_hi_mT（FFT 只用這段磁場）、
+    segments（"lobe"：中央 lobe、左邊、右邊 / "thirds"：等分 3 段 → ic_edges_fft_segments.csv、總表的「各段 ΔB」）、
     html（true，預設：多存 ic_edges_summary.html，一頁裡有疊圖、ΔB、每一筆的表和描邊圖）、side（"pos" / "neg" / "both"）、
     what（"ic" / "osc" / "ratio"）、offset_nA（每筆間距，0 = 自動）、label（"{vg}" / "{gate}" / "#{run}"）、maps（true：每筆存描邊圖）。"""
     from ...core import measurement as M
@@ -558,10 +559,30 @@ def ic_edges(ctx, job):
                                 if od in ("gate", "bg") else
                                 (d["tg"] if d["tg"] is not None else big, d["bg"] if d["bg"] is not None else big)
                                 if od == "tg" else (float(np.nanmax(np.abs(d["p"]))) if np.isfinite(d["p"]).any() else big, 0)))
+    segm = {"lobe": E.SEGMENTS[1], "thirds": E.SEGMENTS[2]}.get(str(job.get("segments", "")).lower())
+    seg_rows = []
     for d in out:                                                       # 振盪的週期（總表、FFT 都用）
         d["q"] = E.osc_period(d["B"], np.abs(d["p"]) - np.abs(d["ep"]),
                               float(job["fft_lo_mT"]) if job.get("fft_lo_mT") not in (None, "") else None,
                               float(job["fft_hi_mT"]) if job.get("fft_hi_mT") not in (None, "") else None)
+        d["segs"] = (E.segment_periods(d["B"], np.abs(d["p"]) - np.abs(d["ep"]), np.abs(d["p"]), segm) if segm else [])
+        for nm, a_, b_, qs in d["segs"]:
+            seg_rows.append([d["rid"], d["lab"], nm, f"{a_:.6g}", f"{b_:.6g}", f"{qs['dB']:.6g}" if qs else "",
+                             f"{qs['d_dB']:.3g}" if qs else ""])
+        d["spec_png"] = ""
+        if job.get("html", True) and d["q"]:                            # HTML 總表：每一筆的頻譜小圖
+            fs_, axs_ = plt.subplots(figsize=(3.4, 2.2), constrained_layout=True)
+            q_ = d["q"]
+            axs_.plot(q_["spec_f"], q_["spec_a"] / (np.nanmax(q_["spec_a"][q_["spec_f"] >= 0.5 * q_["f"]]) or 1.0), lw=1)
+            axs_.axvline(q_["f"], color="C3", ls=":", lw=1)
+            axs_.set_xlim(0, 3 * q_["f"])
+            axs_.set_ylim(0, 1.15)
+            axs_.set_xlabel("1/ΔB (1/mT)", fontsize=8)
+            axs_.tick_params(labelsize=7)
+            d["spec_png"] = _png64(fs_, dpi=80)
+            plt.close(fs_)
+    if seg_rows:
+        ctx.save_csv("ic_edges_fft_segments", ["run_id", "label", "segment", "lo_mT", "hi_mT", "dB_mT", "d_dB_mT"], seg_rows)
     fft_png = ""
     if job.get("fft"):                                                  # 振盪的週期 → ΔB 對閘極
         rows_f = []
@@ -648,6 +669,10 @@ def _edges_html(ctx, job, out, ov_png, fft_png, method):
     def img(b64, w="100%"):
         return f'<img src="data:image/png;base64,{b64}" style="max-width:{w}">' if b64 else ""
     rows = []
+    dbs = np.array([d["q"]["dB"] for d in out if d.get("q")], float)
+    mean = float(np.mean(dbs)) if dbs.size else np.nan
+    devs = {d["rid"]: (d["q"]["dB"] - mean) / mean * 100 for d in out if d.get("q") and mean}
+    worst = sorted(devs, key=lambda r: -abs(devs[r]))[:max(1, len(devs) // 4)] if len(devs) >= 3 else []
     for d in out:
         q = d.get("q")
         ipm = np.nanmax(np.abs(d["p"])) if np.isfinite(d["p"]).any() else np.nan
@@ -657,12 +682,15 @@ def _edges_html(ctx, job, out, ov_png, fft_png, method):
                  f"{q['dB'] * 1e3:.4g} ± {q['d_dB'] * 1e3:.2g}" if q else "—",
                  f"{E.PHI0 / (q['dB'] * 1e-3) * 1e12:.4g}" if q else "—",
                  f"{ipm / 1e-9:.4g}" if np.isfinite(ipm) else "—", f"{inm / 1e-9:.4g}" if np.isfinite(inm) else "—",
+                 f"{devs[d['rid']]:+.1f} %" if d["rid"] in devs else "—",
+                 "；".join(f"{nm} {qs['dB'] * 1e3:.4g}" if qs else f"{nm} —" for nm, _a, _b, qs in d.get("segs") or []),
                  d["n_exc"], d["n_weak"], own]
-        rows.append("<tr>" + "".join(f"<td>{esc(str(c))}</td>" for c in cells) + "</tr>")
+        cls = (' class="hot"' if abs(devs[d["rid"]]) >= 10 else ' class="warm"') if d["rid"] in worst else ""
+        rows.append(f"<tr{cls}>" + "".join(f"<td>{esc(str(c))}</td>" for c in cells) + "</tr>")
     head = ["run", "設定", "V_BG (V)", "V_TG (V)", "ΔB (μT)", "A_eff (μm²)", "Ic+ 最大 (nA)", "|Ic−| 最大 (nA)",
-            "排除的點", "邊界不明顯的點", "另外設"]
+            "ΔB 偏離平均", "各段 ΔB (μT)", "排除的點", "邊界不明顯的點", "另外設"]
     cards = "".join(f'<div class="card"><h3>run {d["rid"]}　{esc(d["lab"])}</h3><p class="muted">{esc(d["name"])}</p>'
-                    f'{img(d.get("png"))}<p>排除 {d["n_exc"]} 個點、邊界不明顯 {d["n_weak"]} 個'
+                    f'{img(d.get("png"))}{img(d.get("spec_png"), "260px")}<p>排除 {d["n_exc"]} 個點、邊界不明顯 {d["n_weak"]} 個'
                     + (f"、另外設：{esc(E.format_per_run({d['rid']: d['own']}).split(': ', 1)[-1])}" if d["own"] else "")
                     + "</p></div>" for d in out)
     sets = (f"描邊：{esc(method)}；超導才描 {job.get('min_step', 0.15)}；往兩邊追 {job.get('track', 8)}；"
@@ -676,6 +704,7 @@ h1{{font-size:22px;margin:0 0 4px}} h2{{font-size:17px;margin:28px 0 8px}} h3{{f
 .muted{{color:#6b7280;font-size:12px;margin:2px 0 8px}}
 table{{border-collapse:collapse;background:#fff;font-size:13px}} td,th{{border:1px solid #e5e7eb;padding:4px 8px;text-align:right}}
 th{{background:#f1f5f9}} td:nth-child(2){{text-align:left}}
+tr.hot td{{background:#fee2e2}} tr.warm td{{background:#ffedd5}}
 .grid{{display:flex;flex-wrap:wrap;gap:16px}} .card{{background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:12px;width:460px}}
 .figs{{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}} .figs img{{background:#fff;border:1px solid #e5e7eb}}
 </style></head><body>
@@ -685,7 +714,8 @@ th{{background:#f1f5f9}} td:nth-child(2){{text-align:left}}
 <h2>疊圖、週期</h2><div class="figs">{img(ov_png, "560px")}{img(fft_png, "460px")}</div>
 <h2>每一筆</h2>
 <table><tr>{"".join(f"<th>{esc(h)}</th>" for h in head)}</tr>{"".join(rows)}</table>
-<p class="muted">ΔB：振盪（|Ic| − 包絡）的 FFT 週期，A_eff = Φ₀/ΔB；排除的點、另外設照設定檔的 exclude、per_run。</p>
+<p class="muted">ΔB：振盪（|Ic| − 包絡）的 FFT 週期，A_eff = Φ₀/ΔB；排除的點、另外設照設定檔的 exclude、per_run。
+平均 ΔB = {f"{mean * 1e3:.4g} μT" if np.isfinite(mean) else "—"}；偏離平均最多的幾筆標色（紅：偏 10 % 以上、橘：其他），可以先檢查。</p>
 <h2>每一筆的描邊</h2><div class="grid">{cards}</div>
 </body></html>
 """

@@ -3250,7 +3250,10 @@ def check_ic_edges(db_path):
     vals_p = {k: str(v) for k, v in E.run_params(dict(defaults_for(a_e)), 60).items() if k in E.EDGE_KEYS}
     vals_p["edge_smooth"] = "3"
     assert E.preview_edges(figp, its[0], dict(defaults_for(a_e)), vals_p) > 100
-    assert "預覽 run 60" in figp.axes[0].get_title() and len(figp.axes[0].lines) >= 6, figp.axes[0].get_title()
+    assert "預覽 run 60" in figp._suptitle.get_text() and figp.axes[0].get_title().startswith("現在的設定\n描到") and \
+        figp.axes[1].get_title().startswith("新設定\n描到") and "不明顯" in figp.axes[1].get_title(), \
+        [a_.get_title() for a_ in figp.axes]                     # 左右並排：現在的 / 新的，各自寫描到、描不到、不明顯
+    assert len(figp.axes[1].lines) >= 4
     assert fa.preview is not None
     try:
         E.preview_edges(Figure(), its[0], dict(defaults_for(a_e)), dict(vals_p, edge_track="亂打"))
@@ -3267,11 +3270,24 @@ def check_ic_edges(db_path):
     assert exc_j == "160+3, 160-4, 61+7" and E.parse_per_run(per_j) == {160: {"edge_smooth": 5}}, (exc_j, per_j)
     assert any("run 160" in n_ for n_ in notes_j), notes_j
     assert E.edges_from_json(dj, {}, {1, 2})[0] == "" and E.merge_exclude("1+2, 1+3", "1+3,2-4") == "1+2, 1+3, 2-4"
+    plan = E.edges_plan(dj, {"g-60": 160}, {160, 61})              # 讀回之前先列出會套到哪幾筆
+    assert [(e_["file_run"], e_["rid"]) for e_ in plan] == [("60", 160), ("61", 61)] and plan[0]["n_exc"] == 2, plan
+    pt = E.plan_text(plan, "b.db")
+    assert "✓ run 160（GUID 對得上）：排除 2 個點、另外設 smooth=5" in pt and "共 2 筆" in pt, pt
+    assert "✗ 檔案的 run 61" in E.plan_text(E.edges_plan(dj, {"g-60": 160}, {160}))
     try:
         E.edges_from_json({"format": "x"}, {})
         raise AssertionError("格式不對應該要說")
     except ValueError:
         pass
+    # 自動分段：中央 lobe、左邊、右邊 / 等分 3 段
+    sg = E.fft_segments(B, yy, E.SEGMENTS[1])
+    assert [n_ for n_, *_r in sg] == ["左邊", "中央 lobe", "右邊"] and sg[1][1] < 0 < sg[1][2], sg
+    assert len(E.fft_segments(B, yy, E.SEGMENTS[2])) == 3 and E.fft_segments(B, yy, E.SEGMENTS[0]) == []
+    sp_ = E.segment_periods(B, yy - envm, yy, E.SEGMENTS[2])
+    assert any(q_ and abs(q_["dB"] - 0.12e-3) < 0.15 * 0.12e-3 for *_r, q_ in sp_), [q_ and q_["dB"] for *_r, q_ in sp_]
+    res_s = E.ic_edges(Figure(), its[:1], dict(defaults_for(a_e), fft_seg=E.SEGMENTS[1], right=E.RIGHTS[3]))
+    assert "各段的週期" in res_s.text and "中央 lobe" in res_s.text and len(res_s.export["fft_segments"][1]) == 6, res_s.text
     # FFT 只用一段磁場（Shift + 拖曳）：色圖上標出來、文字和全部的比
     res_r = E.ic_edges(Figure(), its[:1], dict(defaults_for(a_e), fft_lo="-400", fft_hi="0", right=E.RIGHTS[3]))
     assert res_r.span and res_r.span["lo"] == "fft_lo" and "只用 -400.0 ~ 0.0" in res_r.text and "全部的磁場" in res_r.text, \
@@ -3323,6 +3339,12 @@ def check_ic_edges(db_path):
         cb = fig.axes[-1]
         assert qty.split("（")[0].split(" ")[0] in fig.axes[1].get_title() and fig.axes[1].images, (qty, fig.axes[1].get_title())
     assert "偏離 Fraunhofer" in res.text and len(res.export["fft_periods"][0]) == 9, res.text
+    # 2D 色塊點一下格子 → 那一筆（跳到描邊頁）；自動分段
+    fig = Figure()
+    res = O.ic_overlay(fig, its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, fft=True, fft_view=O.FFT_VIEWS[1],
+                                       env_method=E.ENV_METHODS[1], fft_seg=E.SEGMENTS[2]))
+    assert res.on_click is not None and hasattr(res.on_click, "app") and res.on_click.cell(0, 0) == 62, res.on_click.cell(0, 0)
+    assert "各段的週期" in res.text and "點一下色塊的格子" in res.text and len(res.export["fft_segments"][1]) == 15, res.text
     res = O.ic_overlay(Figure(), its2, dict(defaults_for(a_o), ic_method=O.EDGE_M, order=O.ORDERS[1], order_desc=True))
     assert res.text.index("run   60") < res.text.index("run   62"), res.text
     # 批次：每一筆一個 CSV、一張疊圖
@@ -3330,7 +3352,7 @@ def check_ic_edges(db_path):
     try:
         ctx = Context(QDB(db_path), out, {"fig_format": "png", "dpi": 30}, logger=lambda *a: None)
         BF.ic_edges(ctx, {"name": "干涉圖案", "what": "osc", "maps": True, "env": "minima", "fft": True, "order": "gate",
-                          "exclude": ["1+3"], "per_run": {"1": {"smooth": 3}}})
+                          "exclude": ["1+3"], "per_run": {"1": {"smooth": 3}}, "segments": "thirds"})
         BF.ic_edges(ctx, {"name": "干涉圖案", "env": "fraunhofer", "per_run": "1: method=half"})
         names = [os.path.basename(f) for f in ctx.files]
         assert any(n_.startswith("ic_edges_run") and n_.endswith(".csv") for n_ in names), names
@@ -3339,6 +3361,7 @@ def check_ic_edges(db_path):
         with open(os.path.join(out, "ic_edges_summary.html"), encoding="utf-8") as fh:
             page = fh.read()
         assert "<table>" in page and page.count("data:image/png;base64,") >= 3 and "排除的點" in page, page[:300]
+        assert "各段 ΔB" in page and "ΔB 偏離平均" in page and "ic_edges_fft_segments.csv" in names, names
     finally:
         TMP.remove(out)
     return ("描邊（I>0 誤差中位數 < 1 nA、不超導的不畫、三種定義、去尖刺、實心 / 空心）、排除的點、包絡（高斯 / 谷底連線）、"
@@ -3984,7 +4007,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _w = dict(app.result.actions)[f"✎ 只有 run {_rid} 另外設描邊…"](app)
             _w._vars["edge_smooth"].set("4")
             _fp = _w._preview()                               # 👁 預覽：視窗裡先描一次
-            assert _fp is _w._fig and _fp.axes and "預覽 run" in _fp.axes[0].get_title(), [a_.get_title() for a_ in _fp.axes]
+            assert _fp is _w._fig and len(_fp.axes) >= 2 and "預覽 run" in _fp._suptitle.get_text(), [a_.get_title() for a_ in _fp.axes]
             _w._ok()
             _plot_done()
             assert _IE.parse_per_run(app.current_param("edge_per_run")) == {_rid: {"edge_smooth": 4}}, \
@@ -4002,7 +4025,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert _pth and os.path.isfile(_pth)
                 app.set_params({"edge_exclude": "", "edge_per_run": ""})
                 _plot_done()
-                _r = app.import_edge_settings(_pth)
+                _r = app.import_edge_settings(_pth, confirm=False)
+                assert app._edge_plan and app._edge_plan[0]["rid"] == _rid and app._edge_plan[0]["how"] == "GUID 對得上", \
+                    app._edge_plan
                 _plot_done()
                 assert _r and set(str(app.current_param("edge_exclude")).replace(" ", "").split(",")) == \
                     {f"{_rid}+5", f"{_rid}-6"}, app.current_param("edge_exclude")
@@ -4011,6 +4036,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 TMP.remove(_tmpd)
             app.set_params({"edge_exclude": "", "edge_per_run": ""})
             _plot_done()
+            # 2D 色塊點一下格子 → 跳到那一筆的描邊頁
+            app.features.select(_prev_feat)
+            _plot_done()
+            assert _IE.goto_run(app, _rid) and app.current[app.category].name == _IE.NAME
+            _plot_done()
+            assert [int(i_) for i_ in app.tree.selection()] == [_rid]
             app.tree.selection_set(_prev_sel)                 # 回到原本的功能、選取（後面的測試接著用）
             app._on_select()
             app.features.select(_prev_feat)

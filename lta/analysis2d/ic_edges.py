@@ -92,6 +92,9 @@ def fft_range_params(active=None, needs=""):
           tip="在「描出 Ic 邊界」的色圖上 Shift + 拖曳選一段（Shift + 右鍵清除）：振盪的週期只用這一段算，"
               "看中央和兩邊 lobe 的週期有沒有變；頻譜會把全部的（虛線）和這一段的（實線）一起畫", **kw),
         P("fft_hi", "FFT 只用這段磁場：上限（空白 = 全部）", "", tip="同上", **kw),
+        P("fft_seg", "自動分段算週期", SEGMENTS[0], SEGMENTS,
+          tip="一次列出每一段的 ΔB，不用手動拖：中央 lobe、左邊、右邊（照最大的 lobe 兩邊的谷底分），或等分成 3 段；"
+              "色圖上用淡色標出每一段，頻譜每一段一條細線", **kw),
     ]
 
 
@@ -175,6 +178,59 @@ def edges_to_json(exclude_text, per_run_text, guids, db_path=""):
         r = runs.setdefault(str(rid), {"guid": guids.get(rid, ""), "exclude": [], "settings": {}})
         r["settings"] = {OVR_SHORT[k]: v for k, v in d.items()}
     return {"format": EDGES_FORMAT, "version": 1, "db": os.path.basename(str(db_path or "")), "runs": runs}
+
+
+def edges_plan(data, guid_to_rid, have_ids=None):
+    """讀回之前先看：檔案裡每一筆會套到這個資料庫的哪一筆。[dict(file_run, rid（None = 略過）, how, n_exc, settings, note)]。"""
+    if not isinstance(data, dict) or data.get("format") != EDGES_FORMAT:
+        raise ValueError("不是描邊設定檔（format 不是 lta-edge-settings）")
+    plan = []
+    for key, r in (data.get("runs") or {}).items():
+        rid, how, note = guid_to_rid.get(r.get("guid") or ""), "GUID 對得上", ""
+        if rid is None:
+            try:
+                rid = int(key)
+            except ValueError:
+                rid = None
+            how = "照 run 編號（GUID 對不上）" if r.get("guid") else "照 run 編號"
+            if rid is not None and have_ids is not None and rid not in have_ids:
+                rid, note = None, "這個資料庫沒有這一筆，略過"
+        elif str(rid) != str(key):
+            note = f"檔案裡是 run {key}，這個資料庫是 run {rid}"
+        plan.append(dict(file_run=key, rid=rid, how=how, n_exc=len(r.get("exclude") or []),
+                         settings=dict(r.get("settings") or {}), note=note))
+    return plan
+
+
+def plan_text(plan, db_name=""):
+    """edges_plan → 給人看的幾行（確認視窗用）。"""
+    out = [f"讀回之後會套到{('「' + db_name + '」的') if db_name else '這個資料庫的'}這幾筆："]
+    for e in plan:
+        if e["rid"] is None:
+            out.append(f"  ✗ 檔案的 run {e['file_run']}：{e['note'] or '對不上'}")
+            continue
+        st = ", ".join(f"{k}={v}" for k, v in e["settings"].items())
+        out.append(f"  ✓ run {e['rid']}（{e['how']}）：排除 {e['n_exc']} 個點" + (f"、另外設 {st}" if st else "")
+                   + (f"　← {e['note']}" if e["note"] else ""))
+    n = sum(1 for e in plan if e["rid"] is not None)
+    out.append(f"共 {n} 筆會套用（和現在的設定合在一起）。")
+    return "\n".join(out)
+
+
+def goto_run(app, rid):
+    """跳到「描出 Ic 邊界」看這一筆（2D 色塊點一下格子用）。"""
+    app._guide().goto_feature(app, NAME)
+    try:
+        if not app.tree.exists(str(rid)):
+            app.status(f"run {rid} 不在現在的清單裡（清掉搜尋或篩選再試）", "warn")
+            return False
+        app.tree.selection_set([str(rid)])
+        app.tree.see(str(rid))
+        app._on_select()
+    except Exception:
+        return False
+    app.status(f"描出 Ic 邊界：run {rid}", "info")
+    return True
 
 
 def edges_from_json(data, guid_to_rid, have_ids=None):
@@ -543,6 +599,43 @@ def osc_period(x, y, lo=None, hi=None):
     return dict(dB=dB, d_dB=d_dB, f=f0, spec_f=f, spec_a=spec)
 
 
+SEGMENTS = ["不分段", "中央 lobe、左邊、右邊（照最大的 lobe 兩邊的谷底分）", "等分成 3 段"]
+
+
+def fft_segments(x, y, mode):
+    """把磁場切成幾段（自動，不用手動拖）：[(名稱, 下限, 上限), …]。
+    中央 lobe：|Ic| 先平滑（寬 = 範圍 / 6），從最大值往兩邊走到第一個谷底；找不到谷底就用最大值 ± 範圍 / 6。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if ok.sum() < 12 or mode not in SEGMENTS[1:]:
+        return []
+    xs, ys = x[ok], np.abs(y[ok])
+    o = np.argsort(xs)
+    xs, ys = xs[o], ys[o]
+    lo, hi = float(xs[0]), float(xs[-1])
+    L = hi - lo
+    if mode == SEGMENTS[2]:
+        return [("左 1/3", lo, lo + L / 3), ("中 1/3", lo + L / 3, lo + 2 * L / 3), ("右 1/3", lo + 2 * L / 3, hi)]
+    sm = envelope(xs, ys, L / 6.0)
+    k0 = int(np.nanargmax(sm))
+    a, b = k0, k0
+    while a > 0 and sm[a - 1] <= sm[a]:
+        a -= 1
+    while b < len(sm) - 1 and sm[b + 1] <= sm[b]:
+        b += 1
+    xa = xs[a] if a > 0 else xs[k0] - L / 6
+    xb = xs[b] if b < len(sm) - 1 else xs[k0] + L / 6
+    xa, xb = max(lo, float(xa)), min(hi, float(xb))
+    if xb - xa < L / 10:
+        xa, xb = max(lo, xs[k0] - L / 6), min(hi, xs[k0] + L / 6)
+    return [("左邊", lo, xa), ("中央 lobe", xa, xb), ("右邊", xb, hi)]
+
+
+def segment_periods(x, y_osc, y_ic, mode):
+    """每一段的週期：[(名稱, 下限, 上限, osc_period 結果或 None), …]。"""
+    return [(n, a, b, osc_period(x, y_osc, a, b)) for n, a, b in fft_segments(x, y_ic, mode)]
+
+
 def gate_values(name):
     """實驗名稱裡的閘極電壓：(V_BG, V_TG)（認 BG / TG 開頭；沒有的話照名稱裡的順序；沒有就 None）。"""
     from .ic_overlay import name_settings
@@ -687,6 +780,14 @@ def ic_edges(fig, items, p):
     for key, (y, env) in curves.items():                              # 振盪的週期（FFT；可以只用一段磁場）
         periods[key] = osc_period(x, np.abs(y) - np.abs(env), f_lo, f_hi)
         periods_all[key] = osc_period(x, np.abs(y) - np.abs(env)) if ranged else periods[key]
+    seg_mode = p.get("fft_seg", SEGMENTS[0])
+    segs = {key: segment_periods(x, np.abs(y) - np.abs(env), np.abs(y), seg_mode) for key, (y, env) in curves.items()}
+    seg_cols = ["#a78bfa", "#34d399", "#fbbf24", "#60a5fa"]
+    first = next(iter(segs.values()), [])
+    for k_, (nm, a_, b_, _q) in enumerate(first):                     # 色圖上標出每一段（用第一邊的分法）
+        ax.axvspan(a_, b_, ymin=0.955, ymax=1.0, color=seg_cols[k_ % 4], alpha=0.9, lw=0, gid="nohover")
+        ax.text(0.5 * (a_ + b_), 0.977, nm, transform=ax.get_xaxis_transform(), ha="center", va="center", fontsize=6.5,
+                gid="nohover")
     if ranged:                                                        # 色圖上標出 FFT 用的那一段
         xa = x[np.isfinite(x)]
         ax.axvspan(f_lo if f_lo is not None else xa.min(), f_hi if f_hi is not None else xa.max(),
@@ -701,12 +802,18 @@ def ic_edges(fig, items, p):
             axr.plot(q["spec_f"], a_, "-", color=col, lw=1.2,
                      label=f"{lab}{'（選的那段）' if ranged else ''}（ΔB = {q['dB']:.4g} {unit_s}）")
             axr.axvline(q["f"], color=col, ls=":", lw=1)
+            for k_, (nm, a_, b_, qs) in enumerate(segs.get(key, [])):   # 每一段一條細線
+                if qs is not None and key == next(iter(segs)):
+                    sa = qs["spec_a"] / (np.nanmax(qs["spec_a"][qs["spec_f"] >= 0.5 * qs["f"]]) or 1.0)
+                    axr.plot(qs["spec_f"], sa, "-", color=seg_cols[k_ % 4], lw=0.9, alpha=0.9,
+                             label=f"{nm}（ΔB = {qs['dB']:.4g}）")
             qa = periods_all.get(key)
             if ranged and qa is not None:                             # 全部的（虛線）一起比
                 aa = qa["spec_a"] / (np.nanmax(qa["spec_a"][qa["spec_f"] >= 0.5 * qa["f"]]) or 1.0)
                 axr.plot(qa["spec_f"], aa, "--", color=col, lw=0.9, alpha=0.6,
                          label=f"{lab}（全部）（ΔB = {qa['dB']:.4g} {unit_s}）")
-        fmax = max([3.0 * q["f"] for q in periods.values() if q] or [1.0])
+        fmax = max([3.0 * q["f"] for q in periods.values() if q]
+                   + [1.6 * qs["f"] for lst in segs.values() for *_r, qs in lst if qs] or [1.0])
         axr.set_xlim(0, fmax)
         axr.set_ylim(0, 1.15)
         axr.set_xlabel(f"1 / ΔB (1/{unit_s})" if unit_s else "1 / ΔB")
@@ -739,6 +846,16 @@ def ic_edges(fig, items, p):
     head = [f"描邊：{p.get('edge_method', METHODS[0])}；超導才描 (R_n − R_s)/R_n ≥ {float(p.get('edge_min_step') or 0):g}；"
             f"往兩邊追 ±{int(p.get('edge_track') or 0)} 點；拿掉突出的點 ±{int(p.get('edge_despike') or 0)} 列",
             f"包絡（沿 {sym}，{unit_s}）：" + "；".join(env_notes)]
+    seg_rows = []
+    for key, lst in segs.items():                                     # 自動分段：每一段的 ΔB
+        if not lst:
+            continue
+        parts = []
+        for nm, a_, b_, qs in lst:
+            parts.append(f"{nm}（{a_:.4g} ~ {b_:.4g}）" + (f" ΔB = {qs['dB']:.4g} ± {qs['d_dB']:.2g}" if qs else " 太短（不到 2 個週期）"))
+            seg_rows.append(["I>0" if key == "p" else "I<0", nm, f"{a_:.6g}", f"{b_:.6g}",
+                             f"{qs['dB']:.6g}" if qs else "", f"{qs['d_dB']:.3g}" if qs else ""])
+        head.append(f"{'I>0' if key == 'p' else 'I<0'} 各段的週期（{unit_s}）：" + "；".join(parts))
     if ex.get("own"):
         head.append(f"run {rid} 用自己的描邊設定（「每一筆另外設」）：" + format_per_run({rid: ex["own"]}).split(": ", 1)[-1])
     for key, (y, env) in curves.items():
@@ -774,6 +891,8 @@ def ic_edges(fig, items, p):
                      g(ex["n"] - envs["n"] if "n" in envs else None), note("n", want_n)])
     export = {"ic_edges": ([v.s_label, "Ic+ (A)", "包絡+ (A)", "振盪+ (A)", "I>0 註記",
                             "Ic- (A)", "包絡- (A)", "振盪- (A)", "I<0 註記"], rows)}
+    if seg_rows:
+        export["fft_segments"] = (["邊", "段", f"下限 ({unit_s})", f"上限 ({unit_s})", f"dB ({unit_s})", "d_dB"], seg_rows)
     actions = [("→ 好幾個 Vg 疊在一起（多筆 Ic(B) 疊圖，同樣的描邊）",
                 lambda app: app._guide().goto_feature(app, OVERLAY_NAME)),
                (f"✎ 只有 run {rid} 另外設描邊…", lambda app, r_=rid, q_=dict(p), it_=it: edit_run_override(app, r_, q_, it_))]
@@ -821,32 +940,41 @@ def _vals_to_params(vals):
     return out
 
 
+def _edge_counts(ex, keys=("p", "n")):
+    """描到 / 描不到 / 不明顯的列數（兩邊加起來）。"""
+    got = sum(int(np.isfinite(ex[k]).sum()) for k in keys)
+    miss = sum(int((~np.isfinite(ex[k])).sum()) for k in keys)
+    weak = sum(int(np.asarray(ex["w" + k], bool).sum()) for k in keys)
+    return got, miss, weak
+
+
 def preview_edges(fig, it, p, vals):
-    """預覽：這一筆用新設定（vals）描出來的線（實線、實心 / 空心），和現在的設定（虛線）比。"""
+    """預覽：左 = 現在的設定、右 = 新設定（vals），並排；每張標題寫描到 / 描不到 / 不明顯幾列。回傳新設定描到幾點。"""
     new = dict(p)
     new.update(_vals_to_params(vals))
     new["edge_per_run"] = ""                                          # 新設定就是這一筆的設定
     old = extract(it, p)
     ex = extract(it, new)
-    v = ex["v"]
-    S, F, D, zlabel, _sc = derivative_view(v, int(new.get("edge_smooth") or 0))
-    ax = fig.add_subplot(111)
-    add_map(fig, ax, S, F, D, p.get("cmap", "hot"), color_limits(D, p.get("range", RANGES[0]), p.get("vmin", 0),
-                                                                  p.get("vmax", 1)), zlabel)
-    x, fs = ex["S"], v.f_scale or 1.0
-    for key, col in (("p", COL_P), ("n", COL_N)):
-        ax.plot(old["S"], old[key] / fs, "--", color="w", lw=0.9, alpha=0.8)
-        y, wk = ex[key], np.asarray(ex["w" + key], bool)
-        ax.plot(x, y / fs, "-", color=col, lw=1.2)
-        ax.plot(x[~wk], y[~wk] / fs, "o", ms=2.2, color=col, ls="none")
-        if wk.any():
-            ax.plot(x[wk], y[wk] / fs, "o", ms=2.8, mfc="none", mec=col, ls="none")
-    n_new = int(np.isfinite(ex["p"]).sum() + np.isfinite(ex["n"]).sum())
-    n_old = int(np.isfinite(old["p"]).sum() + np.isfinite(old["n"]).sum())
-    ax.set_title(f"預覽 run {it.info.run_id}：新設定描到 {n_new} 點（現在 {n_old} 點，白色虛線）", fontsize=9)
-    ax.set_xlabel(v.s_label, fontsize=8)
-    ax.set_ylabel(v.f_label, fontsize=8)
-    return n_new
+    axes = fig.subplots(1, 2, sharex=True, sharey=True)
+    for ax, e, q, name in ((axes[0], old, run_params(p, it.info.run_id), "現在的設定"), (axes[1], ex, new, "新設定")):
+        v = e["v"]
+        S, F, D, zlabel, _sc = derivative_view(v, int(q.get("edge_smooth") or 0))
+        add_map(fig, ax, S, F, D, p.get("cmap", "hot"), color_limits(D, p.get("range", RANGES[0]), p.get("vmin", 0),
+                                                                      p.get("vmax", 1)), zlabel)
+        x, fs = e["S"], v.f_scale or 1.0
+        for key, col in (("p", COL_P), ("n", COL_N)):
+            y, wk = e[key], np.asarray(e["w" + key], bool)
+            ax.plot(x, y / fs, "-", color=col, lw=1.0)
+            ax.plot(x[~wk], y[~wk] / fs, "o", ms=2.0, color=col, ls="none")
+            if wk.any():
+                ax.plot(x[wk], y[wk] / fs, "o", ms=2.6, mfc="none", mec=col, ls="none")
+        got, miss, weak = _edge_counts(e)
+        ax.set_title(f"{name}\n描到 {got}、描不到 {miss}、不明顯 {weak} 列", fontsize=8,
+                     color="#1d4ed8" if name == "新設定" else "#374151")
+        ax.set_xlabel(v.s_label, fontsize=8)
+    axes[0].set_ylabel(ex["v"].f_label, fontsize=8)
+    fig.suptitle(f"預覽 run {it.info.run_id}（左右比較，還沒有存）", fontsize=9)
+    return _edge_counts(ex)[0]
 
 
 def edit_run_override(app, rid, p, it=None):
