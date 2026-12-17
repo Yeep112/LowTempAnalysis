@@ -489,7 +489,10 @@ def action_map(app):
             "settings_perf": lambda: app.open_settings(tab="資料與輸出"), "settings": app.open_settings,
             "demo": lambda: open_demo(app), "refresh": app.refresh, "undo": lambda: app.undo(None),
             "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "labels": app.edit_labels,
-            "settinglog": app.show_setting_log, "copy": app.copy_figure, "submean": app.toggle_submean, "holder": app.holder_menu, "copy_info": lambda: app.copy_run_info([int(i) for i in app.tree.selection()]),
+            "settinglog": app.show_setting_log, "copy": app.copy_figure, "submean": app.toggle_submean, "eraser": app.toggle_eraser,
+            "spikefind": app.open_spike_finder, "spikes_io": lambda: app._eraser_menu(app.root.winfo_pointerx(), app.root.winfo_pointery()),
+            "samegroup": lambda: app.select_same_group(int(app.tree.selection()[0])) if app.tree.selection() else
+            app.status("先在清單選一筆", "info"), "holder": app.holder_menu, "copy_info": lambda: app.copy_run_info([int(i) for i in app.tree.selection()]),
             "snapshot": lambda: app.show_snapshot([int(i) for i in app.tree.selection()][:2]), "focus": app.toggle_focus,
             "rail": app.toggle_left_rail, "text": app.toggle_text,
             "pipeline": app.open_pipeline, "ai": app.open_ai,

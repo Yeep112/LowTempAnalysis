@@ -103,6 +103,106 @@ def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, **kw):
 
 
 # ---------------------------------------------------------------------------
+# 「⌫ 橡皮擦」：圖上每一個原始點的位置（v2.72.0）
+# ---------------------------------------------------------------------------
+SPIKE_X = dict(marker="x", color="#dc2626", ms=6.5, mew=1.4, ls="none", gid="nohover", zorder=18)
+
+
+def add_erasable(ax, run_id, channel, xs, ys, idx):
+    """這張座標軸上，這一筆這個量測值每一個原始點畫在哪裡（xs, ys 是圖上的座標；idx = 原始資料的第幾點）。
+    「⌫ 橡皮擦」點一下 / 框選就用這份找最近的原始點；移除的點也要在這裡（畫紅 × 的位置），才點得回來。"""
+    xs, ys = np.asarray(xs, float), np.asarray(ys, float)
+    idx = np.asarray(idx, int)
+    ok = np.isfinite(xs) & np.isfinite(ys)
+    if not ok.any():
+        return
+    lst = ax.__dict__.setdefault("_lta_erase", [])
+    lst.append((int(run_id), str(channel), xs[ok], ys[ok], idx[ok]))
+
+
+def erasable_of(fig):
+    """[(ax, run_id, 通道, xs, ys, idx)]：這張圖上可以用橡皮擦的點。"""
+    out = []
+    for ax in getattr(fig, "axes", []) or []:
+        for e in ax.__dict__.get("_lta_erase", []) or []:
+            out.append((ax,) + tuple(e))
+    return out
+
+
+def _fill_index_gaps(y, gone):
+    """移除的點（NaN）用前後的點內插補上（紅 × 畫在線上）。"""
+    y = np.asarray(y, float).copy()
+    k = np.arange(len(y))
+    ok = np.isfinite(y)
+    if ok.sum() >= 2 and len(gone):
+        y[gone] = np.interp(gone, k[ok], y[ok])
+    return y
+
+
+def erasable_curve(ax, it, c, sx, sy, off=0.0, sweep=None, x_plot=None):
+    """曲線類的圖：把這一筆每一個原始點交給橡皮擦、移除的點畫紅 ×（沒做資料處理 → × 畫在原本的位置；有 → 畫在線上）。
+    x_plot：橫軸不是掃描的量時（例如 V），每一點在圖上的 x（SI）。資料處理改了點數 → 對不回原始的點，不做。"""
+    from ..core import spikes as SP
+    try:
+        raw = it.ds.curve(it.measured)
+    except Exception:
+        return
+    n = len(c.x.values)
+    if len(raw.y.values) != n or n == 0:
+        return
+    ch = raw.y.name
+    xv = np.asarray(c.x.values if x_plot is None else x_plot, float)
+    idx_f = np.arange(n, dtype=float)
+    _fx, fi, _bx, bi = split_sweep(c.x.values, idx_f, sweep or SWEEP_MODES[3])
+    shown = np.concatenate([fi, bi])
+    shown = np.unique(shown[np.isfinite(shown)].astype(int))
+    gone = np.array(sorted(i for i in SP.removed(it.run_id, ch) if 0 <= i < n), int)
+    y = np.asarray(c.y.values, float).copy()
+    if len(gone):
+        y = np.where(np.isin(np.arange(n), gone), np.asarray(raw.y.values, float), y) if not it.steps \
+            else _fill_index_gaps(y, gone)
+    add_erasable(ax, it.run_id, ch, xv[shown] / sx, y[shown] / sy + off, shown)
+    g = gone[np.isin(gone, shown)] if len(gone) else gone
+    if len(g):
+        ax.plot(xv[g] / sx, y[g] / sy + off, **SPIKE_X)
+
+
+def erasable_on_line(ax, it, c, xs_raw, fx, fy, bx=(), by=(), sx=1.0, sweep=None):
+    """微分類的圖（線的點不是原始的點）：原始的第 i 點放在 x = xs_raw[i]（SI）、y = 同一段（去程 / 回程）的線在那裡的值；
+    移除的點畫紅 ×。fx, fy / bx, by：圖上的去程、回程線（已經縮放、平移過，可以有 NaN 斷開）。"""
+    from ..core import spikes as SP
+    try:
+        raw = it.ds.curve(it.measured)
+    except Exception:
+        return
+    n = len(c.x.values)
+    if xs_raw is None:
+        return
+    xs_raw = np.asarray(xs_raw, float)
+    if len(raw.y.values) != n or len(xs_raw) != n or n == 0:
+        return
+    gone = set(SP.removed(it.run_id, raw.y.name))
+    _a, fi, _b, bi = split_sweep(c.x.values, np.arange(n, dtype=float), sweep or SWEEP_MODES[3])
+    if not len(bx):                                   # 只有一條線（不分去程回程）：全部的點都對到這條
+        fi = np.concatenate([fi, bi])
+        bi = np.array([])
+    for ids, lx, ly in ((fi, fx, fy), (bi, bx, by)):
+        ids = np.asarray(ids, float)
+        ids = np.unique(ids[np.isfinite(ids)].astype(int))
+        lx, ly = np.asarray(lx, float), np.asarray(ly, float)
+        ok = np.isfinite(lx) & np.isfinite(ly)
+        if not len(ids) or ok.sum() < 2:
+            continue
+        o = np.argsort(lx[ok])
+        xp = xs_raw[ids] / sx
+        yp = np.interp(xp, lx[ok][o], ly[ok][o], left=np.nan, right=np.nan)
+        add_erasable(ax, it.run_id, raw.y.name, xp, yp, ids)
+        m = np.array([i in gone for i in ids], bool) & np.isfinite(xp) & np.isfinite(yp)
+        if m.any():
+            ax.plot(xp[m], yp[m], **SPIKE_X)
+
+
+# ---------------------------------------------------------------------------
 # 取資料
 # ---------------------------------------------------------------------------
 def curves_of(items):

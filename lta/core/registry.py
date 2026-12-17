@@ -480,7 +480,8 @@ class Item:
             store = self.ds.__dict__.setdefault("_proc_cache", {})
         except (AttributeError, TypeError):
             return make()
-        key = (kind, self.proc_key, self.measured, LOCKIN_AMP.get(self.run_id))
+        from . import spikes as SP
+        key = (kind, self.proc_key, self.measured, LOCKIN_AMP.get(self.run_id), SP.key_of(self.run_id, self.measured))
         if key not in store:
             if len(store) >= 4:                     # 只留最近幾種處理（記憶體）
                 store.pop(next(iter(store)))
@@ -548,7 +549,16 @@ class Item:
             return obj
 
     def raw_curve(self):
-        return self.ds.curve(self.measured)
+        return self._despike(self.ds.curve(self.measured))
+
+    def _despike(self, c):
+        """移除的跳點（core/spikes.py）換成 NaN：所有功能都看不到那幾點；原始資料不動。"""
+        from . import spikes as SP
+        y = getattr(c, "y", None)
+        if y is None or not SP.removed(self.run_id, getattr(y, "name", None)):
+            return c
+        from dataclasses import replace
+        return replace(c, y=replace(c.y, values=SP.apply(c.y.values, self.run_id, c.y.name)))
 
     def curve(self):
         """1D：Curve（x = 掃描軸、y = 量測值，SI 單位）；有資料處理時是處理過的。"""
@@ -556,11 +566,11 @@ class Item:
 
     def _curve(self):
         if not self.steps:
-            return self.ds.curve(self.measured)
+            return self.raw_curve()
         if "c" not in self._proc:
             from .pipeline import apply_curve
             from .pipeline import auto_ac
-            self._proc["c"] = self._shared("c", lambda: apply_curve(self.ds.curve(self.measured), self.steps,
+            self._proc["c"] = self._shared("c", lambda: apply_curve(self.raw_curve(), self.steps,
                                                                           getattr(self.info, "exp_name", ""),
                                                                           LOCKIN_AMP.get(self.run_id), auto_ac(self.info)))
         c = self._proc["c"]

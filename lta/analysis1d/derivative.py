@@ -5,7 +5,7 @@ from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
 from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
                       axis_scale, make_axes, finish, contrast_color, TWIN_PARAMS, TWIN_MULTI, twin_axes, align_zero, robust_ylim, style_twin, compute_derivative, derivative_label, deriv_unit, sweep_legs,
-                      _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort)
+                      _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort, erasable_on_line)
 from ..core.measurement import si_scale as _si
 
 from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
@@ -164,6 +164,134 @@ def derivatives(curves, p):
     return out, derivative_label(c0, inverse, unit_text=u, order=n), sd
 
 
+NORM_SECTION = "正規化、隨溫度"
+NORM_PARAMS = [
+    P("norm_rn", "dV/dI ÷ R_N（自動用兩側）", False, section=NORM_SECTION,
+      tip="每一條除以自己兩側（|掃描量| 大的地方）的值：不同溫度、不同樣品的高低可以直接比（Y 軸變成 dV/dI / R_N）；"
+          "dI/dV 就是 ÷ G_N。只對一次微分"),
+    P("rn_frac", "R_N 用掃描範圍的外面多少（0.5–0.95）", 0.7, section=NORM_SECTION,
+      active=lambda p: bool(p.get("norm_rn")) or bool(p.get("vs_T")), needs="勾「÷ R_N」或「隨溫度」",
+      tip="0.7 = |掃描量| 超過最大值 70 % 的那兩段取中位數當 R_N"),
+    P("vs_T", "右邊加「隨溫度」小圖（Ic、R_N、MAR）", False, section=NORM_SECTION,
+      tip="選了好幾個溫度時，右邊三張小圖：Ic(T)、R_N(T)、MAR 谷的位置 V_n(T) 和 BCS 擬合（Δ(0)、T_c）；"
+          "排列要選「疊圖」，dV/dI 對 V 的上下對照 / 疊圖不畫"),
+]
+
+
+def r_n_of(x, d, frac=0.7):
+    """兩側的值（R_N）：|x| ≥ frac × 最大的 |x| 那兩段的中位數；拿不到 → NaN。"""
+    x, d = np.asarray(x, float), np.asarray(d, float)
+    ok = np.isfinite(x) & np.isfinite(d)
+    if ok.sum() < 5:
+        return np.nan
+    frac = min(max(float(frac or 0.7), 0.3), 0.98)
+    far = ok & (np.abs(x) >= frac * np.nanmax(np.abs(x[ok])))
+    return float(np.nanmedian(d[far])) if far.sum() >= 3 else np.nan
+
+
+def ic_of(I, V, frac=0.03):
+    """切換電流（粗估）：從 I = 0 往兩邊，|V| 第一次超過 frac × 最大 |V| 的電流，兩邊的平均；沒有超導段 → NaN。"""
+    I, V = np.asarray(I, float), np.asarray(V, float)
+    ok = np.isfinite(I) & np.isfinite(V)
+    if ok.sum() < 7:
+        return np.nan
+    I, V = I[ok], V[ok]
+    thr = frac * np.nanmax(np.abs(V))
+    out = []
+    for sg in (1, -1):
+        side = sg * I > 0
+        if not side.any():
+            continue
+        o = np.argsort(sg * I[side])
+        Is, Vs = (sg * I[side])[o], np.abs(V[side])[o]
+        k = np.flatnonzero(Vs > thr)
+        if len(k) and k[0] > 0:
+            out.append(Is[k[0] - 1])
+    return float(np.mean(out)) if out else np.nan
+
+
+def fit_bcs(rows, n_max=4):
+    """MAR 谷 → BCS：V_n(T) = 2Δ(T)/n，Δ(T) = Δ0·tanh(1.74·√(T_c/T − 1))。rows = [run, T, Δ(T) meV, V mV, n≈]。
+    只用 n 接近整數（±0.25）的谷。回傳 (Δ0 meV, T_c K, 用了幾個點) 或 None。"""
+    from scipy.optimize import curve_fit
+    pts = [(float(T), abs(float(v)), int(round(n))) for _r, T, _d, v, n in rows
+           if T is not None and np.isfinite(n) and 1 <= round(n) <= n_max and abs(n - round(n)) < 0.25 and T > 0]
+    if len(pts) < 3 or len({t for t, _v, _n in pts}) < 2:
+        return None
+    T, V, N = (np.array(c, float) for c in zip(*pts))
+
+    def model(_x, d0, tc):
+        return np.array([2 * d0 * np.tanh(1.74 * np.sqrt(max(tc / t - 1.0, 0.0))) / n for t, n in zip(T, N)])
+    d0_0 = float(np.nanmax(V * N) / 2)
+    try:
+        (d0, tc), _cov = curve_fit(model, T, V, p0=(d0_0, max(T) * 1.5),
+                                   bounds=([0, max(T) * 1.0001], [10 * d0_0 + 1e-9, 100 * max(T)]), maxfev=4000)
+    except Exception:
+        return None
+    return float(d0), float(tc), len(pts)
+
+
+def _vs_T_panels(axs, items, curves, ders, p, mar, lines, export, rn_used=None):
+    """右邊三張小圖：Ic(T)、R_N(T)、MAR V_n(T) + BCS。"""
+    frac = p.get("rn_frac", 0.7)
+    rows = []
+    for it, c, (x, d) in zip(items, curves, ders):
+        if it.T is None:
+            continue
+        I, Y = np.asarray(c.x.values, float), np.asarray(c.y.values, float)
+        k = pre_order(c.y)
+        V = other_axis(I, Y, I, k) if k else Y
+        rn = (rn_used or {}).get(it.run_id)              # ÷ R_N 時 ders 已經除過：用除之前的
+        rows.append((it.T, ic_of(I, V), rn if rn is not None else r_n_of(x, d, frac), it.run_id, it.color))
+    if len(rows) < 2:
+        for a in axs:
+            a.axis("off")
+        lines.append("隨溫度：要選兩個以上（有溫度的）才畫")
+        return
+    rows.sort()
+    T = np.array([r[0] for r in rows])
+    tu, ts = ("mK", 1e3) if T.max() < 1 else ("K", 1.0)
+    Ic = np.array([r[1] for r in rows])
+    RN = np.array([r[2] for r in rows])
+    sI, uI = si_scale(Ic[np.isfinite(Ic)] if np.isfinite(Ic).any() else np.array([1e-6]), "A")
+    a1, a2, a3 = axs
+    a1.plot(T * ts, Ic / sI, "o-", ms=4, color="0.25", lw=1)
+    for t_, v_, col in zip(T, Ic, [r[4] for r in rows]):
+        a1.plot([t_ * ts], [v_ / sI], "o", ms=5, color=col, gid="nohover")
+    a1.set_ylabel(f"I_c ({uI})", fontsize=8)
+    a2.plot(T * ts, RN, "s-", ms=4, color="0.25", lw=1)
+    a2.set_ylabel("R_N（兩側）", fontsize=8)
+    for a in (a1, a2, a3):
+        a.tick_params(labelsize=7)
+        a.set_xlabel(f"T ({tu})", fontsize=8)
+    lines += ["", "隨溫度（右邊小圖）："] + [f"  T = {t * ts:.4g} {tu}　Ic ≈ {ic / sI:.4g} {uI}　R_N ≈ {rn:.5g}"
+                                       for t, ic, rn, *_r in rows]
+    export["vs_T"] = (["T_K", "Ic_A", "R_N", "run_id"], [[t, ic, rn, rid] for t, ic, rn, rid, _c in rows])
+    if mar is None or not mar.get("rows"):
+        a3.text(0.5, 0.5, "MAR：dV/dI 對 V\n才有", transform=a3.transAxes, ha="center", va="center", fontsize=8, color="0.5")
+        a3.set_xticks([])
+        a3.set_yticks([])
+        return
+    good = [r for r in mar["rows"] if r[1] is not None and np.isfinite(r[4]) and abs(r[4] - round(r[4])) < 0.25
+            and 1 <= round(r[4]) <= mar["n_max"]]
+    for n in sorted({int(round(r[4])) for r in good}):
+        pts = [(r[1], abs(r[3])) for r in good if int(round(r[4])) == n]
+        a3.plot([q[0] * ts for q in pts], [q[1] for q in pts], "o", ms=4, label=f"n={n}", color=f"C{n - 1}")
+    fit = fit_bcs(mar["rows"], mar["n_max"])
+    if fit:
+        d0, tc, m = fit
+        tt = np.linspace(0, tc * 0.999, 120)
+        for n in sorted({int(round(r[4])) for r in good}):
+            vv = [2 * d0 * np.tanh(1.74 * np.sqrt(max(tc / t - 1.0, 0.0))) / n if t > 0 else 2 * d0 / n for t in tt]
+            a3.plot(tt * ts, vv, "-", lw=0.9, color=f"C{n - 1}", alpha=0.7, gid="nohover")
+        lines.append(f"  MAR 谷 + BCS 擬合（{m} 個谷）：Δ(0) = {d0:.4g} meV、T_c = {tc * ts:.4g} {tu}"
+                     f"（2Δ(0)/k_BT_c = {2 * d0 * 1e-3 / (8.617e-5 * tc):.3g}，BCS 是 3.53）")
+        export["bcs_fit"] = (["Δ0_meV", "Tc_K", "points"], [[d0, tc, m]])
+    a3.set_ylabel("V_n (mV)", fontsize=8)
+    if good:
+        a3.legend(fontsize=6, loc="best")
+
+
 def transform(d, sd):
     """log 模式 sd=None：取 log10（負值與 0 去掉）"""
     if sd is None:
@@ -179,6 +307,7 @@ PARAMS = [
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),
     *DERIV_PARAMS,
+    *NORM_PARAMS,
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
     ITEM_OFFSET,
 ]
@@ -188,6 +317,7 @@ PARAMS = [
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),
     *DERIV_PARAMS,
+    *NORM_PARAMS,
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
     ITEM_OFFSET,
 ], help="4 點（給 I 量 V）= dV/dI、2 點（給 V 量 I）= dI/dV、轉移曲線 = dI/dV_g；可以選二次微分。"
@@ -307,8 +437,26 @@ def _plot(fig, items, p, by_v, iv_mode=None):
         sym, unit = measured_axis(curves[0])
         sx, u = si_scale(np.concatenate(vals), unit, p["xpre"])
         xl = f"{sym} ({u})" if u else sym
+    rn_used = {}
+    if p.get("norm_rn") and _order(p) == 1 and sd not in (None, "abs"):   # v2.72.0：÷ R_N（兩側）
+        new_d, new_l = [], []
+        for it, (x, d), leg in zip(items, ders, legs):
+            rn = r_n_of(x, d, p.get("rn_frac", 0.7))
+            if not np.isfinite(rn) or rn == 0:
+                new_d.append((x, d))
+                new_l.append(leg)
+                continue
+            rn_used[it.run_id] = rn
+            new_d.append((x, d / rn))
+            new_l.append((leg[0], leg[1] / rn, leg[2], leg[3] / rn) + tuple(leg[4:]))
+        ders, legs = new_d, new_l
+        if rn_used:
+            sym = yl.split(" (")[0]
+            yl = f"{sym} / {'G_N' if _inverse(p) else 'R_N'}"
+            sd = 1.0
     overlay = p["layout"] == LAYOUTS[0]
     iv_mode = (iv_mode or IV_WITH[0]) if by_v else IV_WITH[0]
+    side = bool(p.get("vs_T")) and overlay and iv_mode == IV_WITH[0] and sum(it.T is not None for it in items) >= 2
     if iv_mode != IV_WITH[0] and not overlay:             # 和 I–V 一起看：一定畫在同一組座標軸（排列「分開」不適用）
         overlay = True
     ax_iv = None
@@ -321,6 +469,11 @@ def _plot(fig, items, p, by_v, iv_mode=None):
         axes = [q[0] if q else None for q in pairs]
         used = [q[0] for q in used_pairs]
         ax_iv = [q[1] if q else None for q in pairs]
+    elif side:                                          # 右邊三張「隨溫度」小圖
+        gs = fig.add_gridspec(3, 2, width_ratios=[3.2, 1.25], wspace=0.38, hspace=0.55)
+        ax_m = fig.add_subplot(gs[:, 0])
+        side_axes = [fig.add_subplot(gs[i, 1]) for i in range(3)]
+        axes, used = [ax_m] * len(items), [ax_m]
     else:
         axes, used = make_axes(fig, len(items), p["layout"])
     rows, lines = [], []
@@ -342,6 +495,12 @@ def _plot(fig, items, p, by_v, iv_mode=None):
                     continue
                 sxi = dT
         plot_sweep(ax, fx / sxi, transform(fd, sd) + off, bx / sxi, transform(bd, sd) + off, it.color, it.label, lw=1.2)
+        if by_v:                                         # 橡皮擦：原始的第 i 點在圖上的 x
+            xr = dcs[k] if dcs and dcs[k] is not None else (None if pre_order(curves[k].y) else curves[k].y.values)
+        else:
+            xr = curves[k].x.values
+        erasable_on_line(ax, it, curves[k], xr, fx / sxi, transform(fd, sd) + off, bx / sxi, transform(bd, sd) + off,
+                         sx=sxi, sweep=p.get("sweep", SWEEP_MODES[3]))
         iv_scale[it.run_id] = sxi
         if mar:
             _mar_marks(ax, it, x, transform(d, sd) + off, sxi, mar, guide, lines, rows_out=mar["rows"])
@@ -418,6 +577,17 @@ def _plot(fig, items, p, by_v, iv_mode=None):
             cards.append(("Δ(0)", f"{mar['d0'] * 1e3:.4g} meV" + ("（自動）" if mar["auto"] else "")))
         if mar["rows"]:
             export["mar_dips"] = (["run_id", "T_K", "Δ(T) (meV)", "谷的 V (mV)", "n ≈ 2Δ/eV"], mar["rows"])
+    if rn_used:
+        lines += ["", f"÷ {'G_N' if _inverse(p) else 'R_N'}（兩側 |掃描量| ≥ {float(p.get('rn_frac', 0.7)):.0%} 的中位數）："] + \
+                 [f"  run {r_}：{v_:.5g}（SI）" for r_, v_ in rn_used.items()]
+    if side:
+        _vs_T_panels(side_axes, items, curves, ders, p, mar, lines, export, rn_used)
+        if used and used[0].get_legend() is not None:        # 右邊有小圖：圖例放進主圖裡
+            used[0].legend(fontsize=7, loc="best")
+        if "bcs_fit" in export:
+            d0_, tc_, _m = export["bcs_fit"][1][0]
+            cards.append(("BCS Δ(0)", f"{d0_:.4g} meV"))
+            cards.append(("BCS T_c", f"{tc_ * 1e3:.4g} mK" if tc_ < 1 else f"{tc_:.4g} K"))
     for ln in nl[1:2]:
         if "σ =" in ln:
             cards.append(("雜訊 σ", ln.split("σ =")[1].split("　")[0].strip()))

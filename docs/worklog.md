@@ -13,6 +13,39 @@
 （目前沒有）
 
 
+## v2.71.0 追加（2026-12-17 14:50–）— ⌫ 跳點記在那一筆資料上、橡皮擦、自動找跳點、✂ N、同一組的所有溫度、÷ R_N、隨溫度小圖 + BCS
+
+使用者 14:49 / 14:50 選了第 8、9、1–6 項。v2.71.0 使用者還沒收，所以**包進同一版 v2.71.0**（同一份更新說明，收一次就好）。
+
+- 新 `lta/core/spikes.py`：`SPIKES = {run_id: {量測值名稱: {第幾列}}}`（「第幾列」= 那個量測值在資料庫裡的第幾個點，和 `Dataset.curve` / `tables` 同順序）；
+  `removed`、`count`、`key_of`（快取鍵）、`apply`（換成 NaN，回傳新陣列）、`toggle`、`to_store` / `from_store`、`find`（中位數濾波 + MAD；
+  雜訊下限 = max(MAD, 點到點距離的中位數, 1‰)：斜坡上跳點旁邊的點只差半步，不會被當成跳點；台階保留）、`export_json` / `import_json`（照 GUID）。
+- `lta/core/registry.py`：`Item.raw_curve()` → `_despike`（移除的點換 NaN）；沒有資料處理時 `_curve` 也走 `raw_curve`；`_shared` 的快取鍵加 `spikes.key_of`，
+  拿掉 / 放回後處理過的資料自動重算。**所有用 `it.curve()` 的功能都自動拿掉**（微分的 `clean_sort` 本來就會丟 NaN）。
+- `lta/analysis1d/_common.py`：`add_erasable(ax, rid, 通道, xs, ys, idx)`（存在 `ax._lta_erase`）、`erasable_of(fig)`、`SPIKE_X`（紅 ×）、
+  `erasable_curve`（曲線類：原始點的位置；沒資料處理 → × 畫原本的位置，有 → 畫在線上；資料處理改了點數就不做）、
+  `erasable_on_line`（微分類：原始第 i 點放在 x = 掃描值 / 直流 V、y = 同一段（去程 / 回程）的線在那裡的值）。
+  接上：`curve.py`、`derivative.py`（dV/dI 對 I、對 V；對 V 用直流 V 或量到的 V）、`curve_and_derivative.py`（兩條都能擦）、`lockin3.py`。
+- `lta/analysis1d/lockin3.py`：`_col(ds, name, despike=True)` 套用共用的跳點；dV/dI、直流 V（和 lock-in 同一列時）都交給橡皮擦；
+  拿掉 `pick`（改成全域的橡皮擦）；v2.71 的參數 `lk_spikes` 還是會拿掉，結果下面「⇢ 搬到共用的跳點」一鍵搬過去；`find_spikes` 改呼叫 `spikes.find`。
+- `lta/gui/interact.py`：`EraserTool`（點一下 = 最近的原始點，12 px 內；拖曳框選 = 框起點所在的座標軸；全部已移除 → 放回）；`PickTool` 在橡皮擦開著時讓開。
+- `lta/gui/app.py`：圖上方「⌫ 橡皮擦」開關（`toggle_eraser`、游標變 X；右鍵選單 `_eraser_menu`：自動找、放回、匯出、讀回）；`_wrap_click` 在橡皮擦開著時不處理左鍵；
+  `_attach_tools` 每次都接 `EraserTool`；`toggle_spikes(groups, on=None)`、`set_spikes_store`、`_after_spikes`（存檔、Ctrl+Z `("__spikes__", …)`、重填清單、重畫）、
+  `clear_spikes`、`export_spikes` / `import_spikes`；per-db 設定存 `"__spikes__"`（開資料庫時 `spikes.clear()` 再讀）；清單模式欄加「✂N」（`_spike_mark`）；
+  清單右鍵「🌡 選同一組的所有溫度」「🌡 同一組、只選某個溫度範圍…」（`same_group_runs`、`select_same_group`、`ask_same_group_range`；沒有同一組時灰掉）、
+  「↺ 放回這幾筆移除的跳點」；結果檔 `_result_data` 帶 `spikes` → `results.build(..., spikes=)` 寫 `provenance.removed_points`。
+- 新 `lta/gui/spikes_ui.py`：`SpikeFinder`（靈敏度 k、比較幾點 w、表格（套用 ✓ / run / T / 名稱 / 通道 / 找到 / 已移除）、紅圈預覽、◀ ▶ / 全部、✓ 套用）；
+  找哪幾個通道 = 圖上交給橡皮擦的那幾條（沒有就每一筆的量測值）；每 250 ms 看圖有沒有重畫，重畫了就重畫紅圈。
+- `lta/core/measurement.py`：`temp_group_key(名稱)`（拿掉 T_1.2K / T_300mK / T=0.05K）、`parse_t_range`（0.03-0.5、<0.5、>1、30mK~0.5K）。
+- `lta/analysis1d/derivative.py`（第 8、9 項）：參數小標題「正規化、隨溫度」：`norm_rn`、`rn_frac`、`vs_T`；`r_n_of`、`ic_of`（粗估）、`fit_bcs`（scipy curve_fit）、
+  `_vs_T_panels`（右邊三張：Ic(T)、R_N(T)、MAR V_n(T) + BCS；dV/dI 對 I 時第三張寫「dV/dI 對 V 才有」）；匯出 `vs_T`、`bcs_fit`，卡片「BCS Δ(0)」「BCS T_c」。
+- `lta/core/results.py`：`build(..., spikes=None)`；`docs/data-format.md` 加 `provenance.removed_points` 和 `*_spikes.json` 格式。
+- helptext.ACTIONS 四項（eraser、spikefind、spikes_io、samegroup）、guide 的 action_map；`docs/功能盤點.md` 重新產生。
+- selftest：`check_norm_vs_T`（合成 Δ 0.2 meV、T_c 1 K → 擬合 0.2009 meV、1.002 K）、`check_spikes`（同一組、溫度範圍、find 不抓台階、
+  曲線 / dV/dI 對 I／V / 曲線 + 微分都拿掉、交給橡皮擦、紅 ×、快取跟著變、匯出 / 讀回、結果檔）、`check_lockin3` 改成共用的跳點；
+  GUI 段「⌫ 橡皮擦、自動找跳點、同一組的所有溫度」（點一下、清單 ✂1、紅 ×、Ctrl+Z、框選、匯出 / 讀回、存進設定、框選放回、同一組、溫度範圍、自動找視窗 ◀ ▶ / 全部）。
+- 還沒做：2D 色圖的橡皮擦（跳點在色圖上是一整條掃描的某一點，之後做）；「資料處理」改了點數（例如重新取樣）的圖不能擦（會提示）。
+
 ## v2.67.0（2026-12-17）— 找功能：F1「🗺 功能地圖」、按鈕記「區域」、參數帶過去、功能盤點表（按鈕都沒搬）
 
 使用者 23:59「整理一下 都做」後，00:09 改成「先做 F1 加強和功能地圖：馬上就比較好找，不用先搬任何按鈕；TIPS 只記了說明文字，

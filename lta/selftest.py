@@ -872,6 +872,141 @@ def check_dvdi_vs_v():
     return "dV/dI 對 V 和對 I 分開（各自一張卡片，都有上下對照、疊圖）；來回掃、lock-in 積分；MAR：自動 Δ、谷的 n ≈ 1, 2, 3、虛線連溫度、eV/Δ(T) 對齊"
 
 
+def check_norm_vs_T():
+    """v2.72.0（使用者 2026-12-17）：dV/dI ÷ R_N（自動用兩側）；疊圖右邊「隨溫度」小圖 Ic(T)、R_N(T)、MAR V_n(T)，BCS 擬合 Δ(0)、T_c。"""
+    from matplotlib.figure import Figure
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    from .analysis1d import derivative as D1
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    x = np.linspace(-1, 1, 201)
+    assert abs(D1.r_n_of(x, np.where(np.abs(x) > 0.5, 2000.0, 10.0), 0.7) - 2000.0) < 1e-6
+    I = np.linspace(-3e-6, 3e-6, 601)
+    V = np.where(np.abs(I) < 1e-6, 0.0, (I - np.sign(I) * 1e-6) * 2000.0)
+    assert abs(D1.ic_of(I, V) - 1e-6) < 1e-7, D1.ic_of(I, V)                       # 粗估
+
+    class It:
+        def __init__(self, c, T, r):
+            self.c, self.T, self.run_id, self.label, self.color = c, T, r, f"{T} K", f"C{r}"
+
+        def curve(self):
+            return self.c
+    d0, tc = 0.2e-3, 1.0
+    rng = np.random.default_rng(0)
+    its = []
+    for r, T in enumerate([0.03, 0.3, 0.5, 0.7]):
+        dT = D1.delta_T(d0, tc, T)
+        Vf = np.linspace(-0.6e-3, 0.6e-3, 4001)
+        R = 1000 + 150 * (np.abs(Vf) < 2 * dT)
+        for n in (1, 2, 3):
+            R = R - 120 * np.exp(-((np.abs(Vf) - 2 * dT / n) / 5e-6) ** 2)
+        If = np.cumsum(np.gradient(Vf) / R)
+        If -= np.interp(0, Vf, If)
+        Ii = np.linspace(If.min(), If.max(), 1501)
+        Vi = np.interp(Ii, If, Vf) + rng.normal(0, 2e-8, Ii.size)
+        its.append(It(M.Curve(M.Axis("appl_current", "A", Ii), M.Axis("meas_voltage_K2", "V", Vi), "current_bias"), T, r))
+    p = dict(defaults_for(reg[D1.NAME_V]), tc=1.0, norm_rn=True, vs_T=True)
+    f = Figure(figsize=(10, 6))
+    res = D1.derivative_vs_v(f, its, p)
+    assert len(f.axes) == 4, f"右邊要有三張「隨溫度」小圖（{len(f.axes)} 張座標軸）"
+    assert "R_N" in f.axes[0].get_ylabel(), f.axes[0].get_ylabel()
+    ys = np.concatenate([ln.get_ydata() for ln in f.axes[0].get_lines() if ln.get_gid() != "nohover"])
+    far = np.nanmedian(ys[np.isfinite(ys)])
+    assert 0.8 < far < 1.3, f"÷ R_N 後兩側應該 ≈ 1（{far}）"
+    cards = dict(res.cards)
+    assert "BCS Δ(0)" in cards and "BCS T_c" in cards, cards
+    d_fit = float(cards["BCS Δ(0)"].split()[0])
+    t_fit = float(cards["BCS T_c"].split()[0])
+    assert abs(d_fit - 0.2) < 0.02 and abs(t_fit - 1.0) < 0.1, (d_fit, t_fit)
+    assert "vs_T" in res.export and "bcs_fit" in res.export, list(res.export)
+    f2 = Figure()
+    D1.derivative_vs_v(f2, its, dict(p, vs_T=False))
+    assert len(f2.axes) == 1, "沒勾「隨溫度」只有一張"
+    return f"Δ(0) = {d_fit:g} meV、T_c = {t_fit:g} K（合成 0.2 meV、1 K）"
+
+
+def check_spikes():
+    """v2.72.0（使用者 2026-12-17）：跳點記在那一筆資料上（GUID、通道、第幾點），所有功能都拿掉、原始資料不動；
+    橡皮擦點一下 / 框選、自動找、匯出 / 讀回；同一組的所有溫度（名稱除了 T_ 以外一樣）。"""
+    from matplotlib.figure import Figure
+    from .core import spikes as SP, measurement as M
+    from .core.db import Dataset, RunInfo
+    from .core.registry import Item, load_analyses, defaults_for
+    from .analysis1d import curve as C1, derivative as D1, curve_and_derivative as CD
+    from .analysis1d._common import erasable_of
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    # 名稱除了溫度以外一樣 = 同一組；溫度範圍
+    k = M.temp_group_key
+    assert k("IV_T_1.2K_lockin_1e-9") == k("IV_T_300mK_lockin_1e-9") == k("IV_T=0.05K_lockin_1e-9")
+    assert k("IV_T_1.2K_lockin_1e-9") != k("IV_T_1.2K_lockin_2e-9") and k("IV_B_0.1T_T_1K") != k("IV_B_0.2T_T_1K")
+    assert M.parse_t_range("0.03-0.5") == (0.03, 0.5) and M.parse_t_range("<0.5") == (None, 0.5)
+    assert M.parse_t_range("30mK~0.5K") == (0.03, 0.5) and M.parse_t_range("abc") == (None, None)
+    I = np.linspace(-3e-6, 3e-6, 301)
+    V = np.where(np.abs(I) < 1e-6, 0.0, (I - np.sign(I) * 1e-6) * 2000.0)
+    Vsp = V.copy()
+    Vsp[[50, 200]] += 2e-3                                   # 兩個跳點
+    units = {"appl_current": "A", "meas_voltage_K2": "V"}
+    info = RunInfo(run_id=7, exp_id=1, exp_name="IV, T_30mK", sample_name="", kind="IV",
+                   parameters=["appl_current", "meas_voltage_K2"], n_points=len(I), start="", duration_s=0.0, T_K=0.03,
+                   measured=["meas_voltage_K2"], units=units, mode="current_bias", setpoints=["appl_current"],
+                   guid="aaaa-bbbb")
+    ds = Dataset(run_id=7, info=info, data={"appl_current": I, "meas_voltage_K2": Vsp}, units=units,
+                 dependents=["meas_voltage_K2"], setpoints=["appl_current"])
+    assert sorted(SP.find(Vsp)) == [50, 200], SP.find(Vsp)
+    assert SP.find(V) == [], "台階（超導轉變）不能當成跳點"
+    SP.clear()
+    try:
+        assert SP.toggle(7, "meas_voltage_K2", [50, 200]) == ("移除", 2) and SP.count(7) == 2
+        it = Item(ds, "30 mK", "C0")
+        c = it.curve()
+        assert np.isnan(c.y.values[50]) and np.isnan(c.y.values[200]) and np.isfinite(c.y.values[51])
+        assert Vsp[50] == V[50] + 2e-3, "原始資料不能動"
+        # 曲線：紅 ×、交給橡皮擦
+        f = Figure()
+        C1.curve(f, [it], defaults_for(reg["曲線（IV / VI）"]))
+        er = erasable_of(f)
+        assert er and set(er[0][5]) >= {50, 200} and len(er[0][5]) == len(I), "曲線要把每一個原始點交給橡皮擦"
+        xs_ = [ln for ln in f.axes[0].get_lines() if ln.get_marker() == "x"]
+        assert xs_ and len(xs_[0].get_xdata()) == 2, "移除的點要畫紅 ×"
+        # 微分：跳點拿掉後沒有尖峰
+        f2 = Figure()
+        D1.derivative(f2, [Item(ds, "30 mK", "C0")], defaults_for(reg[D1.NAME]))
+        d_ = np.concatenate([ln.get_ydata() for ln in f2.axes[0].get_lines() if ln.get_marker() != "x"])
+        assert np.nanmax(np.abs(d_)) < 1e4, f"拿掉跳點後 dV/dI 不該有尖峰（{np.nanmax(np.abs(d_))}）"
+        assert erasable_of(f2), "dV/dI 對 I 也要能擦"
+        f3 = Figure()
+        D1.derivative_vs_v(f3, [Item(ds, "30 mK", "C0")], dict(defaults_for(reg[D1.NAME_V]), dips=False, mar_show=False))
+        assert erasable_of(f3), "dV/dI 對 V 也要能擦"
+        f4 = Figure()
+        CD.curve_and_derivative_ov(f4, [Item(ds, "30 mK", "C0")], defaults_for(reg[CD.NAME_OV]))
+        assert len({id(e[0]) for e in erasable_of(f4)}) == 2, "曲線 + 微分 疊圖：兩條都能擦"
+        # 拿掉之後快取要跟著變
+        SP.toggle(7, "meas_voltage_K2", [50, 200], on=False)
+        assert np.isfinite(Item(ds, "30 mK", "C0").curve().y.values[50])
+        SP.toggle(7, "meas_voltage_K2", [50], on=True)
+        # 匯出 / 讀回（照 GUID）
+        ex = SP.export_json({7: info}, {7: ds})
+        assert ex["runs"]["aaaa-bbbb"]["points"]["meas_voltage_K2"][0][0] == 50
+        assert abs(ex["runs"]["aaaa-bbbb"]["points"]["meas_voltage_K2"][0][1] - I[50]) < 1e-15
+        got, ok_, skip = SP.import_json(ex, {"aaaa-bbbb": 12})
+        assert got == {12: {"meas_voltage_K2": {50}}} and ok_ == 1 and skip == 0, got
+        got, ok_, skip = SP.import_json(ex, {"cccc": 3})
+        assert not got and skip == 1
+        try:
+            SP.import_json({"format": "x"}, {})
+            raise AssertionError("不是跳點的檔要說明")
+        except ValueError:
+            pass
+        assert SP.from_store(SP.to_store()) == SP.SPIKES
+        # 結果檔記下拿掉了哪些點
+        from .core import results as RS
+        r_ = RS.build("曲線", "1D", [(7, "aaaa-bbbb")], "", {}, spikes={7: ex["runs"]["aaaa-bbbb"]["points"]})
+        assert r_["provenance"]["removed_points"]["7"]["meas_voltage_K2"][0][0] == 50
+    finally:
+        SP.clear()
+    return "曲線、dV/dI 對 I／V、曲線 + 微分都拿掉同樣的點；匯出 / 讀回照 GUID"
+
+
 def check_lockin3():
     """v2.70.0（使用者 2026-12-17）：lock-in 的交流激發自動找（儀器設定 appl_current_AC、名稱 / 檔名 lockin_1e-9）；
     「lock-in 三張」（直流 V–I、dV/dI、相位，橫軸可以是直流 V）；dV/dI 對 V 的 lock-in 用同一筆的直流電壓（不用積分）。"""
@@ -955,13 +1090,25 @@ def check_lockin3():
                     setpoints=["appl_current"])
     assert set(L3.find_spikes(Rsp / amp)) == {100, 500}, L3.find_spikes(Rsp / amp)
     fs = Figure()
-    rs = L3.lockin3(fs, [Item(ds_sp, "30 mK", "C0")], dict(p3, lk_spikes="81:100, 81:500, 99:1"))
+    rs = L3.lockin3(fs, [Item(ds_sp, "30 mK", "C0")], dict(p3, lk_spikes="81:100, 81:500, 99:1"))   # v2.71 的參數還是有用
     yv = fs.axes[1].get_lines()[0].get_ydata()
-    assert np.isnan(yv[100]) and np.isnan(yv[500]) and "移除了 2 個跳點" in rs.text and rs.pick["key"] == "lk_spikes"
-    assert any(t_.startswith("↺ 放回移除的 2 個跳點") for t_, _f in rs.actions)
+    assert np.isnan(yv[100]) and np.isnan(yv[500]) and "移除了 2 個跳點" in rs.text
+    assert any(t_.startswith("⇢ 把這裡記的 2 個跳點搬到共用的") for t_, _f in rs.actions)
     assert Rsp[100] == dvdi[100] * amp * 5                                               # 原始資料沒動
-    rs0 = L3.lockin3(Figure(), [Item(ds_sp, "30 mK", "C0")], p3)
-    assert any(t_.startswith("⌫ 自動標出跳點（2 個）") for t_, _f in rs0.actions), [t_ for t_, _f in rs0.actions]
+    from .core import spikes as _SP
+    from .analysis1d._common import erasable_of
+    _SP.clear()
+    _SP.toggle(81, "meas_voltage_Lockin1", [100, 500], on=True)                         # v2.72.0：共用的（記在那一筆資料上）
+    try:
+        fs0 = Figure()
+        rs0 = L3.lockin3(fs0, [Item(ds_sp, "30 mK", "C0")], p3)
+        yv = fs0.axes[1].get_lines()[0].get_ydata()
+        assert np.isnan(yv[100]) and np.isnan(yv[500]) and "移除了 2 個跳點" in rs0.text
+        assert any(t_.startswith("⌫ 自動找跳點") for t_, _f in rs0.actions), [t_ for t_, _f in rs0.actions]
+        _er = [e for e in erasable_of(fs0) if e[2] == "meas_voltage_Lockin1"]
+        assert _er and len(_er[0][5]) == len(Rsp), "lock-in 三張的 dV/dI 沒交給橡皮擦"
+    finally:
+        _SP.clear()
     # ③ 橫軸直流 V 時一樣標 MAR、找谷（谷在 2Δ/n，n = 1, 2, 3）
     d0 = 0.2e-3
     Vf = np.linspace(-0.6e-3, 0.6e-3, 4001)
@@ -6306,6 +6453,80 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app._on_mark_filter()
                 assert list(app.tree.selection()) == [str(r1)], app.tree.selection()
                 app.set_run_marks({r1: None, r2: None})
+            _lap("⌫ 橡皮擦、自動找跳點、同一組的所有溫度")
+            # v2.72.0（使用者 2026-12-17）：⌫ 橡皮擦點一下 / 框選拿掉原始點（記在那一筆資料上，Ctrl+Z）；清單「✂ N」；
+            # 自動找跳點的視窗（◀ ▶ 一筆一筆看）；匯出 / 讀回；右鍵「選同一組的所有溫度」
+            from .core import spikes as _SPK, tmpfiles as _TMPs
+            from .analysis1d._common import erasable_of as _erof
+            _iv0 = app.db.info(runs["iv"][0])
+            app.probe_bar.select(_iv0.probe)
+            app.kind_bar.select("1D")
+            wait()
+            app.tree.selection_set([str(runs["iv"][0])])
+            app.features.select("曲線（IV / VI）")
+            _plot_done()
+            _SPK.clear()
+            app.toggle_eraser(True)
+            assert app._eraser_on and "✓" in app._icon_texts["erase"][0]
+            _et = next(t for t in app._tools if type(t).__name__ == "EraserTool")
+            _sets = _erof(app.fig)
+            assert _sets, "曲線沒有把原始點交給橡皮擦"
+            _ax, _rid, _ch, _xs, _ys, _ix = _sets[0]
+            _k = len(_xs) // 3
+            _px, _py = _ax.transData.transform((_xs[_k], _ys[_k]))
+            assert _et.nearest(_px, _py)[2] == int(_ix[_k])
+            assert _et.erase_at(_px, _py) == ("移除", 1) and _SPK.count(_rid) == 1
+            assert "✂1" in str(app.tree.set(str(_rid))[app.tree["columns"][3]]), app.tree.set(str(_rid))
+            _plot_done()
+            assert any(ln_.get_marker() == "x" for a_ in app.fig.axes for ln_ in a_.get_lines()), "移除的點要畫紅 ×"
+            app.undo()
+            _plot_done()
+            assert _SPK.count(_rid) == 0, "Ctrl+Z 要放回"
+            _ax, _rid, _ch, _xs, _ys, _ix = _erof(app.fig)[0]
+            (_bx0, _by0), (_bx1, _by1) = (_ax.transData.transform((_xs[_k], np.nanmin(_ys))),
+                                          _ax.transData.transform((_xs[_k + 3], np.nanmax(_ys))))
+            _what, _n = _et.erase_box(_bx0 - 1, _by0 - 1, _bx1 + 1, _by1 + 1)
+            assert _what == "移除" and _n >= 2 and _SPK.count(_rid) == _n, (_what, _n)
+            # 匯出 / 讀回（照 GUID）
+            _d_sp = _TMPs.mkdtemp("lta_spikes_")
+            try:
+                _f_sp = app.export_spikes(os.path.join(_d_sp, "s.json"))
+                app.clear_spikes([_rid])
+                assert _SPK.count(_rid) == 0
+                assert app.import_spikes(_f_sp) == (1, 0) and _SPK.count(_rid) == _n
+            finally:
+                _TMPs.remove(_d_sp)
+            # 存在這個資料庫的設定裡（重開還在）
+            with open(app._per_run_path(), encoding="utf-8") as _fsp:
+                assert json.load(_fsp)[app.db.name]["__spikes__"][str(_rid)], "移除的跳點沒存起來"
+            _what2, _ = _et.erase_box(_bx0 - 1, _by0 - 1, _bx1 + 1, _by1 + 1)
+            assert _what2 == "放回" and _SPK.count(_rid) == 0
+            app.toggle_eraser(False)
+            # 右鍵「選同一組的所有溫度」（名稱除了 T_ 以外一樣）、只選某個溫度範圍
+            _grp = app.same_group_runs(runs["iv"][0])
+            assert {r_.run_id for r_ in _grp} >= set(runs["iv"]), ([r_.run_id for r_ in _grp], runs["iv"])
+            _Ts = sorted(r_.T_K for r_ in _grp)
+            _sel = app.select_same_group(runs["iv"][0])
+            assert len(_sel) == len(_grp), (_sel, len(_grp))
+            _sel2 = app.select_same_group(runs["iv"][0], _Ts[0], _Ts[1])
+            assert len(_sel2) == 2, _sel2
+            _plot_done()
+            # ⌫ 自動找跳點：選的每一筆一起；◀ ▶ 一筆一筆看；「全部」回到原本選的
+            app.tree.selection_set(_sel)
+            _plot_done()
+            _sf = app.open_spike_finder()
+            try:
+                root.update()
+                assert len(_sf.tree.get_children()) == len(_sel), (len(_sf.tree.get_children()), len(_sel))
+                assert _sf.step(1) is not None
+                _plot_done()
+                assert len(app.tree.selection()) == 1
+                _sf.show_all()
+                _plot_done()
+                assert len(app.tree.selection()) == len(_sel)
+            finally:
+                _sf.close()
+            _SPK.clear()
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -6788,6 +7009,8 @@ def main(gui=True, log=print, only=None):
         rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
         rep.check("lock-in 三張、交流激發自動找（appl_current_AC、lockin_1e-9）", check_lockin3)
         rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
+        rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
+        rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 橡皮擦）、同一組的所有溫度", check_spikes)
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
         rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)

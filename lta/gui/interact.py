@@ -139,6 +139,8 @@ class PickTool:
     def on_press(self, event):
         if str(getattr(self.app.toolbar, "mode", "")) or event.button != 1 or event.inaxes not in self.axes:
             return
+        if getattr(self.app, "_eraser_on", False):      # ⌫ 橡皮擦開著：左鍵給橡皮擦
+            return
         if SpanTool._shift(event) or getattr(event, "dblclick", False):
             return
         self.press = (event.x, event.y, self._near(event), event.inaxes)
@@ -229,3 +231,145 @@ class PickTool:
 
 def parse_ids(text):
     return {t.strip() for t in str(text or "").split(",") if t.strip()}
+
+
+class EraserTool:
+    """「⌫ 橡皮擦」（v2.72.0）：開著時在 1D 圖點一下 → 拿掉最近的原始點；拖曳框選 → 框裡的點一次拿掉；
+    點到已經拿掉的（紅 ×）→ 放回。圖上可以擦的點由分析函式用 _common.add_erasable 交給這裡（記在那一筆資料上，原始 .db 不動）。"""
+
+    TOL = 12                                     # 點一下：離最近的點多少像素內才算點到
+
+    def __init__(self, app):
+        self.app = app
+        self.press = None
+        self._rect = None
+        c = app.canvas
+        self.cids = [c.mpl_connect("button_press_event", self.on_press),
+                     c.mpl_connect("button_release_event", self.on_release),
+                     c.mpl_connect("motion_notify_event", self.on_motion)]
+
+    def disconnect(self):
+        for cid in self.cids:
+            try:
+                self.app.canvas.mpl_disconnect(cid)
+            except Exception:
+                pass
+        self.cids = []
+
+    def _on(self):
+        return bool(getattr(self.app, "_eraser_on", False)) and not str(getattr(self.app.toolbar, "mode", ""))
+
+    def _sets(self):
+        from ..analysis1d._common import erasable_of
+        try:
+            return erasable_of(self.app.fig)
+        except Exception:
+            return []
+
+    @staticmethod
+    def _px(ax, xs, ys):
+        try:
+            return ax.transData.transform(np.column_stack([xs, ys]))
+        except Exception:
+            return np.empty((0, 2))
+
+    def nearest(self, x, y, tol=None):
+        """像素 (x, y) 最近的原始點 → (run_id, 通道, 第幾點)；太遠 → None。只看滑鼠所在的那張座標軸。"""
+        tol = self.TOL if tol is None else tol
+        best, hit = tol, None
+        for ax, rid, ch, xs, ys, idx in self._sets():
+            try:
+                if not ax.bbox.contains(x, y):
+                    continue
+            except Exception:
+                continue
+            p = self._px(ax, xs, ys)
+            if not len(p):
+                continue
+            d = np.hypot(p[:, 0] - x, p[:, 1] - y)
+            k = int(np.argmin(d))
+            if d[k] <= best:
+                best, hit = float(d[k]), (rid, ch, int(idx[k]))
+        return hit
+
+    def in_box(self, x0, y0, x1, y1):
+        """框（像素）裡的原始點：{(run_id, 通道): [第幾點…]}。框的起點在哪張座標軸就只看那張（上下對照時不會擦到另一張）。"""
+        lo_x, hi_x, lo_y, hi_y = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+        out = {}
+        for ax, rid, ch, xs, ys, idx in self._sets():
+            try:
+                if not ax.bbox.contains(x0, y0):
+                    continue
+            except Exception:
+                continue
+            p = self._px(ax, xs, ys)
+            if not len(p):
+                continue
+            m = (p[:, 0] >= lo_x) & (p[:, 0] <= hi_x) & (p[:, 1] >= lo_y) & (p[:, 1] <= hi_y)
+            if m.any():
+                out.setdefault((rid, ch), set()).update(int(i) for i in idx[m])
+        return {k: sorted(v) for k, v in out.items()}
+
+    def on_press(self, event):
+        if not self._on() or event.button != 1 or event.inaxes is None or getattr(event, "dblclick", False):
+            return
+        self.press = (event.x, event.y, event.inaxes)
+
+    def on_motion(self, event):
+        if self.press is None or not self._on():
+            return
+        x, y, ax = self.press
+        if abs(event.x - x) < 6 and abs(event.y - y) < 6:
+            return
+        try:
+            inv = ax.transData.inverted()
+            (dx0, dy0), (dx1, dy1) = inv.transform((x, y)), inv.transform((event.x, event.y))
+            if self._rect is None:
+                from matplotlib.patches import Rectangle
+                self._rect = Rectangle((dx0, dy0), dx1 - dx0, dy1 - dy0, fill=True, fc="#f87171", alpha=0.15,
+                                       ec="#dc2626", lw=1, ls="--", gid="nohover")
+                ax.add_patch(self._rect)
+            else:
+                self._rect.set_bounds(dx0, dy0, dx1 - dx0, dy1 - dy0)
+            self.app.canvas.draw_idle()
+        except Exception:
+            pass
+
+    def _drop_rect(self):
+        if self._rect is not None:
+            try:
+                self._rect.remove()
+            except Exception:
+                pass
+            self._rect = None
+
+    def on_release(self, event):
+        if self.press is None:
+            return
+        x, y, _ax = self.press
+        self.press = None
+        self._drop_rect()
+        if not self._on():
+            return
+        if abs(event.x - x) > 8 or abs(event.y - y) > 8:
+            self.erase_box(x, y, event.x, event.y)
+        else:
+            self.erase_at(x, y)
+
+    def erase_at(self, x, y):
+        hit = self.nearest(x, y)
+        if hit is None:
+            if not self._sets():
+                self.app.status("這張圖還不能用橡皮擦（曲線、微分、dV/dI 對 V、lock-in 三張可以；資料處理改了點數的也不行）", "info")
+            else:
+                self.app.status("附近沒有資料點：點在跳點上，或拖曳框選一段", "info")
+            return None
+        rid, ch, i = hit
+        return self.app.toggle_spikes({(rid, ch): [i]})
+
+    def erase_box(self, x0, y0, x1, y1):
+        groups = self.in_box(x0, y0, x1, y1)
+        if not groups:
+            self.app.status("框裡沒有資料點", "info")
+            return None
+        return self.app.toggle_spikes(groups)

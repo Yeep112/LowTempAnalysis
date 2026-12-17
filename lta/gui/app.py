@@ -269,6 +269,7 @@ class App:
         self._axes = {}                 # 這個資料庫的閘極設定：參數名稱 -> bottom / top / gate
         self._gatecal = {}              # 這個資料庫的閘極換算（介電層、Dirac 點）：參數名稱 -> dict（core/gatecal.py）
         self._lockin_amp = {}           # 這個資料庫每一筆手動填的 lock-in 交流激發振幅：run_id -> 數值
+        self._eraser_on = False         # v2.72.0「⌫ 橡皮擦」：開著時點圖 = 拿掉最近的原始點（core/spikes.py）
         self._symbols = {}              # 這個資料庫自訂的軸名稱：參數名稱 -> 符號（例如 appl_voltage -> V_ds）
         self.run_labels = {}            # 這個資料庫自訂的圖例名稱：run_id -> 文字（所有圖都用）
         self._snap_col_vals = {}        # run 清單「ⓘ 儀器設定」那一欄的值（背景讀）
@@ -3464,6 +3465,12 @@ class App:
         Tooltip(self._submean_btn, lambda: "一鍵開關「減平均」（資料處理裡的「減平均（每條 / 每欄）」）：每條掃描減掉自己的平均，"
                 "細小的變化比較看得出來；要改成每欄減、中位數，打開「🧪 資料處理」。目前：" +
                 ("開" if self.submean_on() else "關") + "（Ctrl+Z 復原）")
+        self._erase_btn = ttk.Button(g, text="⌫ 橡皮擦", style="Small.TButton", command=self.toggle_eraser)
+        self._erase_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self._erase_btn, lambda: "⌫ 橡皮擦（1D）：開著時在圖上點一下 = 拿掉最近的原始點（紅 ×），再點一下放回；拖曳框選 = 一次拿掉一段。"
+                "記在那一筆資料上：曲線、dV/dI 對 I／V、lock-in、MAR、Ic 都一起拿掉，原始 .db 不動。右鍵：自動找跳點、"
+                "匯出／讀回。目前：" + ("開" if self._eraser_on else "關") + "（Ctrl+Z 復原）")
+        self._erase_btn.bind("<Button-3>", lambda e: self._eraser_menu(e.x_root, e.y_root), add="+")
         self._cut_btn = ttk.Button(g, text="✂ 切線", style="Small.TButton",
                                    command=lambda: self._cuts_ui().cut_menu(self, self._cut_btn))
         self._cut_btn.pack(side="left", padx=(4, 0))
@@ -3495,10 +3502,10 @@ class App:
         self._focus_btn = ttk.Button(g, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
         self._focus_btn.pack(side="left")
         self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn, clim=self._clim_btn,
-                               cut=self._cut_btn, submean=self._submean_btn)
+                               cut=self._cut_btn, submean=self._submean_btn, erase=self._erase_btn)
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
                             "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂"),
-                            "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ")}
+                            "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ"), "erase": ("⌫ 橡皮擦", "⌫")}
         self._icons_compact = False
         for key in self._icon_texts:
             self._apply_icon_text(key)
@@ -5348,7 +5355,7 @@ class App:
             rng, rng2 = self._range_cells(r)
             with M.holder_as(self.holder_for(r.run_id)):     # 中途換過 holder：照那一段的
                 mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "") \
-                    + (" 〰?" if self.run_no_iac(r) else "")
+                    + (" 〰?" if self.run_no_iac(r) else "") + self._spike_mark(r.run_id)
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
                                      voltage_text(r.exp_name),
@@ -7979,6 +7986,8 @@ class App:
         self._axes = {}
         self._gatecal = {}
         self._lockin_amp = {}
+        from ..core import spikes as _SPK
+        _SPK.clear()                                     # v2.72.0：移除的跳點（每個資料庫自己的）
         self._symbols = {}
         self.run_labels = {}
         self._pipeline = PL.normalize(None)
@@ -7998,6 +8007,7 @@ class App:
             self._axes = dict(data.pop("__axes__", {}) or {})
             self._gatecal = dict(data.pop("__gatecal__", {}) or {})
             self._lockin_amp = {int(r): float(v) for r, v in (data.pop("__lockin_amp__", {}) or {}).items() if v}
+            _SPK.SPIKES.update(_SPK.from_store(data.pop("__spikes__", None)))
             self._symbols = dict(data.pop("__symbols__", {}) or {})
             self.run_labels = {int(r): v for r, v in (data.pop("__runlabels__", {}) or {}).items() if v}
             self._pipeline = PL.normalize(data.pop("__pipeline__", None))
@@ -8099,6 +8109,9 @@ class App:
                 allc[self.db.name]["__gatecal__"] = self._gatecal
             if self._lockin_amp:
                 allc[self.db.name]["__lockin_amp__"] = {str(r): v for r, v in self._lockin_amp.items()}
+            from ..core import spikes as _SPK
+            if _SPK.SPIKES:
+                allc[self.db.name]["__spikes__"] = _SPK.to_store()
             if self._symbols:
                 allc[self.db.name]["__symbols__"] = self._symbols
             if self.run_labels:
@@ -8203,6 +8216,8 @@ class App:
             return f"⚡ 閘極換算{more}"
         if c[0] == "__lockinamp__":
             return f"lock-in 激發振幅{more}"
+        if c[0] == "__spikes__":
+            return f"⌫ 移除的跳點{more}"
         if c[0] == "__pipe__":
             def d(js):
                 try:
@@ -8279,6 +8294,11 @@ class App:
                     except (ValueError, TypeError):
                         pass
                     self._apply_gate_roles()
+                elif c[0] == "__spikes__":
+                    try:
+                        self.set_spikes_store(json.loads(c[3] if undo else c[4]), record=False)
+                    except (ValueError, TypeError):
+                        pass
                 elif c[0] == "__gatecal__":
                     try:
                         self._gatecal = json.loads(c[3] if undo else c[4]) or {}
@@ -9264,6 +9284,16 @@ class App:
                       command=lambda: self.copy_run_figure(ids), state=st)
         m.add_command(label="ⓘ 量測時的儀器設定…" if n != 2 else "ⓘ 比較這兩筆的儀器設定…",
                       command=lambda: self.show_snapshot(ids), state="normal" if 1 <= n <= 2 else "disabled")
+        grp = self.same_group_runs(ids[0]) if ids and self.db else []
+        m.add_separator()
+        m.add_command(label=f"🌡 選同一組的所有溫度（{len(grp)} 筆：名稱除了 T_ 以外一樣）",
+                      command=lambda: self.select_same_group(ids[0]), state="normal" if len(grp) >= 2 else "disabled")
+        m.add_command(label="🌡 同一組、只選某個溫度範圍…", command=lambda: self.ask_same_group_range(ids[0]),
+                      state="normal" if len(grp) >= 2 else "disabled")
+        from ..core import spikes as _SPK
+        n_sp = sum(_SPK.count(r_) for r_ in ids)
+        if n_sp:
+            m.add_command(label=f"↺ 放回這幾筆移除的 {n_sp} 個跳點（✂）", command=lambda: self.clear_spikes(ids))
         no_iac = [r_ for r_ in ids if self.run_no_iac(self.db.info(r_))] if self.db else []
         if no_iac:
             m.add_command(label=f"〰? 填 lock-in 交流激發 I_ac（{len(no_iac)} 筆找不到）…", command=self.edit_lockin_amps)
@@ -11674,6 +11704,8 @@ class App:
                 self._tools.append(SpanTool(self, res.span))
             if getattr(res, "pick", None):
                 self._tools.append(PickTool(self, res.pick))
+            from .interact import EraserTool
+            self._tools.append(EraserTool(self))        # v2.72.0：⌫ 橡皮擦（沒開時不做事）
         except Exception:
             pass
 
@@ -11682,6 +11714,9 @@ class App:
             hv = hover or self.hover
             if str(getattr(toolbar, "mode", "")):
                 return
+            if getattr(self, "_eraser_on", False) and event.name != "motion_notify_event" \
+                    and getattr(event, "button", None) == 1 and toolbar is getattr(self, "toolbar", None):
+                return                                   # ⌫ 橡皮擦開著：左鍵給橡皮擦（EraserTool）
             if event.name == "button_press_event":
                 if self._legend_at(event) is not None:
                     return
@@ -13187,6 +13222,237 @@ class App:
         """資料處理的「減平均」現在有沒有在做（總開關、套用範圍、那一步都要開）。"""
         return any(st["key"] == "submean" for st in PL.active_steps(getattr(self, "_pipeline", None), self.category))
 
+    # ---------------------------------------------------------------- ⌫ 跳點（v2.72.0，core/spikes.py）
+    def _spike_mark(self, run_id):
+        """清單的「✂ N」：這一筆移除了幾個點。"""
+        from ..core import spikes as SP
+        n = SP.count(run_id)
+        return f" ✂{n}" if n else ""
+
+    def toggle_eraser(self, on=None):
+        """⌫ 橡皮擦開關：開著時左鍵點圖 = 拿掉 / 放回最近的原始點，拖曳 = 框選一段。"""
+        self._eraser_on = (not self._eraser_on) if on is None else bool(on)
+        self._set_icon_text("erase", "⌫ 橡皮擦 ✓" if self._eraser_on else "⌫ 橡皮擦", "⌫✓" if self._eraser_on else "⌫")
+        try:
+            self.canvas.get_tk_widget().configure(cursor="X_cursor" if self._eraser_on else "")
+        except Exception:
+            pass
+        if self._eraser_on:
+            msg = "⌫ 橡皮擦：開。在圖上點一下跳點 = 拿掉（紅 ×），再點一下放回；拖曳 = 框選一段（再按一次關掉）"
+            if self.category != "1D":
+                msg = "⌫ 橡皮擦只在 1D 的圖用得到（換到 1D：曲線、微分、dV/dI 對 V、lock-in 三張）"
+        else:
+            msg = "⌫ 橡皮擦：關"
+        self.status(msg, "ok" if self._eraser_on else "info")
+        return self._eraser_on
+
+    def _spikes_json(self):
+        from ..core import spikes as SP
+        return json.dumps(SP.to_store(), sort_keys=True)
+
+    def set_spikes_store(self, store, record=True, msg=None, replot=True):
+        """整份換掉（讀回、Ctrl+Z 用）。store = spikes.to_store() 的格式。"""
+        from ..core import spikes as SP
+        old = self._spikes_json()
+        SP.SPIKES.clear()
+        SP.SPIKES.update(SP.from_store(store))
+        self._after_spikes(old, record, msg, replot)
+
+    def toggle_spikes(self, groups, on=None, msg_prefix=""):
+        """groups = {(run_id, 通道): [第幾點…]}。on=None：全部都已經移除 → 放回，不然 → 全部移除。可以 Ctrl+Z。
+        回傳 (做了什麼, 幾點)。"""
+        from ..core import spikes as SP
+        groups = {(int(r), str(ch)): [int(i) for i in idx] for (r, ch), idx in (groups or {}).items() if idx}
+        if not groups:
+            return None, 0
+        if on is None:
+            on = not all(set(idx) <= SP.removed(r, ch) for (r, ch), idx in groups.items())
+        old = self._spikes_json()
+        n = 0
+        for (r, ch), idx in groups.items():
+            SP.toggle(r, ch, idx, on=on)
+            n += len(idx)
+        what = "移除" if on else "放回"
+        if len(groups) == 1 and n == 1:
+            (r, ch), idx = next(iter(groups.items()))
+            where = self._spike_where(r, ch, idx[0])
+            msg = f"{msg_prefix}{what} run {r} 的 1 個點（{ch} 第 {idx[0]} 點{where}）"
+        else:
+            msg = f"{msg_prefix}{what} {n} 個點（{len({r for r, _c in groups})} 筆）"
+        self._after_spikes(old, True, msg + "（原始資料不動；" + ("再點一下放回；" if on else "") + "Ctrl+Z 復原）")
+        return what, n
+
+    def _spike_where(self, rid, ch, i):
+        try:
+            ds = self._get_ds(rid)
+            tbl = (getattr(ds, "tables", None) or {}).get(ch) or ds.data
+            x = float(tbl[ds.setpoints[0]][i])
+            from ..core.measurement import si_scale
+            sx, u = si_scale([x], (ds.units or {}).get(ds.setpoints[0], ""))
+            return f"，{ds.setpoints[0]} = {x / sx:.4g} {u}"
+        except Exception:
+            return ""
+
+    def _after_spikes(self, old, record, msg=None, replot=True):
+        new = self._spikes_json()
+        if old == new:
+            return
+        self._save_per_run()
+        if record and not getattr(self, "_undoing", False):
+            self._push_history([("__spikes__", "", "", old, new)])
+        try:
+            self._fill_tree()
+        except Exception:
+            pass
+        if msg:
+            self.status(msg, "ok")
+        if replot and self.tree.selection():
+            self._schedule_plot(30)
+
+    def clear_spikes(self, run_ids):
+        """放回這幾筆移除的所有點。"""
+        from ..core import spikes as SP
+        store = SP.to_store()
+        n = sum(SP.count(r) for r in run_ids)
+        for r in run_ids:
+            store.pop(str(int(r)), None)
+        self.set_spikes_store(store, msg=f"放回 {len(run_ids)} 筆移除的 {n} 個點（Ctrl+Z 復原）")
+        return n
+
+    def open_spike_finder(self):
+        """⌫ 自動找跳點：選的每一筆一起跑，紅 × 預覽、表格寫每筆幾個點，按「套用」才拿掉；◀ ▶ 逐筆看。"""
+        from .spikes_ui import SpikeFinder
+        return SpikeFinder(self)
+
+    def export_spikes(self, path=None):
+        """⇩ 匯出移除的跳點（照 GUID，換電腦、別的資料庫複本也讀得回來）。"""
+        from ..core import spikes as SP
+        if not self.db:
+            return None
+        if path is None:
+            from tkinter import filedialog
+            path = filedialog.asksaveasfilename(parent=self.root, title="匯出移除的跳點", defaultextension=".json",
+                                                initialfile=f"{os.path.splitext(self.db.name)[0]}_spikes.json",
+                                                filetypes=[("跳點", "*.json")])
+            if not path:
+                return None
+        infos = {}
+        dss = {}
+        for rid in SP.SPIKES:
+            try:
+                infos[rid] = self.db.info(rid)
+                dss[rid] = self._get_ds(rid)
+            except Exception:
+                pass
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(SP.export_json(infos, dss), f, ensure_ascii=False, indent=1)
+        self.status(f"移除的跳點匯出到 {path}（{sum(SP.count(r) for r in SP.SPIKES)} 點）", "ok")
+        return path
+
+    def import_spikes(self, path=None):
+        """⇧ 讀回移除的跳點：照 GUID 對到這個資料庫的 run（加進目前的，不會蓋掉）。"""
+        from ..core import spikes as SP
+        if not self.db:
+            return None
+        if path is None:
+            from tkinter import filedialog
+            path = filedialog.askopenfilename(parent=self.root, title="讀回移除的跳點", filetypes=[("跳點", "*.json")])
+            if not path:
+                return None
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            g2r = {str(getattr(r, "guid", "") or ""): r.run_id for r in self.all_runs if getattr(r, "guid", "")}
+            got, ok, skip = SP.import_json(data, g2r)
+        except (OSError, ValueError) as e:
+            self.status(f"讀不了：{e}", "warn")
+            return None
+        store = SP.to_store()
+        for rid, chans in got.items():
+            cur = store.setdefault(str(rid), {})
+            for ch, idx in chans.items():
+                cur[ch] = sorted(set(cur.get(ch, [])) | set(idx))
+        self.set_spikes_store(store, msg=f"讀回跳點：對上 {ok} 筆" + (f"、{skip} 筆這個資料庫沒有（略過）" if skip else "")
+                              + "（Ctrl+Z 復原）")
+        return ok, skip
+
+    def _eraser_menu(self, x, y):
+        from ..core import spikes as SP
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label=("✓ " if self._eraser_on else "") + "⌫ 橡皮擦（點一下 / 框選拿掉原始點）", command=self.toggle_eraser)
+        m.add_command(label="⌫ 自動找跳點（選的每一筆）…", command=self.open_spike_finder)
+        ids = [int(i) for i in self.tree.selection()]
+        n = sum(SP.count(r) for r in ids)
+        m.add_command(label=f"↺ 放回選的這幾筆移除的 {n} 個點", command=lambda: self.clear_spikes(ids),
+                      state="normal" if n else "disabled")
+        m.add_separator()
+        m.add_command(label="⇩ 匯出移除的跳點…", command=self.export_spikes, state="normal" if SP.SPIKES else "disabled")
+        m.add_command(label="⇧ 讀回移除的跳點…", command=self.import_spikes, state="normal" if self.db else "disabled")
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+
+    # ---------------------------------------------------------------- 🌡 同一組的所有溫度（v2.72.0）
+    def same_group_runs(self, run_id, t_lo=None, t_hi=None):
+        """名稱除了溫度（T_1.2K、T=300mK…）以外都一樣、量測方式也一樣的 run；可以只要某個溫度範圍（K）。照溫度排好。"""
+        from ..core.measurement import temp_group_key
+        try:
+            r0 = self.db.info(int(run_id))
+        except Exception:
+            return []
+        key = temp_group_key(r0.exp_name)
+        out = []
+        for r in self.all_runs:
+            if temp_group_key(r.exp_name) != key or bool(r.is_2d) != bool(r0.is_2d) or r.mode != r0.mode:
+                continue
+            T = r.T_K
+            if (t_lo is not None or t_hi is not None) and T is None:
+                continue
+            if t_lo is not None and T < t_lo:
+                continue
+            if t_hi is not None and T > t_hi:
+                continue
+            out.append(r)
+        return sorted(out, key=lambda r: (r.T_K if r.T_K is not None else float("inf"), r.run_id))
+
+    def select_same_group(self, run_id, t_lo=None, t_hi=None):
+        runs = self.same_group_runs(run_id, t_lo, t_hi)
+        if not runs:
+            self.status("同一組裡沒有這個溫度範圍的 run", "warn")
+            return []
+        ids = [str(r.run_id) for r in runs]
+        shown = [i for i in ids if self.tree.exists(i)]
+        hidden = len(ids) - len(shown)
+        if shown:
+            self.tree.selection_set(shown)
+            self.tree.see(shown[0])
+        Ts = [r.T_K for r in runs if r.T_K is not None]
+        rng = f"{min(Ts):g}–{max(Ts):g} K" if Ts else ""
+        self.status(f"選了同一組的 {len(shown)} 筆（{rng}）" + (f"；{hidden} 筆被篩選藏起來了" if hidden else ""), "ok")
+        return shown
+
+    def ask_same_group_range(self, run_id):
+        """🌡 同一組、只選某個溫度範圍：問最低、最高溫度（K）。"""
+        from tkinter import simpledialog
+        runs = self.same_group_runs(run_id)
+        Ts = [r.T_K for r in runs if r.T_K is not None]
+        if not Ts:
+            self.status("這一組的 run 都沒有溫度", "warn")
+            return None
+        v = simpledialog.askstring("同一組、只選某個溫度範圍",
+                                   f"同一組 {len(runs)} 筆，溫度 {min(Ts):g} ~ {max(Ts):g} K。\n"
+                                   "要選的範圍（K），例如「0.03-0.5」「0.1~1」「<0.5」「>1」：", parent=self.root,
+                                   initialvalue=f"{min(Ts):g}-{max(Ts):g}")
+        if not v:
+            return None
+        from ..core.measurement import parse_t_range
+        lo, hi = parse_t_range(v)
+        if lo is None and hi is None:
+            self.status(f"看不懂「{v}」：寫成 0.03-0.5、<0.5 或 >1", "warn")
+            return None
+        return self.select_same_group(run_id, lo, hi)
+
     def toggle_submean(self):
         """🎚 色階旁邊的「Δ 減平均」：開 → 資料處理加（或打開）「減平均」；關 → 那一步關掉（其他步驟不動）。可以 Ctrl+Z。"""
         pipe = PL.normalize(getattr(self, "_pipeline", None))
@@ -13809,9 +14075,17 @@ class App:
             preset = self.preset_info(a)
         except Exception:
             preset = None
+        sp = {}
+        try:
+            from ..core import spikes as SPK
+            ex = SPK.export_json({it.run_id: getattr(it, "info", None) for it in items},
+                                 {it.run_id: it.ds for it in items})["runs"]
+            sp = {v["run_id"]: v["points"] for v in ex.values() if v["run_id"] in {it.run_id for it in items}}
+        except Exception:
+            sp = {}
         return RS.build(a.name, self.category, runs, db_path, params,
                         cards=cards, text=getattr(res, "text", "") or "",
-                        files=files, user=ID.name(), app_version=__version__, preset=preset)
+                        files=files, user=ID.name(), app_version=__version__, preset=preset, spikes=sp)
 
     def _result_name(self):
         from ..core import results as RS

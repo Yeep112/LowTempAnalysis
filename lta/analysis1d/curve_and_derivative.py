@@ -3,7 +3,8 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis
 from ._common import (PREFIXES, SWEEP_MODES, TWIN_MULTI, curves_of, axis_scale, split_sweep, plot_sweep, add_sweep_key,
-                      contrast_color, twin_axes, align_zero, TWIN_PARAMS, robust_ylim, style_twin)
+                      contrast_color, twin_axes, align_zero, TWIN_PARAMS, robust_ylim, style_twin, erasable_curve,
+                      erasable_on_line)
 from .derivative import DERIV_PARAMS, derivatives, derivative_legs, transform
 from ._common import METHODS
 
@@ -57,11 +58,14 @@ def _cd(fig, items, p, twin):
                         contrast_color(it.color) if (twin and single) else it.color, lab, **ckw)
         for l_ in ln:
             l_.lta_owner_label = it.label
+        erasable_curve(ax1, it, c, sx, sy, k * p["offset_c"], p.get("sweep", SWEEP_MODES[0]))
         if len(x):
             od = k * p["offset_d"]
             plot_sweep(ax2, fx / sx, transform(fd, sd) + od, bx / sx, transform(bd, sd) + od,
                        it.color, f"{it.label}（微分，左軸）" if twin else it.label,
                        **(dict(lw=0.9, alpha=0.75) if twin else dict(lw=1.1)))
+            erasable_on_line(ax2, it, c, c.x.values, fx / sx, transform(fd, sd) + od, bx / sx, transform(bd, sd) + od,
+                             sx=sx, sweep=p.get("sweep", SWEEP_MODES[0]))
             lines.append(f"run {it.run_id:>4}  {it.label:<14} 微分最大值 {np.nanmax(d):.5g}（SI）")
     if twin:
         for ax2, ax1 in used:

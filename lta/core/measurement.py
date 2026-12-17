@@ -412,3 +412,36 @@ def order_setpoints(data: dict, setpoints: list) -> list:
         v = data[name]
         return int(np.count_nonzero(np.diff(v) != 0)) if len(v) > 1 else 0
     return sorted(setpoints, key=n_changes)
+
+
+# ---------------------------------------------------------------------------
+# 同一組的所有溫度（v2.72.0）
+# ---------------------------------------------------------------------------
+_T_TOKEN = re.compile(r"(?i)(?<![A-Za-z0-9])T\s*[_=]?\s*[0-9]*[.p]?[0-9]+\s*(?:mK|K)(?![A-Za-z])")
+
+
+def temp_group_key(name):
+    """名稱拿掉溫度（T_1.2K、T_300mK、T=0.05K、T1p2K）之後的樣子：一樣的算同一組（每個溫度量一次的那一組）。"""
+    s_ = _T_TOKEN.sub("T_*", str(name or ""))
+    return re.sub(r"\s+", " ", s_).strip().lower()
+
+
+def parse_t_range(text):
+    """「0.03-0.5」「0.1~1」「<0.5」「>1」「0.05 – 0.3 K」「30mK-0.5K」→ (最低, 最高)（K；沒寫的那邊是 None）。看不懂 → (None, None)。"""
+    t = str(text or "").strip().replace("～", "~").replace("–", "-").replace("—", "-").replace("，", ",")
+    num = r"([0-9]*\.?[0-9]+(?:e-?[0-9]+)?)\s*(mK|K)?"
+
+    def val(v, u):
+        x = float(v)
+        return x / 1000 if (u or "").lower() == "mk" else x
+    m = re.fullmatch(r"\s*[<≤]=?\s*" + num + r"\s*", t, re.I)
+    if m:
+        return None, val(*m.groups())
+    m = re.fullmatch(r"\s*[>≥]=?\s*" + num + r"\s*", t, re.I)
+    if m:
+        return val(*m.groups()), None
+    m = re.fullmatch(r"\s*" + num + r"\s*(?:-|~|to|,)\s*" + num + r"\s*", t, re.I)
+    if m:
+        a, b = val(m.group(1), m.group(2) or m.group(4)), val(m.group(3), m.group(4))
+        return min(a, b), max(a, b)
+    return None, None

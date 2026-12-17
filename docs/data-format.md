@@ -45,6 +45,7 @@ LowTempAnalysis 按「⬇ 存圖」或「CSV」時，可以順便存一份結果
 | `provenance.runs` | 全部用到的 run（多筆分析，例如疊圖） |
 | `provenance.params` | 完整的分析參數（介面上每一個參數的值；NaN 存成 null、陣列存成 list） |
 | `provenance.preset` | （可有可無，LowTempAnalysis v2.68.0 起）用了哪個「☰ 組合」：`{"name": "小訊號 Ic", "changed": ["thr"]}`；`changed` = 套用組合之後又改過的參數。沒用組合就沒有這欄 |
+| `provenance.removed_points` | （可有可無，LowTempAnalysis v2.72.0 起）「⌫ 橡皮擦」拿掉的點：`{"81": {"meas_voltage_Lockin1": [[120, 1.2e-6], …]}}` = run → 量測值 → [原始資料第幾點, 那一點的掃描值]。原始 `.db` 沒有改；沒拿掉點就沒有這欄 |
 | `analysis.name`、`category` | 分析功能名稱、1D / 2D |
 | `results.cards` | 結果卡片上的數字（已含單位的文字）；有些功能會多放不顯示在圖上方的數值（例如「磁場方向並排」每個方向的 `B₀ B⊥（run 50）`、`B_c …`），格式一樣 |
 | `results.text` | 文字結果（最多 2 萬字） |
@@ -133,3 +134,16 @@ LowTempAnalysis.pyw --url "yeep://lta/open?db=…&run=153"
 - token 不能出現在畫面、log、錯誤訊息、GitHub（`telegram.redact()` 會遮掉；發佈前檢查也會擋）。
 - 訊息用 HTML 格式；`yeep://` 連結放在 `<code>` 裡：Telegram 不會把自訂開頭的網址變成可以點的連結，
   使用者點一下複製 → Win+R → 貼上 → Enter 開啟。
+
+
+## 移除的跳點（`*_spikes.json`，LowTempAnalysis v2.72.0）
+
+「⌫ 橡皮擦」拿掉的點記在每個資料庫的設定（`%LOCALAPPDATA%\LowTempAnalysis` 的 per-run 設定，`"__spikes__"`），原始 `.db` 不動。
+右鍵「⌫ 橡皮擦」→「⇩ 匯出」存成：
+
+```json
+{"format": "lta-spikes", "version": 1,
+ "runs": {"<qcodes GUID>": {"run_id": 81, "points": {"meas_voltage_Lockin1": [[120, 1.2e-06], [121, 1.21e-06]]}}}}
+```
+
+讀回時照 GUID 對到這個資料庫的 run（沒有 GUID 的舊資料用 run 編號），加進目前的、不會蓋掉。程式：`lta/core/spikes.py`。

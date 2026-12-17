@@ -4,7 +4,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import derivative_unit
 from ._common import (LAYOUTS, STYLES, PREFIXES, SWEEP_MODES, SWEEP_TIP, curves_of, axis_scale, make_axes,
-                      style_kw, finish, split_sweep, plot_sweep, sweep_difference)
+                      style_kw, finish, split_sweep, plot_sweep, sweep_difference, erasable_curve)
 
 
 def _offset_defaults(items, p):
@@ -47,12 +47,14 @@ def curve(fig, items, p):
         off = item_value(p, "item_offset", it, k * p["offset"]) if overlay else 0.0
         fx, fy, bx, by = split_sweep(c.x.values / sx, c.y.values / sy + off, p.get("sweep", SWEEP_MODES[0]))
         drawn += len(plot_sweep(ax, fx, fy, bx, by, it.color, it.label, lw=1.3, **style_kw(p["style"])))
+        erasable_curve(ax, it, c, sx, sy, off, p.get("sweep", SWEEP_MODES[0]))
         if not overlay:
             ax.set_title(it.label, fontsize=9)
         rows += [[it.run_id, it.T, a, b] for a, b in zip(c.x.values, c.y.values)]
-        slope = np.polyfit(c.x.values, c.y.values, 1)[0] if len(c.x.values) > 1 else np.nan
+        okf = np.isfinite(c.x.values) & np.isfinite(c.y.values)       # 移除的跳點是 NaN
+        slope = np.polyfit(c.x.values[okf], c.y.values[okf], 1)[0] if okf.sum() > 1 else np.nan
         lines.append(f"run {it.run_id:>4}  {it.label:<14} {c.mode_short}  {len(c.x.values):>6} 點  "
-                     f"{c.x.sym}: {c.x.values.min() / sx:+.4g} ~ {c.x.values.max() / sx:+.4g}   "
+                     f"{c.x.sym}: {np.nanmin(c.x.values) / sx:+.4g} ~ {np.nanmax(c.x.values) / sx:+.4g}   "
                      f"直線斜率 d{c.y.sym}/d{c.x.sym} = {slope:.5g} {derivative_unit(c.y.unit, c.x.unit)}")
     if not drawn:
         raise ValueError("選的資料沒有回程（只往一個方向掃）：「去程 / 回程」改選「兩者」或「只看去程」"

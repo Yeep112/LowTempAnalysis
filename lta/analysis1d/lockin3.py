@@ -17,7 +17,8 @@ from ..core import pipeline as PL
 from ..core.measurement import is_lockin_name, si_scale
 from ..core.registry import LOCKIN_AMP, P, Result, analysis, item_value
 from .derivative import MAR_PARAMS, _mar_setup, _mar_marks
-from ._common import contrast_color
+from ._common import contrast_color, add_erasable, SPIKE_X
+from ..core import spikes as SP
 
 NAME = "lock-in 三張（V–I、dV/dI、相位）"
 PANELS = ["三張都畫", "V–I + dV/dI", "dV/dI + 相位", "只畫 dV/dI"]
@@ -31,11 +32,15 @@ def _requires(info):
     return not getattr(info, "is_2d", False) and channels(info.measured, info.units)[1] is not None
 
 
-def _col(ds, name):
-    """(施加的電流, 這個量測值)：量測值分開存（tables）時用它自己的那幾列。"""
+def _col(ds, name, despike=True):
+    """(施加的電流, 這個量測值)：量測值分開存（tables）時用它自己的那幾列。
+    despike：「⌫ 橡皮擦」移除的點換成 NaN（v2.72.0；原始資料不動）。"""
     x = ds.setpoints[0]
     tbl = (getattr(ds, "tables", None) or {}).get(name) or ds.data
-    return np.asarray(tbl[x], float), np.asarray(tbl[name], float)
+    v = np.asarray(tbl[name], float)
+    if despike:
+        v = SP.apply(v, getattr(ds, "run_id", -1), name)
+    return np.asarray(tbl[x], float), v
 
 
 def _pos(v):
@@ -75,20 +80,8 @@ def parse_spikes(text):
 
 
 def find_spikes(y, k=6.0, w=7):
-    """自動找跳點：和附近 w 點的中位數差超過 k × 雜訊（MAD）的點的索引。"""
-    from scipy.ndimage import median_filter
-    y = np.asarray(y, float)
-    ok = np.isfinite(y)
-    if ok.sum() < w + 2:
-        return []
-    yy = np.where(ok, y, np.nanmedian(y))
-    med = median_filter(yy, size=w, mode="nearest")
-    r = yy - med
-    mad = 1.4826 * np.median(np.abs(r[ok] - np.median(r[ok])))
-    mad = max(mad, 1e-3 * float(np.nanmedian(np.abs(yy))))     # 很乾淨的資料：至少要跳 k‰ 才算
-    if mad <= 0:
-        return []
-    return [int(i) for i in np.flatnonzero(ok & (np.abs(r) > k * mad))]
+    """自動找跳點（放在 core/spikes.find，所有功能共用）。"""
+    return SP.find(y, k, w)
 
 
 def numeric_dvdi(I, V, window=11):
@@ -154,8 +147,9 @@ def dc_at(ds, dc, I):
           "只改某一筆：逐筆設定表的「I_ac（這一筆）」"),
     P("iac_run", "I_ac（這一筆，A）", "", per_item=True, tip="只改這一筆的交流激發；空白 = 照上面的順序自動找"),
     P("show_formula", "圖上寫 dV/dI 怎麼算（÷ 多少 I_ac）", True, tip="dV/dI 那張的左上角寫「dV/dI = V_lock-in ÷ I_ac（… A）」"),
-    P("lk_spikes", "移除的跳點（在 dV/dI 上點一下或框選；run:第幾點）", "",
-      tip="像橡皮擦：在 dV/dI 那張點一下跳點就拿掉（紅 ×），再點一下放回；拖曳框選一段一次拿掉。只影響分析和圖，原始資料不動"),
+    P("lk_spikes", "（v2.71 的）移除的跳點 run:第幾點", "",
+      tip="v2.71.0 在這裡記的跳點（還是會拿掉）。v2.72.0 起改成圖上方的「⌫ 橡皮擦」：記在那一筆資料上，所有功能都一起拿掉；"
+          "按結果下面的「搬到共用的跳點」就搬過去"),
     P("phase_lim", "相位只畫 ±（度，0 = 全部）", 0.0,
       tip="正常態很遠的地方相位會亂跳（±180°），只看中間時填例如 30"),
     P("compare", "和 K2 的數值微分疊在一起比", True,
@@ -174,7 +168,6 @@ def lockin3(fig, items, p):
     by_v = p.get("lk_x") == XAXES[1]
     rows, lines, warn, bad_amp = [], [], [], []
     spikes = parse_spikes(p.get("lk_spikes"))
-    pick_pts = []
     data = []
     for it in items:
         ds = it.ds
@@ -182,14 +175,14 @@ def lockin3(fig, items, p):
         if ac is None:
             lines.append(f"run {it.run_id:>4}  沒有 lock-in 通道，略過")
             continue
-        I, Vac = _col(ds, ac)
+        I, Vac = _col(ds, ac, despike=False)
         amp, src = amp_of(it, p)
         if src == PL.LOCKIN_SRC_NONE:
             warn.append(it.run_id)
         Vdc = dc_at(ds, dc, I) if dc else None
         Iph, Ph = _col(ds, ph) if ph else (None, None)
         R_raw = Vac / amp
-        gone = sorted(i for i in spikes.get(it.run_id, ()) if 0 <= i < len(R_raw))
+        gone = sorted(i for i in (set(spikes.get(it.run_id, ())) | SP.removed(it.run_id, ac)) if 0 <= i < len(R_raw))
         R = R_raw.copy()
         R[gone] = np.nan                                # 移除的跳點：只在分析裡拿掉（原始資料不動）
         data.append(dict(it=it, I=I, R=R, R_raw=R_raw, gone=gone, Vdc=Vdc, Iph=Iph, Ph=Ph, amp=amp, src=src, dc=dc,
@@ -218,11 +211,9 @@ def lockin3(fig, items, p):
         if "ac" in ax:
             ax["ac"].plot(x, d["R"] / sR + off / sR, color=it.color, lw=1.1, label=it.label)
             yR = d["R_raw"] / sR + off / sR
-            pick_pts += [(float(x[i]), float(yR[i]), f"{it.run_id}:{i}", ax["ac"])
-                         for i in range(len(yR)) if np.isfinite(x[i]) and np.isfinite(yR[i])]
-            if d["gone"]:                                    # 移除的跳點：紅 ×（再點一下放回）
-                ax["ac"].plot(x[d["gone"]], yR[d["gone"]], "x", color="#dc2626", ms=6, mew=1.3, ls="none",
-                              gid="nohover", zorder=18)
+            add_erasable(ax["ac"], it.run_id, d["ac"], x, yR, np.arange(len(yR)))     # 「⌫ 橡皮擦」點得到每一點
+            if d["gone"]:                                    # 移除的跳點：紅 ×（橡皮擦再點一下放回）
+                ax["ac"].plot(x[d["gone"]], yR[d["gone"]], **SPIKE_X)
             if cmp_on and d["Vdc"] is not None:            # ① K2 的數值微分（虛線）
                 gI, gR = numeric_dvdi(d["I"], d["Vdc"], p.get("cmp_win", 11))
                 if len(gI):
@@ -245,6 +236,12 @@ def lockin3(fig, items, p):
         if "dc" in ax and d["Vdc"] is not None:
             sV, _uV = si_scale(np.concatenate([q["Vdc"] for q in data if q["Vdc"] is not None]), "V")
             ax["dc"].plot(x, d["Vdc"] / sV, color=it.color, lw=1.1, label=it.label)
+            Id_, Vd_ = _col(it.ds, d["dc"], despike=False)
+            if len(Id_) == len(d["I"]) and np.allclose(Id_, d["I"], equal_nan=True):   # 直流和 lock-in 同一列：直流也能擦
+                add_erasable(ax["dc"], it.run_id, d["dc"], x, Vd_ / sV, np.arange(len(Vd_)))
+                g_ = sorted(i for i in SP.removed(it.run_id, d["dc"]) if 0 <= i < len(Vd_))
+                if g_:
+                    ax["dc"].plot(x[g_], Vd_[g_] / sV, **SPIKE_X)
         if "ph" in ax and d["Ph"] is not None:
             xp = (dc_at(it.ds, d["dc"], d["Iph"]) if by_v else d["Iph"]) / sx
             ax["ph"].plot(xp, d["Ph"], color=it.color, lw=0.9, label=it.label)
@@ -313,21 +310,17 @@ def lockin3(fig, items, p):
     if mar is not None and mar["rows"]:
         export["mar_dips"] = (["run_id", "T_K", "Δ(T) (meV)", "谷的 V (mV)", "n ≈ 2Δ/eV"], mar["rows"])
     rid0 = data[0]["it"].run_id
-    auto_n = {d["it"].run_id: [i for i in find_spikes(d["R_raw"]) if i not in d["gone"]] for d in data}
     actions = [(f"✎ 改 run {rid0} 的 I_ac（現在 {data[0]['amp']:.3g} A）…",
                 lambda app, r_=rid0, a_=data[0]["amp"]: edit_iac(app, r_, a_))]
-    n_auto = sum(len(v) for v in auto_n.values())
-    if n_auto:
-        actions.append((f"⌫ 自動標出跳點（{n_auto} 個）", lambda app, an=auto_n: _add_spikes(app, an)))
-    n_gone = sum(len(d["gone"]) for d in data)
-    if n_gone:
-        actions.append((f"↺ 放回移除的 {n_gone} 個跳點", lambda app: app.set_params({"lk_spikes": ""},
-                                                                              "放回全部跳點（Ctrl+Z 復原）")))
+    actions.append(("⌫ 自動找跳點（選的每一筆）…", lambda app: app.open_spike_finder()))
+    ac0 = {d["it"].run_id: d["ac"] for d in data}
+    legacy = {r: sorted(v) for r, v in spikes.items() if v and r in ac0}
+    if legacy:
+        actions.append((f"⇢ 把這裡記的 {sum(map(len, legacy.values()))} 個跳點搬到共用的（所有功能都拿掉）",
+                        lambda app, lg=legacy, a_=ac0: _migrate(app, lg, a_)))
     if "ac" in ax:
-        hint = (hint + "；" if hint else "") + "在 dV/dI 上點一下跳點就拿掉（紅 ×），再點一下放回；拖曳框選一段一次拿掉（只改分析，原始資料不動）"
-    return Result(text="\n".join(head + lines), hint=hint, cards=cards, export=export, actions=actions,
-                  pick=dict(ax=ax["ac"], axes=[ax["ac"]], key="lk_spikes", points=pick_pts, label="跳點", box=True)
-                  if "ac" in ax and pick_pts else None)
+        hint = (hint + "；" if hint else "") + "跳點：圖上方開「⌫ 橡皮擦」，點一下或框選就拿掉（紅 ×），再點一下放回（原始資料不動）"
+    return Result(text="\n".join(head + lines), hint=hint, cards=cards, export=export, actions=actions)
 
 
 def edit_iac(app, rid, amp):
@@ -347,11 +340,12 @@ def edit_iac(app, rid, amp):
     return True
 
 
-def _add_spikes(app, auto):
-    cur = [t.strip() for t in str(app.current_param("lk_spikes") or "").split(",") if t.strip()]
-    add = [f"{r}:{i}" for r, lst in auto.items() for i in lst if f"{r}:{i}" not in cur]
-    app.set_params({"lk_spikes": ", ".join(cur + add)}, f"自動標出 {len(add)} 個跳點（點紅 × 放回；Ctrl+Z 復原）")
-    return len(add)
+def _migrate(app, legacy, ac_of):
+    """v2.71.0 記在參數 lk_spikes 的跳點 → 共用的（core/spikes.py，記在那一筆資料上），參數清空。"""
+    groups = {(int(r), ac_of.get(int(r)) or ""): sorted(v) for r, v in legacy.items() if ac_of.get(int(r))}
+    app.toggle_spikes(groups, on=True, msg_prefix="搬到共用的跳點：")
+    app.set_params({"lk_spikes": ""}, "（v2.71 的）跳點參數清空")
+    return sum(len(v) for v in groups.values())
 
 
 def _sorted(x, y):
