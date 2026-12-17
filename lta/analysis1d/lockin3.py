@@ -9,31 +9,22 @@ Iac=… / lockin_1e-9 → 資料庫檔名的 lockin_1e-9 → 1 nA（並提醒）
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 
 import numpy as np
 
 from ..core import pipeline as PL
 from ..core.measurement import is_lockin_name, si_scale
-from ..core.registry import LOCKIN_AMP, P, Result, analysis
+from ..core.registry import LOCKIN_AMP, P, Result, analysis, item_value
+from .derivative import MAR_PARAMS, _mar_setup, _mar_marks
+from ._common import contrast_color
 
 NAME = "lock-in 三張（V–I、dV/dI、相位）"
 PANELS = ["三張都畫", "V–I + dV/dI", "dV/dI + 相位", "只畫 dV/dI"]
 XAXES = ["I（施加的電流）", "V（直流電壓：dV/dI 對 V）"]
-_PHASE_RE = re.compile(r"(_p|_phase|_theta|θ|_deg)$", re.I)
 
 
-def channels(names, units):
-    """(直流電壓, lock-in 振幅, 相位) 的量測值名稱；沒有的是 None。"""
-    names = list(names or [])
-    units = units or {}
-
-    def unit(n):
-        return str(units.get(n, "") or "").strip().lower()
-    phase = [n for n in names if is_lockin_name(n) and (unit(n) in ("deg", "degree", "degrees", "°", "rad")
-                                                        or _PHASE_RE.search(n))]
-    amp = [n for n in names if is_lockin_name(n) and n not in phase and unit(n) == "v"]
-    dc = [n for n in names if not is_lockin_name(n) and unit(n) == "v"]
-    return (dc[0] if dc else None), (amp[0] if amp else None), (phase[0] if phase else None)
+channels = PL.lockin_channels          # (直流電壓, lock-in 振幅, 相位)：放在 core/pipeline（清單的「〰?」也用）
 
 
 def _requires(info):
@@ -47,9 +38,100 @@ def _col(ds, name):
     return np.asarray(tbl[x], float), np.asarray(tbl[name], float)
 
 
-def amp_of(it):
-    """這一筆的交流激發振幅和來源。"""
+def _pos(v):
+    try:
+        v = float(str(v).strip())
+        return v if v > 0 and np.isfinite(v) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def amp_of(it, p=None):
+    """這一筆的交流激發振幅和來源：這個功能的逐筆表填的 → 這裡填的「全部改成」→「〰 每筆的激發振幅」→ 自動
+    （儀器設定 appl_current_AC → 名稱 → 檔名）。只改分析用的數字，原始資料、檔名都不動。"""
+    p = p or {}
+    v = _pos(item_value(p, "iac_run", it, ""))
+    if v:
+        return v, "這一筆在表格改的"
+    v = _pos(p.get("iac_all"))
+    if v:
+        return v, "這裡填的（全部）"
     return PL.lockin_amp({}, getattr(it.info, "exp_name", ""), LOCKIN_AMP.get(it.run_id), PL.auto_ac(it.info))
+
+
+def parse_spikes(text):
+    """「81:120, 81:121, 82:7」→ {81: {120, 121}, 82: {7}}（移除的跳點：run:第幾個點）。"""
+    out = {}
+    for t in str(text or "").replace("，", ",").split(","):
+        t = t.strip()
+        if ":" not in t:
+            continue
+        a, b = t.split(":", 1)
+        try:
+            out.setdefault(int(a), set()).add(int(b))
+        except ValueError:
+            continue
+    return out
+
+
+def find_spikes(y, k=6.0, w=7):
+    """自動找跳點：和附近 w 點的中位數差超過 k × 雜訊（MAD）的點的索引。"""
+    from scipy.ndimage import median_filter
+    y = np.asarray(y, float)
+    ok = np.isfinite(y)
+    if ok.sum() < w + 2:
+        return []
+    yy = np.where(ok, y, np.nanmedian(y))
+    med = median_filter(yy, size=w, mode="nearest")
+    r = yy - med
+    mad = 1.4826 * np.median(np.abs(r[ok] - np.median(r[ok])))
+    mad = max(mad, 1e-3 * float(np.nanmedian(np.abs(yy))))     # 很乾淨的資料：至少要跳 k‰ 才算
+    if mad <= 0:
+        return []
+    return [int(i) for i in np.flatnonzero(ok & (np.abs(r) > k * mad))]
+
+
+def numeric_dvdi(I, V, window=11):
+    """直流 V–I 的數值微分 dV/dI（內插到等間距、Savitzky–Golay 一次微分；去程回程合在一起照電流排）：回傳 (I, dV/dI)。"""
+    from scipy.signal import savgol_filter
+    from ..core.common import clean_sort
+    I, V = np.asarray(I, float), np.asarray(V, float)
+    ok = np.isfinite(I) & np.isfinite(V)
+    if ok.sum() < 7:
+        return np.array([]), np.array([])
+    xs, ys = clean_sort(I[ok], V[ok], True)
+    if len(xs) < 7 or xs[-1] <= xs[0]:
+        return np.array([]), np.array([])
+    g = np.linspace(xs[0], xs[-1], len(xs))
+    vg = np.interp(g, xs, ys)
+    w = max(5, int(window or 11))
+    w += 1 - w % 2
+    w = min(w, len(g) - (1 - len(g) % 2))
+    return g, savgol_filter(vg, w, 2, deriv=1, delta=g[1] - g[0])
+
+
+def bad_phase(ph, tol):
+    """相位偏離中位數超過 tol 度的點（True = 那裡的 dV/dI 不可信）；tol ≤ 0 → 全部 False。"""
+    ph = np.asarray(ph, float)
+    if tol is None or tol <= 0 or not np.isfinite(ph).any():
+        return np.zeros(len(ph), bool)
+    dev = np.abs((ph - np.nanmedian(ph) + 180.0) % 360.0 - 180.0)    # 跨過 ±180° 也算對
+    return ~(dev <= tol)
+
+
+def _spans(x, mask):
+    """mask 連續為 True 的 x 區段 [(lo, hi)]（照 x 排序後）。"""
+    o = np.argsort(x)
+    xs, ms = np.asarray(x)[o], np.asarray(mask)[o]
+    out, start = [], None
+    for k, m in enumerate(ms):
+        if m and start is None:
+            start = k
+        if (not m or k == len(ms) - 1) and start is not None:
+            end = k if m else k - 1
+            out.append((xs[start], xs[end]))
+            start = None
+    return out
 
 
 def dc_at(ds, dc, I):
@@ -67,15 +149,32 @@ def dc_at(ds, dc, I):
     P("lk_x", "橫軸", XAXES[0], XAXES,
       tip="V = 每一點的 dV/dI 對到同一點量到的直流電壓（K2）：看 MAR、能隙用；超導段會擠在 V = 0"),
     P("lk_offset", "dV/dI 疊圖平移（Ω/條，0 = 不平移）", 0.0, tip="好幾筆時 dV/dI 每一條往上移多少（Ω）"),
+    P("iac_all", "I_ac 全部改成（A，空白 = 自動）", "",
+      tip="dV/dI = lock-in 讀數 ÷ I_ac。檔名寫錯時在這裡改（只改分析用的數字，原始資料和檔名都不動）；"
+          "只改某一筆：逐筆設定表的「I_ac（這一筆）」"),
+    P("iac_run", "I_ac（這一筆，A）", "", per_item=True, tip="只改這一筆的交流激發；空白 = 照上面的順序自動找"),
+    P("show_formula", "圖上寫 dV/dI 怎麼算（÷ 多少 I_ac）", True, tip="dV/dI 那張的左上角寫「dV/dI = V_lock-in ÷ I_ac（… A）」"),
+    P("lk_spikes", "移除的跳點（在 dV/dI 上點一下或框選；run:第幾點）", "",
+      tip="像橡皮擦：在 dV/dI 那張點一下跳點就拿掉（紅 ×），再點一下放回；拖曳框選一段一次拿掉。只影響分析和圖，原始資料不動"),
     P("phase_lim", "相位只畫 ±（度，0 = 全部）", 0.0,
       tip="正常態很遠的地方相位會亂跳（±180°），只看中間時填例如 30"),
+    P("compare", "和 K2 的數值微分疊在一起比", True,
+      tip="dV/dI 那張多一條虛線：直流 V–I（K2）的數值微分。兩條應該重疊；整條差一個倍數 = I_ac 抓錯（文字結果寫比例和建議的 I_ac）"),
+    P("cmp_win", "數值微分平滑（點）", 11, active=lambda p: bool(p.get("compare")), needs="勾「和 K2 的數值微分」",
+      tip="Savitzky–Golay 的點數，越大越平滑"),
+    P("phase_tol", "相位偏離超過（度）就標灰色，0 = 不標", 20.0,
+      tip="相位偏離中位數太多的那幾段，在 dV/dI 上蓋灰色：那裡 lock-in 沒鎖好，dV/dI 不可信"),
+    *[replace(q, active=(lambda p: p.get("lk_x") == XAXES[1]), needs="「橫軸」選 V")
+      for q in MAR_PARAMS if q.key != "xnorm"],
 ], help="lock-in 量測一次看三張：直流 V–I、dV/dI = lock-in 讀數 ÷ 交流激發（自動找 appl_current_AC、名稱或檔名的 lockin_1e-9）、"
         "相位；橫軸可以換成直流電壓（dV/dI 對 V）。")
 def lockin3(fig, items, p):
     show = {PANELS[0]: ("dc", "ac", "ph"), PANELS[1]: ("dc", "ac"), PANELS[2]: ("ac", "ph"),
             PANELS[3]: ("ac",)}.get(p.get("panels"), ("dc", "ac", "ph"))
     by_v = p.get("lk_x") == XAXES[1]
-    rows, lines, warn = [], [], []
+    rows, lines, warn, bad_amp = [], [], [], []
+    spikes = parse_spikes(p.get("lk_spikes"))
+    pick_pts = []
     data = []
     for it in items:
         ds = it.ds
@@ -84,12 +183,17 @@ def lockin3(fig, items, p):
             lines.append(f"run {it.run_id:>4}  沒有 lock-in 通道，略過")
             continue
         I, Vac = _col(ds, ac)
-        amp, src = amp_of(it)
+        amp, src = amp_of(it, p)
         if src == PL.LOCKIN_SRC_NONE:
             warn.append(it.run_id)
         Vdc = dc_at(ds, dc, I) if dc else None
         Iph, Ph = _col(ds, ph) if ph else (None, None)
-        data.append(dict(it=it, I=I, R=Vac / amp, Vdc=Vdc, Iph=Iph, Ph=Ph, amp=amp, src=src, dc=dc, ph=ph))
+        R_raw = Vac / amp
+        gone = sorted(i for i in spikes.get(it.run_id, ()) if 0 <= i < len(R_raw))
+        R = R_raw.copy()
+        R[gone] = np.nan                                # 移除的跳點：只在分析裡拿掉（原始資料不動）
+        data.append(dict(it=it, I=I, R=R, R_raw=R_raw, gone=gone, Vdc=Vdc, Iph=Iph, Ph=Ph, amp=amp, src=src, dc=dc,
+                         ph=ph, ac=ac))
     if not data:
         raise ValueError("選的資料沒有 lock-in 通道（名稱有 Lockin 的量測值）")
     if by_v and any(d["Vdc"] is None for d in data):
@@ -102,12 +206,42 @@ def lockin3(fig, items, p):
     sx, ux = si_scale(xs_all[np.isfinite(xs_all)], "V" if by_v else "A")
     sR, uR = si_scale(np.concatenate([d["R"] for d in data]), "Ω")
     off_step = float(p.get("lk_offset") or 0.0)
+    cmp_on = bool(p.get("compare", True)) and any(d["Vdc"] is not None for d in data)
+    tol = float(p.get("phase_tol") or 0.0)
+    mar, guide, mar_lines = None, {}, []
+    if by_v and "ac" in show and any(k_ in p for k_ in ("delta", "mar_show", "dips")):
+        mar = _mar_setup([d["it"] for d in data], [(d["Vdc"], d["R"]) for d in data], dict(p, xnorm=""))
     for k, d in enumerate(data):
         it = d["it"]
         x = (d["Vdc"] if by_v else d["I"]) / sx
         off = k * off_step
         if "ac" in ax:
             ax["ac"].plot(x, d["R"] / sR + off / sR, color=it.color, lw=1.1, label=it.label)
+            yR = d["R_raw"] / sR + off / sR
+            pick_pts += [(float(x[i]), float(yR[i]), f"{it.run_id}:{i}", ax["ac"])
+                         for i in range(len(yR)) if np.isfinite(x[i]) and np.isfinite(yR[i])]
+            if d["gone"]:                                    # 移除的跳點：紅 ×（再點一下放回）
+                ax["ac"].plot(x[d["gone"]], yR[d["gone"]], "x", color="#dc2626", ms=6, mew=1.3, ls="none",
+                              gid="nohover", zorder=18)
+            if cmp_on and d["Vdc"] is not None:            # ① K2 的數值微分（虛線）
+                gI, gR = numeric_dvdi(d["I"], d["Vdc"], p.get("cmp_win", 11))
+                if len(gI):
+                    gx = (np.interp(gI, *_sorted(d["I"], d["Vdc"])) if by_v else gI) / sx
+                    ax["ac"].plot(gx, gR / sR + off / sR, ls="--", lw=0.9, color=contrast_color(it.color) if len(data) == 1
+                                  else it.color, alpha=0.9, gid="nohover",
+                                  label=f"{it.label}：K2 數值微分" if len(data) > 1 else "K2 數值微分（虛線）")
+                    far = np.abs(gI) > 0.7 * np.nanmax(np.abs(gI))
+                    lk = np.interp(gI[far], *_sorted(d["I"], d["R"]))
+                    ratio = np.nanmedian(lk / gR[far]) if far.any() else np.nan
+                    d["ratio"] = ratio
+            if tol > 0 and d["Ph"] is not None:              # ② 相位亂跳的地方蓋灰色
+                bad = bad_phase(d["Ph"], tol)
+                xb = (dc_at(it.ds, d["dc"], d["Iph"]) if by_v else d["Iph"]) / sx
+                for lo, hi in _spans(xb, bad):
+                    ax["ac"].axvspan(lo, hi, color="0.5", alpha=0.18, lw=0, gid="nohover", zorder=0)
+                d["n_bad"] = int(bad.sum())
+            if mar is not None:                              # ③ MAR（橫軸是直流 V）
+                _mar_marks(ax["ac"], it, d["Vdc"], d["R"] / sR + off / sR, sx, mar, guide, mar_lines, mar["rows"])
         if "dc" in ax and d["Vdc"] is not None:
             sV, _uV = si_scale(np.concatenate([q["Vdc"] for q in data if q["Vdc"] is not None]), "V")
             ax["dc"].plot(x, d["Vdc"] / sV, color=it.color, lw=1.1, label=it.label)
@@ -120,8 +254,27 @@ def lockin3(fig, items, p):
         lines.append(f"run {it.run_id:>4}  {it.label:<14} I_ac = {d['amp']:.3g} A（{d['src']}）"
                      f"　dV/dI：零偏壓附近 {np.nanmedian(R[near]) if near.any() else np.nan:.4g} Ω、"
                      f"兩側 {np.nanmedian(R[far]) if far.any() else np.nan:.4g} Ω")
+        lines.append(f"            dV/dI = {d['ac']} ÷ I_ac = V_lock-in ÷ {d['amp']:.4g} A"
+                     + (f"；移除了 {len(d['gone'])} 個跳點" if d["gone"] else ""))
+        rt = d.get("ratio")
+        if rt is not None and np.isfinite(rt):
+            ok_r = 0.9 <= rt <= 1.1
+            lines.append(f"            lock-in ÷ K2 數值微分（兩側）= {rt:.3g}"
+                         + ("（一致，I_ac 抓得對）" if ok_r else f"（不一致：I_ac 可能是 {d['amp'] * rt:.3g} A，"
+                                                         "在「〰 每筆的激發振幅」填）"))
+            if not ok_r:
+                bad_amp.append((it.run_id, d["amp"] * rt))
+        if d.get("n_bad"):
+            lines.append(f"            相位偏離中位數超過 {tol:g}° 的點：{d['n_bad']} 個（灰色那幾段的 dV/dI 不可信）")
         rows += [[it.run_id, it.T, a, b, c] for a, b, c in
                  zip(d["I"], d["Vdc"] if d["Vdc"] is not None else np.full(len(R), np.nan), R)]
+    if mar is not None:
+        if mar["show"]:
+            for (_n, _sg), pts in guide.items():
+                if len(pts) >= 2:
+                    xs_, ys_ = zip(*pts)
+                    ax["ac"].plot(xs_, ys_, ":", color="0.35", lw=0.9, gid="nohover", zorder=15)
+        lines += [""] + mar["head"] + mar_lines
     xl = (f"V ({ux})（直流）" if by_v else f"I ({ux})")
     if "dc" in ax:
         sV, uV = si_scale(np.concatenate([q["Vdc"] for q in data if q["Vdc"] is not None]), "V")
@@ -137,10 +290,73 @@ def lockin3(fig, items, p):
     if len(data) > 1:
         axes[0].legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
     hint = ""
+    if bad_amp:
+        hint = (f"run {bad_amp[0][0]} 的 lock-in 和 K2 數值微分差了一個倍數：I_ac 可能是 {bad_amp[0][1]:.3g} A"
+                "（「〰 每筆的激發振幅」填，或檔名寫 lockin_…）")
     if warn:
         hint = (f"run {', '.join(map(str, warn[:4]))} 找不到交流激發（先用 1 nA）：資料庫檔名或實驗名稱加 lockin_1e-9，"
                 "或「〰 每筆的激發振幅」填")
-    head = ["dV/dI = lock-in 讀數 ÷ 交流激發 I_ac；I_ac 自動找：量測時的儀器設定（appl_current_AC）→ 名稱 / 檔名的 lockin_1e-9", ""]
+    head = ["怎麼算：dV/dI = lock-in 量到的電壓振幅 ÷ 交流激發電流 I_ac（單位 V ÷ A = Ω）。",
+            "I_ac 依序找：這一筆在表格改的 → 參數「I_ac 全部改成」→「〰 每筆的激發振幅」→ 量測時的儀器設定（appl_current_AC）"
+            "→ 實驗名稱的 Iac= / lockin_ → 資料庫檔名的 lockin_ → 1 nA。改這裡只影響分析，原始資料、檔名都不動。", ""]
+    if "ac" in ax and p.get("show_formula", True):
+        d0_ = data[0]
+        ax["ac"].text(0.01, 0.98, f"dV/dI = V_lock-in ÷ I_ac（{d0_['amp']:.3g} A）" + ("…" if len(data) > 1 else ""),
+                      transform=ax["ac"].transAxes, ha="left", va="top", fontsize=8, color="0.35", gid="nohover")
     cards = [("I_ac", f"{data[0]['amp']:.3g} A")]
-    return Result(text="\n".join(head + lines), hint=hint, cards=cards,
-                  export={"lockin": (["run_id", "T_K", "I (A)", "V_DC (V)", "dV/dI (Ω)"], rows)})
+    rt0 = data[0].get("ratio")
+    if rt0 is not None and np.isfinite(rt0):
+        cards.append(("lock-in ÷ 數值微分", f"{rt0:.3g}"))
+    if mar is not None and mar["d0"] > 0:
+        cards.append(("Δ(0)", f"{mar['d0'] * 1e3:.4g} meV" + ("（自動）" if mar["auto"] else "")))
+    export = {"lockin": (["run_id", "T_K", "I (A)", "V_DC (V)", "dV/dI (Ω)"], rows)}
+    if mar is not None and mar["rows"]:
+        export["mar_dips"] = (["run_id", "T_K", "Δ(T) (meV)", "谷的 V (mV)", "n ≈ 2Δ/eV"], mar["rows"])
+    rid0 = data[0]["it"].run_id
+    auto_n = {d["it"].run_id: [i for i in find_spikes(d["R_raw"]) if i not in d["gone"]] for d in data}
+    actions = [(f"✎ 改 run {rid0} 的 I_ac（現在 {data[0]['amp']:.3g} A）…",
+                lambda app, r_=rid0, a_=data[0]["amp"]: edit_iac(app, r_, a_))]
+    n_auto = sum(len(v) for v in auto_n.values())
+    if n_auto:
+        actions.append((f"⌫ 自動標出跳點（{n_auto} 個）", lambda app, an=auto_n: _add_spikes(app, an)))
+    n_gone = sum(len(d["gone"]) for d in data)
+    if n_gone:
+        actions.append((f"↺ 放回移除的 {n_gone} 個跳點", lambda app: app.set_params({"lk_spikes": ""},
+                                                                              "放回全部跳點（Ctrl+Z 復原）")))
+    if "ac" in ax:
+        hint = (hint + "；" if hint else "") + "在 dV/dI 上點一下跳點就拿掉（紅 ×），再點一下放回；拖曳框選一段一次拿掉（只改分析，原始資料不動）"
+    return Result(text="\n".join(head + lines), hint=hint, cards=cards, export=export, actions=actions,
+                  pick=dict(ax=ax["ac"], axes=[ax["ac"]], key="lk_spikes", points=pick_pts, label="跳點", box=True)
+                  if "ac" in ax and pick_pts else None)
+
+
+def edit_iac(app, rid, amp):
+    """✎ 改這一筆的 I_ac（逐筆設定，只改分析用的數字）。"""
+    from tkinter import simpledialog
+    v = simpledialog.askstring("改 I_ac", f"run {rid} 的交流激發 I_ac（A，例如 1e-9；空白 = 自動）\n現在：{amp:.4g} A\n"
+                               "只改分析用的數字，原始資料和檔名都不動。", initialvalue=f"{amp:g}", parent=app.root)
+    if v is None:
+        return False
+    v = v.strip()
+    if v and _pos(v) is None:
+        app.status(f"I_ac 要是正的數字（例如 1e-9），收到「{v}」", "warn")
+        return False
+    app.set_item_value("iac_run", rid, v)
+    app._schedule_plot(60)
+    app.status(f"run {rid} 的 I_ac " + (f"改成 {v} A" if v else "回到自動") + "（Ctrl+Z 復原）", "ok")
+    return True
+
+
+def _add_spikes(app, auto):
+    cur = [t.strip() for t in str(app.current_param("lk_spikes") or "").split(",") if t.strip()]
+    add = [f"{r}:{i}" for r, lst in auto.items() for i in lst if f"{r}:{i}" not in cur]
+    app.set_params({"lk_spikes": ", ".join(cur + add)}, f"自動標出 {len(add)} 個跳點（點紅 × 放回；Ctrl+Z 復原）")
+    return len(add)
+
+
+def _sorted(x, y):
+    """照 x 排好、去掉 NaN 的 (x, y)（給 np.interp）。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    o = np.argsort(x[ok])
+    return x[ok][o], y[ok][o]

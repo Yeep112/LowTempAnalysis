@@ -181,6 +181,91 @@ def derivative_label(c, inverse=False, log=False, unit_text=None, order=1):
 # ---------------------------------------------------------------------------
 # 排版
 # ---------------------------------------------------------------------------
+TWIN_MULTI = ["每筆一張小圖", "全部疊在同一張"]
+
+
+def _twin_params():
+    from ..core.registry import P
+    return [
+        P("tw_multi", "好幾筆時", TWIN_MULTI[0], TWIN_MULTI,
+          tip="每筆一張小圖（左右軸各自，溫度多時不會擠在一起）或全部疊在同一張"),
+        P("tw_zero", "左右兩個 Y 軸的 0 對齊", True, tip="左邊（微分）和右邊（曲線）的 0 放在同一條水平線，比較好對照"),
+        P("tw_robust", "微分的 Y 範圍不被跳點撐大", True,
+          tip="左邊（微分）的 Y 範圍照 0.5 %–99.5 % 的資料定（零星的跳點超出去），曲線才不會被壓扁"),
+    ]
+
+
+TWIN_PARAMS = _twin_params()
+
+
+def twin_axes(fig, n, per_run=True):
+    """疊圖（左右兩個 Y 軸）的座標軸：回傳 (每筆對應的 (左軸, 右軸) 或 None, 用到的那幾組)。
+    好幾筆而且 per_run → 每筆一張小圖（3 筆以內一欄、再多兩欄，最多 12 張）；不然全部疊在同一組。"""
+    if n <= 1 or not per_run:
+        a = fig.add_subplot(111)
+        pair = (a, a.twinx())
+        return [pair] * n, [pair]
+    n_show = min(n, 12)
+    nc = 1 if n_show <= 3 else 2
+    nr = int(np.ceil(n_show / nc))
+    axes = fig.subplots(nr, nc, squeeze=False, sharex=True)
+    flat = list(axes.ravel())
+    for ax in flat[n_show:]:
+        ax.axis("off")
+    pairs = [(ax, ax.twinx()) for ax in flat[:n_show]]
+    return pairs + [None] * (n - n_show), pairs
+
+
+def robust_ylim(ax, lines=None, lo_q=0.5, hi_q=99.5, pad=0.08):
+    """Y 範圍照資料的 lo_q–hi_q 百分位（零星的跳點不會把範圍撐大）。回傳有沒有改。"""
+    ys = []
+    for ln in (lines if lines is not None else ax.get_lines()):
+        if getattr(ln, "get_gid", lambda: None)() == "nohover":
+            continue
+        y = np.asarray(ln.get_ydata(), float)
+        ys.append(y[np.isfinite(y)])
+    ys = np.concatenate(ys) if ys else np.array([])
+    if len(ys) < 20:
+        return False
+    lo, hi = np.percentile(ys, [lo_q, hi_q])
+    if not np.isfinite(lo) or not np.isfinite(hi) or hi <= lo:
+        return False
+    span = hi - lo
+    if np.nanmax(ys) - np.nanmin(ys) < 1.3 * span:   # 沒有明顯的跳點：照原本的
+        return False
+    ax.set_ylim(lo - pad * span, hi + pad * span)
+    return True
+
+
+def style_twin(axl, axr, cl, cr):
+    """左右兩個 Y 軸的字和刻度用各自那條線的顏色（一眼看出哪條線看哪一邊）。"""
+    for ax, c, side in ((axl, cl, "left"), (axr, cr, "right")):
+        try:
+            ax.yaxis.label.set_color(c)
+            ax.tick_params(axis="y", colors=c)
+            ax.spines[side].set_color(c)
+        except Exception:
+            pass
+
+
+def align_zero(axl, axr):
+    """左右兩個 Y 軸的 0 放在同一條水平線（兩邊的資料都還看得到）。"""
+    lims = []
+    for ax in (axl, axr):
+        lo, hi = ax.get_ylim()
+        lo, hi = min(lo, 0.0), max(hi, 0.0)
+        if hi <= lo:
+            return False
+        lims.append((lo, hi))
+    fr = [-lo / (hi - lo) for lo, hi in lims]
+    f = float(np.clip(max(fr), 0.05, 0.95))
+    for ax, (lo, hi) in zip((axl, axr), lims):
+        lo2 = min(lo, -f / (1 - f) * hi)
+        hi2 = max(hi, -(1 - f) / f * lo)
+        ax.set_ylim(lo2, hi2)
+    return True
+
+
 def make_axes(fig, n, layout, sharex=True):
     """疊圖 → 同一個 ax 重複 n 次；分開 → 子圖格子。回傳 (每筆對應的 ax, 用到的 ax)"""
     if layout == LAYOUTS[0] or n == 1:

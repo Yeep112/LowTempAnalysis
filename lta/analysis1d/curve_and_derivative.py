@@ -2,8 +2,10 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis
-from ._common import PREFIXES, SWEEP_MODES, curves_of, axis_scale, split_sweep, plot_sweep, add_sweep_key, contrast_color
+from ._common import (PREFIXES, SWEEP_MODES, TWIN_MULTI, curves_of, axis_scale, split_sweep, plot_sweep, add_sweep_key,
+                      contrast_color, twin_axes, align_zero, TWIN_PARAMS, robust_ylim, style_twin)
 from .derivative import DERIV_PARAMS, derivatives, derivative_legs, transform
+from ._common import METHODS
 
 
 NAME = "曲線 + 微分 上下對照"
@@ -22,7 +24,7 @@ def curve_and_derivative(fig, items, p):
     return _cd(fig, items, p, twin=False)
 
 
-@analysis("1D", NAME_OV, group="看資料", icon="⇅", order=31, params=PARAMS, store=NAME,
+@analysis("1D", NAME_OV, group="看資料", icon="⇅", order=31, params=PARAMS + TWIN_PARAMS, store=NAME,
           help="微分（實線，左邊的 Y 軸）和原始曲線（虛線，右邊的 Y 軸）疊在同一張，轉變的位置直接對得到。和「上下對照」共用參數。")
 def curve_and_derivative_ov(fig, items, p):
     return _cd(fig, items, p, twin=True)
@@ -34,15 +36,21 @@ def _cd(fig, items, p, twin):
     sy, yl = axis_scale([c.y for c in curves])
     ders, dl, sd = derivatives(curves, p)
     legs = derivative_legs(curves, p)
+    per_run = twin and p.get("tw_multi", TWIN_MULTI[0]) == TWIN_MULTI[0] and len(items) > 1
     if twin:                                          # 疊在同一張：ax2（微分）在左軸、ax1（曲線）是右軸
-        ax2 = fig.add_subplot(111)
-        ax1 = ax2.twinx()
+        pairs, used = twin_axes(fig, len(items), per_run)
     else:
         ax1, ax2 = fig.subplots(2, 1, sharex=True)
+        pairs, used = [(ax2, ax1)] * len(items), [(ax2, ax1)]
     lines = []
-    single = len(items) == 1
+    single = len(items) == 1 or per_run
     for k, (it, c, (x, d), (fx, fd, bx, bd)) in enumerate(zip(items, curves, ders, legs)):
-        ckw = dict(ls="--", lw=1.0, alpha=0.85) if twin else dict(lw=1.2)
+        if pairs[k] is None:
+            continue
+        ax2, ax1 = pairs[k]
+        if per_run:
+            k = 0                                     # 每筆自己一張：不用平移
+        ckw = dict(lw=1.8, zorder=5) if twin else dict(lw=1.2)        # 疊圖：曲線實線、粗一點、畫在微分上面
         lab = f"{it.label}（曲線，右軸）" if twin else it.label
         ln = plot_sweep(ax1, *split_sweep(c.x.values / sx, c.y.values / sy + k * p["offset_c"],
                                           p.get("sweep", SWEEP_MODES[0])),
@@ -52,16 +60,41 @@ def _cd(fig, items, p, twin):
         if len(x):
             od = k * p["offset_d"]
             plot_sweep(ax2, fx / sx, transform(fd, sd) + od, bx / sx, transform(bd, sd) + od,
-                       it.color, it.label, lw=1.1)
+                       it.color, f"{it.label}（微分，左軸）" if twin else it.label,
+                       **(dict(lw=0.9, alpha=0.75) if twin else dict(lw=1.1)))
             lines.append(f"run {it.run_id:>4}  {it.label:<14} 微分最大值 {np.nanmax(d):.5g}（SI）")
-    ax1.set_ylabel(yl + ("（虛線）" if twin else ""))
+    if twin:
+        for ax2, ax1 in used:
+            ax1.set_ylabel(yl + "（粗線）")
+            ax2.set_ylabel(dl)
+            ax1.set_zorder(ax2.get_zorder() + 1)          # 曲線那一層在上面、背景透明
+            ax1.patch.set_visible(False)
+            if p.get("tw_robust", True):
+                robust_ylim(ax2)
+            if p.get("tw_zero", True):
+                align_zero(ax2, ax1)
+            l2, l1 = ax2.get_lines(), ax1.get_lines()
+            if l2 and l1 and (per_run or single):
+                style_twin(ax2, ax1, l2[0].get_color(), l1[0].get_color())
+            if per_run:
+                ax2.set_title(ax2.get_lines()[0].get_label() if ax2.get_lines() else "", fontsize=9)
+        used[-1][0].set_xlabel(xl)
+        if not per_run:
+            ax2, ax1 = used[0]
+            h1, l1 = ax2.get_legend_handles_labels()
+            h2, l2 = ax1.get_legend_handles_labels()
+            ax2.legend(h1 + h2, l1 + l2, fontsize=8, loc="upper left", bbox_to_anchor=(1.12, 1), borderaxespad=0)
+        noisy = [it.run_id for it, (x_, d_) in zip(items, ders) if len(d_) > 20
+                 and np.nanstd(np.diff(d_)) > 1.5 * abs(np.nanmedian(d_))]
+        if noisy and p.get("method") != METHODS[1]:
+            lines.append(f"run {noisy[0]} 的微分雜訊比數值還大：「微分方法」選 Savitzky-Golay（或用 lock-in 量的 dV/dI）會清楚很多")
+        return Result(text="\n".join(lines), hint=("微分雜訊很大：「微分方法」改 Savitzky-Golay 會清楚很多；" if noisy and
+                                                   p.get("method") != METHODS[1] else "") + "細線 = 微分（左邊的 Y 軸）、粗線 = 原始曲線（右邊的 Y 軸，畫在上面）；"
+                                                   "軸的字和線同色；跳點不會把微分的範圍撐大（參數可以關）")
+    ax2, ax1 = used[0]
+    ax1.set_ylabel(yl)
     ax2.set_ylabel(dl)
     ax2.set_xlabel(xl)
-    if twin:
-        h1, l1 = ax2.get_legend_handles_labels()
-        h2, l2 = ax1.get_legend_handles_labels()
-        ax2.legend(h1 + h2, l1 + l2, fontsize=8, loc="upper left", bbox_to_anchor=(1.12, 1), borderaxespad=0)
-        return Result(text="\n".join(lines), hint="實線 = 微分（左邊的 Y 軸）、虛線 = 原始曲線（右邊的 Y 軸）")
     keyed = add_sweep_key(ax1)
     if len(items) > 1:
         ax1.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)

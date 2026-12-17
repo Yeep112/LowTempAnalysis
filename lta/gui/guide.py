@@ -250,7 +250,10 @@ def _entries(app):
             from ..core.flow import merge_of
             mg = merge_of(a.name)
             card = f" ›「{mg[0]}」卡片選「{mg[1]}」" if mg else ""
-            out.append((f"{a.icon} {title}", f"在：左欄 ③ 分析功能 ›「{a.group}」那一組{card}\n{cat}：{f.get('when') or a.help}",
+            from ..core.pipeline import DETAIL
+            where = (f"左欄 ③ 分析功能 ›「{a.group}」那一組{card}" if a.name not in DETAIL.values() else
+                     "圖上方「🧪 資料處理」的一步（「↗ 詳細」打開這個完整的功能）")
+            out.append((f"{a.icon} {title}", f"在：{where}\n{cat}：{f.get('when') or a.help}",
                         text, go, f"feature:{a.name}", go))
     for name, steps in H.FLOWS.items():
         fn = (lambda n=name: FlowGuide(app, n))
@@ -518,7 +521,8 @@ def action_map(app):
             "presets": lambda: app._preset_popup(app.preset_btn),
             "param_filter": lambda: (app._pf_entry.focus_set() if getattr(app, "_pf_shown", False) else
                                      app.status("這個功能的參數不多（9 個以上才有「⌕ 篩選參數」）", "info")),
-            "intro": lambda: app.show_intro_tour(0)}
+            "intro": lambda: app.show_intro_tour(0),
+            "step_bg": lambda: app.add_pipeline_step("bg"), "step_linearize": lambda: app.add_pipeline_step("linearize")}
 
 
 def _param_entries(app, out):
@@ -542,6 +546,88 @@ def _param_entries(app, out):
         shown = f" ＝ {val}" if val not in (None, "") else ""          # v2.67.0：現在的值（打數字、單位也找得到）
         out.append((f"　· {label}{shown}", f"參數，在 {names}的{loc}：{ent['tip']}" + (f"\n現在：{val}" if shown else ""),
                     f"{label} {ent['tip']} {sec} {val} 預設 {ent.get('default', '')}", fn, f"param:{label}", fn))
+    return out
+
+
+import re as _re
+SET_RE = _re.compile(r"^(?P<what>.*?)\s*(?:改成|改為|設成|設為|設定成|=|＝|→|->)\s*(?P<val>\S.*)$")
+TRUE_WORDS = ("開", "打開", "勾", "是", "true", "on", "yes", "✓", "1")
+FALSE_WORDS = ("關", "關掉", "不勾", "否", "false", "off", "no", "✗", "0")
+
+
+def parse_set(query):
+    """Ctrl+K「門檻 改成 0.3」→ ("門檻", "0.3")；「改成 0.3」（沒寫哪個）→ ("", "0.3")；不是 → None。"""
+    m = SET_RE.match(str(query or "").strip())
+    if not m:
+        return None
+    what, val = m.group("what").strip(), m.group("val").strip()
+    return (what, val) if val else None
+
+
+def coerce_value(prm, text):
+    """「改成 …」的字 → 這個參數可以用的值；不行 → ValueError（說為什麼）。"""
+    t = str(text).strip()
+    if prm.kind == "bool":
+        if t.lower() in TRUE_WORDS:
+            return True
+        if t.lower() in FALSE_WORDS:
+            return False
+        raise ValueError(f"「{prm.label}」是勾選的，打「開」或「關」")
+    if prm.choices:
+        hit = [c for c in prm.choices if str(c) == t] or [c for c in prm.choices if t and t.lower() in str(c).lower()]
+        if len(hit) != 1:
+            raise ValueError(f"「{prm.label}」只能選：" + "、".join(map(str, prm.choices))[:120])
+        return hit[0]
+    if prm.kind in ("int", "float"):
+        try:
+            v = float(t.replace("，", "").replace(",", ""))
+        except ValueError:
+            raise ValueError(f"「{prm.label}」要數字，收到「{t}」")
+        return int(v) if prm.kind == "int" and v == int(v) else v
+    return t
+
+
+def set_param_entries(app, items, what, val):
+    """「改成 …」：符合 what 的參數 → 一筆筆「✎ 參數 改成 值」（Enter 直接改、Ctrl+Z 復原；Shift+Enter 只帶過去）。
+    目前功能有的參數排前面；what 空白 = 目前功能的每個參數。"""
+    cur = app.current.get(app.category) if hasattr(app, "current") else None
+    params = [e for e in items if e[0].startswith("　·")]
+    if what:
+        params = _rank(app, params, what, lambda e: (e[0], "", e[2]))
+    else:                                               # 沒寫哪個參數：目前功能的參數
+        mine = {q.label for q in (cur.params if cur is not None else [])}
+        params = [e for e in params if str(e[4])[len("param:"):] in mine]
+    out = []
+    seen = set()
+    for e in params:
+        label = e[4][len("param:"):] if str(e[4]).startswith("param:") else ""
+        cands = [(a, q) for lst in app.analyses.values() for a in lst for q in a.params if q.label == label]
+        if not cands:
+            continue
+        a, q = next(((a_, q_) for a_, q_ in cands if cur is not None and a_.name == cur.name), cands[0])
+        if (a.name, q.key) in seen:
+            continue
+        seen.add((a.name, q.key))
+        try:
+            v = coerce_value(q, val)
+            err = ""
+        except ValueError as ex:
+            v, err = None, str(ex)
+        now = param_value(app, a.name, q.key)
+        here = cur is not None and a.name == cur.name
+        title = f"✎ {label} 改成 {val}" + ("" if here else f"（在「{a.title(getattr(app, 'probe', None))}」）")
+
+        def go(a_=a, q_=q, v_=v, err_=err, label_=label):
+            if err_:
+                app.status(err_, "warn")
+                return
+            if cur is None or cur.name != a_.name:
+                goto_feature(app, a_.name)
+            app.set_params({q_.key: v_}, f"「{label_}」改成 {v_}（Ctrl+Z 復原）")
+        desc = (err or f"Enter 直接改（現在 {now}；Ctrl+Z 復原）；Shift+Enter 只帶到那個參數") + "\n" + e[1]
+        out.append((title, desc, e[2], go, e[4], e[5] if len(e) > 5 else e[3]))
+        if len(out) >= 8:
+            break
     return out
 
 
@@ -660,6 +746,16 @@ class CommandPalette:
             rest.sort(key=lambda it: -(100 + rel[it[0]]) if it[0] in rel else 0)
             self.shown = (first + rest)[:60]
         else:
+            ps = parse_set(q)
+            sets = set_param_entries(self.app, self.items, ps[0], ps[1]) if ps else []
+            if sets:                                    # v2.68.0：「門檻 改成 0.3」→ 選了直接改值（Ctrl+Z 復原）
+                self.shown = sets
+                self.lb.delete(0, "end")
+                for it in self.shown:
+                    self.lb.insert("end", it[0])
+                self.lb.selection_set(0)
+                self.describe()
+                return
             self.shown = _rank(self.app, self.items, q, lambda e: (e[0], "", e[2]),
                                boost=lambda e: 1.0 if e[0].startswith("　·") else (2.0 if e[0] in rel else 1.6))
             if not self.shown:                          # 找不到：最接近的 3 個 + 功能地圖
@@ -841,6 +937,119 @@ def map_rows(app):
             rows.append((H.where_text(f"{code}: {detail}"), "按鈕 / 選單", title, n, last, desc,
                          "" if n or usage is None else "還沒用過"))
     return rows
+
+
+def _month():
+    import time as _t
+    return _t.strftime("%Y-%m")
+
+
+def monthly_advice(app):
+    """這個月的整理（v2.68.0）：{"misses": [找不到的字], "demote": [(store, key, 名稱, 功能)], "pin": [...], "enough": bool}。
+    只看用過的功能；已經 📌 / 收進進階的不再建議。參數一共改了 20 次以上才給參數建議（和功能清單 CSV 的「建議」一樣）。"""
+    from ..core.registry import by_section
+    usage = getattr(app, "usage", None)
+    ml = getattr(app, "misses", None)
+    out = {"misses": [m.get("q") for m in (ml.list() if ml is not None else [])], "demote": [], "pin": [], "enough": False}
+    if usage is None:
+        return out
+    p_counts = [usage.count(k) for k in usage.n if k.startswith("param:")]
+    out["enough"] = enough = sum(p_counts) >= 20
+    if not enough:
+        return out
+    hot = max(3, sorted(p_counts)[int(len(p_counts) * 0.75)] if p_counts else 3)
+    basic_n = getattr(type(app), "ADV_BASIC", 6)
+    gs = getattr(app, "gui_settings", None) or {}
+    seen = set()
+    for lst in app.analyses.values():
+        for a in lst:
+            if usage.count(f"feature:{a.name}") <= 0 or a.store_key in seen:
+                continue
+            seen.add(a.store_key)
+            params = list(a.global_params)
+            if len(params) <= basic_n + 2:                 # 參數少的功能沒有「進階設定」
+                continue
+            pins = set((gs.get("pinned_params") or {}).get(a.store_key) or [])
+            dems = set((gs.get("demoted_params") or {}).get(a.store_key) or [])
+            order = [q.key for q in by_section(params)]
+            for q in params:
+                if q.key in pins or q.key in dems or q.per_item:
+                    continue
+                n = usage.count(f"param:{q.label}")
+                basic = q.key in order[:basic_n]
+                if basic and n == 0:
+                    out["demote"].append((a.store_key, q.key, q.label, a.name))
+                elif not basic and n >= hot:
+                    out["pin"].append((a.store_key, q.key, q.label, a.name))
+    return out
+
+
+def monthly_due(app):
+    """這個月還沒提醒過、而且有東西可以整理。"""
+    gs = getattr(app, "gui_settings", None)
+    if not isinstance(gs, dict) or gs.get("monthly_seen") == _month():
+        return False
+    adv = monthly_advice(app)
+    return bool(adv["misses"] or adv["demote"] or adv["pin"])
+
+
+def mark_monthly(app):
+    gs = getattr(app, "gui_settings", None)
+    if isinstance(gs, dict) and gs.get("monthly_seen") != _month():
+        gs["monthly_seen"] = _month()
+        try:
+            from . import style as ST
+            ST.save_settings(gs)
+        except Exception:
+            pass
+
+
+def apply_advice(app, adv=None):
+    """一鍵套用這個月的參數建議：收進進階 / 📌 釘到常用（先記下原本的，可以「↶ 復原上次套用」）。回傳套用了幾個。"""
+    adv = adv or monthly_advice(app)
+    gs = app.gui_settings
+    pins = {k: list(v) for k, v in (gs.get("pinned_params") or {}).items()}
+    dems = {k: list(v) for k, v in (gs.get("demoted_params") or {}).items()}
+    app._advice_undo = ({k: list(v) for k, v in pins.items()}, {k: list(v) for k, v in dems.items()})
+    n = 0
+    for store, key, _l, _f in adv.get("demote", []):
+        if key not in dems.setdefault(store, []):
+            dems[store].append(key)
+            n += 1
+    for store, key, _l, _f in adv.get("pin", []):
+        if key not in pins.setdefault(store, []):
+            pins[store].append(key)
+            n += 1
+    gs["pinned_params"] = {k: v for k, v in pins.items() if v}
+    gs["demoted_params"] = {k: v for k, v in dems.items() if v}
+    try:
+        from . import style as ST
+        ST.save_settings(gs)
+    except Exception:
+        pass
+    try:
+        app._build_params()
+    except Exception:
+        pass
+    app.status(f"🗓 套用了 {n} 個建議（說明中心「🗓 這個月的整理」可以復原；參數上按右鍵也能改回）", "ok")
+    return n
+
+
+def undo_advice(app):
+    """復原上次「一鍵套用建議」。"""
+    old = getattr(app, "_advice_undo", None)
+    if not old:
+        return False
+    app.gui_settings["pinned_params"], app.gui_settings["demoted_params"] = old
+    app._advice_undo = None
+    try:
+        from . import style as ST
+        ST.save_settings(app.gui_settings)
+        app._build_params()
+    except Exception:
+        pass
+    app.status("已復原上次套用的建議", "ok")
+    return True
 
 
 def export_map_csv(app, path=None, ask=False):
@@ -1052,7 +1261,30 @@ class WhatIs:
                     return "yaxis"
         return "figure"
 
+    def param_of(self, w):
+        """點到的元件是不是某個參數（標籤或輸入框，含裡面的小元件）→ 參數 key；不是 → None。"""
+        pw = getattr(self.app, "_param_widgets", None) or {}
+        chain, cur = [], w
+        for _i in range(6):
+            if cur is None:
+                break
+            chain.append(cur)
+            try:
+                cur = cur.master
+            except Exception:
+                break
+        for key, pair in pw.items():
+            if any(x is not None and x in chain for x in pair):
+                return key
+        return None
+
     def show(self, w, x=0, y=0, wx=None, wy=None):
+        key = self.param_of(w)
+        a = getattr(self.app, "current", {}).get(getattr(self.app, "category", ""), None)
+        if key is not None and a is not None:          # v2.68.0：點到參數 → 直接打開那個參數的說明和「❔ 怎麼做」
+            use(self.app, "action:whatis")
+            self.last = ("params", "左邊：參數", key, "", [])
+            return HelpCenter(self.app, ("param", (a.name, key)))
         code, rname, text, tip, others = self.describe(w)
         try:                                             # 點在圖裡面：說是軸、色條、圖例…，可以怎麼改
             cv = self.app.canvas.get_tk_widget()
@@ -1102,6 +1334,9 @@ class WhatIs:
         win.bind("<Escape>", lambda e: win.destroy())
         self.last = (code, rname, text, tip, others)        # 測試用
         return win
+
+
+MAP_MINE_MIN = 3        # 功能地圖「只看我常用的」：用過幾次以上才列
 
 
 class HelpCenter:
@@ -1161,6 +1396,12 @@ class HelpCenter:
         self._pf.pack(fill="both", expand=True)
         self._labels = []
         first = start or ("intro", None)
+        if start is None:
+            try:
+                if monthly_due(app):                     # v2.68.0：每個月第一次打開說明中心，先看這個月的整理（只提醒一次）
+                    first = ("monthly", None)
+            except Exception:
+                pass
 
         def show_first():
             try:
@@ -1204,6 +1445,7 @@ class HelpCenter:
             if tops:
                 out.append(("— ⭐ 你最常用的（這台電腦記的次數）—", None, ""))
                 out += tops
+        out.append(("🗓 這個月的整理：找不到的字、參數建議", ("monthly", None), "整理 每月 建議 找不到 進階 常用 釘選 收進"))
         out.append(("— ❔ 怎麼做（常見操作一步一步）—", None, ""))
         for name, h in H.HOWTO.items():
             out.append((f"❔ {name}", ("howto", name), " ".join([name, h["why"], " ".join(h["steps"]),
@@ -1368,6 +1610,42 @@ class HelpCenter:
         self.page.to_top()
         self.win.after(50, self._rewrap)
 
+    def _page_monthly(self, _):
+        """🗓 這個月的整理：找不到的字（＋ 加同義字）、參數建議（收進進階 / 拿出來），一鍵套用。"""
+        app = self.app
+        adv = monthly_advice(app)
+        self.monthly = adv                                   # 測試用
+        mark_monthly(app)
+        self._lab("🗓 這個月的整理", fg=self.acc["text"], font=T.font(15, "bold"), pady=(0, 4))
+        self._lab("照這台電腦記的使用次數整理（不上傳）：每個月第一次打開說明中心時提醒一次，之後在左邊目錄「🗓 這個月的整理」也看得到。",
+                  fg=T.MUTED)
+        n_d, n_p = len(adv["demote"]), len(adv["pin"])
+        self._head(f"參數的建議（收進進階 {n_d} 個、拿出來 {n_p} 個）")
+        if not adv["enough"]:
+            self._lab("參數改的次數還太少（20 次以上才建議），先照原本的樣子用", fg=T.MUTED)
+        for store, key, label, fname in adv["demote"][:12]:
+            self._lab(f"↓ 很少用，收進進階：「{label}」（{fname}）", padx=(6, 0))
+        for store, key, label, fname in adv["pin"][:12]:
+            self._lab(f"↑ 常用，拿出來放最上面：「{label}」（{fname}）", padx=(6, 0))
+        if n_d or n_p:
+            bf = tk.Frame(self._pf, bg=T.CARD)
+            bf.pack(anchor="w", pady=(6, 2))
+            self.apply_btn = ttk.Button(bf, text=f"✓ 一鍵套用這 {n_d + n_p} 個建議", style="Accent.TButton",
+                                        command=lambda: (apply_advice(app, adv), self._pages.pop(("monthly", None), None),
+                                                         self.open(("monthly", None))))
+            self.apply_btn.pack(side="left")
+            if getattr(app, "_advice_undo", None):
+                ttk.Button(bf, text="↶ 復原上次套用", style="Small.TButton",
+                           command=lambda: (undo_advice(app), self._pages.pop(("monthly", None), None),
+                                            self.open(("monthly", None)))).pack(side="left", padx=(6, 0))
+            self._lab("套用 = 照建議 📌 釘到常用 / 收進進階（每個功能各自記）；隨時可以在參數上按右鍵改回來", fg=T.MUTED,
+                      font=T.font(9))
+        elif getattr(app, "_advice_undo", None):
+            ttk.Button(self._pf, text="↶ 復原上次套用", style="Small.TButton",
+                       command=lambda: (undo_advice(app), self._pages.pop(("monthly", None), None),
+                                        self.open(("monthly", None)))).pack(anchor="w", pady=(4, 0))
+        self._misses_section()
+
     def _page_intro(self, _):
         self._lab("📖 說明中心", fg=self.acc["text"], font=T.font(15, "bold"), pady=(0, 6))
         self._lab("左邊選一個功能看完整說明（什麼時候用、要選的資料、步驟、怎麼看結果、示意圖、每個參數的意思）。"
@@ -1483,18 +1761,38 @@ class HelpCenter:
             Tooltip(b2, "功能地圖存成一頁 A4（橫）的 PDF：每一區一個框，可以印出來貼在量測電腦旁邊")
         except Exception:
             pass
+        mine = bool(app.gui_settings.get("map_mine")) if isinstance(getattr(app, "gui_settings", None), dict) else False
+        self.mine_var = tk.BooleanVar(value=mine)
+        cb = ttk.Checkbutton(bar, text=f"只看我常用的（用過 {MAP_MINE_MIN} 次以上）", variable=self.mine_var,
+                             command=self._toggle_mine)
+        cb.pack(side="left", padx=(12, 0))
+        u = getattr(app, "usage", None)
+
+        def often(key):
+            return not mine or (u is not None and u.count(key) >= MAP_MINE_MIN)
         by_region = {}
         for k, act in enumerate(H.ACTIONS):
             code, detail = H.split_where(act[4])
-            by_region.setdefault(code, []).append((k, act[0], detail))
+            if often(f"action:{act[3]}"):
+                by_region.setdefault(code, []).append((k, act[0], detail))
         self.map_regions = []                              # 測試用：畫出來的區
+        self.map_items = 0
+        if mine:
+            self._lab("只列這台電腦用過 " + str(MAP_MINE_MIN) + " 次以上的功能、按鈕、參數（取消勾選看全部）",
+                      fg=self.acc["text"], font=T.font(9, "bold"), pady=(2, 0))
         for code, rname in H.REGIONS:
             if code == "left":
+                feats = [(cat, a) for cat, lst in app.analyses.items() for a in lst if often(f"feature:{a.name}")]
+                if not feats:
+                    continue
                 self._region_head(code, rname)
                 self.map_regions.append(code)
                 for cat, lst in app.analyses.items():
                     group = None
                     for a in lst:
+                        if not often(f"feature:{a.name}"):
+                            continue
+                        self.map_items += 1
                         if a.group != group:
                             group = a.group
                             self._lab(f"{cat} · {group}", fg=T.MUTED, font=T.font(9, "bold"), pady=(4, 0), padx=(6, 0))
@@ -1504,29 +1802,48 @@ class HelpCenter:
                                       lambda n=a.name: (goto_feature(app, n), self.win.lift()),
                                       f"在「{mg[0]}」卡片選「{mg[1]}」" if mg else "")
             elif code == H.PARAM_REGION:
+                cur = self._context_analysis()
+                prms_here = [q for q in (cur.params if cur is not None else []) if often(f"param:{q.label}")]
+                if not prms_here and not by_region.get(code):
+                    continue
                 self._region_head(code, rname)
                 self.map_regions.append(code)
-                cur = self._context_analysis()
-                if cur is not None and cur.params:
+                if cur is not None and prms_here:
                     from ..core.registry import by_section
                     self._lab(f"目前的功能「{cur.title(app.probe)}」的參數（照小標題分區；別的功能的參數在它自己的說明頁）",
                               fg=T.MUTED, font=T.font(9))
                     secs = {}
-                    for prm in by_section(list(cur.params)):
+                    for prm in by_section(prms_here):
                         secs.setdefault(prm.section or "（沒有小標題的）", []).append(prm)
                     for sec, prms in secs.items():
                         self._lab(f"▪ {sec}", font=T.font(9, "bold"), pady=(4, 0), padx=(6, 0))
                         for prm in prms:
+                            self.map_items += 1
                             self._go_link(prm.label, lambda n=cur.name, k=prm.key: (reveal_param(app, n, k),
                                                                                   self.win.lift()))
                 for k, title, detail in by_region.get(code, []):
+                    self.map_items += 1
                     self._go_link(f"⚙ {title}", lambda k=k: self._run_action(k), detail)
             elif by_region.get(code):
                 self._region_head(code, rname)
                 self.map_regions.append(code)
                 for k, title, detail in by_region[code]:
+                    self.map_items += 1
                     self._go_link(f"⚙ {title}", lambda k=k: self._run_action(k), detail)
+        if mine and not self.map_items:
+            self._lab("還沒有用過 " + str(MAP_MINE_MIN) + " 次以上的東西：多用幾天再來看，或取消勾選看全部", fg=T.MUTED)
         self._misses_section()
+
+    def _toggle_mine(self):
+        """功能地圖「只看我常用的」開關（記住）。"""
+        app = self.app
+        try:
+            app.gui_settings["map_mine"] = bool(self.mine_var.get())
+            from . import style as ST
+            ST.save_settings(app.gui_settings)
+        except Exception:
+            pass
+        self.open(("map", None))
 
     def _misses_section(self):
         """功能地圖最下面：大家搜過、找不到的字（這台電腦記的）→「＋ 意思和…」加成同義字、「✕ 不用管」。"""
@@ -1617,6 +1934,22 @@ class HelpCenter:
             tip = prm.tip or H.tip(a.name, prm.key)
             if tip:
                 self._lab(tip, fg=T.MUTED, font=T.font(9), padx=(24, 0))
+        cur = app.current.get(app.category) if hasattr(app, "current") else None
+        prm0 = next((p for p in (cur.params if cur is not None and cur.name == arg[0] else []) if p.key == arg[1]), None)
+        if prm0 is not None:                             # 現在的值、和預設一不一樣
+            try:
+                v = app.current_param(arg[1])
+                self._head("現在的值")
+                self._lab(f"{v}" + ("（預設）" if str(v) == str(prm0.default) else f"（預設：{prm0.default}）"),
+                          font=T.font(10, "bold"))
+            except Exception:
+                pass
+        hts = H.howtos_for_param(arg[1], getattr(prm0, "section", "") if prm0 is not None else "")
+        if hts:
+            self._head("❔ 怎麼做（用到這個參數的）")
+            for n in hts:
+                self._link(f"❔ {n}", lambda n=n: self.open(("howto", n)))
+        self.param_howtos = hts                          # 測試用
 
     def _page_feature(self, name):
         from .. import helptext as H

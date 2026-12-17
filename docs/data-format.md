@@ -44,6 +44,7 @@ LowTempAnalysis 按「⬇ 存圖」或「CSV」時，可以順便存一份結果
 | `provenance.run_id`、`qcodes_guid` | 主要（第一筆）run 的編號與 qcodes GUID |
 | `provenance.runs` | 全部用到的 run（多筆分析，例如疊圖） |
 | `provenance.params` | 完整的分析參數（介面上每一個參數的值；NaN 存成 null、陣列存成 list） |
+| `provenance.preset` | （可有可無，LowTempAnalysis v2.68.0 起）用了哪個「☰ 組合」：`{"name": "小訊號 Ic", "changed": ["thr"]}`；`changed` = 套用組合之後又改過的參數。沒用組合就沒有這欄 |
 | `analysis.name`、`category` | 分析功能名稱、1D / 2D |
 | `results.cards` | 結果卡片上的數字（已含單位的文字）；有些功能會多放不顯示在圖上方的數值（例如「磁場方向並排」每個方向的 `B₀ B⊥（run 50）`、`B_c …`），格式一樣 |
 | `results.text` | 文字結果（最多 2 萬字） |

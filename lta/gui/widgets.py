@@ -537,7 +537,8 @@ class FeatureList(tk.Frame):
             except tk.TclError:
                 pass
 
-    def set_items(self, analyses, accent, selected_name, probe=None, pins=(), recent=(), on_pin=None):
+    def set_items(self, analyses, accent, selected_name, probe=None, pins=(), recent=(), on_pin=None,
+                  merge_last=None, on_merge=None):
         """pins：⭐ 釘選的功能；recent：最近用過的（新的在前）。兩者放在最上面一列小按鈕（點一下就切過去）。
         on_pin(name)：卡片右鍵「⭐ 釘選 / 取消釘選」。"""
         self.probe = probe
@@ -547,15 +548,22 @@ class FeatureList(tk.Frame):
         self._wrap_labels = []
         self.accent = accent
         self.on_pin = on_pin
+        self.merge_last = dict(merge_last or {})            # v2.68.0：合起來的卡片上次選哪一種（卡片名稱 → 功能名稱）
+        self.on_merge = on_merge
         self._names = {a.name: a for a in analyses}
         self._quick_fr = tk.Frame(self, bg=T.CARD)
         self._quick_fr.pack(fill="x")
         self.refresh_quick(pins, recent)
         group = None
         from ..core.flow import merge_map
+        from ..core.pipeline import DETAIL
         mmap = merge_map()
+        self._as_steps = set(DETAIL.values())             # v2.68.0：背景相減、線性化改成資料處理的步驟，不單獨列卡片
+        self._step_label = None
         for a in analyses:
             if a.name in self.cards:                       # 已經在合起來的卡片裡
+                continue
+            if a.name in self._as_steps:                   # 正在用（從「↗ 詳細」打開）才在最下面列出來
                 continue
             if a.group != group:
                 group = a.group
@@ -571,6 +579,17 @@ class FeatureList(tk.Frame):
                 self.cards[a.name] = self._make_card(a)
         self.select(selected_name, notify=False)
 
+    def _show_step_card(self, name):
+        """資料處理的步驟（背景相減、線性化）被打開時，暫時在清單最下面列一張卡片（換別的功能後下次重建就不見）。"""
+        a = self._names.get(name)
+        if a is None or name in self.cards:
+            return
+        if self._step_label is None:
+            self._step_label = tk.Label(self, text="前處理（平常在 🧪 資料處理）", bg=T.CARD, fg=T.FAINT,
+                                        font=T.font(9, "bold"), anchor="w")
+            self._step_label.pack(fill="x", pady=(10, 3), padx=2)
+        self.cards[name] = self._make_card(a)
+
     def _uniq(self):
         out, seen = [], set()
         for c in self.cards.values():
@@ -583,7 +602,8 @@ class FeatureList(tk.Frame):
         """一張卡片、幾個選項（例如「IV 曲線」：曲線｜微分｜上下對照）；點選項 = 選那個功能，點卡片 = 上次選的那一種。"""
         acc = T.ACCENTS[self.accent]
         names = [n for n, _l in members]
-        c = dict(members=names, active=names[0], chips={}, enabled=True, merged=title)
+        last = self.merge_last.get(title)
+        c = dict(members=names, active=last if last in names else names[0], chips={}, enabled=True, merged=title)
         fr = tk.Frame(self, bg=T.CARD, cursor="hand2")
         fr.pack(fill="x", pady=2)
         bar = tk.Frame(fr, bg=T.CARD, width=4)
@@ -719,9 +739,18 @@ class FeatureList(tk.Frame):
 
     def select(self, name, notify=True):
         acc = T.ACCENTS[self.accent]
+        if name not in self.cards and name in getattr(self, "_as_steps", ()):
+            self._show_step_card(name)
         for c in self._uniq():
             on = name in c["members"]
             if on and c.get("merged"):
+                if c["active"] != name or self.merge_last.get(c["merged"]) != name:
+                    self.merge_last[c["merged"]] = name
+                    if self.on_merge is not None:
+                        try:
+                            self.on_merge(c["merged"], name)
+                        except Exception:
+                            pass
                 c["active"] = name
                 self._merged_desc(c)
             for k in ("frame", "icon", "title", "desc", "txt"):

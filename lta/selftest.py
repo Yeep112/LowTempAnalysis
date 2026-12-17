@@ -846,9 +846,25 @@ def check_dvdi_vs_v():
     D1.derivative_vs_v_ov(f_ov, [It(c)], dict(pu, dips=False, mar_show=False))
     ax_l, ax_r = f_ov.axes
     assert "dV/dI" in ax_l.get_ylabel() and ax_r.get_ylabel().startswith("I") and ax_l.get_xlabel().startswith("V")
-    iv = [ln for ln in ax_r.get_lines() if ln.get_linestyle() == "--"][0]
+    iv = [ln for ln in ax_r.get_lines() if ln.get_gid() != "nohover"][0]          # I–V：粗實線、在上面
+    assert ax_r.get_zorder() > ax_l.get_zorder() and iv.get_linewidth() > 1.5
     assert abs(np.nanmax(iv.get_ydata()) - 3.0) < 0.01, np.nanmax(iv.get_ydata())          # μA
     assert iv.get_color() != [ln for ln in ax_l.get_lines()][0].get_color()                # 一筆時兩條線不同顏色
+    # v2.71.0：好幾筆 → 每筆一張小圖（左右軸各自）；左右的 0 對齊
+    from .analysis1d._common import TWIN_MULTI
+    three = [It(c, T_, k_) for k_, T_ in enumerate((0.03, 0.3, 0.6), start=1)]
+    f_m = Figure()
+    D1.derivative_vs_v_ov(f_m, three, dict(pu, dips=False, mar_show=False))
+    assert len(f_m.axes) == 6, len(f_m.axes)
+    for ax_ in f_m.axes:
+        lo_, hi_ = ax_.get_ylim()
+        assert abs(-lo_ / (hi_ - lo_) - (-f_m.axes[0].get_ylim()[0] / np.ptp(f_m.axes[0].get_ylim()))) < 1e-6
+    f_one = Figure()
+    D1.derivative_vs_v_ov(f_one, three, dict(pu, dips=False, mar_show=False, tw_multi=TWIN_MULTI[1]))
+    assert len(f_one.axes) == 2
+    f_c3 = Figure()
+    CD.curve_and_derivative_ov(f_c3, three, defaults_for(reg[CD.NAME_OV]))
+    assert len(f_c3.axes) == 6
     f_cd = Figure()
     r_cd = CD.curve_and_derivative_ov(f_cd, [It(c)], defaults_for(reg[CD.NAME_OV]))
     assert len(f_cd.axes) == 2 and f_cd.axes[0].get_xlabel().startswith("I") and f_cd.axes[1].get_ylabel().startswith("V") \
@@ -893,6 +909,10 @@ def check_lockin3():
                                              "meas_voltage_Lockin1": dvdi * amp, "meas_voltage_Lockin1_P": ph},
                  units=units, dependents=names, setpoints=["appl_current"])
     assert L3.channels(names, units) == tuple(names)
+    assert not PL.missing_ac(info) and not PL.missing_ac(info, {81: 1e-9})          # 名稱有 lockin_5e-10
+    info_no = RunInfo(**dict(info.__dict__, exp_name="IV_I+_21, T_30mK", db_path=""))
+    assert PL.missing_ac(info_no) and not PL.missing_ac(info_no, {81: 1e-9})        # 清單標「〰?」；手動填了就不標
+    assert not PL.missing_ac(RunInfo(**dict(info.__dict__, measured=["meas_voltage_K2"], exp_name="")))
     reg = {a.name: a for lst in load_analyses().values() for a in lst}
     a3 = reg[L3.NAME]
     assert a3.accepts(info) and not a3.accepts(RunInfo(run_id=2, exp_id=1, exp_name="", sample_name="", kind="IV",
@@ -906,6 +926,61 @@ def check_lockin3():
     assert len(f3.axes) == 3 and "I_ac = 5e-10 A（名稱裡的 lockin_…）" in res.text, res.text[:300]
     yR = f3.axes[1].get_lines()[0].get_ydata()
     assert abs(np.nanmax(yR) - 2.0) < 1e-9 and "kΩ" in f3.axes[1].get_ylabel(), (np.nanmax(yR), f3.axes[1].get_ylabel())
+    # ① 和 K2 數值微分比：I_ac 對 → 比例 ≈ 1；名稱寫錯成 lockin_1e-9（實際 5e-10）→ 比例 ≈ 0.5、建議 5e-10
+    assert "一致，I_ac 抓得對" in res.text and any("數值微分" in str(l_.get_label()) for l_ in f3.axes[1].get_lines()), \
+        res.text[:400]
+    info_bad = RunInfo(**dict(info.__dict__, exp_name="IV_I+_21, T_30mK, lockin_1e-9"))
+    ds_bad = Dataset(run_id=81, info=info_bad, data=ds.data, units=units, dependents=names, setpoints=["appl_current"])
+    rb = L3.lockin3(Figure(), [Item(ds_bad, "30 mK", "C0")], p3)
+    assert "I_ac 可能是 5e-10" in rb.text and "5e-10" in rb.hint, (rb.text[:500], rb.hint)
+    # ② 相位亂跳的地方蓋灰色
+    ph2 = np.where(np.abs(I) > 0.8e-6, 150.0 * np.sign(np.sin(I * 1e8)), -5.0)
+    ds_ph = Dataset(run_id=81, info=info, data=dict(ds.data, meas_voltage_Lockin1_P=ph2), units=units,
+                    dependents=names, setpoints=["appl_current"])
+    fp = Figure()
+    rp = L3.lockin3(fp, [Item(ds_ph, "30 mK", "C0")], dict(p3, phase_tol=20.0))
+    assert "灰色那幾段" in rp.text and len(fp.axes[1].patches) >= 2, (rp.text[-300:], len(fp.axes[1].patches))
+    assert L3.bad_phase([179.0, -179.0, 178.0], 20).sum() == 0                     # 跨過 ±180° 不算亂跳
+    # 檔名寫錯：I_ac 在這個功能裡改（全部 / 這一筆），原始資料不動；文字寫怎麼算的
+    rc = L3.lockin3(Figure(), [Item(ds_bad, "30 mK", "C0")], dict(p3, iac_all="5e-10"))
+    assert "I_ac = 5e-10 A（這裡填的（全部））" in rc.text and "怎麼算：dV/dI = lock-in" in rc.text and "÷ 5e-10 A" in rc.text
+    rc2 = L3.lockin3(Figure(), [Item(ds_bad, "30 mK", "C0")], dict(p3, iac_all="7e-10", iac_run={81: "5e-10"}))
+    assert "I_ac = 5e-10 A（這一筆在表格改的）" in rc2.text and "一致" in rc2.text
+    assert np.allclose(ds_bad.data["meas_voltage_Lockin1"], dvdi * amp)                 # 原始資料沒動
+    # 跳點：點一下 / 框選拿掉（只在分析裡），自動找跳點
+    Rsp = dvdi * amp
+    Rsp = Rsp.copy()
+    Rsp[[100, 500]] *= 5
+    ds_sp = Dataset(run_id=81, info=info, data=dict(ds.data, meas_voltage_Lockin1=Rsp), units=units, dependents=names,
+                    setpoints=["appl_current"])
+    assert set(L3.find_spikes(Rsp / amp)) == {100, 500}, L3.find_spikes(Rsp / amp)
+    fs = Figure()
+    rs = L3.lockin3(fs, [Item(ds_sp, "30 mK", "C0")], dict(p3, lk_spikes="81:100, 81:500, 99:1"))
+    yv = fs.axes[1].get_lines()[0].get_ydata()
+    assert np.isnan(yv[100]) and np.isnan(yv[500]) and "移除了 2 個跳點" in rs.text and rs.pick["key"] == "lk_spikes"
+    assert any(t_.startswith("↺ 放回移除的 2 個跳點") for t_, _f in rs.actions)
+    assert Rsp[100] == dvdi[100] * amp * 5                                               # 原始資料沒動
+    rs0 = L3.lockin3(Figure(), [Item(ds_sp, "30 mK", "C0")], p3)
+    assert any(t_.startswith("⌫ 自動標出跳點（2 個）") for t_, _f in rs0.actions), [t_ for t_, _f in rs0.actions]
+    # ③ 橫軸直流 V 時一樣標 MAR、找谷（谷在 2Δ/n，n = 1, 2, 3）
+    d0 = 0.2e-3
+    Vf = np.linspace(-0.6e-3, 0.6e-3, 4001)
+    Rf = 1000 + 150 * (np.abs(Vf) < 2 * d0)
+    for n in (1, 2, 3):
+        Rf = Rf - 120 * np.exp(-((np.abs(Vf) - 2 * d0 / n) / 5e-6) ** 2)
+    If = np.cumsum(np.gradient(Vf) / Rf)
+    If -= np.interp(0, Vf, If)
+    Im = np.linspace(If.min(), If.max(), 1501)
+    Vm = np.interp(Im, If, Vf)
+    Rm = np.interp(Vm, Vf, Rf)
+    ds_m = Dataset(run_id=81, info=info, data={"appl_current": Im, "meas_voltage_K2": Vm, "meas_voltage_Lockin1": Rm * amp,
+                                               "meas_voltage_Lockin1_P": np.full(len(Im), -5.0)},
+                   units=units, dependents=names, setpoints=["appl_current"])
+    rm = L3.lockin3(Figure(), [Item(ds_m, "30 mK", "C0")], dict(p3, lk_x=L3.XAXES[1], compare=False))
+    ns = sorted({round(r_[4]) for r_ in rm.export["mar_dips"][1] if np.isfinite(r_[4])})
+    assert {1, 2, 3} <= set(ns) and abs(float(dict(rm.cards)["Δ(0)"].split()[0]) - 0.2) < 0.01, (ns, rm.cards)
+    rI = L3.lockin3(Figure(), [Item(ds_m, "30 mK", "C0")], dict(p3, compare=False))
+    assert "mar_dips" not in rI.export                                              # 橫軸是 I 時不標 MAR
     fv = Figure()
     L3.lockin3(fv, [it], dict(p3, lk_x=L3.XAXES[1], panels=L3.PANELS[3]))
     assert len(fv.axes) == 1 and fv.axes[0].get_xlabel().startswith("V"), fv.axes[0].get_xlabel()
@@ -3437,6 +3512,54 @@ def check_eta():
     return "shapes、自己填、前一筆同樣的量測；最近的速度 / 平均速度；幾 %、還要約…、幾點量完"
 
 
+def check_batch4():
+    """v2.68.0 第四批（使用者 2026-12-17）：背景相減、線性化變成資料處理的步驟（和原本的功能算出一樣的東西）、
+    結果檔記組合、參數的「怎麼做」。"""
+    import numpy as np
+    from .core import pipeline as PL, results as RS, common as CM
+    from .core.registry import load_analyses, ANALYSES
+    from .analysis1d import background as BG
+    from . import helptext as H
+    load_analyses(plugins=False)
+    names = {a.name for a in ANALYSES["1D"]}
+    assert set(PL.DETAIL.values()) <= names, PL.DETAIL
+    assert "linearize" in PL.ORDER and "linearize" in PL.STEPS and any(v == ["linearize", "deriv"] for v in PL.PRESETS.values())
+    I = np.linspace(-1500e-6, 1500e-6, 601)
+    rng = np.random.default_rng(3)
+    V = np.where(np.abs(I) < 900e-6, 0.0, (I - np.sign(I) * 900e-6) * 50) + rng.normal(0, 2e-4, I.size)
+    st = [dict(PL.new_step("linearize"), edges="-1000, 1000", width="400"), PL.new_step("deriv")]
+    x, y = PL.run_1d(I, V, st)
+    Vc, _f = CM.linearize_edges(I / 1e-6, V / 1e-3, -1000, 1000, 400)
+    _x2, d2 = CM.derivative(I, Vc * 1e-3)
+    out = np.abs(I) > 1010e-6
+    ref = np.interp(I[out], _x2, d2)                                                  # 和原本的「線性化」功能算的一樣
+    assert np.nanmax(np.abs(y[out] - ref)) < 1e-6 and np.ptp(y[out & (I > 0)]) < 1e-6, np.nanmax(np.abs(y[out] - ref))
+    assert abs(np.median(y[out]) - 50) < 1, np.median(y[out])
+    assert np.allclose(PL.run_1d(I, V, [dict(st[0], edges="亂打")])[1], V)          # edges 看不懂 → 原樣
+    # 背景相減：10 次多項式和原本的「背景相減」功能一樣；寬平滑；只用一段擬合
+    G = 1e-3 * np.cos(I / 2e-4) + 0.3 * (I / 1e-3) ** 3
+    b10 = dict(PL.new_step("bg"), order="10")
+    r_pipe = PL.run_1d(I, G, [b10])[1]
+    r_feat = G - BG.background_of(I, G, BG.METHODS[0], 10, 0)
+    assert np.allclose(r_pipe, r_feat, atol=1e-9), np.nanmax(np.abs(r_pipe - r_feat))
+    rs = PL.run_1d(I, G, [dict(b10, method=PL.BG_METHODS[1], window="0")])[1]
+    assert np.isfinite(rs).all() and np.nanstd(rs) < np.nanstd(G)
+    rr = PL.run_1d(I, G, [dict(PL.new_step("bg"), order="1", lo="-500", hi="500")], x_scale=1e-6)[1]
+    mid = np.abs(I) <= 500e-6
+    lin = np.polyfit(I[mid], G[mid], 1)
+    assert np.allclose(rr, G - np.polyval(lin, I), atol=1e-9)
+    assert PL.normalize({"on": True, "steps": [{"key": "linearize", "edges": "-5, 5"}]})["steps"][0]["width"] == "500"
+    assert PL.parse_edges("950, -870") == (-870.0, 950.0)
+    # 結果檔記組合（可有可無）
+    d = RS.build("x", "1D", [(1, "g")], "", {}, preset={"name": "小訊號", "changed": ["thr"]})
+    assert d["provenance"]["preset"] == {"name": "小訊號", "changed": ["thr"]}
+    assert "preset" not in RS.build("x", "1D", [(1, "g")], "", {})["provenance"]
+    assert "手動調整磁場中心 B₀" in H.howtos_for_param("x0") and H.howtos_for_param("沒有這個") == []
+    codes = [a_[3] for a_ in H.ACTIONS]
+    assert "step_bg" in codes and "step_linearize" in codes
+    return "線性化、背景相減當資料處理的步驟（和原本的功能算的一樣）、結果檔記組合、參數的怎麼做"
+
+
 def check_organize():
     """功能整理（v2.67.0，使用者 2026-12-16「整理一下 都做」）：
     分組照「我想知道什麼」、同一組排在一起；「切換電流怎麼找」所有找 Ic 的頁共用（Ic vs B 也能描邊）；
@@ -4466,9 +4589,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             assert app.current_param("right") == _IE.RIGHTS[0]
             assert app._fix_visible and all(t_.startswith(("✎", "↺", "⇩", "⇧")) for t_ in app._fix_visible), app._fix_visible
-            assert "② 檢查" in app._steps_done[_IE.NAME]
+            assert {"① 描邊", "② 檢查"} <= app._steps_done[_IE.NAME], app._steps_done   # 真的做完才打 ✓（有描到邊、看過這一筆）
+            assert app.step_progress()["② 檢查"][0]
             assert app.set_step(2) == _IE.NAME and app.current_param("right") == _IE.RIGHTS[3]
             _plot_done()
+            assert ("③ 週期" in app._steps_done[_IE.NAME]) == bool(re.search(r"ΔB\s*=", app.result.text or "")), \
+                (app._steps_done, (app.result.text or "")[:300])
+            assert "④ 多筆比較" not in app._steps_done[_IE.NAME]          # 還沒疊過兩筆以上
             assert app.set_step(3) == _IE.OVERLAY_NAME
             _plot_done()
             root.update()
@@ -4796,6 +4923,136 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert not _pe or "＝" in _pe[0][0], _pe[:1]
             finally:
                 _cp.win.destroy()
+            # 第四批（v2.68.0，使用者 10:46）：組合匯出 / 匯入、結果檔記組合；★ 自動放上面可以關；這是什麼點參數；
+            # 功能地圖只看常用；Ctrl+K「改成」；每月整理
+            import copy as _cpy
+            _cur4 = app.current[app.category]
+            _q4 = next((q_ for q_ in _cur4.global_params if q_.kind == "bool" and not q_.per_item), None)
+            if _q4 is not None:
+                app.set_params({_q4.key: not bool(_q4.default)})
+                _plot_done()
+                assert app.save_preset("匯出測試") >= 1
+                _tmp4 = TMP.mkdtemp("lta_preset_")
+                try:
+                    _pp = app.export_presets(os.path.join(_tmp4, "p.json"))
+                    with open(_pp, encoding="utf-8") as f_:
+                        _pd = json.load(f_)
+                    assert _pd["format"] == "lta-presets" and "匯出測試" in _pd["presets"] and _pd["store"] == _cur4.store_key
+                    _info4 = app.preset_info()
+                    assert _info4 == {"name": "匯出測試", "changed": []}, _info4
+                    _rd = app._result_data({})
+                    assert _rd["provenance"]["preset"]["name"] == "匯出測試", _rd["provenance"].get("preset")
+                    app.delete_preset("匯出測試")
+                    assert app.import_presets(_pp) == 1 and "匯出測試" in app.presets()
+                    assert app.import_presets(_pp) == 1 and set(app.presets()) >= {"匯出測試"}   # 一樣的不重複
+                    with open(os.path.join(_tmp4, "bad.json"), "w", encoding="utf-8") as f_:
+                        json.dump({"format": "別的"}, f_)
+                    assert app.import_presets(os.path.join(_tmp4, "bad.json")) == 0
+                finally:
+                    TMP.remove(_tmp4)
+                app.delete_preset("匯出測試")
+                app._preset_used.pop(_cur4.store_key, None)
+                app.set_params({_q4.key: bool(_q4.default)})
+                _plot_done()
+            # ⑥ ★ 自動放上面的參數：右鍵「不要自動放上面」
+            if len(app._param_widgets) >= app.PARAM_FILTER_MIN:
+                app._panel_cache = {}
+                app._build_params()
+                _lastk = app._param_order[-1]
+                _lastq = next(q_ for q_ in _cur4.params if q_.key == _lastk)
+                for _i in range(app.AUTO_BASIC_MIN):
+                    app.use(f"param:{_lastq.label}")
+                app._auto_basic_test = True
+                try:
+                    app._panel_cache = {}
+                    app._build_params()
+                    assert _lastk in app._auto_pins
+                    app.set_no_auto(_cur4.store_key, _lastk, True)
+                    assert _lastk not in app._auto_pins and _lastk in app._pin_list("no_auto_params", _cur4.store_key)
+                    app.set_no_auto(_cur4.store_key, _lastk, False)
+                    assert _lastk in app._auto_pins
+                finally:
+                    app._auto_basic_test = False
+                    app._panel_cache = {}
+                    app._build_params()
+            # ⑧「這是什麼？」點到參數：直接打開那個參數的說明（和「❔ 怎麼做」）
+            _pk = next(iter(app._param_widgets))
+            _pw = app._param_widgets[_pk]
+            _hcw = _G.WhatIs(app)
+            _hcw.stop()
+            _hcp = _hcw.show(_pw[1] if _pw[1] is not None else _pw[0])
+            try:
+                assert isinstance(_hcp, _G.HelpCenter) and _hcw.last[2] == _pk, _hcw.last
+                _hcp.open(("param", (_cur4.name, _pk)))
+                assert isinstance(getattr(_hcp, "param_howtos", None), list)
+            finally:
+                _hcp.win.destroy()
+            from . import helptext as _HTx
+            assert "手動調整磁場中心 B₀" in _HTx.howtos_for_param("x0")
+            # ⑨ 功能地圖「只看我常用的」
+            _mm0 = app.gui_settings.get("map_mine")
+            app.gui_settings["map_mine"] = True
+            for _i in range(_G.MAP_MINE_MIN):
+                app.use(f"feature:{_cur4.name}")
+            _hc = _G.HelpCenter(app, ("map", None))
+            try:
+                _hc.open(("map", None))
+                _n_mine = _hc.map_items
+                app.gui_settings["map_mine"] = False
+                _hc._pages.clear()
+                _hc.open(("map", None))
+                assert 1 <= _n_mine < _hc.map_items, (_n_mine, _hc.map_items)
+            finally:
+                _hc.win.destroy()
+                app.gui_settings["map_mine"] = _mm0
+            # ⑩ Ctrl+K「改成」：選了參數直接改值（Ctrl+Z 復原）
+            assert _G.parse_set("門檻 改成 0.3") == ("門檻", "0.3") and _G.parse_set("改名") is None
+            _qn = next((q_ for q_ in _cur4.global_params if q_.kind in ("int", "float") and not q_.per_item
+                        and q_.key in app._param_widgets), None)
+            if _qn is not None:
+                _old_v = app.current_param(_qn.key)
+                _new_v = (float(_qn.default or 0) + 1) if _qn.kind == "float" else int(_qn.default or 0) + 1
+                _ents = _G.set_param_entries(app, _G._entries(app), _qn.label, str(_new_v))
+                assert _ents and _ents[0][0].startswith(f"✎ {_qn.label} 改成"), [e_[0] for e_ in _ents[:3]]
+                _ents[0][3]()
+                _plot_done()
+                assert float(app.current_param(_qn.key)) == float(_new_v), app.current_param(_qn.key)
+                app.undo(None)
+                _plot_done()
+                assert str(app.current_param(_qn.key)) == str(_old_v)
+                _cpk = _G.CommandPalette(app)
+                try:
+                    _cpk.var.set(f"{_qn.label} 改成 {_new_v}")
+                    _cpk.refresh()
+                    assert _cpk.shown and _cpk.shown[0][0].startswith("✎ "), [e_[0] for e_ in _cpk.shown[:2]]
+                finally:
+                    _cpk.win.destroy()
+            # ⑫ 每月整理：找不到的字、參數建議（收進進階 / 拿出來），一鍵套用、復原
+            _ms0 = app.gui_settings.get("monthly_seen")
+            _pin0 = _cpy.deepcopy(app.gui_settings.get("pinned_params") or {})
+            _dem0 = _cpy.deepcopy(app.gui_settings.get("demoted_params") or {})
+            app.misses.add("zzqq 每月")
+            app.gui_settings.pop("monthly_seen", None)
+            assert _G.monthly_due(app)
+            _hc = _G.HelpCenter(app)
+            try:
+                root.update()
+                _hc.open(("monthly", None))
+                assert app.gui_settings["monthly_seen"] == _G._month() and "zzqq 每月" in _hc.monthly["misses"]
+                assert not _G.monthly_due(app)                          # 同一個月只提醒一次
+            finally:
+                _hc.win.destroy()
+            _adv = {"demote": [(_cur4.store_key, _pk, "x", _cur4.name)], "pin": [], "misses": [], "enough": True}
+            assert _G.apply_advice(app, _adv) == 1 and _pk in app._pin_list("demoted_params", _cur4.store_key)
+            assert _G.undo_advice(app) and _pk not in app._pin_list("demoted_params", _cur4.store_key)
+            app.misses.remove("zzqq 每月")
+            app.gui_settings["pinned_params"], app.gui_settings["demoted_params"] = _pin0, _dem0
+            if _ms0 is None:
+                app.gui_settings.pop("monthly_seen", None)
+            else:
+                app.gui_settings["monthly_seen"] = _ms0
+            app._panel_cache = {}
+            app._build_params()
             _lap("複製資訊、儀器設定、自動更新間隔")
             from .core import snapshot as SNPt
             # 像 plottr 的 Copy Meta / Show Info：圖右上角「ⓘ」、run 清單右鍵
@@ -5156,6 +5413,86 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.gui_settings["auto_title"] = True
             app.labels.pop(a_t.name, None)
             app._save_per_run()
+            _lap("第四批：前處理步驟、合起來的卡片記住、文字複製一段、第一次提示")
+            # v2.68.0 第四批（使用者 2026-12-17 10:46 貼回 12 項）
+            import copy as _cpy
+            from .core import pipeline as _PLx
+            app.tree.selection_set([str(runs["iv"][0])])
+            app.features.select(a_t.name)
+            _plot_done()
+            app._load_feature_list()                      # 前面每個功能都畫過（打開過的步驟卡片會暫時列出來）：重建
+            # ② 背景相減、線性化改成資料處理的步驟：左邊不單獨列卡片；加步驟、「↗ 詳細」打開完整的功能
+            for _n in _PLx.DETAIL.values():
+                assert any(a_.name == _n for a_ in app.analyses["1D"]) and _n not in app.features.cards, _n
+            _pipe0 = _cpy.deepcopy(_PLx.normalize(app._pipeline))
+            app.add_pipeline_step("bg", open_dialog=False)
+            app.add_pipeline_step("linearize", open_dialog=False)
+            _ks = [s_["key"] for s_ in _PLx.normalize(app._pipeline)["steps"]]
+            assert "bg" in _ks and _ks[_ks.index("linearize") + 1] == "deriv" and _PLx.normalize(app._pipeline)["on"], _ks
+            _plot_done()
+            if getattr(app, "_pipe_dlg", None) is not None:      # 前面開過的先關掉，重新開一個
+                app._pipe_dlg.close()
+            app.open_pipeline()
+            root.update()
+            _dlg = app._pipe_dlg
+            assert _dlg is not None
+            if _dlg.win.winfo_exists() not in (0, False, None):    # （模擬的視窗沒有內容：只在真的 Tk 檢查按鈕）
+                assert {"bg", "linearize"} <= set(_dlg.detail_buttons), _dlg.detail_buttons
+            _dlg._open_detail(_PLx.DETAIL["bg"])
+            _plot_done()
+            assert app.current["1D"].name == _PLx.DETAIL["bg"] and _PLx.DETAIL["bg"] in app.features.cards
+            _dlg.close()
+            app.set_pipeline(_pipe0)
+            app.features.select(a_t.name)
+            _plot_done()
+            app._load_feature_list()
+            assert _PLx.DETAIL["bg"] not in app.features.cards
+            # ③ 合起來的卡片記住上次選哪一種（換頁、重開都一樣）
+            _mg = next((c_ for c_ in app.features._uniq() if c_.get("merged") and len(c_["members"]) >= 2), None)
+            if _mg is not None:
+                _pick = _mg["members"][1]
+                app.features.select(_pick)
+                _plot_done()
+                assert app.gui_settings["merge_last"]["1D"][_mg["merged"]] == _pick
+                app.features.select(a_t.name)
+                _plot_done()
+                app._load_feature_list()
+                _mg2 = next(c_ for c_ in app.features._uniq() if c_.get("merged") == _mg["merged"])
+                assert _mg2["active"] == _pick, (_mg2["active"], _pick)
+                app.gui_settings["merge_last"]["1D"].pop(_mg["merged"], None)
+            # ⑦ 文字結果的某一段直接複製（「⋯ 更多」、小標題右鍵）
+            _body4 = "摘要：R = 1 Ω\n\n描邊\na\nb\nc\n\n週期\nd\ne\n\n⚠ 注意事項\nf\ng"
+            app._set_text("測試", _body4)
+            _secs = app.text_sections()
+            assert [h_ for h_, _t in _secs] == ["摘要", "描邊", "週期", "⚠ 注意事項"], _secs
+            _cp_old = app.copy_text
+            _copied = []
+            app.copy_text = lambda t_, m_="": _copied.append(t_)
+            try:
+                assert app.copy_text_section(2) == "週期\nd\ne" and _copied[-1] == "週期\nd\ne"
+                assert app.copy_text_section(None).startswith("摘要：R = 1 Ω\n\n描邊")
+                _ml4 = _menu_labels(app._fix_more_menu([]))
+                assert not _ml4 or "⧉ 複製文字結果的一段" in _ml4, _ml4      # （模擬的選單讀不到項目）
+            finally:
+                app.copy_text = _cp_old
+            # ⑪ 看過小導覽之後，第一次打開每個功能：參數區上面提示最常調的參數（每個功能一次）
+            _is0, _fh0 = app.gui_settings.get("intro_seen"), list(app.gui_settings.get("feat_hinted") or [])
+            app.gui_settings["intro_seen"] = True
+            app.gui_settings["feat_hinted"] = [x_ for x_ in _fh0 if x_ != a_t.name]
+            app._first_hint_test = True
+            try:
+                _keys = app._maybe_first_hint(a_t if app.current["1D"] is a_t else app.current["1D"])
+                assert _keys and app._first_hint_shown and len(_keys) <= app.FIRST_HINT_N, \
+                    (_keys, app.most_tuned(app.current["1D"]), app.current["1D"].name)
+                assert app._maybe_first_hint(app.current["1D"]) is None          # 同一個功能只提示一次
+                app._hide_first_hint()
+            finally:
+                app._first_hint_test = False
+                app.gui_settings["feat_hinted"] = _fh0
+                if _is0 is None:
+                    app.gui_settings.pop("intro_seen", None)
+                else:
+                    app.gui_settings["intro_seen"] = _is0
             _lap("標籤數學式寫錯")
             # 2026-12-15 量測電腦：X 標籤存成 V$_\\mathrm BG}$ → 這個分析每一筆都「發生錯誤」。現在：存了的照樣畫得出來（當一般文字、狀態列說怎麼改）；
             # 「改標籤名稱」「標題、軸標籤與範圍」寫錯的不讓存
@@ -6483,6 +6820,7 @@ def main(gui=True, log=print, only=None):
         rep.check("量測中：已量多久、還要多久、幾點量完", check_eta)
         rep.check("干涉圖案：描出 I>0 / I<0 的 Ic 邊界、疊圖比較不同 Vg、批次", lambda: check_ic_edges(db_path))
         rep.check("功能整理：分組、共用找 Ic（含描邊）、舊參數名字、下一步", check_organize)
+        rep.check("第四批：前處理步驟（背景相減、線性化）、結果檔記組合", check_batch4)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
         run_batch(db_path, runs, rep, tmp)
 

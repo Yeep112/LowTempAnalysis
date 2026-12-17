@@ -37,6 +37,24 @@
 - 雲端第一次（be86ae2）：Windows 3.9 的「干涉圖案：點一下排除」框選放回那一步沒過（v2.66.0 簽章後 main 的 Mac 也是同一個）：
   重畫後版面動了一點，第二次框選還用舊座標軸算的像素位置 → 有幾點沒框到、沒放回。改成用新的座標軸重算框的位置（只改測試）。
 
+## v2.71.0（2026-12-17 14:11–14:30）— lock-in 三張加強、跳點橡皮擦、疊圖好讀、圖例隱藏 / 改名分開；接回第四批 12 項
+
+使用者貼回 7 項（1 數值微分比對、2 相位亂跳標灰、3 lock-in 三張接 MAR、4 清單標沒有 I_ac、5 疊圖 0 對齊、6 疊圖每筆一張、7 接回第四批），
+又說：lock-in 的 dV/dI 怎麼算要寫出來、可以改（檔名有時寫錯，不改原始檔、只改分析）；手動移除跳點（像拉曼的橡皮擦，不改原始 data）；
+疊圖的 IV 看不清楚（怎麼放比較好讀）；圖例點兩下改名時那條線會先消失（隱藏、改名分開，例如右鍵改名）。
+- `lta/analysis1d/lockin3.py`：`amp_of(it, p)`（逐筆 `iac_run` → `iac_all` →〰 每筆 → 自動）、文字「怎麼算」、圖上公式（`show_formula`）、
+  「✎ 改 run N 的 I_ac…」（`edit_iac` → `set_item_value`）；`numeric_dvdi`（K2 數值微分虛線 + 比例 + 建議 I_ac）；`bad_phase` / `_spans`（灰色）；
+  `lk_spikes`（`parse_spikes`，Result.pick 點一下 / 框選，紅 ×；`find_spikes` 自動、`_add_spikes`；↺ 放回）；MAR（`_mar_setup` / `_mar_marks`，只在橫軸 V）。
+- `lta/core/pipeline.py`：`lockin_channels`、`missing_ac`（清單「〰?」用）；app：`run_no_iac`、清單、tooltip、右鍵選單、填完重畫清單。
+- `lta/analysis1d/_common.py`：`TWIN_PARAMS`（tw_multi / tw_zero / tw_robust）、`twin_axes`、`align_zero`、`robust_ylim`、`style_twin`；
+  `curve_and_derivative` / `derivative`（dV/dI 對 V 疊圖）用：曲線粗實線在上層、微分細、軸同色、每筆一張小圖。
+- `lta/gui/app.py` 圖例：點一下延遲 `LEG_DBL_MS` 才隱藏（點兩下 = 改名，取消那一下）；右鍵 `_legend_menu`（改名 / 隱藏 / 全部顯示）。
+- 第四批（`wip/v2.68-batch4` cherry-pick）：前處理步驟（pipeline bg 擴充、linearize、`DETAIL`、FeatureList 不列、pipeline_ui「↗ 詳細」、
+  `add_pipeline_step`、ACTIONS step_bg / step_linearize）、合起來的卡片記住（merge_last）、步驟真的做完（Result.step_marks、`_mark_steps`）、
+  組合匯出 / 匯入 + 結果檔 provenance.preset（`preset_info` 改成和存組合一樣比 saved_params）、★ 自動放上面 + no_auto_params（也加進參數區快取的 key）、
+  文字結果複製一段、這是什麼點參數（howtos_for_param）、地圖只看常用、Ctrl+K 改成（parse_set / set_param_entries）、第一次提示（most_tuned：
+  畫面順序可能是舊的 → 補上這個功能全部的參數）、每月整理（monthly_advice / apply_advice / undo_advice）。selftest check_batch4、check_lockin3、GUI 第四批。
+
 ## v2.70.0（2026-12-17 12:32）— 曲線和微分「疊圖」（雙 Y 軸）；dV/dI 對 V 也是一張有三個選項的卡片
 
 使用者：「dV/dI vs V 以及 dV/dI vs I 與 1D 的 IV，除了有上下對照圖，也要有直接兩者疊圖」（附超導 I–V 和 dI/dV 疊在同一張、左右兩個 Y 軸的圖）、

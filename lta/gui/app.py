@@ -197,6 +197,11 @@ class _Cancelled(Exception):
     """背景計算已經過時（參數又改了），停止。"""
 
 
+
+# v2.68.0：步驟列什麼時候打 ✓（干涉圖案：① 有描到邊、② 看過每一筆、③ 算出 ΔB、④ 疊過圖）
+STEP_DONE_TIP = {"①": "描到邊界（至少一邊有 Ic）", "②": "在這一步看過每一筆（選好幾筆時是選的每一筆）",
+                 "③": "算出週期 ΔB", "④": "兩筆以上疊在一起"}
+
 class App:
     UPDATE_INTERVAL_MS = 30 * 60 * 1000      # 執行中每 30 分鐘檢查一次新版本
 
@@ -968,11 +973,15 @@ class App:
         self._pf_active = False
         self._pf_n = None
         self.param_filter_var.trace_add("write", lambda *a: self._apply_param_filter())
+        self._first_hint = tk.Frame(prm, bg=T.SUBTLE, padx=T.px(6), pady=T.px(3))   # v2.68.0：第一次打開某個功能的提示
+        self._first_hint_shown = None
         self._step_bar = Flow(prm, bg=T.CARD, gap=T.px(4), pady=T.px(2))   # v2.68.0：有步驟的功能（干涉圖案）的步驟列
         self._step_shown = False
         self._step_btns = []
         self._step_i = {}                               # 功能 → 現在在第幾步（None = 全部）
-        self._steps_done = {}                           # 功能 → 看過的步驟
+        self._steps_done = {}                           # 功能 → 真的做完的步驟（v2.68.0：圖回傳 step_marks 才算）
+        self._preset_used = {}                          # v2.68.0：設定群組 → 最後套用 / 存的組合（結果檔記下來）
+        self._steps_seen = {}                           # 功能 → {步驟: 在那一步看過的 run、"_drawn": 畫過的 run}
         self.param_scroll = ScrollFrame(prm)
         self.param_scroll.pack(fill="both", expand=True)
         self._param_root = self.param_scroll.body          # 每個功能的參數區是這裡面的一個框（建過的留著）
@@ -2309,17 +2318,74 @@ class App:
                 continue
         if label is None or idx is None:
             return
+        # v2.71.0：等一下再隱藏（點兩下 = 改名，不會先把那條線藏起來；使用者 2026-12-17「隱藏和改名分開」）
+        self._cancel_leg_toggle()
+        try:
+            self._leg_toggle_job = self.root.after(self.LEG_DBL_MS, lambda: self._toggle_legend_item(d["ax"], idx, label))
+        except tk.TclError:
+            self._toggle_legend_item(d["ax"], idx, label)
+
+    LEG_DBL_MS = 380                                  # 點一下圖例：等這麼久沒有第二下才隱藏 / 顯示
+
+    def _cancel_leg_toggle(self):
+        job = getattr(self, "_leg_toggle_job", None)
+        self._leg_toggle_job = None
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except (tk.TclError, ValueError):
+                pass
+
+    def _toggle_legend_item(self, ax, idx, label):
+        """隱藏 / 顯示圖例的一項（點一下、或右鍵選單）。"""
+        self._leg_toggle_job = None
+        a = self.current[self.category]
+        ov = self.labels.setdefault(a.name, {})
         hidden = ov.setdefault("hidden", {}).setdefault(idx, [])
         if label in hidden:
             hidden.remove(label)
         else:
             hidden.append(label)
-        self._last_leg_toggle = (time.time(), idx, label, d["ax"])        # 點兩下改名時把第一下的隱藏還原
-        self._apply_hidden(d["ax"], hidden)
+        self._last_leg_toggle = (time.time(), idx, label, ax)        # 點兩下太慢：改名時把這一下的隱藏還原
+        self._apply_hidden(ax, hidden)
         self._save_per_run()
         self._relayout_next()
         self.canvas.draw_idle()
-        self.status(f"「{label}」{'已隱藏' if label in hidden else '已顯示'}（再點一下圖例可切換；點兩下可以改名）", "ok")
+        self.status(f"「{label}」{'已隱藏' if label in hidden else '已顯示'}（點一下圖例切換；點兩下或右鍵改名）", "ok")
+        return label in hidden
+
+    def _legend_menu(self, event, lh):
+        """圖例的一項按右鍵：改名、隱藏 / 顯示、全部顯示（和點一下的隱藏分開）。"""
+        leg, ax, k, t, orig = lh
+        a = self.current[self.category]
+        hidden = ((self.labels.get(a.name) or {}).get("hidden") or {}).get(str(k), []) if k is not None else []
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label=f"✎ 改名「{orig[:24]}」…", command=lambda: self._rename_legend(lh))
+        if k is not None:
+            m.add_command(label=("👁 顯示" if orig in hidden else "🚫 隱藏") + f"「{orig[:24]}」",
+                          command=lambda: self._toggle_legend_item(ax, str(k), orig))
+            if hidden:
+                m.add_command(label=f"👁 全部顯示（{len(hidden)} 項藏著）", command=lambda: self._show_all_legend(ax, str(k)))
+        try:
+            m.tk_popup(int(self.canvas.get_tk_widget().winfo_rootx() + event.x),
+                       int(self.canvas.get_tk_widget().winfo_rooty() + self.canvas.get_tk_widget().winfo_height() - event.y))
+        finally:
+            try:
+                m.grab_release()
+            except tk.TclError:
+                pass
+        return m
+
+    def _show_all_legend(self, ax, idx):
+        a = self.current[self.category]
+        ov = self.labels.setdefault(a.name, {})
+        hidden = ov.setdefault("hidden", {}).setdefault(idx, [])
+        hidden.clear()
+        self._apply_hidden(ax, hidden)
+        self._save_per_run()
+        self._relayout_next()
+        self.canvas.draw_idle()
+        self.status("圖例全部顯示", "ok")
 
     def _apply_hidden(self, ax, hidden, rescale=True):
         """把圖例名稱在 hidden 裡的曲線藏起來，圖例那一項變淡；Y 範圍只算看得到的資料。"""
@@ -5062,6 +5128,9 @@ class App:
         warn = self.run_dir_warning(r)
         if warn:
             lines.append("⚠ " + warn)
+        if self.run_no_iac(r):
+            lines.append("〰? 有 lock-in 通道，但找不到交流激發 I_ac（儀器設定沒有 appl_current_AC、名稱和檔名也沒寫 lockin_…）："
+                         "右鍵或「▾ 工具 →〰 每筆的激發振幅」填")
         m, o = self._range_axes(r)
         rg = r.ranges or {}
         for ax_name in (m, o):
@@ -5278,7 +5347,8 @@ class App:
                 tags = tags + (ctag,)
             rng, rng2 = self._range_cells(r)
             with M.holder_as(self.holder_for(r.run_id)):     # 中途換過 holder：照那一段的
-                mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "")
+                mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "") \
+                    + (" 〰?" if self.run_no_iac(r) else "")
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
                                      voltage_text(r.exp_name),
@@ -5755,6 +5825,13 @@ class App:
         if perp is None:
             return None
         return "perp" if ax == perp else "inplane"
+
+    def run_no_iac(self, r):
+        """v2.71.0：這筆有 lock-in 振幅通道，但交流激發 I_ac 哪裡都找不到（沒手動填、儀器設定沒有、名稱 / 檔名沒寫）→ True。"""
+        try:
+            return PL.missing_ac(r, self._lockin_amp)
+        except Exception:
+            return False
 
     def run_dir_warning(self, r):
         """實驗描述寫的 By / Bz 和實際磁鐵的方向不一樣 → 提醒文字；一樣、沒寫、或按過「改描述的顯示」→ ""。"""
@@ -6343,11 +6420,27 @@ class App:
             self.current[self.category] = lst[0]
         self.features.set_items(lst, self.category, self.current[self.category].name, probe=self.probe,
                                 pins=self._feat_list("feat_pins"), recent=self._feat_list("feat_recent"),
-                                on_pin=self.toggle_feature_pin)
+                                on_pin=self.toggle_feature_pin,
+                                merge_last=(self.gui_settings.get("merge_last") or {}).get(self.category),
+                                on_merge=self._remember_merge)
         self._feature_scroll.to_top()
         self._fill_rail()
         self._build_params()
         self._update_feature_compat()
+
+    def _remember_merge(self, title, name):
+        """v2.68.0：合起來的卡片（例如「IV 曲線」）記住上次選哪一種，下次打開、換頁回來點卡片就是那一種。"""
+        d = dict(self.gui_settings.get("merge_last") or {})
+        cur = dict(d.get(self.category) or {})
+        if cur.get(title) == name:
+            return
+        cur[title] = name
+        d[self.category] = cur
+        self.gui_settings["merge_last"] = d
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
 
     # ---------------------------------------------------------------- 功能清單：⭐ 釘選、最近用過（v2.67.0）
     def _feat_list(self, key, cat=None):
@@ -6436,8 +6529,10 @@ class App:
             b = ttk.Button(g, text=("✓ " if st[0] in done else "") + st[0],
                            style="Accent.TButton" if here else "Small.TButton", command=lambda i_=i: self.set_step(i_))
             b.pack(side="left")
-            Tooltip(b, ("跳到「" + st[4].split("（")[0] + "」的這一步" if st[4] else
-                        "只留這一步的參數和一鍵按鈕；看過的打 ✓") + "（「全部」回到原本的樣子）")
+            prog = self.step_progress(a).get(st[0], (False, ""))
+            Tooltip(b, ("跳到「" + st[4].split("（")[0] + "」的這一步" if st[4] else "只留這一步的參數和一鍵按鈕")
+                    + "（「全部」回到原本的樣子）\n✓ = 真的做完：" + STEP_DONE_TIP.get(st[0][:1], "做完這一步")
+                    + (f"\n{prog[1]}" if prog[1] else ""))
             self._step_btns.append(b)
         g = self._step_bar.group()
         b_all = ttk.Button(g, text="全部", style="Accent.TButton" if cur is None else "Small.TButton",
@@ -6448,6 +6543,54 @@ class App:
         if not self._step_shown:
             self._step_bar.pack(fill="x", pady=(0, 4), before=self.param_scroll)
             self._step_shown = True
+
+    def _mark_steps(self, a, items, marks):
+        """v2.68.0：步驟列「真的做完」才打 ✓（以前點過就打）。marks 是圖回傳的：
+        "① 描邊" = 這一步做完了；("② 檢查", run) = 在這一步看過這一筆，選的每一筆（只選一筆時：描過邊的每一筆）都看過才算完。"""
+        if not marks or a is None:
+            return
+        home = getattr(a.func, "steps_home", a.name)
+        done = self._steps_done.setdefault(home, set())
+        seen = self._steps_seen.setdefault(home, {})
+        before = set(done)
+        cur = self._step_i.get(a.name)
+        steps = self._steps_of(a) or []
+        for m in marks:
+            if isinstance(m, (tuple, list)) and len(m) == 2:
+                step, rid = m
+                drawn = seen.setdefault("_drawn", set())
+                drawn.add(int(rid))
+                idx = next((k for k, st in enumerate(steps) if st[0] == step), None)
+                if idx is not None and cur == idx:              # 在「檢查」這一步看過這一筆
+                    seen.setdefault(step, set()).add(int(rid))
+                try:
+                    sel = {int(i) for i in self.tree.selection()}
+                except Exception:
+                    sel = set()
+                target = sel if len(sel) > 1 else drawn
+                if target and target <= seen.get(step, set()):
+                    done.add(step)
+            elif m:
+                done.add(str(m))
+        if done != before:
+            self._build_step_bar(a)
+
+    def step_progress(self, a=None):
+        """步驟列每一步的狀態（給 ✓ 的說明、測試用）：{步驟: (做完了嗎, 說明)}。"""
+        a = a or self.current.get(self.category)
+        steps = self._steps_of(a) or []
+        home = getattr(a.func, "steps_home", a.name) if a is not None else ""
+        done = self._steps_done.get(home, set())
+        seen = self._steps_seen.get(home, {})
+        out = {}
+        for st in steps:
+            n = st[0]
+            if n in seen:
+                left = sorted(seen.get("_drawn", set()) - seen[n])
+                out[n] = (n in done, f"看過 {len(seen[n])} 筆" + (f"，還沒看：run {', '.join(map(str, left[:6]))}" if left else ""))
+            else:
+                out[n] = (n in done, "")
+        return out
 
     def set_step(self, i):
         """切到第 i 步（None = 全部）：只留那一步的參數和一鍵按鈕、改那一步要的參數；是另一頁的步驟就跳過去。回傳現在在哪一頁。"""
@@ -6467,7 +6610,6 @@ class App:
             self._guide().goto_feature(self, jump)
             return jump
         self._step_i[a.name] = i
-        self._steps_done.setdefault(home, set()).add(name)
         if setp:
             cur = {k: self.current_param(k) for k in setp}
             if any(str(cur[k]) != str(v) for k, v in setp.items()):
@@ -6511,10 +6653,79 @@ class App:
                 pass
         self._pf_active = True                          # 清掉步驟時一起放回
 
+    FIRST_HINT_N = 3                                       # 第一次打開功能時提示最常調的幾個參數
+
+    def most_tuned(self, a=None, n=None):
+        """這個功能最常調的參數 [key…]：這台電腦改過的次數多的在前；還沒改過 → 參數區上面那幾個（數字或選單，不含單位前綴）。"""
+        a = a or self.current.get(self.category)
+        n = n or self.FIRST_HINT_N
+        if a is None:
+            return []
+        defs = {q.key: q for q in a.global_params}
+        order = [k for k in (getattr(self, "_param_order", None) or []) if k in defs]   # 畫面上的順序（可能是舊的）
+        order += [k for k in defs if k not in order]
+        u = getattr(self, "usage", None)
+        cnt = [(u.count(f"param:{defs[k].label}") if u is not None else 0, i, k) for i, k in enumerate(order) if k in defs]
+        used = [k for c, _i, k in sorted(cnt, key=lambda t: (-t[0], t[1])) if c > 0]
+        rest = [k for k in order if k in defs and k not in used and defs[k].kind != "bool"
+                and not k.endswith("pre") and k not in ("cmap", "offset", "curve_offsets", "stack_auto")]
+        return (used + rest)[:n]
+
+    def _maybe_first_hint(self, a):
+        """v2.68.0：看過小導覽之後，第一次打開每個功能時，參數區上面提示一次「最常調的是哪幾個參數」（點名字帶過去；✕ 關掉）。"""
+        if self._first_hint_shown is not None and (a is None or self._first_hint_shown != a.name):
+            self._hide_first_hint()
+        if a is None or not self.gui_settings.get("intro_seen"):
+            return None
+        if os.environ.get("LTA_SELFTEST") and not getattr(self, "_first_hint_test", False):
+            return None
+        seen = list(self.gui_settings.get("feat_hinted") or [])
+        if a.name in seen:
+            return None
+        keys = self.most_tuned(a)
+        if not keys:
+            return None
+        self.gui_settings["feat_hinted"] = (seen + [a.name])[-300:]
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        fr = self._first_hint
+        for w in fr.winfo_children():
+            w.destroy()
+        defs = {q.key: q for q in a.global_params}
+        tk.Label(fr, text="💡 第一次用這個功能：最常調的是", bg=T.SUBTLE, fg=T.TEXT, font=T.font(9)).pack(side="left")
+        for k in keys:
+            lab = tk.Label(fr, text=f"「{defs[k].label.split('（')[0][:14]}」", bg=T.SUBTLE, fg=T.ACCENTS[self.category]["text"],
+                           font=T.font(9, "underline"), cursor="hand2")
+            lab.pack(side="left")
+            lab.bind("<Button-1>", lambda e, k_=k: self.reveal_param(k_))
+        x = tk.Label(fr, text="✕", bg=T.SUBTLE, fg=T.MUTED, font=T.font(9), cursor="hand2")
+        x.pack(side="right")
+        x.bind("<Button-1>", lambda e: self._hide_first_hint())
+        Tooltip(x, "關掉（每個功能只提示一次）")
+        try:
+            fr.pack(fill="x", pady=(0, 4), before=self.param_scroll)
+        except tk.TclError:
+            return None
+        self._first_hint_shown = a.name
+        return keys
+
+    def _hide_first_hint(self):
+        try:
+            self._first_hint.pack_forget()
+        except tk.TclError:
+            pass
+        self._first_hint_shown = None
+
     def _after_params_built(self):
         """換功能：篩選清掉；參數多才顯示篩選框。"""
         self._refresh_changed()
         a_ = self.current.get(self.category)
+        try:
+            self._maybe_first_hint(a_)
+        except Exception:
+            pass
         dirty = getattr(self, "_filtered_stores", set())
         if a_ is not None and a_.store_key in dirty and self._step_i.get(a_.name) is None:
             dirty.discard(a_.store_key)                 # 上次離開時還在篩選 / 步驟（參數區是留著重用的）：先全部放回
@@ -6647,7 +6858,7 @@ class App:
         key = (store, self.probe, tuple(sorted(conds or ())), inline_tips, hidden,
                bool(self.gui_settings.get("help_open", not self._small_screen())), tuple(sorted(general)),
                tuple(self._pin_list("pinned_params", store)), tuple(self._pin_list("demoted_params", store)),
-               tuple(sorted(_RG.HIDDEN_PARAMS)))
+               tuple(self._pin_list("no_auto_params", store)), tuple(sorted(_RG.HIDDEN_PARAMS)))
         cache = self.__dict__.setdefault("_panel_cache", {})
         root = self._param_root
         for ent in cache.values():
@@ -6779,7 +6990,11 @@ class App:
             if prm.hideable and "隱藏這個選項" not in (tip_text or ""):
                 tip_text = (tip_text + "\n" if tip_text else "") + "（用不到：右鍵 →「隱藏這個選項」，所有分析頁一起隱藏）"
             mark = "" if (inline_tips or not tip_text) else "  ⓘ"
-            if prm.key in pins:
+            if prm.key in self._auto_pins:              # v2.68.0：自動放上面的標「★」（不是自己釘的 📌）
+                mark = "  ★" + mark
+                tip_text = ("★ 你常用（改過 " + str(self.usage.count(f"param:{prm.label}")) + " 次），所以放上面；"
+                            "右鍵 →「不要自動放上面」\n" + (tip_text or ""))
+            elif prm.key in pins:
                 mark = "  📌" + mark
             if prm.kind == "bool":
                 w = ttk.Checkbutton(self.param_frame, text=prm.label + mark, variable=var)
@@ -6907,11 +7122,31 @@ class App:
         if u is None:
             return []
         room = max(0, self.AUTO_BASIC_N - len(pins))
+        never = set(self._pin_list("no_auto_params", self._section_store_for(visible)))
         cand = [(u.count(f"param:{q.label}"), k, q.key) for k, q in enumerate(visible)
-                if q.key not in pins and q.key not in dems]
+                if q.key not in pins and q.key not in dems and q.key not in never]
         cand = [c for c in cand if c[0] >= self.AUTO_BASIC_MIN]
         cand.sort(key=lambda c: (-c[0], c[1]))
         return [c[2] for c in cand[:room]]
+
+    def _section_store_for(self, visible):
+        a = self.current.get(self.category)
+        return a.store_key if a is not None else ""
+
+    def set_no_auto(self, store, key, on=True):
+        """右鍵「不要自動放上面」（v2.68.0）：這個參數不照使用次數排到最上面（on=False 取消）。"""
+        d = {k: list(v) for k, v in (self.gui_settings.get("no_auto_params") or {}).items()}
+        lst = d.setdefault(store, [])
+        if on and key not in lst:
+            lst.append(key)
+        elif not on and key in lst:
+            lst.remove(key)
+        self.gui_settings["no_auto_params"] = {k: v for k, v in d.items() if v}
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self._build_params()
 
     def changed_params(self, a=None):
         """目前功能和預設不一樣的參數 [(名稱, 現在的值)]（參數區標題旁「● 改過 N 項」）。"""
@@ -6963,6 +7198,7 @@ class App:
         mine[name] = vals
         allp[a.store_key] = mine
         self.gui_settings["presets"] = allp
+        self._preset_used[a.store_key] = name
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
@@ -6983,7 +7219,94 @@ class App:
             v = vals.get(q.key, q.default)
             out[q.key] = bool(v) if q.kind == "bool" else ("" if v is None else str(v))
         self.set_params(out, f"☰ 套用組合「{name}」（Ctrl+Z 復原）")
+        self._preset_used[a.store_key] = name
         return True
+
+    PRESET_FORMAT = "lta-presets"
+
+    def preset_info(self, a=None):
+        """結果檔用（v2.68.0）：這個功能最後套用的組合、套用之後又改過哪些參數；沒用組合 → None。"""
+        a = a or self.current.get(self.category)
+        name = self._preset_used.get(a.store_key) if a else None
+        vals = self.presets(a).get(name) if name else None
+        if vals is None:
+            return None
+        saved = self.saved_params.get(a.store_key, {})
+        changed = []
+        for q in a.global_params:                       # 和存組合的方法一樣比：存著的值（沒存 = 預設）
+            d = q.default if q.kind == "bool" else str(q.default)
+            now = saved.get(q.key, d)
+            want = vals.get(q.key, d)
+            if str(now) != str(want):
+                changed.append(q.key)
+        return {"name": name, "changed": changed}
+
+    def export_presets(self, path=None, a=None):
+        """「☰ 組合」→ 匯出成小檔（.json），給別台電腦、同學用。回傳路徑。"""
+        a = a or self.current.get(self.category)
+        ps = self.presets(a)
+        if a is None or not ps:
+            self.status("這個功能還沒有組合（「☰ 組合」→「＋ 把目前的設定存成組合」）", "info")
+            return None
+        if path is None:
+            from ..core.common import safe_name
+            path = filedialog.asksaveasfilename(title="匯出設定組合", initialdir=self._out_dir(),
+                                                initialfile=f"組合_{safe_name(a.name)[:40]}.json",
+                                                defaultextension=".json", filetypes=[("設定組合", "*.json")])
+            if not path:
+                return None
+        from .. import __version__
+        data = {"format": self.PRESET_FORMAT, "version": 1, "app_version": __version__,
+                "feature": a.name, "store": a.store_key, "presets": ps}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        self.status(f"已匯出 {len(ps)} 個組合 → {os.path.basename(path)}", "ok")
+        return path
+
+    def import_presets(self, path=None, a=None):
+        """讀回 export_presets 的檔：只收這個功能認得的參數；同名而且內容不一樣 → 名字後面加「（匯入）」。回傳收了幾個組合。"""
+        a = a or self.current.get(self.category)
+        if a is None:
+            return 0
+        if path is None:
+            path = filedialog.askopenfilename(title="匯入設定組合", initialdir=self._out_dir(),
+                                              filetypes=[("設定組合", "*.json"), ("全部", "*.*")])
+            if not path:
+                return 0
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            self.status(f"讀不到組合檔：{e}", "error")
+            return 0
+        if not isinstance(data, dict) or data.get("format") != self.PRESET_FORMAT or not isinstance(data.get("presets"), dict):
+            self.status("這不是設定組合的檔（「☰ 組合」→「⇩ 匯出」存的才讀得到）", "error")
+            return 0
+        if data.get("store") not in (a.store_key, a.name) and data.get("feature") != a.name:
+            self.status(f"這個檔是「{data.get('feature')}」的組合，先切到那個功能再匯入", "error")
+            return 0
+        from ..core.registry import migrate_params
+        keys = {q.key for q in a.global_params}
+        allp = dict(self.gui_settings.get("presets") or {})
+        mine = dict(allp.get(a.store_key) or {})
+        n = 0
+        for name, vals in data["presets"].items():
+            if not isinstance(vals, dict):
+                continue
+            vals = {k: v for k, v in migrate_params(dict(vals), [a]).items() if k in keys}
+            nm = str(name).strip() or "匯入的組合"
+            if nm in mine and mine[nm] != vals:
+                nm += "（匯入）"
+            mine[nm] = vals
+            n += 1
+        allp[a.store_key] = mine
+        self.gui_settings["presets"] = allp
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self.status(f"匯入 {n} 個組合（「☰ 組合」裡選一個套用）", "ok" if n else "info")
+        return n
 
     def delete_preset(self, name, a=None):
         a = a or self.current.get(self.category)
@@ -7021,6 +7344,10 @@ class App:
             for name in ps:
                 sub.add_command(label=name, command=lambda n=name: self.delete_preset(n))
             m.add_cascade(label="✕ 刪掉組合", menu=sub)
+        m.add_separator()
+        m.add_command(label="⇩ 匯出組合成小檔（給別台電腦 / 同學）…", command=self.export_presets,
+                      state="normal" if ps else "disabled")
+        m.add_command(label="⇧ 從檔案匯入組合…", command=self.import_presets)
         return m
 
     def _preset_popup(self, widget):
@@ -7073,6 +7400,10 @@ class App:
             m.add_command(label="取消 📌（回到原本的位置）", command=lambda: self._set_pin(store, key, None))
         else:
             m.add_command(label="📌 釘到常用（永遠放在最上面）", command=lambda: self._set_pin(store, key, "pin"))
+        if key in (getattr(self, "_auto_pins", None) or []):
+            m.add_command(label="★ 不要自動放上面（照原本的位置）", command=lambda: self.set_no_auto(store, key, True))
+        elif key in self._pin_list("no_auto_params", store):
+            m.add_command(label="★ 可以自動放上面（常用就排到最上面）", command=lambda: self.set_no_auto(store, key, False))
         if demoted:
             m.add_command(label="移回原本的位置", command=lambda: self._set_pin(store, key, None))
         else:
@@ -8429,8 +8760,8 @@ class App:
         leg, ax, k, t, orig = lh
         a = self.current[self.category]
         ov = self.labels.setdefault(a.name, {})
-        last = getattr(self, "_last_leg_toggle", None)        # 第一下會切換隱藏 → 還原
-        if last and time.time() - last[0] < 1.0 and last[2] == orig:
+        last = getattr(self, "_last_leg_toggle", None)        # 點兩下比較慢、第一下的隱藏已經做了 → 還原
+        if last and time.time() - last[0] < 0.6 and last[2] == orig:
             hidden = (ov.get("hidden") or {}).get(last[1], [])
             if orig in hidden:
                 hidden.remove(orig)
@@ -8632,7 +8963,13 @@ class App:
         if event.button == 1 and getattr(event, "dblclick", False):      # 點兩下圖例的一項 → 改名
             lh = self._legend_text_at(event)
             if lh is not None:
+                self._cancel_leg_toggle()                # 第一下的隱藏還沒做：取消（線不會消失）
                 self._rename_legend(lh)
+                return
+        if event.button == 3:                            # 圖例的一項按右鍵 → 改名 / 隱藏選單
+            lh = self._legend_text_at(event)
+            if lh is not None:
+                self._legend_menu(event, lh)
                 return
         if event.button == 1 and getattr(event, "dblclick", False):      # 點兩下標籤 → 直接改名
             hit = self._label_at(event)
@@ -8927,6 +9264,9 @@ class App:
                       command=lambda: self.copy_run_figure(ids), state=st)
         m.add_command(label="ⓘ 量測時的儀器設定…" if n != 2 else "ⓘ 比較這兩筆的儀器設定…",
                       command=lambda: self.show_snapshot(ids), state="normal" if 1 <= n <= 2 else "disabled")
+        no_iac = [r_ for r_ in ids if self.run_no_iac(self.db.info(r_))] if self.db else []
+        if no_iac:
+            m.add_command(label=f"〰? 填 lock-in 交流激發 I_ac（{len(no_iac)} 筆找不到）…", command=self.edit_lockin_amps)
         warn_ids = [r_ for r_ in ids if self.run_dir_warning(self.db.info(r_))] if self.db else []
         fixed_ids = [r_ for r_ in ids if str(r_) in self._desc_fixes()]
         if warn_ids:
@@ -10361,7 +10701,44 @@ class App:
             m.add_command(label=f"— {name} —", state="disabled")
             for text, fn in groups[name]:
                 m.add_command(label=text, command=lambda f=fn, t=text: self._run_fix(f, t))
+        secs = self.text_sections()
+        if sum(1 for _h, t_ in secs if t_.strip()) >= 2:   # v2.68.0：文字結果的某一段直接複製（不用整段選）
+            if not first:
+                m.add_separator()
+            sub = tk.Menu(m, tearoff=0)
+            for k, (title, txt) in enumerate(secs):
+                if txt.strip():
+                    sub.add_command(label=title or f"第 {k + 1} 段", command=lambda k_=k: self.copy_text_section(k_))
+            sub.add_separator()
+            sub.add_command(label="全部文字", command=lambda: self.copy_text_section(None))
+            m.add_cascade(label="⧉ 複製文字結果的一段", menu=sub)
         return m
+
+    def text_sections(self):
+        """文字結果分成段（空行分開）：[(小標題, 那一段的文字)]；第一段是「摘要」。"""
+        last = getattr(self, "_text_last", None)
+        body = str(last[1]) if last else str(getattr(getattr(self, "result", None), "text", "") or "")
+        out = []
+        if not body.strip():
+            return out
+        for k, blk in enumerate(body.split("\n\n")):          # 和 _insert_folded 同樣的分法（第 k 段 = 小標題 k）
+            first_line = (blk.strip().split("\n") or [""])[0].strip()
+            title = "摘要" if k == 0 else (first_line[:30] + ("…" if len(first_line) > 30 else ""))
+            out.append((title, blk.strip("\n")))
+        return out
+
+    def copy_text_section(self, k):
+        """複製文字結果的第 k 段（None = 全部）。回傳複製的文字。"""
+        secs = self.text_sections()
+        if k is None:
+            text = "\n\n".join(t for _h, t in secs if t.strip())
+            label = "全部文字"
+        elif 0 <= k < len(secs):
+            label, text = secs[k]
+        else:
+            return ""
+        self.copy_text(text, f"已複製文字結果「{label}」（{text.count(chr(10)) + 1} 行）")
+        return text
 
     def _show_fixes(self, actions, keep=0):
         """在圖上方顯示解法按鈕；actions = [(按鈕文字, 動作)]，空的就收起來。
@@ -10381,8 +10758,9 @@ class App:
                 for text, fn in show:
                     ttk.Button(flow.group(), text=text, style="Accent.TButton",
                                command=lambda f=fn, t=text: self._run_fix(f, t)).pack()
-                if more:
-                    mb = ttk.Button(flow.group(), text=f"⋯ 更多（{len(more)}）", style="Small.TButton")
+                if more or len(self.text_sections()) >= 3:       # 文字結果分好幾段：「⋯ 更多」可以複製某一段
+                    mb = ttk.Button(flow.group(), text=f"⋯ 更多（{len(more)}）" if more else "⋯ 更多",
+                                    style="Small.TButton")
                     mb.configure(command=lambda b=mb, mm=more: self._popup_fix_more(b, mm))
                     mb.pack()
                     Tooltip(mb, "其他一鍵動作：分成存檔讀回、跳轉、復原、其他，常用的排前面"
@@ -10712,6 +11090,10 @@ class App:
             self._push_history([("__lockinamp__", "", "", old,
                                  json.dumps({str(k): v for k, v in new.items()}, sort_keys=True))])
             win.destroy()
+            try:
+                self._fill_tree()                          # 清單的「〰?」跟著更新
+            except Exception:
+                pass
             self.status(f"lock-in 激發振幅：{len(new)} 筆手動填的（其他自動）", "ok")
             if self.tree.selection():
                 self._schedule_plot(60)
@@ -10858,6 +11240,7 @@ class App:
                 hints = self._hint_fixes(a, items)
                 self._show_fixes(hints + acts, keep=len(hints))
                 self.set_section_status(getattr(res, "section_status", None))   # 小標題右邊的狀態（例如 B₀ 怎麼對準的）
+                self._mark_steps(a, items, getattr(res, "step_marks", None))  # 步驟列：真的做完才打 ✓
                 self._update_live_badge()                                   # 正在量的那筆：左下角「● 量測中…」
                 self._warn_dirs()                                           # 描述寫 By、其實是 z 方向的磁鐵
                 if getattr(self, "_copy_after_plot", None):                  # run 清單右鍵「複製這筆的圖」：畫好就複製
@@ -11507,9 +11890,24 @@ class App:
             t.insert("end", sep)
             t.tag_configure(tb, elide=not opened)
             t.tag_bind(th, "<Button-1>", lambda e, k_=k: self.toggle_text_fold(k_))
+            t.tag_bind(th, "<Button-3>", lambda e, k_=k: self._fold_menu(e, k_))
             t.tag_bind(th, "<Enter>", lambda e: t.configure(cursor="hand2"))
             t.tag_bind(th, "<Leave>", lambda e: t.configure(cursor=""))
             self._folds.append(dict(k=k, key=key, open=opened, title=hdr.strip()))
+
+    def _fold_menu(self, event, k):
+        """文字結果小標題按右鍵：複製這一段。"""
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="⧉ 複製這一段", command=lambda: self.copy_text_section(k))
+        m.add_command(label="▸ / ▾ 收起 / 展開", command=lambda: self.toggle_text_fold(k))
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                pass
+        return "break"
 
     def toggle_text_fold(self, k, opened=None):
         """文字結果的第 k 段收起 / 展開（記住：下次同一個小標題照這樣）。回傳現在有沒有打開。"""
@@ -12811,6 +13209,26 @@ class App:
         self._update_proc_chip()
         self.status(msg, "ok")
 
+    def add_pipeline_step(self, key, open_dialog=True):
+        """v2.68.0：在資料處理加一步（已經有就打開那一步），總開關打開、打開「🧪 資料處理」。背景相減、線性化從左邊的卡片
+        改成步驟後，Ctrl+K「背景相減」「線性化」走這裡。可以 Ctrl+Z。線性化後面沒有「微分」就順便加一個。"""
+        pipe = PL.normalize(getattr(self, "_pipeline", None))
+        have = [st for st in pipe["steps"] if st["key"] == key]
+        if have:
+            have[0]["on"] = True
+        else:
+            pipe["steps"].append(PL.new_step(key))
+            if key == "linearize" and not any(st["key"] == "deriv" for st in pipe["steps"]):
+                pipe["steps"].append(PL.new_step("deriv"))
+        pipe["on"] = True
+        if (pipe["scope"] == "只有 1D" and self.category != "1D") or (pipe["scope"] == "只有 2D" and self.category != "2D"):
+            pipe["scope"] = PL.SCOPES[0]
+        self.set_pipeline(pipe)
+        if open_dialog:
+            self.open_pipeline()
+        self.status(f"資料處理：{PL.STEPS[key][0]} 開著（在「🧪 資料處理」調參數；「↗ 詳細」看完整的功能；Ctrl+Z 復原）", "ok")
+        return pipe
+
     def set_pipeline(self, pipe, record=True):
         """換資料處理的設定：存到這個資料庫、放進 Ctrl+Z 紀錄、重畫。"""
         new = PL.normalize(pipe)
@@ -13387,9 +13805,13 @@ class App:
         cards = list(getattr(res, "cards", None) or [])
         names = {str(k) for k, _v in cards}
         cards += [c for c in (getattr(res, "file_cards", None) or []) if str(c[0]) not in names]   # 例如每個方向的 B₀、B_c
+        try:
+            preset = self.preset_info(a)
+        except Exception:
+            preset = None
         return RS.build(a.name, self.category, runs, db_path, params,
                         cards=cards, text=getattr(res, "text", "") or "",
-                        files=files, user=ID.name(), app_version=__version__)
+                        files=files, user=ID.name(), app_version=__version__, preset=preset)
 
     def _result_name(self):
         from ..core import results as RS

@@ -804,6 +804,16 @@ HOWTO = {
 SECTION_HELP = {sec: name for name, h in HOWTO.items() for sec in h.get("sections", [])}
 
 
+def howtos_for_param(key, section="", limit=3):
+    """有提到這個參數（或它的小標題那一區）的「怎麼做」（v2.68.0：「這是什麼？」點到參數時列出來）。"""
+    out = []
+    for title, h in HOWTO.items():
+        sc = (2 if key and key in (h.get("params") or []) else 0) + (1 if section and section in (h.get("sections") or []) else 0)
+        if sc:
+            out.append((-sc, len(out), title))
+    return [t for _s, _k, t in sorted(out)][:limit]
+
+
 def related_howtos(analysis, limit=None):
     """跟這個分析功能有關的「怎麼做」，最相關的在前面（使用者 2026-12-16：畫 Ic vs B 時先列 B₀、門檻那幾則）。
     分數：就是這個功能的說明 +4；這個功能有那一則的參數區（小標題）+3，那一則又是最常用的（core：B₀、找 Ic 的門檻）再 +5；
@@ -1049,6 +1059,12 @@ ACTIONS = [
     ("量測時的儀器設定（snapshot）", "run 清單右鍵「ⓘ 量測時的儀器設定」，或圖右上角的「ⓘ」：qcodes 存的儀器設定（lock-in 頻率、"
      "閘極電壓、溫度…）樹狀清單、可以搜尋；選兩筆時比較差在哪（像 plottr 的 Show Info）",
      "snapshot 儀器 設定 station show info lock-in 頻率 time constant 比較 差異 參數 plottr", "snapshot", "listmenu: ⓘ 量測時的儀器設定（或圖右上角的 ⓘ）"),
+    ("⊖ 背景相減（資料處理的一步）", "資料處理加「背景相減」：多項式（到 10 次）或寬平滑當背景扣掉，疊在任何功能前面（看閘極掃描的振盪、扣斜率）；"
+     "「↗ 詳細」打開上下對照的完整功能", "背景 background 相減 扣背景 多項式 poly 振盪 殘差 residual 寬平滑 前處理",
+     "step_bg", "icons: 🧪 資料處理 →「背景相減」"),
+    ("╱ 線性化 dV/dI（資料處理的一步）", "資料處理加「線性化」＋「微分」：|I| 超過 edges 的兩側用直線取代雜訊再微分，疊在任何功能前面；"
+     "每筆不同的 edge、拖曳調整用「↗ 詳細」", "線性化 linearize linearized edge 兩側 直線 雜訊 dV/dI Huber 前處理",
+     "step_linearize", "icons: 🧪 資料處理 →「線性化」"),
     ("🧪 資料處理（可疊）", "平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，套用到所有分析功能",
      "pipeline 處理 平滑 smooth 背景 background 相減 微分 derivative log 正規化 normalize 對稱化 裁切 crop 前處理",
      "pipeline", "icons: 🧪 資料處理"),

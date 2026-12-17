@@ -392,7 +392,7 @@ def ic_overlay(fig, items, p):
     sec_st = ({B0_SECTION: f"每筆各自對準：{n_sh} / {len(data)} 筆有平移"} if p.get("center")
               else {B0_SECTION: "沒有平移"})
     return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, actions=actions, on_click=on_click,
-                  section_status=sec_st,
+                  section_status=sec_st, step_marks=["④ 多筆比較"] if len(data) >= 2 else [],
                   span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
                               step=step if not p.get("offset") else float(p["offset"]), base=0.0, raws=main))
@@ -570,4 +570,9 @@ def _overlay_steps():
 
 
 ic_overlay.steps = _overlay_steps()
-ic_overlay.steps_home = "多筆 Ic(B) 疊圖（干涉圖案比較）"
+def _edges_name():
+    from .ic_edges import NAME as EDGES_NAME
+    return EDGES_NAME
+
+
+ic_overlay.steps_home = _edges_name()                    # 和描邊頁共用 ✓（兩頁的步驟列一樣）

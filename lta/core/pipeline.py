@@ -16,6 +16,7 @@ import numpy as np
 from . import measurement as M
 
 SCOPES = ("全部", "只有 1D", "只有 2D")
+BG_METHODS = ("多項式擬合", "寬平滑（Savitzky–Golay）")
 SUBMEAN = ("每條掃描減自己的平均", "每條掃描減自己的中位數", "每欄減平均（沿慢軸）", "每欄減中位數（沿慢軸）")
 
 
@@ -127,6 +128,33 @@ def ac_from_snapshot(snap):
     return None
 
 
+_PHASE_RE = __import__("re").compile(r"(_p|_phase|_theta|θ|_deg)$", __import__("re").I)
+
+
+def lockin_channels(names, units):
+    """(直流電壓, lock-in 振幅, 相位) 的量測值名稱；沒有的是 None（例如 meas_voltage_K2、meas_voltage_Lockin1、…_P）。"""
+    names = list(names or [])
+    units = units or {}
+
+    def unit(n):
+        return str(units.get(n, "") or "").strip().lower()
+    phase = [n for n in names if is_lockin(n) and (unit(n) in ("deg", "degree", "degrees", "°", "rad")
+                                                   or _PHASE_RE.search(n))]
+    amp = [n for n in names if is_lockin(n) and n not in phase and unit(n) == "v"]
+    dc = [n for n in names if not is_lockin(n) and unit(n) == "v"]
+    return (dc[0] if dc else None), (amp[0] if amp else None), (phase[0] if phase else None)
+
+
+def missing_ac(info, manual=None):
+    """這筆有 lock-in 振幅通道，但交流激發哪裡都找不到（沒手動填、儀器設定沒有、名稱 / 檔名沒寫）→ True（清單標「〰?」）。"""
+    if info is None or lockin_channels(getattr(info, "measured", []), getattr(info, "units", {}))[1] is None:
+        return False
+    if manual and getattr(info, "run_id", None) in manual:
+        return False
+    name = getattr(info, "exp_name", "") or ""
+    return not (ac_from_name(name) or ac_from_tag(name) or auto_ac(info))
+
+
 _AUTO_CACHE = {}
 
 
@@ -197,9 +225,20 @@ STEPS = {
     "smooth": ("平滑", [("window", "視窗（點）", "11", None, "奇數；越大越平滑但峰會變寬"),
                       ("method", "方法", "Savitzky–Golay", ("Savitzky–Golay", "移動平均", "中位數（去尖峰）"), "")],
                "Savitzky–Golay 保留峰形；移動平均最簡單；中位數可以去掉單點尖峰"),
-    "bg": ("背景相減", [("order", "多項式次數", "1", ("0", "1", "2", "3", "5"), "0 = 減平均、1 = 減直線…"),
-                     ("region", "用哪些點擬合", "全部", ("全部", "兩端各 20%", "中間 40%"), "例如超導 IV 的正常態背景用兩端")],
-           "擬合多項式背景後減掉（例如減掉線性背景、接觸電阻造成的斜率）"),
+    "bg": ("背景相減", [("method", "背景", BG_METHODS[0], BG_METHODS, "多項式擬合；或很寬的平滑當背景（看振盪、小台階）"),
+                     ("order", "多項式次數", "1", ("0", "1", "2", "3", "5", "7", "10"),
+                      "0 = 減平均、1 = 減直線…；閘極掃描看振盪常用 10（太高會把想看的結構也扣掉）"),
+                     ("window", "寬平滑（點）", "0", None, "背景選「寬平滑」時用；0 = 自動（約 1/5 的點）"),
+                     ("region", "用哪些點擬合", "全部", ("全部", "兩端各 20%", "中間 40%"), "例如超導 IV 的正常態背景用兩端"),
+                     ("lo", "擬合 x 下限", "", None, "x 軸顯示單位，空白 = 不限（範圍外用同一條背景外插）"),
+                     ("hi", "擬合 x 上限", "", None, "空白 = 不限")],
+           "擬合多項式（或寬平滑）背景後減掉：減掉線性背景、接觸電阻造成的斜率，或閘極掃描扣掉大背景看振盪。"
+           "v2.68.0 起取代左邊的「背景相減」卡片，可以疊在任何功能前面"),
+    "linearize": ("線性化（兩側直線取代雜訊）", [
+        ("edges", "edges (μA)", "-870, 950", None, "負側, 正側：|I| 超過這裡的部分用 Huber 直線取代（再接「微分」就是線性化 dV/dI）"),
+        ("width", "擬合寬度 (μA)", "500", None, "edge 外面拿多寬的一段擬合直線")],
+        "超導 IV 的正常態兩側用直線取代雜訊（notebook 第 13–16 格）；後面接「微分」= 線性化 dV/dI。"
+        "每筆要不同的 edge、拖曳 ▼ 調整：用「↗ 詳細」打開完整的線性化功能"),
     "deriv": ("微分", [("smooth", "微分時平滑（點）", "0", None, "0 = 直接差分；奇數 = 用 Savitzky–Golay 微分")],
               "dy/dx：例如 V(I) → dV/dI、I(V) → dI/dV；再加一次就是二次微分"),
     "abs": ("絕對值", [], "|y|，例如 log 前先取絕對值"),
@@ -217,17 +256,22 @@ STEPS = {
     "symx": ("對稱化", [("how", "方式", "反對稱（奇函數）", ("反對稱（奇函數）", "對稱（偶函數）"), "")],
              "y(x) 和 y(−x) 平均：反對稱 = [y(x) − y(−x)]/2，對稱 = [y(x) + y(−x)]/2（例如霍爾、去掉熱電壓）"),
 }
-ORDER = ("lockin", "crop", "smooth", "bg", "deriv", "abs", "log", "norm", "offset", "submean", "symx")
+ORDER = ("lockin", "crop", "smooth", "bg", "linearize", "deriv", "abs", "log", "norm", "offset", "submean", "symx")
 PRESETS = {
     "平滑 → 背景相減 → 微分 → log": ["smooth", "bg", "deriv", "log"],
     "平滑 → 微分": ["smooth", "deriv"],
     "減直線背景": ["bg"],
+    "線性化 dV/dI（兩側直線 → 微分）": ["linearize", "deriv"],
     "二次微分（平滑後微分兩次）": ["smooth", "deriv", "deriv"],
     "對稱化（反對稱）": ["symx"],
     "lock-in 訊號當作 dV/dI": ["lockin"],
     "lock-in → 二次微分 d²V/dI²": ["lockin", "smooth", "deriv"],
     "每條掃描減平均（看細小的變化）": ["submean"],
 }
+
+
+# v2.68.0：這兩個功能改成資料處理的步驟（左邊清單不再單獨列卡片）；「↗ 詳細」打開完整的功能（上下對照、逐筆設定）
+DETAIL = {"bg": "背景相減（多項式 / 平滑）", "linearize": "線性化 dV/dI（兩側直線取代雜訊）"}
 
 
 def new_step(key):
@@ -340,8 +384,22 @@ def _value_at(x, y, how):
     return np.nanmean(y)
 
 
-def _bg(x, y, order, region):
+def _bg(x, y, order, region, method="", window=0, xlo=None, xhi=None):
+    """減背景：多項式（先把 x 標準化，10 次也不會數值不穩）或很寬的 Savitzky–Golay 平滑。
+    xlo / xhi：只用這段 x 擬合（SI 單位），範圍外用同一條多項式外插。"""
     ok = np.isfinite(x) & np.isfinite(y)
+    if str(method).startswith("寬平滑"):
+        n = int(ok.sum())
+        if n < 7:
+            return y
+        o = np.flatnonzero(ok)[np.argsort(x[ok])]
+        w = int(window) if int(window or 0) > 3 else max(n // 5, 5)
+        w = w if w % 2 else w + 1
+        w = min(w, n if n % 2 else n - 1)
+        from scipy.signal import savgol_filter
+        out = y.copy()
+        out[o] = y[o] - savgol_filter(y[o], w, 2)
+        return out
     if ok.sum() <= order + 1:
         return y
     xs = x[ok]
@@ -352,10 +410,45 @@ def _bg(x, y, order, region):
         use &= (x <= lo + 0.2 * span) | (x >= hi - 0.2 * span)
     elif span > 0 and region.startswith("中間"):
         use &= np.abs(x - (lo + hi) / 2) <= 0.2 * span
+    if xlo is not None:
+        use &= x >= xlo
+    if xhi is not None:
+        use &= x <= xhi
     if use.sum() <= order + 1:
         use = ok
-    c = np.polyfit(x[use], y[use], int(order))
-    return y - np.polyval(c, x)
+    xm, xsd = float(np.mean(x[use])), float(np.std(x[use]) or 1.0)
+    c = np.polyfit((x[use] - xm) / xsd, y[use], int(order))
+    return y - np.polyval(c, (x - xm) / xsd)
+
+
+def parse_edges(text):
+    """「-870, 950」→ (-870.0, 950.0)（μA）；看不懂 → ValueError。"""
+    parts = [t for t in str(text).replace("，", ",").replace(";", ",").split(",") if t.strip()]
+    if len(parts) != 2:
+        raise ValueError(f"edges 要兩個數字（負側, 正側），收到「{text}」")
+    a, b = float(parts[0]), float(parts[1])
+    return (min(a, b), max(a, b))
+
+
+def _linearize(x, y, edges, width):
+    """|I| 超過 edge 的部分用 Huber 直線取代（x、y 都是 SI；edges、width 是 μA）。點不夠 → 原樣。"""
+    try:
+        neg, pos = parse_edges(edges)
+    except ValueError:
+        return y
+    w = abs(_f(width, 500.0)) or 500.0
+    ok = np.isfinite(x) & np.isfinite(y)
+    xu = x / 1e-6
+    from .common import robust_linear_fit
+    out = y.copy()
+    for side, edge in (("neg", neg), ("pos", pos)):
+        fit = ok & ((xu < edge) & (xu >= edge - w) if side == "neg" else (xu > edge) & (xu <= edge + w))
+        if np.count_nonzero(fit) < 3:
+            continue
+        b0, b1 = robust_linear_fit(xu[fit], y[fit] / 1e-3)          # 和線性化功能一樣用 μA、mV 擬合（Huber 尺度一樣）
+        m = (xu < edge) if side == "neg" else (xu > edge)
+        out[m] = (b0 + b1 * xu[m]) * 1e-3
+    return out
 
 
 def _symx(x, y, odd):
@@ -392,7 +485,11 @@ def run_1d(x, y, steps, x_scale=1.0):
                 y = y.copy()
                 y[ok] = _smooth(y[ok], _odd(st.get("window"), 11), str(st.get("method", "")))
         elif k == "bg":
-            y = _bg(x, y, int(_f(st.get("order"), 1)), str(st.get("region", "全部")))
+            lo, hi = _f(st.get("lo"), None), _f(st.get("hi"), None)
+            y = _bg(x, y, int(_f(st.get("order"), 1)), str(st.get("region", "全部")), str(st.get("method", "")),
+                    int(_f(st.get("window"), 0)), None if lo is None else lo * x_scale, None if hi is None else hi * x_scale)
+        elif k == "linearize":
+            y = _linearize(x, y, st.get("edges", ""), st.get("width", "500"))
         elif k == "deriv":
             ok = np.isfinite(x) & np.isfinite(y)
             out = np.full_like(y, np.nan)

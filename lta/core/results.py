@@ -72,8 +72,10 @@ def _now_iso():
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(t)) + f"{sign}{off // 3600:02d}:{off % 3600 // 60:02d}"
 
 
-def build(analysis, category, runs, db_path, params, cards=(), text="", files=None, user="", app_version=""):
-    """組出一份 schema 2 的結果。runs：[(run_id, guid), ...]（第一筆是主要的）。"""
+def build(analysis, category, runs, db_path, params, cards=(), text="", files=None, user="", app_version="",
+          preset=None):
+    """組出一份 schema 2 的結果。runs：[(run_id, guid), ...]（第一筆是主要的）。
+    preset：用了哪個「☰ 組合」（v2.68.0，可有可無）：{"name": 組合名稱, "changed": [套用後又改過的參數]}。"""
     runs = [(int(r), str(g or "")) for r, g in runs]
     prov = {"app": APP, "app_version": str(app_version or ""), "user": str(user or ""),
             "db_path": str(db_path or ""),
@@ -81,6 +83,8 @@ def build(analysis, category, runs, db_path, params, cards=(), text="", files=No
             "qcodes_guid": runs[0][1] if runs else "",
             "runs": [{"run_id": r, "qcodes_guid": g} for r, g in runs],
             "params": _plain(dict(params or {}))}
+    if preset and preset.get("name"):
+        prov["preset"] = {"name": str(preset["name"]), "changed": [str(k) for k in (preset.get("changed") or [])]}
     text = str(text or "")
     return {"format": FORMAT, "schema": SCHEMA, "created": _now_iso(), "provenance": prov,
             "analysis": {"name": str(analysis or ""), "category": str(category or "")},

@@ -4,7 +4,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
 from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
-                      axis_scale, make_axes, finish, contrast_color, compute_derivative, derivative_label, deriv_unit, sweep_legs,
+                      axis_scale, make_axes, finish, contrast_color, TWIN_PARAMS, TWIN_MULTI, twin_axes, align_zero, robust_ylim, style_twin, compute_derivative, derivative_label, deriv_unit, sweep_legs,
                       _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort)
 from ..core.measurement import si_scale as _si
 
@@ -285,7 +285,7 @@ def derivative_vs_v_ud(fig, items, p):
 
 
 @analysis("1D", NAME_V_OV, group="超導 × 溫度", icon="⫶", order=100.6, item_defaults=_offset_defaults, store=NAME_V,
-          modes=("current_bias", "voltage_bias"), params=PARAMS + MAR_PARAMS,
+          modes=("current_bias", "voltage_bias"), params=PARAMS + TWIN_PARAMS + MAR_PARAMS,
           help="dV/dI（實線，左邊的 Y 軸）和 I–V（虛線，右邊的 Y 軸）疊在同一張，橫軸是量到的 V。和「dV/dI 對 V」共用參數。",
           titles={"4": "dV/dI 對 V + I–V 疊圖", "2": "dI/dV 對 I + V–I 疊圖"})
 def derivative_vs_v_ov(fig, items, p):
@@ -315,10 +315,12 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     if iv_mode == IV_WITH[1]:                           # 上 I–V、下 dV/dI（X 軸連動）
         ax_iv, ax_d = fig.subplots(2, 1, sharex=True, gridspec_kw=dict(height_ratios=[1, 1.4]))
         axes, used = [ax_d] * len(items), [ax_d]
-    elif iv_mode == IV_WITH[2]:                         # 疊在同一張：右 Y 軸是 I
-        ax_d = fig.add_subplot(111)
-        ax_iv = ax_d.twinx()
-        axes, used = [ax_d] * len(items), [ax_d]
+    elif iv_mode == IV_WITH[2]:                         # 疊在同一張：右 Y 軸是 I（好幾筆可以每筆一張小圖）
+        per_run = p.get("tw_multi", TWIN_MULTI[0]) == TWIN_MULTI[0] and len(items) > 1
+        pairs, used_pairs = twin_axes(fig, len(items), per_run)
+        axes = [q[0] if q else None for q in pairs]
+        used = [q[0] for q in used_pairs]
+        ax_iv = [q[1] if q else None for q in pairs]
     else:
         axes, used = make_axes(fig, len(items), p["layout"])
     rows, lines = [], []
@@ -330,7 +332,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     for k, (it, (x, d), (fx, fd, bx, bd), ax) in enumerate(zip(items, ders, legs, axes)):
         if ax is None or not len(x):
             continue
-        off = item_value(p, "item_offset", it, k * p["offset"]) if overlay else 0.0
+        off = item_value(p, "item_offset", it, k * p["offset"]) if overlay and len(set(map(id, axes))) == 1 else 0.0
         sxi = sx
         if mar:
             dT = mar["delta"].get(it.run_id, 0.0)
@@ -352,7 +354,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
         if not mar:
             lines.append(f"run {it.run_id:>4}  {it.label:<14} 零偏壓附近 {zero:.5g}   "
                          f"最大 {d[k_max]:.5g} @ {x[k_max] / sx:+.4g}   （SI 單位）")
-    if mar and mar["show"] and overlay and used:
+    if mar and mar["show"] and overlay and used and len(set(map(id, used))) == 1:
         for (n, sg), pts in guide.items():               # 同一階：虛線把每個溫度的記號連起來
             if len(pts) >= 2:
                 xs_, ys_ = zip(*pts)
@@ -361,13 +363,45 @@ def _plot(fig, items, p, by_v, iv_mode=None):
             for n in range(1, mar["n_max"] + 1):
                 for sg in (1, -1):
                     used[0].axvline(sg * 2.0 / n, color="0.6", ls=":", lw=0.8, gid="nohover")
+    per_ax = isinstance(ax_iv, list)
     if ax_iv is not None:
-        _plot_iv(ax_iv, items, curves, iv_scale, iv_mode == IV_WITH[2], dcs)
+        if per_ax:                                       # 疊圖：每一組左右軸畫自己的那幾筆 I–V
+            groups = {}
+            for k, (it, c) in enumerate(zip(items, curves)):
+                if ax_iv[k] is not None:
+                    groups.setdefault(id(ax_iv[k]), (ax_iv[k], []))[1].append(k)
+            for axr, ks in groups.values():
+                _plot_iv(axr, [items[k] for k in ks], [curves[k] for k in ks], iv_scale, True,
+                         [dcs[k] for k in ks] if dcs else None, single=len(items) == 1 or len(ks) == 1)
+        else:
+            _plot_iv(ax_iv, items, curves, iv_scale, iv_mode == IV_WITH[2], dcs)
         if iv_mode == IV_WITH[1]:
             ax_iv.tick_params(labelbottom=False)
-    finish(used, xl, yl, overlay, len(items))
-    if iv_mode == IV_WITH[2] and used and used[0].get_legend() is not None:
-        used[0].get_legend().set_bbox_to_anchor((1.12, 1))       # 右邊有 I 的 Y 軸：圖例再往右一點
+    multi_ax = len(set(map(id, used))) > 1
+    finish(used, xl, yl, overlay and not multi_ax, len(items) if not multi_ax else 1)
+    if per_ax:
+        for axl in used:
+            axr = next(r_ for l_, r_ in zip(axes, ax_iv) if l_ is axl)
+            axr.set_zorder(axl.get_zorder() + 1)          # I–V 那一層在上面、背景透明
+            axr.patch.set_visible(False)
+            for ln in axl.get_lines():
+                if ln.get_gid() != "nohover":
+                    ln.set_alpha(0.75)
+                    ln.set_linewidth(0.9)
+            if p.get("tw_robust", True):
+                robust_ylim(axl)
+            if p.get("tw_zero", True):
+                align_zero(axl, axr)
+            ll, lr = [l_ for l_ in axl.get_lines() if l_.get_gid() != "nohover"], axr.get_lines()
+            if ll and lr and (multi_ax or len(items) == 1):
+                style_twin(axl, axr, ll[0].get_color(), lr[0].get_color())
+            if multi_ax and axl.get_lines():
+                axl.set_title(axl.get_lines()[0].get_label(), fontsize=9)
+                if axl is not used[-1] and axl is not used[-2 if len(used) > 1 and len(used) % 2 == 0 and
+                                                          len(used) > 3 else -1]:
+                    axl.set_xlabel("")                   # 只有最下面一列寫橫軸名稱（不會蓋到下一張的標題）
+        if used and used[0].get_legend() is not None:
+            used[0].get_legend().set_bbox_to_anchor((1.12, 1))   # 右邊有 I 的 Y 軸：圖例再往右一點
     nl = noise_lines(items, curves, p)
     if by_v:
         lk = any(pre_order(c.y) for c in curves)
@@ -392,12 +426,12 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     return Result(text="\n".join(lines), cards=cards, export=export)
 
 
-def _plot_iv(ax, items, curves, scales, twin, dcs=None):
+def _plot_iv(ax, items, curves, scales, twin, dcs=None, single=None):
     """I–V 曲線畫在 ax（橫軸是量到的 V，和 dV/dI 對 V 同一個縮放；縱軸是 I）。
     twin（疊在同一張的右軸）：虛線、細一點；只有一筆時用橘色（dV/dI 是那一筆的顏色）。lock-in 沒有直流 V：V 用積分。"""
     Is = [c.x.values for c in curves]
     sI, lI = axis_scale([c.x for c in curves])
-    single = len(items) == 1
+    single = len(items) == 1 if single is None else single
     for ci, (it, c) in enumerate(zip(items, curves)):
         sxi = scales.get(it.run_id)
         if sxi is None:
@@ -407,10 +441,10 @@ def _plot_iv(ax, items, curves, scales, twin, dcs=None):
         dc = dcs[ci] if dcs else None
         v = dc if dc is not None else (other_axis(x, y, x, k) if k else y)
         col = contrast_color(it.color) if (twin and single) else it.color
-        ln, = ax.plot(v / sxi, x / sI, ls="--" if twin else "-", lw=1.0 if twin else 1.2, color=col,
-                      alpha=0.85 if twin else 1.0, label=f"{it.label}（I，右軸）" if twin else it.label)
+        ln, = ax.plot(v / sxi, x / sI, ls="-", lw=1.8 if twin else 1.2, color=col, zorder=5,
+                      label=f"{it.label}（I，右軸）" if twin else it.label)
         ln.lta_owner_label = it.label
-    ax.set_ylabel(lI + ("（虛線）" if twin else ""))
+    ax.set_ylabel(lI + ("（粗線）" if twin else ""))
     if twin:
         ax.axhline(0, color="0.75", lw=0.6, gid="nohover", zorder=0)
     del Is

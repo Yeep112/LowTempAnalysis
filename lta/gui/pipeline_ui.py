@@ -13,6 +13,7 @@ from .widgets import Tooltip, scroll_dialog
 class PipelineDialog:
     def __init__(self, app):
         self.app = app
+        self.detail_buttons = {}
         old = getattr(app, "_pipe_dlg", None)
         try:
             if old is not None and old.win.winfo_exists():
@@ -85,6 +86,7 @@ class PipelineDialog:
             tk.Label(lst, text="還沒有步驟：按下面的「＋ 加一步」或選一個範本。", bg=T.CARD, fg=T.FAINT,
                      font=T.font(9)).pack(anchor="w", pady=6)
         n = len(pipe["steps"])
+        self.detail_buttons = {}
         for i, st in enumerate(pipe["steps"]):
             self._row(lst, i, n, st, acc, pipe["on"])
 
@@ -151,23 +153,37 @@ class PipelineDialog:
             b.pack(side="right", padx=(2, 0))
             if not ok:
                 b.state(["disabled"])
+        detail = PL.DETAIL.get(st["key"])
+        if detail:                                       # v2.68.0：原本是左邊的功能卡片 → 「↗ 詳細」打開完整的功能
+            db = ttk.Button(head, text="↗ 詳細", style="Small.TButton",
+                            command=lambda d=detail: self._open_detail(d))
+            db.pack(side="right", padx=(2, 6))
+            Tooltip(db, f"打開完整的「{detail}」：上下對照、每筆各自設定、在圖上拖曳調整")
+            self.detail_buttons[st["key"]] = db
         if params:
-            pr = tk.Frame(fr, bg=bg)
+            from .widgets import Flow                    # 參數多時自動換行（不會被切掉）
+            pr = Flow(fr, bg=bg, gap=T.px(12), pady=T.px(2))
             pr.pack(fill="x", padx=(24, 0), pady=(2, 0))
             for key, label, _default, choices, ptip in params:
-                tk.Label(pr, text=label, bg=bg, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
+                cell = pr.group()
+                tk.Label(cell, text=label, bg=bg, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
                 v = tk.StringVar(value=str(st.get(key, "")))
                 if choices:
-                    w = ttk.Combobox(pr, textvariable=v, values=choices, state="readonly",
+                    w = ttk.Combobox(cell, textvariable=v, values=choices, state="readonly",
                                      width=max(len(c) for c in choices) + 1)
                     w.bind("<<ComboboxSelected>>", lambda e, k=key, v=v: self._edit(i, **{k: v.get()}))
                 else:
-                    w = ttk.Entry(pr, textvariable=v, width=8)
+                    w = ttk.Entry(cell, textvariable=v, width=10 if key == "edges" else 8)
                     for ev in ("<Return>", "<FocusOut>"):
                         w.bind(ev, lambda e, k=key, v=v: self._edit(i, **{k: v.get()}))
-                w.pack(side="left", padx=(0, 12))
+                w.pack(side="left")
                 if ptip:
                     Tooltip(w, ptip)
+
+    def _open_detail(self, name):
+        """「↗ 詳細」：切到完整的功能（背景相減的上下對照、線性化的逐筆 edge）。"""
+        from .guide import goto_feature
+        return goto_feature(self.app, name)
 
     # ------------------------------------------------------------------ 修改
     def _pipe(self):

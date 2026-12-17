@@ -907,7 +907,13 @@ def ic_edges(fig, items, p):
             {"edge_exclude": ", ".join(t for t in str(app.current_param("edge_exclude") or "").replace("，", ",").split(",")
                                        if t.strip() and not t.strip().replace("−", "-").startswith((f"{r_}+", f"{r_}-")))},
             f"放回 run {r_} 排除的點（Ctrl+Z 復原）")))
+    marks = [("② 檢查", int(rid))]                                     # v2.68.0 步驟列：真的做完才打 ✓
+    if any(np.isfinite(y_).any() for y_, _e in curves.values()):
+        marks.append("① 描邊")
+    if any(q_ for q_ in periods.values()):
+        marks.append("③ 週期")
     return Result(text="\n".join(head + lines), cards=cards[:4], export=export, actions=actions, file_cards=file_cards,
+                  step_marks=marks,
                   pick=dict(ax=ax, key="edge_exclude", points=pick_pts, label="點", box=True) if pick_pts else None,
                   span=dict(ax=ax, lo="fft_lo", hi="fft_hi", label="FFT 用的磁場範圍"),
                   hint="實線 = 描到的邊界（實心 = 可靠、空心 = 邊界不明顯）、虛線 = 包絡；"
