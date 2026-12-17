@@ -759,9 +759,14 @@ def check_dvdi_vs_v():
     from .analysis1d import derivative as D1
     reg = {a.name: a for lst in load_analyses().values() for a in lst}
     a_i, a_v = reg[D1.NAME], reg[D1.NAME_V]
-    assert a_v.store_key != a_i.store_key and FL.merge_of(D1.NAME_V) is None and FL.merge_of(D1.NAME)[0] == "IV 曲線", \
-        "dV/dI 對 V 和對 I 要分開（自己一張卡片、自己的參數；使用者 2026-12-17）"
+    assert a_v.store_key != a_i.store_key and FL.merge_of(D1.NAME_V)[0] == "dV/dI 對 V（MAR）" \
+        and FL.merge_of(D1.NAME)[0] == "IV 曲線", "dV/dI 對 V 和對 I 要分開（各自一張卡片、自己的參數；使用者 2026-12-17）"
     assert a_v.group == "超導 × 溫度"
+    # v2.70.0：兩張卡片都有「上下對照」「疊圖」（和 I–V 一起看）
+    from .analysis1d import curve_and_derivative as CD
+    assert FL.merge_of(CD.NAME_OV) == ("IV 曲線", "疊圖") and FL.merge_of(D1.NAME_V_OV) == ("dV/dI 對 V（MAR）", "疊圖")
+    assert reg[D1.NAME_V_UD].store_key == reg[D1.NAME_V_OV].store_key == a_v.store_key
+    assert reg[CD.NAME_OV].store_key == reg[CD.NAME].store_key
 
     class It:
         def __init__(self, cc, T=0.03, rid=1):
@@ -831,7 +836,24 @@ def check_dvdi_vs_v():
     tri = [ln for ln in fign.axes[0].get_lines() if ln.get_marker() == "v"]
     xv = np.abs(np.concatenate([ln.get_xdata() for ln in tri]))
     assert np.all(np.min(np.abs(xv[:, None] - np.array([2.0, 1.0, 2 / 3])[None, :]), axis=1) < 0.06), xv
-    return "dV/dI 對 V 和對 I 分開（各自一張卡片）；來回掃、lock-in 積分；MAR：自動 Δ、谷的 n ≈ 1, 2, 3、虛線連溫度、eV/Δ(T) 對齊"
+    # 和 I–V 一起看：上下對照（兩張、共用 X = V）、疊圖（右軸 I）；曲線 + 微分 疊圖（右軸 V，X = I）
+    pu = defaults_for(reg[D1.NAME_V_UD])
+    f_ud = Figure()
+    D1.derivative_vs_v_ud(f_ud, [It(c)], dict(pu, dips=False, mar_show=False))
+    assert len(f_ud.axes) == 2 and f_ud.axes[0].get_ylabel().startswith("I") and f_ud.axes[1].get_xlabel().startswith("V"), \
+        [a_.get_ylabel() for a_ in f_ud.axes]
+    f_ov = Figure()
+    D1.derivative_vs_v_ov(f_ov, [It(c)], dict(pu, dips=False, mar_show=False))
+    ax_l, ax_r = f_ov.axes
+    assert "dV/dI" in ax_l.get_ylabel() and ax_r.get_ylabel().startswith("I") and ax_l.get_xlabel().startswith("V")
+    iv = [ln for ln in ax_r.get_lines() if ln.get_linestyle() == "--"][0]
+    assert abs(np.nanmax(iv.get_ydata()) - 3.0) < 0.01, np.nanmax(iv.get_ydata())          # μA
+    assert iv.get_color() != [ln for ln in ax_l.get_lines()][0].get_color()                # 一筆時兩條線不同顏色
+    f_cd = Figure()
+    r_cd = CD.curve_and_derivative_ov(f_cd, [It(c)], defaults_for(reg[CD.NAME_OV]))
+    assert len(f_cd.axes) == 2 and f_cd.axes[0].get_xlabel().startswith("I") and f_cd.axes[1].get_ylabel().startswith("V") \
+        and "右邊的 Y 軸" in r_cd.hint, [a_.get_ylabel() for a_ in f_cd.axes]
+    return "dV/dI 對 V 和對 I 分開（各自一張卡片，都有上下對照、疊圖）；來回掃、lock-in 積分；MAR：自動 Δ、谷的 n ≈ 1, 2, 3、虛線連溫度、eV/Δ(T) 對齊"
 
 
 def check_lockin():

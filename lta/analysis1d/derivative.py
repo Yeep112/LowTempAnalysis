@@ -4,7 +4,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
 from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
-                      axis_scale, make_axes, finish, compute_derivative, derivative_label, deriv_unit, sweep_legs,
+                      axis_scale, make_axes, finish, contrast_color, compute_derivative, derivative_label, deriv_unit, sweep_legs,
                       _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort)
 from ..core.measurement import si_scale as _si
 
@@ -178,6 +178,9 @@ def derivative(fig, items, p):
 
 MAR = "MAR（多重 Andreev 反射）"
 XNORMS = ["V", "eV / Δ(T)（MAR 對齊在 ±2/n）"]
+IV_WITH = ["不畫", "上下對照", "疊圖"]
+NAME_V_UD = "dV/dI 對 V + I–V 上下對照"       # v2.70.0：和 I–V 一起看（同一張卡片的選項）
+NAME_V_OV = "dV/dI 對 V + I–V 疊圖"
 MAR_PARAMS = [
     P("mar_show", "標 MAR 位置 ±2Δ(T)/ne（虛線連起每個溫度）", True, section=MAR,
       tip="每一筆照自己的溫度算 Δ(T)，在 V = ±2Δ(T)/ne（n = 1, 2, 3…）標記號，同一個 n 用虛線把不同溫度連起來（像論文裡的圖）"),
@@ -251,7 +254,23 @@ def derivative_vs_v(fig, items, p):
     return _plot(fig, items, p, by_v=True)
 
 
-def _plot(fig, items, p, by_v):
+@analysis("1D", NAME_V_UD, group="超導 × 溫度", icon="⫶", order=100.3, item_defaults=_offset_defaults, store=NAME_V,
+          modes=("current_bias", "voltage_bias"), params=PARAMS + MAR_PARAMS,
+          help="上 I–V、下 dV/dI，橫軸都是量到的 V（X 軸連動）：dV/dI 的谷、MAR 記號對到 I–V 的哪裡。和「dV/dI 對 V」共用參數。",
+          titles={"4": "dV/dI 對 V + I–V 上下對照", "2": "dI/dV 對 I + V–I 上下對照"})
+def derivative_vs_v_ud(fig, items, p):
+    return _plot(fig, items, p, by_v=True, iv_mode=IV_WITH[1])
+
+
+@analysis("1D", NAME_V_OV, group="超導 × 溫度", icon="⫶", order=100.6, item_defaults=_offset_defaults, store=NAME_V,
+          modes=("current_bias", "voltage_bias"), params=PARAMS + MAR_PARAMS,
+          help="dV/dI（實線，左邊的 Y 軸）和 I–V（虛線，右邊的 Y 軸）疊在同一張，橫軸是量到的 V。和「dV/dI 對 V」共用參數。",
+          titles={"4": "dV/dI 對 V + I–V 疊圖", "2": "dI/dV 對 I + V–I 疊圖"})
+def derivative_vs_v_ov(fig, items, p):
+    return _plot(fig, items, p, by_v=True, iv_mode=IV_WITH[2])
+
+
+def _plot(fig, items, p, by_v, iv_mode=None):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves], p["xpre"])
     ders, yl, sd = derivatives(curves, p)
@@ -266,8 +285,21 @@ def _plot(fig, items, p, by_v):
         sx, u = si_scale(np.concatenate(vals), unit, p["xpre"])
         xl = f"{sym} ({u})" if u else sym
     overlay = p["layout"] == LAYOUTS[0]
-    axes, used = make_axes(fig, len(items), p["layout"])
+    iv_mode = (iv_mode or IV_WITH[0]) if by_v else IV_WITH[0]
+    if iv_mode != IV_WITH[0] and not overlay:             # 和 I–V 一起看：一定畫在同一組座標軸（排列「分開」不適用）
+        overlay = True
+    ax_iv = None
+    if iv_mode == IV_WITH[1]:                           # 上 I–V、下 dV/dI（X 軸連動）
+        ax_iv, ax_d = fig.subplots(2, 1, sharex=True, gridspec_kw=dict(height_ratios=[1, 1.4]))
+        axes, used = [ax_d] * len(items), [ax_d]
+    elif iv_mode == IV_WITH[2]:                         # 疊在同一張：右 Y 軸是 I
+        ax_d = fig.add_subplot(111)
+        ax_iv = ax_d.twinx()
+        axes, used = [ax_d] * len(items), [ax_d]
+    else:
+        axes, used = make_axes(fig, len(items), p["layout"])
     rows, lines = [], []
+    iv_scale = {}
     mar = _mar_setup(items, ders, p) if by_v else None
     if mar and mar["norm"]:
         xl = "eV / Δ(T)"
@@ -285,6 +317,7 @@ def _plot(fig, items, p, by_v):
                     continue
                 sxi = dT
         plot_sweep(ax, fx / sxi, transform(fd, sd) + off, bx / sxi, transform(bd, sd) + off, it.color, it.label, lw=1.2)
+        iv_scale[it.run_id] = sxi
         if mar:
             _mar_marks(ax, it, x, transform(d, sd) + off, sxi, mar, guide, lines, rows_out=mar["rows"])
         if not overlay:
@@ -305,7 +338,13 @@ def _plot(fig, items, p, by_v):
             for n in range(1, mar["n_max"] + 1):
                 for sg in (1, -1):
                     used[0].axvline(sg * 2.0 / n, color="0.6", ls=":", lw=0.8, gid="nohover")
+    if ax_iv is not None:
+        _plot_iv(ax_iv, items, curves, iv_scale, iv_mode == IV_WITH[2])
+        if iv_mode == IV_WITH[1]:
+            ax_iv.tick_params(labelbottom=False)
     finish(used, xl, yl, overlay, len(items))
+    if iv_mode == IV_WITH[2] and used and used[0].get_legend() is not None:
+        used[0].get_legend().set_bbox_to_anchor((1.12, 1))       # 右邊有 I 的 Y 軸：圖例再往右一點
     nl = noise_lines(items, curves, p)
     if by_v:
         lk = any(pre_order(c.y) for c in curves)
@@ -326,6 +365,29 @@ def _plot(fig, items, p, by_v):
         if "SG/σ =" in ln:
             cards.append(("SG/σ", ln.split("SG/σ =")[1].split("　")[0].strip()))
     return Result(text="\n".join(lines), cards=cards, export=export)
+
+
+def _plot_iv(ax, items, curves, scales, twin):
+    """I–V 曲線畫在 ax（橫軸是量到的 V，和 dV/dI 對 V 同一個縮放；縱軸是 I）。
+    twin（疊在同一張的右軸）：虛線、細一點；只有一筆時用橘色（dV/dI 是那一筆的顏色）。lock-in 沒有直流 V：V 用積分。"""
+    Is = [c.x.values for c in curves]
+    sI, lI = axis_scale([c.x for c in curves])
+    single = len(items) == 1
+    for it, c in zip(items, curves):
+        sxi = scales.get(it.run_id)
+        if sxi is None:
+            continue
+        x, y = np.asarray(c.x.values, float), np.asarray(c.y.values, float)
+        k = pre_order(c.y)
+        v = other_axis(x, y, x, k) if k else y
+        col = contrast_color(it.color) if (twin and single) else it.color
+        ln, = ax.plot(v / sxi, x / sI, ls="--" if twin else "-", lw=1.0 if twin else 1.2, color=col,
+                      alpha=0.85 if twin else 1.0, label=f"{it.label}（I，右軸）" if twin else it.label)
+        ln.lta_owner_label = it.label
+    ax.set_ylabel(lI + ("（虛線）" if twin else ""))
+    if twin:
+        ax.axhline(0, color="0.75", lw=0.6, gid="nohover", zorder=0)
+    del Is
 
 
 def _f(v, default=None):

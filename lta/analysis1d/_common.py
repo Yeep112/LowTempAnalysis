@@ -74,6 +74,16 @@ def split_sweep(x, y, mode):
     return (*_join(fwd), *_join(back))
 
 
+def contrast_color(color, a="#f2a541", b="#2563eb"):
+    """只有一筆、兩條線疊在同一張時，第二條線的顏色：預設橘色；第一條已經是橘色系就用藍色。"""
+    try:
+        from matplotlib.colors import to_rgb
+        r1, r2 = np.array(to_rgb(color)), np.array(to_rgb(a))
+        return b if np.abs(r1 - r2).sum() < 0.6 else a
+    except Exception:
+        return a
+
+
 def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, **kw):
     """畫去程（實線）和回程（虛線）；圖例只出現一次，滑鼠讀值、標亮都算同一筆。"""
     out = []

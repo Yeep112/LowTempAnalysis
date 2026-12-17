@@ -37,6 +37,17 @@
 - 雲端第一次（be86ae2）：Windows 3.9 的「干涉圖案：點一下排除」框選放回那一步沒過（v2.66.0 簽章後 main 的 Mac 也是同一個）：
   重畫後版面動了一點，第二次框選還用舊座標軸算的像素位置 → 有幾點沒框到、沒放回。改成用新的座標軸重算框的位置（只改測試）。
 
+## v2.70.0（2026-12-17 12:32）— 曲線和微分「疊圖」（雙 Y 軸）；dV/dI 對 V 也是一張有三個選項的卡片
+
+使用者：「dV/dI vs V 以及 dV/dI vs I 與 1D 的 IV，除了有上下對照圖，也要有直接兩者疊圖」（附超導 I–V 和 dI/dV 疊在同一張、左右兩個 Y 軸的圖）、
+「這種分類不錯」（IV 曲線卡片：曲線｜dV/dI 對 I｜上下對照）。
+- `lta/analysis1d/curve_and_derivative.py`：`_cd(twin)`；新功能 `NAME_OV = "曲線 + 微分 疊圖"`（`store` = 上下對照，共用參數）：
+  左軸微分（實線）、`twinx` 右軸曲線（虛線），一筆時曲線用 `contrast_color`；hint 說哪條是哪個軸。
+- `lta/analysis1d/derivative.py`：`NAME_V_UD`、`NAME_V_OV`（`store=NAME_V`，MAR 設定共用），`_plot(iv_mode=)`：上下對照（上 I–V、下 dV/dI，sharex）
+  或疊圖（右軸 I）；`_plot_iv`：I 對量到的 V（lock-in 用積分的 V；eV/Δ(T) 時每一筆除以自己的 Δ）。
+- `lta/analysis1d/_common.py`：`contrast_color`（只有一筆、兩條線疊在一起時第二條的顏色）。
+- `lta/core/flow.py`：IV 曲線卡片加「疊圖」；新卡片「dV/dI 對 V（MAR）」（dV/dI 對 V｜上下對照｜疊圖）。helptext 三個新功能的說明卡；selftest `check_dvdi_vs_v` 加這些。
+
 ## v2.69.0（2026-12-17 11:42）— dV/dI 對 V 自己一張卡片、參數分開；開著時收了新版問要不要重開
 
 使用者（收了 v2.68.0 之後）：「改了選單後現在打不開，然後我想要兩個功能分開，不要混在一起」。
