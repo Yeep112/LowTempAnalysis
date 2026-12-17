@@ -1085,6 +1085,7 @@ def check_lockin3():
     from .core.db import Dataset, RunInfo
     from .core.registry import Item, load_analyses, defaults_for
     from .analysis1d import lockin3 as L3, derivative as D1
+    reg_l3 = next(a_ for lst in load_analyses().values() for a_ in lst if a_.name == L3.NAME)
     assert PL.ac_from_tag("Ta_104_lockin_1e-9.db") == 1e-9 and PL.ac_from_tag("IV, lockin=0.5nA, T") == 5e-10
     assert PL.ac_from_tag("IV, BG_30_-20V, T_30mK") is None and PL.ac_from_tag("lockin1") is None
     snap = {"station": {"instruments": {"src": {"parameters": {
@@ -1160,6 +1161,24 @@ def check_lockin3():
                     setpoints=["appl_current"])
     assert set(L3.find_spikes(Rsp / amp)) == {100, 500}, L3.find_spikes(Rsp / amp)
     fs = Figure()
+    # v2.72.2（使用者 16:39）：虛線是什麼要說明（圖例一定有、一筆也有）；疊圖可以平移（和通用設定的「疊圖平移」同一個）
+    assert "offset" in {q.key for q in reg_l3.global_params} and "item_offset" in {q.key for q in reg_l3.per_item_params}
+    fo = Figure()
+    L3.lockin3(fo, [Item(ds, "30 mK", "C0")], dict(p3, panels=L3.PANELS[3]))
+    lg = fo.axes[0].get_legend()
+    assert lg is not None and any("虛線 = 直流 K2" in t_.get_text() for t_ in lg.get_texts()), "虛線要在圖例說明"
+    assert getattr(fo.axes[0], "_lta_offset_ax", False)
+    ds2 = Dataset(run_id=82, info=info, data=ds.data, units=units, dependents=names, setpoints=["appl_current"])
+    fo2 = Figure()
+    L3.lockin3(fo2, [Item(ds, "30 mK", "C0"), Item(ds2, "40 mK", "C1")], dict(p3, panels=L3.PANELS[3], offset=3.0))
+    sol = [l_ for l_ in fo2.axes[0].get_lines() if not str(l_.get_label()).startswith("_")]
+    assert len(sol) == 2 and abs(np.nanmedian(sol[1].get_ydata()) - np.nanmedian(sol[0].get_ydata()) - 3.0) < 1e-6, \
+        "疊圖平移要照 Y 軸單位每條往上移"
+    fo3 = Figure()
+    L3.lockin3(fo3, [Item(ds, "30 mK", "C0"), Item(ds2, "40 mK", "C1")],
+               dict(p3, panels=L3.PANELS[3], offset=3.0, item_offset={82: 10.0}))
+    sol = [l_ for l_ in fo3.axes[0].get_lines() if not str(l_.get_label()).startswith("_")]
+    assert abs(np.nanmedian(sol[1].get_ydata()) - np.nanmedian(sol[0].get_ydata()) - 10.0) < 1e-6, "逐條平移"
     rs = L3.lockin3(fs, [Item(ds_sp, "30 mK", "C0")], dict(p3, lk_spikes="81:100, 81:500, 99:1"))   # v2.71 的參數還是有用
     yv = fs.axes[1].get_lines()[0].get_ydata()
     assert np.isnan(yv[100]) and np.isnan(yv[500]) and "移除了 2 個跳點" in rs.text

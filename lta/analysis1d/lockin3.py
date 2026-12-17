@@ -18,6 +18,7 @@ from ..core.measurement import is_lockin_name, si_scale
 from ..core.registry import LOCKIN_AMP, P, Result, analysis, item_value
 from .derivative import MAR_PARAMS, _mar_setup, _mar_marks
 from ._common import contrast_color, add_erasable, SPIKE_X
+from .curve import ITEM_OFFSET
 from ..core import spikes as SP
 
 NAME = "lock-in 三張（V–I、dV/dI、相位）"
@@ -141,7 +142,9 @@ def dc_at(ds, dc, I):
     P("panels", "畫哪幾張", PANELS[0], PANELS, tip="上下排、共用橫軸：直流 V–I、dV/dI（lock-in ÷ 交流激發）、相位"),
     P("lk_x", "橫軸", XAXES[0], XAXES,
       tip="V = 每一點的 dV/dI 對到同一點量到的直流電壓（K2）：看 MAR、能隙用；超導段會擠在 V = 0"),
-    P("lk_offset", "dV/dI 疊圖平移（Ω/條，0 = 不平移）", 0.0, tip="好幾筆時 dV/dI 每一條往上移多少（Ω）"),
+    P("offset", "疊圖平移（dV/dI 那張，Y 軸單位/條）", 0.0,
+      tip="好幾筆時 dV/dI 每一條往上移多少（照 dV/dI 那張 Y 軸的單位，例如 kΩ）；和圖上方「通用設定」的「疊圖平移、⇕ 自動、✎ 逐條」同一個"),
+    ITEM_OFFSET,
     P("iac_all", "I_ac 全部改成（A，空白 = 自動）", "",
       tip="dV/dI = lock-in 讀數 ÷ I_ac。檔名寫錯時在這裡改（只改分析用的數字，原始資料和檔名都不動）；"
           "只改某一筆：逐筆設定表的「I_ac（這一筆）」"),
@@ -152,7 +155,7 @@ def dc_at(ds, dc, I):
           "按結果下面的「搬到共用的跳點」就搬過去"),
     P("phase_lim", "相位只畫 ±（度，0 = 全部）", 0.0,
       tip="正常態很遠的地方相位會亂跳（±180°），只看中間時填例如 30"),
-    P("compare", "和 K2 的數值微分疊在一起比", True,
+    P("compare", "和 K2 的數值微分疊在一起比（虛線）", True,
       tip="dV/dI 那張多一條虛線：直流 V–I（K2）的數值微分。兩條應該重疊；整條差一個倍數 = I_ac 抓錯（文字結果寫比例和建議的 I_ac）"),
     P("cmp_win", "數值微分平滑（點）", 11, active=lambda p: bool(p.get("compare")), needs="勾「和 K2 的數值微分」",
       tip="Savitzky–Golay 的點數，越大越平滑"),
@@ -198,7 +201,8 @@ def lockin3(fig, items, p):
     xs_all = np.concatenate([(d["Vdc"] if by_v else d["I"]) for d in data])
     sx, ux = si_scale(xs_all[np.isfinite(xs_all)], "V" if by_v else "A")
     sR, uR = si_scale(np.concatenate([d["R"] for d in data]), "Ω")
-    off_step = float(p.get("lk_offset") or 0.0)
+    off_step = float(p.get("offset") or 0.0)            # v2.72.2：和通用設定的「疊圖平移」同一個（Y 軸單位）
+    n_cmp = 0
     cmp_on = bool(p.get("compare", True)) and any(d["Vdc"] is not None for d in data)
     tol = float(p.get("phase_tol") or 0.0)
     mar, guide, mar_lines = None, {}, []
@@ -208,16 +212,16 @@ def lockin3(fig, items, p):
     for k, d in enumerate(data):
         it = d["it"]
         x = (d["Vdc"] if by_v else d["I"]) / sx
-        off = k * off_step
+        off = float(item_value(p, "item_offset", it, k * off_step) or 0.0)
         if "ac" in ax:
             if by_v:                                         # V 跳過去的地方斷開（不畫成一條連起來的線）
                 from ._common import break_jumps
-                xb_, yb_, nj_ = break_jumps(x, d["R"] / sR + off / sR)
+                xb_, yb_, nj_ = break_jumps(x, d["R"] / sR + off)
                 n_jump += nj_
                 ax["ac"].plot(xb_, yb_, color=it.color, lw=1.1, label=it.label)
             else:
-                ax["ac"].plot(x, d["R"] / sR + off / sR, color=it.color, lw=1.1, label=it.label)
-            yR = d["R_raw"] / sR + off / sR
+                ax["ac"].plot(x, d["R"] / sR + off, color=it.color, lw=1.1, label=it.label)
+            yR = d["R_raw"] / sR + off
             add_erasable(ax["ac"], it.run_id, d["ac"], x, yR, np.arange(len(yR)))     # 「⌫ 橡皮擦」點得到每一點
             if d["gone"]:                                    # 移除的跳點：紅 ×（橡皮擦再點一下放回）
                 ax["ac"].plot(x[d["gone"]], yR[d["gone"]], **SPIKE_X)
@@ -225,9 +229,10 @@ def lockin3(fig, items, p):
                 gI, gR = numeric_dvdi(d["I"], d["Vdc"], p.get("cmp_win", 11))
                 if len(gI):
                     gx = (np.interp(gI, *_sorted(d["I"], d["Vdc"])) if by_v else gI) / sx
-                    ax["ac"].plot(gx, gR / sR + off / sR, ls="--", lw=0.9, color=contrast_color(it.color) if len(data) == 1
+                    ax["ac"].plot(gx, gR / sR + off, ls="--", lw=0.9, color=contrast_color(it.color) if len(data) == 1
                                   else it.color, alpha=0.9, gid="nohover",
-                                  label=f"{it.label}：K2 數值微分" if len(data) > 1 else "K2 數值微分（虛線）")
+                                  label=f"_{it.label}：K2 數值微分")
+                    n_cmp += 1
                     far = np.abs(gI) > 0.7 * np.nanmax(np.abs(gI))
                     lk = np.interp(gI[far], *_sorted(d["I"], d["R"]))
                     ratio = np.nanmedian(lk / gR[far]) if far.any() else np.nan
@@ -239,7 +244,7 @@ def lockin3(fig, items, p):
                     ax["ac"].axvspan(lo, hi, color="0.5", alpha=0.18, lw=0, gid="nohover", zorder=0)
                 d["n_bad"] = int(bad.sum())
             if mar is not None:                              # ③ MAR（橫軸是直流 V）
-                _mar_marks(ax["ac"], it, d["Vdc"], d["R"] / sR + off / sR, sx, mar, guide, mar_lines, mar["rows"])
+                _mar_marks(ax["ac"], it, d["Vdc"], d["R"] / sR + off, sx, mar, guide, mar_lines, mar["rows"])
         if "dc" in ax and d["Vdc"] is not None:
             sV, _uV = si_scale(np.concatenate([q["Vdc"] for q in data if q["Vdc"] is not None]), "V")
             ax["dc"].plot(x, d["Vdc"] / sV, color=it.color, lw=1.1, label=it.label)
@@ -291,8 +296,16 @@ def lockin3(fig, items, p):
         if lim > 0:
             ax["ph"].set_ylim(-lim, lim)
     axes[-1].set_xlabel(xl)
-    if len(data) > 1:
-        axes[0].legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
+    leg_ax = ax.get("ac", axes[0])
+    if "ac" in ax:
+        ax["ac"]._lta_offset_ax = True                   # 「⇕ 自動」「✎ 逐條」平移照這張算
+    if len(data) > 1 or n_cmp:                           # 圖例：每筆一條實線 + 一條說明「虛線是什麼」
+        from matplotlib.lines import Line2D
+        hs = [l_ for l_ in leg_ax.get_lines() if not str(l_.get_label()).startswith("_")]
+        if n_cmp:
+            hs.append(Line2D([], [], ls="--", lw=0.9, color="0.35",
+                             label="虛線 = 直流 K2 的 V–I 數值微分\n（核對 I_ac：和實線重疊 = I_ac 對）"))
+        leg_ax.legend(handles=hs, fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
     hint = ""
     if bad_amp:
         hint = (f"run {bad_amp[0][0]} 的 lock-in 和 K2 數值微分差了一個倍數：I_ac 可能是 {bad_amp[0][1]:.3g} A"
@@ -301,6 +314,8 @@ def lockin3(fig, items, p):
         hint = (f"run {', '.join(map(str, warn[:4]))} 找不到交流激發（先用 1 nA）：資料庫檔名或實驗名稱加 lockin_1e-9，"
                 "或「〰 每筆的激發振幅」填")
     head = ["怎麼算：dV/dI = lock-in 量到的電壓振幅 ÷ 交流激發電流 I_ac（單位 V ÷ A = Ω）。",
+            "dV/dI 那張：實線 = lock-in 的 dV/dI；虛線 = 直流 K2 的 V–I 自己做數值微分（核對用：兩條重疊 = I_ac 對；"
+            "整條差一個倍數 = I_ac 抓錯，下面寫比例和建議的 I_ac）。",
             "I_ac 依序找：這一筆在表格改的 → 參數「I_ac 全部改成」→「〰 每筆的激發振幅」→ 量測時的儀器設定（appl_current_AC）"
             "→ 實驗名稱的 Iac= / lockin_ → 資料庫檔名的 lockin_ → 1 nA。改這裡只影響分析，原始資料、檔名都不動。", ""]
     if "ac" in ax and p.get("show_formula", True):

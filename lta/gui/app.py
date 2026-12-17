@@ -3207,7 +3207,8 @@ class App:
     def _curve_lines(fig, n):
         """圖裡前 n 條曲線（第一張非色條的子圖、有名字的線）。"""
         cbars = ST.colorbar_axes(fig)
-        for ax in fig.axes:
+        axs = [a_ for a_ in fig.axes if getattr(a_, "_lta_offset_ax", False)] + list(fig.axes)   # 指定的那張先（lock-in 三張的 dV/dI）
+        for ax in axs:
             if ax in cbars:
                 continue
             lines = [ln for ln in ax.lines if not str(ln.get_label()).startswith("_") and len(ln.get_xdata()) > 3]
