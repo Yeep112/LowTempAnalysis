@@ -1046,6 +1046,63 @@ def check_volt_unit():
     return "μV：量到的電壓換、閘極電壓不換"
 
 
+def check_lockin_d2():
+    """v2.75.0（使用者 2026-12-17 18:30）：lock-in 的 dV/dI 再對 I 微分（d²V/dI²），可以取 log₁₀|…|：看 dV/dI 上的小台階、跳點是不是真的。"""
+    from matplotlib.figure import Figure
+    from .core.db import Dataset, RunInfo
+    from .core.registry import Item, load_analyses, defaults_for
+    from .core import flow as FL, spikes as SP
+    from .analysis1d import lockin_d2 as LD
+    from .analysis1d._common import erasable_of
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    a = reg[LD.NAME]
+    assert FL.merge_of(LD.NAME) == ("lock-in", "再微分 d²V/dI²") and FL.merge_of("lock-in 三張（V–I、dV/dI、相位）")[0] == "lock-in"
+    I = np.linspace(-0.7e-6, 0.7e-6, 3001)
+    amp = 5e-9
+    rng = np.random.default_rng(0)
+    names = ["meas_voltage_K2", "meas_voltage_Lockin1", "meas_voltage_Lockin1_P"]
+    units = {"appl_current": "A", "meas_voltage_K2": "V", "meas_voltage_Lockin1": "V", "meas_voltage_Lockin1_P": "degree"}
+    its = []
+    for r, T in ((86, 0.03), (87, 0.1)):
+        R = 2300 + 40 * np.tanh((np.abs(I) - 0.5e-6) / 0.01e-6) + rng.normal(0, 2, I.size)     # ±500 nA 的小台階
+        info = RunInfo(run_id=r, exp_id=1, exp_name=f"IV, T_{T}K, lockin_5e-9", sample_name="", kind="IV",
+                       parameters=["appl_current"] + names, n_points=len(I), start="", duration_s=0.0, T_K=T,
+                       measured=names, units=units, mode="current_bias", setpoints=["appl_current"])
+        ds = Dataset(run_id=r, info=info, data={"appl_current": I, "meas_voltage_K2": I * 2000,
+                                                "meas_voltage_Lockin1": R * amp, "meas_voltage_Lockin1_P": 0 * I},
+                     units=units, dependents=names, setpoints=["appl_current"])
+        its.append(Item(ds, f"{int(T * 1000)} mK", f"C{r - 86}"))
+    assert LD.auto_window(I) == 31
+    f = Figure()
+    res = a.func(f, its, defaults_for(a))
+    assert len(f.axes) == 2 and "dV/dI" in f.axes[0].get_ylabel() and "d²V/dI²" in f.axes[1].get_ylabel(), \
+        [x.get_ylabel() for x in f.axes]
+    assert "kΩ/nA" in f.axes[1].get_ylabel() or "Ω/nA" in f.axes[1].get_ylabel(), f.axes[1].get_ylabel()
+    ln = [l_ for l_ in f.axes[1].get_lines() if l_.get_gid() != "nohover"][0]
+    x_, y_ = np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)
+    ok = np.isfinite(y_)
+    xp = abs(x_[ok][np.argmax(np.abs(y_[ok]))])
+    assert abs(xp - 500) < 20, f"小台階（±500 nA）要變成 d²V/dI² 最大的尖峰（{xp} nA）"
+    assert "d2VdI2" in res.export and erasable_of(f), "上面的 dV/dI 也要能用橡皮擦"
+    fl = Figure()
+    a.func(fl, its, dict(defaults_for(a), d2_y=LD.YS[1], show_top=False))
+    assert len(fl.axes) == 1 and fl.axes[0].get_ylabel().startswith("log₁₀|"), fl.axes[0].get_ylabel()
+    fo = Figure()
+    a.func(fo, its, dict(defaults_for(a), offset=1.0))
+    b = [l_ for l_ in fo.axes[1].get_lines() if l_.get_gid() != "nohover"]
+    assert np.nanmedian(b[-1].get_ydata()) > np.nanmedian(b[0].get_ydata()), "疊圖平移不是 0 時下面那張也疊開"
+    SP.clear()
+    try:
+        SP.toggle(86, "meas_voltage_Lockin1", [1500], on=True)
+        f2 = Figure()
+        a.func(f2, its[:1], defaults_for(a))
+        top = [l_ for l_ in f2.axes[0].get_lines() if l_.get_gid() != "nohover"][0]
+        assert np.isnan(np.asarray(top.get_ydata(), float)[1500]), "「⌫ 橡皮擦」拿掉的點也不算"
+    finally:
+        SP.clear()
+    return "±500 nA 的小台階變成最大的尖峰；log、疊圖、橡皮擦"
+
+
 def check_spikes():
     """v2.72.0（使用者 2026-12-17）：跳點記在那一筆資料上（GUID、通道、第幾點），所有功能都拿掉、原始資料不動；
     橡皮擦點一下 / 框選、自動找、匯出 / 讀回；同一組的所有溫度（名稱除了 T_ 以外一樣）。"""
@@ -7227,6 +7284,7 @@ def main(gui=True, log=print, only=None):
         rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
         rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 橡皮擦）、同一組的所有溫度", check_spikes)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
+        rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)
         rep.check("疊圖：原始的微分整條看得到、曲線放下面；平滑自己選；電壓跳躍", check_twin_smooth)
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)

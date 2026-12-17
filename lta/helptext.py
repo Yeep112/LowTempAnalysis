@@ -85,6 +85,18 @@ FEATURES = {
         faq=[("全部都是雜訊", "二次微分會把雜訊放大兩次：先用「原始的 + 平滑的」看趨勢，或 lock-in 量的 dV/dI 再微分一次。")],
         keywords="二次微分 d2V/dI2 d²V/dI² 疊圖 轉折 尖峰 曲線 雙軸 twin second derivative",
         min_items=1),
+    "lock-in dV/dI 再對 I 微分（d²V/dI²）": dict(
+        when="lock-in 量的 dV/dI 上有很小的台階、彎折、跳點，想知道是不是真的：再對 I 微分一次，台階變成尖峰；可以取 log₁₀|…| 讓小的也看得出來。",
+        data="1D、給 I 量 V，有 lock-in 通道；好幾個溫度一起選最好比。",
+        steps=["左邊「lock-in」卡片選「再微分 d²V/dI²」",
+               "上面是 lock-in 的 dV/dI（和「lock-in 三張」同一個 I_ac），下面是它對 I 的微分，X 軸連動",
+               "小結構看不出來：「下面那張畫」選 log₁₀|d²V/dI²|；雜訊太大：「平滑點數」加大",
+               "好幾筆：通用設定「疊圖平移」不是 0 時，下面那張也自動疊開"],
+        read="真的結構每個溫度都在差不多的 I、形狀一樣；只有一筆、正負一對的尖峰多半是雜訊（「⌫ 橡皮擦」拿掉後再看一次）。",
+        faq=[("全部都是雜訊", "Savitzky-Golay 的平滑點數加大（例如 21、41），或先用「⌫ 自動找跳點」拿掉明顯的跳點。"),
+             ("log 那張看不到正負", "log₁₀|…| 只看大小；要看正負（台階往上還是往下）改回 d²V/dI²。")],
+        keywords="lock-in 二次微分 d2V/dI2 d²V/dI² 再微分 log 跳點 台階 彎折 kink 真的假的 雜訊",
+        min_items=1),
     "lock-in 三張（V–I、dV/dI、相位）": dict(
         when="一筆 run 同時量了直流電壓（K2）和 lock-in（Lockin1 振幅、Lockin1_P 相位）：一次看直流 V–I、dV/dI、相位三張。",
         data="1D、給 I 量 V，量測值有 lock-in 通道（名稱有 Lockin）；直流和相位有的話一起畫。",

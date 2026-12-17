@@ -13,6 +13,18 @@
 （目前沒有）
 
 
+## v2.75.0（2026-12-17 18:30–）— lock-in dV/dI 再對 I 微分（d²V/dI²、log）
+
+使用者 18:30（lock-in 三張疊圖截圖，圈出 ±500 nA 附近的小凸起）：「增加一個新功能，對 lock-in 的 y 軸對 I 作微分，我想看某些特定的跳點是否真實存在，
+並且微分後也可以開 log 讓跳點更明顯」。
+
+- 新 `lta/analysis1d/lockin_d2.py`：`NAME = "lock-in dV/dI 再對 I 微分（d²V/dI²）"`（看資料，order 35.5，requires 和 lock-in 三張一樣）；
+  lock-in 的 R = `lockin3._col(ac) ÷ amp_of`（同一個 I_ac 順序、`iac_all` / `iac_run`）、橡皮擦拿掉的點 NaN；`d2_legs`（去程 / 回程分開 `compute_derivative`）；
+  `auto_window`（每段點數 1 %、≥ 11、單數；參數 window 0 = 自動）；`YS`（d²V/dI² / log₁₀|d²V/dI²|，`_logabs`）；單位 = dV/dI 的單位 ÷ I 的單位（例如 kΩ/nA）；
+  `show_top`（上面畫 dV/dI，sharex，`add_erasable` + `mark_removed`，`_lta_offset_ax`）；通用設定 `offset` 不是 0 時下面那張照 2–98 % 範圍自動等距（`_step`）；匯出 `d2VdI2`。
+- `flow.MERGES`：新卡片「lock-in」= lock-in 三張｜再微分 d²V/dI²；helptext.FEATURES 說明卡。
+- selftest `check_lockin_d2`（合成 ±500 nA 小台階 → d²V/dI² 最大的尖峰在 ±500 nA；log、只畫下面、疊圖平移、橡皮擦）。
+
 ## v2.74.0（2026-12-17 17:37–）— 2D 的「＋ 輔助」、輔助記住常開的、疊圖分界可以拖、二次微分疊圖
 
 使用者 17:37 把上一輪「可以改進的」五項貼回來（第 2 項 Magic Tool 的「輔助」列由我決定：這一版先做 LowTempAnalysis，Magic Tool 另外一版）。
