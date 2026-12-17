@@ -13,6 +13,19 @@
 （目前沒有）
 
 
+## v2.72.0（2026-12-17 15:40–）— 疊圖：微分雜訊很大時畫平滑的（整條看得到）
+
+使用者 15:40 截圖（run 89，9003 點、相鄰點差分）：「這樣疊圖看不到完整的圖形」——dV/dI 只剩一片 ±15 kΩ 的雜訊，
+`robust_ylim` 照 0.5–99.5 % 切，上下都被切掉，看不出形狀。
+
+- `lta/analysis1d/_common.py`：`TW_SMOOTH`（自動 / 平滑的 + 淡淡的原本的 / 不平滑）、參數 `tw_smooth`（加在 `TWIN_PARAMS`，兩張疊圖都有）；
+  `deriv_noisy`、`smooth_window`（每段點數 / 60，11–401 單數）、`want_smooth`（微分方法已經是 SG 或選「不平滑」→ 不加）、
+  `plot_smooth_over`（原本的變淡、不進圖例、`lta_raw_of_smooth`；平滑的 lw 1.5、`lta_smooth`）、`smooth_ylim`（Y 範圍照平滑的線；原本的超過 20 % 的點超出範圍
+  且是「自動」→ 藏起來（`set_visible(False)`、gid nohover），不然左上角寫超出幾點）、`fit_ylim`、`clip_note`；`robust_ylim` 有切的時候也寫 `clip_note`。
+- `curve_and_derivative.py`（曲線 + 微分 疊圖）、`derivative.py`（dV/dI 對 V + I–V 疊圖；÷ R_N 時平滑的也除）：疊圖時用上面這些；橡皮擦的點放在平滑的線上；
+  `derivative.py` 的 per_ax 區塊重設線寬 / 透明度時跳過平滑的兩種線。文字結果、hint 說明畫的是平滑幾點。
+- selftest：`check_twin_smooth`（兩張疊圖：平滑的整條在 Y 範圍內、原本的藏起來；兩條都畫時左上角寫超出幾點；不平滑；不吵的資料不加）。
+
 ## v2.71.0 追加（2026-12-17 14:50–）— ⌫ 跳點記在那一筆資料上、橡皮擦、自動找跳點、✂ N、同一組的所有溫度、÷ R_N、隨溫度小圖 + BCS
 
 使用者 14:49 / 14:50 選了第 8、9、1–6 項。v2.71.0 使用者還沒收，所以**包進同一版 v2.71.0**（同一份更新說明，收一次就好）。

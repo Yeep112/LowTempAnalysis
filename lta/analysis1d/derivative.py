@@ -5,7 +5,8 @@ from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
 from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
                       axis_scale, make_axes, finish, contrast_color, TWIN_PARAMS, TWIN_MULTI, twin_axes, align_zero, robust_ylim, style_twin, compute_derivative, derivative_label, deriv_unit, sweep_legs,
-                      _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort, erasable_on_line)
+                      _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort, erasable_on_line,
+                      want_smooth, smooth_window, smooth_ylim, plot_smooth_over)
 from ..core.measurement import si_scale as _si
 
 from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
@@ -457,6 +458,18 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     overlay = p["layout"] == LAYOUTS[0]
     iv_mode = (iv_mode or IV_WITH[0]) if by_v else IV_WITH[0]
     side = bool(p.get("vs_T")) and overlay and iv_mode == IV_WITH[0] and sum(it.T is not None for it in items) >= 2
+    smooth = iv_mode == IV_WITH[2] and want_smooth(p, ders)   # v2.72.0：疊圖時雜訊大 → 畫平滑的微分（Y 範圍照它）
+    sm_legs, w_sm = None, 0
+    if smooth:
+        w_sm = smooth_window(np.median([len(c.x.values) for c in curves]) / max(1, len(sweep_legs(curves[0].x.values))))
+        sl = derivative_legs(curves, dict(p, method=METHODS[1], window=w_sm, order=min(int(p.get("order", 3)), 3)),
+                             with_other=by_v, dcs=dcs)
+        if by_v:
+            sl = [(fo, fd, bo, bd) for _fx, fd, _bx, bd, fo, bo in sl]
+        sm_legs = []
+        for it, lg in zip(items, sl):
+            rn = rn_used.get(it.run_id)
+            sm_legs.append((lg[0], lg[1] / rn, lg[2], lg[3] / rn) if rn else lg[:4])
     if iv_mode != IV_WITH[0] and not overlay:             # 和 I–V 一起看：一定畫在同一組座標軸（排列「分開」不適用）
         overlay = True
     ax_iv = None
@@ -494,7 +507,12 @@ def _plot(fig, items, p, by_v, iv_mode=None):
                     lines.append(f"run {it.run_id:>4}  {it.label:<14} T ≥ T_c（Δ = 0）：橫軸除以 Δ 畫不出來，略過")
                     continue
                 sxi = dT
-        plot_sweep(ax, fx / sxi, transform(fd, sd) + off, bx / sxi, transform(bd, sd) + off, it.color, it.label, lw=1.2)
+        raw_ln = plot_sweep(ax, fx / sxi, transform(fd, sd) + off, bx / sxi, transform(bd, sd) + off, it.color, it.label, lw=1.2)
+        if smooth:
+            sfx, sfd, sbx, sbd = sm_legs[k]
+            plot_smooth_over(ax, raw_ln, sfx / sxi, transform(sfd, sd) + off, sbx / sxi, transform(sbd, sd) + off,
+                             it.color, it.label, w_sm, it.label)
+            fx, fd, bx, bd = sfx, sfd, sbx, sbd
         if by_v:                                         # 橡皮擦：原始的第 i 點在圖上的 x
             xr = dcs[k] if dcs and dcs[k] is not None else (None if pre_order(curves[k].y) else curves[k].y.values)
         else:
@@ -544,10 +562,12 @@ def _plot(fig, items, p, by_v, iv_mode=None):
             axr.set_zorder(axl.get_zorder() + 1)          # I–V 那一層在上面、背景透明
             axr.patch.set_visible(False)
             for ln in axl.get_lines():
-                if ln.get_gid() != "nohover":
+                if ln.get_gid() != "nohover" and not getattr(ln, "lta_smooth", False) \
+                        and not getattr(ln, "lta_raw_of_smooth", False):
                     ln.set_alpha(0.75)
                     ln.set_linewidth(0.9)
-            if p.get("tw_robust", True):
+            st_ = smooth_ylim(axl, p)                     # 平滑的那條完整看得到
+            if st_ is None and p.get("tw_robust", True):
                 robust_ylim(axl)
             if p.get("tw_zero", True):
                 align_zero(axl, axr)
@@ -593,7 +613,12 @@ def _plot(fig, items, p, by_v, iv_mode=None):
             cards.append(("雜訊 σ", ln.split("σ =")[1].split("　")[0].strip()))
         if "SG/σ =" in ln:
             cards.append(("SG/σ", ln.split("SG/σ =")[1].split("　")[0].strip()))
-    return Result(text="\n".join(lines), cards=cards, export=export)
+    hint = ""
+    if smooth:
+        lines += ["", f"微分雜訊很大：疊圖畫的是 Savitzky-Golay 平滑 {w_sm} 點的微分（粗線；原本的相鄰點差分大部分超出範圍就不畫）。"
+                      "參數「微分雜訊很大時」可以改"]
+        hint = f"微分雜訊很大：畫的是平滑 {w_sm} 點的微分（參數「微分雜訊很大時」可以改）"
+    return Result(text="\n".join(lines), cards=cards, export=export, hint=hint)
 
 
 def _plot_iv(ax, items, curves, scales, twin, dcs=None, single=None):

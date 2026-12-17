@@ -925,6 +925,56 @@ def check_norm_vs_T():
     return f"Δ(0) = {d_fit:g} meV、T_c = {t_fit:g} K（合成 0.2 meV、1 K）"
 
 
+def check_twin_smooth():
+    """v2.72.0（使用者 2026-12-17 15:40「這樣疊圖看不到完整的圖形」）：點很密、相鄰點差分的微分只剩一片雜訊時，
+    疊圖改畫平滑的微分（Y 範圍照它、整條看得到），原本的大部分超出範圍就藏起來；可以改成兩條都畫、或不平滑；超出範圍的點數寫在左上角。"""
+    from matplotlib.figure import Figure
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    from .analysis1d import derivative as D1, curve_and_derivative as CD, _common as CM
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+
+    class It:
+        def __init__(self, c, r=89):
+            self.c, self.T, self.run_id, self.label, self.color = c, 0.2, r, f"run {r}", "C0"
+
+        def curve(self):
+            return self.c
+    rng = np.random.default_rng(1)
+    I1 = np.linspace(-0.7e-6, 0.7e-6, 4502)
+    I = np.concatenate([I1, I1[::-1]])
+    V = np.where(np.abs(I) < 0.05e-6, I * 300, I * 2200 - np.sign(I) * 0.05e-6 * 1900) + rng.normal(0, 1.5e-6, I.size)
+    c = M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas_voltage_K2", "V", V), "current_bias")
+    for name, extra in ((CD.NAME_OV, {}), (D1.NAME_V_OV, dict(dips=False, mar_show=False))):
+        a = reg[name]
+        assert "tw_smooth" in {q.key for q in a.params}, name
+        f = Figure()
+        r = a.func(f, [It(c)], dict(defaults_for(a), **extra))
+        ax = f.axes[0]
+        sm = [l_ for l_ in ax.get_lines() if getattr(l_, "lta_smooth", False)]
+        raw = [l_ for l_ in ax.get_lines() if getattr(l_, "lta_raw_of_smooth", False)]
+        assert sm and raw and "平滑" in r.hint, (name, r.hint)
+        assert not any(l_.get_visible() for l_ in raw), f"{name}：原本的微分只剩一片雜訊，自動時要藏起來"
+        lo, hi = ax.get_ylim()
+        ys = np.concatenate([np.asarray(l_.get_ydata(), float) for l_ in sm])
+        ys = ys[np.isfinite(ys)]
+        assert lo <= ys.min() and ys.max() <= hi, f"{name}：平滑的微分要整條看得到"
+        assert 1.5 < np.median(ys) < 3, np.median(ys)                  # 2.2 kΩ
+    f = Figure()
+    CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_smooth=CM.TW_SMOOTH[1]))
+    raw = [l_ for l_ in f.axes[0].get_lines() if getattr(l_, "lta_raw_of_smooth", False)]
+    assert raw and all(l_.get_visible() for l_ in raw) and any("超出 Y 範圍" in t_.get_text() for t_ in f.axes[0].texts)
+    f = Figure()
+    r = CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_smooth=CM.TW_SMOOTH[2]))
+    assert not any(getattr(l_, "lta_smooth", False) for l_ in f.axes[0].get_lines()) and "Savitzky-Golay" in r.hint
+    # 不吵的資料：不加平滑的線
+    c2 = M.Curve(M.Axis("appl_current", "A", I1), M.Axis("meas_voltage_K2", "V", I1 * 2200), "current_bias")
+    f = Figure()
+    CD.curve_and_derivative_ov(f, [It(c2)], defaults_for(reg[CD.NAME_OV]))
+    assert not any(getattr(l_, "lta_smooth", False) for l_ in f.axes[0].get_lines())
+    return "雜訊大 → 畫平滑 75 點的微分、整條看得到；可以改成兩條都畫 / 不平滑"
+
+
 def check_spikes():
     """v2.72.0（使用者 2026-12-17）：跳點記在那一筆資料上（GUID、通道、第幾點），所有功能都拿掉、原始資料不動；
     橡皮擦點一下 / 框選、自動找、匯出 / 讀回；同一組的所有溫度（名稱除了 T_ 以外一樣）。"""
@@ -7011,6 +7061,7 @@ def main(gui=True, log=print, only=None):
         rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
         rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
         rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 橡皮擦）、同一組的所有溫度", check_spikes)
+        rep.check("疊圖：微分雜訊很大時畫平滑的（整條看得到）", check_twin_smooth)
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
         rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)

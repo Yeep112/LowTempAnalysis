@@ -284,6 +284,89 @@ def derivative_label(c, inverse=False, log=False, unit_text=None, order=1):
 TWIN_MULTI = ["每筆一張小圖", "全部疊在同一張"]
 
 
+TW_SMOOTH = ["自動（雜訊大才換成平滑的）", "平滑的 + 淡淡的原本的", "不平滑"]
+
+
+def deriv_noisy(d):
+    """微分的雜訊比數值還大（相鄰點差分、點很密時常見）→ True。"""
+    d = np.asarray(d, float)
+    d = d[np.isfinite(d)]
+    return len(d) > 20 and float(np.std(np.diff(d))) > 1.5 * abs(float(np.median(d)))
+
+
+def smooth_window(n_points):
+    """平滑微分用幾點：每一段點數的 1/60（11 ~ 401，單數）。"""
+    w = int(max(11, min(401, int(n_points) // 60)))
+    return w + (w % 2 == 0)
+
+
+def want_smooth(p, ders):
+    """這張疊圖要不要多畫平滑的微分。"""
+    mode = p.get("tw_smooth", TW_SMOOTH[0])
+    if mode == TW_SMOOTH[2] or p.get("method") == METHODS[1]:
+        return False
+    return any(deriv_noisy(d) for _x, d in ders)
+
+
+def fit_ylim(ax, lines, pad=0.1):
+    """Y 範圍照這幾條線（全部看得到，不切）；回傳其他線超出去的點數（給 clip_note）。"""
+    ys = [np.asarray(ln.get_ydata(), float) for ln in lines]
+    ys = np.concatenate([y[np.isfinite(y)] for y in ys]) if ys else np.array([])
+    if len(ys) < 3:
+        return 0
+    lo, hi = float(ys.min()), float(ys.max())
+    span = (hi - lo) or abs(hi) or 1.0
+    lo, hi = lo - pad * span, hi + pad * span
+    ax.set_ylim(lo, hi)
+    n = 0
+    for ln in ax.get_lines():
+        if ln in lines or ln.get_gid() == "nohover":
+            continue
+        y = np.asarray(ln.get_ydata(), float)
+        n += int(np.sum(np.isfinite(y) & ((y < lo) | (y > hi))))
+    return n
+
+
+def smooth_ylim(ax, p):
+    """有平滑的微分（lta_smooth）：Y 範圍照它（完整看得到）；原本的微分大部分超出範圍（只剩一片雜訊）而且是「自動」→ 藏起來。
+    回傳 None（這張沒有平滑的線）/ True（原本的藏起來了）/ False（兩條都畫）。"""
+    sm = [l_ for l_ in ax.get_lines() if getattr(l_, "lta_smooth", False)]
+    if not sm:
+        return None
+    raw = [l_ for l_ in ax.get_lines() if getattr(l_, "lta_raw_of_smooth", False)]
+    n_out = fit_ylim(ax, sm)
+    n_all = sum(int(np.isfinite(np.asarray(l_.get_ydata(), float)).sum()) for l_ in raw) or 1
+    if p.get("tw_smooth", TW_SMOOTH[0]) != TW_SMOOTH[1] and n_out > 0.2 * n_all:
+        for l_ in raw:
+            l_.set_visible(False)
+            l_.set_gid("nohover")
+        return True
+    clip_note(ax, n_out, "點（淡的細線 = 沒平滑的微分）")
+    return False
+
+
+def plot_smooth_over(ax, raw_lines, fx, fy, bx, by, color, label, w, owner):
+    """原本的微分變淡、不進圖例；再畫一條平滑的（粗）。回傳平滑的那幾條線。"""
+    for l_ in raw_lines:
+        l_.set_label("_" + l_.get_label().lstrip("_"))
+        l_.set_alpha(0.28)
+        l_.set_linewidth(0.6)
+        l_.lta_owner_label = owner
+        l_.lta_raw_of_smooth = True
+    sm = plot_sweep(ax, fx, fy, bx, by, color, f"{label}（微分 平滑 {w} 點）", lw=1.5, zorder=4)
+    for l_ in sm:
+        l_.lta_owner_label = owner
+        l_.lta_smooth = True
+    return sm
+
+
+def clip_note(ax, n, what="點"):
+    """圖的左上角小字：有幾點超出 Y 範圍（不會以為整條都畫出來了）。"""
+    if n > 0:
+        ax.text(0.01, 0.99, f"↕ {n} 個{what}超出 Y 範圍", transform=ax.transAxes, ha="left", va="top", fontsize=7.5,
+                color="0.4", gid="nohover", zorder=30)
+
+
 def _twin_params():
     from ..core.registry import P
     return [
@@ -291,7 +374,11 @@ def _twin_params():
           tip="每筆一張小圖（左右軸各自，溫度多時不會擠在一起）或全部疊在同一張"),
         P("tw_zero", "左右兩個 Y 軸的 0 對齊", True, tip="左邊（微分）和右邊（曲線）的 0 放在同一條水平線，比較好對照"),
         P("tw_robust", "微分的 Y 範圍不被跳點撐大", True,
-          tip="左邊（微分）的 Y 範圍照 0.5 %–99.5 % 的資料定（零星的跳點超出去），曲線才不會被壓扁"),
+          tip="左邊（微分）的 Y 範圍照 0.5 %–99.5 % 的資料定（零星的跳點超出去），曲線才不會被壓扁；有點超出時圖的左上角寫幾點"),
+        P("tw_smooth", "微分雜訊很大時", TW_SMOOTH[0], TW_SMOOTH,
+          tip="點很密、雜訊很大時，相鄰點差分的微分會變成一整片、看不出形狀：改畫 Savitzky-Golay 平滑過的微分（Y 範圍照它定，"
+              "整條完整看得到）。自動 = 雜訊大才換，原本的微分大部分都超出範圍就不畫；「平滑的 + 淡淡的原本的」= 兩條都畫。"
+              "只影響這張圖，參數的「微分方法」不變"),
     ]
 
 
@@ -333,8 +420,11 @@ def robust_ylim(ax, lines=None, lo_q=0.5, hi_q=99.5, pad=0.08):
     span = hi - lo
     if np.nanmax(ys) - np.nanmin(ys) < 1.3 * span:   # 沒有明顯的跳點：照原本的
         return False
-    ax.set_ylim(lo - pad * span, hi + pad * span)
-    return True
+    lo, hi = lo - pad * span, hi + pad * span
+    ax.set_ylim(lo, hi)
+    n = int(np.sum((ys < lo) | (ys > hi)))
+    clip_note(ax, n)                                  # v2.72.0：超出去的點數寫在左上角
+    return n or True
 
 
 def style_twin(axl, axr, cl, cr):
