@@ -4370,6 +4370,7 @@ class App:
                 self._set_version_badge(self._update_info["latest"] if self._update_info else None)
                 if pending:
                     self.status(f"資料夾裡已經是 v{pending}，重新開啟軟體就會套用（點左上角版本標籤）", "warn")
+                    self._ask_restart(pending)
         except Exception:
             pass
         try:
@@ -9433,6 +9434,23 @@ class App:
     def open_settings(self, tab=None):
         from .settings_dialog import SettingsDialog
         return SettingsDialog(self, tab)
+
+    def _ask_restart(self, pending):
+        """v2.69.0：開著的時候收了新版（例如從 Yeep Hub 收）：問一次要不要重新開啟（使用者 2026-12-17：收完新版，
+        開著的舊視窗裡找不到新功能、以為打不開）。每個新版本只問一次；自我測試不問。"""
+        if os.environ.get("LTA_SELFTEST") or getattr(self, "_asked_restart", None) == pending:
+            return False
+        self._asked_restart = pending
+        try:
+            ok = messagebox.askyesno(
+                "已經收了新版",
+                f"軟體資料夾已經更新到 v{pending}，但這個視窗還是 v{self._running_version}：新功能、新的選單要重新開啟才看得到。\n\n"
+                "現在重新開啟嗎？（會回到同一個資料庫；不重開也可以，之後點左上角的版本標籤）", parent=self.root)
+        except Exception:
+            return False
+        if ok:
+            self.restart()
+        return bool(ok)
 
     def restart(self):
         """重新開啟軟體（套用介面配色等需要重建畫面的設定）。"""

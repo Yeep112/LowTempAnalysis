@@ -29,7 +29,7 @@ DERIV_PARAMS = [
 
 
 NAME = "微分 dV/dI · dI/dV"                 # dV/dI 對 I（內部名稱不變，設定、結果檔照舊）
-NAME_V = "微分 dV/dI 對 V"                   # v2.68.0：dV/dI 對 V（和上面共用參數）
+NAME_V = "微分 dV/dI 對 V"                   # v2.68.0：dV/dI 對 V（MAR 隨溫度；自己一張卡片、自己的參數）
 
 
 def _order(p):
@@ -239,13 +239,13 @@ def auto_delta(x, d, prom=4.0):
     return float(np.mean(vals)) / 2 if vals else 0.0
 
 
-@analysis("1D", NAME_V, group="看資料", icon="∂", order=21, item_defaults=_offset_defaults, store=NAME,
+@analysis("1D", NAME_V, group="超導 × 溫度", icon="⫶", order=100, item_defaults=_offset_defaults,
           modes=("current_bias", "voltage_bias"), params=PARAMS + MAR_PARAMS,
           help="橫軸是量到的電壓：每一點的 dV/dI 對到同一點量到的 V，超導段會擠在 V = 0，能隙、MAR 這類照電壓出現的結構比較好看；"
                "多個溫度一起選：標 MAR 位置 ±2Δ(T)/ne、虛線連起每個溫度、找 dV/dI 的谷、橫軸可以除以 Δ(T)；"
-               "2 點（給 V 量 I）就是 dI/dV 對 I。和「微分 dV/dI 對 I」共用參數。lock-in 的 dV/dI 沒有直流電壓時，"
+               "2 點（給 V 量 I）就是 dI/dV 對 I。和「dV/dI 對 I」是分開的功能（參數各自記）。lock-in 的 dV/dI 沒有直流電壓時，"
                "V 用 dV/dI 對 I 積分（I = 0 的地方 V = 0）。",
-          titles={"4": "微分 dV/dI 對 V · d²V/dI²", "2": "微分 dI/dV 對 I"})
+          titles={"4": "dV/dI 對 V（MAR 隨溫度）", "2": "dI/dV 對 I"})
 def derivative_vs_v(fig, items, p):
     """dV/dI 對 V（橫軸 = 量到的量）。"""
     return _plot(fig, items, p, by_v=True)

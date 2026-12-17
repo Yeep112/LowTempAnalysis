@@ -759,7 +759,9 @@ def check_dvdi_vs_v():
     from .analysis1d import derivative as D1
     reg = {a.name: a for lst in load_analyses().values() for a in lst}
     a_i, a_v = reg[D1.NAME], reg[D1.NAME_V]
-    assert a_v.store_key == a_i.store_key and FL.merge_of(D1.NAME_V)[0] == FL.merge_of(D1.NAME)[0] == "IV 曲線"
+    assert a_v.store_key != a_i.store_key and FL.merge_of(D1.NAME_V) is None and FL.merge_of(D1.NAME)[0] == "IV 曲線", \
+        "dV/dI 對 V 和對 I 要分開（自己一張卡片、自己的參數；使用者 2026-12-17）"
+    assert a_v.group == "超導 × 溫度"
 
     class It:
         def __init__(self, cc, T=0.03, rid=1):
@@ -829,7 +831,7 @@ def check_dvdi_vs_v():
     tri = [ln for ln in fign.axes[0].get_lines() if ln.get_marker() == "v"]
     xv = np.abs(np.concatenate([ln.get_xdata() for ln in tri]))
     assert np.all(np.min(np.abs(xv[:, None] - np.array([2.0, 1.0, 2 / 3])[None, :]), axis=1) < 0.06), xv
-    return "dV/dI 對 V 和對 I 分開；來回掃、lock-in 積分；MAR：自動 Δ、谷的 n ≈ 1, 2, 3、虛線連溫度、eV/Δ(T) 對齊"
+    return "dV/dI 對 V 和對 I 分開（各自一張卡片）；來回掃、lock-in 積分；MAR：自動 Δ、谷的 n ≈ 1, 2, 3、虛線連溫度、eV/Δ(T) 對齊"
 
 
 def check_lockin():
