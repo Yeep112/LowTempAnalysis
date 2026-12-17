@@ -28,6 +28,10 @@ DERIV_PARAMS = [
 ]
 
 
+NAME = "微分 dV/dI · dI/dV"                 # dV/dI 對 I（內部名稱不變，設定、結果檔照舊）
+NAME_V = "微分 dV/dI 對 V"                   # v2.68.0：dV/dI 對 V（和上面共用參數）
+
+
 def _order(p):
     return 2 if p.get("d_order") == D_ORDERS[1] else 1
 
@@ -58,8 +62,27 @@ def _deriv(x, y, p, inverse, k=0):
     return x1, d
 
 
-def derivative_legs(curves, p):
-    """每條曲線的 (去程 x, 去程 d, 回程 x, 回程 d)：每一段分開微分（不把去程、回程平均在一起）。"""
+def other_axis(x, y, xd, k=0):
+    """微分結果的每一點（掃描的量 xd）對到的量到的量：一般資料用同一段的 y(x) 內插；
+    lock-in（y 已經是 dV/dI，k ≥ 1）沒有直流的 V：dV/dI 對 x 積分（x = 0 的地方 = 0；沒掃過 0 就從第一點開始）。"""
+    xs, ys = clean_sort(x, y, True)
+    xd = np.asarray(xd, float)
+    if len(xs) < 2:
+        return np.full_like(xd, np.nan)
+    if k:
+        dx = np.diff(xs)
+        v = np.concatenate([[0.0], np.cumsum(0.5 * (ys[1:] + ys[:-1]) * dx)])
+        if xs[0] <= 0 <= xs[-1]:
+            v = v - np.interp(0.0, xs, v)
+        ys = v
+    out = np.interp(xd, xs, ys, left=np.nan, right=np.nan)
+    out[~np.isfinite(xd)] = np.nan
+    return out
+
+
+def derivative_legs(curves, p, with_other=False):
+    """每條曲線的 (去程 x, 去程 d, 回程 x, 回程 d)：每一段分開微分（不把去程、回程平均在一起）。
+    with_other=True：再多兩個 (去程的量到的量, 回程的量到的量)（橫軸換成 V 用）。"""
     inverse = _inverse(p)
     mode = p.get("sweep", SWEEP_MODES[3])
     out = []
@@ -67,17 +90,27 @@ def derivative_legs(curves, p):
         x, y = c.x.values, c.y.values
         k = pre_order(c.y)
         if mode == SWEEP_MODES[3] or mode not in SWEEP_MODES:
-            out.append((*_deriv(x, y, p, inverse, k), np.array([]), np.array([])))
+            xd, d = _deriv(x, y, p, inverse, k)
+            row = (xd, d, np.array([]), np.array([]))
+            out.append(row + ((other_axis(x, y, xd, k), np.array([])) if with_other else ()))
             continue
-        fwd, back = [], []
+        fwd, back, fo, bo = [], [], [], []
         for a, b, f in sweep_legs(x):
             if b - a < 3 or (f and mode == SWEEP_MODES[2]) or (not f and mode == SWEEP_MODES[1]):
                 continue
             seg = _deriv(x[a:b], y[a:b], p, inverse, k)
             if len(seg[0]):
                 (fwd if f else back).append(seg)
-        out.append((*_join(fwd), *_join(back)))
+                if with_other:
+                    (fo if f else bo).append((other_axis(x[a:b], y[a:b], seg[0], k), seg[1]))
+        row = (*_join(fwd), *_join(back))
+        out.append(row + ((_join(fo)[0], _join(bo)[0]) if with_other else ()))
     return out
+
+
+def measured_axis(c):
+    """橫軸換成量到的量時的軸（lock-in 的 dV/dI → 原本的 V）：(符號, 單位)。"""
+    return base_of(c.y)
 
 
 def _no_leg(p):
@@ -120,7 +153,16 @@ def transform(d, sd):
     return d / sd
 
 
-@analysis("1D", "微分 dV/dI · dI/dV", group="看資料", icon="∂", order=20, item_defaults=_offset_defaults, params=[
+PARAMS = [
+    P("xpre", "X 軸單位前綴", "自動", PREFIXES),
+    P("layout", "排列", LAYOUTS[0], LAYOUTS),
+    *DERIV_PARAMS,
+    P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
+    ITEM_OFFSET,
+]
+
+
+@analysis("1D", NAME, group="看資料", icon="∂", order=20, item_defaults=_offset_defaults, params=[
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),
     *DERIV_PARAMS,
@@ -128,39 +170,235 @@ def transform(d, sd):
     ITEM_OFFSET,
 ], help="4 點（給 I 量 V）= dV/dI、2 點（給 V 量 I）= dI/dV、轉移曲線 = dI/dV_g；可以選二次微分。"
         "相鄰點差分 = notebook 做法；Savitzky-Golay = 先平滑再微分，雜訊較小。",
-   titles={"4": "微分 dV/dI · d²V/dI²", "2": "微分 dI/dV · dI/dV_g（含二次微分）"})
+   titles={"4": "微分 dV/dI 對 I · d²V/dI²", "2": "微分 dI/dV 對 V · dI/dV_g（含二次微分）"})
 def derivative(fig, items, p):
+    """dV/dI 對 I（橫軸 = 掃描的量）。"""
+    return _plot(fig, items, p, by_v=False)
+
+
+MAR = "MAR（多重 Andreev 反射）"
+XNORMS = ["V", "eV / Δ(T)（MAR 對齊在 ±2/n）"]
+MAR_PARAMS = [
+    P("mar_show", "標 MAR 位置 ±2Δ(T)/ne（虛線連起每個溫度）", True, section=MAR,
+      tip="每一筆照自己的溫度算 Δ(T)，在 V = ±2Δ(T)/ne（n = 1, 2, 3…）標記號，同一個 n 用虛線把不同溫度連起來（像論文裡的圖）"),
+    P("delta", "Δ(0) (meV；空白 = 自動)", "", section=MAR,
+      tip="超導能隙。空白 = 自動：最低溫那一筆最外面的明顯的谷當 2Δ/e（n = 1）；不準就自己填"),
+    P("tc", "T_c (K；0 = Δ 不隨溫度變)", 0.0, section=MAR,
+      tip="填了就用 BCS 近似 Δ(T) = Δ(0)·tanh(1.74·√(T_c/T − 1))，溫度越高記號越往中間；T ≥ T_c 的那筆不標"),
+    P("n_max", "標到第幾階 n", 4, section=MAR, tip="標 n = 1 … 這個數的 ±2Δ/ne（n = 1 是 2Δ/e，n 越大越靠近 0）"),
+    P("xnorm", "橫軸", XNORMS[0], XNORMS, section=MAR,
+      tip="eV/Δ(T)：每一筆除以自己溫度的 Δ，MAR 的谷在每個溫度都對齊在 ±2、±1、±2/3…（看是不是 MAR）"),
+    P("dips", "找 dV/dI 的谷（列出位置和 n ≈ 2Δ/eV）", True, section=MAR,
+      tip="每一筆自動找 dV/dI 的谷（▼），文字結果列出位置和 n ≈ 2Δ(T)/eV：n 接近整數就是 MAR；表格可以匯出（mar_dips）"),
+    P("dip_prom", "谷要多明顯（× 雜訊）", 4.0, section=MAR, active=lambda p: bool(p.get("dips")),
+      needs="勾「找 dV/dI 的谷」", tip="越大只留越明顯的谷；雜訊多的資料調大"),
+]
+
+
+def delta_T(d0, tc, T):
+    """Δ(T)（和 d0 同單位）：tc ≤ 0 或不知道溫度 → 不變；BCS 近似 Δ0·tanh(1.74·√(Tc/T − 1))；T ≥ Tc → 0。"""
+    if not d0 or tc is None or tc <= 0 or T is None or not np.isfinite(T):
+        return float(d0 or 0.0)
+    if T >= tc:
+        return 0.0
+    if T <= 0:
+        return float(d0)
+    return float(d0 * np.tanh(1.74 * np.sqrt(tc / T - 1.0)))
+
+
+def find_dips(x, d, prom=4.0):
+    """dV/dI 的谷（MAR 是 dV/dI 的谷、dI/dV 的峰）：回傳谷的 x（排序好；中間 0 附近幾點不算）。
+    先內插到等間距、輕輕平滑（約 1/150 的點），明顯程度 = prom × 雜訊（原始和平滑的差估的），而且至少是全範圍的 2%。"""
+    from scipy.signal import find_peaks, savgol_filter
+    x, d = np.asarray(x, float), np.asarray(d, float)
+    ok = np.isfinite(x) & np.isfinite(d)
+    if ok.sum() < 15:
+        return np.array([])
+    xs, ds = clean_sort(x[ok], d[ok], True)
+    if len(xs) < 15 or xs[-1] <= xs[0]:
+        return np.array([])
+    g = np.linspace(xs[0], xs[-1], len(xs))
+    dg = np.interp(g, xs, ds)
+    w = max(5, len(g) // 150)
+    w += 1 - w % 2
+    sm = savgol_filter(dg, w, 2) if len(g) > w + 2 else dg
+    resid = dg - sm
+    noise = 1.4826 * np.median(np.abs(resid - np.median(resid)))
+    span = np.nanpercentile(sm, 98) - np.nanpercentile(sm, 2)
+    need = max(prom * noise, 0.02 * span)
+    idx, _pr = find_peaks(-sm, prominence=need, distance=max(3, w))
+    near0 = 3 * (g[1] - g[0])
+    return g[idx][np.abs(g[idx]) > near0]
+
+
+def auto_delta(x, d, prom=4.0):
+    """自動 Δ（V）：最外面的明顯的谷當 2Δ/e（兩邊都有就平均）；找不到 → 0。"""
+    dips = find_dips(x, d, prom)
+    pos, neg = dips[dips > 0], dips[dips < 0]
+    vals = ([pos.max()] if len(pos) else []) + ([-neg.min()] if len(neg) else [])
+    return float(np.mean(vals)) / 2 if vals else 0.0
+
+
+@analysis("1D", NAME_V, group="看資料", icon="∂", order=21, item_defaults=_offset_defaults, store=NAME,
+          modes=("current_bias", "voltage_bias"), params=PARAMS + MAR_PARAMS,
+          help="橫軸是量到的電壓：每一點的 dV/dI 對到同一點量到的 V，超導段會擠在 V = 0，能隙、MAR 這類照電壓出現的結構比較好看；"
+               "多個溫度一起選：標 MAR 位置 ±2Δ(T)/ne、虛線連起每個溫度、找 dV/dI 的谷、橫軸可以除以 Δ(T)；"
+               "2 點（給 V 量 I）就是 dI/dV 對 I。和「微分 dV/dI 對 I」共用參數。lock-in 的 dV/dI 沒有直流電壓時，"
+               "V 用 dV/dI 對 I 積分（I = 0 的地方 V = 0）。",
+          titles={"4": "微分 dV/dI 對 V · d²V/dI²", "2": "微分 dI/dV 對 I"})
+def derivative_vs_v(fig, items, p):
+    """dV/dI 對 V（橫軸 = 量到的量）。"""
+    return _plot(fig, items, p, by_v=True)
+
+
+def _plot(fig, items, p, by_v):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves], p["xpre"])
     ders, yl, sd = derivatives(curves, p)
-    legs = derivative_legs(curves, p)
+    legs = derivative_legs(curves, p, with_other=by_v)
+    if by_v:                                            # v2.68.0：dV/dI 對 V（橫軸換成量到的量）
+        legs = [(fo, fd, bo, bd) for _fx, fd, _bx, bd, fo, bo in legs]
+        ders = [(_join([(fo, fd)] + ([(bo, bd)] if len(bo) else [])) if len(fo) else (bo, bd)) for fo, fd, bo, bd in legs]
+        vals = [v for v, _d in ders if len(v)]
+        if not vals or not np.isfinite(np.concatenate(vals)).any():
+            raise ValueError("算不出每一點的電壓：資料點太少或量到的都是 NaN；橫軸改回「掃描的量」")
+        sym, unit = measured_axis(curves[0])
+        sx, u = si_scale(np.concatenate(vals), unit, p["xpre"])
+        xl = f"{sym} ({u})" if u else sym
     overlay = p["layout"] == LAYOUTS[0]
     axes, used = make_axes(fig, len(items), p["layout"])
     rows, lines = [], []
+    mar = _mar_setup(items, ders, p) if by_v else None
+    if mar and mar["norm"]:
+        xl = "eV / Δ(T)"
+    guide = {}                                          # (n, ±) → [(x, y)]：同一階的 MAR 虛線連起每個溫度
     for k, (it, (x, d), (fx, fd, bx, bd), ax) in enumerate(zip(items, ders, legs, axes)):
         if ax is None or not len(x):
             continue
         off = item_value(p, "item_offset", it, k * p["offset"]) if overlay else 0.0
-        plot_sweep(ax, fx / sx, transform(fd, sd) + off, bx / sx, transform(bd, sd) + off, it.color, it.label, lw=1.2)
+        sxi = sx
+        if mar:
+            dT = mar["delta"].get(it.run_id, 0.0)
+            if mar["norm"]:
+                if dT <= 0:
+                    lines.append(f"run {it.run_id:>4}  {it.label:<14} T ≥ T_c（Δ = 0）：橫軸除以 Δ 畫不出來，略過")
+                    continue
+                sxi = dT
+        plot_sweep(ax, fx / sxi, transform(fd, sd) + off, bx / sxi, transform(bd, sd) + off, it.color, it.label, lw=1.2)
+        if mar:
+            _mar_marks(ax, it, x, transform(d, sd) + off, sxi, mar, guide, lines, rows_out=mar["rows"])
         if not overlay:
             ax.set_title(it.label, fontsize=9)
         rows += [[it.run_id, it.T, a, b] for a, b in zip(x, d) if np.isfinite(a)]
-        center = np.abs(x) <= 0.05 * np.nanmax(np.abs(x))
+        center = np.abs(x) <= 0.05 * np.nanmax(np.abs(x)) if np.isfinite(x).any() else np.zeros(len(x), bool)
         zero = np.nanmedian(d[center]) if center.any() else np.nan
         k_max = int(np.nanargmax(d)) if np.isfinite(d).any() else 0
-        lines.append(f"run {it.run_id:>4}  {it.label:<14} 零偏壓附近 {zero:.5g}   "
-                     f"最大 {d[k_max]:.5g} @ {x[k_max] / sx:+.4g}   （SI 單位）")
+        if not mar:
+            lines.append(f"run {it.run_id:>4}  {it.label:<14} 零偏壓附近 {zero:.5g}   "
+                         f"最大 {d[k_max]:.5g} @ {x[k_max] / sx:+.4g}   （SI 單位）")
+    if mar and mar["show"] and overlay and used:
+        for (n, sg), pts in guide.items():               # 同一階：虛線把每個溫度的記號連起來
+            if len(pts) >= 2:
+                xs_, ys_ = zip(*pts)
+                used[0].plot(xs_, ys_, ":", color="0.35", lw=0.9, gid="nohover", zorder=15)
+        if mar["norm"]:
+            for n in range(1, mar["n_max"] + 1):
+                for sg in (1, -1):
+                    used[0].axvline(sg * 2.0 / n, color="0.6", ls=":", lw=0.8, gid="nohover")
     finish(used, xl, yl, overlay, len(items))
     nl = noise_lines(items, curves, p)
+    if by_v:
+        lk = any(pre_order(c.y) for c in curves)
+        lines.insert(0, f"橫軸：量到的 {measured_axis(curves[0])[0]}（每一點的 dV/dI 對到同一點的電壓）"
+                        + ("；lock-in 沒有直流電壓，用 dV/dI 對 I 積分（I = 0 時 V = 0）" if lk else ""))
     lines += [""] + nl
     cards = []
+    export = {"derivative": (["run_id", "T_K", ("V (SI)" if by_v else "x (SI)"), "derivative (SI)"], rows)}
+    if mar:
+        lines[:0] = mar["head"]
+        if mar["d0"] > 0:
+            cards.append(("Δ(0)", f"{mar['d0'] * 1e3:.4g} meV" + ("（自動）" if mar["auto"] else "")))
+        if mar["rows"]:
+            export["mar_dips"] = (["run_id", "T_K", "Δ(T) (meV)", "谷的 V (mV)", "n ≈ 2Δ/eV"], mar["rows"])
     for ln in nl[1:2]:
         if "σ =" in ln:
             cards.append(("雜訊 σ", ln.split("σ =")[1].split("　")[0].strip()))
         if "SG/σ =" in ln:
             cards.append(("SG/σ", ln.split("SG/σ =")[1].split("　")[0].strip()))
-    return Result(text="\n".join(lines), cards=cards, export={"derivative": (
-        ["run_id", "T_K", "x (SI)", "derivative (SI)"], rows)})
+    return Result(text="\n".join(lines), cards=cards, export=export)
+
+
+def _f(v, default=None):
+    try:
+        v = float(str(v).strip())
+        return v if np.isfinite(v) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _mar_setup(items, ders, p):
+    """MAR 的設定：Δ(0)（V；空白 = 自動，最低溫那筆最外面的谷 = 2Δ/e）、每一筆的 Δ(T)、要不要標、橫軸要不要除以 Δ。"""
+    if not any(k in p for k in ("mar_show", "delta", "xnorm", "dips")):
+        return None
+    prom = _f(p.get("dip_prom"), 4.0) or 4.0
+    tc = _f(p.get("tc"), 0.0) or 0.0
+    d0_meV = _f(p.get("delta"))
+    auto = d0_meV is None or d0_meV <= 0
+    head = []
+    if auto:
+        known = [(it.T if it.T is not None else np.inf, k) for k, it in enumerate(items)]
+        k0 = min(known)[1] if known else 0
+        x0, dd0 = ders[k0] if ders else (np.array([]), np.array([]))
+        d0 = auto_delta(x0, dd0, prom)
+        if d0 > 0 and tc > 0 and items[k0].T is not None and items[k0].T < tc:      # 最低溫不是 0 K：換回 Δ(0)
+            ratio = delta_T(1.0, tc, items[k0].T)
+            d0 = d0 / ratio if ratio > 0 else d0
+        head.append(f"Δ(0) 自動 = {d0 * 1e3:.4g} meV（run {items[k0].run_id} 最外面的谷當 2Δ/e；不準就在「{MAR}」填）"
+                    if d0 > 0 else f"Δ(0)：自動找不到明顯的谷，在「{MAR}」那一區自己填 Δ(0)")
+    else:
+        d0 = d0_meV * 1e-3
+        head.append(f"Δ(0) = {d0_meV:g} meV" + (f"，T_c = {tc:g} K（BCS 近似 Δ(T)）" if tc > 0 else "（不隨溫度變）"))
+    delta = {it.run_id: delta_T(d0, tc, it.T) for it in items}
+    norm = p.get("xnorm") == XNORMS[1] and d0 > 0
+    if p.get("xnorm") == XNORMS[1] and d0 <= 0:
+        head.append("橫軸要除以 Δ(T)：先有 Δ(0)（自動找不到時自己填）")
+    head.append("")
+    return dict(d0=d0, auto=auto, tc=tc, delta=delta, norm=norm, show=bool(p.get("mar_show", True)) and d0 > 0,
+                n_max=max(1, min(int(_f(p.get("n_max"), 4) or 4), 12)), dips=bool(p.get("dips", True)), prom=prom,
+                head=head, rows=[])
+
+
+def _mar_marks(ax, it, x, y, sxi, mar, guide, lines, rows_out):
+    """一筆：在 ±2Δ(T)/ne 標記號（記進 guide 讓不同溫度連虛線）、找 dV/dI 的谷、文字結果列出 n ≈ 2Δ/eV。"""
+    dT = mar["delta"].get(it.run_id, 0.0)
+    ok = np.isfinite(x) & np.isfinite(y)
+    if not ok.any():
+        return
+    xs, ys = clean_sort(x[ok], y[ok], True)
+    if mar["show"] and dT > 0:
+        for n in range(1, mar["n_max"] + 1):
+            for sg in (1, -1):
+                v = sg * 2 * dT / n
+                if not (xs[0] <= v <= xs[-1]):
+                    continue
+                yv = float(np.interp(v, xs, ys))
+                ax.plot([v / sxi], [yv], marker="|", ms=9, mew=1.4, color="0.25", ls="none", gid="nohover", zorder=16)
+                guide.setdefault((n, sg), []).append((v / sxi, yv))
+    if not mar["dips"]:
+        return
+    raw = find_dips(xs, ys, mar["prom"])
+    T = f"{it.T * 1e3:.4g} mK" if it.T is not None and it.T < 1 else (f"{it.T:.4g} K" if it.T is not None else "?")
+    if not len(raw):
+        lines.append(f"run {it.run_id:>4}  {T:>9}  Δ(T) = {dT * 1e3:.4g} meV  谷：找不到明顯的（「谷要多明顯」調小）")
+        return
+    parts = []
+    for v in raw[np.argsort(-np.abs(raw))][:8]:
+        n_est = 2 * dT / abs(v) if dT > 0 else np.nan
+        parts.append(f"{v * 1e3:+.4g} mV" + (f"（n≈{n_est:.2f}）" if np.isfinite(n_est) else ""))
+        rows_out.append([it.run_id, it.T, dT * 1e3, v * 1e3, n_est])
+    ax.plot(raw / sxi, np.interp(raw, xs, ys), "v", ms=4, color=it.color, mec="black", mew=0.4, ls="none",
+            gid="nohover", zorder=17)
+    lines.append(f"run {it.run_id:>4}  {T:>9}  Δ(T) = {dT * 1e3:.4g} meV  谷：" + "、".join(parts))
 
 
 def noise_lines(items, curves, p):

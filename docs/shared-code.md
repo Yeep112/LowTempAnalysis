@@ -10,7 +10,7 @@
 
 1. 下面表格裡的模組，**不要在軟體裡直接改**：先到 `Yeep112/yeep-core` 改、發新版本號（見那個 repo 的 `CLAUDE.md`），
    再用 yeep-core 的 `python tools/vendor.py <位置>` 重新複製到兩個軟體（Magic Tool：`magic/yeep_core`；
-   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg`）。
+   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp`）。
 2. 改了之後，**兩個 repo 的 `docs/worklog.md` 都要記一筆**（就算另一邊這次沒跟上，也要記「yeep-core X 改了 ○○，這邊還沒跟上 / 不受影響」），
    並更新這份表格的「最近一次改」和指紋，兩個 repo 的這份檔案一起改。
 3. 指紋 = 檔案內容（換行統一成 `\n`）的 SHA-256 前 12 碼（和 `yeep_core.vendor.fingerprint` 一樣）。
@@ -29,7 +29,7 @@
 | `helprefs.py` | yeep-core 1.0.0 `yeep_core/helprefs.py`（Magic Tool `magic/yeep_core/` 是複製） | 說明對照介面：原始碼裡「⚙ 設定 → 分頁 →「選項」」這種說明，自我測試打開設定視窗比對分頁、選項真的存在（介面改了說明沒跟著改 → 測試失敗） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/helprefs.py` | 2026-12-12 新增（Magic Tool v0.63.0、LowTempAnalysis v2.50.0） | `f90342463219` |
 | `hubstatus.py` | yeep-core 1.1.1 `yeep_core/hubstatus.py`（Magic Tool `magic/yeep_core/` 是複製） | 寫給 Yeep Hub 卡片的即時數據 `%LOCALAPPDATA%\Yeep\status\<軟體>.json`（items、line、context；`YEEPHUB_STATUS_DIR` 改位置；錯誤一律吞掉） | LowTempAnalysis：**有在用**，一模一樣的 `lta/core/hubstatus.py`（最近分析的檔）；Magic Tool：樣品數、最近一次蝕刻速率 | 2026-12-14 yeep-core 1.1.0 新增、1.1.1 說明補依賴（Magic Tool v0.64.0、LowTempAnalysis v2.52.0） | `711471654183` |
 | `yeepmsg.py` | yeep-core 1.7.0 `yeep_core/yeepmsg.py`（Magic Tool `magic/yeep_core/` 是複製） | 軟體之間互傳的小訊息：收件匣 `%LOCALAPPDATA%\Yeep\inbox\<id>\`（open／updated／note／prefs，context 只收名字和編號、7 天過期）、`announce`（認得哪一版的格式，Yeep Hub 體檢比對）、`log`、共用外觀 `read_prefs`／`write_prefs` | LowTempAnalysis：**有在用**（從 Yeep Hub 帶資料打開、新版發佈、跟著 Yeep Hub 的外觀、把樣品傳給 Magic Tool）；Magic Tool：**有在用**（收樣品編號、新版發佈、外觀；v0.65.0 起） | 2026-12-15 yeep-core 1.6.0 新增、1.7.0 多 forget_taken／clear_prefs（LowTempAnalysis v2.55.0、Yeep Hub v0.18.0、Magic Tool v0.65.0） | `cefc3a1e5e9a` |
-| `findhelp.py` | yeep-core 1.8.0 `yeep_core/findhelp.py` | 找功能的引擎：同義字（`variants`）、打錯一個字也找得到（`near_in`）、`score` / `search`（標題 3、在哪裡 2、說明 1；用過次數加分）、找不到時 `nearest`、`keys_of`（快捷鍵）、`UseLog`（用了幾次，只存在這台電腦）、`MissLog`（找不到的字） | LowTempAnalysis：**有在用**（v2.67.0，Ctrl+K、F1 搜尋、篩選參數、用了幾次）。Magic Tool：**還沒用**（v0.66.0 的 `magic/gui/featuremap.py` 有自己的同義字、次數；之後換成這個，這一列兩個 repo 才會一樣） | 2026-12-17 新增（yeep-core 1.8.0、LowTempAnalysis v2.67.0） | `fdaf9ddbce06` |
+| `findhelp.py` | yeep-core 1.8.0 `yeep_core/findhelp.py` | 找功能的引擎：同義字（`variants`）、打錯一個字也找得到（`near_in`）、`score` / `search`（標題 3、在哪裡 2、說明 1；用過次數加分）、找不到時 `nearest`、`keys_of`（快捷鍵）、`UseLog`（用了幾次，只存在這台電腦）、`MissLog`（找不到的字） | LowTempAnalysis：**有在用**（v2.67.0，Ctrl+K、F1 搜尋、篩選參數、用了幾次）。Magic Tool：**有在用**（v0.66.0 起 `magic/gui/featuremap.py` 改用它：F1「⌕ 我想要…」搜尋、功能地圖的次數、找不到的字） | 2026-12-17 yeep-core 1.8.0 新增（LowTempAnalysis v2.67.0、Magic Tool v0.66.0） | `fdaf9ddbce06` |
 | `ghauth.py` | yeep-core 1.2.0 `yeep_core/ghauth.py`（Magic Tool `magic/yeep_core/` 是複製） | 查 api.github.com 時借用這台電腦已登入 GitHub 的帳號（`git credential fill`，不跳視窗、只放記憶體、只加在 api.github.com；`YEEP_NO_GH_TOKEN=1` 關掉）；`rate_limited` 認得查詢次數用完 | LowTempAnalysis：**有在用**（`updater._get`）；Magic Tool：收更新查 GitHub | 2026-12-14 yeep-core 1.2.0 新增（Magic Tool v0.64.0、LowTempAnalysis v2.52.0） | `00d3fdc28c2b` |
 | `receivemark.py` | yeep-core 1.5.0 `yeep_core/receivemark.py`（Magic Tool `magic/yeep_core/` 是複製） | 收更新「正在收」「上次收」的紀錄（開發資料夾的 `.git/yeep-receive.json`）：資料夾雙擊的收更新和 Yeep Hub 的收更新互相提醒，同時收會擋（`Busy`）；1.5.0 起 `finish(tail=)` 存收更新最後幾行 | LowTempAnalysis：**有在用**（`updater.receive`）；Magic Tool：**有在用**（收更新） | 2026-12-14 yeep-core 1.5.0 加最後幾行（Magic Tool v0.64.0、LowTempAnalysis v2.53.0） | `830825604b78` |
 | `mcpconfig.py` | yeep-core 1.4.0 `yeep_core/mcpconfig.py`（Magic Tool `magic/yeep_core/` 是複製） | 加進 Claude Desktop 的設定：只動自己那一項、留 .bak、寫完再讀確認（`add_server`／`has_server`）；`claude_running`（Claude Desktop 開著會把設定蓋掉，先請使用者結束） | LowTempAnalysis：**有在用**（`ai/mcp_server.py`、AI 連線視窗）；Magic Tool：**有在用**（`ai/clients.py` 寫完確認、AI 連線視窗） | 2026-12-14 yeep-core 1.4.0 新增（Magic Tool v0.64.0、LowTempAnalysis v2.53.0） | `247734397e7b` |
@@ -51,12 +51,12 @@
 
 ## 紀錄（新的寫在最上面）
 
+- 2026-12-17：yeep-core 1.8.0 新增 `findhelp.py`（找功能的引擎：同義字、打錯一個字、用過次數、找不到的字）。LowTempAnalysis v2.67.0 起 `--modules` 有 findhelp；Magic Tool v0.66.0 整包重新複製 1.8.0，`featuremap.py` 改用它（使用者：兩個軟體的 F1、Ctrl+K 一樣）。兩個 repo 的 worklog 都記了一筆。
 - 2026-12-14：yeep-core 1.4.0 新增 `mcpconfig.py`（使用者在 Yeep Hub 按「加進 Claude Desktop」卻被 Claude Desktop 蓋掉）、1.5.0 `receivemark` 存收更新最後幾行（使用者：資料夾雙擊收的那次也要看得到原因）。兩個 repo 都重新複製（LowTempAnalysis v2.53.0、Magic Tool 併進 v0.64.0），worklog 都記了一筆。
 - 2026-12-14：yeep-core 1.2.0 新增 `ghauth.py`（使用者同意：查 GitHub API 借用這台電腦已登入的帳號，一小時 5000 次；沒登入的一小時 60 次，Yeep Hub 和收更新一起用完過）。兩個 repo 都重新複製、worklog 都記了一筆。
 - 2026-12-14：yeep-core 1.3.0 新增 `receivemark.py`（使用者：以後可能從 Yeep Hub 收、也可能在各資料夾收，一邊收的時候互相提醒）。兩個 repo 都重新複製、worklog 都記了一筆。
 - 2026-12-14：yeep-core 1.3.0 再加 `prepush.py`（推 pending 之前的檢查；使用者：收過的版號不要再推）。兩個 repo 都重新複製。
-- 2026-12-15：yeep-core 1.6.0 新增 `yeepmsg.py`（軟體之間的小訊息）。LowTempAnalysis `--modules` 加 yeepmsg（v2.54.0）；hubstatus 沒改（指紋一樣）。
-  Magic Tool 還沒複製 yeepmsg：之後接上時把這一列的「另一邊」改成有在用，兩個 repo 的這份檔一起改。
+- 2026-12-15：yeep-core 1.6.0 新增、1.7.0 加了一點的 `yeepmsg.py`（軟體之間的小訊息）。LowTempAnalysis v2.54.0 起 `--modules` 有 yeepmsg；Magic Tool v0.65.0 整包重新複製 1.7.0 第一次有它（收樣品編號、新版發佈、共用外觀）。
 - 2026-12-14：yeep-core 1.1.0（1.1.1 只補說明）新增 `hubstatus.py`（寫給 Yeep Hub 卡片的即時數據，格式見 Yeep112/YeepHub 的 `docs/integration.md`）。
   Magic Tool 整包重新複製（樣品數、最近一次蝕刻速率），LowTempAnalysis `--modules` 加 hubstatus（最近分析的檔）。兩個 repo 的 worklog 都記了一筆。
 

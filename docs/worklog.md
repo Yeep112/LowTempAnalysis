@@ -37,6 +37,25 @@
 - 雲端第一次（be86ae2）：Windows 3.9 的「干涉圖案：點一下排除」框選放回那一步沒過（v2.66.0 簽章後 main 的 Mac 也是同一個）：
   重畫後版面動了一點，第二次框選還用舊座標軸算的像素位置 → 有幾點沒框到、沒放回。改成用新的座標軸重算框的位置（只改測試）。
 
+## v2.68.0 第四批之前插隊：「微分 dV/dI 對 V」（MAR 隨溫度；2026-12-17 11:04–11:07）
+
+使用者：「先幫我做 dV/dI vs. V 的分析功能，我現在有 dV/dI vs. I，改一下 x 軸」「當然要區分 dV/dI vs. V 以及 dV/dI vs. I」
+「dV/dI vs. V 主要是要分析溫度變化下的 Multiple Andreev reflections」，附了論文的圖（不同溫度疊開、虛線連起 2Δ/n 的谷、eV/Δ 的橫軸）。
+v2.68.0 還沒收 → 同一版。
+
+- `lta/analysis1d/derivative.py`：新功能 `NAME_V = "微分 dV/dI 對 V"`（`store=NAME`：和「微分 dV/dI · dI/dV」共用參數；原本的介面名稱改成
+  「微分 dV/dI 對 I」，內部名稱不變）。`_plot(by_v)` 兩個共用；`derivative_legs(with_other=True)` 每一段（去程 / 回程）多回傳量到的量；
+  `other_axis`：一般資料用同一段的 y(x) 內插，lock-in（y 已是 dV/dI）用 dV/dI 對 I 積分（I = 0 → V = 0）。
+  MAR（`MAR_PARAMS`，小標題「MAR（多重 Andreev 反射）」，只在對 V 的頁面）：`delta_T`（BCS 近似 tanh(1.74√(Tc/T−1))）、
+  `find_dips`（等間距內插、savgol 平滑、prominence = 幾倍雜訊且 ≥ 2% 全範圍）、`auto_delta`（最低溫最外面的谷 = 2Δ/e，有 Tc 換回 Δ(0)）、
+  `_mar_setup` / `_mar_marks`：±2Δ(T)/ne 標「|」、同一階虛線連每個溫度、▼ 谷、文字結果 n ≈ 2Δ/eV、匯出 `mar_dips`、卡片 Δ(0)；
+  橫軸 `xnorm` = eV/Δ(T)（每一筆除以自己的 Δ，畫 ±2/n 的直虛線）。
+- `lta/core/flow.py`：「IV 曲線」合起來的卡片多一個選項「dV/dI 對 V（MAR）」，原本的「微分」改叫「dV/dI 對 I」；下一步 微分 → dV/dI 對 V。
+- `lta/helptext.py`：FEATURES 加「微分 dV/dI 對 V」說明卡；dV/dI 對 I 的 FAQ 指過去。
+- `lta/selftest.py`：`check_dvdi_vs_v`（對 V / 對 I 的橫軸、來回掃、lock-in 積分、合成 MAR 三個溫度：自動 Δ ≈ 0.2 meV、谷的 n ≈ 1, 2, 3、虛線、eV/Δ 對齊）。
+- **第四批（使用者 10:46 貼回的 12 項）暫停**：做到一半放在本機分支 `wip/v2.68-batch4`（沒推），使用者說繼續再接上
+  （GUI 測試卡在「☰ 組合」的 preset_info：vmin / vmax 被當成改過，要比對 saved_params 而不是 current_param）。
+
 ## v2.68.0（2026-12-17 00:59「看起來不錯 都做吧」：「目前版本可改進」14 項；做完時使用者已經收了 v2.67.0 → 換下一個版本號）
 
 - **yeep-core 1.8.0 `findhelp`**（新模組，vendor 進 `lta/core`；`YEEP_CORE_MODULES`、`docs/shared-code.md` 多一列 `findhelp.py`。

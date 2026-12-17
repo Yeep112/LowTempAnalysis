@@ -748,6 +748,90 @@ def check_gate_conversion():
         G.apply(old)
 
 
+def check_dvdi_vs_v():
+    """v2.68.0（使用者 2026-12-17）：「微分 dV/dI 對 V」（MAR 隨溫度）和「dV/dI 對 I」分開；去程 / 回程各自對；lock-in 用積分算 V；
+    標 ±2Δ(T)/ne、找 dV/dI 的谷（n ≈ 2Δ/eV）、自動 Δ、橫軸除以 Δ(T)。"""
+    from matplotlib.figure import Figure
+    from .core import measurement as M
+    from .core import pipeline as PL
+    from .core.registry import defaults_for, load_analyses
+    from .core import flow as FL
+    from .analysis1d import derivative as D1
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    a_i, a_v = reg[D1.NAME], reg[D1.NAME_V]
+    assert a_v.store_key == a_i.store_key and FL.merge_of(D1.NAME_V)[0] == FL.merge_of(D1.NAME)[0] == "IV 曲線"
+
+    class It:
+        def __init__(self, cc, T=0.03, rid=1):
+            self.c, self.run_id, self.label, self.color, self.T = cc, rid, f"run {rid}", "C0", T
+
+        def curve(self):
+            return self.c
+    # 超導 IV：dV/dI 對 V 的橫軸是電壓、對 I 的照舊
+    I = np.linspace(-3e-6, 3e-6, 401)
+    Ic, Rn = 1e-6, 2000.0
+    V = np.where(np.abs(I) < Ic, 0.0, (I - np.sign(I) * Ic) * Rn)
+    c = M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas_voltage_K2", "V", V), "current_bias")
+    p = defaults_for(a_v)
+    fig = Figure()
+    D1.derivative_vs_v(fig, [It(c)], dict(p, dips=False, mar_show=False))
+    assert fig.axes[0].get_xlabel().startswith("V"), fig.axes[0].get_xlabel()
+    xs = np.concatenate([ln.get_xdata() for ln in fig.axes[0].get_lines()])
+    assert abs(np.nanmax(xs) * 1e-3 - (3e-6 - Ic) * Rn) < 0.1, np.nanmax(xs)          # mV
+    fig0 = Figure()
+    D1.derivative(fig0, [It(c)], defaults_for(a_i))
+    assert fig0.axes[0].get_xlabel().startswith("I"), fig0.axes[0].get_xlabel()
+    # 來回掃：去程、回程各自對自己的 V
+    I2 = np.concatenate([I, I[::-1]])
+    V2 = np.concatenate([V, V[::-1] + 1e-4])
+    legs = D1.derivative_legs([M.Curve(M.Axis("appl_current", "A", I2), M.Axis("meas_voltage_K2", "V", V2),
+                                       "current_bias")], dict(p, sweep=D1.SWEEP_MODES[0]), with_other=True)
+    fx, fd, bx, bd, fo, bo = legs[0]
+    assert len(fo) and len(bo) and np.nanmin(bo) > np.nanmin(fo), "來回掃：去程、回程要各自對自己的 V"
+    # lock-in：y 是 dV/dI，V 用積分
+    dvdi = np.where(np.abs(I) < Ic, 0.0, Rn)
+    cl = PL.apply_curve(M.Curve(c.x, M.Axis("meas_voltage_Lockin1", "V", dvdi * 5e-10), "current_bias"),
+                        [dict(PL.new_step("lockin"), amp="5e-10")])
+    vv = D1.other_axis(cl.x.values, cl.y.values, I, k=1)
+    assert abs(vv[200]) < 1e-12 and abs(vv[-1] - (3e-6 - Ic) * Rn) < 0.02 * (3e-6 - Ic) * Rn, (vv[200], vv[-1])
+    resl = D1.derivative_vs_v(Figure(), [It(cl)], dict(p, dips=False, mar_show=False))
+    assert "積分" in resl.text
+    # MAR：三個溫度，谷在 2Δ(T)/n（n = 1, 2, 3），Δ(T) 照 BCS
+    assert D1.delta_T(1.0, 1.0, 0.0) == 1.0 and D1.delta_T(1.0, 1.0, 1.2) == 0.0 and 0 < D1.delta_T(1.0, 1.0, 0.8) < 1
+    d0, tc = 0.2e-3, 1.0
+    rng = np.random.default_rng(0)
+    items = []
+    for r, T in enumerate([0.03, 0.4, 0.7]):
+        dT = D1.delta_T(d0, tc, T)
+        Vf = np.linspace(-0.6e-3, 0.6e-3, 4001)
+        R = 1000 + 150 * (np.abs(Vf) < 2 * dT)
+        for n in (1, 2, 3):
+            R = R - 120 * np.exp(-((np.abs(Vf) - 2 * dT / n) / 5e-6) ** 2)
+        If = np.cumsum(np.gradient(Vf) / R)
+        If -= np.interp(0, Vf, If)
+        Ii = np.linspace(If.min(), If.max(), 1501)
+        Vi = np.interp(Ii, If, Vf) + rng.normal(0, 2e-8, Ii.size)
+        items.append(It(M.Curve(M.Axis("appl_current", "A", Ii), M.Axis("meas_voltage_K2", "V", Vi), "current_bias"), T, r))
+    pm = dict(p, tc=1.0, offset=300.0)
+    figm = Figure()
+    res = D1.derivative_vs_v(figm, items, pm)
+    assert "Δ(0) 自動" in res.text and abs(float(dict(res.cards)["Δ(0)"].split()[0]) - 0.2) < 0.01, res.cards
+    hdr, rows = res.export["mar_dips"]
+    for it in items:
+        ns = sorted(round(r_[4]) for r_ in rows if r_[0] == it.run_id and np.isfinite(r_[4]))
+        good = [r_[4] for r_ in rows if r_[0] == it.run_id]
+        assert {1, 2, 3} <= set(ns) and all(abs(x_ - round(x_)) < 0.1 for x_ in good), (it.T, good)
+    dashed = [ln for ln in figm.axes[0].get_lines() if ln.get_linestyle() == ":"]
+    assert len(dashed) >= 6, len(dashed)                       # ±n = 1..3（同一階連起每個溫度）
+    fign = Figure()
+    D1.derivative_vs_v(fign, items, dict(pm, xnorm=D1.XNORMS[1], delta="0.2"))
+    assert fign.axes[0].get_xlabel() == "eV / Δ(T)"
+    tri = [ln for ln in fign.axes[0].get_lines() if ln.get_marker() == "v"]
+    xv = np.abs(np.concatenate([ln.get_xdata() for ln in tri]))
+    assert np.all(np.min(np.abs(xv[:, None] - np.array([2.0, 1.0, 2 / 3])[None, :]), axis=1) < 0.06), xv
+    return "dV/dI 對 V 和對 I 分開；來回掃、lock-in 積分；MAR：自動 Δ、谷的 n ≈ 1, 2, 3、虛線連溫度、eV/Δ(T) 對齊"
+
+
 def check_lockin():
     """lock-in 訊號：÷ 激發 → dV/dI（Ω）、當成已經微分一次（要 dV/dI 直接用、二次只再微分一次）、Ic 找 dV/dI 峰。"""
     from matplotlib.figure import Figure
@@ -6271,6 +6355,7 @@ def main(gui=True, log=print, only=None):
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)
         rep.check("閘極換算：n、μ、量子電容、雙閘極 D、中性點", check_gate_conversion)
         rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
+        rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
         rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)
