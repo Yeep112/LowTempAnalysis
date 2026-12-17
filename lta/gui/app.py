@@ -606,6 +606,8 @@ class App:
             self.root.bind("<Command-c>", lambda e: self._ctrl_c(e, vector=False))
             self.root.bind("<Command-C>", lambda e: self._ctrl_c(e, vector=True))
         self.root.bind("<Control-z>", self.undo)
+        for _k in ("<Return>", "<KP_Enter>", "<Escape>"):          # v2.73.0：⌫ 橡皮擦選好的點按 Enter 套用、Esc 取消
+            self.root.bind(_k, self._eraser_key, add="+")
         self.root.bind("<Control-y>", self.redo)
         self.root.bind("<Control-Z>", self.redo)
         self.root.bind("<Return>", lambda e: None if isinstance(e.widget, (tk.Entry, ttk.Entry)) else self.plot())
@@ -3468,7 +3470,8 @@ class App:
                 ("開" if self.submean_on() else "關") + "（Ctrl+Z 復原）")
         self._erase_btn = ttk.Button(g, text="⌫ 橡皮擦", style="Small.TButton", command=self.toggle_eraser)
         self._erase_btn.pack(side="left", padx=(4, 0))
-        Tooltip(self._erase_btn, lambda: "⌫ 橡皮擦（1D）：開著時在圖上點一下 = 拿掉最近的原始點（紅 ×），再點一下放回；拖曳框選 = 一次拿掉一段。"
+        Tooltip(self._erase_btn, lambda: "⌫ 橡皮擦（1D）：開著時在圖上點一下或拖曳框選 = 選點（紅圈，可以選好幾次），按 Enter 或再按一次這個鈕 = 拿掉（紅 ×）"
+                "並關掉、Esc 取消；選紅 × 再套用 = 放回。"
                 "記在那一筆資料上：曲線、dV/dI 對 I／V、lock-in、MAR、Ic 都一起拿掉，原始 .db 不動。右鍵：自動找跳點、"
                 "匯出／讀回。目前：" + ("開" if self._eraser_on else "關") + "（Ctrl+Z 復原）")
         self._erase_btn.bind("<Button-3>", lambda e: self._eraser_menu(e.x_root, e.y_root), add="+")
@@ -13230,21 +13233,45 @@ class App:
         n = SP.count(run_id)
         return f" ✂{n}" if n else ""
 
+    def _eraser_key(self, event):
+        """Enter / Esc：⌫ 橡皮擦有選好的點時套用 / 取消（焦點在輸入框裡不搶；圖本身有焦點時 matplotlib 那邊處理）。"""
+        tool = getattr(self, "_eraser_tool", None)
+        if tool is None or not tool.pending:
+            return None
+        w = event.widget
+        try:
+            if w is self.canvas.get_tk_widget():
+                return None
+            if w.winfo_class() in ("Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox", "Treeview"):
+                return None
+        except Exception:
+            pass
+        if event.keysym == "Escape":
+            tool.cancel()
+        else:
+            tool.apply()
+        return "break"
+
     def toggle_eraser(self, on=None):
-        """⌫ 橡皮擦開關：開著時左鍵點圖 = 拿掉 / 放回最近的原始點，拖曳 = 框選一段。"""
+        """⌫ 橡皮擦開關：開著時左鍵點圖 / 拖曳 = 選點（紅圈），按 Enter 拿掉（或放回），Esc 取消。"""
         self._eraser_on = (not self._eraser_on) if on is None else bool(on)
+        tool = getattr(self, "_eraser_tool", None)
+        applied = None
+        if not self._eraser_on and tool is not None and tool.pending:
+            applied = tool.apply()                       # 使用者 17:02：再按一次「⌫ 橡皮擦」= 套用選好的點、再關掉
         self._set_icon_text("erase", "⌫ 橡皮擦 ✓" if self._eraser_on else "⌫ 橡皮擦", "⌫✓" if self._eraser_on else "⌫")
         try:
             self.canvas.get_tk_widget().configure(cursor="X_cursor" if self._eraser_on else "")
         except Exception:
             pass
         if self._eraser_on:
-            msg = "⌫ 橡皮擦：開。在圖上點一下跳點 = 拿掉（紅 ×），再點一下放回；拖曳 = 框選一段（再按一次關掉）"
+            msg = ("⌫ 橡皮擦：開。在圖上點一下或拖曳框選 = 選點（紅圈），按 Enter 或再按一次「⌫ 橡皮擦」拿掉（紅 ×），Esc 取消；"
+                   "選紅 × 再套用 = 放回")
             if self.category != "1D":
                 msg = "⌫ 橡皮擦只在 1D 的圖用得到（換到 1D：曲線、微分、dV/dI 對 V、lock-in 三張）"
         else:
-            msg = "⌫ 橡皮擦：關"
-        self.status(msg, "ok" if self._eraser_on else "info")
+            msg = "⌫ 橡皮擦：關" + (f"（選的 {applied[1]} 點已經{applied[0]}；Ctrl+Z 復原）" if applied and applied[0] else "")
+        self.status(msg, "ok" if (self._eraser_on or applied) else "info")
         return self._eraser_on
 
     def _spikes_json(self):
@@ -13280,7 +13307,7 @@ class App:
             msg = f"{msg_prefix}{what} run {r} 的 1 個點（{ch} 第 {idx[0]} 點{where}）"
         else:
             msg = f"{msg_prefix}{what} {n} 個點（{len({r for r, _c in groups})} 筆）"
-        self._after_spikes(old, True, msg + "（原始資料不動；" + ("再點一下放回；" if on else "") + "Ctrl+Z 復原）")
+        self._after_spikes(old, True, msg + "（原始資料不動；" + ("選紅 × 再按 Enter 放回；" if on else "") + "Ctrl+Z 復原）")
         return what, n
 
     def _spike_where(self, rid, ch, i):

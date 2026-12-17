@@ -343,7 +343,7 @@ def lockin3(fig, items, p):
     if n_jump:
         lines.append(f"橫軸是直流 V：電壓跳過去的地方（{n_jump} 處）線斷開，中間沒有量到的點")
     if "ac" in ax:
-        hint = (hint + "；" if hint else "") + "跳點：圖上方開「⌫ 橡皮擦」，點一下或框選就拿掉（紅 ×），再點一下放回（原始資料不動）"
+        hint = (hint + "；" if hint else "") + "跳點：圖上方開「⌫ 橡皮擦」，點一下或框選選點（紅圈），按 Enter 拿掉（紅 ×）、Esc 取消（原始資料不動）"
     return Result(text="\n".join(head + lines), hint=hint, cards=cards, export=export, actions=actions)
 
 

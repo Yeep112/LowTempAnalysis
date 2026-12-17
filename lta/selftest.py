@@ -6564,7 +6564,16 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _k = len(_xs) // 3
             _px, _py = _ax.transData.transform((_xs[_k], _ys[_k]))
             assert _et.nearest(_px, _py)[2] == int(_ix[_k])
-            assert _et.erase_at(_px, _py) == ("移除", 1) and _SPK.count(_rid) == 1
+            # v2.73.0（使用者 16:59「選取後按 enter 套用」）：點一下 / 框選只是選（紅圈），Enter 才拿掉，Esc 取消
+            assert _et.erase_at(_px, _py) == 1 and _SPK.count(_rid) == 0, "點一下只選、還沒拿掉"
+            assert any(t_.get_text().startswith("已選 1 點：Enter 或再按 ⌫ = 拿掉") for a_ in app.fig.axes for t_ in a_.texts)
+            assert _et.erase_at(_px, _py) == 0, "再點一次 = 取消選"
+            _et.erase_at(_px, _py)
+            assert _et.cancel() == 1 and _SPK.count(_rid) == 0 and not _et.pending, "Esc 取消：什麼都不改"
+            _et.erase_at(_px, _py)
+            _ev_k = type("Ev", (), dict(key="enter"))()
+            _et.on_key(_ev_k)
+            assert _SPK.count(_rid) == 1, "Enter 要套用"
             assert "✂1" in str(app.tree.set(str(_rid))[app.tree["columns"][3]]), app.tree.set(str(_rid))
             _plot_done()
             assert any(ln_.get_marker() == "x" for a_ in app.fig.axes for ln_ in a_.get_lines()), "移除的點要畫紅 ×"
@@ -6574,8 +6583,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _ax, _rid, _ch, _xs, _ys, _ix = _erof(app.fig)[0]
             (_bx0, _by0), (_bx1, _by1) = (_ax.transData.transform((_xs[_k], np.nanmin(_ys))),
                                           _ax.transData.transform((_xs[_k + 3], np.nanmax(_ys))))
-            _what, _n = _et.erase_box(_bx0 - 1, _by0 - 1, _bx1 + 1, _by1 + 1)
-            assert _what == "移除" and _n >= 2 and _SPK.count(_rid) == _n, (_what, _n)
+            _et = next(t for t in app._tools if type(t).__name__ == "EraserTool")
+            _n = _et.erase_box(_bx0 - 1, _by0 - 1, _bx1 + 1, _by1 + 1)
+            assert _n >= 2 and _SPK.count(_rid) == 0, _n
+            _what, _n2 = _et.apply()
+            assert _what == "移除" and _n2 == _n and _SPK.count(_rid) == _n, (_what, _n, _n2)
             # 匯出 / 讀回（照 GUID）
             _d_sp = _TMPs.mkdtemp("lta_spikes_")
             try:
@@ -6588,8 +6600,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             # 存在這個資料庫的設定裡（重開還在）
             with open(app._per_run_path(), encoding="utf-8") as _fsp:
                 assert json.load(_fsp)[app.db.name]["__spikes__"][str(_rid)], "移除的跳點沒存起來"
-            _what2, _ = _et.erase_box(_bx0 - 1, _by0 - 1, _bx1 + 1, _by1 + 1)
-            assert _what2 == "放回" and _SPK.count(_rid) == 0
+            _plot_done()
+            _et = next(t for t in app._tools if type(t).__name__ == "EraserTool")
+            _et.erase_box(_bx0 - 1, _by0 - 1, _bx1 + 1, _by1 + 1)
+            app.toggle_eraser(False)                       # 使用者 17:02：再按一次「⌫ 橡皮擦」= 套用並關掉
+            assert _SPK.count(_rid) == 0 and not app._eraser_on, "再按一次橡皮擦要套用（放回）"
+            app.toggle_eraser(True)
             app.toggle_eraser(False)
             # 右鍵「選同一組的所有溫度」（名稱除了 T_ 以外一樣）、只選某個溫度範圍
             _grp = app.same_group_runs(runs["iv"][0])

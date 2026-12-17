@@ -234,19 +234,26 @@ def parse_ids(text):
 
 
 class EraserTool:
-    """「⌫ 橡皮擦」（v2.72.0）：開著時在 1D 圖點一下 → 拿掉最近的原始點；拖曳框選 → 框裡的點一次拿掉；
-    點到已經拿掉的（紅 ×）→ 放回。圖上可以擦的點由分析函式用 _common.add_erasable 交給這裡（記在那一筆資料上，原始 .db 不動）。"""
+    """「⌫ 橡皮擦」（v2.72.0；v2.73.0 改成先選、按 Enter 才套用）：開著時在 1D 圖點一下 → 選最近的原始點；拖曳框選 → 選框裡的點；
+    選到的畫紅圈（再點一次 / 再框一次 = 取消選這幾點）。按 Enter 套用（拿掉；選的全部都已經拿掉 → 放回），Esc 取消選取。
+    圖上可以擦的點由分析函式用 _common.add_erasable 交給這裡（記在那一筆資料上，原始 .db 不動）。"""
 
     TOL = 12                                     # 點一下：離最近的點多少像素內才算點到
+    MARK = dict(marker="o", mfc="none", mec="#dc2626", ms=8, mew=1.5, ls="none", gid="nohover", zorder=21)
 
     def __init__(self, app):
         self.app = app
         self.press = None
         self._rect = None
+        self.pending = {}                        # (run_id, 通道) -> {第幾點}：選了、還沒套用
+        self._marks = []
+        self._note = None
+        app._eraser_tool = self
         c = app.canvas
         self.cids = [c.mpl_connect("button_press_event", self.on_press),
                      c.mpl_connect("button_release_event", self.on_release),
-                     c.mpl_connect("motion_notify_event", self.on_motion)]
+                     c.mpl_connect("motion_notify_event", self.on_motion),
+                     c.mpl_connect("key_press_event", self.on_key)]
 
     def disconnect(self):
         for cid in self.cids:
@@ -255,6 +262,9 @@ class EraserTool:
             except Exception:
                 pass
         self.cids = []
+        self.pending = {}
+        if getattr(self.app, "_eraser_tool", None) is self:
+            self.app._eraser_tool = None
 
     def _on(self):
         return bool(getattr(self.app, "_eraser_on", False)) and not str(getattr(self.app.toolbar, "mode", ""))
@@ -314,6 +324,10 @@ class EraserTool:
         if not self._on() or event.button != 1 or event.inaxes is None or getattr(event, "dblclick", False):
             return
         self.press = (event.x, event.y, event.inaxes)
+        try:
+            self.app.canvas.get_tk_widget().focus_set()   # Enter / Esc 才收得到
+        except Exception:
+            pass
 
     def on_motion(self, event):
         if self.press is None or not self._on():
@@ -356,7 +370,76 @@ class EraserTool:
         else:
             self.erase_at(x, y)
 
+    def on_key(self, event):
+        k = str(getattr(event, "key", "") or "").lower()
+        if k in ("enter", "return"):
+            self.apply()
+        elif k == "escape":
+            self.cancel()
+
+    # ------------------------------------------------------------------ 選取（還沒套用）
+    def n_pending(self):
+        return sum(len(v) for v in self.pending.values())
+
+    def _select(self, groups):
+        """這幾點：還有沒選的 → 全部選；全部都選了 → 取消選這幾點。回傳選了幾點（全部）。"""
+        groups = {k: set(v) for k, v in groups.items() if v}
+        if not groups:
+            return self.n_pending()
+        if all(v <= self.pending.get(k, set()) for k, v in groups.items()):
+            for k, v in groups.items():
+                left = self.pending.get(k, set()) - v
+                if left:
+                    self.pending[k] = left
+                else:
+                    self.pending.pop(k, None)
+        else:
+            for k, v in groups.items():
+                self.pending.setdefault(k, set()).update(v)
+        self._redraw()
+        return self.n_pending()
+
+    def _redraw(self):
+        """選到的點畫紅圈；左上角寫「已選 N 點：Enter 套用、Esc 取消」。"""
+        from ..core import spikes as SP
+        for a in self._marks:
+            try:
+                a.remove()
+            except Exception:
+                pass
+        self._marks = []
+        n = self.n_pending()
+        n_gone = 0
+        for ax, rid, ch, xs, ys, idx in self._sets():
+            want = self.pending.get((rid, ch))
+            if not want:
+                continue
+            m = np.array([i in want for i in idx], bool)
+            if m.any():
+                ln, = ax.plot(xs[m], ys[m], **self.MARK)
+                self._marks.append(ln)
+        for (rid, ch), v in self.pending.items():
+            n_gone += len(v & SP.removed(rid, ch))
+        if n:
+            restore = n_gone == n
+            msg = (f"⌫ 已選 {n} 點：按 Enter（或再按一次「⌫ 橡皮擦」）{'放回' if restore else '拿掉'}、Esc 取消"
+                   "（再點一次 / 再框一次 = 取消選那幾點）")
+            try:
+                ax0 = self._marks[0].axes if self._marks else self.app.fig.axes[0]
+                t = ax0.text(0.5, 0.99, f"已選 {n} 點：Enter 或再按 ⌫ = {'放回' if restore else '拿掉'}、Esc 取消", transform=ax0.transAxes,
+                             ha="center", va="top", fontsize=9, color="#b91c1c", gid="nohover", zorder=31,
+                             bbox=dict(boxstyle="round,pad=0.3", fc="#fff1f2", ec="#dc2626", lw=0.8))
+                self._marks.append(t)
+            except Exception:
+                pass
+            self.app.status(msg, "info")
+        try:
+            self.app.canvas.draw_idle()
+        except Exception:
+            pass
+
     def erase_at(self, x, y):
+        """點一下：選 / 取消選最近的原始點（還沒套用）。回傳現在選了幾點；沒點到 → None。"""
         hit = self.nearest(x, y)
         if hit is None:
             if not self._sets():
@@ -365,11 +448,31 @@ class EraserTool:
                 self.app.status("附近沒有資料點：點在跳點上，或拖曳框選一段", "info")
             return None
         rid, ch, i = hit
-        return self.app.toggle_spikes({(rid, ch): [i]})
+        return self._select({(rid, ch): [i]})
 
     def erase_box(self, x0, y0, x1, y1):
+        """框選：選 / 取消選框裡的點（還沒套用）。回傳現在選了幾點；框裡沒有點 → None。"""
         groups = self.in_box(x0, y0, x1, y1)
         if not groups:
             self.app.status("框裡沒有資料點", "info")
             return None
+        return self._select(groups)
+
+    def apply(self):
+        """Enter：套用選的點（拿掉；選的全部都已經拿掉 → 放回）。回傳 (做了什麼, 幾點)。"""
+        if not self.pending:
+            self.app.status("還沒選點：⌫ 橡皮擦開著時點一下或框選，再按 Enter", "info")
+            return None
+        groups = {k: sorted(v) for k, v in self.pending.items()}
+        self.pending = {}
+        self._redraw()
         return self.app.toggle_spikes(groups)
+
+    def cancel(self):
+        """Esc：取消選取（什麼都不改）。"""
+        n = self.n_pending()
+        self.pending = {}
+        self._redraw()
+        if n:
+            self.app.status(f"取消選取（{n} 點，沒有改）", "info")
+        return n

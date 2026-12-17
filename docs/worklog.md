@@ -13,6 +13,18 @@
 （目前沒有）
 
 
+## v2.73.0（2026-12-17 16:59–）— ⌫ 橡皮擦：先選、按 Enter 或再按一次橡皮擦才套用
+
+使用者 16:59 錄影（lock-in 三張、橡皮擦框選左邊 I = −0.7 μA 那一排，一放開就拿掉了）：「選取後按 enter 套用?」。
+
+- `lta/gui/interact.py` `EraserTool`：`pending = {(run_id, 通道): {第幾點}}`；`erase_at` / `erase_box` 只選（`_select`：還有沒選的 → 全選，全部都選了 → 取消選），
+  回傳現在選了幾點；`_redraw` 畫紅圈（`MARK`）＋ 座標軸上方「已選 N 點：Enter 拿掉 / 放回、Esc 取消」＋ 狀態列；`apply`（Enter：`app.toggle_spikes`，
+  選的全部都已經拿掉 → 放回）、`cancel`（Esc）；`on_key`（matplotlib key_press_event）；按下去時 canvas `focus_set`（收得到 Enter）；
+  建立時寫 `app._eraser_tool`、`disconnect` 清掉。
+- `lta/gui/app.py`：root 綁 `<Return>` `<KP_Enter>` `<Escape>` → `_eraser_key`（有選取、焦點不在輸入框 / 清單 / 圖本身時才處理，`break`）；
+  `toggle_eraser` 關掉時**套用**沒套用的選取（使用者 17:02「或是再次按下橡皮擦時套用」）；說明文字、Tooltip、helptext、README、lock-in 三張的 hint 改成新的用法。
+- selftest GUI 段：點一下只選（沒拿掉、圖上有「已選 1 點」）、再點一次取消、Esc 不改、Enter 套用、框選 → apply、放回也是選 → apply。
+
 ## v2.72.2（2026-12-17 16:39–）— lock-in 三張：虛線說明、疊圖平移接通用設定
 
 使用者 16:39 截圖（run 87–93 lock-in 三張只畫 dV/dI）：「lock in 的虛線代表甚麼意思 要說明一下 然後疊圖也要能平移」。
