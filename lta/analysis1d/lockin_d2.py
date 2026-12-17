@@ -74,8 +74,9 @@ def _step(arrs):
     P("order", "多項式階數（SG）", 3, active=lambda p: "Savitzky" in str(p.get("method")), needs="微分方法選 Savitzky-Golay"),
     P("sweep", "去程 / 回程", SWEEP_MODES[0], SWEEP_MODES, tip=SWEEP_TIP),
     P("show_top", "上面同時畫 lock-in 的 dV/dI", True, tip="上下對照、X 軸連動：上面的台階 / 彎折對到下面的尖峰"),
-    P("offset", "疊圖平移（dV/dI 那張，Y 軸單位/條）", 0.0,
-      tip="好幾筆時 dV/dI 每一條往上移多少；不是 0 時下面那張也自動等距疊開。和圖上方「通用設定」的「疊圖平移」同一個"),
+    P("offset", "疊圖平移（d²V/dI² 那張，Y 軸單位/條；log 時是幾個數量級）", 0.0,
+      tip="好幾筆時 d²V/dI²（下面那張）每一條往上移多少；不是 0 時上面的 dV/dI 也自動等距疊開。"
+          "和圖上方「通用設定」的「疊圖平移、⇕ 自動、✎ 逐條」同一個"),
     ITEM_OFFSET,
     P("iac_all", "I_ac 全部改成（A，空白 = 自動）", "",
       tip="和「lock-in 三張」一樣：dV/dI = lock-in 讀數 ÷ I_ac；只改分析用的數字"),
@@ -115,15 +116,16 @@ def lockin_d2(fig, items, p):
     sR, uR = si_scale(np.concatenate([d["R"] for d in data]), "Ω")
     s2 = sR / sx                                           # d²V/dI² 的單位 = dV/dI 的單位 ÷ I 的單位（例如 kΩ/nA）
     u2 = f"{uR}/{ux}"
-    off_step = float(p.get("offset") or 0.0)
+    off_step = float(p.get("offset") or 0.0)                  # v2.75.0（使用者 18:56）：通用設定的平移 = 下面 d²V/dI² 那張
     shown = [(_logabs(d["d2"][1] / s2), _logabs(d["d2"][3] / s2)) if use_log else (d["d2"][1] / s2, d["d2"][3] / s2)
              for d in data]
-    step2 = _step([np.concatenate(s_) for s_ in shown]) if (off_step and len(data) > 1) else 0.0
+    step_t = _step([d["R"] / sR for d in data]) if (off_step and len(data) > 1) else 0.0      # 上面跟著自動等距
     rows = []
     for k, (d, (fy, by)) in enumerate(zip(data, shown)):
         it = d["it"]
         x = d["I"] / sx
-        off = float(item_value(p, "item_offset", it, k * off_step) or 0.0)
+        o2 = float(item_value(p, "item_offset", it, k * off_step) or 0.0)
+        off = k * step_t
         if ax_t is not None:
             ax_t.plot(x, d["R"] / sR + off, color=it.color, lw=1.0, label=it.label)
             yR = d["R_raw"] / sR + off
@@ -131,7 +133,6 @@ def lockin_d2(fig, items, p):
             if d["gone"]:
                 mark_removed(ax_t, x[d["gone"]], yR[d["gone"]])
         fx, _fd, bx, _bd = d["d2"]
-        o2 = k * step2
         plot_sweep(ax_b, fx / sx, fy + o2, bx / sx, by + o2, it.color, it.label, lw=1.0)
         fin = np.concatenate([fy, by])
         fin = fin[np.isfinite(fin)]
@@ -141,17 +142,16 @@ def lockin_d2(fig, items, p):
         for xx, yy in ((fx, _fd), (bx, _bd)):
             rows += [[it.run_id, it.T, a_, b_] for a_, b_ in zip(xx, yy) if np.isfinite(a_)]
     if ax_t is not None:
-        ax_t.set_ylabel(f"dV/dI ({uR})" + ("  + shift" if off_step else ""))
+        ax_t.set_ylabel(f"dV/dI ({uR})" + ("  + shift" if step_t else ""))
         ax_t.tick_params(labelbottom=False)
-    ax_b.set_ylabel((f"log₁₀|d²V/dI² ({u2})|" if use_log else f"d²V/dI² ({u2})") + ("  + shift" if step2 else ""))
+    ax_b.set_ylabel((f"log₁₀|d²V/dI² ({u2})|" if use_log else f"d²V/dI² ({u2})") + ("  + shift" if off_step else ""))
     ax_b.set_xlabel(f"I ({ux})")
     if not use_log:
         ax_b.axhline(0, color="0.75", lw=0.6, gid="nohover", zorder=0)
     leg_ax = ax_t if ax_t is not None else ax_b
     if len(data) > 1:
         leg_ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
-    if ax_t is not None:
-        ax_t._lta_offset_ax = True                    # 「⇕ 自動」「✎ 逐條」平移照 dV/dI 那張算
+    ax_b._lta_offset_ax = True                        # 「⇕ 自動」「✎ 逐條」平移照 d²V/dI² 那張算
     meth = p.get("method", METHODS[1])
     head = ["上面：lock-in 的 dV/dI = lock-in 讀數 ÷ I_ac（和「lock-in 三張」一樣）；下面：dV/dI 再對 I 微分一次"
             + ("，取 log₁₀|…|（正負號看不到，小的結構比較明顯）" if use_log else "") + "。",

@@ -1090,7 +1090,15 @@ def check_lockin_d2():
     fo = Figure()
     a.func(fo, its, dict(defaults_for(a), offset=1.0))
     b = [l_ for l_ in fo.axes[1].get_lines() if l_.get_gid() != "nohover"]
-    assert np.nanmedian(b[-1].get_ydata()) > np.nanmedian(b[0].get_ydata()), "疊圖平移不是 0 時下面那張也疊開"
+    assert abs((np.nanmedian(b[-1].get_ydata()) - np.nanmedian(b[0].get_ydata())) - 1.0) < 0.05, \
+        "疊圖平移移的是下面 d²V/dI² 那張（使用者 18:56：shift 沒作用）"
+    t_ = [l_ for l_ in fo.axes[0].get_lines() if l_.get_gid() != "nohover"]
+    assert np.nanmedian(t_[-1].get_ydata()) > np.nanmedian(t_[0].get_ydata()), "上面的 dV/dI 跟著自動疊開"
+    assert getattr(fo.axes[1], "_lta_offset_ax", False), "⇕ 自動 / ✎ 逐條 照 d²V/dI² 那張算"
+    fo1 = Figure()
+    a.func(fo1, its, dict(defaults_for(a), offset=1.0, item_offset={87: 5.0}))
+    b = [l_ for l_ in fo1.axes[1].get_lines() if l_.get_gid() != "nohover"]
+    assert abs((np.nanmedian(b[-1].get_ydata()) - np.nanmedian(b[0].get_ydata())) - 5.0) < 0.05, "逐條平移"
     SP.clear()
     try:
         SP.toggle(86, "meas_voltage_Lockin1", [1500], on=True)
@@ -6727,6 +6735,15 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _SPK.count(_rid) == 0 and not app._eraser_on, "再按一次橡皮擦要套用（放回）"
             app.toggle_eraser(True)
             app.toggle_eraser(False)
+            # v2.75.1（使用者 18:56）：清單下面一行寫完整的實驗描述（滑鼠指的那筆 / 選的第一筆）
+            app.tree.selection_set([str(runs["iv"][0])])
+            root.update()
+            _full = app.db.info(runs["iv"][0]).exp_name
+            assert _full in app._show_desc(None), app._show_desc(None)
+            _dl = app.desc_line.cget("text")
+            assert _dl is None or _full in str(_dl), _dl
+            assert app.db.info(runs["iv"][1]).exp_name in app._show_desc(str(runs["iv"][1]))
+            assert app._desc_need() > 0
             # v2.74.0（使用者 17:55）：通用設定「電壓單位」
             app.tree.selection_set([str(runs["iv"][0])])
             app.features.select("微分 dV/dI 對 V")

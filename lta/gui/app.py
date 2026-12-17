@@ -925,6 +925,15 @@ class App:
         self.tree.bind("<Motion>", self._tree_motion, add="+")
         self.tree.bind("<Configure>", self._schedule_fit_tree, add="+")
         self._row_tip = RowTip(self.tree, self._row_tip_text)
+        # v2.75.1（使用者 2026-12-17「實驗描述因為排版看不到完整資訊」）：清單下面一行寫完整的實驗描述（滑鼠指的那筆，不然選的第一筆），會自己換行
+        self.desc_line = tk.Label(data, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", justify="left",
+                                  width=1, cursor="hand2")
+        self.desc_line.pack(fill="x", pady=(2, 0))
+        self.desc_line.bind("<Configure>", lambda e: self.desc_line.configure(wraplength=max(e.width - T.px(4), 120)),
+                            add="+")
+        self.desc_line.bind("<Button-1>", lambda e: self._copy_desc_line(), add="+")
+        Tooltip(self.desc_line, "完整的實驗描述（清單那一欄放不下的也看得到）；點一下複製")
+        self.tree.bind("<Leave>", lambda e: self._show_desc(None), add="+")
         bf = tk.Frame(data, bg=T.CARD)
         bf.pack(fill="x", pady=(6, 4))
         ttk.Button(bf, text="全選", style="Small.TButton", command=self._select_all).pack(side="left")
@@ -5124,8 +5133,8 @@ class App:
                     return int(self.tree.column(c, "width"))
                 except Exception:
                     return 0
-            name_min = T.px(150)
-            for drop in ("time", "rng2"):
+            name_min = max(T.px(150), min(self._desc_need(), int(avail * 0.55)))   # v2.75.1：描述放得下最重要
+            for drop in ("time", "rng2", "pts"):
                 if sum(width(c) for c in cols if c != "name") + name_min <= avail:
                     break
                 if drop in cols:
@@ -5143,6 +5152,17 @@ class App:
                 self.tree.configure(displaycolumns=cols)
             except tk.TclError:
                 pass
+
+    def _desc_need(self):
+        """清單裡最長的實驗描述要多寬（像素）。"""
+        try:
+            import tkinter.font as tkfont
+            f = tkfont.Font(font=ttk.Style().lookup("Treeview", "font") or "TkDefaultFont")
+            names = [self.tree.set(i, "name") for i in self.tree.get_children()[:400]]
+            longest = max(names, key=len) if names else ""
+            return f.measure(longest) + T.px(16)
+        except Exception:
+            return T.px(150)
 
     def _schedule_fit_tree(self, event=None):
         job = getattr(self, "_fit_tree_job", None)
@@ -5395,6 +5415,7 @@ class App:
         again = [i for i in keep if self.tree.exists(i)]
         bucket = {str(r.run_id) for r in self._bucket_runs()} if self.db else set()
         self._held_sel = {i for i in keep if i not in again and i in bucket}     # 同一類、只是被篩選藏起來的
+        self._schedule_fit_tree()                            # v2.75.1：描述的寬度照這次的內容重算
         if again:
             self.tree.selection_set(again)
         self._last_fill_sel = set(again)
@@ -5563,6 +5584,7 @@ class App:
     def _on_select(self, event=None):
         if self._suspend:
             return
+        self._show_desc(None)
         cur = set(self.tree.selection())
         held = getattr(self, "_held_sel", set())
         # 重填清單時 Tk 會連送好幾個選取事件（刪除、重新選取），都和重填後的選取一樣 → 不算使用者改的
@@ -9261,12 +9283,41 @@ class App:
         self.status(f"搜尋：{new}（清掉搜尋框回到全部；選取的會記著）", "ok")
         return "break"
 
+    def _show_desc(self, iid=None):
+        """清單下面那一行：滑鼠指的那筆（iid）或選的第一筆的完整實驗描述。回傳顯示的文字。"""
+        lab = getattr(self, "desc_line", None)
+        if lab is None:
+            return ""
+        if iid is None:
+            sel = self.tree.selection()
+            iid = sel[0] if sel else None
+        text = ""
+        if iid and self.db:
+            try:
+                r = self.db.info(int(iid))
+                text = f"run {r.run_id}：{r.exp_name}" + (f"　｜　{self.desc_shown(r)}" if self.desc_shown(r) not in ("", r.exp_name) else "")
+            except Exception:
+                text = ""
+        try:
+            if lab.cget("text") != text:
+                lab.configure(text=text)
+        except tk.TclError:
+            pass
+        return text
+
+    def _copy_desc_line(self):
+        t = self.desc_line.cget("text")
+        if t:
+            self.copy_text(t.split("：", 1)[-1], "已複製實驗描述")
+
     def _tree_motion(self, event):
         """滑鼠移到「色」欄的圓點：說明這筆有自訂顏色、怎麼清除。"""
         try:
             col, row = self.tree.identify_column(event.x), self.tree.identify_row(event.y)
         except Exception:
             return
+        if row:
+            self._show_desc(row)
         key = (col, row)
         if key == getattr(self, "_tree_tip", None):
             return
