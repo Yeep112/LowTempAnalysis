@@ -26,7 +26,11 @@
   橡皮擦開著時不搶）；`_attach_tools` 接上；`_export_figure` 存圖時把這兩個藏起來（和量測中的線一樣）。
 - `curve_and_derivative.py`：`NAME_OV2 = "曲線 + 二次微分 疊圖"`（自己的 store，`d_order` 預設二次）；`flow.MERGES`「IV 曲線」加「二次微分 疊圖」；helptext 說明卡。
 - selftest：`check_twin_smooth` 加分界位置 / 高度、二次微分卡片、所有 aux 預設關且共用；GUI 段加「換功能帶上標 MAR」「拖分界 → tw_split」「關掉也跟著」。
-- 還沒做：Magic Tool 的「輔助：」列。
+- 使用者 17:55（錄影：通用設定的電流單位、磁場單位）「增加平常常用的選項，例如電壓」：`measurement.VOLT_CHOICES`、`VOLT_MAX_SHOWN`、
+  `_volt_skip`（閘極名稱 `is_gate` 或換算後 > 1e5 → 照自動）；`si_scale(..., name=)`（`Axis.scaled`、`axis_scale`、2D `load_view` 帶軸名稱）；
+  app：`gen_vars["vunit"]`、「電壓單位」下拉（電流單位後面）、`_on_volt_unit`、`gui_settings["volt_unit"]`、`_apply_current_unit` 寫 `UNIT_OVERRIDE["V"]`；
+  helptext.ACTIONS「電壓單位」、guide action；selftest `check_volt_unit`、GUI 段換 μV / mV。
+- Magic Tool 的「輔助：」列另外做在 Magic Tool v0.67.0。
 
 ## v2.73.0 追加（2026-12-17 17:12–）— ＋ 輔助（預設只看原始的圖）、疊圖：原始的微分整條＋曲線放下面、跳躍不畫平的
 

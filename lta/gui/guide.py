@@ -490,6 +490,7 @@ def action_map(app):
             "demo": lambda: open_demo(app), "refresh": app.refresh, "undo": lambda: app.undo(None),
             "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "labels": app.edit_labels,
             "settinglog": app.show_setting_log, "copy": app.copy_figure, "submean": app.toggle_submean, "eraser": app.toggle_eraser,
+            "volt_unit": lambda: app.status("電壓單位：圖上方「⚙ 通用・範圍」那一列（電流單位旁邊）", "info"),
             "aux": lambda: app.status("圖上方「輔助：」那一列按一下加上 / 拿掉" if app.aux_params() else "這個功能沒有輔助的標記", "info"),
             "spikefind": app.open_spike_finder, "spikes_io": lambda: app._eraser_menu(app.root.winfo_pointerx(), app.root.winfo_pointery()),
             "samegroup": lambda: app.select_same_group(int(app.tree.selection()[0])) if app.tree.selection() else

@@ -634,7 +634,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
     if shift and not field:
         shift = False                     # 自動 B₀ 只對磁場資料有意義（閘極電壓等不自動平移）
     if x0 is not None:
-        ps, us = si_scale(m.slow.values, m.slow.unit)
+        ps, us = si_scale(m.slow.values, m.slow.unit, name=m.slow.name)
         origin = x0 * ps
         note = f"{plain(m.slow.sym)[0]}₀ = {x0:g} {us}（手動）"
         state = "manual"
@@ -645,7 +645,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
         if m.mode != "current_bias":
             note = "（平移原點只適用於快軸施加電流、量電壓的資料，已略過）"
         elif one_sided(m.slow.values):
-            ps, us = si_scale(m.slow.values, m.slow.unit)
+            ps, us = si_scale(m.slow.values, m.slow.unit, name=m.slow.name)
             lo, hi = np.nanmin(m.slow.values) / ps, np.nanmax(m.slow.values) / ps
             state = "one_sided"
             note = (f"{plain(m.slow.sym)[0]} 只掃一邊（{lo:.4g} → {hi:.4g} {us}，沒有跨過 0），找不出對稱中心 B₀："
@@ -661,7 +661,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
             info = {}
             origin, Ic_peak, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV,
                                          method=method, smooth=smooth, window=window, info=info, bg=bg)
-            ps, us = si_scale(m.slow.values, m.slow.unit)
+            ps, us = si_scale(m.slow.values, m.slow.unit, name=m.slow.name)
             how = ("，斜率法" if info.get("how", "").startswith("斜率") else
                    "，扣背景" if "扣背景" in info.get("how", "") else "")
             note = f"{m.slow.sym[0]}₀ = {origin / ps:.4f} {us}（Ic+ max {fmt_current(Ic_peak)}{how}）"
@@ -677,9 +677,9 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
     from ..core.measurement import is_lockin_name
     if is_lockin_name(m.z.name) and m.z.unit == "V":
         note = "\n".join(x for x in (note, LOCKIN_VAC_NOTE) if x)
-    ps, us = si_scale(m.slow.values, m.slow.unit)
-    pf, uf = si_scale(m.fast.values, m.fast.unit)
-    pz, uz = si_scale(m.z.values, m.z.unit)
+    ps, us = si_scale(m.slow.values, m.slow.unit, name=m.slow.name)
+    pf, uf = si_scale(m.fast.values, m.fast.unit, name=m.fast.name)
+    pz, uz = si_scale(m.z.values, m.z.unit, name=m.z.name)
     s_sym = m.slow.sym + (f" − {m.slow.sym[0]}₀" if origin else "")
     return View((m.slow.values - origin) / ps, m.fast.values / pf, m.z.values / pz,
                 f"{s_sym} ({us})", f"{m.fast.sym} ({uf})", f"{m.z.sym} ({uz})",

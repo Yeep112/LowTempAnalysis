@@ -1024,6 +1024,28 @@ def check_twin_smooth():
     return "預設：原始的微分整條（不平滑、不切）、曲線放下面；平滑自己選；電壓跳躍 I–V 斷開"
 
 
+def check_volt_unit():
+    """v2.74.0（使用者 2026-12-17 17:55「更改 xy 軸座標單位：增加常用的選項例如電壓」）：通用設定「電壓單位」
+    → 所有圖量到的電壓、偏壓都用那個單位；閘極電壓（名稱像 appl_BG / TG）和換算後大得不合理的照自動。"""
+    from .core import measurement as M
+    keep = dict(M.UNIT_OVERRIDE)
+    try:
+        assert list(M.VOLT_CHOICES) == ["自動", "nV", "μV", "mV", "V"]
+        M.UNIT_OVERRIDE.clear()
+        M.UNIT_OVERRIDE["V"] = M.VOLT_CHOICES["μV"]
+        assert M.si_scale(np.array([1.6e-3]), "V") == (1e-6, "μV")
+        assert M.si_scale(np.array([1.6e-3]), "V", name="meas_voltage_K2") == (1e-6, "μV")
+        assert M.si_scale(np.array([2.0]), "V", name="appl_BG")[1] == "V", "閘極電壓照自動"
+        assert M.si_scale(np.array([20.0]), "V")[1] == "V", "換算後太大（2e7 μV）照自動"
+        ax = M.Axis("meas_voltage_K2", "V", np.array([-1e-3, 1e-3]))
+        assert ax.scaled()[1].endswith("(μV)"), ax.scaled()[1]
+        assert M.si_scale(np.array([1e-4]), "A")[1] == "μA", "電流照自動（沒設定）"
+    finally:
+        M.UNIT_OVERRIDE.clear()
+        M.UNIT_OVERRIDE.update(keep)
+    return "μV：量到的電壓換、閘極電壓不換"
+
+
 def check_spikes():
     """v2.72.0（使用者 2026-12-17）：跳點記在那一筆資料上（GUID、通道、第幾點），所有功能都拿掉、原始資料不動；
     橡皮擦點一下 / 框選、自動找、匯出 / 讀回；同一組的所有溫度（名稱除了 T_ 以外一樣）。"""
@@ -6640,6 +6662,21 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _SPK.count(_rid) == 0 and not app._eraser_on, "再按一次橡皮擦要套用（放回）"
             app.toggle_eraser(True)
             app.toggle_eraser(False)
+            # v2.74.0（使用者 17:55）：通用設定「電壓單位」
+            app.tree.selection_set([str(runs["iv"][0])])
+            app.features.select("微分 dV/dI 對 V")
+            app.gen_vars["vunit"].set("μV")
+            app._on_volt_unit()
+            _plot_done()
+            assert "μV" in app.fig.axes[0].get_xlabel(), app.fig.axes[0].get_xlabel()
+            assert app.gui_settings["volt_unit"] == "μV"
+            app.gen_vars["vunit"].set("mV")
+            app._on_volt_unit()
+            _plot_done()
+            assert "mV" in app.fig.axes[0].get_xlabel(), app.fig.axes[0].get_xlabel()
+            app.gen_vars["vunit"].set("自動")
+            app._on_volt_unit()
+            _plot_done()
             # v2.73.0（使用者 17:15）：「＋ 輔助」：MAR 標記、找谷預設關（只看原始的圖），一顆一顆開
             app.tree.selection_set([str(runs["iv"][0])])
             app.features.select("微分 dV/dI 對 V")
@@ -7181,6 +7218,7 @@ def main(gui=True, log=print, only=None):
         rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
         rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
         rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 橡皮擦）、同一組的所有溫度", check_spikes)
+        rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
         rep.check("疊圖：原始的微分整條看得到、曲線放下面；平滑自己選；電壓跳躍", check_twin_smooth)
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)

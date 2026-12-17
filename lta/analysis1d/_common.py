@@ -251,7 +251,7 @@ def curves_of(items):
 def axis_scale(axes, choice="自動"):
     """多條曲線共用的縮放：回傳 (除數, 軸標籤)。axes 是 Axis 的 list。"""
     vals = np.concatenate([a.values for a in axes]) if axes else np.array([])
-    p, u = si_scale(vals, axes[0].unit, choice)
+    p, u = si_scale(vals, axes[0].unit, choice, name=getattr(axes[0], "name", None))
     sym = axes[0].sym
     return p, (f"{sym} ({u})" if u else sym)
 

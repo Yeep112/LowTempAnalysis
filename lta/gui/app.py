@@ -1843,11 +1843,15 @@ class App:
         have = hasattr(self, "gen_vars")
         scale = M.UNIT_CHOICES.get(self.gen_vars["unit"].get() if have else self.gui_settings.get("current_unit", "自動"))
         bscale = M.FIELD_CHOICES.get(self.gen_vars["bunit"].get() if have else self.gui_settings.get("field_unit", "自動"))
+        vscale = M.VOLT_CHOICES.get(self.gen_vars["vunit"].get() if have and "vunit" in self.gen_vars
+                                    else self.gui_settings.get("volt_unit", "自動"))
         M.UNIT_OVERRIDE.clear()
         if scale is not None:
             M.UNIT_OVERRIDE["A"] = scale
         if bscale is not None:
             M.UNIT_OVERRIDE["T"] = bscale
+        if vscale is not None:
+            M.UNIT_OVERRIDE["V"] = vscale
 
     def _on_current_unit(self, event=None):
         self.gui_settings["current_unit"] = self.gen_vars["unit"].get()
@@ -1856,6 +1860,19 @@ class App:
         self.status(f"電流單位：{self.gen_vars['unit'].get()}（所有圖）", "ok")
         try:
             self._fill_tree()                                 # run 清單的範圍欄也換單位（v2.56.0）
+        except Exception:
+            pass
+        if self.result is not None or self.tree.selection():
+            self.plot()
+
+    def _on_volt_unit(self, event=None):
+        """電壓單位（v2.74.0，使用者 2026-12-17「增加平常常用的選項，例如電壓」）：所有圖量到的電壓、偏壓（閘極電壓照自動）。"""
+        self.gui_settings["volt_unit"] = self.gen_vars["vunit"].get()
+        ST.save_settings(self.gui_settings)
+        self._apply_current_unit()
+        self.status(f"電壓單位：{self.gen_vars['vunit'].get()}（所有圖的電壓；閘極電壓照自動）", "ok")
+        try:
+            self._fill_tree()
         except Exception:
             pass
         if self.result is not None or self.tree.selection():
@@ -3453,7 +3470,7 @@ class App:
         g = icons.group()
         for key, text, tip in (("style", "🎨 樣式", "圖表樣式：格線、字的大小、線寬…"),
                                ("size", "▦ 多張圖・大小", "多張圖的排列、圖的大小、標題與軸標籤"),
-                               ("general", "⚙ 通用・範圍", "通用設定（疊圖平移、Y log、微分前平滑、電流單位、磁場單位）與座標範圍")):
+                               ("general", "⚙ 通用・範圍", "通用設定（疊圖平移、Y log、微分前平滑、電流 / 電壓 / 磁場單位）與座標範圍")):
             b = ttk.Button(g, text=text, style="Small.TButton", width=0, command=lambda k=key: self._toggle_row(k))
             b.pack(side="left", padx=(0, 4))
             Tooltip(b, tip + "。點一下展開 / 收起這一列（依功能各自記住）")
@@ -3579,7 +3596,8 @@ class App:
         bar3._lta_region = "general"
         self.gen_vars = dict(offset=tk.StringVar(), ylog=tk.BooleanVar(), smooth=tk.StringVar(),
                              unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")),
-                             bunit=tk.StringVar(value=self.gui_settings.get("field_unit", "自動")))
+                             bunit=tk.StringVar(value=self.gui_settings.get("field_unit", "自動")),
+                             vunit=tk.StringVar(value=self.gui_settings.get("volt_unit", "自動")))
         self.gen_widgets = {}
         g = bar3.group()
         lab(g, "通用設定", True)
@@ -3636,6 +3654,13 @@ class App:
                          width=5, font=T.font(9))
         w.pack(side="left")
         w.bind("<<ComboboxSelected>>", self._on_current_unit)
+        lab(g, "電壓單位")                                   # v2.74.0
+        w = ttk.Combobox(g, textvariable=self.gen_vars["vunit"], values=list(M.VOLT_CHOICES), state="readonly",
+                         width=5, font=T.font(9))
+        w.pack(side="left")
+        w.bind("<<ComboboxSelected>>", self._on_volt_unit)
+        self.gen_widgets["vunit"] = w
+        Tooltip(w, "所有圖的電壓（量到的 V、偏壓、dV/dI 對 V 的橫軸）用這個單位；自動 = 照大小挑。閘極電壓（V_g、BG、TG）照自動")
         lab(g, "磁場單位")                                   # v2.56.0
         w = ttk.Combobox(g, textvariable=self.gen_vars["bunit"], values=list(M.FIELD_CHOICES), state="readonly",
                          width=5, font=T.font(9))

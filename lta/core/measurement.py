@@ -315,13 +315,25 @@ PREFIX_CHOICES = ["自動", "n", "μ", "m", "無"]
 UNIT_OVERRIDE: dict = {}
 UNIT_CHOICES = {"自動": None, "nA": 1e-9, "μA": 1e-6, "mA": 1e-3, "A": 1.0}
 FIELD_CHOICES = {"自動": None, "nT": 1e-9, "μT": 1e-6, "mT": 1e-3, "T": 1.0}     # v2.56.0（磁場存的是 T）
+VOLT_CHOICES = {"自動": None, "nV": 1e-9, "μV": 1e-6, "mV": 1e-3, "V": 1.0}       # v2.74.0（使用者 2026-12-17）：量到的電壓、偏壓
+VOLT_MAX_SHOWN = 1e5     # 電壓單位：換算後的數字超過這麼大（例如 ±20 V 的閘極用 μV）→ 那一軸照自動（閘極電壓不跟著變）
 
 
-def si_scale(values, unit: str, choice: str = "自動"):
-    """回傳 (除數, 顯示單位)。例：1.2e-3 A → (1e-6, 'μA')"""
+def _volt_skip(values, p, name):
+    """電壓單位不套用在這一軸：閘極電壓（名稱像 appl_BG、V_g），或換算後數字大得不合理。"""
+    if name and is_gate(name, "V"):
+        return True
+    v = np.asarray(values, float)
+    v = v[np.isfinite(v)]
+    return bool(v.size) and float(np.max(np.abs(v))) / p > VOLT_MAX_SHOWN
+
+
+def si_scale(values, unit: str, choice: str = "自動", name: str = None):
+    """回傳 (除數, 顯示單位)。例：1.2e-3 A → (1e-6, 'μA')。name：軸的參數名稱（電壓單位不套用在閘極）。"""
     if unit in ("", None):
         return 1.0, ""
-    if (not choice or choice == "自動") and unit in UNIT_OVERRIDE:
+    if (not choice or choice == "自動") and unit in UNIT_OVERRIDE \
+            and not (unit == "V" and _volt_skip(values, UNIT_OVERRIDE[unit], name)):
         p = UNIT_OVERRIDE[unit]
         prefix = {1e-9: "n", 1e-6: "μ", 1e-3: "m", 1.0: ""}.get(p, "")
         return p, prefix + unit
@@ -362,7 +374,7 @@ class Axis:
 
     def scaled(self, choice="自動"):
         """回傳 (縮放後的數值, 軸標籤)，例如 (array, 'I (μA)')"""
-        p, u = si_scale(self.values, self.unit, choice)
+        p, u = si_scale(self.values, self.unit, choice, name=self.name)
         return self.values / p, f"{self.sym} ({u})" if u else self.sym
 
 
