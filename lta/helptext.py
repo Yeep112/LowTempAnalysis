@@ -73,6 +73,19 @@ FEATURES = {
         faq=[("兩條線擠在一起看不清楚", "改回「上下對照」，或用通用設定的座標範圍放大一段。")],
         keywords="疊圖 同一張 雙軸 twin 右軸 曲線 微分 IV dV/dI dI/dV 對照",
         min_items=1),
+    "lock-in 三張（V–I、dV/dI、相位）": dict(
+        when="一筆 run 同時量了直流電壓（K2）和 lock-in（Lockin1 振幅、Lockin1_P 相位）：一次看直流 V–I、dV/dI、相位三張。",
+        data="1D、給 I 量 V，量測值有 lock-in 通道（名稱有 Lockin）；直流和相位有的話一起畫。",
+        steps=["選好資料：dV/dI = lock-in 讀數 ÷ 交流激發 I_ac，I_ac 自動找（量測時的儀器設定 appl_current_AC → 實驗名稱的 "
+               "Iac=… 或 lockin_1e-9 → 資料庫檔名的 lockin_1e-9）；文字結果寫用了多少、從哪裡來",
+               "找不到時圖上方會提醒：資料庫檔名或實驗名稱加 lockin_1e-9，或「▾ 工具 →〰 每筆的激發振幅」填",
+               "「橫軸」選 V：dV/dI 對直流電壓（看 MAR、能隙，不用積分）；「畫哪幾張」只留需要的",
+               "相位在正常態很遠的地方會亂跳：「相位只畫 ±」填例如 30"],
+        read="dV/dI 的台階 / 谷對到 V–I 的轉折；相位差不多固定（例如 −5°）才表示 lock-in 量的是電阻，亂跳的那段 dV/dI 不可信。",
+        faq=[("I_ac 抓錯", "「〰 每筆的激發振幅」每筆填，填的最優先；或把正確的 lockin_1e-9 寫進檔名。"),
+             ("想要 MAR 記號、找谷", "用「dV/dI 對 V（MAR）」卡片（資料處理加 lock-in → dV/dI），V 也會用直流通道。")],
+        keywords="lock-in lockin 鎖相 三張 相位 phase K2 直流 交流 Iac appl_current_AC 振幅 dV/dI 對 V",
+        min_items=1),
     "dV/dI 對 V + I–V 上下對照": dict(
         when="dV/dI 對 V 和 I–V 一起看（橫軸都是量到的 V）：MAR 的谷、能隙對到 I–V 的哪裡。",
         data="4 點（給 I 量 V）的 IV，可以多個溫度一起選。",

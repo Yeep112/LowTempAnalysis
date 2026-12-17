@@ -47,6 +47,15 @@
   或疊圖（右軸 I）；`_plot_iv`：I 對量到的 V（lock-in 用積分的 V；eV/Δ(T) 時每一筆除以自己的 Δ）。
 - `lta/analysis1d/_common.py`：`contrast_color`（只有一筆、兩條線疊在一起時第二條的顏色）。
 - `lta/core/flow.py`：IV 曲線卡片加「疊圖」；新卡片「dV/dI 對 V（MAR）」（dV/dI 對 V｜上下對照｜疊圖）。helptext 三個新功能的說明卡；selftest `check_dvdi_vs_v` 加這些。
+- （同一版，使用者 12:47）「data 會有量 lock-in 的訊號所以會有三種圖；可以自動抓到 appl_current_AC 給多少的話直接帶入，不行的話檔名會提供，如 lockin_1e-9」
+  （附 plottr：meas_voltage_K2、meas_voltage_Lockin1、meas_voltage_Lockin1_P）：
+  - `lta/core/pipeline.py`：`ac_from_tag`（lockin_1e-9、lockin=0.5nA；至少一個分隔字元、< 0.1 才算，避免 Lockin1 這種通道編號）、
+    `ac_from_snapshot`（儀器設定裡名字像 appl_current_AC / I_ac 的參數）、`auto_ac(info)`（快取；儀器設定 → 資料庫檔名）；
+    `lockin_amp(..., auto)` 順序：手動填 → 儀器設定 → 名稱 Iac / lockin_ → 檔名 → 預設 → 1 nA。`apply_curve` / `apply_map` / `lockin_steps` 多 `auto`。
+  - `lta/core/registry.py` Item 把 `auto_ac(info)` 傳進去；`lta/gui/app.py` 每筆激發振幅的視窗、提醒也用。
+  - 新功能 `lta/analysis1d/lockin3.py`「lock-in 三張」（`requires` 有 lock-in 通道；直接讀原始三個通道，不經過資料處理）。
+  - `derivative.dc_of`：dV/dI 對 V 遇到 lock-in（pre_order ≥ 1）且同一筆有直流 V 通道 → 每一段用直流 V（`derivative_legs(dcs=)`、`_plot_iv`）。
+  - selftest `check_lockin3`。
 
 ## v2.69.0（2026-12-17 11:42）— dV/dI 對 V 自己一張卡片、參數分開；開著時收了新版問要不要重開
 

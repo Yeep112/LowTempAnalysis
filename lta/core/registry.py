@@ -558,9 +558,10 @@ class Item:
             return self.ds.curve(self.measured)
         if "c" not in self._proc:
             from .pipeline import apply_curve
+            from .pipeline import auto_ac
             self._proc["c"] = self._shared("c", lambda: apply_curve(self.ds.curve(self.measured), self.steps,
                                                                           getattr(self.info, "exp_name", ""),
-                                                                          LOCKIN_AMP.get(self.run_id)))
+                                                                          LOCKIN_AMP.get(self.run_id), auto_ac(self.info)))
         c = self._proc["c"]
         from dataclasses import replace
         return replace(c, x=replace(c.x, values=c.x.values.copy()), y=replace(c.y, values=c.y.values.copy()))
@@ -574,9 +575,10 @@ class Item:
             return self.ds.map2d(self.measured)
         if "m" not in self._proc:
             from .pipeline import apply_map
+            from .pipeline import auto_ac
             self._proc["m"] = self._shared("m", lambda: apply_map(self.ds.map2d(self.measured), self.steps,
                                                                       getattr(self.info, "exp_name", ""),
-                                                                      LOCKIN_AMP.get(self.run_id)))
+                                                                      LOCKIN_AMP.get(self.run_id), auto_ac(self.info)))
         m = self._proc["m"]
         from dataclasses import replace
         return replace(m, slow=replace(m.slow, values=m.slow.values.copy()),

@@ -82,14 +82,99 @@ def ac_from_name(name):
 LOCKIN_SRC_NONE = "沒找到（先用 1 nA）"
 
 
-def lockin_amp(st, run_name="", override=None):
-    """這一筆實際用的激發振幅與來源：這一筆手動填的 → 名稱裡的 Iac=… → 步驟的預設值 → 1 nA。回傳 (振幅, 來源文字)。"""
+_TAG_RE = __import__("re").compile(
+    r"lock-?in[_\s=:]+([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)\s*(pA|nA|uA|μA|mA|A|nV|uV|μV|mV|V)?(?![A-Za-z0-9]|\.\d)",
+    __import__("re").I)
+_SNAP_AC_RE = __import__("re").compile(r"(^|_)(current|curr|i)_?ac$|^iac$|ac_current|ac_amp", __import__("re").I)
+
+
+def _with_unit(v, unit):
+    unit = unit or ""
+    if len(unit) == 2:
+        v *= _PREF.get(unit[0].lower() if unit[0] != "μ" else "μ", 1.0)
+    return v
+
+
+def ac_from_tag(text):
+    """檔名、實驗名稱裡的「lockin_1e-9」「lockin=0.5nA」→ 1e-9、5e-10（v2.70.0，使用者 2026-12-17）；沒有 → None。"""
+    m = _TAG_RE.search(str(text or ""))
+    if not m:
+        return None
+    try:
+        v = _with_unit(float(m.group(1)), m.group(2))
+    except ValueError:
+        return None
+    return v if 0 < v < 0.1 else None                   # 交流激發不會到 0.1 A / V（「lockin_1」這種是通道編號）
+
+
+def ac_from_snapshot(snap):
+    """量測時存的儀器設定裡的交流激發（例如參數 appl_current_AC = 1e-9 A）；沒有 → None。"""
+    if not isinstance(snap, dict):
+        return None
+    from .snapshot import flatten
+    for path, text in flatten(snap):
+        if not path or not _SNAP_AC_RE.search(str(path[-1])):
+            continue
+        parts = str(text).split()
+        try:
+            v = float(parts[0])
+        except (ValueError, IndexError):
+            continue
+        u = parts[1] if len(parts) > 1 else ""
+        v = _with_unit(v, u)
+        if v > 0 and (not u or u.endswith("A") or u.endswith("V")):
+            return v
+    return None
+
+
+_AUTO_CACHE = {}
+
+
+def auto_ac(info):
+    """不用使用者填的激發振幅：① 量測時的儀器設定（appl_current_AC…）→ ② 資料庫檔名的 lockin_1e-9。
+    回傳 (振幅, 來源, "snap" / "file")；都沒有 → None。結果記住（同一個資料庫、同一筆不重讀）。"""
+    if info is None:
+        return None
+    db_path = str(getattr(info, "db_path", "") or "")
+    key = (db_path, getattr(info, "run_id", None))
+    if key in _AUTO_CACHE:
+        return _AUTO_CACHE[key]
+    out = None
+    if db_path:
+        try:
+            from .db import QDB
+            v = ac_from_snapshot(QDB(db_path).snapshot(int(info.run_id)))
+            if v:
+                out = (v, "量測時的儀器設定（appl_current_AC）", "snap")
+        except Exception:
+            out = None
+        if out is None:
+            import os
+            v = ac_from_tag(os.path.basename(db_path))
+            if v:
+                out = (v, "檔名的 lockin_…", "file")
+    if len(_AUTO_CACHE) > 5000:
+        _AUTO_CACHE.clear()
+    _AUTO_CACHE[key] = out
+    return out
+
+
+def lockin_amp(st, run_name="", override=None, auto=None):
+    """這一筆實際用的激發振幅與來源：這一筆手動填的 → 量測時的儀器設定（appl_current_AC）→ 實驗名稱裡的 Iac=… 或
+    lockin_1e-9 → 資料庫檔名的 lockin_1e-9 → 步驟的預設值 → 1 nA。auto = auto_ac(info) 的結果。回傳 (振幅, 來源文字)。"""
     o = _f(override, None) if override not in (None, "") else None
     if o:
         return o, "這一筆手動填的"
+    if auto and auto[2] == "snap":
+        return auto[0], auto[1]
     v = ac_from_name(run_name)
     if v:
         return v, "名稱裡的 Iac"
+    v = ac_from_tag(run_name)
+    if v:
+        return v, "名稱裡的 lockin_…"
+    if auto:
+        return auto[0], auto[1]
     raw = str(st.get("amp", "") or "").strip()
     if raw and _f(raw, None):
         return _f(raw, 1e-9), "資料處理的預設值"
@@ -99,8 +184,9 @@ def lockin_amp(st, run_name="", override=None):
 STEPS = {
     "lockin": ("lock-in → dV/dI（÷ 交流激發）", [
         ("amp", "預設交流激發振幅（A；2 點填 V；名稱裡沒有 Iac=… 時用）", "", None,
-         "每一筆依序找：①「〰 每筆的激發振幅」裡這一筆填的值 → ② 實驗名稱裡的 Iac=5e-10、I_ac=0.5nA、Vac=100uV → "
-         "③ 這裡填的預設值 → ④ 都沒有就用 1 nA 並在圖上方提醒。notebook 的 V/5e-10 就是 5e-10"
+         "每一筆依序找：①「〰 每筆的激發振幅」裡這一筆填的值 → ② 量測時存的儀器設定（appl_current_AC）→ "
+         "③ 實驗名稱裡的 Iac=5e-10、I_ac=0.5nA、Vac=100uV、lockin_1e-9 → ④ 資料庫檔名的 lockin_1e-9 → "
+         "⑤ 這裡填的預設值 → ⑥ 都沒有就用 1 nA 並在圖上方提醒。notebook 的 V/5e-10 就是 5e-10"
          "（rms 或峰值跟 lock-in 的讀數一致）"),
         ("only", "只套用在 lock-in 通道", "是", ("是", "否"), "是 = 量測參數名稱有 Lockin（例如 meas_voltage_Lockin1）才處理")],
         "lock-in 量到的 δV ÷ 激發電流 δI = dV/dI（2 點：δI ÷ δV = dI/dV）。之後的分析把它當成已經微分過一次："
@@ -344,7 +430,7 @@ def _unit_div(yu, xu):
     return f"{yu}/{xu}"
 
 
-def lockin_steps(steps, y_name, run_name="", override=None):
+def lockin_steps(steps, y_name, run_name="", override=None, auto=None):
     """這條資料要做的步驟：lock-in 那一步只對 lock-in 通道做（設定「只套用在 lock-in 通道」時）；
     激發振幅換成這一筆實際用的（這一筆手動填的 → 名稱裡的 Iac=… → 預設值）。"""
     out = []
@@ -352,7 +438,7 @@ def lockin_steps(steps, y_name, run_name="", override=None):
         if st["key"] == "lockin":
             if str(st.get("only", "是")) == "是" and not is_lockin(y_name):
                 continue
-            st = dict(st, amp=f"{lockin_amp(st, run_name, override)[0]:.12g}")
+            st = dict(st, amp=f"{lockin_amp(st, run_name, override, auto)[0]:.12g}")
         out.append(st)
     return out
 
@@ -407,12 +493,12 @@ def axis_after(y_axis, x_axis, steps, values):
     return ProcAxis(name, unit, values, sym_text=sym)
 
 
-def apply_curve(curve, steps, run_name="", amp=None):
+def apply_curve(curve, steps, run_name="", amp=None, auto=None):
     """registry.Item.curve() 用：回傳處理過的 Curve（沒有步驟就原樣回傳）。
     run_name：實驗名稱（lock-in 的 Iac=…）；amp：這一筆手動填的激發振幅。"""
     if not steps:
         return curve
-    steps = lockin_steps(steps, curve.y.name, run_name, amp)
+    steps = lockin_steps(steps, curve.y.name, run_name, amp, auto)
     if not steps:
         return curve
     xs, ux = M.si_scale(curve.x.values, curve.x.unit)
@@ -437,9 +523,9 @@ def _rows(F, Z, S, steps, xs):
     return Fo, Zo, So
 
 
-def apply_map(m, steps, run_name="", amp=None):
+def apply_map(m, steps, run_name="", amp=None, auto=None):
     """registry.Item.map2d() 用：每一條掃描（快軸）各自處理；裁切時長度不同的列補 NaN。"""
-    steps = lockin_steps(steps, m.z.name, run_name, amp)
+    steps = lockin_steps(steps, m.z.name, run_name, amp, auto)
     if not steps:
         return m
     F = np.asarray(m.fast.values, float)

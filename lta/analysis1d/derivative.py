@@ -80,19 +80,41 @@ def other_axis(x, y, xd, k=0):
     return out
 
 
-def derivative_legs(curves, p, with_other=False):
+def dc_of(it, c):
+    """lock-in 的 dV/dI（k ≥ 1）：同一筆有直流電壓通道（例如 meas_voltage_K2）、而且點和這條曲線對得上 → 那個直流 V；不然 None（用積分）。"""
+    if not pre_order(c.y):
+        return None
+    try:
+        from .lockin3 import channels, dc_at
+        ds = it.ds
+        dc = channels(ds.dependents, ds.units)[0]
+        if dc is None:
+            return None
+        v = dc_at(ds, dc, np.asarray(c.x.values, float))
+        return v if len(v) == len(c.x.values) and np.isfinite(v).sum() >= 3 else None
+    except Exception:
+        return None
+
+
+def derivative_legs(curves, p, with_other=False, dcs=None):
     """每條曲線的 (去程 x, 去程 d, 回程 x, 回程 d)：每一段分開微分（不把去程、回程平均在一起）。
     with_other=True：再多兩個 (去程的量到的量, 回程的量到的量)（橫軸換成 V 用）。"""
     inverse = _inverse(p)
     mode = p.get("sweep", SWEEP_MODES[3])
     out = []
-    for c in curves:
+    for ci, c in enumerate(curves):
         x, y = c.x.values, c.y.values
         k = pre_order(c.y)
+        dc = dcs[ci] if dcs else None
+
+        def oth(a_, b_, xd_):
+            if dc is not None:                           # lock-in：每一點對到同一點的直流電壓（不用積分）
+                return other_axis(x[a_:b_], dc[a_:b_], xd_, 0)
+            return other_axis(x[a_:b_], y[a_:b_], xd_, k)
         if mode == SWEEP_MODES[3] or mode not in SWEEP_MODES:
             xd, d = _deriv(x, y, p, inverse, k)
             row = (xd, d, np.array([]), np.array([]))
-            out.append(row + ((other_axis(x, y, xd, k), np.array([])) if with_other else ()))
+            out.append(row + ((oth(0, len(x), xd), np.array([])) if with_other else ()))
             continue
         fwd, back, fo, bo = [], [], [], []
         for a, b, f in sweep_legs(x):
@@ -102,7 +124,7 @@ def derivative_legs(curves, p, with_other=False):
             if len(seg[0]):
                 (fwd if f else back).append(seg)
                 if with_other:
-                    (fo if f else bo).append((other_axis(x[a:b], y[a:b], seg[0], k), seg[1]))
+                    (fo if f else bo).append((oth(a, b, seg[0]), seg[1]))
         row = (*_join(fwd), *_join(back))
         out.append(row + ((_join(fo)[0], _join(bo)[0]) if with_other else ()))
     return out
@@ -274,7 +296,8 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves], p["xpre"])
     ders, yl, sd = derivatives(curves, p)
-    legs = derivative_legs(curves, p, with_other=by_v)
+    dcs = [dc_of(it, c) for it, c in zip(items, curves)] if by_v else None
+    legs = derivative_legs(curves, p, with_other=by_v, dcs=dcs)
     if by_v:                                            # v2.68.0：dV/dI 對 V（橫軸換成量到的量）
         legs = [(fo, fd, bo, bd) for _fx, fd, _bx, bd, fo, bo in legs]
         ders = [(_join([(fo, fd)] + ([(bo, bd)] if len(bo) else [])) if len(fo) else (bo, bd)) for fo, fd, bo, bd in legs]
@@ -339,7 +362,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
                 for sg in (1, -1):
                     used[0].axvline(sg * 2.0 / n, color="0.6", ls=":", lw=0.8, gid="nohover")
     if ax_iv is not None:
-        _plot_iv(ax_iv, items, curves, iv_scale, iv_mode == IV_WITH[2])
+        _plot_iv(ax_iv, items, curves, iv_scale, iv_mode == IV_WITH[2], dcs)
         if iv_mode == IV_WITH[1]:
             ax_iv.tick_params(labelbottom=False)
     finish(used, xl, yl, overlay, len(items))
@@ -348,8 +371,10 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     nl = noise_lines(items, curves, p)
     if by_v:
         lk = any(pre_order(c.y) for c in curves)
+        has_dc = bool(dcs) and any(v is not None for v in dcs)
         lines.insert(0, f"橫軸：量到的 {measured_axis(curves[0])[0]}（每一點的 dV/dI 對到同一點的電壓）"
-                        + ("；lock-in 沒有直流電壓，用 dV/dI 對 I 積分（I = 0 時 V = 0）" if lk else ""))
+                        + ("；lock-in：V 用同一筆的直流電壓通道" if lk and has_dc else
+                           ("；lock-in 沒有直流電壓，用 dV/dI 對 I 積分（I = 0 時 V = 0）" if lk else "")))
     lines += [""] + nl
     cards = []
     export = {"derivative": (["run_id", "T_K", ("V (SI)" if by_v else "x (SI)"), "derivative (SI)"], rows)}
@@ -367,19 +392,20 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     return Result(text="\n".join(lines), cards=cards, export=export)
 
 
-def _plot_iv(ax, items, curves, scales, twin):
+def _plot_iv(ax, items, curves, scales, twin, dcs=None):
     """I–V 曲線畫在 ax（橫軸是量到的 V，和 dV/dI 對 V 同一個縮放；縱軸是 I）。
     twin（疊在同一張的右軸）：虛線、細一點；只有一筆時用橘色（dV/dI 是那一筆的顏色）。lock-in 沒有直流 V：V 用積分。"""
     Is = [c.x.values for c in curves]
     sI, lI = axis_scale([c.x for c in curves])
     single = len(items) == 1
-    for it, c in zip(items, curves):
+    for ci, (it, c) in enumerate(zip(items, curves)):
         sxi = scales.get(it.run_id)
         if sxi is None:
             continue
         x, y = np.asarray(c.x.values, float), np.asarray(c.y.values, float)
         k = pre_order(c.y)
-        v = other_axis(x, y, x, k) if k else y
+        dc = dcs[ci] if dcs else None
+        v = dc if dc is not None else (other_axis(x, y, x, k) if k else y)
         col = contrast_color(it.color) if (twin and single) else it.color
         ln, = ax.plot(v / sxi, x / sI, ls="--" if twin else "-", lw=1.0 if twin else 1.2, color=col,
                       alpha=0.85 if twin else 1.0, label=f"{it.label}（I，右軸）" if twin else it.label)

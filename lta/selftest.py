@@ -856,6 +856,76 @@ def check_dvdi_vs_v():
     return "dV/dI 對 V 和對 I 分開（各自一張卡片，都有上下對照、疊圖）；來回掃、lock-in 積分；MAR：自動 Δ、谷的 n ≈ 1, 2, 3、虛線連溫度、eV/Δ(T) 對齊"
 
 
+def check_lockin3():
+    """v2.70.0（使用者 2026-12-17）：lock-in 的交流激發自動找（儀器設定 appl_current_AC、名稱 / 檔名 lockin_1e-9）；
+    「lock-in 三張」（直流 V–I、dV/dI、相位，橫軸可以是直流 V）；dV/dI 對 V 的 lock-in 用同一筆的直流電壓（不用積分）。"""
+    from matplotlib.figure import Figure
+    from .core import pipeline as PL, registry as RG
+    from .core.db import Dataset, RunInfo
+    from .core.registry import Item, load_analyses, defaults_for
+    from .analysis1d import lockin3 as L3, derivative as D1
+    assert PL.ac_from_tag("Ta_104_lockin_1e-9.db") == 1e-9 and PL.ac_from_tag("IV, lockin=0.5nA, T") == 5e-10
+    assert PL.ac_from_tag("IV, BG_30_-20V, T_30mK") is None and PL.ac_from_tag("lockin1") is None
+    snap = {"station": {"instruments": {"src": {"parameters": {
+        "appl_current_AC": {"value": 2e-9, "unit": "A", "__class__": "qcodes.Parameter"},
+        "appl_current": {"value": 0.0, "unit": "A", "__class__": "qcodes.Parameter"}}}}}}
+    assert PL.ac_from_snapshot(snap) == 2e-9 and PL.ac_from_snapshot({}) is None
+    st0 = PL.new_step("lockin")
+    assert PL.lockin_amp(st0, "IV, Iac=5e-10", None, (2e-9, "儀器設定", "snap")) == (2e-9, "儀器設定")   # 儀器設定優先
+    assert PL.lockin_amp(st0, "IV, lockin_3e-10", None, (2e-9, "檔名", "file"))[0] == 3e-10        # 名稱比檔名優先
+    assert PL.lockin_amp(st0, "IV", None, (2e-9, "檔名的 lockin_…", "file")) == (2e-9, "檔名的 lockin_…")
+    assert PL.lockin_amp(st0, "IV", 7e-10, (2e-9, "儀器設定", "snap"))[0] == 7e-10                 # 手動填的最優先
+    fake = type("Info", (), dict(db_path=os.path.join(tempfile.gettempdir(), "沒有這個_lockin_4e-9.db"), run_id=1))()
+    a_ = PL.auto_ac(fake)
+    assert a_ and a_[0] == 4e-9 and a_[2] == "file", a_
+    # 一筆 run 有直流 K2、lock-in 振幅、相位
+    I = np.linspace(-1e-6, 1e-6, 801)
+    Ic, Rn, amp = 3e-7, 2000.0, 5e-10
+    Vdc = np.where(np.abs(I) < Ic, 0.0, (I - np.sign(I) * Ic) * Rn)
+    dvdi = np.where(np.abs(I) < Ic, 50.0, Rn)
+    ph = -5.0 + 0.0 * I
+    names = ["meas_voltage_K2", "meas_voltage_Lockin1", "meas_voltage_Lockin1_P"]
+    units = {"appl_current": "A", "meas_voltage_K2": "V", "meas_voltage_Lockin1": "V", "meas_voltage_Lockin1_P": "degree"}
+    info = RunInfo(run_id=81, exp_id=1, exp_name="IV_I+_21, T_30mK, lockin_5e-10", sample_name="", kind="IV",
+                   parameters=["appl_current"] + names, n_points=len(I), start="", duration_s=0.0, T_K=0.03,
+                   measured=names, units=units, mode="current_bias", setpoints=["appl_current"])
+    ds = Dataset(run_id=81, info=info, data={"appl_current": I, "meas_voltage_K2": Vdc,
+                                             "meas_voltage_Lockin1": dvdi * amp, "meas_voltage_Lockin1_P": ph},
+                 units=units, dependents=names, setpoints=["appl_current"])
+    assert L3.channels(names, units) == tuple(names)
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    a3 = reg[L3.NAME]
+    assert a3.accepts(info) and not a3.accepts(RunInfo(run_id=2, exp_id=1, exp_name="", sample_name="", kind="IV",
+                                                     parameters=[], n_points=1, start="", duration_s=0.0,
+                                                     measured=["meas_voltage_K2"], units={"meas_voltage_K2": "V"},
+                                                     mode="current_bias"))
+    it = Item(ds, "30 mK", "C0")
+    p3 = defaults_for(a3)
+    f3 = Figure()
+    res = L3.lockin3(f3, [it], p3)
+    assert len(f3.axes) == 3 and "I_ac = 5e-10 A（名稱裡的 lockin_…）" in res.text, res.text[:300]
+    yR = f3.axes[1].get_lines()[0].get_ydata()
+    assert abs(np.nanmax(yR) - 2.0) < 1e-9 and "kΩ" in f3.axes[1].get_ylabel(), (np.nanmax(yR), f3.axes[1].get_ylabel())
+    fv = Figure()
+    L3.lockin3(fv, [it], dict(p3, lk_x=L3.XAXES[1], panels=L3.PANELS[3]))
+    assert len(fv.axes) == 1 and fv.axes[0].get_xlabel().startswith("V"), fv.axes[0].get_xlabel()
+    xv = fv.axes[0].get_lines()[0].get_xdata()
+    xu = {"μV": 1e-6, "mV": 1e-3, "V)": 1.0}
+    sc = next(v_ for k_, v_ in xu.items() if k_ in fv.axes[0].get_xlabel())
+    assert abs(np.nanmax(xv) * sc - (1e-6 - Ic) * Rn) < 1e-9, (np.nanmax(xv), fv.axes[0].get_xlabel())
+    # dV/dI 對 V（資料處理 lock-in）：V 用同一筆的直流電壓，不是積分
+    old = list(RG.PREFERRED_MEASURED)
+    try:
+        RG.PREFERRED_MEASURED[:] = ["meas_voltage_Lockin1"]
+        itl = Item(ds, "30 mK", "C0", steps=[PL.new_step("lockin")])
+        assert D1.pre_order(itl.curve().y) == 1
+        rv = D1.derivative_vs_v(Figure(), [itl], dict(defaults_for(reg[D1.NAME_V]), dips=False, mar_show=False))
+        assert "直流電壓通道" in rv.text, rv.text[:200]
+    finally:
+        RG.PREFERRED_MEASURED[:] = old
+    return "交流激發：儀器設定 > 名稱 > 檔名；lock-in 三張（V–I、dV/dI、相位；橫軸可以是直流 V）；dV/dI 對 V 用直流 V"
+
+
 def check_lockin():
     """lock-in 訊號：÷ 激發 → dV/dI（Ω）、當成已經微分一次（要 dV/dI 直接用、二次只再微分一次）、Ic 找 dV/dI 峰。"""
     from matplotlib.figure import Figure
@@ -6379,6 +6449,7 @@ def main(gui=True, log=print, only=None):
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)
         rep.check("閘極換算：n、μ、量子電容、雙閘極 D、中性點", check_gate_conversion)
         rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
+        rep.check("lock-in 三張、交流激發自動找（appl_current_AC、lockin_1e-9）", check_lockin3)
         rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)

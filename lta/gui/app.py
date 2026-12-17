@@ -10651,12 +10651,12 @@ class App:
             pass
         _sf = scroll_dialog(win, bg=T.CARD)
         dlg = _sf.body
-        tk.Label(dlg, text="dV/dI = lock-in 量到的 δV ÷ 交流激發 δI。每一筆依序找：這裡填的值 → 名稱裡的 Iac=… "
-                 "→ 資料處理的預設值 → 1 nA。\n空白 = 自動；選取中的 run 排在最上面。存在這個資料庫，可以 Ctrl+Z。",
+        tk.Label(dlg, text="dV/dI = lock-in 量到的 δV ÷ 交流激發 δI。每一筆依序找：這裡填的值 → 量測時的儀器設定（appl_current_AC）"
+                 "→ 名稱裡的 Iac=… 或 lockin_1e-9 → 資料庫檔名的 lockin_1e-9 → 資料處理的預設值 → 1 nA。\n空白 = 自動；選取中的 run 排在最上面。存在這個資料庫，可以 Ctrl+Z。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 6))
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="x", padx=12)
-        for c, h in enumerate(("run", "名稱", "名稱裡讀到", "這一筆用（A；空白 = 自動）", "目前用")):
+        for c, h in enumerate(("run", "名稱", "自動找到", "這一筆用（A；空白 = 自動）", "目前用")):
             tk.Label(body, text=h, bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 8))
         vars_ = {}
         if not runs:
@@ -10664,8 +10664,9 @@ class App:
                 row=1, column=0, columnspan=5, sticky="w")
         for k, r in enumerate(runs[:300], start=1):
             name = r.exp_name or ""
-            ac = PL.ac_from_name(name)
-            amp, src = PL.lockin_amp(st, name, self._lockin_amp.get(r.run_id))
+            auto = PL.auto_ac(r)
+            ac = PL.ac_from_name(name) or PL.ac_from_tag(name) or (auto[0] if auto else None)
+            amp, src = PL.lockin_amp(st, name, self._lockin_amp.get(r.run_id), auto)
             fg = T.TEXT if r.run_id in sel else T.MUTED
             tk.Label(body, text=str(r.run_id), bg=T.CARD, fg=fg, font=T.font(9, "bold" if r.run_id in sel else "normal")
                      ).grid(row=k, column=0, sticky="w", padx=(0, 8))
@@ -10734,7 +10735,8 @@ class App:
         pipe["on"] = True
         self.set_pipeline(pipe)
         infos = self._selected_infos()
-        miss = [i.run_id for i in infos if not PL.ac_from_name(i.exp_name) and i.run_id not in self._lockin_amp]
+        miss = [i.run_id for i in infos if not PL.ac_from_name(i.exp_name) and not PL.ac_from_tag(i.exp_name)
+                and not PL.auto_ac(i) and i.run_id not in self._lockin_amp]
         if miss:
             self.status(f"已加上「lock-in → dV/dI」：run {miss[0]} 的名稱裡沒有 Iac=…，請填這一筆的交流激發振幅", "warn")
             try:
@@ -10789,7 +10791,8 @@ class App:
             fixes.append(("〰 這是 lock-in 訊號：當作 dV/dI（÷ 交流激發）", self._lockin_fix))
         elif lock:
             st = next(st for st in act if st["key"] == "lockin")
-            found = [(it.run_id, *PL.lockin_amp(st, getattr(it.info, "exp_name", ""), self._lockin_amp.get(it.run_id)))
+            found = [(it.run_id, *PL.lockin_amp(st, getattr(it.info, "exp_name", ""), self._lockin_amp.get(it.run_id),
+                                                PL.auto_ac(getattr(it, "info", None))))
                      for it in items]
             miss = [r for r, _a, src in found if src == PL.LOCKIN_SRC_NONE]
             if miss:
