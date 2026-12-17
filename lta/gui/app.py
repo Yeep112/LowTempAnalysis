@@ -13364,6 +13364,7 @@ class App:
         applied = None
         if not self._eraser_on and tool is not None and tool.pending:
             applied = tool.apply()                       # 使用者 17:02：再按一次「⌫ 橡皮擦」= 套用選好的點、再關掉
+        self._sync_spike_marks()
         self._set_icon_text("erase", "⌫ 橡皮擦 ✓" if self._eraser_on else "⌫ 橡皮擦", "⌫✓" if self._eraser_on else "⌫")
         try:
             self.canvas.get_tk_widget().configure(cursor="X_cursor" if self._eraser_on else "")
@@ -13378,6 +13379,23 @@ class App:
             msg = "⌫ 橡皮擦：關" + (f"（選的 {applied[1]} 點已經{applied[0]}；Ctrl+Z 復原）" if applied and applied[0] else "")
         self.status(msg, "ok" if (self._eraser_on or applied) else "info")
         return self._eraser_on
+
+    def _sync_spike_marks(self):
+        """紅 ×（移除的點）只在橡皮擦開著時看得到（v2.74.0，使用者 18:05「套用後可以隱藏嗎」）：重畫之後、開關橡皮擦時都對一次。"""
+        from ..analysis1d import _common as C1
+        C1.SHOW_SPIKE_MARKS["on"] = bool(self._eraser_on)
+        n = 0
+        try:
+            for ax in self.fig.axes:
+                for ln in ax.get_lines():
+                    if getattr(ln, "lta_spike_mark", False) and ln.get_visible() != bool(self._eraser_on):
+                        ln.set_visible(bool(self._eraser_on))
+                        n += 1
+            if n:
+                self.canvas.draw_idle()
+        except Exception:
+            pass
+        return n
 
     def _spikes_json(self):
         from ..core import spikes as SP
@@ -13952,7 +13970,8 @@ class App:
         """依「存圖大小」存檔；回傳說明文字。畫面上的圖不受影響。dpi：指定解析度（存圖視窗的預覽用低解析度）。"""
         undo = self._full_data(fig)                  # 舊電腦模式抽點的線：存圖用全部的點
         live = [a_ for ax_ in fig.axes for a_ in list(ax_.lines) + list(ax_.texts)
-                if (a_.get_gid() == "lta_live" or getattr(a_, "lta_split", False) or getattr(a_, "lta_split_label", False))
+                if (a_.get_gid() == "lta_live" or getattr(a_, "lta_split", False) or getattr(a_, "lta_split_label", False)
+                    or getattr(a_, "lta_spike_mark", False))
                 and a_.get_visible()]                # 量測中的線、疊圖可以拖的分界：只在畫面上
         for a_ in live:                              # 量測中「最新」那條線只在畫面上，不存進圖檔
             a_.set_visible(False)

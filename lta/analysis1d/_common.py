@@ -140,6 +140,15 @@ def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, **kw):
 # 「⌫ 橡皮擦」：圖上每一個原始點的位置（v2.72.0）
 # ---------------------------------------------------------------------------
 SPIKE_X = dict(marker="x", color="#dc2626", ms=6.5, mew=1.4, ls="none", gid="nohover", zorder=18)
+SHOW_SPIKE_MARKS = {"on": False}      # 紅 × 只在「⌫ 橡皮擦」開著時畫（套用、關掉之後藏起來；v2.74.0，使用者 18:05）
+
+
+def mark_removed(ax, x, y):
+    """移除的原始點畫紅 ×（橡皮擦開著時看得到、可以選來放回；關著時藏起來）。"""
+    ln, = ax.plot(x, y, **SPIKE_X)
+    ln.lta_spike_mark = True
+    ln.set_visible(bool(SHOW_SPIKE_MARKS["on"]))
+    return ln
 
 
 def add_erasable(ax, run_id, channel, xs, ys, idx):
@@ -198,7 +207,7 @@ def erasable_curve(ax, it, c, sx, sy, off=0.0, sweep=None, x_plot=None):
     add_erasable(ax, it.run_id, ch, xv[shown] / sx, y[shown] / sy + off, shown)
     g = gone[np.isin(gone, shown)] if len(gone) else gone
     if len(g):
-        ax.plot(xv[g] / sx, y[g] / sy + off, **SPIKE_X)
+        mark_removed(ax, xv[g] / sx, y[g] / sy + off)
 
 
 def erasable_on_line(ax, it, c, xs_raw, fx, fy, bx=(), by=(), sx=1.0, sweep=None):
@@ -233,7 +242,7 @@ def erasable_on_line(ax, it, c, xs_raw, fx, fy, bx=(), by=(), sx=1.0, sweep=None
         add_erasable(ax, it.run_id, raw.y.name, xp, yp, ids)
         m = np.array([i in gone for i in ids], bool) & np.isfinite(xp) & np.isfinite(yp)
         if m.any():
-            ax.plot(xp[m], yp[m], **SPIKE_X)
+            mark_removed(ax, xp[m], yp[m])
 
 
 # ---------------------------------------------------------------------------

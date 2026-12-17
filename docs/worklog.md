@@ -30,6 +30,9 @@
   `_volt_skip`（閘極名稱 `is_gate` 或換算後 > 1e5 → 照自動）；`si_scale(..., name=)`（`Axis.scaled`、`axis_scale`、2D `load_view` 帶軸名稱）；
   app：`gen_vars["vunit"]`、「電壓單位」下拉（電流單位後面）、`_on_volt_unit`、`gui_settings["volt_unit"]`、`_apply_current_unit` 寫 `UNIT_OVERRIDE["V"]`；
   helptext.ACTIONS「電壓單位」、guide action；selftest `check_volt_unit`、GUI 段換 μV / mV。
+- 使用者 18:05（錄影：lock-in 三張拿掉左邊一排點後紅 × 還在）「那些叉叉為何還存在，套用後可以隱藏嗎」：`_common.mark_removed`（紅 × 標 `lta_spike_mark`，
+  可見與否照 `SHOW_SPIKE_MARKS["on"]`）取代 `ax.plot(**SPIKE_X)`（曲線、微分、lock-in 三張）；app `_sync_spike_marks`（`toggle_eraser` 時對一次、
+  重畫時由 mark_removed 照目前的開關）；存圖時一律藏起來。GUI 測試：開著看得到、關掉 / 重畫後藏著。
 - Magic Tool 的「輔助：」列另外做在 Magic Tool v0.67.0。
 
 ## v2.73.0 追加（2026-12-17 17:12–）— ＋ 輔助（預設只看原始的圖）、疊圖：原始的微分整條＋曲線放下面、跳躍不畫平的

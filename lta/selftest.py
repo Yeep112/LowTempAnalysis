@@ -6631,7 +6631,15 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _SPK.count(_rid) == 1, "Enter 要套用"
             assert "✂1" in str(app.tree.set(str(_rid))[app.tree["columns"][3]]), app.tree.set(str(_rid))
             _plot_done()
-            assert any(ln_.get_marker() == "x" for a_ in app.fig.axes for ln_ in a_.get_lines()), "移除的點要畫紅 ×"
+            _xm = [ln_ for a_ in app.fig.axes for ln_ in a_.get_lines() if getattr(ln_, "lta_spike_mark", False)]
+            assert _xm and all(ln_.get_visible() for ln_ in _xm), "橡皮擦開著：移除的點要畫紅 ×"
+            app.toggle_eraser(False)                        # v2.74.0（使用者 18:05）：關掉 / 套用後紅 × 藏起來
+            assert not any(ln_.get_visible() for ln_ in _xm), "橡皮擦關著：紅 × 要藏起來"
+            _plot_done()
+            assert not any(ln_.get_visible() for a_ in app.fig.axes for ln_ in a_.get_lines()
+                           if getattr(ln_, "lta_spike_mark", False)), "重畫之後也藏著"
+            app.toggle_eraser(True)
+            _plot_done()
             app.undo()
             _plot_done()
             assert _SPK.count(_rid) == 0, "Ctrl+Z 要放回"

@@ -17,7 +17,7 @@ from ..core import pipeline as PL
 from ..core.measurement import is_lockin_name, si_scale
 from ..core.registry import LOCKIN_AMP, P, Result, analysis, item_value
 from .derivative import MAR_PARAMS, _mar_setup, _mar_marks
-from ._common import contrast_color, add_erasable, SPIKE_X
+from ._common import contrast_color, add_erasable, SPIKE_X, mark_removed
 from .curve import ITEM_OFFSET
 from ..core import spikes as SP
 
@@ -221,7 +221,7 @@ def lockin3(fig, items, p):
             yR = d["R_raw"] / sR + off
             add_erasable(ax["ac"], it.run_id, d["ac"], x, yR, np.arange(len(yR)))     # 「⌫ 橡皮擦」點得到每一點
             if d["gone"]:                                    # 移除的跳點：紅 ×（橡皮擦再點一下放回）
-                ax["ac"].plot(x[d["gone"]], yR[d["gone"]], **SPIKE_X)
+                mark_removed(ax["ac"], x[d["gone"]], yR[d["gone"]])
             if d["Vdc"] is not None:                        # ① K2 的數值微分：比例一定算；虛線開了才畫
                 gI, gR = numeric_dvdi(d["I"], d["Vdc"], p.get("cmp_win", 11))
                 if len(gI):
@@ -252,7 +252,7 @@ def lockin3(fig, items, p):
                 add_erasable(ax["dc"], it.run_id, d["dc"], x, Vd_ / sV, np.arange(len(Vd_)))
                 g_ = sorted(i for i in SP.removed(it.run_id, d["dc"]) if 0 <= i < len(Vd_))
                 if g_:
-                    ax["dc"].plot(x[g_], Vd_[g_] / sV, **SPIKE_X)
+                    mark_removed(ax["dc"], x[g_], Vd_[g_] / sV)
         if "ph" in ax and d["Ph"] is not None:
             xp = (dc_at(it.ds, d["dc"], d["Iph"]) if by_v else d["Iph"]) / sx
             ax["ph"].plot(xp, d["Ph"], color=it.color, lw=0.9, label=it.label)
