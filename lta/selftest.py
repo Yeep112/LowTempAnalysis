@@ -972,7 +972,27 @@ def check_twin_smooth():
     f = Figure()
     CD.curve_and_derivative_ov(f, [It(c2)], defaults_for(reg[CD.NAME_OV]))
     assert not any(getattr(l_, "lta_smooth", False) for l_ in f.axes[0].get_lines())
-    return "雜訊大 → 畫平滑 75 點的微分、整條看得到；可以改成兩條都畫 / 不平滑"
+    # 使用者 15:58「這裡不會是平坦的？會讓人誤會」：電流偏壓下 V 跳過去（switching）→ I–V 斷開、用點線連；dV/dI 不跨過跳躍
+    from .analysis1d._common import jump_gaps, break_jumps
+    Vj = np.where(np.abs(I) < 0.05e-6, I * 300, I * 2200) + rng.normal(0, 1.5e-6, I.size)
+    assert len(jump_gaps(Vj)) == 4, jump_gaps(Vj)                   # 去程、回程各跳兩次
+    assert break_jumps(I1, I1 * 2)[2] == 0, "均勻的資料不能斷"
+    cj = M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas_voltage_K2", "V", Vj), "current_bias")
+    a = reg[D1.NAME_V_OV]
+    f = Figure()
+    r = a.func(f, [It(cj)], dict(defaults_for(a), dips=False, mar_show=False))
+    axr = f.axes[1]
+    dots = [l_ for l_ in axr.get_lines() if l_.get_gid() == "nohover" and len(l_.get_xdata()) == 2
+            and l_.get_linestyle() not in ("-", "solid")]
+    assert len(dots) == 4 and "點線 = 電壓跳過去" in r.hint, (len(dots), r.hint)
+    iv = [l_ for l_ in axr.get_lines() if getattr(l_, "lta_owner_label", None)][0]
+    xv, yv = np.asarray(iv.get_xdata(), float), np.asarray(iv.get_ydata(), float)
+    seg = np.isfinite(xv[:-1]) & np.isfinite(xv[1:])
+    assert np.max(np.abs(np.diff(xv))[seg]) < 30, "I–V 的實線不能跨過電壓跳躍（看起來像平的一段）"
+    sm = [l_ for l_ in f.axes[0].get_lines() if getattr(l_, "lta_smooth", False)]
+    ysm = np.concatenate([np.asarray(l_.get_ydata(), float) for l_ in sm])
+    assert np.nanmax(ysm) < 3.5, f"平滑的 dV/dI 不能跨過跳躍變成假的尖峰（{np.nanmax(ysm)} kΩ）"
+    return "雜訊大 → 畫平滑 75 點的微分、整條看得到；可以改成兩條都畫 / 不平滑；電壓跳躍斷開、點線連"
 
 
 def check_spikes():

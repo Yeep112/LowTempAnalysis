@@ -6,7 +6,8 @@ from ..core.measurement import si_scale, derivative_unit
 from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
                       axis_scale, make_axes, finish, contrast_color, TWIN_PARAMS, TWIN_MULTI, twin_axes, align_zero, robust_ylim, style_twin, compute_derivative, derivative_label, deriv_unit, sweep_legs,
                       _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort, erasable_on_line,
-                      want_smooth, smooth_window, smooth_ylim, plot_smooth_over)
+                      want_smooth, smooth_window, smooth_ylim, plot_smooth_over,
+                      break_jumps, JUMP_NOTE)
 from ..core.measurement import si_scale as _si
 
 from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
@@ -118,14 +119,23 @@ def derivative_legs(curves, p, with_other=False, dcs=None):
             out.append(row + ((oth(0, len(x), xd), np.array([])) if with_other else ()))
             continue
         fwd, back, fo, bo = [], [], [], []
-        for a, b, f in sweep_legs(x):
-            if b - a < 3 or (f and mode == SWEEP_MODES[2]) or (not f and mode == SWEEP_MODES[1]):
+        for a0, b0, f in sweep_legs(x):
+            if b0 - a0 < 3 or (f and mode == SWEEP_MODES[2]) or (not f and mode == SWEEP_MODES[1]):
                 continue
-            seg = _deriv(x[a:b], y[a:b], p, inverse, k)
-            if len(seg[0]):
-                (fwd if f else back).append(seg)
-                if with_other:
-                    (fo if f else bo).append((oth(a, b, seg[0]), seg[1]))
+            cuts = [a0, b0]
+            if with_other:                               # v2.72.0：橫軸是 V 時，V 跳過去的地方分開微分（平滑不會跨過跳躍變成假的尖峰）
+                ref = dc[a0:b0] if dc is not None else (None if k else y[a0:b0])
+                if ref is not None:
+                    from ._common import jump_gaps
+                    cuts = [a0] + [a0 + int(g) + 1 for g in jump_gaps(ref)] + [b0]
+            for a, b in zip(cuts[:-1], cuts[1:]):
+                if b - a < 3:
+                    continue
+                seg = _deriv(x[a:b], y[a:b], p, inverse, k)
+                if len(seg[0]):
+                    (fwd if f else back).append(seg)
+                    if with_other:
+                        (fo if f else bo).append((oth(a, b, seg[0]), seg[1]))
         row = (*_join(fwd), *_join(back))
         out.append(row + ((_join(fo)[0], _join(bo)[0]) if with_other else ()))
     return out
@@ -495,6 +505,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     if mar and mar["norm"]:
         xl = "eV / Δ(T)"
     guide = {}                                          # (n, ±) → [(x, y)]：同一階的 MAR 虛線連起每個溫度
+    n_jump = 0
     for k, (it, (x, d), (fx, fd, bx, bd), ax) in enumerate(zip(items, ders, legs, axes)):
         if ax is None or not len(x):
             continue
@@ -507,9 +518,18 @@ def _plot(fig, items, p, by_v, iv_mode=None):
                     lines.append(f"run {it.run_id:>4}  {it.label:<14} T ≥ T_c（Δ = 0）：橫軸除以 Δ 畫不出來，略過")
                     continue
                 sxi = dT
-        raw_ln = plot_sweep(ax, fx / sxi, transform(fd, sd) + off, bx / sxi, transform(bd, sd) + off, it.color, it.label, lw=1.2)
+        pfx, pfd, pbx, pbd = fx, fd, bx, bd
+        if by_v:                                         # v2.72.0：V 跳過去的地方斷開（不畫成一條平的 / 假的尖峰）
+            pfx, pfd, nj1 = break_jumps(fx, fd)
+            pbx, pbd, nj2 = break_jumps(bx, bd)
+            n_jump += nj1 + nj2
+        raw_ln = plot_sweep(ax, pfx / sxi, transform(pfd, sd) + off, pbx / sxi, transform(pbd, sd) + off, it.color, it.label,
+                            lw=1.2)
         if smooth:
             sfx, sfd, sbx, sbd = sm_legs[k]
+            if by_v:
+                sfx, sfd, _n = break_jumps(sfx, sfd)
+                sbx, sbd, _n = break_jumps(sbx, sbd)
             plot_smooth_over(ax, raw_ln, sfx / sxi, transform(sfd, sd) + off, sbx / sxi, transform(sbd, sd) + off,
                              it.color, it.label, w_sm, it.label)
             fx, fd, bx, bd = sfx, sfd, sbx, sbd
@@ -548,10 +568,10 @@ def _plot(fig, items, p, by_v, iv_mode=None):
                 if ax_iv[k] is not None:
                     groups.setdefault(id(ax_iv[k]), (ax_iv[k], []))[1].append(k)
             for axr, ks in groups.values():
-                _plot_iv(axr, [items[k] for k in ks], [curves[k] for k in ks], iv_scale, True,
+                n_jump += _plot_iv(axr, [items[k] for k in ks], [curves[k] for k in ks], iv_scale, True,
                          [dcs[k] for k in ks] if dcs else None, single=len(items) == 1 or len(ks) == 1)
         else:
-            _plot_iv(ax_iv, items, curves, iv_scale, iv_mode == IV_WITH[2], dcs)
+            n_jump += _plot_iv(ax_iv, items, curves, iv_scale, iv_mode == IV_WITH[2], dcs)
         if iv_mode == IV_WITH[1]:
             ax_iv.tick_params(labelbottom=False)
     multi_ax = len(set(map(id, used))) > 1
@@ -614,10 +634,13 @@ def _plot(fig, items, p, by_v, iv_mode=None):
         if "SG/σ =" in ln:
             cards.append(("SG/σ", ln.split("SG/σ =")[1].split("　")[0].strip()))
     hint = ""
+    if n_jump:
+        lines += ["", f"電壓跳過去的地方（{n_jump} 處）：線斷開；" + JUMP_NOTE]
+        hint = JUMP_NOTE
     if smooth:
         lines += ["", f"微分雜訊很大：疊圖畫的是 Savitzky-Golay 平滑 {w_sm} 點的微分（粗線；原本的相鄰點差分大部分超出範圍就不畫）。"
                       "參數「微分雜訊很大時」可以改"]
-        hint = f"微分雜訊很大：畫的是平滑 {w_sm} 點的微分（參數「微分雜訊很大時」可以改）"
+        hint = f"微分雜訊很大：畫的是平滑 {w_sm} 點的微分（參數「微分雜訊很大時」可以改）" + ("；" + hint if hint else "")
     return Result(text="\n".join(lines), cards=cards, export=export, hint=hint)
 
 
@@ -625,6 +648,7 @@ def _plot_iv(ax, items, curves, scales, twin, dcs=None, single=None):
     """I–V 曲線畫在 ax（橫軸是量到的 V，和 dV/dI 對 V 同一個縮放；縱軸是 I）。
     twin（疊在同一張的右軸）：虛線、細一點；只有一筆時用橘色（dV/dI 是那一筆的顏色）。lock-in 沒有直流 V：V 用積分。"""
     Is = [c.x.values for c in curves]
+    n_jumps = 0
     sI, lI = axis_scale([c.x for c in curves])
     single = len(items) == 1 if single is None else single
     for ci, (it, c) in enumerate(zip(items, curves)):
@@ -636,13 +660,21 @@ def _plot_iv(ax, items, curves, scales, twin, dcs=None, single=None):
         dc = dcs[ci] if dcs else None
         v = dc if dc is not None else (other_axis(x, y, x, k) if k else y)
         col = contrast_color(it.color) if (twin and single) else it.color
-        ln, = ax.plot(v / sxi, x / sI, ls="-", lw=1.8 if twin else 1.2, color=col, zorder=5,
+        vv, xx, nj = break_jumps(v, x)                   # v2.72.0：V 跳過去的地方斷開，用點線連（不是平的一段）
+        ln, = ax.plot(vv / sxi, xx / sI, ls="-", lw=1.8 if twin else 1.2, color=col, zorder=5,
                       label=f"{it.label}（I，右軸）" if twin else it.label)
         ln.lta_owner_label = it.label
+        if nj:
+            from ._common import jump_gaps
+            for g in jump_gaps(v):
+                ax.plot([v[g] / sxi, v[g + 1] / sxi], [x[g] / sI, x[g + 1] / sI], ls=(0, (1, 2)), lw=1.0, color=col,
+                        alpha=0.8, gid="nohover", zorder=5)
+            n_jumps += nj
     ax.set_ylabel(lI + ("（粗線）" if twin else ""))
     if twin:
         ax.axhline(0, color="0.75", lw=0.6, gid="nohover", zorder=0)
     del Is
+    return n_jumps
 
 
 def _f(v, default=None):

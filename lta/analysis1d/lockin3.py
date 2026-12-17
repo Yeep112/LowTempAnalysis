@@ -204,12 +204,19 @@ def lockin3(fig, items, p):
     mar, guide, mar_lines = None, {}, []
     if by_v and "ac" in show and any(k_ in p for k_ in ("delta", "mar_show", "dips")):
         mar = _mar_setup([d["it"] for d in data], [(d["Vdc"], d["R"]) for d in data], dict(p, xnorm=""))
+    n_jump = 0
     for k, d in enumerate(data):
         it = d["it"]
         x = (d["Vdc"] if by_v else d["I"]) / sx
         off = k * off_step
         if "ac" in ax:
-            ax["ac"].plot(x, d["R"] / sR + off / sR, color=it.color, lw=1.1, label=it.label)
+            if by_v:                                         # V 跳過去的地方斷開（不畫成一條連起來的線）
+                from ._common import break_jumps
+                xb_, yb_, nj_ = break_jumps(x, d["R"] / sR + off / sR)
+                n_jump += nj_
+                ax["ac"].plot(xb_, yb_, color=it.color, lw=1.1, label=it.label)
+            else:
+                ax["ac"].plot(x, d["R"] / sR + off / sR, color=it.color, lw=1.1, label=it.label)
             yR = d["R_raw"] / sR + off / sR
             add_erasable(ax["ac"], it.run_id, d["ac"], x, yR, np.arange(len(yR)))     # 「⌫ 橡皮擦」點得到每一點
             if d["gone"]:                                    # 移除的跳點：紅 ×（橡皮擦再點一下放回）
@@ -318,6 +325,8 @@ def lockin3(fig, items, p):
     if legacy:
         actions.append((f"⇢ 把這裡記的 {sum(map(len, legacy.values()))} 個跳點搬到共用的（所有功能都拿掉）",
                         lambda app, lg=legacy, a_=ac0: _migrate(app, lg, a_)))
+    if n_jump:
+        lines.append(f"橫軸是直流 V：電壓跳過去的地方（{n_jump} 處）線斷開，中間沒有量到的點")
     if "ac" in ax:
         hint = (hint + "；" if hint else "") + "跳點：圖上方開「⌫ 橡皮擦」，點一下或框選就拿掉（紅 ×），再點一下放回（原始資料不動）"
     return Result(text="\n".join(head + lines), hint=hint, cards=cards, export=export, actions=actions)

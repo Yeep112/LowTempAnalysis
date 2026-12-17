@@ -84,6 +84,34 @@ def contrast_color(color, a="#f2a541", b="#2563eb"):
         return a
 
 
+def jump_gaps(x, factor=25.0, frac=0.02):
+    """相鄰兩點的 x 差很多的位置 i（i 和 i+1 之間）：電流偏壓下電壓跳躍（switching / retrapping），中間沒有量到的點。
+    門檻 = max(factor × 一般的點距, frac × 整個範圍)。NaN（去程 / 回程的斷點）不算。"""
+    x = np.asarray(x, float)
+    if len(x) < 4:
+        return np.array([], int)
+    dx = np.abs(np.diff(x))
+    ok = np.isfinite(dx)
+    pos = dx[ok & (dx > 0)]
+    if not len(pos):
+        return np.array([], int)
+    fin = x[np.isfinite(x)]
+    thr = max(factor * float(np.median(pos)), frac * float(fin.max() - fin.min()))
+    return np.flatnonzero(ok & (dx > thr))
+
+
+def break_jumps(x, y, gaps=None):
+    """在 jump_gaps 的位置插 NaN（線不會把跳過去的兩點連起來，看起來像平的一段）。回傳 (x, y, 斷了幾處)。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    g = jump_gaps(x) if gaps is None else np.asarray(gaps, int)
+    if not len(g):
+        return x, y, 0
+    return np.insert(x, g + 1, np.nan), np.insert(y, g + 1, np.nan), len(g)
+
+
+JUMP_NOTE = "點線 = 電壓跳過去（switching / retrapping），中間沒有量到的點；dV/dI 在那一段也沒有資料"
+
+
 def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, **kw):
     """畫去程（實線）和回程（虛線）；圖例只出現一次，滑鼠讀值、標亮都算同一筆。"""
     out = []
