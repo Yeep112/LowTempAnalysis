@@ -1066,6 +1066,8 @@ class App:
         Tooltip(self.plot_title, lambda: self.plot_title.cget("text"))
         self.cards_row = tk.Frame(self._head_extra, bg=T.CARD)   # 結果卡：最重要的幾個數字（點一下複製）
         self.fix_bar = tk.Frame(self._head_extra, bg=T.CARD)     # 一鍵按鈕（出錯、筆數不夠、把結果填進設定…）
+        self.aux_bar = tk.Frame(self._head_extra, bg=T.CARD)     # v2.73.0「＋ 輔助」：圖上另外加的標記，預設關、一顆一顆開
+        self._aux_n = 0
         # 矮螢幕：提示、結果卡、一鍵按鈕收成一行（點一下展開），圖區多一點高度
         self.compact_row = tk.Frame(self._head_extra, bg=T.CARD)
         self._compact_btn = ttk.Button(self.compact_row, text="▾ 展開", style="Small.TButton",
@@ -11273,6 +11275,7 @@ class App:
                 acts += self._next_steps(a, [t for t, _f in acts])
                 hints = self._hint_fixes(a, items)
                 self._show_fixes(hints + acts, keep=len(hints))
+                self._show_aux()                                            # v2.73.0「＋ 輔助」
                 self.set_section_status(getattr(res, "section_status", None))   # 小標題右邊的狀態（例如 B₀ 怎麼對準的）
                 self._mark_steps(a, items, getattr(res, "step_marks", None))  # 步驟列：真的做完才打 ✓
                 self._update_live_badge()                                   # 正在量的那筆：左下角「● 量測中…」
@@ -11660,7 +11663,7 @@ class App:
     def _relayout_head(self):
         """標題列下面依序放：提示 → 結果卡 → 一鍵按鈕；收成一行時只放一行摘要（點一下展開）。"""
         try:
-            for w in (self.plot_hint, self.cards_row, self.fix_bar, self.compact_row, self._done_row):
+            for w in (self.plot_hint, self.cards_row, self.fix_bar, self.aux_bar, self.compact_row, self._done_row):
                 w.pack_forget()
             if getattr(self, "_done_msg", "") and time.time() < getattr(self, "_done_until", 0):
                 self._done_lab.configure(text=self._done_msg)
@@ -11681,6 +11684,8 @@ class App:
                 more = len(acts) - 1
                 self._compact_btn.configure(text="▾ 展開" + (f"（+{more}）" if more > 0 else ""))
                 self.compact_row.pack(fill="x", pady=(T.px(2), T.px(2)))
+                if self._aux_n:
+                    self.aux_bar.pack(fill="x")
                 self._remind_hint_once()
                 return
             if self._hint_on:
@@ -11689,6 +11694,63 @@ class App:
                 self.cards_row.pack(fill="x")
             if self._fix_n:
                 self.fix_bar.pack(fill="x")
+            if self._aux_n:
+                self.aux_bar.pack(fill="x")
+        except tk.TclError:
+            pass
+
+    def aux_params(self, a=None):
+        """這個功能的「輔助」選項（P.aux）：[(參數, 現在開著沒)]；目前設定下沒作用的不列。"""
+        a = a or self.current.get(self.category)
+        if a is None:
+            return []
+        try:
+            params = self._params()
+        except Exception:
+            params = {}
+        out = []
+        for q in a.params:
+            if not getattr(q, "aux", False) or not q.is_active(params):
+                continue
+            out.append((q, bool(params.get(q.key, q.default))))
+        return out
+
+    def toggle_aux(self, key, on=None):
+        """開 / 關一個輔助（可以 Ctrl+Z）。"""
+        q = next((q_ for q_, _v in self.aux_params() if q_.key == key), None)
+        if q is None:
+            return None
+        cur = bool(self._params().get(key, q.default))
+        new = (not cur) if on is None else bool(on)
+        if new != cur:
+            self.set_params({key: new}, f"輔助：{self._aux_label(q)} {'開' if new else '關'}（Ctrl+Z 復原）")
+        return new
+
+    @staticmethod
+    def _aux_label(q):
+        t = q.label.split("（")[0].strip()
+        return t or q.label
+
+    def _show_aux(self):
+        """圖上方「＋ 輔助：」那一列：這個功能可以另外加在圖上的標記、比對線（預設都不畫，只看原始的圖；使用者 2026-12-17）。"""
+        try:
+            for w in self.aux_bar.winfo_children():
+                w.destroy()
+            items = self.aux_params()
+            self._aux_n = len(items)
+            if items:
+                flow = Flow(self.aux_bar, bg=T.CARD, gap=T.px(6), pady=T.px(2))
+                flow.pack(fill="x")
+                lab = tk.Label(flow.group(), text="輔助：", bg=T.CARD, fg=T.MUTED, font=T.font(9))
+                lab.pack()
+                Tooltip(lab, "圖上另外加的標記、比對線、找峰 / 谷：預設都不畫（只看原始的圖），需要時按一下加上，再按一下拿掉")
+                for q, on in items:
+                    b = ttk.Button(flow.group(), text=("✓ " if on else "＋ ") + self._aux_label(q),
+                                   style="SmallAccent.TButton" if on else "Small.TButton",
+                                   command=lambda k=q.key: self.toggle_aux(k))
+                    b.pack()
+                    Tooltip(b, (q.tip or q.label) + ("（開著：按一下拿掉）" if on else "（按一下加上）"))
+            self._relayout_head()
         except tk.TclError:
             pass
 

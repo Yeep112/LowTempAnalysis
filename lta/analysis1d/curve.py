@@ -23,7 +23,7 @@ ITEM_OFFSET = P("item_offset", "平移（這一筆）", 0.0, per_item=True,
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
     P("style", "線型", STYLES[0], STYLES),
     P("sweep", "去程 / 回程", SWEEP_MODES[0], SWEEP_MODES, tip=SWEEP_TIP),
-    P("hyst", "下面加畫「去程 − 回程」（遲滯）", False,
+    P("hyst", "下面加畫「去程 − 回程」（遲滯）", False, aux=True,
       tip="來回掃描時，把去程和回程內插到同樣的掃描值相減：switching 與 retrapping 的差距、遲滯範圍一眼看出來"),
     ITEM_OFFSET,
 ], help="原始資料：X = 施加的量、Y = 量到的值。可以另外畫去程 − 回程看遲滯。")

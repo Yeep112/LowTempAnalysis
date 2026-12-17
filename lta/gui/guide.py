@@ -490,6 +490,7 @@ def action_map(app):
             "demo": lambda: open_demo(app), "refresh": app.refresh, "undo": lambda: app.undo(None),
             "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "labels": app.edit_labels,
             "settinglog": app.show_setting_log, "copy": app.copy_figure, "submean": app.toggle_submean, "eraser": app.toggle_eraser,
+            "aux": lambda: app.status("圖上方「輔助：」那一列按一下加上 / 拿掉" if app.aux_params() else "這個功能沒有輔助的標記", "info"),
             "spikefind": app.open_spike_finder, "spikes_io": lambda: app._eraser_menu(app.root.winfo_pointerx(), app.root.winfo_pointery()),
             "samegroup": lambda: app.select_same_group(int(app.tree.selection()[0])) if app.tree.selection() else
             app.status("先在清單選一筆", "info"), "holder": app.holder_menu, "copy_info": lambda: app.copy_run_info([int(i) for i in app.tree.selection()]),

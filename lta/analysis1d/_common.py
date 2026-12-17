@@ -84,9 +84,10 @@ def contrast_color(color, a="#f2a541", b="#2563eb"):
         return a
 
 
-def jump_gaps(x, factor=25.0, frac=0.02):
+def jump_gaps(x, factor=8.0, frac=0.005, win=15):
     """相鄰兩點的 x 差很多的位置 i（i 和 i+1 之間）：電流偏壓下電壓跳躍（switching / retrapping），中間沒有量到的點。
-    門檻 = max(factor × 一般的點距, frac × 整個範圍)。NaN（去程 / 回程的斷點）不算。"""
+    v2.73.0：和「附近 win 點的點距中位數」比（斜率不一樣的地方不會被當成跳躍；雜訊大時 30 μV 的小跳躍也抓得到）：
+    門檻 = max(factor × 附近的點距, frac × 整個範圍)。NaN（去程 / 回程的斷點）不算。"""
     x = np.asarray(x, float)
     if len(x) < 4:
         return np.array([], int)
@@ -96,7 +97,11 @@ def jump_gaps(x, factor=25.0, frac=0.02):
     if not len(pos):
         return np.array([], int)
     fin = x[np.isfinite(x)]
-    thr = max(factor * float(np.median(pos)), frac * float(fin.max() - fin.min()))
+    med_all = float(np.median(pos))
+    from scipy.ndimage import median_filter
+    loc = median_filter(np.where(ok, dx, med_all), size=min(win, len(dx)) | 1, mode="nearest")
+    thr = np.maximum(factor * loc, frac * float(fin.max() - fin.min()))
+    thr = np.maximum(thr, 2.0 * med_all)              # 點距本來就很小的那一段（超導段）：不是每一點都算跳躍
     return np.flatnonzero(ok & (dx > thr))
 
 
@@ -109,7 +114,8 @@ def break_jumps(x, y, gaps=None):
     return np.insert(x, g + 1, np.nan), np.insert(y, g + 1, np.nan), len(g)
 
 
-JUMP_NOTE = "點線 = 電壓跳過去（switching / retrapping），中間沒有量到的點；dV/dI 在那一段也沒有資料"
+JUMP_NOTE = ("I–V 斷開的地方 = 電壓在那個電流跳過去（switching / retrapping；原本的 V 對 I 圖是垂直的一段），"
+             "中間沒有量到的點，所以不畫線；dV/dI 在那一段也沒有資料")
 
 
 def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, **kw):
@@ -312,7 +318,8 @@ def derivative_label(c, inverse=False, log=False, unit_text=None, order=1):
 TWIN_MULTI = ["每筆一張小圖", "全部疊在同一張"]
 
 
-TW_SMOOTH = ["自動（雜訊大才換成平滑的）", "平滑的 + 淡淡的原本的", "不平滑"]
+TW_PLACE = ["曲線放下面、微分放上面（不重疊）", "疊在一起：0 對齊", "疊在一起：各自滿版"]   # v2.73.0（使用者 17:18「把 IV 往下移」）
+TW_SMOOTH = ["不平滑（原始的微分，整條都畫）", "原始的 + 平滑的（粗線）", "只畫平滑的"]   # v2.73.0：預設不平滑（使用者 17:12）
 
 
 def deriv_noisy(d):
@@ -328,12 +335,10 @@ def smooth_window(n_points):
     return w + (w % 2 == 0)
 
 
-def want_smooth(p, ders):
-    """這張疊圖要不要多畫平滑的微分。"""
-    mode = p.get("tw_smooth", TW_SMOOTH[0])
-    if mode == TW_SMOOTH[2] or p.get("method") == METHODS[1]:
-        return False
-    return any(deriv_noisy(d) for _x, d in ders)
+def want_smooth(p, ders=None):
+    """這張疊圖要不要多畫平滑的微分：使用者自己選了才畫（v2.73.0 起預設不平滑，原始的微分整條都畫，不壓縮、不縮減）。"""
+    mode = p.get("tw_smooth_mode", TW_SMOOTH[0])
+    return mode in TW_SMOOTH[1:] and p.get("method") != METHODS[1]
 
 
 def fit_ylim(ax, lines, pad=0.1):
@@ -362,23 +367,20 @@ def smooth_ylim(ax, p):
     if not sm:
         return None
     raw = [l_ for l_ in ax.get_lines() if getattr(l_, "lta_raw_of_smooth", False)]
-    n_out = fit_ylim(ax, sm)
-    n_all = sum(int(np.isfinite(np.asarray(l_.get_ydata(), float)).sum()) for l_ in raw) or 1
-    if p.get("tw_smooth", TW_SMOOTH[0]) != TW_SMOOTH[1] and n_out > 0.2 * n_all:
+    if p.get("tw_smooth_mode", TW_SMOOTH[0]) == TW_SMOOTH[2]:     # 只畫平滑的：原始的藏起來，Y 範圍照平滑的
         for l_ in raw:
             l_.set_visible(False)
             l_.set_gid("nohover")
+        fit_ylim(ax, sm)
         return True
-    clip_note(ax, n_out, "點（淡的細線 = 沒平滑的微分）")
-    return False
+    return False                                      # 兩條都畫：Y 範圍照原始的（整條都看得到）
 
 
 def plot_smooth_over(ax, raw_lines, fx, fy, bx, by, color, label, w, owner):
-    """原本的微分變淡、不進圖例；再畫一條平滑的（粗）。回傳平滑的那幾條線。"""
+    """原始的微分照畫（細、半透明，還在圖例）；再畫一條平滑的（粗）。回傳平滑的那幾條線。"""
     for l_ in raw_lines:
-        l_.set_label("_" + l_.get_label().lstrip("_"))
-        l_.set_alpha(0.28)
-        l_.set_linewidth(0.6)
+        l_.set_alpha(0.45)
+        l_.set_linewidth(0.7)
         l_.lta_owner_label = owner
         l_.lta_raw_of_smooth = True
     sm = plot_sweep(ax, fx, fy, bx, by, color, f"{label}（微分 平滑 {w} 點）", lw=1.5, zorder=4)
@@ -400,13 +402,14 @@ def _twin_params():
     return [
         P("tw_multi", "好幾筆時", TWIN_MULTI[0], TWIN_MULTI,
           tip="每筆一張小圖（左右軸各自，溫度多時不會擠在一起）或全部疊在同一張"),
-        P("tw_zero", "左右兩個 Y 軸的 0 對齊", True, tip="左邊（微分）和右邊（曲線）的 0 放在同一條水平線，比較好對照"),
-        P("tw_robust", "微分的 Y 範圍不被跳點撐大", True,
-          tip="左邊（微分）的 Y 範圍照 0.5 %–99.5 % 的資料定（零星的跳點超出去），曲線才不會被壓扁；有點超出時圖的左上角寫幾點"),
-        P("tw_smooth", "微分雜訊很大時", TW_SMOOTH[0], TW_SMOOTH,
-          tip="點很密、雜訊很大時，相鄰點差分的微分會變成一整片、看不出形狀：改畫 Savitzky-Golay 平滑過的微分（Y 範圍照它定，"
-              "整條完整看得到）。自動 = 雜訊大才換，原本的微分大部分都超出範圍就不畫；「平滑的 + 淡淡的原本的」= 兩條都畫。"
-              "只影響這張圖，參數的「微分方法」不變"),
+        P("tw_place", "曲線和微分怎麼放", TW_PLACE[0], TW_PLACE,
+          tip="預設：微分在上半部、曲線往下移到下半部（兩條都完整、不重疊，原始的資料都看得到）；"
+              "也可以疊在一起（左右兩個 Y 軸的 0 對齊），或各自佔滿整個高度"),
+        P("tw_clip", "微分的 Y 範圍切掉零星的跳點", False,
+          tip="預設不切：微分整條都看得到（最高的峰也在）。勾了 = Y 範圍照 0.5 %–99.5 % 的資料定，零星的跳點超出去（左上角寫幾點）"),
+        P("tw_smooth_mode", "微分要不要平滑", TW_SMOOTH[0], TW_SMOOTH,
+          tip="預設不平滑：畫原始的微分，峰的高度、形狀都不變。雜訊很大想看趨勢時選「原始的 + 平滑的」（多一條 Savitzky-Golay "
+              "平滑過的粗線，原始的還在）或「只畫平滑的」。注意：平滑會把很窄的峰壓低、變寬。只影響這張圖，參數的「微分方法」不變"),
     ]
 
 
@@ -466,8 +469,44 @@ def style_twin(axl, axr, cl, cr):
             pass
 
 
+def _data_range(ax):
+    ys = [np.asarray(ln.get_ydata(), float) for ln in ax.get_lines()
+          if ln.get_gid() != "nohover" and ln.get_visible()]
+    ys = np.concatenate([y[np.isfinite(y)] for y in ys]) if ys else np.array([])
+    return (float(ys.min()), float(ys.max())) if len(ys) else (np.nan, np.nan)
+
+
+def place_twin(axl, axr, p, top=0.52, bottom=0.38, gap=0.03):
+    """疊圖的左軸（微分）、右軸（曲線）怎麼放（參數 tw_place）。預設：微分佔上面 top、曲線佔下面 bottom，中間留一點空，
+    兩邊的資料全部看得到（不切、不壓扁）。回傳用了哪一種。"""
+    mode = p.get("tw_place", TW_PLACE[0])
+    if mode == TW_PLACE[1]:
+        align_zero(axl, axr)
+        return mode
+    if mode == TW_PLACE[2]:
+        return mode
+    if p.get("tw_clip", False):
+        a, b = axl.get_ylim()                         # 切掉零星跳點的範圍（robust_ylim 已經設好）
+    else:
+        a, b = _data_range(axl)
+    c, d = _data_range(axr)
+    if not all(np.isfinite(v) for v in (a, b, c, d)) or b <= a or d <= c:
+        return mode
+    sd = (b - a) / top                                # 左軸總高度：資料佔上面 top
+    axl.set_ylim(b + gap * sd - sd, b + gap * sd)
+    sc = (d - c) / bottom                             # 右軸總高度：資料佔下面 bottom
+    axr.set_ylim(c - gap * sc, c - gap * sc + sc)
+    return mode
+
+
 def align_zero(axl, axr):
-    """左右兩個 Y 軸的 0 放在同一條水平線（兩邊的資料都還看得到）。"""
+    """左右兩個 Y 軸的 0 放在同一條水平線（兩邊的資料都還看得到）。
+    v2.73.0：有一邊的資料全部同號（例如 dV/dI 都是正的）→ 不對齊（對齊會讓那條線擠在一半的高度，使用者 17:12「壓縮到原始資料」）。"""
+    for ax in (axl, axr):
+        lo_, hi_ = _data_range(ax)
+        tol_ = 0.02 * (hi_ - lo_) if np.isfinite(hi_ - lo_) else 0.0
+        if np.isfinite(lo_) and (lo_ >= -tol_ or hi_ <= tol_):
+            return False
     lims = []
     for ax in (axl, axr):
         lo, hi = ax.get_ylim()

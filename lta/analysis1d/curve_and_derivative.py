@@ -4,7 +4,8 @@ import numpy as np
 from ..core.registry import P, Result, analysis
 from ._common import (PREFIXES, SWEEP_MODES, TWIN_MULTI, curves_of, axis_scale, split_sweep, plot_sweep, add_sweep_key,
                       contrast_color, twin_axes, align_zero, TWIN_PARAMS, robust_ylim, style_twin, erasable_curve,
-                      erasable_on_line, want_smooth, smooth_window, smooth_ylim, plot_smooth_over, METHODS as _METHODS)
+                      erasable_on_line, want_smooth, smooth_window, smooth_ylim, plot_smooth_over, METHODS as _METHODS,
+                      place_twin)
 from .derivative import DERIV_PARAMS, derivatives, derivative_legs, transform
 from ._common import METHODS
 
@@ -55,7 +56,7 @@ def _cd(fig, items, p, twin):
     lines = []
     hidden_raw = False
     single = len(items) == 1 or per_run
-    smooth = twin and want_smooth(p, ders)               # v2.72.0：雜訊大 → 多畫一條平滑的微分（粗線），Y 範圍照它
+    smooth = twin and want_smooth(p, ders)               # v2.73.0：使用者選了才平滑（預設原始的微分整條都畫）
     sm_legs, w_sm = None, 0
     if smooth:
         w_sm = smooth_window(np.median([len(c.x.values) for c in curves]) / max(1, len(sweep_legs_of(curves[0]))))
@@ -79,8 +80,8 @@ def _cd(fig, items, p, twin):
             od = k * p["offset_d"]
             raw_ln = plot_sweep(ax2, fx / sx, transform(fd, sd) + od, bx / sx, transform(bd, sd) + od,
                                 it.color, f"{it.label}（微分，左軸）" if twin else it.label,
-                                **(dict(lw=0.6, alpha=0.28) if smooth else dict(lw=0.9, alpha=0.75) if twin else dict(lw=1.1)))
-            if smooth:                                   # 沒平滑的：淡淡的在後面、不進圖例；平滑的粗線
+                                **(dict(lw=0.9, alpha=0.75) if twin else dict(lw=1.1)))
+            if smooth:                                   # 使用者選了平滑：原始的細線還在，再加一條平滑的粗線
                 sfx, sfd, sbx, sbd = sm_legs[ki]
                 plot_smooth_over(ax2, raw_ln, sfx / sx, transform(sfd, sd) + od, sbx / sx, transform(sbd, sd) + od,
                                  it.color, f"{it.label}", w_sm, it.label)
@@ -96,10 +97,9 @@ def _cd(fig, items, p, twin):
             ax1.patch.set_visible(False)
             st_ = smooth_ylim(ax2, p)                     # 平滑的那條完整看得到
             hidden_raw = hidden_raw or bool(st_)
-            if st_ is None and p.get("tw_robust", True):
+            if st_ is None and p.get("tw_clip", False):
                 robust_ylim(ax2)
-            if p.get("tw_zero", True):
-                align_zero(ax2, ax1)
+            place_twin(ax2, ax1, p)                        # v2.73.0：預設曲線放下面、微分放上面
             l2, l1 = ax2.get_lines(), ax1.get_lines()
             if l2 and l1 and (per_run or single):
                 style_twin(ax2, ax1, l2[0].get_color(), l1[0].get_color())
@@ -114,18 +114,15 @@ def _cd(fig, items, p, twin):
         noisy = [it.run_id for it, (x_, d_) in zip(items, ders) if len(d_) > 20
                  and np.nanstd(np.diff(d_)) > 1.5 * abs(np.nanmedian(d_))]
         if noisy and p.get("method") != METHODS[1] and not smooth:
-            lines.append(f"run {noisy[0]} 的微分雜訊比數值還大：「微分方法」選 Savitzky-Golay（或用 lock-in 量的 dV/dI）會清楚很多")
+            lines.append(f"run {noisy[0]} 的微分雜訊比數值還大：想看趨勢可以在參數「微分要不要平滑」選「原始的 + 平滑的」"
+                         "（原始的還在），或「微分方法」選 Savitzky-Golay、用 lock-in 量的 dV/dI")
         if smooth:
-            lines.append(f"微分雜訊很大：這張畫的是 Savitzky-Golay 平滑 {w_sm} 點的微分"
-                         + ("（原本的相鄰點差分大部分超出範圍、只剩一片雜訊，沒畫）" if hidden_raw else "；淡的細線 = 原本的相鄰點差分")
-                         + "。參數「微分雜訊很大時」可以改")
-        if smooth:
-            hint = (f"微分雜訊很大：畫的是平滑 {w_sm} 點的微分（參數「微分雜訊很大時」可以改）；"
-                    "粗線 = 原始曲線（右邊的 Y 軸，畫在上面）；軸的字和線同色")
-        else:
-            hint = (("微分雜訊很大：「微分方法」改 Savitzky-Golay 會清楚很多；" if noisy and p.get("method") != METHODS[1] else "")
-                    + "細線 = 微分（左邊的 Y 軸）、粗線 = 原始曲線（右邊的 Y 軸，畫在上面）；"
-                    "軸的字和線同色；跳點不會把微分的範圍撐大（參數可以關）")
+            lines.append(f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（會把很窄的峰壓低、變寬）"
+                         + ("；原始的微分沒畫（「只畫平滑的」）" if hidden_raw else "；細線 = 原始的微分"))
+        hint = ("細線 = 微分（左邊的 Y 軸，原始的、整條都畫）、粗線 = 原始曲線（右邊的 Y 軸，畫在上面）；軸的字和線同色"
+                if not smooth else f"微分：細線 = 原始的、粗線 = 平滑 {w_sm} 點；右邊的 Y 軸 = 原始曲線")
+        if noisy and not smooth and p.get("method") != METHODS[1]:
+            hint += "；雜訊大想看趨勢：參數「微分要不要平滑」"
         return Result(text="\n".join(lines), hint=hint)
     ax2, ax1 = used[0]
     ax1.set_ylabel(yl)

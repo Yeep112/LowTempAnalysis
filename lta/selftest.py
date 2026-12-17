@@ -779,9 +779,9 @@ def check_dvdi_vs_v():
     Ic, Rn = 1e-6, 2000.0
     V = np.where(np.abs(I) < Ic, 0.0, (I - np.sign(I) * Ic) * Rn)
     c = M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas_voltage_K2", "V", V), "current_bias")
-    p = defaults_for(a_v)
+    p = dict(defaults_for(a_v), aux_mar=True, aux_dips=True)        # v2.73.0：MAR 是輔助（預設關），這裡打開測
     fig = Figure()
-    D1.derivative_vs_v(fig, [It(c)], dict(p, dips=False, mar_show=False))
+    D1.derivative_vs_v(fig, [It(c)], dict(p, aux_dips=False, aux_mar=False))
     assert fig.axes[0].get_xlabel().startswith("V"), fig.axes[0].get_xlabel()
     xs = np.concatenate([ln.get_xdata() for ln in fig.axes[0].get_lines()])
     assert abs(np.nanmax(xs) * 1e-3 - (3e-6 - Ic) * Rn) < 0.1, np.nanmax(xs)          # mV
@@ -801,7 +801,7 @@ def check_dvdi_vs_v():
                         [dict(PL.new_step("lockin"), amp="5e-10")])
     vv = D1.other_axis(cl.x.values, cl.y.values, I, k=1)
     assert abs(vv[200]) < 1e-12 and abs(vv[-1] - (3e-6 - Ic) * Rn) < 0.02 * (3e-6 - Ic) * Rn, (vv[200], vv[-1])
-    resl = D1.derivative_vs_v(Figure(), [It(cl)], dict(p, dips=False, mar_show=False))
+    resl = D1.derivative_vs_v(Figure(), [It(cl)], dict(p, aux_dips=False, aux_mar=False))
     assert "積分" in resl.text
     # MAR：三個溫度，谷在 2Δ(T)/n（n = 1, 2, 3），Δ(T) 照 BCS
     assert D1.delta_T(1.0, 1.0, 0.0) == 1.0 and D1.delta_T(1.0, 1.0, 1.2) == 0.0 and 0 < D1.delta_T(1.0, 1.0, 0.8) < 1
@@ -839,11 +839,11 @@ def check_dvdi_vs_v():
     # 和 I–V 一起看：上下對照（兩張、共用 X = V）、疊圖（右軸 I）；曲線 + 微分 疊圖（右軸 V，X = I）
     pu = defaults_for(reg[D1.NAME_V_UD])
     f_ud = Figure()
-    D1.derivative_vs_v_ud(f_ud, [It(c)], dict(pu, dips=False, mar_show=False))
+    D1.derivative_vs_v_ud(f_ud, [It(c)], dict(pu, aux_dips=False, aux_mar=False))
     assert len(f_ud.axes) == 2 and f_ud.axes[0].get_ylabel().startswith("I") and f_ud.axes[1].get_xlabel().startswith("V"), \
         [a_.get_ylabel() for a_ in f_ud.axes]
     f_ov = Figure()
-    D1.derivative_vs_v_ov(f_ov, [It(c)], dict(pu, dips=False, mar_show=False))
+    D1.derivative_vs_v_ov(f_ov, [It(c)], dict(pu, aux_dips=False, aux_mar=False))
     ax_l, ax_r = f_ov.axes
     assert "dV/dI" in ax_l.get_ylabel() and ax_r.get_ylabel().startswith("I") and ax_l.get_xlabel().startswith("V")
     iv = [ln for ln in ax_r.get_lines() if ln.get_gid() != "nohover"][0]          # I–V：粗實線、在上面
@@ -854,13 +854,13 @@ def check_dvdi_vs_v():
     from .analysis1d._common import TWIN_MULTI
     three = [It(c, T_, k_) for k_, T_ in enumerate((0.03, 0.3, 0.6), start=1)]
     f_m = Figure()
-    D1.derivative_vs_v_ov(f_m, three, dict(pu, dips=False, mar_show=False))
+    from .analysis1d._common import TW_PLACE
+    D1.derivative_vs_v_ov(f_m, three, dict(pu, aux_dips=False, aux_mar=False, tw_place=TW_PLACE[1]))
     assert len(f_m.axes) == 6, len(f_m.axes)
-    for ax_ in f_m.axes:
-        lo_, hi_ = ax_.get_ylim()
-        assert abs(-lo_ / (hi_ - lo_) - (-f_m.axes[0].get_ylim()[0] / np.ptp(f_m.axes[0].get_ylim()))) < 1e-6
+    for axl_ in [a_ for a_ in f_m.axes if "dV/dI" in a_.get_ylabel()]:   # dV/dI 都是正的：0 對齊會擠成一半，不對齊（v2.73.0）
+        assert axl_.get_ylim()[0] > -0.1 * np.ptp(axl_.get_ylim()), axl_.get_ylim()
     f_one = Figure()
-    D1.derivative_vs_v_ov(f_one, three, dict(pu, dips=False, mar_show=False, tw_multi=TWIN_MULTI[1]))
+    D1.derivative_vs_v_ov(f_one, three, dict(pu, aux_dips=False, aux_mar=False, tw_multi=TWIN_MULTI[1]))
     assert len(f_one.axes) == 2
     f_c3 = Figure()
     CD.curve_and_derivative_ov(f_c3, three, defaults_for(reg[CD.NAME_OV]))
@@ -905,7 +905,7 @@ def check_norm_vs_T():
         Ii = np.linspace(If.min(), If.max(), 1501)
         Vi = np.interp(Ii, If, Vf) + rng.normal(0, 2e-8, Ii.size)
         its.append(It(M.Curve(M.Axis("appl_current", "A", Ii), M.Axis("meas_voltage_K2", "V", Vi), "current_bias"), T, r))
-    p = dict(defaults_for(reg[D1.NAME_V]), tc=1.0, norm_rn=True, vs_T=True)
+    p = dict(defaults_for(reg[D1.NAME_V]), tc=1.0, norm_rn=True, vs_T=True, aux_mar=True, aux_dips=True)
     f = Figure(figsize=(10, 6))
     res = D1.derivative_vs_v(f, its, p)
     assert len(f.axes) == 4, f"右邊要有三張「隨溫度」小圖（{len(f.axes)} 張座標軸）"
@@ -926,8 +926,8 @@ def check_norm_vs_T():
 
 
 def check_twin_smooth():
-    """v2.72.0（使用者 2026-12-17 15:40「這樣疊圖看不到完整的圖形」）：點很密、相鄰點差分的微分只剩一片雜訊時，
-    疊圖改畫平滑的微分（Y 範圍照它、整條看得到），原本的大部分超出範圍就藏起來；可以改成兩條都畫、或不平滑；超出範圍的點數寫在左上角。"""
+    """v2.73.0（使用者 17:12 / 17:18）：疊圖要看到整張原始的微分（預設不平滑、不切），曲線往下移（微分上半、曲線下半，不重疊）；
+    想平滑時自己選「原始的 + 平滑的」或「只畫平滑的」。電壓跳躍：I–V 斷開（不畫平的一段），原始的微分照畫。"""
     from matplotlib.figure import Figure
     from .core import measurement as M
     from .core.registry import defaults_for, load_analyses
@@ -945,33 +945,41 @@ def check_twin_smooth():
     I = np.concatenate([I1, I1[::-1]])
     V = np.where(np.abs(I) < 0.05e-6, I * 300, I * 2200 - np.sign(I) * 0.05e-6 * 1900) + rng.normal(0, 1.5e-6, I.size)
     c = M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas_voltage_K2", "V", V), "current_bias")
-    for name, extra in ((CD.NAME_OV, {}), (D1.NAME_V_OV, dict(dips=False, mar_show=False))):
+    for name in (CD.NAME_OV, D1.NAME_V_OV):
         a = reg[name]
-        assert "tw_smooth" in {q.key for q in a.params}, name
+        keys = {q.key for q in a.params}
+        assert {"tw_smooth_mode", "tw_place", "tw_clip"} <= keys, (name, keys)
         f = Figure()
-        r = a.func(f, [It(c)], dict(defaults_for(a), **extra))
-        ax = f.axes[0]
-        sm = [l_ for l_ in ax.get_lines() if getattr(l_, "lta_smooth", False)]
-        raw = [l_ for l_ in ax.get_lines() if getattr(l_, "lta_raw_of_smooth", False)]
-        assert sm and raw and "平滑" in r.hint, (name, r.hint)
-        assert not any(l_.get_visible() for l_ in raw), f"{name}：原本的微分只剩一片雜訊，自動時要藏起來"
-        lo, hi = ax.get_ylim()
-        ys = np.concatenate([np.asarray(l_.get_ydata(), float) for l_ in sm])
+        a.func(f, [It(c)], defaults_for(a))
+        axl, axr = f.axes[0], f.axes[1]
+        assert not any(getattr(l_, "lta_smooth", False) for l_ in axl.get_lines()), f"{name}：預設不平滑"
+        raw = [l_ for l_ in axl.get_lines() if l_.get_gid() != "nohover" and l_.get_visible()]
+        ys = np.concatenate([np.asarray(l_.get_ydata(), float) for l_ in raw])
         ys = ys[np.isfinite(ys)]
-        assert lo <= ys.min() and ys.max() <= hi, f"{name}：平滑的微分要整條看得到"
-        assert 1.5 < np.median(ys) < 3, np.median(ys)                  # 2.2 kΩ
+        lo, hi = axl.get_ylim()
+        assert lo <= ys.min() and ys.max() <= hi, f"{name}：原始的微分要整條看得到（不切）"
+        # 微分在上面、曲線在下面：微分的最低點在整張高度的上半，曲線的最高點在下半
+        ylo = (ys.min() - lo) / (hi - lo)
+        cl = [l_ for l_ in axr.get_lines() if l_.get_gid() != "nohover"]
+        yc = np.concatenate([np.asarray(l_.get_ydata(), float) for l_ in cl])
+        yc = yc[np.isfinite(yc)]
+        clo, chi = axr.get_ylim()
+        yhi = (yc.max() - clo) / (chi - clo)
+        assert ylo > yhi - 1e-9 and ylo > 0.35 and yhi < 0.5, (name, ylo, yhi)
     f = Figure()
-    CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_smooth=CM.TW_SMOOTH[1]))
+    CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_smooth_mode=CM.TW_SMOOTH[1]))
+    sm = [l_ for l_ in f.axes[0].get_lines() if getattr(l_, "lta_smooth", False)]
     raw = [l_ for l_ in f.axes[0].get_lines() if getattr(l_, "lta_raw_of_smooth", False)]
-    assert raw and all(l_.get_visible() for l_ in raw) and any("超出 Y 範圍" in t_.get_text() for t_ in f.axes[0].texts)
+    assert sm and raw and all(l_.get_visible() for l_ in raw), "「原始的 + 平滑的」：兩條都畫"
     f = Figure()
-    r = CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_smooth=CM.TW_SMOOTH[2]))
-    assert not any(getattr(l_, "lta_smooth", False) for l_ in f.axes[0].get_lines()) and "Savitzky-Golay" in r.hint
-    # 不吵的資料：不加平滑的線
-    c2 = M.Curve(M.Axis("appl_current", "A", I1), M.Axis("meas_voltage_K2", "V", I1 * 2200), "current_bias")
+    CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_smooth_mode=CM.TW_SMOOTH[2]))
+    raw = [l_ for l_ in f.axes[0].get_lines() if getattr(l_, "lta_raw_of_smooth", False)]
+    assert raw and not any(l_.get_visible() for l_ in raw), "「只畫平滑的」：原始的藏起來"
     f = Figure()
-    CD.curve_and_derivative_ov(f, [It(c2)], defaults_for(reg[CD.NAME_OV]))
-    assert not any(getattr(l_, "lta_smooth", False) for l_ in f.axes[0].get_lines())
+    CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_place=CM.TW_PLACE[1]))
+    l0, h0 = f.axes[0].get_ylim()
+    l1, h1 = f.axes[1].get_ylim()
+    assert abs(-l0 / (h0 - l0) - (-l1 / (h1 - l1))) < 1e-6, "「疊在一起：0 對齊」"
     # 使用者 15:58「這裡不會是平坦的？會讓人誤會」：電流偏壓下 V 跳過去（switching）→ I–V 斷開、用點線連；dV/dI 不跨過跳躍
     from .analysis1d._common import jump_gaps, break_jumps
     Vj = np.where(np.abs(I) < 0.05e-6, I * 300, I * 2200) + rng.normal(0, 1.5e-6, I.size)
@@ -980,19 +988,19 @@ def check_twin_smooth():
     cj = M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas_voltage_K2", "V", Vj), "current_bias")
     a = reg[D1.NAME_V_OV]
     f = Figure()
-    r = a.func(f, [It(cj)], dict(defaults_for(a), dips=False, mar_show=False))
+    r = a.func(f, [It(cj)], dict(defaults_for(a), aux_dips=False, aux_mar=False))
     axr = f.axes[1]
-    dots = [l_ for l_ in axr.get_lines() if l_.get_gid() == "nohover" and len(l_.get_xdata()) == 2
-            and l_.get_linestyle() not in ("-", "solid")]
-    assert len(dots) == 4 and "點線 = 電壓跳過去" in r.hint, (len(dots), r.hint)
+    assert "I–V 斷開的地方" in r.hint, r.hint
     iv = [l_ for l_ in axr.get_lines() if getattr(l_, "lta_owner_label", None)][0]
     xv, yv = np.asarray(iv.get_xdata(), float), np.asarray(iv.get_ydata(), float)
     seg = np.isfinite(xv[:-1]) & np.isfinite(xv[1:])
     assert np.max(np.abs(np.diff(xv))[seg]) < 30, "I–V 的實線不能跨過電壓跳躍（看起來像平的一段）"
+    f = Figure()
+    a.func(f, [It(cj)], dict(defaults_for(a), aux_dips=False, aux_mar=False, tw_smooth_mode=CM.TW_SMOOTH[2]))
     sm = [l_ for l_ in f.axes[0].get_lines() if getattr(l_, "lta_smooth", False)]
     ysm = np.concatenate([np.asarray(l_.get_ydata(), float) for l_ in sm])
-    assert np.nanmax(ysm) < 3.5, f"平滑的 dV/dI 不能跨過跳躍變成假的尖峰（{np.nanmax(ysm)} kΩ）"
-    return "雜訊大 → 畫平滑 75 點的微分、整條看得到；可以改成兩條都畫 / 不平滑；電壓跳躍斷開、點線連"
+    assert np.nanmax(ysm) < 3.5, f"平滑的 dV/dI 不能跨過跳躍變成假的寬峰（{np.nanmax(ysm)} kΩ）"
+    return "預設：原始的微分整條（不平滑、不切）、曲線放下面；平滑自己選；電壓跳躍 I–V 斷開"
 
 
 def check_spikes():
@@ -1045,7 +1053,7 @@ def check_spikes():
         assert np.nanmax(np.abs(d_)) < 1e4, f"拿掉跳點後 dV/dI 不該有尖峰（{np.nanmax(np.abs(d_))}）"
         assert erasable_of(f2), "dV/dI 對 I 也要能擦"
         f3 = Figure()
-        D1.derivative_vs_v(f3, [Item(ds, "30 mK", "C0")], dict(defaults_for(reg[D1.NAME_V]), dips=False, mar_show=False))
+        D1.derivative_vs_v(f3, [Item(ds, "30 mK", "C0")], dict(defaults_for(reg[D1.NAME_V]), aux_dips=False, aux_mar=False))
         assert erasable_of(f3), "dV/dI 對 V 也要能擦"
         f4 = Figure()
         CD.curve_and_derivative_ov(f4, [Item(ds, "30 mK", "C0")], defaults_for(reg[CD.NAME_OV]))
@@ -1126,7 +1134,7 @@ def check_lockin3():
                                                      measured=["meas_voltage_K2"], units={"meas_voltage_K2": "V"},
                                                      mode="current_bias"))
     it = Item(ds, "30 mK", "C0")
-    p3 = defaults_for(a3)
+    p3 = dict(defaults_for(a3), aux_k2=True)                         # v2.73.0：虛線是輔助（預設關），這裡打開測
     f3 = Figure()
     res = L3.lockin3(f3, [it], p3)
     assert len(f3.axes) == 3 and "I_ac = 5e-10 A（名稱裡的 lockin_…）" in res.text, res.text[:300]
@@ -1144,8 +1152,11 @@ def check_lockin3():
     ds_ph = Dataset(run_id=81, info=info, data=dict(ds.data, meas_voltage_Lockin1_P=ph2), units=units,
                     dependents=names, setpoints=["appl_current"])
     fp = Figure()
-    rp = L3.lockin3(fp, [Item(ds_ph, "30 mK", "C0")], dict(p3, phase_tol=20.0))
-    assert "灰色那幾段" in rp.text and len(fp.axes[1].patches) >= 2, (rp.text[-300:], len(fp.axes[1].patches))
+    rp = L3.lockin3(fp, [Item(ds_ph, "30 mK", "C0")], dict(p3, phase_tol=20.0, aux_phase=True))
+    assert "那幾段的 dV/dI 不可信" in rp.text and len(fp.axes[1].patches) >= 2, (rp.text[-300:], len(fp.axes[1].patches))
+    fp0 = Figure()
+    L3.lockin3(fp0, [Item(ds_ph, "30 mK", "C0")], dict(p3, phase_tol=20.0, aux_phase=False))
+    assert len(fp0.axes[1].patches) == 0, "灰色是輔助：沒開就不蓋"
     assert L3.bad_phase([179.0, -179.0, 178.0], 20).sum() == 0                     # 跨過 ±180° 不算亂跳
     # 檔名寫錯：I_ac 在這個功能裡改（全部 / 這一筆），原始資料不動；文字寫怎麼算的
     rc = L3.lockin3(Figure(), [Item(ds_bad, "30 mK", "C0")], dict(p3, iac_all="5e-10"))
@@ -1212,10 +1223,11 @@ def check_lockin3():
     ds_m = Dataset(run_id=81, info=info, data={"appl_current": Im, "meas_voltage_K2": Vm, "meas_voltage_Lockin1": Rm * amp,
                                                "meas_voltage_Lockin1_P": np.full(len(Im), -5.0)},
                    units=units, dependents=names, setpoints=["appl_current"])
-    rm = L3.lockin3(Figure(), [Item(ds_m, "30 mK", "C0")], dict(p3, lk_x=L3.XAXES[1], compare=False))
+    rm = L3.lockin3(Figure(), [Item(ds_m, "30 mK", "C0")], dict(p3, lk_x=L3.XAXES[1], aux_k2=False, aux_mar=True,
+                                                                  aux_dips=True))
     ns = sorted({round(r_[4]) for r_ in rm.export["mar_dips"][1] if np.isfinite(r_[4])})
     assert {1, 2, 3} <= set(ns) and abs(float(dict(rm.cards)["Δ(0)"].split()[0]) - 0.2) < 0.01, (ns, rm.cards)
-    rI = L3.lockin3(Figure(), [Item(ds_m, "30 mK", "C0")], dict(p3, compare=False))
+    rI = L3.lockin3(Figure(), [Item(ds_m, "30 mK", "C0")], dict(p3, aux_k2=False))
     assert "mar_dips" not in rI.export                                              # 橫軸是 I 時不標 MAR
     fv = Figure()
     L3.lockin3(fv, [it], dict(p3, lk_x=L3.XAXES[1], panels=L3.PANELS[3]))
@@ -1230,7 +1242,7 @@ def check_lockin3():
         RG.PREFERRED_MEASURED[:] = ["meas_voltage_Lockin1"]
         itl = Item(ds, "30 mK", "C0", steps=[PL.new_step("lockin")])
         assert D1.pre_order(itl.curve().y) == 1
-        rv = D1.derivative_vs_v(Figure(), [itl], dict(defaults_for(reg[D1.NAME_V]), dips=False, mar_show=False))
+        rv = D1.derivative_vs_v(Figure(), [itl], dict(defaults_for(reg[D1.NAME_V]), aux_dips=False, aux_mar=False))
         assert "直流電壓通道" in rv.text, rv.text[:200]
     finally:
         RG.PREFERRED_MEASURED[:] = old
@@ -6607,6 +6619,22 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _SPK.count(_rid) == 0 and not app._eraser_on, "再按一次橡皮擦要套用（放回）"
             app.toggle_eraser(True)
             app.toggle_eraser(False)
+            # v2.73.0（使用者 17:15）：「＋ 輔助」：MAR 標記、找谷預設關（只看原始的圖），一顆一顆開
+            app.tree.selection_set([str(runs["iv"][0])])
+            app.features.select("微分 dV/dI 對 V")
+            _plot_done()
+            _aux = {q_.key: on_ for q_, on_ in app.aux_params()}
+            assert _aux.get("aux_mar") is False and _aux.get("aux_dips") is False, _aux
+            assert app._aux_n >= 2 and app.aux_bar.winfo_children(), "圖上方要有「輔助：」那一列"
+            assert "Δ(0)" not in dict(app.result.cards or []), "MAR 沒開就不要自動找 Δ"
+            assert app.toggle_aux("aux_mar") is True
+            _plot_done()
+            assert {q_.key: on_ for q_, on_ in app.aux_params()}["aux_mar"] is True
+            app.undo()
+            _plot_done()
+            assert {q_.key: on_ for q_, on_ in app.aux_params()}["aux_mar"] is False, "輔助可以 Ctrl+Z"
+            app.features.select("曲線（IV / VI）")
+            _plot_done()
             # 右鍵「選同一組的所有溫度」（名稱除了 T_ 以外一樣）、只選某個溫度範圍
             _grp = app.same_group_runs(runs["iv"][0])
             assert {r_.run_id for r_ in _grp} >= set(runs["iv"]), ([r_.run_id for r_ in _grp], runs["iv"])
@@ -7116,7 +7144,7 @@ def main(gui=True, log=print, only=None):
         rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
         rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
         rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 橡皮擦）、同一組的所有溫度", check_spikes)
-        rep.check("疊圖：微分雜訊很大時畫平滑的（整條看得到）", check_twin_smooth)
+        rep.check("疊圖：原始的微分整條看得到、曲線放下面；平滑自己選；電壓跳躍", check_twin_smooth)
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
         rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)

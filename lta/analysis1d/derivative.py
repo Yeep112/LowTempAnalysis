@@ -7,7 +7,7 @@ from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDE
                       axis_scale, make_axes, finish, contrast_color, TWIN_PARAMS, TWIN_MULTI, twin_axes, align_zero, robust_ylim, style_twin, compute_derivative, derivative_label, deriv_unit, sweep_legs,
                       _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort, erasable_on_line,
                       want_smooth, smooth_window, smooth_ylim, plot_smooth_over,
-                      break_jumps, JUMP_NOTE)
+                      break_jumps, JUMP_NOTE, place_twin)
 from ..core.measurement import si_scale as _si
 
 from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
@@ -98,7 +98,7 @@ def dc_of(it, c):
         return None
 
 
-def derivative_legs(curves, p, with_other=False, dcs=None):
+def derivative_legs(curves, p, with_other=False, dcs=None, split_jumps=False):
     """每條曲線的 (去程 x, 去程 d, 回程 x, 回程 d)：每一段分開微分（不把去程、回程平均在一起）。
     with_other=True：再多兩個 (去程的量到的量, 回程的量到的量)（橫軸換成 V 用）。"""
     inverse = _inverse(p)
@@ -123,7 +123,7 @@ def derivative_legs(curves, p, with_other=False, dcs=None):
             if b0 - a0 < 3 or (f and mode == SWEEP_MODES[2]) or (not f and mode == SWEEP_MODES[1]):
                 continue
             cuts = [a0, b0]
-            if with_other:                               # v2.72.0：橫軸是 V 時，V 跳過去的地方分開微分（平滑不會跨過跳躍變成假的尖峰）
+            if with_other and split_jumps:               # 平滑的微分：V 跳過去的地方分開算（平滑不會跨過跳躍變成假的寬峰）
                 ref = dc[a0:b0] if dc is not None else (None if k else y[a0:b0])
                 if ref is not None:
                     from ._common import jump_gaps
@@ -183,7 +183,7 @@ NORM_PARAMS = [
     P("rn_frac", "R_N 用掃描範圍的外面多少（0.5–0.95）", 0.7, section=NORM_SECTION,
       active=lambda p: bool(p.get("norm_rn")) or bool(p.get("vs_T")), needs="勾「÷ R_N」或「隨溫度」",
       tip="0.7 = |掃描量| 超過最大值 70 % 的那兩段取中位數當 R_N"),
-    P("vs_T", "右邊加「隨溫度」小圖（Ic、R_N、MAR）", False, section=NORM_SECTION,
+    P("vs_T", "右邊加「隨溫度」小圖（Ic、R_N、MAR）", False, section=NORM_SECTION, aux=True,
       tip="選了好幾個溫度時，右邊三張小圖：Ic(T)、R_N(T)、MAR 谷的位置 V_n(T) 和 BCS 擬合（Δ(0)、T_c）；"
           "排列要選「疊圖」，dV/dI 對 V 的上下對照 / 疊圖不畫"),
 ]
@@ -279,7 +279,7 @@ def _vs_T_panels(axs, items, curves, ders, p, mar, lines, export, rn_used=None):
                                        for t, ic, rn, *_r in rows]
     export["vs_T"] = (["T_K", "Ic_A", "R_N", "run_id"], [[t, ic, rn, rid] for t, ic, rn, rid, _c in rows])
     if mar is None or not mar.get("rows"):
-        a3.text(0.5, 0.5, "MAR：dV/dI 對 V\n才有", transform=a3.transAxes, ha="center", va="center", fontsize=8, color="0.5")
+        a3.text(0.5, 0.5, "MAR：dV/dI 對 V\n開「＋ 標 MAR」才有", transform=a3.transAxes, ha="center", va="center", fontsize=8, color="0.5")
         a3.set_xticks([])
         a3.set_yticks([])
         return
@@ -345,7 +345,7 @@ IV_WITH = ["不畫", "上下對照", "疊圖"]
 NAME_V_UD = "dV/dI 對 V + I–V 上下對照"       # v2.70.0：和 I–V 一起看（同一張卡片的選項）
 NAME_V_OV = "dV/dI 對 V + I–V 疊圖"
 MAR_PARAMS = [
-    P("mar_show", "標 MAR 位置 ±2Δ(T)/ne（虛線連起每個溫度）", True, section=MAR,
+    P("aux_mar", "標 MAR 位置 ±2Δ(T)/ne（虛線連起每個溫度）", False, section=MAR, aux=True,
       tip="每一筆照自己的溫度算 Δ(T)，在 V = ±2Δ(T)/ne（n = 1, 2, 3…）標記號，同一個 n 用虛線把不同溫度連起來（像論文裡的圖）"),
     P("delta", "Δ(0) (meV；空白 = 自動)", "", section=MAR,
       tip="超導能隙。空白 = 自動：最低溫那一筆最外面的明顯的谷當 2Δ/e（n = 1）；不準就自己填"),
@@ -354,9 +354,9 @@ MAR_PARAMS = [
     P("n_max", "標到第幾階 n", 4, section=MAR, tip="標 n = 1 … 這個數的 ±2Δ/ne（n = 1 是 2Δ/e，n 越大越靠近 0）"),
     P("xnorm", "橫軸", XNORMS[0], XNORMS, section=MAR,
       tip="eV/Δ(T)：每一筆除以自己溫度的 Δ，MAR 的谷在每個溫度都對齊在 ±2、±1、±2/3…（看是不是 MAR）"),
-    P("dips", "找 dV/dI 的谷（列出位置和 n ≈ 2Δ/eV）", True, section=MAR,
+    P("aux_dips", "找 dV/dI 的谷 ▼（列出位置和 n ≈ 2Δ/eV）", False, section=MAR, aux=True,
       tip="每一筆自動找 dV/dI 的谷（▼），文字結果列出位置和 n ≈ 2Δ(T)/eV：n 接近整數就是 MAR；表格可以匯出（mar_dips）"),
-    P("dip_prom", "谷要多明顯（× 雜訊）", 4.0, section=MAR, active=lambda p: bool(p.get("dips")),
+    P("dip_prom", "谷要多明顯（× 雜訊）", 4.0, section=MAR, active=lambda p: bool(p.get("aux_dips")),
       needs="勾「找 dV/dI 的谷」", tip="越大只留越明顯的谷；雜訊多的資料調大"),
 ]
 
@@ -468,12 +468,12 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     overlay = p["layout"] == LAYOUTS[0]
     iv_mode = (iv_mode or IV_WITH[0]) if by_v else IV_WITH[0]
     side = bool(p.get("vs_T")) and overlay and iv_mode == IV_WITH[0] and sum(it.T is not None for it in items) >= 2
-    smooth = iv_mode == IV_WITH[2] and want_smooth(p, ders)   # v2.72.0：疊圖時雜訊大 → 畫平滑的微分（Y 範圍照它）
+    smooth = iv_mode == IV_WITH[2] and want_smooth(p, ders)   # v2.73.0：使用者選了才平滑
     sm_legs, w_sm = None, 0
     if smooth:
         w_sm = smooth_window(np.median([len(c.x.values) for c in curves]) / max(1, len(sweep_legs(curves[0].x.values))))
         sl = derivative_legs(curves, dict(p, method=METHODS[1], window=w_sm, order=min(int(p.get("order", 3)), 3)),
-                             with_other=by_v, dcs=dcs)
+                             with_other=by_v, dcs=dcs, split_jumps=True)
         if by_v:
             sl = [(fo, fd, bo, bd) for _fx, fd, _bx, bd, fo, bo in sl]
         sm_legs = []
@@ -518,11 +518,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
                     lines.append(f"run {it.run_id:>4}  {it.label:<14} T ≥ T_c（Δ = 0）：橫軸除以 Δ 畫不出來，略過")
                     continue
                 sxi = dT
-        pfx, pfd, pbx, pbd = fx, fd, bx, bd
-        if by_v:                                         # v2.72.0：V 跳過去的地方斷開（不畫成一條平的 / 假的尖峰）
-            pfx, pfd, nj1 = break_jumps(fx, fd)
-            pbx, pbd, nj2 = break_jumps(bx, bd)
-            n_jump += nj1 + nj2
+        pfx, pfd, pbx, pbd = fx, fd, bx, bd               # v2.73.0：原始的微分照畫（跳躍那一點的大 dV/dI 也留著，使用者 17:12）
         raw_ln = plot_sweep(ax, pfx / sxi, transform(pfd, sd) + off, pbx / sxi, transform(pbd, sd) + off, it.color, it.label,
                             lw=1.2)
         if smooth:
@@ -587,10 +583,9 @@ def _plot(fig, items, p, by_v, iv_mode=None):
                     ln.set_alpha(0.75)
                     ln.set_linewidth(0.9)
             st_ = smooth_ylim(axl, p)                     # 平滑的那條完整看得到
-            if st_ is None and p.get("tw_robust", True):
+            if st_ is None and p.get("tw_clip", False):
                 robust_ylim(axl)
-            if p.get("tw_zero", True):
-                align_zero(axl, axr)
+            place_twin(axl, axr, p)                        # v2.73.0：預設 I–V 放下面、微分放上面
             ll, lr = [l_ for l_ in axl.get_lines() if l_.get_gid() != "nohover"], axr.get_lines()
             if ll and lr and (multi_ax or len(items) == 1):
                 style_twin(axl, axr, ll[0].get_color(), lr[0].get_color())
@@ -638,9 +633,8 @@ def _plot(fig, items, p, by_v, iv_mode=None):
         lines += ["", f"電壓跳過去的地方（{n_jump} 處）：線斷開；" + JUMP_NOTE]
         hint = JUMP_NOTE
     if smooth:
-        lines += ["", f"微分雜訊很大：疊圖畫的是 Savitzky-Golay 平滑 {w_sm} 點的微分（粗線；原本的相鄰點差分大部分超出範圍就不畫）。"
-                      "參數「微分雜訊很大時」可以改"]
-        hint = f"微分雜訊很大：畫的是平滑 {w_sm} 點的微分（參數「微分雜訊很大時」可以改）" + ("；" + hint if hint else "")
+        lines += ["", f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（會把很窄的峰壓低、變寬；參數「微分要不要平滑」可以改）"]
+        hint = f"粗線 = 平滑 {w_sm} 點的微分" + ("；" + hint if hint else "")
     return Result(text="\n".join(lines), cards=cards, export=export, hint=hint)
 
 
@@ -660,16 +654,11 @@ def _plot_iv(ax, items, curves, scales, twin, dcs=None, single=None):
         dc = dcs[ci] if dcs else None
         v = dc if dc is not None else (other_axis(x, y, x, k) if k else y)
         col = contrast_color(it.color) if (twin and single) else it.color
-        vv, xx, nj = break_jumps(v, x)                   # v2.72.0：V 跳過去的地方斷開，用點線連（不是平的一段）
+        vv, xx, nj = break_jumps(v, x)                   # V 跳過去的地方斷開（中間沒有量到的點，不畫成平的一段）
         ln, = ax.plot(vv / sxi, xx / sI, ls="-", lw=1.8 if twin else 1.2, color=col, zorder=5,
                       label=f"{it.label}（I，右軸）" if twin else it.label)
         ln.lta_owner_label = it.label
-        if nj:
-            from ._common import jump_gaps
-            for g in jump_gaps(v):
-                ax.plot([v[g] / sxi, v[g + 1] / sxi], [x[g] / sI, x[g + 1] / sI], ls=(0, (1, 2)), lw=1.0, color=col,
-                        alpha=0.8, gid="nohover", zorder=5)
-            n_jumps += nj
+        n_jumps += nj                                    # v2.73.0：不畫點線（點線也是水平的一段，看起來像平坦；使用者 17:12）
     ax.set_ylabel(lI + ("（粗線）" if twin else ""))
     if twin:
         ax.axhline(0, color="0.75", lw=0.6, gid="nohover", zorder=0)
@@ -687,8 +676,10 @@ def _f(v, default=None):
 
 def _mar_setup(items, ders, p):
     """MAR 的設定：Δ(0)（V；空白 = 自動，最低溫那筆最外面的谷 = 2Δ/e）、每一筆的 Δ(T)、要不要標、橫軸要不要除以 Δ。"""
-    if not any(k in p for k in ("mar_show", "delta", "xnorm", "dips")):
+    if not any(k in p for k in ("aux_mar", "delta", "xnorm", "aux_dips")):
         return None
+    if not (p.get("aux_mar") or p.get("aux_dips") or (p.get("xnorm") not in (None, "", XNORMS[0]))):
+        return None                                      # v2.73.0：MAR 的輔助都沒開 → 不找 Δ、不標（只看原始的 dV/dI 對 V）
     prom = _f(p.get("dip_prom"), 4.0) or 4.0
     tc = _f(p.get("tc"), 0.0) or 0.0
     d0_meV = _f(p.get("delta"))
@@ -712,8 +703,8 @@ def _mar_setup(items, ders, p):
     if p.get("xnorm") == XNORMS[1] and d0 <= 0:
         head.append("橫軸要除以 Δ(T)：先有 Δ(0)（自動找不到時自己填）")
     head.append("")
-    return dict(d0=d0, auto=auto, tc=tc, delta=delta, norm=norm, show=bool(p.get("mar_show", True)) and d0 > 0,
-                n_max=max(1, min(int(_f(p.get("n_max"), 4) or 4), 12)), dips=bool(p.get("dips", True)), prom=prom,
+    return dict(d0=d0, auto=auto, tc=tc, delta=delta, norm=norm, show=bool(p.get("aux_mar", False)) and d0 > 0,
+                n_max=max(1, min(int(_f(p.get("n_max"), 4) or 4), 12)), dips=bool(p.get("aux_dips", False)), prom=prom,
                 head=head, rows=[])
 
 

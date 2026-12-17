@@ -13,6 +13,29 @@
 （目前沒有）
 
 
+## v2.73.0 追加（2026-12-17 17:12–）— ＋ 輔助（預設只看原始的圖）、疊圖：原始的微分整條＋曲線放下面、跳躍不畫平的
+
+使用者 17:12「原始的 IV 圖斜率變化處應該是相對垂直的，不要因為要貼合微分圖就做出平坦點（附範例圖）；疊圖仍要看到整張微分圖，你現在的做法壓縮或縮減到原始資料了」、
+17:15「找 delta 或其他輔助分析功能可以都改成有功能按鈕讓我手動外加嗎，有時候我單純只想看原始圖（IV、一次微分、二次微分）」、
+17:18（附 v2.70 的疊圖）「這張圖就不錯顯示出所有原始數據，只需要把 IV 往下移」。v2.73.0 還沒收 → 包進同一版。
+
+- `lta/core/registry.py`：`P.aux`（輔助：預設關，圖上方「＋ 輔助」一顆一顆開）。
+- 輔助參數（新 key，舊的存檔值不帶過來 = 預設關）：`derivative.py` `aux_mar`（原 mar_show）、`aux_dips`（原 dips）、`vs_T`（aux=True）；
+  `_mar_setup`：`aux_mar` / `aux_dips` 都沒開、橫軸也不是 eV/Δ → 回傳 None（不自動找 Δ、沒有 Δ(0) 卡片）；
+  `lockin3.py` `aux_k2`（原 compare；比例一定算、虛線開了才畫）、`aux_phase`（灰色；點數文字一定寫，`phase_tol` 只是門檻）、`aux_formula`（原 show_formula）；
+  `curve.py` `hyst`（aux=True）。
+- `lta/gui/app.py`：`aux_bar`（`_head_extra` 裡、一鍵列下面；收成一行時也顯示）、`aux_params()`、`toggle_aux(key)`（`set_params`，Ctrl+Z）、`_show_aux()`（每次畫完）；
+  helptext.ACTIONS「＋ 輔助」（cards 區）、guide action `aux`、MAR 功能說明改成先按「＋ 標 MAR 位置」。
+- `_common.py`：`TW_SMOOTH` 改成「不平滑（預設）/ 原始的 + 平滑的 / 只畫平滑的」、key `tw_smooth_mode`（`want_smooth` 只看使用者選的，不再自動）；
+  `tw_robust` → `tw_clip`（預設關：Y 範圍包含全部的點）；`tw_zero` → `tw_place`（`TW_PLACE`：預設「曲線放下面、微分放上面」`place_twin`：
+  微分佔上面 52 %、曲線佔下面 38 %，中間空 3 %，兩邊都照全部的資料；「0 對齊」「各自滿版」）；`align_zero` 有一邊的資料全部同號就不對齊（不擠成一半）；
+  `jump_gaps` 改成和附近 15 點的點距中位數比（8 倍、且 ≥ 0.5 % 範圍、≥ 2 × 全部的中位數）：雜訊 3 μV 時 30 μV 的跳躍也抓得到，斜率改變不會被當成跳躍。
+- `derivative.py`：原始的微分不再在跳躍處斷開（跳躍那一點的大 dV/dI 是原始資料）；`derivative_legs(split_jumps=)` 只有平滑的才照跳躍切段；
+  `_plot_iv` 斷開、不畫點線；`JUMP_NOTE` 說明「原本的 V 對 I 圖在那裡是垂直的一段」。`lockin3` 橫軸 V 時也不斷開（原始的照畫）。
+- selftest：`check_twin_smooth` 重寫（預設不平滑、不切、整條在範圍內、微分在上半曲線在下半；兩種平滑；0 對齊）；MAR / lock-in / BCS 的檢查打開對應的 aux；
+  GUI 段：dV/dI 對 V 的輔助預設關、沒有 Δ(0) 卡片、toggle_aux、Ctrl+Z。
+- 還沒做：Magic Tool、2D 色圖的輔助（建議 B₀ 線、描邊…）還沒改成「＋ 輔助」。
+
 ## v2.73.0（2026-12-17 16:59–）— ⌫ 橡皮擦：先選、按 Enter 或再按一次橡皮擦才套用
 
 使用者 16:59 錄影（lock-in 三張、橡皮擦框選左邊 I = −0.7 μA 那一排，一放開就拿掉了）：「選取後按 enter 套用?」。
