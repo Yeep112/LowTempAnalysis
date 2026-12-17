@@ -966,6 +966,27 @@ def check_twin_smooth():
         clo, chi = axr.get_ylim()
         yhi = (yc.max() - clo) / (chi - clo)
         assert ylo > yhi - 1e-9 and ylo > 0.35 and yhi < 0.5, (name, ylo, yhi)
+    # v2.74.0：中間的分界可以拖（tw_split）；二次微分也有自己的疊圖卡片；輔助都是預設關、所有功能共用（記住常開的）
+    f = Figure()
+    CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_split=0.3))
+    hd = [l_ for l_ in f.axes[1].get_lines() if getattr(l_, "lta_split", False)]
+    assert hd and abs(float(hd[0].get_ydata()[0]) - CM.split_y(0.3)) < 1e-9, "分界線要畫在 tw_split 的位置"
+    raw = [l_ for l_ in f.axes[0].get_lines() if l_.get_gid() != "nohover"]
+    ys = np.concatenate([np.asarray(l_.get_ydata(), float) for l_ in raw])
+    lo, hi = f.axes[0].get_ylim()
+    assert abs((np.nanmax(ys) - np.nanmin(ys)) / (hi - lo) - 0.3) < 0.01, "微分佔 30 % 高度"
+    a2 = reg[CD.NAME_OV2]
+    assert dict((q.key, q.default) for q in a2.params)["d_order"] == D1.D_ORDERS[1] and a2.store_key != reg[CD.NAME_OV].store_key
+    from .core import flow as FL
+    assert FL.merge_of(CD.NAME_OV2) == ("IV 曲線", "二次微分 疊圖")
+    f = Figure()
+    r2 = a2.func(f, [It(c)], defaults_for(a2))
+    assert "d^{2}V/dI^{2}" in f.axes[0].get_ylabel(), f.axes[0].get_ylabel()
+    for lst in load_analyses().values():
+        for a_ in lst:
+            for q in a_.params:
+                if getattr(q, "aux", False):
+                    assert q.default is False and q.shared, (a_.name, q.key)
     f = Figure()
     CD.curve_and_derivative_ov(f, [It(c)], dict(defaults_for(reg[CD.NAME_OV]), tw_smooth_mode=CM.TW_SMOOTH[1]))
     sm = [l_ for l_ in f.axes[0].get_lines() if getattr(l_, "lta_smooth", False)]
@@ -1588,11 +1609,11 @@ def check_b0_fallback():
     assert "只掃一邊，沒有平移" in l36 and "平移 " in l216 and "沒有平移" not in l216, (l36, l216)
     # v2.57.0：只掃一邊時色圖上用點虛線標出建議的 B₀（按「對準 B₀」之前就看得到）；關掉「在 B₀ 畫虛線」就不畫
     fig = Figure()
-    CM.value_map(fig, [it1], dict(defaults_for(a), shift=True))
+    CM.value_map(fig, [it1], dict(defaults_for(a), shift=True, aux_b0line=True))   # v2.74.0：輔助，預設關
     marks = [t for ax in fig.axes for t in ax.texts if "建議 B" in t.get_text()]
     assert len(marks) == 1 and abs(marks[0].get_position()[0] - v1.b0_suggest) < 1e-9, marks
     fig = Figure()
-    CM.value_map(fig, [it1], dict(defaults_for(a), shift=True, origin_line=False))
+    CM.value_map(fig, [it1], dict(defaults_for(a), shift=True, aux_b0line=False))
     assert not [t for ax in fig.axes for t in ax.texts if "建議 B" in t.get_text()]
     fig = Figure()                                             # 跨過 0 的（有平移）：照舊在 0 畫虛線，不畫「建議」
     CM.value_map(fig, [It(V2)], dict(defaults_for(a), shift=True))
@@ -1672,7 +1693,7 @@ def check_b0_fallback():
     assert C.b0_status(v1) == {C.B0_SECTION: "只掃一邊，沒有平移"}
     # 「建議 B₀」小字、虛線帶著位置（介面點一下就對準）
     fig = Figure()
-    CM.value_map(fig, [it1], dict(defaults_for(a), shift=True))
+    CM.value_map(fig, [it1], dict(defaults_for(a), shift=True, aux_b0line=True))
     assert [getattr(t, "_b0_align", None) for ax in fig.axes for t in ax.texts if "建議 B" in t.get_text()] \
         == [v1.b0_suggest]
     # 批次的提醒門檻：設定檔寫了用設定檔，沒寫用介面在這個資料庫設的（per_run_settings.json 的 cross_pct），都沒有用 10
@@ -5428,7 +5449,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._build_params()
             root.update()
             order_ = app._param_order
-            b0_keys = [k for k in ("shift", "b0_thr", "x0", "cross_pct", "origin_line") if k in order_]
+            b0_keys = [k for k in ("shift", "b0_thr", "x0", "cross_pct", "aux_b0line") if k in order_]
             assert len(b0_keys) == 5, order_
             i0_ = order_.index(b0_keys[0])
             assert order_[i0_:i0_ + 5] == b0_keys or set(order_[i0_:i0_ + 6]) >= set(b0_keys), order_
@@ -6630,9 +6651,25 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app.toggle_aux("aux_mar") is True
             _plot_done()
             assert {q_.key: on_ for q_, on_ in app.aux_params()}["aux_mar"] is True
+            # v2.74.0：輔助記住常開的（換功能也帶上）
+            app.features.select("dV/dI 對 V + I–V 疊圖")
+            _plot_done()
+            assert {q_.key: on_ for q_, on_ in app.aux_params()}.get("aux_mar") is True, "換功能要帶上「標 MAR」"
+            assert app.gui_settings.get("aux_on", {}).get("aux_mar") is True
+            # 疊圖中間的分界：拖到 60 % 高度 → 微分佔 35 %
+            _sp = next(t for t in app._tools if type(t).__name__ == "SplitTool")
+            assert _sp.handles(), "疊圖要有可以拖的分界"
+            assert _sp.apply(0.6) == 0.35
+            _plot_done()
+            assert abs(float(app.current_param("tw_split")) - 0.35) < 1e-9
             app.undo()
             _plot_done()
-            assert {q_.key: on_ for q_, on_ in app.aux_params()}["aux_mar"] is False, "輔助可以 Ctrl+Z"
+            app.toggle_aux("aux_mar", False)
+            _plot_done()
+            app.features.select("微分 dV/dI 對 V")
+            _plot_done()
+            assert {q_.key: on_ for q_, on_ in app.aux_params()}["aux_mar"] is False, "關掉也要跟著（共用）"
+            assert app.gui_settings.get("aux_on", {}).get("aux_mar") is False
             app.features.select("曲線（IV / VI）")
             _plot_done()
             # 右鍵「選同一組的所有溫度」（名稱除了 T_ 以外一樣）、只選某個溫度範圍

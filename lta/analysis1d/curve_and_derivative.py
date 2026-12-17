@@ -7,6 +7,8 @@ from ._common import (PREFIXES, SWEEP_MODES, TWIN_MULTI, curves_of, axis_scale, 
                       erasable_on_line, want_smooth, smooth_window, smooth_ylim, plot_smooth_over, METHODS as _METHODS,
                       place_twin)
 from .derivative import DERIV_PARAMS, derivatives, derivative_legs, transform
+from ._common import D_ORDERS
+from dataclasses import replace
 from ._common import METHODS
 
 
@@ -29,6 +31,16 @@ def curve_and_derivative(fig, items, p):
 @analysis("1D", NAME_OV, group="看資料", icon="⇅", order=31, params=PARAMS + TWIN_PARAMS, store=NAME,
           help="微分（實線，左邊的 Y 軸）和原始曲線（虛線，右邊的 Y 軸）疊在同一張，轉變的位置直接對得到。和「上下對照」共用參數。")
 def curve_and_derivative_ov(fig, items, p):
+    return _cd(fig, items, p, twin=True)
+
+
+NAME_OV2 = "曲線 + 二次微分 疊圖"                  # v2.74.0：二次微分也有「微分在上、曲線在下」（自己的設定）
+PARAMS2 = [replace(q, default=D_ORDERS[1]) if q.key == "d_order" else q for q in PARAMS]
+
+
+@analysis("1D", NAME_OV2, group="看資料", icon="⇅", order=31.5, params=PARAMS2 + TWIN_PARAMS,
+          help="二次微分（d²V/dI²，左邊的 Y 軸）在上面、原始曲線（右邊的 Y 軸）在下面：台階、轉折變成尖峰，位置直接對得到。")
+def curve_and_derivative_ov2(fig, items, p):
     return _cd(fig, items, p, twin=True)
 
 

@@ -13,6 +13,21 @@
 （目前沒有）
 
 
+## v2.74.0（2026-12-17 17:37–）— 2D 的「＋ 輔助」、輔助記住常開的、疊圖分界可以拖、二次微分疊圖
+
+使用者 17:37 把上一輪「可以改進的」五項貼回來（第 2 項 Magic Tool 的「輔助」列由我決定：這一版先做 LowTempAnalysis，Magic Tool 另外一版）。
+
+- 2D 輔助（新 key，預設關，`aux=True, shared=True`）：`color_map.py` `aux_b0line`（原 origin_line：B₀ 虛線、只掃一邊時建議的 B₀）、
+  `cuts.py` `aux_detect`（原 detect：transition point / bulk）、`cnp_line.py` `aux_cross`（原 cross：十字線）；helptext.PARAM_HELP 的 key 一起改。
+- 輔助記住常開的：所有 aux 參數 `shared=True`（同一個 key 的功能一起變，`_sync_shared`）；`gui_settings["aux_on"]`（`_on_param_change` 寫；
+  `_aux_default(prm)`：建立參數變數 `_param_var`、換資料庫 `_apply_saved_params` 時沒有存過的值就用它）→ 換功能、換資料庫都帶上。
+- 疊圖分界：`_common.split_of / split_y / SPLIT_RANGE`、參數 `tw_split`（0.2–0.8，預設 0.52；曲線佔 0.90 − 微分）；`place_twin` 在右軸畫一條
+  `lta_split` 的虛線 + 「⇕ 拖曳」（`lta_split_label`）；`gui/interact.SplitTool`（滑到線上游標變上下箭頭、按住拖、放開 `set_params({"tw_split"})`；
+  橡皮擦開著時不搶）；`_attach_tools` 接上；`_export_figure` 存圖時把這兩個藏起來（和量測中的線一樣）。
+- `curve_and_derivative.py`：`NAME_OV2 = "曲線 + 二次微分 疊圖"`（自己的 store，`d_order` 預設二次）；`flow.MERGES`「IV 曲線」加「二次微分 疊圖」；helptext 說明卡。
+- selftest：`check_twin_smooth` 加分界位置 / 高度、二次微分卡片、所有 aux 預設關且共用；GUI 段加「換功能帶上標 MAR」「拖分界 → tw_split」「關掉也跟著」。
+- 還沒做：Magic Tool 的「輔助：」列。
+
 ## v2.73.0 追加（2026-12-17 17:12–）— ＋ 輔助（預設只看原始的圖）、疊圖：原始的微分整條＋曲線放下面、跳躍不畫平的
 
 使用者 17:12「原始的 IV 圖斜率變化處應該是相對垂直的，不要因為要貼合微分圖就做出平坦點（附範例圖）；疊圖仍要看到整張微分圖，你現在的做法壓縮或縮減到原始資料了」、

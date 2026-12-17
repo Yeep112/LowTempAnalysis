@@ -407,6 +407,9 @@ def _twin_params():
               "也可以疊在一起（左右兩個 Y 軸的 0 對齊），或各自佔滿整個高度"),
         P("tw_clip", "微分的 Y 範圍切掉零星的跳點", False,
           tip="預設不切：微分整條都看得到（最高的峰也在）。勾了 = Y 範圍照 0.5 %–99.5 % 的資料定，零星的跳點超出去（左上角寫幾點）"),
+        P("tw_split", "微分佔的高度（0.2–0.8；圖上拖曳中間的虛線也可以）", 0.52,
+          active=lambda p: p.get("tw_place", TW_PLACE[0]) == TW_PLACE[0], needs="「曲線和微分怎麼放」選「曲線放下面、微分放上面」",
+          tip="微分在上面佔多少高度，曲線佔剩下的；在圖上按住中間那條淡淡的虛線上下拖也可以改"),
         P("tw_smooth_mode", "微分要不要平滑", TW_SMOOTH[0], TW_SMOOTH,
           tip="預設不平滑：畫原始的微分，峰的高度、形狀都不變。雜訊很大想看趨勢時選「原始的 + 平滑的」（多一條 Savitzky-Golay "
               "平滑過的粗線，原始的還在）或「只畫平滑的」。注意：平滑會把很窄的峰壓低、變寬。只影響這張圖，參數的「微分方法」不變"),
@@ -476,10 +479,29 @@ def _data_range(ax):
     return (float(ys.min()), float(ys.max())) if len(ys) else (np.nan, np.nan)
 
 
-def place_twin(axl, axr, p, top=0.52, bottom=0.38, gap=0.03):
+SPLIT_RANGE = (0.2, 0.8)
+
+
+def split_of(p):
+    """微分佔的高度（0.2–0.8；參數 tw_split，可以在圖上拖曳分界改）。"""
+    try:
+        v = float(p.get("tw_split", 0.52))
+    except (TypeError, ValueError):
+        v = 0.52
+    return float(np.clip(v if np.isfinite(v) else 0.52, *SPLIT_RANGE))
+
+
+def split_y(top):
+    """分界線在座標軸裡的高度（0 = 下、1 = 上）：微分的下緣和曲線的上緣中間。"""
+    return 0.95 - top
+
+
+def place_twin(axl, axr, p, top=None, bottom=None, gap=0.03):
     """疊圖的左軸（微分）、右軸（曲線）怎麼放（參數 tw_place）。預設：微分佔上面 top、曲線佔下面 bottom，中間留一點空，
-    兩邊的資料全部看得到（不切、不壓扁）。回傳用了哪一種。"""
+    兩邊的資料全部看得到（不切、不壓扁）；分界畫一條淡淡的虛線，可以拖曳（v2.74.0，參數 tw_split）。回傳用了哪一種。"""
     mode = p.get("tw_place", TW_PLACE[0])
+    top = split_of(p) if top is None else top
+    bottom = (0.90 - top) if bottom is None else bottom
     if mode == TW_PLACE[1]:
         align_zero(axl, axr)
         return mode
@@ -496,6 +518,13 @@ def place_twin(axl, axr, p, top=0.52, bottom=0.38, gap=0.03):
     axl.set_ylim(b + gap * sd - sd, b + gap * sd)
     sc = (d - c) / bottom                             # 右軸總高度：資料佔下面 bottom
     axr.set_ylim(c - gap * sc, c - gap * sc + sc)
+    yy = split_y(top)                                 # 分界：拖曳改兩邊的高度（gui/interact.SplitTool）
+    ln, = axr.plot([0, 1], [yy, yy], transform=axr.transAxes, ls=(0, (4, 4)), lw=0.8, color="0.6", alpha=0.8,
+                   gid="nohover", zorder=40)
+    ln.lta_split = True
+    t = axr.text(0.995, yy, "⇕ 拖曳", transform=axr.transAxes, ha="right", va="bottom", fontsize=7, color="0.5",
+                 gid="nohover", zorder=40)
+    t.lta_split_label = True
     return mode
 
 

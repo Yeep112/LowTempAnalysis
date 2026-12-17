@@ -183,7 +183,7 @@ NORM_PARAMS = [
     P("rn_frac", "R_N 用掃描範圍的外面多少（0.5–0.95）", 0.7, section=NORM_SECTION,
       active=lambda p: bool(p.get("norm_rn")) or bool(p.get("vs_T")), needs="勾「÷ R_N」或「隨溫度」",
       tip="0.7 = |掃描量| 超過最大值 70 % 的那兩段取中位數當 R_N"),
-    P("vs_T", "右邊加「隨溫度」小圖（Ic、R_N、MAR）", False, section=NORM_SECTION, aux=True,
+    P("vs_T", "右邊加「隨溫度」小圖（Ic、R_N、MAR）", False, section=NORM_SECTION, aux=True, shared=True,
       tip="選了好幾個溫度時，右邊三張小圖：Ic(T)、R_N(T)、MAR 谷的位置 V_n(T) 和 BCS 擬合（Δ(0)、T_c）；"
           "排列要選「疊圖」，dV/dI 對 V 的上下對照 / 疊圖不畫"),
 ]
@@ -345,7 +345,7 @@ IV_WITH = ["不畫", "上下對照", "疊圖"]
 NAME_V_UD = "dV/dI 對 V + I–V 上下對照"       # v2.70.0：和 I–V 一起看（同一張卡片的選項）
 NAME_V_OV = "dV/dI 對 V + I–V 疊圖"
 MAR_PARAMS = [
-    P("aux_mar", "標 MAR 位置 ±2Δ(T)/ne（虛線連起每個溫度）", False, section=MAR, aux=True,
+    P("aux_mar", "標 MAR 位置 ±2Δ(T)/ne（虛線連起每個溫度）", False, section=MAR, aux=True, shared=True,
       tip="每一筆照自己的溫度算 Δ(T)，在 V = ±2Δ(T)/ne（n = 1, 2, 3…）標記號，同一個 n 用虛線把不同溫度連起來（像論文裡的圖）"),
     P("delta", "Δ(0) (meV；空白 = 自動)", "", section=MAR,
       tip="超導能隙。空白 = 自動：最低溫那一筆最外面的明顯的谷當 2Δ/e（n = 1）；不準就自己填"),
@@ -354,7 +354,7 @@ MAR_PARAMS = [
     P("n_max", "標到第幾階 n", 4, section=MAR, tip="標 n = 1 … 這個數的 ±2Δ/ne（n = 1 是 2Δ/e，n 越大越靠近 0）"),
     P("xnorm", "橫軸", XNORMS[0], XNORMS, section=MAR,
       tip="eV/Δ(T)：每一筆除以自己溫度的 Δ，MAR 的谷在每個溫度都對齊在 ±2、±1、±2/3…（看是不是 MAR）"),
-    P("aux_dips", "找 dV/dI 的谷 ▼（列出位置和 n ≈ 2Δ/eV）", False, section=MAR, aux=True,
+    P("aux_dips", "找 dV/dI 的谷 ▼（列出位置和 n ≈ 2Δ/eV）", False, section=MAR, aux=True, shared=True,
       tip="每一筆自動找 dV/dI 的谷（▼），文字結果列出位置和 n ≈ 2Δ(T)/eV：n 接近整數就是 MAR；表格可以匯出（mar_dips）"),
     P("dip_prom", "谷要多明顯（× 雜訊）", 4.0, section=MAR, active=lambda p: bool(p.get("aux_dips")),
       needs="勾「找 dV/dI 的谷」", tip="越大只留越明顯的谷；雜訊多的資料調大"),

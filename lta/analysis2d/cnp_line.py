@@ -364,7 +364,7 @@ def thickness_from_slope(a, cal_b, eps_t):
       tip="黑線 = 模型的斜率、點 = 脊線上每幾點直接擬合的斜率；斜率 = −C_b/C_t，變化代表有效電容在變"),
     P("nd", "右下畫 n–D 預覽（拖曳星號時跟著動）", True,
       tip="用斜率反推的 C_t 和星號當 D = 0 點換算的 n–D 色圖；n = 0 線一定對準脊線，拖曳星號只會上下平移 D"),
-    P("cross", "畫 V_b = 0、V_t = 0 的十字線", True, tip="黑色十字：看電荷中性線離原點（0, 0）多遠"),
+    P("aux_cross", "畫 V_b = 0、V_t = 0 的十字線", False, aux=True, shared=True, tip="黑色十字：看電荷中性線離原點（0, 0）多遠"),
     P("height", "右邊畫「脊線高度 vs V_b」（找 D = 0：雙層石墨烯這類的電阻最低處）", True,
       tip="沿著電荷中性線的電阻：位移場會打開能隙的材料（雙層石墨烯等），電阻最低的地方大約是 D = 0"),
     P("range", "色階範圍", RANGES[0], RANGES),
@@ -416,7 +416,7 @@ def cnp_line(fig, items, p):
     ax.set_ylabel(f"{lt} (V)")
     xr = (np.nanmin(X), np.nanmax(X))
     yr = (np.nanmin(Y), np.nanmax(Y))
-    if p.get("cross", True):
+    if p.get("aux_cross", False):
         ax.axvline(0, color="black", lw=1.6, gid="nohover")
         ax.axhline(0, color="black", lw=1.6, gid="nohover")
     span = dict(ax=ax, lo="lo", hi="hi", label="擬合用的 V_b 範圍")

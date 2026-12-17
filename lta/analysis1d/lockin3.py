@@ -149,19 +149,19 @@ def dc_at(ds, dc, I):
       tip="dV/dI = lock-in 讀數 ÷ I_ac。檔名寫錯時在這裡改（只改分析用的數字，原始資料和檔名都不動）；"
           "只改某一筆：逐筆設定表的「I_ac（這一筆）」"),
     P("iac_run", "I_ac（這一筆，A）", "", per_item=True, tip="只改這一筆的交流激發；空白 = 照上面的順序自動找"),
-    P("aux_formula", "圖上寫 dV/dI 怎麼算（÷ 多少 I_ac）", False, aux=True,
+    P("aux_formula", "圖上寫 dV/dI 怎麼算（÷ 多少 I_ac）", False, aux=True, shared=True,
       tip="dV/dI 那張的左上角寫「dV/dI = V_lock-in ÷ I_ac（… A）」（文字結果一定有寫）"),
     P("lk_spikes", "（v2.71 的）移除的跳點 run:第幾點", "",
       tip="v2.71.0 早期在這裡記的跳點（還是會拿掉）。現在改成圖上方的「⌫ 橡皮擦」：記在那一筆資料上，所有功能都一起拿掉；"
           "按結果下面的「搬到共用的跳點」就搬過去"),
     P("phase_lim", "相位只畫 ±（度，0 = 全部）", 0.0,
       tip="正常態很遠的地方相位會亂跳（±180°），只看中間時填例如 30"),
-    P("aux_k2", "和 K2 的數值微分疊在一起比（虛線）", False, aux=True,
+    P("aux_k2", "和 K2 的數值微分疊在一起比（虛線）", False, aux=True, shared=True,
       tip="dV/dI 那張多一條虛線：直流 V–I（K2）的數值微分。兩條應該重疊；整條差一個倍數 = I_ac 抓錯。"
           "不畫時比例一樣會算（結果卡「lock-in ÷ 數值微分」、文字結果）"),
     P("cmp_win", "數值微分平滑（點）", 11,
       tip="Savitzky–Golay 的點數，越大越平滑"),
-    P("aux_phase", "相位亂跳的地方標灰色", False, aux=True,
+    P("aux_phase", "相位亂跳的地方標灰色", False, aux=True, shared=True,
       tip="相位偏離中位數太多的那幾段，在 dV/dI 上蓋灰色：那裡 lock-in 沒鎖好，dV/dI 不可信（文字結果一定會寫有幾點）"),
     P("phase_tol", "相位偏離超過（度）算亂跳", 20.0, tip="相位偏離中位數超過幾度算亂跳（文字結果、灰色都照這個）"),
     *[replace(q, active=(lambda p: p.get("lk_x") == XAXES[1]), needs="「橫軸」選 V")

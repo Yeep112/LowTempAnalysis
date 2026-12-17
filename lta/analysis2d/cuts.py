@@ -181,7 +181,7 @@ def parse_positions(text):
 
 
 @analysis("2D", "指定位置切線 + 轉折點", group="切線", icon="▥", order=48, multi=False,
-          modes=("current_bias",), conditions=("field",), family="cuts", params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION, "curve_offsets": STACK_SECTION, "detect": "找轉折點",
+          modes=("current_bias",), conditions=("field",), family="cuts", params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION, "curve_offsets": STACK_SECTION, "aux_detect": "找轉折點",
                "baseline_max_uA": "找轉折點", "kink_threshold_mV": "找轉折點", "bulk_threshold_mV": "找轉折點"}, [
     P("fields", "切線位置（慢軸顯示單位，例如 mT）", "-1.5:2.1:0.15",
       tip="起:終:間隔，或用逗號列出：-1, 0, 1"),
@@ -194,7 +194,7 @@ def parse_positions(text):
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
     P("stack_auto", "疊圖平移是 0 時自動等距（剛好不重疊）", True),
     P("curve_offsets", "逐條平移（逗號分開；空白 = 等距；可以用通用設定的「✎ 逐條」編輯）", ""),
-    P("detect", "找 transition point / bulk", True),
+    P("aux_detect", "找 transition point / bulk（標在切線上）", False, aux=True, shared=True),
     P("baseline_max_uA", "基線範圍上限 (μA)", 300.0),
     P("kink_threshold_mV", "離開基線門檻 (mV)", 0.05),
     P("bulk_threshold_mV", "bulk 門檻 (mV)", 1.2),
@@ -212,7 +212,7 @@ def position_cuts(fig, items, p):
     if not sel:
         raise ValueError("沒有找到任何指定位置")
     colors = cmap_n("turbo", len(sel))
-    if p["detect"]:
+    if p.get("aux_detect", False):
         gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
         ax = fig.add_subplot(gs[0])
         ax2 = fig.add_subplot(gs[1])
@@ -240,7 +240,7 @@ def position_cuts(fig, items, p):
     lines.append(f"選到 {len(sel)} 個位置（資料間距 {spacing:.4g}）")
     lines += notes
     export = {}
-    if p["detect"]:
+    if p.get("aux_detect", False):
         cp = dict(_CUT_DEFAULTS)
         cp.update(baseline_max_uA=p["baseline_max_uA"], kink_threshold_mV=p["kink_threshold_mV"],
                   bulk_threshold_mV=p["bulk_threshold_mV"])

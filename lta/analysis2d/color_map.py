@@ -20,7 +20,7 @@ COMMON = [
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section="色階"),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section="色階"),
     P("cut", "顯示切線面板", True, section="右邊的切線"),
-    P("origin_line", "在 B₀ 畫虛線（平移後在 0；只掃一邊時畫建議的 B₀）", True, conditions=("field",), section=B0_SECTION,
+    P("aux_b0line", "在 B₀ 畫虛線（平移後在 0；只掃一邊時畫建議的 B₀）", False, conditions=("field",), section=B0_SECTION, aux=True, shared=True,
       active=lambda p: p.get("shift") or str(p.get("x0", "")).strip(), needs="有平移（勾 B₀ 或填 X 軸平移）"),
     P("cut_marks", "色圖上標出切線位置", True, active=lambda p: p.get("cut"), needs="勾「顯示切線面板」",
       section="右邊的切線"),
@@ -90,7 +90,7 @@ def value_map(fig, items, p):
                             color_limits(Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}{shift_tag(v)}" + ("（X、Y 對調）" if sw else ""),
                             origin_line=bool(v.origin) and not sw,
-                            cut_title=f"{v.m.z.sym}–{(v.m.slow if sw else v.m.fast).sym}", show_origin=p["origin_line"],
+                            cut_title=f"{v.m.z.sym}–{(v.m.slow if sw else v.m.fast).sym}", show_origin=p.get("aux_b0line", False),
                             cut_marks=p["cut_marks"], first_cut=p["first_cut"], stack=_stack(p),
                             suggest=None if sw else _suggest(v))
     _mark_last(fig, v.S, sw)
@@ -136,7 +136,7 @@ def _deriv_map(fig, items, p, axis, order):
                             color_limits(D, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}{shift_tag(v)}" + ("（X、Y 對調）" if sw else ""),
                             origin_line=bool(v.origin) and not sw, cut_title=dlabel.split(" (")[0],
-                            show_origin=p.get("origin_line", True), cut_marks=p["cut_marks"],
+                            show_origin=p.get("aux_b0line", False), cut_marks=p["cut_marks"],
                             first_cut=p["first_cut"], stack=_stack(p), suggest=None if sw else _suggest(v))
     _mark_last(fig, S_last, sw)
     _sym_ylim(fig, p, sw)

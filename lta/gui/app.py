@@ -7821,7 +7821,7 @@ class App:
         if var is None:
             saved = prm.restore(self.saved_params.get(store, {}).get(prm.key))
             if prm.kind == "bool":
-                var = tk.BooleanVar(value=prm.default if saved is None else bool(saved))
+                var = tk.BooleanVar(value=self._aux_default(prm) if saved is None else bool(saved))
             else:
                 var = tk.StringVar(value=str(prm.default) if saved is None else str(saved))
             var.trace_add("write", lambda *x, st=store, q=prm, v=var: self._on_param_change(st, q, v))
@@ -7870,6 +7870,14 @@ class App:
             saved[prm.key] = val
         if getattr(prm, "shared", False):            # 所有功能共用的參數（例如「跨過 0 太少就提醒」）：其他功能跟著改
             self._sync_shared(store, prm, val, default)
+        if getattr(prm, "aux", False) and not self._loading_params:   # v2.74.0：「＋ 輔助」記住常開的（換功能、換資料庫都帶上）
+            fav = self.gui_settings.setdefault("aux_on", {})
+            if fav.get(prm.key) != bool(val):
+                fav[prm.key] = bool(val)
+                try:
+                    ST.save_settings(self.gui_settings)
+                except Exception:
+                    pass
         self._refresh_changed()
         if prm.key == "range" and str(val).startswith("手動"):     # 切到手動：預填的上下限（整張圖）也存起來
             vs_ = self.param_vars.get(store, {})
@@ -7973,7 +7981,7 @@ class App:
                     prm = self._param_defs.get((store, key))
                     if prm is None:
                         continue
-                    v = saved.get(key, prm.default if prm.kind == "bool" else str(prm.default))
+                    v = saved.get(key, self._aux_default(prm) if prm.kind == "bool" else str(prm.default))
                     var.set(bool(v) if prm.kind == "bool" else str(v))
         finally:
             self._loading_params = False
@@ -11699,6 +11707,14 @@ class App:
         except tk.TclError:
             pass
 
+    def _aux_default(self, prm):
+        """輔助參數的預設：上次在任何功能、任何資料庫開 / 關過就照那次（記住常開的組合），沒有就用參數的預設（關）。"""
+        if getattr(prm, "aux", False):
+            v = (self.gui_settings.get("aux_on") or {}).get(prm.key)
+            if v is not None:
+                return bool(v)
+        return prm.default
+
     def aux_params(self, a=None):
         """這個功能的「輔助」選項（P.aux）：[(參數, 現在開著沒)]；目前設定下沒作用的不列。"""
         a = a or self.current.get(self.category)
@@ -11772,6 +11788,8 @@ class App:
                 self._tools.append(PickTool(self, res.pick))
             from .interact import EraserTool
             self._tools.append(EraserTool(self))        # v2.72.0：⌫ 橡皮擦（沒開時不做事）
+            from .interact import SplitTool
+            self._tools.append(SplitTool(self))         # v2.74.0：疊圖中間的分界可以拖
         except Exception:
             pass
 
@@ -13909,7 +13927,8 @@ class App:
         """依「存圖大小」存檔；回傳說明文字。畫面上的圖不受影響。dpi：指定解析度（存圖視窗的預覽用低解析度）。"""
         undo = self._full_data(fig)                  # 舊電腦模式抽點的線：存圖用全部的點
         live = [a_ for ax_ in fig.axes for a_ in list(ax_.lines) + list(ax_.texts)
-                if a_.get_gid() == "lta_live" and a_.get_visible()]
+                if (a_.get_gid() == "lta_live" or getattr(a_, "lta_split", False) or getattr(a_, "lta_split_label", False))
+                and a_.get_visible()]                # 量測中的線、疊圖可以拖的分界：只在畫面上
         for a_ in live:                              # 量測中「最新」那條線只在畫面上，不存進圖檔
             a_.set_visible(False)
         if fig is self.fig:

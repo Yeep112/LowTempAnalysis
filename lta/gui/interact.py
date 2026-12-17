@@ -476,3 +476,90 @@ class EraserTool:
         if n:
             self.app.status(f"取消選取（{n} 點，沒有改）", "info")
         return n
+
+
+class SplitTool:
+    """疊圖（微分在上、曲線在下）中間那條淡淡的虛線：按住上下拖 → 改兩邊佔的高度（參數 tw_split；v2.74.0，使用者 2026-12-17）。"""
+
+    TOL = 6
+
+    def __init__(self, app):
+        self.app = app
+        self.drag = None
+        c = app.canvas
+        self.cids = [c.mpl_connect("button_press_event", self.on_press),
+                     c.mpl_connect("motion_notify_event", self.on_motion),
+                     c.mpl_connect("button_release_event", self.on_release)]
+
+    def disconnect(self):
+        for cid in self.cids:
+            try:
+                self.app.canvas.mpl_disconnect(cid)
+            except Exception:
+                pass
+        self.cids = []
+
+    def handles(self):
+        out = []
+        for ax in getattr(self.app.fig, "axes", []) or []:
+            for ln in ax.get_lines():
+                if getattr(ln, "lta_split", False):
+                    out.append((ax, ln))
+        return out
+
+    def hit(self, x, y):
+        for ax, ln in self.handles():
+            try:
+                bb = ax.bbox
+                if not (bb.x0 <= x <= bb.x1):
+                    continue
+                yy = bb.y0 + float(ln.get_ydata()[0]) * bb.height
+                if abs(y - yy) <= self.TOL:
+                    return ax, ln
+            except Exception:
+                continue
+        return None
+
+    def on_press(self, event):
+        if getattr(self.app, "_eraser_on", False) or str(getattr(self.app.toolbar, "mode", "")) or event.button != 1:
+            return
+        h = self.hit(event.x, event.y)
+        if h is not None:
+            self.drag = h
+
+    def _frac(self, ax, y):
+        bb = ax.bbox
+        return float(np.clip((y - bb.y0) / max(bb.height, 1.0), 0.0, 1.0))
+
+    def on_motion(self, event):
+        if self.drag is None:
+            try:
+                w = self.app.canvas.get_tk_widget()
+                on = self.hit(event.x, event.y) is not None and not getattr(self.app, "_eraser_on", False)
+                if on != getattr(self, "_cursor_on", False):
+                    w.configure(cursor="sb_v_double_arrow" if on else "")
+                    self._cursor_on = on
+            except Exception:
+                pass
+            return
+        ax, ln = self.drag
+        f = self._frac(ax, event.y)
+        ln.set_ydata([f, f])
+        try:
+            self.app.canvas.draw_idle()
+        except Exception:
+            pass
+
+    def on_release(self, event):
+        if self.drag is None:
+            return
+        ax, _ln = self.drag
+        self.drag = None
+        return self.apply(self._frac(ax, event.y))
+
+    def apply(self, y_frac):
+        """分界拖到座標軸的 y_frac（0 = 下、1 = 上）→ 微分佔的高度 = 0.95 − y（0.2–0.8）。"""
+        from ..analysis1d._common import SPLIT_RANGE
+        top = round(float(np.clip(0.95 - y_frac, *SPLIT_RANGE)), 2)
+        self.app.set_params({"tw_split": top}, f"微分佔 {top:.0%} 高度、曲線佔 {0.9 - top:.0%}（Ctrl+Z 復原）")
+        return top
