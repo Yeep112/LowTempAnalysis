@@ -123,3 +123,50 @@ def snippet(state):
         else:
             lines.append(f"# d = api.data({s.get('db', '')!r}, run={(s.get('runs') or [0])[0]!r})")
     return "\n".join(lines) + "\n"
+
+
+def template_snippet(state):
+    """📊 分析範本 → 一段程式：一次跑完所有 run（例如每個溫度）、印總表、存 CSV、畫結果對溫度（論文重現用）。
+    state：tool_root、db、guids、runs、analysis、params、pipeline、channel、template（範本名稱）、column（要畫的結果）、
+    csv（存的檔名）、version、when。"""
+    s = dict(state or {})
+    L = [f"# LowTempAnalysis v{s.get('version', '?')} 產生（{s.get('when', '')}）：📊 分析範本「{s.get('template', '')}」",
+         f"# 功能：{s.get('analysis', '')}；{len(s.get('guids') or s.get('runs') or [])} 筆一筆一筆畫，結果收進總表",
+         "import sys",
+         f"sys.path.insert(0, {s.get('tool_root', '')!r})   # LowTempAnalysis 的程式資料夾",
+         "from lta import api",
+         "from lta.core import summary as S",
+         "",
+         "rows = api.run_template("]
+    L.append(f"    {s.get('db', '')!r},")
+    if s.get("guids"):
+        runs = s.get("runs") or []
+        tag = f"   # run {', '.join(str(r) for r in runs)}" if runs else ""
+        L.append(f"    guids={_lit(list(s['guids']), 10)},{tag}")
+    else:
+        L.append(f"    runs={_lit(list(s.get('runs') or []), 9)},")
+    L.append(f"    analysis={s.get('analysis', '')!r},")
+    if s.get("params"):
+        L.append(f"    params={_lit(_clean(s['params']), 11)},")
+    if s.get("pipeline"):
+        L.append(f"    pipeline={_lit(_clean(s['pipeline']), 13)},   # 🧪 資料處理")
+    if s.get("channel"):
+        L.append(f"    channel={s['channel']!r},")
+    L.append(")")
+    L.append("for r in rows:                                   # 總表：run、溫度、每個結果")
+    L.append("    print(r[\"run\"], r[\"T\"], r[\"cards\"], r[\"error\"])")
+    L.append(f"with open({s.get('csv', '總表.csv')!r}, \"w\", encoding=\"utf-8-sig\", newline=\"\") as f:   # Excel 打得開")
+    L.append("    f.write(S.csv_text(rows))")
+    col = s.get("column")
+    L.append("")
+    L.append("# 結果對溫度（數值換成 SI 單位：A、V、Ω、K…）")
+    L.append("import matplotlib.pyplot as plt")
+    L.append(f"col = {col!r}" if col else "col = S.columns(rows)[0] if S.columns(rows) else None")
+    L.append("pts = [(T, v) for _run, T, v, _unit in S.column_values(rows, col) if T is not None] if col else []")
+    L.append("if pts:")
+    L.append("    pts.sort()")
+    L.append("    plt.plot([p[0] for p in pts], [p[1] for p in pts], \"o-\")")
+    L.append("    plt.xlabel(\"T (K)\")")
+    L.append("    plt.ylabel(col)")
+    L.append("    plt.show()")
+    return "\n".join(L) + "\n"

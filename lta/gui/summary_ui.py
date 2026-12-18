@@ -233,7 +233,9 @@ class SummaryWindow:
         for text, fn, tip in (("⬇ CSV", self.save_csv, "總表存成 CSV（Excel 打得開；每個結果有文字和數值兩欄）"),
                               ("📄 報告（HTML）", self.save_report, "範本、總表、結果對溫度、每一筆的圖存成一個 .html"
                                                                    "（瀏覽器打開，不用網路；「列印」可以存成 PDF）"),
-                              ("⧉ 複製總表", self.copy_table, "總表複製到剪貼簿（貼到 Excel、筆記）")):
+                              ("⧉ 複製總表", self.copy_table, "總表複製到剪貼簿（貼到 Excel、筆記）"),
+                              ("📜 程式碼", self.show_code, "這個範本 ＋ 這幾筆 run → 一段 Python：一次跑完、印總表、存 CSV、"
+                                                          "畫結果對溫度（貼進 Jupyter，論文重現用）")):
             b = ttk.Button(bar, text=text, style="Small.TButton", command=fn)
             b.pack(side="left", padx=(0, 6))
             Tooltip(b, tip)
@@ -495,6 +497,39 @@ class SummaryWindow:
     def copy_table(self):
         if self.rows:
             self.app.copy_text(S.csv_text(self.rows, delimiter="\t"), f"已複製總表（{len(self.rows)} 筆）")
+
+    def code_text(self):
+        """📜 這個範本套到要算的那幾筆 → core.codegen.template_snippet。沒有範本 → ""。"""
+        import time as _t
+        from ..core.codegen import template_snippet
+        from ..batch.runner import TOOL_ROOT
+        from .. import __version__
+        t = self.tpl()
+        if not t or self.app.db is None:
+            return ""
+        ids = [r["run"] for r in self.rows] or self.targets()
+        guids = []
+        for rid in ids:
+            try:
+                guids.append(str(self.app.db.info(rid).guid or ""))
+            except Exception:
+                guids.append("")
+        return template_snippet(dict(
+            tool_root=TOOL_ROOT, db=self.app.db.path, runs=ids, guids=guids if all(guids) else None,
+            analysis=t["analysis"], params=t.get("params") or {}, pipeline=t.get("pipeline") or [],
+            channel=t.get("channel") or "", template=self.tpl_var.get(), column=self.col_var.get() or None,
+            csv=self._base_name() + ".csv", version=__version__, when=_t.strftime("%Y-%m-%d %H:%M")))
+
+    def show_code(self):
+        code = self.code_text()
+        if not code:
+            self.app.status("先選一個範本", "warn")
+            return ""
+        from . import codegen_ui
+        return codegen_ui.show_code(self.app, code, title="📜 分析範本的 Python 程式碼",
+                                    head_text="已經複製到剪貼簿：貼進 Jupyter 一次跑完這幾筆、印總表、存 CSV、畫結果對溫度（論文重現用）。",
+                                    file_name=self._base_name() + ".py",
+                                    copied="📜 已複製範本的 Python 程式碼")
 
     def close(self):
         for j in (self._job, self._auto_job):

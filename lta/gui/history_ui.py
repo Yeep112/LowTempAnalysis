@@ -1,10 +1,16 @@
 """🗂 歷史圖（v2.77.0，使用者 2026-12-18，學 LabOne 的 History list）：每次畫好的圖自動記一筆，
 可以改名、⭐ 留著（不會被擠掉）、勾選好幾筆疊在同一張圖上比較（例如三種平滑程度一起看）、↺ 回到那一步的設定。
 
-只記在記憶體（每個資料庫各自一串，最多 MAX 筆；⭐ 的不會被擠掉）；要留下來用「存圖」或「📝 筆記」。
-記的是畫好的線（每條最多 MAX_PTS 點）和設定，不另外存圖檔：記一筆只要幾毫秒，不拖慢畫圖。"""
+每個資料庫各自一串，最多 MAX 筆（⭐ 的不會被擠掉）。記的是畫好的線（每條最多 MAX_PTS 點）和設定，不另外存圖檔：
+記一筆只要幾毫秒，不拖慢畫圖。
+v2.78.0（使用者 2026-12-18 13:45）：存進樣品資料夾 01 Figure\gui\fig_history_<資料庫>.json.gz（關掉軟體還在；
+畫完 3 秒、背景寫，每條線存 SAVE_PTS 點）；「📝 存成筆記」把那一筆（圖＋參數＋結果）寫進分析筆記。"""
 from __future__ import annotations
 
+import gzip
+import json
+import os
+import threading
 import time
 import tkinter as tk
 from tkinter import ttk
@@ -16,6 +22,9 @@ from .widgets import Tooltip
 
 MAX = 40
 MAX_PTS = 4000
+SAVE_PTS = 1500           # 存進樣品資料夾時每條線最多幾點（40 筆 × 幾條線，檔案才不會太大）
+SAVE_DELAY_MS = 3000
+_SAVE_LOCK = threading.Lock()
 STYLES = ["-", "--", ":", "-."]
 
 
@@ -44,11 +53,112 @@ def capture(fig):
                 continue
             lab = str(ln.get_label() or "")
             lines.append({"x": x, "y": y, "label": "" if lab.startswith("_") else lab,
-                          "color": ln.get_color(), "lw": float(ln.get_linewidth() or 1.2)})
+                          "color": api.to_hex(ln.get_color()), "lw": float(ln.get_linewidth() or 1.2)})
         out.append({"lines": lines, "map": bool(ax.collections or ax.images) and not lines,
                     "xlabel": ax.get_xlabel(), "ylabel": ax.get_ylabel(), "title": ax.get_title(),
                     "xscale": ax.get_xscale(), "yscale": ax.get_yscale()})
     return out
+
+
+def file_for(app):
+    db = getattr(app, "db", None)
+    if db is None:
+        return None
+    stem = os.path.splitext(os.path.basename(db.path))[0]
+    stem = "".join(c if c.isalnum() or c in "-_." else "_" for c in stem)
+    return os.path.join(db.folder, "01 Figure", "gui", f"fig_history_{stem}.json.gz")
+
+
+def _jsonable(e):
+    out = {k: v for k, v in e.items() if k not in ("axes", "sig", "on")}
+    out["sig"] = list(e.get("sig") or [])
+    axes = []
+    for info in e.get("axes") or []:
+        a = {k: v for k, v in info.items() if k != "lines"}
+        a["lines"] = []
+        for ln in info.get("lines") or []:
+            x, y = np.asarray(ln["x"], float), np.asarray(ln["y"], float)
+            if x.size > SAVE_PTS:
+                idx = np.linspace(0, x.size - 1, SAVE_PTS).astype(int)
+                x, y = x[idx], y[idx]
+            a["lines"].append(dict(ln, x=x.astype(np.float32).astype(float).tolist(),      # NaN 照樣存（json 讀得回來）
+                                   y=y.astype(np.float32).astype(float).tolist()))
+        axes.append(a)
+    out["axes"] = axes
+    out["params"] = {k: v for k, v in (e.get("params") or {}).items() if _plain(v)}
+    return out
+
+
+def _plain(v):
+    try:
+        json.dumps(v)
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _from_json(d):
+    e = dict(d)
+    e["sig"] = tuple(d.get("sig") or [])
+    e["on"] = False
+    for info in e.get("axes") or []:
+        for ln in info.get("lines") or []:
+            ln["x"] = np.array([np.nan if v is None else v for v in ln["x"]], float)
+            ln["y"] = np.array([np.nan if v is None else v for v in ln["y"]], float)
+            ln["color"] = ln.get("color") if isinstance(ln.get("color"), str) else "#333333"
+    e["cards"] = [tuple(c) for c in e.get("cards") or []]
+    return e
+
+
+def load_file(path):
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            data = json.load(f)
+        return [_from_json(d) for d in data.get("entries", [])][-MAX:]
+    except (OSError, ValueError, TypeError, AttributeError, EOFError):
+        return []
+
+
+def save_now(app):
+    """寫進樣品資料夾（背景執行緒也可以呼叫）。回傳寫的路徑；沒有資料庫 → None。"""
+    path = file_for(app)
+    if path is None:
+        return None
+    with _SAVE_LOCK:                                       # 背景的自動存檔和手動存檔不會同時寫
+        lst = list(_entries(app))
+        data = {"v": 1, "db": app.db.name, "saved": time.time(), "entries": [_jsonable(e) for e in lst]}
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = f"{path}.{threading.get_ident()}.tmp"
+        with gzip.open(tmp, "wt", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    return path
+
+
+def schedule_save(app):
+    """畫完 3 秒再存（一直改參數時不會每畫一次就寫一次）；寫在背景執行緒。"""
+    job = getattr(app, "_hist_save_job", None)
+    try:
+        if job is not None:
+            app.root.after_cancel(job)
+    except (tk.TclError, AttributeError):
+        pass
+
+    def go():
+        app._hist_save_job = None
+        snap_db = app.db
+
+        def work():
+            try:
+                if app.db is snap_db:
+                    save_now(app)
+            except Exception:
+                pass
+        threading.Thread(target=work, daemon=True).start()
+    try:
+        app._hist_save_job = app.root.after(SAVE_DELAY_MS, go)
+    except (tk.TclError, AttributeError):
+        app._hist_save_job = None
 
 
 def _entries(app):
@@ -56,7 +166,10 @@ def _entries(app):
     if hist is None:
         hist = app._fig_history = {}
     key = getattr(getattr(app, "db", None), "path", "") or ""
-    return hist.setdefault(key, [])
+    if key not in hist:                                     # 第一次用到這個資料庫：讀樣品資料夾裡存的
+        path = file_for(app)
+        hist[key] = load_file(path) if path and os.path.exists(path) else []
+    return hist[key]
 
 
 def entries(app):
@@ -78,10 +191,11 @@ def record(app, a, items, params, res):
             changed = {}
         steps = PL.active_steps(getattr(app, "_pipeline", None), app.category)
         sig = (a.name, tuple(ids), repr(sorted(changed.items(), key=str)), repr(steps))
-        if lst and lst[-1].get("sig") == sig:               # 同一張圖重畫（換視窗大小、量測中更新）→ 更新那一筆就好
+        if lst and tuple(lst[-1].get("sig") or ()) == sig:    # 同一張圖重畫（換視窗大小、量測中更新）→ 更新那一筆就好
             e = lst[-1]
             e["axes"] = capture(app.fig)
             e["t"] = time.time()
+            schedule_save(app)
             return e
         n = (max((x["id"] for x in lst), default=0) + 1)
         runs = f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）"
@@ -98,6 +212,7 @@ def record(app, a, items, params, res):
             if old is None:
                 break
             lst.remove(old)
+        schedule_save(app)
         win = getattr(app, "_history_win", None)
         if win is not None:
             try:
@@ -151,6 +266,36 @@ def overlay(fig, chosen, axis=0):
     return n
 
 
+def to_note(app, e):
+    """📝 把歷史圖的一筆寫進分析筆記：那一筆的圖（從記下來的線重畫）、功能、run、改過的參數、資料處理、結果。回傳筆記。"""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    lines = [f"{e['title']}　{e['runs_text']}"]
+    if e.get("changed"):
+        lines.append("改過的參數：" + "；".join(f"{k}={v}" for k, v in e["changed"].items() if not isinstance(v, dict)))
+    if e.get("steps_text"):
+        lines.append("資料處理：" + e["steps_text"])
+    if e.get("cards"):
+        lines.append("結果：" + "　".join(f"{a}：{b}" for a, b in e["cards"]))
+    lines.append(f"（🗂 歷史圖 {time.strftime('%m/%d %H:%M', time.localtime(e['t']))}）")
+    rel = None
+    if any(info.get("lines") for info in e.get("axes") or []):
+        fig = Figure(figsize=(6.4, 4.4), layout="constrained", facecolor="white")
+        FigureCanvasAgg(fig)
+        k = next(i for i, info in enumerate(e["axes"]) if info.get("lines"))
+        overlay(fig, [e], k)
+        fig.axes[0].set_title(e["name"], fontsize=9)
+        rel = os.path.join("notes", f"{time.strftime('%Y%m%d_%H%M%S')}_hist{e['id']}.png")
+        path = app._note_path(rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fig.savefig(path, dpi=110)
+    n = app.add_note("\n".join(lines), title=e["name"], source="🗂 歷史圖")
+    if rel:
+        n["image"] = rel.replace(os.sep, "/")
+        app._notes_changed()
+    return n
+
+
 def restore(app, e):
     """↺ 回到這一步：換回那個功能、選回那幾筆 run、參數改回那時候的（Ctrl+Z 可以復原）。"""
     from . import guide as G
@@ -187,8 +332,8 @@ class HistoryWindow:
             win.transient(app.root)
         except tk.TclError:
             pass
-        tk.Label(win, text="每次畫好的圖自動記一筆。勾選（點 ☐）幾筆 → 右邊疊在一起；點兩下改名；⭐ 留著不會被擠掉；"
-                           "↺ 回到那一步的設定。", bg=T.CARD, fg=acc["text"], font=T.font(9), anchor="w",
+        tk.Label(win, text="每次畫好的圖自動記一筆（存在樣品資料夾，關掉軟體還在）。勾選（點 ☐）幾筆 → 右邊疊在一起；"
+                           "點兩下改名；⭐ 留著不會被擠掉；↺ 回到那一步的設定；📝 存成筆記。", bg=T.CARD, fg=acc["text"], font=T.font(9), anchor="w",
                  justify="left", wraplength=T.px(760)).pack(fill="x", padx=10, pady=(8, 4))
         bar = tk.Frame(win, bg=T.CARD)
         bar.pack(side="bottom", fill="x", padx=10, pady=(4, 8))
@@ -226,6 +371,7 @@ class HistoryWindow:
         self.canvas = FigureCanvasTkAgg(self.fig, master=right)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
         for text, fn, tip in (("↺ 回到這一步", self._restore, "換回那個功能、那幾筆 run、那時候的參數（Ctrl+Z 可以復原）"),
+                              ("📝 存成筆記", self._note, "選的這一筆（圖、參數、結果）寫進分析筆記（📝），樣品資料夾的筆記 .md 也有"),
                               ("⭐ 留著", self._star, "⭐ 的不會被新的擠掉（最多記 %d 筆）" % MAX),
                               ("✕ 刪掉", self._delete, "刪掉選的那一筆"),
                               ("☐ 全部不勾", self._clear, "取消所有勾選")):
@@ -294,6 +440,7 @@ class HistoryWindow:
         e = self.entry(iid)
         if e is not None and str(name).strip():
             e["name"] = str(name).strip()[:80]
+            schedule_save(self.app)
             self.refresh()
 
     def _rename(self, ev):
@@ -311,16 +458,24 @@ class HistoryWindow:
         if e is not None:
             restore(self.app, e)
 
+    def _note(self):
+        e = self.selected()
+        if e is not None:
+            return to_note(self.app, e)
+        return None
+
     def _star(self):
         e = self.selected()
         if e is not None:
             e["star"] = not e.get("star")
+            schedule_save(self.app)
             self.refresh()
 
     def _delete(self):
         e = self.selected()
         if e is not None:
             _entries(self.app).remove(e)
+            schedule_save(self.app)
             self.refresh()
 
     def _clear(self):

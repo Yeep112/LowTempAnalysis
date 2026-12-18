@@ -1,6 +1,6 @@
 {
   "package": "yeep-core",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "source": "https://github.com/Yeep112/yeep-core",
   "files": {
     "findhelp.py": "fdaf9ddbce06",
@@ -11,6 +11,7 @@
     "netstate.py": "850db0a98372",
     "prepush.py": "e66a3d515537",
     "receivemark.py": "830825604b78",
+    "sampletags.py": "af2c00442e14",
     "sharedqueue.py": "7aa1eca41645",
     "testtiming.py": "e7e0027b8918",
     "tmpfiles.py": "9bc65e8fd69c",

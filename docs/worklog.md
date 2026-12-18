@@ -13,6 +13,24 @@
 （目前沒有）
 
 
+## v2.78.0（2026-12-18 13:45–）— 簡單／完整模式、歷史圖存檔＋筆記、範本程式碼、樣品標籤共用、HTML 下載 CSV
+
+使用者 13:45 貼回改進清單的五項（第五項的 Magic Tool 部分在 Magic Tool v0.68.0 做）。
+
+- 🔰 簡單 / 🧰 完整（`app.py`）：`gui_settings["ui_mode"]`；`_default_ui_mode`（設定是空的 → 簡單；原本在用 → 完整；自我測試 → 完整）；
+  `ui_simple`、`set_ui_mode`、`_apply_ui_mode`；標題列 `_mode_btn`；`SIMPLE_MORE`（pipe、clim、submean、erase、cut、focus 收進「⋯ 更多」）、
+  圖的設定三顆（`_row_btns`）在 `_apply_overflow` 收起、`_more_items` 加回；`_relayout_head` 簡單模式不放 aux_bar；
+  `_adv_open` / `_toggle_adv`：簡單模式進階設定先收起，點一下這次打開（`_adv_session`）。ACTIONS「🔰 簡單 / 🧰 完整模式」（uimode）。
+- 🗂 歷史圖（`gui/history_ui.py`）：`file_for`（樣品資料夾 01 Figure\gui\fig_history_<db>.json.gz）、`_jsonable` / `_from_json`（線存 float32、
+  每條 SAVE_PTS=1500 點、參數只存 json 得下的）、`load_file`、`save_now`、`schedule_save`（畫完 3 秒、背景執行緒）；`_entries` 第一次用到那個資料庫時讀檔。
+  `to_note`：從記下的線重畫一張圖 → notes\、`app.add_note(...)` 再補 image。視窗多「📝 存成筆記」。
+- 📊 範本程式碼：`api.run_template`（一筆一筆 `plot`、收結果卡、一筆錯不影響其他筆）；`core/codegen.template_snippet`；
+  `summary_ui.code_text` / `show_code`（視窗共用 `codegen_ui.show_code`）。
+- 🏷 樣品標籤共用：yeep-core 1.9.0 `sampletags`（vendor 進 `lta/core`，`--modules` 加 sampletags；`docs/shared-code.md` 加一列，兩個 repo 一樣）；
+  `App.sample_tags` / `set_sample_tags`（Ctrl+Z："__stags__"）；`tag_dialog` 多「樣品 X 的標籤」；`#標籤` 篩選時樣品的標籤也算；清單下面那一行寫。
+- 🌐 HTML（`core/htmlfig.py`）：`#tools` 每張子圖一顆「⬇ 下載 CSV」（`csvOf`：線 = 線名稱、x、y；色圖 = x、y、z；前面加 BOM，Excel 不會亂碼）；MAX_LINE 6000 → 20000。
+- selftest：`check_v278_tools`（不開視窗）；GUI 段「v2.78.0：簡單模式、歷史圖存檔＋筆記、範本程式碼、樣品標籤」。
+
 ## v2.77.0（2026-12-18 11:41–）— 學市面上的量測／分析軟體（一開始做在 v2.76.0 裡，推之前使用者收了 v2.76.0 → 改成 v2.77.0）
 
 使用者 11:39「比較一下現在市面上有的量測平台…我的軟體可以再怎麼調整」→ 我比了 plottr、arbok-inspector、pyplotter、Labber、

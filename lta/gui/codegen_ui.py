@@ -62,7 +62,12 @@ def show(app):
     if not code:
         app.status("先畫一張圖，再複製成 Python 程式碼", "warn")
         return ""
-    app.copy_text(code, "📜 已複製 Python 程式碼：貼進 Jupyter（Ctrl+V）就能畫出一樣的圖")
+    return show_code(app, code)
+
+
+def show_code(app, code, title="📜 這張圖的 Python 程式碼", head_text=None, file_name="lta_figure.py",
+              copied="📜 已複製 Python 程式碼：貼進 Jupyter（Ctrl+V）就能畫出一樣的圖"):
+    app.copy_text(code, copied)
     old = getattr(app, "_code_win", None)
     try:
         if old is not None and old.winfo_exists():
@@ -72,14 +77,14 @@ def show(app):
     acc = T.ACCENTS[app.category]
     win = tk.Toplevel(app.root)
     app._code_win = win
-    win.title("📜 這張圖的 Python 程式碼")
+    win.title(title)
     win.configure(bg=T.CARD)
     try:
         win.transient(app.root)
     except tk.TclError:
         pass
-    head = tk.Label(win, text="已經複製到剪貼簿：貼進 Jupyter 就能畫出一樣的圖（參數、資料處理、範圍、軸名稱都一樣）。"
-                              "改參數、換 run 直接改程式裡的字。", bg=T.CARD, fg=acc["text"], font=T.font(9),
+    head = tk.Label(win, text=head_text or ("已經複製到剪貼簿：貼進 Jupyter 就能畫出一樣的圖（參數、資料處理、範圍、軸名稱都一樣）。"
+                                            "改參數、換 run 直接改程式裡的字。"), bg=T.CARD, fg=acc["text"], font=T.font(9),
                     justify="left", anchor="w", wraplength=T.px(640))
     head.pack(fill="x", padx=12, pady=(10, 4))
     bar = tk.Frame(win, bg=T.CARD)
@@ -105,7 +110,7 @@ def show(app):
     def save_py():
         from tkinter import filedialog
         import os
-        path = filedialog.asksaveasfilename(parent=win, defaultextension=".py", initialfile="lta_figure.py",
+        path = filedialog.asksaveasfilename(parent=win, defaultextension=".py", initialfile=file_name,
                                             filetypes=[("Python", "*.py")],
                                             initialdir=os.path.dirname(app.db.path) if app.db else None)
         if path:

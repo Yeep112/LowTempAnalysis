@@ -23,7 +23,7 @@ import os
 
 import numpy as np
 
-__all__ = ["analyses", "find_analysis", "Session", "plot", "data", "finish", "to_hex"]
+__all__ = ["analyses", "find_analysis", "Session", "plot", "run_template", "data", "finish", "to_hex"]
 
 
 # ---------------------------------------------------------------------------- 功能清單
@@ -343,6 +343,34 @@ def describe_view(fig):
             v["title"] = ax.get_title()
         out.append(v)
     return out
+
+
+# ---------------------------------------------------------------------------- 分析範本（v2.78.0）
+def run_template(db, runs=None, guids=None, analysis="曲線（IV / VI）", params=None, pipeline=None, channel=None,
+                 use_saved=True, units=None, keep_figures=False):
+    """📊 分析範本：同一組設定一筆一筆畫（例如每個溫度），收集結果卡 → [{"run", "T", "desc", "guid", "cards", "error"}]。
+    和介面「📊 分析範本」的總表一樣；core.summary.csv_text(rows) 存 CSV、column_values(rows, "Ic") 拿數字（SI）畫結果對溫度。
+    keep_figures=True 時每一列多一個 "fig"。"""
+    sess = Session(db, use_saved=use_saved)
+    targets = [("guid", g) for g in (guids or [])] + [("run", r) for r in (runs or [])]
+    rows = []
+    for kind, v in targets:
+        info = sess.info(guid=v) if kind == "guid" else sess.info(run=v)
+        row = dict(run=info.run_id, T=info.T_K, desc=info.exp_name, guid=getattr(info, "guid", ""), cards={}, error="")
+        try:
+            fig, res = plot(db, guids=[info.guid] if getattr(info, "guid", "") else None,
+                            runs=None if getattr(info, "guid", "") else [info.run_id], analysis=analysis, params=params,
+                            pipeline=pipeline, channel=channel, units=units, session=sess)
+            for c in list(getattr(res, "cards", None) or []) + list(getattr(res, "file_cards", None) or []):
+                if len(c) >= 2 and str(c[0]) not in row["cards"]:
+                    row["cards"][str(c[0])] = str(c[1])
+            if keep_figures:
+                row["fig"] = fig
+        except Exception as e:                            # 一筆不行不影響其他筆
+            row["error"] = f"{type(e).__name__}: {e}"[:160]
+        rows.append(row)
+    rows.sort(key=lambda r: (r.get("T") is None, r.get("T") or 0, r["run"]))
+    return rows
 
 
 # ---------------------------------------------------------------------------- 只拿資料

@@ -275,6 +275,7 @@ class App:
         self._snap_col_vals = {}        # run 清單「ⓘ 儀器設定」那一欄的值（背景讀）
         self._param_conds = None
         self.gui_settings = ST.load_settings()
+        self._default_ui_mode()                           # v2.78.0：🔰 簡單 / 🧰 完整（一開始就要知道，按鈕照它排）
         self._migrate_clean_ui()
         from ..core import registry as _RG
         _RG.HIDDEN_PARAMS.clear()                # 右鍵隱藏的選項（例如「扣背景」）：所有分析頁都不顯示、當作預設值
@@ -656,6 +657,11 @@ class App:
         Tooltip(self.db_combo, lambda: (self._db_paths.get(self.db_var.get()) or (self.db.path if self.db else ""))
                 or "還沒開啟資料庫")
         self._build_find_box(right)                     # v2.76.0：🔍 找功能（Ctrl+K 的搜尋框直接放在上面，看得到）
+        self._mode_btn = ttk.Button(right, text="🔰 簡單" if self.ui_simple() else "🧰 完整", style="Header.TButton",
+                                    command=lambda: self.set_ui_mode("完整" if self.ui_simple() else "簡單"))
+        self._mode_btn.pack(side="left", padx=(8, 0))
+        Tooltip(self._mode_btn, "🔰 簡單：圖上方只留常用的按鈕、參數只顯示常用的（其他在「⋯ 更多」、進階設定），第一次用的人看得懂；"
+                                "🧰 完整：全部的按鈕和參數。點一下切換（記住）")
         ttk.Button(right, text="▤ 開啟檔案", style="Header.TButton", command=self._browse_db).pack(side="left", padx=(8, 4))
         ttk.Button(right, text="⟳ 重新整理", style="Header.TButton", command=self.refresh).pack(side="left", padx=4)
         self.tools_btn = ttk.Button(right, text="▾ 工具", style="Header.TButton",
@@ -694,6 +700,46 @@ class App:
         except Exception:
             pass
         return True
+
+    # ---------------------------------------------------------------- 🔰 簡單 / 🧰 完整（v2.78.0）
+    def ui_simple(self):
+        """簡單模式：一般人、第一次用的人（使用者 2026-12-18：一般人也要一目瞭然）。
+        圖上方只留圖的設定以外的 ⧉ 複製圖 ＋ ⋯ 更多、不顯示「＋ 輔助」、參數只顯示常用的（進階設定收起來）。
+        完整模式 = 原本的全部。"""
+        return (getattr(self, "gui_settings", None) or {}).get("ui_mode") == "簡單"
+
+    def set_ui_mode(self, mode):
+        mode = "簡單" if mode == "簡單" else "完整"
+        self.gui_settings["ui_mode"] = mode
+        ST.save_settings(self.gui_settings)
+        self._adv_session = set()
+        self._apply_ui_mode()
+        self.status("🔰 簡單模式：只留常用的按鈕和參數（其他在「⋯ 更多」、進階設定）" if mode == "簡單"
+                    else "🧰 完整模式：全部的按鈕和參數", "info")
+        return mode
+
+    def _apply_ui_mode(self):
+        simple = self.ui_simple()
+        try:
+            self._mode_btn.configure(text="🔰 簡單" if simple else "🧰 完整")
+        except (tk.TclError, AttributeError):
+            pass
+        if hasattr(self, "_icon_btns"):
+            self._apply_overflow()
+        try:
+            self._relayout_head()
+            self._apply_adv()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _default_ui_mode(self):
+        """第一次打開（設定是空的）→ 簡單；已經在用的人 → 完整（照舊）；自我測試 → 完整。"""
+        g = self.gui_settings
+        if g.get("ui_mode") in ("簡單", "完整"):
+            return g["ui_mode"]
+        fresh = len([k for k in g if not str(k).startswith("ui_")]) <= 2 and not os.environ.get("LTA_SELFTEST")
+        g["ui_mode"] = "簡單" if fresh else "完整"
+        return g["ui_mode"]
 
     FIND_HINT = "🔍 找功能、設定…（Ctrl+K）"
 
@@ -3836,6 +3882,7 @@ class App:
                   "right": ("labels", "copy", "pin", "focus")}
     ICON_ONLY = {"clim": "2D", "cut": "2D", "erase": "1D"}
     ICON_MORE = ("labels", "pin", "notes")              # 一律在「⋯ 更多」裡
+    SIMPLE_MORE = ("pipe", "clim", "submean", "erase", "cut", "focus")    # 簡單模式也收進「⋯ 更多」
     OVERFLOW = ("notes", "clim", "submean", "cut")      # 窄螢幕時也收進「⋯」的按鈕（比較少用的）
 
     def icon_shown(self, key):
@@ -3844,6 +3891,8 @@ class App:
         if only and only != getattr(self, "category", "1D"):
             return False
         if key in self.ICON_MORE:
+            return False
+        if self.ui_simple() and key in self.SIMPLE_MORE:     # v2.78.0 簡單模式：只留 ⧉ 複製圖，其他收進「⋯ 更多」
             return False
         return not (getattr(self, "_icons_compact", False) and key in self.OVERFLOW)
 
@@ -3862,6 +3911,11 @@ class App:
     def _apply_overflow(self):
         btns = getattr(self, "_icon_btns", {})
         try:
+            simple = self.ui_simple()
+            for _key, (b, _t) in (getattr(self, "_row_btns", None) or {}).items():     # 簡單模式：圖的設定三顆收進「⋯ 更多」
+                b.pack_forget()
+                if not simple:
+                    b.pack(side="left", padx=(0, 4))
             for grp, keys in self.ICON_ORDER.items():
                 for key in keys:
                     b = btns.get(key)
@@ -3885,6 +3939,16 @@ class App:
         """「⋯ 更多」裡有什麼：[(文字, 動作)]；("", None) = 分隔線。"""
         items = []
         hid = lambda k: not self.icon_shown(k) and self.icon_where(k) == "more"     # noqa: E731
+        if self.ui_simple():                              # 簡單模式：圖的設定三列、資料處理也從這裡開
+            for key, (_b, text) in (getattr(self, "_row_btns", None) or {}).items():
+                items.append((text + "（圖的設定）", lambda k=key: self._toggle_row(k)))
+            if hid("pipe"):
+                items.append(("🧪 資料處理（平滑、扣背景、微分…）", self.open_pipeline))
+            if hid("erase"):
+                items.append(("⌫ 橡皮擦（拿掉跳點）", self.toggle_eraser))
+            if hid("focus"):
+                items.append(("⛶ 專注（只看圖）", self._icon_btns["focus"].invoke))
+            items.append(("", None))
         if hid("labels"):
             items.append(("✎ 標題、軸標籤、每張子圖的範圍", self.edit_labels))
         items.append(("🗂 歷史圖（每次畫的圖都記著：勾選幾筆疊在一起比較）", self.open_history))
@@ -5253,7 +5317,8 @@ class App:
                 want = tok.lstrip("-#").lower()
                 neg = tok.startswith("-")
                 tags_ = getattr(self, "run_tags", None) or {}
-                runs = [r for r in runs if neg != any(want in t.lower() for t in tags_.get(r.run_id, []))]
+                samp = any(want in t.lower() for t in self.sample_tags())      # 樣品的標籤 = 每一筆都有
+                runs = [r for r in runs if neg != (samp or any(want in t.lower() for t in tags_.get(r.run_id, [])))]
                 continue
             sf = self._snap_filter(tok)
             if sf is not None:                               # ⓘ 儀器設定那一欄：volt=-20..-10、frequency=17.77
@@ -7836,9 +7901,23 @@ class App:
         return True
 
     def _adv_open(self, store):
+        if self.ui_simple() and store not in getattr(self, "_adv_session", set()):
+            return False                                 # 簡單模式：進階設定先收起來（點一下這次才打開）
         return bool((self.gui_settings.get("adv_open") or {}).get(store, False))
 
     def _toggle_adv(self, store):
+        if self.ui_simple():
+            ses = getattr(self, "_adv_session", None)
+            if ses is None:
+                ses = self._adv_session = set()
+            if store not in ses:
+                ses.add(store)
+                d = dict(self.gui_settings.get("adv_open") or {})
+                d[store] = True
+                self.gui_settings["adv_open"] = d
+                self._apply_adv()
+                return
+            ses.discard(store)
         d = dict(self.gui_settings.get("adv_open") or {})
         d[store] = not d.get(store, False)
         self.gui_settings["adv_open"] = d
@@ -8634,6 +8713,13 @@ class App:
                     self._apply_note_change(c[2], old_js, new_js)
                 elif c[0] == "__mark__":
                     self.set_run_marks({c[2]: c[3] if undo else c[4]}, record=False)
+                elif c[0] == "__stags__":
+                    try:
+                        from ..core import sampletags as STG
+                        STG.set_tags(c[2], json.loads(c[3] if undo else c[4]) or [], by="LowTempAnalysis")
+                        self._fill_tree()
+                    except (ValueError, TypeError, OSError):
+                        pass
                 elif c[0] == "__tags__":
                     try:
                         self.set_run_tags({c[2]: json.loads(c[3] if undo else c[4]) or []}, record=False)
@@ -9595,6 +9681,9 @@ class App:
                 tags = (getattr(self, "run_tags", None) or {}).get(r.run_id)
                 if tags:
                     text += "　｜　🏷 " + "、".join(tags)                 # v2.77.0：標籤
+                stags = self.sample_tags()
+                if stags:
+                    text += f"　｜　🏷 樣品 {self.current_sample()}：" + "、".join(stags)     # v2.78.0：和 Magic Tool 共用
                 fr = self.fridge_text(r)                             # v2.77.0：🌡 冷凍機 log（有設定資料夾才有）
                 if fr:
                     text += "　｜　" + fr
@@ -9785,12 +9874,18 @@ class App:
         return out
 
     def all_tags(self):
-        """這個資料庫用過的標籤（用最多的在前面）。"""
+        """這個資料庫用過的標籤（用最多的在前面），再加上所有樣品用過的（和 Magic Tool 共用的）。"""
         cnt = {}
         for v in (getattr(self, "run_tags", None) or {}).values():
             for t in v:
                 cnt[t] = cnt.get(t, 0) + 1
-        return [t for t, _n in sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))]
+        out = [t for t, _n in sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))]
+        try:
+            from ..core import sampletags as STG
+            out += [t for t in STG.all_tags() if t not in out]
+        except Exception:
+            pass
+        return out
 
     def set_run_tags(self, mapping, record=True):
         """mapping：{run_id: [標籤, …]}（整串換掉；空的 = 清掉）。可以 Ctrl+Z 復原。"""
@@ -9819,6 +9914,33 @@ class App:
         self.status(f"🏷 {len(ids)} 筆：" + ("加上 " + "、".join(add) if add else "") +
                     ("　拿掉 " + "、".join(remove) if remove else "") + "（Ctrl+Z 復原；搜尋框打 #標籤 只看這些）", "ok")
         return n
+
+    def sample_tags(self):
+        """這個資料庫的樣品（檔名開頭的編號，例如 P038）的標籤：和 Magic Tool 共用（yeep-core sampletags，v2.78.0）。"""
+        sample = self.current_sample()
+        if not sample:
+            return []
+        try:
+            from ..core import sampletags as STG
+            return STG.get(sample)
+        except Exception:
+            return []
+
+    def set_sample_tags(self, tags, record=True):
+        """整串換掉這個樣品的標籤（Magic Tool 也看得到）；Ctrl+Z 復原。回傳有沒有改。"""
+        sample = self.current_sample()
+        if not sample:
+            return False
+        from ..core import sampletags as STG
+        new = self.parse_tags(", ".join(tags)) if not isinstance(tags, str) else self.parse_tags(tags)
+        old = STG.set_tags(sample, new, by="LowTempAnalysis")
+        if old == new:
+            return False
+        if record:
+            self._push_history([("__stags__", "", sample, json.dumps(old, ensure_ascii=False),
+                                 json.dumps(new, ensure_ascii=False))])
+        self._fill_tree()
+        return True
 
     def tag_prefix(self, rid):
         tags = (getattr(self, "run_tags", None) or {}).get(int(rid))
@@ -9854,6 +9976,17 @@ class App:
             b = tk.Label(sugg, text=t, bg=T.CHIP, fg=T.TEXT, font=T.font(8), padx=6, cursor="hand2")
             b.pack(side="left", padx=2)
             b.bind("<Button-1>", lambda ev, t_=t: var.set(", ".join(self.parse_tags(var.get()) + [t_])))
+        sample = self.current_sample()
+        svar = tk.StringVar(value=", ".join(self.sample_tags()))
+        if sample:                                          # v2.78.0：樣品的標籤（Magic Tool 看得到一樣的）
+            tk.Label(win, text=f"樣品 {sample} 的標籤（和 Magic Tool 共用；這個樣品的每一筆都算）：", bg=T.CARD, fg=T.TEXT,
+                     font=T.font(9)).pack(anchor="w", pady=(10, 0))
+            se = ttk.Entry(win, textvariable=svar, width=46)
+            se.pack(fill="x", pady=(4, 0))
+            self._tag_sample_entry = se
+        else:
+            tk.Label(win, text="（檔名開頭看不出樣品編號，例如 P038_…：沒有樣品的標籤）", bg=T.CARD, fg=T.MUTED,
+                     font=T.font(8)).pack(anchor="w", pady=(8, 0))
         bar = tk.Frame(win, bg=T.CARD)
         bar.pack(fill="x", pady=(10, 0))
 
@@ -9861,6 +9994,8 @@ class App:
             new = self.parse_tags(var.get())
             removed = [t for t in common if t not in new]
             self.add_tags(ids, add=new, remove=removed)
+            if sample and self.parse_tags(svar.get()) != self.sample_tags():
+                self.set_sample_tags(self.parse_tags(svar.get()))
             win.destroy()
         ttk.Button(bar, text="套用", style="SmallAccent.TButton", command=ok).pack(side="right")
         ttk.Button(bar, text="取消", style="Small.TButton", command=win.destroy).pack(side="right", padx=(0, 6))
@@ -12200,7 +12335,7 @@ class App:
                 more = len(acts) - 1
                 self._compact_btn.configure(text="▾ 展開" + (f"（+{more}）" if more > 0 else ""))
                 self.compact_row.pack(fill="x", pady=(T.px(2), T.px(2)))
-                if self._aux_n:
+                if self._aux_n and not self.ui_simple():
                     self.aux_bar.pack(fill="x")
                 self._remind_hint_once()
                 return
@@ -12210,7 +12345,7 @@ class App:
                 self.cards_row.pack(fill="x")
             if self._fix_n:
                 self.fix_bar.pack(fill="x")
-            if self._aux_n:
+            if self._aux_n and not self.ui_simple():       # 簡單模式不顯示「＋ 輔助」
                 self.aux_bar.pack(fill="x")
         except tk.TclError:
             pass

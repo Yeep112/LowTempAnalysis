@@ -1205,6 +1205,74 @@ def check_v276_tools():
     return f"FFT 週期 {1 / peak:.3f}、σ {sig:.4f}；總表、冷凍機 log、範圍快取、HTML（{len(page) // 1024} KB）"
 
 
+def check_v278_tools(db_path, runs):
+    """v2.78.0（使用者 2026-12-18 13:45）：範本的程式碼（api.run_template）、歷史圖存檔、HTML 下載 CSV、樣品標籤（和 Magic Tool 共用）。"""
+    import contextlib
+    import gzip as _gz
+    import io
+    import json as _json
+    from . import api
+    from .core import codegen as CG, summary as S, sampletags as STG, htmlfig as HF
+    try:
+        from .gui import history_ui as HU               # 沒有 Tk 的電腦：存檔那段略過（雲端、使用者電腦都有 Tk）
+    except ImportError:
+        HU = None
+    ids = runs["iv"][:3]
+    rows = api.run_template(db_path, runs=ids, analysis="曲線（IV / VI）", use_saved=False)
+    assert [r["run"] for r in rows] == sorted(ids, key=lambda r: rows[[x["run"] for x in rows].index(r)]["T"] or 0) or len(rows) == 3
+    assert all(not r["error"] for r in rows), rows
+    bad = api.run_template(db_path, runs=ids[:1], analysis="曲線（IV / VI）", pipeline=[{"key": "nope"}], use_saved=False)
+    assert len(bad) == 1
+    code = CG.template_snippet(dict(tool_root=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), db=db_path,
+                                    runs=ids, guids=[r["guid"] for r in rows], analysis="曲線（IV / VI）", template="t",
+                                    csv=os.path.join(os.path.dirname(db_path), "t_summary.csv"), version="t", when="now"))
+    env = {}
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(code.split("# 結果對溫度")[0], env)
+    assert len(env["rows"]) == 3 and os.path.exists(os.path.join(os.path.dirname(db_path), "t_summary.csv"))
+    os.remove(os.path.join(os.path.dirname(db_path), "t_summary.csv"))
+    compile(code, "<tpl>", "exec")
+    # 歷史圖存檔：線的資料存成 float32、讀回來一樣（NaN 也是）
+    e = dict(id=3, t=1.0, analysis="a", title="a", category="1D", runs=[1], runs_text="run 1", params={"w": 1, "f": object()},
+             changed={"w": 1}, steps=[], steps_text="", sig=("a", (1,), "x", "y"), name="#3", star=True, on=True,
+             cards=[("Ic", "1 μA")], axes=[{"lines": [{"x": np.linspace(0, 1, 5000), "y": np.r_[np.nan, np.ones(4999)],
+                                                       "label": "run 1", "color": "#123456", "lw": 1.0}],
+                                            "map": False, "xlabel": "I", "ylabel": "V", "title": ""}])
+    d = TMP.mkdtemp(prefix="lta_hist_")
+    try:
+        if HU is not None:
+            path = os.path.join(d, "h.json.gz")
+            with _gz.open(path, "wt", encoding="utf-8") as f:
+                _json.dump({"v": 1, "entries": [HU._jsonable(e)]}, f)
+            back = HU.load_file(path)
+            assert len(back) == 1 and back[0]["sig"] == e["sig"] and back[0]["star"] and not back[0]["on"]
+            ln = back[0]["axes"][0]["lines"][0]
+            assert len(ln["x"]) == HU.SAVE_PTS and np.isnan(ln["y"][0]) and ln["color"] == "#123456"
+            assert "f" not in back[0]["params"] and back[0]["cards"] == [("Ic", "1 μA")]
+            assert HU.load_file(os.path.join(d, "沒有.json.gz")) == []
+        # 樣品標籤：YEEP_DATA 指到暫存資料夾（不碰使用者真的檔）
+        old = os.environ.get("YEEP_DATA")
+        os.environ["YEEP_DATA"] = d
+        try:
+            STG.set_tags("p038", ["論文"], by="LowTempAnalysis")
+            assert STG.get("P038") == ["論文"] and str(STG.path()).startswith(d)
+        finally:
+            if old is None:
+                os.environ.pop("YEEP_DATA", None)
+            else:
+                os.environ["YEEP_DATA"] = old
+    finally:
+        TMP.remove(d)
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    fig = Figure(figsize=(4, 3))
+    FigureCanvasAgg(fig)
+    fig.add_subplot(111).plot([0, 1], [1, 2], label="a, b")
+    page = HF.to_html(fig, title="t")
+    assert "id='tools'" in page and "下載 CSV" in page and "csvOf" in page
+    return f"範本程式碼跑完 {len(env['rows'])} 筆；歷史圖存檔；樣品標籤；HTML 有下載 CSV"
+
+
 def check_lockin_d2():
     """v2.75.0（使用者 2026-12-17 18:30）：lock-in 的 dV/dI 再對 I 微分（d²V/dI²），可以取 log₁₀|…|：看 dV/dI 上的小台階、跳點是不是真的。"""
     from matplotlib.figure import Figure
@@ -7188,6 +7256,79 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert any(c_[0] == _card76 for c_ in (app.result.cards or [])), (_nm76, app.result.cards)
             app.features.select("曲線（IV / VI）")
             _plot_done()
+            _lap("v2.78.0：簡單模式、歷史圖存檔＋筆記、範本程式碼、樣品標籤")
+            # 🔰 簡單模式：圖上方只留常用的；圖的設定三顆、資料處理在「⋯ 更多」；不顯示 ＋ 輔助；進階設定收起
+            app.set_ui_mode("簡單")
+            try:
+                assert app.ui_simple() and not app.icon_shown("pipe") and app.icon_where("pipe") == "more"
+                assert app.icon_shown("copy")
+                _labs78 = [l_ for l_, _f in app._more_items()]
+                assert any(l_.startswith("🎨 樣式") for l_ in _labs78) and any("資料處理" in l_ for l_ in _labs78), _labs78
+                assert not app._adv_open("任何功能"), "簡單模式進階設定收起來"
+                app._toggle_adv("任何功能")
+                assert app._adv_open("任何功能"), "簡單模式點一下這次打開"
+                app._toggle_adv("任何功能")
+            finally:
+                app.set_ui_mode("完整")
+            assert not app.ui_simple() and app.icon_shown("pipe")
+            # 🗂 歷史圖：存進樣品資料夾、重開還在；📝 存成筆記（附圖）
+            _HU78 = _HU76
+            _hp = _HU78.save_now(app)
+            assert _hp and os.path.exists(_hp), _hp
+            _n78 = len(_HU78.entries(app))
+            app._fig_history.pop(app.db.path, None)
+            assert len(_HU78.entries(app)) == _n78, "存進樣品資料夾的歷史圖讀不回來"
+            _note78 = _HU78.to_note(app, _HU78.entries(app)[-1])
+            try:
+                assert _note78["source"] == "🗂 歷史圖" and _note78.get("image") and \
+                    os.path.exists(app._note_path(_note78["image"])), _note78
+            finally:
+                app.delete_note(_note78["id"])
+            # 📊 範本的程式碼：一次跑完這幾筆、存總表
+            _sw = app.open_summary([runs["iv"][0]])
+            _d78 = TMP.mkdtemp(prefix="lta_tplcode_")
+            try:
+                _sw._new_tpl("程式碼測試")
+                _sw.scope_var.set("group")
+                _code78 = _sw.code_text()
+                assert "api.run_template(" in _code78 and "guids=" in _code78
+                _csv78 = os.path.join(_d78, "t.csv")
+                _env78 = {}
+                with _ctx76.redirect_stdout(_io76.StringIO()):
+                    exec(_code78.split("# 結果對溫度")[0].replace(repr(_sw._base_name() + ".csv"), repr(_csv78)), _env78)
+                assert len(_env78["rows"]) == len(app.same_group_runs(runs["iv"][0])) and os.path.exists(_csv78)
+                _cw78 = _sw.show_code()
+                assert "api.run_template(" in _cw78
+                app._code_win.destroy()
+            finally:
+                _SU76.delete_template(app, "程式碼測試")
+                _sw.close()
+                TMP.remove(_d78)
+            # 🏷 樣品的標籤（和 Magic Tool 共用）：YEEP_DATA 指到暫存，不碰使用者真的檔
+            _d79 = TMP.mkdtemp(prefix="lta_stags_")
+            _old_yd = os.environ.get("YEEP_DATA")
+            os.environ["YEEP_DATA"] = _d79
+            app.current_sample = lambda: "T999"
+            try:
+                assert app.sample_tags() == []
+                assert app.set_sample_tags(["論文", "降溫 3"])
+                from .core import sampletags as _STG
+                assert _STG.get("t999") == ["論文", "降溫 3"] and app.sample_tags() == ["論文", "降溫 3"]
+                app.filter_var.set("#降溫 3".split()[0])
+                assert len(app.tree.get_children()) == len(app._bucket_runs()), "樣品有這個標籤 → 每一筆都算"
+                app.filter_var.set("")
+                assert "🏷 樣品 T999：論文、降溫 3" in app._show_desc(str(runs["iv"][0]))
+                app.undo(None)
+                assert app.sample_tags() == [], "Ctrl+Z 復原樣品標籤"
+                _tw78 = app.tag_dialog([runs["iv"][0]])
+                _tw78.destroy()
+            finally:
+                del app.current_sample
+                if _old_yd is None:
+                    os.environ.pop("YEEP_DATA", None)
+                else:
+                    os.environ["YEEP_DATA"] = _old_yd
+                TMP.remove(_d79)
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -7665,6 +7806,7 @@ def main(gui=True, log=print, only=None):
         run_analyses(db, runs, rep)
         rep.check("📜 複製成 Python 程式碼：lta.api 畫出和介面一樣的圖", lambda: check_api_codegen(db_path, runs))
         rep.check("FFT／直方圖、範本總表、冷凍機 log、範圍快取、互動 HTML", check_v276_tools)
+        rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)

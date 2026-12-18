@@ -2,6 +2,7 @@
 
 matplotlib 的圖 → 一個 .html 檔：線、點、色圖的資料都放進檔案裡，用瀏覽器內建的 canvas 自己畫（不用網路、不用裝套件），
 對方打開就可以：滾輪縮放、拖曳框選放大、右鍵拖曳平移、點兩下回到原本、滑鼠移上去看數值（色圖也看得到 Z）、點圖例開關某條線。
+v2.78.0：每張子圖一個「⬇ 下載 CSV」（線的 x、y；色圖的 x、y、z；Excel 打得開），對方也拿得到圖上的數據。
 位置照 matplotlib 排好的版面（每張子圖、色條都在原本的位置）。"""
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import math
 
 import numpy as np
 
-MAX_LINE = 6000           # 每條線最多幾點（太多時平均抽樣；縮放時夠看）
+MAX_LINE = 20000          # 每條線最多幾點（太多時平均抽樣；縮放時夠看，下載的 CSV 也是這些點）
 MAX_MAP = 360             # 色圖最多幾 × 幾格
 
 
@@ -220,6 +221,15 @@ S.panels.forEach(sp=>{const cv=document.createElement('canvas');cv.className='pn
  const named=sp.lines.map((L,k)=>[L,k]).filter(a=>a[0].label);if(named.length){const lg=document.createElement('div');lg.className='lg';
   named.forEach(([L,k])=>{const it=document.createElement('span');it.innerHTML='<i style="background:'+L.color+'"></i>';it.appendChild(document.createTextNode(L.label));it.title='點一下開 / 關這條線';
    it.onclick=()=>{p.off[k]=!p.off[k];it.classList.toggle('off',!!p.off[k]);draw(p);};lg.appendChild(it);});document.getElementById('legends').appendChild(lg);}});
+function csvOf(sp){const q=v=>{v=String(v===null||v===undefined?'':v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};const out=[];
+ if(sp.lines.length){out.push(['線',sp.xlabel||'x',sp.ylabel||'y'].map(q).join(','));sp.lines.forEach((L,k)=>{const nm=L.label||('線 '+(k+1));for(let i=0;i<L.x.length;i++)out.push([q(nm),L.x[i]===null?'':L.x[i],L.y[i]===null?'':L.y[i]].join(','));});}
+ if(sp.map){const m=sp.map;if(out.length)out.push('');out.push([sp.xlabel||'x',sp.ylabel||'y','z'].map(q).join(','));const cw=(m.x1-m.x0)/m.nx,ch=(m.y1-m.y0)/m.ny;
+  for(let j=0;j<m.ny;j++)for(let i=0;i<m.nx;i++){const z=m.z[j*m.nx+i];out.push([+(m.x0+(i+.5)*cw).toPrecision(7),+(m.y0+(j+.5)*ch).toPrecision(7),z===null?'':z].join(','));}}
+ return out.join('\r\n');}
+function download(name,text){const b=new Blob(['\ufeff'+text],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);}
+const axesSpecs=S.panels.filter(p=>p.kind==='axes'&&(p.lines.length||p.map));const tools=document.getElementById('tools');
+axesSpecs.forEach((sp,k)=>{const b=document.createElement('button');b.textContent='⬇ 下載 CSV'+(axesSpecs.length>1?'（子圖 '+(k+1)+(sp.ylabel?'：'+sp.ylabel:'')+'）':'');
+ b.title='這張子圖的資料（每條線的 x、y；色圖的 x、y、z）存成 CSV，Excel 打得開';b.onclick=()=>download((S.title||'figure').replace(/[\\/:*?"<>|]/g,'_')+(axesSpecs.length>1?'_'+(k+1):'')+'.csv',csvOf(sp));tools.appendChild(b);});
 window.addEventListener('resize',layout);layout();
 """
 
@@ -239,8 +249,10 @@ def to_html(fig, title="", note=""):
             "font-size:12px;padding:4px 7px;border-radius:6px;white-space:pre;pointer-events:none;z-index:9}"
             ".lg{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:12px;margin:6px 0}.lg span{cursor:pointer;user-select:none}"
             ".lg i{display:inline-block;width:14px;height:3px;margin-right:4px;vertical-align:middle}.lg .off{opacity:.35;"
-            "text-decoration:line-through}</style></head><body>"
+            "text-decoration:line-through}#tools{margin:8px 0;display:flex;gap:8px;flex-wrap:wrap}#tools button{font:inherit;"
+            "font-size:12px;padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;cursor:pointer}"
+            "#tools button:hover{background:#eef2ff;border-color:#6366f1}</style></head><body>"
             f"<h1>{e(t)}</h1><div class='sub'>{e(note)}　滾輪縮放（Shift：只縮 Y、Alt：只縮 X）· 拖曳框選放大 · "
             "右鍵（或 Shift）拖曳平移 · 點兩下回到原本 · 滑鼠移上去看數值 · 點圖例開關線</div>"
-            "<div id='fig'></div><div id='legends'></div><div id='tip'></div>"
+            "<div id='fig'></div><div id='legends'></div><div id='tools'></div><div id='tip'></div>"
             f"<script id='spec' type='application/json'>{data}</script><script>{_JS}</script></body></html>")
