@@ -5,19 +5,19 @@ import matplotlib
 from cycler import cycler
 
 # ---- 配色 ----
-BG = "#eef2f8"           # 視窗底色
+BG = "#f4f6fb"           # 視窗底色（v2.76.0 起更淡）
 CARD = "#ffffff"         # 卡片
-BORDER = "#dfe5ef"
-HEADER = "#18223d"       # 頂部深藍
-HEADER_2 = "#253257"     # 頂部按鈕
-HEADER_TEXT = "#ffffff"
-HEADER_MUTED = "#9fb0d6"
+BORDER = "#e1e6ee"
+HEADER = "#ffffff"       # 頂部（v2.76.0 起白色；「藍紫（深色標題）」是以前的深藍）
+HEADER_2 = "#f0f2f6"     # 頂部按鈕
+HEADER_TEXT = "#1f2937"
+HEADER_MUTED = "#6b7280"
 TEXT = "#1f2937"
 MUTED = "#6b7280"
 FAINT = "#9ca3af"
 HOVER = "#f3f6fc"
 STRIPE = "#f8fafd"
-SUBTLE = "#f6f8fc"       # 樣式列等淡底
+SUBTLE = "#f8fafc"       # 樣式列等淡底
 FIELD = "white"          # 輸入框
 CHIP = "#f1f4f9"         # 小標籤底色
 TEXT_BG = "#f8fafc"      # 文字結果底色
@@ -139,6 +139,15 @@ def scale_label(setting):
     return SCALE_CHOICES[0][0]
 
 
+def header_is_light():
+    """標題列是亮的（v2.76.0 預設的白色）→ 標題列下面畫一條細線分開、按鈕用深色字。"""
+    try:
+        from .colors import is_light
+        return is_light(HEADER)
+    except Exception:
+        return False
+
+
 def setup_ttk(style, accent):
     """ttk 元件樣式（clam 主題可以自由上色）。切換 1D/2D 時重新呼叫以更新主色。"""
     a = ACCENTS[accent]
@@ -185,7 +194,11 @@ def setup_ttk(style, accent):
     style.map("Small.TButton", background=[("active", a["soft"])], foreground=[("active", a["text"])])
     style.configure("Header.TButton", background=HEADER_2, foreground=HEADER_TEXT, borderwidth=0,
                     padding=(12, 6))
-    style.map("Header.TButton", background=[("active", a["main"]), ("pressed", a["dark"])])
+    if header_is_light():                          # 白色標題列：滑過去是淡主色底、主色字（不是整塊深藍）
+        style.map("Header.TButton", background=[("pressed", a["soft"]), ("active", a["soft"])],
+                  foreground=[("active", a["text"])])
+    else:
+        style.map("Header.TButton", background=[("active", a["main"]), ("pressed", a["dark"])])
 
     # 清單
     style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT,
@@ -302,7 +315,7 @@ def apply_mpl_style():
 
 def theme_palette(cfg):
     """設定 → 一整套顏色（dict）。新版：theme_base（一個顏色）；舊版：theme_preset / theme_custom。"""
-    from .colors import THEME_PRESETS, SWATCHES, derive_theme, legacy_theme, parse_color
+    from .colors import THEME_PRESETS, SWATCHES, DEFAULT_PRESET, PRESET_ALIASES, derive_theme, legacy_theme, parse_color
     cfg = cfg or {}
     a1, a2 = cfg.get("theme_accent_1d") or None, cfg.get("theme_accent_2d") or None
     try:
@@ -315,13 +328,13 @@ def theme_palette(cfg):
         try:
             base = parse_color(SWATCHES.get(base, base))
             if base == SWATCHES["預設藍"]:
-                th = THEME_PRESETS["藍紫（預設）"]
+                th = THEME_PRESETS[DEFAULT_PRESET]
                 return legacy_theme(th["header"], th["bg"], a1 or th["accent_1d"], a2 or th["accent_2d"])
             return derive_theme(base, a1, a2)
         except ValueError:
             pass
-    th = dict(THEME_PRESETS["藍紫（預設）"])
-    preset = cfg.get("theme_preset")
+    th = dict(THEME_PRESETS[DEFAULT_PRESET])
+    preset = PRESET_ALIASES.get(cfg.get("theme_preset"), cfg.get("theme_preset"))
     if preset in THEME_PRESETS:
         th.update(THEME_PRESETS[preset])
     if preset == "自訂":
@@ -329,7 +342,7 @@ def theme_palette(cfg):
     try:
         return legacy_theme(th["header"], th["bg"], a1 or th["accent_1d"], a2 or th["accent_2d"])
     except ValueError:
-        th = THEME_PRESETS["藍紫（預設）"]
+        th = THEME_PRESETS[DEFAULT_PRESET]
         return legacy_theme(th["header"], th["bg"], th["accent_1d"], th["accent_2d"])
 
 

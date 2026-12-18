@@ -54,13 +54,24 @@ def rgb_text(hex_color):
 
 
 # 介面配色預設組：標題列、背景、1D 主色、2D 主色
+# v2.76.0（使用者 2026-12-18「介面輕一點、乾淨一些、配色好看一點」）：預設改成白色標題列、更淡的底色和框線
 THEME_PRESETS = {
-    "藍紫（預設）": dict(header="#18223d", bg="#eef2f8", accent_1d="#2563eb", accent_2d="#7c3aed"),
+    "清爽（預設）": dict(header="#ffffff", bg="#f4f6fb", accent_1d="#2563eb", accent_2d="#7c3aed"),
+    "藍紫（深色標題）": dict(header="#18223d", bg="#eef2f8", accent_1d="#2563eb", accent_2d="#7c3aed"),
     "青綠": dict(header="#0f2f2e", bg="#edf5f4", accent_1d="#0d9488", accent_2d="#0284c7"),
     "暖橘": dict(header="#2c1c14", bg="#f7f2ec", accent_1d="#ea580c", accent_2d="#db2777"),
     "石墨": dict(header="#111827", bg="#f1f2f4", accent_1d="#475569", accent_2d="#6366f1"),
     "森林": dict(header="#14261b", bg="#eff4ef", accent_1d="#15803d", accent_2d="#a16207"),
 }
+
+DEFAULT_PRESET = "清爽（預設）"
+PRESET_ALIASES = {"藍紫（預設）": DEFAULT_PRESET}      # v2.75 以前的預設名稱 → 現在的預設
+
+
+def is_light(c):
+    """亮的顏色（白色標題列）→ 上面的按鈕、文字用深色。"""
+    return luminance(parse_color(c)) > 0.5
+
 
 DEFAULT_CYCLE = ["#2563eb", "#e4572e", "#17a398", "#f2a541", "#7c3aed", "#ef476f",
                  "#118ab2", "#8d6a9f", "#06d6a0", "#5c6b73"]
@@ -169,16 +180,14 @@ def derive_theme(base, accent_1d=None, accent_2d=None):
             hh = h
         a2 = accent_2d or ("#6366f1" if grey else _readable_accent(_second_hue(hh), 0.50, max(s, 0.6)))
         card = "#ffffff"
-        t = dict(dark=False, BG=bg, CARD=card, BORDER=mix(bg, "#94a3b8", 0.28),
+        t = dict(dark=False, BG=bg, CARD=card, BORDER=mix(bg, "#94a3b8", 0.22),
                  HEADER=_from_hls(hh, 0.15, 0.42 if not grey else 0.12), TEXT="#1f2937",
                  MUTED="#6b7280", FAINT="#9ca3af", HOVER=mix(bg, "#ffffff", 0.55),
                  STRIPE=mix(bg, "#ffffff", 0.75), SUBTLE=mix(bg, "#ffffff", 0.6), FIELD="#ffffff",
                  CHIP=mix(bg, "#ffffff", 0.35), TEXT_BG=mix(bg, "#ffffff", 0.82))
         acc_soft = lambda c: mix(c, "#ffffff", 0.88)                # noqa: E731
         acc_text = lambda c: mix(c, "#000000", 0.35)                # noqa: E731
-    t["HEADER_TEXT"] = readable_on(t["HEADER"])
-    t["HEADER_2"] = mix(t["HEADER"], "#ffffff", 0.12)
-    t["HEADER_MUTED"] = mix(t["HEADER"], t["HEADER_TEXT"], 0.62)
+    _header_shades(t)
     t["ACCENTS"] = {}
     for key, c in (("1D", a1), ("2D", a2)):
         c = parse_color(c)
@@ -191,7 +200,17 @@ def derive_theme(base, accent_1d=None, accent_2d=None):
 def legacy_theme(header, bg, accent_1d, accent_2d):
     t = derive_theme(bg, accent_1d, accent_2d)
     t["HEADER"] = parse_color(header)
-    t["HEADER_TEXT"] = readable_on(t["HEADER"])
-    t["HEADER_2"] = mix(t["HEADER"], "#ffffff", 0.12)
-    t["HEADER_MUTED"] = mix(t["HEADER"], t["HEADER_TEXT"], 0.62)
+    _header_shades(t)
     return t
+
+
+def _header_shades(t):
+    """標題列上的文字、按鈕底色：深色標題列 → 白字、按鈕亮一點；白色標題列 → 深色字、按鈕是淡灰。"""
+    t["HEADER_TEXT"] = readable_on(t["HEADER"])
+    if is_light(t["HEADER"]):
+        t["HEADER_TEXT"] = t.get("TEXT", "#1f2937")
+        t["HEADER_2"] = mix(t.get("BG", "#f4f6fb"), "#94a3b8", 0.10)
+        t["HEADER_MUTED"] = t.get("MUTED", "#6b7280")
+    else:
+        t["HEADER_2"] = mix(t["HEADER"], "#ffffff", 0.12)
+        t["HEADER_MUTED"] = mix(t["HEADER"], t["HEADER_TEXT"], 0.62)

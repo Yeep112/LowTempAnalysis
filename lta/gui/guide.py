@@ -474,10 +474,31 @@ def point_action(app, where):
     if code not in ("tools", "settings", "listmenu", "keys", "figure"):
         target = _find_text(box, H.where_token(where))
     w = target if target is not None else box
-    app.status(f"👉 在：{H.where_text(where)}", "info")
+    msg = f"👉 在：{H.where_text(where)}"
+    key = _icon_key(app, target)
+    if key is not None and not app.icon_shown(key):      # v2.76.0：收進「⋯ 更多」的 → 閃「⋯ 更多」；1D / 2D 才有的 → 說要切過去
+        place = app.icon_where(key)
+        if place in ("1D", "2D"):
+            msg = f"👉「{_wtext(target).strip()}」只有 {place} 的圖有：先切到上面的「{place}」"
+            w = getattr(app, "segment", None) or box
+        else:
+            msg = f"👉 在：圖上方那一排按鈕 › ⋯ 更多 ›「{_wtext(target).strip()}」"
+            w = getattr(app, "_more_btn", None) or box
+    app.status(msg, "info")
+    app._last_point_msg = msg                            # 測試用
     if w is None:
         return False
     return flash_box(app, w)
+
+
+def _icon_key(app, widget):
+    """圖上方那排按鈕的代碼（notes、clim…）；不是那排的 → None。"""
+    if widget is None:
+        return None
+    for k, b in (getattr(app, "_icon_btns", {}) or {}).items():
+        if b is widget:
+            return k
+    return None
 
 
 def action_map(app):
@@ -499,7 +520,7 @@ def action_map(app):
             "rail": app.toggle_left_rail, "text": app.toggle_text,
             "pipeline": app.open_pipeline, "ai": app.open_ai,
             "notes": app.open_notes, "clim": app.open_clim,
-            "cuts": lambda: app._cuts_ui().cut_menu(app, app._cut_btn),
+            "cuts": lambda: app._cuts_ui().cut_menu(app, app._icon_anchor("cut")),
             "stars": lambda: (app.only_star_var.set(True), app._on_mark_filter()),
             "fill_series": app.focus_fill_series,
             "only_sel": app.toggle_only_selected,
@@ -515,7 +536,7 @@ def action_map(app):
             "offline_mode": lambda: app.set_offline_mode(not app.offline_mode()), "cleanup": app.open_cleanup,
             "plugins": app.open_plugin_dir,
             "panels": app.show_all_panels, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
-            "pins": app.open_pins, "shortcuts": lambda: app._cheats().show_shortcuts(app),
+            "pins": app.open_pins, "palette": lambda: CommandPalette(app), "more": app._more_menu, "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
             "map": lambda: HelpCenter(app, ("map", None)),
             "whatis": lambda: WhatIs(app),
@@ -671,7 +692,7 @@ def _score(query, text):
 
 
 class CommandPalette:
-    def __init__(self, app):
+    def __init__(self, app, query=""):
         self.app = app
         old = getattr(app, "_palette", None)
         if old is not None:
@@ -730,6 +751,12 @@ class CommandPalette:
             self.win.geometry(f"{w}x{T.px(430)}+{r.winfo_rootx() + (r.winfo_width() - w) // 2}+{r.winfo_rooty() + T.px(80)}")
         except Exception:
             pass
+        if query:                                       # v2.76.0：標題列「🔍 找功能」打的字帶過來（游標在最後）
+            self.var.set(query)
+            try:
+                self.entry.icursor("end")
+            except Exception:
+                pass
         self.refresh()
         self.entry.focus_set()
 

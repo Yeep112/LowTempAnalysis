@@ -275,6 +275,7 @@ class App:
         self._snap_col_vals = {}        # run 清單「ⓘ 儀器設定」那一欄的值（背景讀）
         self._param_conds = None
         self.gui_settings = ST.load_settings()
+        self._migrate_clean_ui()
         from ..core import registry as _RG
         _RG.HIDDEN_PARAMS.clear()                # 右鍵隱藏的選項（例如「扣背景」）：所有分析頁都不顯示、當作預設值
         _RG.HIDDEN_PARAMS.update(self.gui_settings.get("hidden_params") or [])
@@ -617,6 +618,9 @@ class App:
         h.pack(fill="x")
         h._lta_region = "header"                         # v2.67.0：區域（helptext.REGIONS；F1 功能地圖、盤點表）
         self._header = h
+        if T.header_is_light():                          # v2.76.0：白色標題列下面一條細線（不用整塊深色分開）
+            self._header_line = tk.Frame(self.root, bg=T.BORDER, height=1)
+            self._header_line.pack(fill="x")
         logo = tk.Frame(h, bg=T.HEADER)
         logo.pack(side="left", padx=(16, 24), pady=8)
         self.logo_mark = tk.Label(logo, text="◢", bg=T.HEADER, fg=T.ACCENTS["1D"]["main"],
@@ -650,6 +654,7 @@ class App:
         self.db_combo.bind("<<ComboboxSelected>>", lambda e: self.open_db(self._db_paths.get(self.db_var.get())))
         Tooltip(self.db_combo, lambda: (self._db_paths.get(self.db_var.get()) or (self.db.path if self.db else ""))
                 or "還沒開啟資料庫")
+        self._build_find_box(right)                     # v2.76.0：🔍 找功能（Ctrl+K 的搜尋框直接放在上面，看得到）
         ttk.Button(right, text="▤ 開啟檔案", style="Header.TButton", command=self._browse_db).pack(side="left", padx=(8, 4))
         ttk.Button(right, text="⟳ 重新整理", style="Header.TButton", command=self.refresh).pack(side="left", padx=4)
         self.tools_btn = ttk.Button(right, text="▾ 工具", style="Header.TButton",
@@ -672,6 +677,57 @@ class App:
         acb.bind("<Button-2>", lambda e: self._live_menu(e.x_root, e.y_root))
         Tooltip(acb, lambda: f"量測中自動更新：每 {self.live_s()} 秒看一次資料庫有沒有新的點，有就重新讀、重畫；"
                              "正在量的那筆在圖的左上角標「● 量測中…」。按右鍵（或 ⚙ 設定 →「資料與輸出」）改成幾秒看一次")
+
+    def _migrate_clean_ui(self):
+        """v2.76.0 一次性：以前記住「樣式列都展開」「說明卡展開」的，改成新的乾淨版面（都收起來，之後照使用者自己開的記）。"""
+        g = self.gui_settings
+        if g.get("ui_clean_v276"):
+            return False
+        g["ui_clean_v276"] = True
+        g["style_rows_by"] = {}
+        g["style_rows_open"] = []
+        g.pop("help_open", None)
+        g.pop("rows_one_at_a_time", None)
+        try:
+            ST.save_settings(g)
+        except Exception:
+            pass
+        return True
+
+    FIND_HINT = "🔍 找功能、設定…（Ctrl+K）"
+
+    def _build_find_box(self, parent):
+        """標題列的「🔍 找功能」搜尋框（使用者 2026-12-18：功能放在哪，使用者也要能用關鍵字找到）。
+        點進去或打字 → 打開 Ctrl+K「我想要…」，打的字帶過去；結果每一項都寫「在：哪一區 › 哪個按鈕」，Shift+Enter 閃一下在哪裡。"""
+        var = tk.StringVar(value=self.FIND_HINT)
+        e = ttk.Entry(parent, textvariable=var, width=22, style="Auto.TEntry", font=T.font(10))
+        e.pack(side="left", padx=(10, 0), ipady=1)
+        self.find_entry, self._find_var = e, var
+
+        def open_with(text=""):
+            var.set(self.FIND_HINT)
+            try:
+                self.root.focus_set()
+            except tk.TclError:
+                pass
+            return self._guide().CommandPalette(self, query=text)
+
+        def on_key(ev):
+            ch = getattr(ev, "char", "") or ""
+            if ev.keysym in ("Return", "KP_Enter", "Down"):
+                open_with("")
+                return "break"
+            if ch and ch.isprintable():
+                open_with(ch)
+                return "break"
+            return None
+        e.bind("<Button-1>", lambda ev: (open_with(""), "break")[1])
+        e.bind("<Key>", on_key)
+        self._find_open = open_with
+        Tooltip(e, "找功能、按鈕、設定、參數在哪裡：打關鍵字（例如 跳點、單位、平移、存圖、Ic、扣背景），"
+                   "每一項都寫「在：哪一區 › 哪個按鈕」；Enter 直接做、Shift+Enter 閃一下告訴你在哪裡。"
+                   "也可以按 Ctrl+K；不知道從哪開始 → 📘 說明 →「🗺 功能地圖」")
+        return e
 
     KINDS = [("1D", "1D 曲線", "1D"), ("2D:field", "2D 磁場", "2D"), ("2D:gate", "2D 電場 × 電流", "2D"),
              ("2D:dualgate", "2D 電場 × 電場", "2D"), ("2D:none", "2D 其他", "2D")]
@@ -3141,8 +3197,9 @@ class App:
         self._remember_rows()
 
     def _rows_exclusive(self):
+        """一次只展開一列（v2.76.0 起預設：設定像抽屜，開一個、其他自己收起來，圖才有空間）。"""
         v = self.gui_settings.get("rows_one_at_a_time")
-        return self._small_screen() if v is None else bool(v)
+        return True if v is None else bool(v)
 
     def _rows_limit(self, rows):
         """一次只展開一列時，記住的「多列展開」只留第一列（依 樣式 → 多張圖 → 通用 的順序）。"""
@@ -3506,8 +3563,10 @@ class App:
         self._cut_btn = ttk.Button(g, text="✂ 切線", style="Small.TButton",
                                    command=lambda: self._cuts_ui().cut_menu(self, self._cut_btn))
         self._cut_btn.pack(side="left", padx=(4, 0))
-        self._more_btn = ttk.Button(g, text="⋯", style="Small.TButton", width=0, command=self._more_menu)
-        Tooltip(self._more_btn, "更多：📝 筆記、🎚 色階、✂ 切線（窄螢幕時收在這裡）")
+        self._more_btn = ttk.Button(g, text="⋯ 更多", style="Small.TButton", width=0, command=self._more_menu)
+        self._icon_group_main = g
+        Tooltip(self._more_btn, lambda: "更多：" + "、".join(lab for lab, _f in self._more_items() if lab) +
+                "（比較少用的收在這裡，畫面乾淨一點；找不到某個功能 → 上面的「🔍 找功能」或 Ctrl+K）")
         Tooltip(self._cut_btn, "2D 色圖的切線：一次產生一組（起點、終點、間距，可以用色盤上色）、複製 / 貼上切線位置"
                                "（貼到別的 run、「指定位置的疊圖」也可以）、斜率清單（Ctrl + 拖曳畫斜線量斜率）")
         Tooltip(self._clim_btn, "色階：看色圖的數值分布（直方圖），拖曳上下限、調 gamma（弱訊號不用 log 也看得到）；"
@@ -3518,6 +3577,7 @@ class App:
                                 "套用到所有分析功能；依資料庫記住")
         self._tb_group = icons.group(right=True)          # matplotlib 的工具列（🏠←→✥🔍）自己一組：放不下時整組換行，不會被切掉
         g = icons.group(right=True)
+        self._icon_group_right = g
         b = ttk.Button(g, text="✎ 標籤", style="Small.TButton", command=self.edit_labels)
         b.pack(side="left", padx=(0, 4))
         Tooltip(b, "標題、軸標籤與每張子圖的範圍（也可以直接在圖上的字點兩下改名）")
@@ -3537,10 +3597,13 @@ class App:
                                cut=self._cut_btn, submean=self._submean_btn, erase=self._erase_btn)
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
                             "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂"),
-                            "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ"), "erase": ("⌫ 橡皮擦", "⌫")}
+                            "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ"), "erase": ("⌫ 橡皮擦", "⌫"),
+                            "more": ("⋯ 更多", "⋯ 更多")}
+        self._icon_btns["more"] = self._more_btn
         self._icons_compact = False
         for key in self._icon_texts:
             self._apply_icon_text(key)
+        self._apply_overflow()                            # v2.76.0：少用的收進「⋯ 更多」、只在 1D / 2D 有用的只在那邊出現
         icons.bind("<Configure>", self._on_icons_resize, add="+")
         Tooltip(self._focus_btn, "專注模式（F11，或在圖的空白處點兩下）：暫時藏起左欄、中欄、樣式列和文字結果，"
                                  "圖放到最大；再按一次 F11 或 Esc 回來")
@@ -3735,7 +3798,7 @@ class App:
             var.trace_add("write", lambda *a: self._refresh_row_btns())
         opened = self.gui_settings.get("style_rows_open")
         if opened is None:
-            opened = not self._small_screen()
+            opened = []                                   # v2.76.0：預設都收起來（只留一排按鈕，圖最大）
         self._set_style_rows(self._rows_limit(self._rows_set(opened)))
 
     def _on_icons_resize(self, e):
@@ -3757,42 +3820,94 @@ class App:
             self._apply_overflow()
             self._icon_row.after_idle(self._icon_row.reflow)
 
-    OVERFLOW = ("notes", "clim", "submean", "cut")      # 窄螢幕時收進「⋯」的按鈕（比較少用的）
+    # v2.76.0（使用者 2026-12-18「按鈕介面太複雜，一般人也要一目瞭然」）：圖上方那排按鈕
+    #   · 只在 1D / 2D 有用的只在那邊出現（色階、切線是 2D 的；橡皮擦是 1D 的）
+    #   · 比較少用的（標籤、釘選、筆記）一律收進「⋯ 更多」；窄螢幕再多收幾個
+    ICON_ORDER = {"main": ("pipe", "notes", "clim", "submean", "erase", "cut"),
+                  "right": ("labels", "copy", "pin", "focus")}
+    ICON_ONLY = {"clim": "2D", "cut": "2D", "erase": "1D"}
+    ICON_MORE = ("labels", "pin", "notes")              # 一律在「⋯ 更多」裡
+    OVERFLOW = ("notes", "clim", "submean", "cut")      # 窄螢幕時也收進「⋯」的按鈕（比較少用的）
+
+    def icon_shown(self, key):
+        """圖上方那排按鈕現在有沒有直接顯示（沒有 → 在「⋯ 更多」裡，或這一類資料用不到）。"""
+        only = self.ICON_ONLY.get(key)
+        if only and only != getattr(self, "category", "1D"):
+            return False
+        if key in self.ICON_MORE:
+            return False
+        return not (getattr(self, "_icons_compact", False) and key in self.OVERFLOW)
+
+    def icon_where(self, key):
+        """按鈕在哪裡（Ctrl+K「只帶我去」、找功能用）："bar"（直接看得到）、"more"（⋯ 更多裡）、"1D" / "2D"（要切過去才有）。"""
+        only = self.ICON_ONLY.get(key)
+        if only and only != getattr(self, "category", "1D"):
+            return only
+        return "bar" if self.icon_shown(key) else "more"
+
+    def _icon_anchor(self, key):
+        """選單要從哪個按鈕下面跳出來：按鈕收起來了就從「⋯ 更多」。"""
+        b = getattr(self, "_icon_btns", {}).get(key)
+        return b if b is not None and self.icon_shown(key) else self._more_btn
 
     def _apply_overflow(self):
         btns = getattr(self, "_icon_btns", {})
         try:
-            for key in self.OVERFLOW:
-                b = btns.get(key)
-                if b is None:
-                    continue
-                if self._icons_compact:
-                    b.pack_forget()
-                else:
-                    b.pack(side="left", padx=(4, 0))
-            if self._icons_compact:
-                self._more_btn.pack(side="left", padx=(4, 0))
-            else:
-                self._more_btn.pack_forget()
+            for grp, keys in self.ICON_ORDER.items():
+                for key in keys:
+                    b = btns.get(key)
+                    if b is not None:
+                        b.pack_forget()
+                if grp == "main":
+                    self._more_btn.pack_forget()
+                for key in keys:                            # 照固定的順序重新排（不會因為收起來又放回去而亂掉）
+                    b = btns.get(key)
+                    if b is not None and self.icon_shown(key):
+                        b.pack(side="left", padx=(4, 0) if grp == "main" else (0, 4))
+                if grp == "main":
+                    self._more_btn.pack(side="left", padx=(4, 0))
+            row = getattr(self, "_icon_row", None)
+            if row is not None:
+                row.after_idle(row.reflow)
         except (tk.TclError, AttributeError):
             pass
 
+    def _more_items(self):
+        """「⋯ 更多」裡有什麼：[(文字, 動作)]；("", None) = 分隔線。"""
+        items = []
+        hid = lambda k: not self.icon_shown(k) and self.icon_where(k) == "more"     # noqa: E731
+        if hid("labels"):
+            items.append(("✎ 標題、軸標籤、每張子圖的範圍", self.edit_labels))
+        if hid("pin"):
+            items.append(("📌 釘選目前的圖（改參數後並排比較）", self.pin_figure))
+        if hid("notes"):
+            full = self._icon_texts.get("notes", ("📝 筆記", ""))[0]
+            items.append((full.replace("📝 筆記", "📝 分析筆記"), self.open_notes))
+        if hid("clim"):
+            items.append(("🎚 色階（直方圖 · gamma）", self.open_clim))
+        if hid("submean"):
+            items.append((("✓ " if self.submean_on() else "") + "Δ 減平均（每條掃描減自己的平均）", self.toggle_submean))
+        if hid("cut"):
+            items.append(("✂ 切線（一組切線、複製貼上、斜率）…",
+                          lambda: self._cuts_ui().cut_menu(self, self._more_btn)))
+        items.append(("", None))
+        items.append(("🔍 找功能、設定在哪裡（Ctrl+K）", lambda: self._guide().CommandPalette(self)))
+        items.append(("⌨ 快捷鍵（?）", lambda: self._cheats().show_shortcuts(self)))
+        items.append(("❔ 怎麼做（手動調 B₀、holder、切線…）", lambda: self.show_howto(None)))
+        return items
+
     def _more_menu(self):
         m = tk.Menu(self.root, tearoff=0)
-        m.add_command(label="📝 分析筆記", command=self.open_notes)
-        m.add_command(label="🎚 色階（直方圖 · gamma）", command=self.open_clim)
-        m.add_command(label=("✓ " if self.submean_on() else "") + "Δ 減平均（每條掃描減自己的平均）",
-                      command=self.toggle_submean)
-        m.add_command(label="✂ 切線（一組切線、複製貼上、斜率）…",
-                      command=lambda: self._cuts_ui().cut_menu(self, self._more_btn))
-        m.add_separator()
-        m.add_command(label="📌 釘選目前的圖（比較用）", command=self.pin_figure)
-        m.add_command(label="⌨ 快捷鍵（?）", command=lambda: self._cheats().show_shortcuts(self))
-        m.add_command(label="❔ 怎麼做（手動調 B₀、holder、切線…）", command=lambda: self.show_howto(None))
+        for label, fn in self._more_items():
+            if not label:
+                m.add_separator()
+            else:
+                m.add_command(label=label, command=fn)
         m.add_separator()
         sample = self.current_sample()                   # v2.55.0：不用回到 Yeep Hub 再按
         m.add_command(label=f"📤 把樣品 {sample} 傳給 Magic Tool" if sample else "📤 傳給 Magic Tool（檔名看不出樣品編號）",
                       command=self.send_sample_to_magictool, state="normal" if sample else "disabled")
+        self._last_more_menu = m                          # 測試用
         try:
             m.tk_popup(self._more_btn.winfo_rootx(), self._more_btn.winfo_rooty() + self._more_btn.winfo_height())
         finally:
@@ -3935,6 +4050,8 @@ class App:
         self.prm_icon.configure(fg=a["main"])
         self.plot_icon.configure(bg=a["soft"], fg=a["main"])
         self.text.tag_configure("head", foreground=a["text"])
+        if hasattr(self, "_icon_btns"):
+            self._apply_overflow()                        # v2.76.0：色階 / 切線只在 2D、橡皮擦只在 1D
 
     # ================================================================== 資料庫
     def _scan_dbs(self, open_newest=False):
@@ -7713,7 +7830,7 @@ class App:
             labels.append(w)
             return w
         lab("什麼時候用：" + f["when"])
-        is_open = bool(self.gui_settings.get("help_open", not self._small_screen()))
+        is_open = bool(self.gui_settings.get("help_open", False))          # v2.76.0：預設收起來（點一下展開）
         t = lab(("▾ " if is_open else "▸ ") + "怎麼用（要選的資料 · 3 個步驟 · 怎麼看結果 · 常見問題）",
                 fg=acc["text"], font=T.font(9, "bold"), cursor="hand2")
         t.bind("<Button-1>", lambda e: self._toggle_help())
@@ -10875,8 +10992,8 @@ class App:
                 flow = Flow(self.fix_bar, bg=T.CARD, gap=T.px(6), pady=T.px(2))     # 按鈕多、字長時換行（窄螢幕不被切掉）
                 flow.pack(fill="x")
                 tk.Label(flow.group(), text="一鍵：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack()
-                for text, fn in show:
-                    ttk.Button(flow.group(), text=text, style="Accent.TButton",
+                for k, (text, fn) in enumerate(show):      # v2.76.0：只有第一個（最該按的）是主色，其他是淡的
+                    ttk.Button(flow.group(), text=text, style="SmallAccent.TButton" if k == 0 else "Small.TButton",
                                command=lambda f=fn, t=text: self._run_fix(f, t)).pack()
                 if more or len(self.text_sections()) >= 3:       # 文字結果分好幾段：「⋯ 更多」可以複製某一段
                     mb = ttk.Button(flow.group(), text=f"⋯ 更多（{len(more)}）" if more else "⋯ 更多",

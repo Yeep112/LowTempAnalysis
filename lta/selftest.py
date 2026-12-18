@@ -5530,6 +5530,50 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             if isinstance(_tb_b, dict):                      # 本機的假 Tk 沒有真的工具列
                 _tb_rel = [w.cget("relief") for w in _tb_b.values()]
                 assert len(_tb_rel) == 5 and all(r == "flat" for r in _tb_rel), _tb_rel
+            _lap("乾淨的介面：按鈕收進「⋯ 更多」、找功能")
+            # v2.76.0（使用者 2026-12-18「按鈕介面太複雜…一般人也要一目瞭然；功能放在哪，使用者也要能用關鍵字找到」）
+            assert app._rows_exclusive(), "樣式列預設要一次只開一列"
+            assert not app._migrate_clean_ui(), "乾淨版面的一次性設定跑了第二次"
+            _cat76 = app.category
+            try:
+                for _c76, _shown, _hidden in (("1D", {"pipe", "erase", "copy", "focus"}, {"clim", "cut", "notes", "pin", "labels"}),
+                                              ("2D", {"pipe", "clim", "copy", "focus"}, {"erase", "notes", "pin", "labels"})):
+                    app.category = _c76
+                    app._apply_overflow()
+                    root.update()
+                    for _k76 in _shown:
+                        assert app.icon_shown(_k76) and app.icon_where(_k76) == "bar", (_c76, _k76)
+                    for _k76 in _hidden:
+                        assert not app.icon_shown(_k76), (_c76, _k76)
+                    _labs76 = " ".join(l_ for l_, _f in app._more_items())
+                    assert "📌" in _labs76 and "📝" in _labs76 and "✎" in _labs76, _labs76
+                    assert ("🎚" in _labs76) == (_c76 == "2D" and app._icons_compact), _labs76
+                    _packed76 = app._icon_group_main.pack_slaves() if hasattr(app._icon_group_main, "pack_slaves") else None
+                    if _packed76 is not None and isinstance(_packed76, (list, tuple)):
+                        assert app._more_btn in _packed76 and app._notes_btn not in _packed76, _packed76
+                app.category = "1D"
+                app._apply_overflow()
+                assert app.icon_where("clim") == "2D" and app.icon_where("notes") == "more"
+                # 找功能：收在「⋯ 更多」的按鈕 → 閃「⋯ 更多」、狀態列說在裡面；2D 才有的 → 說要切到 2D
+                from .gui import guide as _G76
+                _G76.point_action(app, "icons: 📌 釘選")
+                assert "⋯ 更多" in app._last_point_msg, app._last_point_msg
+                _G76.point_action(app, "icons: 🎚 色階")
+                assert "2D" in app._last_point_msg, app._last_point_msg
+                _G76.point_action(app, "icons: ⋯ 更多 → 📌 釘選目前的圖")
+                assert "⋯ 更多" in app._last_point_msg, app._last_point_msg
+            finally:
+                app.category = _cat76
+                app._apply_overflow()
+            from . import helptext as _H76
+            assert _H76.split_where(next(a_[4] for a_ in _H76.ACTIONS if a_[3] == "palette"))[0] == "header"
+            _pal76 = app._find_open("跳點")                   # 標題列的搜尋框：打的字帶到 Ctrl+K
+            try:
+                assert _pal76.var.get() == "跳點" and _pal76.shown, "找功能沒有帶字過去"
+                assert any("橡皮擦" in str(x_[0]) for x_ in _pal76.shown[:8]), [x_[0] for x_ in _pal76.shown[:8]]
+            finally:
+                _pal76.win.destroy()
+            assert app._find_var.get() == app.FIND_HINT
             _lap("同一類的參數放一起")
             # 使用者 2026-12-15：同一類功能放一起比較好找 →「對準磁場中心 B₀」「色階」「右邊的切線」各一區、上面有小標題
             app._panel_cache = {}                           # 重建參數區（不用快取）

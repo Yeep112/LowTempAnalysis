@@ -13,6 +13,28 @@
 （目前沒有）
 
 
+## v2.76.0（2026-12-18 10:52–）— 乾淨的介面：白色標題列、按鈕收進「⋯ 更多」、標題列的「🔍 找功能」
+
+使用者 10:49（截圖，圖上方六、七列按鈕和設定）：「功能越來越多，按鈕介面開始有點太複雜…一般人也要能一目瞭然」；
+我提了六點建議後 10:52：「功能放在哪，使用者也要能知道，通過搜尋關鍵字的方式等等。開始吧；要注意美觀，讓整體介面輕一點、乾淨一些，配色也可以好看一點」。
+
+- 配色（`gui/colors.py`、`gui/theme.py`）：新預設 `THEME_PRESETS["清爽（預設）"]`（白色標題列、底色 `#f4f6fb`、框線淡一點 `mix(bg, #94a3b8, 0.22)`）；
+  以前的預設改名「藍紫（深色標題）」，舊設定的「藍紫（預設）」經 `PRESET_ALIASES` 對到新的預設；`_header_shades`：亮的標題列 → 深色字、淡灰按鈕，
+  `T.header_is_light()` → `Header.TButton` 滑過去是淡主色底（不是整塊深藍）、標題列下面一條 1px 線（`app._header_line`）。
+- 標題列 `_build_find_box`：「🔍 找功能、設定…（Ctrl+K）」（看起來是搜尋框，點進去或打字 → `CommandPalette(app, query=…)`，打的字帶過去）；
+  `CommandPalette` 多了 `query`。
+- 圖上方那排按鈕（`app.py`）：`ICON_ORDER`／`ICON_ONLY`（色階、切線只在 2D；橡皮擦只在 1D）／`ICON_MORE`（標籤、釘選、筆記一律在「⋯ 更多」）／`OVERFLOW`（窄螢幕再收）；
+  `icon_shown`、`icon_where`（bar／more／1D／2D）、`_icon_anchor`；`_apply_overflow` 照固定順序重排（建好時、`_apply_accent` 換 1D／2D 時）；
+  「⋯ 更多」一直在（`_more_items` 跟著收起來的按鈕變）。
+- 找功能指位置（`guide.point_action`）：找到的按鈕收在「⋯ 更多」→ 閃「⋯ 更多」、狀態列「在：圖上方那一排按鈕 › ⋯ 更多 ›「…」」；只有 2D／1D 有 → 說要切過去、閃 1D／2D 切換。
+  `helptext.ACTIONS`：新「🔍 找功能」「⋯ 更多」，釘選、筆記的位置改成「⋯ 更多 → …」；`action_map` 加 `palette`、`more`。
+- 樣式三列：`_rows_exclusive` 預設 True（一次開一列）、`style_rows_open` 預設全收；說明卡「怎麼用」預設收起；
+  `_migrate_clean_ui`（`gui_settings["ui_clean_v276"]`）第一次開把以前記住的展開狀態清掉一次。
+- 「一鍵：」那一列：第一個 `SmallAccent`、其他 `Small`（以前整排大的主色按鈕）。
+- 試過把「輔助」參數移到進階設定（圖上方已經有「＋」），但會把「對準磁場中心 B₀」那一區拆散（selftest 同一類放一起），沒做。
+- selftest GUI 段「乾淨的介面：按鈕收進「⋯ 更多」、找功能」。
+- 還沒做：簡單／完整模式、Magic Tool 也照這套整理。
+
 ## v2.75.1（2026-12-17 18:56–）— d²V/dI² 的疊圖平移、清單完整的實驗描述
 
 使用者 18:56 錄影：「shift 的功能好像沒有作用；另外實驗描述那邊好像因為排版問題不能看到完整資訊」。
