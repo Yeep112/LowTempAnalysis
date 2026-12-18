@@ -1,0 +1,100 @@
+"""算好的掃描範圍記在這台電腦上（v2.77.0，使用者 2026-12-18「大資料庫只讀需要的部分」）。
+
+清單的「掃描範圍」「I 範圍」「B 範圍」要讀過每一筆資料才知道；以前每次開資料庫都在背景全部讀一遍，
+大的資料庫（幾千筆、放在網路磁碟）在舊電腦上會拖很久。現在算好的照「GUID ＋ 點數」記在使用者資料夾，
+下次開同一個資料庫（或它的複本）直接用，不用再讀資料。點數變了（量測中、續量）就重算。
+
+檔案：<使用者資料夾>/range_cache/<資料庫路徑的雜湊>.json；只放範圍數字，不放量測資料。"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import threading
+
+VERSION = 1
+MAX_ENTRIES = 20000
+_LOCK = threading.Lock()
+
+
+def _dir(create=True):
+    """自我測試時（LTA_SELFTEST）不寫到使用者的資料夾：只用 LTA_RANGE_CACHE_DIR（測試自己的暫存資料夾）。"""
+    from . import paths as P
+    d = os.environ.get("LTA_RANGE_CACHE_DIR")
+    if not d:
+        if os.environ.get("LTA_SELFTEST"):
+            raise OSError("自我測試不寫範圍快取")
+        d = os.path.join(P.user_dir(create=create), "range_cache")
+    if create:
+        os.makedirs(d, exist_ok=True)
+    return d
+
+
+def path_for(db_path, create=True):
+    key = hashlib.sha1(os.path.abspath(str(db_path)).lower().encode("utf-8")).hexdigest()[:16]
+    return os.path.join(_dir(create), key + ".json")
+
+
+def _key(info):
+    g = str(getattr(info, "guid", "") or "")
+    return f"{g or 'run' + str(info.run_id)}:{int(info.n_points)}"
+
+
+def _tup(v):
+    """JSON 讀回來是 list → 和 compute_ranges 一樣的 (最小, 最大, 路徑)。"""
+    if isinstance(v, list) and len(v) == 3:
+        return (float(v[0]), float(v[1]), [float(x) for x in (v[2] or [])])
+    if isinstance(v, list) and len(v) == 2:
+        return (float(v[0]), float(v[1]))
+    return None
+
+
+def load(db_path):
+    try:
+        with open(path_for(db_path, create=False), encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and data.get("v") == VERSION and isinstance(data.get("runs"), dict):
+            return data
+    except (OSError, ValueError, TypeError):
+        pass
+    return {"v": VERSION, "runs": {}}
+
+
+def get(cache, info):
+    """記得的範圍 → dict（和 compute_ranges 一樣）；沒有 → None。"""
+    raw = (cache or {}).get("runs", {}).get(_key(info))
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for name, v in raw.items():
+        t = _tup(v)
+        if t is not None:
+            out[name] = t
+    return out
+
+
+def put(cache, info):
+    if info.ranges is None:
+        return
+    with _LOCK:
+        cache.setdefault("runs", {})[_key(info)] = {n: [v[0], v[1], list(v[2]) if len(v) > 2 else []]
+                                                    for n, v in info.ranges.items()}
+
+
+def save(db_path, cache):
+    """寫回（太多筆時丟掉最早記的）；寫不進去不影響使用。"""
+    try:
+        with _LOCK:
+            runs = cache.get("runs", {})
+            if len(runs) > MAX_ENTRIES:
+                for k in list(runs)[:len(runs) - MAX_ENTRIES]:
+                    runs.pop(k, None)
+            text = json.dumps({"v": VERSION, "db": os.path.abspath(str(db_path)), "runs": runs}, ensure_ascii=False)
+        p = path_for(db_path)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, p)
+        return True
+    except (OSError, TypeError, ValueError):
+        return False

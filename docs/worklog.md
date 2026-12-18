@@ -13,6 +13,32 @@
 （目前沒有）
 
 
+## v2.77.0（2026-12-18 11:41–）— 學市面上的量測／分析軟體（一開始做在 v2.76.0 裡，推之前使用者收了 v2.76.0 → 改成 v2.77.0）
+
+使用者 11:39「比較一下現在市面上有的量測平台…我的軟體可以再怎麼調整」→ 我比了 plottr、arbok-inspector、pyplotter、Labber、
+LabOne、MeasureLINK、Origin，提了八項；11:41 把八項全部貼回來（= 全部做）。
+
+1. 📜 複製成 Python 程式碼（LabOne）：新 `lta/api.py`（不碰 tkinter：`plot`、`data`、`Session`（讀樣品資料夾的 per_run 設定 + 使用者的
+   gui_settings，和 `App._apply_gate_roles` / `_apply_current_unit` 一樣套到全域；`applied()` 畫完還原）、`describe_view` / `finish`
+   （範圍、軸名稱、log））；`core/codegen.py`（`changed_params` 只寫改過的參數、`snippet` 產生程式）；`gui/codegen_ui.py`（收集狀態、視窗、存 .py）。
+2. 🗂 歷史圖（LabOne History）：`gui/history_ui.py`；`App._show` 畫完 `record()`（記線的資料、每條最多 4000 點，同一張圖重畫只更新那一筆；
+   最多 40 筆，⭐ 的不擠掉）；視窗勾選疊圖（每一筆一種線型）、改名、↺ `restore()`。`pin_figure` 也把最新的那筆 ⭐。
+3. 📊 分析範本（Origin）：`core/summary.py`（結果卡的字 → 數字、SI、CSV、HTML 報告）、`gui/summary_ui.py`（範本存在 gui_settings["templates"]；
+   一筆一筆在主執行緒畫（`after` 之間讓介面喘口氣）；「同一組的所有溫度」用 `same_group_runs`；自動更新每 5 秒看 `stale()`）。
+4. 🏷 標籤（Labber）：`App.run_tags`（per_run 的 "__tags__"）、`set_run_tags`（Ctrl+Z："__tags__"）、`add_tags`、`tag_dialog`、`tag_prefix`
+   （清單描述前面）；`_visible_runs` 的 `#標籤` / `-#標籤`；`runfilter.token_problem` 不把 # 當成寫錯的條件。
+5. 大資料庫（arbok-inspector）：📅 `date_menu` / `set_date_filter`（今天、最近 N 天、某一天）；`BIG_DB = 1000` 筆以上一開只列最近 7 天；
+   `_preload_order`（看得到的、新的先讀；大資料庫只讀看得到的）；新 `core/rangecache.py`（算好的範圍照 GUID＋點數記在使用者資料夾
+   range_cache\；自我測試不寫，除非給 LTA_RANGE_CACHE_DIR）。沒有做「清單照日期分組成樹狀」：清單的程式和測試有 30 幾處把每一列當成 run，風險太大。
+6. 🌡 冷凍機 log（pyplotter、MeasureLINK）：`core/fridgelog.py`（BlueFors：每天一個 yy-mm-dd 資料夾，CHn T/R、maxigauge、Flowmeter）、
+   `gui/fridge_ui.py`；設定 gui_settings["fridge_log"]（folder、main、names）；`App.fridge_text` 接到清單下面那一行。
+7. 🌐 互動 HTML（arbok-inspector 的 Plotly）：`core/htmlfig.py`（自己的 canvas JS，不用網路：縮放、框選、平移、看數值、色圖 Z、圖例開關）；
+   存圖多一個 HTML、`App.save_html` / `save_html_dialog`。
+8. FFT／直方圖：`analysis1d/spectrum.py`（「FFT 頻譜（找週期、雜訊頻率）」「直方圖（數值分布、雜訊 σ、跳點）」）、`analysis2d/spectrum2d.py`
+   （「FFT／直方圖（色圖…）」）。做成功能而不是資料處理的一步：FFT 換掉了 X 軸，其他功能接在後面沒有意義。
+- 入口：⋯ 更多（範本、程式碼、HTML、冷凍機、歷史圖）、清單右鍵（標籤、範本、冷凍機）、Ctrl+K（helptext.ACTIONS 都加了，action_map 也是）。
+- selftest：`check_api_codegen`、`check_v276_tools`（不開視窗）；GUI 段「v2.76.0：Python 程式碼、歷史圖、範本總表、標籤、📅、冷凍機、HTML」。
+
 ## v2.76.0（2026-12-18 10:52–）— 乾淨的介面：白色標題列、按鈕收進「⋯ 更多」、標題列的「🔍 找功能」
 
 使用者 10:49（截圖，圖上方六、七列按鈕和設定）：「功能越來越多，按鈕介面開始有點太複雜…一般人也要能一目瞭然」；

@@ -1046,6 +1046,165 @@ def check_volt_unit():
     return "μV：量到的電壓換、閘極電壓不換"
 
 
+def check_api_codegen(db_path, runs):
+    """v2.77.0（使用者 2026-12-18，學 LabOne）：📜 複製成 Python 程式碼 → lta.api 在 Jupyter 畫出和介面一樣的圖。"""
+    import contextlib
+    import io
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from . import api
+    from .core import codegen as CG, measurement as M
+    from .core.db import QDB
+    from .core.registry import Item, defaults_for
+    db = QDB(db_path)
+    ids = runs["iv"][:3]
+    a = api.find_analysis("微分 dV/dI · dI/dV")
+    # api.plot 和直接用登錄的函式畫的一樣（線的數量、資料）
+    fig, res = api.plot(db_path, runs=ids, analysis=a.name, use_saved=False)
+    ref = Figure(figsize=(8, 6))
+    FigureCanvasAgg(ref)
+    its = [Item(db.load(r), f"run {r}", f"C{k}") for k, r in enumerate(ids)]
+    p = defaults_for(a, its)
+    if a.compute is not None:
+        p["_data"] = a.compute(its, dict(p), lambda *x: None)
+    a.func(ref, its, p)
+    la = [ln for ax in api.main_axes(fig) for ln in ax.get_lines()]
+    lb = [ln for ax in api.main_axes(ref) for ln in ax.get_lines()]
+    assert len(la) == len(lb) and la, (len(la), len(lb))
+    assert all(np.allclose(np.asarray(x.get_ydata(), float), np.asarray(y.get_ydata(), float), equal_nan=True)
+               for x, y in zip(la, lb)), "api 畫的和介面的函式不一樣"
+    # GUID 也找得到；畫完全域狀態（單位、通道）還原
+    before = dict(M.UNIT_OVERRIDE)
+    g = [db.info(r).guid for r in ids]
+    fig2, _r = api.plot(db_path, guids=g, analysis=a.name, use_saved=False, units={"A": 1e-6},
+                        view=[{"xlim": [-1.0, 1.0], "yscale": "log"}])
+    assert dict(M.UNIT_OVERRIDE) == before, "api 改到介面的單位設定"
+    ax0 = api.main_axes(fig2)[0]
+    assert tuple(round(x, 6) for x in ax0.get_xlim()) == (-1.0, 1.0) and ax0.get_yscale() == "log"
+    assert api.describe_view(fig2)[0]["yscale"] == "log"
+    try:
+        api.find_analysis("不存在的功能 zz")
+        raise AssertionError("找不到的功能要報錯")
+    except KeyError:
+        pass
+    # 產生的程式碼：只寫改過的參數、可以直接執行、畫出一樣多的線
+    st = dict(tool_root=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), db=db_path, analysis=a.name,
+              version="test", when="now", runs=ids, guids=g,
+              params=CG.changed_params(dict(p, window=99, _data=1, per={}), defaults_for(a, its)),
+              pipeline=[{"key": "smooth", "on": True}], labels=[f"run {r}" for r in ids],
+              colors=["#2563eb", "#e4572e", "#17a398"], view=api.describe_view(ref), figsize=[8, 6],
+              style={"grid": True, "ticks": 9})
+    assert st["params"] == {"window": 99}, st["params"]
+    code = CG.snippet(st)
+    compile(code, "<snippet>", "exec")
+    assert "api.plot(" in code and "guids=" in code and "'window': 99" in code and "load_by_guid" in code
+    env = {}
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        exec(code.replace("\nfig  #", "\n_ = fig  #"), env)
+    assert len([ln for ax in api.main_axes(env["fig"]) for ln in ax.get_lines()]) == len(lb)
+    d = api.data(db_path, guid=g[0], use_saved=False)
+    assert len(d) >= 2 and all(isinstance(v, np.ndarray) for v in d.values())
+    return f"api 畫的和介面一樣（{len(la)} 條線）；程式碼 {code.count(chr(10))} 行可以直接執行"
+
+
+def check_v276_tools():
+    """v2.77.0（使用者 2026-12-18 比較市面上的軟體後要的）：FFT／直方圖、範本總表的數字和報告、冷凍機 log、範圍快取、互動 HTML。"""
+    import json as _json
+    from types import SimpleNamespace
+    from datetime import datetime
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .analysis1d import spectrum as SPC
+    from .core import summary as S, fridgelog as FL, rangecache as RC, htmlfig as HF
+    rng = np.random.default_rng(3)
+    # FFT：週期 0.25 的振盪（加斜的背景）→ 找回 0.25；直方圖：σ = 0.01 的雜訊加 3 個跳點 → σ ≈ 0.01、找到跳點
+    x = np.linspace(-1, 1, 2001)
+    f, amp, peak = SPC.spectrum(x, 0.3 * x + np.sin(2 * np.pi * x / 0.25) + 0.01 * rng.normal(size=x.size))
+    assert abs(1 / peak - 0.25) < 0.01, 1 / peak
+    y = 0.01 * rng.normal(size=4000)
+    y[[100, 2000, 3500]] += 0.5
+    sig = SPC.noise_sigma(y)
+    assert 0.008 < sig < 0.012 and int(np.sum(np.abs(y) > 5 * sig)) == 3, sig
+    assert SPC.uniform([1, 2], [1, 2]) is None
+    # 範本總表：結果卡的字 → 數字（單位前綴換成 SI）、CSV、報告
+    assert S.parse_value("1.23 μA") == (1.23, "μA") and S.parse_value("Δ = 0.055 meV") == (0.055, "meV")
+    assert S.parse_value("R_N = 12.5 ± 0.3 Ω")[0] == 12.5 and S.parse_value("—") == (None, "")
+    _si = S.to_si(1.5, "nA")
+    assert abs(_si[0] - 1.5e-9) < 1e-20 and _si[1] == "A" and S.to_si(2.0, "mK") == (2.0e-3, "K") and S.to_si(3.0, "") == (3.0, "")
+    rows = [dict(run=5, T=0.5, desc="IV, T_0.5K", cards={"Ic": "1.2 μA", "R_N": "10 Ω"}),
+            dict(run=6, T=1.0, desc="IV, T_1K", cards={"Ic": "800 nA"}, error=""),
+            dict(run=7, T=1.5, desc="IV, T_1.5K", cards={}, error="點太少")]
+    assert S.columns(rows) == ["Ic", "R_N"]
+    cv = S.column_values(rows, "Ic")
+    assert [round(v, 12) for _r, _T, v, _u in cv] == [1.2e-6, 8e-7] and cv[0][3] == "A", cv
+    txt = S.csv_text(rows)
+    assert txt.splitlines()[0].startswith("run,T (K),實驗描述,Ic,Ic（數值）") and "\"IV, T_0.5K\"" in txt
+    rep_html = S.report_html("📊 測試", {"analysis": "微分", "params": {"window": 11}}, rows, summary_png=b"\x89PNG")
+    assert "<table>" in rep_html and "800 nA" in rep_html and "⚠ 點太少" in rep_html and "window = 11" in rep_html
+    # 冷凍機 log：照 BlueFors 的格式做一天的假 log
+    d = TMP.mkdtemp(prefix="lta_fridge_")
+    try:
+        day = datetime(2026, 12, 17, 10, 0, 0)
+        folder = os.path.join(d, "26-12-17")
+        os.makedirs(folder)
+        t0 = day.timestamp()
+        with open(os.path.join(folder, "CH6 T 26-12-17.log"), "w", encoding="utf-8") as f_:
+            for k in range(0, 3600, 60):
+                tt = datetime.fromtimestamp(t0 + k)
+                f_.write(f" {tt:%d-%m-%y},{tt:%H:%M:%S},{0.012 + 1e-6 * k:.6E}\n")
+        with open(os.path.join(folder, "maxigauge 26-12-17.log"), "w", encoding="utf-8") as f_:
+            for k in range(0, 3600, 120):
+                tt = datetime.fromtimestamp(t0 + k)
+                f_.write(f"{tt:%d-%m-%y},{tt:%H:%M:%S},CH1,        ,1, 1.20E-02,0,1,CH2,       ,1, 3.40E+00,0,1,\n")
+        assert set(FL.day_folders(d)) == {"2026-12-17"} and FL.channels(d) == ["6"]
+        info = SimpleNamespace(start="2026-12-17 10:20:00", duration_s=600.0, run_id=1)
+        w = FL.run_window(info)
+        t, v = FL.series(d, w[0], w[1], "6")
+        st = FL.stats(t, v)
+        assert t.size == 11 and abs(st["mean"] - (0.012 + 1e-6 * 1500)) < 1e-6 and st["drift"] > 0, st
+        tp, vp = FL.series(d, t0, t0 + 3600, "CH2", "P")
+        assert tp.size == 30 and np.allclose(vp, 3.4)
+        txt = FL.describe(d, info, "6", "MXC")
+        assert txt.startswith("🌡 MXC 13.5 mK ±") and "漂" in txt, txt
+        assert FL.describe(d, SimpleNamespace(start="2020-01-01 00:00:00", duration_s=5.0, run_id=2)) == ""
+        assert FL.fmt_T(0.0123) == "12.3 mK" and FL.fmt_T(1.5) == "1.5 K"
+        # 範圍快取：照 GUID ＋ 點數；點數變了就不用舊的
+        os.environ["LTA_RANGE_CACHE_DIR"] = d
+        try:
+            inf = SimpleNamespace(guid="abc", run_id=3, n_points=100, ranges={"I": (-1e-6, 1e-6, [0.0, 1e-6, -1e-6])})
+            c = RC.load(os.path.join(d, "x.db"))
+            RC.put(c, inf)
+            assert RC.save(os.path.join(d, "x.db"), c)
+            c2 = RC.load(os.path.join(d, "x.db"))
+            assert RC.get(c2, inf) == {"I": (-1e-6, 1e-6, [0.0, 1e-6, -1e-6])}
+            assert RC.get(c2, SimpleNamespace(guid="abc", run_id=3, n_points=101)) is None
+        finally:
+            os.environ.pop("LTA_RANGE_CACHE_DIR", None)
+        if os.environ.get("LTA_SELFTEST"):
+            assert not RC.save(os.path.join(d, "y.db"), c), "自我測試不能寫到使用者的資料夾"
+    finally:
+        TMP.remove(d)
+    # 互動 HTML：線、色圖、色條都在；資料是 JSON；沒有外部的網址（不用網路）
+    fig = Figure(figsize=(8, 3.5), layout="constrained")
+    FigureCanvasAgg(fig)
+    a1 = fig.add_subplot(121)
+    a1.plot(x, np.sin(5 * x), label="sin")
+    a1.set_yscale("linear")
+    a2 = fig.add_subplot(122)
+    X, Y = np.meshgrid(np.linspace(0, 1, 50), np.linspace(-1, 1, 30))
+    fig.colorbar(a2.pcolormesh(X, Y, X * Y, shading="auto"), ax=a2, label="Z")
+    page = HF.to_html(fig, title="測試", note="n")
+    spec = _json.loads(page.split("<script id='spec' type='application/json'>", 1)[1].split("</script>", 1)[0])
+    kinds = sorted(p_["kind"] for p_ in spec["panels"])
+    assert kinds == ["axes", "axes", "cbar"], kinds
+    mp = next(p_["map"] for p_ in spec["panels"] if p_["kind"] == "axes" and p_["map"])
+    assert (mp["nx"], mp["ny"]) == (50, 30) and len(mp["lut"]) == 256
+    assert next(p_ for p_ in spec["panels"] if p_["kind"] == "axes" and p_["lines"])["lines"][0]["label"] == "sin"
+    assert "http" not in page.split("<script>", 1)[1], "HTML 裡不能用網路上的東西"
+    return f"FFT 週期 {1 / peak:.3f}、σ {sig:.4f}；總表、冷凍機 log、範圍快取、HTML（{len(page) // 1024} KB）"
+
+
 def check_lockin_d2():
     """v2.75.0（使用者 2026-12-17 18:30）：lock-in 的 dV/dI 再對 I 微分（d²V/dI²），可以取 log₁₀|…|：看 dV/dI 上的小台階、跳點是不是真的。"""
     from matplotlib.figure import Figure
@@ -3785,7 +3944,8 @@ def check_where():
         [(t, H.where_text(w), d) for t, d, _k, _c, w in H.ACTIONS]
     top = [e[0] for e in FH.search(items, "臨界電流", synonyms=H.SYNONYMS)[:4]]
     assert any(t.startswith("切換電流 Ic vs B") for t in top), top
-    assert FH.search(items, "直方團", synonyms=H.SYNONYMS)[0][0].startswith("🎚 色階"), FH.search(items, "直方團")[:2]
+    _dz = FH.search(items, "直方團", synonyms=H.SYNONYMS)[:4]          # v2.77.0 起也有「直方圖」功能：前幾個裡有色階就好
+    assert any(e[0].startswith("🎚 色階") for e in _dz) and any("直方圖" in e[0] for e in _dz), _dz
     assert FH.search(items, "colorbar", synonyms=H.SYNONYMS)[0][0].startswith("🎚 色階")
     assert FH.search(items, "zzqq 不存在", synonyms=H.SYNONYMS) == []
     assert any(e[0].startswith("🎚 色階") for e in FH.nearest(items, "色階 zzqq", synonyms=H.SYNONYMS))
@@ -6877,6 +7037,157 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             finally:
                 _sf.close()
             _SPK.clear()
+            _lap("v2.77.0：Python 程式碼、歷史圖、範本總表、標籤、📅、冷凍機、HTML")
+            # 使用者 2026-12-18 比較市面上的量測軟體後要的八項（LabOne、Origin、Labber、arbok-inspector、pyplotter）
+            import contextlib as _ctx76
+            import io as _io76
+            from . import api as _API76
+            from .gui import codegen_ui as _CU76, history_ui as _HU76, summary_ui as _SU76
+            app.tree.selection_set([str(r_) for r_ in runs["iv"][:3]])
+            app.features.select("微分 dV/dI · dI/dV")
+            _plot_done()
+            # 📜 程式碼：貼進 Jupyter（這裡直接執行）畫出一樣多的線、一樣的範圍
+            _code = _CU76.text(app)
+            assert "api.plot(" in _code and app.current["1D"].name in _code, _code[:300]
+            _env = {}
+            with _ctx76.redirect_stdout(_io76.StringIO()):
+                exec(_code.replace("\nfig  #", "\n_ = fig  #"), _env)
+            _la = [ln for ax_ in _API76.main_axes(app.fig) for ln in ax_.get_lines() if ln.get_visible()]
+            _lb = [ln for ax_ in _API76.main_axes(_env["fig"]) for ln in ax_.get_lines()]
+            assert len(_lb) >= len([l_ for l_ in _la if not str(l_.get_label()).startswith("_")]) and _lb, (len(_la), len(_lb))
+            _v0 = _API76.describe_view(app.fig)[0]
+            _v1 = _API76.describe_view(_env["fig"])[0]
+            assert np.allclose(_v0["xlim"], _v1["xlim"], rtol=1e-4) and _v0["xlabel"] == _v1["xlabel"], (_v0, _v1)
+            _cw = app.copy_python()
+            try:
+                assert _cw == _code.replace(_code.splitlines()[0], _cw.splitlines()[0]) or "api.plot(" in _cw
+            finally:
+                app._code_win.destroy()
+            # 🗂 歷史圖：每次畫好記一筆；同一張圖重畫不重複記；勾兩筆疊在一起
+            _id0 = (_HU76.entries(app) or [{"id": 0}])[-1]["id"]
+            assert len(_HU76.entries(app)) <= _HU76.MAX, "最多記 MAX 筆"
+            app.set_params({"window": 21})
+            _plot_done()
+            assert _HU76.entries(app)[-1]["id"] == _id0 + 1 and _HU76.entries(app)[-1]["changed"].get("window") == 21, \
+                (_id0, getattr(app, "_history_err", ""), _HU76.entries(app)[-1]["changed"])
+            _plot_done()
+            assert _HU76.entries(app)[-1]["id"] == _id0 + 1, "同一張圖重畫不要多記一筆"
+            _hw = app.open_history()
+            try:
+                root.update()
+                _es = _HU76.entries(app)
+                for e_ in _es[-2:]:
+                    _hw.toggle(str(e_["id"]))
+                assert len(_hw.chosen()) == 2 and _hw.draw() >= 2 * len(runs["iv"][:3]) - 1, _hw.n_lines
+                _hw.rename(str(_es[-1]["id"]), "平滑 21")
+                assert _HU76.entries(app)[-1]["name"] == "平滑 21"
+                _HU76.restore(app, _es[-2])
+                _plot_done()
+                assert int(app._params().get("window")) != 21, "↺ 回到那一步的參數"
+            finally:
+                _hw.close()
+            # 📊 範本：存目前的設定 → 套到同一組的所有溫度 → 總表、CSV、報告
+            app.features.select("曲線（IV / VI）")
+            _plot_done()
+            _sw = app.open_summary([runs["iv"][0]])
+            try:
+                root.update()
+                _tpl = _sw._new_tpl("測試範本")
+                assert _tpl and _tpl["analysis"] == "曲線（IV / VI）" and "測試範本" in _SU76.templates(app)
+                _sw.scope_var.set("group")
+                _rows = _sw.run_all_now()
+                assert len(_rows) == len(app.same_group_runs(runs["iv"][0])) and not any(r_["error"] for r_ in _rows), _rows
+                assert len(_sw.tree.get_children()) == len(_rows)
+                assert _sw.stale() == [], "算完不用重算"
+                _d76 = TMP.mkdtemp(prefix="lta_tpl_")
+                try:
+                    _pc = _sw.save_csv(os.path.join(_d76, "t.csv"))
+                    with open(_pc, encoding="utf-8-sig") as f_:
+                        assert f_.readline().startswith("run,T (K)")
+                    _pr = _sw.save_report(os.path.join(_d76, "t.html"))
+                    with open(_pr, encoding="utf-8") as f_:
+                        _ht = f_.read()
+                    assert "<table>" in _ht and _ht.count("data:image/png;base64") >= len(_rows)
+                    # 🌐 互動 HTML（存圖選 .html）
+                    _ph = app._save_with(None, path=os.path.join(_d76, "fig.html"))
+                    with open(_ph, encoding="utf-8") as f_:
+                        assert "id='spec'" in f_.read()
+                finally:
+                    TMP.remove(_d76)
+                assert _SU76.delete_template(app, "測試範本") and "測試範本" not in _SU76.templates(app)
+            finally:
+                _sw.close()
+            # 🏷 標籤：加、搜尋框 #標籤、-#標籤、Ctrl+Z
+            _ids76 = [int(i) for i in runs["iv"][:2]]
+            app.filter_var.set("")
+            app.add_tags(_ids76, add=["論文", "降溫 2"])
+            assert app.run_tags[_ids76[0]] == ["論文", "降溫 2"] and "論文" in app.all_tags()
+            assert app.parse_tags("論文, 降溫 2；#好") == ["論文", "降溫 2", "好"]
+            assert app.tree.set(str(_ids76[0]), "name").startswith("🏷論文、降溫 2")
+            app.filter_var.set("#論文")
+            assert sorted(int(i) for i in app.tree.get_children()) == sorted(_ids76)
+            app.filter_var.set("-#論文")
+            assert not set(int(i) for i in app.tree.get_children()) & set(_ids76)
+            app.filter_var.set("")
+            app.undo(None)
+            assert not app.run_tags.get(_ids76[0]), "Ctrl+Z 拿掉標籤"
+            _tw = app.tag_dialog(_ids76)
+            _tw.destroy()
+            # 📅 只看某幾天
+            _days = app.run_days()
+            assert _days and sum(n_ for _d, n_ in _days) == len(app._bucket_runs())
+            app.set_date_filter(("day", _days[0][0]))
+            assert len(app.tree.get_children()) == _days[0][1]
+            app.set_date_filter(None)
+            assert len(app.tree.get_children()) == len(app._bucket_runs())
+            _ord = app._preload_order()                       # 背景先讀清單上看得到的、新的在前
+            assert sorted(_ord) == sorted(r_.run_id for r_ in app.all_runs) and _ord[0] == max(r_.run_id for r_ in app._visible_runs())
+            app.BIG_DB = 1                                    # 大的資料庫 + 📅：只先讀看得到的那幾天
+            try:
+                app.set_date_filter(("days", 1))
+                assert set(app._preload_order()) == {r_.run_id for r_ in app._visible_runs()}
+            finally:
+                del app.BIG_DB
+                app.set_date_filter(None)
+            # 🌡 冷凍機 log：做一個假的 BlueFors 資料夾（量 run 的那一天）
+            _d77 = TMP.mkdtemp(prefix="lta_fridge_")
+            _keep_fr = app.gui_settings.get("fridge_log")
+            try:
+                from datetime import datetime as _dt
+                _ri = app.db.info(runs["iv"][0])
+                _t0 = _dt.strptime(_ri.start, "%Y-%m-%d %H:%M:%S").timestamp()
+                _fd = os.path.join(_d77, _dt.fromtimestamp(_t0).strftime("%y-%m-%d"))
+                os.makedirs(_fd)
+                with open(os.path.join(_fd, "CH6 T " + _dt.fromtimestamp(_t0).strftime("%y-%m-%d") + ".log"), "w",
+                          encoding="utf-8") as f_:
+                    for k_ in range(-600, 1200, 30):
+                        tt_ = _dt.fromtimestamp(_t0 + k_)
+                        f_.write(f"{tt_:%d-%m-%y},{tt_:%H:%M:%S},1.25E-02\n")
+                _fw = app.open_fridge([runs["iv"][0]])
+                try:
+                    _fw.set_folder(_d77)
+                    root.update()
+                    assert _fw.refresh() > 0 and _fw.rows()[0][2] is not None, "冷凍機 log 讀不到"
+                    assert abs(_fw.rows()[0][2]["mean"] - 0.0125) < 1e-9
+                    _vals76 = _fw.tree.item(str(runs["iv"][0]), "values")
+                    assert not isinstance(_vals76, (tuple, list)) or "12.5 mK" in _vals76[2], _vals76
+                    assert "🌡 MXC 12.5 mK" in app._show_desc(str(runs["iv"][0]))
+                finally:
+                    _fw.close()
+            finally:
+                if _keep_fr is None:
+                    app.gui_settings.pop("fridge_log", None)
+                else:
+                    app.gui_settings["fridge_log"] = _keep_fr
+                TMP.remove(_d77)
+            # FFT、直方圖（1D 功能）：畫得出來、結果卡有週期 / σ
+            for _nm76, _card76 in (("FFT 頻譜（找週期、雜訊頻率）", "週期"), ("直方圖（數值分布、雜訊 σ、跳點）", "雜訊 σ")):
+                app.tree.selection_set([str(runs["iv"][0])])
+                app.features.select(_nm76)
+                _plot_done()
+                assert any(c_[0] == _card76 for c_ in (app.result.cards or [])), (_nm76, app.result.cards)
+            app.features.select("曲線（IV / VI）")
+            _plot_done()
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -7352,6 +7663,8 @@ def main(gui=True, log=print, only=None):
             return "量測模式、溫度、2D 判斷正確"
         rep.check("讀取資料庫", detect)
         run_analyses(db, runs, rep)
+        rep.check("📜 複製成 Python 程式碼：lta.api 畫出和介面一樣的圖", lambda: check_api_codegen(db_path, runs))
+        rep.check("FFT／直方圖、範本總表、冷凍機 log、範圍快取、互動 HTML", check_v276_tools)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)

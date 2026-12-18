@@ -292,6 +292,7 @@ class App:
         self._home_limits = {}
         self.run_colors = {}            # run_id -> '#rrggbb'（使用者自訂，存在樣品資料夾）
         self.run_marks = {}             # run_id -> "star" / "x"（挑資料用，存在樣品資料夾）
+        self.run_tags = {}              # v2.77.0：run_id -> ["論文", "降溫 2", …]（🏷 標籤；搜尋框打 #論文）
         self.style = ttk.Style(root)
         T.setup_ttk(self.style, "1D")
 
@@ -920,6 +921,12 @@ class App:
         Tooltip(b, "只列出標了 ⭐ 的 run（點清單最左邊那格，或選好後按 S 標星號）")
         b = ttk.Checkbutton(fr, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
         b.pack(side="left", padx=(4, 0))
+        self._date_filter = None                         # v2.77.0：📅 只看某幾天（大的資料庫一開只列最近 7 天）
+        self._date_btn = ttk.Button(fr, text="📅", style="Small.TButton", width=0, command=self.date_menu)
+        self._date_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self._date_btn, lambda: "📅 只看某幾天量的：今天、最近 3 / 7 天、某一天（每天有幾筆）。"
+                                        f"超過 {self.BIG_DB} 筆的大資料庫一開只列最近 7 天，背景也只先讀那幾天的資料。目前："
+                                        + self.date_filter_text())
         self.dir_var = tk.StringVar(value=self.DIR_FILTERS[0])     # 只看 B⊥ / 只看 B∥（有 x/y/z 磁場的資料庫才出現）
         self._dir_cb = ttk.Combobox(fr, textvariable=self.dir_var, values=list(self.DIR_FILTERS), state="readonly",
                                     width=8, font=T.font(9))
@@ -928,7 +935,7 @@ class App:
                                       f"依樣品的 holder（目前 {self.holder()}，有分段時照每一段）。沒有 x / y / z 磁場的 run 會藏起來")
         Tooltip(b, "藏起打 ✗ 的 run（壞掉、中斷、不要的量測；選好後按 X 打叉）")
         # 只放最常用的兩個例子（1366 寬也放得下）；其他寫法在滑鼠提示，太窄時換行而不是被切掉
-        self._search_ex_text = "例：T_1.6K　BG=-20..20　（其他寫法：滑鼠移到搜尋框；↓ 最近的搜尋）"
+        self._search_ex_text = "例：T_1.6K　BG=-20..20　#論文（標籤）　（其他寫法：滑鼠移到搜尋框；↓ 最近的搜尋）"
         ex = tk.Label(data, text=self._search_ex_text, bg=T.CARD, fg=T.FAINT,
                       font=T.font(8), anchor="w", justify="left")
         self._search_ex = ex
@@ -3880,6 +3887,7 @@ class App:
         hid = lambda k: not self.icon_shown(k) and self.icon_where(k) == "more"     # noqa: E731
         if hid("labels"):
             items.append(("✎ 標題、軸標籤、每張子圖的範圍", self.edit_labels))
+        items.append(("🗂 歷史圖（每次畫的圖都記著：勾選幾筆疊在一起比較）", self.open_history))
         if hid("pin"):
             items.append(("📌 釘選目前的圖（改參數後並排比較）", self.pin_figure))
         if hid("notes"):
@@ -3892,11 +3900,54 @@ class App:
         if hid("cut"):
             items.append(("✂ 切線（一組切線、複製貼上、斜率）…",
                           lambda: self._cuts_ui().cut_menu(self, self._more_btn)))
+        items.append(("📊 分析範本：套到很多筆 → 總表、報告", lambda: self.open_summary()))
+        items.append(("📜 複製成 Python 程式碼（貼進 Jupyter 畫出一樣的圖）", self.copy_python))
+        items.append(("🌐 存成互動 HTML（對方用瀏覽器縮放、看數值）", self.save_html_dialog))
+        items.append(("🌡 冷凍機 log（量測時的溫度）", lambda: self.open_fridge()))
         items.append(("", None))
         items.append(("🔍 找功能、設定在哪裡（Ctrl+K）", lambda: self._guide().CommandPalette(self)))
         items.append(("⌨ 快捷鍵（?）", lambda: self._cheats().show_shortcuts(self)))
         items.append(("❔ 怎麼做（手動調 B₀、holder、切線…）", lambda: self.show_howto(None)))
         return items
+
+    def save_html(self, path=None, fig=None):
+        """存成可以互動的 HTML（v2.77.0，學 arbok-inspector）：瀏覽器打開可以縮放、看數值，不用網路、不用裝軟體。回傳說明。"""
+        from ..core import htmlfig as HF
+        fig = fig or self.fig
+        if path is None:
+            path = filedialog.asksaveasfilename(title="存成互動 HTML", initialdir=self._out_dir(),
+                                                initialfile=self._default_name() + ".html", defaultextension=".html",
+                                                filetypes=[("HTML", "*.html")])
+            if not path:
+                return None
+        a = self.current.get(self.category)
+        ids = [it.run_id for it in (getattr(self, "last_items", None) or [])]
+        note = (f"{self.db.name if self.db else ''}　{a.title(self.probe) if a else ''}　run "
+                + ", ".join(str(i) for i in ids[:12]) + ("…" if len(ids) > 12 else ""))
+        text = HF.to_html(fig, title=(a.title(self.probe) if a else ""), note=note)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return "互動 HTML：瀏覽器打開可以縮放、看數值"
+
+    def save_html_dialog(self):
+        """⋯ 更多 →「🌐 存成互動 HTML」：和存圖一樣（全部的點、量測中的線不存），只是格式是 HTML。"""
+        if self.result is None:
+            self.status("先畫一張圖，再存成 HTML", "warn")
+            return None
+        path = filedialog.asksaveasfilename(title="存成互動 HTML", initialdir=self._out_dir(),
+                                            initialfile=self._default_name() + ".html", defaultextension=".html",
+                                            filetypes=[("HTML（可以互動：縮放、看數值）", "*.html")])
+        return self._save_with(None, path=path) if path else None
+
+    def open_summary(self, runs=None):
+        """📊 分析範本（v2.77.0）：功能＋參數存成範本，套到很多筆 → 總表、結果對溫度、CSV、HTML 報告。"""
+        from . import summary_ui
+        return summary_ui.SummaryWindow(self, runs)
+
+    def copy_python(self):
+        """📜 複製成 Python 程式碼（v2.77.0）：這張圖的功能、run（GUID）、參數、資料處理、範圍 → 貼進 Jupyter 用 lta.api 畫出一樣的圖。"""
+        from . import codegen_ui
+        return codegen_ui.show(self)
 
     def _more_menu(self):
         m = tk.Menu(self.root, tearoff=0)
@@ -4225,10 +4276,17 @@ class App:
         if cache is None:                                  # 換資料庫：上一個資料庫藏起來的選取、只看選取不帶過來
             self._held_sel = set()
             self._only_sel = None
+            big = len(runs) > self.BIG_DB                  # v2.77.0：大的資料庫一開只列最近 7 天（📅 改）
+            self._date_filter = ("days", 7) if big else None
+            try:
+                self._date_btn.configure(text="📅 7 天" if big else "📅")
+            except (tk.TclError, AttributeError):
+                pass
         self._fill_tree()
         self._preload()
         n2 = sum(r.is_2d for r in runs)
-        self.status(f"已開啟 {db.name}：{len(runs)} 筆（1D {len(runs) - n2}、2D {n2}），背景載入中…", "busy")
+        self.status(f"已開啟 {db.name}：{len(runs)} 筆（1D {len(runs) - n2}、2D {n2}），背景載入中…"
+                    + ("　大的資料庫：清單先列最近 7 天（📅 改成全部）" if self._date_filter else ""), "busy")
         self._welcome()
         if cache is None and self.gui_settings.get("restore_view", True):
             self._restore_view()
@@ -4373,19 +4431,40 @@ class App:
         self.tree.see(str(ids[0]))
         self._on_select()
 
+    def _preload_order(self):
+        """背景先讀哪些：清單上看得到的（新的在前）→ 其他的；大的資料庫（📅 只看幾天）只讀看得到的，其他的要畫才讀。"""
+        try:
+            shown = [r.run_id for r in sorted(self._visible_runs(), key=lambda r: -r.run_id)]
+        except Exception:
+            shown = []
+        if getattr(self, "_date_filter", None) and len(self.all_runs) > self.BIG_DB:
+            return shown
+        seen = set(shown)
+        return shown + [r.run_id for r in sorted(self.all_runs, key=lambda r: -r.run_id) if r.run_id not in seen]
+
     def _preload(self):
         """背景掃過每一筆 run：算範圍（掃描方向）、縮圖；記憶體快取還有空間才留在記憶體。
 
         舊版把所有 run 全部讀進記憶體，大的資料庫在記憶體小的電腦會閃退；現在最多用到快取上限的 60%，
-        其餘的 run 讀完算好範圍就放掉，要畫的時候再讀。"""
-        gen, db, ids = self._gen, self.db, [r.run_id for r in self.all_runs]
+        其餘的 run 讀完算好範圍就放掉，要畫的時候再讀。
+        v2.77.0：算好的範圍記在電腦上（core/rangecache，照 GUID ＋ 點數），下次開同一個資料庫不用再讀一遍；
+        清單上看得到的先讀。"""
+        from ..core import rangecache as RC
+        gen, db, ids = self._gen, self.db, self._preload_order()
         cache = self.cache
         thumbs = not self.lite
+        disk = RC.load(db.path)
+        for r in self.all_runs:                            # 記得的範圍先放上去（不用讀資料）
+            if r.ranges is None:
+                got = RC.get(disk, r)
+                if got is not None:
+                    r.ranges = got
 
         def work():
+            dirty = 0
             for k, rid in enumerate(ids):
                 if gen != self._gen or self._dead:
-                    return
+                    break
                 try:
                     info = db.info(rid)
                 except Exception:
@@ -4408,14 +4487,22 @@ class App:
                     try:
                         if info.ranges is None:
                             info.ranges = compute_ranges(ds) if ds is not None else {}
+                            if ds is not None and info.duration_s == info.duration_s:     # 量完的才記（量測中的會變）
+                                RC.put(disk, info)
+                                dirty += 1
                         key = (rid, info.n_points)
                         if thumbs and ds is not None and key not in self._thumb_png:
                             self._thumb_png[key] = self._thumb_png_bytes(ds, info)
                     except Exception:
                         pass
                 ds = None                                   # 沒放進快取的就讓它被回收
+                if dirty >= 200:
+                    RC.save(db.path, disk)
+                    dirty = 0
                 if k % 10 == 0 or k == len(ids) - 1:
                     self._queue.put(("loaded", (gen, k + 1, len(ids))))
+            if dirty:
+                RC.save(db.path, disk)
         threading.Thread(target=work, daemon=True).start()
 
     # ---------------------------------------------------------------- 記憶體上限、舊電腦模式
@@ -5073,8 +5160,81 @@ class App:
             runs = [r for r in runs if r.condition == cond]
         return runs
 
+    # ---------------------------------------------------------------- 📅 日期（v2.77.0，學 arbok-inspector：大的資料庫只讀選的那幾天）
+    BIG_DB = 1000            # 超過這麼多筆：一開只列最近 7 天（有量的那幾天）
+
+    def run_days(self):
+        """[(日期 "YYYY-MM-DD", 筆數)]，新的在前面（這一類：1D / 2D）。"""
+        cnt = {}
+        for r in self._bucket_runs():
+            d = (r.start or "")[:10]
+            if d:
+                cnt[d] = cnt.get(d, 0) + 1
+        return sorted(cnt.items(), reverse=True)
+
+    def date_ok(self, r, flt=None):
+        flt = self._date_filter if flt is None else flt
+        if not flt:
+            return True
+        d = (getattr(r, "start", "") or "")[:10]
+        kind, val = flt
+        if kind == "day":
+            return d == val
+        if kind == "days":
+            days = [x for x, _n in self._all_days()][:int(val)]
+            return d in days
+        return True
+
+    def _all_days(self):
+        cnt = {}
+        for r in getattr(self, "all_runs", None) or []:
+            d = (r.start or "")[:10]
+            if d:
+                cnt[d] = cnt.get(d, 0) + 1
+        return sorted(cnt.items(), reverse=True)
+
+    def date_filter_text(self):
+        f = getattr(self, "_date_filter", None)
+        if not f:
+            return "全部日期"
+        return f"只看 {f[1]}" if f[0] == "day" else f"只看最近 {f[1]} 天（有量的）"
+
+    def set_date_filter(self, flt):
+        """None = 全部；("days", 7) = 最近 7 個有量的日子；("day", "2026-12-17") = 那一天。"""
+        self._date_filter = flt
+        try:
+            self._date_btn.configure(text="📅" if not flt else ("📅 " + (flt[1][5:] if flt[0] == "day" else f"{flt[1]} 天")))
+        except (tk.TclError, AttributeError):
+            pass
+        self._fill_tree()
+        return flt
+
+    def date_menu(self):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label=("✓ " if not self._date_filter else "") + "全部日期", command=lambda: self.set_date_filter(None))
+        for n in (1, 3, 7):
+            on = self._date_filter == ("days", n)
+            m.add_command(label=("✓ " if on else "") + ("最近一天（有量的）" if n == 1 else f"最近 {n} 天（有量的）"),
+                          command=lambda n=n: self.set_date_filter(("days", n)))
+        days = self.run_days()
+        if days:
+            m.add_separator()
+            for d, n in days[:20]:
+                on = self._date_filter == ("day", d)
+                m.add_command(label=("✓ " if on else "") + f"{d}（{n} 筆）", command=lambda d=d: self.set_date_filter(("day", d)))
+        self._last_date_menu = m
+        try:
+            m.tk_popup(self._date_btn.winfo_rootx(), self._date_btn.winfo_rooty() + self._date_btn.winfo_height())
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                pass
+
     def _visible_runs(self):
         runs = self._bucket_runs()
+        if getattr(self, "_date_filter", None):
+            runs = [r for r in runs if self.date_ok(r)]
         marks = getattr(self, "run_marks", {})
         if getattr(self, "only_star_var", None) is not None and self.only_star_var.get():
             runs = [r for r in runs if marks.get(r.run_id) == "star"]
@@ -5089,6 +5249,12 @@ class App:
             runs = [r for r in runs if str(r.run_id) in only]
         from ..core.runfilter import value_condition
         for tok in self.filter_var.get().split():
+            if tok.startswith(("#", "-#")) and len(tok.lstrip("-#")) >= 1:     # v2.77.0：#論文 = 有這個標籤；-#壞 = 沒有
+                want = tok.lstrip("-#").lower()
+                neg = tok.startswith("-")
+                tags_ = getattr(self, "run_tags", None) or {}
+                runs = [r for r in runs if neg != any(want in t.lower() for t in tags_.get(r.run_id, []))]
+                continue
             sf = self._snap_filter(tok)
             if sf is not None:                               # ⓘ 儀器設定那一欄：volt=-20..-10、frequency=17.77
                 runs = [r for r in runs if sf(r.run_id)]
@@ -5530,7 +5696,7 @@ class App:
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
                                      voltage_text(r.exp_name),
                                      rng, rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
-                                     r.start[5:16], self.desc_shown(r)))
+                                     r.start[5:16], self.tag_prefix(r.run_id) + self.desc_shown(r)))
         again = [i for i in keep if self.tree.exists(i)]
         bucket = {str(r.run_id) for r in self._bucket_runs()} if self.db else set()
         self._held_sel = {i for i in keep if i not in again and i in bucket}     # 同一類、只是被篩選藏起來的
@@ -8160,6 +8326,7 @@ class App:
         self.per_run = {}
         self.run_colors = {}
         self.run_marks = {}
+        self.run_tags = {}
         self.saved_params = {}
         self.labels = {}
         self._view = {}
@@ -8180,6 +8347,8 @@ class App:
             hist = data.pop("__history__", {}) or {}
             self.run_colors = {int(r): v for r, v in data.pop("__colors__", {}).items()}
             self.run_marks = {int(r): v for r, v in (data.pop("__marks__", {}) or {}).items() if v in ("star", "x")}
+            self.run_tags = {int(r): [str(t) for t in v if str(t).strip()]
+                             for r, v in (data.pop("__tags__", {}) or {}).items() if isinstance(v, list) and v}
             from ..core.registry import migrate_store as _mig     # v2.67.0：參數改過名字，舊的換成新的
             self.saved_params = {st: _mig(st, dict(v)) for st, v in data.pop("__params__", {}).items()}
             self.labels = data.pop("__labels__", {})
@@ -8273,6 +8442,8 @@ class App:
                 allc[self.db.name]["__colors__"] = {str(r): c for r, c in self.run_colors.items()}
             if self.run_marks:
                 allc[self.db.name]["__marks__"] = {str(r): m for r, m in self.run_marks.items()}
+            if getattr(self, "run_tags", None):
+                allc[self.db.name]["__tags__"] = {str(r): v for r, v in self.run_tags.items() if v}
             params = {st: v for st, v in self.saved_params.items() if v}
             if params:
                 allc[self.db.name]["__params__"] = params
@@ -8463,6 +8634,11 @@ class App:
                     self._apply_note_change(c[2], old_js, new_js)
                 elif c[0] == "__mark__":
                     self.set_run_marks({c[2]: c[3] if undo else c[4]}, record=False)
+                elif c[0] == "__tags__":
+                    try:
+                        self.set_run_tags({c[2]: json.loads(c[3] if undo else c[4]) or []}, record=False)
+                    except (ValueError, TypeError):
+                        pass
                 elif c[0] == "__pipe__":
                     try:
                         self.set_pipeline(json.loads(c[3] if undo else c[4]), record=False)
@@ -9415,6 +9591,13 @@ class App:
             try:
                 r = self.db.info(int(iid))
                 text = f"run {r.run_id}：{r.exp_name}" + (f"　｜　{self.desc_shown(r)}" if self.desc_shown(r) not in ("", r.exp_name) else "")
+                self._desc_line_desc = r.exp_name
+                tags = (getattr(self, "run_tags", None) or {}).get(r.run_id)
+                if tags:
+                    text += "　｜　🏷 " + "、".join(tags)                 # v2.77.0：標籤
+                fr = self.fridge_text(r)                             # v2.77.0：🌡 冷凍機 log（有設定資料夾才有）
+                if fr:
+                    text += "　｜　" + fr
             except Exception:
                 text = ""
         try:
@@ -9427,7 +9610,32 @@ class App:
     def _copy_desc_line(self):
         t = self.desc_line.cget("text")
         if t:
-            self.copy_text(t.split("：", 1)[-1], "已複製實驗描述")
+            self.copy_text(getattr(self, "_desc_line_desc", None) or t.split("：", 1)[-1], "已複製實驗描述")
+
+    # ---------------------------------------------------------------- 🌡 冷凍機 log（v2.77.0）
+    def fridge_cfg(self):
+        c = self.gui_settings.get("fridge_log")
+        return dict(c) if isinstance(c, dict) else {}
+
+    def fridge_text(self, info):
+        """清單下面那一行：量這筆時的冷凍機溫度（平均 ± 標準差、漂多少）；沒設定 log 資料夾 → ""。"""
+        cfg = self.fridge_cfg()
+        root = cfg.get("folder")
+        if not root:
+            return ""
+        from ..core import fridgelog as FL
+        ch = str(cfg.get("main") or FL.DEFAULT_MAIN)
+        names = dict(FL.DEFAULT_NAMES, **(cfg.get("names") or {}))
+        try:
+            return FL.describe(root, info, ch, names.get(ch))
+        except Exception:
+            return ""
+
+    def open_fridge(self, ids=None):
+        """🌡 冷凍機 log 視窗：選的幾筆量測時的溫度隨時間、每筆的平均 ± 標準差。"""
+        from . import fridge_ui
+        ids = ids if ids is not None else [int(i) for i in self.tree.selection()]
+        return fridge_ui.FridgeWindow(self, ids)
 
     def _tree_motion(self, event):
         """滑鼠移到「色」欄的圓點：說明這筆有自訂顏色、怎麼清除。"""
@@ -9486,6 +9694,10 @@ class App:
         m.add_command(label="⭐ 標星號（S）", command=lambda: self.set_run_marks({r: "star" for r in ids}), state=st)
         m.add_command(label="✗ 打叉（X）", command=lambda: self.set_run_marks({r: "x" for r in ids}), state=st)
         m.add_command(label="清除 ⭐ / ✗", command=lambda: self.set_run_marks({r: None for r in ids}), state=st)
+        m.add_command(label="🏷 標籤…（降溫第幾次、holder、好／壞接點、論文用…）",
+                      command=lambda: self.tag_dialog(ids), state=st)
+        m.add_command(label="📊 用分析範本算這幾筆（總表、報告）…", command=lambda: self.open_summary(ids), state=st)
+        m.add_command(label="🌡 冷凍機 log：量這幾筆時的溫度…", command=lambda: self.open_fridge(ids), state=st)
         m.add_separator()
         m.add_command(label="📋 複製這" + ("筆" if n == 1 else f" {n} 筆") + "的資訊（資料庫、run、GUID、實驗描述…）",
                       command=lambda: self.copy_run_info(ids), state=st)
@@ -9558,6 +9770,105 @@ class App:
         n_s = sum(1 for m in mapping.values() if m == "star")
         n_x = sum(1 for m in mapping.values() if m == "x")
         self.status(f"⭐ {n_s} 筆" if n_s else (f"✗ {n_x} 筆" if n_x else f"已清除 {len(mapping)} 筆的 ⭐ / ✗"), "ok")
+
+    # ---------------------------------------------------------------- 🏷 標籤（v2.77.0，學 Labber 的 Log Browser）
+    TAG_SUGGEST = ("論文", "好的接點", "壞的接點", "降溫 1", "降溫 2", "再量一次", "不要用")
+
+    @staticmethod
+    def parse_tags(text):
+        """「論文, 降溫 2；#好的接點」→ ["論文", "降溫 2", "好的接點"]（逗號、頓號、分號、# 分開；去掉重複）。"""
+        out = []
+        for t in re.split(r"[,，、;；#\n]+", str(text or "")):
+            t = t.strip()[:30]
+            if t and t not in out:
+                out.append(t)
+        return out
+
+    def all_tags(self):
+        """這個資料庫用過的標籤（用最多的在前面）。"""
+        cnt = {}
+        for v in (getattr(self, "run_tags", None) or {}).values():
+            for t in v:
+                cnt[t] = cnt.get(t, 0) + 1
+        return [t for t, _n in sorted(cnt.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+    def set_run_tags(self, mapping, record=True):
+        """mapping：{run_id: [標籤, …]}（整串換掉；空的 = 清掉）。可以 Ctrl+Z 復原。"""
+        old = {int(r): list(self.run_tags.get(int(r), [])) for r in mapping}
+        for rid, tags in mapping.items():
+            tags = [str(t) for t in (tags or []) if str(t).strip()]
+            if tags:
+                self.run_tags[int(rid)] = tags
+            else:
+                self.run_tags.pop(int(rid), None)
+        changed = [r for r in mapping if old[int(r)] != list(self.run_tags.get(int(r), []))]
+        if record and changed:
+            self._push_history([("__tags__", "", int(r), json.dumps(old[int(r)], ensure_ascii=False),
+                                 json.dumps(self.run_tags.get(int(r), []), ensure_ascii=False)) for r in changed])
+        self._save_per_run()
+        self._fill_tree()
+        return len(changed)
+
+    def add_tags(self, ids, add=(), remove=()):
+        """選的幾筆都加上 add、拿掉 remove（其他標籤不動）。"""
+        mp = {}
+        for r in ids:
+            cur = [t for t in self.run_tags.get(int(r), []) if t not in remove]
+            mp[int(r)] = cur + [t for t in add if t not in cur]
+        n = self.set_run_tags(mp)
+        self.status(f"🏷 {len(ids)} 筆：" + ("加上 " + "、".join(add) if add else "") +
+                    ("　拿掉 " + "、".join(remove) if remove else "") + "（Ctrl+Z 復原；搜尋框打 #標籤 只看這些）", "ok")
+        return n
+
+    def tag_prefix(self, rid):
+        tags = (getattr(self, "run_tags", None) or {}).get(int(rid))
+        return ("🏷" + "、".join(tags) + "　") if tags else ""
+
+    def tag_dialog(self, ids):
+        """🏷 標籤：選的幾筆一起加 / 拿掉。上面是這幾筆現在共同的標籤，下面點一下加上常用的。"""
+        ids = [int(i) for i in ids]
+        if not ids:
+            self.status("先在清單選 run，再按右鍵 →「🏷 標籤…」", "warn")
+            return None
+        common = None
+        for r in ids:
+            cur = set(self.run_tags.get(r, []))
+            common = cur if common is None else common & cur
+        common = [t for t in self.all_tags() if t in (common or set())]
+        win = tk.Toplevel(self.root)
+        win.title(f"🏷 標籤（{len(ids)} 筆）")
+        win.configure(bg=T.CARD, padx=T.px(12), pady=T.px(10))
+        try:
+            win.transient(self.root)
+        except tk.TclError:
+            pass
+        tk.Label(win, text="標籤（逗號分開，例如：論文, 降溫 2, 好的接點）：", bg=T.CARD, fg=T.TEXT,
+                 font=T.font(9)).pack(anchor="w")
+        var = tk.StringVar(value=", ".join(common))
+        e = ttk.Entry(win, textvariable=var, width=46)
+        e.pack(fill="x", pady=(4, 6))
+        sugg = tk.Frame(win, bg=T.CARD)
+        sugg.pack(fill="x")
+        tk.Label(sugg, text="點一下加上：", bg=T.CARD, fg=T.MUTED, font=T.font(8)).pack(side="left")
+        for t in (self.all_tags() + [x for x in self.TAG_SUGGEST if x not in self.all_tags()])[:10]:
+            b = tk.Label(sugg, text=t, bg=T.CHIP, fg=T.TEXT, font=T.font(8), padx=6, cursor="hand2")
+            b.pack(side="left", padx=2)
+            b.bind("<Button-1>", lambda ev, t_=t: var.set(", ".join(self.parse_tags(var.get()) + [t_])))
+        bar = tk.Frame(win, bg=T.CARD)
+        bar.pack(fill="x", pady=(10, 0))
+
+        def ok():
+            new = self.parse_tags(var.get())
+            removed = [t for t in common if t not in new]
+            self.add_tags(ids, add=new, remove=removed)
+            win.destroy()
+        ttk.Button(bar, text="套用", style="SmallAccent.TButton", command=ok).pack(side="right")
+        ttk.Button(bar, text="取消", style="Small.TButton", command=win.destroy).pack(side="right", padx=(0, 6))
+        e.bind("<Return>", lambda ev: ok())
+        win.bind("<Escape>", lambda ev: win.destroy())
+        e.focus_set()
+        self._tag_win = win
+        return win
 
     def _refresh_mark_cells(self):
         """只改 ★ 那一格（不重建清單、不影響選取）；有「只看 ⭐ / 藏 ✗」時才重建。"""
@@ -11515,6 +11826,8 @@ class App:
             self.status(f"完成：{a.title(self.probe)}，{len(items)} 筆，{time.time() - t0:.2f} s"
                         + (f"　{tip}" if tip else ""), "ok")
             self._hub_status(a, items)
+            from . import history_ui as _HU                   # v2.77.0：🗂 歷史圖（每次畫好自動記一筆）
+            _HU.record(self, a, items, params, res)
         except MemoryError:
             self._axcopy_hide()
             self.fig.clear()
@@ -12456,7 +12769,7 @@ class App:
             path = filedialog.asksaveasfilename(
                 title="存圖", initialdir=self._out_dir(), initialfile=name + ".png",
                 defaultextension=".png", filetypes=[("PNG", "*.png"), ("JPEG", "*.jpg"), ("PDF", "*.pdf"),
-                                                    ("SVG", "*.svg")])
+                                                    ("SVG", "*.svg"), ("HTML（可以互動：縮放、看數值）", "*.html")])
         if not path:
             return None
         self.hover._hide_all()
@@ -13378,8 +13691,16 @@ class App:
     # ---------------------------------------------------------------- 🎚 色階（直方圖 · 上下限 · gamma）
     # ---------------------------------------------------------------- 📌 釘選比較
     def pin_figure(self):
-        from . import pins_ui
+        from . import pins_ui, history_ui
+        lst = history_ui.entries(self)
+        if lst:
+            lst[-1]["star"] = True                         # v2.77.0：釘選的那張在 🗂 歷史圖裡也 ⭐ 留著
         return pins_ui.pin(self)
+
+    def open_history(self):
+        """🗂 歷史圖（v2.77.0）：每次畫好的圖都記著，勾選幾筆疊在一起比較、↺ 回到那一步。"""
+        from . import history_ui
+        return history_ui.HistoryWindow(self)
 
     def open_pins(self):
         from . import pins_ui
@@ -14161,6 +14482,8 @@ class App:
         from ..core import mathsafe as MS
         MS.fix_glyphs(fig)                           # 存圖（可能是另外開的圖）也一樣：舊 matplotlib 畫不出來的字先換掉
         MS.sanitize(fig)
+        if str(path).lower().endswith((".html", ".htm")):    # v2.77.0：可以互動的 HTML（對方不用裝軟體）
+            return self.save_html(path, fig)
         ex = ex or ST.export_cfg(self.gui_settings)
         dpi = int(dpi or self.settings.get("dpi", 300))
         if ex["mode"] != "fixed":

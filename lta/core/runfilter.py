@@ -73,7 +73,7 @@ def token_problem(token):
     """看起來想寫條件（有 =）但看不懂時，回傳一句說明；沒問題或不是條件 → None。
     例：'BG=2O' → '「BG=2O」：2O 不是數字（例如 BG=20、BG=-20..20）'"""
     t = str(token or "").strip().replace("−", "-").replace("～", "~")
-    if "=" not in t or value_condition(t) is not None:
+    if "=" not in t or value_condition(t) is not None or t.startswith(("#", "-#")):     # #標籤（v2.77.0）
         return None
     key, _, val = t.partition("=")
     key, val = key.strip(), val.strip()

@@ -37,6 +37,8 @@ analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回
 | `lta/analysis1d/`、`lta/analysis2d/` | 分析功能（一個功能一個檔案；`_template.py` 是範本） |
 | `lta/gui/` | 分析介面（`app.py` 主視窗、`launcher.py` 啟動畫面、`guide.py` 說明與 Ctrl+K） |
 | `lta/batch/` | 批次分析（`jobs/*.toml` → 一次產生所有圖和 `index.html`） |
+| `lta/api.py` | v2.77.0：Jupyter / 自己的程式畫出和介面一樣的圖（`api.plot`、`api.data`；不碰 tkinter）。介面「📜 複製成 Python 程式碼」產生的程式用它（`core/codegen.py`） |
+| `%LOCALAPPDATA%\LowTempAnalysis\range_cache\` | v2.77.0：算好的掃描範圍（照 GUID ＋ 點數，`core/rangecache.py`）；刪掉沒關係，下次開資料庫重算 |
 | `lta/ai/` | AI 連線（MCP 伺服器、工具清單、權限） |
 | `lta/selftest.py` | 自我測試（合成資料 + 開視窗的 GUI 測試） |
 | `lta/updater.py`、`lta/signing.py`、`lta/release_check.py` | 收更新、簽章、發佈前檢查、自動更新 |
