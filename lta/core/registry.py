@@ -116,7 +116,13 @@ class P:
             try:
                 return int(float(raw)) if k == "int" else float(raw)
             except (TypeError, ValueError):
-                raise ValueError(f"「{self.label}」需要數字，收到：{raw!r}")
+                pass
+            try:                                      # v2.80.0：1n、1 nA、2.5k、−3 也看得懂（numparse）
+                from .numparse import parse as _np
+                v = _np(raw, self.label)
+                return int(round(v)) if k == "int" else v
+            except (TypeError, ValueError):
+                raise ValueError(f"「{self.label}」需要數字，收到：{raw!r}（可以打 1e-9、1n、1 nA）")
         return raw if raw is not None else self.default
 
 

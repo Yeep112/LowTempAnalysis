@@ -13,6 +13,28 @@
 （目前沒有）
 
 
+## v2.80.0（2026-12-18 18:36–）— 45 項改進第 1 批：參數區和清單
+
+使用者 18:36：「看起來不錯 全部都做 不過記得軟體盡量輕一點」（45 項建議，分 5 批：v2.80–v2.84；18:40 的第二份清單排在 v2.85.0）。
+18:40 使用者：「你也可以直接整合相似功能」→ 第 4 項（參數區彈出成獨立視窗）和第二份清單的「資料／參數切換」合成一個「⇱ 放大」。
+
+- 第 1 項 參數分區：本來就有（常用 6 個 + 進階設定、小標題可收起）。補：小標題寫「改過 N」；進階設定 ≥ 12 項（`SEC_FOLD_MIN`）時，
+  只在進階設定裡的小標題那幾區預設收起（`_sec_default_closed`，自己點過就照 `sec_closed` 存的；自我測試中不做）。
+- 第 2 項：`changed_keys()`、`_refresh_dots()`（參數列 column 2 一個 ●，`param_frame._lta_dots`）、`reset_param(key)`（走 set_params，Ctrl+Z 可復原）、
+  `set_only_changed()`（併進 `_apply_param_filter`：篩選字和只看改過的可以同時用）。「● 改過 N 項」點一下 = 只看改過的。
+- 第 4 項 + 第二份「欄寬自動」「資料／參數切換」：`auto_width()`（root `<Configure>` 0.4 s 防抖；圖 < 視窗一半 → 左欄縮成圖示（`_auto_rail`，
+  自己按的不動）→ 中欄縮到至少 380；變寬展開回來；設定 `auto_width`）；`mid_focus("list"/"params"/None)`（Paned minsize 暫時降到 34 px；
+  `_save_sash` 存放大之前的位置）。沒做 `wm manage` 的獨立視窗：Tk 搬元件到別的視窗不穩，用放大代替。
+- 第 21 項：⭐ 釘選、🕘 最近用過本來就有；加「★ 常用」（`feat_frequent()`：`usage` 的 feature: 次數 ≥ 5 的前 3 個；設定 `feat_frequent`）。
+- 第 22 項：新的 `lta/core/numparse.py`（1n、1 nA、2.5k、500μ、−3、4K = 4；名稱有「（μA）」就換成 μA）；`P.parse` 先試 float，不行才用它；
+  數字欄 `<KeyRelease>` → `_num_hint` 在狀態列寫「= 0.001」。
+- 第 23 項：清單多「dur」（量了多久，`RunInfo.duration_s`）、「tags」兩欄，放在 columns 最後面（values 的順序不變），預設不顯示；
+  欄位標題右鍵 `tree_cols_menu()`、`set_tree_col()`（`tree_cols_off`）；拖過的欄寬 `tree_widths`（`_autofit_columns` 跳過）；排序 `tree_sort`。
+- 第 24、27 項：本來就有（點狀態列看最近 80 則、狀態列「設定紀錄」）；「↶ 復原」按右鍵 = 設定紀錄。
+- 第 26 項：新的 `lta/core/cardtable.py`（to_tsv 數值 / 誤差 / 單位分三欄、to_latex、to_markdown）；結果卡後面「⧉ 表格」→ `cards_menu()` / `copy_cards(fmt)`。
+
+測試：`check_v280_parse`；GUI lap「v2.80.0：只看改過的…」。
+
 ## v2.79.0（2026-12-18 16:09–）— 圖例隱藏修好、存圖也藏、⧉ 複製不擋圖例
 
 使用者傳影片（描出 Ic 邊界，右邊「擷取出來的 Ic(B)」）：「有些隱藏功能沒有作用並且隱藏後要存圖，記得存的圖也要隱藏該曲線，還有其他問題，優化一下」。

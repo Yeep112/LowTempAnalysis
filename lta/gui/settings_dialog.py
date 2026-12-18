@@ -433,6 +433,12 @@ class SettingsDialog:
         self.auto_stack = tk.BooleanVar(value=self.app.gui_settings.get("auto_stack", True))
         ttk.Checkbutton(f, text="圖的欄位太窄時，左右並排的多張圖自動改成上下排（拉寬後自動回來）",
                         variable=self.auto_stack).pack(anchor="w")
+        self.auto_width = tk.BooleanVar(value=self.app.gui_settings.get("auto_width", True))
+        ttk.Checkbutton(f, text="視窗窄的時候左欄自動縮成圖示、中欄變窄，圖至少佔一半寬度（變寬會展開回來）",
+                        variable=self.auto_width).pack(anchor="w")
+        self.feat_frequent = tk.BooleanVar(value=self.app.gui_settings.get("feat_frequent", True))
+        ttk.Checkbutton(f, text="左邊功能清單最上面顯示「★ 常用」（這台電腦用得最多的 3 個功能）",
+                        variable=self.feat_frequent).pack(anchor="w")
         self.rows_one = tk.BooleanVar(value=bool(self.app._rows_exclusive()))
         ttk.Checkbutton(f, text="樣式 / 多張圖 / 通用三列一次只展開一列（小螢幕預設打開，圖才不會被擠掉）",
                         variable=self.rows_one).pack(anchor="w")
@@ -666,7 +672,7 @@ class SettingsDialog:
                 cfg["live_s"] = min(max(int(float(self.live_var.get())), 1), 600)
             except (TypeError, ValueError):
                 pass
-        for key in ("fast_preview", "auto_stack"):
+        for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent"):
             if hasattr(self, key):
                 cfg[key] = bool(getattr(self, key).get())
         if hasattr(self, "rows_one"):

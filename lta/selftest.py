@@ -1205,6 +1205,33 @@ def check_v276_tools():
     return f"FFT 週期 {1 / peak:.3f}、σ {sig:.4f}；總表、冷凍機 log、範圍快取、HTML（{len(page) // 1024} KB）"
 
 
+def check_v280_parse():
+    """v2.80.0：數字的寫法（1n、1 nA、2.5k）、結果卡 → Excel / LaTeX 表格。"""
+    from .core import numparse as NP, cardtable as CT
+    from .core.registry import P
+    near = lambda a, b: abs(a - b) <= 1e-12 * max(1.0, abs(b))
+    assert near(NP.parse("1n"), 1e-9) and near(NP.parse("1e-9"), 1e-9) and near(NP.parse("2.5k"), 2500)
+    assert near(NP.parse("−3"), -3) and near(NP.parse("4K"), 4.0), "4K 是溫度不是 4000"
+    assert near(NP.parse("1 nA", "門檻（μA）"), 1e-3), "名稱寫 μA：1 nA = 0.001"
+    assert near(NP.parse("5 mT", "B（T）"), 5e-3)
+    assert NP.explain("0.5") == "" and NP.explain("1n").startswith("=") and NP.explain("abc").startswith("⚠")
+    try:
+        NP.parse("abc")
+        raise AssertionError("看不懂的要報錯")
+    except ValueError:
+        pass
+    p = P("thr", "門檻（μA）", 1.0)
+    assert near(p.parse("200 nA"), 0.2) and near(p.parse("3"), 3.0)
+    assert P("n", "點數", 5).parse("1k") == 1000
+    cards = [("Ic", "12.3 ± 0.4 μA"), ("R_N", "52 Ω"), ("判斷", "對稱")]
+    tsv = CT.to_tsv(cards).splitlines()
+    assert tsv[1].split("\t") == ["Ic", "12.3", "0.4", "μA"], tsv
+    tex = CT.to_latex(cards)
+    assert r"12.3 \pm 0.4" in tex and r"\mu" in tex and r"R\_N" in tex, tex
+    assert "| Ic | 12.3 ± 0.4 μA |" in CT.to_markdown(cards)
+    return "1n / 1 nA / 2.5k 看得懂、結果卡表格三種格式"
+
+
 def check_legend_hide():
     """v2.79.0（使用者 2026-12-18 影片）：圖例點一下隱藏 —— 同色、沒有名字的點（實心 / 空心）跟著藏；
     舊 matplotlib 把「−」畫成「-」也對得到；存圖、複製圖時藏起來的那幾項不放進圖例。"""
@@ -6809,7 +6836,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             if app.result is not None and getattr(app.result, "cards", None):
                 assert app.cards_row.winfo_children(), "結果卡沒有顯示"
             app._show_cards([("ΔB", "6.5 mT"), ("A_eff", "0.32 μm²")])
-            assert len(app.cards_row.winfo_children()[0].groups) == 3          # 兩張卡 + 「▴ 收成一行」
+            assert len(app.cards_row.winfo_children()[0].groups) == 4          # 兩張卡 + 「⧉ 表格」+「▴ 收成一行」
             _lap("收成一行")
             # 收成一行：提示、結果卡、一鍵按鈕變成一行摘要；展開 / 收起會記住
             keep_open = app.gui_settings.get("cards_open")
@@ -7443,6 +7470,62 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             except (TypeError, AttributeError) as _e79:        # 假的 Tk（雲端以外）量不到大小
                 if "NoneType" not in str(_e79):
                     raise
+            _lap("v2.80.0：只看改過的、● 改回一項、清單欄位、⇱ 放大、結果卡表格、★ 常用")
+            _a80 = app.current[app.category]
+            _q80 = next((q for q in _a80.global_params if q.kind in ("int", "float") and not q.per_item
+                         and q.key in app._param_widgets), None)
+            if _q80 is not None:
+                _old80 = app.param_vars[_a80.store_key][_q80.key].get()
+                app.set_params({_q80.key: str(float(_q80.default or 0) + 1.5)}, "測試")
+                assert _q80.key in app.changed_keys(), "改過的要算到"
+                _d80 = app.param_frame.__dict__.get("_lta_dots", {}).get(_q80.key)
+                assert _d80 is not None, "改過的參數旁邊要有 ●"
+                assert app.set_only_changed(True) is True
+                _shown80 = [k for k, (l_, w_) in app._param_widgets.items()
+                            if (w_ or l_) is not None and (w_ or l_).grid_info()]
+                assert _shown80 == [_q80.key], ("只看改過的", _shown80)
+                assert app.set_only_changed(False) is False
+                assert app.reset_param(_q80.key) and _q80.key not in app.changed_keys()
+                app.undo(None)
+                assert _q80.key in app.changed_keys(), "Ctrl+Z 要能復原 ● 的改回"
+                app.set_params({_q80.key: _old80}, "測試")
+            # 清單欄位：量了多久、標籤一開始不顯示；打開以後有；排序記住
+            assert "dur" not in (app.tree["displaycolumns"] or ())
+            app.set_tree_col("dur", True)
+            assert "dur" in app._tree_base_cols
+            app._sort_by("dur")
+            assert app.gui_settings.get("tree_sort", [None])[0] == "dur"
+            app._sort_by("run")
+            app.set_tree_col("dur", False)
+            assert "dur" not in app._tree_base_cols
+            assert app._dur_text(30) == "30 秒" and app._dur_text(600) == "10 分" and app._dur_text(7200) == "2.0 時"
+            # ⇱ 放大：清單 / 參數，再按一次還原
+            assert app.mid_focus("list") == "list" and app.mid_focus("list") is None
+            assert app.mid_focus("params") == "params" and app.mid_focus(None) is None
+            # 結果卡 → 表格
+            if app.result is not None and getattr(app.result, "cards", None):
+                _t80 = app.copy_cards("excel")
+                assert _t80.splitlines()[1].startswith("名稱\t數值"), _t80[:80]
+                assert "\\begin{tabular}" in app.copy_cards("latex")
+            # ★ 常用：用得最多的功能放最上面
+            app._freq_test = True
+            try:
+                _nm80 = app._feature_items()[0].name
+                for _i80 in range(app.FREQ_MIN):
+                    app.use(f"feature:{_nm80}")
+                assert _nm80 in app.feat_frequent()
+            finally:
+                app._freq_test = False
+            # 欄寬自動：窄視窗 → 左欄縮成圖示、圖至少一半
+            app._auto_width_test = True
+            try:
+                _r80 = app.auto_width(width=900)
+                assert _r80 in ("", "rail", "mid", "rail+mid"), _r80
+                if _r80.startswith("rail"):
+                    app._set_left_rail(False)
+                    app._auto_rail = False
+            finally:
+                app._auto_width_test = False
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -7922,6 +8005,7 @@ def main(gui=True, log=print, only=None):
         rep.check("FFT／直方圖、範本總表、冷凍機 log、範圍快取、互動 HTML", check_v276_tools)
         rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
         rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
+        rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)

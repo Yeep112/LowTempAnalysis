@@ -586,6 +586,7 @@ class App:
                     if tip:
                         self.status(tip, "info")
         self.root.bind("<Configure>", _head_resize, add="+")
+        self.root.bind("<Configure>", lambda e: self._schedule_auto_width() if e.widget is self.root else None, add="+")
 
         self.root.bind("<F5>", lambda e: self.refresh())
         self.root.bind("<Control-s>", lambda e: self.save_figure())
@@ -829,9 +830,107 @@ class App:
     def toggle_left_rail(self):
         if getattr(self, "_focus", None):
             self.toggle_focus()
+        self._auto_rail = False                         # 自己按的：不再自動切換
         self._set_left_rail(not self._left_rail)
         self.gui_settings["left_rail"] = self._left_rail
         ST.save_settings(self.gui_settings)
+
+    # ---------------------------------------------------------------- v2.80.0：欄寬照視窗寬度自動調整
+    PLOT_MIN_FRAC = 0.5          # 圖至少佔視窗寬度的一半
+
+    def _schedule_auto_width(self):
+        if os.environ.get("LTA_SELFTEST") and not getattr(self, "_auto_width_test", False):
+            return
+        job = getattr(self, "_auto_width_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+        try:
+            self._auto_width_job = self.root.after(400, self.auto_width)
+        except tk.TclError:
+            pass
+
+    def auto_width(self, width=None):
+        """視窗窄（筆電 1366 寬、125% 縮放）：左欄自動縮成圖示、中欄變窄，讓圖至少佔一半寬度；
+        視窗變寬再把左欄展開（只恢復自動縮的；自己按「◂ 縮成圖示」的照你的）。回傳做了什麼（測試用）。"""
+        self._auto_width_job = None
+        if getattr(self, "_focus", None) or not self.gui_settings.get("auto_width", True):
+            return ""
+        try:
+            W = int(width or self.root.winfo_width())
+            a, b = self._main_paned.get_sash(0), self._main_paned.get_sash(1)
+        except (tk.TclError, TypeError, ValueError):
+            return ""
+        if not W or W < 400 or not a or not b:
+            return ""
+        want = int(W * self.PLOT_MIN_FRAC)
+        done = ""
+        if W - b < want and not self._left_rail and not self.gui_settings.get("left_rail"):
+            self._set_left_rail(True)                     # 1) 左欄縮成圖示
+            self._auto_rail = True
+            done = "rail"
+            try:
+                self.root.update_idletasks()
+                a, b = self._main_paned.get_sash(0), self._main_paned.get_sash(1)
+            except (tk.TclError, TypeError):
+                return done
+        elif (getattr(self, "_auto_rail", False) and self._left_rail
+              and W - b - (getattr(self, "_left_width", None) or T.px(300)) + T.px(66) >= want):
+            self._auto_rail = False                       # 視窗夠寬了：展開回來
+            self._set_left_rail(False)
+            return "unrail"
+        if a and b and W - b < want:                      # 2) 中欄變窄（至少留 380）
+            nb = max(a + T.px(380), W - want)
+            if nb < b:
+                self._main_paned.set_sash(1, nb)
+                done = (done + "+mid") if done else "mid"
+        if done:
+            self.status("視窗比較窄：左欄先縮成圖示、中欄變窄，圖至少佔一半寬度（⚙ 設定 →「外觀」可以關掉；視窗變寬會展開回來）", "info")
+        return done
+
+    # ---------------------------------------------------------------- v2.80.0：中欄「資料」「參數」一鍵放大
+    def mid_focus(self, which=None):
+        """which = "list"（run 清單用整個中欄，參數收成一行）、"params"（參數用整個中欄）、None（回到原本的）。
+        再按一次同一個 = 回到原本的。回傳現在的狀態。"""
+        vp = getattr(self, "_mid_paned", None)
+        if vp is None:
+            return None
+        cur = getattr(self, "_mid_focus", None)
+        if which == cur:
+            which = None
+        data, prm = self._mid_panes
+        try:
+            h = int(vp.winfo_height() or 0)
+        except (tk.TclError, TypeError):
+            h = 0
+        if cur is None and which is not None:
+            self._mid_saved = vp.get_sash(0)
+        try:
+            if which is None:
+                vp.paneconfigure(data, minsize=T.px(150))
+                vp.paneconfigure(prm, minsize=T.px(260))
+                pos = getattr(self, "_mid_saved", None)
+                if pos:
+                    vp.set_sash(0, pos)
+            else:
+                small = T.px(34)
+                vp.paneconfigure(data, minsize=small)
+                vp.paneconfigure(prm, minsize=small)
+                if h > 2 * small:
+                    vp.set_sash(0, h - small if which == "list" else small)
+        except tk.TclError:
+            pass
+        self._mid_focus = which
+        for key, btn in (getattr(self, "_mid_btns", None) or {}).items():
+            try:
+                btn.configure(text="⇲ 還原" if which == key else "⇱ 放大")
+            except tk.TclError:
+                pass
+        self.status({"list": "run 清單用整個中欄（參數收成一行；再按一次「⇲ 還原」）",
+                     "params": "參數用整個中欄（清單收成一行；再按一次「⇲ 還原」）"}.get(which, "中欄回到原本的分配"), "info")
+        return which
 
     def _set_left_rail(self, on):
         on = bool(on)
@@ -929,10 +1028,22 @@ class App:
         data._lta_region, prm._lta_region = "list", "params"
         vp.add_pane(data, stretch=True, minsize=T.px(150))
         vp.add_pane(prm, stretch=True, minsize=T.px(260))
+        self._mid_panes = (data, prm)
+        self._mid_btns = {}
+
+        def big_btn(parent, key):                    # v2.80.0：⇱ 放大（清單或參數用整個中欄）
+            lb = tk.Label(parent, text="⇱ 放大", bg=T.CARD, fg=T.FAINT, font=T.font(8), cursor="hand2")
+            lb.bind("<Button-1>", lambda e: self.mid_focus(key))
+            Tooltip(lb, "這一區用整個中欄（另一區收成一行），小螢幕好用；再按一次還原。也可以點兩下標題")
+            self._mid_btns[key] = lb
+            return lb
 
         # ---- 資料 ----
-        row, _ = section_title(data, "資料", "☰", T.MUTED)
+        row, _t = section_title(data, "資料", "☰", T.MUTED)
         row.pack(fill="x")
+        big_btn(row, "list").pack(side="right", padx=(6, 0))
+        for w_ in (row, _t):
+            w_.bind("<Double-Button-1>", lambda e: self.mid_focus("list"))
         self.count_chip = Chip(row, "")
         self.count_chip.pack(side="right")
         self.count_chip.configure(cursor="hand2")
@@ -993,9 +1104,10 @@ class App:
         tf.pack(fill="both", expand=True, pady=(4, 0))
         self._tree_frame = tf
         # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
-        cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "rng2", "snap", "time", "name")
-        heads = ("★", "run", "點數", "量測", "T (K)", "閘極 (V)", "掃描範圍", "I 範圍", "儀器設定", "時間", "實驗描述")
-        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 80, 112, 96, 96, 88, 250))
+        cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "rng2", "snap", "time", "name", "dur", "tags")
+        heads = ("★", "run", "點數", "量測", "T (K)", "閘極 (V)", "掃描範圍", "I 範圍", "儀器設定", "時間", "實驗描述",
+                 "量了多久", "標籤")
+        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 80, 112, 96, 96, 88, 250, 64, 110))
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
         for c, hd, w in zip(cols, heads, widths):
             self.tree.heading(c, text=hd, command=lambda c=c: self._sort_by(c))
@@ -1003,6 +1115,20 @@ class App:
                              anchor="w" if c in ("name", "mode", "time") else ("center" if c == "mk" else "e"))
         self.tree.column("mk", minwidth=T.px(22))
         self._tree_heads = dict(zip(cols, heads))
+        for c, w in (self.gui_settings.get("tree_widths") or {}).items():   # v2.80.0：自己拉過的欄寬
+            if c in cols and c != "name":
+                try:
+                    self.tree.column(c, width=int(w))
+                except (tk.TclError, TypeError, ValueError):
+                    pass
+        self.tree.bind("<ButtonRelease-1>", self._remember_col_widths, add="+")
+        if self.gui_settings.get("tree_sort"):                             # v2.80.0：上次的排序
+            try:
+                c_, d_ = self.gui_settings["tree_sort"]
+                if c_ in cols:
+                    self._sort = (c_, bool(d_))
+            except (TypeError, ValueError):
+                pass
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         hsb = ttk.Scrollbar(tf, orient="horizontal", command=self.tree.xview)
         self.tree.configure(yscrollcommand=lambda *a_: (sb.set(*a_), self._place_seg_marks()),
@@ -1069,6 +1195,8 @@ class App:
                                   anchor="w", justify="left", wraplength=T.px(360))
         self.prm_title.pack(side="left", fill="x", expand=True)
         ttk.Button(head, text="恢復預設", style="Small.TButton", command=self._reset_params).pack(side="right")
+        big_btn(head, "params").pack(side="right", padx=(0, 6))
+        self.prm_title.bind("<Double-Button-1>", lambda e: self.mid_focus("params"))
         self.preset_btn = ttk.Button(head, text="☰ 組合", style="Small.TButton",
                                      command=lambda: self._preset_popup(self.preset_btn))
         self.preset_btn.pack(side="right", padx=(0, 4))
@@ -1077,7 +1205,8 @@ class App:
         self.prm_changed = tk.Label(head, text="", bg=T.CARD, fg=T.WARNING, font=T.font(9), cursor="hand2")
         self.prm_changed.pack(side="right", padx=(0, 6))
         self.prm_changed.bind("<Button-1>", lambda e: self._show_changed())
-        Tooltip(self.prm_changed, "這個功能有幾個參數和預設不一樣；點一下列出是哪些（「恢復預設」全部改回）")
+        Tooltip(self.prm_changed, "這個功能有幾個參數和預設不一樣；點一下「只看改過的」（再點一下回到全部）。"
+                                  "每個改過的參數最右邊有 ●，點它只改回那一項；「恢復預設」全部改回")
         self.help_lab = tk.Label(prm, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w",
                                  justify="left", wraplength=T.px(430))
         self.help_lab.pack(fill="x", pady=(2, 4))
@@ -1480,6 +1609,7 @@ class App:
         if self.gui_settings.get("left_rail") and not self._left_rail:
             self._set_left_rail(True)
         self.root.after(2600, self._guard_plot_space)   # 視窗排好之後檢查一次：圖太矮就先收起樣式列
+        self._schedule_auto_width()                      # v2.80.0：視窗窄時圖至少佔一半
         if not os.environ.get("LTA_SELFTEST"):
             self.root.after(3000, self.perf.start_watchdog)  # 啟動完才開始偵測「畫面卡住」
         if (self.gui_settings.get("ai_enabled") and self.gui_settings.get("ai_consent")
@@ -1498,7 +1628,9 @@ class App:
                     main[1] = main[0] + (b - a)
             else:
                 main = [self._main_paned.get_sash(i) for i in range(2)]
-            panes = dict(old, main=main, mid=self._mid_paned.get_sash(0))
+            mid = (getattr(self, "_mid_saved", None) if getattr(self, "_mid_focus", None)
+                   else self._mid_paned.get_sash(0))          # 放大中：存放大之前的位置
+            panes = dict(old, main=main, mid=mid)
             if self._text_open and not getattr(self, "_focus", None):
                 panes["right"] = self._right_paned.get_sash(0)
             if all(v is not None for v in panes["main"]) and panes["mid"]:
@@ -4125,8 +4257,9 @@ class App:
         self.sb_undo = tk.Label(bar, text="↶ 復原", bg=T.CARD, fg=T.FAINT, cursor="hand2", font=T.font(9))
         self.sb_undo.pack(side="right", padx=(6, 2))
         self.sb_undo.bind("<Button-1>", lambda e: self.undo())
-        Tooltip(self.sb_undo, lambda: ("Ctrl+Z 復原：" + self._describe(self._history[-1])) if self._history
-                else "沒有可以復原的動作")
+        self.sb_undo.bind("<Button-3>", lambda e: self.show_setting_log())     # v2.80.0：右鍵 = 復原清單
+        Tooltip(self.sb_undo, lambda: (("Ctrl+Z 復原：" + self._describe(self._history[-1])) if self._history
+                else "沒有可以復原的動作") + "\n右鍵：列出最近改過的設定，可以直接跳回某一步")
         Tooltip(self.sb_redo, lambda: ("Ctrl+Y 重做：" + self._describe(self._redo[-1])) if self._redo
                 else "沒有可以重做的動作")
         self.log_btn.bind("<Button-1>", lambda e: self.show_setting_log())
@@ -5332,7 +5465,9 @@ class App:
                 "gv": lambda r: (not voltage_settings(r.exp_name), [v for _k, v in voltage_settings(r.exp_name)], r.run_id),
                 "name": lambda r: r.exp_name,
                 "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1),
-                "snap": lambda r: self._snap_key(r.run_id)}.get(col, lambda r: r.run_id)
+                "snap": lambda r: self._snap_key(r.run_id),
+                "dur": lambda r: (r.duration_s if r.duration_s == r.duration_s else -1),
+                "tags": lambda r: ("、".join(self.run_tags.get(r.run_id) or []) or "\uffff", r.run_id)}.get(col, lambda r: r.run_id)
         return sorted(runs, key=keyf, reverse=desc)
 
     # ---------------------------------------------------------------- 資料清單：依圖的種類換欄位
@@ -5425,8 +5560,9 @@ class App:
             return
         cols = list(self.tree["columns"] or ())
         rows = [self.tree.item(i, "values") for i in self.tree.get_children()]
-        for c in ("mode", "T", "gv", "rng", "rng2", "pts"):
-            if c not in cols:
+        mine = self.gui_settings.get("tree_widths") or {}
+        for c in ("mode", "T", "gv", "rng", "rng2", "pts", "dur", "tags"):
+            if c not in cols or c in mine:              # 自己拉過的欄寬照你的
                 continue
             k = cols.index(c)
             try:
@@ -5446,7 +5582,9 @@ class App:
         gv = any(voltage_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False
         sc = self.snap_col()
         cols = ["mk", "run", "pts", "mode", "T"] + (["gv"] if gv else []) + ["rng"] + (["rng2"] if h2 else []) \
-            + (["snap"] if sc else []) + ["time", "name"]
+            + (["snap"] if sc else []) + ["time", "dur", "tags", "name"]
+        off = self.tree_cols_off()
+        cols = [c for c in cols if c not in off]
         if h2:
             self.tree.heading("rng2", text=h2)
         if sc:
@@ -5747,7 +5885,8 @@ class App:
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
                                      voltage_text(r.exp_name),
                                      rng, rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
-                                     r.start[5:16], self.tag_prefix(r.run_id) + self.desc_shown(r)))
+                                     r.start[5:16], self.tag_prefix(r.run_id) + self.desc_shown(r),
+                                     self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or [])))
         again = [i for i in keep if self.tree.exists(i)]
         bucket = {str(r.run_id) for r in self._bucket_runs()} if self.db else set()
         self._held_sel = {i for i in keep if i not in again and i in bucket}     # 同一類、只是被篩選藏起來的
@@ -5904,7 +6043,89 @@ class App:
     def _sort_by(self, col):
         c, desc = self._sort
         self._sort = (col, not desc if c == col else False)
+        self.gui_settings["tree_sort"] = list(self._sort)      # v2.80.0：下次打開照這個排
         self._fill_tree()
+
+    # ---------------------------------------------------------------- v2.80.0：清單的欄位自己選、欄寬記住
+    TREE_COL_FIXED = ("mk", "run", "name")             # 一定要有的欄
+    TREE_COL_DEFAULT_OFF = ("dur", "tags")              # 一開始不顯示（標題按右鍵打開）
+
+    def tree_cols_off(self):
+        v = self.gui_settings.get("tree_cols_off")
+        return set(self.TREE_COL_DEFAULT_OFF if v is None else v) - set(self.TREE_COL_FIXED)
+
+    def set_tree_col(self, col, on):
+        off = self.tree_cols_off()
+        (off.discard if on else off.add)(col)
+        self.gui_settings["tree_cols_off"] = sorted(off)
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self._apply_range_columns()
+
+    def tree_cols_menu(self, x=0, y=0):
+        """清單的欄位標題按右鍵：勾要顯示哪些欄（點數、時間、量了多久、標籤…）；記住。"""
+        m = tk.Menu(self.root, tearoff=0)
+        off = self.tree_cols_off()
+        for c, hd in self._tree_heads.items():
+            if c in self.TREE_COL_FIXED or c in ("gv", "rng2", "snap"):
+                continue                                 # 依資料自動出現的欄不在這裡選
+            v = tk.BooleanVar(value=c not in off)
+            m.add_checkbutton(label=hd, variable=v, command=lambda c=c, v=v: self.set_tree_col(c, v.get()))
+        m.add_separator()
+        m.add_command(label="欄寬回到自動", command=self.reset_col_widths)
+        self._cols_menu = m                             # 測試用
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+        return "break"
+
+    def _remember_col_widths(self, event=None):
+        """拖過欄位分隔線：記住那幾欄的寬度（之後不會被自動寬度蓋掉）。"""
+        try:
+            if event is not None and self.tree.identify_region(event.x, event.y) not in ("separator", "heading"):
+                return
+            cur = {c: int(self.tree.column(c, "width")) for c in self.tree["columns"] if c != "name"}
+        except (tk.TclError, TypeError, ValueError):
+            return
+        last = getattr(self, "_col_w_seen", None)
+        self._col_w_seen = cur
+        if last is None:
+            return
+        moved = {c: w for c, w in cur.items() if last.get(c) != w}
+        if not moved:
+            return
+        d = dict(self.gui_settings.get("tree_widths") or {})
+        d.update(moved)
+        self.gui_settings["tree_widths"] = d
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+
+    def reset_col_widths(self):
+        self.gui_settings.pop("tree_widths", None)
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self._autofit_columns()
+
+    @staticmethod
+    def _dur_text(sec):
+        try:
+            s_ = float(sec)
+        except (TypeError, ValueError):
+            return ""
+        if not np.isfinite(s_) or s_ <= 0:
+            return ""
+        if s_ < 90:
+            return f"{s_:.0f} 秒"
+        if s_ < 5400:
+            return f"{s_ / 60:.0f} 分"
+        return f"{s_ / 3600:.1f} 時"
 
     def _select_all(self):
         self.tree.selection_set(self.tree.get_children())
@@ -6816,7 +7037,7 @@ class App:
             self.current[self.category] = lst[0]
         self.features.set_items(lst, self.category, self.current[self.category].name, probe=self.probe,
                                 pins=self._feat_list("feat_pins"), recent=self._feat_list("feat_recent"),
-                                on_pin=self.toggle_feature_pin,
+                                frequent=self.feat_frequent(lst), on_pin=self.toggle_feature_pin,
                                 merge_last=(self.gui_settings.get("merge_last") or {}).get(self.category),
                                 on_merge=self._remember_merge)
         self._feature_scroll.to_top()
@@ -6839,6 +7060,23 @@ class App:
             pass
 
     # ---------------------------------------------------------------- 功能清單：⭐ 釘選、最近用過（v2.67.0）
+    FREQ_MIN = 5                  # v2.80.0：用過這麼多次才算「★ 常用」
+
+    def feat_frequent(self, lst=None):
+        """左欄最上面「★ 常用」：這台電腦用得最多的 3 個功能（用過 ≥ FREQ_MIN 次；⭐ 釘選的不重複）。"""
+        if not self.gui_settings.get("feat_frequent", True):
+            return []
+        if os.environ.get("LTA_SELFTEST") and not getattr(self, "_freq_test", False):
+            return []
+        u = getattr(self, "usage", None)
+        if u is None:
+            return []
+        lst = lst if lst is not None else self._feature_items()
+        cnt = [(u.count(f"feature:{a.name}"), k, a.name) for k, a in enumerate(lst)]
+        cnt = [c for c in cnt if c[0] >= self.FREQ_MIN]
+        cnt.sort(key=lambda c: (-c[0], c[1]))
+        return [c[2] for c in cnt[:3]]
+
     def _feat_list(self, key, cat=None):
         return list(((self.gui_settings.get(key) or {}).get(cat or self.category)) or [])
 
@@ -7155,12 +7393,13 @@ class App:
     def _apply_param_filter(self):
         """只留下名稱 / 說明 / 小標題對得到的參數（收在進階設定、收起來的那一區也找得到）；清空 → 回到原本的樣子。"""
         q = self.param_filter_var.get().strip()
+        oc = bool(getattr(self, "_only_changed", False))
         widgets = getattr(self, "_param_widgets", None) or {}
         heads = [h.get("frame") for h in (getattr(self, "_section_all", None) or [])]
         adv = getattr(self, "_adv", None) or {}
         if adv.get("hdr") is not None:
             heads.append(adv["hdr"])
-        if not q:
+        if not q and not oc:
             if self._pf_active:
                 self._pf_active = False
                 for lab, w in widgets.values():
@@ -7179,6 +7418,7 @@ class App:
                 self._apply_adv()
                 self._pf_n = None
             return None
+        changed = set(self.changed_keys()) if oc else None
         from .. import helptext as H
         from ..core import findhelp as FH
         a = self.current.get(self.category)
@@ -7192,7 +7432,9 @@ class App:
             label = p.label if p is not None else key
             tip = (p.tip or H.tip(a.name, key)) if p is not None else ""
             sec = getattr(p, "section", "") or ""
-            ok = FH.score(q, (label, sec, tip), synonyms=self._guide().synonyms(self), fuzzy=True) > 0
+            ok = (FH.score(q, (label, sec, tip), synonyms=self._guide().synonyms(self), fuzzy=True) > 0) if q else True
+            if changed is not None and key not in changed:
+                ok = False
             n += ok
             for x in (lab, w):
                 try:
@@ -7207,7 +7449,9 @@ class App:
             except tk.TclError:
                 pass
         self._pf_n = n
-        self.status(f"⌕ 篩選參數「{q}」：{n} 個" + ("（換個說法試試，或清掉篩選）" if not n else ""), "info" if n else "warn")
+        self._refresh_dots()
+        if q:
+            self.status(f"⌕ 篩選參數「{q}」：{n} 個" + ("（換個說法試試，或清掉篩選）" if not n else ""), "info" if n else "warn")
         return n
 
     def _build_params(self):
@@ -7428,6 +7672,8 @@ class App:
                                      state="readonly", width=22)
                 else:
                     w = ttk.Entry(self.param_frame, textvariable=var, width=24)
+                    if prm.kind in ("int", "float"):             # v2.80.0：1n、1 nA 打完在狀態列說換算後的值
+                        w.bind("<KeyRelease>", lambda e, q=prm, v=var: self._num_hint(q, v), add="+")
                 w.grid(row=row, column=0 if stacked else 1, columnspan=2 if stacked else 1, sticky="ew",
                        padx=(0 if stacked else 8, 4), pady=(1, 4) if stacked else 3)
                 self._param_widgets[prm.key] = (lab, w)
@@ -7558,23 +7804,112 @@ class App:
                     out.append((q.label, saved[q.key]))
         return out
 
+    def changed_keys(self, a=None):
+        """目前功能和預設不一樣的參數 key（v2.80.0：參數旁邊的 ●、只看改過的、小標題的「改過 N」）。"""
+        a = a or self.current.get(self.category)
+        if a is None:
+            return []
+        saved = self.saved_params.get(a.store_key, {})
+        out = []
+        for q in a.global_params:
+            if q.key in saved:
+                d = q.default if q.kind == "bool" else str(q.default)
+                if str(saved[q.key]) != str(d):
+                    out.append(q.key)
+        return out
+
     def _refresh_changed(self):
         lab = getattr(self, "prm_changed", None)
         if lab is None:
             return
         n = len(self.changed_params())
+        oc = bool(getattr(self, "_only_changed", False))
         try:
-            lab.configure(text=f"● 改過 {n} 項" if n else "")
+            lab.configure(text=(f"● 改過 {n} 項" if n else "") + ("（只看改過的 ✓）" if oc else ""))
         except tk.TclError:
             pass
+        self._refresh_dots()
+        if oc:
+            self._apply_param_filter()
+
+    def _refresh_dots(self):
+        """v2.80.0：改過的參數最右邊一個「●」，點一下這一個回到預設（Ctrl+Z 復原）。"""
+        frame = getattr(self, "param_frame", None)
+        widgets = getattr(self, "_param_widgets", None) or {}
+        if frame is None:
+            return
+        dots = frame.__dict__.setdefault("_lta_dots", {})
+        changed = set(self.changed_keys())
+        for key, (lab, w) in widgets.items():
+            d = dots.get(key)
+            tgt = w if w is not None else lab
+            row = None
+            if key in changed and tgt is not None:
+                try:
+                    info = tgt.grid_info()
+                    row = info.get("row") if info else None
+                except (tk.TclError, AttributeError):
+                    row = None
+            if row is None:
+                if d is not None:
+                    try:
+                        d.grid_remove()
+                    except tk.TclError:
+                        pass
+                continue
+            if d is None:
+                try:
+                    d = tk.Label(frame, text="●", bg=T.CARD, fg=T.WARNING, font=T.font(8), cursor="hand2")
+                except tk.TclError:
+                    continue
+                d.bind("<Button-1>", lambda e, k=key: self.reset_param(k))
+                Tooltip(d, "這一項改過了（和預設不一樣）；點一下只把這一項改回預設（Ctrl+Z 復原）")
+                dots[key] = d
+            try:
+                d.grid(row=row, column=2, sticky="e", padx=(0, 2))
+            except tk.TclError:
+                pass
+
+    def _num_hint(self, prm, var):
+        """v2.80.0：數字欄打 1n、1 nA、2.5k 時，狀態列說換算後的值（看不懂也說）。"""
+        from ..core import numparse as NP
+        try:
+            txt = NP.explain(var.get(), prm.label)
+        except Exception:
+            return
+        if txt and txt != getattr(self, "_last_num_hint", None):
+            self.status(f"「{self._re_short.sub('', prm.label).strip()}」{txt}", "warn" if txt.startswith("⚠") else "info")
+        self._last_num_hint = txt
+
+    def reset_param(self, key, a=None):
+        """只把一個參數改回預設（v2.80.0：參數旁邊的 ●）。回傳有沒有改。"""
+        a = a or self.current.get(self.category)
+        q = next((q for q in (a.global_params if a else []) if q.key == key), None)
+        if q is None or q.per_item:
+            return False
+        v = bool(q.default) if q.kind == "bool" else ("" if q.default is None else str(q.default))
+        self.set_params({key: v}, f"「{self._re_short.sub('', q.label).strip()}」改回預設（Ctrl+Z 復原）")
+        return True
+
+    def set_only_changed(self, on=None):
+        """v2.80.0：參數區只顯示改過的參數（再點一下回到全部）。"""
+        on = (not getattr(self, "_only_changed", False)) if on is None else bool(on)
+        self._only_changed = on
+        self._apply_param_filter()
+        self._refresh_changed()
+        return on
 
     def _show_changed(self):
         ch = self.changed_params()
-        if not ch:
+        if not ch and not getattr(self, "_only_changed", False):
             self.status("這個功能的參數都是預設值", "info")
             return
-        self.status("改過的參數：" + "、".join(f"{k} = {v}" for k, v in ch[:8]) + ("…" if len(ch) > 8 else "")
-                    + "（「恢復預設」全部改回；Ctrl+Z 一步一步）", "info")
+        on = self.set_only_changed()
+        if on:
+            self.status("只看改過的參數：" + "、".join(f"{k} = {v}" for k, v in ch[:8]) + ("…" if len(ch) > 8 else "")
+                        + "（再點一下回到全部；● 點一下那一項改回預設）", "info")
+        else:
+            self.status("顯示全部參數", "info")
 
     # ---------------------------------------------------------------- v2.68.0：設定組合（命名的一組參數）
     def presets(self, a=None):
@@ -7911,13 +8246,30 @@ class App:
         self._apply_adv()
 
     # ---------------------------------------------------------------- 參數區的小標題（同一類放一起）
+    SEC_FOLD_MIN = 12          # v2.80.0：進階設定超過這麼多項 → 裡面的小標題那幾區一開始收起來
+
     def _section_closed(self, store, sec):
-        return sec in ((self.gui_settings.get("sec_closed") or {}).get(store) or [])
+        d = self.gui_settings.get("sec_closed") or {}
+        if store in d:
+            return sec in (d.get(store) or [])
+        return sec in self._sec_default_closed(store)
+
+    def _sec_default_closed(self, store):
+        """還沒自己收起 / 展開過的功能：進階設定很長（≥ SEC_FOLD_MIN 項）時，只在進階設定裡的那幾區先收起來，
+        展開進階設定時看到的是一排小標題（每個寫幾項、改過幾項），要哪一區再點開（使用者 2026-12-18：參數太多）。"""
+        if os.environ.get("LTA_SELFTEST") and not getattr(self, "_sec_fold_test", False):
+            return set()
+        adv = getattr(self, "_adv", None) or {}
+        if adv.get("store") != store or len(adv.get("keys") or ()) < self.SEC_FOLD_MIN:
+            return set()
+        advk = set(adv.get("keys") or ())
+        return {sec for sec, ks in (getattr(self, "_section_keys", None) or {}).items()
+                if ks and all(k in advk for k in ks)}
 
     def _toggle_section(self, store, sec):
         """點小標題那一整列：收起 / 展開那一區（依功能記住，存在使用者設定）。"""
         d = dict(self.gui_settings.get("sec_closed") or {})
-        lst = list(d.get(store) or [])
+        lst = list(d.get(store) or []) if store in d else sorted(self._sec_default_closed(store))
         if sec in lst:
             lst.remove(sec)
         else:
@@ -7958,15 +8310,19 @@ class App:
                 except (tk.TclError, AttributeError):
                     pass
         st = getattr(self, "_sec_status", None) or {}
+        changed = set(self.changed_keys())
         for h in getattr(self, "_section_all", None) or []:
             closed = self._section_closed(store, h["sec"])
-            n = len(self._section_keys.get(h["sec"], []))
-            txt = f"{'▸' if closed else '▾'} {h['sec']}" + ("（續）" if h["again"] else "") + (f"（{n} 項）" if closed else "")
+            ks = self._section_keys.get(h["sec"], [])
+            n, nc = len(ks), sum(1 for k in ks if k in changed)
+            more = "，".join(x for x in ((f"{n} 項" if closed else ""), (f"改過 {nc}" if nc else "")) if x)
+            txt = f"{'▸' if closed else '▾'} {h['sec']}" + ("（續）" if h["again"] else "") + (f"（{more}）" if more else "")
             try:
                 h["title"].configure(text=txt)
                 h["status"].configure(text=st.get(h["sec"], ""))
             except (tk.TclError, AttributeError):
                 pass
+        self._refresh_dots()
 
     def _apply_adv(self, a=None):
         """進階設定展開 / 收起；標題寫幾項、其中幾項改過（不用展開也知道有沒有動過）。"""
@@ -9738,6 +10094,11 @@ class App:
 
     # ---------------------------------------------------------------- 數據顏色
     def _tree_menu(self, event):
+        try:
+            if self.tree.identify_region(event.x, event.y) == "heading":   # v2.80.0：欄位標題按右鍵 → 選要顯示哪些欄
+                return self.tree_cols_menu(event.x_root, event.y_root)
+        except (tk.TclError, AttributeError):
+            pass
         row = self.tree.identify_row(event.y)
         if row and row not in self.tree.selection():
             self.tree.selection_set([row])
@@ -12028,12 +12389,49 @@ class App:
                 w.bind("<Button-1>", lambda e, v=val, n=name: self._copy_card(n, v, False))
                 w.bind("<Button-3>", lambda e, v=val, n=name: self._copy_card(n, v, True))
             Tooltip(card, f"點一下複製「{val}」· 右鍵複製「{name} = {val}」")
+        tb = tk.Label(flow.group(), text="⧉ 表格", bg=T.CARD, fg=acc["text"], font=T.font(8), cursor="hand2")
+        tb.pack()
+        tb.bind("<Button-1>", lambda e: self.cards_menu(e.x_root, e.y_root))
+        Tooltip(tb, "全部的結果卡一次複製成表格：Excel（數值、誤差、單位分開三欄）、LaTeX、Markdown")
         fold = tk.Label(flow.group(), text="▴ 收成一行", bg=T.CARD, fg=T.FAINT, font=T.font(8), cursor="hand2")
         fold.pack()
         fold.bind("<Button-1>", lambda e: self.set_cards_open(False))
         Tooltip(fold, "提示、結果卡、一鍵按鈕收成一行，圖區多一點高度（矮螢幕預設收起；這個選擇會記住）")
         self._fold_lab = fold
         self._relayout_head()
+
+    def copy_cards(self, fmt="excel"):
+        """v2.80.0：全部的結果卡複製成表格（excel / latex / markdown）。回傳複製的文字。"""
+        from ..core import cardtable as CT
+        cards = [(str(c[0]), str(c[1])) for c in (getattr(self.result, "cards", None) or [])] if self.result else []
+        if not cards:
+            self.status("目前沒有結果卡可以複製", "warn")
+            return ""
+        title = ""
+        try:
+            ids = [it.run_id for it in self.last_items]
+            title = f"{self.current[self.category].name}　run " + ", ".join(map(str, ids[:8])) + ("…" if len(ids) > 8 else "")
+        except Exception:
+            pass
+        txt = {"latex": CT.to_latex, "markdown": CT.to_markdown}.get(fmt, CT.to_tsv)(cards, title)
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(txt)
+        except tk.TclError:
+            pass
+        self.status(f"⧉ {len(cards)} 張結果卡複製成 {dict(excel='Excel 表格', latex='LaTeX 表格', markdown='Markdown 表格').get(fmt, fmt)}"
+                    "（貼上就是表格）", "ok")
+        return txt
+
+    def cards_menu(self, x=0, y=0):
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label="⧉ 複製成 Excel 表格（數值、誤差、單位分開）", command=lambda: self.copy_cards("excel"))
+        m.add_command(label="⧉ 複製成 LaTeX 表格", command=lambda: self.copy_cards("latex"))
+        m.add_command(label="⧉ 複製成 Markdown 表格", command=lambda: self.copy_cards("markdown"))
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
 
     def ask_fields(self, title, fields, on_ok, note="", preview=None):
         """小視窗：幾個欄位（[(key, 名稱, 目前的值, 選項 list 或 None, 提示)]），按「好」→ on_ok({key: 文字})。

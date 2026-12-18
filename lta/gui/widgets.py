@@ -538,7 +538,7 @@ class FeatureList(tk.Frame):
                 pass
 
     def set_items(self, analyses, accent, selected_name, probe=None, pins=(), recent=(), on_pin=None,
-                  merge_last=None, on_merge=None):
+                  merge_last=None, on_merge=None, frequent=()):
         """pins：⭐ 釘選的功能；recent：最近用過的（新的在前）。兩者放在最上面一列小按鈕（點一下就切過去）。
         on_pin(name)：卡片右鍵「⭐ 釘選 / 取消釘選」。"""
         self.probe = probe
@@ -553,7 +553,7 @@ class FeatureList(tk.Frame):
         self._names = {a.name: a for a in analyses}
         self._quick_fr = tk.Frame(self, bg=T.CARD)
         self._quick_fr.pack(fill="x")
-        self.refresh_quick(pins, recent)
+        self.refresh_quick(pins, recent, frequent)
         group = None
         from ..core.flow import merge_map
         from ..core.pipeline import DETAIL
@@ -649,8 +649,9 @@ class FeatureList(tk.Frame):
         except tk.TclError:
             pass
 
-    def refresh_quick(self, pins=(), recent=()):
-        """只重做最上面的「⭐ 釘選」「🕘 最近用過」（不重建整個清單，換功能時不會閃、不會捲回最上面）。"""
+    def refresh_quick(self, pins=(), recent=(), frequent=None):
+        """只重做最上面的「⭐ 釘選」「★ 常用」「🕘 最近用過」（不重建整個清單，換功能時不會閃、不會捲回最上面）。
+        frequent = None：沿用上次的（換功能時只更新最近用過）。"""
         names = getattr(self, "_names", {})
         fr = getattr(self, "_quick_fr", None)
         if fr is None:
@@ -658,9 +659,13 @@ class FeatureList(tk.Frame):
         for w in fr.winfo_children():
             w.destroy()
         self.pins = [n for n in pins if n in names]
-        self.recent = [n for n in recent if n in names and n not in self.pins][:4]
+        if frequent is not None:
+            self._frequent_src = list(frequent)
+        self.frequent = [n for n in getattr(self, "_frequent_src", []) if n in names and n not in self.pins][:3]
+        self.recent = [n for n in recent if n in names and n not in self.pins and n not in self.frequent][:4]
         self.quick = {}
         self._quick_row(fr, "⭐ 釘選", self.pins, names)
+        self._quick_row(fr, "★ 常用", self.frequent, names)
         self._quick_row(fr, "🕘 最近用過", self.recent, names)
         if self.selected:
             acc = T.ACCENTS[self.accent]
@@ -683,7 +688,8 @@ class FeatureList(tk.Frame):
             lab.bind("<Button-1>", lambda e, n=n: self.select(n))
             if title.startswith("⭐"):
                 lab.bind("<Button-3>", lambda e, n=n: self._pin_menu(e, n))
-            Tooltip(lab, n + ("（右鍵：取消釘選）" if title.startswith("⭐") else ""))
+            Tooltip(lab, n + ("（右鍵：取消釘選）" if title.startswith("⭐") else
+                              "（這台電腦用得最多的；不想要：⚙ 設定 →「外觀」）" if title.startswith("★") else ""))
             self.quick.setdefault(n, []).append(lab)
 
     def _pin_menu(self, event, name):
