@@ -63,13 +63,20 @@ def spectrum(x, y, how="減直線", window="Hann"):
     xs, ys, dx = u
     ys = detrend(xs, ys, how)
     w = np.hanning(ys.size) if window == "Hann" else np.ones(ys.size)
-    F = np.fft.rfft(ys * w)
-    f = np.fft.rfftfreq(ys.size, dx)
+    npad = int(min(4 * ys.size, MAX_N * 4))                   # v2.81.0：補零 4 倍 + 拋物線內插，峰的位置準很多
+    F = np.fft.rfft(ys * w, n=npad)
+    f = np.fft.rfftfreq(npad, dx)
     amp = 2 * np.abs(F) / max(w.sum(), 1e-30)
     peak = None
-    if amp.size > 4:
-        k = 2 + int(np.argmax(amp[2:]))                        # 0、1 是直流和整段的趨勢
+    if amp.size > 10:
+        k0 = 8                                                 # 直流和整段的趨勢（補零後 = 前 2 格 × 4）
+        k = k0 + int(np.argmax(amp[k0:]))
         peak = float(f[k])
+        if 0 < k < amp.size - 1:
+            a, b_, c = np.log(amp[k - 1:k + 2] + 1e-300)
+            den = a - 2 * b_ + c
+            if den < 0:
+                peak = float(f[k] + 0.5 * (a - c) / den * (f[1] - f[0]))
     return f, amp, peak
 
 
@@ -80,6 +87,15 @@ def noise_sigma(r):
     if r.size == 0:
         return float("nan")
     return float(1.4826 * np.median(np.abs(r - np.median(r))))
+
+
+def _inv_b(c, bmin):
+    """SdH：橫軸換成 1/B（只用 |B| ≥ bmin；正負磁場一起用 |B|）。"""
+    from dataclasses import replace
+    B = np.asarray(c.x.values, float)
+    y = np.asarray(c.y.values, float)
+    m = np.isfinite(B) & np.isfinite(y) & (np.abs(B) >= max(bmin, 1e-6))
+    return replace(c, x=replace(c.x, name="1/B", unit="1/T", values=1.0 / np.abs(B[m])), y=replace(c.y, values=y[m]))
 
 
 def _unit_of(label):
@@ -93,12 +109,23 @@ def _unit_of(label):
     P("window", "窗函數", WINDOWS[0], WINDOWS, tip="Hann：邊緣不連續造成的假頻率比較小（一般都用這個）"),
     P("ylog", "振幅取 log", True, tip="雜訊頻率、很小的峰比較看得出來"),
     P("show_curve", "上面畫原本的曲線", True, tip="上面原本的曲線（減掉背景後的），下面頻譜"),
-], help="曲線的 FFT：振幅對頻率（1 / X 的單位），最高的峰換成週期（例如 Fraunhofer 的 ΔB、振盪的週期、雜訊頻率）。")
+    P("inv_b", "橫軸換成 1/B（SdH 振盪 → 載子濃度）", False, section="SdH 振盪（橫軸是磁場時）",
+      tip="R_xx 對 1/B 是週期性的：FFT 的頻率 B_F（T）→ n = g·e·B_F/h；只有橫軸是磁場（T）時有用"),
+    P("bmin", "1/B 只用 |B| ≥（T）", 1.0, section="SdH 振盪（橫軸是磁場時）",
+      tip="低磁場沒有振盪、1/B 很大會把頻譜弄亂；從看得到振盪的磁場開始"),
+    P("degen", "簡併度 g", "4（石墨烯：自旋 × 能谷）", ["4（石墨烯：自旋 × 能谷）", "2（一般 2DEG：自旋）", "1"],
+      section="SdH 振盪（橫軸是磁場時）", tip="每個 Landau 能階的簡併：石墨烯 4（自旋 × 能谷）、GaAs 等一般 2DEG 是 2（自旋）"),
+], help="曲線的 FFT：振幅對頻率（1 / X 的單位），最高的峰換成週期（例如 Fraunhofer 的 ΔB、振盪的週期、雜訊頻率）。"
+        "橫軸是磁場時：週期 ΔB 換成 SQUID / 接面的有效面積 A = Φ₀/ΔB；勾「橫軸換成 1/B」做 SdH 振盪 → 載子濃度。")
 def fft_spectrum(fig, items, p):
     curves = curves_of(items)
-    sx, xl = axis_scale([c.x for c in curves])
+    sdh = bool(p.get("inv_b")) and curves[0].x.unit == "T"
+    if sdh:
+        curves = [_inv_b(c, float(p.get("bmin", 1.0))) for c in curves]
+    sx, xl = axis_scale([c.x for c in curves], "無" if sdh else "自動")
     sy, yl = axis_scale([c.y for c in curves])
     xu = _unit_of(xl) or curves[0].x.unit
+    field = curves[0].x.unit == "T" and not sdh
     ax_c = fig.add_subplot(211) if p["show_curve"] else None
     ax = fig.add_subplot(212) if ax_c is not None else fig.add_subplot(111)
     lines, rows, cards = [], [], []
@@ -118,7 +145,24 @@ def fft_spectrum(fig, items, p):
             ax.axvline(peak * sx, color=it.color, ls=":", lw=1)
             per = 1.0 / peak / sx
             lines.append(f"{it.label}：最高的峰 f = {peak * sx:.4g} /{xu}　週期 = {per:.4g} {xu}")
-            if len(cards) < 3:
+            if sdh:                                    # 1/B 的頻率就是 B_F（T）
+                from ..core import physics as PH
+                g = int(str(p.get("degen", "4"))[0])
+                n = PH.sdh_density(peak, g)
+                lines[-1] += f"　→ B_F = {peak:.4g} T，n = {n * 1e-4:.4g} cm⁻²（g = {g}）"
+                if len(cards) < 3:
+                    cards.append(("n（SdH）" if len(items) == 1 else f"n（{it.label}）", f"{n * 1e-4:.4g} cm⁻²"))
+                if len(items) == 1:
+                    cards.append(("B_F", f"{peak:.4g} T"))
+            elif field:                                 # 週期 ΔB → 有效面積 A = Φ₀/ΔB
+                from ..core import physics as PH
+                A = PH.PHI0 * peak * 1e12
+                lines[-1] += f"　→ 有效面積 A = Φ₀/ΔB = {A:.4g} μm²"
+                if len(cards) < 3:
+                    cards.append(("週期 ΔB" if len(items) == 1 else f"ΔB（{it.label}）", f"{per:.4g} {xu}"))
+                if len(items) == 1:
+                    cards.append(("面積 Φ₀/ΔB", f"{A:.4g} μm²"))
+            elif len(cards) < 3:
                 cards.append((f"週期（{it.label}）" if len(items) > 1 else "週期", f"{per:.4g} {xu}"))
             rows.append([it.run_id, peak, 1 / peak])
     ax.set_xlabel(f"頻率 (1/{xu})" if xu else "頻率")
@@ -142,7 +186,10 @@ def fft_spectrum(fig, items, p):
     P("smooth", "平滑點數（殘差用）", 21, active=lambda p: "殘差" in str(p.get("what")), needs="看什麼選殘差"),
     P("bins", "分幾格", 60, tip="直方圖分成幾格：點多時可以分細一點"),
     P("ylog", "次數取 log", False, tip="少數的跳點（尾巴）比較看得出來"),
-], help="數值的直方圖：雜訊 σ（MAD 估計，跳點不會撐大）、超過 5σ 的點有幾個（可能是跳點，用 ⌫ 橡皮擦拿掉）。")
+    P("shapiro_f", "微波頻率 f（GHz；標 Shapiro 台階 V = n·hf/2e，0 = 不標）", 0.0, section="Shapiro 台階（有加微波時）",
+      tip="看什麼選「量測值」、量的是電壓：照微波頻率在 n·hf/2e 畫線，台階的電壓會在直方圖上變成尖峰"),
+], help="數值的直方圖：雜訊 σ（MAD 估計，跳點不會撐大）、超過 5σ 的點有幾個（可能是跳點，用 ⌫ 橡皮擦拿掉）。"
+        "有加微波時填頻率：照 n·hf/2e 標 Shapiro 台階（台階在直方圖上是尖峰）。")
 def histogram(fig, items, p):
     curves = curves_of(items)
     sy, yl = axis_scale([c.y for c in curves])
@@ -177,6 +224,19 @@ def histogram(fig, items, p):
         if len(items) == 1:
             cards.append(("超過 5σ", f"{out} 點"))
         rows.append([it.run_id, sig, out])
+    f_ghz = float(p.get("shapiro_f") or 0)
+    if f_ghz > 0 and curves and curves[0].y.unit == "V":
+        from ..core import physics as PH
+        step = PH.shapiro_V(1, f_ghz * 1e9)
+        x0, x1 = ax.get_xlim()
+        nmax = int(max(abs(x0), abs(x1)) * sy / step) if step > 0 else 0
+        if nmax > 60:
+            lines.append(f"Shapiro：台階 hf/2e = {step * 1e6:.4g} μV，太密了（{nmax} 條）不畫")
+        else:
+            for n_ in range(-nmax, nmax + 1):
+                ax.axvline(n_ * step / sy, color="#7c3aed", ls=":", lw=0.8, gid="nohover")
+            lines.append(f"Shapiro：f = {f_ghz:g} GHz → 台階間距 hf/2e = {step * 1e6:.4g} μV（紫色虛線 = n·hf/2e）")
+            cards.append(("hf/2e", f"{step * 1e6:.4g} μV"))
     ax.set_xlabel(("殘差 " if "殘差" in p["what"] else ("相鄰點的差 " if "差" in p["what"] else "")) + yl)
     ax.set_ylabel("次數")
     if p["ylog"]:

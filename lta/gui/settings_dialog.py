@@ -436,6 +436,9 @@ class SettingsDialog:
         self.auto_width = tk.BooleanVar(value=self.app.gui_settings.get("auto_width", True))
         ttk.Checkbutton(f, text="視窗窄的時候左欄自動縮成圖示、中欄變窄，圖至少佔一半寬度（變寬會展開回來）",
                         variable=self.auto_width).pack(anchor="w")
+        self.health_marks = tk.BooleanVar(value=self.app.gui_settings.get("health_marks", True))
+        ttk.Checkbutton(f, text="資料體檢：清單上可能有問題的 run 標「△」（點數太少、中斷、跳點多、lock-in 相位偏、掃太快）",
+                        variable=self.health_marks).pack(anchor="w")
         self.feat_frequent = tk.BooleanVar(value=self.app.gui_settings.get("feat_frequent", True))
         ttk.Checkbutton(f, text="左邊功能清單最上面顯示「★ 常用」（這台電腦用得最多的 3 個功能）",
                         variable=self.feat_frequent).pack(anchor="w")
@@ -672,7 +675,7 @@ class SettingsDialog:
                 cfg["live_s"] = min(max(int(float(self.live_var.get())), 1), 600)
             except (TypeError, ValueError):
                 pass
-        for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent"):
+        for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent", "health_marks"):
             if hasattr(self, key):
                 cfg[key] = bool(getattr(self, key).get())
         if hasattr(self, "rows_one"):

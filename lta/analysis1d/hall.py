@@ -1,0 +1,153 @@
+"""霍爾量測（v2.81.0，使用者 2026-12-18 的改進清單第 8 項）：R_xy 對 B 的斜率 → 載子濃度 n、搭配 R_xx 算遷移率 μ，
+標量子霍爾平台 ν（h/νe²）。SdH（R_xx 對 1/B 的 FFT → n）放在「FFT 頻譜」的「橫軸換成 1/B」。"""
+from __future__ import annotations
+
+import numpy as np
+
+from ..core import physics as PH
+from ..core.registry import P, Result, analysis
+from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
+
+NAME = "霍爾 R_xy：載子濃度 n、遷移率 μ、量子霍爾 ν"
+NU_LINES = ["不標", "石墨烯（±2, ±6, ±10, ±14）", "整數（1, 2, 3, 4, 6, 8）"]
+NU_SETS = {NU_LINES[1]: (2, 6, 10, 14), NU_LINES[2]: (1, 2, 3, 4, 6, 8)}
+
+
+def _runs(text):
+    out = set()
+    for t in str(text or "").replace("，", ",").split(","):
+        t = t.strip()
+        if t.isdigit():
+            out.add(int(t))
+    return out
+
+
+def _resistance(it, c, current):
+    """量測值 → 電阻（Ω）：本來就是 Ω（lock-in 換成 dV/dI 之後）直接用；量的是電壓就除以偏壓電流。"""
+    y = np.asarray(c.y.values, float)
+    if c.y.unit in ("Ω", "Ohm", "ohm"):
+        return y, ""
+    if c.y.unit == "V":
+        if current:
+            return y / current, ""
+        return y, "量的是電壓、沒有填偏壓電流：直接當成電阻（數值會差一個電流倍數；左邊資料處理加「lock-in → dV/dI」或填偏壓電流）"
+    return y, f"量測值的單位是 {c.y.unit or '（沒有）'}，當成電阻算"
+
+
+def antisym(B, R):
+    """R_xy 反對稱化：[R(B) − R(−B)]/2（只留 |B| 兩邊都有量到的範圍）；回傳 (B, R_a)。"""
+    B, R = np.asarray(B, float), np.asarray(R, float)
+    ok = np.isfinite(B) & np.isfinite(R)
+    B, R = B[ok], R[ok]
+    if B.size < 6 or B.min() >= 0 or B.max() <= 0:
+        return B, R
+    o = np.argsort(B)
+    ub, inv = np.unique(B[o], return_inverse=True)
+    ur = np.bincount(inv, weights=R[o]) / np.bincount(inv)
+    m = min(-ub[0], ub[-1])
+    Bs = ub[(ub >= -m) & (ub <= m)]
+    return Bs, 0.5 * (np.interp(Bs, ub, ur) - np.interp(-Bs, ub, ur))
+
+
+@analysis("1D", NAME, group="霍爾 × 量子振盪", icon="⊥", order=300, params=[
+    P("lo", "擬合範圍下限（X 軸顯示單位，空白 = 全部）", "", tip="低磁場的直線部分；量子霍爾平台出現以前"),
+    P("hi", "擬合範圍上限（X 軸顯示單位，空白 = 全部）", ""),
+    P("antisym", "反對稱化 R_xy（去掉混進來的 R_xx）", True,
+      tip="R_xy(B) 和 R_xy(−B) 相減除以 2：接點沒對齊混進來的 R_xx（偶函數）會消掉；要正負磁場都有量"),
+    P("current", "偏壓電流（A；量的是電壓時用，空白 = 量的已經是電阻）", "",
+      tip="例如 1e-8。用 lock-in 量、左邊資料處理有「lock-in → dV/dI」的話留空白"),
+    P("rxx_runs", "哪幾筆是 R_xx（run，逗號；算遷移率用）", "",
+      tip="一起選的 R_xx 那幾筆：取 B ≈ 0 的電阻 × W/L 當 ρ□，μ = 1/(e·n·ρ□)"),
+    P("wl", "樣品寬 / 長 W/L（ρ□ = R_xx·W/L）", 1.0, tip="Hall bar 的通道寬除以兩個電壓接點的距離"),
+    P("nu", "標量子霍爾平台 ν（R = h/νe²）", NU_LINES[0], NU_LINES,
+      tip="在 R_xy = ±h/νe² 畫虛線：平台對在線上 = 量子霍爾；石墨烯是 ±2、±6、±10…"),
+], help="選霍爾的那幾筆（R_xy 對磁場）：低磁場的斜率 R_H → n = 1/(e·R_H)，正 = 電洞、負 = 電子；"
+        "一起選 R_xx 的那一筆並填 W/L 就算遷移率 μ。SdH 振盪：「FFT 頻譜」勾「橫軸換成 1/B」。")
+def hall(fig, items, p):
+    curves = curves_of(items)
+    sx, xl = axis_scale([c.x for c in curves])
+    lo, hi = fit_range(p, sx)
+    rxx_ids = _runs(p.get("rxx_runs"))
+    try:
+        current = float(p["current"]) if str(p.get("current", "")).strip() else 0.0
+    except (TypeError, ValueError):
+        current = 0.0
+    ax = fig.add_subplot(111)
+    lines, cards, rows, notes = [], [], [], []
+    rho = []
+    for it, c in zip(items, curves):
+        if it.run_id not in rxx_ids:
+            continue
+        R, note = _resistance(it, c, current)
+        B = np.asarray(c.x.values, float)
+        ok = np.isfinite(B) & np.isfinite(R)
+        if ok.sum() < 2:
+            continue
+        k = np.argsort(np.abs(B[ok]))[:max(3, ok.sum() // 50)]
+        r0 = float(np.median(R[ok][k]))
+        rho.append(r0 * float(p["wl"]))
+        lines.append(f"run {it.run_id}（R_xx）：B ≈ 0 的 R = {r0:.5g} Ω → ρ□ = {r0 * float(p['wl']):.5g} Ω/□")
+        if note:
+            notes.append(note)
+    rho_sq = float(np.mean(rho)) if rho else None
+    fit_main = None
+    for it, c in zip(items, curves):
+        if it.run_id in rxx_ids:
+            continue
+        R, note = _resistance(it, c, current)
+        if note:
+            notes.append(note)
+        B = np.asarray(c.x.values, float)
+        Bp, Rp = (antisym(B, R) if p["antisym"] else (B, R))
+        if p["antisym"] and Bp.size == B[np.isfinite(B)].size and (np.nanmin(B) >= 0 or np.nanmax(B) <= 0):
+            notes.append(f"run {it.run_id} 只量了一邊的磁場：沒辦法反對稱化，用原本的 R_xy")
+        ax.plot(B / sx, R, ".", ms=2, color=it.color, alpha=0.35, gid="nohover")
+        ax.plot(Bp / sx, Rp, "-", color=it.color, lw=1.2, label=it.label + ("（反對稱化）" if p["antisym"] else ""))
+        m = (Bp >= lo) & (Bp <= hi)
+        f = PH.linfit(Bp[m], Rp[m])
+        if f is None:
+            lines.append(f"run {it.run_id}：範圍內的點不夠擬合")
+            continue
+        RH, dRH = f["a"], f["da"]
+        n = PH.hall_density(RH)
+        dn = abs(n) * dRH / abs(RH) if RH else float("nan")
+        kind = "電洞" if n > 0 else "電子"
+        xx = np.array([Bp[m].min(), Bp[m].max()])
+        ax.plot(xx / sx, RH * xx + f["b"], "--", color=it.color, lw=1, gid="nohover")
+        mu = PH.mobility(n, rho_sq) if rho_sq else float("nan")
+        txt = (f"run {it.run_id}  {it.label}：R_H = {PH.fmt_pm(RH, dRH, 'Ω/T')}　n = {PH.fmt_pm(abs(n) * 1e-4, dn * 1e-4, 'cm⁻²')}"
+               f"（{kind}）" + (f"　μ = {mu * 1e4:.4g} cm²/Vs" if np.isfinite(mu) else ""))
+        lines.append(txt)
+        rows.append([it.run_id, it.T, RH, dRH, n, dn, mu])
+        if fit_main is None:
+            fit_main = (f, it)
+            cards += [("n", PH.fmt_pm(abs(n) * 1e-4, dn * 1e-4, "cm⁻²")), ("載子", kind)]
+            if np.isfinite(mu):
+                cards.append(("μ", f"{mu * 1e4:.4g} cm²/Vs"))
+            cards.append(("R_H", PH.fmt_pm(RH, dRH, "Ω/T")))
+    nus = NU_SETS.get(p["nu"])
+    if nus:
+        y0, y1 = ax.get_ylim()
+        for nu in nus:
+            for sgn in (1, -1):
+                Rq = sgn * PH.plateau_R(nu)
+                if min(y0, y1) <= Rq <= max(y0, y1):
+                    ax.axhline(Rq, color="0.55", ls=":", lw=0.8, gid="nohover")
+                    ax.text(ax.get_xlim()[1], Rq, f" ν={sgn * nu}", fontsize=7, color="0.4", va="center", gid="nohover")
+        ax.set_ylim(y0, y1)
+    if fit_main is not None:
+        f, it = fit_main
+        PH.residual_inset(ax, f["x"], f["resid"], sx)
+    shade_range(ax, lo, hi, sx)
+    ax.set_xlabel(xl)
+    ax.set_ylabel("R_xy (Ω)")
+    ax.legend(fontsize=7, loc="upper left")
+    if not rows:
+        lines.append("沒有霍爾的資料：選 R_xy 對磁場的 run（R_xx 的寫在「哪幾筆是 R_xx」）")
+    if rxx_ids and not rho:
+        notes.append("「哪幾筆是 R_xx」寫的 run 沒有一起選：先在清單一起選")
+    text = "\n".join(lines + ([""] + ["⚠ " + n_ for n_ in dict.fromkeys(notes)] if notes else []))
+    return Result(text=text, cards=cards, export={"hall": (
+        ["run_id", "T (K)", "R_H (Ohm/T)", "dR_H", "n (m^-2)", "dn", "mu (m^2/Vs)"], rows)},
+        span={"ax": ax, "lo": "lo", "hi": "hi", "label": "擬合範圍"},
+        hint="虛線 = 低磁場的直線擬合，右下角是殘差；" + SPAN_HINT)

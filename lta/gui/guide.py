@@ -548,6 +548,7 @@ def action_map(app):
             "datefilter": app.date_menu,
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
+            "health": lambda: app.status("清單「量測」欄後面有 △ 的那幾筆可能有問題：滑鼠移到那一列看原因", "info"),
             "onlychanged": lambda: app.set_only_changed(), "midfocus": lambda: app.mid_focus("list"),
             "treecols": lambda: app.tree_cols_menu(app.tree.winfo_rootx() + 40, app.tree.winfo_rooty() + 10),
             "cardtable": lambda: app.copy_cards("excel"),

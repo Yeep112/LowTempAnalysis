@@ -1645,6 +1645,7 @@ class App:
         編號才不會因為摺起來一張就跑掉（v2.79.0：摺起來時點掉的圖例項目，打開後跑到別張圖）。"""
         fig = fig or self.fig
         return [ax for ax in fig.axes if (ax.axison or getattr(ax, "name", "") == "3d")
+                and not getattr(ax, "lta_inset", False)                    # v2.81.0：擬合殘差的小圖不算
                 and (ax.get_visible() or getattr(ax, "_lta_folded", False))]
 
     @staticmethod
@@ -4676,6 +4677,8 @@ class App:
                         key = (rid, info.n_points)
                         if thumbs and ds is not None and key not in self._thumb_png:
                             self._thumb_png[key] = self._thumb_png_bytes(ds, info)
+                        if ds is not None:
+                            self._health_from(db, rid, ds)      # v2.81.0：資料體檢
                     except Exception:
                         pass
                 ds = None                                   # 沒放進快取的就讓它被回收
@@ -5660,6 +5663,8 @@ class App:
         warn = self.run_dir_warning(r)
         if warn:
             lines.append("⚠ " + warn)
+        for h_ in self.run_health(r):                       # v2.81.0：資料體檢
+            lines.append("△ " + h_)
         if self.run_no_iac(r):
             lines.append("〰? 有 lock-in 通道，但找不到交流激發 I_ac（儀器設定沒有 appl_current_AC、名稱和檔名也沒寫 lockin_…）："
                          "右鍵或「▾ 工具 →〰 每筆的激發振幅」填")
@@ -5818,8 +5823,46 @@ class App:
                 self.tree.set(iid, "rng", rng)
                 self.tree.set(iid, "rng2", rng2)
                 changed = True
+            try:                                           # v2.81.0：資料體檢讀完資料才知道 → 補上「△」
+                mt = str(self.tree.set(iid, "mode"))
+                if self.run_health(r) and not mt.endswith(" △"):
+                    self.tree.set(iid, "mode", mt + " △")
+            except (tk.TclError, TypeError):
+                pass
         if changed:
             self._autofit_columns()
+
+    # ---------------------------------------------------------------- v2.81.0：資料體檢（清單的「△」）
+    def run_health(self, r):
+        """這一筆可能有問題的地方（文字 list）；core/health。讀過資料的才有跳點、相位、空的點。"""
+        if not self.gui_settings.get("health_marks", True) or not self.db:
+            return []
+        from ..core import health as HC
+        key = (self.db.path, int(r.run_id))
+        h = (getattr(self, "_health", None) or {}).get(key) or {}
+        lr = getattr(self, "_last_rid", None)
+        if lr is None or lr[0] != len(self.all_runs):
+            lr = self._last_rid = (len(self.all_runs), max((int(x.run_id) for x in self.all_runs), default=-1))
+        last = int(r.run_id) == lr[1]
+        out = HC.meta_checks(r, tau=h.get("tau"), live=last)
+        return out + list(h.get("data") or [])
+
+    def _health_from(self, db, rid, ds):
+        """背景執行緒：讀進來的資料做體檢、讀 snapshot 的 lock-in 時間常數（存在 self._health）。"""
+        from ..core import health as HC
+        hd = self.__dict__.setdefault("_health", {})
+        key = (db.path, int(rid))
+        if key in hd:
+            return
+        try:
+            tau = HC.tau_from_snapshot(db.snapshot(rid))
+        except Exception:
+            tau = None
+        try:
+            data = HC.data_checks(ds) if ds is not None else []
+        except Exception:
+            data = []
+        hd[key] = {"tau": tau, "data": data}
 
     # ---------------------------------------------------------------- 鍵盤切換 run
     def _nav_runs(self, step):
@@ -5880,7 +5923,8 @@ class App:
             rng, rng2 = self._range_cells(r)
             with M.holder_as(self.holder_for(r.run_id)):     # 中途換過 holder：照那一段的
                 mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "") \
-                    + (" 〰?" if self.run_no_iac(r) else "") + self._spike_mark(r.run_id)
+                    + (" 〰?" if self.run_no_iac(r) else "") + self._spike_mark(r.run_id) \
+                    + (" △" if self.run_health(r) else "")
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
                                      voltage_text(r.exp_name),

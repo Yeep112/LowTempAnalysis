@@ -41,6 +41,10 @@ def resistance(fig, items, p):
         ax_c.plot(x[m] / sx, y[m] / sy, ".", ms=3, color=it.color, label=it.label)
         xx = np.array([x[m].min(), x[m].max()])
         ax_c.plot(xx / sx, (slope * xx + icpt) / sy, "-", color=it.color, lw=1, gid="nohover")
+        if not getattr(ax_c, "_lta_resid", False) and len(items) <= 3:    # v2.81.0：擬合的殘差（第一筆）
+            from ..core.physics import residual_inset
+            residual_inset(ax_c, x[m], y[m] - (slope * x[m] + icpt), sx, sy, color=it.color)
+            ax_c._lta_resid = True
         pts.append((it.T if it.T is not None else it.run_id, R, it.color, dR))
         rows.append([it.run_id, it.T, R, dR])
         lines.append(f"run {it.run_id:>4}  {it.label:<14} R = {R:.6g} ± {dR:.2g} Ω（{int(m.sum())} 點）")

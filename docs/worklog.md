@@ -13,6 +13,28 @@
 （目前沒有）
 
 
+## v2.81.0（2026-12-18 19:20–）— 45 項改進第 2 批：分析
+
+照使用者 18:40「可以直接整合相似功能」：SdH 併進「FFT 頻譜」（橫軸換成 1/B）、SQUID 面積併進 FFT（橫軸是磁場時）、
+Shapiro 併進「直方圖」（填微波頻率）、2D 背景扣平面併進資料處理的「減平均」、掃描速度檢查併進資料體檢；
+第二份清單的「過剩電流 I_exc、I_c·R_N」「降溫曲線 T_c / RRR（升降溫遲滯）」也在這一版做。
+
+- 新的 `lta/core/physics.py`：常數、`linfit`（值 ± 誤差、殘差）、`fmt_pm`（很大很小寫成 (a ± b)×10ⁿ）、`residual_inset`（擬合殘差小圖，
+  `ax.lta_inset = True`，`_label_axes` 和 panels 都不算它）、霍爾 / SdH / ν、`btk_excess`（BTK T=0 數值積分，Z=0 = 4/3）、
+  `excess_ratio`（SNS = 2 × NS，OTBK）、`z_from_excess`（二分法）、`tc_levels`（R_N = 轉變最陡處往上 dR/dT 掉到 5 %）。
+- 新的 1D：`hall.py`（群組「霍爾 × 量子振盪」order 300；反對稱化 `antisym`）、`excess.py`（order 109）、`tc_rrr.py`（order 110，
+  `rt_of` 找單位 K 的那一欄、`split_dir` 平滑後依 dT 分升降溫）、`sweep_compare.py`（看資料 order 38，`hysteresis`）。
+- 新的 2D：`landau_fan.py`（閘極 order 230，`requires` 一軸 V 一軸 T；ν 線用 `gatecal.density`）。
+- `spectrum.py`：FFT 補零 4 倍 + 拋物線內插（SdH 測試 20 T 誤差 < 3 %）；`_inv_b`；ΔB → Φ₀/ΔB；直方圖 Shapiro 線。
+- `pipeline.py`：SUBMEAN 加「整張扣平面」（`sub_plane`；`_is_col` 也認「整張」）；1D 是減直線。
+- `analysis2d/_common.py`：`color_limits` 自動範圍回傳 `AutoLim`；`add_map` → `centered()`：雙色色盤 + 有正有負 → ±max。
+- 新的 `lta/core/health.py` + app：`run_health(r)`（meta：點數 < 10、沒有結束時間（最新的一筆不算）、有 lock-in 通道且每點 < 3τ；
+  data：空的點 > 10 %、1D 跳點 > 2 %、2D 最後一列不完整、phase 中位數偏 > 15°）；背景預讀 `_health_from`（讀 snapshot 的 time_constant）；
+  清單「量測」欄 + 「 △」、`_update_range_cells` 補上、列的提示寫原因；設定 `health_marks`。
+- 第 10 項擬合統一：新的擬合都用 `PH.linfit` / `fmt_pm` / `residual_inset`；舊的擬合只先補了「電阻 R（直線擬合）」的殘差，其他的還沒（之後慢慢換）。
+
+測試：`check_v281_physics`（BTK 4/3、Z 反推、霍爾 n 和 μ、SdH n、I_exc、T_c 和升降溫差、遲滯範圍、扣平面、色階、體檢）；GUI lap「v2.81.0：資料體檢 △」。
+
 ## v2.80.0（2026-12-18 18:36–）— 45 項改進第 1 批：參數區和清單
 
 使用者 18:36：「看起來不錯 全部都做 不過記得軟體盡量輕一點」（45 項建議，分 5 批：v2.80–v2.84；18:40 的第二份清單排在 v2.85.0）。

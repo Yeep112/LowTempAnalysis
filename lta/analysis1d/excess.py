@@ -1,0 +1,123 @@
+"""過剩電流 I_exc、I_c·R_N（v2.81.0，使用者 18:40 的清單：「和 MAR 分析最相關，從同一批 I–V 得到接面透明度」）。
+
+高偏壓（|V| > 幾個 Δ/e）兩側各擬合一條直線 V = R_N·(I − I₀)：I₀ 就是外插到 V = 0 的電流，
+I_exc = (I₀⁺ − I₀⁻)/2；e·I_exc·R_N/Δ 照 OTBK（SNS）或 BTK（NS）換成介面的 Z 和透明度 D = 1/(1+Z²)。
+I_c = |V| 還沒超過門檻的最大電流（正負兩邊平均）；I_c·R_N 和 πΔ/2e（Ambegaokar–Baratoff）比較。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from ..core import physics as PH
+from ..core.registry import P, Result, analysis
+
+NAME = "過剩電流 I_exc、I_c·R_N（接面透明度）"
+JUNCTIONS = ["SNS（OTBK，兩個介面）", "NS（BTK，一個介面）"]
+
+
+def ic_of(I, V, thr):
+    """|V| < thr 的最大 |I|（正負各一個）；回傳 (Ic⁺, Ic⁻)，找不到 → nan。"""
+    I, V = np.asarray(I, float), np.asarray(V, float)
+    ok = np.isfinite(I) & np.isfinite(V)
+    I, V = I[ok], V[ok]
+    sc = np.abs(V) < thr
+    pos = I[(I > 0) & sc]
+    neg = I[(I < 0) & sc]
+    return (float(pos.max()) if pos.size else float("nan")), (float(-neg.min()) if neg.size else float("nan"))
+
+
+def excess(I, V, vmin):
+    """高偏壓兩側的直線 → dict(RN, I0p, I0n, Iexc, fit_p, fit_n)；有一邊點不夠 → 只用另一邊。"""
+    I, V = np.asarray(I, float), np.asarray(V, float)
+    ok = np.isfinite(I) & np.isfinite(V)
+    I, V = I[ok], V[ok]
+    out = {}
+    for side, m in (("p", V > vmin), ("n", V < -vmin)):
+        f = PH.linfit(I[m], V[m]) if m.sum() >= 4 else None     # V = R_N·I + b → I₀ = −b/R_N
+        out["fit_" + side] = f
+        out["I0" + side] = (-f["b"] / f["a"]) if f and f["a"] else float("nan")
+    fs = [f for f in (out["fit_p"], out["fit_n"]) if f]
+    if not fs:
+        return None
+    out["RN"] = float(np.mean([f["a"] for f in fs]))
+    vals = [v for v in (out["I0p"], -out["I0n"]) if np.isfinite(v)]
+    out["Iexc"] = float(np.mean(vals)) if vals else float("nan")
+    return out
+
+
+@analysis("1D", NAME, group="超導 × 溫度", icon="⊿", order=109, modes=("current_bias",), params=[
+    P("vmin", "高偏壓擬合：|V| 下限（mV；0 = 自動 = 4Δ/e）", 0.0,
+      tip="這個電壓以上當成正常態（直線）；要在 MAR 結構外面（|V| > 2Δ/e，最好 3–5Δ/e）"),
+    P("delta", "Δ（meV；0 = 用 T_c 算 1.764·k_B·T_c）", 0.0, tip="例如 Al 約 0.18 meV、Nb 約 1.4 meV"),
+    P("tc", "T_c（K；Δ 填 0 時用）", 1.2, tip="超導電極的 T_c：Δ = 1.764·k_B·T_c（BCS）；Δ 有填就不用"),
+    P("junction", "接面", JUNCTIONS[0], JUNCTIONS,
+      tip="SNS（例如石墨烯接兩個超導電極）：OTBK，Z = 0 時 e·I_exc·R_N/Δ = 8/3；NS：BTK，Z = 0 時 4/3"),
+    P("ic_v", "I_c 判斷：|V| 超過（μV）", 5.0, tip="|V| 還沒超過這個值的最大電流 = I_c（正負兩邊平均）"),
+], help="從 I–V 的高偏壓直線外插到 V = 0 得到過剩電流 I_exc，換成介面透明度；也算 I_c·R_N。"
+        "選很多個溫度一起畫：右邊是 I_exc、I_c 對溫度。")
+def excess_current(fig, items, p):
+    delta = float(p["delta"]) * 1e-3 * PH.E if float(p["delta"]) > 0 else PH.bcs_gap(float(p["tc"]))   # J
+    vmin = float(p["vmin"]) * 1e-3 if float(p["vmin"]) > 0 else 4 * delta / PH.E
+    sns = p["junction"] == JUNCTIONS[0]
+    multi = len(items) > 1
+    ax = fig.add_subplot(121 if multi else 111)
+    ax_t = fig.add_subplot(122) if multi else None
+    lines, cards, rows, ts = [], [], [], []
+    for it in items:
+        I, V = it.iv()
+        I, V = np.asarray(I, float), np.asarray(V, float)
+        ax.plot(I * 1e6, V * 1e3, ".", ms=1.5, color=it.color, label=it.label)
+        if np.nanmax(np.abs(V)) <= vmin:
+            lines.append(f"run {it.run_id}：|V| 沒有超過 {vmin * 1e3:.3g} mV，沒有正常態可以擬合（「|V| 下限」填小一點）")
+            continue
+        ex = excess(I, V, vmin)
+        if ex is None:
+            lines.append(f"run {it.run_id}：高偏壓的點不夠")
+            continue
+        RN, Iexc = ex["RN"], ex["Iexc"]
+        for side in ("p", "n"):
+            f, I0 = ex["fit_" + side], ex["I0" + side]
+            if f is None:
+                continue
+            ii = np.linspace(I0, f["x"].max() if side == "p" else f["x"].min(), 30)
+            ax.plot(ii * 1e6, (f["a"] * ii + f["b"]) * 1e3, "--", color=it.color, lw=0.9, gid="nohover")
+            ax.plot([I0 * 1e6], [0], "x", color=it.color, ms=6, gid="nohover")
+        icp, icn = ic_of(I, V, float(p["ic_v"]) * 1e-6)
+        Ic = float(np.nanmean([icp, icn])) if np.isfinite([icp, icn]).any() else float("nan")
+        ratio = PH.E * Iexc * RN / delta
+        Z, D = PH.z_from_excess(ratio, sns)
+        icrn = Ic * RN
+        ab = np.pi * delta / (2 * PH.E)
+        lines.append(f"run {it.run_id}  {it.label}：R_N = {RN:.4g} Ω　I_exc = {Iexc * 1e9:.4g} nA　"
+                     f"eI_excR_N/Δ = {ratio:.3g} → Z = {Z:.3g}、透明度 D = {D:.2f}　"
+                     f"I_c = {Ic * 1e9:.4g} nA　I_cR_N = {icrn * 1e6:.4g} μV（{icrn / ab:.2f} × πΔ/2e）")
+        rows.append([it.run_id, it.T, RN, Iexc, ratio, Z, D, Ic, icrn])
+        if it.T is not None:
+            ts.append((it.T, Iexc, Ic, it.color))
+        if not cards:
+            cards = [("I_exc", f"{Iexc * 1e9:.4g} nA"), ("R_N", f"{RN:.4g} Ω"), ("I_cR_N", f"{icrn * 1e6:.4g} μV"),
+                     ("eI_excR_N/Δ", f"{ratio:.3g}"), ("Z", f"{Z:.3g}"), ("透明度 D", f"{D:.2f}")]
+    ax.axhline(0, color="0.7", lw=0.6)
+    ax.axvline(0, color="0.7", lw=0.6)
+    for sgn in (1, -1):
+        ax.axhline(sgn * vmin * 1e3, color="#3b82f6", ls=":", lw=0.8, gid="nohover")
+    ax.set_xlabel("I (μA)")
+    ax.set_ylabel("V (mV)")
+    ax.set_title("虛線 = 高偏壓直線，× = 外插到 V = 0（I₀）", fontsize=8)
+    if len(items) <= 8:
+        ax.legend(fontsize=7, loc="upper left")
+    if ax_t is not None and ts:
+        ts.sort()
+        ax_t.plot([t[0] for t in ts], [t[1] * 1e9 for t in ts], "o-", color="#2563eb", label="I_exc")
+        ax_t.plot([t[0] for t in ts], [t[2] * 1e9 for t in ts], "s--", color="#f59e0b", label="I_c")
+        ax_t.set_xlabel("T (K)")
+        ax_t.set_ylabel("I (nA)")
+        ax_t.legend(fontsize=8)
+    lines.append("")
+    src = "填的" if float(p["delta"]) > 0 else "1.764·k_B·T_c，T_c = " + f"{float(p['tc']):g} K"
+    lines.append(f"Δ = {delta / PH.E * 1e3:.4g} meV（{src}）　"
+                 f"擬合 |V| > {vmin * 1e3:.3g} mV　{'OTBK（SNS）' if sns else 'BTK（NS）'}，"
+                 f"Z = 0 時 eI_excR_N/Δ = {PH.excess_ratio(0, sns):.3g}")
+    return Result(text="\n".join(lines), cards=cards, export={"excess": (
+        ["run_id", "T (K)", "R_N (Ohm)", "I_exc (A)", "eIexcRN/Delta", "Z", "D", "Ic (A)", "IcRN (V)"], rows)},
+        hint="藍色虛線 = 擬合的電壓下限（要在 MAR 結構外面）；I_exc 是負的 = 有 deficit current（介面很差或還沒到正常態）")

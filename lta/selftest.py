@@ -1205,6 +1205,100 @@ def check_v276_tools():
     return f"FFT 週期 {1 / peak:.3f}、σ {sig:.4f}；總表、冷凍機 log、範圍快取、HTML（{len(page) // 1024} KB）"
 
 
+def check_v281_physics():
+    """v2.81.0：霍爾、SdH、過剩電流（BTK / OTBK）、T_c、遲滯、扣平面、0 在中間的雙色色階、資料體檢（對照解析解）。"""
+    import numpy as np
+    from matplotlib.figure import Figure
+    from .core import physics as PH, health as HC, pipeline as PL
+    from .core.measurement import Axis, Curve
+    from .analysis1d import hall as HA, excess as EX, tc_rrr as TC, sweep_compare as SC, spectrum as SPC
+    from .analysis2d import _common as C2
+    near = lambda a, b, r=1e-3: abs(a - b) <= r * max(abs(b), 1e-300)
+    assert near(PH.btk_excess(0), 4 / 3, 1e-4) and near(PH.excess_ratio(0, True), 8 / 3, 1e-4)
+    for Z in (0.3, 1.0, 2.0):
+        z, D = PH.z_from_excess(PH.excess_ratio(Z))
+        assert near(z, Z, 1e-4) and near(D, 1 / (1 + Z * Z), 1e-3), (Z, z)
+    assert near(PH.RK, 25812.807, 1e-6) and near(PH.plateau_R(2), 12906.40, 1e-5)
+    assert near(PH.hall_density(1 / (PH.E * 1e16)), 1e16)
+
+    class It:                                       # 假的一筆 run（Item 的介面）
+        def __init__(s, rid, x, y, xu, yu, T=None, mode="current_bias"):
+            s.run_id, s.T, s.label, s.color, s.steps = rid, T, f"run {rid}", "C0", []
+            s._c = Curve(Axis("x_field" if xu == "T" else "appl_current", xu, np.asarray(x, float)),
+                         Axis("meas", yu, np.asarray(y, float)), mode)
+            s.ds = type("D", (), dict(units={}, data={}, dependents=[], setpoints=[]))()
+
+        def curve(s):
+            return s._c
+
+        def iv(s):
+            return s._c.x.values, s._c.y.values
+    # 霍爾：R_xy = B/(n e) + 混進來的 R_xx（偶函數）→ 反對稱化後斜率對
+    n0 = 2e16
+    B = np.linspace(-1, 1, 401)
+    Rxy = B / (n0 * PH.E) + 50 + 30 * B ** 2
+    fig = Figure()
+    r = HA.hall(fig, [It(1, B, Rxy, "T", "Ω"), It(2, B, 1000 + 0 * B, "T", "Ω")],
+                dict(lo="", hi="", antisym=True, current="", rxx_runs="2", wl=0.5, nu=HA.NU_LINES[1]))
+    n_card = dict(r.cards)["n"]
+    assert n_card.startswith("2e+12") or n_card.startswith("(2.0"), r.cards
+    assert PH.fmt_pm(12.345, 0.0456, "μA") == "12.345 ± 0.046 μA" and PH.fmt_pm(2.013e12, 3e10).startswith("(2.013 ± 0.030)×10¹²")
+    mu = 1 / (PH.E * n0 * 500)
+    assert f"{mu * 1e4:.4g}" in dict(r.cards)["μ"], r.cards
+    # SdH：R_xx ∝ cos(2π B_F / B) → FFT 頻率 = B_F → n = 4 e B_F / h
+    BF = 20.0
+    Bs = np.linspace(2, 12, 6000)
+    rxx = 100 + 5 * np.cos(2 * np.pi * BF / Bs)
+    r = SPC.fft_spectrum(Figure(), [It(3, Bs, rxx, "T", "Ω")], dict(detrend="減直線", window="Hann", ylog=False,
+                         show_curve=False, inv_b=True, bmin=2.0, degen="4（石墨烯：自旋 × 能谷）"))
+    nsd = float(dict(r.cards)["n（SdH）"].split()[0])
+    assert near(nsd, PH.sdh_density(BF, 4) * 1e-4, 0.03), (nsd, r.cards)
+    # 過剩電流：V = R_N (I − sgn(I)·I_exc) 在高偏壓、中間超導
+    RN, Iexc, Ic = 100.0, 50e-9, 200e-9
+    I = np.linspace(-3e-6, 3e-6, 3001)
+    V = np.where(np.abs(I) < Ic, 0.0, RN * (I - np.sign(I) * Iexc))
+    delta = PH.bcs_gap(1.2)
+    r = EX.excess_current(Figure(), [It(4, I, V, "A", "V")], dict(vmin=0.1, delta=0.0, tc=1.2,
+                          junction=EX.JUNCTIONS[0], ic_v=1.0))
+    assert dict(r.cards)["I_exc"].startswith("50"), r.cards
+    assert near(float(dict(r.cards)["eI_excR_N/Δ"]), PH.E * Iexc * RN / delta, 0.01)
+    # T_c：sigmoid，50 % 在 5 K；升溫降溫各一次差 20 mK
+    T1 = np.linspace(2, 8, 300)
+    T = np.r_[T1, T1[::-1]]
+    R = np.r_[100 / (1 + np.exp(-(T1 - 5.01) / 0.05)), 100 / (1 + np.exp(-(T1[::-1] - 4.99) / 0.05))]
+    lv, rn = PH.tc_levels(T1, 100 / (1 + np.exp(-(T1 - 5) / 0.05)))
+    assert near(lv[0.5], 5.0, 2e-3) and near(rn, 100, 0.01), (lv, rn)
+    r = TC.tc_rrr(Figure(), [It(5, T, R, "K", "Ω")], dict(dirs=TC.DIRS[0], rn_T=0.0, logy=False))
+    assert "升降溫差" in dict(r.cards), r.cards
+    # 遲滯：去程在 I = 1 跳、回程在 I = 0.5 跳
+    x = np.r_[np.linspace(0, 2, 400), np.linspace(2, 0, 400)]
+    y = np.r_[np.where(np.linspace(0, 2, 400) > 1, 1.0, 0.0), np.where(np.linspace(2, 0, 400) > 0.5, 1.0, 0.0)]
+    h = SC.hysteresis(x, y)
+    assert h and len(h["regions"]) == 1 and near(h["regions"][0][0], 0.5, 0.02) and near(h["regions"][0][1], 1.0, 0.02), h["regions"]
+    # 扣平面
+    F, S = np.meshgrid(np.linspace(0, 1, 30), np.linspace(0, 2, 20))
+    Z = 3 + 2 * F - 5 * S
+    assert np.allclose(PL.sub_plane(F, Z, S), 0, atol=1e-9)
+    # 雙色色盤：自動範圍 0 在中間；手動不動
+    assert C2.centered(C2.color_limits(np.array([-1.0, 3.0, 0.5]), C2.RANGES[1]), "RdBu_r") == (-3.0, 3.0)
+    assert C2.centered((-1.0, 3.0), "RdBu_r") == (-1.0, 3.0) and C2.centered(C2.color_limits(np.array([-1.0, 3.0]), C2.RANGES[1]), "magma") == (-1.0, 3.0)
+    # 資料體檢
+    info = type("I", (), dict(n_points=5, duration_s=float("nan"), measured=["meas_voltage_Lockin1"]))()
+    hs = HC.meta_checks(info, tau=0.3)
+    assert any("點數太少" in t for t in hs) and any("中斷" in t for t in hs), hs
+    info.n_points, info.duration_s = 100, 10.0
+    assert any("掃太快" in t for t in HC.meta_checks(info, tau=0.3)) and not HC.meta_checks(info, tau=0.01)
+    yy = np.sin(np.linspace(0, 6, 500))
+    yy[::20] += 5
+    ds = type("D", (), dict(data={"V": yy, "I": np.arange(500.0), "phase": np.full(500, 40.0)},
+                            units={"phase": "deg"}, dependents=["V", "phase"], setpoints=["I"]))()
+    hd = HC.data_checks(ds)
+    assert any("跳點" in t for t in hd) and any("相位" in t for t in hd), hd
+    snap = {"station": {"instruments": {"li": {"parameters": {"time_constant": {"value": 0.1, "unit": "s"}}}}}}
+    assert near(HC.tau_from_snapshot(snap), 0.1)
+    return "BTK 4/3、霍爾 n、μ、SdH n、I_exc、T_c、遲滯、扣平面、雙色色階、體檢"
+
+
 def check_v280_parse():
     """v2.80.0：數字的寫法（1n、1 nA、2.5k）、結果卡 → Excel / LaTeX 表格。"""
     from .core import numparse as NP, cardtable as CT
@@ -4245,7 +4339,7 @@ def check_organize():
     from matplotlib.figure import Figure
     short_name = FL.short
     load_analyses(plugins=False)
-    want = {"1D": ["看資料", "前處理", "超導 × 溫度", "元件（2 點）"],
+    want = {"1D": ["看資料", "前處理", "超導 × 溫度", "元件（2 點）", "霍爾 × 量子振盪"],
             "2D": ["看資料", "切線", "超導 × 磁場", "閘極"]}
     for cat, groups in want.items():
         seen = []
@@ -7526,6 +7620,21 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app._auto_rail = False
             finally:
                 app._auto_width_test = False
+            _lap("v2.81.0：資料體檢 △")
+            _r81 = app.db.runs()[0]
+            app._health = {(app.db.path, int(_r81.run_id)): {"tau": None, "data": ["測試：跳點多"]}}
+            assert "測試：跳點多" in app.run_health(_r81)
+            _tip81 = app._row_tip_text(str(_r81.run_id))
+            _tip81 = _tip81[0] if isinstance(_tip81, tuple) else _tip81
+            assert "△ 測試：跳點多" in _tip81, _tip81
+            app._fill_tree()
+            if app.tree.exists(str(_r81.run_id)):
+                assert str(app.tree.set(str(_r81.run_id), "mode")).endswith("△")
+            app.gui_settings["health_marks"] = False
+            assert app.run_health(_r81) == []
+            app.gui_settings["health_marks"] = True
+            app._health = {}
+            app._fill_tree()
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -8006,6 +8115,7 @@ def main(gui=True, log=print, only=None):
         rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
         rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
+        rep.check("v2.81.0 霍爾、SdH、過剩電流、T_c、遲滯、扣平面、體檢", check_v281_physics)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)

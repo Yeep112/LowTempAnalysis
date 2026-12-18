@@ -1,0 +1,107 @@
+"""降溫曲線 R(T)：T_c（10 / 50 / 90 %）、轉變寬度、RRR，升溫和降溫分開看遲滯（v2.81.0，使用者 18:40 的清單）。
+
+溫度可以是掃描軸（單位 K），也可以是一起記錄的量測值（隨時間記錄 R 和 T 的那種，取單位是 K 的那一欄當 X）。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from ..core import physics as PH
+from ..core.registry import P, Result, analysis
+
+NAME = "降溫曲線 R(T)：T_c、RRR、升溫／降溫"
+DIRS = ["升溫、降溫分開", "全部一起"]
+
+
+def rt_of(it):
+    """(T [K], R 或量測值, y 的單位)；找不到溫度 → None。"""
+    try:
+        c = it.curve()
+        if c.x.unit == "K":
+            return np.asarray(c.x.values, float), np.asarray(c.y.values, float), c.y.unit
+    except Exception:
+        c = None
+    ds = it.ds
+    units = getattr(ds, "units", {}) or {}
+    data = getattr(ds, "data", {}) or {}
+    tname = next((n for n in list(getattr(ds, "dependents", []) or []) + list(getattr(ds, "setpoints", []) or [])
+                  if units.get(n) == "K" and n in data), None)
+    if tname is None:
+        return None
+    yname = next((n for n in getattr(ds, "dependents", []) or [] if n != tname and units.get(n) in ("Ω", "V", "Ohm")), None)
+    if yname is None:
+        return None
+    T, y = np.asarray(data[tname], float).ravel(), np.asarray(data[yname], float).ravel()
+    n = min(T.size, y.size)
+    return T[:n], y[:n], units.get(yname, "")
+
+
+def split_dir(T, min_pts=20):
+    """依溫度變化的方向分成升溫、降溫（先平滑，量測雜訊不會一直換方向）。回傳 {"升溫": mask, "降溫": mask}。"""
+    T = np.asarray(T, float)
+    if T.size < 2 * min_pts:
+        return {"全部": np.isfinite(T)}
+    w = max(5, T.size // 40) | 1
+    Ts = np.convolve(np.r_[np.full(w // 2, T[0]), T, np.full(w // 2, T[-1])], np.ones(w) / w, mode="valid")
+    d = np.gradient(Ts)
+    out = {"升溫": d > 0, "降溫": d < 0}
+    return {k: v for k, v in out.items() if v.sum() >= min_pts} or {"全部": np.isfinite(T)}
+
+
+@analysis("1D", NAME, group="超導 × 溫度", icon="↧", order=110, params=[
+    P("dirs", "升溫 / 降溫", DIRS[0], DIRS, tip="分開：各算一次 T_c，相差多少 = 溫度計和樣品的遲滯（降溫太快時很大）"),
+    P("rn_T", "R_N 取在 T =（K；0 = 自動：轉變剛結束的地方）", 0.0, tip="正常態電阻的位置；有填就用那個溫度的 R"),
+    P("logy", "R 取 log", False, tip="R 跨好幾個數量級（例如轉變到很小的電阻）時比較看得出來"),
+], help="R 對溫度：T_c（R 到 R_N 的 10 / 50 / 90 %）、轉變寬度 ΔT = T₉₀ − T₁₀、RRR = R(最高溫) / R_N；"
+        "升溫、降溫分開算看遲滯。溫度可以是掃描軸，也可以是一起記錄的溫度那一欄。")
+def tc_rrr(fig, items, p):
+    ax = fig.add_subplot(111)
+    lines, cards, rows = [], [], []
+    yunit = ""
+    for it in items:
+        got = rt_of(it)
+        if got is None:
+            lines.append(f"run {it.run_id}：找不到溫度（要有單位是 K 的掃描軸或量測值）")
+            continue
+        T, R, yunit = got
+        groups = split_dir(T) if p["dirs"] == DIRS[0] else {"全部": np.isfinite(T)}
+        tc50 = {}
+        for k, (name, m) in enumerate(groups.items()):
+            ls = "-" if name != "降溫" else "--"
+            ax.plot(T[m], R[m], ls, color=it.color, lw=1.1, label=f"{it.label} {name}" if len(groups) > 1 else it.label)
+            RN = None
+            if float(p["rn_T"]) > 0:
+                o = np.argsort(T[m])
+                RN = float(np.interp(float(p["rn_T"]), T[m][o], R[m][o]))
+            lv, RN = PH.tc_levels(T[m], R[m], RN)
+            if not lv:
+                lines.append(f"run {it.run_id} {name}：找不到轉變")
+                continue
+            tmax = float(np.nanmax(T[m]))
+            Rmax = float(R[m][np.nanargmax(T[m])])
+            rrr = Rmax / RN if RN else float("nan")
+            width = lv.get(0.9, np.nan) - lv.get(0.1, np.nan)
+            tc50[name] = lv.get(0.5)
+            for lvl, tt in lv.items():
+                ax.plot([tt], [lvl * RN], "o", ms=4, mfc="white", color=it.color, gid="nohover")
+            ax.axhline(RN, color=it.color, lw=0.5, ls=":", gid="nohover")
+            lines.append(f"run {it.run_id} {name}：T_c = {lv.get(0.5, np.nan):.4g} K（10 %：{lv.get(0.1, np.nan):.4g}、"
+                         f"90 %：{lv.get(0.9, np.nan):.4g}）　ΔT = {width:.3g} K　R_N = {RN:.4g} {yunit}　"
+                         + (f"RRR = {rrr:.3g}" if tmax > 250 else f"R({tmax:.3g} K)/R_N = {rrr:.3g}"))
+            rows.append([it.run_id, name, lv.get(0.1), lv.get(0.5), lv.get(0.9), RN, rrr, tmax])
+            if not cards:
+                cards = [("T_c（50 %）", f"{lv.get(0.5, np.nan):.4g} K"), ("ΔT（10–90 %）", f"{width:.3g} K"),
+                         ("RRR" if tmax > 250 else f"R({tmax:.3g} K)/R_N", f"{rrr:.3g}")]
+        if "升溫" in tc50 and "降溫" in tc50 and tc50["升溫"] and tc50["降溫"]:
+            h = tc50["升溫"] - tc50["降溫"]
+            lines.append(f"run {it.run_id}：升溫和降溫的 T_c 差 {h * 1e3:.3g} mK（溫度計和樣品的遲滯）")
+            cards.append(("升降溫差", f"{h * 1e3:.3g} mK"))
+    ax.set_xlabel("T (K)")
+    ax.set_ylabel(f"R ({yunit})" if yunit else "R")
+    if p["logy"]:
+        ax.set_yscale("log")
+    if items:
+        ax.legend(fontsize=7)
+    return Result(text="\n".join(lines), cards=cards[:4], export={"tc": (
+        ["run_id", "dir", "T10 (K)", "T50 (K)", "T90 (K)", "R_N", "RRR", "T_max (K)"], rows)},
+        hint="空心點 = 10 / 50 / 90 % 的位置；虛點線 = R_N；實線升溫、虛線降溫")

@@ -17,12 +17,30 @@ from . import measurement as M
 
 SCOPES = ("全部", "只有 1D", "只有 2D")
 BG_METHODS = ("多項式擬合", "寬平滑（Savitzky–Golay）")
-SUBMEAN = ("每條掃描減自己的平均", "每條掃描減自己的中位數", "每欄減平均（沿慢軸）", "每欄減中位數（沿慢軸）")
+SUBMEAN = ("每條掃描減自己的平均", "每條掃描減自己的中位數", "每欄減平均（沿慢軸）", "每欄減中位數（沿慢軸）",
+           "整張扣平面（z = a + b·x + c·y）")
 
 
 def _is_col(st):
     """「每欄」減平均：要整張 2D 一起算（不是一條一條）。"""
-    return st.get("key") == "submean" and str(st.get("how", "")).startswith("每欄")
+    return st.get("key") == "submean" and str(st.get("how", "")).startswith(("每欄", "整張"))
+
+
+def sub_plane(F, Z, S):
+    """v2.81.0：整張色圖扣掉最適合的平面 z = a + b·快軸 + c·慢軸（樣品傾斜、溫度漂移造成的斜的背景）。"""
+    Z = np.asarray(Z, float)
+    Fg = np.asarray(F, float)
+    Sg = np.asarray(S, float)
+    if Fg.shape != Z.shape:
+        Fg = np.broadcast_to(Fg.reshape(1, -1) if Fg.ndim == 1 else Fg, Z.shape)
+    if Sg.shape != Z.shape:
+        Sg = np.broadcast_to(Sg.reshape(-1, 1) if Sg.ndim == 1 else Sg, Z.shape)
+    ok = np.isfinite(Z) & np.isfinite(Fg) & np.isfinite(Sg)
+    if ok.sum() < 3:
+        return Z
+    A = np.c_[np.ones(ok.sum()), Fg[ok], Sg[ok]]
+    coef, *_ = np.linalg.lstsq(A, Z[ok], rcond=None)
+    return Z - (coef[0] + coef[1] * Fg + coef[2] * Sg)
 
 
 def _center(v, how, axis=None):
@@ -249,9 +267,10 @@ STEPS = {
     "offset": ("平移 y", [("how", "減去", "平均", ("平均", "x = 0 的值", "最小值", "第一點", "固定值"), ""),
                         ("value", "固定值", "0", None, "「減去」選固定值時用（y 的 SI 單位）")],
                "y 減去一個值，例如把每條曲線的 x = 0 對齊到 0"),
-    "submean": ("減平均（每條 / 每欄）", [("how", "減哪個平均", SUBMEAN[0], SUBMEAN,
+    "submean": ("減平均（每條 / 每欄 / 扣平面）", [("how", "減哪個平均", SUBMEAN[0], SUBMEAN,
                                          "每條 = 一條掃描（快軸，例如一條 IV）減自己的平均，去掉每條的偏移；"
-                                         "每欄 = 每個快軸位置減掉沿慢軸（例如磁場）的平均，去掉不隨慢軸變的背景")],
+                                         "每欄 = 每個快軸位置減掉沿慢軸（例如磁場）的平均，去掉不隨慢軸變的背景；"
+                                         "整張扣平面 = 色圖扣掉最適合的斜面（樣品傾斜、漂移）")],
                 "像 plottr 的 Subtract average：色圖每一條掃描減掉自己的平均（或中位數），細小的變化比較看得出來；1D 就是整條減平均"),
     "symx": ("對稱化", [("how", "方式", "反對稱（奇函數）", ("反對稱（奇函數）", "對稱（偶函數）"), "")],
              "y(x) 和 y(−x) 平均：反對稱 = [y(x) − y(−x)]/2，對稱 = [y(x) + y(−x)]/2（例如霍爾、去掉熱電壓）"),
@@ -509,7 +528,12 @@ def run_1d(x, y, steps, x_scale=1.0):
             v = _f(st.get("value"), 0.0) if how.startswith("固定") else _value_at(x, y, how)
             y = y - (v if np.isfinite(v) else 0.0)
         elif k == "submean":                       # 1D、2D 的每一條：整條減自己的平均（「每欄」在 apply_map 整張一起算）
-            y = _center(y, st.get("how", ""))
+            if str(st.get("how", "")).startswith("整張"):     # 1D 的「扣平面」= 減直線
+                ok = np.isfinite(x) & np.isfinite(y)
+                if ok.sum() >= 2:
+                    y = y - np.polyval(np.polyfit(x[ok], y[ok], 1), x)
+            else:
+                y = _center(y, st.get("how", ""))
         elif k == "symx":
             y = _symx(x, y, str(st.get("how", "")).startswith("反"))
     return x, y
@@ -639,6 +663,9 @@ def apply_map(m, steps, run_name="", amp=None, auto=None):
             Fo, Zo, So = _rows(Fo, Zo, So, seg, xs)
             seg = []
         if st is not None:
-            Zo = _center(Zo, st.get("how", ""), axis=0)
+            if str(st.get("how", "")).startswith("整張"):
+                Zo = sub_plane(Fo, Zo, So)
+            else:
+                Zo = _center(Zo, st.get("how", ""), axis=0)
     za = axis_after(m.z, m.fast, steps, Zo)
     return replace(m, slow=replace(m.slow, values=So), fast=replace(m.fast, values=Fo), z=za)

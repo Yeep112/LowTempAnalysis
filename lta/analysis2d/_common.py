@@ -979,14 +979,33 @@ def derivative_view(v: View, smooth=0, edge_skip=0, axis=D_AXES[0], order=D_ORDE
             f"{deriv_name(m, wrt, n, axis)} ({ud})", pd)
 
 
+class AutoLim(tuple):
+    """自動算出來的色階範圍（v2.81.0：雙色色盤時 add_map 會把它改成以 0 為中心；手動填的不動）。"""
+
+
+DIVERGING = ("RdBu_r", "RdBu", "coolwarm", "bwr", "seismic", "PuOr", "PiYG", "BrBG", "RdYlBu", "Spectral")
+
+
+def centered(vlim, cmap):
+    """雙色色盤（RdBu、coolwarm…）＋ 自動範圍 ＋ 資料有正有負：範圍改成 ±max，0 在色盤正中間（白色）。"""
+    name = getattr(cmap, "name", cmap)
+    if not isinstance(vlim, AutoLim) or str(name) not in DIVERGING or vlim[0] is None:
+        return vlim
+    lo, hi = float(vlim[0]), float(vlim[1])
+    if lo < 0 < hi:
+        m = max(-lo, hi)
+        return AutoLim((-m, m))
+    return vlim
+
+
 def color_limits(Z, mode, vmin=0.0, vmax=1.0):
     Zf = Z[np.isfinite(Z)]
     if not len(Zf):
         return None, None
     if mode == RANGES[0]:
-        return tuple(np.percentile(Zf, [1, 99]))
+        return AutoLim(np.percentile(Zf, [1, 99]))
     if mode == RANGES[1]:
-        return float(Zf.min()), float(Zf.max())
+        return AutoLim((float(Zf.min()), float(Zf.max())))
     return float(vmin), float(vmax)
 
 
@@ -1021,6 +1040,7 @@ def regular_grid(X, Y):
 def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
     """畫色圖並掛上給滑鼠讀值用的資料。
     規則網格用 imshow（大色圖畫、縮放、重畫快約 5 倍），不規則的才用 pcolormesh。"""
+    vlim = centered(vlim, cmap)                       # v2.81.0：雙色色盤 + 有正有負 → 0 在正中間
     reg = regular_grid(X, Y)
     if reg is not None:
         xs, ys, dx, dy = reg
