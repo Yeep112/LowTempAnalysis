@@ -5564,6 +5564,21 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert "2D" in app._last_point_msg, app._last_point_msg
                 _G76.point_action(app, "icons: ⋯ 更多 → 📌 釘選目前的圖")
                 assert "⋯ 更多" in app._last_point_msg, app._last_point_msg
+                _cmp76 = app._icons_compact                 # 窄螢幕：按鈕只剩圖示也找得到
+                try:
+                    app._icons_compact = True
+                    for _k76 in app._icon_texts:
+                        app._apply_icon_text(_k76)
+                    app._apply_overflow()
+                    for _w76 in ("icons: 📌 釘選", "icons: Δ 減平均", "icons: ⋯ 更多 → 📝 分析筆記"):
+                        _G76.point_action(app, _w76)
+                        assert "⋯ 更多" in app._last_point_msg, (_w76, app._last_point_msg)
+                    _G76.point_action(app, "icons: ⌫ 橡皮擦")
+                    assert "⋯ 更多" not in app._last_point_msg and "2D" not in app._last_point_msg, app._last_point_msg
+                finally:
+                    app._icons_compact = _cmp76
+                    for _k76 in app._icon_texts:
+                        app._apply_icon_text(_k76)
             finally:
                 app.category = _cat76
                 app._apply_overflow()

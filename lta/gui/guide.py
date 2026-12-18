@@ -473,6 +473,12 @@ def point_action(app, where):
     target = None
     if code not in ("tools", "settings", "listmenu", "keys", "figure"):
         target = _find_text(box, H.where_token(where))
+        if target is None and code == "icons":         # 窄螢幕時按鈕只剩圖示（「📌」）→ 照完整的文字找
+            tok = H.where_token(where).rstrip("…").strip()
+            for k_, (full_, _short) in (getattr(app, "_icon_texts", {}) or {}).items():
+                if tok and full_.startswith(tok):
+                    target = (getattr(app, "_icon_btns", {}) or {}).get(k_)
+                    break
     w = target if target is not None else box
     msg = f"👉 在：{H.where_text(where)}"
     key = _icon_key(app, target)
