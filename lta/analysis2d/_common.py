@@ -1037,6 +1037,22 @@ def regular_grid(X, Y):
         return None
 
 
+MAP_CAP = 2400        # 每個方向最多畫幾格（螢幕、論文 300 dpi 都綽綽有餘）
+
+
+def _display_cap(Z, cap=MAP_CAP):
+    """色圖每個方向超過 cap 格：每 k 格取平均（不是跳著取，雜訊不會變成假條紋）。只影響畫面 / 存圖的像素，不影響數值。"""
+    Z = np.asarray(Z, float)
+    if Z.ndim != 2 or max(Z.shape) <= cap:
+        return Z
+    k0, k1 = max(1, -(-Z.shape[0] // cap)), max(1, -(-Z.shape[1] // cap))
+    n0, n1 = Z.shape[0] // k0 * k0, Z.shape[1] // k1 * k1
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(Z[:n0, :n1].reshape(n0 // k0, k0, n1 // k1, k1), axis=(1, 3))
+
+
 def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
     """畫色圖並掛上給滑鼠讀值用的資料。
     規則網格用 imshow（大色圖畫、縮放、重畫快約 5 倍），不規則的才用 pcolormesh。"""
@@ -1049,6 +1065,7 @@ def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
             xs, Zp, dx = xs[::-1], Zp[::-1], -dx
         if dy < 0:
             ys, Zp, dy = ys[::-1], Zp[:, ::-1], -dy
+        Zp = _display_cap(Zp)                         # v2.84.0：比螢幕像素多很多的色圖先縮小再畫（讀值照樣用全部的點）
         mesh = ax.imshow(Zp.T, origin="lower", aspect="auto", interpolation="nearest", cmap=cmap,
                          vmin=vlim[0], vmax=vlim[1],
                          extent=(xs[0] - dx / 2, xs[-1] + dx / 2, ys[0] - dy / 2, ys[-1] + dy / 2))

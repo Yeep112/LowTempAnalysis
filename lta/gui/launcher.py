@@ -261,6 +261,10 @@ def main(db_path=None, argv=None):
         if remain > 0:
             time.sleep(remain)
         app._shown = True
+        try:
+            app.startup_done(time.time() - t0)     # v2.84.0：版本號旁邊顯示開啟花了幾秒
+        except Exception:
+            pass
     except Exception:
         tb = traceback.format_exc()
         print(tb, file=sys.stderr)

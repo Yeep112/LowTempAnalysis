@@ -433,6 +433,9 @@ class SettingsDialog:
         self.auto_stack = tk.BooleanVar(value=self.app.gui_settings.get("auto_stack", True))
         ttk.Checkbutton(f, text="圖的欄位太窄時，左右並排的多張圖自動改成上下排（拉寬後自動回來）",
                         variable=self.auto_stack).pack(anchor="w")
+        self.fig_by_date = tk.BooleanVar(value=self.app.gui_settings.get("fig_by_date", True))
+        ttk.Checkbutton(f, text="存圖、CSV 預設放在 01 Figure\\gui\\日期 資料夾（一天一個；關掉 = 全部放在 gui）",
+                        variable=self.fig_by_date).pack(anchor="w")
         self.auto_width = tk.BooleanVar(value=self.app.gui_settings.get("auto_width", True))
         ttk.Checkbutton(f, text="視窗窄的時候左欄自動縮成圖示、中欄變窄，圖至少佔一半寬度（變寬會展開回來）",
                         variable=self.auto_width).pack(anchor="w")
@@ -658,6 +661,18 @@ class SettingsDialog:
         tk.Label(f, text="\n程式是工具資料夾裡的 Python 原始檔（lta\\），修改後重新開啟即生效。\n"
                  "新增分析功能、新的量測方式請看工具資料夾裡的「擴充指南.md」。", bg=T.CARD, fg=T.TEXT,
                  justify="left").pack(anchor="w")
+        bar = tk.Frame(f, bg=T.CARD)
+        bar.pack(anchor="w", pady=(12, 0))
+        for text, cmd, tip in (("📦 匯出設定包", self.app.export_settings_pack,
+                                "樣式、分析組合、範本、釘選…打包成一個 zip（不含 token、密碼、這台電腦的路徑）"),
+                               ("📥 匯入設定包", self.app.import_settings_pack, "換電腦、跟學長姐用一樣的設定；匯入前的設定會先備份"),
+                               ("⏱ 效能報告", self.app.open_perf_report, "這台電腦最慢的動作、畫面卡住的紀錄（可以複製給 Claude）")):
+            b = ttk.Button(bar, text=text, style="Small.TButton", command=cmd)
+            b.pack(side="left", padx=(0, 6))
+            Tooltip(b, tip)
+        st = getattr(self.app, "_startup_s", None)
+        if st:
+            tk.Label(f, text=f"這次開啟花了 {st:.1f} 秒", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(anchor="w", pady=(6, 0))
 
     # ------------------------------------------------------------------ 儲存
     def save(self, restart=False):
@@ -681,7 +696,8 @@ class SettingsDialog:
                 cfg["live_s"] = min(max(int(float(self.live_var.get())), 1), 600)
             except (TypeError, ValueError):
                 pass
-        for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent", "health_marks", "mono_icons", "plot_font_same"):
+        for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent", "health_marks", "mono_icons", "plot_font_same",
+                    "fig_by_date"):
             if hasattr(self, key):
                 cfg[key] = bool(getattr(self, key).get())
         if hasattr(self, "rows_one"):

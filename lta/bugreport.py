@@ -87,8 +87,8 @@ def environment(extra=None):
     return "\n".join(lines) + "\n"
 
 
-def make_report(dest=None, extra=None, note=""):
-    """建立 zip，回傳 (路徑, 放進去的檔名清單)。"""
+def make_report(dest=None, extra=None, note="", figure_png=None):
+    """建立 zip，回傳 (路徑, 放進去的檔名清單)。figure_png：目前畫面上的圖（PNG bytes，v2.84.0，可有可無）。"""
     from .gui.launcher import log_dir
     dest = dest or os.path.join(default_dir(), default_name())
     os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
@@ -122,6 +122,9 @@ def make_report(dest=None, extra=None, note=""):
                 added.append("settings.toml")
         except Exception:
             pass
+        if figure_png:
+            z.writestr("目前的圖.png", figure_png)
+            added.append("目前的圖.png")
         z.writestr("檔案清單.json", json.dumps(added, ensure_ascii=False).encode("utf-8"))
     return dest, added
 

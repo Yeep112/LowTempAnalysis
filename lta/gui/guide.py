@@ -549,6 +549,8 @@ def action_map(app):
             "datefilter": app.date_menu,
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
+            "paper": lambda: app.open_library("paper"), "library": lambda: app.open_library(), "perf": app.open_perf_report,
+            "settingspack": app.export_settings_pack,
             "basket": app.open_basket, "sampleview": app.open_sample_overview, "dark": app.toggle_dark, "rowsside": app.set_rows_side, "undock": app.undock_figure,
             "stylepreset": lambda: app.status("「🎨 樣式」那一列最前面的下拉選單：螢幕／論文／簡報", "info"),
             "health": lambda: app.status("清單「量測」欄後面有 △ 的那幾筆可能有問題：滑鼠移到那一列看原因", "info"),

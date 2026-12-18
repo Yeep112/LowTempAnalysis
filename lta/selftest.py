@@ -1205,6 +1205,88 @@ def check_v276_tools():
     return f"FFT 週期 {1 / peak:.3f}、σ {sig:.4f}；總表、冷凍機 log、範圍快取、HTML（{len(page) // 1024} KB）"
 
 
+def check_v284_store():
+    """v2.84.0：成果庫掃描 / 篩選 / index.html、論文圖板讀名字、設定包不帶 token 和路徑、色圖顯示上限（區塊平均）、
+    PRAGMA data_version 只有真的寫入才算變了、錯誤記錄附圖。"""
+    import json as _json
+    import sqlite3 as _sq
+    import zipfile as _zf
+    import numpy as _np
+    from .core import library as LB, settingspack as SP, dbwatch as DW
+    from .analysis2d import _common as C2
+    from . import bugreport as BR
+    d = TMP.mkdtemp("lta_v284_")
+    try:
+        fr = os.path.join(d, "01 Figure")
+        os.makedirs(os.path.join(fr, "gui", "2026-12-18"))
+        os.makedirs(os.path.join(fr, "gui", "cache"))
+        os.makedirs(os.path.join(fr, "paper"))
+        for rel in ("gui/2026-12-18/run153_Ic.png", "gui/2026-12-18/run153_Ic.csv", "gui/a.mtres.json",
+                    "gui/分析筆記_x.md", "gui/cache/skip.png", "gui/ignore.txt"):
+            with open(os.path.join(fr, *rel.split("/")), "w", encoding="utf-8") as f:
+                f.write("x")
+        items = LB.scan(fr)
+        names = sorted(e["name"] for e in items)
+        assert names == sorted(["run153_Ic.png", "run153_Ic.csv", "a.mtres.json", "分析筆記_x.md"]), names
+        assert [e["name"] for e in LB.filt(items, "run153", "CSV")] == ["run153_Ic.csv"]
+        assert len(LB.filt(items, "2026-12-18")) == 2 and LB.filt(items, "", "結果檔")[0]["kind"] == "結果檔"
+        idx = LB.write_index(fr, items, title="測試 <樣品>")
+        txt = open(idx, encoding="utf-8").read()
+        assert "&lt;樣品&gt;" in txt and "gui/2026-12-18/run153_Ic.png" in txt and "<img" in txt
+        for nm, run in (("Fig10", 5), ("Fig2a", 3), ("Fig1", 1)):
+            with open(os.path.join(fr, "paper", nm + LB.RESULT_EXT), "w", encoding="utf-8") as f:
+                _json.dump({"analysis": {"name": "Ic"}, "provenance": {"runs": [{"run_id": run}]}}, f)
+        bd = LB.board(os.path.join(fr, "paper"))
+        assert [e["name"] for e in bd] == ["Fig1", "Fig2a", "Fig10"], [e["name"] for e in bd]
+        assert bd[1]["runs"] == [3] and bd[0]["analysis"] == "Ic"
+        assert LB.next_name(os.path.join(fr, "paper")) == "Fig2"
+        # 設定包
+        st = {"style": {"x": 1}, "telegram_token": "123:abc", "result_dir": "C:/a", "recent_dbs": ["a"],
+              "search_pinned": ["T_1.6K"], "search_history": ["x"], "geometry": "1x1", "cycle": ["#000"]}
+        zp = os.path.join(d, "pack.zip")
+        _p, n = SP.export(st, zp, "9.9")
+        assert n == 3, n
+        got = SP.read(zp)
+        assert set(got) == {"style", "search_pinned", "cycle"}, got
+        mine = {"style": {"x": 0}, "other": 1}
+        assert SP.merge(mine, got) and mine["other"] == 1 and mine["style"] == {"x": 1}
+        with _zf.ZipFile(os.path.join(d, "bad.zip"), "w") as z:
+            z.writestr("a.txt", "x")
+        try:
+            SP.read(os.path.join(d, "bad.zip"))
+            raise AssertionError("不是設定包要擋")
+        except ValueError:
+            pass
+        # 色圖顯示上限：每 k 格平均，NaN 不擴散
+        Z = _np.arange(4800 * 6, dtype=float).reshape(4800, 6)
+        Z[0, 0] = _np.nan
+        Zc = C2._display_cap(Z, cap=2400)
+        assert Zc.shape == (2400, 6), Zc.shape
+        assert _np.isfinite(Zc[0, 0]) and abs(Zc[1, 1] - (Z[2, 1] + Z[3, 1]) / 2) < 1e-9
+        assert C2._display_cap(_np.ones((10, 10))).shape == (10, 10)
+        # data_version：別的連線寫了才變
+        dbp = os.path.join(d, "dv.db")
+        con = _sq.connect(dbp)
+        con.execute("create table t(x)")
+        con.commit()
+
+        dv = DW.DataVersion()
+        assert dv.changed(dbp) is True                # 第一次：當作有變
+        assert dv.changed(dbp) is False               # 沒人寫
+        con.execute("insert into t values (1)")
+        con.commit()
+        assert dv.changed(dbp) is True and dv.changed(dbp) is False
+        dv.close()
+        con.close()
+        # 錯誤記錄附圖
+        rp, files = BR.make_report(os.path.join(d, "r.zip"), extra={}, note="", figure_png=b"\x89PNGfake")
+        assert "目前的圖.png" in files
+        with _zf.ZipFile(rp) as z:
+            assert z.read("目前的圖.png") == b"\x89PNGfake"
+    finally:
+        TMP.remove(d)
+
+
 def check_v283_look():
     """v2.83.0：單色圖示、深色模式存圖換白底（存完換回來）、一鍵樣式的線寬、色盲友善配色、一致的字型設定。"""
     import io as _io
@@ -7829,6 +7911,60 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _l83.destroy()
             finally:
                 _MI83.install(_was83)
+            _lap("v2.84.0：論文圖板、成果庫、效能報告、設定包、日期資料夾")
+            from .gui import library_ui as _LB84, style as _ST84
+            assert app._fig_dir().endswith(time.strftime("%Y-%m-%d")), app._fig_dir()
+            app.gui_settings["fig_by_date"] = False
+            assert app._fig_dir() == app._out_dir()
+            app.gui_settings.pop("fig_by_date", None)
+            _pd84 = _LB84.paper_dir(app)
+            _p84 = app.add_to_paper("Fig9z")
+            try:
+                assert _p84 and os.path.isfile(_p84) and os.path.isfile(_p84[:-4] + ".pdf"), _p84
+                _b84 = [e for e in _LB84.board(_pd84) if e["name"] == "Fig9z"]
+                assert _b84 and _b84[0]["runs"], _b84
+                _lw84 = app.open_library("paper")
+                assert any(e["name"] == "Fig9z" for e in _lw84.board) and _lw84.items
+                _lw84.q.set("Fig9z")
+                assert all("fig9z" in e["rel"].lower() for e in _lw84._shown)
+                _m84 = os.path.getmtime(_p84)
+                time.sleep(0.05)
+                _ok84, _fail84 = _LB84.reexport(app, _b84)
+                for _ in range(400):
+                    root.update()
+                    app._poll_queue()
+                    wait()
+                    if _ok84 or _fail84:
+                        break
+                assert _ok84 == ["Fig9z"] and not _fail84, (_ok84, _fail84)
+                assert os.path.getmtime(_p84) >= _m84
+                _lw84.win.destroy()
+            finally:
+                import shutil as _sh84
+                _sh84.rmtree(_pd84, ignore_errors=True)
+            _pw84 = app.open_perf_report()
+            assert "效能報告" in _pw84._text
+            _pw84._copy()
+            _pw84.destroy()
+            app.startup_done(1.23)
+            assert app.gui_settings["startup_hist"][-1] == 1.23
+            _sd84 = TMP.mkdtemp("lta_pack_")
+            _sp84 = _ST84.settings_path
+            try:
+                _ST84.settings_path = lambda: os.path.join(_sd84, "gui_settings.json")
+                _pin84 = app.gui_settings.get("search_pinned")
+                app.gui_settings["search_pinned"] = ["T_1.6K"]
+                _zp84 = app.export_settings_pack(os.path.join(_sd84, "p.zip"))
+                app.gui_settings["search_pinned"] = ["改掉"]
+                assert app.import_settings_pack(_zp84) and app.gui_settings["search_pinned"] == ["T_1.6K"]
+                assert any(f.startswith("gui_settings_匯入前_") for f in os.listdir(_sd84))
+                if _pin84 is None:
+                    app.gui_settings.pop("search_pinned", None)
+                else:
+                    app.gui_settings["search_pinned"] = _pin84
+            finally:
+                _ST84.settings_path = _sp84
+                TMP.remove(_sd84)
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -8312,6 +8448,7 @@ def main(gui=True, log=print, only=None):
         rep.check("v2.81.0 霍爾、SdH、過剩電流、T_c、遲滯、扣平面、體檢", check_v281_physics)
         rep.check("v2.82.0 製程紀錄、第幾次降溫、Telegram 附圖、簡報籃", check_v282_integration)
         rep.check("v2.83.0 單色圖示、深色模式存白底、一鍵樣式、色盲配色", check_v283_look)
+        rep.check("v2.84.0 成果庫、論文圖板、設定包、色圖上限、data_version", check_v284_store)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)

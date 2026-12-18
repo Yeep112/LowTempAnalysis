@@ -13,6 +13,31 @@
 （目前沒有）
 
 
+## v2.84.0（2026-12-18）— 45 項改進第 5 批：流暢度與收納
+
+- 第 14 項（拆 app.py，第二份清單也有）：「輸出」那一段（存圖、CSV、結果檔、筆記、存圖大小…約 2300 行）搬到新的
+  `lta/gui/app_output.py` 的 `OutputMixin`，`class App(OutputMixin)`；import 照抄 app.py 的開頭，`pop_out` 從 `.app` 局部 import
+  `SmoothCanvas`、`FitToolbar`、`install_ctrl_zoom`（避免循環 import）。其他段落之後可以照這樣再拆。
+- 第 14 項後半：launcher 開好視窗後呼叫 `app.startup_done(秒)`：perflog 記 `startup`、gui_settings `startup_hist`（最近 5 次）、
+  狀態列版本號 `_ver_lab` 變成「v2.84.0 · 3.2 s」，點一下開效能報告。
+- 第 15 項：`analysis2d/_common.py` `_display_cap(Z, cap=MAP_CAP=2400)`：每個方向超過就每 k 格 `nanmean`（不是跳著取）；只在 `add_map` 的 imshow 用，
+  讀值、CSV 不受影響。
+- 第 17 項：新的 `lta/gui/perf_ui.py`（`report(app)` 用 perflog.summarize；視窗 Treeview ＋「⧉ 複製報告」）；`app.open_perf_report`。
+- 第 18 項：`_fig_dir()` = `01 Figure\gui\<YYYY-MM-DD>`（設定 `fig_by_date`，預設開）；存圖、CSV、HTML 的對話框起始資料夾改用它。
+  筆記、per-run 設定、history 仍在 `_out_dir()`（路徑不變，舊連結不會斷）。
+- 第 19 項＋第二份清單「樣品成果庫」＋第 31 項：新的 `lta/core/library.py`（不用 Tk：`scan`、`filt`、`write_index`、`board`、`next_name`）
+  和 `lta/gui/library_ui.py`（`LibraryWindow` 兩個分頁；`add_to_paper`、`save_paper_figure`（同名覆寫 png / pdf / .mtres.json）、
+  `reexport`：`open_result_file` → `app._after_plot_once` 在畫好時存檔、下一張）。app 加 `_after_plot_once` 鉤子（畫完呼叫一次）。
+- 第 41 項：新的 `lta/core/dbwatch.py` `DataVersion`（唯讀連線一直開著，PRAGMA data_version）；`_live_loop` 檔案時間變了還要
+  `_db_really_changed()` 才重讀。
+- 第 44 項：新的 `lta/core/settingspack.py`（export / read / merge；SKIP 擋 token、路徑、最近開過、視窗位置、搜尋紀錄、今天）；
+  app `export_settings_pack` / `import_settings_pack`（匯入前備份 `gui_settings_匯入前_<時間>.json`）；⚙ 設定「關於」三個按鈕。
+- 第 45 項：`bugreport.make_report(figure_png=)`，打包對話框加「附上目前畫面上的圖」。
+- 本來就有的：第 16 項（背景預先讀、rangecache）、第 20 項（搜尋框 ↓ 的 📌 釘選就是存起來的搜尋）、
+  第 43 項（筆記已經寫成 `01 Figure\gui\分析筆記_<資料庫>.md`）。
+- 測試：`check_v284_store`（不開視窗）、GUI lap「v2.84.0：論文圖板、成果庫、效能報告、設定包、日期資料夾」
+  （設定包那段把 `style.settings_path` 換到暫存資料夾，不碰真的設定）。
+
 ## v2.83.0（2026-12-18 21:00–）— 45 項改進第 4 批：外觀
 
 - 第 3 項：`rows_side()`（gui_settings rows_side；沒選過 → 平常 True、自我測試 False）、`_apply_rows_side()`（`_rows_box` 改用 place
