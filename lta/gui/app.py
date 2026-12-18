@@ -589,6 +589,7 @@ class App:
         self.root.bind("<Configure>", lambda e: self._schedule_auto_width() if e.widget is self.root else None, add="+")
 
         self.root.bind("<F5>", lambda e: self.refresh())
+        self.root.bind("<Control-b>", lambda e: (None if self._focus_is_text() else self.add_to_basket()))   # v2.82.0
         self.root.bind("<Control-s>", lambda e: self.save_figure())
         self.root.bind("<Control-S>", lambda e: self.edit_export())     # Ctrl+Shift+S：改大小再存
         self.root.bind("<Control-k>", lambda e: (self._guide().CommandPalette(self), "break")[1])
@@ -1104,10 +1105,10 @@ class App:
         tf.pack(fill="both", expand=True, pady=(4, 0))
         self._tree_frame = tf
         # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
-        cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "rng2", "snap", "time", "name", "dur", "tags")
+        cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "rng2", "snap", "time", "name", "dur", "tags", "cd")
         heads = ("★", "run", "點數", "量測", "T (K)", "閘極 (V)", "掃描範圍", "I 範圍", "儀器設定", "時間", "實驗描述",
-                 "量了多久", "標籤")
-        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 80, 112, 96, 96, 88, 250, 64, 110))
+                 "量了多久", "標籤", "降溫")
+        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 80, 112, 96, 96, 88, 250, 64, 110, 56))
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
         for c, hd, w in zip(cols, heads, widths):
             self.tree.heading(c, text=hd, command=lambda c=c: self._sort_by(c))
@@ -4083,6 +4084,9 @@ class App:
         if hid("cut"):
             items.append(("✂ 切線（一組切線、複製貼上、斜率）…",
                           lambda: self._cuts_ui().cut_menu(self, self._more_btn)))
+        items.append(("🧺 加入簡報籃（Ctrl+B）", self.add_to_basket))
+        items.append(("🧺 簡報籃：排順序、一次輸出 PowerPoint", self.open_basket))
+        items.append(("🧪 樣品總覽（製程、標籤、這個資料庫的 run）", self.open_sample_overview))
         items.append(("📊 分析範本：套到很多筆 → 總表、報告", lambda: self.open_summary()))
         items.append(("📜 複製成 Python 程式碼（貼進 Jupyter 畫出一樣的圖）", self.copy_python))
         items.append(("🌐 存成互動 HTML（對方用瀏覽器縮放、看數值）", self.save_html_dialog))
@@ -5470,6 +5474,7 @@ class App:
                 "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1),
                 "snap": lambda r: self._snap_key(r.run_id),
                 "dur": lambda r: (r.duration_s if r.duration_s == r.duration_s else -1),
+                "cd": lambda r: (self.cooldown_of(r) or 0, r.run_id),
                 "tags": lambda r: ("、".join(self.run_tags.get(r.run_id) or []) or "\uffff", r.run_id)}.get(col, lambda r: r.run_id)
         return sorted(runs, key=keyf, reverse=desc)
 
@@ -5585,7 +5590,7 @@ class App:
         gv = any(voltage_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False
         sc = self.snap_col()
         cols = ["mk", "run", "pts", "mode", "T"] + (["gv"] if gv else []) + ["rng"] + (["rng2"] if h2 else []) \
-            + (["snap"] if sc else []) + ["time", "dur", "tags", "name"]
+            + (["snap"] if sc else []) + ["time", "dur", "tags"] + (["cd"] if self._cooldowns() else []) + ["name"]
         off = self.tree_cols_off()
         cols = [c for c in cols if c not in off]
         if h2:
@@ -5747,19 +5752,19 @@ class App:
         png = self._thumb_png_bytes(ds, r)
         return tk.PhotoImage(master=self.root, data=base64.b64encode(png).decode("ascii"))
 
-    def _thumb_png_bytes(self, ds, r):
-        """縮圖的 PNG（可以在背景執行緒呼叫：只用 Figure + Agg，不碰 Tk）。"""
+    def _thumb_png_bytes(self, ds, r, size=None):
+        """縮圖的 PNG（可以在背景執行緒呼叫：只用 Figure + Agg，不碰 Tk）。size = (寬, 高) 像素（v2.82.0：Telegram 用大一點的）。"""
         import base64
         import io
         import numpy as np
         from matplotlib.figure import Figure
         from matplotlib.backends.backend_agg import FigureCanvasAgg
-        w, h = T.px(230), T.px(140)
+        w, h = size or (T.px(230), T.px(140))
         dpi = 100
-        fig = Figure(figsize=(w / dpi, h / dpi), dpi=dpi, facecolor=T.CARD)
+        fig = Figure(figsize=(w / dpi, h / dpi), dpi=dpi, facecolor="white" if size else T.CARD)
         FigureCanvasAgg(fig)
         ax = fig.add_axes([0.17, 0.2, 0.79, 0.68 if len(ds.setpoints) > 1 else 0.75], facecolor="white")
-        fs = 6.5
+        fs = 6.5 if size is None else 9
         if len(ds.setpoints) == 1:
             c = ds.curve()
             x, y = np.asarray(c.x.values, float), np.asarray(c.y.values, float)
@@ -5930,7 +5935,8 @@ class App:
                                      voltage_text(r.exp_name),
                                      rng, rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
                                      r.start[5:16], self.tag_prefix(r.run_id) + self.desc_shown(r),
-                                     self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or [])))
+                                     self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or []),
+                                     self.cooldown_text(r)))
         again = [i for i in keep if self.tree.exists(i)]
         bucket = {str(r.run_id) for r in self._bucket_runs()} if self.db else set()
         self._held_sel = {i for i in keep if i not in again and i in bucket}     # 同一類、只是被篩選藏起來的
@@ -6879,6 +6885,21 @@ class App:
         ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         ttk.Button(bf, text="📜 變更紀錄", style="Ghost.TButton", command=self.show_gatecal_log).pack(side="left", padx=6)
+        sug = self.fab_gate_suggestion()                    # v2.82.0：Magic Tool 的製程紀錄有頂部 hBN 厚度
+        tops_ = [n for n in rows if GC._side(n) == "top"]
+        win._fab = None
+        if sug and tops_:
+            def fill_fab():
+                for n_ in tops_:
+                    rows[n_]["mat"].set("hBN")
+                    rows[n_]["eps"].set(f"{sug['eps_r']:g}")
+                    rows[n_]["d"].set(f"{sug['d_nm']:g}")
+                self.status(f"頂部閘極帶入 Magic Tool 的 hBN 厚度 {sug['d_nm']:g} nm（按「確定」才存）", "ok")
+            fb = ttk.Button(bf, text=f"⇩ 帶入 Magic Tool 的頂部 hBN（{sug['d_nm']:g} nm）", style="Small.TButton",
+                            command=fill_fab)
+            fb.pack(side="left", padx=6)
+            Tooltip(fb, "這個樣品在 Magic Tool 的製程紀錄（堆疊最上面那層 hBN，或 AFM 量到的厚度）填進頂部閘極；按「確定」才存")
+            win._fab = fill_fab
         win._ok, win._rows, win._vf, win._qc, win._glob = ok, rows, vf_var, qc_var, glob_var
         self._gatecal_dlg = win
         _sf.fit()
@@ -10070,6 +10091,12 @@ class App:
                 stags = self.sample_tags()
                 if stags:
                     text += f"　｜　🏷 樣品 {self.current_sample()}：" + "、".join(stags)     # v2.78.0：和 Magic Tool 共用
+                cdn = self.cooldown_of(r)                           # v2.82.0：第幾次降溫
+                if cdn:
+                    text += f"　｜　❄ 第 {cdn} 次降溫"
+                fab = self.fab_summary()                            # v2.82.0：Magic Tool 的製程紀錄
+                if fab:
+                    text += "　｜　🧪 " + fab
                 fr = self.fridge_text(r)                             # v2.77.0：🌡 冷凍機 log（有設定資料夾才有）
                 if fr:
                     text += "　｜　" + fr
@@ -10091,6 +10118,39 @@ class App:
     def fridge_cfg(self):
         c = self.gui_settings.get("fridge_log")
         return dict(c) if isinstance(c, dict) else {}
+
+    # ---------------------------------------------------------------- v2.82.0：第幾次降溫（冷凍機 log 的 4K 板）
+    def _cooldowns(self):
+        """冷凍機 log 判斷的每一次降溫 [(第幾次, 開始日, 結束日)]；沒設定 log 資料夾 → []。背景算，算好才有。"""
+        root = self.fridge_cfg().get("folder")
+        if not root:
+            return []
+        memo = self.__dict__.setdefault("_cd_memo", {})
+        if root in memo:
+            return memo[root] or []
+        memo[root] = None
+
+        def work():
+            from ..core import fridgelog as FL
+            try:
+                memo[root] = FL.cooldowns(root, str(self.fridge_cfg().get("stage4k") or "2"))
+            except Exception:
+                memo[root] = []
+            if memo[root]:
+                self._queue.put(("call", (lambda _a: (self._apply_range_columns(), self._fill_tree()), None)))
+        threading.Thread(target=work, daemon=True).start()
+        return []
+
+    def cooldown_of(self, r):
+        cds = self._cooldowns()
+        if not cds:
+            return None
+        from ..core import fridgelog as FL
+        return FL.cooldown_of(getattr(r, "start", ""), cds)
+
+    def cooldown_text(self, r):
+        n = self.cooldown_of(r)
+        return f"第 {n} 次" if n else ""
 
     def fridge_text(self, info):
         """清單下面那一行：量這筆時的冷凍機溫度（平均 ± 標準差、漂多少）；沒設定 log 資料夾 → ""。"""
@@ -11126,6 +11186,10 @@ class App:
         self._show(job["a"], job["items"], params, t0=job["t0"])
 
     def _hub_status(self, a, items):
+        self._bump_today("plots")
+        return self._hub_status_write(a, items)
+
+    def _hub_status_write(self, a, items):
         """Yeep Hub 卡片的即時數據（yeep-core 的 hubstatus）：最近分析的檔、哪種分析、哪幾個 run。
         context 的 db（檔名不含副檔名）、folder（.db 所在資料夾的名稱，只有名稱、不是完整路徑）、run
         給 Yeep Hub 外掛的按鈕用（例如 D:\\Data\\{folder}）。自我測試沒指定位置時不寫；任何錯誤都不影響畫圖。"""
@@ -11152,6 +11216,9 @@ class App:
                     if r in (getattr(self, "_live_ids", None) or [])}
             if live:                                                      # 量測中：Yeep Hub 卡片也看得到還要多久
                 rows.append(("量測中", "；".join(f"run {r}：{e.get('text') or '…'}" for r, e in live.items())))
+            today = self.today_text()                                     # v2.82.0：今天量了幾筆、分析幾次、存幾張圖
+            if today:
+                rows.append(("今天", today))
             return hubstatus.write(
                 "lowtempanalysis", rows,
                 line=f"最近一次分析：{name}（{self.category} {title}，run {ids}）{time.strftime('%m/%d %H:%M')}",
@@ -11231,6 +11298,83 @@ class App:
         else:
             self.status("傳不出去（寫不了這台電腦的收件匣）", "warn")
         return mid
+
+    # ---------------------------------------------------------------- v2.82.0：🧺 簡報籃、🧪 樣品總覽
+    def add_to_basket(self, note=""):
+        from . import basket_ui
+        e = basket_ui.add(self, note)
+        if e is not None:
+            self._bump_today("saves")
+            w = getattr(self, "_basket_win", None)
+            try:
+                if w is not None and w.win.winfo_exists():
+                    w.refresh()
+            except tk.TclError:
+                pass
+        return e
+
+    def open_basket(self):
+        from . import basket_ui
+        return basket_ui.open_window(self)
+
+    def open_sample_overview(self):
+        from . import sample_ui
+        return sample_ui.open_window(self)
+
+    def _bump_today(self, key):
+        """今天做了幾次（量了、分析、存圖）：給 Yeep Hub 卡片的「今天」那一列（v2.82.0）。"""
+        day = time.strftime("%Y-%m-%d")
+        t = dict(self.gui_settings.get("today") or {})
+        if t.get("date") != day:
+            t = {"date": day}
+        t[key] = int(t.get(key, 0)) + 1
+        self.gui_settings["today"] = t
+        return t
+
+    def today_text(self):
+        """「今天：量 5 筆・分析 12 次・存圖 3 張」；這個資料庫今天開始量的 run 也算。"""
+        day = time.strftime("%Y-%m-%d")
+        t = self.gui_settings.get("today") or {}
+        t = t if t.get("date") == day else {}
+        runs = [r for r in (self.all_runs or []) if str(getattr(r, "start", ""))[:10] == day]
+        parts = []
+        if runs:
+            ids = [r.run_id for r in runs]
+            parts.append(f"量 {len(runs)} 筆（{min(ids)}–{max(ids)}）" if len(ids) > 1 else f"量 run {ids[0]}")
+        if t.get("plots"):
+            parts.append(f"分析 {t['plots']} 次")
+        if t.get("saves"):
+            parts.append(f"存圖 {t['saves']} 張")
+        return "・".join(parts)
+
+    # ---------------------------------------------------------------- v2.82.0：Magic Tool 的製程紀錄（core/fabinfo）
+    def fab_record(self):
+        """這個資料庫的樣品在 Magic Tool 的製程紀錄（樣品資料夾的 <資料夾>.json）；沒有 → None。依資料庫記住（不重複讀）。"""
+        path = getattr(self.db, "path", None) if self.db else None
+        if not path:
+            return None
+        memo = self.__dict__.setdefault("_fab_memo", {})
+        if path not in memo:
+            from ..core import fabinfo as FI
+            try:
+                memo[path] = FI.find_record(path)[1]
+            except Exception:
+                memo[path] = None
+        return memo[path]
+
+    def fab_summary(self):
+        rec = self.fab_record()
+        if not rec:
+            return ""
+        from ..core import fabinfo as FI
+        return FI.summary(rec)
+
+    def fab_gate_suggestion(self):
+        rec = self.fab_record()
+        if not rec:
+            return None
+        from ..core import fabinfo as FI
+        return FI.gate_suggestion(rec)
 
     def current_sample(self):
         stem = os.path.splitext(os.path.basename(getattr(self.db, "path", "") or ""))[0]
@@ -13363,6 +13507,7 @@ class App:
         self._relayout_next()
         self.canvas.draw_idle()
         part = "" if keep is None else f"，存了第 {'、'.join(str(int(k) + 1) for k in sorted(keep))} 張"
+        self._bump_today("saves")
         self.status(f"已存圖（{how}{part}）：{path}" + (f"　{used_note}" if used_note else ""), "ok")
         if asked:
             self.offer_result_file({"figure": path})
@@ -13758,6 +13903,10 @@ class App:
         cb1.pack(anchor="w", padx=18)
         cb2 = ttk.Checkbutton(dlg, text="批次分析（全部設定檔）做完", variable=batch_var)
         cb2.pack(anchor="w", padx=18)
+        photo_var = tk.BooleanVar(value=bool(cfg.get("notify_photo", True)))
+        cb3 = ttk.Checkbutton(dlg, text="量完的 run 附上那一筆的縮圖（人在外面也看得到量得怎麼樣；沒網路時只排文字）",
+                              variable=photo_var)
+        cb3.pack(anchor="w", padx=18)
         lab("訊息裡會附上 yeep:// 連結：Telegram 不會讓它變成可以點的連結，點一下複製 → Win+R → 貼上 → Enter 就會開。",
             fg=T.FAINT, size=8, pady=(4, 0))
         st3 = lab("", fg=T.FAINT, size=8, pady=(6, 0))
@@ -13802,7 +13951,8 @@ class App:
             tok = cur_token()
             if tok:
                 out["token"] = tok
-            out.update(notify_runs=bool(runs_var.get()), notify_batch=bool(batch_var.get()))
+            out.update(notify_runs=bool(runs_var.get()), notify_batch=bool(batch_var.get()),
+                       notify_photo=bool(photo_var.get()))
             return out
 
         def save(close=True):
@@ -13875,12 +14025,29 @@ class App:
             return []
         infos = {r.run_id: r for r in runs}
         msgs = []
+        db = self.db
+        photo = bool(cfg.get("notify_photo", True))
         for rid in new_done[-5:]:                                   # 一次最多 5 則（重新開檔不會補傳舊的）
             r = infos[rid]
             lines = [f"{self.db.name} · run {rid}", r.exp_name, f"{r.n_points} 點" + (
                 f"，{r.duration_s / 60:.1f} 分鐘" if r.duration_s == r.duration_s else "")]
+            hs = self.run_health(r)
+            if hs:
+                lines.append("△ " + "；".join(hs[:2]))
             link = yeepurl.build("lta", "open", db=self.db.path, run=rid)
-            msgs.append(TG.format_message(f"✅ run {rid} 量完了", lines, link))
+            msgs.append((rid, TG.format_message(f"✅ run {rid} 量完了", lines, link)))
+
+        def send_all():                                             # v2.82.0：附上那一筆的縮圖（沒網路就只排文字）
+            out = []
+            for rid, m in msgs:
+                png = None
+                if photo:
+                    try:
+                        png = self._thumb_png_bytes(db.load(rid), infos[rid], size=(720, 440))
+                    except Exception:
+                        png = None
+                out.append(TG.deliver_photo(png, m, cfg) if png else TG.deliver(m, cfg))
+            return out
         def done(res, err):
             if err:
                 self.status(f"Telegram 通知沒有傳出去：{TG.redact(err)}", "warn")
@@ -13890,7 +14057,7 @@ class App:
             elif res and "queued" in res:
                 self.status(f"沒有網路：Telegram 通知先排隊（{TG.queued()} 則），連上網路會自動補傳", "warn")
                 self._set_offline("Telegram 通知", quiet=True)
-        self._bg(lambda: [TG.deliver(m, cfg) for m in msgs], done)
+        self._bg(send_all, done)
         return new_done
 
     # ---------------------------------------------------------------- 離線

@@ -215,3 +215,46 @@ def describe(root, info, ch=DEFAULT_MAIN, name=None):
     if abs(s["drift"]) > max(3 * s["std"], 1e-12) and s["n"] >= 3:
         txt += f"（量測中漂 {'+' if s['drift'] > 0 else ''}{fmt_T(s['drift'])}）"
     return txt
+
+
+# ---------------------------------------------------------------- v2.82.0：第幾次降溫（改進清單第 30 項）
+WARM_K = 50.0          # 4K 板一天裡最高溫超過這個 = 那天有回溫（或還沒降溫）
+
+
+def cooldowns(root, ch="2", warm_K=WARM_K):
+    """依 log 的 4K 板溫度（CH2）判斷每一次降溫：回傳 [(第幾次, 開始日期, 結束日期)]，日期是 "YYYY-MM-DD"。
+    一天裡最低溫 < 10 K 算冷；前一天熱（或沒有 log）、這一天冷 → 新的一次降溫。只讀檔案，結果放在記憶體快取。"""
+    key = ("cooldowns", os.path.normpath(str(root or "")), str(ch), float(warm_K))
+    if key in _CACHE:
+        return _CACHE[key]
+    days = day_folders(root)
+    out, cur, prev_cold, prev_day = [], None, False, None
+    for d in sorted(days):
+        got = _read_file(os.path.join(days[d], f"CH{ch} T {d[2:]}.log"), "value")
+        if got is None or not len(got[1]):
+            cold = False
+        else:
+            v = np.asarray(got[1], float)
+            v = v[np.isfinite(v)]
+            cold = bool(v.size) and float(v.min()) < 10.0 and not (float(v[0]) > warm_K and float(v[-1]) > warm_K)
+        gap = prev_day is not None and (datetime.strptime(d, "%Y-%m-%d") - datetime.strptime(prev_day, "%Y-%m-%d")).days > 3
+        if cold and (not prev_cold or gap):
+            cur = [len(out) + 1, d, d]
+            out.append(cur)
+        elif cold and cur is not None:
+            cur[2] = d
+        prev_cold, prev_day = cold, d
+    res = [tuple(x) for x in out]
+    if len(_CACHE) >= _CACHE_MAX:
+        _CACHE.pop(next(iter(_CACHE)))
+    _CACHE[key] = res
+    return res
+
+
+def cooldown_of(start, cds):
+    """run 的開始時間（"YYYY-MM-DD HH:MM:SS"）→ 第幾次降溫；不在任何一次裡 → None。"""
+    day = str(start or "")[:10]
+    for n, a, b in cds:
+        if a <= day <= b:
+            return n
+    return None

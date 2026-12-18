@@ -13,6 +13,26 @@
 （目前沒有）
 
 
+## v2.82.0（2026-12-18 20:00–）— 45 項改進第 3 批：整合
+
+一起推的：yeep-core 1.10.0（新的 `pptx.py`，從 Magic Tool 的 fab/pptx_writer.py 搬過去）、Magic Tool v0.69.0（轉接 + 「▶ 在 LowTempAnalysis 打開」）。
+
+- 第 32 項＋第二份清單「簡報籃」：新的 `lta/gui/basket_ui.py`（籃子在 user_dir/basket，`LTA_BASKET_DIR` 測試用；`add` 用 clean_legends 存 PNG、
+  記標題 / run / 結果卡 / 改過的參數 / 備註；`export` 用 `lta/core/pptx.py`：封面 + 每頁一張圖、右邊表格）；Ctrl+B、⋯ 更多兩項、ACTIONS basket。
+- 第 6 項：新的 `lta/gui/sample_ui.py`（`overview(app)` 給介面和測試；「📤 在 Magic Tool 打開」用原本的 send_sample_to_magictool）。
+- 第 29 項＋第二份清單「製程資料」：新的 `lta/core/fabinfo.py`（從 .db 往上三層找 `<資料夾>.json`，schema 1 的 steps；`stack`、`afm_hbn`、
+  `metals`、`top_hbn_nm`、`summary`、`gate_suggestion`）；app `fab_record`（依資料庫記住）、清單下面那一行「🧪 …」、閘極換算「⇩ 帶入」。
+  沒做 W/L：Magic Tool 的紀錄沒有通道寬長（霍爾的 W/L 還是自己填）。
+- 第 5 項：`telegram.send_photo`（標準函式庫 multipart）、`deliver_photo`（離線 / 傳圖失敗 → 文字）；`_thumb_png_bytes(size=)`；設定 `notify_photo`。
+- 第 30 項：`fridgelog.cooldowns(root, ch="2")`（每天 4K 板最低 < 10 K 算冷，前一天熱或隔 > 3 天 → 新的一次；快取）、`cooldown_of`；
+  清單欄「cd」（有 log 才出現）、排序、清單下面那一行「❄ 第 N 次降溫」；背景算完重排清單。
+- 第 7 項：Yeep Hub 卡片的 items 多「今天」（`_bump_today`：每次畫圖 plots、存圖 / 加簡報籃 saves；這個資料庫今天開始的 run）。
+  真的時間軸要改 Yeep Hub 的卡片（hubstatus 格式沒有 timeline），這版先用一列摘要，之後要的話改 Yeep Hub。
+- 第 28 項：本來就有（`run_eta`，圖左下角、Yeep Hub 卡片）。
+
+測試：`check_v282_integration`（製程紀錄、兩次降溫、send_photo 的 multipart（假的 opener）、簡報籃 → 2 頁 pptx）；
+GUI lap「v2.82.0：簡報籃、樣品總覽、今天」；Telegram 那段測試多 mock `send_photo`，確認量完的 run 附 PNG。
+
 ## v2.81.0（2026-12-18 19:20–）— 45 項改進第 2 批：分析
 
 照使用者 18:40「可以直接整合相似功能」：SdH 併進「FFT 頻譜」（橫軸換成 1/B）、SQUID 面積併進 FFT（橫軸是磁場時）、

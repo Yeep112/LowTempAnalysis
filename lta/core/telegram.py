@@ -187,6 +187,60 @@ def send(text, cfg=None, html=True, **kw):
     return call(cfg["token"], "sendMessage", params, **kw)
 
 
+def send_photo(png, caption, cfg=None, html=True, timeout=20, opener=None):
+    """傳一張圖（PNG bytes）＋ 說明（v2.82.0：量完的 run 附縮圖）。只用標準函式庫做 multipart。"""
+    import uuid
+    cfg = load() if cfg is None else cfg
+    if not ready(cfg):
+        raise TelegramError(cfg.get("token_problem") or "還沒設定 Telegram 通知（▾ 工具 → Telegram 通知）")
+    token = cfg["token"]
+    if not valid_token(token):
+        raise TelegramError("token 格式不對")
+    bnd = "----lta" + uuid.uuid4().hex
+    fields = {"chat_id": str(cfg["chat_id"]), "caption": str(caption)[:1000]}
+    if html:
+        fields["parse_mode"] = "HTML"
+    body = b""
+    for k, v in fields.items():
+        body += (f"--{bnd}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").encode("utf-8")
+    body += (f"--{bnd}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"run.png\"\r\n"
+             "Content-Type: image/png\r\n\r\n").encode("utf-8") + bytes(png) + f"\r\n--{bnd}--\r\n".encode("utf-8")
+    req = urllib.request.Request(f"{API}/bot{token.strip()}/sendPhoto", data=body,
+                                 headers={"User-Agent": "LowTempAnalysis", "Content-Type": f"multipart/form-data; boundary={bnd}"})
+    try:
+        with (opener or urllib.request.urlopen)(req, timeout=timeout) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            res = json.loads(e.read().decode("utf-8"))
+        except Exception:
+            res = {"ok": False, "description": f"HTTP {e.code}"}
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise TelegramError(f"連不上 Telegram：{redact(getattr(e, 'reason', e))}")
+    if not res.get("ok"):
+        raise TelegramError(redact(res.get("description") or "Telegram 回傳錯誤"))
+    return res.get("result")
+
+
+def deliver_photo(png, text, cfg=None, now=None, offline_mode=None, **kw):
+    """附圖的通知：傳得出去就傳圖 + 說明；沒網路 / 離線模式 → 只把文字排隊（圖不存，省空間）；傳圖失敗改傳文字。"""
+    if offline_mode is None:
+        from . import netstate
+        offline_mode = netstate.offline_mode()
+    if offline_mode or not png:
+        return deliver(text, cfg, now=now, offline_mode=offline_mode, **kw)
+    cfg = load() if cfg is None else cfg
+    try:
+        send_photo(png, text, cfg, **kw)
+    except TelegramError as e:
+        if _offline(e):
+            _enqueue(text, now)
+            return "queued"
+        return deliver(text, cfg, now=now, offline_mode=False, **kw)     # 圖太大、格式不對：至少文字要到
+    flush(cfg)
+    return "sent"
+
+
 # ---------------------------------------------------------------- 離線排隊（沒網路時先存著，連上再補傳）
 OUTBOX_MAX = 200                   # 最多排 200 則；再多的話，最舊的合併成一則摘要（不會不見）
 OUTBOX_DAYS = 3                    # 補傳時，超過 3 天的合併成一則「離線時另外排了 N 則」摘要（不一則一則洗版）

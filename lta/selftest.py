@@ -1205,6 +1205,94 @@ def check_v276_tools():
     return f"FFT 週期 {1 / peak:.3f}、σ {sig:.4f}；總表、冷凍機 log、範圍快取、HTML（{len(page) // 1024} KB）"
 
 
+def check_v282_integration():
+    """v2.82.0：讀 Magic Tool 的製程紀錄、冷凍機 log 判斷第幾次降溫、Telegram 附圖（假的網路）、簡報籃輸出 PowerPoint。"""
+    import io as _io
+    import json as _json
+    import zipfile
+    from datetime import datetime, timedelta
+    from .core import fabinfo as FI, fridgelog as FL, telegram as TG
+    d = TMP.mkdtemp("lta_v282_")
+    try:
+        samp = os.path.join(d, "P038")
+        meas = os.path.join(samp, "measure", "cool1")
+        os.makedirs(meas)
+        rec = {"label": "P038", "type": "graphene", "status": {"state": "measuring"},
+               "steps": [{"kind": "transfer", "params": {"layers": [["hBN", 25], ["graphene", 1], ["hBN", 38]]}},
+                         {"kind": "contact", "substeps": [{"kind": "deposit", "params": {"layers": [["Cr", 5], ["Au", 70]]}}]},
+                         {"kind": "afm", "params": {"hbn_nm": 37.5}}]}
+        with open(os.path.join(samp, "P038.json"), "w", encoding="utf-8") as f:
+            _json.dump(rec, f)
+        p, got = FI.find_record(os.path.join(meas, "P038_RT.db"))
+        assert got and got["label"] == "P038", p
+        assert FI.top_hbn_nm(got) == 38 and FI.gate_suggestion(got)["d_nm"] == 38.0
+        assert "hBN 38 / graphene 1 / hBN 25" in FI.summary(got) and "Cr/Au 5/70" in FI.summary(got), FI.summary(got)
+        assert FI.find_record(os.path.join(d, "x.db")) == (None, None)
+        # 冷凍機 log：兩次降溫（中間回溫一天）
+        logs = os.path.join(d, "logs")
+        day0 = datetime(2026, 12, 1)
+        temps = [300, 3, 3, 3, 280, 300, 3, 3]
+        for k, T_ in enumerate(temps):
+            day = day0 + timedelta(days=k)
+            fd = os.path.join(logs, day.strftime("%y-%m-%d"))
+            os.makedirs(fd)
+            with open(os.path.join(fd, f"CH2 T {day.strftime('%y-%m-%d')}.log"), "w", encoding="utf-8") as f:
+                for h in range(0, 24, 6):
+                    f.write(f"{day.strftime('%d-%m-%y')},{h:02d}:00:00,{T_:.3f}\n")
+        cds = FL.cooldowns(logs)
+        assert [c[0] for c in cds] == [1, 2] and cds[0][1] == "2026-12-02" and cds[1][1] == "2026-12-07", cds
+        assert FL.cooldown_of("2026-12-03 10:00:00", cds) == 1 and FL.cooldown_of("2026-12-08 01:00:00", cds) == 2
+        assert FL.cooldown_of("2026-12-05 10:00:00", cds) is None
+        # Telegram 附圖：假的網路（不連線）
+        seen = []
+
+        class R:
+            def __init__(s, body): s.body = body
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def read(s): return s.body
+
+        def opener(req, timeout=10):
+            seen.append(req)
+            return R(b'{"ok": true, "result": {}}')
+        cfg = {"token": "123456:" + "A" * 35, "chat_id": 1}
+        TG.send_photo(b"\x89PNGfake", "<b>run 5</b>", cfg, opener=opener)
+        body = seen[-1].data
+        assert seen[-1].full_url.endswith("/sendPhoto") and b'name="photo"' in body and b"\x89PNGfake" in body
+        assert "multipart/form-data" in seen[-1].headers.get("Content-type", "")
+        # 簡報籃 → PowerPoint
+        os.environ["LTA_BASKET_DIR"] = os.path.join(d, "basket")
+        try:
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+            from .gui import basket_ui as BK
+        except ImportError:                                       # 沒有 tkinter 的電腦：簡報籃的介面部分略過
+            return "製程紀錄、降溫、Telegram 附圖（沒有 tkinter：簡報籃略過）"
+        finally:
+            pass
+        try:
+            fig = Figure(figsize=(4, 3))
+            FigureCanvasAgg(fig)
+            fig.add_subplot(111).plot([0, 1], [0, 1])
+            os.makedirs(BK.folder(), exist_ok=True)
+            fig.savefig(os.path.join(BK.folder(), "a.png"))
+            items = [dict(png="a.png", title="曲線", runs=[1, 2], cards=[["Ic", "12 nA"]], params=[["平滑", "5"]], note="備註")]
+            BK.save(items)
+            assert len(BK.load()) == 1
+            out = os.path.join(d, "x.pptx")
+            assert BK.export(out) == 2
+            z = zipfile.ZipFile(out)
+            assert "ppt/slides/slide2.xml" in z.namelist() and "備註" in z.read("ppt/slides/slide2.xml").decode("utf-8")
+            z.close()
+            BK.clear()
+            assert BK.load() == []
+        finally:
+            os.environ.pop("LTA_BASKET_DIR", None)
+        return "製程紀錄（hBN 38 nm、Cr/Au）、兩次降溫、Telegram 附圖、簡報籃 2 頁"
+    finally:
+        TMP.remove(d)
+
+
 def check_v281_physics():
     """v2.81.0：霍爾、SdH、過剩電流（BTK / OTBK）、T_c、遲滯、扣平面、0 在中間的雙色色階、資料體檢（對照解析解）。"""
     import numpy as np
@@ -2797,7 +2885,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py", "findhelp.py", "sampletags.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py", "findhelp.py", "sampletags.py", "pptx.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -6440,7 +6528,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _lap("Telegram 通知設定視窗")
             # Telegram 通知設定視窗（假的 Telegram，不連網路）：連線 → 找帳號 → 傳測試訊息（成功順便儲存）；量完 run 會通知
             from .core import telegram as _TG
-            keep_tg = {k: getattr(_TG, k) for k in ("get_me", "find_chat", "send")}
+            keep_tg = {k: getattr(_TG, k) for k in ("get_me", "find_chat", "send", "send_photo")}
             keep_env_tg = os.environ.get(_TG.ENV)
             os.environ[_TG.ENV] = os.path.join(d_ro, "telegram.json")
             sent = []
@@ -6448,6 +6536,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _TG.get_me = lambda t, **k: {"username": "yeep_assistant_bot", "first_name": "Yeep 助手"}
                 _TG.find_chat = lambda t, **k: {"chat_id": 42, "name": "Yeep", "username": ""}
                 _TG.send = lambda text, cfg=None, **k: sent.append(text) or {"message_id": len(sent)}
+                photos = []                                    # v2.82.0：量完的 run 附縮圖（假的，不連網路）
+                _TG.send_photo = lambda png, text, cfg=None, **k: (photos.append(png), sent.append(text)) and {"message_id": len(sent)}
                 tg_tok = "123456789" + ":" + "AA" + "y" * 33
                 wtg = app.open_telegram()
                 wtg._tg["tok"].set(tg_tok)
@@ -6478,6 +6568,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert got_new == [runs_now[-1].run_id], got_new
                 assert _wait_tg(lambda: len(sent) > n_sent) and f"run {runs_now[-1].run_id} 量完了" in sent[-1]
                 assert "yeep://lta/open" in sent[-1]
+                assert photos and bytes(photos[-1][:4]) == b"\x89PNG", "量完的 run 要附縮圖"
                 assert app._notify_finished_runs(runs_now, None) == [], "剛開檔不補傳舊的 run"
             finally:
                 for k_, v_ in keep_tg.items():
@@ -7635,6 +7726,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.gui_settings["health_marks"] = True
             app._health = {}
             app._fill_tree()
+            _lap("v2.82.0：簡報籃、樣品總覽、今天")
+            _d82 = TMP.mkdtemp("lta_basket_")
+            os.environ["LTA_BASKET_DIR"] = _d82
+            try:
+                from .gui import basket_ui as _BK
+                _BK.clear()
+                assert app.add_to_basket("測試") is not None and len(_BK.load()) == 1
+                _w82 = app.open_basket()
+                assert len(_w82.tree.get_children()) == 1
+                _p82 = _w82.export_dialog(os.path.join(_d82, "t.pptx"))
+                assert _p82 and os.path.getsize(_p82) > 1000
+                _w82.win.destroy()
+                _BK.clear()
+            finally:
+                os.environ.pop("LTA_BASKET_DIR", None)
+                TMP.remove(_d82)
+            _sw82 = app.open_sample_overview()
+            assert any(t == "這個資料庫的 run" for t, _l in _sw82.sections), [t for t, _l in _sw82.sections]
+            _sw82.win.destroy()
+            assert "分析" in app.today_text() or app.today_text() == "" or "量" in app.today_text()
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -8116,6 +8227,7 @@ def main(gui=True, log=print, only=None):
         rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
         rep.check("v2.81.0 霍爾、SdH、過剩電流、T_c、遲滯、扣平面、體檢", check_v281_physics)
+        rep.check("v2.82.0 製程紀錄、第幾次降溫、Telegram 附圖、簡報籃", check_v282_integration)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)

@@ -1,6 +1,6 @@
 {
   "package": "yeep-core",
-  "version": "1.9.0",
+  "version": "1.10.0",
   "source": "https://github.com/Yeep112/yeep-core",
   "files": {
     "findhelp.py": "fdaf9ddbce06",
@@ -9,6 +9,7 @@
     "hubstatus.py": "711471654183",
     "mcpconfig.py": "247734397e7b",
     "netstate.py": "850db0a98372",
+    "pptx.py": "3dbacf616add",
     "prepush.py": "e66a3d515537",
     "receivemark.py": "830825604b78",
     "sampletags.py": "af2c00442e14",
