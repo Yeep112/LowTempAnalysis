@@ -140,10 +140,14 @@ class OutputMixin:
         """keep：要存的子圖編號（None = 畫面上看得到的）；titles=False 把圖上的標題拿掉；suptitle：加一個大標題。"""
         from . import panels as PN
         asked = path is None                        # 使用者自己選位置存的才問要不要存結果檔（AI、程式存圖不問）
+        rule = self.save_rule() if path is None else None
         if path is None:
             name = self._default_name()
             if keep is not None and len(keep) == 1:
                 name += f"_圖{int(list(keep)[0]) + 1}"
+        if rule:                                     # v2.85.0「以後都這樣」：不問位置，直接存到今天的資料夾
+            path = self._rule_path(name, rule["fmt"])
+        elif path is None:
             path = filedialog.asksaveasfilename(
                 title="存圖", initialdir=self._fig_dir(), initialfile=name + ".png",
                 defaultextension=".png", filetypes=[("PNG", "*.png"), ("JPEG", "*.jpg"), ("PDF", "*.pdf"),
@@ -180,9 +184,68 @@ class OutputMixin:
         part = "" if keep is None else f"，存了第 {'、'.join(str(int(k) + 1) for k in sorted(keep))} 張"
         self._bump_today("saves")
         self.status(f"已存圖（{how}{part}）：{path}" + (f"　{used_note}" if used_note else ""), "ok")
-        if asked:
+        if rule:
+            files = {"figure": path}
+            if rule.get("pdf") and not path.lower().endswith(".pdf"):
+                files["pdf"] = self._save_with(keep, titles=titles, suptitle=suptitle, path=os.path.splitext(path)[0] + ".pdf")
+            if rule.get("csv") and getattr(self.result, "export", None):
+                files.update(self._write_csvs(os.path.dirname(path)))
+            self.offer_result_file(files, mode="auto")
+            self.status(f"⬇ 已存（固定規則）：{os.path.basename(path)}" + ("＋PDF" if "pdf" in files else "")
+                        + ("＋CSV" if any(k.startswith("csv") for k in files) else "")
+                        + f"　在 {os.path.dirname(path)}（⚙ 存圖設定可以改回每次問）", "ok")
+        elif asked:
             self.offer_result_file({"figure": path})
+            self._last_manual_save = path
         return path
+
+    # ---------------------------------------------------------------- 固定存圖規則（v2.85.0，第二份清單「存圖規則固定」）
+    def save_rule(self):
+        """「以後都這樣」：{"fmt": ".png", "pdf": bool, "csv": bool}；沒有設 → None（每次問）。"""
+        r = self.gui_settings.get("save_rule")
+        if not isinstance(r, dict):
+            return None
+        fmt = str(r.get("fmt") or ".png").lower()
+        if fmt not in (".png", ".jpg", ".pdf", ".svg"):
+            fmt = ".png"
+        return {"fmt": fmt, "pdf": bool(r.get("pdf")), "csv": bool(r.get("csv"))}
+
+    def set_save_rule(self, fmt=None, pdf=False, csv=False, on=True):
+        if not on:
+            self.gui_settings.pop("save_rule", None)
+            self.status("存圖改回每次問位置", "ok")
+        else:
+            self.gui_settings["save_rule"] = {"fmt": fmt or ".png", "pdf": bool(pdf), "csv": bool(csv)}
+            self.status("📌 以後存圖直接存到 01 Figure\\gui\\今天的資料夾（不再問；⚙ 存圖設定可以改）", "ok")
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        return self.save_rule()
+
+    def _rule_path(self, name, fmt):
+        """固定規則的存檔位置：今天的資料夾、預設檔名，同名就加 (2)、(3)…（不蓋掉以前的）。"""
+        folder = self._fig_dir()
+        base = os.path.join(folder, safe_name(name) or "figure")
+        p, k = base + fmt, 2
+        while os.path.exists(p):
+            p, k = f"{base} ({k}){fmt}", k + 1
+        return p
+
+    def _write_csvs(self, folder):
+        """固定規則：結果的每一份數據存成 CSV（和「⇩ CSV」一樣的格式），回傳 {"csv_名稱": 路徑}。"""
+        out = {}
+        for n, (header, rows) in (getattr(self.result, "export", None) or {}).items():
+            p = os.path.join(folder, f"{self._default_name()}_{n}.csv")
+            try:
+                with open(p, "w", newline="", encoding="utf-8-sig") as f:
+                    w = csv.writer(f)
+                    w.writerow(header)
+                    w.writerows(rows)
+                out[f"csv_{n}"] = p
+            except OSError:
+                pass
+        return out
 
     def open_save_panels(self):
         """存圖前的小視窗：勾要存的子圖（預設 = 畫面上看得到的）、標題留不留、要不要加大標題。"""
@@ -2073,6 +2136,20 @@ class OutputMixin:
         tk.Label(body, text="（每次詢問：存好圖 / CSV 後問要不要存、存在哪；自動：直接存在圖旁邊）",
                  bg=T.CARD, fg=T.FAINT, font=T.font(9), wraplength=T.px(460), justify="left").grid(
             row=10, column=0, columnspan=5, sticky="w", padx=(18, 0))
+        r0 = self.save_rule()
+        rule_on = tk.BooleanVar(value=bool(r0))
+        rule_fmt = tk.StringVar(value=(r0 or {}).get("fmt", ".png"))
+        rule_pdf = tk.BooleanVar(value=bool((r0 or {}).get("pdf")))
+        rule_csv = tk.BooleanVar(value=bool((r0 or {}).get("csv")))
+        rf2 = tk.Frame(body, bg=T.CARD)
+        rf2.grid(row=11, column=0, columnspan=5, sticky="w", pady=(8, 0))
+        cb = ttk.Checkbutton(rf2, text="固定存圖規則：不問位置，直接存到 01 Figure\\gui\\今天", variable=rule_on)
+        cb.pack(side="left")
+        Tooltip(cb, "⬇ 存圖 / Ctrl+S 直接存（檔名照預設、同名加編號），結果檔自動存在旁邊；關掉 = 每次問位置")
+        ttk.Combobox(rf2, textvariable=rule_fmt, values=(".png", ".pdf", ".svg", ".jpg"), state="readonly",
+                     width=5).pack(side="left", padx=(6, 0))
+        ttk.Checkbutton(rf2, text="也存 PDF", variable=rule_pdf).pack(side="left", padx=(6, 0))
+        ttk.Checkbutton(rf2, text="也存 CSV", variable=rule_csv).pack(side="left", padx=(6, 0))
 
         def apply(save=False):
             try:
@@ -2087,6 +2164,11 @@ class OutputMixin:
             rf = rf_var.get()
             if rf in self.RESULT_MODES:
                 self.gui_settings["result_file"] = ("ask", "auto", "off")[self.RESULT_MODES.index(rf)]
+            if rule_on.get():
+                self.gui_settings["save_rule"] = {"fmt": rule_fmt.get(), "pdf": bool(rule_pdf.get()),
+                                                  "csv": bool(rule_csv.get())}
+            else:
+                self.gui_settings.pop("save_rule", None)
             try:
                 ST.save_settings(self.gui_settings)
             except Exception:
@@ -2267,8 +2349,10 @@ class OutputMixin:
                 messagebox.showerror("結果檔", f"結果檔沒有存成功：{e}", parent=win)
                 return None
             state["done"] = True
+            if fig_path and rule_var.get():
+                self.set_save_rule(os.path.splitext(fig_path)[1].lower() or ".png")
             win.destroy()
-            self.status(f"已存結果檔：{p}", "ok")
+            self.status(f"已存結果檔：{p}" + ("（以後存圖照這次的規則，不再問）" if fig_path and rule_var.get() else ""), "ok")
             return p
         bf = tk.Frame(dlg, bg=T.CARD)
         bf.pack(fill="x", padx=12, pady=(10, 4))
@@ -2281,6 +2365,15 @@ class OutputMixin:
         b3 = ttk.Button(bf, text="這次不存", style="Ghost.TButton", command=lambda: choose("skip"))
         b3.pack(side="right")
         Tooltip(b3, "不存結果檔（圖 / CSV 已經存好了）")
+        fig_path = files.get("figure") or ""
+        rule_var = tk.BooleanVar(value=False)
+        if fig_path:
+            cb = ttk.Checkbutton(dlg, text=f"以後都這樣（存 {os.path.splitext(fig_path)[1] or '.png'} 到今天的資料夾、結果檔一起存，不再問）",
+                                 variable=rule_var)
+            cb.pack(anchor="w", padx=12, pady=(4, 0))
+            Tooltip(cb, "之後按 ⬇ 存圖 / Ctrl+S 直接存到 01 Figure\\gui\\<日期>（檔名照預設、同名加編號），結果檔自動存在旁邊；"
+                        "⚙ 存圖設定可以改回每次問，或另外存 PDF、CSV")
+        win._rule_var = rule_var
         tk.Label(dlg, text="不想每次都問：⚙ 存圖設定 →「存圖 / CSV 時的結果檔」改成自動存或不存",
                  bg=T.CARD, fg=T.FAINT, font=T.font(8), justify="left", wraplength=T.px(440)).pack(
             anchor="w", padx=12, pady=(2, 10))

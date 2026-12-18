@@ -433,6 +433,19 @@ class SettingsDialog:
         self.auto_stack = tk.BooleanVar(value=self.app.gui_settings.get("auto_stack", True))
         ttk.Checkbutton(f, text="圖的欄位太窄時，左右並排的多張圖自動改成上下排（拉寬後自動回來）",
                         variable=self.auto_stack).pack(anchor="w")
+        self.db_picker = tk.BooleanVar(value=self.app.gui_settings.get("db_picker", True))
+        ttk.Checkbutton(f, text="點上方「資料庫」選單時用可以打字搜尋、⭐ 常用排前面的小視窗（關掉 = 原本的下拉選單）",
+                        variable=self.db_picker).pack(anchor="w")
+        sdf = tk.Frame(f, bg=T.CARD)
+        sdf.pack(anchor="w")
+        tk.Label(sdf, text="開軟體時先開：", bg=T.CARD, fg=T.TEXT).pack(side="left")
+        self.start_db = tk.StringVar(value=self.app.gui_settings.get("start_db", "上次開的"))
+        ttk.Combobox(sdf, textvariable=self.start_db, values=("上次開的", "最新的"), state="readonly",
+                     width=10).pack(side="left", padx=(4, 0))
+        tk.Label(sdf, text="（最新的 = 最後修改的資料庫，例如正在量的）", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(side="left")
+        self.bg_three = tk.BooleanVar(value=self.app.gui_settings.get("bg_three", True))
+        ttk.Checkbutton(f, text="底色只用三種：視窗、白色卡片、強調色淡底（關掉 = 以前好幾種很接近的灰；重新開啟後生效）",
+                        variable=self.bg_three).pack(anchor="w")
         self.fig_by_date = tk.BooleanVar(value=self.app.gui_settings.get("fig_by_date", True))
         ttk.Checkbutton(f, text="存圖、CSV 預設放在 01 Figure\\gui\\日期 資料夾（一天一個；關掉 = 全部放在 gui）",
                         variable=self.fig_by_date).pack(anchor="w")
@@ -697,9 +710,11 @@ class SettingsDialog:
             except (TypeError, ValueError):
                 pass
         for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent", "health_marks", "mono_icons", "plot_font_same",
-                    "fig_by_date"):
+                    "fig_by_date", "bg_three", "db_picker"):
             if hasattr(self, key):
                 cfg[key] = bool(getattr(self, key).get())
+        if hasattr(self, "start_db"):
+            cfg["start_db"] = self.start_db.get()
         if hasattr(self, "rows_one"):
             cfg["rows_one_at_a_time"] = bool(self.rows_one.get())
         if hasattr(self, "lite_var"):

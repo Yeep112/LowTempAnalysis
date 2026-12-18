@@ -161,12 +161,18 @@ def _ohm(x):
     P("average", "另外畫 (Ic+ + |Ic−|) / 2", False, hideable=True),
     P("diode", "右軸畫 ΔIc = Ic+ − |Ic−|（二極體效應）", True, hideable=True, active=lambda p: p.get("negative"),
       needs="勾「也找負向 Ic−」", tip="非互易的超導（超導二極體）：正、負方向的切換電流不一樣大"),
+    P("icrn", "右圖改畫 Ic·R_N（μV）", False, hideable=True,
+      tip="每個 Vg 的 R_N（|I| 大於最大電流 rn_pct% 那段的斜率）乘上 Ic：約瑟夫森接面的特徵電壓，"
+          "和 Δ/e 比較看接面品質（v2.85.0）。電流要掃到正常態（遠大於 Ic）R_N 才準"),
+    P("rn_pct", "R_N 用 |I| 大於最大電流的幾 %", 80.0, active=lambda p: p.get("icrn"), needs="勾「右圖改畫 Ic·R_N」",
+      tip="80 = 只用最外面 20% 的電流算斜率（正常態）；電流掃得不夠遠時調大"),
     P("left", "左圖", "dV/dI 色圖", ["dV/dI 色圖", "量測值色圖"]),
     P("cmap", "色盤", "magma", CMAPS),
     P("x0", X0_PARAM_LABEL, "", tip="例如電荷中性點；填 2.5 → X 軸變成 V − 2.5 V"),
     *gate_x_params(),
     bg_sub_param(active=lambda p: p.get("method") == METHODS[1], needs="找 Ic 的方法選「電壓門檻」"),
-], help="左：色圖與每個 Vg 找到的 Ic（點）；右：Ic+、|Ic−| 對閘極電壓（也可以換成載子濃度 n、化學勢 μ）。")
+], help="左：色圖與每個 Vg 找到的 Ic（點）；右：Ic+、|Ic−| 對閘極電壓（也可以換成載子濃度 n、化學勢 μ），"
+        "或 Ic·R_N（特徵電壓）。")
 def ic_vs_gate(fig, items, p):
     it = items[0]
     v0 = load_view(it, manual=p.get("x0"))
@@ -203,17 +209,33 @@ def ic_vs_gate(fig, items, p):
     ax.set_title(f"run {it.run_id}")
     o = np.argsort(S)
     unit = v.f_label[v.f_label.find("(") + 1:-1] if "(" in v.f_label else ""
-    ax2.plot(S[o], Icp[o] / v.f_scale, "o-", ms=3, label="Ic+")
-    if p["negative"]:
-        ax2.plot(S[o], -Icn[o] / v.f_scale, "s-", ms=3, label="|Ic−|")
-    if p["average"] and p["negative"]:
-        avg = np.nanmean(np.vstack([Icp, -Icn]), axis=0)
-        ax2.plot(S[o], avg[o] / v.f_scale, "-", color="0.3", lw=2, label="平均")
+    icrn = bool(p.get("icrn"))
+    RN = icrn_p = icrn_n = None
+    extra = []
+    if icrn:                                                    # v2.85.0：Ic·R_N（μV）
+        _R0, RN = resistance_vs_slow(I, V, 5.0, float(p.get("rn_pct", 80.0)))
+        icrn_p, icrn_n = Icp * RN * 1e6, -Icn * RN * 1e6
+        ax2.plot(S[o], icrn_p[o], "o-", ms=3, label="Ic+·R_N")
+        if p["negative"]:
+            ax2.plot(S[o], icrn_n[o], "s-", ms=3, label="|Ic−|·R_N")
+        ax2.set_ylabel("Ic·R_N (μV)")
+        imax = float(np.nanmax(np.abs(I))) if np.isfinite(I).any() else np.nan
+        icmax = float(np.nanmax(np.abs(np.concatenate([Icp, Icn])))) if np.isfinite(np.concatenate([Icp, Icn])).any() else np.nan
+        if np.isfinite(imax) and np.isfinite(icmax) and imax < 2 * icmax:
+            extra.append(f"⚠ 電流只掃到 Ic 的 {imax / icmax:.1f} 倍：R_N 可能還沒到正常態（偏小 / 偏大），Ic·R_N 只能參考")
+    else:
+        ax2.plot(S[o], Icp[o] / v.f_scale, "o-", ms=3, label="Ic+")
+        if p["negative"]:
+            ax2.plot(S[o], -Icn[o] / v.f_scale, "s-", ms=3, label="|Ic−|")
+        if p["average"] and p["negative"]:
+            avg = np.nanmean(np.vstack([Icp, -Icn]), axis=0)
+            ax2.plot(S[o], avg[o] / v.f_scale, "-", color="0.3", lw=2, label="平均")
+        ax2.set_ylabel(f"Ic ({unit})" if unit else "Ic")
     ax2.set_xlabel(v.s_label)
-    ax2.set_ylabel(f"Ic ({unit})" if unit else "Ic")
     ax2.legend(fontsize=8)
     ax2.set_ylim(bottom=0)
-    extra = diode_axis(ax2, S, Icp, -Icn, v.f_scale, unit) if p["negative"] and p.get("diode", True) else []
+    if not icrn and p["negative"] and p.get("diode", True):
+        extra = diode_axis(ax2, S, Icp, -Icn, v.f_scale, unit)
 
     g, gu = _gate_text(v)
     lines = [f"run {it.run_id}  {it.info.mode_short}：{len(S)} 個閘極電壓，{g} = {S.min():.4g} ~ {S.max():.4g} {gu}",
@@ -228,13 +250,25 @@ def ic_vs_gate(fig, items, p):
     if n_nan:
         lines.append(f"有 {n_nan} 個 Vg 找不到 Ic+（沒有明顯峰值 / 沒有超過門檻）")
     lines += extra
-    rows = [[s, a / v.f_scale, -b / v.f_scale] for s, a, b in zip(S[o], Icp[o], Icn[o])]
+    head = [plain(v.s_label), f"Ic+ ({unit})", f"|Ic-| ({unit})"]
+    if icrn:
+        rows = [[s, a / v.f_scale, -b / v.f_scale, r, x, y] for s, a, b, r, x, y
+                in zip(S[o], Icp[o], Icn[o], RN[o], icrn_p[o], icrn_n[o])]
+        head += ["RN (Ohm)", "Ic+*RN (uV)", "|Ic-|*RN (uV)"]
+        if np.isfinite(icrn_p).any():
+            k = int(np.nanargmax(icrn_p))
+            lines.append(f"Ic·R_N：最大 {icrn_p[k]:.4g} μV（{g} = {S[k]:+.4g} {gu}，R_N = {RN[k]:.4g} Ω）；"
+                         f"中位數 {np.nanmedian(icrn_p):.4g} μV")
+    else:
+        rows = [[s, a / v.f_scale, -b / v.f_scale] for s, a, b in zip(S[o], Icp[o], Icn[o])]
     cards = []
     for name, arr in (("Ic+ 最大", Icp), ("|Ic−| 最大", -Icn)):
         if np.isfinite(arr).any():
             cards.append((name, f"{np.nanmax(arr) / v.f_scale:.4g} {unit}"))
+    if icrn and np.isfinite(icrn_p).any():
+        cards.append(("Ic·R_N 最大", f"{np.nanmax(icrn_p):.4g} μV"))
     return Result(text="\n".join(lines), cards=cards + gate_cards(v0, p),
-                  export={"Ic_vs_Vg": ([plain(v.s_label), f"Ic+ ({unit})", f"|Ic-| ({unit})"], rows)})
+                  export={"Ic_vs_Vg": (head, rows)})
 
 
 # ---------------------------------------------------------------------------

@@ -76,7 +76,7 @@ def _state(app):
         "selected_runs": sel,
         "runs_in_list": len(app.tree.get_children()),
         "pipeline": app._pipeline, "pipeline_active": PL.describe(PL.active_steps(app._pipeline, app.category)),
-        "plot_title": app.plot_title.cget("text"), "plot_sub": app.plot_sub.cget("text"),
+        "plot_title": app.title_text(), "plot_sub": app.plot_sub.cget("text"),
         "axis_ranges": {"fixed": app.range_fixed(a) if hasattr(app, "range_fixed") else {},
                         "panels": [n for _k, n in getattr(app, "_range_ax_map", [])]},
         "status": app.status_var.get(),
@@ -249,7 +249,7 @@ def t_get_result(ctx, args):
                                 "total_rows": len(rows)}
             except (TypeError, ValueError):
                 continue
-        return {"title": app.plot_title.cget("text"), "status": app.status_var.get(), "text": body,
+        return {"title": app.title_text(), "status": app.status_var.get(), "text": body,
                 "tables": tables}
     return [text(ctx.main(go))]
 
@@ -393,7 +393,7 @@ def _after_change(ctx, args, what):
             body = app.text.get("1.0", "end").strip()
         except Exception:
             body = ""
-        return app.plot_title.cget("text"), body[:1500]
+        return app.title_text(), body[:1500]
     title, body = ctx.main(summary)
     out = [text(f"{what}\n狀態：{st}\n圖：{title}\n文字結果（前段）：\n{body}")]
     if args.get("include_image", True):

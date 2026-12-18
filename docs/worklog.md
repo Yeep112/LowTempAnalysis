@@ -13,6 +13,25 @@
 （目前沒有）
 
 
+## v2.85.0（2026-12-18）— 第二份清單
+
+- 這次在雲端裝了 python3-tk（Python 3.12，apt）＋ Xvfb，真的開視窗跑完整自我測試和截圖（以前只有假 Tk）；
+  因此找到 v2.83.0 雲端沒過的原因：matplotlib 工具列按鈕的 width / height 是圖示的「18p」，拿掉圖示時要一起給字數、行數。
+- 「圖上方併 1–2 列」：widgets `one_line(label, text, expand=False)`（只佔一行、放不下變「…」、完整的在 `label._lta_full`；
+  expand=True 點一下展開）＋ `core/textfit.fit_text`（二分搜尋，不用 Tk）。用在 `plot_title`（`app.title_text()` 拿完整標題，
+  ai/tools 改用它）、`plot_hint`、`prm_title`、`help_lab`（可展開）、搜尋例子（有警告時 `_lta_open=True` 完整顯示）。
+  `_merge_aux_into_fix()`：有一鍵按鈕時把輔助按鈕放進同一個 Flow（「│ 輔助：」和第一顆同一組）；`_fix_short()` 一鍵按鈕超過 16 字縮短。
+- holder：問題、三顆按鈕一行（Flow）；`_holder_note` 不再顯示，改成目前當作的那顆用 SmallAccent。`_ensure_list_rows()`：清單至少 5 列（參數區至少 240 px，使用者拖過就不動）。
+- 「底色三種」：theme `apply_theme` 設定 `bg_three`（預設開）→ STRIPE / SUBTLE / CHIP / TEXT_BG / HOVER = BG。
+- 「可搜尋資料庫選單」：新的 `lta/gui/dbpicker.py`（`entries`、`toggle_fav`、`DbPicker`）；`db_combo` 的 `<Button-1>` 開它（設定 `db_picker`）。
+  gui_settings `db_favs`；`_start_db()` + `last_db`、設定 `start_db`（上次開的 / 最新的）。自我測試不記 last_db。
+- 「存圖規則固定」：app_output `save_rule()`、`set_save_rule()`、`_rule_path()`、`_write_csvs()`；`_save_with` 沒給路徑且有規則 → 直接存；
+  結果檔小視窗的「以後都這樣」勾選、⚙ 存圖設定的「固定存圖規則」那一列。
+- 「分析範本背景算」：summary_ui `_step` 用 `app.submit` 在背景算（範本指定通道的照舊在主執行緒），`stop()`、按鈕變「■ 停止」。
+- 「IcRN vs Vg」：analysis2d/gate.py `ic_vs_gate` 參數 `icrn`、`rn_pct`（用 `resistance_vs_slow`），匯出多三欄、卡片「Ic·R_N 最大」。
+- 設定包也不帶 `last_db`、`db_favs`、`startup_hist`。
+- 測試：`check_v285_compact`、GUI lap「v2.85.0：一行標題 / 說明、holder 一行、可搜尋資料庫選單、固定存圖規則、三種底色」、範本背景 / 停止。
+
 ## v2.84.0（2026-12-18）— 45 項改進第 5 批：流暢度與收納
 
 - 第 14 項（拆 app.py，第二份清單也有）：「輸出」那一段（存圖、CSV、結果檔、筆記、存圖大小…約 2300 行）搬到新的

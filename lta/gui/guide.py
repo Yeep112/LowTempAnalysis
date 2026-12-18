@@ -551,6 +551,7 @@ def action_map(app):
             "messages": lambda: app._cheats().show_messages(app),
             "paper": lambda: app.open_library("paper"), "library": lambda: app.open_library(), "perf": app.open_perf_report,
             "settingspack": app.export_settings_pack,
+            "dbpick": app.open_db_picker, "saverule": app.edit_export,
             "basket": app.open_basket, "sampleview": app.open_sample_overview, "dark": app.toggle_dark, "rowsside": app.set_rows_side, "undock": app.undock_figure,
             "stylepreset": lambda: app.status("「🎨 樣式」那一列最前面的下拉選單：螢幕／論文／簡報", "info"),
             "health": lambda: app.status("清單「量測」欄後面有 △ 的那幾筆可能有問題：滑鼠移到那一列看原因", "info"),

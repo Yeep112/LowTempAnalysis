@@ -1205,6 +1205,52 @@ def check_v276_tools():
     return f"FFT 週期 {1 / peak:.3f}、σ {sig:.4f}；總表、冷凍機 log、範圍快取、HTML（{len(page) // 1024} KB）"
 
 
+def check_v285_compact():
+    """v2.85.0：一行文字的「…」（二分搜尋）、Ic·R_N vs Vg（RSJ 合成資料，R_N = 2 kΩ）、設定包不帶 last_db / 常用資料庫。"""
+    from matplotlib.figure import Figure
+    from .core.textfit import fit_text
+    from .core import settingspack as SP, measurement as M
+    from .core.registry import defaults_for, load_analyses
+    from .analysis2d import gate as GT
+    meas = len
+    assert fit_text("abcdef", 10, meas) == "abcdef"
+    assert fit_text("abcdefghij", 5, meas) == "abcd…" and len(fit_text("abcdefghij", 5, meas)) <= 5
+    assert fit_text("a\nb", 10, meas) == "a b" and fit_text("abc", 0, meas) == "abc"
+    assert fit_text("abcdef", 1, meas) == "…"
+    Vg = np.linspace(-10, 10, 21)
+    Iv = np.linspace(-1e-6, 1e-6, 801)
+    G2, I2 = np.meshgrid(Vg, Iv, indexing="ij")
+    Ic = 100e-9 * (1 + 0.05 * G2)
+    V = np.sign(I2) * 2000.0 * np.sqrt(np.clip(I2 ** 2 - Ic ** 2, 0, None))
+
+    class It:
+        def __init__(self, VV=V, II=I2, GG=G2):
+            self.m = M.Map2D(M.Axis("appl_BG", "V", GG), M.Axis("appl_current", "A", II),
+                             M.Axis("meas_voltage_K2", "V", VV), "current_bias")
+            self.info = type("I", (), dict(exp_name="IV_I+_17, V+_16, T_50mk", mode_short="BG×I→V"))()
+            self.run_id, self.label, self.color, self.T = 5, "run 5", "C0", 0.05
+
+        def map2d(self):
+            return self.m
+    an = {x.name: x for lst in load_analyses().values() for x in lst}
+    a = an["Ic vs Vg（切換電流）"]
+    res = GT.ic_vs_gate(Figure(figsize=(9, 5)), [It()], dict(defaults_for(a), icrn=True))
+    head, rows = res.export["Ic_vs_Vg"]
+    assert head[-3:] == ["RN (Ohm)", "Ic+*RN (uV)", "|Ic-|*RN (uV)"], head
+    for r in rows:                                      # Ic·R_N ≈ Ic × 2 kΩ（RSJ 的高偏壓斜率多 1–2%）
+        assert abs(r[3] / 2000 - 1) < 0.03 and abs(r[4] / (r[1] * 1e-9 * 2000 * 1e6) - 1) < 0.03, r
+    assert abs(float(dict(res.cards)["Ic·R_N 最大"].split()[0]) - 300) < 12, res.cards
+    assert "⚠" not in res.text
+    plain = GT.ic_vs_gate(Figure(figsize=(9, 5)), [It()], dict(defaults_for(a)))
+    assert len(plain.export["Ic_vs_Vg"][0]) == 3 and "Ic·R_N 最大" not in dict(plain.cards)
+    _g, Is = np.meshgrid(Vg, np.linspace(-1.6e-7, 1.6e-7, 321), indexing="ij")   # 電流只掃到 Ic 附近 → 提醒 R_N 不準
+    Vs = np.sign(Is) * 2000.0 * np.sqrt(np.clip(Is ** 2 - Ic[:, :1] ** 2, 0, None))
+    rs = GT.ic_vs_gate(Figure(figsize=(9, 5)), [It(Vs, Is, _g)], dict(defaults_for(a), icrn=True))
+    assert "R_N 可能還沒到正常態" in rs.text, rs.text[-300:]
+    sh = SP.shareable({"last_db": "C:/a.db", "db_favs": ["C:/a.db"], "start_db": "上次開的", "startup_hist": [1.0]})
+    assert set(sh) == {"start_db"}, sh
+
+
 def check_v284_store():
     """v2.84.0：成果庫掃描 / 篩選 / index.html、論文圖板讀名字、設定包不帶 token 和路徑、色圖顯示上限（區塊平均）、
     PRAGMA data_version 只有真的寫入才算變了、錯誤記錄附圖。"""
@@ -7571,6 +7617,23 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert len(_rows) == len(app.same_group_runs(runs["iv"][0])) and not any(r_["error"] for r_ in _rows), _rows
                 assert len(_sw.tree.get_children()) == len(_rows)
                 assert _sw.stale() == [], "算完不用重算"
+                # v2.85.0：▶ 開始在背景算（畫面不卡），再按一次 = ■ 停止（已經算好的留著）
+                def _wait85():
+                    for _ in range(600):
+                        root.update()
+                        app._poll_queue()
+                        if not _sw.running:
+                            return
+                        time.sleep(0.01)
+                assert _sw.start(thumb=False) and _sw.running and "停止" in _sw.go_btn.cget("text")
+                _wait85()
+                assert not _sw.running and len(_sw.rows) == len(_rows) and "▶" in _sw.go_btn.cget("text"), _sw.rows
+                assert _sw.start(thumb=False)
+                assert _sw.start() is False                  # 再按一次 = 停止
+                _wait85()
+                assert not _sw.running and "已停止" in _sw.prog.cget("text"), _sw.prog.cget("text")
+                assert 1 <= len(_sw.rows) <= len(_rows)
+                _sw.run_all_now()
                 _d76 = TMP.mkdtemp(prefix="lta_tpl_")
                 try:
                     _pc = _sw.save_csv(os.path.join(_d76, "t.csv"))
@@ -7965,6 +8028,61 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             finally:
                 _ST84.settings_path = _sp84
                 TMP.remove(_sd84)
+            _lap("v2.85.0：一行標題 / 說明、holder 一行、可搜尋資料庫選單、固定存圖規則、三種底色")
+            assert T.CHIP == T.BG == T.SUBTLE == T.TEXT_BG, "底色只用三種"
+            assert app.title_text() and app.plot_title.cget("wraplength") in (0, "0")
+            assert app.help_lab.cget("wraplength") in (0, "0") and not app.help_lab._lta_open
+            app.help_lab._lta_toggle()
+            root.update()
+            assert app.help_lab._lta_open and app.help_lab.cget("text") == app.help_lab._lta_full
+            app.help_lab._lta_toggle()
+            assert "holder" in app._holder_q.cget("text") and len(app._holder_btns) == 3
+            # 一鍵 + 輔助 同一列
+            assert hasattr(app, "_aux_merged")
+            # 可搜尋的資料庫選單：目前的資料庫在清單上、打字篩選、⭐ 常用
+            from .gui import dbpicker as _DP85
+            _pk85 = app.open_db_picker() and app._db_picker
+            assert _pk85 and any(e[1] == app.db.path for e in _pk85.items), _pk85.items if _pk85 else None
+            _k85 = next(k for k, e in enumerate(_pk85.items) if e[1] == app.db.path)
+            _fv85 = list(app.gui_settings.get("db_favs") or [])
+            assert _pk85.toggle(_k85) and _pk85.items[0][1] == app.db.path and _pk85.items[0][3]
+            _pk85.q.set("沒有這種名字zzz")
+            assert _pk85.items == []
+            _pk85.q.set("")
+            _pk85.close()
+            app.gui_settings["db_favs"] = _fv85
+            # 固定存圖規則：不問位置，直接存到今天的資料夾，PDF、CSV、結果檔一起
+            _rule0 = app.gui_settings.get("save_rule")
+            app.set_save_rule(".png", pdf=True, csv=True)
+            _made85 = []
+            try:
+                _p85 = app._save_with(None)
+                _d85 = os.path.dirname(_p85)
+                _made85 = [os.path.join(_d85, f) for f in os.listdir(_d85)]
+                assert _d85 == app._fig_dir() and os.path.isfile(_p85), _p85
+                assert os.path.isfile(os.path.splitext(_p85)[0] + ".pdf")
+                assert any(f.endswith(".mtres.json") for f in os.listdir(_d85)), os.listdir(_d85)
+                if getattr(app.result, "export", None):
+                    assert any(f.endswith(".csv") for f in os.listdir(_d85))
+                assert app._save_with(None) != _p85, "同名要加編號，不蓋掉"
+                _made85 = [os.path.join(_d85, f) for f in os.listdir(_d85)]
+                # 存完的「也存結果檔？」小視窗勾「以後都這樣」
+                app.set_save_rule(on=False)
+                _w85 = app.offer_result_file({"figure": _p85}, mode="ask")
+                _w85._rule_var.set(True)
+                _w85._choose("same")
+                assert app.save_rule() and app.save_rule()["fmt"] == ".png"
+                _made85 = [os.path.join(_d85, f) for f in os.listdir(_d85)]
+            finally:
+                for _f85 in _made85:
+                    try:
+                        os.remove(_f85)
+                    except OSError:
+                        pass
+                if _rule0 is None:
+                    app.gui_settings.pop("save_rule", None)
+                else:
+                    app.gui_settings["save_rule"] = _rule0
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -8449,6 +8567,7 @@ def main(gui=True, log=print, only=None):
         rep.check("v2.82.0 製程紀錄、第幾次降溫、Telegram 附圖、簡報籃", check_v282_integration)
         rep.check("v2.83.0 單色圖示、深色模式存白底、一鍵樣式、色盲配色", check_v283_look)
         rep.check("v2.84.0 成果庫、論文圖板、設定包、色圖上限、data_version", check_v284_store)
+        rep.check("v2.85.0 一行文字、Ic·R_N vs Vg、設定包不帶資料庫路徑", check_v285_compact)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)

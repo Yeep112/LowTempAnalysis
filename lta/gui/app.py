@@ -114,7 +114,7 @@ class FitToolbar(NavigationToolbar2Tk):
 
     def home(self, *args):
         self._on_home()
-from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog
+from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line
 from ..core import tmpfiles as TMP
 
 
@@ -692,6 +692,9 @@ class App(OutputMixin):
         self.db_combo = ttk.Combobox(right, textvariable=self.db_var, state="readonly", font=T.font(10))
         self.db_combo.pack(side="left", fill="x", expand=True, ipady=2)
         self.db_combo.bind("<<ComboboxSelected>>", lambda e: self.open_db(self._db_paths.get(self.db_var.get())))
+        # v2.85.0：點下拉選單 → 可以打字搜尋、⭐ 常用排前面的小視窗（資料庫很多也找得到）；設定 db_picker 關掉 = 原本的下拉
+        self.db_combo.bind("<Button-1>", lambda e: self.open_db_picker() if self.gui_settings.get("db_picker", True) else None,
+                           add="+")
         Tooltip(self.db_combo, lambda: (self._db_paths.get(self.db_var.get()) or (self.db.path if self.db else ""))
                 or "還沒開啟資料庫")
         self._build_find_box(right)                     # v2.76.0：🔍 找功能（Ctrl+K 的搜尋框直接放在上面，看得到）
@@ -1134,8 +1137,8 @@ class App(OutputMixin):
                       font=T.font(8), anchor="w", justify="left")
         self._search_ex = ex
         ex.pack(fill="x")
-        ex.bind("<Configure>", lambda e: ex.configure(wraplength=max(e.width - T.px(4), 120)), add="+")
         Tooltip(ex, search_tip)
+        one_line(ex)                                    # v2.85.0：範例只佔一行（看不懂的條件才展開成完整的警告）
         self._build_holder_bar(data)                    # 🧲 樣品放在哪一種 holder（有磁場資料、還沒回答時才出現）
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
@@ -1229,8 +1232,9 @@ class App(OutputMixin):
         self.prm_icon = tk.Label(head, text="•", bg=T.CARD, fg=T.ACCENTS["1D"]["main"], font=T.font(13, "bold"))
         self.prm_icon.pack(side="left", padx=(0, 6))
         self.prm_title = tk.Label(head, text="參數", bg=T.CARD, fg=T.TEXT, font=T.font(11, "bold"),
-                                  anchor="w", justify="left", wraplength=T.px(360))
+                                  anchor="w", justify="left", width=1)
         self.prm_title.pack(side="left", fill="x", expand=True)
+        one_line(self.prm_title)
         ttk.Button(head, text="恢復預設", style="Small.TButton", command=self._reset_params).pack(side="right")
         big_btn(head, "params").pack(side="right", padx=(0, 6))
         self.prm_title.bind("<Double-Button-1>", lambda e: self.mid_focus("params"))
@@ -1247,6 +1251,7 @@ class App(OutputMixin):
         self.help_lab = tk.Label(prm, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w",
                                  justify="left", wraplength=T.px(430))
         self.help_lab.pack(fill="x", pady=(2, 4))
+        one_line(self.help_lab, expand=True)              # v2.85.0：功能說明平常一行，點一下看完整的
         # v2.67.0：參數多的功能上面一個「篩選參數」小搜尋框（打幾個字只留相關的；同義字、打錯一個字也找得到）
         pf = self._pf_frame = tk.Frame(prm, bg=T.CARD)
         tk.Label(pf, text="⌕ 篩選參數", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
@@ -1284,9 +1289,6 @@ class App(OutputMixin):
                 except tk.TclError:
                     pass
         self._param_root.bind("<Configure>", rewrap_params, add="+")
-        prm.bind("<Configure>", lambda e: (self.help_lab.configure(wraplength=max(e.width - T.px(16), 120)),
-                                          self.prm_title.configure(wraplength=max(e.width - T.px(140), 100))),
-                 add="+")
 
         disp = Flow(prm, bg=T.CARD, gap=T.px(8), pady=T.px(2))     # 放不下時自動換行（125% 也不會被切掉）
         disp.pack(side="bottom", fill="x", pady=(6, 0), before=self.param_scroll)
@@ -1342,14 +1344,11 @@ class App(OutputMixin):
         self.plot_hint = tk.Label(self._head_extra, text="", bg=T.CARD, fg=T.ACCENTS["1D"]["text"], font=T.font(9),
                                   anchor="w", justify="left", width=1)
         self.plot_title.configure(justify="left")
-
-        def _wrap_head(e):                                 # 長標題換成兩行（不會被切掉）
-            wl = max(e.width - T.px(6), 120)
-            self.plot_title.configure(wraplength=wl)
-        tt.bind("<Configure>", _wrap_head, add="+")
-        self._head_extra.bind("<Configure>", lambda e: self.plot_hint.configure(wraplength=max(e.width - T.px(6), 120)),
-                              add="+")
-        Tooltip(self.plot_title, lambda: self.plot_title.cget("text"))
+        # v2.85.0（第二份清單「圖上方併成 1–2 列」）：標題、提示都只佔一行，放不下的變「…」，滑鼠移上去看完整的
+        Tooltip(self.plot_title, lambda: self.title_text() if self.plot_title.cget("text") != self.title_text() else "")
+        one_line(self.plot_title)
+        self._hint_tip = Tooltip(self.plot_hint, lambda: getattr(self, "_hint_full", "") or "")
+        one_line(self.plot_hint)
         self.cards_row = tk.Frame(self._head_extra, bg=T.CARD)   # 結果卡：最重要的幾個數字（點一下複製）
         self.fix_bar = tk.Frame(self._head_extra, bg=T.CARD)     # 一鍵按鈕（出錯、筆數不夠、把結果填進設定…）
         self.aux_bar = tk.Frame(self._head_extra, bg=T.CARD)     # v2.73.0「＋ 輔助」：圖上另外加的標記，預設關、一顆一顆開
@@ -1617,6 +1616,24 @@ class App(OutputMixin):
         self._schedule_layout()
         return "break"
 
+    LIST_MIN_ROWS = 5
+
+    def _ensure_list_rows(self):
+        """v2.85.0：run 清單至少看得到 LIST_MIN_ROWS 列（1366×768、125% 時搜尋列、holder 問題把清單擠到只剩標題）；
+        參數區至少留 240 px。只在開啟時、holder 列出現 / 收起時調一次，使用者自己拖過的不動。"""
+        vp, tf = getattr(self, "_mid_paned", None), getattr(self, "_tree_frame", None)
+        if vp is None or tf is None or (self.gui_settings.get("panes") or {}).get("mid"):
+            return                                       # 使用者自己拖過分隔線：照他的
+        try:
+            h = int(vp.winfo_height() or 0)
+            pos = int(vp.get_sash(0) or 0)
+            row_h = int(ttk.Style().lookup("Treeview", "rowheight") or T.px(22))
+            want = tf.winfo_y() + T.px(30) + row_h * self.LIST_MIN_ROWS
+            if h > 0 and pos < want:
+                vp.set_sash(0, min(want, h - T.px(240)))
+        except (tk.TclError, TypeError, ValueError):
+            pass
+
     def _init_sash(self):
         """分隔線位置：用上次關閉時的位置，沒有就用預設比例。"""
         saved = self.gui_settings.get("panes") or {}
@@ -1635,6 +1652,7 @@ class App(OutputMixin):
                 self._mid_paned.set_sash(0, max(mid, T.px(150)))
             elif h > 200:                              # 螢幕矮：參數區多留一點
                 self._mid_paned.set_sash(0, int(h * (0.42 if self._small_screen() else 0.58)))
+            self.root.after(300, self._ensure_list_rows)
             h = int(self._right_paned.winfo_height() or 0)
             if saved.get("right"):
                 self._right_paned.set_sash(0, min(int(saved["right"]), max(h - T.px(130), T.px(200)) if h > 300
@@ -4579,10 +4597,25 @@ class App(OutputMixin):
         if path:
             self.open_db(path)
 
+    def _start_db(self, dbs):
+        """v2.85.0（第二份清單）：開軟體時開哪一個資料庫 —— 設定 start_db「上次開的」（預設）：上次關掉時看的那個
+        （還在才用）；比它新的資料庫（例如剛開始量）在狀態列說一聲。「最新的」：最後修改的那個（以前的做法）。"""
+        newest = dbs[0]
+        last = self.gui_settings.get("last_db")
+        if self.gui_settings.get("start_db", "上次開的") != "上次開的" or not last or last not in dbs:
+            return newest
+        if newest != last:
+            self.root.after(2500, lambda: self.status(
+                f"開了上次看的資料庫；比較新的是 {os.path.basename(newest)}（點上方資料庫選單切換）", "info"))
+        return last
+
     def open_db(self, path, cache=None, sync=False):
         """開啟資料庫：讀 run 清單在背景執行（大檔、雲端同步資料夾也不會卡住畫面）。"""
         if not path:
             return
+        if self.gui_settings.get("last_db") != path and not os.environ.get("LTA_SELFTEST"):
+            self.gui_settings["last_db"] = path            # v2.85.0：下次開軟體先開這個（自我測試不記）
+            self._save_gui()
         self._open_gen = getattr(self, "_open_gen", 0) + 1
         og = self._open_gen
         self._open_t = time.time()
@@ -5498,7 +5531,7 @@ class App(OutputMixin):
                     dbs, open_newest = data
                     self._set_db_list(dbs)
                     if open_newest and dbs and self.db is None:
-                        self.open_db(dbs[0])
+                        self.open_db(self._start_db(dbs))
                     elif not dbs:
                         self.status("data_root 底下沒有找到 .db，請用「開啟檔案」", "warn")
                 elif kind == "call":                     # submit()：背景做完，回到主執行緒更新畫面
@@ -6197,10 +6230,13 @@ class App(OutputMixin):
             return
         try:
             if probs:
-                ex.configure(text="⚠ " + probs[0] + ("（這個詞先當成一般文字找）" if len(probs[0]) < 40 else ""),
-                             fg=T.WARNING)
+                ex._lta_open = True                          # 警告要看得完整：照舊換行
+                ex.configure(fg=T.WARNING)
+                one_line(ex, "⚠ " + probs[0] + ("（這個詞先當成一般文字找）" if len(probs[0]) < 40 else ""))
             else:
-                ex.configure(text=self._search_ex_text, fg=T.FAINT)
+                ex._lta_open = False
+                ex.configure(fg=T.FAINT)
+                one_line(ex, self._search_ex_text)
         except tk.TclError:
             pass
 
@@ -6834,29 +6870,27 @@ class App(OutputMixin):
             self._schedule_plot()
 
     def _build_holder_bar(self, parent):
+        """v2.85.0（第二份清單「holder 詢問一行」）：問題、三個選項、目前當作哪一種擠成一行（窄的時候才換行）；
+        長的說明放在滑鼠移上去的提示。"""
         acc = T.ACCENTS[self.category]
-        bar = self._holder_bar = tk.Frame(parent, bg=acc["soft"], padx=T.px(8), pady=T.px(6),
+        bar = self._holder_bar = tk.Frame(parent, bg=acc["soft"], padx=T.px(6), pady=T.px(3),
                                           highlightthickness=1, highlightbackground=acc["main"])
-        self._holder_q = tk.Label(bar, text="", bg=acc["soft"], fg=acc["text"], font=T.font(9, "bold"),
-                                  anchor="w", justify="left")
-        self._holder_q.pack(fill="x")
-        self._holder_q.bind("<Configure>", lambda e: self._holder_q.configure(wraplength=max(e.width - T.px(4), 160)),
-                            add="+")
-        flow = Flow(bar, bg=acc["soft"], gap=T.px(6))
-        flow.pack(fill="x", pady=(T.px(4), 0))
+        flow = Flow(bar, bg=acc["soft"], gap=T.px(5))
+        flow.pack(fill="x")
+        g = flow.group()
+        self._holder_q = tk.Label(g, text="🧲 holder？", bg=acc["soft"], fg=acc["text"], font=T.font(9, "bold"), anchor="w")
+        self._holder_q.pack(side="left")
+        self._holder_tip = Tooltip(self._holder_q, "")
         self._holder_btns = {}
-        for h, txt in (("平行板", "平行板：y ⊥ 樣品（x、z ∥）"), ("垂直板", "垂直板：z ⊥ 樣品（x、y ∥）"),
-                       ("不分方向", "不分方向（Bx、By、Bz）")):
+        for h, txt in (("平行板", "平行板 y⊥"), ("垂直板", "垂直板 z⊥"), ("不分方向", "不分")):
             g = flow.group()
             b = ttk.Button(g, text=txt, style="Small.TButton", command=lambda h_=h: self.set_holder(h_))
             b.pack(side="left")
             Tooltip(b, f"{h}：{M.HOLDER_HELP[h]}。每個資料庫（樣品）記一個；之後可以在「工具 → 🧲 樣品的 holder」改")
             self._holder_btns[h] = b
-        self._holder_note = tk.Label(bar, text="", bg=acc["soft"], fg=T.MUTED, font=T.font(8), anchor="w",
-                                     justify="left")
-        self._holder_note.pack(fill="x", pady=(T.px(3), 0))
-        self._holder_note.bind("<Configure>",
-                               lambda e: self._holder_note.configure(wraplength=max(e.width - T.px(4), 160)), add="+")
+        # 還沒選之前先當作哪一種：那一顆用強調色（不另外佔一個「先當作…」的字）
+        self._holder_note = tk.Label(bar, text="", bg=acc["soft"])
+        self._holder_note_tip = None
 
     def _update_holder_bar(self):
         """有 x / y / z 方向磁場的資料、這個資料庫還沒回答過 → 資料清單上面問一次。"""
@@ -6878,13 +6912,23 @@ class App(OutputMixin):
         try:
             if show:
                 axes = sorted({M.field_axis(n) for r in self.db.runs() for n in r.setpoints if M.field_axis(n)})
-                self._holder_q.configure(text="🧲 這個樣品放在哪一種量測 holder？（決定哪個方向的磁場垂直樣品："
-                                              f"這個資料庫有 {'、'.join(a + ' 方向' for a in axes)} 的磁場）")
-                self._holder_note.configure(text=f"還沒選之前先當作「{self.holder()}」：{M.HOLDER_HELP[self.holder()]}。"
-                                                 "選了就不會再問（每個資料庫記一個），之後在「工具 → 🧲 樣品的 holder」可以改")
+                long_q = ("這個樣品放在哪一種量測 holder？決定哪個方向的磁場垂直樣品"
+                          f"（這個資料庫有 {'、'.join(a + ' 方向' for a in axes)} 的磁場）")
+                self._holder_q.configure(text="🧲 holder？")
+                self._holder_note.configure(text=f"先當作{self.holder()}")
+                for h_, b_ in (getattr(self, "_holder_btns", None) or {}).items():
+                    b_.configure(style="SmallAccent.TButton" if h_ == self.holder() else "Small.TButton")
+                long_n = (f"還沒選之前先當作「{self.holder()}」：{M.HOLDER_HELP[self.holder()]}。"
+                          "選了就不會再問（每個資料庫記一個），之後在「工具 → 🧲 樣品的 holder」可以改")
+                for tip, txt in ((getattr(self, "_holder_tip", None), long_q + "\n" + long_n),
+                                 (getattr(self, "_holder_note_tip", None), long_n)):
+                    if tip is not None:
+                        tip.text = txt
+                self._holder_long = long_q + "。" + long_n
                 if not bar.winfo_ismapped():
                     tf = getattr(self, "_tree_frame", None)
                     bar.pack(fill="x", pady=(6, 0), **({"before": tf} if tf is not None else {}))
+                    self.root.after(200, self._ensure_list_rows)
             elif bar.winfo_ismapped():
                 bar.pack_forget()
         except tk.TclError:
@@ -7770,7 +7814,7 @@ class App(OutputMixin):
     def _build_params_inner(self, a):
         self._panel_hit = False
         self.prm_icon.configure(text=a.icon)
-        self.prm_title.configure(text=T.cjk_wrap(a.title(self.probe)))
+        one_line(self.prm_title, a.title(self.probe))   # v2.85.0：一行（放不下變「…」，滑鼠移上去看完整的）
         self._range_dirty.clear() if hasattr(self, "_range_dirty") else None
         self._range_ax_idx = 0
         self._refresh_range_row(a, live=False)
@@ -7780,8 +7824,7 @@ class App(OutputMixin):
         if a.modes is not None:
             extra.append(f"支援：{a.modes_text}")
         hidden = a.name in (self.gui_settings.get("help_hidden") or [])
-        self.help_lab.configure(text=T.cjk_wrap("；".join(extra) if hidden else
-                                                a.help + ("　" + "；".join(extra) if extra else "")))
+        one_line(self.help_lab, "；".join(extra) if hidden else a.help + ("　" + "；".join(extra) if extra else ""))
         if hidden and not extra:
             self.help_lab.pack_forget()
         elif not self.help_lab.winfo_ismapped():
@@ -11566,6 +11609,13 @@ class App(OutputMixin):
         from . import sample_ui
         return sample_ui.open_window(self)
 
+    def open_db_picker(self):
+        from . import dbpicker
+        if not getattr(self, "_db_paths", None):
+            return None                                   # 還沒掃到任何資料庫：照原本的下拉（空的）
+        dbpicker.open_picker(self)
+        return "break"
+
     def open_library(self, tab=None):
         from . import library_ui
         return library_ui.open_window(self, tab=tab)
@@ -12290,8 +12340,12 @@ class App(OutputMixin):
                 flow.pack(fill="x")
                 tk.Label(flow.group(), text="一鍵：", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack()
                 for k, (text, fn) in enumerate(show):      # v2.76.0：只有第一個（最該按的）是主色，其他是淡的
-                    ttk.Button(flow.group(), text=text, style="SmallAccent.TButton" if k == 0 else "Small.TButton",
-                               command=lambda f=fn, t=text: self._run_fix(f, t)).pack()
+                    shown = self._fix_short(text)              # v2.85.0：太長的字縮短（完整的在滑鼠提示），一列放得下
+                    fb = ttk.Button(flow.group(), text=shown, style="SmallAccent.TButton" if k == 0 else "Small.TButton",
+                                    command=lambda f=fn, t=text: self._run_fix(f, t))
+                    fb.pack()
+                    if shown != text:
+                        Tooltip(fb, text)
                 if more or len(self.text_sections()) >= 3:       # 文字結果分好幾段：「⋯ 更多」可以複製某一段
                     mb = ttk.Button(flow.group(), text=f"⋯ 更多（{len(more)}）" if more else "⋯ 更多",
                                     style="Small.TButton")
@@ -12299,9 +12353,21 @@ class App(OutputMixin):
                     mb.pack()
                     Tooltip(mb, "其他一鍵動作：分成存檔讀回、跳轉、復原、其他，常用的排前面"
                                 "（常用的會自己跑到外面來）")
+            self._fix_flow = flow if actions else None
+            self._merge_aux_into_fix()
             self._relayout_head()
         except tk.TclError:
             pass
+
+    FIX_MAX = 16
+
+    def _fix_short(self, text):
+        """一鍵按鈕上的字：超過 FIX_MAX 個字就把「下一步 → 」換成「→ 」、再不夠就從後面切掉加「…」。"""
+        t = str(text)
+        if len(t) <= self.FIX_MAX:
+            return t
+        t = t.replace("下一步 → ", "→ ")
+        return t if len(t) <= self.FIX_MAX else t[:self.FIX_MAX - 1].rstrip() + "…"
 
     def _popup_fix_more(self, widget, more):
         m = self._fix_more_menu(more)
@@ -12848,7 +12914,7 @@ class App(OutputMixin):
         a_col = T.ACCENTS[self.category]
         self._update_proc_chip()
         self.plot_icon.configure(text=a.icon)
-        self.plot_title.configure(text=a.title(self.probe))
+        one_line(self.plot_title, a.title(self.probe))
         ids = [it.run_id for it in items]
         sub = f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）"
         used = []                                          # 用的量測通道（meas_voltage_K2、meas_voltage_Lockin1…）
@@ -13105,24 +13171,19 @@ class App(OutputMixin):
         except Exception:
             pass
 
+    def title_text(self):
+        """圖的完整標題（畫面上可能因為太長變成「…」）。"""
+        return getattr(self.plot_title, "_lta_full", None) or self.plot_title.cget("text")
+
     def _set_hint(self, text):
-        """圖上方的提示：只顯示第一句（最多約兩行，不把圖擠小），完整內容在滑鼠提示。"""
+        """圖上方的提示：只佔一行（v2.85.0，放不下變「…」，不把圖擠小），完整內容在滑鼠提示。"""
         self._hint_full = text or ""
         if not getattr(self, "_hint_tip", None):
             self._hint_tip = Tooltip(self.plot_hint, lambda: self._hint_full or "")
         try:
             if text:
-                short = text
-                for sep in ("。", "；", "\n"):
-                    i = short.find(sep)
-                    if 0 < i < len(short) - 1:
-                        short = short[:i + (1 if sep == "。" else 0)]
-                        break
-                if len(short) > 72:
-                    short = short[:70] + "…"
-                if short != text:
-                    short += "（滑鼠移上來看完整說明）"
-                self.plot_hint.configure(text=T.cjk_wrap("💡 " + short), fg=T.ACCENTS[self.category]["text"])
+                self.plot_hint.configure(fg=T.ACCENTS[self.category]["text"])
+                one_line(self.plot_hint, "💡 " + text.replace("\n", " "))
             self._hint_on = bool(text)
             self._relayout_head()
         except tk.TclError:
@@ -13234,8 +13295,8 @@ class App(OutputMixin):
                 self.cards_row.pack(fill="x")
             if self._fix_n:
                 self.fix_bar.pack(fill="x")
-            if self._aux_n and not self.ui_simple():       # 簡單模式不顯示「＋ 輔助」
-                self.aux_bar.pack(fill="x")
+            if self._aux_n and not self.ui_simple() and not (self._fix_n and getattr(self, "_aux_merged", False)):
+                self.aux_bar.pack(fill="x")                # 簡單模式不顯示「＋ 輔助」；有一鍵按鈕時已經併在同一列
         except tk.TclError:
             pass
 
@@ -13298,9 +13359,42 @@ class App(OutputMixin):
                                    command=lambda k=q.key: self.toggle_aux(k))
                     b.pack()
                     Tooltip(b, (q.tip or q.label) + ("（開著：按一下拿掉）" if on else "（按一下加上）"))
+            self._aux_items = items
+            self._merge_aux_into_fix()
             self._relayout_head()
         except tk.TclError:
             pass
+
+    def _merge_aux_into_fix(self):
+        """v2.85.0（第二份清單「圖上方併成 1–2 列」）：「一鍵：」和「輔助：」放在同一列（同一個 Flow，放不下才換行），
+        不再各佔一列。收成一行（矮螢幕）時照舊用 aux_bar 那一列。"""
+        flow = getattr(self, "_fix_flow", None)
+        items = getattr(self, "_aux_items", None) or []
+        try:
+            if flow is None or not flow.winfo_exists():
+                self._aux_merged = False
+                return
+            for g in getattr(self, "_merged_aux_groups", None) or []:
+                try:
+                    g.destroy()
+                except tk.TclError:
+                    pass
+            self._merged_aux_groups = []
+            if items and not self.ui_simple():
+                for i, (q, on) in enumerate(items):
+                    g = flow.group()
+                    if i == 0:                               # 「輔助：」和第一顆放在同一組：不會單獨掉在行尾
+                        tk.Label(g, text="│ 輔助：", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(side="left")
+                    b = ttk.Button(g, text=("✓ " if on else "＋ ") + self._aux_label(q),
+                                   style="SmallAccent.TButton" if on else "Small.TButton",
+                                   command=lambda k=q.key: self.toggle_aux(k))
+                    b.pack(side="left")
+                    Tooltip(b, (q.tip or q.label) + ("（開著：按一下拿掉）" if on else "（按一下加上）"))
+                    self._merged_aux_groups.append(g)
+                flow.reflow() if hasattr(flow, "reflow") else None
+            self._aux_merged = bool(items)
+        except tk.TclError:
+            self._aux_merged = False
 
     def _attach_tools(self, res):
         """span（Shift + 拖曳選範圍）、pick（點一下排除點）：換圖時先拆掉舊的。"""
@@ -13479,7 +13573,7 @@ class App(OutputMixin):
                       ha="center", fontsize=9, color="#9ca3af")
         self.canvas.draw_idle()
         self.result = None
-        self.plot_title.configure(text="尚未繪圖")
+        one_line(self.plot_title, "尚未繪圖")
         self.plot_sub.configure(text=self.db.name if self.db else "請先選擇資料庫")
         self.n_chip.set("")
         self.mode_chip.set("", bg=T.CARD)

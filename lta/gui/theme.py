@@ -383,6 +383,11 @@ def apply_theme(cfg):
     for k in ("BG", "CARD", "BORDER", "HEADER", "HEADER_2", "HEADER_TEXT", "HEADER_MUTED", "TEXT", "MUTED",
               "FAINT", "HOVER", "STRIPE", "SUBTLE", "FIELD", "CHIP", "TEXT_BG"):
         g[k] = t[k]
+    if cfg.get("bg_three", True):
+        # v2.85.0（第二份清單「底色三種」）：底色只用三種 —— 視窗底色、白色卡片、強調色的淡底；
+        # 以前的樣式列淡底、小標籤底、文字結果底、清單斑馬紋、滑鼠移上去各是一種很接近的灰，看起來雜。
+        for k in ("STRIPE", "SUBTLE", "CHIP", "TEXT_BG", "HOVER"):
+            g[k] = g["BG"]
     DARK = t["dark"]
     ACCENTS["1D"] = t["ACCENTS"]["1D"]
     ACCENTS["2D"] = t["ACCENTS"]["2D"]

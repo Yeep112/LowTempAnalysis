@@ -863,12 +863,14 @@ class Tooltip:
         if self.win is not None:
             return
         try:
+            text = self.text() if callable(self.text) else self.text      # 也可以給函式（每次顯示時才算）
+            if not text:                                                     # 沒有要說的（例如一行就放得下）不顯示空框
+                return
             x = self.widget.winfo_rootx() + 12
             y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
             self.win = tk.Toplevel(self.widget)
             self.win.wm_overrideredirect(True)
             self.win.wm_geometry(f"+{x}+{y}")
-            text = self.text() if callable(self.text) else self.text      # 也可以給函式（每次顯示時才算）
             tk.Label(self.win, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
                      wraplength=T.px(self.wrap), relief="solid", borderwidth=1, padx=8, pady=5).pack()
         except Exception:
@@ -1053,3 +1055,44 @@ class Flow(tk.Frame):
                 self.configure(height=y)
         except (tk.TclError, TypeError, ValueError):
             pass
+
+
+from ..core.textfit import fit_text  # noqa: E402  （v2.85.0：不用 Tk 也能測）
+
+
+def one_line(label, text=None, expand=False):
+    """v2.85.0（第二份清單「圖上方併成 1–2 列」「功能說明一行」）：Label 平常只佔一行，放不下的部分變「…」，
+    滑鼠移上去看完整的。expand=True：點一下展開成完整的幾行，再點一下收回一行（記在 label._lta_open）。
+    one_line(label) 安裝；one_line(label, 文字) 換文字（完整的記在 label._lta_full）。"""
+    import tkinter.font as tkfont
+    if not getattr(label, "_lta_one", False):
+        label._lta_one = True
+        label._lta_open = False
+        label._lta_full = label.cget("text")
+        label.configure(wraplength=0)
+
+        def refit(e=None):
+            try:
+                w = (e.width if e is not None else label.winfo_width()) - T.px(6)
+                if label._lta_open:
+                    label.configure(text=label._lta_full, wraplength=max(w, 80))
+                    return
+                f = tkfont.Font(font=label.cget("font"))
+                label.configure(wraplength=0, text=fit_text(label._lta_full, w if w > 20 else 10 ** 6, f.measure))
+            except tk.TclError:
+                pass
+        label._lta_refit = refit
+        label.bind("<Configure>", refit, add="+")
+        if getattr(label, "_lta_tip", None) is None:
+            Tooltip(label, lambda: label._lta_full if (label.cget("text") != label._lta_full and not label._lta_open) else "")
+        if expand:
+            def toggle(e=None):
+                label._lta_open = not label._lta_open
+                refit()
+            label.bind("<Button-1>", toggle, add="+")
+            label.configure(cursor="hand2")
+            label._lta_toggle = toggle
+    if text is not None:
+        label._lta_full = str(text)
+        label._lta_refit()
+    return label

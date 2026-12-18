@@ -62,15 +62,23 @@ def delete_template(app, name):
     return False
 
 
-def run_one(app, tpl, rid, thumb=True):
-    """範本套到一筆 run：{"run", "T", "desc", "cards", "png", "error", "n"}。"""
+def prepare_one(app, rid):
+    """在主執行緒先拿好會碰到 Tk 變數的東西（標籤、holder），背景執行緒只做計算（v2.85.0）。"""
+    info = app.db.info(int(rid))
+    return {"info": info, "label": app._label(info), "holder": app.holder_for(int(rid))}
+
+
+def run_one(app, tpl, rid, thumb=True, pre=None):
+    """範本套到一筆 run：{"run", "T", "desc", "cards", "png", "error", "n"}。
+    pre：prepare_one 的結果（背景執行緒呼叫時一定要給，Tk 變數只能在主執行緒讀）。"""
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from ..core.registry import Item, defaults_for
     from ..core import measurement as M
     from ..core import registry as RG
     from .. import api
-    info = app.db.info(int(rid))
+    pre = pre or prepare_one(app, rid)
+    info = pre["info"]
     row = dict(run=int(rid), T=info.T_K, desc=info.exp_name, cards={}, png=None, error="", n=info.n_points)
     try:
         a = api.find_analysis(tpl["analysis"])
@@ -78,7 +86,7 @@ def run_one(app, tpl, rid, thumb=True):
             row["error"] = "這個功能不適用這一筆"
             return row
         steps = [st for st in (tpl.get("pipeline") or []) if st.get("on", True)]
-        it = Item(app._get_ds(int(rid)), app._label(info), "C0", steps=steps)
+        it = Item(app._get_ds(int(rid)), pre["label"], "C0", steps=steps)
         p = defaults_for(a, [it])
         p.update({k: v for k, v in (tpl.get("params") or {}).items() if k in p or not str(k).startswith("_")})
         keep = list(RG.PREFERRED_MEASURED)
@@ -89,7 +97,7 @@ def run_one(app, tpl, rid, thumb=True):
                 p["_data"] = a.compute([it], dict(p), lambda *x: None)
             fig = Figure(figsize=(6.4, 4.4), layout="constrained", facecolor="white")
             FigureCanvasAgg(fig)
-            with M.holder_as(app.holder_for(int(rid))):
+            with M.holder_as(pre["holder"]):
                 res = a.func(fig, [it], p)
         finally:
             RG.PREFERRED_MEASURED[:] = keep
@@ -317,6 +325,8 @@ class SummaryWindow:
 
     # ---- 計算（一筆一筆，主執行緒；每筆之間讓介面處理事件）
     def start(self, only=None, thumb=True):
+        if self.running:                                   # v2.85.0：算到一半再按一次 = 停止
+            return self.stop()
         t = self.tpl()
         if not t:
             self.app.status("先選一個範本（或「＋ 目前的設定存成範本」）", "warn")
@@ -325,30 +335,66 @@ class SummaryWindow:
         if only is None:
             self.rows = []
         self.running = True
+        self._stopped = False
         self._queue = ids
         self._thumb = thumb
         self._n = len(ids)
+        self._set_go(True)
         self._step()
         return True
 
-    def _step(self):
-        self._job = None
-        if not self._queue:
-            self.running = False
-            self.prog.configure(text=f"完成：{len(self.rows)} 筆")
-            self.refresh()
-            self.app.status(f"📊 範本「{self.tpl_var.get()}」：{len(self.rows)} 筆算完", "ok")
-            return
-        rid = self._queue.pop(0)
-        row = run_one(self.app, self.tpl(), rid, thumb=self._thumb)
-        self.rows = [r for r in self.rows if r["run"] != rid] + [row]
-        self.rows.sort(key=lambda r: (r.get("T") is None, r.get("T") or 0, r["run"]))
-        self.prog.configure(text=f"{self._n - len(self._queue)} / {self._n}")
-        self.refresh()
+    def stop(self):
+        """■ 停止：正在算的那一筆算完就停（已經算好的留著）。"""
+        self._queue = []
+        self._stopped = True
+        self.prog.configure(text="停止中…")
+        return False
+
+    def _set_go(self, running):
         try:
-            self._job = self.win.after(1, self._step)
+            self.go_btn.configure(text="■ 停止" if running else "▶ 開始",
+                                  style="Small.TButton" if running else "SmallAccent.TButton")
         except tk.TclError:
             pass
+
+    def _step(self):
+        """v2.85.0（第二份清單「分析範本背景算」）：一筆一筆在背景執行緒算（視窗、主畫面不會卡住），算好一筆更新一次總表；
+        範本指定了量測通道（要暫時改全域的 PREFERRED_MEASURED）的照舊在主執行緒算，避免和主畫面互相干擾。"""
+        self._job = None
+        try:
+            alive = self.win.winfo_exists()
+        except tk.TclError:
+            alive = False
+        if not alive:
+            self.running = False
+            return
+        if not self._queue:
+            self.running = False
+            self._set_go(False)
+            stopped = getattr(self, "_stopped", False)
+            self.prog.configure(text=f"{'已停止' if stopped else '完成'}：{len(self.rows)} 筆")
+            self.refresh()
+            self.app.status(f"📊 範本「{self.tpl_var.get()}」：{len(self.rows)} 筆" + ("（按了停止）" if stopped else "算完"),
+                            "ok")
+            return
+        rid = self._queue.pop(0)
+        tpl, thumb = self.tpl(), self._thumb
+        if tpl.get("channel"):
+            self._got(rid, run_one(self.app, tpl, rid, thumb=thumb))
+            return
+        self.prog.configure(text=f"{self._n - len(self._queue)} / {self._n}（背景計算中，可以繼續用）")
+        pre = prepare_one(self.app, rid)
+        self.app.submit(lambda: run_one(self.app, tpl, rid, thumb=thumb, pre=pre), lambda row, r=rid: self._got(r, row))
+
+    def _got(self, rid, row):
+        self.rows = [r for r in self.rows if r["run"] != rid] + [row]
+        self.rows.sort(key=lambda r: (r.get("T") is None, r.get("T") or 0, r["run"]))
+        try:
+            self.prog.configure(text=f"{self._n - len(self._queue)} / {self._n}")
+            self.refresh()
+            self._job = self.win.after(1, self._step)
+        except tk.TclError:
+            self.running = False
 
     def run_all_now(self, thumb=False, only=None):
         """測試用（也給 MCP）：不用等 after，直接算完。"""
