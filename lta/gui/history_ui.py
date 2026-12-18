@@ -97,9 +97,13 @@ def _plain(v):
         return False
 
 
+def _tup(v):
+    return tuple(_tup(x) for x in v) if isinstance(v, (list, tuple)) else v
+
+
 def _from_json(d):
     e = dict(d)
-    e["sig"] = tuple(d.get("sig") or [])
+    e["sig"] = _tup(d.get("sig") or [])                  # json 存成 list → 換回 tuple（和新畫的比對才一樣）
     e["on"] = False
     for info in e.get("axes") or []:
         for ln in info.get("lines") or []:
