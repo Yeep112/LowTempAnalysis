@@ -5541,8 +5541,10 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app.category = _c76
                     app._apply_overflow()
                     root.update()
-                    for _k76 in _shown:
-                        assert app.icon_shown(_k76) and app.icon_where(_k76) == "bar", (_c76, _k76)
+                    for _k76 in _shown:                       # 窄視窗（雲端）時 OVERFLOW 的也收進「⋯ 更多」
+                        _exp76 = "more" if (app._icons_compact and _k76 in app.OVERFLOW) else "bar"
+                        assert app.icon_where(_k76) == _exp76 and app.icon_shown(_k76) == (_exp76 == "bar"), \
+                            (_c76, _k76, app._icons_compact)
                     for _k76 in _hidden:
                         assert not app.icon_shown(_k76), (_c76, _k76)
                     _labs76 = " ".join(l_ for l_, _f in app._more_items())
