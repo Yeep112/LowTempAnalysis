@@ -1509,8 +1509,11 @@ class App:
 
     # ---------------------------------------------------------------- 標題與軸標籤
     def _label_axes(self, fig=None):
+        """標題、圖例（隱藏 / 改名 / 位置）、範圍用的子圖編號。摺起來的子圖（多張圖點掉的）也算在內，
+        編號才不會因為摺起來一張就跑掉（v2.79.0：摺起來時點掉的圖例項目，打開後跑到別張圖）。"""
         fig = fig or self.fig
-        return [ax for ax in fig.axes if (ax.axison or getattr(ax, "name", "") == "3d") and ax.get_visible()]
+        return [ax for ax in fig.axes if (ax.axison or getattr(ax, "name", "") == "3d")
+                and (ax.get_visible() or getattr(ax, "_lta_folded", False))]
 
     @staticmethod
     def _label_value(text):
@@ -2376,7 +2379,7 @@ class App:
         fig = getattr(getattr(event, "canvas", None), "figure", None) or self.fig
         for ax in fig.axes:
             leg = ax.get_legend()
-            if leg is None or not leg.get_visible():
+            if leg is None or not leg.get_visible() or not ax.get_visible():
                 continue
             try:
                 if leg.get_window_extent().contains(event.x, event.y):
@@ -2484,17 +2487,15 @@ class App:
         a = self.current[self.category]
         ov = self.labels.setdefault(a.name, {})
         hidden = ov.setdefault("hidden", {}).setdefault(idx, [])
-        if label in hidden:
-            hidden.remove(label)
-        else:
-            hidden.append(label)
+        from . import legendhide as LH
+        now_hidden = LH.toggle(hidden, label)               # v2.79.0：「−」「-」兩種寫法當成同一個
         self._last_leg_toggle = (time.time(), idx, label, ax)        # 點兩下太慢：改名時把這一下的隱藏還原
         self._apply_hidden(ax, hidden)
         self._save_per_run()
         self._relayout_next()
         self.canvas.draw_idle()
-        self.status(f"「{label}」{'已隱藏' if label in hidden else '已顯示'}（點一下圖例切換；點兩下或右鍵改名）", "ok")
-        return label in hidden
+        self.status(f"「{label}」{'已隱藏' if now_hidden else '已顯示'}（點一下圖例切換；點兩下或右鍵改名；存圖、複製圖也不會有它）", "ok")
+        return now_hidden
 
     def _legend_menu(self, event, lh):
         """圖例的一項按右鍵：改名、隱藏 / 顯示、全部顯示（和點一下的隱藏分開）。"""
@@ -2504,7 +2505,8 @@ class App:
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label=f"✎ 改名「{orig[:24]}」…", command=lambda: self._rename_legend(lh))
         if k is not None:
-            m.add_command(label=("👁 顯示" if orig in hidden else "🚫 隱藏") + f"「{orig[:24]}」",
+            from . import legendhide as LH
+            m.add_command(label=("👁 顯示" if LH.in_hidden(orig, hidden) else "🚫 隱藏") + f"「{orig[:24]}」",
                           command=lambda: self._toggle_legend_item(ax, str(k), orig))
             if hidden:
                 m.add_command(label=f"👁 全部顯示（{len(hidden)} 項藏著）", command=lambda: self._show_all_legend(ax, str(k)))
@@ -2530,25 +2532,9 @@ class App:
         self.status("圖例全部顯示", "ok")
 
     def _apply_hidden(self, ax, hidden, rescale=True):
-        """把圖例名稱在 hidden 裡的曲線藏起來，圖例那一項變淡；Y 範圍只算看得到的資料。"""
-        changed = False
-        for art in list(ax.lines) + list(ax.collections) + list(ax.patches):
-            lab = getattr(art, "lta_owner_label", None) or art.get_label()     # 回程的虛線跟著它那一筆
-            if not lab or lab.startswith("_"):
-                continue
-            vis = lab not in hidden
-            if art.get_visible() != vis:
-                art.set_visible(vis)
-                changed = True
-        leg = ax.get_legend()
-        if leg is not None:
-            for t, h in zip(leg.get_texts(), self._legend_handles(leg)):
-                off = getattr(t, "lta_orig", t.get_text()) in hidden
-                t.set_alpha(0.35 if off else 1.0)
-                try:
-                    h.set_alpha(0.25 if off else 1.0)
-                except Exception:
-                    pass
+        """把圖例名稱在 hidden 裡的曲線藏起來（同色、沒名字的點 / 誤差帶跟著藏），圖例那一項變淡；Y 範圍只算看得到的資料。"""
+        from . import legendhide as LH
+        changed = LH.apply(ax, hidden)
         if changed and rescale and not any(getattr(c, "lta_grid", None) is not None for c in list(ax.collections) + list(ax.images)):
             ax.relim(visible_only=True)
             ax.autoscale_view()
@@ -9171,6 +9157,8 @@ class App:
         cbars = ST.colorbar_axes(self.fig)
         axes = self._label_axes()
         for k, ax in enumerate(axes):
+            if not ax.get_visible():                         # 摺起來的子圖：點不到它的標籤
+                continue
             parts = [("title", ax.title), ("xlabel", ax.xaxis.label), ("ylabel", ax.yaxis.label)]
             if getattr(ax, "name", "") == "3d":
                 parts.append(("zlabel", ax.zaxis.label))
@@ -9189,7 +9177,7 @@ class App:
             return None
         gap = 55
         for k, ax in enumerate(axes):                          # 標籤是空的：點軸旁邊的空白
-            if getattr(ax, "name", "") == "3d":
+            if getattr(ax, "name", "") == "3d" or not ax.get_visible():
                 continue
             b = ax.bbox
             if ax in cbars:
@@ -9224,11 +9212,9 @@ class App:
         ov = self.labels.setdefault(a.name, {})
         last = getattr(self, "_last_leg_toggle", None)        # 點兩下比較慢、第一下的隱藏已經做了 → 還原
         if last and time.time() - last[0] < 0.6 and last[2] == orig:
-            hidden = (ov.get("hidden") or {}).get(last[1], [])
-            if orig in hidden:
-                hidden.remove(orig)
-            else:
-                hidden.append(orig)
+            hidden = ov.setdefault("hidden", {}).setdefault(last[1], [])
+            from . import legendhide as LH
+            LH.toggle(hidden, orig)
             self._apply_hidden(last[3], hidden)
             self._save_per_run()
             self._last_leg_toggle = None
@@ -13741,7 +13727,9 @@ class App:
             path = self._note_path(rel)
             ensure_dir(os.path.dirname(path))
             self.hover._hide_all()
-            self.fig.savefig(path, dpi=110)
+            from . import legendhide as LH
+            with LH.clean_legends(self.fig):          # 筆記裡的圖也一樣：藏起來的曲線、圖例項目都不放
+                self.fig.savefig(path, dpi=110)
             self.canvas.draw_idle()
             n["image"] = rel.replace(os.sep, "/")
         self._notes.append(n)
@@ -14543,16 +14531,52 @@ class App:
             ww = w.winfo_width() or 0
             sc = (ww / fw) if fw and ww > 1 else 1.0
             bb = main.get_window_extent()
-            x, y = bb.x1 * sc - T.px(2), (fh - bb.y1) * sc + T.px(2)
-            self._axcopy_btn()
+            f = self._axcopy_btn()
             for lab in (self._axcopy_lab, self._axinfo_lab):
                 lab.configure(fg=T.ACCENTS[self.category]["text"])
-            self._axcopy_btn().place(x=max(0, x), y=max(0, y), anchor="ne")
-            self._axcopy_btn().lift()
+            x, y, anchor = self._axcopy_spot(main, bb, fh, sc, f.winfo_reqwidth() or T.px(90), f.winfo_reqheight() or T.px(18))
+            f.place(x=max(0, x), y=max(0, y), anchor=anchor)
+            f.lift()
             self._axcopy_shown = True
             self._axcopy_cancel_hide()
         except (tk.TclError, AttributeError, ValueError, TypeError):
             pass
+
+    def _axcopy_spot(self, main, bb, fh, sc, bw, bh):
+        """⧉ 複製 / ⓘ 放哪裡（v2.79.0）：不要蓋住圖例（使用者 2026-12-18：右上角的圖例第一項被按鈕擋住點不到）、
+        也不要蓋住小標題。依序試：圖框上緣外的右邊 → 圖框裡右上 → 圖框裡左上 → 圖框上緣外的左邊。回傳 (x, y, anchor)，畫布座標。"""
+        g = T.px(2)
+        top, left, right = (fh - bb.y1) * sc, bb.x0 * sc, bb.x1 * sc
+
+        def box(ext):                                    # matplotlib 的範圍 → 畫布座標 (x0, y0, x1, y1)
+            return (ext.x0 * sc, (fh - ext.y1) * sc, ext.x1 * sc, (fh - ext.y0) * sc)
+        avoid = []
+        try:
+            leg = main.get_legend()
+            if leg is not None and leg.get_visible():
+                avoid.append(box(leg.get_window_extent()))
+        except Exception:
+            pass
+        for t in (main.title, getattr(main, "_left_title", None), getattr(main, "_right_title", None)):
+            try:
+                if t is not None and t.get_visible() and t.get_text():
+                    avoid.append(box(t.get_window_extent()))
+            except Exception:
+                pass
+        cands = [(right - g, top - g, "se", (right - g - bw, top - g - bh, right - g, top - g)),
+                 (right - g, top + g, "ne", (right - g - bw, top + g, right - g, top + g + bh)),
+                 (left + g, top + g, "nw", (left + g, top + g, left + g + bw, top + g + bh)),
+                 (left + g, top - g, "sw", (left + g, top - g - bh, left + g + bw, top - g))]
+
+        def clash(r):
+            if r[1] < 0:                                 # 跑出畫布上緣
+                return True
+            return any(not (r[2] <= a[0] or r[0] >= a[2] or r[3] <= a[1] or r[1] >= a[3]) for a in avoid)
+        for x, y, anc, r in cands:
+            if not clash(r):
+                return x, y, anc
+        x, y, anc, _r = cands[1]
+        return x, y, anc
 
     def _axcopy_cancel_hide(self):
         j = getattr(self, "_axcopy_job", None)
@@ -14603,8 +14627,10 @@ class App:
             a_.set_visible(False)
         if fig is self.fig:
             self._relayout_next()                     # 存圖的大小不一樣：要重新排版
+        from . import legendhide as LH
         try:
-            return self._export_figure_inner(fig, path, ex, dpi)
+            with LH.clean_legends(fig):              # v2.79.0：圖例點掉（隱藏）的那幾項不放進存出來的圖
+                return self._export_figure_inner(fig, path, ex, dpi)
         finally:
             undo()
             for a_ in live:

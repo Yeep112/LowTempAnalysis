@@ -1205,6 +1205,70 @@ def check_v276_tools():
     return f"FFT 週期 {1 / peak:.3f}、σ {sig:.4f}；總表、冷凍機 log、範圍快取、HTML（{len(page) // 1024} KB）"
 
 
+def check_legend_hide():
+    """v2.79.0（使用者 2026-12-18 影片）：圖例點一下隱藏 —— 同色、沒有名字的點（實心 / 空心）跟著藏；
+    舊 matplotlib 把「−」畫成「-」也對得到；存圖、複製圖時藏起來的那幾項不放進圖例。"""
+    import io as _io
+    import numpy as np
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .core import mathsafe as MS
+    from .gui import legendhide as LH
+    fig = Figure(figsize=(5, 3))
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
+    x = np.linspace(-3, 3, 61)
+    ax.plot(x, 300 * np.exp(-x ** 2), "-", color="#f59e0b", label="Ic+")
+    ax.plot(x[::2], 300 * np.exp(-x[::2] ** 2), "o", ms=2.5, color="#f59e0b", ls="none")            # 實心的點（沒名字）
+    ax.plot(x[1::2], 300 * np.exp(-x[1::2] ** 2), "o", mfc="none", mec="#f59e0b", ls="none")        # 空心（顏色是循環色）
+    ax.plot(x, 180 * np.exp(-x ** 2 / 4), "--", color="#f59e0b", label="Ic+ 包絡")
+    ax.plot(x, 170 * np.exp(-x ** 2), "-", color="#9ca3af", label="|Ic−|")
+    ax.plot(x, 170 * np.exp(-x ** 2), "o", color="#9ca3af", ls="none")
+    ax.plot(x, 110 * np.exp(-x ** 2 / 4), "--", color="#9ca3af", label="|Ic−| 包絡")
+    ax.axhline(0, color="#f59e0b", lw=0.6)                                    # 參考線：不是資料，不跟著藏
+    ax.plot([0.5], [10], "x", color="#ef4444")                                # 別的顏色：不跟著藏
+    ax.legend(fontsize=7)
+    old = MS.FORCE_GLYPH_FIX
+    MS.FORCE_GLYPH_FIX = True                                                 # 模擬舊 matplotlib：圖例畫成「|Ic-|」
+    try:
+        MS.fix_glyphs(fig)
+    finally:
+        MS.FORCE_GLYPH_FIX = old
+    texts = ax.get_legend().get_texts()
+    assert texts[2].get_text() == "|Ic-|" and texts[2].lta_orig == "|Ic−|", [t.get_text() for t in texts]
+    lines = ax.lines
+    assert LH.owner_label(ax, lines[1]) == "Ic+" and LH.owner_label(ax, lines[2]) == "Ic+", "點要跟著 Ic+"
+    assert LH.owner_label(ax, lines[5]) == "|Ic−|"
+    assert LH.owner_label(ax, lines[7]) is None and LH.owner_label(ax, lines[8]) is None, "參考線、別的顏色不跟"
+    hidden = []
+    assert LH.toggle(hidden, "Ic+") and LH.apply(ax, hidden)
+    assert [ln.get_visible() for ln in lines[:4]] == [False, False, False, True], "Ic+ 的點也要藏"
+    assert lines[7].get_visible() and lines[8].get_visible()
+    hidden = ["|Ic-| 包絡"]                                                    # 以前存的（舊 matplotlib 的寫法）
+    LH.apply(ax, hidden)
+    assert not lines[6].get_visible() and lines[0].get_visible(), "「-」「−」要當成同一個"
+    assert texts[3].get_alpha() == LH.OFF_TEXT_ALPHA and getattr(texts[3], "_lta_off", False)
+    assert not LH.toggle(hidden, "|Ic−| 包絡") and hidden == [], hidden          # 點一下就顯示回來（舊的寫法一起拿掉）
+    LH.toggle(hidden, "Ic+ 包絡")
+    LH.toggle(hidden, "|Ic−|")
+    LH.apply(ax, hidden)
+    assert not lines[3].get_visible() and not lines[4].get_visible() and not lines[5].get_visible()
+    leg0 = ax.get_legend()
+    with LH.clean_legends(fig) as n:
+        assert n == 1
+        shown = [t.get_text() for t in ax.get_legend().get_texts()]
+        assert shown == ["Ic+", "|Ic-| 包絡"], shown                           # 存圖：藏起來的不在圖例裡
+        fig.savefig(_io.BytesIO(), format="png", dpi=40)
+    assert ax.get_legend() is leg0 and len(leg0.get_texts()) == 4, "存完要換回原本的圖例"
+    LH.toggle(hidden, "Ic+")
+    LH.toggle(hidden, "|Ic−| 包絡")
+    LH.apply(ax, hidden)
+    with LH.clean_legends(fig):
+        assert ax.get_legend() is None                                        # 全部藏起來：存圖沒有圖例
+    assert ax.get_legend() is leg0
+    return "點跟著線藏、「−」「-」對得到、存圖的圖例只留看得到的"
+
+
 def check_v278_tools(db_path, runs):
     """v2.78.0（使用者 2026-12-18 13:45）：範本的程式碼（api.run_template）、歷史圖存檔、HTML 下載 CSV、樣品標籤（和 Magic Tool 共用）。"""
     import contextlib
@@ -7329,6 +7393,56 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 else:
                     os.environ["YEEP_DATA"] = _old_yd
                 TMP.remove(_d79)
+            _lap("v2.79.0：圖例隱藏（點跟著藏、存圖也藏）、⧉ 複製不蓋住圖例")
+            # 圖例點一下隱藏：同色沒名字的點跟著藏；存圖時藏起來的那幾項不在圖例裡；再點一下顯示回來
+            if not any(a_.get_legend() is not None for a_ in app._label_axes()):     # 只有一筆沒有圖例：自己加一條
+                _a0 = app._label_axes()[0]
+                _a0.plot(_a0.get_xlim(), _a0.get_ylim(), "-", color="#123456", label="測試線")
+                _a0.legend()
+            _ax79 = next(a_ for a_ in app._label_axes() if a_.get_legend() is not None)
+            _idx79 = str(app._label_axes().index(_ax79))
+            _ln79 = next(l_ for l_ in _ax79.lines if not l_.get_label().startswith("_") and l_.get_visible())
+            _lab79 = _ln79.get_label()
+            _dots79 = _ax79.plot(_ln79.get_xdata()[::3], _ln79.get_ydata()[::3], "o", ms=2, color=_ln79.get_color(),
+                                 ls="none")[0]
+            assert app._toggle_legend_item(_ax79, _idx79, _lab79) is True
+            assert not _ln79.get_visible() and not _dots79.get_visible(), "同色的點要跟著藏"
+            _seen79 = []
+            _inner79 = app._export_figure_inner
+
+            def _spy79(fig, path, *a_, **k_):
+                _seen79.append([t_.get_text() for t_ in (_ax79.get_legend().get_texts() if _ax79.get_legend() else [])])
+                return _inner79(fig, path, *a_, **k_)
+            _d80 = TMP.mkdtemp(prefix="lta_hidesave_")
+            app._export_figure_inner = _spy79
+            try:
+                assert app._save_with(None, path=os.path.join(_d80, "h.png"))
+            finally:
+                del app._export_figure_inner
+                TMP.remove(_d80)
+            assert _seen79 and _lab79 not in _seen79[0], ("存圖的圖例還有藏起來的", _seen79)
+            assert any(getattr(t_, "lta_orig", t_.get_text()) == _lab79 for t_ in _ax79.get_legend().get_texts()), \
+                "存完畫面上的圖例要換回來"
+            assert app._toggle_legend_item(_ax79, _idx79, _lab79) is False and _ln79.get_visible() and _dots79.get_visible()
+            _dots79.remove()
+            # ⧉ 複製 / ⓘ：不蓋住右上角的圖例
+            try:
+                app.canvas.draw()
+                _leg79 = _ax79.get_legend()
+                _leg79.set_loc("upper right") if hasattr(_leg79, "set_loc") else None
+                app.canvas.draw()
+                _bb79 = _ax79.get_window_extent()
+                _fh79 = app.fig.bbox.height
+                _x79, _y79, _anc79 = app._axcopy_spot(_ax79, _bb79, _fh79, 1.0, 90, 18)
+                _lb79 = _leg79.get_window_extent()
+                _r79 = {"se": (_x79 - 90, _y79 - 18, _x79, _y79), "ne": (_x79 - 90, _y79, _x79, _y79 + 18),
+                        "nw": (_x79, _y79, _x79 + 90, _y79 + 18), "sw": (_x79, _y79 - 18, _x79 + 90, _y79)}[_anc79]
+                _L79 = (_lb79.x0, _fh79 - _lb79.y1, _lb79.x1, _fh79 - _lb79.y0)
+                assert _r79[2] <= _L79[0] or _r79[0] >= _L79[2] or _r79[3] <= _L79[1] or _r79[1] >= _L79[3], \
+                    ("⧉ 複製蓋住圖例", _anc79, _r79, _L79)
+            except (TypeError, AttributeError) as _e79:        # 假的 Tk（雲端以外）量不到大小
+                if "NoneType" not in str(_e79):
+                    raise
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -7807,6 +7921,7 @@ def main(gui=True, log=print, only=None):
         rep.check("📜 複製成 Python 程式碼：lta.api 畫出和介面一樣的圖", lambda: check_api_codegen(db_path, runs))
         rep.check("FFT／直方圖、範本總表、冷凍機 log、範圍快取、互動 HTML", check_v276_tools)
         rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
+        rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)

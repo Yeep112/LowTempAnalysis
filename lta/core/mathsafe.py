@@ -155,6 +155,8 @@ def fix_glyphs(fig):
             s = t.get_text()
             new = safe_glyphs(s)
             if new != s and not t.get_usetex() and ok(new):   # 這台的數學式畫不了（套件版本不合）就不換
+                if not hasattr(t, "lta_orig"):                # v2.79.0：記住原本的字（圖例點一下隱藏、改名用原本的名字對）
+                    t.lta_orig = s
                 t.set_text(new)
                 n += 1
         except Exception:

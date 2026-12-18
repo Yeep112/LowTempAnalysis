@@ -769,7 +769,8 @@ def ic_edges(fig, items, p):
                      + f"；最大 |Ic| = {fmt_current(np.nanmax(np.abs(y)) if np.isfinite(y).any() else np.nan)}")
         if np.isfinite(y).any():
             cards.append((f"|Ic{'+' if key == 'p' else '−'}| 最大", fmt_current(float(np.nanmax(np.abs(y))))))
-    ax.legend(fontsize=7, loc="lower left")
+    n_leg = len(ax.get_legend_handles_labels()[1])
+    ax.legend(fontsize=7, loc="lower left", ncol=2 if n_leg >= 4 else 1)   # v2.79.0：項目多時排兩欄，少蓋住色圖
     ax.set_title(f"run {rid}：Ic 邊界（點一下描錯的點排除 / 放回）", fontsize=10)
     ax.set_xlabel(v.s_label)
     ax.set_ylabel(v.f_label)
