@@ -700,7 +700,9 @@ class App:
         """標題列的「🔍 找功能」搜尋框（使用者 2026-12-18：功能放在哪，使用者也要能用關鍵字找到）。
         點進去或打字 → 打開 Ctrl+K「我想要…」，打的字帶過去；結果每一項都寫「在：哪一區 › 哪個按鈕」，Shift+Enter 閃一下在哪裡。"""
         var = tk.StringVar(value=self.FIND_HINT)
-        e = ttk.Entry(parent, textvariable=var, width=22, style="Auto.TEntry", font=T.font(10))
+        # readonly：只是看起來像搜尋框，點了 / 打字都是打開 Ctrl+K（字不會打在這裡；也就沒有游標位置的問題）
+        e = ttk.Entry(parent, textvariable=var, width=22, style="Find.TEntry", font=T.font(10), state="readonly",
+                      cursor="xterm")
         e.pack(side="left", padx=(10, 0), ipady=1)
         self.find_entry, self._find_var = e, var
 

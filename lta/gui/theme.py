@@ -172,6 +172,10 @@ def setup_ttk(style, accent):
     style.configure("Auto.TEntry", fieldbackground=FIELD, foreground=FAINT, insertcolor=TEXT, bordercolor=BORDER,
                     lightcolor=BORDER, darkcolor=BORDER, padding=(6, 4))   # 自動算出來的值（灰字，可以直接改）
     style.map("Auto.TEntry", bordercolor=[("focus", a["main"])], lightcolor=[("focus", a["main"])])
+    style.configure("Find.TEntry", fieldbackground=FIELD, foreground=MUTED, bordercolor=BORDER,
+                    lightcolor=BORDER, darkcolor=BORDER, padding=(8, 4))    # 標題列的「🔍 找功能」（v2.76.0）
+    style.map("Find.TEntry", fieldbackground=[("readonly", FIELD)], foreground=[("readonly", MUTED)],
+              bordercolor=[("hover", a["main"]), ("focus", a["main"])], lightcolor=[("hover", a["main"])])
     style.configure("TCombobox", fieldbackground=FIELD, background=FIELD, foreground=TEXT, bordercolor=BORDER,
                     lightcolor=BORDER, darkcolor=BORDER, arrowcolor=MUTED, padding=(6, 3))
     style.map("TCombobox", fieldbackground=[("readonly", FIELD)],
