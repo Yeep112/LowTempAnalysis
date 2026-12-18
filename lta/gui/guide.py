@@ -387,13 +387,14 @@ def _wtext(w):
 
 def _find_text(root, token):
     """root 底下第一個文字開頭是 token 的元件（按鈕、標籤、勾選框）。"""
-    tok = str(token or "").rstrip("…").strip()
+    from .monoicons import mono                         # v2.83.0：單色圖示開著時，畫面上的字是換過的
+    tok = mono(str(token or "").rstrip("…").strip())
     if not tok or root is None:
         return None
     stack = [root]
     while stack:
         w = stack.pop(0)
-        if w is not root and _wtext(w).strip().startswith(tok):
+        if w is not root and mono(_wtext(w).strip()).startswith(tok):
             return w
         try:
             stack.extend(w.winfo_children())
@@ -548,7 +549,8 @@ def action_map(app):
             "datefilter": app.date_menu,
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
-            "basket": app.open_basket, "sampleview": app.open_sample_overview,
+            "basket": app.open_basket, "sampleview": app.open_sample_overview, "dark": app.toggle_dark, "rowsside": app.set_rows_side, "undock": app.undock_figure,
+            "stylepreset": lambda: app.status("「🎨 樣式」那一列最前面的下拉選單：螢幕／論文／簡報", "info"),
             "health": lambda: app.status("清單「量測」欄後面有 △ 的那幾筆可能有問題：滑鼠移到那一列看原因", "info"),
             "onlychanged": lambda: app.set_only_changed(), "midfocus": lambda: app.mid_focus("list"),
             "treecols": lambda: app.tree_cols_menu(app.tree.winfo_rootx() + 40, app.tree.winfo_rooty() + 10),

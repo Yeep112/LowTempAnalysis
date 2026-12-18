@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 
-DEFAULT_STYLE = dict(grid=True, xlabel=12, ylabel=12, cbar=12, ticks=10, legend=8, title=11,
+DEFAULT_STYLE = dict(grid=True, xlabel=12, ylabel=12, cbar=12, ticks=10, legend=8, title=11, lw=0,
                      layout="左右並排（可捲動）", panel_w=520, panel_h=380,
                      size_mode="填滿視窗", fig_w=1400, fig_h=800)
 SIZE_MODES = ["填滿視窗", "固定大小"]
@@ -14,7 +14,8 @@ LAYOUTS = ["左右並排（可捲動）", "上下排列（可捲動）", "縮放
 EXPORT_PRESETS = [("同畫面大小", None),
                   ("8.5 × 6 cm（論文單欄）", (8.5, 6.0)),
                   ("17 × 12 cm（論文雙欄）", (17.0, 12.0)),
-                  ("12 × 9 cm", (12.0, 9.0))]
+                  ("12 × 9 cm", (12.0, 9.0)),
+                  ("25.4 × 14.3 cm（簡報 16:9）", (25.4, 14.3))]
 EXPORT_FONTS = ["同畫面", "6 pt", "7 pt", "8 pt", "9 pt", "10 pt", "12 pt"]
 DEFAULT_EXPORT = dict(mode="screen", w_cm=8.5, h_cm=6.0, font="8 pt")
 
@@ -44,6 +45,23 @@ def export_label(ex):
 def export_font_pt(ex):
     f = ex.get("font", "同畫面")
     return None if f == "同畫面" else float(f.split()[0])
+
+# v2.83.0（改進清單第 13 項）：一鍵換整組圖樣式：字的大小、資料線寬（lw，0 = 照分析畫的）、存圖大小一起換
+STYLE_PRESETS = {
+    "螢幕用（預設）": dict(style=dict(xlabel=12, ylabel=12, cbar=12, ticks=10, legend=8, title=11, lw=0),
+                       export=dict(mode="screen")),
+    "論文用（單欄 8.5 cm）": dict(style=dict(xlabel=9, ylabel=9, cbar=9, ticks=8, legend=7, title=9, lw=1.0),
+                            export=dict(mode="fixed", w_cm=8.5, h_cm=6.0, font="8 pt")),
+    "論文用（雙欄 17 cm）": dict(style=dict(xlabel=10, ylabel=10, cbar=10, ticks=9, legend=8, title=10, lw=1.2),
+                           export=dict(mode="fixed", w_cm=17.0, h_cm=12.0, font="9 pt")),
+    "簡報用（字大、線粗）": dict(style=dict(xlabel=16, ylabel=16, cbar=14, ticks=13, legend=12, title=16, lw=2.2),
+                          export=dict(mode="fixed", w_cm=25.4, h_cm=14.3, font="12 pt")),
+}
+# 曲線的顏色順序：None = 設定裡自己選的（或預設）
+CYCLES = {
+    "預設": None,
+    "色盲也分得出來（Okabe–Ito）": ["#0072B2", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#56B4E9", "#F0E442", "#000000"],
+}
 
 # 介面上的欄位：(key, 標籤)
 FIELDS = [("xlabel", "X 標籤"), ("ylabel", "Y 標籤"), ("cbar", "色條標籤"),
@@ -80,6 +98,7 @@ def apply_style(fig, st):
         ax.xaxis.label.set_size(st["xlabel"])
         ax.yaxis.label.set_size(st["ylabel"])
         ax.tick_params(labelsize=st["ticks"])
+        _line_widths(ax, float(st.get("lw") or 0))
         if ax.get_title():
             ax.title.set_size(st["title"])
         leg = ax.get_legend()
@@ -112,3 +131,17 @@ def save_settings(data):
             json.dump(data, f, ensure_ascii=False, indent=1)
     except OSError:
         pass
+
+
+def _line_widths(ax, lw):
+    """資料線的粗細（v2.83.0 樣式組）：lw = 0 → 回到分析畫的；> 0 → 有名字、有畫線的資料線都改成這個粗細
+    （參考線、只有點的、輔助標記不動）。原本的粗細記在 line._lta_lw0。"""
+    for ln in ax.lines:
+        if ln.get_gid() == "nohover" or ln.get_linestyle() in ("None", "none", "", " "):
+            continue
+        lab = ln.get_label()
+        if not lab or str(lab).startswith("_"):
+            continue
+        if not hasattr(ln, "_lta_lw0"):
+            ln._lta_lw0 = ln.get_linewidth()
+        ln.set_linewidth(lw if lw > 0 else ln._lta_lw0)

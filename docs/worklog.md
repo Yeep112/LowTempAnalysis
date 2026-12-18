@@ -13,6 +13,24 @@
 （目前沒有）
 
 
+## v2.83.0（2026-12-18 21:00–）— 45 項改進第 4 批：外觀
+
+- 第 3 項：`rows_side()`（gui_settings rows_side；沒選過 → 平常 True、自我測試 False）、`_apply_rows_side()`（`_rows_box` 改用 place
+  浮在 `plot_host` 右上角，寬 SIDE_W=380；`_set_style_rows` 最後呼叫）、`set_rows_side()`、⋯ 更多一項。
+- 第二份清單「工具列圖示」：`glyph_toolbar(tb)`（`_buttons` 的 Home/Back/Forward/Pan/Zoom 換成 ⌂ ← → ✥ ⌕ 字形，刪掉 `_image_file`
+  讓 matplotlib 換 DPI 時不再換回圖示）；深色模式不用再墊淺色底。
+- 第 11 項：新的 `lta/gui/monoicons.py`（換 `tkinter.Misc._options`：建元件、configure、選單 add 的 text / label 經過 `mono()`；
+  MAP 常用 emoji → 單色字形，其他 emoji 拿掉）；`main()` 照設定 `mono_icons` 裝（沒設定 → 平常開、自我測試關）；
+  guide `_find_text`、`_count_click` 比對也過 mono()。清單的 textvariable（狀態列訊息）、Treeview 標題不會換（不經過 _options）。
+- 第 12 項：theme `PLOT_DARK` / `PLOT_LIGHT`、`apply_mpl_style` 在 DARK 時用深色 rc；新的 `lta/gui/darkfig.py`
+  `light_export(fig)`（存圖、筆記、簡報籃暫時換白底、深色字，離開時換回）；`toggle_dark()`（theme_base ↔ 夜藍，記住原本的 theme_base_light，rebuild）。
+- 第 13 項：style `STYLE_PRESETS`（字、lw、export）、`CYCLES`（Okabe–Ito）、`_line_widths`（lw > 0 改有名字的資料線，原本的記在 `_lta_lw0`）、
+  EXPORT_PRESETS 加簡報 16:9；app `apply_style_preset`、`set_color_cycle`；樣式列最前面兩個下拉選單。
+- 第 25 項：`undock_figure()`（右邊整塊 `pw.forget` → `wm manage`，WM_DELETE_WINDOW → `wm forget` + add_pane 放回；Tk 不支援 → 圖的快照視窗）。
+- 第 39 項：theme `PLOT_FONT_SAME`（設定 plot_font_same，預設 True）：中文字型放第一個、DejaVu Sans 備援；mathtext.fontset = stixsans。
+
+測試：`check_v283_look`（mono、深色存白底再換回、簡報線寬、Okabe–Ito）；GUI lap「v2.83.0：…」（樣式組、配色、側欄 place/pack、拖出再放回、工具列字形、mono 裝上）。
+
 ## v2.82.0（2026-12-18 20:00–）— 45 項改進第 3 批：整合
 
 一起推的：yeep-core 1.10.0（新的 `pptx.py`，從 Magic Tool 的 fab/pptx_writer.py 搬過去）、Magic Tool v0.69.0（轉接 + 「▶ 在 LowTempAnalysis 打開」）。

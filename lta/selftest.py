@@ -1205,6 +1205,52 @@ def check_v276_tools():
     return f"FFT 週期 {1 / peak:.3f}、σ {sig:.4f}；總表、冷凍機 log、範圍快取、HTML（{len(page) // 1024} KB）"
 
 
+def check_v283_look():
+    """v2.83.0：單色圖示、深色模式存圖換白底（存完換回來）、一鍵樣式的線寬、色盲友善配色、一致的字型設定。"""
+    import io as _io
+    import matplotlib as _mpl
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.colors import to_hex
+    from .gui import monoicons as MI, darkfig as DF, theme as T, style as ST
+    assert MI.mono_always("🎨 樣式") == "◐ 樣式" and MI.mono_always("🔍 找功能") == "⌕ 找功能"
+    assert MI.mono_always("⧉ 複製圖") == "⧉ 複製圖" and MI.mono_always("🦄x") == "x", MI.mono_always("🦄x")
+    assert MI.mono("🎨 樣式") == "🎨 樣式" or MI.ON["on"], "關掉時原樣"
+    # 深色模式：存圖時白底、字變深，存完換回來
+    old_dark, old_rc = T.DARK, dict(_mpl.rcParams)
+    try:
+        T.DARK = True
+        T.apply_mpl_style()
+        fig = Figure(figsize=(3, 2))
+        FigureCanvasAgg(fig)
+        ax = fig.add_subplot(111)
+        ax.plot([0, 1], [0, 1], label="a")
+        ax.set_xlabel("x")
+        ax.legend()
+        assert to_hex(fig.get_facecolor()) == T.PLOT_DARK["bg"] and to_hex(ax.get_facecolor()) == T.PLOT_DARK["bg"]
+        with DF.light_export(fig):
+            assert to_hex(fig.get_facecolor()) == "#ffffff" and to_hex(ax.get_facecolor()) == "#ffffff"
+            assert to_hex(ax.xaxis.label.get_color()) == T.PLOT_LIGHT["title"]
+            fig.savefig(_io.BytesIO(), format="png", dpi=30)
+        assert to_hex(fig.get_facecolor()) == T.PLOT_DARK["bg"], "存完要換回深色"
+        assert to_hex(ax.xaxis.label.get_color()) != T.PLOT_LIGHT["title"]
+    finally:
+        T.DARK = old_dark
+        _mpl.rcParams.update({k: v for k, v in old_rc.items() if k in _mpl.rcParams and not k.startswith("backend")})
+    # 一鍵樣式：簡報用 → 資料線變粗；螢幕用 → 回到原本的
+    fig = Figure()
+    ax = fig.add_subplot(111)
+    ln, = ax.plot([0, 1], [0, 1], lw=1.4, label="資料")
+    ref = ax.axhline(0, lw=0.6, gid="nohover")
+    ST.apply_style(fig, dict(ST.DEFAULT_STYLE, **ST.STYLE_PRESETS["簡報用（字大、線粗）"]["style"]))
+    assert ln.get_linewidth() == 2.2 and ref.get_linewidth() == 0.6
+    ST.apply_style(fig, dict(ST.DEFAULT_STYLE, **ST.STYLE_PRESETS["螢幕用（預設）"]["style"]))
+    assert ln.get_linewidth() == 1.4
+    assert len(ST.CYCLES["色盲也分得出來（Okabe–Ito）"]) == 8
+    assert ("25.4 × 14.3 cm（簡報 16:9）", (25.4, 14.3)) in ST.EXPORT_PRESETS
+    return "單色圖示、深色存成白底、簡報線寬 2.2、Okabe–Ito"
+
+
 def check_v282_integration():
     """v2.82.0：讀 Magic Tool 的製程紀錄、冷凍機 log 判斷第幾次降溫、Telegram 附圖（假的網路）、簡報籃輸出 PowerPoint。"""
     import io as _io
@@ -7746,6 +7792,43 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert any(t == "這個資料庫的 run" for t, _l in _sw82.sections), [t for t, _l in _sw82.sections]
             _sw82.win.destroy()
             assert "分析" in app.today_text() or app.today_text() == "" or "量" in app.today_text()
+            _lap("v2.83.0：一鍵樣式、色盲配色、設定列側欄、圖拖出、工具列字形、單色圖示")
+            from .gui import style as ST, theme as T
+            _ex83 = dict(app.gui_settings.get("export") or {})
+            assert app.apply_style_preset("論文用（單欄 8.5 cm）")
+            assert float(app.style_vars["xlabel"].get()) == 9 and app.plot_style.get("lw") == 1.0
+            assert ST.export_cfg(app.gui_settings)["w_cm"] == 8.5
+            assert app.apply_style_preset("螢幕用（預設）") and app.plot_style.get("lw") == 0
+            app.gui_settings["export"] = _ex83
+            assert app.set_color_cycle("色盲也分得出來（Okabe–Ito）") and T.PLOT_CYCLE[0] == "#0072B2"
+            assert app.set_color_cycle("預設") and T.PLOT_CYCLE[0] == T.PLOT_CYCLE_DEFAULT[0]
+            app._set_style_rows({"style"})
+            app.set_rows_side(True)
+            assert app._rows_box.winfo_manager() in ("place", "", None), app._rows_box.winfo_manager()
+            app.set_rows_side(False)
+            assert app._rows_box.winfo_manager() in ("pack", "", None)
+            app._set_style_rows(set())
+            app.gui_settings.pop("rows_side", None)
+            _u83 = app.undock_figure(True)
+            if _u83 is True:
+                assert app._panes_lmr[2] not in [app.root.nametowidget(str(x)) for x in app._main_paned.panes()]
+                assert app.undock_figure(False) is False
+                root.update()
+                assert len(app._main_paned.panes()) == 3
+            _tb83 = getattr(app.toolbar, "_buttons", None)
+            if isinstance(_tb83, dict) and "Home" in _tb83:
+                assert getattr(_tb83["Home"], "_lta_glyph", "") == "⌂"
+            from .gui import monoicons as _MI83
+            _was83 = _MI83.ON["on"]
+            try:
+                _MI83.install(True)
+                _l83 = tk.Label(root, text="🎨 樣式")
+                assert _l83.cget("text") in ("◐ 樣式", None), _l83.cget("text")
+                _l83.configure(text="🔍 找")
+                assert _l83.cget("text") in ("⌕ 找", None)
+                _l83.destroy()
+            finally:
+                _MI83.install(_was83)
             _lap("⚡ 閘極換算")
             # ⚡ 閘極換算：對話框填介電層 → 存在這個資料庫、換算用新的值
             from .core import gatecal as _GC
@@ -8228,6 +8311,7 @@ def main(gui=True, log=print, only=None):
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
         rep.check("v2.81.0 霍爾、SdH、過剩電流、T_c、遲滯、扣平面、體檢", check_v281_physics)
         rep.check("v2.82.0 製程紀錄、第幾次降溫、Telegram 附圖、簡報籃", check_v282_integration)
+        rep.check("v2.83.0 單色圖示、深色模式存白底、一鍵樣式、色盲配色", check_v283_look)
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)

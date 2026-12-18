@@ -56,12 +56,12 @@ def add(app, note=""):
     stamp = time.strftime("%Y%m%d_%H%M%S")
     name = f"fig_{stamp}_{len(items)}.png"
     path = os.path.join(folder(), name)
-    from . import legendhide as LH
+    from . import legendhide as LH, darkfig as DF
     try:
         app.hover._hide_all()
     except Exception:
         pass
-    with LH.clean_legends(app.fig):
+    with LH.clean_legends(app.fig), DF.light_export(app.fig):
         app.fig.savefig(path, dpi=150, facecolor="white")
     try:
         app.canvas.draw_idle()

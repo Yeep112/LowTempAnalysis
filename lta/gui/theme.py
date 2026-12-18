@@ -22,6 +22,7 @@ FIELD = "white"          # 輸入框
 CHIP = "#f1f4f9"         # 小標籤底色
 TEXT_BG = "#f8fafc"      # 文字結果底色
 DARK = False             # 深色版面
+PLOT_FONT_SAME = True    # v2.83.0：圖上的英文數字也用中文字型（一致）
 SUCCESS = "#16a34a"
 WARNING = "#d97706"
 ERROR = "#dc2626"
@@ -39,6 +40,10 @@ MODE_COLORS = {"current_bias": "#1d4ed8", "voltage_bias": "#047857", "transfer":
 # 圖的顏色循環
 PLOT_CYCLE = ["#2563eb", "#e4572e", "#17a398", "#f2a541", "#7c3aed", "#ef476f",
               "#118ab2", "#8d6a9f", "#06d6a0", "#5c6b73"]
+PLOT_CYCLE_DEFAULT = list(PLOT_CYCLE)
+# v2.83.0：深色模式的圖區（介面是深色時；存圖、複製圖換回 PLOT_LIGHT 的白底）
+PLOT_DARK = dict(bg="#1b2130", edge="#5b6577", label="#cbd2dc", title="#e5e7eb", grid="#2b3444", tick="#aab2bf")
+PLOT_LIGHT = dict(bg="#ffffff", edge="#a3acb9", label="#374151", title="#1f2937", grid="#e8ecf2", tick="#4b5563")
 
 FONT_FAMILY = "TkDefaultFont"
 MONO_FAMILY = "Consolas"
@@ -295,8 +300,15 @@ def apply_mpl_style():
         # 只放「DejaVu Sans ＋ 一個中文字型」：每多一個備援字型，每段文字都要多找一次字型、多載入一個字型檔，
         # 圖上的字一多（刻度、圖例）畫一次會慢上好幾倍（Windows 上最明顯）
         main_cjk = PLOT_CJK_FONT if PLOT_CJK_FONT in cjk else (cjk[0] if cjk else None)
-        order = ([main_cjk] if PLOT_CJK_FONT and main_cjk == PLOT_CJK_FONT else []) + ["DejaVu Sans"] + \
-                ([main_cjk] if main_cjk and main_cjk != PLOT_CJK_FONT else [])
+        if PLOT_FONT_SAME and main_cjk:
+            # v2.83.0（改進清單第 39 項）：中文字型放第一個，英文數字也用它 →「Ic（μA）」不會一半中文字型、一半英文字型；
+            # 中文字型沒有的符號（⊥ ₀ ∂）才用 DejaVu Sans。數學式（$…$）用 STIX 無襯線，和中文字型比較搭。
+            order = [main_cjk, "DejaVu Sans"]
+            rc["mathtext.fontset"] = "stixsans"
+        else:
+            order = ([main_cjk] if PLOT_CJK_FONT and main_cjk == PLOT_CJK_FONT else []) + ["DejaVu Sans"] + \
+                    ([main_cjk] if main_cjk and main_cjk != PLOT_CJK_FONT else [])
+            rc["mathtext.fontset"] = "dejavusans"
     else:
         # 舊版只會用第一個找得到的字型 → 中文字型放第一個
         order = cjk + ["DejaVu Sans"]
@@ -315,6 +327,15 @@ def apply_mpl_style():
         "lines.linewidth": 1.4, "legend.frameon": False, "legend.fontsize": 8,
         "font.size": 10, "figure.dpi": 100, "savefig.facecolor": "white",
     })
+    if DARK:                                 # v2.83.0：深色介面 → 圖區也是深色（存圖、複製圖照樣白底：darkfig.light_export）
+        _upd = {
+            "figure.facecolor": PLOT_DARK["bg"], "axes.facecolor": PLOT_DARK["bg"],
+            "axes.edgecolor": PLOT_DARK["edge"], "axes.labelcolor": PLOT_DARK["label"],
+            "axes.titlecolor": PLOT_DARK["title"], "grid.color": PLOT_DARK["grid"],
+            "xtick.color": PLOT_DARK["tick"], "ytick.color": PLOT_DARK["tick"], "text.color": PLOT_DARK["title"],
+            "legend.labelcolor": PLOT_DARK["title"],
+        }
+        rc.update({k: v for k, v in _upd.items() if k in rc})          # 舊 matplotlib 沒有 legend.labelcolor
 
 
 def theme_palette(cfg):
@@ -352,10 +373,11 @@ def theme_palette(cfg):
 
 def apply_theme(cfg):
     """依設定（gui_settings.json）改變上面的配色。要在建立介面之前呼叫（換配色時介面會重建）。"""
-    global PLOT_CYCLE, DARK, PLOT_CJK_FONT
+    global PLOT_CYCLE, DARK, PLOT_CJK_FONT, PLOT_FONT_SAME
     from .colors import parse_color
     cfg = cfg or {}
     PLOT_CJK_FONT = cfg.get("plot_cjk_font") or ""
+    PLOT_FONT_SAME = bool(cfg.get("plot_font_same", True))
     g = globals()
     t = theme_palette(cfg)
     for k in ("BG", "CARD", "BORDER", "HEADER", "HEADER_2", "HEADER_TEXT", "HEADER_MUTED", "TEXT", "MUTED",

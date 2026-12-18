@@ -67,6 +67,37 @@ def flat_toolbar(tb):
     return n
 
 
+TOOL_GLYPHS = {"Home": "⌂", "Back": "←", "Forward": "→", "Pan": "✥", "Zoom": "⌕"}
+
+
+def glyph_toolbar(tb):
+    """v2.83.0（使用者 18:40：工具列還是 matplotlib 黑色的大圖示，和淡色介面不搭）：🏠 ← → ✥ 🔍 換成和介面一樣的淡色線條字形、
+    同樣大小；選中的平移 / 放大用介面的強調色。回傳換了幾個。"""
+    n = 0
+    bs = getattr(tb, "_buttons", None)
+    if not isinstance(bs, dict):
+        return 0
+    for name, w in bs.items():
+        g = TOOL_GLYPHS.get(name)
+        if not g:
+            continue
+        try:
+            w.configure(image="", text=g, font=T.font(12), fg=T.MUTED, bg=T.CARD, activebackground=T.HOVER,
+                        activeforeground=T.TEXT, width=2, padx=0, pady=0)
+            if w.winfo_class() == "Checkbutton":
+                w.configure(selectcolor=T.ACCENTS["1D"]["soft"], indicatoron=False)
+            w._lta_glyph = g
+            if hasattr(w, "_image_file"):                # 換 DPI 時 matplotlib 不會再把圖示換回來
+                try:
+                    del w._image_file
+                except AttributeError:
+                    pass
+            n += 1
+        except (tk.TclError, AttributeError):
+            continue
+    return n
+
+
 class FitToolbar(NavigationToolbar2Tk):
     """Home 鍵：回到剛畫好時的範圍，並讓圖剛好填滿視窗。
     只留 🏠 ← → ✥ 🔍：存圖用軟體自己的「💾 存圖 / Ctrl+S」，邊界由自動排版處理（工具列窄一點，窄螢幕放得進一行）。"""
@@ -77,6 +108,7 @@ class FitToolbar(NavigationToolbar2Tk):
         self._on_home = on_home
         super().__init__(canvas, window, **kw)
         flat_toolbar(self)                        # 每個工具列（主畫面、另開的視窗）都一樣平
+        glyph_toolbar(self)                       # v2.83.0：淡色線條字形，不用 matplotlib 的黑色圖示
 
     def home(self, *args):
         self._on_home()
@@ -432,7 +464,9 @@ class App:
             return None
         if not text:
             return None
+        from .monoicons import mono
         for tok, code in getattr(self, "_btn_actions", ()):
+            tok = mono(tok)                                     # v2.83.0：單色圖示開著時按鈕上的字是換過的
             if text.startswith(tok) or (len(text) <= 3 and tok.startswith(text)):     # 窄的時候按鈕只剩圖示（「📌」）
                 self.use(f"action:{code}")
                 break
@@ -1393,7 +1427,7 @@ class App:
         self.fig = Figure(figsize=(4, 3), layout="constrained")
         # 圖放在可捲動的區域裡：多張圖時每張保持最小尺寸，不夠放就出現捲軸，不會被壓扁
         host = tk.Frame(figf, bg=T.CARD)
-        self.plot_host = tk.Canvas(host, bg="white", highlightthickness=0, bd=0)
+        self.plot_host = tk.Canvas(host, bg=T.PLOT_DARK["bg"] if T.DARK else "white", highlightthickness=0, bd=0)
         self._vscroll = ttk.Scrollbar(host, orient="vertical", command=self.plot_host.yview)
         self._hscroll = ttk.Scrollbar(host, orient="horizontal", command=self.plot_host.xview)
         self.plot_host.configure(xscrollcommand=self._hscroll.set, yscrollcommand=self._vscroll.set)
@@ -1412,7 +1446,7 @@ class App:
         w.bind("<Button-5>", lambda e: self._plot_wheel(e, delta=-120), add="+")
         install_ctrl_zoom(self.canvas, lambda: getattr(self, "toolbar", None))
         self.toolbar = FitToolbar(self.canvas, self._tb_group, self._fit_view, pack_toolbar=False)
-        tb_bg = T.CARD if not T.DARK else "#e5e7eb"
+        tb_bg = T.CARD                                      # v2.83.0：字形圖示，深色模式也看得到，不用另外墊淺色
         try:
             self.toolbar.configure(background=tb_bg)
             for w in self.toolbar.winfo_children():
@@ -3321,6 +3355,95 @@ class App:
         if want:
             rows[[k for k in ("style", "size", "general") if k in want][0]].pack_configure(pady=(4, 0))
         self._refresh_row_btns()
+        self._apply_rows_side()
+
+    # ---------------------------------------------------------------- v2.83.0：圖拖出成獨立視窗（放到第二個螢幕）
+    def undock_figure(self, on=None):
+        """右邊整塊（圖、結果、文字）變成獨立視窗（Tk 的 wm manage），主視窗只留清單和參數；關掉那個視窗 = 放回來。
+        回傳現在是不是獨立視窗。這台的 Tk 不支援時開一個圖的快照視窗。"""
+        right = self._panes_lmr[2]
+        pw = self._main_paned
+        cur = bool(getattr(self, "_undocked", False))
+        on = (not cur) if on is None else bool(on)
+        if on == cur:
+            return cur
+        try:
+            if on:
+                self._dock_sash = [pw.get_sash(0), pw.get_sash(1)]
+                pw.forget(right)
+                self.root.tk.call("wm", "manage", right)
+                self.root.tk.call("wm", "title", right, "LowTempAnalysis — 圖")
+                self.root.tk.call("wm", "protocol", right, "WM_DELETE_WINDOW",
+                                  self.root.register(lambda: self.undock_figure(False)))
+                w, h = max(self.root.winfo_width() // 2, T.px(700)), max(self.root.winfo_height(), T.px(500))
+                self.root.tk.call("wm", "geometry", right, f"{w}x{h}")
+            else:
+                self.root.tk.call("wm", "forget", right)
+                pw.add_pane(right, stretch=True, minsize=T.px(400))
+                s0 = getattr(self, "_dock_sash", None) or []
+                if len(s0) == 2 and all(s0):
+                    self.root.after(50, lambda: (pw.set_sash(0, s0[0]), pw.set_sash(1, s0[1])))
+        except (tk.TclError, AttributeError) as e:
+            self.status(f"這台的 Tk 不能把圖拖出來（{e}）：開一個圖的快照視窗", "warn")
+            return self._figure_snapshot_window()
+        self._undocked = on
+        self.status("圖在獨立視窗裡（可以拖到第二個螢幕）；關掉那個視窗就放回來" if on else "圖放回主視窗", "ok")
+        return on
+
+    def _figure_snapshot_window(self):
+        import pickle
+        try:
+            fig = pickle.loads(pickle.dumps(self.fig))
+        except Exception:
+            return False
+        win = tk.Toplevel(self.root)
+        win.title("LowTempAnalysis — 圖（快照）")
+        cv = FigureCanvasTkAgg(fig, master=win)
+        cv.get_tk_widget().pack(fill="both", expand=True)
+        cv.draw()
+        return False
+
+    # ---------------------------------------------------------------- v2.83.0：設定列放在圖的右邊（側欄，不把圖往下擠）
+    SIDE_W = 380
+
+    def rows_side(self):
+        v = self.gui_settings.get("rows_side")
+        if v is None:                                       # 沒選過：自我測試照舊放上面，平常放右邊
+            return not os.environ.get("LTA_SELFTEST")
+        return bool(v)
+
+    def set_rows_side(self, on=None):
+        on = (not self.rows_side()) if on is None else bool(on)
+        self.gui_settings["rows_side"] = on
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self._apply_rows_side()
+        self.status("設定列（樣式、多張圖、通用）放在圖的右邊，打開時不會把圖往下擠" if on else "設定列放回圖的上面", "ok")
+        return on
+
+    def _apply_rows_side(self):
+        """側欄：樣式、多張圖、通用三列浮在圖的右上角（固定位置、寬 SIDE_W，太長可以捲）；關掉 → 回到圖上面。"""
+        box = getattr(self, "_rows_box", None)
+        host = getattr(self, "plot_host", None)
+        if box is None or host is None:
+            return
+        side = self.rows_side() and bool(getattr(self, "_rows_open", None))
+        try:
+            if side:
+                if box.winfo_manager() == "pack":
+                    box.pack_forget()
+                box.configure(highlightthickness=1, highlightbackground=T.BORDER)
+                box.place(in_=host, relx=1.0, x=-T.px(4), y=T.px(4), anchor="ne", width=T.px(self.SIDE_W))
+                box.lift()
+            else:
+                if box.winfo_manager() == "place":
+                    box.place_forget()
+                    box.configure(highlightthickness=0)
+                    box.pack(fill="x", after=self._icon_row)
+        except (tk.TclError, AttributeError):
+            pass
 
     def _refresh_row_btns(self):
         badge = self._general_badge() if hasattr(self, "range_vars") else False
@@ -3796,6 +3919,19 @@ class App:
         bar = bar_flow()
         g = bar.group()
         lab(g, "圖表樣式", True)
+        self.style_preset_var = tk.StringVar(value=self.gui_settings.get("style_preset") or list(ST.STYLE_PRESETS)[0])
+        cbp = ttk.Combobox(g, textvariable=self.style_preset_var, values=list(ST.STYLE_PRESETS), state="readonly",
+                           width=17, font=T.font(9))
+        cbp.pack(side="left", padx=(0, 6))
+        cbp.bind("<<ComboboxSelected>>", lambda e: self.apply_style_preset(self.style_preset_var.get()))
+        Tooltip(cbp, "一鍵換整組：字的大小、資料線寬、存圖大小一起換（論文單欄 8.5 cm、雙欄 17 cm、簡報 16:9）")
+        self.cycle_var = tk.StringVar(value="色盲也分得出來（Okabe–Ito）" if self.gui_settings.get("cycle") == ST.CYCLES[
+            "色盲也分得出來（Okabe–Ito）"] else "預設")
+        cbc = ttk.Combobox(g, textvariable=self.cycle_var, values=list(ST.CYCLES), state="readonly", width=12,
+                           font=T.font(9))
+        cbc.pack(side="left", padx=(0, 6))
+        cbc.bind("<<ComboboxSelected>>", lambda e: self.set_color_cycle(self.cycle_var.get()))
+        Tooltip(cbc, "曲線的顏色順序：「色盲也分得出來（Okabe–Ito）」紅綠色盲、黑白列印也分得出來")
         self.style_vars = {"grid": tk.BooleanVar(value=bool(self.plot_style["grid"]))}
         tk.Checkbutton(g, text="格線", variable=self.style_vars["grid"], bg=T.SUBTLE, fg=T.TEXT,
                        activebackground=T.SUBTLE, selectcolor=T.FIELD, font=T.font(9), bd=0,
@@ -4084,6 +4220,9 @@ class App:
         if hid("cut"):
             items.append(("✂ 切線（一組切線、複製貼上、斜率）…",
                           lambda: self._cuts_ui().cut_menu(self, self._more_btn)))
+        items.append(("🌙 深色模式" + ("（開著：點一下回到淺色）" if T.DARK else "（存圖照樣白底）"), self.toggle_dark))
+        items.append((("✓ " if self.rows_side() else "") + "▤ 設定列放在圖的右邊（不把圖往下擠）", self.set_rows_side))
+        items.append((("✓ " if getattr(self, "_undocked", False) else "") + "⧉ 圖拖出成獨立視窗（第二個螢幕）", self.undock_figure))
         items.append(("🧺 加入簡報籃（Ctrl+B）", self.add_to_basket))
         items.append(("🧺 簡報籃：排順序、一次輸出 PowerPoint", self.open_basket))
         items.append(("🧪 樣品總覽（製程、標籤、這個資料庫的 run）", self.open_sample_overview))
@@ -4193,7 +4332,85 @@ class App:
                 st[key] = max(4, min(60, float(self.style_vars[key].get())))
             except (TypeError, ValueError):
                 st[key] = self.plot_style.get(key, ST.DEFAULT_STYLE[key])
+        st["lw"] = float(self.plot_style.get("lw") or 0)
         return st
+
+    # ---------------------------------------------------------------- v2.83.0：🌙 深色模式（介面和圖區一起；存圖照樣白底）
+    DARK_BASE = "夜藍"
+
+    def toggle_dark(self, on=None):
+        """深色 ↔ 原本的配色（記住原本選的）；會重建畫面（資料和選取都保留）。回傳新的 App。"""
+        on = (not T.DARK) if on is None else bool(on)
+        if on == bool(T.DARK):
+            return self
+        g = self.gui_settings
+        if on:
+            g["theme_base_light"] = g.get("theme_base") or ""
+            g["theme_base"] = self.DARK_BASE
+        else:
+            prev = g.pop("theme_base_light", "")
+            if prev:
+                g["theme_base"] = prev
+            else:
+                g.pop("theme_base", None)
+        try:
+            ST.save_settings(g)
+        except Exception:
+            pass
+        new = self.rebuild()
+        new.status("🌙 深色模式：介面和圖區都是深色；存圖、複製圖照樣白底（再按一次回到原本的配色）" if on
+                   else "回到原本的淺色配色", "ok")
+        return new
+
+    # ---------------------------------------------------------------- v2.83.0：一鍵換整組圖樣式、色盲友善配色
+    def apply_style_preset(self, name):
+        """螢幕 / 論文 / 簡報：字的大小、資料線寬、存圖大小一起換（Ctrl+Z 以外：再選「螢幕用」回來）。回傳有沒有套。"""
+        pre = ST.STYLE_PRESETS.get(name)
+        if not pre:
+            return False
+        sty = pre["style"]
+        self.plot_style["lw"] = float(sty.get("lw") or 0)
+        for key, _ in ST.FIELDS:
+            if key in sty and key in self.style_vars:
+                self.style_vars[key].set(f"{float(sty[key]):g}")
+        ex = dict(self.gui_settings.get("export") or {})
+        ex.update(pre.get("export") or {})
+        self.gui_settings["export"] = ex
+        self.gui_settings["style_preset"] = name
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        self._restyle()
+        try:
+            self._refresh_export_choice()
+        except Exception:
+            pass
+        self.status(f"🎨 圖樣式：{name}（字、線寬、存圖大小 {ST.export_label(ST.export_cfg(self.gui_settings))}）", "ok")
+        return True
+
+    def set_color_cycle(self, name):
+        """曲線的顏色順序：「色盲也分得出來」或預設；記住，重畫。"""
+        from matplotlib import rcParams
+        from cycler import cycler
+        cyc = ST.CYCLES.get(name)
+        if name not in ST.CYCLES:
+            return False
+        if cyc:
+            self.gui_settings["cycle"] = list(cyc)
+            T.PLOT_CYCLE = list(cyc)
+        else:
+            self.gui_settings.pop("cycle", None)
+            T.PLOT_CYCLE = list(getattr(T, "PLOT_CYCLE_DEFAULT", T.PLOT_CYCLE))
+        rcParams["axes.prop_cycle"] = cycler(color=T.PLOT_CYCLE)
+        try:
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+        if hasattr(self, "_schedule_plot"):
+            self._schedule_plot(30)
+        self.status(f"🎨 曲線顏色：{name}", "ok")
+        return True
 
     def _schedule_restyle(self):
         if self._restyle_job is not None:
@@ -14336,8 +14553,8 @@ class App:
             path = self._note_path(rel)
             ensure_dir(os.path.dirname(path))
             self.hover._hide_all()
-            from . import legendhide as LH
-            with LH.clean_legends(self.fig):          # 筆記裡的圖也一樣：藏起來的曲線、圖例項目都不放
+            from . import legendhide as LH, darkfig as DF
+            with LH.clean_legends(self.fig), DF.light_export(self.fig):   # 筆記裡的圖也一樣：藏起來的不放、白底
                 self.fig.savefig(path, dpi=110)
             self.canvas.draw_idle()
             n["image"] = rel.replace(os.sep, "/")
@@ -15236,9 +15453,9 @@ class App:
             a_.set_visible(False)
         if fig is self.fig:
             self._relayout_next()                     # 存圖的大小不一樣：要重新排版
-        from . import legendhide as LH
+        from . import legendhide as LH, darkfig as DF
         try:
-            with LH.clean_legends(fig):              # v2.79.0：圖例點掉（隱藏）的那幾項不放進存出來的圖
+            with LH.clean_legends(fig), DF.light_export(fig):   # v2.79.0 藏起來的不放；v2.83.0 深色模式存成白底
                 return self._export_figure_inner(fig, path, ex, dpi)
         finally:
             undo()
@@ -15737,6 +15954,11 @@ def prepare(root):
     cfg = ST.load_settings()
     apply_look(root, cfg)                   # 介面大小、配色（使用者選的＋Yeep Hub 共用的外觀）
     T.apply_mpl_style()
+    try:                                    # v2.83.0：彩色 emoji → 單色字形（⚙ 設定 →「外觀」可以換回 emoji；自我測試照原本的文字）
+        from . import monoicons as _MI
+        _MI.install(bool(cfg.get("mono_icons", not os.environ.get("LTA_SELFTEST"))))
+    except Exception:
+        pass
     from .widgets import install_cursor_end, install_no_wheel_change
     install_cursor_end(root)                # 每個文字輸入框：點進去游標放在文字最後
     install_no_wheel_change(root)           # 下拉選單、數字框：滾輪不換選項，照樣捲動參數區（使用者 2026-12-16）
