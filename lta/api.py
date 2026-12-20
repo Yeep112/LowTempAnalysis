@@ -5,13 +5,13 @@
     import sys
     sys.path.insert(0, r"D:\\LowTempAnalysis")          # 程式資料夾
     from lta import api
-    fig, res = api.plot(r"D:\\Data\\P038.db", guids=["aaaaaaaa-..."], analysis="微分 dV/dI · dI/dV",
+    fig, res = api.plot(r"D:\\Data\\X001.db", guids=["aaaaaaaa-..."], analysis="微分 dV/dI · dI/dV",
                         params={"window": 11}, pipeline=[{"key": "smooth", "on": True, "window": 7}])
     fig.savefig("fig.png", dpi=300)
 
 也可以只拿資料：
 
-    d = api.data(r"D:\\Data\\P038.db", guid="aaaaaaaa-...")     # {"I_bias": array, "meas_voltage_K2": array, ...}
+    d = api.data(r"D:\\Data\\X001.db", guid="aaaaaaaa-...")     # {"I_bias": array, "meas_voltage_K2": array, ...}
 
 這個檔不 import tkinter（沒有視窗的電腦、Jupyter 都可以用）。介面記在樣品資料夾的設定（移除的跳點、holder、閘極換算、
 lock-in 振幅、軸名稱）預設也會一起套用（use_saved=False 可以關掉）。

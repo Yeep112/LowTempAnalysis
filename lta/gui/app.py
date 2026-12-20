@@ -10643,7 +10643,7 @@ class App(OutputMixin):
         return n
 
     def sample_tags(self):
-        """這個資料庫的樣品（檔名開頭的編號，例如 P038）的標籤：和 Magic Tool 共用（yeep-core sampletags，v2.78.0）。"""
+        """這個資料庫的樣品（檔名開頭的編號，例如 X001）的標籤：和 Magic Tool 共用（yeep-core sampletags，v2.78.0）。"""
         sample = self.current_sample()
         if not sample:
             return []
@@ -10712,7 +10712,7 @@ class App(OutputMixin):
             se.pack(fill="x", pady=(4, 0))
             self._tag_sample_entry = se
         else:
-            tk.Label(win, text="（檔名開頭看不出樣品編號，例如 P038_…：沒有樣品的標籤）", bg=T.CARD, fg=T.MUTED,
+            tk.Label(win, text="（檔名開頭看不出樣品編號，例如 X001_…：沒有樣品的標籤）", bg=T.CARD, fg=T.MUTED,
                      font=T.font(8)).pack(anchor="w", pady=(8, 0))
         bar = tk.Frame(win, bg=T.CARD)
         bar.pack(fill="x", pady=(10, 0))
@@ -11496,7 +11496,7 @@ class App(OutputMixin):
             folder = os.path.basename(os.path.dirname(getattr(self.db, "path", "") or ""))
             if folder and safe.match(folder) and ".." not in folder:      # .db 所在的資料夾名稱（不是完整路徑）
                 ctx["folder"] = folder
-            m = self.SAMPLE_IN_NAME.match(stem or "")                     # 檔名開頭像樣品編號（P038_RT → P038）
+            m = self.SAMPLE_IN_NAME.match(stem or "")                     # 檔名開頭像樣品編號（X001_RT → X001）
             if m:                                                         # Yeep Hub 可以帶到 Magic Tool（v2.54.0）
                 ctx["sample"] = m.group(1)
             rows = [("最近分析", name or "—"), ("分析", f"{self.category} {title}"), ("run", ids or "—")]
@@ -11570,10 +11570,10 @@ class App(OutputMixin):
 
     def send_sample_to_magictool(self):
         """把現在這個資料庫的樣品編號傳給 Magic Tool（v2.55.0）：Magic Tool 打開或回到前面時就跳到那個樣品。
-        只傳樣品編號（檔名開頭像 P038 才有），不傳路徑或檔案。回傳訊息 id；沒有樣品編號回傳 None。"""
+        只傳樣品編號（檔名開頭像 X001 才有），不傳路徑或檔案。回傳訊息 id；沒有樣品編號回傳 None。"""
         sample = self.current_sample()
         if not sample:
-            self.status("這個資料庫的檔名看不出樣品編號（要像 P038_RT 這樣開頭）", "warn")
+            self.status("這個資料庫的檔名看不出樣品編號（要像 X001_RT 這樣開頭）", "warn")
             return None
         try:
             from ..core import yeepmsg

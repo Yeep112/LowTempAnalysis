@@ -1388,17 +1388,17 @@ def check_v282_integration():
     from .core import fabinfo as FI, fridgelog as FL, telegram as TG
     d = TMP.mkdtemp("lta_v282_")
     try:
-        samp = os.path.join(d, "P038")
+        samp = os.path.join(d, "X001")
         meas = os.path.join(samp, "measure", "cool1")
         os.makedirs(meas)
-        rec = {"label": "P038", "type": "graphene", "status": {"state": "measuring"},
+        rec = {"label": "X001", "type": "graphene", "status": {"state": "measuring"},
                "steps": [{"kind": "transfer", "params": {"layers": [["hBN", 25], ["graphene", 1], ["hBN", 38]]}},
                          {"kind": "contact", "substeps": [{"kind": "deposit", "params": {"layers": [["Cr", 5], ["Au", 70]]}}]},
                          {"kind": "afm", "params": {"hbn_nm": 37.5}}]}
-        with open(os.path.join(samp, "P038.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(samp, "X001.json"), "w", encoding="utf-8") as f:
             _json.dump(rec, f)
-        p, got = FI.find_record(os.path.join(meas, "P038_RT.db"))
-        assert got and got["label"] == "P038", p
+        p, got = FI.find_record(os.path.join(meas, "X001_RT.db"))
+        assert got and got["label"] == "X001", p
         assert FI.top_hbn_nm(got) == 38 and FI.gate_suggestion(got)["d_nm"] == 38.0
         assert "hBN 38 / graphene 1 / hBN 25" in FI.summary(got) and "Cr/Au 5/70" in FI.summary(got), FI.summary(got)
         assert FI.find_record(os.path.join(d, "x.db")) == (None, None)
@@ -1701,8 +1701,8 @@ def check_v278_tools(db_path, runs):
         old = os.environ.get("YEEP_DATA")
         os.environ["YEEP_DATA"] = d
         try:
-            STG.set_tags("p038", ["論文"], by="LowTempAnalysis")
-            assert STG.get("P038") == ["論文"] and str(STG.path()).startswith(d)
+            STG.set_tags("x001", ["論文"], by="LowTempAnalysis")
+            assert STG.get("X001") == ["論文"] and str(STG.path()).startswith(d)
         finally:
             if old is None:
                 os.environ.pop("YEEP_DATA", None)
@@ -2820,6 +2820,7 @@ def check_integration_prep(db_path):
     from .core import identity as ID, openrun as OR, results as RS
     from .core.db import QDB, with_lock_retry
     from . import release_check as RC
+    from .core import fakevalues as FV
     tmp = TMP.mkdtemp(prefix="lta_prep_")
     old_env = os.environ.get(ID.ENV)
     try:
@@ -2940,11 +2941,35 @@ def check_integration_prep(db_path):
         assert RC.is_noreply("Yeep112@users.noreply.github.com") and RC.is_noreply("noreply@anthropic.com")
         assert not RC.is_noreply("someone@gmail.com")
         tok = "gh" + "p_" + "a" * 36
-        bad = RC.scan_text(f"x = '{tok}'\nip = '" + "192.168." + "50.54" + "'\nurl = 'https://docs.google.com/" + "spreadsheets/d/"
+        bad = RC.scan_text(f"x = '{tok}'\nip = '" + FV.LAN_IP + "'\nurl = 'https://docs.google.com/" + "spreadsheets/d/"
                            + "b" * 30 + "'\nhost = '127.0.0.1'")
         kinds = {k for k, _f in bad}
         assert kinds == {"GitHub token", "寫死的 IP", "Google Sheet 網址"}, bad
         assert not RC.scan_text("version 2.43.0, 3.9.4; 10.5 μm; 1.2.3")
+        q = chr(34)                                                       # v2.86.0：拼出來的 IP 也要擋
+        assert {k for k, _f in RC.scan_text("ip = " + q + "10" + ".0." + q + " + x")} == {"用字串拼出來的 IP"}
+        assert not RC.scan_text("ip = FV.LAN_IP; v = " + q + "2.86" + q + " + ' 版'")
+        assert FV.LAN_IP.count(".") == 3 and not RC.scan_text(open(os.path.join(TOOL_ROOT, "lta", "core", "fakevalues.py"),
+                                                                    encoding="utf-8").read())
+
+        class _Out:                                                       # v2.86.0：預設分支、雜湊演算法
+            def __init__(self, text):
+                self.stdout = text
+
+        def fake_git(fmt, head):
+            def run(*args, **kw):
+                if args[:2] == ("rev-parse", "--show-object-format"):
+                    return _Out(fmt)
+                if args[:1] == ("ls-remote",):
+                    return _Out(head)
+                return _Out("")
+            return run
+        main_head = "ref: refs/heads/main\tHEAD\n" + "a" * 40 + "\tHEAD\n"
+        assert RC.repo_problems(fake_git("sha1\n", main_head)) == []
+        assert any("pending" in p for p in RC.repo_problems(fake_git("sha1", main_head.replace("main", "pending"))))
+        assert any("SHA-256" in p for p in RC.repo_problems(fake_git("sha256", main_head)))
+        assert RC.repo_problems(fake_git("--show-object-format", "")) == []          # 舊版 git、沒網路：跳過
+        assert RC.repo_problems(fake_git("sha1", main_head.replace("main", "x")), remote=False) == []
         rel_dir = os.path.join(tmp, "rel")
         os.makedirs(rel_dir)
         with open(os.path.join(rel_dir, "a.db"), "w"):
@@ -3530,10 +3555,10 @@ def check_offline():
         fk = _Fake()
         dbdir = os.path.join(d3, "Data")
         os.makedirs(dbdir)
-        for nm in ("P038_RT.db", "P038_4K.db", "Q101.db"):
+        for nm in ("X001_RT.db", "X001_4K.db", "Q101.db"):
             with open(os.path.join(dbdir, nm), "w", encoding="utf-8") as f:
                 f.write("")
-        fk._db_paths = {nm: os.path.join(dbdir, nm) for nm in ("P038_RT.db", "P038_4K.db", "Q101.db")}
+        fk._db_paths = {nm: os.path.join(dbdir, nm) for nm in ("X001_RT.db", "X001_4K.db", "Q101.db")}
         said, opened = [], []
         fk.status = lambda msg, kind="info": said.append((msg, kind))
         fk.open_db = opened.append
@@ -3548,7 +3573,7 @@ def check_offline():
             setattr(fk, name, getattr(_App, name).__get__(fk))
         fk.INBOX_EVERY_S, fk.SAMPLE_IN_NAME = _App.INBOX_EVERY_S, _App.SAMPLE_IN_NAME
         assert os.path.basename(fk._find_db({"db": "Q101"})) == "Q101.db"
-        assert fk._find_db({"sample": "p038"}).endswith(".db") and fk._find_db({"sample": "Z999"}) is None
+        assert fk._find_db({"sample": "x001"}).endswith(".db") and fk._find_db({"sample": "Z999"}) is None
         assert fk._find_db({"db": "../../Windows"}) is None
         YM.send("lowtempanalysis", "open", "yeephub", {"db": "Q101", "run": "12"})
         YM.send("lowtempanalysis", "open", "yeephub", {"sample": "Z999"})
@@ -3567,8 +3592,8 @@ def check_offline():
         assert YM.inbox("lowtempanalysis") == []                                    # 拿走了
         assert YM.announced()["lowtempanalysis"]["msg"] == YM.FORMAT                # 說了認得哪一版的格式
         # v2.55.0：把樣品傳給 Magic Tool（只有樣品編號）
-        fk.db = type("D", (), {"path": os.path.join(dbdir, "P038_RT.db")})()
-        assert fk.send_sample_to_magictool() and YM.inbox("magictool")[-1]["context"] == {"sample": "P038"}
+        fk.db = type("D", (), {"path": os.path.join(dbdir, "X001_RT.db")})()
+        assert fk.send_sample_to_magictool() and YM.inbox("magictool")[-1]["context"] == {"sample": "X001"}
         fk.db = type("D", (), {"path": os.path.join(dbdir, "data_2024.db")})()
         assert fk.send_sample_to_magictool() is None and said[-1][1] == "warn"
         YM.take("magictool")
@@ -3598,7 +3623,7 @@ def check_offline():
             _A._LOOK.update(keep_look)
             if keep_st is not None:
                 os.environ["LTA_SELFTEST"] = keep_st
-        assert _App.SAMPLE_IN_NAME.match("P038_RT").group(1) == "P038" and not _App.SAMPLE_IN_NAME.match("data_2024")
+        assert _App.SAMPLE_IN_NAME.match("X001_RT").group(1) == "X001" and not _App.SAMPLE_IN_NAME.match("data_2024")
         from .ai import tools as TL
         ro = {t["name"]: t["annotations"]["readOnlyHint"] for t in TL.specs("write", True)}
         assert ro.get("list_databases") is True and ro.get("select_runs") is False, ro

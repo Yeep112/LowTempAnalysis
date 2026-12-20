@@ -455,8 +455,8 @@ def _identity(run, rel):
 def pre_release_check(run, root, log, base_ref=None, untracked=False):
     """共用的發佈前檢查（release_check.py）；沒過回傳 False 並列出原因。"""
     from . import release_check as RC
-    log("\n--- 發佈前檢查（noreply email、文件、沒有 .db / token / IP / Google Sheet 網址）---")
-    probs = RC.check(run, root, base_ref=base_ref, untracked=untracked)
+    log("\n--- 發佈前檢查（noreply email、文件、沒有 .db / token / IP / Google Sheet 網址、預設分支 main、SHA-1）---")
+    probs = RC.check(run, root, base_ref=base_ref, untracked=untracked, remote=True)
     if probs:
         for p in probs[:20]:
             log("  ✗ " + p)

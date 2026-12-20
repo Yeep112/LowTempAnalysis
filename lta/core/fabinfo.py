@@ -118,7 +118,7 @@ def top_hbn_nm(rec):
 
 
 def summary(rec):
-    """清單上方那一行：「P038 · Tri-TaS2 · hBN 40 / TaS2 5 / hBN 20 nm · Cr/Au 10/70 · 量測中」。"""
+    """清單上方那一行：「X001 · graphene · hBN 30 / G / hBN 20 nm · Cr/Au 5/50 · 量測中」。"""
     if not rec:
         return ""
     parts = [str(rec.get("label") or "")]

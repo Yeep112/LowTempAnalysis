@@ -13,6 +13,24 @@
 （目前沒有）
 
 
+## v2.86.0（2026-12-20）— 發佈前檢查（預設分支、SHA-1、拼出來的 IP）、資料與隱私、虛構範例值
+
+- 來自「量測整合」的對話（使用者要把量測功能和分析整合；量測引擎放在新的**私人** repo `Yeep112/LowTempAnalysis-Measure`，
+  只裝在授權的電腦，實驗室所有人都能在那台量測電腦上用；這一版只做 LowTempAnalysis 這邊的準備，量測頁面還沒做）。
+- `lta/release_check.py`：`repo_problems(run, remote)`：`git rev-parse --show-object-format` 是 sha256 → 不能發佈；
+  `git ls-remote --symref origin HEAD` 的預設分支不是 main → 不能發佈（2026-12-20 YeepHub 的預設分支被設成 pending，一直沒人發現）。
+  `check(..., remote=False)` 預設不連網（自我測試用），`updater.pre_release_check` 傳 `remote=True`；連不上、舊版 git 就跳過那一項。
+  新樣式「用字串拼出來的 IP」：自我測試以前把 IP 拆成兩段字串相加，繞過了「寫死的 IP」檢查，拼出的是冷凍機溫控的真實位址。
+- 新 `lta/core/fakevalues.py`：`SAMPLE`（X001）、`WAFER`、`DB_NAME`、`CONTACTS`、`LAN_IP`、`DOC_IP`、`GPIB`。範例、測試要用樣品編號、IP 一律從這裡拿。
+- 自我測試、`lta/api.py`、`lta/gui/app.py`、`lta/core/fabinfo.py` 的樣品編號 P038（另一位使用者的編號）→ X001。
+  **還沒換**：yeep-core 複製來的 `hubstatus.py`、`sampletags.py`、`yeepmsg.py` 和 `docs/shared-code.md`（要先在 yeep-core 改）；release.json 的舊版說明不改。
+- README 新增「資料與隱私」（照 `bugreport.make_report` 實際放的東西寫：環境資訊、紀錄檔最後一段、設定檔含路徑、選擇附上的圖，不含 .db）。
+- 這份紀錄拿掉量測電腦的名稱和遠端連線方式（公開 repo）。之後實驗室環境的細節寫在私人的量測 repo `docs/`，真的 IP、位址只放 `%LOCALAPPDATA%`。
+- 測試：`check_integration_prep` 加拼出來的 IP、`repo_problems`（假的 git：main／pending／sha256／舊版 git／不連網）、fakevalues 本身不被擋。
+- **等使用者決定**：`jobs/quad_002.toml`、README 和 `Explore.ipynb` 裡的 quad_002 檔名、接點、run 編號是真的樣品；要換成虛構的嗎？
+  （`.gitignore` 已經擋 `jobs/*.toml`，但這個檔以前就被追蹤；直接從 repo 刪掉，收更新時會連使用者開發資料夾裡的那份一起刪，所以先不動。）
+- 下一步（量測整合）：量測頁面外框（有電腦授權＋有裝量測引擎才出現）、和量測引擎的介接；預設分支／雜湊的判斷搬進 yeep-core 共用。
+
 ## v2.85.0（2026-12-18）— 第二份清單
 
 - 這次在雲端裝了 python3-tk（Python 3.12，apt）＋ Xvfb，真的開視窗跑完整自我測試和截圖（以前只有假 Tk）；
@@ -1172,7 +1190,7 @@ v2.68.0 還沒收 → 同一版。
   `python -m lta monitor`（24 小時、讀 .db 與 Bluefors 溫度、Telegram、`/status`）；分析介面當掉或收更新不能中斷量測。
 - 量測範本沿用 `@analysis` / `P(...)` 的寫法（`@measurement`）；儀器上限、安全收尾（停止時 ramp 回 0）；
   AI 連線（MCP）與 Telegram 都**不能控制儀器**，只能看；Bluefors 只讀；量測中延後收更新。
-- 量測電腦：116-1（Chrome Remote Desktop），qcodes 0.38.1 + Python 3.9；資料 `D:\data\<使用者>\<樣品編號>\<樣品編號>_<日期>_<序號>.db`；
+- 量測電腦：qcodes 0.38.1 + Python 3.9；資料 `D:\data\<使用者>\<樣品編號>\<樣品編號>_<日期>_<序號>.db`；
   Bluefors 兩個網址在實驗室內網（存在設定檔，不寫進程式碼）；使用者自己包的 do1d / do2d 沒有 `set_shapes`。
 - 版本順序：①監看（只讀，先做）②量測範本 ③量完自動分析。
 
