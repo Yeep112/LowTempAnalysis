@@ -9,10 +9,10 @@
 
 在 Jupyter 裡：
     from lta import QDB
-    db = QDB(r"...\\quad_002_2026-11-14_01.db")
+    db = QDB(r"...\\W000_X001_2026-01-01_01.db")
     print(db.table())
-    c = db.load(116).curve()      # 1D：c.x / c.y（Axis），c.mode
-    m = db.load(142).map2d()      # 2D：m.slow / m.fast / m.z
+    c = db.load(12) .curve()      # 1D：c.x / c.y（Axis），c.mode
+    m = db.load(34) .map2d()      # 2D：m.slow / m.fast / m.z
 """
 def _read_version():
     import json

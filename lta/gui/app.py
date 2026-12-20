@@ -1098,7 +1098,7 @@ class App(OutputMixin):
         self._filter_entry = ttk.Entry(fr, textvariable=self.filter_var)
         self._filter_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
         search_tip = ("搜尋的寫法：\n"
-                      "・文字：名稱裡有這段字，例如 T_1.6K、I+_38、By\n"
+                      "・文字：名稱裡有這段字，例如 T_1.6K、I+_1、By\n"
                       "・104-116：run 範圍\n"
                       "・BG=20、BG=-20..20、BG=-20~0、TG=..0、TG=500mV：名稱裡的閘極電壓（單位自動換算）\n"
                       "・T=1..2、T=40..60mK：溫度範圍\n"
@@ -10971,7 +10971,7 @@ class App(OutputMixin):
         tk.Label(dlg, text="會把錯誤記錄、閃退記錄、一般輸出與軟體 / Python 版本壓成一個 zip。\n"
                  "不含任何 .db 量測資料；會包含資料夾路徑與介面設定。", bg=T.CARD, fg=T.MUTED,
                  font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 4))
-        tk.Label(dlg, text="發生了什麼事？（可留空，例如「開 quad_002 時整個關掉」）", bg=T.CARD, fg=T.TEXT,
+        tk.Label(dlg, text="發生了什麼事？（可留空，例如「開 X001 時整個關掉」）", bg=T.CARD, fg=T.TEXT,
                  font=T.font(10)).pack(anchor="w", padx=12)
         note = tk.Text(dlg, height=4, width=60, wrap="word", relief="solid", borderwidth=1,
                        bg=T.TEXT_BG, fg=T.TEXT, font=T.font(10))

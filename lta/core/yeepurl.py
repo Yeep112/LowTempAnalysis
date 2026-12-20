@@ -1,7 +1,7 @@
 """yeep:// 網址：自製軟體之間、Telegram 訊息裡的「一鍵開啟」。
 
 格式    yeep://<軟體>/<動作>?參數（參數要 URL 編碼）
-例      yeep://lta/open?db=D%3A%5Cdata%5Cquad_002.db&run=153&guid=<GUID>
+例      yeep://lta/open?db=D%3A%5Cdata%5CX001.db&run=153&guid=<GUID>
         yeep://lta/open?result=<結果檔路徑>
 
 Windows 上，yeep 這個網址開頭由「第一個註冊的軟體」接手（HKCU\\Software\\Classes\\yeep，不用系統管理員權限），

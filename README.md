@@ -155,7 +155,7 @@ LowTempAnalysis\
 - **log₁₀ dV/dI**：微分色圖時，通用設定的勾選會變成「log₁₀（色階＋切線）」，色圖和右邊切線一起取 log，弱的結構也看得到。
 - **2D 切線**：色圖只畫一次，點擊加切線、拖曳移動、右鍵清除都只重畫右邊的切線圖與標記線，大的色圖也很順。
 - 量測進行中勾「自動更新」，新的 run 會自動出現（每 10 秒檢查一次）；也可以按 F5。
-- 篩選欄：輸入文字（比對實驗描述與量測方式，例如 `T_1.6K`、`I+_38`、`V→I`），或 run 範圍 `104-116`；多個條件用空白分開。點欄位標題可以排序。
+- 篩選欄：輸入文字（比對實驗描述與量測方式，例如 `T_1.6K`、`I+_1`、`V→I`），或 run 範圍 `104-116`；多個條件用空白分開。點欄位標題可以排序。
 - 2D 色圖：**左鍵點色圖會在右邊加一條該位置的切線，右鍵清除**。
 - 「存圖」「CSV」預設存到 `{.db 所在資料夾}\01 Figure\gui\`；「新視窗」會把目前的圖複製出來並排比較。
 - **⚙ 設定**（右上角）：介面配色（5 組預設或自訂 HEX / RGB，重新開啟後套用）、預設的數據顏色循環、資料夾與輸出格式（寫回 `settings.toml`）、建立 / 修復捷徑、複製啟動檔到桌面。
@@ -224,7 +224,7 @@ LowTempAnalysis\
 - 「顯示」可切換：最終圖、轉折位置 + Ic、Stage 1–4 各自的圖、全部階段格狀總覽。
 - 結果文字是所有擬合的總表（依 R² 排序），參數貼在擬合邊界、AB 的 Tc 高於實際歸零溫度等狀況都會警告。
 - 「額外 Ic = 0 的溫度」用來給 Tc 上限（例如 3.1 K 已經沒有超導但沒選到那筆）。
-- 批次分析：在 `dvdi_vs_T` 加一段 `[job.ic_fit]` 就會一起擬合，範例在 `jobs\quad_002.toml`。
+- 批次分析：在 `dvdi_vs_T` 加一段 `[job.ic_fit]` 就會一起擬合，寫法見下面「設定檔寫法」。
 
 ### 左邊三層：① 量測方式 → ② 圖的種類 → ③ 分析功能
 
@@ -356,7 +356,7 @@ LowTempAnalysis\
 預設在 `{.db 所在資料夾}\01 Figure\{設定檔名稱}\`，跟原本 notebook 的習慣一樣：
 
 ```
-quad_002\01 Figure\quad_002\
+X001\01 Figure\X001\
 ├─ index.html            ← 所有分析的圖、數值、CSV 一頁看完
 ├─ _config_used.toml     ← 這次用的設定（日後可以對照）
 ├─ dVdI_vs_T_log\        ← 每個 job 一個資料夾
@@ -371,7 +371,7 @@ quad_002\01 Figure\quad_002\
 ## 設定檔寫法（jobs\*.toml）
 
 ```toml
-db = 'quad_002_2026-11-14_01.db'      # 完整路徑，或只寫檔名（自動在 data_root 底下找）
+db = 'W000_X001_2026-01-01_01.db'      # 完整路徑，或只寫檔名（自動在 data_root 底下找）
 
 [defaults]                             # 所有 job 共用
 voltage = "meas_voltage_K2"
@@ -380,23 +380,23 @@ voltage = "meas_voltage_K2"
 name = "dVdI_vs_T_log"                 # 輸出資料夾名稱
 type = "dvdi_vs_T"                     # 分析種類（見下表）
 scale = "log"
-edges = [[1.6, -870, 950], [2.8, -666, 718]]   # 依溫度內插
+edges = [[1.6, -900, 900], [2.8, -700, 700]]   # 依溫度內插
 
   [job.select]                         # 自動挑 run（放在 job 的最後面！）
-  contacts = "I+_38, V+_39, V-_40, I-_41"
+  contacts = "I+_1, V+_2, V-_3, I-_4"
   T_range = [1.6, 2.8]
   duplicates = "latest"
 ```
 
 **挑 run 的兩種方式**
 
-- `runs = [116, 115, 114]`：直接指定。
+- `runs = [12, 13, 14]`：直接指定。
 - `[job.select]`：依條件自動挑，**之後新量的資料只要符合條件就會自動加進去**。可用的條件：
 
 | 條件 | 說明 |
 |---|---|
 | `kind` | qcodes 實驗名稱，例如 `"IV"`、`"IV vs By"` |
-| `contacts` | 接點，例如 `"I+_38, V+_39, V-_40, I-_41"`（從實驗描述自動解析） |
+| `contacts` | 接點，例如 `"I+_1, V+_2, V-_3, I-_4"`（從實驗描述自動解析） |
 | `T_range` | 溫度範圍 `[1.6, 2.8]`（從描述的 `T_1.6K` 解析，也支援 `T_37mK`） |
 | `run_range` | run 編號範圍 `[104, 116]` |
 | `sweep` | `"I-->I+"`、`"I+->I-"`，或 `"none"` = 描述裡沒有標掃描方向的 |
@@ -459,18 +459,18 @@ edges = [[1.6, -870, 950], [2.8, -666, 718]]   # 依溫度內插
 
 ```python
 from lta.core import names
-names.apply(names.load(r"D:\data\quad_002_2026-11-14_01.db"))   # 之後的軸標籤、微分符號都用自訂名稱
+names.apply(names.load(r"D:\data\W000_X001_2026-01-01_01.db"))   # 之後的軸標籤、微分符號都用自訂名稱
 ```
 
 選單 **J** 會開 Jupyter Lab。`Explore.ipynb` 示範了用法：
 
 ```python
 from lta import QDB
-db = QDB(r"...\quad_002_2026-11-14_01.db")
+db = QDB(r"...\W000_X001_2026-01-01_01.db")
 print(db.table())                                    # 像 qc.experiments()
-c = db.load(116).curve()                             # 1D：c.x（施加）、c.y（量測），V→I 也適用
-m = db.load(142).map2d()                             # 2D：m.slow / m.fast / m.z
-runs = db.select(contacts="I+_38, V+_39, V-_40, I-_41", T_range=[1.6, 2.8], duplicates="latest")
+c = db.load(12).curve()                              # 1D：c.x（施加）、c.y（量測），V→I 也適用
+m = db.load(34).map2d()                              # 2D：m.slow / m.fast / m.z
+runs = db.select(contacts="I+_1, V+_2, V-_3, I-_4", T_range=[1.6, 2.8], duplicates="latest")
 ```
 
 最後一格示範怎麼直接呼叫介面上的分析功能畫圖，方便測試新寫的功能。
@@ -569,7 +569,7 @@ for row in F.summary():
 
 ## 和原本 notebook 的差異
 
-- 數值結果都對照過：轉折點表、Ic outer／inner、B0（run 142：7.80 mT，run 134：7.85 mT）、擬合參數都和 notebook 一致。notebook 裡 run 105、107、109、115 存的擬合輸出和現在程式碼重算的結果在小數點後第 2 位不同；用 notebook 原始程式碼直接重算也得到新工具的數字，可見那幾格的輸出是較早一次執行留下的。
+- 數值結果都和原本的分析 notebook 對照過（轉折點表、Ic outer／inner、B0、擬合參數一致）；notebook 裡少數格子存的是較早一次執行留下的輸出，用 notebook 原始程式碼重算也得到新工具的數字。
 - 原本 dV/dI 圖有幾處 x 軸標成 nA，實際單位是 μA，已修正。
 - 最後一格（`R_DC1_d`）用到未定義的變數，沒有移植。
 - `pyppt`（貼到 PowerPoint）沒有移植；結果統一存成圖檔與 `index.html`。

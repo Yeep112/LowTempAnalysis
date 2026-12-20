@@ -13,6 +13,21 @@
 （目前沒有）
 
 
+## v2.87.0（2026-12-20）— 範例全部換成虛構值、jobs\quad_002.toml 不再追蹤、收更新留住使用者的 jobs
+
+- 使用者 2026-12-20 同意把真實樣品的名稱、接點、run 編號換成虛構的（接著 v2.86.0）。
+- 換掉的地方：README（篩選欄例子、批次分析、結果放在哪、設定檔寫法、在 Jupyter 裡用、和原本 notebook 的差異那一段拿掉具體 run 和數值）、
+  `Explore.ipynb`、`擴充指南.md`、`jobs/_template.toml` 的說明、`lta/__init__.py`、`lta/core/db.py`、`openrun.py`、`results.py`、`yeepurl.py`、
+  `docs/data-format.md`、`lta/gui/app.py`（篩選說明、打包錯誤記錄的例子）、`lta/selftest.py` 的 `CONTACTS` 和篩選測試。
+  虛構值：資料庫 `W000_X001_2026-01-01_01.db`、樣品 X001、接點 `I+_1, V+_2, V-_3, I-_4`、run 12 / 34（同 `lta/core/fakevalues.py`）。
+- `jobs/quad_002.toml`：`git rm --cached`（`.gitignore` 本來就擋 `jobs/*.toml`，只是這個檔以前就被追蹤）。自我測試的 TOML 讀取測試改讀 `_template.toml`。
+  同事的電腦用自動更新，本來就不動 jobs，不受影響。
+- **使用者的開發資料夾**：收更新用的是電腦上「舊版」的收更新程式，git 合併會把 `jobs\quad_002.toml` 刪掉 →
+  請使用者收之前先備份；忘了的話用 `git show HEAD~2:jobs/quad_002.toml > jobs\quad_002.toml` 之類找回（GitHub 歷史裡也有）。
+- 以後不會再發生：`updater.keep_user_files()`（收更新合併後）：`git diff --diff-filter=D 合併前 HEAD` 裡符合 `USER_FILE_GLOBS`（`jobs/*.toml`，`_template.toml` 除外）
+  的檔，從合併前的 commit 寫回資料夾（已經有的不蓋）。測試在 `check_integration_prep`（`user_files_to_restore`、假的 git 跑 `keep_user_files`）。
+- 還沒換：yeep-core 複製來的檔和 `docs/shared-code.md` 裡的 P038（要先改 yeep-core）；release.json 舊版說明不改。
+
 ## v2.86.0（2026-12-20）— 發佈前檢查（預設分支、SHA-1、拼出來的 IP）、資料與隱私、虛構範例值
 
 - 來自「量測整合」的對話（使用者要把量測功能和分析整合；量測引擎放在新的**私人** repo `Yeep112/LowTempAnalysis-Measure`，

@@ -27,7 +27,7 @@ from .core import testtiming as TT
 from .core import tmpfiles as TMP
 
 TEMPS = [1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8]
-CONTACTS = "I+_38, V+_39, V-_40, I-_41"
+CONTACTS = "I+_1, V+_2, V-_3, I-_4"         # 虛構（同 lta/core/fakevalues.py）
 
 
 # ---------------------------------------------------------------------------
@@ -2921,8 +2921,10 @@ def check_integration_prep(db_path):
         got_t = MT.loads(sample)
         assert got_t["b"] == "C:\\data\\x" and got_t["job"][0]["select"]["w"] == 2 and got_t["t"]["k"] == 1000, got_t
         texts = [sample] + [open(os.path.join(TOOL_ROOT, f_), encoding="utf-8").read()
-                            for f_ in ("settings.example.toml", os.path.join("jobs", "quad_002.toml"))
-                            if os.path.exists(os.path.join(TOOL_ROOT, f_))]
+                            for f_ in ("settings.example.toml",) if os.path.exists(os.path.join(TOOL_ROOT, f_))]
+        readme_p = os.path.join(TOOL_ROOT, "README.md")                   # v2.87.0：完整範例改放在 README「設定檔寫法」
+        if os.path.exists(readme_p):
+            texts += re.findall(r"```toml\n(.*?)```", open(readme_p, encoding="utf-8").read(), re.S)
         try:
             import tomllib as _tl
         except ImportError:
@@ -2970,6 +2972,27 @@ def check_integration_prep(db_path):
         assert any("SHA-256" in p for p in RC.repo_problems(fake_git("sha256", main_head)))
         assert RC.repo_problems(fake_git("--show-object-format", "")) == []          # 舊版 git、沒網路：跳過
         assert RC.repo_problems(fake_git("sha1", main_head.replace("main", "x")), remote=False) == []
+        # v2.87.0：repo 不再追蹤的 jobs\*.toml，收更新時把開發資料夾裡的那份留下來
+        from . import updater as _U
+        assert _U.user_files_to_restore(["jobs/a.toml", "jobs/_template.toml", "lta/x.py", "jobs/sub/b.toml"]) == ["jobs/a.toml"]
+        keep_dir = os.path.join(tmp, "keep")
+        os.makedirs(os.path.join(keep_dir, "jobs"))
+        with open(os.path.join(keep_dir, "jobs", "mine.toml"), "w", encoding="utf-8") as f_:
+            f_.write("old = 1\n")
+
+        class _Res:
+            def __init__(self, text, code=0):
+                self.stdout, self.returncode = text, code
+
+        def keep_run(*args, **kw):
+            if args[:1] == ("diff",):
+                return _Res("jobs/gone.toml\njobs/mine.toml\njobs/_template.toml\nlta/x.py\n")
+            if args[:1] == ("show",):
+                return _Res("db = 'x.db'\n") if args[1].endswith("gone.toml") else _Res("", 128)
+            return _Res("")
+        assert _U.keep_user_files(keep_run, keep_dir, "abc", lambda *a: None) == ["jobs/gone.toml"]
+        assert open(os.path.join(keep_dir, "jobs", "gone.toml"), encoding="utf-8").read() == "db = 'x.db'\n"
+        assert open(os.path.join(keep_dir, "jobs", "mine.toml"), encoding="utf-8").read() == "old = 1\n"   # 已經有的不蓋
         rel_dir = os.path.join(tmp, "rel")
         os.makedirs(rel_dir)
         with open(os.path.join(rel_dir, "a.db"), "w"):
@@ -3902,14 +3925,14 @@ def check_runfilter():
     assert hits("BG=-20..20") == [0, 1] and hits("BG=20..-20") == [0, 1] and hits("BG=−20~0") == [1]
     assert hits("TG=0.5") == [2] and hits("TG=500mV") == [2] and hits("TG=..0") == [0] and hits("BG=5..") == [0]
     assert hits("T=1..2") == [1, 3] and hits("T=40..60mK") == [0], (hits("T=1..2"), hits("T=40..60mK"))
-    for tok in ("BG=", "I+_38", "T_1.6K", "BG=abc", "104-116"):
+    for tok in ("BG=", "I+_1", "T_1.6K", "BG=abc", "104-116"):
         assert vc(tok) is None, tok
     # 打錯時說原因；不是條件的詞不吵
     from .core.runfilter import token_problem as tp, voltage_text, voltage_settings
     assert "2O 不是數字" in tp("BG=2O") and "0 打成字母 O" in tp("BG=2O"), tp("BG=2O")
     assert "X 不是認得的單位" in tp("BG=20X") and "要填數字" in tp("BG=") and "a 不是數字" in tp("BG=a..b")
     assert "左邊" in tp("1BG=3")
-    for tok in ("BG=20", "BG=-20..20", "T_1.6K", "I+_38", "104-116"):
+    for tok in ("BG=20", "BG=-20..20", "T_1.6K", "I+_1", "104-116"):
         assert tp(tok) is None, tok
     # 清單的「閘極」欄：只取電壓（V / mV），不取 I=4e-8 這種
     assert voltage_text(names[0]) == "BG=20, TG=−15" and voltage_text("IV, I=4e-8, BG_26, TG_10") == ""

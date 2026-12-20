@@ -452,6 +452,38 @@ def _identity(run, rel):
     return ("-c", f"user.name={name}", "-c", f"user.email={owner}@users.noreply.github.com")
 
 
+USER_FILE_GLOBS = ("jobs/*.toml",)          # 使用者自己的檔：repo 不再追蹤時，收更新不能把開發資料夾裡的那份刪掉
+USER_FILE_KEEP_OUT = {"jobs/_template.toml"}
+
+
+def user_files_to_restore(deleted):
+    """收更新時被新版本「從 repo 拿掉」的檔案裡，哪些是使用者自己的（v2.87.0）。deleted：相對路徑（/ 分隔）。"""
+    import fnmatch
+    return [f for f in deleted if f not in USER_FILE_KEEP_OUT and
+            any(fnmatch.fnmatch(f, g) and f.count("/") == g.count("/") for g in USER_FILE_GLOBS)]   # * 不跨資料夾
+
+
+def keep_user_files(run, root, old, log=print):
+    """v2.87.0：新版本不再追蹤某個 jobs/*.toml（例如範例改成虛構的）時，git 合併會把開發資料夾裡的那份刪掉；
+    從合併前的 commit 把內容寫回去（.gitignore 擋著，之後不會再被上傳）。回傳寫回去的檔名。"""
+    out = run("diff", "--name-only", "--diff-filter=D", old, "HEAD", check=False, quiet=True,
+              extra=("-c", "core.quotepath=off"))
+    back = []
+    for rel_path in user_files_to_restore([l.strip() for l in (out.stdout or "").splitlines() if l.strip()]):
+        dest = os.path.join(root, *rel_path.split("/"))
+        if os.path.exists(dest):
+            continue
+        got = run("show", f"{old}:{rel_path}", check=False, quiet=True)
+        if getattr(got, "returncode", 1) != 0:
+            continue
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "w", encoding="utf-8", newline="") as f:
+            f.write(got.stdout)
+        back.append(rel_path)
+        log(f"（{rel_path} 不再放在 GitHub 上，你資料夾裡的這份已經留下來）")
+    return back
+
+
 def pre_release_check(run, root, log, base_ref=None, untracked=False):
     """共用的發佈前檢查（release_check.py）；沒過回傳 False 並列出原因。"""
     from . import release_check as RC
@@ -827,6 +859,7 @@ def _receive(log, ask, root, test, out):
             run("reset", "--hard", old, check=False, quiet=True)
             log(f"{pend} 不是接在目前的 {branch} 後面（可能 main 之後又有新的發佈）。請告訴 Claude「pending 需要重新整理」。")
             return False
+    keep_user_files(run, root, old, log)
     rel = read_release(os.path.join(root, "release.json"))
 
     def undo(reason):

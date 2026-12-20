@@ -1,9 +1,9 @@
 """命令列直接開某一個 run（例如之後「實驗室助手」在 Telegram 按「用 LTA 開啟」）。
 
-    LowTempAnalysis --db "D:\\data\\王小明\\TaS2_01\\quad_002.db" --run 153
+    LowTempAnalysis --db "D:\\data\\王小明\\TaS2_01\\X001.db" --run 153
     LowTempAnalysis --db "D:\\data" --guid aaaaaaaa-0000-...      （--db 給資料夾：在裡面的 .db 找這個 GUID）
     LowTempAnalysis --guid aaaaaaaa-0000-...                      （沒給 --db：在設定的資料夾 data_root 找）
-    LowTempAnalysis "D:\\...\\quad_002.db"                         （舊用法：只開資料庫，照樣可以）
+    LowTempAnalysis "D:\\...\\X001.db"                         （舊用法：只開資料庫，照樣可以）
 
 找不到檔案、run 或 GUID 時不當掉：照常開軟體，狀態列說明哪裡不對（resolve 回傳的 problem）。
 """

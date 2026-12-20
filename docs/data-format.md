@@ -15,7 +15,7 @@ LowTempAnalysis 按「⬇ 存圖」或「CSV」時，可以順便存一份結果
     "app": "LowTempAnalysis",
     "app_version": "2.43.0",
     "user": "顯示名稱",
-    "db_path": "D:\\data\\<使用者>\\<樣品編號>\\quad_002.db",
+    "db_path": "D:\\data\\<使用者>\\<樣品編號>\\X001.db",
     "run_id": 153,
     "qcodes_guid": "aaaaaaaa-0000-0000-0000-000000000000",
     "runs": [
@@ -85,11 +85,11 @@ LowTempAnalysis 直接用 SQLite 讀，不需要安裝 qcodes，以唯讀模式�
 ## 4. 命令列開啟
 
 ```
-LowTempAnalysis.pyw --db "D:\data\王小明\TaS2_01\quad_002.db" --run 153
+LowTempAnalysis.pyw --db "D:\data\王小明\TaS2_01\X001.db" --run 153
 LowTempAnalysis.pyw --db "D:\data" --guid <GUID>     # --db 給資料夾：在裡面（含子資料夾）的 .db 找
 LowTempAnalysis.pyw --guid <GUID>                    # 沒給 --db：在 ⚙ 設定的資料夾（data_root）找
-run_analysis.bat --db "…\quad_002.db" --run 153       # 一樣的參數
-python -m lta app --db "…\quad_002.db" --run 153
+run_analysis.bat --db "…\X001.db" --run 153       # 一樣的參數
+python -m lta app --db "…\X001.db" --run 153
 ```
 
 LowTempAnalysis.pyw --result "…\xxx.mtres.json"       # 開結果檔：回到當時的資料庫、run、功能和參數

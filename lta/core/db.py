@@ -2,9 +2,9 @@
 
 用法：
     from lta.db import QDB
-    db = QDB(r"...\\quad_002_2026-11-14_01.db")
+    db = QDB(r"...\\W000_X001_2026-01-01_01.db")
     db.runs()                 # 所有 run 的資訊（list of RunInfo）
-    ds = db.load(116)         # 讀一個 run
+    ds = db.load(12)          # 讀一個 run
     I, V = ds.xy()            # 自動找電流、電壓
 """
 from __future__ import annotations
@@ -24,8 +24,8 @@ from .measurement import (is_field, is_gate, plain, run_condition, Axis, Curve, 
 
 # ---------------------------------------------------------------------------
 # 從實驗名稱解析資訊
-#   例：'IV_I+_38, V+_39, V-_40, I-_41, T_1.6K_I-_I+'
-#       'IV_I+_38, V+_39, V-_40, I-_41, T_1.6K, By'
+#   例：'IV_I+_1, V+_2, V-_3, I-_4, T_1.6K_I-_I+'
+#       'IV_I+_1, V+_2, V-_3, I-_4, T_1.6K, By'
 # ---------------------------------------------------------------------------
 _RE_T = re.compile(r"T_([0-9]*\.?[0-9]+)\s*(mK|K)", re.IGNORECASE)
 _RE_CONTACTS = re.compile(r"(I\+_\d+.*?I-_\d+)")
@@ -61,7 +61,7 @@ def parse_exp_name(name: str) -> dict:
 class RunInfo:
     run_id: int
     exp_id: int
-    exp_name: str             # 實驗描述（qcodes sample_name），例如 'IV_I+_38, ..., T_1.6K'
+    exp_name: str             # 實驗描述（qcodes sample_name），例如 'IV_I+_1, ..., T_1.6K'
     sample_name: str
     kind: str                 # qcodes 實驗名稱，例如 IV、VI、IV vs By
     parameters: list
@@ -419,7 +419,7 @@ class QDB:
             params_list = [p for p in (params or "").split(",") if p]
             # qcodes: load_or_create_experiment(name, sample_name)
             #   name        → 'IV'、'IV vs By'（量測種類）
-            #   sample_name → 'IV_I+_38, V+_39, V-_40, I-_41, T_1.6K'（描述，溫度在這裡）
+            #   sample_name → 'IV_I+_1, V+_2, V-_3, I-_4, T_1.6K'（描述，溫度在這裡）
             kind = (exp_name or "").strip()
             description = (sample or exp_name or "").strip()
             parsed = parse_exp_name(description)

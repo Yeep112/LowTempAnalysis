@@ -9,7 +9,7 @@
       "created": "2026-12-07T10:45:12+08:00",
       "provenance": {
         "app": "LowTempAnalysis", "app_version": "2.43.0", "user": "顯示名稱",
-        "db_path": "D:\\\\data\\\\...\\\\quad_002.db",
+        "db_path": "D:\\\\data\\\\...\\\\X001.db",
         "run_id": 153, "qcodes_guid": "aaaaaaaa-0000-...",      ← 第一筆
         "runs": [{"run_id": 153, "qcodes_guid": "..."}, ...],    ← 全部（多筆分析）
         "params": {...完整分析參數...}
