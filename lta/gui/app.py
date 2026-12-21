@@ -2303,12 +2303,30 @@ class App(OutputMixin, MeasureMixin):
         if not self.gui_settings.get("auto_title", True):
             return ""
         items = self.last_items if items is None else items
-        names = []
+        names, ids = [], []
         for it in items or ():
-            n = str(getattr(getattr(it, "info", None), "exp_name", "") or "").strip()
+            info = getattr(it, "info", None)
+            n = str(getattr(info, "exp_name", "") or "").strip()
             if n and n not in names:
                 names.append(n)
-        return names[0] if len(names) == 1 else ""
+            rid = getattr(info, "run_id", None)
+            if rid is not None and rid not in ids:
+                ids.append(int(rid))
+        if len(names) != 1:
+            return ""
+        return self.run_title(names[0], ids)                # v2.92.1（使用者 2026-12-21）：標題標第幾個 run
+
+    @staticmethod
+    def run_title(name, ids):
+        """「run 12 · 名稱」；好幾筆同名：「run 7, 8 · 名稱」，超過 4 筆「run 7–15（9 筆）· 名稱」。"""
+        ids = sorted(int(i) for i in ids or ())
+        if not ids:
+            return name
+        if len(ids) <= 4:
+            tag = "run " + ", ".join(map(str, ids))
+        else:
+            tag = f"run {ids[0]}–{ids[-1]}（{len(ids)} 筆）"
+        return f"{tag} · {name}" if name else tag
 
     # ---------------------------------------------------------------- 文字標籤改在哪裡：這張圖 / 這個分析的所有圖（使用者 2026-12-15）
     TEXT_KEYS = ("title", "xlabel", "ylabel", "zlabel")
@@ -2370,8 +2388,10 @@ class App(OutputMixin, MeasureMixin):
         if own:                                          # 只給這張圖的標題最優先
             return own, auto, True
         saved = str((self.labels.get(a.name) or {}).get("suptitle") or "").strip()
-        if saved and saved != auto and saved in {str(getattr(r, "exp_name", "") or "").strip() for r in self.all_runs}:
-            saved = ""
+        if saved and saved != auto:                      # 存的是某一筆的資料名稱（或「run N · 名稱」）→ 當成沒改過
+            names = {str(getattr(r, "exp_name", "") or "").strip() for r in self.all_runs}
+            if saved in names or (" · " in saved and saved.startswith("run ") and saved.split(" · ", 1)[1] in names):
+                saved = ""
         return (saved or auto), auto, bool(saved)
 
     def _apply_labels(self, a, items=None):
@@ -2380,7 +2400,7 @@ class App(OutputMixin, MeasureMixin):
         if custom:
             self.fig.suptitle(self._label_value(shown))
         elif auto and not getattr(self.fig, "_suptitle", None):          # 功能自己沒有標題：用資料名稱
-            self.fig.suptitle(auto, fontsize=11)
+            self.fig.suptitle(auto, fontsize=11, wrap=True)               # 「run N · 名稱」很長時換行，不要被切掉
         line = self.snap_fig_line(items)                                 # ⓘ 儀器設定「加到圖上」：標題下面一行
         if line:
             st = getattr(self.fig, "_suptitle", None)

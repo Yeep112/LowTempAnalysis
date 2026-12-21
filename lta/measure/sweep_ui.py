@@ -242,8 +242,16 @@ class SweepPanel:
         self.ysel.bind("<<ComboboxSelected>>", lambda e: self.redraw(force=True))
         from matplotlib.figure import Figure
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-        self.fig = Figure(figsize=(4, 3), dpi=90, layout="constrained")
-        self.ax = self.fig.add_subplot(111)
+        self.fig = Figure(figsize=(4, 4.4 if self.dim == 2 else 3), dpi=90, layout="constrained")
+        if self.dim == 2:                    # v2.92.1：色圖下面一張「最後一條」的切線（量的時候看每條 IV 的形狀）
+            gs = self.fig.add_gridspec(2, 1, height_ratios=[3, 1.6])
+            self.ax = self.fig.add_subplot(gs[0])
+            self.ax_cut = self.fig.add_subplot(gs[1])
+            self.cut_prev, = self.ax_cut.plot([], [], "-", lw=1, color="#9e9e9e", label="上一條")
+            self.cut_line, = self.ax_cut.plot([], [], ".-", ms=3, lw=1, color="#1565c0", label="現在這條")
+        else:
+            self.ax = self.fig.add_subplot(111)
+            self.ax_cut = None
         self.line, = self.ax.plot([], [], ".-", ms=3, lw=1)
         self.img = None
         self.cbar = None
@@ -684,9 +692,11 @@ class SweepPanel:
         key = (d.get("db"), d.get("name"), d.get("run_id"), d.get("template"))
         if d.get("since", 0) == 0 or key != self.meta.get("key"):
             self.xs, self.ss, self.ys = [], [], {k: [] for k in d.get("ys") or {}}
-            self.meta = {"key": key, "xname": d.get("xname"), "xunit": d.get("xunit"), "yunits": d.get("yunits") or {},
+            self.meta = {"key": key, "run_id": d.get("run_id"), "xname": d.get("xname"), "xunit": d.get("xunit"),
+                         "yunits": d.get("yunits") or {},
                          "name": d.get("name"), "dim": d.get("dim", 1), "shape": d.get("shape"),
                          "slow_values": d.get("slow_values"), "sname": d.get("sname"), "sunit": d.get("sunit")}
+            self._cut_leg = False
             names = list(d.get("ys") or {})
             self.ysel["values"] = names
             if self.ysel.get() not in names:
@@ -728,8 +738,29 @@ class SweepPanel:
             self.ax.relim()
             self.ax.autoscale_view()
         self.ax.set_xlabel(f"{m.get('xname', '')} ({m.get('xunit', '')})")
-        self.ax.set_title(m.get("name") or "", fontsize=9)
+        self.ax.set_title(self.title(), fontsize=9)
         self.canvas.draw_idle()
+
+    def title(self):
+        """「run 12 · 名稱」（v2.92.1，使用者：每一筆量測的數據標題都要標第幾個 run）。"""
+        m = self.meta
+        name = m.get("name") or ""
+        rid = m.get("run_id")
+        return (f"run {rid} · {name}" if name else f"run {rid}") if rid is not None else name
+
+    def last_line(self, yk=None):
+        """2D：正在量的那一條（和上一條）：(慢軸的值, 第幾條, xs, ys, 上一條 xs, 上一條 ys)；還沒有點 → None。"""
+        shape = self.meta.get("shape")
+        ys = self.ys.get(yk or self.ysel.get()) or []
+        if not shape or not ys:
+            return None
+        nf = int(shape[1])
+        n = min(len(ys), len(self.xs))
+        j = (n - 1) // nf
+        a = j * nf
+        sv = (self.meta.get("slow_values") or [None] * int(shape[0]))[j] if j < int(shape[0]) else None
+        prev = (self.xs[a - nf:a], ys[a - nf:a]) if j else ([], [])
+        return sv, j, self.xs[a:n], ys[a:n], prev[0], prev[1]
 
     def _draw_map(self, yk, yu):
         import numpy as np
@@ -758,6 +789,28 @@ class SweepPanel:
         if self.cbar is not None:
             self.cbar.set_label(f"{yk} ({yu})" if yk else "")
         self.ax.set_ylabel(f"{m.get('sname') or ''} ({m.get('sunit') or ''})")
+        last = self.last_line(yk)
+        ac = self.ax_cut
+        if ac is not None:
+            if last is None:
+                self.cut_line.set_data([], [])
+                self.cut_prev.set_data([], [])
+                ac.set_title("最後一條（還沒有資料）", fontsize=8)
+            else:
+                sv_, j, cx, cy, px, py = last
+                self.cut_line.set_data(cx, cy)
+                self.cut_prev.set_data(px, py)
+                ns = int((m.get("shape") or [0])[0])
+                svt = f"{m.get('sname') or ''} = {sv_:.4g} {m.get('sunit') or ''}" if sv_ is not None else ""
+                ac.set_title(f"最後一條：{svt}（第 {j + 1} / {ns} 條，{len(cx)} 點）", fontsize=8)
+                if px and not getattr(self, "_cut_leg", False):
+                    ac.legend(fontsize=7, loc="best")
+                    self._cut_leg = True
+            ac.set_xlabel(f"{m.get('xname', '')} ({m.get('xunit', '')})", fontsize=8)
+            ac.set_ylabel(f"{yk} ({yu})" if yk else "", fontsize=8)
+            ac.tick_params(labelsize=7)
+            ac.relim()
+            ac.autoscale_view()
 
     def _resize_now(self):
         self._resize_job = None

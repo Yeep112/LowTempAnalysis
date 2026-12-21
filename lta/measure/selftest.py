@@ -1002,6 +1002,7 @@ def check_gui():
                 break
         assert eng.result and eng.result["points"] == 15 and not eng.result["aborted"], eng.result
         assert len(sp.line.get_xdata()) == 15, "即時曲線沒有畫到全部的點"
+        assert sp.ax.get_title().startswith(f"run {eng.result['run_id']} · "), ("即時圖的標題要標第幾個 run", sp.ax.get_title())
         assert "量完 15 點" in sp.prog_lab.cget("text"), sp.prog_lab.cget("text")
         assert abs(bk.values["src.current"]) < 1e-15, "IV 量完電流要歸零"
         assert sp.open_result() and opened == [(eng.result["db"], eng.result["run_id"])]
@@ -1072,6 +1073,22 @@ def check_gui():
         r2 = _QDB(eng.result["db"]).runs()[-1]
         assert r2.is_2d and r2.condition == "field" and r2.mode == "current_bias"
         assert "disabled" not in sp2.btn_open.state() and "量完 36 點" in sp2.prog_lab.cget("text")
+        sp2.redraw(force=True)                                              # v2.92.1：標題標 run、色圖下面「最後一條」切線
+        assert sp2.ax.get_title().startswith(f"run {eng.result['run_id']} · "), sp2.ax.get_title()
+        _ll = sp2.last_line()
+        assert _ll and _ll[1] == 3 and len(_ll[2]) == 9 and len(_ll[4]) == 9 and abs(_ll[0] - 2e-3) < 1e-12, _ll
+        assert len(sp2.cut_line.get_xdata()) == 9 and len(sp2.cut_prev.get_xdata()) == 9
+        assert "第 4 / 4 條" in sp2.ax_cut.get_title(), sp2.ax_cut.get_title()
+        _ys = sp2.ys[sp2.ysel.get()]
+        assert list(sp2.cut_line.get_ydata()) == _ys[27:36], "切線要是最後一條（第 4 條）的資料"
+        _keep = (list(sp2.xs), {k: list(v) for k, v in sp2.ys.items()})
+        for k in sp2.ys:                                                    # 量到一半：第 3 條只有 5 點
+            sp2.ys[k] = sp2.ys[k][:23]
+        sp2.xs = sp2.xs[:23]
+        _ll = sp2.last_line()
+        assert _ll[1] == 2 and len(_ll[2]) == 5 and len(_ll[4]) == 9, _ll[:2]
+        sp2.xs, sp2.ys = _keep
+        sp2.redraw(force=True)
         for w, h in ((760, 480), (1366, 768)):
             root.geometry(f"{w}x{h}")
             pump(0.3)

@@ -6711,10 +6711,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 t_ = getattr(app.fig, "_suptitle", None)
                 return t_.get_text() if t_ is not None and t_.get_visible() else ""
             name1, name2 = info1.exp_name.strip(), info2.exp_name.strip()
-            assert name1 and name1 != name2 and _sup() == name1, (name1, _sup())
+            title1 = f"run {info1.run_id} · {name1}"                           # v2.92.1：標題標第幾個 run
+            title2 = f"run {info2.run_id} · {name2}"
+            assert name1 and name1 != name2 and _sup() == title1, (title1, _sup())
+            assert app.run_title("X", [9, 7]) == "run 7, 9 · X" and app.run_title("X", range(3, 9)) == "run 3–8（6 筆） · X"
             w_ = app.edit_labels()
             root.update()
-            assert w_._title_var.get() == name1, w_._title_var.get()            # 先填好資料名稱
+            assert w_._title_var.get() == title1, w_._title_var.get()           # 先填好資料名稱
             w_._scope.set("analysis")                                            # （這一段測「這個分析的所有圖」）
             w_._title_var.set("SynthTitle 改過的")
             w_._apply(True)
@@ -6723,14 +6726,20 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             w_ = app.edit_labels()
             root.update()
             assert w_._title_var.get() == "SynthTitle 改過的" and w_._scope.get() == "analysis"
-            w_._title_var.set(name1)                                             # 改回資料名稱 = 沒改（換資料會跟著換）
+            w_._title_var.set(title1)                                            # 改回資料名稱 = 沒改（換資料會跟著換）
             w_._apply(True)
             _plot_done()
             assert app.labels[a_t.name]["suptitle"] == "", app.labels[a_t.name]
             app.labels[a_t.name]["suptitle"] = name1                             # 以前自己打的名稱
             app.tree.selection_set([str(runs["iv"][1])])
             _plot_done()
-            assert _sup() == name2, ("換一筆資料，標題要換成這一筆的名稱", _sup())
+            assert _sup() == title2, ("換一筆資料，標題要換成這一筆的名稱", _sup())
+            app.labels[a_t.name]["suptitle"] = title1                            # 存的是「run N · 名稱」也一樣
+            _plot_done()
+            app.plot()
+            _plot_done()
+            assert _sup() == title2, ("存的是另一筆的 run 標題：當成沒改過", _sup())
+            app.labels[a_t.name]["suptitle"] = name1
             app.tree.selection_set([str(runs["iv"][0]), str(runs["iv"][1])])
             _plot_done()
             assert _sup() == "", ("名稱不一樣的好幾筆：不自動加標題", _sup())
