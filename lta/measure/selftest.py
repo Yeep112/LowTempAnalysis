@@ -908,11 +908,24 @@ def check_gui():
         con.tabs.select(0)
         root.geometry("1024x640")
         pump(0.2)
-        t0 = time.time()                                                  # 拖曳視窗：連續改大小不能卡
+        # 拖曳視窗：連續改大小不能卡。v2.91.0：扣掉這台電腦改一個空視窗大小本身要的時間（雲端 Windows 光是改視窗大小就很慢），
+        # 只算控制台自己多花的時間，才不會因為機器忙就失敗、也抓得到控制台真的變慢
+        blank = tk.Toplevel(root)
+        ttk_f = tk.Frame(blank)
+        ttk_f.pack(fill="both", expand=True)
+        blank.update()
+        t0 = time.time()
+        for i in range(40):
+            blank.geometry(f"{800 + 10 * i}x{500 + 5 * i}")
+            blank.update()
+        base = time.time() - t0
+        blank.destroy()
+        t0 = time.time()
         for i in range(40):
             root.geometry(f"{800 + 10 * i}x{500 + 5 * i}")
             root.update()
-        assert time.time() - t0 < 4.0, f"連續改大小太慢：{time.time() - t0:.1f} 秒"
+        took = time.time() - t0
+        assert took - base < 3.0, f"連續改大小太慢：{took:.1f} 秒（空視窗 {base:.1f} 秒，控制台多花 {took - base:.1f} 秒）"
         con.close(shutdown_sim=False)
     finally:
         try:
