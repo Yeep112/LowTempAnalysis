@@ -328,6 +328,21 @@ def _volt_skip(values, p, name):
     return bool(v.size) and float(np.max(np.abs(v))) / p > VOLT_MAX_SHOWN
 
 
+# v2.89.1：資料庫裡的單位帶前綴（實驗室的 ScaledParameter 常寫 unit="nA"、"μV"）→ 讀進來時換成 SI 基本單位
+# （數值一起乘上去）。以前直接把 nA 的數字當成 A：軸的單位自動挑錯（−1000…1000 標成 μA、「I (nA) (nA)」），
+# 微分 dV/dI、電阻、Ic 等全部差了前綴的倍數。
+_UNIT_PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9}
+_BASE_UNITS = ("A", "V", "T", "K", "Ohm", "ohm", "Ω", "S", "Hz", "W")
+
+
+def base_unit(unit):
+    """'nA' → ('A', 1e-9)；'μV' → ('V', 1e-6)；'kOhm' → ('Ohm', 1e3)；'A'、'deg'、'' → (原樣, 1.0)。"""
+    u = str(unit or "").strip()
+    if len(u) >= 2 and u not in _BASE_UNITS and u[0] in _UNIT_PREFIX and u[1:] in _BASE_UNITS:
+        return u[1:], _UNIT_PREFIX[u[0]]
+    return u, 1.0
+
+
 def si_scale(values, unit: str, choice: str = "自動", name: str = None):
     """回傳 (除數, 顯示單位)。例：1.2e-3 A → (1e-6, 'μA')。name：軸的參數名稱（電壓單位不套用在閘極）。"""
     if unit in ("", None):

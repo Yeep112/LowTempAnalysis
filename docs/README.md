@@ -30,6 +30,8 @@ analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回
   控制台的 `measure/sweep_ui.py`（表單、即時曲線）；`measure/unlock.py`／`unlock_ui.py` 解鎖精靈；`measure/procs.py` notebook kernel 提醒；
   `measure/client.py` 的 `engine_python()` 真實模式找有 qcodes 的 Python。控制台預設嵌在主視窗（`Console(frame, actions=…)`）。
   設計決定見 `docs/measure-decisions.md`。
+- **單位**（v2.91.0）：.db 裡帶前綴的單位（nA、μV、kOhm、mT…）讀進來就換成 SI（`measurement.base_unit`），之後的分析一律假設 SI；
+  原本的單位在 `Dataset.raw_units`。
 - **讀資料**：`core/db.py` 直接讀 SQLite，不需要安裝 qcodes；以唯讀模式開啟，不會修改原始資料。
   遇到 `database is locked`（量測程式正在寫入）會等 0.2、0.4、0.8、1.6 秒重試。
 - **量測模式**：`core/measurement.py` 判斷 給 I 量 V（4 點）或 給 V 量 I（2 點），功能名稱跟著改寫。

@@ -13,6 +13,22 @@
 （目前沒有）
 
 
+## v2.91.0（2026-12-21）— 帶前綴的單位（nA、μV）換成 SI；更新完自動重開
+
+- **單位**（使用者 2026-12-21：「自動讀取座標軸的功能沒有貼合 data 本身，導致分析還有微分會計算錯誤」，附 run 12 的截圖）：
+  實驗室的 ScaledParameter 把 appl_current 存成 unit="nA"（數字 −1000…1000 = ±1 μA）。以前整套程式假設 .db 裡是 SI，
+  直接把 nA 的數字當成 A：自動單位挑錯（±1000 標成 μA，或標成「I (nA) (nA)」）、derivative_unit 變成「V/nA」、dV/dI 差 1e9 倍、
+  量測方式判斷成 generic（清單顯示「I (nA)→V」，IV 的功能被擋掉）。
+  修法：`core/measurement.base_unit()`（p、n、u、µ、μ、m、k、M、G × A、V、T、K、Ohm、Ω、S、Hz、W；其他單位不動），
+  `core/db.py` 的 `_parse_description`（RunInfo 的單位 → 量測方式、清單）和讀資料（數值一起乘、tables 也乘；原本的單位留在 `Dataset.raw_units`）。
+  `core/rangecache.py` 的 VERSION 1 → 2（以前存的掃描範圍是沒換過的數字，作廢重算）。
+  測試：「資料庫單位帶前綴（nA、μV）：換成 SI，軸和微分才對」（SimWriter 寫 nA／μV 的 .db → 量測方式 I→V、軸 ±1000 nA、選 μA 時 ±1、dV/dI = R、掃描範圍 −1 → +1 μA）。
+- **更新完自動重開**（使用者 2026-12-21）：`kind == "updated"` 不再跳「更新完成」對話框，直接 `restart()`；
+  資料夾被換成新版（收更新.bat、Yeep Hub、別的視窗）→ `_auto_restart`：倒數 10 秒的小視窗（現在重開／這次先不要），
+  正在計算（`_compute_job`）或量測（控制台狀態 measuring／ramping／stopping）時每 15 秒再看一次，做完才重開；每個版本只做一次；自我測試不做。
+  原本的 `_ask_restart`（問要不要）留著沒用到。`restart()` 在 Windows 改用 pythonw.exe（不跳黑色視窗）。
+  測試：開視窗的「收了新版：倒數後自動關掉舊的、開新的」。
+
 ## v2.90.0（2026-12-21）— Telegram 改用 yeep-core 的共用版（Tallomi「全部都做」對話）
 
 - 使用者 2026-12-21 11:13（Tallomi 對話貼回的改進清單）：「LowTempAnalysis 改用 yeep-core 1.11.0 的 Telegram 模組」。

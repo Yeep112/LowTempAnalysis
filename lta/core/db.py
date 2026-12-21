@@ -18,7 +18,7 @@ from datetime import datetime
 
 import numpy as np
 
-from .measurement import (is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
+from .measurement import (base_unit, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
                           reshape_grid, symbol)
 
 
@@ -189,6 +189,7 @@ class Dataset:
     dependents: list = field(default_factory=list)
     setpoints: list = field(default_factory=list)
     tables: dict = field(default_factory=dict)   # 量測值分開存的時候：量測值名稱 -> 它自己那幾列的資料
+    raw_units: dict = field(default_factory=dict)  # v2.89.1：資料庫裡原本寫的單位（例如 nA；units 是換成 SI 之後的）
 
     # ---- 常用欄位自動判斷 ----
     def current_name(self) -> str:
@@ -359,7 +360,7 @@ def _parse_description(text):
     try:
         desc = json.loads(text)
         for spec in desc["interdependencies"]["paramspecs"]:
-            units[spec["name"]] = spec.get("unit", "")
+            units[spec["name"]] = base_unit(spec.get("unit", ""))[0]      # v2.89.1：nA → A（數值在讀資料時換）
             deps[spec["name"]] = spec.get("depends_on", [])
     except Exception:
         pass
@@ -568,8 +569,18 @@ class QDB:
                 tables = {d: {c: arr[fin[d], i].copy() for i, c in enumerate(cols)} for d in dependents}
                 arr = arr[fin[dependents[0]]]
         data = {c: arr[:, i].copy() for i, c in enumerate(cols)}
+        raw_units = dict(units)
+        for c in cols:                                  # v2.89.1：帶前綴的單位（nA、μV…）→ SI，數值一起換
+            base, f = base_unit(units.get(c, ""))
+            if f != 1.0:
+                data[c] = data[c] * f
+                for t in tables.values():
+                    if c in t:
+                        t[c] = t[c] * f
+                units[c] = base
         return add_polar(Dataset(run_id=int(run_id), info=info, data=data, units=units,
-                                 labels=labels, dependents=dependents, setpoints=setpoints, tables=tables))
+                                 labels=labels, dependents=dependents, setpoints=setpoints, tables=tables,
+                                 raw_units=raw_units))
 
     # ---- 依條件挑 run ----
     def select(self, kind=None, name_contains=None, contacts=None, T_range=None,

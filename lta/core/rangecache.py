@@ -12,7 +12,7 @@ import json
 import os
 import threading
 
-VERSION = 1
+VERSION = 2          # v2.89.1：帶前綴的單位（nA…）換成 SI，以前算好的範圍作廢
 MAX_ENTRIES = 20000
 _LOCK = threading.Lock()
 

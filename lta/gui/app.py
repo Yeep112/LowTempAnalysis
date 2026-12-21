@@ -46,6 +46,7 @@ from . import theme as T
 from . import style as ST
 from .colors import parse_color, mix, rgb_text
 import json
+import math
 import subprocess
 import sys
 
@@ -5214,7 +5215,7 @@ class App(OutputMixin, MeasureMixin):
                 self._set_version_badge(self._update_info["latest"] if self._update_info else None)
                 if pending:
                     self.status(f"資料夾裡已經是 v{pending}，重新開啟軟體就會套用（點左上角版本標籤）", "warn")
-                    self._ask_restart(pending)
+                    self._auto_restart(pending)
         except Exception:
             pass
         try:
@@ -5674,9 +5675,9 @@ class App(OutputMixin, MeasureMixin):
                     self._on_update_info(*data)
                 elif kind == "pending":
                     self._on_pending(*data)
-                elif kind == "updated":
-                    messagebox.showinfo("更新完成", f"已更新到 v{data}，接下來會重新開啟軟體。", parent=self.root)
-                    self.restart()
+                elif kind == "updated":                  # v2.89.1：更新完直接關掉舊的、開新的（不用再按一次確定）
+                    self.status(f"已更新到 v{data}：正在重新開啟…", "ok")
+                    self.root.after(300, self.restart)
                 elif kind == "update_error":
                     self.status(f"更新失敗：{data}", "error")
                     messagebox.showerror("更新失敗", f"{data}\n\n可以在 ⚙ 設定 → 更新 裡還原上一版。", parent=self.root)
@@ -11279,6 +11280,87 @@ class App(OutputMixin, MeasureMixin):
         from .settings_dialog import SettingsDialog
         return SettingsDialog(self, tab)
 
+    RESTART_DELAY_S = 10
+
+    def _restart_blocker(self):
+        """現在不適合自動重開的原因（正在畫圖、正在量測）；沒有 → ""。"""
+        if getattr(self, "_compute_job", None):
+            return "正在計算"
+        try:
+            con = self._measure_alive()
+            st = (getattr(con, "status", None) or {}).get("state") if con is not None else None
+            if st in ("measuring", "ramping", "stopping"):
+                return "正在量測"
+        except Exception:
+            pass
+        return ""
+
+    def _auto_restart(self, pending, delay=None, force=False):
+        """v2.89.1（使用者 2026-12-21）：收了新版（收更新.bat、Yeep Hub、別的視窗更新）→ 自動關掉舊的、開新的。
+        倒數幾秒（可以「這次先不要」）；正在計算或量測時先等，做完再重開。每個新版本只做一次；自我測試不做（force 除外）。
+        回傳倒數的小視窗（測試用）或 None。"""
+        if not force and (os.environ.get("LTA_SELFTEST") or getattr(self, "_asked_restart", None) == pending):
+            return None
+        why = self._restart_blocker()
+        if why:
+            self.status(f"已經收了 v{pending}：{why}，做完會自動重新開啟", "warn")
+            try:
+                self.root.after(15000, lambda: self._auto_restart(pending, delay))   # 不帶 force：自我測試不會真的重開
+            except tk.TclError:
+                pass
+            return None
+        self._asked_restart = pending
+        left = [self.RESTART_DELAY_S if delay is None else delay]
+        w = tk.Toplevel(self.root)
+        w.title("已經收了新版")
+        w.transient(self.root)
+        w.configure(bg=T.CARD)
+        w.resizable(False, False)
+        lab = tk.Label(w, text="", bg=T.CARD, fg=T.TEXT, font=T.font(10), justify="left", wraplength=T.px(420),
+                       padx=16, pady=12)
+        lab.pack(fill="x")
+        bar = tk.Frame(w, bg=T.CARD)
+        bar.pack(fill="x", padx=12, pady=(0, 12))
+        state = {"job": None, "done": False}
+
+        def finish(go):
+            if state["done"]:
+                return
+            state["done"] = True
+            if state["job"] is not None:
+                try:
+                    w.after_cancel(state["job"])
+                except tk.TclError:
+                    pass
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+            if go:
+                self.restart()
+            else:
+                self.status(f"先不重開：之後點左上角的版本標籤就會套用 v{pending}", "info")
+
+        def tick():
+            state["job"] = None
+            if left[0] <= 0:
+                finish(True)
+                return
+            lab.configure(text=f"軟體資料夾已經更新到 v{pending}（這個視窗還是 v{self._running_version}）。\n"
+                               f"{int(math.ceil(left[0]))} 秒後自動關掉這個視窗、開新版（會回到同一個資料庫）。")
+            step = min(1.0, left[0])
+            left[0] -= step
+            try:
+                state["job"] = w.after(int(step * 1000), tick)
+            except tk.TclError:
+                pass
+        ttk.Button(bar, text="現在重開", style="Accent.TButton", command=lambda: finish(True)).pack(side="left")
+        ttk.Button(bar, text="這次先不要", command=lambda: finish(False)).pack(side="right")
+        w.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+        w.finish = finish
+        tick()
+        return w
+
     def _ask_restart(self, pending):
         """v2.69.0：開著的時候收了新版（例如從 Yeep Hub 收）：問一次要不要重新開啟（使用者 2026-12-17：收完新版，
         開著的舊視窗裡找不到新功能、以為打不開）。每個新版本只問一次；自我測試不問。"""
@@ -11298,7 +11380,12 @@ class App(OutputMixin, MeasureMixin):
 
     def restart(self):
         """重新開啟軟體（套用介面配色等需要重建畫面的設定）。"""
-        args = [sys.executable, "-m", "lta", "app"]
+        exe = sys.executable
+        if os.name == "nt" and os.path.basename(exe).lower() == "python.exe":       # 不要跳出黑色視窗
+            w_ = os.path.join(os.path.dirname(exe), "pythonw.exe")
+            if os.path.exists(w_):
+                exe = w_
+        args = [exe, "-m", "lta", "app"]
         if self.db:
             args.append(self.db.path)
         try:

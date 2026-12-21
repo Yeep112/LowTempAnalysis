@@ -4991,6 +4991,56 @@ def check_ic_edges(db_path):
             "FFT 週期、掃描方向；描邊頁、疊圖（描邊、振盪、÷ 包絡、(V_BG, V_TG)、照閘極排、ΔB 對閘極）、批次")
 
 
+def check_prefixed_units():
+    """v2.89.1（使用者 2026-12-21）：資料庫的單位帶前綴（ScaledParameter 寫 unit="nA"、"μV"）→ 讀進來換成 SI。
+    以前把 nA 的數字當成 A：軸標錯（−1000…1000 標成 μA、「I (nA) (nA)」）、微分 dV/dI 差 1e9 倍。"""
+    from .core import measurement as M
+    from .core.db import QDB, compute_ranges
+    from .measure import dbwriter as DW
+    assert M.base_unit("nA") == ("A", 1e-9) and M.base_unit("μV") == ("V", 1e-6) and M.base_unit("uV") == ("V", 1e-6)
+    assert M.base_unit("kOhm") == ("Ohm", 1e3) and M.base_unit("mT") == ("T", 1e-3) and M.base_unit("mK") == ("K", 1e-3)
+    for same in ("A", "V", "T", "K", "deg", "", "Ohm", "m", "nm", "dB"):
+        assert M.base_unit(same) == (same, 1.0), same
+    tmp = TMP.mkdtemp("lta_units_")
+    try:
+        path = os.path.join(tmp, "units_2026-01-01_01.db")
+        R = 1373.5                                                        # Ω
+        w = DW.SimWriter(path, [("appl_current", "nA", []), ("meas_voltage_K2", "μV", ["appl_current"])],
+                         "IV_I+_1, V+_2, V-_3, I-_4, T=50mK", "IV")
+        I_nA = np.linspace(-1000, 1000, 201)                               # −1 → +1 μA，存成 nA
+        for i in I_nA:
+            w.add({"appl_current": i, "meas_voltage_K2": i * 1e-9 * R / 1e-6})   # 電壓存成 μV
+        w.finish()
+        db = QDB(path)
+        info = db.runs()[0]
+        assert info.mode == "current_bias" and info.units == {"appl_current": "A", "meas_voltage_K2": "V"}, (info.mode, info.units)
+        assert info.mode_short == "I→V", info.mode_short
+        ds = db.load(info.run_id)
+        assert ds.raw_units["appl_current"] == "nA" and ds.units["appl_current"] == "A"
+        c = ds.curve()
+        assert abs(c.x.values.max() - 1e-6) < 1e-15 and abs(c.y.values.max() - 1e-6 * R) < 1e-12, (c.x.values.max(), c.y.values.max())
+        vals, lab = c.x.scaled()                                          # 自動：±1000 nA（數字和單位一致）
+        assert lab == "I (nA)" and abs(vals.max() - 1000.0) < 1e-6, (lab, vals.max())
+        keep_ov = dict(M.UNIT_OVERRIDE)
+        M.UNIT_OVERRIDE["A"] = 1e-6                                       # 介面選「電流單位 μA」
+        try:
+            vals, lab = c.x.scaled()
+            assert lab == "I (μA)" and abs(vals.max() - 1.0) < 1e-9, (lab, vals.max())
+        finally:
+            M.UNIT_OVERRIDE.clear()
+            M.UNIT_OVERRIDE.update(keep_ov)
+        dvdi = np.gradient(c.y.values, c.x.values)
+        assert np.allclose(dvdi, R, rtol=1e-6), dvdi[:3]
+        assert M.derivative_unit(c.y.unit, c.x.unit) == "Ω"
+        lo, hi, _p = compute_ranges(ds)["appl_current"]
+        assert abs(lo + 1e-6) < 1e-15 and abs(hi - 1e-6) < 1e-15
+        from .gui.app import App as _App
+        assert _App._fmt_range((lo, hi, [lo, hi]), "A") == "−1 → +1 μA", _App._fmt_range((lo, hi, [lo, hi]), "A")
+    finally:
+        TMP.remove(tmp)
+    return "nA、μV、kOhm、mT 換成 SI；量測方式 I→V、軸 ±1000 nA／選 μA 時 ±1、dV/dI = 1373.5 Ω（以前差 1e9 倍）、掃描範圍 −1 → +1 μA"
+
+
 def check_snapshot(db_path):
     """qcodes 存的儀器設定：從 .db 讀出來（合成資料庫有假的 snapshot）、攤平成「儀器 › 參數：值 單位」、兩筆比較差在哪。"""
     from .core import snapshot as SNP, db as DBm
@@ -6523,6 +6573,39 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             card_m.done()
             assert app.gui_settings.get("measure_intro_seen") and app._measure_intro() is None
             app.gui_settings.pop("measure_intro_seen", None)
+            _lap("收了新版：倒數後自動關掉舊的、開新的")
+            restarted = []
+            keep_rs = app.restart
+            app.restart = lambda: restarted.append(1)
+            try:
+                w_r = app._auto_restart("9.9.9", delay=0.3, force=True)
+                assert w_r is not None and "9.9.9" in w_r.winfo_children()[0].cget("text")
+                for _ in range(60):
+                    root.update()
+                    time.sleep(0.02)
+                    if restarted:
+                        break
+                assert restarted == [1], "倒數完要自動重開"
+                w_r = app._auto_restart("9.9.8", delay=5, force=True)
+                w_r.finish(False)
+                root.update()
+                assert restarted == [1] and "先不重開" in app.status_var.get(), app.status_var.get()
+                assert app._auto_restart("9.9.8") is None, "同一個版本只問一次（自我測試也不跳）"
+                app._compute_job = "busy"                                 # 正在計算：先不重開，做完再說
+                try:
+                    assert app._auto_restart("9.9.7", delay=0.1, force=True) is None and restarted == [1]
+                finally:
+                    app._compute_job = None
+                app._queue.put(("updated", "9.9.6"))                       # 「立即更新」做完：不用再按確定，直接重開
+                for _ in range(60):
+                    app._poll_queue()
+                    root.update()
+                    time.sleep(0.02)
+                    if len(restarted) == 2:
+                        break
+                assert restarted == [1, 1], "更新完要直接重開"
+            finally:
+                app.restart = keep_rs
             _lap("標題列放不下：按鈕縮成圖示")
             was_c = app._hdr_compact
             assert app.fit_header(width=400) is True and app._settings_btn.cget("text") == "⚙"
@@ -8749,6 +8832,7 @@ def main(gui=True, log=print, only=None):
         rep.check("自我測試本身：只跑某幾項、預計時間、最慢的 5 項", check_report_timing)
         rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
         rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
+        rep.check("資料庫單位帶前綴（nA、μV）：換成 SI，軸和微分才對", check_prefixed_units)
         rep.check("量測時的儀器設定（snapshot：讀、攤平、比較）", lambda: check_snapshot(db_path))
         rep.check("樣品的 holder（平行板 / 垂直板）決定 B⊥、B∥x、B∥y、B∥z", check_holder)
         rep.check("磁場方向並排：切線、(B − B₀)/B_c、同一個範圍；批次的方向總表", lambda: check_field_dirs(db_path))
