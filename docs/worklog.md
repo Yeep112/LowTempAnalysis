@@ -24,7 +24,9 @@
 - **驗證紀錄**：`verify.latest_record()`；控制台「⋯ 更多 → 📄 看最近一份驗證紀錄」（`show_last_record`）；`report_for_claude` 附上。
 - **控制台更新**：`_call()` 之後 `poke()`（`_wake` 事件），狀態馬上更新。
 - **雲端測試時間**（v2.94.0 Windows 3.13 跑了約 14 分鐘，上限 18）：`量測：控制台視窗` 52 → 23 秒：配方之後的段落引擎用短的 sleep（斜坡不用真的等）、
-  2D 來回改成 2 × 5、固定的 pump(0.8) 改 0.3（有 poke 了）。
+  2D 來回改成 2 × 5、固定的 pump(0.8) 改成 `until(條件, 10 秒)`（有 poke 了；第一次推的時候只改成 pump(0.3)，雲端 Windows 3.9 太慢沒等到「量完 36 點」→ 改成等到條件成立）。
+- 使用者傳了實際的 .db（Ann_19__21_winnie_003，只讀、沒放進 repo、暫存的副本刪了）：run 73 的電流存的是 A（±500 μA）、參數名稱 appl_current、單位 A，
+  所以多出來的「(nA)」是 ✎ 軸名稱自訂的「I (nA)」；用副本確認 v2.95.0 標成「I (μA)」「dV/dI (Ω)」。
 - 改的檔：`lta/core/{measurement,names}.py`、`lta/measure/{engine,sweep,sweep_ui,notify,verify,gui,selftest}.py`、`lta/selftest.py`、`README.md`、`release.json`、這份。
 
 ## v2.94.0（2026-12-21）— 量測：排隊存檔／調順序／修改／批次、2D 來回＋每條先等、dV/dI 切線、Telegram 通知、驗證紀錄、配方匯出匯入；檔名 run 在前

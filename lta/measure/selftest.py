@@ -1140,6 +1140,16 @@ def check_gui():
         while time.time() < end:
             root.update()
             time.sleep(0.02)
+
+    def until(cond, sec=10.0):
+        """v2.95.0：等到畫面更新好（慢的電腦多等一點，快的不用白等）；時間到就回傳最後的結果。"""
+        end = time.time() + sec
+        while True:
+            root.update()
+            ok = cond()
+            if ok or time.time() > end:
+                return ok
+            time.sleep(0.02)
     try:
         con = G.Console(root, info=E.running_info(), ask=lambda t_, m: asked.append(t_) or True,
                         start=lambda m: E.running_info())
@@ -1225,7 +1235,7 @@ def check_gui():
         con.on_open = lambda d_, r_: opened.append((d_, r_)) or True
         con.tabs.select(1)
         sp = con.sweep
-        pump(0.3)
+        until(lambda: list(sp.swp["values"]) == ["I"] and sp.read_vars.get("V") is not None)
         assert list(sp.swp["values"]) == ["I"] and sp.read_vars["V"].get() and not sp.read_vars["T_MXC"].get()
         for k_, v_ in (("start", "-2u"), ("stop", "2u"), ("points", "15"), ("delay", "0"), ("label", "I+_1, V+_2")):
             sp.ent[k_].delete(0, "end")
@@ -1299,11 +1309,11 @@ def check_gui():
             pump(0.05)
             if eng.state == "idle" and not eng.queue and not eng.queue_on:
                 break
-        pump(0.3)
+        until(lambda: "排隊是空的" in sp.q_lab.cget("text"))
         assert len(_QDB(eng.result["db"]).runs()) == n_runs + 2 and abs(eng.values["BG"] - 1.0) < 1e-12, "排隊沒有兩個都量"
         assert "排隊是空的" in sp.q_lab.cget("text"), sp.q_lab.cget("text")
         sp.fix_out.set("（不設）")
-        assert sp.add_to_queue() == 1 and "1 個" in (pump(0.3) or sp.q_lab.cget("text")), sp.q_lab.cget("text")
+        assert sp.add_to_queue() == 1 and until(lambda: "1 個" in sp.q_lab.cget("text")), sp.q_lab.cget("text")
         # v2.94.0：做完的兩個在上面（灰色、標 run 編號）
         _done_rows = [x for k_, x in sp._qrows if k_ == "done"]
         assert len(_done_rows) >= 2 and sp.qlist.get(0).startswith("✓ run "), sp.qlist.get(0)
@@ -1313,10 +1323,10 @@ def check_gui():
         sp.ent["points"].delete(0, "end")
         sp.ent["points"].insert(0, "7")
         assert sp.add_to_queue() == 1
-        pump(0.3)
+        until(lambda: len(sp._queue_items()) == 2)
         ids_ = [q["id"] for q in eng.queue]
         assert sp.move_queued(ids_[1], 0)["ok"] and [q["id"] for q in eng.queue] == ids_[::-1]
-        pump(0.3)
+        until(lambda: [x["id"] for x in sp._queue_items()] == ids_[::-1])
         assert [x["id"] for x in sp._queue_items()] == ids_[::-1], "清單要照新的順序"
         sp.qlist.selection_clear(0, "end")
         sp.qlist.selection_set(len(_done_rows) + 1)                        # 第二個（15 點那個）
@@ -1337,7 +1347,7 @@ def check_gui():
         assert sp.remove_batch() and not sp._refresh_batches()
         assert sp.import_dialog(exf) == ([], ["兩個 IV"]) and "兩個 IV" in con.sweep2._refresh_batches()
         sp.clear_queue()
-        pump(0.3)
+        until(lambda: "排隊是空的" in sp.q_lab.cget("text"))
         assert not eng.queue and "排隊是空的" in sp.q_lab.cget("text")
         sp2 = con.sweep2
         con.tabs.select(2)
@@ -1358,7 +1368,7 @@ def check_gui():
             if eng.result and eng.result.get("dim") == 2 and eng.state == "idle" and sp2.img is not None \
                     and not np_isnan_any(sp2.grid()):
                 break
-        pump(0.3)
+        until(lambda: "量完 36 點" in sp2.prog_lab.cget("text") and "disabled" not in sp2.btn_open.state())
         assert eng.result["points"] == 36 and sp2.img is not None and sp2.img.get_array().shape == (4, 9), "2D 即時色圖"
         r2 = _QDB(eng.result["db"]).runs()[-1]
         assert r2.is_2d and r2.condition == "field" and r2.mode == "current_bias"
@@ -1406,7 +1416,7 @@ def check_gui():
             if eng.result and eng.result.get("run_id_back") and eng.state == "idle" and sp2.meta.get("twoway") \
                     and len(sp2.xs) >= 20:
                 break
-        pump(0.5)
+        until(lambda: "量完 20 點" in sp2.prog_lab.cget("text"))
         assert len(_QDB(eng.result["db"]).runs()) == n2 + 2 and eng.result["points"] == 20, eng.result
         sp2.redraw(force=True)
         assert f"回程 run {eng.result['run_id_back']}" in sp2.ax.get_title(), sp2.ax.get_title()
