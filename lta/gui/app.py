@@ -593,6 +593,7 @@ class App(OutputMixin, MeasureMixin):
         self._build_header()
         body = tk.Frame(self.root, bg=T.BG)
         body.pack(fill="both", expand=True, padx=10, pady=(10, 6))
+        self._body = body                                      # v2.89.0：🔬 量測分頁切換時藏起來
         pw = Paned(body, orient="horizontal")
         pw.pack(fill="both", expand=True)
         self._main_paned = pw
@@ -705,15 +706,18 @@ class App(OutputMixin, MeasureMixin):
         self._mode_btn.pack(side="left", padx=(8, 0))
         Tooltip(self._mode_btn, "🔰 簡單：圖上方只留常用的按鈕、參數只顯示常用的（其他在「⋯ 更多」、進階設定），第一次用的人看得懂；"
                                 "🧰 完整：全部的按鈕和參數。點一下切換（記住）")
-        ttk.Button(right, text="▤ 開啟檔案", style="Header.TButton", command=self._browse_db).pack(side="left", padx=(8, 4))
-        ttk.Button(right, text="⟳ 重新整理", style="Header.TButton", command=self.refresh).pack(side="left", padx=4)
+        self._open_btn = ttk.Button(right, text="▤ 開啟檔案", style="Header.TButton", command=self._browse_db)
+        self._open_btn.pack(side="left", padx=(8, 4))
+        self._refresh_btn = ttk.Button(right, text="⟳ 重新整理", style="Header.TButton", command=self.refresh)
+        self._refresh_btn.pack(side="left", padx=4)
         self.tools_btn = ttk.Button(right, text="▾ 工具", style="Header.TButton",
                                     command=lambda: self._tools_menu(self.tools_btn))
         self.tools_btn.pack(side="left", padx=4)
         self.help_btn = ttk.Button(right, text="📘 說明", style="Header.TButton",
                                    command=lambda: self._guide().help_menu(self, self.help_btn))
         self.help_btn.pack(side="left", padx=4)
-        ttk.Button(right, text="⚙ 設定", style="Header.TButton", command=self.open_settings).pack(side="left", padx=4)
+        self._settings_btn = ttk.Button(right, text="⚙ 設定", style="Header.TButton", command=self.open_settings)
+        self._settings_btn.pack(side="left", padx=4)
         self.update_btn = ttk.Button(right, text="⬆ 有新版本", style="Accent.TButton",
                                      command=lambda: self._prompt_update(self._update_info))
         self._update_info = None
@@ -723,10 +727,83 @@ class App(OutputMixin, MeasureMixin):
                              selectcolor=T.HEADER_2, activebackground=T.HEADER, activeforeground=T.HEADER_TEXT,
                              font=T.font(10), bd=0, highlightthickness=0, command=self._update_live_badge)
         acb.pack(side="left", padx=(10, 0))
+        self._auto_cb = acb
+        self._hdr_right = right
+        self._hdr_compact = False
+        self._hdr_full_need = 0
+        h.bind("<Configure>", lambda e: self._fit_header_later(), add="+")   # v2.89.0：放不下就把按鈕縮成圖示
         acb.bind("<Button-3>", lambda e: self._live_menu(e.x_root, e.y_root))
         acb.bind("<Button-2>", lambda e: self._live_menu(e.x_root, e.y_root))
         Tooltip(acb, lambda: f"量測中自動更新：每 {self.live_s()} 秒看一次資料庫有沒有新的點，有就重新讀、重畫；"
                              "正在量的那筆在圖的左上角標「● 量測中…」。按右鍵（或 ⚙ 設定 →「資料與輸出」）改成幾秒看一次")
+
+    # ---------------------------------------------------------------- v2.89.0：標題列放不下 → 按鈕縮成圖示
+    HDR_TEXT = {"open": ("▤ 開啟檔案", "▤"), "refresh": ("⟳ 重新整理", "⟳"), "tools": ("▾ 工具", "▾ 工具"),
+                "help": ("📘 說明", "📘"), "settings": ("⚙ 設定", "⚙"), "auto": ("量測中自動更新", "自動更新")}
+
+    def _hdr_text(self, key):
+        c = 1 if getattr(self, "_hdr_compact", False) else 0
+        if key == "mode":
+            return ("🔰 簡單", "🔰")[c] if self.ui_simple() else ("🧰 完整", "🧰")[c]
+        return self.HDR_TEXT[key][c]
+
+    def _hdr_widgets(self):
+        return {"open": getattr(self, "_open_btn", None), "refresh": getattr(self, "_refresh_btn", None),
+                "tools": getattr(self, "tools_btn", None), "help": getattr(self, "help_btn", None),
+                "settings": getattr(self, "_settings_btn", None), "auto": getattr(self, "_auto_cb", None),
+                "mode": getattr(self, "_mode_btn", None)}
+
+    def _fit_header_later(self):
+        if getattr(self, "_hdr_fit_job", None) is None:
+            try:
+                self._hdr_fit_job = self.root.after(120, self.fit_header)
+            except tk.TclError:
+                pass
+
+    def fit_header(self, width=None):
+        """標題列的按鈕放不下（小螢幕、字比較寬的系統）：縮成圖示（滑鼠停著看名稱）；放得下了再展開。回傳現在是不是縮起來。"""
+        self._hdr_fit_job = None
+        h = getattr(self, "_header", None)
+        if h is None:
+            return False
+        try:
+            w = width or h.winfo_width()
+            need = h.winfo_reqwidth()
+        except tk.TclError:
+            return False
+        if w <= 1:
+            return self._hdr_compact
+        if not self._hdr_compact and need > w:
+            self._hdr_full_need = need
+            self._set_hdr_compact(True)
+        elif self._hdr_compact and w >= self._hdr_full_need + T.px(8):
+            self._set_hdr_compact(False)
+        return self._hdr_compact
+
+    def _set_hdr_compact(self, on):
+        self._hdr_compact = bool(on)
+        for key, wdg in self._hdr_widgets().items():
+            if wdg is not None:
+                try:
+                    wdg.configure(text=self._hdr_text(key))
+                    if isinstance(wdg, ttk.Button):              # 標題列按鈕的樣式有固定寬度：縮成圖示時改成剛好放得下
+                        icon_only = self._hdr_compact and key in ("open", "refresh", "help", "settings", "mode")
+                        wdg.configure(width=3 if icon_only else "")
+                except tk.TclError:
+                    pass
+        for wdg, full in ((getattr(self, "find_entry", None), 22), (getattr(self, "db_combo", None), 20)):
+            if wdg is not None:                                  # 搜尋框、資料庫選單也縮窄（滑鼠停著看得到全名）
+                try:
+                    wdg.configure(width=11 if self._hdr_compact else full)
+                except tk.TclError:
+                    pass
+        if not getattr(self, "_hdr_tips", False):                    # 縮成圖示時滑鼠停著看得到名稱
+            self._hdr_tips = True
+            for key in ("open", "refresh", "settings"):
+                wdg = self._hdr_widgets()[key]
+                if wdg is not None:
+                    Tooltip(wdg, lambda k=key: self.HDR_TEXT[k][0] + {"open": "：選一個 .db 檔", "refresh": "：重新讀資料庫（F5）",
+                                                                         "settings": "：外觀、資料與輸出、AI 連線…"}[k])
 
     def _migrate_clean_ui(self):
         """v2.76.0 一次性：以前記住「樣式列都展開」「說明卡展開」的，改成新的乾淨版面（都收起來，之後照使用者自己開的記）。"""
@@ -764,7 +841,7 @@ class App(OutputMixin, MeasureMixin):
     def _apply_ui_mode(self):
         simple = self.ui_simple()
         try:
-            self._mode_btn.configure(text="🔰 簡單" if simple else "🧰 完整")
+            self._mode_btn.configure(text=self._hdr_text("mode"))
         except (tk.TclError, AttributeError):
             pass
         if hasattr(self, "_icon_btns"):

@@ -2,7 +2,7 @@
 
 - 左邊清單（✓ 好了、✓？ 自動找到請看一眼、✗ 要你做、… 要先做別項），點一列右邊顯示說明；點整列都可以。
 - 「🔍 掃描這台電腦」在背景跑 envcheck（只讀、最多約半分鐘），掃完自動更新；結果用佇列交回主執行緒（Tk 只在主執行緒碰）。
-- 「⧉ 複製報告」：清單＋掃描結果（位址遮掉），直接貼給 Claude；「⧉ 複製磁鐵查詢程式」：貼到 notebook 跑的那一格。
+- 「🤖 複製給 Claude」（v2.89.0 改名，原本叫「⧉ 複製報告」）：清單＋掃描結果（位址遮掉），直接貼給 Claude；「⧉ 複製磁鐵查詢程式」：貼到 notebook 跑的那一格。
 """
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ class NeedsWindow:
         bar.grid(row=2, column=0, columnspan=2, sticky="ew")
         self.btn_scan = ttk.Button(bar, text="🔍 掃描這台電腦", command=self.scan)
         self.btn_scan.pack(side="left")
-        ttk.Button(bar, text="⧉ 複製報告", command=self.copy_report).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="🤖 複製給 Claude", command=self.copy_report).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="⧉ 複製磁鐵查詢程式", command=self.copy_magnet).pack(side="left", padx=(6, 0))
         ttk.Button(bar, text="關閉", command=self.close).pack(side="right")
         self.msg = ttk.Label(bar, text="", anchor="w")
@@ -132,6 +132,10 @@ class NeedsWindow:
                 self.btn_scan.state(["!disabled"])
                 if kind == "rep":
                     self.rep = payload
+                    try:                                  # v2.89.0：記下來給控制台「🤖 複製給 Claude」
+                        E.save_last(N.to_text(N.items(C.load(), A.is_authorized(), payload)) + "\n\n" + E.to_text(payload))
+                    except Exception:
+                        pass
                     self.msg.configure(text=f"掃描完成（{payload.get('seconds', 0)} 秒）")
                     self.refresh()
                 else:
@@ -145,7 +149,8 @@ class NeedsWindow:
 
     # ---------------- 複製 ----------------
     def report_text(self):
-        body = N.to_text(self.items)
+        from . import version
+        body = f"（LowTempAnalysis v{version()} 的量測電腦檢查；位址已遮掉）\n" + N.to_text(self.items)
         if self.rep:
             body += "\n\n" + E.to_text(self.rep)
         return E.redact(body)

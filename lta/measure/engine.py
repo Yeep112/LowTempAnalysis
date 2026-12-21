@@ -21,6 +21,7 @@ from . import config as C
 from . import paths as P
 from . import ranges as R
 from . import safety as S
+from . import sweep as SW
 from ..core import receivemark as RM
 
 INFO = "engine.json"
@@ -58,7 +59,10 @@ class Engine:
         self.values = {}
         self.readings = {}
         self.job = None              # {"name", "target", "start", "t0", "steps", "done"}
-        self.state = "idle"          # idle／ramping／stopping／error
+        self.state = "idle"          # idle／ramping／measuring／stopping／error
+        self.data = None             # v2.89.0：這次（或上一次）1D 量測的點：{"x", "ys", "xname", …}
+        self.result = None           # 上一次量完的：{"db", "run_id", "name", "points", "aborted"}
+        self.data_lock = threading.Lock()
         self.error = ""
         self.log = deque(maxlen=200)
         self._abort = threading.Event()
@@ -99,7 +103,9 @@ class Engine:
                for n, r in (self.cfg.get("readings") or {}).items()}
         return {"mode": self.mode, "state": self.state, "error": self.error, "job": job, "outputs": outs,
                 "readings": rds, "log": list(self.log)[-30:], "profile": self.cfg.get("profile"),
-                "fridge": self.cfg.get("fridge"), "ranges": dict(self.cfg.get("ranges") or {})}
+                "fridge": self.cfg.get("fridge"), "ranges": dict(self.cfg.get("ranges") or {}),
+                "result": dict(self.result) if self.result else None,
+                "data_n": len(self.data["x"]) if self.data else 0}
 
     def set_ranges(self, ranges):
         """換 range／gain（v0.2.0）：只能在沒有動的時候換（換到一半換算會錯）。數值要 > 0；範圍外的由介面先問過。"""
@@ -110,7 +116,7 @@ class Engine:
                 raise S.LimitError(f"{k} 要是大於 0 的數字")
             clean[str(k)] = fv
         with self._lock:
-            if self.state in ("ramping", "stopping"):
+            if self.state in ("ramping", "measuring", "stopping"):
                 raise EngineBusy("正在動，等這次做完再換 range／gain")
             new = dict(self.cfg.get("ranges") or {}, **clean)
             for name, o in list((self.cfg.get("outputs") or {}).items()) + list((self.cfg.get("readings") or {}).items()):
@@ -132,7 +138,7 @@ class Engine:
             raise S.LimitError(f"沒有 {name} 這個輸出")
         o = outs[name]
         with self._lock:
-            if self.state in ("ramping", "stopping"):
+            if self.state in ("ramping", "measuring", "stopping"):
                 raise EngineBusy("正在動，等這次做完或按「停止這次」")
             if self.state == "error":
                 raise EngineBusy(f"之前出錯了（{self.error}），先按「安全停止」或重新連線")
@@ -178,6 +184,171 @@ class Engine:
         except B.BackendError as e:
             self._fail(f"{name}：{e}")
 
+    # ---- 1D 量測（v2.89.0）----
+    def _current_values(self):
+        cur = dict(self.values)
+        for n, o in (self.cfg.get("outputs") or {}).items():
+            if cur.get(n) is None:
+                try:
+                    cur[n] = self._phys(n, float(self.bk.get(o["param"])))
+                except (B.BackendError, TypeError, ValueError, R.RangeError):
+                    cur[n] = None
+        return cur
+
+    def plan_sweep(self, spec, confirm=False):
+        """只檢查、不動：回傳 {"spec", "points", "seconds", "name", "db"}（介面開始前顯示）。"""
+        cur = self._current_values()
+        clean, xs = SW.check(self.cfg, spec, current=cur, confirm=confirm)
+        from . import dbwriter as DW
+        db = DW.pick_db(clean["folder"], clean["new_db"]) if clean["folder"] else ""
+        return {"spec": clean, "points": len(xs), "seconds": SW.estimate_seconds(self.cfg, clean, xs, cur),
+                "name": SW.run_name(clean, self.cfg), "db": db}
+
+    def start_sweep(self, spec, confirm=False, wait=False):
+        with self._lock:
+            if self.state in ("ramping", "measuring", "stopping"):
+                raise EngineBusy("正在動，等這次做完或按「停止這次」")
+            if self.state == "error":
+                raise EngineBusy(f"之前出錯了（{self.error}），先按「安全停止」或重新連線")
+            plan = self.plan_sweep(spec, confirm=confirm)
+            if not plan["db"]:
+                raise SW.SpecError("還沒選樣品資料夾（.db 要放哪）")
+            clean = plan["spec"]
+            xs = SW.setpoints(clean["start"], clean["stop"], clean["points"], clean["twoway"])
+            o = self.cfg["outputs"][clean["sweep"]]
+            with self.data_lock:
+                self.data = {"x": [], "ys": {r: [] for r in clean["read"]}, "xname": clean["sweep"],
+                             "xunit": o.get("unit", ""), "yunits": {r: self.cfg["readings"][r].get("unit", "")
+                                                                    for r in clean["read"]},
+                             "name": plan["name"], "db": plan["db"], "run_id": None, "template": clean["template"]}
+            self.result = None
+            self.job = {"name": f"量測 {SW.TEMPLATES[clean['template']]['title']}", "kind": "sweep", "target": clean["stop"],
+                        "start": clean["start"], "t0": time.time(), "steps": len(xs), "done": 0, "seconds": plan["seconds"]}
+            self.state = "measuring"
+            self._abort.clear()
+            self.note(f"開始量測：{plan['name']}（{len(xs)} 點，約 {SW.fmt_seconds(plan['seconds'])}）→ {plan['db']}")
+            self._worker = threading.Thread(target=self._run_sweep, args=(clean, xs, plan), daemon=True)
+            self._worker.start()
+        if wait:
+            self._worker.join()
+        return dict(self.job or {}, db=plan["db"], name=plan["name"])
+
+    def _ramp_to(self, name, target, abortable=True):
+        o = self.cfg["outputs"][name]
+        cur = self.values.get(name)
+        if cur is None:
+            cur = self._phys(name, float(self.bk.get(o["param"])))
+        for v in S.ramp(cur, target, o["rate"], self.dt):
+            if abortable and self._abort.is_set():
+                return False
+            self._apply(name, v)
+            self.sleep(self.dt)
+        return True
+
+    def _temp_meta(self):
+        try:
+            from . import fridgelog as FL
+            got = FL.latest(FL.find_dir(self.cfg), FL.SAMPLE)
+            if got and not got["stale"]:
+                return got["value"]
+        except Exception:
+            pass
+        return None
+
+    def _run_sweep(self, spec, xs, plan):
+        from . import dbwriter as DW
+        name = spec["sweep"]
+        o = self.cfg["outputs"][name]
+        rds = self.cfg["readings"]
+        writer = None
+        aborted = False
+        try:
+            for fn, fv in spec["fixed"].items():                      # 1. 固定的輸出（例如偏壓電流）先走斜坡
+                self.note(f"量測前：{fn} → {fv:g}")
+                if not self._ramp_to(fn, fv):
+                    aborted = True
+                    break
+            if not aborted:                                          # 2. 掃描的輸出走到起點
+                aborted = not self._ramp_to(name, xs[0])
+            if not aborted:
+                T = self._temp_meta()
+                temp_txt = (f"{T * 1e3:.0f}mK" if T < 1 else f"{T:.3g}K") if T is not None else ""
+                run = SW.run_name(spec, self.cfg, temp_txt)
+                xdb = C.db_name(name, o)
+                params = [(xdb, o.get("unit", ""), [])] + [(C.db_name(r, rds[r], reading=True), rds[r].get("unit", ""),
+                                                            [xdb]) for r in spec["read"]]
+                meta = {"template": spec["template"], "spec": spec, "ranges": dict(self.cfg.get("ranges") or {}),
+                        "T_sample_start": T, "mode": self.mode, "app": "LowTempAnalysis"}
+                writer = DW.make(self.mode, plan["db"], params, run, SW.TEMPLATES[spec["template"]]["title"].split("（")[0],
+                                 meta, getattr(self.bk, "station", None))
+                with self.data_lock:
+                    self.data.update(name=run, run_id=writer.run_id)
+                self.note(f"run {writer.run_id}：{run}")
+                prev = xs[0]
+                for i, x in enumerate(xs):                           # 3. 一點一點：設定 → 等 → 讀 → 寫
+                    if self._abort.is_set():
+                        aborted = True
+                        break
+                    if i:
+                        for v in S.ramp(prev, x, o["rate"], self.dt)[:-1]:   # 點距比速率大：中間補斜坡
+                            self._apply(name, v)
+                            self.sleep(self.dt)
+                    self._apply(name, x)
+                    prev = x
+                    if spec["delay"]:
+                        self.sleep(spec["delay"])
+                    row = {xdb: x}
+                    ys = {}
+                    for r in spec["read"]:
+                        val = float(self.bk.get(rds[r]["param"])) / self._scale(rds[r])
+                        row[C.db_name(r, rds[r], reading=True)] = val
+                        ys[r] = val
+                        self.readings[r] = val
+                    writer.add(row)
+                    with self.data_lock:
+                        self.data["x"].append(x)
+                        for r, v in ys.items():
+                            self.data["ys"][r].append(v)
+                    with self._lock:
+                        if self.job:
+                            self.job["done"] = i + 1
+            if writer is not None:
+                writer.finish()
+            after = spec["after"]
+            self._abort.clear()
+            if after == "zero" or (aborted and o.get("kind") == "current"):
+                self._ramp_to(name, 0.0, abortable=False)
+            elif after == "start" and not aborted:
+                self._ramp_to(name, xs[0], abortable=False)
+            n = len(self.data["x"]) if self.data else 0
+            self.result = {"db": plan["db"], "run_id": writer.run_id if writer else None, "name": (self.data or {}).get("name"),
+                           "points": n, "aborted": aborted}
+            self.note(("量測停在第 %d 點" % n if aborted else "量測完成：%d 點" % n)
+                      + (f"（run {writer.run_id}）" if writer else ""))
+            with self._lock:
+                if self.state == "measuring":
+                    self.state, self.job = "idle", None
+        except (B.BackendError, DW.WriterError, S.LimitError, R.RangeError, OSError, TypeError, ValueError) as e:
+            if writer is not None:
+                try:
+                    writer.finish()
+                except Exception:
+                    pass
+            self.result = {"db": plan["db"], "run_id": writer.run_id if writer else None,
+                           "name": (self.data or {}).get("name"), "points": len((self.data or {}).get("x") or []),
+                           "aborted": True, "error": str(e)}
+            self._fail(f"量測中斷：{e}")
+
+    def get_data(self, since=0):
+        with self.data_lock:
+            d = self.data
+            if not d:
+                return {"n": 0, "x": [], "ys": {}}
+            since = max(0, int(since))
+            return {"n": len(d["x"]), "since": since, "x": d["x"][since:], "ys": {k: v[since:] for k, v in d["ys"].items()},
+                    "xname": d["xname"], "xunit": d["xunit"], "yunits": d["yunits"], "name": d["name"], "db": d["db"],
+                    "run_id": d["run_id"], "template": d["template"]}
+
     def _fail(self, why):
         with self._lock:
             self.error = why
@@ -195,7 +366,7 @@ class Engine:
         if self._worker and self._worker is not threading.current_thread():
             self._worker.join(timeout=5)
         with self._lock:
-            if self.state == "ramping":
+            if self.state in ("ramping", "measuring"):
                 self.state, self.job = "idle", None
 
     def safe_stop(self, wait=False):
@@ -263,6 +434,12 @@ def handle(engine, req, token):
         if cmd == "set":
             job = engine.set_output(req.get("name"), req.get("value"), confirm=bool(req.get("confirm")))
             return {"ok": True, "job": job}
+        if cmd == "plan":
+            return {"ok": True, "plan": engine.plan_sweep(req.get("spec") or {}, confirm=bool(req.get("confirm")))}
+        if cmd == "sweep":
+            return {"ok": True, "job": engine.start_sweep(req.get("spec") or {}, confirm=bool(req.get("confirm")))}
+        if cmd == "data":
+            return {"ok": True, "data": engine.get_data(req.get("since") or 0)}
         if cmd == "ranges":
             return {"ok": True, "ranges": engine.set_ranges(req.get("ranges") or {})}
         if cmd == "abort":
@@ -276,8 +453,10 @@ def handle(engine, req, token):
         return {"ok": False, "error": f"不認得的指令 {cmd}"}
     except S.NeedConfirm as e:
         return {"ok": False, "need_confirm": True, "error": str(e)}
-    except (S.LimitError, EngineBusy, B.BackendError, R.RangeError) as e:
+    except (S.LimitError, EngineBusy, B.BackendError, R.RangeError, SW.SpecError) as e:
         return {"ok": False, "error": str(e)}
+    except OSError as e:
+        return {"ok": False, "error": f"檔案或資料夾的問題：{e}"}
     except (TypeError, ValueError) as e:
         return {"ok": False, "error": f"數值不對：{e}"}
 

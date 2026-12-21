@@ -2,12 +2,14 @@
 
 - 上方的「🔬 量測」按鈕只在量測電腦顯示（`lta/measure/presence.py`）；一般電腦只用分析，上方列和原本一樣。
 - 「▾ 工具 → 🔬 量測」每台都有：一般電腦打開的是模擬模式（不碰儀器）。
-- 開引擎（最多十幾秒）在背景做，主視窗不卡；控制台是另一個視窗，同時只開一個。
+- 開引擎（最多十幾秒）在背景做，主視窗不卡。v2.89.0：控制台預設是主視窗的一個分頁（「◂ 回到分析」「↗ 另開視窗」），
+  同時只開一個；量完「📈 在分析頁打開」切回分析、選那一筆。量測電腦第一次出現 🔬 量測時跳一張說明卡。
 - 量測 notebook（Measurement.ipynb）照舊保留：軟體只讀它和 init 檔，不改。
 """
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
 
 
 
@@ -35,10 +37,14 @@ class MeasureMixin:
         acc = T.ACCENTS["1D"]
         self.measure_btn = tk.Label(sub, text="🔬 量測", bg=acc["main"], fg="white", font=T.font(9, "bold"),
                                     padx=8, pady=1, cursor="hand2")
-        self.measure_btn.bind("<Button-1>", lambda e: self.open_measure())
+        self.measure_btn.bind("<Button-1>", lambda e: self.toggle_measure_view())
         Tooltip(self.measure_btn, lambda: "🔬 量測控制台：儀器、斜坡、安全停止、還缺什麼（只有量測電腦顯示這個按鈕："
                                           f"{self.measure_here()[1]}）。量測 notebook 照舊可以用、拿來核對")
         self._place_measure_btn()
+        try:
+            self.root.after(1500, self._measure_intro)             # v2.89.0：量測電腦第一次 → 說明卡
+        except tk.TclError:
+            pass
 
     def _place_measure_btn(self):
         b = getattr(self, "measure_btn", None)
@@ -81,27 +87,51 @@ class MeasureMixin:
             sub.add_radiobutton(label=presence.MODE_TEXT[k], value=k, variable=var,
                                 command=lambda k=k: self.set_measure_mode(k))
         m.add_cascade(label="🔬 上方的量測按鈕：" + presence.MODE_TEXT[self.measure_mode()], menu=sub)
+        sub2 = tk.Menu(m, tearoff=0)
+        var2 = tk.StringVar(value=self.measure_window_mode())
+        self._measure_where_var = var2
+        for k, t in (("tab", "主視窗的分頁"), ("window", "另一個視窗")):
+            sub2.add_radiobutton(label=t, value=k, variable=var2, command=lambda k=k: self.set_measure_window(k))
+        m.add_cascade(label="🔬 量測控制台開在：" + ("主視窗的分頁" if self.measure_window_mode() == "tab" else "另一個視窗"),
+                      menu=sub2)
 
-    def open_measure(self, mode="sim", info=None):
-        """打開量測控制台。已經開著就拿到前面。引擎在背景開（不讓主視窗卡住）。回傳控制台（測試用）或 None。"""
+    def set_measure_window(self, where):
+        self.gui_settings["measure_window"] = "window" if where == "window" else "tab"
+        self._save_measure_settings()
+        self.status("🔬 量測控制台下次開在" + ("另一個視窗" if where == "window" else "主視窗的分頁")
+                    + "（已經開著的照舊；關掉再開就換）", "info")
+        return self.gui_settings["measure_window"]
+
+    # ---------------- 打開：主視窗的分頁（預設）或另一個視窗 ----------------
+    def measure_window_mode(self):
+        m = (getattr(self, "gui_settings", None) or {}).get("measure_window", "tab")
+        return m if m in ("tab", "window") else "tab"
+
+    def _measure_alive(self):
         con = getattr(self, "_measure_console", None)
+        try:
+            return con if con is not None and con.root.winfo_exists() else None
+        except tk.TclError:
+            return None
+
+    def open_measure(self, mode="sim", info=None, where=None):
+        """打開量測控制台。where = "tab"（主視窗裡的分頁，v2.89.0 預設）或 "window"（另一個視窗）。
+        已經開著就切過去。引擎在背景開（不讓主視窗卡住）。回傳控制台（測試用）或 None（還在開引擎）。"""
+        con = self._measure_alive()
         if con is not None:
-            try:
-                if con.root.winfo_exists():
-                    con.root.deiconify()
-                    con.root.lift()
-                    return con
-            except tk.TclError:
-                pass
-            self._measure_console = None
+            if getattr(con, "embedded", False):
+                self.show_measure_view()
+            else:
+                con.root.deiconify()
+                con.root.lift()
+            return con
+        self._measure_console = None
+        where = where or self.measure_window_mode()
         from ..measure import client as CL
 
         def made(res):
             info_, err = res
-            top = tk.Toplevel(self.root)
-            from ..measure import gui as MG
-            self._measure_console = MG.Console(top, mode=mode, info=info_ if not err else None,
-                                               start=(lambda m: CL.start_engine(m)) if not err else self._measure_no_engine(err))
+            self._measure_console = self._make_console(where, mode, info_ if not err else None, err)
             self.status("🔬 量測控制台開好了（" + ("模擬模式：不碰儀器" if mode == "sim" else "真實儀器") + "）", "info")
 
         if info is not None:
@@ -111,11 +141,135 @@ class MeasureMixin:
 
         def work():
             try:
-                return CL.start_engine(mode), None
+                return CL.start_engine(mode, python=CL.engine_python(mode)), None
             except Exception as e:
                 return None, f"{type(e).__name__}：{e}"
         self.submit(work, made)
         return None
+
+    def _make_console(self, where, mode, info, err):
+        from ..measure import client as CL
+        from ..measure import gui as MG
+        start = (lambda m: CL.start_engine(m, python=CL.engine_python(m))) if not err else self._measure_no_engine(err)
+        if where == "window":
+            top = tk.Toplevel(self.root)
+            return MG.Console(top, mode=mode, info=info, start=start, on_open=self.measure_open_run)
+        view = getattr(self, "_measure_view", None)
+        if view is None or not view.winfo_exists():
+            from . import theme as T
+            view = self._measure_view = tk.Frame(self.root, bg=T.BG)
+        for c in view.winfo_children():
+            c.destroy()
+        inner = ttk.Frame(view)
+        inner.pack(fill="both", expand=True)
+        con = MG.Console(inner, mode=mode, info=info, start=start, on_open=self.measure_open_run,
+                         actions=[("◂ 回到分析", self.show_analysis_view, "回到分析頁（量測照常在背景跑）"),
+                                  ("↗ 另開視窗", self.measure_pop_out, "量測控制台改成另一個視窗（可以和分析頁並排）")])
+        self.show_measure_view()
+        return con
+
+    def show_measure_view(self):
+        """主視窗切到 🔬 量測分頁（分析的畫面藏起來，不關掉；量測照常跑）。"""
+        view, body = getattr(self, "_measure_view", None), getattr(self, "_body", None)
+        if view is None or body is None:
+            return False
+        anchor = getattr(self, "_header_line", None) or self._header
+        body.pack_forget()
+        view.pack(fill="both", expand=True, padx=10, pady=(10, 6), after=anchor)
+        self._measure_shown = True
+        b = getattr(self, "measure_btn", None)
+        if b is not None:
+            b.configure(text="◂ 分析")
+        return True
+
+    def show_analysis_view(self):
+        view, body = getattr(self, "_measure_view", None), getattr(self, "_body", None)
+        if body is None:
+            return False
+        if view is not None:
+            view.pack_forget()
+        anchor = getattr(self, "_header_line", None) or self._header
+        body.pack(fill="both", expand=True, padx=10, pady=(10, 6), after=anchor)
+        self._measure_shown = False
+        b = getattr(self, "measure_btn", None)
+        if b is not None:
+            b.configure(text="🔬 量測")
+        return True
+
+    def toggle_measure_view(self):
+        """左上角的 🔬 量測：在分析和量測之間切換。"""
+        if getattr(self, "_measure_shown", False):
+            return self.show_analysis_view()
+        return self.open_measure()
+
+    def measure_pop_out(self):
+        """分頁 → 另一個視窗：控制台重開在新視窗（引擎不關，正在量的照常跑）。"""
+        from ..measure import engine as E
+        con = self._measure_alive()
+        if con is not None:
+            con.close(shutdown_sim=False)
+        self._measure_console = None
+        self.show_analysis_view()
+        self.gui_settings["measure_window"] = "window"
+        self._save_measure_settings()
+        return self.open_measure(mode=getattr(con, "mode", "sim"), info=E.running_info(), where="window")
+
+    def measure_open_run(self, db, run_id):
+        """量完的 run → 分析頁打開那個資料庫、選那一筆（同命令列 --db --run）。"""
+        self.show_analysis_view()
+        self._open_req = {"runs": [int(run_id)]}
+        self.open_db(db)
+        self.status(f"📈 打開剛量完的 run {run_id}", "info")
+        try:
+            self.root.lift()
+        except tk.TclError:
+            pass
+        return True
+
+    def _save_measure_settings(self):
+        try:
+            from . import style as ST
+            ST.save_settings(self.gui_settings)
+        except Exception:
+            pass
+
+    # ---------------- 量測電腦第一次：說明卡 ----------------
+    def _measure_intro(self, force=False):
+        """量測電腦第一次出現 🔬 量測時跳一張說明卡（看過就不再跳）。回傳卡片視窗（測試用）或 None。"""
+        import os
+        g = getattr(self, "gui_settings", None) or {}
+        if not force and (g.get("measure_intro_seen") or not self.measure_here()[0] or os.environ.get("LTA_SELFTEST")):
+            return None
+        from . import theme as T
+        w = tk.Toplevel(self.root)
+        w.title("🔬 這台電腦可以量測")
+        w.transient(self.root)
+        w.configure(bg=T.CARD)
+        w.resizable(False, False)
+        txt = ("這台是量測電腦，左上角多了「🔬 量測」。\n\n"
+               "・點它切到量測控制台（主視窗的一個分頁；「◂ 回到分析」回來，量測照常在背景跑）。\n"
+               "・1D 量測：IV、VI、閘極掃描，有即時曲線；量完按「📈 在分析頁打開」直接分析。\n"
+               "・模擬模式不碰儀器，可以先試；真實儀器要先過「🔓 解鎖真實模式」（授權＋你確認過的安全數值）。\n"
+               "・量測 notebook 照舊可以用、拿來核對；只是真實儀器的時候，notebook 和這裡不要同時連同一台儀器。")
+        tk.Label(w, text=txt, bg=T.CARD, fg=T.TEXT, justify="left", font=T.font(10), wraplength=T.px(460),
+                 padx=16, pady=12).pack(fill="x")
+        bar = tk.Frame(w, bg=T.CARD)
+        bar.pack(fill="x", padx=12, pady=(0, 12))
+
+        def done(open_it=False):
+            self.gui_settings["measure_intro_seen"] = True
+            self._save_measure_settings()
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+            if open_it:
+                self.open_measure()
+        ttk.Button(bar, text="🔬 打開量測控制台", command=lambda: done(True)).pack(side="left")
+        ttk.Button(bar, text="知道了", command=done).pack(side="right")
+        w.protocol("WM_DELETE_WINDOW", done)
+        w.done = done
+        return w
 
     @staticmethod
     def _measure_no_engine(err):

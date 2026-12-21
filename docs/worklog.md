@@ -13,6 +13,35 @@
 （目前沒有）
 
 
+## v2.89.0（2026-12-21）— 🔬 第 2 階段 1D 量測、控制台嵌進主視窗、解鎖精靈（使用者貼回的改進清單 8 項全做）
+
+1. **1D 量測**：`lta/measure/sweep.py`（範本 IV／VI／gate、`check` 每個設定值都檢查上限、大改變要確認、`estimate_seconds`、`run_name`）；
+   引擎 `plan_sweep`／`start_sweep`／`_run_sweep`／`get_data`，指令 `plan`、`sweep`、`data`；狀態多 `measuring`、`result`、`data_n`。
+   `lta/measure/dbwriter.py`：`QcodesWriter`（qcodes Measurement，真實模式）、`SimWriter`（模擬，只寫自己建的、有 `lta_measure_sim` 表的 .db；
+   遇到 qcodes 建的一律拒絕）；檔名規則同 D 槽的 init_database.py。`config.db_name()` 照 notebook 的參數名稱。
+   模擬儀器多一個電壓偏壓 `Vb`（src.vbias）和電流讀值 `I_meas`（同一個 1 kΩ）。
+   控制台 `lta/measure/sweep_ui.py`：表單（ScrollFrame、數字用 `core/numparse`）、0.5 秒後背景 plan、即時曲線（最多 0.3 秒重畫一次）、
+   「📈 在分析頁打開」→ `Console.open_in_analysis` → LowTempAnalysis 的 `measure_open_run`（`_open_req` + `open_db`）。表單記在 `sweep_form.json`。
+   控制台改成「手動控制」「1D 量測」兩個分頁，■ 安全停止移到右上角（兩個分頁都看得到）。
+2. **notebook 同時連儀器**：`lta/measure/procs.py`（程序清單找 ipykernel；Windows PowerShell Get-CimInstance）；`Console.before_real_action`
+   在切到真實儀器、真實模式開始量測前問；背景每 30 秒更新一次（真實模式）；`backend` 連不上時 `busy_hint` 補「可能 notebook 正連著」。
+3. **真實模式的 Python**：`client.qcodes_python()`／`engine_python()`（設定檔 `engine_python` → 現在這個 → Anaconda／miniconda 的 base 和 envs\qcodes），只用 find_spec。
+4. **解鎖精靈**：`lta/measure/unlock.py`（純函式，不給預設值）＋`unlock_ui.py`（五步）；控制台「確認安全數值…」換成「🔓 解鎖真實模式…」。
+5. **說明卡**：`MeasureMixin._measure_intro`（量測電腦第一次、看過記 `measure_intro_seen`；自我測試不跳）。
+6. **標題列縮成圖示**：`App.fit_header`（標題列的 reqwidth > 寬度 → `_set_hdr_compact`：按鈕只留圖示、寬度 3、搜尋框和資料庫選單變窄；
+   寬度夠了再展開）。原本在 Linux 1366×768 125% 右邊的按鈕被切掉（字比較寬），現在放得下。`_hdr_text()` 是按鈕文字的唯一來源。
+7. **控制台嵌進主視窗**：`Console(frame, on_open=, actions=)`（不是視窗就不設 title／protocol）；`MeasureMixin` 的 `show_measure_view`／`show_analysis_view`／
+   `toggle_measure_view`／`measure_pop_out`；`App._body`；設定 `measure_window`（tab／window，▾ 工具裡可以改）。關主視窗時模擬引擎一起關（`app_output._close`）。
+8. **🤖 複製給 Claude**：控制台按鈕（還缺什麼＋上一次的檢查報告 `last_check.txt`，位址遮掉）；還缺什麼視窗的「⧉ 複製報告」改名；
+   `python -m lta measure check` 在 Windows 用 clip 直接放進剪貼簿。
+- 測試：量測的新項目「1D 量測：範本、上限、寫 .db、停止、出錯收尾」「1D 量測：寫進真的 qcodes .db（有 qcodes 才跑）」「真實模式：找有 qcodes 的 Python…」「解鎖精靈…」；
+  控制台視窗測試加 1D 量測分頁（預估、超過上限擋下、即時曲線、在分析頁打開、排版）、解鎖精靈、複製給 Claude；
+  主視窗測試加分頁／回到分析／在分析頁打開剛量完的 run／另開視窗、說明卡、「標題列放不下：按鈕縮成圖示」。
+  qcodes 那一項在 qcodes 0.38.1＋Python 3.9 的環境跑過（DummyInstrument 當儀器，真的 QcodesBackend → 引擎 → QcodesWriter → LowTempAnalysis 讀）。
+  截圖（`lta/screenshot.py`）加「量測_手動控制」「量測_1D量測_即時曲線」「量測_解鎖精靈_輸出接法」。
+- 還沒做：2D 量測（IV vs B、雙閘極…，第 3 階段）、排隊、量測配方存檔、量測完成的 Telegram 通知、真實儀器在量測電腦上照檢查清單驗證（等安全數值）。
+
+
 ## v2.88.0（2026-12-21）— 🔬 量測併進 LowTempAnalysis（只有量測電腦顯示）
 
 - 使用者 2026-12-21：「整合到目前的軟體」「量測電腦可以只收更新、不一定要裝 Yeep Hub」「一般使用者的電腦僅需要分析，只有量測電腦會用到量測，

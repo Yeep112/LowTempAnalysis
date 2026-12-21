@@ -369,6 +369,40 @@ def main(out_dir, size="1366x768", scale=None):
         app.open_settings(tab="外觀")
         _pump(root, app, 0.8)
         shot("設定", full=True)
+        try:                                           # v2.89.0：🔬 量測分頁（模擬儀器，引擎在這個程式裡跑）
+            import threading
+            from .measure import backend as MB, config as MC, engine as ME
+            for w_ in list(root.winfo_children()):
+                if isinstance(w_, tk.Toplevel):
+                    w_.destroy()
+            mcfg = MC.load(sim=True)
+            meng = ME.Engine(mcfg, MB.SimBackend(mcfg), "sim", sleep=lambda s_: None)
+            meng.refresh()
+            msrv = ME.Server(meng)
+            threading.Thread(target=msrv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+            try:
+                meng.start_sweep({"template": "IV", "sweep": "I", "start": -5e-6, "stop": 5e-6, "points": 81, "read": ["V"],
+                                  "folder": os.path.join(tmp, "量測", "模擬樣品"), "label": "I+_1, V+_2, V-_3, I-_4"},
+                                 wait=True)
+                con = app.open_measure(info=ME.running_info(), where="tab")
+                _pump(root, app, 1.5)
+                shot("量測_手動控制")
+                con.tabs.select(1)
+                _pump(root, app, 1.5)
+                shot("量測_1D量測_即時曲線")
+                wiz = con.open_unlock()
+                _pump(root, app, 0.4)
+                wiz.next()
+                _pump(root, app, 0.4)
+                shot("量測_解鎖精靈_輸出接法", full=True)
+                wiz.close()
+                con.close(shutdown_sim=False)
+                app.show_analysis_view()
+            finally:
+                msrv.shutdown()
+                msrv.server_close()
+        except Exception as e:
+            print("  ✗ 量測截圖失敗：", e)
         app._close()
     finally:
         os.environ.pop("LTA_SELFTEST", None)

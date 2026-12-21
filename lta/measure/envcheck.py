@@ -512,6 +512,31 @@ MAGNET_CHECK = """for m in (magnet_x, magnet_y, magnet_z):
 """
 
 
+LAST_REPORT = "last_check.txt"          # v2.89.0：上一次的報告（位址遮掉），控制台「🤖 複製給 Claude」用
+
+
+def save_last(text):
+    try:
+        from . import paths as P
+        with open(P.path(LAST_REPORT), "w", encoding="utf-8") as f:
+            f.write(redact(text))
+    except OSError:
+        pass
+
+
+def copy_to_clipboard(text):
+    """Windows：用 clip 放進剪貼簿（UTF-16，中文不會變亂碼）。其他系統不做。回傳有沒有成功。"""
+    if os.name != "nt":
+        return False
+    import subprocess
+    try:
+        subprocess.run(["clip"], input=text.encode("utf-16-le"), check=True, timeout=10,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def report_path(folder=None):
     folder = folder or os.path.join(os.path.expanduser("~"), "Desktop")
     if not os.path.isdir(folder):                    # 沒有桌面：放在量測的使用者資料夾（不放程式資料夾，免得被加進 git）
@@ -542,10 +567,14 @@ def main(argv=None, roots=None):
     path = path_out = report_path()
     with open(path_out, "w", encoding="utf-8") as f:
         f.write(redact(text))
+    save_last(text)
     print(redact(text))
     print()
     print("報告存在：", path)
-    print("把這個檔（或上面的文字）傳給 Claude 就好。")
+    if not os.environ.get("LTM_NO_OPEN") and copy_to_clipboard(redact(text)):
+        print("✓ 已經複製到剪貼簿（位址已遮掉）：直接貼給 Claude 就好。")
+    else:
+        print("把這個檔（或上面的文字）傳給 Claude 就好。")
     if os.name == "nt" and not os.environ.get("LTM_NO_OPEN"):
         try:
             os.startfile(path)            # noqa: S606 — 只是用記事本打開報告

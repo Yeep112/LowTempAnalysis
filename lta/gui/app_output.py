@@ -2435,6 +2435,12 @@ class OutputMixin:
         if self._ai is not None:
             self._ai.stop()
             self._ai = None
+        try:                                          # v2.89.0：🔬 量測：模擬引擎一起關；真實儀器的引擎留著（量測照常做完）
+            con = self._measure_alive()
+            if con is not None:
+                con.close(shutdown_sim=True)
+        except Exception:
+            pass
         self._save_sash()
         if self._save_job is not None and self.db:      # 關閉前把還沒寫入的畫面 / 設定存好
             try:

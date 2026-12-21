@@ -86,3 +86,17 @@
 - **量測電腦檢查只讀**：不連儀器、不開 VISA、不 import qcodes、不執行 init 檔和 notebook（都只當文字讀）；報告裡的位址一律遮掉，可以直接貼給 Claude。
   磁鐵控制器的設定程式讀不到，給使用者一段只讀的 notebook 程式（`envcheck.MAGNET_CHECK`）自己跑。
 
+
+## 2026-12-21 第 2 階段（v2.89.0）補的決定
+- **控制台預設嵌在主視窗**（使用者 2026-12-21 同意改進清單第 7 項）：主視窗的分頁，「◂ 回到分析」「↗ 另開視窗」；量測在背景照常跑。
+  「▾ 工具 → 🔬 量測控制台開在」可以改成另一個視窗。
+- **1D 量測的範本**：IV（電流源）、VI（kind other、單位 V 的電壓偏壓）、閘極掃描（kind gate，可以固定一個其他輸出，例如偏壓電流）。
+  點和點之間照輸出的速率走（點距太大會補斜坡）；量完：電流源預設歸零、閘極預設留在終點（同 notebook 的 do1d）；按「停止這次」電流源一樣歸零。
+- **.db 的參數名稱**照實驗室 notebook：appl_current、appl_<閘極>、appl_voltage、<x/y/z>_field、meas_voltage…、meas_current（設定檔 `db_name` 可以改）；
+  LowTempAnalysis 照單位判斷量測方式。run 名稱 = 範本_說明, 固定的輸出, T_溫度（CH9，讀不到就不寫）。metadata `lta_measure` 記範本、spec、range／gain、開始溫度。
+- **模擬模式不寫進真的 .db**：SimWriter 只寫自己建的模擬 .db（有 `lta_measure_sim` 表），遇到 qcodes 建的（有 layouts 表）一律拒絕。
+- **解鎖精靈不給預設值**：輸出接法的範本列只有名稱和種類，參數一定要填；上限、速率、compliance 一律空白，旁邊灰字是 notebook 用過的值。
+  最後一步打勾才 `confirm_limits`；中途可以「先存起來（還不確認）」。
+- **真實模式的引擎用有 qcodes 的 Python**：設定檔 `engine_python` → 現在這個 → Anaconda／miniconda（base、envs\qcodes）；只用 find_spec 找，不 import。
+- **notebook 同時連儀器**：沒辦法知道 kernel 連了哪幾台，所以只在「切到真實儀器」「開始量測（真實）」前看程序清單，有 ipykernel 就提醒、讓使用者決定；
+  連儀器的錯誤看起來像被佔著（RSRC_BUSY、拒絕存取…）時補一句「可能 notebook 正連著」。

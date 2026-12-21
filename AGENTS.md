@@ -57,7 +57,9 @@
   測試只用模擬儀器和合成資料。
 - **不放進 repo（公開的）**：實驗室的程式碼（`C:\qcodes`、`D:\fridge_specific` 的 init／sweeps／drivers）、量測資料、儀器 IP／GPIB 位址、token、別人的 notebook。
   說明只寫用法和函式名稱；範例用虛構值。
-- **量測 notebook 照舊保留**：程式只讀 notebook 和 init 檔，不改、不執行。
+- **量測 notebook 照舊保留**：程式只讀 notebook 和 init 檔，不改、不執行。真實儀器時引擎和 notebook 不能同時連同一台儀器（`measure/procs.py` 會提醒）。
+- **寫 .db**：真實模式一律用 qcodes 自己的 Measurement（`measure/dbwriter.py` 的 `QcodesWriter`）；模擬的 `SimWriter` 不准寫進 qcodes 建的 .db。
+  測試：`量測：1D 量測：寫進真的 qcodes .db` 只在有 qcodes 的 Python 跑（雲端沒有 qcodes 會跳過；改 dbwriter／backend 時在 qcodes 0.38.1 的環境跑一次）。
 - 量測引擎要能在量測電腦的 qcodes 環境跑（Python 3.9、qcodes 0.38.1）：不安裝、不升級那個環境的任何套件。
 
 ## 好幾個對話同時更新（2026-12-12 起，所有 Yeep 軟體都一樣）

@@ -6466,20 +6466,77 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             import threading as _thr_m
             _thr_m.Thread(target=srv_m.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
             try:
-                con_m = app.open_measure(info=_Em.running_info())
+                con_m = app.open_measure(info=_Em.running_info(), where="window")
                 root.update()
                 assert con_m is not None and con_m.client is not None, "控制台沒有接上引擎"
                 assert isinstance(con_m.root, tk.Toplevel) and "量測控制台" in con_m.root.title()
                 assert app.open_measure() is con_m, "已經開著的控制台要拿到前面，不要再開一個"
                 con_m.close(shutdown_sim=False)
                 root.update()
-                assert app._measure_console is None or not con_m.root.winfo_exists()
+                assert app._measure_alive() is None
+                # v2.89.0：預設開在主視窗的分頁；◂ 回到分析、再按 🔬 回來（同一個控制台）、↗ 另開視窗
+                assert app.measure_window_mode() == "tab"
+                con_t = app.open_measure(info=_Em.running_info())
+                root.update()
+                assert con_t.embedded and app._measure_shown and not app._body.winfo_ismapped(), "量測分頁沒有蓋住分析頁"
+                assert app._measure_view.winfo_ismapped() and con_t.btn_stop.winfo_ismapped()
+                vw = app._measure_view
+                assert vw.winfo_rootx() + vw.winfo_width() <= root.winfo_rootx() + root.winfo_width() + 1
+                assert [b_.cget("text") for b_ in con_t.action_btns] == ["◂ 回到分析", "↗ 另開視窗"]
+                con_t.action_btns[0].invoke()
+                root.update()
+                assert app._body.winfo_ismapped() and not app._measure_view.winfo_ismapped() and not app._measure_shown
+                assert app.toggle_measure_view() is con_t and app._measure_shown, "再按 🔬 回到同一個控制台"
+                # 量完「📈 在分析頁打開」：切回分析頁、開那個資料庫、選那一筆
+                eng_m.start_sweep({"template": "IV", "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 9, "read": ["V"],
+                                   "folder": os.path.join(out or tempfile.gettempdir(), "量測測試")}, wait=True)
+                res_m = eng_m.result
+                assert res_m and res_m["run_id"] == 1, res_m
+                app.measure_open_run(res_m["db"], res_m["run_id"])
+                for _ in range(100):
+                    root.update()
+                    if app.db is not None and os.path.samefile(app.db.path, res_m["db"]) and list(app.tree.selection()) == ["1"]:
+                        break
+                    time.sleep(0.02)
+                assert app._body.winfo_ismapped() and os.path.samefile(app.db.path, res_m["db"]), "沒有打開量完的資料庫"
+                assert list(app.tree.selection()) == ["1"], app.tree.selection()
+                win_p = app.measure_pop_out()
+                root.update()
+                assert isinstance(win_p.root, tk.Toplevel) and app.gui_settings["measure_window"] == "window"
+                win_p.close(shutdown_sim=False)
+                app.gui_settings.pop("measure_window", None)
+                app.open_db(db_path)
+                for _ in range(100):
+                    root.update()
+                    if app.db is not None and app.db.path == db_path:
+                        break
+                    time.sleep(0.02)
             finally:
                 srv_m.shutdown()
                 srv_m.server_close()
             assert not app.set_measure_mode("auto") and app.measure_btn.winfo_manager() == ""
             assert app._subtitle.winfo_manager() == "pack"
             app.gui_settings.pop("measure_ui", None)
+            card_m = app._measure_intro(force=True)                     # 量測電腦第一次：說明卡（看過就不再跳）
+            root.update()
+            assert card_m is not None and card_m.winfo_exists()
+            card_m.done()
+            assert app.gui_settings.get("measure_intro_seen") and app._measure_intro() is None
+            app.gui_settings.pop("measure_intro_seen", None)
+            _lap("標題列放不下：按鈕縮成圖示")
+            was_c = app._hdr_compact
+            assert app.fit_header(width=400) is True and app._settings_btn.cget("text") == "⚙"
+            assert app.tools_btn.cget("text") == "▾ 工具" and app._mode_btn.cget("text") in ("🔰", "🧰")
+            assert app.fit_header(width=app._hdr_full_need + 400) is False and app._settings_btn.cget("text") == "⚙ 設定"
+            app.fit_header()
+            root.update()
+            app.fit_header()
+            root.update()
+            hd = app._header
+            for wdg in (app._settings_btn, app._auto_cb):
+                assert wdg.winfo_rootx() + wdg.winfo_width() <= hd.winfo_rootx() + hd.winfo_width() + 2, \
+                    f"標題列縮成圖示後 {wdg.cget('text')} 還是被切掉"
+            del was_c
             _lap("結果檔")
             # 結果檔（schema 2）：存圖後問要不要存、存在哪；identity.json 沒有時在小視窗輸入名字
             from .core import identity as _IDx, results as _RSx

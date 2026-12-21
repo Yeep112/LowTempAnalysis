@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import sys
 import threading
 import time
 
@@ -122,10 +123,10 @@ def check_safety():
     except S.LimitError:
         pass
     cfg = C.load(sim=True)
-    plan = S.stop_plan(cfg, {"I": 1e-6, "TG": 2.0, "BG": 0.0, "By": 0.005})
+    plan = S.stop_plan(cfg, {"I": 1e-6, "TG": 2.0, "BG": 0.0, "Vb": 0.0, "By": 0.005})
     assert [n for n, _ in plan] == ["I", "TG"], plan                   # 電流先、閘極後；磁場預設不動；已經 0 的跳過
     cfg["safety"]["zero_field_on_stop"] = True
-    assert [n for n, _ in S.stop_plan(cfg, {"I": 0, "TG": 0, "BG": 0, "By": 0.005})] == ["By"]
+    assert [n for n, _ in S.stop_plan(cfg, {"I": 0, "TG": 0, "BG": 0, "Vb": 0, "By": 0.005})] == ["By"]
     return "斜坡每步不超過速率、超過上限／不是數字擋下、大改變要確認、收尾：電流 → 閘極（磁場可選）"
 
 
@@ -457,7 +458,7 @@ def check_server():
         c = CL.Client()
         assert c.call("ping")["ok"]
         st = c.call("status")["status"]
-        assert set(st["outputs"]) == {"I", "TG", "BG", "By"} and st["mode"] == "sim"
+        assert set(st["outputs"]) == {"I", "TG", "BG", "Vb", "By"} and st["mode"] == "sim"
         r = c.call("set", name="TG", value="1.5")
         assert r["ok"], r
         for _ in range(50):
@@ -539,6 +540,209 @@ def check_presence():
     return "設定一直顯示／不顯示、自動：有授權或 qcodes＋init_fridge.py 才顯示"
 
 
+@check("1D 量測：範本、上限、寫 .db、停止、出錯收尾")
+def check_sweep():
+    from . import dbwriter as DW
+    from . import engine as E
+    from . import sweep as SW
+    from ..core.db import QDB
+    cfg = _sim_engine()[0].cfg
+    assert SW.sweepable(cfg, "IV") == ["I"] and SW.sweepable(cfg, "VI") == ["Vb"] and SW.sweepable(cfg, "gate") == ["TG", "BG"]
+    assert SW.setpoints(0, 1, 3, True) == [0, 0.5, 1, 0.5, 0]
+    base = {"template": "IV", "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 11, "read": ["V"], "delay": 0}
+    for bad, why in (({"stop": 1e-3}, "超過上限"), ({"points": 1}, "至少 2 點"), ({"read": []}, "至少要記"),
+                     ({"sweep": "TG"}, "不能用來做"), ({"read": ["X"]}, "沒有 X"), ({"fixed": {"I": 0}}, "不能同時固定"),
+                     ({"delay": -1}, "0～600"), ({"template": "XY"}, "不認得")):
+        try:
+            SW.check(cfg, dict(base, **bad))
+            raise AssertionError(f"要擋下：{bad}")
+        except (SW.SpecError, S_LimitError()) as e:
+            assert why in str(e), (bad, e)
+    try:                                                                  # 閘極一次 0 → 8 V：要確認
+        SW.check(cfg, dict(base, template="gate", sweep="BG", start=8, stop=9, read=["V"]), current={"BG": 0.0})
+        raise AssertionError("大幅改變要先確認")
+    except SW.SpecError:
+        raise
+    except ValueError as e:
+        assert "請確認" in str(e)
+    clean, xs = SW.check(cfg, dict(base, fixed={"TG": 1.0}), current={"I": 0.0})
+    assert len(xs) == 11 and clean["after"] == "zero" and clean["fixed"] == {"TG": 1.0}
+    t_est = SW.estimate_seconds(cfg, clean, xs, {"I": 0.0, "TG": 0.0})
+    assert 1.0 < t_est < 5.0, t_est
+    assert SW.run_name(clean, cfg, "12mK") == "IV, TG_1V, T_12mK"
+    tmp = TMP.mkdtemp("lta_measure_sweep_")
+    try:
+        folder = os.path.join(tmp, "樣品_X001")
+        assert DW.pick_db(folder, today="2026-01-01").endswith("樣品_X001_2026-01-01_01.db")
+        eng, bk = _sim_engine()
+        job = eng.start_sweep(dict(base, folder=folder, twoway=True, label="I+_1"), wait=True)
+        assert job["db"].endswith("_01.db") and eng.state == "idle" and eng.result["points"] == 21, eng.result
+        assert eng.values["I"] == 0.0, "IV 量完電流歸零"
+        assert DW.pick_db(folder) == eng.result["db"], "預設接著用同一個 .db（同 notebook 的 reuse）"
+        assert DW.pick_db(folder, new=True).endswith("_02.db")
+        eng.start_sweep(dict(base, template="VI", sweep="Vb", start=-5e-3, stop=5e-3, read=["I_meas"], folder=folder), wait=True)
+        eng.start_sweep(dict(base, template="gate", sweep="BG", start=-2, stop=2, points=5, read=["V", "I_meas"],
+                             fixed={"I": 1e-6}, folder=folder), wait=True)
+        assert eng.values["BG"] == 2.0 and eng.values["I"] == 1e-6, "閘極掃描：預設留在終點、偏壓照舊"
+        runs = QDB(eng.result["db"]).runs()
+        assert [r.mode for r in runs[:2]] == ["current_bias", "voltage_bias"], [r.mode for r in runs]
+        d = eng.get_data(2)
+        assert d["n"] == 5 and len(d["x"]) == 3 and set(d["ys"]) == {"V", "I_meas"}
+        assert E.handle(eng, {"token": "t", "cmd": "data", "since": 0}, "t")["data"]["n"] == 5
+        assert "超過上限" in E.handle(eng, {"token": "t", "cmd": "plan", "spec": dict(base, stop=1, folder=folder)}, "t")["error"]
+        # 停止這次：停在中間，資料留著、電流照樣歸零
+        eng2, bk2 = _sim_engine()
+        n_seen = []
+
+        def slow(_s):
+            n_seen.append(1)
+            if len(n_seen) == 8:
+                eng2._abort.set()
+        eng2.sleep = slow
+        eng2.start_sweep(dict(base, points=51, delay=0.01, folder=folder), wait=True)
+        r2 = eng2.result
+        assert r2["aborted"] and 0 < r2["points"] < 51 and eng2.values["I"] == 0.0 and eng2.state == "idle", r2
+        # 儀器沒回應：自動安全收尾，狀態 error
+        eng3, bk3 = _sim_engine()
+        bk3.fail_after = 6
+        eng3.start_sweep(dict(base, points=31, folder=folder), wait=True)
+        assert eng3.state == "error" and "量測中斷" in eng3.error and eng3.result["aborted"], (eng3.state, eng3.error)
+        # 模擬模式不寫進 qcodes 建的 .db
+        import sqlite3
+        qdb = os.path.join(tmp, "qcodes的.db")
+        con = sqlite3.connect(qdb)
+        con.execute("create table layouts (x int)")
+        con.commit()
+        con.close()
+        try:
+            DW.SimWriter(qdb, [("x", "A", [])], "n", "e")
+            raise AssertionError("不能寫進 qcodes 的 .db")
+        except DW.WriterError:
+            pass
+    finally:
+        TMP.remove(tmp)
+    return ("IV／VI／閘極的掃描輸出、八種錯誤擋下、大改變要確認、預估時間、run 名稱、檔名規則（接著用／開新的）、"
+            "LowTempAnalysis 讀得出量測方式、即時資料、停止這次（電流歸零）、儀器沒回應自動收尾、不寫進 qcodes 的 .db")
+
+
+def S_LimitError():
+    from . import safety as S
+    return S.LimitError
+
+
+@check("1D 量測：寫進真的 qcodes .db（有 qcodes 才跑）")
+def check_qcodes_writer():
+    import importlib.util
+    if importlib.util.find_spec("qcodes") is None:
+        return "（跳過：這個 Python 沒有 qcodes；量測電腦的 qcodes 環境才跑）"
+    from . import backend as B
+    from . import config as C
+    from . import dbwriter as DW
+    from . import engine as E
+    from ..core.db import QDB
+    tmp = TMP.mkdtemp("lta_measure_qc_")
+    try:
+        cfg = C.load(sim=True)
+        cfg["instruments"] = {"dac": {"driver": "qcodes.tests.instrument_mocks:DummyInstrument",
+                                      "kwargs": {"gates": ["ch1", "ch2"]}}}
+        cfg["profiles"], cfg["profile"] = {"t": ["dac"]}, "t"
+        cfg["outputs"] = {"I": {"param": "dac.ch1", "kind": "current", "unit": "A", "scale": 1.0, "max_abs": 1e-5,
+                                "rate": 1e-4}}
+        cfg["readings"] = {"V": {"param": "dac.ch2", "unit": "V", "scale": 1.0}}
+        cfg["off"] = []
+        bk = B.QcodesBackend(cfg)
+        bk.connect()
+        try:
+            eng = E.Engine(cfg, bk, "real", sleep=lambda s: None)
+            eng.refresh()
+            eng.start_sweep({"template": "IV", "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 25, "read": ["V"],
+                             "folder": os.path.join(tmp, "樣品")}, wait=True)
+            assert eng.state == "idle" and eng.result["points"] == 25, (eng.state, eng.error)
+            runs = QDB(eng.result["db"]).runs()
+            assert len(runs) == 1 and runs[0].mode == "current_bias"
+            try:
+                DW.SimWriter(eng.result["db"], [("x", "A", [])], "n", "e")
+                raise AssertionError("模擬不能寫進 qcodes 的 .db")
+            except DW.WriterError:
+                pass
+        finally:
+            bk.close()
+    finally:
+        TMP.remove(tmp)
+    return "qcodes Measurement 寫的 .db：LowTempAnalysis 讀得到、量測方式對"
+
+
+@check("真實模式：找有 qcodes 的 Python、notebook 同時連儀器的提醒")
+def check_engine_python():
+    from . import client as CL
+    from . import procs
+    have = {"C:\\ProgramData\\Anaconda3\\python.exe"}
+    probe = lambda p: p in have                                          # noqa: E731
+    cands = ["C:\\ProgramData\\Anaconda3\\envs\\qcodes\\python.exe", "C:\\ProgramData\\Anaconda3\\python.exe"]
+    ex = lambda p: p in cands                                            # noqa: E731
+    assert CL.qcodes_python(current="X:\\lta\\pythonw.exe", candidates=cands, exists=ex, probe=probe) == cands[1]
+    assert CL.qcodes_python(current="X", candidates=cands, exists=ex, probe=lambda p: p == "X") == "X", "現在這個有就用它"
+    assert CL.qcodes_python(preferred="D:\\py\\python.exe", current="X", candidates=cands,
+                            exists=lambda p: True, probe=lambda p: p == "D:\\py\\python.exe") == "D:\\py\\python.exe"
+    assert CL.qcodes_python(current="X", candidates=cands, exists=ex, probe=lambda p: False) is None
+    assert CL.engine_python("sim") == sys.executable
+    lines = [(11, "python -m ipykernel_launcher -f kernel-1.json"), (12, "python -m lta app"),
+             (13, "C:\\Anaconda3\\python.exe -m ipykernel_launcher -f k2.json"), (os.getpid(), "ipykernel_launcher me")]
+    ks = procs.notebook_kernels(lines)
+    assert ks == [11, 13] and "2 個 notebook kernel" in procs.warning(ks) and procs.warning([]) == ""
+    assert "notebook" in procs.busy_hint("VI_ERROR_RSRC_BUSY (-1073807246)") and procs.busy_hint("timeout") == "timeout"
+    assert isinstance(procs.process_lines(timeout=10), list)                # 真的讀一次（讀不到就是空的，不會出錯）
+    return "設定指定的 → 現在這個 → Anaconda；找不到說清楚；kernel 清單、儀器被佔著的提示"
+
+
+@check("解鎖精靈：輸出接法、安全數值（不給預設值）、最後確認")
+def check_unlock():
+    from . import config as C
+    from . import unlock as U
+    cfg = C.load()
+    cfg["instruments"] = {"ivvi": {"driver": "x:IVVI"}, "keithley_24": {"driver": "qcodes.Keithley_2400:Keithley2400"}}
+    rows = U.output_rows(cfg)
+    assert [r["name"] for r in rows] == ["I", "BG", "TG", "Bx", "By", "Bz"] and all(not r["param"] for r in rows)
+    try:
+        U.apply_outputs(cfg, rows)
+        raise AssertionError("參數都空白要擋")
+    except U.UnlockError:
+        pass
+    rows[0]["param"], rows[1]["param"] = "ivvi.dac1", "keithley_24.volt"
+    rows[2]["param"] = "nobody.dac2"
+    try:
+        U.apply_outputs(cfg, rows)
+        raise AssertionError("儀器不存在要擋")
+    except U.UnlockError as e:
+        assert "nobody" in str(e)
+    rows[2]["param"] = ""
+    cfg2 = U.apply_outputs(cfg, rows)
+    assert set(cfg2["outputs"]) == {"I", "BG"} and cfg2["outputs"]["BG"]["max_abs"] is None, "不給預設值"
+    try:
+        U.apply_limits(cfg2, {"I": ("1u", "")})
+        raise AssertionError("沒填要擋")
+    except U.UnlockError:
+        pass
+    try:
+        U.apply_limits(cfg2, {"I": (1e-6, 1e-7), "BG": (-5, 1)})
+        raise AssertionError("負的要擋")
+    except U.UnlockError:
+        pass
+    cfg3 = U.apply_limits(cfg2, {"I": (1e-6, 1e-7), "BG": (20, 1)})
+    cfg3 = U.apply_safety(cfg3, {"keithley_24": "1e-7", "x": ""}, True, 5)
+    assert cfg3["compliance"] == {"keithley_24": 1e-7} and cfg3["safety"]["zero_field_on_stop"]
+    assert U.sources(cfg3) == ["keithley_24"] and any("compliance" in ln for ln in U.summary(cfg3))
+    probs = C.real_mode_problems(cfg3, True)
+    assert probs and "確認" in probs[-1], probs
+    assert C.real_mode_problems(C.confirm_limits(cfg3, "測試"), True) == []
+    rep = {"notebooks": [{"reference": {"gate_max": {"appl_BG": 20.0}, "gate_loop_rate": {"appl_BG": 1.0},
+                                        "gate_jumps": [{"param": "appl_BG", "value": 15.0, "cell": 3}],
+                                        "compliance": {"keithley_24": [1e-4]}}}]}
+    h = U.hints(rep, cfg3)
+    assert "±20 V" in h["BG"] and "15" in h["BG"] and "keithley_24" in h["_compliance"]
+    return "範本列、空白／不存在的儀器擋下、上限和速率一定要填、compliance、確認後才能用真實模式、notebook 用過的值當提示"
+
+
 @check("控制台視窗")
 def check_gui():
     try:
@@ -564,7 +768,7 @@ def check_gui():
         con = G.Console(root, info=E.running_info(), ask=lambda t_, m: asked.append(t_) or True,
                         start=lambda m: E.running_info())
         pump(1.0)
-        assert con.status and set(con.pick["values"]) == {"I", "TG", "BG", "By"}
+        assert con.status and set(con.pick["values"]) == {"I", "TG", "BG", "Vb", "By"}
         keys = [con.btn_set, con.btn_stop, con.btn_abort, con.target, con.pick, con.outs, con.rds, con.log, con.why,
                 con.btn_req, con.btn_imp, con.btn_init, con.btn_cfg, con.btn_ok, con.btn_real,
                 con.btn_need, con.btn_rng, con.temp_lab, con.rng_lab]
@@ -636,6 +840,74 @@ def check_gui():
         assert "ramp_rate_units" in root.clipboard_get()
         assert con.open_needs() is nw                                      # 開著就拿到前面，不開第二個
         nw.close()
+        # v2.89.0：1D 量測分頁（範本、預估、開始、即時曲線、量完在分析頁打開）
+        opened = []
+        con.on_open = lambda d_, r_: opened.append((d_, r_)) or True
+        con.tabs.select(1)
+        sp = con.sweep
+        pump(0.3)
+        assert list(sp.swp["values"]) == ["I"] and sp.read_vars["V"].get() and not sp.read_vars["T_MXC"].get()
+        for k_, v_ in (("start", "-2u"), ("stop", "2u"), ("points", "15"), ("delay", "0"), ("label", "I+_1, V+_2")):
+            sp.ent[k_].delete(0, "end")
+            sp.ent[k_].insert(0, v_)
+        sp._changed()
+        for _ in range(60):
+            pump(0.05)
+            if "共 15 點" in sp.plan_lab.cget("text"):
+                break
+        assert "共 15 點" in sp.plan_lab.cget("text") and ".db" in sp.plan_lab.cget("text"), sp.plan_lab.cget("text")
+        sp.ent["stop"].delete(0, "end")
+        sp.ent["stop"].insert(0, "1m")                                  # 超過上限：寫在下面，不能開始
+        sp._changed()
+        for _ in range(60):
+            pump(0.05)
+            if "超過上限" in sp.plan_lab.cget("text"):
+                break
+        assert "超過上限" in sp.plan_lab.cget("text"), sp.plan_lab.cget("text")
+        assert sp.start() is None and not eng.result
+        sp.ent["stop"].delete(0, "end")
+        sp.ent["stop"].insert(0, "2u")
+        sp.ent["points"].delete(0, "end")
+        sp.ent["points"].insert(0, "abc")
+        assert sp.start() is None and "點數" in sp.plan_lab.cget("text")
+        sp.ent["points"].delete(0, "end")
+        sp.ent["points"].insert(0, "15")
+        assert sp.start()["ok"]
+        for _ in range(150):
+            pump(0.05)
+            if eng.result and "disabled" not in sp.btn_open.state() and len(sp.line.get_xdata()) == 15:
+                break
+        assert eng.result and eng.result["points"] == 15 and not eng.result["aborted"], eng.result
+        assert len(sp.line.get_xdata()) == 15, "即時曲線沒有畫到全部的點"
+        assert "量完 15 點" in sp.prog_lab.cget("text"), sp.prog_lab.cget("text")
+        assert abs(bk.values["src.current"]) < 1e-15, "IV 量完電流要歸零"
+        assert sp.open_result() and opened == [(eng.result["db"], eng.result["run_id"])]
+        from ..core.db import QDB as _QDB
+        assert _QDB(eng.result["db"]).runs()[-1].mode == "current_bias"
+        assert os.path.exists(os.path.join(os.environ["LTM_HOME"], "sweep_form.json")), "表單要記下來"
+        for w, h in ((760, 480), (1366, 768)):                            # 1D 量測分頁也不能被切掉（表單可以捲動）
+            root.geometry(f"{w}x{h}")
+            pump(0.25)
+            W, H = root.winfo_width(), root.winfo_height()
+            for k in (sp.tpl, sp.swp, sp.canvas.get_tk_widget(), sp.scroll, con.btn_stop):
+                x, y = k.winfo_rootx() - root.winfo_rootx(), k.winfo_rooty() - root.winfo_rooty()
+                assert k.winfo_ismapped() and x >= 0 and x + k.winfo_width() <= W + 1 and y + k.winfo_height() <= H + 1, \
+                    f"{w}x{h}：1D 量測的 {k} 被切掉"
+        # 🔓 解鎖精靈（畫面）、🤖 複製給 Claude
+        wiz = con.open_unlock()
+        assert con.open_unlock() is wiz and wiz.step == 0
+        assert wiz.next() and wiz.step == 1 and wiz.rows
+        wiz.rows[0][2].set("")                                          # 全部參數空白：擋下
+        for r_ in wiz.rows:
+            r_[2].set("")
+        assert not wiz.next() and "至少要有一個輸出" in wiz.msg.cget("text")
+        wiz.close()
+        txt = con.copy_for_claude()
+        assert "還缺什麼" in txt or "✗" in txt
+        assert root.clipboard_get() == txt and "位址已遮掉" in txt
+        con.tabs.select(0)
+        root.geometry("1024x640")
+        pump(0.2)
         t0 = time.time()                                                  # 拖曳視窗：連續改大小不能卡
         for i in range(40):
             root.geometry(f"{800 + 10 * i}x{500 + 5 * i}")
@@ -650,7 +922,8 @@ def check_gui():
         srv.shutdown()
         srv.server_close()
     return ("4 種大小 × 100%／150% 都不被切掉、設定走斜坡、大幅改變先問、安全停止、溫度、range／gain（提醒撥開關）、"
-            "還缺什麼視窗（背景掃描、複製報告）、連續改大小不卡")
+            "還缺什麼視窗（背景掃描、複製報告）、1D 量測（預估、超過上限擋下、即時曲線、量完在分析頁打開）、"
+            "解鎖精靈、複製給 Claude、連續改大小不卡")
 
 
 def register(rep, gui=True):

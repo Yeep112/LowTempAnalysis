@@ -73,17 +73,26 @@ class FlowBar(ttk.Frame):
 
 
 class Console:
-    def __init__(self, root, mode="sim", info=None, ask=None, start=None):
+    """root 可以是視窗（Tk／Toplevel）或主視窗裡的一個 Frame（v2.89.0：嵌在 LowTempAnalysis 的「🔬 量測」分頁）。
+    on_open(db, run_id)：量完按「📈 在分析頁打開」時呼叫（LowTempAnalysis 給；單獨開的控制台另外開一個分析視窗）。
+    actions：標題列右邊多放的按鈕 [(文字, 指令, 提示)]（嵌在主視窗時的「◂ 回到分析」「↗ 另開視窗」）。"""
+
+    def __init__(self, root, mode="sim", info=None, ask=None, start=None, on_open=None, actions=()):
         self.root, self.mode = root, mode
         self.ask = ask or (lambda title, msg: messagebox.askyesno(title, msg, parent=root))
-        self._start = start or (lambda m: CL.start_engine(m))
+        self._start = start or (lambda m: CL.start_engine(m, python=CL.engine_python(m)))
+        self.on_open = on_open
+        self.actions = list(actions)
+        self.embedded = not isinstance(root, (tk.Tk, tk.Toplevel))
         self.q = queue.Queue()
         self.status = None
         self._shown = {}
         self._stop = threading.Event()
         self._drain_job = None
-        root.title(f"🔬 量測控制台 · LowTempAnalysis v{version()}")
-        root.minsize(MIN_W, MIN_H)
+        self._data_n = 0
+        if not self.embedded:
+            root.title(f"🔬 量測控制台 · LowTempAnalysis v{version()}")
+            root.minsize(MIN_W, MIN_H)
         self._build()
         self.client = None
         try:
@@ -96,7 +105,8 @@ class Console:
         self._temp_thread = threading.Thread(target=self._temp_loop, daemon=True)
         self._temp_thread.start()
         self._drain_job = root.after(100, self._drain)
-        root.protocol("WM_DELETE_WINDOW", self.close)
+        if not self.embedded:
+            root.protocol("WM_DELETE_WINDOW", self.close)
 
     # ---------------- 畫面 ----------------
     def _build(self):
@@ -108,9 +118,21 @@ class Console:
         head = ttk.Frame(r, padding=(8, 6, 8, 0))
         head.grid(row=0, column=0, columnspan=2, sticky="ew")
         head.columnconfigure(1, weight=1)
-        ttk.Label(head, text="量測控制台", font=("TkDefaultFont", 13, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(head, text="🔬 量測控制台", font=("TkDefaultFont", 13, "bold")).grid(row=0, column=0, sticky="w")
         self.mode_lab = ttk.Label(head, text="", anchor="e")
         self.mode_lab.grid(row=0, column=1, sticky="e")
+        hb = ttk.Frame(head)
+        hb.grid(row=0, column=2, rowspan=2, sticky="ne", padx=(8, 0))
+        self.action_btns = []
+        for text, cmd, _tip in self.actions:
+            b_ = ttk.Button(hb, text=text, command=cmd)
+            b_.pack(side="left", padx=(0, 4))
+            self.action_btns.append(b_)
+        # v2.89.0：安全停止一直在右上角（手動、1D 量測兩個分頁都看得到）
+        self.btn_stop = tk.Button(hb, text="■ 安全停止", command=self.do_safe_stop, bg="#c62828", fg="white",
+                                  activebackground="#8e0000", activeforeground="white", font=("TkDefaultFont", 11, "bold"),
+                                  relief="flat", padx=10, pady=4)
+        self.btn_stop.pack(side="left")
         self.temp_lab = ttk.Label(head, text="溫度：讀取中…", anchor="w", foreground="#555555")    # v0.2.0：Fridge log
         self.temp_lab.grid(row=1, column=0, columnspan=2, sticky="ew")
 
@@ -122,11 +144,22 @@ class Console:
         self.btn_imp = self.bar.add(ttk.Button(self.bar, text="匯入授權檔…", command=self.import_auth))
         self.btn_init = self.bar.add(ttk.Button(self.bar, text="從 init_BF1.py 匯入…", command=self.import_init))
         self.btn_cfg = self.bar.add(ttk.Button(self.bar, text="打開設定檔", command=self.open_config))
-        self.btn_ok = self.bar.add(ttk.Button(self.bar, text="確認安全數值…", command=self.confirm_limits))
+        self.btn_ok = self.bar.add(ttk.Button(self.bar, text="🔓 解鎖真實模式…", command=self.open_unlock))
+        self.btn_claude = self.bar.add(ttk.Button(self.bar, text="🤖 複製給 Claude", command=self.copy_for_claude))
         self.btn_real = self.bar.add(ttk.Button(self.bar, text="切換到真實儀器", command=self.switch_real))
 
-        left = ttk.Frame(r, padding=(8, 4, 4, 4))
-        left.grid(row=2, column=0, sticky="nsew")
+        self.tabs = ttk.Notebook(r)
+        self.tabs.grid(row=2, column=0, columnspan=2, sticky="nsew", padx=6)
+        manual = ttk.Frame(self.tabs)
+        manual.columnconfigure(0, weight=3)
+        manual.columnconfigure(1, weight=1, minsize=280)
+        manual.rowconfigure(0, weight=1)
+        self.tabs.add(manual, text="手動控制")
+        from . import sweep_ui
+        self.sweep = sweep_ui.SweepPanel(self.tabs, self)
+        self.tabs.add(self.sweep.frame, text="1D 量測（IV、VI、閘極）")
+        left = ttk.Frame(manual, padding=(8, 4, 4, 4))
+        left.grid(row=0, column=0, sticky="nsew")
         left.columnconfigure(0, weight=1)
         left.rowconfigure(1, weight=3)
         left.rowconfigure(3, weight=2)
@@ -137,8 +170,8 @@ class Console:
         self.rds = self._tree(left, 3, ("name", "value", "unit"), ("名稱", "數值", "單位"), (70, 90, 40))
         self.outs.bind("<<TreeviewSelect>>", self._pick_row)
 
-        right = ttk.Frame(r, padding=(4, 4, 8, 4))
-        right.grid(row=2, column=1, sticky="nsew")
+        right = ttk.Frame(manual, padding=(4, 4, 8, 4))
+        right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(1, weight=1)
         right.rowconfigure(6, weight=1)
         ttk.Label(right, text="設定輸出").grid(row=0, column=0, columnspan=3, sticky="w")
@@ -160,10 +193,6 @@ class Console:
         self.job_lab.grid(row=4, column=0, columnspan=3, sticky="ew")
         self.rng_lab = ttk.Label(right, text="", anchor="w", foreground="#555555")          # v0.2.0：目前的 range／gain
         self.rng_lab.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(4, 0))
-        self.btn_stop = tk.Button(right, text="■ 安全停止", command=self.do_safe_stop, bg="#c62828", fg="white",
-                                  activebackground="#8e0000", activeforeground="white", font=("TkDefaultFont", 12, "bold"),
-                                  relief="flat", padx=8, pady=6)
-        self.btn_stop.grid(row=5, column=0, columnspan=3, sticky="ew", pady=6)
         logf = ttk.Frame(right)
         logf.grid(row=6, column=0, columnspan=3, sticky="nsew")
         logf.columnconfigure(0, weight=1)
@@ -199,7 +228,7 @@ class Console:
             return
         w = max(self.root.winfo_width() - 20, 200)
         self.why.configure(wraplength=w)
-        self.job_lab.configure(wraplength=max(self.btn_stop.winfo_width(), 150))
+        self.job_lab.configure(wraplength=max(self.btn_set.winfo_width() * 2, 150))
 
     def _refresh_mode(self):
         auth_ok, auth_msg = A.state()
@@ -225,10 +254,25 @@ class Console:
 
     # ---------------- 狀態更新（背景問、主執行緒畫）----------------
     def _poll_loop(self):
+        since, key = 0, None
         while not self._stop.is_set():
-            if self.client:
+            cl = self.client
+            if cl:
                 try:
-                    self.q.put(("status", self.client.call("status")))
+                    st = cl.call("status")
+                    self.q.put(("status", st))
+                    n = ((st or {}).get("status") or {}).get("data_n") or 0
+                    if n < since:                                   # 新的一次量測：從頭拿
+                        since = 0
+                    if n > since:                                   # v2.89.0：即時曲線，只拿新的點
+                        d = (cl.call("data", since=since) or {}).get("data") or {}
+                        k = (d.get("db"), d.get("name"), d.get("run_id"), d.get("template"))
+                        if k != key and since:
+                            d = (cl.call("data", since=0) or {}).get("data") or {}
+                            k = (d.get("db"), d.get("name"), d.get("run_id"), d.get("template"))
+                        key = k
+                        self.q.put(("data", d))
+                        since = d.get("n", since)
                 except (OSError, ValueError, CL.NoEngine) as e:
                     self.q.put(("lost", str(e)))
             self._stop.wait(POLL_S)
@@ -242,6 +286,8 @@ class Console:
                 except (C.ConfigError, ValueError, OSError):
                     cfg = {}
                 self.q.put(("temp", FL.summary(FL.find_dir(cfg))))
+                if self.mode == "real":                          # v2.89.0：notebook kernel（開始量測前提醒用）
+                    self.kernels(refresh=True)
             except Exception as e:                              # 讀不到溫度不能讓控制台壞掉
                 self.q.put(("temp", f"溫度：讀不到（{type(e).__name__}）"))
             self._stop.wait(TEMP_S)
@@ -253,6 +299,10 @@ class Console:
                 item = self.q.get_nowait()
                 if item[0] == "temp":
                     self.temp_lab.configure(text=item[1])
+                elif item[0] == "data":
+                    self.sweep.add_data(item[1])
+                elif item[0] == "plan":
+                    self.sweep.show_plan(*item[1])
                 else:
                     last = item
         except queue.Empty:
@@ -297,9 +347,10 @@ class Console:
         else:
             self.prog["value"] = 0
             self.job_lab.configure(text={"stopping": "安全停止中…", "error": "✗ " + st.get("error", "")}.get(st["state"], ""))
-        busy = st["state"] in ("ramping", "stopping")
+        busy = st["state"] in ("ramping", "measuring", "stopping")
         self.btn_set.state(["disabled"] if busy else ["!disabled"])
-        self.btn_abort.state(["!disabled"] if st["state"] == "ramping" else ["disabled"])
+        self.btn_abort.state(["!disabled"] if st["state"] in ("ramping", "measuring") else ["disabled"])
+        self.sweep.apply_status(st)
         lines = st.get("log") or []
         if lines != getattr(self, "_log_lines", None):
             self._log_lines = lines
@@ -411,6 +462,50 @@ class Console:
             self.say("✓ 已確認安全數值")
         self._refresh_mode()
 
+    def open_unlock(self):
+        """🔓 真實模式解鎖精靈（v2.89.0）：照「還缺什麼」一步一步填輸出接法、安全數值，最後確認。"""
+        from . import unlock_ui
+        w = getattr(self, "unlock_win", None)
+        try:
+            if w is not None and w.win.winfo_exists():
+                w.win.lift()
+                return w
+        except tk.TclError:
+            pass
+        rep = getattr(self.needs_win, "rep", None) if self.needs_win else None
+        self.unlock_win = unlock_ui.UnlockWizard(self.root, on_done=lambda saved: (
+            self.say("✓ 安全數值確認好了") if saved else None, self._refresh_mode()), rep=rep)
+        return self.unlock_win
+
+    def report_for_claude(self):
+        """🤖 複製給 Claude：還缺什麼＋上一次量測電腦檢查的報告（位址都遮掉）。"""
+        from . import envcheck as E
+        from . import needs as N
+        from . import paths as P
+        try:
+            cfg = C.load()
+        except (C.ConfigError, ValueError, OSError):
+            cfg = {}
+        rep = getattr(self.needs_win, "rep", None) if self.needs_win else None
+        body = [f"（LowTempAnalysis v{version()} 的量測控制台：{'模擬模式' if self.mode == 'sim' else '真實儀器'}；位址已遮掉）",
+                N.to_text(N.items(cfg, A.is_authorized(), rep))]
+        if rep:
+            body.append(E.to_text(rep))
+        else:
+            try:
+                with open(P.path(E.LAST_REPORT), encoding="utf-8") as f:
+                    body.append(f.read())
+            except OSError:
+                body.append("（還沒掃描過這台電腦：按「📋 還缺什麼 → 🔍 掃描這台電腦」，或執行 python -m lta measure check）")
+        return E.redact("\n\n".join(body))
+
+    def copy_for_claude(self):
+        txt = self.report_for_claude()
+        self.root.clipboard_clear()
+        self.root.clipboard_append(txt)
+        self.say("已複製給 Claude（還缺什麼＋量測電腦檢查，位址已遮掉）：直接貼到對話")
+        return txt
+
     def open_needs(self, scan=False):
         """📋 還缺什麼：每一項的狀態、去量測電腦哪裡找。已經開著就拿到前面。"""
         from . import needs_ui
@@ -457,11 +552,47 @@ class Console:
         from . import ranges_ui
         return ranges_ui.RangesDialog(self.root, self.current_ranges(), self.apply_ranges, ask=self.ask)
 
+    # ---------------- v2.89.0：notebook 同時連儀器的提醒、在分析頁打開 ----------------
+    def kernels(self, refresh=False):
+        """正在跑的 notebook kernel（背景每 30 秒更新一次；refresh=True 現在查，最多幾秒）。"""
+        from . import procs
+        if refresh or getattr(self, "_kernels", None) is None:
+            self._kernels = procs.notebook_kernels()
+        return self._kernels
+
+    def before_real_action(self, what):
+        """真實儀器的動作（切過去、開始量測）之前：有 notebook kernel 在跑就先問。模擬模式不問。"""
+        if self.mode != "real" and what != "切換到真實儀器":
+            return True
+        from . import procs
+        msg = procs.warning(self.kernels(refresh=(what == "切換到真實儀器")))
+        if not msg:
+            return True
+        return self.ask(f"{what}：notebook 還開著", msg + f"\n\n確定要{what}嗎？")
+
+    def open_in_analysis(self, db, run_id):
+        """量完的 run 在分析頁打開：在 LowTempAnalysis 裡就直接切過去；單獨開的控制台另外開一個分析視窗。"""
+        if self.on_open:
+            self.on_open(db, run_id)
+            return True
+        import subprocess
+        import sys
+        from . import ROOT
+        try:
+            subprocess.Popen([sys.executable, "-m", "lta", "app", "--db", db, "--run", str(run_id)], cwd=ROOT)
+            self.say(f"在分析頁打開 run {run_id}")
+            return True
+        except OSError as e:
+            self.say(f"✗ 打不開分析頁：{e}")
+            return False
+
     def switch_real(self):
         self._refresh_mode()
         if not self.real_ready:
             return
         if not self.ask("切換到真實儀器", "會關掉模擬引擎、連線真實儀器。確定嗎？"):
+            return
+        if not self.before_real_action("切換到真實儀器"):
             return
         self._call("shutdown")
         time.sleep(0.5)

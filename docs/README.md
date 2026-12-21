@@ -25,6 +25,10 @@ analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回
 - **🔬 量測（v2.88.0）**：`lta/measure/`（從私人 repo LowTempAnalysis-Measure v0.2.0 併進來）。量測引擎 `engine.py` 是另一個程序
   （`python -m lta.measure engine`，127.0.0.1＋金鑰，唯一持有儀器），控制台 `gui.py` 和主視窗只送指令；安全規則在 `safety.py`（純函式）。
   主視窗的入口是 `gui/app_measure.py`（`MeasureMixin`）；上方按鈕只在量測電腦顯示（`measure/presence.py`）。
+  v2.89.0：1D 量測 `measure/sweep.py`（範本、檢查、預估，純函式）＋引擎的 `start_sweep`（一點一點設定 → 等 → 讀 → 寫）＋
+  `measure/dbwriter.py`（真實：qcodes Measurement；模擬：只寫 LowTempAnalysis 讀得懂的表，不寫進 qcodes 建的 .db）＋
+  控制台的 `measure/sweep_ui.py`（表單、即時曲線）；`measure/unlock.py`／`unlock_ui.py` 解鎖精靈；`measure/procs.py` notebook kernel 提醒；
+  `measure/client.py` 的 `engine_python()` 真實模式找有 qcodes 的 Python。控制台預設嵌在主視窗（`Console(frame, actions=…)`）。
   設計決定見 `docs/measure-decisions.md`。
 - **讀資料**：`core/db.py` 直接讀 SQLite，不需要安裝 qcodes；以唯讀模式開啟，不會修改原始資料。
   遇到 `database is locked`（量測程式正在寫入）會等 0.2、0.4、0.8、1.6 秒重試。

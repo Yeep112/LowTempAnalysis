@@ -25,7 +25,7 @@ class SimBackend:
     R_LOAD = 1000.0          # 和真實驗證一樣：先接 1 kΩ 假負載
 
     def __init__(self, cfg=None, noise=1e-9, fail_after=None):
-        self.values = {"src.current": 0.0, "src.tg": 0.0, "src.bg": 0.0, "src.output": 1, "magnet.by": 0.0}
+        self.values = {"src.current": 0.0, "src.tg": 0.0, "src.bg": 0.0, "src.vbias": 0.0, "src.output": 1, "magnet.by": 0.0}
         # 模擬「儀器上的實體開關」（v0.2.0）：電流 = 電流源的輸出 × Irange；電錶讀到 = 電壓 × Gain_K2。
         # 換 range／gain 時引擎會呼叫 set_hardware（模擬使用者也去撥了開關）；測試可以故意不撥，看換算錯的樣子。
         self.hw = {"Irange": 1.0, "Gain_K2": 1.0}
@@ -44,6 +44,9 @@ class SimBackend:
                 current = self.values["src.current"] * self.hw["Irange"]
                 return (current * self.R_LOAD * (1 if self.values["src.output"] else 0) + random.gauss(0, self.noise)) \
                     * self.hw["Gain_K2"]
+            if param == "dmm.current":                   # v2.89.0：電壓偏壓（給 V 量 I），同一個 1 kΩ
+                return self.values["src.vbias"] / self.R_LOAD * (1 if self.values["src.output"] else 0) \
+                    + random.gauss(0, self.noise / self.R_LOAD)
             if param == "dmm.temperature":
                 return 0.012 + 0.0002 * math.sin(time.time() / 30)
             if param not in self.values:
@@ -112,7 +115,8 @@ class QcodesBackend:
             try:
                 obj = cls(*args, **kw)
             except Exception as e:                # 驅動程式各自丟不同的錯，一律包成說明
-                raise BackendError(f"連不上 {var}：{e}")
+                from .procs import busy_hint
+                raise BackendError(f"連不上 {var}：{busy_hint(e)}")
             self.inst[var] = obj
             self.station.add_component(obj)
             msgs.append(f"已連線 {var}")

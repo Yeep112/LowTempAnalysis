@@ -18,7 +18,10 @@
                  "zero_field_on_stop": false}
     }
 
-- kind：current（電流源）、gate（閘極電壓）、field（磁場）、other。安全收尾：current → gate → （設定要的話）field → other。
+- kind：current（電流源）、gate（閘極電壓）、field（磁場）、other（例如電壓偏壓）。安全收尾：current → gate → （設定要的話）field → other。
+- db_name（v2.89.0，可省略）：寫進 .db 的參數名稱。省略時照實驗室 notebook 的習慣：電流源 appl_current、閘極 appl_<名稱>、
+  磁場 <x/y/z>_field、電壓偏壓 appl_voltage；讀值 meas_voltage_<名稱>（電壓）、meas_current（電流）、其他用名稱本身。
+  LowTempAnalysis 照這些名稱判斷量測方式（給 I 量 V／給 V 量 I）。
 - 數值換算：儀器上的值 = 物理值 × scale（例如分壓、放大倍率）。
 - **真實模式的條件**（`real_mode_problems`）：這台電腦有量測授權；每個輸出都有 max_abs、rate（> 0）；
   使用者在介面上按過「確認安全數值」（confirmed_fp 和現在的上限一致；上限改了要重新確認）。缺任何一項就鎖住。
@@ -66,10 +69,13 @@ SIM = {
               "max_abs": 1e-5, "rate": 2e-6, "zero_on_stop": True},
         "TG": {"param": "src.tg", "kind": "gate", "unit": "V", "scale": 1.0, "max_abs": 10.0, "rate": 1.0, "zero_on_stop": True},
         "BG": {"param": "src.bg", "kind": "gate", "unit": "V", "scale": 1.0, "max_abs": 20.0, "rate": 1.0, "zero_on_stop": True},
+        "Vb": {"param": "src.vbias", "kind": "other", "unit": "V", "scale": 1.0, "max_abs": 0.01, "rate": 0.002,
+               "zero_on_stop": True, "db_name": "appl_voltage"},
         "By": {"param": "magnet.by", "kind": "field", "unit": "T", "scale": 1.0, "max_abs": 0.01, "rate": 0.002,
                "zero_on_stop": False},
     },
     "readings": {"V": {"param": "dmm.voltage", "unit": "V", "scale_from": {"name": "Gain_K2", "k": 1.0, "pow": 1}},
+                 "I_meas": {"param": "dmm.current", "unit": "A", "scale": 1.0, "db_name": "meas_current"},
                  "T_MXC": {"param": "dmm.temperature", "unit": "K", "scale": 1.0}},
     "off": [{"param": "src.output", "value": 0}],
     "safety": {"confirmed_at": "模擬", "confirmed_fp": None, "big_change": {"gate": 5.0}, "zero_field_on_stop": False},
@@ -183,3 +189,27 @@ def confirm_limits(cfg: dict, who: str = "") -> dict:
     s["confirmed_fp"] = limits_fp(cfg)
     s["confirmed_at"] = time.strftime("%Y-%m-%d %H:%M") + (f"（{who}）" if who else "")
     return cfg
+
+
+def db_name(name, spec, reading=False):
+    """寫進 .db 的參數名稱（見最上面的說明）。"""
+    if spec.get("db_name"):
+        return str(spec["db_name"])
+    unit = str(spec.get("unit") or "")
+    if reading:
+        if unit == "V":
+            return "meas_voltage_" + name if not name.upper().startswith("V") or len(name) > 1 else "meas_voltage"
+        if unit == "A":
+            return "meas_current"
+        return name
+    kind = spec.get("kind")
+    if kind == "current":
+        return "appl_current"
+    if kind == "gate":
+        return "appl_" + name
+    if kind == "field":
+        axis = name.lower().lstrip("b")[:1] or "z"
+        return f"{axis}_field" if axis in "xyz" else name
+    if unit == "V":
+        return "appl_voltage"
+    return name
