@@ -205,7 +205,8 @@ class Console:
 
         self.why = ttk.Label(r, text="", anchor="w", justify="left", padding=(8, 2, 8, 6))
         self.why.grid(row=3, column=0, columnspan=2, sticky="ew")
-        r.bind("<Configure>", self._wrap, add="+")
+        # v2.91.0：綁在說明文字自己身上（綁在視窗上，視窗裡每個元件改大小都會叫一次，Windows 上連續改大小會慢）
+        self.why.bind("<Configure>", self._wrap, add="+")
         self._refresh_mode()
 
     def _tree(self, parent, row, cols, heads, widths):
@@ -224,9 +225,10 @@ class Console:
         return t
 
     def _wrap(self, e=None):
-        if e is not None and e.widget is not self.root:
+        w = max((e.width if e is not None else self.root.winfo_width()) - 20, 200)
+        if abs(w - getattr(self, "_wrap_w", 0)) < 8:                 # 差一點點不重排（拖曳視窗時少很多次重排）
             return
-        w = max(self.root.winfo_width() - 20, 200)
+        self._wrap_w = w
         self.why.configure(wraplength=w)
         self.job_lab.configure(wraplength=max(self.btn_set.winfo_width() * 2, 150))
 
