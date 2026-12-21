@@ -44,8 +44,8 @@ class RangesDialog:
         bar.grid(row=len(names) + 1, column=0, columnspan=3, sticky="ew")
         self.msg = ttk.Label(bar, text="", foreground="#c62828", wraplength=300, justify="left")
         self.msg.pack(side="left", fill="x", expand=True)
-        ttk.Button(bar, text="取消", command=w.destroy).pack(side="right")
-        ttk.Button(bar, text="套用", command=self.apply).pack(side="right", padx=(0, 6))
+        ttk.Button(bar, style="Ghost.TButton", text="取消", command=w.destroy).pack(side="right")
+        ttk.Button(bar, style="Ghost.TButton", text="套用", command=self.apply).pack(side="right", padx=(0, 6))
 
     def values(self):
         """{名稱: 數值}（空白的不算）；數字不對丟 RangeError。"""

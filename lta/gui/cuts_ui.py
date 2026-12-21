@@ -123,7 +123,7 @@ def series_dialog(app):
         win.destroy()
 
     ttk.Button(b, text="產生", style="Accent.TButton", command=ok).pack(side="right")
-    ttk.Button(b, text="取消", command=win.destroy).pack(side="right", padx=6)
+    ttk.Button(b, style="Ghost.TButton", text="取消", command=win.destroy).pack(side="right", padx=6)
     win.bind("<Return>", lambda e: ok())
     win.bind("<Escape>", lambda e: win.destroy())
     win.lta_scroll = sf

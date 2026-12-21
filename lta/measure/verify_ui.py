@@ -72,18 +72,18 @@ class VerifyWindow:
         f.bind("<Configure>", rewrap, add="+")
         bar = ttk.Frame(w, padding=(8, 6))
         bar.grid(row=2, column=0, sticky="ew")
-        self.btn_check = ttk.Button(bar, text="🔄 重新檢查自動項目", command=self.check)
+        self.btn_check = ttk.Button(bar, style="Ghost.TButton", text="🔄 重新檢查自動項目", command=self.check)
         self.btn_check.pack(side="left")
-        ttk.Button(bar, text="清除全部", command=self.reset).pack(side="left", padx=(6, 0))
-        self.btn_rec = ttk.Button(bar, text="📄 存一份紀錄", command=self.save_record)
+        ttk.Button(bar, style="Ghost.TButton", text="清除全部", command=self.reset).pack(side="left", padx=(6, 0))
+        self.btn_rec = ttk.Button(bar, style="Ghost.TButton", text="📄 存一份紀錄", command=self.save_record)
         self.btn_rec.pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="📂 以前的紀錄", command=self.open_records).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, style="Ghost.TButton", text="📂 以前的紀錄", command=self.open_records).pack(side="left", padx=(6, 0))
         try:
             from ..gui.widgets import Tooltip
             Tooltip(self.btn_rec, "把現在每一項的狀態、備註、自動檢查的結果存成一份紀錄（日期、誰）；全部打勾時會自動存")
         except Exception:
             pass
-        ttk.Button(bar, text="關閉", command=self.close).pack(side="right")
+        ttk.Button(bar, style="Ghost.TButton", text="關閉", command=self.close).pack(side="right")
         w.protocol("WM_DELETE_WINDOW", self.close)
         self._job = w.after(150, self._drain)
         self._refresh_head()

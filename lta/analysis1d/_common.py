@@ -602,6 +602,10 @@ def legend_below(fig, n):
             return False
         if getattr(fig, "_lta_legend", "auto") == "right":
             return False
+        cells = {a.get_subplotspec().get_geometry() for a in fig.axes
+                 if a.get_subplotspec() is not None and getattr(a, "_colorbar_info", None) is None}
+        if len(cells) > 1:                                    # 多張圖：放下面會擠到下一張的軸標籤，照舊放右邊
+            return False
         return getattr(fig, "_lta_legend", "auto") == "below" or fig.get_figwidth() * fig.dpi < LEGEND_BELOW_PX
     except Exception:
         return False

@@ -37,13 +37,13 @@ class UnlockWizard:
         self.msg.grid(row=2, column=0, sticky="ew")
         bar = ttk.Frame(w, padding=(8, 6))
         bar.grid(row=3, column=0, sticky="ew")
-        self.btn_back = ttk.Button(bar, text="◂ 上一步", command=self.back)
+        self.btn_back = ttk.Button(bar, style="Ghost.TButton", text="◂ 上一步", command=self.back)
         self.btn_back.pack(side="left")
-        self.btn_save = ttk.Button(bar, text="先存起來（還不確認）", command=self.save_draft)
+        self.btn_save = ttk.Button(bar, style="Ghost.TButton", text="先存起來（還不確認）", command=self.save_draft)
         self.btn_save.pack(side="left", padx=(6, 0))
-        self.btn_next = ttk.Button(bar, text="下一步 ▸", command=self.next)
+        self.btn_next = ttk.Button(bar, style="Ghost.TButton", text="下一步 ▸", command=self.next)
         self.btn_next.pack(side="right")
-        ttk.Button(bar, text="關閉", command=self.close).pack(side="right", padx=(0, 6))
+        ttk.Button(bar, style="Ghost.TButton", text="關閉", command=self.close).pack(side="right", padx=(0, 6))
         w.bind("<Configure>", lambda e: self.msg.configure(wraplength=max(w.winfo_width() - 30, 200)), add="+")
         w.protocol("WM_DELETE_WINDOW", self.close)
         if rep is None and collect is not False:            # notebook 用過的值：背景掃描（只讀），掃完更新提示
@@ -118,7 +118,7 @@ class UnlockWizard:
         self.rows = []
         for k, r in enumerate(U.output_rows(self.cfg), start=2):
             self._out_row(f, k, r, insts)
-        self._add_row_btn = ttk.Button(f, text="＋ 加一列", command=lambda: self._out_row(f, 2 + len(self.rows),
+        self._add_row_btn = ttk.Button(f, style="Ghost.TButton", text="＋ 加一列", command=lambda: self._out_row(f, 2 + len(self.rows),
                                                                                        {"name": "", "kind": "gate",
                                                                                         "param": "", "unit": "V",
                                                                                         "scale": 1.0}, insts))

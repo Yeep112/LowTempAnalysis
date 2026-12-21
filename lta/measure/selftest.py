@@ -1584,9 +1584,24 @@ def check_gui():
             r_[2].set("")
         assert not wiz.next() and "至少要有一個輸出" in wiz.msg.cget("text")
         wiz.close()
-        txt = con.copy_for_claude()
+        _put = []
+        _orig_append = root.clipboard_append
+        root.clipboard_append = lambda s_, **kw_: (_put.append(s_), _orig_append(s_, **kw_))
+        try:
+            txt = con.copy_for_claude()
+        finally:
+            root.clipboard_append = _orig_append
         assert "還缺什麼" in txt or "✗" in txt
-        assert root.clipboard_get() == txt and "位址已遮掉" in txt
+        assert _put == [txt] and "位址已遮掉" in txt, "複製給 Claude：放進剪貼簿的不是整份報告"
+        # （Tk 的剪貼簿很長的中文有時候讀回來會不一樣（X11 分段把 UTF-8 切壞）：那是 Tk 的問題，只記下來不算失敗）
+        try:
+            _cb = root.clipboard_get()
+            if _cb != txt:
+                _i = next((k for k, (p, q) in enumerate(zip(_cb, txt)) if p != q), min(len(_cb), len(txt)))
+                print(f"    （剪貼簿讀回來和放進去的不一樣：{len(_cb)} / {len(txt)} 字，第 {_i} 字開始；"
+                      f"{root.tk.call('tk', 'windowingsystem')}）")
+        except tk.TclError:
+            pass
         con.tabs.select(0)
         root.geometry("1024x640")
         pump(0.2)

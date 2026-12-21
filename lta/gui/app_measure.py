@@ -266,8 +266,8 @@ class MeasureMixin:
                 pass
             if open_it:
                 self.open_measure()
-        ttk.Button(bar, text="🔬 打開量測控制台", command=lambda: done(True)).pack(side="left")
-        ttk.Button(bar, text="知道了", command=done).pack(side="right")
+        ttk.Button(bar, style="Accent.TButton", text="🔬 打開量測控制台", command=lambda: done(True)).pack(side="left")
+        ttk.Button(bar, style="Ghost.TButton", text="知道了", command=done).pack(side="right")
         w.protocol("WM_DELETE_WINDOW", done)
         w.done = done
         return w

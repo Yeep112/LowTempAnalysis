@@ -280,6 +280,37 @@ class SettingsDialog:
             tk.Label(card, text="已選取的項目", bg=a["soft"], fg=a["text"], font=T.font(9), padx=8).pack(anchor="w", pady=(6, 0))
             tk.Label(card, text="一般文字　次要說明", bg=t["CARD"], fg=t["TEXT"], font=T.font(9)).pack(anchor="w", pady=(4, 0))
             tk.Label(card, text="提示文字", bg=t["CARD"], fg=t["MUTED"], font=T.font(8)).pack(anchor="w")
+        self._theme_prev = tk.Label(box, bg=t["BG"], bd=0)         # v2.101.0：圖區真的長這樣（深色主題 → 深色圖區）
+        self._theme_prev.pack(anchor="w", padx=10, pady=(0, 10))
+        self._plot_preview(self._theme_prev, bool(t.get("dark")), small=True)
+
+    def _plot_preview(self, label, dark, small=False):
+        """用 Agg 畫一張小圖放進 label（停 150 ms 再畫，打字改顏色時不會每個字都畫一次）。"""
+        if label is None:
+            return
+        key = "_pp_after_" + str(label)
+        old = getattr(self, "_pp_jobs", {}).get(key)
+        if old:
+            try:
+                self.win.after_cancel(old)
+            except tk.TclError:
+                pass
+
+        def draw():
+            try:
+                if not label.winfo_exists():
+                    return
+                from . import minipreview as MP
+                w, h = (T.px(300), T.px(150)) if small else (T.px(360), T.px(180))
+                img = MP.photo(label, self.cycle, dark, w, h)
+                label.configure(image=img)
+                label._img = img                                   # 留著參照，圖才不會消失
+                self._pp_drawn = getattr(self, "_pp_drawn", 0) + 1
+            except Exception as e:                                 # 預覽畫不出來不影響設定
+                label.configure(text=f"（預覽畫不出來：{e}）", image="")
+        if not hasattr(self, "_pp_jobs"):
+            self._pp_jobs = {}
+        self._pp_jobs[key] = self.win.after(150, draw)
 
     def _choose_base(self, color):
         """點顏色 → 立刻套用到整個介面（畫面在原視窗重建，資料與選取都保留）。"""
@@ -338,6 +369,8 @@ class SettingsDialog:
         br.pack(fill="x", pady=4)
         ttk.Button(br, text="恢復預設", style="Small.TButton", command=self._cycle_reset).pack(side="left")
         ttk.Button(br, text="套用文字", style="Small.TButton", command=self._cycle_from_text).pack(side="left", padx=6)
+        self._cycle_prev = tk.Label(f, bg=T.CARD, bd=0)           # v2.101.0：用這組顏色畫的真的圖（合成曲線）
+        self._cycle_prev.pack(anchor="w", pady=(2, 6))
         self._draw_cycle()
 
         self._h(f, "個別數據的顏色", "在資料清單上選取 run → 按右鍵（或「● 顏色」按鈕）→ 用色盤選、輸入 HEX / RGB，"
@@ -355,6 +388,7 @@ class SettingsDialog:
             self._swatch(cell, c, 5, cmd=lambda i=i: self._pick_cycle(i)).pack()
             tk.Label(cell, text=c, bg=T.CARD, fg=T.MUTED, font=T.font(8)).pack()
         self.cycle_text.set(" ; ".join(self.cycle))
+        self._plot_preview(getattr(self, "_cycle_prev", None), T.DARK)
 
     def _pick_cycle(self, i):
         c = self._choose(self.cycle[i], f"第 {i + 1} 個顏色")

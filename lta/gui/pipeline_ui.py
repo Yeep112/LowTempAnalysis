@@ -129,9 +129,82 @@ class PipelineDialog:
         txt = ("目前：" + PL.describe(steps)) if steps else "目前：不處理（使用原始資料）"
         tk.Label(self.body, text=txt, bg=T.CARD, fg=acc["text"] if steps else T.FAINT, font=T.font(9, "bold"),
                  anchor="w", justify="left", wraplength=T.px(600)).pack(fill="x", pady=(4, 12), **pad)
+        # v2.101.0（建議 25）：處理前後的小圖（選取的第一筆；只用已經讀進來的資料，不另外讀檔）
+        self.prev_lab = tk.Label(self.body, bg=T.CARD, fg=T.FAINT, font=T.font(9), anchor="w", justify="left")
+        self.prev_lab.pack(fill="x", pady=(0, 12), **pad)
+        self._schedule_preview()
         if n != self._n:                                 # 步驟數變了 → 視窗重新包住內容（不超過螢幕，超過就捲動）
             self._n = n
             self.sf.fit(min_w=T.px(640))
+
+    def _schedule_preview(self):
+        job = getattr(self, "_prev_job", None)
+        if job:
+            try:
+                self.win.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._prev_job = self.win.after(200, self.draw_preview)
+
+    def preview_data(self):
+        """(處理前 (x, y), 處理後 (x, y), x 標籤, (y 標籤前, 後), 說明)；沒有可以預覽的 → None 和原因。"""
+        from ..core.registry import Item
+        from ..core import measurement as M
+        app = self.app
+        if not app.db:
+            return None, "開了資料庫、選一筆資料，這裡會畫處理前後的比較。"
+        infos = app._selected_infos()
+        if not infos:
+            return None, "在資料清單選一筆，這裡會畫處理前後的比較。"
+        info = infos[0]
+        ds = app.cache.get(info.run_id)
+        if ds is None:
+            return None, f"run {info.run_id} 還沒讀進來：畫一次圖之後這裡就看得到處理前後。"
+        steps = PL.active_steps(PL.normalize(app._pipeline), app.category)
+        it0 = Item(ds, "", "#9ca3af", steps=[])
+        it1 = Item(ds, "", "#2563eb", steps=steps)
+
+        def lab(ax):
+            try:
+                return f"{M.strip_unit(ax.name)} ({ax.unit})" if ax.unit else M.strip_unit(ax.name)
+            except Exception:
+                return ""
+        if getattr(info, "is_2d", False):
+            m0, m1 = it0.map2d(), it1.map2d()
+            r0, r1 = m0.z.values.shape[0] // 2, m1.z.values.shape[0] // 2
+            return ((m0.fast.values[r0], m0.z.values[r0]), (m1.fast.values[r1], m1.z.values[r1]), lab(m0.fast),
+                    (lab(m0.z), lab(m1.z)), f"run {info.run_id} 中間那一條（2D 每一條各自處理）"), ""
+        c0, c1 = it0.curve(), it1.curve()
+        return ((c0.x.values, c0.y.values), (c1.x.values, c1.y.values), lab(c0.x), (lab(c0.y), lab(c1.y)),
+                f"run {info.run_id}"), ""
+
+    def draw_preview(self):
+        self._prev_job = None
+        lab = getattr(self, "prev_lab", None)
+        try:
+            if lab is None or not lab.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        try:
+            data, why = self.preview_data()
+            if data is None:
+                lab.configure(image="", text=why)
+                lab._img = None
+                return
+            from . import minipreview as MP
+            before, after, xl, yls, what = data
+            acc = T.ACCENTS.get(self.app.category, T.ACCENTS["1D"])
+            png = MP.before_after_png(before, after, xl, yls, acc["main"], T.DARK, T.px(560), T.px(220))
+            img = MP.photo_png(lab, png)
+            lab.configure(image=img, text=f"處理前後（{what}）", compound="bottom")
+            lab._img = img
+            self.previews = getattr(self, "previews", 0) + 1
+            if self.previews == 1:                              # 第一次有圖：視窗長高包住它（不超過螢幕，超過就捲動）
+                self.sf.fit(min_w=T.px(640))
+        except Exception as e:                                  # 預覽畫不出來不影響處理本身
+            lab.configure(image="", text=f"（預覽畫不出來：{type(e).__name__}）")
+            lab._img = None
 
     def _row(self, parent, i, n, st, acc, master_on):
         name, params, tip = PL.STEPS[st["key"]]

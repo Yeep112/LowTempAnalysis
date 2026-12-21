@@ -221,8 +221,8 @@ class SweepPanel:
         self.recipe = ttk.Combobox(rf, state="readonly")
         self.recipe.grid(row=0, column=0, sticky="ew")
         self.recipe.bind("<<ComboboxSelected>>", lambda e: self.apply_recipe(self.recipe.get()))
-        ttk.Button(rf, text="存", width=4, command=self.ask_save_recipe).grid(row=0, column=1, padx=(4, 0))
-        ttk.Button(rf, text="刪", width=4, command=self.remove_recipe).grid(row=0, column=2, padx=(4, 0))
+        ttk.Button(rf, style="Small.TButton", text="存", width=4, command=self.ask_save_recipe).grid(row=0, column=1, padx=(4, 0))
+        ttk.Button(rf, style="Small.TButton", text="刪", width=4, command=self.remove_recipe).grid(row=0, column=2, padx=(4, 0))
         mb = ttk.Menubutton(rf, text="⇅", width=3)                 # v2.94.0：匯出／匯入（實驗室共用）
         mm = tk.Menu(mb, tearoff=False)
         mm.add_command(label="匯出全部配方和批次…", command=self.export_dialog)
@@ -335,7 +335,7 @@ class SweepPanel:
         lab("樣品資料夾", row)
         self.ent["folder"] = ttk.Entry(f)
         self.ent["folder"].grid(row=row, column=1, columnspan=2, sticky="ew", pady=2)
-        ttk.Button(f, text="選…", width=4, command=self.pick_folder).grid(row=row, column=3, sticky="e", pady=2)
+        ttk.Button(f, style="Small.TButton", text="選…", width=4, command=self.pick_folder).grid(row=row, column=3, sticky="e", pady=2)
         row += 1
         self.new_db = tk.BooleanVar(value=False)
         ttk.Checkbutton(f, text="開新的 .db（不勾：接著用資料夾裡最新的，同 notebook）", variable=self.new_db,
@@ -346,13 +346,13 @@ class SweepPanel:
         row += 1
         bf = ttk.Frame(f)
         bf.grid(row=row, column=0, columnspan=4, sticky="ew", pady=2)
-        self.btn_go = ttk.Button(bf, text="▶ 開始量測", command=self.start)
+        self.btn_go = ttk.Button(bf, style="Accent.TButton", text="▶ 開始量測", command=self.start)
         self.btn_go.pack(side="left")
-        self.btn_add = ttk.Button(bf, text="＋ 加到排隊", command=self.add_to_queue)
+        self.btn_add = ttk.Button(bf, style="Ghost.TButton", text="＋ 加到排隊", command=self.add_to_queue)
         self.btn_add.pack(side="left", padx=(6, 0))
-        self.btn_halt = ttk.Button(bf, text="■ 停止這次", command=self.con.do_abort)
+        self.btn_halt = ttk.Button(bf, style="Ghost.TButton", text="■ 停止這次", command=self.con.do_abort)
         self.btn_halt.pack(side="left", padx=(6, 0))
-        self.btn_cancel_edit = ttk.Button(f, text="✕ 不改了", command=self.cancel_edit)
+        self.btn_cancel_edit = ttk.Button(f, style="Ghost.TButton", text="✕ 不改了", command=self.cancel_edit)
         self.btn_cancel_edit.grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(2, 0))
         self.btn_cancel_edit.grid_remove()
         row += 1
@@ -363,7 +363,7 @@ class SweepPanel:
         self.prog_lab = ttk.Label(f, text="", justify="left")
         self.prog_lab.grid(row=row, column=0, columnspan=4, sticky="ew")
         row += 1
-        self.btn_open = ttk.Button(f, text=self.con.L("📈 在分析頁打開") if hasattr(self.con, "L") else "📈 在分析頁打開",
+        self.btn_open = ttk.Button(f, style="Ghost.TButton", text=self.con.L("📈 在分析頁打開") if hasattr(self.con, "L") else "📈 在分析頁打開",
                                    command=self.open_result)
         self.btn_open.grid(row=row, column=0, columnspan=4, sticky="w", pady=(4, 2))
         self.btn_open.state(["disabled"])
@@ -387,10 +387,10 @@ class SweepPanel:
         self.qlist.bind("<ButtonRelease-1>", self._q_release)
         self.qlist.bind("<Double-Button-1>", lambda e: self.edit_queued())
         self.editing = None                              # 正在改排隊的第幾號
-        self.btn_qrun = ttk.Button(qf, text="▶ 開始排隊", command=self.toggle_queue)
+        self.btn_qrun = ttk.Button(qf, style="Accent.TButton", text="▶ 開始排隊", command=self.toggle_queue)
         self.btn_qrun.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        ttk.Button(qf, text="移除", command=self.remove_queued).grid(row=1, column=1, sticky="e", pady=(4, 0), padx=(4, 0))
-        ttk.Button(qf, text="清空", command=self.clear_queue).grid(row=1, column=2, sticky="e", pady=(4, 0), padx=(4, 0))
+        ttk.Button(qf, style="Small.TButton", text="移除", command=self.remove_queued).grid(row=1, column=1, sticky="e", pady=(4, 0), padx=(4, 0))
+        ttk.Button(qf, style="Small.TButton", text="清空", command=self.clear_queue).grid(row=1, column=2, sticky="e", pady=(4, 0), padx=(4, 0))
         self.q_lab = ttk.Label(qf, text="", foreground="#555555", wraplength=300, justify="left")
         self.q_lab.grid(row=2, column=0, columnspan=3, sticky="w")
         ttk.Label(qf, text="拖曳調順序、點兩下修改；灰色的是做完的", foreground="#777777").grid(
@@ -401,9 +401,9 @@ class SweepPanel:
         ttk.Label(bt, text="批次").grid(row=0, column=0, sticky="w")
         self.batch = ttk.Combobox(bt, state="readonly", width=12)
         self.batch.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-        ttk.Button(bt, text="排進去", command=self.load_batch).grid(row=0, column=2, padx=(4, 0))
-        ttk.Button(bt, text="存", width=4, command=self.ask_save_batch).grid(row=0, column=3, padx=(4, 0))
-        ttk.Button(bt, text="刪", width=4, command=self.remove_batch).grid(row=0, column=4, padx=(4, 0))
+        ttk.Button(bt, style="Accent.TButton", text="排進去", command=self.load_batch).grid(row=0, column=2, padx=(4, 0))
+        ttk.Button(bt, style="Small.TButton", text="存", width=4, command=self.ask_save_batch).grid(row=0, column=3, padx=(4, 0))
+        ttk.Button(bt, style="Small.TButton", text="刪", width=4, command=self.remove_batch).grid(row=0, column=4, padx=(4, 0))
         self._refresh_batches()
         self._q_open = not bool(self._pref("queue_closed"))
         self._show_queue_section()

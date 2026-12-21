@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.101.0（2026-12-21）— 介面建議第五批：預覽、縮圖、按鈕風格
+
+- `gui/minipreview.py`（新）：`mini_plot_png`（合成 IV 曲線，用設定的顏色、深色圖區）、`before_after_png`（處理前後左右兩張）、`photo`／`photo_png`。
+- `settings_dialog.py`：外觀預覽多一張真的圖（`_theme_prev`）、數據顏色下面 `_cycle_prev`；`_plot_preview(label, dark)` 停 150 ms 再畫（`_pp_drawn` 計數給測試）。
+- `pipeline_ui.py`：`preview_data()`（選取第一筆、只用 `app.cache` 裡已經讀進來的；2D 取中間那一條）、`draw_preview()`（refresh 後 200 ms）；第一次有圖時 `sf.fit` 一次。
+- `app.py`：`_grab_panel_thumbs()` 從 `canvas.buffer_rgba()` 切出每張看得到的子圖、縮成 `PANEL_THUMB_H`=16 px（×縮放）PNG 放到多張圖的開關（`compound="left"`）；快取 `_panel_thumbs`（上限 60），摺起來的用上次的。
+- 按鈕：`gui/`、`measure/` 沒設 style 的 50 個 ttk 按鈕都指定 Accent／Ghost／Small；`check_button_styles` 擋新的沒設樣式的按鈕（bench_drag 例外）。
+- `analysis1d/_common.legend_below`：圖裡有兩個以上子圖格子 → 不放下面（截圖 17 的 Ic 圖）。
+- `measure/selftest.py`：「複製給 Claude」改成攔 `clipboard_append` 檢查放進去的內容；`clipboard_get()` 讀回來不一樣只印一行（X11 長中文分段被切壞；v2.100.0 版本號多一個字就剛好切在中文字中間）。雲端 Windows／Mac 也失敗過，看下一輪 log 印的是不是同一個原因。
+
 ## v2.100.0（2026-12-21）— 介面建議第四批：小視窗＋外觀（一部分）
 
 - `widgets.notes_dialog(collapse_from=)`：index 之後的版本收成一行，點整列展開（`win._lta_blocks`）；`app._prompt_update` 有兩版以上才收。截圖測捲動前先全部展開。

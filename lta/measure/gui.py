@@ -213,7 +213,7 @@ class Console:
         hb.grid(row=0, column=2, rowspan=2, sticky="ne", padx=(8, 0))
         self.action_btns = []
         for text, cmd, _tip in self.actions:
-            b_ = ttk.Button(hb, text=text, command=cmd)
+            b_ = ttk.Button(hb, style="Ghost.TButton", text=text, command=cmd)
             b_.pack(side="left", padx=(0, 4))
             self.action_btns.append(b_)
         # v2.89.0：安全停止一直在右上角（手動、1D 量測兩個分頁都看得到）
@@ -227,12 +227,12 @@ class Console:
         self.bar = FlowBar(r, padding=(6, 2))
         self.bar.grid(row=1, column=0, columnspan=2, sticky="ew")
         L = self.L
-        self.btn_need = self.bar.add(ttk.Button(self.bar, text=L("📋 還缺什麼"), command=self.open_needs))
-        self.btn_rng = self.bar.add(ttk.Button(self.bar, text="range／gain…", command=self.open_ranges))
-        self.btn_init = self.bar.add(ttk.Button(self.bar, text="從 init_BF1.py 匯入…", command=self.import_init))
-        self.btn_ok = self.bar.add(ttk.Button(self.bar, text=L("🔓 解鎖真實模式…"), command=self.open_unlock))
-        self.btn_verify = self.bar.add(ttk.Button(self.bar, text=L("✅ 真實儀器驗證…"), command=self.open_verify))
-        self.btn_claude = self.bar.add(ttk.Button(self.bar, text=L("🤖 複製給 Claude"), command=self.copy_for_claude))
+        self.btn_need = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("📋 還缺什麼"), command=self.open_needs))
+        self.btn_rng = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text="range／gain…", command=self.open_ranges))
+        self.btn_init = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text="從 init_BF1.py 匯入…", command=self.import_init))
+        self.btn_ok = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("🔓 解鎖真實模式…"), command=self.open_unlock))
+        self.btn_verify = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("✅ 真實儀器驗證…"), command=self.open_verify))
+        self.btn_claude = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("🤖 複製給 Claude"), command=self.copy_for_claude))
         # v2.92.0：比較少用的收進「⋯ 更多」（按鈕列短一點，拖曳視窗也比較順）
         self.btn_more = self.bar.add(ttk.Menubutton(self.bar, text="⋯ 更多"))
         more = tk.Menu(self.btn_more, tearoff=0)
@@ -257,7 +257,7 @@ class Console:
         more.add_command(label="Telegram 設定（bot、聊天室；和分析頁共用）…", command=self.open_telegram)
         self.btn_more["menu"] = more
         self.more_menu = more
-        self.btn_real = self.bar.add(ttk.Button(self.bar, text="切換到真實儀器", command=self.switch_real))
+        self.btn_real = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text="切換到真實儀器", command=self.switch_real))
 
         self.tabs = ttk.Notebook(r)
         self.tabs.grid(row=2, column=0, columnspan=2, sticky="nsew", padx=6)
@@ -304,16 +304,16 @@ class Console:
         cf.grid(row=5, column=0, columnspan=3, sticky="ew")
         self.cur_lab = ttk.Label(cf, text="", foreground="#555555")
         self.cur_lab.pack(side="left")
-        self.btn_cur = ttk.Button(cf, text="⤓ 帶入現在值", command=self.fill_current)
+        self.btn_cur = ttk.Button(cf, style="Small.TButton", text="⤓ 帶入現在值", command=self.fill_current)
         self.btn_cur.pack(side="left", padx=(6, 0))
         self.pick.bind("<<ComboboxSelected>>", lambda e: self.apply_status(self.status) if self.status else None, add="+")
         self.target.bind("<FocusIn>", lambda e: e.widget.after_idle(lambda: e.widget.icursor("end")))
         self.target.bind("<Return>", lambda e: self.do_set())
-        self.btn_set = ttk.Button(right, text="設定（斜坡）", command=self.do_set)
+        self.btn_set = ttk.Button(right, style="Accent.TButton", text="設定（斜坡）", command=self.do_set)
         self.btn_set.grid(row=2, column=2, sticky="e", padx=(4, 0))
         self.prog = ttk.Progressbar(right, mode="determinate", maximum=100)
         self.prog.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        self.btn_abort = ttk.Button(right, text="停止這次", command=self.do_abort)
+        self.btn_abort = ttk.Button(right, style="Ghost.TButton", text="停止這次", command=self.do_abort)
         self.btn_abort.grid(row=3, column=2, sticky="e", padx=(4, 0), pady=(4, 0))
         self.job_lab = ttk.Label(right, text="", anchor="w")
         self.job_lab.grid(row=4, column=0, columnspan=3, sticky="ew")
@@ -746,9 +746,9 @@ class Console:
             self.root.clipboard_clear()
             self.root.clipboard_append(V.record_text(rec))
             self.say("驗證紀錄已複製")
-        ttk.Button(bar, text="複製", command=copy).pack(side="left")
-        ttk.Button(bar, text="📂 打開資料夾", command=lambda: self._open_path(V.record_dir())).pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="關閉", command=w.destroy).pack(side="right")
+        ttk.Button(bar, style="Small.TButton", text="複製", command=copy).pack(side="left")
+        ttk.Button(bar, style="Ghost.TButton", text="📂 打開資料夾", command=lambda: self._open_path(V.record_dir())).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, style="Ghost.TButton", text="關閉", command=w.destroy).pack(side="right")
         w._text = t
         return w
 

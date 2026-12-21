@@ -3069,11 +3069,17 @@ class App(OutputMixin, MeasureMixin):
         flow.pack(fill="x")
         tk.Label(flow.group(), text="多張圖：", bg=T.CARD, fg=T.MUTED, font=T.font(8)).pack()
         self._panel_buttons = []
+        a_cur = self.current.get(self.category)
+        skey = getattr(a_cur, "store_key", "")
+        thumbs = getattr(self, "_panel_thumbs", {})
         for k, g in enumerate(gs_all):
             vis = g["main"].get_visible()
             b = tk.Label(flow.group(), text=("☑ " if vis else "☐ ") + g["label"], cursor="hand2",
                          bg=acc["soft"] if vis else T.SUBTLE, fg=acc["text"] if vis else T.FAINT,
                          font=T.font(8, "bold" if vis else "normal"), padx=T.px(6), pady=T.px(1))
+            img = thumbs.get((skey, k, g["label"]))              # v2.101.0：小縮圖（摺起來的用上次看到的樣子）
+            if img is not None:
+                b.configure(image=img, compound="left")
             b.pack()
             b.bind("<Button-1>", lambda e, k=k, v=vis: self.set_panel_hidden(k, v))
             Tooltip(b, ("點一下摺疊這張圖（其他的放大填滿）" if vis else "點一下顯示這張圖")
@@ -3087,6 +3093,67 @@ class App(OutputMixin, MeasureMixin):
         try:
             strip.pack(side="top", fill="x", before=self._panel_host)
         except tk.TclError:
+            pass
+        job = getattr(self, "_thumb_job", None)
+        if job:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._thumb_job = self.root.after(400, self._grab_panel_thumbs)
+
+    PANEL_THUMB_H = 16          # 多張圖開關上的小縮圖高度（px，再乘螢幕縮放）
+
+    def _grab_panel_thumbs(self):
+        """v2.101.0（建議 17）：從畫好的圖（Agg 的畫面緩衝）切出每張看得到的子圖，縮小放在「多張圖」的開關上。
+        不重新畫圖；摺起來的那張留著上次的縮圖。"""
+        self._thumb_job = None
+        from . import panels as PN
+        try:
+            import numpy as np
+            buf = np.asarray(self.canvas.buffer_rgba())
+        except Exception:
+            return
+        try:
+            gs_all = PN.groups(self.fig)
+            H, W = buf.shape[0], buf.shape[1]
+            sx = W / max(self.fig.bbox.width, 1)
+            a_cur = self.current.get(self.category)
+            skey = getattr(a_cur, "store_key", "")
+            cache = getattr(self, "_panel_thumbs", {})
+            th = T.px(self.PANEL_THUMB_H)
+            for k, g in enumerate(gs_all):
+                ax = g["main"]
+                if not ax.get_visible():
+                    continue
+                bb = ax.get_window_extent()
+                x0, x1 = int(max(bb.x0 * sx, 0)), int(min(bb.x1 * sx, W))
+                y0, y1 = int(max(H - bb.y1 * sx, 0)), int(min(H - bb.y0 * sx, H))
+                if x1 - x0 < 8 or y1 - y0 < 8:
+                    continue
+                crop = buf[y0:y1, x0:x1, :3]
+                step = max(1, int(round((y1 - y0) / th)))
+                small = np.ascontiguousarray(crop[::step, ::step])
+                small = small[:, :int(th * 1.6)]                  # 太寬的只留左邊（縮圖最多 1.6 倍寬）
+                h_, w_ = small.shape[0], small.shape[1]
+                if h_ < 4 or w_ < 4:
+                    continue
+                import base64
+                import io as _io
+                import matplotlib.image as _mimg
+                bio = _io.BytesIO()
+                _mimg.imsave(bio, small.astype("uint8"), format="png")
+                cache[(skey, k, g["label"])] = tk.PhotoImage(master=self.root, data=base64.b64encode(bio.getvalue()).decode("ascii"))
+                if len(cache) > 60:                               # 快取有上限
+                    for old in list(cache)[:len(cache) - 60]:
+                        cache.pop(old, None)
+            self._panel_thumbs = cache
+            for k, b in enumerate(getattr(self, "_panel_buttons", []) or []):
+                if k < len(gs_all):
+                    img = cache.get((skey, k, gs_all[k]["label"]))
+                    if img is not None and b.winfo_exists():
+                        b.configure(image=img, compound="left")
+        except (tk.TclError, ValueError, IndexError, OSError):
             pass
 
     def _relayout_panels(self):
@@ -11673,7 +11740,7 @@ class App(OutputMixin, MeasureMixin):
                 ST.save_settings(self.gui_settings)
             finish(True)
         ttk.Button(bar, text="現在重開", style="Accent.TButton", command=go_now).pack(side="left")
-        ttk.Button(bar, text="這次先不要", command=lambda: finish(False)).pack(side="right")
+        ttk.Button(bar, style="Ghost.TButton", text="這次先不要", command=lambda: finish(False)).pack(side="right")
         w.always = always
         w.go_now = go_now
         w.protocol("WM_DELETE_WINDOW", lambda: finish(False))

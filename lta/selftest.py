@@ -1588,6 +1588,29 @@ def check_v280_parse():
     return "1n / 1 nA / 2.5k 看得懂、結果卡表格三種格式"
 
 
+def check_button_styles():
+    """v2.101.0（建議 28 按鈕風格統一）：介面上的 ttk 按鈕都要指定樣式（Accent 主要動作、Ghost 一般、Small 小按鈕），
+    不要混著用沒設樣式的灰色系統按鈕。"""
+    import re
+    root = os.path.dirname(os.path.abspath(__file__))
+    bad = []
+    for sub in ("gui", "measure"):
+        d = os.path.join(root, sub)
+        for name in sorted(os.listdir(d)):
+            if not name.endswith(".py"):
+                continue
+            s = open(os.path.join(d, name), encoding="utf-8").read()
+            for m in re.finditer(r"ttk\.Button\(", s):
+                i, depth = m.end(), 1
+                while depth and i < len(s):
+                    depth += {"(": 1, ")": -1}.get(s[i], 0)
+                    i += 1
+                call = s[m.start():i]
+                if "style=" not in call and "bench" not in s[max(0, m.start() - 600):m.start()]:
+                    bad.append(f"{sub}/{name}:{s.count(chr(10), 0, m.start()) + 1}")
+    assert not bad, "這些按鈕沒有指定樣式（Accent／Ghost／Small）：" + "、".join(bad[:10])
+
+
 def check_legend_below():
     """v2.100.0：主畫面的圖窄、3 筆以上 → 圖例放到圖下面；設定 legend_place 可以固定放右邊／下面；不是主畫面的圖不動。"""
     from matplotlib.figure import Figure
@@ -1599,6 +1622,10 @@ def check_legend_below():
     assert not C.legend_below(fig, 2), "只有 2 筆 → 照舊放右邊"
     fig._lta_legend = "right"
     assert not C.legend_below(fig, 5), "設定「一律放右邊」"
+    multi = Figure(figsize=(4, 3), dpi=100)
+    multi._lta_gui = True
+    multi.subplots(2, 1)
+    assert not C.legend_below(multi, 5), "多張圖不要把圖例放下面（會擠到下一張）"
     wide = Figure(figsize=(9, 4), dpi=100)
     wide._lta_gui = True
     assert not C.legend_below(wide, 5), "寬的圖照舊放右邊"
@@ -5483,10 +5510,18 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             g = _PN.groups(app.fig)
             assert len(g) >= 3 and len(app._panel_buttons) == len(g), (len(g), len(getattr(app, "_panel_buttons", [])))
+            # v2.101.0：每張子圖的開關上有小縮圖（從畫好的畫面切出來）；摺起來後留著上次的縮圖
+            app.canvas.draw()
+            app._grab_panel_thumbs()
+            _has_img = lambda b_: bool(str(b_.cget("image")))
+            if root.winfo_viewable():
+                assert all(_has_img(b_) for b_ in app._panel_buttons), "多張圖的開關沒有縮圖"
             app.set_panel_hidden(0, True)
             _plot_done()
             g = _PN.groups(app.fig)
             assert not g[0]["main"].get_visible() and g[1]["main"].get_visible(), "摺疊的那張還看得到"
+            if root.winfo_viewable():
+                assert _has_img(app._panel_buttons[0]), "摺起來的那張要留著上次的縮圖"
             assert app._hidden_panels() == [0]
             dlg = app.open_save_panels()
             for k, v in enumerate(dlg._vars):
@@ -6835,6 +6870,16 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             root.update()
             _dlg = app._pipe_dlg
             assert _dlg is not None
+            # v2.101.0：處理前後的小圖（選取的第一筆、已經讀進來的資料）
+            _pv, _why = _dlg.preview_data()
+            assert _pv is not None, _why
+            import numpy as _npv
+            assert len(_pv[0][1]) and len(_pv[1][1]) and not _npv.allclose(
+                _npv.nan_to_num(_npv.asarray(_pv[0][1], float)[:5]), _npv.nan_to_num(_npv.asarray(_pv[1][1], float)[:5])), \
+                "處理前後的預覽應該不一樣（有扣背景、微分）"
+            _dlg.draw_preview()
+            if _dlg.win.winfo_exists() not in (0, False, None):
+                assert getattr(_dlg.prev_lab, "_img", None) is not None, _dlg.prev_lab.cget("text")
             if _dlg.win.winfo_exists() not in (0, False, None):    # （模擬的視窗沒有內容：只在真的 Tk 檢查按鈕）
                 assert {"bg", "linearize"} <= set(_dlg.detail_buttons), _dlg.detail_buttons
             _dlg._open_detail(_PLx.DETAIL["bg"])
@@ -7276,6 +7321,22 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 n_, bad_ = cursor_end_problems(root, sd_.win)       # 設定視窗的輸入框也是點進去游標在最後
                 assert not bad_, "設定視窗：點進去游標不在最後：" + "；".join(bad_[:5])
                 assert n_ >= 5, f"設定視窗只找到 {n_} 個輸入框"
+                # v2.101.0：外觀、數據顏色都有真的圖的預覽；改顏色 → 預覽重畫
+                t_end = time.time() + 5
+                _both = lambda: (getattr(sd_._cycle_prev, "_img", None) is not None
+                                 and getattr(sd_._theme_prev, "_img", None) is not None)
+                while not _both() and time.time() < t_end:
+                    root.update()
+                    time.sleep(0.02)
+                assert _both(), "設定視窗的圖預覽沒有畫出來（外觀、數據顏色各一張）：" + str(getattr(sd_._theme_prev, "cget")("text"))
+                d0_ = sd_._pp_drawn
+                sd_.cycle_text.set("#ff0000 ; #00aa00")
+                sd_._cycle_from_text()
+                t_end = time.time() + 5
+                while sd_._pp_drawn == d0_ and time.time() < t_end:
+                    root.update()
+                    time.sleep(0.02)
+                assert sd_._pp_drawn > d0_, "改數據顏色後預覽沒有重畫"
             finally:
                 sd_.win.destroy()
             src_ = _H.scan_sources(os.path.dirname(os.path.abspath(__file__)))
@@ -8928,6 +8989,7 @@ def main(gui=True, log=print, only=None):
         rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
         rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
         rep.check("圖例位置：窄的圖放下面、設定可以固定", check_legend_below)
+        rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
         rep.check("v2.81.0 霍爾、SdH、過剩電流、T_c、遲滯、扣平面、體檢", check_v281_physics)
         rep.check("v2.82.0 製程紀錄、第幾次降溫、Telegram 附圖、簡報籃", check_v282_integration)
