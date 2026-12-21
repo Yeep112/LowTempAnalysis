@@ -500,6 +500,13 @@ def cmd_menu(a, settings):
 
 
 def main(argv=None):
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "measure":                    # v2.88.0：🔬 量測（指令自己解析：console／check／engine／auth／import-init）
+        from .measure.__main__ import main as measure_main
+        rc = measure_main(raw[1:])
+        if argv is None:
+            sys.exit(rc)
+        return rc
     p = argparse.ArgumentParser(prog="lta", description="Low-temperature transport analysis")
     sub = p.add_subparsers(dest="cmd")
     s = sub.add_parser("catalog"); s.add_argument("root", nargs="?")

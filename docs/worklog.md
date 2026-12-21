@@ -13,6 +13,34 @@
 （目前沒有）
 
 
+## v2.88.0（2026-12-21）— 🔬 量測併進 LowTempAnalysis（只有量測電腦顯示）
+
+- 使用者 2026-12-21：「整合到目前的軟體」「量測電腦可以只收更新、不一定要裝 Yeep Hub」「一般使用者的電腦僅需要分析，只有量測電腦會用到量測，
+  保留 notebook 的功能供檢查使用」。→ 原本另一個對話做的私人 repo `Yeep112/LowTempAnalysis-Measure`（v0.1.0、v0.2.0，沒發佈過）
+  整個搬成 `lta/measure/`；那個 repo 停在 v0.2.0，不再更新（它的 worklog 記了一筆）。量測電腦跟著 LowTempAnalysis 的自動更新拿新版。
+- `lta/measure/`：`engine.py`（另一個程序 `python -m lta.measure engine`，127.0.0.1＋金鑰，唯一持有儀器）、`backend.py`（模擬儀器 1 kΩ／qcodes）、
+  `safety.py`、`config.py`、`client.py`、`auth.py`、`initimport.py`、`envcheck.py`（量測電腦檢查，只讀）、`needs.py`／`needs_ui.py`（還缺什麼）、
+  `fridgelog.py`（CH9 = FSE）、`ranges.py`／`ranges_ui.py`、`gui.py`（控制台）、`selftest.py`（`register(rep)`，名稱都是「量測：…」）。
+  搬的時候改的：`paths.py` 改成 LowTempAnalysis 的 `user_dir()\measure`（測試可用 LTM_HOME）；`__init__` 的版本用 LowTempAnalysis 的；
+  `auth.py` 用 LowTempAnalysis 的 `signing`（發佈私鑰簽電腦授權，只剩一把）；engine 用 `lta/core/receivemark`；
+  拿掉量測 repo 自己的 `release.py`、`signing.py`、`core/receivemark.py`、bat，和做到一半的 GitHub 唯讀金鑰自動更新（不需要了）。
+  量測電腦檢查的報告沒有桌面時改存在量測的使用者資料夾（以前會存到目前資料夾，可能被加進 git）。
+- 也帶進來 v0.2.0 之後還沒推的：量測電腦檢查認得 D 槽版 `init_fridge.py` 的 `exec(open(r'D:\…'))`、註解掉的行不算；
+  `init_database.py` 的「資料夾規則」（資料庫在 notebook 的資料夾、`<資料夾名稱>_<日期>_NN.db`）；**Norton 沙箱**偵測（報告最上面【⚠ 重要】、還缺什麼第一項）。
+- `lta/measure/presence.py`：要不要顯示上方的 🔬 量測。設定 `measure_ui`（auto／on／off，預設 auto）；auto = 有量測授權檔，
+  或（Windows）這個 Python 有 qcodes 而且有 `D:\init_fridge.py`／`C:\qcodes\init_fridge.py`。不建資料夾、不掃描。
+- `lta/gui/app_measure.py`（`MeasureMixin`）：上方「🔬 量測」按鈕（在 📘 說明前面，只有量測電腦 pack）、「▾ 工具」裡的「🔬 量測…」和
+  「🔬 上方的量測按鈕」（自動／一直顯示／不顯示）、`open_measure()`：引擎在背景開（`submit`），控制台是 Toplevel，同時只開一個。
+  `helptext.ACTIONS` 加「🔬 量測（量測控制台）」（Ctrl+K），`guide.py` 的動作 `measure`。
+- `python -m lta measure <console|check|engine|auth …|import-init>`（`lta/__main__.py` 先看第一個字是 measure 就交給 `lta/measure/__main__.py`）。
+- 測試：量測的 12 項掛在 `lta/selftest.py`（MCP 之後，`MS.register(rep, gui)`），加「哪台電腦顯示量測」；
+  開視窗的段落「🔬 量測：上方按鈕只有量測電腦、工具選單、控制台」（一般電腦不顯示、設成一直顯示時按鈕沒被切掉、接上模擬引擎、第二次開拿到同一個）。
+- 文件：README「🔬 量測」、`docs/README.md` 架構和資料夾、CLAUDE.md／AGENTS.md「🔬 量測」一節（安全、不放進 repo 的東西）、
+  `docs/measure-decisions.md`（從量測 repo 搬來，改了「誰能用、怎麼更新」）、`docs/measure-missing-info.md`（**公開版：只寫缺什麼**；實驗室細節留在私人 repo）。
+- 還沒做：第 2 階段（1D 量測：IV、VI、閘極掃描、即時曲線、完成後在分析頁打開）；真實儀器模式等安全數值；引擎和 notebook 同時連儀器的提醒；
+  控制台在 LowTempAnalysis 用的 Python 沒有 qcodes 時，真實模式要改用量測電腦的 qcodes Python 開引擎（第 2 階段一起做）。
+
+
 ## v2.87.0（2026-12-20）— 範例全部換成虛構值、jobs\quad_002.toml 不再追蹤、收更新留住使用者的 jobs
 
 - 使用者 2026-12-20 同意把真實樣品的名稱、接點、run 編號換成虛構的（接著 v2.86.0）。

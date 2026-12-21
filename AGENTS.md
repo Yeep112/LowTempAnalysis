@@ -48,6 +48,18 @@
 - **推 pending 之前跑 `python tools/prepush.py`**（使用者 2026-12-14：收過的版號不要再推）：版本號要比 GitHub 上 main 的新、要接在最新的 pending 和 main 後面；
   ✗ 就不要推（內容在 yeep-core 的 `prepush`）。
 
+## 🔬 量測（`lta/measure/`，v2.88.0 起；使用者 2026-12-21 決定併進來，原本的私人 repo LowTempAnalysis-Measure 不再更新）
+
+- 開工前先讀 `docs/measure-decisions.md`（設計決定，不要推翻；要改先問使用者）和 `docs/measure-missing-info.md`（還缺的資料：缺的東西不要自己猜，特別是安全數值）。
+- **一般使用者的電腦只用分析**：上方的「🔬 量測」只在量測電腦顯示（`measure/presence.py`），其他電腦從「▾ 工具」打開是模擬模式。
+- **安全第一**：安全數值（閘極上限、升降速率、磁場上限、compliance）沒有使用者給的數字之前，真實儀器模式維持鎖住，不要自己填預設值；
+  每個輸出一定走斜坡和上限檢查；中斷、出錯、儀器沒回應一律安全收尾（電流歸零 → 閘極慢慢降回 0 → 關輸出；磁場歸零可設定）。
+  測試只用模擬儀器和合成資料。
+- **不放進 repo（公開的）**：實驗室的程式碼（`C:\qcodes`、`D:\fridge_specific` 的 init／sweeps／drivers）、量測資料、儀器 IP／GPIB 位址、token、別人的 notebook。
+  說明只寫用法和函式名稱；範例用虛構值。
+- **量測 notebook 照舊保留**：程式只讀 notebook 和 init 檔，不改、不執行。
+- 量測引擎要能在量測電腦的 qcodes 環境跑（Python 3.9、qcodes 0.38.1）：不安裝、不升級那個環境的任何套件。
+
 ## 好幾個對話同時更新（2026-12-12 起，所有 Yeep 軟體都一樣）
 
 使用者常同時開好幾個對話改不同的軟體或同一個軟體的不同地方。為了不互相蓋掉：

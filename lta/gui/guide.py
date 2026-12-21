@@ -539,7 +539,7 @@ def action_map(app):
             "hidden_params": app.restore_hidden,
             "result_file": app.edit_export,
             "open_result": app.open_result_file,
-            "telegram": app.open_telegram, "clean_temp": app.clean_temp, "sync_now": app.sync_now, "queue_list": app.open_queue,
+            "telegram": app.open_telegram, "measure": app.open_measure, "clean_temp": app.clean_temp, "sync_now": app.sync_now, "queue_list": app.open_queue,
             "offline_mode": lambda: app.set_offline_mode(not app.offline_mode()), "cleanup": app.open_cleanup,
             "plugins": app.open_plugin_dir,
             "panels": app.show_all_panels, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,

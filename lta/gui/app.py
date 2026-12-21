@@ -41,6 +41,7 @@ from ..batch.runner import load_settings, TOOL_ROOT
 from ..catalog import find_dbs, db_mtime
 from .hover import Hover
 from .app_output import OutputMixin
+from .app_measure import MeasureMixin
 from . import theme as T
 from . import style as ST
 from .colors import parse_color, mix, rgb_text
@@ -236,7 +237,7 @@ class _Cancelled(Exception):
 STEP_DONE_TIP = {"①": "描到邊界（至少一邊有 Ic）", "②": "在這一步看過每一筆（選好幾筆時是選的每一筆）",
                  "③": "算出週期 ΔB", "④": "兩筆以上疊在一起"}
 
-class App(OutputMixin):
+class App(OutputMixin, MeasureMixin):
     UPDATE_INTERVAL_MS = 30 * 60 * 1000      # 執行中每 30 分鐘檢查一次新版本
 
     def __init__(self, root, db_path=None, restore=None, open_run=None, open_problem="", open_request=None):
@@ -711,6 +712,7 @@ class App(OutputMixin):
         self.help_btn = ttk.Button(right, text="📘 說明", style="Header.TButton",
                                    command=lambda: self._guide().help_menu(self, self.help_btn))
         self.help_btn.pack(side="left", padx=4)
+        self._build_measure_btn(right, before=self.help_btn)   # v2.88.0：🔬 量測（只有量測電腦顯示）
         ttk.Button(right, text="⚙ 設定", style="Header.TButton", command=self.open_settings).pack(side="left", padx=4)
         self.update_btn = ttk.Button(right, text="⬆ 有新版本", style="Accent.TButton",
                                      command=lambda: self._prompt_update(self._update_info))
@@ -10857,6 +10859,7 @@ class App(OutputMixin):
         m.add_command(label="📝 分析筆記（自己的想法、AI 的建議）…", command=self.open_notes)
         m.add_command(label="📄 開啟結果檔（.mtres.json，重現當時的圖）…", command=self.open_result_file)
         m.add_command(label="📨 Telegram 通知（量完 run、批次做完）…", command=self.open_telegram)
+        self._measure_menu(m)                                          # v2.88.0：🔬 量測（每台都有；上方按鈕只有量測電腦）
         n_tmp = getattr(self, "_temp_count", None)                  # 先顯示目前有幾個可以清（背景算好的）
         m.add_command(label="🧹 清理暫存（沒有在用的）" + ("" if n_tmp is None else
                                                       f"　目前 {n_tmp} 個可以清" if n_tmp else "　目前沒有要清的"),

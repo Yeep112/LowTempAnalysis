@@ -22,6 +22,10 @@ analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回
                  └── batch/（批次分析：jobs/*.toml）
 ```
 
+- **🔬 量測（v2.88.0）**：`lta/measure/`（從私人 repo LowTempAnalysis-Measure v0.2.0 併進來）。量測引擎 `engine.py` 是另一個程序
+  （`python -m lta.measure engine`，127.0.0.1＋金鑰，唯一持有儀器），控制台 `gui.py` 和主視窗只送指令；安全規則在 `safety.py`（純函式）。
+  主視窗的入口是 `gui/app_measure.py`（`MeasureMixin`）；上方按鈕只在量測電腦顯示（`measure/presence.py`）。
+  設計決定見 `docs/measure-decisions.md`。
 - **讀資料**：`core/db.py` 直接讀 SQLite，不需要安裝 qcodes；以唯讀模式開啟，不會修改原始資料。
   遇到 `database is locked`（量測程式正在寫入）會等 0.2、0.4、0.8、1.6 秒重試。
 - **量測模式**：`core/measurement.py` 判斷 給 I 量 V（4 點）或 給 V 量 I（2 點），功能名稱跟著改寫。
@@ -39,6 +43,8 @@ analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回
 | `lta/batch/` | 批次分析（`jobs/*.toml` → 一次產生所有圖和 `index.html`） |
 | `lta/api.py` | v2.77.0：Jupyter / 自己的程式畫出和介面一樣的圖（`api.plot`、`api.data`；不碰 tkinter）。介面「📜 複製成 Python 程式碼」產生的程式用它（`core/codegen.py`） |
 | `%LOCALAPPDATA%\LowTempAnalysis\range_cache\` | v2.77.0：算好的掃描範圍（照 GUID ＋ 點數，`core/rangecache.py`）；刪掉沒關係，下次開資料庫重算 |
+| `lta/measure/` | v2.88.0：🔬 量測（引擎、模擬儀器、安全、設定、授權、量測電腦檢查、溫度紀錄、range／gain、控制台）；自我測試名稱都是「量測：…」 |
+| `%LOCALAPPDATA%\LowTempAnalysis\measure\` | 量測的設定、儀器位址、授權檔、引擎連線資訊（`measure/paths.py`）；不進 repo |
 | `lta/ai/` | AI 連線（MCP 伺服器、工具清單、權限） |
 | `lta/selftest.py` | 自我測試（合成資料 + 開視窗的 GUI 測試） |
 | `lta/updater.py`、`lta/signing.py`、`lta/release_check.py` | 收更新、簽章、發佈前檢查、自動更新 |

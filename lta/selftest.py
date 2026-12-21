@@ -6440,6 +6440,39 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app._ranges_for_save() == (None, ""), "關掉「記住座標範圍」就不用"
             app.gui_settings["save_ranges"] = keep_sr
             app._save_ranges_store().pop(app._fig_key(), None)
+            _lap("🔬 量測：上方按鈕只有量測電腦、工具選單、控制台")
+            from .measure import engine as _Em, backend as _Bm, config as _Cm
+            assert app.measure_mode() == "auto"
+            shown_m, why_m = app.measure_here(refresh=True)       # 測試電腦：沒授權、沒有 D:\init_fridge.py → 一般電腦
+            assert not shown_m and app.measure_btn.winfo_manager() == "", f"一般電腦不該顯示 🔬 量測：{why_m}"
+            labs_m = _menu_labels(app._tools_menu_build())
+            assert any(lb.startswith("🔬 量測") for lb in labs_m), f"▾ 工具 裡要有 🔬 量測：{labs_m[:6]}"
+            assert any(lb.startswith("🔬 上方的量測按鈕") for lb in labs_m)
+            assert app.set_measure_mode("on") and app.measure_btn.winfo_manager() == "pack"
+            root.update()
+            bx_m = app.measure_btn.winfo_rootx() + app.measure_btn.winfo_width()
+            assert app.measure_btn.winfo_ismapped() and bx_m <= root.winfo_rootx() + root.winfo_width() + 1, \
+                "上方的 🔬 量測按鈕被切掉了"
+            cfg_m = _Cm.load(sim=True)
+            eng_m = _Em.Engine(cfg_m, _Bm.SimBackend(cfg_m), "sim", sleep=lambda s_: None, dt=0.1)
+            eng_m.refresh()
+            srv_m = _Em.Server(eng_m)
+            import threading as _thr_m
+            _thr_m.Thread(target=srv_m.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+            try:
+                con_m = app.open_measure(info=_Em.running_info())
+                root.update()
+                assert con_m is not None and con_m.client is not None, "控制台沒有接上引擎"
+                assert isinstance(con_m.root, tk.Toplevel) and "量測控制台" in con_m.root.title()
+                assert app.open_measure() is con_m, "已經開著的控制台要拿到前面，不要再開一個"
+                con_m.close(shutdown_sim=False)
+                root.update()
+                assert app._measure_console is None or not con_m.root.winfo_exists()
+            finally:
+                srv_m.shutdown()
+                srv_m.server_close()
+            assert not app.set_measure_mode("auto") and app.measure_btn.winfo_manager() == ""
+            app.gui_settings.pop("measure_ui", None)
             _lap("結果檔")
             # 結果檔（schema 2）：存圖後問要不要存、存在哪；identity.json 沒有時在小視窗輸入名字
             from .core import identity as _IDx, results as _RSx
@@ -8662,6 +8695,8 @@ def main(gui=True, log=print, only=None):
         rep.check("功能整理：分組、共用找 Ic（含描邊）、舊參數名字、下一步", check_organize)
         rep.check("第四批：前處理步驟（背景相減、線性化）、結果檔記組合", check_batch4)
         rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
+        from .measure import selftest as MS                  # v2.88.0：🔬 量測（模擬儀器、合成資料）
+        MS.register(rep, gui=gui)
         run_batch(db_path, runs, rep, tmp)
 
         def report():
