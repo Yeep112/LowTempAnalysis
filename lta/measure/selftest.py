@@ -1008,7 +1008,7 @@ def check_v296():
 
 
 def resize_cost(root, n=40):
-    """連續改 n 次視窗大小：(全部的秒數, 其中程式自己 Python 的秒數)。Tk 自己畫（_tkinter 的 call／update 本身）不算在後者。"""
+    """連續改 n 次視窗大小：(全部的秒數, 其中程式自己 Python 的秒數)。Tk 自己畫（C 的部分）、背景執行緒不算在後者。"""
     import cProfile
     import pstats
     pr = cProfile.Profile()
@@ -1020,9 +1020,17 @@ def resize_cost(root, n=40):
     pr.disable()
     took = time.time() - t0
     st = pstats.Stats(pr)
-    tk_own = sum(v[2] for (f, _l, fn), v in st.stats.items() if f == "~" and "_tkinter" in fn)
-    total_tt = sum(v[2] for v in st.stats.values())
-    return took, max(0.0, total_tt - tk_own)
+    # Python 3.12 起 cProfile 會連其他執行緒一起記（量測引擎、連線在背景等網路、sleep）：只算畫面這邊會跑的程式
+    # （LowTempAnalysis 自己的、matplotlib、tkinter 的 Python 部分），引擎、連線那幾個檔不算
+    skip = ("engine.py", "client.py", "socketserver.py", "selectors.py", "threading.py", "queue.py", "socket.py")
+    own = 0.0
+    for (f, _l, _fn), v in st.stats.items():
+        g = f.replace("\\", "/")
+        if f == "~" or g.endswith(skip):
+            continue
+        if "/lta/" in g or "matplotlib" in g or "tkinter" in g:
+            own += v[2]
+    return took, own
 
 
 def S_LimitError():

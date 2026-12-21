@@ -2397,6 +2397,12 @@ class App(OutputMixin, MeasureMixin):
         return (saved or auto), auto, bool(saved)
 
     def _apply_labels(self, a, items=None):
+        for ax_ in self.fig.axes:                        # v2.97.0：子圖標題、軸標籤比圖寬時自動換行（不被切掉）
+            try:
+                ax_.title.set_wrap(True)
+                ax_.xaxis.label.set_wrap(True)
+            except Exception:
+                pass
         ov = self.labels.get(a.name) or {}
         shown, auto, custom = self._suptitle_for(a, items)
         if custom:

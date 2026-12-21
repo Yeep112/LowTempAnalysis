@@ -832,7 +832,17 @@ class Paned(tk.PanedWindow):
 
 
 class Tooltip:
-    """滑鼠停在元件上 0.6 秒顯示說明。"""
+    """滑鼠停在元件上 0.7 秒顯示說明。
+
+    v2.97.0（使用者 2026-12-21：提示蓋住參數區、停在那裡沒收掉）：
+    - 只在滑鼠「真的動過」之後才出現：版面變動讓元件剛好跑到停著的滑鼠下面（沒有移動）不顯示；
+    - 要顯示時再確認滑鼠真的在這個元件上；同一時間只有一個提示；8 秒後自己收起；捲動、按鍵也收。"""
+
+    DELAY_MS = 700
+    AUTO_HIDE_MS = 8000
+    _current = None                  # 現在顯示的那一個（同一時間只有一個）
+    _last_motion = 0.0               # 整個程式最後一次滑鼠移動的時間
+    _hooked = set()                  # 已經掛上「滑鼠移動」紀錄的視窗
 
     def __init__(self, widget, text, wrap=480):
         self.widget, self.text, self.wrap = widget, text, wrap
@@ -842,13 +852,43 @@ class Tooltip:
             pass
         self.win = None
         self.job = None
+        self.hide_job = None
         widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Motion>", self._moved, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
+        widget.bind("<MouseWheel>", self._hide, add="+")
+        try:
+            top = widget.winfo_toplevel()
+            if str(top) not in Tooltip._hooked:
+                Tooltip._hooked.add(str(top))
+                top.bind_all("<Motion>", Tooltip._note_motion, add="+")
+                top.bind_all("<KeyPress>", lambda e: Tooltip.hide_current(), add="+")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _note_motion(event=None):
+        import time as _t
+        Tooltip._last_motion = _t.monotonic()
+
+    @classmethod
+    def hide_current(cls):
+        cur = cls._current
+        if cur is not None:
+            cur._hide()
+
+    def _moved(self, event=None):
+        self._note_motion()
+        if self.win is None:
+            self._schedule()
 
     def _schedule(self, event=None):
         self._cancel()
-        self.job = self.widget.after(600, self._show)
+        try:
+            self.job = self.widget.after(self.DELAY_MS, self._show)
+        except Exception:
+            self.job = None
 
     def _cancel(self):
         if self.job is not None:
@@ -858,14 +898,33 @@ class Tooltip:
                 pass
             self.job = None
 
-    def _show(self):
+    def _pointer_on_widget(self):
+        try:
+            px, py = self.widget.winfo_pointerxy()
+            w = self.widget.winfo_containing(px, py)
+            while w is not None:
+                if w is self.widget:
+                    return True
+                w = w.master
+        except Exception:
+            return False
+        return False
+
+    def _show(self, force=False):
+        import time as _t
         self.job = None
         if self.win is not None:
             return
+        if not force:
+            if _t.monotonic() - Tooltip._last_motion > (self.DELAY_MS / 1000.0) + 1.5:
+                return                                  # 滑鼠沒動（是版面變動讓元件跑到滑鼠下面）
+            if not self._pointer_on_widget():
+                return
         try:
             text = self.text() if callable(self.text) else self.text      # 也可以給函式（每次顯示時才算）
             if not text:                                                     # 沒有要說的（例如一行就放得下）不顯示空框
                 return
+            Tooltip.hide_current()
             x = self.widget.winfo_rootx() + 12
             y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
             self.win = tk.Toplevel(self.widget)
@@ -873,18 +932,27 @@ class Tooltip:
             self.win.wm_geometry(f"+{x}+{y}")
             tk.Label(self.win, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
                      wraplength=T.px(self.wrap), relief="solid", borderwidth=1, padx=8, pady=5).pack()
+            Tooltip._current = self
+            self.hide_job = self.widget.after(self.AUTO_HIDE_MS, self._hide)
         except Exception:
             self.win = None
 
     def _hide(self, event=None):
         self._cancel()
+        if self.hide_job is not None:
+            try:
+                self.widget.after_cancel(self.hide_job)
+            except Exception:
+                pass
+            self.hide_job = None
         if self.win is not None:
             try:
                 self.win.destroy()
             except Exception:
                 pass
             self.win = None
-
+        if Tooltip._current is self:
+            Tooltip._current = None
 
 
 class RowTip:

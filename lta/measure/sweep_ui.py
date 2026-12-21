@@ -449,10 +449,14 @@ class SweepPanel:
         self._resize_job = None
         self._resize_ev = None
 
-        def later(ev):
+        def later(ev):                       # v2.97.0：真的等拖曳停下來（每次都重新計時；以前拖很久時每 0.15 秒就畫一次）
             self._resize_ev = ev
-            if self._resize_job is None:
-                self._resize_job = cw.after(150, self._resize_now)
+            if self._resize_job is not None:
+                try:
+                    cw.after_cancel(self._resize_job)
+                except tk.TclError:
+                    pass
+            self._resize_job = cw.after(200, self._resize_now)
         cw.bind("<Configure>", later)
 
         self.tpl.bind("<<ComboboxSelected>>", lambda e: self._template_changed())

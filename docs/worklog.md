@@ -25,7 +25,12 @@
 - **收更新沒過**（使用者電腦 v2.95.0：「連續改大小太慢：6.4 秒（空視窗 0.3 秒）」）：profile 看到 Python handler 40 次只有約 0.01 秒，其他是 Tk 自己畫；
   `measure/selftest.resize_cost()` 用 cProfile 扣掉 `_tkinter` 本身的時間，只檢查程式自己的（< 1.5 秒），全部另外 < 60 秒。
 - **雲端**：`.github/workflows/test.yml` 新增「Windows · 介面截圖（Python 3.13）」一台（only_shots：不跑自我測試），3.13 那台不截圖了。
-- 截圖多一張「軸名稱_視窗」。
+- 截圖多一張「軸名稱_視窗」；截圖時檢查圖上的文字有沒有超出畫布、Y 軸標籤有沒有蓋到刻度（`screenshot.clipped_labels`，`LTA_SHOT_DEBUG=1` 多印尺寸）。
+- 第一次推 v2.96.0 雲端 Windows 3.13 沒過：`resize_cost` 用 cProfile，Python 3.12 起 cProfile 會記到所有執行緒（引擎、連線在背景 `select.poll`、sleep），
+  算成「程式自己」1.87 秒。改成只算畫面執行緒會跑的檔（lta、matplotlib、tkinter；排除 engine／client／socketserver…）。模擬慢電腦（每次多等 0.07 秒）：程式自己 0.01 秒。
+- **提示框**（使用者建議 9；截圖裡「∘」小框蓋住 Y 軸標籤、「原始資料…」蓋住參數區，都是停著的滑鼠下面版面變動跳出來的）：`widgets.Tooltip` 改成要真的有滑鼠移動
+  （`bind_all <Motion>` 記時間）、顯示前確認滑鼠在元件上、同一時間一個、8 秒自動收、捲動／按鍵收。
+- `app._apply_labels`：子圖標題、X 軸標籤 `set_wrap(True)`（太長換行）。量測即時圖 `<Configure>` 改成真的 debounce（每次重新計時 0.2 秒）。
 - 改的檔：`lta/core/{measurement,names}.py`、`lta/api.py`、`lta/gui/app.py`、`lta/measure/{sweep,sweep_ui,engine,selftest}.py`、`lta/selftest.py`、
   `lta/screenshot.py`、`.github/workflows/test.yml`、`release.json`、這份。
 - 使用者貼了 33 項介面建議（排版、標題列＋左欄、量測控制台、小視窗＋外觀、流暢度），排成 v2.97.0～v2.101.0 依序做。

@@ -34,6 +34,33 @@ def _wait_plot(root, app, timeout=30):
     _pump(root, app, 0.8)
 
 
+def clipped_labels(fig, tol=2.0):
+    """圖上的軸標籤、刻度數字、標題有沒有超出畫布（被切掉）：[說明…]。看不到的軸不算。"""
+    out = []
+    try:
+        r = fig.canvas.get_renderer()
+        W, H = fig.bbox.width, fig.bbox.height
+        for k, ax in enumerate(fig.axes):
+            if not ax.get_visible():
+                continue
+            for what, art in (("Y 軸標籤", ax.yaxis.label), ("X 軸標籤", ax.xaxis.label), ("標題", ax.title)):
+                if not art.get_text() or not art.get_visible():
+                    continue
+                bb = art.get_window_extent(r)
+                if bb.x0 < -tol or bb.y0 < -tol or bb.x1 > W + tol or bb.y1 > H + tol:
+                    out.append(f"第 {k + 1} 張的{what}「{art.get_text()[:20]}」（{bb.x0:.0f}..{bb.x1:.0f} / {W:.0f}）")
+            yl = ax.yaxis.label
+            if yl.get_text() and yl.get_visible() and ax.yaxis.get_label_position() == "left":
+                ybb = yl.get_window_extent(r)
+                ticks = [t.get_window_extent(r) for t in ax.get_yticklabels() if t.get_visible() and t.get_text()]
+                if ticks and ybb.x1 > min(t.x0 for t in ticks) + 4 * tol:      # 旋轉文字的外框本身有幾 px 留白
+                    out.append(f"第 {k + 1} 張的 Y 軸標籤「{yl.get_text()[:20]}」蓋到刻度數字"
+                               f"（標籤右邊 {ybb.x1:.0f}，數字左邊 {min(t.x0 for t in ticks):.0f}）")
+    except Exception as e:
+        out.append(f"（檢查不了：{e}）")
+    return out
+
+
 def main(out_dir, size="1366x768", scale=None):
     from . import selftest
     os.makedirs(out_dir, exist_ok=True)
@@ -73,6 +100,25 @@ def main(out_dir, size="1366x768", scale=None):
             (ImageGrab.grab() if full else ImageGrab.grab(bbox=(x, y, x + w, y + h))).save(path)
             shots.append(path)
             print(f"  {path}（{w} × {h}）")
+            bad_ = clipped_labels(app.fig)                         # v2.97.0：軸標籤、刻度被切到圖外面或互相蓋到
+            if os.environ.get("LTA_SHOT_DEBUG"):
+                cw_ = app.canvas.get_tk_widget()
+                print(f"    圖 {app.fig.bbox.width:.0f}×{app.fig.bbox.height:.0f}（dpi {app.fig.dpi:.0f}），"
+                      f"元件 {cw_.winfo_width()}×{cw_.winfo_height()}，區域 {app.plot_host.winfo_width()}×{app.plot_host.winfo_height()}")
+            if bad_ and os.environ.get("LTA_SHOT_DEBUG"):
+                _pump(root, app, 1.5)
+                print(f"    （等 1.5 秒後：{len(clipped_labels(app.fig))} 個）")
+            for msg in bad_:
+                print(f"    ✗ 圖的文字被切掉：{msg}")
+            try:
+                xv, yv = app.plot_host.xview(), app.plot_host.yview()
+                aw_, ah_ = app.plot_host.winfo_width(), app.plot_host.winfo_height()
+                cw_ = app.canvas.get_tk_widget()
+                if xv[0] > 0.001 or cw_.winfo_width() > aw_ + 2:
+                    print(f"    ✗ 圖比顯示的地方寬：圖 {cw_.winfo_width()}×{cw_.winfo_height()}，區域 {aw_}×{ah_}，"
+                          f"左右捲到 {xv[0]:.2f}，上下 {yv[0]:.2f}")
+            except Exception:
+                pass
 
         plan = [("1D", runs["iv"], "微分 dV/dI · dI/dV", "1D_微分"),
                 ("1D", runs["iv"], "曲線（IV / VI）", "1D_曲線"),
