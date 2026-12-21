@@ -125,7 +125,17 @@ def waterfall3d(fig, items, p):
     zp, zu = si_scale(Z[rows][np.isfinite(Z[rows])] if np.isfinite(Z[rows]).any() else [1.0], zunit)
     side = bool(p.get("side_map", True))
     if side:
-        gs = fig.add_gridspec(1, 2, width_ratios=[1, 1.7])
+        # v2.103.0：圖區窄（長寬比 < 1.5，例如筆電 125% 縮放、或左右兩欄都開著）→ 色圖在上、3D 在下；
+        # 以前左右並排時 3D 被擠成一小塊、X 軸標籤超出畫布
+        try:
+            fw, fh = fig.get_size_inches()
+            narrow = fw / max(fh, 1e-6) < 1.5
+        except Exception:
+            narrow = False
+        if narrow:
+            gs = fig.add_gridspec(2, 1, height_ratios=[1, 1.6], hspace=0.62, left=0.2, right=0.84, top=0.96, bottom=0.04)
+        else:
+            gs = fig.add_gridspec(1, 2, width_ratios=[1, 1.7])
         ax_m = fig.add_subplot(gs[0])
         ax = fig.add_subplot(gs[1], projection="3d")
         Zd = Z / zp
@@ -155,6 +165,10 @@ def waterfall3d(fig, items, p):
     ax.set_xlabel(line_label, labelpad=8)
     ax.set_ylabel(pos_label, labelpad=8)
     ax.set_zlabel(f"{zname} ({zu})" if zu else zname, labelpad=10)
+    try:
+        ax.set_box_aspect(None, zoom=0.86)               # 立方體縮小一點，留邊給軸標籤（不會被畫布邊切掉）
+    except Exception:
+        pass
     if p.get("flip_x"):
         ax.invert_xaxis()
     ax.view_init(elev=float(p["elev"]), azim=float(p["azim"]))

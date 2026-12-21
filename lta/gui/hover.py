@@ -18,6 +18,7 @@ class Hover:
         self.boxes = {}
         self.bg = None
         self.paused = False
+        self.extra = []                  # v2.103.0：拖動中的框／範圍（animated，跟讀值框一起 blit，不重畫整張圖）
         self.cid = canvas.mpl_connect("motion_notify_event", self.on_move)
         canvas.mpl_connect("draw_event", self._on_draw)
 
@@ -25,6 +26,29 @@ class Hover:
         """重畫圖（fig.clear()）之後呼叫。"""
         self.boxes = {}
         self.bg = None
+        self.extra = []
+
+    def rubber(self, ax, art):
+        """拖動中的橡皮筋（框選的框、選範圍的色帶、分界線）：只重畫它，不重畫整張圖。成功回 True；
+        還沒有背景（剛換圖、還沒畫完）→ False，呼叫的人退回 draw_idle。art 一開始要 animated（這裡會設）。"""
+        if self.bg is None:
+            return False
+        try:
+            if not art.get_animated():
+                art.set_animated(True)
+                self.bg = None                       # 剛變 animated：背景裡還有它舊的樣子，要整張重畫一次
+                return False
+            if not any(a is art for _x, a in self.extra):
+                self.extra.append((ax, art))
+            self._blit()
+            return self.bg is not None
+        except Exception:
+            self.bg = None
+            return False
+
+    def rubber_done(self, art):
+        """拖完了（artist 被拿掉或改回一般）：不再 blit 它。"""
+        self.extra = [(x, a) for x, a in self.extra if a is not art]
 
     def _on_draw(self, event=None):
         try:
@@ -39,6 +63,8 @@ class Hover:
             return
         try:
             self.canvas.restore_region(self.bg)
+            for ax, art in self.extra:
+                ax.draw_artist(art)
             for ax, (ann, dot) in self.boxes.items():
                 if ann.get_visible():
                     ax.draw_artist(dot)

@@ -13,6 +13,22 @@
 （目前沒有）
 
 
+## v2.103.0（2026-12-21）— 流暢度：清單、拖動、3D 瀑布圖
+
+- **清單（建議 31）沒有改成「只列 50 筆」**：先量（合成 546 筆）`_fill_tree` 4.2 秒，其中 4.0 秒是 `_autofit_columns` 的 4378 次字型量測（不是插入列）。
+  改成每欄內容去重後才量、量過的字存在 `app._fw_cache`（key = 字型 `actual()`，換字型／縮放才重量，上限 5000 筆）；
+  `_visible_runs` 的「最近 N 天」日子集合只算一次（以前每筆呼叫 `date_ok`→`_all_days`）。結果 4.2 s → 0.14 s，鍵盤切換、全選、`_held_sel` 都不用動。
+- **拖動 blitting（建議 32）**：`hover.Hover.rubber(ax, art)`／`rubber_done(art)`：橡皮筋 artist（animated）跟讀值框一起用 `copy_from_bbox` 的背景 blit；
+  沒有背景（剛換圖）或剛變 animated → 回 False，呼叫的人退回 `draw_idle`。`interact.rubber()/rubber_done()` 給 `SpanTool`（Shift+拖曳選範圍）、`PickTool`／`EraserTool`（框選）、`SplitTool`（分界線；按下時先 `canvas.draw()` 一次讓背景裡沒有那條線）用。
+  框放開時 `_drop_rect` 會 `draw_idle`（blit 畫的框不在背景裡，要擦掉）。測試：`開啟並畫圖`裡數 `draw_idle`／`blit` 次數。
+- **3D 瀑布圖窄版面**：`waterfall3d`（左邊加色圖）圖區長寬比 < 1.5 → 2×1（色圖上、3D 下，`left=0.2` 留 Y 軸名稱位置、`hspace=0.62` 不讓 3D 標題壓到色圖 X 名稱）；`set_box_aspect(None, zoom=0.86)` 留邊給 3D 軸標籤。
+  測試 `check_waterfall_narrow`（窄／寬兩種都檢查位置關係和 `clipped_labels`）。
+- **量過、沒做的**：
+  - 建議 33「2D 先畫低解析度」：合成大色圖 400×800 讀檔 0.25 s／畫 0.24 s；800×1200（約 100 萬點）讀檔 0.7 s（`fetchall` 0.37 + `np.array` 0.15）／畫 0.27 s。`imshow` 加 `_display_cap` 之後畫圖不是瓶頸；讀檔改 `np.fromiter` 有 NULL 的問題、只省約 0.1 s，沒改。
+  - 建議 34「啟動完才做檢查」：本機（Linux，沒有真實資料庫）`App()` 0.19 s，視窗出來後主執行緒只有一次 86 ms 的匯入；0.7 s 左右那次 ~550 ms 的停頓是背景執行緒（更新檢查）搶 GIL。
+    使用者電腦的 AI 連線沒開，讀不到 `get_perf_log`；有真實的啟動紀錄再決定要不要動。
+- 還沒做：切線圖縮圖在還沒有切線時是空白（畫 ✂ 圖示）、切換切線圖的快捷鍵、資料處理預覽「疊 3 筆比較」。
+
 ## v2.102.0（2026-12-21）— 切線圖可以收起＋上一版的改進清單
 
 - 使用者（截圖 run 125 微分色圖）：下面的切線圖有時候不想看 → `analysis2d/_common.map_with_cut` 給切線面板 `ax_cut._lta_cutpanel = True`；

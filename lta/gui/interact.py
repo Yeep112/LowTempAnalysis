@@ -11,6 +11,27 @@ def _fmt(v):
     return f"{float(v):.4g}"
 
 
+
+def rubber(app, ax, art):
+    """拖動中只重畫橡皮筋（blitting）；不行就整張重畫（v2.103.0）。"""
+    h = getattr(app, "hover", None)
+    try:
+        if h is not None and h.rubber(ax, art):
+            return
+    except Exception:
+        pass
+    app.canvas.draw_idle()
+
+
+def rubber_done(app, art):
+    h = getattr(app, "hover", None)
+    if h is not None:
+        try:
+            h.rubber_done(art)
+        except Exception:
+            pass
+
+
 class SpanTool:
     def __init__(self, app, spec):
         self.app, self.ax = app, spec["ax"]
@@ -63,11 +84,11 @@ class SpanTool:
             return
         a, b = sorted((self.press[0], event.xdata))
         if self.patch is None:
-            self.patch = self.ax.axvspan(a, b, color="#2563eb", alpha=0.18, lw=0, gid="nohover")
+            self.patch = self.ax.axvspan(a, b, color="#2563eb", alpha=0.18, lw=0, gid="nohover", animated=True)
         else:
             self.patch.set_x(a)
             self.patch.set_width(b - a)
-        self.app.canvas.draw_idle()
+        rubber(self.app, self.ax, self.patch)
 
     def on_release(self, event):
         if self.press is None:
@@ -88,6 +109,7 @@ class SpanTool:
 
     def _drop_patch(self):
         if self.patch is not None:
+            rubber_done(self.app, self.patch)
             try:
                 self.patch.remove()
             except Exception:
@@ -172,21 +194,26 @@ class PickTool:
             if self._rect is None:
                 from matplotlib.patches import Rectangle
                 self._rect = Rectangle((dx0, dy0), dx1 - dx0, dy1 - dy0, fill=True, fc="#38bdf8", alpha=0.15,
-                                       ec="#0284c7", lw=1, ls="--", gid="nohover")
+                                       ec="#0284c7", lw=1, ls="--", gid="nohover", animated=True)
                 ax.add_patch(self._rect)
             else:
                 self._rect.set_bounds(dx0, dy0, dx1 - dx0, dy1 - dy0)
-            self.app.canvas.draw_idle()
+            rubber(self.app, ax, self._rect)
         except Exception:
             pass
 
     def _drop_rect(self):
         if self._rect is not None:
+            rubber_done(self.app, self._rect)
             try:
                 self._rect.remove()
             except Exception:
                 pass
             self._rect = None
+            try:
+                self.app.canvas.draw_idle()                 # 把畫面上殘留的框擦掉（blit 畫的不在背景裡）
+            except Exception:
+                pass
 
     def on_release(self, event):
         if self.press is None:
@@ -341,21 +368,26 @@ class EraserTool:
             if self._rect is None:
                 from matplotlib.patches import Rectangle
                 self._rect = Rectangle((dx0, dy0), dx1 - dx0, dy1 - dy0, fill=True, fc="#f87171", alpha=0.15,
-                                       ec="#dc2626", lw=1, ls="--", gid="nohover")
+                                       ec="#dc2626", lw=1, ls="--", gid="nohover", animated=True)
                 ax.add_patch(self._rect)
             else:
                 self._rect.set_bounds(dx0, dy0, dx1 - dx0, dy1 - dy0)
-            self.app.canvas.draw_idle()
+            rubber(self.app, ax, self._rect)
         except Exception:
             pass
 
     def _drop_rect(self):
         if self._rect is not None:
+            rubber_done(self.app, self._rect)
             try:
                 self._rect.remove()
             except Exception:
                 pass
             self._rect = None
+            try:
+                self.app.canvas.draw_idle()                 # 把畫面上殘留的框擦掉（blit 畫的不在背景裡）
+            except Exception:
+                pass
 
     def on_release(self, event):
         if self.press is None:
@@ -526,6 +558,11 @@ class SplitTool:
         h = self.hit(event.x, event.y)
         if h is not None:
             self.drag = h
+            try:                                            # v2.103.0：拖動時只重畫這條線（blit）；先整張畫一次，背景裡就沒有它
+                h[1].set_animated(True)
+                self.app.canvas.draw()
+            except Exception:
+                pass
 
     def _frac(self, ax, y):
         bb = ax.bbox
@@ -546,15 +583,20 @@ class SplitTool:
         f = self._frac(ax, event.y)
         ln.set_ydata([f, f])
         try:
-            self.app.canvas.draw_idle()
+            rubber(self.app, ax, ln)
         except Exception:
             pass
 
     def on_release(self, event):
         if self.drag is None:
             return
-        ax, _ln = self.drag
+        ax, ln = self.drag
         self.drag = None
+        rubber_done(self.app, ln)
+        try:
+            ln.set_animated(False)
+        except Exception:
+            pass
         return self.apply(self._frac(ax, event.y))
 
     def apply(self, y_frac):

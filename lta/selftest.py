@@ -1622,6 +1622,43 @@ def check_palette_rows():
     assert w <= CP.ROW_MAX * 2, w
 
 
+def check_waterfall_narrow():
+    """v2.103.0：3D 瀑布圖（左邊加色圖）：圖區窄 → 色圖在上、3D 在下；寬 → 左右並排；兩種都不能有標籤超出畫布。"""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .core.registry import load_analyses, defaults_for
+    from .screenshot import clipped_labels
+    tmp = TMP.mkdtemp(prefix="lta_wf_")
+    try:
+        path = os.path.join(tmp, "wf_2026-01-01_01.db")
+        make_big_db(path, n_iv=1, n_pts=11, n_maps=1, map_shape=(61, 81))
+        from .core.db import QDB
+        from .core.registry import Item
+        db = QDB(path)
+        r = next(x for x in db.runs() if x.is_2d)
+        items = [Item(db.load(r.run_id), "run", "C0")]
+        reg = {a.name: a for lst in load_analyses().values() for a in lst}
+        a = reg["3D 瀑布圖（每條掃描一條線）"]
+        out = {}
+        for tag, size in (("narrow", (4.6, 6.4)), ("wide", (9.0, 5.4))):
+            fig = Figure(figsize=size, dpi=100)
+            FigureCanvasAgg(fig)
+            a.func(fig, items, defaults_for(a, items))
+            fig.canvas.draw()
+            ax3 = [x for x in fig.axes if getattr(x, "name", "") == "3d"][0]
+            axm = [x for x in fig.axes if getattr(x, "name", "") != "3d"][0]
+            out[tag] = (ax3.get_position(), axm.get_position())
+            bad = clipped_labels(fig)
+            assert not bad, (tag, bad)
+        n3, nm = out["narrow"]
+        w3, wm = out["wide"]
+        assert nm.y0 > n3.y1 - 1e-6, ("窄：色圖要在 3D 上面", nm, n3)
+        assert wm.x1 <= w3.x0 + 1e-6, ("寬：色圖要在 3D 左邊", wm, w3)
+        return "窄＝上下排、寬＝左右並排，標籤都在畫布內"
+    finally:
+        TMP.remove(tmp)
+
+
 def check_legend_below():
     """v2.100.0：主畫面的圖窄、3 筆以上 → 圖例放到圖下面；設定 legend_place 可以固定放右邊／下面；不是主畫面的圖不動。"""
     from matplotlib.figure import Figure
@@ -7952,6 +7989,45 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             # 疊圖中間的分界：拖到 60 % 高度 → 微分佔 35 %
             _sp = next(t for t in app._tools if type(t).__name__ == "SplitTool")
             assert _sp.handles(), "疊圖要有可以拖的分界"
+            # v2.103.0：清單欄寬的量測有快取（同一欄一樣的字只量一次）；重量一次結果一樣
+            app._fill_tree()
+            _cw = {c_: app.tree.column(c_, "width") for c_ in app.tree["columns"]}
+            _nf = len(app._fw_cache[1])
+            assert _nf > 0, "欄寬量測要有快取"
+            app._autofit_columns()
+            assert len(app._fw_cache[1]) == _nf, "第二次不該再量新的字"
+            assert {c_: app.tree.column(c_, "width") for c_ in app.tree["columns"]} == _cw, "欄寬結果要一樣"
+            # v2.103.0：拖動中的橡皮筋（框選的框、選範圍的色帶、分界線）只 blit，不重畫整張圖
+            from lta.gui import interact as _IA
+            from matplotlib.patches import Rectangle as _Rc
+            _cv = app.canvas
+            _idle_n, _blit_n = [], []
+            _o_idle, _o_blit = _cv.draw_idle, _cv.blit
+            _cv.draw_idle = lambda *a, **k: _idle_n.append(1)
+            _cv.blit = lambda *a, **k: (_blit_n.append(1), _o_blit(*a, **k))[1]
+            try:
+                _ax0 = app.fig.axes[0]
+                _rc = _Rc((0, 0), 1, 1, animated=True)
+                _ax0.add_patch(_rc)
+                _cv.draw()                                  # 背景（animated 的不在裡面）
+                for _k in range(6):
+                    _rc.set_bounds(0, 0, 1 + _k, 1 + _k)
+                    _IA.rubber(app, _ax0, _rc)
+                assert len(_blit_n) >= 6 and not _idle_n, ("橡皮筋要用 blit、不要整張重畫", len(_blit_n), len(_idle_n))
+                _IA.rubber_done(app, _rc)
+                _rc.remove()
+                # 沒有背景（剛換圖）→ 退回整張重畫，不能出錯
+                app.hover.bg = None
+                _rc2 = _Rc((0, 0), 1, 1, animated=True)
+                _ax0.add_patch(_rc2)
+                _IA.rubber(app, _ax0, _rc2)
+                assert _idle_n, "沒有背景要退回 draw_idle"
+                _IA.rubber_done(app, _rc2)
+                _rc2.remove()
+            finally:
+                _cv.draw_idle, _cv.blit = _o_idle, _o_blit
+            _plot_done()
+            _sp = next(t for t in app._tools if type(t).__name__ == "SplitTool")
             assert _sp.apply(0.6) == 0.35
             _plot_done()
             assert abs(float(app.current_param("tw_split")) - 0.35) < 1e-9
@@ -9054,6 +9130,7 @@ def main(gui=True, log=print, only=None):
         rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
         rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
         rep.check("圖例位置：窄的圖放下面、設定可以固定", check_legend_below)
+        rep.check("3D 瀑布圖：窄的圖區上下排、標籤不超出", check_waterfall_narrow)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
