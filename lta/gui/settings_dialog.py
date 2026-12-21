@@ -594,6 +594,8 @@ class SettingsDialog:
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=T.px(620)).pack(anchor="w", padx=(22, 0))
         self.show_new = tk.BooleanVar(value=self.app.gui_settings.get("show_whats_new", True))
         ttk.Checkbutton(f, text="更新後第一次開啟時，顯示「這版新增了什麼」", variable=self.show_new).pack(anchor="w")
+        self.no_countdown = tk.BooleanVar(value=bool(self.app.gui_settings.get("restart_no_countdown")))   # v2.92.0
+        ttk.Checkbutton(f, text="收了新版時直接關掉舊的、開新版（不倒數 10 秒）", variable=self.no_countdown).pack(anchor="w")
         row = tk.Frame(f, bg=T.CARD)
         row.pack(fill="x", pady=8)
         ttk.Button(row, text="立即檢查更新", style="Ghost.TButton",
@@ -700,6 +702,8 @@ class SettingsDialog:
             cfg["auto_update_check"] = bool(self.auto_upd.get())
         if hasattr(self, "show_new"):
             cfg["show_whats_new"] = bool(self.show_new.get())
+        if hasattr(self, "no_countdown"):
+            cfg["restart_no_countdown"] = bool(self.no_countdown.get())
         if hasattr(self, "restore_view"):
             cfg["restore_view"] = bool(self.restore_view.get())
         if hasattr(self, "row_thumbs"):

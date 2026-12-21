@@ -13,6 +13,29 @@
 （目前沒有）
 
 
+## v2.92.0（2026-12-21）— 2D 量測、排隊、配方、驗證清單、⇄ 單位標記、不倒數重開；修使用者電腦收更新沒過的兩項
+
+- **收更新沒過**（v2.91.0 在使用者電腦）：
+  - `量測：1D 量測：寫進真的 qcodes .db`：使用者電腦的 qcodes 比較新，`qcodes.tests.instrument_mocks` 搬到 `qcodes.instrument_drivers.mock_instruments`；
+    測試兩個都找，都沒有就跳過。在 qcodes 0.38.1（Py3.9）和 0.63.0（Py3.12）都跑過（1D、2D）。
+  - 「軟體視窗：開啟並畫圖」的 Telegram 段落：量完 run 的通知要先在背景畫縮圖，整套測試一起跑時 2 秒不夠 → 最多等 20 秒。
+- **2D 量測**（第 3 階段）：`sweep.TEMPLATES2D`（IV_B、IV_gate、dualgate）、`check2d`、`estimate2d`、`run_name2d`；引擎 `_run_sweep2d`
+  （慢軸照速率走到每個值、快軸每條從起點掃到終點、掃完照速率走回起點；寫 [慢軸, 快軸] 兩個 setpoint，同 do2d）。
+  `get_data` 多 `s`、`shape`、`slow_values`、`dim`。控制台多一個「2D 量測」分頁（`SweepPanel(dim=2)`，即時色圖 imshow，沒量到的是 NaN）。
+- **排隊**：引擎 `queue`（`enqueue` 先檢查、`unqueue`、`queue_start`、`queue_pause`、`_queue_next`：做完接下一個；停止這次／出錯／安全停止 → 暫停，排的留著）；
+  指令 `enqueue`、`unqueue`、`queue_start`、`queue_pause`；狀態 `queue`、`queue_on`。介面「＋ 加到排隊」、排隊清單（移除、清空、開始／暫停）；
+  「固定」填好幾個值 → `sweep.expand_fixed` 一個值一個 spec，「開始量測」直接全部排隊開始。
+- **配方**：`sweep_ui.save_recipe`／`load_recipes`／`delete_recipe`（recipes.json；只存 RECIPE_KEYS，不含說明、資料夾）；1D、2D 各自的配方。
+- **驗證清單**：`measure/verify.py`（ITEMS 11 項、`auto()` 自動檢查：解鎖、notebook kernel、真實模式、V÷I、安全停止歸零、IV 擬合 R；模擬模式不算數）＋`verify_ui.py`
+  （背景檢查、過了自動打勾、備註、存在 verify_checklist.json）。控制台按鈕「✅ 真實儀器驗證…」。
+- **拖曳速度／emoji**：`gui.bench_drag`（同樣的按鈕列有／沒有 emoji 各量一次）、`Console.measure_drag_speed`（差 25% 以上而且 > 3 ms 就建議）、
+  「按鈕不用 emoji」（ui.json plain_labels，下次打開生效；`Console.L()`）。申請授權、匯入授權檔、打開設定檔收進「⋯ 更多」（Menubutton）。
+- **⇄ 單位標記**：`RunInfo.raw_units`（`db.prefixed_units`）；清單「量測」欄加 ⇄，滑鼠提示寫原本的單位。
+- **不倒數重開**：倒數視窗「以後都直接重開，不用倒數」、⚙ 設定 →「更新」可以改回；gui_settings `restart_no_countdown`。
+- 測試：量測新增「2D 量測、排隊、配方、驗證清單（資料）」；控制台視窗測試加配方、排隊（兩個值）、2D 分頁（預估、即時色圖、排版）、驗證清單、拖曳速度、不用 emoji；
+  qcodes 測試加 2D；主視窗「收了新版」加不倒數；單位測試加 raw_units。截圖加「量測_2D量測_即時色圖」「量測_驗證清單」。
+- 還沒做：排隊存檔（關掉引擎排的就沒了）、2D 的來回掃、量測完成的 Telegram 通知（量測頁自己的）、真實儀器實際驗證（等安全數值）。
+
 ## v2.91.0（2026-12-21）— 帶前綴的單位（nA、μV）換成 SI；更新完自動重開
 
 - **單位**（使用者 2026-12-21：「自動讀取座標軸的功能沒有貼合 data 本身，導致分析還有微分會計算錯誤」，附 run 12 的截圖）：

@@ -26,6 +26,61 @@ POLL_S = 0.5
 TEMP_S = 30.0               # 溫度紀錄每分鐘一筆，30 秒讀一次就夠
 
 
+UI_FILE = "ui.json"          # v2.92.0：控制台的介面選項（按鈕不用 emoji…）
+
+
+def ui_prefs():
+    from . import paths as P
+    import json
+    try:
+        with open(P.path(UI_FILE), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_ui_prefs(**kw):
+    from . import paths as P
+    import json
+    d = dict(ui_prefs(), **kw)
+    with open(P.path(UI_FILE), "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+    return d
+
+
+def is_emoji(ch):
+    o = ord(ch)
+    return o >= 0x1F000 or 0x2600 <= o <= 0x27BF or 0x2B00 <= o <= 0x2BFF
+
+
+def plain(text):
+    """「📋 還缺什麼」→「還缺什麼」（只拿掉開頭的 emoji；▶ ■ ＋ 這種一般符號留著）。"""
+    t = str(text)
+    i = 0
+    while i < len(t) and (is_emoji(t[i]) or t[i] in "\ufe0f\u200d"):
+        i += 1
+    return t[i:].lstrip() if i else t
+
+
+def bench_drag(master, texts, n=30):
+    """拖曳視窗的速度（v2.92.0）：開一個小視窗放這些按鈕（同控制台的按鈕列），連續改大小 n 次，回傳每次幾 ms。"""
+    w = tk.Toplevel(master)
+    w.geometry("700x200")
+    bar = FlowBar(w, padding=(6, 2))
+    bar.pack(fill="x")
+    for t in texts:
+        bar.add(ttk.Button(bar, text=t))
+    w.update()
+    t0 = time.perf_counter()
+    for i in range(n):
+        w.geometry(f"{600 + 9 * (i % 20)}x{200 + 3 * (i % 20)}")
+        w.update()
+    ms = (time.perf_counter() - t0) * 1000 / n
+    w.destroy()
+    return ms
+
+
 def fmt(v):
     if v is None:
         return "—"
@@ -95,6 +150,7 @@ class Console:
         self._stop = threading.Event()
         self._drain_job = None
         self._data_n = 0
+        self.plain = bool(ui_prefs().get("plain_labels"))          # v2.92.0：按鈕不用 emoji（舊電腦拖曳比較順）
         if not self.embedded:
             root.title(f"🔬 量測控制台 · LowTempAnalysis v{version()}")
             root.minsize(MIN_W, MIN_H)
@@ -123,7 +179,7 @@ class Console:
         head = ttk.Frame(r, padding=(8, 6, 8, 0))
         head.grid(row=0, column=0, columnspan=2, sticky="ew")
         head.columnconfigure(1, weight=1)
-        ttk.Label(head, text="🔬 量測控制台", font=("TkDefaultFont", 13, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(head, text=self.L("🔬 量測控制台"), font=("TkDefaultFont", 13, "bold")).grid(row=0, column=0, sticky="w")
         self.mode_lab = ttk.Label(head, text="", anchor="e")
         self.mode_lab.grid(row=0, column=1, sticky="e")
         hb = ttk.Frame(head)
@@ -143,14 +199,26 @@ class Console:
 
         self.bar = FlowBar(r, padding=(6, 2))
         self.bar.grid(row=1, column=0, columnspan=2, sticky="ew")
-        self.btn_need = self.bar.add(ttk.Button(self.bar, text="📋 還缺什麼", command=self.open_needs))
+        L = self.L
+        self.btn_need = self.bar.add(ttk.Button(self.bar, text=L("📋 還缺什麼"), command=self.open_needs))
         self.btn_rng = self.bar.add(ttk.Button(self.bar, text="range／gain…", command=self.open_ranges))
-        self.btn_req = self.bar.add(ttk.Button(self.bar, text="申請授權", command=self.request_auth))
-        self.btn_imp = self.bar.add(ttk.Button(self.bar, text="匯入授權檔…", command=self.import_auth))
         self.btn_init = self.bar.add(ttk.Button(self.bar, text="從 init_BF1.py 匯入…", command=self.import_init))
-        self.btn_cfg = self.bar.add(ttk.Button(self.bar, text="打開設定檔", command=self.open_config))
-        self.btn_ok = self.bar.add(ttk.Button(self.bar, text="🔓 解鎖真實模式…", command=self.open_unlock))
-        self.btn_claude = self.bar.add(ttk.Button(self.bar, text="🤖 複製給 Claude", command=self.copy_for_claude))
+        self.btn_ok = self.bar.add(ttk.Button(self.bar, text=L("🔓 解鎖真實模式…"), command=self.open_unlock))
+        self.btn_verify = self.bar.add(ttk.Button(self.bar, text=L("✅ 真實儀器驗證…"), command=self.open_verify))
+        self.btn_claude = self.bar.add(ttk.Button(self.bar, text=L("🤖 複製給 Claude"), command=self.copy_for_claude))
+        # v2.92.0：比較少用的收進「⋯ 更多」（按鈕列短一點，拖曳視窗也比較順）
+        self.btn_more = self.bar.add(ttk.Menubutton(self.bar, text="⋯ 更多"))
+        more = tk.Menu(self.btn_more, tearoff=0)
+        more.add_command(label="申請授權（複製電腦代碼）", command=self.request_auth)
+        more.add_command(label="匯入授權檔…", command=self.import_auth)
+        more.add_command(label="打開設定檔（instruments.json）", command=self.open_config)
+        more.add_separator()
+        more.add_command(label="量拖曳視窗的速度（按鈕有／沒有 emoji 比一比）", command=self.measure_drag_speed)
+        self._plain_var = tk.BooleanVar(value=self.plain)
+        more.add_checkbutton(label="按鈕不用 emoji（下次打開控制台生效）", variable=self._plain_var,
+                             command=lambda: self.set_plain(self._plain_var.get()))
+        self.btn_more["menu"] = more
+        self.more_menu = more
         self.btn_real = self.bar.add(ttk.Button(self.bar, text="切換到真實儀器", command=self.switch_real))
 
         self.tabs = ttk.Notebook(r)
@@ -161,8 +229,11 @@ class Console:
         manual.rowconfigure(0, weight=1)
         self.tabs.add(manual, text="手動控制")
         from . import sweep_ui
-        self.sweep = sweep_ui.SweepPanel(self.tabs, self)
+        self.sweep = sweep_ui.SweepPanel(self.tabs, self, dim=1)
         self.tabs.add(self.sweep.frame, text="1D 量測（IV、VI、閘極）")
+        self.sweep2 = sweep_ui.SweepPanel(self.tabs, self, dim=2)            # v2.92.0：第 3 階段
+        self.tabs.add(self.sweep2.frame, text="2D 量測（磁場、閘極）")
+        self.panels = {1: self.sweep, 2: self.sweep2}
         left = ttk.Frame(manual, padding=(8, 4, 4, 4))
         left.grid(row=0, column=0, sticky="nsew")
         left.columnconfigure(0, weight=1)
@@ -310,9 +381,11 @@ class Console:
                 if item[0] == "temp":
                     self.temp_lab.configure(text=item[1])
                 elif item[0] == "data":
-                    self.sweep.add_data(item[1])
+                    for p_ in self.panels.values():
+                        p_.add_data(item[1])
                 elif item[0] == "plan":
-                    self.sweep.show_plan(*item[1])
+                    seq, ok, payload, dim = item[1]
+                    self.panels[dim].show_plan(seq, ok, payload)
                 else:
                     last = item
         except queue.Empty:
@@ -360,7 +433,8 @@ class Console:
         busy = st["state"] in ("ramping", "measuring", "stopping")
         self.btn_set.state(["disabled"] if busy else ["!disabled"])
         self.btn_abort.state(["!disabled"] if st["state"] in ("ramping", "measuring") else ["disabled"])
-        self.sweep.apply_status(st)
+        for p_ in self.panels.values():
+            p_.apply_status(st)
         lines = st.get("log") or []
         if lines != getattr(self, "_log_lines", None):
             self._log_lines = lines
@@ -471,6 +545,43 @@ class Console:
             C.save(C.confirm_limits(cfg))
             self.say("✓ 已確認安全數值")
         self._refresh_mode()
+
+    def L(self, text):
+        return plain(text) if self.plain else text
+
+    def set_plain(self, on):
+        self.plain = bool(on)
+        save_ui_prefs(plain_labels=self.plain)
+        self.say("按鈕" + ("不用 emoji" if on else "照舊用 emoji") + "：下次打開控制台生效")
+        return self.plain
+
+    def measure_drag_speed(self, n=30, ask=True):
+        """⏱ 拖曳視窗的速度：同樣的按鈕列，有 emoji 和沒有 emoji 各量一次。差很多就建議改成沒有 emoji。"""
+        texts = ["📋 還缺什麼", "range／gain…", "從 init_BF1.py 匯入…", "🔓 解鎖真實模式…", "✅ 真實儀器驗證…",
+                 "🤖 複製給 Claude", "⋯ 更多", "切換到真實儀器", "🔬 量測控制台", "📈 在分析頁打開"]
+        emo = bench_drag(self.root, texts, n)
+        pla = bench_drag(self.root, [plain(t) for t in texts], n)
+        self.say(f"⏱ 拖曳視窗：有 emoji 每次 {emo:.1f} ms、沒有 emoji 每次 {pla:.1f} ms")
+        better = emo > pla * 1.25 and emo - pla > 3
+        if better and not self.plain and ask and self.ask(
+                "按鈕改成不用 emoji？", f"這台電腦上，按鈕有 emoji 時拖曳視窗每次 {emo:.1f} ms，沒有 emoji {pla:.1f} ms。\n\n"
+                                    "要把控制台的按鈕改成不用 emoji 嗎？（下次打開控制台生效，「⋯ 更多」可以改回來）"):
+            self._plain_var.set(True)
+            self.set_plain(True)
+        return {"emoji_ms": emo, "plain_ms": pla, "suggest_plain": better}
+
+    def open_verify(self):
+        """✅ 真實儀器驗證清單（v2.92.0）：先接 1 kΩ 假負載、和 notebook 對照，一項一項打勾。"""
+        from . import verify_ui
+        w = getattr(self, "verify_win", None)
+        try:
+            if w is not None and w.win.winfo_exists():
+                w.win.lift()
+                return w
+        except tk.TclError:
+            pass
+        self.verify_win = verify_ui.VerifyWindow(self.root, console=self)
+        return self.verify_win
 
     def open_unlock(self):
         """🔓 真實模式解鎖精靈（v2.89.0）：照「還缺什麼」一步一步填輸出接法、安全數值，最後確認。"""

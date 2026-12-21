@@ -83,6 +83,7 @@ class RunInfo:
     db_path: str = ""               # 這筆資料所在的 .db（找旁邊的接線表用）
     guid: str = ""                  # qcodes 的 run GUID（跨資料庫唯一；結果檔的 provenance 用）
     shape_total: int | None = None  # run_description 的 shapes 算出來的總點數（doNd / dond 才有；量測中估計剩餘時間用）
+    raw_units: dict = field(default_factory=dict)   # v2.92.0：資料庫裡帶前綴的單位（例如 {"appl_current": "nA"}），軟體已換成 SI
 
     @property
     def mode_short(self):
@@ -117,7 +118,7 @@ class RunInfo:
     def as_row(self) -> dict:
         row = asdict(self)
         row["parameters"] = ",".join(self.parameters)
-        for k in ("table", "setpoints", "measured", "units", "ranges"):
+        for k in ("table", "setpoints", "measured", "units", "ranges", "raw_units"):
             row.pop(k)
         return row
 
@@ -367,6 +368,19 @@ def _parse_description(text):
     return units, deps
 
 
+def prefixed_units(text):
+    """run_description 裡帶前綴的單位：{參數: 原本的單位}（例如 appl_current: nA）；都是 SI → {}。"""
+    out = {}
+    try:
+        for spec in json.loads(text)["interdependencies"]["paramspecs"]:
+            u = spec.get("unit", "")
+            if base_unit(u)[1] != 1.0:
+                out[spec["name"]] = u
+    except Exception:
+        pass
+    return out
+
+
 def table_rows(con, table) -> int:
     """結果表的資料點數。qcodes 的結果表只會往後加（id INTEGER PRIMARY KEY 從 1 連號），所以最大的 rowid 就是筆數：
     只讀 B-tree 最後一頁，不用像 count(*) 把整張表讀一遍（.db 放在 SynologyDrive / 網路磁碟時差很多）。
@@ -455,7 +469,7 @@ class QDB:
                 is_2d=len(setpoints) >= 2, table=table or "",
                 setpoints=setpoints, measured=measured, units=units, mode=mode,
                 ndim=max(len(setpoints), 1), db_path=self.path, guid=str(guid or ""),
-                shape_total=shape_points(desc_text),
+                shape_total=shape_points(desc_text), raw_units=prefixed_units(desc_text),
             ))
         self._runs = out
         return out

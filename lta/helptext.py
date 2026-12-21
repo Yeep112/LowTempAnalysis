@@ -1307,11 +1307,11 @@ ACTIONS = [
     ("📨 Telegram 通知（量完 run、批次做完）", "用你自己的 bot 傳訊息給你：貼上 @BotFather 給的 token → 對 bot 按 Start、"
      "按「找我的帳號」→ 傳測試訊息。開著軟體、勾「量測中自動更新」時，每量完一個 run 通知你；批次分析做完也會通知",
      "Telegram 通知 bot token BotFather 量完 run 批次 訊息 手機 提醒", "telegram", "tools: 📨 Telegram 通知…"),
-    ("🔬 量測（量測控制台）", "量測電腦用：1D 量測（IV、VI、閘極掃描，即時曲線，量完在分析頁打開）、手動設定輸出（一律走斜坡、有上限）、"
+    ("🔬 量測（量測控制台）", "量測電腦用：1D 量測（IV、VI、閘極掃描）、2D 量測（磁場、閘極，即時色圖）、排隊、配方、量完在分析頁打開、手動設定輸出（一律走斜坡、有上限）、"
      "安全停止、溫度（Fridge log）、range／gain、📋 還缺什麼、🔓 解鎖真實模式、🤖 複製給 Claude。一般電腦打開是模擬模式（不碰儀器）；"
      "左上角的 🔬 量測只有量測電腦顯示。量測 notebook 照舊保留，可以拿來核對",
      "量測 控制台 儀器 斜坡 ramp 安全停止 閘極 gate 磁場 溫度 fridge log keithley ivvi lock-in qcodes notebook 授權 模擬 "
-     "IV VI 掃描 sweep 即時 解鎖 安全數值 compliance",
+     "IV VI 掃描 sweep 即時 解鎖 安全數值 compliance 2D 色圖 排隊 配方 recipe queue 驗證 假負載",
      "measure", "tools: 🔬 量測…"),
     ("✈ 離線模式（只在收更新、你按的時候連網）", "打開後不自動檢查更新、Telegram 通知先存在本機；按「收更新」「立即檢查更新」"
      "或「立刻同步」才連網。同一台電腦的 Magic Tool 也會一起切換。狀態列右下角隨時看得到「已連線 / 離線 / 離線模式」和幾筆待同步",

@@ -164,3 +164,121 @@ def fmt_seconds(s):
     if s < 3600:
         return f"{s // 60} 分 {s % 60} 秒"
     return f"{s // 3600} 小時 {s % 3600 // 60} 分"
+
+
+# ---------------------------------------------------------------------------
+# v2.92.0：2D 量測（第 3 階段）：慢軸（磁場、閘極）一條一條走，每一條快軸（電流、另一個閘極）從頭掃到尾
+# spec 多 "slow"、"slow_start"、"slow_stop"、"slow_points"；快軸照 1D 的 "sweep"、"start"、"stop"、"points"。
+# 每一條快軸掃完照速率走回起點（不跳），再換下一個慢軸值。寫進 .db 的量測值依賴 [慢軸, 快軸]（同 do2d）。
+# ---------------------------------------------------------------------------
+TEMPLATES2D = {
+    "IV_B": {"title": "IV vs 磁場（磁場 × 電流）", "slow": ("field",), "fast": ("current",), "read_unit": "V"},
+    "IV_gate": {"title": "IV vs 閘極（閘極 × 電流）", "slow": ("gate",), "fast": ("current",), "read_unit": "V"},
+    "dualgate": {"title": "雙閘極（閘極 × 閘極）", "slow": ("gate",), "fast": ("gate",), "read_unit": None},
+}
+MAX_POINTS_2D = 500_000
+
+
+def is_2d(spec):
+    return bool((spec or {}).get("slow"))
+
+
+def axis_choices(cfg, template, which):
+    t = TEMPLATES2D.get(template)
+    if not t:
+        return []
+    return [n for n, o in (cfg.get("outputs") or {}).items() if o.get("kind") in t[which]]
+
+
+def check2d(cfg, spec, current=None, confirm=False):
+    """2D：回傳 (整理好的 spec, 慢軸的值, 快軸的值)。每個值都檢查上限；慢軸、快軸不能是同一個輸出。"""
+    outs = cfg.get("outputs") or {}
+    rds = cfg.get("readings") or {}
+    tpl = spec.get("template")
+    if tpl not in TEMPLATES2D:
+        raise SpecError(f"不認得的 2D 範本 {tpl}")
+    slow, fast = spec.get("slow"), spec.get("sweep")
+    for name, which, lab in ((slow, "slow", "慢軸"), (fast, "fast", "快軸")):
+        if name not in outs:
+            raise SpecError(f"{lab}：沒有 {name} 這個輸出")
+        if name not in axis_choices(cfg, tpl, which):
+            raise SpecError(f"{lab} {name} 不能用來做「{TEMPLATES2D[tpl]['title']}」")
+    if slow == fast:
+        raise SpecError("慢軸和快軸不能是同一個輸出")
+    ss = setpoints(spec.get("slow_start"), spec.get("slow_stop"), spec.get("slow_points"))
+    fs = setpoints(spec.get("start"), spec.get("stop"), spec.get("points"))
+    if len(ss) * len(fs) > MAX_POINTS_2D:
+        raise SpecError(f"點數太多（{len(ss)} × {len(fs)}，最多 {MAX_POINTS_2D}）")
+    try:
+        delay = float(spec.get("delay", 0.0))
+    except (TypeError, ValueError):
+        raise SpecError("每點等待要是數字（秒）")
+    if not (0 <= delay <= 600):
+        raise SpecError("每點等待要在 0～600 秒")
+    reads = [r for r in (spec.get("read") or []) if r]
+    if not reads:
+        raise SpecError("至少要記一個讀值")
+    for r in reads:
+        if r not in rds:
+            raise SpecError(f"沒有 {r} 這個讀值")
+    cur = current or {}
+    big = (cfg.get("safety") or {}).get("big_change")
+    for name, xs in ((slow, ss), (fast, fs)):
+        S.check_target(name, outs[name], min(xs), confirm=True)
+        S.check_target(name, outs[name], max(xs), confirm=True)
+        S.check_target(name, outs[name], xs[0], confirm=confirm, current=cur.get(name), big_change=big)
+    fixed = {}
+    for fn, fv in (spec.get("fixed") or {}).items():
+        if fn in (slow, fast):
+            raise SpecError(f"{fn} 是掃描的輸出，不能同時固定")
+        if fn not in outs:
+            raise SpecError(f"沒有 {fn} 這個輸出")
+        fixed[fn] = S.check_target(fn, outs[fn], fv, confirm=confirm, current=cur.get(fn), big_change=big)
+    after = spec.get("after") or ("zero" if outs[fast].get("kind") == "current" else "stay")
+    if after not in ("zero", "start", "stay"):
+        raise SpecError("量完要「歸零」「回起點」或「留著」")
+    clean = {"template": tpl, "slow": slow, "slow_start": ss[0], "slow_stop": ss[-1], "slow_points": len(ss),
+             "sweep": fast, "start": fs[0], "stop": fs[-1], "points": len(fs), "twoway": False, "delay": delay,
+             "read": reads, "fixed": fixed, "after": after, "label": str(spec.get("label") or "").strip(),
+             "folder": str(spec.get("folder") or ""), "new_db": bool(spec.get("new_db"))}
+    return clean, ss, fs
+
+
+def estimate2d(cfg, spec, ss, fs, current=None, t_read=0.02):
+    outs = cfg.get("outputs") or {}
+    cur = current or {}
+    fo, so = outs[spec["sweep"]], outs[spec["slow"]]
+    t = sum(S.ramp_seconds(cur.get(fn) or 0.0, fv, outs[fn]["rate"]) for fn, fv in (spec.get("fixed") or {}).items())
+    t += S.ramp_seconds(cur.get(spec["slow"]) or 0.0, ss[0], so["rate"])
+    t += S.ramp_seconds(cur.get(spec["sweep"]) or 0.0, fs[0], fo["rate"])
+    step = abs(fs[1] - fs[0]) if len(fs) > 1 else 0.0
+    line = len(fs) * (max(spec.get("delay", 0.0), 0.0) + t_read + max(step / float(fo["rate"]) - S.DT, 0.0))
+    back = S.ramp_seconds(fs[-1], fs[0], fo["rate"])
+    sstep = S.ramp_seconds(ss[0], ss[1], so["rate"]) if len(ss) > 1 else 0.0
+    t += len(ss) * line + (len(ss) - 1) * (back + sstep)
+    if spec.get("after") == "zero":
+        t += S.ramp_seconds(fs[-1], 0.0, fo["rate"])
+    return t
+
+
+def run_name2d(spec, cfg, temp_txt=""):
+    outs = cfg.get("outputs") or {}
+    so = outs.get(spec["slow"], {})
+    fo = outs.get(spec["sweep"], {})
+    head = {"IV_B": f"IV vs {spec['slow']}", "IV_gate": f"IV vs {C.db_name(spec['slow'], so)}",
+            "dualgate": f"{C.db_name(spec['slow'], so)} x {C.db_name(spec['sweep'], fo)}"}[spec["template"]]
+    parts = [head + ("_" + spec["label"] if spec.get("label") else "")]
+    for fn, fv in (spec.get("fixed") or {}).items():
+        parts.append(f"{fn}_{fv:g}{outs.get(fn, {}).get('unit', '')}")
+    if temp_txt:
+        parts.append("T_" + temp_txt)
+    return ", ".join(parts)
+
+
+def expand_fixed(spec, values):
+    """排隊用：「固定」填好幾個值（例如閘極 0, 5, 10）→ 每個值一個 spec。"""
+    fixed = dict(spec.get("fixed") or {})
+    if len(fixed) != 1 or not values:
+        return [spec]
+    name = next(iter(fixed))
+    return [dict(spec, fixed={name: v}) for v in values]

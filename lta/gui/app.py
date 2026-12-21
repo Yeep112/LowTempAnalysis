@@ -6016,6 +6016,10 @@ class App(OutputMixin, MeasureMixin):
             lines.append("⚠ " + warn)
         for h_ in self.run_health(r):                       # v2.81.0：資料體檢
             lines.append("△ " + h_)
+        ru = getattr(r, "raw_units", None) or {}
+        if ru:                                              # v2.92.0：資料庫存的是 nA、μV…，軟體換成 SI 算
+            lines.append("⇄ 資料庫存的單位：" + "、".join(f"{M.plain(M.symbol(n, r.units.get(n, '')))} {u}" for n, u in ru.items())
+                         + f"（軟體換成 {'、'.join(sorted({r.units.get(n, '') for n in ru}))} 再算，軸和微分都照換過的）")
         if self.run_no_iac(r):
             lines.append("〰? 有 lock-in 通道，但找不到交流激發 I_ac（儀器設定沒有 appl_current_AC、名稱和檔名也沒寫 lockin_…）："
                          "右鍵或「▾ 工具 →〰 每筆的激發振幅」填")
@@ -6275,7 +6279,7 @@ class App(OutputMixin, MeasureMixin):
             with M.holder_as(self.holder_for(r.run_id)):     # 中途換過 holder：照那一段的
                 mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "") \
                     + (" 〰?" if self.run_no_iac(r) else "") + self._spike_mark(r.run_id) \
-                    + (" △" if self.run_health(r) else "")
+                    + (" △" if self.run_health(r) else "") + (" ⇄" if getattr(r, "raw_units", None) else "")
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
                                      voltage_text(r.exp_name),
@@ -11310,6 +11314,10 @@ class App(OutputMixin, MeasureMixin):
                 pass
             return None
         self._asked_restart = pending
+        if delay is None and (getattr(self, "gui_settings", None) or {}).get("restart_no_countdown"):
+            self.status(f"已經收了 v{pending}：直接重新開啟（⚙ 設定 →「更新」可以改回倒數）", "ok")    # v2.92.0
+            self.restart()
+            return None
         left = [self.RESTART_DELAY_S if delay is None else delay]
         w = tk.Toplevel(self.root)
         w.title("已經收了新版")
@@ -11344,7 +11352,7 @@ class App(OutputMixin, MeasureMixin):
         def tick():
             state["job"] = None
             if left[0] <= 0:
-                finish(True)
+                go_now()
                 return
             lab.configure(text=f"軟體資料夾已經更新到 v{pending}（這個視窗還是 v{self._running_version}）。\n"
                                f"{int(math.ceil(left[0]))} 秒後自動關掉這個視窗、開新版（會回到同一個資料庫）。")
@@ -11354,8 +11362,18 @@ class App(OutputMixin, MeasureMixin):
                 state["job"] = w.after(int(step * 1000), tick)
             except tk.TclError:
                 pass
-        ttk.Button(bar, text="現在重開", style="Accent.TButton", command=lambda: finish(True)).pack(side="left")
+        always = tk.BooleanVar(value=False)
+        ttk.Checkbutton(w, text="以後都直接重開，不用倒數", variable=always).pack(anchor="w", padx=14, pady=(0, 6))
+
+        def go_now():
+            if always.get():
+                self.gui_settings["restart_no_countdown"] = True
+                ST.save_settings(self.gui_settings)
+            finish(True)
+        ttk.Button(bar, text="現在重開", style="Accent.TButton", command=go_now).pack(side="left")
         ttk.Button(bar, text="這次先不要", command=lambda: finish(False)).pack(side="right")
+        w.always = always
+        w.go_now = go_now
         w.protocol("WM_DELETE_WINDOW", lambda: finish(False))
         w.finish = finish
         tick()

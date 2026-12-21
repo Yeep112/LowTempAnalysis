@@ -625,6 +625,106 @@ def check_sweep():
             "LowTempAnalysis 讀得出量測方式、即時資料、停止這次（電流歸零）、儀器沒回應自動收尾、不寫進 qcodes 的 .db")
 
 
+def np_isnan_any(a):
+    import numpy as np
+    return bool(np.isnan(a).any())
+
+
+@check("2D 量測、排隊、配方、驗證清單（資料）")
+def check_queue_2d():
+    from . import sweep as SW
+    from . import sweep_ui as SU
+    from . import verify as V
+    from ..core.db import QDB
+    eng, bk = _sim_engine()
+    cfg = eng.cfg
+    assert SW.axis_choices(cfg, "IV_B", "slow") == ["By"] and SW.axis_choices(cfg, "dualgate", "fast") == ["TG", "BG"]
+    base = {"template": "IV_B", "slow": "By", "slow_start": -2e-3, "slow_stop": 2e-3, "slow_points": 5, "sweep": "I",
+            "start": -1e-6, "stop": 1e-6, "points": 7, "read": ["V"], "delay": 0}
+    for bad, why in (({"slow": "I"}, "慢軸"), ({"slow_stop": 1.0}, "超過上限"), ({"template": "dualgate", "slow": "TG", "sweep": "TG"},
+                                                                          "同一個"), ({"slow_points": 1}, "至少 2 點")):
+        try:
+            SW.check2d(cfg, dict(base, **bad))
+            raise AssertionError(f"要擋下：{bad}")
+        except (SW.SpecError, S_LimitError()) as e:
+            assert why in str(e), (bad, e)
+    clean, ss, fs = SW.check2d(cfg, base)
+    assert len(ss) == 5 and len(fs) == 7 and clean["after"] == "zero"
+    assert SW.estimate2d(cfg, clean, ss, fs, {"I": 0.0, "By": 0.0}) > 0 and SW.run_name2d(clean, cfg) == "IV vs By"
+    assert SW.expand_fixed(dict(base, fixed={"BG": 0}), [0, 5, 10]) == [dict(base, fixed={"BG": v}) for v in (0, 5, 10)]
+    tmp = TMP.mkdtemp("lta_measure_q_")
+    try:
+        folder = os.path.join(tmp, "樣品")
+        eng.start_sweep(dict(base, folder=folder), wait=True)
+        assert eng.result["points"] == 35 and eng.result["dim"] == 2 and eng.values["I"] == 0.0
+        d = eng.get_data(0)
+        assert d["dim"] == 2 and d["shape"] == [5, 7] and len(d["s"]) == 35 and d["slow_values"][0] == -2e-3
+        r = QDB(eng.result["db"]).runs()[-1]
+        assert r.is_2d and r.setpoints == ["y_field", "appl_current"] and r.mode == "current_bias"
+        m = QDB(eng.result["db"]).load(r.run_id).map2d()
+        assert m.slow.values.shape == (5, 7) and m.slow.name == "y_field"
+        dual = dict(base, template="dualgate", slow="BG", slow_start=-1, slow_stop=1, slow_points=3, sweep="TG", start=-1,
+                    stop=1, points=4, read=["V", "I_meas"], after="stay")
+        eng.start_sweep(dict(dual, folder=folder), wait=True)
+        assert eng.result["points"] == 12 and eng.values["TG"] == 1.0 and eng.values["BG"] == 1.0
+        # 排隊：三個閘極值、一個做完自動接下一個
+        iv = {"template": "IV", "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 5, "read": ["V"], "folder": folder}
+        for sp in SW.expand_fixed(dict(iv, fixed={"BG": 0}), [0, 2, 4]):
+            eng.enqueue(sp)
+        assert [q["name"] for q in eng.queue] == ["IV, BG_0V", "IV, BG_2V", "IV, BG_4V"]
+        n0 = len(QDB(eng.result["db"]).runs())
+        eng.queue_start()
+        assert eng.wait_idle() and not eng.queue and not eng.queue_on
+        assert len(QDB(eng.result["db"]).runs()) == n0 + 3 and eng.values["BG"] == 4.0
+        # 停止這次：排隊暫停，排的東西留著
+        n_seen = []
+
+        def slow(_s):
+            n_seen.append(1)
+            if len(n_seen) == 5:
+                eng._abort.set()
+        eng.sleep = slow
+        for sp in SW.expand_fixed(dict(iv, points=40, delay=0.01, fixed={"BG": 0}), [0, 1]):
+            eng.enqueue(sp)
+        eng.queue_start()
+        eng.wait_idle()
+        assert eng.result["aborted"] and not eng.queue_on and len(eng.queue) == 1, (eng.result, eng.queue)
+        assert eng.unqueue() == 1 and not eng.queue
+        try:
+            eng.queue_start()
+            raise AssertionError("空的排隊不能開始")
+        except SW.SpecError:
+            pass
+        try:
+            eng.enqueue(dict(iv, stop=1.0))
+            raise AssertionError("超過上限不能排進去")
+        except (SW.SpecError, S_LimitError()):
+            pass
+        # 配方（存、讀、只留設定、刪）
+        got = SU.save_recipe("IV 小", {"template": "IV", "points": "21", "label": "不存", "folder": "不存", "read": ["V"]}, 1)
+        assert got == {"template": "IV", "points": "21", "read": ["V"], "dim": 1} and "IV 小" in SU.load_recipes()
+        assert SU.delete_recipe("IV 小") and not SU.delete_recipe("IV 小")
+        assert SU._nums("0, 5，10、-2u") == [0, 5, 10, -2e-6] and SU._nums("") == []
+        # 驗證清單（資料）
+        st = V.mark({"items": {}}, "load", True, "接好了")
+        assert V.progress(st) == (1, len(V.ITEMS)) and st["items"]["load"]["at"]
+        assert abs(V.fit_R([-1e-6, 0, 1e-6], [-1e-3, 0, 1e-3])[0] - 1000.0) < 1e-6 and V.fit_R([1, 1, 1], [1, 2, 3]) is None
+        real = {"mode": "real", "status": {"state": "idle", "outputs": {"I": {"kind": "current", "value": 1e-7}},
+                                            "readings": {"V": {"unit": "V", "value": 1.002e-4}}}}
+        assert V.auto("ramp", real)[0] is True and V.auto("ramp", dict(real, mode="sim"))[0] is None
+        bad = {"mode": "real", "status": {"state": "idle", "outputs": {"I": {"kind": "current", "value": 1e-7}},
+                                           "readings": {"V": {"unit": "V", "value": 1e-3}}}}
+        assert V.auto("ramp", bad)[0] is False and "range" in V.auto("ramp", bad)[1]
+        assert V.auto("iv", dict(real, iv=([-1e-6, 0, 1e-6], [-1.01e-3, 0, 1.01e-3])))[0] is True
+        assert V.auto("notebook", {"kernels": [12]})[0] is False and V.auto("unlock", {"cfg_problems": []})[0] is True
+        assert V.auto("stop", {"mode": "real", "status": {"state": "idle", "outputs": {"I": {"kind": "current", "value": 0.0},
+                                                                                   "BG": {"kind": "gate", "value": 0.0}}}})[0]
+    finally:
+        TMP.remove(tmp)
+    return ("2D 範本和錯誤擋下、慢軸一條一條（色圖形狀 5×7、LowTempAnalysis 讀成 2D）、雙閘極、"
+            "排隊（固定值展開、依序做完、停止就暫停、空的不能開始、超過上限排不進去）、配方、驗證清單的自動檢查")
+
+
 def S_LimitError():
     from . import safety as S
     return S.LimitError
@@ -635,6 +735,16 @@ def check_qcodes_writer():
     import importlib.util
     if importlib.util.find_spec("qcodes") is None:
         return "（跳過：這個 Python 沒有 qcodes；量測電腦的 qcodes 環境才跑）"
+    mock = None                                    # 測試用的假儀器：qcodes 0.38 在 qcodes.tests，新版搬到 instrument_drivers
+    for mod in ("qcodes.instrument_drivers.mock_instruments", "qcodes.tests.instrument_mocks"):
+        try:
+            if importlib.util.find_spec(mod) is not None:
+                mock = mod
+                break
+        except (ImportError, ValueError):
+            continue
+    if mock is None:
+        return "（跳過：這版 qcodes 找不到測試用的假儀器 DummyInstrument）"
     from . import backend as B
     from . import config as C
     from . import dbwriter as DW
@@ -643,11 +753,12 @@ def check_qcodes_writer():
     tmp = TMP.mkdtemp("lta_measure_qc_")
     try:
         cfg = C.load(sim=True)
-        cfg["instruments"] = {"dac": {"driver": "qcodes.tests.instrument_mocks:DummyInstrument",
-                                      "kwargs": {"gates": ["ch1", "ch2"]}}}
+        cfg["instruments"] = {"dac": {"driver": mock + ":DummyInstrument",
+                                      "kwargs": {"gates": ["ch1", "ch2", "ch3"]}}}
         cfg["profiles"], cfg["profile"] = {"t": ["dac"]}, "t"
         cfg["outputs"] = {"I": {"param": "dac.ch1", "kind": "current", "unit": "A", "scale": 1.0, "max_abs": 1e-5,
                                 "rate": 1e-4}}
+        cfg["outputs"]["By"] = {"param": "dac.ch3", "kind": "field", "unit": "T", "scale": 1.0, "max_abs": 0.01, "rate": 0.01}
         cfg["readings"] = {"V": {"param": "dac.ch2", "unit": "V", "scale": 1.0}}
         cfg["off"] = []
         bk = B.QcodesBackend(cfg)
@@ -660,6 +771,13 @@ def check_qcodes_writer():
             assert eng.state == "idle" and eng.result["points"] == 25, (eng.state, eng.error)
             runs = QDB(eng.result["db"]).runs()
             assert len(runs) == 1 and runs[0].mode == "current_bias"
+            eng.start_sweep({"template": "IV_B", "slow": "By", "slow_start": -1e-3, "slow_stop": 1e-3, "slow_points": 3,
+                             "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 5, "read": ["V"],
+                             "folder": os.path.join(tmp, "樣品")}, wait=True)                       # v2.92.0：2D
+            assert eng.state == "idle" and eng.result["points"] == 15, (eng.state, eng.error)
+            r2 = QDB(eng.result["db"]).runs()[-1]
+            assert r2.is_2d and r2.condition == "field"
+            assert QDB(eng.result["db"]).load(r2.run_id).map2d().slow.values.shape == (3, 5)
             try:
                 DW.SimWriter(eng.result["db"], [("x", "A", [])], "n", "e")
                 raise AssertionError("模擬不能寫進 qcodes 的 .db")
@@ -669,7 +787,8 @@ def check_qcodes_writer():
             bk.close()
     finally:
         TMP.remove(tmp)
-    return "qcodes Measurement 寫的 .db：LowTempAnalysis 讀得到、量測方式對"
+    import qcodes
+    return f"qcodes {qcodes.__version__} 的 Measurement 寫的 .db（1D、2D）：LowTempAnalysis 讀得到、量測方式對"
 
 
 @check("真實模式：找有 qcodes 的 Python、notebook 同時連儀器的提醒")
@@ -770,8 +889,12 @@ def check_gui():
         pump(1.0)
         assert con.status and set(con.pick["values"]) == {"I", "TG", "BG", "Vb", "By"}
         keys = [con.btn_set, con.btn_stop, con.btn_abort, con.target, con.pick, con.outs, con.rds, con.log, con.why,
-                con.btn_req, con.btn_imp, con.btn_init, con.btn_cfg, con.btn_ok, con.btn_real,
+                con.btn_init, con.btn_ok, con.btn_real, con.btn_verify, con.btn_claude, con.btn_more,
                 con.btn_need, con.btn_rng, con.temp_lab, con.rng_lab]
+        labels = [con.more_menu.entrycget(i, "label") for i in range(con.more_menu.index("end") + 1)
+                  if con.more_menu.type(i) != "separator"]
+        assert any("申請授權" in x for x in labels) and any("匯入授權檔" in x for x in labels) and \
+            any("emoji" in x for x in labels), labels
         sizes = [(760, 480), (1024, 640), (1366, 768), (1920, 1040)]
         for scale in (1.0, 1.5):
             root.tk.call("tk", "scaling", scale * 96 / 72)
@@ -901,6 +1024,83 @@ def check_gui():
         pump(0.6)
         f1, w1 = sp.canvas.get_width_height()[0], cw_.winfo_width()
         assert w1 > w0 and abs(f1 / f0 - w1 / w0) < 0.05, f"圖沒有跟著新的大小重畫（圖 {f0}→{f1}、區塊 {w0}→{w1}）"
+        # v2.92.0：配方、排隊（固定值好幾個）、2D 量測（即時色圖）
+        assert sp.ask_save_recipe("IV ±2u 15 點") and "IV ±2u 15 點" in sp._refresh_recipes()
+        sp.ent["points"].delete(0, "end")
+        sp.ent["points"].insert(0, "99")
+        assert sp.apply_recipe("IV ±2u 15 點") and sp.ent["points"].get() == "15", "套用配方要把點數改回去"
+        assert sp.remove_recipe() and "IV ±2u 15 點" not in sp._refresh_recipes()
+        n_runs = len(_QDB(eng.result["db"]).runs())
+        sp.fix_out.set("BG")
+        sp.fix_val.delete(0, "end")
+        sp.fix_val.insert(0, "0, 1")
+        assert len(sp.specs()) == 2
+        assert sp.start()["ok"]                                       # 兩個值 → 排隊、自動依序量
+        for _ in range(300):
+            pump(0.05)
+            if eng.state == "idle" and not eng.queue and not eng.queue_on:
+                break
+        pump(0.8)
+        assert len(_QDB(eng.result["db"]).runs()) == n_runs + 2 and abs(eng.values["BG"] - 1.0) < 1e-12, "排隊沒有兩個都量"
+        assert "排隊是空的" in sp.q_lab.cget("text"), sp.q_lab.cget("text")
+        sp.fix_out.set("（不設）")
+        assert sp.add_to_queue() == 1 and "1 個" in (pump(0.8) or sp.q_lab.cget("text")), sp.q_lab.cget("text")
+        sp.qlist.selection_set(0)
+        sp.remove_queued()
+        pump(0.8)
+        assert not eng.queue and "排隊是空的" in sp.q_lab.cget("text")
+        sp2 = con.sweep2
+        con.tabs.select(2)
+        pump(0.3)
+        for k_, v_ in (("slow_points", "4"), ("slow_start", "-2m"), ("slow_stop", "2m"), ("points", "9"), ("delay", "0")):
+            sp2.ent[k_].delete(0, "end")
+            sp2.ent[k_].insert(0, v_)
+        sp2._changed()
+        for _ in range(60):
+            pump(0.05)
+            if "4 × 9 = 36" in sp2.plan_lab.cget("text"):
+                break
+        assert "4 × 9 = 36" in sp2.plan_lab.cget("text"), sp2.plan_lab.cget("text")
+        assert sp2.start()["ok"]
+        for _ in range(300):
+            pump(0.05)
+            if eng.result and eng.result.get("dim") == 2 and eng.state == "idle" and sp2.img is not None \
+                    and not np_isnan_any(sp2.grid()):
+                break
+        pump(0.8)
+        assert eng.result["points"] == 36 and sp2.img is not None and sp2.img.get_array().shape == (4, 9), "2D 即時色圖"
+        r2 = _QDB(eng.result["db"]).runs()[-1]
+        assert r2.is_2d and r2.condition == "field" and r2.mode == "current_bias"
+        assert "disabled" not in sp2.btn_open.state() and "量完 36 點" in sp2.prog_lab.cget("text")
+        for w, h in ((760, 480), (1366, 768)):
+            root.geometry(f"{w}x{h}")
+            pump(0.3)
+            W, H = root.winfo_width(), root.winfo_height()
+            for k in (sp2.tpl, sp2.slow, sp2.canvas.get_tk_widget(), sp2.scroll):
+                x, y = k.winfo_rootx() - root.winfo_rootx(), k.winfo_rooty() - root.winfo_rooty()
+                assert k.winfo_ismapped() and x >= 0 and x + k.winfo_width() <= W + 1 and y + k.winfo_height() <= H + 1, \
+                    f"{w}x{h}：2D 量測的 {k} 被切掉"
+        con.tabs.select(1)
+        # ✅ 真實儀器驗證清單
+        vw = con.open_verify()
+        assert con.open_verify() is vw
+        for _ in range(100):
+            pump(0.05)
+            if vw.autos["unlock"].cget("text"):
+                break
+        assert "✗" in vw.autos["unlock"].cget("text") and "模擬模式" in vw.autos["iv"].cget("text")
+        vw.vars["load"].set(True)
+        vw.toggle("load")
+        vw.notes["read"].insert(0, "notebook 1.002e-4 V")
+        vw.close()
+        from . import verify as V_
+        st_v = V_.load()
+        assert st_v["items"]["load"]["done"] and "1.002e-4" in st_v["items"]["read"]["note"]
+        # ⏱ 拖曳速度（emoji 對照）、按鈕不用 emoji
+        sp_ = con.measure_drag_speed(n=5, ask=False)
+        assert sp_["emoji_ms"] > 0 and sp_["plain_ms"] > 0
+        assert con.set_plain(True) and con.L("📋 還缺什麼") == "還缺什麼" and con.L("▶ 開始") == "▶ 開始"
+        con.set_plain(False)
         # 🔓 解鎖精靈（畫面）、🤖 複製給 Claude
         wiz = con.open_unlock()
         assert con.open_unlock() is wiz and wiz.step == 0

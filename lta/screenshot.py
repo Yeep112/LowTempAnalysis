@@ -390,6 +390,16 @@ def main(out_dir, size="1366x768", scale=None):
                 con.tabs.select(1)
                 _pump(root, app, 1.5)
                 shot("量測_1D量測_即時曲線")
+                meng.start_sweep({"template": "IV_B", "slow": "By", "slow_start": -5e-3, "slow_stop": 5e-3, "slow_points": 21,
+                                  "sweep": "I", "start": -5e-6, "stop": 5e-6, "points": 41, "read": ["V"],
+                                  "folder": os.path.join(tmp, "量測", "模擬樣品")}, wait=True)
+                con.tabs.select(2)
+                _pump(root, app, 1.5)
+                shot("量測_2D量測_即時色圖")
+                vwin = con.open_verify()
+                _pump(root, app, 1.0)
+                shot("量測_驗證清單", full=True)
+                vwin.close()
                 wiz = con.open_unlock()
                 _pump(root, app, 0.4)
                 wiz.next()

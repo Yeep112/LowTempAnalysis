@@ -5015,6 +5015,7 @@ def check_prefixed_units():
         info = db.runs()[0]
         assert info.mode == "current_bias" and info.units == {"appl_current": "A", "meas_voltage_K2": "V"}, (info.mode, info.units)
         assert info.mode_short == "I→V", info.mode_short
+        assert info.raw_units == {"appl_current": "nA", "meas_voltage_K2": "μV"}, info.raw_units   # 清單標 ⇄、提示寫原本的單位
         ds = db.load(info.run_id)
         assert ds.raw_units["appl_current"] == "nA" and ds.units["appl_current"] == "A"
         c = ds.curve()
@@ -6604,6 +6605,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     if len(restarted) == 2:
                         break
                 assert restarted == [1, 1], "更新完要直接重開"
+                w_r = app._auto_restart("9.9.5", delay=5, force=True)       # v2.92.0：勾「以後都直接重開」
+                w_r.always.set(True)
+                w_r.go_now()
+                root.update()
+                assert restarted == [1, 1, 1] and app.gui_settings.get("restart_no_countdown") is True
+                assert app._auto_restart("9.9.4", force=True) is None and restarted == [1, 1, 1, 1], "不倒數：直接重開"
+                app.gui_settings.pop("restart_no_countdown", None)
             finally:
                 app.restart = keep_rs
             _lap("標題列放不下：按鈕縮成圖示")
@@ -6944,8 +6952,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 wtg = app.open_telegram()
                 wtg._tg["tok"].set(tg_tok)
 
-                def _wait_tg(cond):
-                    for _ in range(100):
+                def _wait_tg(cond, tries=100):
+                    for _ in range(tries):
                         root.update()
                         time.sleep(0.02)
                         if cond():
@@ -6968,7 +6976,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 n_sent = len(sent)
                 got_new = app._notify_finished_runs(runs_now, before)
                 assert got_new == [runs_now[-1].run_id], got_new
-                assert _wait_tg(lambda: len(sent) > n_sent) and f"run {runs_now[-1].run_id} 量完了" in sent[-1]
+                # 傳之前要在背景畫那一筆的縮圖：使用者電腦收更新時整套測試一起跑，2 秒不夠（v2.91.0 在使用者電腦沒過），最多等 20 秒
+                assert _wait_tg(lambda: len(sent) > n_sent, tries=1000), "量完 run 的 Telegram 通知 20 秒內沒有送出"
+                assert f"run {runs_now[-1].run_id} 量完了" in sent[-1], sent[-1]
                 assert "yeep://lta/open" in sent[-1]
                 assert photos and bytes(photos[-1][:4]) == b"\x89PNG", "量完的 run 要附縮圖"
                 assert app._notify_finished_runs(runs_now, None) == [], "剛開檔不補傳舊的 run"
