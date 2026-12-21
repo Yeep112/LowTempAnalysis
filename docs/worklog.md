@@ -22,6 +22,8 @@
 - 按鈕：`gui/`、`measure/` 沒設 style 的 50 個 ttk 按鈕都指定 Accent／Ghost／Small；`check_button_styles` 擋新的沒設樣式的按鈕（bench_drag 例外）。
 - `analysis1d/_common.legend_below`：圖裡有兩個以上子圖格子 → 不放下面（截圖 17 的 Ic 圖）。
 - `measure/selftest.py`：「複製給 Claude」改成攔 `clipboard_append` 檢查放進去的內容；`clipboard_get()` 讀回來不一樣只印一行（X11 長中文分段被切壞；v2.100.0 版本號多一個字就剛好切在中文字中間）。雲端 Windows／Mac 也失敗過，看下一輪 log 印的是不是同一個原因。
+  → 下一輪 log：win32、aqua 也一樣在第 2075 字（多 2 字）：是 Tk 自己讀回剪貼簿時每 4000 bytes 一段解碼、把中文字切壞（`clipboard get` 走 Tk 內部的 selection handler）；別的程式貼上是整段拿，應該沒事。
+- v2.101.0 第一輪雲端 Windows 3.13：「量完 run 的 Telegram 通知 20 秒內沒有送出」（其他平台都過）→ 等到 60 秒，失敗時印狀態列。
 
 ## v2.100.0（2026-12-21）— 介面建議第四批：小視窗＋外觀（一部分）
 

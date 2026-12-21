@@ -7093,7 +7093,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 got_new = app._notify_finished_runs(runs_now, before)
                 assert got_new == [runs_now[-1].run_id], got_new
                 # 傳之前要在背景畫那一筆的縮圖：使用者電腦收更新時整套測試一起跑，2 秒不夠（v2.91.0 在使用者電腦沒過），最多等 20 秒
-                assert _wait_tg(lambda: len(sent) > n_sent, tries=1000), "量完 run 的 Telegram 通知 20 秒內沒有送出"
+                # 雲端 Windows 3.13 很慢的時候背景還在畫別的圖（v2.101.0 那一輪 20 秒不夠）：最多等 60 秒，沒送出就說狀態列寫什麼
+                assert _wait_tg(lambda: len(sent) > n_sent, tries=3000), \
+                    "量完 run 的 Telegram 通知 60 秒內沒有送出；狀態列：" + app.status_var.get()
                 assert f"run {runs_now[-1].run_id} 量完了" in sent[-1], sent[-1]
                 assert "yeep://lta/open" in sent[-1]
                 assert photos and bytes(photos[-1][:4]) == b"\x89PNG", "量完的 run 要附縮圖"
