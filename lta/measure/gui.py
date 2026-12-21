@@ -90,6 +90,31 @@ def fmt(v):
         return str(v)
 
 
+_SI = [(1e-12, "p"), (1e-9, "n"), (1e-6, "μ"), (1e-3, "m"), (1.0, ""), (1e3, "k"), (1e6, "M")]
+_SI_UNITS = ("A", "V", "T", "K", "Ω", "Ohm", "Hz", "S", "W")
+
+
+def fmt_si(v, unit="", per=""):
+    """v2.99.0（使用者建議 22）：數字照單位自動挑前綴，好讀：-3.88283e-10 V → '-388.3 pV'、1e-05 A → '10 μA'。
+    per：後面接的（例如 '/s' → '2 μA/s'）。單位不是 A、V、T、K、Ω… 的照原本的寫法。"""
+    if v is None:
+        return "—"
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    u = str(unit or "")
+    if u not in _SI_UNITS or x != x:
+        return f"{x:.6g}" + (f" {u}{per}" if u else "")
+    if x == 0:
+        return f"0 {u}{per}"
+    p, pre = _SI[0]
+    for p_, pre_ in _SI:
+        if abs(x) / p_ >= 1:
+            p, pre = p_, pre_
+    return f"{x / p:.4g} {pre}{u}{per}"
+
+
 class FlowBar(ttk.Frame):
     """按鈕列：放不下就換到下一行（視窗變窄時按鈕不會被切掉）。"""
 
@@ -268,8 +293,20 @@ class Console:
         self.pick = ttk.Combobox(right, state="readonly", width=10)
         self.pick.grid(row=1, column=1, columnspan=2, sticky="ew", pady=2)
         ttk.Label(right, text="目標值").grid(row=2, column=0, sticky="w")
-        self.target = ttk.Entry(right, width=12)
-        self.target.grid(row=2, column=1, sticky="ew", pady=2)
+        tfr = ttk.Frame(right)
+        tfr.grid(row=2, column=1, sticky="ew", pady=2)
+        tfr.columnconfigure(0, weight=1)
+        self.target = ttk.Entry(tfr, width=12)
+        self.target.grid(row=0, column=0, sticky="ew")
+        self.target_unit = ttk.Label(tfr, text="", width=3, foreground="#555555")      # v2.99.0：單位跟著選的輸出
+        self.target_unit.grid(row=0, column=1, sticky="w", padx=(4, 0))
+        cf = ttk.Frame(right)
+        cf.grid(row=5, column=0, columnspan=3, sticky="ew")
+        self.cur_lab = ttk.Label(cf, text="", foreground="#555555")
+        self.cur_lab.pack(side="left")
+        self.btn_cur = ttk.Button(cf, text="⤓ 帶入現在值", command=self.fill_current)
+        self.btn_cur.pack(side="left", padx=(6, 0))
+        self.pick.bind("<<ComboboxSelected>>", lambda e: self.apply_status(self.status) if self.status else None, add="+")
         self.target.bind("<FocusIn>", lambda e: e.widget.after_idle(lambda: e.widget.icursor("end")))
         self.target.bind("<Return>", lambda e: self.do_set())
         self.btn_set = ttk.Button(right, text="設定（斜坡）", command=self.do_set)
@@ -292,8 +329,10 @@ class Console:
         self.log.grid(row=0, column=0, sticky="nsew")
         sb.grid(row=0, column=1, sticky="ns")
 
-        self.why = ttk.Label(r, text="", anchor="w", justify="left", padding=(8, 2, 8, 6))
+        self.why = ttk.Label(r, text="", anchor="w", justify="left", padding=(8, 2, 8, 6), cursor="hand2")
         self.why.grid(row=3, column=0, columnspan=2, sticky="ew")
+        self._why_full, self._why_open = "", False        # v2.99.0：下方的說明平常一行，點一下展開（使用者建議 21）
+        self.why.bind("<Button-1>", lambda e: self.toggle_why())
         # v2.91.0：綁在說明文字自己身上（綁在視窗上，視窗裡每個元件改大小都會叫一次，Windows 上連續改大小會慢）
         self.why.bind("<Configure>", self._wrap, add="+")
         self._refresh_mode()
@@ -324,6 +363,21 @@ class Console:
             self._job_w = jw
             self.job_lab.configure(wraplength=jw)
 
+    def set_why(self, text):
+        self._why_full = str(text or "")
+        lines = self._why_full.split("\n")
+        if self._why_open or len(lines) <= 1:
+            shown = self._why_full + ("　▴ 收起" if len(lines) > 1 else "")
+        else:
+            shown = f"{lines[0].rstrip('：:')}　▸ 展開（{len(lines) - 1} 項）"
+        if self.why.cget("text") != shown:
+            self.why.configure(text=shown)
+
+    def toggle_why(self):
+        self._why_open = not self._why_open
+        self.set_why(self._why_full)
+        return self._why_open
+
     def _refresh_mode(self):
         auth_ok, auth_msg = A.state()
         try:
@@ -337,14 +391,14 @@ class Console:
             self.btn_real.state(["!disabled"] if self.real_ready else ["disabled"])
             if probs:
                 more = f"\n・……還有 {len(probs) - 3} 項" if len(probs) > 3 else ""
-                self.why.configure(text="真實儀器模式還不能用（按「📋 還缺什麼」看每一項要去哪裡找）：\n・"
-                                        + "\n・".join(probs[:3]) + more)
+                self.set_why("真實儀器模式還不能用（按「📋 還缺什麼」看每一項要去哪裡找）：\n・"
+                             + "\n・".join(probs[:3]) + more)
             else:
-                self.why.configure(text="真實儀器模式可以用了：按「切換到真實儀器」。")
+                self.set_why("真實儀器模式可以用了：按「切換到真實儀器」。")
         else:
             self.mode_lab.configure(text="真實儀器　" + auth_msg, foreground="#c62828")
             self.btn_real.state(["disabled"])
-            self.why.configure(text="正在控制真實儀器：每個輸出都走斜坡和上限；有疑慮就按「安全停止」。")
+            self.set_why("正在控制真實儀器：每個輸出都走斜坡和上限；有疑慮就按「安全停止」。")
 
     # ---------------- 狀態更新（背景問、主執行緒畫）----------------
     def _poll_loop(self):
@@ -429,9 +483,13 @@ class Console:
             if names and not self.pick.get():
                 self.pick.set(names[0])
         for tree, rows, key in ((self.outs, st["outputs"], "o"), (self.rds, st["readings"], "r")):
+            want_h = max(3, min(len(rows), 10))          # v2.99.0：表格照列數長高（以前固定 4 列，第 5 個輸出被切掉）
+            if int(tree.cget("height")) != want_h:
+                tree.configure(height=want_h)
             for name, d in rows.items():
-                vals = ((name, fmt(d["value"]), d.get("unit", ""), fmt(d.get("max_abs")), fmt(d.get("rate")))
-                        if key == "o" else (name, fmt(d["value"]), d.get("unit", "")))
+                u = d.get("unit", "")
+                vals = ((name, fmt_si(d["value"], u), u, fmt_si(d.get("max_abs"), u), fmt_si(d.get("rate"), u, "/s"))
+                        if key == "o" else (name, fmt_si(d["value"], u), u))
                 iid = f"{key}:{name}"
                 if self._shown.get(iid) == vals:
                     continue
@@ -442,12 +500,24 @@ class Console:
                 self._shown[iid] = vals
         job = st.get("job")
         if job and job.get("steps"):
+            if not self.prog.winfo_manager():
+                self.prog.grid()
             self.prog["value"] = 100.0 * job.get("done", 0) / max(job["steps"], 1)
             left = max(0.0, job.get("seconds", 0) * (1 - job.get("done", 0) / max(job["steps"], 1)))
             self.job_lab.configure(text=f"{job['name']} → {fmt(job['target'])}（還要約 {max(1, math.ceil(left))} 秒）")
         else:
             self.prog["value"] = 0
-            self.job_lab.configure(text={"stopping": "安全停止中…", "error": "✗ " + st.get("error", "")}.get(st["state"], ""))
+            if self.prog.winfo_manager():                # v2.99.0：沒在動的時候不顯示灰色的一整條（看起來像壞掉），寫「待命」
+                self.prog.grid_remove()
+            self.job_lab.configure(text={"stopping": "安全停止中…", "error": "✗ " + st.get("error", "")}.get(
+                st["state"], "● 待命（沒有在動）" if st["state"] == "idle" else ""))
+        cur = (st["outputs"].get(self.pick.get()) or {}) if self.pick.get() else {}
+        ut = cur.get("unit", "")                         # v2.99.0：目標值旁邊寫單位、現在值
+        if self.target_unit.cget("text") != ut:
+            self.target_unit.configure(text=ut)
+        ct = ("現在 " + fmt_si(cur.get("value"), ut)) if cur else ""
+        if self.cur_lab.cget("text") != ct:
+            self.cur_lab.configure(text=ct)
         busy = st["state"] in ("ramping", "measuring", "stopping")
         self.btn_set.state(["disabled"] if busy else ["!disabled"])
         self.btn_abort.state(["!disabled"] if st["state"] in ("ramping", "measuring") else ["disabled"])
@@ -461,6 +531,18 @@ class Console:
             self.log.insert("end", "\n".join(lines))
             self.log.see("end")
             self.log.configure(state="disabled")
+
+    def fill_current(self):
+        """⤓ 帶入現在值：目標值填成選的輸出現在的值（從這裡微調，不用自己打）。"""
+        d = ((self.status or {}).get("outputs") or {}).get(self.pick.get()) or {}
+        if d.get("value") is None:
+            self.say("先選輸出（現在值讀不到）")
+            return None
+        txt = f"{float(d['value']):.6g}"
+        self.target.delete(0, "end")
+        self.target.insert(0, txt)
+        self.target.icursor("end")
+        return txt
 
     def _pick_row(self, _e=None):
         sel = self.outs.selection()

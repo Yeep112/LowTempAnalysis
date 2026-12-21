@@ -290,9 +290,9 @@ class SweepPanel:
             e.grid(row=row, column=3, sticky="ew", pady=2)
             self.ent["settle_tol"] = e
             row += 1
-            ttk.Label(f, text="先等：固定值（例如閘極）設好、走到起點之後先等再掃；勾「等到溫度穩定」：最近 3 筆 Fridge log 的 CH9 "
-                              "差在範圍內就開始，最多等上面的秒數（單位 K，2m = 2 mK）。排隊時每一個都會等。",
-                      foreground="#777777", wraplength=300, justify="left").grid(row=row, column=0, columnspan=4, sticky="w")
+            self._hint(f, row, "ⓘ 先等：設好、走到起點後先等再掃（滑鼠停著看說明）",
+                       "先等：固定值（例如閘極）設好、走到起點之後先等再掃；勾「等到溫度穩定」：最近 3 筆 Fridge log 的 CH9 "
+                       "差在範圍內就開始，最多等上面的秒數（單位 K，2m = 2 mK）。排隊時每一個都會等。")
             row += 1
         else:                                              # v2.94.0：2D 來回、每條先等
             lab("每條先等 s", row)
@@ -310,9 +310,9 @@ class SweepPanel:
             e.grid(row=row, column=3, sticky="ew", pady=2)
             self.ent["settle_tol"] = e
             row += 1
-            ttk.Label(f, text="每條先等：慢軸換值後等溫度、磁場穩定再掃（勾「等到溫度穩定」：最近 3 筆 Fridge log 的 CH9 "
-                              "差在範圍內就開始，最多等上面的秒數；單位 K，2m = 2 mK）；來回：回程寫進另一個 run（「…, 回程」）",
-                      foreground="#777777", wraplength=300, justify="left").grid(row=row, column=0, columnspan=4, sticky="w")
+            self._hint(f, row, "ⓘ 每條先等、來回（滑鼠停著看說明）",
+                       "每條先等：慢軸換值後等溫度、磁場穩定再掃（勾「等到溫度穩定」：最近 3 筆 Fridge log 的 CH9 "
+                       "差在範圍內就開始，最多等上面的秒數；單位 K，2m = 2 mK）；來回：回程寫進另一個 run（「…, 回程」）")
             row += 1
         lab("記錄", row)
         self.reads_box = ttk.Frame(f)
@@ -368,8 +368,14 @@ class SweepPanel:
         self.btn_open.grid(row=row, column=0, columnspan=4, sticky="w", pady=(4, 2))
         self.btn_open.state(["disabled"])
         row += 1
-        qf = ttk.LabelFrame(f, text="排隊（一個做完自動接下一個）", padding=4)
-        qf.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(6, 2))
+        # v2.99.0（使用者建議 23）：排隊這一區可以收起來（點整列；記住）
+        self.q_head = ttk.Label(f, text="", cursor="hand2", font=("TkDefaultFont", 9, "bold"))
+        self.q_head.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        self.q_head.bind("<Button-1>", lambda e: self.toggle_queue_section())
+        row += 1
+        qf = ttk.Frame(f, padding=4, relief="groove")
+        qf.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(2, 2))
+        self.q_body = qf
         qf.columnconfigure(0, weight=1)
         self.qlist = tk.Listbox(qf, height=5, activestyle="none", exportselection=False)
         self.qlist.grid(row=0, column=0, columnspan=3, sticky="ew")
@@ -399,6 +405,8 @@ class SweepPanel:
         ttk.Button(bt, text="存", width=4, command=self.ask_save_batch).grid(row=0, column=3, padx=(4, 0))
         ttk.Button(bt, text="刪", width=4, command=self.remove_batch).grid(row=0, column=4, padx=(4, 0))
         self._refresh_batches()
+        self._q_open = not bool(self._pref("queue_closed"))
+        self._show_queue_section()
 
         def rewrap(e):                                   # 寬度差不到 8 px 不重排（拖曳視窗時少很多次重排）
             w = max(e.width - 10, 150)
@@ -467,6 +475,19 @@ class SweepPanel:
             e.bind("<FocusOut>", lambda ev: self._changed(), add="+")
         self._fill_form(self.form)
         self._refresh_recipes()
+
+    @staticmethod
+    def _hint(f, row, short, full):
+        """v2.99.0：灰色說明只佔一行，完整的在滑鼠提示（表單短一點，少捲動）。"""
+        lab = ttk.Label(f, text=short, foreground="#777777", cursor="question_arrow")
+        lab.grid(row=row, column=0, columnspan=4, sticky="w")
+        try:
+            from ..gui.widgets import Tooltip
+            Tooltip(lab, full)
+        except Exception:
+            pass
+        lab._full = full
+        return lab
 
     def _template_key(self):
         t = self.tpl.get()
@@ -827,6 +848,36 @@ class SweepPanel:
             self.con.say(f"＋ 排了 {n} 個量測")
         return n
 
+    # ---------------- 收起來的區塊（v2.99.0）----------------
+    def _pref(self, key):
+        try:
+            from .gui import ui_prefs
+            return ui_prefs().get(key)
+        except Exception:
+            return None
+
+    def _set_pref(self, key, value):
+        try:
+            from .gui import save_ui_prefs
+            save_ui_prefs(**{key: value})
+        except Exception:
+            pass
+
+    def _show_queue_section(self):
+        n = len(self._queue_items()) if hasattr(self, "_qrows") else 0
+        self.q_head.configure(text=("▾ " if self._q_open else "▸ ") + "排隊（一個做完自動接下一個）"
+                              + (f"　{n} 個在排" if n else "") + ("" if self._q_open else "　點一下展開"))
+        if self._q_open:
+            self.q_body.grid()
+        else:
+            self.q_body.grid_remove()
+
+    def toggle_queue_section(self):
+        self._q_open = not self._q_open
+        self._set_pref("queue_closed", not self._q_open)
+        self._show_queue_section()
+        return self._q_open
+
     # ---------------- 排隊：拖曳、修改、批次（v2.94.0）----------------
     def _queue_items(self):
         return [x for kind, x in self._qrows if kind == "q"]
@@ -1103,6 +1154,7 @@ class SweepPanel:
             if q or done:
                 self.qlist.see(len(done) if q else "end")
             self.btn_qrun.configure(text="⏸ 暫停排隊" if st.get("queue_on") else "▶ 開始排隊")
+            self._show_queue_section()
             if self.editing is not None and self.editing not in {x["id"] for x in q}:
                 self.cancel_edit()                            # 改到一半那一項開始量了（或被移除）
                 self.con.say("要改的那一項已經開始量了（或被移除），沒有改")

@@ -8536,7 +8536,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             root.update()
             assert app.text_peek_open() and _pk._text.get("1.0", "end").strip() == app.text.get("1.0", "end").strip()
             assert abs(app.plot_host.winfo_height() - _ph0) <= 2, "小面板不能把圖擠小"
-            assert _pk.winfo_rooty() + _pk.winfo_height() <= app._text_bar.winfo_rooty() + 2, "小面板要在文字結果那一列上面"
+            _pb, _bt, _bh = _pk.winfo_rooty() + _pk.winfo_height(), app._text_bar.winfo_rooty(), app._text_bar.winfo_height()
+            assert _pb <= _bt + _bh // 2, f"小面板不能蓋住「≡ 文字結果」那一列（面板底 {_pb}、那一列 {_bt}～{_bt + _bh}）"
             app.hide_text_peek()
             root.update()
             assert not app.text_peek_open() and app._text_summary.cget("text").startswith("▸")

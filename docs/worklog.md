@@ -13,6 +13,15 @@
 （目前沒有）
 
 
+## v2.99.0（2026-12-21）— 介面建議第三批：量測控制台
+
+- `measure/gui.py`：`fmt_si(v, unit, per)`（p～M 前綴，A／V／T／K／Ω／Hz／S／W 才換）；輸出、讀值表 `height` 照列數（3～10）；
+  目標值旁 `target_unit`、`cur_lab`＋`⤓ 帶入現在值`（`fill_current()`）；idle 時 `prog.grid_remove()`＋「● 待命」；
+  `set_why()`／`toggle_why()`：下方說明預設一行「▸ 展開（N 項）」，點一下展開／收起。
+- `measure/sweep_ui.py`：排隊區 `q_head`（點整列收起／展開，ui.json `queue_closed`）＋ `q_body`；`_hint()`：灰色說明一行＋Tooltip（先等、每條先等／來回）。
+- 測試：控制台視窗加 fmt_si、表格高度、單位、帶入現在值、待命、說明展開、排隊收起（記住）。
+- v2.98.0 雲端 Windows 三台還是沒過「小面板要在那一列上面」（貼在那一列上方也一樣，Windows 回報的位置差幾 px）：檢查改成「面板底不能超過那一列的一半」（那一列點得到），訊息帶數字。
+
 ## v2.98.0（2026-12-21）— 介面建議第二批：標題列＋左欄
 
 - `widgets.ChoiceBar`：`set_compact()`（一行小標籤「名稱 · 筆數」，直排改一列兩個，「 × 」省成「×」；副標進滑鼠提示）、

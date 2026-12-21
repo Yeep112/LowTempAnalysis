@@ -1290,6 +1290,27 @@ def check_gui():
         assert "ramp_rate_units" in root.clipboard_get()
         assert con.open_needs() is nw                                      # 開著就拿到前面，不開第二個
         nw.close()
+        # v2.99.0：手動控制（使用者建議 18～22）：表格照列數長高、目標值的單位、⤓ 帶入現在值、待命時不顯示進度條、
+        # 下方說明一行可展開、數字自動前綴
+        assert G.fmt_si(-3.88283e-10, "V") == "-388.3 pV" and G.fmt_si(1e-5, "A") == "10 μA"
+        assert G.fmt_si(2e-6, "A", "/s") == "2 μA/s" and G.fmt_si(0, "V") == "0 V" and G.fmt_si(0.0118, "K") == "11.8 mK"
+        assert G.fmt_si(5, "deg") == "5 deg" and G.fmt_si(None, "A") == "—"
+        until(lambda: con.status is not None and int(con.outs.cget("height")) == max(3, min(len(con.status["outputs"]), 10)))
+        assert int(con.outs.cget("height")) == max(3, min(len(con.status["outputs"]), 10)), con.outs.cget("height")
+        con.pick.set("TG")
+        con.apply_status(con.status)
+        assert con.target_unit.cget("text") == "V" and con.cur_lab.cget("text").startswith("現在 ")
+        assert con.fill_current() is not None and con.target.get() == f"{float(con.status['outputs']['TG']['value']):.6g}"
+        con.target.delete(0, "end")
+        con.pick.set("I")
+        con.apply_status(con.status)
+        assert con.target_unit.cget("text") == "A"
+        if con.status["state"] == "idle":
+            assert not con.prog.winfo_manager() and "待命" in con.job_lab.cget("text"), con.job_lab.cget("text")
+        if "\n" in con._why_full:
+            assert "▸ 展開" in con.why.cget("text") and con.why.cget("text").count("\n") == 0
+            assert con.toggle_why() and con.why.cget("text").count("\n") >= 1 and "收起" in con.why.cget("text")
+            con.toggle_why()
         # v2.89.0：1D 量測分頁（範本、預估、開始、即時曲線、量完在分析頁打開）
         opened = []
         con.on_open = lambda d_, r_: opened.append((d_, r_)) or True
@@ -1374,6 +1395,13 @@ def check_gui():
         assert "排隊是空的" in sp.q_lab.cget("text"), sp.q_lab.cget("text")
         sp.fix_out.set("（不設）")
         assert sp.add_to_queue() == 1 and until(lambda: "1 個" in sp.q_lab.cget("text")), sp.q_lab.cget("text")
+        # v2.99.0：排隊那一區可以收起來（記住）、說明只佔一行（完整的在滑鼠提示）
+        assert sp._q_open and sp.q_body.winfo_manager()
+        assert not sp.toggle_queue_section() and not sp.q_body.winfo_manager() and "▸" in sp.q_head.cget("text")
+        from .gui import ui_prefs as _uip
+        assert _uip().get("queue_closed") is True
+        assert sp.toggle_queue_section() and sp.q_body.winfo_manager()
+        root.update()
         # v2.94.0：做完的兩個在上面（灰色、標 run 編號）
         _done_rows = [x for k_, x in sp._qrows if k_ == "done"]
         assert len(_done_rows) >= 2 and sp.qlist.get(0).startswith("✓ run "), sp.qlist.get(0)
