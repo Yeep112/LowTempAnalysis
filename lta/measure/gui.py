@@ -64,7 +64,11 @@ class FlowBar(ttk.Frame):
             x += need_w + 6
             row_h = max(row_h, need_h)
         h = y + row_h + 4
-        if int(self.cget("height") or 0) != h:
+        try:
+            cur = int(float(str(self.cget("height") or 0)))      # 有些 Tk／佈景主題回傳 Tcl_Obj（Windows 上 int() 會失敗）
+        except (TypeError, ValueError):
+            cur = -1
+        if cur != h:
             self.configure(height=h)
 
 

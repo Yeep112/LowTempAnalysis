@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import ttk
 
 
 
@@ -29,10 +28,14 @@ class MeasureMixin:
                 self._measure_here = (False, f"判斷失敗：{e}")
         return self._measure_here
 
-    def _build_measure_btn(self, parent, before=None):
-        self.measure_btn = ttk.Button(parent, text="🔬 量測", style="Header.TButton", command=self.open_measure)
-        self._measure_before = before
+    def _build_measure_btn(self, sub):
+        """標題列左邊「低溫量測分析」下面那一行：量測電腦把英文副標換成「🔬 量測」（標題列不會變寬，小螢幕也不會擠掉右邊的按鈕）。"""
+        from . import theme as T
         from .widgets import Tooltip
+        acc = T.ACCENTS["1D"]
+        self.measure_btn = tk.Label(sub, text="🔬 量測", bg=acc["main"], fg="white", font=T.font(9, "bold"),
+                                    padx=8, pady=1, cursor="hand2")
+        self.measure_btn.bind("<Button-1>", lambda e: self.open_measure())
         Tooltip(self.measure_btn, lambda: "🔬 量測控制台：儀器、斜坡、安全停止、還缺什麼（只有量測電腦顯示這個按鈕："
                                           f"{self.measure_here()[1]}）。量測 notebook 照舊可以用、拿來核對")
         self._place_measure_btn()
@@ -41,11 +44,17 @@ class MeasureMixin:
         b = getattr(self, "measure_btn", None)
         if b is None:
             return
+        sub_t = getattr(self, "_subtitle", None)
         if self.measure_here()[0]:
-            kw = {"before": self._measure_before} if self._measure_before is not None else {}
-            b.pack(side="left", padx=4, **kw)
+            if sub_t is not None:
+                sub_t.pack_forget()
+            kw = {"before": self.version_badge} if getattr(self, "version_badge", None) is not None else {}
+            b.pack(side="left", **kw)
         else:
             b.pack_forget()
+            if sub_t is not None and not sub_t.winfo_manager():
+                kw = {"before": self.version_badge} if getattr(self, "version_badge", None) is not None else {}
+                sub_t.pack(side="left", **kw)
 
     def set_measure_mode(self, mode):
         from ..measure import presence

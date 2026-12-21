@@ -677,14 +677,15 @@ class App(OutputMixin, MeasureMixin):
         tk.Label(tf, text="低溫量測分析", bg=T.HEADER, fg=T.HEADER_TEXT, font=T.font(15, "bold")).pack(anchor="w")
         sub = tk.Frame(tf, bg=T.HEADER)
         sub.pack(anchor="w")
-        tk.Label(sub, text="Low-Temperature Analysis", bg=T.HEADER, fg=T.HEADER_MUTED,
-                 font=T.font(9)).pack(side="left")
+        self._subtitle = tk.Label(sub, text="Low-Temperature Analysis", bg=T.HEADER, fg=T.HEADER_MUTED, font=T.font(9))
+        self._subtitle.pack(side="left")
         from .. import __version__
         self.version_badge = tk.Label(sub, text=f"v{__version__}", bg=T.HEADER_2, fg=T.HEADER_MUTED,
                                       font=T.font(8, "bold"), padx=6, cursor="hand2")
         self.version_badge.pack(side="left", padx=(8, 0))
         self.version_badge.bind("<Button-1>", lambda e: self._badge_click())
         self._running_version = __version__
+        self._build_measure_btn(sub)                    # v2.88.0：🔬 量測（只有量測電腦；取代英文副標，標題列不會變寬）
 
         right = tk.Frame(h, bg=T.HEADER)
         right.pack(side="left", fill="x", expand=True, pady=12, padx=(0, 16))
@@ -712,7 +713,6 @@ class App(OutputMixin, MeasureMixin):
         self.help_btn = ttk.Button(right, text="📘 說明", style="Header.TButton",
                                    command=lambda: self._guide().help_menu(self, self.help_btn))
         self.help_btn.pack(side="left", padx=4)
-        self._build_measure_btn(right, before=self.help_btn)   # v2.88.0：🔬 量測（只有量測電腦顯示）
         ttk.Button(right, text="⚙ 設定", style="Header.TButton", command=self.open_settings).pack(side="left", padx=4)
         self.update_btn = ttk.Button(right, text="⬆ 有新版本", style="Accent.TButton",
                                      command=lambda: self._prompt_update(self._update_info))

@@ -6448,8 +6448,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             labs_m = _menu_labels(app._tools_menu_build())
             assert any(lb.startswith("🔬 量測") for lb in labs_m), f"▾ 工具 裡要有 🔬 量測：{labs_m[:6]}"
             assert any(lb.startswith("🔬 上方的量測按鈕") for lb in labs_m)
+            assert app._subtitle.winfo_manager() == "pack", "一般電腦照舊顯示英文副標"
+            w_head0 = app._header.winfo_reqwidth()
             assert app.set_measure_mode("on") and app.measure_btn.winfo_manager() == "pack"
             root.update()
+            assert app._subtitle.winfo_manager() == "", "量測電腦：英文副標換成 🔬 量測"
+            assert app._header.winfo_reqwidth() <= w_head0 + 2, \
+                f"加了 🔬 量測，標題列變寬了（{w_head0} → {app._header.winfo_reqwidth()}）：小螢幕右邊的按鈕會被擠掉"
+            app.measure_btn.event_generate("<Enter>")
             bx_m = app.measure_btn.winfo_rootx() + app.measure_btn.winfo_width()
             assert app.measure_btn.winfo_ismapped() and bx_m <= root.winfo_rootx() + root.winfo_width() + 1, \
                 "上方的 🔬 量測按鈕被切掉了"
@@ -6472,6 +6478,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 srv_m.shutdown()
                 srv_m.server_close()
             assert not app.set_measure_mode("auto") and app.measure_btn.winfo_manager() == ""
+            assert app._subtitle.winfo_manager() == "pack"
             app.gui_settings.pop("measure_ui", None)
             _lap("結果檔")
             # 結果檔（schema 2）：存圖後問要不要存、存在哪；identity.json 沒有時在小視窗輸入名字

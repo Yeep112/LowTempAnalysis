@@ -29,7 +29,7 @@
   `init_database.py` 的「資料夾規則」（資料庫在 notebook 的資料夾、`<資料夾名稱>_<日期>_NN.db`）；**Norton 沙箱**偵測（報告最上面【⚠ 重要】、還缺什麼第一項）。
 - `lta/measure/presence.py`：要不要顯示上方的 🔬 量測。設定 `measure_ui`（auto／on／off，預設 auto）；auto = 有量測授權檔，
   或（Windows）這個 Python 有 qcodes 而且有 `D:\init_fridge.py`／`C:\qcodes\init_fridge.py`。不建資料夾、不掃描。
-- `lta/gui/app_measure.py`（`MeasureMixin`）：上方「🔬 量測」按鈕（在 📘 說明前面，只有量測電腦 pack）、「▾ 工具」裡的「🔬 量測…」和
+- `lta/gui/app_measure.py`（`MeasureMixin`）：左上角標題下面的「🔬 量測」（只有量測電腦顯示，取代英文副標 `_subtitle`，標題列不會變寬：第一次推上雲端時放在右邊的按鈕列，Mac 上被擠出視窗，改成這樣；測試檢查標題列沒變寬）、「▾ 工具」裡的「🔬 量測…」和
   「🔬 上方的量測按鈕」（自動／一直顯示／不顯示）、`open_measure()`：引擎在背景開（`submit`），控制台是 Toplevel，同時只開一個。
   `helptext.ACTIONS` 加「🔬 量測（量測控制台）」（Ctrl+K），`guide.py` 的動作 `measure`。
 - `python -m lta measure <console|check|engine|auth …|import-init>`（`lta/__main__.py` 先看第一個字是 measure 就交給 `lta/measure/__main__.py`）。
