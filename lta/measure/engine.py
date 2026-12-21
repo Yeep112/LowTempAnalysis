@@ -72,6 +72,8 @@ class Engine:
         self._batch = []             # 這一串排隊量完的 run（整串做完時一起通知）
         self._batch_on = False
         self._current_qid = None     # 正在量的是排隊的第幾號（不是排隊的 → None）
+        self._batch_t0 = None        # v2.95.0：這一串排隊什麼時候開始（Telegram 總結寫實際花了多久）
+        self.read_temp = self._read_temp   # v2.95.0：等溫度穩定用（測試換成假的）
         self.error = ""
         self.log = deque(maxlen=200)
         self._abort = threading.Event()
@@ -282,6 +284,49 @@ class Engine:
             left -= step
         return not self._abort.is_set()
 
+    SETTLE_READS = 3          # 等溫度穩定：最近幾筆 Fridge log（不同時間）的變化都在範圍內才算穩定
+    SETTLE_POLL = 5.0         # 每幾秒看一次 Fridge log
+
+    def _read_temp(self):
+        try:
+            from . import fridgelog as FL
+            return FL.latest(FL.find_dir(self.cfg), FL.SAMPLE)
+        except Exception:
+            return None
+
+    def _settle(self, spec):
+        """慢軸換值之後先等：固定秒數，或（v2.95.0）等到樣品溫度（Fridge log CH9）穩定，最多等 settle 秒。被停止 → False。"""
+        n = float(spec.get("settle") or 0.0)
+        if n <= 0:
+            return True
+        if not spec.get("settle_temp"):
+            return self._wait(n)
+        tol = float(spec.get("settle_tol") or 0.002)
+        t_start = time.time()
+        seen, waited = [], 0.0
+        while waited < n - 1e-9:
+            if self._abort.is_set():
+                return False
+            r = self.read_temp()
+            if r and not r.get("stale") and r.get("value") is not None and float(r.get("time") or 0) >= t_start:
+                if not seen or seen[-1][0] != r["time"]:
+                    seen.append((r["time"], float(r["value"])))
+            recent = [v for _t, v in seen[-self.SETTLE_READS:]]
+            if len(recent) >= self.SETTLE_READS and max(recent) - min(recent) <= tol:
+                self.note(f"溫度穩定了（{recent[-1]:.4g} K，最近 {len(recent)} 筆差 {max(recent) - min(recent):.2g} K），"
+                          f"等了 {waited:.0f} 秒")
+                return True
+            step = min(self.SETTLE_POLL, n - waited)
+            if not self._wait(step):
+                return False
+            waited += step
+        if len(seen) < self.SETTLE_READS:
+            self.note(f"等了 {n:.0f} 秒：讀不到夠新的 Fridge log 溫度（CH9），照樣開始")
+        else:
+            recent = [v for _t, v in seen[-self.SETTLE_READS:]]
+            self.note(f"等了 {n:.0f} 秒溫度還沒穩定（最近 {len(recent)} 筆差 {max(recent) - min(recent):.2g} K），照樣開始")
+        return True
+
     def _temp_meta(self):
         try:
             from . import fridgelog as FL
@@ -385,7 +430,8 @@ class Engine:
         whole = bool(self._batch) and self._batch_on and (not self.queue_on or not ok) and nxt is None
         self._send_notice("run", res)
         if whole:
-            self._send_notice("queue", {"runs": list(self._batch), "left": len(self.queue), "stopped": not ok})
+            self._send_notice("queue", {"runs": list(self._batch), "left": len(self.queue), "stopped": not ok,
+                                        "elapsed": time.time() - self._batch_t0 if self._batch_t0 else None})
         if not self.queue_on:
             self._batch, self._batch_on = [], False
         return nxt
@@ -509,7 +555,7 @@ class Engine:
                     if j and not two and not self._ramp_to(fast, xs[0]):   # 快軸照速率走回起點（不跳）
                         aborted = True
                         break
-                    if settle and not self._wait(settle):                  # 換了慢軸的值：等溫度、磁場穩定
+                    if settle and not self._settle(spec):                  # 換了慢軸的值：等溫度、磁場穩定
                         aborted = True
                         break
                     if not line(xs, sv, writer, 1):
@@ -650,7 +696,7 @@ class Engine:
                 raise SW.SpecError("排隊是空的")
             self.queue_on = True
             if not self._batch_on:
-                self._batch, self._batch_on = [], True
+                self._batch, self._batch_on, self._batch_t0 = [], True, time.time()
             idle = self.state == "idle"
         self.note(f"排隊開始：{len(self.queue)} 個")
         if idle:

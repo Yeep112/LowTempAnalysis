@@ -70,10 +70,10 @@ def mapping(names, units=None):
         if not v:
             continue
         unit = units.get(n) or _guess_unit(n)
-        auto = M.plain(M.auto_symbol(n, unit))
+        auto = M.plain(M.strip_unit(M.auto_symbol(n, unit)))
         if auto in out:
             continue
-        sym = M.user_symbol(v)
+        sym = M.strip_unit(M.user_symbol(v))
         ms = M.math_sym(sym)
         out[auto] = f"${ms}$" if ms else sym
     return out

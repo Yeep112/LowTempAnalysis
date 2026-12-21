@@ -221,6 +221,15 @@ def check2d(cfg, spec, current=None, confirm=False):
         raise SpecError("每條先等要是數字（秒）")
     if not (0 <= settle <= 3600):
         raise SpecError("每條先等要在 0～3600 秒")
+    settle_temp = bool(spec.get("settle_temp"))
+    try:
+        settle_tol = float(spec.get("settle_tol") or 0.002)
+    except (TypeError, ValueError):
+        raise SpecError("溫度穩定的範圍要是數字（K）")
+    if settle_temp and settle <= 0:
+        raise SpecError("等溫度穩定：「每條先等 s」要填最多等幾秒")
+    if settle_temp and not (0 < settle_tol <= 10):
+        raise SpecError("溫度穩定的範圍要在 0～10 K（例如 2m = 2 mK）")
     reads = [r for r in (spec.get("read") or []) if r]
     if not reads:
         raise SpecError("至少要記一個讀值")
@@ -247,7 +256,7 @@ def check2d(cfg, spec, current=None, confirm=False):
         raise SpecError("量完要「歸零」「回起點」或「留著」")
     clean = {"template": tpl, "slow": slow, "slow_start": ss[0], "slow_stop": ss[-1], "slow_points": len(ss),
              "sweep": fast, "start": fs[0], "stop": fs[-1], "points": len(fs), "twoway": bool(spec.get("twoway")),
-             "settle": settle, "delay": delay,
+             "settle": settle, "settle_temp": settle_temp, "settle_tol": settle_tol, "delay": delay,
              "read": reads, "fixed": fixed, "after": after, "label": str(spec.get("label") or "").strip(),
              "folder": str(spec.get("folder") or ""), "new_db": bool(spec.get("new_db"))}
     return clean, ss, fs

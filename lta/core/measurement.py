@@ -268,11 +268,23 @@ def user_symbol(text: str) -> str:
     return t
 
 
+# v2.95.0（使用者 2026-12-21：微分後有兩個單位「dV/dI (nA) (Ω)」「I (nA) (μA)」）：名稱或自訂的軸名稱本身帶單位
+# （參數叫「I (nA)」、或以前在 ✎ 軸名稱打了「I (nA)」）→ 單位一律由軟體照換算後的數值加上去，名稱裡的拿掉。
+_UNIT_TAIL = re.compile(r"\s*[(\[（]\s*(?:[pnuµμmkMG]?(?:A|V|T|K|Ohm|ohm|Ω|S|Hz|W)|deg|°|%)\s*[)\]）]\s*$")
+
+
+def strip_unit(text: str) -> str:
+    """'I (nA)' → 'I'、'V_ds [mV]' → 'V_ds'、'$V_g$ (V)' → '$V_g$'；只有單位（'(nA)'）或沒帶單位的照原樣。"""
+    t = str(text or "")
+    out = _UNIT_TAIL.sub("", t)
+    return out if out.strip() else t
+
+
 def symbol(name: str, unit: str) -> str:
     custom = CUSTOM_SYMBOLS.get(name)
     if custom:
-        return user_symbol(custom)
-    return auto_symbol(name, unit)
+        return strip_unit(user_symbol(custom))
+    return strip_unit(auto_symbol(name, unit))
 
 
 _LOCKIN_NAME = re.compile(r"lock.?in|lockin|sr8[36]0|sr7265|_li\d*($|_)", re.I)

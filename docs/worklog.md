@@ -13,6 +13,20 @@
 （目前沒有）
 
 
+## v2.95.0（2026-12-21）— 修重複單位、等到溫度穩定、排隊預計做完時間、看最近一份驗證紀錄、量測控制台測試變快
+
+- **重複單位**（使用者照片：run 73「dV/dI (nA) (Ω)」「I (nA) (μA)」）：`measurement.symbol()` 結果過 `strip_unit()`（尾巴的「(nA)」「[mV]」「（μA）」拿掉；
+  只有單位或不是單位的照原樣）。自訂軸名稱、`names.mapping` 一樣處理。原因可能是參數名稱帶單位，或以前在 ✎ 軸名稱打了「I (nA)」（v2.91 換成 SI 之後就多一個）；
+  使用者的 AI 連線沒開，沒辦法確定是哪一個，兩種都修、都有測試（`資料庫單位帶前綴` 那一項）。
+- **等到溫度穩定**：spec `settle_temp`、`settle_tol`（K，預設 2 mK）；`engine._settle()`：每 5 秒讀一次 `read_temp`（預設 Fridge log CH9），
+  只算「這次開始等之後」、時間不一樣的讀值，最近 3 筆差 ≤ 範圍就開始；等滿 `settle` 秒還沒穩定／讀不到 → 照樣開始，紀錄寫原因。
+- **排隊預計做完**：`SweepPanel.queue_eta/fmt_clock/queue_text`，每次狀態都重算；Telegram 總結 `elapsed`（`_batch_t0` 在 queue_start 記）。
+- **驗證紀錄**：`verify.latest_record()`；控制台「⋯ 更多 → 📄 看最近一份驗證紀錄」（`show_last_record`）；`report_for_claude` 附上。
+- **控制台更新**：`_call()` 之後 `poke()`（`_wake` 事件），狀態馬上更新。
+- **雲端測試時間**（v2.94.0 Windows 3.13 跑了約 14 分鐘，上限 18）：`量測：控制台視窗` 52 → 23 秒：配方之後的段落引擎用短的 sleep（斜坡不用真的等）、
+  2D 來回改成 2 × 5、固定的 pump(0.8) 改 0.3（有 poke 了）。
+- 改的檔：`lta/core/{measurement,names}.py`、`lta/measure/{engine,sweep,sweep_ui,notify,verify,gui,selftest}.py`、`lta/selftest.py`、`README.md`、`release.json`、這份。
+
 ## v2.94.0（2026-12-21）— 量測：排隊存檔／調順序／修改／批次、2D 來回＋每條先等、dV/dI 切線、Telegram 通知、驗證紀錄、配方匯出匯入；檔名 run 在前
 
 - **排隊**（`lta/measure/engine.py`）：`queue_file`（serve() 設成 `queue_<mode>.json`，測試不設就不存）、`load_queue()`（再開維持暫停）、

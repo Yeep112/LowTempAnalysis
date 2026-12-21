@@ -142,6 +142,9 @@ def message(kind, payload):
             lines.append("run " + (", ".join(map(str, ids)) if len(ids) <= 6 else f"{ids[0]}–{ids[-1]}"))
         if runs:
             lines.append(os.path.basename(runs[-1].get("db") or ""))
+        if payload.get("elapsed"):
+            from .sweep import fmt_seconds
+            lines.append(f"實際花了 {fmt_seconds(payload['elapsed'])}")
         if left:
             lines.append(f"還有 {left} 個在排（暫停中）")
         return head, lines

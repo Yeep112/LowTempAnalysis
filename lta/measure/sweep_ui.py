@@ -26,7 +26,7 @@ AFTER = {"zero": "歸零", "start": "回起點", "stay": "留著"}
 REDRAW_S = 0.3
 NO_FIX = "（不設）"
 RECIPE_KEYS = ("template", "start", "stop", "points", "delay", "twoway", "read", "after", "sweep", "fixed_out", "fixed_value",
-               "slow", "slow_start", "slow_stop", "slow_points", "settle")
+               "slow", "slow_start", "slow_stop", "slow_points", "settle", "settle_temp", "settle_tol")
 EXPORT_FORMAT = "lta-measure-recipes"
 
 
@@ -285,7 +285,16 @@ class SweepPanel:
             self.chk_two = ttk.Checkbutton(f, text="來回", variable=self.twoway, command=self._changed)
             self.chk_two.grid(row=row, column=2, columnspan=2, sticky="w", pady=2, padx=(4, 0))
             row += 1
-            ttk.Label(f, text="每條先等：慢軸換值後等溫度、磁場穩定再掃；來回：回程寫進另一個 run（「…, 回程」）",
+            self.settle_temp = tk.BooleanVar(value=False)        # v2.95.0：等到溫度穩定（Fridge log CH9）
+            self.chk_temp = ttk.Checkbutton(f, text="等到溫度穩定：CH9 變化 ≤", variable=self.settle_temp,
+                                            command=self._changed)
+            self.chk_temp.grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+            e = ttk.Entry(f, width=9)
+            e.grid(row=row, column=3, sticky="ew", pady=2)
+            self.ent["settle_tol"] = e
+            row += 1
+            ttk.Label(f, text="每條先等：慢軸換值後等溫度、磁場穩定再掃（勾「等到溫度穩定」：最近 3 筆 Fridge log 的 CH9 "
+                              "差在範圍內就開始，最多等上面的秒數；單位 K，2m = 2 mK）；來回：回程寫進另一個 run（「…, 回程」）",
                       foreground="#777777", wraplength=300, justify="left").grid(row=row, column=0, columnspan=4, sticky="w")
             row += 1
         lab("記錄", row)
@@ -452,6 +461,8 @@ class SweepPanel:
                 e.delete(0, "end")
                 e.insert(0, str(fm.get(k, "")))
         self.twoway.set(bool(fm.get("twoway")))
+        if self.dim == 2:
+            self.settle_temp.set(bool(fm.get("settle_temp")))
         self.after.set(AFTER.get(fm.get("after") or self._default_after(), "歸零"))
         self.fix_val.delete(0, "end")
         self.fix_val.insert(0, str(fm.get("fixed_value", "")))
@@ -465,7 +476,8 @@ class SweepPanel:
     def _load_form(self):
         if self.dim == 2:
             d = {"template": "IV_B", "slow_start": "-5m", "slow_stop": "5m", "slow_points": 21, "start": "-1u", "stop": "1u",
-                 "points": 101, "delay": 0.02, "settle": 0, "twoway": False, "label": "", "folder": ""}
+                 "points": 101, "delay": 0.02, "settle": 0, "twoway": False, "settle_temp": False, "settle_tol": "2m",
+                 "label": "", "folder": ""}
         else:
             d = {"template": "IV", "start": "-1u", "stop": "1u", "points": 101, "delay": 0.05, "twoway": False, "label": "",
                  "folder": ""}
@@ -490,6 +502,7 @@ class SweepPanel:
                   fixed_value=self.fix_val.get().strip(), read=[k for k, v in self.read_vars.items() if v.get()])
         if self.slow is not None:
             fm["slow"] = self.slow.get()
+            fm["settle_temp"] = self.settle_temp.get()
         return fm
 
     def save_form(self):
@@ -637,11 +650,12 @@ class SweepPanel:
         ints = [("points", "點數")]
         if self.dim == 2:
             out["slow"] = self.slow.get()
-            nums += [("slow_start", "慢軸起點"), ("slow_stop", "慢軸終點"), ("settle", "每條先等")]
+            out["settle_temp"] = self.settle_temp.get()
+            nums += [("slow_start", "慢軸起點"), ("slow_stop", "慢軸終點"), ("settle", "每條先等"), ("settle_tol", "溫度穩定範圍")]
             ints += [("slow_points", "慢軸點數")]
         for k, t in nums:
-            if k == "settle" and not self.ent[k].get().strip():
-                out[k] = 0.0
+            if k in ("settle", "settle_tol") and not self.ent[k].get().strip():
+                out[k] = 0.0 if k == "settle" else 0.002
                 continue
             try:
                 out[k] = _num(self.ent[k].get())
@@ -866,10 +880,12 @@ class SweepPanel:
     def fill_spec(self, spec):
         """spec（數字）→ 表單。"""
         fm = dict(self.form_dict())
-        for k in ("start", "stop", "points", "delay", "slow_start", "slow_stop", "slow_points", "settle", "label", "folder"):
+        for k in ("start", "stop", "points", "delay", "slow_start", "slow_stop", "slow_points", "settle", "settle_tol", "label",
+                  "folder"):
             if k in spec and k in self.ent:
                 fm[k] = f"{spec[k]:g}" if isinstance(spec[k], float) else spec[k]
         fm.update(template=spec.get("template"), twoway=bool(spec.get("twoway")), after=spec.get("after"),
+                  settle_temp=bool(spec.get("settle_temp")),
                   sweep=spec.get("sweep"), slow=spec.get("slow"), read=list(spec.get("read") or []))
         fixed = spec.get("fixed") or {}
         if fixed:
@@ -1066,13 +1082,43 @@ class SweepPanel:
                 self.qlist.selection_set(keep[0])
             if q or done:
                 self.qlist.see(len(done) if q else "end")
-            total = sum(x["seconds"] for x in q)
-            self.q_lab.configure(text=(f"{len(q)} 個，全部大約 {SW.fmt_seconds(total)}" if q else "排隊是空的")
-                                 + ("　· 排隊進行中" if st.get("queue_on") else ""))
             self.btn_qrun.configure(text="⏸ 暫停排隊" if st.get("queue_on") else "▶ 開始排隊")
             if self.editing is not None and self.editing not in {x["id"] for x in q}:
                 self.cancel_edit()                            # 改到一半那一項開始量了（或被移除）
                 self.con.say("要改的那一項已經開始量了（或被移除），沒有改")
+        qt = self.queue_text(st)                              # 預計幾點做完：每次狀態更新都重算（文字一樣就不動）
+        if self.q_lab.cget("text") != qt:
+            self.q_lab.configure(text=qt)
+
+    @staticmethod
+    def queue_eta(st, now=None):
+        """(剩下的秒數, 預計做完的時間)：正在量的剩下多少＋排隊的全部。沒有東西 → (0, None)。"""
+        now = time.time() if now is None else now
+        q = st.get("queue") or []
+        left = sum(float(x.get("seconds") or 0) for x in q)
+        job = st.get("job") or {}
+        if st.get("state") == "measuring" and job.get("seconds"):
+            left += max(0.0, float(job["seconds"]) - (now - float(job.get("t0") or now)))
+        if left <= 0:
+            return 0.0, None
+        return left, now + left
+
+    @staticmethod
+    def fmt_clock(t, now=None):
+        """幾點做完：今天 → 「16:45」，明天以後 → 「12/22 03:10」。"""
+        now = time.time() if now is None else now
+        a, b = time.localtime(t), time.localtime(now)
+        return time.strftime("%H:%M", a) if a[:3] == b[:3] else time.strftime("%m/%d %H:%M", a)
+
+    def queue_text(self, st, now=None):
+        q = st.get("queue") or []
+        if not q:
+            return "排隊是空的" + ("　· 排隊進行中" if st.get("queue_on") else "")
+        left, end = self.queue_eta(st, now)
+        total = sum(float(x.get("seconds") or 0) for x in q)
+        return (f"{len(q)} 個，約 {SW.fmt_seconds(total)}"
+                + (f"，預計 {self.fmt_clock(end, now)} 做完" if end else "")
+                + ("　· 排隊進行中" if st.get("queue_on") else ""))
 
     def add_data(self, d):
         if not d or int(d.get("dim", 1)) != self.dim:

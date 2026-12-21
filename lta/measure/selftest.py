@@ -901,6 +901,78 @@ def check_v294():
             "2D 來回（去程／回程兩個完整的 run）＋每條先等；Telegram（附圖、開關、不重傳、中斷）；驗證紀錄；配方批次匯出匯入；dV/dI")
 
 
+@check("v2.95.0：等到溫度穩定（Fridge log CH9）、排隊預計幾點做完、總結寫實際花了多久、最近一份驗證紀錄")
+def check_v295():
+    from . import notify as NT
+    from . import sweep as SW
+    from . import sweep_ui as SU
+    from . import verify as V
+    eng, _bk = _sim_engine()
+    base = {"template": "IV_B", "slow": "By", "slow_start": -2e-3, "slow_stop": 2e-3, "slow_points": 2, "sweep": "I",
+            "start": -1e-6, "stop": 1e-6, "points": 4, "read": ["V"], "delay": 0}
+    for bad, why in (({"settle_temp": True, "settle": 0}, "最多等幾秒"), ({"settle_temp": True, "settle": 60, "settle_tol": -1},
+                                                                       "0～10 K")):
+        try:
+            SW.check2d(eng.cfg, dict(base, **bad))
+            raise AssertionError(f"要擋下：{bad}")
+        except SW.SpecError as e:
+            assert why in str(e), (bad, e)
+    clean, _ss, _fs = SW.check2d(eng.cfg, dict(base, settle=60, settle_temp=True, settle_tol=0.002))
+    assert clean["settle_temp"] and clean["settle_tol"] == 0.002
+    # 溫度慢慢穩定：60 → 55 → 52 → 50.5 → 50.5 mK（Fridge log 每次新的一筆）
+    t0 = time.time() + 1
+    vals = [0.0600, 0.0550, 0.0520, 0.0505, 0.0505, 0.0505]
+    calls = []
+
+    def fake(seq):
+        def rd():
+            k = min(len(calls), len(seq) - 1)
+            calls.append(k)
+            return {"value": seq[k], "time": t0 + len(calls), "stale": False}
+        return rd
+    eng.read_temp = fake(vals)
+    assert eng._settle(dict(clean, settle=600)) and "溫度穩定了" in eng.log[-1], eng.log[-1]
+    assert len(calls) == 5, calls                                        # 2 mK 以內的連續 3 筆就開始（不用等滿 600 秒）
+    calls.clear()
+    eng.read_temp = fake([0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17])
+    assert eng._settle(dict(clean, settle=30)) and "還沒穩定" in eng.log[-1], eng.log[-1]    # 一直在變：等滿 30 秒照樣開始
+    assert len(calls) <= 7
+    eng.read_temp = lambda: None
+    assert eng._settle(dict(clean, settle=10)) and "讀不到" in eng.log[-1]
+    eng.read_temp = lambda: {"value": 0.05, "time": t0, "stale": False}   # 舊的那一筆一直沒更新：不能算穩定
+    assert eng._settle(dict(clean, settle=10)) and "讀不到" in eng.log[-1]
+    eng.read_temp = fake(vals)
+    eng._abort.set()
+    assert eng._settle(dict(clean, settle=600)) is False, "按停止要馬上停"
+    eng._abort.clear()
+    assert eng._settle(dict(clean, settle=0)) and eng._settle(dict(clean, settle_temp=False, settle=5))
+    # 排隊預計幾點做完（正在量的剩下的＋排的全部）
+    now = 1_800_000_000.0
+    st = {"state": "measuring", "job": {"seconds": 100, "t0": now - 40}, "queue": [{"seconds": 30}, {"seconds": 50}],
+          "queue_on": True}
+    left, end = SU.SweepPanel.queue_eta(st, now)
+    assert left == 140 and end == now + 140
+    assert SU.SweepPanel.fmt_clock(now + 140, now) == time.strftime("%H:%M", time.localtime(now + 140))
+    assert "/" in SU.SweepPanel.fmt_clock(now + 3 * 86400, now)
+    assert SU.SweepPanel.queue_eta({"queue": []}, now) == (0.0, None)
+    # Telegram 總結：實際花了多久
+    head, lines = NT.message("queue", {"runs": [{"run_id": 3, "db": "a.db"}], "left": 0, "elapsed": 3725})
+    assert any("實際花了 1 小時 2 分" in x for x in lines), lines
+    # 最近一份驗證紀錄
+    tmp = TMP.mkdtemp("lta_measure_v295_")
+    try:
+        stv = {"items": {}}
+        V.mark(stv, "load", True, "接好了")
+        V.save_record(V.make_record(stv, who="甲", computer="PC"))
+        V.mark(stv, "unlock", True)
+        V.save_record(V.make_record(stv, who="乙", computer="PC"))
+        rec = V.latest_record()
+        assert rec and rec["by"] == "乙" and rec["done"] == 2, rec
+    finally:
+        TMP.remove(tmp)
+    return "等溫度穩定（連續 3 筆在範圍內就開始、一直變就等滿、讀不到／沒更新照樣開始、停止馬上停）、排隊預計幾點做完、總結實際花多久、最近一份紀錄"
+
+
 def S_LimitError():
     from . import safety as S
     return S.LimitError
@@ -1211,6 +1283,7 @@ def check_gui():
         f1, w1 = sp.canvas.get_width_height()[0], cw_.winfo_width()
         assert w1 > w0 and abs(f1 / f0 - w1 / w0) < 0.05, f"圖沒有跟著新的大小重畫（圖 {f0}→{f1}、區塊 {w0}→{w1}）"
         # v2.92.0：配方、排隊（固定值好幾個）、2D 量測（即時色圖）
+        eng.sleep = lambda s_: time.sleep(min(s_, 0.004))                 # v2.95.0：之後的量測不用真的等斜坡（雲端測試時間）
         assert sp.ask_save_recipe("IV ±2u 15 點") and "IV ±2u 15 點" in sp._refresh_recipes()
         sp.ent["points"].delete(0, "end")
         sp.ent["points"].insert(0, "99")
@@ -1226,11 +1299,11 @@ def check_gui():
             pump(0.05)
             if eng.state == "idle" and not eng.queue and not eng.queue_on:
                 break
-        pump(0.8)
+        pump(0.3)
         assert len(_QDB(eng.result["db"]).runs()) == n_runs + 2 and abs(eng.values["BG"] - 1.0) < 1e-12, "排隊沒有兩個都量"
         assert "排隊是空的" in sp.q_lab.cget("text"), sp.q_lab.cget("text")
         sp.fix_out.set("（不設）")
-        assert sp.add_to_queue() == 1 and "1 個" in (pump(0.8) or sp.q_lab.cget("text")), sp.q_lab.cget("text")
+        assert sp.add_to_queue() == 1 and "1 個" in (pump(0.3) or sp.q_lab.cget("text")), sp.q_lab.cget("text")
         # v2.94.0：做完的兩個在上面（灰色、標 run 編號）
         _done_rows = [x for k_, x in sp._qrows if k_ == "done"]
         assert len(_done_rows) >= 2 and sp.qlist.get(0).startswith("✓ run "), sp.qlist.get(0)
@@ -1240,10 +1313,10 @@ def check_gui():
         sp.ent["points"].delete(0, "end")
         sp.ent["points"].insert(0, "7")
         assert sp.add_to_queue() == 1
-        pump(0.8)
+        pump(0.3)
         ids_ = [q["id"] for q in eng.queue]
         assert sp.move_queued(ids_[1], 0)["ok"] and [q["id"] for q in eng.queue] == ids_[::-1]
-        pump(0.8)
+        pump(0.3)
         assert [x["id"] for x in sp._queue_items()] == ids_[::-1], "清單要照新的順序"
         sp.qlist.selection_clear(0, "end")
         sp.qlist.selection_set(len(_done_rows) + 1)                        # 第二個（15 點那個）
@@ -1256,7 +1329,7 @@ def check_gui():
         # 批次：存起來、清空、再排回去
         assert sp.ask_save_batch("兩個 IV") and "兩個 IV" in sp._refresh_batches()
         sp.clear_queue()
-        pump(0.8)
+        pump(0.3)
         assert not eng.queue
         assert sp.load_batch("兩個 IV") == 2 and [q["points"] for q in eng.queue] == [7, 11]
         exf = os.path.join(os.environ["LTM_HOME"], "匯出.json")
@@ -1264,7 +1337,7 @@ def check_gui():
         assert sp.remove_batch() and not sp._refresh_batches()
         assert sp.import_dialog(exf) == ([], ["兩個 IV"]) and "兩個 IV" in con.sweep2._refresh_batches()
         sp.clear_queue()
-        pump(0.8)
+        pump(0.3)
         assert not eng.queue and "排隊是空的" in sp.q_lab.cget("text")
         sp2 = con.sweep2
         con.tabs.select(2)
@@ -1285,7 +1358,7 @@ def check_gui():
             if eng.result and eng.result.get("dim") == 2 and eng.state == "idle" and sp2.img is not None \
                     and not np_isnan_any(sp2.grid()):
                 break
-        pump(0.8)
+        pump(0.3)
         assert eng.result["points"] == 36 and sp2.img is not None and sp2.img.get_array().shape == (4, 9), "2D 即時色圖"
         r2 = _QDB(eng.result["db"]).runs()[-1]
         assert r2.is_2d and r2.condition == "field" and r2.mode == "current_bias"
@@ -1316,23 +1389,31 @@ def check_gui():
         # v2.94.0：2D 來回＋每條先等（表單 → 兩個 run，切線是同一條的去程、回程）
         sp2.twoway.set(True)
         sp2.ent["settle"].insert(0, "0.1")
-        assert sp2.spec()["twoway"] is True and sp2.spec()["settle"] == 0.1
+        sp2.settle_temp.set(True)                                           # v2.95.0：等到溫度穩定
+        sp2.ent["settle_tol"].delete(0, "end")
+        sp2.ent["settle_tol"].insert(0, "3m")
+        _sp = sp2.spec()
+        assert _sp["twoway"] is True and _sp["settle"] == 0.1 and _sp["settle_temp"] is True and abs(_sp["settle_tol"] - 3e-3) < 1e-15
+        sp2.settle_temp.set(False)
+        sp2.ent["settle"].delete(0, "end")
+        for k_, v_ in (("slow_points", "2"), ("points", "5")):              # 來回只量 2 × 5（雲端測試時間）
+            sp2.ent[k_].delete(0, "end")
+            sp2.ent[k_].insert(0, v_)
         n2 = len(_QDB(eng.result["db"]).runs())
         assert sp2.start()["ok"]
         for _ in range(400):
             pump(0.05)
             if eng.result and eng.result.get("run_id_back") and eng.state == "idle" and sp2.meta.get("twoway") \
-                    and len(sp2.xs) >= 72:
+                    and len(sp2.xs) >= 20:
                 break
-        pump(0.8)
-        assert len(_QDB(eng.result["db"]).runs()) == n2 + 2 and eng.result["points"] == 72, eng.result
+        pump(0.5)
+        assert len(_QDB(eng.result["db"]).runs()) == n2 + 2 and eng.result["points"] == 20, eng.result
         sp2.redraw(force=True)
         assert f"回程 run {eng.result['run_id_back']}" in sp2.ax.get_title(), sp2.ax.get_title()
         _ll = sp2.last_line()
-        assert _ll[1] == 3 and len(_ll[2]) == 9 and list(_ll[4]) == list(_ll[2])[::-1], "第二條要是同一條的回程"
+        assert _ll[1] == 1 and len(_ll[2]) == 5 and list(_ll[4]) == list(_ll[2])[::-1], "第二條要是同一條的回程"
         assert sp2.cut_prev.get_label() == "回程" and not np_isnan_any(sp2.grid())
         sp2.twoway.set(False)
-        sp2.ent["settle"].delete(0, "end")
         for w, h in ((760, 480), (1366, 768)):
             root.geometry(f"{w}x{h}")
             pump(0.3)
@@ -1372,6 +1453,11 @@ def check_gui():
         vw.close()
         st_v = V_.load()
         assert st_v["items"]["load"]["done"] and "1.002e-4" in st_v["items"]["read"]["note"]
+        # v2.95.0：在控制台直接看最近一份驗證紀錄、複製給 Claude 也附上
+        rw = con.show_last_record()
+        assert rw is not None and "真實儀器驗證紀錄" in rw._text.get("1.0", "end")
+        rw.destroy()
+        assert "【最近一份真實儀器驗證紀錄】" in con.report_for_claude()
         # v2.94.0：Telegram 通知的開關（「⋯ 更多」）
         from . import notify as NT_
         con.set_notify("each", False)

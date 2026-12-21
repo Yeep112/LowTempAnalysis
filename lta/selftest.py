@@ -5032,6 +5032,30 @@ def check_prefixed_units():
             M.UNIT_OVERRIDE.update(keep_ov)
         dvdi = np.gradient(c.y.values, c.x.values)
         assert np.allclose(dvdi, R, rtol=1e-6), dvdi[:3]
+        # v2.95.0（使用者：微分後有兩個單位）：名稱或自訂的軸名稱帶「(nA)」→ 拿掉，單位只出現一次
+        assert M.strip_unit("I (nA)") == "I" and M.strip_unit("V_ds [mV]") == "V_ds" and M.strip_unit("(nA)") == "(nA)"
+        assert M.strip_unit("x (nm)") == "x (nm)" and M.strip_unit("B⊥") == "B⊥"
+        keep_cs = dict(M.CUSTOM_SYMBOLS)
+        M.CUSTOM_SYMBOLS["appl_current"] = "I (nA)"                        # 以前在 ✎ 軸名稱打了帶單位的名字
+        try:
+            vals, lab = c.x.scaled()
+            assert lab == "I (nA)", lab
+            from .analysis1d._common import derivative_label
+            dl = derivative_label(c)
+            assert dl.count("(") == 1 and "Ω" in dl, dl
+        finally:
+            M.CUSTOM_SYMBOLS.clear()
+            M.CUSTOM_SYMBOLS.update(keep_cs)
+        p2 = os.path.join(tmp, "units_2026-01-01_02.db")                  # 參數名稱本身就叫「I (nA)」
+        w2 = DW.SimWriter(p2, [("I (nA)", "nA", []), ("V (uV)", "μV", ["I (nA)"])], "IV", "IV")
+        for i in I_nA:
+            w2.add({"I (nA)": i, "V (uV)": i * 1e-9 * R / 1e-6})
+        w2.finish()
+        c2 = QDB(p2).load(1).curve()
+        lab2 = c2.x.scaled()[1]
+        assert lab2.count("(") == 1 and lab2.endswith("(nA)"), lab2
+        dl2 = derivative_label(c2)
+        assert dl2.count("(") == 1 and dl2.endswith("(Ω)"), dl2
         assert M.derivative_unit(c.y.unit, c.x.unit) == "Ω"
         lo, hi, _p = compute_ranges(ds)["appl_current"]
         assert abs(lo + 1e-6) < 1e-15 and abs(hi - 1e-6) < 1e-15

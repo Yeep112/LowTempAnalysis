@@ -217,3 +217,14 @@ def list_records():
         except (OSError, ValueError):
             continue
     return out
+
+
+def latest_record():
+    """最近一份驗證紀錄（dict）；沒有 → None。"""
+    for _date, _n, p in list_records():
+        try:
+            with open(p, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            continue
+    return None

@@ -149,6 +149,7 @@ class Console:
         self.status = None
         self._shown = {}
         self._stop = threading.Event()
+        self._wake = threading.Event()       # v2.95.0：按了按鈕馬上問一次狀態（不用等下一個 0.5 秒）
         self._drain_job = None
         self._data_n = 0
         self.plain = bool(ui_prefs().get("plain_labels"))          # v2.92.0：按鈕不用 emoji（舊電腦拖曳比較順）
@@ -214,6 +215,7 @@ class Console:
         more.add_command(label="匯入授權檔…", command=self.import_auth)
         more.add_command(label="打開設定檔（instruments.json）", command=self.open_config)
         more.add_separator()
+        more.add_command(label="📄 看最近一份驗證紀錄", command=self.show_last_record)
         more.add_command(label="量拖曳視窗的速度（按鈕有／沒有 emoji 比一比）", command=self.measure_drag_speed)
         self._plain_var = tk.BooleanVar(value=self.plain)
         more.add_checkbutton(label="按鈕不用 emoji（下次打開控制台生效）", variable=self._plain_var,
@@ -367,7 +369,12 @@ class Console:
                         since = d.get("n", since)
                 except (OSError, ValueError, CL.NoEngine) as e:
                     self.q.put(("lost", str(e)))
-            self._stop.wait(POLL_S)
+            self._wake.wait(POLL_S)
+            self._wake.clear()
+
+    def poke(self):
+        """馬上更新一次狀態（送完指令後）。"""
+        self._wake.set()
 
     def _temp_loop(self):
         """背景讀 Fridge log（Synology 隨選同步可能要等幾秒，不能在主執行緒讀）。"""
@@ -472,7 +479,10 @@ class Console:
             self.say("✗ 量測引擎沒有開")
             return None
         try:
-            return self.client.call(cmd, **kw)
+            r = self.client.call(cmd, **kw)
+            if cmd not in ("status", "data", "plan", "queue_get"):
+                self.poke()
+            return r
         except (OSError, ValueError, CL.NoEngine) as e:
             self.say(f"✗ 連不到量測引擎：{e}")
             return None
@@ -621,6 +631,62 @@ class Console:
             self.say("✓ 安全數值確認好了") if saved else None, self._refresh_mode()), rep=rep)
         return self.unlock_win
 
+    def show_last_record(self):
+        """v2.95.0：在控制台直接看最近一份驗證紀錄（不用開資料夾）。回傳那個小視窗（沒有紀錄 → None）。"""
+        from . import verify as V
+        rec = V.latest_record()
+        if not rec:
+            self.say("還沒有驗證紀錄：「✅ 真實儀器驗證…」全部打勾時會自動存一份（也可以按「📄 存一份紀錄」）")
+            return None
+        old = getattr(self, "_rec_win", None)
+        try:
+            if old is not None and old.winfo_exists():
+                old.destroy()
+        except tk.TclError:
+            pass
+        w = self._rec_win = tk.Toplevel(self.root)
+        w.title(f"📄 驗證紀錄 {rec.get('date', '')}（{rec.get('done', 0)}/{rec.get('total', 0)}）")
+        w.geometry("640x520")
+        w.minsize(420, 300)
+        w.columnconfigure(0, weight=1)
+        w.rowconfigure(0, weight=1)
+        t = tk.Text(w, wrap="word", font=("TkFixedFont", 10), padx=8, pady=6)
+        t.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(w, orient="vertical", command=t.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        t.configure(yscrollcommand=sb.set)
+        t.insert("1.0", V.record_text(rec))
+        t.configure(state="disabled")
+        bar = ttk.Frame(w, padding=(8, 6))
+        bar.grid(row=1, column=0, columnspan=2, sticky="ew")
+
+        def copy():
+            self.root.clipboard_clear()
+            self.root.clipboard_append(V.record_text(rec))
+            self.say("驗證紀錄已複製")
+        ttk.Button(bar, text="複製", command=copy).pack(side="left")
+        ttk.Button(bar, text="📂 打開資料夾", command=lambda: self._open_path(V.record_dir())).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="關閉", command=w.destroy).pack(side="right")
+        w._text = t
+        return w
+
+    def _open_path(self, d):
+        import os
+        import subprocess
+        import sys
+        if os.environ.get("LTM_NO_OPEN"):
+            return d
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(d)                                  # noqa: S606
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", d])
+            else:
+                subprocess.Popen(["xdg-open", d])
+        except OSError as e:
+            self.say(f"✗ 打不開：{e}")
+        return d
+
     def report_for_claude(self):
         """🤖 複製給 Claude：還缺什麼＋上一次量測電腦檢查的報告（位址都遮掉）。"""
         from . import envcheck as E
@@ -641,13 +707,16 @@ class Console:
                     body.append(f.read())
             except OSError:
                 body.append("（還沒掃描過這台電腦：按「📋 還缺什麼 → 🔍 掃描這台電腦」，或執行 python -m lta measure check）")
+        from . import verify as V                          # v2.95.0：最近一份真實儀器驗證紀錄
+        rec = V.latest_record()
+        body.append("【最近一份真實儀器驗證紀錄】\n" + (V.record_text(rec) if rec else "（還沒有：✅ 真實儀器驗證清單全部打勾時會自動存）"))
         return E.redact("\n\n".join(body))
 
     def copy_for_claude(self):
         txt = self.report_for_claude()
         self.root.clipboard_clear()
         self.root.clipboard_append(txt)
-        self.say("已複製給 Claude（還缺什麼＋量測電腦檢查，位址已遮掉）：直接貼到對話")
+        self.say("已複製給 Claude（還缺什麼＋量測電腦檢查＋最近一份驗證紀錄，位址已遮掉）：直接貼到對話")
         return txt
 
     def open_needs(self, scan=False):
@@ -750,6 +819,7 @@ class Console:
     def close(self, shutdown_sim=True):
         """關視窗：模擬引擎一起關；真實儀器的引擎留著（正在做的斜坡照常做完，下次打開控制台接回去）。"""
         self._stop.set()
+        self._wake.set()
         if self._drain_job:
             try:
                 self.root.after_cancel(self._drain_job)
