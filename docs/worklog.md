@@ -13,6 +13,23 @@
 （目前沒有）
 
 
+## v2.96.0（2026-12-21）— ✎ 軸名稱改選單（種類、預設名稱、顯示單位）、1D 先等／等溫度穩定、收更新沒過的「連續改大小」、截圖拆一台
+
+- **軸名稱選單**（`lta/core/measurement.py`）：`AXIS_KINDS`（電流、電壓、背電極 bg、頂電極 tg、閘極、磁場、溫度、電阻、角度、其他：每種的名稱、單位選項）、
+  `PARAM_UNIT`（參數 → 顯示單位，`si_scale(name=)` 最優先，`parse_unit` 檢查和這一軸的單位對得上）、`PARAM_KIND`＋`kind_of()`（沒選的依單位、名稱、閘極上下猜）。
+  `app.edit_gate_roles()` 每一列：種類（readonly）→ 名稱（可打的下拉）、顯示單位（可打的下拉）；閘極選背電極／頂電極會同步上面的「上下」。
+  存在每個資料庫 `__units__`、`__kinds__`（勾「其他資料庫也預設」→ 設定 `param_units`、`param_kinds`）；`names.load/apply`、`api.Session.apply` 也讀。
+  種類和自動猜的一樣就不存（閘極的種類存成「上下」）。名稱帶單位 → `strip_unit` 拿掉＋狀態列提醒。
+- **1D 先等**：`sweep.check_settle()`（1D、2D 共用）、`check()` 收 settle／settle_temp／settle_tol、`estimate_seconds` 加上去；
+  引擎 `_run_sweep` 走到起點後 `_settle(spec)`（被停止 → 不寫 run、照樣收尾）。表單「開始前先等 s」＋「等到溫度穩定」。
+- **收更新沒過**（使用者電腦 v2.95.0：「連續改大小太慢：6.4 秒（空視窗 0.3 秒）」）：profile 看到 Python handler 40 次只有約 0.01 秒，其他是 Tk 自己畫；
+  `measure/selftest.resize_cost()` 用 cProfile 扣掉 `_tkinter` 本身的時間，只檢查程式自己的（< 1.5 秒），全部另外 < 60 秒。
+- **雲端**：`.github/workflows/test.yml` 新增「Windows · 介面截圖（Python 3.13）」一台（only_shots：不跑自我測試），3.13 那台不截圖了。
+- 截圖多一張「軸名稱_視窗」。
+- 改的檔：`lta/core/{measurement,names}.py`、`lta/api.py`、`lta/gui/app.py`、`lta/measure/{sweep,sweep_ui,engine,selftest}.py`、`lta/selftest.py`、
+  `lta/screenshot.py`、`.github/workflows/test.yml`、`release.json`、這份。
+- 使用者貼了 33 項介面建議（排版、標題列＋左欄、量測控制台、小視窗＋外觀、流暢度），排成 v2.97.0～v2.101.0 依序做。
+
 ## v2.95.0（2026-12-21）— 修重複單位、等到溫度穩定、排隊預計做完時間、看最近一份驗證紀錄、量測控制台測試變快
 
 - **重複單位**（使用者照片：run 73「dV/dI (nA) (Ω)」「I (nA) (μA)」）：`measurement.symbol()` 結果過 `strip_unit()`（尾巴的「(nA)」「[mV]」「（μA）」拿掉；

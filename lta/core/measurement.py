@@ -355,10 +355,79 @@ def base_unit(unit):
     return u, 1.0
 
 
+# ---------------------------------------------------------------------------
+# v2.96.0（使用者 2026-12-21）：✎ 軸名稱改成選單：先選是哪一種數據（電流、電壓、磁場、背電極…），
+# 名稱、顯示單位都有預設選項（也可以自己打）。PARAM_UNIT = {參數名稱: "nA"}：這一軸固定用這個單位（比「電流單位」優先）。
+# ---------------------------------------------------------------------------
+AXIS_KINDS = {
+    "current": dict(label="電流", unit="A", units=["pA", "nA", "μA", "mA", "A"],
+                    names=["I", "I_ds", "I_bias", "I_sd", "I_dc", "I_ac"]),
+    "voltage": dict(label="電壓", unit="V", units=["nV", "μV", "mV", "V"],
+                    names=["V", "V_ds", "V_bias", "V_sd", "V_xx", "V_xy", "V_ac"]),
+    "bg": dict(label="背電極（底閘極）", unit="V", units=["mV", "V"], names=["V_bg", "V_BG", "V_bottom", "V_g"], role="bottom"),
+    "tg": dict(label="頂電極（上閘極）", unit="V", units=["mV", "V"], names=["V_tg", "V_TG", "V_top"], role="top"),
+    "gate": dict(label="閘極（不分上下）", unit="V", units=["mV", "V"], names=["V_g", "V_gate"], role="gate"),
+    "field": dict(label="磁場", unit="T", units=["μT", "mT", "T"], names=["B", "B⊥", "B∥", "B_x", "B_y", "B_z"]),
+    "temp": dict(label="溫度", unit="K", units=["mK", "K"], names=["T", "T_MXC", "T_sample"]),
+    "res": dict(label="電阻", unit="Ohm", units=[], names=["R", "R_xx", "R_xy", "R_2pt"]),
+    "angle": dict(label="角度", unit="deg", units=[], names=["θ", "φ"]),
+    "other": dict(label="其他", unit=None, units=[], names=[]),
+}
+PARAM_UNIT: dict = {}            # 參數名稱 → 顯示單位（例如 "nA"）；沒列出的照自動／「電流單位」
+PARAM_KIND: dict = {}            # 參數名稱 → AXIS_KINDS 的 key（使用者選的；沒選的用 kind_of 猜）
+
+
+def kind_of(name: str, unit: str) -> str:
+    """參數是哪一種數據：使用者選過的優先，不然依單位、名稱猜（閘極依「閘極」的設定分上下）。"""
+    k = PARAM_KIND.get(name)
+    if k in AXIS_KINDS:
+        return k
+    u = str(unit or "")
+    if u == "A":
+        return "current"
+    if u == "V":
+        if is_gate(name, "V") and not is_field(name, u):
+            role = gate_role(name)
+            if role == "name":                           # 依名稱：appl_BG → 背電極、appl_TG → 頂電極
+                tag = str(gate_tag(name) or "").upper()
+                role = "bottom" if tag.startswith("BG") else ("top" if tag.startswith("TG") else "gate")
+            return {"bottom": "bg", "top": "tg"}.get(role, "gate")
+        return "voltage"
+    if u == "T" or field_axis(name):
+        return "field"
+    if u == "K":
+        return "temp"
+    if u in ("Ohm", "ohm", "Ω"):
+        return "res"
+    if u == "deg":
+        return "angle"
+    return "other"
+
+
+def parse_unit(text: str, axis_unit: str):
+    """使用者打的顯示單位 → (除數, 顯示的寫法)；和這一軸的單位對不上（例如電流軸打 mV）→ None。
+    'nA' → (1e-9, 'nA')、'uA' → (1e-6, 'μA')、'A' → (1, 'A')、'kΩ'（電阻軸 Ohm）→ (1e3, 'kΩ')。"""
+    t = str(text or "").strip().replace("µ", "μ")
+    if not t or t == "自動":
+        return None
+    if t.startswith("u") and len(t) > 1:
+        t = "μ" + t[1:]
+    base, p = base_unit(t)
+    same = {"Ohm", "ohm", "Ω"}
+    if base == axis_unit or (base in same and axis_unit in same):
+        return p, t
+    return None
+
+
 def si_scale(values, unit: str, choice: str = "自動", name: str = None):
-    """回傳 (除數, 顯示單位)。例：1.2e-3 A → (1e-6, 'μA')。name：軸的參數名稱（電壓單位不套用在閘極）。"""
+    """回傳 (除數, 顯示單位)。例：1.2e-3 A → (1e-6, 'μA')。name：軸的參數名稱（電壓單位不套用在閘極；
+    v2.96.0：這個參數在 ✎ 軸名稱固定了單位 → 用那個）。"""
     if unit in ("", None):
         return 1.0, ""
+    if name and name in PARAM_UNIT and (not choice or choice == "自動"):
+        got = parse_unit(PARAM_UNIT[name], unit)
+        if got:
+            return got
     if (not choice or choice == "自動") and unit in UNIT_OVERRIDE \
             and not (unit == "V" and _volt_skip(values, UNIT_OVERRIDE[unit], name)):
         p = UNIT_OVERRIDE[unit]

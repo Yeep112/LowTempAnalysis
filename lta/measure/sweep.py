@@ -75,6 +75,26 @@ def setpoints(start, stop, points, twoway=False):
     return xs
 
 
+def check_settle(spec):
+    """「先等」的設定（1D：開始掃之前；2D：每條之前）：(秒數, 等溫度穩定?, 範圍 K)。v2.96.0 起 1D 也有。"""
+    try:
+        settle = float(spec.get("settle") or 0.0)
+    except (TypeError, ValueError):
+        raise SpecError("先等的秒數要是數字")
+    if not (0 <= settle <= 3600):
+        raise SpecError("先等要在 0～3600 秒")
+    settle_temp = bool(spec.get("settle_temp"))
+    try:
+        settle_tol = float(spec.get("settle_tol") or 0.002)
+    except (TypeError, ValueError):
+        raise SpecError("溫度穩定的範圍要是數字（K）")
+    if settle_temp and settle <= 0:
+        raise SpecError("等溫度穩定：「先等 s」要填最多等幾秒")
+    if settle_temp and not (0 < settle_tol <= 10):
+        raise SpecError("溫度穩定的範圍要在 0～10 K（例如 2m = 2 mK）")
+    return settle, settle_temp, settle_tol
+
+
 def check(cfg, spec, current=None, confirm=False):
     """檢查一次量測：每個設定值都在上限內、輸出和讀值都存在。回傳 (整理好的 spec, setpoints)。
     current = 目前各輸出的值（大幅改變要確認，例如閘極一次 > 5 V）。"""
@@ -96,6 +116,7 @@ def check(cfg, spec, current=None, confirm=False):
         raise SpecError("每點等待要是數字（秒）")
     if not (0 <= delay <= 600):
         raise SpecError("每點等待要在 0～600 秒")
+    settle, settle_temp, settle_tol = check_settle(spec)
     reads = [r for r in (spec.get("read") or []) if r]
     if not reads:
         raise SpecError("至少要記一個讀值")
@@ -120,7 +141,7 @@ def check(cfg, spec, current=None, confirm=False):
     clean = {"template": tpl, "sweep": name, "start": xs[0], "stop": float(spec.get("stop")), "points": int(spec.get("points")),
              "twoway": bool(spec.get("twoway")), "delay": delay, "read": reads, "fixed": fixed, "after": after,
              "label": str(spec.get("label") or "").strip(), "folder": str(spec.get("folder") or ""),
-             "new_db": bool(spec.get("new_db"))}
+             "new_db": bool(spec.get("new_db")), "settle": settle, "settle_temp": settle_temp, "settle_tol": settle_tol}
     return clean, xs
 
 
@@ -136,7 +157,7 @@ def estimate_seconds(cfg, spec, xs, current=None, t_read=0.02):
     t += S.ramp_seconds(cur.get(spec["sweep"]) or 0.0, xs[0], rate)
     step = abs(xs[1] - xs[0]) if len(xs) > 1 else 0.0
     per = max(spec.get("delay", 0.0), 0.0) + t_read + max(step / rate - S.DT, 0.0)
-    t += per * len(xs)
+    t += per * len(xs) + float(spec.get("settle") or 0.0)      # 先等（等溫度穩定：最多等這麼久）
     if spec.get("after") == "zero":
         t += S.ramp_seconds(xs[-1], 0.0, rate)
     elif spec.get("after") == "start":
@@ -215,21 +236,7 @@ def check2d(cfg, spec, current=None, confirm=False):
         raise SpecError("每點等待要是數字（秒）")
     if not (0 <= delay <= 600):
         raise SpecError("每點等待要在 0～600 秒")
-    try:
-        settle = float(spec.get("settle") or 0.0)
-    except (TypeError, ValueError):
-        raise SpecError("每條先等要是數字（秒）")
-    if not (0 <= settle <= 3600):
-        raise SpecError("每條先等要在 0～3600 秒")
-    settle_temp = bool(spec.get("settle_temp"))
-    try:
-        settle_tol = float(spec.get("settle_tol") or 0.002)
-    except (TypeError, ValueError):
-        raise SpecError("溫度穩定的範圍要是數字（K）")
-    if settle_temp and settle <= 0:
-        raise SpecError("等溫度穩定：「每條先等 s」要填最多等幾秒")
-    if settle_temp and not (0 < settle_tol <= 10):
-        raise SpecError("溫度穩定的範圍要在 0～10 K（例如 2m = 2 mK）")
+    settle, settle_temp, settle_tol = check_settle(spec)
     reads = [r for r in (spec.get("read") or []) if r]
     if not reads:
         raise SpecError("至少要記一個讀值")

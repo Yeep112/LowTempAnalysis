@@ -973,6 +973,58 @@ def check_v295():
     return "等溫度穩定（連續 3 筆在範圍內就開始、一直變就等滿、讀不到／沒更新照樣開始、停止馬上停）、排隊預計幾點做完、總結實際花多久、最近一份紀錄"
 
 
+@check("v2.96.0：1D 量測、排隊也可以「先等／等到溫度穩定」")
+def check_v296():
+    from . import sweep as SW
+    eng, _bk = _sim_engine()
+    tmp = TMP.mkdtemp("lta_measure_v296_")
+    try:
+        iv = {"template": "IV", "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 5, "read": ["V"],
+              "folder": os.path.join(tmp, "樣品")}
+        for bad, why in (({"settle_temp": True}, "最多等幾秒"), ({"settle": -1}, "0～3600")):
+            try:
+                SW.check(eng.cfg, dict(iv, **bad))
+                raise AssertionError(f"要擋下：{bad}")
+            except SW.SpecError as e:
+                assert why in str(e), (bad, e)
+        clean, xs = SW.check(eng.cfg, dict(iv, settle=120, settle_temp=True, settle_tol=0.001))
+        assert clean["settle"] == 120 and clean["settle_temp"] and clean["settle_tol"] == 0.001
+        assert SW.estimate_seconds(eng.cfg, clean, xs) - SW.estimate_seconds(eng.cfg, dict(clean, settle=0), xs) == 120
+        seen = []
+        eng._settle = lambda sp: seen.append((sp.get("fixed"), sp.get("settle"))) or True
+        for v in (0, 2):                                                # 排隊：換閘極之後每一個都先等
+            eng.enqueue(dict(iv, settle=30, fixed={"BG": v}))
+        eng.queue_start()
+        assert eng.wait_idle() and len(seen) == 2 and seen[1] == ({"BG": 2.0}, 30.0), seen
+        eng.start_sweep(dict(iv, settle=0), wait=True)
+        assert len(seen) == 2, "沒填先等就不等"
+        eng._abort.clear()
+        eng._settle = lambda sp: False                                  # 等的時候按停止：不寫 run、照樣收尾
+        eng.start_sweep(dict(iv, settle=10), wait=True)
+        assert eng.result["aborted"] and eng.result["run_id"] is None and eng.values["I"] == 0.0, eng.result
+    finally:
+        TMP.remove(tmp)
+    return "1D 先等（範圍檢查、預估時間加上去）、排隊每一個換閘極後都先等、沒填不等、等的時候停止不寫 run"
+
+
+def resize_cost(root, n=40):
+    """連續改 n 次視窗大小：(全部的秒數, 其中程式自己 Python 的秒數)。Tk 自己畫（_tkinter 的 call／update 本身）不算在後者。"""
+    import cProfile
+    import pstats
+    pr = cProfile.Profile()
+    t0 = time.time()
+    pr.enable()
+    for i in range(n):
+        root.geometry(f"{800 + 10 * i}x{500 + 5 * i}")
+        root.update()
+    pr.disable()
+    took = time.time() - t0
+    st = pstats.Stats(pr)
+    tk_own = sum(v[2] for (f, _l, fn), v in st.stats.items() if f == "~" and "_tkinter" in fn)
+    total_tt = sum(v[2] for v in st.stats.values())
+    return took, max(0.0, total_tt - tk_own)
+
+
 def S_LimitError():
     from . import safety as S
     return S.LimitError
@@ -1397,6 +1449,14 @@ def check_gui():
         assert len(_want) == 9 and list(sp2.cut_line.get_ydata()) == _want, "切線要是最後一條的 dV/dI"
         sp2.cut_deriv.set(False)
         # v2.94.0：2D 來回＋每條先等（表單 → 兩個 run，切線是同一條的去程、回程）
+        # v2.96.0：1D 的先等、等溫度穩定
+        sp.ent["settle"].delete(0, "end")
+        sp.ent["settle"].insert(0, "60")
+        sp.settle_temp.set(True)
+        _s1 = sp.spec()
+        assert _s1["settle"] == 60 and _s1["settle_temp"] is True and abs(_s1["settle_tol"] - 2e-3) < 1e-15, _s1
+        sp.ent["settle"].delete(0, "end")
+        sp.settle_temp.set(False)
         sp2.twoway.set(True)
         sp2.ent["settle"].insert(0, "0.1")
         sp2.settle_temp.set(True)                                           # v2.95.0：等到溫度穩定
@@ -1494,26 +1554,12 @@ def check_gui():
         con.tabs.select(0)
         root.geometry("1024x640")
         pump(0.2)
-        # 拖曳視窗：連續改大小不能卡。v2.91.0：扣掉這台電腦改一個空視窗大小本身要的時間（雲端 Windows 光是改視窗大小就很慢），
-        # 只算控制台自己多花的時間，才不會因為機器忙就失敗、也抓得到控制台真的變慢
-        blank = tk.Toplevel(root)
-        ttk_f = tk.Frame(blank)
-        ttk_f.pack(fill="both", expand=True)
-        blank.update()
-        t0 = time.time()
-        for i in range(40):
-            blank.geometry(f"{800 + 10 * i}x{500 + 5 * i}")
-            blank.update()
-        base = time.time() - t0
-        blank.destroy()
-        t0 = time.time()
-        for i in range(40):
-            root.geometry(f"{800 + 10 * i}x{500 + 5 * i}")
-            root.update()
-        took = time.time() - t0
-        # 門檻：雲端 Windows（沒有顯示卡的虛擬機）上 Tk 畫按鈕、表格本身就要 3～4 秒（本機 Linux 0.25 秒）；
-        # 這裡抓的是「程式自己的處理讓拖曳變得很卡」（例如每次都重畫圖：40 次 +2 秒以上）
-        assert took - base < 5.0, f"連續改大小太慢：{took:.1f} 秒（空視窗 {base:.1f} 秒，控制台多花 {took - base:.1f} 秒）"
+        # 拖曳視窗：連續改大小不能卡。v2.96.0：只算「程式自己的處理」（Python 的時間：例如每次都重畫圖、重排很多東西），
+        # 不算 Tk 自己畫按鈕、表格的時間——那個看電腦（使用者 2026-12-21：空視窗 0.3 秒、控制台 6.4 秒，
+        # 其中控制台自己的 Python 只有幾十 ms；以前扣空視窗的算法在 Tk 畫得慢的電腦上會誤判）。
+        took, own = resize_cost(root, 40)
+        assert own < 1.5, f"連續改大小時程式自己花太多時間：{own:.2f} 秒（40 次；全部 {took:.1f} 秒）"
+        assert took < 60, f"連續改大小 40 次要 {took:.1f} 秒（程式自己 {own:.2f} 秒）"
         con.close(shutdown_sim=False)
     finally:
         try:

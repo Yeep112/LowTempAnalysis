@@ -130,6 +130,10 @@ class Session:
         M.CUSTOM_SYMBOLS.clear()
         M.CUSTOM_SYMBOLS.update(g.get("symbols") or {})
         M.CUSTOM_SYMBOLS.update(s.get("__symbols__") or {})
+        M.PARAM_UNIT.clear()                                  # v2.96.0：每一軸固定的單位、數據種類（同介面）
+        M.PARAM_UNIT.update({k: v for k, v in dict(g.get("param_units") or {}, **(s.get("__units__") or {})).items() if v})
+        M.PARAM_KIND.clear()
+        M.PARAM_KIND.update(dict(g.get("param_kinds") or {}, **(s.get("__kinds__") or {})))
         M.FIELD_HOLDER = self.holder()
         RG.LOCKIN_AMP.clear()
         for r, a in (s.get("__lockin_amp__") or {}).items():
@@ -202,7 +206,7 @@ class _Applied:
         self.saved = dict(roles=dict(M.GATE_ROLES), sym=dict(M.CUSTOM_SYMBOLS), holder=M.FIELD_HOLDER,
                           amp=dict(RG.LOCKIN_AMP), iac=dict(RG.IAC_LABEL), cal=copy.deepcopy(GC.GATE_CAL),
                           spikes=copy.deepcopy(SP.SPIKES), pref=list(RG.PREFERRED_MEASURED),
-                          units=dict(M.UNIT_OVERRIDE))
+                          units=dict(M.UNIT_OVERRIDE), punit=dict(M.PARAM_UNIT), pkind=dict(M.PARAM_KIND))
         self.sess.apply(channel=self.channel, units=self.units)
         return self.sess
 
@@ -214,6 +218,8 @@ class _Applied:
         s = self.saved
         M.GATE_ROLES.clear(); M.GATE_ROLES.update(s["roles"])                 # noqa: E702
         M.CUSTOM_SYMBOLS.clear(); M.CUSTOM_SYMBOLS.update(s["sym"])           # noqa: E702
+        M.PARAM_UNIT.clear(); M.PARAM_UNIT.update(s["punit"])                 # noqa: E702
+        M.PARAM_KIND.clear(); M.PARAM_KIND.update(s["pkind"])                 # noqa: E702
         M.FIELD_HOLDER = s["holder"]
         RG.LOCKIN_AMP.clear(); RG.LOCKIN_AMP.update(s["amp"])                 # noqa: E702
         RG.IAC_LABEL.clear(); RG.IAC_LABEL.update(s["iac"])                   # noqa: E702

@@ -178,6 +178,10 @@ def main(out_dir, size="1366x768", scale=None):
                     _pump(root, app, 0.4)
                     shot("閘極換算_視窗", full=True)
                     app._gatecal_dlg.destroy()
+                    gw_ = app.edit_gate_roles()                   # v2.96.0：✎ 軸名稱（種類、預設名稱、顯示單位）
+                    _pump(root, app, 0.4)
+                    shot("軸名稱_視窗", full=True)
+                    gw_.destroy()
                 except Exception as e:
                     print("  ✗ 閘極換算截圖失敗：", e)
             if name == "2D_磁場_切換電流_門檻檢查":     # 多張圖：摺疊色圖（其他放大）、存圖選要存哪幾張

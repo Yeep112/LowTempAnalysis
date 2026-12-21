@@ -48,7 +48,12 @@ def load(db_path):
             pass
     gatecal = dict(glob.get("gatecal_default") or {})
     gatecal.update(per.get("__gatecal__") or {})
-    return {"symbols": symbols, "gate_roles": roles, "run_labels": runl, "gatecal": gatecal}
+    units = dict(glob.get("param_units") or {})
+    units.update(per.get("__units__") or {})
+    kinds = dict(glob.get("param_kinds") or {})
+    kinds.update(per.get("__kinds__") or {})
+    return {"symbols": symbols, "gate_roles": roles, "run_labels": runl, "gatecal": gatecal,
+            "units": {k: v for k, v in units.items() if v}, "kinds": kinds}
 
 
 def apply(names):
@@ -57,6 +62,10 @@ def apply(names):
     M.GATE_ROLES.update(names.get("gate_roles") or {})
     M.CUSTOM_SYMBOLS.clear()
     M.CUSTOM_SYMBOLS.update(names.get("symbols") or {})
+    M.PARAM_UNIT.clear()
+    M.PARAM_UNIT.update(names.get("units") or {})
+    M.PARAM_KIND.clear()
+    M.PARAM_KIND.update(names.get("kinds") or {})
     from . import gatecal as GC
     GC.apply(names.get("gatecal") or {})
 

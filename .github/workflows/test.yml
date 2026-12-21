@@ -18,13 +18,15 @@ jobs:
   test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 18          # v2.91.0：截圖多了量測的三張，Windows 3.13 整個跑完約 12～13 分鐘
+    timeout-minutes: 18          # v2.96.0：截圖拆成自己的一台（和自我測試同時跑），每台約 5～8 分鐘
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
-          - { name: "Windows · Python 3.13", os: windows-latest, python: "3.13", bat: false, shots: true, pkgs: "numpy scipy matplotlib openpyxl" }
+          - { name: "Windows · Python 3.13", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
+          # v2.96.0：介面截圖（3 種螢幕大小）＋效能量測自己一台，和上面的自我測試同時跑（以前接在 3.13 後面，一台要 15 分鐘）
+          - { name: "Windows · 介面截圖（Python 3.13）", os: windows-latest, python: "3.13", bat: false, shots: true, only_shots: true, pkgs: "numpy scipy matplotlib openpyxl" }
           - { name: "Mac · Python 3.12", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
           # 量測電腦：qcodes 0.38.1 + Python 3.9（套件也用那時候的版本：numpy 1.x、matplotlib 3.5.x；
           # 2026-12-15 量測電腦的 Anaconda 是 matplotlib 3.5：色條沒有 get_subplotspec、沒有 matplotlib.layout_engine，改用一樣的版本測）
@@ -43,7 +45,7 @@ jobs:
       - name: 安裝套件
         run: python -m pip install --quiet ${{ matrix.pkgs }}
       - name: 自我測試（含軟體視窗）
-        if: ${{ !matrix.bat }}
+        if: ${{ !matrix.bat && !matrix.only_shots }}
         run: python -m lta selftest
       - name: 介面截圖（檢查文字有沒有被切掉）
         if: ${{ matrix.shots }}

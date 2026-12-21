@@ -8374,6 +8374,45 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._save_per_run()
             app._load_per_run()
             assert app._gatecal.get("appl_TG", {}).get("d_nm") == 57.8, "閘極換算沒有存在資料庫"
+            _lap("✎ 軸名稱（種類、預設名稱、顯示單位）")
+            # v2.96.0（使用者 2026-12-21）：先選是哪一種數據 → 名稱、單位有預設選項；名稱裡打的單位自動拿掉
+            _keep_sym, _keep_u, _keep_k = dict(app._symbols), dict(app._param_units), dict(app._param_kinds)
+            app._symbols["appl_current"] = "I (nA)"                             # 以前存了帶單位的名稱
+            app._apply_gate_roles()
+            gw = app.edit_gate_roles()
+            assert gw._syms["appl_current"].get() == "I", "打開就先拿掉名稱裡的單位"
+            assert gw._kinds["appl_current"].get() == "電流" and gw._kinds["appl_TG"].get().startswith("頂電極"), \
+                (gw._kinds["appl_current"].get(), gw._kinds["appl_TG"].get())
+            assert "I_ds" in gw._name_boxes["appl_current"]["values"] and "nA" in gw._unit_boxes["appl_current"]["values"]
+            assert "mV" not in gw._unit_boxes["appl_current"]["values"], "電流軸不能選電壓的單位"
+            gw._syms["appl_current"].set("I_bias [uA]")
+            gw._units["appl_current"].set("nA")
+            gw._units["appl_TG"].set("nA")                                      # 對不上：不存、提醒
+            gw._kinds["appl_TG"].set(M.AXIS_KINDS["bg"]["label"])
+            gw._fill("appl_TG")
+            gw._ok()
+            assert app._symbols["appl_current"] == "I_bias" and app._param_units["appl_current"] == "nA", app._param_units
+            assert "appl_TG" not in app._param_units and app._axes.get("appl_TG") == "bottom", (app._param_units, app._axes)
+            assert M.kind_of("appl_TG", "V") == "bg" and M.gate_role("appl_TG") == "bottom"
+            assert "不用打" in gw._last_msg and "對不上" in gw._last_msg, gw._last_msg
+            import numpy as _np2
+            _ax_ = M.Axis("appl_current", "A", _np2.array([-1e-6, 1e-6]))
+            _vals, _lab = _ax_.scaled()
+            assert _lab == "I$_\\mathrm{bias}$ (nA)" and abs(_vals.max() - 1000) < 1e-6, (_lab, _vals.max())
+            app._save_per_run()
+            app._load_per_run()
+            assert app._param_units.get("appl_current") == "nA" and app._axes.get("appl_TG") == "bottom", "沒有存在資料庫"
+            app._symbols["appl_current"] = ""
+            gw = app.edit_gate_roles()                                          # 不是閘極的參數選別的種類：存「種類」
+            gw._kinds["meas_voltage_K2"].set(M.AXIS_KINDS["other"]["label"])
+            gw._fill("meas_voltage_K2")
+            assert gw._unit_boxes["meas_voltage_K2"]["values"] == ("自動",) or list(gw._unit_boxes["meas_voltage_K2"]["values"]) == ["自動"]
+            gw._ok()
+            assert app._param_kinds.get("meas_voltage_K2") == "other" and M.kind_of("meas_voltage_K2", "V") == "other"
+            app._symbols, app._param_units, app._param_kinds = _keep_sym, _keep_u, _keep_k
+            app._axes.pop("appl_TG", None)
+            app._apply_gate_roles()
+            app._save_per_run()
             _lap("🎚 色階")
             # 🎚 色階：記住上下限與 gamma，重畫後套用；色階視窗打得開
             import numpy as _np

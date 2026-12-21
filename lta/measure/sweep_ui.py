@@ -277,6 +277,23 @@ class SweepPanel:
             ttk.Checkbutton(f, text="來回（起點 → 終點 → 起點）", variable=self.twoway,
                             command=self._changed).grid(row=row, column=0, columnspan=4, sticky="w", pady=2)
             row += 1
+            lab("開始前先等 s", row)                       # v2.96.0：1D 也可以先等（換閘極、換溫度之後；排隊每一個都會等）
+            e = ttk.Entry(f, width=9)
+            e.grid(row=row, column=1, sticky="ew", pady=2)
+            self.ent["settle"] = e
+            row += 1
+            self.settle_temp = tk.BooleanVar(value=False)
+            self.chk_temp = ttk.Checkbutton(f, text="等到溫度穩定：CH9 變化 ≤", variable=self.settle_temp,
+                                            command=self._changed)
+            self.chk_temp.grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+            e = ttk.Entry(f, width=9)
+            e.grid(row=row, column=3, sticky="ew", pady=2)
+            self.ent["settle_tol"] = e
+            row += 1
+            ttk.Label(f, text="先等：固定值（例如閘極）設好、走到起點之後先等再掃；勾「等到溫度穩定」：最近 3 筆 Fridge log 的 CH9 "
+                              "差在範圍內就開始，最多等上面的秒數（單位 K，2m = 2 mK）。排隊時每一個都會等。",
+                      foreground="#777777", wraplength=300, justify="left").grid(row=row, column=0, columnspan=4, sticky="w")
+            row += 1
         else:                                              # v2.94.0：2D 來回、每條先等
             lab("每條先等 s", row)
             e = ttk.Entry(f, width=9)
@@ -461,8 +478,7 @@ class SweepPanel:
                 e.delete(0, "end")
                 e.insert(0, str(fm.get(k, "")))
         self.twoway.set(bool(fm.get("twoway")))
-        if self.dim == 2:
-            self.settle_temp.set(bool(fm.get("settle_temp")))
+        self.settle_temp.set(bool(fm.get("settle_temp")))
         self.after.set(AFTER.get(fm.get("after") or self._default_after(), "歸零"))
         self.fix_val.delete(0, "end")
         self.fix_val.insert(0, str(fm.get("fixed_value", "")))
@@ -480,7 +496,7 @@ class SweepPanel:
                  "label": "", "folder": ""}
         else:
             d = {"template": "IV", "start": "-1u", "stop": "1u", "points": 101, "delay": 0.05, "twoway": False, "label": "",
-                 "folder": ""}
+                 "folder": "", "settle": 0, "settle_temp": False, "settle_tol": "2m"}
         try:
             with open(P.path(FORM_FILE), encoding="utf-8") as f:
                 got = json.load(f)
@@ -500,9 +516,9 @@ class SweepPanel:
         fm.update(template=self._template_key(), twoway=self.twoway.get(), sweep=self.swp.get(),
                   after={v: k for k, v in AFTER.items()}.get(self.after.get(), ""), fixed_out=self.fix_out.get(),
                   fixed_value=self.fix_val.get().strip(), read=[k for k, v in self.read_vars.items() if v.get()])
+        fm["settle_temp"] = self.settle_temp.get()
         if self.slow is not None:
             fm["slow"] = self.slow.get()
-            fm["settle_temp"] = self.settle_temp.get()
         return fm
 
     def save_form(self):
@@ -646,12 +662,12 @@ class SweepPanel:
                "read": [k for k, v in self.read_vars.items() if v.get()],
                "label": self.ent["label"].get().strip(), "folder": self.ent["folder"].get().strip(),
                "new_db": self.new_db.get()}
-        nums = [("start", "起點"), ("stop", "終點"), ("delay", "每點等")]
+        nums = [("start", "起點"), ("stop", "終點"), ("delay", "每點等"), ("settle", "先等"), ("settle_tol", "溫度穩定範圍")]
         ints = [("points", "點數")]
+        out["settle_temp"] = self.settle_temp.get()
         if self.dim == 2:
             out["slow"] = self.slow.get()
-            out["settle_temp"] = self.settle_temp.get()
-            nums += [("slow_start", "慢軸起點"), ("slow_stop", "慢軸終點"), ("settle", "每條先等"), ("settle_tol", "溫度穩定範圍")]
+            nums += [("slow_start", "慢軸起點"), ("slow_stop", "慢軸終點")]
             ints += [("slow_points", "慢軸點數")]
         for k, t in nums:
             if k in ("settle", "settle_tol") and not self.ent[k].get().strip():

@@ -352,6 +352,8 @@ class Engine:
                     break
             if not aborted:                                          # 2. 掃描的輸出走到起點
                 aborted = not self._ramp_to(name, xs[0])
+            if not aborted and spec.get("settle"):                   # v2.96.0：開始掃之前先等（等溫度穩定）
+                aborted = not self._settle(spec)
             if not aborted:
                 T = self._temp_meta()
                 temp_txt = (f"{T * 1e3:.0f}mK" if T < 1 else f"{T:.3g}K") if T is not None else ""

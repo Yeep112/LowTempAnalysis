@@ -307,6 +307,8 @@ class App(OutputMixin, MeasureMixin):
         self._lockin_amp = {}           # 這個資料庫每一筆手動填的 lock-in 交流激發振幅：run_id -> 數值
         self._eraser_on = False         # v2.72.0「⌫ 橡皮擦」：開著時點圖 = 拿掉最近的原始點（core/spikes.py）
         self._symbols = {}              # 這個資料庫自訂的軸名稱：參數名稱 -> 符號（例如 appl_voltage -> V_ds）
+        self._param_units = {}          # v2.96.0：這個資料庫每一軸固定的顯示單位（參數名稱 -> "nA"）
+        self._param_kinds = {}          # v2.96.0：使用者選的數據種類（參數名稱 -> "current"…）
         self.run_labels = {}            # 這個資料庫自訂的圖例名稱：run_id -> 文字（所有圖都用）
         self._snap_col_vals = {}        # run 清單「ⓘ 儀器設定」那一欄的值（背景讀）
         self._param_conds = None
@@ -6725,6 +6727,14 @@ class App(OutputMixin, MeasureMixin):
         M.CUSTOM_SYMBOLS.clear()                         # 自訂軸名稱：全部資料庫的預設 → 這個資料庫自己的
         M.CUSTOM_SYMBOLS.update(self.gui_settings.get("symbols") or {})
         M.CUSTOM_SYMBOLS.update(self._symbols or {})
+        M.PARAM_UNIT.clear()                             # v2.96.0：每一軸固定的單位、數據種類（同上：預設 → 這個資料庫）
+        M.PARAM_UNIT.update(self.gui_settings.get("param_units") or {})
+        M.PARAM_UNIT.update(getattr(self, "_param_units", None) or {})
+        for _k in [k for k, v in M.PARAM_UNIT.items() if not v]:
+            M.PARAM_UNIT.pop(_k)
+        M.PARAM_KIND.clear()
+        M.PARAM_KIND.update(self.gui_settings.get("param_kinds") or {})
+        M.PARAM_KIND.update(getattr(self, "_param_kinds", None) or {})
         M.FIELD_HOLDER = self.holder()                   # 樣品放在哪一種 holder → B⊥ / B∥x / B∥y / B∥z
         from ..core import registry as _RG
         _RG.LOCKIN_AMP.clear()
@@ -7308,7 +7318,7 @@ class App(OutputMixin, MeasureMixin):
                  "寫法：V_ds → V 加下標 ds；也可以用 $...$ 寫數學式。空白 = 自動。設定存在這個資料庫。\n"
                  "這裡改的是「所有圖」。只想改這一張圖、或只改這個分析的圖：在圖上點兩下那個軸標籤，"
                  "或用圖上方的「✎ 標題、軸標籤與範圍」，可以選「只有這張圖」或「這個分析的所有圖」。",
-                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 6))
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=720).pack(anchor="w", padx=12, pady=(10, 6))
         roles = list(M.GATE_ROLES_INFO)
         labels = [M.GATE_ROLES_INFO[r]["label"] for r in roles]
         role_vars, sym_vars = {}, {}
@@ -7325,21 +7335,61 @@ class App(OutputMixin, MeasureMixin):
                 role_vars[n] = var
         tk.Label(dlg, text="✎ 軸名稱", bg=T.CARD, fg=T.ACCENTS["1D"]["text"],
                  font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
+        tk.Label(dlg, text="先選「是哪一種數據」，名稱、單位就有常用的選項（下拉選或自己打）。單位會照數值自動加在名稱後面，"
+                           "名稱裡不用打單位；要固定某個單位（例如電流一律 nA）用「顯示單位」。",
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=720).pack(anchor="w", padx=12, pady=(0, 4))
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="x", padx=12)
-        for c, h in enumerate(("參數", "單位", "自動的名稱", "自訂名稱（例如 V_ds、I_ds、V_g、B_z）", "用在")):
+        for c, h in enumerate(("參數", "資料庫單位", "是哪一種數據", "自動的名稱", "名稱（下拉或自己打，空白 = 自動）", "顯示單位",
+                               "用在")):
             tk.Label(body, text=h, bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=0, column=c, sticky="w", padx=(0, 10))
+        kind_keys = list(M.AXIS_KINDS)
+        kind_labels = [M.AXIS_KINDS[k]["label"] for k in kind_keys]
+        kind_vars, unit_vars, name_boxes, unit_boxes = {}, {}, {}, {}
+        stripped_now = []
+
+        def fill_choices(n, first=False):
+            """選了種類 → 名稱、單位的下拉選項跟著換；閘極的上下也跟著改。"""
+            kk = kind_keys[kind_labels.index(kind_vars[n].get())]
+            info = M.AXIS_KINDS[kk]
+            auto = M.plain(M.strip_unit(M.auto_symbol(n, units[n])))
+            name_boxes[n]["values"] = [""] + [x for x in info["names"] if x != auto] + ([auto] if auto else [])
+            ok_units = info["units"] if info.get("unit") in (units[n], None) or not units[n] else []
+            unit_boxes[n]["values"] = ["自動"] + list(ok_units)
+            if not first and n in role_vars and info.get("role"):
+                role_vars[n].set(labels[roles.index(info["role"])])
         for k, n in enumerate(names, start=1):
             u = units[n]
             used = sum(1 for r in self.all_runs if n in r.setpoints or n in r.measured)
             tk.Label(body, text=n, bg=T.CARD, fg=T.TEXT, font=T.font(9)).grid(row=k, column=0, sticky="w", padx=(0, 10))
             tk.Label(body, text=u or "—", bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=k, column=1, sticky="w", padx=(0, 10))
-            tk.Label(body, text=M.plain(M.auto_symbol(n, u)), bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(
-                row=k, column=2, sticky="w", padx=(0, 10))
-            var = tk.StringVar(value=str(M.CUSTOM_SYMBOLS.get(n) or ""))
-            ttk.Entry(body, textvariable=var, width=16).grid(row=k, column=3, sticky="w", padx=(0, 10), pady=1)
-            tk.Label(body, text=f"{used} 筆", bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=k, column=4, sticky="w")
+            kv = tk.StringVar(value=M.AXIS_KINDS[M.kind_of(n, u)]["label"])
+            kb = ttk.Combobox(body, textvariable=kv, values=kind_labels, state="readonly", width=13)
+            kb.grid(row=k, column=2, sticky="w", padx=(0, 10), pady=1)
+            kind_vars[n] = kv
+            tk.Label(body, text=M.plain(M.strip_unit(M.auto_symbol(n, u))), bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(
+                row=k, column=3, sticky="w", padx=(0, 10))
+            cur = str(M.CUSTOM_SYMBOLS.get(n) or "")
+            clean = M.strip_unit(cur)
+            if clean != cur:                                  # 以前存的名稱帶單位（例如 I (nA)）：先拿掉，按確定才存
+                stripped_now.append(f"{cur} → {clean}")
+            var = tk.StringVar(value=clean)
+            nb = ttk.Combobox(body, textvariable=var, width=14)
+            nb.grid(row=k, column=4, sticky="w", padx=(0, 10), pady=1)
+            name_boxes[n] = nb
+            uv = tk.StringVar(value=str(M.PARAM_UNIT.get(n) or "自動"))
+            ub = ttk.Combobox(body, textvariable=uv, width=7)
+            ub.grid(row=k, column=5, sticky="w", padx=(0, 10), pady=1)
+            unit_boxes[n], unit_vars[n] = ub, uv
+            tk.Label(body, text=f"{used} 筆", bg=T.CARD, fg=T.FAINT, font=T.font(8)).grid(row=k, column=6, sticky="w")
             sym_vars[n] = var
+            fill_choices(n, first=True)
+            kb.bind("<<ComboboxSelected>>", lambda e, n_=n: fill_choices(n_))
+        if stripped_now:
+            tk.Label(dlg, text="⚠ 名稱裡的單位拿掉了（單位會自動加，不用打）：" + "、".join(stripped_now)
+                     + "。按「確定」存起來；要固定單位請用「顯示單位」。",
+                     bg=T.CARD, fg=T.WARNING, font=T.font(9), justify="left",
+                     wraplength=720).pack(anchor="w", padx=12, pady=(4, 0))
         as_default = tk.BooleanVar(value=False)
         ttk.Checkbutton(dlg, text="其他資料庫也預設這樣設定（閘極與軸名稱）", variable=as_default).pack(
             anchor="w", padx=12, pady=(10, 0))
@@ -7347,6 +7397,8 @@ class App(OutputMixin, MeasureMixin):
         def clear_all():
             for var in sym_vars.values():
                 var.set("")
+            for uv in unit_vars.values():
+                uv.set("自動")
 
         def ok():
             glob_r = dict(self.gui_settings.get("gate_roles") or {})
@@ -7354,10 +7406,45 @@ class App(OutputMixin, MeasureMixin):
             for n, var in role_vars.items():
                 role = roles[labels.index(var.get())]
                 self._axes[n] = role
+                M.GATE_ROLES[n] = role                         # 下面判斷「種類是不是自動猜的」要用新的上下
                 if as_default.get():
                     glob_r[n] = role
+            bad_units, stripped = [], []
+            glob_u = dict(self.gui_settings.get("param_units") or {})
+            glob_k = dict(self.gui_settings.get("param_kinds") or {})
+            for n, uv in unit_vars.items():                     # v2.96.0：顯示單位（要和這一軸的單位對得上）
+                uu = uv.get().strip()
+                if uu in ("", "自動"):
+                    uu = ""
+                elif M.parse_unit(uu, units[n]) is None:
+                    bad_units.append(f"{n}：{uu}（這一軸是 {units[n] or '沒有單位'}）")
+                    continue
+                if uu:
+                    self._param_units[n] = uu
+                elif n in glob_u:
+                    self._param_units[n] = ""                   # 這個資料庫用自動（蓋過預設）
+                else:
+                    self._param_units.pop(n, None)
+                if as_default.get():
+                    if uu:
+                        glob_u[n] = uu
+                    else:
+                        glob_u.pop(n, None)
+            for n, kv in kind_vars.items():                     # 種類：和自動猜的一樣就不存
+                kk = kind_keys[kind_labels.index(kv.get())]
+                M.PARAM_KIND.pop(n, None)
+                self._param_kinds.pop(n, None)
+                if kk != M.kind_of(n, units[n]):
+                    self._param_kinds[n] = kk
+                    if as_default.get():
+                        glob_k[n] = kk
+                elif as_default.get():
+                    glob_k.pop(n, None)
             for n, var in sym_vars.items():
-                v = var.get().strip()
+                raw = var.get().strip()
+                v = M.strip_unit(raw)
+                if v != raw:
+                    stripped.append(f"{raw} → {v}")
                 if as_default.get():
                     if v:
                         glob_s[n] = v
@@ -7372,6 +7459,8 @@ class App(OutputMixin, MeasureMixin):
             if as_default.get():
                 self.gui_settings["gate_roles"] = glob_r
                 self.gui_settings["symbols"] = glob_s
+                self.gui_settings["param_units"] = glob_u
+                self.gui_settings["param_kinds"] = glob_k
                 ST.save_settings(self.gui_settings)
             self._apply_gate_roles()
             self._save_per_run()
@@ -7379,7 +7468,14 @@ class App(OutputMixin, MeasureMixin):
             self._fill_tree()
             self._update_conditions()
             changed = [f"{n} = {M.plain(M.symbol(n, units[n]))}" for n in names if M.CUSTOM_SYMBOLS.get(n)]
-            self.status("軸名稱已更新" + ("：" + "、".join(changed[:4]) if changed else "（全部自動）"), "ok")
+            fixed_u = [f"{n} 用 {M.PARAM_UNIT[n]}" for n in names if M.PARAM_UNIT.get(n)]
+            msg = "軸名稱已更新" + ("：" + "、".join((changed + fixed_u)[:4]) if changed or fixed_u else "（全部自動）")
+            if stripped:
+                msg += "；名稱裡的單位拿掉了（單位會自動加，不用打）：" + "、".join(stripped[:3])
+            if bad_units:
+                msg += "；這些顯示單位對不上、沒有存：" + "、".join(bad_units[:3])
+            self.status(msg, "warn" if (stripped or bad_units) else "ok")
+            win._last_msg = msg
             if self.tree.selection():
                 self._schedule_plot()
         bf = tk.Frame(dlg, bg=T.CARD)
@@ -7388,6 +7484,7 @@ class App(OutputMixin, MeasureMixin):
         ttk.Button(bf, text="全部改回自動", style="Ghost.TButton", command=clear_all).pack(side="right", padx=6)
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         win._ok, win._vars, win._default, win._syms = ok, role_vars, as_default, sym_vars
+        win._kinds, win._units, win._name_boxes, win._unit_boxes, win._fill = kind_vars, unit_vars, name_boxes, unit_boxes, fill_choices
         _sf.fit()
         return win
 
@@ -9202,6 +9299,7 @@ class App(OutputMixin, MeasureMixin):
         from ..core import spikes as _SPK
         _SPK.clear()                                     # v2.72.0：移除的跳點（每個資料庫自己的）
         self._symbols = {}
+        self._param_units, self._param_kinds = {}, {}
         self.run_labels = {}
         self._pipeline = PL.normalize(None)
         self._notes = []
@@ -9224,6 +9322,8 @@ class App(OutputMixin, MeasureMixin):
             self._lockin_amp = {int(r): float(v) for r, v in (data.pop("__lockin_amp__", {}) or {}).items() if v}
             _SPK.SPIKES.update(_SPK.from_store(data.pop("__spikes__", None)))
             self._symbols = dict(data.pop("__symbols__", {}) or {})
+            self._param_units = dict(data.pop("__units__", {}) or {})
+            self._param_kinds = dict(data.pop("__kinds__", {}) or {})
             self.run_labels = {int(r): v for r, v in (data.pop("__runlabels__", {}) or {}).items() if v}
             self._pipeline = PL.normalize(data.pop("__pipeline__", None))
             self._notes = [n for n in (data.pop("__notes__", None) or []) if isinstance(n, dict) and n.get("id")]
@@ -9331,6 +9431,10 @@ class App(OutputMixin, MeasureMixin):
                 allc[self.db.name]["__spikes__"] = _SPK.to_store()
             if self._symbols:
                 allc[self.db.name]["__symbols__"] = self._symbols
+            if self._param_units:
+                allc[self.db.name]["__units__"] = self._param_units
+            if self._param_kinds:
+                allc[self.db.name]["__kinds__"] = self._param_kinds
             if self.run_labels:
                 allc[self.db.name]["__runlabels__"] = {str(r): v for r, v in self.run_labels.items() if v}
             if self._notes:
