@@ -1218,7 +1218,9 @@ class App(OutputMixin, MeasureMixin):
         ex = tk.Label(data, text=self._search_ex_text, bg=T.CARD, fg=T.FAINT,
                       font=T.font(8), anchor="w", justify="left")
         self._search_ex = ex
-        ex.pack(fill="x")
+        self._search_row = fr
+        if not self._small_screen():                    # v2.97.0：螢幕矮時範例那一行先不放（多一列給清單）；打錯時才出現警告
+            ex.pack(fill="x")
         Tooltip(ex, search_tip)
         one_line(ex)                                    # v2.85.0：範例只佔一行（看不懂的條件才展開成完整的警告）
         self._build_holder_bar(data)                    # 🧲 樣品放在哪一種 holder（有磁場資料、還沒回答時才出現）
@@ -1402,7 +1404,9 @@ class App(OutputMixin, MeasureMixin):
         ttk.Button(btn, text="▶  繪圖", style="Accent.TButton", command=self.plot).pack(side="left", fill="x", expand=True)
         ttk.Button(btn, text="⬇ 存圖", style="Ghost.TButton", command=self.save_figure).pack(side="left", padx=(6, 0))
         ttk.Button(btn, text="⇩ CSV", style="Ghost.TButton", command=self.export_csv).pack(side="left", padx=(6, 0))
-        ttk.Button(btn, text="⧉ 新視窗", style="Ghost.TButton", command=self.pop_out).pack(side="left", padx=(6, 0))
+        b_pop = ttk.Button(btn, text="⧉", width=3, style="Ghost.TButton", command=self.pop_out)   # v2.97.0：窄的時候被切掉 → 只放圖示
+        b_pop.pack(side="left", padx=(6, 0))
+        Tooltip(b_pop, "⧉ 新視窗：這張圖另外開一個視窗（可以放到另一個螢幕、和別張並排比較）")
 
     def _build_right(self, parent):
         head = tk.Frame(parent, bg=T.CARD)
@@ -1427,8 +1431,8 @@ class App(OutputMixin, MeasureMixin):
                                   anchor="w", justify="left", width=1)
         self.plot_title.configure(justify="left")
         # v2.85.0（第二份清單「圖上方併成 1–2 列」）：標題、提示都只佔一行，放不下的變「…」，滑鼠移上去看完整的
-        Tooltip(self.plot_title, lambda: self.title_text() if self.plot_title.cget("text") != self.title_text() else "")
-        one_line(self.plot_title)
+        Tooltip(self.plot_title, lambda: self.title_text() if self.plot_title.cget("text").replace("\n", "") != self.title_text() else "")
+        one_line(self.plot_title, lines=2)                 # v2.97.0：功能名稱放不下時換成兩行（以前只有一行加「…」）
         self._hint_tip = Tooltip(self.plot_hint, lambda: getattr(self, "_hint_full", "") or "")
         one_line(self.plot_hint)
         self.cards_row = tk.Frame(self._head_extra, bg=T.CARD)   # 結果卡：最重要的幾個數字（點一下複製）
@@ -1636,7 +1640,75 @@ class App(OutputMixin, MeasureMixin):
             self.toggle_focus()
             if self._text_open:
                 return
+        if self.text_peek_open():                         # 浮動的小面板開著：收起
+            return self.hide_text_peek()
+        if not self._text_open and self._text_space_small():
+            return self.show_text_peek()                  # v2.97.0：圖的空間不夠：浮在圖下方的小面板，不擠圖
         self._set_text_open(not self._text_open)
+
+    # ---- v2.97.0（使用者建議 16）：螢幕矮的時候，文字結果用浮在圖下方的小面板看（不把圖擠小）
+    def _text_space_small(self):
+        try:
+            return int(self.plot_host.winfo_height() or 0) < T.px(380)
+        except (tk.TclError, AttributeError, ValueError):
+            return False
+
+    def text_peek_open(self):
+        p = getattr(self, "_text_peek", None)
+        try:
+            return p is not None and p.winfo_exists() and p.winfo_ismapped()
+        except tk.TclError:
+            return False
+
+    def show_text_peek(self):
+        parent = self._text_bar.master
+        p = getattr(self, "_text_peek", None)
+        if p is None or not p.winfo_exists():
+            p = self._text_peek = tk.Frame(parent, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER)
+            head = tk.Frame(p, bg=T.CARD)
+            head.pack(side="top", fill="x", padx=6, pady=(4, 2))
+            tk.Label(head, text="≡ 文字結果", bg=T.CARD, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left")
+            ttk.Button(head, text="✕ 收起", style="Small.TButton", command=self.hide_text_peek).pack(side="right")
+            ttk.Button(head, text="↗ 視窗", style="Small.TButton",
+                       command=lambda: (self.hide_text_peek(), self.show_text_window())).pack(side="right", padx=(0, 6))
+            body = tk.Frame(p, bg=T.CARD)
+            body.pack(side="top", fill="both", expand=True, padx=6, pady=(0, 6))
+            t = tk.Text(body, wrap="word", font=self.text.cget("font"), bg=T.CARD, fg=T.TEXT, relief="flat", height=8)
+            sb = ttk.Scrollbar(body, orient="vertical", command=t.yview)
+            t.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            t.pack(side="left", fill="both", expand=True)
+            p._text = t
+            p.bind("<Escape>", lambda e: self.hide_text_peek())
+            t.bind("<Escape>", lambda e: self.hide_text_peek())
+        t = p._text
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        try:
+            t.insert("1.0", self.text.get("1.0", "end").rstrip())
+        except tk.TclError:
+            pass
+        t.configure(state="disabled")
+        try:
+            h = max(T.px(140), min(T.px(280), int(parent.winfo_height() * 0.45)))
+            bar_h = self._text_bar.winfo_height() + T.px(4)
+        except (tk.TclError, ValueError):
+            h, bar_h = T.px(200), T.px(30)
+        p.place(in_=parent, relx=0, rely=1.0, y=-bar_h, relwidth=1.0, height=h, anchor="sw")
+        p.lift()
+        t.focus_set()
+        self._text_summary.configure(text="▾ 點這一列收起（文字結果浮在圖上；「↗ 視窗」可以放到旁邊）", fg=T.FAINT)
+        return p
+
+    def hide_text_peek(self):
+        p = getattr(self, "_text_peek", None)
+        if p is not None:
+            try:
+                p.place_forget()
+            except tk.TclError:
+                pass
+        self._update_text_summary()
+        return None
 
     def _update_text_summary(self):
         """收起時在標題列顯示結果的第一行（點一下展開）。"""
@@ -1651,7 +1723,8 @@ class App(OutputMixin, MeasureMixin):
         if len(first) > 110:
             first = first[:108] + "…"
         err = bool(getattr(self, "_text_err", False))
-        self._text_summary.configure(text=(first + "　▸ 點一下展開") if first else "▸ 點一下展開",
+        # v2.97.0：「點一下展開」放前面（以前放在最後，第一行太長時被切掉，看不出可以點）
+        self._text_summary.configure(text=("▸ 展開｜" + first) if first else "▸ 點一下展開",
                                      fg=T.ERROR if err else T.MUTED, cursor="hand2")
 
     # ---------------------------------------------------------------- 專注模式（F11）
@@ -2318,6 +2391,30 @@ class App(OutputMixin, MeasureMixin):
             return ""
         return self.run_title(names[0], ids)                # v2.92.1（使用者 2026-12-21）：標題標第幾個 run
 
+    def _short_title(self, auto, items=None):
+        """(短標題, 圖下方的小字)：自動標題比圖寬時 →（「run 9 · 1.6 K」, 完整名稱）；放得下 → ("", "")。"""
+        try:
+            from matplotlib.textpath import TextToPath
+            from matplotlib.font_manager import FontProperties
+            w_pt = TextToPath().get_text_width_height_descent(auto, FontProperties(size=11), ismath=False)[0]
+            if w_pt <= self.fig.get_figwidth() * 72 * 0.92:
+                return "", ""
+        except Exception:
+            if len(auto) <= 45:
+                return "", ""
+        items = self.last_items if items is None else items
+        infos = [getattr(it, "info", None) for it in items or ()]
+        ids = sorted({int(i.run_id) for i in infos if i is not None and getattr(i, "run_id", None) is not None})
+        temps = {round(float(i.T_K), 6) for i in infos if i is not None and getattr(i, "T_K", None) is not None}
+        from ..core.common import fmt_T
+        tag = self.run_title("", ids) if ids else ""
+        if len(temps) == 1:
+            tag = f"{tag} · {fmt_T(next(iter(temps)))}" if tag else fmt_T(next(iter(temps)))
+        if not tag:
+            return "", ""
+        names = {str(getattr(i, "exp_name", "") or "").strip() for i in infos if i is not None}
+        return tag, (next(iter(names)) if len(names) == 1 else auto)
+
     @staticmethod
     def run_title(name, ids):
         """「run 12 · 名稱」；好幾筆同名：「run 7, 8 · 名稱」，超過 4 筆「run 7–15（9 筆）· 名稱」。"""
@@ -2408,7 +2505,13 @@ class App(OutputMixin, MeasureMixin):
         if custom:
             self.fig.suptitle(self._label_value(shown))
         elif auto and not getattr(self.fig, "_suptitle", None):          # 功能自己沒有標題：用資料名稱
-            self.fig.suptitle(auto, fontsize=11, wrap=True)               # 「run N · 名稱」很長時換行，不要被切掉
+            short, foot = self._short_title(auto, items)
+            if short:                                    # v2.97.0：太長（要換行）→ 標題只放 run 和溫度，名稱放在圖下方的小字
+                self.fig.suptitle(short, fontsize=11)
+                if getattr(self.fig, "_supxlabel", None) is None:
+                    self.fig.supxlabel(foot, fontsize=7.5, color="#666666", wrap=True)
+            else:
+                self.fig.suptitle(auto, fontsize=11, wrap=True)
         line = self.snap_fig_line(items)                                 # ⓘ 儀器設定「加到圖上」：標題下面一行
         if line:
             st = getattr(self.fig, "_suptitle", None)
@@ -6345,10 +6448,14 @@ class App(OutputMixin, MeasureMixin):
                 ex._lta_open = True                          # 警告要看得完整：照舊換行
                 ex.configure(fg=T.WARNING)
                 one_line(ex, "⚠ " + probs[0] + ("（這個詞先當成一般文字找）" if len(probs[0]) < 40 else ""))
+                if not ex.winfo_manager():
+                    ex.pack(fill="x", after=self._search_row)
             else:
                 ex._lta_open = False
                 ex.configure(fg=T.FAINT)
                 one_line(ex, self._search_ex_text)
+                if self._small_screen() and ex.winfo_manager():
+                    ex.pack_forget()
         except tk.TclError:
             pass
 

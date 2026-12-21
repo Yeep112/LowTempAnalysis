@@ -8495,21 +8495,36 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_left_rail()
             root.update()
             assert app.features.winfo_ismapped(), "左欄展開後功能清單沒有回來"
-            was = app._text_open
+            def _txt_shown():                                  # v2.97.0：展開可能是分隔的那一塊，或圖空間不夠時浮在圖下方的小面板
+                return app._text_open or app.text_peek_open()
+            was = _txt_shown()
             app.toggle_text()
             app.toggle_text()
-            assert app._text_open == was
+            assert _txt_shown() == was
             _lap("文字結果整列可點")
             # 「≡ 文字結果」那一列：點標題、點說明文字、點列的空白處都可以展開，展開後點同一列也能收起
             for w_ in (app._text_title, app._text_summary, app._text_bar):
-                was = app._text_open
+                was = _txt_shown()
                 w_.event_generate("<Button-1>", x=2, y=2)
                 root.update()
-                assert app._text_open != was, f"點「≡ 文字結果」那一列（{w_}）沒有切換展開／收起"
+                assert _txt_shown() != was, f"點「≡ 文字結果」那一列（{w_}）沒有切換展開／收起"
                 w_.event_generate("<Button-1>", x=2, y=2)
                 root.update()
-                assert app._text_open == was, f"展開後點同一列（{w_}）收不起來"
-            assert "收起" in app._text_summary.cget("text") or not app._text_open
+                assert _txt_shown() == was, f"展開後點同一列（{w_}）收不起來"
+            assert "收起" in app._text_summary.cget("text") or not _txt_shown()
+            # 小面板：內容和文字結果一樣、蓋在圖上不改圖的大小、收得起來
+            if app._text_open:
+                app._set_text_open(False, save=False)
+            root.update()
+            _ph0 = app.plot_host.winfo_height()
+            _pk = app.show_text_peek()
+            root.update()
+            assert app.text_peek_open() and _pk._text.get("1.0", "end").strip() == app.text.get("1.0", "end").strip()
+            assert abs(app.plot_host.winfo_height() - _ph0) <= 2, "小面板不能把圖擠小"
+            assert _pk.winfo_rooty() + _pk.winfo_height() <= app._text_bar.winfo_rooty() + 2, "小面板要在文字結果那一列上面"
+            app.hide_text_peek()
+            root.update()
+            assert not app.text_peek_open() and app._text_summary.cget("text").startswith("▸")
             _lap("輸入框游標放最後")
             # 每個文字輸入框：點進去游標在最後（bind_class 一次套全部；之後才建的也算）
             n_, bad_ = cursor_end_problems(root)

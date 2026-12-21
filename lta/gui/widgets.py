@@ -1128,7 +1128,25 @@ class Flow(tk.Frame):
 from ..core.textfit import fit_text  # noqa: E402  （v2.85.0：不用 Tk 也能測）
 
 
-def one_line(label, text=None, expand=False):
+def two_lines(full, width, measure):
+    """v2.97.0：放不下一行時拆成兩行（盡量在「（」、空白、「·」前面斷開），第二行還放不下才加「…」。"""
+    if measure(full) <= width:
+        return full
+    cut = 0
+    for k in range(1, len(full) + 1):
+        if measure(full[:k]) > width:
+            break
+        cut = k
+    if cut <= 0:
+        return fit_text(full, width, measure)
+    brk = max(full.rfind(ch, 0, cut + 1) for ch in ("（", "(", " ", "·", "、", "/"))
+    if brk >= max(4, cut // 2):
+        cut = brk
+    first, rest = full[:cut].rstrip(), full[cut:].lstrip()
+    return first + ("\n" + fit_text(rest, width, measure) if rest else "")
+
+
+def one_line(label, text=None, expand=False, lines=1):
     """v2.85.0（第二份清單「圖上方併成 1–2 列」「功能說明一行」）：Label 平常只佔一行，放不下的部分變「…」，
     滑鼠移上去看完整的。expand=True：點一下展開成完整的幾行，再點一下收回一行（記在 label._lta_open）。
     one_line(label) 安裝；one_line(label, 文字) 換文字（完整的記在 label._lta_full）。"""
@@ -1146,7 +1164,10 @@ def one_line(label, text=None, expand=False):
                     label.configure(text=label._lta_full, wraplength=max(w, 80))
                     return
                 f = tkfont.Font(font=label.cget("font"))
-                label.configure(wraplength=0, text=fit_text(label._lta_full, w if w > 20 else 10 ** 6, f.measure))
+                ww = w if w > 20 else 10 ** 6
+                txt = (two_lines(label._lta_full, ww, f.measure) if getattr(label, "_lta_lines", 1) >= 2
+                       else fit_text(label._lta_full, ww, f.measure))
+                label.configure(wraplength=0, text=txt)
             except tk.TclError:
                 pass
         label._lta_refit = refit
@@ -1160,6 +1181,8 @@ def one_line(label, text=None, expand=False):
             label.bind("<Button-1>", toggle, add="+")
             label.configure(cursor="hand2")
             label._lta_toggle = toggle
+    if lines != 1 or not hasattr(label, "_lta_lines"):
+        label._lta_lines = int(lines or 1)
     if text is not None:
         label._lta_full = str(text)
         label._lta_refit()
