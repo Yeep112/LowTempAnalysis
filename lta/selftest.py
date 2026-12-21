@@ -6715,6 +6715,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             title2 = f"run {info2.run_id} · {name2}"
             assert name1 and name1 != name2 and _sup() == title1, (title1, _sup())
             assert app.run_title("X", [9, 7]) == "run 7, 9 · X" and app.run_title("X", range(3, 9)) == "run 3–8（6 筆） · X"
+            assert app._default_name().startswith(f"run{info1.run_id}_"), app._default_name()   # v2.94.0：存圖檔名 run 在前面
+            from .gui import basket_ui as _BK
+            assert _BK.default_pptx_name([{"runs": [12]}, {"runs": [15, 13]}], "20261221") == "LTA_run12_13_15_20261221.pptx"
+            assert _BK.default_pptx_name([{"runs": list(range(3, 9))}], "20261221") == "LTA_run3-8_20261221.pptx"
+            assert _BK.default_pptx_name([], "20261221") == "LTA_20261221.pptx"
             w_ = app.edit_labels()
             root.update()
             assert w_._title_var.get() == title1, w_._title_var.get()           # 先填好資料名稱

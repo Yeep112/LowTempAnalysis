@@ -1311,7 +1311,8 @@ ACTIONS = [
      "安全停止、溫度（Fridge log）、range／gain、📋 還缺什麼、🔓 解鎖真實模式、🤖 複製給 Claude。一般電腦打開是模擬模式（不碰儀器）；"
      "左上角的 🔬 量測只有量測電腦顯示。量測 notebook 照舊保留，可以拿來核對",
      "量測 控制台 儀器 斜坡 ramp 安全停止 閘極 gate 磁場 溫度 fridge log keithley ivvi lock-in qcodes notebook 授權 模擬 "
-     "IV VI 掃描 sweep 即時 解鎖 安全數值 compliance 2D 色圖 排隊 配方 recipe queue 驗證 假負載",
+     "IV VI 掃描 sweep 即時 解鎖 安全數值 compliance 2D 色圖 排隊 配方 recipe queue 驗證 假負載 批次 batch 匯出 匯入 "
+     "來回 回程 遲滯 每條先等 穩定 settle dV/dI 切線 Telegram 通知 驗證紀錄",
      "measure", "tools: 🔬 量測…"),
     ("✈ 離線模式（只在收更新、你按的時候連網）", "打開後不自動檢查更新、Telegram 通知先存在本機；按「收更新」「立即檢查更新」"
      "或「立刻同步」才連網。同一台電腦的 Magic Tool 也會一起切換。狀態列右下角隨時看得到「已連線 / 離線 / 離線模式」和幾筆待同步",

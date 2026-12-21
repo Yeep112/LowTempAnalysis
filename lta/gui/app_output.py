@@ -55,7 +55,7 @@ class OutputMixin:
         ids = [it.run_id for it in self.last_items]
         tag = (f"run{ids[0]}" if len(ids) == 1 else
                f"run{min(ids)}-{max(ids)}_{len(ids)}runs" if ids else "plot")
-        return safe_name(f"{a.name.split('（')[0].split(' ')[0]}_{tag}")
+        return safe_name(f"{tag}_{a.name.split('（')[0].split(' ')[0]}")      # v2.94.0：run 編號放前面（和標題一致）
 
     def _save_opts(self):
         """存圖的標題選項（記住上次的）：titles = 保留圖上的標題、suptitle = 另外加的大標題（空白 = 不加）。"""
@@ -751,6 +751,12 @@ class OutputMixin:
         done_now = {r.run_id for r in runs if r.duration_s == r.duration_s}       # 有 completed_timestamp = 量完
         new_done = sorted(done_now - before) if before is not None else []
         self._tg_done = done_now
+        if new_done and self.db is not None:                  # v2.94.0：🔬 量測引擎量的、它已經通知過了 → 不重複傳
+            try:
+                from ..measure import notify as _MN
+                new_done = [r for r in new_done if not _MN.was_notified(self.db.path, r)]
+            except Exception:
+                pass
         if not new_done or self.db is None:
             return []
         from ..core import telegram as TG, yeepurl

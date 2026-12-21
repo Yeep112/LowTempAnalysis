@@ -153,7 +153,8 @@ class MeasureMixin:
         start = (lambda m: CL.start_engine(m, python=CL.engine_python(m))) if not err else self._measure_no_engine(err)
         if where == "window":
             top = tk.Toplevel(self.root)
-            return MG.Console(top, mode=mode, info=info, start=start, on_open=self.measure_open_run)
+            return MG.Console(top, mode=mode, info=info, start=start, on_open=self.measure_open_run,
+                              on_telegram=self.open_telegram)
         view = getattr(self, "_measure_view", None)
         if view is None or not view.winfo_exists():
             from . import theme as T
@@ -163,7 +164,7 @@ class MeasureMixin:
         inner = ttk.Frame(view)
         inner.pack(fill="both", expand=True)
         con = MG.Console(inner, mode=mode, info=info, start=start, on_open=self.measure_open_run,
-                         actions=[("◂ 回到分析", self.show_analysis_view, "回到分析頁（量測照常在背景跑）"),
+                         on_telegram=self.open_telegram, actions=[("◂ 回到分析", self.show_analysis_view, "回到分析頁（量測照常在背景跑）"),
                                   ("↗ 另開視窗", self.measure_pop_out, "量測控制台改成另一個視窗（可以和分析頁並排）")])
         self.show_measure_view()
         return con

@@ -134,3 +134,86 @@ def auto(key, ctx):
 
 def fmt_ok(ok):
     return {True: "✓", False: "✗", None: "…"}[ok]
+
+
+# ---------------------------------------------------------------- v2.94.0：驗證紀錄（全部打勾時自動存一份）
+RECORD_DIR = "verify_records"
+
+
+def record_dir():
+    import os
+    d = os.path.join(P.user_dir(), RECORD_DIR)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def make_record(state, who="", mode=None, autos=None, computer=None):
+    """一份紀錄：日期、誰、哪台電腦、模式、每一項（打勾了沒、什麼時候、誰、備註、自動檢查的結果）。"""
+    import platform
+    autos = autos or {}
+    items = []
+    for key, title, _how in ITEMS:
+        it = state.get("items", {}).get(key) or {}
+        items.append({"key": key, "title": title, "done": bool(it.get("done")), "at": it.get("at", ""),
+                      "by": it.get("by", ""), "note": it.get("note", ""), "auto": autos.get(key, "")})
+    done, n = progress(state)
+    return {"format": "lta-measure-verify", "version": 1, "date": time.strftime("%Y-%m-%d %H:%M:%S"), "by": who,
+            "computer": computer if computer is not None else platform.node(), "mode": mode, "done": done, "total": n,
+            "complete": done == n, "items": items}
+
+
+def record_text(rec):
+    """給人看的版本（.txt，和 .json 存在一起）。"""
+    lines = [f"真實儀器驗證紀錄　{rec['date']}", f"誰：{rec.get('by') or '（沒有設定名字）'}　電腦：{rec.get('computer', '')}"
+             f"　模式：{rec.get('mode') or ''}", f"完成 {rec['done']} / {rec['total']}" + ("（全部完成）" if rec.get("complete") else ""), ""]
+    for i, it in enumerate(rec["items"], start=1):
+        lines.append(f"{'✓' if it['done'] else '✗'} {i}. {it['title']}")
+        extra = [x for x in (it.get("at") and f"{it['at']}" + (f" {it['by']}" if it.get("by") else ""),
+                             it.get("note") and f"備註：{it['note']}", it.get("auto") and f"自動檢查：{it['auto']}") if x]
+        for x in extra:
+            lines.append(f"     {x}")
+    return "\n".join(lines) + "\n"
+
+
+def save_record(rec, also_to=None):
+    """存到量測的使用者資料夾 verify_records/（.json＋.txt）；also_to = 樣品資料夾（只放 .txt）。回傳存的路徑。"""
+    import os
+    stamp = rec["date"].replace("-", "").replace(":", "").replace(" ", "_")
+    base = os.path.join(record_dir(), f"verify_{stamp}")
+    k = 2
+    while os.path.exists(base + ".json"):                 # 同一秒存兩次：不蓋掉
+        base = os.path.join(record_dir(), f"verify_{stamp}_{k}")
+        k += 1
+    paths = []
+    with open(base + ".json", "w", encoding="utf-8") as f:
+        json.dump(rec, f, ensure_ascii=False, indent=1)
+    paths.append(base + ".json")
+    with open(base + ".txt", "w", encoding="utf-8") as f:
+        f.write(record_text(rec))
+    paths.append(base + ".txt")
+    if also_to and os.path.isdir(also_to):
+        p = os.path.join(also_to, f"真實儀器驗證紀錄_{os.path.basename(base)[7:]}.txt")
+        try:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(record_text(rec))
+            paths.append(p)
+        except OSError:
+            pass
+    return paths
+
+
+def list_records():
+    """[(日期, 完成幾項/幾項, .json 路徑)]，新的在前面。"""
+    import os
+    out = []
+    d = record_dir()
+    for name in sorted(os.listdir(d), reverse=True):
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(d, name), encoding="utf-8") as f:
+                r = json.load(f)
+            out.append((r.get("date", ""), f"{r.get('done', 0)}/{r.get('total', 0)}", os.path.join(d, name)))
+        except (OSError, ValueError):
+            continue
+    return out

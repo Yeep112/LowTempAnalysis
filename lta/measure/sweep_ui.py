@@ -26,7 +26,8 @@ AFTER = {"zero": "歸零", "start": "回起點", "stay": "留著"}
 REDRAW_S = 0.3
 NO_FIX = "（不設）"
 RECIPE_KEYS = ("template", "start", "stop", "points", "delay", "twoway", "read", "after", "sweep", "fixed_out", "fixed_value",
-               "slow", "slow_start", "slow_stop", "slow_points")
+               "slow", "slow_start", "slow_stop", "slow_points", "settle")
+EXPORT_FORMAT = "lta-measure-recipes"
 
 
 def _num(s):
@@ -74,6 +75,108 @@ def delete_recipe(name):
     return True
 
 
+# ---------------------------------------------------------------- 批次配方、匯出／匯入（v2.94.0）
+BATCH_FILE = "batches.json"
+
+
+def load_batches():
+    try:
+        with open(P.path(BATCH_FILE), encoding="utf-8") as f:
+            d = json.load(f)
+        return {k: v for k, v in d.items() if isinstance(v, dict) and isinstance(v.get("items"), list)} \
+            if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_batches(d):
+    with open(P.path(BATCH_FILE), "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=1)
+
+
+def save_batch(name, specs):
+    """一整串排隊存成批次：每一項是完整的 spec（不含資料夾：載入時用表單現在的樣品資料夾）。"""
+    name = str(name or "").strip()
+    if not name:
+        raise ValueError("批次要有名字")
+    if not specs:
+        raise ValueError("排隊是空的，沒有東西可以存")
+    items = [{k: v for k, v in sp.items() if k not in ("folder", "new_db")} for sp in specs]
+    d = load_batches()
+    d[name] = {"items": items, "saved": time.strftime("%Y-%m-%d %H:%M")}
+    _write_batches(d)
+    return d[name]
+
+
+def delete_batch(name):
+    d = load_batches()
+    if d.pop(name, None) is None:
+        return False
+    _write_batches(d)
+    return True
+
+
+def export_recipes(path, names=None, batches=None):
+    """配方（和批次）匯出成一個檔，實驗室其他人可以匯入。names/batches = None → 全部。回傳 (幾個配方, 幾個批次)。"""
+    rec = load_recipes()
+    bat = load_batches()
+    rec = {k: v for k, v in rec.items() if names is None or k in names}
+    bat = {k: v for k, v in bat.items() if batches is None or k in batches}
+    data = {"format": EXPORT_FORMAT, "version": 1, "exported": time.strftime("%Y-%m-%d %H:%M"), "recipes": rec,
+            "batches": bat}
+    try:
+        from ..core import identity
+        data["by"] = identity.name() or ""
+    except Exception:
+        pass
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    return len(rec), len(bat)
+
+
+def _free_name(name, used):
+    if name not in used:
+        return name
+    k = 2
+    while f"{name}（匯入 {k}）" in used:
+        k += 1
+    return f"{name}（匯入 {k}）"
+
+
+def import_recipes(path):
+    """匯入別人匯出的檔：同名但內容不一樣的改名「…（匯入 2）」，一樣的略過。回傳 (新增的配方名, 新增的批次名)。"""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or data.get("format") != EXPORT_FORMAT:
+        raise ValueError("這不是量測配方的匯出檔（lta-measure-recipes）")
+    rec = load_recipes()
+    added = []
+    for name, r in (data.get("recipes") or {}).items():
+        if not isinstance(r, dict):
+            continue
+        r = {k: v for k, v in r.items() if k in RECIPE_KEYS or k == "dim"}
+        if rec.get(name) == r:
+            continue
+        new = _free_name(str(name), rec)
+        rec[new] = r
+        added.append(new)
+    with open(P.path(RECIPE_FILE), "w", encoding="utf-8") as f:
+        json.dump(rec, f, ensure_ascii=False, indent=1)
+    bat = load_batches()
+    added_b = []
+    for name, b in (data.get("batches") or {}).items():
+        if not isinstance(b, dict) or not isinstance(b.get("items"), list):
+            continue
+        items = [{k: v for k, v in sp.items() if k not in ("folder", "new_db")} for sp in b["items"] if isinstance(sp, dict)]
+        if (bat.get(name) or {}).get("items") == items:
+            continue
+        new = _free_name(str(name), bat)
+        bat[new] = {"items": items, "saved": b.get("saved", "")}
+        added_b.append(new)
+    _write_batches(bat)
+    return added, added_b
+
+
 class SweepPanel:
     def __init__(self, master, console, dim=1):
         self.con = console
@@ -90,6 +193,7 @@ class SweepPanel:
         self.plan = None
         self.result = None
         self.xs, self.ss, self.ys, self.meta = [], [], {}, {}
+        self.ds = []
         self._last_draw = 0.0
         self._draw_job = None
         self._queue_shown = None
@@ -119,6 +223,18 @@ class SweepPanel:
         self.recipe.bind("<<ComboboxSelected>>", lambda e: self.apply_recipe(self.recipe.get()))
         ttk.Button(rf, text="存", width=4, command=self.ask_save_recipe).grid(row=0, column=1, padx=(4, 0))
         ttk.Button(rf, text="刪", width=4, command=self.remove_recipe).grid(row=0, column=2, padx=(4, 0))
+        mb = ttk.Menubutton(rf, text="⇅", width=3)                 # v2.94.0：匯出／匯入（實驗室共用）
+        mm = tk.Menu(mb, tearoff=False)
+        mm.add_command(label="匯出全部配方和批次…", command=self.export_dialog)
+        mm.add_command(label="匯入配方檔…", command=self.import_dialog)
+        mb["menu"] = mm
+        mb.grid(row=0, column=3, padx=(4, 0))
+        self.recipe_menu = mm
+        try:
+            from ..gui.widgets import Tooltip
+            Tooltip(mb, "配方匯出成一個檔（.json），實驗室其他人匯入就有同一組常用設定")
+        except Exception:
+            pass
         row += 1
         lab("範本", row)
         self.tpl = ttk.Combobox(f, state="readonly", values=[t["title"] for t in self.T.values()])
@@ -161,6 +277,17 @@ class SweepPanel:
             ttk.Checkbutton(f, text="來回（起點 → 終點 → 起點）", variable=self.twoway,
                             command=self._changed).grid(row=row, column=0, columnspan=4, sticky="w", pady=2)
             row += 1
+        else:                                              # v2.94.0：2D 來回、每條先等
+            lab("每條先等 s", row)
+            e = ttk.Entry(f, width=9)
+            e.grid(row=row, column=1, sticky="ew", pady=2)
+            self.ent["settle"] = e
+            self.chk_two = ttk.Checkbutton(f, text="來回", variable=self.twoway, command=self._changed)
+            self.chk_two.grid(row=row, column=2, columnspan=2, sticky="w", pady=2, padx=(4, 0))
+            row += 1
+            ttk.Label(f, text="每條先等：慢軸換值後等溫度、磁場穩定再掃；來回：回程寫進另一個 run（「…, 回程」）",
+                      foreground="#777777", wraplength=300, justify="left").grid(row=row, column=0, columnspan=4, sticky="w")
+            row += 1
         lab("記錄", row)
         self.reads_box = ttk.Frame(f)
         self.reads_box.grid(row=row, column=1, columnspan=3, sticky="ew", pady=2)
@@ -199,6 +326,10 @@ class SweepPanel:
         self.btn_add.pack(side="left", padx=(6, 0))
         self.btn_halt = ttk.Button(bf, text="■ 停止這次", command=self.con.do_abort)
         self.btn_halt.pack(side="left", padx=(6, 0))
+        self.btn_cancel_edit = ttk.Button(f, text="✕ 不改了", command=self.cancel_edit)
+        self.btn_cancel_edit.grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        self.btn_cancel_edit.grid_remove()
+        row += 1
         row += 1
         self.prog = ttk.Progressbar(f, mode="determinate", maximum=100)
         self.prog.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(4, 0))
@@ -214,15 +345,34 @@ class SweepPanel:
         qf = ttk.LabelFrame(f, text="排隊（一個做完自動接下一個）", padding=4)
         qf.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(6, 2))
         qf.columnconfigure(0, weight=1)
-        self.qlist = tk.Listbox(qf, height=4, activestyle="none", exportselection=False)
+        self.qlist = tk.Listbox(qf, height=5, activestyle="none", exportselection=False)
         self.qlist.grid(row=0, column=0, columnspan=3, sticky="ew")
+        # v2.94.0：拖曳調順序、雙擊修改；上面灰色的是做完的（標 run 編號）
+        self._qrows = []                                 # listbox 每一列：("done", 項目) 或 ("q", 項目)
+        self._drag = None
+        self.qlist.bind("<Button-1>", self._q_press)
+        self.qlist.bind("<B1-Motion>", self._q_motion)
+        self.qlist.bind("<ButtonRelease-1>", self._q_release)
+        self.qlist.bind("<Double-Button-1>", lambda e: self.edit_queued())
+        self.editing = None                              # 正在改排隊的第幾號
         self.btn_qrun = ttk.Button(qf, text="▶ 開始排隊", command=self.toggle_queue)
         self.btn_qrun.grid(row=1, column=0, sticky="w", pady=(4, 0))
         ttk.Button(qf, text="移除", command=self.remove_queued).grid(row=1, column=1, sticky="e", pady=(4, 0), padx=(4, 0))
-        ttk.Button(qf, text="清空", command=lambda: self.con._call("unqueue")).grid(row=1, column=2, sticky="e",
-                                                                                 pady=(4, 0), padx=(4, 0))
-        self.q_lab = ttk.Label(qf, text="", foreground="#555555")
+        ttk.Button(qf, text="清空", command=self.clear_queue).grid(row=1, column=2, sticky="e", pady=(4, 0), padx=(4, 0))
+        self.q_lab = ttk.Label(qf, text="", foreground="#555555", wraplength=300, justify="left")
         self.q_lab.grid(row=2, column=0, columnspan=3, sticky="w")
+        ttk.Label(qf, text="拖曳調順序、點兩下修改；灰色的是做完的", foreground="#777777").grid(
+            row=3, column=0, columnspan=3, sticky="w")
+        bt = ttk.Frame(qf)                               # 批次：一整串排隊存起來，下次一鍵排回去
+        bt.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        bt.columnconfigure(1, weight=1)
+        ttk.Label(bt, text="批次").grid(row=0, column=0, sticky="w")
+        self.batch = ttk.Combobox(bt, state="readonly", width=12)
+        self.batch.grid(row=0, column=1, sticky="ew", padx=(4, 0))
+        ttk.Button(bt, text="排進去", command=self.load_batch).grid(row=0, column=2, padx=(4, 0))
+        ttk.Button(bt, text="存", width=4, command=self.ask_save_batch).grid(row=0, column=3, padx=(4, 0))
+        ttk.Button(bt, text="刪", width=4, command=self.remove_batch).grid(row=0, column=4, padx=(4, 0))
+        self._refresh_batches()
 
         def rewrap(e):                                   # 寬度差不到 8 px 不重排（拖曳視窗時少很多次重排）
             w = max(e.width - 10, 150)
@@ -240,6 +390,16 @@ class SweepPanel:
         self.ysel = ttk.Combobox(right, state="readonly", width=10)
         self.ysel.grid(row=0, column=1, sticky="w", padx=(6, 0))
         self.ysel.bind("<<ComboboxSelected>>", lambda e: self.redraw(force=True))
+        self.cut_deriv = tk.BooleanVar(value=False)
+        if self.dim == 2:
+            self.chk_deriv = ttk.Checkbutton(right, text="切線看 dV/dI", variable=self.cut_deriv,
+                                             command=lambda: self.redraw(force=True))
+            self.chk_deriv.grid(row=0, column=2, sticky="e", padx=(6, 0))
+            try:
+                from ..gui.widgets import Tooltip
+                Tooltip(self.chk_deriv, "下面「最後一條」改畫數值微分（量的時候就看得到超導峰、MAR 的位置）；色圖不變")
+            except Exception:
+                pass
         from matplotlib.figure import Figure
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
         self.fig = Figure(figsize=(4, 4.4 if self.dim == 2 else 3), dpi=90, layout="constrained")
@@ -258,7 +418,7 @@ class SweepPanel:
         self.ax.set_xlabel("（還沒有資料）")
         self.canvas = FigureCanvasTkAgg(self.fig, master=right)
         cw = self.canvas.get_tk_widget()
-        cw.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        cw.grid(row=1, column=0, columnspan=3, sticky="nsew")
         # 拖曳視窗時圖不要每一次都重畫（一次要幾十 ms）：停下來 0.15 秒後才照新的大小畫一次
         self._resize_job = None
         self._resize_ev = None
@@ -305,7 +465,7 @@ class SweepPanel:
     def _load_form(self):
         if self.dim == 2:
             d = {"template": "IV_B", "slow_start": "-5m", "slow_stop": "5m", "slow_points": 21, "start": "-1u", "stop": "1u",
-                 "points": 101, "delay": 0.02, "label": "", "folder": ""}
+                 "points": 101, "delay": 0.02, "settle": 0, "twoway": False, "label": "", "folder": ""}
         else:
             d = {"template": "IV", "start": "-1u", "stop": "1u", "points": 101, "delay": 0.05, "twoway": False, "label": "",
                  "folder": ""}
@@ -468,8 +628,7 @@ class SweepPanel:
 
     def spec(self):
         """表單 → spec（數字可以寫 1u、2e-6、5m）。固定值有好幾個時用第一個（排隊用 specs()）。格式錯誤丟 ValueError。"""
-        out = {"template": self._template_key(), "sweep": self.swp.get(),
-               "twoway": self.twoway.get() if self.dim == 1 else False,
+        out = {"template": self._template_key(), "sweep": self.swp.get(), "twoway": self.twoway.get(),
                "after": {v: k for k, v in AFTER.items()}.get(self.after.get(), ""),
                "read": [k for k, v in self.read_vars.items() if v.get()],
                "label": self.ent["label"].get().strip(), "folder": self.ent["folder"].get().strip(),
@@ -478,9 +637,12 @@ class SweepPanel:
         ints = [("points", "點數")]
         if self.dim == 2:
             out["slow"] = self.slow.get()
-            nums += [("slow_start", "慢軸起點"), ("slow_stop", "慢軸終點")]
+            nums += [("slow_start", "慢軸起點"), ("slow_stop", "慢軸終點"), ("settle", "每條先等")]
             ints += [("slow_points", "慢軸點數")]
         for k, t in nums:
+            if k == "settle" and not self.ent[k].get().strip():
+                out[k] = 0.0
+                continue
             try:
                 out[k] = _num(self.ent[k].get())
             except ValueError:
@@ -607,6 +769,20 @@ class SweepPanel:
             self.con.say(f"✗ {e}")
             self.show_plan(self._plan_seq, False, str(e))
             return 0
+        if self.editing is not None:                     # 正在改排隊的一項：換掉那一項（固定值好幾個時只用第一個）
+            qid = self.editing
+            r = self.con._call("queue_update", id=qid, spec=specs[0])
+            if r and not r.get("ok") and r.get("need_confirm"):
+                if not self.con.ask("確認大幅改變", r["error"] + "\n\n確定要這樣改嗎？（一樣會走斜坡）"):
+                    return 0
+                r = self.con._call("queue_update", id=qid, spec=specs[0], confirm=True)
+            if not r or not r.get("ok"):
+                self.con.say("✗ " + ((r or {}).get("error") or "改不了"))
+                return 0
+            self.cancel_edit()
+            self._queue_shown = None
+            self.con.say(f"✔ 排隊 #{qid} 改好了")
+            return 1
         n = 0
         for sp in specs:
             if self._send("enqueue", sp, "排進去") is None:
@@ -616,6 +792,197 @@ class SweepPanel:
             self.save_form()
             self.con.say(f"＋ 排了 {n} 個量測")
         return n
+
+    # ---------------- 排隊：拖曳、修改、批次（v2.94.0）----------------
+    def _queue_items(self):
+        return [x for kind, x in self._qrows if kind == "q"]
+
+    def _q_index(self, row):
+        """listbox 的第 row 列 → 排隊裡的第幾個（做完的列 → None）。"""
+        if 0 <= row < len(self._qrows) and self._qrows[row][0] == "q":
+            return sum(1 for kind, _x in self._qrows[:row] if kind == "q")
+        return None
+
+    def _q_press(self, e):
+        row = self.qlist.nearest(e.y)
+        self._drag = (row, row) if self._q_index(row) is not None else None
+
+    def _q_motion(self, e):
+        if self._drag is None:
+            return
+        row = self.qlist.nearest(e.y)
+        if self._q_index(row) is None or row == self._drag[1]:
+            return
+        a = self._drag[1]                                 # 畫面上先換位置（放開才告訴引擎）
+        txt = self.qlist.get(a)
+        self.qlist.delete(a)
+        self.qlist.insert(row, txt)
+        self._qrows.insert(row, self._qrows.pop(a))
+        self.qlist.selection_clear(0, "end")
+        self.qlist.selection_set(row)
+        self._drag = (self._drag[0], row)
+
+    def _q_release(self, e):
+        d, self._drag = self._drag, None
+        if d is None or d[0] == d[1]:
+            return None
+        return self.move_queued(self._qrows[d[1]][1]["id"], self._q_index(d[1]))
+
+    def move_queued(self, qid, index):
+        r = self.con._call("queue_move", id=qid, index=index)
+        self._queue_shown = None                          # 照引擎的順序重畫
+        return r
+
+    def edit_queued(self, qid=None):
+        """點兩下排隊的一項：內容放回表單，「＋ 加到排隊」變成「✔ 更新排隊 #N」。"""
+        if qid is None:
+            sel = self.qlist.curselection()
+            k = self._q_index(sel[0]) if sel else None
+            items = self._queue_items()
+            if k is None or k >= len(items):
+                return None
+            qid = items[k]["id"]
+        r = self.con._call("queue_get", id=qid)
+        got = (r or {}).get("items") or []
+        if not got:
+            self.con.say(f"✗ 排隊 #{qid} 已經不在了（可能開始量了）")
+            return None
+        spec = got[0]["spec"]
+        if int(got[0].get("dim") or 1) != self.dim:
+            self.con.say(f"排隊 #{qid} 是 {got[0].get('dim')}D：到「{got[0].get('dim')}D 量測」分頁改")
+            return None
+        self.fill_spec(spec)
+        self.editing = qid
+        self.btn_add.configure(text=f"✔ 更新排隊 #{qid}")
+        self.btn_cancel_edit.grid()
+        self.con.say(f"正在改排隊 #{qid}：改好按「✔ 更新排隊 #{qid}」")
+        return spec
+
+    def cancel_edit(self):
+        self.editing = None
+        self.btn_add.configure(text="＋ 加到排隊")
+        self.btn_cancel_edit.grid_remove()
+
+    def fill_spec(self, spec):
+        """spec（數字）→ 表單。"""
+        fm = dict(self.form_dict())
+        for k in ("start", "stop", "points", "delay", "slow_start", "slow_stop", "slow_points", "settle", "label", "folder"):
+            if k in spec and k in self.ent:
+                fm[k] = f"{spec[k]:g}" if isinstance(spec[k], float) else spec[k]
+        fm.update(template=spec.get("template"), twoway=bool(spec.get("twoway")), after=spec.get("after"),
+                  sweep=spec.get("sweep"), slow=spec.get("slow"), read=list(spec.get("read") or []))
+        fixed = spec.get("fixed") or {}
+        if fixed:
+            fo, fv = next(iter(fixed.items()))
+            fm.update(fixed_out=fo, fixed_value=f"{fv:g}")
+        else:
+            fm.update(fixed_out=NO_FIX, fixed_value="")
+        self.form = fm
+        self._fill_form(fm)
+        self._sync_choices(force=True)
+        for k, v in self.read_vars.items():
+            v.set(k in fm["read"])
+        if self.slow is not None and fm.get("slow") in self.slow["values"]:
+            self.slow.set(fm["slow"])
+            self._sync_choices()
+        if fm.get("sweep") in self.swp["values"]:
+            self.swp.set(fm["sweep"])
+        self.fix_out.set(fm["fixed_out"] if fm["fixed_out"] in self.fix_out["values"] else NO_FIX)
+        self.new_db.set(bool(spec.get("new_db")))
+        self._changed()
+
+    def clear_queue(self):
+        r = self.con._call("unqueue")
+        if self.editing is not None:
+            self.cancel_edit()
+        return r
+
+    def _refresh_batches(self):
+        names = sorted(load_batches())
+        self.batch["values"] = names
+        if self.batch.get() not in names:
+            self.batch.set(names[0] if names else "")
+        return names
+
+    def ask_save_batch(self, name=None):
+        r = self.con._call("queue_get")
+        specs = [x["spec"] for x in (r or {}).get("items") or []]
+        if not specs:
+            self.con.say("排隊是空的：先「＋ 加到排隊」幾個，再存成批次")
+            return None
+        if name is None:
+            from tkinter import simpledialog
+            name = simpledialog.askstring("存成批次", f"這一串排隊（{len(specs)} 個）存成批次的名字：",
+                                          parent=self.frame, initialvalue=self.batch.get() or "")
+        if not name:
+            return None
+        try:
+            got = save_batch(name, specs)
+        except (ValueError, OSError) as e:
+            self.con.say(f"✗ 存不了批次：{e}")
+            return None
+        self._refresh_batches()
+        self.batch.set(name.strip())
+        self.con.say(f"✓ 存成批次「{name.strip()}」（{len(specs)} 個；不含樣品資料夾）")
+        return got
+
+    def load_batch(self, name=None):
+        """批次排進去：每一項用表單現在的樣品資料夾（一樣先檢查上限）。"""
+        name = name or self.batch.get()
+        b = load_batches().get(name)
+        if not b:
+            self.con.say("先選一個批次")
+            return 0
+        folder = self.ent["folder"].get().strip()
+        n = 0
+        for sp in b["items"]:
+            if self._send("enqueue", dict(sp, folder=folder, new_db=False), "排進去") is None:
+                break
+            n += 1
+        self.con.say(f"＋ 批次「{name}」排了 {n} / {len(b['items'])} 個" + ("" if n == len(b["items"]) else "（後面的沒排）"))
+        return n
+
+    def remove_batch(self):
+        name = self.batch.get()
+        if name and delete_batch(name):
+            self._refresh_batches()
+            self.con.say(f"已刪掉批次「{name}」")
+            return True
+        return False
+
+    # ---------------- 配方匯出／匯入（v2.94.0）----------------
+    def export_dialog(self, path=None):
+        if path is None:
+            path = filedialog.asksaveasfilename(parent=self.frame, title="匯出量測配方", defaultextension=".json",
+                                                initialfile=f"量測配方_{time.strftime('%Y%m%d')}.json",
+                                                filetypes=[("量測配方", "*.json")])
+        if not path:
+            return None
+        try:
+            nr, nb = export_recipes(path)
+        except OSError as e:
+            self.con.say(f"✗ 匯出不了：{e}")
+            return None
+        self.con.say(f"✓ 匯出 {nr} 個配方、{nb} 個批次 → {os.path.basename(path)}")
+        return nr, nb
+
+    def import_dialog(self, path=None):
+        if path is None:
+            path = filedialog.askopenfilename(parent=self.frame, title="匯入量測配方",
+                                              filetypes=[("量測配方", "*.json"), ("全部", "*.*")])
+        if not path:
+            return None
+        try:
+            got = import_recipes(path)
+        except (OSError, ValueError) as e:
+            self.con.say(f"✗ 匯入不了：{e}")
+            return None
+        for p in list((getattr(self.con, "panels", None) or {}).values()) or [self]:   # 1D、2D 分頁的下拉選單都更新
+            p._refresh_recipes()
+            p._refresh_batches()
+        self.con.say(f"✓ 匯入 {len(got[0])} 個配方、{len(got[1])} 個批次" + ("（同名的改成「…（匯入 2）」）"
+                                                                         if any("（匯入" in n for n in got[0] + got[1]) else ""))
+        return got
 
     def toggle_queue(self):
         st = self.con.status or {}
@@ -630,10 +997,13 @@ class SweepPanel:
 
     def remove_queued(self):
         sel = self.qlist.curselection()
-        q = (self.con.status or {}).get("queue") or []
-        if not sel or sel[0] >= len(q):
+        k = self._q_index(sel[0]) if sel else None
+        items = self._queue_items()
+        if k is None or k >= len(items):
             return None
-        return self.con._call("unqueue", id=q[sel[0]]["id"])
+        if self.editing == items[k]["id"]:
+            self.cancel_edit()
+        return self.con._call("unqueue", id=items[k]["id"])
 
     # ---------------- 狀態、資料 ----------------
     def apply_status(self, st):
@@ -671,29 +1041,48 @@ class SweepPanel:
         if self.prog_lab.cget("text") != txt:
             self.prog_lab.configure(text=txt)
         q = st.get("queue") or []
-        shown = (tuple((x["id"], x["name"]) for x in q), bool(st.get("queue_on")))
-        if shown != self._queue_shown:
+        done = (st.get("queue_done") or [])[-5:]
+        shown = (tuple((x["id"], x["name"]) for x in q), bool(st.get("queue_on")),
+                 tuple((x.get("id"), x.get("run_id")) for x in done))
+        if shown != self._queue_shown and self._drag is None:     # 拖曳中不要重畫
             self._queue_shown = shown
             keep = self.qlist.curselection()
             self.qlist.delete(0, "end")
+            self._qrows = []
+            for x in done:                                   # 做完的（灰色，標 run 編號）
+                rid = x.get("run_id")
+                tag = ("⚠ " if x.get("aborted") else "✓ ") + (f"run {rid}" if rid is not None else "沒有寫進 .db")
+                if x.get("run_id_back") is not None:
+                    tag += f"＋{x['run_id_back']}"
+                self.qlist.insert("end", f"{tag} · {x.get('name') or ''}")
+                self.qlist.itemconfigure("end", foreground="#c62828" if x.get("aborted") else "#8a8a8a")
+                self._qrows.append(("done", x))
             for k, x in enumerate(q, start=1):
                 self.qlist.insert("end", f"{k}. {'2D ' if x.get('dim') == 2 else ''}{x['name']}"
-                                         f"（{x['points']} 點，約 {SW.fmt_seconds(x['seconds'])}）")
-            if keep and keep[0] < len(q):
+                                         f"（{x['points']} 點，約 {SW.fmt_seconds(x['seconds'])}）"
+                                  + ("　✎" if x["id"] == self.editing else ""))
+                self._qrows.append(("q", x))
+            if keep and keep[0] < len(self._qrows):
                 self.qlist.selection_set(keep[0])
+            if q or done:
+                self.qlist.see(len(done) if q else "end")
             total = sum(x["seconds"] for x in q)
             self.q_lab.configure(text=(f"{len(q)} 個，全部大約 {SW.fmt_seconds(total)}" if q else "排隊是空的")
                                  + ("　· 排隊進行中" if st.get("queue_on") else ""))
             self.btn_qrun.configure(text="⏸ 暫停排隊" if st.get("queue_on") else "▶ 開始排隊")
+            if self.editing is not None and self.editing not in {x["id"] for x in q}:
+                self.cancel_edit()                            # 改到一半那一項開始量了（或被移除）
+                self.con.say("要改的那一項已經開始量了（或被移除），沒有改")
 
     def add_data(self, d):
         if not d or int(d.get("dim", 1)) != self.dim:
             return
         key = (d.get("db"), d.get("name"), d.get("run_id"), d.get("template"))
         if d.get("since", 0) == 0 or key != self.meta.get("key"):
-            self.xs, self.ss, self.ys = [], [], {k: [] for k in d.get("ys") or {}}
+            self.xs, self.ss, self.ds, self.ys = [], [], [], {k: [] for k in d.get("ys") or {}}
             self.meta = {"key": key, "run_id": d.get("run_id"), "xname": d.get("xname"), "xunit": d.get("xunit"),
-                         "yunits": d.get("yunits") or {},
+                         "yunits": d.get("yunits") or {}, "twoway": bool(d.get("twoway")),
+                         "run_id_back": d.get("run_id_back"),
                          "name": d.get("name"), "dim": d.get("dim", 1), "shape": d.get("shape"),
                          "slow_values": d.get("slow_values"), "sname": d.get("sname"), "sunit": d.get("sunit")}
             self._cut_leg = False
@@ -701,19 +1090,35 @@ class SweepPanel:
             self.ysel["values"] = names
             if self.ysel.get() not in names:
                 self.ysel.set(names[0] if names else "")
+        if d.get("run_id_back") is not None:
+            self.meta["run_id_back"] = d.get("run_id_back")
+        nx = len(d.get("x") or [])
         self.xs += d.get("x") or []
         self.ss += d.get("s") or []
+        dd = list(d.get("d") or [])
+        self.ds += dd + [1] * (nx - len(dd))            # 舊的引擎沒有 d：都當去程
         for k, v in (d.get("ys") or {}).items():
             self.ys.setdefault(k, []).extend(v)
         self.redraw()
 
+    def _dir(self, yk=None, back=False):
+        """2D 來回：只取去程（或回程）的點 (xs, ys)；不是來回 → 全部。"""
+        ys = self.ys.get(yk or self.ysel.get()) or []
+        n = min(len(ys), len(self.xs))
+        ds = getattr(self, "ds", None) or []
+        if not self.meta.get("twoway") or len(ds) < n:
+            return (list(self.xs[:n]), list(ys[:n])) if not back else ([], [])
+        want = -1 if back else 1
+        idx = [i for i in range(n) if ds[i] == want]
+        return [self.xs[i] for i in idx], [ys[i] for i in idx]
+
     def grid(self, yk=None):
-        """2D：目前收到的點排成 (慢軸點數, 快軸點數)，還沒量到的是 NaN。"""
+        """2D：目前收到的點排成 (慢軸點數, 快軸點數)，還沒量到的是 NaN。來回：只排去程（回程在另一個 run）。"""
         import numpy as np
         shape = self.meta.get("shape") or [1, max(len(self.xs), 1)]
         ns, nf = int(shape[0]), int(shape[1])
         z = np.full(ns * nf, np.nan)
-        ys = self.ys.get(yk or self.ysel.get()) or []
+        _xs, ys = self._dir(yk)
         n = min(len(ys), ns * nf)
         z[:n] = ys[:n]
         return z.reshape(ns, nf)
@@ -746,21 +1151,45 @@ class SweepPanel:
         m = self.meta
         name = m.get("name") or ""
         rid = m.get("run_id")
-        return (f"run {rid} · {name}" if name else f"run {rid}") if rid is not None else name
+        t = (f"run {rid} · {name}" if name else f"run {rid}") if rid is not None else name
+        if m.get("run_id_back") is not None:
+            t += f"（回程 run {m['run_id_back']}）"
+        return t
 
     def last_line(self, yk=None):
-        """2D：正在量的那一條（和上一條）：(慢軸的值, 第幾條, xs, ys, 上一條 xs, 上一條 ys)；還沒有點 → None。"""
+        """2D：正在量的那一條：(慢軸的值, 第幾條, xs, ys, 第二條 xs, 第二條 ys)；還沒有點 → None。
+        第二條：一般是上一條；來回時是同一條的回程（看遲滯）。"""
         shape = self.meta.get("shape")
-        ys = self.ys.get(yk or self.ysel.get()) or []
-        if not shape or not ys:
+        fx, fy = self._dir(yk)
+        if not shape or not fy:
             return None
         nf = int(shape[1])
-        n = min(len(ys), len(self.xs))
+        n = len(fy)
         j = (n - 1) // nf
         a = j * nf
         sv = (self.meta.get("slow_values") or [None] * int(shape[0]))[j] if j < int(shape[0]) else None
-        prev = (self.xs[a - nf:a], ys[a - nf:a]) if j else ([], [])
-        return sv, j, self.xs[a:n], ys[a:n], prev[0], prev[1]
+        if self.meta.get("twoway"):
+            bx, by = self._dir(yk, back=True)
+            second = (bx[a:a + nf], by[a:a + nf])
+        else:
+            second = (fx[a - nf:a], fy[a - nf:a]) if j else ([], [])
+        return sv, j, fx[a:n], fy[a:n], list(second[0]), list(second[1])
+
+    @staticmethod
+    def deriv(x, y):
+        """數值微分 dy/dx（同一條掃描；dx = 0 的點 → NaN）。點太少 → ([], [])。"""
+        import numpy as np
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        if len(x) < 3 or len(x) != len(y):
+            return [], []
+        dx, dy = np.gradient(x), np.gradient(y)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            g = np.where(dx != 0, dy / np.where(dx != 0, dx, 1.0), np.nan)
+        return list(x), list(g)
+
+    @staticmethod
+    def deriv_unit(yu, xu):
+        return {("V", "A"): "Ω", ("A", "V"): "S"}.get((yu, xu), f"{yu}/{xu}" if yu or xu else "")
 
     def _draw_map(self, yk, yu):
         import numpy as np
@@ -798,16 +1227,31 @@ class SweepPanel:
                 ac.set_title("最後一條（還沒有資料）", fontsize=8)
             else:
                 sv_, j, cx, cy, px, py = last
+                dv = bool(self.cut_deriv.get())
+                if dv:                                            # v2.94.0：切換成 dV/dI（看超導峰、MAR 的位置）
+                    cx, cy = self.deriv(cx, cy)
+                    px, py = self.deriv(px, py)
                 self.cut_line.set_data(cx, cy)
                 self.cut_prev.set_data(px, py)
+                two = bool(m.get("twoway"))
+                want = ("去程", "回程") if two else ("現在這條", "上一條")
+                if self.cut_line.get_label() != want[0]:
+                    self.cut_line.set_label(want[0])
+                    self.cut_prev.set_label(want[1])
+                    self.cut_prev.set_color("#ef6c00" if two else "#9e9e9e")
+                    self._cut_leg = False
                 ns = int((m.get("shape") or [0])[0])
                 svt = f"{m.get('sname') or ''} = {sv_:.4g} {m.get('sunit') or ''}" if sv_ is not None else ""
-                ac.set_title(f"最後一條：{svt}（第 {j + 1} / {ns} 條，{len(cx)} 點）", fontsize=8)
+                ac.set_title(f"最後一條{'（dV/dI）' if dv else ''}：{svt}（第 {j + 1} / {ns} 條，{len(last[2])} 點）",
+                             fontsize=8)
                 if px and not getattr(self, "_cut_leg", False):
                     ac.legend(fontsize=7, loc="best")
                     self._cut_leg = True
             ac.set_xlabel(f"{m.get('xname', '')} ({m.get('xunit', '')})", fontsize=8)
-            ac.set_ylabel(f"{yk} ({yu})" if yk else "", fontsize=8)
+            if self.cut_deriv.get() and yk:
+                ac.set_ylabel(f"d{yk}/d{m.get('xname', '')} ({self.deriv_unit(yu, m.get('xunit', ''))})", fontsize=8)
+            else:
+                ac.set_ylabel(f"{yk} ({yu})" if yk else "", fontsize=8)
             ac.tick_params(labelsize=7)
             ac.relim()
             ac.autoscale_view()

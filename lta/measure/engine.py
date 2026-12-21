@@ -65,7 +65,13 @@ class Engine:
         self.data_lock = threading.Lock()
         self.queue = []              # v2.92.0：排隊 [{"id", "spec", "confirm", "name", "points", "seconds", "dim"}]
         self.queue_on = False        # 排隊在跑（一個做完自動接下一個）
+        self.queue_done = []         # v2.94.0：排隊做完的（最近 20 個）[{"id", "name", "run_id", "aborted", "dim"}]
         self._qid = 0
+        self.queue_file = ""         # v2.94.0：排隊存在本機（serve() 設定；測試不設就不存）
+        self.notify = None           # v2.94.0：量完通知（serve() 設成 notify.send_done；測試換成假的）
+        self._batch = []             # 這一串排隊量完的 run（整串做完時一起通知）
+        self._batch_on = False
+        self._current_qid = None     # 正在量的是排隊的第幾號（不是排隊的 → None）
         self.error = ""
         self.log = deque(maxlen=200)
         self._abort = threading.Event()
@@ -110,7 +116,7 @@ class Engine:
                 "result": dict(self.result) if self.result else None,
                 "data_n": len(self.data["x"]) if self.data else 0,
                 "queue": [{k: q[k] for k in ("id", "name", "points", "seconds", "dim")} for q in self.queue],
-                "queue_on": self.queue_on}
+                "queue_on": self.queue_on, "queue_done": list(self.queue_done[-20:])}
 
     def set_ranges(self, ranges):
         """換 range／gain（v0.2.0）：只能在沒有動的時候換（換到一半換算會錯）。數值要 > 0；範圍外的由介面先問過。"""
@@ -207,14 +213,14 @@ class Engine:
         if SW.is_2d(spec):
             clean, ss, fs = SW.check2d(self.cfg, spec, current=cur, confirm=confirm)
             db = DW.pick_db(clean["folder"], clean["new_db"]) if clean["folder"] else ""
-            return {"spec": clean, "points": len(ss) * len(fs), "seconds": SW.estimate2d(self.cfg, clean, ss, fs, cur),
+            return {"spec": clean, "points": len(ss) * len(fs) * (2 if clean.get("twoway") else 1), "seconds": SW.estimate2d(self.cfg, clean, ss, fs, cur),
                     "name": SW.run_name2d(clean, self.cfg), "db": db, "dim": 2, "shape": [len(ss), len(fs)]}
         clean, xs = SW.check(self.cfg, spec, current=cur, confirm=confirm)
         db = DW.pick_db(clean["folder"], clean["new_db"]) if clean["folder"] else ""
         return {"spec": clean, "points": len(xs), "seconds": SW.estimate_seconds(self.cfg, clean, xs, cur),
                 "name": SW.run_name(clean, self.cfg), "db": db, "dim": 1}
 
-    def start_sweep(self, spec, confirm=False, wait=False):
+    def start_sweep(self, spec, confirm=False, wait=False, qid=None):
         with self._lock:
             if self.state in ("ramping", "measuring", "stopping"):
                 raise EngineBusy("正在動，等這次做完或按「停止這次」")
@@ -225,23 +231,25 @@ class Engine:
                 raise SW.SpecError("還沒選樣品資料夾（.db 要放哪）")
             clean = plan["spec"]
             two = plan["dim"] == 2
-            xs = SW.setpoints(clean["start"], clean["stop"], clean["points"], clean["twoway"])
+            xs = SW.setpoints(clean["start"], clean["stop"], clean["points"], clean["twoway"] and not two)
             o = self.cfg["outputs"][clean["sweep"]]
             so = self.cfg["outputs"][clean["slow"]] if two else {}
             with self.data_lock:
-                self.data = {"x": [], "s": [], "ys": {r: [] for r in clean["read"]}, "xname": clean["sweep"],
+                self.data = {"x": [], "s": [], "d": [], "ys": {r: [] for r in clean["read"]}, "xname": clean["sweep"],
                              "xunit": o.get("unit", ""), "yunits": {r: self.cfg["readings"][r].get("unit", "")
                                                                     for r in clean["read"]},
                              "sname": clean.get("slow"), "sunit": so.get("unit", ""), "dim": plan["dim"],
                              "shape": plan.get("shape"), "slow_values": (SW.setpoints(clean["slow_start"], clean["slow_stop"],
                                                                                       clean["slow_points"]) if two else None),
-                             "name": plan["name"], "db": plan["db"], "run_id": None, "template": clean["template"]}
+                             "name": plan["name"], "db": plan["db"], "run_id": None, "run_id_back": None,
+                             "twoway": bool(two and clean.get("twoway")), "template": clean["template"]}
             self.result = None
             title = (SW.TEMPLATES2D if two else SW.TEMPLATES)[clean["template"]]["title"]
             self.job = {"name": f"量測 {title}", "kind": "sweep", "target": clean["stop"],
                         "start": clean["start"], "t0": time.time(), "steps": plan["points"], "done": 0,
                         "seconds": plan["seconds"]}
             self.state = "measuring"
+            self._current_qid = qid
             self._abort.clear()
             self.note(f"開始量測：{plan['name']}（{plan['points']} 點，約 {SW.fmt_seconds(plan['seconds'])}）→ {plan['db']}")
             self._worker = threading.Thread(target=self._run_sweep2d if two else self._run_sweep, args=(clean, xs, plan),
@@ -262,6 +270,17 @@ class Engine:
             self._apply(name, v)
             self.sleep(self.dt)
         return True
+
+    def _wait(self, seconds):
+        """等 seconds 秒（每 0.1 秒看一次「停止這次」）；被停止 → False。"""
+        left = float(seconds or 0)
+        while left > 1e-9:
+            if self._abort.is_set():
+                return False
+            step = min(0.1, left)
+            self.sleep(step)
+            left -= step
+        return not self._abort.is_set()
 
     def _temp_meta(self):
         try:
@@ -346,9 +365,44 @@ class Engine:
             with self._lock:
                 if self.state == "measuring":
                     self.state, self.job = "idle", None
-            self._queue_next(not aborted)
+            self._finished(not aborted)
         except (B.BackendError, DW.WriterError, S.LimitError, R.RangeError, OSError, TypeError, ValueError) as e:
             self._sweep_failed(writer, plan, e)
+
+    def _finished(self, ok):
+        """一筆量完（或被停止）：記到排隊做完的清單、通知、接下一個。"""
+        res = dict(self.result or {})
+        if self._current_qid is not None:
+            self.queue_done.append({"id": self._current_qid, "name": res.get("name"), "run_id": res.get("run_id"),
+                                    "run_id_back": res.get("run_id_back"), "aborted": bool(res.get("aborted")),
+                                    "dim": res.get("dim", 1)})
+            self.queue_done = self.queue_done[-20:]
+            self._current_qid = None
+            self._save_queue()
+        if res.get("run_id") is not None and not res.get("aborted"):
+            self._batch.append(res)
+        nxt = self._queue_next(ok)
+        whole = bool(self._batch) and self._batch_on and (not self.queue_on or not ok) and nxt is None
+        self._send_notice("run", res)
+        if whole:
+            self._send_notice("queue", {"runs": list(self._batch), "left": len(self.queue), "stopped": not ok})
+        if not self.queue_on:
+            self._batch, self._batch_on = [], False
+        return nxt
+
+    def _send_notice(self, kind, payload):
+        fn = self.notify
+        if fn is None:
+            return
+        with self.data_lock:
+            data = json.loads(json.dumps(self.data)) if self.data else None
+        threading.Thread(target=self._notice_safe, args=(fn, kind, payload, data), daemon=True).start()
+
+    def _notice_safe(self, fn, kind, payload, data):
+        try:
+            fn(kind, payload, data)
+        except Exception as e:                            # 通知失敗不能影響量測
+            self.note(f"通知沒有傳出去：{e}")
 
     def _sweep_failed(self, writer, plan, e):
         if writer is not None:
@@ -362,16 +416,26 @@ class Engine:
         if self.queue_on:
             self.queue_on = False
             self.note(f"排隊暫停：出錯了（還有 {len(self.queue)} 個在排）")
+        if self._current_qid is not None:
+            self.queue_done.append({"id": self._current_qid, "name": self.result.get("name"),
+                                    "run_id": self.result.get("run_id"), "aborted": True, "dim": 1, "error": str(e)})
+            self._current_qid = None
+            self._save_queue()
+        self._send_notice("error", dict(self.result))
+        self._batch, self._batch_on = [], False
         self._fail(f"量測中斷：{e}")
 
     def _run_sweep2d(self, spec, xs, plan):
-        """2D：慢軸一個值一個值走（照速率），每個值快軸從起點掃到終點、再照速率走回起點。"""
+        """2D：慢軸一個值一個值走（照速率），每個值先等「穩定時間」，快軸從起點掃到終點、再照速率走回起點。
+        v2.94.0「來回」：快軸掃到終點後一點一點掃回起點，回程寫進另一個 run（「…, 回程」），兩個 run 都是完整的格子。"""
         from . import dbwriter as DW
         fast, slow = spec["sweep"], spec["slow"]
         fo, so = self.cfg["outputs"][fast], self.cfg["outputs"][slow]
         rds = self.cfg["readings"]
         ss = SW.setpoints(spec["slow_start"], spec["slow_stop"], spec["slow_points"])
-        writer = None
+        two = bool(spec.get("twoway"))
+        settle = float(spec.get("settle") or 0.0)
+        writer = back = None
         aborted = False
         try:
             for fn, fv in spec["fixed"].items():
@@ -390,54 +454,73 @@ class Engine:
                     [(C.db_name(r, rds[r], reading=True), rds[r].get("unit", ""), [sdb, xdb]) for r in spec["read"]]
                 meta = {"template": spec["template"], "spec": spec, "ranges": dict(self.cfg.get("ranges") or {}),
                         "T_sample_start": T, "mode": self.mode, "app": "LowTempAnalysis", "dim": 2}
-                writer = DW.make(self.mode, plan["db"], params, run,
-                                 SW.TEMPLATES2D[spec["template"]]["title"].split("（")[0], meta,
-                                 getattr(self.bk, "station", None))
+                title = SW.TEMPLATES2D[spec["template"]]["title"].split("（")[0]
+                st = getattr(self.bk, "station", None)
+                writer = DW.make(self.mode, plan["db"], params, run + (", 去程" if two else ""), title,
+                                 dict(meta, direction="up") if two else meta, st)
+                if two:
+                    back = DW.make(self.mode, plan["db"], params, run + ", 回程", title, dict(meta, direction="down"), st)
                 with self.data_lock:
-                    self.data.update(name=run, run_id=writer.run_id)
-                self.note(f"run {writer.run_id}：{run}")
+                    self.data.update(name=run, run_id=writer.run_id, run_id_back=back.run_id if back else None)
+                self.note(f"run {writer.run_id}：{run}" + (f"（回程 run {back.run_id}）" if back else ""))
                 k = 0
-                for j, sv in enumerate(ss):
-                    if self._abort.is_set() or not self._ramp_to(slow, sv):
-                        aborted = True
-                        break
-                    if j and not self._ramp_to(fast, xs[0]):          # 快軸照速率走回起點（不跳）
-                        aborted = True
-                        break
-                    prev = xs[0]
-                    for i, x in enumerate(xs):
+
+                def one(x, sv, w, d):
+                    if spec["delay"]:
+                        self.sleep(spec["delay"])
+                    row = {sdb: sv, xdb: x}
+                    ys = {}
+                    for r in spec["read"]:
+                        val = float(self.bk.get(rds[r]["param"])) / self._scale(rds[r])
+                        row[C.db_name(r, rds[r], reading=True)] = val
+                        ys[r] = val
+                        self.readings[r] = val
+                    w.add(row)
+                    with self.data_lock:
+                        self.data["x"].append(x)
+                        self.data["s"].append(sv)
+                        self.data["d"].append(d)
+                        for r, v in ys.items():
+                            self.data["ys"][r].append(v)
+
+                def line(pts, sv, w, d):
+                    nonlocal k
+                    prev = pts[0]
+                    for i, x in enumerate(pts):
                         if self._abort.is_set():
-                            aborted = True
-                            break
+                            return False
                         if i:
                             for v in S.ramp(prev, x, fo["rate"], self.dt)[:-1]:
                                 self._apply(fast, v)
                                 self.sleep(self.dt)
                         self._apply(fast, x)
                         prev = x
-                        if spec["delay"]:
-                            self.sleep(spec["delay"])
-                        row = {sdb: sv, xdb: x}
-                        ys = {}
-                        for r in spec["read"]:
-                            val = float(self.bk.get(rds[r]["param"])) / self._scale(rds[r])
-                            row[C.db_name(r, rds[r], reading=True)] = val
-                            ys[r] = val
-                            self.readings[r] = val
-                        writer.add(row)
+                        one(x, sv, w, d)
                         k += 1
-                        with self.data_lock:
-                            self.data["x"].append(x)
-                            self.data["s"].append(sv)
-                            for r, v in ys.items():
-                                self.data["ys"][r].append(v)
                         with self._lock:
                             if self.job:
                                 self.job["done"] = k
-                    if aborted:
+                    return True
+
+                for j, sv in enumerate(ss):
+                    if self._abort.is_set() or not self._ramp_to(slow, sv):
+                        aborted = True
                         break
-            if writer is not None:
-                writer.finish()
+                    if j and not two and not self._ramp_to(fast, xs[0]):   # 快軸照速率走回起點（不跳）
+                        aborted = True
+                        break
+                    if settle and not self._wait(settle):                  # 換了慢軸的值：等溫度、磁場穩定
+                        aborted = True
+                        break
+                    if not line(xs, sv, writer, 1):
+                        aborted = True
+                        break
+                    if two and not line(xs[::-1], sv, back, -1):           # 回程：一點一點掃回起點（寫進回程的 run）
+                        aborted = True
+                        break
+            for w in (writer, back):
+                if w is not None:
+                    w.finish()
             self._abort.clear()
             if spec["after"] == "zero" or (aborted and fo.get("kind") == "current"):
                 self._ramp_to(fast, 0.0, abortable=False)
@@ -445,29 +528,105 @@ class Engine:
                 self._ramp_to(fast, xs[0], abortable=False)
             n = len(self.data["x"]) if self.data else 0
             self.result = {"db": plan["db"], "run_id": writer.run_id if writer else None, "name": (self.data or {}).get("name"),
-                           "points": n, "aborted": aborted, "dim": 2}
+                           "points": n, "aborted": aborted, "dim": 2, "run_id_back": back.run_id if back else None}
             self.note(("2D 量測停在第 %d 點" % n if aborted else "2D 量測完成：%d 點" % n)
-                      + (f"（run {writer.run_id}）" if writer else ""))
+                      + (f"（run {writer.run_id}" + (f"、回程 run {back.run_id}" if back else "") + "）" if writer else ""))
             with self._lock:
                 if self.state == "measuring":
                     self.state, self.job = "idle", None
-            self._queue_next(not aborted)
+            self._finished(not aborted)
         except (B.BackendError, DW.WriterError, S.LimitError, R.RangeError, OSError, TypeError, ValueError) as e:
+            if back is not None:
+                try:
+                    back.finish()
+                except Exception:
+                    pass
             self._sweep_failed(writer, plan, e)
 
-    # ---- 排隊（v2.92.0）----
-    def enqueue(self, spec, confirm=False):
-        """加到排隊（先檢查：上限、讀值、資料夾；大幅改變要在這時候確認）。"""
+    # ---- 排隊（v2.92.0；v2.94.0 存在本機、調順序、修改、做完的清單）----
+    QKEYS = ("id", "spec", "confirm", "name", "points", "seconds", "dim")
+
+    def _save_queue(self):
+        if not self.queue_file:
+            return
+        try:
+            tmp = self.queue_file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"queue": [{k: q.get(k) for k in self.QKEYS} for q in self.queue],
+                           "done": self.queue_done[-20:], "qid": self._qid, "saved": time.strftime("%Y-%m-%d %H:%M")},
+                          f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self.queue_file)
+        except (OSError, TypeError, ValueError) as e:
+            self.note(f"排隊存不了：{e}")
+
+    def load_queue(self, path):
+        """引擎開的時候讀上次排的（排隊維持暫停：要按「開始排隊」才會動）。"""
+        self.queue_file = path
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            return 0
+        items = [q for q in (d.get("queue") or []) if isinstance(q, dict) and isinstance(q.get("spec"), dict)]
+        with self._lock:
+            self.queue = [dict({k: q.get(k) for k in self.QKEYS}, id=int(q.get("id") or 0)) for q in items]
+            self.queue_done = [x for x in (d.get("done") or []) if isinstance(x, dict)][-20:]
+            self._qid = max([int(d.get("qid") or 0)] + [q["id"] for q in self.queue])
+            self.queue_on = False
+        if self.queue:
+            self.note(f"上次排的 {len(self.queue)} 個還在（{d.get('saved', '')}）：排隊暫停中，按「▶ 開始排隊」才會量")
+        return len(self.queue)
+
+    def _item(self, spec, confirm):
         plan = self.plan_sweep(spec, confirm=confirm)
         if not plan["db"]:
             raise SW.SpecError("還沒選樣品資料夾（.db 要放哪）")
+        return {"spec": spec, "confirm": bool(confirm), "name": plan["name"], "points": plan["points"],
+                "seconds": plan["seconds"], "dim": plan["dim"]}
+
+    def enqueue(self, spec, confirm=False):
+        """加到排隊（先檢查：上限、讀值、資料夾；大幅改變要在這時候確認）。"""
+        item = self._item(spec, confirm)
         with self._lock:
             self._qid += 1
-            item = {"id": self._qid, "spec": spec, "confirm": bool(confirm), "name": plan["name"], "points": plan["points"],
-                    "seconds": plan["seconds"], "dim": plan["dim"]}
+            item["id"] = self._qid
             self.queue.append(item)
+        self._save_queue()
         self.note(f"排隊 #{item['id']}：{item['name']}（{item['points']} 點）")
         return item
+
+    def queue_get(self, qid=None):
+        """排的東西（含 spec）：修改、存成批次用。"""
+        with self._lock:
+            return [dict(q) for q in self.queue if qid is None or q["id"] == int(qid)]
+
+    def queue_update(self, qid, spec, confirm=False):
+        """改排隊裡的一項（一樣先檢查）。"""
+        item = self._item(spec, confirm)
+        with self._lock:
+            for k, q in enumerate(self.queue):
+                if q["id"] == int(qid):
+                    item["id"] = q["id"]
+                    self.queue[k] = item
+                    break
+            else:
+                raise SW.SpecError(f"排隊裡沒有 #{qid}（可能已經開始量了）")
+        self._save_queue()
+        self.note(f"排隊 #{qid} 改成：{item['name']}")
+        return item
+
+    def queue_move(self, qid, index):
+        """把 #qid 移到第 index 個（0 起算；超出範圍就放最前或最後）。"""
+        with self._lock:
+            k = next((i for i, q in enumerate(self.queue) if q["id"] == int(qid)), None)
+            if k is None:
+                raise SW.SpecError(f"排隊裡沒有 #{qid}")
+            item = self.queue.pop(k)
+            index = max(0, min(int(index), len(self.queue)))
+            self.queue.insert(index, item)
+            order = [q["id"] for q in self.queue]
+        self._save_queue()
+        return order
 
     def unqueue(self, qid=None):
         with self._lock:
@@ -475,7 +634,14 @@ class Engine:
             self.queue = [] if qid is None else [q for q in self.queue if q["id"] != int(qid)]
             if not self.queue:
                 self.queue_on = False
-            return before - len(self.queue)
+            n = before - len(self.queue)
+        self._save_queue()
+        return n
+
+    def clear_done(self):
+        with self._lock:
+            self.queue_done = []
+        self._save_queue()
 
     def queue_start(self):
         """開始排隊：現在沒在動就馬上做第一個，之後一個做完自動接下一個。"""
@@ -483,6 +649,8 @@ class Engine:
             if not self.queue:
                 raise SW.SpecError("排隊是空的")
             self.queue_on = True
+            if not self._batch_on:
+                self._batch, self._batch_on = [], True
             idle = self.state == "idle"
         self.note(f"排隊開始：{len(self.queue)} 個")
         if idle:
@@ -507,10 +675,14 @@ class Engine:
                 self.note("排隊全部做完")
                 return None
             item = self.queue.pop(0)
+        self._save_queue()
         try:
-            return self.start_sweep(item["spec"], confirm=item["confirm"])
+            return self.start_sweep(item["spec"], confirm=item["confirm"], qid=item["id"])
         except (SW.SpecError, S.LimitError, EngineBusy, B.BackendError, R.RangeError, OSError, ValueError) as e:
             self.queue_on = False
+            with self._lock:
+                self.queue.insert(0, item)                # 開始不了：放回最前面（不要不見）
+            self._save_queue()
             self.note(f"✗ 排隊 #{item['id']} 開始不了（{e}），排隊暫停")
             return None
 
@@ -534,10 +706,11 @@ class Engine:
                 return {"n": 0, "x": [], "ys": {}}
             since = max(0, int(since))
             return {"n": len(d["x"]), "since": since, "x": d["x"][since:], "ys": {k: v[since:] for k, v in d["ys"].items()},
-                    "s": d.get("s", [])[since:], "sname": d.get("sname"), "sunit": d.get("sunit"), "dim": d.get("dim", 1),
+                    "s": d.get("s", [])[since:], "d": d.get("d", [])[since:], "sname": d.get("sname"), "sunit": d.get("sunit"), "dim": d.get("dim", 1),
                     "shape": d.get("shape"), "slow_values": d.get("slow_values"),
                     "xname": d["xname"], "xunit": d["xunit"], "yunits": d["yunits"], "name": d["name"], "db": d["db"],
-                    "run_id": d["run_id"], "template": d["template"]}
+                    "run_id": d["run_id"], "run_id_back": d.get("run_id_back"), "twoway": bool(d.get("twoway")),
+                    "template": d["template"]}
 
     def _fail(self, why):
         with self._lock:
@@ -638,6 +811,16 @@ def handle(engine, req, token):
         if cmd == "queue_pause":
             engine.queue_pause()
             return {"ok": True}
+        if cmd == "queue_get":
+            return {"ok": True, "items": engine.queue_get(req.get("id"))}
+        if cmd == "queue_update":
+            return {"ok": True, "item": engine.queue_update(req.get("id"), req.get("spec") or {},
+                                                            confirm=bool(req.get("confirm")))}
+        if cmd == "queue_move":
+            return {"ok": True, "order": engine.queue_move(req.get("id"), req.get("index", 0))}
+        if cmd == "clear_done":
+            engine.clear_done()
+            return {"ok": True}
         if cmd == "data":
             return {"ok": True, "data": engine.get_data(req.get("since") or 0)}
         if cmd == "ranges":
@@ -724,6 +907,9 @@ def serve(mode="sim", log=print):
         log(m)
     eng = Engine(cfg, bk, mode)
     eng.refresh()
+    eng.load_queue(P.path(f"queue_{mode}.json"))      # v2.94.0：上次排的還在（暫停中）
+    from . import notify as NT
+    eng.notify = NT.send_done
     srv = Server(eng)
     log(f"量測引擎（{'模擬' if mode == 'sim' else '真實'}）在 127.0.0.1:{srv.server_address[1]}")
     try:

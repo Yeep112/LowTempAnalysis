@@ -3,6 +3,8 @@
 - 每一項一列：打勾、標題、怎麼做、自動檢查的結果、備註（例如 notebook 讀到的數值）。點整列的標題也能打勾。
 - 「🔄 重新檢查」：自動項目在背景看一次（notebook kernel 要讀程序清單，幾秒），過了就自動打勾；結果回主執行緒才更新畫面。
 - 狀態一改就存（verify_checklist.json），關掉再開還在。
+- v2.94.0：全部打勾的那一刻自動存一份驗證紀錄（verify_records/，.json＋.txt；有選樣品資料夾的話也放一份 .txt 在那裡）；
+  「📄 存一份紀錄」隨時手動存，「📂 以前的紀錄」打開那個資料夾。
 """
 from __future__ import annotations
 
@@ -73,6 +75,14 @@ class VerifyWindow:
         self.btn_check = ttk.Button(bar, text="🔄 重新檢查自動項目", command=self.check)
         self.btn_check.pack(side="left")
         ttk.Button(bar, text="清除全部", command=self.reset).pack(side="left", padx=(6, 0))
+        self.btn_rec = ttk.Button(bar, text="📄 存一份紀錄", command=self.save_record)
+        self.btn_rec.pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="📂 以前的紀錄", command=self.open_records).pack(side="left", padx=(6, 0))
+        try:
+            from ..gui.widgets import Tooltip
+            Tooltip(self.btn_rec, "把現在每一項的狀態、備註、自動檢查的結果存成一份紀錄（日期、誰）；全部打勾時會自動存")
+        except Exception:
+            pass
         ttk.Button(bar, text="關閉", command=self.close).pack(side="right")
         w.protocol("WM_DELETE_WINDOW", self.close)
         self._job = w.after(150, self._drain)
@@ -89,6 +99,68 @@ class VerifyWindow:
         V.mark(self.state, key, self.vars[key].get(), self.notes[key].get(), by=self._who())
         V.save(self.state)
         self._refresh_head()
+        self._maybe_record()
+
+    # ---------------- 驗證紀錄（v2.94.0）----------------
+    def _sample_folder(self):
+        try:
+            return self.con.sweep.ent["folder"].get().strip() or None
+        except Exception:
+            return None
+
+    def save_record(self, auto=False):
+        for k in V.KEYS:
+            self.state["items"].setdefault(k, {})["note"] = self.notes[k].get()
+        autos = {k: lab.cget("text") for k, lab in self.autos.items()}
+        rec = V.make_record(self.state, who=self._who(), mode=getattr(self.con, "mode", None), autos=autos)
+        try:
+            paths = V.save_record(rec, also_to=self._sample_folder())
+        except OSError as e:
+            self._say(f"✗ 驗證紀錄存不了：{e}")
+            return None
+        if rec["complete"]:
+            self.state["recorded_at"] = rec["date"]
+            V.save(self.state)
+        import os
+        self._say(("✓ 全部打勾：自動存了驗證紀錄 " if auto else "✓ 存了驗證紀錄 ") + os.path.basename(paths[0])
+                  + ("（樣品資料夾也放了一份）" if len(paths) > 2 else ""))
+        self.last_record = paths
+        return paths
+
+    def _maybe_record(self):
+        done, n = V.progress(self.state)
+        if done == n and not self.state.get("recorded_at"):
+            return self.save_record(auto=True)
+        if done < n and self.state.get("recorded_at"):
+            self.state.pop("recorded_at", None)                 # 又取消了一項：下次全部打勾時再存一份
+            V.save(self.state)
+        return None
+
+    def open_records(self):
+        import os
+        import subprocess
+        import sys
+        d = V.record_dir()
+        if os.environ.get("LTM_NO_OPEN"):
+            return d
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(d)                                  # noqa: S606（打開資料夾）
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", d])
+            else:
+                subprocess.Popen(["xdg-open", d])
+        except OSError as e:
+            self._say(f"✗ 打不開資料夾：{e}")
+        return d
+
+    def _say(self, msg):
+        try:
+            self.head.configure(text=msg)
+            if self.con is not None:
+                self.con.say(msg)
+        except Exception:
+            pass
 
     def save_note(self, key):
         it = self.state["items"].setdefault(key, {})
@@ -96,7 +168,7 @@ class VerifyWindow:
         V.save(self.state)
 
     def reset(self):
-        self.state = {"items": {}}
+        self.state = {"items": {}}                               # 以前存的驗證紀錄留著（verify_records/）
         V.save(self.state)
         for k, v in self.vars.items():
             v.set(False)
@@ -171,6 +243,8 @@ class VerifyWindow:
         if changed:
             V.save(self.state)
         self._refresh_head()
+        if changed:
+            self._maybe_record()
         return results
 
     def close(self):

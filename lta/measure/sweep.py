@@ -215,12 +215,20 @@ def check2d(cfg, spec, current=None, confirm=False):
         raise SpecError("每點等待要是數字（秒）")
     if not (0 <= delay <= 600):
         raise SpecError("每點等待要在 0～600 秒")
+    try:
+        settle = float(spec.get("settle") or 0.0)
+    except (TypeError, ValueError):
+        raise SpecError("每條先等要是數字（秒）")
+    if not (0 <= settle <= 3600):
+        raise SpecError("每條先等要在 0～3600 秒")
     reads = [r for r in (spec.get("read") or []) if r]
     if not reads:
         raise SpecError("至少要記一個讀值")
     for r in reads:
         if r not in rds:
             raise SpecError(f"沒有 {r} 這個讀值")
+    if bool(spec.get("twoway")) and len(ss) * len(fs) * 2 > MAX_POINTS_2D:
+        raise SpecError(f"來回要量兩倍的點（{2 * len(ss) * len(fs)}），最多 {MAX_POINTS_2D}")
     cur = current or {}
     big = (cfg.get("safety") or {}).get("big_change")
     for name, xs in ((slow, ss), (fast, fs)):
@@ -238,7 +246,8 @@ def check2d(cfg, spec, current=None, confirm=False):
     if after not in ("zero", "start", "stay"):
         raise SpecError("量完要「歸零」「回起點」或「留著」")
     clean = {"template": tpl, "slow": slow, "slow_start": ss[0], "slow_stop": ss[-1], "slow_points": len(ss),
-             "sweep": fast, "start": fs[0], "stop": fs[-1], "points": len(fs), "twoway": False, "delay": delay,
+             "sweep": fast, "start": fs[0], "stop": fs[-1], "points": len(fs), "twoway": bool(spec.get("twoway")),
+             "settle": settle, "delay": delay,
              "read": reads, "fixed": fixed, "after": after, "label": str(spec.get("label") or "").strip(),
              "folder": str(spec.get("folder") or ""), "new_db": bool(spec.get("new_db"))}
     return clean, ss, fs
@@ -253,11 +262,12 @@ def estimate2d(cfg, spec, ss, fs, current=None, t_read=0.02):
     t += S.ramp_seconds(cur.get(spec["sweep"]) or 0.0, fs[0], fo["rate"])
     step = abs(fs[1] - fs[0]) if len(fs) > 1 else 0.0
     line = len(fs) * (max(spec.get("delay", 0.0), 0.0) + t_read + max(step / float(fo["rate"]) - S.DT, 0.0))
-    back = S.ramp_seconds(fs[-1], fs[0], fo["rate"])
+    two = bool(spec.get("twoway"))
+    back = 0.0 if two else S.ramp_seconds(fs[-1], fs[0], fo["rate"])     # 來回：回程本身就走回起點
     sstep = S.ramp_seconds(ss[0], ss[1], so["rate"]) if len(ss) > 1 else 0.0
-    t += len(ss) * line + (len(ss) - 1) * (back + sstep)
+    t += len(ss) * (line * (2 if two else 1) + float(spec.get("settle") or 0.0)) + (len(ss) - 1) * (back + sstep)
     if spec.get("after") == "zero":
-        t += S.ramp_seconds(fs[-1], 0.0, fo["rate"])
+        t += S.ramp_seconds(fs[0] if two else fs[-1], 0.0, fo["rate"])
     return t
 
 

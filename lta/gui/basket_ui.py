@@ -243,13 +243,23 @@ class BasketWindow:
         if path is None:
             base = self.app._out_dir() if self.app.db else os.getcwd()
             path = filedialog.asksaveasfilename(parent=self.win, defaultextension=".pptx", initialdir=base,
-                                                initialfile=time.strftime("LTA_%Y%m%d.pptx"),
+                                                initialfile=default_pptx_name(items),
                                                 filetypes=[("PowerPoint", "*.pptx")])
             if not path:
                 return None
         n = export(path, items)
         self.app.status(f"📤 輸出 PowerPoint：{os.path.basename(path)}（{n} 頁）", "ok")
         return path
+
+
+def default_pptx_name(items, today=None):
+    """v2.94.0：簡報檔名帶 run 編號（例如 LTA_run12-15_20261221.pptx）；沒有 run → LTA_日期.pptx。"""
+    ids = sorted({int(r) for e in items or () for r in (e.get("runs") or []) if str(r).lstrip("-").isdigit()})
+    day = today or time.strftime("%Y%m%d")
+    if not ids:
+        return f"LTA_{day}.pptx"
+    tag = f"run{ids[0]}" if len(ids) == 1 else (f"run{ids[0]}-{ids[-1]}" if len(ids) > 3 else "run" + "_".join(map(str, ids)))
+    return f"LTA_{tag}_{day}.pptx"
 
 
 def open_window(app):

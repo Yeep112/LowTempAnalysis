@@ -390,12 +390,34 @@ def main(out_dir, size="1366x768", scale=None):
                 con.tabs.select(1)
                 _pump(root, app, 1.5)
                 shot("量測_1D量測_即時曲線")
+                iv_q = {"template": "IV", "sweep": "I", "start": -5e-6, "stop": 5e-6, "points": 21, "read": ["V"],
+                        "folder": os.path.join(tmp, "量測", "模擬樣品")}
+                for bg in (0.0, 1.0):                           # v2.94.0：排隊（做完的標 run、還在排的）
+                    meng.enqueue(dict(iv_q, fixed={"BG": bg}))
+                meng.queue_start()
+                meng.wait_idle()
+                meng.enqueue(dict(iv_q, fixed={"BG": 2.0}))
+                meng.enqueue(dict(iv_q, points=41, fixed={"BG": 3.0}))
+                _pump(root, app, 1.5)
+                con.sweep.scroll.canvas.yview_moveto(1.0)
+                _pump(root, app, 0.5)
+                shot("量測_1D量測_排隊")
+                meng.unqueue()
                 meng.start_sweep({"template": "IV_B", "slow": "By", "slow_start": -5e-3, "slow_stop": 5e-3, "slow_points": 21,
                                   "sweep": "I", "start": -5e-6, "stop": 5e-6, "points": 41, "read": ["V"],
                                   "folder": os.path.join(tmp, "量測", "模擬樣品")}, wait=True)
                 con.tabs.select(2)
                 _pump(root, app, 1.5)
                 shot("量測_2D量測_即時色圖")
+                meng.start_sweep({"template": "IV_B", "slow": "By", "slow_start": -5e-3, "slow_stop": 5e-3, "slow_points": 11,
+                                  "sweep": "I", "start": -5e-6, "stop": 5e-6, "points": 41, "read": ["V"], "twoway": True,
+                                  "folder": os.path.join(tmp, "量測", "模擬樣品")}, wait=True)
+                con.sweep2.cut_deriv.set(True)
+                _pump(root, app, 1.5)
+                con.sweep2.redraw(force=True)
+                _pump(root, app, 0.4)
+                shot("量測_2D量測_來回_切線dVdI")
+                con.sweep2.cut_deriv.set(False)
                 vwin = con.open_verify()
                 _pump(root, app, 1.0)
                 shot("量測_驗證清單", full=True)

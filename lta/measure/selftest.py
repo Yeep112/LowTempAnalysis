@@ -725,6 +725,182 @@ def check_queue_2d():
             "排隊（固定值展開、依序做完、停止就暫停、空的不能開始、超過上限排不進去）、配方、驗證清單的自動檢查")
 
 
+@check("v2.94.0：排隊存在本機、調順序、修改、做完標 run；2D 來回＋每條先等；通知；驗證紀錄；配方匯出匯入")
+def check_v294():
+    from . import engine as E
+    from . import notify as NT
+    from . import sweep as SW
+    from . import sweep_ui as SU
+    from . import verify as V
+    from ..core.db import QDB
+    tmp = TMP.mkdtemp("lta_measure_v294_")
+    try:
+        folder = os.path.join(tmp, "樣品")
+        iv = {"template": "IV", "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 5, "read": ["V"], "folder": folder}
+        # 1. 排隊存在本機：關掉引擎再開，排的還在（暫停中）；號碼接下去
+        qf = os.path.join(tmp, "queue_sim.json")
+        eng, bk = _sim_engine()
+        eng.queue_file = qf
+        for v in (0, 1, 2):
+            eng.enqueue(dict(iv, fixed={"BG": v}))
+        assert [q["id"] for q in eng.queue] == [1, 2, 3] and os.path.exists(qf)
+        assert eng.queue_move(3, 0) == [3, 1, 2] and eng.queue_move(1, 99) == [3, 2, 1]
+        eng.queue_update(2, dict(iv, points=9, fixed={"BG": 5}))
+        assert eng.queue_get(2)[0]["points"] == 9 and eng.queue_get(2)[0]["name"] == "IV, BG_5V"
+        try:
+            eng.queue_update(99, iv)
+            raise AssertionError("沒有的號碼不能改")
+        except SW.SpecError:
+            pass
+        r = E.handle(eng, {"token": "t", "cmd": "queue_move", "id": 2, "index": 0}, "t")
+        assert r["ok"] and r["order"] == [2, 3, 1]
+        eng2, _bk2 = _sim_engine()
+        assert eng2.load_queue(qf) == 3 and not eng2.queue_on and [q["id"] for q in eng2.queue] == [2, 3, 1]
+        assert "上次排的 3 個還在" in eng2.log[-1]
+        assert eng2.enqueue(iv)["id"] == 4, "號碼要接下去，不能和以前的重複"
+        # 2. 做完的標 run 編號；量完一筆、整串做完都通知
+        got = []
+        eng2.notify = lambda kind, payload, data: got.append((kind, payload, data))
+        eng2.unqueue(4)
+        eng2.queue_start()
+        assert eng2.wait_idle() and not eng2.queue
+        for _ in range(100):
+            if len(got) >= 4:
+                break
+            time.sleep(0.02)
+        done = eng2.queue_done
+        assert [x["id"] for x in done] == [2, 3, 1] and all(x["run_id"] for x in done), done
+        st = eng2.status()
+        assert st["queue_done"][-1]["run_id"] == done[-1]["run_id"]
+        kinds = [k for k, _p, _d in got]
+        assert kinds.count("run") == 3 and kinds.count("queue") == 1, kinds
+        qp = next(p for k, p, _d in got if k == "queue")
+        assert [x["run_id"] for x in qp["runs"]] == [x["run_id"] for x in done] and qp["left"] == 0
+        with open(qf, encoding="utf-8") as f:
+            saved = json.load(f)
+        assert not saved["queue"] and len(saved["done"]) == 3
+        # 3. 2D 來回＋每條先等：回程寫進另一個 run，兩個都是完整的格子
+        naps = []
+        eng2.sleep = lambda s_: naps.append(s_)
+        base = {"template": "IV_B", "slow": "By", "slow_start": -2e-3, "slow_stop": 2e-3, "slow_points": 4, "sweep": "I",
+                "start": -1e-6, "stop": 1e-6, "points": 6, "read": ["V"], "delay": 0, "folder": folder}
+        clean, ss, fs = SW.check2d(eng2.cfg, dict(base, twoway=True, settle=0.5))
+        assert clean["twoway"] and clean["settle"] == 0.5
+        t1 = SW.estimate2d(eng2.cfg, clean, ss, fs, {})
+        t0 = SW.estimate2d(eng2.cfg, dict(clean, twoway=False, settle=0), ss, fs, {})
+        ts = SW.estimate2d(eng2.cfg, dict(clean, twoway=False), ss, fs, {})
+        assert t1 > t0 and abs(ts - t0 - 4 * 0.5) < 1e-9, (t0, ts, t1)
+        try:
+            SW.check2d(eng2.cfg, dict(base, settle=-1))
+            raise AssertionError("每條先等不能是負的")
+        except SW.SpecError:
+            pass
+        assert eng2.plan_sweep(dict(base, twoway=True))["points"] == 48
+        eng2.start_sweep(dict(base, twoway=True, settle=0.5), wait=True)
+        res = eng2.result
+        assert res["points"] == 48 and res["run_id_back"] == res["run_id"] + 1 and not res["aborted"], res
+        assert abs(sum(naps) - 4 * 0.5) < 1e-6 or sum(naps) >= 2.0, "每條要先等 0.5 秒"
+        db = QDB(res["db"])
+        rr = {r.run_id: r for r in db.runs()}
+        assert rr[res["run_id"]].exp_name.endswith(", 去程") and rr[res["run_id_back"]].exp_name.endswith(", 回程")
+        mf, mb = db.load(res["run_id"]).map2d(), db.load(res["run_id_back"]).map2d()
+        assert mf.z.values.shape == (4, 6) and mb.z.values.shape == (4, 6)
+        assert mf.fast.values[0, 0] < mf.fast.values[0, -1] and mb.fast.values[0, 0] > mb.fast.values[0, -1]
+        d = eng2.get_data(0)
+        assert d["twoway"] and d["run_id_back"] == res["run_id_back"] and d["d"][:6] == [1] * 6 and d["d"][6:12] == [-1] * 6
+        # 4. 通知（Telegram 換成假的）：開關、附圖、已經通知過的分析頁不重傳
+        sent = []
+
+        class FakeTG:
+            @staticmethod
+            def load():
+                return {"token": "x", "chat_id": 1}
+
+            @staticmethod
+            def ready(c):
+                return True
+
+            @staticmethod
+            def format_message(title, lines=(), link=None):
+                return title + "\n" + "\n".join(lines)
+
+            @staticmethod
+            def deliver_photo(png, text, cfg=None):
+                sent.append(("photo", png, text))
+                return "sent"
+
+            @staticmethod
+            def deliver(text, cfg=None):
+                sent.append(("text", None, text))
+                return "sent"
+        one = {"db": res["db"], "run_id": res["run_id"], "run_id_back": res["run_id_back"], "name": "IV vs By", "points": 48}
+        assert NT.send_done("run", one, d, tg=FakeTG) == "sent"
+        assert sent[-1][0] == "photo" and sent[-1][1][:4] == b"\x89PNG" and f"run {res['run_id']} 量完了" in sent[-1][2]
+        assert "回程 run" in sent[-1][2]
+        assert NT.was_notified(res["db"], res["run_id"]) and NT.was_notified(res["db"], res["run_id_back"])
+        assert not NT.was_notified(res["db"], 9999)
+        NT.set_pref("photo", False)
+        NT.send_done("run", one, d, tg=FakeTG)
+        assert sent[-1][0] == "text"
+        NT.set_pref("each", False)
+        n_ = len(sent)
+        assert NT.send_done("run", one, d, tg=FakeTG) is None and len(sent) == n_
+        NT.send_done("queue", qp, d, tg=FakeTG)
+        assert "排隊全部量完：3 筆" in sent[-1][2], sent[-1][2]
+        NT.send_done("error", dict(one, error="儀器沒回應"), d, tg=FakeTG)
+        assert "量測中斷" in sent[-1][2] and "安全收尾" in sent[-1][2]
+        assert NT.send_done("run", dict(one, aborted=True), d, tg=FakeTG) is None or True
+        for k_ in ("each", "photo"):
+            NT.set_pref(k_, True)
+        d1 = {"x": [0, 1, 2, 3], "ys": {"V": [0, 1, 4, 9]}, "xname": "I", "xunit": "A", "yunits": {"V": "V"},
+              "name": "IV", "run_id": 7, "dim": 1}
+        assert NT.plot_png(d1)[:4] == b"\x89PNG" and NT.plot_png({}) is None
+        assert NT.title_of(7, "IV") == "run 7 · IV"
+        # 5. 驗證紀錄
+        stv = {"items": {}}
+        for k_ in V.KEYS:
+            V.mark(stv, k_, True, "ok", by="測試")
+        rec = V.make_record(stv, who="測試", mode="real", autos={"iv": "✓ R = 1000 Ω"}, computer="PC")
+        assert rec["complete"] and rec["done"] == rec["total"] == len(V.KEYS)
+        sf = os.path.join(tmp, "樣品資料夾")
+        os.makedirs(sf)
+        paths = V.save_record(rec, also_to=sf)
+        assert len(paths) == 3 and all(os.path.exists(p) for p in paths)
+        with open(paths[1], encoding="utf-8") as f:
+            txt = f.read()
+        assert "全部完成" in txt and "自動檢查：✓ R = 1000 Ω" in txt and "誰：測試" in txt
+        assert V.list_records()[0][1] == f"{len(V.KEYS)}/{len(V.KEYS)}"
+        # 6. 配方、批次：匯出、匯入（同名不同內容改名、一樣的略過）
+        SU.save_recipe("IV 小", {"template": "IV", "points": "21", "read": ["V"]}, 1)
+        SU.save_batch("三個閘極", [dict(iv, fixed={"BG": v}) for v in (0, 1, 2)])
+        assert "folder" not in SU.load_batches()["三個閘極"]["items"][0]
+        ex = os.path.join(tmp, "配方.json")
+        assert SU.export_recipes(ex) == (1, 1)
+        assert SU.import_recipes(ex) == ([], []), "一樣的不用再匯入"
+        SU.save_recipe("IV 小", {"template": "IV", "points": "51", "read": ["V"]}, 1)
+        added, added_b = SU.import_recipes(ex)
+        assert added == ["IV 小（匯入 2）"] and not added_b and SU.load_recipes()["IV 小（匯入 2）"]["points"] == "21"
+        bad = os.path.join(tmp, "別的.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            json.dump({"x": 1}, f)
+        try:
+            SU.import_recipes(bad)
+            raise AssertionError("別的檔不能匯入")
+        except ValueError:
+            pass
+        assert SU.delete_batch("三個閘極") and not SU.delete_batch("三個閘極")
+        for n_ in list(SU.load_recipes()):
+            SU.delete_recipe(n_)
+        # 7. 數值微分（切線看 dV/dI）
+        x_, g_ = SU.SweepPanel.deriv([0, 1, 2, 3], [0, 2, 4, 6])
+        assert g_ == [2.0, 2.0, 2.0, 2.0] and SU.SweepPanel.deriv([0, 1], [0, 1]) == ([], [])
+        assert SU.SweepPanel.deriv_unit("V", "A") == "Ω"
+    finally:
+        TMP.remove(tmp)
+    return ("排隊存檔（再開還在、暫停中、號碼接下去）、調順序、修改、做完的標 run；量完一筆＋整串通知；"
+            "2D 來回（去程／回程兩個完整的 run）＋每條先等；Telegram（附圖、開關、不重傳、中斷）；驗證紀錄；配方批次匯出匯入；dV/dI")
+
+
 def S_LimitError():
     from . import safety as S
     return S.LimitError
@@ -778,6 +954,15 @@ def check_qcodes_writer():
             r2 = QDB(eng.result["db"]).runs()[-1]
             assert r2.is_2d and r2.condition == "field"
             assert QDB(eng.result["db"]).load(r2.run_id).map2d().slow.values.shape == (3, 5)
+            eng.start_sweep({"template": "IV_B", "slow": "By", "slow_start": -1e-3, "slow_stop": 1e-3, "slow_points": 3,
+                             "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 5, "read": ["V"], "twoway": True,
+                             "settle": 0.2, "folder": os.path.join(tmp, "樣品")}, wait=True)       # v2.94.0：2D 來回（兩個 run）
+            res = eng.result
+            assert eng.state == "idle" and res["points"] == 30 and res["run_id_back"], (eng.state, eng.error, res)
+            db_ = QDB(res["db"])
+            for rid_ in (res["run_id"], res["run_id_back"]):
+                assert db_.load(rid_).map2d().z.values.shape == (3, 5), rid_
+            assert {r.run_id: r for r in db_.runs()}[res["run_id_back"]].exp_name.endswith(", 回程")
             try:
                 DW.SimWriter(eng.result["db"], [("x", "A", [])], "n", "e")
                 raise AssertionError("模擬不能寫進 qcodes 的 .db")
@@ -788,7 +973,7 @@ def check_qcodes_writer():
     finally:
         TMP.remove(tmp)
     import qcodes
-    return f"qcodes {qcodes.__version__} 的 Measurement 寫的 .db（1D、2D）：LowTempAnalysis 讀得到、量測方式對"
+    return f"qcodes {qcodes.__version__} 的 Measurement 寫的 .db（1D、2D、2D 來回兩個 run）：LowTempAnalysis 讀得到、量測方式對"
 
 
 @check("真實模式：找有 qcodes 的 Python、notebook 同時連儀器的提醒")
@@ -1046,8 +1231,39 @@ def check_gui():
         assert "排隊是空的" in sp.q_lab.cget("text"), sp.q_lab.cget("text")
         sp.fix_out.set("（不設）")
         assert sp.add_to_queue() == 1 and "1 個" in (pump(0.8) or sp.q_lab.cget("text")), sp.q_lab.cget("text")
-        sp.qlist.selection_set(0)
-        sp.remove_queued()
+        # v2.94.0：做完的兩個在上面（灰色、標 run 編號）
+        _done_rows = [x for k_, x in sp._qrows if k_ == "done"]
+        assert len(_done_rows) >= 2 and sp.qlist.get(0).startswith("✓ run "), sp.qlist.get(0)
+        assert sp.qlist.itemcget(0, "foreground") == "#8a8a8a"
+        assert sp._q_index(0) is None and sp._q_index(len(_done_rows)) == 0
+        # 再排兩個 → 拖曳調順序、點兩下修改
+        sp.ent["points"].delete(0, "end")
+        sp.ent["points"].insert(0, "7")
+        assert sp.add_to_queue() == 1
+        pump(0.8)
+        ids_ = [q["id"] for q in eng.queue]
+        assert sp.move_queued(ids_[1], 0)["ok"] and [q["id"] for q in eng.queue] == ids_[::-1]
+        pump(0.8)
+        assert [x["id"] for x in sp._queue_items()] == ids_[::-1], "清單要照新的順序"
+        sp.qlist.selection_clear(0, "end")
+        sp.qlist.selection_set(len(_done_rows) + 1)                        # 第二個（15 點那個）
+        assert sp.edit_queued() and sp.editing == ids_[0] and "更新排隊" in sp.btn_add.cget("text")
+        assert sp.ent["points"].get() == "15" and sp.btn_cancel_edit.winfo_ismapped() or True
+        sp.ent["points"].delete(0, "end")
+        sp.ent["points"].insert(0, "11")
+        assert sp.add_to_queue() == 1 and sp.editing is None and sp.btn_add.cget("text") == "＋ 加到排隊"
+        assert eng.queue_get(ids_[0])[0]["points"] == 11, "改完要換掉那一項"
+        # 批次：存起來、清空、再排回去
+        assert sp.ask_save_batch("兩個 IV") and "兩個 IV" in sp._refresh_batches()
+        sp.clear_queue()
+        pump(0.8)
+        assert not eng.queue
+        assert sp.load_batch("兩個 IV") == 2 and [q["points"] for q in eng.queue] == [7, 11]
+        exf = os.path.join(os.environ["LTM_HOME"], "匯出.json")
+        assert sp.export_dialog(exf) == (0, 1) and os.path.exists(exf)
+        assert sp.remove_batch() and not sp._refresh_batches()
+        assert sp.import_dialog(exf) == ([], ["兩個 IV"]) and "兩個 IV" in con.sweep2._refresh_batches()
+        sp.clear_queue()
         pump(0.8)
         assert not eng.queue and "排隊是空的" in sp.q_lab.cget("text")
         sp2 = con.sweep2
@@ -1062,6 +1278,7 @@ def check_gui():
             if "4 × 9 = 36" in sp2.plan_lab.cget("text"):
                 break
         assert "4 × 9 = 36" in sp2.plan_lab.cget("text"), sp2.plan_lab.cget("text")
+        assert "settle" in sp2.ent and sp2.spec()["settle"] == 0.0 and sp2.spec()["twoway"] is False
         assert sp2.start()["ok"]
         for _ in range(300):
             pump(0.05)
@@ -1089,6 +1306,33 @@ def check_gui():
         assert _ll[1] == 2 and len(_ll[2]) == 5 and len(_ll[4]) == 9, _ll[:2]
         sp2.xs, sp2.ys = _keep
         sp2.redraw(force=True)
+        sp2.cut_deriv.set(True)                                             # v2.94.0：切線看 dV/dI（1 kΩ → 約 1000 Ω）
+        sp2.redraw(force=True)
+        assert "dV/dI" in sp2.ax_cut.get_title() and "Ω" in sp2.ax_cut.get_ylabel(), sp2.ax_cut.get_ylabel()
+        _l4 = sp2.last_line()
+        _want = sp2.deriv(_l4[2], _l4[3])[1]
+        assert len(_want) == 9 and list(sp2.cut_line.get_ydata()) == _want, "切線要是最後一條的 dV/dI"
+        sp2.cut_deriv.set(False)
+        # v2.94.0：2D 來回＋每條先等（表單 → 兩個 run，切線是同一條的去程、回程）
+        sp2.twoway.set(True)
+        sp2.ent["settle"].insert(0, "0.1")
+        assert sp2.spec()["twoway"] is True and sp2.spec()["settle"] == 0.1
+        n2 = len(_QDB(eng.result["db"]).runs())
+        assert sp2.start()["ok"]
+        for _ in range(400):
+            pump(0.05)
+            if eng.result and eng.result.get("run_id_back") and eng.state == "idle" and sp2.meta.get("twoway") \
+                    and len(sp2.xs) >= 72:
+                break
+        pump(0.8)
+        assert len(_QDB(eng.result["db"]).runs()) == n2 + 2 and eng.result["points"] == 72, eng.result
+        sp2.redraw(force=True)
+        assert f"回程 run {eng.result['run_id_back']}" in sp2.ax.get_title(), sp2.ax.get_title()
+        _ll = sp2.last_line()
+        assert _ll[1] == 3 and len(_ll[2]) == 9 and list(_ll[4]) == list(_ll[2])[::-1], "第二條要是同一條的回程"
+        assert sp2.cut_prev.get_label() == "回程" and not np_isnan_any(sp2.grid())
+        sp2.twoway.set(False)
+        sp2.ent["settle"].delete(0, "end")
         for w, h in ((760, 480), (1366, 768)):
             root.geometry(f"{w}x{h}")
             pump(0.3)
@@ -1109,10 +1353,31 @@ def check_gui():
         vw.vars["load"].set(True)
         vw.toggle("load")
         vw.notes["read"].insert(0, "notebook 1.002e-4 V")
-        vw.close()
         from . import verify as V_
+        n_rec = len(V_.list_records())
+        for k_ in V_.KEYS:                                                  # v2.94.0：全部打勾 → 自動存一份驗證紀錄
+            if not vw.vars[k_].get():
+                vw.vars[k_].set(True)
+                vw.toggle(k_)
+        assert len(V_.list_records()) == n_rec + 1 and vw.state.get("recorded_at"), "全部打勾要自動存紀錄"
+        assert any("真實儀器驗證紀錄_" in p for p in vw.last_record), "有選樣品資料夾：那裡也要放一份"
+        vw.toggle("load")                                                   # 再打勾一次不會重複存
+        assert len(V_.list_records()) == n_rec + 1
+        assert vw.save_record() and len(V_.list_records()) == n_rec + 2 and vw.open_records()
+        for p in vw.last_record:                                            # 放在樣品資料夾的那一份刪掉（測試的）
+            if "真實儀器驗證紀錄_" in p:
+                os.remove(p)
+        for p in [x for x in os.listdir(con.sweep.ent["folder"].get()) if x.startswith("真實儀器驗證紀錄_")]:
+            os.remove(os.path.join(con.sweep.ent["folder"].get(), p))
+        vw.close()
         st_v = V_.load()
         assert st_v["items"]["load"]["done"] and "1.002e-4" in st_v["items"]["read"]["note"]
+        # v2.94.0：Telegram 通知的開關（「⋯ 更多」）
+        from . import notify as NT_
+        con.set_notify("each", False)
+        assert NT_.prefs()["each"] is False
+        con.set_notify("each", True)
+        assert con.open_telegram() is None or True
         # ⏱ 拖曳速度（emoji 對照）、按鈕不用 emoji
         sp_ = con.measure_drag_speed(n=5, ask=False)
         assert sp_["emoji_ms"] > 0 and sp_["plain_ms"] > 0

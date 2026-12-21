@@ -13,6 +13,29 @@
 （目前沒有）
 
 
+## v2.94.0（2026-12-21）— 量測：排隊存檔／調順序／修改／批次、2D 來回＋每條先等、dV/dI 切線、Telegram 通知、驗證紀錄、配方匯出匯入；檔名 run 在前
+
+- **排隊**（`lta/measure/engine.py`）：`queue_file`（serve() 設成 `queue_<mode>.json`，測試不設就不存）、`load_queue()`（再開維持暫停）、
+  `queue_get`／`queue_update`／`queue_move`／`clear_done`（handle 也有同名指令）、`queue_done`（最近 20 個：id、run_id、run_id_back、aborted）。
+  `start_sweep(qid=)` 記正在量的是排隊哪一號；`_finished(ok)` 統一處理：記到做完清單 → 通知 → 接下一個。開始不了的那一項放回最前面（以前會不見）。
+- **2D 來回＋每條先等**：`sweep.check2d` 收 `twoway`、`settle`（0～3600 s）；`estimate2d` 算進去。引擎 `_run_sweep2d` 重寫：
+  來回時開兩個 writer（去程「…, 去程」、回程「…, 回程」，各自是完整的格子；回程快軸由大到小，分析頁 `add_map` 本來就會翻）；
+  `self.data["d"]`（1 去程／-1 回程）給介面分開畫。`_wait()` 用 self.sleep 一小段一小段等（測試的假 sleep 不會空轉）。
+  qcodes 真實模式同時開兩個 Measurement（qcodes 支援）；**改 dbwriter／2D 時在 qcodes 0.38.1 的環境跑一次**（這版用 uv 建的 Py3.9＋qcodes 0.38.1 跑過）。
+- **通知** 新檔 `lta/measure/notify.py`：`send_done(kind, payload, data)`（run／queue／error），開關 `notify.json`（each、queue、photo），
+  圖用 Agg 畫（`plot_png`）；量測的 run 記在 `notified.json`，分析頁 `_notify_finished_runs` 用 `was_notified` 跳過（不重複）。
+  引擎在背景執行緒呼叫，失敗只寫進紀錄。控制台「⋯ 更多」三個開關＋「Telegram 設定」（`Console(on_telegram=app.open_telegram)`）。
+- **介面**（`lta/measure/sweep_ui.py`）：排隊清單 `_qrows`（做完的灰色＋排的）、拖曳 `_q_press/_q_motion/_q_release` → `move_queued`、
+  點兩下 `edit_queued` → `fill_spec` → 按鈕變「✔ 更新排隊 #N」（`cancel_edit`）；批次 `save_batch/load_batches/delete_batch`（batches.json，不存資料夾）；
+  配方 `export_recipes/import_recipes`（格式 `lta-measure-recipes`，同名不同內容改名「（匯入 2）」）；2D「切線看 dV/dI」（`deriv`、`deriv_unit`）、
+  來回時第二條畫同一條的回程（橘色）。
+- **驗證紀錄**（`verify.py` `make_record/record_text/save_record/list_records`；`verify_ui.py`）：全部打勾的那一刻自動存（`recorded_at`，取消一項再全勾會再存）。
+- **檔名**：`app_output._default_name()` 改成 `run12_微分`；`basket_ui.default_pptx_name()`。
+- 測試：`量測：v2.94.0：…`（引擎、通知、紀錄、匯出匯入）、`量測：控制台視窗` 加了排隊做完列／拖曳／修改／批次／匯出匯入、2D dV/dI、2D 來回、自動紀錄；
+  LTA 視窗測試加檔名。截圖多「量測_1D量測_排隊」「量測_2D量測_來回_切線dVdI」。
+- 改的檔：`lta/measure/{engine,sweep,sweep_ui,notify(新),verify,verify_ui,gui,selftest}.py`、`lta/gui/{app_measure,app_output,basket_ui}.py`、
+  `lta/selftest.py`、`lta/screenshot.py`、`lta/helptext.py`、`README.md`、`release.json`、這份。
+
 ## v2.93.0（2026-12-21）— 圖標題標 run 編號、2D 即時色圖加「最後一條」切線
 
 - **標題標 run**（使用者：每一筆量測的數據標題都要標第幾個 run）：

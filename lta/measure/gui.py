@@ -137,12 +137,13 @@ class Console:
     on_open(db, run_id)：量完按「📈 在分析頁打開」時呼叫（LowTempAnalysis 給；單獨開的控制台另外開一個分析視窗）。
     actions：標題列右邊多放的按鈕 [(文字, 指令, 提示)]（嵌在主視窗時的「◂ 回到分析」「↗ 另開視窗」）。"""
 
-    def __init__(self, root, mode="sim", info=None, ask=None, start=None, on_open=None, actions=()):
+    def __init__(self, root, mode="sim", info=None, ask=None, start=None, on_open=None, actions=(), on_telegram=None):
         self.root, self.mode = root, mode
         self.ask = ask or (lambda title, msg: messagebox.askyesno(title, msg, parent=root))
         self._start = start or (lambda m: CL.start_engine(m, python=CL.engine_python(m)))
         self.on_open = on_open
         self.actions = list(actions)
+        self.on_telegram = on_telegram
         self.embedded = not isinstance(root, (tk.Tk, tk.Toplevel))
         self.q = queue.Queue()
         self.status = None
@@ -217,6 +218,16 @@ class Console:
         self._plain_var = tk.BooleanVar(value=self.plain)
         more.add_checkbutton(label="按鈕不用 emoji（下次打開控制台生效）", variable=self._plain_var,
                              command=lambda: self.set_plain(self._plain_var.get()))
+        more.add_separator()                              # v2.94.0：量完的 Telegram 通知
+        from . import notify as NT
+        np_ = NT.prefs()
+        self._tg_vars = {}
+        for key, label in (("each", "量完一筆就傳 Telegram"), ("queue", "整串排隊量完傳 Telegram（總結）"),
+                           ("photo", "Telegram 附上最後一張圖")):
+            v = tk.BooleanVar(value=np_[key])
+            self._tg_vars[key] = v
+            more.add_checkbutton(label=label, variable=v, command=lambda k=key: self.set_notify(k, self._tg_vars[k].get()))
+        more.add_command(label="Telegram 設定（bot、聊天室；和分析頁共用）…", command=self.open_telegram)
         self.btn_more["menu"] = more
         self.more_menu = more
         self.btn_real = self.bar.add(ttk.Button(self.bar, text="切換到真實儀器", command=self.switch_real))
@@ -548,6 +559,18 @@ class Console:
 
     def L(self, text):
         return plain(text) if self.plain else text
+
+    def set_notify(self, key, on):
+        from . import notify as NT
+        NT.set_pref(key, on)
+        self.say({"each": "量完一筆", "queue": "整串排隊量完", "photo": "附圖"}[key] + ("：會傳 Telegram" if on else "：不傳")
+                 if key != "photo" else ("Telegram 通知附上最後一張圖" if on else "Telegram 通知不附圖"))
+
+    def open_telegram(self):
+        if self.on_telegram:
+            return self.on_telegram()
+        self.say("Telegram 的 bot、聊天室在分析頁設定：▾ 工具 →「📨 Telegram 通知…」（和量測共用）")
+        return None
 
     def set_plain(self, on):
         self.plain = bool(on)
