@@ -893,6 +893,12 @@ def check_gui():
                 x, y = k.winfo_rootx() - root.winfo_rootx(), k.winfo_rooty() - root.winfo_rooty()
                 assert k.winfo_ismapped() and x >= 0 and x + k.winfo_width() <= W + 1 and y + k.winfo_height() <= H + 1, \
                     f"{w}x{h}：1D 量測的 {k} 被切掉"
+        cw_ = sp.canvas.get_tk_widget()                                   # 拖曳停下來之後圖照新的大小畫（不是每一次都重畫）
+        r0 = sp.canvas.get_width_height()[0] / max(cw_.winfo_width(), 1)
+        root.geometry("1200x720")
+        pump(0.6)
+        r1 = sp.canvas.get_width_height()[0] / max(cw_.winfo_width(), 1)
+        assert abs(r1 - r0) < 0.05, f"圖沒有跟著新的大小重畫（{r0:.2f} → {r1:.2f}）"
         # 🔓 解鎖精靈（畫面）、🤖 複製給 Claude
         wiz = con.open_unlock()
         assert con.open_unlock() is wiz and wiz.step == 0

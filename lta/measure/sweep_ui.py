@@ -148,7 +148,17 @@ class SweepPanel:
         self.line, = self.ax.plot([], [], ".-", ms=3, lw=1)
         self.ax.set_xlabel("（還沒有資料）")
         self.canvas = FigureCanvasTkAgg(self.fig, master=right)
-        self.canvas.get_tk_widget().grid(row=1, column=0, columnspan=2, sticky="nsew")
+        cw = self.canvas.get_tk_widget()
+        cw.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        # v2.91.0：拖曳視窗時圖不要每一次都重畫（一次要幾十 ms）：停下來 0.15 秒後才照新的大小畫一次
+        self._resize_job = None
+        self._resize_ev = None
+
+        def later(ev):
+            self._resize_ev = ev
+            if self._resize_job is None:
+                self._resize_job = cw.after(150, self._resize_now)
+        cw.bind("<Configure>", later)
 
         self.tpl.bind("<<ComboboxSelected>>", lambda e: self._template_changed())
         for w in (self.swp, self.after, self.fix_out):
@@ -413,6 +423,15 @@ class SweepPanel:
         self.ax.relim()
         self.ax.autoscale_view()
         self.canvas.draw_idle()
+
+    def _resize_now(self):
+        self._resize_job = None
+        ev = self._resize_ev
+        if ev is not None:
+            try:
+                self.canvas.resize(ev)
+            except tk.TclError:
+                pass
 
     def _late_draw(self):
         self._draw_job = None

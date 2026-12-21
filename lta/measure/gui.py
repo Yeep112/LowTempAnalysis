@@ -56,13 +56,18 @@ class FlowBar(ttk.Frame):
             return
         self._last_w = w
         x = y = row_h = 0
+        placed = getattr(self, "_placed", {})
         for it in self.items:
             need_w, need_h = it.winfo_reqwidth(), it.winfo_reqheight()
             if x and x + need_w > w - 4:
                 x, y, row_h = 0, y + row_h + 4, 0
-            it.place(x=x + 2, y=y + 2)
+            pos = (x + 2, y + 2)
+            if placed.get(str(it)) != pos:               # v2.91.0：位置沒變就不重新 place（拖曳視窗時少很多次重排）
+                it.place(x=pos[0], y=pos[1])
+                placed[str(it)] = pos
             x += need_w + 6
             row_h = max(row_h, need_h)
+        self._placed = placed
         h = y + row_h + 4
         try:
             cur = int(float(str(self.cget("height") or 0)))      # 有些 Tk／佈景主題回傳 Tcl_Obj（Windows 上 int() 會失敗）
@@ -230,7 +235,10 @@ class Console:
             return
         self._wrap_w = w
         self.why.configure(wraplength=w)
-        self.job_lab.configure(wraplength=max(self.btn_set.winfo_width() * 2, 150))
+        jw = max(self.btn_set.winfo_width() * 2, 150)
+        if jw != getattr(self, "_job_w", None):
+            self._job_w = jw
+            self.job_lab.configure(wraplength=jw)
 
     def _refresh_mode(self):
         auth_ok, auth_msg = A.state()
