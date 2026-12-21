@@ -369,12 +369,17 @@ class Segmented(tk.Frame):
 
 class ChoiceBar(tk.Frame):
     """一組可點選的選項（標題 + 副標）。量測方式（4 點 / 2 點）用橫排，圖的種類（1D / 2D 磁場 / 2D 電場）用直排。
-    options: [(key, 標題, 副標, 顏色 "1D"/"2D")]"""
+    options: [(key, 標題, 副標, 顏色 "1D"/"2D")]
+
+    v2.98.0（使用者建議 4、5）：
+    - compact：一行的小標籤（「2D 磁場 · 2」），直排的改成一列兩個；副標放在滑鼠提示 —— 矮螢幕時分析功能清單多很多空間；
+    - 沒有資料（dim）的：平常縮成一行灰字（不顯示副標），compact 時藏起來（正在選的那個除外）。"""
 
     def __init__(self, parent, options, command, vertical=False):
         super().__init__(parent, bg=T.CARD)
         self.command = command
         self.vertical = vertical
+        self.compact = False
         self.items = {}
         self.order = []
         self.active = options[0][0]
@@ -387,25 +392,62 @@ class ChoiceBar(tk.Frame):
             sl.pack(anchor="w", fill="x")
             for w in (b, t, sl):
                 w.bind("<Button-1>", lambda e, k=key: self.select(k))
-            self.items[key] = dict(frame=b, title=t, sub=sl, accent=accent, visible=True, dim=False)
+            self.items[key] = dict(frame=b, title=t, sub=sl, accent=accent, visible=True, dim=False, name=title, text=sub)
+            Tooltip(t, lambda k=key: self._tip(k))
             self.order.append(key)
         self._layout()
         self.paint()
 
+    def _tip(self, key):
+        it = self.items[key]
+        if it["sub"].winfo_manager():                    # 副標看得到就不用提示
+            return ""
+        return f"{it['name']}：{it['text']}" if it["text"] else ""
+
+    @staticmethod
+    def _count(text):
+        import re as _re
+        m = _re.search(r"(\d+)\s*筆", str(text or ""))
+        return m.group(1) if m else ""
+
+    def set_compact(self, on):
+        on = bool(on)
+        if on != self.compact:
+            self.compact = on
+            self._layout()
+            self.paint()
+        return self.compact
+
     def _layout(self):
         n = 0
+        for c in range(4):
+            self.columnconfigure(c, weight=0, uniform="")
         for key in self.order:
             it = self.items[key]
             it["frame"].grid_forget()
-            if not it["visible"]:
+            show = it["visible"] and not (self.compact and it["dim"] and key != self.active)
+            if not show:
                 continue
-            if self.vertical:
+            one_line = self.compact or (it["dim"] and key != self.active)
+            if one_line:
+                it["sub"].pack_forget()
+            elif not it["sub"].winfo_manager():
+                it["sub"].pack(anchor="w", fill="x")
+            cnt = self._count(it["text"])
+            short = it["name"].replace(" × ", "×") if self.compact else it["name"]     # 精簡時省空白（兩欄放得下）
+            it["title"].configure(text=f"{short} · {cnt}" if (self.compact and cnt) else short,
+                                  font=T.font(9 if self.compact else 10, "bold"))
+            it["frame"].configure(pady=T.px(2 if one_line else 5), padx=T.px(7 if self.compact else 9))
+            if self.vertical and not self.compact:
                 it["frame"].grid(row=n, column=0, sticky="ew", pady=(0, T.px(3)))
+            elif self.vertical:                          # compact：一列兩個
+                it["frame"].grid(row=n // 2, column=n % 2, sticky="ew", padx=(0, T.px(3)), pady=(0, T.px(3)))
+                self.columnconfigure(n % 2, weight=1, uniform="choice")
             else:
                 it["frame"].grid(row=0, column=n, sticky="nsew", padx=(0, T.px(3)))
                 self.columnconfigure(n, weight=1, uniform="choice")
             n += 1
-        if self.vertical:
+        if self.vertical and not self.compact:
             self.columnconfigure(0, weight=1)
 
     def select(self, key, notify=True):
@@ -413,6 +455,8 @@ class ChoiceBar(tk.Frame):
             return
         changed = key != self.active
         self.active = key
+        if changed:
+            self._layout()
         self.paint()
         if notify and changed:
             self.command(key)
@@ -420,8 +464,12 @@ class ChoiceBar(tk.Frame):
     def set_sub(self, key, text, dim=False):
         it = self.items.get(key)
         if it:
+            relayout = bool(dim) != it["dim"] or (self.compact and self._count(text) != self._count(it["text"]))
             it["sub"].configure(text=text)
+            it["text"] = text
             it["dim"] = dim
+            if relayout:
+                self._layout()
             self.paint()
 
     def set_visible(self, key, visible):

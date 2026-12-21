@@ -731,8 +731,12 @@ class App(OutputMixin, MeasureMixin):
                              font=T.font(10), bd=0, highlightthickness=0, command=self._update_live_badge)
         acb.pack(side="left", padx=(10, 0))
         self._auto_cb = acb
+        self._refresh_btn.pack_forget()                  # v2.98.0：「⟳ 重整」和「自動更新」放在一起（都是重新讀資料）
+        self._refresh_btn.pack(side="left", padx=(10, 0), before=acb)
+        acb.pack_configure(padx=(4, 0))
         self._hdr_right = right
         self._hdr_compact = False
+        self._hdr_level = 0
         self._hdr_full_need = 0
         h.bind("<Configure>", lambda e: self._fit_header_later(), add="+")   # v2.89.0：放不下就把按鈕縮成圖示
         acb.bind("<Button-3>", lambda e: self._live_menu(e.x_root, e.y_root))
@@ -741,13 +745,16 @@ class App(OutputMixin, MeasureMixin):
                              "正在量的那筆在圖的左上角標「● 量測中…」。按右鍵（或 ⚙ 設定 →「資料與輸出」）改成幾秒看一次")
 
     # ---------------------------------------------------------------- v2.89.0：標題列放不下 → 按鈕縮成圖示
-    HDR_TEXT = {"open": ("▤ 開啟檔案", "▤"), "refresh": ("⟳ 重新整理", "⟳"), "tools": ("▾ 工具", "▾ 工具"),
-                "help": ("📘 說明", "📘"), "settings": ("⚙ 設定", "⚙"), "auto": ("量測中自動更新", "自動更新")}
+    # v2.98.0（使用者建議 1）：三段：完整 → 短（兩個字，看得懂）→ 只有圖示（真的放不下才用）
+    HDR_TEXT = {"open": ("▤ 開啟檔案", "▤ 開檔", "▤"), "refresh": ("⟳ 重新整理", "⟳ 重整", "⟳"),
+                "tools": ("▾ 工具", "▾ 工具", "▾ 工具"), "help": ("📘 說明", "📘 說明", "📘"),
+                "settings": ("⚙ 設定", "⚙ 設定", "⚙"), "auto": ("量測中自動更新", "自動更新", "自動更新")}
+    FIND_SHORT = "🔍 找功能"
 
     def _hdr_text(self, key):
-        c = 1 if getattr(self, "_hdr_compact", False) else 0
+        c = int(getattr(self, "_hdr_level", 0) or 0)
         if key == "mode":
-            return ("🔰 簡單", "🔰")[c] if self.ui_simple() else ("🧰 完整", "🧰")[c]
+            return ("🔰 簡單", "🔰 簡單", "🔰")[c] if self.ui_simple() else ("🧰 完整", "🧰 完整", "🧰")[c]
         return self.HDR_TEXT[key][c]
 
     def _hdr_widgets(self):
@@ -764,42 +771,64 @@ class App(OutputMixin, MeasureMixin):
                 pass
 
     def fit_header(self, width=None):
-        """標題列的按鈕放不下（小螢幕、字比較寬的系統）：縮成圖示（滑鼠停著看名稱）；放得下了再展開。回傳現在是不是縮起來。"""
+        """標題列的按鈕放不下（小螢幕、字比較寬的系統）：先換成短的名稱（兩個字），還放不下才只留圖示；
+        放得下了再一段一段展開。回傳現在是不是縮起來。"""
         self._hdr_fit_job = None
         h = getattr(self, "_header", None)
         if h is None:
             return False
         try:
             w = width or h.winfo_width()
-            need = h.winfo_reqwidth()
         except tk.TclError:
             return False
         if w <= 1:
             return self._hdr_compact
-        if not self._hdr_compact and need > w:
-            self._hdr_full_need = need
-            self._set_hdr_compact(True)
-        elif self._hdr_compact and w >= self._hdr_full_need + T.px(8):
-            self._set_hdr_compact(False)
+        needs = self.__dict__.setdefault("_hdr_needs", {})
+        lv = int(getattr(self, "_hdr_level", 0) or 0)
+        try:
+            h.update_idletasks()
+            needs[lv] = h.winfo_reqwidth()
+        except tk.TclError:
+            return self._hdr_compact
+        while needs[lv] > w and lv < 2:                  # 放不下：縮一段
+            lv += 1
+            self._set_hdr_level(lv)
+            try:
+                h.update_idletasks()
+                needs[lv] = h.winfo_reqwidth()
+            except tk.TclError:
+                break
+        while lv > 0 and lv - 1 in needs and w >= needs[lv - 1] + T.px(8):   # 放得下：展開一段
+            lv -= 1
+            self._set_hdr_level(lv)
+        if lv == 0:
+            self._hdr_full_need = needs.get(0, 0)
         return self._hdr_compact
 
     def _set_hdr_compact(self, on):
-        self._hdr_compact = bool(on)
+        self._set_hdr_level(2 if on else 0)
+
+    def _set_hdr_level(self, level):
+        self._hdr_level = max(0, min(2, int(level)))
+        self._hdr_compact = self._hdr_level > 0
         for key, wdg in self._hdr_widgets().items():
             if wdg is not None:
                 try:
                     wdg.configure(text=self._hdr_text(key))
                     if isinstance(wdg, ttk.Button):              # 標題列按鈕的樣式有固定寬度：縮成圖示時改成剛好放得下
-                        icon_only = self._hdr_compact and key in ("open", "refresh", "help", "settings", "mode")
+                        icon_only = self._hdr_level >= 2 and key in ("open", "refresh", "help", "settings", "mode")
                         wdg.configure(width=3 if icon_only else "")
                 except tk.TclError:
                     pass
-        for wdg, full in ((getattr(self, "find_entry", None), 22), (getattr(self, "db_combo", None), 20)):
+        for wdg, full, short in ((getattr(self, "find_entry", None), 22, 9), (getattr(self, "db_combo", None), 20, 14)):
             if wdg is not None:                                  # 搜尋框、資料庫選單也縮窄（滑鼠停著看得到全名）
                 try:
-                    wdg.configure(width=11 if self._hdr_compact else full)
+                    wdg.configure(width=short if self._hdr_compact else full)
                 except tk.TclError:
                     pass
+        fv = getattr(self, "_find_var", None)                    # v2.98.0：搜尋框縮窄時只寫「🔍 找功能」（不會被切成「找功能、設…」）
+        if fv is not None and fv.get() in (self.FIND_HINT, self.FIND_SHORT):
+            fv.set(self.FIND_SHORT if self._hdr_compact else self.FIND_HINT)
         if not getattr(self, "_hdr_tips", False):                    # 縮成圖示時滑鼠停著看得到名稱
             self._hdr_tips = True
             for key in ("open", "refresh", "settings"):
@@ -877,7 +906,7 @@ class App(OutputMixin, MeasureMixin):
         self.find_entry, self._find_var = e, var
 
         def open_with(text=""):
-            var.set(self.FIND_HINT)
+            var.set(self.FIND_SHORT if getattr(self, "_hdr_compact", False) else self.FIND_HINT)
             try:
                 self.root.focus_set()
             except tk.TclError:
@@ -935,6 +964,7 @@ class App(OutputMixin, MeasureMixin):
                                               self.kind_bar.set_wrap(e.width - T.px(30)),
                                               self.probe_bar.set_wrap(e.width // 2 - T.px(24))), add="+")
         self._kind_anchor = self.kind_bar
+        self.apply_left_compact()                       # v2.98.0：矮螢幕 → 量測方式、圖的種類改成一行的小標籤
         tk.Label(parent, text="③ 分析功能", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
                  anchor="w").pack(fill="x", pady=(12, 0))
         tk.Label(parent, text="常用在上面；變淡的功能不支援目前選取的資料", bg=T.CARD, fg=T.FAINT,
@@ -944,6 +974,24 @@ class App(OutputMixin, MeasureMixin):
         self.features = FeatureList(sf.body, self._on_feature)
         self.features.pack(fill="both", expand=True)
         self._feature_scroll = sf
+
+    # ---------------------------------------------------------------- v2.98.0：量測方式、圖的種類精簡（一行的小標籤）
+    def left_compact(self):
+        """設定 left_compact：True / False；沒設 = 自動（矮螢幕精簡）。"""
+        v = self.gui_settings.get("left_compact")
+        return self._small_screen() if v is None else bool(v)
+
+    def apply_left_compact(self, on=None):
+        on = self.left_compact() if on is None else bool(on)
+        for bar in (getattr(self, "probe_bar", None), getattr(self, "kind_bar", None)):
+            if bar is not None:
+                bar.set_compact(on)
+        return on
+
+    def set_left_compact(self, on):
+        self.gui_settings["left_compact"] = None if on is None else bool(on)
+        ST.save_settings(self.gui_settings)
+        return self.apply_left_compact()
 
     # ---------------------------------------------------------------- 左欄縮成一排圖示
     def _left_min(self):
@@ -1691,10 +1739,10 @@ class App(OutputMixin, MeasureMixin):
         t.configure(state="disabled")
         try:
             h = max(T.px(140), min(T.px(280), int(parent.winfo_height() * 0.45)))
-            bar_h = self._text_bar.winfo_height() + T.px(4)
         except (tk.TclError, ValueError):
-            h, bar_h = T.px(200), T.px(30)
-        p.place(in_=parent, relx=0, rely=1.0, y=-bar_h, relwidth=1.0, height=h, anchor="sw")
+            h = T.px(200)
+        # 貼在「≡ 文字結果」那一列的正上方（以那一列為準，不用自己算邊距：Windows、Mac 的間距不一樣）
+        p.place(in_=self._text_bar, relx=0, rely=0, y=-T.px(2), relwidth=1.0, height=h, anchor="sw")
         p.lift()
         t.focus_set()
         self._text_summary.configure(text="▾ 點這一列收起（文字結果浮在圖上；「↗ 視窗」可以放到旁邊）", fg=T.FAINT)
@@ -4785,14 +4833,26 @@ class App(OutputMixin, MeasureMixin):
                 self._watching = False
         threading.Thread(target=work, name="lta-watch-dbs", daemon=True).start()
 
+    _DB_NAME_RE = re.compile(r"^(?P<s>.+?)_(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})_(?P<n>\d+)$")
+
+    @classmethod
+    def db_label(cls, path):
+        """v2.98.0（使用者建議 2）：資料庫選單只顯示樣品名＋日期·編號（「Ann_19__21_winnie_003　12-20·01」），
+        不是整個檔名（被切掉）；完整路徑在滑鼠提示。名稱不是 <樣品>_<日期>_NN.db 的照原本的檔名。"""
+        stem = os.path.splitext(os.path.basename(str(path)))[0]
+        m = cls._DB_NAME_RE.match(stem)
+        if not m:
+            return os.path.basename(str(path))
+        return f"{m.group('s')}　{m.group('m')}-{m.group('d')}·{m.group('n')}"
+
     def _set_db_list(self, dbs):
         names = {}
-        base = [os.path.basename(p) for p in dbs]
-        for p, b in zip(dbs, base):              # 只顯示資料庫名稱；同名的才加資料夾名稱（完整路徑在滑鼠提示）
+        base = [self.db_label(p) for p in dbs]
+        for p, b in zip(dbs, base):              # 只顯示樣品名＋日期；同名的才加資料夾名稱（完整路徑在滑鼠提示）
             label = b if base.count(b) == 1 else f"{b}（{os.path.basename(os.path.dirname(p))}）"
             names[label if label not in names else p] = p
         if self.db and self.db.path not in names.values():
-            lab = os.path.basename(self.db.path)
+            lab = self.db_label(self.db.path)
             names[lab if lab not in names else self.db.path] = self.db.path
         self._db_paths = names
         self.db_combo["values"] = list(names)
@@ -4919,7 +4979,7 @@ class App(OutputMixin, MeasureMixin):
         self.cond_bar.select(self.cond.get(self.category, "all"), notify=False)
         label = next((k for k, v in self._db_paths.items() if v == db.path), None)
         if label is None:
-            label = os.path.basename(db.path)
+            label = self.db_label(db.path)
             if label in self._db_paths:
                 label = f"{label}（{os.path.basename(os.path.dirname(db.path))}）"
             if label in self._db_paths:
@@ -6751,9 +6811,11 @@ class App(OutputMixin, MeasureMixin):
         runs = self.all_runs if self.db else []
         for pr in ("4", "2"):
             rs = [r for r in runs if r.probe == pr]
-            modes = sorted({r.mode for r in rs})
-            how = "、".join({"current_bias": "給 I 量 V", "voltage_bias": "給 V 量 I", "transfer": "掃 Vg 量 I",
-                            "generic": "其他"}.get(m, m) for m in modes) \
+            names_ = {"current_bias": "給 I 量 V", "voltage_bias": "給 V 量 I", "transfer": "掃 Vg 量 I", "generic": "其他"}
+            modes = sorted({r.mode for r in rs}, key=lambda m: (-sum(1 for r in rs if r.mode == m), m))
+            # v2.98.0：只寫最多的那一種（以前「給 I 量 V、其他 · 18 筆」換行後變成「· 8 / 筆」）；其他的在滑鼠提示
+            main_ = [m for m in modes if m != "generic"][:1] or modes[:1]
+            how = "、".join(names_.get(m, m) for m in main_) + ("…" if len(modes) > len(main_) else "") \
                 or ("給 I 量 V" if pr == "4" else "給 V 量 I")
             n_new = sum(1 for p_, _k in (getattr(self, "_fresh_runs", None) or {}).values() if p_ == pr) if pr != self.probe else 0
             self.probe_bar.set_sub(pr, (f"{how} · {len(rs)} 筆" + (f"　🆕 {n_new}" if n_new else "")) if self.db else how,
@@ -11472,7 +11534,7 @@ class App(OutputMixin, MeasureMixin):
             if latest:
                 a = T.ACCENTS[self.category]
                 label = "有新的修改可更新" if (self._update_info or {}).get("by_commit") else f"v{latest} 可更新"
-                self.version_badge.configure(text=f"v{__version__} → {label}", bg=a["main"],
+                self.version_badge.configure(text=f"● v{__version__} → {label}", bg=a["main"],
                                              fg=a.get("on", "white"))
             else:
                 self.version_badge.configure(text=f"v{__version__}", bg=T.HEADER_2, fg=T.HEADER_MUTED)

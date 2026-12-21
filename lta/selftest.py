@@ -6388,7 +6388,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert any("橡皮擦" in str(x_[0]) for x_ in _pal76.shown[:8]), [x_[0] for x_ in _pal76.shown[:8]]
             finally:
                 _pal76.win.destroy()
-            assert app._find_var.get() == app.FIND_HINT
+            assert app._find_var.get() in (app.FIND_HINT, app.FIND_SHORT)
             _lap("同一類的參數放一起")
             # 使用者 2026-12-15：同一類功能放一起比較好找 →「對準磁場中心 B₀」「色階」「右邊的切線」各一區、上面有小標題
             app._panel_cache = {}                           # 重建參數區（不用快取）
@@ -6640,6 +6640,21 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.restart = keep_rs
             _lap("標題列放不下：按鈕縮成圖示")
             was_c = app._hdr_compact
+            app.fit_header(width=app._header.winfo_reqwidth() + 2000)              # v2.98.0：三段（完整 → 兩個字 → 圖示）
+            _need0 = app._hdr_needs.get(0, 0)
+            _need1 = app._hdr_needs.get(1) or 0
+            if not _need1:
+                app._set_hdr_level(1)
+                root.update_idletasks()
+                _need1 = app._header.winfo_reqwidth()
+                app._set_hdr_level(0)
+                app._hdr_needs[1] = _need1
+            if _need1 < _need0:
+                assert app.fit_header(width=_need1 + 4) is True and app._hdr_level == 1, app._hdr_level
+                assert app._open_btn.cget("text") == "▤ 開檔" and app._refresh_btn.cget("text") == "⟳ 重整"
+                assert app._find_var.get() == app.FIND_SHORT, app._find_var.get()
+            _sl = app._hdr_right.pack_slaves()
+            assert _sl.index(app._refresh_btn) + 1 == _sl.index(app._auto_cb), "「⟳ 重整」要在「自動更新」旁邊"
             assert app.fit_header(width=400) is True and app._settings_btn.cget("text") == "⚙"
             assert app.tools_btn.cget("text") == "▾ 工具" and app._mode_btn.cget("text") in ("🔰", "🧰")
             assert app.fit_header(width=app._hdr_full_need + 400) is False and app._settings_btn.cget("text") == "⚙ 設定"
