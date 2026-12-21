@@ -53,21 +53,33 @@ class UnlockWizard:
     def _scan(self, collect):
         from . import envcheck as E
 
-        def work():
+        box = []
+
+        def work():                                       # 背景只掃描；Tk 一律在主執行緒碰（下面的 poll）
             try:
-                rep = (collect or (lambda: E.collect(cfg=self.cfg)))()
+                box.append((collect or (lambda: E.collect(cfg=self.cfg)))())
             except Exception:
-                return
-            try:
-                self.win.after(0, lambda: self._got_rep(rep))
-            except (tk.TclError, RuntimeError):
-                pass
+                box.append(None)
         threading.Thread(target=work, daemon=True).start()
+
+        def poll():
+            if not box:
+                try:
+                    self.win.after(200, poll)
+                except tk.TclError:
+                    pass
+                return
+            if box[0] is not None:
+                self._got_rep(box[0])
+        self.win.after(200, poll)
 
     def _got_rep(self, rep):
         self.rep = rep
-        if self.step == 2 and self.win.winfo_exists():
-            self.show()
+        try:
+            if self.step == 2 and self.win.winfo_exists():
+                self.show()
+        except tk.TclError:
+            pass
 
     # ---------------- 頁面 ----------------
     def _clear(self):

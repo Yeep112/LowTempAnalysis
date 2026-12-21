@@ -130,8 +130,13 @@ class SweepPanel:
         self.btn_open = ttk.Button(f, text="📈 在分析頁打開", command=self.open_result)
         self.btn_open.grid(row=row, column=0, columnspan=4, sticky="w", pady=(4, 2))
         self.btn_open.state(["disabled"])
-        f.bind("<Configure>", lambda e: [w.configure(wraplength=max(e.width - 10, 150))
-                                         for w in (self.plan_lab, self.prog_lab)], add="+")
+        def rewrap(e):                                   # 寬度差不到 8 px 不重排（拖曳視窗時少很多次重排）
+            w = max(e.width - 10, 150)
+            if abs(w - getattr(self, "_wrap_w", 0)) >= 8:
+                self._wrap_w = w
+                for lab_ in (self.plan_lab, self.prog_lab):
+                    lab_.configure(wraplength=w)
+        f.bind("<Configure>", rewrap, add="+")
 
         right = ttk.Frame(self.frame)
         right.grid(row=0, column=1, sticky="nsew", padx=(4, 6), pady=4)

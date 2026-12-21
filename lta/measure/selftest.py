@@ -894,11 +894,13 @@ def check_gui():
                 assert k.winfo_ismapped() and x >= 0 and x + k.winfo_width() <= W + 1 and y + k.winfo_height() <= H + 1, \
                     f"{w}x{h}：1D 量測的 {k} 被切掉"
         cw_ = sp.canvas.get_tk_widget()                                   # 拖曳停下來之後圖照新的大小畫（不是每一次都重畫）
-        r0 = sp.canvas.get_width_height()[0] / max(cw_.winfo_width(), 1)
-        root.geometry("1200x720")
+        root.geometry("1000x640")
         pump(0.6)
-        r1 = sp.canvas.get_width_height()[0] / max(cw_.winfo_width(), 1)
-        assert abs(r1 - r0) < 0.05, f"圖沒有跟著新的大小重畫（{r0:.2f} → {r1:.2f}）"
+        f0, w0 = sp.canvas.get_width_height()[0], cw_.winfo_width()
+        root.geometry("1300x760")
+        pump(0.6)
+        f1, w1 = sp.canvas.get_width_height()[0], cw_.winfo_width()
+        assert w1 > w0 and abs(f1 / f0 - w1 / w0) < 0.05, f"圖沒有跟著新的大小重畫（圖 {f0}→{f1}、區塊 {w0}→{w1}）"
         # 🔓 解鎖精靈（畫面）、🤖 複製給 Claude
         wiz = con.open_unlock()
         assert con.open_unlock() is wiz and wiz.step == 0
@@ -931,7 +933,9 @@ def check_gui():
             root.geometry(f"{800 + 10 * i}x{500 + 5 * i}")
             root.update()
         took = time.time() - t0
-        assert took - base < 3.0, f"連續改大小太慢：{took:.1f} 秒（空視窗 {base:.1f} 秒，控制台多花 {took - base:.1f} 秒）"
+        # 門檻：雲端 Windows（沒有顯示卡的虛擬機）上 Tk 畫按鈕、表格本身就要 3～4 秒（本機 Linux 0.25 秒）；
+        # 這裡抓的是「程式自己的處理讓拖曳變得很卡」（例如每次都重畫圖：40 次 +2 秒以上）
+        assert took - base < 5.0, f"連續改大小太慢：{took:.1f} 秒（空視窗 {base:.1f} 秒，控制台多花 {took - base:.1f} 秒）"
         con.close(shutdown_sim=False)
     finally:
         try:
