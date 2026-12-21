@@ -1588,6 +1588,24 @@ def check_v280_parse():
     return "1n / 1 nA / 2.5k 看得懂、結果卡表格三種格式"
 
 
+def check_legend_below():
+    """v2.100.0：主畫面的圖窄、3 筆以上 → 圖例放到圖下面；設定 legend_place 可以固定放右邊／下面；不是主畫面的圖不動。"""
+    from matplotlib.figure import Figure
+    from .analysis1d import _common as C
+    fig = Figure(figsize=(4, 3), dpi=100)                       # 400 px 寬
+    assert not C.legend_below(fig, 5), "不是主畫面的圖（存圖、論文尺寸另外畫的）不能改圖例位置"
+    fig._lta_gui = True
+    assert C.legend_below(fig, 5), "窄的主畫面圖、5 筆 → 放下面"
+    assert not C.legend_below(fig, 2), "只有 2 筆 → 照舊放右邊"
+    fig._lta_legend = "right"
+    assert not C.legend_below(fig, 5), "設定「一律放右邊」"
+    wide = Figure(figsize=(9, 4), dpi=100)
+    wide._lta_gui = True
+    assert not C.legend_below(wide, 5), "寬的圖照舊放右邊"
+    wide._lta_legend = "below"
+    assert C.legend_below(wide, 5), "設定「一律放下面」"
+
+
 def check_legend_hide():
     """v2.79.0（使用者 2026-12-18 影片）：圖例點一下隱藏 —— 同色、沒有名字的點（實心 / 空心）跟著藏；
     舊 matplotlib 把「−」畫成「-」也對得到；存圖、複製圖時藏起來的那幾項不放進圖例。"""
@@ -8537,7 +8555,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app.text_peek_open() and _pk._text.get("1.0", "end").strip() == app.text.get("1.0", "end").strip()
             assert abs(app.plot_host.winfo_height() - _ph0) <= 2, "小面板不能把圖擠小"
             _pb, _bt, _bh = _pk.winfo_rooty() + _pk.winfo_height(), app._text_bar.winfo_rooty(), app._text_bar.winfo_height()
-            assert _pb <= _bt + _bh // 2, f"小面板不能蓋住「≡ 文字結果」那一列（面板底 {_pb}、那一列 {_bt}～{_bt + _bh}）"
+            if root.winfo_viewable() and app._text_bar.winfo_viewable() and _bt > 0:   # 視窗沒顯示在螢幕上時（雲端 Windows）位置不準
+                assert _pb <= _bt + _bh // 2, f"小面板不能蓋住「≡ 文字結果」那一列（面板底 {_pb}、那一列 {_bt}～{_bt + _bh}）"
             app.hide_text_peek()
             root.update()
             assert not app.text_peek_open() and app._text_summary.cget("text").startswith("▸")
@@ -8908,6 +8927,7 @@ def main(gui=True, log=print, only=None):
         rep.check("FFT／直方圖、範本總表、冷凍機 log、範圍快取、互動 HTML", check_v276_tools)
         rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
         rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
+        rep.check("圖例位置：窄的圖放下面、設定可以固定", check_legend_below)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
         rep.check("v2.81.0 霍爾、SdH、過剩電流、T_c、遲滯、扣平面、體檢", check_v281_physics)
         rep.check("v2.82.0 製程紀錄、第幾次降溫、Telegram 附圖、簡報籃", check_v282_integration)

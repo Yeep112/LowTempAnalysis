@@ -427,6 +427,14 @@ class SettingsDialog:
         self.row_thumbs = tk.BooleanVar(value=self.app.gui_settings.get("row_thumbs", True))
         ttk.Checkbutton(f, text="滑鼠停在清單某一列時顯示那一筆的小縮圖（1D 曲線、2D 微分色圖）",
                         variable=self.row_thumbs).pack(anchor="w")
+        lrow = tk.Frame(f, bg=T.CARD)                      # v2.100.0：圖例放哪（窄螢幕自動放到圖下面）
+        lrow.pack(anchor="w", pady=(2, 0))
+        tk.Label(lrow, text="疊圖的圖例：", bg=T.CARD, fg=T.TEXT, font=T.font(10)).pack(side="left")
+        self.legend_place = tk.StringVar(value={"auto": "自動（圖窄的時候放到圖下面）", "right": "一律放右邊",
+                                                "below": "一律放下面"}.get(self.app.gui_settings.get("legend_place", "auto"),
+                                                                       "自動（圖窄的時候放到圖下面）"))
+        ttk.Combobox(lrow, textvariable=self.legend_place, state="readonly", width=26,
+                     values=["自動（圖窄的時候放到圖下面）", "一律放右邊", "一律放下面"]).pack(side="left")
         self.fast_preview = tk.BooleanVar(value=self.app.gui_settings.get("fast_preview", True))
         ttk.Checkbutton(f, text="快速預覽：結構一樣的圖先用上次的排版畫出來，停下來 0.45 秒後再完整排版",
                         variable=self.fast_preview).pack(anchor="w")
@@ -708,6 +716,8 @@ class SettingsDialog:
             cfg["restore_view"] = bool(self.restore_view.get())
         if hasattr(self, "row_thumbs"):
             cfg["row_thumbs"] = bool(self.row_thumbs.get())
+        if hasattr(self, "legend_place"):
+            cfg["legend_place"] = {"一律放右邊": "right", "一律放下面": "below"}.get(self.legend_place.get(), "auto")
         if hasattr(self, "live_var"):
             try:
                 cfg["live_s"] = min(max(int(float(self.live_var.get())), 1), 600)

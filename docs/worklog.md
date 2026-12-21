@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.100.0（2026-12-21）— 介面建議第四批：小視窗＋外觀（一部分）
+
+- `widgets.notes_dialog(collapse_from=)`：index 之後的版本收成一行，點整列展開（`win._lta_blocks`）；`app._prompt_update` 有兩版以上才收。截圖測捲動前先全部展開。
+- `guide.CommandPalette`：`GROUPS`／`group_of`／`_fill_grouped`，打了字且結果 > 5 筆才分組；分組標題不能選（`self._rows` 對應 listbox 列 → 結果 index；`_sel_index()`、`move` 跳過標題）。
+- `analysis1d/_common.py`：`legend_below(fig, n)`（只對 `fig._lta_gui` 的主畫面圖、3 筆以上、寬 < `LEGEND_BELOW_PX`=560 px）；`finish()` 用 `offset_copy` 把圖例放到軸下面（ncol ≤ 4）。
+  `fig._lta_legend` 由設定 `legend_place`（auto／right／below，⚙ 設定 → 資料與輸出）決定，`plot()`、`_apply_labels` 都會設。存圖用同一張 fig，所以存出來和畫面一樣。
+- 左欄 ①②③ 標題 font 10 → 11 bold（字級層次）。
+- `selftest.py`：「≡ 文字結果」小面板的位置檢查只在主視窗看得到（`winfo_viewable` 且 rooty > 0）時做：v2.99.0 雲端印出那一列 rooty = 0～26。
+- 還沒做（移到下一版）：24 設定的真實預覽、25 資料處理前後預覽、28 按鈕風格統一、17 多張圖縮圖；之後 31～34 流暢度。
+
 ## v2.99.0（2026-12-21）— 介面建議第三批：量測控制台
 
 - `measure/gui.py`：`fmt_si(v, unit, per)`（p～M 前綴，A／V／T／K／Ω／Hz／S／W 才換）；輸出、讀值表 `height` 照列數（3～10）；
@@ -21,6 +31,7 @@
 - `measure/sweep_ui.py`：排隊區 `q_head`（點整列收起／展開，ui.json `queue_closed`）＋ `q_body`；`_hint()`：灰色說明一行＋Tooltip（先等、每條先等／來回）。
 - 測試：控制台視窗加 fmt_si、表格高度、單位、帶入現在值、待命、說明展開、排隊收起（記住）。
 - v2.98.0 雲端 Windows 三台還是沒過「小面板要在那一列上面」（貼在那一列上方也一樣，Windows 回報的位置差幾 px）：檢查改成「面板底不能超過那一列的一半」（那一列點得到），訊息帶數字。
+- v2.99.0 雲端印出數字：那一列 rooty = 0～26（Windows 雲端那時候主視窗沒顯示在螢幕上，位置不準）→ 只在視窗看得到時檢查位置。
 
 ## v2.98.0（2026-12-21）— 介面建議第二批：標題列＋左欄
 

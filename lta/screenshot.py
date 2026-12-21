@@ -400,6 +400,10 @@ def main(out_dir, size="1366x768", scale=None):
                 shots.append(path)
                 print(f"  {path}（{ww} × {hh}）")
             grab("更新視窗")
+            for blk in getattr(dlg, "_lta_blocks", []):        # v2.100.0：舊的版本先收起來；展開全部再測滾輪
+                if not blk["open"]:
+                    blk["toggle"]()
+            dlg.update()
             sf = next(w for w in _walk(dlg) if w.__class__.__name__ == "ScrollFrame")
             lab = next(w for w in _walk(sf.body) if isinstance(w, tk.Label) and len(str(w.cget("text"))) > 20)
             top0 = sf.canvas.yview()[0]

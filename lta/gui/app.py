@@ -941,11 +941,11 @@ class App(OutputMixin, MeasureMixin):
                                          ("dualgate", "⚡⚡ 電場 × 電場", ""), ("none", "○ 無外加", "")], self._on_condition, "1D")
 
         def head(text, top):
-            tk.Label(parent, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
+            tk.Label(parent, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(11, "bold"),     # v2.100.0：區塊標題大一點
                      anchor="w").pack(fill="x", pady=(top, 2))
         hr = tk.Frame(parent, bg=T.CARD)
         hr.pack(fill="x", pady=(0, 2))
-        tk.Label(hr, text="① 量測方式", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"), anchor="w").pack(side="left")
+        tk.Label(hr, text="① 量測方式", bg=T.CARD, fg=T.TEXT, font=T.font(11, "bold"), anchor="w").pack(side="left")
         b = ttk.Button(hr, text="◂ 縮成圖示", style="Small.TButton", command=self.toggle_left_rail)
         b.pack(side="right")
         Tooltip(b, "熟悉之後可以把左欄縮成一排圖示（滑鼠停在圖示上看名稱），中間和右邊就有更多空間")
@@ -965,7 +965,7 @@ class App(OutputMixin, MeasureMixin):
                                               self.probe_bar.set_wrap(e.width // 2 - T.px(24))), add="+")
         self._kind_anchor = self.kind_bar
         self.apply_left_compact()                       # v2.98.0：矮螢幕 → 量測方式、圖的種類改成一行的小標籤
-        tk.Label(parent, text="③ 分析功能", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold"),
+        tk.Label(parent, text="③ 分析功能", bg=T.CARD, fg=T.TEXT, font=T.font(11, "bold"),
                  anchor="w").pack(fill="x", pady=(12, 0))
         tk.Label(parent, text="常用在上面；變淡的功能不支援目前選取的資料", bg=T.CARD, fg=T.FAINT,
                  font=T.font(8), anchor="w").pack(fill="x")
@@ -1560,6 +1560,7 @@ class App(OutputMixin, MeasureMixin):
         self.root.after(400, self._init_sash)
         self.root.after(900, self._warm_matplotlib)      # 視窗出來之後再在背景準備（不拖慢啟動）
         self.fig = Figure(figsize=(4, 3), layout="constrained")
+        self.fig._lta_gui = True                         # v2.100.0：畫面上的圖（窄的時候圖例放下面；存圖不受影響）
         # 圖放在可捲動的區域裡：多張圖時每張保持最小尺寸，不夠放就出現捲軸，不會被壓扁
         host = tk.Frame(figf, bg=T.CARD)
         self.plot_host = tk.Canvas(host, bg=T.PLOT_DARK["bg"] if T.DARK else "white", highlightthickness=0, bd=0)
@@ -2542,6 +2543,7 @@ class App(OutputMixin, MeasureMixin):
         return (saved or auto), auto, bool(saved)
 
     def _apply_labels(self, a, items=None):
+        self.fig._lta_legend = self.gui_settings.get("legend_place", "auto")
         for ax_ in self.fig.axes:                        # v2.97.0：子圖標題、軸標籤比圖寬時自動換行（不被切掉）
             try:
                 ax_.title.set_wrap(True)
@@ -11556,7 +11558,8 @@ class App(OutputMixin, MeasureMixin):
         ans = notes_dialog(self.root, "有新版本", head, blocks,
                            [("立即更新並重新開啟", "now", "Accent.TButton"), ("稍後再說", "later", "Ghost.TButton"),
                             ("略過這個版本", "skip", "Ghost.TButton")],
-                           sub=sub, accent=T.ACCENTS[self.category])
+                           sub=sub, accent=T.ACCENTS[self.category],
+                           collapse_from=1 if len(blocks) > 1 else None)   # v2.100.0：只展開最新的一版
         if ans == "now":
             self.do_update(info)
         elif ans == "skip":
@@ -11808,6 +11811,10 @@ class App(OutputMixin, MeasureMixin):
         return res
 
     def plot(self):
+        try:
+            self.fig._lta_legend = self.gui_settings.get("legend_place", "auto")   # v2.100.0：圖例放哪（畫之前就要知道）
+        except AttributeError:
+            pass
         self._plot_job = None
         if self._dead or not self.db:
             return

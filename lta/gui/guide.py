@@ -803,6 +803,7 @@ class CommandPalette:
             sets = set_param_entries(self.app, self.items, ps[0], ps[1]) if ps else []
             if sets:                                    # v2.68.0：「門檻 改成 0.3」→ 選了直接改值（Ctrl+Z 復原）
                 self.shown = sets
+                self._rows = None
                 self.lb.delete(0, "end")
                 for it in self.shown:
                     self.lb.insert("end", it[0])
@@ -821,18 +822,76 @@ class CommandPalette:
                 self.nearest = True
                 for e in near:
                     self.labels[id(e)] = "≈ " + e[0].strip()
-        self.lb.delete(0, "end")
-        for it in self.shown:
-            self.lb.insert("end", self.labels.get(id(it), it[0]))
-        if self.shown:
-            self.lb.selection_set(0)
+        self._fill_grouped(grouped=bool(q) and not self.nearest and len(self.shown) > 5)
         self.describe()
+
+    # v2.100.0（使用者建議 27）：打字搜尋的結果分組（功能／怎麼做／流程範本／動作與設定），每組有標題；
+    # 組的順序照最符合的那一項（最好的結果還是在最上面），標題列選不到（上下鍵會跳過）
+    GROUPS = (("feature", "📊 分析功能"), ("howto", "❔ 怎麼做"), ("flow", "▶ 流程範本"), ("action", "⚙ 動作與設定"),
+              ("param", "🎛 參數"), ("", "其他"))
+
+    @classmethod
+    def group_of(cls, e):
+        key = str(e[4] if len(e) > 4 and e[4] else "")
+        kind = key.split(":", 1)[0]
+        return kind if kind in {g for g, _t in cls.GROUPS} else ""
+
+    def _fill_grouped(self, grouped=True):
+        self.lb.delete(0, "end")
+        self._rows = []
+        if grouped:
+            order, buckets, last = [], {}, ""
+            for it in self.shown:
+                g = last if it[0].startswith("　·") else self.group_of(it)     # 功能底下的參數跟著那個功能
+                last = g
+                if g not in buckets:
+                    buckets[g] = []
+                    order.append(g)
+                buckets[g].append(it)
+            self.shown = [it for g in order for it in buckets[g]]
+            titles = dict(self.GROUPS)
+            k = 0
+            for g in order:
+                self.lb.insert("end", f"── {titles.get(g, '其他')}（{len(buckets[g])}）")
+                self.lb.itemconfigure("end", foreground=T.FAINT, selectbackground=T.CARD, selectforeground=T.FAINT)
+                self._rows.append(None)
+                for it in buckets[g]:
+                    self.lb.insert("end", self.labels.get(id(it), it[0]))
+                    self._rows.append(k)
+                    k += 1
+        else:
+            for k, it in enumerate(self.shown):
+                self.lb.insert("end", self.labels.get(id(it), it[0]))
+                self._rows.append(k)
+        first = next((i for i, r in enumerate(self._rows) if r is not None), None)
+        if first is not None:
+            self.lb.selection_set(first)
+
+    def _sel_index(self):
+        """listbox 選的那一列 → self.shown 的第幾個（標題列 → None）。"""
+        sel = self.lb.curselection()
+        rows = getattr(self, "_rows", None)
+        if not sel:
+            return None
+        if rows is None:
+            return sel[0]
+        return rows[sel[0]] if sel[0] < len(rows) else None
 
     def move(self, d):
         if not self.shown:
             return "break"
+        rows = getattr(self, "_rows", None) or list(range(len(self.shown)))
         cur = (self.lb.curselection() or (0,))[0]
-        new = max(0, min(len(self.shown) - 1, cur + d))
+        new = cur
+        while True:
+            nxt = max(0, min(len(rows) - 1, new + d))
+            if nxt == new:
+                break
+            new = nxt
+            if rows[new] is not None:                    # 跳過分組的標題列
+                break
+        if rows[new] is None:
+            new = cur
         self.lb.selection_clear(0, "end")
         self.lb.selection_set(new)
         self.lb.see(new)
@@ -840,22 +899,24 @@ class CommandPalette:
         return "break"
 
     def describe(self):
-        sel = self.lb.curselection()
-        if sel and self.shown:
-            e = self.shown[sel[0]]
+        idx = self._sel_index()
+        if idx is not None and self.shown:
+            e = self.shown[idx]
             usage = getattr(self.app, "usage", None)
             n = usage.count(e[4]) if usage is not None and len(e) > 4 and e[4] else 0
             head = f"找不到「{self.var.get().strip()}」；最接近的是這幾個（或看功能地圖）\n" if self.nearest else ""
             self.desc.configure(text=head + e[1] + (f"\n（用過 {n} 次）" if n else ""))
+        elif self.lb.curselection() and self.shown:
+            self.desc.configure(text="")                  # 點到分組的標題列
         else:
             self.desc.configure(text="找不到；換個說法試試，例如「微分」「色圖」「閘極」" if self.var.get().strip() else "")
 
     def run(self, point=False):
         """Enter：直接做；Shift+Enter：只帶我去（切過去、閃一下那個按鈕，不執行）。"""
-        sel = self.lb.curselection()
-        if not sel or not self.shown:
+        idx = self._sel_index()
+        if idx is None or not self.shown:
             return
-        e = self.shown[sel[0]]
+        e = self.shown[idx]
         action = e[5] if point and len(e) > 5 and e[5] is not None else e[3]
         self.win.destroy()
         if not point and len(e) > 4:

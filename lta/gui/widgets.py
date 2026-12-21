@@ -213,13 +213,14 @@ class ScrollFrame(tk.Frame):
         self.canvas.yview_moveto(0)
 
 
-def notes_dialog(parent, title, head, blocks, buttons, sub=None, accent=None, width=560, extra=None):
+def notes_dialog(parent, title, head, blocks, buttons, sub=None, accent=None, width=560, extra=None, collapse_from=None):
     """有很多段說明的對話框（例如一次跳過好幾版的更新內容）：說明區可以用滾輪捲動，按鈕固定在最下面，
     內容再多也不會超出螢幕。
 
     blocks  = [(小標題, [說明…]), …]
     buttons = [(文字, 回傳值, ttk 樣式), …]（由右到左排，第一個是主要按鈕）
     extra   = 可以在按鈕列左邊加東西的函式 extra(frame)
+    collapse_from = 第幾段之後先收起來（v2.100.0：一次跳好幾版時只展開最新的，其他的只有一行「▸ v2.19.0（3 項）」，點一下展開）
     回傳按下的按鈕的值；按右上角關閉或 Esc = None。"""
     a = accent or T.ACCENTS["1D"]
     main = a.get("main", "#2563eb")
@@ -258,21 +259,45 @@ def notes_dialog(parent, title, head, blocks, buttons, sub=None, accent=None, wi
     body = box.body
     body.columnconfigure(1, weight=1)
     labels, r, n_lines = [], 0, 0
+    win._lta_blocks = []
     for k, (title_txt, notes) in enumerate(blocks):
+        shut = collapse_from is not None and k >= collapse_from and bool(title_txt)
+        head_lab = None
         if title_txt:
-            tk.Label(body, text=title_txt, bg=T.CARD, fg=a.get("text", T.TEXT), font=T.font(10, "bold"),
-                     anchor="w").grid(row=r, column=0, columnspan=2, sticky="w", pady=(10 if k else 0, 3))
+            head_lab = tk.Label(body, text=title_txt, bg=T.CARD, fg=a.get("text", T.TEXT), font=T.font(10, "bold"),
+                                anchor="w")
+            head_lab.grid(row=r, column=0, columnspan=2, sticky="w", pady=(10 if k else 0, 3))
             r += 1
             n_lines += 1
+        rows = []
         for n in notes:
-            tk.Label(body, text="✦", bg=T.CARD, fg=main, font=T.font(9)).grid(row=r, column=0, sticky="nw",
-                                                                             padx=(2, 6), pady=1)
+            star = tk.Label(body, text="✦", bg=T.CARD, fg=main, font=T.font(9))
+            star.grid(row=r, column=0, sticky="nw", padx=(2, 6), pady=1)
             lab = tk.Label(body, text=n, bg=T.CARD, fg=T.TEXT, font=T.font(10), wraplength=T.px(width - 90),
                            justify="left", anchor="w")
             lab.grid(row=r, column=1, sticky="we", pady=1)
             labels.append(lab)
+            rows += [star, lab]
             r += 1
-            n_lines += 1 + len(str(n)) // 38
+            if not shut:
+                n_lines += 1 + len(str(n)) // 38
+        if head_lab is not None and collapse_from is not None:
+            blk = dict(head=head_lab, rows=rows, title=title_txt, n=len(notes), open=not shut)
+
+            def show(b=blk):
+                b["head"].configure(text=("▾ " if b["open"] else "▸ ") + b["title"]
+                                    + ("" if b["open"] else f"（{b['n']} 項，點一下展開）"))
+                for w_ in b["rows"]:
+                    (w_.grid if b["open"] else w_.grid_remove)()
+
+            def toggle(e=None, b=blk, show=show):
+                b["open"] = not b["open"]
+                show()
+            head_lab.configure(cursor="hand2")
+            head_lab.bind("<Button-1>", toggle)
+            blk["toggle"] = toggle
+            show()
+            win._lta_blocks.append(blk)
 
     def rewrap(e):                                          # 視窗拉寬 / 拉窄時文字跟著換行
         wl = max(e.width - T.px(40), T.px(200))

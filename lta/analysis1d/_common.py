@@ -592,12 +592,35 @@ def add_sweep_key(ax):
     return True
 
 
+LEGEND_BELOW_PX = 560          # v2.100.0：畫面上的圖比這個窄、筆數 ≥ 3 → 圖例放到圖下面（不佔寬度）
+
+
+def legend_below(fig, n):
+    """只看主視窗的圖（fig._lta_gui；存圖用同一張，所以和畫面一樣）：窄的時候圖例放下面；fig._lta_legend = 設定 legend_place。"""
+    try:
+        if not getattr(fig, "_lta_gui", False) or n < 3:
+            return False
+        if getattr(fig, "_lta_legend", "auto") == "right":
+            return False
+        return getattr(fig, "_lta_legend", "auto") == "below" or fig.get_figwidth() * fig.dpi < LEGEND_BELOW_PX
+    except Exception:
+        return False
+
+
 def finish(axs, xlabel, ylabel, overlay, n):
     for ax in axs:
         ax.set_xlabel(xlabel)
         ax.set_ylabel(ylabel)
     keyed = add_sweep_key(axs[0]) if axs else False
-    if overlay and n > 1:
+    if overlay and n > 1 and legend_below(axs[0].figure, n):
+        from matplotlib.transforms import offset_copy
+        ax0 = axs[-1] if len(axs) > 1 and all(a.get_subplotspec() is not None for a in axs) else axs[0]
+        fs = float(ax0.xaxis.label.get_fontsize()) + 10 + 14          # 刻度數字＋X 軸標籤的高度（pt）
+        tr = offset_copy(ax0.transAxes, fig=ax0.figure, y=-fs, units="points")
+        ncol = min(n, 4)
+        axs[0].legend(fontsize=8, loc="upper center", bbox_to_anchor=(0.5, 0), bbox_transform=tr,
+                      borderaxespad=0, ncol=ncol, frameon=False, columnspacing=1.0, handlelength=1.6)
+    elif overlay and n > 1:
         axs[0].legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1),
                       borderaxespad=0, ncol=1 if n <= 20 else 2)
     elif keyed:
