@@ -18,7 +18,7 @@ jobs:
   test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 18          # v2.91.0：截圖多了量測的三張，Windows 3.13 整個跑完約 12～13 分鐘
     strategy:
       fail-fast: false
       matrix:
