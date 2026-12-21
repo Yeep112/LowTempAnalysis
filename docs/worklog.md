@@ -13,6 +13,21 @@
 （目前沒有）
 
 
+## v2.102.0（2026-12-21）— 切線圖可以收起＋上一版的改進清單
+
+- 使用者（截圖 run 125 微分色圖）：下面的切線圖有時候不想看 → `analysis2d/_common.map_with_cut` 給切線面板 `ax_cut._lta_cutpanel = True`；
+  `app.cut_panel_index()`、`app.toggle_cut_panel(show=None)`（用多張圖的摺疊，收起來時點色圖照樣加切線、記著）；`cuts_ui.cut_menu` 最上面「▭ 收起下面的切線圖／▤ 顯示切線圖」；
+  `helptext.ACTIONS` 加「收起 / 顯示切線圖」（action `cut_panel`）。狀態列訊息用 `_after_plot_once` 在畫完之後再寫一次（不然被「完成：…」蓋掉）。
+  （參數「顯示切線面板」本來就有，但藏在參數區「右邊的切線」，而且關掉後點色圖不會加切線。）
+- `panels.short_label()`：開關用短名字（@、（、：之前，最多 10 字），切線面板「✂ 切線圖」；完整名字放 Tooltip。
+- `pipeline_ui`：選好幾筆時「預覽哪一筆」下拉（`set_preview_run`）；不在快取 → `_load_bg`（`app._bg(db.load)`，讀好放進 `app.cache` 再畫）。
+- `minipreview.mini_plot_png(curves=, labels=)`、`app_curves(app)`：設定的預覽用選取的 1D、已經讀進來的資料（`si_scale` 換單位）；`label._real` 給測試。
+- `guide.CommandPalette.short_row()`（`ROW_MAX`=34 個中文字寬）：太長的列在「　」「 = 」「：」前切掉加「…」，`describe` 最上面放完整名稱。
+- `measure/gui.copy_for_claude` 同時寫 `paths.path("給Claude的報告.txt")`；⋯ 更多「📂 打開給 Claude 的報告檔」→ `open_report_file()`。
+- `analysis1d/_common.legend_cost()`：自動時比較右邊佔寬度比例和下面佔高度比例，佔得少的那邊（`finish` 傳圖例名稱進去估寬度）。
+- `docs/功能盤點.md` 重新產生（`tools/inventory.py`）。
+- 還沒做：流暢度 31～34（大資料庫先 50 筆、blitting、2D 先畫低解析度、啟動完才檢查）；3D 瀑布圖在窄的圖區被擠很小（截圖 26，X 軸標籤超出）。
+
 ## v2.101.0（2026-12-21）— 介面建議第五批：預覽、縮圖、按鈕風格
 
 - `gui/minipreview.py`（新）：`mini_plot_png`（合成 IV 曲線，用設定的顏色、深色圖區）、`before_after_png`（處理前後左右兩張）、`photo`／`photo_png`。

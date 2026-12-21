@@ -56,7 +56,21 @@ def groups(fig):
                 break
     for k, g in enumerate(out):
         g["label"] = label_of(g["main"], k)
+        g["short"] = short_label(g["main"], k, g["label"])
     return out
+
+
+def short_label(ax, k, full=""):
+    """v2.102.0：多張圖開關上的短名字（「3. 門檻」）；完整的放滑鼠提示。切線面板 → 「✂ 切線圖」。"""
+    if getattr(ax, "_lta_cutpanel", False):
+        return f"{k + 1}. ✂ 切線圖"
+    t = (full or label_of(ax, k)).split(". ", 1)[-1]
+    for sep in (" @", "@", "（", " (", "(", "：", ":", "，", ","):
+        head = t.split(sep)[0].strip()
+        if head:
+            t = head
+    t = t.rstrip("…").strip()
+    return f"{k + 1}. {t[:10]}" + ("…" if len(t) > 10 else "")
 
 
 def label_of(ax, k):

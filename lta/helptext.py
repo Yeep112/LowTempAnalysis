@@ -1243,6 +1243,9 @@ ACTIONS = [
      "save 存檔 輸出 png pdf 只存一張 子圖 標題", "save", "plotbar: ⬇ 存圖（或 Ctrl+S）"),
     ("多張圖：摺疊某一張", "圖上方「多張圖：☑ …」點一下摺疊那張，其他的放大填滿；再點一下顯示",
      "panel 子圖 摺疊 隱藏 收起 fold hide 放大 多張圖", "panels", "figure: 圖上方的「多張圖：☑ …」"),
+    ("收起 / 顯示切線圖（2D 色圖 + 點擊切線）", "色圖下面（或右邊）的切線圖不想看：✂ 切線 →「▭ 收起下面的切線圖」，或點「多張圖」的「☑ ✂ 切線圖」；"
+     "色圖放大填滿，點色圖照樣記住切線，再點一下就看得到",
+     "切線 切線圖 收起 隱藏 不要 不想看 關掉 cut hide 色圖放大 下面的圖", "cut_panel", "plotbar: ✂ 切線"),
     ("⚡ 閘極換算（n、μ、D）", "每個閘極的介電層厚度、ε_r、Dirac 點 V₀ → 圖的閘極軸可以換成載子濃度、化學勢、位移場",
      "gate 閘極 載子濃度 carrier density 化學勢 chemical potential 位移場 displacement Dirac 中性點 hBN SiO2 介電",
      "gatecal", "tools: ⚡ 閘極換算…"),

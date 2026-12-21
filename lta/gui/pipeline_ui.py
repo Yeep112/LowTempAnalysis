@@ -129,7 +129,18 @@ class PipelineDialog:
         txt = ("目前：" + PL.describe(steps)) if steps else "目前：不處理（使用原始資料）"
         tk.Label(self.body, text=txt, bg=T.CARD, fg=acc["text"] if steps else T.FAINT, font=T.font(9, "bold"),
                  anchor="w", justify="left", wraplength=T.px(600)).pack(fill="x", pady=(4, 12), **pad)
-        # v2.101.0（建議 25）：處理前後的小圖（選取的第一筆；只用已經讀進來的資料，不另外讀檔）
+        # v2.101.0（建議 25）：處理前後的小圖；v2.102.0：可以選預覽哪一筆，還沒讀進來的在背景讀
+        infos = app._selected_infos() if app.db else []
+        if len(infos) > 1:
+            pr = tk.Frame(self.body, bg=T.CARD)
+            pr.pack(fill="x", **pad)
+            tk.Label(pr, text="預覽哪一筆", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+            names = [f"run {i.run_id}" for i in infos[:40]]
+            cur = getattr(self, "prev_run", None)
+            self.prev_var = tk.StringVar(value=f"run {cur}" if cur in [i.run_id for i in infos[:40]] else names[0])
+            cbp = ttk.Combobox(pr, textvariable=self.prev_var, values=names, state="readonly", width=12)
+            cbp.pack(side="left", padx=(6, 0))
+            cbp.bind("<<ComboboxSelected>>", lambda e: self.set_preview_run(int(self.prev_var.get().split()[-1])))
         self.prev_lab = tk.Label(self.body, bg=T.CARD, fg=T.FAINT, font=T.font(9), anchor="w", justify="left")
         self.prev_lab.pack(fill="x", pady=(0, 12), **pad)
         self._schedule_preview()
@@ -156,10 +167,12 @@ class PipelineDialog:
         infos = app._selected_infos()
         if not infos:
             return None, "在資料清單選一筆，這裡會畫處理前後的比較。"
-        info = infos[0]
+        want = getattr(self, "prev_run", None)
+        info = next((i for i in infos if i.run_id == want), infos[0])
         ds = app.cache.get(info.run_id)
         if ds is None:
-            return None, f"run {info.run_id} 還沒讀進來：畫一次圖之後這裡就看得到處理前後。"
+            self._load_bg(info.run_id)
+            return None, f"讀取 run {info.run_id} 中…（讀好就畫處理前後）"
         steps = PL.active_steps(PL.normalize(app._pipeline), app.category)
         it0 = Item(ds, "", "#9ca3af", steps=[])
         it1 = Item(ds, "", "#2563eb", steps=steps)
@@ -177,6 +190,29 @@ class PipelineDialog:
         c0, c1 = it0.curve(), it1.curve()
         return ((c0.x.values, c0.y.values), (c1.x.values, c1.y.values), lab(c0.x), (lab(c0.y), lab(c1.y)),
                 f"run {info.run_id}"), ""
+
+    def set_preview_run(self, rid):
+        self.prev_run = int(rid)
+        self._schedule_preview()
+
+    def _load_bg(self, rid):
+        """還沒讀進來的 run 在背景讀（不卡畫面），讀好放進快取再畫預覽。"""
+        if getattr(self, "_loading", None) == rid:
+            return
+        self._loading = rid
+        db = self.app.db
+
+        def done(ds, err):
+            self._loading = None
+            if err is None and ds is not None and self.app.db is db:
+                self.app.cache[rid] = ds
+                self._schedule_preview()
+            elif err is not None:
+                try:
+                    self.prev_lab.configure(text=f"run {rid} 讀不到：{err}", image="")
+                except tk.TclError:
+                    pass
+        self.app._bg(lambda: db.load(rid), done)
 
     def draw_preview(self):
         self._prev_job = None

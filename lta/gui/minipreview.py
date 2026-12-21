@@ -9,8 +9,9 @@ import base64
 import io
 
 
-def mini_plot_png(cycle, dark=False, width_px=300, height_px=170, n=None):
-    """回傳 PNG bytes：n 條（預設 = 顏色數，最多 8）合成的 IV 曲線。"""
+def mini_plot_png(cycle, dark=False, width_px=300, height_px=170, n=None, curves=None, labels=("I (μA)", "V (mV)")):
+    """回傳 PNG bytes：n 條（預設 = 顏色數，最多 8）合成的 IV 曲線。
+    curves = [(x, y, 名稱)…]（v2.102.0：畫面上選的那幾筆真的資料）→ 用真的曲線，labels = (x 軸, y 軸)。"""
     import numpy as np
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -25,18 +26,25 @@ def mini_plot_png(cycle, dark=False, width_px=300, height_px=170, n=None):
     fig.set_facecolor(bg)
     ax = fig.add_subplot(111)
     ax.set_facecolor(bg)
-    x = np.linspace(-1, 1, 121)
-    for i in range(n):
-        gap = 0.25 + 0.08 * i
-        y = np.where(np.abs(x) < gap, 0.15 * x, np.sign(x) * (np.abs(x) - gap) * 2.2 + 0.15 * np.sign(x) * gap)
-        ax.plot(x, y + 0.02 * i, color=colors[i % len(colors)], lw=1.3, label=f"{1.6 + 0.4 * i:.1f} K")
+    if curves:
+        for i, (cx, cy, name) in enumerate(list(curves)[:8]):
+            cx, cy = np.asarray(cx, float), np.asarray(cy, float)
+            step = max(1, cx.size // 400)                       # 預覽不用每一點都畫
+            ax.plot(cx[::step], cy[::step], color=colors[i % len(colors)], lw=1.2, label=str(name)[:14])
+        n = min(len(curves), 8)
+    else:
+        x = np.linspace(-1, 1, 121)
+        for i in range(n):
+            gap = 0.25 + 0.08 * i
+            y = np.where(np.abs(x) < gap, 0.15 * x, np.sign(x) * (np.abs(x) - gap) * 2.2 + 0.15 * np.sign(x) * gap)
+            ax.plot(x, y + 0.02 * i, color=colors[i % len(colors)], lw=1.3, label=f"{1.6 + 0.4 * i:.1f} K")
     edge, tick, label = (pd["edge"], pd["tick"], pd["label"]) if dark else ("#a3acb9", "#4b5563", "#374151")
     for sp in ax.spines.values():
         sp.set_color(edge)
     ax.tick_params(colors=tick, labelsize=7, direction="in")
     ax.grid(True, color=pd["grid"] if dark else "#e8ecf2", lw=0.6)
-    ax.set_xlabel("I (μA)", color=label, fontsize=8)
-    ax.set_ylabel("V (mV)", color=label, fontsize=8)
+    ax.set_xlabel(labels[0], color=label, fontsize=8)
+    ax.set_ylabel(labels[1], color=label, fontsize=8)
     leg = ax.legend(fontsize=6, frameon=False, loc="upper left", ncol=2 if n > 4 else 1)
     for t in leg.get_texts():
         t.set_color(pd["title"] if dark else "#1f2937")
@@ -46,10 +54,10 @@ def mini_plot_png(cycle, dark=False, width_px=300, height_px=170, n=None):
     return buf.getvalue()
 
 
-def photo(master, cycle, dark=False, width_px=300, height_px=170):
+def photo(master, cycle, dark=False, width_px=300, height_px=170, curves=None, labels=("I (μA)", "V (mV)")):
     """tk.PhotoImage（呼叫的人要留著參照，不然圖會消失）。"""
     import tkinter as tk
-    data = base64.b64encode(mini_plot_png(cycle, dark, width_px, height_px)).decode("ascii")
+    data = base64.b64encode(mini_plot_png(cycle, dark, width_px, height_px, curves=curves, labels=labels)).decode("ascii")
     return tk.PhotoImage(master=master, data=data)
 
 
@@ -93,3 +101,25 @@ def before_after_png(before, after, xlabel="", ylabels=("", ""), color="#2563eb"
 def photo_png(master, png):
     import tkinter as tk
     return tk.PhotoImage(master=master, data=base64.b64encode(png).decode("ascii"))
+
+
+def app_curves(app, limit=8):
+    """畫面上選的 1D 資料（只用已經讀進來的，不另外讀檔）→ ([(x, y, 名稱)…], (x 軸, y 軸))；沒有 → (None, 預設軸名)。"""
+    try:
+        from ..core.registry import Item
+        from ..core import measurement as M
+        if not app.db or app.category != "1D":
+            return None, ("I (μA)", "V (mV)")
+        out, labs = [], None
+        for info in app._selected_infos()[:limit]:
+            ds = app.cache.get(info.run_id)
+            if ds is None:
+                continue
+            c = Item(ds, "", "#000", steps=[]).curve()
+            (sx, ux), (sy, uy) = M.si_scale(c.x.values, c.x.unit), M.si_scale(c.y.values, c.y.unit)
+            out.append((c.x.values / sx, c.y.values / sy, app._label(info)))
+            if labs is None:
+                labs = tuple(f"{M.strip_unit(a.name)} ({u})" if u else M.strip_unit(a.name) for a, u in ((c.x, ux), (c.y, uy)))
+        return (out or None), (labs or ("I (μA)", "V (mV)"))
+    except Exception:
+        return None, ("I (μA)", "V (mV)")

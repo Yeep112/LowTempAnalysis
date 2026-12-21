@@ -3038,6 +3038,30 @@ class App(OutputMixin, MeasureMixin):
         if replot and self.result is not None:
             self.plot()
 
+    def cut_panel_index(self):
+        """目前的圖裡「點擊切線」的切線面板是第幾張（沒有 → None）。"""
+        from . import panels as PN
+        for k, g in enumerate(PN.groups(self.fig)):
+            if getattr(g["main"], "_lta_cutpanel", False):
+                return k
+        return None
+
+    def toggle_cut_panel(self, show=None):
+        """v2.102.0：收起 / 顯示色圖下面（或右邊）的切線圖；收起來時點色圖照樣加切線（記著），色圖放大填滿。"""
+        k = self.cut_panel_index()
+        if k is None:
+            self.status("目前的圖沒有切線圖（2D 的「色圖 + 點擊切線」才有）", "info")
+            return None
+        hidden = k in self._hidden_panels()
+        show = hidden if show is None else bool(show)
+        msg = ("切線圖顯示了" if show else "切線圖收起來了：色圖放大；點色圖照樣加切線，"
+               "上面「多張圖」的「☐ ✂ 切線圖」或 ✂ 切線 選單再打開")
+        if not getattr(self, "_after_plot_once", None):          # 畫完再寫（不然被「完成：…」蓋掉）
+            self._after_plot_once = lambda: self.status(msg, "ok")
+        self.set_panel_hidden(k, not show)
+        self.status(msg, "ok")
+        return show
+
     def show_all_panels(self):
         a = self.current.get(self.category)
         allh = dict(self._view.get("panels_hidden") or {})
@@ -3074,7 +3098,7 @@ class App(OutputMixin, MeasureMixin):
         thumbs = getattr(self, "_panel_thumbs", {})
         for k, g in enumerate(gs_all):
             vis = g["main"].get_visible()
-            b = tk.Label(flow.group(), text=("☑ " if vis else "☐ ") + g["label"], cursor="hand2",
+            b = tk.Label(flow.group(), text=("☑ " if vis else "☐ ") + g.get("short", g["label"]), cursor="hand2",
                          bg=acc["soft"] if vis else T.SUBTLE, fg=acc["text"] if vis else T.FAINT,
                          font=T.font(8, "bold" if vis else "normal"), padx=T.px(6), pady=T.px(1))
             img = thumbs.get((skey, k, g["label"]))              # v2.101.0：小縮圖（摺起來的用上次看到的樣子）
@@ -3082,7 +3106,8 @@ class App(OutputMixin, MeasureMixin):
                 b.configure(image=img, compound="left")
             b.pack()
             b.bind("<Button-1>", lambda e, k=k, v=vis: self.set_panel_hidden(k, v))
-            Tooltip(b, ("點一下摺疊這張圖（其他的放大填滿）" if vis else "點一下顯示這張圖")
+            Tooltip(b, g["label"] + "：" + ("點一下摺疊這張圖（其他的放大填滿）" if vis else "點一下顯示這張圖")
+                    + ("；收起來時點色圖還是會記住切線，再點一下就看得到" if getattr(g["main"], "_lta_cutpanel", False) else "")
                     + "；存圖時可以選要存哪幾張")
             self._panel_buttons.append(b)
         if any(not g["main"].get_visible() for g in gs_all):

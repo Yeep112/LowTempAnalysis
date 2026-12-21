@@ -25,6 +25,12 @@ def cut_menu(app, widget):
     m = tk.Menu(app.root, tearoff=0)
     has = oc is not None and hasattr(oc, "set_cuts")
     st = "normal" if has else "disabled"
+    k = app.cut_panel_index() if hasattr(app, "cut_panel_index") else None
+    if k is not None:                                     # v2.102.0：收起 / 顯示切線圖
+        shown = k not in app._hidden_panels()
+        m.add_command(label="▭ 收起下面的切線圖（色圖放大）" if shown else "▤ 顯示切線圖",
+                      command=lambda: app.toggle_cut_panel())
+        m.add_separator()
     m.add_command(label="⫼ 一次產生一組切線（起點、終點、間距）…", command=lambda: series_dialog(app), state=st)
     m.add_command(label="🎨 切線依位置用色盤上色…", command=lambda: recolor_menu(app, widget), state=st)
     m.add_separator()

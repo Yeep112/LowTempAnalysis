@@ -1109,6 +1109,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         gs = fig.add_gridspec(1, 2, width_ratios=[1.45, 1], wspace=0.04)   # 色條與右圖之間留空間
         ax = fig.add_subplot(gs[0])
         ax_cut = fig.add_subplot(gs[1])
+        ax_cut._lta_cutpanel = True                      # v2.102.0：多張圖開關叫它「✂ 切線圖」、✂ 切線選單可以收起
     else:
         ax = fig.add_subplot(111)
         ax_cut = None

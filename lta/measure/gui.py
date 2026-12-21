@@ -241,6 +241,7 @@ class Console:
         more.add_command(label="打開設定檔（instruments.json）", command=self.open_config)
         more.add_separator()
         more.add_command(label="📄 看最近一份驗證紀錄", command=self.show_last_record)
+        more.add_command(label="📂 打開給 Claude 的報告檔（貼上有亂碼時用）", command=self.open_report_file)
         more.add_command(label="量拖曳視窗的速度（按鈕有／沒有 emoji 比一比）", command=self.measure_drag_speed)
         self._plain_var = tk.BooleanVar(value=self.plain)
         more.add_checkbutton(label="按鈕不用 emoji（下次打開控制台生效）", variable=self._plain_var,
@@ -798,8 +799,28 @@ class Console:
         txt = self.report_for_claude()
         self.root.clipboard_clear()
         self.root.clipboard_append(txt)
-        self.say("已複製給 Claude（還缺什麼＋量測電腦檢查＋最近一份驗證紀錄，位址已遮掉）：直接貼到對話")
+        try:                                       # v2.102.0：同時存成文字檔（貼上萬一有亂碼，可以直接把檔案拖進對話）
+            with open(self.report_path(), "w", encoding="utf-8") as f:
+                f.write(txt)
+        except OSError:
+            pass
+        self.say("已複製給 Claude（還缺什麼＋量測電腦檢查＋最近一份驗證紀錄，位址已遮掉）：直接貼到對話；"
+                 "貼上有亂碼 → ⋯ 更多 →「📂 打開給 Claude 的報告檔」")
         return txt
+
+    @staticmethod
+    def report_path():
+        from . import paths as P
+        return P.path("給Claude的報告.txt")
+
+    def open_report_file(self):
+        """📂 打開給 Claude 的報告檔所在的資料夾（還沒複製過就先產生一份）。"""
+        import os
+        p = self.report_path()
+        if not os.path.exists(p):
+            self.copy_for_claude()
+        self._open_path(os.path.dirname(p))
+        return p
 
     def open_needs(self, scan=False):
         """📋 還缺什麼：每一項的狀態、去量測電腦哪裡找。已經開著就拿到前面。"""

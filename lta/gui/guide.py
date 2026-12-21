@@ -542,7 +542,7 @@ def action_map(app):
             "telegram": app.open_telegram, "measure": app.open_measure, "clean_temp": app.clean_temp, "sync_now": app.sync_now, "queue_list": app.open_queue,
             "offline_mode": lambda: app.set_offline_mode(not app.offline_mode()), "cleanup": app.open_cleanup,
             "plugins": app.open_plugin_dir,
-            "panels": app.show_all_panels, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
+            "panels": app.show_all_panels, "cut_panel": app.toggle_cut_panel, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
             "pins": app.open_pins, "palette": lambda: CommandPalette(app), "more": app._more_menu, "code": app.copy_python, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]),
@@ -836,6 +836,32 @@ class CommandPalette:
         kind = key.split(":", 1)[0]
         return kind if kind in {g for g, _t in cls.GROUPS} else ""
 
+    ROW_MAX = 34                 # v2.102.0：一列最多幾個字（中文算 2），太長的只放前半段，完整的放在下面的說明
+
+    @classmethod
+    def short_row(cls, text):
+        """「　· Ic 的定義（台階來源）　名稱: 正側線…」→「　· Ic 的定義（台階來源）…」。"""
+        def width(t):
+            return sum(2 if ord(c) > 0x2e80 else 1 for c in t)
+        if width(text) <= cls.ROW_MAX * 2:
+            return text
+        lead = len(text) - len(text.lstrip(" 　·•≈"))
+        body = text[lead:]
+        for sep in ("　", " = ", "：", ": ", "＝"):
+            i = body.find(sep)
+            if i >= 4:
+                body = body[:i]
+                break
+        out = text[:lead]
+        for c in body:
+            if width(out + c) > cls.ROW_MAX * 2 - 2:
+                break
+            out += c
+        return out.rstrip() + "…"
+
+    def _row_text(self, it):
+        return self.short_row(self.labels.get(id(it), it[0]))
+
     def _fill_grouped(self, grouped=True):
         self.lb.delete(0, "end")
         self._rows = []
@@ -856,12 +882,12 @@ class CommandPalette:
                 self.lb.itemconfigure("end", foreground=T.FAINT, selectbackground=T.CARD, selectforeground=T.FAINT)
                 self._rows.append(None)
                 for it in buckets[g]:
-                    self.lb.insert("end", self.labels.get(id(it), it[0]))
+                    self.lb.insert("end", self._row_text(it))
                     self._rows.append(k)
                     k += 1
         else:
             for k, it in enumerate(self.shown):
-                self.lb.insert("end", self.labels.get(id(it), it[0]))
+                self.lb.insert("end", self._row_text(it))
                 self._rows.append(k)
         first = next((i for i, r in enumerate(self._rows) if r is not None), None)
         if first is not None:
@@ -905,6 +931,9 @@ class CommandPalette:
             usage = getattr(self.app, "usage", None)
             n = usage.count(e[4]) if usage is not None and len(e) > 4 and e[4] else 0
             head = f"找不到「{self.var.get().strip()}」；最接近的是這幾個（或看功能地圖）\n" if self.nearest else ""
+            full = self.labels.get(id(e), e[0]).strip(" 　·•≈")
+            if self._row_text(e).endswith("…") and full not in e[1]:          # 列上被截短 → 完整名稱放說明最上面
+                head += full + "\n"
             self.desc.configure(text=head + e[1] + (f"\n（用過 {n} 次）" if n else ""))
         elif self.lb.curselection() and self.shown:
             self.desc.configure(text="")                  # 點到分組的標題列

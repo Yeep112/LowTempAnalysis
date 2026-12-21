@@ -302,7 +302,9 @@ class SettingsDialog:
                     return
                 from . import minipreview as MP
                 w, h = (T.px(300), T.px(150)) if small else (T.px(360), T.px(180))
-                img = MP.photo(label, self.cycle, dark, w, h)
+                curves, labs = MP.app_curves(self.app)               # v2.102.0：畫面上選的那幾筆真的資料（沒有 → 合成的曲線）
+                img = MP.photo(label, self.cycle, dark, w, h, curves=curves, labels=labs)
+                label._real = bool(curves)
                 label.configure(image=img)
                 label._img = img                                   # 留著參照，圖才不會消失
                 self._pp_drawn = getattr(self, "_pp_drawn", 0) + 1

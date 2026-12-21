@@ -595,8 +595,19 @@ def add_sweep_key(ax):
 LEGEND_BELOW_PX = 560          # v2.100.0：畫面上的圖比這個窄、筆數 ≥ 3 → 圖例放到圖下面（不佔寬度）
 
 
-def legend_below(fig, n):
-    """只看主視窗的圖（fig._lta_gui；存圖用同一張，所以和畫面一樣）：窄的時候圖例放下面；fig._lta_legend = 設定 legend_place。"""
+def legend_cost(fig, n, labels=()):
+    """v2.102.0：圖例放右邊佔掉的寬度比例、放下面佔掉的高度比例（估計值）。"""
+    w_px, h_px = fig.get_figwidth() * fig.dpi, fig.get_figheight() * fig.dpi
+    chars = max([len(str(t)) for t in labels] or [9])
+    leg_w = chars * 6.5 + 34                                   # 一個字約 6.5 px（8 pt）＋線段
+    rows = -(-n // min(n, 4))
+    leg_h = rows * 15 + 6
+    return leg_w / max(w_px, 1), leg_h / max(h_px, 1)
+
+
+def legend_below(fig, n, labels=()):
+    """只看主視窗的圖（fig._lta_gui；存圖用同一張，所以和畫面一樣）：窄的時候圖例放下面；fig._lta_legend = 設定 legend_place。
+    自動時（v2.102.0）：放下面佔的高度比例比放右邊佔的寬度比例少才放下面（矮扁的圖、筆數多的照舊放右邊）。"""
     try:
         if not getattr(fig, "_lta_gui", False) or n < 3:
             return False
@@ -606,7 +617,12 @@ def legend_below(fig, n):
                  if a.get_subplotspec() is not None and getattr(a, "_colorbar_info", None) is None}
         if len(cells) > 1:                                    # 多張圖：放下面會擠到下一張的軸標籤，照舊放右邊
             return False
-        return getattr(fig, "_lta_legend", "auto") == "below" or fig.get_figwidth() * fig.dpi < LEGEND_BELOW_PX
+        if getattr(fig, "_lta_legend", "auto") == "below":
+            return True
+        if fig.get_figwidth() * fig.dpi >= LEGEND_BELOW_PX:
+            return False
+        right, below = legend_cost(fig, n, labels)
+        return below < right
     except Exception:
         return False
 
@@ -616,7 +632,8 @@ def finish(axs, xlabel, ylabel, overlay, n):
         ax.set_xlabel(xlabel)
         ax.set_ylabel(ylabel)
     keyed = add_sweep_key(axs[0]) if axs else False
-    if overlay and n > 1 and legend_below(axs[0].figure, n):
+    labs = [ln.get_label() for ln in axs[0].get_lines() if not str(ln.get_label()).startswith("_")] if axs else []
+    if overlay and n > 1 and legend_below(axs[0].figure, n, labs):
         from matplotlib.transforms import offset_copy
         ax0 = axs[-1] if len(axs) > 1 and all(a.get_subplotspec() is not None for a in axs) else axs[0]
         fs = float(ax0.xaxis.label.get_fontsize()) + 10 + 14          # 刻度數字＋X 軸標籤的高度（pt）

@@ -1593,6 +1593,14 @@ def check_gui():
             root.clipboard_append = _orig_append
         assert "還缺什麼" in txt or "✗" in txt
         assert _put == [txt] and "位址已遮掉" in txt, "複製給 Claude：放進剪貼簿的不是整份報告"
+        assert open(con.report_path(), encoding="utf-8").read() == txt, "給 Claude 的報告檔要和剪貼簿一樣"
+        _opened = []
+        _op0 = con._open_path
+        con._open_path = lambda p_: _opened.append(p_)
+        try:
+            assert con.open_report_file() == con.report_path() and _opened, _opened
+        finally:
+            con._open_path = _op0
         # （Tk 的剪貼簿很長的中文有時候讀回來會不一樣（X11 分段把 UTF-8 切壞）：那是 Tk 的問題，只記下來不算失敗）
         try:
             _cb = root.clipboard_get()

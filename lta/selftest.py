@@ -1611,6 +1611,17 @@ def check_button_styles():
     assert not bad, "這些按鈕沒有指定樣式（Accent／Ghost／Small）：" + "、".join(bad[:10])
 
 
+def check_palette_rows():
+    """v2.102.0：Ctrl+K 太長的一列只放前半段（完整的在說明）；短的不動。"""
+    from .gui.guide import CommandPalette as CP
+    long_ = "　· Ic 的定義（台階來源）　名稱: 正側線, 負側線 = outer: outer +, outer -; inner: inner +, inner -"
+    sh = CP.short_row(long_)
+    assert sh.endswith("…") and "Ic 的定義" in sh and "outer" not in sh, sh
+    assert CP.short_row("↯ 切換電流 Ic vs B（磁場）") == "↯ 切換電流 Ic vs B（磁場）"
+    w = sum(2 if ord(c) > 0x2e80 else 1 for c in CP.short_row("　· " + "很長的名字" * 20))
+    assert w <= CP.ROW_MAX * 2, w
+
+
 def check_legend_below():
     """v2.100.0：主畫面的圖窄、3 筆以上 → 圖例放到圖下面；設定 legend_place 可以固定放右邊／下面；不是主畫面的圖不動。"""
     from matplotlib.figure import Figure
@@ -1626,6 +1637,11 @@ def check_legend_below():
     multi._lta_gui = True
     multi.subplots(2, 1)
     assert not C.legend_below(multi, 5), "多張圖不要把圖例放下面（會擠到下一張）"
+    flat = Figure(figsize=(5, 1.2), dpi=100)                    # 很矮扁、12 筆：放下面要 3 列（佔一半高度）→ 放右邊
+    flat._lta_gui = True
+    assert not C.legend_below(flat, 12, ["2.4 K (5)"] * 12), C.legend_cost(flat, 12, ["2.4 K (5)"] * 12)
+    fig._lta_legend = "auto"
+    assert C.legend_below(fig, 4, ["2.4 K (5)"] * 4), "一般的窄圖、4 筆：放下面一列就好"
     wide = Figure(figsize=(9, 4), dpi=100)
     wide._lta_gui = True
     assert not C.legend_below(wide, 5), "寬的圖照舊放右邊"
@@ -5537,6 +5553,34 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.show_all_panels()
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            # v2.102.0：開關用短名字（完整的在滑鼠提示）；色圖 + 點擊切線 → 切線圖可以收起，收起來點色圖照樣加切線
+            assert all(len(x["short"]) <= 14 for x in _PN.groups(app.fig)), [x["short"] for x in _PN.groups(app.fig)]
+            app.features.select("色圖（量測值）+ 點擊切線")
+            _plot_done()
+            _kc = app.cut_panel_index()
+            assert _kc is not None and "✂ 切線圖" in _PN.groups(app.fig)[_kc]["short"]
+            assert app.toggle_cut_panel() is False
+            _plot_done()
+            _gc = _PN.groups(app.fig)
+            assert not _gc[_kc]["main"].get_visible() and _gc[0]["main"].get_visible(), "切線圖沒有收起來"
+            for _ in range(20):
+                root.update()
+                time.sleep(0.01)
+            assert "收起來了" in app.status_var.get(), app.status_var.get()
+            from matplotlib.backend_bases import MouseEvent as _ME
+            _axm = _gc[0]["main"]
+            _n0 = len(app.result.on_click.get_cuts())
+            app.canvas.draw()
+            _bb = _axm.get_window_extent()
+            for _nm in ("button_press_event", "button_release_event"):
+                app.result.on_click(_ME(_nm, app.canvas, _bb.x0 + _bb.width * .3, _bb.y0 + _bb.height * .5, button=1))
+            assert len(app.result.on_click.get_cuts()) == _n0 + 1, "切線圖收起來時點色圖也要記住切線"
+            assert not _PN.groups(app.fig)[_kc]["main"].get_visible(), "點了色圖切線圖又跑出來"
+            assert app.toggle_cut_panel() is True
+            _plot_done()
+            assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            app.features.select("切換電流 Ic vs B（磁場）")
+            _plot_done()
             _lap("座標範圍")
             # 座標範圍：灰字 = 現在自動的範圍；只改一邊 → 另一邊還是自動；每張子圖各自設定；「自動」回到整張圖
             assert len(app._range_ax_map) >= 2, app._range_ax_map
@@ -6880,6 +6924,21 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _dlg.draw_preview()
             if _dlg.win.winfo_exists() not in (0, False, None):
                 assert getattr(_dlg.prev_lab, "_img", None) is not None, _dlg.prev_lab.cget("text")
+            # v2.102.0：還沒讀進來的 run 在背景讀，讀好自動畫
+            _rid_pv = app._selected_infos()[0].run_id
+            _ds_pv = app.cache.get(_rid_pv)
+            app.cache.pop(_rid_pv, None)
+            _pv2, _why2 = _dlg.preview_data()
+            assert _pv2 is None and "讀取" in _why2, _why2
+            _t_pv = time.time() + 15
+            while app.cache.get(_rid_pv) is None and time.time() < _t_pv:
+                root.update()
+                time.sleep(0.02)
+            assert app.cache.get(_rid_pv) is not None, "背景讀 run 沒有放進快取"
+            if app.cache.get(_rid_pv) is None and _ds_pv is not None:
+                app.cache[_rid_pv] = _ds_pv
+            _dlg.set_preview_run(_rid_pv)
+            assert _dlg.prev_run == _rid_pv
             if _dlg.win.winfo_exists() not in (0, False, None):    # （模擬的視窗沒有內容：只在真的 Tk 檢查按鈕）
                 assert {"bg", "linearize"} <= set(_dlg.detail_buttons), _dlg.detail_buttons
             _dlg._open_detail(_PLx.DETAIL["bg"])
@@ -7331,6 +7390,10 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     root.update()
                     time.sleep(0.02)
                 assert _both(), "設定視窗的圖預覽沒有畫出來（外觀、數據顏色各一張）：" + str(getattr(sd_._theme_prev, "cget")("text"))
+                from .gui import minipreview as _MPv
+                _cv, _lv = _MPv.app_curves(app)
+                if app.category == "1D" and any(i_.run_id in app.cache for i_ in app._selected_infos()):
+                    assert _cv and sd_._cycle_prev._real, "選了 1D 資料：設定的預覽要用真的曲線"
                 d0_ = sd_._pp_drawn
                 sd_.cycle_text.set("#ff0000 ; #00aa00")
                 sd_._cycle_from_text()
@@ -8991,6 +9054,7 @@ def main(gui=True, log=print, only=None):
         rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
         rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
         rep.check("圖例位置：窄的圖放下面、設定可以固定", check_legend_below)
+        rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
         rep.check("v2.81.0 霍爾、SdH、過剩電流、T_c、遲滯、扣平面、體檢", check_v281_physics)
