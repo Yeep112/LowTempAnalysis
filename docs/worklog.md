@@ -13,6 +13,18 @@
 （目前沒有）
 
 
+## v2.90.0（2026-12-21）— Telegram 改用 yeep-core 的共用版（Tallomi「全部都做」對話）
+
+- 使用者 2026-12-21 11:13（Tallomi 對話貼回的改進清單）：「LowTempAnalysis 改用 yeep-core 1.11.0 的 Telegram 模組」。
+  1.11.0 少了附圖（`send_photo`／`deliver_photo`，v2.82.0 量完的 run 附縮圖），先在 yeep-core 1.12.0 補上（從這裡搬過去），再複製回來。
+- `lta/core/telegram.py` 換成 yeep-core 1.12.0 複製來的（`--modules` 加 telegram）；`_yeep_core.json` 1.12.0；`selftest.YEEP_CORE_MODULES` 加 telegram.py；
+  `docs/shared-code.md` 加一列（指紋 `bfc8682dfcce`）、vendor 指令；CLAUDE.md 的 vendor 指令。
+- 和以前那份的差別（用的人看不到）：User-Agent "Yeep"、沒設定時的錯誤訊息不寫選單位置（呼叫的地方本來就先看 `ready()`）、
+  附圖的 multipart 檔名 photo.png、`get_updates()`（這邊沒用）、`deliver_photo` 補傳排隊時帶著 opener。
+- 版本號：claim/v2.89.0 是另一個對話 2026-12-21 11:20 佔的，這邊用 v2.90.0；推 pending 時接在 v2.89.0 後面（它先推的話）。
+- Magic Tool 的 `docs/shared-code.md` 還沒有 telegram 那一列（Magic Tool 沒用 telegram，`check_shared_remote.py` 會略過）：Magic Tool 下一版補上、worklog 記一筆。
+
+
 ## v2.88.0（2026-12-21）— 🔬 量測併進 LowTempAnalysis（只有量測電腦顯示）
 
 - 使用者 2026-12-21：「整合到目前的軟體」「量測電腦可以只收更新、不一定要裝 Yeep Hub」「一般使用者的電腦僅需要分析，只有量測電腦會用到量測，

@@ -1,4 +1,7 @@
-"""Telegram 通知：用你自己的 bot 傳訊息給你自己（量完一個 run、批次分析做完…）。
+"""Telegram 通知：用你自己的 bot 傳訊息給你自己（量完一個 run、批次分析做完、記帳的提醒…）。
+
+yeep-core 1.11.0：從 LowTempAnalysis 的 lta/core/telegram.py 搬來，給所有 Yeep 軟體共用（Tallomi 1.81.63 的提醒和傳訊息記帳）；
+多了 get_updates()（讀你傳給 bot 的訊息）。1.12.0：附圖的 send_photo()／deliver_photo() 也搬來（LowTempAnalysis 改用這一份）。
 
 設定存在所有自製軟體共用的 %LOCALAPPDATA%\\Yeep\\telegram.json（之後「實驗室助手」也用同一個 bot）：
     {"bot": "yeep_assistant_bot", "chat_id": 123456789, "name": "Yeep",
@@ -10,6 +13,8 @@
 · 只會傳給 chat_id 這一個人（設定時按「找我的帳號」，從你對 bot 按的 Start 找到你）。
 · Telegram 和 bot 都免費；沒網路時通知先排隊（telegram_outbox.json，最多 200 則，再多的最舊的合併成一則摘要；超過 3 天的補傳時合併成一則），
   連上再補傳，不影響軟體。
+
+依賴：標準函式庫，和同一包的 identity（檔案位置）、netstate（離線模式）；Python 3.9 可以跑。
 """
 from __future__ import annotations
 
@@ -71,8 +76,9 @@ def _dpapi(data, protect):
 
 def load():
     """讀設定（含解密後的 token，key 是 "token"）；沒有設定 → {}。"""
+    p = path()
     try:
-        with open(path(), encoding="utf-8") as f:
+        with open(p, encoding="utf-8") as f:
             cfg = json.load(f)
     except (OSError, ValueError):
         return {}
@@ -127,7 +133,7 @@ def call(token, method, params=None, timeout=10, opener=None):
         raise TelegramError("token 格式不對（應該像「數字:一長串英數字」，從 @BotFather 複製）")
     url = f"{API}/bot{token.strip()}/{method}"
     data = urllib.parse.urlencode(params).encode("utf-8") if params else None
-    req = urllib.request.Request(url, data=data, headers={"User-Agent": "LowTempAnalysis"})
+    req = urllib.request.Request(url, data=data, headers={"User-Agent": "Yeep"})
     try:
         with (opener or urllib.request.urlopen)(req, timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8"))
@@ -180,33 +186,49 @@ def send(text, cfg=None, html=True, **kw):
     """傳訊息給自己。沒設定 → TelegramError。"""
     cfg = load() if cfg is None else cfg
     if not ready(cfg):
-        raise TelegramError(cfg.get("token_problem") or "還沒設定 Telegram 通知（▾ 工具 → Telegram 通知）")
+        raise TelegramError(cfg.get("token_problem") or "還沒設定 Telegram 通知")
     params = {"chat_id": cfg["chat_id"], "text": text[:4000], "disable_web_page_preview": "true"}
     if html:
         params["parse_mode"] = "HTML"
     return call(cfg["token"], "sendMessage", params, **kw)
 
 
-def send_photo(png, caption, cfg=None, html=True, timeout=20, opener=None):
-    """傳一張圖（PNG bytes）＋ 說明（v2.82.0：量完的 run 附縮圖）。只用標準函式庫做 multipart。"""
+def get_updates(token, offset=None, timeout=0, **kw):
+    """你傳給 bot 的新訊息（Bot API getUpdates）：[{update_id, chat_id, text, date}]。offset = 上次最後一個 update_id + 1（Telegram 就不會再給舊的）。
+    只讀文字訊息；別的（貼圖、照片…）只回 update_id，讓呼叫的人把 offset 往後移。"""
+    params = {"timeout": str(int(timeout)), "allowed_updates": json.dumps(["message"])}
+    if offset is not None:
+        params["offset"] = str(int(offset))
+    got = call(token, "getUpdates", params, timeout=max(10, int(timeout) + 10), **kw)
+    out = []
+    for u in got if isinstance(got, list) else []:
+        m = u.get("message") or {}
+        out.append({"update_id": u.get("update_id"), "chat_id": (m.get("chat") or {}).get("id"), "text": m.get("text") or "", "date": m.get("date")})
+    return out
+
+
+def send_photo(png, caption, cfg=None, html=True, timeout=20, opener=None, filename="photo.png"):
+    """傳一張圖（PNG bytes）＋ 說明。只用標準函式庫做 multipart。
+    （yeep-core 1.12.0：LowTempAnalysis v2.82.0「量完的 run 附縮圖」的那份搬來；User-Agent 換成 Yeep、檔名可以給。）"""
     import uuid
     cfg = load() if cfg is None else cfg
     if not ready(cfg):
-        raise TelegramError(cfg.get("token_problem") or "還沒設定 Telegram 通知（▾ 工具 → Telegram 通知）")
+        raise TelegramError(cfg.get("token_problem") or "還沒設定 Telegram 通知")
     token = cfg["token"]
     if not valid_token(token):
         raise TelegramError("token 格式不對")
-    bnd = "----lta" + uuid.uuid4().hex
+    bnd = "----yeep" + uuid.uuid4().hex
     fields = {"chat_id": str(cfg["chat_id"]), "caption": str(caption)[:1000]}
     if html:
         fields["parse_mode"] = "HTML"
     body = b""
     for k, v in fields.items():
         body += (f"--{bnd}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").encode("utf-8")
-    body += (f"--{bnd}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"run.png\"\r\n"
+    name = re.sub(r"[^\w.-]", "_", str(filename or "photo.png"))[:60] or "photo.png"
+    body += (f"--{bnd}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"{name}\"\r\n"
              "Content-Type: image/png\r\n\r\n").encode("utf-8") + bytes(png) + f"\r\n--{bnd}--\r\n".encode("utf-8")
     req = urllib.request.Request(f"{API}/bot{token.strip()}/sendPhoto", data=body,
-                                 headers={"User-Agent": "LowTempAnalysis", "Content-Type": f"multipart/form-data; boundary={bnd}"})
+                                 headers={"User-Agent": "Yeep", "Content-Type": f"multipart/form-data; boundary={bnd}"})
     try:
         with (opener or urllib.request.urlopen)(req, timeout=timeout) as resp:
             res = json.loads(resp.read().decode("utf-8"))
@@ -237,7 +259,7 @@ def deliver_photo(png, text, cfg=None, now=None, offline_mode=None, **kw):
             _enqueue(text, now)
             return "queued"
         return deliver(text, cfg, now=now, offline_mode=False, **kw)     # 圖太大、格式不對：至少文字要到
-    flush(cfg)
+    flush(cfg, **kw)
     return "sent"
 
 
@@ -258,7 +280,8 @@ def _new_id():
 
 def _read_outbox():
     try:
-        with open(outbox_path(), encoding="utf-8") as f:
+        ob = outbox_path()
+        with open(ob, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return []
