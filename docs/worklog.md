@@ -13,6 +13,18 @@
 （目前沒有）
 
 
+## v2.90.0（2026-12-21）— Telegram 改用 yeep-core 的共用版（Tallomi「全部都做」對話）
+
+- 使用者 2026-12-21 11:13（Tallomi 對話貼回的改進清單）：「LowTempAnalysis 改用 yeep-core 1.11.0 的 Telegram 模組」。
+  1.11.0 少了附圖（`send_photo`／`deliver_photo`，v2.82.0 量完的 run 附縮圖），先在 yeep-core 1.12.0 補上（從這裡搬過去），再複製回來。
+- `lta/core/telegram.py` 換成 yeep-core 1.12.0 複製來的（`--modules` 加 telegram）；`_yeep_core.json` 1.12.0；`selftest.YEEP_CORE_MODULES` 加 telegram.py；
+  `docs/shared-code.md` 加一列（指紋 `bfc8682dfcce`）、vendor 指令；CLAUDE.md 的 vendor 指令。
+- 和以前那份的差別（用的人看不到）：User-Agent "Yeep"、沒設定時的錯誤訊息不寫選單位置（呼叫的地方本來就先看 `ready()`）、
+  附圖的 multipart 檔名 photo.png、`get_updates()`（這邊沒用）、`deliver_photo` 補傳排隊時帶著 opener。
+- 接在 v2.89.0（另一個對話，量測第 2 階段）後面。雲端：ci-check 分支（v2.88.0 + 這版）四個平台都過；接上 v2.89.0 後推 pending 再跑一次。
+- Magic Tool 的 `docs/shared-code.md` 還沒有 telegram 那一列（Magic Tool 沒用 telegram，`check_shared_remote.py` 會略過）：Magic Tool 下一版補上、worklog 記一筆。
+
+
 ## v2.89.0（2026-12-21）— 🔬 第 2 階段 1D 量測、控制台嵌進主視窗、解鎖精靈（使用者貼回的改進清單 8 項全做）
 
 1. **1D 量測**：`lta/measure/sweep.py`（範本 IV／VI／gate、`check` 每個設定值都檢查上限、大改變要確認、`estimate_seconds`、`run_name`）；

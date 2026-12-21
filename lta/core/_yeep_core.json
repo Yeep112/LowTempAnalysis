@@ -1,6 +1,6 @@
 {
   "package": "yeep-core",
-  "version": "1.10.0",
+  "version": "1.12.0",
   "source": "https://github.com/Yeep112/yeep-core",
   "files": {
     "findhelp.py": "fdaf9ddbce06",
@@ -14,6 +14,7 @@
     "receivemark.py": "830825604b78",
     "sampletags.py": "af2c00442e14",
     "sharedqueue.py": "7aa1eca41645",
+    "telegram.py": "bfc8682dfcce",
     "testtiming.py": "e7e0027b8918",
     "tmpfiles.py": "9bc65e8fd69c",
     "yeepmsg.py": "cefc3a1e5e9a"
