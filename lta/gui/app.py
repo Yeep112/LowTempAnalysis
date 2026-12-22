@@ -641,6 +641,12 @@ class App(OutputMixin, MeasureMixin):
         self.root.bind("<Delete>", self._delete_cut, add="+")
         self.root.bind("<BackSpace>", self._delete_cut, add="+")
         self.root.bind("<F11>", self.toggle_focus)
+        self.root.bind("<Left>", lambda e: self._step_cut(e, -1), add="+")     # v2.106.0：← → 把選取的切線移一格
+        self.root.bind("<Right>", lambda e: self._step_cut(e, 1), add="+")
+        self.root.bind("<Shift-Left>", lambda e: self._step_cut(e, -5), add="+")
+        self.root.bind("<Shift-Right>", lambda e: self._step_cut(e, 5), add="+")
+        for _c in ("<KeyPress-p>", "<KeyPress-P>"):          # v2.106.0：P = 把現在的讀值釘在圖上（兩個點看 ΔX、ΔY、斜率）
+            self.root.bind(_c, self._key_pin, add="+")
         for _c in ("<KeyPress-c>", "<KeyPress-C>"):          # v2.105.0：C = 收起 / 顯示切線圖（打字中、沒有切線圖時不動作）
             self.root.bind(_c, self._key_cut_panel, add="+")
         # 別的軟體傳來的訊息（yeep-core yeepmsg，v2.54.0）：打開時、視窗回到前面時看一次收件匣（不輪詢）
@@ -1626,6 +1632,8 @@ class App(OutputMixin, MeasureMixin):
         host.pack(side="top", fill="both", expand=True)
         self._panel_host = host
         self.hover = Hover(self.canvas)
+        from .cbardrag import CbarDrag                    # v2.106.0：色條上拖動調色階上下限
+        self._cbar_drag = CbarDrag(self)
         self.canvas.mpl_connect("draw_event", self._on_draw_event)
         self.canvas.mpl_connect("resize_event", lambda e: self._relayout_next())
         self.canvas.mpl_connect("button_release_event",
@@ -3048,6 +3056,23 @@ class App(OutputMixin, MeasureMixin):
             if getattr(g["main"], "_lta_cutpanel", False):
                 return k
         return None
+
+    def _key_pin(self, event=None):
+        if event is not None and (self._focus_is_text() or (event.state & 0x000C)
+                                  or event.widget.winfo_toplevel() is not self.root):
+            return None
+        r = self.hover.pin()
+        if r is None:
+            self.status("P = 釘住讀值：先把滑鼠移到曲線或色圖上（出現讀值框）再按 P；釘兩個點看 ΔX、ΔY、斜率", "info")
+        elif r == "cleared":
+            self.status("釘住的點清掉了", "info")
+        elif r[0] == "pinned":
+            self.status("📌 釘住第 1 點：移到另一個點再按 P 看 ΔX、ΔY、斜率（滑鼠移開圖再按 P = 清掉）", "info")
+        else:
+            _k, dx, dy, sl = r
+            self.status(f"📌 ΔX = {dx:+.5g}　ΔY = {dy:+.5g}" + (f"　斜率 ΔY/ΔX = {sl:.5g}" if sl is not None else "")
+                        + "（軸上的單位；滑鼠移開圖再按 P = 清掉）", "ok")
+        return "break"
 
     def _key_cut_panel(self, event=None):
         if event is not None and (self._focus_is_text() or (event.state & 0x000C)        # 打字中、Ctrl／Alt 組合鍵 → 不是這個
@@ -14165,6 +14190,25 @@ class App(OutputMixin, MeasureMixin):
             return None
         if rm(self.canvas):
             self.status("已刪除選取的切線", "ok")
+        return "break"
+
+    def _step_cut(self, event=None, d=1):
+        """← / →（Shift = 5 格）：2D 色圖上選取的那一條切線移到隔壁的掃描位置；游標在輸入框、清單、下拉選單裡時不搶按鍵。"""
+        if self._dead:
+            return None
+        try:
+            if event is not None and (event.widget.winfo_toplevel() is not self.root or event.widget.winfo_class() in (
+                    "Entry", "TEntry", "Spinbox", "TSpinbox", "TCombobox", "Text", "Listbox", "Treeview", "TScale", "Scale",
+                    "TNotebook")):
+                return None
+        except Exception:
+            pass
+        st = getattr(getattr(getattr(self, "result", None), "on_click", None), "step_selected", None)
+        if st is None:
+            return None
+        x = st(self.canvas, d)
+        if x is not None:
+            self.status(f"切線移到 {x:+.4g}（← → 一格，Shift 五格）", "info")
         return "break"
 
     # ------------------------------------------------------------------ 記住 2D 切線位置

@@ -19,6 +19,8 @@ class Hover:
         self.bg = None
         self.paused = False
         self.extra = []                  # v2.103.0：拖動中的框／範圍（animated，跟讀值框一起 blit，不重畫整張圖）
+        self.pins = []                   # v2.106.0：釘住的點 [(ax, x, y, [artists])]（最多兩個，同一張子圖）
+        self._hl = (None, None)          # v2.106.0：滑鼠在圖例的某一項上 → (那條線, 加粗的疊線)
         self.cid = canvas.mpl_connect("motion_notify_event", self.on_move)
         canvas.mpl_connect("draw_event", self._on_draw)
 
@@ -27,6 +29,8 @@ class Hover:
         self.boxes = {}
         self.bg = None
         self.extra = []
+        self.pins = []
+        self._hl = (None, None)
 
     def rubber(self, ax, art):
         """拖動中的橡皮筋（框選的框、選範圍的色帶、分界線）：只重畫它，不重畫整張圖。成功回 True；
@@ -49,6 +53,109 @@ class Hover:
     def rubber_done(self, art):
         """拖完了（artist 被拿掉或改回一般）：不再 blit 它。"""
         self.extra = [(x, a) for x, a in self.extra if a is not art]
+
+    # ------------------------------------------------------------------ 圖例：滑鼠移到某一項 → 那條線加粗（v2.106.0）
+    def _legend_line(self, event):
+        if event.x is None:
+            return None
+        for ax in self.canvas.figure.axes:
+            leg = ax.get_legend()
+            if leg is None or not leg.get_visible() or not ax.get_visible():
+                continue
+            try:
+                if not leg.get_window_extent().contains(event.x, event.y):
+                    continue
+                for t in leg.get_texts():
+                    bb = t.get_window_extent()
+                    if bb.y0 - 2 <= event.y <= bb.y1 + 2:
+                        lab = t.get_text()
+                        for ln in ax.lines:
+                            if ln.get_visible() and ln.get_gid() != "nohover" and ln.get_label() == lab:
+                                return ln
+                        return None
+            except Exception:
+                return None
+        return None
+
+    def _highlight(self, line):
+        cur, art = self._hl
+        if line is cur:
+            return False
+        if art is not None:
+            self.extra = [(x, a) for x, a in self.extra if a is not art]
+            try:
+                art.remove()
+            except Exception:
+                pass
+        self._hl = (None, None)
+        if line is not None:
+            try:
+                from matplotlib.lines import Line2D
+                ax = line.axes
+                ov = Line2D(*line.get_data(), color=line.get_color(), lw=line.get_linewidth() * 2.2 + 1.0,
+                            ls=line.get_linestyle(), marker=line.get_marker(), ms=line.get_markersize() * 1.4,
+                            zorder=line.get_zorder() + 0.5, gid="nohover", label="_hl", animated=True)
+                ax.figure.add_artist(ov)               # 掛在 figure 上，不進 ax.lines：不影響範圍、圖例、其他工具
+                ov.set_transform(line.get_transform())
+                ov.set_clip_path(ax.patch)
+                self.extra.append((ax, ov))
+                self._hl = (line, ov)
+            except Exception:
+                self._hl = (None, None)
+        return True
+
+    # ------------------------------------------------------------------ 釘住讀值（v2.106.0）
+    def current(self):
+        """現在顯示的讀值框 → (ax, x, y)；沒有回 None。"""
+        for ax, (ann, _dot) in self.boxes.items():
+            if ann.get_visible():
+                return ax, float(ann.xy[0]), float(ann.xy[1])
+        return None
+
+    def clear_pins(self):
+        had = bool(self.pins)
+        for _ax, _x, _y, arts in self.pins:
+            for a in arts:
+                try:
+                    a.remove()
+                except Exception:
+                    pass
+        self.pins = []
+        if had:
+            self.bg = None
+            self.canvas.draw_idle()
+        return had
+
+    def pin(self):
+        """把現在的讀值釘在圖上。回傳 None（沒有讀值、也沒有釘過）、"cleared"（清掉了）、
+        ("pinned", x, y) 或 ("delta", dx, dy, 斜率或 None)（第二個點：畫虛線和 ΔX、ΔY、斜率）。換圖就清掉。"""
+        cur = self.current()
+        if cur is None:
+            return "cleared" if self.clear_pins() else None
+        ax, x, y = cur
+        if len(self.pins) >= 2 or (self.pins and self.pins[0][0] is not ax):
+            self.clear_pins()
+        n = len(self.pins) + 1
+        mark = ax.annotate("12"[n - 1], xy=(x, y), ha="center", va="center", fontsize=8, color="white", zorder=998,
+                           annotation_clip=False, gid="nohover",
+                           bbox=dict(boxstyle="circle,pad=0.2", fc="#dc2626", ec="white", lw=0.8))
+        arts = [mark]
+        out = ("pinned", x, y)
+        if n == 2:
+            _ax, x1, y1, _a = self.pins[0]
+            dx, dy = x - x1, y - y1
+            slope = (dy / dx) if dx else None
+            txt = f"ΔX = {dx:+.4g}\nΔY = {dy:+.4g}" + (f"\nΔY/ΔX = {slope:.4g}" if slope is not None else "")
+            arts.append(ax.annotate("", xy=(x, y), xytext=(x1, y1), annotation_clip=False, gid="nohover", zorder=997,
+                                    arrowprops=dict(arrowstyle="-", linestyle="--", color="#dc2626", lw=1.0)))
+            arts.append(ax.annotate(txt, xy=((x + x1) / 2, (y + y1) / 2), xytext=(8, 8), textcoords="offset points",
+                                    fontsize=8, gid="nohover", zorder=998, annotation_clip=False,
+                                    bbox=dict(boxstyle="round", fc="white", ec="#dc2626", alpha=0.92)))
+            out = ("delta", dx, dy, slope)
+        self.pins.append((ax, x, y, arts))
+        self.bg = None
+        self.canvas.draw_idle()
+        return out
 
     def _on_draw(self, event=None):
         try:
@@ -167,6 +274,15 @@ class Hover:
     def on_move(self, event):
         if self.paused:
             return
+        ln = self._legend_line(event)
+        if ln is not None or self._hl[0] is not None:        # 圖例上的某一項：那條線加粗（離開就還原）
+            changed = self._highlight(ln)
+            if ln is not None:
+                if self._hide_all() or changed:
+                    self._blit()
+                return
+            if changed:
+                self._blit()
         ax = event.inaxes
         if ax is None or event.xdata is None or getattr(ax, "name", "") == "3d":   # 3D 圖用滑鼠拖曳旋轉，不顯示數值
             if self._hide_all():

@@ -1518,6 +1518,30 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         notify()
         return True
 
+    def step_selected(canvas=None, d=1):
+        """← / →：選取的那一條切線（沒選 = 最後加的）移到隔壁第 d 格的掃描位置（v2.106.0）。回傳新的位置或 None。"""
+        k = state.get("sel")
+        if k is None and state["lines"]:
+            k = len(state["lines"]) - 1
+        if k is None or not (0 <= k < len(state["lines"])):
+            return None
+        i = int(np.argmin(np.abs(X_axis - state["xs"][k])))
+        j = min(max(i + int(d) * (1 if X_axis[-1] >= X_axis[0] else -1), 0), len(X_axis) - 1)
+        if j == i:
+            return None
+        move_cut(k, X_axis[j])
+        restack()
+        refresh_legend()
+        try:
+            ax_cut.relim()
+            ax_cut.autoscale_view()
+        except Exception:
+            pass
+        if canvas is not None:
+            redraw(canvas)
+        notify()
+        return float(X_axis[j])
+
     def notify():
         cb = getattr(on_mouse, "changed", None)
         if cb is not None:
@@ -1540,6 +1564,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
     on_mouse.get_cuts = lambda: list(state["xs"])
     on_mouse.set_cuts = set_cuts
     on_mouse.remove_selected = remove_selected
+    on_mouse.step_selected = step_selected
     on_mouse.curve_info = lambda: dict(
         key="curve_offsets", labels=[ln.get_label() for ln in state["lines"]],
         colors=[ln.get_color() for ln in state["lines"]], offsets=list(state["offs"]),

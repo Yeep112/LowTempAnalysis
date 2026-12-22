@@ -5666,6 +5666,49 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app._key_cut_panel(_Ev()) == "break"
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            # v2.106.0：← → 把選取的切線移一格；P 釘住讀值（兩點看 Δ）；色條上拖動 = 手動色階
+            _oc6 = app.result.on_click
+            _x6 = list(_oc6.get_cuts())
+            assert _x6, "這裡要有切線"
+            assert app._step_cut(None, 1) == "break"
+            _x6b = list(_oc6.get_cuts())
+            assert len(_x6b) == len(_x6) and _x6b != _x6, ("→ 要把切線移一格", _x6, _x6b)
+            app._step_cut(None, -1)
+            assert list(_oc6.get_cuts()) == _x6, "← 要移回來"
+            _ax6 = _PN.groups(app.fig)[0]["main"]
+            _nt6 = len(_ax6.texts)
+            _an6, _dt6 = app.hover._box(_ax6)
+            _xl6, _yl6 = _ax6.get_xlim(), _ax6.get_ylim()
+            _n_box = len(_ax6.texts)
+            _an6.xy = (_xl6[0] + 0.3 * (_xl6[1] - _xl6[0]), _yl6[0] + 0.3 * (_yl6[1] - _yl6[0]))
+            _an6.set_visible(True)
+            assert app.hover.pin()[0] == "pinned"
+            _an6.xy = (_xl6[0] + 0.6 * (_xl6[1] - _xl6[0]), _yl6[0] + 0.7 * (_yl6[1] - _yl6[0]))
+            _r6 = app.hover.pin()
+            assert _r6[0] == "delta" and abs(_r6[1] - 0.3 * (_xl6[1] - _xl6[0])) < 1e-9 * max(1, abs(_xl6[1])) + 1e-12, _r6
+            assert len(_ax6.texts) == _n_box + 4, ("兩個標記＋虛線＋Δ 文字", len(_ax6.texts), _n_box)
+            _an6.set_visible(False)
+            assert app.hover.pin() == "cleared" and len(_ax6.texts) == _n_box and not app.hover.pins
+            assert app.hover.pin() is None
+            from .gui import style as _ST6
+            _cd6 = app._cbar_drag
+            _cax6 = next(iter(_ST6.colorbar_axes(app.fig)))
+            _m6, _cb6 = _cd6.mappable_of(app.fig, _cax6)
+            assert _m6 is not None and _cd6._vars() is not None
+            _lo6, _hi6 = _m6.get_clim()
+            _d6 = dict(lo=_lo6, hi=_hi6, end="hi", p0=100.0, size=200.0)
+            _l6 = _cd6.limits(_d6, 50.0)                      # 往下拖 1/4 → 上限降 1/4 個範圍
+            assert abs(_l6[1] - (_hi6 - 0.25 * (_hi6 - _lo6))) < 1e-9 * max(1, abs(_hi6)) and _l6[0] == _lo6, _l6
+            assert _cd6.limits(dict(_d6, end="lo"), 1e6)[0] < _hi6, "下限不能超過上限"
+            assert _cd6.commit(*_l6)
+            _plot_done()
+            _v6 = app.param_vars[app.current[app.category].store_key]
+            assert _v6["range"].get() == "手動" and abs(float(_v6["vmax"].get()) - _l6[1]) <= 1e-3 * abs(_l6[1]) + 1e-12
+            _m6b, _ = _cd6.mappable_of(app.fig, next(iter(_ST6.colorbar_axes(app.fig))))
+            assert abs(_m6b.get_clim()[1] - float(_v6["vmax"].get())) <= 1e-6 * abs(_l6[1]) + 1e-12, "色圖要照手動上限畫"
+            app.undo()
+            _plot_done()
+            assert _v6["range"].get() != "手動", "Ctrl+Z 一次要整組復原（色階範圍、下限、上限）"
             app.features.select("切換電流 Ic vs B（磁場）")
             _plot_done()
             _lap("座標範圍")
@@ -8095,6 +8138,17 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._autofit_columns()
             assert len(app._fw_cache[1]) == _nf, "第二次不該再量新的字"
             assert {c_: app.tree.column(c_, "width") for c_ in app.tree["columns"]} == _cw, "欄寬結果要一樣"
+            # v2.106.0：滑鼠在圖例的某一項上 → 那條線加粗（疊一條 animated 的線，離開就拿掉；不進 ax.lines）
+            _axL = next((x_ for x_ in app.fig.axes if x_.get_legend() is not None and len(x_.lines) >= 2), None)
+            if _axL is not None:
+                _lnL = next(l_ for l_ in _axL.lines if l_.get_gid() != "nohover")
+                _nL = len(_axL.lines)
+                assert app.hover._highlight(_lnL) is True and app.hover._hl[0] is _lnL
+                assert len(_axL.lines) == _nL and any(a_ is app.hover._hl[1] for _x, a_ in app.hover.extra)
+                assert app.hover._highlight(_lnL) is False
+                _ovL = app.hover._hl[1]
+                assert app.hover._highlight(None) is True and app.hover._hl == (None, None)
+                assert not any(a_ is _ovL for _x, a_ in app.hover.extra)
             # v2.103.0：拖動中的橡皮筋（框選的框、選範圍的色帶、分界線）只 blit，不重畫整張圖
             from lta.gui import interact as _IA
             from matplotlib.patches import Rectangle as _Rc

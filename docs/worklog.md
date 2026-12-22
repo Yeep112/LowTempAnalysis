@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.106.0（2026-12-22）— 30 項建議第二批（圖區、切線）
+
+- `gui/hover.py`：`pin()`／`clear_pins()`／`current()`（釘住的標記是 ax.annotate，gid nohover，換圖 `reset()` 就沒了；圖上的字只用 Δ 符號，不靠中文字型）；
+  `_legend_line()`／`_highlight()`：加粗的疊線是 animated 的 Line2D，掛在 **figure**（不進 ax.lines，不影響範圍、圖例、其他工具），跟讀值框一起 blit。
+- `gui/cbardrag.py`（新）：色條拖動，拖的時候只 `set_clim`＋`draw_idle`，放開 `commit()` 用 `_begin_group/_end_group` 寫 range=手動、vmin、vmax。功能沒有這三個參數就不動作；工具列平移／放大開著不搶。
+- `analysis2d/_common.map_with_cut`：`on_mouse.step_selected(canvas, d)`；`app._step_cut`（← →、Shift 五格）。
+- `app._key_pin`（P）。建議 5 滾輪縮放本來就有（`ctrl_zoom`，Ctrl+滾輪），沒重做。
+- 已知：釘住的標記在存圖時也會存進去（要不要自動藏起來還沒決定）。
+- 還沒做：16、17、18–20、21–24、25、26、27–30。
+
 ## v2.105.0（2026-12-22）— 30 項建議第一批（輕量的小東西）
 
 使用者 2026-12-22：30 項建議「都做，並且要保持輕量化，不要太重」→ 不加套件、不加常駐背景工作；每項用 class 綁定或現有資料。
