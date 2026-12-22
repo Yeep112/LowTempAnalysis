@@ -1712,6 +1712,7 @@ class App(OutputMixin, MeasureMixin):
 
     def toggle_text(self):
         self._rows_manual = True
+        self._text_auto_closed = False                    # 自己按過就照自己的（不再自動打開）
         if getattr(self, "_focus", None):
             self.toggle_focus()
             if self._text_open:
@@ -14404,11 +14405,20 @@ class App(OutputMixin, MeasureMixin):
         self.plot_sub.configure(text=self.db.name if self.db else "請先選擇資料庫")
         self.n_chip.set("")
         self.mode_chip.set("", bg=T.CARD)
-        if self.db is None:
-            self._show_open_card()
-            if getattr(self, "_text_open", False) and not getattr(self, "_text_auto_closed", False):
-                self._text_auto_closed = True         # v2.111.0：還沒開資料庫 → 文字結果先收起來（不改記住的設定），高度還給圖
-                self._set_text_open(False, save=False)
+        if self.db is None:                           # v2.111.0：等一下再放（開軟體時資料庫正在背景開，不要閃一下又消失）
+            self.root.after(1200, self._empty_state)
+
+    def _empty_state(self):
+        """真的沒有資料庫（不是正在開）：中間放「開啟資料庫」卡片，文字結果先收起來（不改記住的設定），高度還給圖。"""
+        if self._dead or self.db is not None or getattr(self, "_open_card", None) is not None:
+            return
+        if time.time() - float(getattr(self, "_open_t", 0) or 0) < 8:      # 正在開資料庫：晚點再看
+            self.root.after(1500, self._empty_state)
+            return
+        self._show_open_card()
+        if getattr(self, "_text_open", False) and not getattr(self, "_text_auto_closed", False):
+            self._text_auto_closed = True
+            self._set_text_open(False, save=False)
 
     def _message(self, title, body, error=False):
         self._reset_plot_area()

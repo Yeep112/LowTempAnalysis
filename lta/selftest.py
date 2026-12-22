@@ -6854,6 +6854,15 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     root.update()
                     assert app._open_card is None and not _card11.winfo_exists(), "畫圖／換畫面時卡片要拿掉"
                     assert app._open_last_db() is False, "已經開著資料庫（或自我測試中）不自動開別的"
+                    app._empty_state()                               # 有開資料庫：不放卡片、不收文字結果
+                    assert app._open_card is None and not getattr(app, "_text_auto_closed", False)
+                    _to11 = app._text_open
+                    if _to11 and app.gui_settings.get("text_open", True):      # 自動收起 → 有結果時照原本的設定打開
+                        app._text_auto_closed = True
+                        app._set_text_open(False, save=False)
+                        app._text_auto_reopen()
+                        root.update()
+                        assert app._text_open and not app._text_auto_closed, "有結果時文字結果要自動打開"
                 finally:
                     app.gui_settings.clear()
                     app.gui_settings.update(_sv11)
