@@ -5029,7 +5029,8 @@ class App(OutputMixin, MeasureMixin):
         try:
             if not getattr(self, "_startup_logged", False):
                 self._startup_logged = True
-                self.perf.record("startup", s=time.time() - self._t_init, runs=len(runs))
+                self.perf.record("startup", what="第一次開好資料庫", user_wait=True,        # 含自己選檔的時間，不算慢
+                                  s=time.time() - self._t_init, runs=len(runs))
             self.perf.record("open_db", s=time.time() - getattr(self, "_open_t", time.time()), runs=len(runs))
         except Exception:
             pass
@@ -8297,8 +8298,16 @@ class App(OutputMixin, MeasureMixin):
             return r
         finally:
             try:
-                self.perf.record("panel", analysis=a.name, s=time.perf_counter() - t,
-                                 cached=bool(getattr(self, "_panel_hit", False)))
+                hit = bool(getattr(self, "_panel_hit", False))
+                seen = self.__dict__.setdefault("_panel_seen", set())
+                extra = {}
+                if not hit:                                  # v2.104.0：這次開軟體後第一次建（看慢是不是只有第一次）
+                    if not seen:
+                        extra["first_any"] = True
+                    if a.name not in seen:
+                        extra["first"] = True
+                    seen.add(a.name)
+                self.perf.record("panel", analysis=a.name, s=time.perf_counter() - t, cached=hit, **extra)
             except Exception:
                 pass
 
@@ -12269,11 +12278,15 @@ class App(OutputMixin, MeasureMixin):
         from . import perf_ui
         return perf_ui.open_window(self)
 
-    def startup_done(self, seconds):
-        """launcher 開好視窗後呼叫（v2.84.0）：記下開啟花了幾秒，版本號旁邊顯示、滑鼠移上去看最近幾次；點一下開效能報告。"""
+    def startup_done(self, seconds, steps=None):
+        """launcher 開好視窗後呼叫（v2.84.0）：記下開啟花了幾秒，版本號旁邊顯示、滑鼠移上去看最近幾次；點一下開效能報告。
+        steps（v2.104.0）：{步驟名稱: 秒}，載入數值、載入繪圖、載入分析功能、建立視窗、載入畫面最少停留各花多久。"""
         self._startup_s = float(seconds)
+        self._startup_steps = dict(steps or {})
         try:
             self.perf.record("startup", what="開啟軟體", s=round(self._startup_s, 2))
+            if self._startup_steps:
+                self.perf.record("startup_steps", **{k: round(float(v), 3) for k, v in self._startup_steps.items()})
         except Exception:
             pass
         hist = [float(x) for x in (self.gui_settings.get("startup_hist") or []) if isinstance(x, (int, float))][-4:]

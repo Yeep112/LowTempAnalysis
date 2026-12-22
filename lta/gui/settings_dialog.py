@@ -460,6 +460,16 @@ class SettingsDialog:
                      width=8).pack(side="left", padx=8)
         tk.Label(cache_row, text=f"目前：{self.app.cache.usage_text()}", bg=T.CARD, fg=T.FAINT,
                  font=T.font(8)).pack(side="left")
+        from . import perf_ui                                 # v2.104.0：最近一週最慢的 5 件事（不用靠 AI 讀）
+        wrow = tk.Frame(f, bg=T.CARD)
+        wrow.pack(fill="x", pady=(8, 0))
+        tk.Label(wrow, text="最近 7 天最慢的 5 件事", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold")).pack(side="left")
+        wb = ttk.Button(wrow, text="⏱ 效能報告", style="Small.TButton", command=self.app.open_perf_report)
+        wb.pack(side="left", padx=8)
+        Tooltip(wb, "完整的：最慢的動作、畫面卡住的紀錄、開啟軟體每一步花多久（可以複製給 Claude）")
+        self.week_lab = tk.Label(f, text=perf_ui.week_summary(self.app), bg=T.CARD, fg=T.MUTED, font=T.font(9),
+                                 justify="left", anchor="w", wraplength=T.px(520))
+        self.week_lab.pack(anchor="w", pady=(2, 6))
         self.row_thumbs = tk.BooleanVar(value=self.app.gui_settings.get("row_thumbs", True))
         ttk.Checkbutton(f, text="滑鼠停在清單某一列時顯示那一筆的小縮圖（1D 曲線、2D 微分色圖）",
                         variable=self.row_thumbs).pack(anchor="w")

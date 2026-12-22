@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.104.0（2026-12-22）— 效能紀錄：一週最慢 5 件事、啟動各步驟
+
+- `gui/perflog.py`：`counts_as_slow`／`NOT_SLOW`、`week_top(entries, n, days)`、`startup_breakdown`（最近 5 次中位數）、`entry_name`（舊版沒名稱的 startup 補說明）；
+  `summarize(entries, only_slow=False)`：AI 的 `get_perf_log` 照舊全部列（另加 `startup_steps_median_s`、`week_top5`），效能報告和設定頁用 `only_slow=True`。
+- 那兩筆 67 秒的 startup 是 `_finish_open` 記的「開軟體到第一次開好資料庫」（含使用者選檔的時間）：現在寫 `what="第一次開好資料庫", user_wait=True`，不進排行榜。
+- `launcher.main`：每一步 `lap()`，`app.startup_done(seconds, steps=)` 記一筆 `startup_steps`。**還沒把 scipy 改成用到才載入**：等使用者電腦的實際數字（本機 importtime 看 scipy.signal 最大，它自己會帶進 scipy.stats）。
+- 設定「效能」一節：`perf_ui.week_summary`；效能報告文字多「最近 7 天」「開啟軟體每一步」。
+- `panel` 紀錄加 `first`／`first_any`。**沒做預先建色圖參數區**：panel cache 的 key 含 `_active_conditions()`（跟選的 run 有關），沒選 2D 資料時預先建的 key 對不上；本機第一次建 46 ms、第二次 34 ms，看不出第一次特別慢（Windows 的 0.48 s 要靠新的 first 標記確認）。
+- 接下來：使用者 2026-12-22 說 30 項建議「都做，保持輕量」（清單排序、讀值框釘住、切線快捷鍵、參數還原、匯出、控制台…），分四批 v2.105 起；每批量開啟時間、不加套件。
+
 ## v2.103.0（2026-12-21）— 流暢度：清單、拖動、3D 瀑布圖
 
 - **清單（建議 31）沒有改成「只列 50 筆」**：先量（合成 546 筆）`_fill_tree` 4.2 秒，其中 4.0 秒是 `_autofit_columns` 的 4378 次字型量測（不是插入列）。

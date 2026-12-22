@@ -309,15 +309,19 @@ def t_add_note(ctx, args):
 
 def t_perf_log(ctx, args):
     """效能紀錄：平常操作哪一步最慢、畫面卡住的時候在做什麼（只存在使用者電腦上）。"""
-    from ..gui.perflog import summarize
+    from ..gui.perflog import summarize, startup_breakdown, week_top
     limit = max(50, min(int(args.get("limit") or 2000), 2000))
 
     def go():
         entries = ctx.app.perf.load(limit)
         out = summarize(entries)
         out["recent"] = entries[-int(args.get("recent") or 25):]
+        out["startup_steps_median_s"] = startup_breakdown(entries)         # v2.104.0：開軟體每一步花的時間（最近 5 次的中位數）
+        wk, wk_stalls = week_top(entries)
+        out["week_top5"] = {"slowest": wk, "stalls": wk_stalls}              # 最近 7 天使用者真的會等的動作
         out["note"] = ("kind：plot = 畫圖（s = 從開始畫到完成，含讀檔與計算；draw_s = 畫到畫面上；preview = 用了快速預覽）、"
-                       "panel = 換功能時的參數區（cached = 用了建好的）、open_db、startup、stall = 畫面卡住（during = 當時在做什麼）")
+                       "panel = 換功能時的參數區（cached = 用了建好的）、open_db、startup、stall = 畫面卡住（during = 當時在做什麼）。"
+                       "startup「第一次開好資料庫」含使用者自己選檔的時間，不算慢；startup_steps = 開軟體各步驟（秒）")
         return out
     return [text(ctx.main(go))]
 

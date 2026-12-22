@@ -14,6 +14,26 @@ KIND = {"plot": "畫圖", "panel": "換功能（建參數區）", "open": "開�
         "batch": "批次", "export": "存圖"}
 
 
+def week_line(r):
+    """一行：「畫圖：曲線（IV / VI）　中位數 0.12 s、最慢 0.50 s、40 次」。"""
+    return (f"{KIND.get(r['kind'], r['kind'])}：{r['name'] or '—'}　中位數 {r['median_s']:.2f} s、"
+            f"最慢 {r['max_s']:.2f} s、{r['count']} 次")
+
+
+def week_summary(app, n=5):
+    """⚙ 設定「效能」那一節的幾行字（最近一週最慢的 n 件事）；沒有紀錄回說明。"""
+    from . import perflog as PLG
+    try:
+        wk, stalls = PLG.week_top(app.perf.load(), n=n)
+    except Exception:
+        wk, stalls = [], 0
+    if not wk:
+        return "最近 7 天還沒有效能紀錄（用一陣子就會有）。"
+    lines = [f"{k + 1}. {week_line(r)}" for k, r in enumerate(wk)]
+    lines.append(f"畫面卡住（> 0.45 秒沒反應）：{stalls} 次")
+    return "\n".join(lines)
+
+
 def report(app, top=3):
     """(最慢的幾項 [(說明, 中位數秒, 最慢秒, 次數)], 卡住幾次, 文字)。"""
     from . import perflog as PLG
@@ -21,13 +41,20 @@ def report(app, top=3):
         ent = app.perf.load()
     except Exception:
         ent = []
-    s = PLG.summarize(ent)
+    s = PLG.summarize(ent, only_slow=True)            # v2.104.0：不算背景預先算的、第一次開資料庫（含選檔時間）
     rows = [(f"{KIND.get(r['kind'], r['kind'])}：{r['name'] or '—'}", r["median_s"], r["max_s"], r["count"])
             for r in s["slowest"]]
     stalls = s["stalls"]
     lines = [f"LowTempAnalysis 效能報告（{time.strftime('%Y-%m-%d %H:%M')}，{s['total_entries']} 筆紀錄）", "",
              f"最慢的 {top} 個動作（中位數 / 最慢 / 次數）："]
     lines += [f"{k + 1}. {n}　{m:.2f} s / {x:.2f} s / {c} 次" for k, (n, m, x, c) in enumerate(rows[:top])]
+    wk, wk_stalls = PLG.week_top(ent)
+    if wk:
+        lines += ["", f"最近 7 天最慢的 {len(wk)} 件事（卡住 {wk_stalls} 次）："]
+        lines += [f"{k + 1}. {week_line(r)}" for k, r in enumerate(wk)]
+    steps = PLG.startup_breakdown(ent)
+    if steps:
+        lines += ["", "開啟軟體每一步（最近 5 次的中位數）：" + "、".join(f"{k} {v:.2f} s" for k, v in steps.items())]
     if stalls:
         lines += ["", f"畫面卡住 {len(stalls)} 次，最久的："]
         lines += [f"・{float(e.get('s', 0)):.2f} s　{e.get('what') or e.get('action') or ''}" for e in stalls[:5]]

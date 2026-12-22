@@ -241,28 +241,46 @@ def main(db_path=None, argv=None):
         pass
     splash = Splash(root)
     t0 = time.time()
+    steps = {}                                       # v2.104.0：每一步花多久（記進效能紀錄，看真正慢在哪）
+    tm = time.perf_counter()
+
+    def lap(name):
+        nonlocal tm
+        now = time.perf_counter()
+        steps[name] = now - tm
+        tm = now
     try:
         splash.step("載入數值計算（numpy、scipy）…", 0.15)
+        tm = time.perf_counter()
         import numpy  # noqa: F401
+        lap("numpy")
         import scipy.signal  # noqa: F401
+        lap("scipy.signal")
         splash.step("載入繪圖（matplotlib）…", 0.40)
+        tm = time.perf_counter()
         import matplotlib
         matplotlib.use("TkAgg")
         from matplotlib.backends import backend_tkagg  # noqa: F401
         register_paths()                 # 套件都載入成功才記下這個 Python
+        lap("matplotlib")
         splash.step("載入分析功能…", 0.65)
+        tm = time.perf_counter()
         from .app import App, prepare
         prepare(root)
+        lap("載入分析功能")
         splash.step("建立視窗…", 0.85)
+        tm = time.perf_counter()
         app = App(root, db_path, open_request=open_req)
+        lap("建立視窗")
         splash.step("完成", 1.0, run_callbacks=False)
         # 載入畫面至少停留一下，避免一閃而過
         remain = 0.6 - (time.time() - t0)
         if remain > 0:
             time.sleep(remain)
+        steps["載入畫面最少停留"] = max(remain, 0.0)
         app._shown = True
         try:
-            app.startup_done(time.time() - t0)     # v2.84.0：版本號旁邊顯示開啟花了幾秒
+            app.startup_done(time.time() - t0, steps=steps)     # v2.84.0：版本號旁邊顯示開啟花了幾秒（v2.104.0：各步驟）
         except Exception:
             pass
     except Exception:

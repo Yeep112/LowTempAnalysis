@@ -1622,6 +1622,38 @@ def check_palette_rows():
     assert w <= CP.ROW_MAX * 2, w
 
 
+def check_perf_week():
+    """v2.104.0：效能排行榜只放使用者真的會等的動作（第一次開資料庫含選檔時間、舊版沒名稱的啟動紀錄、背景預先算的不算）；
+    最近 7 天最慢的 5 件事；開軟體各步驟取最近 5 次的中位數。"""
+    from .gui import perflog as PL
+    now = 1_800_000_000.0
+    E = []
+    E += [{"t": now - 100, "kind": "startup", "s": 67.4}] * 2                                    # 舊版：沒名稱（含選檔時間）
+    E += [{"t": now - 100, "kind": "startup", "what": "第一次開好資料庫", "user_wait": True, "s": 55.0}]
+    E += [{"t": now - 100, "kind": "startup", "what": "開啟軟體", "s": 2.3}] * 3
+    E += [{"t": now - 100, "kind": "prefetch", "analysis": "A", "s": 9.0}]
+    E += [{"t": now - 100, "kind": "plot", "analysis": "色圖", "s": 0.8}] * 4
+    E += [{"t": now - 100, "kind": "plot", "analysis": "曲線", "s": 0.1}] * 6
+    E += [{"t": now - 9 * 86400, "kind": "plot", "analysis": "上上週很慢", "s": 30.0}] * 5          # 超過 7 天
+    E += [{"t": now - 50, "kind": "stall", "s": 0.7, "during": "x"}]
+    for i, v in enumerate((1.0, 2.0, 3.0, 4.0, 5.0, 6.0)):
+        E.append({"t": now - 10 + i, "kind": "startup_steps", "matplotlib": v, "numpy": 0.1})
+    top, stalls = PL.week_top(E, n=5, now=now)
+    names = [r["name"] for r in top]
+    assert "色圖" in names and "曲線" in names, names
+    assert all("舊版" not in n for n in names) and "第一次開好資料庫" not in names and "A" not in names, names
+    assert "上上週很慢" not in names, "超過 7 天的不算"
+    assert names.index("色圖") < names.index("曲線"), names
+    assert stalls == 1, stalls
+    full = PL.summarize(E)                                      # 給 AI 看的摘要什麼都在，只是舊的啟動紀錄補了說明
+    assert any("舊版" in r["name"] for r in full["slowest"]), "舊版啟動紀錄要補上說明"
+    assert any(r["name"] == "A" for r in full["slowest"])
+    assert not any(r["kind"] == "startup_steps" for r in full["slowest"])
+    bd = PL.startup_breakdown(E)
+    assert bd["matplotlib"] == 4.0 and bd["numpy"] == 0.1, bd   # 最近 5 次：2,3,4,5,6 → 中位數 4
+    return f"最慢 5 件事 {names}"
+
+
 def check_waterfall_narrow():
     """v2.103.0：3D 瀑布圖（左邊加色圖）：圖區窄 → 色圖在上、3D 在下；寬 → 左右並排；兩種都不能有標籤超出畫布。"""
     from matplotlib.figure import Figure
@@ -7419,6 +7451,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 n_, bad_ = cursor_end_problems(root, sd_.win)       # 設定視窗的輸入框也是點進去游標在最後
                 assert not bad_, "設定視窗：點進去游標不在最後：" + "；".join(bad_[:5])
                 assert n_ >= 5, f"設定視窗只找到 {n_} 個輸入框"
+                # v2.104.0：設定「效能」那一節有「最近 7 天最慢的 5 件事」
+                assert any("最近 7 天最慢的 5 件事" in x_ for v_ in tab_texts.values() for x_ in v_), "設定頁少了「最近 7 天最慢的 5 件事」"
+                assert sd_.week_lab.cget("text"), "最近 7 天的摘要不能空白"
                 # v2.101.0：外觀、數據顏色都有真的圖的預覽；改顏色 → 預覽重畫
                 t_end = time.time() + 5
                 _both = lambda: (getattr(sd_._cycle_prev, "_img", None) is not None
@@ -8520,8 +8555,10 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert "效能報告" in _pw84._text
             _pw84._copy()
             _pw84.destroy()
-            app.startup_done(1.23)
+            app.startup_done(1.23, steps={"numpy": 0.2, "matplotlib": 0.3, "載入畫面最少停留": 0.1})
             assert app.gui_settings["startup_hist"][-1] == 1.23
+            _ss = [e for e in app.perf.load() if e.get("kind") == "startup_steps"]
+            assert _ss and _ss[-1].get("matplotlib") == 0.3, "開啟軟體各步驟要記進效能紀錄"
             _sd84 = TMP.mkdtemp("lta_pack_")
             _sp84 = _ST84.settings_path
             try:
@@ -9131,6 +9168,7 @@ def main(gui=True, log=print, only=None):
         rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
         rep.check("圖例位置：窄的圖放下面、設定可以固定", check_legend_below)
         rep.check("3D 瀑布圖：窄的圖區上下排、標籤不超出", check_waterfall_narrow)
+        rep.check("效能紀錄：一週最慢 5 件事、不算選檔時間、啟動各步驟", check_perf_week)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)

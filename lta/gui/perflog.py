@@ -103,8 +103,57 @@ class PerfLog:
         self._beat = self.root.after(int(interval * 1000), beat)
 
 
-def summarize(entries):
-    """依種類、功能整理：次數、中位數、最慢；卡住的紀錄另外列。"""
+# 不算「慢」的紀錄：背景預先算的、預先載入的、啟動各步驟（另外看）、使用者自己選檔花的時間
+NOT_SLOW = ("prefetch", "warm", "startup_steps")
+
+
+def counts_as_slow(e):
+    """這筆紀錄要不要放進「最慢的動作」排行（v2.104.0）。
+    第一次開好資料庫的 startup 紀錄是「開軟體到資料庫列出來」，含自己選檔的時間（67 秒是在選檔，不是慢），
+    舊版沒寫名稱的那種也一樣不算。"""
+    k = e.get("kind")
+    if k in NOT_SLOW:
+        return False
+    if k == "startup" and (e.get("user_wait") or not e.get("what")):
+        return False
+    return True
+
+
+def week_top(entries, n=5, days=7, now=None):
+    """最近 days 天最慢的 n 件事（⚙ 設定、效能報告用）：[{kind, name, count, median_s, max_s}] ＋ 卡住次數。"""
+    now = time.time() if now is None else now
+    recent = [e for e in entries if float(e.get("t") or 0) >= now - days * 86400]
+    s = summarize(recent, only_slow=True)
+    return s["slowest"][:n], len(s["stalls"])
+
+
+def startup_breakdown(entries, last=5):
+    """最近幾次開軟體每一步花的時間（中位數）：{步驟: 秒}，沒有紀錄回 {}。"""
+    rows = [e for e in entries if e.get("kind") == "startup_steps"][-last:]
+    keys = []
+    for e in rows:
+        for k in e:
+            if k not in ("t", "kind") and k not in keys:
+                keys.append(k)
+    out = {}
+    for k in keys:
+        vals = sorted(float(e[k]) for e in rows if isinstance(e.get(k), (int, float)))
+        if vals:
+            out[k] = round(vals[len(vals) // 2], 2)
+    return out
+
+
+def entry_name(e):
+    """這筆紀錄的名稱（v2.104.0：沒名稱的舊版啟動紀錄補上說明，才分得出來）。"""
+    name = e.get("analysis") or e.get("what") or ""
+    if not name and e.get("kind") == "startup":
+        name = "（舊版的啟動紀錄：開軟體到資料庫列出來，含選檔時間）"
+    return name
+
+
+def summarize(entries, only_slow=False):
+    """依種類、功能整理：次數、中位數、最慢；卡住的紀錄另外列。
+    only_slow=True：不算背景預先算的、第一次開資料庫（含選檔時間）這類，只留使用者真的會等的動作（排行榜用）。"""
     groups = {}
     stalls = []
     for e in entries:
@@ -112,7 +161,11 @@ def summarize(entries):
         if k == "stall":
             stalls.append(e)
             continue
-        key = (k, e.get("analysis") or e.get("what") or "")
+        if k == "startup_steps":                          # 啟動各步驟：一筆有好幾個欄位，另外讀（startup_breakdown）
+            continue
+        if only_slow and not counts_as_slow(e):
+            continue
+        key = (k, entry_name(e))
         groups.setdefault(key, []).append(float(e.get("s") or e.get("total_s") or 0))
     rows = []
     for (k, name), vals in groups.items():
