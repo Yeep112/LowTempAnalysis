@@ -1358,7 +1358,7 @@ def check_gui():
         sp.ent["points"].delete(0, "end")
         sp.ent["points"].insert(0, "15")
         assert sp.start()["ok"]
-        for _ in range(150):
+        for _ in range(900):                    # 等它真的量完（最多 45 秒；量完就往下走）。以前固定只等 7.5 秒，雲端慢的那台（Windows Python 3.9）2026-12-22 沒等到
             pump(0.05)
             if eng.result and "disabled" not in sp.btn_open.state() and len(sp.line.get_xdata()) == 15:
                 break

@@ -23,6 +23,8 @@
   **防護一開就抓到一個**：Mac／Linux 的 Telegram 設定位置不看 LOCALAPPDATA（`lta/core/identity.py` 只有 Windows 才看），自我測試開的軟體 `_auto_update` → `_flush_telegram`
   會去讀真的 `telegram_outbox.json`（有排隊的訊息而且連得到網路就會真的補傳）。Windows（使用者電腦）本來就在暫存的 LOCALAPPDATA 底下，沒有這個問題。
   改法：`selftest.main()` 整段把 `YEEP_TELEGRAM` 指到暫存、結束換回來（中間兩段自己換的照舊會換回這個值）。
+- 雲端 Windows Python 3.9 那台「量測：控制台視窗」沒過一次（`eng.result` 還是 None：模擬掃 15 點固定只等 7.5 秒，那台沒等到；其他四台有過、上一個 commit 五台都過）。
+  `lta/measure/selftest.py` 那個等待改成「等到量完、最多 45 秒」。**只改測試的等待，引擎和安全相關的程式沒動。**
 - **沒改**：`lta/measure/`、分析、任何畫面；`updater.py` 沒動。
 
 ## v2.108.0（2026-12-22）— 30 項建議第四批（量測控制台、流暢度）：30 項做完
