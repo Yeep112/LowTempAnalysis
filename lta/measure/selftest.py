@@ -1375,6 +1375,29 @@ def check_gui():
         assert eng.result and eng.result["points"] == 15 and not eng.result["aborted"], eng.result
         assert len(sp.line.get_xdata()) == 15, "即時曲線沒有畫到全部的點"
         assert sp.ax.get_title().startswith(f"run {eng.result['run_id']} · "), ("即時圖的標題要標第幾個 run", sp.ax.get_title())
+        from matplotlib.ticker import EngFormatter as _EF12                 # v2.112.0：刻度用 µA、mV，不是 1e-6
+        assert isinstance(sp.ax.xaxis.get_major_formatter(), _EF12) and sp.ax.xaxis.get_major_formatter().unit == "A"
+        assert isinstance(sp.ax.yaxis.get_major_formatter(), _EF12) and sp.ax.yaxis.get_major_formatter().unit == "V"
+        assert _EF12(unit="A", sep=" ")(2e-6).replace("μ", "µ") == "2 µA"
+        # v2.112.0：找不到 Fridge log → 出現「選資料夾…」；選了只改那一項（其他設定原封不動），寫在暫存裡的設定檔
+        from . import config as C
+        _cp12 = C.path
+        _tmp12 = TMP.mkdtemp(prefix="lta_fl_")
+        try:
+            C.path = lambda: os.path.join(_tmp12, "instruments.json")
+            with open(C.path(), "w", encoding="utf-8") as _f12:
+                json.dump({"outputs": {"I": {"kind": "current"}}, "safety": {"confirmed_fp": "abc"}}, _f12)
+            con._fridge_btn(True)
+            pump(0.05)
+            assert con.btn_fridge.winfo_manager()
+            assert con.pick_fridge_log(_tmp12) is True and not con.btn_fridge.winfo_manager()
+            with open(C.path(), encoding="utf-8") as _f12:
+                _g12 = json.load(_f12)
+            assert _g12 == {"outputs": {"I": {"kind": "current"}}, "safety": {"confirmed_fp": "abc"}, "fridge_log": _tmp12}, _g12
+            assert con.pick_fridge_log("") is False
+        finally:
+            C.path = _cp12
+            TMP.remove(_tmp12)
         assert "量完 15 點" in sp.prog_lab.cget("text"), sp.prog_lab.cget("text")
         assert abs(bk.values["src.current"]) < 1e-15, "IV 量完電流要歸零"
         assert sp.open_result() and opened == [(eng.result["db"], eng.result["run_id"])]

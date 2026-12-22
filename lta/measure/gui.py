@@ -225,6 +225,7 @@ class Console:
         trow.grid(row=1, column=0, columnspan=2, sticky="ew")
         self.temp_lab = ttk.Label(trow, text="溫度：讀取中…", anchor="w", foreground="#555555")    # v0.2.0：Fridge log
         self.temp_lab.pack(side="left", fill="x", expand=True)
+        self.btn_fridge = ttk.Button(trow, text="選資料夾…", style="Small.TButton", command=self.pick_fridge_log)    # v2.112.0：找不到 Fridge log 時才出現
         self.trend = tk.Canvas(trow, width=120, height=22, highlightthickness=0, bd=0)
         try:                                                  # 底色跟著視窗（預設的灰底在沒有資料時會變成一塊灰色）
             self.trend.configure(bg=ttk.Style(self.root).lookup("TFrame", "background") or self.root.cget("bg"))
@@ -463,6 +464,7 @@ class Console:
                 item = self.q.get_nowait()
                 if item[0] == "temp":
                     self.temp_lab.configure(text=item[1])
+                    self._fridge_btn("找不到 Fridge log" in item[1])
                 elif item[0] == "trend":
                     self.draw_trend(item[1])
                 elif item[0] == "data":
@@ -483,6 +485,31 @@ class Console:
                 self.job_lab.configure(text="連不到量測引擎：" + payload)
         if not self._stop.is_set():
             self._drain_job = self.root.after(100, self._drain)
+
+    def _fridge_btn(self, show):
+        try:
+            if show and not self.btn_fridge.winfo_manager():
+                self.btn_fridge.pack(side="right", padx=(6, 0))
+            elif not show and self.btn_fridge.winfo_manager():
+                self.btn_fridge.pack_forget()
+        except tk.TclError:
+            pass
+
+    def pick_fridge_log(self, folder=None):
+        """選 BlueFors 溫度紀錄的資料夾（裡面是 26-12-22 這種每天一個資料夾）。只存這個位置，其他設定不動。"""
+        if folder is None:
+            folder = filedialog.askdirectory(parent=self.root, title="選 Fridge log 資料夾（裡面每天一個資料夾，例如 26-12-22）")
+        if not folder:
+            return False
+        try:
+            C.set_fridge_log(folder)
+        except (C.ConfigError, ValueError, OSError) as e:
+            self.say(f"✗ 存不了 Fridge log 的位置：{e}")
+            return False
+        self.temp_lab.configure(text="溫度：讀取中…")
+        self._fridge_btn(False)
+        self.say(f"Fridge log 資料夾：{folder}（半分鐘內會讀到溫度）")
+        return True
 
     @staticmethod
     def trend_points(vals, w=120, h=22, pad=3):

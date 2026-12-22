@@ -13,6 +13,15 @@
 （目前沒有）
 
 
+## v2.112.0（2026-12-23，低溫分析的對話）— 控制台單位、Fridge log 選資料夾、重複的標題
+
+- `measure/sweep_ui.SweepPanel.eng_axis(axis, unit)`：1D 即時曲線兩個軸用 `EngFormatter`（只改刻度的顯示；2D 色圖的軸還沒改）。
+- `measure/config.set_fridge_log(folder)`：讀原本的 instruments.json、只改 `fridge_log`、寫回去（不經過 `load()` 的預設值合併，安全數值和確認指紋不會被動到）；
+  `measure/gui`：`btn_fridge`（「找不到 Fridge log」才 pack）、`pick_fridge_log`。測試把 `C.path` 換到暫存。
+- `app._drop_dup_titles()`（`_apply_labels` 裡）：只有一張子圖有標題、它的字整個包含在大標題裡而且不完全一樣才清掉。
+- **沒做「卡住時多記一點」**：要知道卡住當下在做什麼得開一條一直在跑的監看執行緒，跟「保持輕量」衝突；先不做。
+- 使用者電腦的啟動細分數字還沒有（v2.111.0 還沒收）。
+
 ## v2.111.0（2026-12-22，低溫分析的對話）— 看了使用者真實畫面後的修正
 
 使用者開了 AI 連線：螢幕很大、視窗最大化、**沒開資料庫**（資料庫選單空的、`list_databases` 是空的）。`get_perf_log` 的 `startup_steps_median_s`：

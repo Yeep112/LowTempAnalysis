@@ -1277,9 +1277,22 @@ class SweepPanel:
             self.ax.set_ylabel(f"{yk} ({yu})" if yk else "")
             self.ax.relim()
             self.ax.autoscale_view()
+            self.eng_axis(self.ax.yaxis, yu)                 # v2.112.0：刻度寫 2 µA、4 mV（跟分析頁一樣好讀），不再是 1e-6
         self.ax.set_xlabel(f"{m.get('xname', '')} ({m.get('xunit', '')})")
+        self.eng_axis(self.ax.xaxis, m.get("xunit", ""))
         self.ax.set_title(self.title(), fontsize=9)
         self.canvas.draw_idle()
+
+    @staticmethod
+    def eng_axis(axis, unit):
+        """這個軸的刻度用工程記號加單位（2 µA、−4 mV、50 mK）；沒有單位的照原本的。只改顯示，資料不動。"""
+        from matplotlib.ticker import EngFormatter, ScalarFormatter
+        cur = axis.get_major_formatter()
+        if unit:
+            if not isinstance(cur, EngFormatter) or cur.unit != unit:
+                axis.set_major_formatter(EngFormatter(unit=unit, sep=" "))
+        elif isinstance(cur, EngFormatter):
+            axis.set_major_formatter(ScalarFormatter())
 
     def title(self):
         """「run 12 · 名稱」（v2.92.1，使用者：每一筆量測的數據標題都要標第幾個 run）。"""

@@ -1623,6 +1623,32 @@ def check_palette_rows():
     assert w <= CP.ROW_MAX * 2, w
 
 
+def check_dup_titles():
+    """v2.112.0：大標題已經有「run 9 · 1.6 K」→ 只寫「run 9」的子圖標題拿掉；好幾張子圖各有標題、或不重複的不動。"""
+    import types
+    from matplotlib.figure import Figure
+    from .gui.app import App
+    def mk(sup, titles):
+        fig = Figure()
+        axs = [fig.add_subplot(1, len(titles), k + 1) for k in range(len(titles))]
+        for ax, t in zip(axs, titles):
+            ax.set_title(t)
+        if sup:
+            fig.suptitle(sup)
+        return fig, axs, App._drop_dup_titles(types.SimpleNamespace(fig=fig))
+    fig, axs, n = mk("run 9 · 1.6 K", ["run 9", ""])
+    assert n == 1 and axs[0].get_title() == "", (n, axs[0].get_title())
+    fig, axs, n = mk("run 9 · 1.6 K", ["run 9", "run 11"])
+    assert n == 0 and axs[0].get_title() == "run 9"
+    fig, axs, n = mk("run 9 · 1.6 K", ["dV/dI"])
+    assert n == 0 and axs[0].get_title() == "dV/dI"
+    fig, axs, n = mk("", ["run 9"])
+    assert n == 0
+    fig, axs, n = mk("run 9", ["run 9"])                # 一模一樣的不動（有些功能自己就這樣排）
+    assert n == 0
+    return "重複的子圖標題拿掉，其他不動"
+
+
 def check_batch_failed():
     """v2.107.0：批次沒過的項目記下來（--failed 只重跑那幾項）；只重跑一部分時沒跑到的失敗紀錄留著；都過了就清掉。"""
     from .batch import runner as R
@@ -9447,6 +9473,7 @@ def main(gui=True, log=print, only=None):
         rep.check("3D 瀑布圖：窄的圖區上下排、標籤不超出", check_waterfall_narrow)
         rep.check("效能紀錄：一週最慢 5 件事、不算選檔時間、啟動各步驟", check_perf_week)
         rep.check("批次：沒過的項目記下來、只重跑沒過的", check_batch_failed)
+        rep.check("圖的標題：大標題已經有的不重複寫在子圖", check_dup_titles)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)

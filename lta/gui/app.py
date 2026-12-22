@@ -2570,6 +2570,22 @@ class App(OutputMixin, MeasureMixin):
                 saved = ""
         return (saved or auto), auto, bool(saved)
 
+    def _drop_dup_titles(self):
+        """v2.112.0：圖的大標題已經寫了「run 9 · 1.6 K」，子圖又只寫「run 9」→ 重複的那一行拿掉（只有一張子圖有標題、
+        而且它的字整個包含在大標題裡才拿；改過名字的、好幾張子圖各有標題的不動）。回傳拿掉幾個。"""
+        st = getattr(self.fig, "_suptitle", None)
+        sup = (st.get_text() if st is not None else "").strip()
+        if not sup:
+            return 0
+        titled = [ax_ for ax_ in self.fig.axes if ax_.get_visible() and ax_.get_title().strip()]
+        if len(titled) != 1:
+            return 0
+        t = titled[0].get_title().strip()
+        if t and t != sup and t in sup:
+            titled[0].set_title("")
+            return 1
+        return 0
+
     def _apply_labels(self, a, items=None):
         self.fig._lta_legend = self.gui_settings.get("legend_place", "auto")
         for ax_ in self.fig.axes:                        # v2.97.0：子圖標題、軸標籤比圖寬時自動換行（不被切掉）
@@ -2590,6 +2606,7 @@ class App(OutputMixin, MeasureMixin):
                     self.fig.supxlabel(foot, fontsize=7.5, color="#666666", wrap=True)
             else:
                 self.fig.suptitle(auto, fontsize=11, wrap=True)
+        self._drop_dup_titles()
         line = self.snap_fig_line(items)                                 # ⓘ 儀器設定「加到圖上」：標題下面一行
         if line:
             st = getattr(self.fig, "_suptitle", None)

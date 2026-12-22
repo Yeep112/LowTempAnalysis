@@ -119,6 +119,19 @@ def save(cfg: dict) -> str:
     return p
 
 
+def set_fridge_log(folder: str) -> str:
+    """只改 Fridge log 資料夾這一項（v2.112.0）：讀原本的檔、改這個 key、寫回去；其他設定（輸出、安全數值）原封不動。"""
+    p = path()
+    got = {}
+    if os.path.exists(p):
+        with open(p, encoding="utf-8") as f:
+            got = json.load(f)
+        if not isinstance(got, dict):
+            raise ConfigError("instruments.json 的格式不對（最外層要是 { }）")
+    got["fridge_log"] = str(folder or "")
+    return save(got)
+
+
 def limits_fp(cfg: dict) -> str:
     """上限、速率、換算的指紋：改了任何一個就要重新確認。"""
     body = {n: [o.get("param"), o.get("kind"), o.get("scale"), o.get("max_abs"), o.get("rate")]
