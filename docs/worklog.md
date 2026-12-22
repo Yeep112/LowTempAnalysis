@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.110.0（2026-12-22，低溫分析的對話）— 向其他軟體借鑑（第一批）：照這筆再量一次、跟著量
+
+使用者 2026-12-22：對照 plottr-inspectr、pyplotter、Labber、Origin、MeasureLINK 提了 17 項，說「依照免費功能…依次製作」（不買軟體、不加付費的東西；保持輕量）。
+- `core/db.QDB.measure_spec(run_id)`：讀 🔬 量測寫的 spec（模擬：snapshot 的 `lta_measure`；qcodes：runs 表的 `lta_measure` 欄）。只讀。
+- `app_measure.remeasure(run_id)`：`panel.fill_spec(spec)`——**只填表單，不送任何指令給引擎**（測試檢查引擎還是 idle）；控制台沒開就請使用者先開。選單在 `_axinfo_menu`。
+- `app.follow_run(rid)`＋設定 `follow_new`（`refresh()` 發現新的 run 時選最大的那個）。
+- 盤點後本來就有的：1 ⭐／✗ 標記和「只看 ⭐」、2／17 ⓘ 儀器設定和兩筆比較（`snapshot_ui`）、12 排隊暫停再繼續、14 量測前的預估（`request_plan`）。
+- **沒做 5（拖檔開啟）**：Tk 本身不支援從檔案總管拖進來，要多裝 `tkinterdnd2`（量測電腦的環境不能裝套件）。
+- 還沒做（依次）：6 結果待更新標示、7 批次總表、8 範本套整個資料夾、9 擬合報告框、10 樣式主題、11 積木式量測、13 量測時記樣品資訊、16 圖檔帶操作紀錄。
+
 ## v2.109.0（2026-12-22，Yeep Hub 對話）— 測試防護（yeep-core 1.13.0 testguard）；畫面和功能都沒改
 
 - 使用者貼回 Yeep Hub 的清單「測試防護搬進 yeep-core，LowTempAnalysis、Magic Tool 接上；各 repo 的 CLAUDE.md 加開工前先叫 `get_pending_summary`」，19:12 說都收完了（v2.108.0 已發佈）才動。

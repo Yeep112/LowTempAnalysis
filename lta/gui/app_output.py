@@ -1758,6 +1758,8 @@ class OutputMixin:
                       (f"（第一筆 run {ids[0]}）" if n > 2 else ""),
                       command=lambda: self.show_snapshot(ids[:2] if n == 2 else ids[:1]),
                       state="normal" if ids else "disabled")
+        m.add_command(label="🔬 照這筆的設定再量一次（只填回量測表單，不會開始）",       # v2.110.0
+                      command=lambda: self.remeasure(ids[0]), state="normal" if n == 1 else "disabled")
         self._axcopy_cancel_hide()
         try:
             m.tk_popup(w.winfo_rootx(), w.winfo_rooty() + w.winfo_height())

@@ -507,6 +507,29 @@ class QDB:
         g = str(guid or "").strip().lower()
         return next((r for r in self.runs() if g and r.guid.lower() == g), None)
 
+    def measure_spec(self, run_id: int):
+        """這筆 run 當時的量測設定（LowTempAnalysis 的 🔬 量測寫的 spec：掃什麼、範圍、點數…）；不是它量的 → None。
+        模擬的寫在 snapshot 的 lta_measure，qcodes 寫的在 runs 表的 lta_measure 欄（add_metadata）。只讀。"""
+        snap = self.snapshot(run_id) or {}
+        meta = snap.get("lta_measure")
+        if not isinstance(meta, dict):
+            def read():
+                con = self._connect()
+                try:
+                    cols = {c[1] for c in con.execute("pragma table_info(runs)")}
+                    if "lta_measure" not in cols:
+                        return None
+                    row = con.execute("select lta_measure from runs where run_id=?", (int(run_id),)).fetchone()
+                    return row[0] if row else None
+                finally:
+                    con.close()
+            try:
+                meta = json.loads(with_lock_retry(read) or "null")
+            except (TypeError, ValueError):
+                meta = None
+        spec = meta.get("spec") if isinstance(meta, dict) else None
+        return dict(spec) if isinstance(spec, dict) and spec.get("sweep") else None
+
     def snapshot(self, run_id: int):
         """量測時的儀器設定（qcodes runs 表的 snapshot 欄，JSON）；沒有存、看不懂 → None。"""
         def read():

@@ -114,6 +114,37 @@ class MeasureMixin:
         except tk.TclError:
             return None
 
+    def remeasure(self, run_id):
+        """照這筆 run 的設定再量一次（v2.110.0）：把當時的掃描設定填回 🔬 量測的表單。**只填表單，不會開始量**——
+        要自己看過、按「開始」。這筆不是用 🔬 量測量的、或控制台還沒開 → 說明原因，回 False。"""
+        if self.db is None:
+            return False
+        try:
+            spec = self.db.measure_spec(int(run_id))
+        except Exception:
+            spec = None
+        if not spec:
+            self.status(f"run {run_id} 沒有記錄量測設定（不是用這個軟體的 🔬 量測量的），沒辦法照著再量", "warn")
+            return False
+        con = self._measure_alive()
+        if con is None:
+            self.status("先打開 🔬 量測（上方或「▾ 工具」），開好之後再按一次「照這筆再量一次」", "warn")
+            return False
+        dim = 2 if spec.get("slow") else 1
+        panel = con.panels.get(dim)
+        if panel is None:
+            return False
+        if getattr(con, "embedded", False):
+            self.show_measure_view()
+        try:
+            panel.fill_spec(dict(spec, new_db=False))
+        except Exception as e:
+            self.status(f"設定填不回去：{e}", "warn")
+            return False
+        con.say(f"已經把 run {run_id} 的設定填回{'2D' if dim == 2 else '1D'} 量測的表單（還沒開始量；檢查過再按開始）")
+        self.status(f"🔬 run {run_id} 的設定填回量測表單了（還沒開始量）", "ok")
+        return True
+
     def open_measure(self, mode="sim", info=None, where=None):
         """打開量測控制台。where = "tab"（主視窗裡的分頁，v2.89.0 預設）或 "window"（另一個視窗）。
         已經開著就切過去。引擎在背景開（不讓主視窗卡住）。回傳控制台（測試用）或 None（還在開引擎）。"""

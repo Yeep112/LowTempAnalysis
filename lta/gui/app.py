@@ -5529,8 +5529,21 @@ class App(OutputMixin, MeasureMixin):
         where = "；".join(f"run {', '.join(map(str, ids))} 在「{t}」" for t, ids in elsewhere.items())
         self.status(f"已重新整理：{len(runs)} 筆" + (f"，新增 run {', '.join(map(str, new))}" if new else "")
                     + (f"（{where}，點左邊那一格看）" if where else ""), "ok")
-        if self.autoplot_var.get() and self.tree.selection():
+        if new and self.gui_settings.get("follow_new", False):     # v2.110.0：跟著量——有新的 run 就選它、畫它
+            self.follow_run(max(new))
+        elif self.autoplot_var.get() and self.tree.selection():
             self._schedule_plot()
+
+    def follow_run(self, rid):
+        """選最新的那筆 run 並畫出來（「跟著量」；清單裡看不到它——在別的分類、被篩掉——就不動）。回傳有沒有選。"""
+        iid = str(rid)
+        if not self.tree.exists(iid):
+            return False
+        self.tree.selection_set(iid)
+        self.tree.see(iid)
+        self.tree.focus(iid)
+        self._schedule_plot()
+        return True
 
     def _auto_update(self):
         if self._dead:

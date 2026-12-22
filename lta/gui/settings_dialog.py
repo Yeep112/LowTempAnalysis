@@ -531,6 +531,9 @@ class SettingsDialog:
         self.week_lab = tk.Label(f, text=perf_ui.week_summary(self.app), bg=T.CARD, fg=T.MUTED, font=T.font(9),
                                  justify="left", anchor="w", wraplength=T.px(520))
         self.week_lab.pack(anchor="w", pady=(2, 6))
+        self.follow_new = tk.BooleanVar(value=self.app.gui_settings.get("follow_new", False))
+        ttk.Checkbutton(f, text="🔴 跟著量：量測中有新的 run 就自動選它、畫它（要勾上方的「量測中自動更新」）",
+                        variable=self.follow_new).pack(anchor="w")
         self.copy_transparent = tk.BooleanVar(value=self.app.gui_settings.get("copy_transparent", False))
         ttk.Checkbutton(f, text="⧉ 複製圖用透明背景（貼到有底色的簡報不用去背；存檔不受影響）",
                         variable=self.copy_transparent).pack(anchor="w")
@@ -826,6 +829,8 @@ class SettingsDialog:
             cfg["restore_view"] = bool(self.restore_view.get())
         if hasattr(self, "row_thumbs"):
             cfg["row_thumbs"] = bool(self.row_thumbs.get())
+        if hasattr(self, "follow_new"):
+            cfg["follow_new"] = bool(self.follow_new.get())
         if hasattr(self, "copy_transparent"):
             cfg["copy_transparent"] = bool(self.copy_transparent.get())
         if hasattr(self, "legend_place"):

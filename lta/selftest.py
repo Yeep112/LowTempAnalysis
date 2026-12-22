@@ -6833,6 +6833,21 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     time.sleep(0.02)
                 assert app._body.winfo_ismapped() and os.path.samefile(app.db.path, res_m["db"]), "沒有打開量完的資料庫"
                 assert list(app.tree.selection()) == ["1"], app.tree.selection()
+                # v2.110.0：照這筆再量一次（只填表單、不開始量）；跟著量（選最新的 run）
+                _sp10 = app.db.measure_spec(1)
+                assert _sp10 and _sp10["sweep"] == "I" and _sp10["points"] == 9, _sp10
+                _con10 = app._measure_alive()
+                _pn10 = _con10.panels[1]
+                _pn10.ent["points"].delete(0, "end")
+                _pn10.ent["points"].insert(0, "77")
+                assert app.remeasure(1) is True
+                root.update()
+                assert _pn10.ent["points"].get() == "9" and app._measure_shown, _pn10.ent["points"].get()
+                assert eng_m.state == "idle" and eng_m.result["run_id"] == 1, "照這筆再量一次不能自己開始量"
+                app.toggle_measure_view()
+                root.update()
+                assert app.follow_run(1) is True and list(app.tree.selection()) == ["1"]
+                assert app.follow_run(987654) is False
                 win_p = app.measure_pop_out()
                 root.update()
                 assert isinstance(win_p.root, tk.Toplevel) and app.gui_settings["measure_window"] == "window"
@@ -7561,6 +7576,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert _g7 is not None and (_n7 == 1 or sd_._find_last[1] == 1), (_g7, _n7)
                 assert sd_.find("zzqqxx不存在") is None and "找不到" in sd_.find_lab.cget("text")
                 assert sd_.find_all("透明背景"), "設定頁少了「複製圖用透明背景」"
+                assert sd_.find_all("跟著量"), "設定頁少了「跟著量」"
                 assert sd_.find("") is None
                 # v2.108.0：Ctrl+K 打字 → 最後一項「在設定裡找」；Esc 取消背景讀檔
                 _cp8 = app._guide().CommandPalette(app, "圖例")
