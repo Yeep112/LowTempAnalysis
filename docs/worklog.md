@@ -13,6 +13,19 @@
 （目前沒有）
 
 
+## v2.111.0（2026-12-22，低溫分析的對話）— 看了使用者真實畫面後的修正
+
+使用者開了 AI 連線：螢幕很大、視窗最大化、**沒開資料庫**（資料庫選單空的、`list_databases` 是空的）。`get_perf_log` 的 `startup_steps_median_s`：
+numpy 0.09、scipy.signal 0.72、matplotlib 0.22、載入分析功能 0.33、**建立視窗 1.9**（開啟軟體中位數 2.8 s）。大頭是建立視窗，不是 scipy。
+- `app.remember_db`／`recent_dbs`（`gui_settings["recent_dbs"]`，最多 `RECENT_N`=6；settingspack 的 SKIP 加了它，設定包不帶路徑）、
+  `_open_last_db`（`_scan_dbs`：data_root 不在；`dblist`：掃不到 .db → 開上次的；自我測試中不動作）。
+- `_show_open_card`／`_hide_open_card`：db 是 None 時 `_welcome` 在 canvas 上 place 一張卡片（開啟資料庫＋最近開過的），`_reset_plot_area` 拿掉；那時三個步驟不畫、標題移到上面。
+- `_welcome`（db 是 None）把文字結果收起來（`save=False`，`_text_auto_closed`）；`_set_text` 有內容時 `_text_auto_reopen`。**有開資料庫、只是沒選 run 時不收**（不然每次取消選取版面會跳）。
+- `measure/gui`：`trend` 的底色跟視窗、`draw_trend` 沒有資料就 `pack_forget`。
+- `app._build` 的 `lap()` → `_build_times`；`launcher` 併進 `startup_steps`（「視窗：上方列／版面／左欄／中欄／右欄（圖）／狀態列／其他」）。
+  **還沒改快**：本機 `App()` 238 ms、331 個元件、1866 次 Tk 呼叫，沒有單一熱點；使用者電腦上慢 8 倍的原因要等這版的細分數字（猜是 4K 大圖的第一次繪製，沒有證據）。
+- 還沒做（使用者挑的之外）：控制台即時曲線的單位、Fridge log 選資料夾按鈕、2D 標題重複、卡住時多記一點；借鑑清單的 16、13、9、11。
+
 ## v2.110.0（2026-12-22，低溫分析的對話）— 向其他軟體借鑑（第一批）：照這筆再量一次、跟著量
 
 使用者 2026-12-22：對照 plottr-inspectr、pyplotter、Labber、Origin、MeasureLINK 提了 17 項，說「依照免費功能…依次製作」（不買軟體、不加付費的東西；保持輕量）。

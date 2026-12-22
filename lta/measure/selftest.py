@@ -1325,6 +1325,16 @@ def check_gui():
             assert "▸ 展開" in con.why.cget("text") and con.why.cget("text").count("\n") == 0
             assert con.toggle_why() and con.why.cget("text").count("\n") >= 1 and "收起" in con.why.cget("text")
             con.toggle_why()
+        # v2.111.0：溫度小趨勢線沒有資料時不放上去（不會變成一塊灰色）；有資料才出現
+        con.draw_trend([])
+        pump(0.05)
+        assert not con.trend.winfo_manager(), "沒有溫度紀錄時趨勢線不該佔位置"
+        con.draw_trend([0.052, 0.051, 0.050])
+        pump(0.05)
+        assert con.trend.winfo_manager() and con.trend.find_all(), "有資料要畫出來"
+        con.draw_trend([])
+        pump(0.05)
+        assert not con.trend.winfo_manager()
         # v2.89.0：1D 量測分頁（範本、預估、開始、即時曲線、量完在分析頁打開）
         opened = []
         con.on_open = lambda d_, r_: opened.append((d_, r_)) or True

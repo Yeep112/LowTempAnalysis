@@ -1247,7 +1247,8 @@ def check_v285_compact():
     Vs = np.sign(Is) * 2000.0 * np.sqrt(np.clip(Is ** 2 - Ic[:, :1] ** 2, 0, None))
     rs = GT.ic_vs_gate(Figure(figsize=(9, 5)), [It(Vs, Is, _g)], dict(defaults_for(a), icrn=True))
     assert "R_N 可能還沒到正常態" in rs.text, rs.text[-300:]
-    sh = SP.shareable({"last_db": "C:/a.db", "db_favs": ["C:/a.db"], "start_db": "上次開的", "startup_hist": [1.0]})
+    sh = SP.shareable({"last_db": "C:/a.db", "db_favs": ["C:/a.db"], "start_db": "上次開的", "startup_hist": [1.0],
+                       "recent_dbs": ["C:/a.db"]})
     assert set(sh) == {"start_db"}, sh
 
 
@@ -6833,6 +6834,29 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     time.sleep(0.02)
                 assert app._body.winfo_ismapped() and os.path.samefile(app.db.path, res_m["db"]), "沒有打開量完的資料庫"
                 assert list(app.tree.selection()) == ["1"], app.tree.selection()
+                # v2.111.0：最近開過的資料庫（最新在前、最多 6 個、檔案不在的不列）；沒開資料庫時中間的「開啟資料庫」卡片
+                _sv11 = dict(app.gui_settings)
+                try:
+                    app.gui_settings["recent_dbs"] = []
+                    assert app.remember_db(res_m["db"]) is True and app.remember_db(res_m["db"]) is False
+                    app.remember_db(db_path)
+                    app.gui_settings["last_db"] = db_path
+                    for _k11 in range(8):
+                        app.remember_db(os.path.join(out or tempfile.gettempdir(), f"不存在_{_k11}.db"))
+                    assert len(app.gui_settings["recent_dbs"]) == app.RECENT_N
+                    assert app.recent_dbs() == [db_path], app.recent_dbs()      # 不存在的不列；上次開的排第一
+                    _card11 = app._show_open_card()
+                    root.update()
+                    assert _card11.winfo_ismapped() and len(app._open_card_btns) == 2, len(app._open_card_btns)
+                    assert "開啟資料庫" in app._open_card_btns[0].cget("text")
+                    assert os.path.basename(db_path) in app._open_card_btns[1].cget("text")
+                    app._reset_plot_area()
+                    root.update()
+                    assert app._open_card is None and not _card11.winfo_exists(), "畫圖／換畫面時卡片要拿掉"
+                    assert app._open_last_db() is False, "已經開著資料庫（或自我測試中）不自動開別的"
+                finally:
+                    app.gui_settings.clear()
+                    app.gui_settings.update(_sv11)
                 # v2.110.0：照這筆再量一次（只填表單、不開始量）；跟著量（選最新的 run）
                 _sp10 = app.db.measure_spec(1)
                 assert _sp10 and _sp10["sweep"] == "I" and _sp10["points"] == 9, _sp10
@@ -8752,6 +8776,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _pw84.destroy()
             app.startup_done(1.23, steps={"numpy": 0.2, "matplotlib": 0.3, "載入畫面最少停留": 0.1})
             assert app.gui_settings["startup_hist"][-1] == 1.23
+            assert {"視窗：上方列", "視窗：左欄", "視窗：中欄", "視窗：右欄（圖）"} <= set(app._build_times), app._build_times
             _ss = [e for e in app.perf.load() if e.get("kind") == "startup_steps"]
             assert _ss and _ss[-1].get("matplotlib") == 0.3, "開啟軟體各步驟要記進效能紀錄"
             _sd84 = TMP.mkdtemp("lta_pack_")

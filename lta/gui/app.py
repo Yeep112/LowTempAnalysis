@@ -593,7 +593,17 @@ class App(OutputMixin, MeasureMixin):
 
     # ================================================================== 版面
     def _build(self):
+        bt = self._build_times = {}                      # v2.111.0：建立視窗每一塊花多久（開啟軟體的效能紀錄用）
+        t_ = time.perf_counter()
+
+        def lap(name):
+            nonlocal t_
+            now = time.perf_counter()
+            bt[name] = now - t_
+            t_ = now
+        self._build_lap = lap
         self._build_header()
+        lap("視窗：上方列")
         body = tk.Frame(self.root, bg=T.BG)
         body.pack(fill="both", expand=True, padx=10, pady=(10, 6))
         self._body = body                                      # v2.89.0：🔬 量測分頁切換時藏起來
@@ -610,10 +620,15 @@ class App(OutputMixin, MeasureMixin):
         self._panes_lmr = (left_o, mid_o, right_o)
         self._left_inner = left
         left._lta_region = "left"
+        lap("視窗：版面")
         self._build_left(left)
+        lap("視窗：左欄")
         self._build_middle(mid)
+        lap("視窗：中欄")
         self._build_right(right)
+        lap("視窗：右欄（圖）")
         self._build_status()
+        lap("視窗：狀態列")
 
         def _head_resize(e):                               # 視窗拉高 / 拉矮：自動決定要不要收成一行
             if e.widget is not self.root or self.gui_settings.get("cards_open") is not None:
@@ -4933,6 +4948,8 @@ class App(OutputMixin, MeasureMixin):
     def _scan_dbs(self, open_newest=False):
         root_dir = self.settings.get("data_root")
         if not root_dir or not os.path.isdir(root_dir):
+            if open_newest and self._open_last_db():       # v2.111.0：資料夾不在也開上次看的資料庫
+                return
             self.status(f"settings.toml 的 data_root 不存在（{root_dir}），請用「開啟檔案」", "warn")
             return
         gen = self._gen
@@ -5003,6 +5020,34 @@ class App(OutputMixin, MeasureMixin):
         if path:
             self.open_db(path)
 
+    RECENT_N = 6
+
+    def remember_db(self, path):
+        """記進「最近開過的資料庫」（最新的在前面，最多 6 個；v2.111.0）。回傳清單有沒有變。"""
+        old_ = list(self.gui_settings.get("recent_dbs") or [])
+        new_ = ([path] + [p_ for p_ in old_ if p_ != path])[:self.RECENT_N]
+        self.gui_settings["recent_dbs"] = new_
+        return new_ != old_
+
+    def recent_dbs(self):
+        """最近開過、檔案還在的資料庫（上次開的也算）。"""
+        out = []
+        for p_ in [self.gui_settings.get("last_db")] + list(self.gui_settings.get("recent_dbs") or []):
+            if p_ and p_ not in out and os.path.isfile(p_):
+                out.append(p_)
+        return out[:self.RECENT_N]
+
+    def _open_last_db(self):
+        """資料夾（data_root）不在、或裡面沒有 .db：開上次看的那個資料庫（檔案還在才開）。回傳有沒有開。"""
+        if self.db is not None or os.environ.get("LTA_SELFTEST"):
+            return False
+        rec = self.recent_dbs()
+        if not rec:
+            return False
+        self._set_db_list(rec)
+        self.open_db(rec[0])
+        return True
+
     def _start_db(self, dbs):
         """v2.85.0（第二份清單）：開軟體時開哪一個資料庫 —— 設定 start_db「上次開的」（預設）：上次關掉時看的那個
         （還在才用）；比它新的資料庫（例如剛開始量）在狀態列說一聲。「最新的」：最後修改的那個（以前的做法）。"""
@@ -5019,9 +5064,11 @@ class App(OutputMixin, MeasureMixin):
         """開啟資料庫：讀 run 清單在背景執行（大檔、雲端同步資料夾也不會卡住畫面）。"""
         if not path:
             return
-        if self.gui_settings.get("last_db") != path and not os.environ.get("LTA_SELFTEST"):
-            self.gui_settings["last_db"] = path            # v2.85.0：下次開軟體先開這個（自我測試不記）
-            self._save_gui()
+        if not os.environ.get("LTA_SELFTEST"):             # （自我測試不記）
+            rec = self.remember_db(path)
+            if self.gui_settings.get("last_db") != path or rec:
+                self.gui_settings["last_db"] = path        # v2.85.0：下次開軟體先開這個
+                self._save_gui()
         self._open_gen = getattr(self, "_open_gen", 0) + 1
         og = self._open_gen
         self._open_t = time.time()
@@ -5953,7 +6000,8 @@ class App(OutputMixin, MeasureMixin):
                     if open_newest and dbs and self.db is None:
                         self.open_db(self._start_db(dbs))
                     elif not dbs:
-                        self.status("data_root 底下沒有找到 .db，請用「開啟檔案」", "warn")
+                        if not (open_newest and self._open_last_db()):
+                            self.status("data_root 底下沒有找到 .db，請用「開啟檔案」", "warn")
                 elif kind == "call":                     # submit()：背景做完，回到主執行緒更新畫面
                     fn, arg = data
                     try:
@@ -13886,7 +13934,40 @@ class App(OutputMixin, MeasureMixin):
         except tk.TclError:
             pass
 
+    def _hide_open_card(self):
+        w = getattr(self, "_open_card", None)
+        self._open_card = None
+        if w is not None:
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+
+    def _show_open_card(self):
+        """還沒開資料庫：圖的正中間放「開啟資料庫…」和最近開過的（v2.111.0）。開了資料庫、畫了圖就拿掉。"""
+        self._hide_open_card()
+        cw = self.canvas.get_tk_widget()
+        f = tk.Frame(cw, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER, padx=T.px(18), pady=T.px(14))
+        tk.Label(f, text="⓪ 先開一個資料庫（qcodes 的 .db）", bg=T.CARD, fg=T.TEXT, font=T.font(12, "bold")).pack(anchor="w")
+        b = ttk.Button(f, text="▤ 開啟資料庫…", style="Accent.TButton", command=self._browse_db)
+        b.pack(anchor="w", pady=(T.px(8), T.px(4)))
+        Tooltip(b, "選一個 qcodes 的 .db 檔；之後開軟體會自動回到上次看的那個")
+        self._open_card_btns = [b]
+        rec = self.recent_dbs()
+        if rec:
+            tk.Label(f, text="最近開過的", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(anchor="w", pady=(T.px(8), 0))
+            for p_ in rec:
+                rb = ttk.Button(f, text="  " + os.path.basename(p_), style="Ghost.TButton",
+                                command=lambda p_=p_: self.open_db(p_))
+                rb.pack(anchor="w", fill="x")
+                Tooltip(rb, p_)
+                self._open_card_btns.append(rb)
+        f.place(relx=0.5, rely=0.46, anchor="center")
+        self._open_card = f
+        return f
+
     def _reset_plot_area(self):
+        self._hide_open_card()
         self._plot_need = (0, 0)
         self._show_cards([])
         self._set_hint("")
@@ -14303,11 +14384,13 @@ class App(OutputMixin, MeasureMixin):
         self.fig.clear()
         self.hover.reset()
         a = T.ACCENTS[self.category]
-        self.fig.text(0.5, 0.70, f"{self.category} 資料分析", ha="center", va="center",
+        self.fig.text(0.5, 0.70 if self.db is not None else 0.88, f"{self.category} 資料分析", ha="center", va="center",
                       fontsize=24, fontweight="bold", color=a["main"])
         steps = ["① 在中間的清單選取 run（Ctrl / Shift 可多選）",
                  "② 在左邊點選分析功能",
                  "③ 調整參數，圖會自動更新"]
+        if self.db is None:                           # v2.111.0：還沒開資料庫 → 三個步驟先不畫，中間放「開啟資料庫」
+            steps = []
         for k, s in enumerate(steps):
             self.fig.text(0.5, 0.52 - k * 0.08, s, ha="center", va="center", fontsize=12, color="#374151",
                           bbox=dict(boxstyle="round,pad=0.6", fc=a["soft"], ec="none"))
@@ -14321,6 +14404,11 @@ class App(OutputMixin, MeasureMixin):
         self.plot_sub.configure(text=self.db.name if self.db else "請先選擇資料庫")
         self.n_chip.set("")
         self.mode_chip.set("", bg=T.CARD)
+        if self.db is None:
+            self._show_open_card()
+            if getattr(self, "_text_open", False) and not getattr(self, "_text_auto_closed", False):
+                self._text_auto_closed = True         # v2.111.0：還沒開資料庫 → 文字結果先收起來（不改記住的設定），高度還給圖
+                self._set_text_open(False, save=False)
 
     def _message(self, title, body, error=False):
         self._reset_plot_area()
@@ -14335,7 +14423,16 @@ class App(OutputMixin, MeasureMixin):
 
     FOLD_OPEN_WORDS = ("⚠", "注意", "警告", "提醒", "不準")
 
+    def _text_auto_reopen(self):
+        """沒有結果時自動收起來的文字結果：有結果了就照原本的設定打開。"""
+        if getattr(self, "_text_auto_closed", False):
+            self._text_auto_closed = False
+            if self.gui_settings.get("text_open", True) and not self._text_open and not getattr(self, "_focus", None):
+                self._set_text_open(True, save=False)
+
     def _set_text(self, head, body, error=False):
+        if (body or "").strip():
+            self._text_auto_reopen()
         self.text.configure(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("end", head + "\n", ("head",))

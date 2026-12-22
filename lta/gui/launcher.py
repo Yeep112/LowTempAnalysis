@@ -272,6 +272,12 @@ def main(db_path=None, argv=None):
         tm = time.perf_counter()
         app = App(root, db_path, open_request=open_req)
         lap("建立視窗")
+        try:                                             # v2.111.0：建立視窗再細分（上方列、左欄、中欄、右欄…；剩下的算「其他」）
+            bt = dict(getattr(app, "_build_times", {}) or {})
+            steps.update(bt)
+            steps["視窗：其他"] = max(steps["建立視窗"] - sum(bt.values()), 0.0)
+        except Exception:
+            pass
         splash.step("完成", 1.0, run_callbacks=False)
         # 載入畫面至少停留一下，避免一閃而過
         remain = 0.6 - (time.time() - t0)

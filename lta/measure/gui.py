@@ -226,8 +226,11 @@ class Console:
         self.temp_lab = ttk.Label(trow, text="溫度：讀取中…", anchor="w", foreground="#555555")    # v0.2.0：Fridge log
         self.temp_lab.pack(side="left", fill="x", expand=True)
         self.trend = tk.Canvas(trow, width=120, height=22, highlightthickness=0, bd=0)
-        self.trend.pack(side="right", padx=(6, 0))
-        self.trend_vals = []
+        try:                                                  # 底色跟著視窗（預設的灰底在沒有資料時會變成一塊灰色）
+            self.trend.configure(bg=ttk.Style(self.root).lookup("TFrame", "background") or self.root.cget("bg"))
+        except tk.TclError:
+            pass
+        self.trend_vals = []                                  # v2.111.0：有資料才放上去（draw_trend）
 
         self.bar = FlowBar(r, padding=(6, 2))
         self.bar.grid(row=1, column=0, columnspan=2, sticky="ew")
@@ -503,6 +506,10 @@ class Console:
             c = self.trend
             c.delete("all")
             pts = self.trend_points(self.trend_vals, int(c.cget("width")), int(c.cget("height")))
+            if pts and not c.winfo_manager():
+                c.pack(side="right", padx=(6, 0))
+            elif not pts and c.winfo_manager():
+                c.pack_forget()
             if pts:
                 c.create_line(*pts, fill="#1565c0", width=1.5)
                 c.create_oval(pts[-2] - 2, pts[-1] - 2, pts[-2] + 2, pts[-1] + 2, fill="#1565c0", outline="")
