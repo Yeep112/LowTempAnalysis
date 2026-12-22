@@ -19,6 +19,10 @@
 - `lta/core/`：`--modules` 加 `testguard`（yeep-core 1.13.0）；其他 15 個檔指紋和 1.12.0 一樣。`selftest.YEEP_CORE_MODULES`、`docs/shared-code.md`（多一列）、CLAUDE.md 的複製指令跟著改。
 - `selftest.main()` 開頭 `testguard.guard_receivemark(receivemark)`、`finally` 換回來（軟體裡按自我測試跑的不能留著）；收更新那一段多檢查「真的資料夾碰不到」。
 - CLAUDE.md／AGENTS.md：開工前先叫 `get_pending_summary`；自我測試不能碰真的收更新紀錄。
+- 同一版再加（20:00 使用者貼回清單第 3 條）：yeep-core 1.14.0 `guard_shared_data`——自我測試裡樣品標籤（`sample_tags.json`）、Telegram 設定和排隊的訊息也只能在暫存裡（本來就把 LOCALAPPDATA 指到暫存，這是多一道保險）。`lta/core/testguard.py` 換成 1.14.0，其他檔不變。
+  **防護一開就抓到一個**：Mac／Linux 的 Telegram 設定位置不看 LOCALAPPDATA（`lta/core/identity.py` 只有 Windows 才看），自我測試開的軟體 `_auto_update` → `_flush_telegram`
+  會去讀真的 `telegram_outbox.json`（有排隊的訊息而且連得到網路就會真的補傳）。Windows（使用者電腦）本來就在暫存的 LOCALAPPDATA 底下，沒有這個問題。
+  改法：`selftest.main()` 整段把 `YEEP_TELEGRAM` 指到暫存、結束換回來（中間兩段自己換的照舊會換回這個值）。
 - **沒改**：`lta/measure/`、分析、任何畫面；`updater.py` 沒動。
 
 ## v2.108.0（2026-12-22）— 30 項建議第四批（量測控制台、流暢度）：30 項做完

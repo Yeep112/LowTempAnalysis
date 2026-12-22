@@ -9150,7 +9150,23 @@ def main(gui=True, log=print, only=None):
     # v2.109.0（yeep-core 1.13.0 testguard）：自我測試只能讀寫暫存資料夾裡的收更新紀錄。收更新時這個測試就在真的開發資料夾裡跑，
     # 那裡的 .git/yeep-receive.json 正寫著「正在收」；測試碰到它（或別的軟體的）結果就跟著這台電腦變，雲端又測不出來 → 直接失敗。
     from .core import receivemark as _RM0, testguard as _TG0
-    unguard = _TG0.guard_receivemark(_RM0, hint="收更新的測試請把 root 指到 TMP.mkdtemp 的資料夾")
+    _unguard_recv = _TG0.guard_receivemark(_RM0, hint="收更新的測試請把 root 指到 TMP.mkdtemp 的資料夾")
+    # 共用的資料（樣品標籤、Telegram 設定和排隊的訊息）也一樣（yeep-core 1.14.0）：上面已經把 LOCALAPPDATA 指到暫存，
+    # 之後有哪一段把它改回真的位置、或繞過它，一叫到就失敗。
+    from .core import sampletags as _ST0, telegram as _TGM0
+    # 防護一開就抓到的：Mac／Linux 的 Telegram 設定位置不看 LOCALAPPDATA（~/Library/Application Support/Yeep、~/.local/share/Yeep），
+    # 測試開的軟體每 5 分鐘那一下會去讀真的排隊訊息。整個自我測試都用暫存的那一份（Windows 本來就在暫存的 LOCALAPPDATA 底下，位置一樣）。
+    old_tg = os.environ.get(_TGM0.ENV)
+    os.environ[_TGM0.ENV] = os.path.join(tmp, "appdata", "Yeep", "telegram.json")
+    _unguard_data = _TG0.guard_shared_data(sampletags=_ST0, telegram=_TGM0)
+
+    def unguard():
+        _unguard_recv()
+        _unguard_data()
+        if old_tg is None:
+            os.environ.pop(_TGM0.ENV, None)
+        else:
+            os.environ[_TGM0.ENV] = old_tg
     if isinstance(only, str):
         only = only.split(",")
     rep = Report(log, only=only)

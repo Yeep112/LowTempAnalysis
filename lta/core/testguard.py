@@ -7,8 +7,11 @@
   inside_temp(path, roots=None)            path 在不在暫存資料夾裡（系統暫存、roots、環境變數 YEEP_TEST_ROOTS）
   only_temp(fn, what="", hint="")          包一個「第一個參數是路徑」的函式：暫存以外 → AssertionError
   quiet_outside_temp(fn, default=None)     包一個函式：暫存以外不叫原本的、直接回 default（當成「那裡沒有」，和雲端一樣）
-  guard(obj, name, mode="raise", …)        把 obj.name 換成包過的；回傳「換回來」的函式；包過的不會再包一次
+  only_temp_result(fn, what="", hint="")   包一個「回傳路徑」的函式（沒有路徑參數的，例如 identity.folder()）：回傳的不在暫存裡 → AssertionError
+  guard(obj, name, mode="raise", …)        把 obj.name 換成包過的；回傳「換回來」的函式；包過的不會再包一次（check="result" 看回傳值）
   guard_receivemark(module, hint="")       收更新紀錄（receivemark 的 path、_hub_mark_path）只能在暫存裡；回傳「換回來」的函式
+  guard_shared_data(identity=, sampletags=, telegram=)   1.14.0：所有軟體共用的資料（identity.json、sample_tags.json、telegram.json 和排隊的訊息）
+                                           只能在暫存裡——測試要先把 LOCALAPPDATA／YEEP_DATA／YEEP_TELEGRAM 那種環境變數指到暫存
   allowed(*roots)                          with 區塊：這幾個資料夾暫時也算（測試真的要用別的位置時）
 
 怎麼接（放在測試最早會跑到的地方：tests/__init__.py、conftest.py、自我測試的開頭）：
@@ -92,21 +95,42 @@ def quiet_outside_temp(fn, default=None, arg=0, roots=None):
     return guarded
 
 
+def only_temp_result(fn, what="", hint="", roots=None):
+    """fn 回傳一個路徑（自己從環境變數算出來的那種）：回傳的不在暫存裡 → AssertionError（1.14.0）。"""
+    label = what or getattr(fn, "__name__", "函式")
+
+    def guarded(*args, **kwargs):
+        p = fn(*args, **kwargs)
+        if not inside_temp(p, roots):
+            raise AssertionError(f"測試碰到暫存資料夾以外的東西（{label}）：{p}" + (f"（{hint}）" if hint else ""))
+        return p
+    guarded.__name__ = getattr(fn, "__name__", "guarded")
+    guarded.__doc__ = getattr(fn, "__doc__", None)
+    setattr(guarded, _MARK, fn)
+    return guarded
+
+
 def original(fn):
     """包過的函式原本的樣子（沒包過就是它自己）。"""
     return getattr(fn, _MARK, fn)
 
 
-def guard(obj, name, mode="raise", what="", hint="", default=None, arg=0, roots=None):
+def guard(obj, name, mode="raise", what="", hint="", default=None, arg=0, roots=None, check="arg"):
     """把 obj.name 換成只認暫存的版本。mode："raise"（碰到就失敗）或 "quiet"（回 default）。
+    check："arg"（看路徑參數）或 "result"（看回傳的路徑，只能配 raise；1.14.0）。
     已經包過就不再包。回傳一個函式，呼叫它就換回原本的。"""
     if mode not in ("raise", "quiet"):
         raise ValueError("mode 只能是 raise 或 quiet")
+    if check not in ("arg", "result") or (check == "result" and mode != "raise"):
+        raise ValueError("check 只能是 arg 或 result；result 只能配 mode=raise")
     cur = getattr(obj, name)
     if getattr(cur, _MARK, None) is None:
         label = what or f"{getattr(obj, '__name__', type(obj).__name__)}.{name}"
-        new = (only_temp(cur, label, hint, arg, roots) if mode == "raise"
-               else quiet_outside_temp(cur, default, arg, roots))
+        if check == "result":
+            new = only_temp_result(cur, label, hint, roots)
+        else:
+            new = (only_temp(cur, label, hint, arg, roots) if mode == "raise"
+                   else quiet_outside_temp(cur, default, arg, roots))
         setattr(obj, name, new)
 
     def undo():
@@ -120,6 +144,25 @@ def guard_receivemark(module, hint="", roots=None):
     """收更新紀錄只能讀寫暫存資料夾裡的。module 是那個軟體複製來的 receivemark（每個軟體各有一份，所以要自己傳進來）。"""
     undos = [guard(module, n, what=f"收更新紀錄 receivemark.{n}", hint=hint, roots=roots)
              for n in ("path", "_hub_mark_path") if hasattr(module, n)]
+
+    def undo():
+        for u in undos:
+            u()
+    return undo
+
+
+def guard_shared_data(identity=None, sampletags=None, telegram=None, hint="", roots=None):
+    """所有軟體共用的資料只能在暫存裡（1.14.0）。傳那個軟體自己複製的模組（沒有用到的不用傳）：
+    identity → identity.json（和旁邊的設定）、sampletags → sample_tags.json、telegram → telegram.json 和排隊還沒傳的訊息。
+    這些模組的位置是從環境變數算的，所以測試要先把環境變數指到暫存（LOCALAPPDATA；sampletags 另有 YEEP_DATA、
+    telegram 另有它自己的 ENV），不然一叫到就失敗。回傳「換回來」的函式。"""
+    hint = hint or "先把 LOCALAPPDATA（或 YEEP_DATA）指到暫存資料夾"
+    undos = []
+    for mod, name, what in ((identity, "folder", "共用設定 identity.folder"),
+                            (sampletags, "folder", "樣品標籤 sampletags.folder"),
+                            (telegram, "path", "Telegram 設定 telegram.path")):
+        if mod is not None and hasattr(mod, name):
+            undos.append(guard(mod, name, what=what, hint=hint, roots=roots, check="result"))
 
     def undo():
         for u in undos:
