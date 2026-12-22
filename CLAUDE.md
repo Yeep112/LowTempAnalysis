@@ -6,9 +6,12 @@
 ## 固定規則（所有 Yeep 軟體共用）
 
 - **開始改之前先讀 `docs/worklog.md`**（開發紀錄），再看 GitHub 上 `pending` 和 `claude/*` 分支有沒有還沒發佈的工作，新的工作接在它們後面；改完把這次改了什麼、改哪些檔案、為什麼、還沒做完的記進 `docs/worklog.md`，讓其他對話看得到。
+  有連到使用者電腦的 Yeep Hub（AI 連線，工具名字有 `yeep-hub`）就先叫 `get_pending_summary`（只看、離線也答）：每個軟體待收哪一版、上次為什麼沒收成——這些 GitHub 上看不到（2026-12-22）。
+- **自我測試不能碰真的開發資料夾裡的收更新紀錄**（v2.109.0，yeep-core 1.13.0 `testguard`）：`selftest.main()` 開頭 `guard_receivemark`、結束換回來；
+  `receivemark` 的路徑不在暫存資料夾裡就直接失敗（雲端也抓得到）。收更新的測試把 `root` 指到 `TMP.mkdtemp(...)`。
 - **和 Magic Tool 共用的程式碼**：正本在獨立 repo `Yeep112/yeep-core`（2026-12-12 起）；`lta/core/` 裡的 tmpfiles、testtiming、netstate、sharedqueue、helprefs
   是從 yeep-core **複製來的固定版本**（`lta/core/_yeep_core.json` 記版本和每個檔的指紋，自我測試會擋住直接改）。要改先到 yeep-core 改、發新版本，
-  再用 yeep-core 的 `python tools/vendor.py <這裡>/lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp,sampletags,pptx,telegram` 重新複製（findhelp：yeep-core 1.8.0 起；sampletags：1.9.0 起；pptx：1.10.0 起；telegram：1.12.0 起）。
+  再用 yeep-core 的 `python tools/vendor.py <這裡>/lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp,sampletags,pptx,telegram,testguard` 重新複製（findhelp：yeep-core 1.8.0 起；sampletags：1.9.0 起；pptx：1.10.0 起；telegram：1.12.0 起）。
   共用的程式碼 / 檔案格式（identity.json、結果檔 schema 2…）記在 `docs/shared-code.md`（和 Magic Tool 一模一樣）：改了要更新那份表格，
   並在**兩個 repo** 的 `docs/worklog.md` 都記一筆。雲端測試會跑 `tools/check_shared_remote.py`：讀另一個 repo main / pending 的 shared-code.md 比對指紋。
 - **暫存資料用完就刪**（使用者要求）：程式和測試要用暫存資料夾一律用 `lta/core/tmpfiles.py` 的 `mkdtemp("lta_xxx_")`

@@ -13,6 +13,14 @@
 （目前沒有）
 
 
+## v2.109.0（2026-12-22，Yeep Hub 對話）— 測試防護（yeep-core 1.13.0 testguard）；畫面和功能都沒改
+
+- 使用者貼回 Yeep Hub 的清單「測試防護搬進 yeep-core，LowTempAnalysis、Magic Tool 接上；各 repo 的 CLAUDE.md 加開工前先叫 `get_pending_summary`」，19:12 說都收完了（v2.108.0 已發佈）才動。
+- `lta/core/`：`--modules` 加 `testguard`（yeep-core 1.13.0）；其他 15 個檔指紋和 1.12.0 一樣。`selftest.YEEP_CORE_MODULES`、`docs/shared-code.md`（多一列）、CLAUDE.md 的複製指令跟著改。
+- `selftest.main()` 開頭 `testguard.guard_receivemark(receivemark)`、`finally` 換回來（軟體裡按自我測試跑的不能留著）；收更新那一段多檢查「真的資料夾碰不到」。
+- CLAUDE.md／AGENTS.md：開工前先叫 `get_pending_summary`；自我測試不能碰真的收更新紀錄。
+- **沒改**：`lta/measure/`、分析、任何畫面；`updater.py` 沒動。
+
 ## v2.108.0（2026-12-22）— 30 項建議第四批（量測控制台、流暢度）：30 項做完
 
 - `measure/sweep_ui`：`queue_starts(st, now)`，排隊列每一項「HH:MM 開始」（`shown` 的 key 多了格式化後的時間，分鐘變了才重畫）。

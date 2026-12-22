@@ -10,7 +10,7 @@
 
 1. 下面表格裡的模組，**不要在軟體裡直接改**：先到 `Yeep112/yeep-core` 改、發新版本號（見那個 repo 的 `CLAUDE.md`），
    再用 yeep-core 的 `python tools/vendor.py <位置>` 重新複製到兩個軟體（Magic Tool：`magic/yeep_core`；
-   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp,sampletags,pptx,telegram`）。
+   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp,sampletags,pptx,telegram,testguard`）。
 2. 改了之後，**兩個 repo 的 `docs/worklog.md` 都要記一筆**（就算另一邊這次沒跟上，也要記「yeep-core X 改了 ○○，這邊還沒跟上 / 不受影響」），
    並更新這份表格的「最近一次改」和指紋，兩個 repo 的這份檔案一起改。
 3. 指紋 = 檔案內容（換行統一成 `\n`）的 SHA-256 前 12 碼（和 `yeep_core.vendor.fingerprint` 一樣）。
@@ -33,6 +33,7 @@
 | `sampletags.py` | yeep-core 1.9.0 `yeep_core/sampletags.py` | 樣品的標籤，所有軟體共用：`%LOCALAPPDATA%\Yeep\sample_tags.json`（`{"v": 1, "samples": {"P038": {"tags": [...], "t", "by"}}}`）；`key`（p038 = P038）、`get`、`set_tags`、`add`、`remove`、`all_tags`、`samples_with`；別的軟體改了會重讀、寫的時候只改那一個樣品 | LowTempAnalysis：**有在用**（v2.78.0 起，`lta/core/sampletags.py`；清單右鍵「🏷 標籤…」的樣品標籤）；Magic Tool：**有在用**（v0.68.0 起，樣品頁的標籤） | 2026-12-18 新增（LowTempAnalysis v2.78.0、Magic Tool v0.68.0） | `af2c00442e14` |
 | `pptx.py` | yeep-core 1.10.0 `yeep_core/pptx.py` | 不用 python-pptx 的最小 .pptx 產生器（`Deck(author=…)`、`Slide.text/image/table/rect/line`、`save`）；從 Magic Tool 的 `magic/fab/pptx_writer.py` 搬來 | LowTempAnalysis：**有在用**（v2.82.0 起，`lta/core/pptx.py`；🧺 簡報籃）；Magic Tool：**有在用**（v0.69.0 起，`magic/fab/pptx_writer.py` 轉接到 `magic/yeep_core/pptx.py`，匯出 PPT） | 2026-12-18 新增（LowTempAnalysis v2.82.0、Magic Tool v0.69.0） | `3dbacf616add` |
 | `telegram.py` | yeep-core 1.12.0 `yeep_core/telegram.py` | 用你自己的 bot 傳訊息給你自己（`%LOCALAPPDATA%\Yeep\telegram.json`，token 在 Windows 用 DPAPI）；`deliver`／`notify` 沒網路先排隊（`telegram_outbox.json`）、`flush` 補傳；`send_photo`／`deliver_photo` 附圖；`get_updates` 讀你傳給 bot 的訊息 | LowTempAnalysis：**有在用**（v2.90.0 起改用複製來的這份，以前是自己的 `lta/core/telegram.py`；量完的 run、批次分析的通知）；Tallomi：**有在用**（1.81.63 起，yeep-core 1.11.0，提醒和傳訊息記帳）；Magic Tool：還沒用 | 2026-12-21 yeep-core 1.11.0 從 LowTempAnalysis 搬過去、1.12.0 加附圖（LowTempAnalysis v2.90.0） | `bfc8682dfcce` |
+| `testguard.py` | yeep-core 1.13.0 `yeep_core/testguard.py` | **只給測試用**：測試只能碰暫存資料夾。`guard_receivemark(receivemark)` 讓收更新紀錄（`.git/yeep-receive.json`）碰到暫存以外就直接失敗；`guard`、`inside_temp`、`allowed()`、`YEEP_TEST_ROOTS` | LowTempAnalysis：**有在用**（v2.109.0 起，自我測試開頭）；Magic Tool：**有在用**（v0.82.0 起，`tests/conftest.py`）；Yeep Hub：v0.38.0 起（`tests/__init__.py`） | 2026-12-22 新增（從 Yeep Hub 的 tests/__init__.py 搬到 yeep-core） | `be3ed069d948` |
 | `ghauth.py` | yeep-core 1.2.0 `yeep_core/ghauth.py`（Magic Tool `magic/yeep_core/` 是複製） | 查 api.github.com 時借用這台電腦已登入 GitHub 的帳號（`git credential fill`，不跳視窗、只放記憶體、只加在 api.github.com；`YEEP_NO_GH_TOKEN=1` 關掉）；`rate_limited` 認得查詢次數用完 | LowTempAnalysis：**有在用**（`updater._get`）；Magic Tool：收更新查 GitHub | 2026-12-14 yeep-core 1.2.0 新增（Magic Tool v0.64.0、LowTempAnalysis v2.52.0） | `00d3fdc28c2b` |
 | `receivemark.py` | yeep-core 1.5.0 `yeep_core/receivemark.py`（Magic Tool `magic/yeep_core/` 是複製） | 收更新「正在收」「上次收」的紀錄（開發資料夾的 `.git/yeep-receive.json`）：資料夾雙擊的收更新和 Yeep Hub 的收更新互相提醒，同時收會擋（`Busy`）；1.5.0 起 `finish(tail=)` 存收更新最後幾行 | LowTempAnalysis：**有在用**（`updater.receive`）；Magic Tool：**有在用**（收更新） | 2026-12-14 yeep-core 1.5.0 加最後幾行（Magic Tool v0.64.0、LowTempAnalysis v2.53.0） | `830825604b78` |
 | `mcpconfig.py` | yeep-core 1.4.0 `yeep_core/mcpconfig.py`（Magic Tool `magic/yeep_core/` 是複製） | 加進 Claude Desktop 的設定：只動自己那一項、留 .bak、寫完再讀確認（`add_server`／`has_server`）；`claude_running`（Claude Desktop 開著會把設定蓋掉，先請使用者結束） | LowTempAnalysis：**有在用**（`ai/mcp_server.py`、AI 連線視窗）；Magic Tool：**有在用**（`ai/clients.py` 寫完確認、AI 連線視窗） | 2026-12-14 yeep-core 1.4.0 新增（Magic Tool v0.64.0、LowTempAnalysis v2.53.0） | `247734397e7b` |
@@ -88,3 +89,4 @@
   LowTempAnalysis 複製成 `lta/core/tmpfiles.py`（內容一樣）。兩個 repo 的 worklog 都記了一筆（Magic Tool v0.60.0、LowTempAnalysis v2.47.0）。
 - 2026-12-07：建立這份紀錄。`numbering.py` 正本在 Magic Tool（v0.54.0 新增），LowTempAnalysis 還沒用。
   兩個 repo 的 worklog 都記了一筆（Magic Tool v0.54.0、LowTempAnalysis v2.47.0）。
+- 2026-12-22：yeep-core 1.13.0 新增 `testguard.py`（測試只能碰暫存資料夾）。LowTempAnalysis v2.109.0 `--modules` 加 testguard；Magic Tool v0.82.0 整包重新複製 1.13.0（它的這份表格還沒有 testguard、telegram 這兩列，下一版補上）；Yeep Hub v0.38.0。

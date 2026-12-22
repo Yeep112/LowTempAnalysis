@@ -3259,7 +3259,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py", "findhelp.py", "sampletags.py", "pptx.py", "telegram.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py", "findhelp.py", "sampletags.py", "pptx.py", "telegram.py", "testguard.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -3656,6 +3656,15 @@ def check_offline():
             # 兩邊收更新互相提醒（yeep-core receivemark）：Yeep Hub（或另一個視窗）正在收 → 不開始、對方的紀錄不動
             import subprocess as _sp
             from .core import receivemark as RM
+            from .core import testguard as _TG
+            for _fn in (RM.path, RM._hub_mark_path):                     # v2.109.0：真的開發資料夾的紀錄碰不到（暫存裡的照常，下面就是）
+                assert _TG.original(_fn) is not _fn, "自我測試開頭要 guard_receivemark"
+                try:
+                    _fn(TOOL_ROOT)
+                except AssertionError as _e:
+                    assert "暫存資料夾以外" in str(_e), _e
+                else:
+                    raise AssertionError("自我測試不能讀寫真的開發資料夾的收更新紀錄")
             other = _sp.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
             try:
                 RM.start(r0, "9.9.9", by="yeephub", pid=other.pid)
@@ -9138,6 +9147,10 @@ def main(gui=True, log=print, only=None):
     os.environ["YEEP_NO_GH_TOKEN"] = "1"        # 測試不借用這台電腦的 GitHub 登入（v2.52.0）
     old_hub = os.environ.get("YEEPHUB_STATUS_DIR")
     os.environ["YEEPHUB_STATUS_DIR"] = os.path.join(tmp, "appdata", "Yeep", "status")   # Yeep Hub 卡片的即時數據也寫假的
+    # v2.109.0（yeep-core 1.13.0 testguard）：自我測試只能讀寫暫存資料夾裡的收更新紀錄。收更新時這個測試就在真的開發資料夾裡跑，
+    # 那裡的 .git/yeep-receive.json 正寫著「正在收」；測試碰到它（或別的軟體的）結果就跟著這台電腦變，雲端又測不出來 → 直接失敗。
+    from .core import receivemark as _RM0, testguard as _TG0
+    unguard = _TG0.guard_receivemark(_RM0, hint="收更新的測試請把 root 指到 TMP.mkdtemp 的資料夾")
     if isinstance(only, str):
         only = only.split(",")
     rep = Report(log, only=only)
@@ -9445,6 +9458,7 @@ def main(gui=True, log=print, only=None):
             os.environ.pop("YEEP_NO_GH_TOKEN", None)
         else:
             os.environ["YEEP_NO_GH_TOKEN"] = old_gh
+        unguard()                                # 軟體裡按「自我測試」跑的：跑完要換回來，不然之後真的收更新會被擋
         if old_hub is None:
             os.environ.pop("YEEPHUB_STATUS_DIR", None)
         else:
