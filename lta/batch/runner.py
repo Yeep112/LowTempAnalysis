@@ -88,6 +88,44 @@ def output_base(db_path, job_file, settings, override=None):
         job_file=os.path.splitext(os.path.basename(job_file))[0]))
 
 
+def failed_path():
+    return os.path.join(user_dir(), "batch_failed.json")
+
+
+def load_failed(job_file=None):
+    """上次批次沒過的項目：{設定檔的完整路徑: [[名稱, 原因]…]}；給 job_file → 那個設定檔沒過的名稱清單（v2.107.0）。"""
+    import json
+    try:
+        with open(failed_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        d = d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        d = {}
+    if job_file is None:
+        return d
+    return [str(x[0]) for x in d.get(os.path.abspath(job_file), []) if x]
+
+
+def save_failed(job_file, failed, ran=None):
+    """記下這次沒過的（名稱, 原因）。ran = 這次有跑的名稱：只重跑一部分時，沒跑到的那些上次的失敗紀錄留著。"""
+    import json
+    d = load_failed()
+    key = os.path.abspath(job_file)
+    keep = [x for x in d.get(key, []) if ran is not None and x and x[0] not in ran]
+    rows = keep + [[n, e] for n, e in failed]
+    if not rows and key not in d:
+        return                                               # 沒有失敗、以前也沒記過：不寫檔
+    if rows:
+        d[key] = rows
+    else:
+        d.pop(key, None)
+    try:
+        with open(failed_path(), "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+    except OSError:
+        pass
+
+
 def run_job_file(job_file, only=None, show=False, out_override=None, log=print):
     from .jobs import load_all
     registry = load_all()
@@ -150,6 +188,12 @@ def run_job_file(job_file, only=None, show=False, out_override=None, log=print):
     index = write_index(base, job_file, db_path, summary, cfg_text)
     n_fail = sum(not s["ok"] for s in summary)
     log(f"\n全部完成：{len(summary) - n_fail} 成功，{n_fail} 失敗")
+    failed = [(s["name"], s["error"]) for s in summary if not s["ok"]]
+    for n_, e_ in failed:                                    # v2.107.0：最後把沒過的列在一起（不用往上翻）
+        log(f"  ✗ {n_}：{e_}")
+    if failed:
+        log("只重跑沒過的：python -m lta run \"%s\" --failed" % job_file)
+    save_failed(job_file, failed, ran={s["name"] for s in summary})
     log(f"結果總覽：{index}")
     return index, summary
 

@@ -1683,9 +1683,13 @@ class OutputMixin:
         gs_all = PN.groups(self.fig)
         keep = [panel] if (panel is not None and len(gs_all) >= 2 and 0 <= panel < len(gs_all)) else None
         what = f"「{gs_all[panel]['label']}」這張圖" if keep else "整張圖"
+        self._export_transparent = bool(self.gui_settings.get("copy_transparent", False))
         try:
             with PN.Keep(self.fig, keep):
                 how = self._export_figure(self.fig, png)
+                self._export_transparent = False
+                if self.gui_settings.get("copy_transparent", False):
+                    how += "，透明背景"
                 if vector:
                     ext = "pdf" if sys.platform == "darwin" else "svg"
                     vec = os.path.join(tmp, f"figure.{ext}")
@@ -1695,6 +1699,8 @@ class OutputMixin:
         except Exception as e:
             traceback.print_exc()
             ok, msg, how = False, f"複製失敗：{e}", ""
+        finally:
+            self._export_transparent = False
         if keep:
             self._relayout_next()
         self.canvas.draw_idle()
@@ -1972,6 +1978,8 @@ class OutputMixin:
                 if (a_.get_gid() == "lta_live" or getattr(a_, "lta_split", False) or getattr(a_, "lta_split_label", False)
                     or getattr(a_, "lta_spike_mark", False))
                 and a_.get_visible()]                # 量測中的線、疊圖可以拖的分界：只在畫面上
+        if fig is self.fig:                          # v2.107.0：P 釘住的讀值（1、2、Δ）只在畫面上，不存進圖檔
+            live += [a_ for _ax, _x, _y, arts in getattr(self.hover, "pins", []) for a_ in arts if a_.get_visible()]
         for a_ in live:                              # 量測中「最新」那條線只在畫面上，不存進圖檔
             a_.set_visible(False)
         if fig is self.fig:
@@ -1979,7 +1987,8 @@ class OutputMixin:
         from . import legendhide as LH, darkfig as DF
         try:
             with LH.clean_legends(fig), DF.light_export(fig):   # v2.79.0 藏起來的不放；v2.83.0 深色模式存成白底
-                return self._export_figure_inner(fig, path, ex, dpi)
+                how = self._export_figure_inner(fig, path, ex, dpi)
+            return how + self.file_size_text(path)           # v2.107.0：順便說檔案多大
         finally:
             undo()
             for a_ in live:
@@ -1987,6 +1996,21 @@ class OutputMixin:
             if fig is self.fig:
                 self._relayout_next()                 # 回到畫面大小也要重新排版
                 self._freeze_after_draw = True
+
+    @staticmethod
+    def file_size_text(path):
+        """「，1.2 MB」；讀不到回 ""。"""
+        try:
+            n = os.path.getsize(path)
+        except (OSError, TypeError):
+            return ""
+        return f"，{n / 1048576:.1f} MB" if n >= 1048576 else f"，{max(n / 1024, 1):.0f} KB"
+
+    def _savefig(self, fig, path, **kw):
+        """fig.savefig；複製到剪貼簿而且設定了透明背景時加 transparent（v2.107.0）。"""
+        if getattr(self, "_export_transparent", False) and str(path).lower().endswith(".png"):
+            kw["transparent"] = True
+        fig.savefig(path, **kw)
 
     def _export_figure_inner(self, fig, path, ex=None, dpi=None):
         from ..core import mathsafe as MS
@@ -1997,7 +2021,7 @@ class OutputMixin:
         ex = ex or ST.export_cfg(self.gui_settings)
         dpi = int(dpi or self.settings.get("dpi", 300))
         if ex["mode"] != "fixed":
-            fig.savefig(path, dpi=dpi, bbox_inches="tight")
+            self._savefig(fig, path, dpi=dpi, bbox_inches="tight")
             return f"同畫面大小，{dpi} dpi"
         import matplotlib.text as mtext
         old_size = fig.get_size_inches().copy()
@@ -2034,7 +2058,7 @@ class OutputMixin:
                         axis.set_tick_params(length=tl.get_markersize() * lw, width=tl.get_markeredgewidth() * lw)
         try:
             fig.set_size_inches(ex["w_cm"] / 2.54, ex["h_cm"] / 2.54, forward=False)
-            fig.savefig(path, dpi=dpi)             # 不用 tight：輸出就是指定的大小
+            self._savefig(fig, path, dpi=dpi)      # 不用 tight：輸出就是指定的大小
         finally:
             for t, size in texts:
                 t.set_fontsize(size)

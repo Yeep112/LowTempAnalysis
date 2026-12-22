@@ -136,17 +136,78 @@ class PipelineDialog:
             pr.pack(fill="x", **pad)
             tk.Label(pr, text="預覽哪一筆", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
             names = [f"run {i.run_id}" for i in infos[:40]]
+            if not getattr(infos[0], "is_2d", False):                # v2.107.0：1D 可以把前 3 筆處理後疊在一起看
+                names.append(self.MULTI)
             cur = getattr(self, "prev_run", None)
-            self.prev_var = tk.StringVar(value=f"run {cur}" if cur in [i.run_id for i in infos[:40]] else names[0])
-            cbp = ttk.Combobox(pr, textvariable=self.prev_var, values=names, state="readonly", width=12)
+            self.prev_var = tk.StringVar(value=self.MULTI if (getattr(self, "prev_multi", False) and self.MULTI in names)
+                                         else f"run {cur}" if cur in [i.run_id for i in infos[:40]] else names[0])
+            cbp = ttk.Combobox(pr, textvariable=self.prev_var, values=names, state="readonly", width=16)
             cbp.pack(side="left", padx=(6, 0))
-            cbp.bind("<<ComboboxSelected>>", lambda e: self.set_preview_run(int(self.prev_var.get().split()[-1])))
+            cbp.bind("<<ComboboxSelected>>", lambda e: self._pick_preview(self.prev_var.get()))
         self.prev_lab = tk.Label(self.body, bg=T.CARD, fg=T.FAINT, font=T.font(9), anchor="w", justify="left")
         self.prev_lab.pack(fill="x", pady=(0, 12), **pad)
         self._schedule_preview()
         if n != self._n:                                 # 步驟數變了 → 視窗重新包住內容（不超過螢幕，超過就捲動）
             self._n = n
             self.sf.fit(min_w=T.px(640))
+
+    MULTI = "前 3 筆疊在一起"
+
+    def _pick_preview(self, name):
+        if name == self.MULTI:
+            self.prev_multi = True
+            self._schedule_preview()
+        else:
+            self.prev_multi = False
+            self.set_preview_run(int(name.split()[-1]))
+
+    def multi_data(self, n=3):
+        """「前 3 筆疊在一起」：選取的前 n 筆 1D 各自處理後的曲線 → ([(x, y, 名稱)], (x 標籤, y 標籤))；
+        還沒讀進來的在背景讀（回 None 和說明）。"""
+        from ..core.registry import Item
+        from ..core import measurement as M
+        app = self.app
+        infos = [i for i in (app._selected_infos() if app.db else []) if not getattr(i, "is_2d", False)][:n]
+        if not infos:
+            return None, "在資料清單選幾筆 1D 資料。"
+        steps = PL.active_steps(PL.normalize(app._pipeline), app.category)
+        curves, labs = [], ("", "")
+        for info in infos:
+            ds = app.cache.get(info.run_id)
+            if ds is None:
+                self._load_bg(info.run_id)
+                return None, f"讀取 run {info.run_id} 中…（讀好就畫）"
+            c = Item(ds, "", "#2563eb", steps=steps).curve()
+            curves.append((c.x.values, c.y.values, f"run {info.run_id}"))
+            f = lambda ax: f"{M.strip_unit(ax.name)} ({ax.unit})" if ax.unit else M.strip_unit(ax.name)
+            labs = (f(c.x), f(c.y))
+        return (curves, labs), ""
+
+    def step_times(self, ds, steps, is_2d):
+        """每個步驟各花多久（毫秒）：[(名稱, ms)]。1D 逐步累加著量；2D 只量整筆（回一項「整筆」）。只在預覽時量一次。"""
+        import time
+        from ..core.registry import Item
+        out = []
+        if not steps:
+            return out
+        if is_2d:
+            t = time.perf_counter()
+            Item(ds, "", "C0", steps=steps).map2d()
+            return [("整筆", (time.perf_counter() - t) * 1e3)]
+        prev = 0.0
+        for k in range(1, len(steps) + 1):
+            t = time.perf_counter()
+            Item(ds, "", "C0", steps=steps[:k]).curve()
+            dt = (time.perf_counter() - t) * 1e3
+            out.append((PL.STEPS[steps[k - 1]["key"]][0], max(dt - prev, 0.0)))
+            prev = dt
+        return out
+
+    @staticmethod
+    def times_text(times):
+        if not times:
+            return ""
+        return "　花的時間：" + "、".join(f"{n} {ms:.0f} ms" if ms >= 1 else f"{n} <1 ms" for n, ms in times)
 
     def _schedule_preview(self):
         job = getattr(self, "_prev_job", None)
@@ -223,6 +284,22 @@ class PipelineDialog:
         except tk.TclError:
             return
         try:
+            if getattr(self, "prev_multi", False):
+                md, why = self.multi_data()
+                if md is None:
+                    lab.configure(image="", text=why)
+                    lab._img = None
+                    return
+                from . import minipreview as MP
+                curves, labs = md
+                png = MP.mini_plot_png(None, T.DARK, T.px(560), T.px(220), curves=curves, labels=labs)
+                img = MP.photo_png(lab, png)
+                lab.configure(image=img, text=f"處理後疊在一起（{'、'.join(c[2] for c in curves)}）", compound="bottom")
+                lab._img = img
+                self.previews = getattr(self, "previews", 0) + 1
+                if self.previews == 1:
+                    self.sf.fit(min_w=T.px(640))
+                return
             data, why = self.preview_data()
             if data is None:
                 lab.configure(image="", text=why)
@@ -233,7 +310,18 @@ class PipelineDialog:
             acc = T.ACCENTS.get(self.app.category, T.ACCENTS["1D"])
             png = MP.before_after_png(before, after, xl, yls, acc["main"], T.DARK, T.px(560), T.px(220))
             img = MP.photo_png(lab, png)
-            lab.configure(image=img, text=f"處理前後（{what}）", compound="bottom")
+            tt = ""
+            try:                                                # v2.107.0：每個步驟花多久（看得出哪一步慢）
+                app = self.app
+                infos = app._selected_infos()
+                want = getattr(self, "prev_run", None)
+                info = next((i for i in infos if i.run_id == want), infos[0])
+                steps = PL.active_steps(PL.normalize(app._pipeline), app.category)
+                self.last_times = self.step_times(app.cache.get(info.run_id), steps, getattr(info, "is_2d", False))
+                tt = self.times_text(self.last_times)
+            except Exception:
+                self.last_times = []
+            lab.configure(image=img, text=f"處理前後（{what}）{tt}", compound="bottom", wraplength=T.px(600))
             lab._img = img
             self.previews = getattr(self, "previews", 0) + 1
             if self.previews == 1:                              # 第一次有圖：視窗長高包住它（不超過螢幕，超過就捲動）

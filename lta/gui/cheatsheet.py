@@ -68,7 +68,7 @@ def _toplevel(app, title, attr):
         win.transient(app.root)
     except tk.TclError:
         pass
-    win.bind("<Escape>", lambda e: win.destroy())
+    win.bind("<Escape>", lambda e=None: win.destroy())
     setattr(app, attr, win)
     return win
 

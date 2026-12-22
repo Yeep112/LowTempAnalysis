@@ -128,7 +128,7 @@ class Hover:
 
     def pin(self):
         """把現在的讀值釘在圖上。回傳 None（沒有讀值、也沒有釘過）、"cleared"（清掉了）、
-        ("pinned", x, y) 或 ("delta", dx, dy, 斜率或 None)（第二個點：畫虛線和 ΔX、ΔY、斜率）。換圖就清掉。"""
+        ("pinned", x, y) 或 ("delta", dx, dy, 斜率或 None)（第二個點：畫虛線和 ΔX、ΔY、斜率）。換圖就清掉；存圖、複製圖時不放進去。"""
         cur = self.current()
         if cur is None:
             return "cleared" if self.clear_pins() else None

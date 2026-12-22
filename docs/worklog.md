@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.107.0（2026-12-22）— 30 項建議第三批（資料處理、匯出、設定）
+
+- `settings_dialog`：`find_all(q)`／`find(q, again)`（會 `_build_all()`；捲到那一項、tk.Label 閃一下）；`copy_transparent` 選項。
+- `pipeline_ui`：`MULTI`「前 3 筆疊在一起」（`multi_data`，只有 1D）、`step_times`（1D 逐步累加量、2D 只量整筆）、`times_text`。
+- `app_output`：`file_size_text`、`_savefig`（`_export_transparent` 只在 `copy_figure` 期間打開）、`_export_figure` 把 `hover.pins` 的 artist 暫時藏起來。
+- `batch/runner`：`failed_path`（使用者資料夾的 `batch_failed.json`）、`load_failed`／`save_failed`（沒有失敗而且以前沒記過就不寫檔：自我測試不會碰使用者的檔）；
+  `python -m lta run … --failed`；`--pause` 時有沒過的會問要不要重跑。
+- 建議 26（第一次用某功能的說明）沒做：參數區上方本來就有那個功能的一行說明和說明卡片。
+- 還沒做：21–24（量測控制台）、27–30（讀檔進度、換資料庫、關閉時存檔、Telegram 待送）。
+
 ## v2.106.0（2026-12-22）— 30 項建議第二批（圖區、切線）
 
 - `gui/hover.py`：`pin()`／`clear_pins()`／`current()`（釘住的標記是 ax.annotate，gid nohover，換圖 `reset()` 就沒了；圖上的字只用 Δ 符號，不靠中文字型）；

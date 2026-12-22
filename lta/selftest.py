@@ -1622,6 +1622,28 @@ def check_palette_rows():
     assert w <= CP.ROW_MAX * 2, w
 
 
+def check_batch_failed():
+    """v2.107.0：批次沒過的項目記下來（--failed 只重跑那幾項）；只重跑一部分時沒跑到的失敗紀錄留著；都過了就清掉。"""
+    from .batch import runner as R
+    tmp = TMP.mkdtemp(prefix="lta_bf_")
+    orig = R.failed_path
+    try:
+        R.failed_path = lambda: os.path.join(tmp, "batch_failed.json")
+        job = os.path.join(tmp, "a.toml")
+        R.save_failed(job, [], ran={"x"})
+        assert not os.path.exists(R.failed_path()), "沒有失敗不用寫檔"
+        R.save_failed(job, [("iv", "ValueError: x"), ("map", "KeyError: y")], ran={"iv", "map", "ok"})
+        assert R.load_failed(job) == ["iv", "map"]
+        R.save_failed(job, [], ran={"iv"})                     # 只重跑 iv、過了 → map 還在
+        assert R.load_failed(job) == ["map"], R.load_failed(job)
+        R.save_failed(job, [], ran={"map"})
+        assert R.load_failed(job) == [] and os.path.abspath(job) not in R.load_failed()
+        return "記下、部分重跑、清掉都對"
+    finally:
+        R.failed_path = orig
+        TMP.remove(tmp)
+
+
 def check_perf_week():
     """v2.104.0：效能排行榜只放使用者真的會等的動作（第一次開資料庫含選檔時間、舊版沒名稱的啟動紀錄、背景預先算的不算）；
     最近 7 天最慢的 5 件事；開軟體各步驟取最近 5 次的中位數。"""
@@ -7069,6 +7091,16 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.cache[_rid_pv] = _ds_pv
             _dlg.set_preview_run(_rid_pv)
             assert _dlg.prev_run == _rid_pv
+            # v2.107.0：每個步驟花多久、前 3 筆疊在一起
+            _tt7 = _dlg.times_text([("平滑", 2.4), ("微分", 0.2)])
+            assert "平滑 2 ms" in _tt7 and "微分 <1 ms" in _tt7 and _dlg.times_text([]) == "", _tt7
+            _i7 = app._selected_infos()[0]
+            _st7 = _PLx.active_steps(_PLx.normalize(app._pipeline), app.category)
+            _tm7 = _dlg.step_times(app.cache.get(_rid_pv), _st7, getattr(_i7, "is_2d", False))
+            assert len(_tm7) == (len(_st7) if not getattr(_i7, "is_2d", False) else min(len(_st7), 1)), (_tm7, _st7)
+            if not getattr(_i7, "is_2d", False):
+                _md7, _w7 = _dlg.multi_data()
+                assert _md7 is not None and 1 <= len(_md7[0]) <= 3 and _md7[0][0][2] == f"run {_rid_pv}", (_md7, _w7)
             if _dlg.win.winfo_exists() not in (0, False, None):    # （模擬的視窗沒有內容：只在真的 Tk 檢查按鈕）
                 assert {"bg", "linearize"} <= set(_dlg.detail_buttons), _dlg.detail_buttons
             _dlg._open_detail(_PLx.DETAIL["bg"])
@@ -7512,6 +7544,15 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 n_, bad_ = cursor_end_problems(root, sd_.win)       # 設定視窗的輸入框也是點進去游標在最後
                 assert not bad_, "設定視窗：點進去游標不在最後：" + "；".join(bad_[:5])
                 assert n_ >= 5, f"設定視窗只找到 {n_} 個輸入框"
+                # v2.107.0：⌕ 找設定：跳到那一頁、再按一次找下一個；透明背景的選項在
+                _f7 = sd_.find("圖例")
+                assert _f7 is not None and "圖例" in _f7[1] and sd_._current_tab() == _f7[0], _f7
+                _n7 = len(sd_.find_all("圖例"))
+                _g7 = sd_.find("圖例", again=True)
+                assert _g7 is not None and (_n7 == 1 or sd_._find_last[1] == 1), (_g7, _n7)
+                assert sd_.find("zzqqxx不存在") is None and "找不到" in sd_.find_lab.cget("text")
+                assert sd_.find_all("透明背景"), "設定頁少了「複製圖用透明背景」"
+                assert sd_.find("") is None
                 # v2.104.0：設定「效能」那一節有「最近 7 天最慢的 5 件事」
                 assert any("最近 7 天最慢的 5 件事" in x_ for v_ in tab_texts.values() for x_ in v_), "設定頁少了「最近 7 天最慢的 5 件事」"
                 assert sd_.week_lab.cget("text"), "最近 7 天的摘要不能空白"
@@ -9028,6 +9069,35 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 dpi = int(app.settings.get("dpi", 300))
                 assert abs(w - 8.5 / 2.54 * dpi) <= 3 and abs(h - 6 / 2.54 * dpi) <= 3, (w, h)
                 assert tuple(app.fig.get_size_inches()) == before, "存圖後畫面大小改變了"
+                # v2.107.0：存圖說檔案多大；透明背景只在複製時才用；釘住的讀值不存進圖
+                _how7 = app._export_figure(app.fig, path, ex=dict(mode="fixed", w_cm=8.5, h_cm=6.0, font="8 pt"))
+                assert _how7.endswith(("KB", "MB")), _how7
+                assert app.file_size_text(os.path.join(out, "沒有這個檔.png")) == ""
+                import matplotlib.image as _mi7
+                assert float(_mi7.imread(path)[0, 0, 3] if _mi7.imread(path).shape[2] == 4 else 1.0) == 1.0, "存檔不該透明"
+                app._export_transparent = True
+                try:
+                    app._export_figure(app.fig, path, ex=dict(mode="fixed", w_cm=8.5, h_cm=6.0, font="8 pt"))
+                finally:
+                    app._export_transparent = False
+                _im7 = _mi7.imread(path)
+                assert _im7.shape[2] == 4 and float(_im7[0, 0, 3]) == 0.0, "透明背景：角落要是透明的"
+                _ax7 = next(x_ for x_ in app.fig.axes if getattr(x_, "name", "") != "3d" and x_.get_visible())
+                _an7, _d7 = app.hover._box(_ax7)
+                _an7.xy = (sum(_ax7.get_xlim()) / 2, sum(_ax7.get_ylim()) / 2)
+                _an7.set_visible(True)
+                assert app.hover.pin()[0] == "pinned"
+                _an7.set_visible(False)
+                _pin7 = app.hover.pins[0][3][0]
+                _vis7 = []
+                _o7 = app._export_figure_inner
+                app._export_figure_inner = lambda *a_, **k_: (_vis7.append(_pin7.get_visible()), _o7(*a_, **k_))[1]
+                try:
+                    app._export_figure(app.fig, path)
+                finally:
+                    app._export_figure_inner = _o7
+                assert _vis7 == [False] and _pin7.get_visible(), "釘住的標記：存圖時藏起來、存完還在"
+                app.hover.clear_pins()
             return f"畫了 {len(done)} 個功能"
         finally:
             try:
@@ -9286,6 +9356,7 @@ def main(gui=True, log=print, only=None):
         rep.check("圖例位置：窄的圖放下面、設定可以固定", check_legend_below)
         rep.check("3D 瀑布圖：窄的圖區上下排、標籤不超出", check_waterfall_narrow)
         rep.check("效能紀錄：一週最慢 5 件事、不算選檔時間、啟動各步驟", check_perf_week)
+        rep.check("批次：沒過的項目記下來、只重跑沒過的", check_batch_failed)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)

@@ -135,7 +135,20 @@ def cmd_run(a, settings):
         job = files[int(k) - 1]
     elif not os.path.isfile(job) and os.path.isfile(os.path.join(JOBS_DIR, job)):
         job = os.path.join(JOBS_DIR, job)
-    index, _ = run_job_file(os.path.abspath(job), only=a.only, show=a.show, out_override=a.out)
+    job = os.path.abspath(job)
+    only = a.only
+    if getattr(a, "failed", False):                          # v2.107.0：只重跑上次沒過的
+        from .batch.runner import load_failed
+        only = load_failed(job)
+        if not only:
+            print("上次這個設定檔沒有失敗的項目，不用重跑。")
+            return
+        print("只重跑上次沒過的：" + "、".join(only))
+    index, summary = run_job_file(job, only=only, show=a.show, out_override=a.out)
+    bad = [s["name"] for s in summary if not s["ok"]]
+    if getattr(a, "pause", False) and bad:
+        if _ask(f"\n有 {len(bad)} 項沒過。修好之後要只重跑這幾項嗎？(y = 現在重跑 / Enter = 不用)：").lower() == "y":
+            index, summary = run_job_file(job, only=bad, show=a.show, out_override=a.out)
     if a.open and sys.platform.startswith("win"):
         os.startfile(index)
     if getattr(a, "pause", False):
@@ -148,15 +161,21 @@ def cmd_run_all(a, settings):
     files = [f for f in _job_files() if not os.path.basename(f).startswith("_")]
     if not files:
         raise SystemExit(f"{JOBS_DIR} 裡沒有設定檔")
-    fails = []
+    fails, bad_jobs = [], []
     t0 = time.time()
     for f in files:
         print("\n" + "#" * 70)
         try:
-            run_job_file(f)
+            _idx, summ = run_job_file(f)
+            bad_jobs += [(os.path.basename(f), s_["name"], s_["error"]) for s_ in summ if not s_["ok"]]
         except SystemExit as e:
             fails.append(os.path.basename(f))
             print(f"✗ {os.path.basename(f)}: {e}")
+    if bad_jobs:                                             # v2.107.0：全部跑完後把沒過的列在一起
+        print("\n" + "#" * 70 + f"\n沒過的項目（{len(bad_jobs)}）：")
+        for jf, n_, e_ in bad_jobs:
+            print(f"  ✗ {jf} → {n_}：{e_}")
+        print("只重跑某個設定檔沒過的：python -m lta run <設定檔> --failed")
     from .core import telegram as TG               # 有設定 Telegram 通知才會傳
     if TG.notify("batch", "📊 批次分析做完了" if not fails else f"⚠ 批次分析做完了（{len(fails)} 個失敗）",
                  [f"{len(files)} 個設定檔，{(time.time() - t0) / 60:.1f} 分鐘"]
@@ -516,6 +535,7 @@ def main(argv=None):
     s.add_argument("--no-show", action="store_true"); s.add_argument("--ask", action="store_true")
     s = sub.add_parser("run"); s.add_argument("job", nargs="?")
     s.add_argument("--only", nargs="+", help="只跑指定名稱的 job")
+    s.add_argument("--failed", action="store_true", help="只重跑上次沒過的 job")
     s.add_argument("--show", action="store_true", help="開互動視窗（可看滑鼠座標）")
     s.add_argument("--open", action="store_true", help="完成後開啟 index.html")
     s.add_argument("--out", help="覆寫輸出資料夾")

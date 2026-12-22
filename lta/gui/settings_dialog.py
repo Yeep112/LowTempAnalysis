@@ -56,8 +56,18 @@ class SettingsDialog:
 
         bf = tk.Frame(win, bg=T.BG)                  # 按鈕列先放在最下面：視窗再矮也看得到「儲存」
         bf.pack(side="bottom", fill="x", padx=10, pady=(4, 10))
+        sr = tk.Frame(win, bg=T.BG)                  # v2.107.0：找設定（打「圖例」「字型」→ 跳到那一頁、那一項）
+        sr.pack(side="top", fill="x", padx=10, pady=(8, 0))
+        tk.Label(sr, text="⌕ 找設定", bg=T.BG, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        self.find_var = tk.StringVar()
+        self.find_entry = ttk.Entry(sr, textvariable=self.find_var, width=22)
+        self.find_entry.pack(side="left", padx=6)
+        self.find_lab = tk.Label(sr, text="打關鍵字按 Enter（再按一次找下一個）", bg=T.BG, fg=T.FAINT, font=T.font(8))
+        self.find_lab.pack(side="left")
+        self.find_entry.bind("<Return>", lambda e: (self.find(self.find_var.get(), again=True), "break")[1])
+        self._find_last = (None, -1)
         nb = ttk.Notebook(win)
-        nb.pack(fill="both", expand=True, padx=10, pady=(10, 4))
+        nb.pack(fill="both", expand=True, padx=10, pady=(6, 4))
         self.tabs = {}
         self._pending = {}                            # 還沒建的分頁：點到才建（開設定視窗快很多）
         for title, builder in (("外觀", self._tab_theme), ("數據顏色", self._tab_colors),
@@ -100,6 +110,57 @@ class SettingsDialog:
         fr = tk.Frame(sf.body, bg=T.CARD, padx=16, pady=12)
         fr.pack(fill="both", expand=True)
         builder(fr)
+
+    @staticmethod
+    def _walk_texts(w):
+        """(元件, 文字) 由上到下。"""
+        out = []
+        try:
+            t = w.cget("text")
+            if isinstance(t, str) and t.strip():
+                out.append((w, t))
+        except Exception:
+            pass
+        for k in w.winfo_children():
+            out += SettingsDialog._walk_texts(k)
+        return out
+
+    def find_all(self, q):
+        """含這個字的設定：[(分頁, 元件, 文字)]（全部分頁，照分頁順序；不分大小寫）。"""
+        q = (q or "").strip().lower()
+        if not q:
+            return []
+        self._build_all()
+        return [(title, w, t) for title, outer in self.tabs.items() for w, t in self._walk_texts(outer) if q in t.lower()]
+
+    def find(self, q, again=False):
+        """跳到第一個（again：同一個字再按一次 → 下一個）含這個字的設定：切到那一頁、捲到看得到、閃一下。回傳 (分頁, 文字) 或 None。"""
+        hits = self.find_all(q)
+        if not hits:
+            self.find_lab.configure(text=f"找不到「{(q or '').strip()}」" if (q or "").strip() else "打關鍵字按 Enter", fg=T.WARNING)
+            return None
+        last_q, last_i = self._find_last
+        i = (last_i + 1) % len(hits) if (again and last_q == q.strip().lower()) else 0
+        self._find_last = (q.strip().lower(), i)
+        title, w, t = hits[i]
+        self._nb.select(self.tabs[title])
+        self.find_lab.configure(text=f"{i + 1} / {len(hits)}：「{title}」→ {t.strip().splitlines()[0][:28]}", fg=T.MUTED)
+        try:
+            self.win.update_idletasks()
+            p = w
+            while p is not None and not isinstance(p, ScrollFrame):
+                p = p.master
+            if p is not None:
+                total = max(p.body.winfo_height(), 1)
+                y = w.winfo_rooty() - p.body.winfo_rooty()
+                p.canvas.yview_moveto(max(0.0, min(1.0, (y - T.px(40)) / total)))
+            if isinstance(w, tk.Label):                       # 閃一下（ttk 的元件不改顏色，只捲到那裡）
+                old = (w.cget("bg"), w.cget("fg"))
+                w.configure(bg=T.ACCENTS["1D"]["soft"], fg=T.TEXT)
+                self.win.after(1400, lambda: w.winfo_exists() and w.configure(bg=old[0], fg=old[1]))
+        except Exception:
+            pass
+        return title, t
 
     def _build_all(self):
         """儲存前把還沒打開過的分頁也建好（它們的設定值才讀得到）。"""
@@ -470,6 +531,9 @@ class SettingsDialog:
         self.week_lab = tk.Label(f, text=perf_ui.week_summary(self.app), bg=T.CARD, fg=T.MUTED, font=T.font(9),
                                  justify="left", anchor="w", wraplength=T.px(520))
         self.week_lab.pack(anchor="w", pady=(2, 6))
+        self.copy_transparent = tk.BooleanVar(value=self.app.gui_settings.get("copy_transparent", False))
+        ttk.Checkbutton(f, text="⧉ 複製圖用透明背景（貼到有底色的簡報不用去背；存檔不受影響）",
+                        variable=self.copy_transparent).pack(anchor="w")
         self.row_thumbs = tk.BooleanVar(value=self.app.gui_settings.get("row_thumbs", True))
         ttk.Checkbutton(f, text="滑鼠停在清單某一列時顯示那一筆的小縮圖（1D 曲線、2D 微分色圖）",
                         variable=self.row_thumbs).pack(anchor="w")
@@ -762,6 +826,8 @@ class SettingsDialog:
             cfg["restore_view"] = bool(self.restore_view.get())
         if hasattr(self, "row_thumbs"):
             cfg["row_thumbs"] = bool(self.row_thumbs.get())
+        if hasattr(self, "copy_transparent"):
+            cfg["copy_transparent"] = bool(self.copy_transparent.get())
         if hasattr(self, "legend_place"):
             cfg["legend_place"] = {"一律放右邊": "right", "一律放下面": "below"}.get(self.legend_place.get(), "auto")
         if hasattr(self, "live_var"):
