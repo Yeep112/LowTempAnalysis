@@ -6845,13 +6845,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                         app.remember_db(os.path.join(out or tempfile.gettempdir(), f"不存在_{_k11}.db"))
                     assert len(app.gui_settings["recent_dbs"]) == app.RECENT_N
                     assert app.recent_dbs() == [db_path], app.recent_dbs()      # 不存在的不列；上次開的排第一
-                    _card11 = app._show_open_card()
-                    root.update()
-                    assert _card11.winfo_ismapped() and len(app._open_card_btns) == 2, len(app._open_card_btns)
+                    _card11 = app._show_open_card()                  # （不 root.update()：排著的重畫會把卡片拿掉，那是對的行為）
+                    assert app._open_card is _card11 and _card11.winfo_manager() == "place"
+                    assert len(app._open_card_btns) == 2, len(app._open_card_btns)
                     assert "開啟資料庫" in app._open_card_btns[0].cget("text")
                     assert os.path.basename(db_path) in app._open_card_btns[1].cget("text")
                     app._reset_plot_area()
-                    root.update()
                     assert app._open_card is None and not _card11.winfo_exists(), "畫圖／換畫面時卡片要拿掉"
                     assert app._open_last_db() is False, "已經開著資料庫（或自我測試中）不自動開別的"
                     app._empty_state()                               # 有開資料庫：不放卡片、不收文字結果
