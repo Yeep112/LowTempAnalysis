@@ -187,7 +187,7 @@ def parse_positions(text):
       tip="起:終:間隔，或用逗號列出：-1, 0, 1"),
     P("tol", "最遠距離（空白 = 一律挑最近的資料）", "",
       tip="沒有剛好的位置時會自動用最近的資料；只有填了數字，超過這個距離的目標才會略過"),
-    P("shift", "以切換電流最大處為慢軸原點（B₀）", True, section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
+    P("shift", "以切換電流最大處為慢軸原點（B₀）", False, section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
     P("x0", X0_PARAM_LABEL, "", section=B0_SECTION),
     cross_param(conditions=None),
     P("show", "切線顯示", "IV", ["IV", "dV/dI"]),

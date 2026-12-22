@@ -1623,6 +1623,39 @@ def check_palette_rows():
     assert w <= CP.ROW_MAX * 2, w
 
 
+def check_b0_optional():
+    """v2.113.0（使用者）：預設看原始資料——找 B₀（切換電流最大處當原點）是附加功能，預設關；勾了才平移。"""
+    from .core.registry import load_analyses
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    seen = 0
+    for a in reg.values():
+        for q in a.params:
+            if q.key == "shift":
+                seen += 1
+                assert q.default is False, f"{a.name}：找 B₀ 預設要關（看原始資料）"
+    assert seen >= 4, seen
+    from .analysis2d import _common as C
+    from .core import measurement as M
+    S, F = np.meshgrid(np.linspace(-2e-3, 6e-3, 41), np.linspace(-1e-6, 1e-6, 81), indexing="ij")   # 磁場跨過 0，Ic 最大在 +2 mT
+    ic = 6e-7 * np.exp(-((S - 2e-3) / 2e-3) ** 2) + 5e-8
+    V = np.where(np.abs(F) > ic, np.sign(F) * (2e-3 + (np.abs(F) - ic) * 2000), 0.0)
+    m = M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("V", "V", V), "current_bias")
+
+    class It:
+        label, color = "run 1", "C0"
+        info = type("I", (), {"exp_name": "IV_vs_By", "run_id": 1, "T_K": 1.6, "mode_short": "B⊥×I→V"})()
+        run_id, T = 1, 1.6
+        def map2d(self):
+            return m
+    raw = C.load_view(It(), shift=False)
+    on = C.load_view(It(), shift=True)
+    r0, r1 = float(np.min(raw.S)), float(np.max(raw.S))          # View 的第一項：畫在 X 軸的慢軸（已經換成 mT）
+    o0 = float(np.min(on.S))
+    assert abs(r0 - (-2.0)) < 0.02 and abs(r1 - 6.0) < 0.02 and "₀" not in raw.s_label, ("沒勾：X 軸是原始的磁場", r0, r1, raw.s_label)
+    assert abs(o0 - (-4.0)) < 0.5 and "₀" in on.s_label, ("勾了：原點移到 Ic 最大的 +2 mT", o0, on.s_label)
+    return f"預設不平移（{seen} 個功能）；勾了才移到 B₀"
+
+
 def check_dup_titles():
     """v2.112.0：大標題已經有「run 9 · 1.6 K」→ 只寫「run 9」的子圖標題拿掉；好幾張子圖各有標題、或不重複的不動。"""
     import types
@@ -9474,6 +9507,7 @@ def main(gui=True, log=print, only=None):
         rep.check("效能紀錄：一週最慢 5 件事、不算選檔時間、啟動各步驟", check_perf_week)
         rep.check("批次：沒過的項目記下來、只重跑沒過的", check_batch_failed)
         rep.check("圖的標題：大標題已經有的不重複寫在子圖", check_dup_titles)
+        rep.check("找 B₀ 是附加功能：預設看原始的磁場", check_b0_optional)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)

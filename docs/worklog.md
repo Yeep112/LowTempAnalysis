@@ -13,6 +13,15 @@
 （目前沒有）
 
 
+## v2.113.0（2026-12-23，低溫分析的對話）— 找 B₀ 變成附加功能（預設關）
+
+使用者 2026-12-23：「現在會主動尋找 B0，我想看最原始的資料；找尋最大 Ic 用的 B0 我希望變成一個附加功能，我需要的時候再打開」。
+- `P("shift", …)` 的預設 True → **False**：`analysis2d/color_map.py`（COMMON，色圖那幾個功能共用）、`cuts.py`、`overlay.py`、`switching.py`（`field_dirs`、`ic_edges`、`ic_overlay` 本來就是 False）。
+  `load_view(shift=False)` 本來就不呼叫 `find_B0`，所以沒勾就完全不找（也省掉那段計算）。「X 軸平移」手動填的、`df_x0`（Dynes–Fulton 自己的中心）不受影響。
+- **連帶影響（已寫在更新說明）**：`saved_params` 只存和預設不同的值 → 以前沒動過的現在變成不平移；分析範本、批次設定檔沒寫 `shift` 的，磁場軸也變成原始的 B。
+- helptext（`shift`、`x0`、色圖的 read）、README 跟著改；測試 `check_b0_optional`（所有功能的 shift 預設是 False；`load_view` 沒勾 = 原始、勾了 = 移到 Ic 最大處）。
+- 不要再把預設改回 True（要改先問使用者）。
+
 ## v2.112.0（2026-12-23，低溫分析的對話）— 控制台單位、Fridge log 選資料夾、重複的標題
 
 - `measure/sweep_ui.SweepPanel.eng_axis(axis, unit)`：1D 即時曲線兩個軸用 `EngFormatter`（只改刻度的顯示；2D 色圖的軸還沒改）。
