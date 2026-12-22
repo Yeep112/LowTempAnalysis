@@ -221,8 +221,13 @@ class Console:
                                   activebackground="#8e0000", activeforeground="white", font=("TkDefaultFont", 11, "bold"),
                                   relief="flat", padx=10, pady=4)
         self.btn_stop.pack(side="left")
-        self.temp_lab = ttk.Label(head, text="溫度：讀取中…", anchor="w", foreground="#555555")    # v0.2.0：Fridge log
-        self.temp_lab.grid(row=1, column=0, columnspan=2, sticky="ew")
+        trow = ttk.Frame(head)                                # v2.108.0：溫度文字＋最近 30 筆樣品溫度的小趨勢線
+        trow.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.temp_lab = ttk.Label(trow, text="溫度：讀取中…", anchor="w", foreground="#555555")    # v0.2.0：Fridge log
+        self.temp_lab.pack(side="left", fill="x", expand=True)
+        self.trend = tk.Canvas(trow, width=120, height=22, highlightthickness=0, bd=0)
+        self.trend.pack(side="right", padx=(6, 0))
+        self.trend_vals = []
 
         self.bar = FlowBar(r, padding=(6, 2))
         self.bar.grid(row=1, column=0, columnspan=2, sticky="ew")
@@ -439,7 +444,9 @@ class Console:
                     cfg = C.load()
                 except (C.ConfigError, ValueError, OSError):
                     cfg = {}
-                self.q.put(("temp", FL.summary(FL.find_dir(cfg))))
+                root_ = FL.find_dir(cfg)
+                self.q.put(("temp", FL.summary(root_)))
+                self.q.put(("trend", [v for _t, v in FL.recent(root_, 30)]))
                 if self.mode == "real":                          # v2.89.0：notebook kernel（開始量測前提醒用）
                     self.kernels(refresh=True)
             except Exception as e:                              # 讀不到溫度不能讓控制台壞掉
@@ -453,6 +460,8 @@ class Console:
                 item = self.q.get_nowait()
                 if item[0] == "temp":
                     self.temp_lab.configure(text=item[1])
+                elif item[0] == "trend":
+                    self.draw_trend(item[1])
                 elif item[0] == "data":
                     for p_ in self.panels.values():
                         p_.add_data(item[1])
@@ -471,6 +480,53 @@ class Console:
                 self.job_lab.configure(text="連不到量測引擎：" + payload)
         if not self._stop.is_set():
             self._drain_job = self.root.after(100, self._drain)
+
+    @staticmethod
+    def trend_points(vals, w=120, h=22, pad=3):
+        """小趨勢線的座標 [x0, y0, x1, y1, …]：最小～最大撐滿高度；全部一樣 → 一條水平線；少於 2 筆 → []。"""
+        vals = [float(v) for v in vals if v is not None and v == v]
+        if len(vals) < 2:
+            return []
+        lo, hi = min(vals), max(vals)
+        span = (hi - lo) or 1.0
+        n = len(vals)
+        out = []
+        for i, v in enumerate(vals):
+            out += [pad + (w - 2 * pad) * i / (n - 1),
+                    (h / 2.0) if hi == lo else (h - pad - (h - 2 * pad) * (v - lo) / span)]
+        return out
+
+    def draw_trend(self, vals):
+        """樣品溫度（Fridge log）最近 30 筆的小趨勢線：看得出還在降、還是已經平了。沒有紀錄就空白。"""
+        self.trend_vals = list(vals or [])
+        try:
+            c = self.trend
+            c.delete("all")
+            pts = self.trend_points(self.trend_vals, int(c.cget("width")), int(c.cget("height")))
+            if pts:
+                c.create_line(*pts, fill="#1565c0", width=1.5)
+                c.create_oval(pts[-2] - 2, pts[-1] - 2, pts[-2] + 2, pts[-1] + 2, fill="#1565c0", outline="")
+        except tk.TclError:
+            pass
+
+    @staticmethod
+    def stop_steps(lines):
+        """最近一次安全停止做到哪：[(True / False, 文字)…]（從引擎的紀錄讀；只顯示，不影響收尾本身）。沒有 → []。"""
+        start = None
+        for i, ln in enumerate(lines or []):
+            if "安全停止：開始" in ln:
+                start = i
+        if start is None:
+            return []
+        out = []
+        for ln in lines[start + 1:]:
+            if "安全停止：" not in ln:
+                continue
+            txt = ln.split("安全停止：", 1)[1].strip()
+            if txt.startswith(("完成", "有項目沒完成")):
+                break
+            out.append(("✗" not in ln, txt))
+        return out
 
     def apply_status(self, st):
         self.status = st
@@ -510,7 +566,10 @@ class Console:
             self.prog["value"] = 0
             if self.prog.winfo_manager():                # v2.99.0：沒在動的時候不顯示灰色的一整條（看起來像壞掉），寫「待命」
                 self.prog.grid_remove()
-            self.job_lab.configure(text={"stopping": "安全停止中…", "error": "✗ " + st.get("error", "")}.get(
+            steps = self.stop_steps(st.get("log")) if st["state"] == "stopping" else []     # v2.108.0：做到哪一步
+            stop_txt = "安全停止中…" + ("　" + "　".join(("✓ " if ok else "✗ ") + t for ok, t in steps) + "　（繼續中）"
+                                      if steps else "")
+            self.job_lab.configure(text={"stopping": stop_txt, "error": "✗ " + st.get("error", "")}.get(
                 st["state"], "● 待命（沒有在動）" if st["state"] == "idle" else ""))
         cur = (st["outputs"].get(self.pick.get()) or {}) if self.pick.get() else {}
         ut = cur.get("unit", "")                         # v2.99.0：目標值旁邊寫單位、現在值

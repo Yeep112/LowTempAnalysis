@@ -1129,8 +1129,10 @@ class SweepPanel:
             self.prog_lab.configure(text=txt)
         q = st.get("queue") or []
         done = (st.get("queue_done") or [])[-5:]
+        starts = self.queue_starts(st) if (st.get("queue_on") or st.get("state") == "measuring") else []
         shown = (tuple((x["id"], x["name"]) for x in q), bool(st.get("queue_on")),
-                 tuple((x.get("id"), x.get("run_id")) for x in done))
+                 tuple((x.get("id"), x.get("run_id")) for x in done),
+                 tuple(self.fmt_clock(t) for t in starts))             # v2.108.0：每一項預計幾點開始（分鐘變了才重畫）
         if shown != self._queue_shown and self._drag is None:     # 拖曳中不要重畫
             self._queue_shown = shown
             keep = self.qlist.curselection()
@@ -1147,6 +1149,7 @@ class SweepPanel:
             for k, x in enumerate(q, start=1):
                 self.qlist.insert("end", f"{k}. {'2D ' if x.get('dim') == 2 else ''}{x['name']}"
                                          f"（{x['points']} 點，約 {SW.fmt_seconds(x['seconds'])}）"
+                                  + (f"　{self.fmt_clock(starts[k - 1])} 開始" if k - 1 < len(starts) else "")
                                   + ("　✎" if x["id"] == self.editing else ""))
                 self._qrows.append(("q", x))
             if keep and keep[0] < len(self._qrows):
@@ -1174,6 +1177,20 @@ class SweepPanel:
         if left <= 0:
             return 0.0, None
         return left, now + left
+
+    @staticmethod
+    def queue_starts(st, now=None):
+        """排隊每一項預計開始的時間：現在＋正在量的剩下多少，再一項一項加上去（估計值，不含換項目之間的斜坡）。"""
+        now = time.time() if now is None else now
+        t = now
+        job = st.get("job") or {}
+        if st.get("state") == "measuring" and job.get("seconds"):
+            t += max(0.0, float(job["seconds"]) - (now - float(job.get("t0") or now)))
+        out = []
+        for x in st.get("queue") or []:
+            out.append(t)
+            t += float(x.get("seconds") or 0)
+        return out
 
     @staticmethod
     def fmt_clock(t, now=None):

@@ -822,6 +822,9 @@ class CommandPalette:
                 self.nearest = True
                 for e in near:
                     self.labels[id(e)] = "≈ " + e[0].strip()
+        if q:                                           # v2.108.0：最後一項「在設定裡找」（設定頁裡的選項也找得到）
+            self.shown = list(self.shown) + [(f"⚙ 在設定裡找「{q}」", "打開 ⚙ 設定，跳到含這個字的那一項（再按 Enter 找下一個）", q,
+                                               lambda q=q: self.app.find_setting(q), "action:find_setting")]
         self._fill_grouped(grouped=bool(q) and not self.nearest and len(self.shown) > 5)
         self.describe()
 

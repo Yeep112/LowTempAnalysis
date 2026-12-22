@@ -102,6 +102,24 @@ def latest(root, channel=SAMPLE, now=None, kind="T"):
     return None
 
 
+def recent(root, n=30, channel=SAMPLE, now=None, kind="T"):
+    """最近 n 筆 [(datetime, 數值)]（舊 → 新；控制台的小趨勢線用，v2.108.0）。只讀檔案尾巴；今天不夠就補昨天的。讀不到回 []。"""
+    if not root:
+        return []
+    now = now or dt.datetime.now()
+    out = []
+    for day in (now.date(), now.date() - dt.timedelta(days=1)):
+        try:
+            lines = _tail_lines(file_for(root, channel, day, kind))
+        except OSError:
+            continue
+        got = [g for g in (parse_line(ln) for ln in lines) if g]
+        out = got + out
+        if len(out) >= n:
+            break
+    return out[-n:]
+
+
 def read_day(root, channel, day, kind="T"):
     """一整天的紀錄 [(datetime, 數值)]（給 run 前後的溫度、之後畫圖用）。讀不到回 []。"""
     out = []

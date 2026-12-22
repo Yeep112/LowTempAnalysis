@@ -2454,6 +2454,12 @@ class OutputMixin:
             canvas.draw()
 
     def _close(self):
+        try:                                          # v2.108.0：關閉前要存畫面 / 設定：先說一聲（慢的磁碟上不會像當掉）
+            if self._save_job is not None and self.db:
+                self.status("正在存這個資料庫的設定，馬上關閉…", "info")
+                self.root.update_idletasks()
+        except Exception:
+            pass
         try:
             self.perf.flush()
         except Exception:

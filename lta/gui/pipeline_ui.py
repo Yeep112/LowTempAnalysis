@@ -136,8 +136,7 @@ class PipelineDialog:
             pr.pack(fill="x", **pad)
             tk.Label(pr, text="預覽哪一筆", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
             names = [f"run {i.run_id}" for i in infos[:40]]
-            if not getattr(infos[0], "is_2d", False):                # v2.107.0：1D 可以把前 3 筆處理後疊在一起看
-                names.append(self.MULTI)
+            names.append(self.MULTI)                                 # v2.107.0：前 3 筆處理後疊在一起（v2.108.0：2D 疊各自中間那一條）
             cur = getattr(self, "prev_run", None)
             self.prev_var = tk.StringVar(value=self.MULTI if (getattr(self, "prev_multi", False) and self.MULTI in names)
                                          else f"run {cur}" if cur in [i.run_id for i in infos[:40]] else names[0])
@@ -167,9 +166,9 @@ class PipelineDialog:
         from ..core.registry import Item
         from ..core import measurement as M
         app = self.app
-        infos = [i for i in (app._selected_infos() if app.db else []) if not getattr(i, "is_2d", False)][:n]
+        infos = list(app._selected_infos() if app.db else [])[:n]
         if not infos:
-            return None, "在資料清單選幾筆 1D 資料。"
+            return None, "在資料清單選幾筆資料。"
         steps = PL.active_steps(PL.normalize(app._pipeline), app.category)
         curves, labs = [], ("", "")
         for info in infos:
@@ -177,9 +176,15 @@ class PipelineDialog:
             if ds is None:
                 self._load_bg(info.run_id)
                 return None, f"讀取 run {info.run_id} 中…（讀好就畫）"
+            f = lambda ax: f"{M.strip_unit(ax.name)} ({ax.unit})" if ax.unit else M.strip_unit(ax.name)
+            if getattr(info, "is_2d", False):                        # 2D：中間那一條掃描
+                m = Item(ds, "", "#2563eb", steps=steps).map2d()
+                r = m.z.values.shape[0] // 2
+                curves.append((m.fast.values[r], m.z.values[r], f"run {info.run_id}"))
+                labs = (f(m.fast), f(m.z))
+                continue
             c = Item(ds, "", "#2563eb", steps=steps).curve()
             curves.append((c.x.values, c.y.values, f"run {info.run_id}"))
-            f = lambda ax: f"{M.strip_unit(ax.name)} ({ax.unit})" if ax.unit else M.strip_unit(ax.name)
             labs = (f(c.x), f(c.y))
         return (curves, labs), ""
 

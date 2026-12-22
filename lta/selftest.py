@@ -7098,9 +7098,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _st7 = _PLx.active_steps(_PLx.normalize(app._pipeline), app.category)
             _tm7 = _dlg.step_times(app.cache.get(_rid_pv), _st7, getattr(_i7, "is_2d", False))
             assert len(_tm7) == (len(_st7) if not getattr(_i7, "is_2d", False) else min(len(_st7), 1)), (_tm7, _st7)
-            if not getattr(_i7, "is_2d", False):
-                _md7, _w7 = _dlg.multi_data()
-                assert _md7 is not None and 1 <= len(_md7[0]) <= 3 and _md7[0][0][2] == f"run {_rid_pv}", (_md7, _w7)
+            _md7, _w7 = _dlg.multi_data()                         # v2.108.0：2D 也可以（各自中間那一條）
+            assert _md7 is not None and 1 <= len(_md7[0]) <= 3 and _md7[0][0][2] == f"run {_rid_pv}", (_md7, _w7)
+            assert len(_md7[0][0][0]) == len(_md7[0][0][1]) > 1
             if _dlg.win.winfo_exists() not in (0, False, None):    # （模擬的視窗沒有內容：只在真的 Tk 檢查按鈕）
                 assert {"bg", "linearize"} <= set(_dlg.detail_buttons), _dlg.detail_buttons
             _dlg._open_detail(_PLx.DETAIL["bg"])
@@ -7553,6 +7553,18 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert sd_.find("zzqqxx不存在") is None and "找不到" in sd_.find_lab.cget("text")
                 assert sd_.find_all("透明背景"), "設定頁少了「複製圖用透明背景」"
                 assert sd_.find("") is None
+                # v2.108.0：Ctrl+K 打字 → 最後一項「在設定裡找」；Esc 取消背景讀檔
+                _cp8 = app._guide().CommandPalette(app, "圖例")
+                root.update()
+                assert any(e_[4] == "action:find_setting" for e_ in _cp8.shown), [e_[0] for e_ in _cp8.shown][-4:]
+                _cp8.win.destroy()
+                _sd8 = app.find_setting("透明背景")
+                assert _sd8.find_var.get() == "透明背景" and _sd8._find_last[0] == "透明背景"
+                _sd8.win.destroy()
+                assert app._cancel_load() is None, "沒有在讀檔時 Esc 不動作"
+                _g8 = app._compute_gen
+                app._loading = _g8
+                assert app._cancel_load() == "break" and app._compute_gen == _g8 + 1 and app._loading is None
                 # v2.104.0：設定「效能」那一節有「最近 7 天最慢的 5 件事」
                 assert any("最近 7 天最慢的 5 件事" in x_ for v_ in tab_texts.values() for x_ in v_), "設定頁少了「最近 7 天最慢的 5 件事」"
                 assert sd_.week_lab.cget("text"), "最近 7 天的摘要不能空白"

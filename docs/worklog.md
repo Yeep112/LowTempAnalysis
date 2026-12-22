@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.108.0（2026-12-22）— 30 項建議第四批（量測控制台、流暢度）：30 項做完
+
+- `measure/sweep_ui`：`queue_starts(st, now)`，排隊列每一項「HH:MM 開始」（`shown` 的 key 多了格式化後的時間，分鐘變了才重畫）。
+- `measure/fridgelog.recent(root, n)`（只讀檔案尾巴）；`measure/gui`：`trend`（120×22 的 Canvas）、`trend_points`、`draw_trend`（在原本 30 秒一次的 `_temp_loop` 裡順便讀，沒有新的執行緒）。
+- `measure/gui.Console.stop_steps(lines)`：**從引擎的紀錄文字讀**做到哪一步，只顯示在 `job_lab`；`engine._safe_stop_run`、`safety.stop_plan` 完全沒動。
+- `app._cancel_load`（Esc；把 `_compute_gen` 加一，背景執行緒下一筆就停）、`app.find_setting(q)`、`CommandPalette.refresh` 打字時加一項 `action:find_setting`（分組後不一定在最後一列）、
+  `pipeline_ui.multi_data` 2D 用 `map2d()` 中間那一條、`_close` 存檔前先寫狀態。
+- 盤點後本來就有的：23 控制台的即時曲線（`SweepPanel.add_data／redraw／_draw_map`）、28 換資料庫（背景開、縮圖滑到才算）、30 Telegram 待送（右下角 `net_lab` 寫幾筆待同步）、27 的進度（`_set_busy` 的「讀取資料 k/n」）。
+- 還沒做：啟動時 scipy 改成用到才載入（等使用者電腦的 `startup_steps` 紀錄：開 AI 連線後 `get_perf_log` 的 `startup_steps_median_s`）。
+
 ## v2.107.0（2026-12-22）— 30 項建議第三批（資料處理、匯出、設定）
 
 - `settings_dialog`：`find_all(q)`／`find(q, again)`（會 `_build_all()`；捲到那一項、tk.Label 閃一下）；`copy_transparent` 選項。

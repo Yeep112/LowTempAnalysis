@@ -230,6 +230,18 @@ def check_fridgelog():
         assert got is not None and got["time"].day == 21
         txt = FL.summary(tmp, now=now)
         assert "樣品（FSE） 52.1 mK（剛剛）" in txt and "MXC" in txt, txt
+        # v2.108.0：最近幾筆（小趨勢線用）：舊 → 新、最後一筆 = latest；讀不到回 []
+        rc = FL.recent(tmp, 30, "CH9", now=now)
+        assert rc and rc == sorted(rc) and abs(rc[-1][1] - 0.0521) < 1e-9 and len(FL.recent(tmp, 2, "CH9", now=now)) <= 2, rc
+        assert FL.recent(None) == [] and FL.recent(tmp, 30, "CH7", now=now) == []
+        from .gui import Console as _C8
+        pts = _C8.trend_points([1.0, 0.5, 0.25], w=120, h=22, pad=3)
+        assert len(pts) == 6 and pts[0] == 3 and pts[4] == 117 and pts[1] == 3 and pts[5] == 19, pts   # 高的在上面
+        assert _C8.trend_points([0.05]) == [] and _C8.trend_points([2, 2, 2])[1::2] == [11.0, 11.0, 11.0]
+        lg = ["10:00:00 設定 I", "10:00:01 安全停止：開始", "10:00:02 安全停止：I → 0", "10:00:03 ✗ 安全停止：Vg 沒辦法歸零（x）",
+              "10:00:04 安全停止：關掉 k.output"]
+        assert _C8.stop_steps(lg) == [(True, "I → 0"), (False, "Vg 沒辦法歸零（x）"), (True, "關掉 k.output")], _C8.stop_steps(lg)
+        assert _C8.stop_steps(lg + ["10:00:05 安全停止：完成", "10:01:00 安全停止：開始"]) == [] and _C8.stop_steps([]) == []
         assert FL.summary(None).startswith("溫度：找不到")
         assert FL.fmt_temp(1.5) == "1.5 K" and FL.fmt_temp(None) == "—"
         os.environ[FL.ENV] = tmp
@@ -955,6 +967,8 @@ def check_v295():
     assert SU.SweepPanel.fmt_clock(now + 140, now) == time.strftime("%H:%M", time.localtime(now + 140))
     assert "/" in SU.SweepPanel.fmt_clock(now + 3 * 86400, now)
     assert SU.SweepPanel.queue_eta({"queue": []}, now) == (0.0, None)
+    assert SU.SweepPanel.queue_starts(st, now) == [now + 60, now + 90]        # v2.108.0：每一項預計幾點開始
+    assert SU.SweepPanel.queue_starts({"state": "idle", "queue": [{"seconds": 30}, {"seconds": 5}]}, now) == [now, now + 30]
     # Telegram 總結：實際花了多久
     head, lines = NT.message("queue", {"runs": [{"run_id": 3, "db": "a.db"}], "left": 0, "elapsed": 3725})
     assert any("實際花了 1 小時 2 分" in x for x in lines), lines

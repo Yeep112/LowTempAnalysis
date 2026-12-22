@@ -645,6 +645,7 @@ class App(OutputMixin, MeasureMixin):
         self.root.bind("<Right>", lambda e: self._step_cut(e, 1), add="+")
         self.root.bind("<Shift-Left>", lambda e: self._step_cut(e, -5), add="+")
         self.root.bind("<Shift-Right>", lambda e: self._step_cut(e, 5), add="+")
+        self.root.bind("<Escape>", self._cancel_load, add="+")          # v2.108.0：Esc 取消還在讀的資料
         for _c in ("<KeyPress-p>", "<KeyPress-P>"):          # v2.106.0：P = 把現在的讀值釘在圖上（兩個點看 ΔX、ΔY、斜率）
             self.root.bind(_c, self._key_pin, add="+")
         for _c in ("<KeyPress-c>", "<KeyPress-C>"):          # v2.105.0：C = 收起 / 顯示切線圖（打字中、沒有切線圖時不動作）
@@ -12082,6 +12083,23 @@ class App(OutputMixin, MeasureMixin):
             self._compute_gen += 1
             self._set_busy(None)
             self._show(a, items, params)
+
+    def _cancel_load(self, event=None):
+        """Esc：取消背景讀檔（一次選很多筆、讀到一半不想等）。正在讀的那一筆讀完就停，已經讀好的留在快取。"""
+        if getattr(self, "_loading", None) is None or self._loading != self._compute_gen:
+            return None
+        self._compute_gen += 1
+        self._loading = None
+        self._set_busy(None)
+        self.status("取消讀取了（已經讀好的留著；再選一次就會繼續）", "info")
+        return "break"
+
+    def find_setting(self, q):
+        """打開 ⚙ 設定並跳到含這個字的那一項（Ctrl+K 的「在設定裡找」用）。"""
+        dlg = self.open_settings()
+        dlg.find_var.set(q)
+        dlg.find(q)
+        return dlg
 
     def _load_then_plot(self, ids):
         """選到還沒讀進來的 run：先在背景讀（畫面不會卡住），讀完再畫。"""
