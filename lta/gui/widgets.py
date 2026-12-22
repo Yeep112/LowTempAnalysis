@@ -42,6 +42,57 @@ def install_cursor_end(root):
 
 
 
+def nudge_text(text, direction, big=False):
+    """數字字串往上 / 往下調一格（最後一位數；big = 十倍）。不是單純的數字回 None。
+    "0.35" ↑ → "0.36"；"12" ↑ → "13"；"1.5e-6" ↑ → "1.6e-6"；小數位數照原本的。"""
+    import re
+    m = re.fullmatch(r"\s*([+-]?)(\d+)(?:\.(\d+))?(?:([eE])([+-]?\d+))?\s*", text or "")
+    if not m:
+        return None
+    sign, ip, fp, e, ex = m.groups()
+    nd = len(fp or "")
+    val = int(sign + ip + (fp or ""))
+    val += (10 if big else 1) * (1 if direction > 0 else -1)
+    neg = val < 0
+    digits = str(abs(val)).rjust(nd + 1, "0")
+    out = ("-" if neg else "") + (digits[:-nd] + "." + digits[-nd:] if nd else digits)
+    return out + (e + ex if e else "")
+
+
+def _nudge(event, direction):
+    w = event.widget
+    try:
+        if str(w.cget("state")) in ("readonly", "disabled"):
+            return None
+        new = nudge_text(w.get(), direction, big=bool(event.state & 0x0001))
+        if new is None:
+            return None
+        tv = str(w.cget("textvariable") or "")
+        if tv:
+            w.setvar(tv, new)                    # 一次寫好（先刪再打會讓參數短暫變成空白）
+        else:
+            w.delete(0, "end")
+            w.insert(0, new)
+        w.icursor("end")
+        w.event_generate("<<LtaNudged>>")
+    except Exception:
+        return None
+    return "break"
+
+
+def install_number_nudge(root):
+    """所有單行輸入框：裡面是數字時，↑ / ↓ 調最後一位數，Shift 一次十格（v2.105.0）。不是數字的不動作。
+    自己另外綁了 ↑ / ↓ 的輸入框（搜尋、Ctrl+K）照它自己的。"""
+    if getattr(root, "_lta_nudge", False):
+        return
+    for cls in ("TEntry", "Entry"):
+        root.bind_class(cls, "<Up>", lambda e: _nudge(e, 1), add="+")
+        root.bind_class(cls, "<Down>", lambda e: _nudge(e, -1), add="+")
+        root.bind_class(cls, "<Shift-Up>", lambda e: _nudge(e, 1), add="+")
+        root.bind_class(cls, "<Shift-Down>", lambda e: _nudge(e, -1), add="+")
+    root._lta_nudge = True
+
+
 NO_WHEEL_CLASSES = ("TCombobox", "TSpinbox", "Spinbox")
 
 

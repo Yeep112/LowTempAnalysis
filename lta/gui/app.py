@@ -641,6 +641,8 @@ class App(OutputMixin, MeasureMixin):
         self.root.bind("<Delete>", self._delete_cut, add="+")
         self.root.bind("<BackSpace>", self._delete_cut, add="+")
         self.root.bind("<F11>", self.toggle_focus)
+        for _c in ("<KeyPress-c>", "<KeyPress-C>"):          # v2.105.0：C = 收起 / 顯示切線圖（打字中、沒有切線圖時不動作）
+            self.root.bind(_c, self._key_cut_panel, add="+")
         # 別的軟體傳來的訊息（yeep-core yeepmsg，v2.54.0）：打開時、視窗回到前面時看一次收件匣（不輪詢）
         self.root.bind("<FocusIn>", lambda e: e.widget is self.root and self._check_inbox(), add="+")
         self.root.after(1500, self._check_inbox)
@@ -1218,8 +1220,9 @@ class App(OutputMixin, MeasureMixin):
         self.count_chip.pack(side="right")
         self.count_chip.configure(cursor="hand2")
         self.count_chip.bind("<Button-1>", lambda e: self.toggle_only_selected())
-        Tooltip(self.count_chip, lambda: "點一下回到全部的 run" if getattr(self, "_only_sel", None) is not None else
-                "點一下「只看選取」：清單只列選取的 run，檢查有沒有選錯（取消選取的還留著，可以再選回來）")
+        Tooltip(self.count_chip, lambda: (self.selection_summary() + "\n" if self.selection_summary() else "") + (
+                "點一下回到全部的 run" if getattr(self, "_only_sel", None) is not None else
+                "點一下「只看選取」：清單只列選取的 run，檢查有沒有選錯（取消選取的還留著，可以再選回來）"))
         self._list_head = row
         fr = tk.Frame(data, bg=T.CARD)
         fr.pack(fill="x", pady=(8, 2))
@@ -1235,7 +1238,7 @@ class App(OutputMixin, MeasureMixin):
                       "・好幾個條件用空白分開 = 全部都要符合\n"
                       "・按 ↓ 叫出最近用過的搜尋（按 Enter 或離開搜尋框時記住）")
         Tooltip(self._filter_entry, search_tip)
-        self.filter_var.trace_add("write", lambda *a: (self._fill_tree(), self._check_search()))
+        self.filter_var.trace_add("write", lambda *a: self._filter_typed())
         self._filter_entry.bind("<Down>", lambda e: (self.show_search_history(), "break")[1])
         self._filter_entry.bind("<Return>", lambda e: self._remember_search())
         self._filter_entry.bind("<KP_Enter>", lambda e: self._remember_search())
@@ -3046,6 +3049,15 @@ class App(OutputMixin, MeasureMixin):
                 return k
         return None
 
+    def _key_cut_panel(self, event=None):
+        if event is not None and (self._focus_is_text() or (event.state & 0x000C)        # 打字中、Ctrl／Alt 組合鍵 → 不是這個
+                                  or event.widget.winfo_toplevel() is not self.root):
+            return None
+        if self.cut_panel_index() is None:
+            return None
+        self.toggle_cut_panel()
+        return "break"
+
     def toggle_cut_panel(self, show=None):
         """v2.102.0：收起 / 顯示色圖下面（或右邊）的切線圖；收起來時點色圖照樣加切線（記著），色圖放大填滿。"""
         k = self.cut_panel_index()
@@ -3150,6 +3162,9 @@ class App(OutputMixin, MeasureMixin):
             for k, g in enumerate(gs_all):
                 ax = g["main"]
                 if not ax.get_visible():
+                    continue
+                if getattr(ax, "_lta_cutpanel", False) and not ax.lines:     # v2.105.0：還沒有切線 → 不放空白縮圖（名稱已經有 ✂）
+                    cache.pop((skey, k, g["label"]), None)
                     continue
                 bb = ax.get_window_extent()
                 x0, x1 = int(max(bb.x0 * sx, 0)), int(min(bb.x1 * sx, W))
@@ -6729,6 +6744,43 @@ class App(OutputMixin, MeasureMixin):
             return
         self.count_chip.set(f"{s} / {n} 已選" + (f" · 藏 {h}" if h else ""), fg=a["text"] if s or h else T.MUTED,
                             bg=a["soft"] if s or h else T.CHIP)
+
+    FILTER_DEBOUNCE_RUNS = 300
+
+    def _filter_typed(self):
+        """搜尋框的字變了。run 很多（> 300）時停 0.18 秒才重列，連續打字不會每個字都重列一次（v2.105.0）；少的照舊馬上列。"""
+        job = getattr(self, "_filter_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+            self._filter_job = None
+
+        def go():
+            self._filter_job = None
+            self._fill_tree()
+            self._check_search()
+        if len(getattr(self, "all_runs", None) or ()) > self.FILTER_DEBOUNCE_RUNS:
+            self._filter_job = self.root.after(180, go)
+        else:
+            go()
+
+    def selection_summary(self):
+        """v2.105.0：選了什麼的一行摘要（「選 6 筆：run 12–31、T 1.6–20 K」）；沒選回 ""。只看清單已有的資訊，不讀資料。"""
+        try:
+            ids = sorted(int(i) for i in self.tree.selection())
+        except Exception:
+            ids = []
+        if not ids:
+            return ""
+        by = {r.run_id: r for r in (getattr(self, "all_runs", None) or [])}
+        parts = [f"run {ids[0]}" if len(ids) == 1 else f"run {ids[0]}–{ids[-1]}"]
+        ts = sorted(by[i].T_K for i in ids if i in by and by[i].T_K is not None)
+        if ts:
+            f = lambda v: (f"{v * 1000:g} mK" if v < 1 else f"{v:g} K")
+            parts.append(f"T {f(ts[0])}" if ts[0] == ts[-1] else f"T {f(ts[0])} – {f(ts[-1])}")
+        return f"選 {len(ids)} 筆：" + "、".join(parts)
 
     def toggle_only_selected(self, on=None):
         """「只看選取」：清單只列目前選取的 run（看有沒有選錯：取消選取的那幾筆還留在清單裡，可以再選回來）；
@@ -14464,6 +14516,8 @@ def prepare(root):
         pass
     from .widgets import install_cursor_end, install_no_wheel_change
     install_cursor_end(root)                # 每個文字輸入框：點進去游標放在文字最後
+    from .widgets import install_number_nudge
+    install_number_nudge(root)              # v2.105.0：數字輸入框 ↑ ↓ 調最後一位數（Shift 十格）
     install_no_wheel_change(root)           # 下拉選單、數字框：滾輪不換選項，照樣捲動參數區（使用者 2026-12-16）
 
 

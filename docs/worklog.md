@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.105.0（2026-12-22）— 30 項建議第一批（輕量的小東西）
+
+使用者 2026-12-22：30 項建議「都做，並且要保持輕量化，不要太重」→ 不加套件、不加常駐背景工作；每項用 class 綁定或現有資料。
+- 做了：`widgets.nudge_text`／`install_number_nudge`（TEntry／Entry 的 class 綁定，有 textvariable 時一次 `setvar`）；`app._key_cut_panel`（C）；
+  `app.selection_summary()`（放在「已選」chip 的提示，沒有另外佔一列）；`app._filter_typed`（`all_runs` > `FILTER_DEBOUNCE_RUNS`=300 才延後 180 ms，少的照舊馬上列，測試不用改）；
+  `_grab_panel_thumbs` 切線圖沒有線就不放縮圖。
+- 盤點後本來就有的（不用做）：1 清單點標題排序（`_sort_by`）、3 右鍵選同一組的所有溫度、8 3D 視角（elev／azim 參數）、13 改過的參數「●」點一下回預設、15 分析組合。
+- 還沒做（下一批起）：5 滾輪縮放（注意：圖的空白處點兩下已經是專注模式，不能再拿來回全圖）、6 讀值框釘住＋Δ、7 圖例 hover 加粗、9 色條拖動上下限、
+  12 切線鍵盤移動、16 預覽疊 3 筆、17 步驟耗時、18–20 匯出、21–24 控制台、25 設定搜尋、26 第一次用的說明、27 讀檔進度、28–30。
+
 ## v2.104.0（2026-12-22）— 效能紀錄：一週最慢 5 件事、啟動各步驟
 
 - `gui/perflog.py`：`counts_as_slow`／`NOT_SLOW`、`week_top(entries, n, days)`、`startup_breakdown`（最近 5 次中位數）、`entry_name`（舊版沒名稱的 startup 補說明）；

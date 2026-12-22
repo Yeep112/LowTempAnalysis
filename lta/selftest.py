@@ -5648,6 +5648,24 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app.toggle_cut_panel() is True
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            # v2.105.0：快捷鍵 C 收起 / 顯示（打字中不動作）
+            class _Ev:
+                state = 0
+                widget = app.root
+            app.root.focus_set()
+            root.update()
+            assert app._key_cut_panel(_Ev()) == "break"
+            _plot_done()
+            assert not _PN.groups(app.fig)[_kc]["main"].get_visible(), "按 C 要收起切線圖"
+            app._filter_entry.focus_set()
+            root.update()
+            if app._focus_is_text():                      # （沒有焦點的測試環境就跳過這一步）
+                assert app._key_cut_panel(_Ev()) is None, "打字中按 C 不能收起切線圖"
+            app.root.focus_set()
+            root.update()
+            assert app._key_cut_panel(_Ev()) == "break"
+            _plot_done()
+            assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
             app.features.select("切換電流 Ic vs B（磁場）")
             _plot_done()
             _lap("座標範圍")
@@ -8024,6 +8042,51 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             # 疊圖中間的分界：拖到 60 % 高度 → 微分佔 35 %
             _sp = next(t for t in app._tools if type(t).__name__ == "SplitTool")
             assert _sp.handles(), "疊圖要有可以拖的分界"
+            # v2.105.0：數字輸入框 ↑ ↓ 調最後一位數（Shift 十格）；不是數字的不動
+            from .gui import widgets as _WN
+            assert _WN.nudge_text("0.35", 1) == "0.36" and _WN.nudge_text("12", -1, big=True) == "2"
+            assert _WN.nudge_text("1.5e-6", 1) == "1.6e-6" and _WN.nudge_text("0.00", -1) == "-0.01"
+            assert _WN.nudge_text("T_1.6K", 1) is None and _WN.nudge_text("", 1) is None
+            _nv = tk.StringVar(value="0.50")
+            from tkinter import ttk as _ttkN
+            _ne = _ttkN.Entry(app.root, textvariable=_nv)
+            _nw = []
+            _nv.trace_add("write", lambda *a_: _nw.append(_nv.get()))
+
+            class _NE:
+                state = 0
+                widget = _ne
+            assert _WN._nudge(_NE(), 1) == "break" and _nv.get() == "0.51" and _nw == ["0.51"], (_nv.get(), _nw)
+            _NE.state = 1
+            assert _WN._nudge(_NE(), -1) == "break" and _nv.get() == "0.41"
+            _nv.set("abc")
+            assert _WN._nudge(_NE(), 1) is None and _nv.get() == "abc"
+            _ne.destroy()
+            # v2.105.0：選取摘要、run 很多時搜尋框停一下才重列
+            _sm = app.selection_summary()
+            assert _sm.startswith("選 ") and "run " in _sm, _sm
+            _o_all, _fills = app.all_runs, []
+            _o_fill = app._fill_tree
+            app._fill_tree = lambda *a_, **k_: (_fills.append(1), _o_fill(*a_, **k_))[1]
+            try:
+                app.filter_var.set("zz")
+                assert len(_fills) == 1 and app._filter_job is None, "run 少的時候打字馬上重列"
+                app.all_runs = list(_o_all) * (app.FILTER_DEBOUNCE_RUNS // max(len(_o_all), 1) + 2)
+                _fills.clear()
+                for _t in ("z", "zy", "zyx"):
+                    app.filter_var.set(_t)
+                assert not _fills and app._filter_job is not None, "run 很多：連續打字先不重列"
+                app.all_runs = _o_all
+                _te = time.time() + 3
+                while app._filter_job is not None and time.time() < _te:
+                    root.update()
+                    time.sleep(0.02)
+                assert len(_fills) == 1, ("停下來只重列一次", len(_fills))
+            finally:
+                app.all_runs = _o_all
+                app._fill_tree = _o_fill
+                app.filter_var.set("")
+            _plot_done()
             # v2.103.0：清單欄寬的量測有快取（同一欄一樣的字只量一次）；重量一次結果一樣
             app._fill_tree()
             _cw = {c_: app.tree.column(c_, "width") for c_ in app.tree["columns"]}
