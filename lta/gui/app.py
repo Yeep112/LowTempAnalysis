@@ -603,7 +603,7 @@ class App(OutputMixin, MeasureMixin):
             t_ = now
         self._build_lap = lap
         self._build_header()
-        lap("視窗：上方列")
+        lap("視窗：上方列")                              # （有再細分時，這一項是剩下的：右邊那排按鈕）
         body = tk.Frame(self.root, bg=T.BG)
         body.pack(fill="both", expand=True, padx=10, pady=(10, 6))
         self._body = body                                      # v2.89.0：🔬 量測分頁切換時藏起來
@@ -700,6 +700,7 @@ class App(OutputMixin, MeasureMixin):
         except Exception:
             pass
         self.logo_mark.pack(side="left", padx=(0, 10))
+        getattr(self, "_build_lap", lambda n: None)("上方列·圖示")
         tf = tk.Frame(logo, bg=T.HEADER)
         tf.pack(side="left")
         tk.Label(tf, text="低溫量測分析", bg=T.HEADER, fg=T.HEADER_TEXT, font=T.font(15, "bold")).pack(anchor="w")
@@ -713,7 +714,9 @@ class App(OutputMixin, MeasureMixin):
         self.version_badge.pack(side="left", padx=(8, 0))
         self.version_badge.bind("<Button-1>", lambda e: self._badge_click())
         self._running_version = __version__
+        getattr(self, "_build_lap", lambda n: None)("上方列·標題文字")
         self._build_measure_btn(sub)                    # v2.88.0：🔬 量測（只有量測電腦；取代英文副標，標題列不會變寬）
+        getattr(self, "_build_lap", lambda n: None)("上方列·量測按鈕")
 
         right = tk.Frame(h, bg=T.HEADER)
         right.pack(side="left", fill="x", expand=True, pady=12, padx=(0, 16))
@@ -721,6 +724,7 @@ class App(OutputMixin, MeasureMixin):
         self.db_var = tk.StringVar()
         self.db_combo = ttk.Combobox(right, textvariable=self.db_var, state="readonly", font=T.font(10))
         self.db_combo.pack(side="left", fill="x", expand=True, ipady=2)
+        getattr(self, "_build_lap", lambda n: None)("上方列·資料庫選單")
         self.db_combo.bind("<<ComboboxSelected>>", lambda e: self.open_db(self._db_paths.get(self.db_var.get())))
         # v2.85.0：點下拉選單 → 可以打字搜尋、⭐ 常用排前面的小視窗（資料庫很多也找得到）；設定 db_picker 關掉 = 原本的下拉
         self.db_combo.bind("<Button-1>", lambda e: self.open_db_picker() if self.gui_settings.get("db_picker", True) else None,
@@ -728,6 +732,7 @@ class App(OutputMixin, MeasureMixin):
         Tooltip(self.db_combo, lambda: (self._db_paths.get(self.db_var.get()) or (self.db.path if self.db else ""))
                 or "還沒開啟資料庫")
         self._build_find_box(right)                     # v2.76.0：🔍 找功能（Ctrl+K 的搜尋框直接放在上面，看得到）
+        getattr(self, "_build_lap", lambda n: None)("上方列·找功能")
         self._mode_btn = ttk.Button(right, text="🔰 簡單" if self.ui_simple() else "🧰 完整", style="Header.TButton",
                                     command=lambda: self.set_ui_mode("完整" if self.ui_simple() else "簡單"))
         self._mode_btn.pack(side="left", padx=(8, 0))
