@@ -342,6 +342,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         from . import fx as _FX                 # v2.115.0：外觀效果（回饋性按鈕、漸層、動態島）；⚙ 設定可以關
         _FX.set_on(self.gui_settings.get("fx", True))
         _FX.install_feedback(root)
+        from ..core import physics as _PH
+        _PH.set_resid(self.gui_settings.get("fit_resid", True))     # v2.125.0：擬合的殘差小圖
         PL.set_ref_loader(self._ref_data)       # v2.121.0：資料處理的「參考 run」從這個資料庫讀另一筆
         T.setup_ttk(self.style, "1D")
 

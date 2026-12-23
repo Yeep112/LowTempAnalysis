@@ -1,6 +1,8 @@
 """電阻：在指定範圍內直線擬合。I→V 擬合 V = R·I + V0；V→I 擬合 I = G·V + I0，R = 1/G。"""
 import numpy as np
 
+from ..core import fitreport as FR
+from ..core.physics import fmt_pm
 from ..core.registry import P, Result, analysis
 from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
 
@@ -23,7 +25,7 @@ def resistance(fig, items, p):
     gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
     ax_c = fig.add_subplot(gs[0])
     ax_r = fig.add_subplot(gs[1])
-    pts, lines, rows = [], [], []
+    pts, lines, rows, fits = [], [], [], []
     for it, c in zip(items, curves):
         x, y = c.x.values, c.y.values
         m = np.isfinite(x) & np.isfinite(y) & (x >= lo) & (x <= hi)
@@ -43,16 +45,22 @@ def resistance(fig, items, p):
         ax_c.plot(xx / sx, (slope * xx + icpt) / sy, "-", color=it.color, lw=1, gid="nohover")
         if not getattr(ax_c, "_lta_resid", False) and len(items) <= 3:    # v2.81.0：擬合的殘差（第一筆）
             from ..core.physics import residual_inset
-            residual_inset(ax_c, x[m], y[m] - (slope * x[m] + icpt), sx, sy, color=it.color)
+            residual_inset(ax_c, x[m], y[m] - (slope * x[m] + icpt), sx, sy, color=it.color,
+                           data=(np.concatenate([np.asarray(q.x.values, float) for q in curves]) / sx,
+                                 np.concatenate([np.asarray(q.y.values, float) for q in curves]) / sy))
             ax_c._lta_resid = True
         pts.append((it.T if it.T is not None else it.run_id, R, it.color, dR))
         rows.append([it.run_id, it.T, R, dR])
-        lines.append(f"run {it.run_id:>4}  {it.label:<14} R = {R:.6g} ± {dR:.2g} Ω（{int(m.sum())} 點）")
+        rep = FR.make("直線擬合", [FR.par("R", R, dR, "Ω")], y=y[m], pred=slope * x[m] + icpt, k=2,
+                      rmse_unit=yl[yl.rfind("(") + 1:-1] if yl.endswith(")") else "", rmse_scale=sy,
+                      run=it.run_id, label=it.label)
+        fits.append(rep)
+        lines.append(FR.line(rep, low_r2=np.isfinite(dR) and abs(R) > 3 * dR))    # R ≈ 0（超導態）時 R² 低是正常的
     excl = {t.strip() for t in str(p.get("exclude_runs", "")).split(",") if t.strip()}
     rid_of = {}
     for it in items:
         rid_of[(it.T if it.T is not None else it.run_id)] = it.run_id
-    pick_pts = []
+    pick_pts, rt_rep = [], None
     if pts:
         pts.sort(key=lambda t: t[0])
         keep = [q for q in pts if str(rid_of.get(q[0])) not in excl]
@@ -65,7 +73,9 @@ def resistance(fig, items, p):
         if excl:
             lines.append("R vs T 排除：run " + ", ".join(sorted(excl, key=lambda t: (len(t), t))) + "（空心）")
         if p.get("rt_fit") == RT_FITS[1] and len(keep) >= 3:
-            lines += [""] + _rt_line(ax_r, np.array([q[0] for q in keep], float), np.array([q[1] for q in keep], float))
+            rt_lines, rt_rep = _rt_line(ax_r, np.array([q[0] for q in keep], float), np.array([q[1] for q in keep], float))
+            lines += [""] + rt_lines
+            fits.append(rt_rep)
     shade_range(ax_c, lo, hi, sx)
     ax_c.set_xlabel(xl)
     ax_c.set_ylabel(yl)
@@ -73,24 +83,21 @@ def resistance(fig, items, p):
     ax_r.set_ylabel("R (Ω)")
     cards = []
     if len(rows) == 1:
-        cards.append(("R", f"{rows[0][2]:.5g} Ω"))
+        cards.append(("R", fmt_pm(rows[0][2], rows[0][3], "Ω")))
     elif rows:
         rs = [r[2] for r in rows if np.isfinite(r[2])]
         if rs:
             cards.append(("R", f"{min(rs):.4g} ~ {max(rs):.4g} Ω"))
-    for ln in lines:
-        if ln.startswith("R vs T 直線擬合"):
-            for part in ln.split("，"):
-                if part.startswith("TCR"):
-                    cards.append(("TCR", part.split("=")[-1].strip()))
-    return Result(text="\n".join(lines), cards=cards, export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
+    if rt_rep is not None:
+        cards.append(("TCR", FR.par_text(rt_rep["params"][2]).split("= ", 1)[1]))
+    return Result(text="\n".join(lines), cards=cards, fits=fits, export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
                   hint=SPAN_HINT + " · 右邊 R vs T：點一下點排除 / 放回",
                   span=dict(ax=ax_c, lo="lo", hi="hi", label="擬合範圍"),
                   pick=dict(ax=ax_r, key="exclude_runs", points=pick_pts, label=" run"))
 
 
 def _rt_line(ax, T, R):
-    """R = R₀ + α·T，± 1σ 與 95% 信賴區間（t 分布）、χ²。"""
+    """R = R₀ + α·T，± 1σ 與 95% 信賴區間（t 分布）、χ²。回傳 (文字, rep)。"""
     (alpha, r0), cov = np.polyfit(T, R, 1, cov=True) if len(T) > 3 else (np.polyfit(T, R, 1), None)
     tt = np.linspace(T.min(), T.max(), 50)
     ax.plot(tt, r0 + alpha * tt, "--", color="C3", lw=1.2, gid="nohover", label="R = R₀ + α·T")
@@ -98,19 +105,24 @@ def _rt_line(ax, T, R):
     resid = R - (r0 + alpha * T)
     dof = max(len(T) - 2, 1)
     ssr = float(np.sum(resid ** 2))
-    out = [f"R vs T 直線擬合（{len(T)} 點）：R₀ = {r0:.6g} Ω，α = dR/dT = {alpha:.4g} Ω/K，"
-           f"TCR = α/R₀ = {alpha / r0 if r0 else np.nan:.3g} 1/K"]
+    da = d0 = dtcr = np.nan
+    tcr = alpha / r0 if r0 else np.nan
+    if cov is not None:
+        da, d0 = float(np.sqrt(cov[0, 0])), float(np.sqrt(cov[1, 1]))
+        if r0 and alpha:                              # α、R₀ 相關：用共變異矩陣傳遞
+            dtcr = abs(tcr) * float(np.sqrt(max((da / alpha) ** 2 + (d0 / r0) ** 2 - 2 * cov[0, 1] / (alpha * r0), 0.0)))
+    rep = FR.make("R vs T 直線擬合", [FR.par("R₀", r0, d0, "Ω"), FR.par("α（dR/dT）", alpha, da, "Ω/K"),
+                                   FR.par("TCR（α/R₀）", tcr, dtcr, "1/K")], y=R, pred=r0 + alpha * T, k=2, rmse_unit="Ω")
+    out = FR.lines(rep, low_r2=np.isfinite(da) and abs(alpha) > 3 * da)
     if cov is not None:
         try:
             from scipy.stats import t as _t
             tq = float(_t.ppf(0.975, dof))
         except Exception:
             tq = 1.96
-        da, d0 = float(np.sqrt(cov[0, 0])), float(np.sqrt(cov[1, 1]))
-        out.append(f"　α = {alpha:.4g} ± {da:.2g} Ω/K（95%：{alpha - tq * da:.4g} ~ {alpha + tq * da:.4g}）；"
-                   f"R₀ = {r0:.6g} ± {d0:.2g} Ω")
+        out.append(f"　α 的 95% 信賴區間：{alpha - tq * da:.4g} ~ {alpha + tq * da:.4g} Ω/K")
     out.append(f"　χ² = {ssr:.3g} Ω²，χ²/ν = {ssr / dof:.3g} Ω²（ν = {dof}）")
-    return out
+    return out, rep
 
 
 def _polyfit_cov(x, y):

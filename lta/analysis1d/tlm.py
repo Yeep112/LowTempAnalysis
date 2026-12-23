@@ -10,6 +10,7 @@ import os
 import numpy as np
 
 from ..core import contacts as CT
+from ..core import fitreport as FR
 from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis, item_value
 from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
@@ -192,7 +193,7 @@ def tlm(fig, items, p):
                       export={"tlm_runs": (["run_id", "pads", "L_um", "W_um", "R_ohm"], rows)}, span=span)
     f, extra = _draw_tlm(ax_t, ax_res, pts, p)
     res = _fit_lines(f) + extra
-    return Result(text="\n".join(head + res + [""] + lines), hint=SPAN_HINT, span=span, cards=_cards(f),
+    return Result(text="\n".join(head + res + [""] + lines), hint=SPAN_HINT, span=span, cards=_cards(f), fits=[_rep(f)],
                   export={"tlm_runs": (["run_id", "pads", "L_um", "W_um", "R_ohm"], rows),
                           "tlm_fit": (["Rc_ohm", "dRc_ohm", "RcW_ohm_um", "Rsheet_ohm_sq", "dRsheet", "LT_um", "dLT_um",
                                        "rho_c_ohm_cm2", "R2"],
@@ -260,21 +261,24 @@ def _cards(f, suffix=""):
     return out
 
 
-def _pm(v, d, fmt="{:.4g}"):
-    return fmt.format(v) + (f" ± {fmt.format(d)}" if np.isfinite(d) else "")
+def _rep(f, run=None, name="TLM 直線擬合"):
+    """TLM 擬合 → 統一格式。直線只有 2 個自由參數（截距、斜率），R_c、L_T、ρ_c 都是換算出來的。"""
+    def two(v, d, unit="Ω", tail=""):
+        return _ohm(v, unit) + (f" ± {_ohm(d, unit)}" if np.isfinite(d) else "") + tail
+    ps = [FR.par("R_c", f["rc"], f["d_rc"], "Ω", text=two(f["rc"], f["d_rc"])
+                 + f"（W = {f['W']:g} μm；R_c·W = {f['rcw'] / 1000:.4g} Ω·mm）"),
+          FR.par("R_sheet", f["rsh"], f["d_rsh"], "Ω/□", text=two(f["rsh"], f["d_rsh"], tail="/□")),
+          FR.par("L_T", f["lt"], f["d_lt"], "μm")]
+    if np.isfinite(f["rho_c"]):
+        ps.append(FR.par("ρ_c", f["rho_c"], None, "Ω·cm²"))
+    return FR.make(name, ps, k=2, r2=f["r2"], n=f["n"], rmse=float(np.sqrt(np.mean(f["resid"] ** 2))),
+                   rmse_unit="Ω·μm", run=run)
 
 
 def _fit_lines(f):
-    res = [f"R_c = {_ohm(f['rc'])}" + (f" ± {_ohm(f['d_rc'])}" if np.isfinite(f["d_rc"]) else "")
-           + f"（W = {f['W']:g} μm；R_c·W = {f['rcw'] / 1000:.4g} Ω·mm）",
-           f"R_sheet = {_ohm(f['rsh'], 'Ω')}" + (f" ± {_ohm(f['d_rsh'], 'Ω')}" if np.isfinite(f["d_rsh"]) else "") + "/□",
-           f"L_T = {_pm(f['lt'], f['d_lt'])} μm" + (f"，ρ_c = {f['rho_c']:.3g} Ω·cm²" if np.isfinite(f['rho_c']) else ""),
-           f"　⚠ {LT_NOTE}",
-           f"R² = {f['r2']:.4f}（{f['n']} 個點）"]
+    res = FR.lines(_rep(f)) + [f"　⚠ {LT_NOTE}"]
     if f["rcw"] < 0:
         res.append("注意：截距是負的（接觸電阻 < 0），通常是間距表寫錯、接點品質差異大或點太少")
-    if np.isfinite(f["d_lt"]) and f["lt"] and abs(f["d_lt"] / f["lt"]) > 0.5:
-        res.append(f"注意：L_T 的相對誤差 {abs(f['d_lt'] / f['lt']) * 100:.0f}%，這組資料不適合報告 L_T")
     return res
 
 
@@ -341,4 +345,5 @@ def _tlm_gate(fig, items, p):
     lines += _fit_lines(f) + extra
     rows = [[v, a, b, c_, d] for v, a, b, c_, d in zip(grid, rc, drc, rsh, drsh)]
     return Result(text="\n".join(lines), cards=_cards(f, f"@ {vg_at:.3g} V"),
+                  fits=[_rep(f, name=f"TLM 直線擬合 @ Vg = {vg_at:.4g} V")],
                   export={"tlm_vs_vg": (["Vg_V", "Rc_ohm", "dRc_ohm", "Rsheet_ohm_sq", "dRsheet"], rows)})

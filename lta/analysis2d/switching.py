@@ -227,18 +227,18 @@ def switching(fig, items, p):
         hint = "右下：點色圖換位置，看 dV/dI 和斜率法找到的切換點"
     else:
         hint = "右下門檻檢查：點色圖換位置 · 拖曳虛線（門檻）重算全部的 Ic，放開後存成參數"
-    span = None
+    span, fits = None, []
     if p.get("fraun"):
-        fl, fc, span = _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs, cu)
+        fl, fc, span = _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs, cu, fits)
         lines += [""] + fl
         cards = cards[:1] + fc
         hint = ("Shift + 拖曳右上的 Ic 圖：只擬合那一段（Shift + 右鍵清除）· " + hint) if span else hint
     cards += r_cards                                         # 背景 R 的卡片放最後（Fraunhofer 會換掉前面的卡片）
-    return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, span=span,
+    return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, span=span, fits=fits,
                   actions=actions + shift_actions(v), section_status=b0_status(v))
 
 
-def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA"):
+def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
     """右上 Ic 圖：sinc 擬合（虛線）＋ 文字結果、結果卡。回傳 (文字, 卡片, span)。"""
     unit = v.s_label[v.s_label.rfind("(") + 1:-1] if v.s_label.endswith(")") else ""
     if not is_field(v.m.slow.name, v.m.slow.unit):
@@ -263,13 +263,23 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA"):
                       if x is not ax2 and not getattr(x, "_lta_rpanel", False)]:  # 下面的背景 R 小圖不算
         h, l = a.get_legend_handles_labels()
         hs, ls = hs + h, ls + l
-    ax2.legend(hs, ls, fontsize=7)
+    from ..core import physics as PH
+    ok = np.isfinite(S) & np.isfinite(y)
+    pts = (S[ok], y[ok] / cs)
+    if PH.RESID_ON:                                        # 圖例和殘差小圖各放一個角落，不會疊在一起
+        at = PH.quiet_corner(ax2, *pts, skip=("左下", "右下"))
+        ax2.legend(hs, ls, fontsize=7, loc="upper left" if at == "左上" else "upper right")
+        PH.residual_inset(ax2, f["x"], f["resid"], 1.0, cs, data=pts, skip=(at,))
+    else:
+        ax2.legend(hs, ls, fontsize=7)
     if lo is not None or hi is not None:
         a = lo if lo is not None else np.nanmin(S)
         b = hi if hi is not None else np.nanmax(S)
         ax2.axvspan(a, b, color="#3b82f6", alpha=0.08, lw=0, gid="nohover", zorder=0)
     lines, cards = fraunhofer_report(f, v.s_scale, unit, float(p.get("W_um") or 0), float(p.get("L_um") or 0))
     lines[0] = f"{lines[0]}（用 {which}）"
+    if fits is not None:
+        fits.append(f["rep"])
     export["fraunhofer_fit"] = (["dB", "d_dB", "B0", "Ic0_uA", "A_eff_um2", "R2"],
                                 [[f["dB"], f["d_dB"], f["B0"], f["Ic0"] / 1e-6,
                                   2.067833848e-15 / (f["dB"] * v.s_scale) * 1e12, f["r2"]]])

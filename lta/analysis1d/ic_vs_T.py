@@ -13,7 +13,9 @@ import os
 import numpy as np
 
 from ..core.registry import P, Result, analysis
+from ..core import fitreport as FR
 from ..core import icfit
+from ..core.physics import residual_inset
 from . import linearized as LIN
 from . import step_transitions as ST
 from . import transitions as D2
@@ -343,6 +345,8 @@ def report(d, fitter, missing):
             out.append(f"Ic {n}：R² 最高 = {best['model']} [{best['stage']}]，R² = {best['R2']:.4f}{flag}")
             res = fitter.find(n, best["model"])
             if res is not None:
+                rep = fit_rep(res, fitter.curves[n])
+                out += ["　" + FR.par_text(q) for q in rep["params"]] + [f"　⚠ {w}" for w in FR.warnings(rep)]
                 out.append("　" + _ci_line(res, fitter.curves[n]))
     if d.get("excluded"):
         out.append("排除的點（圖上空心，不參加擬合）：" + "、".join(f"{n} @ {T:g} K" for n, T, _ in d["excluded"]))
@@ -361,8 +365,46 @@ def report(d, fitter, missing):
     return "\n".join(out), export
 
 
+FIT_UNITS = {"Ic0": "mA", "Tc": "K", "T0": "K", "A": ""}
+
+
+def fit_rep(res, c):
+    """icfit 的一個結果 → 統一格式（core/fitreport）。"""
+    ps = [FR.par(k, v, res["errors"].get(k), FIT_UNITS.get(k, ""), fixed=k in res["fixed"], bound=k in res["at_bound"])
+          for k, v in res["params"].items()]
+    return FR.make(f"Ic {res['curve']}：{res['label']} [{res['stage']}]", ps, r2=res["R2"], n=len(c["T_fit"]),
+                   rmse=res["RMSE"], rmse_unit="mA")
+
+
+def _final_resid(ax, fitter, final):
+    """最終圖角落的殘差小圖：畫出來的每一個模型一種顏色。"""
+    ins, k = None, 0
+    pts = [np.concatenate([np.asarray(c[q], float) for c in fitter.curves.values()]) for q in ("T", "Ic")] \
+        if fitter.curves else None
+    cols = [ln.get_color() for ln in ax.get_lines() if "R² = " in str(ln.get_label())]      # 照 final 的順序畫的
+    for curve, label in final:
+        res = fitter.find(curve, label)
+        if res is None:
+            continue
+        c = fitter.curves[curve]
+        r = c["y_fit"] - res["func"](c["T_fit"], **res["params"])
+        col = cols[k] if k < len(cols) else "0.35"
+        if ins is None:
+            ins = residual_inset(ax, c["T_fit"], r, color=col, data=pts)
+            if ins is None:
+                return None
+        else:
+            ins.plot(c["T_fit"], r, ".", color=col, gid="nohover")
+        k += 1
+    if ins is not None:
+        for ln in ins.get_lines()[1:]:
+            ln.set_markersize(4)                     # 只有幾個溫度點：點畫大一點
+        ins.set_title("殘差 (mA)", fontsize=6, pad=1)
+    return ins
+
+
 def _ci_line(res, c):
-    """Tc 的 ± 1σ、95% 信賴區間（t 分布），以及 χ²（殘差平方和）與 χ²/自由度。"""
+    """Tc 的 95% 信賴區間（t 分布），以及 χ²（殘差平方和）與 χ²/自由度。"""
     n_pts = len(c["T_fit"])
     k = len([q for q in res["params"] if q not in res["fixed"]])
     dof = max(n_pts - k, 1)
@@ -373,8 +415,8 @@ def _ci_line(res, c):
     except Exception:
         tq = 1.96
     tc, dtc = res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)
-    ci = (f"Tc = {tc:.3f} ± {dtc:.2g} K（95%：{tc - tq * dtc:.3f} ~ {tc + tq * dtc:.3f} K）"
-          if np.isfinite(dtc) and dtc > 0 else f"Tc = {tc:.3f} K（誤差無法估計：貼邊界或點太少）")
+    ci = (f"Tc 的 95% 信賴區間：{tc - tq * dtc:.3f} ~ {tc + tq * dtc:.3f} K"
+          if np.isfinite(dtc) and dtc > 0 else "Tc 的誤差無法估計（固定、貼邊界或點太少）")
     return f"{ci}；χ² = {ssr:.3g} mA²，χ²/ν = {ssr / dof:.3g} mA²（ν = {dof}，{n_pts} 點 − {k} 參數）"
 
 
@@ -434,6 +476,7 @@ def ic_vs_T(fig, items, p):
     if view == VIEWS[0]:
         ax = fig.add_subplot(111)
         missing = plot_final(ax, fitter, Ts, final, excluded=d.get("excluded"), final_text=str(p["final"]))
+        _final_resid(ax, fitter, final)
         pick = dict(ax=ax, key="exclude_pts", points=pick_points(d, fitter, ax), label="點")
     elif view == VIEWS[1]:
         a1, a2 = fig.subplots(1, 2)
@@ -451,7 +494,8 @@ def ic_vs_T(fig, items, p):
     text, export = report(d, fitter, missing or [f"{c}: {m}" for c, m in final if fitter.find(c, m) is None])
     hint = "點一下資料點：排除 / 放回（空心 = 排除，擬合馬上更新）· 點圖例可隱藏 / 顯示曲線；拖曳圖例可移動" \
         if pick else "點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置"
-    return Result(text=text, export=export, hint=hint, pick=pick, cards=_best_cards(fitter))
+    return Result(text=text, export=export, hint=hint, pick=pick, cards=_best_cards(fitter),
+                  fits=[fit_rep(r, fitter.curves[r["curve"]]) for r in fitter.results.values()])
 
 
 def _best_cards(fitter):

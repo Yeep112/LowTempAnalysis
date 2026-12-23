@@ -1951,6 +1951,82 @@ def check_value_table():
     return "排序、格式、run 欄、複製"
 
 
+def check_fit_report():
+    """擬合的 ± 誤差：重複加雜訊擬合很多次，公式給的誤差要和真的散佈一樣大（霍爾反對稱化、過剩電流、BCS）；統一格式的文字、提醒、表。"""
+    from matplotlib.figure import Figure
+    from .analysis1d import excess as EX, derivative as DE, hall as HA
+    from .core import fitreport as FR, physics as PH
+    from .core.registry import Result
+    from .gui import table_ui as TU
+    rng = np.random.default_rng(11)
+
+    def ratio(vals, errs):
+        return float(np.mean(errs) / np.std(vals))
+    out = []
+    # 霍爾反對稱化：±B 是同一份雜訊，不能當成獨立的點（以前少 √2）
+    B = np.linspace(-1, 1, 101)
+    for lo in (-9.0, 0.0, -0.2):
+        v, e = [], []
+        for _ in range(400):
+            b, r = HA.antisym(B, 300 * B + 30 * B ** 2 + rng.normal(0, 3, B.size))
+            m = b >= lo
+            f = PH.linfit(b[m], r[m])
+            v.append(f["a"])
+            e.append(HA.antisym_slope_err(f["x"], f["resid"])[0])
+        q = ratio(v, e)
+        assert 0.85 < q < 1.17, ("霍爾", lo, q)
+        out.append(q)
+    # 過剩電流：I₀ = −b/a，a、b 相關
+    I = np.linspace(-3e-6, 3e-6, 201)
+    V0 = np.where(np.abs(I) > 0.3e-6, 200.0 * (I - np.sign(I) * 0.3e-6), 0.0)
+    rs = [EX.excess(I, V0 + rng.normal(0, 2e-6, I.size), 300e-6) for _ in range(300)]
+    for k, dk in (("RN", "dRN"), ("Iexc", "dIexc")):
+        q = ratio([r[k] for r in rs], [r[dk] for r in rs])
+        assert 0.85 < q < 1.17, (k, q)
+        out.append(q)
+    # MAR 谷 + BCS：Δ(0)、T_c
+    T = np.linspace(0.1, 1.1, 6)
+    fits = []
+    for _ in range(80):
+        rows = [(1, t, None, 2 * 0.18 * np.tanh(1.74 * np.sqrt(1.2 / t - 1)) / n + rng.normal(0, 2e-3), n)
+                for t in T for n in (1, 2)]
+        fits.append(DE.fit_bcs(rows))
+    for k, dk, want in (("d0", "d_d0", 0.18), ("tc", "d_tc", 1.2)):
+        q = ratio([f[k] for f in fits], [f[dk] for f in fits])
+        assert 0.7 < q < 1.4 and abs(np.mean([f[k] for f in fits]) / want - 1) < 0.01, (k, q)
+        out.append(q)
+    # 文字、提醒
+    x = np.arange(20.0)
+    rep = FR.make("測試", [FR.par("a", 2.0, 0.01, "Ω"), FR.par("x₀", 0.001, 0.02, "K", offset=True)], y=2 * x, pred=2 * x + 0.1,
+                  run=7, label="run 7")
+    assert FR.lines(rep)[0].startswith("run 7：測試（20 點，R² = ") and FR.lines(rep)[1] == "　a = 2.000 ± 0.010 Ω", FR.lines(rep)
+    assert abs(rep["rmse"] - 0.1) < 1e-9 and FR.warnings(rep) == [], "位置參數可以是 0，不能說定不準"
+    bad = FR.make("壞的", [FR.par("a", 1.0, 2.0), FR.par("b", 1.0, 0.6), FR.par("c", 1.0, 0.1, bound=True), FR.par("d", 7.2, fixed=True)],
+                  r2=0.3, n=5)
+    w = "\n".join(FR.warnings(bad))
+    assert bad["k"] == 3 and all(t in w for t in ("a 和 0 分不出來", "b 的 ± 誤差是數值的 60%", "c 貼著", "只有 5 個點擬合 3 個參數", "偏低")), w
+    assert "d = 7.2（固定）" in "\n".join(FR.lines(bad)) and "偏低" not in "\n".join(FR.warnings(bad, low_r2=False))
+    # 數值表多一張「擬合參數」，不動到 Result.export（只有一張表的「⇩ CSV」照樣直接問檔名）
+    res = Result(export={"r": (["run_id"], [[1]])}, fits=[rep, bad])
+    tabs = TU.tables(res)
+    assert [t[0] for t in tabs] == ["r", FR.NAME] and tabs[1][1] == FR.COLS and len(tabs[1][2]) == 6 and len(res.export) == 1
+    assert tabs[1][2][0][:6] == ["測試", 7, "a", 2.0, 0.01, "Ω"] and tabs[1][2][5][4] == "", tabs[1][2]
+    # 殘差小圖：放在資料點最少的角落；設定關掉就不畫
+    for y, want in ((x, "右下"), (-x, "左下")):
+        ax = Figure().add_subplot(111)
+        ax.plot(x, y, "o")
+        assert PH.residual_inset(ax, x, 0 * x, data=(x, y)).lta_corner == want
+    ax = Figure().add_subplot(111)
+    ax.plot(x, -x, "o")
+    assert PH.residual_inset(ax, x, 0 * x, data=(x, -x), skip=("左下",)).lta_corner == "右上"
+    try:
+        PH.set_resid(False)
+        assert PH.residual_inset(ax, x, 0 * x) is None
+    finally:
+        PH.set_resid(True)
+    return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
+
+
 def check_no_popup_in_tests():
     """v2.124.0：自我測試不能直接叫「會跳出選單」的函式。Windows / Mac 的 tk_popup 會等到選單關掉才回來，
     Linux（本機的測試環境）卻馬上回來 —— 所以本機測得過、雲端四台全部卡到逾時（這一版第一次推就是這樣）。
@@ -7845,6 +7921,31 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _tw23.close()
                 assert app._table_win is None and not _tw23.alive()
                 assert any("數值表" in str(l_) for l_, _f in app._more_items())
+            # v2.125.0：有擬合的圖 → 數值表多一張「擬合參數」；殘差小圖的開關重畫後生效
+            from .core import fitreport as _FR25, physics as _PH25
+            _nm25 = app.current[app.category].name
+            app.features.select("電阻 R（直線擬合）vs T")
+            _plot_done()
+            assert app.result.fits and "±" in app.result.text, app.result.text[:300]
+            _tw25 = app.open_value_table()
+            root.update()
+            assert _FR25.NAME in [t_[0] for t_ in _TU23.tables(app.result)]
+            _tw25.show(_FR25.NAME)
+            assert _tw25._header == _FR25.COLS and len(_tw25._all) == len(_FR25.table(app.result.fits)[1]) >= 2
+            _tw25.close()
+
+            def _insets25():
+                return [c_ for x_ in app.fig.axes for c_ in x_.child_axes if getattr(c_, "lta_inset", False)]
+            assert len(_insets25()) == 1, "擬合的圖角落要有一張殘差小圖"
+            try:
+                _PH25.set_resid(False)
+                app.plot()
+                _plot_done()
+                assert not _insets25(), "關掉殘差小圖以後不能再畫"
+            finally:
+                _PH25.set_resid(True)
+            app.features.select(_nm25)
+            _plot_done()
             app.gui_settings["auto_title"] = False
             app.tree.selection_set([str(runs["iv"][0])])
             _plot_done()
@@ -10209,6 +10310,7 @@ def main(gui=True, log=print, only=None):
         rep.check("資料處理：和另一筆 run 相減 / 相除（參考 run）", check_ref_run)
         rep.check("簡報籃：投影片小字寫 run、溫度、處理", check_basket_subline)
         rep.check("數值表：排序、格式、複製", check_value_table)
+        rep.check("擬合結果統一格式：± 誤差對照實際散佈、提醒、殘差小圖", check_fit_report)
         rep.check("自我測試沒有直接叫會跳出選單的函式", check_no_popup_in_tests)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)

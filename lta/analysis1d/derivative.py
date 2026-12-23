@@ -1,6 +1,8 @@
 """微分：I→V 為 dV/dI（Ω），V→I 為 dI/dV（S）；也可以畫倒數（例如 V→I 的 dV/dI）。"""
 import numpy as np
 
+from ..core import fitreport as FR
+from ..core.physics import fmt_pm
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import si_scale, derivative_unit
 from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
@@ -223,7 +225,7 @@ def ic_of(I, V, frac=0.03):
 
 def fit_bcs(rows, n_max=4):
     """MAR 谷 → BCS：V_n(T) = 2Δ(T)/n，Δ(T) = Δ0·tanh(1.74·√(T_c/T − 1))。rows = [run, T, Δ(T) meV, V mV, n≈]。
-    只用 n 接近整數（±0.25）的谷。回傳 (Δ0 meV, T_c K, 用了幾個點) 或 None。"""
+    只用 n 接近整數（±0.25）的谷。回傳 dict(d0 meV, tc K, d_d0, d_tc, n, y, pred, at_bound) 或 None。"""
     from scipy.optimize import curve_fit
     pts = [(float(T), abs(float(v)), int(round(n))) for _r, T, _d, v, n in rows
            if T is not None and np.isfinite(n) and 1 <= round(n) <= n_max and abs(n - round(n)) < 0.25 and T > 0]
@@ -235,14 +237,16 @@ def fit_bcs(rows, n_max=4):
         return np.array([2 * d0 * np.tanh(1.74 * np.sqrt(max(tc / t - 1.0, 0.0))) / n for t, n in zip(T, N)])
     d0_0 = float(np.nanmax(V * N) / 2)
     try:
-        (d0, tc), _cov = curve_fit(model, T, V, p0=(d0_0, max(T) * 1.5),
+        (d0, tc), cov = curve_fit(model, T, V, p0=(d0_0, max(T) * 1.5),
                                    bounds=([0, max(T) * 1.0001], [10 * d0_0 + 1e-9, 100 * max(T)]), maxfev=4000)
     except Exception:
         return None
-    return float(d0), float(tc), len(pts)
+    err = np.sqrt(np.clip(np.diag(cov), 0, np.inf)) if np.all(np.isfinite(cov)) else np.full(2, np.nan)
+    return dict(d0=float(d0), tc=float(tc), d_d0=float(err[0]), d_tc=float(err[1]), n=len(pts), y=V, pred=model(T, d0, tc),
+                at_bound=bool(tc <= max(T) * 1.001 or tc >= 99.9 * max(T)))
 
 
-def _vs_T_panels(axs, items, curves, ders, p, mar, lines, export, rn_used=None):
+def _vs_T_panels(axs, items, curves, ders, p, mar, lines, export, rn_used=None, fits=None):
     """右邊三張小圖：Ic(T)、R_N(T)、MAR V_n(T) + BCS。"""
     frac = p.get("rn_frac", 0.7)
     rows = []
@@ -290,14 +294,19 @@ def _vs_T_panels(axs, items, curves, ders, p, mar, lines, export, rn_used=None):
         a3.plot([q[0] * ts for q in pts], [q[1] for q in pts], "o", ms=4, label=f"n={n}", color=f"C{n - 1}")
     fit = fit_bcs(mar["rows"], mar["n_max"])
     if fit:
-        d0, tc, m = fit
+        d0, tc, m = fit["d0"], fit["tc"], fit["n"]
         tt = np.linspace(0, tc * 0.999, 120)
         for n in sorted({int(round(r[4])) for r in good}):
             vv = [2 * d0 * np.tanh(1.74 * np.sqrt(max(tc / t - 1.0, 0.0))) / n if t > 0 else 2 * d0 / n for t in tt]
             a3.plot(tt * ts, vv, "-", lw=0.9, color=f"C{n - 1}", alpha=0.7, gid="nohover")
-        lines.append(f"  MAR 谷 + BCS 擬合（{m} 個谷）：Δ(0) = {d0:.4g} meV、T_c = {tc * ts:.4g} {tu}"
-                     f"（2Δ(0)/k_BT_c = {2 * d0 * 1e-3 / (8.617e-5 * tc):.3g}，BCS 是 3.53）")
-        export["bcs_fit"] = (["Δ0_meV", "Tc_K", "points"], [[d0, tc, m]])
+        rep = FR.make("MAR 谷 + BCS 擬合", [
+            FR.par("Δ(0)", d0, fit["d_d0"], "meV"), FR.par("T_c", tc * ts, fit["d_tc"] * ts, tu, bound=fit["at_bound"])],
+            y=fit["y"], pred=fit["pred"], k=2, rmse_unit="mV")
+        lines += FR.lines(rep)
+        lines.append(f"　2Δ(0)/k_BT_c = {2 * d0 * 1e-3 / (8.617e-5 * tc):.3g}（BCS 是 3.53）")
+        if fits is not None:
+            fits.append(rep)
+        export["bcs_fit"] = (["Δ0_meV", "Tc_K", "points", "dΔ0_meV", "dTc_K"], [[d0, tc, m, fit["d_d0"], fit["d_tc"]]])
     a3.set_ylabel("V_n (mV)", fontsize=8)
     if good:
         a3.legend(fontsize=6, loc="best")
@@ -605,6 +614,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
                            ("；lock-in 沒有直流電壓，用 dV/dI 對 I 積分（I = 0 時 V = 0）" if lk else "")))
     lines += [""] + nl
     cards = []
+    fits = []
     export = {"derivative": (["run_id", "T_K", ("V (SI)" if by_v else "x (SI)"), "derivative (SI)"], rows)}
     if mar:
         lines[:0] = mar["head"]
@@ -616,13 +626,14 @@ def _plot(fig, items, p, by_v, iv_mode=None):
         lines += ["", f"÷ {'G_N' if _inverse(p) else 'R_N'}（兩側 |掃描量| ≥ {float(p.get('rn_frac', 0.7)):.0%} 的中位數）："] + \
                  [f"  run {r_}：{v_:.5g}（SI）" for r_, v_ in rn_used.items()]
     if side:
-        _vs_T_panels(side_axes, items, curves, ders, p, mar, lines, export, rn_used)
+        _vs_T_panels(side_axes, items, curves, ders, p, mar, lines, export, rn_used, fits)
         if used and used[0].get_legend() is not None:        # 右邊有小圖：圖例放進主圖裡
             used[0].legend(fontsize=7, loc="best")
         if "bcs_fit" in export:
-            d0_, tc_, _m = export["bcs_fit"][1][0]
-            cards.append(("BCS Δ(0)", f"{d0_:.4g} meV"))
-            cards.append(("BCS T_c", f"{tc_ * 1e3:.4g} mK" if tc_ < 1 else f"{tc_:.4g} K"))
+            d0_, tc_, _m, dd0_, dtc_ = export["bcs_fit"][1][0]
+            k_ = 1e3 if tc_ < 1 else 1.0
+            cards.append(("BCS Δ(0)", fmt_pm(d0_, dd0_, "meV")))
+            cards.append(("BCS T_c", fmt_pm(tc_ * k_, dtc_ * k_, "mK" if tc_ < 1 else "K")))
     for ln in nl[1:2]:
         if "σ =" in ln:
             cards.append(("雜訊 σ", ln.split("σ =")[1].split("　")[0].strip()))
@@ -635,7 +646,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     if smooth:
         lines += ["", f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（會把很窄的峰壓低、變寬；參數「微分要不要平滑」可以改）"]
         hint = f"粗線 = 平滑 {w_sm} 點的微分" + ("；" + hint if hint else "")
-    return Result(text="\n".join(lines), cards=cards, export=export, hint=hint)
+    return Result(text="\n".join(lines), cards=cards, export=export, hint=hint, fits=fits)
 
 
 def _plot_iv(ax, items, curves, scales, twin, dcs=None, single=None):

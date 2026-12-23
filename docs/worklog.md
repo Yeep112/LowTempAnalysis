@@ -13,6 +13,19 @@
 （目前沒有）
 
 
+## v2.125.0（2026-12-23，低溫分析的對話）— 擬合結果統一格式；16 項清單的第 7 項
+
+- 新檔 `lta/core/fitreport.py`（純 numpy）：`par()`、`make()` 組成一個 dict（rep），`lines()`／`line()` 出文字、`warnings()` 出提醒、`table()` 出表。
+  新的擬合一律用它，不要自己組「± 」字串。位置參數（B₀、截距）要給 `offset=True`，不然接近 0 時會被說「定不準」。換算出來的參數不算自由參數：`k` 要自己給（TLM k=2）。
+- `Result.fits`（registry）放 rep。**沒有放進 `Result.export`**：只有一張表的分析「⇩ CSV」是直接問檔名，多一張表會變成問資料夾。
+- 接上：`_common.fraunhofer_rep`（switching、ic_overlay）、hall、excess、resistance（含 R vs T）、tlm、derivative 的 BCS、ic_vs_T（全部模型）。
+- **修 bug：霍爾反對稱化的 ± 誤差**。R_a(−B) = −R_a(B)，`linfit` 把它們當獨立的點。`hall.antisym_slope_err` 把同一個 |B| 的權重先合起來再平方相加；
+  Monte Carlo 3000 次：對稱範圍舊的 0.71 倍、新的 1.01；範圍 −0.2～1 T 舊的 1.28、新的 1.00。格點沒有對齊 0 時（內插會平滑雜訊）新的約 0.88，還是低估一點，沒有再修。
+- `linfit` 多回傳 `dab`（a、b 的共變異）、`y`；過剩電流 I₀ = −b/a 的誤差要用到（a、b 高度相關）。`fit_bcs` 改回傳 dict。
+- 這些 ± 都是 1σ 的「擬合統計誤差」：不含系統誤差（接點、增益校正、W 量錯），雜訊有相關時（濾波過、平滑過）會低估。
+- `physics.residual_inset(data=…, skip=…)` 用 `quiet_corner` 挑資料最少的角落；`RESID_ON` 由設定 `fit_resid` 控制，改了馬上重畫。
+- 還沒接：`background`（平滑背景，不是參數擬合）、`tc_rrr`、`cuts` 的反曲段；`ic_overlay` 沒有殘差小圖（多筆疊圖放不下）。批次輸出不看 `fit_resid`（一律畫）。
+
 ## v2.124.0（2026-12-23，低溫分析的對話）— run 清單「🏷 只看某一組」（第幾次降溫 / 標籤 / 沒有標籤的）；16 項清單的第 13 項
 
 - **沒有做成可以收合的群組列**：清單（Treeview）的 iid 就是 run 編號，`tree.selection()`、`int(i)`、`tree.exists(str(rid))`、上下鍵、縮圖、右鍵選單到處都假設每一列是一筆 run；

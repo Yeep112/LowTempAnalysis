@@ -17,7 +17,8 @@ import numpy as np
 from ..core import stacking
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis, sections
-from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit, ic_rows,
+from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
+                      fraunhofer_rep, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
                       SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params)
@@ -357,9 +358,11 @@ def ic_overlay(fig, items, p):
                               f"|Ic-| ({cu.replace('μ', 'u')})", "offset"], rows)}
     if want_fft:                                           # 振盪的週期（FFT）→ ΔB 對閘極
         lines += [""] + _fft_panel(axq, data, colors, side, us, ps, export, p.get("fft_view", FFT_VIEWS[0]), fig, p)
+    reps = []
     if want_fit:
-        lines += [""] + _fit_table(axf, fits, us, cu, cs)
+        lines += [""] + _fit_table(axf, fits, us, cu, cs, ps)
         if fits:
+            reps = [q["rep"] for q in fits]
             dB = np.array([q["f"]["dB"] for q in fits])
             cards += [("ΔB 平均", f"{np.mean(dB):.4g} {us}" + (f" ± {np.std(dB):.2g}" if len(dB) > 1 else "")),
                       ("A_eff 平均", f"{np.nanmean([q['A'] for q in fits]):.4g} μm²")]
@@ -391,7 +394,7 @@ def ic_overlay(fig, items, p):
     n_sh = sum(1 for d in data if d["how"].startswith("平移"))
     sec_st = ({B0_SECTION: f"每筆各自對準：{n_sh} / {len(data)} 筆有平移"} if p.get("center")
               else {B0_SECTION: "沒有平移"})
-    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, actions=actions, on_click=on_click,
+    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, actions=actions, on_click=on_click, fits=reps,
                   section_status=sec_st, step_marks=["④ 多筆比較"] if len(data) >= 2 else [],
                   span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
@@ -536,7 +539,7 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
     return out
 
 
-def _fit_table(axf, fits, us, cu, cs):
+def _fit_table(axf, fits, us, cu, cs, ps=1.0):
     """右邊：每筆的 ΔB（誤差棒）＋ 文字表。"""
     if not fits:
         axf.text(0.5, 0.5, "沒有成功的擬合", ha="center", va="center", transform=axf.transAxes, fontsize=9)
@@ -553,11 +556,11 @@ def _fit_table(axf, fits, us, cu, cs):
     axf.set_xlabel(f"ΔB ({us})")
     axf.set_title("sinc 擬合的週期", fontsize=9)
     axf.grid(axis="x", alpha=0.3)
-    out = [f"Fraunhofer 擬合（每筆分開）：", f"  {'run':>5}  {'設定':<22} {'ΔB':>10}  {'Ic₀':>10}  {'A_eff':>10}  R²"]
+    from ..core import fitreport as FR
+    out = ["Fraunhofer 擬合（每筆分開，± 是 1σ 擬合誤差）："]
     for q in fits:
-        f = q["f"]
-        out.append(f"  {q['it'].run_id:>5}  {q['label']:<22} {f['dB']:>8.4g} {us}  {fmt_current(f['Ic0']):>10}  "
-                   f"{q['A']:>7.4g} μm²  {f['r2']:.3f}")
+        q["rep"] = fraunhofer_rep(q["f"], ps, us, run=q["it"].run_id, label=q["label"])
+        out.append("  " + FR.line(q["rep"]))
     if len(fits) > 1:
         out.append(f"  ΔB 範圍 {dB.min():.4g} – {dB.max():.4g} {us}（相差 {100 * (dB.max() / dB.min() - 1):.1f}%）")
     return out

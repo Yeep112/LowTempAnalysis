@@ -2248,6 +2248,10 @@ class OutputMixin:
             folder = filedialog.askdirectory(title="選擇存放資料夾", initialdir=self._fig_dir())
             targets = [(os.path.join(folder, f"{self._default_name()}_{n}.csv"), h, r)
                        for n, (h, r) in exports.items()] if folder else []
+            from ..core import fitreport as FR
+            ft = FR.table(getattr(self.result, "fits", None))
+            if folder and ft:                              # v2.125.0：擬合參數（值、± 誤差、單位、R²）多一個檔
+                targets.append((os.path.join(folder, f"{self._default_name()}_{FR.FILE}.csv"), *ft))
         for path, header, rows in targets:
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
                 w = csv.writer(f)

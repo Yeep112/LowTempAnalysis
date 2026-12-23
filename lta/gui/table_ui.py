@@ -32,6 +32,10 @@ def tables(result):
             continue
         if header:
             out.append((str(name), header, rows))
+    from ..core import fitreport as FR
+    ft = FR.table(getattr(result, "fits", None))          # v2.125.0：擬合參數（每個參數一列：值、± 誤差、單位、R²）
+    if ft:
+        out.append((FR.NAME, list(ft[0]), ft[1]))
     return out
 
 

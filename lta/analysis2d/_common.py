@@ -1724,8 +1724,24 @@ def fraunhofer_fit(B, Ic, lo=None, hi=None):
     ss = float(np.sum((Ic - Ic.mean()) ** 2))
     r2 = 1 - float(np.sum((Ic - pred) ** 2)) / ss if ss > 0 else np.nan
     return dict(Ic0=float(popt[0]), B0=float(popt[1]), dB=float(abs(popt[2])), d_Ic0=float(err[0]),
-                d_B0=float(err[1]), d_dB=float(err[2]), r2=r2, n=len(B),
+                d_B0=float(err[1]), d_dB=float(err[2]), r2=r2, n=len(B), x=B, y=Ic, resid=Ic - pred,
+                rmse=float(np.sqrt(np.mean((Ic - pred) ** 2))),
                 func=lambda x, q=tuple(popt): _sinc_abs(np.asarray(x, float), *q))
+
+
+def fraunhofer_rep(f, s_scale, unit, run=None, label=""):
+    """擬合結果 → 統一格式的 rep（core/fitreport）：ΔB、B₀、Ic₀、A_eff 都有 ± 誤差。"""
+    from ..core import fitreport as FR
+    dB_T = f["dB"] * s_scale
+    A = PHI0 / dB_T * 1e12 if dB_T > 0 else np.nan          # μm²
+    dA = A * f["d_dB"] / f["dB"] if f["dB"] and np.isfinite(f["d_dB"]) else np.nan
+    a = abs(f["Ic0"])
+    cs, cu = (1e-3, "mA") if a >= 1e-3 else (1e-6, "μA") if a >= 1e-6 else (1e-9, "nA") if a >= 1e-9 else (1e-12, "pA")
+    B0 = f["B0"] if abs(f["B0"]) > 1e-4 * f["dB"] else 0.0
+    return FR.make("Fraunhofer 擬合", [
+        FR.par("ΔB", f["dB"], f["d_dB"], unit), FR.par("B₀", B0, f["d_B0"], unit, offset=True),
+        FR.par("Ic₀", f["Ic0"] / cs, f["d_Ic0"] / cs, cu), FR.par("A_eff", A, dA, "μm²")],
+        k=3, r2=f["r2"], n=f["n"], rmse=f.get("rmse"), rmse_unit=cu, rmse_scale=cs, run=run, label=label)
 
 
 def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
@@ -1733,10 +1749,11 @@ def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
     dB_T = f["dB"] * s_scale
     A = PHI0 / dB_T if dB_T > 0 else np.nan                 # m²
     A_um2 = A * 1e12
-    lines = [f"Fraunhofer 擬合（{f['n']} 點，R² = {f['r2']:.4f}）：ΔB = {f['dB']:.4g}"
-             + (f" ± {f['d_dB']:.2g}" if np.isfinite(f["d_dB"]) else "") + f" {unit}，"
-             f"B₀ = {(f['B0'] if abs(f['B0']) > 1e-4 * f['dB'] else 0.0):+.4g} {unit}，Ic₀ = {fmt_current(f['Ic0'])}",
-             f"　有效面積 A_eff = Φ₀/ΔB = {A_um2:.4g} μm²"]
+    from ..core import fitreport as FR
+    rep = fraunhofer_rep(f, s_scale, unit)
+    f["rep"] = rep
+    lines = FR.lines(rep, low_r2=False)        # R² 偏低時下面有更具體的說明（換 Dynes–Fulton、只擬合中央）
+    lines.insert(5, "　　（有效面積 A_eff = Φ₀/ΔB）")
     cards = [("ΔB", f"{f['dB']:.4g} {unit}"), ("A_eff", f"{A_um2:.4g} μm²")]
     if W_um > 0 and L_um > 0:
         Ageo = W_um * L_um

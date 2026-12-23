@@ -15,7 +15,7 @@ RK = H / E ** 2              # Ω（von Klitzing，25812.807 Ω）
 
 # ---------------------------------------------------------------- 擬合（統一：值、± 誤差、殘差）
 def linfit(x, y):
-    """y = a·x + b，回傳 dict(a, b, da, db, resid, r2, n)；點不夠 → None。"""
+    """y = a·x + b，回傳 dict(a, b, da, db, dab = cov(a, b), x, y, resid, r2, n)；點不夠 → None。"""
     x, y = np.asarray(x, float), np.asarray(y, float)
     ok = np.isfinite(x) & np.isfinite(y)
     x, y = x[ok], y[ok]
@@ -28,11 +28,11 @@ def linfit(x, y):
     s2 = float(resid @ resid) / dof
     try:
         cov = s2 * np.linalg.inv(A.T @ A)
-        da, db = float(np.sqrt(cov[0, 0])), float(np.sqrt(cov[1, 1]))
+        da, db, dab = float(np.sqrt(cov[0, 0])), float(np.sqrt(cov[1, 1])), float(cov[0, 1])
     except np.linalg.LinAlgError:
-        da = db = float("nan")
+        da = db = dab = float("nan")
     ss = float(((y - y.mean()) ** 2).sum())
-    return dict(a=float(coef[0]), b=float(coef[1]), da=da, db=db, x=x, resid=resid,
+    return dict(a=float(coef[0]), b=float(coef[1]), da=da, db=db, dab=dab, x=x, y=y, resid=resid,
                 r2=1 - float(resid @ resid) / ss if ss > 0 else float("nan"), n=int(x.size))
 
 
@@ -54,18 +54,59 @@ def fmt_pm(v, dv, unit="", digits=3):
     return body + u
 
 
-def residual_inset(ax, x, resid, scale_x=1.0, scale_y=1.0, color="0.35"):
-    """擬合的殘差：圖的右下角一張小圖（v2.81.0：每個擬合都有）。回傳小圖的 ax。"""
+RESID_ON = True          # ⚙ 設定 →「資料與輸出」→「擬合的圖在角落畫殘差小圖」（v2.125.0：可以關掉）
+CORNERS = {"右下": (0.62, 0.05), "左下": (0.03, 0.05), "右上": (0.62, 0.72), "左上": (0.03, 0.72)}
+
+
+def set_resid(on):
+    global RESID_ON
+    RESID_ON = bool(on)
+
+
+def quiet_corner(ax, x, y, w=0.35, h=0.24, skip=()):
+    """資料點最少的角落（"右下" / "左下" / "右上" / "左上"）：殘差小圖放那裡才不會蓋到資料。
+    x、y 用圖上畫的單位；一樣少就照 右下 → 左下 → 右上 → 左上 的順序。skip：不要放的角落（例如圖例在那裡）。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    best, least = "右下", None
+    if x.size == 0:
+        return best
     try:
-        ins = ax.inset_axes([0.62, 0.05, 0.35, 0.22])
+        ax.get_xlim(), ax.get_ylim()                 # 先讓自動範圍算好，座標轉換才是對的
+        fx, fy = ax.transAxes.inverted().transform(ax.transData.transform(np.column_stack([x, y]))).T
+    except Exception:
+        return best
+    for name, (x0, y0) in CORNERS.items():
+        if name in skip:
+            continue
+        n = int(((fx >= x0 - 0.03) & (fx <= x0 + w + 0.03) & (fy >= y0 - 0.05) & (fy <= y0 + h + 0.03)).sum())
+        if least is None or n < least:
+            best, least = name, n
+    return best
+
+
+def residual_inset(ax, x, resid, scale_x=1.0, scale_y=1.0, color="0.35", data=None, skip=()):
+    """擬合的殘差：圖角落的一張小圖（v2.81.0）。回傳小圖的 ax；設定裡關掉了 → None。
+    data=(x, y)（圖上畫的單位）：自動挑資料點最少的角落（v2.125.0）；沒給就放右下角（以前的位置）。"""
+    if not RESID_ON:
+        return None
+    loc = quiet_corner(ax, data[0], data[1], skip=skip) if data is not None else "右下"
+    x0, y0 = CORNERS[loc]
+    try:
+        ins = ax.inset_axes([x0, y0, 0.35, 0.22])
     except Exception:
         return None
     ins.axhline(0, color="0.6", lw=0.6)
     ins.plot(np.asarray(x) / scale_x, np.asarray(resid) / scale_y, ".", ms=1.5, color=color, gid="nohover")
     ins.set_title("殘差", fontsize=6, pad=1)
     ins.tick_params(labelsize=5, length=2, pad=1)
+    if loc.startswith("左"):                       # 左邊的角落：刻度數字放右邊，才不會疊到主圖的 y 軸
+        ins.yaxis.tick_right()
     ins.patch.set_alpha(0.85)
+    ins.set_zorder(5)
     ins.lta_inset = True
+    ins.lta_corner = loc
     return ins
 
 

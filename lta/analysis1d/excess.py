@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import fitreport as FR
 from ..core import physics as PH
 from ..core.registry import P, Result, analysis
 
@@ -40,8 +41,15 @@ def excess(I, V, vmin):
     if not fs:
         return None
     out["RN"] = float(np.mean([f["a"] for f in fs]))
+    out["dRN"] = float(np.sqrt(sum(f["da"] ** 2 for f in fs))) / len(fs)       # 兩側獨立擬合的平均
     vals = [v for v in (out["I0p"], -out["I0n"]) if np.isfinite(v)]
     out["Iexc"] = float(np.mean(vals)) if vals else float("nan")
+    errs = []                                      # I₀ = −b/a：∂I₀ 用 a、b 的共變異（兩個高度相關，不能當成獨立的）
+    for f in fs:
+        if f["a"]:
+            a, b = f["a"], f["b"]
+            errs.append(max((f["db"] / a) ** 2 + (b * f["da"] / a ** 2) ** 2 - 2 * b * f["dab"] / a ** 3, 0.0))
+    out["dIexc"] = float(np.sqrt(sum(errs))) / len(errs) if errs else float("nan")
     return out
 
 
@@ -62,7 +70,7 @@ def excess_current(fig, items, p):
     multi = len(items) > 1
     ax = fig.add_subplot(121 if multi else 111)
     ax_t = fig.add_subplot(122) if multi else None
-    lines, cards, rows, ts = [], [], [], []
+    lines, cards, rows, ts, fits = [], [], [], [], []
     for it in items:
         I, V = it.iv()
         I, V = np.asarray(I, float), np.asarray(V, float)
@@ -88,14 +96,20 @@ def excess_current(fig, items, p):
         Z, D = PH.z_from_excess(ratio, sns)
         icrn = Ic * RN
         ab = np.pi * delta / (2 * PH.E)
-        lines.append(f"run {it.run_id}  {it.label}：R_N = {RN:.4g} Ω　I_exc = {Iexc * 1e9:.4g} nA　"
-                     f"eI_excR_N/Δ = {ratio:.3g} → Z = {Z:.3g}、透明度 D = {D:.2f}　"
+        used = [f for f in (ex["fit_p"], ex["fit_n"]) if f]
+        rep = FR.make("過剩電流（高偏壓直線）", [
+            FR.par("R_N", RN, ex["dRN"], "Ω"), FR.par("I_exc", Iexc * 1e9, ex["dIexc"] * 1e9, "nA")],
+            y=np.concatenate([f["y"] for f in used]), pred=np.concatenate([f["y"] - f["resid"] for f in used]),
+            k=2 * len(used), rmse_unit="μV", rmse_scale=1e-6, run=it.run_id, label=it.label)
+        fits.append(rep)
+        lines.append(FR.line(rep))
+        lines.append(f"　　eI_excR_N/Δ = {ratio:.3g} → Z = {Z:.3g}、透明度 D = {D:.2f}　"
                      f"I_c = {Ic * 1e9:.4g} nA　I_cR_N = {icrn * 1e6:.4g} μV（{icrn / ab:.2f} × πΔ/2e）")
         rows.append([it.run_id, it.T, RN, Iexc, ratio, Z, D, Ic, icrn])
         if it.T is not None:
             ts.append((it.T, Iexc, Ic, it.color))
         if not cards:
-            cards = [("I_exc", f"{Iexc * 1e9:.4g} nA"), ("R_N", f"{RN:.4g} Ω"), ("I_cR_N", f"{icrn * 1e6:.4g} μV"),
+            cards = [("I_exc", PH.fmt_pm(Iexc * 1e9, ex["dIexc"] * 1e9, "nA")), ("R_N", PH.fmt_pm(RN, ex["dRN"], "Ω")), ("I_cR_N", f"{icrn * 1e6:.4g} μV"),
                      ("eI_excR_N/Δ", f"{ratio:.3g}"), ("Z", f"{Z:.3g}"), ("透明度 D", f"{D:.2f}")]
     ax.axhline(0, color="0.7", lw=0.6)
     ax.axvline(0, color="0.7", lw=0.6)
@@ -118,6 +132,6 @@ def excess_current(fig, items, p):
     lines.append(f"Δ = {delta / PH.E * 1e3:.4g} meV（{src}）　"
                  f"擬合 |V| > {vmin * 1e3:.3g} mV　{'OTBK（SNS）' if sns else 'BTK（NS）'}，"
                  f"Z = 0 時 eI_excR_N/Δ = {PH.excess_ratio(0, sns):.3g}")
-    return Result(text="\n".join(lines), cards=cards, export={"excess": (
+    return Result(text="\n".join(lines), cards=cards, fits=fits, export={"excess": (
         ["run_id", "T (K)", "R_N (Ohm)", "I_exc (A)", "eIexcRN/Delta", "Z", "D", "Ic (A)", "IcRN (V)"], rows)},
         hint="藍色虛線 = 擬合的電壓下限（要在 MAR 結構外面）；I_exc 是負的 = 有 deficit current（介面很差或還沒到正常態）")

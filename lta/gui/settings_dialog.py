@@ -553,6 +553,9 @@ class SettingsDialog:
         self.proc_tags_name = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags_name", False))
         ttk.Checkbutton(f, text="存圖的預設檔名後面加上處理（例如 run9_色圖_平滑5_扣背景.png、…_原始.png）",
                         variable=self.proc_tags_name).pack(anchor="w")
+        self.fit_resid = tk.BooleanVar(value=self.app.gui_settings.get("fit_resid", True))
+        ttk.Checkbutton(f, text="擬合的圖在角落畫殘差小圖（自動放在資料點最少的角落；放進簡報不想要就關掉）",
+                        variable=self.fit_resid).pack(anchor="w")
         self.follow_new = tk.BooleanVar(value=self.app.gui_settings.get("follow_new", False))
         ttk.Checkbutton(f, text="🔴 跟著量：量測中有新的 run 就自動選它、畫它（要勾上方的「量測中自動更新」）",
                         variable=self.follow_new).pack(anchor="w")
@@ -865,7 +868,8 @@ class SettingsDialog:
             except (TypeError, ValueError):
                 pass
         for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent", "health_marks", "mono_icons", "plot_font_same",
-                    "fig_by_date", "bg_three", "db_picker", "fx", "proc_tags", "proc_tags_save", "proc_tags_name"):
+                    "fig_by_date", "bg_three", "db_picker", "fx", "proc_tags", "proc_tags_save", "proc_tags_name",
+                    "fit_resid"):
             if hasattr(self, key):
                 cfg[key] = bool(getattr(self, key).get())
         if hasattr(self, "start_db"):
@@ -912,6 +916,12 @@ class SettingsDialog:
             self.app.apply_fx()                          # v2.115.0：外觀效果開關馬上生效
         except Exception:
             _swallowed()
+        from ..core import physics as PH                 # v2.125.0：殘差小圖開關；現在這張圖有擬合就重畫
+        on = bool(cfg.get("fit_resid", True))
+        if on != PH.RESID_ON:
+            PH.set_resid(on)
+            if not restart and getattr(self.app.result, "fits", None):
+                self.app.plot()
         self.win.destroy()
         if restart:
             self.app.restart()

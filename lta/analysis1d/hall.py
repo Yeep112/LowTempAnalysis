@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import fitreport as FR
 from ..core import physics as PH
 from ..core.registry import P, Result, analysis
 from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
@@ -49,6 +50,24 @@ def antisym(B, R):
     return Bs, 0.5 * (np.interp(Bs, ub, ur) - np.interp(-Bs, ub, ur))
 
 
+def antisym_slope_err(x, resid):
+    """反對稱化的 R_a(B) 直線擬合：斜率的 ± 誤差和獨立的點數。
+
+    R_a(−B) = −R_a(B)，正負兩邊是同一份雜訊（差一個負號），不能當成獨立的點。斜率 = Σ w_i·R_i、w_i = (x_i − x̄)/S_xx，
+    同一個 |B| 的權重先合起來（正減負）再平方相加。左右對稱的範圍剛好是一般公式的 √2 倍。"""
+    x, resid = np.asarray(x, float), np.asarray(resid, float)
+    n = x.size
+    sxx = float(((x - x.mean()) ** 2).sum())
+    step = float(np.median(np.diff(np.sort(x)))) if n > 1 else 0.0
+    if n < 3 or sxx <= 0 or step <= 0:
+        return float("nan"), n
+    w = (x - x.mean()) / sxx
+    _u, g = np.unique(np.round(np.abs(x) / step).astype(int), return_inverse=True)
+    c = np.bincount(g, weights=np.where(x < 0, -w, w))
+    s2 = float(resid @ resid) / (n - 2)
+    return float(np.sqrt(s2 * (c ** 2).sum())), int(_u.size)
+
+
 @analysis("1D", NAME, group="霍爾 × 量子振盪", icon="⊥", order=300, params=[
     P("lo", "擬合範圍下限（X 軸顯示單位，空白 = 全部）", "", tip="低磁場的直線部分；量子霍爾平台出現以前"),
     P("hi", "擬合範圍上限（X 軸顯示單位，空白 = 全部）", ""),
@@ -73,7 +92,7 @@ def hall(fig, items, p):
     except (TypeError, ValueError):
         current = 0.0
     ax = fig.add_subplot(111)
-    lines, cards, rows, notes = [], [], [], []
+    lines, cards, rows, notes, fits, drawn = [], [], [], [], [], None
     rho = []
     for it, c in zip(items, curves):
         if it.run_id not in rxx_ids:
@@ -108,19 +127,27 @@ def hall(fig, items, p):
         if f is None:
             lines.append(f"run {it.run_id}：範圍內的點不夠擬合")
             continue
-        RH, dRH = f["a"], f["da"]
+        RH, dRH, n_pt = f["a"], f["da"], f["n"]
+        if p["antisym"] and Bp.size and Bp.min() < 0 < Bp.max():     # v2.125.0：以前把鏡像的點當成獨立的，± 少了 √2
+            dRH, n_pt = antisym_slope_err(f["x"], f["resid"])
         n = PH.hall_density(RH)
         dn = abs(n) * dRH / abs(RH) if RH else float("nan")
         kind = "電洞" if n > 0 else "電子"
         xx = np.array([Bp[m].min(), Bp[m].max()])
         ax.plot(xx / sx, RH * xx + f["b"], "--", color=it.color, lw=1, gid="nohover")
         mu = PH.mobility(n, rho_sq) if rho_sq else float("nan")
-        txt = (f"run {it.run_id}  {it.label}：R_H = {PH.fmt_pm(RH, dRH, 'Ω/T')}　n = {PH.fmt_pm(abs(n) * 1e-4, dn * 1e-4, 'cm⁻²')}"
-               f"（{kind}）" + (f"　μ = {mu * 1e4:.4g} cm²/Vs" if np.isfinite(mu) else ""))
-        lines.append(txt)
+        dmu = mu * dRH / abs(RH) if np.isfinite(mu) and RH else float("nan")      # 只有 R_H 的誤差（ρ□ 的沒算進去）
+        rep = FR.make("霍爾直線擬合", [
+            FR.par("R_H", RH, dRH, "Ω/T"), FR.par("n", abs(n) * 1e-4, dn * 1e-4, "cm⁻²"),
+            FR.par("μ", mu * 1e4, dmu * 1e4, "cm²/Vs") if np.isfinite(mu) else None],
+            k=2, r2=f["r2"], n=n_pt, rmse=float(np.sqrt(np.mean(f["resid"] ** 2))), rmse_unit="Ω",
+            run=it.run_id, label=it.label)
+        fits.append(rep)
+        lines.append(FR.line(rep, low_r2=abs(RH) > 3 * dRH) + f"　載子：{kind}")
         rows.append([it.run_id, it.T, RH, dRH, n, dn, mu])
         if fit_main is None:
             fit_main = (f, it)
+            drawn = (Bp / sx, Rp)
             cards += [("n", PH.fmt_pm(abs(n) * 1e-4, dn * 1e-4, "cm⁻²")), ("載子", kind)]
             if np.isfinite(mu):
                 cards.append(("μ", f"{mu * 1e4:.4g} cm²/Vs"))
@@ -137,7 +164,7 @@ def hall(fig, items, p):
         ax.set_ylim(y0, y1)
     if fit_main is not None:
         f, it = fit_main
-        PH.residual_inset(ax, f["x"], f["resid"], sx)
+        PH.residual_inset(ax, f["x"], f["resid"], sx, data=drawn, skip=("左上",))      # 圖例在左上
     shade_range(ax, lo, hi, sx)
     ax.set_xlabel(xl)
     ax.set_ylabel("R_xy (Ω)")
@@ -147,7 +174,7 @@ def hall(fig, items, p):
     if rxx_ids and not rho:
         notes.append("「哪幾筆是 R_xx」寫的 run 沒有一起選：先在清單一起選")
     text = "\n".join(lines + ([""] + ["⚠ " + n_ for n_ in dict.fromkeys(notes)] if notes else []))
-    return Result(text=text, cards=cards, export={"hall": (
+    return Result(text=text, cards=cards, fits=fits, export={"hall": (
         ["run_id", "T (K)", "R_H (Ohm/T)", "dR_H", "n (m^-2)", "dn", "mu (m^2/Vs)"], rows)},
         span={"ax": ax, "lo": "lo", "hi": "hi", "label": "擬合範圍"},
-        hint="虛線 = 低磁場的直線擬合，右下角是殘差；" + SPAN_HINT)
+        hint="虛線 = 低磁場的直線擬合，角落的小圖是殘差；" + SPAN_HINT)
