@@ -1927,6 +1927,30 @@ def check_basket_subline():
     return "run · 溫度 · 處理"
 
 
+def check_value_table():
+    """v2.123.0：數值表的排序（數字照大小、空的排最後）、格子的寫法、找 run 那一欄、複製成 Tab 分隔。"""
+    from .gui import table_ui as TU
+    from .core.registry import Result
+    res = Result(export={"vs_T": (["T_K", "Ic_A", "run_id"], [[2.0, 3e-7, 5], [1.6, 5e-7, 4], [2.4, float("nan"), 6], [1.8, None, 7]]),
+                         "bad": "不是表"})
+    tabs = TU.tables(res)
+    assert [t[0] for t in tabs] == ["vs_T"] and tabs[0][1] == ["T_K", "Ic_A", "run_id"]
+    h, rows = tabs[0][1], tabs[0][2]
+    assert TU.run_col(h) == 2 and TU.run_col(["x", "y"]) is None and TU.run_col(["Run_ID"]) == 0
+    up = TU.sort_rows(rows, 1)
+    assert [r[2] for r in up] == [5, 4, 6, 7], [r[2] for r in up]              # 3e-7 < 5e-7，NaN、空的排最後
+    down = TU.sort_rows(rows, 1, reverse=True)
+    assert [r[2] for r in down] == [4, 5, 6, 7], "反過來排，空的還是在最後"
+    assert [r[0] for r in TU.sort_rows(rows, 0)] == [1.6, 1.8, 2.0, 2.4] and rows[0][0] == 2.0, "不能改到原本的列"
+    assert TU.sort_rows([["b", 1], ["a", 2], [3, 3]], 0)[0][0] == 3, "數字排在文字前面"
+    assert TU.fmt_cell(5) == "5" and TU.fmt_cell(2.0) == "2" and TU.fmt_cell(3e-7) == "3e-07" and TU.fmt_cell(1.23456789) == "1.2346"
+    assert TU.fmt_cell(None) == "" and TU.fmt_cell(float("nan")) == "" and TU.fmt_cell("I→V") == "I→V" and TU.fmt_cell(True) == "是"
+    tsv = TU.as_tsv(h, up)
+    assert tsv.split("\n")[0] == "T_K\tIc_A\trun_id" and tsv.split("\n")[1] == "2.0\t3e-07\t5" and tsv.count("\n") == 4
+    assert TU.tables(Result()) == [] and TU.tables(None) == []
+    return "排序、格式、run 欄、複製"
+
+
 def check_b0_optional():
     """v2.113.0（使用者）：預設看原始資料——找 B₀（切換電流最大處當原點）是附加功能，預設關；勾了才平移。"""
     from .core.registry import load_analyses
@@ -7725,6 +7749,38 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.tree.selection_set([str(runs["iv"][0]), str(runs["iv"][1])])
             _plot_done()
             assert _sup() == "", ("名稱不一樣的好幾筆：不自動加標題", _sup())
+            # v2.123.0：⊞ 數值表 —— 這張圖的數字列成表、點表頭排序、點一列標出那一筆、重畫後跟著更新、複製
+            from .gui import table_ui as _TU23
+            if _TU23.tables(app.result):
+                _tw23 = app.open_value_table()
+                root.update()
+                assert _tw23 is not None and _tw23.alive() and app.open_value_table() is _tw23, "再開一次是同一個視窗"
+                _h23 = _tw23._header
+                assert _tw23.tree.get_children() and len(_tw23.tree["columns"]) == len(_h23), _h23
+                _rc23 = _TU23.run_col(_h23)
+                if _rc23 is not None:
+                    _tw23.sort_by(_rc23)
+                    _ids23 = [int(float(r_[_rc23])) for r_ in _tw23._rows]
+                    assert _ids23 == sorted(_ids23) and "▲" in _tw23.tree.heading(f"c{_rc23}", "text")
+                    _tw23.sort_by(_rc23)
+                    assert [int(float(r_[_rc23])) for r_ in _tw23._rows] == sorted(_ids23, reverse=True)
+                    assert "▼" in _tw23.tree.heading(f"c{_rc23}", "text")
+                    _tw23.tree.selection_set("0")
+                    _tw23._on_select()
+                    _lw23 = sorted(ln_.get_linewidth() for ln_ in getattr(app, "_hl_orig", {}))
+                    assert _lw23 and _lw23[-1] > 1.5 * _lw23[0] and len({ln_.get_alpha() for ln_ in app._hl_orig}) > 1, \
+                        ("點一列要把那一筆標出來（那條變粗、其他變淡）", _lw23)
+                _txt23 = _tw23.copy()
+                assert _txt23.split("\n")[0] == "\t".join(_h23) and "數值表" in app.status_var.get()
+                _n23 = len(_tw23._all)
+                app.tree.selection_set([str(runs["iv"][0])])
+                _plot_done()
+                assert _tw23.alive() and len(_tw23._all) < _n23, "重畫後表要跟著換（一筆的列數比兩筆少）"
+                app.tree.selection_set([str(runs["iv"][0]), str(runs["iv"][1])])
+                _plot_done()
+                _tw23.close()
+                assert app._table_win is None and not _tw23.alive()
+                assert any("數值表" in str(l_) for l_, _f in app._more_items())
             app.gui_settings["auto_title"] = False
             app.tree.selection_set([str(runs["iv"][0])])
             _plot_done()
@@ -10088,6 +10144,7 @@ def main(gui=True, log=print, only=None):
         rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)
         rep.check("資料處理：和另一筆 run 相減 / 相除（參考 run）", check_ref_run)
         rep.check("簡報籃：投影片小字寫 run、溫度、處理", check_basket_subline)
+        rep.check("數值表：排序、格式、複製", check_value_table)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)

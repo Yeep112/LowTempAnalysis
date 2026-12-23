@@ -1,0 +1,269 @@
+"""⊞ 數值表（v2.123.0，16 項清單的第 8 項）：這張圖算出來的數字列成一張表 —— 點表頭排序、點某一列把那一筆的線標出來、
+複製成可以貼進 Excel 的表格。
+
+資料就是分析功能本來就會算、「⇩ CSV」會存的那些表（Result.export：名稱 → (表頭, 列)），這裡只是直接在軟體裡看，
+不另外算東西。有 run_id 那一欄的表（Ic vs T、每筆的峰、雜訊 σ…）點一列 = 圖上那一筆加粗（和逐筆設定表一樣）。
+
+輕量：一個小視窗、一個 Treeview；列數很多時只顯示前 MAX_ROWS 列（完整的用「⇩ CSV」存）。重畫後自動更新。
+"""
+from __future__ import annotations
+
+import math
+import tkinter as tk
+from tkinter import ttk
+
+from . import theme as T
+from .widgets import Tooltip
+from ..core.quiet import swallowed as _swallowed
+
+MAX_ROWS = 2000
+RUN_KEYS = ("run_id", "run", "run id", "runid")
+
+
+def tables(result):
+    """[(名稱, 表頭, 列)]：這張圖可以列成表的資料（沒有 = []）。"""
+    out = []
+    for name, val in (getattr(result, "export", None) or {}).items():
+        try:
+            header, rows = val
+            header = [str(h) for h in header]
+            rows = [list(r) for r in rows]
+        except (TypeError, ValueError):
+            continue
+        if header:
+            out.append((str(name), header, rows))
+    return out
+
+
+def run_col(header):
+    """哪一欄是 run 編號（沒有 = None）。"""
+    for i, h in enumerate(header):
+        if str(h).strip().lower() in RUN_KEYS:
+            return i
+    return None
+
+
+def _num(v):
+    if isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def fmt_cell(v):
+    """表格裡的字：整數照寫；小數 5 位有效數字（很大 / 很小用科學記號）；空的、NaN = 空白。"""
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "是" if v else "否"
+    if isinstance(v, int):
+        return str(v)
+    f = _num(v)
+    if f is None:
+        s = str(v)
+        return "" if s.lower() in ("nan", "none") else s
+    if f == int(f) and abs(f) < 1e9:
+        return str(int(f))
+    return f"{f:.5g}"
+
+
+def sort_rows(rows, col, reverse=False):
+    """照某一欄排序：數字照大小、文字照字母；空的 / 不是數字的一律排最後（正反向都是）。回傳新的清單。"""
+    nums, texts, empty = [], [], []
+    for r in rows:
+        v = r[col] if col < len(r) else None
+        f = _num(v)
+        if f is not None:
+            nums.append((f, r))
+        elif v is None or str(v).strip() == "" or str(v).lower() == "nan":
+            empty.append(r)
+        else:
+            texts.append((str(v), r))
+    nums.sort(key=lambda t: t[0], reverse=reverse)
+    texts.sort(key=lambda t: t[0], reverse=reverse)
+    return [r for _k, r in nums] + [r for _k, r in texts] + empty
+
+
+def as_tsv(header, rows):
+    """貼進 Excel / Google 試算表用（Tab 分隔，數字不四捨五入）。"""
+    def cell(v):
+        return "" if v is None else str(v).replace("\t", " ").replace("\n", " ")
+    return "\n".join(["\t".join(header)] + ["\t".join(cell(v) for v in r) for r in rows])
+
+
+class TableWindow:
+    """app._table_win。open(app) 打開（已經開著就拿到前面）；refresh() 重畫後叫。"""
+
+    def __init__(self, app):
+        self.app = app
+        self.sort = (None, False)             # (第幾欄, 反向)
+        self.name = None
+        self.win = win = tk.Toplevel(app.root)
+        win.title("⊞ 數值表")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(app.root)
+        except tk.TclError:
+            _swallowed()
+        pad = T.px(10)
+        top = tk.Frame(win, bg=T.CARD)
+        top.pack(fill="x", padx=pad, pady=(pad, 4))
+        tk.Label(top, text="表", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        self.pick_var = tk.StringVar()
+        self.pick = ttk.Combobox(top, textvariable=self.pick_var, state="readonly", width=22)
+        self.pick.pack(side="left", padx=(6, 10))
+        self.pick.bind("<<ComboboxSelected>>", lambda e: self.show(self.pick_var.get()))
+        self.info = tk.Label(top, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
+        self.info.pack(side="left", fill="x", expand=True)
+        b = ttk.Button(top, text="⧉ 複製（貼到 Excel）", style="Small.TButton", command=self.copy)
+        b.pack(side="right")
+        Tooltip(b, "把這張表（照現在的排序）複製到剪貼簿：Tab 分隔，直接貼進 Excel、Google 試算表、Origin")
+        b2 = ttk.Button(top, text="⇩ 存 CSV", style="Small.TButton", command=app.export_csv)
+        b2.pack(side="right", padx=(0, 6))
+        Tooltip(b2, "和中間最下面的「⇩ CSV」一樣：把這張圖的數據存成檔案（全部的列）")
+        body = tk.Frame(win, bg=T.CARD)
+        body.pack(fill="both", expand=True, padx=pad, pady=(0, pad))
+        self.tree = ttk.Treeview(body, show="headings", height=14, selectmode="browse")
+        sy = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
+        sx = ttk.Scrollbar(body, orient="horizontal", command=self.tree.xview)
+        self.tree.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        sy.grid(row=0, column=1, sticky="ns")
+        sx.grid(row=1, column=0, sticky="ew")
+        body.rowconfigure(0, weight=1)
+        body.columnconfigure(0, weight=1)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        self.hint = tk.Label(win, text="點表頭排序（再點一次反過來）；有 run 編號的表，點一列 = 圖上那一筆加粗。", bg=T.CARD, fg=T.FAINT,
+                             font=T.font(8), anchor="w", justify="left", wraplength=T.px(600))
+        self.hint.pack(fill="x", padx=pad, pady=(0, pad))
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        win.bind("<Escape>", lambda e: self.close())
+        self._rows = []
+        self._header = []
+        self.refresh()
+        try:
+            win.geometry(f"{T.px(640)}x{T.px(420)}")
+            win.minsize(T.px(360), T.px(220))
+        except tk.TclError:
+            _swallowed()
+
+    # ------------------------------------------------------------------
+    def alive(self):
+        try:
+            return bool(self.win.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def close(self):
+        try:
+            self.app._clear_item_highlight()
+        except Exception:
+            _swallowed()
+        try:
+            self.win.destroy()
+        except tk.TclError:
+            _swallowed()
+        if getattr(self.app, "_table_win", None) is self:
+            self.app._table_win = None
+
+    def refresh(self):
+        """圖重畫了：表也換成新的（留在同一張表、同一個排序，如果還有的話）。"""
+        if not self.alive():
+            return
+        tabs = tables(getattr(self.app, "result", None))
+        names = [n for n, _h, _r in tabs]
+        self.pick.configure(values=names)
+        if not names:
+            self.name = None
+            self.pick_var.set("")
+            self._fill([], [])
+            self.info.configure(text="這個分析功能沒有可以列成表的數字")
+            return
+        self.show(self.name if self.name in names else names[0], keep_sort=self.name in names)
+
+    def show(self, name, keep_sort=False):
+        tabs = {n: (h, r) for n, h, r in tables(getattr(self.app, "result", None))}
+        if name not in tabs:
+            return
+        self.name = name
+        self.pick_var.set(name)
+        header, rows = tabs[name]
+        if not keep_sort or self.sort[0] is None or self.sort[0] >= len(header):
+            self.sort = (None, False)
+        self._header, self._all = header, rows
+        self._apply()
+
+    def _apply(self):
+        rows = self._all
+        col, rev = self.sort
+        if col is not None:
+            rows = sort_rows(rows, col, rev)
+        self._rows = rows
+        self._fill(self._header, rows[:MAX_ROWS])
+        more = f"（只顯示前 {MAX_ROWS} 列，全部用「⇩ 存 CSV」）" if len(rows) > MAX_ROWS else ""
+        self.info.configure(text=f"{len(rows)} 列 × {len(self._header)} 欄{more}")
+
+    def _fill(self, header, rows):
+        tr = self.tree
+        tr.delete(*tr.get_children())
+        cols = [f"c{i}" for i in range(len(header))]
+        tr.configure(columns=cols)
+        col, rev = self.sort
+        for i, h in enumerate(header):
+            arrow = (" ▼" if rev else " ▲") if col == i else ""
+            tr.heading(cols[i], text=h + arrow, command=lambda i=i: self.sort_by(i))
+            tr.column(cols[i], width=T.px(max(70, min(8 * len(h) + 30, 220))), anchor="e" if i else "w", stretch=True)
+        for k, r in enumerate(rows):
+            tr.insert("", "end", iid=str(k), values=[fmt_cell(v) for v in list(r) + [None] * (len(header) - len(r))])
+
+    def sort_by(self, col):
+        """點表頭：照這一欄排（同一欄再點一次 = 反過來）。"""
+        if col is None or col >= len(self._header):
+            return
+        self.sort = (col, (not self.sort[1]) if self.sort[0] == col else False)
+        self._apply()
+
+    def _on_select(self, _e=None):
+        sel = self.tree.selection()
+        rc = run_col(self._header)
+        if not sel or rc is None:
+            return
+        try:
+            row = self._rows[int(sel[0])]
+            rid = int(float(row[rc]))
+        except (ValueError, IndexError, TypeError):
+            return
+        try:
+            if any(int(it.run_id) == rid for it in getattr(self.app, "last_items", [])):
+                self.app._highlight_item(rid)
+        except Exception:
+            _swallowed()
+
+    def copy(self):
+        text = as_tsv(self._header, self._rows)
+        try:
+            self.app.root.clipboard_clear()
+            self.app.root.clipboard_append(text)
+        except tk.TclError:
+            _swallowed()
+        self.app.status(f"已複製數值表「{self.name or ''}」（{len(self._rows)} 列）：到 Excel 按 Ctrl+V", "ok")
+        return text
+
+
+def open_window(app):
+    win = getattr(app, "_table_win", None)
+    if win is not None and win.alive():
+        win.refresh()
+        try:
+            win.win.lift()
+        except tk.TclError:
+            _swallowed()
+        return win
+    if getattr(app, "result", None) is None:
+        app.status("先畫一張圖，才有數值可以列", "warn")
+        return None
+    app._table_win = TableWindow(app)
+    return app._table_win

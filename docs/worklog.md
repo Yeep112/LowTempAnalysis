@@ -13,6 +13,17 @@
 （目前沒有）
 
 
+## v2.123.0（2026-12-23，低溫分析的對話）— ⊞ 數值表（16 項清單的第 8 項）
+
+- `gui/table_ui.py`（新）：`tables(result)`（讀 `Result.export`：名稱 → (表頭, 列)，就是「⇩ CSV」那一份）、`sort_rows`（數字 → 文字 → 空的，不改原本的列）、
+  `fmt_cell`、`run_col`、`as_tsv`；`TableWindow`（選表的下拉、Treeview、點表頭排序、點一列 → `app._highlight_item(run_id)`、複製 TSV、最多顯示 `MAX_ROWS` 2000 列）。
+  `app.open_value_table()`；畫完圖（`_hub_status` 後面）視窗開著就 `refresh()`（留在同一張表、同一個排序）。⋯ 更多、`helptext.ACTIONS` 代碼 `table`、`guide`。
+- 為什麼不是「右邊加一欄」：右邊圖區已經有文字結果、切線圖、設定列；再塞一欄會把圖擠小。先做成可以開著放旁邊的小視窗，使用者用了覺得要固定在旁邊再改。
+- 沒有逐筆數字的功能（單純的曲線、色圖）表就是資料本身——有用但不是「結果表」。之後要讓每個分析都有一張「每筆一列的結果」表，得逐個分析補 export（先看使用者用不用）。
+- 測試：`check_value_table`；視窗測試在「兩筆 IV」那一段（開、排序兩次、點一列線變粗、複製、重畫後更新、關）。
+- 改的檔：`gui/{table_ui,app,guide}.py`、`helptext.py`、`selftest.py`、`README.md`。
+
+
 ## v2.122.0（2026-12-23，低溫分析的對話）— 簡報籃的投影片小字多寫溫度、處理（16 項清單的第 14 項）；清單對照現有功能
 
 - `gui/basket_ui.py`：`add()` 多記 `temps`（[最低, 最高]）、`proc`（"原始" / 處理標籤 / ""）；`sub_line(e)` 組那行小字（舊項目沒有這兩個鍵 → 只寫 run）；`export` 改用它。
