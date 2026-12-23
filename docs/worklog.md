@@ -13,6 +13,23 @@
 （目前沒有）
 
 
+## v2.114.0（2026-12-23，低溫分析的對話）— PNG 帶操作紀錄、B₀ 區標成附加、卡住時記停在哪
+
+- **PNG 帶操作紀錄（借鑑清單 16）**：`app_output._savefig` 存 PNG（`fig is self.fig`、設定 `png_provenance` 預設開）時 `metadata={"LowTempAnalysis": json}`；
+  內容是 `RS.build(...)`（schema 2），但 **user=""、db_path 只有檔名、不放 text／cards**（圖會傳給別人）。`read_png_meta`（PIL 的 `Image.text`）。
+  `app.open_png_provenance(path)`：資料庫用「現在開著的／最近開過的（檔名一樣而且有那個 GUID）」找，再用 `OR.find_guid` 在這些資料夾、圖檔旁邊、data_root 找；之後走原本的 `_open_req`／`_apply_open_request`。
+  `open_result_file` 選到 .png 就轉過去；工具選單和 helptext 的字改了。
+- **B₀ 區是附加**：`App.SEC_ADDON`、`_addon_closed()`（那一區的參數都沒改過才預設收起來）併進 `_sec_default_closed`；小標題前面加「附加 · 」。
+  注意 `_section_closed`：那個功能在 `sec_closed` 有紀錄（自己收／展開過）就照紀錄，預設不管用。測試先把狀態設成展開再測收／展開。
+- **卡住時記停在哪**：`perflog.where_text(frame)`（只列 lta／tkinter／matplotlib 的「檔名:行號 函式」，最裡面 4 層）、`PerfLog._watch`（daemon 執行緒，0.25 s 醒一次，只比 `_expect`）、
+  `_watch_once`；`beat()` 把 `where` 寫進 stall 紀錄。使用者 2026-12-23 貼回清單同意加。`_close` 叫 `stop_watchdog`。
+  目的：查「換功能：曲線（IV / VI）」卡 2.7 s、3.0 s 那兩次（`during` 是最後一個動作的名字，可能早就做完了——例如其實是選單開著、拖視窗）。`perf_ui.report` 的卡住那幾行以前讀錯 key（what／action），改成 during＋where。
+- `measure/sweep_ui._draw_map`：慢軸、色條 `eng_axis`。
+- **沒做「找功能搜尋框晚一點建」**：使用者電腦最新一筆（v2.112.0）建立視窗 1.44 s ＝ 上方列·找功能 0.285、上方列其他 0.10、左欄 0.155、中欄 0.30、右欄（圖）0.53。
+  找功能只是一個 ttk.Entry，0.285 s 幾乎確定是「第一個用到符號字（🔍）的元件」付的字型 fallback 成本，晚建只是把成本換給下一個有符號的按鈕。沒有 Windows 可以驗證，沒動。
+  也量了「scipy 丟到背景執行緒先載入」：本機 0.88 s → 0.95 s，沒有變快（GIL），不做。啟動要再快只剩「scipy 改成用到才載入」（動很多分析模組，最多省 0.7 s）。
+- 還沒做：借鑑清單 13（量測時記樣品資訊）、9（擬合報告框）、11（積木式量測，要先給使用者看設計）。
+
 ## v2.113.0（2026-12-23，低溫分析的對話）— 找 B₀ 變成附加功能（預設關）
 
 使用者 2026-12-23：「現在會主動尋找 B0，我想看最原始的資料；找尋最大 Ic 用的 B0 我希望變成一個附加功能，我需要的時候再打開」。

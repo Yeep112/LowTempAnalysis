@@ -5311,6 +5311,46 @@ class App(OutputMixin, MeasureMixin):
             self._schedule_plot(delay=50)
         return n
 
+    def open_png_provenance(self, path):
+        """從軟體存的 PNG 還原：回到當時的 run、分析功能、參數（圖檔裡只記資料庫檔名和 GUID，所以資料庫要找得到：
+        現在開著的、最近開過的資料夾、圖檔旁邊、設定的資料夾）。回傳 info（problem 有字 = 沒還原）。"""
+        from ..core import openrun as OR
+        data = self.read_png_meta(path)
+        out = dict(db=None, runs=[], analysis=None, params=None, problem="")
+        if not data:
+            out["problem"] = "這張 PNG 裡沒有記錄（不是這個軟體 v2.114.0 之後存的圖，或被別的軟體另存過）"
+        else:
+            prov = data.get("provenance") or {}
+            runs = [int(r["run_id"]) for r in prov.get("runs") or [] if r.get("run_id") is not None]
+            if not runs and prov.get("run_id") is not None:
+                runs = [int(prov["run_id"])]
+            out.update(runs=runs, analysis=(data.get("analysis") or {}).get("name"), params=prov.get("params") or {})
+            guid = prov.get("qcodes_guid") or ""
+            name = os.path.basename(str(prov.get("db_path") or ""))
+            here = os.path.dirname(os.path.abspath(path))
+            cands = ([self.db.path] if self.db else []) + self.recent_dbs()
+            hit = next((p_ for p_ in cands if name and os.path.basename(p_) == name
+                        and (not guid or OR._guid_in(p_, guid) is not None)), None)
+            if hit is None and guid:
+                folders = [os.path.dirname(p_) for p_ in cands] + [here, os.path.dirname(here), self.settings.get("data_root")]
+                hit, _rid = OR.find_guid(guid, folders)
+            if hit:
+                out["db"] = os.path.abspath(hit)
+            else:
+                out["problem"] = f"找不到這張圖用的資料庫 {name or '（沒有記錄）'}：先用「開啟檔案」開那個資料庫，再選一次這張圖"
+        if out["problem"]:
+            messagebox.showerror("從圖檔還原", out["problem"], parent=self.root)
+            self.status(f"⚠ {out['problem']}", "error")
+            return out
+        self._open_req = dict(runs=out["runs"], analysis=out["analysis"], params=out["params"])
+        same = self.db is not None and os.path.normcase(os.path.abspath(self.db.path)) == os.path.normcase(out["db"])
+        if same:
+            self._apply_open_request()
+        else:
+            self.status(f"從圖檔還原：讀取 {os.path.basename(out['db'])}…", "busy")
+            self.open_db(out["db"])
+        return out
+
     def open_result_file(self, path=None):
         """▾ 工具 →「開啟結果檔」：讀 .mtres.json，回到當時的資料庫、run、分析功能和參數，重畫那張圖。"""
         from ..core import openrun as OR
@@ -5318,9 +5358,12 @@ class App(OutputMixin, MeasureMixin):
             path = filedialog.askopenfilename(
                 parent=self.root, title="開啟結果檔（重現當時的圖）",
                 initialdir=self.gui_settings.get("result_dir") or (self.db.folder if self.db else None),
-                filetypes=[("結果檔", "*.mtres.json"), ("JSON", "*.json")])
+                filetypes=[("結果檔或軟體存的圖", "*.mtres.json *.png"), ("結果檔", "*.mtres.json"), ("PNG 圖", "*.png"),
+                           ("JSON", "*.json")])
         if not path:
             return None
+        if str(path).lower().endswith(".png"):                # v2.114.0：軟體存的 PNG 自己記得是怎麼做的
+            return self.open_png_provenance(path)
         info = OR.resolve_full(OR.OpenRequest(result=path), self.settings.get("data_root"))
         if info["problem"]:
             messagebox.showerror("開啟結果檔", info["problem"], parent=self.root)
@@ -9262,12 +9305,24 @@ class App(OutputMixin, MeasureMixin):
         展開進階設定時看到的是一排小標題（每個寫幾項、改過幾項），要哪一區再點開（使用者 2026-12-18：參數太多）。"""
         if os.environ.get("LTA_SELFTEST") and not getattr(self, "_sec_fold_test", False):
             return set()
+        addon = self._addon_closed()
         adv = getattr(self, "_adv", None) or {}
         if adv.get("store") != store or len(adv.get("keys") or ()) < self.SEC_FOLD_MIN:
-            return set()
+            return addon
         advk = set(adv.get("keys") or ())
-        return {sec for sec, ks in (getattr(self, "_section_keys", None) or {}).items()
-                if ks and all(k in advk for k in ks)}
+        return addon | {sec for sec, ks in (getattr(self, "_section_keys", None) or {}).items()
+                        if ks and all(k in advk for k in ks)}
+
+    SEC_ADDON = ("對準磁場中心 B₀",)                      # v2.114.0：附加功能的區（預設沒作用）→ 小標題寫「附加」、先收起來
+
+    def _addon_closed(self):
+        """附加功能的那幾區：裡面的參數都沒改過（= 沒在用）就先收起來；改過任何一項（例如勾了找 B₀）就照常展開。"""
+        try:
+            changed = set(self.changed_keys())
+        except Exception:
+            changed = set()
+        keys = getattr(self, "_section_keys", None) or {}
+        return {sec for sec in self.SEC_ADDON if keys.get(sec) and not any(k in changed for k in keys[sec])}
 
     def _toggle_section(self, store, sec):
         """點小標題那一整列：收起 / 展開那一區（依功能記住，存在使用者設定）。"""
@@ -9319,7 +9374,8 @@ class App(OutputMixin, MeasureMixin):
             ks = self._section_keys.get(h["sec"], [])
             n, nc = len(ks), sum(1 for k in ks if k in changed)
             more = "，".join(x for x in ((f"{n} 項" if closed else ""), (f"改過 {nc}" if nc else "")) if x)
-            txt = f"{'▸' if closed else '▾'} {h['sec']}" + ("（續）" if h["again"] else "") + (f"（{more}）" if more else "")
+            txt = (f"{'▸' if closed else '▾'} " + ("附加 · " if h["sec"] in self.SEC_ADDON else "") + h["sec"]
+                   + ("（續）" if h["again"] else "") + (f"（{more}）" if more else ""))
             try:
                 h["title"].configure(text=txt)
                 h["status"].configure(text=st.get(h["sec"], ""))
@@ -11524,7 +11580,7 @@ class App(OutputMixin, MeasureMixin):
         m.add_command(label="〰 每筆的 lock-in 交流激發振幅…", command=self.edit_lockin_amps)
         m.add_command(label="🤖 AI 連線（讓 Claude 等 AI 看畫面、幫忙操作）…", command=self.open_ai)
         m.add_command(label="📝 分析筆記（自己的想法、AI 的建議）…", command=self.open_notes)
-        m.add_command(label="📄 開啟結果檔（.mtres.json，重現當時的圖）…", command=self.open_result_file)
+        m.add_command(label="📄 開啟結果檔或軟體存的 PNG（重現當時的圖）…", command=self.open_result_file)
         m.add_command(label="📨 Telegram 通知（量完 run、批次做完）…", command=self.open_telegram)
         self._measure_menu(m)                                          # v2.88.0：🔬 量測（每台都有；上方按鈕只有量測電腦）
         n_tmp = getattr(self, "_temp_count", None)                  # 先顯示目前有幾個可以清（背景算好的）

@@ -531,6 +531,9 @@ class SettingsDialog:
         self.week_lab = tk.Label(f, text=perf_ui.week_summary(self.app), bg=T.CARD, fg=T.MUTED, font=T.font(9),
                                  justify="left", anchor="w", wraplength=T.px(520))
         self.week_lab.pack(anchor="w", pady=(2, 6))
+        self.png_prov = tk.BooleanVar(value=self.app.gui_settings.get("png_provenance", True))
+        ttk.Checkbutton(f, text="存 PNG 時把「這張圖怎麼做的」寫進圖檔（run、功能、參數；不含名字和資料夾路徑），之後可以從圖檔還原",
+                        variable=self.png_prov).pack(anchor="w")
         self.follow_new = tk.BooleanVar(value=self.app.gui_settings.get("follow_new", False))
         ttk.Checkbutton(f, text="🔴 跟著量：量測中有新的 run 就自動選它、畫它（要勾上方的「量測中自動更新」）",
                         variable=self.follow_new).pack(anchor="w")
@@ -829,6 +832,8 @@ class SettingsDialog:
             cfg["restore_view"] = bool(self.restore_view.get())
         if hasattr(self, "row_thumbs"):
             cfg["row_thumbs"] = bool(self.row_thumbs.get())
+        if hasattr(self, "png_prov"):
+            cfg["png_provenance"] = bool(self.png_prov.get())
         if hasattr(self, "follow_new"):
             cfg["follow_new"] = bool(self.follow_new.get())
         if hasattr(self, "copy_transparent"):

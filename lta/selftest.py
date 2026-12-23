@@ -1623,6 +1623,25 @@ def check_palette_rows():
     assert w <= CP.ROW_MAX * 2, w
 
 
+def check_stall_where():
+    """v2.114.0：畫面卡住時記下主執行緒停在哪（只記檔名、行號、函式；不記資料）。沒卡住不記；一次卡住只記一次。"""
+    import sys
+    import threading
+    from .gui import perflog as PL
+    txt = PL.where_text(sys._getframe())
+    assert "selftest.py:" in txt and "check_stall_where" in txt.split(" ← ")[0], txt
+    assert PL.where_text(None) == ""
+    pl = PL.PerfLog.__new__(PL.PerfLog)
+    pl._where = None
+    pl._expect = time.perf_counter() + 10                      # 沒卡住
+    assert pl._watch_once(threading.get_ident(), 0.45) is False and pl._where is None
+    pl._expect = time.perf_counter() - 2                       # 已經晚 2 秒
+    assert pl._watch_once(threading.get_ident(), 0.45) is True and "selftest.py" in pl._where
+    first = pl._where
+    assert pl._watch_once(threading.get_ident(), 0.45) is False and pl._where == first
+    return "卡住才記、只記程式位置"
+
+
 def check_b0_optional():
     """v2.113.0（使用者）：預設看原始資料——找 B₀（切換電流最大處當原點）是附加功能，預設關；勾了才平移。"""
     from .core.registry import load_analyses
@@ -5757,6 +5776,20 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app._key_cut_panel(_Ev()) == "break"
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            # v2.114.0：「對準磁場中心 B₀」是附加功能：沒在用（都沒改過）就先收起來，小標題寫「附加」；勾了找 B₀ 就展開
+            _a14 = app.current[app.category]
+            if "對準磁場中心 B₀" in (app._section_keys or {}):
+                _sv14 = dict(app.saved_params.get(_a14.store_key, {}))
+                try:
+                    for _k14 in app._section_keys["對準磁場中心 B₀"]:
+                        app.saved_params.get(_a14.store_key, {}).pop(_k14, None)
+                    assert "對準磁場中心 B₀" in app._addon_closed()
+                    app.saved_params.setdefault(_a14.store_key, {})["shift"] = "True"
+                    assert "對準磁場中心 B₀" not in app._addon_closed(), "勾了找 B₀ 就不該收起來"
+                finally:
+                    app.saved_params[_a14.store_key] = _sv14
+                assert any("附加 · 對準磁場中心 B₀" in h_["title"].cget("text") for h_ in app._section_all
+                           if h_["sec"] == "對準磁場中心 B₀"), "小標題要寫「附加」"
             # v2.106.0：← → 把選取的切線移一格；P 釘住讀值（兩點看 Δ）；色條上拖動 = 手動色階
             _oc6 = app.result.on_click
             _x6 = list(_oc6.get_cuts())
@@ -6737,15 +6770,22 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert _cb.get() == _v0, (_v0, _cb.get())
             _h_b0 = next(h for h in app._section_all if h["sec"] == "對準磁場中心 B₀")
             _sh_txt = _h_b0["title"].cget("text")
-            assert _sh_txt is None or str(_sh_txt).startswith("▾ 對準磁場中心 B₀"), _sh_txt
-            # 小標題點一下收起那一區（依功能記住），再點一下展開
+            # v2.114.0：小標題寫「附加」；先設成展開（預設收不收看有沒有在用，另外在下面測）
             st_cm0 = app.current[app.category].store_key
+            _d14 = dict(app.gui_settings.get("sec_closed") or {})
+            _d14[st_cm0] = []
+            app.gui_settings["sec_closed"] = _d14
+            app._apply_adv() if (getattr(app, "_adv", None) or {}).get("keys") else app._apply_sections()
+            root.update()
+            _sh_txt = _h_b0["title"].cget("text")
+            assert _sh_txt is None or str(_sh_txt).startswith("▾ 附加 · 對準磁場中心 B₀"), _sh_txt
+            # 小標題點一下收起那一區（依功能記住），再點一下展開
             app._toggle_section(st_cm0, "對準磁場中心 B₀")
             root.update()
             assert {"shift", "x0", "cross_pct"} <= app._sec_hidden_keys, app._sec_hidden_keys
             assert "對準磁場中心 B₀" in app.gui_settings["sec_closed"][st_cm0]
             _sh_txt = _h_b0["title"].cget("text")
-            assert _sh_txt is None or (str(_sh_txt).startswith("▸ 對準磁場中心 B₀") and "項）" in str(_sh_txt)), _sh_txt
+            assert _sh_txt is None or (str(_sh_txt).startswith("▸ 附加 · 對準磁場中心 B₀") and "項）" in str(_sh_txt)), _sh_txt
             app._panel_cache = {}                           # 重建也記得收起來
             app._build_params()
             root.update()
@@ -7095,6 +7135,30 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert float(got_thr) == 0.37, got_thr
             assert [int(x) for x in app.tree.selection()] == sel_ro, (app.tree.selection(), sel_ro)
             assert "重現結果" in app.status_var.get() or "完成" in app.status_var.get(), app.status_var.get()
+            # v2.114.0：存的 PNG 自己記得怎麼做的（不含使用者名字、資料夾路徑）；換了功能和參數後從 PNG 還原
+            _png14 = os.path.join(d_ro, "prov.png")
+            app._export_figure(app.fig, _png14)
+            _meta14 = app.read_png_meta(_png14)
+            assert _meta14 and _meta14["analysis"]["name"] == "切換電流 Ic vs B（磁場）", _meta14 and _meta14.get("analysis")
+            _pv14 = _meta14["provenance"]
+            assert _pv14["params"]["thr"] == 0.37 and _pv14["user"] == "" and _pv14["db_path"] == os.path.basename(app.db.path)
+            assert os.sep not in _pv14["db_path"] and "/" not in _pv14["db_path"], "圖檔裡不能有資料夾路徑"
+            thr_var.set("0.9")
+            app.features.select("色圖（量測值）+ 點擊切線")
+            _plot_done()
+            info14 = app.open_result_file(_png14)
+            root.update()
+            _plot_done()
+            assert not info14["problem"], info14
+            assert app.current[app.category].name == "切換電流 Ic vs B（磁場）"
+            assert float(app.param_vars[a_rs.store_key]["thr"].get()) == 0.37
+            assert [int(x) for x in app.tree.selection()] == sel_ro
+            app.gui_settings["png_provenance"] = False                     # 關掉就不寫
+            try:
+                app._export_figure(app.fig, _png14)
+                assert app.read_png_meta(_png14) is None
+            finally:
+                app.gui_settings["png_provenance"] = True
             _lap("整張圖的標題用資料名稱")
             # 整張圖的標題（使用者 2026-12-15）：預設是資料名稱（實驗描述）；標題視窗先填好、可以改；換一筆資料跟著換；
             # 以前自己打的「別筆資料的名稱」當成沒改；選的資料名稱不一樣 → 不自動加；取消勾選 → 都不自動加
@@ -9508,6 +9572,7 @@ def main(gui=True, log=print, only=None):
         rep.check("批次：沒過的項目記下來、只重跑沒過的", check_batch_failed)
         rep.check("圖的標題：大標題已經有的不重複寫在子圖", check_dup_titles)
         rep.check("找 B₀ 是附加功能：預設看原始的磁場", check_b0_optional)
+        rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
         rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)

@@ -90,17 +90,60 @@ class PerfLog:
             return
         self._expect = time.perf_counter() + interval
 
+        self._where = None
+        self._watch_stop = False
+        if getattr(self, "_watch_thread", None) is None:           # v2.114.0：卡住時記下主執行緒停在哪（使用者同意加）
+            import threading
+            self._watch_thread = threading.Thread(target=self._watch, args=(threading.get_ident(), threshold),
+                                                  name="lta-stall-watch", daemon=True)
+            self._watch_thread.start()
+
         def beat():
             now = time.perf_counter()
             lag = now - self._expect
             if lag > threshold:
-                self.record("stall", s=lag, during=self.action)
+                self.record("stall", s=lag, during=self.action, where=self._where or "")
+            self._where = None
             self._expect = time.perf_counter() + interval
             try:
                 self._beat = self.root.after(int(interval * 1000), beat)
             except Exception:
                 pass
         self._beat = self.root.after(int(interval * 1000), beat)
+
+
+    def _watch_once(self, main_id, threshold):
+        """畫面已經卡超過 threshold、這次卡住還沒記過 → 記下主執行緒現在停在哪（給 beat() 寫進紀錄）。"""
+        if self._where is None and time.perf_counter() - self._expect > threshold:
+            import sys
+            self._where = where_text(sys._current_frames().get(main_id)) or "?"
+            return True
+        return False
+
+    def _watch(self, main_id, threshold):
+        """很輕的監看執行緒：每 0.25 秒醒一次、只比一個時間；平常什麼都不做。"""
+        while not getattr(self, "_watch_stop", False):
+            time.sleep(0.25)
+            try:
+                self._watch_once(main_id, threshold)
+            except Exception:
+                pass
+
+    def stop_watchdog(self):
+        self._watch_stop = True
+
+
+def where_text(frame, n=4):
+    """主執行緒停在哪：最裡面 n 層「檔名:行號 函式」（只記程式位置，不記任何資料）。軟體自己的和 tkinter 的才列。"""
+    import traceback
+    if frame is None:
+        return ""
+    out = []
+    for f in traceback.extract_stack(frame):
+        fn = f.filename.replace("\\", "/")
+        if "/lta/" in fn or "/tkinter/" in fn or "/matplotlib/" in fn:
+            out.append(f"{fn.rsplit('/', 1)[-1]}:{f.lineno} {f.name}")
+    return " ← ".join(reversed(out[-n:]))
 
 
 # 不算「慢」的紀錄：背景預先算的、預先載入的、啟動各步驟（另外看）、使用者自己選檔花的時間

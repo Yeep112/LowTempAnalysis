@@ -1505,6 +1505,9 @@ def check_gui():
                 break
         until(lambda: "量完 36 點" in sp2.prog_lab.cget("text") and "disabled" not in sp2.btn_open.state())
         assert eng.result["points"] == 36 and sp2.img is not None and sp2.img.get_array().shape == (4, 9), "2D 即時色圖"
+        from matplotlib.ticker import EngFormatter as _EF14               # v2.114.0：2D 即時色圖的慢軸、色條也用 µ／m 的刻度
+        assert isinstance(sp2.ax.yaxis.get_major_formatter(), _EF14) and isinstance(sp2.ax.xaxis.get_major_formatter(), _EF14)
+        assert sp2.cbar is None or isinstance(sp2.cbar.ax.yaxis.get_major_formatter(), _EF14)
         r2 = _QDB(eng.result["db"]).runs()[-1]
         assert r2.is_2d and r2.condition == "field" and r2.mode == "current_bias"
         assert "disabled" not in sp2.btn_open.state() and "量完 36 點" in sp2.prog_lab.cget("text")

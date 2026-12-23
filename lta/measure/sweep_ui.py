@@ -1365,7 +1365,9 @@ class SweepPanel:
             self.img.set_clim(vmin, vmax)
         if self.cbar is not None:
             self.cbar.set_label(f"{yk} ({yu})" if yk else "")
+            self.eng_axis(self.cbar.ax.yaxis, yu if yk else "")          # v2.114.0：色條和慢軸的刻度也用 µ、m（跟 1D 一樣）
         self.ax.set_ylabel(f"{m.get('sname') or ''} ({m.get('sunit') or ''})")
+        self.eng_axis(self.ax.yaxis, m.get("sunit") or "")
         last = self.last_line(yk)
         ac = self.ax_cut
         if ac is not None:

@@ -57,7 +57,8 @@ def report(app, top=3):
         lines += ["", "開啟軟體每一步（最近 5 次的中位數）：" + "、".join(f"{k} {v:.2f} s" for k, v in steps.items())]
     if stalls:
         lines += ["", f"畫面卡住 {len(stalls)} 次，最久的："]
-        lines += [f"・{float(e.get('s', 0)):.2f} s　{e.get('what') or e.get('action') or ''}" for e in stalls[:5]]
+        lines += [f"・{float(e.get('s', 0)):.2f} s　{e.get('during') or e.get('what') or e.get('action') or ''}"
+                  + (f"　停在：{e['where']}" if e.get("where") else "") for e in stalls[:5]]
     return rows, len(stalls), "\n".join(lines)
 
 

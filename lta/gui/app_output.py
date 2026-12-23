@@ -2012,7 +2012,44 @@ class OutputMixin:
         """fig.savefig；複製到剪貼簿而且設定了透明背景時加 transparent（v2.107.0）。"""
         if getattr(self, "_export_transparent", False) and str(path).lower().endswith(".png"):
             kw["transparent"] = True
+        if str(path).lower().endswith(".png") and fig is self.fig and self.gui_settings.get("png_provenance", True):
+            meta = self.png_meta()                           # v2.114.0：圖檔自己記得是怎麼做出來的
+            if meta:
+                kw["metadata"] = meta
         fig.savefig(path, **kw)
+
+    PNG_KEY = "LowTempAnalysis"
+
+    def png_meta(self):
+        """寫進 PNG 的一小段文字：哪個資料庫（只有檔名）、哪些 run 和 GUID、哪個分析功能、參數、軟體版本。
+        **不含使用者名字、資料夾路徑、文字結果**（圖會貼到簡報、傳給別人）。之後「開啟結果檔」選這張 PNG 就還原。"""
+        import json
+        from ..core import results as RS
+        from .. import __version__
+        try:
+            a = self.current[self.category]
+            items = list(getattr(self, "last_items", None) or [])
+            if not items or self.db is None:
+                return {}
+            runs = [(it.run_id, getattr(getattr(it, "info", None), "guid", "") or "") for it in items]
+            data = RS.build(a.name, self.category, runs, os.path.basename(self.db.path), self._params(),
+                            user="", app_version=__version__)
+            return {self.PNG_KEY: json.dumps(data, ensure_ascii=True, separators=(",", ":"), default=str)}
+        except Exception:
+            return {}
+
+    @classmethod
+    def read_png_meta(cls, path):
+        """讀 PNG 裡記的那一段（沒有、讀不到 → None）。"""
+        import json
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                txt = (getattr(im, "text", None) or {}).get(cls.PNG_KEY)
+            data = json.loads(txt) if txt else None
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
 
     def _export_figure_inner(self, fig, path, ex=None, dpi=None):
         from ..core import mathsafe as MS
@@ -2463,6 +2500,7 @@ class OutputMixin:
         except Exception:
             pass
         try:
+            self.perf.stop_watchdog()
             self.perf.flush()
         except Exception:
             pass
