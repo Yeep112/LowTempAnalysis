@@ -13,6 +13,17 @@
 （目前沒有）
 
 
+## v2.127.0（2026-12-23，低溫分析的對話）— 開軟體少建 85 個元件；擬合參數圖可以自己填橫軸、點點看是哪一筆
+
+- **先量再改**：雲端「介面截圖」那台每次都有 `cProfile：啟動：建立 App`（`gh api …/jobs/<id>/logs`，要用 `grep -a`，log 有 38 MB）。Windows 上建立視窗 1.56 s 裡 1.35 s 是建 349 個 Tk 元件
+  （一個約 4 ms；本機 Linux 整個只要 0.28 s，看不出來）。其中 88 個在三列平常收著的設定裡。
+- `_build_style_bar` 只建三個空的 Flow；變數在 `_row_vars()`（開軟體就有，畫圖、換功能、復原都會讀寫），元件在 `_build_row_style / _size / _general`，`_set_style_rows` 要展開時 `_ensure_row(key)` 才建。
+  還沒建時 `gen_widgets`、`range_entries` 是空的 dict、`_range_ax_box` 是 None：**新加的程式碼碰這幾個要用 `.get()` 或接住**。第一次建「通用」那列時補做 `_bind_general`、`_refresh_range_row`。
+- 還有 74 個元件開啟時看不到（holder 詢問列 11、1D/2D 切換 13、結果卡的收合列…），一塊一塊都很小，沒有動。
+- 第一個有表情符號的元件要多花 0.2～0.3 s（雲端是「🔬 量測」、使用者電腦是「🔍 找功能」）：推測是 Windows 第一次找字型的時間，換到哪個元件都一樣，沒有動。
+- `fitplot_ui`：`custom_axis`（用 `registry.series_values` 的寫法）、`nearest`、`set_axis / ask_axis / _on_click`；自己填的存在 `app._fitplot_custom`（只在記憶體）。
+
+
 ## v2.126.0（2026-12-23，低溫分析的對話）— 📈 擬合參數對溫度、閘極；查到「畫面不在的 App 還在輪詢」的原因
 
 - **查到了**（v2.119.0 起一直懸著的那個）：error.log 12:57:12、14:23:52 的行號對得上**舊版**的程式（14658 行 = v2.113.0 的 `status_dot.configure`），

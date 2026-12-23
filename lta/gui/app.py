@@ -2114,9 +2114,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._range_ax_idx = self._range_ax_map[0][0]
         try:
             names = [n for _k, n in self._range_ax_map]
-            self._range_ax_box.configure(values=names)
             cur = next((n for k, n in self._range_ax_map if k == self._range_ax_idx), "")
             self._range_ax_var.set(cur)
+            self._range_ax_box.configure(values=names)       # （那一列還沒展開過 = None → AttributeError，下面接住）
             if len(names) > 1:
                 if not self._range_ax_box.winfo_ismapped():
                     self._range_ax_box.pack(side="left", padx=(4, 0), after=self._range_ax_group.winfo_children()[0])
@@ -2313,7 +2313,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         defs = {q.key: q for q in a.global_params}
         try:
             self.gen_widgets["offset"].configure(increment=self._offset_step())
-        except (tk.TclError, AttributeError):
+        except (tk.TclError, AttributeError, KeyError):
             pass
         self._gen_loading = True
         try:
@@ -2329,12 +2329,12 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if "offset_each" in self.gen_widgets:
                 self.gen_widgets["offset_each"].state(["!disabled"] if g["offset"] else ["disabled"])
             for name, key in g.items():
-                w = self.gen_widgets[name]
+                w = self.gen_widgets.get(name)               # 那一列還沒展開過：只更新數值
+                if w is not None:
+                    w.state(["disabled"] if key is None else ["!disabled"])
                 if key is None:
-                    w.state(["disabled"])
                     self.gen_vars[name].set(False if name == "ylog" else "")
                     continue
-                w.state(["!disabled"])
                 if name == "ylog":
                     q = defs.get(key, self.YLOG_FALLBACK)
                     self.gen_vars[name].set(bool(q.parse(self._param_var(store, q).get())))
@@ -3823,6 +3823,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         want = self._rows_set(opened)
         self._rows_open = want
         self._style_rows_open = bool(want)
+        for key in want:
+            self._ensure_row(key)
         for key in ("style", "size", "general"):
             rows[key].pack_forget()
         for key in ("style", "size", "general"):          # 依固定順序重新排，才不會亂掉
@@ -4392,62 +4394,112 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         Tooltip(self._focus_btn, "專注模式（F11，或在圖的空白處點兩下）：暫時藏起左欄、中欄、樣式列和文字結果，"
                                  "圖放到最大；再按一次 F11 或 Esc 回來")
 
-        def bar_flow():
+        # v2.127.0：這三列平常收著，裡面 88 個元件（全部的四分之一；Windows 上建一個約 4 ms）改成第一次展開才建（_ensure_row）。
+        # 變數要先有：畫圖、換功能、復原都會讀寫它們，不管那一列有沒有展開過
+        self._row_vars()
+        # 三列都可以收起來，讓圖有更多空間（螢幕矮時預設全部收起，只留一排小圖示）
+        self._style_rows = {}
+        for key in ("style", "size", "general"):
             fr = Flow(rows_box, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
-            fr.pack(fill="x")
-            return fr
+            self._style_rows[key] = fr
+        self._style_rows["general"]._lta_region = "general"
+        for var in list(self.range_vars.values()) + [self.gen_vars["ylog"], self.gen_vars["offset"]]:
+            var.trace_add("write", lambda *a: self._refresh_row_btns())
+        opened = self.gui_settings.get("style_rows_open")
+        if opened is None:
+            opened = []                                   # v2.76.0：預設都收起來（只留一排按鈕，圖最大）
+        self._set_style_rows(self._rows_limit(self._rows_set(opened)))
 
-        def lab(master, text, bold=False, fg=None):
-            tk.Label(master, text=text, bg=T.SUBTLE, fg=fg or T.MUTED,
-                     font=T.font(9, "bold" if bold else "normal")).pack(side="left", padx=(0, 4))
+    # v2.127.0：圖上方三列設定 —— 變數開軟體時就有，元件第一次展開才建
+    def _row_vars(self):
+        self.style_preset_var = tk.StringVar(value=self.gui_settings.get("style_preset") or list(ST.STYLE_PRESETS)[0])
+        okabe = "色盲也分得出來（Okabe–Ito）"
+        self.cycle_var = tk.StringVar(value=okabe if self.gui_settings.get("cycle") == ST.CYCLES[okabe] else "預設")
+        sty = self.plot_style
+        self.style_vars = {"grid": tk.BooleanVar(value=bool(sty["grid"]))}
+        for key, _label in ST.FIELDS:
+            self.style_vars[key] = tk.StringVar(value=f"{float(sty[key]):g}")
+        self.style_vars["layout"] = tk.StringVar(value=sty.get("layout", ST.LAYOUTS[0]))
+        self.style_vars["size_mode"] = tk.StringVar(value=sty.get("size_mode", ST.SIZE_MODES[0]))
+        for key in ("fig_w", "fig_h"):
+            self.style_vars[key] = tk.StringVar(value=str(int(sty.get(key, ST.DEFAULT_STYLE[key]))))
+        for var in self.style_vars.values():
+            var.trace_add("write", lambda *a: self._schedule_restyle())
+        self.gen_vars = dict(offset=tk.StringVar(), ylog=tk.BooleanVar(), smooth=tk.StringVar(),
+                             unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")),
+                             bunit=tk.StringVar(value=self.gui_settings.get("field_unit", "自動")),
+                             vunit=tk.StringVar(value=self.gui_settings.get("volt_unit", "自動")))
+        self.stack_var = tk.StringVar(value=self.gui_settings.get("stack_dir", STACK_DIRS[0]))
+        self.endlab_var = tk.BooleanVar(value=bool(self.gui_settings.get("end_labels", False)))
+        self._holder_var = tk.StringVar(value="平行板")
+        self._range_ax_var = tk.StringVar()
+        self.range_vars = {(axis, end): tk.StringVar() for axis in ("x", "y") for end in ("lo", "hi")}
+        self._range_auto, self._range_dirty, self._range_ax_idx, self._range_ax_map = {}, set(), 0, []
+        self.gen_widgets, self.range_entries = {}, {}    # 還沒展開過 = 空的（用的地方都要能處理）
+        self._range_ax_box = self._range_ax_group = None
+        self._row_todo = {"style": self._build_row_style, "size": self._build_row_size, "general": self._build_row_general}
+        self._apply_current_unit()
 
+    def _ensure_row(self, key):
+        """這一列還沒建過就現在建（第一次展開）。回傳這次有沒有建。"""
+        fn = self._row_todo.pop(key, None)
+        if fn is None:
+            return False
+        fn(self._style_rows[key])
+        if key == "general":                             # 收著的時候錯過的：變灰、文字、座標範圍
+            a = self.current.get(self.category)
+            if a is not None:
+                self._bind_general(a)
+                self._refresh_range_row(a, live=self.result is not None)
+        return True
+
+    @staticmethod
+    def _row_label(master, text, bold=False, fg=None):
+        tk.Label(master, text=text, bg=T.SUBTLE, fg=fg or T.MUTED,
+                 font=T.font(9, "bold" if bold else "normal")).pack(side="left", padx=(0, 4))
+
+    def _build_row_style(self, bar):
+        lab = self._row_label
         # ---- 第一列：圖表樣式
-        bar = bar_flow()
         g = bar.group()
         lab(g, "圖表樣式", True)
-        self.style_preset_var = tk.StringVar(value=self.gui_settings.get("style_preset") or list(ST.STYLE_PRESETS)[0])
         cbp = ttk.Combobox(g, textvariable=self.style_preset_var, values=list(ST.STYLE_PRESETS), state="readonly",
                            width=17, font=T.font(9))
         cbp.pack(side="left", padx=(0, 6))
         cbp.bind("<<ComboboxSelected>>", lambda e: self.apply_style_preset(self.style_preset_var.get()))
         Tooltip(cbp, "一鍵換整組：字的大小、資料線寬、存圖大小一起換（論文單欄 8.5 cm、雙欄 17 cm、簡報 16:9）")
-        self.cycle_var = tk.StringVar(value="色盲也分得出來（Okabe–Ito）" if self.gui_settings.get("cycle") == ST.CYCLES[
-            "色盲也分得出來（Okabe–Ito）"] else "預設")
+        g = bar.group()                                  # v2.127.0：自己一組，窄的時候整組換行（以前「格線」會被切掉）
         cbc = ttk.Combobox(g, textvariable=self.cycle_var, values=list(ST.CYCLES), state="readonly", width=12,
                            font=T.font(9))
         cbc.pack(side="left", padx=(0, 6))
         cbc.bind("<<ComboboxSelected>>", lambda e: self.set_color_cycle(self.cycle_var.get()))
         Tooltip(cbc, "曲線的顏色順序：「色盲也分得出來（Okabe–Ito）」紅綠色盲、黑白列印也分得出來")
-        self.style_vars = {"grid": tk.BooleanVar(value=bool(self.plot_style["grid"]))}
         tk.Checkbutton(g, text="格線", variable=self.style_vars["grid"], bg=T.SUBTLE, fg=T.TEXT,
                        activebackground=T.SUBTLE, selectcolor=T.FIELD, font=T.font(9), bd=0,
                        highlightthickness=0).pack(side="left")
         for key, label in ST.FIELDS:
             g = bar.group()
             lab(g, label)
-            var = tk.StringVar(value=f"{float(self.plot_style[key]):g}")
-            self.style_vars[key] = var
+            var = self.style_vars[key]
             ttk.Spinbox(g, from_=5, to=40, width=4, textvariable=var, command=self._schedule_restyle).pack(side="left")
         g = bar.group(right=True)
         ttk.Button(g, text="恢復預設", style="Small.TButton", command=self._reset_style).pack(side="left")
 
+    def _build_row_size(self, bar2):
+        lab = self._row_label
         # ---- 第二列：多張圖、圖的大小
-        bar2 = bar_flow()
         g = bar2.group()
         lab(g, "多張圖", True)
-        self.style_vars["layout"] = tk.StringVar(value=self.plot_style.get("layout", ST.LAYOUTS[0]))
         ttk.Combobox(g, textvariable=self.style_vars["layout"], values=ST.LAYOUTS, state="readonly",
                      width=18, font=T.font(9)).pack(side="left")
         g = bar2.group()
         lab(g, "圖的大小", True)
-        self.style_vars["size_mode"] = tk.StringVar(value=self.plot_style.get("size_mode", ST.SIZE_MODES[0]))
         ttk.Combobox(g, textvariable=self.style_vars["size_mode"], values=ST.SIZE_MODES, state="readonly",
                      width=9, font=T.font(9)).pack(side="left")
         g = bar2.group()
         for key, label in (("fig_w", "寬"), ("fig_h", "高")):
             lab(g, label)
-            var = tk.StringVar(value=str(int(self.plot_style.get(key, ST.DEFAULT_STYLE[key]))))
-            self.style_vars[key] = var
+            var = self.style_vars[key]
             ttk.Spinbox(g, from_=300, to=6000, increment=50, width=5, textvariable=var,
                         command=self._schedule_restyle).pack(side="left", padx=(0, 6))
         tk.Label(g, text="px", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left")
@@ -4457,17 +4509,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         ttk.Button(g, text="✎ 標題、軸標籤與範圍", style="Small.TButton", command=self.edit_labels).pack(side="left")
         ttk.Button(g, text="✎ 軸名稱（所有圖）", style="Small.TButton", command=self.edit_gate_roles).pack(
             side="left", padx=(6, 0))
-        for var in self.style_vars.values():
-            var.trace_add("write", lambda *a: self._schedule_restyle())
 
+    def _build_row_general(self, bar3):
+        lab = self._row_label
         # ---- 第三列：通用設定（每個功能都在這裡）＋ 座標範圍
-        bar3 = bar_flow()
-        bar3._lta_region = "general"
-        self.gen_vars = dict(offset=tk.StringVar(), ylog=tk.BooleanVar(), smooth=tk.StringVar(),
-                             unit=tk.StringVar(value=self.gui_settings.get("current_unit", "自動")),
-                             bunit=tk.StringVar(value=self.gui_settings.get("field_unit", "自動")),
-                             vunit=tk.StringVar(value=self.gui_settings.get("volt_unit", "自動")))
-        self.gen_widgets = {}
         g = bar3.group()
         lab(g, "通用設定", True)
         lab(g, "疊圖平移")
@@ -4488,7 +4533,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                    "適用所有有多條曲線疊在一起的圖（1D 疊圖、指定位置疊圖、色圖右邊的切線…）")
         self.gen_widgets["offset_each"] = w
         g = bar3.group()
-        self.stack_var = tk.StringVar(value=self.gui_settings.get("stack_dir", STACK_DIRS[0]))
         w = ttk.Combobox(g, textvariable=self.stack_var, values=STACK_DIRS, state="readonly", width=10, font=T.font(9))
         w.pack(side="left")
         w.bind("<<ComboboxSelected>>", self._on_stack_dir)
@@ -4501,7 +4545,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         w = ttk.Checkbutton(g, text="Y 軸 log", variable=self.gen_vars["ylog"], command=self._commit_general)
         w.pack(side="left")
         self.gen_widgets["ylog"] = w
-        self.endlab_var = tk.BooleanVar(value=bool(self.gui_settings.get("end_labels", False)))
         w = ttk.Checkbutton(g, text="曲線旁標溫度", variable=self.endlab_var, command=self._on_end_labels)
         w.pack(side="left", padx=(10, 0))
         self.gen_widgets["end_labels"] = w
@@ -4538,7 +4581,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.gen_widgets["bunit"] = w
         g = bar3.group()                                     # 🧲 樣品的 holder（每個資料庫）：B⊥ / B∥ 是哪個方向
         lab(g, "樣品 holder")
-        self._holder_var = tk.StringVar(value="平行板")
         w = ttk.Combobox(g, textvariable=self._holder_var, values=list(M.HOLDERS), state="readonly", width=7,
                          font=T.font(9))
         w.pack(side="left")
@@ -4546,7 +4588,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         Tooltip(w, lambda: "樣品放在哪一種量測 holder（這個資料庫）：平行板 = y 垂直樣品（B⊥）、x、z 平行（B∥x、B∥z）；"
                            "垂直板 = z 垂直樣品（B⊥）、x、y 平行（B∥x、B∥y）。清單、所有圖的軸名稱跟著改。目前：" + self.holder())
         self._holder_cb = w
-        self._apply_current_unit()
         tip = ("通用設定：數值依功能各自記住（例如 IV 的平移是 mV、dV/dI 是 Ω），變灰 = 這個功能沒有。"
                "疊圖平移可以用滑鼠滾輪調整；要單獨移動某一條，在逐筆設定表改「平移（這一筆）」。"
                "座標範圍：灰字 = 現在自動的範圍（整張圖），直接改成想要的數字按 Enter；有好幾張子圖時先在左邊選哪一張；"
@@ -4554,14 +4595,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         info = tk.Label(g, text="ⓘ", bg=T.SUBTLE, fg=T.FAINT, font=T.font(10), cursor="question_arrow")
         info.pack(side="left", padx=(8, 0))
         Tooltip(info, tip)
-        self.range_vars, self.range_entries = {}, {}
-        self._range_auto, self._range_dirty, self._range_ax_idx, self._range_ax_map = {}, set(), 0, []
         for axis in ("x", "y"):
             g = bar3.group()
             if axis == "x":
                 lab(g, "座標範圍", True)
                 # 哪一張子圖（色圖、右邊的切線…每張各自記住）；只有一張圖時不顯示
-                self._range_ax_var = tk.StringVar()
                 self._range_ax_box = ttk.Combobox(g, textvariable=self._range_ax_var, state="readonly", width=10,
                                                   font=T.font(9))
                 self._range_ax_box.bind("<<ComboboxSelected>>", lambda e: self._on_range_axis())
@@ -4569,7 +4607,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._range_ax_group = g
             tk.Label(g, text=axis.upper(), bg=T.SUBTLE, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
             for end in ("lo", "hi"):
-                var = tk.StringVar()
+                var = self.range_vars[(axis, end)]
                 e = ttk.Entry(g, textvariable=var, width=7, style="Auto.TEntry")
                 e.pack(side="left")
                 e.bind("<Return>", lambda ev: self._set_range_from_row())
@@ -4577,7 +4615,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 e.bind("<Key>", lambda ev, k=(axis, end): self._range_typed(ev, k), add="+")
                 Tooltip(e, "灰字 = 現在自動的範圍（看得到整張圖）；直接改成想要的數字，按 Enter 或「套用」。"
                            "用工具列的放大鏡框選後按「套用」也可以把那個範圍固定下來；「自動」= 回到整張圖")
-                self.range_vars[(axis, end)] = var
                 self.range_entries[(axis, end)] = e
                 if end == "lo":
                     tk.Label(g, text="~", bg=T.SUBTLE, fg=T.MUTED).pack(side="left")
@@ -4589,14 +4626,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         sb.pack(side="left", padx=(4, 0))
         Tooltip(sb, "把這張圖的範圍套到所有「軸名稱一樣」的圖：例如 X 軸是 B⊥ (μT) → 所有磁場色圖、切換電流、疊圖…都只看這段；"
                     "那張圖自己改過的優先；按「自動」一起取消")
-        # 三列都可以收起來，讓圖有更多空間（螢幕矮時預設全部收起，只留一排小圖示）
-        self._style_rows = {"style": bar, "size": bar2, "general": bar3}
-        for var in list(self.range_vars.values()) + [self.gen_vars["ylog"], self.gen_vars["offset"]]:
-            var.trace_add("write", lambda *a: self._refresh_row_btns())
-        opened = self.gui_settings.get("style_rows_open")
-        if opened is None:
-            opened = []                                   # v2.76.0：預設都收起來（只留一排按鈕，圖最大）
-        self._set_style_rows(self._rows_limit(self._rows_set(opened)))
 
     def _on_icons_resize(self, e):
         """那排小按鈕太窄（例如 1366×768、125%）→ 右邊幾個按鈕只顯示圖示，工具列就能和它們擠進同一行。"""

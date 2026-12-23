@@ -52,6 +52,26 @@ def x_axes(reps, info):
     return out
 
 
+def custom_axis(ids, text):
+    """自己填的橫軸 → {run: 數值}：照 run 編號的順序，「−20:10:20」（起點:間距:終點）、「−20:10」（自動補滿）或「−20, 0, 20」。
+    個數對不上 → ValueError（訊息說怎麼改）。"""
+    from ..core.registry import series_values
+    ids = sorted(ids)
+    vals = [float(v) for v in series_values(text, len(ids))]
+    if len(set(vals)) < 2:
+        raise ValueError(f"每一筆都是 {vals[0]:g}，畫不出趨勢：填 {len(ids)} 個不同的數值")
+    return dict(zip(ids, vals))
+
+
+def nearest(s, xy_px, ev_px, tol=12.0):
+    """點的位置（像素）附近有沒有資料點 → 第幾個；太遠 → None。xy_px：每個資料點的像素位置 (n, 2)。"""
+    if s is None or len(s["run"]) == 0:
+        return None
+    d = np.hypot(*(np.asarray(xy_px, float) - np.asarray(ev_px, float)).T)
+    k = int(np.argmin(d))
+    return k if d[k] <= tol else None
+
+
 def best_axis(axes):
     """預設的橫軸：不同的數值最多的那個（一樣多就照名稱出現的順序）；run 編號最後才用。"""
     real = [(k, len(set(v.values()))) for k, v in axes.items() if k != RUN_AXIS]
@@ -138,6 +158,9 @@ class FitPlotWindow:
         Tooltip(self.x_box, "溫度，或實驗名稱裡寫的設定（例如 BG_26=20V 的 BG）；每一筆都一樣的不列")
         for box in (self.y_box, self.x_box):
             box.bind("<<ComboboxSelected>>", lambda e: self.choose())
+        ob = ttk.Button(top, text="✎ 自己填", style="Small.TButton", command=self.ask_axis)
+        ob.pack(side="left", padx=(0, 10))
+        Tooltip(ob, "實驗名稱裡沒寫的條件（例如閘極電壓）自己填：起點:間距:終點，或一個一個用逗號分開")
         lb = ttk.Checkbutton(top, text="連線", variable=self.line_var, command=self.redraw)
         lb.pack(side="left")
         Tooltip(lb, "把點照橫軸的順序連起來（只是方便看趨勢，不是擬合）")
@@ -154,11 +177,12 @@ class FitPlotWindow:
         self.info = tk.Label(bar, text="", bg=T.CARD, fg=T.MUTED, font=T.font(8), anchor="w", justify="left", width=1)
         self.info.pack(side="left", fill="x", expand=True)
         self.canvas.get_tk_widget().pack(fill="both", expand=True, padx=pad)
+        self.canvas.mpl_connect("button_press_event", self._on_click)
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda e: self.close())
         try:
-            win.geometry(f"{T.px(620)}x{T.px(470)}")
-            win.minsize(T.px(440), T.px(320))
+            win.geometry(f"{T.px(640)}x{T.px(470)}")
+            win.minsize(T.px(520), T.px(320))
         except tk.TclError:
             _swallowed()
         self.refresh()
@@ -194,6 +218,10 @@ class FitPlotWindow:
         many = len({n for n, _p, _u in self._params}) > 1
         self._names = [f"{p}（{n}）" if many else p for n, p, _u in self._params]
         self._axes = x_axes(reps, self._info)
+        ids = {r["run"] for r in reps}
+        for name, xs in getattr(self.app, "_fitplot_custom", {}).items():     # 自己填的：這幾筆至少有兩筆有值才列
+            if len(ids & set(xs)) >= 2:
+                self._axes = {name: xs, **{k: v for k, v in self._axes.items() if k != name}}
         self.y_box.configure(values=self._names)
         self.x_box.configure(values=list(self._axes))
         y, x = self._want
@@ -226,6 +254,77 @@ class FitPlotWindow:
             bits.append("沒有這個橫軸的值：run " + "、".join(map(str, self.s["missing"][:6])) + ("…" if len(self.s["missing"]) > 6 else ""))
         self.info.configure(text="；".join(bits))
         self.canvas.draw_idle()
+
+    def set_axis(self, name, text):
+        """自己填橫軸（只記到關掉軟體）。回傳錯誤訊息；成功是 ""。"""
+        name = str(name or "").strip()
+        if not name:
+            return "橫軸要有名稱，例如 V_BG (V)"
+        try:
+            xs = custom_axis({r["run"] for r in self.reps()}, text)
+        except ValueError as e:
+            return str(e)
+        self.app.__dict__.setdefault("_fitplot_custom", {})[name] = xs
+        self._want = (self.y_var.get() or self._want[0], name)
+        self.refresh()
+        return ""
+
+    def ask_axis(self):
+        """「✎ 自己填」的小視窗。"""
+        ids = sorted({r["run"] for r in self.reps()})
+        if len(ids) < 2:
+            self.app.status("先選 2 筆以上、有擬合的 run，才能填橫軸", "warn")
+            return None
+        w = tk.Toplevel(self.win)
+        w.title("自己填橫軸")
+        w.configure(bg=T.CARD)
+        w.transient(self.win)
+        pad = T.px(12)
+        runs = "、".join(map(str, ids[:12])) + (f"…（共 {len(ids)} 筆）" if len(ids) > 12 else "")
+        tk.Label(w, text=f"照這個順序填：run {runs}", bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
+                 wraplength=T.px(360)).pack(anchor="w", padx=pad, pady=(pad, 6))
+        nv, vv, err = tk.StringVar(value="V_BG (V)"), tk.StringVar(), tk.StringVar()
+        for text, var in (("名稱", nv), ("數值", vv)):
+            r = tk.Frame(w, bg=T.CARD)
+            r.pack(fill="x", padx=pad, pady=2)
+            tk.Label(r, text=text, bg=T.CARD, fg=T.MUTED, font=T.font(9), width=5, anchor="w").pack(side="left")
+            e = ttk.Entry(r, textvariable=var, width=36)
+            e.pack(side="left", fill="x", expand=True)
+        e.focus_set()
+        tk.Label(w, text="−20:10:20（起點:間距:終點）、−20:10（自動補滿）或 −20, 0, 20", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(anchor="w", padx=pad)
+        tk.Label(w, textvariable=err, bg=T.CARD, fg=T.ERROR, font=T.font(9), justify="left", wraplength=T.px(360)).pack(anchor="w", padx=pad)
+
+        def ok(_e=None):
+            m = self.set_axis(nv.get(), vv.get())
+            err.set(m)
+            if not m:
+                w.destroy()
+        b = ttk.Button(w, text="套用", style="SmallAccent.TButton", command=ok)
+        b.pack(anchor="e", padx=pad, pady=(4, pad))
+        w.bind("<Return>", ok)
+        w.bind("<Escape>", lambda _e: w.destroy())
+        w._lta_try = (nv, vv, err, ok)               # 自我測試用
+        return w
+
+    def _on_click(self, ev):
+        """點一個點：狀態列寫是哪一筆、數值；主視窗的圖上那一筆加粗。"""
+        if self.s is None or ev.inaxes is None or getattr(ev, "button", 1) != 1:
+            return None
+        px = ev.inaxes.transData.transform(np.column_stack([self.s["x"], self.s["y"]]))
+        k = nearest(self.s, px, (ev.x, ev.y))
+        if k is None:
+            return None
+        from ..core.physics import fmt_pm
+        rid = self.s["run"][k]
+        n, p, ylab = self.labels()
+        unit = ylab[len(p) + 2:-1] if ylab != p else ""
+        self.app.status(f"run {rid}：{p} = {fmt_pm(self.s['y'][k], self.s['err'][k], unit)}"
+                        f"　{self.x_var.get()} = {self.s['x'][k]:g}", "ok")
+        try:
+            self.app._highlight_item(rid)
+        except Exception:
+            _swallowed()
+        return rid
 
     # ------------------------------------------------------------------
     def copy_numbers(self):

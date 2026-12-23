@@ -2047,6 +2047,16 @@ def check_fit_plot():
     assert any(ln.get_markerfacecolor() == "white" for ln in a.get_lines()) and a.get_legend() is not None
     t = FP.as_tsv(s, "BG (V)", "ΔB (mT)").split("\n")
     assert t[0] == "run\tBG (V)\tΔB (mT)\t± 誤差" and t[1] == "2\t-10\t12\t0.2" and len(t) == 4, t
+    # 自己填的橫軸、點哪一個點（v2.127.0）
+    assert FP.custom_axis({12, 10, 11}, "−20:10:0") == {10: -20.0, 11: -10.0, 12: 0.0} == FP.custom_axis([10, 11, 12], "-20, -10, 0")
+    for bad_ in ("1, 2", "5", ""):                       # 個數不對、每筆都一樣、沒填
+        try:
+            FP.custom_axis([1, 2, 3], bad_)
+        except ValueError:
+            continue
+        raise AssertionError(f"「{bad_}」要擋下來")
+    px = [(10, 10), (100, 50), (200, 90)]
+    assert FP.nearest(s, px, (104, 52)) == 1 and FP.nearest(s, px, (150, 50)) is None and FP.nearest(None, px, (0, 0)) is None
     # 卡住紀錄：Windows 上問系統「是不是在拖曳視窗 / 開選單」，平常是空字串；一層一層叫自己的函式只留一層
     import threading
     from .gui import perflog as PLG
@@ -6050,6 +6060,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
         root.deiconify()
         os.environ["LTA_NO_YEEP_REGISTER"] = "1"           # 測試不動真的 yeep:// 登錄（另外用測試專用的開頭測）
         app = App(root, db_path)
+        assert app._rows_open or (len(app._row_todo) == 3 and not app.gen_widgets), "v2.127.0：收著的三列開軟體時不能先建好"
         app.gui_settings["auto_update_check"] = False
 
         def wait():
@@ -7981,6 +7992,20 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _p26 = os.path.join(TMP.mkdtemp("lta_fp_"), "a.png")
                 assert _fw26.save(_p26) == _p26 and os.path.getsize(_p26) > 3000
                 TMP.remove(os.path.dirname(_p26))
+                _w27 = _fw26.ask_axis()                                   # v2.127.0：橫軸自己填
+                _nv, _vv, _er, _ok = _w27._lta_try
+                _vv.set("1")
+                _ok()
+                assert _er.get() and _w27.winfo_exists(), "每一筆都一樣：視窗留著、寫怎麼改"
+                _nv.set("我的 Vg (V)")
+                _vv.set("-5:10")
+                _ok()
+                assert _fw26.x_var.get() == "我的 Vg (V)" and list(_fw26.s["x"])[:2] == [-5.0, 5.0], (_er.get(), _fw26.s)
+                _fw26.canvas.draw()
+                _a27 = _fw26.fig.axes[0]
+                _p27 = _a27.transData.transform((_fw26.s["x"][1], _fw26.s["y"][1]))
+                _ev27 = type("E", (), dict(inaxes=_a27, button=1, x=_p27[0], y=_p27[1]))()
+                assert _fw26._on_click(_ev27) == _fw26.s["run"][1] and f"run {_fw26.s['run'][1]}：R = " in app.status_var.get(), app.status_var.get()
                 _x26 = _fw26.x_var.get()
                 app.tree.selection_set([str(runs["iv"][0])])
                 _plot_done()
@@ -8758,7 +8783,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             # 樣式列全部收起時，裝它們的框要縮回去（Tk 預設會維持原本高度，圖會被擠到最下面）
             keep_rows = set(app._rows_open)
             app._rows_manual = True                        # 測試期間不要被「圖太矮自動收起」打斷
+            # v2.127.0：三列第一次展開才建；收著的時候數值照樣同步，展開後看得到、按得到
             app._set_style_rows({"style", "size", "general"})
+            root.update_idletasks()
+            for _k27, _fr27 in app._style_rows.items():          # 每一組都放得下（1500 px 寬的視窗）
+                assert all(g_.winfo_reqwidth() <= max(_fr27.winfo_width(), 60) for g_, _r in _fr27.groups) or _fr27.winfo_width() <= 1, _k27
+            assert not app._row_todo and len(app.gen_widgets) >= 9 and len(app.range_entries) == 4
+            _g27 = app._general_map(app.current[app.category])
+            assert ("disabled" in str(app.gen_widgets["offset"].state())) == (_g27["offset"] is None), "展開時要補上變灰的狀態"
             root.update()
             h_open = app._rows_box.winfo_height()
             app._set_style_rows(set())
