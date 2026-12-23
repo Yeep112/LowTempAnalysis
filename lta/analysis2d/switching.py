@@ -269,7 +269,10 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
     if PH.RESID_ON:                                        # 圖例和殘差小圖各放一個角落，不會疊在一起
         at = PH.quiet_corner(ax2, *pts, skip=("左下", "右下"))
         ax2.legend(hs, ls, fontsize=7, loc="upper left" if at == "左上" else "upper right")
-        PH.residual_inset(ax2, f["x"], f["resid"], 1.0, cs, data=pts, skip=(at,))
+        if PH.residual_inset(ax2, f["x"], f["resid"], 1.0, cs, data=pts, skip=(at,), min_w=3.4) is None:
+            y0, y1 = ax2.get_ylim()                        # 太小、放不下小圖：上面留空間放圖例（兩欄），不壓到中央峰
+            ax2.set_ylim(y0, y1 + 0.42 * (y1 - y0))
+            ax2.legend(hs, ls, fontsize=5.5, loc="upper center", ncol=2, columnspacing=0.8, handlelength=1.4, borderpad=0.3)
     else:
         ax2.legend(hs, ls, fontsize=7)
     if lo is not None or hi is not None:

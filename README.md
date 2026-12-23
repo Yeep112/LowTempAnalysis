@@ -1,39 +1,59 @@
-# 低溫量測分析工具（Low-Temperature Analysis）
+# 低溫量測分析（Low-Temperature Analysis）
 
-把 `Analysis.ipynb` 裡的分析整理成一個可以重複使用的工具，有兩種用法：
+**[English](README.en.md)**
+
+打開 qcodes 的 `.db`，點一下就得到 Ic、Fraunhofer、MAR、T_c、霍爾、雙閘極、TLM、FET 的圖和數字，不用寫程式。
+給做**低溫電性量測**的人用：超導接面、二維材料、閘極元件。免費、開源（MIT）。
+
+![介面：左邊選圖的種類，中間選 run，右邊就是圖](docs/images/ui.png)
+
+![六種分析的例子（全部是合成資料）](docs/images/analyses.png)
+
+## 三分鐘試試看
+
+1. 右上角 **Code → Download ZIP**，解壓縮到固定的位置（不要在 zip 裡直接執行）。
+2. 雙擊 **`install.bat`**：開始功能表和桌面會有「低溫量測分析」。需要的只有 Python（Anaconda 就有全部的套件），找不到時會告訴你怎麼裝。
+3. 打開軟體，按 **「▷ 沒有資料？用範例資料試試看」**：34 筆合成資料，每種分析都有東西可以點。
+
+不需要安裝 qcodes（直接讀 `.db`），**不會修改原始資料**，沒有網路也能用。
+
+## 適合你嗎？
+
+| 你想要 | 用什麼比較好 |
+|---|---|
+| 量完馬上看 Ic(B)、ΔB、MAR、T_c、n、μ、R_c 這些物理量 | **這個軟體** |
+| 不會寫程式，或不想每次改 notebook | **這個軟體** |
+| 知道數字可不可信：± 誤差、R²、殘差、資料太少的提醒 | **這個軟體** |
+| 自己組資料處理流程、寫成節點，或量測時每秒更新很多次 | [plottr](https://github.com/toolsforexperiments/plottr) |
+| 用瀏覽器看很大的 qcodes 資料庫 | [arbok-inspector](https://pypi.org/project/arbok-inspector/) |
+| 任意公式的曲線擬合、三十種濾波 | [InSpectra Gadget（qcodes++）](https://qcodespp.github.io/offline_plotting.html) |
+| 投稿用的圖要一點一點手工調、辦公室都用同一套 | Origin |
+
+（這張表依 2026 年 12 月各軟體自己的說明整理。可以一起用：這裡的圖、CSV、Python 程式碼都能匯出。）
+
+## 可以相信它的數字嗎？
+
+- 每一版發佈前都要通過自我測試：用**答案已知**的合成資料檢查算出來的數字。清單和結果在 [docs/驗證案例.md](docs/驗證案例.md)。
+- 擬合結果都寫 ± 誤差、點數、R²；資料點太少、貼著擬合範圍邊界、資料平滑過，會直接提醒。
+- 找到算錯的地方會寫在更新說明裡，並說哪些數字受影響。例如 v2.125.0 的霍爾誤差、v2.128.0 的 T_c。
+- 圖上看得到套用了哪些處理；「◇ 原始」一鍵回到沒處理過的資料。
+
+## 目前做不到的
+
+- 介面只有繁體中文。
+- 只讀 qcodes 的 SQLite `.db`；Labber、HDF5、純文字檔還不行。
+- 通道名稱和單位是照我們實驗室的習慣認的（電流 A、電壓 V、磁場 T、閘極名稱有 BG／TG）。
+  可以自己選量測通道、改閘極是頂部還是底部；其他寫法讀不對的話，歡迎開 issue。
+- 主要由一個人維護。
+
+---
+
+下面是完整的使用說明。
+
+## 兩種用法
 
 - **分析介面**（選單 1）：開啟 .db 後一次讀進所有 run，分成「1D 資料分析」「2D 資料分析」兩頁，選 run、選功能、調參數，圖馬上更新。
 - **批次分析**（選單 4、5）：參數寫在 `jobs\*.toml`，一次重新產生某個樣品的所有圖和 `index.html`。
-
-不需要安裝 qcodes（直接讀 .db），也不會修改原始資料。
-
-```
-LowTempAnalysis\
-├─ install.bat           ← 第一次雙擊，安裝成軟體（開始功能表 + 桌面圖示）
-├─ run_analysis.bat      ← 開啟軟體（可複製到任何地方）
-├─ tools.bat             ← 文字選單（批次分析、資料總表等）
-├─ publish.bat           ← 開發者用：發佈自己改的程式（測試 → 簽章 → 上傳）
-├─ 收更新.bat             ← 開發者用：收下 Claude 的待發佈更新（測試 → 簽章 → 上傳）
-├─ release_manifest.*    ← 發佈簽章（每次發佈自動產生，同事的軟體用它驗證更新）
-├─ .github\workflows\    ← GitHub 自動測試（Windows、Mac）
-├─ lta_env.bat           ← 尋找 Python（給上面的啟動檔用）
-├─ release.json          ← 版本號與 GitHub 更新來源
-├─ 發佈與更新.md          ← 透過 GitHub 發佈新版、讓其他人自動更新
-├─ settings.toml         ← 這台電腦的設定（第一次開啟時由 settings.example.toml 自動建立）
-├─ 擴充指南.md            ← 之後要加功能、新量測方式時看這份
-├─ CLAUDE.md、AGENTS.md  ← 給 AI 工具的專案規則（兩份內容相同）
-├─ docs\                 ← 開發說明（README.md）、資料格式（data-format.md）
-├─ jobs\                 ← 批次分析設定檔（每個樣品一個）
-├─ lta\                  ← 程式本體（Python 原始檔，可以直接改）
-│   ├─ core\             資料層：讀 .db、量測模式（I→V、V→I）
-│   ├─ analysis1d\       1D 分析功能（一個功能一個檔案）
-│   ├─ analysis2d\       2D 分析功能
-│   ├─ gui\              分析介面
-│   └─ batch\            批次分析
-├─ assets\               ← 圖示（icon.svg 原稿、icon.ico、各尺寸 png）
-├─ Explore.ipynb         ← 在 Jupyter 自由探索、測試新功能
-└─ catalog.xlsx          ← 「更新資料總表」產生的所有 run 一覽
-```
 
 ## 第一次使用
 
@@ -650,6 +670,36 @@ for row in F.summary():
 - **打包錯誤記錄**（⚙ 設定 → 更新 → 📦 打包錯誤記錄）：產生的 zip 存在你的電腦，你自己寄出才會給別人。裡面有環境資訊、紀錄檔最後一段、設定檔
   （包含資料夾路徑）、你選擇附上的目前的圖；**不含 `.db`**。寄出前可以先打開看。
 - **範例都是虛構的**：說明文件、自我測試、範例用的樣品編號、IP 都是假的（`lta/core/fakevalues.py`），自我測試只用程式產生的合成資料。
+
+## 資料夾裡有什麼
+
+```
+LowTempAnalysis\
+├─ install.bat           ← 第一次雙擊，安裝成軟體（開始功能表 + 桌面圖示）
+├─ run_analysis.bat      ← 開啟軟體（可複製到任何地方）
+├─ tools.bat             ← 文字選單（批次分析、資料總表等）
+├─ publish.bat           ← 開發者用：發佈自己改的程式（測試 → 簽章 → 上傳）
+├─ 收更新.bat             ← 開發者用：收下 Claude 的待發佈更新（測試 → 簽章 → 上傳）
+├─ release_manifest.*    ← 發佈簽章（每次發佈自動產生，同事的軟體用它驗證更新）
+├─ .github\workflows\    ← GitHub 自動測試（Windows、Mac）
+├─ lta_env.bat           ← 尋找 Python（給上面的啟動檔用）
+├─ release.json          ← 版本號與 GitHub 更新來源
+├─ 發佈與更新.md          ← 透過 GitHub 發佈新版、讓其他人自動更新
+├─ settings.toml         ← 這台電腦的設定（第一次開啟時由 settings.example.toml 自動建立）
+├─ 擴充指南.md            ← 之後要加功能、新量測方式時看這份
+├─ CLAUDE.md、AGENTS.md  ← 給 AI 工具的專案規則（兩份內容相同）
+├─ docs\                 ← 開發說明（README.md）、資料格式（data-format.md）
+├─ jobs\                 ← 批次分析設定檔（每個樣品一個）
+├─ lta\                  ← 程式本體（Python 原始檔，可以直接改）
+│   ├─ core\             資料層：讀 .db、量測模式（I→V、V→I）
+│   ├─ analysis1d\       1D 分析功能（一個功能一個檔案）
+│   ├─ analysis2d\       2D 分析功能
+│   ├─ gui\              分析介面
+│   └─ batch\            批次分析
+├─ assets\               ← 圖示（icon.svg 原稿、icon.ico、各尺寸 png）
+├─ Explore.ipynb         ← 在 Jupyter 自由探索、測試新功能
+└─ catalog.xlsx          ← 「更新資料總表」產生的所有 run 一覽
+```
 
 ## 授權
 

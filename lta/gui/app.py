@@ -11141,6 +11141,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         b.pack(anchor="w", pady=(T.px(8), T.px(4)))
         Tooltip(b, "選一個 qcodes 的 .db 檔；之後開軟體會自動回到上次看的那個")
         self._open_card_btns = [b]
+        db_ = ttk.Button(f, text="▷ 沒有資料？用範例資料試試看", style="Ghost.TButton", command=self.open_demo)     # v2.129.0：以前只在「📘 說明」選單裡
+        db_.pack(anchor="w", fill="x")
+        Tooltip(db_, "打開內建的範例資料庫（程式產生的假資料：IV、磁場色圖、閘極、FET、TLM…），每個功能都可以放心試；不會動到你的資料")
+        self._open_card_btns.append(db_)
         rec = self.recent_dbs()
         if rec:
             tk.Label(f, text="最近開過的", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(anchor="w", pady=(T.px(8), 0))
@@ -11153,6 +11157,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         f.place(relx=0.5, rely=0.46, anchor="center")
         self._open_card = f
         return f
+
+    def open_demo(self):
+        """打開範例資料（合成的），第一次用的人不用先找檔案。"""
+        from . import guide
+        return guide.open_demo(self)
 
     def _reset_plot_area(self):
         self._hide_open_card()

@@ -78,8 +78,9 @@ def fake_guid(path, run_id):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"lta-selftest/{os.path.basename(str(path))}/{int(run_id)}"))
 
 
-def make_db(path, seed=0):
-    """產生一個 qcodes 格式的小資料庫（IV × 溫度、VI、IV vs By 色圖）。"""
+def make_db(path, seed=0, extra=None):
+    """產生一個 qcodes 格式的小資料庫（IV × 溫度、VI、IV vs By 色圖）。
+    extra(add, rng)：接在後面再加資料（範例資料庫用，gui/demo_extra.py）；測試不給，run 編號不變。"""
     rng = np.random.default_rng(seed)
     con = sqlite3.connect(path)
     con.executescript("""
@@ -212,13 +213,14 @@ def make_db(path, seed=0):
                            [("appl_TG", "V", []), ("appl_current", "A", []),
                             ("meas_voltage_K2", "V", ["appl_TG", "appl_current"])],
                            ["appl_TG", "appl_current", "meas_voltage_K2"], rows))
+    more = extra(add, rng) if extra is not None else {}
     con.commit()
     con.close()
     with open(os.path.join(os.path.dirname(os.path.abspath(path)), "接線表.csv"), "w", encoding="utf-8-sig") as f:
         f.write("pad_a,pad_b,length_um,width_um\n")
         f.writelines(f"{a},{b},{L},2\n" for (a, b), L in zip(TLM_PADS, TLM_L))
     return dict(iv=iv_runs, vi=[vi], map=[by], gate=[gate], map2=[by, by2], fet=fet_runs, vmap=[vmap],
-                tlm=tlm_runs, dual=[dual], gate_bg=gate_bg)
+                tlm=tlm_runs, dual=[dual], gate_bg=gate_bg, **more)
 
 
 TLM_PADS = [(37, 38), (38, 13), (13, 11), (11, 3)]
@@ -2025,6 +2027,64 @@ def check_fit_report():
     finally:
         PH.set_resid(True)
     return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
+
+
+def check_first_look():
+    """v2.129.0：第一次看到這個軟體的人：README 的圖和連結都在、範例資料每個功能都畫得出來（示意圖上不能是錯誤訊息）、霍爾讀名稱裡的電流。"""
+    import re as _re
+    from matplotlib.figure import Figure
+    from .core import registry as RG
+    from .core.db import QDB
+    from .gui import examples as EX
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    n_link = 0
+    for name in ("README.md", "README.en.md"):
+        with open(os.path.join(root, name), encoding="utf-8") as f:
+            txt = f.read()
+        for link in _re.findall(r"\]\(([^)#]+)\)", txt):
+            if "://" not in link:
+                n_link += 1
+                assert os.path.exists(os.path.join(root, *link.split("/"))), f"{name} 連到不存在的檔案：{link}"
+        assert "![" in txt[:2500], f"{name} 開頭要有圖"
+    old = os.environ.get("LOCALAPPDATA")
+    old_home = os.environ.get("HOME")
+    tmp = TMP.mkdtemp("lta_demo_")
+    shown, orig = [], Figure.savefig
+    try:
+        os.environ["LOCALAPPDATA"] = os.environ["HOME"] = tmp          # 示意圖、範例資料庫不寫進使用者的資料夾
+
+        def spy(fig, *a_, **k_):
+            shown.append([t.get_text() for t in fig.texts] + [t.get_text() for ax in fig.axes for t in ax.texts])
+            if str(a_[0]).endswith("_l.png.tmp"):                  # 大圖不用真的存（省時間），小圖低解析度存一次
+                with open(a_[0], "wb") as f_:
+                    f_.write(b"x")
+                return None
+            return orig(fig, *a_, **{**k_, "dpi": 40})
+        Figure.savefig = spy
+        db = QDB(EX._demo_db())
+        names = [str(r.exp_name) for r in db.runs()]
+        assert len(names) == 34 and all(any(n_.startswith(k) for n_ in names) for k in ("Rxy_", "R_vs_T", "Rxx_BG", "Transfer")), names
+        reg = {a.name: a for lst in RG.load_analyses().values() for a in lst}
+        for nm in reg:
+            shown.clear()
+            assert EX.render(nm), f"「{nm}」畫不出說明卡的示意圖"
+            bad = [t for t in shown[0] if any(w in t for w in ("至少要", "找不到", "沒有資料", "請先"))]
+            assert not bad, f"「{nm}」的示意圖是錯誤訊息：{bad}"
+        ids = [r.run_id for r in db.runs() if str(r.exp_name).startswith("Rxy_")]
+        its = _items(db, ids)
+        hall = next(a for nm, a in reg.items() if nm.startswith("霍爾"))
+        res = hall.func(Figure(), its, RG.defaults_for(hall, its))
+        n10 = res.fits[0]["params"][1]["value"]
+        assert abs(n10 / 6.7e11 - 1) < 0.01 and "實驗名稱裡的電流" in res.text, res.text
+    finally:
+        Figure.savefig = orig
+        for k_, v_ in (("LOCALAPPDATA", old), ("HOME", old_home)):
+            if v_ is None:
+                os.environ.pop(k_, None)
+            else:
+                os.environ[k_] = v_
+        TMP.remove(tmp)
+    return f"{len(reg)} 個功能的示意圖、{n_link} 個連結"
 
 
 def check_tc_robust():
@@ -7700,9 +7760,10 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     assert app.recent_dbs() == [db_path], app.recent_dbs()      # 不存在的不列；上次開的排第一
                     _card11 = app._show_open_card()                  # （不 root.update()：排著的重畫會把卡片拿掉，那是對的行為）
                     assert app._open_card is _card11 and _card11.winfo_manager() == "place"
-                    assert len(app._open_card_btns) == 2, len(app._open_card_btns)
+                    assert len(app._open_card_btns) == 3, len(app._open_card_btns)
                     assert "開啟資料庫" in app._open_card_btns[0].cget("text")
-                    assert os.path.basename(db_path) in app._open_card_btns[1].cget("text")
+                    assert "範例資料" in app._open_card_btns[1].cget("text")      # v2.129.0：第一次用的人直接試
+                    assert os.path.basename(db_path) in app._open_card_btns[2].cget("text")
                     app._reset_plot_area()
                     assert app._open_card is None and not _card11.winfo_exists(), "畫圖／換畫面時卡片要拿掉"
                     assert app._open_last_db() is False, "已經開著資料庫（或自我測試中）不自動開別的"
@@ -10475,6 +10536,7 @@ def main(gui=True, log=print, only=None):
         rep.check("數值表：排序、格式、複製", check_value_table)
         rep.check("擬合結果統一格式：± 誤差對照實際散佈、提醒、殘差小圖", check_fit_report)
         rep.check("T_c：溫度有重複值、停在一個溫度、300 K 降溫；遷移率誤差；平滑過的提醒", check_tc_robust)
+        rep.check("第一印象：README 的圖和連結、範例資料每個功能都畫得出來", check_first_look)
         rep.check("擬合參數對溫度、閘極：參數、橫軸、缺值、誤差棒", check_fit_plot)
         rep.check("自我測試沒有直接叫會跳出選單的函式", check_no_popup_in_tests)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)

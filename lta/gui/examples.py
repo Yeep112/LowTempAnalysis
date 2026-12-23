@@ -35,7 +35,7 @@ def demo_path():
     """範例資料庫放的位置（第一次用時建立）。"""
     from ..core import paths as P
     # 範例資料有新增種類時換檔名（舊的範例資料庫沒有新資料，例如 v2.26 的 FET、TLM）
-    return os.path.join(P.user_dir(), "demo", "示範資料_2026-12-01_01.db")
+    return os.path.join(P.user_dir(), "demo", "示範資料_2026-12-23_01.db")
 
 
 def _demo_db():
@@ -44,7 +44,12 @@ def _demo_db():
     with _lock:
         if not os.path.exists(path):
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            selftest.make_db(path)
+            from . import demo_extra
+            tmp = path + ".making"                      # 做到一半關掉軟體：下次重做，不會留下缺資料的
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            selftest.make_db(tmp, extra=demo_extra.add_all)
+            os.replace(tmp, path)
     return path
 
 
@@ -63,6 +68,21 @@ def _runs(db):
     return {"1D": [iv, vi, fet], "2D": [fmap, gate]}
 
 
+# 有些功能要特定的資料：名稱開頭是這個的那幾筆先試（v2.129.0；以前 TLM 的示意圖拿到一般 IV，畫出「至少要 2 個不同間距」）
+WANT = {"TLM": "VI_I_(37|38|13|11),", "霍爾": "Rxy_", "降溫曲線": "R_vs_T", "Landau": "Rxx_BG", "lock-in": r"IV_.*lockin_",
+        "跨 run": "IV_vs_By"}
+
+
+def _groups(db, a):
+    """這個功能要試哪幾組資料（照順序）：指定的 → 一般的（不含霍爾、降溫、lock-in 那些特別的）。"""
+    names = {r.run_id: str(r.exp_name or "") for r in db.runs()}
+    first = [[rid for rid, nm in names.items() if re.match(pat, nm)] for key, pat in WANT.items() if key in a.name]
+    special = [pat for key, pat in WANT.items() if key not in ("TLM", "跨 run")]
+    rest = [[rid for rid in ids if not any(re.match(pat, names.get(rid, "")) for pat in special) and not names.get(rid, "").startswith("Rxx_")]
+            for ids in _runs(db)[a.category]]
+    return first + rest
+
+
 def render(name):
     """畫 name 這個功能的示意圖；回傳 (小圖路徑, 大圖路徑)，畫不出來回傳 None。"""
     hit = cached(name)
@@ -79,7 +99,7 @@ def render(name):
         return None
     db = QDB(_demo_db())
     cm = colormaps["viridis"]
-    for ids in _runs(db)[a.category]:
+    for ids in _groups(db, a):
         if not ids:
             continue
         items = [Item(db.load(r), f"run {r}", cm(k / max(len(ids) - 1, 1))) for k, r in enumerate(ids)]

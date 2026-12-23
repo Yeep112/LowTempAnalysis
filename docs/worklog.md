@@ -13,6 +13,21 @@
 （目前沒有）
 
 
+## v2.129.0（2026-12-23，低溫分析的對話）— 給新使用者的第一印象
+
+使用者問「市面上這麼多軟體，怎麼說服別人用我們的」。查了 plottr、arbok-inspector、InSpectra Gadget、pyplotter、Labber、Origin 各自的說明：
+它們是通用的瀏覽 / 處理 / 擬合，沒有看到 Fraunhofer、Dynes–Fulton、雙閘極、TLM 這種現成的分析 → 這是我們的優勢；劣勢是沒人看得出來（README 沒有圖、沒有英文、開頭講自己的 notebook）。
+
+- 空白畫面加 `open_demo`（`_show_open_card`）。
+- `gui/demo_extra.py`：範例資料庫多 8 筆；`selftest.make_db(path, extra=…)` 接在後面，**測試用的 26 筆和 run 編號不變**。資料庫檔名換日期（舊的不會更新）。做的時候先寫 `.making` 再改名。
+- `examples._groups`：有些功能要特定的資料（TLM、霍爾、T_c、Landau、lock-in、跨 run），以前拿第一組就畫，TLM 畫出錯誤訊息、跨 run 畫不出來。
+  新的分析需要特定資料時：在 `demo_extra` 加資料、在 `examples.WANT` 加一行；`check_first_look` 會擋住畫不出來或畫出錯誤訊息的。
+- 霍爾沒填電流時用 `dualgate._bias_current` 讀名稱裡的 `I=…`。**會改變數字**：以前量電壓又沒填電流時 R_H、n 差一個電流倍數（有提醒）。
+- `residual_inset(min_w=…)`：子圖太窄不畫。
+- README 重寫開頭、`README.en.md`、`docs/images/`（全部合成資料；`tools/readme_figs.py` 產生總覽圖）。
+- 還沒做（要使用者決定）：英文介面、GitHub 頁面的簡介和 topics、Release 下載檔、讀 qcodes 以外的格式。
+
+
 ## v2.128.0（2026-12-23，低溫分析的對話）— 修 T_c 在重複溫度時算錯；T_c、RRR、遷移率的 ± 誤差；殘差相關的提醒
 
 - **修 bug（會影響數值）**：`physics.tc_levels` 對排序後的 T 直接 `np.gradient(Rs, T)`，間距 0（溫度計解析度）或很小（停在一個溫度、溫度雜訊）時 dR/dT 是無限大或全是雜訊，

@@ -86,10 +86,16 @@ def quiet_corner(ax, x, y, w=0.35, h=0.24, skip=()):
     return best
 
 
-def residual_inset(ax, x, resid, scale_x=1.0, scale_y=1.0, color="0.35", data=None, skip=()):
+def residual_inset(ax, x, resid, scale_x=1.0, scale_y=1.0, color="0.35", data=None, skip=(), min_w=1.6):
     """擬合的殘差：圖角落的一張小圖（v2.81.0）。回傳小圖的 ax；設定裡關掉了 → None。
     data=(x, y)（圖上畫的單位）：自動挑資料點最少的角落（v2.125.0）；沒給就放右下角（以前的位置）。"""
     if not RESID_ON:
+        return None
+    try:                                             # 子圖太小（好幾張擠在一起）：放不下，不畫（v2.129.0）
+        pos, fig = ax.get_position(), ax.figure
+        if pos.width * fig.get_figwidth() < min_w or pos.height * fig.get_figheight() < 1.2:
+            return None
+    except (AttributeError, TypeError, ValueError):
         return None
     loc = quiet_corner(ax, data[0], data[1], skip=skip) if data is not None else "右下"
     x0, y0 = CORNERS[loc]

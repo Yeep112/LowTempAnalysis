@@ -43,7 +43,10 @@ class DbMixin:
         if not root_dir or not os.path.isdir(root_dir):
             if open_newest and self._open_last_db():       # v2.111.0：資料夾不在也開上次看的資料庫
                 return
-            self.status(f"settings.toml 的 data_root 不存在（{root_dir}），請用「開啟檔案」", "warn")
+            if root_dir:                                     # 設定過、但資料夾現在找不到（換電腦、硬碟沒接）
+                self.status(f"找不到放資料的資料夾：{root_dir}（換電腦或硬碟沒接？）。按「開啟資料庫…」選檔，或到 ⚙ 設定 → 資料與輸出 改", "warn")
+            else:                                            # v2.129.0：第一次用的人看到的第一句話
+                self.status("歡迎：按「開啟資料庫…」選一個 qcodes 的 .db，或先用範例資料試試看", "info")
             return
         gen = self._gen
 

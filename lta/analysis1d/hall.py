@@ -24,13 +24,18 @@ def _runs(text):
 
 
 def _resistance(it, c, current):
-    """量測值 → 電阻（Ω）：本來就是 Ω（lock-in 換成 dV/dI 之後）直接用；量的是電壓就除以偏壓電流。"""
+    """量測值 → 電阻（Ω）：本來就是 Ω（lock-in 換成 dV/dI 之後）直接用；量的是電壓就除以偏壓電流
+    （填的優先；沒填就讀實驗名稱裡的 I=1e-7，v2.129.0）。"""
     y = np.asarray(c.y.values, float)
     if c.y.unit in ("Ω", "Ohm", "ohm"):
         return y, ""
     if c.y.unit == "V":
         if current:
             return y / current, ""
+        from ..analysis2d.dualgate import _bias_current
+        I = _bias_current(getattr(getattr(it, "info", None), "exp_name", ""))
+        if I:
+            return y / I, f"量的是電壓：除以實驗名稱裡的電流 I = {I:g} A（不對的話在「偏壓電流」填）"
         return y, "量的是電壓、沒有填偏壓電流：直接當成電阻（數值會差一個電流倍數；左邊資料處理加「lock-in → dV/dI」或填偏壓電流）"
     return y, f"量測值的單位是 {c.y.unit or '（沒有）'}，當成電阻算"
 
@@ -73,7 +78,7 @@ def antisym_slope_err(x, resid):
     P("hi", "擬合範圍上限（X 軸顯示單位，空白 = 全部）", ""),
     P("antisym", "反對稱化 R_xy（去掉混進來的 R_xx）", True,
       tip="R_xy(B) 和 R_xy(−B) 相減除以 2：接點沒對齊混進來的 R_xx（偶函數）會消掉；要正負磁場都有量"),
-    P("current", "偏壓電流（A；量的是電壓時用，空白 = 量的已經是電阻）", "",
+    P("current", "偏壓電流（A；量的是電壓時用，空白 = 讀名稱裡的 I=…）", "",
       tip="例如 1e-8。用 lock-in 量、左邊資料處理有「lock-in → dV/dI」的話留空白"),
     P("rxx_runs", "哪幾筆是 R_xx（run，逗號；算遷移率用）", "",
       tip="一起選的 R_xx 那幾筆：取 B ≈ 0 的電阻 × W/L 當 ρ□，μ = 1/(e·n·ρ□)"),

@@ -1,0 +1,63 @@
+"""範例資料庫多出來的資料（v2.129.0）：霍爾、降溫曲線、Landau fan、lock-in。全部是程式算出來的假資料。
+
+以前範例資料只有 IV、磁場 / 閘極色圖、FET、TLM：第一次用的人點「霍爾」「T_c」「Landau fan」「lock-in」沒有東西可以試，
+說明卡也沒有示意圖。selftest.make_db 的資料不動（很多測試照它的 run 編號），這裡只接在後面。"""
+from __future__ import annotations
+
+import numpy as np
+
+CONTACTS = "I+_1, V+_2, V-_3, I-_4"
+E, H = 1.602176634e-19, 6.62607015e-34
+CG = 6.7e14                       # 每伏的載子濃度 (m⁻²/V)：和「⚡ 閘極換算」的預設值（SiO₂ 285 nm）差不多，ν 的線才會對上
+
+
+def add_all(add, rng):
+    """add(種類, 名稱, 欄位, 欄位名稱, 資料) → run 編號（selftest.make_db 裡的那個）。回傳 {種類: [run]}。"""
+    out = {}
+    I0 = 1e-7
+    B = np.linspace(-1, 1, 201)
+    spec = [("y_field", "T", []), ("meas_voltage_K2", "V", ["y_field"])]
+    cols = ["y_field", "meas_voltage_K2"]
+    out["hall"] = []
+    for vg in (10, 20, 30):                          # R_xy = B/(ne)，混進一點 R_xx（偶函數，反對稱化會消掉）
+        n = CG * vg
+        R = B / (n * E) + 15 * B ** 2 + rng.normal(0, 1.5, B.size)
+        out["hall"].append(add("Rxy vs By", f"Rxy_vs_By_{CONTACTS}, I={I0:g}, BG_26={vg}V, T_1.6K", spec, cols, np.column_stack([B, R * I0])))
+    out["rxx"] = [add("Rxx vs By", f"Rxx_vs_By_{CONTACTS}, I={I0:g}, BG_26=20V, T_1.6K", spec, cols,
+                      np.column_stack([B, (180 + 40 * B ** 2 + rng.normal(0, 1.0, B.size)) * I0]))]
+    # 降溫再升溫：T_c 4.00 K，升降溫差 40 mK（降溫太快的遲滯）；溫度計解析度 5 mK → 有重複的溫度
+    T = np.linspace(6.0, 3.0, 400)
+
+    def R_T(t, tc):
+        return 100 * (1 + 0.02 * (t - 4)) / (1 + np.exp(-np.clip((t - tc) / 0.04, -500, 500)))
+    R = np.r_[R_T(T, 3.98), R_T(T[::-1], 4.02)] + rng.normal(0, 0.3, 800)
+    out["cool"] = [add("R vs T", f"R_vs_T_{CONTACTS}, cooldown",
+                       [("temperature", "K", []), ("meas_resistance", "Ω", ["temperature"])],
+                       ["temperature", "meas_resistance"], np.column_stack([np.round(np.r_[T, T[::-1]] / 0.005) * 0.005, R]))]
+    # Landau fan：R_xx 在 ν = ±2、±6、±10… 有谷
+    rows = []
+    for vg in np.linspace(-40, 40, 81):
+        for b in np.linspace(0.2, 9, 60):
+            nu = CG * vg * H / (E * b)
+            osc = np.exp(-6.0 / b) * np.cos(np.pi * (nu - 2) / 2) if abs(nu) > 1 else 0.0
+            rows.append((vg, b, (300 + 2500 / (1 + (vg / 2.5) ** 2)) * max(1 - 0.9 * osc, 0.05) * I0 * (1 + rng.normal(0, 0.01))))
+    out["fan"] = [add("Rxx BG vs By", f"Rxx_BG vs By_{CONTACTS}, I={I0:g}, BG_26, T_1.6K",
+                      [("appl_BG", "V", []), ("y_field", "T", []), ("meas_voltage_K2", "V", ["appl_BG", "y_field"])],
+                      ["appl_BG", "y_field", "meas_voltage_K2"], rows)]
+    # lock-in：直流 V、交流振幅、相位（I_ac = 1 nA 寫在名稱裡）；超導隙裡 dV/dI 小、邊緣有峰
+    I = np.linspace(-1e-6, 1e-6, 401)
+    iac = 1e-9
+    out["lockin"] = []
+    for t, ic in ((0.1, 4.5e-7), (0.6, 3.0e-7)):
+        s = 2.5e-8
+        g = 0.5 * (1 + np.tanh((np.abs(I) - ic) / s))
+        dv = 200 * g + 260 * np.exp(-((np.abs(I) - ic) / (1.6 * s)) ** 2) + 2
+        V = np.concatenate([[0.0], np.cumsum(0.5 * (dv[1:] + dv[:-1]) * np.diff(I))])
+        V -= np.interp(0.0, I, V)
+        out["lockin"].append(add("IV", f"IV_{CONTACTS}, lockin_{iac:g}, T_{t}K",
+                                 [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"]),
+                                  ("meas_voltage_Lockin1", "V", ["appl_current"]), ("meas_phase_Lockin1", "deg", ["appl_current"])],
+                                 ["appl_current", "meas_voltage_K2", "meas_voltage_Lockin1", "meas_phase_Lockin1"],
+                                 np.column_stack([I, V + rng.normal(0, 1e-7, I.size), dv * iac * (1 + rng.normal(0, 0.01, I.size)),
+                                                  1.5 + rng.normal(0, 0.4, I.size)])))
+    return out
