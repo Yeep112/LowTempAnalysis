@@ -6114,6 +6114,36 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app.plot_btn.colors()["normal"][0] == app.plot_btn.colors()["normal"][1], "關掉 → 單色"
             assert app.apply_fx(True) is True and _is15.shown
             root.update()
+            # v2.119.0：背景結果處理出錯，輪詢不能停（以前一出錯之後畫的圖都不會再出現）；狀態列的燈不在了 status() 也不能出錯
+            _rep19, _after19 = [], []
+            _orig_rep19, _orig_after19, _orig_upd19 = root.report_callback_exception, app.root.after, app._on_update_info
+
+            def _boom19(*a_, **k_):
+                raise RuntimeError("測試：處理背景結果時出錯")
+            try:
+                root.report_callback_exception = lambda *a_: _rep19.append(a_[0].__name__)
+                app._on_update_info = _boom19
+                _n19 = getattr(app, "_poll_errors", 0)
+                app._queue.put(("update", ()))
+                app._queue.put(("status", ("輪詢還活著", "ok")))
+                app.root.after = lambda ms, fn=None, *a_: (_after19.append(getattr(fn, "__name__", "")), _orig_after19(ms, fn, *a_))[1]
+                app._poll_queue()                                   # 不能往外丟
+                assert _rep19 == ["RuntimeError"] and app._poll_errors == _n19 + 1, (_rep19, app._poll_errors)
+                assert "_poll_queue" in _after19, "出錯之後還是要排下一次輪詢"
+                app._poll_queue()                                   # 排在後面的那一則下一次照樣處理
+                assert app.status_var.get() == "輪詢還活著", app.status_var.get()
+            finally:
+                root.report_callback_exception = _orig_rep19
+                app._on_update_info = _orig_upd19
+                app.root.after = _orig_after19
+            _dot19 = app.status_dot
+            try:
+                app.status_dot = tk.Label(root)
+                app.status_dot.destroy()
+                app.status("燈不在了也不出錯", "warn")
+                assert app.status_var.get() == "燈不在了也不出錯"
+            finally:
+                app.status_dot = _dot19
             # v2.116.0：圓角卡片（外觀效果關掉就回到直角）、方法段落
             from .gui import widgets as _W16
             _c16 = [labs for outer, labs in _W16.CORNERS if outer.winfo_exists()]

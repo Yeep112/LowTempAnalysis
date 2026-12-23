@@ -10673,7 +10673,8 @@ class App(DbMixin, RawMixin, OutputMixin, MeasureMixin):
         ans = notes_dialog(self.root, "有新版本待發佈", f"Claude 推了一個待發佈的更新：v{ver}", blocks,
                            [("收下並發佈", True, "Accent.TButton"), ("先不要", False, "Ghost.TButton")],
                            sub=f"{ci}\n收下會開一個視窗：等 GitHub 測試 → 自我測試 → 用你的私鑰簽章 → 上傳",
-                           accent=T.ACCENTS[self.category])
+                           accent=T.ACCENTS[self.category],
+                           collapse_from=1 if len(blocks) > 1 else None)   # v2.119.0：一次好幾版時只展開最新的（見 worklog：這個視窗畫出來要 3 秒）
         if ans is True:
             self.spawn_console("receive", pause=True)
 
@@ -13616,8 +13617,12 @@ class App(DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if log is not None and msg and (not log or log[-1][1] != msg):
             log.append((time.time(), str(msg), kind))
             del log[:-80]
-        self.status_dot.configure(fg={"ok": T.SUCCESS, "error": T.ERROR, "warn": T.WARNING,
-                                      "busy": T.WARNING}.get(kind, T.FAINT))
+        try:
+            self.status_dot.configure(fg={"ok": T.SUCCESS, "error": T.ERROR, "warn": T.WARNING,
+                                          "busy": T.WARNING}.get(kind, T.FAINT))
+        except tk.TclError:                               # v2.119.0：狀態列正在重建 / 已經關掉：字照記，燈不換（不能讓呼叫的人出錯）
+            _swallowed()
+            return
         isl = getattr(self, "island", None)               # v2.115.0：動態島（每次重畫的「完成：…」不顯示，太吵）
         if isl is not None and msg and kind in ("ok", "warn", "error") and island_worthy(msg):
             isl.show(island_text(msg, kind), kind)

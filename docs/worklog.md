@@ -13,6 +13,24 @@
 （目前沒有）
 
 
+## v2.119.0（2026-12-23，低溫分析的對話）— 從使用者電腦的紀錄找到的三個問題：輪詢出錯就停、status 碰到不在的元件、待發佈視窗畫很久
+
+使用者收完 v2.117.0 後我讀了 `get_perf_log`、`get_diagnostics`：
+- **error.log 2026-12-23 12:57:12**：`_poll_queue → _on_pending → status → status_dot.configure` → `TclError: invalid command name ".!frame3.!label"`
+  （行號對得上的是 v2.112.0 的 app.py）。狀態列的燈那時候不在了；為什麼不在還不確定（開軟體後 1 秒，猜是套 Yeep Hub 共用外觀的重建和輪詢撞在一起）。
+  **更嚴重的是後果**：`_poll_queue` 只接 `queue.Empty`，別的例外一丟出來，最後那行 `root.after(..., self._poll_queue)` 就不會跑 → 輪詢永遠停掉，
+  之後背景算好的圖、讀好的資料都不會再回到畫面，只能重開。修：`except Exception` → `root.report_callback_exception`（和以前一樣寫進 error.log）、
+  `_poll_errors` 加一、照樣排下一次；`status()` 的 `status_dot.configure` 包 `tk.TclError`。
+- **之前追的「卡住約 3 秒」**：v2.114.0 加的 `where` 抓到了：`wait_window ← notes_dialog ← _on_pending ← _poll_queue`。三次都是我剛推完新版本之後，
+  是「有新版本待發佈」那個視窗在畫（一次好幾版的說明全部展開；時間花在 Tk 裡面，多半是符號字的字型 fallback）。**不是分析時卡**。
+  修：`_on_pending` 傳 `collapse_from=1`（和「這版新增了什麼」一樣只展開最新的）。有沒有變快要等下次推多版時看 stall 紀錄。
+- **啟動時間**：12:57 那筆 `startup_steps` 沒有 scipy.signal、總共 2.51 s（之前中位數 3.0 s），但同一秒的 traceback 是舊版的行號，那一次可能是新舊檔混著跑，
+  不能當成確定的數字。等使用者下次正常開軟體再讀。
+- `swallowed_errors` 讀到 0（那個行程還沒有 `quiet`）。
+- 測試：視窗測試裡讓 `_on_update_info` 丟錯 → `_poll_queue()` 不往外丟、有回報、有排下一次、下一則照樣處理；`status_dot` 換成已經 destroy 的元件 → `status()` 不出錯。
+- 改的檔：`gui/app_db.py`、`gui/app.py`、`selftest.py`。
+
+
 ## v2.118.0（2026-12-23，低溫分析的對話）— 拆 app.py 第一塊：「資料庫」那一區 → `gui/app_db.py`（只搬不改）
 
 - `gui/app.py` 的「資料庫」那一區（57 個方法、6 個類別常數，1,172 行）原封不動搬到 `gui/app_db.py` 的 `DbMixin`；`class App(DbMixin, RawMixin, OutputMixin, MeasureMixin)`。

@@ -13,6 +13,7 @@ import os
 import queue
 import re
 import sqlite3
+import sys
 import threading
 import time
 import tkinter as tk
@@ -1207,4 +1208,15 @@ class DbMixin:
                     messagebox.showerror("更新失敗", f"{data}\n\n可以在 ⚙ 設定 → 更新 裡還原上一版。", parent=self.root)
         except queue.Empty:
             pass
-        self.root.after(60 if self._compute_job else 200, self._poll_queue)
+        except Exception:
+            # v2.119.0：處理某一則背景結果時出錯，以前整個輪詢就停了（之後畫的圖、讀的資料都不會再出現，要重開軟體）。
+            # 使用者電腦 2026-12-23 12:57 的 error.log 就是這樣：status() 碰到已經不在的元件。現在照樣記錯誤，然後繼續。
+            self._poll_errors = getattr(self, "_poll_errors", 0) + 1
+            try:
+                self.root.report_callback_exception(*sys.exc_info())
+            except Exception:
+                _swallowed()
+        try:
+            self.root.after(60 if self._compute_job else 200, self._poll_queue)
+        except tk.TclError:                              # 視窗已經關了
+            _swallowed()
