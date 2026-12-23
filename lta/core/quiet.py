@@ -39,10 +39,28 @@ def swallowed():
         et = ev = tb = None
 
 
+def note(where, text):
+    """不是例外、但值得知道的事（例如「畫面已經不在的 App 還在收背景結果」）：和被忽略的錯誤記在一起，診斷看得到。"""
+    try:
+        TOTAL[0] += 1
+        key = (str(where), 0)
+        rec = SITES.get(key)
+        if rec is None:
+            if len(SITES) >= MAX_SITES:
+                return
+            rec = SITES[key] = {"n": 0, "err": "", "t": 0.0, "func": ""}
+        rec["n"] += 1
+        rec["err"] = str(text)[:300]
+        rec["t"] = time.time()
+    except Exception:
+        pass
+
+
 def top(n=8):
     """最常發生的 n 個位置：[{"where": "app.py:123 func", "n": 次數, "err": 最後一次的錯誤}]。"""
     rows = sorted(SITES.items(), key=lambda kv: (-kv[1]["n"], kv[0]))[: max(int(n), 0)]
-    return [{"where": f"{k[0]}:{k[1]} {v.get('func', '')}".strip(), "n": v["n"], "err": v["err"]} for k, v in rows]
+    return [{"where": (f"{k[0]}:{k[1]} {v.get('func', '')}".strip() if k[1] else str(k[0])), "n": v["n"], "err": v["err"]}
+            for k, v in rows]
 
 
 def summary_text(n=8):

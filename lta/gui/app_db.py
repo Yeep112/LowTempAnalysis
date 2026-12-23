@@ -1125,8 +1125,28 @@ class DbMixin:
         except tk.TclError:
             pass
 
+    def _ui_gone(self):
+        """這個 App 的畫面是不是已經不在了（狀態列的燈被拿掉 = 整個介面被重建或關掉了）。"""
+        try:
+            return not self.status_dot.winfo_exists()
+        except Exception:
+            return True
+
     def _poll_queue(self):
         if self._dead:
+            return
+        if self._ui_gone():
+            # v2.122.0：使用者電腦 2026-12-23 12:57、14:23 兩次開軟體後 1～2 秒，都有一個「畫面已經不在、卻沒有標成結束」的 App
+            # 收到「有新版本待發佈」然後出錯（status 碰到不在的燈）。怎麼變成這樣還沒查到；先讓它在這裡停下來
+            # （不然 v2.119.0 起它不會出錯了，會多跳一個重複的視窗），並且記下當時的狀況，下次從診斷看。
+            self._dead = True
+            try:
+                from ..core import quiet as _Q
+                kids = [str(w) for w in self.root.winfo_children()][:8]
+                _Q.note("畫面不在的 App 還在輪詢", f"已停止；gen={getattr(self, '_gen', '?')}、佇列裡還有 {self._queue.qsize()} 則、"
+                        f"視窗現在的子元件 {kids}")
+            except Exception:
+                _swallowed()
             return
         try:
             while True:

@@ -28,6 +28,12 @@
   跨資料庫的參考（現在只能同一個 .db）。
 - 測試：`check_ref_run`（已知答案：線性參考相減後剩下三次項、相除、範圍外 NaN、先微分再相減 = dV/dI − 1000 Ω、色圖逐條、列數不同、找不到、沒有 loader）；
   視窗測試：色圖自己減自己 = 0、自己除以自己 = 1、取消之後標籤消失。`tools/verify_report.py` 的 `CASES` 加了這一項。
+- **畫面不在的 App 還在輪詢（同一版一起修）**：使用者收了 v2.119.0 之後再讀 `get_diagnostics`：14:23:52（開軟體後 2 秒，v2.117.0 的程式）又出現一次
+  和 12:57 一模一樣的錯誤：`_on_pending` 過了 `self._dead` 的檢查，可是 `status_dot`（`.!frame3.!label` = 第一個 App 的狀態列）已經不在。
+  也就是「第一個 App 的畫面被拿掉了、但 `_dead` 還是 False」。讀了 `rebuild()`（先設 `_dead` 才 destroy）、`_check_shared_look`、`launcher`，**還沒找到哪條路會這樣**。
+  影響：v2.119.0 讓 `status()` 不再出錯 → 這個殭屍 App 會繼續往下跳出「有新版本待發佈」，和真的 App 重複。
+  修：`DbMixin._ui_gone()`（`status_dot.winfo_exists()`）→ `_poll_queue` 一開始發現畫面不在就 `_dead = True`、`quiet.note("畫面不在的 App 還在輪詢", gen、佇列幾則、視窗現在的子元件)`。
+  **下一步**：使用者收了這一版、開幾次軟體後讀 `get_diagnostics` 的 `swallowed_errors`，看那筆 note 的子元件清單（有沒有第二個狀態列 = 有沒有重建過），才能找根因。
 - 踩到的：helptext 的 `listmenu: …` 要寫選單項目**開頭**的字（含符號「⊖ 當參考」）；一開始把選單項目加到圖上 ⓘ 的選單（`app_output`）而不是清單右鍵（`app._run_menu_build`）。
 - 改的檔：`core/pipeline.py`、`gui/{app,app_raw}.py`、`helptext.py`、`selftest.py`、`tools/verify_report.py`、`docs/驗證案例.md`、`README.md`。
 

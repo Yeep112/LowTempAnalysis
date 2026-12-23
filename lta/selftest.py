@@ -6239,13 +6239,37 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app._on_update_info = _orig_upd19
                 app.root.after = _orig_after19
             _dot19 = app.status_dot
+            from .core import quiet as _Q22
+            _qs22, _qt22 = dict(_Q22.SITES), _Q22.TOTAL[0]
             try:
                 app.status_dot = tk.Label(root)
                 app.status_dot.destroy()
                 app.status("燈不在了也不出錯", "warn")
                 assert app.status_var.get() == "燈不在了也不出錯"
+                # v2.122.0：畫面已經不在的 App 收到背景結果 → 不處理、標成結束、記一筆（不能再跳視窗）
+                assert app._ui_gone() is True
+                _hit22 = []
+                _orig_pend22 = app._on_pending
+                app._on_pending = lambda *a_, **k_: _hit22.append(1)
+                app._queue.put(("pending", ({"ahead": 1}, False)))
+                try:
+                    app._poll_queue()
+                    assert app._dead is True and _hit22 == [], "畫面不在的 App 不能再處理背景結果"
+                    assert any("畫面不在的 App" in r_["where"] for r_ in _Q22.top(50)), _Q22.top(5)
+                finally:
+                    app._on_pending = _orig_pend22
+                    app._dead = False
+                    try:
+                        app._queue.get_nowait()
+                    except Exception:
+                        pass
             finally:
                 app.status_dot = _dot19
+                _Q22.reset()
+                _Q22.SITES.update(_qs22)
+                _Q22.TOTAL[0] = _qt22
+            assert app._ui_gone() is False
+            app._poll_queue()                                       # （標回來之後把輪詢接回去）
             # v2.116.0：圓角卡片（外觀效果關掉就回到直角）、方法段落
             from .gui import widgets as _W16
             _c16 = [labs for outer, labs in _W16.CORNERS if outer.winfo_exists()]
