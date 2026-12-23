@@ -8111,7 +8111,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             def _insets25():
                 return [c_ for x_ in app.fig.axes for c_ in x_.child_axes if getattr(c_, "lta_inset", False)]
             # 圖夠大才畫（Mac 測試機的視窗小，放不下就不畫；v2.129.0）
-            _big25 = any(_PH25.inset_fits(x_, 2.0, 1.6) for x_ in app.fig.axes if not getattr(x_, "lta_inset", False))
+            _big25 = app.fig.get_figwidth() >= 5.5                  # 窄的圖：畫的時候兩張並排（放不下），之後才自動改成上下排
             assert len(_insets25()) == 1 or (not _insets25() and not _big25), ("擬合的圖角落要有一張殘差小圖", app.fig.get_size_inches())
             try:
                 _PH25.set_resid(False)
