@@ -16,7 +16,7 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, IC_METHODS, IC_EDGE_M, add_map, color_limits, switching_current, to_float,
-                      ic_find_params, ic_rows, bg_on, is_slope_method, pre_order)
+                      ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note)
 
 BRANCHES = ["Ic+", "|Ic−|", "平均 (Ic+ + |Ic−|)/2"]
 METHODS = ["標準 Dynes–Fulton（假設 J(x) 對稱）", "最小相位（Hilbert，可以不對稱）"]
@@ -328,7 +328,8 @@ def dynes_fulton(fig, items, p):
     ax2.set_title("標準 DF（對稱）" if std else "最小相位（左右可能鏡像）", fontsize=10)
     ax2.legend(fontsize=8)
 
-    lines = [f"B₀ = {B0 / ps:+.5g} {us}（{how0}）　ΔB = {dB:.5g} {us}（{how_dB}）　用 {br}，"
+    lines = [t for t in (origin_note(m.slow.sym, B0 / ps, us),) if t]
+    lines += [f"B₀ = {B0 / ps:+.5g} {us}（{how0}）　ΔB = {dB:.5g} {us}（{how_dB}）　用 {br}，"
              f"{int(ok.sum())} 個磁場；最小值位置：" +
              ", ".join(f"{v:+.4g}" for v in sorted(mins[-1] + mins[1])[:12]),
              f"方法：{p['df_method']}；x 以 {'μm（W = ' + format(W, 'g') + ' μm）' if W else 'W 為單位'}",

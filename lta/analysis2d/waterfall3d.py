@@ -134,7 +134,7 @@ def waterfall3d(fig, items, p):
         except Exception:
             narrow = False
         if narrow:
-            gs = fig.add_gridspec(2, 1, height_ratios=[1, 1.6], hspace=0.62, left=0.2, right=0.84, top=0.96, bottom=0.04)
+            gs = fig.add_gridspec(2, 1, height_ratios=[1, 1.6], hspace=0.12, left=0.2, right=0.84, top=0.96, bottom=0.04)
         else:
             gs = fig.add_gridspec(1, 2, width_ratios=[1, 1.7])
         ax_m = fig.add_subplot(gs[0])
@@ -144,6 +144,9 @@ def waterfall3d(fig, items, p):
                 f"{zname} ({zu})" if zu else zname)
         ax_m.set_xlabel(pos_label)
         ax_m.set_ylabel(line_label)
+        if narrow:
+            ax._lta_rows = 2                             # 上下兩張各給一個畫面高、往下捲（以前擠在同一個畫面，3D 只剩一小塊；v2.130.0）
+        ax_m._lta_panel_name, ax._lta_panel_name = "色圖", "3D 瀑布"
     else:
         ax_m = None
         ax = fig.add_subplot(111, projection="3d")
@@ -188,9 +191,10 @@ def waterfall3d(fig, items, p):
 
 def _link(ax3, ax_m, drawn):
     """滑鼠指到 3D 的某條線 ↔ 左邊色圖上那條線的位置（白色實線）；其他畫出來的線在色圖上是淡淡的虛線。"""
-    for _, x, col in drawn:
-        ax_m.axvline(x, color="white", lw=0.6, ls=":", alpha=0.5, gid="nohover")
-    hl = ax_m.axvline(drawn[0][1], color="white", lw=2.2, gid="nohover", visible=False)
+    from ._common import follow
+    for _, x, col in drawn:                              # 3D 摺疊起來 → 這些記號也藏（v2.130.0）
+        follow(ax_m.axvline(x, color="white", lw=0.6, ls=":", alpha=0.5, gid="nohover"), ax3)
+    hl = follow(ax_m.axvline(drawn[0][1], color="white", lw=2.2, gid="nohover", visible=False), ax3)
     state = {"k": None}
 
     def show(k, canvas):
@@ -212,6 +216,8 @@ def _link(ax3, ax_m, drawn):
     def on_mouse(event):
         if event.name != "motion_notify_event" or event.button is not None:
             return
+        if not (ax3.get_visible() and ax_m.get_visible()):
+            return                                       # 有一張摺疊了：沒有東西可以對照
         if event.inaxes is ax3:
             for k, (ln, _, _) in enumerate(drawn):
                 ln.set_pickradius(5)

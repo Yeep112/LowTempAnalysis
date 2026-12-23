@@ -19,6 +19,7 @@ from datetime import datetime
 
 import numpy as np
 
+from . import chanmap
 from .measurement import (base_unit, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
                           reshape_grid, symbol)
 
@@ -84,6 +85,8 @@ class RunInfo:
     db_path: str = ""               # 這筆資料所在的 .db（找旁邊的接線表用）
     guid: str = ""                  # qcodes 的 run GUID（跨資料庫唯一；結果檔的 provenance 用）
     shape_total: int | None = None  # run_description 的 shapes 算出來的總點數（doNd / dond 才有；量測中估計剩餘時間用）
+    chan_sig: str = ""              # v2.130.0：🔌 指定通道的指紋（範圍快取用）；沒有指定 = ""
+    chan_from: dict = field(default_factory=dict)   # {軟體用的名稱: 資料庫裡原本的名稱（單位 × 倍數）}：滑鼠移上去看得到
     raw_units: dict = field(default_factory=dict)   # v2.92.0：資料庫裡帶前綴的單位（例如 {"appl_current": "nA"}），軟體已換成 SI
 
     @property
@@ -119,7 +122,7 @@ class RunInfo:
     def as_row(self) -> dict:
         row = asdict(self)
         row["parameters"] = ",".join(self.parameters)
-        for k in ("table", "setpoints", "measured", "units", "ranges", "raw_units"):
+        for k in ("table", "setpoints", "measured", "units", "ranges", "raw_units", "chan_sig", "chan_from"):
             row.pop(k)
         return row
 
@@ -356,6 +359,14 @@ def shape_points(text):
     return _sp(text)
 
 
+def _raw_units(text):
+    """run_description 裡每一欄原本的單位（沒有換成 SI）。"""
+    try:
+        return {s["name"]: str(s.get("unit") or "") for s in json.loads(text)["interdependencies"]["paramspecs"]}
+    except (ValueError, KeyError, TypeError):
+        return {}
+
+
 def _parse_description(text):
     """run_description（JSON）→ (units, depends_on)"""
     units, deps = {}, {}
@@ -398,11 +409,14 @@ def table_rows(con, table) -> int:
 class QDB:
     """一個 qcodes .db 檔。只讀，不會修改檔案。"""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, channels: dict | None = None):
+        """channels：🔌 指定通道的設定（core/chanmap）；None = 讀這個資料庫存的，{} = 照資料庫原本的名稱。"""
         path = os.path.abspath(os.path.expanduser(str(path)))
         if not os.path.isfile(path):
             raise FileNotFoundError(path)
         self.path = path
+        self._chan_arg = channels
+        self.channels = {} if channels is None else chanmap.clean(channels)
         self._runs: list[RunInfo] | None = None
 
     # 以唯讀模式開啟；SynologyDrive 等同步資料夾上 -wal/-shm 檔正常存在
@@ -429,6 +443,8 @@ class QDB:
         if self._runs is not None and not refresh:
             return self._runs
         rows, counts = with_lock_retry(self._read_runs)
+        if self._chan_arg is None:
+            self.channels = chanmap.load(self.path)
         out = []
         for (run_id, exp_id, exp_name, sample, table, counter,
              t0, t1, params, desc_text, guid) in rows:
@@ -441,8 +457,15 @@ class QDB:
             parsed = parse_exp_name(description)
             if parsed["T_K"] is None and exp_name:
                 parsed = {**parsed, **{k: v for k, v in parse_exp_name(exp_name).items() if v}}
-            field_axis = next((p for p in params_list if p.endswith("_field")), None)
             units, deps = _parse_description(desc_text)
+            sig = chanmap.signature(self.channels, params_list)
+            raw_u, came = prefixed_units(desc_text), {}
+            if sig:                                     # v2.130.0：使用者指定過通道 → 換成軟體認得的名稱和單位
+                came = chanmap.origins(self.channels, params_list, _raw_units(desc_text))
+                _t0 = chanmap.targets(self.channels, params_list)
+                raw_u = {n: u for n, u in raw_u.items() if n not in _t0}
+                params_list, units, deps, _tg = chanmap.describe(self.channels, params_list, units, deps)
+            field_axis = next((p for p in params_list if p.endswith("_field")), None)
             measured = [n for n in params_list if deps.get(n)] or params_list[-1:]
             # 掃描軸最多的量測值排前面（例如 meas_voltage_K2 依 Vg、I；每個 Vg 記一次的溫度排後面）
             measured.sort(key=lambda n: -len(deps.get(n, [])))
@@ -470,7 +493,7 @@ class QDB:
                 is_2d=len(setpoints) >= 2, table=table or "",
                 setpoints=setpoints, measured=measured, units=units, mode=mode,
                 ndim=max(len(setpoints), 1), db_path=self.path, guid=str(guid or ""),
-                shape_total=shape_points(desc_text), raw_units=prefixed_units(desc_text),
+                shape_total=shape_points(desc_text), raw_units=raw_u, chan_sig=sig, chan_from=came,
             ))
         self._runs = out
         return out
@@ -587,6 +610,17 @@ class QDB:
                 deps[spec["name"]] = spec.get("depends_on", [])
         except Exception:
             _swallowed()
+        cfg = self.channels if info.chan_sig else {}
+        scale = {}
+        if cfg:                                         # v2.130.0：🔌 指定通道（名稱、單位、倍數一起換；忽略的欄不讀）
+            scale = {n: chanmap.factor(cfg, n, units.get(n, "")) for n in cols}
+            _p, si_units, deps, tg = chanmap.describe(cfg, cols, {n: base_unit(units.get(n, ""))[0] for n in cols}, deps)
+            use = [n for n in cols if tg.get(n, n) is not None]
+            rows = [tuple(r[cols.index(n)] for n in use) for r in rows] if len(use) != len(cols) else rows
+            labels = {tg.get(n, n): labels.get(n, n) for n in use}
+            units = {tg.get(n, n): si_units.get(tg.get(n, n), "") for n in use}
+            scale = {tg.get(n, n): scale[n] for n in use}
+            cols = [tg.get(n, n) for n in use]
         dependents = [n for n in cols if deps.get(n)]
         setpoints = [n for n in info.setpoints if n in cols] or [n for n in cols if n not in dependents]
 
@@ -609,7 +643,7 @@ class QDB:
         data = {c: arr[:, i].copy() for i, c in enumerate(cols)}
         raw_units = dict(units)
         for c in cols:                                  # v2.89.1：帶前綴的單位（nA、μV…）→ SI，數值一起換
-            base, f = base_unit(units.get(c, ""))
+            base, f = base_unit(units.get(c, "")) if not cfg else (units.get(c, ""), scale.get(c, 1.0))
             if f != 1.0:
                 data[c] = data[c] * f
                 for t in tables.values():

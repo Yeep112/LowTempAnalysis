@@ -478,6 +478,18 @@ def small_cross(B, frac=None):
     return (short, span) if span > 0 and short < frac * span else None
 
 
+ORIGIN_MARK = "↔ 原點"
+
+
+def origin_note(sym, origin, unit, who=""):
+    """軸平移過之後，文字結果要寫的一行（使用者 2026-12-24：原本的原點、平移後的原點各是多少；收起來的說明列也看得到）。
+    origin：新原點在原本軸上的位置（顯示單位）。沒有平移 → ""。"""
+    if not origin or not np.isfinite(origin):
+        return ""
+    s, u = plain(sym), f" {unit}" if unit else ""
+    return f"{ORIGIN_MARK}{who}：平移後的 0 = 原本的 {s} = {origin:+.4g}{u}；原本的 {s} = 0 現在在 {-origin:+.4g}{u}"
+
+
 def shift_actions(v):
     """文字結果上面的一鍵按鈕：只掃一邊但想對準 → 把切換電流最大的位置填進「X 軸平移」；跨過 0 太少 → 不要平移。"""
     acts = []
@@ -682,6 +694,8 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
     pf, uf = si_scale(m.fast.values, m.fast.unit, name=m.fast.name)
     pz, uz = si_scale(m.z.values, m.z.unit, name=m.z.name)
     s_sym = m.slow.sym + (f" − {m.slow.sym[0]}₀" if origin else "")
+    if origin:
+        note = "\n".join(x for x in (origin_note(m.slow.sym, origin / ps, us), note) if x)
     return View((m.slow.values - origin) / ps, m.fast.values / pf, m.z.values / pz,
                 f"{s_sym} ({us})", f"{m.fast.sym} ({uf})", f"{m.z.sym} ({uz})",
                 ps, pf, pz, origin, note, m, state, suggest, revert)
@@ -1090,6 +1104,12 @@ CUT_HINT = ("左鍵點色圖加切線 · 在切線上按住可拖曳 · 在切�
             "上面「✂ 切線」：一次產生一組、複製 / 貼上、斜率清單")
 
 
+def follow(art, main):
+    """art（畫在別張圖上的記號，例如色圖上的切線位置）是在指 main 那張圖：main 摺疊時一起藏（gui/panels.extras）。回傳 art。"""
+    art._lta_follow = main
+    return art
+
+
 def suggest_mark(ax, x):
     """色圖上標出建議的 B₀（只掃一邊、沒有平移時）：點虛線＋上方小字。
     在介面上點這條虛線（或小字）一下 = 按「對準 B₀」（app._suggest_hit 認 _b0_align）。"""
@@ -1146,6 +1166,9 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
     ax_cut.set_xlabel(yl)
     ax_cut.set_ylabel(zl)
 
+    def folded():
+        return not ax_cut.get_visible()
+
     def restack():
         """右邊好幾條切線：自動等距（剛好不重疊）或照逐條平移的設定往上移。"""
         lines = state["lines"]
@@ -1179,7 +1202,9 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         restack()
         state["xs"].append(float(X_axis[i]))
         if cut_marks:
-            state["marks"].append(ax.axvline(X_axis[i], color=c, lw=1.4, gid="nohover"))
+            state["marks"].append(follow(ax.axvline(X_axis[i], color=c, lw=1.4, gid="nohover"), ax_cut))
+            if folded():                                 # 切線圖收著：切線記著，色圖上不畫（打開就看得到；v2.130.0）
+                state["marks"][-1].set_visible(False)
         ax_cut.relim()
         ax_cut.autoscale_view()
         ax_cut.legend(fontsize=7, title=tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
@@ -1233,7 +1258,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
     def mark_near(event, tol=7):
         """滑鼠附近（像素）的切線標記序號。"""
         best, k_best = tol, None
-        for k, mk in enumerate(state["marks"]):
+        for k, mk in enumerate(state["marks"] if not folded() else []):      # 看不到的切線不能被點到、拖走
             xd = mk.get_xdata()[0]
             px_, _ = ax.transData.transform((xd, 0))
             if abs(px_ - event.x) <= best:
@@ -1454,6 +1479,8 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
                 slope_notify()
                 return
         if name == "button_press_event":
+            if event.button == 3 and event.inaxes is ax and folded():
+                return                                 # 切線圖收著：右鍵不要把看不到的切線清掉
             if event.button == 3 and event.inaxes in (ax, ax_cut):
                 k = mark_near(event, tol=9) if event.inaxes is ax else line_near(event)
                 if k is not None:

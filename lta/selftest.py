@@ -2032,6 +2032,217 @@ def check_fit_report():
     return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
 
 
+def check_origin_note(db, runs):
+    """v2.130.0（使用者 2026-12-24）：磁場軸平移過 → 文字結果寫「平移後的 0 = 原本的多少、原本的 0 現在在多少」；沒平移就不寫。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .analysis2d import _common as C2
+    from .core import registry as RG
+    assert C2.origin_note("B⊥", 2.0, "mT") == "↔ 原點：平移後的 0 = 原本的 B⊥ = +2 mT；原本的 B⊥ = 0 現在在 -2 mT"
+    assert C2.origin_note("B⊥", 0.0, "mT") == ""
+    its = _items(db, runs["map2"])
+    want = {it.run_id: C2.load_view(it, True).origin * 1e3 for it in its}          # mT
+    assert abs(want[runs["map2"][0]] - 2.0) < 0.3, want
+    n = 0
+    for a in RG.load_analyses()["2D"]:
+        use = [it for it in its if a.accepts(it.info)]
+        use = use if a.multi else use[:1]
+        if not use:
+            continue
+        base = RG.defaults_for(a, use)
+        base.update({k: v for k, v in overrides(a).items() if k in base})
+        key = next((k for k in ("shift", "center") if k in base), None)
+        if key is None:
+            continue
+        for on in (False, True):
+            p = dict(base, **{key: on})
+            if a.compute is not None:
+                p["_data"] = a.compute(use, dict(p), lambda *x: None)
+            f = Figure(figsize=(8, 5))
+            FigureCanvasAgg(f)
+            rows = [ln for ln in a.func(f, use, p).text.splitlines() if ln.startswith(C2.ORIGIN_MARK)]
+            if not on:
+                assert not rows, (a.name, rows)
+                continue
+            assert len(rows) == (len(use) if a.multi else 1), f"「{a.name}」平移了磁場軸，沒有寫原本和平移後的原點：{rows}"
+            for it, ln in zip(use, sorted(rows, key=lambda t: [int(x.run_id) for x in use if f"run {x.run_id}" in t] or [0])):
+                v = float(ln.split(" = ")[2].split()[0])
+                assert abs(v - want[it.run_id]) < 0.6, (a.name, ln, want)
+            n += 1
+    v = C2.load_view(its[0], manual="-7.8")
+    assert "平移後的 0 = 原本的" in v.note and "-7.8 mT" in v.note and "+7.8 mT" in v.note, v.note
+    assert n >= 7, n
+    return f"{n} 個功能；手動填平移也寫；沒平移不寫"
+
+
+def check_panel_hide(db, runs):
+    """v2.130.0（使用者 2026-12-24「有數個圖顯示的時候，隱藏功能要做好」）：每個會畫好幾張圖的功能、每一張都摺疊一次：
+    指著它的記號要跟著藏、剩下的圖要有 X 刻度和名稱、共用的圖例和色條不能不見、一筆一張的重新排整齊；只存一張圖之後畫面原樣還原。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .core import registry as RG
+    from .gui import panels as PN
+    n_fig = n_hide = 0
+
+    def draw(a, its, p):
+        q = dict(p)
+        if a.compute is not None:
+            q["_data"] = a.compute(its, dict(q), lambda *x: None)
+        f = Figure(figsize=(9, 6), layout="constrained")
+        FigureCanvasAgg(f)
+        a.func(f, its, q)
+        return f
+
+    def state(f):
+        return [(ax.get_visible(), ax.get_xlabel(), ax.get_ylabel(), ax.get_legend() is not None,
+                 ax.xaxis._major_tick_kw.get("label1On", True), tuple(np.round(PN.spec_of(ax).get_position(f).bounds, 6)) if PN.spec_of(ax) else None,
+                 sum(c.get_visible() for c in ax.get_children())) for ax in f.axes]
+    sets = {"1D": runs["iv"][:7], "2D": runs["map2"]}
+    for a in [a for lst in RG.load_analyses().values() for a in lst]:
+        its = [it for it in _items(db, sets[a.category]) if a.accepts(it.info)]
+        its = its if a.multi else its[:1]
+        if not its:
+            continue
+        p = RG.defaults_for(a, its)
+        p.update({k: v for k, v in overrides(a).items() if k in p})
+        try:
+            f = draw(a, its, p)
+        except Exception:                                 # 這組資料不適用的功能（別的測試會驗）
+            _swallowed()
+            continue
+        n = len(PN.groups(f))
+        if n < 2:
+            continue
+        n_fig += 1
+        had_cax = any(PN._cax(g) is not None for g in PN.groups(f))
+        for k in range(n):
+            f = draw(a, its, p) if k else f
+            assert PN.hide(f, [k]) == 1, a.name
+            n_hide += 1
+            gs = PN.groups(f)
+            gone = gs[k]["main"]
+            vis = [g for g in gs if g["main"].get_visible()]
+            assert len(vis) == n - 1 and not any(ax.get_visible() for ax in gs[k]["axes"]), (a.name, k)
+            for g in vis:
+                left = [c for ax in g["axes"] for c in ax.get_children() if getattr(c, "_lta_follow", None) is gone and c.get_visible()]
+                assert not left, f"「{a.name}」摺疊「{gs[k]['short']}」之後，別張圖上還留著 {len(left)} 個指著它的記號"
+            pos = {id(g["main"]): PN.spec_of(g["main"]).get_position(f) for g in vis}
+            for g in vis:
+                ax, q = g["main"], pos[id(g["main"])]
+                if ax.name == "3d" or any(r.y1 <= q.y0 + 1e-6 and min(r.x1, q.x1) - max(r.x0, q.x0) > 1e-6 for r in pos.values()):
+                    continue
+                kin = [r["main"] for r in gs if ax.get_shared_x_axes().joined(ax, r["main"])]
+                assert ax.xaxis._major_tick_kw.get("label1On", True) and (ax.get_xlabel() or not any(r.get_xlabel() for r in kin)), f"「{a.name}」摺疊「{gs[k]['short']}」之後，最下面那張沒有 X 刻度或名稱"
+            if had_cax and any(PN._map_art(g["main"]) is not None for g in vis):
+                assert any(PN._cax(g) is not None for g in vis), f"「{a.name}」摺疊「{gs[k]['short']}」之後色條不見了"
+            if k == 0:
+                f.canvas.draw()
+            # 只存某一張（摺疊的、沒摺疊的）之後，畫面要和存之前一樣
+            before = state(f)
+            for keep in ([k], [(k + 1) % n], None):
+                with PN.Keep(f, keep):
+                    if keep:
+                        assert [i for i, g in enumerate(PN.groups(f)) if g["main"].get_visible()] == keep, (a.name, k, keep)
+                assert state(f) == before, f"「{a.name}」存一張圖之後畫面變了（摺疊 {k}、存 {keep}）"
+    # 圖例在被摺疊的那張 → 搬到看得到的那張；7 筆 → 收起 1 筆剩 6 張一樣大
+    reg = {a.name: a for lst in RG.load_analyses().values() for a in lst}
+    a = next(v for k, v in reg.items() if k.startswith("曲線 + 微分 上下"))
+    its = _items(db, runs["iv"][:7])
+    f = draw(a, its, RG.defaults_for(a, its))
+    leg = [k for k, g in enumerate(PN.groups(f)) if g["main"].get_legend() is not None]
+    assert len(leg) == 1
+    PN.hide(f, leg)
+    new = PN.groups(f)[1 - leg[0]]["main"].get_legend()
+    assert new is not None and len(new.get_texts()) == 7, "圖例沒有搬過來"
+    a = next(v for k, v in reg.items() if k.startswith("曲線 + 微分 疊圖"))
+    f = draw(a, its, RG.defaults_for(a, its))
+    gs = PN.groups(f)
+    assert len(gs) == 7 and [g["run"] for g in gs] == list(runs["iv"][:7]), [(g["short"], g["run"]) for g in gs]
+    PN.hide(f, [2])
+    size = {tuple(np.round((b.width, b.height), 6)) for b in (PN.spec_of(g["main"]).get_position(f) for g in PN.visible_groups(f))}
+    assert len(size) == 1 and len(PN.visible_groups(f)) == 6, size
+    assert n_fig >= 12, n_fig
+    return f"{n_fig} 個功能、摺疊 {n_hide} 次：記號跟著藏、X 刻度和名稱、色條、圖例都在；存一張圖之後原樣還原；7 筆收 1 筆 → 6 張一樣大"
+
+
+def check_channels():
+    """v2.130.0 🔌 指定通道：同一個樣品，一份照我們的名稱存、一份用別的名稱和單位（高斯、DAC 伏特、mV）存，
+    指定之後讀出來要一模一樣（名稱、單位、數值、模式），所以每個分析都不用改。"""
+    from .core import chanmap as C
+    from .core.db import QDB
+    from .core import rangecache as RC
+    from .gui import channels_ui as CU
+    from .measure import dbwriter as DW
+    tmp = TMP.mkdtemp("lta_chan_")
+    keep = C._defaults
+    try:
+        ours, other = os.path.join(tmp, "ours.db"), os.path.join(tmp, "other.db")
+        name = "2D, T=50mK"
+        B, I = np.linspace(-5e-3, 5e-3, 9), np.linspace(-1e-6, 1e-6, 21)
+        Rn = 120.0
+        a = DW.SimWriter(ours, [("z_field", "T", []), ("appl_current", "A", []),
+                                ("meas_voltage_K2", "V", ["z_field", "appl_current"])], name, "2D")
+        b = DW.SimWriter(other, [("mag_B", "G", []), ("dac_ch1", "V", []), ("dmm 1", "mV", ["mag_B", "dac_ch1"]),
+                                 ("clock", "s", ["mag_B", "dac_ch1"])], name, "2D")
+        for x in B:
+            for i in I:
+                v = Rn * i + 1e-3 * x
+                a.add({"z_field": x, "appl_current": i, "meas_voltage_K2": v})
+                b.add({"mag_B": x * 1e4, "dac_ch1": i / 1e-6, "dmm 1": v * 1e3, "clock": 0.0})      # 高斯、1 V = 1 μA、mV
+        a.finish()
+        b.finish()
+        chans, runs = C.scan(other)
+        assert [c["name"] for c in chans if c["applied"]] == ["mag_B", "dac_ch1"], chans
+        assert abs(chans[0]["lo"] + 50) < 1e-9 and chans[1]["hi"] == 1.0, "範圍是資料庫裡原本的數字"
+        assert C.unknown_runs(runs) == (1, ["dac_ch1"]) and C.unknown_runs(QDB(ours).runs()) == (0, []), C.unknown_runs(runs)
+        k0 = RC._key(QDB(other).runs()[0])
+        cfg, bad = CU.build_config([("mag_B", CU.LABEL["bz"], CU.SAME, "1"), ("dac_ch1", CU.LABEL["cur"], CU.SAME, "1e-6"),
+                                    ("dmm 1", CU.LABEL["vdc"], CU.SAME, "1"), ("clock", CU.LABEL["skip"], CU.SAME, "1")])
+        assert not bad and C.check(cfg, chans) == [], (bad, C.check(cfg, chans))
+        before = open(other, "rb").read()
+        C.save(other, cfg)
+        r1, r2 = QDB(ours).runs()[0], QDB(other).runs()[0]
+        for f in ("setpoints", "measured", "units", "mode", "condition", "field_axis", "is_2d", "T_K", "n_points"):
+            assert getattr(r1, f) == getattr(r2, f), (f, getattr(r1, f), getattr(r2, f))
+        d1, d2 = QDB(ours).load(1), QDB(other).load(1)
+        assert set(d1.data) == set(d2.data), (list(d1.data), list(d2.data))
+        for k, v in d1.data.items():
+            assert np.allclose(v, d2.data[k], rtol=1e-12, atol=1e-18) and d1.units[k] == d2.units[k], k
+        assert d1.map2d().z.values.shape == d2.map2d().z.values.shape == (9, 21)
+        assert open(other, "rb").read() == before, "指定通道不能改原始的 .db"
+        assert "dac_ch1（V × 1e-06）" in r2.chan_from["appl_current"] and r2.chan_sig and not r1.chan_sig
+        assert RC._key(r2) != k0, "指定之後，範圍快取要重算"
+        assert "I（A）" in C.preview(cfg, runs)[0], C.preview(cfg, runs)
+        # 單位說不通要提醒（V 當成電流又沒填倍數）；倍數寫錯不能存
+        assert C.check(C.clean({"dac_ch1": {"as": "cur"}}), chans) and CU.build_config([("x", CU.LABEL["cur"], "", "abc")])[1]
+        assert CU.build_config([("x", CU.LABEL["cur"], "", "0")])[1]
+        # 掃的是 DAC 電壓、實際電流另外量：量測值升成掃描軸、原本的掃描軸忽略
+        p, u, d, _t = C.describe(C.clean({"bias": {"as": "skip"}, "i_real": {"as": "cur"}}), ["vg", "bias", "i_real", "v"],
+                                 {"vg": "V", "bias": "V", "i_real": "A", "v": "V"},
+                                 {"vg": [], "bias": [], "i_real": ["vg", "bias"], "v": ["vg", "bias"]})
+        assert d["v"] == ["vg", "appl_current"] and d["appl_current"] == [] and "bias" not in p, (p, d)
+        # 兩欄指定成同一種、和沒改名的撞名：加編號，不蓋掉
+        assert C.targets(C.clean({"a": {"as": "bg"}, "b": {"as": "bg"}}), ["b", "a", "appl_BG"]) == {"a": "appl_BG2", "b": "appl_BG3"}
+        # 壞掉的設定檔、亂寫的內容：當作沒有設定
+        assert C.clean({"a": {"as": "??"}, "b": 3, "c": {"as": "cur", "factor": "x"}}) == {} == C.clean([1])
+        with open(C.path_for(other), "w", encoding="utf-8") as fh:
+            fh.write("{壞掉")
+        assert QDB(other).runs()[0].setpoints == ["mag_B", "dac_ch1"]
+        # 其他資料庫也這樣：只套到沒有自己設定過的
+        C._defaults = lambda: cfg
+        assert QDB(other).runs()[0].setpoints == ["z_field", "appl_current"], "沒有自己的設定 → 用預設"
+        C.save(other, {})
+        assert QDB(other).runs()[0].setpoints == ["mag_B", "dac_ch1"], "這個資料庫自己清掉過 → 不套預設"
+        for n, un, ap, want in (("Ibias", "A", True, "cur"), ("Vbg", "V", True, "bg"), ("top_gate", "V", True, "tg"), ("Bx", "mT", True, "bx"),
+                                ("magnet", "Oe", True, "bz"), ("dmm_v", "V", False, "vdc"), ("sr830_R", "V", False, "vac"),
+                                ("Rxx", "Ohm", False, "res"), ("phase", "deg", False, "phase"), ("clock", "s", False, None)):
+            assert C.guess(n, un, ap) == want, (n, C.guess(n, un, ap), want)
+    finally:
+        C._defaults = keep
+        TMP.remove(tmp)
+    return "別的名稱、單位（高斯、mV、DAC 伏特）指定後和我們的一模一樣；不改 .db；快取重算；撞名加編號；壞掉的設定不影響開檔"
+
+
 def check_first_look():
     """v2.129.0：第一次看到這個軟體的人：README 的圖和連結都在、範例資料每個功能都畫得出來（示意圖上不能是錯誤訊息）、霍爾讀名稱裡的電流。"""
     import re as _re
@@ -6324,6 +6535,17 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.show_all_panels()
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            # v2.130.0（使用者 2026-12-24）：3D 瀑布圖收起來 → 色圖上標 3D 線位置的虛線也要不見；一筆一張的記的是哪一筆 run
+            app.features.select("3D 瀑布圖（每條掃描一條線）")
+            _plot_done()
+            assert [x["short"] for x in _PN.groups(app.fig)] == ["1. 色圖", "2. 3D 瀑布"], [x["short"] for x in _PN.groups(app.fig)]
+            app.set_panel_hidden(1, True)
+            _plot_done()
+            _m30 = [c_ for c_ in app.fig.axes[0].get_children() if getattr(c_, "_lta_follow", None) is not None]
+            assert len(_m30) > 3 and not any(c_.get_visible() for c_ in _m30), "3D 收起來了，色圖上還有 3D 線的記號"
+            app.show_all_panels()
+            _plot_done()
+            assert sum(c_.get_visible() for c_ in app.fig.axes[0].get_children() if getattr(c_, "_lta_follow", None) is not None) > 3
             # v2.102.0：開關用短名字（完整的在滑鼠提示）；色圖 + 點擊切線 → 切線圖可以收起，收起來點色圖照樣加切線
             assert all(len(x["short"]) <= 14 for x in _PN.groups(app.fig)), [x["short"] for x in _PN.groups(app.fig)]
             app.features.select("色圖（量測值）+ 點擊切線")
@@ -6340,6 +6562,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert "收起來了" in app.status_var.get(), app.status_var.get()
             from matplotlib.backend_bases import MouseEvent as _ME
             _axm = _gc[0]["main"]
+
+            def _pointers():                                             # v2.130.0：色圖上指著切線圖 / 3D 圖的記號（看得到的）
+                return [c_ for x_ in app.fig.axes if x_.get_visible() for c_ in x_.get_children()
+                        if getattr(c_, "_lta_follow", None) is not None and c_.get_visible()]
+            assert not _pointers(), "切線圖收起來，色圖上的切線記號要一起藏"
             _n0 = len(app.result.on_click.get_cuts())
             app.canvas.draw()
             _bb = _axm.get_window_extent()
@@ -6347,6 +6574,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.result.on_click(_ME(_nm, app.canvas, _bb.x0 + _bb.width * .3, _bb.y0 + _bb.height * .5, button=1))
             assert len(app.result.on_click.get_cuts()) == _n0 + 1, "切線圖收起來時點色圖也要記住切線"
             assert not _PN.groups(app.fig)[_kc]["main"].get_visible(), "點了色圖切線圖又跑出來"
+            assert not _pointers(), "收著的時候點色圖：切線記著，但色圖上不要又畫出來"
             assert app.toggle_cut_panel() is True
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
@@ -7811,6 +8039,38 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             finally:
                 srv_m.shutdown()
                 srv_m.server_close()
+            _lap("🔌 指定通道")
+            # v2.130.0：別的名稱存的資料庫 → 清單上面提醒 → 指定 → 重新讀；最後換回原本的資料庫
+            from .gui import channels_ui as _CU30
+            from .measure import dbwriter as _DW30
+            _d30, _back30 = TMP.mkdtemp("lta_ch_"), db_path
+            try:
+                _p30 = os.path.join(_d30, "other_2026-01-01_01.db")
+                _w30 = _DW30.SimWriter(_p30, [("dac_ch1", "V", []), ("dmm_v", "mV", ["dac_ch1"])], "I+_1, V+_2, V-_3, I-_4, T_1K", "IV")
+                for _i in np.linspace(-1, 1, 21):
+                    _w30.add({"dac_ch1": _i, "dmm_v": _i * 0.1})
+                _w30.finish()
+                assert not app._chan_bar.winfo_ismapped(), "認得的資料庫不能一直提醒"
+                app.open_db(_p30, sync=True)
+                root.update()
+                assert app._chan_bar.winfo_manager() == "pack" and "dac_ch1" in app._chan_lab.cget("text"), app._chan_lab.cget("text")
+                _c30 = app.open_channels()
+                root.update()
+                assert app.open_channels() is _c30, "再開一次是同一個視窗"
+                _kv, _uv, _fv, _ub = _c30.rows["dac_ch1"]
+                _kv.set(_CU30.LABEL["cur"])
+                assert "V" in _c30.warn.cget("text") and "nA" in _ub.cget("values"), "單位說不通要提醒"
+                _fv.set("1e-6")
+                assert _c30.warn.cget("text") == "" and "I（A）" in _c30.out.cget("text"), (_c30.warn.cget("text"), _c30.out.cget("text"))
+                _c30.apply()
+                root.update()
+                assert app.all_runs[0].setpoints == ["appl_current"] and app.all_runs[0].mode == "current_bias", app.all_runs[0]
+                assert app._chan_bar.winfo_manager() == "", "指定完了，提醒那一行要收掉"
+                assert "dac_ch1" in str(app._row_tip_text(app.all_runs[0].run_id)), "清單的提示要寫是哪一欄來的"
+            finally:
+                app.open_db(_back30, sync=True)
+                root.update()
+                TMP.remove(_d30)
             assert not app.set_measure_mode("auto") and app.measure_btn.winfo_manager() == ""
             assert app._subtitle.winfo_manager() == "pack"
             app.gui_settings.pop("measure_ui", None)
@@ -10541,6 +10801,9 @@ def main(gui=True, log=print, only=None):
         rep.check("數值表：排序、格式、複製", check_value_table)
         rep.check("擬合結果統一格式：± 誤差對照實際散佈、提醒、殘差小圖", check_fit_report)
         rep.check("T_c：溫度有重複值、停在一個溫度、300 K 降溫；遷移率誤差；平滑過的提醒", check_tc_robust)
+        rep.check("多張圖：每個功能的每一張都摺疊一次，收得乾淨、共用的還在", lambda: check_panel_hide(db, runs))
+        rep.check("磁場軸平移：文字結果寫原本和平移後的原點", lambda: check_origin_note(db, runs))
+        rep.check("🔌 指定通道：別的名稱和單位存的資料，指定後讀出來一模一樣", check_channels)
         rep.check("第一印象：README 的圖和連結、範例資料每個功能都畫得出來", check_first_look)
         rep.check("擬合參數對溫度、閘極：參數、橫軸、缺值、誤差棒", check_fit_plot)
         rep.check("自我測試沒有直接叫會跳出選單的函式", check_no_popup_in_tests)

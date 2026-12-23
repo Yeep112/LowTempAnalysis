@@ -30,6 +30,7 @@ from ..batch.runner import TOOL_ROOT
 from ..catalog import find_dbs, db_mtime
 from . import theme as T
 from . import style as ST
+from . import channels_ui
 from .widgets import Tooltip
 from ..core import tmpfiles as TMP
 
@@ -243,6 +244,7 @@ class DbMixin:
             self._holder_var.set(self.holder())
         except (AttributeError, tk.TclError):
             pass
+        channels_ui.update_bar(self)                   # 主要的軸認不出來 → 清單上面提醒（v2.130.0）
         self._update_holder_bar()                      # 有 x / y / z 磁場、還沒選過 holder → 清單上面問
         self._apply_saved_params()
         keep_view = cache is None and self.gui_settings.get("restore_view", True)

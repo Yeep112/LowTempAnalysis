@@ -49,6 +49,7 @@ from .app_cond import CondMixin
 from .app_db import DbMixin, CATS             # v2.118.0：「資料庫」那一區搬到 app_db.py
 from . import theme as T
 from . import style as ST
+from . import channels_ui
 from .colors import parse_color, mix, rgb_text
 import json
 import math
@@ -1329,6 +1330,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         Tooltip(ex, search_tip)
         one_line(ex)                                    # v2.85.0：範例只佔一行（看不懂的條件才展開成完整的警告）
         self._build_holder_bar(data)                    # 🧲 樣品放在哪一種 holder（有磁場資料、還沒回答時才出現）
+        channels_ui.build_bar(self, data)                 # 🔌 主要的軸認不出來時才出現（v2.130.0）
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
         self._tree_frame = tf
@@ -1831,6 +1833,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         except (tk.TclError, AttributeError):
             lines = []
         first = lines[1] if len(lines) > 1 else (lines[0] if lines else "")
+        org = [ln for ln in lines if ln.startswith("↔ 原點")]       # v2.130.0：軸平移過 → 收起來也看得到原本 / 平移後的原點
+        if org and org[0] != first:
+            first = org[0] + (f"（還有 {len(org) - 1} 筆，展開看）" if len(org) > 1 else "") + "｜" + first
         if len(first) > 110:
             first = first[:108] + "…"
         err = bool(getattr(self, "_text_err", False))
@@ -3076,21 +3081,38 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _primary_axes(self, fig=None):
         fig = fig or self.fig
         from .panels import spec_of
-        return [ax for ax in fig.axes if spec_of(ax) is not None and ax.axison and ax.get_visible()]
+        return [ax for ax in fig.axes if spec_of(ax) is not None and (ax.axison or getattr(ax, "name", "") == "3d") and ax.get_visible()]   # 3D 的 axison 一直是 False
 
     # ---------------------------------------------------------------- 多張圖：摺疊 / 顯示每一張
     def _hidden_panels(self, a=None):
         a = a or self.current.get(self.category)
         if a is None:
             return []
-        return [int(k) for k in ((self._view.get("panels_hidden") or {}).get(a.store_key) or [])]
+        out = [int(k) for k in ((self._view.get("panels_hidden") or {}).get(a.store_key) or [])]
+        runs = (self._view.get("panels_hidden_runs") or {}).get(a.store_key)
+        if runs:                                         # 一筆一張的圖：記的是哪一筆 run，換了選取也不會藏到別筆（v2.130.0）
+            from . import panels as PN
+            out += [k for k, g in enumerate(PN.groups(self.fig)) if g["run"] in runs and k not in out]
+        return sorted(out)
 
-    def _apply_panel_hide(self, a):
+    def _apply_panel_hide(self, a, items=()):
         from . import panels as PN
+        for g in PN.groups(self.fig):                    # 小標題寫的是那一筆的圖例名稱（「1.6 K (3)」）→ 記下是哪一筆 run
+            t = str(g["main"].get_title() or "")
+            hit = [it for it in items if it.label and t.startswith(str(it.label))]
+            if hit:
+                g["main"]._lta_run = max(hit, key=lambda it: len(str(it.label))).run_id
         hid = self._hidden_panels(a)
         n = PN.hide(self.fig, hid) if hid else 0
+        if not n:
+            PN.fix_ticks(self.fig)                       # 7 筆排 2 欄：最後一格是空的那一欄也要有 X 刻度
         self._panels_hidden_now = n
         return n
+
+    def _panel_ticks(self):
+        """摺疊之後補上去的軸名稱：換成使用者改過的名稱、照現在的排法（上下／左右）。"""
+        from . import panels as PN
+        PN.fix_ticks(self.fig)
 
     def set_panel_hidden(self, k, hidden=True, replot=True):
         """第 k 張子圖（0 起算）摺疊 / 顯示；記在這個資料庫、這個功能。"""
@@ -3098,7 +3120,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if a is None:
             return
         from . import panels as PN
-        n = len(PN.groups(self.fig))
+        gs_now = PN.groups(self.fig)
+        n = len(gs_now)
         cur = set(self._hidden_panels(a))
         if hidden:
             cur.add(int(k))
@@ -3107,12 +3130,16 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if n and len([i for i in cur if i < n]) >= n:
             self.status("至少要留一張圖", "warn")
             return
-        allh = dict(self._view.get("panels_hidden") or {})
-        if cur:
-            allh[a.store_key] = sorted(cur)
-        else:
-            allh.pop(a.store_key, None)
-        self._view["panels_hidden"] = allh
+        now = {i: g["run"] for i, g in enumerate(gs_now) if g["run"] is not None}
+        allr = dict(self._view.get("panels_hidden_runs") or {})
+        runs = [r for r in allr.get(a.store_key) or [] if r not in now.values()] + [now[i] for i in sorted(cur) if i in now]
+        for name, d, val in (("panels_hidden", dict(self._view.get("panels_hidden") or {}), sorted(i for i in cur if i not in now)),
+                             ("panels_hidden_runs", allr, sorted(runs))):
+            if val:
+                d[a.store_key] = val
+            else:
+                d.pop(a.store_key, None)
+            self._view[name] = d
         self._save_per_run()
         if replot and self.result is not None:
             self.plot()
@@ -3169,9 +3196,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def show_all_panels(self):
         a = self.current.get(self.category)
-        allh = dict(self._view.get("panels_hidden") or {})
-        if a is not None and allh.pop(a.store_key, None) is not None:
-            self._view["panels_hidden"] = allh
+        found = False
+        for name in ("panels_hidden", "panels_hidden_runs"):
+            d = dict(self._view.get(name) or {})
+            if a is not None and d.pop(a.store_key, None) is not None:
+                self._view[name] = d
+                found = True
+        if found:
             self._save_per_run()
             if self.result is not None:
                 self.plot()
@@ -3323,6 +3354,16 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         else:
             hr = list(gs.get_height_ratios() or [1] * nr)
             heights = [h / sum(hr) for _c in range(nc) for h in hr]
+        cells = [(sp.rowspan.start, sp.colspan.start) for sp in specs]
+        order = {c: i for i, c in enumerate(sorted(set(cells)))}
+        if nr > 1 and len(order) >= 4 and len(set(gs.get_height_ratios() or [1])) == 1 \
+                and all(sp.rowspan.stop - sp.rowspan.start == 1 for sp in specs):
+            # 一筆一張的格子：照原本的先後（1、2、3…）由上往下排，不要先排完左欄再排右欄（v2.130.0）；左右軸在同一格
+            new = self.fig.add_gridspec(len(order), 1)
+            for ax, c in zip(prim, cells):
+                ax.set_subplotspec(new[order[c], 0])
+            self._stack_blocks = nc
+            return
         new = self.fig.add_gridspec(nr * nc, 1, height_ratios=heights)
         for ax, sp in zip(prim, specs):
             c = sp.colspan.start
@@ -3371,6 +3412,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if want == bool(getattr(self, "_auto_stacked", False)):
             return False
         self._stack_panels(want)
+        self._panel_ticks()                              # 換了排法：最下面那張才寫 X 刻度和名稱
         self._plot_need = self._panel_need()
         self._relayout_next()
         self.canvas.draw_idle()
@@ -3411,7 +3453,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             gs = ax.get_subplotspec().get_topmost_subplotspec().get_gridspec()
             hr = gs.get_height_ratios()
             nr = 1 if hr is not None and len(set(hr)) > 1 else gs.nrows   # 上下不等高（例如擬合 + 殘差）算一列
-            rows, cols = max(rows, nr), max(cols, gs.ncols)
+            rows, cols = max(rows, nr, int(getattr(ax, "_lta_rows", 0) or 0)), max(cols, gs.ncols)
         if getattr(self, "_stack_blocks", 0):              # 上下排（手動或自動）：每一欄一塊
             rows, cols = self._stack_blocks, 1
         pw = int(int(self.plot_style.get("panel_w", 520)) * T.PX)       # 設定值以 100% 大小為準
@@ -5054,6 +5096,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """⊞ 數值表（v2.123.0）：這張圖算出來的數字（和「⇩ CSV」同一份）列成表，可以排序、複製，點一列標出那一筆。"""
         from . import table_ui
         return table_ui.open_window(self)
+
+    def open_channels(self):
+        """🔌 指定通道（v2.130.0）：欄位名稱、單位和軟體習慣的不一樣時，自己說每一欄是什麼。"""
+        return channels_ui.open_dialog(self)
 
     def open_fit_plot(self):
         """📈 擬合參數對溫度、閘極（v2.126.0）：選好幾筆一起擬合之後，把 ΔB、R_N、n… 對溫度 / 閘極畫成一張圖，帶 ± 誤差棒。"""
@@ -8656,6 +8702,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """「▾ 工具」選單（v2.67.0 拆出來：自我測試檢查功能地圖記的選單項目真的在裡面）。"""
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label="✎ 軸名稱與閘極（所有圖的軸標籤，例如 V → V_ds、閘極 V_g）", command=self.edit_gate_roles)
+        m.add_command(label="🔌 指定通道（檔案讀不對時：哪一欄是電流、電壓、磁場、閘極）…", command=self.open_channels)
         m.add_command(label=f"🧲 樣品的 holder（目前：{self.holder()}；決定 B⊥、B∥ 是哪個方向）…", command=self.holder_menu)
         m.add_command(label="⚡ 閘極換算（介電層、Dirac 點 → 載子濃度 n、化學勢 μ、位移場 D）…", command=self.edit_gate_cal)
         m.add_command(label="〰 每筆的 lock-in 交流激發振幅…", command=self.edit_lockin_amps)
@@ -10755,9 +10802,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if self._draw_on or time.time() - t_draw > 0.3:
                 self._draw_progress(0.55, "繪圖中… 排版")
             self._restore_cuts(res, a, items)
-            self._apply_panel_hide(a)
+            self._apply_panel_hide(a, items)
             self._relayout_panels()
             self._apply_labels(a, items)
+            self._panel_ticks()
             ST.apply_style(self.fig, self.plot_style)
             self._apply_clims()
             self._apply_fallback_log(a)

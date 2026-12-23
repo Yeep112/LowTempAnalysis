@@ -14,7 +14,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, IC_METHODS, RANGES, add_map, color_limits, derivative_view, ic_rows, load_view
+from ._common import CMAPS, IC_METHODS, RANGES, add_map, color_limits, derivative_view, follow, ic_rows, load_view, origin_note
 
 SHOWS = ["微分 dV/dI", "量測值 V"]
 SCALES = ["同一個色階（直接比大小）", "每張自己的色階"]
@@ -155,6 +155,11 @@ def field_dirs(fig, items, p):
         bc_txt = (f"，B_c ≈ {Bc:.3g} {unit}" + ("" if found else "（零偏壓電阻沒有轉變，用掃描範圍）")) if Bc else ""
         lines.append(f"run {it.info.run_id}：{M.field_axis(v.m.slow.name) or '?'} 方向的磁鐵 = {sym}"
                      + (f"（{tag}）" if tag else "") + f"，B₀ = {B0:+.3g} {unit}{bc_txt}" + (f"　⚠ {warn}" if warn else ""))
+        total = (v.origin + (B0 * v.s_scale if axis_mode == AXES[2] and Bc else 0.0)) / (v.s_scale or 1.0)
+        org = origin_note(sym, total, unit, f" run {it.info.run_id}")
+        if org:
+            lines.append(org if axis_mode != AXES[2] or not Bc else org.split("；")[0]
+                         + f"；原本的 {sym} = 0 現在在 (B − B₀) / B_c = {-total / Bc:+.4g}")
     n = len(panels)
     bc_rows = [[q["it"].info.run_id, M.field_axis(q["v"].m.slow.name) or "", q["sym"], q["tag"],
                 f"{q['B0']:.6g}", f"{q['Bc']:.6g}" if q["Bc"] else "", q["unit"], "是" if q["found"] else "否（用掃描範圍）"]
@@ -273,7 +278,7 @@ def _cut_panel(fig, axr, panels, items, p, axis_mode, ref_unit):
         cut_lines.append(ln)
         mk = q["ax"].axvline(0.0, color=q["color"], lw=1, ls="--", gid="nohover") if by_B else \
             q["ax"].axhline(0.0, color=q["color"], lw=1, ls="--", gid="nohover")
-        marks.append(mk)
+        marks.append(follow(mk, axr))                    # 右邊的切線圖摺疊 → 色圖上的虛線也藏
     b_name = "(B − B₀) / B_c" if axis_mode == AXES[2] else "B"
     b_unit = "" if axis_mode == AXES[2] else ref_unit
 

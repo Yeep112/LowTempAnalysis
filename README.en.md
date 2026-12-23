@@ -44,7 +44,7 @@ Every release has to pass checks against synthetic data with known answers ([lis
 ## Known limits
 
 - Reads QCoDeS SQLite `.db` files only.
-- Channels are recognised by name and unit following our lab's habits (current in A, voltage in V, field in T, gate names containing BG or TG). You can choose the measured channel and say which gate is top or bottom; other naming schemes may not work yet. If your file is read incorrectly, please open an issue.
+- Channels are recognised automatically by name and unit (current in A, voltage in V, field in T, gate names containing BG or TG). If your file uses other names, the program tells you, and **Tools → 🔌 指定通道** (assign channels) lets you say what each column is. This has only been tried on our own and synthetic data, so please open an issue if something is read incorrectly.
 - Maintained mainly by one person.
 
 ## Licence

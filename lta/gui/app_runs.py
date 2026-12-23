@@ -470,6 +470,9 @@ class RunsMixin:
         if ru:                                              # v2.92.0：資料庫存的是 nA、μV…，軟體換成 SI 算
             lines.append("⇄ 資料庫存的單位：" + "、".join(f"{M.plain(M.symbol(n, r.units.get(n, '')))} {u}" for n, u in ru.items())
                          + f"（軟體換成 {'、'.join(sorted({r.units.get(n, '') for n in ru}))} 再算，軸和微分都照換過的）")
+        cf = getattr(r, "chan_from", None) or {}
+        if cf:                                              # v2.130.0：🔌 指定通道
+            lines.append("🔌 指定的通道：" + "、".join(f"{M.plain(M.symbol(n, r.units.get(n, '')))} ← {t}" for n, t in cf.items()))
         if self.run_no_iac(r):
             lines.append("〰? 有 lock-in 通道，但找不到交流激發 I_ac（儀器設定沒有 appl_current_AC、名稱和檔名也沒寫 lockin_…）："
                          "右鍵或「▾ 工具 →〰 每筆的激發振幅」填")

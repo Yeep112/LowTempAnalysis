@@ -37,7 +37,8 @@ def path_for(db_path, create=True):
 
 def _key(info):
     g = str(getattr(info, "guid", "") or "")
-    return f"{g or 'run' + str(info.run_id)}:{int(info.n_points)}"
+    sig = str(getattr(info, "chan_sig", "") or "")              # v2.130.0：🔌 指定通道改了 → 名稱、單位都不同，重算
+    return f"{g or 'run' + str(info.run_id)}:{int(info.n_points)}" + (":" + hashlib.sha1(sig.encode("utf-8")).hexdigest()[:8] if sig else "")
 
 
 def _tup(v):

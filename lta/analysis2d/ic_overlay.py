@@ -21,7 +21,7 @@ from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit,
                       fraunhofer_rep, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
-                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params)
+                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params, origin_note)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -353,6 +353,7 @@ def ic_overlay(fig, items, p):
                      + (f"，|Ic−| 最大 {fmt_current(nk)}" if side != SIDES[0] else "")
                      + (f"，{d['how']}" if p.get("center") and d.get("how") else "")     # 每一筆有沒有平移、平移多少
                      + (f"，平移 {off:+g} {cu}" if off else ""))
+    lines += [t for t in (origin_note(m0.slow.sym, d["b0"], us, f" run {d['it'].run_id}") for d in data) if t]
     cards = [("筆數", str(len(data)))]
     export = {"ic_overlay": (["run_id", "label", f"B ({us})", f"Ic+ ({cu.replace('μ', 'u')})",
                               f"|Ic-| ({cu.replace('μ', 'u')})", "offset"], rows)}

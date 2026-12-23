@@ -3,10 +3,19 @@
 子圖 = 一個有 gridspec 位置的主座標軸 ＋ 它的右軸（twinx）＋ 它的色條。
 隱藏的子圖不刪掉（索引不變：軸標籤、色階、圖例這些依編號記住的設定照舊），只是看不見、不佔排版；
 剩下的子圖換到新的 gridspec：沒有子圖的列、欄拿掉，空出來的格子讓相鄰的子圖延伸過去。
+
+v2.130.0（使用者 2026-12-24「隱藏功能要做好」）：摺疊之後也要收乾淨——
+  · 別張圖上「指著它」的記號（切線位置、3D 線的位置、門檻檢查的位置…）一起藏：分析程式用 `_common.follow(記號, 那張圖的主軸)` 標記
+  · 原本只畫在它身上、大家共用的東西（X 刻度數字和名稱、圖例、色條）搬到還看得到的圖上（`extras`）
+  · 一筆一張的格子重新排整齊，不留洞、不會有一張特別大
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
+
+from ..core.quiet import swallowed as _swallowed
 
 
 def spec_of(ax):
@@ -35,7 +44,7 @@ def groups(fig):
     for ax in axes:
         if id(ax) in seen or spec_of(ax) is None:
             continue
-        if getattr(ax, "_colorbar_info", None) is not None:
+        if getattr(ax, "_colorbar_info", None) is not None or is_blank(ax):
             continue
         sib = [a for a in axes if a is ax or a in _twins(ax)]
         main = sib[0]
@@ -57,7 +66,31 @@ def groups(fig):
     for k, g in enumerate(out):
         g["label"] = label_of(g["main"], k)
         g["short"] = short_label(g["main"], k, g["label"])
+        g["run"] = run_of(g["main"])
+    if len({g["run"] for g in out if g["run"] is not None}) < 2:     # 一筆一張的圖才照 run 記（其他的照第幾張記）
+        for g in out:
+            g["run"] = None
+    names = [g["short"].split(". ", 1)[-1] for g in out]
+    for g, nm in zip(out, names):                       # 開關上兩顆同名的分得出來：補 run 編號或「log」
+        if names.count(nm) > 1:
+            more = f"run {g['run']}" if g["run"] is not None else "log" if g["main"].get_yscale() == "log" else ""
+            if more:
+                g["short"] = f"{g['short'].split('. ', 1)[0]}. {nm[:5]} {more}"
+                g["label"] += f"（{more}）"
     return out
+
+
+def is_blank(ax):
+    """格子裡沒有用到、關掉座標軸的空格（7 筆排 2 欄剩的那一格）。"""
+    return not ax.axison and not (ax.lines or ax.images or ax.collections or ax.texts or ax.patches)
+
+
+def run_of(ax):
+    """小標題寫的是哪一筆 run（「run 12」）；沒寫 → None。"""
+    if getattr(ax, "_lta_run", None) is not None:
+        return ax._lta_run
+    m = re.search(r"\brun (\d+)", str(ax.get_title() or "") + "\n" + str(ax.get_title("left") or ""))
+    return int(m.group(1)) if m else None
 
 
 def short_label(ax, k, full=""):
@@ -76,6 +109,14 @@ def short_label(ax, k, full=""):
 def label_of(ax, k):
     """子圖的名稱：小標題 → Y 軸 → X 軸 → 「圖 k」。"""
     from ..core.measurement import plain
+    own = getattr(ax, "_lta_panel_name", "")
+    if not own and not (ax.get_title() or ax.get_title("left")):
+        if getattr(ax, "name", "") == "3d":
+            own = "3D 圖"
+        elif any(getattr(c, "lta_grid", None) is not None for c in list(ax.images) + list(ax.collections)):
+            own = "色圖"                                # 以前寫成 Y 軸的名稱（「1. I」），看不出是哪一張
+    if own:
+        return f"{k + 1}. {own}"
     for t in (ax.get_title(), ax.get_title("left"), ax.get_ylabel(), getattr(ax, "get_zlabel", lambda: "")(),
               ax.get_xlabel()):
         t = plain(str(t or "")).replace("$", "").strip()
@@ -93,8 +134,9 @@ def _cells(spec):
     return range(spec.rowspan.start, spec.rowspan.stop), range(spec.colspan.start, spec.colspan.stop)
 
 
-def hide(fig, hidden):
-    """把 hidden（子圖編號）藏起來，剩下的重新排滿。回傳實際藏了幾張（全部都藏 → 一張都不藏）。"""
+def hide(fig, hidden, marks=True):
+    """把 hidden（子圖編號）藏起來，剩下的重新排滿。回傳實際藏了幾張（全部都藏 → 一張都不藏）。
+    marks：別張圖上指著它的記號也藏（只存某一張圖時不藏：論文裡色圖常要標出切線在哪）。"""
     gs_all = groups(fig)
     hidden = {int(k) for k in hidden if 0 <= int(k) < len(gs_all)}
     if not hidden or len(hidden) >= len(gs_all):
@@ -107,11 +149,46 @@ def hide(fig, hidden):
             a.set_visible(False)
             a.set_in_layout(False)
             a._lta_folded = True
+            if marks:
+                a._lta_marks_off = True
     vis = [g for k, g in enumerate(gs_all) if k not in hidden]
+    _rearrange(fig, gs_all, vis)
+    extras(fig)
+    return len(hidden)
+
+
+def _regrid(fig, gs_all, vis, gs):
+    """一筆一張的格子（每張剛好一格、大小一樣、兩列兩欄以上）→ 剩下的重新排整齊。不是這種 → False。"""
+    if gs.nrows < 2 or gs.ncols < 2 or len(gs_all) < 4:
+        return False
+    for g in gs_all:
+        r, c = _cells(spec_of(g["main"]))
+        if spec_of(g["main"]).get_gridspec() is not gs or len(r) != 1 or len(c) != 1:
+            return False
+    if any(len(set(x)) > 1 for x in (gs.get_height_ratios() or [1], gs.get_width_ratios() or [1])):
+        return False
+    n = len(vis)
+    nc = min(gs.ncols, int(np.ceil(np.sqrt(n))))
+    new = fig.add_gridspec(int(np.ceil(n / nc)), nc)
+    for k, g in enumerate(vis):
+        for a in g["axes"]:
+            if spec_of(a) is not None:
+                a.set_subplotspec(new[k // nc, k % nc])
+    for a in fig.axes:                                  # 沒用到的空格子留在舊的排版會佔位置
+        if is_blank(a) and a.get_visible():
+            a.set_visible(False)
+            a.set_in_layout(False)
+            a._lta_folded = True
+    return True
+
+
+def _rearrange(fig, gs_all, vis):
     specs = [spec_of(g["main"]) for g in vis]
     gs = specs[0].get_gridspec()
     if any(sp.get_gridspec() is not gs for sp in specs):
-        return len(hidden)                              # 巢狀的排版：只藏起來，不重排
+        return                                          # 巢狀的排版：只藏起來，不重排
+    if _regrid(fig, gs_all, vis, gs):
+        return
     rows = sorted({r for sp in specs for r in _cells(sp)[0]})
     cols = sorted({c for sp in specs for c in _cells(sp)[1]})
     ri = {r: i for i, r in enumerate(rows)}
@@ -153,7 +230,155 @@ def hide(fig, hidden):
         for a in g["axes"]:
             if spec_of(a) is not None:
                 a.set_subplotspec(new[r0:r1, c0:c1])
-    return len(hidden)
+
+
+# ---------------------------------------------------------------- 摺疊之後的收尾（可以整個還原）
+def undo_extras(fig):
+    for f in reversed(getattr(fig, "_lta_undo", None) or []):
+        try:
+            f()
+        except (ValueError, AttributeError, KeyError, NotImplementedError):
+            _swallowed()
+    fig._lta_undo = []
+
+
+def extras(fig):
+    """依現在哪幾張看得到：藏跟著它的記號、把共用的刻度／圖例／色條搬到看得到的圖上。先還原上一次的再做，重複叫沒關係。"""
+    undo_extras(fig)
+    gs_all = groups(fig)
+    gone = [g for g in gs_all if not g["main"].get_visible()]
+    vis = [g for g in gs_all if g["main"].get_visible()]
+    if gone:
+        _hide_marks(fig, vis, gone)
+        _move_colorbar(fig, vis, gone)
+        _move_legend(fig, vis, gone)
+    fix_ticks(fig)
+
+
+def _hide_marks(fig, vis, gone):
+    off = {id(g["main"]) for g in gone if getattr(g["main"], "_lta_marks_off", False)}
+    for g in vis:
+        for ax in g["axes"]:
+            for art in ax.get_children():
+                main = getattr(art, "_lta_follow", None)
+                if main is not None and id(main) in off and art.get_visible():
+                    art.set_visible(False)
+                    fig._lta_undo.append(lambda a=art: a.set_visible(True))
+
+
+def _map_art(ax):
+    return next((c for c in list(ax.images) + list(ax.collections) if getattr(c, "lta_grid", None) is not None), None)
+
+
+def _cax(g):
+    return next((a for a in g["axes"] if getattr(a, "_colorbar_info", None) is not None), None)
+
+
+def _move_colorbar(fig, vis, gone):
+    """同一個色階共用一條色條、色條剛好在被摺疊的那張 → 在最後一張看得到的色圖旁邊補一條。"""
+    maps = [g for g in vis if _map_art(g["main"]) is not None]
+    if not maps or any(_cax(g) is not None for g in maps):
+        return
+    art = _map_art(maps[-1]["main"])
+    for g in gone:
+        old, src = _cax(g), _map_art(g["main"])
+        if old is None or src is None or src.get_clim() != art.get_clim() or src.get_cmap().name != art.get_cmap().name:
+            continue
+        cb = fig.colorbar(art, ax=maps[-1]["main"], pad=0.02)
+        cb.set_label(old.get_ylabel())
+        fig._lta_undo.append(cb.remove)
+        return
+
+
+def _move_legend(fig, vis, gone):
+    """看得到的圖都沒有圖例、圖例在被摺疊的那張，而且兩張是同一組顏色的線 → 圖例搬過來。"""
+    from matplotlib.colors import to_hex
+    from .legendhide import legend_handles
+    if any(a.get_legend() is not None for g in vis for a in g["axes"]):
+        return
+    for g in gone:
+        for src in g["axes"]:
+            leg = src.get_legend()
+            if leg is None:
+                continue
+            want = []
+            for h, t in zip(legend_handles(leg), leg.get_texts()):
+                try:
+                    want.append((to_hex(h.get_color()), t.get_text()))
+                except (AttributeError, ValueError):
+                    want.append((None, t.get_text()))
+            for v in vis:
+                ax, got, used = v["main"], [], set()
+                lines = [ln for ln in ax.lines if ln.get_gid() != "nohover" and ln.get_visible() and len(ln.get_xdata()) > 1]
+                for col, name in want:
+                    ln = next((q for q in lines if id(q) not in used and col is not None and to_hex(q.get_color()) == col), None)
+                    if ln is not None:
+                        used.add(id(ln))
+                        got.append((ln, name))
+                if not got or len(got) < 0.6 * len(want):
+                    continue
+                old = [(ln, ln.get_label()) for ln, _n in got]
+                for ln, name in got:                     # 名字也給線：點圖例一下要能藏對的那條
+                    ln.set_label(name)
+                kw = dict(loc=getattr(leg, "_loc_real", getattr(leg, "_loc", "best")), title=leg.get_title().get_text() or None)
+                box = getattr(getattr(leg, "_bbox_to_anchor", None), "_bbox", None)
+                if box is not None:
+                    kw["bbox_to_anchor"] = tuple(box.bounds) if box.width or box.height else (box.x0, box.y0)
+                size = leg.get_texts()[0].get_fontsize()
+                new = ax.legend(handles=[ln for ln, _n in got], labels=[n for _l, n in got], fontsize=size, title_fontsize=size,
+                                borderaxespad=leg.borderaxespad, **kw)
+
+                def back(ax=ax, new=new, old=old):
+                    if ax.get_legend() is new:
+                        new.remove()
+                    for ln, lab in old:
+                        ln.set_label(lab)
+                fig._lta_undo.append(back)
+                return
+
+
+def fix_ticks(fig):
+    """共用 X 軸時只有最下面那張有數字和名稱：它被摺疊（或最後一列的那一格是空的）→ 換成現在最下面的那張寫。
+    色圖並排只有最左邊寫 Y 名稱的也一樣。改過軸名稱之後可以再叫一次（補上去的名稱會跟著換）。"""
+    if not hasattr(fig, "_lta_undo"):
+        fig._lta_undo = []
+    mains = [g["main"] for g in groups(fig) if getattr(g["main"], "name", "") != "3d"]
+    pos = {id(a): spec_of(a).get_position(fig) for a in mains}
+    vis = [a for a in mains if a.get_visible()]
+    eps = 1e-6
+    for ax in vis:
+        p = pos[id(ax)]
+        sib = [a for a in mains if a is not ax and ax.get_shared_x_axes().joined(ax, a)]
+        auto = getattr(ax, "_lta_xl_auto", False)
+        shown = getattr(ax.xaxis, "_major_tick_kw", {}).get("label1On", True)
+        if sib and (auto or not shown or not ax.get_xlabel()):
+            below = [a for a in vis if a in sib and pos[id(a)].y1 <= p.y0 + eps
+                     and min(pos[id(a)].x1, p.x1) - max(pos[id(a)].x0, p.x0) > eps]
+            if not below:
+                src = sorted((a for a in sib if a.get_xlabel() and not getattr(a, "_lta_xl_auto", False)), key=lambda a: pos[id(a)].y0)
+                if not auto:
+                    ax.tick_params(axis="x", which="major", labelbottom=True)
+                    ax._lta_xl_auto = True
+                    fig._lta_undo.append(
+                        lambda a=ax, t=ax.get_xlabel(), on=shown: (a.tick_params(axis="x", which="major", labelbottom=on),
+                                         a.set_xlabel(t), setattr(a, "_lta_xl_auto", False)))
+                if src:
+                    ax.set_xlabel(src[0].get_xlabel())
+            elif auto:                                   # 排法換了，下面又有別張：收回來
+                ax.tick_params(axis="x", which="major", labelbottom=False)
+                ax.set_xlabel("")
+                ax._lta_xl_auto = False
+        yauto = getattr(ax, "_lta_yl_auto", False)
+        if _map_art(ax) is not None and (yauto or not ax.get_ylabel()):
+            left = [a for a in vis if a is not ax and _map_art(a) is not None and pos[id(a)].x1 <= p.x0 + eps
+                    and min(pos[id(a)].y1, p.y1) - max(pos[id(a)].y0, p.y0) > eps]
+            src = [a for a in mains if a is not ax and _map_art(a) is not None and a.get_ylabel()
+                   and not getattr(a, "_lta_yl_auto", False) and np.allclose(a.get_ylim(), ax.get_ylim())]
+            if not left and src:
+                if not yauto:
+                    ax._lta_yl_auto = True
+                    fig._lta_undo.append(lambda a=ax: (a.set_ylabel(""), setattr(a, "_lta_yl_auto", False)))
+                ax.set_ylabel(src[0].get_ylabel())
 
 
 class Keep:
@@ -165,6 +390,9 @@ class Keep:
 
     def __enter__(self):
         fig = self.fig
+        self._folded = [a for a in fig.axes if getattr(a, "_lta_folded", False)]
+        self._had = bool(getattr(fig, "_lta_undo", None))
+        undo_extras(fig)                                # 搬過來的圖例、色條、藏起來的記號先還原，下面照要存的那幾張重做
         for a in fig.axes:
             self._saved.append((a, spec_of(a), a.get_visible(), a.get_in_layout()))
         st = getattr(fig, "_suptitle", None)
@@ -182,9 +410,11 @@ class Keep:
                     if getattr(a, "_lta_folded", False):
                         a.set_visible(True)
                         a.set_in_layout(True)
-                hide(fig, [k for k in range(len(gs_all)) if k not in keep])
+                hide(fig, [k for k in range(len(gs_all)) if k not in keep], marks=False)
             else:
-                hide(fig, [k for k in range(len(gs_all)) if k not in keep and gs_all[k]["main"].get_visible()])
+                hide(fig, [k for k in range(len(gs_all)) if k not in keep], marks=False)
+        if not getattr(fig, "_lta_undo", None):
+            extras(fig)
         if not self.titles:
             for g in gs_all:
                 for a in g["axes"]:
@@ -208,6 +438,7 @@ class Keep:
 
     def __exit__(self, *exc):
         fig = self.fig
+        undo_extras(fig)
         for a, sp, vis, inl in self._saved:
             if sp is not None and spec_of(a) is not sp:
                 a.set_subplotspec(sp)
@@ -227,4 +458,8 @@ class Keep:
             except Exception:
                 new.set_visible(False)
             fig._suptitle = None
+        for a in fig.axes:
+            a._lta_folded = a in self._folded
+        if self._had:
+            extras(fig)                                 # 畫面上原本摺疊著的：照畫面的樣子收回去
         return False

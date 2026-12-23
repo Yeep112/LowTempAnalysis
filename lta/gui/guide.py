@@ -517,7 +517,7 @@ def action_map(app):
                                   app._on_stack_dir()),
             "settings_perf": lambda: app.open_settings(tab="資料與輸出"), "settings": app.open_settings,
             "demo": lambda: open_demo(app), "refresh": app.refresh, "undo": lambda: app.undo(None),
-            "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "labels": app.edit_labels,
+            "bugreport": app.bug_report, "symbols": app.edit_gate_roles, "channels": app.open_channels, "labels": app.edit_labels,
             "settinglog": app.show_setting_log, "copy": app.copy_figure, "submean": app.toggle_submean, "eraser": app.toggle_eraser,
             "raw": app.toggle_raw,
             "volt_unit": lambda: app.status("電壓單位：圖上方「⚙ 通用・範圍」那一列（電流單位旁邊）", "info"),

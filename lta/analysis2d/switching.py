@@ -389,7 +389,8 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
     mk_p, = ax3.plot([], [], "o", color="cyan", mec="k", ms=7, gid="nohover")
     mk_n, = ax3.plot([], [], "o", color="lime", mec="k", ms=7, gid="nohover")
     sw = bool(p.get("swap"))                             # 左邊色圖交換了 X / Y：磁場在 Y 軸
-    sel = (ax.axhline if sw else ax.axvline)(S[state["k"]], color="white", lw=1, ls=":", gid="nohover")
+    from ._common import follow
+    sel = follow((ax.axhline if sw else ax.axvline)(S[state["k"]], color="white", lw=1, ls=":", gid="nohover"), ax3)
     ax3.set_xlabel(v.f_label)
     ax3.set_ylabel(v.z_label)
     dvdi = None
