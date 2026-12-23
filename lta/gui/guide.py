@@ -3,6 +3,7 @@
 文字內容在 lta/helptext.py；這裡只負責介面。第一次用到時才 import。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import os
 import tkinter as tk
@@ -42,7 +43,7 @@ def goto_feature(app, name):
             try:
                 app.probe_bar.select(probes[0])
             except Exception:
-                pass
+                _swallowed()
     if a.category == "1D":
         kind = "1D"
     else:
@@ -55,7 +56,7 @@ def goto_feature(app, name):
     try:
         app.kind_bar.select(kind)
     except Exception:
-        pass
+        _swallowed()
     if name not in getattr(app.features, "cards", {name: 1}):
         app._load_feature_list()
     try:
@@ -91,7 +92,7 @@ def flash(widget, times=6, color=None):
             if k < times:
                 widget.after(260, lambda: step(k + 1))
         except Exception:
-            pass
+            _swallowed()
     step(0)
 
 
@@ -116,7 +117,7 @@ class FlowGuide:
             self.win.transient(app.root)
             self.win.attributes("-topmost", True)
         except Exception:
-            pass
+            _swallowed()
         head = tk.Frame(self.win, bg=acc["main"], padx=12, pady=6)
         head.pack(fill="x")
         tk.Label(head, text=f"流程範本：{name}", bg=acc["main"], fg="white", font=T.font(10, "bold")).pack(anchor="w")
@@ -153,7 +154,7 @@ class FlowGuide:
             y = r.winfo_rooty() + T.px(90)
             self.win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         except Exception:
-            pass
+            _swallowed()
 
     def show(self):
         title, text, _action = self.steps[self.k]
@@ -226,7 +227,7 @@ class FlowGuide:
         try:
             self.win.destroy()
         except Exception:
-            pass
+            _swallowed()
         if getattr(self.app, "_flow", None) is self:
             self.app._flow = None
 
@@ -286,7 +287,7 @@ def use(app, key):
     try:
         app.use(key)
     except Exception:
-        pass
+        _swallowed()
 
 
 def _rank(app, items, query, fields, boost=None, limit=60):
@@ -319,7 +320,7 @@ def _miss(app, query):
     try:
         app.misses.add(query)
     except Exception:
-        pass
+        _swallowed()
 
 
 def top_used(app, items, k=6):
@@ -399,7 +400,7 @@ def _find_text(root, token):
         try:
             stack.extend(w.winfo_children())
         except Exception:
-            pass
+            _swallowed()
     return None
 
 
@@ -448,7 +449,7 @@ def flash_box(app, widget, times=6, color=None):
                 for f in bars:
                     f.destroy()
         except Exception:
-            pass
+            _swallowed()
     show(0)
     return True
 
@@ -721,7 +722,7 @@ class CommandPalette:
             try:
                 old.win.destroy()
             except Exception:
-                pass
+                _swallowed()
         app._palette = self
         self.items = _entries(app)
         try:                                            # 跟目前功能有關的「怎麼做」排前面（沒打字時列在最上面）
@@ -738,7 +739,7 @@ class CommandPalette:
         try:
             self.win.transient(app.root)
         except Exception:
-            pass
+            _swallowed()
         w = T.px(620)
         tk.Label(self.win, text="🔍 我想要…（打關鍵字，例如：遲滯、Ic、電阻、平滑、存圖、論文尺寸）", bg=T.CARD,
                  fg=acc["text"], font=T.font(10, "bold"), anchor="w").pack(fill="x", padx=12, pady=(10, 4))
@@ -772,13 +773,13 @@ class CommandPalette:
             r = app.root
             self.win.geometry(f"{w}x{T.px(430)}+{r.winfo_rootx() + (r.winfo_width() - w) // 2}+{r.winfo_rooty() + T.px(80)}")
         except Exception:
-            pass
+            _swallowed()
         if query:                                       # v2.76.0：標題列「🔍 找功能」打的字帶過來（游標在最後）
             self.var.set(query)
             try:
                 self.entry.icursor("end")
             except Exception:
-                pass
+                _swallowed()
         self.refresh()
         self.entry.focus_set()
 
@@ -1148,7 +1149,7 @@ def mark_monthly(app):
             from . import style as ST
             ST.save_settings(gs)
         except Exception:
-            pass
+            _swallowed()
 
 
 def apply_advice(app, adv=None):
@@ -1173,11 +1174,11 @@ def apply_advice(app, adv=None):
         from . import style as ST
         ST.save_settings(gs)
     except Exception:
-        pass
+        _swallowed()
     try:
         app._build_params()
     except Exception:
-        pass
+        _swallowed()
     app.status(f"🗓 套用了 {n} 個建議（說明中心「🗓 這個月的整理」可以復原；參數上按右鍵也能改回）", "ok")
     return n
 
@@ -1194,7 +1195,7 @@ def undo_advice(app):
         ST.save_settings(app.gui_settings)
         app._build_params()
     except Exception:
-        pass
+        _swallowed()
     app.status("已復原上次套用的建議", "ok")
     return True
 
@@ -1307,13 +1308,13 @@ class WhatIs:
                     if not isinstance(c, tk.Toplevel):
                         tag(c)
             except Exception:
-                pass
+                _swallowed()
         tag(root)
         self._esc = root.bind("<Escape>", lambda e: self.stop(), add="+")
         try:
             root.configure(cursor="question_arrow")
         except Exception:
-            pass
+            _swallowed()
         app.status("❓ 這是什麼？點畫面上任何地方（按鈕不會被按到）；Esc 或右鍵取消", "info")
 
     def stop(self):
@@ -1321,12 +1322,12 @@ class WhatIs:
             try:
                 w.bindtags(tuple(t for t in w.bindtags() if t != self.TAG))
             except Exception:
-                pass
+                _swallowed()
         self.tagged = []
         try:
             self.app.root.configure(cursor="")
         except Exception:
-            pass
+            _swallowed()
         if getattr(self.app, "_whatis", None) is self:
             self.app._whatis = None
 
@@ -1384,7 +1385,7 @@ class WhatIs:
                 if leg is not None and leg.get_visible() and leg.get_window_extent(renderer).contains(fx, fy):
                     return "legend"
             except Exception:
-                pass
+                _swallowed()
         for ax in fig.axes:
             try:
                 bb = ax.get_window_extent(renderer)
@@ -1456,7 +1457,7 @@ class WhatIs:
             win.transient(self.app.root)
             win.geometry(f"+{max(int(x) - 40, 0)}+{max(int(y) + 16, 0)}")
         except Exception:
-            pass
+            _swallowed()
         acc = T.ACCENTS[getattr(self.app, "category", "1D")]
         wl = T.px(420)
 
@@ -1496,7 +1497,7 @@ class HelpCenter:
             try:
                 old.win.destroy()
             except Exception:
-                pass
+                _swallowed()
         app._help_center = self
         self.app = app
         self.acc = T.ACCENTS[app.category]
@@ -1506,7 +1507,7 @@ class HelpCenter:
         try:
             win.transient(app.root)
         except Exception:
-            pass
+            _swallowed()
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         w, h = min(T.px(980), int(sw * 0.9)), min(T.px(680), int(sh * 0.85))
         win.geometry(f"{w}x{h}+{max((sw - w) // 2, 0)}+{max((sh - h) // 3, 0)}")
@@ -1548,7 +1549,7 @@ class HelpCenter:
                 if monthly_due(app):                     # v2.68.0：每個月第一次打開說明中心，先看這個月的整理（只提醒一次）
                     first = ("monthly", None)
             except Exception:
-                pass
+                _swallowed()
 
         def show_first():
             try:
@@ -1907,7 +1908,7 @@ class HelpCenter:
                         "要決定哪些放常用、哪些收進進階、哪些可以合併時看這個")
             Tooltip(b2, "功能地圖存成一頁 A4（橫）的 PDF：每一區一個框，可以印出來貼在量測電腦旁邊")
         except Exception:
-            pass
+            _swallowed()
         mine = bool(app.gui_settings.get("map_mine")) if isinstance(getattr(app, "gui_settings", None), dict) else False
         self.mine_var = tk.BooleanVar(value=mine)
         cb = ttk.Checkbutton(bar, text=f"只看我常用的（用過 {MAP_MINE_MIN} 次以上）", variable=self.mine_var,
@@ -1989,7 +1990,7 @@ class HelpCenter:
             from . import style as ST
             ST.save_settings(app.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self.open(("map", None))
 
     def _misses_section(self):
@@ -2030,7 +2031,7 @@ class HelpCenter:
             try:
                 app.misses.remove(q)
             except Exception:
-                pass
+                _swallowed()
             app.status(f"✓ 以後搜「{q}」也會找到「{m}」", "ok")
             self._pages.pop(("map", None), None)
             self.open(("map", None))
@@ -2047,7 +2048,7 @@ class HelpCenter:
         try:
             self.app.misses.remove(q)
         except Exception:
-            pass
+            _swallowed()
         self._pages.pop(("map", None), None)
         self.open(("map", None))
 
@@ -2090,7 +2091,7 @@ class HelpCenter:
                 self._lab(f"{v}" + ("（預設）" if str(v) == str(prm0.default) else f"（預設：{prm0.default}）"),
                           font=T.font(10, "bold"))
             except Exception:
-                pass
+                _swallowed()
         hts = H.howtos_for_param(arg[1], getattr(prm0, "section", "") if prm0 is not None else "")
         if hts:
             self._head("❔ 怎麼做（用到這個參數的）")

@@ -13,6 +13,20 @@
 （目前沒有）
 
 
+## v2.117.0（2026-12-23，低溫分析的對話）— 啟動不載入 scipy、被吞掉的錯誤記下來（審視找到的兩個短處）
+
+- **啟動不載入 scipy**：`gui/launcher.py` 啟動畫面那一步原本 `import scipy.signal`（使用者電腦 0.79 s）。拿掉了。
+  **我之前說錯**：我跟使用者說「scipy 改成用到才載入要動很多分析模組」——其實分析模組早就都走 `core/lazy.py`（用到才載入），
+  `_warm_matplotlib`（視窗出來 0.9 s 後）也已經在背景 `preload()`；真正拖慢啟動的只有 launcher 這一行。`check_quiet` 用另一個 Python 行程確認
+  `import lta.gui.launcher, lta.gui.app` 之後 `sys.modules` 裡沒有 scipy。收更新後讀 `get_perf_log` 的 `startup_steps_median_s` 確認實際省多少。
+- **被吞掉的錯誤**：`core/quiet.py`（`swallowed()`、`top()`、`summary_text()`；只在真的有例外時做一次查表加計數，最多 200 個位置，不寫檔）。
+  `tools/quiet_codemod.py` 把寬鬆的 `except Exception: pass` 換成 `except Exception: _swallowed()`：328 處、49 個檔，**行為不變**。
+  **沒動**：`lta/measure/`（量測引擎、安全收尾不為了顯示去改）、yeep-core 複製來的檔、自我測試。`--check` 列出還沒換的；`check_quiet` 擋新的。
+  看得到的地方：`perf_ui.report` 最後一段、`bug_report` 的環境資訊「被忽略的錯誤」、AI 連線 `get_diagnostics` 的 `swallowed_errors`。
+  下一步：使用者用幾天後讀 `get_diagnostics`，次數最多的那幾個位置逐一看是真的可以忽略還是藏了 bug。
+- 改的檔：`core/quiet.py`（新）、`tools/quiet_codemod.py`（新）、codemod 動到的 49 個檔（每個檔多一行 import）、`gui/{launcher,perf_ui,app}.py`、`ai/tools.py`、`selftest.py`。
+
+
 ## v2.116.0（2026-12-23，低溫分析的對話）— 外觀第二批（圓角卡片、空白畫面、簡潔樣式、字級）、方法段落、驗證案例表
 
 使用者 2026-12-23：「用收購方的角度審視」→ 我列了優缺點 →「把短處補起來」「長處繼續放大」「繼續審視然後持續更新」。這一版先做便宜又有用的。
@@ -30,7 +44,7 @@
   加新的數值檢查時：函式要回傳一句帶數字的說明，再加進 `CASES`、重跑工具。
 - 縮成圖示時「原始」= 「◇原」。
 - **沒做**：轉場（Tk 沒有半透明）；深色模式重調（要看使用者電腦的實際畫面）；統一圖示（v2.83.0 已經有單色字形，這次只補了「◇原」）。
-- **審視找到、還沒處理的**（下一步的候選）：非測試的程式有 1,564 個 except，其中 345 個是 `except Exception: pass`（錯誤被吞掉，使用者和開發的人都看不到）；
+- **審視找到的**（v2.117.0 處理了第一項）：非測試的程式有 1,564 個 except，其中 345 個是 `except Exception: pass`（錯誤被吞掉，使用者和開發的人都看不到）；
   `map_with_cut` 一個函式 517 行；`app.py` 14,900 行。打算：先加一個很輕的「被吞掉的錯誤」計數（不改行為），再一次搬一塊拆 `app.py`。
 - 改的檔：`gui/{fx,widgets,app,app_raw,style,theme,guide}.py`、`helptext.py`、`selftest.py`、`tools/verify_report.py`（新）、`docs/驗證案例.md`（新）、`README.md`。
 

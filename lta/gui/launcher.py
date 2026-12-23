@@ -6,6 +6,7 @@
 這個檔案刻意只在最上面匯入標準函式庫，讓載入畫面能在一秒內出現。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import os
 import sys
@@ -38,7 +39,7 @@ def register_paths():
             with open(os.path.join(d, name), "w", encoding=enc, errors="replace") as f:
                 f.write(value + "\n")
     except Exception:
-        pass
+        _swallowed()
 
 
 def setup_environment():
@@ -61,7 +62,7 @@ def setup_environment():
         _CRASH_LOG.flush()
         faulthandler.enable(file=_CRASH_LOG, all_threads=True)
     except Exception:
-        pass
+        _swallowed()
     if os.name == "nt":
         prefix = sys.prefix
         extra = [prefix, os.path.join(prefix, "Library", "mingw-w64", "bin"),
@@ -78,12 +79,12 @@ def setup_environment():
             import ctypes
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
-            pass
+            _swallowed()
         try:
             import ctypes
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
         except Exception:
-            pass
+            _swallowed()
     if TOOL_ROOT not in sys.path:
         sys.path.insert(0, TOOL_ROOT)
 
@@ -109,7 +110,7 @@ class Splash:
         try:
             win.attributes("-topmost", True)
         except Exception:
-            pass
+            _swallowed()
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
         win.geometry(f"{self.W}x{self.H}+{(sw - self.W) // 2}+{(sh - self.H) // 2}")
         c = self.c = tk.Canvas(win, width=self.W, height=self.H, highlightthickness=0, bd=0, bg="#18223d")
@@ -148,7 +149,7 @@ class Splash:
                 if f in fams:
                     return f
         except Exception:
-            pass
+            _swallowed()
         return "TkDefaultFont"
 
     def step(self, text, frac, run_callbacks=True):
@@ -163,7 +164,7 @@ class Splash:
         try:
             self.win.destroy()
         except Exception:
-            pass
+            _swallowed()
 
 
 def _open_request(db_path, argv):
@@ -200,14 +201,14 @@ def _startup_failed(tb):
     try:
         print(tb, file=sys.stderr)
     except Exception:
-        pass
+        _swallowed()
     log = ""
     try:
         log = os.path.join(log_dir(), "error.log")
         with open(log, "a", encoding="utf-8") as f:
             f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} 啟動前\n{tb}")
     except Exception:
-        pass
+        _swallowed()
     last = tb.strip().splitlines()[-1] if tb.strip() else "?"
     fatal(f"啟動失敗：\n\n{last}\n\n詳細記錄：{log}\n\n可以改用程式資料夾裡的 run_analysis.bat 開啟。")
 
@@ -238,7 +239,7 @@ def main(db_path=None, argv=None):
         root._lta_icon = tk.PhotoImage(file=os.path.join(ASSETS, "icon_256.png"))
         root.iconphoto(True, root._lta_icon)
     except Exception:
-        pass
+        _swallowed()
     splash = Splash(root)
     t0 = time.time()
     steps = {}                                       # v2.104.0：每一步花多久（記進效能紀錄，看真正慢在哪）
@@ -250,12 +251,12 @@ def main(db_path=None, argv=None):
         steps[name] = now - tm
         tm = now
     try:
-        splash.step("載入數值計算（numpy、scipy）…", 0.15)
+        splash.step("載入數值計算（numpy）…", 0.15)
         tm = time.perf_counter()
         import numpy  # noqa: F401
         lap("numpy")
-        import scipy.signal  # noqa: F401
-        lap("scipy.signal")
+        # v2.117.0：scipy 不在啟動畫面載入了（使用者電腦上要 0.8 秒）。分析程式本來就是用到才載入（core/lazy.py），
+        # 視窗出來 0.9 秒後 `_warm_matplotlib` 也會在背景先載入，第一次微分、擬合幾乎不用等。
         splash.step("載入繪圖（matplotlib）…", 0.40)
         tm = time.perf_counter()
         import matplotlib
@@ -277,7 +278,7 @@ def main(db_path=None, argv=None):
             steps.update(bt)
             steps["視窗：其他"] = max(steps["建立視窗"] - sum(bt.values()), 0.0)
         except Exception:
-            pass
+            _swallowed()
         splash.step("完成", 1.0, run_callbacks=False)
         # 載入畫面至少停留一下，避免一閃而過
         remain = 0.6 - (time.time() - t0)
@@ -288,7 +289,7 @@ def main(db_path=None, argv=None):
         try:
             app.startup_done(time.time() - t0, steps=steps)     # v2.84.0：版本號旁邊顯示開啟花了幾秒（v2.104.0：各步驟）
         except Exception:
-            pass
+            _swallowed()
     except Exception:
         tb = traceback.format_exc()
         print(tb, file=sys.stderr)
@@ -309,7 +310,7 @@ def main(db_path=None, argv=None):
     try:
         root.state("zoomed")            # Windows：最大化開啟
     except Exception:
-        pass
+        _swallowed()
     root.focus_force()
     root.report_callback_exception = _report_callback(root)
     root.after(400, lambda: set_taskbar_relaunch(root))
@@ -397,7 +398,7 @@ def _report_callback(root):
             messagebox.showerror(APP_NAME, f"發生錯誤：{val}\n\n詳細記錄：{log}\n\n"
                                  "要回報給維護者：⚙ 設定 → 更新 →「📦 打包錯誤記錄」", parent=root)
         except Exception:
-            pass
+            _swallowed()
     return handler
 
 

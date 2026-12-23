@@ -12,6 +12,7 @@
 只在目前使用者的登錄（HKCU）註冊 yeep:// 連結、不需要系統管理員權限；程式仍然是資料夾裡的 Python 原始檔，改了就生效。
 """
 from __future__ import annotations
+from .core.quiet import swallowed as _swallowed
 
 import os
 import subprocess
@@ -41,7 +42,7 @@ def _desktop_dir():
         from win32com.shell import shell, shellcon
         return shell.SHGetFolderPath(0, shellcon.CSIDL_DESKTOPDIRECTORY, None, 0)
     except Exception:
-        pass
+        _swallowed()
     try:
         out = subprocess.run(["powershell", "-NoProfile", "-Command",
                               "[Environment]::GetFolderPath('Desktop')"],
@@ -49,7 +50,7 @@ def _desktop_dir():
         if out.returncode == 0 and out.stdout.strip():
             return out.stdout.strip()
     except Exception:
-        pass
+        _swallowed()
     return os.path.join(os.path.expanduser("~"), "Desktop")
 
 

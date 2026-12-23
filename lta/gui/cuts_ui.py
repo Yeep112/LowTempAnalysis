@@ -3,6 +3,7 @@
 做法參考 InSpectra Gadget（起點、終點、間距一次產生一系列切線，套用色盤上色；切線在圖之間複製貼上）
 與 colorview2d（點兩點量斜率 y = m·x + t，加註解存成清單）。"""
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import csv
 import tkinter as tk
@@ -52,7 +53,7 @@ def cut_menu(app, widget):
         try:
             m.grab_release()
         except Exception:
-            pass
+            _swallowed()
 
 
 def _apply_cuts(app, xs):
@@ -155,7 +156,7 @@ def recolor_menu(app, widget):
         try:
             m.grab_release()
         except Exception:
-            pass
+            _swallowed()
 
 
 def copy_cuts(app):

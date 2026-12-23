@@ -1,5 +1,6 @@
 """自訂元件：卡片、可捲動區塊、1D/2D 切換鈕、功能卡片清單。"""
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import tkinter as tk
 from tkinter import ttk
@@ -266,7 +267,7 @@ def scroll_dialog(win, bg=None, max_frac=0.88):
             y = max((sh - h) // 3, 0)
             win.geometry(f"{w}x{h}+{x}+{y}")
         except Exception:
-            pass
+            _swallowed()
     sf.fit = fit
     return sf
 
@@ -343,7 +344,7 @@ class ScrollFrame(tk.Frame):
                 if top > 0 or bottom < 1:
                     return None
         except Exception:
-            pass
+            _swallowed()
         w._scroll(delta if delta is not None else getattr(e, "delta", 0))
         return "break"
 
@@ -382,7 +383,7 @@ def notes_dialog(parent, title, head, blocks, buttons, sub=None, accent=None, wi
         else:
             win.attributes("-topmost", True)
     except Exception:
-        pass
+        _swallowed()
     result = {"v": None}
     hd = tk.Frame(win, bg=main, padx=18, pady=12)
     hd.pack(side="top", fill="x")
@@ -468,7 +469,7 @@ def notes_dialog(parent, title, head, blocks, buttons, sub=None, accent=None, wi
         y = top.winfo_rooty() + max((top.winfo_height() - h) // 3, 20)
         win.geometry(f"+{max(x, 0)}+{max(min(y, sh - h - 60), 0)}")
     except Exception:
-        pass
+        _swallowed()
     win.bind("<Escape>", lambda e: done(None))
     win.protocol("WM_DELETE_WINDOW", lambda: done(None))
     try:
@@ -476,7 +477,7 @@ def notes_dialog(parent, title, head, blocks, buttons, sub=None, accent=None, wi
         win.focus_set()
         parent.wait_window(win)
     except Exception:
-        pass
+        _swallowed()
     return result["v"]
 
 
@@ -1034,7 +1035,7 @@ class FeatureList(tk.Frame):
                         try:
                             self.on_merge(c["merged"], name)
                         except Exception:
-                            pass
+                            _swallowed()
                 c["active"] = name
                 self._merged_desc(c)
             for k in ("frame", "icon", "title", "desc", "txt"):
@@ -1127,7 +1128,7 @@ class Tooltip:
         try:
             widget._lta_tip = self                       # v2.67.0：「這是什麼？」讀得到說明
         except Exception:
-            pass
+            _swallowed()
         self.win = None
         self.job = None
         self.hide_job = None
@@ -1143,7 +1144,7 @@ class Tooltip:
                 top.bind_all("<Motion>", Tooltip._note_motion, add="+")
                 top.bind_all("<KeyPress>", lambda e: Tooltip.hide_current(), add="+")
         except Exception:
-            pass
+            _swallowed()
 
     @staticmethod
     def _note_motion(event=None):
@@ -1173,7 +1174,7 @@ class Tooltip:
             try:
                 self.widget.after_cancel(self.job)
             except Exception:
-                pass
+                _swallowed()
             self.job = None
 
     def _pointer_on_widget(self):
@@ -1221,13 +1222,13 @@ class Tooltip:
             try:
                 self.widget.after_cancel(self.hide_job)
             except Exception:
-                pass
+                _swallowed()
             self.hide_job = None
         if self.win is not None:
             try:
                 self.win.destroy()
             except Exception:
-                pass
+                _swallowed()
             self.win = None
         if Tooltip._current is self:
             Tooltip._current = None
@@ -1264,7 +1265,7 @@ class RowTip:
                 try:
                     self.win.destroy()
                 except Exception:
-                    pass
+                    _swallowed()
                 self.win = None
             self._show(row, x, y)
 
@@ -1303,7 +1304,7 @@ class RowTip:
             try:
                 self.tree.after_cancel(self.job)
             except Exception:
-                pass
+                _swallowed()
             self.job = None
         if e is not None:                        # 離開、按下、捲動：下次移動時重新計時
             self.row = None
@@ -1311,7 +1312,7 @@ class RowTip:
             try:
                 self.win.destroy()
             except Exception:
-                pass
+                _swallowed()
             self.win = None
 
 

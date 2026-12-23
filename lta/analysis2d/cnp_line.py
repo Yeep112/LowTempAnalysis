@@ -7,6 +7,7 @@
     → 底部介電層已知（例如 SiO₂ 280 nm）時，可以反推頂部介電層的電容與厚度 d_t = ε₀ε_r,t / C_t（hBN 用轉移的、厚度不固定時很好用）
   脊線太陡（例如 |a| 很大）時自動改成沿著 V_b 找、再換回 V_t = a·V_b + b。
 """
+from ..core.quiet import swallowed as _swallowed
 import numpy as np
 
 from ..core import gatecal as G
@@ -647,7 +648,7 @@ def _drag_d0(ax, star, fn, xr, Cb, Ct, start, mesh, axn, dline, name_b, name_t, 
                                                       f"{tag} 拖曳 D = 0 點"), replot=False,
                                             src=f"{tag} 拖曳 D = 0 點")
                     except Exception:
-                        pass
+                        _swallowed()
             req = getattr(on_mouse, "request_params", None)
             if req is not None:
                 req({"d0_vb": f"{x:.4g}"}, f"D = 0 點移到 V_b = {x:.4g} V、V_t = {float(fn(x)):.4g} V（Ctrl+Z 復原）")

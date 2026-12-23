@@ -1,5 +1,6 @@
 """介面配色與字型。想換顏色改這裡就好。"""
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import matplotlib
 from cycler import cycler
@@ -141,7 +142,7 @@ def apply_scaling(root, setting="auto"):
     try:
         root.tk.call("tk", "scaling", SCREEN["dpi"] / 72.0 * f)
     except Exception:
-        pass
+        _swallowed()
     return SCREEN
 
 
@@ -275,7 +276,7 @@ def _windows_cjk_fonts():
                 if name not in names:
                     names.append(name)
             except Exception:
-                pass
+                _swallowed()
     _CJK_ADDED = list(names)
     return names
 

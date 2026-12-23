@@ -7,6 +7,7 @@
 哪些參數算「處理」寫在參數自己身上（registry.P 的 raw = 不處理時的值、tag = 標籤文字）。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import tkinter as tk
 
@@ -82,7 +83,7 @@ class RawMixin:
             try:
                 self.toggle_eraser(False)
             except Exception:
-                pass
+                _swallowed()
         self.raw_mode = on
         SP.pause(on)
         self._paint_raw_btn()
@@ -90,7 +91,7 @@ class RawMixin:
         try:
             self._update_param_states()
         except Exception:
-            pass
+            _swallowed()
         if on:
             self.status("原始資料模式：開（先不套用：" + (TAG_SEP.join(before) if before else "目前本來就沒有處理")
                         + "；設定都還在，再按一次「◆ 原始」回來）", "ok")

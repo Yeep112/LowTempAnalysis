@@ -14,6 +14,7 @@
   python -m lta mcp                  AI 連線（MCP 伺服器，給 Claude Desktop / Claude Code 啟動；軟體要開著並開啟 AI 連線）
 """
 from __future__ import annotations
+from .core.quiet import swallowed as _swallowed
 
 import sys
 
@@ -37,7 +38,7 @@ try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
-    pass
+    _swallowed()
 
 from .batch.runner import TOOL_ROOT, load_settings
 
@@ -585,7 +586,7 @@ def main(argv=None):
             from .gui.launcher import register_paths
             register_paths()
         except Exception:
-            pass
+            _swallowed()
     {"catalog": cmd_catalog, "list": cmd_list, "quick": cmd_quick, "run": cmd_run,
      "run-all": cmd_run_all, "new": cmd_new, "types": cmd_types,
      "menu": cmd_menu, "open": cmd_open, "gui": cmd_gui, "app": cmd_gui, "shortcut": cmd_install,

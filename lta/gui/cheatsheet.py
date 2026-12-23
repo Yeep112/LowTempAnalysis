@@ -3,6 +3,7 @@
   · 最近的訊息：狀態列的提示一閃就被下一則蓋掉，這裡可以回頭看（點狀態列的文字打開）
   · 快捷鍵速查表：按 ? 打開（參考 InSpectra Gadget 的 cheat sheet），所有滑鼠 / 鍵盤操作集中在一張
 """
+from ..core.quiet import swallowed as _swallowed
 import time
 import tkinter as tk
 from tkinter import ttk
@@ -128,5 +129,5 @@ def show_messages(app):
         y = app.root.winfo_rooty() + app.root.winfo_height() - win.winfo_reqheight() - T.px(60)
         win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
     except Exception:
-        pass
+        _swallowed()
     return win

@@ -8,6 +8,7 @@
   μ     場效遷移率 = gm · L / (W · Ci · |Vds|)，Ci = ε0 εr / t_ox（填了 L、W 才算）
   ΔVth  正反掃的 Vth 差（遲滯）
 """
+from ..core.quiet import swallowed as _swallowed
 import re
 
 import numpy as np
@@ -194,7 +195,7 @@ def transfer_curve(fig, items, p):
         from ..core.measurement import symbol
         xl = f"{symbol(curves[0].x.name, 'V')} (V)"
     except Exception:
-        pass
+        _swallowed()
     if ax_lin is not None:
         ax_lin.set_xlabel(xl)
         ax_lin.set_ylabel(f"|I| ({ui})")

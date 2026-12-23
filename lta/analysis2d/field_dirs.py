@@ -8,6 +8,7 @@
 每個方向的 B_c、B₀：文字結果、CSV（「方向的臨界場」）、結果檔、一鍵複製成表格。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import numpy as np
 
@@ -239,7 +240,7 @@ def _step(app, f, d):
     try:
         app.canvas.draw_idle()
     except Exception:
-        pass
+        _swallowed()
     app.status(f"切線移到 {f.label()}", "info")
 
 

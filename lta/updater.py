@@ -17,6 +17,7 @@
   收更新.bat       Claude 推到 pending 分支的更新 → 測試 → 簽章 → 上傳
 """
 from __future__ import annotations
+from .core.quiet import swallowed as _swallowed
 
 import json
 import os
@@ -591,7 +592,7 @@ def pending_info(timeout=8, root=None):
         prel = json.loads(_get(manifest_url(repo, pend) + f"?t={int(time.time())}", timeout).decode("utf-8"))
         info.update(version=prel.get("version"), notes=prel.get("notes", []), release=prel)
     except Exception:
-        pass
+        _swallowed()
     info["checks"] = ci_status(repo, info.get("sha"), timeout)
     return info
 

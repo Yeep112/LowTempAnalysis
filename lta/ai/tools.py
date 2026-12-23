@@ -353,6 +353,8 @@ def t_diagnostics(ctx, args):
     from ..gui.launcher import log_dir
     n = max(2000, min(int(args.get("max_chars") or 12000), 60000))
     out = {"environment": BR.environment({"來源": "AI 連線"})}
+    from ..core import quiet as _Q                    # v2.117.0：程式選擇忽略的錯誤（以前完全看不到）
+    out["swallowed_errors"] = {"total": _Q.TOTAL[0], "sites": len(_Q.SITES), "top": _Q.top(10)}
     for name in BR.LOGS:
         p = os.path.join(log_dir(), name)
         if os.path.isfile(p):

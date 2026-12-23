@@ -5,6 +5,7 @@
   • 只綁 127.0.0.1（別台電腦連不到），每次開啟產生新的隨機金鑰，存在使用者自己的資料夾（ai_bridge.json）。
   • 權限：只能看 / 可以修改（每次先問）/ 可以修改；修改都走軟體原本的路徑（可以 Ctrl+Z 復原），沒有刪檔、沒有執行程式。
 """
+from ..core.quiet import swallowed as _swallowed
 import json
 import os
 import secrets
@@ -100,7 +101,7 @@ class Bridge:
                 self.httpd.shutdown()
                 self.httpd.server_close()
             except Exception:
-                pass
+                _swallowed()
             self.httpd = None
         try:
             from . import read_info

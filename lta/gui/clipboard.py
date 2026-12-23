@@ -4,6 +4,7 @@ Windows：同時放 PNG（保留解析度、透明度）與 CF_DIB（舊程式�
 macOS：osascript 設定 «class PNGf»。
 Linux：xclip / wl-copy（有裝才行）。
 回傳 (ok, 說明文字)。"""
+from ..core.quiet import swallowed as _swallowed
 import os
 import subprocess
 import sys
@@ -72,7 +73,7 @@ def _copy_windows(path, svg=None):
     try:
         blobs.append((CF_DIB, _dib_bytes(path)))
     except Exception:
-        pass                                    # 沒有 PIL 也至少有 PNG
+        _swallowed()                                    # 沒有 PIL 也至少有 PNG
 
     def _global(data):
         h = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))

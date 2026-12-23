@@ -8,6 +8,7 @@
     I, V = ds.xy()            # 自動找電流、電壓
 """
 from __future__ import annotations
+from .quiet import swallowed as _swallowed
 
 import json
 import os
@@ -364,7 +365,7 @@ def _parse_description(text):
             units[spec["name"]] = base_unit(spec.get("unit", ""))[0]      # v2.89.1：nA → A（數值在讀資料時換）
             deps[spec["name"]] = spec.get("depends_on", [])
     except Exception:
-        pass
+        _swallowed()
     return units, deps
 
 
@@ -377,7 +378,7 @@ def prefixed_units(text):
             if base_unit(u)[1] != 1.0:
                 out[spec["name"]] = u
     except Exception:
-        pass
+        _swallowed()
     return out
 
 
@@ -585,7 +586,7 @@ class QDB:
                 labels[spec["name"]] = spec.get("label", spec["name"])
                 deps[spec["name"]] = spec.get("depends_on", [])
         except Exception:
-            pass
+            _swallowed()
         dependents = [n for n in cols if deps.get(n)]
         setpoints = [n for n in info.setpoints if n in cols] or [n for n in cols if n not in dependents]
 

@@ -3,6 +3,7 @@
 學 Zurich Instruments LabOne 的做法：介面上做的事都能變成程式碼，軟體裡試出來的參數可以直接接到論文要的自訂圖。
 這裡只有純文字處理（不碰 tkinter），介面在 gui/app.py 的 python_snippet() 收集狀態後呼叫 snippet()。"""
 from __future__ import annotations
+from .quiet import swallowed as _swallowed
 
 import math
 import pprint
@@ -21,7 +22,7 @@ def _clean(v):
         if isinstance(v, np.generic):
             return _clean(v.item())
     except Exception:
-        pass
+        _swallowed()
     if isinstance(v, float):
         return v if math.isfinite(v) else None
     if isinstance(v, dict):

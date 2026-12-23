@@ -8,6 +8,7 @@
 只用標準函式庫 + numpy；不碰 Tk。
 """
 from __future__ import annotations
+from .quiet import swallowed as _swallowed
 
 import math
 import re
@@ -98,7 +99,7 @@ def data_checks(ds):
                 if k / yy.size > SPIKE_FRAC:
                     out.append(f"{name}：跳點多（{k} 點，{k / yy.size:.1%}；⌫ 橡皮擦或「找跳點」可以清）")
         except Exception:
-            pass
+            _swallowed()
         break
     if len(sps) >= 2:                                   # 2D：最後一列不完整
         try:

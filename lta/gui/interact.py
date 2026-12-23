@@ -4,6 +4,7 @@
   pick：點一下資料點 → 排除 / 放回（存在一個文字參數裡，逗號分開的 id）
 
 改參數走一般的參數變數，所以會自動重畫、可以 Ctrl+Z 復原。"""
+from ..core.quiet import swallowed as _swallowed
 import numpy as np
 
 
@@ -19,7 +20,7 @@ def rubber(app, ax, art):
         if h is not None and h.rubber(ax, art):
             return
     except Exception:
-        pass
+        _swallowed()
     app.canvas.draw_idle()
 
 
@@ -29,7 +30,7 @@ def rubber_done(app, art):
         try:
             h.rubber_done(art)
         except Exception:
-            pass
+            _swallowed()
 
 
 class SpanTool:
@@ -53,7 +54,7 @@ class SpanTool:
             try:
                 self.app.canvas.mpl_disconnect(cid)
             except Exception:
-                pass
+                _swallowed()
         self.cids = []
         self._drop_patch()
 
@@ -113,7 +114,7 @@ class SpanTool:
             try:
                 self.patch.remove()
             except Exception:
-                pass
+                _swallowed()
             self.patch = None
 
 
@@ -140,7 +141,7 @@ class PickTool:
             try:
                 self.app.canvas.mpl_disconnect(cid)
             except Exception:
-                pass
+                _swallowed()
         self.cids = []
 
     def _near(self, event, tol=8):
@@ -200,7 +201,7 @@ class PickTool:
                 self._rect.set_bounds(dx0, dy0, dx1 - dx0, dy1 - dy0)
             rubber(self.app, ax, self._rect)
         except Exception:
-            pass
+            _swallowed()
 
     def _drop_rect(self):
         if self._rect is not None:
@@ -208,12 +209,12 @@ class PickTool:
             try:
                 self._rect.remove()
             except Exception:
-                pass
+                _swallowed()
             self._rect = None
             try:
                 self.app.canvas.draw_idle()                 # 把畫面上殘留的框擦掉（blit 畫的不在背景裡）
             except Exception:
-                pass
+                _swallowed()
 
     def on_release(self, event):
         if self.press is None:
@@ -287,7 +288,7 @@ class EraserTool:
             try:
                 self.app.canvas.mpl_disconnect(cid)
             except Exception:
-                pass
+                _swallowed()
         self.cids = []
         self.pending = {}
         if getattr(self.app, "_eraser_tool", None) is self:
@@ -354,7 +355,7 @@ class EraserTool:
         try:
             self.app.canvas.get_tk_widget().focus_set()   # Enter / Esc 才收得到
         except Exception:
-            pass
+            _swallowed()
 
     def on_motion(self, event):
         if self.press is None or not self._on():
@@ -374,7 +375,7 @@ class EraserTool:
                 self._rect.set_bounds(dx0, dy0, dx1 - dx0, dy1 - dy0)
             rubber(self.app, ax, self._rect)
         except Exception:
-            pass
+            _swallowed()
 
     def _drop_rect(self):
         if self._rect is not None:
@@ -382,12 +383,12 @@ class EraserTool:
             try:
                 self._rect.remove()
             except Exception:
-                pass
+                _swallowed()
             self._rect = None
             try:
                 self.app.canvas.draw_idle()                 # 把畫面上殘留的框擦掉（blit 畫的不在背景裡）
             except Exception:
-                pass
+                _swallowed()
 
     def on_release(self, event):
         if self.press is None:
@@ -438,7 +439,7 @@ class EraserTool:
             try:
                 a.remove()
             except Exception:
-                pass
+                _swallowed()
         self._marks = []
         n = self.n_pending()
         n_gone = 0
@@ -463,12 +464,12 @@ class EraserTool:
                              bbox=dict(boxstyle="round,pad=0.3", fc="#fff1f2", ec="#dc2626", lw=0.8))
                 self._marks.append(t)
             except Exception:
-                pass
+                _swallowed()
             self.app.status(msg, "info")
         try:
             self.app.canvas.draw_idle()
         except Exception:
-            pass
+            _swallowed()
 
     def erase_at(self, x, y):
         """點一下：選 / 取消選最近的原始點（還沒套用）。回傳現在選了幾點；沒點到 → None。"""
@@ -528,7 +529,7 @@ class SplitTool:
             try:
                 self.app.canvas.mpl_disconnect(cid)
             except Exception:
-                pass
+                _swallowed()
         self.cids = []
 
     def handles(self):
@@ -562,7 +563,7 @@ class SplitTool:
                 h[1].set_animated(True)
                 self.app.canvas.draw()
             except Exception:
-                pass
+                _swallowed()
 
     def _frac(self, ax, y):
         bb = ax.bbox
@@ -577,7 +578,7 @@ class SplitTool:
                     w.configure(cursor="sb_v_double_arrow" if on else "")
                     self._cursor_on = on
             except Exception:
-                pass
+                _swallowed()
             return
         ax, ln = self.drag
         f = self._frac(ax, event.y)
@@ -585,7 +586,7 @@ class SplitTool:
         try:
             rubber(self.app, ax, ln)
         except Exception:
-            pass
+            _swallowed()
 
     def on_release(self, event):
         if self.drag is None:
@@ -596,7 +597,7 @@ class SplitTool:
         try:
             ln.set_animated(False)
         except Exception:
-            pass
+            _swallowed()
         return self.apply(self._frac(ax, event.y))
 
     def apply(self, y_frac):

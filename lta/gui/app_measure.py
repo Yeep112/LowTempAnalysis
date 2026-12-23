@@ -7,6 +7,7 @@
 - 量測 notebook（Measurement.ipynb）照舊保留：軟體只讀它和 init 檔，不改。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import tkinter as tk
 from tkinter import ttk
@@ -70,7 +71,7 @@ class MeasureMixin:
             from . import style as ST
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         shown, why = self.measure_here(refresh=True)
         self._place_measure_btn()
         self.status(f"上方的 🔬 量測：{presence.MODE_TEXT[mode]}（{'顯示' if shown else '不顯示'}：{why}）", "info")
@@ -276,7 +277,7 @@ class MeasureMixin:
             from . import style as ST
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
 
     # ---------------- 量測電腦第一次：說明卡 ----------------
     def _measure_intro(self, force=False):

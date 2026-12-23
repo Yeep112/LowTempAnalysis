@@ -4,6 +4,7 @@
 只記功能名稱、筆數、秒數。AI 連線的 get_perf_log 工具可以讀，用來找出真正慢的地方。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import json
 import os
@@ -108,7 +109,7 @@ class PerfLog:
             try:
                 self._beat = self.root.after(int(interval * 1000), beat)
             except Exception:
-                pass
+                _swallowed()
         self._beat = self.root.after(int(interval * 1000), beat)
 
 
@@ -127,7 +128,7 @@ class PerfLog:
             try:
                 self._watch_once(main_id, threshold)
             except Exception:
-                pass
+                _swallowed()
 
     def stop_watchdog(self):
         self._watch_stop = True

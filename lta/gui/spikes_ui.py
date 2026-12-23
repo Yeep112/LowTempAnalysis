@@ -5,6 +5,7 @@
 找哪幾個通道：圖上交給橡皮擦的那幾條（_common.add_erasable）；圖上沒有就用每一筆目前的量測值。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import tkinter as tk
 from tkinter import ttk
@@ -93,7 +94,7 @@ class SpikeFinder:
                 if (rid, ch) not in seen:
                     seen.append((rid, ch))
         except Exception:
-            pass
+            _swallowed()
         if not seen:
             for it in getattr(self.app, "last_items", None) or []:
                 try:
@@ -184,7 +185,7 @@ class SpikeFinder:
             try:
                 a.remove()
             except Exception:
-                pass
+                _swallowed()
         self._arts = []
 
     def preview(self):
@@ -207,7 +208,7 @@ class SpikeFinder:
         try:
             self.app.canvas.draw_idle()
         except Exception:
-            pass
+            _swallowed()
         return len(self._arts)
 
     def _sig(self):
@@ -277,7 +278,7 @@ class SpikeFinder:
         try:
             self.app.canvas.draw_idle()
         except Exception:
-            pass
+            _swallowed()
         try:
             self.win.destroy()
         except tk.TclError:

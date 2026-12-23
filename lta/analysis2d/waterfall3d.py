@@ -6,6 +6,7 @@
   · 線太多時自動挑等距的 ≤ 上限條、每條最多 600 點（舊電腦也不會卡）
   · 滑鼠在圖上拖曳可以旋轉；Ctrl + 滾輪放大縮小；「仰角」「方位角」可以固定視角（存圖用）
 """
+from ..core.quiet import swallowed as _swallowed
 import numpy as np
 from matplotlib import colormaps
 
@@ -168,7 +169,7 @@ def waterfall3d(fig, items, p):
     try:
         ax.set_box_aspect(None, zoom=0.86)               # 立方體縮小一點，留邊給軸標籤（不會被畫布邊切掉）
     except Exception:
-        pass
+        _swallowed()
     if p.get("flip_x"):
         ax.invert_xaxis()
     ax.view_init(elev=float(p["elev"]), azim=float(p["azim"]))

@@ -1,5 +1,6 @@
 """1D 分析共用工具：排版、微分、文字參數解析。"""
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import numpy as np
 from ..core.lazy import savgol_filter
@@ -478,7 +479,7 @@ def style_twin(axl, axr, cl, cr):
             ax.tick_params(axis="y", colors=c)
             ax.spines[side].set_color(c)
         except Exception:
-            pass
+            _swallowed()
 
 
 def _data_range(ax):

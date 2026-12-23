@@ -4,6 +4,7 @@ light_export(fig)：暫時把深色的底、軸、字、格線、圖例換成淺
 只動「顏色跟著深色主題」的東西：資料線、色圖、使用者自己設的顏色不動。介面不是深色時什麼都不做。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 from contextlib import contextmanager
 
@@ -42,14 +43,14 @@ def light_export(fig, force=False):
             getattr(obj, setter)(new)
             undo.append((obj, setter, old))
         except Exception:
-            pass
+            _swallowed()
 
     def text_dark(t):                                    # 淺色的字（跟著深色主題的）→ 深色
         try:
             if _is_light(t.get_color()):
                 setc(t, "get_color", "set_color", L["title"])
         except Exception:
-            pass
+            _swallowed()
     try:
         setc(fig.patch, "get_facecolor", "set_facecolor", L["bg"])
         for t in fig.texts:
@@ -75,7 +76,7 @@ def light_export(fig, force=False):
                 try:
                     axis.offsetText and text_dark(axis.offsetText)
                 except Exception:
-                    pass
+                    _swallowed()
             for t in (ax.title, getattr(ax, "_left_title", None), getattr(ax, "_right_title", None)):
                 if t is not None:
                     text_dark(t)
@@ -90,11 +91,11 @@ def light_export(fig, force=False):
                     if _same(fr.get_facecolor(), D["bg"]):
                         setc(fr, "get_facecolor", "set_facecolor", L["bg"])
                 except Exception:
-                    pass
+                    _swallowed()
         yield fig
     finally:
         for obj, setter, old in reversed(undo):
             try:
                 getattr(obj, setter)(old)
             except Exception:
-                pass
+                _swallowed()

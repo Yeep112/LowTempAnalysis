@@ -59,6 +59,8 @@ def report(app, top=3):
         lines += ["", f"畫面卡住 {len(stalls)} 次，最久的："]
         lines += [f"・{float(e.get('s', 0)):.2f} s　{e.get('during') or e.get('what') or e.get('action') or ''}"
                   + (f"　停在：{e['where']}" if e.get("where") else "") for e in stalls[:5]]
+    from ..core import quiet as _Q                    # v2.117.0：這次開軟體到現在，程式選擇忽略的錯誤
+    lines += ["", _Q.summary_text(5)]
     return rows, len(stalls), "\n".join(lines)
 
 

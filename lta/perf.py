@@ -4,6 +4,7 @@
 2D 點切線、選 60 筆大資料…），每個操作量「到畫面穩定為止」的時間，以及這段時間圖重畫了幾次（重畫太多次 = 卡頓的來源）。
 只用合成資料，不會碰到使用者的資料。結果印成表格（慢的排前面），CI 會跑一次讓我們看到真實 Windows / Mac 的數字。
 """
+from .core.quiet import swallowed as _swallowed
 import os
 import tempfile
 import time
@@ -257,7 +258,7 @@ def main(size="1366x768", scale=None, log=print):
         try:
             app._close()
         except Exception:
-            pass
+            _swallowed()
         return p.rows
     finally:
         if old is None:

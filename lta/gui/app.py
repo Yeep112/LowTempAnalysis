@@ -9,6 +9,7 @@
   右欄       圖（工具列、滑鼠讀值、點擊切線）→ 文字結果
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import csv
 import os
@@ -154,14 +155,14 @@ def ctrl_zoom(canvas, toolbar, event, delta=None):
         try:
             target.set_box_aspect(None, zoom=z)
         except Exception:
-            pass
+            _swallowed()
         canvas.draw_idle()
         return "break"
     try:
         if toolbar is not None:
             toolbar.push_current()
     except Exception:
-        pass
+        _swallowed()
     xd, yd = target.transData.inverted().transform((x, y))
     for axis, c, get, setl in ((target.xaxis, xd, target.get_xlim, target.set_xlim),
                                (target.yaxis, yd, target.get_ylim, target.set_ylim)):
@@ -199,7 +200,7 @@ def install_ctrl_zoom(canvas, toolbar_getter):
         top.bind("<Control-Button-4>", lambda e: on_window(e, 120), add="+")
         top.bind("<Control-Button-5>", lambda e: on_window(e, -120), add="+")
     except Exception:
-        pass
+        _swallowed()
 
 
 class SmoothCanvas(FigureCanvasTkAgg):
@@ -212,7 +213,7 @@ class SmoothCanvas(FigureCanvasTkAgg):
             try:
                 w.after_cancel(self._resize_job)
             except Exception:
-                pass
+                _swallowed()
         self._resize_job = w.after(150, lambda e=event: self._do_resize(e))
 
     def _do_resize(self, event):
@@ -220,7 +221,7 @@ class SmoothCanvas(FigureCanvasTkAgg):
         try:
             FigureCanvasTkAgg.resize(self, event)
         except Exception:
-            pass
+            _swallowed()
 
 LEGENDS = ["溫度 (run)", "溫度", "run", "實驗描述"]
 CMAP_CHOICES = ["自動", "turbo", "viridis", "plasma", "coolwarm", "tab10", "tab20", "jet"]
@@ -397,7 +398,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             for cls in ("TButton", "Button", "TCheckbutton", "Label"):
                 self.root.bind_class(cls, "<ButtonRelease-1>", self._count_click, add="+")
         except Exception:
-            pass
+            _swallowed()
         self.root.after(60000, self._save_usage_loop)
         if not self.gui_settings.get("intro_seen") and not os.environ.get("LTA_SELFTEST"):
             self.root.after(2500, self.show_intro_tour)          # 第一次開：30 秒的小導覽（看過就不再跳）
@@ -423,7 +424,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 ST.save_settings(self.gui_settings)
             except Exception:
-                pass
+                _swallowed()
             self._intro_win = None
             return None
         title, body, what = self.INTRO_TOUR[step]
@@ -437,7 +438,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             r = self.root
             win.geometry(f"+{r.winfo_rootx() + T.px(80)}+{r.winfo_rooty() + T.px(90)}")
         except Exception:
-            pass
+            _swallowed()
         tk.Label(win, text=f"{step + 1} / {len(self.INTRO_TOUR)}　{title}", bg=T.CARD,
                  fg=T.ACCENTS[self.category]["text"], font=T.font(12, "bold"), anchor="w").pack(fill="x")
         tk.Label(win, text=body, bg=T.CARD, fg=T.TEXT, font=T.font(10), justify="left", anchor="w",
@@ -486,11 +487,11 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self.usage.save()
         except Exception:
-            pass
+            _swallowed()
         try:
             self.root.after(60000, self._save_usage_loop)
         except Exception:
-            pass
+            _swallowed()
 
     def _main_visible(self):
         try:
@@ -549,7 +550,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 try:
                     self.root.after_cancel(job)
                 except Exception:
-                    pass
+                    _swallowed()
         state = dict(db=self.db.path if self.db else None, cache=self.cache, category=self.category,
                      current={c: a.name for c, a in self.current.items()},
                      selection=list(self.tree.selection()), filters=dict(self._filters),
@@ -711,7 +712,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             self._logo_img = tk.PhotoImage(file=os.path.join(ASSETS, "icon_40.png"))
             self.logo_mark.configure(image=self._logo_img, text="")
         except Exception:
-            pass
+            _swallowed()
         self.logo_mark.pack(side="left", padx=(0, 10))
         getattr(self, "_build_lap", lambda n: None)("上方列·圖示")
         tf = tk.Frame(logo, bg=T.HEADER)
@@ -892,7 +893,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(g)
         except Exception:
-            pass
+            _swallowed()
         return True
 
     # ---------------------------------------------------------------- 🔰 簡單 / 🧰 完整（v2.78.0）
@@ -1633,7 +1634,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             for w in self.toolbar.winfo_children():
                 w.configure(background=tb_bg)
         except Exception:
-            pass
+            _swallowed()
         self.toolbar.update()
         try:                                                # 座標文字不用（滑鼠移到線上會顯示數值）；留著會把這排撐寬
             self.toolbar._message_label.pack_forget()
@@ -1643,12 +1644,12 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             # matplotlib 預設把工具列固定成「圖的寬度」（pack_propagate(False)）→ 只有 5 個按鈕也佔滿一整行；改成照按鈕寬度
             self.toolbar.pack_propagate(True)
         except Exception:
-            pass
+            _swallowed()
         self.toolbar.pack(side="left")
         try:
             self.root.after_idle(self._icon_row.reflow)
         except Exception:
-            pass
+            _swallowed()
         Tooltip(self.toolbar, "🏠 回到原本的範圍　← → 上一個 / 下一個範圍　✥ 拖曳平移　🔍 框選放大（存圖用下面的「⬇ 存圖」或 Ctrl+S）")
         # 畫圖進度：圖上方一條細的進度條（平常是空白，不會讓圖跳動）＋工具列右邊的文字
         self.draw_bar = tk.Canvas(figf, height=T.px(4), bg=T.CARD, highlightthickness=0, bd=0)
@@ -1912,7 +1913,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             elif h > 200:
                 self._right_paned.set_sash(0, int(h * 0.80))
         except Exception:
-            pass
+            _swallowed()
         if self.gui_settings.get("left_rail") and not self._left_rail:
             self._set_left_rail(True)
         self.root.after(2600, self._guard_plot_space)   # 視窗排好之後檢查一次：圖太矮就先收起樣式列
@@ -1944,7 +1945,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 self.gui_settings["panes"] = panes
                 ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
 
     # ---------------------------------------------------------------- 標題與軸標籤
     def _label_axes(self, fig=None):
@@ -2169,7 +2170,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self._toggle_row("general")
             except Exception:
-                pass
+                _swallowed()
         try:
             self.range_entries[("x", "lo")].focus_set()
         except (tk.TclError, KeyError, AttributeError):
@@ -2424,7 +2425,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self._fill_tree()                                 # run 清單的範圍欄也換單位（v2.56.0）
         except Exception:
-            pass
+            _swallowed()
         if self.result is not None or self.tree.selection():
             self.plot()
 
@@ -2437,7 +2438,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self._fill_tree()
         except Exception:
-            pass
+            _swallowed()
         if self.result is not None or self.tree.selection():
             self.plot()
 
@@ -2450,7 +2451,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self._fill_tree()                                 # run 清單的「B 範圍」也換單位（選取保留）
         except Exception:
-            pass
+            _swallowed()
         if self.result is not None or self.tree.selection():
             self.plot()
 
@@ -2613,7 +2614,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 ax_.title.set_wrap(True)
                 ax_.xaxis.label.set_wrap(True)
             except Exception:
-                pass
+                _swallowed()
         ov = self.labels.get(a.name) or {}
         shown, auto, custom = self._suptitle_for(a, items)
         if custom:
@@ -2899,7 +2900,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 if leg.get_window_extent().contains(event.x, event.y):
                     return leg, ax
             except Exception:
-                pass
+                _swallowed()
         return None
 
     def _legend_press(self, event):
@@ -3451,7 +3452,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 ax.text(0.02, (i % 10) / 10, t, fontsize=size)
             except Exception:
-                pass
+                _swallowed()
         try:
             fig.canvas.draw()
         except Exception:                                  # 某一個寫壞的數學式 → 一個一個試，壞的跳過
@@ -3462,7 +3463,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 try:
                     fig.canvas.draw()
                 except Exception:
-                    pass
+                    _swallowed()
                 txt.remove()
 
     def _warm_matplotlib(self):
@@ -3494,24 +3495,24 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self._warm_figure(texts, size)
             except Exception:
-                pass
+                _swallowed()
             self._warm_done = True
             try:
                 self.perf.record("warm", s=time.perf_counter() - t, what="主執行緒預先載入字型與數學式", total_s=time.perf_counter() - t_start,
                                  n_math=len(texts))
             except Exception:
-                pass
+                _swallowed()
 
         def work():
             try:
                 from ..core.lazy import preload           # scipy 也先載入（第一次微分、擬合不用等）
                 preload()
             except Exception:
-                pass
+                _swallowed()
             try:
                 self._warm_figure(texts[:4], size)        # 數學式文法是共用的，在背景建好最花時間的部分
             except Exception:
-                pass
+                _swallowed()
             self._queue.put(("warm_main", main_step))     # 回到主執行緒（Tk 只能在主執行緒操作）
         threading.Thread(target=work, name="lta-warm-mpl", daemon=True).start()
 
@@ -3525,7 +3526,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 w.after_cancel(job)
             except Exception:
-                pass
+                _swallowed()
             c._resize_job = None
         try:
             ww, hh = int(w.winfo_width()), int(w.winfo_height())
@@ -3536,7 +3537,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 else:                                   # 舊版 matplotlib
                     FigureCanvasTkAgg.resize(c, type("E", (), {"width": ww, "height": hh})())
         except Exception:
-            pass
+            _swallowed()
         t = time.perf_counter()
         memo = self._layout_memo_get()
         if memo is not None:
@@ -3555,7 +3556,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                         ax.set_position(pos)
                         ax.set_in_layout(True)
                 except Exception:
-                    pass
+                    _swallowed()
             c.draw()
             self._schedule_relayout(450)
             self._last_draw = (time.perf_counter() - t, True)
@@ -3583,7 +3584,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 try:
                     fig.set_layout_engine(saved)
                 except Exception:
-                    pass
+                    _swallowed()
             self._layout_saved = None
         self._freeze_after_draw = True
 
@@ -3592,7 +3593,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self._range_follow_view()
             except Exception:
-                pass
+                _swallowed()
         if getattr(self, "_freeze_after_draw", False) and getattr(event, "canvas", None) is self.canvas:
             self._freeze_after_draw = False
             try:
@@ -3654,7 +3655,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _swallowed()
 
         def go():
             self._relayout_job = None
@@ -3671,7 +3672,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 c._tkcanvas.after_cancel(jid)
             except Exception:
-                pass
+                _swallowed()
             c._idle_draw_id = None
 
     def _after_resize_redraw(self):
@@ -3679,7 +3680,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self._fit_view(limits={})          # 保留目前的縮放範圍
         except Exception:
-            pass
+            _swallowed()
 
     def _schedule_layout(self):
         """拉動視窗時合併成一次排版（等停下來 0.08 秒）。"""
@@ -3688,7 +3689,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _swallowed()
         self._layout_job = self.root.after(80, self._layout_plot)
 
     def _guard_plot_space(self):
@@ -3725,7 +3726,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self._check_auto_stack()
         except Exception:
-            pass
+            _swallowed()
         try:
             aw, ah = int(self.plot_host.winfo_width() or 0), int(self.plot_host.winfo_height() or 0)
         except (tk.TclError, TypeError, ValueError):
@@ -3779,7 +3780,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             if ww > 20 and hh > 20:
                 fig.set_size_inches(ww / fig.dpi, hh / fig.dpi, forward=False)
         except Exception:
-            pass
+            _swallowed()
         for ax, (xl, yl) in (limits or {}).items():
             if ax in fig.axes:
                 ax.set_xlim(xl)
@@ -3790,7 +3791,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             toolbar.update()
         except Exception:
-            pass
+            _swallowed()
 
     @staticmethod
     def _rows_set(value):
@@ -3885,7 +3886,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self._apply_rows_side()
         self.status("設定列（樣式、多張圖、通用）放在圖的右邊，打開時不會把圖往下擠" if on else "設定列放回圖的上面", "ok")
         return on
@@ -4138,7 +4139,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         tk.Label(win, text="每條曲線往上移多少（Y 軸單位）", bg=T.CARD, fg=acc["text"],
                  font=T.font(11, "bold")).pack(anchor="w", padx=14, pady=(12, 2))
         tk.Label(win, text="預設是等距；改了數字按「套用」。想讓曲線剛好不重疊按「自動（不重疊）」。",
@@ -4218,7 +4219,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             win.geometry(f"{T.px(460)}x{min(T.px(190) + T.px(26) * n, int(win.winfo_screenheight() * 0.7))}")
         except Exception:
-            pass
+            _swallowed()
         win.bind("<Escape>", lambda e: win.destroy())
         self._offset_dialog = (win, vars_, step_var, apply, fill_auto)
 
@@ -4593,7 +4594,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 if need > 50:
                     self._icons_full_need = need
             except Exception:
-                pass
+                _swallowed()
         need = getattr(self, "_icons_full_need", None) or T.px(640)
         compact = e.width < need
         if compact != self._icons_compact:
@@ -4770,7 +4771,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 m.grab_release()
             except Exception:
-                pass
+                _swallowed()
 
     def _set_icon_text(self, key, full, short):
         self._icon_texts[key] = (full, short)
@@ -4833,7 +4834,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(g)
         except Exception:
-            pass
+            _swallowed()
         new = self.rebuild()
         new.status("🌙 深色模式：介面和圖區都是深色；存圖、複製圖照樣白底（再按一次回到原本的配色）" if on
                    else "回到原本的淺色配色", "ok")
@@ -4858,12 +4859,12 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self._restyle()
         try:
             self._refresh_export_choice()
         except Exception:
-            pass
+            _swallowed()
         self.status(f"🎨 圖樣式：{name}（字、線寬、存圖大小 {ST.export_label(ST.export_cfg(self.gui_settings))}）", "ok")
         return True
 
@@ -4884,7 +4885,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         if hasattr(self, "_schedule_plot"):
             self._schedule_plot(30)
         self.status(f"🎨 曲線顏色：{name}", "ok")
@@ -5058,7 +5059,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 if new and known:
                     self._queue.put(("dblist_new", (dbs, new)))
             except Exception:
-                pass
+                _swallowed()
             finally:
                 self._watching = False
         threading.Thread(target=work, name="lta-watch-dbs", daemon=True).start()
@@ -5199,7 +5200,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                                   s=time.time() - self._t_init, runs=len(runs))
             self.perf.record("open_db", s=time.time() - getattr(self, "_open_t", time.time()), runs=len(runs))
         except Exception:
-            pass
+            _swallowed()
         if self.db is not None:                          # 換資料庫前先把舊的存好（含 Ctrl+Z 紀錄）
             if self._save_job is not None:
                 self.root.after_cancel(self._save_job)
@@ -5515,7 +5516,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                         if ds is not None:
                             self._health_from(db, rid, ds)      # v2.81.0：資料體檢
                     except Exception:
-                        pass
+                        _swallowed()
                 ds = None                                   # 沒放進快取的就讓它被回收
                 if dirty >= 200:
                     RC.save(db.path, disk)
@@ -5725,7 +5726,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                     self.status(f"資料夾裡已經是 v{pending}，重新開啟軟體就會套用（點左上角版本標籤）", "warn")
                     self._auto_restart(pending)
         except Exception:
-            pass
+            _swallowed()
         try:
             self._watch_tick = getattr(self, "_watch_tick", 0) + 1
             if self.auto_var.get() and self._watch_tick % 6 == 0:          # 每分鐘看一次資料夾有沒有新的 .db
@@ -5885,7 +5886,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self.status(f"量測中自動更新：每 {int(sec)} 秒看一次資料庫", "ok")
         self._update_live_badge()
 
@@ -5916,7 +5917,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 elif self._mtime is not None and m != self._mtime:
                     self._mtime = m                                # 檔案時間變了但沒有新資料（checkpoint）：不重讀
         except Exception:
-            pass
+            _swallowed()
         finally:
             try:
                 self.root.after(self.live_s() * 1000, self._live_loop)
@@ -5985,7 +5986,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.canvas.draw_idle()
             except Exception:
-                pass
+                _swallowed()
 
     def _run_in_progress(self, rid):
         """這筆還在量：沒有完成時間、是資料庫最後一筆、資料庫 15 分鐘內有寫入（量到一半中斷的舊資料不算）。"""
@@ -6064,7 +6065,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self._update_live_badge()
             except Exception:
-                pass
+                _swallowed()
         try:
             self._eta_job = self.root.after(30000, tick)
         except tk.TclError:
@@ -6100,7 +6101,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                                    + "\n".join(f"run {r}：\n" + e["detail"] for r, e in etas.items())
                                    + "\n右鍵：⏱ 這筆總共幾點…（不知道總點數、或估錯時自己填）")
         except Exception:
-            pass
+            _swallowed()
         self._eta_schedule()
         try:
             lab.configure(text=self._live_text)
@@ -6274,7 +6275,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 m.grab_release()
             except Exception:
-                pass
+                _swallowed()
 
     def _visible_runs(self):
         runs = self._bucket_runs()
@@ -6502,7 +6503,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.tree.column("name", width=max(rest, name_min))
             except Exception:
-                pass
+                _swallowed()
         self._tree_hidden = hidden
         if cols != getattr(self, "_tree_shown", None):
             self._tree_shown = cols
@@ -6528,7 +6529,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _swallowed()
         self._fit_tree_job = self.root.after(60, self._fit_tree_columns)
 
     def _row_tip_text(self, iid):
@@ -6869,13 +6870,13 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 ST.save_settings(self.gui_settings)
             except Exception:
-                pass
+                _swallowed()
 
     def _save_gui(self):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
 
     def pin_search(self, text, pin=True):
         """釘選常用的搜尋：固定在 ↓ 選單最上面，不會被新的擠掉（最多 10 個）。"""
@@ -6962,7 +6963,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _swallowed()
             self._filter_job = None
 
         def go():
@@ -7035,7 +7036,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self._apply_range_columns()
 
     def tree_cols_menu(self, x=0, y=0):
@@ -7077,14 +7078,14 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
 
     def reset_col_widths(self):
         self.gui_settings.pop("tree_widths", None)
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self._autofit_columns()
 
     @staticmethod
@@ -7689,7 +7690,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         tk.Label(dlg, text="n = C(V_g − V₀)/e，C = ε₀ε_r/d（平行板電容）；μ = sgn(n)·ħv_F·√(π|n|)（石墨烯 Dirac 能帶）。\n"
                  "每個閘極各一組，存在這個資料庫。圖的參數「閘極軸顯示成」選 n / μ / D 就會用這裡的值。\n"
                  "V₀ = 電荷中性點（Dirac 點）的閘極電壓：「R vs Vg（電阻）」會自動找 R₀ 最大的位置。",
@@ -8151,7 +8152,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
 
     # ---------------------------------------------------------------- 功能清單：⭐ 釘選、最近用過（v2.67.0）
     FREQ_MIN = 5                  # v2.80.0：用過這麼多次才算「★ 常用」
@@ -8181,7 +8182,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
 
     def toggle_feature_pin(self, name):
         """功能卡片右鍵「⭐ 釘選到最上面」/「取消釘選」（1D、2D 分開記）。"""
@@ -8417,7 +8418,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         fr = self._first_hint
         for w in fr.winfo_children():
             w.destroy()
@@ -8453,7 +8454,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self._maybe_first_hint(a_)
         except Exception:
-            pass
+            _swallowed()
         dirty = getattr(self, "_filtered_stores", set())
         if a_ is not None and a_.store_key in dirty and self._step_i.get(a_.name) is None:
             dirty.discard(a_.store_key)                 # 上次離開時還在篩選 / 步驟（參數區是留著重用的）：先全部放回
@@ -8469,7 +8470,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             elif a_ is not None and self._step_i.get(a_.name) is not None:
                 self.set_step(self._step_i[a_.name])
         except Exception:
-            pass
+            _swallowed()
         try:
             if self.param_filter_var.get():
                 self.param_filter_var.set("")
@@ -8569,7 +8570,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                     seen.add(a.name)
                 self.perf.record("panel", analysis=a.name, s=time.perf_counter() - t, cached=hit, **extra)
             except Exception:
-                pass
+                _swallowed()
 
     def _build_params_inner(self, a):
         self._panel_hit = False
@@ -8791,13 +8792,13 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 try:
                     adv_widgets += [w for w in self.param_frame.winfo_children() if w not in before]
                 except Exception:
-                    pass
+                    _swallowed()
             if sec and kids0 is not None:                    # 這一區的參數（小標題收起時藏起來）
                 try:
                     self._section_widgets.setdefault(sec, []).extend(
                         w for w in self.param_frame.winfo_children() if w not in kids0)
                 except Exception:
-                    pass
+                    _swallowed()
                 self._section_keys.setdefault(sec, []).append(prm.key)
         for k_, (lab_, w_) in self._param_widgets.items():   # 右鍵：📌 釘到常用 / 收進進階設定
             for wid in (lab_, w_):
@@ -8888,7 +8889,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self._build_params()
 
     def changed_params(self, a=None):
@@ -9034,7 +9035,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self.status(f"☰ 存成組合「{name}」（{len(vals)} 個和預設不一樣的參數）", "ok")
         return len(vals)
 
@@ -9136,7 +9137,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self.status(f"匯入 {n} 個組合（「☰ 組合」裡選一個套用）", "ok" if n else "info")
         return n
 
@@ -9152,7 +9153,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self.status(f"刪掉組合「{name}」", "info")
         return True
 
@@ -9190,7 +9191,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 m.grab_release()
             except Exception:
-                pass
+                _swallowed()
 
     def _pin_list(self, kind, store):
         return list((self.gui_settings.get(kind) or {}).get(store) or [])
@@ -9257,7 +9258,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 m.grab_release()
             except Exception:
-                pass
+                _swallowed()
         return "break"
 
     HIDE_NAMES = {"bg_sub": "扣背景 V − R·I", "bg_compare": "有扣 / 沒扣比較", "bg_R": "背景電阻 R(B)",
@@ -9392,7 +9393,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self._apply_adv() if (getattr(self, "_adv", None) or {}).get("keys") else self._apply_sections()
         self.status(f"「{sec}」{'收起來了（點小標題再展開）' if sec in lst else '展開'}", "info")
 
@@ -9744,7 +9745,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 try:
                     ST.save_settings(self.gui_settings)
                 except Exception:
-                    pass
+                    _swallowed()
         self._refresh_changed()
         if prm.key == "range" and str(val).startswith("手動"):     # 切到手動：預填的上下限（整張圖）也存起來
             vs_ = self.param_vars.get(store, {})
@@ -9908,7 +9909,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             ch = str(self._view.get("channel") or "")
             _RG.PREFERRED_MEASURED[:] = [ch] if ch else []
         except Exception:
-            pass
+            _swallowed()
         try:                                               # 「只看 ⭐ / 藏 ✗」依資料庫記住（沒有 ⭐ 時不要一開就是空清單）
             ms, hx = (self._view.get("marks_filter") or [False, False])[:2]
             self.only_star_var.set(bool(ms) and "star" in self.run_marks.values())
@@ -10394,7 +10395,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 if ms is not None:
                     art.set_markersize(ms)
             except Exception:
-                pass
+                _swallowed()
         self._hl_orig = {}
         try:
             self.text.tag_remove("hl", "1.0", "end")
@@ -10709,7 +10710,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         tk.Label(win, text=f"✎ 圖例：{orig}", bg=T.CARD, fg=T.ACCENTS[self.category]["text"],
                  font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
         var = tk.StringVar(value=t.get_text())
@@ -10768,7 +10769,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
             win.geometry(f"+{min(max(x, 0), sw - win.winfo_reqwidth())}+{min(max(y, 0), sh - win.winfo_reqheight())}")
         except Exception:
-            pass
+            _swallowed()
         ent.focus_set()
         ent.select_range(0, "end")
         win._ok, win._var, win._scope, win._auto = ok, var, scope, auto
@@ -10790,7 +10791,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         what = self.LABEL_NAMES.get(key, key) + ("" if k is None else f"（第 {k + 1} 張圖）")
         tk.Label(win, text=f"✎ {what}", bg=T.CARD, fg=T.ACCENTS[self.category]["text"],
                  font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
@@ -10875,7 +10876,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
             win.geometry(f"+{min(max(x, 0), sw - win.winfo_reqwidth())}+{min(max(y, 0), sh - win.winfo_reqheight())}")
         except Exception:
-            pass
+            _swallowed()
         ent.focus_set()
         ent.select_range(0, "end")
         win._ok, win._var, win._auto, win._err, win._scope = ok, var, auto, err, scope
@@ -10953,7 +10954,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 l.set_animated(False)
             except Exception:
-                pass
+                _swallowed()
         self.hover.paused = False
 
     def _drag_motion(self, event):
@@ -10982,7 +10983,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.canvas.get_tk_widget().configure(cursor=cursor)
             except Exception:
-                pass
+                _swallowed()
             return
         spec = self._drag["spec"]
         v = event.ydata if spec.axis == "y" else event.xdata
@@ -11064,7 +11065,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 m.grab_release()
             except Exception:
-                pass
+                _swallowed()
 
     def dedup_selection(self, rule="first"):
         """同一溫度（且同接點、同量測種類、同掃描方向）選到多筆時，只留一筆。"""
@@ -11279,7 +11280,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 m.grab_release()
             except Exception:
-                pass
+                _swallowed()
 
     def _run_menu_build(self):
         """run 清單的右鍵選單（v2.67.0 拆出來：自我測試檢查功能地圖記的選單項目真的在裡面）。"""
@@ -11391,7 +11392,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             from ..core import sampletags as STG
             out += [t for t in STG.all_tags() if t not in out]
         except Exception:
-            pass
+            _swallowed()
         return out
 
     def set_run_tags(self, mapping, record=True):
@@ -11624,7 +11625,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 m.grab_release()
             except Exception:
-                pass
+                _swallowed()
 
     def _tools_menu_build(self):
         """「▾ 工具」選單（v2.67.0 拆出來：自我測試檢查功能地圖記的選單項目真的在裡面）。"""
@@ -11772,7 +11773,8 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                      "頁面": getattr(self, "category", ""),
                      "功能": getattr(a, "name", ""),
                      "選取的 run": ", ".join(self.tree.selection()) if getattr(self, "tree", None) else "",
-                     "狀態列": self.status_var.get() if getattr(self, "status_var", None) else ""}
+                     "狀態列": self.status_var.get() if getattr(self, "status_var", None) else "",
+                     "被忽略的錯誤": __import__("lta.core.quiet", fromlist=["x"]).summary_text()}    # v2.117.0
             try:
                 png = None
                 if with_fig.get() and self.result is not None:
@@ -11821,7 +11823,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 if updater.is_dev_folder():          # 開發資料夾：看 Claude 有沒有推「待發佈」的更新
                     self._queue.put(("pending", (updater.pending_info(), manual)))
             except Exception:
-                pass
+                _swallowed()
         threading.Thread(target=work, daemon=True).start()
 
     def _on_pending(self, info, manual=False):
@@ -11857,7 +11859,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             if since:
                 return since
         except Exception:
-            pass
+            _swallowed()
         return [("", list(info.get("notes") or info.get("messages") or []))]
 
     def _on_update_info(self, info, manual, error, offline=False):
@@ -11993,7 +11995,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             if st in ("measuring", "ramping", "stopping"):
                 return "正在量測"
         except Exception:
-            pass
+            _swallowed()
         return ""
 
     def _auto_restart(self, pending, delay=None, force=False):
@@ -12209,7 +12211,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self._draw_proc_tags(fig, analysis, items, params)   # v2.115.0：角落標「原始」或有作用的處理
         except Exception:
-            pass
+            _swallowed()
         return res
 
     def plot(self):
@@ -12454,7 +12456,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self._handle_message(m)
             except Exception:
-                pass
+                _swallowed()
         return msgs
 
     def _check_shared_look(self):
@@ -12585,7 +12587,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             if self._startup_steps:
                 self.perf.record("startup_steps", **{k: round(float(v), 3) for k, v in self._startup_steps.items()})
         except Exception:
-            pass
+            _swallowed()
         hist = [float(x) for x in (self.gui_settings.get("startup_hist") or []) if isinstance(x, (int, float))][-4:]
         hist.append(round(self._startup_s, 2))
         self.gui_settings["startup_hist"] = hist
@@ -12790,7 +12792,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _swallowed()
         self._prefetch_job = self.root.after(400, fn)
 
     def _neighbor_runs(self, k_each=2):
@@ -12844,15 +12846,15 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                     a.prefetch(its, dict(params))
                     done = len(its)
                 except Exception:
-                    pass
+                    _swallowed()
             except Exception:
-                pass
+                _swallowed()
             finally:
                 self._prefetching = False
                 try:
                     self.perf.record("prefetch", analysis=a.name, s=time.perf_counter() - t, n=done, heavy=True)
                 except Exception:
-                    pass
+                    _swallowed()
         threading.Thread(target=work, name="lta-prefetch-heavy", daemon=True).start()
 
     def _prefetch(self, a, item, params):
@@ -12898,15 +12900,15 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                         a.func(Figure(figsize=(6, 4)), [it], dict(params))
                         done += 1
                     except Exception:
-                        pass
+                        _swallowed()
             except Exception:
-                pass
+                _swallowed()
             finally:
                 self._prefetching = False
                 try:
                     self.perf.record("prefetch", analysis=a.name, s=time.perf_counter() - t, n=done)
                 except Exception:
-                    pass
+                    _swallowed()
         threading.Thread(target=work, name="lta-prefetch", daemon=True).start()
 
     def _draw_done(self):
@@ -12998,7 +13000,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.root.after_cancel(self._plot_job)
             except Exception:
-                pass
+                _swallowed()
             self._plot_job = None
         self.plot()
         self.status(note, "ok")
@@ -13039,7 +13041,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         self._log_win = win
         head = tk.Frame(win, bg=T.CARD)
         head.pack(fill="x", padx=12, pady=(10, 4))
@@ -13296,7 +13298,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 m.grab_release()
             except Exception:
-                pass
+                _swallowed()
 
     def _run_fix(self, fn, text=""):
         if text:
@@ -13434,7 +13436,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             view = self.param_scroll.canvas.winfo_height()
             self.param_scroll.canvas.yview_moveto(max(0.0, (y - view / 3) / total))
         except Exception:
-            pass
+            _swallowed()
 
     def _clear_bad_marks(self):
         for lab, w in getattr(self, "_param_widgets", {}).values():
@@ -13545,7 +13547,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         _sf = scroll_dialog(win, bg=T.CARD)
         dlg = _sf.body
         tk.Label(dlg, text="dV/dI = lock-in 量到的 δV ÷ 交流激發 δI。每一筆依序找：這裡填的值 → 量測時的儀器設定（appl_current_AC）"
@@ -13612,7 +13614,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self._fill_tree()                          # 清單的「〰?」跟著更新
             except Exception:
-                pass
+                _swallowed()
             self.status(f"lock-in 激發振幅：{len(new)} 筆手動填的（其他自動）", "ok")
             if self.tree.selection():
                 self._schedule_plot(60)
@@ -13643,7 +13645,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.edit_lockin_amps()
             except Exception:
-                pass
+                _swallowed()
         else:
             self.status("已加上「lock-in → dV/dI」：每一筆的激發振幅從名稱的 Iac=… 讀（「〰 每筆的激發振幅」可以改）", "ok")
 
@@ -13776,7 +13778,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 self.toolbar.update()
             except Exception:
-                pass
+                _swallowed()
             if partial:
                 return
             self.result, self.last_items = res, items
@@ -13822,7 +13824,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                                      preview=bool(self._last_draw[1]), math=math, first=first,
                                      warmed=bool(self.__dict__.get("_warm_done")))
                 except Exception:
-                    pass
+                    _swallowed()
                 if self._compute_job is None:
                     self._draw_done()
                 self._refresh_clim_dlg()
@@ -13902,7 +13904,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             ids = [it.run_id for it in self.last_items]
             title = f"{self.current[self.category].name}　run " + ", ".join(map(str, ids[:8])) + ("…" if len(ids) > 8 else "")
         except Exception:
-            pass
+            _swallowed()
         txt = {"latex": CT.to_latex, "markdown": CT.to_markdown}.get(fmt, CT.to_tsv)(cards, title)
         try:
             self.root.clipboard_clear()
@@ -13933,7 +13935,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         if note:
             tk.Label(win, text=note, bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left",
                      wraplength=T.px(460)).pack(anchor="w", padx=12, pady=(10, 4))
@@ -13980,7 +13982,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 try:
                     cv.draw_idle()
                 except Exception:
-                    pass
+                    _swallowed()
                 return fig
             win._preview = show
             bar.pack(fill="x", padx=12, pady=(6, 4))
@@ -14129,7 +14131,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self._layout_plot()
         except Exception:
-            pass
+            _swallowed()
 
     def title_text(self):
         """圖的完整標題（畫面上可能因為太長變成「…」）。"""
@@ -14172,7 +14174,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         self._relayout_head()
         tip = self._take_hint_pending()
         if tip:
@@ -14180,7 +14182,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self._layout_plot()
         except Exception:
-            pass
+            _swallowed()
 
     def _remind_hint_once(self):
         """收成一行時操作提示只剩滑鼠提示：每個功能第一次在狀態列提醒一次（例如「可以拖曳綠色星號」）。"""
@@ -14198,7 +14200,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         text = self._hint_full.split("\n")[0]
         if len(text) > 90:
             text = text[:88] + "…"
@@ -14377,7 +14379,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             from .interact import SplitTool
             self._tools.append(SplitTool(self))         # v2.74.0：疊圖中間的分界可以拖
         except Exception:
-            pass
+            _swallowed()
 
     def _wrap_click(self, handler, toolbar, hover=None):
         def on_click(event):
@@ -14430,7 +14432,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             lab = self.fig.axes[0].get_xlabel()
             unit = lab.rsplit("(", 1)[-1].rstrip(")") if "(" in lab else ""
         except Exception:
-            pass
+            _swallowed()
         self.set_params({"x0": f"{x:.6g}"}, f"對準 B₀：X 軸平移填 {x:.4g} {M.plain(unit)}（點了建議 B₀ 的虛線；"
                                              "按「↺ 回到不平移」或 Ctrl+Z 復原）")
         return a is not None
@@ -14449,7 +14451,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                     "Entry", "TEntry", "Spinbox", "TSpinbox", "TCombobox", "Text", "Listbox", "Treeview"):
                 return None
         except Exception:
-            pass
+            _swallowed()
         oc = getattr(getattr(self, "result", None), "on_click", None)
         rm = getattr(oc, "remove_selected", None)
         if rm is None:
@@ -14468,7 +14470,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                     "TNotebook")):
                 return None
         except Exception:
-            pass
+            _swallowed()
         st = getattr(getattr(getattr(self, "result", None), "on_click", None), "step_selected", None)
         if st is None:
             return None
@@ -14493,7 +14495,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 oc.set_cuts(saved)
             except Exception:
-                pass
+                _swallowed()
         oc.changed = lambda xs, key=key: self._cuts_changed(key, xs)
         if hasattr(oc, "set_slopes"):
             sl = (self._view.get("slopes") or {}).get(key)
@@ -14501,7 +14503,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
                 try:
                     oc.set_slopes(sl)
                 except Exception:
-                    pass
+                    _swallowed()
             oc.slopes_changed = lambda lst, key=key: self._slopes_changed(key, lst)
 
     def _slopes_changed(self, key, lst):
@@ -14655,7 +14657,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             try:
                 m.grab_release()
             except Exception:
-                pass
+                _swallowed()
         return "break"
 
     def toggle_text_fold(self, k, opened=None):
@@ -14681,7 +14683,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         return f["open"]
 
     def show_text_window(self):
@@ -14778,7 +14780,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         try:
             self.status(f"外部擴充 {name} 載入失敗{more}：{err[:120]}　其他功能照常（擴充資料夾：{RG.plugin_dir()}）", "warn")
         except Exception:
-            pass
+            _swallowed()
 
     def status(self, msg, kind="info"):
         self.status_var.set(msg)
@@ -14861,7 +14863,7 @@ def prepare(root):
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
             tkfont.nametofont(name).configure(family=T.FONT_FAMILY, size=10)
     except Exception:
-        pass
+        _swallowed()
     cfg = ST.load_settings()
     apply_look(root, cfg)                   # 介面大小、配色（使用者選的＋Yeep Hub 共用的外觀）
     T.apply_mpl_style()
@@ -14869,7 +14871,7 @@ def prepare(root):
         from . import monoicons as _MI
         _MI.install(bool(cfg.get("mono_icons", not os.environ.get("LTA_SELFTEST"))))
     except Exception:
-        pass
+        _swallowed()
     from .widgets import install_cursor_end, install_no_wheel_change
     install_cursor_end(root)                # 每個文字輸入框：點進去游標放在文字最後
     from .widgets import install_number_nudge

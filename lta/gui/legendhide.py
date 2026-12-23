@@ -6,6 +6,7 @@
 - 存圖、複製圖：藏起來的那幾項從圖例拿掉（不是變淡），存完換回原本的圖例。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 from contextlib import contextmanager
 
@@ -60,7 +61,7 @@ def _rgb_set(art):
                 arr = getattr(art, getter)()
                 cols += [tuple(c) for c in arr][:4]
             except Exception:
-                pass
+                _swallowed()
     for c in cols:
         try:
             if isinstance(c, str) and c.lower() == "none":
@@ -151,7 +152,7 @@ def owner_label(ax, art):
     try:
         art._lta_auto_owner = found
     except Exception:
-        pass
+        _swallowed()
     return found or None
 
 
@@ -176,7 +177,7 @@ def apply(ax, hidden):
             try:
                 h.set_alpha(OFF_HANDLE_ALPHA if off else 1.0)
             except Exception:
-                pass
+                _swallowed()
     return changed
 
 
@@ -186,12 +187,12 @@ def _legend_kwargs(leg):
     try:
         kw["loc"] = leg._loc
     except Exception:
-        pass
+        _swallowed()
     try:
         if getattr(leg, "_bbox_to_anchor", None) is not None:
             kw["bbox_to_anchor"] = leg.get_bbox_to_anchor()
     except Exception:
-        pass
+        _swallowed()
     texts = leg.get_texts()
     if texts:
         kw["fontsize"] = texts[0].get_fontsize()
@@ -204,14 +205,14 @@ def _legend_kwargs(leg):
         if fa is not None:
             kw["framealpha"] = fa
     except Exception:
-        pass
+        _swallowed()
     try:
         tt = leg.get_title().get_text()
         if tt:
             kw["title"] = tt
             kw["title_fontsize"] = leg.get_title().get_fontsize()
     except Exception:
-        pass
+        _swallowed()
     for name, attr in (("markerscale", "markerscale"), ("handlelength", "handlelength"),
                        ("labelspacing", "labelspacing"), ("columnspacing", "columnspacing")):
         v = getattr(leg, attr, None)
@@ -241,7 +242,7 @@ def clean_legends(fig):
                     try:
                         new.set_zorder(leg.get_zorder())
                     except Exception:
-                        pass
+                        _swallowed()
                 else:
                     ax.legend_ = None
             except Exception:

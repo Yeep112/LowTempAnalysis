@@ -4,6 +4,7 @@
 也列在下面（只能看，要在 Magic Tool 送）。網路的事都在背景做（app._bg），結果回主執行緒才碰畫面。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import time
 import tkinter as tk
@@ -24,7 +25,7 @@ class QueueDialog(tk.Toplevel):
         try:
             self.transient(app.root)
         except Exception:
-            pass
+            _swallowed()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.geometry(f"{min(T.px(620), int(sw * 0.9))}x{min(T.px(440), int(sh * 0.85))}")
         self.minsize(T.px(400), T.px(300))

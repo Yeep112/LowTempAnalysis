@@ -4,6 +4,7 @@
 算大小在背景做（app._bg），算好回主執行緒更新畫面。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import os
 import tkinter as tk
@@ -28,7 +29,7 @@ class CleanupDialog(tk.Toplevel):
         try:
             self.transient(app.root)
         except Exception:
-            pass
+            _swallowed()
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         self.geometry(f"{min(600, int(sw * 0.9))}x{min(460, int(sh * 0.85))}")
         self.minsize(380, 300)

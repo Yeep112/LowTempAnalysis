@@ -3,6 +3,7 @@
 點上方的「資料庫」下拉選單：彈出一個小視窗，打字篩選（名稱、資料夾，空白分開 = 都要有），⭐ 常用的排最上面，
 其他照最後修改時間；↑↓ 選、Enter 開、Esc 關；點 ☆ 那一欄加 / 取消常用。資料庫很多（幾百個）也找得到。"""
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import os
 import time
@@ -31,7 +32,7 @@ def toggle_fav(app, path, on=None):
     try:
         app._save_gui()
     except Exception:
-        pass
+        _swallowed()
     return on
 
 

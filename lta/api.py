@@ -17,6 +17,7 @@
 lock-in 振幅、軸名稱）預設也會一起套用（use_saved=False 可以關掉）。
 """
 from __future__ import annotations
+from .core.quiet import swallowed as _swallowed
 
 import json
 import os
@@ -276,7 +277,7 @@ def _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, 
             from matplotlib.backends.backend_agg import FigureCanvasAgg
             FigureCanvasAgg(fig)
         except Exception:
-            pass
+            _swallowed()
     if a.compute is not None:
         p = dict(p)
         p["_data"] = a.compute(items, dict(p), lambda *x: None)
@@ -328,7 +329,7 @@ def finish(fig, view=None, suptitle=None, style=None):
             from .gui import style as ST                  # style.py 只用 json / os（不碰 tkinter）
             ST.apply_style(fig, style)
         except Exception:
-            pass
+            _swallowed()
     return fig
 
 

@@ -2,6 +2,7 @@
 
 讀值框用 blitting 畫（只重畫讀值框，不重畫整張圖），滑鼠移動很順；也不會被存進圖檔。"""
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import numpy as np
 
@@ -86,7 +87,7 @@ class Hover:
             try:
                 art.remove()
             except Exception:
-                pass
+                _swallowed()
         self._hl = (None, None)
         if line is not None:
             try:
@@ -119,7 +120,7 @@ class Hover:
                 try:
                     a.remove()
                 except Exception:
-                    pass
+                    _swallowed()
         self.pins = []
         if had:
             self.bg = None

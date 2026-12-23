@@ -6,6 +6,7 @@
 v2.78.0（使用者 2026-12-18 13:45）：存進樣品資料夾 01 Figure\gui\fig_history_<資料庫>.json.gz（關掉軟體還在；
 畫完 3 秒、背景寫，每條線存 SAVE_PTS 點）；「📝 存成筆記」把那一筆（圖＋參數＋結果）寫進分析筆記。"""
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import gzip
 import json
@@ -157,7 +158,7 @@ def schedule_save(app):
                 if app.db is snap_db:
                     save_now(app)
             except Exception:
-                pass
+                _swallowed()
         threading.Thread(target=work, daemon=True).start()
     try:
         app._hist_save_job = app.root.after(SAVE_DELAY_MS, go)

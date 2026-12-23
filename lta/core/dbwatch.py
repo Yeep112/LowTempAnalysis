@@ -3,6 +3,7 @@
 別的連線（量測程式）commit 了新資料才會變；檔案時間變了但沒有新資料（WAL checkpoint、別人只讀）不算。
 用一條唯讀連線一直開著（data_version 只對同一條連線有意義）；看不了 → 當作有變（照以前的做法）。"""
 from __future__ import annotations
+from .quiet import swallowed as _swallowed
 
 import sqlite3
 
@@ -33,5 +34,5 @@ class DataVersion:
             try:
                 self.con.close()
             except Exception:
-                pass
+                _swallowed()
         self.con = None

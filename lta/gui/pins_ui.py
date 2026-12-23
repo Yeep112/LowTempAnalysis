@@ -1,6 +1,7 @@
 """📌 釘選比較：把目前的圖釘起來，改參數之後和「目前的圖」並排看（A/B），不用存圖再開。
 
 釘選的圖只放在記憶體（關掉軟體就沒了）；要留下來用「存圖」或「📝 筆記（附圖）」。"""
+from ..core.quiet import swallowed as _swallowed
 import base64
 import io
 import time
@@ -108,7 +109,7 @@ class PinsWindow:
             win.geometry(f"{min(int(sw * 0.9), T.px(THUMB_W + 40) * 3)}x{min(int(sh * 0.8), T.px(THUMB_H + 190))}"
                          f"+{T.px(30)}+{T.px(60)}")
         except Exception:
-            pass
+            _swallowed()
 
     def _card(self, parent, png, title, sub, k=None, live=False):
         acc = T.ACCENTS.get(self.app.category, T.ACCENTS["1D"])
@@ -150,7 +151,7 @@ class PinsWindow:
                 title, sub = caption(self.app)
                 self._card(self.row, snapshot(self.app), title, sub, live=True)
         except Exception:
-            pass
+            _swallowed()
         try:
             self.win.after_idle(lambda: self.cv.xview_moveto(1.0))   # 目前的圖在最右邊：捲過去
         except tk.TclError:

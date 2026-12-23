@@ -7,6 +7,7 @@
 ⚙ 設定 →「外觀效果」關掉就不顯示。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import os
 import tkinter as tk
@@ -207,7 +208,7 @@ class Island:
             try:
                 self.on_click()
             except Exception:
-                pass
+                _swallowed()
 
     def _cancel_hide(self):
         if self._hide_job is not None:

@@ -3,6 +3,7 @@
 2D 資料一律是 Map2D：slow（慢軸，例如磁場、閘極）× fast（快軸，例如電流）→ z（量測值）。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 from dataclasses import dataclass
 
@@ -656,7 +657,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
                 suggest = cand / ps
                 note += f"\n　↳ 切換電流最大在 {plain(m.slow.sym)} = {suggest:.4g} {us}；確定要對準就按上面的「對準 B₀」"
             except Exception:
-                pass
+                _swallowed()
         else:
             info = {}
             origin, Ic_peak, _ = find_B0(m.slow.values, m.fast.values, m.z.values, threshold_mV,
@@ -1272,7 +1273,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             try:
                 canvas.mpl_disconnect(old)
             except Exception:
-                pass
+                _swallowed()
             old = None
         if old is None:
             canvas._lta_cut_cid = canvas.mpl_connect("draw_event", _invalidate)
@@ -1407,7 +1408,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             try:
                 cb([dict(sl) for sl in state["slopes"]])
             except Exception:
-                pass
+                _swallowed()
 
     def _ctrl(event):
         mods = getattr(event, "modifiers", None) or ()
@@ -1549,7 +1550,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             ax_cut.relim()
             ax_cut.autoscale_view()
         except Exception:
-            pass
+            _swallowed()
         if canvas is not None:
             redraw(canvas)
         notify()
@@ -1561,7 +1562,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             try:
                 cb(list(state["xs"]))
             except Exception:
-                pass
+                _swallowed()
 
     def set_cuts(xs):
         """換成指定的切線位置（介面用來還原上次的切線；空清單 = 沒有切線）。"""

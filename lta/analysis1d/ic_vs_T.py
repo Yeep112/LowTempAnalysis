@@ -6,6 +6,7 @@
 Ic = 正側轉折 − 負側轉折（mA），例如 Ic outer = (outer +) − (outer −)。
 計算核心在 lta/core/icfit.py。
 """
+from ..core.quiet import swallowed as _swallowed
 import csv
 import os
 
@@ -470,7 +471,7 @@ def _best_cards(fitter):
             c = fitter.curves[n0]
             cards.append((f"Ic 最大（{n0}）", f"{np.nanmax(c['Ic']):.4g} mA"))
     except Exception:
-        pass
+        _swallowed()
     return cards[:4]
 
 

@@ -5,6 +5,7 @@
 目前的功能沒有 range / vmin / vmax 這三個參數就不動作。很輕：三個滑鼠事件，沒有常駐的工作。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 from . import style as ST
 
@@ -81,7 +82,7 @@ class CbarDrag:
             d["m"].set_clim(*d["new"])
             self.app.canvas.draw_idle()
         except Exception:
-            pass
+            _swallowed()
 
     def release(self, event):
         d, self.d = self.d, None

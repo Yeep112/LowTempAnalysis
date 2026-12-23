@@ -4,6 +4,7 @@
   field_cuts       指定磁場切 IV，找 transition point 與 bulk transition，畫 I vs B
 """
 from __future__ import annotations
+from ...core.quiet import swallowed as _swallowed
 
 import os
 
@@ -87,7 +88,7 @@ def _cross_pct(ctx, job):
             if isinstance(d, dict) and str(d.get("cross_pct", "")).strip():
                 return d["cross_pct"], "介面的設定"
     except Exception:
-        pass
+        _swallowed()
     return None, "預設"
 
 

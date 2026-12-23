@@ -4,6 +4,7 @@
 資料夾與輸出格式寫到 %LOCALAPPDATA%\\LowTempAnalysis\\settings.toml（批次分析也會用）。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import os
 import re
@@ -120,7 +121,7 @@ class SettingsDialog:
             if isinstance(t, str) and t.strip():
                 out.append((w, t))
         except Exception:
-            pass
+            _swallowed()
         for k in w.winfo_children():
             out += SettingsDialog._walk_texts(k)
         return out
@@ -159,7 +160,7 @@ class SettingsDialog:
                 w.configure(bg=T.ACCENTS["1D"]["soft"], fg=T.TEXT)
                 self.win.after(1400, lambda: w.winfo_exists() and w.configure(bg=old[0], fg=old[1]))
         except Exception:
-            pass
+            _swallowed()
         return title, t
 
     def _build_all(self):
@@ -906,11 +907,11 @@ class SettingsDialog:
         try:
             self.app._check_auto_stack()                 # 「自動上下排」開關馬上生效
         except Exception:
-            pass
+            _swallowed()
         try:
             self.app.apply_fx()                          # v2.115.0：外觀效果開關馬上生效
         except Exception:
-            pass
+            _swallowed()
         self.win.destroy()
         if restart:
             self.app.restart()

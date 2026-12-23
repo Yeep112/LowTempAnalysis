@@ -10,6 +10,7 @@
     relabel_figure(fig, names)     # 寫死在圖上的 I、V、dV/dI…（批次分析的圖）換成自訂的名字
 """
 from __future__ import annotations
+from .quiet import swallowed as _swallowed
 
 import json
 import os
@@ -136,7 +137,7 @@ def db_units(db):
             for n, u in (r.units or {}).items():
                 out.setdefault(n, u)
     except Exception:
-        pass
+        _swallowed()
     return out
 
 

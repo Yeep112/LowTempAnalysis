@@ -1786,6 +1786,66 @@ def check_v2116():
     return f"簡潔樣式、字級、驗證案例 {len(VR.CASES)} 項"
 
 
+def check_quiet():
+    """v2.117.0：`except Exception: pass` 都換成會記下來的 `_swallowed()`（行為不變）；不能再加新的；啟動時不載入 scipy。"""
+    from .core import quiet as Q
+    keep_sites, keep_total = dict(Q.SITES), Q.TOTAL[0]
+    try:
+        Q.reset()
+        assert Q.summary_text() == "被忽略的錯誤：沒有" and Q.top() == []
+        Q.swallowed()                                     # 不在 except 裡：什麼都不做、不出錯
+        assert Q.TOTAL[0] == 0
+        for k in range(3):
+            try:
+                raise ValueError(f"第 {k} 次")
+            except Exception:
+                Q.swallowed()
+        try:
+            {}["x"]
+        except Exception:
+            Q.swallowed()
+        t = Q.top()
+        assert Q.TOTAL[0] == 4 and len(Q.SITES) == 2, (Q.TOTAL[0], Q.SITES)
+        assert t[0]["n"] == 3 and t[0]["where"].startswith("selftest.py:") and "check_quiet" in t[0]["where"], t
+        assert t[0]["err"] == "ValueError: 第 2 次" and t[1]["err"].startswith("KeyError"), t
+        txt = Q.summary_text()
+        assert "4 次、2 個地方" in txt and "3 次" in txt, txt
+        for i in range(Q.MAX_SITES + 20):                 # 位置有上限：不會一直長
+            Q.SITES[(f"f{i}.py", i)] = {"n": 1, "err": "", "t": 0.0}
+            if len(Q.SITES) >= Q.MAX_SITES:
+                break
+        n0 = len(Q.SITES)
+        try:
+            raise RuntimeError("滿了")
+        except Exception:
+            Q.swallowed()
+        assert len(Q.SITES) == n0, "超過上限的新位置不記（已經有的照樣加次數）"
+    finally:
+        Q.reset()
+        Q.SITES.update(keep_sites)
+        Q.TOTAL[0] = keep_total
+    import importlib.util
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location("lta_quiet_codemod", os.path.join(here, "tools", "quiet_codemod.py"))
+    CM = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(CM)
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        left = CM.remaining()
+    assert not left, "有新的 `except Exception: pass`（錯誤被吞掉看不到）：改成 `_swallowed()` 或跑 python tools/quiet_codemod.py\n" + "\n".join(left[:10])
+    # 啟動流程不能再載入 scipy（使用者電腦上 0.8 秒）；用到才載入、視窗出來後背景先載入
+    src = open(os.path.join(here, "lta", "gui", "launcher.py"), encoding="utf-8").read()
+    assert "import scipy" not in src.replace("# noqa", ""), "launcher 不要在啟動畫面載入 scipy"
+    import subprocess
+    code = ("import sys; sys.path.insert(0, '.'); import lta.gui.launcher, lta.gui.app; "
+            "print('HAS' if any(m == 'scipy' or m.startswith('scipy.') for m in sys.modules) else 'NONE')")
+    env = dict(os.environ, LTA_SELFTEST="1", MPLBACKEND="Agg")
+    r = subprocess.run([sys.executable, "-c", code], cwd=here, capture_output=True, text=True, env=env, timeout=120)
+    assert r.stdout.strip().endswith("NONE"), ("載入主視窗的模組時就載入了 scipy", r.stdout[-200:], r.stderr[-300:])
+    return "被忽略的錯誤會記下來；沒有新的空 except；啟動不載入 scipy"
+
+
 def check_b0_optional():
     """v2.113.0（使用者）：預設看原始資料——找 B₀（切換電流最大處當原點）是附加功能，預設關；勾了才平移。"""
     from .core.registry import load_analyses
@@ -9858,6 +9918,7 @@ def main(gui=True, log=print, only=None):
         rep.check("原始資料模式：處理一次先關掉、圖上的處理標籤", check_raw_mode)
         rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
         rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
+        rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)

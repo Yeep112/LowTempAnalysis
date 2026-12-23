@@ -5,6 +5,7 @@
 只用自我測試的合成資料，不會讀任何真實量測資料。需要有螢幕的環境（Windows / Mac）。
 """
 from __future__ import annotations
+from .core.quiet import swallowed as _swallowed
 
 import os
 import shutil
@@ -118,7 +119,7 @@ def main(out_dir, size="1366x768", scale=None):
                     print(f"    ✗ 圖比顯示的地方寬：圖 {cw_.winfo_width()}×{cw_.winfo_height()}，區域 {aw_}×{ah_}，"
                           f"左右捲到 {xv[0]:.2f}，上下 {yv[0]:.2f}")
             except Exception:
-                pass
+                _swallowed()
 
         plan = [("1D", runs["iv"], "微分 dV/dI · dI/dV", "1D_微分"),
                 ("1D", runs["iv"], "曲線（IV / VI）", "1D_曲線"),

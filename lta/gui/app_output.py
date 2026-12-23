@@ -1,6 +1,7 @@
 """App 的「輸出」那一段（存圖、複製圖、CSV、結果檔、筆記附圖、HTML、Telegram、離線、關閉…）—— v2.84.0 從 app.py 搬出來
 （使用者 18:40：app.py 太大，好幾個對話同時改容易衝突）。方法原封不動，App 繼承 OutputMixin，用法和以前一樣（app.save_figure()…）。"""
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 import csv
 import os
 import queue
@@ -83,7 +84,7 @@ class OutputMixin:
                 ax = axes[k]
                 out[k] = (tuple(float(v) for v in ax.get_xlim()), tuple(float(v) for v in ax.get_ylim()))
         except Exception:
-            pass
+            _swallowed()
         return out
 
     @staticmethod
@@ -177,7 +178,7 @@ class OutputMixin:
                         axes[k].set_xlim(*xl)
                         axes[k].set_ylim(*yl)
                     except Exception:
-                        pass
+                        _swallowed()
         self._remember_save_ranges(used)
         self._relayout_next()
         self.canvas.draw_idle()
@@ -220,7 +221,7 @@ class OutputMixin:
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         return self.save_rule()
 
     def _rule_path(self, name, fmt):
@@ -257,7 +258,7 @@ class OutputMixin:
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         _sf = scroll_dialog(win, bg=T.CARD)
         dlg = _sf.body
         acc = T.ACCENTS[self.category]
@@ -292,7 +293,7 @@ class OutputMixin:
         try:
             pv.pack_propagate(False)                       # 先留好預覽的位置（視窗大小一開始就對）
         except Exception:
-            pass
+            _swallowed()
         pv_lab = tk.Label(pv, text="預覽產生中…", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8))
         pv_lab.pack(padx=4, pady=4)
         state = {"job": None, "img": None, "tmp": None}
@@ -352,7 +353,7 @@ class OutputMixin:
                 try:
                     win.after_cancel(state["job"])
                 except Exception:
-                    pass
+                    _swallowed()
             try:
                 state["job"] = win.after(350, render_preview)
             except Exception:
@@ -388,7 +389,7 @@ class OutputMixin:
         try:
             win.after(80, render_preview)
         except Exception:
-            pass
+            _swallowed()
         return win
 
     # ------------------------------------------------------------------ 🤖 AI 連線（MCP）
@@ -597,7 +598,7 @@ class OutputMixin:
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         _sf = scroll_dialog(win, bg=T.CARD)
         dlg = _sf.body
         wrap = T.px(470)
@@ -756,7 +757,7 @@ class OutputMixin:
                 from ..measure import notify as _MN
                 new_done = [r for r in new_done if not _MN.was_notified(self.db.path, r)]
             except Exception:
-                pass
+                _swallowed()
         if not new_done or self.db is None:
             return []
         from ..core import telegram as TG, yeepurl
@@ -947,7 +948,7 @@ class OutputMixin:
             try:
                 SQ.write("lta", items)
             except Exception:
-                pass
+                _swallowed()
         n = SQ.stale(items)
         self._stale_note = SQ.stale_text(n) if n else ""
         if n:
@@ -1029,7 +1030,7 @@ class OutputMixin:
             try:
                 win.refresh()
             except Exception:
-                pass
+                _swallowed()
 
     def _flush_telegram(self):
         """每 5 分鐘：有排隊的 Telegram 通知就在背景補傳（沒網路就下次再試）。"""
@@ -1187,7 +1188,7 @@ class OutputMixin:
             try:
                 self.root.after_cancel(job)
             except Exception:
-                pass
+                _swallowed()
 
         def go():
             self._pins_job = None
@@ -1280,7 +1281,7 @@ class OutputMixin:
                 try:
                     apply_norm(m, *v)
                 except Exception:
-                    pass
+                    _swallowed()
 
     def _refresh_clim_dlg(self):
         dlg = getattr(self, "_clim_dlg", None)
@@ -1313,7 +1314,7 @@ class OutputMixin:
             if w.winfo_class() in ("Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox", "Treeview"):
                 return None
         except Exception:
-            pass
+            _swallowed()
         if event.keysym == "Escape":
             tool.cancel()
         else:
@@ -1332,7 +1333,7 @@ class OutputMixin:
         try:
             self.canvas.get_tk_widget().configure(cursor="X_cursor" if self._eraser_on else "")
         except Exception:
-            pass
+            _swallowed()
         if self._eraser_on:
             msg = ("⌫ 橡皮擦：開。在圖上點一下或拖曳框選 = 選點（紅圈），按 Enter 或再按一次「⌫ 橡皮擦」拿掉（紅 ×），Esc 取消；"
                    "選紅 × 再套用 = 放回")
@@ -1357,7 +1358,7 @@ class OutputMixin:
             if n:
                 self.canvas.draw_idle()
         except Exception:
-            pass
+            _swallowed()
         return n
 
     def _spikes_json(self):
@@ -1417,7 +1418,7 @@ class OutputMixin:
         try:
             self._fill_tree()
         except Exception:
-            pass
+            _swallowed()
         if msg:
             self.status(msg, "ok")
         if replot and self.tree.selection():
@@ -1457,7 +1458,7 @@ class OutputMixin:
                 infos[rid] = self.db.info(rid)
                 dss[rid] = self._get_ds(rid)
             except Exception:
-                pass
+                _swallowed()
         with open(path, "w", encoding="utf-8") as f:
             json.dump(SP.export_json(infos, dss), f, ensure_ascii=False, indent=1)
         self.status(f"移除的跳點匯出到 {path}（{sum(SP.count(r) for r in SP.SPIKES)} 點）", "ok")
@@ -1784,7 +1785,7 @@ class OutputMixin:
                 lines.append("開啟：" + yeepurl.build("lta", "open", db=self.db.path, run=info.run_id,
                                                     guid=info.guid or None))
             except Exception:
-                pass
+                _swallowed()
             blocks.append("\n".join(lines))
         return "\n\n".join(blocks)
 
@@ -1885,13 +1886,13 @@ class OutputMixin:
             if leg is not None and leg.get_visible():
                 avoid.append(box(leg.get_window_extent()))
         except Exception:
-            pass
+            _swallowed()
         for t in (main.title, getattr(main, "_left_title", None), getattr(main, "_right_title", None)):
             try:
                 if t is not None and t.get_visible() and t.get_text():
                     avoid.append(box(t.get_window_extent()))
             except Exception:
-                pass
+                _swallowed()
         cands = [(right - g, top - g, "se", (right - g - bw, top - g - bh, right - g, top - g)),
                  (right - g, top + g, "ne", (right - g - bw, top + g, right - g, top + g + bh)),
                  (left + g, top + g, "nw", (left + g, top + g, left + g + bw, top + g + bh)),
@@ -2215,7 +2216,7 @@ class OutputMixin:
             try:
                 ST.save_settings(self.gui_settings)
             except Exception:
-                pass
+                _swallowed()
             win.destroy()
             if save:
                 self.save_figure()
@@ -2315,7 +2316,7 @@ class OutputMixin:
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
-            pass
+            _swallowed()
         return path
 
     def offer_result_file(self, files, mode=None):
@@ -2343,7 +2344,7 @@ class OutputMixin:
         try:
             win.transient(self.root)
         except Exception:
-            pass
+            _swallowed()
         _sf = scroll_dialog(win, bg=T.CARD)
         dlg = _sf.body
         tk.Label(dlg, text="結果檔（.mtres.json）記下這個結果是怎麼來的：資料庫、run、GUID、完整的分析參數和結果，"
@@ -2474,16 +2475,16 @@ class OutputMixin:
                 self.status("正在存這個資料庫的設定，馬上關閉…", "info")
                 self.root.update_idletasks()
         except Exception:
-            pass
+            _swallowed()
         try:
             self.perf.stop_watchdog()
             self.perf.flush()
         except Exception:
-            pass
+            _swallowed()
         try:
             self.usage.save()
         except Exception:
-            pass
+            _swallowed()
         if self._ai is not None:
             self._ai.stop()
             self._ai = None
@@ -2492,13 +2493,13 @@ class OutputMixin:
             if con is not None:
                 con.close(shutdown_sim=True)
         except Exception:
-            pass
+            _swallowed()
         self._save_sash()
         if self._save_job is not None and self.db:      # 關閉前把還沒寫入的畫面 / 設定存好
             try:
                 self.root.after_cancel(self._save_job)
             except Exception:
-                pass
+                _swallowed()
             self._save_per_run()
         self._gen += 1
         self.root.quit()

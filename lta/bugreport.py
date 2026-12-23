@@ -5,6 +5,7 @@
 不會包含任何 .db 量測資料；只有記錄檔、設定檔（資料夾路徑、介面設定）與軟體 / Python 版本。
 """
 from __future__ import annotations
+from .core.quiet import swallowed as _swallowed
 
 import json
 import os
@@ -114,14 +115,14 @@ def make_report(dest=None, extra=None, note="", figure_png=None):
                 z.write(gui_path(), "gui_settings.json")
                 added.append("gui_settings.json")
         except Exception:
-            pass
+            _swallowed()
         try:
             from .batch.runner import settings_path
             if os.path.isfile(settings_path()):
                 z.write(settings_path(), "settings.toml")
                 added.append("settings.toml")
         except Exception:
-            pass
+            _swallowed()
         if figure_png:
             z.writestr("目前的圖.png", figure_png)
             added.append("目前的圖.png")

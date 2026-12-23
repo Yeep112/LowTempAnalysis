@@ -6,6 +6,7 @@
 C = ε₀ε_r/d、V₀ 在「工具 → ⚡ 閘極換算」（每個閘極一組）。左邊是原始的 V_b × V_t 色圖（畫出 n = 0、D = 0 的線），
 右邊是換到 (n, D) 的色圖：同一個 n 下 D 改變時的變化（例如能隙打開）一眼就看得出來。
 """
+from ..core.quiet import swallowed as _swallowed
 import numpy as np
 
 from ..core import gatecal as G
@@ -177,7 +178,7 @@ def dual_gate_map(fig, items, p):
             ax0.contour(X0, Y0, nd, levels=[0], colors="cyan", linewidths=1.2)
             ax0.contour(X0, Y0, Dd, levels=[0], colors="white", linewidths=1.0, linestyles="--")
         except Exception:
-            pass
+            _swallowed()
         ls_, lf_ = G.gate_labels(Vb_ax, Vt_ax)
         ax0.set_xlabel(f"{ls_} (V)")
         ax0.set_ylabel(f"{lf_} (V)")
@@ -209,7 +210,7 @@ def dual_gate_map(fig, items, p):
         try:
             ax.contour(X, Y, nd, levels=[0], colors="cyan", linewidths=1.0)
         except Exception:
-            pass
+            _swallowed()
     ax.set_xlabel(xl)
     ax.set_ylabel(yl)
     ax.set_title(title + "（青線：n = 0）" if coords != COORDS[1] else title, fontsize=9)

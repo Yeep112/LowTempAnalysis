@@ -5,6 +5,7 @@
 不用裝 python-pptx）。籃子放在這台電腦的設定資料夾（user_dir/basket），關掉軟體還在。
 """
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import json
 import os
@@ -60,13 +61,13 @@ def add(app, note=""):
     try:
         app.hover._hide_all()
     except Exception:
-        pass
+        _swallowed()
     with LH.clean_legends(app.fig), DF.light_export(app.fig):
         app.fig.savefig(path, dpi=150, facecolor="white")
     try:
         app.canvas.draw_idle()
     except Exception:
-        pass
+        _swallowed()
     a = app.current[app.category]
     ids = [it.run_id for it in getattr(app, "last_items", [])]
     db = os.path.basename(getattr(app.db, "path", "") or "")
@@ -125,7 +126,7 @@ def export(path, items=None, title="LowTempAnalysis 圖", author="LowTempAnalysi
         from ..core import identity
         who = identity.name() or ""
     except Exception:
-        pass
+        _swallowed()
     cover.text(0.8, 3.9, 11.7, 0.8, [time.strftime("%Y-%m-%d") + (f"　{who}" if who else "") + f"　共 {len(items)} 張"],
                size=16, color="64748B")
     for e in items:

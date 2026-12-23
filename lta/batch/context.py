@@ -1,5 +1,6 @@
 """每個分析拿到的 ctx：資料庫、輸出資料夾、存圖存表、挑 run。"""
 from __future__ import annotations
+from ..core.quiet import swallowed as _swallowed
 
 import csv
 import os
@@ -43,7 +44,7 @@ class Context:
                 from ..core import names as N
                 N.relabel_figure(fig, self.names, self._units)
             except Exception:
-                pass
+                _swallowed()
         fig.savefig(path, dpi=dpi, bbox_inches="tight")
         self.files.append(path)
         if not (self.show or keep_open):
