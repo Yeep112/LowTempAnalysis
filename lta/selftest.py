@@ -1951,6 +1951,40 @@ def check_value_table():
     return "排序、格式、run 欄、複製"
 
 
+def check_no_popup_in_tests():
+    """v2.124.0：自我測試不能直接叫「會跳出選單」的函式。Windows / Mac 的 tk_popup 會等到選單關掉才回來，
+    Linux（本機的測試環境）卻馬上回來 —— 所以本機測得過、雲端四台全部卡到逾時（這一版第一次推就是這樣）。
+    要測選單內容：把建選單和跳出來分開（xxx_menu_build() 只建），測試叫 build 那一個。"""
+    import ast
+    import glob
+    here = os.path.dirname(os.path.abspath(__file__))
+    pops = set()
+    for f in glob.glob(os.path.join(here, "gui", "*.py")) + glob.glob(os.path.join(here, "measure", "*.py")):
+        if "selftest" in os.path.basename(f):
+            continue
+        with open(f, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.FunctionDef) and any(
+                    isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "tk_popup"
+                    for c in ast.walk(n)):
+                pops.add(n.name)
+    assert "group_menu" in pops and "date_menu" in pops and "group_menu_build" not in pops, sorted(pops)
+    allowed = {"show_search_history"}          # 以前就有、雲端一直跑得過的（測試裡把 tk_popup 換掉了）
+    bad = []
+    for f in (os.path.join(here, "selftest.py"), os.path.join(here, "measure", "selftest.py")):
+        with open(f, encoding="utf-8") as fh:
+            src = fh.read()
+        for nm in sorted(pops - allowed):
+            if len(nm) < 6:                        # 太短的名字（go、show…）會誤判
+                continue
+            for m_ in re.finditer(r"\.%s\(" % re.escape(nm), src):
+                line = src.count("\n", 0, m_.start()) + 1
+                bad.append(f"{os.path.basename(f)}:{line} 叫了 {nm}()")
+    assert not bad, "自我測試直接叫了會跳出選單的函式（Windows / Mac 會卡住）：改叫只建選單的那一個\n" + "\n".join(bad[:10])
+    return f"{len(pops)} 個會跳選單的函式，測試都沒有直接叫"
+
+
 def check_b0_optional():
     """v2.113.0（使用者）：預設看原始資料——找 B₀（切換電流最大處當原點）是附加功能，預設關；勾了才平移。"""
     from .core.registry import load_analyses
@@ -7765,10 +7799,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert [int(i_) for i_ in app.tree.get_children()] == [_b24]
                 app.set_group_filter(("notag",))
                 assert len(app.tree.get_children()) == len(_all24) - 2 and str(_a24) not in app.tree.get_children()
-                app.group_menu()
-                _lb24 = [app._last_group_menu.entrycget(i_, "label") for i_ in range(app._last_group_menu.index("end") + 1)
-                         if app._last_group_menu.type(i_) == "command"]
-                app._last_group_menu.unpost()
+                _m24 = app.group_menu_build()                        # （只建不跳：Windows / Mac 的 tk_popup 會等選單關掉）
+                _lb24 = [_m24.entrycget(i_, "label") for i_ in range(_m24.index("end") + 1) if _m24.type(i_) == "command"]
+                _m24.destroy()
                 assert any("測試組（2 筆）" in l_ for l_ in _lb24) and any(l_.startswith("✓ 沒有標籤的") for l_ in _lb24), _lb24
                 assert app.set_group_filter(None) is None and list(app.tree.get_children()) == _all24
                 assert app._group_btn.cget("text") == "🏷"
@@ -10176,6 +10209,7 @@ def main(gui=True, log=print, only=None):
         rep.check("資料處理：和另一筆 run 相減 / 相除（參考 run）", check_ref_run)
         rep.check("簡報籃：投影片小字寫 run、溫度、處理", check_basket_subline)
         rep.check("數值表：排序、格式、複製", check_value_table)
+        rep.check("自我測試沒有直接叫會跳出選單的函式", check_no_popup_in_tests)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)

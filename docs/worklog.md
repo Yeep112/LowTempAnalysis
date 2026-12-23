@@ -19,6 +19,11 @@
   插入群組列要全部改。改成和 📅 日期一樣的「只看某一組」篩選：`RunsMixin.group_ok / run_groups / group_filter_text / set_group_filter / group_menu`、
   `_visible_runs` 多一步；狀態在 `self._group_filter`（None／("cd", n)／("tag", 名稱)／("notag",)），換資料庫歸零（`app_db`）。按鈕 `_group_btn` 在 📅 旁邊。
   `helptext.ACTIONS` 代碼 `group`（`list: 🏷`）、`guide`。測試在視窗測試「兩筆 IV」那一段。
+- **第一次推，雲端四台（Mac、Windows 3.9／3.11／3.13）全部卡到逾時被取消**：我的視窗測試叫了 `app.group_menu()`，裡面是 `tk_popup`——
+  Windows、Mac 上它會等到選單關掉才回來，Linux（本機 xvfb）馬上回來，所以本機整套過、雲端卡死。修：`group_menu_build()` 只建選單、`group_menu()` 才跳出來，測試叫 build。
+  加了 `check_no_popup_in_tests`：AST 找出所有裡面有 `tk_popup` 的函式（25 個），自我測試的原始碼裡不能出現直接呼叫（`show_search_history` 例外，以前就有）。
+  **以後加選單一律分成 build 和 popup 兩個函式。**
+- 搜尋框 `ttk.Entry(width=8)`：多了 🏷 之後 1366×768 125% 的「全部方向」選單被擠到只剩半個字；搜尋框要的寬度改小（照樣 fill/expand）就放得下。
 - 使用者還沒回積木式量測的兩個問題（重複的量只要等差還是也要任意值；重複到一半失敗要整串停還是跳過）→ 那一項先不動。
 - 改的檔：`gui/{app,app_runs,app_db,guide}.py`、`helptext.py`、`selftest.py`、`README.md`。
 

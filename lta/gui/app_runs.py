@@ -159,6 +159,18 @@ class RunsMixin:
 
     def group_menu(self):
         """🏷：這一類的 run 依「第幾次降溫」和「標籤」各有幾筆，點一個就只看那一組。"""
+        m = self.group_menu_build()
+        try:
+            m.tk_popup(self._group_btn.winfo_rootx(), self._group_btn.winfo_rooty() + self._group_btn.winfo_height())
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                _swallowed()
+
+    def group_menu_build(self):
+        """🏷 的選單（只建、不跳出來）。分開是因為 Windows / Mac 的 tk_popup 會等到選單關掉才回來：
+        自我測試只能叫這個，叫 group_menu() 會整個卡住（v2.124.0 第一次推，雲端四台都卡到逾時）。"""
         g = self.run_groups()
         cur = getattr(self, "_group_filter", None)
         m = tk.Menu(self.root, tearoff=0)
@@ -179,13 +191,7 @@ class RunsMixin:
             m.add_separator()
             m.add_command(label="還沒有可以分的組：在 run 上按右鍵「🏷 標籤…」，或設定冷凍機 log（第幾次降溫）", state="disabled")
         self._last_group_menu = m
-        try:
-            m.tk_popup(self._group_btn.winfo_rootx(), self._group_btn.winfo_rooty() + self._group_btn.winfo_height())
-        finally:
-            try:
-                m.grab_release()
-            except Exception:
-                _swallowed()
+        return m
 
     def _visible_runs(self):
         runs = self._bucket_runs()
