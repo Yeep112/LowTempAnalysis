@@ -71,7 +71,15 @@ def add(app, note=""):
     a = app.current[app.category]
     ids = [it.run_id for it in getattr(app, "last_items", [])]
     db = os.path.basename(getattr(app.db, "path", "") or "")
-    entry = dict(png=name, t=time.time(), title=a.title(app.probe), db=db, runs=ids[:40],
+    temps, proc = [], None
+    try:                                                # v2.122.0：投影片的小字多寫溫度和有沒有處理過
+        tk_ = [float(t) for t in (getattr(getattr(it, "info", None), "T_K", None) for it in getattr(app, "last_items", []))
+               if t is not None and t == t]
+        temps = [min(tk_), max(tk_)] if tk_ else []
+        proc = "原始" if getattr(app, "raw_mode", False) else " · ".join(app.proc_tags(items=app.last_items))
+    except Exception:
+        _swallowed()
+    entry = dict(png=name, t=time.time(), title=a.title(app.probe), db=db, runs=ids[:40], temps=temps, proc=proc,
                  cards=[[str(c[0]), str(c[1])] for c in (getattr(app.result, "cards", None) or [])][:10],
                  params=[[str(k), str(v)] for k, v in app.changed_params()][:12], note=str(note or ""))
     items.append(entry)
@@ -114,6 +122,21 @@ def clear():
     save([])
 
 
+def sub_line(e):
+    """投影片標題下面那行小字：run、溫度（一個值或範圍）、處理（「原始」/ 有哪些 / 沒有）。舊的項目沒有記溫度、處理 → 只寫 run。"""
+    parts = []
+    runs = e.get("runs") or []
+    if runs:
+        parts.append("run " + ", ".join(map(str, runs[:20])) + ("…" if len(runs) > 20 else ""))
+    t = e.get("temps") or []
+    if len(t) == 2:
+        lo, hi = float(t[0]), float(t[1])
+        parts.append(f"T = {lo:.3g} K" if abs(hi - lo) < 1e-9 else f"T = {lo:.3g}–{hi:.3g} K")
+    if e.get("proc") is not None:
+        parts.append("原始資料（沒有處理）" if e["proc"] == "原始" else ("處理：" + e["proc"] if e["proc"] else "沒有平滑、扣背景等處理"))
+    return "　·　".join(parts)
+
+
 def export(path, items=None, title="LowTempAnalysis 圖", author="LowTempAnalysis"):
     """輸出 PowerPoint：封面一頁 + 每張圖一頁（左邊圖、右邊結果卡和參數、下面備註）。回傳頁數。"""
     from ..core import pptx as PP
@@ -134,9 +157,9 @@ def export(path, items=None, title="LowTempAnalysis 圖", author="LowTempAnalysi
         runs = e.get("runs") or []
         head = e.get("title", "") + (f"　{e.get('db', '')}" if e.get("db") else "")
         s.text(0.4, 0.25, 12.5, 0.6, [head], size=20, bold=True)
-        if runs:
-            s.text(0.4, 0.8, 12.5, 0.4, ["run " + ", ".join(map(str, runs[:20])) + ("…" if len(runs) > 20 else "")],
-                   size=11, color="64748B")
+        sub = sub_line(e)
+        if sub:
+            s.text(0.4, 0.8, 12.5, 0.4, [sub], size=11, color="64748B")
         s.image(os.path.join(folder(), e["png"]), 0.4, 1.25, 8.6, 5.6)
         rows = [["結果", ""]] + [list(c) for c in (e.get("cards") or [])]
         y = 1.3

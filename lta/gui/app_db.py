@@ -1143,8 +1143,10 @@ class DbMixin:
             try:
                 from ..core import quiet as _Q
                 kids = [str(w) for w in self.root.winfo_children()][:8]
-                _Q.note("畫面不在的 App 還在輪詢", f"已停止；gen={getattr(self, '_gen', '?')}、佇列裡還有 {self._queue.qsize()} 則、"
-                        f"視窗現在的子元件 {kids}")
+                _Q.note("畫面不在的 App 還在輪詢", f"已停止；第 {getattr(self, '_made_no', '?')} 個 App（總共建過 {getattr(type(self), '_made', '?')} 個）、"
+                        f"建好後 {time.time() - getattr(self, '_born', time.time()):.1f} s、"
+                        f"rebuild 過={getattr(self, '_rebuilt_at', None) is not None}、gen={getattr(self, '_gen', '?')}、"
+                        f"佇列裡還有 {self._queue.qsize()} 則、視窗現在的子元件 {kids}")
             except Exception:
                 _swallowed()
             return

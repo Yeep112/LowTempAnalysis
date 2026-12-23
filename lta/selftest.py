@@ -1916,6 +1916,17 @@ def check_ref_run():
     return "相減、相除、內插、色圖逐條、參考先做前面的步驟、錯誤訊息"
 
 
+def check_basket_subline():
+    """v2.122.0：簡報籃輸出的投影片，標題下面那行小字寫 run、溫度、有沒有處理過；舊的項目照舊只寫 run。"""
+    from .gui import basket_ui as B
+    assert B.sub_line({"runs": [9, 11]}) == "run 9, 11"
+    assert B.sub_line({"runs": [9], "temps": [1.6, 1.6], "proc": ""}) == "run 9　·　T = 1.6 K　·　沒有平滑、扣背景等處理"
+    assert B.sub_line({"runs": [1, 2], "temps": [1.6, 2.8], "proc": "平滑 5 · B − B₀"}) == "run 1, 2　·　T = 1.6–2.8 K　·　處理：平滑 5 · B − B₀"
+    assert B.sub_line({"runs": [3], "temps": [], "proc": "原始"}) == "run 3　·　原始資料（沒有處理）"
+    assert B.sub_line({}) == "" and B.sub_line({"runs": list(range(30))}).endswith("…")
+    return "run · 溫度 · 處理"
+
+
 def check_b0_optional():
     """v2.113.0（使用者）：預設看原始資料——找 B₀（切換電流最大處當原點）是附加功能，預設關；勾了才平移。"""
     from .core.registry import load_analyses
@@ -10076,6 +10087,7 @@ def main(gui=True, log=print, only=None):
         rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
         rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)
         rep.check("資料處理：和另一筆 run 相減 / 相除（參考 run）", check_ref_run)
+        rep.check("簡報籃：投影片小字寫 run、溫度、處理", check_basket_subline)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)

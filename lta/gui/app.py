@@ -248,6 +248,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def __init__(self, root, db_path=None, restore=None, open_run=None, open_problem="", open_request=None):
         self.root = root
         self._dead = False
+        App._made = getattr(App, "_made", 0) + 1          # v2.122.0：第幾個 App（查「畫面不在的 App 還在輪詢」用）
+        self._made_no, self._born, self._rebuilt_at = App._made, time.time(), None
         req = dict(open_request or {})
         if open_run is not None:
             req.setdefault("runs", [open_run])
@@ -562,6 +564,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                      history=(self._history, self._redo), cond=dict(self.cond), probe=self.probe)
         self._save_sash()
         self._dead = True
+        self._rebuilt_at = time.time()
         self._gen += 1
         for w in self.root.winfo_children():
             if not isinstance(w, tk.Toplevel):
