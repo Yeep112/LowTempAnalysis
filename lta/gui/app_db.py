@@ -1212,11 +1212,23 @@ class DbMixin:
             # v2.119.0：處理某一則背景結果時出錯，以前整個輪詢就停了（之後畫的圖、讀的資料都不會再出現，要重開軟體）。
             # 使用者電腦 2026-12-23 12:57 的 error.log 就是這樣：status() 碰到已經不在的元件。現在照樣記錯誤，然後繼續。
             self._poll_errors = getattr(self, "_poll_errors", 0) + 1
-            try:
-                self.root.report_callback_exception(*sys.exc_info())
-            except Exception:
-                _swallowed()
+            et, ev, tb = sys.exc_info()
+            sig = (et.__name__, str(ev)[:200])
+            last = getattr(self, "_poll_err_last", None)
+            now = time.time()
+            if last is None or last[0] != sig or now - last[1] > 30:     # 同一個錯一直來：30 秒內只報一次（不然錯誤視窗會一直跳）
+                self._poll_err_last = (sig, now)
+                try:
+                    self.root.report_callback_exception(et, ev, tb)
+                except Exception:
+                    _swallowed()
+            et = ev = tb = None
+        # v2.119.0：只留一條輪詢。以前每叫一次就多排一個 after —— 軟體自己只有一條所以沒事，但測試、截圖、效能量測的程式
+        # 會手動叫 _poll_queue()（每 5 ms 一次），排程越疊越多（幾千條、每條每 0.2 秒醒一次），慢的機器上會像卡住一樣。
         try:
-            self.root.after(60 if self._compute_job else 200, self._poll_queue)
+            job = getattr(self, "_poll_job", None)
+            if job is not None:
+                self.root.after_cancel(job)
+            self._poll_job = self.root.after(60 if self._compute_job else 200, self._poll_queue)
         except tk.TclError:                              # 視窗已經關了
             _swallowed()

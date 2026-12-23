@@ -6132,6 +6132,15 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert "_poll_queue" in _after19, "出錯之後還是要排下一次輪詢"
                 app._poll_queue()                                   # 排在後面的那一則下一次照樣處理
                 assert app.status_var.get() == "輪詢還活著", app.status_var.get()
+                # 手動叫很多次也只有一條輪詢排著（以前每叫一次多一條，測試跑久了幾千條一起醒）
+                _jobs19 = lambda: [j_ for j_ in root.tk.call("after", "info")                       # noqa: E731
+                                   if "_poll_queue" in str(root.tk.call("after", "info", j_))]
+                for _k19 in range(25):
+                    app._poll_queue()
+                assert len(_jobs19()) == 1, f"排著 {len(_jobs19())} 條輪詢（只能有一條）"
+                app._queue.put(("update", ()))                      # 同一個錯馬上又來：只算次數，不再跳一次錯誤視窗
+                app._poll_queue()
+                assert _rep19 == ["RuntimeError"] and app._poll_errors == _n19 + 2, (_rep19, app._poll_errors)
             finally:
                 root.report_callback_exception = _orig_rep19
                 app._on_update_info = _orig_upd19

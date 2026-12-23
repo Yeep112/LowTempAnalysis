@@ -27,6 +27,13 @@
 - **啟動時間**：12:57 那筆 `startup_steps` 沒有 scipy.signal、總共 2.51 s（之前中位數 3.0 s），但同一秒的 traceback 是舊版的行號，那一次可能是新舊檔混著跑，
   不能當成確定的數字。等使用者下次正常開軟體再讀。
 - `swallowed_errors` 讀到 0（那個行程還沒有 `quiet`）。
+- 同一個錯 30 秒內只回報一次（`_poll_err_last`）：真的軟體的回報會跳錯誤視窗（`launcher._report_callback`），輪詢不停之後同一個錯可能每 0.2 秒來一次。
+- **雲端有一次卡住，原因不明**：第一次推 v2.119.0，截圖那一台的「介面操作效能」（`python -m lta perf`，只是量測）在畫完 T_c 那張之後 9 分鐘沒有任何輸出，
+  整台逾時 → 整輪 cancelled。同一個 commit 重跑 74 秒就過，本機也正常。沒有 traceback，不知道卡在哪。先在 workflow 給那一步 `timeout-minutes: 6`
+  （卡住就跳過，不拖垮整輪）。**如果再發生**：`lta/perf.py` 的 `settle` 每 5 ms 手動叫一次 `_poll_queue`，而 `_poll_queue` 每次都會再排一個 `after`，
+  排程會越疊越多——這是最可疑的地方。**同一版就修了**：`_poll_queue` 排下一次之前先 `after_cancel` 上一個（`_poll_job`），永遠只有一條；
+  視窗測試手動叫 25 次後用 `after info` 確認只排著一條。軟體自己本來就只有一條，行為不變；受影響的是 selftest、screenshot、perf 這些手動叫的程式。
+  這是不是那次卡住的原因沒有證據（重跑就過了），只是把最可疑的拿掉。
 - 測試：視窗測試裡讓 `_on_update_info` 丟錯 → `_poll_queue()` 不往外丟、有回報、有排下一次、下一則照樣處理；`status_dot` 換成已經 destroy 的元件 → `status()` 不出錯。
 - 改的檔：`gui/app_db.py`、`gui/app.py`、`selftest.py`。
 

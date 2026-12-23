@@ -355,7 +355,7 @@ class App(DbMixin, RawMixin, OutputMixin, MeasureMixin):
             # 左欄的功能卡、參數區（含說明卡）在視窗出現之後才補上：先讓使用者看到畫面（啟動快約 0.5 秒）
             root.after(1, self._load_feature_list)
         self._welcome()
-        root.after(200, self._poll_queue)
+        self._poll_job = root.after(200, self._poll_queue)
         root.after(4000, self._setup_yeep_links)
         root.after(6000, self._sweep_temp)                 # 清掉以前當掉 / 測試中斷留下的暫存（超過兩天的 lta_*）
         root.after(5000, self._net_start)                  # 狀態列的網路狀態：開軟體時看一次（離線模式不連網）
