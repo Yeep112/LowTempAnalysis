@@ -73,6 +73,14 @@ def font(size=10, weight="normal"):
     return (FONT_FAMILY, size, weight)
 
 
+def desc_size():
+    """說明小字的大小（v2.116.0 字級層次）：螢幕夠高（可用高度 ≥ 1000）用 9，不然 8（矮螢幕要省高度）。"""
+    try:
+        return 9 if int((SCREEN.get("logical") or (0, 0))[1]) >= 1000 else 8
+    except (TypeError, ValueError, IndexError):
+        return 8
+
+
 # ---------------------------------------------------------------------------
 # 介面大小（依螢幕自動判斷，或在設定裡選 80%–175%）
 # ---------------------------------------------------------------------------

@@ -92,6 +92,64 @@ def gradient(master, w, h, c1, c2, radius=0):
     return img
 
 
+def corner(master, radius, outside, border, inside, where="nw"):
+    """卡片圓角用的小圖（radius × radius）：弧線外面 = 卡片後面的底色、弧線 = 邊框色、裡面 = 卡片的顏色。
+    where："nw" / "ne" / "sw" / "se"（哪一個角）。有快取。"""
+    r = max(int(radius), 2)
+    key = (str(master), "corner", r, outside, border, inside, where)
+    img = _CACHE.get(key)
+    if img is not None:
+        return img
+    rows = []
+    for y in range(r):
+        row = []
+        for x in range(r):
+            d = ((r - x - 0.5) ** 2 + (r - y - 0.5) ** 2) ** 0.5       # 到圓心（右下角那一點）的距離
+            row.append(outside if d > r else border if d > r - 1.15 else inside)
+        rows.append(row)
+    if "e" in where:
+        rows = [list(reversed(row)) for row in rows]
+    if "s" in where:
+        rows = list(reversed(rows))
+    img = tk.PhotoImage(master=master, width=r, height=r)
+    img.put(" ".join("{" + " ".join(row) + "}" for row in rows))
+    MAKES[0] += 1
+    _CACHE[key] = img
+    _ORDER.append(key)
+    while len(_ORDER) > CACHE_MAX:
+        _CACHE.pop(_ORDER.pop(0), None)
+    return img
+
+
+def draw_empty_art(cv, w, h, accent="1D"):
+    """空白畫面的小示意圖（畫在 Canvas 上）：一張色圖、一條切線、一條曲線 —— 開了資料庫之後會看到的東西。"""
+    a = T.ACCENTS.get(accent) or next(iter(T.ACCENTS.values()))
+    c1, c2 = pair(accent)
+    cv.delete("all")
+    pad = max(int(h * 0.08), 4)
+    mw = int(w * 0.46)
+    cols = ramp(T.mix_color(c1, T.CARD, 0.82), c2, 9)
+    n = 9
+    cw_, ch_ = (mw - pad) / n, (h - 2 * pad) / n
+    for i in range(n):                                    # 色圖：中間亮的菱形（像干涉圖案）
+        for j in range(n):
+            k = max(0, 8 - int(abs(i - 4) * 1.6 + abs(j - 4) * 1.6))
+            cv.create_rectangle(pad + i * cw_, pad + j * ch_, pad + (i + 1) * cw_ + 1, pad + (j + 1) * ch_ + 1,
+                                fill=cols[k], outline="")
+    xc = pad + 4.5 * cw_
+    cv.create_line(xc, pad, xc, h - pad, fill=a["main"], width=2)          # 切線
+    x0, x1 = mw + pad * 2, w - pad
+    cv.create_line(x0, h - pad, x1, h - pad, fill=T.BORDER)                # 右邊：一條 IV 曲線
+    cv.create_line(x0, pad, x0, h - pad, fill=T.BORDER)
+    pts = []
+    for t in range(41):
+        u = t / 40.0 * 2 - 1
+        v = 0.0 if abs(u) < 0.35 else (abs(u) - 0.35) / 0.65 * (1 if u > 0 else -1)
+        pts += [x0 + (u + 1) / 2 * (x1 - x0), (h / 2) - v * (h / 2 - pad * 1.5)]
+    cv.create_line(*pts, fill=a["main"], width=2, smooth=True)
+    return cv
+
+
 def clear_cache():
     _CACHE.clear()
     del _ORDER[:]

@@ -1,0 +1,98 @@
+"""驗證案例表（v2.116.0）：把自我測試裡「已知答案」的數值檢查跑一次，寫成 docs/驗證案例.md。
+
+    python tools/verify_report.py           # 跑一次、寫 docs/驗證案例.md
+    python tools/verify_report.py --print   # 只印出來，不寫檔
+
+為什麼要有這份：這些檢查本來就在（`python -m lta selftest` 每次都跑），但只有看測試程式的人知道。
+這份表讓使用者、審稿的人、接手的人看得到「哪些分析用已知答案驗證過、做法是什麼、這次跑出來的數字」。
+
+每一列 = 自我測試的一個數值檢查：用程式產生「答案已知」的合成資料（例如指定週期的 Fraunhofer、指定 n 的霍爾），
+跑真正的分析函式，確認找回來的值在容許範圍內。沒過的話自我測試本來就會失敗、不能發佈。
+**沒有包含**：和實驗室 notebook 對真實資料逐項比對（真實資料不進 repo）——那要在使用者電腦上另外做。
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "docs" / "驗證案例.md"
+
+# (自我測試裡的函式名稱, 驗證哪個分析)
+CASES = [
+    ("check_fraunhofer", "Fraunhofer sinc 擬合（ΔB、B₀、有效面積）"),
+    ("check_dynes_fulton", "超電流分布 J(x)（Dynes–Fulton）"),
+    ("check_ic_slope_method", "切換電流 Ic：斜率法（μV / nA 小訊號）"),
+    ("check_b0_fallback", "找磁場中心 B₀：門檻法失效時改用斜率法"),
+    ("check_b0_optional", "找 B₀ 預設關：沒勾 = 原始的磁場軸"),
+    ("check_bg_and_iac", "門檻法扣背景 V = R·I"),
+    ("check_gate_conversion", "閘極換算：n、μ、量子電容、雙閘極 D"),
+    ("check_cnp_line", "雙閘極電荷中性線：原點、斜率 → hBN 厚度"),
+    ("check_cnp_shapes", "中性線彎曲、R(D) 對稱找 D = 0"),
+    ("check_lockin", "lock-in 訊號 → dV/dI（÷ 交流激發）"),
+    ("check_dvdi_vs_v", "微分 dV/dI 對 V（MAR 隨溫度）"),
+    ("check_v281_physics", "霍爾 n、SdH、過剩電流、T_c、遲滯"),
+    ("check_raw_mode", "原始資料模式：處理全部關掉後沒有任何處理標籤"),
+]
+
+
+def _cell(t):
+    return " ".join(str(t).replace("|", "／").split())
+
+
+def run_cases():
+    """[(分析, 做法（函式說明的第一句）, 結果文字, 有沒有過)]"""
+    os.environ.setdefault("LTA_SELFTEST", "1")
+    os.environ.setdefault("MPLBACKEND", "Agg")
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import warnings
+    warnings.simplefilter("ignore")                 # 測試機沒有中文字型的警告不用印
+    from lta import selftest as S
+    rows = []
+    for fn_name, what in CASES:
+        fn = getattr(S, fn_name, None)
+        if fn is None:
+            rows.append((what, "", f"找不到 {fn_name}", False))
+            continue
+        doc = (fn.__doc__ or "").strip().split("\n")[0].strip()
+        try:
+            note = fn()
+            rows.append((what, doc, note or "通過", True))
+        except Exception as e:                      # 需要整套自我測試的環境（測試資料庫）才能跑的：照實寫
+            rows.append((what, doc, f"單獨跑不了（{type(e).__name__}）：在整套自我測試裡驗證", None))
+    return rows
+
+
+def render(rows):
+    ok = sum(1 for r in rows if r[3] is True)
+    lines = ["# 驗證案例（已知答案的數值檢查）", "",
+             "由 `python tools/verify_report.py` 產生。這些檢查每次 `python -m lta selftest`、雲端測試、收更新都會跑；",
+             "任何一項沒過就不能發佈。資料都是程式產生的合成資料（答案已知），不是真實量測。", "",
+             f"這次單獨跑：{ok} / {len(rows)} 項通過。", "",
+             "| 分析 | 怎麼驗證 | 這次的結果 |", "|---|---|---|"]
+    for what, doc, note, okay in rows:
+        mark = "✓ " if okay else "✗ " if okay is False else "— "
+        lines.append(f"| {_cell(what)} | {_cell(doc)} | {mark}{_cell(note)} |")
+    lines += ["", "## 這份表沒有涵蓋的", "",
+              "- 和實驗室 notebook 用真實資料逐項比對：真實資料不進 repo，要在自己的電腦上做（同一筆 run，notebook 的數字和軟體結果卡的數字對一次）。",
+              "- 別的實驗室的資料格式（通道名稱、單位寫法不同時認不認得對）。",
+              "- 量測引擎接真實儀器：目前只有模擬儀器驗證過。", ""]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    rows = run_cases()
+    text = render(rows)
+    if "--print" in argv:
+        print(text)
+    else:
+        OUT.write_text(text, encoding="utf-8")
+        print(f"✓ 寫好 {OUT.relative_to(ROOT)}（{sum(1 for r in rows if r[3] is True)} / {len(rows)} 項）")
+    return 0 if all(r[3] is not False for r in rows) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

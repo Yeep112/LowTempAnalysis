@@ -4368,7 +4368,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
                             "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂"),
                             "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ"), "erase": ("⌫ 橡皮擦", "⌫"),
-                            "more": ("⋯ 更多", "⋯ 更多"), "raw": ("◇ 原始", "◇")}
+                            "more": ("⋯ 更多", "⋯ 更多"), "raw": ("◇ 原始", "◇原")}
         self._icon_btns["more"] = self._more_btn
         self._icons_compact = False
         for key in self._icon_texts:
@@ -4704,6 +4704,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         items.append(("🗂 成果庫（存過的圖、CSV、結果檔、筆記、論文圖板）", self.open_library))
         items.append(("📊 分析範本：套到很多筆 → 總表、報告", lambda: self.open_summary()))
         items.append(("📜 複製成 Python 程式碼（貼進 Jupyter 畫出一樣的圖）", self.copy_python))
+        items.append(("🧾 複製方法段落（功能、參數、處理、版本 → 貼進論文／紀錄）", self.copy_methods))
         items.append(("🌐 存成互動 HTML（對方用瀏覽器縮放、看數值）", self.save_html_dialog))
         items.append(("🌡 冷凍機 log（量測時的溫度）", lambda: self.open_fridge()))
         items.append(("", None))
@@ -4846,6 +4847,7 @@ class App(RawMixin, OutputMixin, MeasureMixin):
             return False
         sty = pre["style"]
         self.plot_style["lw"] = float(sty.get("lw") or 0)
+        self.plot_style["clean"] = bool(sty.get("clean"))        # v2.116.0「簡潔」：少框線、淡格線
         for key, _ in ST.FIELDS:
             if key in sty and key in self.style_vars:
                 self.style_vars[key].set(f"{float(sty[key]):g}")
@@ -4995,8 +4997,9 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         isl = getattr(self, "island", None)
         if isl is not None:
             isl.place()
-        from .widgets import repaint_shadows
+        from .widgets import repaint_shadows, repaint_corners
         repaint_shadows()
+        repaint_corners()
         return _FX.ON
 
     def _island_click(self):
@@ -14091,7 +14094,15 @@ class App(RawMixin, OutputMixin, MeasureMixin):
         self._hide_open_card()
         cw = self.canvas.get_tk_widget()
         f = tk.Frame(cw, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER, padx=T.px(18), pady=T.px(14))
+        from . import fx as _FX
+        if _FX.ON:                                       # v2.116.0：小示意圖（色圖＋切線＋曲線）和三個步驟，不只是字
+            art = tk.Canvas(f, width=T.px(300), height=T.px(96), bg=T.CARD, highlightthickness=0, bd=0)
+            art.pack(anchor="w", pady=(0, T.px(8)))
+            _FX.draw_empty_art(art, T.px(300), T.px(96), self.category)
+            self._open_card_art = art
         tk.Label(f, text="⓪ 先開一個資料庫（qcodes 的 .db）", bg=T.CARD, fg=T.TEXT, font=T.font(12, "bold")).pack(anchor="w")
+        tk.Label(f, text="① 左邊選量測方式和圖的種類　② 中間勾要看的 run　③ 圖就畫在這裡", bg=T.CARD, fg=T.MUTED,
+                 font=T.font(9)).pack(anchor="w", pady=(T.px(2), 0))
         b = ttk.Button(f, text="▤ 開啟資料庫…", style="Accent.TButton", command=self._browse_db)
         b.pack(anchor="w", pady=(T.px(8), T.px(4)))
         Tooltip(b, "選一個 qcodes 的 .db 檔；之後開軟體會自動回到上次看的那個")

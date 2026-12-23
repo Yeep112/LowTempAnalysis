@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 
-DEFAULT_STYLE = dict(grid=True, xlabel=12, ylabel=12, cbar=12, ticks=10, legend=8, title=11, lw=0,
+DEFAULT_STYLE = dict(grid=True, xlabel=12, ylabel=12, cbar=12, ticks=10, legend=8, title=11, lw=0, clean=False,
                      layout="左右並排（可捲動）", panel_w=520, panel_h=380,
                      size_mode="填滿視窗", fig_w=1400, fig_h=800)
 SIZE_MODES = ["填滿視窗", "固定大小"]
@@ -54,6 +54,9 @@ STYLE_PRESETS = {
                             export=dict(mode="fixed", w_cm=8.5, h_cm=6.0, font="8 pt")),
     "論文用（雙欄 17 cm）": dict(style=dict(xlabel=10, ylabel=10, cbar=10, ticks=9, legend=8, title=10, lw=1.2),
                            export=dict(mode="fixed", w_cm=17.0, h_cm=12.0, font="9 pt")),
+    # v2.116.0：簡潔 —— 上面、右邊的框線拿掉，格線很淡，刻度朝外（字的大小和螢幕用一樣）
+    "簡潔（少框線、淡格線）": dict(style=dict(xlabel=12, ylabel=12, cbar=12, ticks=10, legend=8, title=11, lw=1.4, clean=True),
+                           export=dict(mode="screen")),
     "簡報用（字大、線粗）": dict(style=dict(xlabel=16, ylabel=16, cbar=14, ticks=13, legend=12, title=16, lw=2.2),
                           export=dict(mode="fixed", w_cm=25.4, h_cm=14.3, font="12 pt")),
 }
@@ -78,6 +81,35 @@ def colorbar_axes(fig):
     return out
 
 
+def _is_twin(fig, ax):
+    """和別的座標軸疊在同一個位置（twinx 的右邊 Y 軸…）：框線不能拿掉。"""
+    try:
+        b = ax.get_position().bounds
+        return any(o is not ax and all(abs(u - v) < 1e-6 for u, v in zip(o.get_position().bounds, b)) for o in fig.axes)
+    except Exception:
+        return True
+
+
+def _clean_axes(fig, ax, clean, skip, grid):
+    """「簡潔」樣式：上、右框線拿掉，格線很淡，刻度朝外。色圖、3D、疊在一起的雙 Y 軸不動。換回別的樣式時還原。"""
+    if skip or _is_twin(fig, ax):
+        return False
+    was = getattr(ax, "_lta_clean", False)
+    if not clean and not was:
+        return False
+    for side in ("top", "right"):
+        if side in ax.spines:
+            ax.spines[side].set_visible(not clean)
+    import matplotlib as mpl
+    rc = mpl.rcParams
+    ax.tick_params(direction="out" if clean else rc["xtick.direction"])
+    if grid:
+        ax.grid(True, alpha=0.22 if clean else float(rc["grid.alpha"]),
+                linewidth=0.5 if clean else float(rc["grid.linewidth"]))
+    ax._lta_clean = bool(clean)
+    return True
+
+
 def apply_style(fig, st):
     """把樣式套到圖上所有座標軸。"""
     st = {**DEFAULT_STYLE, **(st or {})}
@@ -95,6 +127,7 @@ def apply_style(fig, st):
             ax.zaxis.label.set_size(st["ylabel"])
         is_map = any(getattr(c, "lta_grid", None) is not None for c in list(ax.collections) + list(ax.images))
         ax.grid(bool(st["grid"]) and not is_map)
+        _clean_axes(fig, ax, bool(st.get("clean")), is_map or is3d, bool(st["grid"]))
         ax.xaxis.label.set_size(st["xlabel"])
         ax.yaxis.label.set_size(st["ylabel"])
         ax.tick_params(labelsize=st["ticks"])

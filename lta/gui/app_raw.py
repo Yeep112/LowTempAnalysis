@@ -104,7 +104,7 @@ class RawMixin:
         if getattr(self, "_icon_btns", {}).get("raw") is None:
             return
         try:
-            self._set_icon_text("raw", "◆ 原始" if self.raw_mode else "◇ 原始", "◆" if self.raw_mode else "◇")
+            self._set_icon_text("raw", "◆ 原始" if self.raw_mode else "◇ 原始", "◆原" if self.raw_mode else "◇原")
             self._icon_btns["raw"].configure(style="SmallAccent.TButton" if self.raw_mode else "Small.TButton")
             self._icon_row.after_idle(self._icon_row.reflow)
         except (tk.TclError, AttributeError):
@@ -192,3 +192,56 @@ class RawMixin:
                 self._icon_row.after_idle(self._icon_row.reflow)
         except tk.TclError:
             pass
+
+    # ------------------------------------------------------------------ 方法段落（v2.116.0）
+    def methods_text(self):
+        """這張圖是怎麼做出來的，寫成可以貼進論文／實驗紀錄的一段字（中文一段、英文一句）：
+        功能、run、量測值、和預設不同的參數、有作用的處理、軟體版本。原始資料模式、沒有處理都會寫明。"""
+        from .. import __version__
+        a = self.current[self.category]
+        items = list(getattr(self, "last_items", None) or [])
+        ids = [it.run_id for it in items] or [r.run_id for r in self._selected_infos()]
+        runs = (f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）") if ids else "（沒有選 run）"
+        db = self.db.name if self.db else ""
+        chans = []
+        for it in items:
+            ch = getattr(it, "measured", None)
+            if ch and ch not in chans:
+                chans.append(ch)
+        try:
+            p = self._params(per_item=False)
+        except Exception:
+            p = {}
+        changed = []
+        for q in a.global_params:
+            if q.key in p and not RG._same_value(p[q.key], q.default) and not getattr(q, "aux", False):
+                v = p[q.key]
+                changed.append((q.label.split("（")[0], q.key, "是" if v is True else "否" if v is False else v))
+        tags = self.proc_tags(a, None, items or None)
+        proc_zh = "原始資料模式（平滑、扣背景、B₀ 平移、資料處理都沒有套用）" if self.raw_mode else \
+            ("有做的處理：" + TAG_SEP.join(tags) if tags else "沒有做平滑、扣背景或其他處理")
+        zh = (f"分析功能「{a.name}」，{runs}" + (f"，資料庫 {db}" if db else "") + (f"，量測值 {'、'.join(chans[:3])}" if chans else "") + "。"
+              + ("和預設不同的參數：" + "；".join(f"{lab} = {v}" for lab, _k, v in changed) + "。" if changed else "參數都是預設值。")
+              + proc_zh + f"。軟體：LowTempAnalysis v{__version__}。")
+        rr = (f"run {ids[0]}" if len(ids) == 1 else f"runs {min(ids)}-{max(ids)} ({len(ids)} runs)") if ids else "no run selected"
+        proc_en = "raw-data mode (no smoothing, background subtraction, field re-centring or pipeline steps applied)" if self.raw_mode \
+            else ("processing applied: " + ", ".join(tags) if tags else "no smoothing or background subtraction applied")
+        en = (f"Data were analysed with LowTempAnalysis v{__version__} (analysis \"{a.name}\"; {rr}"
+              + (f"; database {db}" if db else "")
+              + ("; non-default parameters: " + ", ".join(f"{k}={v}" for _l, k, v in changed) if changed else "; default parameters")
+              + f"; {proc_en}).")
+        return zh + "\n\n" + en
+
+    def copy_methods(self):
+        """🧾 複製方法段落到剪貼簿。回傳那段字。"""
+        if getattr(self, "result", None) is None:
+            self.status("先畫一張圖，才有方法可以寫", "warn")
+            return ""
+        text = self.methods_text()
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+        except tk.TclError:
+            pass
+        self.status("已複製方法段落（功能、run、參數、處理、版本；中文一段、英文一句）：貼進論文或實驗紀錄", "ok")
+        return text

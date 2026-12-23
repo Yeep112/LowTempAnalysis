@@ -13,6 +13,28 @@
 （目前沒有）
 
 
+## v2.116.0（2026-12-23，低溫分析的對話）— 外觀第二批（圓角卡片、空白畫面、簡潔樣式、字級）、方法段落、驗證案例表
+
+使用者 2026-12-23：「用收購方的角度審視」→ 我列了優缺點 →「把短處補起來」「長處繼續放大」「繼續審視然後持續更新」。這一版先做便宜又有用的。
+**審視時我說錯的一點**：我說「數值正確性的證據不足」——其實 `selftest.py` 裡本來就有十幾個對已知答案的數值檢查（Fraunhofer ΔB、hBN 厚度 57.8 nm 找回 57.8 nm…），
+只是沒有任何文件看得到。真的缺的是「和 notebook 用真實資料逐項比對」（真實資料不進 repo，要在使用者電腦做）。已經跟使用者更正。
+
+- **圓角卡片**：`widgets.round_corners(outer)`（`card()` 自動叫）：四個角各蓋一個小 Label，圖是 `fx.corner()`（外面 = 卡片上一層的底色、弧線 = 邊框色、裡面 = 卡片色）。
+  `place(x=-1, y=-1)` 蓋到邊框那一圈上。`CORNERS`、`repaint_corners()`（`apply_fx` 會叫；外觀效果關掉 = `place_forget`）。卡片的結構沒有改。
+- **空白畫面**：`fx.draw_empty_art(canvas, w, h, accent)` 畫在 `_show_open_card` 的卡片最上面（fx 開著才有），多一行三步驟。
+- **簡潔樣式**：`style.DEFAULT_STYLE["clean"]`、`STYLE_PRESETS["簡潔（少框線、淡格線）"]`、`style._clean_axes`（色圖、3D、位置一樣的雙軸不動；`ax._lta_clean` 記著，換回時還原成 rcParams 的值）。
+  `apply_style_preset` 把 `clean` 寫進 `plot_style`。
+- **字級**：`theme.desc_size()`（可用高度 ≥ 1000 → 9，不然 8），只用在 `FeatureList` 的說明小字。其他 T.font(8) 沒動（app.py 還有 38 處，下次再看哪些該跟著）。
+- **方法段落**：`RawMixin.methods_text()` / `copy_methods()`（`app_raw.py`）；⋯ 更多、`helptext.ACTIONS` 代碼 `methods`、`guide` 對應。
+- **驗證案例表**：`tools/verify_report.py`（`CASES` = 自我測試裡的函式名稱 → 跑一次把回傳的說明寫成 `docs/驗證案例.md`）。`check_v2116` 檢查每個案例都在、文件都列到、沒有 ✗。
+  加新的數值檢查時：函式要回傳一句帶數字的說明，再加進 `CASES`、重跑工具。
+- 縮成圖示時「原始」= 「◇原」。
+- **沒做**：轉場（Tk 沒有半透明）；深色模式重調（要看使用者電腦的實際畫面）；統一圖示（v2.83.0 已經有單色字形，這次只補了「◇原」）。
+- **審視找到、還沒處理的**（下一步的候選）：非測試的程式有 1,564 個 except，其中 345 個是 `except Exception: pass`（錯誤被吞掉，使用者和開發的人都看不到）；
+  `map_with_cut` 一個函式 517 行；`app.py` 14,900 行。打算：先加一個很輕的「被吞掉的錯誤」計數（不改行為），再一次搬一塊拆 `app.py`。
+- 改的檔：`gui/{fx,widgets,app,app_raw,style,theme,guide}.py`、`helptext.py`、`selftest.py`、`tools/verify_report.py`（新）、`docs/驗證案例.md`（新）、`README.md`。
+
+
 ## v2.115.0（2026-12-23，低溫分析的對話）— 原始資料模式、處理標籤、第一條切線在 B = 0；外觀效果（回饋按鈕、漸層、動態島）
 
 使用者 2026-12-23：貼回 16 項建議（全部要做，依序）＋「看起來有點陽春，加一點美感：回饋性按鈕、漸層色、動態島」＋外觀 13 項「都做吧」、總開關要加。

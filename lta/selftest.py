@@ -1737,6 +1737,55 @@ def check_fx():
     return f"漸層 {len(r)} 色、圓角 {cuts}、主題 {len(THEME_PRESETS)} 套"
 
 
+def check_v2116():
+    """v2.116.0：圓角卡片的小圖、說明小字的大小、圖的「簡潔」樣式、驗證案例表列得出每一項。"""
+    from .gui import fx as FX, theme as T_, style as ST
+    assert FX.corner_cuts(9)[0] > FX.corner_cuts(9)[-1]
+    old = dict(T_.SCREEN)
+    try:
+        T_.SCREEN.clear()
+        T_.SCREEN.update(logical=(1920, 1200))
+        assert T_.desc_size() == 9
+        T_.SCREEN.update(logical=(1093, 614))
+        assert T_.desc_size() == 8
+        T_.SCREEN.clear()
+        assert T_.desc_size() == 8
+    finally:
+        T_.SCREEN.clear()
+        T_.SCREEN.update(old)
+    from matplotlib.figure import Figure
+    name = "簡潔（少框線、淡格線）"
+    assert name in ST.STYLE_PRESETS and ST.STYLE_PRESETS[name]["style"]["clean"] is True
+    assert ST.DEFAULT_STYLE["clean"] is False
+    fig = Figure()
+    ax = fig.add_subplot(111)
+    ax.plot([0, 1], [0, 1])
+    ST.apply_style(fig, dict(ST.DEFAULT_STYLE))
+    assert ax.spines["top"].get_visible() and not getattr(ax, "_lta_clean", False), "平常的樣式不能動框線"
+    ST.apply_style(fig, dict(ST.DEFAULT_STYLE, **ST.STYLE_PRESETS[name]["style"]))
+    assert not ax.spines["top"].get_visible() and not ax.spines["right"].get_visible() and ax.spines["left"].get_visible()
+    ST.apply_style(fig, dict(ST.DEFAULT_STYLE))
+    assert ax.spines["top"].get_visible() and ax.spines["right"].get_visible(), "換回別的樣式要還原"
+    fig2 = Figure()
+    a1 = fig2.add_subplot(111)
+    a2 = a1.twinx()                                                   # 雙 Y 軸：右邊的框線是第二個軸，不能拿掉
+    ST.apply_style(fig2, dict(ST.DEFAULT_STYLE, **ST.STYLE_PRESETS[name]["style"]))
+    assert a1.spines["right"].get_visible() and a2.spines["right"].get_visible()
+    # 驗證案例表：每一個案例都是自我測試裡真的有的檢查，文件每一項都列到
+    import importlib.util
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location("lta_verify_report", os.path.join(here, "tools", "verify_report.py"))
+    VR = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(VR)
+    me = sys.modules[__name__]
+    doc = open(os.path.join(here, "docs", "驗證案例.md"), encoding="utf-8").read()
+    for fn_name, what in VR.CASES:
+        assert callable(getattr(me, fn_name, None)), f"驗證案例表列的 {fn_name} 不在自我測試裡"
+        assert VR._cell(what) in doc, f"docs/驗證案例.md 沒有「{what}」：跑 python tools/verify_report.py"
+    assert "✗" not in doc, "驗證案例表裡有沒過的"
+    return f"簡潔樣式、字級、驗證案例 {len(VR.CASES)} 項"
+
+
 def check_b0_optional():
     """v2.113.0（使用者）：預設看原始資料——找 B₀（切換電流最大處當原點）是附加功能，預設關；勾了才平移。"""
     from .core.registry import load_analyses
@@ -6005,6 +6054,25 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app.plot_btn.colors()["normal"][0] == app.plot_btn.colors()["normal"][1], "關掉 → 單色"
             assert app.apply_fx(True) is True and _is15.shown
             root.update()
+            # v2.116.0：圓角卡片（外觀效果關掉就回到直角）、方法段落
+            from .gui import widgets as _W16
+            _c16 = [labs for outer, labs in _W16.CORNERS if outer.winfo_exists()]
+            assert len(_c16) >= 3 and all(len(l_) == 4 and all(x_.winfo_manager() == "place" for x_ in l_) for l_ in _c16), "三張卡片都要有圓角"
+            app.apply_fx(False)
+            assert all(not x_.winfo_manager() for l_ in _c16 for x_ in l_), "外觀效果關掉 → 直角"
+            app.apply_fx(True)
+            assert all(x_.winfo_manager() == "place" for l_ in _c16 for x_ in l_)
+            _m16 = app.methods_text()
+            from . import __version__ as _ver16
+            assert app.current[app.category].name in _m16 and f"LowTempAnalysis v{_ver16}" in _m16 and "Data were analysed" in _m16, _m16
+            assert "沒有做平滑" in _m16 or "有做的處理" in _m16, _m16
+            app.raw_mode = True
+            try:
+                assert "原始資料模式" in app.methods_text() and "raw-data mode" in app.methods_text()
+            finally:
+                app.raw_mode = False
+            assert app.copy_methods() == app.methods_text() and "方法段落" in app.status_var.get()
+            assert any("方法段落" in str(l_) for l_, _f in app._more_items())
             # v2.106.0：← → 把選取的切線移一格；P 釘住讀值（兩點看 Δ）；色條上拖動 = 手動色階
             _oc6 = app.result.on_click
             _x6 = list(_oc6.get_cuts())
@@ -9789,6 +9857,7 @@ def main(gui=True, log=print, only=None):
         rep.check("找 B₀ 是附加功能：預設看原始的磁場", check_b0_optional)
         rep.check("原始資料模式：處理一次先關掉、圖上的處理標籤", check_raw_mode)
         rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
+        rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)

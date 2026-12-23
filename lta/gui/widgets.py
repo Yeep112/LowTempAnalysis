@@ -126,10 +126,71 @@ def card(parent, pad=12):
     SHADOWS.append(sh)
     inner = tk.Frame(outer, bg=T.CARD)
     inner.pack(fill="both", expand=True, padx=pad, pady=pad)
+    round_corners(outer)
     return outer, inner
 
 
 SHADOWS: list = []
+CORNERS: list = []          # [(卡片外框, [四個角的 Label])]：外觀效果開 / 關時顯示 / 藏起來
+CARD_RADIUS = 9
+
+
+def _behind(widget):
+    """卡片後面的底色（卡片的上一層；ttk 的框拿不到就用視窗底色）。"""
+    try:
+        return str(widget.master.cget("bg"))
+    except (tk.TclError, AttributeError):
+        return T.BG
+
+
+def round_corners(outer, radius=None):
+    """v2.116.0：卡片四個角蓋上小小的圓角圖（外面 = 後面的底色、弧線 = 邊框色）。只是四個小 Label，不改卡片的結構；
+    外觀效果關掉 → 藏起來（回到直角）。回傳四個角。"""
+    from . import fx as _FX
+    r = T.px(radius or CARD_RADIUS)
+    back = _behind(outer)
+    labs = []
+    for where, kw in (("nw", dict(relx=0, rely=0, x=-1, y=-1, anchor="nw")), ("ne", dict(relx=1, rely=0, x=1, y=-1, anchor="ne")),
+                      ("sw", dict(relx=0, rely=1, x=-1, y=1, anchor="sw")), ("se", dict(relx=1, rely=1, x=1, y=1, anchor="se"))):
+        lab = tk.Label(outer, bd=0, padx=0, pady=0, highlightthickness=0, bg=T.CARD)
+        lab._lta_corner = (where, kw, r)
+        labs.append(lab)
+    del CORNERS[:-63]
+    CORNERS.append((outer, labs))
+    _paint_corners(outer, labs)
+    return labs
+
+
+def _paint_corners(outer, labs):
+    from . import fx as _FX
+    back = _behind(outer)
+    for lab in labs:
+        where, kw, r = lab._lta_corner
+        if _FX.ON:
+            img = _FX.corner(lab, r, back, T.BORDER, T.CARD, where)
+            lab._img = img
+            lab.configure(image=img, bg=T.CARD)
+            lab.place(**kw)
+            lab.lift()
+        else:
+            lab.place_forget()
+
+
+def repaint_corners():
+    n = 0
+    for outer, labs in list(CORNERS):
+        try:
+            if outer.winfo_exists():
+                _paint_corners(outer, labs)
+                n += 1
+            else:
+                CORNERS.remove((outer, labs))
+        except tk.TclError:
+            try:
+                CORNERS.remove((outer, labs))
+            except ValueError:
+                pass
+    return n
 
 
 def _pixels(widget, value):
@@ -843,7 +904,7 @@ class FeatureList(tk.Frame):
             a = self._names.get(n)
             Tooltip(ch, (a.help.split("。")[0] if a is not None and a.help else n) + f"（{n}）")
             c["chips"][n] = ch
-        desc = tk.Label(txt, text="", bg=T.CARD, fg=T.MUTED, font=T.font(8), anchor="w", justify="left",
+        desc = tk.Label(txt, text="", bg=T.CARD, fg=T.MUTED, font=T.font(T.desc_size()), anchor="w", justify="left",
                         wraplength=self._wrap, cursor="hand2")
         desc.pack(fill="x")
         self._wrap_labels += [tl, desc]
@@ -938,7 +999,7 @@ class FeatureList(tk.Frame):
         desc_text = (a.help.split("。")[0] if a.help else "")
         if a.modes is not None:
             desc_text = f"[{a.modes_text}] " + desc_text
-        desc = tk.Label(txt, text=T.cjk_wrap(desc_text), bg=T.CARD, fg=T.MUTED, font=T.font(8),
+        desc = tk.Label(txt, text=T.cjk_wrap(desc_text), bg=T.CARD, fg=T.MUTED, font=T.font(T.desc_size()),
                         anchor="w", justify="left", wraplength=self._wrap, cursor="hand2")
         desc.pack(fill="x")
         self._wrap_labels += [title, desc]
