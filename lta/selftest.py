@@ -2018,6 +2018,9 @@ def check_fit_report():
         ax = Figure().add_subplot(111)
         ax.plot(x, y, "o")
         assert PH.residual_inset(ax, x, 0 * x, data=(x, y)).lta_corner == want
+    small = Figure(figsize=(6, 4)).subplots(3, 4)[0, 0]            # 擠在一起的小子圖：不畫
+    small.plot(x, x, "o")
+    assert PH.residual_inset(small, x, 0 * x, data=(x, x)) is None and not PH.inset_fits(small)
     ax = Figure().add_subplot(111)
     ax.plot(x, -x, "o")
     assert PH.residual_inset(ax, x, 0 * x, data=(x, -x), skip=("左下",)).lta_corner == "右上"
@@ -8107,7 +8110,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
 
             def _insets25():
                 return [c_ for x_ in app.fig.axes for c_ in x_.child_axes if getattr(c_, "lta_inset", False)]
-            assert len(_insets25()) == 1, "擬合的圖角落要有一張殘差小圖"
+            # 圖夠大才畫（Mac 測試機的視窗小，放不下就不畫；v2.129.0）
+            _big25 = any(_PH25.inset_fits(x_, 2.0, 1.6) for x_ in app.fig.axes if not getattr(x_, "lta_inset", False))
+            assert len(_insets25()) == 1 or (not _insets25() and not _big25), ("擬合的圖角落要有一張殘差小圖", app.fig.get_size_inches())
             try:
                 _PH25.set_resid(False)
                 app.plot()
