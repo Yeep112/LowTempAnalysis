@@ -1741,7 +1741,7 @@ def fraunhofer_rep(f, s_scale, unit, run=None, label=""):
     return FR.make("Fraunhofer 擬合", [
         FR.par("ΔB", f["dB"], f["d_dB"], unit), FR.par("B₀", B0, f["d_B0"], unit, offset=True),
         FR.par("Ic₀", f["Ic0"] / cs, f["d_Ic0"] / cs, cu), FR.par("A_eff", A, dA, "μm²")],
-        k=3, r2=f["r2"], n=f["n"], rmse=f.get("rmse"), rmse_unit=cu, rmse_scale=cs, run=run, label=label)
+        k=3, r2=f["r2"], n=f["n"], rmse=f.get("rmse"), resid=f.get("resid"), rmse_unit=cu, rmse_scale=cs, run=run, label=label)
 
 
 def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):

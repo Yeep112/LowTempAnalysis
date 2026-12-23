@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import fitreport as FR
 from ..core import physics as PH
 from ..core.registry import P, Result, analysis
 
@@ -56,7 +57,7 @@ def split_dir(T, min_pts=20):
         "升溫、降溫分開算看遲滯。溫度可以是掃描軸，也可以是一起記錄的溫度那一欄。")
 def tc_rrr(fig, items, p):
     ax = fig.add_subplot(111)
-    lines, cards, rows = [], [], []
+    lines, cards, rows, fits = [], [], [], []
     yunit = ""
     for it in items:
         got = rt_of(it)
@@ -73,35 +74,48 @@ def tc_rrr(fig, items, p):
             if float(p["rn_T"]) > 0:
                 o = np.argsort(T[m])
                 RN = float(np.interp(float(p["rn_T"]), T[m][o], R[m][o]))
-            lv, RN = PH.tc_levels(T[m], R[m], RN)
+            det = PH.tc_detail(T[m], R[m], RN)
+            lv, RN, er = det["T"], det["RN"], det["err"]
             if not lv:
                 lines.append(f"run {it.run_id} {name}：找不到轉變")
                 continue
-            tmax = float(np.nanmax(T[m]))
-            Rmax = float(R[m][np.nanargmax(T[m])])
+            Tq, Rq, nq = PH.merge_T(T[m], R[m])
+            tmax, Rmax = float(Tq[-1]), float(Rq[-1])            # 最高溫那一小段的平均，不是單一個點
             rrr = Rmax / RN if RN else float("nan")
+            drrr = abs(rrr) * float(np.hypot(det["dRN"] / RN, det["sigma"] / np.sqrt(nq[-1]) / Rmax)) if RN and Rmax else np.nan
             width = lv.get(0.9, np.nan) - lv.get(0.1, np.nan)
+            dwidth = float(np.hypot(er.get(0.9, np.nan), er.get(0.1, np.nan)))
             tc50[name] = lv.get(0.5)
             for lvl, tt in lv.items():
                 ax.plot([tt], [lvl * RN], "o", ms=4, mfc="white", color=it.color, gid="nohover")
             ax.axhline(RN, color=it.color, lw=0.5, ls=":", gid="nohover")
-            lines.append(f"run {it.run_id} {name}：T_c = {lv.get(0.5, np.nan):.4g} K（10 %：{lv.get(0.1, np.nan):.4g}、"
-                         f"90 %：{lv.get(0.9, np.nan):.4g}）　ΔT = {width:.3g} K　R_N = {RN:.4g} {yunit}　"
-                         + (f"RRR = {rrr:.3g}" if tmax > 250 else f"R({tmax:.3g} K)/R_N = {rrr:.3g}"))
-            rows.append([it.run_id, name, lv.get(0.1), lv.get(0.5), lv.get(0.9), RN, rrr, tmax])
+            rname = "RRR" if tmax > 250 else f"R({tmax:.3g} K)/R_N"
+            notes = [f"轉變裡只有 {det['n_in']} 個點：T_c 是內插出來的，要準就在轉變附近量密一點"] \
+                if 0.1 in lv and 0.9 in lv and det["n_in"] < 4 else []
+            rep = FR.make(f"T_c（{name}）" if len(groups) > 1 else "T_c", [
+                FR.par("T_c 50 %", lv.get(0.5), er.get(0.5), "K"), FR.par("T 10 %", lv.get(0.1), er.get(0.1), "K"),
+                FR.par("T 90 %", lv.get(0.9), er.get(0.9), "K"), FR.par("ΔT", width, dwidth, "K"),
+                FR.par("R_N", RN, det["dRN"], yunit), FR.par(rname, rrr, drrr)], k=0, run=it.run_id,
+                label=name if len(groups) > 1 else "", notes=notes)
+            fits.append(rep)
+            lines.append(FR.line(rep))
+            rows.append([it.run_id, name, lv.get(0.1), lv.get(0.5), lv.get(0.9), RN, rrr, tmax,
+                         er.get(0.1), er.get(0.5), er.get(0.9), det["dRN"], drrr])
             if not cards:
-                cards = [("T_c（50 %）", f"{lv.get(0.5, np.nan):.4g} K"), ("ΔT（10–90 %）", f"{width:.3g} K"),
-                         ("RRR" if tmax > 250 else f"R({tmax:.3g} K)/R_N", f"{rrr:.3g}")]
+                cards = [("T_c（50 %）", PH.fmt_pm(lv.get(0.5, np.nan), er.get(0.5, np.nan), "K")),
+                         ("ΔT（10–90 %）", PH.fmt_pm(width, dwidth, "K")), (rname, PH.fmt_pm(rrr, drrr))]
         if "升溫" in tc50 and "降溫" in tc50 and tc50["升溫"] and tc50["降溫"]:
             h = tc50["升溫"] - tc50["降溫"]
             lines.append(f"run {it.run_id}：升溫和降溫的 T_c 差 {h * 1e3:.3g} mK（溫度計和樣品的遲滯）")
             cards.append(("升降溫差", f"{h * 1e3:.3g} mK"))
+    if fits:
+        lines.append("± 是 R 的雜訊造成的；不含溫度計校正、溫度波動，也不含升降溫太快的遲滯（看上面的升降溫差）")
     ax.set_xlabel("T (K)")
     ax.set_ylabel(f"R ({yunit})" if yunit else "R")
     if p["logy"]:
         ax.set_yscale("log")
     if items:
         ax.legend(fontsize=7)
-    return Result(text="\n".join(lines), cards=cards[:4], export={"tc": (
-        ["run_id", "dir", "T10 (K)", "T50 (K)", "T90 (K)", "R_N", "RRR", "T_max (K)"], rows)},
+    return Result(text="\n".join(lines), cards=cards[:4], fits=fits, export={"tc": (
+        ["run_id", "dir", "T10 (K)", "T50 (K)", "T90 (K)", "R_N", "RRR", "T_max (K)", "dT10", "dT50", "dT90", "dR_N", "dRRR"], rows)},
         hint="空心點 = 10 / 50 / 90 % 的位置；虛點線 = R_N；實線升溫、虛線降溫")

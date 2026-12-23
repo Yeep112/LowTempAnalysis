@@ -158,11 +158,13 @@ def main(size="1366x768", scale=None, log=print):
             root.update()
             app._poll_queue()
             time.sleep(0.005)
+        t_list = time.perf_counter()
         p = Probe(root, app)
         p.profiles.append(("啟動：建立 App", prof_start))
         p.settle(quiet=0.3)
         p.rows.append(("啟動：建立視窗 → 資料清單出現", time.perf_counter() - t0 - 0.3, p.draws,
-                       [(t_app - t0, "建立 App（介面元件）"), (time.perf_counter() - t_app - 0.3, "開檔＋清單")]))
+                       [(t_app - t0, "建立 App（介面元件）"), (t_list - t_app, "開檔＋清單"),
+                        (time.perf_counter() - t_list - 0.3, "第一次把整個畫面畫完（字型、圖示）")]))
         iv = [str(r) for r in runs["iv"]]
 
         def select(ids, kind="1D", probe="4"):

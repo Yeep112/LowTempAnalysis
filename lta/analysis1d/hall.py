@@ -93,7 +93,7 @@ def hall(fig, items, p):
         current = 0.0
     ax = fig.add_subplot(111)
     lines, cards, rows, notes, fits, drawn = [], [], [], [], [], None
-    rho = []
+    rho, drho = [], []
     for it, c in zip(items, curves):
         if it.run_id not in rxx_ids:
             continue
@@ -105,10 +105,17 @@ def hall(fig, items, p):
         k = np.argsort(np.abs(B[ok]))[:max(3, ok.sum() // 50)]
         r0 = float(np.median(R[ok][k]))
         rho.append(r0 * float(p["wl"]))
+        s0 = PH.point_noise(R[ok][np.argsort(B[ok])])                      # B ≈ 0 只有幾個點，用整條的雜訊；中位數的誤差 ≈ 1.25·σ/√n
+        drho.append(1.2533 * s0 / np.sqrt(k.size) * float(p["wl"]))
         lines.append(f"run {it.run_id}（R_xx）：B ≈ 0 的 R = {r0:.5g} Ω → ρ□ = {r0 * float(p['wl']):.5g} Ω/□")
         if note:
             notes.append(note)
     rho_sq = float(np.mean(rho)) if rho else None
+    d_rho = 0.0                                          # 好幾筆 R_xx：取「各自的誤差」和「彼此差多少」比較大的
+    if rho:
+        d_rho = float(np.sqrt(np.sum(np.square(drho)))) / len(rho)
+        if len(rho) > 1:
+            d_rho = max(d_rho, float(np.std(rho, ddof=1)) / np.sqrt(len(rho)))
     fit_main = None
     for it, c in zip(items, curves):
         if it.run_id in rxx_ids:
@@ -136,21 +143,21 @@ def hall(fig, items, p):
         xx = np.array([Bp[m].min(), Bp[m].max()])
         ax.plot(xx / sx, RH * xx + f["b"], "--", color=it.color, lw=1, gid="nohover")
         mu = PH.mobility(n, rho_sq) if rho_sq else float("nan")
-        dmu = mu * dRH / abs(RH) if np.isfinite(mu) and RH else float("nan")      # 只有 R_H 的誤差（ρ□ 的沒算進去）
+        dmu = mu * float(np.hypot(dRH / RH, d_rho / rho_sq)) if np.isfinite(mu) and RH else float("nan")   # μ = R_H / ρ□
         rep = FR.make("霍爾直線擬合", [
             FR.par("R_H", RH, dRH, "Ω/T"), FR.par("n", abs(n) * 1e-4, dn * 1e-4, "cm⁻²"),
             FR.par("μ", mu * 1e4, dmu * 1e4, "cm²/Vs") if np.isfinite(mu) else None],
-            k=2, r2=f["r2"], n=n_pt, rmse=float(np.sqrt(np.mean(f["resid"] ** 2))), rmse_unit="Ω",
+            k=2, r2=f["r2"], n=n_pt, rmse=float(np.sqrt(np.mean(f["resid"] ** 2))), rmse_unit="Ω", resid=f["resid"],
             run=it.run_id, label=it.label)
         fits.append(rep)
         lines.append(FR.line(rep, low_r2=abs(RH) > 3 * dRH) + f"　載子：{kind}")
-        rows.append([it.run_id, it.T, RH, dRH, n, dn, mu])
+        rows.append([it.run_id, it.T, RH, dRH, n, dn, mu, dmu])
         if fit_main is None:
             fit_main = (f, it)
             drawn = (Bp / sx, Rp)
             cards += [("n", PH.fmt_pm(abs(n) * 1e-4, dn * 1e-4, "cm⁻²")), ("載子", kind)]
             if np.isfinite(mu):
-                cards.append(("μ", f"{mu * 1e4:.4g} cm²/Vs"))
+                cards.append(("μ", PH.fmt_pm(mu * 1e4, dmu * 1e4, "cm²/Vs")))
             cards.append(("R_H", PH.fmt_pm(RH, dRH, "Ω/T")))
     nus = NU_SETS.get(p["nu"])
     if nus:
@@ -175,6 +182,6 @@ def hall(fig, items, p):
         notes.append("「哪幾筆是 R_xx」寫的 run 沒有一起選：先在清單一起選")
     text = "\n".join(lines + ([""] + ["⚠ " + n_ for n_ in dict.fromkeys(notes)] if notes else []))
     return Result(text=text, cards=cards, fits=fits, export={"hall": (
-        ["run_id", "T (K)", "R_H (Ohm/T)", "dR_H", "n (m^-2)", "dn", "mu (m^2/Vs)"], rows)},
+        ["run_id", "T (K)", "R_H (Ohm/T)", "dR_H", "n (m^-2)", "dn", "mu (m^2/Vs)", "dmu"], rows)},
         span={"ax": ax, "lo": "lo", "hi": "hi", "label": "擬合範圍"},
         hint="虛線 = 低磁場的直線擬合，角落的小圖是殘差；" + SPAN_HINT)

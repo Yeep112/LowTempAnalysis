@@ -187,16 +187,47 @@ def bcs_gap(Tc):
 
 
 # ---------------------------------------------------------------- T_c、RRR
-def tc_levels(T, R, RN=None, levels=(0.1, 0.5, 0.9)):
-    """R(T) → {0.1: T, 0.5: T, 0.9: T}（R 到 RN 的 10 / 50 / 90 % 的溫度，從低溫往上找第一次跨過）、RN。
-    RN 沒給：轉變最陡的地方往上、dR/dT 掉到 5 % 那一點的 R（正常態剛開始的電阻）。"""
+def point_noise(y):
+    """一條平滑曲線上每個點的雜訊（σ）：相鄰三點的二次差，用中位數（跳點、彎曲的地方不影響）。不到 5 點 → NaN。"""
+    y = np.asarray(y, float)
+    y = y[np.isfinite(y)]
+    if y.size < 5:
+        return float("nan")
+    return 1.4826 * float(np.median(np.abs(y[:-2] - 2 * y[1:-1] + y[2:]))) / np.sqrt(6)
+
+
+def merge_T(T, R, rel=1e-3, floor=2e-4):
+    """照溫度排好，把幾乎一樣的溫度（差不到 T 的 0.1 %、最少 0.2 mK）合成一點（平均）。回傳 (T, R, 每點由幾個合成)。
+
+    隨時間記錄的 R(T) 一定有重複的溫度（溫度計解析度、停在某個溫度等穩定）：間距 0 或很小時 dR/dT 是無限大或全是雜訊，
+    「轉變最陡的地方」會找到不相干的位置（v2.128.0 修正：解析度 10 mK 的合成資料，T_c 4.00 K 以前算成 3.2 K）。"""
     T, R = np.asarray(T, float), np.asarray(R, float)
     ok = np.isfinite(T) & np.isfinite(R)
-    T, R = T[ok], R[ok]
+    o = np.argsort(T[ok], kind="stable")
+    T, R = T[ok][o], R[ok][o]
+    cut, i = [], 0
+    while i < T.size:
+        cut.append(i)
+        i = max(i + 1, int(np.searchsorted(T, T[i] + max(abs(T[i]) * rel, floor), side="left")))
+    if not cut:
+        return T, R, np.zeros(0)
+    n = np.diff(np.r_[cut, T.size])
+    return np.add.reduceat(T, cut) / n, np.add.reduceat(R, cut) / n, n
+
+
+def tc_detail(T, R, RN=None, levels=(0.1, 0.5, 0.9)):
+    """R(T) → dict(T = {0.1: T…}, err = {0.1: ±…}, RN, dRN, sigma, n_in)。
+    T：R 到 RN 的 10 / 50 / 90 % 的溫度，從低溫往上找第一次跨過。RN 沒給：轉變最陡的地方往上、dR/dT 掉到 5 % 那一點的 R。
+    err：R 的雜訊（由相鄰三點的二次差估計）和 RN 的誤差 ÷ 那裡的斜率；**不含**溫度計校正、降溫太快的遲滯。
+    n_in：轉變裡面（10～90 %）有幾個點。"""
+    out = dict(T={}, err={}, RN=float("nan"), dRN=float("nan"), sigma=float("nan"), n_in=0)
+    T, R, cnt = merge_T(T, R)
     if T.size < 5:
-        return {}, float("nan")
-    o = np.argsort(T)
-    T, R = T[o], R[o]
+        return out
+    d2 = np.abs(R[:-2] - 2 * R[1:-1] + R[2:]) / np.sqrt(1 / cnt[:-2] + 4 / cnt[1:-1] + 1 / cnt[2:])
+    sig1 = 1.4826 * float(np.median(d2))                         # 原本一個點的雜訊（用中位數：轉變那幾點的彎曲不影響）
+    sig = sig1 / np.sqrt(cnt)                                    # 合成之後每一點的
+    dRN = 0.0
     if RN is None:                                  # 轉變最陡的地方往上，dR/dT 掉到峰值 5 % 的那一點 = 正常態的開始
         w = max(3, T.size // 50) | 1
         Rs = np.convolve(np.r_[np.full(w // 2, R[0]), R, np.full(w // 2, R[-1])], np.ones(w) / w, mode="valid")
@@ -205,11 +236,28 @@ def tc_levels(T, R, RN=None, levels=(0.1, 0.5, 0.9)):
         after = np.flatnonzero(d[kp:] < 0.05 * d[kp])
         k = kp + int(after[0]) if after.size else T.size - 1
         RN = float(Rs[k])
-    out = {}
+        dRN = 2 * float(sig[k]) / np.sqrt(w)           # ×2：挑哪一點也會被雜訊影響（重複模擬的散佈大約是平均誤差的兩倍）
+    pos = {}
     for lv in levels:
         y = lv * RN
         k = np.flatnonzero((R[:-1] < y) & (R[1:] >= y))
-        if k.size:
-            i = int(k[0])
-            out[lv] = float(T[i] + (y - R[i]) * (T[i + 1] - T[i]) / (R[i + 1] - R[i]))
-    return out, float(RN)
+        if not k.size:
+            continue
+        i = int(k[0])
+        pos[lv] = i
+        f = (y - R[i]) / (R[i + 1] - R[i])
+        out["T"][lv] = float(T[i] + f * (T[i + 1] - T[i]))
+        a, b = max(i - 1, 0), min(i + 3, T.size)                 # 斜率用附近四點，不被單一點的雜訊帶走
+        slope = float(np.polyfit(T[a:b] - T[i], R[a:b], 1)[0])
+        noise = np.hypot((1 - f) * sig[i], f * sig[i + 1])
+        out["err"][lv] = float(np.hypot(noise, lv * dRN) / slope) if slope > 0 else float("nan")
+    if 0.1 in pos and 0.9 in pos:
+        out["n_in"] = max(pos[0.9] - pos[0.1], 0)
+    out.update(RN=float(RN), dRN=float(dRN), sigma=sig1)
+    return out
+
+
+def tc_levels(T, R, RN=None, levels=(0.1, 0.5, 0.9)):
+    """R(T) → ({0.1: T, 0.5: T, 0.9: T}, RN)；要 ± 誤差用 tc_detail。"""
+    d = tc_detail(T, R, RN, levels)
+    return d["T"], d["RN"]

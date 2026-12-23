@@ -125,6 +125,9 @@ class Session:
         from .core import gatecal as GC
         from .core import spikes as SP
         g, s, v = self.gui, self.saved, self.view()
+        if self.use_saved:                                # v2.128.0：批次、Notebook 也照「擬合的圖在角落畫殘差小圖」的設定
+            from .core import physics as PH
+            PH.set_resid(g.get("fit_resid", True))
         M.GATE_ROLES.clear()
         M.GATE_ROLES.update(g.get("gate_roles") or {})
         M.GATE_ROLES.update(s.get("__axes__") or {})

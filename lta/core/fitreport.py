@@ -25,6 +25,8 @@ COLS = ["fit", "run_id", "param", "value", "error", "unit", "R2", "RMSE", "n"]
 REL_ERR = 0.5        # ± 誤差 ≥ 數值的 50% → 這個參數定不準
 MIN_DOF = 3          # 點數 − 參數個數 < 3 → 誤差不可靠
 LOW_R2 = 0.8
+CORR_WARN = 1.5       # 相鄰的殘差有相關、± 誤差低估超過這個倍數 → 提醒
+CORR_MIN_N = 20
 
 
 def stats(y, pred, k=0):
@@ -42,6 +44,28 @@ def stats(y, pred, k=0):
                 rmse=float(np.sqrt(np.mean(resid ** 2))))
 
 
+def corr_factor(resid):
+    """殘差前後相關 → ± 誤差大約低估幾倍（1 = 每一點獨立）。
+
+    資料平滑過（或 lock-in 時間常數太長）時，相鄰的點帶同一份雜訊，獨立的點沒有那麼多，擬合的公式卻當成都獨立。
+    算法：√(1 + 2Σρ_k)，ρ_k 是殘差的自相關，加到第一次 ≤ 0 為止；移動平均 w 點 → √w。模型不對（殘差有規律）時也會很大。"""
+    r = np.asarray(resid, float)
+    r = r[np.isfinite(r)]
+    if r.size < CORR_MIN_N:
+        return 1.0
+    r = r - r.mean()
+    v = float(r @ r)
+    if v <= 1e-18 * r.size * float(np.nanmax(np.abs(np.asarray(resid, float))) or 1.0) ** 2:       # 殘差是常數（只剩捨入誤差）
+        return 1.0
+    tau = 1.0
+    for k in range(1, r.size // 2):
+        q = float(r[:-k] @ r[k:]) / v
+        if q <= 0:
+            break
+        tau += 2 * q
+    return float(np.sqrt(tau))
+
+
 def par(name, value, err=None, unit="", fixed=False, bound=False, text=None, offset=False):
     """一個參數。value / err 用「要給人看的單位」（unit）。fixed：沒有擬合、固定的；bound：貼著擬合範圍的邊界。
     offset：位置 / 偏移量（B₀、截距…），本來就可能是 0 → 不看相對誤差。
@@ -53,8 +77,9 @@ def par(name, value, err=None, unit="", fixed=False, bound=False, text=None, off
 
 
 def make(name, params, y=None, pred=None, k=None, r2=None, n=None, rmse=None, rmse_unit="", rmse_scale=1.0,
-         run=None, label="", notes=()):
+         run=None, label="", notes=(), resid=None):
     """組成 rep。給 y、pred 就自己算 R²、RMSE、點數；已經算好的也可以直接給 r2 / n / rmse。
+    resid：已經有殘差（照橫軸排好）就給，用來看相鄰的點有沒有相關（給了 y、pred 會自己算）。
     k：自由參數的個數（沒給 = 不是固定的參數有幾個）。rmse_scale：RMSE 除以多少才是 rmse_unit。"""
     params = [p for p in params if p is not None]
     if k is None:
@@ -68,7 +93,10 @@ def make(name, params, y=None, pred=None, k=None, r2=None, n=None, rmse=None, rm
         st["dof"] = int(n) - int(k)
     if rmse is not None:
         st["rmse"] = float(rmse)
+    if resid is None and y is not None and pred is not None:
+        resid = np.asarray(y, float) - np.asarray(pred, float)
     return dict(name=str(name), params=params, run=run, label=str(label or ""), notes=list(notes),
+                corr=corr_factor(resid) if resid is not None else 1.0,
                 rmse_unit=str(rmse_unit or ""), rmse_scale=float(rmse_scale) or 1.0, **st)
 
 
@@ -125,6 +153,8 @@ def warnings(rep, low_r2=True):
             out.append(f"{p['name']} 的 ± 誤差是數值的 {abs(p['err'] / p['value']) * 100:.0f}%：這組資料定不準這個參數")
     if low_r2 and np.isfinite(rep["r2"]) and rep["r2"] < LOW_R2:
         out.append(f"R² = {rep['r2']:.3f} 偏低（< {LOW_R2:g}）：模型可能不適合這組資料，看殘差有沒有規律")
+    if rep.get("corr", 1.0) >= CORR_WARN and any(np.isfinite(p["err"]) for p in free):
+        out.append(f"相鄰的點殘差很像（資料平滑過，或模型不適合）：± 誤差大約低估 {rep['corr']:.1f} 倍")
     return out + [str(n_) for n_ in rep["notes"]]
 
 

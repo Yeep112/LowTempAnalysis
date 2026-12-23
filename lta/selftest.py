@@ -2027,6 +2027,78 @@ def check_fit_report():
     return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
 
 
+def check_tc_robust():
+    """v2.128.0：T_c 在真實的 R(T) 上：溫度有重複值（解析度 10 mK）、停在一個溫度很久、降溫跨 300 K；± 誤差對照實際散佈。
+    以前間距 0 的點讓 dR/dT 變無限大，解析度 10 mK 時 T_c 4.00 K 會算成 3.2 K。"""
+    from matplotlib.figure import Figure
+    from .analysis1d import tc_rrr as TC, hall as HA
+    from .core import fitreport as FR, physics as PH
+    rng = np.random.default_rng(3)
+
+    def Rf(T, Tc=4.0, w=0.05):
+        return 100 * (1 + 0.003 * (T - Tc)) / (1 + np.exp(-np.clip((T - Tc) / w, -500, 500)))
+
+    def quant(n, q):
+        t = np.linspace(3, 6, n)
+        return np.round(t / q) * q, Rf(t) + rng.normal(0, 0.3, n)
+
+    def parked():
+        T = np.r_[3 + rng.normal(0, 1e-4, 2000), np.linspace(3, 6, 400)]
+        return T, Rf(T) + rng.normal(0, 0.3, T.size)
+
+    def cooldown():
+        T = np.geomspace(2, 300, 1500)
+        return T, Rf(T) + rng.normal(0, 0.3, T.size)
+    out = []
+    for name, mk in (("10 mK", lambda: quant(400, 0.01)), ("10 mK 密", lambda: quant(3000, 0.01)), ("停著", parked), ("300 K", cooldown)):
+        ds = [PH.tc_detail(*mk()) for _ in range(60)]
+        for lv, want, tol in ((0.1, 3.8901, 5e-3), (0.5, 4.0, 5e-3), (0.9, 4.1099, 1.2e-2)):
+            v, e = np.array([d["T"][lv] for d in ds]), np.array([d["err"][lv] for d in ds])
+            assert abs(v.mean() - want) < tol and np.abs(v - want).max() < 0.03, (name, lv, v.mean())
+            out.append(float(e.mean() / v.std()))
+            assert 0.5 < out[-1] < 2.0, (name, lv, out[-1])
+        assert all(abs(d["RN"] - 100) < 3 for d in ds), name
+    T, R, n = PH.merge_T([1.0, 1.0, 2.0, np.nan], [1.0, 3.0, 5.0, 1.0])
+    assert list(T) == [1.0, 2.0] and list(R) == [2.0, 5.0] and list(n) == [2, 1]
+    assert PH.tc_detail([1.0] * 50, [1.0] * 50)["T"] == {} and PH.tc_levels([], [])[0] == {}
+
+    class It:
+        def __init__(self, rid, x, y, xu, yu):
+            from .core.measurement import Axis, Curve
+            self.run_id, self.T, self.label, self.color, self.steps = rid, None, f"run {rid}", "C0", []
+            self._c = Curve(Axis("x", xu, np.asarray(x, float)), Axis("y", yu, np.asarray(y, float)), "current_bias")
+            self.ds = type("D", (), dict(units={}, data={}, dependents=[], setpoints=[]))()
+
+        def curve(self):
+            return self._c
+    Tq, Rq = quant(400, 0.01)
+    r = TC.tc_rrr(Figure(), [It(5, np.r_[Tq, Tq[::-1]], np.r_[Rq, Rq[::-1]], "K", "Ω")], dict(dirs=TC.DIRS[0], rn_T=0.0, logy=False))
+    assert len(r.fits) == 2 and "±" in dict(r.cards)["T_c（50 %）"] and "T_c 50 % = " in r.text and "升降溫差" in dict(r.cards), r.text
+    few = TC.tc_rrr(Figure(), [It(6, np.linspace(3, 6, 30), Rf(np.linspace(3, 6, 30)), "K", "Ω")], dict(dirs=TC.DIRS[1], rn_T=0.0, logy=False))
+    assert "轉變裡只有" in few.text, few.text
+    # FET：同一個閘極電壓量了兩次（最大跨導切線以前會是無限大）
+    from .analysis1d import fet as FE
+    vg = np.linspace(-10, 40, 501)
+    ids = 1e-6 * np.log1p(np.exp((vg - 5) / 0.3)) * 0.3
+    m1 = FE.fet_metrics(vg, ids, method=FE.VTH_METHODS[1])
+    m2 = FE.fet_metrics(np.insert(vg, 200, vg[200]), np.insert(ids, 200, ids[200]), method=FE.VTH_METHODS[1])
+    assert np.isfinite(m2["gm"]) and abs(m2["gm"] / 1e-6 - 1) < 0.01 and abs(m2["vth"] - m1["vth"]) < 0.1, (m1, m2)
+    # 遷移率：R_H 和 ρ□ 的誤差都算；對照重複模擬的散佈
+    B = np.linspace(-1, 1, 101)
+    p = dict(lo="", hi="", antisym=False, current="", rxx_runs="2", wl=1.0, nu=HA.NU_LINES[0])
+    mus = [HA.hall(Figure(), [It(1, B, 300 * B + rng.normal(0, 0.3, 101), "T", "Ω"), It(2, B, 200 + rng.normal(0, 4, 101), "T", "Ω")],
+                   p).fits[0]["params"][2] for _ in range(80)]
+    q = float(np.mean([m["err"] for m in mus]) / np.std([m["value"] for m in mus]))
+    assert 0.6 < q < 1.6, ("遷移率", q)
+    # 殘差前後相關：移動平均 9 點 → 誤差低估 3 倍；獨立的雜訊不提醒
+    x = np.linspace(-1, 1, 2000)
+    raw = rng.normal(0, 1, x.size + 8)
+    assert abs(FR.corr_factor(np.convolve(raw, np.ones(9) / 9, "valid")) - 3) < 1.0 and FR.corr_factor(raw) < FR.CORR_WARN
+    rep = FR.make("a", [FR.par("a", 1.0, 0.1)], y=np.convolve(raw, np.ones(9) / 9, "valid"), pred=0 * x)
+    assert any("低估" in w for w in FR.warnings(rep)) and FR.corr_factor([1.0, 2.0]) == 1.0
+    return f"T_c 誤差 ÷ 散佈 {min(out):.2f} ~ {max(out):.2f}，遷移率 {q:.2f}"
+
+
 def check_fit_plot():
     """v2.126.0：擬合參數對溫度 / 閘極：列得出哪些參數、橫軸從溫度和實驗名稱讀、預設挑變化最多的、缺值的列出來、貼邊界的空心不畫誤差棒。"""
     from matplotlib.figure import Figure
@@ -10402,6 +10474,7 @@ def main(gui=True, log=print, only=None):
         rep.check("簡報籃：投影片小字寫 run、溫度、處理", check_basket_subline)
         rep.check("數值表：排序、格式、複製", check_value_table)
         rep.check("擬合結果統一格式：± 誤差對照實際散佈、提醒、殘差小圖", check_fit_report)
+        rep.check("T_c：溫度有重複值、停在一個溫度、300 K 降溫；遷移率誤差；平滑過的提醒", check_tc_robust)
         rep.check("擬合參數對溫度、閘極：參數、橫軸、缺值、誤差棒", check_fit_plot)
         rep.check("自我測試沒有直接叫會跳出選單的函式", check_no_popup_in_tests)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)

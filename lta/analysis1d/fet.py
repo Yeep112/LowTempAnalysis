@@ -48,6 +48,10 @@ def fet_metrics(vg, i, smooth=7, ss_window=5, method=VTH_METHODS[0]):
     ia = np.abs(np.asarray(i, float))
     ok = np.isfinite(vg) & np.isfinite(ia)
     vg, ia = vg[ok], ia[ok]
+    if vg.size > 1 and (np.diff(vg) == 0).any():          # v2.128.0：同一個閘極電壓有好幾點 → 平均（不然 gm 是無限大）
+        cut = np.flatnonzero(np.r_[True, np.diff(vg) != 0])
+        num = np.diff(np.r_[cut, vg.size])
+        vg, ia = vg[cut], np.add.reduceat(ia, cut) / num
     out = dict(vth=np.nan, gm=np.nan, vg_gm=np.nan, i_gm=np.nan, i_on=np.nan, i_off=np.nan, on_off=np.nan,
                ss=np.nan, vg_ss=np.nan, n=len(vg))
     if len(vg) < 5:
