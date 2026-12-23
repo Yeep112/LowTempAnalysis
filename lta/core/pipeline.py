@@ -334,6 +334,23 @@ def describe(steps):
     return " → ".join(STEPS[st["key"]][0] for st in steps)
 
 
+SHORT = {"lockin": "÷ I_ac", "crop": "裁切", "smooth": "平滑 {window}", "bg": "扣背景", "linearize": "線性化", "deriv": "微分",
+         "abs": "|y|", "log": "log", "norm": "正規化", "offset": "平移 y", "submean": "減平均", "symx": "對稱化"}
+
+
+def short_tags(steps):
+    """資料處理的步驟 → 圖上的小標籤（v2.115.0）：["平滑 11", "扣背景", "微分"]。"""
+    out = []
+    for st in steps or []:
+        t = SHORT.get(st.get("key"), STEPS.get(st.get("key"), (st.get("key"),))[0])
+        try:
+            t = t.format(**{k: v for k, v in st.items() if isinstance(k, str)})
+        except (KeyError, IndexError, ValueError):
+            pass
+        out.append(t)
+    return out
+
+
 # ---------------------------------------------------------------- 數值處理
 def _f(v, default):
     try:

@@ -119,9 +119,38 @@ def card(parent, pad=12):
     """白色卡片（細邊框）。回傳外框與內容框。"""
     outer = tk.Frame(parent, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER,
                      highlightcolor=T.BORDER, bd=0)
+    # v2.115.0：卡片下緣一條淡淡的陰影線（看起來浮在底色上面一點）；外觀效果關掉時和卡片同色 = 看不到
+    sh = tk.Frame(outer, bg=shadow_color(), height=2)
+    sh.pack(side="bottom", fill="x")
+    del SHADOWS[:-63]
+    SHADOWS.append(sh)
     inner = tk.Frame(outer, bg=T.CARD)
     inner.pack(fill="both", expand=True, padx=pad, pady=pad)
     return outer, inner
+
+
+SHADOWS: list = []
+
+
+def shadow_color():
+    from . import fx as _FX
+    return T.mix_color(T.BORDER, T.TEXT, 0.10) if _FX.ON else T.CARD
+
+
+def repaint_shadows():
+    """外觀效果開 / 關：卡片的陰影線換顏色（已經關掉的視窗跳過）。"""
+    c = shadow_color()
+    n = 0
+    for sh in list(SHADOWS):
+        try:
+            if sh.winfo_exists():
+                sh.configure(bg=c)
+                n += 1
+            else:
+                SHADOWS.remove(sh)
+        except tk.TclError:
+            SHADOWS.remove(sh)
+    return n
 
 
 def section_title(parent, text, icon=None, color=None):
@@ -471,6 +500,15 @@ class ChoiceBar(tk.Frame):
             self.items[key] = dict(frame=b, title=t, sub=sl, accent=accent, visible=True, dim=False, name=title, text=sub)
             Tooltip(t, lambda k=key: self._tip(k))
             self.order.append(key)
+            from . import fx as _FX                      # v2.115.0：沒選的滑過去換底色、按下變深
+            _FX.hover(b, normal=lambda: T.CHIP, over=lambda: T.HOVER, also=(t, sl),
+                      active=lambda k=key: k == self.active)
+            b.bind("<Configure>", lambda e, k=key: k == self.active and self._overlay_soon(), add="+")
+        # v2.115.0：正在選的那一個用漸層底、圓角（蓋在上面的一張畫布；底下的標籤照舊，外觀效果關掉就不蓋）
+        self._ov = tk.Canvas(self, highlightthickness=0, bd=0, bg=T.CARD, cursor="hand2")
+        self._ov_img = None
+        self._ov_job = None
+        Tooltip(self._ov, lambda: self._tip(self.active))
         self._layout()
         self.paint()
 
@@ -573,6 +611,49 @@ class ChoiceBar(tk.Frame):
                     w.configure(bg=T.CHIP)
                 it["title"].configure(fg=T.BORDER if it["dim"] else T.MUTED)
                 it["sub"].configure(fg=T.BORDER if it["dim"] else T.FAINT)
+        self._overlay_soon()
+
+    def _overlay_soon(self):
+        if getattr(self, "_ov", None) is None or self._ov_job is not None:
+            return
+        try:
+            self._ov_job = self.after_idle(self._overlay)
+        except tk.TclError:
+            self._ov_job = None
+
+    def _overlay(self):
+        """正在選的那一個：蓋上一張漸層底、圓角的畫布，字照底下標籤的位置畫（回傳有沒有蓋）。"""
+        from . import fx as _FX
+        self._ov_job = None
+        try:
+            it = self.items.get(self.active)
+            fr = it and it["frame"]
+            if not _FX.ON or fr is None or not fr.winfo_manager() or fr.winfo_width() <= 2 or fr.winfo_height() <= 2:
+                self._ov.place_forget()
+                return False
+            w, h = fr.winfo_width(), fr.winfo_height()
+            a = T.ACCENTS.get(it["accent"], next(iter(T.ACCENTS.values())))
+            on = a.get("on", "#ffffff")
+            c1, c2 = _FX.pair(it["accent"])
+            self._ov_img = _FX.gradient(self, w, h, c1, c2, T.px(6))
+            cv = self._ov
+            cv.configure(bg=T.CARD)
+            cv.delete("all")
+            cv.create_image(0, 0, image=self._ov_img, anchor="nw")
+            for lab, fg in ((it["title"], on), (it["sub"], T.mix_color(on, a["main"], 0.25))):
+                if not lab.winfo_manager():
+                    continue
+                inset = int(float(lab.cget("bd"))) + int(float(str(lab.cget("padx"))))
+                wrap = int(float(str(lab.cget("wraplength")) or 0))
+                cv.create_text(lab.winfo_x() + inset, lab.winfo_y() + lab.winfo_height() / 2.0, text=lab.cget("text"),
+                               anchor="w", fill=fg, font=lab.cget("font"), justify="left", width=wrap or 0)
+            # place 的原點在框的內距裡面：往外推回內距，蓋滿整個框
+            px_, py_ = int(float(str(fr.cget("padx")))), int(float(str(fr.cget("pady"))))
+            cv.place(in_=fr, x=-px_, y=-py_, width=w, height=h)
+            tk.Misc.tkraise(cv)                          # （Canvas.lift 是畫布裡的圖形用的）
+            return True
+        except tk.TclError:
+            return False
 
 
 class ChipBar(tk.Frame):

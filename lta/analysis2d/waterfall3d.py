@@ -48,7 +48,7 @@ def _thin(x, y):
     P("d_wrt", "微分對哪一軸", D_WRT[0], D_WRT, active=lambda p: p.get("quantity") != QUANT[0],
       needs="高度選一次或二次微分",
       tip="對線的方向 = 沿著每條線微分（notebook 的 dI/dV_g 圖）；對閘極電壓 = 自動找名稱像 TG、BG、gate 的那一軸"),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, tip="沿微分方向的 Savitzky–Golay 點數；notebook 用 smooth=15"),
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}", tip="沿微分方向的 Savitzky–Golay 點數；notebook 用 smooth=15"),
     P("max_lines", "最多畫幾條", 25, tip="線太多時自動挑等距的幾條（線越多越慢，舊電腦建議 ≤ 30）"),
     P("every", "每隔幾條畫一條（0 = 自動）", 0),
     P("lo", "只畫這個位置以上的線（另一軸的顯示單位，空白 = 全部）", ""),

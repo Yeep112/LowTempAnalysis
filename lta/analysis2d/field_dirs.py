@@ -107,9 +107,9 @@ def critical_field(B, I, V, level=0.5):
     P("range", "色階範圍", RANGES[0], RANGES),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, active=lambda p: p.get("show") == SHOWS[0],
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}", active=lambda p: p.get("show") == SHOWS[0],
       needs="畫什麼選「微分」"),
-    P("shift", "每筆以自己的 B₀（切換電流最大處）為原點", False,
+    P("shift", "每筆以自己的 B₀（切換電流最大處）為原點", False, raw=False, tag="B − B₀",
       tip="不同方向的剩磁不一樣時，對齊中心比較好比；只掃一邊的照原始數據"),
     P("cmap", "色盤", "magma", CMAPS),
 ], help="同一個樣品的 B⊥、B∥x、B∥z（或 B∥y）幾筆色圖並排、同一個色階：在清單選好幾筆不同方向的磁場量測。"

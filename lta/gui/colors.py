@@ -62,6 +62,9 @@ THEME_PRESETS = {
     "暖橘": dict(header="#2c1c14", bg="#f7f2ec", accent_1d="#ea580c", accent_2d="#db2777"),
     "石墨": dict(header="#111827", bg="#f1f2f4", accent_1d="#475569", accent_2d="#6366f1"),
     "森林": dict(header="#14261b", bg="#eff4ef", accent_1d="#15803d", accent_2d="#a16207"),
+    # v2.115.0：多兩套 —— 低彩度（長時間看不累）、高對比（投影、會議室的螢幕）
+    "灰藍（低彩度）": dict(header="#27303d", bg="#eef0f3", accent_1d="#4f6d8f", accent_2d="#6f6a94"),
+    "高對比（投影用）": dict(header="#000000", bg="#ffffff", accent_1d="#0033cc", accent_2d="#b00060"),
 }
 
 DEFAULT_PRESET = "清爽（預設）"

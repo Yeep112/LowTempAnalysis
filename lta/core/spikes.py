@@ -9,10 +9,23 @@ from __future__ import annotations
 import numpy as np
 
 SPIKES: dict = {}
+PAUSED = [False]          # v2.115.0「原始資料模式」：開著時移除的點先放回來看（紀錄不動，關掉模式就再拿掉）
+
+
+def pause(on):
+    PAUSED[0] = bool(on)
+    return PAUSED[0]
 
 
 def removed(run_id, channel):
-    """這一筆、這個量測值移除了哪幾列（set）。"""
+    """這一筆、這個量測值移除了哪幾列（set）。原始資料模式（PAUSED）時 = 沒有。"""
+    if PAUSED[0]:
+        return set()
+    return set((SPIKES.get(int(run_id)) or {}).get(channel) or ())
+
+
+def recorded(run_id, channel):
+    """紀錄上移除了哪幾列（不管有沒有暫停）。"""
     return set((SPIKES.get(int(run_id)) or {}).get(channel) or ())
 
 

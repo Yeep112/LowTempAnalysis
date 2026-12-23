@@ -1118,6 +1118,13 @@ class SweepPanel:
         else:
             self.prog["value"] = 100 if res and not res.get("aborted") and int(res.get("dim", 1)) == self.dim else 0
             txt = ""
+        cb = getattr(self.con, "on_activity", None)      # v2.115.0：分析頁的動態島也看得到量到第幾點（只是顯示，不碰引擎）
+        if cb is not None and mine:
+            try:
+                cb((f"量測中 {job.get('done', 0)}/{max(job['steps'], 1)}", job.get("done", 0) / max(job["steps"], 1))
+                   if measuring and job.get("steps") else None)
+            except Exception:
+                pass
         if res and not measuring and int(res.get("dim", 1)) == self.dim:
             self.result = res
             ok = res.get("run_id") is not None

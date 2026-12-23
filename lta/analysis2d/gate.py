@@ -155,7 +155,7 @@ def _ohm(x):
     P("min_I", "忽略 |I| 小於（圖上電流的單位，例如 nA）", 0.0, tip="I≈0 附近雜訊大時可以排除"),
     P("prominence", "峰值至少是該條 dV/dI 中位數的幾倍", 3.0, tip="沒有明顯峰值的 Vg（沒有超導）就不畫"),
     P("thr_uV", "電壓門檻 |V − V(0)|（μV，方法 = 電壓門檻）", 20.0),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0),
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}"),
     P("edge_skip", "去掉每條掃描頭尾的點數", 2, tip="掃描端點常有很大的假 dV/dI"),
     P("negative", "也找負向 Ic−", True),
     P("average", "另外畫 (Ic+ + |Ic−|) / 2", False, hideable=True),
@@ -168,7 +168,7 @@ def _ohm(x):
       tip="80 = 只用最外面 20% 的電流算斜率（正常態）；電流掃得不夠遠時調大"),
     P("left", "左圖", "dV/dI 色圖", ["dV/dI 色圖", "量測值色圖"]),
     P("cmap", "色盤", "magma", CMAPS),
-    P("x0", X0_PARAM_LABEL, "", tip="例如電荷中性點；填 2.5 → X 軸變成 V − 2.5 V"),
+    P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}", tip="例如電荷中性點；填 2.5 → X 軸變成 V − 2.5 V"),
     *gate_x_params(),
     bg_sub_param(active=lambda p: p.get("method") == METHODS[1], needs="找 Ic 的方法選「電壓門檻」"),
 ], help="左：色圖與每個 Vg 找到的 Ic（點）；右：Ic+、|Ic−| 對閘極電壓（也可以換成載子濃度 n、化學勢 μ），"
@@ -512,7 +512,7 @@ def resistance_multi(fig, items, p):
     P("quantity", "顯示", "電阻 R", ["電阻 R", "電導 G = 1/R"]),
     P("yscale", "Y 軸", "linear", ["linear", "log"]),
     P("ratio", "另外畫 R₀ / R_N", True),
-    P("x0", X0_PARAM_LABEL, ""),
+    P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}"),
     *gate_x_params(),
     P("r_sym", "多筆：右下畫中性點電阻 R_CNP（≥ 6 筆時用左右對稱找 D = 0）", True,
       tip="每筆的中性點峰值電阻就是中性線上不同位置（不同位移場 D）的電阻；沿著中性線應該以 D = 0 左右對稱。"

@@ -55,7 +55,7 @@ class OutputMixin:
         ids = [it.run_id for it in self.last_items]
         tag = (f"run{ids[0]}" if len(ids) == 1 else
                f"run{min(ids)}-{max(ids)}_{len(ids)}runs" if ids else "plot")
-        return safe_name(f"{tag}_{a.name.split('（')[0].split(' ')[0]}")      # v2.94.0：run 編號放前面（和標題一致）
+        return safe_name(f"{tag}_{a.name.split('（')[0].split(' ')[0]}" + self._name_tags())   # v2.94.0：run 編號放前面；v2.115.0：可以加處理
 
     def _save_opts(self):
         """存圖的標題選項（記住上次的）：titles = 保留圖上的標題、suptitle = 另外加的大標題（空白 = 不加）。"""
@@ -1066,7 +1066,7 @@ class OutputMixin:
             raise ValueError("還沒有開啟資料庫")
         import uuid
         a = self.current[self.category]
-        steps = PL.active_steps(self._pipeline, self.category)
+        steps = self.steps_now()
         n = {"id": uuid.uuid4().hex[:12], "t": time.time(), "author": author, "source": source,
              "title": str(title or "").strip()[:120], "text": str(text).strip(),
              "analysis": a.name, "runs": [i.run_id for i in self._selected_infos()][:200],
@@ -1628,34 +1628,6 @@ class OutputMixin:
         self.status(("🧪 資料處理：" + PL.describe(steps)) if steps else "資料處理：不處理（原始資料）", "ok")
         self._schedule_plot(delay=30)
 
-    def _update_proc_chip(self):
-        chip = getattr(self, "proc_chip", None)
-        if chip is None:
-            return
-        steps = PL.active_steps(getattr(self, "_pipeline", None), self.category)
-        acc = T.ACCENTS.get(self.category, T.ACCENTS["1D"])
-        try:
-            if steps:
-                text = "🧪 " + PL.describe(steps)
-                chip.set(text if len(text) <= 34 else text[:32] + "…", fg=acc["text"], bg=acc["soft"])
-                if not chip.winfo_ismapped():
-                    tt = getattr(self, "_plot_tt", None)
-                    if tt is not None:
-                        chip.pack(side="right", padx=(6, 0), before=tt)
-                    else:
-                        chip.pack(side="right", padx=(6, 0))
-            else:
-                chip.pack_forget()
-            btn = getattr(self, "_pipe_btn", None)
-            if btn is not None:
-                self._set_icon_text("pipe", "🧪 資料處理 •" if steps else "🧪 資料處理", "🧪•" if steps else "🧪")
-            if getattr(self, "_submean_btn", None) is not None:
-                on = self.submean_on()
-                self._set_icon_text("submean", "Δ 減平均 ✓" if on else "Δ 減平均", "Δ✓" if on else "Δ")
-                self._icon_row.after_idle(self._icon_row.reflow)
-        except tk.TclError:
-            pass
-
     # ------------------------------------------------------------------ Ctrl+C 複製圖
     def _ctrl_c(self, event, vector=False):
         w = getattr(event, "widget", None)
@@ -1982,6 +1954,8 @@ class OutputMixin:
                 and a_.get_visible()]                # 量測中的線、疊圖可以拖的分界：只在畫面上
         if fig is self.fig:                          # v2.107.0：P 釘住的讀值（1、2、Δ）只在畫面上，不存進圖檔
             live += [a_ for _ax, _x, _y, arts in getattr(self.hover, "pins", []) for a_ in arts if a_.get_visible()]
+        if not self.gui_settings.get("proc_tags_save", True):     # v2.115.0：角落的「原始」/ 處理標籤，存圖時可以不留
+            live += [t_ for t_ in self._tag_artists(fig) if t_.get_visible()]
         for a_ in live:                              # 量測中「最新」那條線只在畫面上，不存進圖檔
             a_.set_visible(False)
         if fig is self.fig:
@@ -2319,6 +2293,8 @@ class OutputMixin:
             ex = SPK.export_json({it.run_id: getattr(it, "info", None) for it in items},
                                  {it.run_id: it.ds for it in items})["runs"]
             sp = {v["run_id"]: v["points"] for v in ex.values() if v["run_id"] in {it.run_id for it in items}}
+            if getattr(self, "raw_mode", False):         # v2.115.0：原始資料模式的圖沒有拿掉這些點 → 結果檔也不記
+                sp = {}
         except Exception:
             sp = {}
         return RS.build(a.name, self.category, runs, db_path, params,

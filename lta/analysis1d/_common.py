@@ -419,7 +419,7 @@ def _twin_params():
         P("tw_split", "微分佔的高度（0.2–0.8；圖上拖曳中間的虛線也可以）", 0.52,
           active=lambda p: p.get("tw_place", TW_PLACE[0]) == TW_PLACE[0], needs="「曲線和微分怎麼放」選「曲線放下面、微分放上面」",
           tip="微分在上面佔多少高度，曲線佔剩下的；在圖上按住中間那條淡淡的虛線上下拖也可以改"),
-        P("tw_smooth_mode", "微分要不要平滑", TW_SMOOTH[0], TW_SMOOTH,
+        P("tw_smooth_mode", "微分要不要平滑", TW_SMOOTH[0], TW_SMOOTH, raw=TW_SMOOTH[0], tag="微分平滑",
           tip="預設不平滑：畫原始的微分，峰的高度、形狀都不變。雜訊很大想看趨勢時選「原始的 + 平滑的」（多一條 Savitzky-Golay "
               "平滑過的粗線，原始的還在）或「只畫平滑的」。注意：平滑會把很窄的峰壓低、變寬。只影響這張圖，參數的「微分方法」不變"),
     ]

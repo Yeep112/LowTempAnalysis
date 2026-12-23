@@ -10,10 +10,10 @@ from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OL
                       bg_sub_param, bg_on, shift_actions, shift_tag, B0_SECTION, cross_param, b0_status)
 
 COMMON = [
-    P("shift", "以切換電流最大處為慢軸原點（B₀）", False, conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
+    P("shift", "以切換電流最大處為慢軸原點（B₀）", False, raw=False, tag="B − B₀", conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
     P("b0_thr", "B₀ 判斷門檻 (mV)", 0.5, conditions=("field",), section=B0_SECTION,
       active=lambda p: p.get("shift") and not str(p.get("x0", "")).strip(), needs="上面勾了自動找 B₀、X 軸平移空白"),
-    P("x0", X0_PARAM_LABEL, "", section=B0_SECTION, tip="例如填 7.8 → X 軸變成 B − 7.8 mT；閘極資料也可以用"),
+    P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}", section=B0_SECTION, tip="例如填 7.8 → X 軸變成 B − 7.8 mT；閘極資料也可以用"),
     cross_param(),
     *gate_x_params(),
     P("range", "色階範圍", RANGES[0], RANGES, section="色階"),
@@ -24,7 +24,7 @@ COMMON = [
       active=lambda p: p.get("shift") or str(p.get("x0", "")).strip(), needs="有平移（勾 B₀ 或填 X 軸平移）"),
     P("cut_marks", "色圖上標出切線位置", True, active=lambda p: p.get("cut"), needs="勾「顯示切線面板」",
       section="右邊的切線"),
-    P("first_cut", "一開始先畫一條切線（磁場在 B₀，其他在中間）", True, active=lambda p: p.get("cut"),
+    P("first_cut", "一開始先畫一條切線（磁場在 B = 0；勾了 B₀ 在 B₀；其他在中間）", True, active=lambda p: p.get("cut"),
       needs="勾「顯示切線面板」", section="右邊的切線"),
     P("fast_sym", "Y 軸以 0 為中心對稱", False, tip="電流掃描 ±範圍不對稱時，讓色圖上下對稱"),
     P("swap", "⇄ 交換 X / Y 軸（掃描軸放 X、慢軸放 Y）", False,
@@ -79,6 +79,15 @@ def _sym_ylim(fig, p, swapped=False):
         ax.set_xlim(-m, m) if swapped else ax.set_ylim(-m, m)
 
 
+def _zero_cut(v, swapped):
+    """沒勾 B₀ 的磁場資料：第一條切線畫在 B = 0（使用者 2026-12-23；範圍沒有包含 0 就照舊畫在中間）。"""
+    from ..core.measurement import is_field
+    try:
+        return (not swapped) and is_field(v.m.slow.name, v.m.slow.unit)
+    except AttributeError:
+        return False
+
+
 @analysis("2D", "色圖（量測值）+ 點擊切線", group=GROUP, icon="▦", order=10, multi=False,
           params=[P("cmap", "色盤", "magma", CMAPS), *COMMON],
           help="左鍵點色圖 → 右邊加一條該位置的切線；在切線上按右鍵刪除那一條，空白處按右鍵全部清除。")
@@ -92,7 +101,7 @@ def value_map(fig, items, p):
                             origin_line=bool(v.origin) and not sw,
                             cut_title=f"{v.m.z.sym}–{(v.m.slow if sw else v.m.fast).sym}", show_origin=p.get("aux_b0line", False),
                             cut_marks=p["cut_marks"], first_cut=p["first_cut"], stack=_stack(p),
-                            suggest=None if sw else _suggest(v))
+                            suggest=None if sw else _suggest(v), zero_cut=_zero_cut(v, sw))
     _mark_last(fig, v.S, sw)
     _sym_ylim(fig, p, sw)
     text = (f"run {it.run_id}  {it.info.mode_short}：{v.S.shape[0]} × {v.S.shape[1]} 點，"
@@ -104,7 +113,7 @@ def value_map(fig, items, p):
 
 DERIV_TAIL = [
     P("log", "色階用 log10", False),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0,
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}",
       tip="雜訊大時填 5、7、9…、15（Savitzky–Golay，沿微分的方向；notebook 的 smooth=15）"),
     P("edge_skip", "去掉每條掃描頭尾的點數", 0,
       tip="掃描起點、終點常有很大的假微分（例如 ±150 nA 處的尖峰），填 2–3 可去掉"),
@@ -137,7 +146,8 @@ def _deriv_map(fig, items, p, axis, order):
                             title=f"run {it.run_id}{shift_tag(v)}" + ("（X、Y 對調）" if sw else ""),
                             origin_line=bool(v.origin) and not sw, cut_title=dlabel.split(" (")[0],
                             show_origin=p.get("aux_b0line", False), cut_marks=p["cut_marks"],
-                            first_cut=p["first_cut"], stack=_stack(p), suggest=None if sw else _suggest(v))
+                            first_cut=p["first_cut"], stack=_stack(p), suggest=None if sw else _suggest(v),
+                            zero_cut=_zero_cut(v, sw))
     _mark_last(fig, S_last, sw)
     _sym_ylim(fig, p, sw)
     if p.get("positive_only") and fig.axes:

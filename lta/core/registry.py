@@ -51,6 +51,24 @@ def hidden_value(prm):
 CATEGORY_PACKAGES = {"1D": "lta.analysis1d", "2D": "lta.analysis2d"}
 
 
+class _NoRaw:
+    """只有一個（複製、deepcopy 都還是同一個，`is NO_RAW` 才比得出來）。"""
+    def __repr__(self):
+        return "NO_RAW"
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __reduce__(self):
+        return "NO_RAW"
+
+
+NO_RAW = _NoRaw()                     # P.raw 的預設：這個參數不算資料處理
+
+
 @dataclass
 class P:
     """一個參數。依 default 的型別自動產生輸入欄位：
@@ -73,6 +91,9 @@ class P:
     shared: bool = False              # 所有功能共用同一個值（改一個地方，其他功能的同一個參數跟著改）
     aux: bool = False                 # v2.73.0：「輔助」（圖上另外加的標記 / 比對線）：預設關，圖上方「＋ 輔助」一顆一顆開（使用者 17:15）
     old_keys: tuple = ()              # 這個參數以前叫什麼（v2.67.0 起：舊設定、結果檔、批次、MCP 用舊名字也讀得到）
+    raw: Any = NO_RAW                 # v2.115.0「原始資料模式」：這個參數會動到資料（平滑、扣背景、B₀ 平移…）時，寫「不處理」是哪個值；
+    #                                   NO_RAW（預設）= 這個參數不算處理。原始資料模式開著時一律當成這個值（設定本身不改）
+    tag: str = ""                     # 有作用（值 ≠ raw）時圖上的小標籤，例如 "平滑 {v}"、"B − B₀"（{v} = 現在的值）
 
     @property
     def fillable(self):
@@ -331,6 +352,47 @@ def group_params(analysis_obj):
             seen.add(q.key)
             (per if q.per_item else glob).append(q)
     return glob, per
+
+
+def _same_value(a, b):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return bool(a) == bool(b)
+    try:
+        return float(a) == float(b)
+    except (TypeError, ValueError):
+        return str(a if a is not None else "").strip() == str(b if b is not None else "").strip()
+
+
+def raw_params(a, p):
+    """「原始資料模式」（v2.115.0）：會動到資料的參數（P.raw 有寫的）一律換成不處理的值。回傳新的 dict，p 不動。"""
+    out = dict(p)
+    for prm in a.params:
+        if prm.raw is NO_RAW:
+            continue
+        out[prm.key] = {} if prm.per_item else prm.raw
+    return out
+
+
+def proc_tags(a, p):
+    """這組參數下，哪些處理有在作用 → 圖上的小標籤（例如 ["B − B₀", "平滑 5"]）。沒有 = []。"""
+    tags = []
+    for prm in a.params:
+        if prm.raw is NO_RAW or not prm.tag or is_hidden(prm):
+            continue
+        v = p.get(prm.key, prm.default)
+        if prm.per_item:
+            on = isinstance(v, dict) and any(str(x).strip() for x in v.values())
+            v = ""
+        else:
+            on = not _same_value(v, prm.raw) and prm.is_active(p)
+        if on:
+            try:
+                t = prm.tag.format(v=v)
+            except (KeyError, IndexError, ValueError):
+                t = prm.tag
+            if t not in tags:
+                tags.append(t)
+    return tags
 
 
 def defaults_for(analysis_obj, items=None):

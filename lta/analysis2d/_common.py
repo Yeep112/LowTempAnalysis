@@ -83,7 +83,7 @@ def ic_find_params(default_method=None, default_thr=0.5, edge=True, thr_old=(), 
           tip="電壓離開 V(0) 超過這個值就算切換；訊號是 μV 等級時改小，或改用「斜率變化最大」"),
         P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5, section=IC_SECTION, shared=True,
           active=slope, needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
-        P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, section=IC_SECTION, shared=True,
+        P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, raw=0, tag="平滑 V {v}", section=IC_SECTION, shared=True,
           active=slope, needs="判斷方式選「斜率變化最大」", tip="雜訊大、切換點亂跳時試 5–11；太大會把切換點抹平往後移"),
         bg_sub_param(tip=tip_bg, section=IC_SECTION, shared=True,
                      active=lambda p: uses_threshold(p.get("ic_method"))),
@@ -96,12 +96,12 @@ def bg_sub_param(b0=False, active=None, needs="判斷方式選「電壓門檻」
     hideable：使用者右鍵隱藏後，所有頁都不顯示、計算時當作不扣。"""
     from ..core.registry import P
     if b0:
-        return P("bg_sub", "找 B₀ 時扣掉背景 V = R·I（同 Ic vs B 頁）", False, conditions=("field",),
+        return P("bg_sub", "找 B₀ 時扣掉背景 V = R·I（同 Ic vs B 頁）", False, raw=False, conditions=("field",),
                  hideable=True, section=B0_SECTION, active=lambda p: bool(p.get("shift")) and not str(p.get("x0", "") or "").strip(),
                  needs="上面勾了自動找 B₀、X 軸平移空白",
                  tip="找 B₀（切換電流最大處）用電壓門檻；超導段有電阻（背景電壓）時門檻會提早被超過，B₀ 會找偏。\n"
                      + BG_SUB_TIP + tip + BG_HIDE_TIP)
-    return P("bg_sub", BG_SUB_LABEL, False, hideable=True, section=section or BG_SECTION, shared=shared,
+    return P("bg_sub", BG_SUB_LABEL, False, raw=False, tag="扣背景", hideable=True, section=section or BG_SECTION, shared=shared,
              active=active or (lambda p: uses_threshold(p.get("ic_method"))), needs=needs,
              tip=BG_SUB_TIP + tip + BG_HIDE_TIP)
 
@@ -1099,11 +1099,24 @@ def suggest_mark(ax, x):
     return t
 
 
+def first_cut_x(x_axis, origin_line=False, zero_cut=False):
+    """第一條切線畫在哪：有平移（B − B₀）→ 0；沒平移的磁場資料、範圍包含 0 → 0（B = 0）；其他 → 中間那一欄。"""
+    xs = np.asarray(x_axis, float)
+    if origin_line:
+        return 0.0
+    fin = xs[np.isfinite(xs)]
+    if zero_cut and fin.size and fin.min() <= 0.0 <= fin.max():
+        return 0.0
+    return float(xs[len(xs) // 2])
+
+
 def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_line=False,
-                 cut_title="cut", show_origin=True, cut_marks=True, first_cut=True, stack=None, suggest=None):
+                 cut_title="cut", show_origin=True, cut_marks=True, first_cut=True, stack=None, suggest=None,
+                 zero_cut=False):
     """色圖（左）＋ 切線面板（右）。回傳點擊處理函式（左鍵加切線、右鍵刪除）或 None。
     labels = (x 軸, y 軸, z 軸)
-    suggest：只掃一邊、沒有平移時「切換電流最大的位置」（建議的 B₀）：色圖上畫點虛線，按「對準 B₀」之前就看得到"""
+    suggest：只掃一邊、沒有平移時「切換電流最大的位置」（建議的 B₀）：色圖上畫點虛線，按「對準 B₀」之前就看得到
+    zero_cut（v2.115.0）：沒有平移（沒勾 B₀）的磁場資料，第一條切線畫在 B = 0（範圍有包含 0 時；沒有就照舊畫在中間）"""
     xl, yl, zl = labels
     if cut:
         gs = fig.add_gridspec(1, 2, width_ratios=[1.45, 1], wspace=0.04)   # 色條與右圖之間留空間
@@ -1209,7 +1222,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             leg.remove()
 
     if first_cut:
-        add_cut(0.0 if origin_line else X_axis[len(X_axis) // 2])
+        add_cut(first_cut_x(X_axis, origin_line, zero_cut))
 
     def refresh_legend():
         ax_cut.relim()

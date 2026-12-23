@@ -66,7 +66,7 @@ def _step(arrs):
 @analysis("1D", NAME, group="看資料", icon="〰", order=35.5, modes=("current_bias",), requires=L3._requires, params=[
     P("d2_y", "下面那張畫", YS[0], YS,
       tip="log₁₀|d²V/dI²|：取絕對值再取 log，很小的台階、彎折也看得出來（正負號看不到）"),
-    P("method", "微分方法", METHODS[1], METHODS,
+    P("method", "微分方法", METHODS[1], METHODS, raw=METHODS[0], tag="SG 平滑微分",
       tip="Savitzky-Golay（預設）：先平滑再微分，二次微分的雜訊才不會蓋掉結構；相鄰點差分 = 最原始"),
     P("window", "平滑點數（SG，0 = 自動）", 0, active=lambda p: "Savitzky" in str(p.get("method")),
       needs="微分方法選 Savitzky-Golay",

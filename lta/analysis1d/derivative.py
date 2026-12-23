@@ -17,7 +17,7 @@ _OLD_DIRECTIONS = {"dY/dX（I→V 為 dV/dI、V→I 為 dI/dV）": DIRECTIONS[0]
 
 # 給其他分析共用的參數
 DERIV_PARAMS = [
-    P("method", "微分方法", METHODS[0], METHODS),
+    P("method", "微分方法", METHODS[0], METHODS, raw=METHODS[0], tag="SG 平滑微分"),
     P("window", "平滑點數（SG）", 11, active=lambda p: "Savitzky" in str(p.get("method")),
       needs="微分方法選 Savitzky-Golay"),
     P("order", "多項式階數（SG）", 3, active=lambda p: "Savitzky" in str(p.get("method")),

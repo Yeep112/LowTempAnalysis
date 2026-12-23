@@ -42,6 +42,7 @@ from ..catalog import find_dbs, db_mtime
 from .hover import Hover
 from .app_output import OutputMixin
 from .app_measure import MeasureMixin
+from .app_raw import RawMixin
 from . import theme as T
 from . import style as ST
 from .colors import parse_color, mix, rgb_text
@@ -238,7 +239,7 @@ class _Cancelled(Exception):
 STEP_DONE_TIP = {"①": "描到邊界（至少一邊有 Ic）", "②": "在這一步看過每一筆（選好幾筆時是選的每一筆）",
                  "③": "算出週期 ΔB", "④": "兩筆以上疊在一起"}
 
-class App(OutputMixin, MeasureMixin):
+class App(RawMixin, OutputMixin, MeasureMixin):
     UPDATE_INTERVAL_MS = 30 * 60 * 1000      # 執行中每 30 分鐘檢查一次新版本
 
     def __init__(self, root, db_path=None, restore=None, open_run=None, open_problem="", open_request=None):
@@ -333,6 +334,9 @@ class App(OutputMixin, MeasureMixin):
         self.run_marks = {}             # run_id -> "star" / "x"（挑資料用，存在樣品資料夾）
         self.run_tags = {}              # v2.77.0：run_id -> ["論文", "降溫 2", …]（🏷 標籤；搜尋框打 #論文）
         self.style = ttk.Style(root)
+        from . import fx as _FX                 # v2.115.0：外觀效果（回饋性按鈕、漸層、動態島）；⚙ 設定可以關
+        _FX.set_on(self.gui_settings.get("fx", True))
+        _FX.install_feedback(root)
         T.setup_ttk(self.style, "1D")
 
         root.title("低溫量測分析 Low-Temperature Analysis")
@@ -626,6 +630,10 @@ class App(OutputMixin, MeasureMixin):
         self._build_middle(mid)
         lap("視窗：中欄")
         self._build_right(right)
+        from .island import Island                       # v2.115.0：動態島（圖區上方中間；外觀效果關掉就不顯示）
+        self.island = Island(right_o)
+        self.island.on_click = lambda: self._island_click()
+        self.island.place()
         lap("視窗：右欄（圖）")
         self._build_status()
         lap("視窗：狀態列")
@@ -687,7 +695,12 @@ class App(OutputMixin, MeasureMixin):
         h.pack(fill="x")
         h._lta_region = "header"                         # v2.67.0：區域（helptext.REGIONS；F1 功能地圖、盤點表）
         self._header = h
-        if T.header_is_light():                          # v2.76.0：白色標題列下面一條細線（不用整塊深色分開）
+        from . import fx as _FX
+        if _FX.ON:                                       # v2.115.0：標題列下面一條漸層細線（1D 的顏色 → 2D 的顏色）
+            self._header_line = _FX.GradLine(self.root, T.ACCENTS["1D"]["main"], T.ACCENTS["2D"]["main"], height=T.px(3),
+                                             off_color=T.BORDER if T.header_is_light() else T.HEADER)
+            self._header_line.pack(fill="x")
+        elif T.header_is_light():                        # v2.76.0：白色標題列下面一條細線（不用整塊深色分開）
             self._header_line = tk.Frame(self.root, bg=T.BORDER, height=1)
             self._header_line.pack(fill="x")
         logo = tk.Frame(h, bg=T.HEADER)
@@ -1479,7 +1492,10 @@ class App(OutputMixin, MeasureMixin):
         btn = tk.Frame(prm, bg=T.CARD)
         btn.pack(side="bottom", fill="x", pady=(8, 0), before=disp)
         btn._lta_region = disp._lta_region = "plotbar"
-        ttk.Button(btn, text="▶  繪圖", style="Accent.TButton", command=self.plot).pack(side="left", fill="x", expand=True)
+        from . import fx as _FX                         # v2.115.0：主要按鈕用漸層底（滑過變亮、按下變深、放開閃一下）
+        self.plot_btn = _FX.GradButton(btn, "▶  繪圖", command=self.plot, accent=self.category)
+        self.plot_btn.pack(side="left", fill="x", expand=True)
+        Tooltip(self.plot_btn, "▶ 繪圖：照現在選的 run 和參數重新畫（改參數、換 run 時通常會自動畫；自動繪圖關掉時按這裡）")
         ttk.Button(btn, text="⬇ 存圖", style="Ghost.TButton", command=self.save_figure).pack(side="left", padx=(6, 0))
         ttk.Button(btn, text="⇩ CSV", style="Ghost.TButton", command=self.export_csv).pack(side="left", padx=(6, 0))
         b_pop = ttk.Button(btn, text="⧉", width=3, style="Ghost.TButton", command=self.pop_out)   # v2.97.0：窄的時候被切掉 → 只放圖示
@@ -1555,9 +1571,8 @@ class App(OutputMixin, MeasureMixin):
         self.n_chip.pack(side="right")
         self._plot_head = head
         self.proc_chip = Chip(head, "", cursor="hand2")      # 有資料處理時才出現，點一下打開設定
-        self.proc_chip.bind("<Button-1>", lambda e: self.open_pipeline())
-        Tooltip(self.proc_chip, lambda: "這張圖用的是處理過的資料：" +
-                (PL.describe(PL.active_steps(self._pipeline, self.category)) or "—") + "。點一下修改或關掉")
+        self.proc_chip.bind("<Button-1>", lambda e: self._chip_click())
+        Tooltip(self.proc_chip, lambda: self._chip_tip())      # v2.115.0：有作用的處理都列出來（不只資料處理的步驟）
 
         self._build_style_bar(parent)
         # 文字結果的標題列放在最下面（不在可拖曳區裡）：收起來時只剩這一行，還看得到第一行結果
@@ -4294,6 +4309,11 @@ class App(OutputMixin, MeasureMixin):
         g = icons.group()
         self._pipe_btn = ttk.Button(g, text="🧪 資料處理", style="Small.TButton", command=self.open_pipeline)
         self._pipe_btn.pack(side="left")
+        self._raw_btn = ttk.Button(g, text="◇ 原始", style="Small.TButton", command=self.toggle_raw)   # v2.115.0
+        self._raw_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self._raw_btn, lambda: "◇ 原始資料模式：一次把會動到資料的東西先關掉（找 B₀ 平移、平滑、扣背景、資料處理的步驟、去跳點、"
+                "移除的點），圖的角落標「原始」；再按一次回到原本的設定（設定都沒改，只是先不套用）。目前：" +
+                ("開" if self.raw_mode else "關"))
         self._notes_btn = ttk.Button(g, text="📝 筆記", style="Small.TButton", command=self.open_notes)
         self._notes_btn.pack(side="left", padx=(4, 0))
         self._clim_btn = ttk.Button(g, text="🎚 色階", style="Small.TButton", command=self.open_clim)
@@ -4344,11 +4364,11 @@ class App(OutputMixin, MeasureMixin):
         self._focus_btn = ttk.Button(g, text="⛶ 專注", style="Small.TButton", command=self.toggle_focus)
         self._focus_btn.pack(side="left")
         self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn, clim=self._clim_btn,
-                               cut=self._cut_btn, submean=self._submean_btn, erase=self._erase_btn)
+                               cut=self._cut_btn, submean=self._submean_btn, erase=self._erase_btn, raw=self._raw_btn)
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
                             "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂"),
                             "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ"), "erase": ("⌫ 橡皮擦", "⌫"),
-                            "more": ("⋯ 更多", "⋯ 更多")}
+                            "more": ("⋯ 更多", "⋯ 更多"), "raw": ("◇ 原始", "◇")}
         self._icon_btns["more"] = self._more_btn
         self._icons_compact = False
         for key in self._icon_texts:
@@ -4586,11 +4606,11 @@ class App(OutputMixin, MeasureMixin):
     # v2.76.0（使用者 2026-12-18「按鈕介面太複雜，一般人也要一目瞭然」）：圖上方那排按鈕
     #   · 只在 1D / 2D 有用的只在那邊出現（色階、切線是 2D 的；橡皮擦是 1D 的）
     #   · 比較少用的（標籤、釘選、筆記）一律收進「⋯ 更多」；窄螢幕再多收幾個
-    ICON_ORDER = {"main": ("pipe", "notes", "clim", "submean", "erase", "cut"),
+    ICON_ORDER = {"main": ("pipe", "raw", "notes", "clim", "submean", "erase", "cut"),
                   "right": ("labels", "copy", "pin", "focus")}
     ICON_ONLY = {"clim": "2D", "cut": "2D", "erase": "1D"}
     ICON_MORE = ("labels", "pin", "notes")              # 一律在「⋯ 更多」裡
-    SIMPLE_MORE = ("pipe", "clim", "submean", "erase", "cut", "focus")    # 簡單模式也收進「⋯ 更多」
+    SIMPLE_MORE = ("pipe", "raw", "clim", "submean", "erase", "cut", "focus")    # 簡單模式也收進「⋯ 更多」
     OVERFLOW = ("notes", "clim", "submean", "cut")      # 窄螢幕時也收進「⋯」的按鈕（比較少用的）
 
     def icon_shown(self, key):
@@ -4652,6 +4672,8 @@ class App(OutputMixin, MeasureMixin):
                 items.append((text + "（圖的設定）", lambda k=key: self._toggle_row(k)))
             if hid("pipe"):
                 items.append(("🧪 資料處理（平滑、扣背景、微分…）", self.open_pipeline))
+            if hid("raw"):
+                items.append((("✓ " if self.raw_mode else "") + "◇ 原始資料模式（處理先全部關掉）", self.toggle_raw))
             if hid("erase"):
                 items.append(("⌫ 橡皮擦（拿掉跳點）", self.toggle_eraser))
             if hid("focus"):
@@ -4953,6 +4975,34 @@ class App(OutputMixin, MeasureMixin):
         keys.bind("<Button-1>", lambda e: self._cheats().show_shortcuts(self))
         Tooltip(keys, "所有快捷鍵與滑鼠操作（Ctrl+K 找功能、S/X 標記、Shift + 拖曳選範圍、Ctrl + 拖曳量斜率…）")
 
+    # ================================================================== 外觀效果（v2.115.0）
+    def apply_fx(self, on=None):
+        """⚙ 設定 →「外觀效果」開 / 關：馬上生效（按鈕回饋、漸層、動態島），不用重新開啟。"""
+        from . import fx as _FX
+        if on is not None:
+            self.gui_settings["fx"] = bool(on)
+        _FX.set_on(self.gui_settings.get("fx", True))
+        self._apply_accent()
+        for bar in (getattr(self, "kind_bar", None), getattr(self, "probe_bar", None)):
+            if bar is not None:
+                bar.paint()
+        line = getattr(self, "_header_line", None)
+        if isinstance(line, _FX.GradLine):
+            line.paint(line.winfo_width())
+        btn = getattr(self, "plot_btn", None)
+        if btn is not None:
+            btn.paint()
+        isl = getattr(self, "island", None)
+        if isl is not None:
+            isl.place()
+        from .widgets import repaint_shadows
+        repaint_shadows()
+        return _FX.ON
+
+    def _island_click(self):
+        """點動態島：打開最近的訊息（狀態列的紀錄）。"""
+        self._cheats().show_messages(self)
+
     # ================================================================== 主色
     def _apply_accent(self):
         a = T.setup_ttk(self.style, self.category)
@@ -4963,6 +5013,8 @@ class App(OutputMixin, MeasureMixin):
         self.logo_mark.configure(fg=a["main"])
         self.prm_icon.configure(fg=a["main"])
         self.plot_icon.configure(bg=a["soft"], fg=a["main"])
+        if getattr(self, "plot_btn", None) is not None:
+            self.plot_btn.set_accent(self.category)
         self.text.tag_configure("head", foreground=a["text"])
         if hasattr(self, "_icon_btns"):
             self._apply_overflow()                        # v2.76.0：色階 / 切線只在 2D、橡皮擦只在 1D
@@ -12082,6 +12134,9 @@ class App(OutputMixin, MeasureMixin):
         for prm in per:
             p[prm.key] = ({rid: prm.parse(v) for rid, v in store.get(prm.key, {}).items() if str(v).strip()}
                           if per_item else {})
+        if self.raw_mode:                                # v2.115.0「◇ 原始」：會動到資料的參數先當成不處理（設定本身不改）
+            from ..core.registry import raw_params
+            p = raw_params(a, p)
         return p
 
     # ================================================================== 繪圖
@@ -12113,7 +12168,7 @@ class App(OutputMixin, MeasureMixin):
             cm = "tab10" if n <= 10 else "turbo"
         cmap = colormaps[cm]
         qualitative = cm in ("tab10", "tab20")
-        steps = PL.active_steps(getattr(self, "_pipeline", None), self.category)
+        steps = self.steps_now()                         # v2.115.0：原始資料模式 = 不做資料處理
         items = []
         for k, info in enumerate(infos):
             if cm == "tab10" and self.cmap_var.get() == "自動":
@@ -12148,6 +12203,10 @@ class App(OutputMixin, MeasureMixin):
             res = analysis.func(fig, items, params)
         if res.title:
             fig.suptitle(res.title, fontsize=10)
+        try:
+            self._draw_proc_tags(fig, analysis, items, params)   # v2.115.0：角落標「原始」或有作用的處理
+        except Exception:
+            pass
         return res
 
     def plot(self):
@@ -13041,7 +13100,10 @@ class App(OutputMixin, MeasureMixin):
     def _set_busy(self, state):
         """state = (k, n, 說明) 顯示進度；None = 結束。"""
         try:
+            isl = getattr(self, "island", None)
             if state is None:
+                if isl is not None:
+                    isl.busy(None)
                 self.progress_bar.pack_forget()
                 self.progress_lab.pack_forget()
                 self.cancel_btn.pack_forget()
@@ -13049,6 +13111,8 @@ class App(OutputMixin, MeasureMixin):
                 self._draw_done()
                 return
             k, n, text = state
+            if isl is not None:
+                isl.busy(k, n, text)
             self._draw_progress(k / n if n else None, f"{text}　{k}/{n}" if n else text, background=True)
             self.progress_bar.configure(maximum=max(n, 1), value=k)
             self.progress_lab.configure(text=f"{text}　{k}/{n}" if n else text)
@@ -13609,7 +13673,7 @@ class App(OutputMixin, MeasureMixin):
                        for it in items)
         except Exception:
             lock = False
-        act = PL.active_steps(self._pipeline, self.category)
+        act = self.steps_now()
         iac = self._view.get("iac")
         try:
             cand = lock and any(it.iac_candidate() for it in items)
@@ -13777,7 +13841,7 @@ class App(OutputMixin, MeasureMixin):
                 used.append(ch)
         chan = ("  ·  量測值 " + "、".join(used[:2]) + ("…" if len(used) > 2 else "")) if used else ""
         if used and any(PL.is_lockin(c) for c in used):          # lock-in：交流振幅（和直流 V–I、dV/dI 物理意義不同）
-            li = any(st.get("key") == "lockin" for st in PL.active_steps(self._pipeline, self.category))
+            li = any(st.get("key") == "lockin" for st in self.steps_now())
             chan += "（lock-in → 已換成 dV/dI）" if li else "（lock-in 交流振幅 V_ac）"
         self.plot_sub.configure(text=f"{sub}{chan}  ·  {self.db.name if self.db else ''}")
         self.n_chip.set(f"{len(items)} 筆", fg=a_col["text"], bg=a_col["soft"])
@@ -14713,6 +14777,27 @@ class App(OutputMixin, MeasureMixin):
             del log[:-80]
         self.status_dot.configure(fg={"ok": T.SUCCESS, "error": T.ERROR, "warn": T.WARNING,
                                       "busy": T.WARNING}.get(kind, T.FAINT))
+        isl = getattr(self, "island", None)               # v2.115.0：動態島（每次重畫的「完成：…」不顯示，太吵）
+        if isl is not None and msg and kind in ("ok", "warn", "error") and island_worthy(msg):
+            isl.show(island_text(msg, kind), kind)
+
+ISLAND_SKIP = ("完成：",)          # 每次重畫都會出現的：不放上動態島
+
+
+def island_worthy(msg):
+    """這句狀態列的話要不要放上動態島。"""
+    return not str(msg).startswith(ISLAND_SKIP)
+
+
+def island_text(msg, kind="ok"):
+    """動態島上的字：只留第一句（「（」「；」「。」「　」之前），前面補 ✓ / ⚠ / ✗。完整的在狀態列。"""
+    import re as _re
+    s = _re.split(r"[（；。\n　]", str(msg).strip(), maxsplit=1)[0].strip() or str(msg).strip()
+    mark = {"ok": "✓", "warn": "⚠", "error": "✗"}.get(kind, "")
+    if mark and not s.startswith(("✓", "⚠", "✗", "✔", "✘")):
+        s = f"{mark} {s}"
+    return s
+
 
 # ---- Yeep Hub 共用的外觀（v2.55.0，yeep-core yeepmsg prefs.json）----
 SHARED_DARK_BASE = "#151a24"     # 跟著 Yeep Hub 的深色：很深的基準色 → derive_theme 自動切成深色版面

@@ -24,14 +24,14 @@ EDGE_PARAMS = [
     P("edges", "預設 edges (μA)", "-870, 950",
       tip="沒有個別設定的 run 用這組。全部同一組：-870, 950　｜　依溫度內插：1.6: -870, 950; 2.8: -666, 718"),
     P("width", "擬合寬度 (μA)", 500.0),
-    P("despike", "去除往下尖峰（log）", True),
+    P("despike", "去除往下尖峰（log）", True, raw=False, tag="去尖峰"),
     P("offset", "預設疊圖平移（Ω 或 decade/條）", 2.0),
 ]
 ITEM_PARAMS = [
     P("neg_edge", "負側 edge (μA)", 0.0, per_item=True),
     P("pos_edge", "正側 edge (μA)", 0.0, per_item=True),
     P("item_offset", "平移", 0.0, per_item=True),
-    P("patch", "內插修補區間 (μA)", "", per_item=True,
+    P("patch", "內插修補區間 (μA)", "", per_item=True, raw="", tag="內插修補",
       tip="例：-505:-495, 300:310　這些電流範圍內的點改用兩端直線內插"),
 ]
 

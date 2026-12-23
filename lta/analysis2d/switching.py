@@ -26,8 +26,8 @@ def _edge_params():
               "W_um": FRAUN_SECTION, "L_um": FRAUN_SECTION, "lo": FRAUN_SECTION, "hi": FRAUN_SECTION}, [
     *ic_find_params(IC_METHODS[0], 0.5, tip_bg="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
     *_edge_params(),
-    P("shift", "以切換電流最大處為慢軸原點（B₀）", False, section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
-    P("x0", X0_PARAM_LABEL, "", section=B0_SECTION),
+    P("shift", "以切換電流最大處為慢軸原點（B₀）", False, raw=False, tag="B − B₀", section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
+    P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}", section=B0_SECTION),
     cross_param(conditions=None),
     P("negative", "也算負向 Ic−", True),
     P("check", "右下加畫「門檻檢查」（點色圖選位置，拖曳門檻線重算）", True, hideable=True,

@@ -178,14 +178,26 @@ class MeasureMixin:
         self.submit(work, made)
         return None
 
+    def _measure_activity(self, state):
+        """量測控制台 → 動態島：state = ("量測中 12/200", 0.06) 或 None（沒有在量）。只是顯示。"""
+        isl = getattr(self, "island", None)
+        if isl is None:
+            return
+        if state:
+            isl.live(state[0], state[1])
+        else:
+            isl.live(None)
+
     def _make_console(self, where, mode, info, err):
         from ..measure import client as CL
         from ..measure import gui as MG
         start = (lambda m: CL.start_engine(m, python=CL.engine_python(m))) if not err else self._measure_no_engine(err)
         if where == "window":
             top = tk.Toplevel(self.root)
-            return MG.Console(top, mode=mode, info=info, start=start, on_open=self.measure_open_run,
-                              on_telegram=self.open_telegram)
+            con = MG.Console(top, mode=mode, info=info, start=start, on_open=self.measure_open_run,
+                             on_telegram=self.open_telegram)
+            con.on_activity = self._measure_activity     # v2.115.0：動態島顯示量到第幾點
+            return con
         view = getattr(self, "_measure_view", None)
         if view is None or not view.winfo_exists():
             from . import theme as T
@@ -197,6 +209,7 @@ class MeasureMixin:
         con = MG.Console(inner, mode=mode, info=info, start=start, on_open=self.measure_open_run,
                          on_telegram=self.open_telegram, actions=[("◂ 回到分析", self.show_analysis_view, "回到分析頁（量測照常在背景跑）"),
                                   ("↗ 另開視窗", self.measure_pop_out, "量測控制台改成另一個視窗（可以和分析頁並排）")])
+        con.on_activity = self._measure_activity         # v2.115.0：動態島顯示量到第幾點
         self.show_measure_view()
         return con
 

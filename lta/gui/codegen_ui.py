@@ -35,7 +35,7 @@ def state(app):
               runs=[it.run_id for it in items],
               guids=guids if all(guids) else None,
               params=changed_params(params, defaults),
-              pipeline=PL.active_steps(getattr(app, "_pipeline", None), app.category),
+              pipeline=app.steps_now(),
               channel=str((getattr(app, "_view", None) or {}).get("channel") or ""),
               labels=[it.label for it in items],
               colors=[api.to_hex(it.color) for it in items],

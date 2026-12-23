@@ -128,7 +128,7 @@ def _edge_params():
     P("what", "畫什麼", WHATS[0], WHATS,
       tip="振盪：每筆減掉自己的平滑包絡（寬度在「▪ 描邊」的包絡寬度），只看干涉的起伏；Ic ÷ 包絡：大小不同的也能比形狀"),
     P("side", "畫哪一邊", SIDES[0], SIDES, tip="只掃正電流（0 → +I）的資料只有 Ic+"),
-    P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False, section=B0_SECTION,
+    P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False, raw=False, tag="B − B₀", section=B0_SECTION,
       tip="不同 run 的剩磁、磁通陷入讓中心偏掉時，對齊中央的 lobe 比較好比"),
     cross_param(conditions=None, active=lambda p: bool(p.get("center")), needs="上面勾了每筆以自己的 B₀ 為中心"),
     P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False, hideable=True,

@@ -200,6 +200,14 @@ class SettingsDialog:
 
     # ------------------------------------------------------------------ 外觀
     def _tab_theme(self, f):
+        # ---- 外觀效果（v2.115.0，使用者 2026-12-23）----
+        self._h(f, "外觀效果", None)
+        self.fx = tk.BooleanVar(value=self.app.gui_settings.get("fx", True))
+        ttk.Checkbutton(f, text="外觀效果：按鈕按下去的回饋、漸層、卡片陰影、圖上方的動態島（按儲存後馬上生效）",
+                        variable=self.fx).pack(anchor="w")
+        tk.Label(f, text="量測電腦、舊電腦可以關掉，回到樸素的樣子（功能都一樣）。動態島 = 圖上方中間的小膠囊：讀資料、存圖、量測時展開寫進度，"
+                         "點一下看最近的訊息。", bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=T.px(740),
+                 justify="left").pack(anchor="w", pady=(0, 8))
         # ---- 介面大小 ----
         self._h(f, "介面大小", None)
         srow = tk.Frame(f, bg=T.CARD)
@@ -534,6 +542,16 @@ class SettingsDialog:
         self.png_prov = tk.BooleanVar(value=self.app.gui_settings.get("png_provenance", True))
         ttk.Checkbutton(f, text="存 PNG 時把「這張圖怎麼做的」寫進圖檔（run、功能、參數；不含名字和資料夾路徑），之後可以從圖檔還原",
                         variable=self.png_prov).pack(anchor="w")
+        # v2.115.0：圖上的處理標籤（「原始」、「平滑 5 · 扣背景 · B − B₀」）
+        self.proc_tags = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags", True))
+        ttk.Checkbutton(f, text="圖的右上角用小字標出有作用的處理（平滑、扣背景、B − B₀…；原始資料模式標「原始」）",
+                        variable=self.proc_tags).pack(anchor="w")
+        self.proc_tags_save = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags_save", True))
+        ttk.Checkbutton(f, text="存圖、複製圖時也留著這行小字（關掉 = 只在畫面上看得到）",
+                        variable=self.proc_tags_save).pack(anchor="w")
+        self.proc_tags_name = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags_name", False))
+        ttk.Checkbutton(f, text="存圖的預設檔名後面加上處理（例如 run9_色圖_平滑5_扣背景.png、…_原始.png）",
+                        variable=self.proc_tags_name).pack(anchor="w")
         self.follow_new = tk.BooleanVar(value=self.app.gui_settings.get("follow_new", False))
         ttk.Checkbutton(f, text="🔴 跟著量：量測中有新的 run 就自動選它、畫它（要勾上方的「量測中自動更新」）",
                         variable=self.follow_new).pack(anchor="w")
@@ -846,7 +864,7 @@ class SettingsDialog:
             except (TypeError, ValueError):
                 pass
         for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent", "health_marks", "mono_icons", "plot_font_same",
-                    "fig_by_date", "bg_three", "db_picker"):
+                    "fig_by_date", "bg_three", "db_picker", "fx", "proc_tags", "proc_tags_save", "proc_tags_name"):
             if hasattr(self, key):
                 cfg[key] = bool(getattr(self, key).get())
         if hasattr(self, "start_db"):
@@ -887,6 +905,10 @@ class SettingsDialog:
         self.app._schedule_plot(delay=50)
         try:
             self.app._check_auto_stack()                 # 「自動上下排」開關馬上生效
+        except Exception:
+            pass
+        try:
+            self.app.apply_fx()                          # v2.115.0：外觀效果開關馬上生效
         except Exception:
             pass
         self.win.destroy()

@@ -153,6 +153,15 @@ def header_is_light():
         return False
 
 
+def fx_on():
+    """外觀效果（回饋性按鈕、漸層、動態島）有沒有開：⚙ 設定 →「外觀效果」（fx.ON）。"""
+    try:
+        from . import fx
+        return bool(fx.ON)
+    except Exception:
+        return False
+
+
 def setup_ttk(style, accent):
     """ttk 元件樣式（clam 主題可以自由上色）。切換 1D/2D 時重新呼叫以更新主色。"""
     a = ACCENTS[accent]
@@ -188,34 +197,42 @@ def setup_ttk(style, accent):
               selectforeground=[("readonly", TEXT)])
 
     # 按鈕
+    # v2.115.0「回饋性按鈕」（使用者 2026-12-23）：滑過變亮、按下變深（以前兩個是同一個顏色，看不出按下去了）；
+    # 放開後多亮 0.1 秒在 fx.install_feedback。外觀效果關掉 → 和以前一樣。
+    fb = fx_on()
+    hot = mix_color(a["main"], "#ffffff", 0.14) if fb else a["dark"]         # 主要按鈕滑過
+    soft_down = mix_color(a["soft"], a["main"], 0.22) if fb else a["soft"]   # 淡色按鈕按下
     style.configure("Accent.TButton", background=a["main"], foreground=a.get("on", "white"), borderwidth=0,
                     focusthickness=0, padding=(16, 8), font=font(10, "bold"))
-    style.map("Accent.TButton", background=[("pressed", a["dark"]), ("active", a["dark"])])
+    style.map("Accent.TButton", background=[("pressed", a["dark"]), ("active", hot)])
     style.configure("SmallAccent.TButton", background=a["main"], foreground=a.get("on", "white"), borderwidth=0,
                     focusthickness=0, padding=(8, 3), font=font(9, "bold"))
-    style.map("SmallAccent.TButton", background=[("pressed", a["dark"]), ("active", a["dark"])])
+    style.map("SmallAccent.TButton", background=[("pressed", a["dark"]), ("active", hot)])
     style.configure("Ghost.TButton", background=CARD, foreground=a["text"], borderwidth=1,
                     bordercolor=BORDER, lightcolor=CARD, darkcolor=CARD, padding=(10, 7))
-    style.map("Ghost.TButton", background=[("active", a["soft"])],
+    style.map("Ghost.TButton", background=[("pressed", soft_down), ("active", a["soft"])],
               bordercolor=[("active", a["main"])])
     style.configure("Small.TButton", background=CARD, foreground=MUTED, borderwidth=1,
                     bordercolor=BORDER, lightcolor=CARD, darkcolor=CARD, padding=(8, 3), font=font(9))
-    style.map("Small.TButton", background=[("active", a["soft"])], foreground=[("active", a["text"])])
+    style.map("Small.TButton", background=[("pressed", soft_down), ("active", a["soft"])],
+              foreground=[("active", a["text"])], bordercolor=[("pressed", a["main"])] if fb else [])
     style.configure("Header.TButton", background=HEADER_2, foreground=HEADER_TEXT, borderwidth=0,
                     padding=(12, 6))
     if header_is_light():                          # 白色標題列：滑過去是淡主色底、主色字（不是整塊深藍）
-        style.map("Header.TButton", background=[("pressed", a["soft"]), ("active", a["soft"])],
+        style.map("Header.TButton", background=[("pressed", soft_down), ("active", a["soft"])],
                   foreground=[("active", a["text"])])
     else:
-        style.map("Header.TButton", background=[("active", a["main"]), ("pressed", a["dark"])])
+        style.map("Header.TButton", background=[("pressed", a["dark"]), ("active", a["main"])])
 
     # 清單
+    # v2.115.0：列高一點、選取列顏色深一點（一眼看得到選了哪幾筆）、表頭字深一點；按表頭有按下去的顏色
     style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT,
-                    rowheight=px(26), borderwidth=0, font=font(10))
-    style.map("Treeview", background=[("selected", a["soft"])], foreground=[("selected", a["text"])])
-    style.configure("Treeview.Heading", background=SUBTLE, foreground=MUTED, relief="flat",
-                    borderwidth=0, font=font(9, "bold"), padding=(4, 5))
-    style.map("Treeview.Heading", background=[("active", a["soft"])])
+                    rowheight=px(28 if fb else 26), borderwidth=0, font=font(10))
+    style.map("Treeview", background=[("selected", mix_color(a["soft"], a["main"], 0.12) if fb else a["soft"])],
+              foreground=[("selected", a["text"])])
+    style.configure("Treeview.Heading", background=SUBTLE, foreground=mix_color(MUTED, TEXT, 0.45) if fb else MUTED,
+                    relief="flat", borderwidth=0, font=font(9, "bold"), padding=(4, 6 if fb else 5))
+    style.map("Treeview.Heading", background=[("pressed", soft_down), ("active", a["soft"])])
     for orient in ("Vertical", "Horizontal"):
         style.configure(f"{orient}.TScrollbar", background=BORDER, troughcolor=CARD, borderwidth=0,
                         arrowcolor=MUTED, gripcount=0)

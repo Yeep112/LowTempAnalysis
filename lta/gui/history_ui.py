@@ -193,7 +193,7 @@ def record(app, a, items, params, res):
             changed = changed_params(full, defaults_for(a, items))
         except Exception:
             changed = {}
-        steps = PL.active_steps(getattr(app, "_pipeline", None), app.category)
+        steps = app.steps_now() if hasattr(app, "steps_now") else PL.active_steps(getattr(app, "_pipeline", None), app.category)
         sig = (a.name, tuple(ids), repr(sorted(changed.items(), key=str)), repr(steps))
         if lst and tuple(lst[-1].get("sig") or ()) == sig:    # 同一張圖重畫（換視窗大小、量測中更新）→ 更新那一筆就好
             e = lst[-1]

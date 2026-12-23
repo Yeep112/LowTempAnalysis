@@ -13,6 +13,38 @@
 （目前沒有）
 
 
+## v2.115.0（2026-12-23，低溫分析的對話）— 原始資料模式、處理標籤、第一條切線在 B = 0；外觀效果（回饋按鈕、漸層、動態島）
+
+使用者 2026-12-23：貼回 16 項建議（全部要做，依序）＋「看起來有點陽春，加一點美感：回饋性按鈕、漸層色、動態島」＋外觀 13 項「都做吧」、總開關要加。
+這一版 = 16 項的 1–4 ＋ 外觀 1–3、5、9、13 和總開關。**還沒做**：外觀 4（圓角卡片）、6（字級）、7（圖示統一）、8（空白畫面示意圖）、10（轉場）、
+11（深色模式重調）、12（圖的簡潔樣式）→ 下一版；16 項的 5–16 排在後面（第 10 項積木式量測要先畫流程給使用者確認、第 15 項 scipy 延後載入等使用者決定）。
+
+- **原始資料模式**（`gui/app_raw.py` 的 `RawMixin`，排在 App 的 mixin 最前面）：`app.raw_mode`（不存檔，每次開軟體都是關）、`toggle_raw()`。
+  哪些參數算「處理」寫在參數自己身上：`registry.P` 多 `raw`（不處理時的值；預設 `NO_RAW` = 不算處理）和 `tag`（有作用時的標籤，`{v}` = 現在的值）。
+  `registry.raw_params(a, p)`、`registry.proc_tags(a, p)`。`App._params()` 最後一步：`raw_mode` 開著就套 `raw_params`（**設定、輸入框都不動**）。
+  資料處理的步驟：`app.steps_now()`（raw 時 = []），`_items`、提示、筆記、歷史圖、複製成 Python 都改用它；資料處理視窗、減平均按鈕看的還是設定本身。
+  橡皮擦移除的點：`spikes.PAUSED` / `pause()`，`removed()` 暫停時回傳空的（`recorded()` 看紀錄）；`key_of` 跟著變所以快取不會拿錯。開原始模式時橡皮擦先關掉。
+  結果檔：raw 時不記 spikes；參數記的是套過 raw 的值（重現得出同一張圖）。
+  標了 raw 的參數：shift / center（B − B₀）、x0、bg_sub、微分前平滑 smooth、edge_smooth、ic_smooth、edge_despike、despike、patch、微分方法（SG）、tw_smooth_mode。
+  **沒標**（故意）：FFT 的 detrend、背景相減那個功能自己的參數、merge（同一掃描值取平均）、疊圖平移、偵測用的 median／d2_window —— 那些是功能本身或只是顯示。
+  新加會動到資料的參數時記得寫 `raw=`、`tag=`（`check_raw_mode` 會檢查 raw_params 之後一定沒有標籤）。
+- **處理標籤**：`app.proc_tags()` = 步驟的短標籤（`pipeline.short_tags`）＋參數的標籤＋「移除 N 點」。標題旁邊的 `proc_chip`（以前只有資料處理才出現）
+  改成列全部；`_render` 畫完叫 `_draw_proc_tags`（`fig.text`，gid `lta_proc_tags`，右上角 7 pt 灰字；raw 寫「原始」）。
+  設定 `proc_tags`（圖上標，預設開）、`proc_tags_save`（存圖留著，預設開；關 → `_export_figure` 存的時候藏起來）、`proc_tags_name`（檔名加處理，預設關）。
+- **第一條切線**：`analysis2d/_common.first_cut_x`、`map_with_cut(zero_cut=)`；`color_map._zero_cut`（磁場、沒有 X／Y 對調）。
+  注意：helper 不能放在 `@analysis(...)` 和函式中間（會被當成分析功能註冊——這次踩到）。
+- **外觀效果**：`gui/fx.py`（`ON`、`gradient` 有快取、`GradButton`、`GradLine`、`install_feedback`、`hover`）、`gui/island.py`（`Island`：`show` / `busy` / `live`）。
+  `theme.setup_ttk`：`fx_on()` 時滑過變亮、按下變深、清單列高 28。`widgets.ChoiceBar`：沒選的 `fx.hover`，選中的蓋一張漸層畫布（`_overlay`；底下的標籤照舊，
+  測試、版面都還是看標籤）。`widgets.card` 多一條陰影線（`SHADOWS`、`repaint_shadows`）。`app.apply_fx()`：設定儲存後馬上生效。
+  動態島接在 `status()`（ok／warn／error；`ISLAND_SKIP` 的「完成：…」不放）、`_set_busy`、量測控制台的 `Console.on_activity`（`sweep_ui` 只多呼叫一個顯示用的 callback，沒有碰引擎和安全收尾）。
+  踩到的：tk 元件不能有叫 `_w` 的屬性（那是 Tk 的路徑名）；`Canvas.lift()` 是畫布圖形用的，抬元件要 `tk.Misc.tkraise(cv)`；`place(in_=框)` 的原點在框的內距裡面。
+- 主題多兩套：`colors.THEME_PRESETS`「灰藍（低彩度）」「高對比（投影用）」。
+- 改的檔：`core/registry.py`、`core/pipeline.py`、`core/spikes.py`、`analysis1d/{_common,derivative,linearized,lockin_d2}.py`、
+  `analysis2d/{_common,color_map,compare,cuts,field_dirs,gate,ic_edges,ic_overlay,overlay,switching,waterfall3d,cnp_line}.py`、
+  `gui/{app,app_output,app_raw,app_measure,fx,island,widgets,theme,colors,settings_dialog,guide,codegen_ui,history_ui}.py`、`measure/{gui,sweep_ui}.py`、`helptext.py`、`selftest.py`。
+- 測試：`check_raw_mode`、`check_fx`；視窗測試在 2D 磁場色圖那一段（勾 B₀＋平滑 5 → 標籤 → 原始 → 存圖藏小字 → 回來；動態島三種狀態、漸層快取、總開關）。
+
+
 ## v2.114.0（2026-12-23，低溫分析的對話）— PNG 帶操作紀錄、B₀ 區標成附加、卡住時記停在哪
 
 - **PNG 帶操作紀錄（借鑑清單 16）**：`app_output._savefig` 存 PNG（`fig is self.fig`、設定 `png_provenance` 預設開）時 `metadata={"LowTempAnalysis": json}`；

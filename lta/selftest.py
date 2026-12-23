@@ -1642,6 +1642,101 @@ def check_stall_where():
     return "卡住才記、只記程式位置"
 
 
+def check_raw_mode():
+    """v2.115.0（使用者 2026-12-23）：原始資料模式 —— 會動到資料的參數一次當成不處理；有處理在作用時列出標籤；
+    第一條切線沒勾 B₀ 時畫在 B = 0。"""
+    import copy
+    from .core import registry as RG, pipeline as PL, spikes as SP
+    from .core.registry import load_analyses
+    from .gui import app_raw as AR
+    from .analysis2d import _common as C
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    assert copy.deepcopy(RG.NO_RAW) is RG.NO_RAW and copy.copy(RG.NO_RAW) is RG.NO_RAW
+    marked = 0
+    for a in reg.values():
+        p0 = {q.key: q.default for q in a.params}
+        rawp = RG.raw_params(a, p0)
+        assert RG.proc_tags(a, rawp) == [], (a.name, RG.proc_tags(a, rawp))       # 原始模式下一定沒有標籤
+        for q in a.params:
+            if q.raw is not RG.NO_RAW:
+                marked += 1
+                assert rawp[q.key] == ({} if q.per_item else q.raw), (a.name, q.key)
+                if q.kind == "choice":
+                    assert q.raw in q.choices, (a.name, q.key, q.raw)
+            else:
+                assert rawp[q.key] == p0[q.key], (a.name, q.key)                   # 其他參數不動
+            if q.key in ("shift", "center"):
+                assert q.raw is False and q.tag == "B − B₀", (a.name, q.key)
+    assert marked >= 25, marked
+    a = next(x for x in reg.values() if any(q.key == "shift" for q in x.params) and any(q.key == "smooth" for q in x.params))
+    p = {q.key: q.default for q in a.params}
+    p.update(shift=True, smooth=5, x0="")
+    tags = RG.proc_tags(a, p)
+    assert "B − B₀" in tags and "平滑 5" in tags, tags
+    rp = RG.raw_params(a, p)
+    assert rp["shift"] is False and rp["smooth"] == 0 and p["shift"] is True, "raw_params 不能改到原本的 dict"
+    # 資料處理的步驟 → 短標籤
+    st = [dict(PL.new_step("smooth"), window="7"), PL.new_step("bg"), PL.new_step("deriv")]
+    assert PL.short_tags(st) == ["平滑 7", "扣背景", "微分"], PL.short_tags(st)
+    assert PL.short_tags([]) == []
+    # 移除的點：原始模式先放回來（紀錄不動）
+    keep = copy.deepcopy(SP.SPIKES)
+    try:
+        SP.SPIKES.clear()
+        SP.toggle(7, "V", [3, 4], on=True)
+        assert SP.removed(7, "V") == {3, 4} and SP.key_of(7, "V") == (3, 4)
+        SP.pause(True)
+        y = np.arange(6.0)
+        assert SP.removed(7, "V") == set() and SP.apply(y, 7, "V") is y and SP.key_of(7, "V") == ()
+        assert SP.recorded(7, "V") == {3, 4} and SP.count(7) == 2, "紀錄要還在"
+        SP.pause(False)
+        assert np.isnan(SP.apply(y, 7, "V")[3])
+    finally:
+        SP.pause(False)
+        SP.SPIKES.clear()
+        SP.SPIKES.update(keep)
+    # 第一條切線：有平移 → 0；沒平移的磁場、範圍包含 0 → 0；沒包含 0 或不是磁場 → 中間
+    xs = np.linspace(-2.0, 6.0, 41)
+    assert C.first_cut_x(xs, origin_line=True) == 0.0
+    assert C.first_cut_x(xs, zero_cut=True) == 0.0
+    assert abs(C.first_cut_x(xs) - xs[20]) < 1e-12
+    assert abs(C.first_cut_x(np.linspace(1.0, 5.0, 11), zero_cut=True) - 3.0) < 1e-12
+    # 檔名、圖上的字
+    assert AR.tags_text(["平滑 5", "B − B₀"]) == "平滑 5 · B − B₀" and AR.tags_text(["平滑 5"], raw=True) == "原始"
+    assert AR.name_suffix(["平滑 5", "B − B₀", "÷ I_ac"]) == "_平滑5_B-B₀_Iac", AR.name_suffix(["平滑 5", "B − B₀", "÷ I_ac"])
+    assert AR.name_suffix([], raw=True) == "_原始" and AR.name_suffix([]) == ""
+    return f"{marked} 個參數標了「不處理」的值；標籤 {tags}"
+
+
+def check_fx():
+    """v2.115.0（使用者 2026-12-23）：外觀效果的小工具 —— 漸層的顏色、圓角、動態島的字。"""
+    from .gui import fx as FX, island as IS
+    from .gui import app as APP
+    r = FX.ramp("#000000", "#ffffff", 5)
+    assert r[0] == "#000000" and r[-1] == "#ffffff" and r[2] == "#808080" and len(r) == 5, r
+    assert FX.ramp("#2563eb", "#2563eb", 3) == ["#2563eb"] * 3 and len(FX.ramp("#fff", "#000", 1)) == 1
+    cuts = FX.corner_cuts(6)
+    assert len(cuts) == 6 and cuts == sorted(cuts, reverse=True) and cuts[0] >= 3 and cuts[-1] == 0, cuts
+    assert FX.corner_cuts(0) == []
+    c1, c2 = FX.pair("1D")
+    assert c1 == FX.T.ACCENTS["1D"]["main"] and c2 != c1
+    sh = FX.shades(c1, c2)
+    assert set(sh) == {"normal", "hover", "down"} and sh["hover"] != sh["normal"] != sh["down"]
+    assert IS.clip("a  b\n c") == "a b c" and len(IS.clip("字" * 80)) == IS.MAX_CHARS and IS.clip("字" * 80).endswith("…")
+    assert IS.busy_text(3, 7, "讀取資料") == "讀取資料　3/7" and IS.busy_text(1, 0, "畫圖") == "畫圖"
+    assert APP.island_text("已存圖：run9.png（412 KB；另存結果檔）", "ok") == "✓ 已存圖：run9.png"
+    assert APP.island_text("✗ 讀不到", "error") == "✗ 讀不到" and APP.island_text("注意。後面", "warn") == "⚠ 注意"
+    assert not APP.island_worthy("完成：曲線，3 筆，0.2 s") and APP.island_worthy("已複製")
+    from .gui.colors import THEME_PRESETS, legacy_theme
+    from .gui import theme as T_
+    for name in ("灰藍（低彩度）", "高對比（投影用）"):
+        assert name in THEME_PRESETS, name
+        t = legacy_theme(**THEME_PRESETS[name])
+        assert t and t.get("CARD") and t.get("TEXT"), name
+        assert T_.theme_palette({"theme_preset": name}), name
+    return f"漸層 {len(r)} 色、圓角 {cuts}、主題 {len(THEME_PRESETS)} 套"
+
+
 def check_b0_optional():
     """v2.113.0（使用者）：預設看原始資料——找 B₀（切換電流最大處當原點）是附加功能，預設關；勾了才平移。"""
     from .core.registry import load_analyses
@@ -5790,6 +5885,126 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app.saved_params[_a14.store_key] = _sv14
                 assert any("附加 · 對準磁場中心 B₀" in h_["title"].cget("text") for h_ in app._section_all
                            if h_["sec"] == "對準磁場中心 B₀"), "小標題要寫「附加」"
+            # v2.115.0：◇ 原始資料模式 —— 勾了找 B₀ + 平滑，圖上、標題旁邊列出來；按「原始」→ 都先不套用、角落標「原始」、
+            # 設定不變；再按一次回來。存圖可以不留這行小字、檔名可以加處理
+            from .gui import app_raw as _AR15
+            _a15 = app.current[app.category]
+            _v15 = app.param_vars.get(_a15.store_key, {})
+            _tagtxt = lambda: [t_.get_text() for t_ in app.fig.texts if t_.get_gid() == _AR15.TAG_GID]   # noqa: E731
+            if "shift" in _v15 and "smooth" in _v15:
+                _old15 = (_v15["shift"].get(), _v15["smooth"].get())
+                _set15 = dict(app.gui_settings)
+                try:
+                    assert app.raw_mode is False and "◇" in app._raw_btn.cget("text")
+                    _v15["shift"].set(True)
+                    _v15["smooth"].set("5")
+                    _plot_done()
+                    _t15 = app.proc_tags()
+                    assert "B − B₀" in _t15 and "平滑 5" in _t15, _t15
+                    assert _tagtxt() and "B − B₀" in _tagtxt()[0] and "平滑 5" in _tagtxt()[0], _tagtxt()
+                    assert app.proc_chip.winfo_manager() and "B − B₀" in app.proc_chip.cget("text"), app.proc_chip.cget("text")
+                    assert "平滑" in app._chip_tip()
+                    assert app._name_tags() == ""                                   # 檔名預設不加
+                    app.gui_settings["proc_tags_name"] = True
+                    assert "平滑5" in app._default_name() and "B-B₀" in app._default_name(), app._default_name()
+                    _st15 = app.steps_now()
+                    assert app.toggle_raw() is True
+                    _plot_done()
+                    _p15 = app._params()
+                    assert _p15["shift"] is False and int(_p15["smooth"]) == 0, (_p15["shift"], _p15["smooth"])
+                    assert bool(_v15["shift"].get()) is True and str(_v15["smooth"].get()) == "5", "原始模式不能改設定"
+                    assert app.steps_now() == [] and app.proc_tags() == []
+                    assert _tagtxt() == ["原始"], _tagtxt()
+                    assert "原始" in app.proc_chip.cget("text") and "◆" in app._raw_btn.cget("text")
+                    assert str(app._raw_btn.cget("style")) == "SmallAccent.TButton"
+                    assert app._default_name().endswith("_原始"), app._default_name()
+                    assert "原始資料模式：開" in app.status_var.get(), app.status_var.get()
+                    from .core import spikes as _SP15
+                    assert _SP15.PAUSED[0] is True
+                    # 存圖：設定關掉「留著小字」→ 存的時候藏起來，存完畫面上還在
+                    app.gui_settings["proc_tags_save"] = False
+                    _d15 = TMP.mkdtemp("lta_rawtag_")
+                    try:
+                        _seen15 = []
+                        _orig15 = app._export_figure_inner
+                        app._export_figure_inner = lambda fig, path, ex, dpi: (
+                            _seen15.append([t_.get_visible() for t_ in app._tag_artists(fig)]), _orig15(fig, path, ex, dpi))[1]
+                        try:
+                            app._export_figure(app.fig, os.path.join(_d15, "t.png"))
+                        finally:
+                            app._export_figure_inner = _orig15
+                        assert _seen15 == [[False]], _seen15
+                        assert all(t_.get_visible() for t_ in app._tag_artists(app.fig)), "存完畫面上的小字要回來"
+                    finally:
+                        TMP.remove(_d15)
+                    # 圖上不標（設定關掉）：重畫後沒有那行字，標題旁邊的小標籤還在
+                    app.gui_settings["proc_tags"] = False
+                    _plot_done()
+                    assert _tagtxt() == [] and "原始" in app.proc_chip.cget("text")
+                    app.gui_settings["proc_tags"] = True
+                    assert app.toggle_raw() is False
+                    _plot_done()
+                    assert _SP15.PAUSED[0] is False and app._params()["shift"] is True and "◇" in app._raw_btn.cget("text")
+                    assert _tagtxt() and "B − B₀" in _tagtxt()[0] and app.steps_now() == _st15
+                    assert "raw" in app._icon_btns and any("原始" in str(t_[0]) for t_ in __import__("lta.helptext").helptext.ACTIONS)
+                finally:
+                    app.toggle_raw(False)
+                    app.gui_settings.clear()
+                    app.gui_settings.update(_set15)
+                    _v15["shift"].set(_old15[0])
+                    _v15["smooth"].set(_old15[1])
+                    _plot_done()
+                assert app.raw_mode is False and _tagtxt() == [], _tagtxt()
+            # v2.115.0：外觀效果 —— 動態島、漸層按鈕、選中的種類蓋漸層、總開關
+            from .gui import fx as _FX15
+            assert _FX15.ON and app.island.shown, "外觀效果預設開、動態島要在"
+            _is15 = app.island
+            app.status("已存圖：t.png（12 KB）", "ok")
+            assert _is15.state() == "msg" and _is15.text == "✓ 已存圖：t.png", (_is15.state(), _is15.text)
+            assert _is15.w > T.px(54) and _is15.h == T.px(26)
+            _n15 = len(_is15.log)
+            app.status("完成：色圖，1 筆，0.10 s", "ok")
+            assert len(_is15.log) == _n15, "每次重畫的「完成：…」不放上動態島"
+            _is15._msg_done()
+            assert _is15.state() == "idle" and _is15.text == "" and _is15.h == T.px(6)
+            app._set_busy((3, 7, "讀取資料"))
+            assert _is15.state() == "busy" and _is15.text == "讀取資料　3/7" and abs(_is15.frac - 3 / 7) < 1e-9
+            app._set_busy(None)
+            assert _is15.state() == "idle"
+            app._measure_activity(("量測中 12/200", 0.06))
+            assert _is15.state() == "live" and _is15.text == "量測中 12/200"
+            app.status("注意", "warn")
+            assert _is15.state() == "msg"                      # 短訊息蓋在量測中上面，過了就回到量測中
+            _is15._msg_done()
+            assert _is15.state() == "live"
+            app._measure_activity(None)
+            assert _is15.state() == "idle"
+            assert isinstance(app.plot_btn, _FX15.GradButton) and "繪圖" in app.plot_btn.cget("text")
+            _mk15 = _FX15.MAKES[0]
+            app.plot_btn.paint()
+            app.plot_btn.paint()
+            assert _FX15.MAKES[0] == _mk15, "同樣大小的漸層要用快取，不能每次重畫"
+            _hit15 = []
+            _cmd15 = app.plot_btn.command
+            app.plot_btn.command = lambda: _hit15.append(1)
+            try:
+                app.plot_btn._press()
+                assert app.plot_btn.state_ == "down"
+                app.plot_btn._release()
+                assert _hit15 == [1] and app.plot_btn.state_ == "down" and app.plot_btn._flash is not None
+                app.plot_btn._flash_done()
+                app.plot_btn._leave()
+                assert app.plot_btn.state_ == "normal"
+            finally:
+                app.plot_btn.command = _cmd15
+            root.update()
+            assert app.kind_bar._overlay() is True and app.kind_bar._ov.winfo_manager() == "place"
+            assert app.apply_fx(False) is False
+            root.update()
+            assert not _is15.shown and app.kind_bar._overlay() is False and not app.kind_bar._ov.winfo_manager()
+            assert app.plot_btn.colors()["normal"][0] == app.plot_btn.colors()["normal"][1], "關掉 → 單色"
+            assert app.apply_fx(True) is True and _is15.shown
+            root.update()
             # v2.106.0：← → 把選取的切線移一格；P 釘住讀值（兩點看 Δ）；色條上拖動 = 手動色階
             _oc6 = app.result.on_click
             _x6 = list(_oc6.get_cuts())
@@ -9572,6 +9787,8 @@ def main(gui=True, log=print, only=None):
         rep.check("批次：沒過的項目記下來、只重跑沒過的", check_batch_failed)
         rep.check("圖的標題：大標題已經有的不重複寫在子圖", check_dup_titles)
         rep.check("找 B₀ 是附加功能：預設看原始的磁場", check_b0_optional)
+        rep.check("原始資料模式：處理一次先關掉、圖上的處理標籤", check_raw_mode)
+        rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)

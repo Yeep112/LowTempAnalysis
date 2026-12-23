@@ -61,9 +61,9 @@ def edge_params(active=None, needs=""):
         P("edge_track", "往兩邊追：只在上一格附近幾個點裡找（0 = 不追）", 8,
           tip="從超導最強的那一列往兩邊一格一格追，每一列只在上一列的邊界 ± 這麼多個電流點裡找；"
               "Ic 變化很快（lobe 很尖）時調大，雜訊跳來跳去時調小", **kw),
-        P("edge_despike", "拿掉突出的點：和旁邊幾列比（0 = 不拿）", 3,
+        P("edge_despike", "拿掉突出的點：和旁邊幾列比（0 = 不拿）", 3, raw=0, tag="去跳點",
           tip="每個點和前後這麼多列的中位數比，差超過 3 倍的離散度就拿掉（單獨一點的尖刺）", **kw),
-        P("edge_smooth", "先沿電流平滑 V（點數，0 = 不平滑）", 0, tip="雜訊很大時試 3–5；太大會把邊界抹寬", **kw),
+        P("edge_smooth", "先沿電流平滑 V（點數，0 = 不平滑）", 0, raw=0, tag="平滑 V {v}", tip="雜訊很大時試 3–5；太大會把邊界抹寬", **kw),
         P("env_method", "包絡怎麼算", ENV_METHODS[0], ENV_METHODS,
           tip="高斯平滑：沿磁場平滑，振盪在包絡上下；通過每個 lobe 谷底的連線：找每個 lobe 的谷底連起來，"
               "振盪 = Ic − 谷底連線（都 ≥ 0），比較接近干涉本身（谷底少於兩個時自動改用高斯平滑）；"
@@ -710,7 +710,7 @@ def flags_text(fl):
     *fft_range_params(),
     P("right", "右邊畫", RIGHTS[0], RIGHTS,
       tip="擷取出來的 Ic(B)：I<0 畫成 |Ic−|，和 I>0 疊在一起比；振盪：減掉平滑的包絡，只看干涉的起伏"),
-    P("center", "以自己的 B₀（Ic 最大處）為原點", False, section=B0_SECTION,
+    P("center", "以自己的 B₀（Ic 最大處）為原點", False, raw=False, tag="B − B₀", section=B0_SECTION,
       tip="不同 Vg 的剩磁不一樣時對齊中央；只掃一邊的照原始數據"),
     P("range", "色階範圍", RANGES[0], RANGES, section="色階"),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section="色階"),
