@@ -37,7 +37,8 @@
   `theme.setup_ttk`：`fx_on()` 時滑過變亮、按下變深、清單列高 28。`widgets.ChoiceBar`：沒選的 `fx.hover`，選中的蓋一張漸層畫布（`_overlay`；底下的標籤照舊，
   測試、版面都還是看標籤）。`widgets.card` 多一條陰影線（`SHADOWS`、`repaint_shadows`）。`app.apply_fx()`：設定儲存後馬上生效。
   動態島接在 `status()`（ok／warn／error；`ISLAND_SKIP` 的「完成：…」不放）、`_set_busy`、量測控制台的 `Console.on_activity`（`sweep_ui` 只多呼叫一個顯示用的 callback，沒有碰引擎和安全收尾）。
-  踩到的：tk 元件不能有叫 `_w` 的屬性（那是 Tk 的路徑名）；`Canvas.lift()` 是畫布圖形用的，抬元件要 `tk.Misc.tkraise(cv)`；`place(in_=框)` 的原點在框的內距裡面。
+  踩到的：Windows 的 Python 3.9／3.11 `cget("bd")`、`cget("padx")` 回傳 Tcl 物件，不能直接 `float()` → 一律 `widget.winfo_pixels(str(值))`
+  （`widgets._pixels`；雲端第一次 3.9、3.11 兩台掛在這裡，3.13 和 Mac、Linux 沒事）；tk 元件不能有叫 `_w` 的屬性（那是 Tk 的路徑名）；`Canvas.lift()` 是畫布圖形用的，抬元件要 `tk.Misc.tkraise(cv)`；`place(in_=框)` 的原點在框的內距裡面。
 - 主題多兩套：`colors.THEME_PRESETS`「灰藍（低彩度）」「高對比（投影用）」。
 - 改的檔：`core/registry.py`、`core/pipeline.py`、`core/spikes.py`、`analysis1d/{_common,derivative,linearized,lockin_d2}.py`、
   `analysis2d/{_common,color_map,compare,cuts,field_dirs,gate,ic_edges,ic_overlay,overlay,switching,waterfall3d,cnp_line}.py`、

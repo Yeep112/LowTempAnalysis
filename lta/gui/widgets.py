@@ -132,6 +132,14 @@ def card(parent, pad=12):
 SHADOWS: list = []
 
 
+def _pixels(widget, value):
+    """元件選項的長度 → 像素（Windows 的 cget 回傳 Tcl 物件、也可能是 "3p" 這種寫法：一律交給 Tk 換算）。"""
+    try:
+        return int(widget.winfo_pixels(str(value)))
+    except (tk.TclError, ValueError, TypeError):
+        return 0
+
+
 def shadow_color():
     from . import fx as _FX
     return T.mix_color(T.BORDER, T.TEXT, 0.10) if _FX.ON else T.CARD
@@ -643,16 +651,20 @@ class ChoiceBar(tk.Frame):
             for lab, fg in ((it["title"], on), (it["sub"], T.mix_color(on, a["main"], 0.25))):
                 if not lab.winfo_manager():
                     continue
-                inset = int(float(lab.cget("bd"))) + int(float(str(lab.cget("padx"))))
-                wrap = int(float(str(lab.cget("wraplength")) or 0))
+                inset = _pixels(lab, lab.cget("bd")) + _pixels(lab, lab.cget("padx"))
+                wrap = _pixels(lab, lab.cget("wraplength"))
                 cv.create_text(lab.winfo_x() + inset, lab.winfo_y() + lab.winfo_height() / 2.0, text=lab.cget("text"),
                                anchor="w", fill=fg, font=lab.cget("font"), justify="left", width=wrap or 0)
             # place 的原點在框的內距裡面：往外推回內距，蓋滿整個框
-            px_, py_ = int(float(str(fr.cget("padx")))), int(float(str(fr.cget("pady"))))
+            px_, py_ = _pixels(fr, fr.cget("padx")), _pixels(fr, fr.cget("pady"))
             cv.place(in_=fr, x=-px_, y=-py_, width=w, height=h)
             tk.Misc.tkraise(cv)                          # （Canvas.lift 是畫布裡的圖形用的）
             return True
-        except tk.TclError:
+        except (tk.TclError, TypeError, ValueError):     # 蓋不上去就不蓋（底下的標籤本來就有主色底）
+            try:
+                self._ov.place_forget()
+            except tk.TclError:
+                pass
             return False
 
 

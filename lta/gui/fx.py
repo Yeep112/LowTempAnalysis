@@ -162,7 +162,8 @@ class GradButton(tk.Frame):
         try:
             w, h = self.winfo_width(), self.winfo_height()
             if w <= 1 or h <= 1:
-                w, h = int(self.cget("width")), int(self.cget("height"))
+                w = int(self.winfo_pixels(str(super().cget("width"))))
+                h = int(self.winfo_pixels(str(super().cget("height"))))
             a = T.ACCENTS.get(self.accent) or next(iter(T.ACCENTS.values()))
             c1, c2 = self.colors()[self.state_]
             self._img = gradient(self, w, h, c1, c2, self.radius)
