@@ -88,6 +88,9 @@ def sweep_compare(fig, items, p):
             cards = [("遲滯寬度", f"{tot / sx:.4g} {unit}"), ("最大差", f"{h['max_d'] / sy:.4g}"),
                      ("在", f"{h['x_at_max'] / sx:.4g} {unit}")]
     axd.axhline(0, color="0.6", lw=0.6)
+    if not ax.lines:                                      # v2.131.0：以前畫兩張空白的圖，看不出為什麼
+        ax.text(0.5, 0.5, "選到的都只有單向掃描（沒有回程），沒辦法比較", transform=ax.transAxes, ha="center", va="center",
+                fontsize=11, color="0.4")
     ax.set_ylabel(yl)
     axd.set_ylabel("去程 − 回程")
     axd.set_xlabel(xl)

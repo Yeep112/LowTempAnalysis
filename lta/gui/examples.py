@@ -70,14 +70,14 @@ def _runs(db):
 
 # 有些功能要特定的資料：名稱開頭是這個的那幾筆先試（v2.129.0；以前 TLM 的示意圖拿到一般 IV，畫出「至少要 2 個不同間距」）
 WANT = {"TLM": "VI_I_(37|38|13|11),", "霍爾": "Rxy_", "降溫曲線": "R_vs_T", "Landau": "Rxx_BG", "lock-in": r"IV_.*lockin_",
-        "跨 run": "IV_vs_By"}
+        "跨 run": "IV_vs_By", "上下掃": "Transfer"}
 
 
 def _groups(db, a):
     """這個功能要試哪幾組資料（照順序）：指定的 → 一般的（不含霍爾、降溫、lock-in 那些特別的）。"""
     names = {r.run_id: str(r.exp_name or "") for r in db.runs()}
     first = [[rid for rid, nm in names.items() if re.match(pat, nm)] for key, pat in WANT.items() if key in a.name]
-    special = [pat for key, pat in WANT.items() if key not in ("TLM", "跨 run")]
+    special = [pat for key, pat in WANT.items() if key not in ("TLM", "跨 run", "上下掃")]
     rest = [[rid for rid in ids if not any(re.match(pat, names.get(rid, "")) for pat in special) and not names.get(rid, "").startswith("Rxx_")]
             for ids in _runs(db)[a.category]]
     return first + rest

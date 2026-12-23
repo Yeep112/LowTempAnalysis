@@ -8,7 +8,7 @@ from matplotlib import colormaps
 
 from ..core.common import cmap_n
 from ..core.registry import P, Result, analysis, sections
-from ._common import X0_PARAM_LABEL, load_view, bg_sub_param, bg_on, shift_actions, B0_SECTION, cross_param, b0_status, STACK_SECTION
+from ._common import X0_PARAM_LABEL, load_view, bg_sub_param, bg_on, shift_actions, before_label, B0_SECTION, cross_param, b0_status, STACK_SECTION
 
 
 # ---------------------------------------------------------------------------
@@ -265,6 +265,9 @@ def position_cuts(fig, items, p):
         export["cuts"] = ([v.s_label, "I transition (uA)", "V transition (mV)", "I bulk (uA)",
                            "V bulk (mV)"],
                           [[r[0], r[1] / 1e-6, r[2] / 1e-3, r[3] / 1e-6, r[4] / 1e-3] for r in trans])
+        if v.origin:                                      # v2.131.0：平移過 → 最後多一欄平移之前的磁場
+            export["cuts"] = (export["cuts"][0] + [before_label(v)],
+                              [r + [r[0] + v.origin / v.s_scale] for r in export["cuts"][1]])
     if missing:
         lines.append("找不到的位置：" + ", ".join(f"{x:+.3g}" for x in missing))
     ax.set_xlabel("I (μA)")

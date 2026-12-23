@@ -490,6 +490,12 @@ def origin_note(sym, origin, unit, who=""):
     return f"{ORIGIN_MARK}{who}：平移後的 0 = 原本的 {s} = {origin:+.4g}{u}；原本的 {s} = 0 現在在 {-origin:+.4g}{u}"
 
 
+def before_label(v):
+    """匯出的 CSV：平移之前那一欄的名稱。"""
+    unit = v.s_label.rsplit("(", 1)[-1].rstrip(")") if "(" in v.s_label else ""
+    return f"{plain(v.m.slow.sym)} before shift" + (f" ({unit})" if unit else "")
+
+
 def shift_actions(v):
     """文字結果上面的一鍵按鈕：只掃一邊但想對準 → 把切換電流最大的位置填進「X 軸平移」；跨過 0 太少 → 不要平移。"""
     acts = []

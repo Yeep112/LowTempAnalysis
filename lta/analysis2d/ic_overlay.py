@@ -357,6 +357,9 @@ def ic_overlay(fig, items, p):
     cards = [("筆數", str(len(data)))]
     export = {"ic_overlay": (["run_id", "label", f"B ({us})", f"Ic+ ({cu.replace('μ', 'u')})",
                               f"|Ic-| ({cu.replace('μ', 'u')})", "offset"], rows)}
+    if any(d["b0"] for d in data):                         # v2.131.0：平移過 → 最後多一欄平移之前的磁場
+        b0_of = {d["it"].run_id: d["b0"] for d in data}
+        export["ic_overlay"] = (export["ic_overlay"][0] + [f"B before shift ({us})"], [r + [r[2] + b0_of[r[0]]] for r in rows])
     if want_fft:                                           # 振盪的週期（FFT）→ ΔB 對閘極
         lines += [""] + _fft_panel(axq, data, colors, side, us, ps, export, p.get("fft_view", FFT_VIEWS[0]), fig, p)
     reps = []

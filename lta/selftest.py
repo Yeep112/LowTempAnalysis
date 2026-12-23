@@ -2032,6 +2032,94 @@ def check_fit_report():
     return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
 
 
+def check_fet_truth():
+    """v2.131.0：FET 的 Vth、gm、SS、on/off 對照已知答案，有雜訊也要對；± 誤差對照重複的散佈。"""
+    from .analysis1d import fet as FE
+    rng = np.random.default_rng(3)
+
+    def curve(vg, vth, gm, ss, ioff, sgn=1):
+        n = ss / 1000 / np.log(10)
+        return gm * n * np.logaddexp(0, sgn * (vg - vth) / n) + ioff
+    worst = []
+    for vth, gm, ss, lo, hi, noise, sgn in ((10, 1e-7, 500, -20, 60, 0.01, 1), (10, 1e-7, 500, -20, 60, 0.05, 1),
+                                            (-10, 1e-7, 500, -60, 20, 0.02, -1), (1, 1e-6, 80, -1, 5, 0.02, 1)):
+        vg = np.linspace(lo, hi, 321)
+        true = curve(vg, vth, gm, ss, 1e-13, sgn)
+        a, b = [], []
+        for _ in range(40):
+            i = true * (1 + noise * rng.normal(size=vg.size)) + 1e-13 * rng.normal(size=vg.size)
+            a.append(FE.fet_metrics(vg, i, 0, 5))
+            b.append(FE.fet_metrics(vg, i, 0, 5, FE.VTH_METHODS[1]))
+
+        def med(rows, k):
+            return float(np.median([m[k] for m in rows]))
+        span = hi - lo
+        assert abs(med(a, "vth") - vth) < 0.01 * span and abs(abs(med(a, "gm")) / gm - 1) < 0.03, (vth, med(a, "vth"), med(a, "gm"))
+        assert abs(med(b, "vth") - vth) < 0.02 * span and abs(abs(med(b, "gm")) / gm - 1) < 0.06, ("最大跨導切線", vth, med(b, "vth"), med(b, "gm"))
+        assert abs(med(a, "ss") / ss - 1) < 0.06, (ss, med(a, "ss"))
+        r = med(a, "on_off") / (true.max() / 1e-13)            # 漏電流和雜訊一樣大時，最多差 2 倍（以前差 100 倍）
+        assert 0.4 < r < 2.5, ("on/off", r)
+        q = med(a, "d_vth") / np.std([m["vth"] for m in a])
+        assert 0.5 < q < 2.0, ("Vth 的 ± 誤差", q)
+        worst.append(r)
+    few = FE.fet_metrics(np.linspace(-20, 60, 41), curve(np.linspace(-20, 60, 41), 10, 1e-7, 300, 1e-13), 0, 5)
+    assert not np.isfinite(few["ss"]) and few["n_sub"] < 3, few
+    return f"Vth、gm、SS 在 1–5 % 雜訊下都對；最大跨導切線也對；on/off 最多差 {max(worst):.1f} 倍（漏電流和雜訊一樣大時）"
+
+
+def check_ic_T_scale():
+    """v2.131.0：Ic(T) 的擬合不能因為電流大小不同就算錯（以前 Ic < 1 μA 的 SNS 會停在半路，A 差 100 倍、R² 是負的）。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .analysis1d import ic_vs_T as IT
+    from .core import icfit as F
+    from .core import registry as RG
+    T = np.array([.3, .6, .9, 1.2, 1.5, 1.8, 2.1, 2.4, 2.7, 3.0, 3.3])
+    rng = np.random.default_rng(4)
+    noise = rng.normal(size=T.size)
+    for func, label, truth, sns in ((F.ab_tunneling, "AB (free Tc)", dict(Ic0=1.0, Tc=3.1), ()), (F.ko_short, "KO (Tc bracketed)", dict(Ic0=1.0, Tc=3.1), ()),
+                                    (F.power_law, "Power law (free Tc, p, q)", dict(Ic0=1.0, Tc=3.1, p=2.0, q=1.2), ()),
+                                    (F.sns_diffusive, "Diffusive SNS (free Tc)", dict(A=20.0, Tc=3.1, T0=0.1), ("c",)),
+                                    (F.sns_clean, "Clean SNS (free Tc)", dict(A=5.0, Tc=3.1, T0=0.6), ("c",))):
+        y = func(T, **truth)
+        y = np.clip(np.where(y > 0, y + 0.003 * y.max() * noise, 0), 0, None)
+        got = []
+        for scale in (1.0, 1e-4, 1e-6):                                  # mA、0.1 μA、1 nA
+            r = F.IcFitter({"c": F.prepare_curve(T, y * scale)}).run_all(sns_curves=sns).find("c", label)
+            got.append([v / (scale if k in ("A", "Ic0") else 1.0) for k, v in r["params"].items()] + [r["R2"]])
+            assert r["R2"] > 0.995, (label, scale, r["R2"])
+        assert np.allclose(got[0], got[1], rtol=2e-3) and np.allclose(got[0], got[2], rtol=2e-3), (label, got)
+        key = "A" if "A" in truth else "Ic0"
+        assert abs(got[0][list(r["params"]).index(key)] / truth[key] - 1) < 0.1, (label, got[0])
+    # 整頁：nA 等級的樣品要用 nA 顯示，表格不能全是 0.0000；mA 的照舊
+    tmp = TMP.mkdtemp("lta_ict_")
+    try:
+        a = next(x for x in RG.load_analyses()["1D"] if x.name.startswith("Ic vs T 擬合"))
+        for amp_uA, unit, num in ((400.0, "mA", 0.8), (0.005, "nA", 10.0)):
+            y = F.ab_tunneling(T, amp_uA, 3.1)
+            z = F.sns_diffusive(T, 20 * amp_uA, 3.1, 0.1)
+            path = os.path.join(tmp, f"{unit}.csv")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("T_K,outer + (uA),outer - (uA),inner + (uA),inner - (uA)\n")
+                fh.writelines(f"{t},{u:.9g},{-u:.9g},{w:.9g},{-w:.9g}\n" for t, u, w in zip(T, y, z))
+            for view in IT.VIEWS:
+                p = RG.defaults_for(a, [])
+                p.update(csv=path, ic_view=view)
+                f = Figure(figsize=(9, 6))
+                FigureCanvasAgg(f)
+                res = a.func(f, [], p)
+                labs = [x.get_ylabel() for x in f.axes if x.get_ylabel()]
+                assert labs and all(f"({unit})" in t for t in labs), (view, unit, labs)
+            assert f"Ic ({unit})" in res.text and "+0.0000" not in res.text.split("擬合總表")[0].split("  2.70 ")[0], res.text[:900]
+            fit = next(q for q in res.fits if "AB (free Tc)" in q["name"])
+            i0 = next(q for q in fit["params"] if q["name"] == "Ic0")
+            assert i0["unit"] == unit and abs(i0["value"] / num - 1) < 0.01, i0
+            assert abs(res.export["Ic_vs_T"][1][0][1] / (2e-3 * amp_uA) - 1) < 0.01, res.export["Ic_vs_T"][1][0]        # 檔案照舊是 mA
+    finally:
+        TMP.remove(tmp)
+    return "AB、KO、power law、SNS 在 mA / 0.1 μA / 1 nA 算出一樣的 Tc、T0；nA 的樣品用 nA 顯示"
+
+
 def check_origin_note(db, runs):
     """v2.130.0（使用者 2026-12-24）：磁場軸平移過 → 文字結果寫「平移後的 0 = 原本的多少、原本的 0 現在在多少」；沒平移就不寫。"""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -2043,6 +2131,9 @@ def check_origin_note(db, runs):
     its = _items(db, runs["map2"])
     want = {it.run_id: C2.load_view(it, True).origin * 1e3 for it in its}          # mT
     assert abs(want[runs["map2"][0]] - 2.0) < 0.3, want
+    ic = next(x for x in RG.load_analyses()["2D"] if x.name.startswith("切換電流 Ic vs B"))      # v2.131.0：CSV 多一欄平移之前的磁場
+    r_ = ic.func(Figure(), its[:1], dict(RG.defaults_for(ic, its[:1]), shift=True)).export["Ic"]
+    assert "before shift" in r_[0][-1] and abs(r_[1][0][-1] - r_[1][0][0] - want[its[0].run_id]) < 1e-6, r_[0]
     n = 0
     for a in RG.load_analyses()["2D"]:
         use = [it for it in its if a.accepts(it.info)]
@@ -10802,6 +10893,8 @@ def main(gui=True, log=print, only=None):
         rep.check("擬合結果統一格式：± 誤差對照實際散佈、提醒、殘差小圖", check_fit_report)
         rep.check("T_c：溫度有重複值、停在一個溫度、300 K 降溫；遷移率誤差；平滑過的提醒", check_tc_robust)
         rep.check("多張圖：每個功能的每一張都摺疊一次，收得乾淨、共用的還在", lambda: check_panel_hide(db, runs))
+        rep.check("FET：Vth、gm、SS、on/off 對照已知答案（有雜訊）", check_fet_truth)
+        rep.check("Ic vs T 擬合：mA、μA、nA 的樣品都算得對", check_ic_T_scale)
         rep.check("磁場軸平移：文字結果寫原本和平移後的原點", lambda: check_origin_note(db, runs))
         rep.check("🔌 指定通道：別的名稱和單位存的資料，指定後讀出來一模一樣", check_channels)
         rep.check("第一印象：README 的圖和連結、範例資料每個功能都畫得出來", check_first_look)

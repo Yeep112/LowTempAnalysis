@@ -159,7 +159,8 @@ def gather(items, p, progress=None):
         note = duplicate_note(items)
     Ts, pos, Ic = apply_rules(Ts, pos, defs, p, parse_floats(p["extra_zero_T"], "額外 Ic = 0 的溫度"))
     Ic, excluded = _exclude(Ts, Ic, p.get("exclude_pts", ""))
-    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded)
+    k, u = show_unit(Ic)
+    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded, k=k, u=u)
 
 
 def _prefetch(items, p):
@@ -170,6 +171,14 @@ def _prefetch(items, p):
         D2.prefetch(items, p)
     else:
         ST.warm(items, p)
+
+
+def show_unit(Ic):
+    """Ic（mA）要用什麼單位顯示 → (乘多少, 單位)。0.1 mA 以上照舊用 mA；小的樣品用 μA、nA
+    （v2.131.0：以前固定 mA、四位小數，nA 等級的 Ic 全部顯示成 0.0000，匯出也只剩一兩位有效數字）。"""
+    v = [np.nanmax(np.abs(x)) for x in Ic.values() if np.isfinite(x).any()]
+    top = max(v) if v else 0.0
+    return (1.0, "mA") if top >= 0.1 or top == 0 else (1e3, "μA") if top >= 1e-4 else (1e6, "nA")
 
 
 def point_id(curve, T):
@@ -206,36 +215,36 @@ def _T_fine(fitter, Ts):
     return np.linspace(lo, hi, 400)
 
 
-def _excluded_marks(ax, excluded, col, ms):
+def _excluded_marks(ax, excluded, col, ms, iu=1.0):
     for k, (n, T, v) in enumerate(excluded or []):
-        ax.plot(T, v, "o", mfc="white", mec=col.get(n, ("0.5", "0.5"))[0], mew=1.4, ms=ms,
+        ax.plot(T, v * iu, "o", mfc="white", mec=col.get(n, ("0.5", "0.5"))[0], mew=1.4, ms=ms,
                 label="排除的點（點一下放回）" if k == 0 else "_excl", zorder=5)
 
 
 def pick_points(d, fitter, ax):
     """可以點的點（id = 曲線@溫度）：有參加擬合的、和已經排除的。"""
-    pts = []
+    pts, iu = [], d["k"]
     for n, c in fitter.curves.items():
-        pts += [(T, v, point_id(n, T), ax) for T, v in zip(c["T"], c["Ic"])]
-    pts += [(T, v, point_id(n, T), ax) for n, T, v in d.get("excluded", [])]
+        pts += [(T, v * iu, point_id(n, T), ax) for T, v in zip(c["T"], c["Ic"])]
+    pts += [(T, v * iu, point_id(n, T), ax) for n, T, v in d.get("excluded", [])]
     return pts
 
 
-def plot_stage(ax, fitter, Ts, results, title, small=False, excluded=()):
+def plot_stage(ax, fitter, Ts, results, title, small=False, excluded=(), iu=(1.0, "mA")):
     col = _colors(fitter)
     for n, c in fitter.curves.items():
-        ax.plot(c["T"], c["Ic"], "o", color=col[n][0], ms=4 if small else 6, label=f"Ic {n} (exp.)")
-    _excluded_marks(ax, excluded, col, 4 if small else 6)
+        ax.plot(c["T"], c["Ic"] * iu[0], "o", color=col[n][0], ms=4 if small else 6, label=f"Ic {n} (exp.)")
+    _excluded_marks(ax, excluded, col, 4 if small else 6, iu[0])
     T_fine = _T_fine(fitter, Ts)
     count = {}
     for res in results:
         k = count.get(res["curve"], 0)
         count[res["curve"]] = k + 1
-        ax.plot(T_fine, res["func"](T_fine, **res["params"]), FIT_STYLES[k % len(FIT_STYLES)],
+        ax.plot(T_fine, res["func"](T_fine, **res["params"]) * iu[0], FIT_STYLES[k % len(FIT_STYLES)],
                 color=col[res["curve"]][0], lw=1.6, gid="nohover",
                 label=f"{res['curve']}: {res['label']} (R²={res['R2']:.3f})" + (" ⚠" if res["at_bound"] else ""))
     ax.set_xlabel("Temperature (K)")
-    ax.set_ylabel("Ic (mA)")
+    ax.set_ylabel(f"Ic ({iu[1]})")
     ax.set_title(title, fontsize=9 if small else 11)
     ax.grid(True, ls=":", alpha=0.5)
     if small:
@@ -250,29 +259,29 @@ def plot_data(ax_pos, ax_ic, d, fitter):
         base = ST.base_name(n)
         bases = list(dict.fromkeys(ST.base_name(x) for x in d["pos"]))
         c = ST.PAIR_COLORS[bases.index(base) % len(ST.PAIR_COLORS)]
-        ax_pos.plot(d["Ts"], v, "o-", color=c, mfc="white" if side_neg else c, ms=5, lw=1.3, label=n)
+        ax_pos.plot(d["Ts"], v * d["k"], "o-", color=c, mfc="white" if side_neg else c, ms=5, lw=1.3, label=n)
     ax_pos.axhline(0, color="gray", lw=0.8, gid="nohover")
     ax_pos.set_xlabel("Temperature (K)")
-    ax_pos.set_ylabel("Transition current (mA)")
+    ax_pos.set_ylabel(f"Transition current ({d['u']})")
     ax_pos.legend(fontsize=7)
     col = _colors(fitter)
     for n, ic in d["Ic"].items():
         ok = np.isfinite(ic)
-        ax_ic.plot(d["Ts"][ok], ic[ok], "o-", lw=1.5, ms=6, label=f"Ic {n}",
+        ax_ic.plot(d["Ts"][ok], ic[ok] * d["k"], "o-", lw=1.5, ms=6, label=f"Ic {n}",
                    color=col.get(n, ("gray",))[0])
     ax_ic.set_xlabel("Temperature (K)")
-    ax_ic.set_ylabel("Ic (mA)")
+    ax_ic.set_ylabel(f"Ic ({d['u']})")
     ax_ic.legend(fontsize=8)
 
 
 _PREV = {"final": None, "cur": None, "prev": None}     # 換模型時，上一個模型的曲線用虛線對照
 
 
-def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None):
+def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None, iu=(1.0, "mA")):
     col = _colors(fitter)
     for n, c in fitter.curves.items():
-        ax.plot(c["T"], c["Ic"], "o", color=col[n][1], ms=5 if small else 7, label=f"Ic {n} (exp.)")
-    _excluded_marks(ax, excluded, {n: (v[1],) for n, v in col.items()}, 5 if small else 7)
+        ax.plot(c["T"], c["Ic"] * iu[0], "o", color=col[n][1], ms=5 if small else 7, label=f"Ic {n} (exp.)")
+    _excluded_marks(ax, excluded, {n: (v[1],) for n, v in col.items()}, 5 if small else 7, iu[0])
     T_fine = _T_fine(fitter, Ts)
     drawn = []
     styles = {"0": [("-", "tab:blue")], "1": [("-", "tab:orange"), ("--", "tab:red"), (":", "tab:brown")]}
@@ -290,12 +299,14 @@ def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None)
         prm = res["params"]
         extra = f", T0 = {prm['T0']:.3g} K" if "T0" in prm else ""
         warn = " (bound)" if res["at_bound"] else ""
-        yv = res["func"](T_fine, **prm)
+        yv = res["func"](T_fine, **prm) * iu[0]
         ax.plot(T_fine, yv, ls, color=c, lw=2, gid="nohover",
                 label=f"{res['label'].split(' (')[0]} (Ic {curve}): Tc = {prm['Tc']:.2f} K{extra}{warn}, "
                       f"R² = {res['R2']:.3f}")
         drawn.append((T_fine, yv, f"{res['label']}（Ic {curve}）"))
     if final_text is not None and not small:
+        if _PREV.get("unit") != iu[1]:                    # 換到別的單位的樣品：上一次的曲線不能拿來對照
+            _PREV.update(final=None, cur=None, prev=None, unit=iu[1])
         if _PREV["final"] is not None and _PREV["final"] != final_text:
             _PREV["prev"] = _PREV["cur"]
         _PREV["final"], _PREV["cur"] = final_text, drawn
@@ -305,7 +316,7 @@ def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None)
             ax.plot(tx, ty, ls=(0, (4, 3)), color="0.55", lw=1.3, gid="nohover",
                     label=f"上一次：{lab}" if k < 3 else "_prev")
     ax.set_xlabel("Temperature (K)")
-    ax.set_ylabel("Ic (mA)")
+    ax.set_ylabel(f"Ic ({iu[1]})")
     ax.grid(True, ls=":", alpha=0.5)
     if small:
         ax.set_title("Final fits", fontsize=9)
@@ -320,9 +331,9 @@ def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None)
 # ---------------------------------------------------------------------------
 def report(d, fitter, missing):
     out = [f"資料來源：{d['source']}"] + ([d["note"]] if d.get("note") else []) + \
-        ["", "Ic (mA)", "  T(K) " + "".join(f"{n:>11s}" for n in d["Ic"])]
+        ["", f"Ic ({d['u']})　（正側 − 負側，兩邊加起來；單邊的 Ic 大約是一半。Tc、T0 不受影響）", "  T(K) " + "".join(f"{n:>11s}" for n in d["Ic"])]
     for k, T in enumerate(d["Ts"]):
-        out.append(f"  {T:5.2f}" + "".join(f"{v[k]:+11.4f}" if np.isfinite(v[k]) else f"{'--':>11s}"
+        out.append(f"  {T:5.2f}" + "".join(f"{v[k] * d['k']:+11.4f}" if np.isfinite(v[k]) else f"{'--':>11s}"
                                          for v in d["Ic"].values()))
     out.append("")
     for n, c in fitter.curves.items():
@@ -332,11 +343,12 @@ def report(d, fitter, missing):
     if getattr(fitter, "shared", (None,))[0] is not None:
         out.append(f"Stage 4 共用 Tc = {fitter.shared[0]:.3f} K（{fitter.shared[1]}）")
     out += ["", "擬合總表（各曲線依 R² 排序）",
-            f"  {'stage':<8} {'curve':<7} {'model':<32} {'R²':>8} {'RMSE':>8}  參數"]
+            f"  {'stage':<8} {'curve':<7} {'model':<32} {'R²':>8} {'RMSE':>8}  參數（Ic0、A 的單位是 {d['u']}）"]
     rows = fitter.summary()
     for r in rows:
-        out.append(f"  {r['stage']:<8} {r['curve']:<7} {r['model']:<32} {r['R2']:>8.4f} {r['RMSE']:>8.4f}  "
-                   f"{r['params']}")
+        res = fitter.results.get((r["stage"], r["curve"], r["model"]))
+        out.append(f"  {r['stage']:<8} {r['curve']:<7} {r['model']:<32} {r['R2']:>8.4f} {r['RMSE'] * d['k']:>8.4f}  "
+                   f"{icfit.fmt_params(res, d['k']) if res else r['params']}")
     out.append("")
     for n in fitter.curves:
         best = next((r for r in rows if r["curve"] == n), None)
@@ -345,9 +357,9 @@ def report(d, fitter, missing):
             out.append(f"Ic {n}：R² 最高 = {best['model']} [{best['stage']}]，R² = {best['R2']:.4f}{flag}")
             res = fitter.find(n, best["model"])
             if res is not None:
-                rep = fit_rep(res, fitter.curves[n])
+                rep = fit_rep(res, fitter.curves[n], (d["k"], d["u"]))
                 out += ["　" + FR.par_text(q) for q in rep["params"]] + [f"　⚠ {w}" for w in FR.warnings(rep)]
-                out.append("　" + _ci_line(res, fitter.curves[n]))
+                out.append("　" + _ci_line(res, fitter.curves[n], (d["k"], d["u"])))
     if d.get("excluded"):
         out.append("排除的點（圖上空心，不參加擬合）：" + "、".join(f"{n} @ {T:g} K" for n, T, _ in d["excluded"]))
     if missing:
@@ -356,30 +368,33 @@ def report(d, fitter, missing):
         out += [""] + fitter.notes
     export = {
         "Ic_vs_T": (["T_K"] + [f"Ic_{n}_mA" for n in d["Ic"]],
-                    [[T] + [round(v[k], 6) if np.isfinite(v[k]) else "" for v in d["Ic"].values()]
+                    [[T] + [float(f"{v[k]:.7g}") if np.isfinite(v[k]) else "" for v in d["Ic"].values()]
                      for k, T in enumerate(d["Ts"])]),
         "Ic_fit_summary": (["stage", "curve", "model", "R2", "RMSE_mA", "params", "at_bound"],
-                           [[r["stage"], r["curve"], r["model"], round(r["R2"], 5), round(r["RMSE"], 5),
+                           [[r["stage"], r["curve"], r["model"], round(r["R2"], 5), float(f"{r['RMSE']:.5g}"),
                              r["params"], r["at_bound"]] for r in rows]),
     }
     return "\n".join(out), export
 
 
-FIT_UNITS = {"Ic0": "mA", "Tc": "K", "T0": "K", "A": ""}
+FIT_UNITS = {"Tc": "K", "T0": "K"}
 
 
-def fit_rep(res, c):
-    """icfit 的一個結果 → 統一格式（core/fitreport）。"""
-    ps = [FR.par(k, v, res["errors"].get(k), FIT_UNITS.get(k, ""), fixed=k in res["fixed"], bound=k in res["at_bound"])
+def fit_rep(res, c, iu=(1.0, "mA")):
+    """icfit 的一個結果 → 統一格式（core/fitreport）。iu = (mA 乘多少, 單位)。"""
+    def cur(k):
+        return iu[0] if k in ("Ic0", "A") else 1.0
+    err = {k: v * cur(k) if v is not None else None for k, v in res["errors"].items()}
+    ps = [FR.par(k, v * cur(k), err.get(k), iu[1] if k == "Ic0" else FIT_UNITS.get(k, ""), fixed=k in res["fixed"], bound=k in res["at_bound"])
           for k, v in res["params"].items()]
     return FR.make(f"Ic {res['curve']}：{res['label']} [{res['stage']}]", ps, r2=res["R2"], n=len(c["T_fit"]),
-                   rmse=res["RMSE"], rmse_unit="mA")
+                   rmse=res["RMSE"], rmse_unit=iu[1], rmse_scale=1 / iu[0])
 
 
-def _final_resid(ax, fitter, final):
+def _final_resid(ax, fitter, final, iu=(1.0, "mA")):
     """最終圖角落的殘差小圖：畫出來的每一個模型一種顏色。"""
     ins, k = None, 0
-    pts = [np.concatenate([np.asarray(c[q], float) for c in fitter.curves.values()]) for q in ("T", "Ic")] \
+    pts = [np.concatenate([np.asarray(c[q], float) * w for c in fitter.curves.values()]) for q, w in (("T", 1.0), ("Ic", iu[0]))] \
         if fitter.curves else None
     cols = [ln.get_color() for ln in ax.get_lines() if "R² = " in str(ln.get_label())]      # 照 final 的順序畫的
     for curve, label in final:
@@ -387,7 +402,7 @@ def _final_resid(ax, fitter, final):
         if res is None:
             continue
         c = fitter.curves[curve]
-        r = c["y_fit"] - res["func"](c["T_fit"], **res["params"])
+        r = (c["y_fit"] - res["func"](c["T_fit"], **res["params"])) * iu[0]
         col = cols[k] if k < len(cols) else "0.35"
         if ins is None:
             ins = residual_inset(ax, c["T_fit"], r, color=col, data=pts)
@@ -399,16 +414,16 @@ def _final_resid(ax, fitter, final):
     if ins is not None:
         for ln in ins.get_lines()[1:]:
             ln.set_markersize(4)                     # 只有幾個溫度點：點畫大一點
-        ins.set_title("殘差 (mA)", fontsize=6, pad=1)
+        ins.set_title(f"殘差 ({iu[1]})", fontsize=6, pad=1)
     return ins
 
 
-def _ci_line(res, c):
+def _ci_line(res, c, iu=(1.0, "mA")):
     """Tc 的 95% 信賴區間（t 分布），以及 χ²（殘差平方和）與 χ²/自由度。"""
     n_pts = len(c["T_fit"])
     k = len([q for q in res["params"] if q not in res["fixed"]])
     dof = max(n_pts - k, 1)
-    ssr = (res["RMSE"] ** 2) * n_pts
+    ssr = ((res["RMSE"] * iu[0]) ** 2) * n_pts
     try:
         from scipy.stats import t as _t
         tq = float(_t.ppf(0.975, dof))
@@ -417,7 +432,7 @@ def _ci_line(res, c):
     tc, dtc = res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)
     ci = (f"Tc 的 95% 信賴區間：{tc - tq * dtc:.3f} ~ {tc + tq * dtc:.3f} K"
           if np.isfinite(dtc) and dtc > 0 else "Tc 的誤差無法估計（固定、貼邊界或點太少）")
-    return f"{ci}；χ² = {ssr:.3g} mA²，χ²/ν = {ssr / dof:.3g} mA²（ν = {dof}，{n_pts} 點 − {k} 參數）"
+    return f"{ci}；χ² = {ssr:.3g} {iu[1]}²，χ²/ν = {ssr / dof:.3g} {iu[1]}²（ν = {dof}，{n_pts} 點 − {k} 參數）"
 
 
 _FIT_CACHE = {}
@@ -471,12 +486,12 @@ def ic_vs_T(fig, items, p):
     final = parse_final(p["final"])
     view = p["ic_view"]
     missing = []
-    Ts = d["Ts"]
+    Ts, iu = d["Ts"], (d["k"], d["u"])
     pick = None
     if view == VIEWS[0]:
         ax = fig.add_subplot(111)
-        missing = plot_final(ax, fitter, Ts, final, excluded=d.get("excluded"), final_text=str(p["final"]))
-        _final_resid(ax, fitter, final)
+        missing = plot_final(ax, fitter, Ts, final, excluded=d.get("excluded"), final_text=str(p["final"]), iu=iu)
+        _final_resid(ax, fitter, final, iu)
         pick = dict(ax=ax, key="exclude_pts", points=pick_points(d, fitter, ax), label="點")
     elif view == VIEWS[1]:
         a1, a2 = fig.subplots(1, 2)
@@ -489,16 +504,16 @@ def ic_vs_T(fig, items, p):
         res = fitter.stage_results(*stage)
         title = view.replace("：", ": ")
         ax = fig.add_subplot(111)
-        plot_stage(ax, fitter, Ts, res, title, excluded=d.get("excluded"))
+        plot_stage(ax, fitter, Ts, res, title, excluded=d.get("excluded"), iu=iu)
         pick = dict(ax=ax, key="exclude_pts", points=pick_points(d, fitter, ax), label="點")
     text, export = report(d, fitter, missing or [f"{c}: {m}" for c, m in final if fitter.find(c, m) is None])
     hint = "點一下資料點：排除 / 放回（空心 = 排除，擬合馬上更新）· 點圖例可隱藏 / 顯示曲線；拖曳圖例可移動" \
         if pick else "點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置"
-    return Result(text=text, export=export, hint=hint, pick=pick, cards=_best_cards(fitter),
-                  fits=[fit_rep(r, fitter.curves[r["curve"]]) for r in fitter.results.values()])
+    return Result(text=text, export=export, hint=hint, pick=pick, cards=_best_cards(fitter, iu),
+                  fits=[fit_rep(r, fitter.curves[r["curve"]], iu) for r in fitter.results.values()])
 
 
-def _best_cards(fitter):
+def _best_cards(fitter, iu=(1.0, "mA")):
     """結果卡：每條曲線 R² 最高的模型的 Tc（和 Ic(0)）。"""
     cards = []
     try:
@@ -513,24 +528,24 @@ def _best_cards(fitter):
         if fitter.curves:
             n0 = next(iter(fitter.curves))
             c = fitter.curves[n0]
-            cards.append((f"Ic 最大（{n0}）", f"{np.nanmax(c['Ic']):.4g} mA"))
+            cards.append((f"Ic 最大（{n0}）", f"{np.nanmax(c['Ic']) * iu[0]:.4g} {iu[1]}"))
     except Exception:
         _swallowed()
     return cards[:4]
 
 
 def _grid(axs, d, fitter, Ts, final):
-    col = _colors(fitter)
+    col, iu = _colors(fitter), (d["k"], d["u"])
     ax = axs[0]
     for n, ic in d["Ic"].items():
         ok = np.isfinite(ic)
-        ax.plot(Ts[ok], ic[ok], "o-", ms=4, lw=1.2, label=f"Ic {n}", color=col.get(n, ("gray",))[0])
+        ax.plot(Ts[ok], ic[ok] * iu[0], "o-", ms=4, lw=1.2, label=f"Ic {n}", color=col.get(n, ("gray",))[0])
     ax.set_title("Ic vs T", fontsize=9)
     ax.set_xlabel("Temperature (K)")
-    ax.set_ylabel("Ic (mA)")
+    ax.set_ylabel(f"Ic ({iu[1]})")
     ax.legend(fontsize=6)
     for a, (title, stage, labels) in zip(axs[1:5], [
             ("Stage 1", "Stage 1", None), ("Stage 2", "Stage 2", None), ("Stage 3", "Stage 3", None),
             ("Stage 4", "Stage 4", None)]):
-        plot_stage(a, fitter, Ts, fitter.stage_results(stage, labels), title, small=True)
-    plot_final(axs[5], fitter, Ts, final, small=True)
+        plot_stage(a, fitter, Ts, fitter.stage_results(stage, labels), title, small=True, iu=iu)
+    plot_final(axs[5], fitter, Ts, final, small=True, iu=iu)

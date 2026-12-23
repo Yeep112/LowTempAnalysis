@@ -16,6 +16,8 @@ from ..core.lazy import savgol_filter
 
 from ..core.registry import P, Result, analysis
 from ..core.measurement import si_scale, plain
+from ..core.physics import linfit
+from ..core import fitreport as FR
 from ._common import curves_of, sweep_legs, add_sweep_key
 
 EPS0 = 8.8541878128e-12
@@ -39,6 +41,25 @@ def _smooth(y, window):
     return y
 
 
+def _local_noise(y, k, half=15):
+    """第 k 點附近的雜訊 σ（大電流的地方雜訊通常比較大，不能用整條的）。"""
+    from ..core.physics import point_noise
+    s = point_noise(y[max(k - half, 0):k + half + 1])
+    return s if np.isfinite(s) else 0.0
+
+
+def off_current(ia, n_win=5):
+    """關閉電流：|I| 每 n_win 點取中位數，再取最小的。直接取最小值會挑到雜訊剛好碰到 0 的那一點，
+    on/off 高估 10–1000 倍（v2.131.0 修正）。"""
+    ia = np.asarray(ia, float)
+    if ia.size < 3 * n_win:
+        n_win = 3
+    if ia.size <= n_win:
+        return float(np.median(ia)) if ia.size else np.nan
+    win = np.lib.stride_tricks.sliding_window_view(ia, n_win)
+    return float(np.min(np.median(win, axis=1)))
+
+
 VTH_METHODS = ["線性區直線外插（20–80% I_on）", "最大跨導切線（ELR）"]
 
 
@@ -53,7 +74,7 @@ def fet_metrics(vg, i, smooth=7, ss_window=5, method=VTH_METHODS[0]):
         num = np.diff(np.r_[cut, vg.size])
         vg, ia = vg[cut], np.add.reduceat(ia, cut) / num
     out = dict(vth=np.nan, gm=np.nan, vg_gm=np.nan, i_gm=np.nan, i_on=np.nan, i_off=np.nan, on_off=np.nan,
-               ss=np.nan, vg_ss=np.nan, n=len(vg))
+               ss=np.nan, vg_ss=np.nan, n=len(vg), d_vth=np.nan, d_gm=np.nan, d_ss=np.nan, n_sub=0)
     if len(vg) < 5:
         return out
     w = int(smooth) if int(smooth or 0) > 0 else max(7, len(vg) // 20)   # 0 = 自動：約 5% 的點
@@ -68,40 +89,77 @@ def fet_metrics(vg, i, smooth=7, ss_window=5, method=VTH_METHODS[0]):
     out.update(gm=float(gm[k]), vg_gm=float(vg[k]), i_gm=float(ism[k]))
     if gm[k] != 0:
         out["vth"] = float(vg[k] - ism[k] / gm[k])
+        if method != VTH_METHODS[0]:
+            # v2.131.0：跨導在雜訊裡「最大」的那一點是雜訊挑出來的（gm 高估 25–75 %、Vth 跑掉好幾伏特）→
+            # 從那一點往兩邊，gm 和最大值在雜訊範圍內分不出來的都算同一段，整段擬合一條切線
+            step = float(np.median(np.abs(dv))) or 1.0
+            even = dv.size and np.allclose(dv, dv.mean(), rtol=0.05, atol=1e-12) and dv.mean() > 0
+            while True:
+                sg = _local_noise(ia, k) * np.sqrt(12.0 / max(w ** 3 - w, 1)) / step     # SG 微分的雜訊
+                if smooth or not even or sg < 0.02 * abs(gm[k]) or w * 1.5 > len(vg) / 3:
+                    break                                    # 自動平滑：跨導的雜訊還超過 2 % 就再加寬（最多 1/3 的點）
+                w = int(w * 1.5) | 1
+                ism = _smooth(ia, w)
+                gm = savgol_filter(ia, w, 2, deriv=1, delta=float(dv.mean()))
+                k = int(np.nanargmax(np.abs(gm)))
+            near = np.abs(gm) >= 0.97 * abs(gm[k]) - 5.0 * sg
+            a = b = k
+            while a > 0 and near[a - 1]:
+                a -= 1
+            while b < len(vg) - 1 and near[b + 1]:
+                b += 1
+            a, b = min(a, max(k - w // 2, 0)), max(b, min(k + w // 2, len(vg) - 1))
+            f = linfit(vg[a:b + 1], ia[a:b + 1])
+            if f is not None and f["a"] * gm[k] > 0:
+                _line(out, f)
     if method == VTH_METHODS[0]:
         # 線性區：電流在 I_on 的 20–80% 之間、而且在開的那一側，直線擬合 → 斜率 = gm、x 截距 = Vth（雜訊大也穩）
         i_on = float(np.max(ism))
         band = (ism >= 0.2 * i_on) & (ism <= 0.8 * i_on)
         sel = band & ((vg >= np.min(vg[band])) if gm[k] > 0 else (vg <= np.max(vg[band]))) if band.any() else band
         if sel.sum() >= 5:
-            slope, icpt = np.polyfit(vg[sel], ia[sel], 1)
-            if slope != 0:
-                mid = float(np.mean(vg[sel]))
-                out.update(gm=float(slope), vg_gm=mid, i_gm=float(slope * mid + icpt), vth=float(-icpt / slope))
+            f = linfit(vg[sel], ia[sel])
+            if f is not None and f["a"] != 0:
+                _line(out, f)
     k = int(np.argmin(np.abs(vg - out["vg_gm"]))) if np.isfinite(out["vg_gm"]) else k
     pos = ia[ia > 0]
     if pos.size:
         out["i_on"] = float(np.max(ia))
-        out["i_off"] = float(max(np.min(pos), 1e-18))
+        out["i_off"] = float(max(off_current(ia, max(5, len(ia) // 16)), 1e-18))
         out["on_off"] = out["i_on"] / out["i_off"]
         floor = float(np.percentile(pos, 10))
         logi = _smooth(np.log10(np.clip(ia, 1e-18, None)), min(w, 7))     # 在 log 上平滑（指數段不會失真）
         sel = (ia > 3 * floor) & (ia < 0.5 * out["i_on"])
         if np.isfinite(out["vth"]):                     # 次臨界區在 Vth 之前（n 型：Vg < Vth；p 型：Vg > Vth）
             sel &= (vg <= out["vth"]) if out["gm"] > 0 else (vg >= out["vth"])
+        out["n_sub"] = int(sel.sum())
         w = max(min(int(ss_window), int(sel.sum())), 3)     # 次臨界區點很少時縮小視窗（至少 3 點）
+        logi_raw = np.log10(np.clip(ia, 1e-18, None))
         best = 0.0
         for a in range(0, len(vg) - w + 1):
-            seg = slice(a, a + w)
-            if not sel[seg].all() or np.ptp(vg[seg]) == 0:
+            b = a + w
+            if not sel[a:b].all() or np.ptp(vg[a:b]) == 0:
                 continue
-            slope = np.polyfit(vg[seg], logi[seg], 1)[0]          # decade / V
-            if abs(slope) > best:
-                best = abs(slope)
-                out["vg_ss"] = float(np.mean(vg[seg]))
+            while b < len(vg) and sel[b] and abs(logi[b - 1] - logi[a]) < 1.0:      # v2.131.0：至少跨一個數量級
+                b += 1                                       # （只取 5 點時會挑到雜訊剛好最陡的地方，SS 偏小）
+            f = linfit(vg[a:b], logi_raw[a:b])              # decade / V
+            if f is not None and abs(f["a"]) > best:
+                best = abs(f["a"])
+                out["vg_ss"] = float(np.mean(vg[a:b]))
+                out["d_ss"] = 2000.0 * f["da"] / best ** 2         # ×2：挑最陡的那段本身也有不確定（合成資料重複算過）
         if best > 0:
             out["ss"] = 1000.0 / best                             # mV / decade
     return out
+
+
+def _line(out, f):
+    """線性區的直線 I = a·Vg + b → gm、Vth 和誤差（Vth = −b/a；a、b 的誤差是相關的）。"""
+    a, b = f["a"], f["b"]
+    mid = float(np.mean(f["x"]))
+    vth = -b / a
+    var = (f["db"] ** 2 + vth ** 2 * f["da"] ** 2 + 2 * vth * f["dab"]) / a ** 2
+    out.update(gm=float(a), vg_gm=mid, i_gm=float(a * mid + b), vth=float(vth), d_gm=float(f["da"]),
+               d_vth=float(np.sqrt(max(var, 0.0))))
 
 
 def mobility(gm, L_um, W_um, tox_nm, eps_r, vds):
@@ -129,9 +187,9 @@ SCALES = ["線性 + log |I| 兩張", "只看線性", "只看 log |I|"]
     P("tox_nm", "介電層厚度 t_ox (nm)", 285.0, tip="常見：SiO₂ 285 nm 或 300 nm；hBN 填實際厚度"),
     P("eps_r", "介電常數 εr", 3.9, tip="SiO₂ 3.9、hBN 約 3–4、HfO₂ 約 20、Al₂O₃ 約 9"),
     P("smooth", "跨導平滑點數（0 = 自動）", 0, tip="算跨導 gm 的 Savitzky–Golay 視窗；0 = 自動（約 5% 的點）；雜訊大時加大"),
-    P("ss_window", "SS 擬合點數", 5, tip="次臨界擺幅：每次取幾個點做 log|I| 對 Vg 的直線擬合，取最陡的那段"),
+    P("ss_window", "SS 擬合點數", 5, tip="次臨界擺幅：log|I| 對 Vg 的直線擬合，取最陡的那段；每段至少這麼多點，而且至少跨一個數量級"),
     P("vth_method", "Vth 的算法", VTH_METHODS[0], VTH_METHODS,
-      tip="線性區直線外插：電流在最大值 20–80% 的區段直線擬合（雜訊大也穩）；最大跨導切線：gm 最大處的切線（ELR）"),
+      tip="線性區直線外插：電流在最大值 20–80% 的區段直線擬合（雜訊大也穩）；最大跨導切線：gm 最大那一段的切線（ELR）"),
     P("tangent", "畫出外插的直線（Vth）", True),
 ], help="掃閘極、量電流的資料（Vg→I）：自動算臨界電壓、跨導、on/off、次臨界擺幅；"
         "填通道尺寸可算遷移率；來回掃描時去程、回程分開算遲滯 ΔVth。")
@@ -148,7 +206,7 @@ def transfer_curve(fig, items, p):
     lines, rows = [], []
     head = f"{'run':>5} {'方向':<4} {'Vth (V)':>9} {'gm (S)':>11} {'on/off':>10} {'SS (mV/dec)':>12} {'μ (cm²/Vs)':>11}"
     lines.append(head)
-    cards_src = []
+    cards_src, fits, no_ss = [], [], []
     for it, c in zip(items, curves):
         vg_all, i_all = c.x.values, c.y.values
         vds = float(p["vds"]) if str(p["vds"]).strip() else vds_from_name(getattr(it.info, "exp_name", ""))
@@ -182,12 +240,19 @@ def transfer_curve(fig, items, p):
             if len(legs) == 1:
                 direction = "單向"
             res_legs.append((fwd, m))
+            fits.append(FR.make("FET" + (f"（{direction}）" if len(legs) > 1 else ""), [
+                FR.par("Vth", m["vth"], m["d_vth"], "V", offset=True), FR.par("gm", abs(m["gm"]) * 1e6, m["d_gm"] * 1e6, "μS"),
+                FR.par("SS", m["ss"], m["d_ss"], "mV/dec") if np.isfinite(m["ss"]) else None,
+                FR.par("μ", mu, mu * m["d_gm"] / abs(m["gm"]) if m["gm"] else np.nan, "cm²/Vs") if np.isfinite(mu) else None],
+                r2=np.nan, n=m["n"], run=it.run_id, label=str(it.label)))
+            if not np.isfinite(m["ss"]):
+                no_ss.append(f"run {it.run_id}（{direction}，{m['n_sub']} 點）")
             if not cards_src:
                 cards_src.append((m, mu))
             lines.append(f"{it.run_id:>5} {direction:<4} {m['vth']:>9.4g} {m['gm']:>11.3e} {m['on_off']:>10.3g} "
                          f"{m['ss']:>12.4g} {mu:>11.4g}")
             rows.append([it.run_id, it.T, direction, vds, m["vth"], m["gm"], m["i_on"], m["i_off"], m["on_off"],
-                         m["ss"], mu])
+                         m["ss"], mu, m["d_vth"], m["d_gm"], m["d_ss"]])
         f = [m["vth"] for fwd, m in res_legs if fwd]
         bk = [m["vth"] for fwd, m in res_legs if not fwd]
         if f and bk and np.isfinite(f[0]) and np.isfinite(bk[0]):
@@ -213,9 +278,13 @@ def transfer_curve(fig, items, p):
     if len(items) > 1 or keyed:
         main.legend(fontsize=8)
     lines.append("")
+    lines += [f"run {q['run']} {q['name']}：" + "，".join(FR.par_text(x) for x in q["params"] if np.isfinite(x["value"])) for q in fits[:12]]
+    if no_ss:
+        lines.append("⚠ SS 算不出來：次臨界區（雜訊底到半開之間）不到 3 點 → " + "、".join(no_ss[:6]) + "。閘極電壓步距要更細")
     lines.append(("Vth：電流 20–80% 線性區直線外插（▼）" if p["vth_method"] == VTH_METHODS[0]
                   else "Vth：最大跨導處的切線外插（▼）") + "；SS：○ 處最陡的次臨界斜率；"
                  "μ = gm·L / (W·Ci·|Vds|)，Ci = ε0·εr / t_ox")
+    lines.append("I_off = |I| 每一小段取中位數後最小的（不是單一最小點）；± 只含量測雜訊，不含接觸電阻、尺寸、介電常數的誤差")
     cards = []
     if cards_src:
         m0, mu0 = cards_src[0]
@@ -227,6 +296,6 @@ def transfer_curve(fig, items, p):
             cards.append(("SS", f"{m0['ss']:.4g} mV/dec"))
         if np.isfinite(mu0):
             cards.append(("μ", f"{mu0:.4g} cm²/Vs"))
-    return Result(text="\n".join(lines), cards=cards, export={"fet": (
+    return Result(text="\n".join(lines), cards=cards, fits=fits, export={"fet": (
         ["run_id", "T_K", "direction", "Vds_V", "Vth_V", "gm_S", "I_on_A", "I_off_A", "on_off", "SS_mV_per_dec",
-         "mobility_cm2_per_Vs"], rows)})
+         "mobility_cm2_per_Vs", "d_Vth_V", "d_gm_S", "d_SS"], rows)})

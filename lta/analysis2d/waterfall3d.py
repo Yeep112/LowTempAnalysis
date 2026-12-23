@@ -184,7 +184,7 @@ def waterfall3d(fig, items, p):
     on_click = _link(ax, ax_m, drawn) if ax_m is not None and drawn else None
     hint = "3D 圖：按住滑鼠拖曳旋轉 · Ctrl + 滾輪放大縮小" + \
         (" · 滑鼠指到 3D 的線 → 左邊色圖標出位置（在色圖上移動也會標亮 3D 的線）" if on_click else "")
-    return Result(text="\n".join(lines), hint=hint, on_click=on_click,
+    return Result(text="\n".join(lines), hint=hint, hint_folded=hint.split(" · 滑鼠指到")[0] if on_click else "", on_click=on_click,
                   export={"waterfall3d": ([f"{plain(pos_ax.sym)} ({pos_ax.unit})", f"{plain(line_ax.sym)} ({line_ax.unit})",
                                            f"{plain(zname)} ({zunit})"], out)})
 

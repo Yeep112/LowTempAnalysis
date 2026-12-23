@@ -154,6 +154,7 @@ class Result:
     on_click: Callable | None = None                 # 色圖點擊切線等互動
     title: str = ""
     hint: str = ""                                   # 操作提示（顯示在圖的上方，不會畫進圖裡）
+    hint_folded: str = ""           # v2.131.0：有子圖收起來時改寫這一句（不要再提看不到的那張）
     curves: object = None                            # 多條曲線疊圖：給「✎ 逐條平移」用（dict 或回傳 dict 的函式）
     span: dict | None = None     # 在圖上拖曳選範圍：{"ax": ax, "lo": "lo", "hi": "hi", "label": "擬合範圍"}
     pick: dict | None = None     # 點一下排除 / 放回點：{"ax": ax, "key": "exclude", "points": [(x, y, id), …]}

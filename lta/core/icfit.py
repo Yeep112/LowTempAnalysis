@@ -5,7 +5,7 @@
     Stage 3  所有曲線共用 Tc 的 global power-law fit（p = 1 或 2）
     Stage 4  JJ 物理模型：AB / KO / GL / KL（接面、薄膜）與 diffusive / clean SNS（鄰近效應）
 
-介面（analysis1d/ic_vs_T.py）、批次分析與 Jupyter 共用。單位：T (K)、Ic (mA)。
+介面（analysis1d/ic_vs_T.py）、批次分析與 Jupyter 共用。單位：T (K)、Ic (mA；其他單位也可以，參數跟著同一個單位）。
 """
 from __future__ import annotations
 
@@ -173,8 +173,11 @@ class IcFitter:
         return c["Tc_lo"], free_hi
 
     def fit(self, stage, name, label, func, free, fixed=None):
-        """free: {參數: (初始值, 下限, 上限)}；fixed: {參數: 值}"""
+        """free: {參數: (初始值, 下限, 上限)}；fixed: {參數: 值}
+        Ic0、A 的初始值和上下限以「這條曲線最大的 Ic」為單位（v2.131.0）：以前是固定的 mA 數字，
+        Ic 只有 0.1 μA 的樣品從離答案幾萬倍的地方開始找，SNS 停在半路（A 差 100 倍、R² 是負的）又沒有提醒。"""
         c = self.curves[name]
+        s = float(np.max(c["y_fit"])) or 1.0
         fixed = dict(fixed or {})
         names = list(free)
         p0 = [free[n][0] for n in names]
@@ -183,10 +186,10 @@ class IcFitter:
         p0 = [min(max(v, l + 1e-9 * max(1, abs(l))), h - 1e-9 * max(1, abs(h))) for v, l, h in zip(p0, lo, hi)]
 
         def f(T, *vals):
-            return func(T, **dict(zip(names, vals)), **fixed)
+            return func(T, **dict(zip(names, vals)), **fixed)             # 線性的係數（Ic0、A）除過 s，所以這裡就是 Ic / s
 
         try:
-            popt, pcov = curve_fit(f, c["T_fit"], c["y_fit"], p0=p0, bounds=(lo, hi), maxfev=100000)
+            popt, pcov = curve_fit(f, c["T_fit"], c["y_fit"] / s, p0=p0, bounds=(lo, hi), maxfev=100000)
         except (RuntimeError, ValueError) as err:
             self.notes.append(f"[{stage}] Ic {name} {label}：擬合失敗（{err}）")
             return None
@@ -198,6 +201,9 @@ class IcFitter:
             if near_lo or near_hi:
                 at_bound.append(n)
                 perr[i] = np.nan
+        for i, n in enumerate(names):
+            if n in ("Ic0", "A"):
+                popt[i], perr[i] = popt[i] * s, perr[i] * s
         fitted = f(c["T_fit"], *popt)
         res = dict(stage=stage, curve=name, label=label, func=func,
                    params={**dict(zip(names, popt)), **fixed},
@@ -215,7 +221,7 @@ class IcFitter:
         for name, c in self.curves.items():
             lo, hi = self.tc_bounds(name)
             self.fit("Stage 1", name, "Power law (free Tc, p, q)", power_law,
-                     free=dict(Ic0=(c["y_fit"].max(), 0, 50), Tc=(self._tc0(lo, hi), lo, hi),
+                     free=dict(Ic0=(1.0, 0, 50), Tc=(self._tc0(lo, hi), lo, hi),
                                p=(2.0, 0.1, 20), q=(1.0, 0.01, 20)))
 
     def stage2(self):
@@ -225,7 +231,7 @@ class IcFitter:
                 continue
             for p in (1, 2):
                 self.fit("Stage 2", name, f"Power law (bulk Tc, p={p})", power_law,
-                         free=dict(Ic0=(c["y_fit"].max() * 2, 0, 1e3), q=(2.0, 0.01, 100)),
+                         free=dict(Ic0=(2.0, 0, 1e3), q=(2.0, 0.01, 100)),
                          fixed=dict(Tc=self.T_bulk, p=p))
 
     def stage3(self, p_fixed):
@@ -236,6 +242,7 @@ class IcFitter:
         cs = [self.curves[n] for n in names]
         xs = [c["T_fit"] for c in cs]
         ys = [c["y_fit"] for c in cs]
+        s = float(max(y.max() for y in ys)) or 1.0       # 全部除以同一個數字：每條曲線的權重不變
 
         def f(_, Tc, *vals):
             return np.concatenate([power_law(x, vals[2 * k], Tc, p_fixed, vals[2 * k + 1])
@@ -247,12 +254,12 @@ class IcFitter:
         p0 = [0.5 * (tc_lo + tc_hi)]
         lo, hi = [tc_lo], [tc_hi]
         for k, y in enumerate(ys):
-            p0 += [y.max(), 0.5 if k == 0 else 1.0]
+            p0 += [y.max() / s, 0.5 if k == 0 else 1.0]
             lo += [0, 0.01]
             hi += [50, 20]
         label = f"Shared Tc power law (p={p_fixed})"
         try:
-            popt, pcov = curve_fit(f, None, np.concatenate(ys), p0=p0, bounds=(lo, hi), maxfev=100000)
+            popt, pcov = curve_fit(f, None, np.concatenate(ys) / s, p0=p0, bounds=(lo, hi), maxfev=100000)
         except (RuntimeError, ValueError) as err:
             self.notes.append(f"[Stage 3] {label}：擬合失敗（{err}）")
             return []
@@ -261,11 +268,11 @@ class IcFitter:
         tc_at_bound = min(Tc - tc_lo, tc_hi - Tc) <= 1e-4 * tc_hi
         out = []
         for k, (name, x, y) in enumerate(zip(names, xs, ys)):
-            I0, q = popt[1 + 2 * k], popt[2 + 2 * k]
+            I0, q = popt[1 + 2 * k] * s, popt[2 + 2 * k]
             fitted = power_law(x, I0, Tc, p_fixed, q)
             res = dict(stage="Stage 3", curve=name, label=label, func=power_law,
                        params=dict(Ic0=I0, Tc=Tc, p=p_fixed, q=q),
-                       errors=dict(Ic0=perr[1 + 2 * k], Tc=np.nan if tc_at_bound else perr[0], p=0.0,
+                       errors=dict(Ic0=perr[1 + 2 * k] * s, Tc=np.nan if tc_at_bound else perr[0], p=0.0,
                                    q=perr[2 + 2 * k]),
                        fixed={"p"}, R2=r_squared(y, fitted), RMSE=float(np.sqrt(np.mean((y - fitted) ** 2))),
                        at_bound=["Tc"] if tc_at_bound else [])
@@ -295,7 +302,6 @@ class IcFitter:
         for name, c in self.curves.items():
             lo, hi = self.tc_bounds(name)
             tc0 = self._tc0(lo, hi)
-            I0 = c["y_fit"].max()
             if name in sns_curves:
                 self.fit("Stage 4", name, "Diffusive SNS (free Tc)", sns_diffusive,
                          free=dict(A=(20, 0, 1e6), Tc=(tc0, lo, hi), T0=(0.3, 1e-3, tmax)))
@@ -312,15 +318,15 @@ class IcFitter:
                          free=dict(A=(5, 0, 1e6), Tc=(tc0, lo, hi), T0=(1.0, 1e-3, tmax)))
             else:
                 self.fit("Stage 4", name, "AB (Tc bracketed)", ab_tunneling,
-                         free=dict(Ic0=(I0, 0, 50), Tc=(tc0, lo, hi)))
+                         free=dict(Ic0=(1.0, 0, 50), Tc=(tc0, lo, hi)))
                 ab = self.fit("Stage 4", name, "AB (free Tc)", ab_tunneling,
-                              free=dict(Ic0=(I0, 0, 50), Tc=(lo + 0.1, lo, 20)))
+                              free=dict(Ic0=(1.0, 0, 50), Tc=(lo + 0.1, lo, 20)))
                 self.fit("Stage 4", name, "KO (Tc bracketed)", ko_short,
-                         free=dict(Ic0=(I0, 0, 50), Tc=(tc0, lo, hi)))
+                         free=dict(Ic0=(1.0, 0, 50), Tc=(tc0, lo, hi)))
                 self.fit("Stage 4", name, "GL depairing (Tc bracketed)", gl_depairing,
-                         free=dict(Ic0=(I0, 0, 50), Tc=(tc0, lo, hi)))
+                         free=dict(Ic0=(1.0, 0, 50), Tc=(tc0, lo, hi)))
                 self.fit("Stage 4", name, "KL dirty limit (Tc bracketed)", kl_dirty,
-                         free=dict(Ic0=(I0, 0, 50), Tc=(tc0, lo, hi), alpha=(0.2, 0, 1)))
+                         free=dict(Ic0=(1.0, 0, 50), Tc=(tc0, lo, hi), alpha=(0.2, 0, 1)))
                 if ab and np.isfinite(c["Tc_hi"]) and ab["params"]["Tc"] > c["Tc_hi"]:
                     self.notes.append(f"⚠ Ic {name}：AB 自由擬合的 Tc = {ab['params']['Tc']:.2f} K，"
                                       f"高於實際歸零的 {c['Tc_hi']:.2f} K → AB 形狀與資料不符")
@@ -364,13 +370,16 @@ class IcFitter:
         return rows
 
 
-def fmt_params(res):
+def fmt_params(res, k=1.0):
+    """參數的文字；k：Ic0、A 要乘多少（顯示成 μA、nA 時用）。"""
     parts = []
     for n, v in res["params"].items():
+        w = k if n in ("Ic0", "A") else 1.0
+        v = v * w
         if n in res["fixed"]:
             parts.append(f"{n}={v:.4g} (fixed)")
         elif n in res["at_bound"]:
             parts.append(f"{n}={v:.4g} (貼邊界!)")
         else:
-            parts.append(f"{n}={v:.4g}±{res['errors'][n]:.2g}")
+            parts.append(f"{n}={v:.4g}±{res['errors'][n] * w:.2g}")
     return ", ".join(parts)

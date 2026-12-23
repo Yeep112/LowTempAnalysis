@@ -3109,6 +3109,15 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._panels_hidden_now = n
         return n
 
+    def _folded_hint(self, res):
+        """有子圖收起來時的提示：不要再講看不到的那張（v2.131.0）。沒有收、或沒有特別要說的 → ""。"""
+        if not getattr(self, "_panels_hidden_now", 0):
+            return ""
+        k = self.cut_panel_index()
+        if k is not None and k in self._hidden_panels():
+            return "切線圖收著：點色圖會記住位置，按上面的「☐ ✂ 切線圖」（或 C）打開就看得到"
+        return res.hint_folded
+
     def _panel_ticks(self):
         """摺疊之後補上去的軸名稱：換成使用者改過的名稱、照現在的排法（上下／左右）。"""
         from . import panels as PN
@@ -10827,7 +10836,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._refresh_panel_strip()
             self._refresh_channel_box(items)
             self._set_hint(f"計算中，先顯示已完成的 {partial[0]} / {partial[1]} 筆…" if partial
-                           else (res.hint or self._next_hint(a, items)))
+                           else (self._folded_hint(res) or res.hint or self._next_hint(a, items)))
             if not partial:
                 self._clear_bad_marks()
                 acts = [(t, (lambda f=f: f(self))) for t, f in (getattr(res, "actions", None) or [])]

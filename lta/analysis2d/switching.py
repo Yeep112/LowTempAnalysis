@@ -8,7 +8,7 @@ from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, 
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
-                      background_rows, background_jumps, compare_lines, shift_actions, B0_SECTION, cross_param, b0_status,
+                      background_rows, background_jumps, compare_lines, shift_actions, before_label, B0_SECTION, cross_param, b0_status,
                       SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, ic_find_params, uses_threshold)
 from ..core.measurement import is_field
 
@@ -220,6 +220,9 @@ def switching(fig, items, p):
         cards.append(("|Ic−| 最大", fmt_current(np.nanmax(Icn))))
     ue = cu.replace("μ", "u")
     export = {"Ic": ([v.s_label, f"Ic+ ({ue})", f"|Ic-| ({ue})"], [[s, a / cs, b / cs] for s, a, b in zip(S, Icp, Icn)])}
+    if v.origin:                                          # v2.131.0：平移過 → 最後多一欄平移之前的磁場
+        o_ = v.origin / v.s_scale
+        export["Ic"] = (export["Ic"][0] + [before_label(v)], [r + [r[0] + o_] for r in export["Ic"][1]])
     export.update(r_export)
     if on_click is None:
         hint = ""

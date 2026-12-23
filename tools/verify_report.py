@@ -33,6 +33,8 @@ CASES = [
     ("check_lockin", "lock-in 訊號 → dV/dI（÷ 交流激發）"),
     ("check_dvdi_vs_v", "微分 dV/dI 對 V（MAR 隨溫度）"),
     ("check_tc_robust", "T_c 在有重複溫度、停溫、300 K 降溫的 R(T) 上；T_c 和遷移率的 ± 誤差"),
+    ("check_ic_T_scale", "Ic vs T 擬合（AB、KO、power law、SNS）：mA 到 nA 的樣品都對"),
+    ("check_fet_truth", "FET：Vth、gm、SS、on/off，1–5 % 雜訊"),
     ("check_fit_report", "擬合的 ± 誤差（霍爾、過剩電流、BCS）對照重複擬合的散佈"),
     ("check_v281_physics", "霍爾 n、SdH、過剩電流、T_c、遲滯"),
     ("check_ref_run", "兩筆 run 相減 / 相除（參考 run）：內插、色圖逐條、先做前面的步驟"),
