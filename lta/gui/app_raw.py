@@ -72,6 +72,63 @@ class RawMixin:
                 out.append(t)
         return out
 
+    # ------------------------------------------------------------------ 參考 run（v2.121.0：資料處理的「和另一筆 run 相減 / 相除」）
+    def _ref_data(self, run_id, channel, kind):
+        """pipeline 要參考那一筆的原始資料時叫這裡（可能在背景執行緒）：同一個資料庫的另一筆 run，同一個量測通道
+        （那一筆沒有這個通道就用它的第一個）。kind = "curve" / "map"；種類不對、沒有這一筆 → None。移除的跳點照樣拿掉。"""
+        if not self.db:
+            return None
+        try:
+            ds = self._get_ds(int(run_id))
+        except Exception:
+            return None
+        if ds is None:
+            return None
+        is_map = len(getattr(ds, "setpoints", ()) or ()) > 1
+        if is_map != (kind == "map"):
+            return None
+        if is_map:
+            return ds.map2d(channel)
+        from dataclasses import replace
+        c = ds.curve(channel)
+        y = SP.apply(c.y.values, int(run_id), c.y.name)
+        return c if y is c.y.values else replace(c, y=replace(c.y, values=y))
+
+    def ref_run_now(self):
+        """資料處理裡現在用哪一筆當參考（沒有 = None）。"""
+        for st in PL.normalize(getattr(self, "_pipeline", None))["steps"]:
+            if st["key"] == "ref" and st["on"] and PL.ref_run(st) is not None:
+                return PL.ref_run(st)
+        return None
+
+    def set_ref_run(self, run_id, divide=False):
+        """清單右鍵「當參考」：在資料處理加（或改）「和另一筆 run 相減 / 相除」那一步，放在最前面（lock-in 那一步後面）。
+        run_id=None → 那一步關掉。可以 Ctrl+Z。回傳現在的參考 run。"""
+        pipe = PL.normalize(getattr(self, "_pipeline", None))
+        have = [st for st in pipe["steps"] if st["key"] == "ref"]
+        if run_id is None:
+            for st in have:
+                st["on"] = False
+            self.set_pipeline(pipe)
+            self.status("參考 run：不用了（資料處理裡那一步關掉，Ctrl+Z 復原）", "ok")
+            return None
+        if have:
+            st = have[0]
+        else:
+            st = PL.new_step("ref")
+            k = next((i + 1 for i, s_ in enumerate(pipe["steps"]) if s_["key"] == "lockin"), 0)
+            pipe["steps"].insert(k, st)
+        st.update(on=True, run=str(int(run_id)), op=PL.REF_OPS[1 if divide else 0])
+        pipe["on"] = True
+        if (pipe["scope"] == "只有 1D" and self.category != "1D") or (pipe["scope"] == "只有 2D" and self.category != "2D"):
+            pipe["scope"] = PL.SCOPES[0]
+        if self.raw_mode:                                  # 原始資料模式開著看不到效果：先關掉
+            self.toggle_raw(False)
+        self.set_pipeline(pipe)
+        self.status(f"參考 run {int(run_id)}：選別筆來看，畫出來的是「那一筆 {'÷' if divide else '−'} run {int(run_id)}」"
+                    "（資料處理的一步；再按右鍵可以取消，Ctrl+Z 復原）", "ok")
+        return int(run_id)
+
     # ------------------------------------------------------------------ 開關
     def toggle_raw(self, on=None):
         """◇ 原始：開 = 平滑、扣背景、B₀ 平移、資料處理、去跳點、移除的點都先不套用；關 = 回到原本的設定。回傳現在有沒有開。"""

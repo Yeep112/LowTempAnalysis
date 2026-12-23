@@ -21,6 +21,74 @@ SUBMEAN = ("每條掃描減自己的平均", "每條掃描減自己的中位數"
            "整張扣平面（z = a + b·x + c·y）")
 
 
+REF_OPS = ("相減（這筆 − 參考）", "相除（這筆 ÷ 參考）")
+REF = {"loader": None}      # loader(run_id, 通道名稱, "curve" / "map") → 參考那一筆的原始 Curve / Map2D（主視窗啟動時設；批次、api 也可以設）
+
+
+class RefError(ValueError):
+    """參考的 run 用不了（找不到、不是同一種資料、列數不同）。訊息直接給使用者看。"""
+
+
+def set_ref_loader(fn):
+    REF["loader"] = fn
+    return fn
+
+
+def ref_run(st):
+    """這一步填的參考 run 編號（int）；空白 / 不是數字 = None（這一步不做）。"""
+    try:
+        return int(float(str(st.get("run", "")).strip()))
+    except (TypeError, ValueError):
+        return None
+
+
+def _ref_is_div(st):
+    return str(st.get("op", "")).startswith("相除")
+
+
+def _ref_load(st, channel, kind):
+    rid = ref_run(st)
+    if rid is None:
+        return None
+    fn = REF.get("loader")
+    if fn is None:
+        raise RefError(f"參考 run {rid}：這裡拿不到別筆的資料（沒有設定讀取的方法）")
+    try:
+        obj = fn(rid, channel, kind)
+    except RefError:
+        raise
+    except Exception as e:
+        raise RefError(f"參考 run {rid} 讀不到：{e}")
+    if obj is None:
+        raise RefError(f"參考 run {rid} 讀不到（這個資料庫沒有這一筆，或它不是{'曲線' if kind == 'curve' else '色圖'}）")
+    return obj
+
+
+def _interp_on(x, xr, yr):
+    """參考的 (xr, yr) 內插到 x 上；超出參考範圍、x 不是數字的點 = NaN。參考的 x 不用排好、可以有重複（取平均）。"""
+    x = np.asarray(x, float)
+    xr, yr = np.asarray(xr, float), np.asarray(yr, float)
+    ok = np.isfinite(xr) & np.isfinite(yr)
+    out = np.full(x.shape, np.nan)
+    if ok.sum() < 2:
+        return out
+    xr, yr = xr[ok], yr[ok]
+    ux, inv = np.unique(xr, return_inverse=True)
+    uy = np.bincount(inv, weights=yr) / np.bincount(inv)
+    good = np.isfinite(x) & (x >= ux[0]) & (x <= ux[-1])
+    out[good] = np.interp(x[good], ux, uy)
+    return out
+
+
+def _ref_apply(y, r, div):
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(r == 0, np.nan, y / r) if div else y - r
+
+
+def _is_ref(st):
+    return st.get("key") == "ref"
+
+
 def _is_col(st):
     """「每欄」減平均：要整張 2D 一起算（不是一條一條）。"""
     return st.get("key") == "submean" and str(st.get("how", "")).startswith(("每欄", "整張"))
@@ -237,6 +305,11 @@ STEPS = {
         ("only", "只套用在 lock-in 通道", "是", ("是", "否"), "是 = 量測參數名稱有 Lockin（例如 meas_voltage_Lockin1）才處理")],
         "lock-in 量到的 δV ÷ 激發電流 δI = dV/dI（2 點：δI ÷ δV = dI/dV）。之後的分析把它當成已經微分過一次："
         "要 dV/dI 時直接用（不用數值微分、雜訊小很多），要 d²V/dI² 時只再微分一次"),
+    "ref": ("和另一筆 run 相減 / 相除（參考）", [
+        ("run", "參考的 run 編號", "", None, "例如正常態、零磁場、高溫那一筆的 run 編號。空白 = 這一步不做"),
+        ("op", "做法", REF_OPS[0], REF_OPS, "相減：看差多少（例如扣掉正常態的 IV）；相除：看比例（例如 R(T) / R(正常態)）")],
+        "這一筆 − 參考（或 ÷ 參考）：參考那一筆先做過排在這一步前面的處理，再照 x 軸內插到這一筆的點上（超出參考範圍的點變成空的）。"
+        "色圖要列數一樣（同樣的慢軸點數），每一條掃描各自內插。結果照樣可以用所有分析功能看"),
     "crop": ("裁切 x 範圍", [("lo", "x 下限", "", None, "x 軸（掃描軸）顯示單位，空白 = 不限"),
                          ("hi", "x 上限", "", None, "空白 = 不限")],
              "只保留 x 在範圍內的點（2D 是快軸）。單位跟圖上的 x 軸一樣（例如 μA、mV）"),
@@ -275,7 +348,7 @@ STEPS = {
     "symx": ("對稱化", [("how", "方式", "反對稱（奇函數）", ("反對稱（奇函數）", "對稱（偶函數）"), "")],
              "y(x) 和 y(−x) 平均：反對稱 = [y(x) − y(−x)]/2，對稱 = [y(x) + y(−x)]/2（例如霍爾、去掉熱電壓）"),
 }
-ORDER = ("lockin", "crop", "smooth", "bg", "linearize", "deriv", "abs", "log", "norm", "offset", "submean", "symx")
+ORDER = ("lockin", "ref", "crop", "smooth", "bg", "linearize", "deriv", "abs", "log", "norm", "offset", "submean", "symx")
 PRESETS = {
     "平滑 → 背景相減 → 微分 → log": ["smooth", "bg", "deriv", "log"],
     "平滑 → 微分": ["smooth", "deriv"],
@@ -334,7 +407,7 @@ def describe(steps):
     return " → ".join(STEPS[st["key"]][0] for st in steps)
 
 
-SHORT = {"lockin": "÷ I_ac", "crop": "裁切", "smooth": "平滑 {window}", "bg": "扣背景", "linearize": "線性化", "deriv": "微分",
+SHORT = {"lockin": "÷ I_ac", "ref": "參考 run {run}", "crop": "裁切", "smooth": "平滑 {window}", "bg": "扣背景", "linearize": "線性化", "deriv": "微分",
          "abs": "|y|", "log": "log", "norm": "正規化", "offset": "平移 y", "submean": "減平均", "symx": "對稱化"}
 
 
@@ -342,6 +415,11 @@ def short_tags(steps):
     """資料處理的步驟 → 圖上的小標籤（v2.115.0）：["平滑 11", "扣背景", "微分"]。"""
     out = []
     for st in steps or []:
+        if _is_ref(st):                               # 參考 run：沒填的不算；寫出相減還是相除
+            if ref_run(st) is None:
+                continue
+            out.append(("÷ run " if _ref_is_div(st) else "− run ") + str(ref_run(st)))
+            continue
         t = SHORT.get(st.get("key"), STEPS.get(st.get("key"), (st.get("key"),))[0])
         try:
             t = t.format(**{k: v for k, v in st.items() if isinstance(k, str)})
@@ -507,6 +585,10 @@ def run_1d(x, y, steps, x_scale=1.0):
         if k == "lockin":
             amp = _f(st.get("amp"), 1e-9) or 1e-9
             y = y / amp
+        elif k == "ref":                             # apply_curve 已經把參考的資料放進 st["_ref"]（做過前面的步驟）
+            got = st.get("_ref")
+            if got is not None:
+                y = _ref_apply(y, _interp_on(x, got[0], got[1]), _ref_is_div(st))
         elif k == "crop":
             lo, hi = _f(st.get("lo"), None), _f(st.get("hi"), None)
             keep = np.ones(x.size, bool)
@@ -612,6 +694,11 @@ def axis_after(y_axis, x_axis, steps, values):
                 unit = _unit_div(unit, x_axis.unit)
                 sym = f"d{M.plain(sym)}/d{M.plain(x_axis.sym)}"
             name = f"d{order}_{y_axis.name}"
+        elif k == "ref" and ref_run(st) is not None:
+            if _ref_is_div(st):
+                sym, unit, order = f"{M.plain(sym)} / {M.plain(sym)}(run {ref_run(st)})", "", 99
+            elif order == 0:
+                sym = f"Δ{M.plain(sym)}" if "$" not in sym and not M.plain(sym).startswith("Δ") else sym
         elif k == "log":
             sym, unit, name, order = f"log₁₀|{M.plain(sym)}|", "", f"log_{name}", 99
         elif k == "abs" and unit:
@@ -640,9 +727,40 @@ def apply_curve(curve, steps, run_name="", amp=None, auto=None):
     if not steps:
         return curve
     xs, ux = M.si_scale(curve.x.values, curve.x.unit)
+    steps = _resolve_refs_1d(steps, curve.y.name, xs)
     x, y = run_1d(curve.x.values, curve.y.values, steps, x_scale=xs)
     ya = axis_after(curve.y, curve.x, steps, y)
     return replace(curve, x=replace(curve.x, values=x), y=ya)
+
+
+def _resolve_refs_1d(steps, channel, xs):
+    """「參考 run」那一步：把參考的曲線讀進來、做過排在它前面的步驟，放進 st["_ref"] = (x, y)。沒填 run 的那一步拿掉。"""
+    if not any(_is_ref(st) for st in steps):
+        return steps
+    out = []
+    for st in steps:
+        if _is_ref(st):
+            c = _ref_load(st, channel, "curve")
+            if c is None:
+                continue
+            xr, yr = run_1d(c.x.values, c.y.values, [s_ for s_ in out if not _is_ref(s_)], x_scale=xs)   # （參考自己不再套別的參考）
+            st = dict(st, _ref=(xr, yr))
+        out.append(st)
+    return out
+
+
+def _ref_map(Fo, Zo, So, st, channel, before, xs):
+    """色圖的「參考 run」：列數要一樣；參考先做過前面的步驟，每一條掃描各自照快軸內插。"""
+    m = _ref_load(st, channel, "map")
+    if m is None:
+        return Zo
+    Fr, Zr, Sr = (np.asarray(a, float) for a in (m.fast.values, m.z.values, m.slow.values))
+    if Zr.ndim != 2 or Zr.shape[0] != Zo.shape[0]:
+        raise RefError(f"參考 run {ref_run(st)} 的掃描條數不一樣（{Zr.shape[0] if Zr.ndim == 2 else '不是色圖'} ≠ {Zo.shape[0]}）：不能逐條相減 / 相除")
+    if before:
+        Fr, Zr, Sr = _rows_all(Fr, Zr, Sr, before, xs)
+    R = np.vstack([_interp_on(Fo[i], Fr[i], Zr[i]) for i in range(Zo.shape[0])])
+    return _ref_apply(Zo, R, _ref_is_div(st))
 
 
 def _rows(F, Z, S, steps, xs):
@@ -661,6 +779,30 @@ def _rows(F, Z, S, steps, xs):
     return Fo, Zo, So
 
 
+def _rows_all(F, Z, S, steps, xs, channel=None):
+    """整張色圖做 steps：一般的步驟一條一條做；「每欄減平均 / 扣平面」「參考 run」要整張一起算。回傳 (F, Z, S)。"""
+    Fo, Zo, So = F, Z, S
+    seg, done = [], []
+    for st in list(steps) + [None]:
+        if st is not None and not (_is_col(st) or _is_ref(st)):
+            seg.append(st)
+            continue
+        if seg:
+            Fo, Zo, So = _rows(Fo, Zo, So, seg, xs)
+            done += seg
+            seg = []
+        if st is not None:
+            if _is_ref(st):
+                if channel is not None:              # （參考那一張自己做前面的步驟時 channel=None：裡面的「參考」不再往下找）
+                    Zo = _ref_map(Fo, Zo, So, st, channel, list(done), xs)
+            elif str(st.get("how", "")).startswith("整張"):
+                Zo = sub_plane(Fo, Zo, So)
+            else:
+                Zo = _center(Zo, st.get("how", ""), axis=0)
+            done.append(st)
+    return Fo, Zo, So
+
+
 def apply_map(m, steps, run_name="", amp=None, auto=None):
     """registry.Item.map2d() 用：每一條掃描（快軸）各自處理；裁切時長度不同的列補 NaN。"""
     steps = lockin_steps(steps, m.z.name, run_name, amp, auto)
@@ -670,19 +812,7 @@ def apply_map(m, steps, run_name="", amp=None, auto=None):
     Z = np.asarray(m.z.values, float)
     S = np.asarray(m.slow.values, float)
     xs, _u = M.si_scale(F, m.fast.unit)
-    Fo, Zo, So = F, Z, S
-    seg = []
-    for st in list(steps) + [None]:            # 「每欄減平均」要整張一起算：前後的步驟照常一條一條做
-        if st is not None and not _is_col(st):
-            seg.append(st)
-            continue
-        if seg:
-            Fo, Zo, So = _rows(Fo, Zo, So, seg, xs)
-            seg = []
-        if st is not None:
-            if str(st.get("how", "")).startswith("整張"):
-                Zo = sub_plane(Fo, Zo, So)
-            else:
-                Zo = _center(Zo, st.get("how", ""), axis=0)
+    steps = [st for st in steps if not (_is_ref(st) and ref_run(st) is None)]       # 沒填 run 的「參考」不做
+    Fo, Zo, So = _rows_all(F, Z, S, steps, xs, channel=m.z.name)
     za = axis_after(m.z, m.fast, steps, Zo)
     return replace(m, slow=replace(m.slow, values=So), fast=replace(m.fast, values=Fo), z=za)

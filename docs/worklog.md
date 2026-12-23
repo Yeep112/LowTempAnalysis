@@ -13,6 +13,25 @@
 （目前沒有）
 
 
+## v2.121.0（2026-12-23，低溫分析的對話）— 兩筆 run 相減 / 相除（16 項清單的第 5 項）：資料處理的「參考 run」那一步
+
+- **做法的選擇**：沒有做「虛擬的一筆 run」（要動清單、RunInfo、快取、存檔，牽涉很大），改成資料處理（pipeline）的一步 `ref`：
+  參數 `run`（參考的 run 編號，空白 = 不做）、`op`（`PL.REF_OPS`：相減 / 相除）。這樣所有分析功能自動都能用，也跟著原始資料模式、處理標籤、Ctrl+Z。
+- `core/pipeline.py`：`REF["loader"]`／`set_ref_loader(fn)`（`fn(run_id, 通道, "curve"/"map")` → 原始的 Curve／Map2D 或 None）、`RefError`（訊息直接給使用者看）、
+  `_interp_on`（參考不用排好、重複的 x 取平均、超出範圍 = NaN）、`_ref_apply`（相除時參考是 0 → NaN）。
+  1D：`apply_curve` → `_resolve_refs_1d` 把參考讀進來、**先做排在它前面的步驟**，放進 `st["_ref"]`（不進快取鍵，鍵用的是原本的步驟）→ `run_1d` 的 `ref` 分支。
+  2D：`apply_map` 改成叫 `_rows_all`（原本的迴圈搬進去，多一種「整張一起算」的步驟）；`_ref_map` 要求列數一樣、逐條內插。參考自己做前面的步驟時不再往下找別的參考。
+  `axis_after`：相減 → 符號前面加 Δ；相除 → 沒有單位、`X / X(run N)`。`short_tags`：「− run N」「÷ run N」，沒填 run 的不列。
+- `gui/app_raw.py`：`_ref_data`（主視窗的 loader：同一個資料庫、同一個通道，沒有就用那一筆的第一個；移除的跳點照樣拿掉）、`ref_run_now()`、`set_ref_run(run_id, divide)`
+  （加在最前面、lock-in 那一步後面；raw 模式開著會先關掉）。`App.__init__` 叫 `PL.set_ref_loader(self._ref_data)`。清單右鍵（`_run_menu_build`）多三項。
+- **還沒做**：批次（`batch/`）和 `lta.api` 沒有設 loader → `RefError`「這裡拿不到別筆的資料」；快取鍵沒有包含參考那一筆的跳點／資料版本（參考變了要重新整理）；
+  跨資料庫的參考（現在只能同一個 .db）。
+- 測試：`check_ref_run`（已知答案：線性參考相減後剩下三次項、相除、範圍外 NaN、先微分再相減 = dV/dI − 1000 Ω、色圖逐條、列數不同、找不到、沒有 loader）；
+  視窗測試：色圖自己減自己 = 0、自己除以自己 = 1、取消之後標籤消失。`tools/verify_report.py` 的 `CASES` 加了這一項。
+- 踩到的：helptext 的 `listmenu: …` 要寫選單項目**開頭**的字（含符號「⊖ 當參考」）；一開始把選單項目加到圖上 ⓘ 的選單（`app_output`）而不是清單右鍵（`app._run_menu_build`）。
+- 改的檔：`core/pipeline.py`、`gui/{app,app_raw}.py`、`helptext.py`、`selftest.py`、`tools/verify_report.py`、`docs/驗證案例.md`、`README.md`。
+
+
 ## v2.120.0（2026-12-23，低溫分析的對話）— 拆 app.py 第二、三塊：「run 清單」→ `app_runs.py`、「外加條件」→ `app_cond.py`（只搬不改）
 
 - 和 v2.118.0 同一套做法：先分析（用到 app.py 自己的名字 0 個、和其他 mixin 同名 0 個、彼此同名 0 個、沒有 global）→ 搬 → AST 找沒定義的名字（三個檔都是空的）→ 整套自我測試。

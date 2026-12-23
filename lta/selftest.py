@@ -1846,6 +1846,76 @@ def check_quiet():
     return "被忽略的錯誤會記下來；沒有新的空 except；啟動不載入 scipy"
 
 
+def check_ref_run():
+    """v2.121.0：資料處理的「和另一筆 run 相減 / 相除」——參考照 x 內插、超出範圍是空的；色圖逐條；前面的步驟參考也要做；錯誤訊息看得懂。"""
+    from .core import pipeline as PL, measurement as M
+    keep = PL.REF["loader"]
+    x = np.linspace(-1e-6, 1e-6, 201)
+    tgt = M.Curve(M.Axis("appl_current", "A", x), M.Axis("meas_voltage_K2", "V", 1000.0 * x + 2e-4 * x ** 3 / 1e-18 * 1e-6), "current_bias")
+    xr = np.linspace(-0.5e-6, 0.5e-6, 51)                              # 參考：範圍比較小、點比較少、順序反過來
+    ref = M.Curve(M.Axis("appl_current", "A", xr[::-1].copy()), M.Axis("meas_voltage_K2", "V", (1000.0 * xr)[::-1].copy()), "current_bias")
+    asked = []
+
+    def loader(rid, channel, kind):
+        asked.append((rid, channel, kind))
+        if rid == 7 and kind == "curve":
+            return ref
+        if rid == 8 and kind == "map":
+            return rmap
+        return None
+    try:
+        PL.set_ref_loader(loader)
+        st = dict(PL.new_step("ref"), run="7")
+        out = PL.apply_curve(tgt, [st])
+        inside = np.abs(x) <= 0.49e-6                                   # （剛好在邊界上的點有浮點誤差，不拿來比）
+        outside = np.abs(x) >= 0.51e-6
+        want = tgt.y.values - 1000.0 * x
+        assert np.allclose(out.y.values[inside], want[inside], atol=1e-12), "範圍裡：這筆 − 內插後的參考"
+        assert np.all(np.isnan(out.y.values[outside])) and inside.sum() > 50 and outside.sum() > 50, "超出參考範圍的點要是空的"
+        assert asked[-1] == (7, "meas_voltage_K2", "curve") and out.y.unit == "V" and "Δ" in M.plain(out.y.sym), (asked[-1], out.y.sym)
+        div = PL.apply_curve(tgt, [dict(st, op=PL.REF_OPS[1])])
+        mid = inside & (np.abs(x) > 1e-8)
+        assert np.allclose(div.y.values[mid], (tgt.y.values / (1000.0 * x))[mid], rtol=1e-9) and div.y.unit == "", div.y.unit
+        assert np.isnan(div.y.values[np.argmin(np.abs(x))]), "參考是 0 的點相除要是空的"
+        # 前面的步驟參考也要做：微分之後再相減 → dV/dI − 1000 Ω
+        d = PL.apply_curve(tgt, [PL.new_step("deriv"), st])
+        core = np.abs(x) <= 0.4e-6
+        assert np.allclose(d.y.values[core], np.gradient(tgt.y.values, x)[core] - 1000.0, atol=1e-6), "參考要先微分再相減"
+        # 沒填 run = 這一步不做；找不到 → 看得懂的錯誤
+        assert np.array_equal(PL.apply_curve(tgt, [PL.new_step("ref")]).y.values, tgt.y.values)
+        try:
+            PL.apply_curve(tgt, [dict(st, run="99")])
+            raise AssertionError("找不到參考 run 要出錯")
+        except PL.RefError as e:
+            assert "參考 run 99" in str(e), e
+        assert PL.short_tags([st]) == ["− run 7"] and PL.short_tags([dict(st, op=PL.REF_OPS[1])]) == ["÷ run 7"]
+        assert PL.short_tags([PL.new_step("ref")]) == [] and PL.ref_run({"run": " 12 "}) == 12 and PL.ref_run({"run": "x"}) is None
+        # 色圖：列數一樣，每條各自內插；列數不同 → 錯誤
+        S, F = np.meshgrid(np.linspace(0, 1e-3, 5), x, indexing="ij")
+        tm = M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("meas_voltage_K2", "V", 1000.0 * F + S), "current_bias")
+        Sr, Fr = np.meshgrid(np.linspace(0, 1e-3, 5), xr, indexing="ij")
+        rmap = M.Map2D(M.Axis("y_field", "T", Sr), M.Axis("appl_current", "A", Fr), M.Axis("meas_voltage_K2", "V", 1000.0 * Fr), "current_bias")
+        mo = PL.apply_map(tm, [dict(st, run="8")])
+        Z = np.asarray(mo.z.values)
+        assert Z.shape == S.shape and np.allclose(Z[:, inside], S[:, inside], atol=1e-12) and np.all(np.isnan(Z[:, outside]))
+        rmap = M.Map2D(M.Axis("y_field", "T", Sr[:3]), M.Axis("appl_current", "A", Fr[:3]), M.Axis("meas_voltage_K2", "V", 1000.0 * Fr[:3]), "current_bias")
+        try:
+            PL.apply_map(tm, [dict(st, run="8")])
+            raise AssertionError("列數不同要出錯")
+        except PL.RefError as e:
+            assert "條數不一樣" in str(e), e
+        PL.set_ref_loader(None)
+        try:
+            PL.apply_curve(tgt, [st])
+            raise AssertionError("沒有讀取方法要出錯")
+        except PL.RefError:
+            pass
+    finally:
+        PL.set_ref_loader(keep)
+    assert "ref" in PL.ORDER and PL.normalize({"on": True, "steps": [{"key": "ref", "run": 7}]})["steps"][0]["run"] == "7"
+    return "相減、相除、內插、色圖逐條、參考先做前面的步驟、錯誤訊息"
+
+
 def check_b0_optional():
     """v2.113.0（使用者）：預設看原始資料——找 B₀（切換電流最大處當原點）是附加功能，預設關；勾了才平移。"""
     from .core.registry import load_analyses
@@ -6114,6 +6184,29 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app.plot_btn.colors()["normal"][0] == app.plot_btn.colors()["normal"][1], "關掉 → 單色"
             assert app.apply_fx(True) is True and _is15.shown
             root.update()
+            # v2.121.0：清單右鍵「當參考」→ 資料處理多一步「和另一筆 run 相減」；自己減自己 = 0；取消之後回到原樣
+            import copy as _copy21
+            _pipe21 = _copy21.deepcopy(app._pipeline)
+            try:
+                _rid21 = int(app.last_items[0].run_id)
+                assert app.ref_run_now() is None
+                assert app.set_ref_run(_rid21) == _rid21 and app.ref_run_now() == _rid21
+                _plot_done()
+                assert f"− run {_rid21}" in app.proc_tags(), app.proc_tags()
+                _z21 = np.asarray(app.last_items[0].map2d().z.values, float)
+                assert np.isfinite(_z21).any() and float(np.nanmax(np.abs(_z21))) < 1e-9, "自己減自己要是 0"
+                assert app.set_ref_run(_rid21, True) == _rid21
+                _plot_done()
+                assert f"÷ run {_rid21}" in app.proc_tags(), app.proc_tags()
+                _z21 = np.asarray(app.last_items[0].map2d().z.values, float)
+                _f21 = _z21[np.isfinite(_z21)]
+                assert _f21.size and np.allclose(_f21, 1.0), "自己除以自己要是 1（參考是 0 的點是空的）"
+                assert app.set_ref_run(None) is None and app.ref_run_now() is None
+                _plot_done()
+                assert not any("run" in t_ for t_ in app.proc_tags()), app.proc_tags()
+            finally:
+                app.set_pipeline(_pipe21, record=False)
+                _plot_done()
             # v2.119.0：背景結果處理出錯，輪詢不能停（以前一出錯之後畫的圖都不會再出現）；狀態列的燈不在了 status() 也不能出錯
             _rep19, _after19 = [], []
             _orig_rep19, _orig_after19, _orig_upd19 = root.report_callback_exception, app.root.after, app._on_update_info
@@ -9958,6 +10051,7 @@ def main(gui=True, log=print, only=None):
         rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
         rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
         rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)
+        rep.check("資料處理：和另一筆 run 相減 / 相除（參考 run）", check_ref_run)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
         rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)

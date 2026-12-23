@@ -340,6 +340,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         from . import fx as _FX                 # v2.115.0：外觀效果（回饋性按鈕、漸層、動態島）；⚙ 設定可以關
         _FX.set_on(self.gui_settings.get("fx", True))
         _FX.install_feedback(root)
+        PL.set_ref_loader(self._ref_data)       # v2.121.0：資料處理的「參考 run」從這個資料庫讀另一筆
         T.setup_ttk(self.style, "1D")
 
         root.title("低溫量測分析 Low-Temperature Analysis")
@@ -8262,6 +8263,16 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                       command=lambda: self.copy_run_figure(ids), state=st)
         m.add_command(label="ⓘ 量測時的儀器設定…" if n != 2 else "ⓘ 比較這兩筆的儀器設定…",
                       command=lambda: self.show_snapshot(ids), state="normal" if 1 <= n <= 2 else "disabled")
+        cur_ref = self.ref_run_now()                                         # v2.121.0：資料處理的「參考 run」
+        one = "normal" if n == 1 else "disabled"
+        who = f" run {ids[0]}" if n == 1 else "這一筆（先只選一筆）"
+        if n == 1 and cur_ref == ids[0]:
+            m.add_command(label=f"⊖ 不再用 run {ids[0]} 當參考", command=lambda: self.set_ref_run(None))
+        else:
+            m.add_command(label=f"⊖ 當參考：其他筆減去{who}", state=one, command=lambda: self.set_ref_run(ids[0], False))
+            m.add_command(label=f"÷ 當參考：其他筆除以{who}", state=one, command=lambda: self.set_ref_run(ids[0], True))
+        if cur_ref is not None and not (n == 1 and cur_ref == ids[0]):
+            m.add_command(label=f"⊖ 取消參考（現在是 run {cur_ref}）", command=lambda: self.set_ref_run(None))
         grp = self.same_group_runs(ids[0]) if ids and self.db else []
         m.add_separator()
         m.add_command(label=f"🌡 選同一組的所有溫度（{len(grp)} 筆：名稱除了 T_ 以外一樣）",
