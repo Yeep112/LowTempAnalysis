@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.124.0（2026-12-23，低溫分析的對話）— run 清單「🏷 只看某一組」（第幾次降溫 / 標籤 / 沒有標籤的）；16 項清單的第 13 項
+
+- **沒有做成可以收合的群組列**：清單（Treeview）的 iid 就是 run 編號，`tree.selection()`、`int(i)`、`tree.exists(str(rid))`、上下鍵、縮圖、右鍵選單到處都假設每一列是一筆 run；
+  插入群組列要全部改。改成和 📅 日期一樣的「只看某一組」篩選：`RunsMixin.group_ok / run_groups / group_filter_text / set_group_filter / group_menu`、
+  `_visible_runs` 多一步；狀態在 `self._group_filter`（None／("cd", n)／("tag", 名稱)／("notag",)），換資料庫歸零（`app_db`）。按鈕 `_group_btn` 在 📅 旁邊。
+  `helptext.ACTIONS` 代碼 `group`（`list: 🏷`）、`guide`。測試在視窗測試「兩筆 IV」那一段。
+- 使用者還沒回積木式量測的兩個問題（重複的量只要等差還是也要任意值；重複到一半失敗要整串停還是跳過）→ 那一項先不動。
+- 改的檔：`gui/{app,app_runs,app_db,guide}.py`、`helptext.py`、`selftest.py`、`README.md`。
+
+
 ## v2.123.0（2026-12-23，低溫分析的對話）— ⊞ 數值表（16 項清單的第 8 項）
 
 - `gui/table_ui.py`（新）：`tables(result)`（讀 `Result.export`：名稱 → (表頭, 列)，就是「⇩ CSV」那一份）、`sort_rows`（數字 → 文字 → 空的，不改原本的列）、

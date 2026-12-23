@@ -105,6 +105,88 @@ class RunsMixin:
             except Exception:
                 _swallowed()
 
+    # ------------------------------------------------------------------ 🏷 只看某一組（v2.124.0）
+    def group_ok(self, r, flt):
+        """這一筆在不在這一組：("cd", 2) = 第 2 次降溫；("tag", "論文") = 有這個標籤；("notag",) = 沒有任何標籤。"""
+        if not flt:
+            return True
+        if flt[0] == "cd":
+            return self.cooldown_of(r) == flt[1]
+        tags = (getattr(self, "run_tags", None) or {}).get(r.run_id) or []
+        if flt[0] == "tag":
+            return flt[1] in tags
+        if flt[0] == "notag":
+            return not tags
+        return True
+
+    def run_groups(self):
+        """現在這一類（量測方式 + 圖的種類）的 run 可以怎麼分組：
+        {"n": 總數, "cooldowns": [(第幾次, 筆數)…]（照次數）, "tags": [(標籤, 筆數)…]（多的在前）, "untagged": 沒有標籤的筆數}。"""
+        runs = self._bucket_runs() if self.db else []
+        cds, tags, untagged = {}, {}, 0
+        all_tags = getattr(self, "run_tags", None) or {}
+        for r in runs:
+            n = self.cooldown_of(r)
+            if n:
+                cds[n] = cds.get(n, 0) + 1
+            ts = all_tags.get(r.run_id) or []
+            if not ts:
+                untagged += 1
+            for t in ts:
+                tags[t] = tags.get(t, 0) + 1
+        return {"n": len(runs), "cooldowns": sorted(cds.items()),
+                "tags": sorted(tags.items(), key=lambda kv: (-kv[1], kv[0])), "untagged": untagged}
+
+    def group_filter_text(self):
+        f = getattr(self, "_group_filter", None)
+        if not f:
+            return "全部（不分組）"
+        return {"cd": lambda: f"第 {f[1]} 次降溫", "tag": lambda: f"標籤「{f[1]}」", "notag": lambda: "沒有標籤的"}[f[0]]()
+
+    def set_group_filter(self, flt):
+        """None = 全部；("cd", 2)；("tag", "論文")；("notag",)。回傳現在的篩選。"""
+        self._group_filter = tuple(flt) if flt else None
+        f = self._group_filter
+        try:
+            self._group_btn.configure(text="🏷" if not f else ("🏷 " + (f"第 {f[1]} 次" if f[0] == "cd" else
+                                                                  f[1][:8] if f[0] == "tag" else "沒標籤")))
+        except (tk.TclError, AttributeError):
+            pass
+        self._fill_tree()
+        if f:
+            self.status(f"清單只看{self.group_filter_text()}（{len(self.tree.get_children())} 筆）：🏷 → 全部 取消", "ok")
+        return f
+
+    def group_menu(self):
+        """🏷：這一類的 run 依「第幾次降溫」和「標籤」各有幾筆，點一個就只看那一組。"""
+        g = self.run_groups()
+        cur = getattr(self, "_group_filter", None)
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label=("✓ " if not cur else "") + f"全部（{g['n']} 筆）", command=lambda: self.set_group_filter(None))
+        if g["cooldowns"]:
+            m.add_separator()
+            for n, k in g["cooldowns"]:
+                m.add_command(label=("✓ " if cur == ("cd", n) else "") + f"第 {n} 次降溫（{k} 筆）",
+                              command=lambda n=n: self.set_group_filter(("cd", n)))
+        if g["tags"]:
+            m.add_separator()
+            for t, k in g["tags"][:20]:
+                m.add_command(label=("✓ " if cur == ("tag", t) else "") + f"🏷 {t}（{k} 筆）",
+                              command=lambda t=t: self.set_group_filter(("tag", t)))
+            m.add_command(label=("✓ " if cur == ("notag",) else "") + f"沒有標籤的（{g['untagged']} 筆）",
+                          command=lambda: self.set_group_filter(("notag",)))
+        if not g["cooldowns"] and not g["tags"]:
+            m.add_separator()
+            m.add_command(label="還沒有可以分的組：在 run 上按右鍵「🏷 標籤…」，或設定冷凍機 log（第幾次降溫）", state="disabled")
+        self._last_group_menu = m
+        try:
+            m.tk_popup(self._group_btn.winfo_rootx(), self._group_btn.winfo_rooty() + self._group_btn.winfo_height())
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                _swallowed()
+
     def _visible_runs(self):
         runs = self._bucket_runs()
         flt = getattr(self, "_date_filter", None)
@@ -113,6 +195,9 @@ class RunsMixin:
             runs = [r for r in runs if (getattr(r, "start", "") or "")[:10] in days]
         elif flt:
             runs = [r for r in runs if self.date_ok(r)]
+        gf = getattr(self, "_group_filter", None)            # v2.124.0：🏷 只看某一組（第幾次降溫 / 某個標籤 / 沒有標籤的）
+        if gf:
+            runs = [r for r in runs if self.group_ok(r, gf)]
         marks = getattr(self, "run_marks", {})
         if getattr(self, "only_star_var", None) is not None and self.only_star_var.get():
             runs = [r for r in runs if marks.get(r.run_id) == "star"]

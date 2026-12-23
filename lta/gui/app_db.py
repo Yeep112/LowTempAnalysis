@@ -269,6 +269,11 @@ class DbMixin:
             self._only_sel = None
             big = len(runs) > self.BIG_DB                  # v2.77.0：大的資料庫一開只列最近 7 天（📅 改）
             self._date_filter = ("days", 7) if big else None
+            self._group_filter = None                      # v2.124.0：換資料庫 → 🏷 分組的篩選歸零
+            try:
+                self._group_btn.configure(text="🏷")
+            except (tk.TclError, AttributeError):
+                _swallowed()
             try:
                 self._date_btn.configure(text="📅 7 天" if big else "📅")
             except (tk.TclError, AttributeError):

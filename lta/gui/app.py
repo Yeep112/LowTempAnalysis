@@ -1275,7 +1275,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         fr.pack(fill="x", pady=(8, 2))
         tk.Label(fr, text="⌕", bg=T.CARD, fg=T.MUTED, font=T.font(10)).pack(side="left")
         self.filter_var = tk.StringVar()
-        self._filter_entry = ttk.Entry(fr, textvariable=self.filter_var)
+        self._filter_entry = ttk.Entry(fr, textvariable=self.filter_var, width=8)    # v2.124.0：要的寬度小一點（照樣填滿剩下的空間），右邊的 🏷、方向選單才不會被擠掉
         self._filter_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
         search_tip = ("搜尋的寫法：\n"
                       "・文字：名稱裡有這段字，例如 T_1.6K、I+_1、By\n"
@@ -1304,6 +1304,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         Tooltip(self._date_btn, lambda: "📅 只看某幾天量的：今天、最近 3 / 7 天、某一天（每天有幾筆）。"
                                         f"超過 {self.BIG_DB} 筆的大資料庫一開只列最近 7 天，背景也只先讀那幾天的資料。目前："
                                         + self.date_filter_text())
+        self._group_filter = None                        # v2.124.0：🏷 只看某一組（第幾次降溫、標籤）
+        self._group_btn = ttk.Button(fr, text="🏷", style="Small.TButton", width=0, command=self.group_menu)
+        self._group_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self._group_btn, lambda: "🏷 只看某一組：這一類的 run 依「第幾次降溫」和「標籤」各有幾筆，點一個就只列那一組"
+                                         "（標籤在 run 上按右鍵「🏷 標籤…」加；降溫次數要先設定冷凍機 log）。目前：" + self.group_filter_text())
         self.dir_var = tk.StringVar(value=self.DIR_FILTERS[0])     # 只看 B⊥ / 只看 B∥（有 x/y/z 磁場的資料庫才出現）
         self._dir_cb = ttk.Combobox(fr, textvariable=self.dir_var, values=list(self.DIR_FILTERS), state="readonly",
                                     width=8, font=T.font(9))

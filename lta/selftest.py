@@ -7749,6 +7749,37 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.tree.selection_set([str(runs["iv"][0]), str(runs["iv"][1])])
             _plot_done()
             assert _sup() == "", ("名稱不一樣的好幾筆：不自動加標題", _sup())
+            # v2.124.0：🏷 只看某一組 —— 兩筆加標籤 → 分組有筆數 → 只列那一組 → 沒有標籤的 → 全部；換回來
+            _tags24 = {int(k_): list(v_) for k_, v_ in app.run_tags.items()}
+            try:
+                _a24, _b24 = int(runs["iv"][0]), int(runs["iv"][1])
+                _all24 = list(app.tree.get_children())
+                app.set_run_tags({_a24: ["測試組"], _b24: ["測試組", "另一組"]}, record=False)
+                _g24 = app.run_groups()
+                assert dict(_g24["tags"]).get("測試組") == 2 and dict(_g24["tags"]).get("另一組") == 1, _g24
+                assert _g24["n"] == len(_all24) and _g24["untagged"] == len(_all24) - 2, _g24
+                assert app.set_group_filter(("tag", "測試組")) == ("tag", "測試組")
+                assert sorted(int(i_) for i_ in app.tree.get_children()) == sorted([_a24, _b24]), app.tree.get_children()
+                assert "測試組" in app._group_btn.cget("text") and "測試組" in app.group_filter_text()
+                app.set_group_filter(("tag", "另一組"))
+                assert [int(i_) for i_ in app.tree.get_children()] == [_b24]
+                app.set_group_filter(("notag",))
+                assert len(app.tree.get_children()) == len(_all24) - 2 and str(_a24) not in app.tree.get_children()
+                app.group_menu()
+                _lb24 = [app._last_group_menu.entrycget(i_, "label") for i_ in range(app._last_group_menu.index("end") + 1)
+                         if app._last_group_menu.type(i_) == "command"]
+                app._last_group_menu.unpost()
+                assert any("測試組（2 筆）" in l_ for l_ in _lb24) and any(l_.startswith("✓ 沒有標籤的") for l_ in _lb24), _lb24
+                assert app.set_group_filter(None) is None and list(app.tree.get_children()) == _all24
+                assert app._group_btn.cget("text") == "🏷"
+            finally:
+                app._group_filter = None
+                app.run_tags.clear()
+                app.run_tags.update(_tags24)
+                app._save_per_run()
+                app._fill_tree()
+                app.tree.selection_set([str(runs["iv"][0]), str(runs["iv"][1])])
+                _plot_done()
             # v2.123.0：⊞ 數值表 —— 這張圖的數字列成表、點表頭排序、點一列標出那一筆、重畫後跟著更新、複製
             from .gui import table_ui as _TU23
             if _TU23.tables(app.result):
