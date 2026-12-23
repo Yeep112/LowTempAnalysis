@@ -22,7 +22,8 @@ analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回
                  └── batch/（批次分析：jobs/*.toml）
 ```
 
-- **主視窗分成幾個檔（mixin）**：`gui/app.py` 的 `App` 繼承 `DbMixin`（`app_db.py`：開資料庫、預先載入、舊電腦模式、量測中自動更新、背景佇列；v2.118.0 搬出來）、
+- **主視窗分成幾個檔（mixin）**：`gui/app.py` 的 `App` 繼承 `RunsMixin`（`app_runs.py`：run 清單；v2.120.0）、`CondMixin`（`app_cond.py`：外加條件、holder、閘極；v2.120.0）、
+  `DbMixin`（`app_db.py`：開資料庫、預先載入、舊電腦模式、量測中自動更新、背景佇列；v2.118.0 搬出來）、
   `RawMixin`（`app_raw.py`：原始資料模式、處理標籤、方法段落）、`OutputMixin`（`app_output.py`：存圖、CSV、結果檔、複製）、`MeasureMixin`（`app_measure.py`）。
   `app.py` 還很大（版面、功能與參數各約四千行），之後一次搬一區：**只搬不改行為**，搬之前先確認和其他 mixin 沒有同名的方法、
   用到的名字都有 import（`App`、app.py 自己的常數要在函式裡才拿，不然循環載入），`DbMixin` 這種原本是 App 自己的方法要排在繼承順序最前面。

@@ -13,6 +13,15 @@
 （目前沒有）
 
 
+## v2.120.0（2026-12-23，低溫分析的對話）— 拆 app.py 第二、三塊：「run 清單」→ `app_runs.py`、「外加條件」→ `app_cond.py`（只搬不改）
+
+- 和 v2.118.0 同一套做法：先分析（用到 app.py 自己的名字 0 個、和其他 mixin 同名 0 個、彼此同名 0 個、沒有 global）→ 搬 → AST 找沒定義的名字（三個檔都是空的）→ 整套自我測試。
+  `class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin)`。app.py 13,718 → 11,850 行。
+- 剩下的區：版面 4,382、功能與參數 4,019、繪圖 2,653（這一區用到 app.py 自己的 `STACK_DIRS`、`_Cancelled`、`_LOOK`、`island_text`、`island_worthy`、`shared_prefs`，
+  而且區裡有一個 class 層級的 import，要先處理才能搬）。版面那一區太大，要先在裡面再分小區（標題列、左欄、中欄、右欄、樣式列）。
+- 改的檔：`gui/app.py`、`gui/app_runs.py`（新）、`gui/app_cond.py`（新）、`docs/README.md`。
+
+
 ## v2.119.0（2026-12-23，低溫分析的對話）— 從使用者電腦的紀錄找到的三個問題：輪詢出錯就停、status 碰到不在的元件、待發佈視窗畫很久
 
 使用者收完 v2.117.0 後我讀了 `get_perf_log`、`get_diagnostics`：
