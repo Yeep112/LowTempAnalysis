@@ -91,6 +91,11 @@ def sort_rows(rows, col, reverse=False):
     return [r for _k, r in nums] + [r for _k, r in texts] + empty
 
 
+def text_width(s):
+    """大概幾個半形字寬（中文算兩個）。"""
+    return sum(2 if ord(c) > 0x2E7F else 1 for c in str(s))
+
+
 def as_tsv(header, rows):
     """貼進 Excel / Google 試算表用（Tab 分隔，數字不四捨五入）。"""
     def cell(v):
@@ -127,6 +132,9 @@ class TableWindow:
         Tooltip(b, "把這張表（照現在的排序）複製到剪貼簿：Tab 分隔，直接貼進 Excel、Google 試算表、Origin")
         b2 = ttk.Button(top, text="⇩ 存 CSV", style="Small.TButton", command=app.export_csv)
         b2.pack(side="right", padx=(0, 6))
+        self.trend_btn = b3 = ttk.Button(top, text="📈 畫趨勢", style="Small.TButton", command=app.open_fit_plot)
+        b3.pack(side="right", padx=(0, 6))
+        Tooltip(b3, "擬合參數（n、R_N、ΔB…）對溫度、閘極畫成一張圖，帶誤差棒：要選 2 筆以上一起擬合")
         Tooltip(b2, "和中間最下面的「⇩ CSV」一樣：把這張圖的數據存成檔案（全部的列）")
         body = tk.Frame(win, bg=T.CARD)
         body.pack(fill="both", expand=True, padx=pad, pady=(0, pad))
@@ -150,7 +158,7 @@ class TableWindow:
         self.refresh()
         try:
             win.geometry(f"{T.px(640)}x{T.px(420)}")
-            win.minsize(T.px(360), T.px(220))
+            win.minsize(T.px(520), T.px(220))
         except tk.TclError:
             _swallowed()
 
@@ -219,7 +227,8 @@ class TableWindow:
         for i, h in enumerate(header):
             arrow = (" ▼" if rev else " ▲") if col == i else ""
             tr.heading(cols[i], text=h + arrow, command=lambda i=i: self.sort_by(i))
-            tr.column(cols[i], width=T.px(max(70, min(8 * len(h) + 30, 220))), anchor="e" if i else "w", stretch=True)
+            chars = max([text_width(h) + 3] + [text_width(fmt_cell(r[i])) + 1 for r in rows[:60] if i < len(r)])     # 文字長的欄（擬合名稱…）不要被切掉
+            tr.column(cols[i], width=T.px(max(70, min(8 * chars, 260))), anchor="e" if i else "w", stretch=True)
         for k, r in enumerate(rows):
             tr.insert("", "end", iid=str(k), values=[fmt_cell(v) for v in list(r) + [None] * (len(header) - len(r))])
 

@@ -4720,6 +4720,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         items.append(("📜 複製成 Python 程式碼（貼進 Jupyter 畫出一樣的圖）", self.copy_python))
         items.append(("🧾 複製方法段落（功能、參數、處理、版本 → 貼進論文／紀錄）", self.copy_methods))
         items.append(("⊞ 數值表（這張圖算出來的數字：點表頭排序、點一列標出那一筆）", self.open_value_table))
+        items.append(("📈 擬合參數對溫度、閘極（選好幾筆一起擬合 → 畫趨勢，帶誤差棒）", self.open_fit_plot))
         items.append(("🌐 存成互動 HTML（對方用瀏覽器縮放、看數值）", self.save_html_dialog))
         items.append(("🌡 冷凍機 log（量測時的溫度）", lambda: self.open_fridge()))
         items.append(("", None))
@@ -5021,6 +5022,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """⊞ 數值表（v2.123.0）：這張圖算出來的數字（和「⇩ CSV」同一份）列成表，可以排序、複製，點一列標出那一筆。"""
         from . import table_ui
         return table_ui.open_window(self)
+
+    def open_fit_plot(self):
+        """📈 擬合參數對溫度、閘極（v2.126.0）：選好幾筆一起擬合之後，把 ΔB、R_N、n… 對溫度 / 閘極畫成一張圖，帶 ± 誤差棒。"""
+        from . import fitplot_ui
+        return fitplot_ui.open_window(self)
 
     def _island_click(self):
         """點動態島：打開最近的訊息（狀態列的紀錄）。"""
@@ -10791,6 +10797,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             tw_ = getattr(self, "_table_win", None)            # v2.123.0：⊞ 數值表開著就跟著更新
             if tw_ is not None:
                 tw_.refresh()
+            fw_ = getattr(self, "_fitplot_win", None)          # v2.126.0：📈 擬合參數圖也是
+            if fw_ is not None:
+                fw_.refresh()
             from . import history_ui as _HU                   # v2.77.0：🗂 歷史圖（每次畫好自動記一筆）
             _HU.record(self, a, items, params, res)
         except MemoryError:

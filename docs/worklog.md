@@ -13,6 +13,20 @@
 （目前沒有）
 
 
+## v2.126.0（2026-12-23，低溫分析的對話）— 📈 擬合參數對溫度、閘極；查到「畫面不在的 App 還在輪詢」的原因
+
+- **查到了**（v2.119.0 起一直懸著的那個）：error.log 12:57:12、14:23:52 的行號對得上**舊版**的程式（14658 行 = v2.113.0 的 `status_dot.configure`），
+  但 traceback 印出來的原始碼是新版的（檔案已經被更新換掉）→ 出錯的是**正在關掉的舊程式**，不是剛開的新程式（`restart()` 先開新的、再 `_close()` 自己；兩個程式寫同一個 error.log）。
+  `_close()` 沒有設 `_dead`、沒有取消 `_poll_job`；拆整個介面要 1～2 秒、中間會處理事件，輪詢照跑 → 碰到拆掉的燈。本機用「Destroy 時 update()」重現，錯誤訊息一模一樣。
+  修：`_close()` 存完設定後先標 `_dead`、取消排程、`withdraw()`，再 `destroy()`；`_poll_queue` 的迴圈每一則都檢查 `_dead`。v2.122.0 的 `_ui_gone()` 留著當保險。
+  **看 traceback 時先比行號和程式內容對不對得上**：對不上 = 執行中的是舊版。
+- `gui/fitplot_ui.py`：純函式 `params / x_axes / best_axis / series / draw / as_tsv` ＋ `FitPlotWindow`（`app._fitplot_win`）。數字只讀 `Result.fits`（要有 `run`），不重算。
+  橫軸用 `ic_overlay.name_settings` 讀實驗名稱的「名稱_接腳=值單位」。使用者選過的參數、橫軸記在 `_want`，暫時沒有時換預設、再有就換回來。
+- `perflog.user_modal`：Windows 的 `GetGUIThreadInfo` 看是不是在拖曳視窗 / 開選單，是的話不記「卡住」。只有 Windows 有作用，雲端只驗得到「平常是空字串」。
+- 使用者電腦的效能紀錄（v2.123.0，19:32 讀的）：開軟體 2.5～3.1 s（v2.117.0 以前中位數 3.0 s），`scipy.signal` 那 0.8 s 已經不見了，現在最大的是「建立視窗」1.7～2.3 s。
+- 還沒做：橫軸不能自己填數值（名稱沒寫閘極的 run）、不能兩個參數疊在一起、TLM / Fraunhofer 單筆（rep 沒有 run）不能用。
+
+
 ## v2.125.0（2026-12-23，低溫分析的對話）— 擬合結果統一格式；16 項清單的第 7 項
 
 - 新檔 `lta/core/fitreport.py`（純 numpy）：`par()`、`make()` 組成一個 dict（rep），`lines()`／`line()` 出文字、`warnings()` 出提醒、`table()` 出表。

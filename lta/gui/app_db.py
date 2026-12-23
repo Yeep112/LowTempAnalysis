@@ -1141,9 +1141,9 @@ class DbMixin:
         if self._dead:
             return
         if self._ui_gone():
-            # v2.122.0：使用者電腦 2026-12-23 12:57、14:23 兩次開軟體後 1～2 秒，都有一個「畫面已經不在、卻沒有標成結束」的 App
-            # 收到「有新版本待發佈」然後出錯（status 碰到不在的燈）。怎麼變成這樣還沒查到；先讓它在這裡停下來
-            # （不然 v2.119.0 起它不會出錯了，會多跳一個重複的視窗），並且記下當時的狀況，下次從診斷看。
+            # v2.122.0：使用者電腦 2026-12-23 12:57、14:23 有「畫面已經不在、卻沒有標成結束」的 App 收到「有新版本待發佈」然後出錯。
+            # v2.126.0 查到了：那是正在關掉的舊程式（更新後自動重開：新的先開、舊的還在拆畫面），_close() 沒有標成結束；已經修了。
+            # 這一段留著當保險（還有別的路徑的話會記下來，從診斷看得到）。
             self._dead = True
             try:
                 from ..core import quiet as _Q
@@ -1156,7 +1156,7 @@ class DbMixin:
                 _swallowed()
             return
         try:
-            while True:
+            while not self._dead:                        # v2.126.0：處理某一則的途中介面被重建 / 關掉 → 後面的不再處理
                 kind, data = self._queue.get_nowait()
                 if kind == "dblist":
                     dbs, open_newest = data
@@ -1250,6 +1250,8 @@ class DbMixin:
                 except Exception:
                     _swallowed()
             et = ev = tb = None
+        if self._dead:
+            return
         # v2.119.0：只留一條輪詢。以前每叫一次就多排一個 after —— 軟體自己只有一條所以沒事，但測試、截圖、效能量測的程式
         # 會手動叫 _poll_queue()（每 5 ms 一次），排程越疊越多（幾千條、每條每 0.2 秒醒一次），慢的機器上會像卡住一樣。
         try:

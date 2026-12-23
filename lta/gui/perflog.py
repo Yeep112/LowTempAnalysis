@@ -95,6 +95,7 @@ class PerfLog:
         self._watch_stop = False
         if getattr(self, "_watch_thread", None) is None:           # v2.114.0：卡住時記下主執行緒停在哪（使用者同意加）
             import threading
+            self._native_id = threading.get_native_id()
             self._watch_thread = threading.Thread(target=self._watch, args=(threading.get_ident(), threshold),
                                                   name="lta-stall-watch", daemon=True)
             self._watch_thread.start()
@@ -102,7 +103,7 @@ class PerfLog:
         def beat():
             now = time.perf_counter()
             lag = now - self._expect
-            if lag > threshold:
+            if lag > threshold and not str(self._where or "").startswith(BY_USER):
                 self.record("stall", s=lag, during=self.action, where=self._where or "")
             self._where = None
             self._expect = time.perf_counter() + interval
@@ -117,6 +118,10 @@ class PerfLog:
         """畫面已經卡超過 threshold、這次卡住還沒記過 → 記下主執行緒現在停在哪（給 beat() 寫進紀錄）。"""
         if self._where is None and time.perf_counter() - self._expect > threshold:
             import sys
+            why = user_modal(getattr(self, "_native_id", 0))
+            if why:                                        # v2.126.0：使用者正在拖曳視窗 / 開著選單，不是軟體卡住
+                self._where = f"{BY_USER}{why}）"
+                return True
             self._where = where_text(sys._current_frames().get(main_id)) or "?"
             return True
         return False
@@ -134,6 +139,30 @@ class PerfLog:
         self._watch_stop = True
 
 
+BY_USER = "（使用者"
+
+
+def user_modal(thread_id):
+    """Windows：這個執行緒是不是在「拖曳 / 縮放視窗」或「開著選單」（系統自己的迴圈，Tk 的計時器會停）→ 說明文字；都不是 → ""。
+    以前這種情形也被記成「畫面卡住」（使用者 2026-12-23 的紀錄：19:31 三筆裡有兩筆停在 mainloop，沒有任何程式在跑）。"""
+    import sys
+    if not sys.platform.startswith("win") or not thread_id:
+        return ""
+    import ctypes
+    from ctypes import wintypes
+
+    class Info(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD)] \
+            + [(n_, wintypes.HWND) for n_ in ("active", "focus", "capture", "menu", "move", "caret")] + [("rc", wintypes.RECT)]
+    gi = Info()
+    gi.cbSize = ctypes.sizeof(Info)
+    if not ctypes.windll.user32.GetGUIThreadInfo(wintypes.DWORD(int(thread_id)), ctypes.byref(gi)):
+        return ""
+    if gi.flags & 0x2:                                     # GUI_INMOVESIZE
+        return "拖曳或縮放視窗"
+    return "開著選單" if gi.flags & (0x4 | 0x8 | 0x10) else ""
+
+
 def where_text(frame, n=4):
     """主執行緒停在哪：最裡面 n 層「檔名:行號 函式」（只記程式位置，不記任何資料）。軟體自己的和 tkinter 的才列。"""
     import traceback
@@ -143,7 +172,11 @@ def where_text(frame, n=4):
     for f in traceback.extract_stack(frame):
         fn = f.filename.replace("\\", "/")
         if "/lta/" in fn or "/tkinter/" in fn or "/matplotlib/" in fn:
-            out.append(f"{fn.rsplit('/', 1)[-1]}:{f.lineno} {f.name}")
+            t = f"{fn.rsplit('/', 1)[-1]}:{f.lineno} {f.name}"
+            if out and out[-1].rsplit(" ", 1)[-1] == f.name and out[-1].split(":")[0] == t.split(":")[0]:
+                out[-1] = t                                # 同一個函式一層一層叫自己（destroy…）：只留一層，看得到是誰叫的
+                continue
+            out.append(t)
     return " ← ".join(reversed(out[-n:]))
 
 

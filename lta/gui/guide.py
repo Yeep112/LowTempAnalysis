@@ -545,7 +545,7 @@ def action_map(app):
             "offline_mode": lambda: app.set_offline_mode(not app.offline_mode()), "cleanup": app.open_cleanup,
             "plugins": app.open_plugin_dir,
             "panels": app.show_all_panels, "cut_panel": app.toggle_cut_panel, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
-            "pins": app.open_pins, "palette": lambda: CommandPalette(app), "more": app._more_menu, "code": app.copy_python, "methods": app.copy_methods, "table": app.open_value_table, "group": app.group_menu, "history": app.open_history,
+            "pins": app.open_pins, "palette": lambda: CommandPalette(app), "more": app._more_menu, "code": app.copy_python, "methods": app.copy_methods, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]),
             "datefilter": app.date_menu,

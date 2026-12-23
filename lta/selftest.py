@@ -1947,7 +1947,7 @@ def check_value_table():
     assert TU.fmt_cell(None) == "" and TU.fmt_cell(float("nan")) == "" and TU.fmt_cell("I→V") == "I→V" and TU.fmt_cell(True) == "是"
     tsv = TU.as_tsv(h, up)
     assert tsv.split("\n")[0] == "T_K\tIc_A\trun_id" and tsv.split("\n")[1] == "2.0\t3e-07\t5" and tsv.count("\n") == 4
-    assert TU.tables(Result()) == [] and TU.tables(None) == []
+    assert TU.tables(Result()) == [] and TU.tables(None) == [] and TU.text_width("Ic 擬合") == 7
     return "排序、格式、run 欄、複製"
 
 
@@ -2025,6 +2025,33 @@ def check_fit_report():
     finally:
         PH.set_resid(True)
     return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
+
+
+def check_fit_plot():
+    """v2.126.0：擬合參數對溫度 / 閘極：列得出哪些參數、橫軸從溫度和實驗名稱讀、預設挑變化最多的、缺值的列出來、貼邊界的空心不畫誤差棒。"""
+    from matplotlib.figure import Figure
+    from .core import fitreport as FR
+    from .gui import fitplot_ui as FP
+    info = {1: (0.05, "IV_A, BG_26=20V, TG_10=5V"), 2: (0.05, "IV_A, BG_26=-10V, TG_10=5V"), 3: (0.05, "IV_A, BG_26=0V, TG_10=5V"),
+            4: (1.5, "IV_A, TG_10=5V")}
+    reps = [FR.make("擬合", [FR.par("ΔB", 10.0 + r, 0.1 * r, "mT", bound=r == 3), FR.par("固定的", 7.2, fixed=True)], run=r) for r in info]
+    reps += [FR.make("只有一筆", [FR.par("a", 1.0)], run=1), FR.make("沒有 run", [FR.par("b", 1.0)]), None]
+    assert FP.params(reps) == [("擬合", "ΔB", "mT")], FP.params(reps)
+    ax = FP.x_axes(reps, lambda r: info[r])
+    assert list(ax) == ["BG (V)", FP.T_AXIS, FP.RUN_AXIS], ("每一筆都一樣的 TG 不列", ax)
+    assert ax["BG (V)"] == {1: 20.0, 2: -10.0, 3: 0.0} and FP.best_axis(ax) == "BG (V)" and FP.best_axis({FP.RUN_AXIS: {}}) == FP.RUN_AXIS
+    s = FP.series(reps, "擬合", "ΔB", ax["BG (V)"])
+    assert s["run"] == [2, 3, 1] and s["missing"] == [4] and list(s["y"]) == [12.0, 13.0, 11.0] and list(s["bound"]) == [False, True, False]
+    a = FP.draw(Figure(), s, "BG (V)", "ΔB (mT)")
+    assert len(a.containers) == 1 and len(a.containers[0].lines[0].get_xdata()) == 2, "貼邊界的那一點不能有誤差棒"
+    assert any(ln.get_markerfacecolor() == "white" for ln in a.get_lines()) and a.get_legend() is not None
+    t = FP.as_tsv(s, "BG (V)", "ΔB (mT)").split("\n")
+    assert t[0] == "run\tBG (V)\tΔB (mT)\t± 誤差" and t[1] == "2\t-10\t12\t0.2" and len(t) == 4, t
+    # 卡住紀錄：Windows 上問系統「是不是在拖曳視窗 / 開選單」，平常是空字串；一層一層叫自己的函式只留一層
+    import threading
+    from .gui import perflog as PLG
+    assert PLG.user_modal(threading.get_native_id()) == "" and PLG.user_modal(0) == ""
+    return f"{len(ax)} 種橫軸、{len(s['run'])} 個點"
 
 
 def check_no_popup_in_tests():
@@ -7944,6 +7971,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert not _insets25(), "關掉殘差小圖以後不能再畫"
             finally:
                 _PH25.set_resid(True)
+            # v2.126.0：📈 擬合參數對溫度、閘極
+            _fw26 = app.open_fit_plot()
+            if len({r_["run"] for r_ in app.result.fits if r_["run"] is not None}) >= 2:
+                root.update()
+                assert _fw26 is not None and _fw26.alive() and app.open_fit_plot() is _fw26, "再開一次是同一個視窗"
+                assert _fw26.y_var.get() == "R" and len(_fw26.s["run"]) >= 2 and "run 編號" in _fw26.x_box.cget("values")
+                assert _fw26.copy_numbers().split("\n")[0].startswith("run\t")
+                _p26 = os.path.join(TMP.mkdtemp("lta_fp_"), "a.png")
+                assert _fw26.save(_p26) == _p26 and os.path.getsize(_p26) > 3000
+                TMP.remove(os.path.dirname(_p26))
+                _x26 = _fw26.x_var.get()
+                app.tree.selection_set([str(runs["iv"][0])])
+                _plot_done()
+                assert _fw26.s is None, "只剩一筆 → 沒有趨勢可以畫，寫說明"
+                app.tree.selection_set([str(runs["iv"][0]), str(runs["iv"][1])])
+                _plot_done()
+                assert _fw26.s is not None and _fw26.x_var.get() == _x26, "選回兩筆 → 圖自己回來"
+                _fw26.close()
+                assert app._fitplot_win is None
+            assert any("擬合參數對" in str(l_) for l_, _f in app._more_items())
             app.features.select(_nm25)
             _plot_done()
             app.gui_settings["auto_title"] = False
@@ -10024,10 +10071,19 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.hover.clear_pins()
             return f"畫了 {len(done)} 個功能"
         finally:
+            # v2.126.0：關閉的途中（拆畫面要 1～2 秒、中間會處理事件）背景結果不能再處理
+            _late26, _dead26 = [], []
+            app._on_pending = lambda *a_, **k_: _late26.append(1)
+            app._queue.put(("pending", ({"ahead": 1}, False)))
+            _bomb26 = tk.Label(root)
+            _bomb26.bind("<Destroy>", lambda e: (_dead26.append(app._dead), app._poll_queue(), root.after(20), root.update()))
+            _err26 = None
             try:
                 app._close()
-            except Exception:
-                pass
+            except Exception as e_:
+                _err26 = e_
+            if sys.exc_info()[0] is None and _err26 is None:          # （前面已經有錯時不要蓋掉它）
+                assert _dead26 == [True] and _late26 == [], "關閉中的介面不能再處理背景結果"
     def go_timed():
         _lap("開啟軟體、每個分析畫一次")
         try:
@@ -10311,6 +10367,7 @@ def main(gui=True, log=print, only=None):
         rep.check("簡報籃：投影片小字寫 run、溫度、處理", check_basket_subline)
         rep.check("數值表：排序、格式、複製", check_value_table)
         rep.check("擬合結果統一格式：± 誤差對照實際散佈、提醒、殘差小圖", check_fit_report)
+        rep.check("擬合參數對溫度、閘極：參數、橫軸、缺值、誤差棒", check_fit_plot)
         rep.check("自我測試沒有直接叫會跳出選單的函式", check_no_popup_in_tests)
         rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
         rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)

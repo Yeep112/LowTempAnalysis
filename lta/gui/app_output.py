@@ -2506,5 +2506,19 @@ class OutputMixin:
                 _swallowed()
             self._save_per_run()
         self._gen += 1
+        # v2.126.0：先標成結束、停掉輪詢，再拆畫面。拆整個介面在使用者的電腦上要 1～2 秒，中間還會處理事件，
+        # 以前這時候背景結果照樣進來 → 碰到已經拆掉的元件（12-23 error.log 兩次「invalid command name ".!frame3.!label"」）。
+        self._dead = True
+        for name in ("_poll_job", "_plot_job", "_restyle_job"):
+            job = getattr(self, name, None)
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    _swallowed()
+        try:
+            self.root.withdraw()                      # 設定都存好了：先藏起來，不用看著畫面一塊一塊消失
+        except Exception:
+            _swallowed()
         self.root.quit()
         self.root.destroy()
