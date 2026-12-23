@@ -10,6 +10,8 @@ import numpy as np
 
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
+from ..core import fitreport as FR
+from ..core.physics import fmt_pm
 from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows,
                       switching_current, diode_axis, gate_x_params, gate_arrays, convert_view, gate_cards,
                       subtract_background, bg_sub_param, bg_on)
@@ -84,6 +86,12 @@ def resistance_vs_slow(I, V, r0_pct=5.0, rn_pct=80.0):
     return R0, RN
 
 
+def _pm(v, dv):
+    """「+3.30 ± 0.12 V」；沒有誤差就只寫數字。"""
+    t = fmt_pm(v, dv, "V")
+    return t if t.startswith(("-", "−")) else "+" + t
+
+
 def cnp_peak(Vg, R0):
     """中性點的位置和峰值電阻：峰頂（高於基線 + 70% 峰高的那一段，至少 5 點）做二次擬合，回傳 (V, R_峰)；
     比單點的最大值穩（雜訊不會被挑成峰值）。找不到 → None。"""
@@ -114,8 +122,65 @@ def cnp_peak(Vg, R0):
     return float(x[k]), float(y[k])
 
 
+def neutrality_fit(Vg, R0, frac=0.5):
+    """中性點 → (V₀, ± 誤差)；峰在邊緣或資料不夠 → None。
+
+    v2.132.0：用整個峰（高過「最低 + 一半高度」的那一段）擬合，不再只看最大的那一點和左右鄰點——峰寬而有雜訊時，
+    最大的那一點是雜訊挑的（合成資料：雜訊 2 %、寬的峰，V₀ 每次差 0.8 V；現在 0.2 V）。
+    R ∝ 1/√(n₀² + n²) 時 1/R² 是 V 的二次函數，所以擬合 1/R²；多一個三次項給電子、電洞遷移率不同（左右不對稱）的峰。
+    誤差 = 擬合的誤差，加上「有沒有三次項」差的一半（不對稱時中性點本身就定不準）。"""
+    Vg, R0 = np.asarray(Vg, float), np.asarray(R0, float)
+    ok = np.isfinite(Vg) & np.isfinite(R0)
+    x, y = Vg[ok], R0[ok]
+    o = np.argsort(x, kind="stable")
+    x, y = x[o], y[o]
+    n = x.size
+    old = charge_neutrality(x, y)                         # 點太少、R 有負值：照以前的拋物線內插（沒有誤差）
+    if n < 9 or (y <= 0).any():
+        return None if old is None else (old, np.nan)
+    w = max(3, n // 40) | 1
+    pad = np.pad(y, w // 2, mode="edge")
+    ys = np.median(np.lib.stride_tricks.sliding_window_view(pad, w), axis=1)      # 只用來找峰在哪一段
+    k = int(np.argmax(ys))
+    thr = ys.min() + frac * (ys[k] - ys.min())
+    a = b = k
+    while a > 0 and ys[a - 1] >= thr:
+        a -= 1
+    while b < n - 1 and ys[b + 1] >= thr:
+        b += 1
+    if k < 2 or k > n - 3:                                # 峰在掃描範圍的邊緣（或外面）：剩一邊，擬合沒有意義
+        return None if old is None or k in (0, n - 1) else (old, np.nan)
+    if b - a + 1 < 6:                                     # 峰很尖：至少用 7 點
+        a, b = max(min(a, k - 3), 0), min(max(b, k + 3), n - 1)
+    u, r = x[a:b + 1] - x[k], y[a:b + 1] / ys[k]
+    if np.ptp(u) == 0 or u.size < 6:
+        return None if old is None else (old, np.nan)
+    s = float(np.max(np.abs(u)))
+    u = u / s
+    got = []
+    for deg in (3, 2):
+        try:
+            p, cov = np.polyfit(u, r ** -2, deg, w=r ** 2, cov=True)      # 雜訊和 R 成正比 → 1/R² 的相對誤差一樣
+        except (np.linalg.LinAlgError, ValueError):
+            continue
+        d1, d2 = np.polyder(p), np.polyder(p, 2)
+        rt = np.roots(d1)
+        rt = [float(q.real) for q in rt if abs(q.imag) < 1e-9 and u[0] <= q.real <= u[-1] and np.polyval(d2, q.real) > 0]
+        if not rt:
+            continue
+        u0 = min(rt, key=abs)
+        g = np.array([j * u0 ** (j - 1) if j else 0.0 for j in range(deg, -1, -1)]) / np.polyval(d2, u0)
+        got.append((u0, float(np.sqrt(max(g @ cov @ g, 0.0)))))
+    if not got:
+        return None if old is None else (old, np.nan)
+    u0, e = got[0]
+    if len(got) == 2:
+        e = float(np.hypot(e, 0.5 * (got[0][0] - got[1][0])))
+    return float(x[k] + s * u0), s * e
+
+
 def charge_neutrality(Vg, R0):
-    """R₀ 最大處的閘極電壓（SI，最大點與兩側鄰點做拋物線內插）；峰在邊緣或資料不夠 → None。"""
+    """R₀ 最大處的閘極電壓（最大點與兩側鄰點做拋物線內插）；峰在邊緣或資料不夠 → None。點很少時用；一般用 neutrality_fit。"""
     Vg, R0 = np.asarray(Vg, float), np.asarray(R0, float)
     ok = np.isfinite(Vg) & np.isfinite(R0)
     if ok.sum() < 5:
@@ -336,7 +401,7 @@ def resistance_multi(fig, items, p):
     else:
         gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
         ax, ax2, ax3 = fig.add_subplot(gs[0]), fig.add_subplot(gs[1]), None
-    pts, lines, rows, swept_names, notes = [], [], [], set(), []
+    pts, lines, rows, swept_names, notes, fits = [], [], [], set(), [], []
     vals = []
     for k, it in enumerate(items):
         v0, v, R0, RN = _r0_of(it, p)
@@ -359,14 +424,17 @@ def resistance_multi(fig, items, p):
         lab = f"run {it.run_id}" + (f"：{o_tail} = {ov:+g} V" if ov is not None else "：另一閘極 ?")
         ln, = ax.plot(S[o], Y[o] / sc, "o-", ms=2.5, lw=1, label=lab, color=getattr(it, "color", None))
         Vraw = v0.s_axis * v0.s_scale + v0.origin
-        cnp = charge_neutrality(Vraw, R0)
+        nf = neutrality_fit(Vraw, R0)
+        cnp, dcnp = nf if nf is not None else (None, np.nan)
+        if nf is not None:
+            fits.append(FR.make("中性點", [FR.par("V₀", cnp, dcnp, "V", offset=True)], r2=np.nan, run=it.run_id))
         pk = cnp_peak(Vraw, R0)
         rmax = pk[1] if pk is not None else (float(np.nanmax(R0)) if np.isfinite(R0).any() else np.nan)
         if cnp is not None:
             j = int(np.nanargmin(np.abs(Vraw - cnp)))
             ax.plot([S[j]], [Y[j] / sc], "*", ms=10, color=ln.get_color(), mec="k", gid="nohover")
-        rows.append([it.run_id, ov if ov is not None else np.nan, cnp if cnp is not None else np.nan, rmax])
-        txt = (f"run {it.run_id}：{v0.m.slow.name} 掃描、中性點 V₀ = {cnp:+.4g} V" if cnp is not None
+        rows.append([it.run_id, ov if ov is not None else np.nan, cnp if cnp is not None else np.nan, rmax, dcnp])
+        txt = (f"run {it.run_id}：{v0.m.slow.name} 掃描、中性點 V₀ = {_pm(cnp, dcnp)}" if cnp is not None
                else f"run {it.run_id}：找不到中性點（R₀ 最大在邊緣）")
         txt += (f"，峰值 R_CNP {_ohm(rmax)}" if np.isfinite(rmax) else "")
         txt += (f"；另一閘極 {other_name} = {ov:+g} V（{osrc}）" if ov is not None
@@ -379,9 +447,9 @@ def resistance_multi(fig, items, p):
     ax.set_yscale(p["yscale"])
     ax.legend(fontsize=7)
     ax.set_title(f"{len(items)} 筆 R vs Vg（★ = 中性點）", fontsize=9)
-    head = [f"{len(items)} 筆 R vs Vg：每筆找中性點 V₀（R₀ 最大），對另一個閘極的固定電壓畫出來 → 電荷中性線"]
+    head = [f"{len(items)} 筆 R vs Vg：每筆找中性點 V₀（R₀ 的峰），對另一個閘極的固定電壓畫出來 → 電荷中性線"]
     cards, actions = [("筆數", f"{len(items)}" if len(pts) == len(items) else f"{len(pts)}/{len(items)} 可用")], []
-    export = {"cnp_vs_other_gate": (["run", "other gate (V)", "CNP V0 (V)", "R_CNP peak (Ohm)"], rows)}
+    export = {"cnp_vs_other_gate": (["run", "other gate (V)", "CNP V0 (V)", "R_CNP peak (Ohm)", "d_V0 (V)"], rows)}
     if len(swept_names) > 1:
         notes.append("⚠ 選的 run 掃的閘極不一樣（" + "、".join(sorted(swept_names)) + "）：只用和第一筆相同的")
     swept = vals[0][1].m.slow.name
@@ -500,7 +568,7 @@ def resistance_multi(fig, items, p):
         if ax3 is not None:
             ax3.set_axis_off()
         head.append("還不能畫中性線：要 ≥ 2 筆同時有中性點和另一閘極的固定電壓")
-    return Result(text="\n".join(head + lines + notes), cards=cards, actions=actions, export=export,
+    return Result(text="\n".join(head + lines + notes), cards=cards, actions=actions, export=export, fits=fits,
                   hint="另一個閘極的電壓：名稱裡有 BG=20V、TG=-3V 這種就自動讀；沒有的話在參數區下面的逐筆設定表填")
 
 
@@ -574,9 +642,10 @@ def resistance_vs_gate(fig, items, p):
                      f"最小 {_ohm(R0[kmin])}（{g} = {S[kmin]:+.4g} {gu}）")
     if np.isfinite(RN).any():
         lines.append(f"R_N：{_ohm(np.nanmin(RN))} ~ {_ohm(np.nanmax(RN))}")
-    cnp = charge_neutrality(v0.s_axis * v0.s_scale + v0.origin, R0)
+    nf = neutrality_fit(v0.s_axis * v0.s_scale + v0.origin, R0)
+    cnp, dcnp = nf if nf is not None else (None, np.nan)
     if cnp is not None:
-        lines.append(f"電荷中性點（R₀ 最大，拋物線內插）：{plain(v0.m.slow.sym)} = {cnp:+.4g} V"
+        lines.append(f"電荷中性點（R₀ 的峰，整個峰擬合）：{plain(v0.m.slow.sym)} = {_pm(cnp, dcnp)}"
                      f" → 可以填到「工具 → ⚡ 閘極換算」的 V₀（{v0.m.slow.name}）")
     if v.note:
         lines.append(v.note)
@@ -587,7 +656,7 @@ def resistance_vs_gate(fig, items, p):
     if np.isfinite(RN).any():
         cards.append(("R_N", f"{_ohm(np.nanmedian(RN))}（中位數）"))
     if cnp is not None:
-        cards.append(("中性點 V₀", f"{cnp:+.4g} V"))
+        cards.append(("中性點 V₀", _pm(cnp, dcnp)))
     cards += gate_cards(v0, p)
     actions = []
     if cnp is not None:
@@ -595,5 +664,6 @@ def resistance_vs_gate(fig, items, p):
         actions.append((f"V₀ 填中性點 {cnp:+.4g} V（{gname}）",
                         lambda app, n=gname, val=round(cnp, 4), rid=it.run_id:
                         app.calibrate_gates({n: {"V0": val}}, src=f"R vs Vg 中性點 run {rid}")))
-    return Result(text="\n".join(lines), cards=cards, actions=actions,
+    fits = [FR.make("中性點", [FR.par("V₀", cnp, dcnp, "V", offset=True)], r2=np.nan, run=it.run_id)] if cnp is not None else []
+    return Result(text="\n".join(lines), cards=cards, actions=actions, fits=fits,
                   export={"R_vs_Vg": ([plain(v.s_label), "R0 (Ohm)", "RN (Ohm)"], rows)})

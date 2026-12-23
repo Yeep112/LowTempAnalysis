@@ -16,7 +16,7 @@ from ..core.lazy import savgol_filter
 
 from ..core.registry import P, Result, analysis
 from ..core.measurement import si_scale, plain
-from ..core.physics import linfit
+from ..core.physics import fmt_pm, linfit
 from ..core import fitreport as FR
 from ._common import curves_of, sweep_legs, add_sweep_key
 
@@ -253,10 +253,12 @@ def transfer_curve(fig, items, p):
                          f"{m['ss']:>12.4g} {mu:>11.4g}")
             rows.append([it.run_id, it.T, direction, vds, m["vth"], m["gm"], m["i_on"], m["i_off"], m["on_off"],
                          m["ss"], mu, m["d_vth"], m["d_gm"], m["d_ss"]])
-        f = [m["vth"] for fwd, m in res_legs if fwd]
-        bk = [m["vth"] for fwd, m in res_legs if not fwd]
-        if f and bk and np.isfinite(f[0]) and np.isfinite(bk[0]):
-            lines.append(f"{'':>5} 遲滯 ΔVth = 回程 − 去程 = {bk[0] - f[0]:+.4g} V")
+        f = [m for fwd, m in res_legs if fwd]
+        bk = [m for fwd, m in res_legs if not fwd]
+        if f and bk and np.isfinite(f[0]["vth"]) and np.isfinite(bk[0]["vth"]):
+            dv_, e_ = bk[0]["vth"] - f[0]["vth"], float(np.hypot(f[0]["d_vth"], bk[0]["d_vth"]))
+            lines.append(f"{'':>5} 遲滯 ΔVth = 回程 − 去程 = {fmt_pm(dv_, e_, 'V')}"
+                         + ("（在誤差裡，看不出遲滯）" if np.isfinite(e_) and abs(dv_) < 2 * e_ else ""))
         if not vds and float(p["L_um"] or 0) > 0:
             lines.append(f"{'':>5} （run {it.run_id} 讀不到 Vds：在參數填 Vds 才能算遷移率）")
     xl = f"{plain(curves[0].x.sym) if hasattr(curves[0].x, 'sym') else 'Vg'} (V)"

@@ -66,7 +66,7 @@ def tc_rrr(fig, items, p):
             continue
         T, R, yunit = got
         groups = split_dir(T) if p["dirs"] == DIRS[0] else {"全部": np.isfinite(T)}
-        tc50 = {}
+        tc50, e50 = {}, {}
         for k, (name, m) in enumerate(groups.items()):
             ls = "-" if name != "降溫" else "--"
             ax.plot(T[m], R[m], ls, color=it.color, lw=1.1, label=f"{it.label} {name}" if len(groups) > 1 else it.label)
@@ -85,7 +85,7 @@ def tc_rrr(fig, items, p):
             drrr = abs(rrr) * float(np.hypot(det["dRN"] / RN, det["sigma"] / np.sqrt(nq[-1]) / Rmax)) if RN and Rmax else np.nan
             width = lv.get(0.9, np.nan) - lv.get(0.1, np.nan)
             dwidth = float(np.hypot(er.get(0.9, np.nan), er.get(0.1, np.nan)))
-            tc50[name] = lv.get(0.5)
+            tc50[name], e50[name] = lv.get(0.5), er.get(0.5, np.nan)
             for lvl, tt in lv.items():
                 ax.plot([tt], [lvl * RN], "o", ms=4, mfc="white", color=it.color, gid="nohover")
             ax.axhline(RN, color=it.color, lw=0.5, ls=":", gid="nohover")
@@ -106,10 +106,13 @@ def tc_rrr(fig, items, p):
                          ("ΔT（10–90 %）", PH.fmt_pm(width, dwidth, "K")), (rname, PH.fmt_pm(rrr, drrr))]
         if "升溫" in tc50 and "降溫" in tc50 and tc50["升溫"] and tc50["降溫"]:
             h = tc50["升溫"] - tc50["降溫"]
-            lines.append(f"run {it.run_id}：升溫和降溫的 T_c 差 {h * 1e3:.3g} mK（溫度計和樣品的遲滯）")
-            cards.append(("升降溫差", f"{h * 1e3:.3g} mK"))
+            dh = float(np.hypot(e50["升溫"], e50["降溫"]))
+            txt = PH.fmt_pm(h * 1e3, dh * 1e3, "mK")
+            lines.append(f"run {it.run_id}：升溫和降溫的 T_c 差 {txt}"
+                         + ("（在誤差裡，看不出遲滯）" if np.isfinite(dh) and abs(h) < 2 * dh else "（溫度計和樣品的遲滯）"))
+            cards.append(("升降溫差", txt))
     if fits:
-        lines.append("± 是 R 的雜訊造成的；不含溫度計校正、溫度波動，也不含升降溫太快的遲滯（看上面的升降溫差）")
+        lines.append("± 看轉變裡實際的散佈（R 的雜訊、溫度的雜訊都算在裡面）；不含溫度計校正，也不含升降溫太快的遲滯（看上面的升降溫差）")
     ax.set_xlabel("T (K)")
     ax.set_ylabel(f"R ({yunit})" if yunit else "R")
     if p["logy"]:

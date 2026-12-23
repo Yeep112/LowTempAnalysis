@@ -30,12 +30,17 @@ FIT_STYLES = ["-", "--", "-.", ":"]
 
 SOURCES = ["log dV/dI 台階（轉折點追蹤）", "IV 二次微分"]
 
+IC_DEFS = ["兩邊相減（正側 − 負側）", "單邊（再除以 2）"]
+
 PARAMS = [
     P("ic_view", "顯示", VIEWS[0], choices=VIEWS),
     P("ic_source", "轉折點來源", SOURCES[0], choices=SOURCES,
       tip="和「轉折點追蹤 + I vs T」或「IV 轉折點（二次微分）」用同一組設定（含手動修改的紅點）"),
     P("ic_curves", "Ic 的定義（台階來源）　名稱: 正側線, 負側線", "outer: outer +, outer -; inner: inner +, inner -",
       tip="線名稱和「轉折點追蹤」的轉折線設定相同。要多一條：…; center: center +, center -。二次微分來源固定為 outer、inner"),
+    P("ic_def", "Ic 要用", IC_DEFS[0], choices=IC_DEFS,
+      tip="兩邊相減 = 正側 − 負側（notebook 的定義，大約是單邊的 2 倍）；單邊 = 再除以 2，和「Ic vs B」等頁的 Ic 可以直接比。"
+          "Tc、T0 不受影響，只有 Ic0、A 差一半"),
 ] + RULES + [
     P("extra_zero_T", "額外 Ic = 0 的溫度 (K)", "",
       tip="沒有選到、但已知 Ic = 0 的溫度，例如 3.1；用來決定 Tc 的上限"),
@@ -158,9 +163,12 @@ def gather(items, p, progress=None):
         source = f"選取的 {len(runs)} 筆 run（轉折點追蹤的設定與手動修改）"
         note = duplicate_note(items)
     Ts, pos, Ic = apply_rules(Ts, pos, defs, p, parse_floats(p["extra_zero_T"], "額外 Ic = 0 的溫度"))
+    half = p.get("ic_def", IC_DEFS[0]) == IC_DEFS[1]
+    if half:
+        Ic = {n: np.asarray(v, float) / 2 for n, v in Ic.items()}
     Ic, excluded = _exclude(Ts, Ic, p.get("exclude_pts", ""))
     k, u = show_unit(Ic)
-    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded, k=k, u=u)
+    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded, k=k, u=u, half=half)
 
 
 def _prefetch(items, p):
@@ -331,7 +339,8 @@ def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None,
 # ---------------------------------------------------------------------------
 def report(d, fitter, missing):
     out = [f"資料來源：{d['source']}"] + ([d["note"]] if d.get("note") else []) + \
-        ["", f"Ic ({d['u']})　（正側 − 負側，兩邊加起來；單邊的 Ic 大約是一半。Tc、T0 不受影響）", "  T(K) " + "".join(f"{n:>11s}" for n in d["Ic"])]
+        ["", f"Ic ({d['u']})　" + ("（單邊：正側和負側的平均）" if d.get("half") else
+                                    "（正側 − 負側，兩邊加起來；單邊的 Ic 大約是一半。Tc、T0 不受影響；參數「Ic 要用」可以改）"), "  T(K) " + "".join(f"{n:>11s}" for n in d["Ic"])]
     for k, T in enumerate(d["Ts"]):
         out.append(f"  {T:5.2f}" + "".join(f"{v[k] * d['k']:+11.4f}" if np.isfinite(v[k]) else f"{'--':>11s}"
                                          for v in d["Ic"].values()))

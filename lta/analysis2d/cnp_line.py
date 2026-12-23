@@ -93,7 +93,7 @@ def _robust_line(x, y, w=None, n_iter=6, clip=3.0):
         s = 1.4826 * np.median(np.abs(r[used] - np.median(r[used])))
         if not s > 0:
             break
-        new = np.isfinite(r) & (np.abs(r) <= clip * s)
+        new = np.isfinite(r) & (np.abs(r) <= max(clip * s, 1e-9 * float(np.ptp(y[used]))))   # 剛好在一條線上：不要因為捨入誤差全部當離群
         if (new == used).all():
             break
         used = new

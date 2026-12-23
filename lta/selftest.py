@@ -2032,6 +2032,46 @@ def check_fit_report():
     return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
 
 
+def check_neutrality():
+    """v2.132.0：R vs Vg 的中性點用整個峰擬合：有雜訊、寬的峰、左右不對稱都對照已知答案；± 誤差對照重複的散佈。台階位置也核對。"""
+    from .analysis2d import gate as GT
+    from .core import steps as SP
+    rng = np.random.default_rng(5)
+
+    def R(v, v0, n0, asym=1.0, rc=200.0):
+        x = 6.7e10 * (v - v0)
+        side = np.where(x > 0, 1.0, asym)                     # 電洞側的遷移率是電子側的 asym 倍
+        return rc + 1 / ((n0 + (np.sqrt(n0 ** 2 + x ** 2) - n0) * side) * 1.602e-19 * 1e4)
+    out = []
+    for name, npt, n0, asym, noise, tol in (("一般", 81, 1e11, 1.0, 0.01, 0.06), ("雜訊 5 %", 161, 1e11, 1.0, 0.05, 0.25), ("寬的峰", 81, 5e11, 1.0, 0.02, 0.45),
+                                            ("不對稱", 81, 1e11, 0.7, 0.01, 0.15), ("很尖", 81, 2e10, 1.0, 0.01, 0.1)):
+        v = np.linspace(-40, 40, npt)
+        got = [GT.neutrality_fit(v, R(v, 3.3, n0, asym) * (1 + noise * rng.normal(size=npt))) for _ in range(60)]
+        d, e = np.array([g[0] for g in got]) - 3.3, float(np.median([g[1] for g in got]))
+        rms = float(np.sqrt(np.mean(d ** 2)))
+        assert rms < tol and 0.4 < rms / e < 2.0, (name, rms, e)
+        out.append(rms / e)
+    v = np.linspace(0, 40, 41)
+    assert GT.neutrality_fit(v, R(v, -6.0, 1e11)) is None and GT.neutrality_fit(v, R(v, 60.0, 1e11)) is None, "峰在範圍外：不能報一個中性點"
+    v = np.linspace(-10, 40, 51)
+    edge = GT.neutrality_fit(v, R(v, -8.2, 1e11))              # 峰只剩一邊：有數字、沒有誤差
+    assert edge is not None and abs(edge[0] + 8.2) < 0.5, edge
+    few = GT.neutrality_fit([-2, -1, 0, 1, 2], [1.0, 2.0, 3.0, 2.0, 1.0])
+    assert few is not None and abs(few[0]) < 1e-9 and not np.isfinite(few[1]), few
+    # 轉折點追蹤：台階的位置（dV/dI 的 log 上 0.3 decade、寬 5 μA、有雜訊）差不到一個取樣點；正負兩側沒有系統性的差
+    lines = SP.normalize_lines(SP.parse_lines_text("inner - | -300 | 60 | 0.05\ninner + | 300 | 60 | 0.05"))
+    d = []
+    for _ in range(80):
+        cur = np.arange(-800, 803, 3.0) + rng.uniform(-1.5, 1.5)
+        ip, im = 300 + rng.uniform(-10, 10), -300 + rng.uniform(-10, 10)
+        y = 0.15 * (2 + np.tanh((cur - ip) / 5) - np.tanh((cur - im) / 5)) + rng.normal(0, 0.02, cur.size)
+        r = SP.detect([dict(run_id=1, T=1.0, I=cur, log=y, neg_edge=-700, pos_edge=700)], lines)[0]
+        d.append([r["inner +"][0]["I_uA"] - ip, r["inner -"][0]["I_uA"] - im])
+    d = np.array(d)
+    assert np.abs(d.mean(0)).max() < 1.0 and d.std(0).max() < 3.0, (d.mean(0), d.std(0))
+    return f"5 種峰，誤差 ÷ 報的 ± = {min(out):.1f}–{max(out):.1f}；台階位置平均差 {np.abs(d.mean(0)).max():.1f} μA（取樣 3 μA）"
+
+
 def check_fet_truth():
     """v2.131.0：FET 的 Vth、gm、SS、on/off 對照已知答案，有雜訊也要對；± 誤差對照重複的散佈。"""
     from .analysis1d import fet as FE
@@ -2114,6 +2154,10 @@ def check_ic_T_scale():
             fit = next(q for q in res.fits if "AB (free Tc)" in q["name"])
             i0 = next(q for q in fit["params"] if q["name"] == "Ic0")
             assert i0["unit"] == unit and abs(i0["value"] / num - 1) < 0.01, i0
+            one = a.func(Figure(), [], dict(RG.defaults_for(a, []), csv=path, ic_def=IT.IC_DEFS[1]))       # v2.132.0：單邊
+            fit1 = next(q for q in one.fits if "AB (free Tc)" in q["name"])["params"]
+            both = {q["name"]: q["value"] for q in fit["params"]}
+            assert all(abs(q["value"] / both[q["name"]] - (0.5 if q["name"] == "Ic0" else 1.0)) < 1e-3 for q in fit1) and "單邊" in one.text, fit1
             assert abs(res.export["Ic_vs_T"][1][0][1] / (2e-3 * amp_uA) - 1) < 0.01, res.export["Ic_vs_T"][1][0]        # 檔案照舊是 mA
     finally:
         TMP.remove(tmp)
@@ -2404,7 +2448,7 @@ def check_tc_robust():
         return 100 * (1 + 0.003 * (T - Tc)) / (1 + np.exp(-np.clip((T - Tc) / w, -500, 500)))
 
     def quant(n, q):
-        t = np.linspace(3, 6, n)
+        t = np.linspace(3, 6, n) + rng.uniform(0, q)       # 每次的取樣位置不一樣（不然捨入誤差每次都相同，看不出散佈）
         return np.round(t / q) * q, Rf(t) + rng.normal(0, 0.3, n)
 
     def parked():
@@ -2415,13 +2459,18 @@ def check_tc_robust():
         T = np.geomspace(2, 300, 1500)
         return T, Rf(T) + rng.normal(0, 0.3, T.size)
     out = []
-    for name, mk in (("10 mK", lambda: quant(400, 0.01)), ("10 mK 密", lambda: quant(3000, 0.01)), ("停著", parked), ("300 K", cooldown)):
+
+    def wobble(sT):
+        t = np.linspace(3, 6, 400) + rng.uniform(0, 0.007)
+        return t + rng.normal(0, sT, t.size), Rf(t) + rng.normal(0, 0.3, t.size)
+    for name, mk in (("溫度波動 2 mK", lambda: wobble(0.002)), ("溫度波動 10 mK", lambda: wobble(0.01)),       # v2.132.0：以前誤差低估好幾倍
+                     ("10 mK", lambda: quant(400, 0.01)), ("10 mK 密", lambda: quant(3000, 0.01)), ("停著", parked), ("300 K", cooldown)):
         ds = [PH.tc_detail(*mk()) for _ in range(60)]
         for lv, want, tol in ((0.1, 3.8901, 5e-3), (0.5, 4.0, 5e-3), (0.9, 4.1099, 1.2e-2)):
             v, e = np.array([d["T"][lv] for d in ds]), np.array([d["err"][lv] for d in ds])
             assert abs(v.mean() - want) < tol and np.abs(v - want).max() < 0.03, (name, lv, v.mean())
-            out.append(float(e.mean() / v.std()))
-            assert 0.5 < out[-1] < 2.0, (name, lv, out[-1])
+            out.append(float(e.mean() / np.sqrt(np.mean((v - want) ** 2))))          # 和真值差多少（含偏差），不只看散佈
+            assert 0.45 < out[-1] < 2.5, (name, lv, out[-1])
         assert all(abs(d["RN"] - 100) < 3 for d in ds), name
     T, R, n = PH.merge_T([1.0, 1.0, 2.0, np.nan], [1.0, 3.0, 5.0, 1.0])
     assert list(T) == [1.0, 2.0] and list(R) == [2.0, 5.0] and list(n) == [2, 1]
@@ -10893,6 +10942,7 @@ def main(gui=True, log=print, only=None):
         rep.check("擬合結果統一格式：± 誤差對照實際散佈、提醒、殘差小圖", check_fit_report)
         rep.check("T_c：溫度有重複值、停在一個溫度、300 K 降溫；遷移率誤差；平滑過的提醒", check_tc_robust)
         rep.check("多張圖：每個功能的每一張都摺疊一次，收得乾淨、共用的還在", lambda: check_panel_hide(db, runs))
+        rep.check("中性點（R vs Vg）、台階位置：對照已知答案", check_neutrality)
         rep.check("FET：Vth、gm、SS、on/off 對照已知答案（有雜訊）", check_fet_truth)
         rep.check("Ic vs T 擬合：mA、μA、nA 的樣品都算得對", check_ic_T_scale)
         rep.check("磁場軸平移：文字結果寫原本和平移後的原點", lambda: check_origin_note(db, runs))
