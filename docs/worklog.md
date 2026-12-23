@@ -21,6 +21,7 @@
   還沒建時 `gen_widgets`、`range_entries` 是空的 dict、`_range_ax_box` 是 None：**新加的程式碼碰這幾個要用 `.get()` 或接住**。第一次建「通用」那列時補做 `_bind_general`、`_refresh_range_row`。
 - 還有 74 個元件開啟時看不到（holder 詢問列 11、1D/2D 切換 13、結果卡的收合列…），一塊一塊都很小，沒有動。
 - 第一個有表情符號的元件要多花 0.2～0.3 s（雲端是「🔬 量測」、使用者電腦是「🔍 找功能」）：推測是 Windows 第一次找字型的時間，換到哪個元件都一樣，沒有動。
+- 第一次推 Mac 沒過：新加的檢查「三列設定的每一組都不能比那一列寬」在 Mac 抓到「通用」那列有一組太寬（Mac 的下拉選單比較寬，本來就會被切掉）→ 拆成小組。**Flow 的一組不要放三個以上的下拉選單。**
 - `fitplot_ui`：`custom_axis`（用 `registry.series_values` 的寫法）、`nearest`、`set_axis / ask_axis / _on_click`；自己填的存在 `app._fitplot_custom`（只在記憶體）。
 
 

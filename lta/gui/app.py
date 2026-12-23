@@ -4524,8 +4524,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         w.bind("<Button-5>", lambda e: self._wheel_offset(e, -1))
         self.gen_widgets["offset"] = w
         tk.Label(g, text="/條", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        g = bar3.group()                                     # v2.127.0：太寬的組拆開（Mac 的元件比較寬，以前會被切掉）
         w = ttk.Button(g, text="⇕ 自動", style="Small.TButton", command=self.auto_offset)
-        w.pack(side="left", padx=(6, 0))
+        w.pack(side="left")
         self.gen_widgets["offset_auto"] = w
         w = ttk.Button(g, text="✎ 逐條", style="Small.TButton", command=self.edit_curve_offsets)
         w.pack(side="left", padx=(4, 0))
@@ -4566,6 +4567,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                          width=5, font=T.font(9))
         w.pack(side="left")
         w.bind("<<ComboboxSelected>>", self._on_current_unit)
+        g = bar3.group()
         lab(g, "電壓單位")                                   # v2.74.0
         w = ttk.Combobox(g, textvariable=self.gen_vars["vunit"], values=list(M.VOLT_CHOICES), state="readonly",
                          width=5, font=T.font(9))
@@ -4573,6 +4575,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         w.bind("<<ComboboxSelected>>", self._on_volt_unit)
         self.gen_widgets["vunit"] = w
         Tooltip(w, "所有圖的電壓（量到的 V、偏壓、dV/dI 對 V 的橫軸）用這個單位；自動 = 照大小挑。閘極電壓（V_g、BG、TG）照自動")
+        g = bar3.group()
         lab(g, "磁場單位")                                   # v2.56.0
         w = ttk.Combobox(g, textvariable=self.gen_vars["bunit"], values=list(M.FIELD_CHOICES), state="readonly",
                          width=5, font=T.font(9))

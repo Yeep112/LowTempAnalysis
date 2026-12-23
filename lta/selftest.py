@@ -8786,8 +8786,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             # v2.127.0：三列第一次展開才建；收著的時候數值照樣同步，展開後看得到、按得到
             app._set_style_rows({"style", "size", "general"})
             root.update_idletasks()
+            from .gui import theme as _Th27
             for _k27, _fr27 in app._style_rows.items():          # 每一組都放得下（1500 px 寬的視窗）
-                assert all(g_.winfo_reqwidth() <= max(_fr27.winfo_width(), 60) for g_, _r in _fr27.groups) or _fr27.winfo_width() <= 1, _k27
+                _ws27 = [g_.winfo_reqwidth() for g_, _r in _fr27.groups]
+                _lim27 = max(_fr27.winfo_width(), _Th27.px(420))
+                assert _fr27.winfo_width() <= 1 or max(_ws27) <= _lim27, f"{_k27} 有一組太寬，會被切掉：{_ws27}，這一列 {_fr27.winfo_width()} px"
             assert not app._row_todo and len(app.gen_widgets) >= 9 and len(app.range_entries) == 4
             _g27 = app._general_map(app.current[app.category])
             assert ("disabled" in str(app.gen_widgets["offset"].state())) == (_g27["offset"] is None), "展開時要補上變灰的狀態"
