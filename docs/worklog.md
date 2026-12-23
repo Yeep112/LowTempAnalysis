@@ -13,6 +13,16 @@
 （目前沒有）
 
 
+## v2.118.0（2026-12-23，低溫分析的對話）— 拆 app.py 第一塊：「資料庫」那一區 → `gui/app_db.py`（只搬不改）
+
+- `gui/app.py` 的「資料庫」那一區（57 個方法、6 個類別常數，1,172 行）原封不動搬到 `gui/app_db.py` 的 `DbMixin`；`class App(DbMixin, RawMixin, OutputMixin, MeasureMixin)`。
+  `DbMixin` 排最前面：這些方法原本是 App 自己的（優先於其他 mixin），順序要一樣。搬之前確認過：和三個 mixin 沒有同名方法、App 裡沒有重複定義、這一區沒有 `global`。
+- 唯二的改動：`lite()` 裡的 `App._old_pc` 改成在函式裡 `from .app import App`（循環載入）；`CATS` 搬到 `app_db.py`，`app.py` 從那裡 import。
+- 檢查方法（下次搬別區照做）：AST 找「用到但沒定義的名字」兩個檔都是空的 → 整套自我測試 → 雲端。`docs/README.md` 架構那一節寫了 mixin 的分工和注意事項。
+- app.py 14,886 → 13,714 行。剩下最大的兩區：「版面」4,382 行、「功能與參數」4,019 行；下一塊建議搬「run 清單」（947 行）或「外加條件」（923 行）。
+- 改的檔：`gui/app.py`、`gui/app_db.py`（新）、`docs/README.md`。
+
+
 ## v2.117.0（2026-12-23，低溫分析的對話）— 啟動不載入 scipy、被吞掉的錯誤記下來（審視找到的兩個短處）
 
 - **啟動不載入 scipy**：`gui/launcher.py` 啟動畫面那一步原本 `import scipy.signal`（使用者電腦 0.79 s）。拿掉了。

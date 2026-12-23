@@ -22,6 +22,10 @@ analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回
                  └── batch/（批次分析：jobs/*.toml）
 ```
 
+- **主視窗分成幾個檔（mixin）**：`gui/app.py` 的 `App` 繼承 `DbMixin`（`app_db.py`：開資料庫、預先載入、舊電腦模式、量測中自動更新、背景佇列；v2.118.0 搬出來）、
+  `RawMixin`（`app_raw.py`：原始資料模式、處理標籤、方法段落）、`OutputMixin`（`app_output.py`：存圖、CSV、結果檔、複製）、`MeasureMixin`（`app_measure.py`）。
+  `app.py` 還很大（版面、功能與參數各約四千行），之後一次搬一區：**只搬不改行為**，搬之前先確認和其他 mixin 沒有同名的方法、
+  用到的名字都有 import（`App`、app.py 自己的常數要在函式裡才拿，不然循環載入），`DbMixin` 這種原本是 App 自己的方法要排在繼承順序最前面。
 - **🔬 量測（v2.88.0）**：`lta/measure/`（從私人 repo LowTempAnalysis-Measure v0.2.0 併進來）。量測引擎 `engine.py` 是另一個程序
   （`python -m lta.measure engine`，127.0.0.1＋金鑰，唯一持有儀器），控制台 `gui.py` 和主視窗只送指令；安全規則在 `safety.py`（純函式）。
   主視窗的入口是 `gui/app_measure.py`（`MeasureMixin`）；上方按鈕只在量測電腦顯示（`measure/presence.py`）。
