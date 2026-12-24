@@ -236,14 +236,19 @@ class Chip(tk.Label):
     """小標籤，例如「13 筆」「I→V」。"""
 
     def __init__(self, parent, text="", fg=None, bg=None, **kw):
-        super().__init__(parent, text=text, fg=fg or T.MUTED, bg=bg or T.CHIP, font=T.font(9, "bold"), padx=8, pady=2, **kw)
+        self._bg_last = bg or T.CHIP
+        super().__init__(parent, text=text, fg=fg or T.MUTED, bg=self._bg_last if text else T.CARD, font=T.font(9, "bold"), padx=8 if text else 0,
+                         pady=2, **kw)
 
     def set(self, text, fg=None, bg=None):
-        self.configure(text=text)
+        """空字串 = 看不到（以前還留著一個灰色的空格子，v2.134.0）。"""
+        if not text:
+            self.configure(text="", bg=T.CARD, padx=0)
+            return
+        self._bg_last = bg or self._bg_last
+        self.configure(text=text, padx=8, bg=self._bg_last)
         if fg:
             self.configure(fg=fg)
-        if bg:
-            self.configure(bg=bg)
 
 
 _WHEEL_READY = set()
@@ -813,8 +818,22 @@ class FeatureList(tk.Frame):
         for lab in self._wrap_labels:
             try:
                 lab.configure(wraplength=w)
+                if getattr(lab, "_lta_desc", None):
+                    self._set_desc(lab, lab._lta_desc)
             except tk.TclError:
                 pass
+
+    def _set_desc(self, lab, text):
+        """功能的說明最多兩行（v2.134.0；以前有的長到六行，一個畫面只看得到三四個功能）；完整的在滑鼠提示。"""
+        import tkinter.font as tkfont
+        lab._lta_desc = text
+        if getattr(lab, "_lta_desc_tip", None) is None:
+            lab._lta_desc_tip = Tooltip(lab, lambda: lab._lta_desc if lab.cget("text").endswith("…") else "")
+        try:
+            measure = tkfont.Font(font=lab.cget("font")).measure
+            lab.configure(text=T.cjk_wrap(fit_text(text, 2 * self._wrap - T.px(24), measure)))
+        except (tk.TclError, TypeError):
+            lab.configure(text=T.cjk_wrap(text))
 
     def set_items(self, analyses, accent, selected_name, probe=None, pins=(), recent=(), on_pin=None,
                   merge_last=None, on_merge=None, frequent=()):
@@ -924,7 +943,7 @@ class FeatureList(tk.Frame):
         if a is not None and a.modes is not None:
             text = f"[{a.modes_text}] " + text
         try:
-            c["desc"].configure(text=T.cjk_wrap(text))
+            self._set_desc(c["desc"], text)
         except tk.TclError:
             pass
 
@@ -1003,6 +1022,7 @@ class FeatureList(tk.Frame):
         desc = tk.Label(txt, text=T.cjk_wrap(desc_text), bg=T.CARD, fg=T.MUTED, font=T.font(T.desc_size()),
                         anchor="w", justify="left", wraplength=self._wrap, cursor="hand2")
         desc.pack(fill="x")
+        self._set_desc(desc, desc_text)
         self._wrap_labels += [title, desc]
         widgets = (fr, txt, icon, title, desc)
         for w in widgets:

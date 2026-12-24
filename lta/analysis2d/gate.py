@@ -13,7 +13,7 @@ from ..core.registry import P, Result, analysis
 from ..core import fitreport as FR
 from ..core.physics import fmt_pm
 from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows,
-                      switching_current, diode_axis, gate_x_params, gate_arrays, convert_view, gate_cards,
+                      switching_current, diode_axis, current_step, gate_x_params, gate_arrays, convert_view, gate_cards,
                       subtract_background, bg_sub_param, bg_on)
 
 GROUP = "閘極"
@@ -300,7 +300,7 @@ def ic_vs_gate(fig, items, p):
     ax2.legend(fontsize=8)
     ax2.set_ylim(bottom=0)
     if not icrn and p["negative"] and p.get("diode", True):
-        extra = diode_axis(ax2, S, Icp, -Icn, v.f_scale, unit)
+        extra = diode_axis(ax2, S, Icp, -Icn, v.f_scale, unit, current_step(v.m.fast.values))
 
     g, gu = _gate_text(v)
     lines = [f"run {it.run_id}  {it.info.mode_short}：{len(S)} 個閘極電壓，{g} = {S.min():.4g} ~ {S.max():.4g} {gu}",

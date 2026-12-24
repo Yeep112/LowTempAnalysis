@@ -17,7 +17,7 @@ import numpy as np
 from ..core import stacking
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis, sections
-from ._common import (IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
+from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
                       fraunhofer_rep, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
@@ -97,6 +97,14 @@ def _item_ic(it, p, why=None, alt=None):
     bg = bg_on(p) and not is_slope_method(p.get("ic_method")) and not zo
     Icp, Icn = ic_rows(I, V, p.get("ic_method"), float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0), neg,
                        int(p.get("ic_win") or 5), zo, bg)
+    if not zo and not is_slope_method(p.get("ic_method")) and not np.isfinite(Icp).any() and not np.isfinite(Icn).any():
+        found = auto_slope(I, V, neg, int(p.get("ic_smooth") or 0), int(p.get("ic_win") or 5))      # v2.134.0
+        if found is not None:
+            if alt is not None:
+                alt.append(None)
+            if why is not None:
+                why.append((it.run_id, f"門檻 {float(p.get('thr') or 0.5):g} mV 比整張圖的電壓都大 → 這筆自動改用「斜率變化最大」"))
+            return np.asarray(S, float), found[0], found[1], m.slow
     if alt is not None and not zo and not is_slope_method(p.get("ic_method")):
         alt.append(ic_rows(I, V, p.get("ic_method"), float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0),
                            neg, int(p.get("ic_win") or 5), 0, not bg))

@@ -4,7 +4,7 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis, sections
-from ._common import (X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
+from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
@@ -86,6 +86,14 @@ def switching(fig, items, p):
         Icn = np.abs(np.asarray(edge_ex["n"], float)) if p["negative"] else np.full(len(Icp), np.nan)
     else:
         Icp, Icn = ic_rows(I, V, method, thr, sm, bool(p["negative"]), win, zo, bg and not zo)
+    auto = ""
+    if not slope and not zo and not np.isfinite(Icp).any() and not np.isfinite(Icn).any():
+        found = auto_slope(I, V, bool(p["negative"]), sm, win)      # v2.134.0：門檻比整張圖的電壓都大 → 這次自動改用斜率
+        if found is not None:
+            (Icp, Icn), slope, bg, method = found, True, False, IC_METHODS[1]
+            top = float(np.nanmax(np.abs(np.asarray(V, float))))
+            auto = (f"⚠ 門檻 {p['thr']:g} mV 用不了（整張圖的電壓最大只有 {top * 1e3:.3g} mV）→ 這次自動改用「斜率變化最大」，參數沒有改；"
+                    "前後看不出轉變的磁場沒有畫點")
     cs, cu = current_unit(np.concatenate([Icp, Icn]))       # Ic 的顯示單位（μA / nA …）
     S = v.s_axis
     check = bool(p.get("check", True)) and not edge         # 描邊：檢查描得對不對到「描出 Ic 邊界」頁（點一下排除）
@@ -173,7 +181,7 @@ def switching(fig, items, p):
                                         ln_p, ln_n, v, r_export)
     extra = []
     if p["negative"] and p.get("diode", True):
-        extra = diode_axis(ax2, S, Icp, Icn, cs, cu)
+        extra = diode_axis(ax2, S, Icp, Icn, cs, cu, current_step(I))
     on_click = None
     if ax3 is not None:
         on_click = _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, (pts_p, pts_n, ln_p, ln_n, o, cs),
@@ -189,6 +197,8 @@ def switching(fig, items, p):
         lines.append(f"判斷方式：{method}" + (f"（前後各 {win} 點" + (f"、平滑 {sm} 點" if sm >= 3 else "") + "）"
                                           if slope else "")
                  + ("" if slope else f"，門檻 {p['thr']:g} mV" + ("，先扣掉每一列低電流的背景 V = R·I" if bg else "")))
+    if auto:
+        lines.append(auto)
     if np.isfinite(Icp).any():
         k = int(np.nanargmax(Icp))
         lines.append(f"Ic+ 最大 {fmt_current(Icp[k])} @ {v.s_label} = {S[k]:+.4g}")
@@ -196,6 +206,9 @@ def switching(fig, items, p):
         k = int(np.nanargmax(Icn))
         lines.append(f"|Ic−| 最大 {fmt_current(Icn[k])} @ {v.s_label} = {S[k]:+.4g}")
     actions = []
+    if auto:
+        actions.append(("固定用斜率變化最大", lambda app: app.set_params({"ic_method": IC_METHODS[1]},
+                                                                 "切換電流的判斷方式固定用「斜率變化最大」（Ctrl+Z 復原）")))
     if not slope and not zo:
         why = threshold_unusable(I, V, Icp, thr, bg)
         if why:                                            # 門檻法不適合這筆（μV 訊號、超導段有背景電阻）→ 一鍵改法

@@ -357,6 +357,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         root.minsize(1200, 720)
         root.configure(bg=T.BG)
         self._build()
+        self._show_export_row(not self.ui_simple())
         if restore:
             self._load_feature_list()
         else:
@@ -408,8 +409,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         except Exception:
             _swallowed()
         self.root.after(60000, self._save_usage_loop)
-        if not self.gui_settings.get("intro_seen") and not os.environ.get("LTA_SELFTEST"):
-            self.root.after(2500, self.show_intro_tour)          # 第一次開：30 秒的小導覽（看過就不再跳）
 
     INTRO_TOUR = [
         ("🗺 功能地圖（F1）", "按 F1，說明中心最上面的「🗺 功能地圖」照主視窗由上往下、由左往右列出每一區有什麼；"
@@ -420,7 +419,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     ]
 
     def show_intro_tour(self, step=0):
-        """第一次開軟體：三張小卡（功能地圖、Ctrl+K、這是什麼），每張有「試試看」；「知道了」就不再跳。回傳視窗。"""
+        """三張小卡（功能地圖、Ctrl+K、這是什麼），每張有「試試看」。v2.134.0：第一次開軟體不再自己跳出來（蓋住清單），從「📘 說明」打開；
+        起始頁下面那一行有寫 Ctrl+K 和 Shift+F1。回傳視窗。"""
         old = getattr(self, "_intro_win", None)
         try:
             if old is not None:
@@ -756,7 +756,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 or "還沒開啟資料庫")
         self._build_find_box(right)                     # v2.76.0：🔍 找功能（Ctrl+K 的搜尋框直接放在上面，看得到）
         getattr(self, "_build_lap", lambda n: None)("上方列·找功能")
-        self._mode_btn = ttk.Button(right, text="🔰 簡單" if self.ui_simple() else "🧰 完整", style="Header.TButton",
+        self._mode_btn = ttk.Button(right, text=self._hdr_text("mode"), style="Header.TButton",
                                     command=lambda: self.set_ui_mode("完整" if self.ui_simple() else "簡單"))
         self._mode_btn.pack(side="left", padx=(8, 0))
         Tooltip(self._mode_btn, "🔰 簡單：圖上方只留常用的按鈕、參數只顯示常用的（其他在「⋯ 更多」、進階設定），第一次用的人看得懂；"
@@ -806,7 +806,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _hdr_text(self, key):
         c = int(getattr(self, "_hdr_level", 0) or 0)
         if key == "mode":
-            return ("🔰 簡單", "🔰 簡單", "🔰")[c] if self.ui_simple() else ("🧰 完整", "🧰 完整", "🧰")[c]
+            return ("🔰 模式：簡單", "模式：簡單", "🔰")[c] if self.ui_simple() else ("🧰 模式：完整", "模式：完整", "🧰")[c]
         return self.HDR_TEXT[key][c]
 
     def _hdr_widgets(self):
@@ -924,6 +924,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _apply_ui_mode(self):
         simple = self.ui_simple()
+        self._show_export_row(not simple)
         try:
             self._mode_btn.configure(text=self._hdr_text("mode"))
         except (tk.TclError, AttributeError):
@@ -935,6 +936,25 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._apply_adv()
         except (tk.TclError, AttributeError):
             pass
+
+    def _show_export_row(self, on):
+        """「自動重畫」「存圖大小」那兩組：簡單模式不佔地方（存圖的視窗也能改大小；自動重畫關著時留著），參數區多一列。"""
+        rows = ((getattr(self, "_autoplot_row", None), on or not self.autoplot_var.get()), (getattr(self, "_export_row", None), on))
+        for g, show in rows:
+            if g is None:
+                continue
+            try:
+                flow = g.master
+                has = any(x is g for x, _r in flow.groups)
+                if show and not has:
+                    flow.groups.append((g, False))
+                elif not show and has:
+                    flow.groups = [(x, r) for x, r in flow.groups if x is not g]
+                    g.place_forget()
+                flow._last = None
+                flow.reflow()
+            except (tk.TclError, AttributeError):
+                _swallowed()
 
     def _default_ui_mode(self):
         """第一次打開（設定是空的）→ 簡單；已經在用的人 → 完整（照舊）；自我測試 → 完整。"""
@@ -1494,9 +1514,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             cb.pack(side="left")
             cb.bind("<<ComboboxSelected>>", lambda e: self._schedule_plot(20))
         self.autoplot_var = tk.BooleanVar(value=True)
-        g = disp.group()
+        g = self._autoplot_row = disp.group()
         ttk.Checkbutton(g, text="自動重畫", variable=self.autoplot_var).pack(side="left")
-        exr = disp.group()
+        exr = self._export_row = disp.group()
         tk.Label(exr, text="存圖大小", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
         self.export_var = tk.StringVar()
         self.export_cb = ttk.Combobox(exr, textvariable=self.export_var, state="readonly", width=18)
@@ -3388,7 +3408,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return False
         if aw < 50:
             return False
-        need = ncols * int(int(self.plot_style.get("panel_w", 520)) * T.PX)
+        need = ncols * self._panel_w_px(ncols)
         # 有一點遲滯：改成上下排的門檻比改回來的門檻寬一點，拖分隔線時不會一直跳來跳去
         return need > aw * (0.95 if getattr(self, "_auto_stacked", False) else 1.08)
 
@@ -3448,6 +3468,18 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         note = "存圖也是這個比例" if ex["mode"] != "fixed" else f"存圖仍用「{ST.export_label(ex)}」"
         self.status(f"圖的大小固定為 {w} × {h} px（{note}）", "ok")
 
+    def _panel_w_px(self, ncols):
+        """並排時每張圖最少幾像素寬。v2.134.0：兩欄、而且上下排會高到要捲動（筆電）→ 八成也並排，一眼看到全部；自己調過寬度的照舊。"""
+        pw = int(self.plot_style.get("panel_w", 520))
+        w = int(pw * T.PX)                                              # 設定值以 100% 大小為準
+        try:
+            if ncols == 2 and pw == ST.DEFAULT_STYLE["panel_w"] and self.plot_style.get("layout") == ST.LAYOUTS[0] and \
+                    self.plot_host.winfo_height() < 2 * int(self.plot_style.get("panel_h", 380)) * T.PX:
+                return int(w * 0.8)
+        except (tk.TclError, TypeError, ValueError):
+            _swallowed()
+        return w
+
     def _panel_need(self):
         """這張圖需要的最小像素大小 (寬, 高)；0 = 跟視窗一樣大。固定大小時就是設定的大小。"""
         if self._fixed_size():
@@ -3465,7 +3497,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             rows, cols = max(rows, nr, int(getattr(ax, "_lta_rows", 0) or 0)), max(cols, gs.ncols)
         if getattr(self, "_stack_blocks", 0):              # 上下排（手動或自動）：每一欄一塊
             rows, cols = self._stack_blocks, 1
-        pw = int(int(self.plot_style.get("panel_w", 520)) * T.PX)       # 設定值以 100% 大小為準
+        pw = self._panel_w_px(cols)
         ph = int(int(self.plot_style.get("panel_h", 380)) * T.PX)
         if getattr(self, "_auto_stacked", False):        # 自動上下排：每張大約一個畫面高，往下捲一張看一張
             try:
@@ -5655,8 +5687,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if a.modes is not None:
             extra.append(f"支援：{a.modes_text}")
         hidden = a.name in (self.gui_settings.get("help_hidden") or [])
-        one_line(self.help_lab, "；".join(extra) if hidden else a.help + ("　" + "；".join(extra) if extra else ""))
-        if hidden and not extra:
+        from .. import helptext as _H0
+        card = not hidden and bool(_H0.feature(a.name))      # v2.134.0：下面有說明卡時不再多一行同樣意思的（左邊功能清單也有寫）
+        self._prm_extra = "；".join(extra)
+        one_line(self.help_lab, a.help + ("　" + self._prm_extra if extra else ""))
+        if hidden or card:
             self.help_lab.pack_forget()
         elif not self.help_lab.winfo_ismapped():
             self.help_lab.pack(fill="x", pady=(2, 4), before=self.param_scroll)
@@ -6587,15 +6622,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             w.pack(side="left")
             w.bind("<Button-1>", lambda e, n=a.name: self._hide_help(n, False))
             return row + 1
-        box = tk.Frame(self.param_frame, bg=bg, padx=10, pady=7)
+        is_open = bool(self.gui_settings.get("help_open", False))          # v2.76.0：預設收起來（點一下展開）
+        box = tk.Frame(self.param_frame, bg=bg, padx=10, pady=7 if is_open else 4)
         box.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 8))
         labels = []
-        top = tk.Frame(box, bg=bg)
-        top.pack(anchor="e", fill="x")
-        w = tk.Label(top, text="✓ 我會用了，收起來", bg=bg, fg=T.MUTED, cursor="hand2", font=T.font(8, "underline"))
-        w.pack(side="right")
-        w.bind("<Button-1>", lambda e, n=a.name: self._hide_help(n, True))
-        Tooltip(w, "每個功能各自記住；要再看時點參數上方的「ⓘ 顯示這個功能的說明」，或按 F1")
 
         def lab(text, **kw):
             w = tk.Label(box, text=text, bg=bg, fg=kw.pop("fg", T.TEXT), font=kw.pop("font", T.font(9)),
@@ -6603,13 +6633,25 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             w.pack(anchor="w", fill="x", pady=kw.pop("pady", 0))
             labels.append(w)
             return w
-        lab("什麼時候用：" + f["when"])
-        is_open = bool(self.gui_settings.get("help_open", False))          # v2.76.0：預設收起來（點一下展開）
-        t = lab(("▾ " if is_open else "▸ ") + "怎麼用（要選的資料 · 3 個步驟 · 怎麼看結果 · 常見問題）",
-                fg=acc["text"], font=T.font(9, "bold"), cursor="hand2")
-        t.bind("<Button-1>", lambda e: self._toggle_help())
+        top = tk.Frame(box, bg=bg, cursor="hand2")            # v2.134.0：收著時只佔一列（以前三、四列，筆電上看不到幾個參數）；整列都可以點
+        top.pack(anchor="w", fill="x")
+        w = tk.Label(top, text="✓ 我會用了" if not is_open else "✓ 我會用了，收起來", bg=bg, fg=T.MUTED, cursor="hand2", font=T.font(8, "underline"))
+        w.pack(side="right")
+        w.bind("<Button-1>", lambda e, n=a.name: self._hide_help(n, True))
+        Tooltip(w, "每個功能各自記住；要再看時點參數上方的「ⓘ 顯示這個功能的說明」，或按 F1")
+        t = tk.Label(top, text=("▾ " if is_open else "▸ ") + "怎麼用", bg=bg, fg=acc["text"], font=T.font(9, "bold"), cursor="hand2", anchor="w")
+        t.pack(side="left")
+        Tooltip(t, "要選的資料、3 個步驟、怎麼看結果、常見問題")
+        if not is_open:
+            s = tk.Label(top, text="", bg=bg, fg=T.TEXT, font=T.font(9), cursor="hand2", anchor="w", width=1)
+            s.pack(side="left", fill="x", expand=True, padx=(T.px(8), T.px(8)))
+            one_line(s, f["when"])
+            s.bind("<Button-1>", lambda e: self._toggle_help())
+        for w_ in (top, t):
+            w_.bind("<Button-1>", lambda e: self._toggle_help())
         if is_open:
-            lab("要選的資料：" + f["data"], fg=T.MUTED)
+            lab("什麼時候用：" + f["when"])
+            lab("要選的資料：" + f["data"] + (f"（{self._prm_extra}）" if getattr(self, "_prm_extra", "") else ""), fg=T.MUTED)
             for k, step in enumerate(f["steps"]):
                 lab(f"{'①②③④⑤'[k]} {step}")
             lab("怎麼看結果：" + f["read"], fg=T.MUTED)
@@ -10807,6 +10849,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 for cid in (self._click_cid if isinstance(self._click_cid, list) else [self._click_cid]):
                     self.canvas.mpl_disconnect(cid)
                 self._click_cid = None
+            self._hide_open_card()
             res = self._render(self.fig, a, items, params)
             if self._draw_on or time.time() - t_draw > 0.3:
                 self._draw_progress(0.55, "繪圖中… 排版")
@@ -10939,6 +10982,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             chan += "（lock-in → 已換成 dV/dI）" if li else "（lock-in 交流振幅 V_ac）"
         self.plot_sub.configure(text=f"{sub}{chan}  ·  {self.db.name if self.db else ''}")
         self.n_chip.set(f"{len(items)} 筆", fg=a_col["text"], bg=a_col["soft"])
+        self.gui_settings.setdefault("intro_seen", True)       # 畫出第一張圖之後，才開始提示「最常調的參數」
         modes = sorted({it.info.mode_short for it in items})
         mcol = T.MODE_COLORS["2D"] if self.category == "2D" else T.MODE_COLORS.get(items[0].mode, T.MUTED)
         self.mode_chip.set(" · ".join(modes), fg="white", bg=mcol)
@@ -11183,37 +11227,46 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _show_open_card(self):
         """還沒開資料庫：圖的正中間放「開啟資料庫…」和最近開過的（v2.111.0）。開了資料庫、畫了圖就拿掉。"""
         self._hide_open_card()
+        from . import startpage as SP
+        f, btns = SP.build_open(self, self.canvas.get_tk_widget())
+        return self._place_card(f, btns)
+
+    def _show_db_card(self):
+        """開了資料庫、還沒選資料（v2.134.0）：這個檔案裡有哪幾種、一鍵看最新的一筆。"""
+        self._hide_open_card()
+        from . import startpage as SP
+        f, btns = SP.build_db(self, self.canvas.get_tk_widget())
+        return self._place_card(f, btns) if f is not None else None
+
+    def _place_card(self, f, btns):
+        f.place(relx=0.5, rely=0.5, anchor="center")
+        self._open_card, self._open_card_btns = f, btns
         cw = self.canvas.get_tk_widget()
-        f = tk.Frame(cw, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER, padx=T.px(18), pady=T.px(14))
-        from . import fx as _FX
-        if _FX.ON:                                       # v2.116.0：小示意圖（色圖＋切線＋曲線）和三個步驟，不只是字
-            art = tk.Canvas(f, width=T.px(300), height=T.px(96), bg=T.CARD, highlightthickness=0, bd=0)
-            art.pack(anchor="w", pady=(0, T.px(8)))
-            _FX.draw_empty_art(art, T.px(300), T.px(96), self.category)
-            self._open_card_art = art
-        tk.Label(f, text="⓪ 先開一個資料庫（qcodes 的 .db）", bg=T.CARD, fg=T.TEXT, font=T.font(12, "bold")).pack(anchor="w")
-        tk.Label(f, text="① 左邊選量測方式和圖的種類　② 中間勾要看的 run　③ 圖就畫在這裡", bg=T.CARD, fg=T.MUTED,
-                 font=T.font(9)).pack(anchor="w", pady=(T.px(2), 0))
-        b = ttk.Button(f, text="▤ 開啟資料庫…", style="Accent.TButton", command=self._browse_db)
-        b.pack(anchor="w", pady=(T.px(8), T.px(4)))
-        Tooltip(b, "選一個 qcodes 的 .db 檔；之後開軟體會自動回到上次看的那個")
-        self._open_card_btns = [b]
-        db_ = ttk.Button(f, text="▷ 沒有資料？用範例資料試試看", style="Ghost.TButton", command=self.open_demo)     # v2.129.0：以前只在「📘 說明」選單裡
-        db_.pack(anchor="w", fill="x")
-        Tooltip(db_, "打開內建的範例資料庫（程式產生的假資料：IV、磁場色圖、閘極、FET、TLM…），每個功能都可以放心試；不會動到你的資料")
-        self._open_card_btns.append(db_)
-        rec = self.recent_dbs()
-        if rec:
-            tk.Label(f, text="最近開過的", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(anchor="w", pady=(T.px(8), 0))
-            for p_ in rec:
-                rb = ttk.Button(f, text="  " + os.path.basename(p_), style="Ghost.TButton",
-                                command=lambda p_=p_: self.open_db(p_))
-                rb.pack(anchor="w", fill="x")
-                Tooltip(rb, p_)
-                self._open_card_btns.append(rb)
-        f.place(relx=0.5, rely=0.46, anchor="center")
-        self._open_card = f
+        self._open_card_size = (cw.winfo_width(), cw.winfo_height())
+        if not getattr(self, "_open_card_bound", False):
+            self._open_card_bound = True
+            cw.bind("<Configure>", self._card_resized, add="+")
         return f
+
+    def _card_resized(self, e):
+        """圖區變大變小（展開左欄、拉視窗）：起始頁的卡片重新排一次，不要被切掉。"""
+        w0, h0 = getattr(self, "_open_card_size", (0, 0))
+        if getattr(self, "_open_card", None) is None or (abs(e.width - w0) < 30 and abs(e.height - h0) < 30):
+            return
+        self._open_card_size = (e.width, e.height)
+        job = getattr(self, "_open_card_job", None)
+        try:
+            if job is not None:
+                self.root.after_cancel(job)
+            self._open_card_job = self.root.after(160, self._card_rebuild)
+        except tk.TclError:
+            _swallowed()
+
+    def _card_rebuild(self):
+        self._open_card_job = None
+        if self._dead or getattr(self, "_open_card", None) is None:
+            return
+        self._show_open_card() if self.db is None else self._show_db_card()
 
     def open_demo(self):
         """打開範例資料（合成的），第一次用的人不用先找檔案。"""
@@ -11637,29 +11690,25 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._axcopy_hide()
         self.fig.clear()
         self.hover.reset()
-        a = T.ACCENTS[self.category]
-        self.fig.text(0.5, 0.70 if self.db is not None else 0.88, f"{self.category} 資料分析", ha="center", va="center",
-                      fontsize=24, fontweight="bold", color=a["main"])
-        steps = ["① 在中間的清單選取 run（Ctrl / Shift 可多選）",
-                 "② 在左邊點選分析功能",
-                 "③ 調整參數，圖會自動更新"]
-        if self.db is None:                           # v2.111.0：還沒開資料庫 → 三個步驟先不畫，中間放「開啟資料庫」
-            steps = []
-        for k, s in enumerate(steps):
-            self.fig.text(0.5, 0.52 - k * 0.08, s, ha="center", va="center", fontsize=12, color="#374151",
-                          bbox=dict(boxstyle="round,pad=0.6", fc=a["soft"], ec="none"))
-        self.fig.text(0.5, 0.20, "不知道從哪裡開始？按 Ctrl+K 搜尋「我想要…」，或右上角「說明」→ 流程範本 / 範例資料",
-                      ha="center", fontsize=10, color=a["text"])
-        self.fig.text(0.5, 0.13, "滑鼠移到曲線上可讀數值　·　2D 色圖左鍵加切線、在切線上按右鍵刪除　·　Ctrl+滾輪 放大縮小",
-                      ha="center", fontsize=9, color="#9ca3af")
         self.canvas.draw_idle()
         self.result = None
+        try:                                             # v2.134.0：上一張圖的一鍵按鈕、「多張圖」、文字結果也要清掉（以前還留著）
+            self._show_fixes([])
+            self._refresh_panel_strip()
+            self._set_text("", "")
+        except Exception:
+            _swallowed()
         one_line(self.plot_title, "尚未繪圖")
         self.plot_sub.configure(text=self.db.name if self.db else "請先選擇資料庫")
         self.n_chip.set("")
         self.mode_chip.set("", bg=T.CARD)
         if self.db is None:                           # v2.111.0：等一下再放（開軟體時資料庫正在背景開，不要閃一下又消失）
             self.root.after(1200, self._empty_state)
+        else:
+            try:
+                self._show_db_card()
+            except Exception:
+                _swallowed()
 
     def _empty_state(self):
         """真的沒有資料庫（不是正在開）：中間放「開啟資料庫」卡片，文字結果先收起來（不改記住的設定），高度還給圖。"""

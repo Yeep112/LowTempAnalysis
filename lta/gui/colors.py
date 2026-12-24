@@ -94,8 +94,11 @@ SWATCHES = {
     "蜜桃粉": "#fde4e4",
     "奶油黃": "#fbf2d3",
     "霧灰": "#eceef1",
+    "暖米": "#f3ebdf",
     "深紫": "#5b4bc4",
     "夜藍": "#1c2638",
+    "夜空": "#15173a",
+    "暗林": "#14271e",
 }
 
 
@@ -184,7 +187,7 @@ def derive_theme(base, accent_1d=None, accent_2d=None):
         a2 = accent_2d or ("#6366f1" if grey else _readable_accent(_second_hue(hh), 0.50, max(s, 0.6)))
         card = "#ffffff"
         t = dict(dark=False, BG=bg, CARD=card, BORDER=mix(bg, "#94a3b8", 0.22),
-                 HEADER=_from_hls(hh, 0.15, 0.42 if not grey else 0.12), TEXT="#1f2937",
+                 HEADER=mix(bg, "#ffffff", 0.65), TEXT="#1f2937",       # v2.134.0：標題列也是同一個色系（以前是很深的底，和淺色的畫面不搭）
                  MUTED="#6b7280", FAINT="#9ca3af", HOVER=mix(bg, "#ffffff", 0.55),
                  STRIPE=mix(bg, "#ffffff", 0.75), SUBTLE=mix(bg, "#ffffff", 0.6), FIELD="#ffffff",
                  CHIP=mix(bg, "#ffffff", 0.35), TEXT_BG=mix(bg, "#ffffff", 0.82))

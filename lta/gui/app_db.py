@@ -289,7 +289,11 @@ class DbMixin:
         self.status(f"已開啟 {db.name}：{len(runs)} 筆（1D {len(runs) - n2}、2D {n2}），背景載入中…"
                     + ("　大的資料庫：清單先列最近 7 天（📅 改成全部）" if self._date_filter else ""), "busy")
         self._welcome()
-        if cache is None and self.gui_settings.get("restore_view", True):
+        if getattr(self, "_start_tile", None):           # 起始頁點了一張範例圖：開好就直接選、直接畫（v2.134.0）
+            from . import startpage as _SP
+            self.root.after(200, lambda: _SP.run_pending(self))
+            keep_view = False
+        if cache is None and keep_view:
             self._restore_view()
         if cache is None:
             self._ensure_nonempty_kind()

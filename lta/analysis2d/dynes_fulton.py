@@ -15,7 +15,7 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis
-from ._common import (CMAPS, RANGES, IC_METHODS, IC_EDGE_M, add_map, color_limits, switching_current, to_float,
+from ._common import (auto_slope, CMAPS, RANGES, IC_METHODS, IC_EDGE_M, add_map, color_limits, switching_current, to_float,
                       ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note)
 
 BRANCHES = ["Ic+", "|Ic−|", "平均 (Ic+ + |Ic−|)/2"]
@@ -40,7 +40,7 @@ def _ic_branches(m, thr):
     return icp, icn
 
 
-def _ic_shared(it, m, p):
+def _ic_shared(it, m, p, note=None):
     """v2.67.0：和「切換電流 Ic vs B」同一套「切換電流怎麼找」（門檻 / 斜率 / 描邊、扣背景）。回傳 (Ic+, |Ic−|) SI。"""
     method = p.get("ic_method", IC_METHODS[0])
     if method == IC_EDGE_M:
@@ -50,8 +50,15 @@ def _ic_shared(it, m, p):
     thr = float(p.get("thr") if p.get("thr") not in (None, "") else 0.5) * 1e-3
     zo = 1 if pre_order(m) == 1 else 0
     bg = bg_on(p) and not is_slope_method(method) and not zo
-    return ic_rows(m.fast.values, m.z.values, method, thr, int(p.get("ic_smooth") or 0), True,
-                   int(p.get("ic_win") or 5), zo, bg)
+    sm, win = int(p.get("ic_smooth") or 0), int(p.get("ic_win") or 5)
+    a, b = ic_rows(m.fast.values, m.z.values, method, thr, sm, True, win, zo, bg)
+    if not zo and not is_slope_method(method) and not np.isfinite(a).any() and not np.isfinite(b).any():
+        found = auto_slope(m.fast.values, m.z.values, True, sm, win)     # 門檻比整張圖的電壓都大（v2.134.0）
+        if found is not None:
+            if note is not None:
+                note.append(f"⚠ 門檻 {thr * 1e3:g} mV 比整張圖的電壓都大 → 這次自動改用「斜率變化最大」（參數沒有改）")
+            return found
+    return a, b
 
 
 def _minima(b, ic, dB):
@@ -199,7 +206,8 @@ def dynes_fulton(fig, items, p):
     ps, us = si_scale(m.slow.values, m.slow.unit)
     if "df_thr" in p and "thr" not in p:                    # 舊的呼叫方式（selftest、外部程式）
         p = dict(p, thr=p["df_thr"])
-    icp, icn = _ic_shared(it, m, p)
+    auto_note = []
+    icp, icn = _ic_shared(it, m, p, auto_note)
     br = p["df_branch"]
     if br == BRANCHES[0]:
         ic = icp
@@ -328,7 +336,7 @@ def dynes_fulton(fig, items, p):
     ax2.set_title("標準 DF（對稱）" if std else "最小相位（左右可能鏡像）", fontsize=10)
     ax2.legend(fontsize=8)
 
-    lines = [t for t in (origin_note(m.slow.sym, B0 / ps, us),) if t]
+    lines = [t for t in (origin_note(m.slow.sym, B0 / ps, us),) if t] + auto_note
     lines += [f"B₀ = {B0 / ps:+.5g} {us}（{how0}）　ΔB = {dB:.5g} {us}（{how_dB}）　用 {br}，"
              f"{int(ok.sum())} 個磁場；最小值位置：" +
              ", ".join(f"{v:+.4g}" for v in sorted(mins[-1] + mins[1])[:12]),

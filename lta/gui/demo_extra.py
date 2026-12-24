@@ -60,4 +60,24 @@ def add_all(add, rng):
                                  ["appl_current", "meas_voltage_K2", "meas_voltage_Lockin1", "meas_phase_Lockin1"],
                                  np.column_stack([I, V + rng.normal(0, 1e-7, I.size), dv * iac * (1 + rng.normal(0, 0.01, I.size)),
                                                   1.5 + rng.normal(0, 0.4, I.size)])))
+    # v2.134.0：起始頁那幾張圖用的（名稱裡有 demo）：像真的接面 —— RSJ 的 I–V、Fraunhofer 圖案、Ambegaokar–Baratoff 的溫度
+    def rsj(i, ic, rn, s):
+        """電阻分流接面：|I| > Ic 時 V = R_N √(I² − Ic²)；s = 雜訊讓轉變變圓的寬度。"""
+        return np.sign(i) * rn * np.sqrt(np.maximum(0.5 * ((i ** 2 - ic ** 2) + np.sqrt((i ** 2 - ic ** 2) ** 2 + (s * max(ic, 1e-9)) ** 4)), 0.0)) * \
+            (1 - np.exp(-(i / (0.2 * max(ic, 1e-9))) ** 2))
+    I = np.linspace(-2e-6, 2e-6, 401)
+    out["show_iv"] = []
+    for t in (0.05, 0.4, 0.8, 1.2, 1.5, 1.8, 2.1):
+        ic = 1.35e-6 * np.sqrt(max(np.cos(np.pi / 2 * (t / 2.2) ** 2), 0)) * np.tanh(1.74 * np.sqrt(max(2.2 / t - 1, 0)))
+        out["show_iv"].append(add("IV", f"IV_{CONTACTS}, demo, T_{t}K", [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])],
+                                  ["appl_current", "meas_voltage_K2"],
+                                  np.column_stack([I, rsj(I, ic, 180.0, 0.25 + 0.2 * t) + rng.normal(0, 5e-8, I.size)])))
+    B, I = np.linspace(-7e-3, 7e-3, 141), np.linspace(-1.6e-6, 1.6e-6, 161)
+    rows = []
+    for b in B:                                      # 週期 2 mT、中心 +0.3 mT
+        ic = 1.3e-6 * np.hypot(np.sinc((b - 0.3e-3) / 2e-3), 0.02)
+        rows.append(np.column_stack([np.full(I.size, b), I, rsj(I, ic, 180.0, 0.35) + rng.normal(0, 6e-7, I.size)]))
+    out["show_map"] = [add("IV vs By", f"IV_vs_By_{CONTACTS}, demo, T_0.05K",
+                           [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage_K2", "V", ["y_field", "appl_current"])],
+                           ["y_field", "appl_current", "meas_voltage_K2"], np.concatenate(rows))]
     return out

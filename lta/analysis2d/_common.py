@@ -360,6 +360,33 @@ def ic_rows(I, V, method=None, threshold_V=5e-4, smooth=0, negative=True, window
     return a.copy(), b.copy()
 
 
+def _is_switch(x, y, ic):
+    """這一列（I > 0）在 ic 的前後真的是「電阻小 → 電阻大」嗎：前段斜率 + 誤差 < 後段斜率的一半（正常態、雜訊挑到的假點 → False）。"""
+    if not np.isfinite(ic):
+        return False
+    ok = np.isfinite(x) & np.isfinite(y)
+    out = []
+    for m in (ok & (x > 0) & (x <= 0.8 * ic), ok & (x > ic)):
+        if m.sum() < 4 or np.ptp(x[m]) <= 0:
+            return False
+        c, res, *_ = np.polyfit(x[m], y[m], 1, full=True)
+        s = np.sqrt(float(res[0]) / max(m.sum() - 2, 1)) if len(res) else 0.0
+        out.append((abs(float(c[0])), s / (np.std(x[m]) * np.sqrt(m.sum()))))
+    (r0, e0), (r1, e1) = out
+    return r0 + 2 * e0 < 0.5 * (r1 - 2 * e1)
+
+
+def auto_slope(I, V, negative=True, smooth=0, window=None):
+    """v2.134.0：電壓門檻一列都找不到（門檻比整張圖的電壓都大，例如 nA 的樣品只有幾十 μV）時，自動改用「斜率變化最大」。
+    斜率法在沒有超導的資料上也一定會給一個點，所以只留前後真的有轉變的列；超導的列太少（< 3 列或 < 15 %）→ None（照舊寫找不到）。"""
+    p, m = ic_rows(I, V, IC_METHODS[1], 0.0, smooth, negative, window)
+    I, V = np.asarray(I, float), np.asarray(V, float)
+    p = np.array([v if _is_switch(I[k], V[k], v) else np.nan for k, v in enumerate(p)], float)
+    m = np.array([v if _is_switch(-I[k], -V[k], v) else np.nan for k, v in enumerate(m)], float)
+    n = int((np.isfinite(p) | np.isfinite(m)).sum())
+    return (p, m) if n >= max(3, 0.15 * len(p)) else None
+
+
 def peak_center(S, Ic, I_row=None):
     """Ic 最大處的慢軸位置（Ic 差不到半個電流步階的點一起平均）。回傳 (位置, Ic 最大)。"""
     S = np.asarray(S, float)
@@ -1668,14 +1695,27 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
 # ---------------------------------------------------------------------------
 # 二極體效應（非互易）：Ic+ − |Ic−|
 # ---------------------------------------------------------------------------
-def diode_axis(ax, S, Icp, Icn_abs, scale, unit):
-    """在 Ic 圖加右軸：ΔIc = Ic+ − |Ic−|（顯示單位）。回傳文字結果的幾行。"""
+def current_step(I):
+    """電流一格多大（SI；每一列的中位數）。"""
+    d = np.abs(np.diff(np.asarray(I, float), axis=-1))
+    d = d[np.isfinite(d) & (d > 0)]
+    return float(np.median(d)) if d.size else 0.0
+
+
+def diode_axis(ax, S, Icp, Icn_abs, scale, unit, step=0.0):
+    """在 Ic 圖加右軸：ΔIc = Ic+ − |Ic−|（顯示單位）。回傳文字結果的幾行。
+    step（電流一格，SI）：ΔIc 連續幾點都不超過一格 = 只是讀到哪一格的差別，不畫右軸（v2.134.0；以前放大到整張圖，看起來像很大的訊號）。"""
     d = (np.asarray(Icp, float) - np.asarray(Icn_abs, float))
     if not np.isfinite(d).any():
         return []
     top = float(np.nanmax(np.abs(np.concatenate([np.asarray(Icp, float), np.asarray(Icn_abs, float)]))))
     d = np.where(np.abs(d) <= 1e-9 * top, 0.0, d)        # 浮點誤差（1e-14 nA）不要被畫成二極體效應
     o = np.argsort(S)
+    if step > 0:
+        ds = d[o][np.isfinite(d[o])]
+        run3 = [np.median(ds[k:k + 3]) for k in range(max(ds.size - 2, 1))]     # 連續三點的中位數：只跳一點的不算
+        if np.max(np.abs(run3)) <= 1.01 * step and np.max(np.abs(ds)) > 0:
+            return [f"二極體效應：看不出來（ΔIc = Ic+ − |Ic−| 都在電流一格 {step / scale:.3g} {unit} 左右，右軸不畫）"]
     ax_r = ax.twinx()
     ax_r.plot(S[o], d[o] / scale, "-", color="C3", lw=1.3, alpha=0.85, label="ΔIc = Ic+ − |Ic−|（右軸）")
     ax_r.axhline(0, color="C3", lw=0.7, ls=":", alpha=0.6, gid="nohover")

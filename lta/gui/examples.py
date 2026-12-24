@@ -35,7 +35,7 @@ def demo_path():
     """範例資料庫放的位置（第一次用時建立）。"""
     from ..core import paths as P
     # 範例資料有新增種類時換檔名（舊的範例資料庫沒有新資料，例如 v2.26 的 FET、TLM）
-    return os.path.join(P.user_dir(), "demo", "示範資料_2026-12-23_01.db")
+    return os.path.join(P.user_dir(), "demo", "示範資料_2026-12-24_01.db")
 
 
 def _demo_db():
@@ -77,7 +77,7 @@ def _groups(db, a):
     """這個功能要試哪幾組資料（照順序）：指定的 → 一般的（不含霍爾、降溫、lock-in 那些特別的）。"""
     names = {r.run_id: str(r.exp_name or "") for r in db.runs()}
     first = [[rid for rid, nm in names.items() if re.match(pat, nm)] for key, pat in WANT.items() if key in a.name]
-    special = [pat for key, pat in WANT.items() if key not in ("TLM", "跨 run", "上下掃")]
+    special = [pat for key, pat in WANT.items() if key not in ("TLM", "跨 run", "上下掃")] + [r".*, demo, "]      # 起始頁用的（μA 等級），不和 mA 的混在一起
     rest = [[rid for rid in ids if not any(re.match(pat, names.get(rid, "")) for pat in special) and not names.get(rid, "").startswith("Rxx_")]
             for ids in _runs(db)[a.category]]
     return first + rest

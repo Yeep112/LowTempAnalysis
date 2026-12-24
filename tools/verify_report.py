@@ -22,6 +22,7 @@ OUT = ROOT / "docs" / "驗證案例.md"
 # (自我測試裡的函式名稱, 驗證哪個分析)
 CASES = [
     ("check_fraunhofer", "Fraunhofer sinc 擬合（ΔB、B₀、有效面積）"),
+    ("check_auto_slope", "切換電流：門檻比訊號大時自動改用斜率（nA 樣品）；正常態不亂給 Ic；ΔIc 的解析度"),
     ("check_osc_period", "振盪週期 ΔB：Fraunhofer、SQUID、各種磁場範圍和雜訊；色圖沿磁場；SdH 頻率"),
     ("check_dynes_fulton", "超電流分布 J(x)（Dynes–Fulton）"),
     ("check_ic_slope_method", "切換電流 Ic：斜率法（μV / nA 小訊號）"),

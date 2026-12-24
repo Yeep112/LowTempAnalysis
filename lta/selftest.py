@@ -2055,6 +2055,85 @@ def check_fit_report():
     return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
 
 
+def check_auto_slope():
+    """v2.134.0：電壓門檻比整張圖的電壓都大 → 自動改用斜率：nA 樣品的 Ic、ΔB 對照真值；正常態（只有雜訊）不能亂給 Ic；ΔIc 不到一格不畫右軸。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _common as C2
+    I = np.repeat(np.linspace(-1.6e-6, 1.6e-6, 161)[None], 71, 0)
+    B = np.linspace(-7e-3, 7e-3, 71)
+    ic = (1.3e-6 * np.abs(np.sinc(B / 2e-3)))[:, None]
+    wrong = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        for noise in (0.0, 6e-7, 3e-6, 1e-5):
+            wrong += C2.auto_slope(I, 180 * I + noise * rng.normal(size=I.shape)) is not None
+    assert wrong == 0, f"正常態的資料有 {wrong} 次被當成有超導"
+    step = C2.current_step(I)
+    V = np.sign(I) * 180 * np.sqrt(np.maximum(I ** 2 - ic ** 2, 0)) + 6e-7 * rng.normal(size=I.shape)
+    p, m = C2.auto_slope(I, V)
+    ok = np.isfinite(p)
+    err = np.abs(p - ic[:, 0])[ok]
+    assert ok.sum() > 30 and err.max() < 1.5 * step and ic[~ok].max() < 0.2e-6, (ok.sum(), err.max(), ic[~ok].max())
+    f = Figure()
+    ax = f.add_subplot(111)
+    txt = C2.diode_axis(ax, B, p, p + step * rng.integers(-1, 2, p.size) * (rng.random(p.size) < 0.3), 1e-9, "nA", step)
+    assert len(f.axes) == 1 and "看不出來" in txt[0], txt
+    txt = C2.diode_axis(ax, B, p * 1.2, p, 1e-9, "nA", step)            # 真的有二極體效應：照樣畫
+    assert len(f.axes) == 2 and "η" in txt[0], txt
+    return f"{ok.sum()} 列、Ic 最多差 {err.max() * 1e9:.0f} nA（一格 {step * 1e9:.0f}）；正常態 48 次都沒有亂給"
+
+
+def check_startpage():
+    """v2.134.0：起始頁的四張範例：找得到 run、功能、小圖；小圖放得進各種大小；單色圖示不能變成空白；配色的字看得清楚。"""
+    import ast
+    import glob
+    from .core import registry as RG
+    from .core.db import QDB
+    from .gui import colors as CO, demo_extra, monoicons as MI, startpage as SP, theme as T_
+    tmp = TMP.mkdtemp("lta_start_")
+    try:
+        path = os.path.join(tmp, "demo.db")
+        make_db(path, extra=demo_extra.add_all)
+        db = QDB(path)
+        runs = db.runs()
+        reg = {a.name: a for lst in RG.load_analyses().values() for a in lst}
+        text = {}
+        for t in SP.TILES:
+            ids = SP.tile_runs(t, runs)
+            a = next((x for n, x in reg.items() if n.startswith(t[3])), None)
+            assert ids and a is not None and os.path.isfile(SP.image_path(t[0])), t[0]
+            its = _items(db, ids)
+            assert all(a.accepts(it.info) for it in its), t[0]
+            from matplotlib.figure import Figure
+            p = RG.defaults_for(a, its)
+            if a.compute is not None:
+                p["_data"] = a.compute(its, dict(p), lambda *x: None)
+            text[t[0]] = a.func(Figure(), its, p)
+        dB = [c[1] for c in text["fraunhofer"].cards if "ΔB" in c[0]]
+        assert dB and abs(float(dB[0].split()[0]) - 2.0) < 0.05 and "自動改用" in text["fraunhofer"].text, (dB, text["fraunhofer"].text)
+        assert SP.tile_layout(T_.px(1000), T_.px(500)) == (4, 1.0) and SP.tile_layout(T_.px(640), T_.px(300))[0] == 2
+        assert 0.45 <= SP.tile_layout(T_.px(640), T_.px(450))[1] < 1
+    finally:
+        TMP.remove(tmp)
+    blank = []
+    here = os.path.dirname(os.path.abspath(__file__))
+    for fn in glob.glob(os.path.join(here, "gui", "*.py")) + [os.path.join(here, "helptext.py")]:
+        with open(fn, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str) and 0 < len(n.value.strip()) <= 3 and MI._EMOJI.search(n.value):
+                if not MI.mono_always(n.value).strip():
+                    blank.append((n.value, os.path.basename(fn)))
+    assert not blank, f"單色圖示換完變成空白：{blank}"
+    for name, base in CO.SWATCHES.items():
+        t = CO.derive_theme(base)
+        for key in ("1D", "2D"):
+            acc = t["ACCENTS"][key]
+            c = CO.contrast(acc["text" if t["dark"] else "dark"], t["CARD"])
+            assert c > 4.0 and CO.contrast(t["HEADER_TEXT"], t["HEADER"]) > 6, (name, key, c)
+    return f"4 張範例（ΔB {dB[0]}）、{len(CO.SWATCHES)} 種配色"
+
+
 def check_osc_period():
     """v2.133.0：Ic(B) 振盪週期 ΔB 對照真值（以前 Fraunhofer 圖案差 1.7–5 倍）；色圖沿磁場的週期；SdH 頻率；過剩電流。"""
     from .analysis2d import ic_edges as E
@@ -2475,7 +2554,7 @@ def check_first_look():
         Figure.savefig = spy
         db = QDB(EX._demo_db())
         names = [str(r.exp_name) for r in db.runs()]
-        assert len(names) == 34 and all(any(n_.startswith(k) for n_ in names) for k in ("Rxy_", "R_vs_T", "Rxx_BG", "Transfer")), names
+        assert len(names) == 42 and all(any(n_.startswith(k) for n_ in names) for k in ("Rxy_", "R_vs_T", "Rxx_BG", "Transfer")), names
         reg = {a.name: a for lst in RG.load_analyses().values() for a in lst}
         for nm in reg:
             shown.clear()
@@ -8212,6 +8291,19 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     assert os.path.basename(db_path) in app._open_card_btns[2].cget("text")
                     app._reset_plot_area()
                     assert app._open_card is None and not _card11.winfo_exists(), "畫圖／換畫面時卡片要拿掉"
+                    # v2.134.0：沒有開過別的資料庫 → 四張範例圖；開了資料庫沒選資料 → 這個檔案裡有什麼、一鍵看最新的一筆
+                    _rec34 = app.gui_settings.get("recent_dbs"), app.gui_settings.get("last_db")
+                    app.gui_settings["recent_dbs"], app.gui_settings["last_db"] = [], None
+                    _c34 = app._show_open_card()
+                    assert len(_c34._lta_tiles) == 4 and len(app._open_card_btns) == 2, len(app._open_card_btns)
+                    app.gui_settings["recent_dbs"], app.gui_settings["last_db"] = _rec34
+                    from .gui import startpage as _SP34
+                    _c34 = app._show_db_card()
+                    _last34 = max(r_.run_id for r_ in app.all_runs if r_.probe in ("4", "2"))
+                    assert f"run {_last34}" in app._open_card_btns[0].cget("text") and len(app._open_card_btns) >= 2, (_last34, app._open_card_btns[0].cget("text"), len(app._open_card_btns))
+                    _k34 = _SP34.kinds(app)
+                    assert sum(n_ for _t, n_, _r in _k34) == len([r_ for r_ in app.all_runs if r_.probe in ("4", "2")]), _k34
+                    app._reset_plot_area()
                     assert app._open_last_db() is False, "已經開著資料庫（或自我測試中）不自動開別的"
                     app._empty_state()                               # 有開資料庫：不放卡片、不收文字結果
                     assert app._open_card is None and not getattr(app, "_text_auto_closed", False)
@@ -11018,6 +11110,8 @@ def main(gui=True, log=print, only=None):
         rep.check("T_c：溫度有重複值、停在一個溫度、300 K 降溫；遷移率誤差；平滑過的提醒", check_tc_robust)
         rep.check("多張圖：每個功能的每一張都摺疊一次，收得乾淨、共用的還在", lambda: check_panel_hide(db, runs))
         rep.check("中性點（R vs Vg）、台階位置：對照已知答案", check_neutrality)
+        rep.check("切換電流：門檻用不了時自動改用斜率、ΔIc 不到一格不畫", check_auto_slope)
+        rep.check("起始頁的範例、單色圖示、配色", check_startpage)
         rep.check("振盪週期 ΔB（Fraunhofer、SQUID、色圖）、SdH 頻率：對照已知答案", check_osc_period)
         rep.check("FET：Vth、gm、SS、on/off 對照已知答案（有雜訊）", check_fet_truth)
         rep.check("Ic vs T 擬合：mA、μA、nA 的樣品都算得對", check_ic_T_scale)

@@ -140,6 +140,11 @@ def apply_style(fig, st):
                 t.set_fontsize(st["legend"])
             if leg.get_title() is not None:
                 leg.get_title().set_fontsize(st["legend"] + 1)
+            if is_map:                                     # v2.134.0：色圖上的圖例要有白底（以前黑字直接疊在深色上，看不到）
+                leg.set_frame_on(True)
+                leg.get_frame().set(facecolor="white", alpha=0.85, edgecolor="none")
+                for t in leg.get_texts():
+                    t.set_color("#111827")
     for leg in getattr(fig, "legends", []):
         for t in leg.get_texts():
             t.set_fontsize(st["legend"])

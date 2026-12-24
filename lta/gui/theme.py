@@ -235,7 +235,7 @@ def setup_ttk(style, accent):
 
     # 清單
     # v2.115.0：列高一點、選取列顏色深一點（一眼看得到選了哪幾筆）、表頭字深一點；按表頭有按下去的顏色
-    style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT,
+    style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT, bordercolor=BORDER, lightcolor=CARD, darkcolor=CARD,
                     rowheight=px(28 if fb else 26), borderwidth=0, font=font(10))
     style.map("Treeview", background=[("selected", mix_color(a["soft"], a["main"], 0.12) if fb else a["soft"])],
               foreground=[("selected", a["text"])])
@@ -243,8 +243,11 @@ def setup_ttk(style, accent):
                     relief="flat", borderwidth=0, font=font(9, "bold"), padding=(4, 6 if fb else 5))
     style.map("Treeview.Heading", background=[("pressed", soft_down), ("active", a["soft"])])
     for orient in ("Vertical", "Horizontal"):
+        # v2.134.0：平的捲軸，沒有凸起的亮邊（深色版面上以前是一圈白線）；滑過去深一點
         style.configure(f"{orient}.TScrollbar", background=BORDER, troughcolor=CARD, borderwidth=0,
-                        arrowcolor=MUTED, gripcount=0)
+                        arrowcolor=MUTED, gripcount=0, bordercolor=CARD, lightcolor=BORDER, darkcolor=BORDER)
+        style.map(f"{orient}.TScrollbar", background=[("disabled", CARD), ("active", mix_color(BORDER, MUTED, 0.45))],
+                  lightcolor=[("disabled", CARD)], darkcolor=[("disabled", CARD)])
     style.configure("TNotebook", background=BG, borderwidth=0)
     style.configure("TNotebook.Tab", background=SUBTLE, foreground=MUTED, padding=(12, 5))
     style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", a["text"])])
@@ -417,8 +420,11 @@ def apply_theme(cfg):
     DARK = t["dark"]
     ACCENTS["1D"] = t["ACCENTS"]["1D"]
     ACCENTS["2D"] = t["ACCENTS"]["2D"]
-    MODE_COLORS["2D"] = ACCENTS["2D"]["dark"]
-    MODE_COLORS["current_bias"] = ACCENTS["1D"]["dark"]
+    k = "text" if DARK else "dark"                      # v2.134.0：深色版面的清單字用亮的（以前暗紫字在深藍底上看不清楚）
+    MODE_COLORS["2D"], MODE_COLORS["current_bias"] = ACCENTS["2D"][k], ACCENTS["1D"][k]
+    MODE_COLORS.update(dict(voltage_bias="#34d399", transfer="#fbbf24", generic="#b6bfcd") if DARK else
+                       dict(voltage_bias="#047857", transfer="#b45309", generic="#6b7280"))
+    PLOT_DARK["bg"] = CARD if DARK else "#1b2130"       # 圖的底色和卡片一樣（以前是固定的灰，看起來像貼上去的一塊）
     cyc = cfg.get("cycle")
     if cyc:
         try:
