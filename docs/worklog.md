@@ -26,6 +26,11 @@
 - **擬合不用修過的點**：`@analysis(..., fits=True)` → `registry._fitting`（有修過的筆才複製一份 `Item.fitting=True`）→ `repair.apply_curve(fitting)` 把平滑、直線補當成拿掉；佔一半以上照用。
   重複 200 次：直線補一段的 ± 只有約 2 % 蓋得住真值，拿掉後 68 %。新的擬合類分析記得加 `fits=True`。資料處理的「平滑」（整條）沒有動，照舊只提醒。
 - **同一張圖畫兩次**：`App.plot()` 只把 `_plot_job` 設成 None、沒有 `after_cancel` → 排好的那次照樣畫。開視窗測試 132 → 101 s（雲端）。
+- **自動找完手動微調**（使用者 19:31「自動尋找後也要能手動微調」）：`gui/nudge.py`（新）——點一下可以拖的點 = 選起來，方向鍵移一格（`Drag.step`，沒給 = 軸範圍 1/500）；
+  圈畫在 Tk 畫布上，存圖不會有。`Drag.also` = 動這一點時一起改的參數。`steps.lines_text` 把自動的線寫成文字（`only`／`manual` 選項），參數 `mine`＋`FINDS[3]`；
+  拖曳、方向鍵、右鍵都會先固定（`step_transitions.freeze`），不然換了選的 run、名稱對調時，調過的點會跑到別條線。真實資料：固定前後每一點完全一樣。
+- `_begin_group`／`_end_group` 可以一層包一層；`_apply_changes` 復原時，現在這一頁就有那個參數就不跳頁（共用設定的功能以前會跳到「線性化」）。
+- 測試：`_plot_done` 結尾多一次 `root.update()`、框選前 `canvas.draw()`——圖只畫一次之後，Mac 雲端的像素位置要等排版完才準（v2.142.0 第一次推上去只有 Mac 沒過）。
 - `colors.look_dark`、`LOOK_DARK`；`toggle_dark` 和 Yeep Hub 的共用深色：現在是「液氦」系列就換到「液氦・夜」，其他配色照舊。
 - `chan_row` 移到標題下面自己一整行。
 

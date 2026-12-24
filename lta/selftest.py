@@ -2365,7 +2365,17 @@ def check_auto_lines():
         g = 0.045 + 0.02 * up(200 * s_, 4) + 0.9 * up(460 * s_, 28) * (s_ > 0) + 0.9 * (s_ == 0) + 9 * up(900 * ft, 4) + 3 * up(900 * ft + 150, 6) * (T > 2.55)
         V = np.cumsum(g) * (I[1] - I[0]) * 1e-3
         cur.append((T, I, V - V[500] + rng.normal(0, 2.5e-5, I.size)))
-    got = {q["name"]: np.array(q["guess_uA"]) for q in SS.auto_lines(cur)[0]}
+    raw, prof, st = SS.auto_lines(cur)
+    got = {q["name"]: np.array(q["guess_uA"]) for q in raw}
+    # 固定下來（文字）→ 讀回來：每個點的位置一模一樣；多加一條只有空心點；改名、刪掉一行都可以
+    done = [dict(run_id=k, T=Th[k], I=prof[k][0], log=prof[k][1], neg_edge=0, pos_edge=0) for k in range(len(Th))]
+    pts = lambda q: {n: [(z["run_id"], z["I_uA"]) for z in v] for n, v in SS.detect(done, q, st, 10 * st, 2, 0.0)[0].items()}      # noqa: E731
+    text = SS.lines_text(raw)
+    assert pts(raw) == pts(SS.parse_lines_text(text)), "固定下來之後位置不能變"
+    more, name = SS.add_line_text(text, "pos", 333.0)
+    res, emp = SS.detect(done, SS.parse_lines_text(more), st, 10 * st, 2, 0.0, {(name, 3): 345.0})
+    assert name == "line1 +" and [z["run_id"] for z in res[name]] == [3] and len(emp[name]) == len(Th) - 1
+    assert SS.add_line_text(more, "pos", 1.0)[1] == "line2 +" and SS.add_line_text("", "neg", -5.0)[1] == "line1 -"
     for nm in ("outer -", "outer +"):
         want = np.interp(got[nm][:, 0], Th, 900 * f)
         assert len(got[nm]) >= 11 and got[nm][-1, 0] > 2.75 and np.abs(np.abs(got[nm][:, 1]) - want).max() < 15, (nm, got[nm], want)
@@ -7369,6 +7379,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     if app.result is not None and app._compute_job is None and app._plot_job is None:
                         break
                     time.sleep(0.02)
+                root.update()                                  # 等畫面真的排好版（v2.142.0：圖只畫一次之後，框選、點選的像素位置要等這一步才準）
             info = app.db.info(runs["map"][0])
             app.probe_bar.select(info.probe)
             app.kind_bar.select("2D:field")
@@ -7994,6 +8005,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _pk.get("box")
             _ax = _pk["points"][0][3]                          # 重畫過：用新的座標軸
             _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
+            app.canvas.draw()
             _xs = sorted({round(pt_[0], 9) for pt_ in _pk["points"]})
             _x0, _x1 = _xs[len(_xs) // 3], _xs[len(_xs) // 3 + 4]
             _ys = [pt_[1] for pt_ in _pk["points"]]
@@ -8008,6 +8020,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _cur == set(_want), (_cur, _want)
             _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
             _ax = app.result.pick["points"][0][3]
+            app.canvas.draw()
             # 重畫後版面可能動了一點（Mac 雲端）：框的像素位置用新的座標軸重算，才會框到同樣那幾點
             (_qx0, _qy0), (_qx1, _qy1) = (_ax.transData.transform((_x0, min(_ys) - 1e-12)),
                                           _ax.transData.transform((_x1, max(_ys) + 1e-12)))
@@ -11615,6 +11628,62 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._axes.pop("appl_TG", None)
             app._apply_gate_roles()
             app._save_per_run()
+            _lap("自動找的轉折線：方向鍵微調、固定、加一條")
+            # v2.142.0（使用者 2026-12-24「自動尋找後也要能手動微調」）
+            from .analysis1d import step_transitions as _TR42
+            from .gui import nudge as _NG42
+            app.kind_bar.select("1D")
+            wait()
+            app.tree.selection_set([str(r_) for r_ in runs["iv"]])
+            app.features.select("轉折點追蹤 + I vs T（log dV/dI 台階）")
+            app.set_params({"find": _TR42.FINDS[1]})
+            _plot_done()
+            assert "自動找到" in app.result.text and app.result.actions[0][0].startswith("固定"), app.result.text[-300:]
+            _ln42 = next(q_ for q_ in app._draggables if app._drag_spec(q_).axis == "x" and app._drag_spec(q_).also)
+            _sp42 = app._drag_spec(_ln42)
+            _name42, _rid42, _x42 = _sp42.group[1], _sp42.run_id, float(_ln42.get_xdata()[0])
+            _others42 = {app._drag_spec(q_).gid: float(q_.get_xdata()[0]) for q_ in app._draggables if app._drag_spec(q_).axis == "x"}
+            _pxy42 = _ln42.axes.transData.transform((_x42, float(_ln42.get_ydata()[0])))
+            _ev42 = type("E", (), dict(x=float(_pxy42[0]), y=float(_pxy42[1]), button=1, inaxes=_ln42.axes, dblclick=False, key=None, xdata=_x42,
+                                       ydata=float(_ln42.get_ydata()[0]), guiEvent=None))()
+            app._drag_press(_ev42)
+            _hit42 = app._drag_spec(app._drag["lines"][0])
+            _name42, _rid42, _x42 = _hit42.group[1], _hit42.run_id, _others42[_hit42.gid]
+            app._drag_release(_ev42)
+            assert app._nudge and not app.current_param("mine"), "點一下只是選起來，什麼都不改"
+            assert app.canvas.get_tk_widget().find_withtag(_NG42.RING), "選起來要看得到圈"
+            assert _NG42.key(app, None, 1, "y") is None, "左右拖的點，上下鍵不動"
+            assert _NG42.key(app, None, 1, "x") == "break" and _NG42.move(app, 10) == "break"
+            assert app.current_param("find") == _TR42.FINDS[3] and _name42 in app.current_param("mine"), "動了一個點 → 自動的線固定下來"
+            _plot_done()
+            _now42 = {app._drag_spec(q_).gid: float(q_.get_xdata()[0]) for q_ in app._draggables if app._drag_spec(q_).axis == "x"}
+            _gid42 = ("tr", _name42, _rid42, "x")
+            assert abs(_now42[_gid42] - (_x42 + 11 * _hit42.step)) < 0.02 * max(_hit42.step, 1), (_now42[_gid42], _x42, _hit42.step)
+            assert all(abs(_now42[g_] - v_) < 1e-6 for g_, v_ in _others42.items() if g_ != _gid42 and g_ in _now42) and set(_now42) == set(_others42), "別的點不能動"
+            app.canvas.draw()
+            root.update()
+            _cv42 = app.canvas.get_tk_widget()
+            _bb42 = _cv42.coords(_NG42.RING)
+            assert _bb42, "重畫之後圈還在"
+            _q42 = _NG42._line(app)
+            assert abs(app.fig.bbox.height - _cv42.winfo_height()) < 3
+            _at42 = _q42.axes.transData.transform((float(_q42.get_xdata()[0]), float(_q42.get_ydata()[0])))
+            assert abs((_bb42[0] + _bb42[2]) / 2 - _at42[0]) < 2 and abs((_bb42[1] + _bb42[3]) / 2 - (app.fig.bbox.height - _at42[1])) < 2, (_bb42, _at42)
+            app.undo()
+            assert app.current_param("find") == _TR42.FINDS[3], "先復原第二次按的"
+            app.undo()
+            assert app.current_param("find") == _TR42.FINDS[1] and not app.current_param("mine"), "再復原 = 回到自動"
+            assert _NG42.clear(app) and not app.canvas.get_tk_widget().find_withtag(_NG42.RING)
+            _plot_done()
+            app.result.actions[0][1](app)
+            _plot_done()
+            assert "固定下來的線" in app.result.text and len(app.result.actions) == 3
+            app.result.actions[0][1](app)
+            _plot_done()
+            assert "line1 +" in app.result.text and any(app._drag_spec(q_).group[1] == "line1 +" for q_ in app._draggables), "加一條要有空心點可以拖"
+            app.result.actions[2][1](app)
+            app.set_params({"find": _TR42.FINDS[0], "mine": ""})
+            _plot_done()
             _lap("🎚 色階")
             # 🎚 色階：記住上下限與 gamma，重畫後套用；色階視窗打得開
             import numpy as _np

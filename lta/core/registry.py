@@ -437,6 +437,8 @@ class Drag:
     group        : 同一個 group 的 artist 一起移動（省略 = (key, run_id)）
     menu         : 右鍵選單 [(標籤, fn(目前文字) -> 新文字), ...]
     tip          : 滑鼠移上去時狀態列顯示的說明
+    step         : 方向鍵一格是多少（座標軸的單位）；0 = 座標軸範圍的 1/500（v2.142.0，gui/nudge.py）
+    also         : 改這一點時一起改的參數 {key: 文字}（同一步 Ctrl+Z）
     """
     key: str
     run_id: int
@@ -445,6 +447,8 @@ class Drag:
     group: Any = None
     menu: list = field(default_factory=list)
     tip: str = ""
+    step: float = 0.0
+    also: dict = field(default_factory=dict)
 
     @property
     def gid(self):

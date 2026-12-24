@@ -51,7 +51,7 @@ from . import theme as T
 from . import style as ST
 from . import channels_ui
 from . import icons as IC
-from . import pickbar, shift_ui, skin, workbar
+from . import nudge, pickbar, shift_ui, skin, workbar
 from .colors import parse_color, mix, rgb_text
 import json
 import math
@@ -1872,6 +1872,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.hover = Hover(self.canvas)
         from .cbardrag import CbarDrag                    # v2.106.0：色條上拖動調色階上下限
         self._cbar_drag = CbarDrag(self)
+        nudge.install(self)                               # v2.142.0：圖上的點選起來用方向鍵微調
         self.canvas.mpl_connect("draw_event", self._on_draw_event)
         self.canvas.mpl_connect("resize_event", lambda e: self._relayout_next())
         self.canvas.mpl_connect("button_release_event",
@@ -7555,9 +7556,15 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._schedule_save()
 
     def _begin_group(self):
-        self._history_group = []
+        """接下來的修改算 Ctrl+Z 的一步；可以一層包一層（最外面那層結束才算完）。"""
+        self._group_depth = getattr(self, "_group_depth", 0) + 1
+        if self._group_depth == 1 or self._history_group is None:
+            self._history_group = []
 
     def _end_group(self):
+        self._group_depth = max(getattr(self, "_group_depth", 1) - 1, 0)
+        if self._group_depth:
+            return
         group, self._history_group = self._history_group, None
         self._push_history(group)
 
@@ -7652,8 +7659,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _apply_changes(self, changes, undo):
         params = [c for c in changes if c[0] == "__param__"]
         if params:                                         # 一般設定：先切到那個功能（看得到改了什麼）
-            a = self._analysis_by_store(params[0][1])
-            if a is not None and a.name != self.current[self.category].name:
+            cur, a = self.current[self.category], self._analysis_by_store(params[0][1], params[0][2])
+            if a is not None and not (cur.store_key == params[0][1] and any(q.key == params[0][2] for q in cur.params)):
+                # v2.142.0：線性化、轉折點、Ic 擬合共用設定，現在這一頁就有那個參數 → 留在這一頁（以前會跳到「線性化」）
                 from .guide import goto_feature
                 goto_feature(self, a.name)
         self._undoing = True
@@ -8079,6 +8087,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     # ---------------------------------------------------------------- 圖上拖曳
     def _collect_draggables(self):
         self._draggables = [ln for ax in self.fig.axes for ln in ax.lines if hasattr(ln, "lta_drag")]
+        if getattr(self, "_nudge", None):                    # 換成新的圖了：選起來的圈照新的位置放
+            self.root.after_idle(lambda: nudge.ring(self))
 
     def _near_draggable(self, event):
         if event.inaxes is None or not self._draggables:
@@ -8411,6 +8421,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         ln = self._near_draggable(event)
         if ln is None:
+            if getattr(self, "_nudge", None):
+                nudge.clear(self)
             return
         spec = self._drag_spec(ln)
         lines = [l for l in self._draggables if l.axes is ln.axes and self._drag_spec(l).gid == spec.gid]
@@ -8502,20 +8514,36 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         drag, self._drag = self._drag, None
         self._end_drag_visuals(drag)
-        if drag["v"] is None:
+        if drag["v"] is None:                            # 點一下沒有拖 → 選起來，用方向鍵微調
             self.canvas.draw_idle()
+            nudge.select(self, drag["lines"][0])
             return
-        spec = drag["spec"]
+        nudge.clear(self)
+        self.apply_drag(drag["spec"], drag["v"])
+
+    def apply_drag(self, spec, v, delay=50):
+        """圖上的點移到 v（拖曳、方向鍵共用）：寫進逐筆設定、重畫。回傳有沒有成功。"""
         try:
-            new = (spec.value(drag["v"], self._current_item_text(spec.key, spec.run_id))
-                   if spec.value else f"{drag['v']:.4g}")
+            new = spec.value(v, self._current_item_text(spec.key, spec.run_id)) if spec.value else f"{v:.4g}"
         except Exception as e:
             self.status(f"無法設定：{e}", "error")
             self._schedule_plot(delay=50)
-            return
-        self.set_item_value(spec.key, spec.run_id, new)
-        self.status(f"run {spec.run_id}：{new if spec.value else f'{spec.key} = {new}'}", "ok")
-        self._schedule_plot(delay=50)
+            return False
+        self._drag_write(spec, new)
+        self.status(f"run {spec.run_id}：{new if spec.value else f'{spec.key} = {new}'}"
+                    + ("　（自動找到的線已經固定下來，名稱、條數不會再變）" if spec.also else ""), "ok")
+        self._schedule_plot(delay=delay)
+        return True
+
+    def _drag_write(self, spec, new):
+        """寫逐筆設定；這一點要一起改的參數（Drag.also）算同一步 Ctrl+Z。"""
+        self._begin_group()
+        try:
+            if spec.also:
+                self.set_params(spec.also)
+            self.set_item_value(spec.key, spec.run_id, new)
+        finally:
+            self._end_group()
 
     def _drag_menu(self, ln, event):
         spec = self._drag_spec(ln)
@@ -8527,7 +8555,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             except Exception as e:
                 self.status(f"無法設定：{e}", "error")
                 return
-            self.set_item_value(spec.key, spec.run_id, new)
+            self._drag_write(spec, new)
             self._schedule_plot(delay=50)
         for label, fn in spec.menu:
             menu.add_command(label=label, command=lambda f=fn: run(f))
@@ -10473,12 +10501,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return "（空白）"
         return t if len(t) <= 24 else t[:23] + "…"
 
-    def _analysis_by_store(self, store):
-        for lst in self.analyses.values():
-            for x in lst:
-                if x.store_key == store:
-                    return x
-        return None
+    def _analysis_by_store(self, store, key=None):
+        """這組設定的功能；給 key → 有那個參數的優先（好幾個功能共用一組設定時）。"""
+        found = [x for lst in self.analyses.values() for x in lst if x.store_key == store]
+        return next((x for x in found if key and any(q.key == key for q in x.params)), found[0] if found else None)
 
     def _log_setting(self, store, prm, old, new):
         if old is None or old == new:

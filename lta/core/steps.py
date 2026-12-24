@@ -95,6 +95,9 @@ def parse_lines_text(text):
             raise ValueError(f"「{name}」的門檻需要數字，收到：{f[3]!r}")
         side = None
         for opt in " ".join(f[4:]).replace(",", " ").split():
+            if opt.lower() in ("only", "manual"):        # v2.142.0：only = 只在列出的溫度找；manual = 完全不自動找，空心點自己拖
+                line["seen"] = [r[0] for r in guess] if opt.lower() == "only" and isinstance(guess, list) else []
+                continue
             if "=" not in opt:
                 raise ValueError(f"「{name}」的其他設定要寫成 key=值，例如 window=30，收到：{opt}")
             k, v = (s.strip().lower() for s in opt.split("=", 1))
@@ -117,6 +120,30 @@ def parse_lines_text(text):
     if not lines:
         raise ValueError("沒有設定任何轉折線")
     return lines
+
+
+def lines_text(lines):
+    """轉折線 → 可以改的文字（parse_lines_text 讀得回來）：把自動找到的固定下來用。"""
+    num = lambda v: f"{float(v):.7g}"                                   # noqa: E731
+    pairs = lambda v: ", ".join(f"{num(T)}:{num(x)}" for T, x in v) if isinstance(v, (list, tuple)) else (v if isinstance(v, str) else num(v))      # noqa: E731
+    out = []
+    for q in normalize_lines(lines):
+        opt = [f"window={num(q['window_uA'])}"] if q.get("window_uA") is not None else []
+        opt += [f"missing={int(q['max_missing'])}"] if q.get("max_missing") is not None else []
+        if q.get("seen") is not None:
+            opt.append("only" if q["seen"] else "manual")
+        opt.append(f"side={q['side']}")
+        out.append(f"{q['name']} | {pairs(q['guess_uA'])} | {pairs(q['search_uA'])} | {num(q['min_step'])} | {' '.join(opt)}")
+    return "\n".join(out)
+
+
+def add_line_text(text, side, at_uA):
+    """多加一條要自己拖的線（空心點先放在 at_uA）。回傳 (新的文字, 名稱)。"""
+    sign = "-" if side == "neg" else "+"
+    names = {q["name"] for q in parse_lines_text(text)} if str(text or "").strip() else set()
+    k = next(k for k in range(1, 100) if f"line{k} {sign}" not in names)
+    name = f"line{k} {sign}"
+    return (str(text or "").rstrip() + f"\n{name} | {float(at_uA):.5g} | {abs(float(at_uA)) * 0.1:.5g} | 0.1 | manual side={side}").strip(), name
 
 
 def normalize_lines(lines):
@@ -270,7 +297,7 @@ def detect(processed, lines, median_uA=9.0, step_window=15.0, max_missing=1, min
                     step = np.nan
                 else:
                     found = find_step(I_uA, left, right, side, lo, hi, float(line.get("min_step", 0.1)))
-                    if line.get("seen") is not None and p["T"] not in line["seen"]:
+                    if line.get("seen") is not None and not any(abs(p["T"] - t) < 1e-5 for t in line["seen"]):
                         found = None                         # 自動找的線：那個溫度看不出是哪一條，不要硬湊一個點
                     if found is None:
                         k0 = int(np.argmin(np.abs(I_uA - np.clip(g, min(lo, hi), max(lo, hi)))))

@@ -19,8 +19,9 @@ UNITS = ["mA", "μA"]
 PAIR_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#17becf"]
 RED = "#e11d1d"
 
-FINDS = ["自動判斷（設定不合用才自動找）", "一律自動找", "照下面的設定"]
-_MAN = lambda p: p.get("find") != FINDS[1]          # noqa: E731
+FINDS = ["自動判斷（設定不合用才自動找）", "一律自動找", "照下面的設定", "固定下來的線（自動找到、自己調過的）"]
+_MAN = lambda p: p.get("find") not in (FINDS[1], FINDS[3])          # noqa: E731
+_MINE = lambda p: p.get("find") == FINDS[3]                          # noqa: E731
 
 PARAMS = [
     P("find", "轉折線怎麼找", FINDS[0], choices=FINDS,
@@ -31,6 +32,8 @@ PARAMS = [
       active=_MAN, needs="轉折線不是一律自動找", lines=7, tip="猜測：edge（用 edge 位置）、數字（最低溫起點，之後追蹤）、或 溫度:位置, 溫度:位置（內插）。"
                    "搜尋寬可寫數字或 溫度:寬度。其他：window=台階窗寬 missing=可連續漏失次數。"
                    "名稱以 + / - 結尾決定正負側。"),
+    P("mine", "固定下來的線　名稱 | 溫度:位置 (μA) | 搜尋寬 | 門檻 | 其他", "", active=_MINE, needs="轉折線選「固定下來的線」", lines=7,
+      tip="自動找完按「固定這些線」、或直接拖一個點就會填好。可以改名稱、位置，刪掉一行 = 不要那條線；only = 只在列出的溫度找，manual = 不自動找、空心點自己拖"),
     P("median_uA", "偵測前中值濾波寬度 (μA)", 9.0, active=_MAN, needs="轉折線不是一律自動找"),
     P("step_window", "台階左右平均窗寬 (μA)", 15.0, active=_MAN, needs="轉折線不是一律自動找"),
     P("max_missing", "連續找不到幾個溫度就停止", 1, active=_MAN, needs="轉折線不是一律自動找"),
@@ -62,7 +65,7 @@ def use_auto(items, p):
     """要不要自動找轉折線（v2.138.0）。沒有動過設定、每一筆都掃不到預設的位置 → 自動；其他照設定（結果和以前一樣）。"""
     how = p.get("find", FINDS[0])
     if how != FINDS[0]:
-        return how == FINDS[1]
+        return how == FINDS[1] or (how == FINDS[3] and not str(p.get("mine") or "").strip())
     if str(p["lines"]).strip() != steps.DEFAULT_LINES_TEXT.strip() or str(p.get("edges", "")).strip() != LIN.EDGE_DEFAULT:
         return False
     edge_of = LIN.parse_T_table(p["edges"], 2, "edges")
@@ -75,6 +78,10 @@ def _auto(items, p):
     for it in items:
         I, V = LIN.clean_sort(*it.iv())
         curves.append((it.T, np.asarray(I, float) / 1e-6, np.asarray(V, float) / 1e-3))
+    if _MINE(p) and str(p.get("mine") or "").strip():            # 固定下來的線：同樣的曲線、同樣的找法，只是線不重新連
+        lines = steps.normalize_lines(steps.parse_lines_text(p["mine"]))
+        prof = [steps.floored_log(I, V) for _T, I, V in curves]
+        return lines, prof, float(np.nanmedian([q[2] for q in prof]))
     lines, prof, dx = steps.auto_lines(curves)
     return (lines, prof, dx) if lines else None
 
@@ -84,7 +91,8 @@ def compute(items, p):
     if any(it.T is None for it in items):
         miss = ", ".join(str(it.run_id) for it in items if it.T is None)
         raise ValueError(f"轉折線追蹤需要溫度，這些 run 沒有溫度：{miss}")
-    got = _auto(items, p) if use_auto(items, p) else None
+    auto, mine = use_auto(items, p), _MINE(p) and bool(str(p.get("mine") or "").strip())
+    got = _auto(items, p) if auto or mine else None
     lines = got[0] if got else steps.parse_lines_text(p["lines"])
     names = {l["name"] for l in lines}
     settings = LIN.item_settings(items, p)
@@ -105,7 +113,8 @@ def compute(items, p):
     else:
         results, empty = steps.detect(processed, lines, p["median_uA"], p["step_window"],
                                       p["max_missing"], p["min_gap"], manual)
-    return dict(auto=bool(got), tried_auto=use_auto(items, p), lines=lines, processed=processed, results=results, empty=empty,
+    dx = got[2] if got else float(np.median([np.median(np.abs(np.diff(q["I"]))) for q in processed if len(q["I"]) > 1] or [0.0]))
+    return dict(auto=bool(got) and auto, mine=mine, tried_auto=auto, dx=dx, lines=lines, processed=processed, results=results, empty=empty,
                 unknown=sorted(unknown), manual=manual)
 
 
@@ -144,17 +153,22 @@ def _unit(data, p):
     return (1e3, "nA") if top < 0.1 else (1.0, "μA")
 
 
-def _drag(name, rid, axis, to_uA=lambda v: v):
+def freeze(data):
+    """自動找的線：動到任何一點就先固定下來（v2.142.0）。以前每次重新找，換了選的 run，名稱可能對調，調過的點就跑到別條線。"""
+    return {"find": FINDS[3], "mine": steps.lines_text(data["lines"])} if data.get("auto") else {}
+
+
+def _drag(name, rid, axis, to_uA=lambda v: v, step=0.0, also=None):
     return Drag("fix", rid, axis=axis,
                 value=lambda v, old: steps.set_fix(old, name, _sig(to_uA(v))),
-                group=("tr", name, rid, axis),
+                group=("tr", name, rid, axis), step=step, also=also or {},
                 menu=[("刪除這個點（這筆不畫）", lambda old: steps.set_fix(old, name, None)),
                       ("恢復自動偵測", lambda old: steps.set_fix(old, name, "auto"))],
-                tip=f"{name} · run {rid}：{'左右' if axis == 'x' else '上下'}拖曳修改位置，右鍵可刪除或恢復自動")
+                tip=f"{name} · run {rid}：{'左右' if axis == 'x' else '上下'}拖曳修改位置；點一下再按方向鍵一格一格調；右鍵可刪除或恢復自動")
 
 
 def _overlay(ax, data, p):
-    by_run = {q["run_id"]: q for q in data["processed"]}
+    by_run, also = {q["run_id"]: q for q in data["processed"]}, freeze(data)
     for q in data["processed"]:
         ax.plot(q["I"], q["log"] + q["shift"], color=q["color"], lw=1.2, label=q["label"])
     for name, pts in data["results"].items():
@@ -169,7 +183,7 @@ def _overlay(ax, data, p):
                               zorder=11, gid="nohover")
             else:
                 mk, = ax.plot([q["I_uA"]], [y], "o", ms=5.5, color=RED, zorder=11, gid="nohover")
-            mk.lta_drag = _drag(name, q["run_id"], "x")
+            mk.lta_drag = _drag(name, q["run_id"], "x", step=data["dx"], also=also)
     if p["show_empty"]:
         for name, pts in data["empty"].items():
             for q in pts:
@@ -177,7 +191,7 @@ def _overlay(ax, data, p):
                 mk, = ax.plot([q["I_uA"]], [y], "o", ms=6, mfc="none",
                               mec=RED if q["removed"] else "0.55", mew=1.2,
                               alpha=0.55 if q["removed"] else 0.8, zorder=10, gid="nohover")
-                spec = _drag(name, q["run_id"], "x")
+                spec = _drag(name, q["run_id"], "x", step=data["dx"], also=also)
                 spec.tip = (f"{name} · run {q['run_id']}：已刪除，右鍵可恢復自動；拖曳可放回"
                             if q["removed"] else f"{name} · run {q['run_id']}：沒找到，拖曳到正確位置可補點")
                 mk.lta_drag = spec
@@ -189,6 +203,7 @@ def _overlay(ax, data, p):
 
 def _i_vs_T(ax, data, p):
     scale, unit = _unit(data, p)
+    also = freeze(data)
     bases = []
     for l in data["lines"]:
         b = base_name(l["name"])
@@ -214,7 +229,7 @@ def _i_vs_T(ax, data, p):
                           ms=7 if q["manual"] else 6, color=col, mfc="white" if hollow else col,
                           mec="black" if q["manual"] else col, mew=1.2 if q["manual"] else 1.0,
                           zorder=11, gid="nohover")
-            mk.lta_drag = _drag(name, q["run_id"], "y", to_uA=lambda v, s=scale: v / s)
+            mk.lta_drag = _drag(name, q["run_id"], "y", to_uA=lambda v, s=scale: v / s, step=data.get("dx", 0.0) * scale, also=also)
     ax.axhline(0, color="gray", lw=0.8, gid="nohover")
     ax.set_xlabel("Temperature (K)")
     ax.set_ylabel(f"I ({unit})")
@@ -284,6 +299,20 @@ def step_transitions(fig, items, p):
         note = LIN.auto_note(items, p)
         if data.get("tried_auto"):
             note += "\n自動也找不到轉折線：至少要 2–3 個溫度看得到電阻突然變大"
+    actions = []
+    if data.get("auto"):
+        now = freeze(data)
+        actions = [("固定這些線，自己調", lambda app: app.set_params(now, "線固定下來了：拖曳、方向鍵、右鍵都可以改；參數「固定下來的線」可以改名稱、刪掉不要的"))]
+    elif data.get("mine"):
+        note = "用固定下來的線（自動找到之後自己調過的）。名稱和條數不會因為換了選的 run 而改變"
+        top = _top(data)
+        at = 0.5 * top if np.isfinite(top) else 0.25 * max(np.abs(q["I"]).max() for q in data["processed"])
+
+        def add(app, side):
+            t, name = steps.add_line_text(app.current_param("mine"), side, -at if side == "neg" else at)
+            app.set_params({"mine": t, "show_empty": True}, f"多了一條「{name}」：空心點先放在 {at:.4g} μA，拖到正確的位置（或點一下用方向鍵）")
+        actions = [("＋ 加一條（正電流）", lambda app: add(app, "pos")), ("＋ 加一條（負電流）", lambda app: add(app, "neg")),
+                   ("重新自動找", lambda app: app.set_params({"find": FINDS[1]}, "重新自動找；你手動調過的點還留著（右鍵「恢復自動偵測」可以拿掉）"))]
     text = "\n".join(x for x in (text, note) if x)
-    return Result(text=text, export=export,
-                  hint="疊圖左右拖曳紅點、I vs T 上下拖曳都可修改 · 空心點拖曳可補點 · 右鍵：刪除 / 恢復自動")
+    return Result(text=text, export=export, actions=actions,
+                  hint="疊圖左右拖曳紅點、I vs T 上下拖曳都可修改 · 點一下再按方向鍵一格一格調（Shift 十格） · 空心點拖曳可補點 · 右鍵：刪除 / 恢復自動")

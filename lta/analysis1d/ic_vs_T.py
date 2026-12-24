@@ -185,7 +185,7 @@ def gather(items, p, progress=None):
         items = sorted(items, key=lambda it: (it.T is None, it.T or 0, it.run_id))
         data = ST.compute(items, p)
         names = [l["name"] for l in data["lines"]]
-        if data.get("auto"):                                 # 自動找的線可能只有 outer：沒有的曲線就不列
+        if data.get("auto") or data.get("mine"):             # 自動找的線可能只有 outer：沒有的曲線就不列
             defs = [c for c in defs if c[1] in names and c[2] in names]
         runs = [q["run_id"] for q in data["processed"]]
         tab = ST.steps.table(data["results"], data["lines"], runs)
