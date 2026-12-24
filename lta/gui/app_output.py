@@ -1311,7 +1311,8 @@ class OutputMixin:
         from ..core import spikes as SP
         from ..core import repair as RP
         n, m = SP.count(run_id), RP.count(run_id)
-        return (f" ✂{n}" if n else "") + (f" ≈{m}" if m else "")
+        up = any(o.get("op") == "shift" for v in (RP.RAW.get(int(run_id)) or {}).values() for o in v)
+        return (f" ✂{n}" if n else "") + (f" ≈{m}" if m else "") + (" ↕" if up else "")
 
     def _eraser_key(self, event):
         """Enter / Esc：⌫ 修 noise 有選好的點時套用 / 取消（焦點在輸入框裡不搶；圖本身有焦點時 matplotlib 那邊處理）。"""
@@ -1338,6 +1339,10 @@ class OutputMixin:
             self.status("先選一筆資料、畫出圖，再用「⌫ 修 noise」", "info")
             return False
         self._eraser_on = (not self._eraser_on) if on is None else bool(on)
+        if self._eraser_on and getattr(self, "_work_open", None):       # 「處理」「輸出」那兩列和修 noise 放同一個位置
+            from . import workbar
+            self._work_open.clear()
+            workbar.show(self)
         tool = getattr(self, "_eraser_tool", None)
         applied = None
         if not self._eraser_on and tool is not None and tool.pending:
@@ -1347,7 +1352,7 @@ class OutputMixin:
             self._noise_sel = None
         NZ.show(self)                                    # v2.139.0：圖上方那一列（怎麼修）；關掉就收起來
         self._sync_spike_marks()
-        self._set_icon_text("erase", "⌫ 修 noise ✓" if self._eraser_on else "⌫ 修 noise", "⌫✓" if self._eraser_on else "⌫")
+        self._set_icon_text("erase", "⌫ 修 noise ✓" if self._eraser_on else "⌫ 修 noise", "修 noise ✓" if self._eraser_on else "修 noise")
         try:
             self.canvas.get_tk_widget().configure(cursor="X_cursor" if self._eraser_on else "")
         except Exception:
@@ -2279,9 +2284,12 @@ class OutputMixin:
         return win
 
     def export_csv(self):
-        if self.result is None or not self.result.export:
-            messagebox.showinfo("匯出 CSV", "這個分析沒有可匯出的數據")
+        if self.result is None:
+            messagebox.showinfo("匯出 CSV", "還沒有圖：先選資料")
             return
+        if not self.result.export:                           # v2.140.0：分析沒有自己的表 → 圖上每一條線的數據
+            from . import workbar
+            return workbar.save_data(self)
         exports = self.result.export
         if len(exports) == 1:
             name, (header, rows) = next(iter(exports.items()))

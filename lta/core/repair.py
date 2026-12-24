@@ -185,7 +185,27 @@ def ops_of(run_id, channel):
 
 
 def count(run_id):
-    return sum(len(v) for v in (RAW.get(int(run_id)) or {}).values())
+    """手動修過幾處（整條平移另外算，不在裡面）。"""
+    return sum(1 for v in (RAW.get(int(run_id)) or {}).values() for o in v if o.get("op") != "shift")
+
+
+def shift_of(run_id, channel):
+    """v2.140.0：這一筆手動平移了多少（量到的單位，SI）；沒有 → 0。"""
+    return next((float(o["dy"]) for o in ops_of(run_id, channel) if o.get("op") == "shift"), 0.0)
+
+
+def set_shift(run_id, channel, dy):
+    """整條平移 dy（取代以前的）；0 = 拿掉。"""
+    ch = RAW.setdefault(int(run_id), {})
+    ops = [o for o in ch.get(channel, []) if o.get("op") != "shift"]
+    if dy:
+        ops.insert(0, {"op": "shift", "dy": float(dy)})
+    if ops:
+        ch[channel] = ops
+    else:
+        ch.pop(channel, None)
+        if not ch:
+            RAW.pop(int(run_id), None)
 
 
 def key_of(run_id):
@@ -214,7 +234,7 @@ def _put(store, key1, key2, op):
     """加一步；和上一步選的是同一段 → 換掉（試另一種修法時不會疊上去）。"""
     lst = store.setdefault(key1, {}).setdefault(key2, [])
     where = lambda o: (o.get("i"), o.get("box"), o.get("x"))       # noqa: E731
-    if lst and where(lst[-1]) == where(op):
+    if lst and lst[-1].get("op") != "shift" and where(lst[-1]) == where(op):
         lst[-1] = op
     else:
         lst.append(op)
@@ -277,6 +297,12 @@ def apply_view_map(name, key, Z):
 # ---------------------------------------------------------------- 存取
 def _clean(o):
     """讀回來的一步：格式不對的不要。"""
+    if isinstance(o, dict) and o.get("op") == "shift":
+        try:
+            dy = float(o.get("dy"))
+        except (TypeError, ValueError):
+            return None
+        return {"op": "shift", "dy": dy} if np.isfinite(dy) and dy else None
     if not isinstance(o, dict) or o.get("op") not in OPS:
         return None
     out = {"op": o["op"]}

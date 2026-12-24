@@ -21,6 +21,7 @@ SUBMEAN = ("每條掃描減自己的平均", "每條掃描減自己的中位數"
            "整張扣平面（z = a + b·x + c·y）")
 
 
+PLATEAU = "超導平台（自動找）"
 REF_OPS = ("相減（這筆 − 參考）", "相除（這筆 ÷ 參考）")
 REF = {"loader": None}      # loader(run_id, 通道名稱, "curve" / "map") → 參考那一筆的原始 Curve / Map2D（主視窗啟動時設；批次、api 也可以設）
 
@@ -313,6 +314,8 @@ STEPS = {
     "crop": ("裁切 x 範圍", [("lo", "x 下限", "", None, "x 軸（掃描軸）顯示單位，空白 = 不限"),
                          ("hi", "x 上限", "", None, "空白 = 不限")],
              "只保留 x 在範圍內的點（2D 是快軸）。單位跟圖上的 x 軸一樣（例如 μA、mV）"),
+    "unclip": ("拿掉頂到上限的平台", [], "I→V 量測時電流大到電源的電壓上限（compliance）或電表量程，電壓就停住不動：那一段不是樣品。"
+               "每一條各自找從哪裡開始停住、把後面的點拿掉；往上跳的地方留著。沒有頂到的不動"),
     "smooth": ("平滑", [("window", "視窗（點）", "11", None, "奇數；越大越平滑但峰會變寬"),
                       ("method", "方法", "Savitzky–Golay", ("Savitzky–Golay", "移動平均", "中位數（去尖峰）"), "")],
                "Savitzky–Golay 保留峰形；移動平均最簡單；中位數可以去掉單點尖峰"),
@@ -337,9 +340,9 @@ STEPS = {
             "log₁₀|y|（自動先取絕對值）"),
     "norm": ("正規化", [("how", "除以", "最大 |y|", ("最大 |y|", "x = 0 的值", "最後一點", "第一點"), "")],
              "y 除以某個值（無單位），例如除以正常態電阻 R_N"),
-    "offset": ("平移 y", [("how", "減去", "平均", ("平均", "x = 0 的值", "最小值", "第一點", "固定值"), ""),
+    "offset": ("平移 y", [("how", "減去", "平均", ("平均", PLATEAU, "x = 0 的值", "最小值", "第一點", "固定值"), ""),
                         ("value", "固定值", "0", None, "「減去」選固定值時用（y 的 SI 單位）")],
-               "y 減去一個值，例如把每條曲線的 x = 0 對齊到 0"),
+               "y 減去一個值。超導平台 = 每一條各自找中間平掉的超導區間、把它移到 0（量測時 DC drift 造成的整條平移就對齊了）"),
     "submean": ("減平均（每條 / 每欄 / 扣平面）", [("how", "減哪個平均", SUBMEAN[0], SUBMEAN,
                                          "每條 = 一條掃描（快軸，例如一條 IV）減自己的平均，去掉每條的偏移；"
                                          "每欄 = 每個快軸位置減掉沿慢軸（例如磁場）的平均，去掉不隨慢軸變的背景；"
@@ -348,7 +351,7 @@ STEPS = {
     "symx": ("對稱化", [("how", "方式", "反對稱（奇函數）", ("反對稱（奇函數）", "對稱（偶函數）"), "")],
              "y(x) 和 y(−x) 平均：反對稱 = [y(x) − y(−x)]/2，對稱 = [y(x) + y(−x)]/2（例如霍爾、去掉熱電壓）"),
 }
-ORDER = ("lockin", "ref", "crop", "smooth", "bg", "linearize", "deriv", "abs", "log", "norm", "offset", "submean", "symx")
+ORDER = ("lockin", "ref", "crop", "unclip", "smooth", "bg", "linearize", "deriv", "abs", "log", "norm", "offset", "submean", "symx")
 PRESETS = {
     "平滑 → 背景相減 → 微分 → log": ["smooth", "bg", "deriv", "log"],
     "平滑 → 微分": ["smooth", "deriv"],
@@ -398,6 +401,61 @@ def active_steps(pipe, category=None):
     return [st for st in pipe["steps"] if st["on"]]
 
 
+# ---------------------------------------------------------------- 一鍵開關（v2.140.0：圖上方「🧪 處理・輸出」那一列）
+QUICK_RANK = ("lockin", "ref", "crop", "unclip", "smooth", "bg", "linearize", "symx", "submean", "offset", "deriv", "abs", "norm", "log")
+QUICK = (("smooth", "平滑", "抹掉小雜訊；右邊選用幾個點"), ("bg", "減直線", "減掉一條直線背景（要更高次、只用兩端擬合：按「詳細…」）"),
+         ("submean", "減平均", "每條減自己的平均。往上跳的位置、掃的範圍不一樣時，平均也不一樣 → 平台會被推開；IV 要對齊請用「對齊平台」"),
+         ("offset", "對齊平台", "每條各自找中間平掉的地方（超導區間）移到 0：量測時 DC drift 造成的整條平移就對齊了。沒有平台的 → 用電流 0 附近的值"),
+         ("deriv", "微分", "dy/dx：V 對 I → dV/dI。雜訊大就一起開「平滑」"), ("deriv2", "二次微分", "再微分一次：找轉折、小台階"),
+         ("norm", "正規化", "每條除以自己的最大值：形狀放在一起比"),
+         ("log", "log₁₀", "把數值取 log₁₀|y|（數字本身變成 log）。只想讓縱軸用 log 刻度 → 勾「Y 軸 log」"))
+
+
+def quick_state(pipe, category=None):
+    """那一列每個開關現在開著沒：{key: bool}。"""
+    keys = [st["key"] for st in active_steps(pipe, category)]
+    n = keys.count("deriv")
+    out = {k: k in keys for k, _t, _tip in QUICK}
+    out["deriv"], out["deriv2"] = n == 1, n >= 2
+    return out
+
+
+def quick_toggle(pipe, what, category=None, window=None):
+    """按一下那一列的開關 → 新的設定。新的步驟自己排到該在的位置（先平滑、減背景，再微分，最後才 log），
+    已經排好的順序不動；總開關本來關著 → 只開這一個（以前留下的步驟不會一起跑出來）。what = "none"：全部關。"""
+    pipe = normalize(pipe)
+    if what == "none":
+        pipe["on"] = False
+        return pipe
+    live = bool(active_steps(pipe, category))
+    now = quick_state(pipe, category)
+    if not live:
+        for st in pipe["steps"]:
+            st["on"] = False
+    pipe["on"] = True
+    if category and category not in pipe["scope"] and pipe["scope"] != SCOPES[0]:
+        pipe["scope"] = SCOPES[0]
+    key = "deriv" if what == "deriv2" else what
+    want = 0 if now.get(what) else (2 if what == "deriv2" else 1)
+    have = [st for st in pipe["steps"] if st["key"] == key]
+    for k, st in enumerate(have):
+        st["on"] = k < want
+    while len(have) < want:
+        st = new_step(key)
+        if key == "offset":
+            st["how"] = PLATEAU
+        rank = QUICK_RANK.index(key)
+        at = next((i for i, q in enumerate(pipe["steps"]) if QUICK_RANK.index(q["key"]) > rank), len(pipe["steps"]))
+        pipe["steps"].insert(at, st)
+        have.append(st)
+    if window is not None and key == "smooth":
+        for st in have:
+            st["window"] = str(window)
+    if not active_steps(pipe, category):
+        pipe["on"] = False
+    return pipe
+
+
 def key_of(steps):
     """快取用的字串：步驟一樣才算同一份資料。"""
     return json.dumps(steps, ensure_ascii=False, sort_keys=True) if steps else ""
@@ -407,7 +465,7 @@ def describe(steps):
     return " → ".join(STEPS[st["key"]][0] for st in steps)
 
 
-SHORT = {"lockin": "÷ I_ac", "ref": "參考 run {run}", "crop": "裁切", "smooth": "平滑 {window}", "bg": "扣背景", "linearize": "線性化", "deriv": "微分",
+SHORT = {"lockin": "÷ I_ac", "ref": "參考 run {run}", "crop": "裁切", "unclip": "去上限", "smooth": "平滑 {window}", "bg": "扣背景", "linearize": "線性化", "deriv": "微分",
          "abs": "|y|", "log": "log", "norm": "正規化", "offset": "平移 y", "submean": "減平均", "symx": "對稱化"}
 
 
@@ -420,11 +478,17 @@ def short_tags(steps):
                 continue
             out.append(("÷ run " if _ref_is_div(st) else "− run ") + str(ref_run(st)))
             continue
+        if st.get("key") == "offset" and str(st.get("how", "")).startswith("超導平台"):
+            out.append("對齊平台")
+            continue
         t = SHORT.get(st.get("key"), STEPS.get(st.get("key"), (st.get("key"),))[0])
         try:
             t = t.format(**{k: v for k, v in st.items() if isinstance(k, str)})
         except (KeyError, IndexError, ValueError):
             pass
+        if t == "微分" and out and out[-1] in ("微分", "二次微分"):      # 連微兩次：寫「二次微分」（以前重複的被合併，只剩「微分」）
+            out[-1] = "二次微分" if out[-1] == "微分" else "三次微分"
+            continue
         out.append(t)
     return out
 
@@ -484,6 +548,9 @@ def _value_at(x, y, how):
     ok = np.isfinite(y)
     if not ok.any():
         return np.nan
+    if how.startswith("超導平台"):
+        from .plateau import level
+        return level(x, y)
     if how.startswith("x = 0"):
         i = np.nanargmin(np.abs(np.where(ok, x, np.nan)))
         return y[i]
@@ -580,11 +647,15 @@ def run_1d(x, y, steps, x_scale=1.0):
     """處理一條曲線；回傳 (x, y, 說明)。x_scale：圖上 x 軸的顯示單位（裁切的範圍用）。"""
     x = np.asarray(x, float).copy()
     y = np.asarray(y, float).copy()
+    unit_ = 1.0
     for st in steps:
         k = st["key"]
         if k == "lockin":
             amp = _f(st.get("amp"), 1e-9) or 1e-9
             y = y / amp
+            unit_ = unit_ * amp
+        elif k == "_shift":                          # v2.140.0：這一筆手動平移（量到的單位；registry 放進來，不在使用者的步驟裡）
+            y = y + st["dy"] / unit_
         elif k == "ref":                             # apply_curve 已經把參考的資料放進 st["_ref"]（做過前面的步驟）
             got = st.get("_ref")
             if got is not None:
@@ -597,6 +668,16 @@ def run_1d(x, y, steps, x_scale=1.0):
             if hi is not None:
                 keep &= x <= hi * x_scale
             x, y = x[keep], y[keep]
+        elif k == "unclip":
+            from .curvecheck import flat_ends
+            got = flat_ends(x, y)
+            if got:
+                keep = np.ones(x.size, bool)
+                if got[0] is not None:
+                    keep &= ~(x < got[0])
+                if got[1] is not None:
+                    keep &= ~(x > got[1])
+                x, y = x[keep], y[keep]
         elif k == "smooth":
             ok = np.isfinite(y)
             if ok.sum() >= 5:
@@ -716,6 +797,18 @@ def axis_after(y_axis, x_axis, steps, values):
     if d_order and 0 < order <= 2:                  # 微分的次數（給之後要 dV/dI、d²V/dI² 的分析用）
         return ProcAxis(name, unit, values, sym_text=sym, d_order=order, d_base_sym=base_sym, d_base_unit=base_unit)
     return ProcAxis(name, unit, values, sym_text=sym)
+
+
+def with_shift(steps, dy):
+    """把這一筆的手動平移放進步驟裡：排在最後一個「會把高度歸零」的步驟（減背景、減平均、平移）後面、微分和 log 前面；
+    沒有那種步驟 → 最前面。這樣先自動對齊、再手動微調，兩個不會互相蓋掉。"""
+    at = 0
+    for i, st in enumerate(steps):
+        if st["key"] in ("deriv", "abs", "norm", "log", "linearize"):
+            break
+        if st["key"] in ("bg", "submean", "offset"):
+            at = i + 1
+    return list(steps[:at]) + [{"key": "_shift", "dy": float(dy)}] + list(steps[at:])
 
 
 def apply_curve(curve, steps, run_name="", amp=None, auto=None):

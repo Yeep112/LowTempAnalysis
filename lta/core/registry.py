@@ -653,12 +653,19 @@ class Item:
         return self._iac(self._curve(), False)
 
     def _curve(self):
-        if not self.steps:
+        steps = self.steps
+        from . import repair as RP
+        if RP.RAW:                                                      # v2.140.0：這一筆手動平移（DC drift）
+            dy = RP.shift_of(self.run_id, self.measured or (list(getattr(self.ds, "dependents", None) or [""]) or [""])[0])
+            if dy:
+                from .pipeline import with_shift
+                steps = with_shift(steps, dy)
+        if not steps:
             return self.raw_curve()
         if "c" not in self._proc:
             from .pipeline import apply_curve
             from .pipeline import auto_ac
-            self._proc["c"] = self._shared("c", lambda: apply_curve(self.raw_curve(), self.steps,
+            self._proc["c"] = self._shared("c", lambda: apply_curve(self.raw_curve(), steps,
                                                                           getattr(self.info, "exp_name", ""),
                                                                           LOCKIN_AMP.get(self.run_id), auto_ac(self.info)))
         c = self._proc["c"]

@@ -113,3 +113,36 @@ def voltage_settings(name):
 def voltage_text(name):
     """清單的「閘極」欄：'BG=20, TG=−15'（V；沒有就空字串）。"""
     return ", ".join(f"{k}={v:g}".replace("-", "−") for k, v in voltage_settings(name))
+
+
+# ---------------------------------------------------------------- run 編號清單（v2.140.0）：261, 289-290, 316
+_RUNS = re.compile(r"(\d+)(?:-(\d+))?")
+
+
+def tokens(text):
+    """搜尋框的字拆成一個一個詞：逗號、頓號、分號、空白都可以分開；「run 261」「run261」的 run 可以寫也可以不寫；1 - 5 中間可以有空白。"""
+    t = str(text or "").replace("，", ",").replace("、", ",").replace("；", ",").replace(";", ",").replace("–", "-").replace("～", "~")
+    t = re.sub(r"(?<![\w.])(\d+)\s+-\s+(\d+)(?![\w.])", r"\1-\2", t)
+    t = re.sub(r"(?i)(?<![\w])runs?\s*(?=\d)", "", t)
+    parts = re.split(r"[\s,]+", t) if re.search(r"\d\s*,\s*\d|,\s", t) or not re.search(r"[A-Za-z=]", t) else t.split()
+    return [p for p in parts if p]
+
+
+def run_list(text):
+    """這幾個詞裡的 run 編號：[(從, 到)]。只有一個單獨的數字 → 也算（但那時名稱裡有這個數字的也會列出來）。"""
+    out = []
+    for p in tokens(text):
+        m = _RUNS.fullmatch(p)
+        if m:
+            a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+            out.append((min(a, b), max(a, b)))
+    return out
+
+
+def split_runs(text):
+    """(run 編號的範圍, 其他的詞)。兩個以上的編號 = 「或」（列出每一個）；只有一個數字、沒有範圍 → 照舊當一般的詞。"""
+    runs = run_list(text)
+    toks = tokens(text)
+    if len(runs) < 2:
+        return [], toks
+    return runs, [t for t in toks if not _RUNS.fullmatch(t)]

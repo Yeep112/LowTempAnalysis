@@ -46,7 +46,7 @@ LowTempAnalysis 按「⬇ 存圖」或「CSV」時，可以順便存一份結果
 | `provenance.params` | 完整的分析參數（介面上每一個參數的值；NaN 存成 null、陣列存成 list） |
 | `provenance.preset` | （可有可無，LowTempAnalysis v2.68.0 起）用了哪個「☰ 組合」：`{"name": "小訊號 Ic", "changed": ["thr"]}`；`changed` = 套用組合之後又改過的參數。沒用組合就沒有這欄 |
 | `provenance.removed_points` | （可有可無，LowTempAnalysis v2.72.0 起）「⌫ 橡皮擦」拿掉的點：`{"81": {"meas_voltage_Lockin1": [[120, 1.2e-6], …]}}` = run → 量測值 → [原始資料第幾點, 那一點的掃描值]。原始 `.db` 沒有改；沒拿掉點就沒有這欄 |
-| `provenance.manual_repairs` | （可有可無，LowTempAnalysis v2.139.0 起）「⌫ 修 noise」手動修過的：`{"raw": {"81": {"meas_voltage_K2": [{"op": "smooth", "i": [120, 160], "w": 11}]}}, "figure_only": {線的鍵: [...]}}`。`op`：`cut` 拿掉、`line` 直線補、`smooth` 平滑（`w` 點）、`level` 整段平移；`i` = 原始資料第幾點到第幾點，色圖用 `box` = [慢軸起, 迄, 快軸起, 迄]。`figure_only` 只改圖，`results` 的數字沒有用到 |
+| `provenance.manual_repairs` | （可有可無，LowTempAnalysis v2.139.0 起）「⌫ 修 noise」手動修過的：`{"raw": {"81": {"meas_voltage_K2": [{"op": "smooth", "i": [120, 160], "w": 11}]}}, "figure_only": {線的鍵: [...]}}`。`op`：`cut` 拿掉、`line` 直線補、`smooth` 平滑（`w` 點）、`level` 整段平移、`shift` 整條平移 `dy`（量到的單位，SI；沒有 `i`，v2.140.0）；`i` = 原始資料第幾點到第幾點，色圖用 `box` = [慢軸起, 迄, 快軸起, 迄]。`figure_only` 只改圖，`results` 的數字沒有用到 |
 | `analysis.name`、`category` | 分析功能名稱、1D / 2D |
 | `results.cards` | 結果卡片上的數字（已含單位的文字）；有些功能會多放不顯示在圖上方的數值（例如「磁場方向並排」每個方向的 `B₀ B⊥（run 50）`、`B_c …`），格式一樣 |
 | `results.text` | 文字結果（最多 2 萬字） |

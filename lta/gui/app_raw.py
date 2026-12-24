@@ -83,6 +83,12 @@ class RawMixin:
             m = 0
         if m:
             tags.append(f"手動修 {m} 處")
+        try:
+            up = sum(1 for r in ids if any(o.get("op") == "shift" for v in (RP.RAW.get(int(r)) or {}).values() for o in v))
+        except Exception:
+            up = 0
+        if up:
+            tags.append(f"手動平移 {up} 筆")
         out = []
         for t in tags:
             if t not in out:
@@ -261,7 +267,9 @@ class RawMixin:
             else:
                 chip.pack_forget()
             if getattr(self, "_pipe_btn", None) is not None:
-                self._set_icon_text("pipe", "🧪 資料處理 •" if cfg_steps else "🧪 資料處理", "🧪•" if cfg_steps else "🧪")
+                self._set_icon_text("pipe", "🧪 處理 •" if cfg_steps else "🧪 處理", "處理 •" if cfg_steps else "處理")
+                from . import workbar
+                workbar.refresh(self)
             if getattr(self, "_submean_btn", None) is not None:
                 on = self.submean_on()
                 self._set_icon_text("submean", "Δ 減平均 ✓" if on else "Δ 減平均", "Δ✓" if on else "Δ")

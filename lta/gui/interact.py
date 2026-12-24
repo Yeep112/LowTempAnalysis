@@ -15,6 +15,11 @@ def _fmt(v):
 
 
 
+def _busy(app):
+    from .shift_ui import grabbing
+    return grabbing(app)
+
+
 def rubber(app, ax, art):
     """拖動中只重畫橡皮筋（blitting）；不行就整張重畫（v2.103.0）。"""
     h = getattr(app, "hover", None)
@@ -164,7 +169,7 @@ class PickTool:
     def on_press(self, event):
         if str(getattr(self.app.toolbar, "mode", "")) or event.button != 1 or event.inaxes not in self.axes:
             return
-        if getattr(self.app, "_eraser_on", False):      # ⌫ 修 noise 開著：左鍵給橡皮擦
+        if _busy(self.app):                             # ⌫ 修 noise、手動平移開著：左鍵給它們
             return
         if SpanTool._shift(event) or getattr(event, "dblclick", False):
             return
@@ -783,7 +788,7 @@ class SplitTool:
         return None
 
     def on_press(self, event):
-        if getattr(self.app, "_eraser_on", False) or str(getattr(self.app.toolbar, "mode", "")) or event.button != 1:
+        if _busy(self.app) or str(getattr(self.app.toolbar, "mode", "")) or event.button != 1:
             return
         h = self.hit(event.x, event.y)
         if h is not None:
@@ -802,7 +807,7 @@ class SplitTool:
         if self.drag is None:
             try:
                 w = self.app.canvas.get_tk_widget()
-                on = self.hit(event.x, event.y) is not None and not getattr(self.app, "_eraser_on", False)
+                on = self.hit(event.x, event.y) is not None and not _busy(self.app)
                 if on != getattr(self, "_cursor_on", False):
                     w.configure(cursor="sb_v_double_arrow" if on else "")
                     self._cursor_on = on

@@ -484,14 +484,14 @@ def point_action(app, where):
     w = target if target is not None else box
     msg = f"👉 在：{H.where_text(where)}"
     key = _icon_key(app, target)
-    if key is not None and not app.icon_shown(key):      # v2.76.0：收進「⋯ 更多」的 → 閃「⋯ 更多」；1D / 2D 才有的 → 說要切過去
+    if key is not None and not app.icon_shown(key):      # v2.76.0：收進選單的 → 閃那個選單；1D / 2D 才有的 → 說要切過去
         place = app.icon_where(key)
         if place in ("1D", "2D"):
             msg = f"👉「{_wtext(target).strip()}」只有 {place} 的圖有：先切到上面的「{place}」"
             w = getattr(app, "segment", None) or box
         else:
-            msg = f"👉 在：圖上方那一排按鈕 › ⋯ 更多 ›「{_wtext(target).strip()}」"
-            w = getattr(app, "_more_btn", None) or box
+            w = app.menu_btn(place) or box
+            msg = f"👉 在：圖上方那一排按鈕 › {app.MENU_TEXT.get(place, '')} ›「{_wtext(target).strip()}」"
     app.status(msg, "info")
     app._last_point_msg = msg                            # 測試用
     if w is None:
@@ -545,7 +545,9 @@ def action_map(app):
             "offline_mode": lambda: app.set_offline_mode(not app.offline_mode()), "cleanup": app.open_cleanup,
             "plugins": app.open_plugin_dir,
             "panels": app.show_all_panels, "cut_panel": app.toggle_cut_panel, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
-            "pins": app.open_pins, "palette": lambda: CommandPalette(app), "more": app._more_menu, "code": app.copy_python, "methods": app.copy_methods, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
+            "pins": app.open_pins, "palette": lambda: CommandPalette(app), "more": lambda: app._group_menu("cmp"), "proc": lambda: app._toggle_work("proc", True), "shift": lambda: (app._toggle_work("proc", True), app._toggle_work("shift", True)),
+            "align": lambda: (app._toggle_work("proc", True), app._press_proc("offset")), "out": lambda: app._toggle_work("out", True),
+            "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]),
             "datefilter": app.date_menu,

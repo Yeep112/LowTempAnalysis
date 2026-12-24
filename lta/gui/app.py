@@ -50,6 +50,7 @@ from .app_db import DbMixin, CATS             # v2.118.0：「資料庫」那一
 from . import theme as T
 from . import style as ST
 from . import channels_ui
+from . import pickbar, shift_ui, workbar
 from .colors import parse_color, mix, rgb_text
 import json
 import math
@@ -300,6 +301,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._legdrag = None
         self._suspend = False
         self._held_sel, self._last_fill_sel = set(), None    # 被篩選暫時藏起來的選取（取消篩選時選回來）
+        self._work_open, self._work_bar = set(), None        # v2.140.0：圖上方「處理」「輸出」那兩列哪個開著
         self._only_sel = None                                # 「只看選取」：按下時選的 run（None = 沒開）
         self._gen = 0
         self._queue = queue.Queue()
@@ -760,7 +762,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._mode_btn = ttk.Button(right, text=self._hdr_text("mode"), style="Header.TButton",
                                     command=lambda: self.set_ui_mode("完整" if self.ui_simple() else "簡單"))
         self._mode_btn.pack(side="left", padx=(8, 0))
-        Tooltip(self._mode_btn, "🔰 簡單：圖上方只留常用的按鈕、參數只顯示常用的（其他在「⋯ 更多」、進階設定），第一次用的人看得懂；"
+        Tooltip(self._mode_btn, "🔰 簡單：圖上方只留常用的按鈕、參數只顯示常用的（其他在「畫面 ▾」、進階設定），第一次用的人看得懂；"
                                 "🧰 完整：全部的按鈕和參數。點一下切換（記住）")
         self._open_btn = ttk.Button(right, text="▤ 開啟舊檔", style="Header.TButton", command=self.open_file)
         self._open_btn.pack(side="left", padx=(8, 4))
@@ -909,7 +911,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     # ---------------------------------------------------------------- 🔰 簡單 / 🧰 完整（v2.78.0）
     def ui_simple(self):
         """簡單模式：一般人、第一次用的人（使用者 2026-12-18：一般人也要一目瞭然）。
-        圖上方只留圖的設定以外的 ⧉ 複製圖 ＋ ⋯ 更多、不顯示「＋ 輔助」、參數只顯示常用的（進階設定收起來）。
+        圖上方圖的設定三顆收進「畫面 ▾」、不顯示「＋ 輔助」、參數只顯示常用的（進階設定收起來）。
         完整模式 = 原本的全部。"""
         return (getattr(self, "gui_settings", None) or {}).get("ui_mode") == "簡單"
 
@@ -919,7 +921,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         ST.save_settings(self.gui_settings)
         self._adv_session = set()
         self._apply_ui_mode()
-        self.status("🔰 簡單模式：只留常用的按鈕和參數（其他在「⋯ 更多」、進階設定）" if mode == "簡單"
+        self.status("🔰 簡單模式：只留常用的按鈕和參數（其他在「畫面 ▾」、進階設定）" if mode == "簡單"
                     else "🧰 完整模式：全部的按鈕和參數", "info")
         return mode
 
@@ -1348,7 +1350,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._filter_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
         search_tip = ("搜尋的寫法：\n"
                       "・文字：名稱裡有這段字，例如 T_1.6K、I+_1、By\n"
-                      "・104-116：run 範圍\n"
+                      "・261, 289-290, 316：run 編號（逗號或空白分開）→ 按 Enter 全部選起來疊圖，Ctrl+Enter 加到已經選的\n"
                       "・BG=20、BG=-20..20、BG=-20~0、TG=..0、TG=500mV：名稱裡的閘極電壓（單位自動換算）\n"
                       "・T=1..2、T=40..60mK：溫度範圍\n"
                       "・好幾個條件用空白分開 = 全部都要符合\n"
@@ -1356,37 +1358,50 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         Tooltip(self._filter_entry, search_tip)
         self.filter_var.trace_add("write", lambda *a: self._filter_typed())
         self._filter_entry.bind("<Down>", lambda e: (self.show_search_history(), "break")[1])
-        self._filter_entry.bind("<Return>", lambda e: self._remember_search())
-        self._filter_entry.bind("<KP_Enter>", lambda e: self._remember_search())
+        for k_ in ("Return", "KP_Enter"):                    # v2.140.0：Enter = 找到的全部選起來疊圖、Ctrl+Enter = 加到已選的
+            self._filter_entry.bind(f"<{k_}>", lambda e: (pickbar.pick(self), "break")[1])
+            self._filter_entry.bind(f"<Control-{k_}>", lambda e: (pickbar.pick(self, add=True), "break")[1])
+        self._filter_entry.bind("<Escape>", lambda e: (self.filter_var.set(""), "break")[1])
+        self._filter_entry.bind("<FocusIn>", lambda e: pickbar._focus(self, True), add="+")
+        self._filter_entry.bind("<FocusOut>", lambda e: pickbar._focus(self, False), add="+")
+        self.root.bind("<Control-f>", lambda e: (self.focus_search(), "break")[1])
         self._filter_entry.bind("<FocusOut>", lambda e: self._remember_search(), add="+")
+        self._clear_x = tk.Label(fr, text="✕", bg=T.CARD, fg=T.MUTED, font=T.font(10), cursor="hand2", padx=T.px(4))      # 有字才出現
+        self._clear_x.bind("<Button-1>", lambda e: (self.filter_var.set(""), self._filter_entry.focus_set()))
+        Tooltip(self._clear_x, "清掉搜尋（Esc）：清單回到全部，選的那幾筆留著")
+        self._pick_btn = ttk.Button(fr, text="▾", style="Small.TButton", width=0, command=self.show_search_history)
+        self._pick_btn.pack(side="left", padx=(2, 0))
+        Tooltip(self._pick_btn, "▾ 選過的組合：記住現在選的這幾筆（可以取名字）、最近選過的幾組、最近的搜尋")
+        side = self._search_side = tk.Frame(fr, bg=T.CARD)       # 這些篩選放一起：點進搜尋框時先讓開（pickbar.widen）
+        side.pack(side="left")
         # ⭐ / ✗：挑資料用（點清單最左邊那格、或選好後按 S / X）；只看 ⭐、藏起 ✗
         self.only_star_var = tk.BooleanVar(value=False)
         self.hide_x_var = tk.BooleanVar(value=False)
-        b = ttk.Checkbutton(fr, text="只看 ⭐", variable=self.only_star_var, command=self._on_mark_filter)
+        b = ttk.Checkbutton(side, text="只看 ⭐", variable=self.only_star_var, command=self._on_mark_filter)
         b.pack(side="left", padx=(6, 0))
         Tooltip(b, "只列出標了 ⭐ 的 run（點清單最左邊那格，或選好後按 S 標星號）")
-        b = ttk.Checkbutton(fr, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
+        b = ttk.Checkbutton(side, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
         b.pack(side="left", padx=(4, 0))
         self._date_filter = None                         # v2.77.0：📅 只看某幾天（大的資料庫一開只列最近 7 天）
-        self._date_btn = ttk.Button(fr, text="📅", style="Small.TButton", width=0, command=self.date_menu)
+        self._date_btn = ttk.Button(side, text="📅", style="Small.TButton", width=0, command=self.date_menu)
         self._date_btn.pack(side="left", padx=(4, 0))
         Tooltip(self._date_btn, lambda: "📅 只看某幾天量的：今天、最近 3 / 7 天、某一天（每天有幾筆）。"
                                         f"超過 {self.BIG_DB} 筆的大資料庫一開只列最近 7 天，背景也只先讀那幾天的資料。目前："
                                         + self.date_filter_text())
         self._group_filter = None                        # v2.124.0：🏷 只看某一組（第幾次降溫、標籤）
-        self._group_btn = ttk.Button(fr, text="🏷", style="Small.TButton", width=0, command=self.group_menu)
+        self._group_btn = ttk.Button(side, text="🏷", style="Small.TButton", width=0, command=self.group_menu)
         self._group_btn.pack(side="left", padx=(4, 0))
         Tooltip(self._group_btn, lambda: "🏷 只看某一組：這一類的 run 依「第幾次降溫」和「標籤」各有幾筆，點一個就只列那一組"
                                          "（標籤在 run 上按右鍵「🏷 標籤…」加；降溫次數要先設定冷凍機 log）。目前：" + self.group_filter_text())
         self.dir_var = tk.StringVar(value=self.DIR_FILTERS[0])     # 只看 B⊥ / 只看 B∥（有 x/y/z 磁場的資料庫才出現）
-        self._dir_cb = ttk.Combobox(fr, textvariable=self.dir_var, values=list(self.DIR_FILTERS), state="readonly",
+        self._dir_cb = ttk.Combobox(side, textvariable=self.dir_var, values=list(self.DIR_FILTERS), state="readonly",
                                     width=8, font=T.font(9))
         self._dir_cb.bind("<<ComboboxSelected>>", lambda e: self._fill_tree())
         Tooltip(self._dir_cb, lambda: "磁場方向：只看垂直樣品（B⊥，out-of-plane）或只看平行樣品（B∥，in-plane）的量測；"
                                       f"依樣品的 holder（目前 {self.holder()}，有分段時照每一段）。沒有 x / y / z 磁場的 run 會藏起來")
         Tooltip(b, "藏起打 ✗ 的 run（壞掉、中斷、不要的量測；選好後按 X 打叉）")
         # 只放最常用的兩個例子（1366 寬也放得下）；其他寫法在滑鼠提示，太窄時換行而不是被切掉
-        self._search_ex_text = "例：T_1.6K　BG=-20..20　#論文（標籤）　（其他寫法：滑鼠移到搜尋框；↓ 最近的搜尋）"
+        self._search_ex_text = "打 run 編號（261, 289-290）、名稱或 T=1..2，按 Enter 就全部選起來疊圖　（其他寫法：滑鼠移到搜尋框）"
         ex = tk.Label(data, text=self._search_ex_text, bg=T.CARD, fg=T.FAINT,
                       font=T.font(8), anchor="w", justify="left")
         self._search_ex = ex
@@ -1394,6 +1409,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if not self._small_screen():                    # v2.97.0：螢幕矮時範例那一行先不放（多一列給清單）；打錯時才出現警告
             ex.pack(fill="x")
         Tooltip(ex, search_tip)
+        pickbar.build(self, data)                        # v2.140.0：找到幾筆 · 疊圖 · 加到已選的
         one_line(ex)                                    # v2.85.0：範例只佔一行（看不懂的條件才展開成完整的警告）
         self._build_holder_bar(data)                    # 🧲 樣品放在哪一種 holder（有磁場資料、還沒回答時才出現）
         channels_ui.build_bar(self, data)                 # 🔌 主要的軸認不出來時才出現（v2.130.0）
@@ -1451,6 +1467,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.tree.bind("<Home>", lambda e: self._nav_runs(-10 ** 6))
         self.tree.bind("<End>", lambda e: self._nav_runs(10 ** 6))
         self.tree.bind("<Button-1>", self._tree_click_mark, add="+")
+        self.tree.bind("<Button-1>", lambda e: pickbar.click_add(self, e), add="+")     # 「＋ 點選累加」
         for key, mark in (("s", "star"), ("x", "x"), ("S", "star"), ("X", "x")):
             self.tree.bind(f"<KeyPress-{key}>", lambda e, m=mark: (self.toggle_run_mark(m), "break")[1])
         self.tree.bind("<Double-1>", self._tree_double, add="+")
@@ -1473,6 +1490,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._list_tail = (self.desc_line, bf)               # 放不下時先讓出來的（和以前一樣）
         ttk.Button(bf, text="全選", style="Small.TButton", command=self._select_all).pack(side="left")
         ttk.Button(bf, text="清除", style="Small.TButton", command=self._clear_sel).pack(side="left", padx=4)
+        self.click_add_var = tk.BooleanVar(value=False)
+        cab = ttk.Checkbutton(bf, text="點選累加", variable=self.click_add_var)
+        cab.pack(side="left", padx=(0, 4))
+        Tooltip(cab, "勾起來：在清單上點一下就加選，再點一下取消那一筆，不用一直按 Ctrl。"
+                     "要選很多筆：在搜尋框打 run 編號（261, 289-290, 316）按 Enter 更快")
         self.color_btn = ttk.Button(bf, text="● 顏色", style="Small.TButton",
                                     command=lambda: self._color_menu_at(self.color_btn))
         self.color_btn.pack(side="left")
@@ -4516,7 +4538,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             Tooltip(b, tip + "。點一下展開 / 收起這一列（依功能各自記住）")
             self._row_btns[key] = (b, text)
         g = icons.group()
-        self._pipe_btn = ttk.Button(g, text="🧪 資料處理", style="Small.TButton", command=self.open_pipeline)
+        self._pipe_btn = ttk.Button(g, text="🧪 處理", style="Small.TButton", command=lambda: workbar.toggle(self, "proc"))
         self._pipe_btn.pack(side="left")
         self._raw_btn = ttk.Button(g, text="◇ 原始", style="Small.TButton", command=self.toggle_raw)   # v2.115.0
         self._raw_btn.pack(side="left", padx=(4, 0))
@@ -4541,18 +4563,24 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._cut_btn = ttk.Button(g, text="✂ 切線", style="Small.TButton",
                                    command=lambda: self._cuts_ui().cut_menu(self, self._cut_btn))
         self._cut_btn.pack(side="left", padx=(4, 0))
-        self._more_btn = ttk.Button(g, text="⋯ 更多", style="Small.TButton", width=0, command=self._more_menu)
+        # v2.140.0（使用者 2026-12-24「非常多功能都藏在更多裡面…要一個一個尋找」）：不再有「⋯ 更多」，照要做的事分：輸出、比較、畫面
+        self._out_btn = ttk.Button(g, text="⬆ 輸出", style="Small.TButton", width=0, command=lambda: workbar.toggle(self, "out"))
+        Tooltip(self._out_btn, "複製圖、存圖、把數字複製到 Excel／Origin、存 CSV；可以選「現在看到的」或「單純疊圖（原始）」。"
+                               "簡報籃、論文圖板、HTML、Python、傳給 Magic Tool 也在這裡")
+        self._group_btns = {}
+        for key in ("cmp", "view"):
+            b = ttk.Button(g, text=self.MENU_TEXT[key], style="Small.TButton", width=0, command=lambda k=key: self._group_menu(k))
+            self._group_btns[key] = b
+            Tooltip(b, lambda k=key: "、".join(re.sub(r"（.*?）", "", lab).lstrip("✓ ").strip() for lab, _f in self._menu_items(k) if lab))
         self._icon_group_main = g
-        Tooltip(self._more_btn, lambda: "更多：" + "、".join(lab for lab, _f in self._more_items() if lab) +
-                "（比較少用的收在這裡，畫面乾淨一點；找不到某個功能 → 上面的「🔍 找功能」或 Ctrl+K）")
         Tooltip(self._cut_btn, "2D 色圖的切線：一次產生一組（起點、終點、間距，可以用色盤上色）、複製 / 貼上切線位置"
                                "（貼到別的 run、「指定位置的疊圖」也可以）、斜率清單（Ctrl + 拖曳畫斜線量斜率）")
         Tooltip(self._clim_btn, "色階：看色圖的數值分布（直方圖），拖曳上下限、調 gamma（弱訊號不用 log 也看得到）；"
                                 "依功能記住。也可以在色條上點兩下打開")
         Tooltip(self._notes_btn, "分析筆記：每個資料庫一份，自己寫的想法和 AI 給的建議都記在這（附當時的功能、run、圖），"
                                  "也存成 Markdown 檔放在樣品資料夾")
-        Tooltip(self._pipe_btn, "可疊的資料處理：平滑 → 背景相減 → 微分 → log …，每一步可以開關、調順序，"
-                                "套用到所有分析功能；依資料庫記住")
+        Tooltip(self._pipe_btn, lambda: "選好的這幾筆要怎麼處理：平滑、減背景、減平均、對齊 0、微分、正規化、log，一按就好；"
+                                "每個分析都會跟著變，依資料庫記住。現在：" + (PL.describe(self.steps_now()) or "沒有處理"))
         self._tb_group = icons.group(right=True)          # matplotlib 的工具列（🏠←→✥🔍）自己一組：放不下時整組換行，不會被切掉
         g = icons.group(right=True)
         self._icon_group_right = g
@@ -4574,14 +4602,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._icon_btns.update(focus=self._focus_btn, pipe=self._pipe_btn, notes=self._notes_btn, clim=self._clim_btn,
                                cut=self._cut_btn, submean=self._submean_btn, erase=self._erase_btn, raw=self._raw_btn)
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
-                            "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂"),
-                            "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ"), "erase": ("⌫ 修 noise", "⌫"),
-                            "more": ("⋯ 更多", "⋯ 更多"), "raw": ("◇ 原始", "◇原")}
-        self._icon_btns["more"] = self._more_btn
+                            "pipe": ("🧪 處理", "處理"), "out": ("⬆ 輸出", "輸出"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂"),
+                            "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ"), "erase": ("⌫ 修 noise", "修 noise"),
+                            "raw": ("◇ 原始", "◇原")}
+        self._icon_btns["out"] = self._out_btn
         self._icons_compact = False
         for key in self._icon_texts:
             self._apply_icon_text(key)
-        self._apply_overflow()                            # v2.76.0：少用的收進「⋯ 更多」、只在 1D / 2D 有用的只在那邊出現
+        self._apply_overflow()                            # v2.76.0：少用的收進「比較」「畫面」、只在 1D / 2D 有用的只在那邊出現
         icons.bind("<Configure>", self._on_icons_resize, add="+")
         Tooltip(self._focus_btn, "專注模式（F11，或在圖的空白處點兩下）：暫時藏起左欄、中欄、樣式列和文字結果，"
                                  "圖放到最大；再按一次 F11 或 Esc 回來")
@@ -4835,6 +4863,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 _swallowed()
         need = getattr(self, "_icons_full_need", None) or T.px(640)
         self._place_bars_later()
+        tiny = e.width < T.px(520)                       # 很窄（1366 × 125%）：圖的設定三顆收進「畫面 ▾」，少佔一排
+        if tiny != getattr(self, "_icons_tiny", False):
+            self._icons_tiny = tiny
+            self._apply_overflow()
         compact = e.width < need
         if compact != self._icons_compact:
             self._icons_compact = compact
@@ -4845,42 +4877,47 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     # v2.76.0（使用者 2026-12-18「按鈕介面太複雜，一般人也要一目瞭然」）：圖上方那排按鈕
     #   · 只在 1D / 2D 有用的只在那邊出現（色階、切線是 2D 的；橡皮擦是 1D 的）
-    #   · 比較少用的（標籤、釘選、筆記）一律收進「⋯ 更多」；窄螢幕再多收幾個
-    ICON_ORDER = {"main": ("pipe", "raw", "notes", "clim", "submean", "erase", "cut"),
+    #   · 比較少用的（標籤、釘選、筆記）在「比較」「畫面」裡（ICON_IN）；窄螢幕再多收幾個
+    ICON_ORDER = {"main": ("pipe", "erase", "clim", "cut", "raw", "submean", "notes", "out"),
                   "right": ("labels", "copy", "pin", "focus")}
     ICON_ONLY = {"clim": "2D", "cut": "2D"}
-    ICON_MORE = ("labels", "pin", "notes")              # 一律在「⋯ 更多」裡
-    SIMPLE_MORE = ("pipe", "raw", "clim", "submean", "cut", "focus")    # 簡單模式也收進「⋯ 更多」
-    OVERFLOW = ("notes", "clim", "submean", "cut")      # 窄螢幕時也收進「⋯」的按鈕（比較少用的）
+    MENU_TEXT = {"out": "⬆ 輸出", "cmp": "比較 ▾", "view": "畫面 ▾", "proc": "🧪 處理"}
+    #  沒有自己的按鈕、放在哪一個裡面：原始、減平均 → 「處理」那一列；標籤 → 畫面；釘選、筆記 → 比較
+    ICON_IN = {"raw": "proc", "submean": "proc", "labels": "view", "pin": "cmp", "notes": "cmp"}
+    SIMPLE_IN = {"clim": "view", "cut": "view", "focus": "view"}       # 簡單模式再收這幾個
+    OVERFLOW = {"clim": "view", "cut": "view"}                         # 窄螢幕時收進去的
 
     def icon_shown(self, key):
-        """圖上方那排按鈕現在有沒有直接顯示（沒有 → 在「⋯ 更多」裡，或這一類資料用不到）。"""
-        only = self.ICON_ONLY.get(key)
-        if only and only != getattr(self, "category", "1D"):
-            return False
-        if key in self.ICON_MORE:
-            return False
-        if self.ui_simple() and key in self.SIMPLE_MORE:     # v2.78.0 簡單模式：只留 ⧉ 複製圖，其他收進「⋯ 更多」
-            return False
-        return not (getattr(self, "_icons_compact", False) and key in self.OVERFLOW)
+        """圖上方那排按鈕現在有沒有直接顯示（沒有 → 在哪個選單，或這一類資料用不到）。"""
+        return self.icon_where(key) == "bar"
 
     def icon_where(self, key):
-        """按鈕在哪裡（Ctrl+K「只帶我去」、找功能用）："bar"（直接看得到）、"more"（⋯ 更多裡）、"1D" / "2D"（要切過去才有）。"""
+        """按鈕在哪裡（Ctrl+K「只帶我去」、找功能用）："bar"（直接看得到）、"proc" / "cmp" / "view"（在哪一個裡面）、"1D" / "2D"（要切過去才有）。"""
         only = self.ICON_ONLY.get(key)
         if only and only != getattr(self, "category", "1D"):
             return only
-        return "bar" if self.icon_shown(key) else "more"
+        if key in self.ICON_IN:
+            return self.ICON_IN[key]
+        if self.ui_simple() and key in self.SIMPLE_IN:
+            return self.SIMPLE_IN[key]
+        if getattr(self, "_icons_compact", False) and key in self.OVERFLOW:
+            return self.OVERFLOW[key]
+        return "bar"
+
+    def menu_btn(self, where):
+        """「處理」「輸出」「比較」「畫面」那個按鈕。"""
+        return {"proc": self._pipe_btn, "out": self._out_btn}.get(where) or self._group_btns.get(where)
 
     def _icon_anchor(self, key):
-        """選單要從哪個按鈕下面跳出來：按鈕收起來了就從「⋯ 更多」。"""
-        b = getattr(self, "_icon_btns", {}).get(key)
-        return b if b is not None and self.icon_shown(key) else self._more_btn
+        """選單要從哪個按鈕下面跳出來：按鈕收起來了就從收它的那一個。"""
+        w = self.icon_where(key)
+        return self._icon_btns[key] if w == "bar" else (self.menu_btn(w) or self._out_btn)
 
     def _apply_overflow(self):
         btns = getattr(self, "_icon_btns", {})
         try:
-            simple = self.ui_simple()
-            for _key, (b, _t) in (getattr(self, "_row_btns", None) or {}).items():     # 簡單模式：圖的設定三顆收進「⋯ 更多」
+            simple = self.ui_simple() or getattr(self, "_icons_tiny", False)
+            for _key, (b, _t) in (getattr(self, "_row_btns", None) or {}).items():     # 簡單模式：圖的設定三顆收進「畫面」
                 b.pack_forget()
                 if not simple:
                     b.pack(side="left", padx=(0, 4))
@@ -4890,71 +4927,71 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     if b is not None:
                         b.pack_forget()
                 if grp == "main":
-                    self._more_btn.pack_forget()
+                    for b in self._group_btns.values():
+                        b.pack_forget()
                 for key in keys:                            # 照固定的順序重新排（不會因為收起來又放回去而亂掉）
                     b = btns.get(key)
                     if b is not None and self.icon_shown(key):
                         b.pack(side="left", padx=(4, 0) if grp == "main" else (0, 4))
                 if grp == "main":
-                    self._more_btn.pack(side="left", padx=(4, 0))
+                    for b in self._group_btns.values():
+                        b.pack(side="left", padx=(4, 0))
             row = getattr(self, "_icon_row", None)
             if row is not None:
                 row.after_idle(row.reflow)
         except (tk.TclError, AttributeError):
             pass
 
-    def _more_items(self):
-        """「⋯ 更多」裡有什麼：[(文字, 動作)]；("", None) = 分隔線。"""
+    MENU_GROUPS = ("out", "cmp", "view")
+
+    def _menu_items(self, key):
+        """「輸出 → 放進別的地方」「比較」「畫面」裡有什麼：[(文字, 動作)]；("", None) = 分隔線。每一個不要超過十項，新功能照「要做的事」放。"""
         from . import plainbar as _PLB
-        items = [(("✓ " if _PLB.is_on(self) else "") + "ⓘ 白話說明（圖的標題下面一行）", lambda: _PLB.toggle(self))]
-        hid = lambda k: not self.icon_shown(k) and self.icon_where(k) == "more"     # noqa: E731
-        if self.ui_simple():                              # 簡單模式：圖的設定三列、資料處理也從這裡開
-            for key, (_b, text) in (getattr(self, "_row_btns", None) or {}).items():
-                items.append((text + "（圖的設定）", lambda k=key: self._toggle_row(k)))
-            if hid("pipe"):
-                items.append(("🧪 資料處理（平滑、扣背景、微分…）", self.open_pipeline))
-            if hid("raw"):
-                items.append((("✓ " if self.raw_mode else "") + "◇ 原始資料模式（處理先全部關掉）", self.toggle_raw))
-            if hid("erase"):
-                items.append(("⌫ 修 noise（框一段：平滑、補直線、接回去、拿掉）", self.toggle_eraser))
-            if hid("focus"):
-                items.append(("⛶ 專注（只看圖）", self._icon_btns["focus"].invoke))
+        inside = lambda k: self.icon_where(k) == key                               # noqa: E731
+        items = []
+        if key == "out":
+            items = [("🧺 加入簡報籃（Ctrl+B）", self.add_to_basket),
+                     ("🧺 簡報籃：排順序、一次輸出 PowerPoint", self.open_basket),
+                     ("📄 加到論文圖板（Fig 名稱，之後一鍵全部重新匯出）", self.add_to_paper),
+                     ("🌐 存成互動 HTML（對方用瀏覽器縮放、看數值）", self.save_html_dialog),
+                     ("", None),
+                     ("📜 複製成 Python 程式碼（貼進 Jupyter 畫出一樣的圖）", self.copy_python),
+                     ("🧾 複製方法段落（功能、參數、處理、版本 → 貼進論文／紀錄）", self.copy_methods),
+                     ("", None),
+                     ("🗂 成果庫（存過的圖、CSV、結果檔、筆記、論文圖板）", self.open_library)]
+        elif key == "cmp":
+            items = [("🗂 歷史圖（每次畫的圖都記著：勾選幾筆疊在一起比較）", self.open_history),
+                     ("📌 釘選目前的圖（改參數後並排比較）", self.pin_figure),
+                     ("", None),
+                     ("⊞ 數值表（這張圖算出來的數字：點表頭排序、點一列標出那一筆）", self.open_value_table),
+                     ("📈 擬合參數對溫度、閘極（選好幾筆一起擬合 → 畫趨勢，帶誤差棒）", self.open_fit_plot),
+                     ("📊 分析範本：套到很多筆 → 總表、報告", lambda: self.open_summary()),
+                     ("", None),
+                     (self._icon_texts.get("notes", ("📝 筆記", ""))[0].replace("📝 筆記", "📝 分析筆記"), self.open_notes),
+                     ("🌡 冷凍機 log（量測時的溫度）", lambda: self.open_fridge()),
+                     ("🧪 樣品總覽（製程、標籤、這個資料庫的 run）", self.open_sample_overview)]
+        elif key == "view":
+            items = [("✎ 標題、軸標籤、每張子圖的範圍", self.edit_labels)]
+            if self.ui_simple() or getattr(self, "_icons_tiny", False):     # 簡單模式、很窄時：圖的設定三列也從這裡開
+                for k_, (_b, text) in (getattr(self, "_row_btns", None) or {}).items():
+                    items.append((text + "（圖的設定）", lambda k=k_: self._toggle_row(k)))
+            if inside("clim"):
+                items.append(("🎚 色階（直方圖 · gamma）", self.open_clim))
+            if inside("cut"):
+                items.append(("✂ 切線（一組切線、複製貼上、斜率）…",
+                              lambda: self._cuts_ui().cut_menu(self, self.menu_btn("view"))))
             items.append(("", None))
-        if hid("labels"):
-            items.append(("✎ 標題、軸標籤、每張子圖的範圍", self.edit_labels))
-        items.append(("🗂 歷史圖（每次畫的圖都記著：勾選幾筆疊在一起比較）", self.open_history))
-        if hid("pin"):
-            items.append(("📌 釘選目前的圖（改參數後並排比較）", self.pin_figure))
-        if hid("notes"):
-            full = self._icon_texts.get("notes", ("📝 筆記", ""))[0]
-            items.append((full.replace("📝 筆記", "📝 分析筆記"), self.open_notes))
-        if hid("clim"):
-            items.append(("🎚 色階（直方圖 · gamma）", self.open_clim))
-        if hid("submean"):
-            items.append((("✓ " if self.submean_on() else "") + "Δ 減平均（每條掃描減自己的平均）", self.toggle_submean))
-        if hid("cut"):
-            items.append(("✂ 切線（一組切線、複製貼上、斜率）…",
-                          lambda: self._cuts_ui().cut_menu(self, self._more_btn)))
-        items.append(("🌙 深色模式" + ("（開著：點一下回到淺色）" if T.DARK else "（存圖照樣白底）"), self.toggle_dark))
-        items.append((("✓ " if self.rows_side() else "") + "▤ 設定列放在圖的右邊（不把圖往下擠）", self.set_rows_side))
-        items.append((("✓ " if getattr(self, "_undocked", False) else "") + "⧉ 圖拖出成獨立視窗（第二個螢幕）", self.undock_figure))
-        items.append(("🧺 加入簡報籃（Ctrl+B）", self.add_to_basket))
-        items.append(("🧺 簡報籃：排順序、一次輸出 PowerPoint", self.open_basket))
-        items.append(("🧪 樣品總覽（製程、標籤、這個資料庫的 run）", self.open_sample_overview))
-        items.append(("📄 加到論文圖板（Fig 名稱，之後一鍵全部重新匯出）", self.add_to_paper))
-        items.append(("🗂 成果庫（存過的圖、CSV、結果檔、筆記、論文圖板）", self.open_library))
-        items.append(("📊 分析範本：套到很多筆 → 總表、報告", lambda: self.open_summary()))
-        items.append(("📜 複製成 Python 程式碼（貼進 Jupyter 畫出一樣的圖）", self.copy_python))
-        items.append(("🧾 複製方法段落（功能、參數、處理、版本 → 貼進論文／紀錄）", self.copy_methods))
-        items.append(("⊞ 數值表（這張圖算出來的數字：點表頭排序、點一列標出那一筆）", self.open_value_table))
-        items.append(("📈 擬合參數對溫度、閘極（選好幾筆一起擬合 → 畫趨勢，帶誤差棒）", self.open_fit_plot))
-        items.append(("🌐 存成互動 HTML（對方用瀏覽器縮放、看數值）", self.save_html_dialog))
-        items.append(("🌡 冷凍機 log（量測時的溫度）", lambda: self.open_fridge()))
-        items.append(("", None))
-        items.append(("🔍 找功能、設定在哪裡（Ctrl+K）", lambda: self._guide().CommandPalette(self)))
-        items.append(("⌨ 快捷鍵（?）", lambda: self._cheats().show_shortcuts(self)))
-        items.append(("❔ 怎麼做（手動調 B₀、holder、切線…）", lambda: self.show_howto(None)))
+            if inside("focus"):
+                items.append(("⛶ 專注（只看圖）", self._icon_btns["focus"].invoke))
+            items += [((("✓ " if getattr(self, "_undocked", False) else "") + "⧉ 圖拖出成獨立視窗（第二個螢幕）"), self.undock_figure),
+                      ((("✓ " if self.rows_side() else "") + "▤ 設定列放在圖的右邊（不把圖往下擠）"), self.set_rows_side),
+                      ("🌙 深色模式" + ("（開著：點一下回到淺色）" if T.DARK else "（存圖照樣白底）"), self.toggle_dark),
+                      ((("✓ " if _PLB.is_on(self) else "") + "ⓘ 白話說明（圖的標題下面一行）"), lambda: _PLB.toggle(self))]
         return items
+
+    def _more_items(self):
+        """三個選單全部的項目（檢查功能地圖記的位置用）。"""
+        return [it for k in self.MENU_GROUPS for it in self._menu_items(k)]
 
     def save_html(self, path=None, fig=None):
         """存成可以互動的 HTML（v2.77.0，學 arbok-inspector）：瀏覽器打開可以縮放、看數值，不用網路、不用裝軟體。回傳說明。"""
@@ -4976,7 +5013,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         return "互動 HTML：瀏覽器打開可以縮放、看數值"
 
     def save_html_dialog(self):
-        """⋯ 更多 →「🌐 存成互動 HTML」：和存圖一樣（全部的點、量測中的線不存），只是格式是 HTML。"""
+        """輸出 →「🌐 存成互動 HTML」：和存圖一樣（全部的點、量測中的線不存），只是格式是 HTML。"""
         if self.result is None:
             self.status("先畫一張圖，再存成 HTML", "warn")
             return None
@@ -4995,25 +5032,47 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         from . import codegen_ui
         return codegen_ui.show(self)
 
-    def _more_menu(self):
+    def _toggle_work(self, key, on=None):
+        """「🧪 處理」「⬆ 輸出」那一列（workbar）。"""
+        return workbar.toggle(self, key, on)
+
+    def _press_proc(self, key):
+        """打開「處理」裡的某一個（已經開著就不動）。"""
+        if not PL.quick_state(getattr(self, "_pipeline", None), self.category).get(key):
+            workbar.press(self, key)
+
+    def focus_search(self):
+        """Ctrl+F：到搜尋框打 run 編號、名稱。"""
+        self._filter_entry.focus_set()
+        self._filter_entry.icursor("end")
+        self.status("打 run 編號（261, 289-290, 316）、名稱或 T=1..2，按 Enter 全部選起來疊圖；Ctrl+Enter 加到已經選的", "info")
+
+    def _group_menu_build(self, key):
+        """「輸出 → 放進別的地方」「比較」「畫面」的選單（只建、不跳出來）。"""
         m = tk.Menu(self.root, tearoff=0)
-        for label, fn in self._more_items():
+        for label, fn in self._menu_items(key):
             if not label:
                 m.add_separator()
             else:
                 m.add_command(label=label, command=fn)
-        m.add_separator()
-        sample = self.current_sample()                   # v2.55.0：不用回到 Yeep Hub 再按
-        m.add_command(label=f"📤 把樣品 {sample} 傳給 Magic Tool" if sample else "📤 傳給 Magic Tool（檔名看不出樣品編號）",
-                      command=self.send_sample_to_magictool, state="normal" if sample else "disabled")
+        if key == "out":
+            sample = self.current_sample()               # v2.55.0：不用回到 Yeep Hub 再按
+            m.add_command(label=f"📤 把樣品 {sample} 傳給 Magic Tool" if sample else "📤 傳給 Magic Tool（檔名看不出樣品編號）",
+                          command=self.send_sample_to_magictool, state="normal" if sample else "disabled")
         self._last_more_menu = m                          # 測試用
+        return m
+
+    def _popup_menu_at(self, m, widget):
         try:
-            m.tk_popup(self._more_btn.winfo_rootx(), self._more_btn.winfo_rooty() + self._more_btn.winfo_height())
+            m.tk_popup(widget.winfo_rootx(), widget.winfo_rooty() + widget.winfo_height())
         finally:
             try:
                 m.grab_release()
             except Exception:
                 _swallowed()
+
+    def _group_menu(self, key):
+        self._popup_menu_at(self._group_menu_build(key), self.menu_btn(key))
 
     def _set_icon_text(self, key, full, short):
         self._icon_texts[key] = (full, short)
@@ -9542,6 +9601,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             t_ = NZ.note(analysis.name, items, fig._lta_nfix, nz.fixed)
             if t_:
                 res.text = (res.text + "\n" if res.text else "") + t_
+            if fig is self.fig:                              # v2.140.0：電壓頂到上限、減平均的假位移
+                self._curve_notes = workbar.checks(self, items)
+                t_ = shift_ui.report(self, items)
+                if t_:
+                    res.text = (res.text + "\n\n" if res.text else "") + t_
+                if self._curve_notes:
+                    res.text = "\n".join([n_[0] for n_ in self._curve_notes] + ([res.text] if res.text else []))
         except Exception:
             _swallowed()
         if res.title:
@@ -11055,6 +11121,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 r, amp, src = found[0]
                 more = f" 等 {len(found)} 筆" if len(found) > 1 else ""
                 fixes.append((f"〰 激發振幅 run {r}{more}：{amp:g}（{src}）· 每筆可以改…", self.edit_lockin_amps))
+        fixes += [(t_, fn_) for _n, t_, fn_ in getattr(self, "_curve_notes", None) or []]
         need = (H.feature(a.name) or {}).get("min_items", 1)
         if len(items) < need:
             rows = self._rows_with_T()
@@ -11105,6 +11172,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self.root.update_idletasks()
             self._show_cards([] if partial else (getattr(res, "cards", None) or []))
             self._refresh_panel_strip()
+            workbar.refresh(self)
+            if not partial:
+                pickbar.note_plotted(self, [it.run_id for it in items])
             self._refresh_channel_box(items)
             self._set_hint(f"計算中，先顯示已完成的 {partial[0]} / {partial[1]} 筆…" if partial
                            else (self._folded_hint(res) or res.hint or self._next_hint(a, items)))
@@ -11625,6 +11695,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._plain_bar.pack_forget()
                 bar_.pack(fill="x", pady=(T.px(2), T.px(2)))
                 return
+            wb_ = getattr(self, "_work_bar", None)
+            if wb_ is not None:                              # v2.140.0「處理」「輸出」開著：放在同一個位置
+                self._plain_bar.pack_forget()
+                wb_.pack(fill="x", pady=(T.px(2), T.px(2)))
+                return
             if getattr(self, "_done_msg", "") and time.time() < getattr(self, "_done_until", 0):
                 self._done_lab.configure(text=self._done_msg)
                 self._done_row.pack(fill="x", pady=(T.px(2), 0))
@@ -11858,6 +11933,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._tools.append(EraserTool(self))        # v2.72.0：⌫ 修 noise（沒開時不做事）
             from .interact import SplitTool
             self._tools.append(SplitTool(self))         # v2.74.0：疊圖中間的分界可以拖
+            self._tools.append(shift_ui.ShiftTool(self))    # v2.140.0：手動平移（沒開時不做事）
         except Exception:
             _swallowed()
 
@@ -11866,7 +11942,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             hv = hover or self.hover
             if str(getattr(toolbar, "mode", "")):
                 return
-            if getattr(self, "_eraser_on", False) and event.name != "motion_notify_event" \
+            if shift_ui.grabbing(self) and event.name != "motion_notify_event" \
                     and getattr(event, "button", None) == 1 and toolbar is getattr(self, "toolbar", None):
                 return                                   # ⌫ 修 noise 開著：左鍵給橡皮擦（EraserTool）
             if event.name == "button_press_event":

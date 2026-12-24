@@ -216,8 +216,11 @@ class RunsMixin:
         only = getattr(self, "_only_sel", None)
         if only is not None:                                 # 「只看選取」：只列按下時選的那幾筆（檢查有沒有選錯）
             runs = [r for r in runs if str(r.run_id) in only]
-        from ..core.runfilter import value_condition
-        for tok in self.filter_var.get().split():
+        from ..core.runfilter import value_condition, split_runs
+        want_, toks_ = split_runs(self.filter_var.get())     # v2.140.0：261, 289-290, 316 = 這幾筆都列出來
+        if want_:
+            runs = [r for r in runs if any(a <= r.run_id <= b for a, b in want_)]
+        for tok in toks_:
             if tok.startswith(("#", "-#")) and len(tok.lstrip("-#")) >= 1:     # v2.77.0：#論文 = 有這個標籤；-#壞 = 沒有
                 want = tok.lstrip("-#").lower()
                 neg = tok.startswith("-")
@@ -701,6 +704,8 @@ class RunsMixin:
         if self._dead:
             return None
         w = event.widget
+        if "shift" in self._work_open and w is self.canvas.get_tk_widget():       # 手動平移開著、焦點在圖上：↑↓ 是微調那一條
+            return "break"
         try:
             cls = w.winfo_class()
         except Exception:
@@ -747,6 +752,11 @@ class RunsMixin:
         if again:
             self.tree.selection_set(again)
         self._last_fill_sel = set(again)
+        try:
+            from . import pickbar as PB
+            PB.refresh(self)
+        except Exception:
+            _swallowed()
         self._autofit_columns()
         self._suspend = False
         self._update_count()
@@ -762,8 +772,13 @@ class RunsMixin:
         """有看不懂的條件（例如 BG=2O）時，在搜尋框下面那行說原因；沒問題就回到範例文字。"""
         from ..core.runfilter import token_problem
         ex = getattr(self, "_search_ex", None)
-        probs = [m for m in (token_problem(t) for t in self.filter_var.get().split()) if m]
+        from ..core.runfilter import tokens
+        probs = [m for m in (token_problem(t) for t in tokens(self.filter_var.get())) if m]
         self._search_problem = probs[0] if probs else ""
+        from . import pickbar as PB
+        PB.refresh(self)
+        if not probs and self.filter_var.get().strip():
+            return                                           # 有找到幾筆那一行了，範例先不放
         if ex is None:
             return
         try:
@@ -822,10 +837,10 @@ class RunsMixin:
         pins = list(self.gui_settings.get("search_pinned") or [])
         hist = [h for h in (self.gui_settings.get("search_history") or []) if h not in pins]
         cur = " ".join(self.filter_var.get().split())
-        if not hist and not pins and not cur:
-            self.status("還沒有搜尋紀錄：打好搜尋按 Enter（或點到別的地方）就會記住", "info")
-            return None
         menu = tk.Menu(self.root, tearoff=0)
+        from . import pickbar as PB
+        PB.fill_menu(self, menu)                             # v2.140.0：記住的組合、最近選過的
+        menu.add_command(label="最近的搜尋" if hist or pins else "最近的搜尋：還沒有（打好搜尋按 Enter 就會記住）", state="disabled")
         use = (lambda t: (self.filter_var.set(t), self._remember_search(), self._filter_entry.icursor("end")))
         for h in pins:
             menu.add_command(label="📌 " + h, command=lambda t=h: use(t))

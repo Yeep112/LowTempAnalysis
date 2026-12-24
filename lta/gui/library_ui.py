@@ -250,7 +250,7 @@ class LibraryWindow:
     def board_reexport(self):
         ents = self._bsel() or list(self.board)
         if not ents:
-            self.app.status("論文圖板還是空的：⋯ 更多 →「📄 加到論文圖板」", "info")
+            self.app.status("論文圖板還是空的：⬆ 輸出 → 放進別的地方 → 「📄 加到論文圖板」", "info")
             return None
         return reexport(self.app, ents, done=lambda n, fail: self._fill_board())
 

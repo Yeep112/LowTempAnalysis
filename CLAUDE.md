@@ -118,6 +118,8 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
 - 要能在 **Python 3.9**（量測電腦 qcodes 0.38.1）執行：每個檔案開頭 `from __future__ import annotations`，
   不用 `match`、`zip(strict=)`、`tomllib`（要有 tomli 備援）、numpy 2 才有的函式（`np.trapezoid` 要有備援）。
 - 新功能要有測試：數值放 `selftest.py` 的 `check_*`，介面流程放 GUI 自我測試（雲端會實際開視窗）。
+- **圖上方的按鈕照「要做什麼」分**（使用者 2026-12-24：「非常多功能都藏在更多裡面…要一個一個尋找」）：處理、修 noise、輸出、比較、畫面，沒有「⋯ 更多」。
+  新功能放進適合的那一個（`app._menu_items`、`workbar`），每個選單最多十項（自我測試會擋），放不下就再分，不要又變成一長串。
 - 新按鈕要有 `Tooltip`；新的一鍵動作加進 `helptext.ACTIONS` 與 `gui/guide.py`（Ctrl+K 搜尋得到）。
 - 改了功能要更新 `release.json` 的 notes，必要時更新 `README.md`、說明卡片。
 - AI 連線（MCP）權限：擁有者的電腦可以讀和改（走可以復原的介面路徑）；其他使用者只能看；發佈只有擁有者。

@@ -88,7 +88,7 @@ def add(app, note=""):
             _remove_png(old)
         items = items[-MAX_ITEMS:]
     save(items)
-    app.status(f"🧺 加進簡報籃（現在 {len(items)} 張）：⋯ 更多 →「🧺 簡報籃」排順序、輸出 PowerPoint", "ok")
+    app.status(f"🧺 加進簡報籃（現在 {len(items)} 張）：⬆ 輸出 → 放進別的地方 → 「🧺 簡報籃」排順序、輸出 PowerPoint", "ok")
     return entry
 
 
@@ -201,7 +201,7 @@ class BasketWindow:
         except tk.TclError:
             pass
         pad = T.px(10)
-        tk.Label(win, text="看到要的圖按「🧺 加入簡報籃」（⋯ 更多、Ctrl+B）；這裡排順序、寫備註，最後一次輸出一份 PowerPoint。",
+        tk.Label(win, text="看到要的圖按「🧺 加入簡報籃」（⬆ 輸出 → 放進別的地方，或 Ctrl+B）；這裡排順序、寫備註，最後一次輸出一份 PowerPoint。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=T.px(560), justify="left").pack(anchor="w", padx=pad, pady=(pad, 4))
         self.tree = ttk.Treeview(win, columns=("k", "title", "runs", "note"), show="headings", height=12)
         for c, h, w in (("k", "#", 36), ("title", "圖", 260), ("runs", "run", 120), ("note", "備註（點兩下改）", 220)):

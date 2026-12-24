@@ -1,6 +1,6 @@
 """💬 白話列（v2.137.0）：圖的標題下面一行，不用符號說這張圖在看什麼；點一下打開小視窗：圖上怎麼看、結果卡的符號是什麼意思。
 
-簡單模式預設開、完整模式預設關（「⋯ 更多」或「? 說明」可以開關，會記住）。內容在 lta/plain.py，不連網。
+簡單模式預設開、完整模式預設關（「畫面 ▾」或「? 說明」可以開關，會記住）。內容在 lta/plain.py，不連網。
 另外是「還沒開資料」時蓋在中間欄的說明（cover）：以前第一次打開就看到一整排不能用的參數。
 """
 from __future__ import annotations
@@ -23,10 +23,14 @@ def toggle(app, on=None):
     on = (not is_on(app)) if on is None else bool(on)
     app.gui_settings["plain_on"] = on
     ST.save_settings(app.gui_settings)
+    if on and getattr(app, "_work_open", None):              # 「處理」「輸出」佔著同一個位置：先收起來，不然打開了看不到
+        from . import workbar
+        app._work_open.clear()
+        workbar.show(app)
     app._relayout_head()
     if not on:
         close(app)
-    app.status("白話說明：圖的標題下面那一行，點它看更多" if on else "白話說明收起來了（「⋯ 更多」可以再打開）", "info")
+    app.status("白話說明：圖的標題下面那一行，點它看更多" if on else "白話說明收起來了（「畫面 ▾」可以再打開）", "info")
     return on
 
 

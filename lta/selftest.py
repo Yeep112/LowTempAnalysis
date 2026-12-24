@@ -2313,6 +2313,124 @@ def check_auto_lines():
     return f"{n_line} 條線，最多差 {worst:.1f} 格（掃描範圍的 {100 * worst / 400:.1f} %）；沒有轉變 9 次都沒有誤報"
 
 
+def check_plateau_align():
+    """12 個溫度的 IV：Ic+ 470–558 μA、每條各加 ±2.5 mV 的 DC 偏移、兩端頂到上限。對齊平台之後和真正的偏移差多少；「減平均」反而推開平台。
+    沒有平台的（直線、tanh、很小的 Ic）用電流 0 附近的值；手動平移排在自動對齊後面、微分前面。"""
+    from .core import plateau as PT, pipeline as PL, curvecheck as CC, repair as RP
+    rng = np.random.default_rng(3)
+    crv, offs = [], []
+    for k in range(12):
+        cur = np.linspace(-550e-6, 550e-6, 1001)
+        v = np.where(cur > (470 + 8 * k) * 1e-6, 0.115, 0.0) + np.where(cur < -170e-6, -0.02 - (abs(cur) - 170e-6) * 600, 0)
+        offs.append(rng.uniform(-2.5e-3, 2.5e-3))
+        crv.append((cur, np.clip(v, -0.1, 0.115) + offs[-1] + rng.normal(0, 5e-5, 1001)))
+    got = [PT.find(x, y) for x, y in crv]
+    err = max(abs(g["level"] - o) for g, o in zip(got, offs))
+    assert all(g["ok"] for g in got) and err < 2e-5, err
+    st = [PL.new_step("offset")]
+    st[0]["how"] = PL.PLATEAU
+    done = [PL.run_1d(x, y, st)[1] for x, y in crv]
+    flat = [float(np.median(y[np.abs(crv[0][0]) < 100e-6])) for y in done]
+    assert np.ptp(flat) < 2e-5, np.ptp(flat)
+    a, b = CC.mean_shift(crv)
+    assert abs(b - np.ptp(offs)) < 3e-5 and a > 6e-3, (a, b, "減平均要抓得到把平台推開")
+    assert CC.mean_shift(crv[:1]) is None
+    z = np.linspace(-1e-3, 1e-3, 1001)
+    for nm, y in (("直線", 300 * z), ("tanh", 0.1 * np.tanh(z / 3e-4)), ("很小的 Ic", np.where(abs(z) < 2e-5, 0, np.sign(z) * (abs(z) - 2e-5) * 50))):
+        g = PT.find(z, y + 2e-3 + rng.normal(0, 1e-5, z.size))
+        assert not g["ok"] and abs(g["level"] - 2e-3) < 1.5e-3 * np.ptp(y), (nm, g)
+    zz = np.linspace(0, 1e-3, 501)
+    g = PT.find(zz, np.where(zz < 5e-4, 0, 0.1) + 2e-3 + rng.normal(0, 1e-5, 501))
+    assert g["ok"] and abs(g["level"] - 2e-3) < 1e-5, "只往一邊掃也要找得到"
+    y = crv[0][1].copy()
+    y[500] += 0.05
+    y[520:523] = np.nan
+    assert abs(PT.find(crv[0][0], y)["level"] - offs[0]) < 2e-5, "平台上有一個跳點、缺幾點不影響"
+    # 頂到上限：每一條各自拿掉，往上跳的地方留著
+    x1, y1, = PL.run_1d(*crv[0], [PL.new_step("unclip")])[:2]
+    assert x1.max() < 480e-6 and x1.min() > -320e-6 and y1.max() - offs[0] > 0.11, (x1.min(), x1.max(), "跳的那一段不能切掉")
+    keys = [q["key"] for q in PL.with_shift([dict(key="smooth"), dict(key="offset"), dict(key="deriv"), dict(key="log")], 1.0)]
+    assert keys == ["smooth", "offset", "_shift", "deriv", "log"]
+    assert [q["key"] for q in PL.with_shift([dict(key="deriv")], 1.0)] == ["_shift", "deriv"]
+    assert np.allclose(PL.run_1d(z, 300 * z, PL.with_shift(st, 1e-3))[1], 300 * z + 1e-3, atol=1e-6), "先自動對齊、再加手動的"
+    RP.clear()
+    try:
+        RP.set_shift(5, "V", 1e-3)
+        RP.add_raw(5, "V", {"op": "line", "i": [3, 6]})
+        RP.set_shift(5, "V", 2e-3)
+        assert RP.shift_of(5, "V") == 2e-3 and RP.count(5) == 1, "平移只有一個值，不算在「修過幾處」"
+        s0 = json.loads(json.dumps(RP.to_store()))
+        RP.load_store(s0)
+        assert RP.to_store() == s0 and RP.shift_of(5, "V") == 2e-3
+        RP.set_shift(5, "V", 0)
+        assert RP.shift_of(5, "V") == 0 and RP.count(5) == 1
+        RP.load_store({"raw": {"5": {"V": [{"op": "shift", "dy": "x"}, {"op": "shift", "dy": float("nan")}]}}})
+        assert not RP.RAW
+    finally:
+        RP.clear()
+    return f"平台對齊誤差 {err * 1e6:.0f} μV（偏移 ±2.5 mV）；減平均會把平台推開 {a * 1e3:.1f} mV（原本差 {b * 1e3:.1f} mV）"
+
+
+def check_pick_and_table():
+    """v2.140.0（使用者 2026-12-24）：打 run 編號選資料、圖上的數據變成表（一筆一欄；範圍不同 → 各自的 X）、一鍵處理的順序、電壓頂到上限的提醒。"""
+    from .core import runfilter as RF, figdata as FD, curvecheck as CC, pipeline as PL
+    from matplotlib.figure import Figure
+    for t, want in (("261, 289-290, 316", [(261, 261), (289, 290), (316, 316)]), ("261 316", [(261, 261), (316, 316)]),
+                    ("261、290，366", [(261, 261), (290, 290), (366, 366)]), ("run 261, Run290", [(261, 261), (290, 290)]),
+                    ("10 - 12, 15", [(10, 12), (15, 15)]), ("316-310 5", [(310, 316), (5, 5)])):
+        assert RF.split_runs(t) == (want, []), (t, RF.split_runs(t))
+    for t in ("261", "104-116", "T_1.6K", "IV_I+_16,V+_17", "BG=-20..20 T=1..2", "12 T=1.6"):
+        assert RF.split_runs(t) == ([], t.split()), (t, RF.split_runs(t), "以前的寫法要照舊")
+    assert RF.split_runs("I=-1, 261, 262") == ([(261, 261), (262, 262)], ["I=-1"])
+    fig = Figure()
+    ax, bx, cx = fig.subplots(1, 3)
+    x = np.linspace(-1, 1, 11)
+    ax.plot(x, x, label="1 K (3)")
+    ax.plot(x, 2 * x, label="2 K (4)")
+    ax.axhline(0)
+    ax.axvline(0.5)
+    ax.plot([0.1], [0.1], "o", gid="nohover")
+    ax.plot(x, 9 * x, label="藏起來")[0].set_visible(False)
+    ax.set_xlabel("I (μA)")
+    ax.set_ylabel(r"$dV/dI$ (Ω)")
+    bx.plot(x, x, label="a")
+    bx.plot(2 * x, x, label="b")
+    cx.plot(x, x)
+    cx.set_visible(False)
+    tabs = FD.tables(fig)
+    assert len(tabs) == 2 and tabs[0]["header"] == ["I (μA)", "1 K (3) | dV/dI (Ω)", "2 K (4) | dV/dI (Ω)"], [t["header"] for t in tabs]
+    assert len(tabs[1]["header"]) == 4, "橫軸不一樣：每一筆自己的 X、Y"
+    h, rows = FD.to_rows(tabs)
+    assert len(rows) == 11 and len(h) == 8 and all(len(r_) == 8 for r_ in rows) and h[3] == ""
+    got = np.array([[float(r_[k]) for k in (0, 1, 2)] for r_ in rows])
+    assert np.allclose(got, np.c_[x, x, 2 * x]), "數字要和圖上一樣"
+    assert len(FD.as_tsv(h, rows).split("\n")) == 12
+    p = None
+    for w in ("log", "deriv", "smooth", "offset"):
+        p = PL.quick_toggle(p, w, "1D")
+    assert [st["key"] for st in PL.active_steps(p, "1D")] == ["smooth", "offset", "deriv", "log"], "不管按的順序，先平滑、最後才取 log"
+    p = PL.quick_toggle(p, "deriv2", "1D")
+    assert PL.short_tags(PL.active_steps(p, "1D")).count("二次微分") == 1 and PL.quick_state(p, "1D")["deriv2"] and not PL.quick_state(p, "1D")["deriv"]
+    p = PL.quick_toggle(p, "deriv2", "1D")
+    assert not PL.quick_state(p, "1D")["deriv2"] and PL.quick_state(p, "1D")["log"]
+    p["on"] = False
+    assert [st["key"] for st in PL.active_steps(PL.quick_toggle(p, "norm", "1D"), "1D")] == ["norm"], "總開關關著時，以前的步驟不能一起跑出來"
+    assert set(PL.STEPS) == set(PL.QUICK_RANK), "新的處理步驟要排進 QUICK_RANK"
+    rng = np.random.default_rng(1)
+
+    def iv(lim):
+        cur = np.linspace(-lim, lim, 1001)
+        v = np.where(abs(cur) < 130e-6, 0, np.sign(cur) * (abs(cur) - 100e-6) * 480)
+        return cur, np.clip(v, -112e-3, 107e-3) + rng.normal(0, 2e-5, 1001)
+    assert CC.flat_ends(*iv(250e-6)) is None
+    lo, hi, v = CC.flat_ends(*iv(500e-6))
+    assert abs(lo + 333e-6) < 6e-6 and abs(hi - 323e-6) < 6e-6 and abs(v - 112e-3) < 1e-3, (lo, hi, v)
+    z = np.linspace(-1, 1, 1001)
+    for nm, y in (("直線", 5 * z), ("飽和的 tanh", np.tanh(3 * z)), ("超導平台", np.where(abs(z) < 0.5, 0, z)), ("次方", np.sign(z) * abs(z) ** 0.3)):
+        assert CC.flat_ends(z, y + rng.normal(0, 0.005, z.size)) is None, nm
+    return f"平台從 {hi * 1e6:.0f} μA 開始（真值 323）"
+
+
 def check_repair_truth():
     """tanh 曲線加 1 % 雜訊，中間一段雜訊放大 20 倍、一段平移、色圖一條壞掉、三條跳掉：平滑、直線補、接回去之後對照沒有雜訊的真值；沒選到的點一點都不動。"""
     from .core import repair as RP
@@ -8377,7 +8495,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app._apply_overflow()
                     root.update()
                     for _k76 in _shown:                       # 窄視窗（雲端）時 OVERFLOW 的也收進「⋯ 更多」
-                        _exp76 = "more" if (app._icons_compact and _k76 in app.OVERFLOW) else "bar"
+                        _exp76 = app.OVERFLOW[_k76] if (app._icons_compact and _k76 in app.OVERFLOW) else "bar"
                         assert app.icon_where(_k76) == _exp76 and app.icon_shown(_k76) == (_exp76 == "bar"), \
                             (_c76, _k76, app._icons_compact)
                     for _k76 in _hidden:
@@ -8387,29 +8505,36 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     assert ("🎚" in _labs76) == (_c76 == "2D" and app._icons_compact), _labs76
                     _packed76 = app._icon_group_main.pack_slaves() if hasattr(app._icon_group_main, "pack_slaves") else None
                     if _packed76 is not None and isinstance(_packed76, (list, tuple)):
-                        assert app._more_btn in _packed76 and app._notes_btn not in _packed76, _packed76
+                        assert app._out_btn in _packed76 and all(b_ in _packed76 for b_ in app._group_btns.values()), _packed76
+                        assert app._notes_btn not in _packed76 and app._raw_btn not in _packed76, _packed76
+                    # v2.140.0（使用者 2026-12-24「非常多功能都藏在更多裡面」）：照要做的事分，每個選單不超過十項、沒有重複
+                    for _g76 in app.MENU_GROUPS:
+                        _it76 = [l_ for l_, _f in app._menu_items(_g76) if l_]
+                        assert 3 <= len(_it76) <= 10, (_g76, len(_it76), "選單太長要再分，不要又變成一長串")
+                    _all76 = [l_ for l_, _f in app._more_items() if l_]
+                    assert len(set(_all76)) == len(_all76), _all76
                 app.category = "1D"
                 app._apply_overflow()
-                assert app.icon_where("clim") == "2D" and app.icon_where("notes") == "more"
-                # 找功能：收在「⋯ 更多」的按鈕 → 閃「⋯ 更多」、狀態列說在裡面；2D 才有的 → 說要切到 2D
+                assert app.icon_where("clim") == "2D" and app.icon_where("notes") == "cmp" and app.icon_where("raw") == "proc"
+                # 找功能：收在「比較」「畫面」的按鈕 → 閃那一個、狀態列說在裡面；2D 才有的 → 說要切到 2D
                 from .gui import guide as _G76
                 _G76.point_action(app, "icons: 📌 釘選")
-                assert "⋯ 更多" in app._last_point_msg, app._last_point_msg
+                assert "比較" in app._last_point_msg, app._last_point_msg
                 _G76.point_action(app, "icons: 🎚 色階")
                 assert "2D" in app._last_point_msg, app._last_point_msg
-                _G76.point_action(app, "icons: ⋯ 更多 → 📌 釘選目前的圖")
-                assert "⋯ 更多" in app._last_point_msg, app._last_point_msg
+                _G76.point_action(app, "icons: 比較 → 📌 釘選目前的圖")
+                assert "比較" in app._last_point_msg, app._last_point_msg
                 _cmp76 = app._icons_compact                 # 窄螢幕：按鈕只剩圖示也找得到
                 try:
                     app._icons_compact = True
                     for _k76 in app._icon_texts:
                         app._apply_icon_text(_k76)
                     app._apply_overflow()
-                    for _w76 in ("icons: 📌 釘選", "icons: Δ 減平均", "icons: ⋯ 更多 → 📝 分析筆記"):
+                    for _w76 in ("icons: 📌 釘選", "icons: Δ 減平均", "icons: 比較 → 📝 分析筆記"):
                         _G76.point_action(app, _w76)
-                        assert "⋯ 更多" in app._last_point_msg, (_w76, app._last_point_msg)
+                        assert "比較" in app._last_point_msg or "處理" in app._last_point_msg, (_w76, app._last_point_msg)
                     _G76.point_action(app, "icons: ⌫ 修 noise")
-                    assert "⋯ 更多" not in app._last_point_msg and "2D" not in app._last_point_msg, app._last_point_msg
+                    assert "›  ›" not in app._last_point_msg and "2D" not in app._last_point_msg, app._last_point_msg
                 finally:
                     app._icons_compact = _cmp76
                     for _k76 in app._icon_texts:
@@ -8480,8 +8605,10 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             from .gui.widgets import Tooltip as _Tp137
             _keep137 = (app.gui_settings.get("plain_on"), app.gui_settings.get("auto_pick"), [int(i_) for i_ in app.tree.selection()])
             try:
+                _plot_done()                                     # 換選取、換功能之後的那次重畫先畫完（不然開始頁還在）
                 assert not app._plain_bar.winfo_manager() or app.ui_simple(), "完整模式預設不顯示白話那一行"
-                assert _PB137.toggle(app, True) and app._plain_bar.winfo_manager() == "pack" and app._plain_text
+                assert _PB137.toggle(app, True) and app._plain_bar.winfo_manager() == "pack" and app._plain_text, (
+                    app._plain_bar.winfo_manager(), app._plain_text, app._work_open, app._noise_bar, app.current[app.category].name)
                 _w137 = _PB137.show(app)
                 root.update()
                 assert _w137 is not None and app._plain_win is not None and _PB137.show(app) is None and app._plain_win is None, "再點一次要收起"
@@ -9844,8 +9971,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 keep_pins = list(app.gui_settings.get("search_pinned") or [])
                 app.pin_search("BG=-10..10")
                 mp = app.show_search_history(post=False)
-                lab0 = mp.entrycget(0, "label")
-                assert not isinstance(lab0, str) or lab0 == "📌 BG=-10..10", lab0
+                labs_ = _menu_labels(mp)                     # v2.140.0：上面多了記住的組合；釘選的在「最近的搜尋」第一個
+                k0_ = next((k_ for k_, l_ in enumerate(labs_) if l_.startswith("最近的搜尋")), None)
+                assert not labs_ or labs_[k0_ + 1] == "📌 BG=-10..10", labs_
                 mp.destroy()
                 for k_ in range(20):                                 # 新的搜尋很多也不會把釘選的擠掉
                     app.filter_var.set(f"T_{k_}K")
@@ -10257,6 +10385,183 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _SPK.count(_rid) == 0 and not app._eraser_on, "再按一次橡皮擦要套用（放回）"
             app.toggle_eraser(True)
             app.toggle_eraser(False)
+            # v2.140.0（使用者 2026-12-24）：打 run 編號 → Enter 疊圖；「處理」一按就好；「輸出」選現在看到的 / 單純疊圖
+            from .gui import pickbar as _PK40, workbar as _WB40
+            _iv40 = [int(r_) for r_ in runs["iv"]]
+            _pipe40 = json.dumps(_WB40.PL.normalize(app._pipeline))
+            _set40 = dict(app.gui_settings)
+            _sel40 = lambda: sorted(int(i_) for i_ in app.tree.selection())      # noqa: E731
+            try:
+                app.set_pipeline({"on": False, "scope": "全部", "steps": []})
+                app.features.select("曲線（IV / VI）")
+                app.tree.selection_set([str(_iv40[0])])
+                _plot_done()
+                app.filter_var.set(f"{_iv40[1]}, {_iv40[3]}-{_iv40[4]}, 99999, {runs['map'][0]}")
+                assert _PK40.pick(app) == [_iv40[1], _iv40[3], _iv40[4]] == _sel40() and not app._held_sel, _sel40()
+                _msg40 = app._found_tip
+                assert "99999" in _msg40 and str(runs["map"][0]) in _msg40 and app._found_row.winfo_manager(), _msg40
+                app.filter_var.set(f"{_iv40[5]} {_iv40[6]}")
+                assert _PK40.pick(app, add=True) == sorted([_iv40[1], _iv40[3], _iv40[4], _iv40[5], _iv40[6]]) == _sel40(), "Ctrl+Enter = 加到已選的"
+                assert not app.filter_var.get() and not app._found_row.winfo_manager(), "加完要可以接著打下一批"
+                _plot_done()
+                assert sorted(it.run_id for it in app.last_items) == _sel40() and app._view["sel_recent"]["1D"][0] == _sel40()
+                _keep40 = _sel40()
+                assert _PK40.save_named(app, "Fig 2a") == "Fig 2a"
+                app.tree.selection_set([str(_iv40[0])])
+                _plot_done()
+                _m40 = app.show_search_history(post=False)
+                _labs40 = [str(_m40.entrycget(k_, "label")) for k_ in range((_m40.index("end") or 0) + 1) if _m40.type(k_) != "separator"] \
+                    if hasattr(_m40, "entrycget") and isinstance(_m40.index("end"), int) else []
+                assert not _labs40 or (any("Fig 2a" in l_ for l_ in _labs40) and any("記住現在選的" in l_ for l_ in _labs40)), _labs40
+                assert _PK40.use_group(app, _keep40, "Fig 2a") == _keep40 == _sel40()
+                _PK40.forget_named(app, "Fig 2a")
+                app.filter_var.set("沒有這種名稱zzz")
+                assert _PK40.pick(app) == [] and _sel40() == [], "找不到時不能亂選"
+                app.filter_var.set("")
+                root.update()
+                assert _sel40() == _keep40, "找不到、清掉搜尋之後，原本選的要回來"
+                # 點選累加：點一下加選、再點一下取消
+                _row40 = str(_iv40[2])
+                app.tree.see(_row40)
+                root.update()
+                _bb40 = app.tree.bbox(_row40, "run")
+                if _bb40:
+                    _ev40 = type("E", (), dict(x=_bb40[0] + _bb40[2] // 2, y=_bb40[1] + 6, state=0))()
+                    assert _PK40.click_add(app, _ev40) is None, "沒勾就照原本的"
+                    app.click_add_var.set(True)
+                    _g40 = _PK40.click_add(app, _ev40)
+                    assert _g40 == "break" and _sel40() == sorted(_keep40 + [_iv40[2]]), (_g40, _sel40(), _keep40, _iv40, _bb40)
+                    _PK40.click_add(app, _ev40)
+                    assert _sel40() == _keep40
+                    app.click_add_var.set(False)
+                _plot_done()
+                # 「處理」：一按就開、順序自己排、Ctrl+Z；開著時和修 noise 同一個位置
+                _raw40 = _WB40.FD.tables(app.fig)[0]
+                app._toggle_work("proc", True)
+                assert app._work_bar.winfo_manager() == "pack" and not app._work_bar._chips["deriv"].cget("bg") == _WB40.T.ACCENTS["1D"]["main"]
+                _x40 = [c_.winfo_reqwidth() for c_ in app._work_bar._chips.values()]
+                _WB40.press(app, "deriv")
+                _WB40.press(app, "smooth")
+                _plot_done()
+                assert [st_["key"] for st_ in app.steps_now()] == ["smooth", "deriv"]
+                assert app._work_bar._chips["deriv"].cget("bg") == _WB40.T.ACCENTS["1D"]["main"], "開著的要看得出來"
+                assert [c_.winfo_reqwidth() for c_ in app._work_bar._chips.values()] == _x40, "開關時旁邊的不能移位"
+                app.features.select("微分 dV/dI · dI/dV")
+                _plot_done()
+                assert "再微分" in app._work_bar._twice.cget("text"), "本來就會微分的分析：要提醒會多微一次"
+                app.features.select("曲線（IV / VI）")
+                _plot_done()
+                assert app._work_bar._twice.cget("text") == ""
+                # 「輸出」：單純疊圖在背景畫，畫面、設定、原始資料模式都不變；數據不含疊圖平移
+                app._toggle_work("out", True)
+                assert "微分" in app._work_bar._now_tip
+                _p40 = app._param_var(app.current["1D"].store_key, next(q_ for q_ in app.current["1D"].global_params if q_.key == "offset"))
+                _p40.set("5")
+                _plot_done()
+                _state40 = (app.raw_mode, json.dumps(app._pipeline), app.current["1D"].name, app.fig.axes[0].get_ylabel(), len(app.fig.axes[0].lines))
+                _h40, _r40, _n40 = _WB40.table(app, "raw")
+                assert _h40 == _raw40["header"] and len(_r40) == len(_raw40["cols"][0]), (_h40, _raw40["header"])
+                assert np.allclose([float(q_[1]) for q_ in _r40], _raw40["cols"][1], rtol=1e-6), "單純疊圖 = 沒有處理的原始數字"
+                assert _state40 == (app.raw_mode, json.dumps(app._pipeline), app.current["1D"].name, app.fig.axes[0].get_ylabel(), len(app.fig.axes[0].lines))
+                _h40b, _r40b, _ = _WB40.table(app, "now")
+                assert "/d" in _h40b[1] and np.nanmax([abs(float(q_[-1])) for q_ in _r40b if q_[-1]]) < 0.9 * max(
+                    np.nanmax(np.abs(ln_.get_ydata())) for ln_ in app.fig.axes[0].lines if len(ln_.get_xdata()) > 50), "疊圖平移不能算進數據"
+                _p40.set("0.0")
+                _plot_done()
+                _h40c, _r40c, _ = _WB40.table(app, "both")
+                assert len(_h40c) == len(_h40) + 1 + len(_h40b) and _h40c[1].startswith("原始 ")
+                assert _WB40.copy_data(app, "both").count("\n") == len(_r40c)
+                _d40 = TMP.mkdtemp("lta_out_")
+                _got40 = _WB40.save_figure(app, "both", os.path.join(_d40, "a.png"))
+                assert [os.path.basename(q_) for q_ in _got40] == ["a.png", "a_原始.png"] and all(os.path.getsize(q_) > 5000 for q_ in _got40)
+                with open(_WB40.save_data(app, "now", os.path.join(_d40, "a.csv")), encoding="utf-8-sig") as _f40:
+                    assert _f40.readline().count(",") == len(_h40b) - 1
+                TMP.remove(_d40)
+                # 手動平移：點線選那一筆、上下拖、↑↓、打數字；記在資料上，Ctrl+Z；文字結果寫每一筆移多少
+                from .gui import shift_ui as _SH40
+                from .core import repair as _RP40
+                _RP40.clear()
+                _WB40.press(app, "offset")
+                _plot_done()
+                assert "整條平移" in app.result.text and "對齊平台" in app.result.text, app.result.text[:200]
+                assert "對齊平台" in app.proc_tags()
+                app._toggle_work("shift", True)
+                assert not _SH40.lines(app) and "微分" in app._work_bar._sh_hint.cget("text"), "微分的圖不能拖（移多少意思不同）"
+                app.set_pipeline({"on": False, "scope": "全部", "steps": []})
+                _plot_done()
+                _lines40 = _SH40.lines(app)
+                assert len({q_[0] for q_ in _lines40}) == len(_keep40)
+                _tool40 = next(t_ for t_ in app._tools if isinstance(t_, _SH40.ShiftTool))
+                _rid40, _ax40, _ln40, _k40 = _lines40[2]
+                _ch40 = _SH40._channel(next(it_ for it_ in app.last_items if it_.run_id == _rid40))
+                _j40 = len(_ln40.get_xdata()) - 3
+                _pt40 = _ax40.transData.transform((_ln40.get_xdata()[_j40], _ln40.get_ydata()[_j40]))
+                _E40 = lambda dy_: type("E", (), dict(x=float(_pt40[0]), y=float(_pt40[1]) + dy_, button=1, inaxes=_ax40, key=""))()      # noqa: E731
+                _y40 = np.array(_ln40.get_ydata(), float)
+                _tool40.on_press(_E40(0))
+                assert app._shift_run == _rid40, (app._shift_run, _rid40)
+                _tool40.on_motion(_E40(20))
+                _tool40.on_release(_E40(20))
+                _per40 = _ax40.transData.inverted()
+                _want40 = float(_per40.transform((0, 20))[1] - _per40.transform((0, 0))[1])
+                assert abs(_RP40.shift_of(_rid40, _ch40) - _want40 * _k40) < 1e-6 * abs(_want40 * _k40) + 1e-15, (_RP40.shift_of(_rid40, _ch40), _want40 * _k40)
+                _plot_done()
+                _new40 = next(q_ for q_ in _SH40.lines(app) if q_[0] == _rid40)
+                assert np.allclose(np.array(_new40[2].get_ydata()) * _new40[3], (_y40 + _want40) * _k40, rtol=1e-6, atol=1e-12), "放開之後線要停在拖到的地方"
+                assert all(np.array_equal(np.array(q_[2].get_ydata()), np.array(p_[2].get_ydata())) or q_[3] != p_[3]
+                           for q_, p_ in zip(_SH40.lines(app), _lines40) if q_[0] != _rid40), "別的線一點都不能動"
+                assert "手動平移 1 筆" in app.proc_tags() and "↕" in str(app.tree.set(str(_rid40))[app.tree["columns"][3]]) and "手動" in app.result.text
+                _d40 = _RP40.shift_of(_rid40, _ch40)
+                _SH40.nudge(app, -1)
+                assert _RP40.shift_of(_rid40, _ch40) < _d40
+                app._work_bar._sh_var.set("0.5")
+                _SH40.typed(app)
+                assert abs(_RP40.shift_of(_rid40, _ch40) - 0.5 * _SH40.scale(app)[0]) < 1e-12
+                app._work_bar._sh_var.set("亂打")
+                assert _SH40.typed(app) is None and _RP40.shift_of(_rid40, _ch40), "打錯不能把原本的弄掉"
+                app.undo()
+                app.undo()
+                assert abs(_RP40.shift_of(_rid40, _ch40) - _d40) < 1e-15, "Ctrl+Z 一步一步回去"
+                assert _SH40.clear_all(app) == 1 and not _RP40.RAW
+                app._toggle_work("shift", False)
+                _plot_done()
+                # 以前「沒有可匯出的數據」的：上下對照、色圖
+                app.features.select("曲線 + 微分 上下對照")
+                _plot_done()
+                assert not app.result.export and "" in _WB40.table(app)[0], "兩張子圖左右並排"
+                app.toggle_eraser(True)
+                assert app._work_bar is None and app._noise_bar is not None, "同一個位置，一次只有一種"
+                app._toggle_work("proc", True)
+                assert app._noise_bar is None and app._work_bar is not None
+                app.toggle_raw(True)
+                _plot_done()
+                assert app._work_bar._chips["raw"].cget("bg") == _WB40.T.ACCENTS["1D"]["main"]
+                _WB40.press(app, "norm")
+                assert not app.raw_mode, "原始資料模式開著時按處理：先關掉，不然看不到效果"
+                app.kind_bar.select("2D:field")
+                wait()
+                app.tree.selection_set(app.tree.get_children()[0])
+                app.features.select("色圖（量測值）+ 點擊切線")
+                _plot_done()
+                assert app._work_bar._cat == "2D"
+                _h40d, _r40d, _ = _WB40.table(app, "raw")
+                _z40 = next(im_ for ax_ in app.fig.axes for im_ in list(ax_.images) + list(ax_.collections) if hasattr(im_, "_lta_mapkey")).lta_grid
+                assert len(_r40d) == len(_z40[1]) and len(_h40d) == len(_z40[0]) + 1, "色圖 = 橫軸 × 縱軸的矩陣，不含切線"
+            finally:
+                from .core import repair as _RP40
+                _RP40.clear()
+                app._work_open.clear()
+                _WB40.show(app)
+                if app.raw_mode:
+                    app.toggle_raw(False)
+                app.set_pipeline(json.loads(_pipe40))
+                app.gui_settings.update({k_: v_ for k_, v_ in _set40.items() if app.gui_settings.get(k_) != v_})
+                app.filter_var.set("")
+                app.kind_bar.select("1D")
+                wait()
+                app.tree.selection_set([str(runs["iv"][0])])
+                app.features.select("曲線（IV / VI）")
+                _plot_done()
             # v2.139.0（使用者 2026-12-24）：⌫ 修 noise：不管看的是哪個分析，都能在圖上選一段修
             from .core import repair as _RP39
             from .gui import noise_ui as _NZ39
@@ -10734,13 +11039,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.features.select("曲線（IV / VI）")
             _plot_done()
             _lap("v2.78.0：簡單模式、歷史圖存檔＋筆記、範本程式碼、樣品標籤")
-            # 🔰 簡單模式：圖上方只留常用的；圖的設定三顆、資料處理在「⋯ 更多」；不顯示 ＋ 輔助；進階設定收起
+            # 🔰 簡單模式：圖上方只留常用的；圖的設定三顆在「畫面 ▾」；不顯示 ＋ 輔助；進階設定收起
             app.set_ui_mode("簡單")
             try:
-                assert app.ui_simple() and not app.icon_shown("pipe") and app.icon_where("pipe") == "more"
+                assert app.ui_simple() and app.icon_shown("pipe") and app.icon_shown("out"), "處理、輸出在簡單模式也要直接看得到"
                 assert app.icon_shown("copy")
                 _labs78 = [l_ for l_, _f in app._more_items()]
-                assert any(l_.startswith("🎨 樣式") for l_ in _labs78) and any("資料處理" in l_ for l_ in _labs78), _labs78
+                assert any(l_.startswith("🎨 樣式") for l_ in _labs78) and any(l_.startswith("⛶") for l_ in _labs78), _labs78
                 assert not app._adv_open("任何功能"), "簡單模式進階設定收起來"
                 app._toggle_adv("任何功能")
                 assert app._adv_open("任何功能"), "簡單模式點一下這次打開"
@@ -11727,6 +12032,8 @@ def main(gui=True, log=print, only=None):
         rep.check("白話說明：每個功能一句話、符號解釋、平常講的話找得到", check_plain_words)
         rep.check("小電流的樣品：預設值自動配合、Ic vs T 直接從 I–V 找（對照已知答案）", check_small_samples)
         rep.check("自動找轉折線：1–3 個轉變、nA 到 mA（對照已知答案）", check_auto_lines)
+        rep.check("對齊超導平台（DC drift）、手動平移、頂到上限", check_plateau_align)
+        rep.check("打 run 編號選資料、圖上數據變成表、一鍵處理的順序、電壓上限提醒", check_pick_and_table)
         rep.check("⌫ 修 noise：平滑、直線補、接回去（對照已知答案）", check_repair_truth)
         rep.check("⌫ 修 noise：修原始資料所有功能都跟著變、放回一模一樣、存取", lambda: check_repair(db, runs))
         rep.check("霍爾斜率和誤差：混 R_xx、不等距、漂移、零點差（對照已知答案）", check_hall_truth)
