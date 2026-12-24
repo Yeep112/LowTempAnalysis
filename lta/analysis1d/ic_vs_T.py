@@ -185,12 +185,19 @@ def gather(items, p, progress=None):
         items = sorted(items, key=lambda it: (it.T is None, it.T or 0, it.run_id))
         data = ST.compute(items, p)
         names = [l["name"] for l in data["lines"]]
+        if data.get("auto"):                                 # 自動找的線可能只有 outer：沒有的曲線就不列
+            defs = [c for c in defs if c[1] in names and c[2] in names]
         runs = [q["run_id"] for q in data["processed"]]
         tab = ST.steps.table(data["results"], data["lines"], runs)
         Ts = np.array([q["T"] for q in data["processed"]], float)
         pos = {n: np.array([tab[r][n] for r in runs]) * 1e-3 for n in names}
-        source = f"選取的 {len(runs)} 筆 run（轉折點追蹤的設定與手動修改）"
+        source = f"選取的 {len(runs)} 筆 run（轉折點追蹤" + ("自動找的線與手動修改）" if data.get("auto") else "的設定與手動修改）")
         note = duplicate_note(items)
+        if data.get("auto") and not data["manual"] and len({ST.base_name(n) for n in names}) == 1:
+            Ts_, pos_, defs_, n_ = direct_positions(items)    # 只有一個轉變：用斜率最大的位置（台階法是「開始變大」，會偏小 1–3 %）
+            if n_ >= 3:
+                Ts, pos, defs = Ts_, pos_, defs_
+                source = f"選取的 {len(items)} 筆 run（只有一個轉變，直接從 I–V 找斜率變化最大的位置，{n_} 筆找得到）"
     zero_T = parse_floats(p["extra_zero_T"], "額外 Ic = 0 的溫度")
     Ts, pos, Ic = apply_rules(Ts, pos, defs, p, zero_T)
     if _nothing(Ic) and p.get("ic_source") != SOURCES[2] and not str(p.get("csv", "")).strip():

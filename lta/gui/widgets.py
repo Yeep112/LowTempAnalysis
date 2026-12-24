@@ -825,12 +825,12 @@ class FeatureList(tk.Frame):
 
     def _set_desc(self, lab, text):
         """功能的說明最多兩行（v2.134.0；以前有的長到六行，一個畫面只看得到三四個功能）；完整的在滑鼠提示。"""
-        import tkinter.font as tkfont
         lab._lta_desc = text
         if getattr(lab, "_lta_desc_tip", None) is None:
             lab._lta_desc_tip = Tooltip(lab, lambda: lab._lta_desc if lab.cget("text").endswith("…") else "")
         try:
-            measure = tkfont.Font(font=lab.cget("font")).measure
+            font_ = lab.cget("font")
+            measure = lambda t: text_width(font_, t)         # noqa: E731
             lab.configure(text=T.cjk_wrap(fit_text(text, 2 * self._wrap - T.px(24), measure)))
         except (tk.TclError, TypeError):
             lab.configure(text=T.cjk_wrap(text))
@@ -1465,11 +1465,32 @@ def two_lines(full, width, measure):
     return first + ("\n" + fit_text(rest, width, measure) if rest else "")
 
 
+_FONTS, _WIDTHS = {}, {}
+
+
+def text_width(font, text):
+    """文字寬度（像素），有快取（v2.138.0）。一次量測要問 Tk 一趟，中文字型要找備用字型、特別慢；
+    一行提示要二分搜尋量 7 次，每畫一張圖有十幾行 → 量到佔畫圖時間的一成多。"""
+    import tkinter.font as tkfont
+    fk = (str(font), id(getattr(tk, "_default_root", None)))     # 換了視窗（測試）：字型物件不能共用
+    key = (fk, text)
+    v = _WIDTHS.get(key)
+    if v is None:
+        f = _FONTS.get(fk)
+        if f is None:
+            if len(_FONTS) > 60:
+                _FONTS.clear()
+            f = _FONTS[fk] = tkfont.Font(font=font)
+        if len(_WIDTHS) > 6000:
+            _WIDTHS.clear()
+        v = _WIDTHS[key] = f.measure(text)
+    return v
+
+
 def one_line(label, text=None, expand=False, lines=1):
     """v2.85.0（第二份清單「圖上方併成 1–2 列」「功能說明一行」）：Label 平常只佔一行，放不下的部分變「…」，
     滑鼠移上去看完整的。expand=True：點一下展開成完整的幾行，再點一下收回一行（記在 label._lta_open）。
     one_line(label) 安裝；one_line(label, 文字) 換文字（完整的記在 label._lta_full）。"""
-    import tkinter.font as tkfont
     if not getattr(label, "_lta_one", False):
         label._lta_one = True
         label._lta_open = False
@@ -1482,11 +1503,16 @@ def one_line(label, text=None, expand=False, lines=1):
                 if label._lta_open:
                     label.configure(text=label._lta_full, wraplength=max(w, 80))
                     return
-                f = tkfont.Font(font=label.cget("font"))
+                font = label.cget("font")
                 ww = w if w > 20 else 10 ** 6
-                txt = (two_lines(label._lta_full, ww, f.measure) if getattr(label, "_lta_lines", 1) >= 2
-                       else fit_text(label._lta_full, ww, f.measure))
+                key = (label._lta_full, ww, str(font), getattr(label, "_lta_lines", 1))
+                if key == getattr(label, "_lta_fit", (None,))[:4] and label.cget("text") == label._lta_fit[4]:
+                    return                                   # 一樣的字、一樣的寬度：不用再量
+                m = lambda t: text_width(font, t)            # noqa: E731
+                txt = (two_lines(label._lta_full, ww, m) if getattr(label, "_lta_lines", 1) >= 2
+                       else fit_text(label._lta_full, ww, m))
                 label.configure(wraplength=0, text=txt)
+                label._lta_fit = key + (txt,)
             except tk.TclError:
                 pass
         label._lta_refit = refit

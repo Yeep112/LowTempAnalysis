@@ -1316,6 +1316,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         vp.add_pane(data, stretch=True, minsize=T.px(150))
         vp.add_pane(prm, stretch=True, minsize=T.px(260))
         self._mid_panes = (data, prm)
+        vp.bind("<ButtonRelease-1>", lambda e: self.root.after_idle(self._mid_dragged), add="+")
         self._mid_btns = {}
 
         def big_btn(parent, key):                    # v2.80.0：⇱ 放大（清單或參數用整個中欄）
@@ -1469,6 +1470,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.tree.bind("<Leave>", lambda e: self._show_desc(None), add="+")
         bf = tk.Frame(data, bg=T.CARD)
         bf.pack(fill="x", pady=(6, 4))
+        self._list_tail = (self.desc_line, bf)               # 放不下時先讓出來的（和以前一樣）
         ttk.Button(bf, text="全選", style="Small.TButton", command=self._select_all).pack(side="left")
         ttk.Button(bf, text="清除", style="Small.TButton", command=self._clear_sel).pack(side="left", padx=4)
         self.color_btn = ttk.Button(bf, text="● 顏色", style="Small.TButton",
@@ -1974,6 +1976,50 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         except (tk.TclError, TypeError, ValueError):
             pass
 
+    # ---------------------------------------------------------------- v2.138.0：run 很少時清單縮矮，高度讓給參數
+    LIST_FIT_MAX = 10
+
+    def _fit_list_soon(self):
+        job = getattr(self, "_fitlist_job", None)
+        if job is None and not self._dead:
+            self._fitlist_job = self.root.after(120, self._fit_list)
+
+    def _fit_list(self):
+        """清單只有幾筆時：不留空白列，分隔線往上移；筆數變多就回到原本的位置（_mid_base）。自己拖過分隔線 → 這次開著就不再自動動。
+        只改畫面，存起來的永遠是原本的位置。"""
+        self._fitlist_job = None
+        vp, data = getattr(self, "_mid_paned", None), (getattr(self, "_mid_panes", None) or (None,))[0]
+        if self._dead or vp is None or data is None or getattr(self, "_mid_focus", None) or getattr(self, "_focus", None) \
+                or getattr(self, "_mid_manual", False) or self.db is None:
+            return None
+        try:
+            n = len(self.tree.get_children())
+            self.tree.configure(height=max(3, min(n or self.LIST_FIT_MAX, self.LIST_FIT_MAX)))
+            pos = int(vp.get_sash(0) or 0)
+            fitted = getattr(self, "_mid_fitted", None)
+            if fitted is None or abs(pos - fitted) > 3:      # 現在的位置就是原本的（不是上次縮的）
+                self._mid_base = pos
+            base = self._mid_base
+            data.update_idletasks()
+            full = int(data.winfo_reqheight()) + T.px(4)
+            tail = sum(int(w.winfo_reqheight()) + T.px(8) for w in getattr(self, "_list_tail", ()))
+            tight = int(self.param_scroll.winfo_height() or 0) + pos - base < T.px(260)      # 參數區本來就矮（筆電）：先給參數
+            want = base if not 0 < n < self.LIST_FIT_MAX else (full - tail if tight or full > base else full)
+            new = max(min(base, want), T.px(150))
+            if abs(new - pos) > 3:
+                vp.set_sash(0, new)
+            self._mid_fitted = new if new < base - 3 else None
+            return new
+        except (tk.TclError, TypeError, ValueError):
+            return None
+
+    def _mid_dragged(self, e=None):
+        """放開分隔線：真的移動過才算「自己拖的」。"""
+        pos = self._mid_paned.get_sash(0)
+        ref = getattr(self, "_mid_fitted", None) or getattr(self, "_mid_base", None)
+        if pos is not None and ref is not None and abs(pos - ref) > 3 and not getattr(self, "_mid_focus", None):
+            self._mid_manual, self._mid_fitted = True, None
+
     def _init_sash(self):
         """分隔線位置：用上次關閉時的位置，沒有就用預設比例。"""
         saved = self.gui_settings.get("panes") or {}
@@ -2025,6 +2071,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 main = [self._main_paned.get_sash(i) for i in range(2)]
             mid = (getattr(self, "_mid_saved", None) if getattr(self, "_mid_focus", None)
                    else self._mid_paned.get_sash(0))          # 放大中：存放大之前的位置
+            if getattr(self, "_mid_fitted", None) is not None and mid is not None and abs(mid - self._mid_fitted) <= 3:
+                mid = self._mid_base                          # 筆數少而自動縮矮的：存原本的位置
             panes = dict(old, main=main, mid=mid)
             if self._text_open and not getattr(self, "_focus", None):
                 panes["right"] = self._right_paned.get_sash(0)

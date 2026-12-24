@@ -14,6 +14,7 @@ import tkinter as tk
 
 from . import theme as T
 from . import fx
+from .widgets import text_width
 
 IDLE_W, IDLE_H = 54, 6          # 平常：一小條
 OPEN_H = 26                     # 展開的高度
@@ -157,8 +158,7 @@ class Island:
         if not text:
             return T.px(IDLE_W), T.px(IDLE_H)
         try:
-            import tkinter.font as tkfont
-            tw = tkfont.Font(root=self.cv, font=T.font(9, "bold")).measure(text)
+            tw = text_width(T.font(9, "bold"), text)
         except tk.TclError:
             tw = 8 * len(text)
         return tw + T.px(46), T.px(OPEN_H)

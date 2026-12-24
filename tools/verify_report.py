@@ -27,6 +27,8 @@ CASES = [
     ("check_hall_truth", "霍爾 R_H 和 ± 誤差：混 R_xx、磁場不等距、零點差、漂移"),
     ("check_edges_truth", "描出 Ic 邊界：電流點很密、雜訊大"),
     ("check_landau_fit", "Landau fan：從谷的位置找電容 C（介電層厚度）和 V₀"),
+    ("check_auto_lines", "自動找轉折線：1–3 個轉變、nA 到 mA、三種雜訊"),
+    ("check_small_samples", "小電流樣品的 Ic vs T（T_c 對照真值）"),
     ("check_dynes_fulton", "超電流分布 J(x)（Dynes–Fulton）"),
     ("check_ic_slope_method", "切換電流 Ic：斜率法（μV / nA 小訊號）"),
     ("check_b0_fallback", "找磁場中心 B₀：門檻法失效時改用斜率法"),

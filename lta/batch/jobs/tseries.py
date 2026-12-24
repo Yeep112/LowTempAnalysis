@@ -214,7 +214,7 @@ def dvdi_vs_T(ctx, job):
         STR._i_vs_T(ax, dict(lines=steps.normalize_lines(lines), results=transitions),
                     {"unit": job.get("I_vs_T_unit", "mA")})
         ax.set_xlabel("Temperature (K)", fontsize=16)
-        ax.set_ylabel(f"I ({job.get('I_vs_T_unit', 'mA')})", fontsize=16)
+        ax.set_ylabel(ax.get_ylabel(), fontsize=16)          # 小電流的樣品單位會自動換（v2.138.0）
         ax.tick_params(labelsize=14)
         fig.tight_layout()
         ctx.save(fig, "transition_I_vs_T")

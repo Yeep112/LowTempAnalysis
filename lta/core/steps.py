@@ -270,6 +270,8 @@ def detect(processed, lines, median_uA=9.0, step_window=15.0, max_missing=1, min
                     step = np.nan
                 else:
                     found = find_step(I_uA, left, right, side, lo, hi, float(line.get("min_step", 0.1)))
+                    if line.get("seen") is not None and p["T"] not in line["seen"]:
+                        found = None                         # 自動找的線：那個溫度看不出是哪一條，不要硬湊一個點
                     if found is None:
                         k0 = int(np.argmin(np.abs(I_uA - np.clip(g, min(lo, hi), max(lo, hi)))))
                         empty[name].append(dict(run_id=p["run_id"], T=p["T"], I_uA=float(I_uA[k0]),
@@ -302,6 +304,135 @@ def detect(processed, lines, median_uA=9.0, step_window=15.0, max_missing=1, min
             empty[name].append(dict(run_id=p["run_id"], T=p["T"], I_uA=float(I_uA[k0]),
                                     y=float(y[k0]), removed=False))
     return results, empty
+
+
+# ---------------------------------------------------------------------------
+# 自動找轉折線（v2.138.0）：預設的位置是原本 notebook 那個樣品的，換樣品時一條都找不到
+# ---------------------------------------------------------------------------
+AUTO_NAMES = ("outer", "inner", "center")            # 由外往內
+
+
+def floored_log(I_uA, V_mV, frac=0.012):
+    """log₁₀(dV/dI)，雜訊以下的部分壓成平的（超導段的 dV/dI ≈ 0，取 log 之後全是雜訊，會被當成台階）。
+    回傳 (I 中點 μA, log, 一格 μA, 視窗點數)。"""
+    I, V = np.asarray(I_uA, float), np.asarray(V_mV, float)
+    d = np.diff(V) / np.diff(I) * 1e3                           # mV/μA = kΩ → Ω
+    x = (I[:-1] + I[1:]) / 2
+    ok = np.isfinite(d)
+    x, d = x[ok], d[ok]
+    if x.size < 20:
+        return x, np.log10(np.maximum(np.abs(d), 1e-6)), np.nan, 0
+    k = max(3, int(round(frac * x.size)) | 1)
+    sm = median_filter(d, size=k, mode="nearest")
+    c = np.convolve(np.pad(sm, k // 2, mode="edge"), np.ones(k) / k, "valid")
+    noise = 1.4826 * np.median(np.abs(np.diff(d) - np.median(np.diff(d)))) / np.sqrt(2)
+    top = float(np.percentile(np.abs(c), 90))
+    floor = max(3 * noise / np.sqrt(k), 3e-3 * top, 1e-9)
+    return x, np.log10(np.maximum(c, floor)), float(np.median(np.diff(x))), k
+
+
+def _side_steps(x, y, k, min_step=0.12, top=3):
+    """一筆的一側（x > 0 往外）：往上跳的台階 [(位置, 高度)]，由大到小，最多 top 個。"""
+    w = max(3, 2 * k)
+    n = x.size
+    if n < 4 * w:
+        return []
+    c = np.concatenate([[0.0], np.cumsum(y)])
+    i = np.arange(w, n - w)
+    score = (c[i + w] - c[i] - (c[i] - c[i - w])) / w
+    r = np.diff(y)
+    noise = 1.4826 * np.median(np.abs(r - np.median(r)))        # 平滑過 → 相鄰點相關，門檻放寬
+    thr = max(min_step, 6 * noise)
+    out = []
+    s = score.copy()
+    while len(out) < top:
+        j = int(np.argmax(s))
+        if s[j] < thr:
+            break
+        near = np.abs(i - i[j]) <= w                            # 位置：台階左右平均的重心
+        ww = np.clip(score[near], 0, None)
+        out.append((float((x[i[near]] * ww).sum() / ww.sum()), float(s[j])))
+        s[np.abs(i - i[j]) <= 2 * w] = -np.inf
+    return out
+
+
+def _link(cands, Ts):
+    """各溫度的候選 → 連成線，由低溫往高溫。線不會交叉（外圈一直在外面），而且同一個樣品的幾條會一起縮：
+    用「和上一個溫度相比縮了多少」最一致的配法，不是單純接最近的（高溫時外圈會縮到內圈上一次的位置）。
+    可以跳過 1 個溫度。回傳 [{溫度序號: (位置, 高度)}]。"""
+    from itertools import combinations
+    tracks, shrink = [], 0.0
+    for q in range(len(Ts)):
+        free = sorted(cands[q], key=lambda c: -c[0])
+        act = sorted((t for t in tracks if q - max(t) <= 2), key=lambda t: -t[max(t)][0])
+        n = min(len(act), len(free))
+        best, costs = None, []
+        for ta in combinations(range(len(act)), n):
+            for ca in combinations(range(len(free)), n):
+                r = np.array([np.log(max(free[c][0], 1e-300) / max(act[t][max(act[t])][0], 1e-300)) for t, c in zip(ta, ca)])
+                if n and np.abs(r).max() > 1.6:
+                    continue
+                cost = float(np.var(r) + 0.3 * np.mean(r - shrink) ** 2 + 3.0 * np.mean(np.clip(r - 0.02, 0, None) ** 2)) if n else 0.0
+                costs.append(cost)
+                if best is None or cost < best[0]:
+                    best = (cost, ta, ca, float(np.mean(r)) if n else shrink)
+        used = set()
+        if n and len(act) != len(free) and len(costs) > 1 and sorted(costs)[1] - best[0] < 0.12:
+            continue                                         # 只剩幾條、看不出是哪一條：不猜（留空位，使用者可以拖曳補）
+        if best is not None and n:
+            for t, c in zip(best[1], best[2]):
+                act[t][q] = free[c]
+                used.add(c)
+            shrink = min(best[3], 0.0)
+        tracks += [{q: c} for k, c in enumerate(free) if k not in used]
+    return tracks
+
+
+def auto_lines(curves):
+    """curves: [(T, I μA, V mV)]。→ (lines（normalize 過的格式）, [每筆的 (x, log)], 說明) 或 lines = []（找不到）。"""
+    order = sorted(range(len(curves)), key=lambda a: curves[a][0])
+    prof = [floored_log(curves[a][1], curves[a][2]) for a in range(len(curves))]
+    Ts = [curves[a][0] for a in order]
+    need = 2 if len(Ts) < 4 else 3
+    found = {}
+    step = float(np.nanmedian([p[2] for p in prof])) if prof else np.nan
+    if not np.isfinite(step):
+        return [], prof, step
+    for side, sg in (("neg", -1.0), ("pos", 1.0)):
+        cands = []
+        for a in order:
+            x, y, _dx, k = prof[a]
+            m = x * sg > 0
+            xx, yy = (x * sg)[m], y[m]
+            o = np.argsort(xx)
+            cands.append(_side_steps(xx[o], yy[o], k))
+        tr = [t for t in _link(cands, Ts) if len(t) >= need]
+        tr.sort(key=lambda t: (-len(t), -np.mean([v[1] for v in t.values()])))
+        found[side] = sorted(tr[:3], key=lambda t: -t[min(t)][0])
+    n = max(len(v) for v in found.values())
+    # 兩側配對：只有一側有的線也留著；照最低溫的位置由外往內命名
+    lines = []
+    if n == 0:
+        return [], prof, step
+    base = max(found.values(), key=len)
+    for side, sg in (("neg", -1), ("pos", 1)):
+        used = set()
+        for t in found[side]:
+            pos0 = np.mean([v[0] for v in t.values()])
+            j = min((a for a in range(len(base)) if a not in used), default=None,
+                    key=lambda a: abs(np.mean([v[0] for v in base[a].values()]) - pos0))
+            if j is None:
+                continue
+            used.add(j)
+            w = 2 * np.median([p[3] for p in prof]) * step
+            lines.append(dict(name=f"{AUTO_NAMES[j]} {'-' if sg < 0 else '+'}", side=side,
+                              guess_uA=[[Ts[q], sg * v[0]] for q, v in sorted(t.items())], search_uA=float(1.5 * w),
+                              min_step=float(max(0.1, 0.4 * np.median([v[1] for v in t.values()]))),
+                              window_uA=float(w), max_missing=2, seen=sorted(Ts[q] for q in t)))
+    order_ = {f"{b} {s}": k for k, (b, s) in enumerate([(AUTO_NAMES[0], "-"), (AUTO_NAMES[1], "-"), (AUTO_NAMES[2], "-"),
+                                                       (AUTO_NAMES[2], "+"), (AUTO_NAMES[1], "+"), (AUTO_NAMES[0], "+")])}
+    lines.sort(key=lambda l: order_[l["name"]])
+    return lines, prof, step
 
 
 def table(results, lines, runs):

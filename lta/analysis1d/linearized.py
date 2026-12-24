@@ -50,7 +50,8 @@ def auto_edges(it, neg, pos, width):
         return neg, pos, False
     if np.count_nonzero((I < neg) & (I >= neg - width)) >= 3 and np.count_nonzero((I > pos) & (I <= pos + width)) >= 3:
         return neg, pos, False
-    return float(f"{AUTO_FRAC * I.min():.3g}"), float(f"{AUTO_FRAC * I.max():.3g}"), True
+    q = np.sort(I)                                           # 點很少的：每側至少留 3 點可以擬合
+    return max(float(f"{AUTO_FRAC * q[0]:.3g}"), float(q[3])), min(float(f"{AUTO_FRAC * q[-1]:.3g}"), float(q[-4])), True
 
 
 def auto_note(items, p):

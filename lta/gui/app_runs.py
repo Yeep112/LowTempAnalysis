@@ -751,6 +751,7 @@ class RunsMixin:
         self._suspend = False
         self._update_count()
         self._update_conditions()
+        self._fit_list_soon()
         try:
             self.root.after_idle(self._place_seg_marks)   # holder 換了的地方畫分隔線（等清單排好位置）
         except tk.TclError:

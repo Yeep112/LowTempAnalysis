@@ -19,15 +19,22 @@ UNITS = ["mA", "μA"]
 PAIR_COLORS = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#17becf"]
 RED = "#e11d1d"
 
+FINDS = ["自動判斷（設定不合用才自動找）", "一律自動找", "照下面的設定"]
+_MAN = lambda p: p.get("find") != FINDS[1]          # noqa: E731
+
 PARAMS = [
+    P("find", "轉折線怎麼找", FINDS[0], choices=FINDS,
+      tip="自動找：每個溫度找 log dV/dI 往上跳的台階，照「幾條會一起往內縮」連成線（最多 outer、inner、center 三條），不用填位置，任何電流大小都可以；"
+          "看不出是哪一條的溫度留空，可以拖曳補。自動判斷：下面的設定還是預設、而且這些資料的電流根本掃不到預設的位置時才自動找。"
+          "位置是電阻開始變大的地方，會比斜率最大的位置略小"),
     P("lines", "轉折線設定　名稱 | 猜測 (μA) | 搜尋寬 (μA) | 門檻 (decade) | 其他", steps.DEFAULT_LINES_TEXT,
-      lines=7, tip="猜測：edge（用 edge 位置）、數字（最低溫起點，之後追蹤）、或 溫度:位置, 溫度:位置（內插）。"
+      active=_MAN, needs="轉折線不是一律自動找", lines=7, tip="猜測：edge（用 edge 位置）、數字（最低溫起點，之後追蹤）、或 溫度:位置, 溫度:位置（內插）。"
                    "搜尋寬可寫數字或 溫度:寬度。其他：window=台階窗寬 missing=可連續漏失次數。"
                    "名稱以 + / - 結尾決定正負側。"),
-    P("median_uA", "偵測前中值濾波寬度 (μA)", 9.0),
-    P("step_window", "台階左右平均窗寬 (μA)", 15.0),
-    P("max_missing", "連續找不到幾個溫度就停止", 1),
-    P("min_gap", "同側相鄰兩線最小間距 (μA)", 20.0),
+    P("median_uA", "偵測前中值濾波寬度 (μA)", 9.0, active=_MAN, needs="轉折線不是一律自動找"),
+    P("step_window", "台階左右平均窗寬 (μA)", 15.0, active=_MAN, needs="轉折線不是一律自動找"),
+    P("max_missing", "連續找不到幾個溫度就停止", 1, active=_MAN, needs="轉折線不是一律自動找"),
+    P("min_gap", "同側相鄰兩線最小間距 (μA)", 20.0, active=_MAN, needs="轉折線不是一律自動找"),
     P("view", "顯示", VIEWS[0], choices=VIEWS),
     P("unit", "I vs T 的電流單位", UNITS[0], choices=UNITS),
     P("show_empty", "顯示沒找到的空位（拖曳可補點）", True),
@@ -51,18 +58,41 @@ def base_name(name):
     return n.strip() or name
 
 
+def use_auto(items, p):
+    """要不要自動找轉折線（v2.138.0）。沒有動過設定、每一筆都掃不到預設的位置 → 自動；其他照設定（結果和以前一樣）。"""
+    how = p.get("find", FINDS[0])
+    if how != FINDS[0]:
+        return how == FINDS[1]
+    if str(p["lines"]).strip() != steps.DEFAULT_LINES_TEXT.strip() or str(p.get("edges", "")).strip() != LIN.EDGE_DEFAULT:
+        return False
+    edge_of = LIN.parse_T_table(p["edges"], 2, "edges")
+    return bool(items) and all(LIN.auto_edges(it, *edge_of(it.T), float(p.get("width", 500)))[2] for it in items)
+
+
+def _auto(items, p):
+    """自動找：不經過兩側線性化（edge 可能剛好切到轉折），雜訊以下的 dV/dI 壓平。找不到任何線 → None。"""
+    curves = []
+    for it in items:
+        I, V = LIN.clean_sort(*it.iv())
+        curves.append((it.T, np.asarray(I, float) / 1e-6, np.asarray(V, float) / 1e-3))
+    lines, prof, dx = steps.auto_lines(curves)
+    return (lines, prof, dx) if lines else None
+
+
 def compute(items, p):
     """選取的 run → 轉折點。Ic 擬合也用這個函式。"""
     if any(it.T is None for it in items):
         miss = ", ".join(str(it.run_id) for it in items if it.T is None)
         raise ValueError(f"轉折線追蹤需要溫度，這些 run 沒有溫度：{miss}")
-    lines = steps.parse_lines_text(p["lines"])
+    got = _auto(items, p) if use_auto(items, p) else None
+    lines = got[0] if got else steps.parse_lines_text(p["lines"])
     names = {l["name"] for l in lines}
     settings = LIN.item_settings(items, p)
     processed, manual, unknown = [], {}, set()
-    for it in items:
+    for k_, it in enumerate(items):
         neg, pos, off, ranges = settings[it.run_id]
-        r = LIN.process(it, neg, pos, p["width"], True, p["despike"], ranges)
+        r = (dict(x_uA=got[1][k_][0], y=got[1][k_][1]) if got else
+             LIN.process(it, neg, pos, p["width"], True, p["despike"], ranges))
         processed.append(dict(run_id=it.run_id, T=it.T, label=it.label, color=it.color,
                               I=r["x_uA"], log=r["y"], neg_edge=neg, pos_edge=pos, shift=off))
         for n, v in steps.parse_fix(item_value(p, "fix", it, "")).items():
@@ -70,9 +100,12 @@ def compute(items, p):
                 manual[(n, it.run_id)] = v
             else:
                 unknown.add(n)
-    results, empty = steps.detect(processed, lines, p["median_uA"], p["step_window"],
-                                  p["max_missing"], p["min_gap"], manual)
-    return dict(lines=lines, processed=processed, results=results, empty=empty,
+    if got:
+        results, empty = steps.detect(processed, lines, got[2], 10 * got[2], 2, 0.0, manual)
+    else:
+        results, empty = steps.detect(processed, lines, p["median_uA"], p["step_window"],
+                                      p["max_missing"], p["min_gap"], manual)
+    return dict(auto=bool(got), tried_auto=use_auto(items, p), lines=lines, processed=processed, results=results, empty=empty,
                 unknown=sorted(unknown), manual=manual)
 
 
@@ -93,9 +126,27 @@ def _compute_hook(items, p, progress):
     return compute(sorted(items, key=lambda it: (it.T, it.run_id)), p)
 
 
+def _sig(v):
+    """拖曳的位置（μA）：平常到 0.01；小電流的樣品留 4 位有效數字（v2.138.0：以前 nA 的位置會變成 0）。"""
+    return round(v, 2) if abs(v) >= 10 else float(f"{v:.4g}")
+
+
+def _top(data):
+    v = [abs(q["I_uA"]) for pts in data["results"].values() for q in pts]
+    return max(v) if v else np.nan
+
+
+def _unit(data, p):
+    """I vs T 的單位：設定是 mA、但整張圖都不到 0.1 mA → μA / nA。回傳 (乘多少, 單位)。"""
+    top = _top(data)
+    if p["unit"] == "mA" and not top < 100:
+        return 1e-3, "mA"
+    return (1e3, "nA") if top < 0.1 else (1.0, "μA")
+
+
 def _drag(name, rid, axis, to_uA=lambda v: v):
     return Drag("fix", rid, axis=axis,
-                value=lambda v, old: steps.set_fix(old, name, round(to_uA(v), 2)),
+                value=lambda v, old: steps.set_fix(old, name, _sig(to_uA(v))),
                 group=("tr", name, rid, axis),
                 menu=[("刪除這個點（這筆不畫）", lambda old: steps.set_fix(old, name, None)),
                       ("恢復自動偵測", lambda old: steps.set_fix(old, name, "auto"))],
@@ -137,7 +188,7 @@ def _overlay(ax, data, p):
 
 
 def _i_vs_T(ax, data, p):
-    scale = 1e-3 if p["unit"] == "mA" else 1.0
+    scale, unit = _unit(data, p)
     bases = []
     for l in data["lines"]:
         b = base_name(l["name"])
@@ -166,7 +217,7 @@ def _i_vs_T(ax, data, p):
             mk.lta_drag = _drag(name, q["run_id"], "y", to_uA=lambda v, s=scale: v / s)
     ax.axhline(0, color="gray", lw=0.8, gid="nohover")
     ax.set_xlabel("Temperature (K)")
-    ax.set_ylabel(f"I ({p['unit']})")
+    ax.set_ylabel(f"I ({unit})")
     ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
 
 
@@ -178,18 +229,21 @@ def report(data):
     out = ["轉折位置 (μA)　＊ = 手動修改",
            "run    T(K) " + "".join(f"{n:>12s}" for n in names)]
     wide, long_rows = [], []
+    top = _top(data)
+    nd = 1 if not top < 100 else 3 if top >= 1 else 5       # 小電流的樣品多寫幾位（以前 ±1.3 μA 只剩兩位）
+    keep = lambda v: round(v, 3) if not top < 100 else float(f"{v:.5g}")     # noqa: E731
     for q in sorted(data["processed"], key=lambda q: q["T"]):
         rid = q["run_id"]
         row = f"{rid:<5d} {q['T']:5.2f} "
         for n in names:
             v = tab[rid][n]
             mark = "＊" if (n, rid) in manual else " "
-            row += (f"{v:+10.1f}{mark}" if np.isfinite(v) else f"{'--':>10s}{mark}")
+            row += (f"{v:+10.{nd}f}{mark}" if np.isfinite(v) else f"{'--':>10s}{mark}")
         out.append(row)
-        wide.append([rid, q["T"]] + [round(tab[rid][n], 3) if np.isfinite(tab[rid][n]) else "" for n in names])
+        wide.append([rid, q["T"]] + [keep(tab[rid][n]) if np.isfinite(tab[rid][n]) else "" for n in names])
     for n in names:
         for q in sorted(data["results"][n], key=lambda q: q["T"]):
-            long_rows.append([n, q["run_id"], q["T"], round(q["I_uA"], 3), round(q["y"], 5),
+            long_rows.append([n, q["run_id"], q["T"], keep(q["I_uA"]), round(q["y"], 5),
                               "" if not np.isfinite(q["step"]) else round(q["step"], 4),
                               "manual" if q["manual"] else "auto"])
     if data["unknown"]:
@@ -222,6 +276,14 @@ def step_transitions(fig, items, p):
     if ax_it is not None:
         _i_vs_T(ax_it, data, p)
     text, export = report(data)
-    text = "\n".join(x for x in (text, LIN.auto_note(items, p)) if x)
+    if data.get("auto"):
+        n_ = "、".join(f"{l['name']}（{len(data['results'][l['name']])}／{len(items)} 個溫度）" for l in data["lines"])
+        note = (f"自動找到 {len(data['lines'])} 條：{n_}。位置 = 電阻開始變大的地方；看不出是哪一條的溫度留空（空心點，拖曳可以補）。"
+                "雜訊以下的 dV/dI 畫成平的")
+    else:
+        note = LIN.auto_note(items, p)
+        if data.get("tried_auto"):
+            note += "\n自動也找不到轉折線：至少要 2–3 個溫度看得到電阻突然變大"
+    text = "\n".join(x for x in (text, note) if x)
     return Result(text=text, export=export,
                   hint="疊圖左右拖曳紅點、I vs T 上下拖曳都可修改 · 空心點拖曳可補點 · 右鍵：刪除 / 恢復自動")

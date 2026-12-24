@@ -2252,9 +2252,17 @@ def check_small_samples():
         fit = get("Ic vs T 擬合")
         q = RG.defaults_for(fit, its)
         g = IT.gather(its, q)
-        assert "自動改用" in g["source"] and np.nanmax(g["Ic"]["outer"]) > 1e-3, g["source"]
+        assert "直接從 I–V 找" in g["source"] and np.nanmax(g["Ic"]["outer"]) > 1e-3, g["source"]
         g2 = IT.gather(its, dict(q, ic_source=IT.SOURCES[2]))
         assert np.allclose(np.nan_to_num(g["Ic"]["outer"]), np.nan_to_num(g2["Ic"]["outer"]))
+        trk = get("轉折點追蹤")
+        rt = trk.func(Figure(), its, RG.defaults_for(trk, its))
+        assert "自動找到 2 條" in rt.text and len(rt.export["transitions"][1]) == len(its), rt.text
+        from .analysis1d import step_transitions as STR
+        assert STR._sig(1.23456e-3) == 1.235e-3 and STR._sig(431.236) == 431.24        # 拖曳：小電流的位置不能變成 0
+        assert not STR.use_auto(its, dict(RG.defaults_for(trk, its), find=STR.FINDS[2]))
+        mA = _items(db, [1, 2, 3])
+        assert not STR.use_auto(mA, RG.defaults_for(trk, mA)) and STR.use_auto(mA, dict(RG.defaults_for(trk, mA), find=STR.FINDS[1]))
         res = fit.func(Figure(), its, q)
         tc = float(next(c[1] for c in res.cards if c[0].startswith("Tc")).split()[0])
         assert abs(tc - 2.2) < 0.08, tc                        # 範例資料的真值 T_c = 2.2 K
@@ -2263,6 +2271,46 @@ def check_small_samples():
     finally:
         TMP.remove(tmp)
     return f"Ic vs T：T_c = {tc:.3f} K（真值 2.2）、{n} 個溫度找得到"
+
+
+def check_auto_lines():
+    """v2.138.0：自動找轉折線對照真值：1–3 個轉變、±50 nA 到 ±3 mA、三種雜訊；條數不能多、位置差 ≤ 8 格、不能接錯線；沒有轉變 → 找不到。"""
+    from .core import steps as SS
+    rng = np.random.default_rng(1)
+
+    def rsj(i, ic, rn, s):
+        d = i[1] - i[0]
+        n = max(int(np.ceil(4 * s / d)), 1)
+        x = np.arange(-n, n + 1) * d
+        k = np.exp(-0.5 * (x / s) ** 2)
+        w = np.concatenate([i[0] + x[:n], i, i[-1] + x[n + 1:]])
+        return np.convolve(np.sign(w) * rn * np.sqrt(np.maximum(w ** 2 - ic ** 2, 0)), k / k.sum(), "valid")
+    Ts, worst, n_line = np.linspace(0.4, 2.1, 7), 0.0, 0
+    for ics, rns in (((0.65,), (180,)), ((0.75, 0.35), (150, 60)), ((0.8, 0.5, 0.2), (150, 60, 20)), ((1e-9,), (180,))):
+        for top in (0.05, 2.0, 3000.0):
+            for nz in (1e-4, 1e-3, 4e-3):
+                I = np.linspace(-top, top, 401)
+                f = np.sqrt(1 - (Ts / 2.2) ** 2)
+                cur = []
+                for T, ft in zip(Ts, f):
+                    V = sum(rsj(I, top * a_ * ft, r_, 0.02 * top) for a_, r_ in zip(ics, rns)) * 1e-3
+                    cur.append((T, I, V + nz * np.abs(V).max() * rng.normal(size=I.size)))
+                lines, prof, st = SS.auto_lines(cur)
+                if ics[0] < 1e-6:
+                    assert not lines, f"沒有轉變卻找到 {[q['name'] for q in lines]}"
+                    continue
+                done = [dict(run_id=k, T=Ts[k], I=prof[k][0], log=prof[k][1], neg_edge=0, pos_edge=0) for k in range(len(Ts))]
+                res, _emp = SS.detect(done, lines, st, 10 * st, 2, 0.0)
+                assert {"outer -", "outer +"} <= set(res) and all(len(res[n]) >= 3 for n in res), (ics, top, nz, {n: len(v) for n, v in res.items()})
+                if nz < 2e-4:
+                    assert len(res) == 2 * len(ics), (ics, top, nz, list(res))
+                for name, pts in res.items():
+                    j = SS.AUTO_NAMES.index(name.split()[0])
+                    assert j < len(ics), f"多出一條 {name}"
+                    e = max(abs(abs(q["I_uA"]) - top * ics[j] * f[q["run_id"]]) / st for q in pts)
+                    worst, n_line = max(worst, e), n_line + 1
+                    assert e <= 8, (ics, top, nz, name, e)
+    return f"{n_line} 條線，最多差 {worst:.1f} 格（掃描範圍的 {100 * worst / 400:.1f} %）；沒有轉變 9 次都沒有誤報"
 
 
 def check_hall_truth():
@@ -8374,6 +8422,41 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 if _keep137[2]:
                     app.select_run_ids(_keep137[2])
                 root.update()
+            _lap("run 很少時清單縮矮、文字寬度的快取")
+            from .gui.widgets import text_width as _tw138
+            assert _tw138(app.plot_title.cget("font"), "測試 abc") == _tw138(app.plot_title.cget("font"), "測試 abc") > 0
+            _keep138 = {k_: getattr(app, k_, None) for k_ in ("_mid_fitted", "_mid_base", "_mid_manual")}
+            _pos138, _many138 = app._mid_paned.get_sash(0), len(app.tree.get_children())
+            try:
+                app._mid_manual, app._mid_fitted = False, None
+                app._mid_paned.set_sash(0, _pos138 + 60)
+                root.update()
+                _q138 = app.filter_var.get()
+                app.filter_var.set("#沒有這個標籤的")
+                app._fill_tree()
+                root.update()
+                assert app._fit_list() is None or app._mid_fitted is None, "一筆都沒有時回到原本的位置"
+                app.filter_var.set(_q138)
+                app._fill_tree()
+                root.update()
+                for _i138 in app.tree.get_children()[2:]:
+                    app.tree.detach(_i138)
+                _new138 = app._fit_list()
+                if isinstance(_new138, int):
+                    assert _new138 <= app._mid_base, (_new138, app._mid_base)
+                app._mid_manual = True
+                assert app._fit_list() is None, "自己拖過分隔線就不要再自動動"
+            finally:
+                for k_, v_ in _keep138.items():
+                    setattr(app, k_, v_)
+                app._mid_fitted = None
+                app._mid_paned.set_sash(0, _pos138)
+                app._fill_tree()
+                root.update()
+                assert len(app.tree.get_children()) == _many138
+                if app._plot_job is not None:                 # 重填清單排了一次重畫：後面的測試會直接改 app.category，不要留到那時候才畫
+                    app.root.after_cancel(app._plot_job)
+                    app._plot_job = None
             _lap("同一類的參數放一起")
             # 使用者 2026-12-15：同一類功能放一起比較好找 →「對準磁場中心 B₀」「色階」「右邊的切線」各一區、上面有小標題
             app._panel_cache = {}                           # 重建參數區（不用快取）
@@ -11427,6 +11510,7 @@ def main(gui=True, log=print, only=None):
         rep.check("振盪週期 ΔB（Fraunhofer、SQUID、色圖）、SdH 頻率：對照已知答案", check_osc_period)
         rep.check("白話說明：每個功能一句話、符號解釋、平常講的話找得到", check_plain_words)
         rep.check("小電流的樣品：預設值自動配合、Ic vs T 直接從 I–V 找（對照已知答案）", check_small_samples)
+        rep.check("自動找轉折線：1–3 個轉變、nA 到 mA（對照已知答案）", check_auto_lines)
         rep.check("霍爾斜率和誤差：混 R_xx、不等距、漂移、零點差（對照已知答案）", check_hall_truth)
         rep.check("描出 Ic 邊界：電流點很密、雜訊大（對照已知答案）", check_edges_truth)
         rep.check("Landau fan：從谷的位置找 C 和 V₀（對照已知答案）", check_landau_fit)

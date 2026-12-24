@@ -707,9 +707,11 @@ class DbMixin:
         存圖時會換回全部的點（見 _full_data）。"""
         if not self.lite:
             return
-        import matplotlib.lines as mlines
         n_max = self.LITE_MAX_POINTS
-        for ln in fig.findobj(mlines.Line2D):
+        axes = list(fig.axes)
+        for ax in axes:                                      # 只看資料線（以前 findobj 連每一根刻度都翻一遍，每張圖多約 20 ms）
+            axes += [c for c in getattr(ax, "child_axes", ()) if c not in axes]
+        for ln in [ln_ for ax in axes for ln_ in getattr(ax, "lines", ())]:
             if getattr(ln, "lta_full", None) is not None:
                 continue
             x, y = ln.get_xdata(orig=True), ln.get_ydata(orig=True)
