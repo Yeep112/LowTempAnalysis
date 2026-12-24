@@ -1941,10 +1941,11 @@ def operate_widgets(root):
 
 def narrow_problems(app):
     """現在這張圖在窄視窗的樣子：座標軸被擠扁、東西超出圖外、圖例蓋住資料 → 說明的清單（v2.144.0）。"""
+    from .analysis1d._common import _spec
     fw, fh = (float(v) for v in app.fig.bbox.size)
     host, r, out = max(app.plot_host.winfo_width(), 50), app.canvas.get_renderer(), []
     for n, ax in enumerate(app.fig.axes):
-        if not ax.get_visible() or getattr(ax, "_colorbar", None) is not None or ax.get_subplotspec() is None:
+        if not ax.get_visible() or getattr(ax, "_colorbar", None) is not None or _spec(ax) is None:
             continue
         b, t = ax.bbox, ax.get_tightbbox(r)
         if t is not None and (t.x0 < -8 or t.y0 < -8 or t.x1 > fw + 8 or t.y1 > fh + 8):
@@ -1992,6 +1993,9 @@ def check_tidy_legends():
     assert e.y1 < ax.bbox.y0 and e.y0 > -2, "要在座標軸下面，而且整個在圖裡"
     fig, ax, r = make(4, "lower right", "run %d", pts=lambda x, k: 1 - x + 0.02 * k)
     assert C.tidy_legends(fig, r, skip=[ax]) == 0, "使用者自己拖過位置的不動"
+    fig, ax, r = make(4, "lower right", "run %d", pts=lambda x, k: 1 - x + 0.02 * k)       # 有色條的圖（matplotlib 3.5 的色條座標軸少一個方法：整段會白做）
+    fig.colorbar(ax.scatter([0.1, 0.2], [0.1, 0.2], c=[0, 1]), ax=ax)
+    assert C.tidy_legends(fig, r) == 1 and C.tidy_ylabels(fig, r) == 0
     long = "a very long curve name number %d, T0 = 0.584 K, R2 = 0.993, something else"
     fig, ax, r = make(3.7, "upper left", long, bbox_to_anchor=(1.01, 1))
     assert C.tidy_legends(fig, r) == 1

@@ -625,8 +625,8 @@ def legend_below(fig, n, labels=()):
             return False
         if getattr(fig, "_lta_legend", "auto") == "right":
             return False
-        cells = {a.get_subplotspec().get_geometry() for a in fig.axes
-                 if a.get_subplotspec() is not None and getattr(a, "_colorbar_info", None) is None}
+        cells = {_spec(a).get_geometry() for a in fig.axes
+                 if _spec(a) is not None and getattr(a, "_colorbar_info", None) is None}
         if len(cells) > 1:                                    # 多張圖：放下面會擠到下一張的軸標籤，照舊放右邊
             return False
         if getattr(fig, "_lta_legend", "auto") == "below":
@@ -672,6 +672,12 @@ def _legend_covers(ax, lg, w, h):
     return hit / tot if tot else 0.0
 
 
+def _spec(ax):
+    """matplotlib 3.5（量測電腦）的色條座標軸沒有 get_subplotspec。"""
+    f = getattr(ax, "get_subplotspec", None)
+    return f() if f is not None else None
+
+
 def tidy_legends(fig, renderer, skip=()):
     """圖例擋到東西就移到圖下面（v2.144.0，每次重新排版前）：放在圖裡面的，蓋住 5 % 以上的資料點、或佔座標軸 20 % 以上（色圖 10 %）；
     放在圖右邊的，比整張圖的 42 % 還寬（圖會被擠掉、字被切掉）。其他的不動；skip = 使用者自己拖過位置的座標軸。回傳移了幾個。"""
@@ -679,7 +685,7 @@ def tidy_legends(fig, renderer, skip=()):
     n = 0
     for ax in list(fig.axes):
         lg = ax.get_legend()
-        sp = ax.get_subplotspec()
+        sp = _spec(ax)
         if lg is None or sp is None or ax in skip or not (ax.get_visible() and lg.get_visible()) or getattr(lg, "_lta_under", False) \
                 or getattr(ax, "name", "") == "3d":
             continue
@@ -702,7 +708,7 @@ def tidy_ylabels(fig, renderer):
     """上下疊了很多張、每張的 Y 軸名稱一樣又比那張圖還高：名稱會一個疊一個 → 只留中間那張的（v2.144.0）。左、右軸分開算。回傳收起幾個。"""
     H, groups, n = float(fig.bbox.height), {}, 0
     for ax in fig.axes:
-        sp = ax.get_subplotspec()
+        sp = _spec(ax)
         t = ax.yaxis.label
         if sp is None or not ax.get_visible() or not t.get_visible() or not t.get_text() or getattr(ax, "_colorbar", None) is not None:
             continue

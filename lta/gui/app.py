@@ -3996,9 +3996,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _layout_failed(self):
         """圖區太矮時 constrained 排版會整個放棄（不是排得擠，是完全不排）：軸名稱被切掉、色條壓在圖中間。看座標軸是不是還在沒排過的位置。"""
-        from matplotlib.layout_engine import ConstrainedLayoutEngine
         fig, prim = self.fig, self._primary_axes()
-        if len(prim) < 2 or not isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
+        try:
+            from matplotlib.layout_engine import ConstrainedLayoutEngine
+            on = isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine)
+        except ImportError:                                  # 量測電腦的 matplotlib 3.5 還沒有 layout_engine
+            on = bool(fig.get_constrained_layout())
+        if len(prim) < 2 or not on:
             return False
         return all(abs(a - b) < 1e-6 for ax in prim for a, b in zip(ax.get_position(original=True).bounds, ax.get_subplotspec().get_position(fig).bounds))
 
