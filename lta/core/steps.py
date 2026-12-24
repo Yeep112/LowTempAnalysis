@@ -353,7 +353,7 @@ def floored_log(I_uA, V_mV, frac=0.012):
     sm = median_filter(d, size=k, mode="nearest")
     c = np.convolve(np.pad(sm, k // 2, mode="edge"), np.ones(k) / k, "valid")
     top = float(np.percentile(np.abs(c), 90))
-    floor = np.empty(x.size)                                    # v2.142.0：正、負電流各自估雜訊（真實資料有一側吵 20 倍的，用整條估會把雜訊當成台階）
+    floor = np.empty(x.size)                                    # v2.142.0：正、負電流各自估雜訊（有的資料一側特別吵，用整條估會把雜訊當成台階）
     for m in (x < 0, x >= 0):
         q = np.diff(d[m])
         noise = 1.4826 * np.median(np.abs(q - np.median(q))) / np.sqrt(2) if q.size > 5 else 0.0
@@ -380,7 +380,7 @@ def _side_steps(x, y, k, min_step=0.12, top=3):
         if s[j] < thr:
             break
         # v2.142.0：和已經挑到的台階之間要掉下來一次。沒有 = 同一段寬斜坡的半山腰，不是另一個台階
-        # （真實資料 1.8 K：半山腰擠掉了真的那個 center −）
+        # （不然半山腰會擠掉真的那個台階）
         if all(score[min(j, q):max(j, q) + 1].min() < 0.9 * score[j] for q in took):
             near = np.abs(i - i[j]) <= w                        # 位置：台階左右平均的重心
             ww = np.clip(score[near], 0, None)
