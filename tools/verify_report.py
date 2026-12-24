@@ -46,6 +46,7 @@ CASES = [
     ("check_fit_report", "擬合的 ± 誤差（霍爾、過剩電流、BCS）對照重複擬合的散佈"),
     ("check_v281_physics", "霍爾 n、SdH、過剩電流、T_c、遲滯"),
     ("check_ref_run", "兩筆 run 相減 / 相除（參考 run）：內插、色圖逐條、先做前面的步驟"),
+    ("check_repair_truth", "手動修 noise：平滑、直線補、接回去對照真值；沒選到的點不動"),
     ("check_raw_mode", "原始資料模式：處理全部關掉後沒有任何處理標籤"),
 ]
 

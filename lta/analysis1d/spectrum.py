@@ -3,7 +3,7 @@
 FFT：曲線先排好、內插成等間距、減掉背景（直線 / 平均 / 平滑背景）、加 Hann 窗 → 振幅對頻率（1 / X 的單位），
      最高的峰換成週期（例如 Fraunhofer 的 ΔB、振盪的週期、雜訊的頻率）。
 直方圖：量測值、減掉平滑之後的殘差（= 雜訊）或相鄰點的差的分布；寫出雜訊 σ（用 MAD，跳點不會把 σ 撐大）、
-       超過 5σ 的有幾點（可能是跳點，可以用 ⌫ 橡皮擦拿掉）。"""
+       超過 5σ 的有幾點（可能是跳點，可以用 ⌫ 修 noise 拿掉）。"""
 from __future__ import annotations
 
 import numpy as np
@@ -191,7 +191,7 @@ def fft_spectrum(fig, items, p):
     P("ylog", "次數取 log", False, tip="少數的跳點（尾巴）比較看得出來"),
     P("shapiro_f", "微波頻率 f（GHz；標 Shapiro 台階 V = n·hf/2e，0 = 不標）", 0.0, section="Shapiro 台階（有加微波時）",
       tip="看什麼選「量測值」、量的是電壓：照微波頻率在 n·hf/2e 畫線，台階的電壓會在直方圖上變成尖峰"),
-], help="數值的直方圖：雜訊 σ（MAD 估計，跳點不會撐大）、超過 5σ 的點有幾個（可能是跳點，用 ⌫ 橡皮擦拿掉）。"
+], help="數值的直方圖：雜訊 σ（MAD 估計，跳點不會撐大）、超過 5σ 的點有幾個（可能是跳點，用 ⌫ 修 noise 拿掉）。"
         "有加微波時填頻率：照 n·hf/2e 標 Shapiro 台階（台階在直方圖上是尖峰）。")
 def histogram(fig, items, p):
     curves = curves_of(items)
@@ -248,4 +248,4 @@ def histogram(fig, items, p):
         ax.legend(fontsize=8)
     return Result(text="\n".join(lines), cards=cards,
                   export={"noise": (["run_id", "sigma (SI)", "n_over_5sigma"], rows)},
-                  hint="虛線 = 照 σ 畫的常態分布；尾巴超出很多 = 有跳點（⌫ 橡皮擦 → 右鍵「自動找跳點」）")
+                  hint="虛線 = 照 σ 畫的常態分布；尾巴超出很多 = 有跳點（⌫ 修 noise → 右鍵「自動找跳點」）")

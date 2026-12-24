@@ -138,10 +138,10 @@ def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, **kw):
 
 
 # ---------------------------------------------------------------------------
-# 「⌫ 橡皮擦」：圖上每一個原始點的位置（v2.72.0）
+# 「⌫ 修 noise」：圖上每一個原始點的位置（v2.72.0）
 # ---------------------------------------------------------------------------
 SPIKE_X = dict(marker="x", color="#dc2626", ms=6.5, mew=1.4, ls="none", gid="nohover", zorder=18)
-SHOW_SPIKE_MARKS = {"on": False}      # 紅 × 只在「⌫ 橡皮擦」開著時畫（套用、關掉之後藏起來；v2.74.0，使用者 18:05）
+SHOW_SPIKE_MARKS = {"on": False}      # 紅 × 只在「⌫ 修 noise」開著時畫（套用、關掉之後藏起來；v2.74.0，使用者 18:05）
 
 
 def mark_removed(ax, x, y):
@@ -154,7 +154,7 @@ def mark_removed(ax, x, y):
 
 def add_erasable(ax, run_id, channel, xs, ys, idx):
     """這張座標軸上，這一筆這個量測值每一個原始點畫在哪裡（xs, ys 是圖上的座標；idx = 原始資料的第幾點）。
-    「⌫ 橡皮擦」點一下 / 框選就用這份找最近的原始點；移除的點也要在這裡（畫紅 × 的位置），才點得回來。"""
+    「⌫ 修 noise」點一下 / 框選就用這份找最近的原始點；移除的點也要在這裡（畫紅 × 的位置），才點得回來。"""
     xs, ys = np.asarray(xs, float), np.asarray(ys, float)
     idx = np.asarray(idx, int)
     ok = np.isfinite(xs) & np.isfinite(ys)

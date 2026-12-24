@@ -312,7 +312,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._axes = {}                 # 這個資料庫的閘極設定：參數名稱 -> bottom / top / gate
         self._gatecal = {}              # 這個資料庫的閘極換算（介電層、Dirac 點）：參數名稱 -> dict（core/gatecal.py）
         self._lockin_amp = {}           # 這個資料庫每一筆手動填的 lock-in 交流激發振幅：run_id -> 數值
-        self._eraser_on = False         # v2.72.0「⌫ 橡皮擦」：開著時點圖 = 拿掉最近的原始點（core/spikes.py）
+        self._eraser_on = False         # v2.72.0「⌫ 修 noise」：開著時點圖 = 拿掉最近的原始點（core/spikes.py）
         self._symbols = {}              # 這個資料庫自訂的軸名稱：參數名稱 -> 符號（例如 appl_voltage -> V_ds）
         self._param_units = {}          # v2.96.0：這個資料庫每一軸固定的顯示單位（參數名稱 -> "nA"）
         self._param_kinds = {}          # v2.96.0：使用者選的數據種類（參數名稱 -> "current"…）
@@ -695,7 +695,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self.root.bind("<Command-c>", lambda e: self._ctrl_c(e, vector=False))
             self.root.bind("<Command-C>", lambda e: self._ctrl_c(e, vector=True))
         self.root.bind("<Control-z>", self.undo)
-        for _k in ("<Return>", "<KP_Enter>", "<Escape>"):          # v2.73.0：⌫ 橡皮擦選好的點按 Enter 套用、Esc 取消
+        for _k in ("<Return>", "<KP_Enter>", "<Escape>"):          # v2.73.0：⌫ 修 noise 選好的點按 Enter 套用、Esc 取消
             self.root.bind(_k, self._eraser_key, add="+")
         self.root.bind("<Control-y>", self.redo)
         self.root.bind("<Control-Z>", self.redo)
@@ -4532,12 +4532,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         Tooltip(self._submean_btn, lambda: "一鍵開關「減平均」（資料處理裡的「減平均（每條 / 每欄）」）：每條掃描減掉自己的平均，"
                 "細小的變化比較看得出來；要改成每欄減、中位數，打開「🧪 資料處理」。目前：" +
                 ("開" if self.submean_on() else "關") + "（Ctrl+Z 復原）")
-        self._erase_btn = ttk.Button(g, text="⌫ 橡皮擦", style="Small.TButton", command=self.toggle_eraser)
+        self._erase_btn = ttk.Button(g, text="⌫ 修 noise", style="Small.TButton", command=self.toggle_eraser)
         self._erase_btn.pack(side="left", padx=(4, 0))
-        Tooltip(self._erase_btn, lambda: "⌫ 橡皮擦（1D）：開著時在圖上點一下或拖曳框選 = 選點（紅圈，可以選好幾次），按 Enter 或再按一次這個鈕 = 拿掉（紅 ×）"
-                "並關掉、Esc 取消；選紅 × 再套用 = 放回。"
-                "記在那一筆資料上：曲線、dV/dI 對 I／V、lock-in、MAR、Ic 都一起拿掉，原始 .db 不動。右鍵：自動找跳點、"
-                "匯出／讀回。目前：" + ("開" if self._eraser_on else "關") + "（Ctrl+Z 復原）")
+        Tooltip(self._erase_btn, lambda: "⌫ 修 noise：任何分析的圖（原始、微分、取 log、色圖…）都可以。打開後在圖上點一下或拖曳框一段，"
+                "上面選平滑、直線補、接回去、拿掉；可以修在原始資料（所有分析一起變），或只修這張圖。原始 .db 不動，Ctrl+Z 復原。"
+                "右鍵：自動找跳點、全部放回、匯出／讀回。目前：" + ("開" if self._eraser_on else "關"))
         self._erase_btn.bind("<Button-3>", lambda e: self._eraser_menu(e.x_root, e.y_root), add="+")
         self._cut_btn = ttk.Button(g, text="✂ 切線", style="Small.TButton",
                                    command=lambda: self._cuts_ui().cut_menu(self, self._cut_btn))
@@ -4576,7 +4575,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                                cut=self._cut_btn, submean=self._submean_btn, erase=self._erase_btn, raw=self._raw_btn)
         self._icon_texts = {"labels": ("✎ 標籤", "✎"), "copy": ("⧉ 複製圖", "⧉"), "focus": ("⛶ 專注", "⛶"),
                             "pipe": ("🧪 資料處理", "🧪"), "notes": ("📝 筆記", "📝"), "clim": ("🎚 色階", "🎚"), "cut": ("✂ 切線", "✂"),
-                            "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ"), "erase": ("⌫ 橡皮擦", "⌫"),
+                            "pin": ("📌 釘選", "📌"), "submean": ("Δ 減平均", "Δ"), "erase": ("⌫ 修 noise", "⌫"),
                             "more": ("⋯ 更多", "⋯ 更多"), "raw": ("◇ 原始", "◇原")}
         self._icon_btns["more"] = self._more_btn
         self._icons_compact = False
@@ -4849,9 +4848,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     #   · 比較少用的（標籤、釘選、筆記）一律收進「⋯ 更多」；窄螢幕再多收幾個
     ICON_ORDER = {"main": ("pipe", "raw", "notes", "clim", "submean", "erase", "cut"),
                   "right": ("labels", "copy", "pin", "focus")}
-    ICON_ONLY = {"clim": "2D", "cut": "2D", "erase": "1D"}
+    ICON_ONLY = {"clim": "2D", "cut": "2D"}
     ICON_MORE = ("labels", "pin", "notes")              # 一律在「⋯ 更多」裡
-    SIMPLE_MORE = ("pipe", "raw", "clim", "submean", "erase", "cut", "focus")    # 簡單模式也收進「⋯ 更多」
+    SIMPLE_MORE = ("pipe", "raw", "clim", "submean", "cut", "focus")    # 簡單模式也收進「⋯ 更多」
     OVERFLOW = ("notes", "clim", "submean", "cut")      # 窄螢幕時也收進「⋯」的按鈕（比較少用的）
 
     def icon_shown(self, key):
@@ -4917,7 +4916,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if hid("raw"):
                 items.append((("✓ " if self.raw_mode else "") + "◇ 原始資料模式（處理先全部關掉）", self.toggle_raw))
             if hid("erase"):
-                items.append(("⌫ 橡皮擦（拿掉跳點）", self.toggle_eraser))
+                items.append(("⌫ 修 noise（框一段：平滑、補直線、接回去、拿掉）", self.toggle_eraser))
             if hid("focus"):
                 items.append(("⛶ 專注（只看圖）", self._icon_btns["focus"].invoke))
             items.append(("", None))
@@ -7179,6 +7178,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._lockin_amp = {}
         from ..core import spikes as _SPK
         _SPK.clear()                                     # v2.72.0：移除的跳點（每個資料庫自己的）
+        from ..core import repair as _RP
+        _RP.clear()                                      # v2.139.0：手動修過的
         self._symbols = {}
         self._param_units, self._param_kinds = {}, {}
         self.run_labels = {}
@@ -7202,6 +7203,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._gatecal = dict(data.pop("__gatecal__", {}) or {})
             self._lockin_amp = {int(r): float(v) for r, v in (data.pop("__lockin_amp__", {}) or {}).items() if v}
             _SPK.SPIKES.update(_SPK.from_store(data.pop("__spikes__", None)))
+            _RP.load_store(data.pop("__fix__", None))
             self._symbols = dict(data.pop("__symbols__", {}) or {})
             self._param_units = dict(data.pop("__units__", {}) or {})
             self._param_kinds = dict(data.pop("__kinds__", {}) or {})
@@ -7310,6 +7312,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             from ..core import spikes as _SPK
             if _SPK.SPIKES:
                 allc[self.db.name]["__spikes__"] = _SPK.to_store()
+            from ..core import repair as _RP
+            fx_ = _RP.to_store()
+            if fx_:
+                allc[self.db.name]["__fix__"] = fx_
             if self._symbols:
                 allc[self.db.name]["__symbols__"] = self._symbols
             if self._param_units:
@@ -9527,8 +9533,17 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _render(self, fig, analysis, items, params):
         fig.clear()
-        with M.holder_as(self.holder_for_items(items)):     # 這幾筆量的時候樣品在哪一種 holder（中途換過時照那一段）
+        from . import noise_ui as NZ
+        with M.holder_as(self.holder_for_items(items)), NZ.Ctx(analysis.name, items) as nz:     # 這幾筆量的時候樣品在哪一種 holder（中途換過時照那一段）
             res = analysis.func(fig, items, params)
+        try:                                                 # v2.139.0：⌫ 修 noise「只有這張圖」；文字結果寫修過幾處
+            fig._lta_nfix = NZ.fix_view(fig, analysis.name, items, res)
+            fig._lta_nfix_n = sum(n_ for _k, n_ in fig._lta_nfix) + nz.fixed
+            t_ = NZ.note(analysis.name, items, fig._lta_nfix, nz.fixed)
+            if t_:
+                res.text = (res.text + "\n" if res.text else "") + t_
+        except Exception:
+            _swallowed()
         if res.title:
             fig.suptitle(res.title, fontsize=10)
         try:
@@ -11063,6 +11078,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._click_cid = None
             self._hide_open_card()
             res = self._render(self.fig, a, items, params)
+            self._update_proc_chip()                         # 「手動修 N 處」要畫完才知道
             if self._draw_on or time.time() - t_draw > 0.3:
                 self._draw_progress(0.55, "繪圖中… 排版")
             self._restore_cuts(res, a, items)
@@ -11604,6 +11620,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if not self._bar_inline["fix"]:
                 self.fix_bar.pack_forget()
             self._place_bars_later()
+            bar_ = getattr(self, "_noise_bar", None)
+            if bar_ is not None:                             # ⌫ 修 noise 開著：這裡放修法，提示和結果卡先收起來（圖不會變矮）
+                self._plain_bar.pack_forget()
+                bar_.pack(fill="x", pady=(T.px(2), T.px(2)))
+                return
             if getattr(self, "_done_msg", "") and time.time() < getattr(self, "_done_until", 0):
                 self._done_lab.configure(text=self._done_msg)
                 self._done_row.pack(fill="x", pady=(T.px(2), 0))
@@ -11834,7 +11855,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if getattr(res, "pick", None):
                 self._tools.append(PickTool(self, res.pick))
             from .interact import EraserTool
-            self._tools.append(EraserTool(self))        # v2.72.0：⌫ 橡皮擦（沒開時不做事）
+            self._tools.append(EraserTool(self))        # v2.72.0：⌫ 修 noise（沒開時不做事）
             from .interact import SplitTool
             self._tools.append(SplitTool(self))         # v2.74.0：疊圖中間的分界可以拖
         except Exception:
@@ -11847,7 +11868,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 return
             if getattr(self, "_eraser_on", False) and event.name != "motion_notify_event" \
                     and getattr(event, "button", None) == 1 and toolbar is getattr(self, "toolbar", None):
-                return                                   # ⌫ 橡皮擦開著：左鍵給橡皮擦（EraserTool）
+                return                                   # ⌫ 修 noise 開著：左鍵給橡皮擦（EraserTool）
             if event.name == "button_press_event":
                 if self._legend_at(event) is not None:
                     return

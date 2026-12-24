@@ -1309,13 +1309,14 @@ class OutputMixin:
     def _spike_mark(self, run_id):
         """清單的「✂ N」：這一筆移除了幾個點。"""
         from ..core import spikes as SP
-        n = SP.count(run_id)
-        return f" ✂{n}" if n else ""
+        from ..core import repair as RP
+        n, m = SP.count(run_id), RP.count(run_id)
+        return (f" ✂{n}" if n else "") + (f" ≈{m}" if m else "")
 
     def _eraser_key(self, event):
-        """Enter / Esc：⌫ 橡皮擦有選好的點時套用 / 取消（焦點在輸入框裡不搶；圖本身有焦點時 matplotlib 那邊處理）。"""
+        """Enter / Esc：⌫ 修 noise 有選好的點時套用 / 取消（焦點在輸入框裡不搶；圖本身有焦點時 matplotlib 那邊處理）。"""
         tool = getattr(self, "_eraser_tool", None)
-        if tool is None or not tool.pending:
+        if tool is None or not tool.n_any():
             return None
         w = event.widget
         try:
@@ -1332,25 +1333,30 @@ class OutputMixin:
         return "break"
 
     def toggle_eraser(self, on=None):
-        """⌫ 橡皮擦開關：開著時左鍵點圖 / 拖曳 = 選點（紅圈），按 Enter 拿掉（或放回），Esc 取消。"""
+        """⌫ 修 noise 的開關：開著時左鍵點圖 / 拖曳 = 選點（紅圈），按 Enter 拿掉（或放回），Esc 取消。"""
+        if on is None and not self._eraser_on and not getattr(self, "last_items", None):
+            self.status("先選一筆資料、畫出圖，再用「⌫ 修 noise」", "info")
+            return False
         self._eraser_on = (not self._eraser_on) if on is None else bool(on)
         tool = getattr(self, "_eraser_tool", None)
         applied = None
         if not self._eraser_on and tool is not None and tool.pending:
-            applied = tool.apply()                       # 使用者 17:02：再按一次「⌫ 橡皮擦」= 套用選好的點、再關掉
+            applied = tool.apply()                       # 使用者 17:02：再按一次「⌫ 修 noise」= 套用選好的點、再關掉
+        from . import noise_ui as NZ
+        if not self._eraser_on:
+            self._noise_sel = None
+        NZ.show(self)                                    # v2.139.0：圖上方那一列（怎麼修）；關掉就收起來
         self._sync_spike_marks()
-        self._set_icon_text("erase", "⌫ 橡皮擦 ✓" if self._eraser_on else "⌫ 橡皮擦", "⌫✓" if self._eraser_on else "⌫")
+        self._set_icon_text("erase", "⌫ 修 noise ✓" if self._eraser_on else "⌫ 修 noise", "⌫✓" if self._eraser_on else "⌫")
         try:
             self.canvas.get_tk_widget().configure(cursor="X_cursor" if self._eraser_on else "")
         except Exception:
             _swallowed()
         if self._eraser_on:
-            msg = ("⌫ 橡皮擦：開。在圖上點一下或拖曳框選 = 選點（紅圈），按 Enter 或再按一次「⌫ 橡皮擦」拿掉（紅 ×），Esc 取消；"
-                   "選紅 × 再套用 = 放回")
-            if self.category != "1D":
-                msg = "⌫ 橡皮擦只在 1D 的圖用得到（換到 1D：曲線、微分、dV/dI 對 V、lock-in 三張）"
+            msg = ("⌫ 修 noise：開。在圖上點一下或拖曳框選一段（曲線、色圖都可以）→ 上面選平滑、直線補、接回去、拿掉；"
+                   "Enter = 拿掉、Esc 取消、Ctrl+Z 復原")
         else:
-            msg = "⌫ 橡皮擦：關" + (f"（選的 {applied[1]} 點已經{applied[0]}；Ctrl+Z 復原）" if applied and applied[0] else "")
+            msg = "⌫ 修 noise：關" + (f"（選的 {applied[1]} 點已經{applied[0]}；Ctrl+Z 復原）" if applied and applied[0] else "")
         self.status(msg, "ok" if (self._eraser_on or applied) else "info")
         return self._eraser_on
 
@@ -1373,7 +1379,8 @@ class OutputMixin:
 
     def _spikes_json(self):
         from ..core import spikes as SP
-        return json.dumps(SP.to_store(), sort_keys=True)
+        from ..core import repair as RP
+        return json.dumps(dict(SP.to_store(), **{"#fix": RP.to_store()}), sort_keys=True)
 
     def set_spikes_store(self, store, record=True, msg=None, replot=True):
         """整份換掉（讀回、Ctrl+Z 用）。store = spikes.to_store() 的格式。"""
@@ -1381,6 +1388,9 @@ class OutputMixin:
         old = self._spikes_json()
         SP.SPIKES.clear()
         SP.SPIKES.update(SP.from_store(store))
+        if "#fix" in (store or {}):                      # 沒有這一項的（讀回跳點檔）→ 手動修過的照舊
+            from ..core import repair as RP
+            RP.load_store(store["#fix"])
         self._after_spikes(old, record, msg, replot)
 
     def toggle_spikes(self, groups, on=None, msg_prefix=""):
@@ -1439,9 +1449,24 @@ class OutputMixin:
         from ..core import spikes as SP
         store = SP.to_store()
         n = sum(SP.count(r) for r in run_ids)
+        from ..core import repair as RP
+        fix = RP.to_store()
+        m = sum(RP.count(r) for r in run_ids)
         for r in run_ids:
             store.pop(str(int(r)), None)
-        self.set_spikes_store(store, msg=f"放回 {len(run_ids)} 筆移除的 {n} 個點（Ctrl+Z 復原）")
+            (fix.get("raw") or {}).pop(str(int(r)), None)
+        store["#fix"] = fix
+        self.set_spikes_store(store, msg=f"放回 {len(run_ids)} 筆移除的 {n} 個點" + (f"、手動修過的 {m} 處" if m else "") + "（Ctrl+Z 復原）")
+        return n + m
+
+    def clear_view_fix(self):
+        """⌫ 修 noise：這個功能「只有這張圖」修過的全部放回。"""
+        from ..core import repair as RP
+        name = self.current[self.category].name
+        old = self._spikes_json()
+        n = sum(len(v) for v in (RP.VIEW.pop(name, None) or {}).values())
+        if n:
+            self._after_spikes(old, True, f"「{name}」圖上手動修過的 {n} 處放回來了（Ctrl+Z 復原）")
         return n
 
     def open_spike_finder(self):
@@ -1463,7 +1488,8 @@ class OutputMixin:
                 return None
         infos = {}
         dss = {}
-        for rid in SP.SPIKES:
+        from ..core import repair as RP
+        for rid in set(SP.SPIKES) | set(RP.RAW):
             try:
                 infos[rid] = self.db.info(rid)
                 dss[rid] = self._get_ds(rid)
@@ -1471,7 +1497,7 @@ class OutputMixin:
                 _swallowed()
         with open(path, "w", encoding="utf-8") as f:
             json.dump(SP.export_json(infos, dss), f, ensure_ascii=False, indent=1)
-        self.status(f"移除的跳點匯出到 {path}（{sum(SP.count(r) for r in SP.SPIKES)} 點）", "ok")
+        self.status(f"移除的點、手動修過的匯出到 {path}（{sum(SP.count(r) for r in SP.SPIKES)} 點、{sum(RP.count(r) for r in RP.RAW)} 處）", "ok")
         return path
 
     def import_spikes(self, path=None):
@@ -1488,7 +1514,8 @@ class OutputMixin:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
             g2r = {str(getattr(r, "guid", "") or ""): r.run_id for r in self.all_runs if getattr(r, "guid", "")}
-            got, ok, skip = SP.import_json(data, g2r)
+            fixes = {}
+            got, ok, skip = SP.import_json(data, g2r, fixes)
         except (OSError, ValueError) as e:
             self.status(f"讀不了：{e}", "warn")
             return None
@@ -1497,6 +1524,12 @@ class OutputMixin:
             cur = store.setdefault(str(rid), {})
             for ch, idx in chans.items():
                 cur[ch] = sorted(set(cur.get(ch, [])) | set(idx))
+        if fixes:
+            from ..core import repair as RP
+            fx = RP.to_store()
+            for rid, chans in fixes.items():             # 同一個通道兩邊都修過 → 用檔案裡的
+                fx.setdefault("raw", {}).setdefault(str(rid), {}).update(chans)
+            store["#fix"] = fx
         self.set_spikes_store(store, msg=f"讀回跳點：對上 {ok} 筆" + (f"、{skip} 筆這個資料庫沒有（略過）" if skip else "")
                               + "（Ctrl+Z 復原）")
         return ok, skip
@@ -1504,15 +1537,18 @@ class OutputMixin:
     def _eraser_menu(self, x, y):
         from ..core import spikes as SP
         m = tk.Menu(self.root, tearoff=0)
-        m.add_command(label=("✓ " if self._eraser_on else "") + "⌫ 橡皮擦（點一下 / 框選拿掉原始點）", command=self.toggle_eraser)
+        m.add_command(label=("✓ " if self._eraser_on else "") + "⌫ 修 noise（點一下 / 框選，再選怎麼修）", command=self.toggle_eraser)
         m.add_command(label="⌫ 自動找跳點（選的每一筆）…", command=self.open_spike_finder)
         ids = [int(i) for i in self.tree.selection()]
-        n = sum(SP.count(r) for r in ids)
-        m.add_command(label=f"↺ 放回選的這幾筆移除的 {n} 個點", command=lambda: self.clear_spikes(ids),
+        from ..core import repair as RP
+        n = sum(SP.count(r) + RP.count(r) for r in ids)
+        m.add_command(label=f"↺ 選的這幾筆：移除的點、修過的地方全部放回（{n}）", command=lambda: self.clear_spikes(ids),
                       state="normal" if n else "disabled")
+        nv = sum(len(v) for v in (RP.VIEW.get(self.current[self.category].name) or {}).values())
+        m.add_command(label=f"↺ 這個功能：只在圖上修過的全部放回（{nv}）", command=self.clear_view_fix, state="normal" if nv else "disabled")
         m.add_separator()
-        m.add_command(label="⇩ 匯出移除的跳點…", command=self.export_spikes, state="normal" if SP.SPIKES else "disabled")
-        m.add_command(label="⇧ 讀回移除的跳點…", command=self.import_spikes, state="normal" if self.db else "disabled")
+        m.add_command(label="⇩ 匯出移除的點、修過的地方…", command=self.export_spikes, state="normal" if SP.SPIKES or RP.RAW else "disabled")
+        m.add_command(label="⇧ 讀回移除的點、修過的地方…", command=self.import_spikes, state="normal" if self.db else "disabled")
         try:
             m.tk_popup(x, y)
         finally:
@@ -2302,19 +2338,24 @@ class OutputMixin:
             preset = self.preset_info(a)
         except Exception:
             preset = None
-        sp = {}
+        sp, fixes = {}, {}
         try:
             from ..core import spikes as SPK
             ex = SPK.export_json({it.run_id: getattr(it, "info", None) for it in items},
                                  {it.run_id: it.ds for it in items})["runs"]
             sp = {v["run_id"]: v["points"] for v in ex.values() if v["run_id"] in {it.run_id for it in items}}
+            from ..core import repair as RP
+            fx = RP.to_store()
+            fixes = {"raw": {str(it.run_id): fx["raw"][str(it.run_id)] for it in items if str(it.run_id) in fx.get("raw", {})},
+                     "figure_only": (fx.get("view") or {}).get(a.name) or {}}
+            fixes = {} if getattr(self, "raw_mode", False) else {k_: v_ for k_, v_ in fixes.items() if v_}
             if getattr(self, "raw_mode", False):         # v2.115.0：原始資料模式的圖沒有拿掉這些點 → 結果檔也不記
                 sp = {}
         except Exception:
             sp = {}
         return RS.build(a.name, self.category, runs, db_path, params,
                         cards=cards, text=getattr(res, "text", "") or "",
-                        files=files, user=ID.name(), app_version=__version__, preset=preset, spikes=sp)
+                        files=files, user=ID.name(), app_version=__version__, preset=preset, spikes=sp, repairs=fixes)
 
     def _result_name(self):
         from ..core import results as RS

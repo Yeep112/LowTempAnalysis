@@ -14,6 +14,8 @@ PAUSED = [False]          # v2.115.0「原始資料模式」：開著時移除�
 
 def pause(on):
     PAUSED[0] = bool(on)
+    from . import repair
+    repair.PAUSED[0] = bool(on)                       # 手動修過的（平滑、補點…）也一起先放回來
     return PAUSED[0]
 
 
@@ -37,6 +39,12 @@ def count(run_id):
 def key_of(run_id, channel):
     """快取用：處理過的資料要跟著移除的點變。"""
     return tuple(sorted(removed(run_id, channel)))
+
+
+def all_key(run_id):
+    """快取用：這一筆每個通道拿掉了哪些點；沒有 → ""。"""
+    ch = {} if PAUSED[0] else SPIKES.get(int(run_id)) or {}
+    return repr(sorted((c, tuple(sorted(v))) for c, v in ch.items() if v)) if ch else ""
 
 
 def apply(y, run_id, channel):
@@ -115,8 +123,11 @@ def find(y, k=6.0, w=7):
 
 def export_json(infos, datasets=None):
     """匯出：{"format": "lta-spikes", "runs": {GUID 或 run: {"run_id", "points": {量測值: [[列, 掃描值], …]}}}}。"""
+    from . import repair
+    fix = repair.to_store().get("raw") or {}
     runs = {}
-    for rid, chans in SPIKES.items():
+    for rid in sorted(set(SPIKES) | {int(r) for r in fix}):
+        chans = SPIKES.get(rid) or {}
         info = infos.get(rid)
         guid = str(getattr(info, "guid", "") or "") if info is not None else ""
         ds = (datasets or {}).get(rid)
@@ -130,11 +141,14 @@ def export_json(infos, datasets=None):
                 xs = None
             pts[ch] = [[int(i), (float(xs[i]) if xs is not None and 0 <= i < len(xs) else None)] for i in sorted(idx)]
         runs[guid or str(rid)] = {"run_id": int(rid), "points": pts}
+        if fix.get(str(rid)):                            # v2.139.0：手動修過的（平滑、直線補、接回去）
+            runs[guid or str(rid)]["fix"] = fix[str(rid)]
     return {"format": "lta-spikes", "version": 1, "runs": runs}
 
 
-def import_json(data, guid_to_run):
-    """讀回：照 GUID 對到這個資料庫的 run（沒有 GUID 就照 run 編號）；回傳 (新的 SPIKES, 對上幾筆, 略過幾筆)。"""
+def import_json(data, guid_to_run, fixes=None):
+    """fixes：給一個 dict → 手動修過的（"fix"）放進去 {run_id: {通道: [op…]}}。
+    讀回：照 GUID 對到這個資料庫的 run（沒有 GUID 就照 run 編號）；回傳 (新的 SPIKES, 對上幾筆, 略過幾筆)。"""
     if not isinstance(data, dict) or data.get("format") != "lta-spikes":
         raise ValueError("這不是移除跳點的檔（「⌫ 跳點」→「⇩ 匯出」存的才讀得到）")
     out, ok, skip = {}, 0, 0
@@ -151,7 +165,10 @@ def import_json(data, guid_to_run):
         chans = {}
         for ch, pts in (r.get("points") or {}).items():
             chans[str(ch)] = {int(p[0]) for p in pts if isinstance(p, (list, tuple)) and p}
-        if chans:
-            out[int(rid)] = chans
+        if fixes is not None and isinstance(r.get("fix"), dict) and r["fix"]:
+            fixes[int(rid)] = r["fix"]
+        if chans or (fixes is not None and int(rid) in fixes):
+            if chans:
+                out[int(rid)] = chans
             ok += 1
     return out, ok, skip

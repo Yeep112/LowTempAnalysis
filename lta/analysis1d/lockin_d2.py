@@ -3,7 +3,7 @@
 「想看某些特定的跳點是否真實存在」：dV/dI 上很小的台階、彎折，再微分一次會變成尖峰；可以取 log₁₀|d²V/dI²| 讓小的也看得出來。
 真的結構：每個溫度都在差不多的 I、形狀一樣；雜訊的跳點：只有一筆、正負一對。
 上面是 lock-in 的 dV/dI（= lock-in 讀數 ÷ I_ac，和「lock-in 三張」同一個算法、同一個 I_ac），下面是它對 I 的微分，X 軸連動縮放。
-去程 / 回程分開微分（不會把兩段平均在一起）；「⌫ 橡皮擦」拿掉的點兩張都沒有。
+去程 / 回程分開微分（不會把兩段平均在一起）；「⌫ 修 noise」拿掉的點兩張都沒有。
 """
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ def lockin_d2(fig, items, p):
         R_raw = Vac_raw / amp
         gone = sorted(i for i in SP.removed(it.run_id, ac) if 0 <= i < len(R_raw))
         R = R_raw.copy()
-        R[gone] = np.nan                                  # 「⌫ 橡皮擦」拿掉的點：兩張都沒有（微分會跳過 NaN）
+        R[gone] = np.nan                                  # 「⌫ 修 noise」拿掉的點：兩張都沒有（微分會跳過 NaN）
         w = int(p.get("window", 0) or 0)
         if w <= 0:
             w = auto_window(I)
@@ -158,7 +158,7 @@ def lockin_d2(fig, items, p):
             f"微分方法：{meth}" + (f"（{data[0]['w']} 點{'（自動）' if not int(p.get('window', 0) or 0) else ''}、"
                                    f"{int(p.get('order', 3))} 階）" if "Savitzky" in str(meth) else "")
             + "；去程 / 回程分開微分。",
-            "怎麼看：真的結構每個溫度都在差不多的 I、形狀一樣；只有一筆、正負一對的尖峰多半是雜訊（用「⌫ 橡皮擦」拿掉後再看一次）。", ""]
+            "怎麼看：真的結構每個溫度都在差不多的 I、形狀一樣；只有一筆、正負一對的尖峰多半是雜訊（用「⌫ 修 noise」拿掉後再看一次）。", ""]
     export = {"d2VdI2": (["run_id", "T_K", "I (A)", "d²V/dI² (Ω/A)"], rows)}
     hint = ("下面那張的尖峰 = 上面 dV/dI 的台階、彎折；每個溫度都在同一個 I = 真的。"
             "很小的看不出來：「下面那張畫」選 log₁₀|d²V/dI²|")

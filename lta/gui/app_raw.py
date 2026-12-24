@@ -66,6 +66,13 @@ class RawMixin:
             n = 0
         if n:
             tags.append(f"移除 {n} 點")
+        try:
+            from ..core import repair as RP
+            m = sum(RP.count(r) for r in ids) + int(getattr(self.fig, "_lta_nfix_n", 0) or 0)
+        except Exception:
+            m = 0
+        if m:
+            tags.append(f"手動修 {m} 處")
         out = []
         for t in tags:
             if t not in out:

@@ -97,7 +97,7 @@ def data_checks(ds):
             if yy.size >= 20 and len(sps) <= 1:            # 2D 一列一列接起來會在換列處跳，不算
                 k = len(find(yy))
                 if k / yy.size > SPIKE_FRAC:
-                    out.append(f"{name}：跳點多（{k} 點，{k / yy.size:.1%}；⌫ 橡皮擦或「找跳點」可以清）")
+                    out.append(f"{name}：跳點多（{k} 點，{k / yy.size:.1%}；⌫ 修 noise 或「找跳點」可以清）")
         except Exception:
             _swallowed()
         break

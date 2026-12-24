@@ -1104,6 +1104,10 @@ def _display_cap(Z, cap=MAP_CAP):
 def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
     """畫色圖並掛上給滑鼠讀值用的資料。
     規則網格用 imshow（大色圖畫、縮放、重畫快約 5 倍），不規則的才用 pcolormesh。"""
+    from ..core import repair as RP
+    mkey = None
+    if RP.MAP_HOOK is not None:                       # v2.139.0：⌫ 修 noise「只有這張圖」（先改好再畫，切線、滑鼠讀值才一樣）
+        Z, mkey = RP.MAP_HOOK(Z)
     vlim = centered(vlim, cmap)                       # v2.81.0：雙色色盤 + 有正有負 → 0 在正中間
     reg = regular_grid(X, Y)
     if reg is not None:
@@ -1126,6 +1130,8 @@ def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
         mesh.lta_grid = (X2, Y2, Z, zlabel, "2d")          # 斜的網格（例如雙閘極 n–D）：滑鼠讀值找 2D 最近點
     else:
         mesh.lta_grid = (X[:, 0], Y[0, :], Z, zlabel)
+    if mkey is not None:
+        mesh._lta_mapkey = mkey
     ax.grid(False)
     cb = fig.colorbar(mesh, ax=ax, pad=0.02)
     cb.set_label(zlabel)

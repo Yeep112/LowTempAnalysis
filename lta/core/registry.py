@@ -563,7 +563,10 @@ class Item:
     def proc_key(self):
         """快取用：資料處理的步驟（沒有就是空字串）。"""
         from .pipeline import key_of
-        return key_of(self.steps)
+        from . import repair as RP, spikes as SP
+        k = key_of(self.steps)
+        fix, gone = RP.key_of(self.run_id), SP.all_key(self.run_id)      # v2.139.0：拿掉、修過的點也算（以前線性化 dV/dI 不會更新）
+        return f"{k}#{gone}#{fix}" if (fix or gone) else k
 
     @property
     def mode(self):
@@ -620,7 +623,21 @@ class Item:
             return obj
 
     def raw_curve(self):
-        return self._despike(self.ds.curve(self.measured))
+        from . import repair as RP
+        c = self._despike(self.ds.curve(self.measured))
+        if RP.RAW and RP.ops_of(self.run_id, c.y.name):               # v2.139.0：⌫ 修 noise（平滑、直線補、接回去）
+            from dataclasses import replace
+            c = replace(c, y=replace(c.y, values=RP.apply_curve(c.x.values, c.y.values, self.run_id, c.y.name)))
+        return c
+
+    def raw_map(self):
+        """2D 的原始格子（手動修過的地方換成修過的；原始資料不動）。"""
+        from . import repair as RP
+        m = self.ds.map2d(self.measured)
+        if RP.RAW and RP.ops_of(self.run_id, m.z.name):
+            from dataclasses import replace
+            m = replace(m, z=replace(m.z, values=RP.apply_map(m.z.values, self.run_id, m.z.name)))
+        return m
 
     def _despike(self, c):
         """移除的跳點（core/spikes.py）換成 NaN：所有功能都看不到那幾點；原始資料不動。"""
@@ -654,11 +671,11 @@ class Item:
 
     def _map2d(self):
         if not self.steps:
-            return self.ds.map2d(self.measured)
+            return self.raw_map()
         if "m" not in self._proc:
             from .pipeline import apply_map
             from .pipeline import auto_ac
-            self._proc["m"] = self._shared("m", lambda: apply_map(self.ds.map2d(self.measured), self.steps,
+            self._proc["m"] = self._shared("m", lambda: apply_map(self.raw_map(), self.steps,
                                                                       getattr(self.info, "exp_name", ""),
                                                                       LOCKIN_AMP.get(self.run_id), auto_ac(self.info)))
         m = self._proc["m"]

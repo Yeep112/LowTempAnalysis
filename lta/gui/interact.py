@@ -5,6 +5,8 @@
 
 改參數走一般的參數變數，所以會自動重畫、可以 Ctrl+Z 復原。"""
 from ..core.quiet import swallowed as _swallowed
+import re
+
 import numpy as np
 
 
@@ -162,7 +164,7 @@ class PickTool:
     def on_press(self, event):
         if str(getattr(self.app.toolbar, "mode", "")) or event.button != 1 or event.inaxes not in self.axes:
             return
-        if getattr(self.app, "_eraser_on", False):      # ⌫ 橡皮擦開著：左鍵給橡皮擦
+        if getattr(self.app, "_eraser_on", False):      # ⌫ 修 noise 開著：左鍵給橡皮擦
             return
         if SpanTool._shift(event) or getattr(event, "dblclick", False):
             return
@@ -262,7 +264,7 @@ def parse_ids(text):
 
 
 class EraserTool:
-    """「⌫ 橡皮擦」（v2.72.0；v2.73.0 改成先選、按 Enter 才套用）：開著時在 1D 圖點一下 → 選最近的原始點；拖曳框選 → 選框裡的點；
+    """「⌫ 修 noise」（v2.72.0；v2.73.0 改成先選、按 Enter 才套用）：開著時在 1D 圖點一下 → 選最近的原始點；拖曳框選 → 選框裡的點；
     選到的畫紅圈（再點一次 / 再框一次 = 取消選這幾點）。按 Enter 套用（拿掉；選的全部都已經拿掉 → 放回），Esc 取消選取。
     圖上可以擦的點由分析函式用 _common.add_erasable 交給這裡（記在那一筆資料上，原始 .db 不動）。"""
 
@@ -274,6 +276,10 @@ class EraserTool:
         self.press = None
         self._rect = None
         self.pending = {}                        # (run_id, 通道) -> {第幾點}：選了、還沒套用
+        self.done = False                        # 選到的這一段已經修過（重畫之後記號淡一點）
+        self.vpending = {}                       # v2.139.0：線的鍵 -> {第幾點}：畫出來的線（任何分析）
+        self.mpending = None                     # v2.139.0：(mesh, [i0, i1, j0, j1])：色圖選到的格子
+        self.alt = None                          # 框裡同時有色圖和疊在上面的點：(改選的文字, 按了做什麼)
         self._marks = []
         self._note = None
         app._eraser_tool = self
@@ -282,6 +288,7 @@ class EraserTool:
                      c.mpl_connect("button_release_event", self.on_release),
                      c.mpl_connect("motion_notify_event", self.on_motion),
                      c.mpl_connect("key_press_event", self.on_key)]
+        self._resume()
 
     def disconnect(self):
         for cid in self.cids:
@@ -291,6 +298,7 @@ class EraserTool:
                 _swallowed()
         self.cids = []
         self.pending = {}
+        self.vpending, self.mpending = {}, None
         if getattr(self.app, "_eraser_tool", None) is self:
             self.app._eraser_tool = None
 
@@ -348,10 +356,30 @@ class EraserTool:
                 out.setdefault((rid, ch), set()).update(int(i) for i in idx[m])
         return {k: sorted(v) for k, v in out.items()}
 
+    EDGE = 40                                    # 從圖外面一點點開始框也算（要框到最邊邊時很常這樣拖）
+
+    def _start(self, x, y, inaxes=None):
+        """按下去的位置 → (x, y, 座標軸)；在圖邊外面 EDGE 像素內 → 移到圖的邊上；離太遠 → None。"""
+        if inaxes is not None:
+            return x, y, inaxes
+        best = None
+        for ax in getattr(self.app.fig, "axes", []) or []:
+            if not ax.get_visible() or not (ax.lines or ax.images or ax.collections):
+                continue
+            bb = ax.bbox
+            cx, cy = min(max(x, bb.x0 + 1), bb.x1 - 1), min(max(y, bb.y0 + 1), bb.y1 - 1)
+            d = float(np.hypot(cx - x, cy - y))
+            if d <= self.EDGE and (best is None or d < best[0]):
+                best = (d, cx, cy, ax)
+        return best[1:] if best else None
+
     def on_press(self, event):
-        if not self._on() or event.button != 1 or event.inaxes is None or getattr(event, "dblclick", False):
+        if not self._on() or event.button != 1 or getattr(event, "dblclick", False):
             return
-        self.press = (event.x, event.y, event.inaxes)
+        hit = self._start(event.x, event.y, event.inaxes)
+        if hit is None:
+            return
+        self.press = hit
         try:
             self.app.canvas.get_tk_widget().focus_set()   # Enter / Esc 才收得到
         except Exception:
@@ -395,6 +423,9 @@ class EraserTool:
             return
         x, y, _ax = self.press
         self.press = None
+        self.alt = None
+        if self.done:                                        # 上一段修好了，又框新的 → 從新的開始選（不是接著加）
+            self.pending, self.vpending, self.mpending, self.done = {}, {}, None, False
         self._drop_rect()
         if not self._on():
             return
@@ -410,9 +441,131 @@ class EraserTool:
         elif k == "escape":
             self.cancel()
 
+    # ------------------------------------------------------------------ v2.139.0：畫出來的線、色圖（任何分析都可以選）
+    def _vlines(self, x=None, y=None):
+        """[(ax, 線, 鍵, xs, ys)]；給 x, y（像素）→ 只看那一點所在的座標軸（包含右邊的第二個 Y 軸）。"""
+        from . import noise_ui as NZ
+        out = []
+        for _k, ax, ln in NZ.lines_of(self.app.fig):
+            key = getattr(ln, "_lta_vkey", None)
+            if key is None or not ax.get_visible() or not ln.get_visible():
+                continue
+            if x is not None and not ax.bbox.contains(x, y):
+                continue
+            try:
+                out.append((ax, ln, key, np.asarray(ln.get_xdata(orig=True), float), np.asarray(ln.get_ydata(orig=True), float)))
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    def view_in_box(self, x0, y0, x1, y1):
+        """框裡有哪些畫出來的點：{線的鍵: {第幾點}}。拿掉的點（NaN）看橫向位置，才選得到、放得回來。"""
+        lx, hx, ly, hy = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+        out = {}
+        for ax, _ln, key, xs, ys in self._vlines(x0, y0):
+            p = self._px(ax, xs, np.where(np.isfinite(ys), ys, np.nanmean(ax.get_ylim())))
+            if len(p):
+                with np.errstate(invalid="ignore"):
+                    m = (p[:, 0] >= lx) & (p[:, 0] <= hx) & (((p[:, 1] >= ly) & (p[:, 1] <= hy)) | ~np.isfinite(ys))
+                if (m & np.isfinite(ys)).any() or (m.any() and not np.isfinite(ys[m]).any()):
+                    out[key] = {int(i) for i in np.flatnonzero(m)}
+        return out
+
+    def view_nearest(self, x, y):
+        best, hit = self.TOL, None
+        for ax, _ln, key, xs, ys in self._vlines(x, y):
+            p = self._px(ax, xs, ys)
+            d = np.hypot(p[:, 0] - x, p[:, 1] - y) if len(p) else np.array([])
+            if d.size and np.isfinite(d).any() and np.nanmin(d) <= best:
+                best = float(np.nanmin(d))
+                hit = {key: {int(np.nanargmin(d))}}
+        return hit or {}
+
+    def _toggle_view(self, groups):
+        if not groups:
+            return
+        if all(v <= self.vpending.get(k, set()) for k, v in groups.items()):
+            for k, v in groups.items():
+                left = self.vpending.get(k, set()) - v
+                if left:
+                    self.vpending[k] = left
+                else:
+                    self.vpending.pop(k, None)
+        else:
+            for k, v in groups.items():
+                self.vpending.setdefault(k, set()).update(v)
+
+    def _select_map(self, x0, y0, x1, y1):
+        """色圖：選框裡的格子（重新框 = 換一塊）。沒有色圖 → False。"""
+        from . import noise_ui as NZ
+        for ax in self.app.fig.axes:
+            if ax.get_visible() and ax.bbox.contains(x0, y0):
+                got = NZ.map_box(ax, x0, y0, x1, y1)
+                if got is not None:
+                    self.pending, self.vpending, self.mpending = {}, {}, got
+                    self._redraw()
+                    return True
+        return False
+
+    def _share(self):
+        """選到什麼 → 記在 app 上（重畫之後還在，才能換一種修法），圖上方出現修法的按鈕。"""
+        from . import noise_ui as NZ
+        app = self.app
+        try:
+            name, runs = app.current[app.category].name, [it.run_id for it in app.last_items]
+        except (AttributeError, KeyError):
+            return
+        s = {"name": name, "runs": runs}
+        if self.mpending is not None:
+            mesh, box = self.mpending
+            ni, nj = box[1] - box[0] + 1, box[3] - box[2] + 1
+            s.update(viewbox=(mesh._lta_mapkey, box, np.shape(mesh.lta_grid[2])), rawbox=NZ.raw_box(app, mesh, box), n=ni * nj,
+                     what=f"已選 {ni} × {nj} 格")
+        else:
+            xsi = {key: xs * ln._lta_xsi for _ax, ln, key, xs, _ys in self._vlines()}
+            s["raw"] = {k: set(v) for k, v in self.pending.items() if v}
+            s["view"] = {k: (sorted(v), xsi[k]) for k, v in self.vpending.items() if v and k in xsi}
+            if not s["raw"] and s["view"]:
+                s["raw"] = NZ.raw_from_view(app, s["view"])
+                s["derived"] = True
+            n = self.n_pending() or sum(len(v) for v in self.vpending.values())
+            s.update(n=n, what=f"已選 {n} 點" + (f"（{max(len(s['raw']), len(s['view']))} 條線）" if max(len(s["raw"]), len(s["view"])) > 1 else ""))
+        app._noise_sel = s if s["n"] else None
+        NZ.show(app)
+
+    def _resume(self):
+        """修完、重畫之後：同一個功能、同樣幾筆 → 選到的那一段還在，可以直接換一種修法。"""
+        app = self.app
+        s = getattr(app, "_noise_sel", None)
+        if not s or not getattr(app, "_eraser_on", False):
+            return
+        try:
+            if s["name"] != app.current[app.category].name or s["runs"] != [it.run_id for it in app.last_items]:
+                from . import noise_ui as NZ
+                app._noise_sel = None
+                NZ.show(app)
+                return
+            if s.get("viewbox"):
+                key, box, _shape = s["viewbox"]
+                for ax in app.fig.axes:
+                    for im in list(ax.images) + list(ax.collections):
+                        if getattr(im, "_lta_mapkey", None) == key:
+                            self.mpending = (im, box)
+            else:
+                self.pending = {k: set(v) for k, v in ({} if s.get("derived") else s.get("raw") or {}).items()}
+                n_of = {key: len(xs) for _ax, _ln, key, xs, _ys in self._vlines()}
+                self.vpending = {k: set(i) for k, (i, x) in (s.get("view") or {}).items() if n_of.get(k) == len(x)}
+            self.done = True
+            self._redraw()
+        except Exception:
+            _swallowed()
+
     # ------------------------------------------------------------------ 選取（還沒套用）
     def n_pending(self):
         return sum(len(v) for v in self.pending.values())
+
+    def n_any(self):
+        return self.n_pending() or sum(len(v) for v in self.vpending.values()) or (1 if self.mpending is not None else 0)
 
     def _select(self, groups):
         """這幾點：還有沒選的 → 全部選；全部都選了 → 取消選這幾點。回傳選了幾點（全部）。"""
@@ -443,71 +596,145 @@ class EraserTool:
         self._marks = []
         n = self.n_pending()
         n_gone = 0
+        for ax, _ln, key, xs, ys in self._vlines():        # 記號畫在看得到的線上（修過之後跟著動）
+            want = [i for i in self.vpending.get(key, ()) if i < len(xs) and np.isfinite(ys[i])]
+            if want:
+                self._marks += self._mark(ax, xs, ys, want)
         for ax, rid, ch, xs, ys, idx in self._sets():
             want = self.pending.get((rid, ch))
             if not want:
                 continue
-            m = np.array([i in want for i in idx], bool)
+            gone = SP.removed(rid, ch)
+            m = np.array([i in want and (not self.vpending or i in gone) for i in idx], bool)
             if m.any():
-                ln, = ax.plot(xs[m], ys[m], **self.MARK)
-                self._marks.append(ln)
+                self._marks += self._mark(ax, xs, ys, np.flatnonzero(m))
         for (rid, ch), v in self.pending.items():
             n_gone += len(v & SP.removed(rid, ch))
+        if self.mpending is not None:
+            self._mark_map()
+        self._share()
         if n:
             restore = n_gone == n
-            msg = (f"⌫ 已選 {n} 點：按 Enter（或再按一次「⌫ 橡皮擦」）{'放回' if restore else '拿掉'}、Esc 取消"
+            msg = (f"⌫ 已選 {n} 點：按 Enter（或再按一次「⌫ 修 noise」）{'放回' if restore else '拿掉'}、Esc 取消"
                    "（再點一次 / 再框一次 = 取消選那幾點）")
-            try:
-                ax0 = self._marks[0].axes if self._marks else self.app.fig.axes[0]
-                t = ax0.text(0.5, 0.99, f"已選 {n} 點：Enter 或再按 ⌫ = {'放回' if restore else '拿掉'}、Esc 取消", transform=ax0.transAxes,
-                             ha="center", va="top", fontsize=9, color="#b91c1c", gid="nohover", zorder=31,
-                             bbox=dict(boxstyle="round,pad=0.3", fc="#fff1f2", ec="#dc2626", lw=0.8))
-                self._marks.append(t)
-            except Exception:
-                _swallowed()
             self.app.status(msg, "info")
         try:
             self.app.canvas.draw_idle()
         except Exception:
             _swallowed()
 
+    MANY = 30                                    # 選超過這麼多點：不畫紅圈（會把線蓋住），改成線後面的螢光筆底色
+
+    def _mark(self, ax, xs, ys, want):
+        """選到的點的記號；修過了 → 淡一點，看得到修完的樣子。"""
+        want = np.sort(np.asarray(want, int))
+        if len(want) <= self.MANY:
+            return ax.plot(xs[want], ys[want], **(dict(self.MARK, ms=4, alpha=0.3) if self.done else self.MARK))
+        x, y = np.asarray(xs, float)[want], np.asarray(ys, float)[want]
+        cut = np.flatnonzero(np.diff(want) > 1) + 1         # 沒有連在一起的兩段：中間斷開
+        return ax.plot(np.insert(x, cut, np.nan), np.insert(y, cut, np.nan), color="#ef4444", lw=9, alpha=0.12 if self.done else 0.3,
+                       solid_capstyle="round", gid="nohover", zorder=1.5)
+
+    def _mark_map(self):
+        from matplotlib.patches import Rectangle
+        mesh, (i0, i1, j0, j1) = self.mpending
+        g = mesh.lta_grid
+        try:
+            X, Y = np.asarray(g[0], float), np.asarray(g[1], float)
+            if X.ndim == 2:
+                X, Y = X[i0:i1 + 1, j0:j1 + 1], Y[i0:i1 + 1, j0:j1 + 1]
+                dx = dy = 0.0
+            else:
+                dx, dy = abs(float(np.nanmedian(np.diff(X)))) / 2, abs(float(np.nanmedian(np.diff(Y)))) / 2
+                X, Y = X[i0:i1 + 1], Y[j0:j1 + 1]
+            r = Rectangle((np.nanmin(X) - dx, np.nanmin(Y) - dy), np.ptp(X) + 2 * dx, np.ptp(Y) + 2 * dy, fill=False, ec="#dc2626",
+                          lw=1.6, gid="nohover", zorder=21)
+            mesh.axes.add_patch(r)
+            self._marks.append(r)
+        except Exception:
+            _swallowed()
+
     def erase_at(self, x, y):
         """點一下：選 / 取消選最近的原始點（還沒套用）。回傳現在選了幾點；沒點到 → None。"""
         hit = self.nearest(x, y)
+        near = self.view_nearest(x, y)
+        if hit is None and near:                            # 這張圖對不到原始點：選畫出來的點
+            self.mpending = None
+            self._toggle_view(near)
+            self._redraw()
+            return self.n_any()
+        if hit is None and not self._vlines(x, y) and self._select_map(x, y, x, y):
+            return 1
         if hit is None:
             if not self._sets():
-                self.app.status("這張圖還不能用橡皮擦（曲線、微分、dV/dI 對 V、lock-in 三張可以；資料處理改了點數的也不行）", "info")
+                self.app.status("附近沒有資料點：點在線上，或拖曳框選一段", "info")
             else:
                 self.app.status("附近沒有資料點：點在跳點上，或拖曳框選一段", "info")
             return None
         rid, ch, i = hit
+        self.mpending = None
+        self._toggle_view(near)
         return self._select({(rid, ch): [i]})
 
-    def erase_box(self, x0, y0, x1, y1):
+    def erase_box(self, x0, y0, x1, y1, over=False):
         """框選：選 / 取消選框裡的點（還沒套用）。回傳現在選了幾點；框裡沒有點 → None。"""
         groups = self.in_box(x0, y0, x1, y1)
+        seen = self.view_in_box(x0, y0, x1, y1)
+        if not groups and not over:                         # 色圖上疊著算出來的點（Ic、峰…）：先選色圖（修原始資料，點會跟著重算）
+            self.alt = ("改選圖上的點", lambda: self._swap(x0, y0, x1, y1, True)) if seen else None
+            if self._select_map(x0, y0, x1, y1):
+                return self.n_any()
+        self.alt = ("改選色圖", lambda: self._swap(x0, y0, x1, y1, False)) if over else None
+        rids = sorted({k[0] for k in groups} | {int(m.group(1)) for m in (re.match(r"r(\d+)\|", k) for k in seen) if m})
+        if not over and len(rids) > 1:                      # 框到好幾筆：可以輪流只選其中一筆
+            self.alt = ("只選一條 ▸", lambda: self._only(groups, seen, rids, 0))
+        if groups or seen:
+            self.mpending = None
+            self._toggle_view(seen)
+        if seen and not groups:
+            self._redraw()
+            return self.n_any()
         if not groups:
             self.app.status("框裡沒有資料點", "info")
             return None
         return self._select(groups)
 
+    def _only(self, groups, seen, rids, k):
+        """框到好幾筆：只留第 k 筆；再按 = 下一筆，輪完一圈 = 全部。"""
+        rid = rids[k] if k < len(rids) else None
+        self.done, self.mpending = False, None
+        self.pending = {q: set(v) for q, v in groups.items() if rid in (None, q[0])}
+        self.vpending = {q: set(v) for q, v in seen.items() if rid is None or q.startswith(f"r{rid}|")}
+        lab = next((str(it.label) for it in self.app.last_items if it.run_id == rid), f"run {rid}") if rid is not None else ""
+        self.alt = (f"{lab} ▸" if lab else "只選一條 ▸", lambda: self._only(groups, seen, rids, k + 1 if rid is not None else 0))
+        self._redraw()
+        return self.n_any()
+
+    def _swap(self, x0, y0, x1, y1, over):
+        """同一個框，換選另一種（色圖 ↔ 疊在上面的點）。"""
+        self.pending, self.vpending, self.mpending, self.done = {}, {}, None, False
+        return self.erase_box(x0, y0, x1, y1, over)
+
     def apply(self):
         """Enter：套用選的點（拿掉；選的全部都已經拿掉 → 放回）。回傳 (做了什麼, 幾點)。"""
+        if not self.pending and (self.vpending or self.mpending is not None):
+            from . import noise_ui as NZ
+            return "拿掉", NZ.apply(self.app, "cut")
         if not self.pending:
-            self.app.status("還沒選點：⌫ 橡皮擦開著時點一下或框選，再按 Enter", "info")
+            self.app.status("還沒選點：⌫ 修 noise 開著時點一下或框選，再按 Enter", "info")
             return None
         groups = {k: sorted(v) for k, v in self.pending.items()}
-        self.pending = {}
+        self.pending, self.vpending, self.mpending = {}, {}, None
         self._redraw()
         return self.app.toggle_spikes(groups)
 
     def cancel(self):
         """Esc：取消選取（什麼都不改）。"""
-        n = self.n_pending()
-        self.pending = {}
+        n = self.n_any()
+        self.pending, self.vpending, self.mpending, self.alt = {}, {}, None, None
         self._redraw()
         if n:
-            self.app.status(f"取消選取（{n} 點，沒有改）", "info")
+            self.app.status("取消選取", "info")
         return n
 
 

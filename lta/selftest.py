@@ -2313,6 +2313,90 @@ def check_auto_lines():
     return f"{n_line} 條線，最多差 {worst:.1f} 格（掃描範圍的 {100 * worst / 400:.1f} %）；沒有轉變 9 次都沒有誤報"
 
 
+def check_repair_truth():
+    """tanh 曲線加 1 % 雜訊，中間一段雜訊放大 20 倍、一段平移、色圖一條壞掉、三條跳掉：平滑、直線補、接回去之後對照沒有雜訊的真值；沒選到的點一點都不動。"""
+    from .core import repair as RP
+    rng = np.random.default_rng(0)
+    x = np.linspace(-1, 1, 401)
+    t = np.tanh(3 * x) + 0.3 * x
+    y = t + 0.01 * rng.normal(size=x.size)
+    bad = y.copy()
+    bad[180:200] += rng.normal(0, 0.2, 20)
+    keep = np.r_[0:178, 202:401]
+    out = {}
+    for op, w, lim in (("line", 11, 0.02), ("smooth", 51, 0.03), ("smooth", 11, 0.09)):
+        z = RP.fix(x, bad, 178, 201, op, w)
+        rms = float(np.sqrt(np.mean((z - t)[178:202] ** 2)))
+        assert np.array_equal(z[keep], bad[keep]) and rms < lim, (op, w, rms)
+        out[op + str(w)] = rms
+    up = y.copy()
+    up[100:300] -= 0.4
+    assert abs(np.mean((RP.fix(x, up, 100, 299, "level") - t)[100:300])) < 0.02
+    up = y.copy()
+    up[250:] += 0.5
+    assert abs(np.mean((RP.fix(x, up, 250, 400, "level") - t)[250:])) < 0.03, "選到最後也要接得回去"
+    assert np.isnan(RP.fix(x, y, 3, 5, "cut")[3:6]).all() and np.array_equal(RP.fix(x, y, 0, 400, "line"), y)
+    assert RP.groups_of([1, 2, 3, 40, 41, 43]) == [(1, 3), (40, 43)]
+    Z0 = np.tanh(4 * (np.linspace(-1, 1, 81)[None] - 0.5 * np.linspace(-1, 1, 41)[:, None] ** 2))
+    Z = Z0 + 0.01 * rng.normal(size=Z0.shape)
+    A = Z.copy()
+    A[20] = rng.normal(size=81)
+    B = RP.fix_box(A, [20, 20, 0, 80], "line", along="slow")
+    assert np.sqrt(np.mean((B - Z0)[20] ** 2)) < 0.02 and np.array_equal(np.delete(B, 20, 0), np.delete(A, 20, 0)), "壞掉的一條用兩邊補"
+    A = Z.copy()
+    A[10:13] += 0.7
+    assert np.sqrt(np.mean((RP.fix_box(A, [10, 12, 0, 80], "level") - Z0)[10:13] ** 2)) < 0.03
+    return "段內誤差：直線補 {line11:.3f}、平滑 11 點 {smooth11:.3f}、51 點 {smooth51:.3f}（原本 0.2，雜訊 0.01）".format(**out)
+
+
+def check_repair(db, runs):
+    """⌫ 修 noise 修在原始資料 → 微分、線性化都跟著變、放回一模一樣；只有這張圖 → 換了點數照 x 範圍；存取、GUID 匯出讀回；原始資料模式先放回。"""
+    from .core import repair as RP, spikes as SP
+    from .analysis1d import linearized as LIN
+    RP.clear()
+    try:
+        it = _items(db, [runs["iv"][0]])[0]
+        c0 = it.curve()
+        ch, n = c0.y.name, len(c0.y.values)
+        a, b = n // 3, n // 3 + max(n // 10, 6)
+        far = int(0.95 * n)
+        lin = lambda: LIN.process(_items(db, [runs["iv"][0]])[0], -400.0, 400.0, 500.0, False, False)["y"].copy()    # noqa: E731
+        l0 = lin()
+        RP.add_raw(it.run_id, ch, {"op": "line", "i": [a, b]})
+        c1 = _items(db, [runs["iv"][0]])[0].curve()
+        assert not np.allclose(c1.y.values[a:b + 1], c0.y.values[a:b + 1], rtol=1e-9, atol=0) and c1.y.values[far] == c0.y.values[far]
+        l1 = lin()
+        assert not np.array_equal(l0, l1), "修過原始資料，線性化 dV/dI 還用舊的快取"
+        RP.add_raw(it.run_id, ch, {"op": "smooth", "i": [a, b], "w": 11})
+        assert RP.count(it.run_id) == 1, "同一段換一種修法 = 換掉，不是疊上去"
+        SP.pause(True)
+        assert np.array_equal(_items(db, [runs["iv"][0]])[0].curve().y.values, c0.y.values), "原始資料模式要先放回"
+        SP.pause(False)
+        RP.add_view("功能", "r1|0||0", {"op": "cut", "i": [2, 4], "n": 50, "x": [2.0, 4.0]})
+        y2, k = RP.apply_view("功能", "r1|0||0", np.arange(100) / 10, np.zeros(100))
+        assert k == 1 and np.isnan(y2).sum() == 21, "點數變了要照 x 的範圍"
+        st = json.loads(json.dumps(RP.to_store()))
+        RP.load_store(st)
+        assert RP.to_store() == st
+        RP.load_store({"raw": {"x": {}, "3": {"V": [{"op": "不認得"}, {"op": "line", "i": ["a", 2]}, {"op": "line", "i": [1, 2]}]}}})
+        assert RP.to_store() == {"raw": {"3": {"V": [{"op": "line", "i": [1, 2]}]}}}, "壞掉的紀錄略過，不能讓資料庫開不起來"
+        RP.load_store(st)
+        info = {it.run_id: it.info}
+        ex, fx = SP.export_json(info), {}
+        g = str(it.info.guid or it.run_id)
+        assert SP.import_json(ex, {g: 77}, fx)[1] == 1 and fx[77][ch][0]["op"] == "smooth"
+        RP.clear_raw([it.run_id])
+        assert np.array_equal(lin(), l0), "放回之後要和原本一模一樣"
+        m = _items(db, [runs["map"][0]])[0] if runs.get("map") else None
+        if m is not None:
+            z0 = m.map2d().z
+            RP.add_raw(m.run_id, z0.name, {"op": "cut", "box": [2, 3, 4, 6]})
+            assert np.isnan(_items(db, [runs["map"][0]])[0].map2d().z.values).sum() == np.isnan(z0.values).sum() + 6
+    finally:
+        SP.pause(False)
+        RP.clear()
+
+
 def check_hall_truth():
     """v2.136.0：霍爾斜率和 ± 誤差對照真值：混進 R_xx、來回掃、磁場不等距（各 120 次）；磁場零點差造成的偏差估得出來；漂移會標出來。"""
     from .analysis1d import hall as HA
@@ -3357,7 +3441,7 @@ def check_lockin_d2():
         f2 = Figure()
         a.func(f2, its[:1], defaults_for(a))
         top = [l_ for l_ in f2.axes[0].get_lines() if l_.get_gid() != "nohover"][0]
-        assert np.isnan(np.asarray(top.get_ydata(), float)[1500]), "「⌫ 橡皮擦」拿掉的點也不算"
+        assert np.isnan(np.asarray(top.get_ydata(), float)[1500]), "「⌫ 修 noise」拿掉的點也不算"
     finally:
         SP.clear()
     return "±500 nA 的小台階變成最大的尖峰；log、疊圖、橡皮擦"
@@ -8288,7 +8372,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _cat76 = app.category
             try:
                 for _c76, _shown, _hidden in (("1D", {"pipe", "erase", "copy", "focus"}, {"clim", "cut", "notes", "pin", "labels"}),
-                                              ("2D", {"pipe", "clim", "copy", "focus"}, {"erase", "notes", "pin", "labels"})):
+                                              ("2D", {"pipe", "clim", "copy", "focus", "erase"}, {"notes", "pin", "labels"})):
                     app.category = _c76
                     app._apply_overflow()
                     root.update()
@@ -8324,7 +8408,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     for _w76 in ("icons: 📌 釘選", "icons: Δ 減平均", "icons: ⋯ 更多 → 📝 分析筆記"):
                         _G76.point_action(app, _w76)
                         assert "⋯ 更多" in app._last_point_msg, (_w76, app._last_point_msg)
-                    _G76.point_action(app, "icons: ⌫ 橡皮擦")
+                    _G76.point_action(app, "icons: ⌫ 修 noise")
                     assert "⋯ 更多" not in app._last_point_msg and "2D" not in app._last_point_msg, app._last_point_msg
                 finally:
                     app._icons_compact = _cmp76
@@ -10100,8 +10184,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app._on_mark_filter()
                 assert list(app.tree.selection()) == [str(r1)], app.tree.selection()
                 app.set_run_marks({r1: None, r2: None})
-            _lap("⌫ 橡皮擦、自動找跳點、同一組的所有溫度")
-            # v2.72.0（使用者 2026-12-17）：⌫ 橡皮擦點一下 / 框選拿掉原始點（記在那一筆資料上，Ctrl+Z）；清單「✂ N」；
+            _lap("⌫ 修 noise、自動找跳點、同一組的所有溫度")
+            # v2.72.0（使用者 2026-12-17）：⌫ 修 noise：點一下 / 框選拿掉原始點（記在那一筆資料上，Ctrl+Z）；清單「✂ N」；
             # 自動找跳點的視窗（◀ ▶ 一筆一筆看）；匯出 / 讀回；右鍵「選同一組的所有溫度」
             from .core import spikes as _SPK, tmpfiles as _TMPs
             from .analysis1d._common import erasable_of as _erof
@@ -10124,7 +10208,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _et.nearest(_px, _py)[2] == int(_ix[_k])
             # v2.73.0（使用者 16:59「選取後按 enter 套用」）：點一下 / 框選只是選（紅圈），Enter 才拿掉，Esc 取消
             assert _et.erase_at(_px, _py) == 1 and _SPK.count(_rid) == 0, "點一下只選、還沒拿掉"
-            assert any(t_.get_text().startswith("已選 1 點：Enter 或再按 ⌫ = 拿掉") for a_ in app.fig.axes for t_ in a_.texts)
+            assert "已選 1 點" in app._noise_bar._what.cget("text") and "Enter" in app.status_var.get()
             assert _et.erase_at(_px, _py) == 0, "再點一次 = 取消選"
             _et.erase_at(_px, _py)
             assert _et.cancel() == 1 and _SPK.count(_rid) == 0 and not _et.pending, "Esc 取消：什麼都不改"
@@ -10169,10 +10253,126 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             _et = next(t for t in app._tools if type(t).__name__ == "EraserTool")
             _et.erase_box(_bx0 - 1, _by0 - 1, _bx1 + 1, _by1 + 1)
-            app.toggle_eraser(False)                       # 使用者 17:02：再按一次「⌫ 橡皮擦」= 套用並關掉
+            app.toggle_eraser(False)                       # 使用者 17:02：再按一次「⌫ 修 noise」= 套用並關掉
             assert _SPK.count(_rid) == 0 and not app._eraser_on, "再按一次橡皮擦要套用（放回）"
             app.toggle_eraser(True)
             app.toggle_eraser(False)
+            # v2.139.0（使用者 2026-12-24）：⌫ 修 noise：不管看的是哪個分析，都能在圖上選一段修
+            from .core import repair as _RP39
+            from .gui import noise_ui as _NZ39
+            _kt39 = app.gui_settings.get("noise_target")
+            _tool39 = lambda: next(t for t in app._tools if type(t).__name__ == "EraserTool")      # noqa: E731
+            _line39 = lambda k_: next((np.array(q_[4]) for q_ in _tool39()._vlines() if q_[2] == k_), None)      # noqa: E731
+            _RP39.clear()
+            try:
+                app.toggle_eraser(True)
+                for _nm39 in ("曲線（IV / VI）", "微分 dV/dI · dI/dV", "背景相減（多項式 / 平滑）", "電阻 R（直線擬合）vs T"):
+                    app.features.select(_nm39)
+                    _plot_done()
+                    assert app._noise_bar is not None and app._noise_bar.winfo_manager() == "pack" and not app._noise_sel, "工具開著：修法那一列要在"
+                    assert "disabled" in str(app._noise_bar._ops["smooth"].state())
+                    _t39 = _tool39()
+                    _vl39 = max(_t39._vlines(), key=lambda q_: np.isfinite(q_[4]).sum())
+                    _k39, _y39 = _vl39[2], np.array(_vl39[4])
+                    _ix39 = np.flatnonzero(np.isfinite(_vl39[3]) & np.isfinite(_y39))
+                    _ix39 = _ix39[len(_ix39) // 3:len(_ix39) // 3 + max(len(_ix39) // 8, 8)]
+                    _p39 = _t39._px(_vl39[0], _vl39[3][_ix39], _y39[_ix39])
+                    assert _t39.erase_box(_p39[:, 0].min() - 1, _p39[:, 1].min() - 1, _p39[:, 0].max() + 1, _p39[:, 1].max() + 1) >= 3, _nm39
+                    assert "已選" in app._noise_bar._what.cget("text") and "disabled" not in str(app._noise_bar._ops["smooth"].state())
+                    assert app._noise_sel.get("raw"), f"{_nm39}：橫軸就是掃描的電流，要對得到原始點"
+                    app.gui_settings["noise_target"] = "view"
+                    assert _NZ39.apply(app, "cut") >= 1 and _RP39.VIEW.get(_nm39) and not _RP39.RAW
+                    _plot_done()
+                    assert np.isnan(_line39(_k39)).sum() > np.isnan(_y39).sum() and "只在這張圖手動修過" in app.result.text, _nm39
+                    assert "manual_fix" in app.result.export and app._noise_sel, "修完選取還在，可以換一種修法"
+                    assert _NZ39.apply(app, "line") >= 1 and sum(len(v_) for v_ in _RP39.VIEW[_nm39].values()) == 1, "換一種修法不是疊上去"
+                    _plot_done()
+                    assert np.isfinite(_line39(_k39)[_ix39]).all()
+                    app.undo()
+                    app.undo()
+                    _plot_done()
+                    assert not _RP39.VIEW and np.array_equal(np.nan_to_num(_line39(_k39)), np.nan_to_num(_y39)), "Ctrl+Z 要回到原本"
+                    _tool39().cancel()
+                _t39, _bb39 = _tool39(), app.fig.axes[0].bbox          # 從圖的外緣開始框也算；離太遠不算
+                _st39 = _t39._start(_bb39.x0 + 50, _bb39.y1 + 20)
+                assert _st39 and _st39[2] is app.fig.axes[0] and _bb39.contains(*_st39[:2]) and _t39._start(_bb39.x0 - 400, _bb39.y1 + 400) is None
+                # 框到好幾筆：輪流只選其中一筆，輪完回到全部
+                app.tree.selection_set([str(r_) for r_ in runs["iv"][:3]])
+                app.features.select("曲線（IV / VI）")
+                _plot_done()
+                _bb39 = app.fig.axes[0].bbox
+                _all39 = _tool39().erase_box(_bb39.x0 + 1, _bb39.y0 + 1, _bb39.x1 - 1, _bb39.y1 - 1)
+                _n39 = [_NZ39.swap(app) for _i39 in range(len(app.last_items) + 1)]
+                assert len(app.last_items) == 3 and sum(_n39[:-1]) == _all39 == _n39[-1] and max(_n39[:-1]) < _all39, (_all39, _n39)
+                _NZ39.swap(app)
+                assert len({k_[0] for k_ in app._noise_sel["raw"]}) == 1 and "▸" in app._noise_bar._alt.cget("text")
+                _tool39().cancel()
+                app.tree.selection_set([str(runs["iv"][0])])
+                _plot_done()
+                # 修在原始資料：這一筆在別的功能也變了、清單有 ≈、存得起來
+                app.features.select("曲線（IV / VI）")
+                _plot_done()
+                _t39 = _tool39()
+                _vl39 = _t39._vlines()[0]
+                _p39 = _t39._px(_vl39[0], _vl39[3][20:40], _vl39[4][20:40])
+                _t39.erase_box(_p39[:, 0].min() - 1, _p39[:, 1].min() - 1, _p39[:, 0].max() + 1, _p39[:, 1].max() + 1)
+                app.gui_settings["noise_target"] = "raw"
+                assert _NZ39.apply(app, "line") == 1 and _RP39.count(_rid) == 1 and not _RP39.VIEW
+                _plot_done()
+                assert "手動修過原始資料" in app.result.text and "≈1" in str(app.tree.set(str(_rid))[app.tree["columns"][3]])
+                assert app._result_data({})["provenance"]["manual_repairs"]["raw"][str(_rid)], "結果檔要記修過什麼"
+                app._save_per_run()
+                with open(app._per_run_path(), encoding="utf-8") as _f39:
+                    assert json.load(_f39)[app.db.name]["__fix__"]["raw"][str(_rid)]
+                assert _NZ39.apply(app, "undo") == 1 and not _RP39.RAW
+                _plot_done()
+                # 色圖：框一塊；原始資料、只有這張圖都可以
+                app.kind_bar.select("2D:field")
+                wait()
+                app.tree.selection_set(app.tree.get_children()[0])
+                app.features.select("色圖（量測值）+ 點擊切線")
+                _plot_done()
+                _im39 = lambda: next(im_ for ax_ in app.fig.axes for im_ in list(ax_.images) + list(ax_.collections) if hasattr(im_, "_lta_mapkey"))      # noqa: E731
+                _bb39 = _im39().axes.bbox
+                _z39 = np.array(_im39().lta_grid[2], float)
+                for _tg39 in ("raw", "view"):
+                    app.gui_settings["noise_target"] = _tg39
+                    assert _tool39().erase_box(_bb39.x0 + 0.4 * _bb39.width, _bb39.y0 + 0.3 * _bb39.height,
+                                               _bb39.x0 + 0.5 * _bb39.width, _bb39.y0 + 0.6 * _bb39.height) == 1
+                    assert app._noise_sel["rawbox"] and app._noise_sel["n"] > 1
+                    assert _NZ39.apply(app, "cut") == 1 and bool(_RP39.RAW) == (_tg39 == "raw") and bool(_RP39.VIEW) == (_tg39 == "view")
+                    _plot_done()
+                    assert np.isnan(_im39().lta_grid[2]).sum() == np.isnan(_z39).sum() + app._noise_sel["n"], _tg39
+                    assert _NZ39.apply(app, "undo") == 1
+                    _plot_done()
+                    assert np.array_equal(np.nan_to_num(_im39().lta_grid[2]), np.nan_to_num(_z39))
+                    _tool39().cancel()
+                # 色圖上疊著算出來的點（Ic）：先選色圖，可以改選點、再改回來
+                app.features.select("切換電流 Ic vs B（磁場）")
+                _plot_done()
+                _bb39 = _im39().axes.bbox
+                _tool39().erase_box(_bb39.x0 + 2, _bb39.y0 + 2, _bb39.x1 - 2, _bb39.y1 - 2)
+                assert app._noise_sel.get("rawbox") and app._noise_bar._alt.winfo_manager() == "pack", "先選色圖，並且可以改選"
+                _NZ39.swap(app)
+                assert app._noise_sel.get("view") and not app._noise_sel.get("viewbox") and "色圖" in app._noise_bar._alt.cget("text")
+                _NZ39.swap(app)
+                assert app._noise_sel.get("rawbox")
+                _tool39().cancel()
+                assert app._noise_bar._alt.winfo_manager() == "", "沒選東西就不要有「改選」"
+            finally:
+                _RP39.clear()
+                app._noise_sel = None
+                app.toggle_eraser(False)
+                if _kt39 is None:
+                    app.gui_settings.pop("noise_target", None)
+                else:
+                    app.gui_settings["noise_target"] = _kt39
+                assert app._noise_bar is None, "關掉工具：那一列要收起來"
+                app.kind_bar.select("1D")
+                wait()
+                app.tree.selection_set([str(runs["iv"][0])])
+                app.features.select("曲線（IV / VI）")
+                _plot_done()
             # v2.75.1（使用者 18:56）：清單下面一行寫完整的實驗描述（滑鼠指的那筆 / 選的第一筆）
             app.tree.selection_set([str(runs["iv"][0])])
             root.update()
@@ -11511,6 +11711,8 @@ def main(gui=True, log=print, only=None):
         rep.check("白話說明：每個功能一句話、符號解釋、平常講的話找得到", check_plain_words)
         rep.check("小電流的樣品：預設值自動配合、Ic vs T 直接從 I–V 找（對照已知答案）", check_small_samples)
         rep.check("自動找轉折線：1–3 個轉變、nA 到 mA（對照已知答案）", check_auto_lines)
+        rep.check("⌫ 修 noise：平滑、直線補、接回去（對照已知答案）", check_repair_truth)
+        rep.check("⌫ 修 noise：修原始資料所有功能都跟著變、放回一模一樣、存取", lambda: check_repair(db, runs))
         rep.check("霍爾斜率和誤差：混 R_xx、不等距、漂移、零點差（對照已知答案）", check_hall_truth)
         rep.check("描出 Ic 邊界：電流點很密、雜訊大（對照已知答案）", check_edges_truth)
         rep.check("Landau fan：從谷的位置找 C 和 V₀（對照已知答案）", check_landau_fit)
@@ -11538,7 +11740,7 @@ def main(gui=True, log=print, only=None):
         rep.check("lock-in 三張、交流激發自動找（appl_current_AC、lockin_1e-9）", check_lockin3)
         rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
         rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
-        rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 橡皮擦）、同一組的所有溫度", check_spikes)
+        rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 修 noise）、同一組的所有溫度", check_spikes)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
         rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)
         rep.check("疊圖：原始的微分整條看得到、曲線放下面；平滑自己選；電壓跳躍", check_twin_smooth)

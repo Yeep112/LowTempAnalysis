@@ -35,7 +35,7 @@ def _requires(info):
 
 def _col(ds, name, despike=True):
     """(施加的電流, 這個量測值)：量測值分開存（tables）時用它自己的那幾列。
-    despike：「⌫ 橡皮擦」移除的點換成 NaN（v2.72.0；原始資料不動）。"""
+    despike：「⌫ 修 noise」移除的點換成 NaN（v2.72.0；原始資料不動）。"""
     x = ds.setpoints[0]
     tbl = (getattr(ds, "tables", None) or {}).get(name) or ds.data
     v = np.asarray(tbl[name], float)
@@ -152,7 +152,7 @@ def dc_at(ds, dc, I):
     P("aux_formula", "圖上寫 dV/dI 怎麼算（÷ 多少 I_ac）", False, aux=True, shared=True,
       tip="dV/dI 那張的左上角寫「dV/dI = V_lock-in ÷ I_ac（… A）」（文字結果一定有寫）"),
     P("lk_spikes", "（v2.71 的）移除的跳點 run:第幾點", "",
-      tip="v2.71.0 早期在這裡記的跳點（還是會拿掉）。現在改成圖上方的「⌫ 橡皮擦」：記在那一筆資料上，所有功能都一起拿掉；"
+      tip="v2.71.0 早期在這裡記的跳點（還是會拿掉）。現在改成圖上方的「⌫ 修 noise」：記在那一筆資料上，所有功能都一起拿掉；"
           "按結果下面的「搬到共用的跳點」就搬過去"),
     P("phase_lim", "相位只畫 ±（度，0 = 全部）", 0.0,
       tip="正常態很遠的地方相位會亂跳（±180°），只看中間時填例如 30"),
@@ -219,7 +219,7 @@ def lockin3(fig, items, p):
         if "ac" in ax:
             ax["ac"].plot(x, d["R"] / sR + off, color=it.color, lw=1.1, label=it.label)   # 原始的照畫
             yR = d["R_raw"] / sR + off
-            add_erasable(ax["ac"], it.run_id, d["ac"], x, yR, np.arange(len(yR)))     # 「⌫ 橡皮擦」點得到每一點
+            add_erasable(ax["ac"], it.run_id, d["ac"], x, yR, np.arange(len(yR)))     # 「⌫ 修 noise」點得到每一點
             if d["gone"]:                                    # 移除的跳點：紅 ×（橡皮擦再點一下放回）
                 mark_removed(ax["ac"], x[d["gone"]], yR[d["gone"]])
             if d["Vdc"] is not None:                        # ① K2 的數值微分：比例一定算；虛線開了才畫
@@ -342,7 +342,7 @@ def lockin3(fig, items, p):
     if n_jump:
         lines.append(f"橫軸是直流 V：電壓跳過去的地方（{n_jump} 處）線斷開，中間沒有量到的點")
     if "ac" in ax:
-        hint = (hint + "；" if hint else "") + "跳點：圖上方開「⌫ 橡皮擦」，點一下或框選選點（紅圈），按 Enter 拿掉（紅 ×）、Esc 取消（原始資料不動）"
+        hint = (hint + "；" if hint else "") + "跳點：圖上方開「⌫ 修 noise」，點一下或框選選點（紅圈），按 Enter 拿掉（紅 ×）、Esc 取消（原始資料不動）"
     return Result(text="\n".join(head + lines), hint=hint, cards=cards, export=export, actions=actions)
 
 

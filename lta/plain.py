@@ -149,7 +149,7 @@ EVERYDAY = (
     (("找不到資料", "資料不見", "下一筆", "換一筆"), ("search_value", "stars", "axis_range")),
     (("標題", "改名", "改字", "軸名稱"), ("labels", "symbols")),
     (("圖例",), ("labels", "end_labels")),
-    (("刪掉", "壞點", "拿掉"), ("eraser", "spikefind")),
+    (("刪掉", "壞點", "拿掉", "雜訊", "noise", "毛刺", "修圖", "很抖", "尖刺", "跳階"), ("eraser", "spikefind", "pipeline")),
     (("疊在一起", "放一起", "兩張", "一起比"), ("history", "pins")),
     (("全螢幕", "只看圖"), ("focus",)),
     (("幾度超導", "變超導", "超導溫度"), ("feature:降溫曲線 R(T)", "feature:電阻 R（直線擬合）vs T")),

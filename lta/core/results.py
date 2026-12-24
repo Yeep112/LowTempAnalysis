@@ -73,7 +73,7 @@ def _now_iso():
 
 
 def build(analysis, category, runs, db_path, params, cards=(), text="", files=None, user="", app_version="",
-          preset=None, spikes=None):
+          preset=None, spikes=None, repairs=None):
     """組出一份 schema 2 的結果。runs：[(run_id, guid), ...]（第一筆是主要的）。
     preset：用了哪個「☰ 組合」（v2.68.0，可有可無）：{"name": 組合名稱, "changed": [套用後又改過的參數]}。"""
     runs = [(int(r), str(g or "")) for r, g in runs]
@@ -85,6 +85,8 @@ def build(analysis, category, runs, db_path, params, cards=(), text="", files=No
             "params": _plain(dict(params or {}))}
     if spikes:                                      # v2.72.0：⌫ 移除的跳點 {run_id: {通道: [[第幾點, 掃描值], …]}}
         prov["removed_points"] = _plain({str(r): v for r, v in spikes.items() if v})
+    if repairs:                                     # v2.139.0：⌫ 修 noise（平滑、直線補、接回去）：raw = 修在原始資料、figure_only = 只改圖
+        prov["manual_repairs"] = _plain(repairs)
     if preset and preset.get("name"):
         prov["preset"] = {"name": str(preset["name"]), "changed": [str(k) for k in (preset.get("changed") or [])]}
     text = str(text or "")
