@@ -162,7 +162,8 @@ class Console:
     on_open(db, run_id)：量完按「📈 在分析頁打開」時呼叫（LowTempAnalysis 給；單獨開的控制台另外開一個分析視窗）。
     actions：標題列右邊多放的按鈕 [(文字, 指令, 提示)]（嵌在主視窗時的「◂ 回到分析」「↗ 另開視窗」）。"""
 
-    def __init__(self, root, mode="sim", info=None, ask=None, start=None, on_open=None, actions=(), on_telegram=None):
+    def __init__(self, root, mode="sim", info=None, ask=None, start=None, on_open=None, actions=(), on_telegram=None,
+                 on_notebooks=None):
         self.root, self.mode = root, mode
         self.ask = ask or (lambda title, msg: messagebox.askyesno(title, msg, parent=root))
         self._start = start or (lambda m: CL.start_engine(m, python=CL.engine_python(m)))
@@ -170,6 +171,7 @@ class Console:
         self.on_activity = None                          # v2.115.0：量到第幾點（分析頁的動態島用；只是顯示）
         self.actions = list(actions)
         self.on_telegram = on_telegram
+        self.on_notebooks = on_notebooks                 # v2.135.0：量過的 notebook（主視窗給；單獨開控制台時沒有）
         self.embedded = not isinstance(root, (tk.Tk, tk.Toplevel))
         self.q = queue.Queue()
         self.status = None
@@ -243,6 +245,8 @@ class Console:
         self.btn_ok = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("🔓 解鎖真實模式…"), command=self.open_unlock))
         self.btn_verify = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("✅ 真實儀器驗證…"), command=self.open_verify))
         self.btn_claude = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("🤖 複製給 Claude"), command=self.copy_for_claude))
+        if self.on_notebooks is not None:                 # 只是打開記住的清單，不碰儀器
+            self.btn_nb = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("📓 量過的 notebook"), command=self.on_notebooks))
         # v2.92.0：比較少用的收進「⋯ 更多」（按鈕列短一點，拖曳視窗也比較順）
         self.btn_more = self.bar.add(ttk.Menubutton(self.bar, text="⋯ 更多"))
         more = tk.Menu(self.btn_more, tearoff=0)

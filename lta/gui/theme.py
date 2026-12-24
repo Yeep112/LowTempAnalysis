@@ -233,6 +233,9 @@ def setup_ttk(style, accent):
     else:
         style.map("Header.TButton", background=[("pressed", a["dark"]), ("active", a["main"])])
 
+    style.configure("TMenubutton", background=CARD, foreground=a["text"], bordercolor=BORDER, lightcolor=CARD, darkcolor=CARD,
+                    arrowcolor=MUTED, padding=(10, 6), relief="flat")      # v2.135.0：量測頁的「⋯ 更多」和旁邊的按鈕一樣
+    style.map("TMenubutton", background=[("active", a["soft"]), ("pressed", soft_down)])
     # 清單
     # v2.115.0：列高一點、選取列顏色深一點（一眼看得到選了哪幾筆）、表頭字深一點；按表頭有按下去的顏色
     style.configure("Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT, bordercolor=BORDER, lightcolor=CARD, darkcolor=CARD,

@@ -12,7 +12,7 @@ import zipfile
 
 FORMAT = "lta-settings-pack"
 SKIP = re.compile(r"(token|secret|passw|signing|_key$|_dir$|_dirs$|_path$|_paths$|^recent|recent_|geometry|"
-                  r"^today$|search_history|^last_|window|_pos$|sash|data_root|_favs$|startup_hist|^recent_dbs$)", re.I)
+                  r"^today$|search_history|^last_|window|_pos$|sash|data_root|_favs$|startup_hist|^recent_(dbs|dbs_t|nbs)$)", re.I)
 
 
 def shareable(settings):

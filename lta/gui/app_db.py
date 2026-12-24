@@ -117,14 +117,127 @@ class DbMixin:
         if path:
             self.open_db(path)
 
-    RECENT_N = 6
+    RECENT_N = 10                                       # 使用者 2026-12-24：最多記 10 個，連同在電腦的哪裡
 
     def remember_db(self, path):
-        """記進「最近開過的資料庫」（最新的在前面，最多 6 個；v2.111.0）。回傳清單有沒有變。"""
+        """記進「最近開過的資料庫」（最新的在前面，最多 10 個；v2.111.0）和這次打開的時間。回傳清單有沒有變。"""
+        norm = lambda p_: os.path.normcase(os.path.normpath(str(p_)))      # noqa: E731（D:/a.db、D:\\A.db 是同一個）
         old_ = list(self.gui_settings.get("recent_dbs") or [])
-        new_ = ([path] + [p_ for p_ in old_ if p_ != path])[:self.RECENT_N]
+        new_ = ([path] + [p_ for p_ in old_ if norm(p_) != norm(path)])[:self.RECENT_N]
+        t = dict(self.gui_settings.get("recent_dbs_t") or {})
+        t[path] = time.time()
         self.gui_settings["recent_dbs"] = new_
+        self.gui_settings["recent_dbs_t"] = {k: v for k, v in t.items() if k in new_}
         return new_ != old_
+
+    def recent_info(self):
+        """[(完整路徑, 檔案還在不在, 上次打開的時間或 None)]，最近的在前。找不到的也列（v2.135.0：看得到以前在哪裡）；範例資料不列。"""
+        from .examples import demo_path
+        skip = os.path.normcase(os.path.normpath(demo_path()))
+        t, out, seen = self.gui_settings.get("recent_dbs_t") or {}, [], {skip}
+        rec, last = list(self.gui_settings.get("recent_dbs") or []), self.gui_settings.get("last_db")
+        for p_ in ([last] if last and last not in rec else []) + rec:
+            k = os.path.normcase(os.path.normpath(p_)) if p_ else None
+            if k and k not in seen:
+                seen.add(k)
+                out.append((p_, os.path.isfile(p_), t.get(p_)))
+        return out[:self.RECENT_N]
+
+    def forget_db(self, path):
+        """從「最近開過」拿掉（不動檔案）。"""
+        self.gui_settings["recent_dbs"] = [p_ for p_ in self.gui_settings.get("recent_dbs") or [] if p_ != path]
+        (self.gui_settings.get("recent_dbs_t") or {}).pop(path, None)
+        if self.gui_settings.get("last_db") == path and (self.db is None or self.db.path != path):
+            self.gui_settings["last_db"] = None
+        self._save_gui()
+
+    def recent_nbs(self):
+        """[(notebook 的完整位置, 檔案還在不在, 最後修改 = 上次量測)]，最近的在前，最多 10 個。"""
+        from ..core import notebooks as NB
+        return [(p, os.path.isfile(p), NB.mtime(p) or None) for p in NB.merge(self.gui_settings.get("recent_nbs"), [])]
+
+    def remember_nbs(self, paths):
+        from ..core import notebooks as NB
+        new = NB.merge(self.gui_settings.get("recent_nbs"), paths)
+        if new != self.gui_settings.get("recent_nbs"):
+            self.gui_settings["recent_nbs"] = new
+            self._save_gui()
+        return new
+
+    def forget_nb(self, path):
+        self.gui_settings["recent_nbs"] = [p_ for p_ in self.gui_settings.get("recent_nbs") or [] if p_ != path]
+        self._save_gui()
+
+    def _find_nbs(self, db_path):
+        """開好資料庫之後在背景看：同一個資料夾有沒有量測 notebook → 記住（只讀，不改、不執行）。"""
+        if os.environ.get("LTA_SELFTEST"):
+            return
+        from ..core import notebooks as NB
+        from .examples import demo_path
+        if NB.norm(db_path) != NB.norm(demo_path()):
+            self.submit(lambda: NB.beside(db_path), lambda found: self.remember_nbs(found) if found else None)
+
+    def open_notebook(self, path):
+        """用這台電腦平常開 .ipynb 的程式打開（Jupyter、Notebook Launcher…）。"""
+        if not os.path.isfile(path):
+            self.status(f"找不到：{path}", "warn")
+            return False
+        self.remember_nbs([path])
+        self._open_path(path)
+        self.status(f"已用預設的程式打開 {os.path.basename(path)}", "ok")
+        return True
+
+    def open_nb_data(self, path):
+        """打開這個 notebook 量的資料庫（最新的一個）。"""
+        from ..core import notebooks as NB
+        dbs = NB.databases(path)
+        if not dbs:
+            self.status(f"{os.path.basename(path)} 的資料夾裡沒有 .db（還沒量，或資料放在別的地方）", "warn")
+            return None
+        if hasattr(self, "show_analysis_view"):
+            self.show_analysis_view()
+        self.open_db(dbs[0])
+        return dbs[0]
+
+    def open_folder(self, folder):
+        if os.path.isdir(folder):
+            self._open_path(folder)
+            return True
+        self.status(f"找不到資料夾：{folder}", "warn")
+        return False
+
+    def nb_menu(self, path, x, y, after=None, opened=None):
+        """「量過的 notebook」某一個的右鍵選單。"""
+        m = tk.Menu(self.root, tearoff=0)
+        ok, folder = os.path.isfile(path), os.path.dirname(path)
+        st = lambda on: "normal" if on else "disabled"      # noqa: E731
+        m.add_command(label="打開 notebook", state=st(ok), command=lambda: (opened() if opened else None, self.open_notebook(path)))
+        m.add_command(label="看它量的資料（最新的 .db）", state=st(ok), command=lambda: (opened() if opened else None, self.open_nb_data(path)))
+        m.add_command(label="打開所在的資料夾", state=st(os.path.isdir(folder)), command=lambda: self.open_folder(folder))
+        m.add_command(label="複製完整位置", command=lambda: self.copy_text(path, f"已複製：{path}"))
+        m.add_separator()
+        m.add_command(label="從清單拿掉（不會刪檔案）", command=lambda: (self.forget_nb(path), after() if after else None))
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+        return m
+
+    def recent_menu(self, path, x, y, after=None, opened=None):
+        """「最近開過」某一個的右鍵選單：打開、在檔案總管看、複製位置、從清單拿掉。"""
+        m = tk.Menu(self.root, tearoff=0)
+        ok = os.path.isfile(path)
+        folder = os.path.dirname(path)
+        m.add_command(label="打開", state="normal" if ok else "disabled", command=lambda: (opened() if opened else None, self.open_db(path)))
+        m.add_command(label="打開所在的資料夾", state="normal" if os.path.isdir(folder) else "disabled", command=lambda: self.open_folder(folder))
+        m.add_command(label="複製完整位置", command=lambda: self.copy_text(path, f"已複製：{path}"))
+        m.add_separator()
+        m.add_command(label="從「最近開過」拿掉（不會刪檔案）", command=lambda: (self.forget_db(path), after() if after else None))
+        try:
+            m.tk_popup(x, y)
+        finally:
+            m.grab_release()
+        return m
 
     def recent_dbs(self):
         """最近開過、檔案還在的資料庫（上次開的也算）。"""
@@ -288,6 +401,7 @@ class DbMixin:
         n2 = sum(r.is_2d for r in runs)
         self.status(f"已開啟 {db.name}：{len(runs)} 筆（1D {len(runs) - n2}、2D {n2}），背景載入中…"
                     + ("　大的資料庫：清單先列最近 7 天（📅 改成全部）" if self._date_filter else ""), "busy")
+        self._find_nbs(db.path)                          # 是哪個 notebook 量的 → 記住（v2.135.0）
         self._welcome()
         if getattr(self, "_start_tile", None):           # 起始頁點了一張範例圖：開好就直接選、直接畫（v2.134.0）
             from . import startpage as _SP

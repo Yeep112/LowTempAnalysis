@@ -35,7 +35,7 @@ def demo_path():
     """範例資料庫放的位置（第一次用時建立）。"""
     from ..core import paths as P
     # 範例資料有新增種類時換檔名（舊的範例資料庫沒有新資料，例如 v2.26 的 FET、TLM）
-    return os.path.join(P.user_dir(), "demo", "示範資料_2026-12-24_01.db")
+    return os.path.join(P.user_dir(), "demo", "示範資料_2026-12-24_02.db")
 
 
 def _demo_db():

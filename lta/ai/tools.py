@@ -421,6 +421,7 @@ def _switch_to_runs(app, ids):
     if missing:
         raise ToolError(f"清單裡找不到 run {', '.join(missing)}（可能量測方式或種類不同，請分開選）")
     app.tree.selection_set([str(r) for r in ids])
+    app.tree.see(str(ids[-1]))                      # 選好幾筆：盡量都看得到，第一筆一定看得到
     app.tree.see(str(ids[0]))
     app._on_select()
 

@@ -196,7 +196,7 @@ class MeasureMixin:
         if where == "window":
             top = tk.Toplevel(self.root)
             con = MG.Console(top, mode=mode, info=info, start=start, on_open=self.measure_open_run,
-                             on_telegram=self.open_telegram)
+                             on_telegram=self.open_telegram, on_notebooks=self.open_notebooks)
             con.on_activity = self._measure_activity     # v2.115.0：動態島顯示量到第幾點
             return con
         view = getattr(self, "_measure_view", None)
@@ -208,7 +208,7 @@ class MeasureMixin:
         inner = ttk.Frame(view)
         inner.pack(fill="both", expand=True)
         con = MG.Console(inner, mode=mode, info=info, start=start, on_open=self.measure_open_run,
-                         on_telegram=self.open_telegram, actions=[("◂ 回到分析", self.show_analysis_view, "回到分析頁（量測照常在背景跑）"),
+                         on_telegram=self.open_telegram, on_notebooks=self.open_notebooks, actions=[("◂ 回到分析", self.show_analysis_view, "回到分析頁（量測照常在背景跑）"),
                                   ("↗ 另開視窗", self.measure_pop_out, "量測控制台改成另一個視窗（可以和分析頁並排）")])
         con.on_activity = self._measure_activity         # v2.115.0：動態島顯示量到第幾點
         self.show_measure_view()

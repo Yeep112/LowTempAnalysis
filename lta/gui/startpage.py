@@ -118,6 +118,35 @@ def _tile(app, parent, t, acc, scale=1.0):
     return fr
 
 
+def _link(parent, text, cmd, acc):
+    w = tk.Label(parent, text=text, bg=T.CARD, fg=acc["text"], font=T.font(9, "underline"), cursor="hand2", anchor="w")
+    w.pack(anchor="w", pady=(T.px(4), 0))
+    w.bind("<Button-1>", lambda e: cmd())
+    return w
+
+
+def _recent_row(app, parent, path, ok, t, acc):
+    """最近開過的一列：檔名、在電腦的哪裡、什麼時候開的。整列可以點；右鍵有「打開所在的資料夾」「複製位置」。"""
+    from .dbpicker import _when
+    fr = tk.Frame(parent, bg=acc["soft"] if ok else T.CARD, cursor="hand2" if ok else "arrow", padx=T.px(8), pady=T.px(2))
+    fr.pack(fill="x", pady=(0, T.px(2)))
+    folder = os.path.dirname(path)
+    parts = [fr]
+    for text, side, fg, size in ((os.path.basename(path), "left", T.TEXT if ok else T.FAINT, 10),
+                                 (_when(t) if ok else "找不到檔案", "right", T.MUTED if ok else T.FAINT, 8),
+                                 (folder if len(folder) <= 52 else "…" + folder[-50:], "left", T.MUTED if ok else T.FAINT, 8)):
+        w = tk.Label(fr, text=text, bg=fr.cget("bg"), fg=fg, font=T.font(size), cursor=fr.cget("cursor"), anchor="w")
+        w.pack(side=side, padx=(0, T.px(12)) if side == "left" else (T.px(12), 0))
+        parts.append(w)
+    for w in parts:
+        w.bind("<Button-1>", lambda e: app.open_db(path) if os.path.isfile(path) else
+               app.status(f"找不到：{path}（搬走、改名，或硬碟沒接上）；右鍵可以從清單拿掉", "warn"))
+        w.bind("<Button-3>", lambda e: app.recent_menu(path, e.x_root, e.y_root, after=app._card_rebuild))
+    Tooltip(fr, path)
+    fr._lta_path = path
+    return fr
+
+
 def build_open(app, parent):
     """還沒開資料庫。回傳 (卡片, 按鈕清單)：開啟資料庫、看範例資料、最近開過的…（順序測試會看）。"""
     acc = T.ACCENTS[app.category]
@@ -126,24 +155,26 @@ def build_open(app, parent):
     _lab(f, "qcodes 的資料庫；只會讀，不會改到你的檔案", 9, fg=T.MUTED).pack(anchor="w", pady=(T.px(2), T.px(8)))
     row = tk.Frame(f, bg=T.CARD)
     row.pack(anchor="w", fill="x")
-    b = ttk.Button(row, text="▤ 開啟資料庫…", style="Accent.TButton", command=app._browse_db)
+    b = ttk.Button(row, text="▤ 開啟資料庫…", style="Accent.TButton", command=app.open_file)
     b.pack(side="left")
     Tooltip(b, "選一個 qcodes 的 .db 檔；之後開軟體會自動回到上次看的那個")
     d = ttk.Button(row, text="▷ 沒有資料？用範例資料試試看", style="Ghost.TButton", command=app.open_demo)
     d.pack(side="left", padx=(T.px(8), 0))
     Tooltip(d, "打開內建的範例資料庫（程式產生的假資料：IV、磁場色圖、閘極、FET、TLM…），每個功能都可以放心試；不會動到你的資料")
     btns = [b, d]
-    from .examples import demo_path
-    demo = os.path.normcase(demo_path())
-    rec = [p for p in app.recent_dbs() if os.path.normcase(p) != demo]
+    every, nbs = app.recent_info(), app.recent_nbs()
+    rec = [r for r in every if r[1]]                       # 起始頁只放打得開的；找不到的在「開啟舊檔」視窗查得到
     if rec:                                                # 用過的人：最近開過的放前面，範例圖就不佔地方
         _lab(f, "最近開過的", 9, True, fg=T.MUTED).pack(anchor="w", pady=(T.px(12), T.px(2)))
-        for p in rec:
-            rb = ttk.Button(f, text="  " + os.path.basename(p), style="Ghost.TButton", command=lambda p_=p: app.open_db(p_))
-            rb.pack(anchor="w", fill="x", pady=(0, T.px(2)))
-            Tooltip(rb, p)
-            btns.append(rb)
-    else:
+        room = max(int((parent.winfo_height() - T.px(230 + (30 if nbs else 0))) / T.px(27)), 3)      # 放得下幾個就列幾個，其他在「開啟舊檔」
+        for p, ok, t in rec[:room]:
+            btns.append(_recent_row(app, f, p, ok, t, acc))
+    more = len(every) - len(rec[:room]) if rec else len(every)
+    if more:
+        _link(f, f"以前開過的還有 {more} 個 →", app.open_file, acc)
+    if nbs:
+        _link(f, f"▤ 量過的 notebook（{len(nbs)}）→", app.open_notebooks, acc)
+    if not rec:
         _lab(f, "或點一張，看看它能做什麼（範例資料，可以放心試）", 10, True, fg=acc["text"]).pack(anchor="w", pady=(T.px(14), T.px(4)))
         grid = tk.Frame(f, bg=T.CARD)
         grid.pack(anchor="w")

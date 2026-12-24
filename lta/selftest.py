@@ -2055,6 +2055,70 @@ def check_fit_report():
     return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
 
 
+def check_recent_files():
+    """v2.135.0（使用者 2026-12-24）：開啟舊檔 —— 最多記 10 個、寫在電腦的哪裡、找不到的也列；量過的 notebook 自動認得；左欄圖示的短名稱不重複。"""
+    import json
+    from .core import flow as FL, notebooks as NB, registry as RG
+    from .gui import dbpicker as DP
+    from .gui.app_db import DbMixin
+    tmp = TMP.mkdtemp("lta_recent_")
+    try:
+        class App(DbMixin):
+            def __init__(self):
+                self.gui_settings, self._db_paths, self.db = {}, {}, None
+
+            def _save_gui(self):
+                pass
+        app = App()
+        ps = []
+        for k in range(13):
+            d = os.path.join(tmp, f"wafer{k % 3}", f"dev{k}")
+            os.makedirs(d)
+            ps.append(os.path.join(d, f"dev{k}_2026-12-01_01.db"))
+            with open(ps[-1], "wb") as f:
+                f.write(b"x")
+            app.remember_db(ps[-1])
+        app.remember_db(ps[5])                                         # 再開一次：移到最前面，不重複
+        info = app.recent_info()
+        assert len(info) == 10 and info[0][0] == ps[5] and [i[0] for i in info[1:4]] == [ps[12], ps[11], ps[10]], [os.path.basename(i[0]) for i in info]
+        assert all(ok and t for _p, ok, t in info) and len(app.gui_settings["recent_dbs_t"]) == 10
+        os.remove(ps[12])
+        assert [i[1] for i in app.recent_info()][:2] == [True, False] and ps[12] not in app.recent_dbs(), "搬走的還列著，但不能拿來開"
+        app._db_paths = {"dev1": ps[1], "dev5": ps[5]}
+        app.gui_settings["db_favs"] = [ps[0]]
+        es = DP.entries(app)
+        assert [e[4] for e in es] == [DP.RECENT] * 10 + [DP.FAV, DP.OTHER] and es[-1][1] == ps[1], [(e[0], e[4]) for e in es]
+        assert {e[1] for e in DP.entries(app, "wafer2 dev5")} == {ps[5]} and DP.entries(app, "沒有zzz") == []
+        app.forget_db(ps[5])
+        assert ps[5] not in [i[0] for i in app.recent_info()] and os.path.isfile(ps[5]), "從清單拿掉不能刪檔案"
+        # 量測 notebook：看內容認（讀不壞、不執行），一般的 notebook 不算
+        d = os.path.dirname(ps[0])
+        nb, other = os.path.join(d, "meas.ipynb"), os.path.join(d, "plot.ipynb")
+        for p, src in ((nb, "%run ..\\init_fridge.py"), (other, "print(1)")):
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump({"cells": [{"cell_type": "code", "source": ["# " + "填" * 700000, src]}]}, f, ensure_ascii=False)
+        before = os.path.getmtime(nb)
+        assert NB.beside(ps[0]) == [nb] and NB.databases(nb) == [ps[0]] and os.path.getmtime(nb) == before
+        app.remember_nbs([nb])
+        app.remember_nbs([nb, other])
+        assert sorted(p for p, _ok, _t in app.recent_nbs()) == sorted([nb, other]) and len(NB.merge([f"{tmp}/x{k}.ipynb" for k in range(20)], [nb])) == NB.MAX
+        assert DP.nb_entries(app, "meas")[0][1] == nb
+        assert DP._when(time.time()).startswith("今天") and DP._when(None) == "" and DP._when(time.time() - 86400).startswith("昨天")
+    finally:
+        TMP.remove(tmp)
+    n = 0
+    for cat, lst in RG.load_analyses().items():
+        mm, labs = FL.merge_map(), {}
+        for a in lst:
+            title = mm[a.name][0] if a.name in mm else a.name
+            labs[title] = FL.rail_label(cat, title, a.icon)
+        names, glyphs = [v[1] for v in labs.values()], [v[0] for v in labs.values()]
+        assert len(set(names)) == len(names) and len(set(glyphs)) == len(glyphs), (cat, labs)
+        assert all(sum(2 if ord(c) > 0x2E7F else 1 for c in x) <= 8 for x in names), names
+        n += len(labs)
+    return f"記 10 個（含位置、時間）、找不到的也列；量測 notebook 認得；{n} 個圖示名稱都不一樣"
+
+
 def check_auto_slope():
     """v2.134.0：電壓門檻比整張圖的電壓都大 → 自動改用斜率：nA 樣品的 Ic、ΔB 對照真值；正常態（只有雜訊）不能亂給 Ic；ΔIc 不到一格不畫右軸。"""
     from matplotlib.figure import Figure
@@ -8279,7 +8343,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     assert app.remember_db(res_m["db"]) is True and app.remember_db(res_m["db"]) is False
                     app.remember_db(db_path)
                     app.gui_settings["last_db"] = db_path
-                    for _k11 in range(8):
+                    for _k11 in range(12):
                         app.remember_db(os.path.join(out or tempfile.gettempdir(), f"不存在_{_k11}.db"))
                     assert len(app.gui_settings["recent_dbs"]) == app.RECENT_N
                     assert app.recent_dbs() == [db_path], app.recent_dbs()      # 不存在的不列；上次開的排第一
@@ -8288,7 +8352,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     assert len(app._open_card_btns) == 3, len(app._open_card_btns)
                     assert "開啟資料庫" in app._open_card_btns[0].cget("text")
                     assert "範例資料" in app._open_card_btns[1].cget("text")      # v2.129.0：第一次用的人直接試
-                    assert os.path.basename(db_path) in app._open_card_btns[2].cget("text")
+                    _row11 = app._open_card_btns[2]                       # v2.135.0：檔名、在電腦的哪裡都看得到
+                    _txt11 = " ".join(w_.cget("text") for w_ in _row11.winfo_children())
+                    assert os.path.basename(db_path) in _txt11 and os.path.basename(os.path.dirname(db_path)) in _txt11, _txt11
                     app._reset_plot_area()
                     assert app._open_card is None and not _card11.winfo_exists(), "畫圖／換畫面時卡片要拿掉"
                     # v2.134.0：沒有開過別的資料庫 → 四張範例圖；開了資料庫沒選資料 → 這個檔案裡有什麼、一鍵看最新的一筆
@@ -10462,7 +10528,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _pk85 and any(e[1] == app.db.path for e in _pk85.items), _pk85.items if _pk85 else None
             _k85 = next(k for k, e in enumerate(_pk85.items) if e[1] == app.db.path)
             _fv85 = list(app.gui_settings.get("db_favs") or [])
-            assert _pk85.toggle(_k85) and _pk85.items[0][1] == app.db.path and _pk85.items[0][3]
+            assert _pk85.toggle(_k85) and next(e for e in _pk85.items if e[1] == app.db.path)[3]
+            assert os.path.dirname(app.db.path) in [_pk85.tree.set(i_, "folder") for i_ in _pk85.tree.get_children()], "要看得到在哪個資料夾"
+            _pk85.set_mode("nb")                                 # v2.135.0：第二頁 = 量過的 notebook（空的也要說怎麼加）
+            assert _pk85.open_btn.cget("text") == "打開 notebook" and _pk85.tree.get_children()
+            _pk85.set_mode("db")
             _pk85.q.set("沒有這種名字zzz")
             assert _pk85.items == []
             _pk85.q.set("")
@@ -10633,6 +10703,16 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_left_rail()
             root.update()
             assert app._rail.winfo_ismapped() and app._rail.winfo_children(), "左欄沒有縮成圖示"
+            assert app._rail_items and all(getattr(f_, "_lta_rail", "") for f_ in app._rail_items.values())
+            for _ in range(5):                                   # v2.135.0：「多張圖」「一鍵」放得下就和「⋯ 更多」同一列；太窄就各自一列，不能不見
+                root.update()
+                time.sleep(0.02)
+            for _key35, _bar35, _flow35 in (("fix", app.fix_bar, app._fix_flow), ("strip", app.panel_strip, app._strip_flow)):
+                if _flow35 is not None and not (_key35 == "fix" and app.cards_compact()):
+                    assert _bar35.winfo_manager() == "pack", (_key35, app._bar_inline)
+            _row35 = app._icon_row
+            _own35 = [g_ for g_, _r in _row35.groups if getattr(g_, "_lta_inline", False)]
+            assert len(_own35) == sum(app._bar_inline.values()), (app._bar_inline, len(_own35))
             app.toggle_left_rail()
             root.update()
             assert app.features.winfo_ismapped(), "左欄展開後功能清單沒有回來"
@@ -11112,6 +11192,7 @@ def main(gui=True, log=print, only=None):
         rep.check("中性點（R vs Vg）、台階位置：對照已知答案", check_neutrality)
         rep.check("切換電流：門檻用不了時自動改用斜率、ΔIc 不到一格不畫", check_auto_slope)
         rep.check("起始頁的範例、單色圖示、配色", check_startpage)
+        rep.check("開啟舊檔（最近 10 個、位置）、量過的 notebook、左欄圖示名稱", check_recent_files)
         rep.check("振盪週期 ΔB（Fraunhofer、SQUID、色圖）、SdH 頻率：對照已知答案", check_osc_period)
         rep.check("FET：Vth、gm、SS、on/off 對照已知答案（有雜訊）", check_fet_truth)
         rep.check("Ic vs T 擬合：mA、μA、nA 的樣品都算得對", check_ic_T_scale)
