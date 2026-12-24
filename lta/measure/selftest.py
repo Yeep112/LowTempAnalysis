@@ -1413,11 +1413,15 @@ def check_gui():
                 assert k.winfo_ismapped() and x >= 0 and x + k.winfo_width() <= W + 1 and y + k.winfo_height() <= H + 1, \
                     f"{w}x{h}：1D 量測的 {k} 被切掉"
         cw_ = sp.canvas.get_tk_widget()                                   # 拖曳停下來之後圖照新的大小畫（不是每一次都重畫）
+        # v2.140.1：等到真的重畫完才量（以前固定等 0.6 秒，使用者電腦忙的時候還沒畫好就檢查 → 收更新沒過）
+        done_ = lambda: sp._resize_job is None and sp._resize_ev is not None and abs(sp._resize_ev.width - cw_.winfo_width()) <= 2      # noqa: E731
         root.geometry("1000x640")
-        pump(0.6)
+        pump(0.1)
+        until(lambda: root.winfo_width() == 1000 and done_(), 20)
         f0, w0 = sp.canvas.get_width_height()[0], cw_.winfo_width()
         root.geometry("1300x760")
-        pump(0.6)
+        pump(0.1)
+        until(lambda: root.winfo_width() == 1300 and done_(), 20)
         f1, w1 = sp.canvas.get_width_height()[0], cw_.winfo_width()
         assert w1 > w0 and abs(f1 / f0 - w1 / w0) < 0.05, f"圖沒有跟著新的大小重畫（圖 {f0}→{f1}、區塊 {w0}→{w1}）"
         # v2.92.0：配方、排隊（固定值好幾個）、2D 量測（即時色圖）
