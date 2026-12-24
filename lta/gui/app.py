@@ -3900,6 +3900,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _relayout_next(self):
         """下一次重畫要重新排版（換圖、改大小、改字、改標籤、點擊）；畫完會再凍結。"""
         fig = self.fig
+        try:
+            from ..analysis1d._common import free_inner_legends
+            free_inner_legends(fig)
+        except Exception:
+            _swallowed()
         saved = getattr(self, "_layout_saved", None)
         if saved is not None:
             if fig.get_layout_engine() is getattr(self, "_layout_hold", None):

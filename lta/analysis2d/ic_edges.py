@@ -868,7 +868,8 @@ def ic_edges(fig, items, p):
     if grid_text(ex):
         lines.append(grid_text(ex))
     n_leg = len(ax.get_legend_handles_labels()[1])
-    ax.legend(fontsize=7, loc="lower left", ncol=2 if n_leg >= 4 else 1)   # v2.79.0：項目多時排兩欄，少蓋住色圖
+    wide = ax.figure.get_figwidth() * ax.figure.dpi >= 420                 # 視窗窄：兩欄的圖例比圖還寬（v2.142.0）
+    ax.legend(fontsize=7, loc="lower left", ncol=2 if n_leg >= 4 and wide else 1)   # v2.79.0：項目多時排兩欄，少蓋住色圖
     ax.set_title(f"run {rid}：Ic 邊界（點一下描錯的點排除 / 放回）", fontsize=10)
     ax.set_xlabel(v.s_label)
     ax.set_ylabel(v.f_label)

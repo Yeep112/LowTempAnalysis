@@ -1739,6 +1739,38 @@ def check_fx():
     return f"漸層 {len(r)} 色、圓角 {cuts}、主題 {len(THEME_PRESETS)} 套"
 
 
+def check_narrow_legend():
+    """視窗很窄時，放在圖裡面、比圖寬的圖例不能把圖擠扁（v2.142.0，Mac 雲端 329 px 寬的畫布：圖只剩 7 px 寬）。"""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .analysis1d._common import free_inner_legends
+
+    def width(free, outside=False):
+        fig = Figure(figsize=(3.3, 4.3), dpi=100, layout="constrained") if _mpl_at_least(3, 6) else Figure(
+            figsize=(3.3, 4.3), dpi=100, constrained_layout=True)
+        FigureCanvasAgg(fig)
+        ax = fig.add_subplot()
+        for k in range(4):
+            ax.plot([0, 1], [k, k], label="a long legend label %d" % k)
+        if outside:
+            ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=7)
+        else:
+            ax.legend(loc="lower left", ncol=2, fontsize=8)
+        n = free_inner_legends(fig) if free else 0
+        fig.canvas.draw()
+        return float(ax.bbox.width), n, ax.get_legend().get_in_layout()
+    old, new = width(False)[0], width(True)
+    assert new[1] == 1 and not new[2] and new[0] > 220 and new[0] >= old, (old, new)
+    out = width(True, outside=True)
+    assert out[1] == 0 and out[2], "放在圖外面的圖例照舊要留位置"
+    return f"圖寬 {old:.0f} → {new[0]:.0f} px（畫布 330 px）"
+
+
+def _mpl_at_least(a, b):
+    import matplotlib
+    return tuple(int(x) for x in matplotlib.__version__.split(".")[:2]) >= (a, b)
+
+
 def check_look():
     """v2.141.0（使用者 2026-12-24）：自己畫的圖示一整套、預設配色「液氦」、舊設定只換一次、標題列的干涉紋。"""
     from PIL import Image  # noqa: F401
@@ -8031,6 +8063,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             # 重畫後版面可能動了一點（Mac 雲端）：框的像素位置用新的座標軸重算，才會框到同樣那幾點
             (_qx0, _qy0), (_qx1, _qy1) = (_ax.transData.transform((_x0, min(_ys) - 1e-12)),
                                           _ax.transData.transform((_x1, max(_ys) + 1e-12)))
+            assert _ax.bbox.width > 0.25 * app.fig.bbox.width, f"圖被擠扁了：{_ax.bbox.width:.0f} px（整張 {app.fig.bbox.width:.0f} px）"
             _hit = _tool._in_box(_ax, _qx0 - 1, _qy0 - 1, _qx1 + 1, _qy1 + 1)
             _same = _tool.points and _tool.points[0][3] is _ax
             _why = (f"框 {_qx0:.1f},{_qy0:.1f}～{_qx1:.1f},{_qy1:.1f}；要 {len(_want)} 點、框到 {len(_hit)} 點；多的 {sorted(set(_hit) - set(_want))[:6]}；"
@@ -12263,6 +12296,7 @@ def main(gui=True, log=print, only=None):
         rep.check("原始資料模式：處理一次先關掉、圖上的處理標籤", check_raw_mode)
         rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
         rep.check("美術：圖示、配色對比、標題列的干涉紋", check_look)
+        rep.check("排版：視窗窄時圖裡面的圖例不擠扁圖", check_narrow_legend)
         rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
         rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)
         rep.check("資料處理：和另一筆 run 相減 / 相除（參考 run）", check_ref_run)

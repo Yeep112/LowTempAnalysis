@@ -639,6 +639,18 @@ def legend_below(fig, n, labels=()):
         return False
 
 
+def free_inner_legends(fig):
+    """放在圖「裡面」的圖例不參與自動排版（v2.142.0）：圖例比圖寬時，自動排版會替它留位置，視窗窄就把圖擠成幾個像素寬。
+    自己指定位置的（bbox_to_anchor：放右邊、放下面）照舊要留位置。回傳改了幾個。"""
+    n = 0
+    for ax in fig.axes:
+        lg = ax.get_legend()
+        if lg is not None and getattr(lg, "_bbox_to_anchor", None) is None and lg.get_in_layout():
+            lg.set_in_layout(False)
+            n += 1
+    return n
+
+
 def finish(axs, xlabel, ylabel, overlay, n):
     for ax in axs:
         ax.set_xlabel(xlabel)
