@@ -485,7 +485,7 @@ def show(app):
         alt = getattr(getattr(app, "_eraser_tool", None), "alt", None)
         if n and alt:
             fr._alt.configure(text=alt[0])
-            fr._alt.pack(side="left", padx=(0, T.px(6)))
+            fr._alt.pack(side="right", padx=(0, T.px(6)))          # 靠右：右邊的 ▸ 位置固定，可以在同一個地方連按
         else:
             fr._alt.pack_forget()
         for op, b in fr._ops.items():

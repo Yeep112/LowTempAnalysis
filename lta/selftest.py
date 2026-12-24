@@ -10312,8 +10312,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _plot_done()
                 assert "▸" in app._noise_bar._alt.cget("text") and app._noise_bar._alt.winfo_manager() == "pack", "修完要能接著改選下一條"
                 _r39 = {k_[0] for k_ in app._noise_sel["raw"]}
+                app.root.update()
+                _a39 = app._noise_bar._alt
+                _e39 = _a39.winfo_rootx() + _a39.winfo_width()
                 _NZ39.swap(app)
-                assert {k_[0] for k_ in app._noise_sel["raw"]} != _r39
+                app.root.update()
+                assert {k_[0] for k_ in app._noise_sel["raw"]} != _r39 and _a39.winfo_rootx() + _a39.winfo_width() == _e39, "▸ 要能在同一個地方連按"
                 _tool39().cancel()
                 app.root.update()
                 assert [b_.winfo_rootx() for b_ in app._noise_bar._ops.values()] == _x39, ("選的文字變了，按鈕不能移位（連按會按錯）", _x39, [b_.winfo_rootx() for b_ in app._noise_bar._ops.values()], app._noise_bar._what.master.winfo_width())
