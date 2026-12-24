@@ -761,8 +761,16 @@ class CommandPalette:
         self.desc = tk.Label(self.win, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", anchor="w",
                              wraplength=w - T.px(30))
         self.desc.pack(fill="x", padx=12, pady=(0, 4))
-        tk.Label(self.win, text="↑ ↓ 選擇　Enter 直接做　Shift+Enter 只帶我去（閃一下在哪裡）　Esc 關閉", bg=T.CARD, fg=T.FAINT,
-                 font=T.font(8)).pack(anchor="e", padx=12, pady=(0, 8))
+        from .widgets import Tooltip
+        foot = tk.Frame(self.win, bg=T.CARD)
+        foot.pack(fill="x", padx=12, pady=(0, 8))
+        self.clear_btn = tk.Label(foot, text="清掉找過的", bg=T.CARD, fg=T.FAINT, font=T.font(8, "underline"), cursor="hand2")
+        self.clear_btn.bind("<Button-1>", lambda e: self.forget(all_=True))
+        Tooltip(self.clear_btn, "清掉「🕘 找過的」全部紀錄；只清一個：選到它按 Delete。紀錄只存在這台電腦，匯出設定不會帶出去")
+        tk.Label(foot, text="↑ ↓ 選擇　Enter 直接做　Shift+Enter 只帶我去（閃一下在哪裡）　Esc 關閉", bg=T.CARD, fg=T.FAINT,
+                 font=T.font(8)).pack(side="right")
+        self.lb.bind("<Delete>", lambda e: self.forget())
+        self.entry.bind("<Delete>", lambda e: self.forget() if not self.var.get() else None)
         self.var.trace_add("write", lambda *a: self.refresh())
         self.entry.bind("<Down>", lambda e: self.move(1))
         self.entry.bind("<Up>", lambda e: self.move(-1))
@@ -787,22 +795,32 @@ class CommandPalette:
         self.entry.focus_set()
 
     def refresh(self):
-        """v2.67.0：沒打字 → ⭐ 最常用、🕘 最近用過、跟目前功能有關的「怎麼做」、其他功能；打字 → 同義字、打錯一個字也找得到、
+        """v2.67.0：沒打字 → 🕘 找過的（v2.143.0）、⭐ 常用、最近用過、跟目前功能有關的「怎麼做」、其他功能；打字 → 同義字、打錯一個字也找得到、
         用過的排前面；找不到 → 最接近的 3 個 ＋「🗺 看功能地圖」（找不到的字記下來）。"""
         q = self.var.get().strip()
         rel = getattr(self, "related", {})
         self.labels, self.nearest = {}, False
+        self._forget_btn(not q)
         if not q:
-            first, seen = [], set()
-            for tag, lst in (("⭐ ", top_used(self.app, self.items, 6)), ("🕘 ", recent_used(self.app, self.items, 4))):
+            seen, parts = set(), []
+            for title, tag, lst in (("🕘 找過的", "🕘 ", self.found_before(8)), ("⭐ 常用", "⭐ ", top_used(self.app, self.items, 6)),
+                                    ("最近用過", "", recent_used(self.app, self.items, 4))):
+                part = []
                 for e in lst:
                     if id(e) not in seen:
                         seen.add(id(e))
-                        first.append(e)
+                        part.append(e)
                         self.labels[id(e)] = tag + e[0].strip()
+                        word = self.app.found.word(e[4]) if tag == "🕘 " else ""
+                        if word and word not in e[0]:
+                            self.labels[id(e)] = self.short_row(self.labels[id(e)]) + f"　← 找「{word}」"
+                parts.append((title, part))
             rest = [it for it in self.items if not it[0].startswith("　·") and id(it) not in seen]
             rest.sort(key=lambda it: -(100 + rel[it[0]]) if it[0] in rel else 0)
-            self.shown = (first + rest)[:60]
+            parts.append(("全部功能", rest[:max(60 - len(seen), 20)]))
+            self._fill_parts(parts)
+            self.describe()
+            return
         else:
             ps = parse_set(q)
             sets = set_param_entries(self.app, self.items, ps[0], ps[1]) if ps else []
@@ -818,6 +836,11 @@ class CommandPalette:
             self.shown = _rank(self.app, self.items, q, lambda e: (e[0], "", e[2]),
                                boost=lambda e: 1.0 if e[0].startswith("　·") else (2.0 if e[0] in rel else 1.6))
             self.shown = self._everyday_first(q, self.shown)
+            by_key = {e[4]: e for e in self.items if len(e) > 4 and e[4]}
+            before = [by_key[k] for k in self.app.found.matching(q) if k in by_key][:3]      # 以前打這個字最後去的地方 → 最上面
+            for e in before:
+                self.labels[id(e)] = "🕘 " + e[0].strip()
+            self.shown = before + [e for e in self.shown if not any(e is b for b in before)]
             if not self.shown:                          # 找不到：最接近的 3 個 + 功能地圖
                 from .. import helptext as H
                 from ..core import findhelp as FH
@@ -833,6 +856,57 @@ class CommandPalette:
                                                lambda q=q: self.app.find_setting(q), "action:find_setting")]
         self._fill_grouped(grouped=bool(q) and not self.nearest and len(self.shown) > 5)
         self.describe()
+
+    def found_before(self, k=8):
+        """「🕘 找過的」：最近找到並選過的功能（這個版本還有的才列）。「在設定裡找」的也記得，選了再找一次。"""
+        by_key = {e[4]: e for e in self.items if len(e) > 4 and e[4]}
+        out = []
+        for r in self.app.found.rows:
+            e = by_key.get(r["key"])
+            if e is None and r["key"].startswith("find_setting:"):
+                q = r["key"].split(":", 1)[1]
+                e = (f"⚙ 在設定裡找「{q}」", "打開 ⚙ 設定，跳到含這個字的那一項（再按 Enter 找下一個）", q, lambda q=q: self.app.find_setting(q), r["key"])
+            if e is not None:
+                out.append(e)
+        return out[:k]
+
+    def forget(self, all_=False):
+        """Delete：選到的那一個不再列在「找過的」；all_ = 全部清掉。"""
+        if all_:
+            self.app.found.clear()
+        else:
+            i = self._sel_index()
+            if i is None or not self.app.found.remove(self.shown[i][4]):
+                return None
+        self.refresh()
+        return "break"
+
+    def _forget_btn(self, on):
+        if on and self.app.found.rows:
+            self.clear_btn.pack(side="left")
+        else:
+            self.clear_btn.pack_forget()
+
+    def _fill_parts(self, parts):
+        """沒打字時的清單：每一段有標題（標題列選不到）。"""
+        self.lb.delete(0, "end")
+        self.shown, self._rows = [], []
+        for title, part in parts:
+            if not part:
+                continue
+            self._head_row(title, len(part))
+            for e in part:
+                self.lb.insert("end", self.labels[id(e)] if "　← 找「" in self.labels.get(id(e), "") else self._row_text(e))
+                self._rows.append(len(self.shown))
+                self.shown.append(e)
+        first = next((i for i, r in enumerate(self._rows) if r is not None), None)
+        if first is not None:
+            self.lb.selection_set(first)
+
+    def _head_row(self, title, n):
+        self.lb.insert("end", f"── {title}（{n}）")
+        self.lb.itemconfigure("end", foreground=T.FAINT, selectbackground=T.CARD, selectforeground=T.FAINT)
+        self._rows.append(None)
 
     def _everyday_first(self, q, shown):
         """平常講的話（「字太小」「印出來」「變黑」）→ 真的要的那一項放最上面（v2.137.0，plain.EVERYDAY）。"""
@@ -898,9 +972,7 @@ class CommandPalette:
             titles = dict(self.GROUPS)
             k = 0
             for g in order:
-                self.lb.insert("end", f"── {titles.get(g, '其他')}（{len(buckets[g])}）")
-                self.lb.itemconfigure("end", foreground=T.FAINT, selectbackground=T.CARD, selectforeground=T.FAINT)
-                self._rows.append(None)
+                self._head_row(titles.get(g, "其他"), len(buckets[g]))
                 for it in buckets[g]:
                     self.lb.insert("end", self._row_text(it))
                     self._rows.append(k)
@@ -967,7 +1039,10 @@ class CommandPalette:
             return
         e = self.shown[idx]
         action = e[5] if point and len(e) > 5 and e[5] is not None else e[3]
+        q = self.var.get().strip()
+        key = f"find_setting:{q}" if len(e) > 4 and e[4] == "action:find_setting" else e[4] if len(e) > 4 else None
         self.win.destroy()
+        self.app.found.add(key, q)                       # 記下打了什麼字、去了哪裡（下次打開就在最上面）
         if not point and len(e) > 4:
             use(self.app, e[4])
         try:

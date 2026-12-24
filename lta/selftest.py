@@ -1772,7 +1772,13 @@ def check_peak_width():
         assert 0.6 < np.median(e) / max(np.std(f), 1e-9) < 3.5 and not any(q["limited"] for q in got), (w, shape, np.median(e), np.std(f))
         assert abs(got[0]["x0"] - 60) < 0.3 * w
     lim = [one(0.05, sig=0.001) for _ in range(5)]                       # 一格之內跳上去：寬度 = 量測間隔，要說是上限
-    assert all(q["limited"] and 0.9 * dx < q["fwhm"] < 2 * dx for q in lim), [(q["fwhm"], q["limited"]) for q in lim]
+    lim += [one(0.4, sig=0.02, c=60 + f_ * dx) for f_ in np.linspace(-0.5, 0.5, 21)]      # 落在兩點中間會量成兩格寬：一樣是上限
+    assert all(q["limited"] and 0.9 * dx < q["fwhm"] < 2.5 * dx for q in lim), [(q["fwhm"], q["limited"]) for q in lim]
+    assert not one(2.0, sig=0.01)["limited"], "四格寬的峰量得準，不用標"
+    edge = np.where(np.abs(fine) < 130, 0.9, 1.05) + 0.15 * np.exp(-((np.abs(fine) - 138) / 9) ** 2)      # 台階邊緣的小凸起（比較靠近 0）不是要找的峰
+    dd_ = edge + 5 * np.exp(-((fine - 200) / 3) ** 2) + 3 * np.exp(-((fine + 180) / 3) ** 2)
+    xd, dd = deriv(x, np.interp(x, fine, np.cumsum(dd_) * 0.01) + rng.normal(0, 0.002, x.size))
+    assert abs(xd[PW.track([(xd, dd)], 1)[0]] - 200) < 1.5 and abs(xd[PW.track([(xd, dd)], -1)[0]] + 180) < 1.5
     assert abs(one(5, big=100.0)["fwhm"] - 5) < 0.3, "旁邊有高 100 倍的峰也要量得到"
     sg = PW.width_of_step(lambda a, b: compute_derivative(a, b, METHODS[1], 11, 3, True), dx)
     assert 3 * dx < sg < 11 * dx, ("平滑後的分辨率要變差", sg)
@@ -1800,6 +1806,39 @@ def check_peak_width():
     h = W.set_at(h, 1, "11.5 μA ~ 12.6 μA", sx)
     assert np.allclose(W.get_half(h, 1, sx), (11.5e-6, 12.6e-6)) and h.count("~") == 2
     return f"6 種情況平均差最多 {worst:.1%}；一格寬的峰標成上限；平滑 11 點的分辨率 {sg / dx:.1f} 格"
+
+
+def check_find_log():
+    """v2.143.0：Ctrl+K 找過的——同一個功能只留一列、記得打過的字、有上限、壞掉的檔不影響、不會跟著匯出設定出去。"""
+    from .core.findlog import FindLog
+    from .core import settingspack as SP
+    d = TMP.mkdtemp("lta_find_")
+    try:
+        p, now = os.path.join(d, "find_history.json"), [100.0]
+        g = FindLog(p, clock=lambda: now[0])
+        assert g.matching("x") == [] and not g.add("") and not g.remove("沒有")
+        g.add("feature:A", " 半高寬 ")
+        g.add("action:B", "")
+        now[0] = 200.0
+        g.add("feature:A", "FWHM")
+        assert [r["key"] for r in g.rows] == ["feature:A", "action:B"] and g.rows[0]["words"] == ["FWHM", "半高寬"]
+        h = FindLog(p)                                       # 關掉再開還在
+        assert h.rows == g.rows and h.word("feature:A") == "FWHM" and h.word("action:B") == ""
+        assert h.matching("fwhm") == ["feature:A"] and h.matching("半") == ["feature:A"] and h.matching("") == []
+        for k in range(100):
+            h.add(f"feature:{k}", "字" * 100)
+        assert len(h.rows) == h.MAX and len(h.rows[0]["words"][0]) == 40
+        assert h.remove("feature:99") and h.rows[0]["key"] == "feature:98"
+        for bad in ("不是 json", "[]", '{"rows": [1, {"key": null}, {"key": "a", "words": 3}]}'):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(bad)
+            assert isinstance(FindLog(p).rows, list)
+        assert "find_history" not in SP.shareable({"find_history": 1, "dpi": 300}), "匯出設定不能帶出去"
+        h.clear()
+        assert FindLog(p).rows == []
+    finally:
+        TMP.remove(d)
+    return "同一個功能一列、記 5 個字、最多 60 個"
 
 
 def check_narrow_legend():
@@ -8341,7 +8380,38 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             try:
                 _cp.var.set("")
                 _cp.refresh()
-                assert _cp.labels.get(id(_cp.shown[0]), "").startswith("⭐ ❔ 怎麼做：手動調整磁場中心"), _cp.shown[0][0]
+                _star = [_cp.labels[id(e_)] for e_ in _cp.shown if _cp.labels.get(id(e_), "").startswith("⭐ ")]
+                assert _star and _star[0].startswith("⭐ ❔ 怎麼做：手動調整磁場中心"), _star[:2]
+            finally:
+                _cp.win.destroy()
+            # v2.143.0（使用者 2026-12-24「尋找介面可以紀錄曾經尋找過哪些功能 就不用重複尋找了」）
+            app.found.clear()
+            _cp = _G.CommandPalette(app)
+            assert not _cp.clear_btn.winfo_manager(), "沒有紀錄時不用列「清掉」"
+            _cp.var.set("colorbar")
+            _cp.refresh()
+            _k143 = _cp.shown[0][4]
+            _cp.lb.selection_clear(0, "end")
+            _cp.lb.selection_set(next(i_ for i_, r_ in enumerate(_cp._rows) if r_ == 0))
+            _cp.run(point=True)
+            app.found.add("find_setting:圖例", "圖例")
+            assert [r_["key"] for r_ in app.found.rows] == ["find_setting:圖例", _k143] and app.found.word(_k143) == "colorbar"
+            _cp = _G.CommandPalette(app)
+            try:
+                root.update()
+                assert _cp.lb.get(0).startswith("── 🕘 找過的（2）") and "圖例" in _cp.lb.get(1), [_cp.lb.get(i_) for i_ in range(4)]
+                assert "colorbar" in _cp.lb.get(2) and _cp.lb.get(2).startswith("🕘 ") and _cp.shown[1][4] == _k143, _cp.lb.get(2)
+                assert _cp.lb.curselection() == (1,) and _cp.clear_btn.winfo_manager(), "標題列不能被選到"
+                _cp.move(1)
+                assert _cp._sel_index() == 1
+                _cp.move(-1)
+                _cp.forget()                                 # Delete：只清選到的那一個
+                assert [r_["key"] for r_ in app.found.rows] == [_k143] and _cp.shown[0][4] == _k143
+                _cp.var.set("color")                         # 打一樣的字（或開頭）→ 上次選的在最上面
+                assert _cp.shown[0][4] == _k143 and _cp.labels[id(_cp.shown[0])].startswith("🕘 ")
+                _cp.var.set("")
+                _cp.forget(all_=True)
+                assert not app.found.rows and not _cp.lb.get(0).startswith("── 🕘")
             finally:
                 _cp.win.destroy()
             _hc = _G.HelpCenter(app, ("map", None))
@@ -11865,6 +11935,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _PW44._legs = _fake44
             _plot_done()
             assert app.current["1D"].name == _PW44.NAME and "半高寬" in app.result.text, app.result.text[:200]
+            _ax44 = app.fig.axes[-1]
+            assert {t_.get_text().replace(" ", "")[-2:] for t_ in _ax44.get_legend().get_texts()} == {">0", "<0"}, "兩邊各一條線"
+            app.set_params({"join": _PW44.JOIN[1]})
+            _plot_done()
+            assert len([x_ for x_ in app.fig.axes if "FWHM" in x_.get_ylabel()]) == 2, "分開兩張"
+            app.set_params({"join": _PW44.JOIN[0]})
+            _plot_done()
             _pk44 = [q_ for q_ in app._draggables if app._drag_spec(q_).key == "pk_at"]
             assert len(_pk44) >= 2 and "peak_fwhm" in app.result.export, app.result.text
             _sp44 = app._drag_spec(_pk44[0])
@@ -11884,7 +11961,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.set_params({"view": v_, "extra": True, "side": _PW44.SIDES[2], "axes": _PW44.AXES[1]})
                 _plot_done()
                 assert app.fig.axes and app.result.text, v_
-            app.set_params({"view": _PW44.VIEWS[0], "extra": False, "side": _PW44.SIDES[0], "axes": _PW44.AXES[0]})
+            app.set_params({"view": _PW44.VIEWS[0], "extra": False, "axes": _PW44.AXES[0]})
             _plot_done()
             _PW44._legs = _legs44
             _lap("自動找的轉折線：方向鍵微調、固定、加一條")
@@ -12509,6 +12586,7 @@ def main(gui=True, log=print, only=None):
         rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
         rep.check("美術：圖示、配色對比、標題列的干涉紋", check_look)
         rep.check("峰的半高寬：對照真值、± 誤差、量測間隔的限制", check_peak_width)
+        rep.check("Ctrl+K 找過的紀錄", check_find_log)
         rep.check("排版：視窗窄時圖裡面的圖例不擠扁圖", check_narrow_legend)
         rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
         rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)

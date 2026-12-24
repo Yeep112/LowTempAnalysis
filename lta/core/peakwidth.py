@@ -3,12 +3,16 @@
 全部用 SI 單位、和圖無關，分析頁（analysis1d/peak_width.py）和自我測試共用。
 · 底：峰左右兩側各取一段的中位數，兩側不一樣高（超導 → 正常態）時左右各用自己的底
 · 半高 = 底 + 峰高的一半；從峰頂往兩邊走，低於半高的地方內插出左右兩點
-· 分辨率：理想的「一格跳上去」經過同樣的微分方法會變成多寬（width_of_step）；量到的寬度不到它的 2 倍 = 只知道「不超過這麼寬」"""
+· 分辨率：理想的「一格跳上去」經過同樣的微分方法會變成多寬（width_of_step）；量到的寬度太接近它（limit_of）= 只知道「不超過這麼寬」"""
 from __future__ import annotations
 
 import numpy as np
 
-LIMIT = 2.0              # 寬度 < 2 × 分辨率 → 被量測間隔（或平滑）限制
+
+
+def limit_of(res, dx):
+    """量到的寬度小於這個 = 只知道「不超過」：很窄的峰剛好落在兩個量測點中間時會量成兩格寬（加上雜訊取 2.5 格）；有平滑時是分辨率的 1.6 倍。"""
+    return max(2.5 * dx, 1.6 * res)
 
 
 def noise_of(d, lag=1):
@@ -110,7 +114,7 @@ def measure(x, d, k, base="auto", sigma=None, res=None):
     st = 0.5 * sigma / np.sqrt(max(n_top / 2.0, 1.0))
     w = out["fwhm"]
     out["err"] = float(np.sqrt((sigma / s1) ** 2 / 2 + (sigma / s2) ** 2 / 2 + (st * (1 / s1 + 1 / s2)) ** 2 + dx ** 2 / 12 * min(1.0, 2 * dx / w) ** 2))
-    out["limited"] = bool(w < LIMIT * res)
+    out["limited"] = bool(w < limit_of(res, dx))
     m = (x >= out["x1"] - w) & (x <= out["x2"] + w)
     y = d[m] - np.interp(x[m], [out["x1"], out["x2"]], [out["b1"], out["b2"]])
     out["area"] = float(np.sum(0.5 * (y[1:] + y[:-1]) * np.diff(x[m]))) if m.sum() > 1 else np.nan
@@ -142,6 +146,17 @@ def candidates(x, d, lo=-np.inf, hi=np.inf, need=8.0, sigma=None):
     return idx[(x[idx] >= lo) & (x[idx] <= hi)]
 
 
+def clear_ones(x, d, idx, ratio=0.3):
+    """裡面真的像峰的：比旁邊（左右 5～25 點）較高的那一側再高出 ratio 倍以上。台階的邊緣、背景上的小凸起會被去掉；全部都不夠 → 原樣回傳。"""
+    keep = []
+    for k in idx:
+        s = [np.median(q) for q in (d[max(k - 25, 0):max(k - 4, 0)], d[k + 5:k + 26]) if len(q) >= 3]
+        b = max(s) if s else 0.0
+        if d[k] - b >= ratio * abs(b):
+            keep.append(k)
+    return np.array(keep, int) if keep else np.asarray(idx, int)
+
+
 def nearest_top(x, d, at, reach):
     """手動指的位置附近（± reach）最高的那一點。"""
     m = np.flatnonzero(np.abs(np.asarray(x) - at) <= reach)
@@ -165,6 +180,8 @@ def track(curves, side, rule="inner", manual=None, reach=0.35, lo=None, hi=None,
             k = None if at is None else nearest_top(x, d, at, 3 * dx)
         else:
             c = candidates(x, d, a, b, need)
+            if rule != "max":
+                c = clear_ones(x, d, c)
             if not len(c):
                 k = None
             elif rule == "max":

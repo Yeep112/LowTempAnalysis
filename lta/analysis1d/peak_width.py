@@ -15,6 +15,8 @@ NAME = "峰的半高寬 FWHM 對 T"
 VIEWS = ["曲線標出半高寬 + 關係圖", "只看關係圖", "只看曲線（標出半高寬）", "兩種關係圖（半高寬對 T、T 對半高寬）"]
 AXES = ["橫軸溫度、縱軸半高寬", "橫軸半高寬、縱軸溫度"]
 SIDES = ["正的那一邊", "負的那一邊", "兩邊都量"]
+JOIN = ["畫在一起（兩條線）", "分開兩張圖"]
+SIDE_COLORS = {1: "#c2410c", -1: "#1d4ed8"}          # 兩邊一起比較時：正 = 橘紅、負 = 藍
 RULES = ["最靠近 0 的明顯峰（跟著溫度追）", "範圍裡最高的峰"]
 BASES = ["自動（峰左右兩側）", "從 0 算"]
 SEC = "微分"
@@ -27,7 +29,9 @@ PARAMS = [
     P("view", "顯示", VIEWS[0], VIEWS),
     P("axes", "關係圖的軸", AXES[0], AXES, active=lambda p: p.get("view") in VIEWS[:2], needs="「顯示」選有關係圖的",
       tip="同一份結果的兩種畫法；要兩種一起看 →「顯示」選最後一項"),
-    P("side", "量哪一邊的峰", SIDES[0], SIDES, tip="橫軸（電流或電壓）是正的那邊、負的那邊，或兩邊都量（實心 = 正、空心方塊 = 負）"),
+    P("side", "量哪一邊的峰", SIDES[2], SIDES, tip="橫軸（電流或電壓）是正的那邊（I > 0）、負的那邊（I < 0），或兩邊都量、各自一條線"),
+    P("join", "兩邊的關係圖", JOIN[0], JOIN, active=lambda p: p.get("side") == SIDES[2] and p.get("view") != VIEWS[2], needs="「量哪一邊」選兩邊都量",
+      tip="畫在一起：I > 0 是橘紅圓點、I < 0 是藍色方塊，直接比；分開：各自一張，看得清楚各自的變化"),
     P("rule", "挑哪一個峰", RULES[0], RULES, tip="一筆裡常有好幾個峰。「最靠近 0」：最低溫挑最靠近 0 的，其他溫度挑離上一個溫度最近的；"
                                               "「最高的」：每一筆都挑範圍裡最高的。要量別的峰 → 用下面的範圍"),
     P("lo", "只在這個範圍找：下限（X 軸顯示單位，空白=全部）", ""),
@@ -150,7 +154,7 @@ def compute(items, p, progress=None):
             m = PW.measure(x, d, k, base=base, res=res_of[key])
             pair = get_half(item_value(p, "pk_half", it, ""), side, sx)
             if pair:
-                m.update(x1=pair[0], x2=pair[1], fwhm=pair[1] - pair[0], err=np.nan, limited=pair[1] - pair[0] < PW.LIMIT * m["res"])
+                m.update(x1=pair[0], x2=pair[1], fwhm=pair[1] - pair[0], err=np.nan, limited=pair[1] - pair[0] < PW.limit_of(m["res"], m["dx"]))
                 row["manual"] = True
                 if not np.isfinite(m["l1"]):
                     m["l1"] = m["l2"] = 0.5 * (m["top"] + 0.5 * (m["b1"] + m["b2"]))
@@ -214,16 +218,20 @@ def _draw_curves(ax, data, p, sy, yl):
         ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0, ncol=1 if len(data["items"]) <= 24 else 2)
 
 
-def _relation(ax, data, get, label, swap=False, err=None, hollow=None, res=None):
-    """一張關係圖：get(row) → 值；沒有溫度的用 run 編號。swap = 橫軸是值、縱軸是溫度。"""
+def _relation(ax, data, get, label, swap=False, err=None, hollow=None, res=None, only=None):
+    """一張關係圖：get(row) → 值；沒有溫度的用 run 編號。swap = 橫軸是值、縱軸是溫度；only = 只畫這一邊。
+    兩邊都量時用顏色分正負（同一邊的點連成一條線），只量一邊時點的顏色和左邊的曲線一樣。"""
     has_T = all(it.T is not None for it in data["items"])
     tl = "Temperature (K)" if has_T else "run"
     sides = sorted({r["side"] for r in data["rows"]}, reverse=True)
-    for sd in sides:
+    both, sym = len(sides) > 1, data["xl"].split(" (")[0]
+    for sd in sides if only is None else [only]:
+        line = SIDE_COLORS[sd] if both else "0.7"
         rs = [r for r in data["rows"] if r["side"] == sd and r["m"] and np.isfinite(get(r))]
         T = np.array([r["it"].T if has_T else r["it"].run_id for r in rs], float)
         v = np.array([get(r) for r in rs], float)
-        ax.plot(*((v, T) if swap else (T, v)), "-", color="0.7", lw=1.0, zorder=2, gid="nohover")
+        ax.plot(*((v, T) if swap else (T, v)), "-", color=line, lw=1.4 if both else 1.0, zorder=2, gid="nohover",
+                marker=("o" if sd > 0 else "s") if both else None, ms=5, label=f"{sym} {'>' if sd > 0 else '<'} 0" if both else "_")
         for r, t, y in zip(rs, T, v):
             e = err(r) if err else np.nan
             hol = bool(hollow and hollow(r))
@@ -231,7 +239,8 @@ def _relation(ax, data, get, label, swap=False, err=None, hollow=None, res=None)
             if hol:                                                # 只知道「不超過」：往 0 的方向畫箭頭
                 kw = {"xerr": 0.18 * y, "xuplims": True} if swap else {"yerr": 0.18 * y, "uplims": True}
             a, b = (y, t) if swap else (t, y)
-            ax.errorbar(a, b, fmt="o" if sd > 0 else "s", ms=6, color=r["it"].color, mfc="white" if hol else r["it"].color, mew=1.4, capsize=2,
+            col = SIDE_COLORS[sd] if both else r["it"].color
+            ax.errorbar(a, b, fmt="o" if sd > 0 else "s", ms=6, color=col, mfc="white" if hol else col, mew=1.4, capsize=2,
                         elinewidth=1.0, zorder=5, **kw)
     if res is not None and np.isfinite(res):
         (ax.axvline if swap else ax.axhline)(res, color="0.55", ls=":", lw=1.0, gid="nohover")
@@ -241,6 +250,8 @@ def _relation(ax, data, get, label, swap=False, err=None, hollow=None, res=None)
     ax.set_xlabel(label if swap else tl)
     ax.set_ylabel(tl if swap else label)
     ax.margins(0.08)
+    if both:
+        ax.legend(fontsize=8, loc="best")
     lo, hi = ax.get_xlim() if swap else ax.get_ylim()
     if lo > 0 and (res is not None or lo < 0.5 * hi):                      # 寬度從 0 開始看，才不會把小變化放大
         (ax.set_xlim if swap else ax.set_ylim)(0, hi * (1.12 if res is not None else 1))
@@ -264,19 +275,21 @@ def peak_width(fig, items, p):
     yl = derivative_label(c0, False, unit_text=uy)
     view = p["view"]
     ax_c, rel = None, []
+    split = p["side"] == SIDES[2] and p["join"] == JOIN[1]                  # 正、負各一張
+    rows_w = 2 if split else 1
     n_more = 2 if p["extra"] and view != VIEWS[2] else 0
     if view == VIEWS[0]:
-        gs = fig.add_gridspec(1 + n_more, 2, width_ratios=[1.35, 1])
+        gs = fig.add_gridspec(rows_w + n_more, 2, width_ratios=[1.35, 1])
         ax_c = fig.add_subplot(gs[:, 0])
-        rel = [fig.add_subplot(gs[k, 1]) for k in range(1 + n_more)]
+        rel = [fig.add_subplot(gs[k, 1]) for k in range(rows_w + n_more)]
     elif view == VIEWS[1]:
-        gs = fig.add_gridspec(1 + n_more, 1)
-        rel = [fig.add_subplot(gs[k, 0]) for k in range(1 + n_more)]
+        gs = fig.add_gridspec(rows_w + n_more, 1)
+        rel = [fig.add_subplot(gs[k, 0]) for k in range(rows_w + n_more)]
     elif view == VIEWS[2]:
         ax_c = fig.add_subplot(111)
     else:
-        gs = fig.add_gridspec(1 + n_more, 2)
-        rel = [fig.add_subplot(gs[0, 0]), fig.add_subplot(gs[0, 1])] + [fig.add_subplot(gs[1 + k, :]) for k in range(n_more)]
+        gs = fig.add_gridspec(rows_w + n_more, 2)
+        rel = [fig.add_subplot(gs[k, c]) for k in range(rows_w) for c in (0, 1)] + [fig.add_subplot(gs[rows_w + k, :]) for k in range(n_more)]
     if ax_c is not None:
         _draw_curves(ax_c, data, p, sy, yl)
     lim = [r for r in good if r["m"]["limited"]]
@@ -284,15 +297,17 @@ def peak_width(fig, items, p):
         res = max(r["m"]["res"] for r in good) / sx if lim else None
         wl = f"FWHM ({u})" if u else "FWHM"
 
-        def width(ax, swap):
-            _relation(ax, data, lambda r: r["m"]["fwhm"] / sx, wl, swap, err=lambda r: r["m"]["err"] / sx, hollow=lambda r: r["m"]["limited"], res=res)
+        def width(ax, swap, only=None):
+            _relation(ax, data, lambda r: r["m"]["fwhm"] / sx, wl, swap, err=lambda r: r["m"]["err"] / sx, hollow=lambda r: r["m"]["limited"], res=res, only=only)
         if view == VIEWS[3]:
-            width(rel[0], False)
-            width(rel[1], True)
-            more = rel[2:]
+            for k, sd in enumerate((1, -1) if split else (None,)):
+                width(rel[2 * k], False, sd)
+                width(rel[2 * k + 1], True, sd)
+            more = rel[2 * rows_w:]
         else:
-            width(rel[0], p["axes"] == AXES[1])
-            more = rel[1:]
+            for k, sd in enumerate((1, -1) if split else (None,)):
+                width(rel[k], p["axes"] == AXES[1], sd)
+            more = rel[rows_w:]
         if more:
             _relation(more[0], data, lambda r: abs(r["m"]["x0"]) / sx, f"|{data['xl'].split(' (')[0]}| of peak" + (f" ({u})" if u else ""))
             _relation(more[1], data, lambda r: r["m"]["height"] / sy, "Peak height" + (f" ({uy})" if uy else ""))
@@ -322,19 +337,21 @@ def peak_width(fig, items, p):
     if lim:
         rs = max(r["m"]["res"] for r in lim) / sx
         smooth = "Savitzky" in str(p["method"])
-        out += ["", f"⚠ {len(lim)} / {len(good)} 個峰只有一、兩個量測點寬（空心點）：量到的寬度是{'平滑' if smooth else '電流間隔'}決定的（約 {rs:.3g} {u}），"
+        out += ["", f"⚠ {len(lim)} / {len(good)} 個峰只有一、兩格寬（空心點，箭頭 = 真正的值在下面）：量到的寬度是{'平滑' if smooth else '電流間隔'}決定的（約 {rs:.3g} {u}），"
                     "真正的峰只會更窄，不能拿來看隨溫度的變化。",
                 "　要量到真的寬度：" + ("微分方法改「相鄰點差分」，或" if smooth else "") + f"在峰附近重掃，間隔至少小到現在的 1/5（≤ {min(r['m']['dx'] for r in lim) / sx / 5:.2g} {u}）。"]
     if not good:
         out += ["", "沒有量到半高寬：換「量哪一邊的峰」、清掉範圍，或把「峰要多明顯」調小。"]
     cards = []
     ok = [r for r in good if not r["m"]["limited"]]
-    first = [r for r in (ok or good) if r["side"] == (ok or good)[0]["side"]]
-    for r in (first[:1] + first[-1:] if len(first) > 1 else first):                 # 最低、最高溫
-        m = r["m"]
-        cards.append((("（−）" if both and r["side"] < 0 else "") + (f"FWHM @ {r['it'].T:g} K" if r["it"].T is not None else f"FWHM run {r['it'].run_id}"),
-                      ("≤ " if m["limited"] else "") + f"{m['fwhm'] / sx:.4g}" + (f" ± {m['err'] / sx:.2g}" if np.isfinite(m["err"]) and not m["limited"] else "")
-                      + (f" {u}" if u else "")))
+    for sd in sorted({r["side"] for r in good}, reverse=True):                      # 每一邊的最低、最高溫
+        use = [r for r in ok if r["side"] == sd] or [r for r in good if r["side"] == sd]
+        for r in (use[:1] + use[-1:] if len(use) > 1 else use):
+            m = r["m"]
+            cards.append((("I > 0　" if sd > 0 else "I < 0　").replace("I", data["xl"].split(" (")[0]) * both
+                          + (f"FWHM @ {r['it'].T:g} K" if r["it"].T is not None else f"FWHM run {r['it'].run_id}"),
+                          ("≤ " if m["limited"] else "") + f"{m['fwhm'] / sx:.4g}" + (f" ± {m['err'] / sx:.2g}" if np.isfinite(m["err"]) and not m["limited"] else "")
+                          + (f" {u}" if u else "")))
     if lim:
         cards.append(("被量測間隔限制", f"{len(lim)} / {len(good)} 個"))
     ux = c0.x.unit or ""

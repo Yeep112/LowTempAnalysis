@@ -400,6 +400,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         except Exception:
             base = None
         self.usage = FH.UseLog(os.path.join(base, "usage.json") if base else None)
+        from ..core.findlog import FindLog
+        self.found = FindLog(os.path.join(base, "find_history.json") if base else None)     # v2.143.0：Ctrl+K 找過的
         self.misses = FH.MissLog(os.path.join(base, "search_misses.json") if base else None)
         self.synonyms_path = os.path.join(base, "synonyms.json") if base else None     # 自己加的同義字
         self._btn_actions = []
