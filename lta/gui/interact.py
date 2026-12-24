@@ -279,7 +279,7 @@ class EraserTool:
         self.done = False                        # 選到的這一段已經修過（重畫之後記號淡一點）
         self.vpending = {}                       # v2.139.0：線的鍵 -> {第幾點}：畫出來的線（任何分析）
         self.mpending = None                     # v2.139.0：(mesh, [i0, i1, j0, j1])：色圖選到的格子
-        self.alt = None                          # 框裡同時有色圖和疊在上面的點：(改選的文字, 按了做什麼)
+        self.alt = None                          # 框裡同時有色圖和疊在上面的點：(改選的文字, 方法名稱, 參數)
         self._marks = []
         self._note = None
         app._eraser_tool = self
@@ -530,6 +530,7 @@ class EraserTool:
                 s["derived"] = True
             n = self.n_pending() or sum(len(v) for v in self.vpending.values())
             s.update(n=n, what=f"已選 {n} 點" + (f"（{max(len(s['raw']), len(s['view']))} 條線）" if max(len(s["raw"]), len(s["view"])) > 1 else ""))
+        s["alt"] = self.alt                                 # 修完重畫後（這個物件換新的）還可以接著改選、修下一條
         app._noise_sel = s if s["n"] else None
         NZ.show(app)
 
@@ -555,7 +556,7 @@ class EraserTool:
                 self.pending = {k: set(v) for k, v in ({} if s.get("derived") else s.get("raw") or {}).items()}
                 n_of = {key: len(xs) for _ax, _ln, key, xs, _ys in self._vlines()}
                 self.vpending = {k: set(i) for k, (i, x) in (s.get("view") or {}).items() if n_of.get(k) == len(x)}
-            self.done = True
+            self.done, self.alt = True, s.get("alt")
             self._redraw()
         except Exception:
             _swallowed()
@@ -681,13 +682,13 @@ class EraserTool:
         groups = self.in_box(x0, y0, x1, y1)
         seen = self.view_in_box(x0, y0, x1, y1)
         if not groups and not over:                         # 色圖上疊著算出來的點（Ic、峰…）：先選色圖（修原始資料，點會跟著重算）
-            self.alt = ("改選圖上的點", lambda: self._swap(x0, y0, x1, y1, True)) if seen else None
+            self.alt = ("改選圖上的點", "_swap", (x0, y0, x1, y1, True)) if seen else None
             if self._select_map(x0, y0, x1, y1):
                 return self.n_any()
-        self.alt = ("改選色圖", lambda: self._swap(x0, y0, x1, y1, False)) if over else None
+        self.alt = ("改選色圖", "_swap", (x0, y0, x1, y1, False)) if over else None
         rids = sorted({k[0] for k in groups} | {int(m.group(1)) for m in (re.match(r"r(\d+)\|", k) for k in seen) if m})
         if not over and len(rids) > 1:                      # 框到好幾筆：可以輪流只選其中一筆
-            self.alt = ("只選一條 ▸", lambda: self._only(groups, seen, rids, 0))
+            self.alt = ("只選一條 ▸", "_only", (groups, seen, rids, 0))
         if groups or seen:
             self.mpending = None
             self._toggle_view(seen)
@@ -706,7 +707,8 @@ class EraserTool:
         self.pending = {q: set(v) for q, v in groups.items() if rid in (None, q[0])}
         self.vpending = {q: set(v) for q, v in seen.items() if rid is None or q.startswith(f"r{rid}|")}
         lab = next((str(it.label) for it in self.app.last_items if it.run_id == rid), f"run {rid}") if rid is not None else ""
-        self.alt = (f"{lab} ▸" if lab else "只選一條 ▸", lambda: self._only(groups, seen, rids, k + 1 if rid is not None else 0))
+        lab = lab if len(lab) <= 14 else lab[:13] + "…"
+        self.alt = (f"{lab} ▸" if lab else "只選一條 ▸", "_only", (groups, seen, rids, k + 1 if rid is not None else 0))
         self._redraw()
         return self.n_any()
 

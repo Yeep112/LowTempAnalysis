@@ -14,7 +14,7 @@ from tkinter import ttk
 import numpy as np
 
 from . import theme as T
-from .widgets import Tooltip
+from .widgets import Tooltip, text_width
 from ..core import repair as RP
 from ..core.quiet import swallowed as _swallowed
 
@@ -409,15 +409,19 @@ def _build(app):
         g = flow.group()
         g.configure(bg=acc["soft"])
         return g
-    fr._what = tk.Label(cell(), text=EMPTY, bg=acc["soft"], fg=acc["text"], font=T.font(10, "bold"), anchor="w")
+    first = cell()                                          # 寬度固定：「已選 N 點」變長變短時，後面的按鈕不會跟著移位（連按才不會按錯）
+    fr._what = tk.Label(first, text=EMPTY, bg=acc["soft"], fg=acc["text"], font=T.font(10, "bold"), anchor="w")
     fr._what.pack(side="left", padx=(0, T.px(6)))
     fr._alt = tk.Label(fr._what.master, text="", bg=acc["soft"], fg=acc["text"], font=T.font(9, "underline"), cursor="hand2")
     fr._alt.bind("<Button-1>", lambda e: swap(app))
     Tooltip(fr._alt, "框裡不只一種東西：按一下換選（色圖 ↔ 上面的點；好幾筆 → 輪流只選其中一筆，再輪回全部）")
+    first.configure(width=text_width(T.font(10, "bold"), EMPTY) + T.px(12), height=fr._what.winfo_reqheight())
+    first.pack_propagate(False)
     fr._ops = {}
     g = cell()
     for op in ("smooth", "line", "level", "cut"):
-        b = fr._ops[op] = ttk.Button(g, text=RP.OPS[op], style="Small.TButton", command=lambda o=op: apply(app, o))
+        b = fr._ops[op] = ttk.Button(g, text=RP.OPS[op], style="SmallAccent.TButton" if op == "smooth" else "Small.TButton",
+                                    command=lambda o=op: apply(app, o))
         b.pack(side="left", padx=(0, T.px(3)))
         Tooltip(b, TIPS[op])
     b = fr._ops["undo"] = ttk.Button(g, text="放回原本", style="Small.TButton", command=lambda: apply(app, "undo"))
@@ -486,7 +490,6 @@ def show(app):
             fr._alt.pack_forget()
         for op, b in fr._ops.items():
             b.state(["!disabled"] if n else ["disabled"])
-            b.configure(style="SmallAccent.TButton" if n and op == "smooth" else "Small.TButton")
         fr._radio["raw"].configure(state="normal" if not n or s.get("raw") or s.get("rawbox") else "disabled")
         fr._var.set(target(app) if n else app.gui_settings.get("noise_target", "raw"))
         if s.get("viewbox"):
@@ -500,8 +503,10 @@ def show(app):
 
 
 def swap(app):
-    alt = getattr(getattr(app, "_eraser_tool", None), "alt", None)
-    return alt[1]() if alt else None
+    """框裡不只一種東西：換選另一種（色圖 ↔ 上面的點、只選其中一筆）。"""
+    tool = getattr(app, "_eraser_tool", None)
+    alt = getattr(tool, "alt", None)
+    return getattr(tool, alt[1])(*alt[2]) if alt else None
 
 
 def leave(app):

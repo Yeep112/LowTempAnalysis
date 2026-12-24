@@ -17,6 +17,16 @@ from ..core import registry as RG
 from ..core import spikes as SP
 
 TAG_GID = "lta_proc_tags"
+
+
+def _legend_outside(fig):
+    """有沒有圖例放在座標軸右邊的外面。"""
+    try:
+        return any(ax.get_visible() and ax.get_legend() is not None and ax.get_legend().get_visible()
+                   and ax.get_legend().get_bbox_to_anchor().x0 >= ax.bbox.x1 - 1 for ax in fig.axes)
+    except Exception:
+        _swallowed()
+        return False
 RAW_TEXT = "原始"
 TAG_SEP = " · "
 
@@ -195,7 +205,8 @@ class RawMixin:
         fig._lta_proc_tags = text
         if not text or not self.tags_on_figure():
             return ""
-        fig.text(0.995, 0.997, text, ha="right", va="top", fontsize=7, color="#6b7280", gid=TAG_GID)
+        low = _legend_outside(fig)                          # 圖例放在圖的右邊外面：右上角是圖例的第一行，改寫在右下角
+        fig.text(0.995, 0.003 if low else 0.997, text, ha="right", va="bottom" if low else "top", fontsize=7, color="#6b7280", gid=TAG_GID)
         return text
 
     def _tag_artists(self, fig):

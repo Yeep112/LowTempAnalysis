@@ -10306,6 +10306,18 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert len(app.last_items) == 3 and sum(_n39[:-1]) == _all39 == _n39[-1] and max(_n39[:-1]) < _all39, (_all39, _n39)
                 _NZ39.swap(app)
                 assert len({k_[0] for k_ in app._noise_sel["raw"]}) == 1 and "▸" in app._noise_bar._alt.cget("text")
+                app.root.update()
+                _x39 = [b_.winfo_rootx() for b_ in app._noise_bar._ops.values()]
+                assert _NZ39.apply(app, "smooth") >= 1
+                _plot_done()
+                assert "▸" in app._noise_bar._alt.cget("text") and app._noise_bar._alt.winfo_manager() == "pack", "修完要能接著改選下一條"
+                _r39 = {k_[0] for k_ in app._noise_sel["raw"]}
+                _NZ39.swap(app)
+                assert {k_[0] for k_ in app._noise_sel["raw"]} != _r39
+                _tool39().cancel()
+                app.root.update()
+                assert [b_.winfo_rootx() for b_ in app._noise_bar._ops.values()] == _x39, ("選的文字變了，按鈕不能移位（連按會按錯）", _x39, [b_.winfo_rootx() for b_ in app._noise_bar._ops.values()], app._noise_bar._what.master.winfo_width())
+                _RP39.clear()
                 _tool39().cancel()
                 app.tree.selection_set([str(runs["iv"][0])])
                 _plot_done()
