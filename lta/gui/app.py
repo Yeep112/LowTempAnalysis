@@ -326,6 +326,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._default_ui_mode()                           # v2.78.0：🔰 簡單 / 🧰 完整（一開始就要知道，按鈕照它排）
         self._migrate_clean_ui()
         self._migrate_look()
+        from ..core import repair as _RPf
+        _RPf.FIT_USES_FIXED[0] = bool(self.gui_settings.get("fit_uses_fixed", False))
         from ..core import registry as _RG
         _RG.HIDDEN_PARAMS.clear()                # 右鍵隱藏的選項（例如「扣背景」）：所有分析頁都不顯示、當作預設值
         _RG.HIDDEN_PARAMS.update(self.gui_settings.get("hidden_params") or [])
@@ -1758,7 +1760,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.mode_chip = Chip(head, "")
         self.mode_chip.pack(side="right", padx=(6, 0))
         self.chan_var = tk.StringVar(value="")           # 一筆 run 有好幾個量測通道（DC 的 K2、lock-in…）時選用哪個
-        self.chan_row = tk.Frame(tt, bg=T.CARD)          # 放在標題下面自己一行（不擠標題的寬度）
+        self.chan_row = tk.Frame(parent, bg=T.CARD)      # 自己一整行（v2.142.0：以前塞在標題那一欄，小筆電上只看得到「meas_」）
+        self.chan_row._lta_region = "figtitle"
         tk.Label(self.chan_row, text="量測通道", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
         self.chan_cb = ttk.Combobox(self.chan_row, textvariable=self.chan_var, state="readonly", width=18)
         self.chan_cb.pack(side="left", padx=(6, 0))
@@ -5216,7 +5219,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         g = self.gui_settings
         if on:
             g["theme_base_light"] = g.get("theme_base") or ""
-            g["theme_base"] = self.DARK_BASE
+            from .colors import LOOK_DARK
+            g["theme_base"] = LOOK_DARK if "GOLD" in T.theme_palette(g) else self.DARK_BASE     # v2.142.0：「液氦」有自己的深色版
         else:
             prev = g.pop("theme_base_light", "")
             if prev:
@@ -9738,7 +9742,12 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self.fig._lta_legend = self.gui_settings.get("legend_place", "auto")   # v2.100.0：圖例放哪（畫之前就要知道）
         except AttributeError:
             pass
-        self._plot_job = None
+        job, self._plot_job = self._plot_job, None
+        if job is not None:                            # v2.142.0：排好「等一下重畫」的也取消，不然同一張圖畫兩次
+            try:
+                self.root.after_cancel(job)
+            except (tk.TclError, ValueError):
+                _swallowed()
         if self._dead or not self.db:
             return
         a = self.current[self.category]
@@ -11026,10 +11035,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self.chan_row.pack_forget()
                 return
             cur = next((it.measured for it in items if it.measured), None) or chans[0]
-            self.chan_cb.configure(values=chans, width=max(12, min(20, max(len(c) for c in chans) + 1)))
+            self.chan_cb.configure(values=chans, width=max(12, min(28, max(len(c) for c in chans) + 1)))
             self.chan_var.set(cur)
             if not self.chan_row.winfo_ismapped():
-                self.chan_row.pack(fill="x", anchor="w", pady=(2, 0), after=self.plot_sub)
+                self.chan_row.pack(fill="x", anchor="w", pady=(T.px(3), 0), after=self._plot_head)
         except tk.TclError:
             pass
 
@@ -12520,7 +12529,8 @@ def look_settings(cfg, prefs):
     if theme in ("dark", "light"):
         dark_now = bool(T.theme_palette(cfg)["dark"])
         if theme == "dark" and not dark_now:
-            out["theme_base"] = SHARED_DARK_BASE
+            from .colors import LOOK_DARK
+            out["theme_base"] = LOOK_DARK if "GOLD" in T.theme_palette(cfg) else SHARED_DARK_BASE
         elif theme == "light" and dark_now:
             out["theme_base"] = SHARED_LIGHT_BASE
     return out

@@ -325,9 +325,12 @@ def floored_log(I_uA, V_mV, frac=0.012):
     k = max(3, int(round(frac * x.size)) | 1)
     sm = median_filter(d, size=k, mode="nearest")
     c = np.convolve(np.pad(sm, k // 2, mode="edge"), np.ones(k) / k, "valid")
-    noise = 1.4826 * np.median(np.abs(np.diff(d) - np.median(np.diff(d)))) / np.sqrt(2)
     top = float(np.percentile(np.abs(c), 90))
-    floor = max(3 * noise / np.sqrt(k), 3e-3 * top, 1e-9)
+    floor = np.empty(x.size)                                    # v2.142.0：正、負電流各自估雜訊（真實資料有一側吵 20 倍的，用整條估會把雜訊當成台階）
+    for m in (x < 0, x >= 0):
+        q = np.diff(d[m])
+        noise = 1.4826 * np.median(np.abs(q - np.median(q))) / np.sqrt(2) if q.size > 5 else 0.0
+        floor[m] = max(3 * noise / np.sqrt(k), 3e-3 * top, 1e-9)
     return x, np.log10(np.maximum(c, floor)), float(np.median(np.diff(x))), k
 
 
@@ -343,16 +346,22 @@ def _side_steps(x, y, k, min_step=0.12, top=3):
     r = np.diff(y)
     noise = 1.4826 * np.median(np.abs(r - np.median(r)))        # 平滑過 → 相鄰點相關，門檻放寬
     thr = max(min_step, 6 * noise)
-    out = []
+    out, took = [], []
     s = score.copy()
     while len(out) < top:
         j = int(np.argmax(s))
         if s[j] < thr:
             break
-        near = np.abs(i - i[j]) <= w                            # 位置：台階左右平均的重心
-        ww = np.clip(score[near], 0, None)
-        out.append((float((x[i[near]] * ww).sum() / ww.sum()), float(s[j])))
-        s[np.abs(i - i[j]) <= 2 * w] = -np.inf
+        # v2.142.0：和已經挑到的台階之間要掉下來一次。沒有 = 同一段寬斜坡的半山腰，不是另一個台階
+        # （真實資料 1.8 K：半山腰擠掉了真的那個 center −）
+        if all(score[min(j, q):max(j, q) + 1].min() < 0.9 * score[j] for q in took):
+            near = np.abs(i - i[j]) <= w                        # 位置：台階左右平均的重心
+            ww = np.clip(score[near], 0, None)
+            out.append((float((x[i[near]] * ww).sum() / ww.sum()), float(s[j])))
+            took.append(j)
+            s[np.abs(i - i[j]) <= 2 * w] = -np.inf
+        else:
+            s[j] = -np.inf
     return out
 
 
@@ -365,21 +374,23 @@ def _link(cands, Ts):
     for q in range(len(Ts)):
         free = sorted(cands[q], key=lambda c: -c[0])
         act = sorted((t for t in tracks if q - max(t) <= 2), key=lambda t: -t[max(t)][0])
-        n = min(len(act), len(free))
         best, costs = None, []
-        for ta in combinations(range(len(act)), n):
-            for ca in combinations(range(len(free)), n):
-                r = np.array([np.log(max(free[c][0], 1e-300) / max(act[t][max(act[t])][0], 1e-300)) for t, c in zip(ta, ca)])
-                if n and np.abs(r).max() > 1.6:
-                    continue
-                cost = float(np.var(r) + 0.3 * np.mean(r - shrink) ** 2 + 3.0 * np.mean(np.clip(r - 0.02, 0, None) ** 2)) if n else 0.0
-                costs.append(cost)
-                if best is None or cost < best[0]:
-                    best = (cost, ta, ca, float(np.mean(r)) if n else shrink)
+        for n in range(min(len(act), len(free)), 0, -1):         # 配不到就少配一條（v2.142.0：高溫時內圈不見了，外圈還在，以前整個放棄）
+            for ta in combinations(range(len(act)), n):
+                for ca in combinations(range(len(free)), n):
+                    r = np.array([np.log(max(free[c][0], 1e-300) / max(act[t][max(act[t])][0], 1e-300)) for t, c in zip(ta, ca)])
+                    if np.abs(r).max() > 0.8:                    # 相鄰溫度縮到不到一半：多半是接到別條線，不要接
+                        continue
+                    cost = float(np.var(r) + 0.3 * np.mean(r - shrink) ** 2 + 3.0 * np.mean(np.clip(r - 0.02, 0, None) ** 2))
+                    costs.append(cost)
+                    if best is None or cost < best[0]:
+                        best = (cost, ta, ca, float(np.mean(r)))
+            if best is not None:
+                break
         used = set()
-        if n and len(act) != len(free) and len(costs) > 1 and sorted(costs)[1] - best[0] < 0.12:
+        if best is not None and len(act) != len(free) and len(costs) > 1 and sorted(costs)[1] - best[0] < 0.12:
             continue                                         # 只剩幾條、看不出是哪一條：不猜（留空位，使用者可以拖曳補）
-        if best is not None and n:
+        if best is not None:
             for t, c in zip(best[1], best[2]):
                 act[t][q] = free[c]
                 used.add(c)

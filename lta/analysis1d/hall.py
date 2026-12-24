@@ -113,7 +113,7 @@ def slope_err(B, R, lo=-np.inf, hi=np.inf):
     return float(np.sqrt(s2 * (c ** 2).sum())) * corr, int((np.abs(c) > 0).sum()), corr
 
 
-@analysis("1D", NAME, group="霍爾 × 量子振盪", icon="⊥", order=300, params=[
+@analysis("1D", NAME, group="霍爾 × 量子振盪", icon="⊥", order=300, fits=True, params=[
     P("lo", "擬合範圍下限（X 軸顯示單位，空白 = 全部）", "", tip="低磁場的直線部分；量子霍爾平台出現以前"),
     P("hi", "擬合範圍上限（X 軸顯示單位，空白 = 全部）", ""),
     P("antisym", "反對稱化 R_xy（去掉混進來的 R_xx）", True,

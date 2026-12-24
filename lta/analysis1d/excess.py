@@ -53,7 +53,7 @@ def excess(I, V, vmin):
     return out
 
 
-@analysis("1D", NAME, group="超導 × 溫度", icon="⊿", order=109, modes=("current_bias",), params=[
+@analysis("1D", NAME, group="超導 × 溫度", icon="⊿", order=109, fits=True, modes=("current_bias",), params=[
     P("vmin", "高偏壓擬合：|V| 下限（mV；0 = 自動 = 4Δ/e）", 0.0,
       tip="這個電壓以上當成正常態（直線）；要在 MAR 結構外面（|V| > 2Δ/e，最好 3–5Δ/e）"),
     P("delta", "Δ（meV；0 = 用 T_c 算 1.764·k_B·T_c）", 0.0, tip="例如 Al 約 0.18 meV、Nb 約 1.4 meV"),

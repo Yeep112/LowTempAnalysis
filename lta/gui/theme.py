@@ -392,7 +392,7 @@ def apply_mpl_style():
 
 def theme_palette(cfg):
     """設定 → 一整套顏色（dict）。新版：theme_base（一個顏色）；舊版：theme_preset / theme_custom。"""
-    from .colors import THEME_PRESETS, SWATCHES, DEFAULT_PRESET, PRESET_ALIASES, derive_theme, legacy_theme, look_theme, LOOK_BASE, parse_color
+    from .colors import THEME_PRESETS, SWATCHES, DEFAULT_PRESET, PRESET_ALIASES, derive_theme, legacy_theme, look_theme, look_dark, LOOK_BASE, LOOK_DARK, parse_color
     cfg = cfg or {}
     a1, a2 = cfg.get("theme_accent_1d") or None, cfg.get("theme_accent_2d") or None
     try:
@@ -406,6 +406,8 @@ def theme_palette(cfg):
             base = parse_color(SWATCHES.get(base, base))
             if base == LOOK_BASE:
                 return look_theme(a1, a2)
+            if base == LOOK_DARK:
+                return look_dark(a1, a2)
             if base == SWATCHES["預設藍"]:
                 th = THEME_PRESETS[DEFAULT_PRESET]
                 return legacy_theme(th["header"], th["bg"], a1 or th["accent_1d"], a2 or th["accent_2d"])

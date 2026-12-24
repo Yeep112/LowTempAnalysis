@@ -49,7 +49,7 @@ def split_dir(T, min_pts=20):
     return {k: v for k, v in out.items() if v.sum() >= min_pts} or {"全部": np.isfinite(T)}
 
 
-@analysis("1D", NAME, group="超導 × 溫度", icon="↧", order=110, params=[
+@analysis("1D", NAME, group="超導 × 溫度", icon="↧", order=110, fits=True, params=[
     P("dirs", "升溫 / 降溫", DIRS[0], DIRS, tip="分開：各算一次 T_c，相差多少 = 溫度計和樣品的遲滯（降溫太快時很大）"),
     P("rn_T", "R_N 取在 T =（K；0 = 自動：轉變剛結束的地方）", 0.0, tip="正常態電阻的位置；有填就用那個溫度的 R"),
     P("logy", "R 取 log", False, tip="R 跨好幾個數量級（例如轉變到很小的電阻）時比較看得出來"),

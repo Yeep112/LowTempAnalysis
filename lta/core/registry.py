@@ -235,9 +235,29 @@ class Analysis:
         return "、".join(MODES.get(m, {"short": m})["short"] for m in self.modes)
 
 
+def _fitting(func):
+    """擬合類的功能：有手動修過的筆才換成「擬合用」的那一份（沒有修過 = 完全一樣）。"""
+    import copy
+    import functools
+
+    @functools.wraps(func)
+    def run(fig, items, p):
+        from . import repair as RP
+        note = RP.fit_note(items) if RP.RAW else ""
+        if note:
+            items = [copy.copy(it) for it in items]
+            for it in items:
+                it.fitting, it._proc = True, {}
+        res = func(fig, items, p)
+        if note and isinstance(res, Result):
+            res.text = (res.text.rstrip() + "\n" + note).strip()
+        return res
+    return run
+
+
 def analysis(category, name, params=None, help="", multi=True, modes=None,
              group="進階", icon="•", order=100, item_defaults=None, store=None, compute=None,
-             progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None):
+             progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None, fits=False):
     """登錄一個分析功能（裝飾器）。
 
     逐筆參數：P(..., per_item=True)。函式收到的 p[key] 是 {run_id: 使用者設定的值}
@@ -252,11 +272,13 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
     conditions=("gate",)：只適用某些外加條件（field 磁場、gate 電場、none 無外加）；介面依此分類與擋掉不適用的資料。
     family="switching"：不同外加條件的同一種分析；選到不適用的資料時介面會自動換成同 family 的版本。
     titles={"4": ..., "2": ...}：介面顯示的名稱依 4 點 / 2 點量測改變（例如 dV/dI ↔ dI/dV），內部名稱不變。
-    prefetch=fn(items, p)：只算逐筆、可以快取的部分（例如每筆的二次微分），介面在背景對鄰近的 run 先算好。"""
+    prefetch=fn(items, p)：只算逐筆、可以快取的部分（例如每筆的二次微分），介面在背景對鄰近的 run 先算好。
+    fits=True：直接對量到的點做擬合的功能 → 手動平滑過、直線補的點不拿來擬合（v2.142.0，core/repair.made_up），文字結果寫明。"""
     def deco(func):
+        shown = _fitting(func) if fits else func
         lst = ANALYSES[category]
         lst[:] = [a for a in lst if a.name != name]        # 重新載入時不重複
-        lst.append(Analysis(category, name, func, params or [], help, multi,
+        lst.append(Analysis(category, name, shown, params or [], help, multi,
                             tuple(modes) if modes else None, group, icon, order, item_defaults, store,
                             compute, progressive, tuple(conditions) if conditions else None, family,
                             dict(titles) if titles else None, prefetch, requires))
@@ -534,6 +556,7 @@ def _iac_axis(ax):
 
 class Item:
     """一筆被選取的資料：給分析函式用。"""
+    fitting = False                             # True：給擬合用（平滑過、直線補的點不算，見 _fitting）
 
     def __init__(self, ds, label, color, T=None, steps=None):
         self.ds = ds
@@ -566,7 +589,7 @@ class Item:
         from . import repair as RP, spikes as SP
         k = key_of(self.steps)
         fix, gone = RP.key_of(self.run_id), SP.all_key(self.run_id)      # v2.139.0：拿掉、修過的點也算（以前線性化 dV/dI 不會更新）
-        return f"{k}#{gone}#{fix}" if (fix or gone) else k
+        return f"{k}#{gone}#{fix}" + ("#fit" if self.fitting else "") if (fix or gone) else k
 
     @property
     def mode(self):
@@ -627,7 +650,7 @@ class Item:
         c = self._despike(self.ds.curve(self.measured))
         if RP.RAW and RP.ops_of(self.run_id, c.y.name):               # v2.139.0：⌫ 修 noise（平滑、直線補、接回去）
             from dataclasses import replace
-            c = replace(c, y=replace(c.y, values=RP.apply_curve(c.x.values, c.y.values, self.run_id, c.y.name)))
+            c = replace(c, y=replace(c.y, values=RP.apply_curve(c.x.values, c.y.values, self.run_id, c.y.name, self.fitting)))
         return c
 
     def raw_map(self):

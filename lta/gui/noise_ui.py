@@ -458,6 +458,17 @@ def _build(app):
         r.pack(side="left", padx=(0, T.px(6)))
         Tooltip(r, "修那一筆量測的點：曲線、微分、Ic、擬合…全部跟著變。原始的 .db 檔不會動。灰色 = 這張圖的點對不到原始的點" if k == "raw" else
                 "只改這個功能畫出來的線（色圖），別的功能、算出來的數字都不變。任何分析都可以用")
+    fv = fr._fit = tk.BooleanVar(master=fr, value=RP.FIT_USES_FIXED[0])
+
+    def fit_too():
+        RP.FIT_USES_FIXED[0] = app.gui_settings["fit_uses_fixed"] = bool(fv.get())
+        ST.save_settings(app.gui_settings)
+        app.plot()
+    ck = tk.Checkbutton(cell(), text="擬合也用", variable=fv, command=fit_too, bg=acc["soft"], fg=T.TEXT, selectcolor=T.CARD,
+                        activebackground=acc["soft"], font=T.font(9), bd=0, highlightthickness=0)
+    ck.pack(side="left")
+    Tooltip(ck, "平滑過、直線補的點要不要拿去擬合（電阻、T_c、FET、TLM、霍爾、過剩電流）。平常不勾：那些點不是獨立的量測，用了 ± 誤差會偏小。"
+                "整條都平滑過時一律照用（拿掉就沒有點了）")
     x = tk.Label(cell(), text="✕ 關掉", bg=acc["soft"], fg=T.MUTED, font=T.font(9), cursor="hand2")
     x.pack(side="left")
     x.bind("<Button-1>", lambda e: leave(app))

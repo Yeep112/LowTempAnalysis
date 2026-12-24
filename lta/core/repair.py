@@ -16,6 +16,7 @@ import numpy as np
 
 RAW: dict = {}            # {run_id: {通道: [op, …]}}；op = {"op", "i": [a, b]}（1D）或 {"op", "box": [s0, s1, f0, f1], "dir"}（2D）
 VIEW: dict = {}           # {功能名稱: {線的鍵: [op, …]}}；線的 op 另外有 "x": [x0, x1]（SI）、"n"（那時候線有幾點）
+FIT_USES_FIXED = [False]  # v2.142.0：擬合也用平滑、直線補的點（預設不用：那些不是獨立的量測，± 誤差會偏小）
 PAUSED = [False]          # 原始資料模式（◇ 原始）：先放回來看
 MAP_HOOK = None           # 畫色圖之前先過這裡（gui/noise_ui.Ctx）；背景批次沒有
 MAX_OPS = 200             # 一條線最多記幾步（避免檔案無限變大）
@@ -216,11 +217,44 @@ def key_of(run_id):
     return repr(sorted((c, [sorted(o.items()) for o in v]) for c, v in ch.items())) if ch else ""
 
 
-def apply_curve(x, y, run_id, channel):
-    for o in ops_of(run_id, channel):
-        if "i" in o:
-            y = fix(x, y, o["i"][0], o["i"][1], o["op"], o.get("w", 11))
+def apply_curve(x, y, run_id, channel, fitting=False):
+    """fitting：給擬合用（v2.142.0）→ 平滑過、直線補的那幾點當成拿掉；拿掉會少一半以上的點（整條都平滑）→ 照舊用。"""
+    ops = [o for o in ops_of(run_id, channel) if "i" in o]
+    drop = fitting and bool(made_up(ops, y))
+    for o in ops:
+        y = fix(x, y, o["i"][0], o["i"][1], "cut" if drop and o["op"] in MADE_UP else o["op"], o.get("w", 11))
     return y
+
+
+MADE_UP = ("smooth", "line")
+
+
+def made_up(ops, y):
+    """平滑、直線補動到的點 → {第幾點}；沒有、使用者說照樣用、或佔一半以上（拿掉就不能擬合了）→ 空的。"""
+    if FIT_USES_FIXED[0]:
+        return set()
+    ok = np.isfinite(np.asarray(y, float))
+    got = set()
+    for o in ops:
+        if "i" in o and o["op"] in MADE_UP:
+            got |= {k for k in range(max(0, int(o["i"][0])), min(ok.size - 1, int(o["i"][1])) + 1) if ok[k]}
+    return got if len(got) < 0.5 * ok.sum() else set()
+
+
+def fit_note(items):
+    """擬合的文字結果多一行：哪一筆有幾點沒有用（沒有 → 空字串）。"""
+    out = []
+    for it in items:
+        try:
+            if not RAW.get(int(it.run_id)) or PAUSED[0]:
+                continue
+            c = it.ds.curve(it.measured)
+            n = len(made_up(ops_of(it.run_id, c.y.name), c.y.values))
+        except (AttributeError, KeyError, ValueError, TypeError):
+            continue
+        if n:
+            out.append(f"run {it.run_id} {n} 點")
+    return ("擬合沒有用平滑過、直線補的點（" + "、".join(out) + "）：那些不是獨立的量測，用了 ± 誤差會偏小。要照樣用：「⌫ 修 noise」勾「擬合也用」") if out else ""
 
 
 def apply_map(Z, run_id, channel):

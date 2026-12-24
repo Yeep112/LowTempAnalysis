@@ -114,7 +114,7 @@ def _groups(pts):
     return g
 
 
-@analysis("1D", "TLM 接觸電阻（R 對間距 L）", group="元件（2 點）", icon="≣", order=210,
+@analysis("1D", "TLM 接觸電阻（R 對間距 L）", group="元件（2 點）", icon="≣", order=210, fits=True,
           modes=("current_bias", "voltage_bias"), item_defaults=_item_defaults, params=[
     P("W_um", "通道寬度 W (μm)", 2.0, tip="接線表沒寫寬度時用這個；寬度不同的接點會用 R·W 一起擬合"),
     P("table", "接線表（pad-pad: 間距 μm，逗號分開；空白 = 用 .db 旁邊的接線表.csv）", "",

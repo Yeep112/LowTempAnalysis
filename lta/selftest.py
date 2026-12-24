@@ -1758,10 +1758,13 @@ def check_look():
     look = T_.theme_palette({})
     assert look["BG"] == CL.LOOK_BASE and "GOLD" in look and "GOLD" not in T_.theme_palette({"theme_base": CL.SWATCHES["預設藍"]})
     pairs = [("TEXT", "CARD", 7), ("MUTED", "CARD", 4.5), ("HEADER_TEXT", "HEADER", 7), ("HEADER_MUTED", "HEADER", 4.5), ("GOLD_INK", "GOLD", 4.5), ("GOLD_INK", "GOLD_DARK", 3)]
-    for f, b, need in pairs:
-        assert contrast(look[f], look[b]) >= need, (f, b, contrast(look[f], look[b]))
-    for k, a in look["ACCENTS"].items():
-        assert contrast(a["on"], a["main"]) >= 4.5 and contrast(a["text"], a["soft"]) >= 4.5, k
+    night = T_.theme_palette({"theme_base": CL.LOOK_DARK})       # v2.142.0：深色版
+    assert night["dark"] and "GOLD" in night and night["HEADER_TEXT"] != night["TEXT"]
+    for t_ in (look, night):
+        for f, b, need in pairs:
+            assert contrast(t_[f], t_[b]) >= need, (t_["BG"], f, b, contrast(t_[f], t_[b]))
+        for k, a in t_["ACCENTS"].items():
+            assert contrast(a["on"], a["main"]) >= 4.5 and contrast(a["text"], a["soft"]) >= 4.5, (t_["BG"], k)
     im = brand.lobes(300, 60, look["HEADER"], look["HEADER_TEXT"], look["GOLD"])
     assert im.size == (300, 60) and im.getpixel((0, 30)) == im.getpixel((299, 30)), "左右兩邊要淡出成標題列的顏色"
     from .gui.app import App
@@ -2349,6 +2352,24 @@ def check_auto_lines():
                     e = max(abs(abs(q["I_uA"]) - top * ics[j] * f[q["run_id"]]) / st for q in pts)
                     worst, n_line = max(worst, e), n_line + 1
                     assert e <= 8, (ics, top, nz, name, e)
+    # v2.142.0：真實樣品核對時找到的三種（這裡用合成資料重做）
+    I, cur = np.linspace(-500, 500, 201), []                    # 正電流那側吵 20 倍、沒有轉變 → 不能把雜訊當成線
+    for T in np.arange(1.3, 1.85, 0.1):
+        cur.append((T, I, rng.normal(0, 2e-5, I.size) * np.where(I > 0, 20, 1) + np.where(I > 0, 2e-3 * (1 - np.exp(-I / 30)), 0)))
+    assert not SS.auto_lines(cur)[0], "一側很吵：雜訊被當成轉折線"
+    I, cur, Th = np.linspace(-1000, 1000, 1001), [], np.arange(1.6, 2.85, 0.1)      # 內圈先消失、外圈外面多一個小台階、內圈是很寬的斜坡
+    f = np.sqrt((1 - (Th / 3.2) ** 2) / 0.75)
+    for T, ft in zip(Th, f):
+        a, s_ = np.abs(I), max(1 - ((T - 1.6) / 0.95) ** 2, 0)
+        up = lambda c0, w0: 1 / (1 + np.exp(np.clip(-(a - c0) / w0, -60, 60)))      # noqa: B023, E731
+        g = 0.045 + 0.02 * up(200 * s_, 4) + 0.9 * up(460 * s_, 28) * (s_ > 0) + 0.9 * (s_ == 0) + 9 * up(900 * ft, 4) + 3 * up(900 * ft + 150, 6) * (T > 2.55)
+        V = np.cumsum(g) * (I[1] - I[0]) * 1e-3
+        cur.append((T, I, V - V[500] + rng.normal(0, 2.5e-5, I.size)))
+    got = {q["name"]: np.array(q["guess_uA"]) for q in SS.auto_lines(cur)[0]}
+    for nm in ("outer -", "outer +"):
+        want = np.interp(got[nm][:, 0], Th, 900 * f)
+        assert len(got[nm]) >= 11 and got[nm][-1, 0] > 2.75 and np.abs(np.abs(got[nm][:, 1]) - want).max() < 15, (nm, got[nm], want)
+    assert all((np.abs(v[1:, 1]) > 0.45 * np.abs(v[:-1, 1])).all() for v in got.values()), f"接到別條線：{got}"
     return f"{n_line} 條線，最多差 {worst:.1f} 格（掃描範圍的 {100 * worst / 400:.1f} %）；沒有轉變 9 次都沒有誤報"
 
 
@@ -2504,6 +2525,59 @@ def check_repair_truth():
     A[10:13] += 0.7
     assert np.sqrt(np.mean((RP.fix_box(A, [10, 12, 0, 80], "level") - Z0)[10:13] ** 2)) < 0.03
     return "段內誤差：直線補 {line11:.3f}、平滑 11 點 {smooth11:.3f}、51 點 {smooth51:.3f}（原本 0.2，雜訊 0.01）".format(**out)
+
+
+def check_fit_skips_fixed(db, runs):
+    """v2.142.0：平滑過、直線補的點不拿來擬合；拿掉、接回去的照舊；整條都平滑、使用者勾「擬合也用」→ 照用；沒有修過的結果一個字都不變。"""
+    from matplotlib.figure import Figure
+    from .core import repair as RP
+    from .core.registry import defaults_for, load_analyses
+    fit = next(a for a in load_analyses()["1D"] if a.name.startswith("電阻 R（直線擬合）"))
+    see = next(a for a in load_analyses()["1D"] if a.name == "曲線（IV / VI）")
+    rid = runs["iv"][0]
+    go = lambda a: a.func(Figure(), _items(db, [rid]), defaults_for(a, _items(db, [rid])))      # noqa: E731
+    keep = RP.FIT_USES_FIXED[0]
+    RP.clear()
+    try:
+        c = _items(db, [rid])[0].raw_curve()
+        ch, n = c.y.name, c.y.values.size
+        a, b = n // 2 - n // 20, n // 2 + n // 20
+        base = go(fit).text
+        assert "沒有用平滑過" not in base
+        for op in ("line", "smooth"):
+            RP.clear()
+            RP.add_raw(rid, ch, dict(op=op, i=[a, b], w=11))
+            t = go(fit).text
+            RP.clear()
+            RP.add_raw(rid, ch, dict(op="cut", i=[a, b]))
+            assert t.startswith(go(fit).text.rstrip()) and f"run {rid} {b - a + 1} 點" in t, (op, t)
+        RP.clear()
+        RP.add_raw(rid, ch, dict(op="line", i=[a, b]))
+        y = _items(db, [rid])[0].raw_curve().y.values
+        assert np.isfinite(y[a:b + 1]).all() and "沒有用平滑過" not in go(see).text, "只有擬合不用，看圖照舊"
+        RP.FIT_USES_FIXED[0] = True
+        assert "沒有用平滑過" not in go(fit).text
+        RP.FIT_USES_FIXED[0] = False
+        RP.clear()
+        RP.add_raw(rid, ch, dict(op="smooth", i=[0, n - 1], w=5))
+        assert "沒有用平滑過" not in go(fit).text, "整條都平滑：拿掉就沒有點了，照用"
+        RP.clear()
+        assert go(fit).text == base
+    finally:
+        RP.clear()
+        RP.FIT_USES_FIXED[0] = keep
+    # ± 誤差真的比較誠實：一段用直線補，重複 200 次，看 ± 蓋得住真值的比例
+    rng, x = np.random.default_rng(3), np.linspace(-1, 1, 61)
+    hit = {False: 0, True: 0}
+    for _ in range(200):
+        y0 = 2.0 * x + rng.normal(0, 0.1, x.size)
+        for used in hit:
+            y1 = RP.fix(x, y0, 38, 60, "line" if used else "cut")
+            m = np.isfinite(y1)
+            p, cov = np.polyfit(x[m], y1[m], 1, cov=True)
+            hit[used] += abs(p[0] - 2.0) <= cov[0, 0] ** 0.5
+    assert 120 <= hit[False] <= 155 and hit[True] < 90, hit
+    return f"± 蓋得住真值：不用補的點 {hit[False] / 2:.0f} %（應該 68 %）、用了只剩 {hit[True] / 2:.0f} %"
 
 
 def check_repair(db, runs):
@@ -7526,6 +7600,19 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             root.update()
             assert not _is15.shown and app.kind_bar._overlay() is False and not app.kind_bar._ov.winfo_manager()
             assert app.plot_btn.colors()["normal"][0] == app.plot_btn.colors()["normal"][1], "關掉 → 單色"
+            _np42, _pl42 = [], app._show                         # v2.142.0：排好的重畫要取消，同一張圖只畫一次
+            app._show = lambda *a_, **k_: (_np42.append(1), _pl42(*a_, **k_))[1]
+            try:
+                app._schedule_plot(30)
+                app.plot()
+                _t42 = time.time() + 0.4
+                while time.time() < _t42:
+                    root.update()
+                    time.sleep(0.01)
+                wait()
+                assert len(_np42) <= 1, f"同一張圖畫了 {len(_np42)} 次"
+            finally:
+                app._show = _pl42
             assert "Lta." not in str(app.style.layout("Small.TButton")), "關掉 → ttk 原本的樣子"
             assert app.apply_fx(True) is True and _is15.shown
             # v2.141.0：圓角外皮、圖示、膠囊標籤
@@ -12106,6 +12193,7 @@ def main(gui=True, log=print, only=None):
         rep.check("打 run 編號選資料、圖上數據變成表、一鍵處理的順序、電壓上限提醒", check_pick_and_table)
         rep.check("⌫ 修 noise：平滑、直線補、接回去（對照已知答案）", check_repair_truth)
         rep.check("⌫ 修 noise：修原始資料所有功能都跟著變、放回一模一樣、存取", lambda: check_repair(db, runs))
+        rep.check("擬合不用平滑過、直線補的點（± 誤差對照已知答案）", lambda: check_fit_skips_fixed(db, runs))
         rep.check("霍爾斜率和誤差：混 R_xx、不等距、漂移、零點差（對照已知答案）", check_hall_truth)
         rep.check("描出 Ic 邊界：電流點很密、雜訊大（對照已知答案）", check_edges_truth)
         rep.check("Landau fan：從谷的位置找 C 和 V₀（對照已知答案）", check_landau_fit)

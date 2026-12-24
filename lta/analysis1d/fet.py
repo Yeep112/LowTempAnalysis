@@ -177,7 +177,7 @@ def mobility(gm, L_um, W_um, tox_nm, eps_r, vds):
 SCALES = ["線性 + log |I| 兩張", "只看線性", "只看 log |I|"]
 
 
-@analysis("1D", "轉移曲線 FET（Vth、on/off、SS、遷移率）", group="元件（2 點）", icon="⊿", order=200,
+@analysis("1D", "轉移曲線 FET（Vth、on/off、SS、遷移率）", group="元件（2 點）", icon="⊿", order=200, fits=True,
           modes=("transfer",), params=[
     P("view", "顯示", SCALES[0], SCALES),
     P("vds", "Vds (V)（空白 = 從實驗名稱讀，例如 V_1.2V）", "",

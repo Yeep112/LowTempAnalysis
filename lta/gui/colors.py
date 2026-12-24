@@ -87,8 +87,10 @@ import colorsys
 
 # 名稱 → 基準色。淺色當背景、飽和色當主色、很深的顏色自動切成深色版面
 LOOK_BASE = "#e9eef0"     # v2.141.0「液氦 × 鍍金」：預設的一整套（look_theme）
+LOOK_DARK = "#0f1c22"     # v2.142.0：同一套的深色版
 SWATCHES = {
     "液氦": LOOK_BASE,
+    "液氦・夜": LOOK_DARK,
     "預設藍": "#eef2f8",
     "薰衣草紫": "#e9e5fb",
     "晴空藍": "#dfeafb",
@@ -212,6 +214,18 @@ def look_theme(accent_1d=None, accent_2d=None):
              CHIP="#e6edef", TEXT_BG="#f4f7f8", GOLD="#c9a04e", GOLD_DARK="#9a7328", GOLD_INK="#2b2008")
     _header_shades(t)
     t["HEADER_TEXT"], t["HEADER_2"], t["HEADER_MUTED"] = "#eaf3f4", "#225463", "#9dbcc4"
+    return t
+
+
+def look_dark(accent_1d=None, accent_2d=None):
+    """「液氦」的深色版（v2.142.0）：暗的實驗室用。同樣的角色分配：深藍綠的底、冷藍、紫紅調亮，鍍金還是只給主要動作。"""
+    t = derive_theme(LOOK_DARK, accent_1d or "#5bb8d0", accent_2d or "#cf7fb0")
+    t.update(CARD="#16272e", BORDER="#2b424b", HEADER="#0a161b", TEXT="#e4eef0", MUTED="#a0b6bd", FAINT="#748b93", FIELD="#1d323a",
+             GOLD="#d3ad5f", GOLD_DARK="#a37c30", GOLD_INK="#221904")
+    for a in t["ACCENTS"].values():
+        a["soft"] = mix(a["main"], t["CARD"], 0.76)
+    _header_shades(t)
+    t["HEADER_TEXT"], t["HEADER_2"], t["HEADER_MUTED"] = "#eaf3f4", "#1b343d", "#8fa9b1"
     return t
 
 
