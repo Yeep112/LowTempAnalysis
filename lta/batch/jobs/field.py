@@ -507,7 +507,8 @@ def ic_edges(ctx, job):
         tr = E.trace_edges(I, V, q["edge_method"], float(q["edge_thr"]) * 1e-3, float(q["edge_min_step"]),
                            int(q["edge_track"]), int(q["edge_despike"]), int(q["edge_smooth"]))
         E.apply_exclude(tr, rid, ", ".join(map(str, job.get("exclude") or [])) if isinstance(job.get("exclude"), list)
-                        else str(job.get("exclude") or ""))
+                        else str(job.get("exclude") or ""),
+                        ", ".join(map(str, job.get("fix") or [])) if isinstance(job.get("fix"), list) else str(job.get("fix") or ""))
         Bm = B[:, 0] / 1e-3
         w = float(job["env_mT"]) if job.get("env_mT") else (float(np.nanmax(Bm) - np.nanmin(Bm)) / 8.0)
         envk = str(job.get("env", "gauss")).lower()

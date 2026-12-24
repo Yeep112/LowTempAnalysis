@@ -84,8 +84,7 @@ def background_subtract(fig, items, p):
             shade_range(ax, lo if lo is not None else -np.inf, hi if hi is not None else np.inf, sx)
     if ax_d is not None:
         ax_d.set_ylabel(yl)
-        ax_d.set_title(f"資料（實線）與背景（虛線）：{p['bg_method']}" +
-                       (f"，{int(p['deg'])} 次" if p["bg_method"] == METHODS[0] else ""), fontsize=9)
+        ax_d.set_title("實線 = 資料、虛線 = 背景", fontsize=9)          # 用哪種背景看參數區：寫在標題裡窄視窗會被切掉
     name, _, u = yl.partition(" (")
     ax_r.set_ylabel(f"{name} − 背景" + (" + shift" if any(offs) else "") + (f" ({u}" if u else ""))
     ax_r.set_xlabel(xl)

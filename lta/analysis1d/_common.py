@@ -651,6 +651,137 @@ def free_inner_legends(fig):
     return n
 
 
+_LOC = {1: (1, 1), 2: (0, 1), 3: (0, 0), 4: (1, 0), 5: (1, .5), 6: (0, .5), 7: (1, .5), 8: (.5, 0), 9: (.5, 1), 10: (.5, .5)}
+
+
+def _legend_covers(ax, lg, w, h):
+    """圖例（固定位置）蓋住幾成的資料點；w、h = 圖例佔座標軸的比例。loc="best" 已經自己避開了 → 0。"""
+    at = _LOC.get(getattr(lg, "_loc", getattr(lg, "_loc_real", 0)))
+    if at is None:
+        return 0.0
+    x0, y0 = at[0] * (1 - w), at[1] * (1 - h)
+    tot = hit = 0
+    for ln in ax.lines:
+        if not ln.get_visible() or ln.get_transform() is not ax.transData:
+            continue
+        q = (ax.transData - ax.transAxes).transform(np.column_stack([np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)]))
+        q = q[np.isfinite(q).all(axis=1)]
+        q = q[(q >= 0).all(axis=1) & (q <= 1).all(axis=1)]
+        tot += len(q)
+        hit += int(((q[:, 0] >= x0) & (q[:, 0] <= x0 + w) & (q[:, 1] >= y0) & (q[:, 1] <= y0 + h)).sum())
+    return hit / tot if tot else 0.0
+
+
+def tidy_legends(fig, renderer, skip=()):
+    """圖例擋到東西就移到圖下面（v2.144.0，每次重新排版前）：放在圖裡面的，蓋住 5 % 以上的資料點、或佔座標軸 20 % 以上（色圖 10 %）；
+    放在圖右邊的，比整張圖的 42 % 還寬（圖會被擠掉、字被切掉）。其他的不動；skip = 使用者自己拖過位置的座標軸。回傳移了幾個。"""
+    W, H = (float(v) for v in fig.bbox.size)
+    n = 0
+    for ax in list(fig.axes):
+        lg = ax.get_legend()
+        sp = ax.get_subplotspec()
+        if lg is None or sp is None or ax in skip or not (ax.get_visible() and lg.get_visible()) or getattr(lg, "_lta_under", False) \
+                or getattr(ax, "name", "") == "3d":
+            continue
+        e = lg.get_window_extent(renderer)
+        cell = sp.get_position(fig)                                          # 排版前的大小：分到的那一格扣掉刻度、標籤
+        aw, ah = max(cell.width * W / 0.8 - 75, 60.0), max(cell.height * H / 0.8 - 55, 50.0)
+        if getattr(lg, "_bbox_to_anchor", None) is not None:
+            at = lg.get_bbox_to_anchor().transformed(ax.transAxes.inverted())
+            bad = at.x0 >= 0.99 and e.width > 0.42 * W
+        else:
+            w, h = min(e.width / aw, 1.0), min(e.height / ah, 1.0)
+            bad = w * h > (0.10 if ax.images or ax.collections else 0.20) or _legend_covers(ax, lg, w, h) > 0.05
+        if bad:
+            share = min(cell.width / 0.8, 1.0)
+            n += _legend_down(ax, lg, share)
+    return n
+
+
+def tidy_ylabels(fig, renderer):
+    """上下疊了很多張、每張的 Y 軸名稱一樣又比那張圖還高：名稱會一個疊一個 → 只留中間那張的（v2.144.0）。左、右軸分開算。回傳收起幾個。"""
+    H, groups, n = float(fig.bbox.height), {}, 0
+    for ax in fig.axes:
+        sp = ax.get_subplotspec()
+        t = ax.yaxis.label
+        if sp is None or not ax.get_visible() or not t.get_visible() or not t.get_text() or getattr(ax, "_colorbar", None) is not None:
+            continue
+        pos = sp.get_position(fig)
+        groups.setdefault((round(pos.x0, 3), ax.yaxis.get_label_position(), t.get_text()), []).append((-pos.y0, pos.height * H, ax))
+    for rows in groups.values():
+        rows.sort(key=lambda r: r[0])
+        if len(rows) < 3 or max(r[2].yaxis.label.get_window_extent(renderer).height for r in rows) <= 0.95 * min(r[1] for r in rows):
+            continue
+        for k, (_y, _h, ax) in enumerate(rows):
+            if k == len(rows) // 2:
+                ax.yaxis.label.set_color("0.2")                              # 代表每一張：不用某一筆的顏色
+            else:
+                ax.yaxis.label.set_visible(False)
+                n += 1
+    return n
+
+
+def _legend_down(ax, lg, share):
+    """同一個圖例（項目、改過的名字、藏起來的樣子都照舊）換到 X 軸標籤下面。"""
+    old = lg.get_texts()
+    hs, labs = ax.get_legend_handles_labels()
+    if len(hs) != len(old) or [str(t) for t in labs] != [getattr(t, "lta_orig", t.get_text()) for t in old]:
+        hs = list(getattr(lg, "legend_handles", None) or getattr(lg, "legendHandles", None) or [])      # 自己組的圖例（例如去程、回程的說明）
+    if len(hs) != len(old) or not old:
+        return 0
+    new = legend_under(ax, share, float(old[0].get_fontsize()), hs, [t.get_text() for t in old])
+    if new is None:
+        return 0
+    for a, b in zip(old, new.get_texts()):
+        b.set_alpha(a.get_alpha())
+        b.set_color(a.get_color())
+        if hasattr(a, "lta_orig"):
+            b.lta_orig = a.lta_orig
+    for a, b in zip(getattr(lg, "legend_handles", None) or getattr(lg, "legendHandles", None) or [],
+                    getattr(new, "legend_handles", None) or getattr(new, "legendHandles", None) or []):
+        if a is not None and b is not None:
+            b.set_alpha(a.get_alpha())
+    return 1
+
+
+def legend_under(ax, share=1.0, fontsize=7, handles=None, labels=None):
+    """圖例放在這張圖的 X 軸標籤下面（不蓋住資料；自動排版會留位置，v2.144.0）。share = 這張圖大約佔整張圖多寬，用來算一列放幾個。"""
+    from matplotlib.transforms import offset_copy
+    hs, labs = (handles, labels) if handles is not None else ax.get_legend_handles_labels()
+    if not hs:
+        return None
+    w_pt = ax.figure.get_figwidth() * 72 * share
+    each = max(sum(1.0 if ord(c) > 0x2e80 else 0.55 for c in str(t)) for t in labs) * fontsize + 3.2 * fontsize
+    ncol = int(min(max(w_pt // each, 1), len(hs), 4))
+    down = float(ax.xaxis.label.get_fontsize()) + 10 + 12                  # 刻度數字＋X 軸標籤的高度（pt）
+    lg = ax.legend(hs, labs, fontsize=fontsize, loc="upper center", bbox_to_anchor=(0.5, 0), bbox_transform=offset_copy(ax.transAxes, fig=ax.figure, y=-down, units="points"),
+                     borderaxespad=0, ncol=ncol, frameon=False, columnspacing=1.0, handlelength=1.6)
+    lg._lta_under = True
+    room = (w_pt - 4.0 * fontsize) / fontsize                             # 一列放得下幾個字寬：一個都放不下的長名字換行
+    for t in lg.get_texts():
+        s = str(t.get_text())
+        if ncol == 1 and "$" not in s and sum(1.0 if ord(c) > 0x2e80 else 0.55 for c in s) > room > 4:
+            if not hasattr(t, "lta_orig"):
+                t.lta_orig = s                                            # 改名、點圖例隱藏都認原本的名字
+            t.set_text(_fold(s, room))
+    return lg
+
+
+def _fold(s, room):
+    """長文字折成幾行：優先在空白、逗號、分號後面斷。"""
+    out, line, w, cut = [], "", 0.0, 0
+    for c in s:
+        line, w = line + c, w + (1.0 if ord(c) > 0x2e80 else 0.55)
+        if c in " ,;，；、）":
+            cut = len(line)
+        if w > room:
+            k = cut if cut > 0.4 * len(line) else len(line)
+            out.append(line[:k].rstrip())
+            line, cut = line[k:].lstrip(), 0
+            w = sum(1.0 if ord(x) > 0x2e80 else 0.55 for x in line)
+    return "\n".join(out + ([line] if line else []))
+
+
 def finish(axs, xlabel, ylabel, overlay, n):
     for ax in axs:
         ax.set_xlabel(xlabel)

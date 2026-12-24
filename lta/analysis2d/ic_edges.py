@@ -18,6 +18,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis
+from ..analysis1d._common import legend_under
 from ._common import CMAPS, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, \
     to_float, B0_SECTION
 
@@ -79,6 +80,9 @@ def edge_params(active=None, needs=""):
         P("edge_exclude", "排除的點（在色圖上點一下邊界的點就會加進來；run+列 / run−列）", "",
           tip="在「描出 Ic 邊界」的色圖上點一下描錯的點 → 排除（紅色 ×），再點一下放回；例如 58+120 = run 58 的 I>0、第 120 列。"
               "每一筆分開記，疊圖、CSV、批次（exclude）都照這裡", **kw),
+        P("edge_fix", "手動移過的點（在色圖上把描到的點上下拖就會加進來）", "",
+          tip="描錯一兩格時不用排除：在「描出 Ic 邊界」的色圖上按住那個點上下拖到對的位置（變成 ◆），再點一下 ◆ 用 ↑ ↓ 細調；"
+              "右鍵 ◆ 可以恢復自動。例如 58+120=123.4uA = run 58 的 I>0、第 120 列放在 123.4 μA。疊圖、CSV、週期都用移過的位置", **kw),
     ]
 
 
@@ -165,7 +169,7 @@ def run_params(p, rid):
 EDGES_FORMAT = "lta-edge-settings"
 
 
-def edges_to_json(exclude_text, per_run_text, guids, db_path=""):
+def edges_to_json(exclude_text, per_run_text, guids, db_path="", fix_text=""):
     """排除的點、每一筆另外設 → 存檔用的 dict（每一筆記 run 編號和 GUID：換電腦、資料庫改名也對得上）。
     guids：{run_id: GUID}。"""
     ex = parse_exclude(exclude_text)
@@ -177,6 +181,9 @@ def edges_to_json(exclude_text, per_run_text, guids, db_path=""):
     for rid, d in pr.items():
         r = runs.setdefault(str(rid), {"guid": guids.get(rid, ""), "exclude": [], "settings": {}})
         r["settings"] = {OVR_SHORT[k]: v for k, v in d.items()}
+    for (rid, sgn), rows in parse_fix(fix_text).items():
+        r = runs.setdefault(str(rid), {"guid": guids.get(rid, ""), "exclude": [], "settings": {}})
+        r["moved"] = dict(r.get("moved") or {}, **{f"{'+' if sgn > 0 else '-'}{k}": v for k, v in sorted(rows.items())})      # A
     return {"format": EDGES_FORMAT, "version": 1, "db": os.path.basename(str(db_path or "")), "runs": runs}
 
 
@@ -197,7 +204,7 @@ def edges_plan(data, guid_to_rid, have_ids=None):
                 rid, note = None, "這個資料庫沒有這一筆，略過"
         elif str(rid) != str(key):
             note = f"檔案裡是 run {key}，這個資料庫是 run {rid}"
-        plan.append(dict(file_run=key, rid=rid, how=how, n_exc=len(r.get("exclude") or []),
+        plan.append(dict(file_run=key, rid=rid, how=how, n_exc=len(r.get("exclude") or []), n_fix=len(r.get("moved") or {}),
                          settings=dict(r.get("settings") or {}), note=note))
     return plan
 
@@ -210,7 +217,7 @@ def plan_text(plan, db_name=""):
             out.append(f"  ✗ 檔案的 run {e['file_run']}：{e['note'] or '對不上'}")
             continue
         st = ", ".join(f"{k}={v}" for k, v in e["settings"].items())
-        out.append(f"  ✓ run {e['rid']}（{e['how']}）：排除 {e['n_exc']} 個點" + (f"、另外設 {st}" if st else "")
+        out.append(f"  ✓ run {e['rid']}（{e['how']}）：排除 {e['n_exc']} 個點" + (f"、移過 {e['n_fix']} 個點" if e.get("n_fix") else "") + (f"、另外設 {st}" if st else "")
                    + (f"　← {e['note']}" if e["note"] else ""))
     n = sum(1 for e in plan if e["rid"] is not None)
     out.append(f"共 {n} 筆會套用（和現在的設定合在一起）。")
@@ -264,6 +271,68 @@ def edges_from_json(data, guid_to_rid, have_ids=None):
     return ", ".join(toks), format_per_run(pr), notes
 
 
+def fix_from_json(data, plan):
+    """存檔裡手動移過的點 → edge_fix 的文字；plan = edges_plan 的結果（檔案的 run 對到這個資料庫的哪一筆）。"""
+    toks = []
+    for e in plan:
+        moved = ((data.get("runs") or {}).get(e["file_run"]) or {}).get("moved")
+        for k, v in (moved.items() if isinstance(moved, dict) and e["rid"] is not None else ()):
+            if str(k)[:1] in "+-" and str(k)[1:].isdigit():
+                try:
+                    toks.append(f"{e['rid']}{k}={fix_value(float(v))}")
+                except (TypeError, ValueError):
+                    continue
+    return ", ".join(toks)
+
+
+# ---- 手動移過的點（v2.144.0，使用者 2026-12-24）：'58+120=123.4uA, 58-3=-20uA'
+def fix_value(v):
+    """A → 「123.4uA」（mA、uA、nA 挑一個，6 位有效數字）。"""
+    a = abs(float(v))
+    k, u = (1e3, "mA") if a >= 1e-3 else (1e6, "uA") if a >= 1e-6 or a == 0 else (1e9, "nA")
+    return f"{float(v) * k:.6g}{u}"
+
+
+def parse_fix(text):
+    """→ {(58, 1): {120: 1.234e-4}, …}（A）。看不懂的略過。"""
+    from ..core.numparse import parse
+    out = {}
+    for tok in str(text or "").replace("，", ",").split(","):
+        if "=" not in tok:
+            continue
+        head, val = tok.split("=", 1)
+        for (rid, sgn), rows in parse_exclude(head).items():
+            try:
+                v = float(parse(val.strip()))
+            except ValueError:
+                continue
+            if np.isfinite(v):
+                for r in rows:
+                    out.setdefault((rid, sgn), {})[r] = v
+    return out
+
+
+def set_fix(old, pid, v):
+    """pid（58+120）放在 v（A）；v = None → 恢復自動。別的點不動。"""
+    pid = str(pid).replace("−", "-")
+    keep = [t.strip() for t in str(old or "").replace("，", ",").split(",") if t.strip() and t.split("=")[0].strip().replace("−", "-") != pid]
+    return ", ".join(keep + ([] if v is None else [f"{pid}={fix_value(v)}"]))
+
+
+def merge_fix(a, b):
+    """兩份移過的點合在一起（同一點用 b 的）。"""
+    out = str(a or "")
+    for (rid, sgn), rows in parse_fix(b).items():
+        for r, v in rows.items():
+            out = set_fix(out, point_id(rid, sgn, r), v)
+    return out
+
+
+def without(text, pid):
+    """排除的點文字裡拿掉這一點。"""
+    return ", ".join(t.strip() for t in str(text or "").replace("，", ",").split(",") if t.strip() and t.strip().replace("−", "-") != str(pid))
+
+
 def merge_exclude(a, b):
     """兩份排除的點合在一起（不重複）。"""
     out = []
@@ -294,10 +363,17 @@ def point_id(rid, sgn, row):
     return f"{int(rid)}{'+' if sgn > 0 else '-'}{int(row)}"
 
 
-def apply_exclude(tr, rid, text):
-    """把使用者排除的點拿掉（旗標 4），排除前的值留在 raw_p / raw_n（畫紅色 ×、點一下放回用）。"""
-    ex = parse_exclude(text)
+def apply_exclude(tr, rid, text, fix=""):
+    """先放手動移過的點（mp / mn = 哪幾列移過），再把使用者排除的點拿掉（旗標 4），排除前的值留在 raw_p / raw_n（畫紅色 ×、點一下放回用）。"""
+    ex, moved = parse_exclude(text), parse_fix(fix)
     for sgn, key in ((1, "p"), (-1, "n")):
+        tr["m" + key] = np.zeros(len(tr[key]), bool)
+        put = {r: v for r, v in moved.get((int(rid), sgn), {}).items() if 0 <= r < len(tr[key])}
+        if put:
+            rows = list(put)
+            for k_, val in ((key, list(put.values())), ("f" + key, 0), ("w" + key, False), ("m" + key, True)):
+                tr[k_] = np.array(tr[k_])
+                tr[k_][rows] = val
         tr["raw_" + key] = np.array(tr[key], float)
         rows = [r for r in ex.get((int(rid), sgn), ()) if 0 <= r < len(tr[key])]
         if rows:
@@ -777,9 +853,9 @@ def extract(it, p, shift=None):
                      float(p.get("edge_thr") or 0.05) * 1e-3, float(p.get("edge_min_step") or 0.0),
                      int(p.get("edge_track") or 0), int(p.get("edge_despike") or 0), int(p.get("edge_smooth") or 0))
     S = np.asarray(v.s_axis, float)
-    apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""))
+    apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""), p.get("edge_fix", ""))
     return dict(v=v, S=S, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], wp=tr["wp"], wn=tr["wn"],
-                raw_p=tr["raw_p"], raw_n=tr["raw_n"], note=sweep_note(m.fast.values[0]), own=own,
+                raw_p=tr["raw_p"], raw_n=tr["raw_n"], mp=tr["mp"], mn=tr["mn"], note=sweep_note(m.fast.values[0]), own=own,
                 env_w=env_width(p, S), start=(tr.get("start_p"), tr.get("start_n")), bin=tr["bin"], step=tr["step"])
 
 
@@ -854,25 +930,29 @@ def ic_edges(fig, items, p):
         if exc.any():
             ax.plot(x[exc], ex["raw_" + key][exc] / fs, "x", ms=5, color="#ef4444", mew=1.4, ls="none", gid="nohover",
                     label="你排除的（點一下放回）" if key == "p" or not want_p else None)
+        moved = np.asarray(ex["m" + key], bool) & np.isfinite(y)
+        for j in np.where(moved)[0]:                                  # 手動移過的：◆，可以再拖、方向鍵細調、右鍵恢復自動
+            pid = point_id(rid, sgn, j)
+            mk, = ax.plot([x[j]], [y[j] / fs], "D", ms=5, color=col, mec="white", mew=0.9, ls="none", zorder=9, gid="nohover")
+            mk.lta_drag = _fix_drag(pid, rid, fs, (ex.get("step") or 0.0) / fs / 5)
         for j in np.where(np.isfinite(y) | exc)[0]:
             yy = y[j] if np.isfinite(y[j]) else ex["raw_" + key][j]
-            pick_pts.append((float(x[j]), float(yy / fs), point_id(rid, sgn, j), ax))
+            pick_pts.append((float(x[j]), float(yy / fs), point_id(rid, sgn, j), ax, bool(moved[j])))
         if np.isfinite(env).any():
             ax.plot(x, env / fs, "--", color=col, lw=1.4, label=f"包絡（{lab}）")
         fl = ex["f" + key]
         nw = int(weak.sum())
         lines.append(f"{lab}：{flags_text(fl)}" + (f"（其中 {nw} 列邊界不明顯，空心）" if nw else "")
+                     + (f"，{int(moved.sum())} 列是你移的（◆）" if moved.any() else "")
                      + f"；最大 |Ic| = {fmt_current(np.nanmax(np.abs(y)) if np.isfinite(y).any() else np.nan)}")
         if np.isfinite(y).any():
             cards.append((f"|Ic{'+' if key == 'p' else '−'}| 最大", fmt_current(float(np.nanmax(np.abs(y))))))
     if grid_text(ex):
         lines.append(grid_text(ex))
-    n_leg = len(ax.get_legend_handles_labels()[1])
-    wide = ax.figure.get_figwidth() * ax.figure.dpi >= 420                 # 視窗窄：兩欄的圖例比圖還寬（v2.142.0）
-    ax.legend(fontsize=7, loc="lower left", ncol=2 if n_leg >= 4 and wide else 1)   # v2.79.0：項目多時排兩欄，少蓋住色圖
-    ax.set_title(f"run {rid}：Ic 邊界（點一下描錯的點排除 / 放回）", fontsize=10)
+    ax.set_title(f"run {rid}：Ic 邊界（描錯的點：上下拖 = 移動、點一下 = 排除）", fontsize=10)
     ax.set_xlabel(v.s_label)
     ax.set_ylabel(v.f_label)
+    legend_under(ax, 0.5 if has_right else 0.9)                       # v2.144.0：放在圖下面（以前在左下角，蓋住 I<0 的點）
     unit_s = v.s_label.rsplit('(', 1)[-1].rstrip(')') if '(' in v.s_label else ''
     periods, periods_all = {}, {}
     f_lo, f_hi = to_float(p.get("fft_lo")), to_float(p.get("fft_hi"))
@@ -942,7 +1022,7 @@ def ic_edges(fig, items, p):
         axr.set_ylabel((f"Ic ({cu})" if right == RIGHTS[0] else f"Ic − 包絡 ({cu})"))
         axr.set_title("擷取出來的 Ic(B)（空心 = 邊界不明顯）" if right == RIGHTS[0] else "振盪（Ic − 包絡）", fontsize=10)
         if curves:
-            axr.legend(fontsize=7)
+            legend_under(axr, 0.38)
     head = [f"描邊：{p.get('edge_method', METHODS[0])}；超導才描 (R_n − R_s)/R_n ≥ {float(p.get('edge_min_step') or 0):g}；"
             f"往兩邊追 ±{int(p.get('edge_track') or 0)} 點；拿掉突出的點 ±{int(p.get('edge_despike') or 0)} 列",
             f"包絡（沿 {sym}，{unit_s}）：" + "；".join(env_notes)]
@@ -984,6 +1064,8 @@ def ic_edges(fig, items, p):
             if not want:
                 return ""
             t = FLAG_TEXT.get(int(ex["f" + key][j]), "")
+            if not t and ex["m" + key][j]:
+                return "手動移的"
             return t or ("邊界不明顯" if ex["w" + key][j] else "")
         rows.append([f"{x[j]:.6g}", g(ex["p"] if want_p else None), g(envs.get("p")),
                      g(ex["p"] - envs["p"] if "p" in envs else None), note("p", want_p),
@@ -1007,6 +1089,12 @@ def ic_edges(fig, items, p):
             {"edge_exclude": ", ".join(t for t in str(app.current_param("edge_exclude") or "").replace("，", ",").split(",")
                                        if t.strip() and not t.strip().replace("−", "-").startswith((f"{r_}+", f"{r_}-")))},
             f"放回 run {r_} 排除的點（Ctrl+Z 復原）")))
+    n_fix = sum(len(r_) for (r0, _s), r_ in parse_fix(p.get("edge_fix")).items() if r0 == rid)
+    if n_fix:
+        actions.append((f"↺ run {rid} 移過的 {n_fix} 個點恢復自動", lambda app, r_=rid: app.set_params(
+            {"edge_fix": ", ".join(t.strip() for t in str(app.current_param("edge_fix") or "").replace("，", ",").split(",")
+                                   if t.strip() and not t.strip().replace("−", "-").startswith((f"{r_}+", f"{r_}-")))},
+            f"run {r_} 移過的點恢復自動（Ctrl+Z 復原）")))
     marks = [("② 檢查", int(rid))]                                     # v2.68.0 步驟列：真的做完才打 ✓
     if any(np.isfinite(y_).any() for y_, _e in curves.values()):
         marks.append("① 描邊")
@@ -1014,10 +1102,25 @@ def ic_edges(fig, items, p):
         marks.append("③ 週期")
     return Result(text="\n".join(head + lines), cards=cards[:4], export=export, actions=actions, file_cards=file_cards,
                   step_marks=marks,
-                  pick=dict(ax=ax, key="edge_exclude", points=pick_pts, label="點", box=True) if pick_pts else None,
+                  pick=dict(ax=ax, key="edge_exclude", points=pick_pts, label="點", box=True,
+                            move=lambda pid, yv, f_=fs: _fix_change(pid, yv * f_), moved=lambda pid: ("fix", pid)) if pick_pts else None,
                   span=dict(ax=ax, lo="fft_lo", hi="fft_hi", label="FFT 用的磁場範圍"),
                   hint="實線 = 描到的邊界（實心 = 可靠、空心 = 邊界不明顯）、虛線 = 包絡；"
-                       "點一下描錯的點排除（紅 ×）、拖曳框選一段一次排除，再點 / 框一次放回；描得不好：調參數區「▪ 描邊」（❔ 有一步一步的說明）")
+                       "描錯的點：上下拖到對的位置（變 ◆，再點一下用 ↑ ↓ 細調、右鍵恢復自動）；點一下 = 排除（紅 ×）、斜著拖 = 框選一段一次排除，再做一次放回；描得不好：調參數區「▪ 描邊」（❔ 有一步一步的說明）")
+
+
+def _fix_change(pid, amp):
+    """把 pid 移到 amp（A）要改的參數：{參數: fn(現在的文字) → 新文字}；原本排除的就放回來。"""
+    return {"edge_fix": lambda old: set_fix(old, pid, amp), "edge_exclude": lambda old: without(old, pid)}
+
+
+def _fix_drag(pid, rid, fs, step):
+    from ..core.registry import Drag
+    return Drag("edge_fix", rid, axis="y", value=lambda v, _old: _fix_change(pid, v * fs), group=("fix", pid), step=float(step) if np.isfinite(step) else 0.0,
+                menu=[("恢復自動", lambda _old: {"edge_fix": lambda old: set_fix(old, pid, None)}),
+                      ("排除這一點", lambda _old: {"edge_fix": lambda old: set_fix(old, pid, None),
+                                              "edge_exclude": lambda old: merge_exclude(old, pid)})],
+                tip=f"手動移過的點 {pid}：上下拖曳修改；點一下再按 ↑ ↓ 細調；右鍵恢復自動或排除")
 
 
 def set_run_override(app, rid, values):
@@ -1117,7 +1220,7 @@ def edit_run_override(app, rid, p, it=None):
 # 「全部」= 原本的樣子。兩頁（描出 Ic 邊界、多筆 Ic(B) 疊圖）共用同一排：在另一頁的步驟點了就跳過去。
 STEP_EDGE = ("side", "edge_method", "edge_thr", "edge_min_step", "edge_track", "edge_despike", "edge_smooth", "center",
              "range", "vmin", "vmax", "cmap")
-STEP_CHECK = ("edge_exclude", "edge_per_run", "env_method", "env_w", "right")
+STEP_CHECK = ("edge_exclude", "edge_fix", "edge_per_run", "env_method", "env_w", "right")
 STEP_FFT = ("fft_lo", "fft_hi", "fft_seg", "env_method", "env_w", "right")
 STEPS = [
     ("① 描邊", STEP_EDGE, ("→",), {}, None),

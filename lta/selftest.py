@@ -1808,6 +1808,212 @@ def check_peak_width():
     return f"6 種情況平均差最多 {worst:.1%}；一格寬的峰標成上限；平滑 11 點的分辨率 {sg / dx:.1f} 格"
 
 
+def operate_widgets(root):
+    """換過外觀（gui/skin.py）的 ttk 元件一個一個真的按、選、打字、拖（v2.144.0：v2.141.0 的捲軸看起來正常、其實拖不動）。回傳有問題的清單。"""
+    import tkinter as tk
+    from tkinter import ttk
+    bad, top = [], tk.Toplevel(root)
+    top.geometry("620x640+40+40")
+
+    def settle():
+        for _ in range(3):
+            root.update()
+
+    def click(w, x=None, y=None):
+        x, y = w.winfo_width() // 2 if x is None else x, w.winfo_height() // 2 if y is None else y
+        for ev in ("<Enter>", "<Motion>", "<ButtonPress-1>", "<ButtonRelease-1>"):
+            w.event_generate(ev, x=x, y=y)
+            root.update()
+
+    def check(name, ok):
+        if not ok:
+            bad.append(name)
+    try:
+        for s in ("TButton", "Small.TButton", "SmallAccent.TButton", "Soft.TButton", "Accent.TButton", "Ghost.TButton", "Header.TButton"):
+            n = []
+            w = ttk.Button(top, text="按", style=s, command=lambda n=n: n.append(1))
+            w.pack()
+            settle()
+            click(w)
+            check(f"按鈕 {s}", len(n) == 1 and w.winfo_height() >= 12)
+            w.state(["disabled"])
+            click(w)
+            check(f"按鈕 {s}（停用時不能按）", len(n) == 1)
+            w.destroy()
+        v = tk.BooleanVar(root)
+        w = ttk.Checkbutton(top, text="勾選", variable=v)
+        w.pack()
+        settle()
+        click(w, 8)
+        check("勾選框（點方塊）", v.get() is True)
+        click(w, w.winfo_width() - 5)
+        check("勾選框（點字）", v.get() is False)
+        w.destroy()
+        v = tk.StringVar(root, "a")
+        w1, w2 = ttk.Radiobutton(top, text="一", variable=v, value="a"), ttk.Radiobutton(top, text="二", variable=v, value="b")
+        w1.pack()
+        w2.pack()
+        settle()
+        click(w2, 8)
+        check("單選鈕", v.get() == "b")
+        w1.destroy()
+        w2.destroy()
+        for s in ("TCombobox", "On.TCombobox", "Header.TCombobox"):
+            v, got = tk.StringVar(root, "甲"), []
+            w = ttk.Combobox(top, textvariable=v, values=["甲", "乙", "丙"], state="readonly", style=s)
+            w.bind("<<ComboboxSelected>>", lambda e, got=got: got.append(1))
+            w.pack()
+            settle()
+            w.focus_force()
+            w.event_generate("<Down>") if sys.platform == "darwin" else click(w, w.winfo_width() - 9)      # Mac 的下拉清單是系統的，用鍵盤打開
+            settle()
+            pd = root.tk.call("ttk::combobox::PopdownWindow", w._w)
+            up = bool(int(root.tk.call("winfo", "ismapped", pd)))
+            if up:
+                lb = f"{pd}.f.l"
+                y = int(root.tk.call(lb, "bbox", 1)[1]) + 4 if root.tk.call(lb, "bbox", 1) else 25
+                for ev in ("<Motion>", "<ButtonPress-1>", "<ButtonRelease-1>"):
+                    root.tk.call("event", "generate", lb, ev, "-x", 10, "-y", y)
+                settle()
+            check(f"下拉選單 {s}（{'選了沒有換' if up else '打不開'}）", up and v.get() == "乙" and got == [1])
+            root.tk.call("ttk::combobox::Unpost", w._w)
+            w.destroy()
+        v = tk.StringVar(root, "5")
+        w = ttk.Spinbox(top, textvariable=v, from_=0, to=10, increment=1)
+        w.pack()
+        settle()
+        x, h = w.winfo_width() - 10, w.winfo_height()
+        click(w, x, h // 4)
+        up = v.get()
+        click(w, x, 3 * h // 4)
+        check(f"數字的上下鍵（{up} → {v.get()}）", up == "6" and v.get() == "5")
+        w.destroy()
+        w = ttk.Notebook(top)
+        for t in ("第一頁", "第二頁"):
+            w.add(tk.Frame(w, height=40), text=t)
+        w.pack(fill="x")
+        settle()
+        x = next((x for x in range(4, 400, 4) if str(root.tk.call(w._w, "index", f"@{x},10")) == "1"), None)
+        if x is not None:
+            click(w, x + 6, 10)
+        check("分頁", x is not None and w.index("current") == 1)
+        w.destroy()
+        for s in ("TEntry", "Auto.TEntry", "Bad.TEntry", "Find.TEntry", "On.TEntry"):
+            v = tk.StringVar(root, "ab")
+            w = ttk.Entry(top, textvariable=v, style=s)
+            w.pack()
+            settle()
+            click(w)
+            w.focus_force()
+            root.update()
+            w.insert("insert", "c") if sys.platform == "darwin" else w.event_generate("<Key-c>")
+            root.update()
+            check(f"輸入框 {s}（{v.get()}）", v.get() == "abc")
+            w.destroy()
+        for o in ("vertical", "horizontal"):
+            got = []
+            w = ttk.Scrollbar(top, orient=o, command=lambda *a, got=got: got.append(a))
+            w.pack(side="right", fill="y") if o == "vertical" else w.pack(side="bottom", fill="x")
+            w.set(0.1, 0.3)
+            settle()
+            L = w.winfo_height() if o == "vertical" else w.winfo_width()
+            at = (lambda f: dict(x=5, y=int(L * f))) if o == "vertical" else (lambda f: dict(x=int(L * f), y=5))
+            w.event_generate("<ButtonPress-1>", **at(0.2))
+            w.event_generate("<B1-Motion>", **at(0.5))
+            w.event_generate("<ButtonRelease-1>", **at(0.5))
+            root.update()
+            check(f"捲軸 {o}", bool(got) and got[-1][0] == "moveto" and 0.25 < float(got[-1][1]) < 0.55)
+            w.destroy()
+        v = tk.DoubleVar(root, 0.0)
+        w = ttk.Scale(top, from_=0, to=10, variable=v)
+        w.pack()
+        settle()
+        w.event_generate("<ButtonPress-1>", x=6, y=w.winfo_height() // 2)
+        w.event_generate("<B1-Motion>", x=60, y=w.winfo_height() // 2)
+        w.event_generate("<ButtonRelease-1>", x=60, y=w.winfo_height() // 2)
+        root.update()
+        check(f"滑桿（{v.get():.1f}）", v.get() > 1)
+    finally:
+        top.destroy()
+        root.update()
+    return bad
+
+
+def narrow_problems(app):
+    """現在這張圖在窄視窗的樣子：座標軸被擠扁、東西超出圖外、圖例蓋住資料 → 說明的清單（v2.144.0）。"""
+    fw, fh = (float(v) for v in app.fig.bbox.size)
+    host, r, out = max(app.plot_host.winfo_width(), 50), app.canvas.get_renderer(), []
+    for n, ax in enumerate(app.fig.axes):
+        if not ax.get_visible() or getattr(ax, "_colorbar", None) is not None or ax.get_subplotspec() is None:
+            continue
+        b, t = ax.bbox, ax.get_tightbbox(r)
+        if t is not None and (t.x0 < -8 or t.y0 < -8 or t.x1 > fw + 8 or t.y1 > fh + 8):
+            out.append(f"第 {n + 1} 張超出圖外 {[round(v) for v in t.extents]}／{fw:.0f}×{fh:.0f}")
+        if getattr(ax, "name", "") != "3d" and (b.width < 0.28 * min(fw, host) or b.height < 24):
+            out.append(f"第 {n + 1} 張被擠扁 {b.width:.0f}×{b.height:.0f}")
+        lg = ax.get_legend()
+        if lg is None or not lg.get_visible() or getattr(lg, "_lta_under", False):
+            continue
+        e = lg.get_window_extent(r)
+        cov = max(0.0, min(e.x1, b.x1) - max(e.x0, b.x0)) * max(0.0, min(e.y1, b.y1) - max(e.y0, b.y0)) / max(b.width * b.height, 1.0)
+        if cov > (0.2 if ax.images or ax.collections else 0.35):
+            out.append(f"第 {n + 1} 張的圖例蓋住 {cov:.0%}")
+    return out
+
+
+def check_tidy_legends():
+    """v2.144.0：圖例蓋住資料、佔太大、右邊放不下 → 移到圖下面；沒擋到的不動；改過的名字、藏起來的樣子留著。"""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .analysis1d import _common as C
+
+    def make(w, loc, lab, n=3, pts=lambda x, k: x + k, **kw):
+        fig = Figure(figsize=(w, 4), dpi=100, layout="constrained") if _mpl_at_least(3, 6) else Figure(figsize=(w, 4), dpi=100, constrained_layout=True)
+        cv = FigureCanvasAgg(fig)
+        ax = fig.add_subplot()
+        x = np.linspace(0, 1, 50)
+        for k in range(n):
+            ax.plot(x, pts(x, k), label=lab % k)
+        ax.set_xlabel("x")
+        ax.legend(loc=loc, fontsize=8, **kw)
+        return fig, ax, cv.get_renderer()
+    fig, ax, r = make(7, "upper left", "run %d")                       # 左上角沒有資料：不動
+    keep = ax.get_legend()
+    assert C.tidy_legends(fig, r) == 0 and ax.get_legend() is keep
+    fig, ax, r = make(4, "lower right", "run %d", pts=lambda x, k: 1 - x + 0.02 * k)       # 蓋在線上
+    ax.get_legend().get_texts()[1].set_text("改過的名字")
+    ax.get_legend().get_texts()[1].lta_orig = "run 1"
+    ax.get_legend().get_texts()[2].set_alpha(0.3)
+    assert C.tidy_legends(fig, r) == 1 and C.tidy_legends(fig, r) == 0, "移過的不要再移"
+    fig.canvas.draw()
+    ts = ax.get_legend().get_texts()
+    assert [t.get_text() for t in ts] == ["run 0", "改過的名字", "run 2"] and ts[1].lta_orig == "run 1" and ts[2].get_alpha() == 0.3
+    e = ax.get_legend().get_window_extent(r)
+    assert e.y1 < ax.bbox.y0 and e.y0 > -2, "要在座標軸下面，而且整個在圖裡"
+    fig, ax, r = make(4, "lower right", "run %d", pts=lambda x, k: 1 - x + 0.02 * k)
+    assert C.tidy_legends(fig, r, skip=[ax]) == 0, "使用者自己拖過位置的不動"
+    long = "a very long curve name number %d, T0 = 0.584 K, R2 = 0.993, something else"
+    fig, ax, r = make(3.7, "upper left", long, bbox_to_anchor=(1.01, 1))
+    assert C.tidy_legends(fig, r) == 1
+    fig.canvas.draw()
+    e = ax.get_legend().get_window_extent(r)
+    assert e.x0 > -3 and e.x1 < fig.bbox.x1 + 3 and ax.bbox.width > 0.6 * fig.bbox.width, (e.extents, ax.bbox.width)
+    assert all("\n" in t.get_text() and t.lta_orig.startswith("a very long") for t in ax.get_legend().get_texts())
+    assert C._fold("abc def ghi", 4.0) == "abc def\nghi" and C._fold("短", 10) == "短"
+    fig = Figure(figsize=(3.7, 5), dpi=100)                              # 上下疊很多張、名稱比圖高 → 只留一個
+    cv = FigureCanvasAgg(fig)
+    axs = fig.subplots(6, 1)
+    for a in axs:
+        a.set_ylabel("a long axis name (unit)")
+    assert C.tidy_ylabels(fig, cv.get_renderer()) == 5 and [a.yaxis.label.get_visible() for a in axs].count(True) == 1
+    fig = Figure(figsize=(6, 9), dpi=100)
+    cv = FigureCanvasAgg(fig)
+    for a in fig.subplots(3, 1):
+        a.set_ylabel("V (mV)")
+    assert C.tidy_ylabels(fig, cv.get_renderer()) == 0, "放得下的照舊"
+    return "擋到才移、名字和隱藏留著；長名字折行；重疊的軸名稱只留一個"
+
+
 def check_find_log():
     """v2.143.0：Ctrl+K 找過的——同一個功能只留一列、記得打過的字、有上限、壞掉的檔不影響、不會跟著匯出設定出去。"""
     from .core.findlog import FindLog
@@ -6941,6 +7147,33 @@ def check_ic_edges(db_path):
         raise AssertionError("填錯的數字應該要說")
     except ValueError as e_:
         assert "不是數字" in str(e_)
+    # v2.144.0：手動移過的點——文字、只動那一點、移了就不算排除、疊圖和 CSV 用移過的位置、存檔讀回
+    assert E.fix_value(1.234e-4) == "123.4uA" and E.fix_value(-2.5e-3) == "-2.5mA" and E.fix_value(3e-8) == "30nA" and E.fix_value(0.0) == "0uA"
+    tf = E.set_fix(E.set_fix("", "60+100", 2.5e-8), "60-100", -2e-8)
+
+    def fx(t):                                                          # 位數取到讀得回來就好（「25nA」換回安培會差最後一位）
+        return {k_: {i_: float(f"{v_:.6g}") for i_, v_ in d_.items()} for k_, d_ in E.parse_fix(t).items()}
+    assert fx(tf) == {(60, 1): {100: 2.5e-8}, (60, -1): {100: -2e-8}}, tf
+    tf = E.set_fix(tf, "60+100", 2.6e-8)
+    assert tf.count("60+100") == 1 and fx(tf)[(60, 1)][100] == 2.6e-8 and E.set_fix(tf, "60+100", None) == "60-100=-20nA", tf
+    assert E.parse_fix("亂打, 60+1=, 60+2=abc, 60=3uA") == {} and fx(E.merge_fix(tf, "60+100=1nA, 61+3=2uA"))[(60, 1)][100] == 1e-9
+    p0 = dict(defaults_for(a_e))
+    e0, e1 = E.extract(its[0], p0), E.extract(its[0], dict(p0, edge_fix=tf, edge_exclude="60-100"))
+    assert np.isclose(e1["p"][100], 2.6e-8, rtol=1e-6, atol=0) and e1["mp"][100] and not e1["wp"][100] and e1["fp"][100] == 0
+    assert np.isnan(e1["n"][100]) and np.isclose(e1["raw_n"][100], -2e-8, rtol=1e-6, atol=0), "同時排除 → 排除優先，放回時是移過的位置"
+    same = np.arange(len(e0["p"])) != 100
+    assert np.array_equal(e0["p"][same], e1["p"][same], equal_nan=True) and np.array_equal(e0["n"][same], e1["n"][same], equal_nan=True), "別的點不能動"
+    fig = Figure()
+    rf = a_e.func(fig, [its[0]], dict(p0, edge_fix="60+100=26nA"))
+    assert "1 列是你移的" in rf.text and rf.export["ic_edges"][1][100][4] == "手動移的" and np.isclose(float(rf.export["ic_edges"][1][100][1]), 2.6e-8, rtol=1e-6, atol=0), rf.export["ic_edges"][1][100]
+    mk_ = [ln_ for ax_ in fig.axes for ln_ in ax_.lines if hasattr(ln_, "lta_drag")]
+    assert len(mk_) == 1 and mk_[0].lta_drag.axis == "y" and any("恢復自動" in t_ for t_, _f in rf.actions)
+    got_ = mk_[0].lta_drag.value(float(mk_[0].get_ydata()[0]), "")
+    assert fx(got_["edge_fix"]("60+7=1nA"))[(60, 1)] == {7: 1e-9, 100: 2.6e-8} and got_["edge_exclude"]("60+100, 60+3") == "60+3", "拖 ◆：別的點留著"
+    djf = E.edges_to_json("", "", {60: "g-60"}, "", "60+100=26nA")
+    assert E.fix_from_json(djf, E.edges_plan(djf, {"g-60": 160}, {160})) == "160+100=26nA" and "移過 1 個點" in E.plan_text(E.edges_plan(djf, {"g-60": 160}, {160}))
+    lg_ = fig.axes[0].get_legend()
+    assert getattr(lg_, "_lta_under", False), "描邊的圖例要在圖下面（以前蓋住 I<0 的點）"
     # 排除的點、每一筆另外設 → 小檔 → 讀回（照 GUID 對到另一個資料庫的 run 編號）
     dj = E.edges_to_json("60+3, 60-4, 61+7", "60: smooth=5", {60: "g-60", 61: "g-61"}, "/x/a.db")
     assert dj["format"] == E.EDGES_FORMAT and dj["runs"]["60"]["exclude"] == ["+3", "-4"] and \
@@ -8126,7 +8359,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _pk = getattr(app.result, "pick", None)
             assert _pk and _pk.get("key") == "edge_exclude" and _pk.get("points"), "描邊頁沒有可以點的點"
             _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
-            _x, _y, _pid, _ax = _pk["points"][len(_pk["points"]) // 2]
+            _x, _y, _pid, _ax = _pk["points"][len(_pk["points"]) // 2][:4]
             _px, _py = _ax.transData.transform((_x, _y))
             _ev = type("Ev", (), dict(x=float(_px), y=float(_py), inaxes=_ax, button=1, dblclick=False, key=None,
                                       guiEvent=None))()
@@ -8176,6 +8409,68 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _tb[0] == "放回", (_tb, _why)
             _plot_done()
             assert not str(app.current_param("edge_exclude") or "").strip(), (app.current_param("edge_exclude"), _want)
+            # v2.144.0：點上下拖 = 移動、斜著拖 = 框選；移過的再按方向鍵細調、右鍵恢復自動
+            _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
+            _p144 = [q_ for q_ in _tool.points if q_[1] > 0][len(_tool.points) // 4]
+            _ax = _p144[3]
+            app.canvas.draw()
+
+            def _ev144(xy, b=1):
+                d_ = _ax.transData.inverted().transform(xy)
+                return type("Ev", (), dict(x=float(xy[0]), y=float(xy[1]), xdata=float(d_[0]), ydata=float(d_[1]), inaxes=_ax, button=b, dblclick=False,
+                                           key=None, guiEvent=None))()
+            _a144 = _ax.transData.transform(_p144[:2])
+            _b144 = _a144 + np.array([1.0, 25.0])
+            _tool.on_press(_ev144(_a144))
+            _tool.on_motion(_ev144(_a144 + np.array([0.5, 12.0])))
+            assert _tool._mk is not None and _tool._rect is None, "上下拖要變成移動，不是框選"
+            _tool.on_motion(_ev144(_b144))
+            _tool.on_release(_ev144(_b144))
+            _plot_done()
+            _want144 = float(_ax.transData.inverted().transform(_b144)[1]) if _ax.figure is app.fig else None
+            _dr144 = [q_ for q_ in app._draggables if app._drag_spec(q_).key == "edge_fix"]
+            assert len(_dr144) == 1 and str(_p144[2]) + "=" in str(app.current_param("edge_fix")) and "1 列是你移的" in app.result.text, app.current_param("edge_fix")
+            assert float(_dr144[0].get_ydata()[0]) > _p144[1] and not str(app.current_param("edge_exclude") or "").strip()
+            _y144 = float(_dr144[0].get_ydata()[0])
+            from .gui import nudge as _NG144
+            assert app._nudge and _NG144._line(app) is _dr144[0], "移完要自動選起來，才能接著按方向鍵"
+            assert _NG144.move(app, 5) == "break"
+            _plot_done()
+            _dr144 = [q_ for q_ in app._draggables if app._drag_spec(q_).key == "edge_fix"]
+            assert len(_dr144) == 1 and _y144 < float(_dr144[0].get_ydata()[0]) < _y144 + 3 * 5 * app._drag_spec(_dr144[0]).step
+            _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
+            _ax = _dr144[0].axes
+            _tool.on_press(_ev144(_ax.transData.transform((_dr144[0].get_xdata()[0], _dr144[0].get_ydata()[0]))))
+            assert _tool.press is None, "◆ 自己可以拖：不能又變成排除、框選"
+            _sp144 = app._drag_spec(_dr144[0])
+            app._drag_write(_sp144, dict(_sp144.menu)["排除這一點"](""))
+            _plot_done()
+            assert str(_p144[2]) in str(app.current_param("edge_exclude")) and not str(app.current_param("edge_fix") or "").strip()
+            app.undo()
+            _plot_done()
+            assert str(_p144[2]) in str(app.current_param("edge_fix")) and not str(app.current_param("edge_exclude") or "").strip(), "一次 Ctrl+Z 兩個都回來"
+            _f144 = os.path.join(TMP.mkdtemp("lta_fix_"), "描邊.json")
+            assert app.export_edge_settings(_f144) == _f144
+            _t144 = app.current_param("edge_fix")
+            next(f_ for t_, f_ in app.result.actions if "恢復自動" in t_)(app)
+            _plot_done()
+            assert not str(app.current_param("edge_fix") or "").strip() and not [q_ for q_ in app._draggables if app._drag_spec(q_).key == "edge_fix"]
+            app.import_edge_settings(_f144, confirm=False)
+            _plot_done()
+            assert app.current_param("edge_fix") == _t144
+            app.set_params({"edge_fix": ""})
+            _plot_done()
+            TMP.remove(os.path.dirname(_f144))
+            _NG144.clear(app)
+            _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
+            _ax = _tool.points[0][3]
+            app.canvas.draw()
+            _a144 = _ax.transData.transform(_tool.points[5][:2])
+            _tool.on_press(_ev144(_a144))
+            _tool.on_motion(_ev144(_a144 + np.array([20.0, 14.0])))
+            assert _tool._mk is None and _tool._rect is not None, "斜著拖照舊是框選"
+            _tool.press = None
+            _tool._drop_rect()
             # 只有這一筆另外設：小視窗按「好」→ 寫進「每一筆另外設」
             _rid = runs["map"][0]
             _w = dict(app.result.actions)[f"✎ 只有 run {_rid} 另外設描邊…"](app)
@@ -11808,6 +12103,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._axes.pop("appl_TG", None)
             app._apply_gate_roles()
             app._save_per_run()
+            _lap("換過外觀的元件都真的操作一次")
+            _bad144 = operate_widgets(root)
+            assert not _bad144, "這些元件按了沒有反應：" + "；".join(_bad144)
             _lap("捲軸拖得動、疊圖的標題")
             from .gui.widgets import Flow as _Fl43
             _f43 = _Fl43(root, bg="white")
@@ -11964,6 +12262,36 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.set_params({"view": _PW44.VIEWS[0], "extra": False, "axes": _PW44.AXES[0]})
             _plot_done()
             _PW44._legs = _legs44
+            _lap("每一種分析在窄視窗的樣子")
+            # v2.144.0：右邊那一欄縮到最窄，每一種分析畫一次；以前只有 Ic 邊界有檢查
+            _sash144 = app._main_paned.get_sash(1)
+            _open144 = app._text_open
+            app._main_paned.set_sash(1, app._main_paned.winfo_width() - 410)
+            app._set_text_open(False, save=False)
+            _sel144, _seen144, _bad144 = {k_: v_.name for k_, v_ in app.current.items()}, set(), []
+            for _kind, _tag in (("1D", "tlm"), ("1D", "fet"), ("1D", "iv"), ("1D", "vi"), ("2D:field", "map"), ("2D:gate", "gate"), ("2D:gate", "vmap"), ("2D:dualgate", "dual")):
+                _ids = [str(i_) for i_ in runs.get(_tag) or []]
+                if not _ids:
+                    continue
+                _infos = [app.db.info(int(i_)) for i_ in _ids]
+                app.probe_bar.select(_infos[0].probe)
+                app.kind_bar.select(_kind)
+                wait()
+                app.tree.selection_set(_ids)
+                for _a in app.analyses[app.category]:
+                    if _a.name in _seen144 or (_tag == "tlm") != ("TLM" in _a.name) or not all(
+                            _a.supports(i_.mode) and _a.supports_condition(i_.condition) and (_a.requires is None or _a.requires(i_)) for i_ in _infos):
+                        continue
+                    _seen144.add(_a.name)
+                    app.features.select(_a.name)
+                    _plot_done()
+                    app._relayout_next()
+                    app.canvas.draw()
+                    _bad144 += [f"{_a.name}：{m_}" for m_ in narrow_problems(app)]
+            assert len(_seen144) >= 35, f"只檢查到 {len(_seen144)} 種"
+            assert not _bad144, "窄視窗：" + "；".join(_bad144)
+            app._main_paned.set_sash(1, _sash144)
+            app._set_text_open(_open144, save=False)
             _lap("自動找的轉折線：方向鍵微調、固定、加一條")
             # v2.142.0（使用者 2026-12-24「自動尋找後也要能手動微調」）
             from .analysis1d import step_transitions as _TR42
@@ -12587,6 +12915,7 @@ def main(gui=True, log=print, only=None):
         rep.check("美術：圖示、配色對比、標題列的干涉紋", check_look)
         rep.check("峰的半高寬：對照真值、± 誤差、量測間隔的限制", check_peak_width)
         rep.check("Ctrl+K 找過的紀錄", check_find_log)
+        rep.check("排版：圖例擋到資料就移到圖下面", check_tidy_legends)
         rep.check("排版：視窗窄時圖裡面的圖例不擠扁圖", check_narrow_legend)
         rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
         rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)

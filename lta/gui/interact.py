@@ -134,6 +134,9 @@ class PickTool:
         self.key = spec.get("key", "exclude")
         self.points = list(spec.get("points") or [])
         self.label = spec.get("label", "點")
+        self.move = spec.get("move")              # v2.144.0：點上下拖 = 移動：move(id, 新的 y) → 要改的參數（文字，或 fn(現在的文字)）
+        self.moved = spec.get("moved")            # 移過之後那個點的拖曳 group（重畫後自動選起來，接著用方向鍵）
+        self._mk = None
         self.box = bool(spec.get("box"))          # 拖曳框選一段點：一次排除 / 放回（使用者 2026-12-16）
         self.press = None
         self._rect = None
@@ -155,7 +158,7 @@ class PickTool:
         best, hit = tol, None
         for pt in self.points:
             ax = pt[3] if len(pt) > 3 else self.ax
-            if ax is not event.inaxes:
+            if ax is not event.inaxes or (len(pt) > 4 and pt[4]):          # pt[4]：移過的點（◆）自己可以拖，不歸這裡
                 continue
             try:
                 px, py = ax.transData.transform((pt[0], pt[1]))
@@ -172,6 +175,8 @@ class PickTool:
         if _busy(self.app):                             # ⌫ 修 noise、手動平移開著：左鍵給它們
             return
         if SpanTool._shift(event) or getattr(event, "dblclick", False):
+            return
+        if self.move is not None and self.app._near_draggable(event) is not None:
             return
         self.press = (event.x, event.y, self._near(event), event.inaxes)
 
@@ -194,7 +199,20 @@ class PickTool:
         if self.press is None or not self.box or len(self.press) < 4:
             return
         x, y, _hit, ax = self.press
+        if self._mk is not None:
+            if event.inaxes is ax and event.ydata is not None:
+                self._mk.set_ydata([event.ydata])
+                rubber(self.app, ax, self._mk)
+            return
         if abs(event.x - x) < 6 and abs(event.y - y) < 6:
+            return
+        if self._rect is None and self.move is not None and _hit is not None and abs(event.y - y) > 2 * abs(event.x - x):
+            try:                                                    # 從點開始、往上下拖 → 移動這一點（斜著、橫著拖 = 框選）
+                self._mk, = ax.plot([_hit[0]], [event.ydata if event.ydata is not None else _hit[1]], "D", ms=7, color="#38bdf8", mec="black",
+                                    mew=1, gid="nohover", animated=True, zorder=20, scalex=False, scaley=False)
+                rubber(self.app, ax, self._mk)
+            except Exception:
+                _swallowed()
             return
         try:
             inv = ax.transData.inverted()
@@ -229,6 +247,15 @@ class PickTool:
         x, y, hit = self.press[:3]
         ax = self.press[3] if len(self.press) > 3 else None
         self.press = None
+        if self._mk is not None:
+            v, mk, self._mk = float(self._mk.get_ydata()[0]), self._mk, None
+            rubber_done(self.app, mk)
+            try:
+                mk.remove()
+            except Exception:
+                _swallowed()
+            self.move_point(hit, v)
+            return
         self._drop_rect()
         if self.box and ax is not None and (abs(event.x - x) > 8 or abs(event.y - y) > 8):
             self.toggle_box(ax, x, y, event.x, event.y)
@@ -245,6 +272,18 @@ class PickTool:
             what = "排除"
         self.app.set_params({self.key: ", ".join(cur)}, f"{what}{self.label} {pid}（再點一下{'排除' if what == '放回' else '放回'}；Ctrl+Z 復原）")
 
+
+    def move_point(self, hit, v):
+        """把點移到 v（座標軸的值）；重畫之後選起來，可以接著按方向鍵。"""
+        pid = str(hit[2])
+        new = {k: (f(self.app.current_param(k) or "") if callable(f) else f) for k, f in self.move(pid, v).items()}
+        if self.moved is not None:
+            self.app._nudge = {"gid": self.moved(pid), "v": v}
+            try:
+                self.app.canvas.get_tk_widget().focus_set()
+            except Exception:
+                _swallowed()
+        self.app.set_params(new, f"移動{self.label} {pid}（↑ ↓ 細調、右鍵恢復自動；Ctrl+Z 復原）")
 
     def toggle_box(self, ax, x0, y0, x1, y1):
         """框裡的點：還有沒排除的 → 全部排除；全部都已經排除 → 全部放回。回傳 (做了什麼, 幾個)。"""

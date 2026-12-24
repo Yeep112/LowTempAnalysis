@@ -3795,7 +3795,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 return need_w, need_h
             if aw < need_w <= aw * 1.08:                     # 和「要不要改成上下排」同一個容許範圍（_want_auto_stack）
                 need_w = aw
-            if rows == 2 and not getattr(self, "_auto_stacked", False) and ah < need_h and ah >= 2 * T.px(205) \
+            if rows == 2 and not any(getattr(ax, "_lta_rows", 0) for ax in prim) and not getattr(self, "_auto_stacked", False) and ah < need_h and ah >= 2 * T.px(205) \
                     and int(self.plot_style.get("panel_h", 380)) == ST.DEFAULT_STYLE["panel_h"]:
                 need_h = ah                                  # 上下兩張（曲線＋微分…）：每張還有 205 以上（v2.137.0：多了白話那一行，原本 225）就一次看到兩張
         return need_w, need_h
@@ -3968,7 +3968,12 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """下一次重畫要重新排版（換圖、改大小、改字、改標籤、點擊）；畫完會再凍結。"""
         fig = self.fig
         try:
-            from ..analysis1d._common import free_inner_legends
+            from ..analysis1d._common import free_inner_legends, tidy_legends, tidy_ylabels
+            tidy_ylabels(fig, self.canvas.get_renderer())
+            if self.gui_settings.get("legend_place", "auto") == "auto":
+                placed = ((self.labels.get(self.current[self.category].name) or {}).get("legend") or {}) if self.__dict__.get("labels") else {}
+                axes = self._label_axes() if placed else []
+                tidy_legends(fig, self.canvas.get_renderer(), skip=[axes[int(k)] for k in placed if int(k) < len(axes)])
             free_inner_legends(fig)
         except Exception:
             _swallowed()
@@ -4018,7 +4023,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 lg = ax.get_legend()
                 if lg is None:
                     return -1
-                return max((len(t.get_text()) for t in lg.get_texts()), default=0)
+                return max((len(t.get_text()) for t in lg.get_texts()), default=0) + (1000 if getattr(lg, "_lta_under", False) else 0)
             sig = tuple((type(ax).__name__, leg_w(ax), bool(ax.get_title()),
                          bool(ax.get_xlabel()), bool(ax.get_ylabel()), ax.get_visible()) for ax in axes)
             return size, sig, len(fig.legends), bool(getattr(fig, "_suptitle", None))
@@ -8602,6 +8607,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._schedule_plot(delay=50)
             return False
         self._drag_write(spec, new)
+        if isinstance(new, dict):
+            self.status(f"{spec.tip.split('：')[0] or f'run {spec.run_id}'}：改好了（Ctrl+Z 復原）", "ok")
+            self._schedule_plot(delay=delay)
+            return True
         self.status(f"run {spec.run_id}：{new if spec.value else f'{spec.key} = {new}'}"
                     + ("　（自動找到的線已經固定下來，名稱、條數不會再變）" if spec.also else ""), "ok")
         self._schedule_plot(delay=delay)
@@ -8613,6 +8622,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         try:
             if spec.also:
                 self.set_params(spec.also)
+            if isinstance(new, dict):                    # 改一般的參數（描邊移過的點…）：照現在的文字改，不蓋掉別的點
+                self.set_params({k: (f(self.current_param(k) or "") if callable(f) else f) for k, f in new.items()})
+                return
             self.set_item_value(spec.key, spec.run_id, new)
         finally:
             self._end_group()
@@ -11668,8 +11680,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if not self.db:
             return None
         exc, per = self.current_param("edge_exclude") or "", self.current_param("edge_per_run") or ""
-        if not str(exc).strip() and not str(per).strip():
-            self.status("還沒有排除的點、也沒有哪一筆另外設，不用存", "info")
+        fix = self.current_param("edge_fix") or ""
+        if not str(exc).strip() and not str(per).strip() and not str(fix).strip():
+            self.status("還沒有排除、移過的點，也沒有哪一筆另外設，不用存", "info")
             return None
         if path is None:
             stem = os.path.splitext(os.path.basename(self.db.path))[0]
@@ -11678,7 +11691,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                                                 filetypes=[("描邊設定", "*.json")])
             if not path:
                 return None
-        data = E.edges_to_json(exc, per, {r.run_id: r.guid for r in self.db.runs()}, self.db.path)
+        data = E.edges_to_json(exc, per, {r.run_id: r.guid for r in self.db.runs()}, self.db.path, fix)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=1)
         n = sum(len(r["exclude"]) for r in data["runs"].values())
@@ -11703,6 +11716,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             g2r, have = {r.guid: r.run_id for r in runs if r.guid}, {r.run_id for r in runs}
             plan = E.edges_plan(data, g2r, have)
             exc, per, notes = E.edges_from_json(data, g2r, have)
+            fix = E.fix_from_json(data, plan)
         except (OSError, ValueError) as e:
             self.status(f"讀不了 {os.path.basename(path)}：{e}", "warn")
             return None
@@ -11713,10 +11727,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return None
         if not replace:
             exc = E.merge_exclude(self.current_param("edge_exclude") or "", exc)
+            fix = E.merge_fix(self.current_param("edge_fix") or "", fix)
             d = E.parse_per_run(self.current_param("edge_per_run") or "")
             d.update(E.parse_per_run(per))
             per = E.format_per_run(d)
-        self.set_params({"edge_exclude": exc, "edge_per_run": per},
+        self.set_params({"edge_exclude": exc, "edge_per_run": per, "edge_fix": fix},
                         f"讀回 {os.path.basename(path)}" + ("；" + "；".join(notes[:3]) if notes else "") + "（Ctrl+Z 復原）")
         return exc, per, notes
 
