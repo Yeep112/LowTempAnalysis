@@ -7379,7 +7379,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     if app.result is not None and app._compute_job is None and app._plot_job is None:
                         break
                     time.sleep(0.02)
-                root.update()                                  # 等畫面真的排好版（v2.142.0：圖只畫一次之後，框選、點選的像素位置要等這一步才準）
+                # v2.142.0：圖只畫一次之後，框選、點選的像素位置要等畫布的大小穩定才準（畫完圖，旁邊的面板會改變畫布大小，0.15 秒後才重新排版）
+                for _ in range(4):
+                    root.update()
+                    w_, c_ = app.canvas.get_tk_widget(), app.canvas
+                    if getattr(c_, "_resize_job", None) is None and max(abs(a_ - b_) for a_, b_ in zip(
+                            app.fig.bbox.size, (w_.winfo_width(), w_.winfo_height()))) <= 2:
+                        break
+                    app._draw_now()
             info = app.db.info(runs["map"][0])
             app.probe_bar.select(info.probe)
             app.kind_bar.select("2D:field")
@@ -11832,7 +11839,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert ent_.index("insert") == len(ent_.get()), f"滑鼠點進搜尋框游標在 {ent_.index('insert')}"
             app.filter_var.set("")
             root.focus_force()
-            root.update()
+            t_end = time.time() + 10                          # 清單過一下才恢復：等它回來，再把原本的 run 選回來
+            while time.time() < t_end and not app.tree.exists(str(runs["map"][0])):
+                root.update()
+                time.sleep(0.02)
+            if not app.fig.axes or not app.tree.selection():
+                app.tree.selection_set([str(runs["map"][0])])
+                _plot_done()
             _lap("快速預覽")
             # 快速預覽（用上次的排版位置先畫）之後，子圖還要留在自動排版裡，0.45 秒後的完整排版才會修正（圖例不被切掉）
             if app.fig.axes:
@@ -11920,9 +11933,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert app.copy_figure(vector=True), app.status_var.get()
                 assert u32.IsClipboardFormatAvailable(u32.RegisterClipboardFormatW("image/svg+xml")), "沒有 SVG"
             if out:                                   # 存圖：指定 8.5 × 6 cm，畫面上的圖大小不能變
-                if not app.fig.axes:                  # 前面在搜尋框打過字：選取可能清掉了、圖不見（看時間點）→ 選回來再測
-                    app.tree.selection_set([str(runs["map"][0])])
-                    _plot_done()
+                assert app.fig.axes, "存圖之前圖不見了"
                 before = tuple(app.fig.get_size_inches())
                 path = os.path.join(out, "export.png")
                 app._export_figure(app.fig, path, ex=dict(mode="fixed", w_cm=8.5, h_cm=6.0, font="8 pt"))

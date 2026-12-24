@@ -30,7 +30,9 @@
   圈畫在 Tk 畫布上，存圖不會有。`Drag.also` = 動這一點時一起改的參數。`steps.lines_text` 把自動的線寫成文字（`only`／`manual` 選項），參數 `mine`＋`FINDS[3]`；
   拖曳、方向鍵、右鍵都會先固定（`step_transitions.freeze`），不然換了選的 run、名稱對調時，調過的點會跑到別條線。真實資料：固定前後每一點完全一樣。
 - `_begin_group`／`_end_group` 可以一層包一層；`_apply_changes` 復原時，現在這一頁就有那個參數就不跳頁（共用設定的功能以前會跳到「線性化」）。
-- 測試：`_plot_done` 結尾多一次 `root.update()`、框選前 `canvas.draw()`——圖只畫一次之後，Mac 雲端的像素位置要等排版完才準（v2.142.0 第一次推上去只有 Mac 沒過）。
+- 測試（v2.142.0 前三次推上去只有 Mac 沒過）：圖只畫一次之後，旁邊的面板改變畫布大小、0.15 秒後才重新排版，這時候算的像素位置是舊的 → `_plot_done` 等到圖和畫布一樣大才往下測
+  （比 `app.fig.bbox.size`；`canvas.get_width_height()` 是除過 device_pixel_ratio 的，不能拿來和 `winfo_width()` 比）。以前多畫一次剛好蓋掉這個時間差。
+  搜尋框打字的測試清掉文字後，等清單回來、把 run 選回來再往下測（以前偶爾圖還沒回來）。
 - `colors.look_dark`、`LOOK_DARK`；`toggle_dark` 和 Yeep Hub 的共用深色：現在是「液氦」系列就換到「液氦・夜」，其他配色照舊。
 - `chan_row` 移到標題下面自己一整行。
 
