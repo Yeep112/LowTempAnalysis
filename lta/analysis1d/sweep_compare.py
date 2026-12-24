@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..core.registry import P, Result, analysis
-from ._common import curves_of, axis_scale, sweep_legs
+from ._common import curves_of, axis_scale, empty_page, sweep_legs
 
 NAME = "上下掃比較（遲滯在哪裡、多寬）"
 
@@ -26,6 +26,49 @@ def legs_xy(x, y):
         ux, inv = np.unique(xx[ok], return_inverse=True)
         return ux, np.bincount(inv, weights=yy[ok]) / np.bincount(inv)
     return merge(fwd), merge(back)
+
+
+FIND_N, FIND_S = 60, 3.0       # 找有回程的資料：最多看幾筆、最多花幾秒（在主執行緒，不能久）
+
+
+def find_return_runs(app, limit=8):
+    """清單裡（現在的量測方式、種類）有來回掃的 run，從選到的那一筆附近往外找；最多 limit 筆。"""
+    import time
+    from ..core.registry import Item
+    rows = [int(r) for r in app.tree.get_children() if str(r).isdigit()]
+    sel = [int(r) for r in app.tree.selection() if str(r).isdigit()]
+    c0 = sel[0] if sel else (rows[-1] if rows else 0)
+    t_end, out, unit = time.perf_counter() + FIND_S, [], None
+    if sel:
+        try:
+            unit = Item(app._get_ds(sel[0]), "", "C0").curve().x.unit
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError):
+            unit = None
+    for rid in sorted(rows, key=lambda r: abs(r - c0))[:FIND_N]:
+        if len(out) >= limit or time.perf_counter() > t_end:
+            break
+        try:
+            c = Item(app._get_ds(rid), str(rid), "C0").curve()
+            if legs_xy(c.x.values, c.y.values) is not None:
+                out.append((unit is not None and c.x.unit != unit, rid))
+        except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError):
+            continue                                         # 這一筆讀不出曲線：看下一筆
+    same = [r for other, r in out if not other]             # 先給橫軸一樣的（電流就找電流的）
+    return sorted(same or [r for _o, r in out])
+
+
+def select_return_runs(app):
+    """「找有來回掃的資料」按鈕：選最近的一筆；其他的寫在狀態列。"""
+    got = find_return_runs(app)
+    if not got:
+        app.status("這個清單附近的資料都只往一個方向掃；量測時來回各掃一次，才看得到遲滯", "warn")
+        return None
+    sel = [int(r) for r in app.tree.selection() if str(r).isdigit()]
+    c0 = sel[0] if sel else got[0]
+    pick = min(got, key=lambda r: abs(r - c0))
+    app.select_run_ids([pick])
+    app.status(f"選了 run {pick}（有來回掃）" + (f"；附近還有 run {'、'.join(str(r) for r in got if r != pick)}" if len(got) > 1 else ""), "ok")
+    return pick
 
 
 def hysteresis(x, y, k=5.0):
@@ -88,9 +131,10 @@ def sweep_compare(fig, items, p):
             cards = [("遲滯寬度", f"{tot / sx:.4g} {unit}"), ("最大差", f"{h['max_d'] / sy:.4g}"),
                      ("在", f"{h['x_at_max'] / sx:.4g} {unit}")]
     axd.axhline(0, color="0.6", lw=0.6)
-    if not ax.lines:                                      # v2.131.0：以前畫兩張空白的圖，看不出為什麼
-        ax.text(0.5, 0.5, "選到的都只有單向掃描（沒有回程），沒辦法比較", transform=ax.transAxes, ha="center", va="center",
-                fontsize=11, color="0.4")
+    if not ax.lines:                                      # v2.131.0 寫原因；v2.136.0 不畫空的座標軸、給按鈕
+        empty_page(fig, "選到的資料都只往一個方向掃，沒有回程可以比較",
+                   "要選同一筆裡來回掃的資料（例如電流 0 → 最大 → 0，或 −最大 → 最大 → −最大）")
+        return Result(text="\n".join(lines), actions=[("找有來回掃的資料", select_return_runs)])
     ax.set_ylabel(yl)
     axd.set_ylabel("去程 − 回程")
     axd.set_xlabel(xl)

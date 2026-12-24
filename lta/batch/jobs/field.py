@@ -546,7 +546,7 @@ def ic_edges(ctx, job):
                 ctx.save(fig, f"ic_edges_run{rid}", subdir="individual")
             else:
                 plt.close(fig)
-        ctx.log(f"run {rid}（{lab}）：I>0 {E.flags_text(tr['fp'])}；I<0 {E.flags_text(tr['fn'])}")
+        ctx.log(f"run {rid}（{lab}）：I>0 {E.flags_text(tr['fp'])}；I<0 {E.flags_text(tr['fn'])}；{E.grid_text(tr)}")
         bg, tg = E.gate_values(name)
         out.append(dict(rid=rid, lab=lab, B=Bm, p=tr["p"], n=tr["n"], ep=ep, en=en, bg=bg, tg=tg, png=png,
                         n_exc=int((tr["fp"] == 4).sum() + (tr["fn"] == 4).sum()),

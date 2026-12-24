@@ -577,6 +577,17 @@ def make_axes(fig, n, layout, sharex=True):
     return flat[:n_show] + [None] * (n - n_show), flat[:n_show]
 
 
+def empty_page(fig, text, more=""):
+    """沒有東西可以畫：只寫原因和要選什麼資料，不畫空的 0–1 座標軸（v2.136.0；看起來像畫壞了）。"""
+    fig.clear()
+    ax = fig.add_subplot(111)
+    ax.set_axis_off()
+    ax.text(0.5, 0.54, text, transform=ax.transAxes, ha="center", va="bottom", fontsize=12, color="0.35", gid="nohover")
+    if more:
+        ax.text(0.5, 0.48, more, transform=ax.transAxes, ha="center", va="top", fontsize=9, color="0.5", linespacing=1.6, gid="nohover")
+    return ax
+
+
 def style_kw(style):
     return {"線": dict(ls="-", marker=None), "點": dict(ls="none", marker=".", ms=3),
             "線+點": dict(ls="-", marker=".", ms=3)}[style]

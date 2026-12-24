@@ -55,22 +55,62 @@ def antisym(B, R):
     return Bs, 0.5 * (np.interp(Bs, ub, ur) - np.interp(-Bs, ub, ur))
 
 
-def antisym_slope_err(x, resid):
-    """反對稱化的 R_a(B) 直線擬合：斜率的 ± 誤差和獨立的點數。
+def even_slope(B, R, lo=-np.inf, hi=np.inf):
+    """混進來的 R_xx（偶函數的部分 [R(B)+R(−B)]/2）隨磁場變多快：磁場零點差 δ 時，反對稱化會剩下 −δ·dR_s/dB，斜率跟著偏 −2aδ
+    （R_s ≈ c + a·B²）。回傳 2a（Ω/T²）；只量一邊 → 0。"""
+    B, R = np.asarray(B, float), np.asarray(R, float)
+    Bs, Ra = antisym(B, R)
+    if Bs.size < 6 or Bs.min() >= 0:
+        return 0.0
+    ok = np.isfinite(B) & np.isfinite(R)
+    ub, inv = np.unique(B[ok], return_inverse=True)
+    ur = np.bincount(inv, weights=R[ok]) / np.bincount(inv)
+    Re = np.interp(Bs, ub, ur) - Ra
+    m = (Bs >= lo) & (Bs <= hi)
+    if m.sum() < 6:
+        return 0.0
+    return 2.0 * float(np.polyfit(Bs[m], Re[m], 2)[0])
 
-    R_a(−B) = −R_a(B)，正負兩邊是同一份雜訊（差一個負號），不能當成獨立的點。斜率 = Σ w_i·R_i、w_i = (x_i − x̄)/S_xx，
-    同一個 |B| 的權重先合起來（正減負）再平方相加。左右對稱的範圍剛好是一般公式的 √2 倍。"""
-    x, resid = np.asarray(x, float), np.asarray(resid, float)
+
+def slope_err(B, R, lo=-np.inf, hi=np.inf):
+    """反對稱化之後直線擬合的斜率誤差（v2.136.0）：把斜率寫成「每一個原始點 × 權重」的和，誤差照原始點傳遞。
+    不等距的磁場、來回掃都對（以前假設等距，不等距時低估約 3 成）。殘差前後有相關（漂移、平滑過）→ 再乘上放大倍數。
+    回傳 (誤差, 獨立的點數, 放大倍數)。"""
+    B, R = np.asarray(B, float), np.asarray(R, float)
+    ok = np.isfinite(B) & np.isfinite(R)
+    B, R = B[ok], R[ok]
+    ub, inv, cnt = np.unique(B, return_inverse=True, return_counts=True)
+    ur = np.bincount(inv, weights=R) / cnt
+    Bs, Ra = antisym(B, R)
+    m = (Bs >= lo) & (Bs <= hi)
+    x, y = Bs[m], Ra[m]
     n = x.size
-    sxx = float(((x - x.mean()) ** 2).sum())
-    step = float(np.median(np.diff(np.sort(x)))) if n > 1 else 0.0
-    if n < 3 or sxx <= 0 or step <= 0:
-        return float("nan"), n
+    sxx = float(((x - x.mean()) ** 2).sum()) if n else 0.0
+    if n < 4 or sxx <= 0:
+        return float("nan"), n, 1.0
+    a, b = np.polyfit(x, y, 1)
+    resid = y - a * x - b
     w = (x - x.mean()) / sxx
-    _u, g = np.unique(np.round(np.abs(x) / step).astype(int), return_inverse=True)
-    c = np.bincount(g, weights=np.where(x < 0, -w, w))
-    s2 = float(resid @ resid) / (n - 2)
-    return float(np.sqrt(s2 * (c ** 2).sum())), int(_u.size)
+
+    def spread(pos, weight, out):
+        """pos 落在 ub 的哪兩點之間：權重照內插分給那兩點。"""
+        k = np.clip(np.searchsorted(ub, pos) - 1, 0, ub.size - 2)
+        f = np.clip((pos - ub[k]) / (ub[k + 1] - ub[k]), 0, 1)
+        np.add.at(out, k, weight * (1 - f))
+        np.add.at(out, k + 1, weight * f)
+        return f
+    c = np.zeros(ub.size)
+    spread(x, 0.5 * w, c)
+    f = spread(-x, -0.5 * w, c)
+    # 一個原始點的 σ²：從殘差反推（R_a 是兩點相減除以 2、鏡像那點還是內插的，變異數是 σ²/4·(1 + (1−f)² + f²)）；
+    # 來回掃、同一個磁場量了好幾次：平均之後雜訊已經變小，直接用平均後的
+    amp = float(np.mean(0.25 * (1 + (1 - f) ** 2 + f ** 2)))
+    s2 = float(resid @ resid) / max(n - 2, 1) / amp
+    half = resid[x > 0] if (x > 0).sum() >= 10 else resid
+    from ..core.fitreport import corr_factor
+    corr = corr_factor(half)                              # 正負兩邊是同一份，只看一邊
+    corr = corr if corr >= 1.5 else 1.0
+    return float(np.sqrt(s2 * (c ** 2).sum())) * corr, int((np.abs(c) > 0).sum()), corr
 
 
 @analysis("1D", NAME, group="霍爾 × 量子振盪", icon="⊥", order=300, params=[
@@ -131,7 +171,7 @@ def hall(fig, items, p):
         B = np.asarray(c.x.values, float)
         Bp, Rp = (antisym(B, R) if p["antisym"] else (B, R))
         if p["antisym"] and Bp.size == B[np.isfinite(B)].size and (np.nanmin(B) >= 0 or np.nanmax(B) <= 0):
-            notes.append(f"run {it.run_id} 只量了一邊的磁場：沒辦法反對稱化，用原本的 R_xy")
+            notes.append(f"run {it.run_id} 只量了一邊的磁場：沒辦法反對稱化，混進來的 R_xx 會直接算進斜率（n 可能差十幾 %）；要準就正負磁場都量")
         ax.plot(B / sx, R, ".", ms=2, color=it.color, alpha=0.35, gid="nohover")
         ax.plot(Bp / sx, Rp, "-", color=it.color, lw=1.2, label=it.label + ("（反對稱化）" if p["antisym"] else ""))
         m = (Bp >= lo) & (Bp <= hi)
@@ -140,8 +180,15 @@ def hall(fig, items, p):
             lines.append(f"run {it.run_id}：範圍內的點不夠擬合")
             continue
         RH, dRH, n_pt = f["a"], f["da"], f["n"]
-        if p["antisym"] and Bp.size and Bp.min() < 0 < Bp.max():     # v2.125.0：以前把鏡像的點當成獨立的，± 少了 √2
-            dRH, n_pt = antisym_slope_err(f["x"], f["resid"])
+        corr, fit_notes = 1.0, []
+        if p["antisym"] and Bp.size and Bp.min() < 0 < Bp.max():     # v2.136.0：照原始點傳遞（不等距、來回掃都對）
+            dRH, n_pt, corr = slope_err(B, R, lo, hi)
+            if corr > 1:
+                fit_notes.append(f"相鄰的點殘差很像（漂移、平滑過，或範圍裡已經不是直線）：± 誤差已經放大 {corr:.1f} 倍")
+            off = abs(even_slope(B, R, lo, hi)) * 0.01 / abs(RH) if RH else 0.0      # 磁場零點差 10 mT 的影響
+            if off > 0.01:
+                notes.append(f"run {it.run_id}：混進來的 R_xx 隨磁場變很多，反對稱化要 B = 0 準才消得乾淨 —— 磁鐵零點每差 10 mT，n 會差約 {off * 100:.2g} %"
+                             "（來回掃一起選可以抵掉大部分）")
         n = PH.hall_density(RH)
         dn = abs(n) * dRH / abs(RH) if RH else float("nan")
         kind = "電洞" if n > 0 else "電子"
@@ -152,7 +199,7 @@ def hall(fig, items, p):
         rep = FR.make("霍爾直線擬合", [
             FR.par("R_H", RH, dRH, "Ω/T"), FR.par("n", abs(n) * 1e-4, dn * 1e-4, "cm⁻²"),
             FR.par("μ", mu * 1e4, dmu * 1e4, "cm²/Vs") if np.isfinite(mu) else None],
-            k=2, r2=f["r2"], n=n_pt, rmse=float(np.sqrt(np.mean(f["resid"] ** 2))), rmse_unit="Ω", resid=f["resid"],
+            k=2, r2=f["r2"], n=n_pt, rmse=float(np.sqrt(np.mean(f["resid"] ** 2))), rmse_unit="Ω", resid=f["resid"] if corr == 1 else None, notes=fit_notes,
             run=it.run_id, label=it.label)
         fits.append(rep)
         lines.append(FR.line(rep, low_r2=abs(RH) > 3 * dRH) + f"　載子：{kind}")

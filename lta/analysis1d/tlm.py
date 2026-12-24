@@ -13,7 +13,7 @@ from ..core import contacts as CT
 from ..core import fitreport as FR
 from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis, item_value
-from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
+from ._common import curves_of, axis_scale, empty_page, fit_range, shade_range, SPAN_HINT
 
 
 def _ohm(x, unit="Ω"):
@@ -302,10 +302,7 @@ def _tlm_gate(fig, items, p):
         order = np.argsort(x[ok])
         devs.append((it, L, W or W0, x[ok][order], vds / y[ok][order]))
     if len({round(d[1], 9) for d in devs}) < 2:
-        ax = fig.add_subplot(111)
-        ax.set_axis_off()
-        ax.text(0.5, 0.5, "至少要 2 個不同間距、而且讀得到 Vds 才能做 TLM", ha="center", va="center",
-                transform=ax.transAxes, color="0.4")
+        empty_page(fig, "至少要 2 個不同間距、而且讀得到 Vds 才能做 TLM", "間距可以寫在接線表，或在下面的逐筆設定表填「間距」")
         return Result(text="\n".join([f"接線表：{src or '（沒有）'}"] + (["沒算進去：" + "、".join(missing)] if missing else [])))
     lo = max(d[3][0] for d in devs)
     hi = min(d[3][-1] for d in devs)

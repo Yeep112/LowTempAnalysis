@@ -5839,6 +5839,12 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._param_order = [q.key for q in visible]           # 測試用：畫面上的順序
         if len(visible) > self.ADV_BASIC + 2 or demoted:
             n_basic = min(len(pinned) + max(0, self.ADV_BASIC - len(pinned)), len(pinned) + len(normal))
+            try:                                             # 用不到的不算在「常用」的名額裡（v2.136.0）
+                now = self._params(per_item=False)
+                while n_basic < len(pinned) + len(normal) and sum(q.is_active(now) for q in visible[:n_basic]) < self.ADV_BASIC:
+                    n_basic += 1
+            except Exception:
+                _swallowed()
         else:
             n_basic = len(visible)
         while (0 < n_basic < len(visible) and visible[n_basic].section and visible[n_basic].key not in dems
@@ -6477,6 +6483,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         for sec, keys in (getattr(self, "_section_keys", None) or {}).items():
             if key in keys and self._section_closed(store, sec):
                 self._toggle_section(store, sec)
+        if key in self._unused_now():                       # 現在用不到、收起來的：顯示出來（灰字寫什麼時候才有作用）
+            self.toggle_unused(True)
         lab, w = (getattr(self, "_param_widgets", None) or {}).get(key, (None, None))
         target = w if w is not None else lab
         if target is None:
@@ -6604,7 +6612,66 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 h["status"].configure(text=st.get(h["sec"], ""))
             except (tk.TclError, AttributeError):
                 pass
+        self._apply_unused()
         self._refresh_dots()
+
+    # ---------------------------------------------------------------- v2.136.0：目前的設定用不到的參數先不佔地方
+    def _unused_now(self):
+        """現在要收起來的參數（目前的設定用不到、又沒有按「顯示」）。篩選、步驟、參數說明寫在下面時不收。"""
+        if self.gui_settings.get("tips_inline") or getattr(self, "_pf_active", False) or getattr(self, "_step_keys", None):
+            return set()
+        if getattr(self, "_section_store", None) in getattr(self, "_unused_show", set()):
+            return set()
+        return set(getattr(self, "_unused_keys", None) or ())
+
+    def _apply_unused(self):
+        """用不到的參數（例如判斷方式選電壓門檻時，斜率法、描邊的那些）原地收起來，選了會用到的方式就自己出現；
+        最下面一行寫收了幾個，點一下可以全部顯示（灰字，寫什麼時候才有作用）。以前「切換電流 Ic vs B」前 8 個參數有 5 個不能用。"""
+        fr = self.param_frame
+        widgets = getattr(self, "_param_widgets", None) or {}
+        hide = self._unused_now() & set(widgets)
+        was = getattr(fr, "_lta_unused", None) or set()
+        adv = getattr(self, "_adv", None) or {}
+        closed = set(getattr(self, "_sec_hidden_keys", None) or ())
+        if adv.get("keys") and not self._adv_open(adv.get("store")):
+            closed |= set(adv["keys"])
+        try:
+            for k in was - hide - closed:
+                for x in widgets.get(k, ()):
+                    if x is not None:
+                        x.grid()
+            for k in hide:
+                for x in widgets[k]:
+                    if x is not None:
+                        x.grid_remove()
+            fr._lta_unused = hide
+            for h in getattr(self, "_section_all", None) or []:      # 那一區全部都用不到 → 小標題也收
+                ks = set(self._section_keys.get(h["sec"], []))
+                in_adv = h["frame"] in (adv.get("widgets") or ()) and not self._adv_open(adv.get("store"))
+                if not in_adv and not getattr(self, "_pf_active", False):
+                    h["frame"].grid_remove() if ks and ks <= hide else h["frame"].grid()
+            every = set(getattr(self, "_unused_keys", None) or ()) & set(widgets)
+            lab = getattr(fr, "_lta_unused_lab", None)
+            if every and not self.gui_settings.get("tips_inline") and not getattr(self, "_pf_active", False) and not getattr(self, "_step_keys", None):
+                if lab is None:
+                    lab = fr._lta_unused_lab = tk.Label(fr, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), cursor="hand2", anchor="w")
+                    lab.bind("<Button-1>", lambda e: self.toggle_unused())
+                    Tooltip(lab, "這些參數要配合別的選項才有作用（例如選「描邊」才有描邊的設定）；選了會用到的方式，它們會自己出現")
+                lab.configure(text=f"▸ 還有 {len(every)} 個現在用不到的參數（點一下顯示）" if hide else f"▾ 收起 {len(every)} 個現在用不到的參數")
+                lab.grid(row=900, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+            elif lab is not None:
+                lab.grid_remove()
+        except (tk.TclError, AttributeError, KeyError):
+            _swallowed()
+
+    def toggle_unused(self, on=None):
+        """顯示 / 收起「現在用不到的參數」（這次開軟體期間、每個功能各自記）。"""
+        show = self.__dict__.setdefault("_unused_show", set())
+        store = getattr(self, "_section_store", None)
+        on = (store not in show) if on is None else bool(on)
+        show.add(store) if on else show.discard(store)
+        self._apply_adv()
+        return on
 
     def _apply_adv(self, a=None):
         """進階設定展開 / 收起；標題寫幾項、其中幾項改過（不用展開也知道有沒有動過）。"""
@@ -6627,7 +6694,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             q = defs.get(k)
             if q is not None and k in saved and str(saved[k]) != str(q.default if q.kind != "bool" else q.default):
                 changed += 1
-        txt = f"{'▾' if is_open else '▸'} 進階設定（{len(adv['keys'])} 項" + (f"，{changed} 項改過" if changed else "") + "）"
+        n_adv = len(set(adv["keys"]) - self._unused_now())
+        txt = f"{'▾' if is_open else '▸'} 進階設定（{n_adv} 項" + (f"，{changed} 項改過" if changed else "") + "）"
         try:
             adv["hdr"].configure(text=txt)
         except (tk.TclError, AttributeError):
@@ -6639,12 +6707,17 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """目前設定下沒有作用的參數變灰（例如沒勾「顯示切線面板」時，切線相關的選項），按了才不會像沒反應。"""
         a = a or self.current.get(self.category)
         if a is None or not any(q.active for q in a.params):
+            self._unused_keys = set()
             return
         try:
             p = self._params(per_item=False)
         except Exception:
             return
         mark = getattr(self, "_inactive_marks", {})
+        unused = {q.key for q in a.global_params if q.active is not None and not q.is_active(p)}
+        if unused != getattr(self, "_unused_keys", None) or getattr(self.param_frame, "_lta_unused", None) is None:
+            self._unused_keys = unused
+            self.root.after_idle(self._apply_adv)            # 用得到了 → 出現；用不到了 → 收起來
         for prm in a.global_params:
             if prm.active is None or prm.key not in getattr(self, "_param_widgets", {}):
                 continue

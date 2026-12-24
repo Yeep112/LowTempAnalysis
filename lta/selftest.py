@@ -1993,11 +1993,12 @@ def check_fit_report():
     for lo in (-9.0, 0.0, -0.2):
         v, e = [], []
         for _ in range(400):
-            b, r = HA.antisym(B, 300 * B + 30 * B ** 2 + rng.normal(0, 3, B.size))
+            R_ = 300 * B + 30 * B ** 2 + rng.normal(0, 3, B.size)
+            b, r = HA.antisym(B, R_)
             m = b >= lo
             f = PH.linfit(b[m], r[m])
             v.append(f["a"])
-            e.append(HA.antisym_slope_err(f["x"], f["resid"])[0])
+            e.append(HA.slope_err(B, R_, lo)[0])
         q = ratio(v, e)
         assert 0.85 < q < 1.17, ("霍爾", lo, q)
         out.append(q)
@@ -2196,6 +2197,90 @@ def check_startpage():
             c = CO.contrast(acc["text" if t["dark"] else "dark"], t["CARD"])
             assert c > 4.0 and CO.contrast(t["HEADER_TEXT"], t["HEADER"]) > 6, (name, key, c)
     return f"4 張範例（ΔB {dB[0]}）、{len(CO.SWATCHES)} 種配色"
+
+
+def check_hall_truth():
+    """v2.136.0：霍爾斜率和 ± 誤差對照真值：混進 R_xx、來回掃、磁場不等距（各 120 次）；磁場零點差造成的偏差估得出來；漂移會標出來。"""
+    from .analysis1d import hall as HA
+    from .core import physics as PH
+    rng, RH = np.random.default_rng(4), 300.0
+    mix = lambda b: 0.1 * (1500 + 400 * b ** 2 + 80 * np.abs(b))
+    B = np.linspace(-1, 1, 201)
+    cases = {"純霍爾": lambda: (B, RH * B), "混 10% R_xx": lambda: (B, RH * B + mix(B)),
+             "來回掃": lambda: (np.r_[B, B[::-1]], RH * np.r_[B, B[::-1]] + mix(np.r_[B, B[::-1]])),
+             "磁場不等距": lambda: (lambda b: (b, RH * b + mix(b)))(np.sort(rng.uniform(-1, 1, 201)))}
+    worst, pulls = 0.0, []
+    for name, gen in cases.items():
+        z = []
+        for _ in range(120):
+            b, r = gen()
+            r = r + rng.normal(0, 2, r.size)
+            f = PH.linfit(*HA.antisym(b, r))
+            z.append((f["a"] - RH, HA.slope_err(b, r)[0]))
+        d, e = np.array(z).T
+        pull = float(np.sqrt(np.mean((d / e) ** 2)))
+        worst = max(worst, abs(d.mean()) / RH)
+        pulls.append(pull)
+        assert abs(d.mean()) < 5e-4 * RH and 0.75 < pull < 1.3, (name, d.mean(), pull)
+    d0 = 0.02                                                   # 磁場零點差 20 mT、混很多 R_xx：斜率偏多少估得出來
+    b, r = B, RH * (B - d0) + 10 * mix(B - d0)
+    real = PH.linfit(*HA.antisym(b, r))["a"] / RH - 1
+    est = HA.even_slope(b, r) * d0 / RH
+    assert abs(real) > 0.04 and abs(abs(est) - abs(real)) < 0.2 * abs(real), (real, est)
+    drift = [HA.slope_err(B, RH * B + np.cumsum(rng.normal(0, 0.6, B.size)) + rng.normal(0, 1, B.size))[2] for _ in range(20)]
+    assert np.median(drift) > 2.0, drift                         # 漂移：放大倍數明顯大於 1（文字會說）
+    return f"偏差 ≤ {100 * worst:.3f}%；散佈／誤差 = {min(pulls):.2f}–{max(pulls):.2f}；零點差 20 mT 造成 {100 * real:+.1f}%，估計 {100 * abs(est):.1f}%"
+
+
+def check_edges_truth():
+    """v2.136.0：描出 Ic 邊界對照真值：電流點很密（1001 點）、有雜訊時以前只描得到 3 成、還有 27% 是錯的 → 先每幾點平均成一格。"""
+    from .analysis2d import ic_edges as E
+    rng = np.random.default_rng(5)
+    B = np.linspace(-7, 7, 141)
+    ic = 1.3e-6 * np.hypot(np.sinc(B / 2), 0.03)
+    out = []
+    for npt, nz, need in ((161, 5e-7, 0.95), (401, 2e-6, 0.95), (1001, 5e-7, 0.97), (1001, 2e-6, 0.95)):
+        I = np.linspace(-1.6e-6, 1.6e-6, npt)
+        V = np.array([np.sign(I) * 180.0 * np.sqrt(np.maximum(I ** 2 - c ** 2, 0)) for c in ic]) + rng.normal(0, nz, (B.size, npt))
+        r = E.trace_edges(np.repeat(I[None], B.size, 0), V, E.METHODS[0])
+        ok, big = np.isfinite(r["p"]), ic > 6e-8
+        e = np.abs(r["p"] - ic)[ok]
+        found, bad = (ok & big).sum() / big.sum(), float((e > 8e-8).mean())
+        assert found >= need and bad <= 0.05 and np.median(e) < 1.6 * r["step"], (npt, nz, found, bad, np.median(e), r["step"])
+        out.append(f"{npt} 點、{nz * 1e6:g} μV：描到 {100 * found:.0f}%、錯 {100 * bad:.0f}%")
+    I = np.linspace(-1e-6, 1e-6, 201)                            # 平常的密度、雜訊小：一點都不動（結果和以前一樣）
+    assert E.trace_edges(np.repeat(I[None], 9, 0), np.array([np.sign(I) * 180 * np.sqrt(np.maximum(I ** 2 - 25e-14, 0))] * 9), E.METHODS[0])["bin"] == 1
+    return "；".join(out)
+
+
+def _fan_data(c, v0, nz, seed=0, Bq=6.0, nv=161, nb=80):
+    """合成的石墨烯 Landau fan：R_xx 的谷在 ν = ±2、±6、±10…（c = 每 m² 每伏特的載子數）。"""
+    from .core import physics as PH
+    rng = np.random.default_rng(seed)
+    V, B = np.meshgrid(np.linspace(-40, 40, nv), np.linspace(0.2, 9, nb), indexing="ij")
+    nu = c * (V - v0) * PH.H / (PH.E * B)
+    osc = np.where(np.abs(nu) > 1, np.exp(-Bq / B) * np.cos(np.pi * (nu - 2) / 2), 0)
+    return V, B, (300 + 2500 / (1 + ((V - v0) / 2.5) ** 2)) * np.maximum(1 - 0.9 * osc, 0.05) * (1 + nz * rng.normal(size=V.shape))
+
+
+def check_landau_fit():
+    """v2.136.0：Landau fan「從谷的位置找 C 和 V₀」對照真值（電容 0.75–1.2 倍、雜訊 2%／20%）；沒有振盪、ν 選錯種類時要說不確定，不能給一個錯的答案。"""
+    from .analysis2d import landau_fan as LF
+    c0, nus = 6.7e14, [2, 6, 10, 14, 18]
+    ec, ev = 0.0, 0.0
+    for k, (c, v0) in enumerate(((1.0, 0.0), (1.2, -5.0), (0.75, 6.0))):
+        for nz in (0.02, 0.2):
+            r = LF.fan_fit(*_fan_data(c0 * c, v0, nz, seed=k), nus, c0)
+            assert r and r["sure"], (c, v0, nz, r)
+            ec, ev = max(ec, abs(r["c"] / (c0 * c) - 1)), max(ev, abs(r["V0"] - v0))
+    assert ec < 0.02 and ev < 0.5, (ec, ev)
+    n_bad = 0
+    for s in range(4):
+        r = LF.fan_fit(*_fan_data(c0, 0, 0.1, seed=s, Bq=1e9), nus, c0)
+        n_bad += bool(r and r["sure"])
+    r = LF.fan_fit(*_fan_data(c0, 0, 0.02), list(range(1, 9)), c0)          # 石墨烯的資料選「整數」
+    assert n_bad == 0 and not (r and r["sure"] and abs(r["c"] / c0 - 1) > 0.03), (n_bad, r)
+    return f"C 差 ≤ {100 * ec:.2f}%、V₀ 差 ≤ {ev:.2f} V；沒有振盪 4 次都沒有誤報"
 
 
 def check_osc_period():
@@ -8143,6 +8228,55 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             finally:
                 _pal76.win.destroy()
             assert app._find_var.get() in (app.FIND_HINT, app.FIND_SHORT)
+            _lap("現在用不到的參數收起來、沒有回程時不畫空的圖")
+            # v2.136.0（使用者 2026-12-24 同意）：目前設定用不到的參數原地收起來，選了會用到的方式就自己出現
+            _sel136, _cat136, _cur136 = [int(i_) for i_ in app.tree.selection()], app.category, dict(app.current)
+            try:
+                from .analysis1d import sweep_compare as _SC136
+                _r136 = next(r_ for r_ in app.db.runs() if r_.is_2d and r_.condition == "field")
+                app.select_run_ids([_r136.run_id])
+                app.features.select("切換電流 Ic vs B（磁場）")
+                root.update()
+                _a136 = app.current["2D"]
+                _st136 = app.saved_params.get(_a136.store_key)
+                _st136 = dict(_st136) if _st136 is not None else None
+                _q136 = next(q_ for q_ in _a136.params if q_.key == "ic_method")
+                _seen = lambda: {k_ for k_, (l_, w_) in app._param_widgets.items() if (w_ if w_ is not None else l_).grid_info()}
+                for _c136, _in136, _out136 in ((_q136.choices[0], "thr", "ic_win"), (_q136.choices[1], "ic_win", "thr"), (_q136.choices[2], "edge_method", "ic_win")):
+                    app.set_params({"ic_method": _c136})
+                    root.update()
+                    app._refresh_active()
+                    root.update()
+                    assert _in136 in _seen() and _out136 not in _seen(), (_c136, sorted(_seen()))
+                assert "用不到" in app.param_frame._lta_unused_lab.cget("text")
+                assert app.toggle_unused() and "ic_win" in _seen(), "點「還有 N 個」沒有顯示出來"
+                assert not app.toggle_unused() and "ic_win" not in _seen()
+                assert app.reveal_param("ic_win") and "ic_win" in _seen(), "從搜尋跳過來要看得到"
+                app.toggle_unused(False)
+                if _st136 is None:
+                    app.saved_params.pop(_a136.store_key, None)
+                else:
+                    app.saved_params[_a136.store_key] = _st136
+                app._panel_cache = {}
+                app._build_params()
+                # 沒有回程：不畫空的座標軸，寫要選什麼、給按鈕
+                _one136 = next(r_ for r_ in app.db.runs() if not r_.is_2d and r_.mode not in ("transfer", "voltage_bias"))
+                app.select_run_ids([_one136.run_id])
+                app.features.select(_SC136.NAME)
+                app.plot()
+                root.update()
+                assert not [ax_ for ax_ in app.fig.axes if ax_.axison], "沒有東西可以比較時不要畫空的座標軸"
+                assert app.result.actions and "來回掃" in app.result.actions[0][0], app.result.actions
+                _got136 = _SC136.select_return_runs(app)
+                assert _got136 is None or [int(i_) for i_ in app.tree.selection()] == [_got136], _got136
+            finally:
+                for _c136 in ("1D", "2D"):                      # 兩邊原本選的功能都放回去
+                    app.current[_c136] = _cur136[_c136]
+                if _sel136:
+                    app.select_run_ids(_sel136)
+                app.features.select(_cur136[_cat136].name)
+                root.update()
+                assert app.category == _cat136, (app.category, _cat136)
             _lap("同一類的參數放一起")
             # 使用者 2026-12-15：同一類功能放一起比較好找 →「對準磁場中心 B₀」「色階」「右邊的切線」各一區、上面有小標題
             app._panel_cache = {}                           # 重建參數區（不用快取）
@@ -11194,6 +11328,9 @@ def main(gui=True, log=print, only=None):
         rep.check("起始頁的範例、單色圖示、配色", check_startpage)
         rep.check("開啟舊檔（最近 10 個、位置）、量過的 notebook、左欄圖示名稱", check_recent_files)
         rep.check("振盪週期 ΔB（Fraunhofer、SQUID、色圖）、SdH 頻率：對照已知答案", check_osc_period)
+        rep.check("霍爾斜率和誤差：混 R_xx、不等距、漂移、零點差（對照已知答案）", check_hall_truth)
+        rep.check("描出 Ic 邊界：電流點很密、雜訊大（對照已知答案）", check_edges_truth)
+        rep.check("Landau fan：從谷的位置找 C 和 V₀（對照已知答案）", check_landau_fit)
         rep.check("FET：Vth、gm、SS、on/off 對照已知答案（有雜訊）", check_fet_truth)
         rep.check("Ic vs T 擬合：mA、μA、nA 的樣品都算得對", check_ic_T_scale)
         rep.check("磁場軸平移：文字結果寫原本和平移後的原點", lambda: check_origin_note(db, runs))

@@ -97,5 +97,6 @@ def _hysteresis(ax, items, curves, sx, sy, xl, yl):
     ax.set_ylabel(f"Δ{name}（去 − 回）" + (f" ({u}" if u else ""), fontsize=8)
     ax.set_xlabel(xl)
     if not any_drawn:
+        ax.set_yticks([])                                 # 沒有東西：不畫 0–1 的刻度（v2.136.0）
         ax.text(0.5, 0.5, "沒有回程可以相減", ha="center", va="center", transform=ax.transAxes, color="0.5")
     return out

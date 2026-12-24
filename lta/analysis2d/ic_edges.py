@@ -436,6 +436,47 @@ def _despike(y, k):
     return out
 
 
+GRID = 160                                       # 描邊用的電流格數（v2.136.0）：找亮線、往兩邊追都是照「幾格」算的
+
+
+def _bin_rows(rows, b):
+    """每 b 個電流點平均成一格，重算 dV/dI。"""
+    if b < 2:
+        return rows
+    out = []
+    for r in rows:
+        m = r[0].size // b if r is not None else 0
+        if m < 7:
+            out.append(r)
+            continue
+        off = (r[0].size - m * b) // 2
+        I, V = (a[off:off + m * b].reshape(m, b).mean(axis=1) for a in r[:2])
+        out.append((I, V, np.gradient(V, I)))
+    return out
+
+
+def grid_bin(rows):
+    """要幾個點平均成一格。電流點很密時，一格的 dV/dI 雜訊很大、轉變也跨很多格，照格數找會漏掉或找錯
+    （答案已知的資料：1001 點、2 μV 雜訊，找到的列從 31 % 變成 100 %）→ 平均到大約 GRID 格。
+    雜訊比「正常態 − 超導」的電阻差還大時再加倍（至少留 80 格）。不到 GRID × 1.5 點、雜訊不大 → 1（和以前一樣）。"""
+    good = [r for r in rows if r is not None]
+    if not good:
+        return 1
+    n = int(np.median([r[0].size for r in good]))
+    b = max(1, int(round(n / GRID))) if n > 1.5 * GRID else 1
+    ratio = []
+    for I, V, R in good[:: max(1, len(good) // 40)]:
+        st = float(np.median(np.diff(I))) * b
+        sig = 1.4826 * float(np.median(np.abs(np.diff(V, 2)))) / np.sqrt(6.0) / np.sqrt(b)
+        far = np.abs(I) >= 0.8 * np.max(np.abs(I))
+        slope = [np.polyfit(I[m], V[m], 1)[0] for m in (far & (I > 0), np.abs(I) <= 0.1 * np.max(np.abs(I))) if m.sum() >= 3]
+        if len(slope) == 2 and st > 0 and slope[0] > slope[1]:
+            ratio.append(sig / (np.sqrt(2.0) * st) / (slope[0] - slope[1]))
+    if ratio and np.median(ratio) > 0.8 and n // (2 * b) >= 80:
+        b *= 2
+    return b
+
+
 def trace_edges(I, V, method=METHODS[0], thr_V=5e-5, min_step=0.15, track=6, despike=3, smooth=0):
     """2D 的 I（N_慢 × N_快，SI）、V → 每一列的邊界：dict(p=Ic+（正）, n=Ic−（負）, fp, fn=旗標, wp, wn=邊界不明顯,
     start=從哪一列開始追)。旗標：0 好、1 不超導、2 找不到、3 突出的點（拿掉）。
@@ -443,7 +484,10 @@ def trace_edges(I, V, method=METHODS[0], thr_V=5e-5, min_step=0.15, track=6, des
     I, V = np.asarray(I, float), np.asarray(V, float)
     n = I.shape[0]
     rows = [_row(I[k], V[k], smooth) for k in range(n)]
-    res = {}
+    b = grid_bin(rows)
+    rows = _bin_rows(rows, b)
+    steps = [float(np.median(np.diff(r[0]))) for r in rows if r is not None]
+    res = {"bin": b, "step": float(np.median(steps)) if steps else float("nan")}
     for sgn, key in ((1, "p"), (-1, "n")):
         ic = np.full(n, np.nan)
         fl = np.full(n, 2, int)
@@ -736,7 +780,16 @@ def extract(it, p, shift=None):
     apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""))
     return dict(v=v, S=S, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], wp=tr["wp"], wn=tr["wn"],
                 raw_p=tr["raw_p"], raw_n=tr["raw_n"], note=sweep_note(m.fast.values[0]), own=own,
-                env_w=env_width(p, S), start=(tr.get("start_p"), tr.get("start_n")))
+                env_w=env_width(p, S), start=(tr.get("start_p"), tr.get("start_n")), bin=tr["bin"], step=tr["step"])
+
+
+def grid_text(ex):
+    """一格多大、有沒有先平均：Ic 大約準到這個程度。"""
+    if not np.isfinite(ex.get("step", np.nan)):
+        return ""
+    from ._common import fmt_current
+    b = int(ex.get("bin") or 1)
+    return f"Ic 大約準到一格電流（{fmt_current(ex['step'])}" + (f"；電流點很密或雜訊大，每 {b} 點先平均成一格" if b > 1 else "") + "）"
 
 
 def flags_text(fl):
@@ -812,6 +865,8 @@ def ic_edges(fig, items, p):
                      + f"；最大 |Ic| = {fmt_current(np.nanmax(np.abs(y)) if np.isfinite(y).any() else np.nan)}")
         if np.isfinite(y).any():
             cards.append((f"|Ic{'+' if key == 'p' else '−'}| 最大", fmt_current(float(np.nanmax(np.abs(y))))))
+    if grid_text(ex):
+        lines.append(grid_text(ex))
     n_leg = len(ax.get_legend_handles_labels()[1])
     ax.legend(fontsize=7, loc="lower left", ncol=2 if n_leg >= 4 else 1)   # v2.79.0：項目多時排兩欄，少蓋住色圖
     ax.set_title(f"run {rid}：Ic 邊界（點一下描錯的點排除 / 放回）", fontsize=10)

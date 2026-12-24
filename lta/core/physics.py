@@ -43,7 +43,7 @@ def fmt_pm(v, dv, unit="", digits=3):
         return "—"
     if dv is None or not np.isfinite(dv) or dv <= 0 or dv < 1e-7 * abs(v):
         return f"{v:.{digits + 1}g}{u}"
-    e = int(np.floor(np.log10(abs(v)))) if v else 0
+    e = int(np.floor(np.log10(max(abs(v), dv))))             # 誤差比數值大：照誤差的大小寫（以前會寫成 (3 ± 5316)×10⁻⁶）
     sc = 10.0 ** e if abs(e) >= 4 else 1.0
     vv, dd = v / sc, dv / sc
     nd = min(max(0, 1 - int(np.floor(np.log10(dd)))), 8)
