@@ -8024,7 +8024,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             # 重畫後版面可能動了一點（Mac 雲端）：框的像素位置用新的座標軸重算，才會框到同樣那幾點
             (_qx0, _qy0), (_qx1, _qy1) = (_ax.transData.transform((_x0, min(_ys) - 1e-12)),
                                           _ax.transData.transform((_x1, max(_ys) + 1e-12)))
-            assert _tool.toggle_box(_ax, _qx0 - 1, _qy0 - 1, _qx1 + 1, _qy1 + 1)[0] == "放回"
+            _hit = _tool._in_box(_ax, _qx0 - 1, _qy0 - 1, _qx1 + 1, _qy1 + 1)
+            _same = _tool.points and _tool.points[0][3] is _ax
+            _why = (f"框 {_qx0:.1f},{_qy0:.1f}～{_qx1:.1f},{_qy1:.1f}；要 {len(_want)} 點、框到 {len(_hit)} 點；多的 {sorted(set(_hit) - set(_want))[:6]}；"
+                    f"座標軸 {_ax.bbox.bounds}、範圍 {_ax.get_xlim()} {_ax.get_ylim()}；畫布 {app.canvas.get_width_height()}／"
+                    f"{app.canvas.get_tk_widget().winfo_width()}×{app.canvas.get_tk_widget().winfo_height()}；同一個座標軸 {_same}；"
+                    f"圖上 {len(app.fig.axes)} 個座標軸；現在 {app.current_param('edge_exclude')}")
+            _tb = _tool.toggle_box(_ax, _qx0 - 1, _qy0 - 1, _qx1 + 1, _qy1 + 1)
+            assert _tb[0] == "放回", (_tb, _why)
             _plot_done()
             assert not str(app.current_param("edge_exclude") or "").strip(), (app.current_param("edge_exclude"), _want)
             # 只有這一筆另外設：小視窗按「好」→ 寫進「每一筆另外設」
@@ -11913,6 +11920,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert app.copy_figure(vector=True), app.status_var.get()
                 assert u32.IsClipboardFormatAvailable(u32.RegisterClipboardFormatW("image/svg+xml")), "沒有 SVG"
             if out:                                   # 存圖：指定 8.5 × 6 cm，畫面上的圖大小不能變
+                if not app.fig.axes:                  # 前面在搜尋框打過字：選取可能清掉了、圖不見（看時間點）→ 選回來再測
+                    app.tree.selection_set([str(runs["map"][0])])
+                    _plot_done()
                 before = tuple(app.fig.get_size_inches())
                 path = os.path.join(out, "export.png")
                 app._export_figure(app.fig, path, ex=dict(mode="fixed", w_cm=8.5, h_cm=6.0, font="8 pt"))
