@@ -1466,6 +1466,15 @@ class RowTip:
     def _show(self, row, x, y):
         self.job = None
         self._pos = (x, y)
+        if self.win is not None:                     # 還有上一個：先關掉（不然會留在畫面上）
+            try:
+                self.win.destroy()
+            except Exception:
+                _swallowed()
+            self.win = None
+        if not self._still(row):                     # 等的時候清單捲走了：那一列已經不在滑鼠下面
+            self.row = None
+            return
         try:
             text = self.text_for(row)
         except Exception:
@@ -1490,8 +1499,35 @@ class RowTip:
             w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
             yy = y + 18 if y + 18 + h < sh - 40 else max(y - h - 12, 0)      # 底部放不下就放到滑鼠上方
             self.win.wm_geometry(f"+{min(x + 14, sw - w - 8)}+{yy}")
+            self.tree.after(250, lambda w_=self.win: self._watch(w_, row))
         except Exception:
+            if self.win is not None:
+                try:
+                    self.win.destroy()
+                except Exception:
+                    _swallowed()
             self.win = None
+
+    def _still(self, row):
+        """滑鼠現在還在那一列上嗎（清單用捲軸、鍵盤、重新整理捲走時，滑鼠沒動也會換列）。"""
+        t = self.tree
+        try:
+            return t.identify_row(t.winfo_pointery() - t.winfo_rooty()) == row
+        except Exception:
+            return False
+
+    def _watch(self, win, row):
+        """提示開著時每 0.25 秒看一次：滑鼠下面已經不是那一列 → 收起來（v2.143.0：以前會留著別筆的小圖）。"""
+        if self.win is not win or win is None:
+            return
+        try:
+            if self._still(row):
+                self.tree.after(250, lambda: self._watch(win, row))
+            else:
+                self.hide()
+                self.row = None
+        except Exception:
+            _swallowed()
 
     def hide(self, e=None):
         if self.job is not None:
@@ -1555,20 +1591,30 @@ class Flow(tk.Frame):
             if not gone:
                 alive.append((g, r))
         self.groups = alive
+        shown = []
+        for g, r in alive:                             # 裡面的元件全部收起來的群組不佔位置（Tk 會留著原本的大小，以前空一整列；v2.143.0）
+            try:
+                empty = bool(g.winfo_children()) and not (g.pack_slaves() or g.grid_slaves() or g.place_slaves())
+            except (tk.TclError, AttributeError):
+                empty = False
+            if empty:
+                g.place_forget()
+            else:
+                shown.append((g, r))
         if width <= 1:
             width = int(self.winfo_reqwidth() or 600) if isinstance(self.winfo_reqwidth(), int) else 600
         sizes = []
-        for g, right in self.groups:
+        for g, right in shown:
             try:
                 sizes.append((int(g.winfo_reqwidth()), int(g.winfo_reqheight())))
             except (tk.TclError, TypeError, ValueError):
                 sizes.append((100, 24))
-        key = (width, tuple(sizes))
+        key = (width, tuple(sizes), tuple(str(g) for g, _r in shown))
         if key == self._last:
             return
         self._last = key
         rows, row, x = [], [], self.gap // 2
-        for (g, right), (w, h) in zip(self.groups, sizes):
+        for (g, right), (w, h) in zip(shown, sizes):
             if row and x + w > width - self.gap // 2:
                 rows.append(row)
                 row, x = [], self.gap // 2

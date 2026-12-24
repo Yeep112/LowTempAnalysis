@@ -5,7 +5,7 @@ from __future__ import annotations
 NEXT = {
     # 1D
     "曲線（IV / VI）": ["微分 dV/dI · dI/dV"],
-    "微分 dV/dI · dI/dV": ["微分 dV/dI 對 V", "轉折點追蹤 + I vs T（log dV/dI 台階）"],
+    "微分 dV/dI · dI/dV": ["微分 dV/dI 對 V", "轉折點追蹤 + I vs T（log dV/dI 台階）", "峰的半高寬 FWHM 對 T"],
     "轉折點追蹤 + I vs T（log dV/dI 台階）": ["Ic vs T 擬合（power law / AB / SNS）"],
     "IV 轉折點 + Ic vs T（二次微分）": ["Ic vs T 擬合（power law / AB / SNS）"],
     # 2D：看資料 → 切線
@@ -21,7 +21,7 @@ NEXT = {
 }
 
 
-def next_steps(name, available=None, limit=2):
+def next_steps(name, available=None, limit=3):
     """name 的下一步（available：目前清單上有的功能名稱；None = 不過濾）。"""
     out = [n for n in NEXT.get(name, []) if available is None or n in available]
     return out[:limit]
@@ -54,7 +54,7 @@ MERGES = [
 RAIL = {
     "1D": [("IV 曲線", "∿", "IV 曲線"), ("lock-in", "〰", "lock-in"), ("FFT", "ƒ", "FFT"), ("直方圖", "▥", "直方圖"), ("上下掃", "⇄", "上下掃"),
            ("背景相減", "⊖", "扣背景"), ("線性化", "╱", "線性化"), ("dV/dI 對 V", "⫶", "MAR"), ("找轉折點", "◈", "轉折點"),
-           ("Ic vs T", "↘", "Ic(T)"), ("電阻 R", "Ω", "電阻"), ("過剩電流", "⊿", "I_exc"), ("降溫曲線", "↧", "T_c"),
+           ("Ic vs T", "↘", "Ic(T)"), ("峰的半高寬", "∩", "半高寬"), ("電阻 R", "Ω", "電阻"), ("過剩電流", "⊿", "I_exc"), ("降溫曲線", "↧", "T_c"),
            ("轉移曲線", "⌐", "FET"), ("TLM", "≣", "TLM"), ("霍爾", "⊥", "霍爾")],
     "2D": [("色圖 + ", "▦", "色圖"), ("FFT", "ƒ", "FFT"), ("指定位置的 IV", "≋", "切線疊圖"), ("跨 run", "⇶", "跨 run"),
            ("指定位置切線", "◈", "切線轉折"), ("切換電流 Ic vs B", "↯", "Ic(B)"), ("描出 Ic", "⌇", "描邊界"), ("多筆 Ic", "≡", "多筆 Ic"),

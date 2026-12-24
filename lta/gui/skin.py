@@ -193,12 +193,13 @@ def apply(style, accent):
             _put(tk_, master, f"{kind}:0a", _check(kind, False, a["main"], T.CARD, a["main"]))
             _put(tk_, master, f"{kind}:1", _check(kind, True, a["main"], T.CARD, a["main"], a.get("on", "#ffffff")))
             _put(tk_, master, f"{kind}:1d", _check(kind, True, T.mix_color(a["main"], T.CARD, 0.6), T.CARD, T.BORDER))
-        thumb = T.mix_color(T.BORDER, T.TEXT, 0.16)
-        for o, w, h in (("v", 10, 40), ("h", 40, 10)):
-            _put(tk_, master, f"{o}thumb:n", _thumb(w, h, thumb))
-            _put(tk_, master, f"{o}thumb:a", _thumb(w, h, T.mix_color(thumb, T.TEXT, 0.35)))
+        thumb = T.mix_color(T.BORDER, T.TEXT, 0.34)                 # v2.143.0：深一點、軌道有底色，一眼看得出捲到哪裡
+        rail = T.mix_color(T.CARD, T.BORDER, 0.55)
+        for o, w, h in (("v", 12, 32), ("h", 32, 12)):              # 長的那一邊 = 滑塊最短的長度：幾百筆時也抓得到
+            _put(tk_, master, f"{o}thumb:n", _thumb(w, h, thumb, rail))
+            _put(tk_, master, f"{o}thumb:a", _thumb(w, h, T.ACCENTS["1D"]["main"], rail))
             _put(tk_, master, f"{o}thumb:d", _thumb(w, h, T.CARD))
-            _put(tk_, master, f"{o}trough", _thumb(w, h, T.CARD))
+            _put(tk_, master, f"{o}trough", _thumb(w, h, rail))
         _put(tk_, master, "tab:n", plate(60, 30, 0, T.BG, T.BG))
         _put(tk_, master, "tab:a", plate(60, 30, 7, T.mix_color(T.BG, T.CARD, 0.6), T.BG))
         _put(tk_, master, "tab:s", _tab(a["main"]))
@@ -237,13 +238,18 @@ def apply(style, accent):
     return True
 
 
-def _thumb(w, h, color):
+def _thumb(w, h, color, under=None):
+    """捲軸的滑塊、軌道：圓角的長條；under = 滑塊後面軌道的顏色（滑塊的角落才接得上）。"""
     from PIL import Image, ImageDraw
     W, H = max(T.px(w), 6), max(T.px(h), 6)
     im = Image.new("RGB", (W * SS, H * SS), _hex(T.CARD))
     m = 2.0 * SS * T.PX
     r = (min(W, H) * SS - 2 * m) / 2
-    ImageDraw.Draw(im).rounded_rectangle((m, m, W * SS - 1 - m, H * SS - 1 - m), radius=r, fill=_hex(color))
+    d = ImageDraw.Draw(im)
+    if under is not None:                                 # 軌道是直的穿過去，滑塊蓋在上面
+        box = (m, 0, W * SS - 1 - m, H * SS) if H >= W else (0, m, W * SS, H * SS - 1 - m)
+        d.rectangle(box, fill=_hex(under))
+    d.rounded_rectangle((m, m, W * SS - 1 - m, H * SS - 1 - m), radius=r, fill=_hex(color))
     return im.resize((W, H), Image.LANCZOS)
 
 
@@ -285,8 +291,9 @@ def _elements(style, im):
     for o in "vh":
         b = T.px(4)
         bb = (0, T.px(8)) if o == "v" else (T.px(8), 0)
-        make(f"Lta.{o}thumb", f"{o}thumb:n", ("disabled", f"{o}thumb:d"), ("active", f"{o}thumb:a"), ("pressed", f"{o}thumb:a"), border=bb, sticky="nsew", padding=0)
-        make(f"Lta.{o}trough", f"{o}trough", border=b, sticky="nsew", padding=0)      # 沒寫 padding = 用 border：捲軸會胖一倍、圖變窄
+        # 名字最後一段一定要是 thumb / trough：ttk 照名字找滑塊來擺位置、判斷按到哪裡（v2.141.0 取成 vthumb → 滑塊永遠整條、拖不動）
+        make(f"Lta{o}.thumb", f"{o}thumb:n", ("disabled", f"{o}thumb:d"), ("active", f"{o}thumb:a"), ("pressed", f"{o}thumb:a"), border=bb, sticky="nsew", padding=0)
+        make(f"Lta{o}.trough", f"{o}trough", border=b, sticky="nsew", padding=0)      # 沒寫 padding = 用 border：捲軸會胖一倍、圖變窄
     make("Lta.tab", "tab:n", ("selected", "tab:s"), ("active", "tab:a"), border=(T.px(12), T.px(10), T.px(12), T.px(6)), sticky="nsew", width=1, height=1, padding=0)
 
 
@@ -314,8 +321,8 @@ def _layouts(style):
         ("Spinbox.padding", {"sticky": "nswe", "children": [("Spinbox.textarea", {"sticky": "nswe"})]})]})])
     for name, k in (("TCheckbutton", "check"), ("TRadiobutton", "radio")):
         lay(name, [("Checkbutton.padding", {"sticky": "nswe", "children": [(f"Lta.{k}", {"side": "left", "sticky": ""}), ("Checkbutton.label", {"side": "left", "sticky": "nswe"})]})])
-    lay("Vertical.TScrollbar", [("Lta.vtrough", {"sticky": "nswe", "children": [("Lta.vthumb", {"expand": "1", "sticky": "nswe"})]})])
-    lay("Horizontal.TScrollbar", [("Lta.htrough", {"sticky": "nswe", "children": [("Lta.hthumb", {"expand": "1", "sticky": "nswe"})]})])
+    lay("Vertical.TScrollbar", [("Ltav.trough", {"sticky": "nswe", "children": [("Ltav.thumb", {"expand": "1", "sticky": "nswe"})]})])
+    lay("Horizontal.TScrollbar", [("Ltah.trough", {"sticky": "nswe", "children": [("Ltah.thumb", {"expand": "1", "sticky": "nswe"})]})])
     lay("TNotebook.Tab", [("Lta.tab", {"sticky": "nswe", "children": [("Notebook.padding", {"sticky": "nswe", "children": [("Notebook.label", {"side": "top", "sticky": ""})]})]})])
 
 

@@ -560,7 +560,7 @@ def action_map(app):
             "basket": app.open_basket, "sampleview": app.open_sample_overview, "dark": app.toggle_dark, "rowsside": app.set_rows_side, "undock": app.undock_figure,
             "stylepreset": lambda: app.status("「🎨 樣式」那一列最前面的下拉選單：螢幕／論文／簡報", "info"),
             "health": lambda: app.status("清單「量測」欄後面有 △ 的那幾筆可能有問題：滑鼠移到那一列看原因", "info"),
-            "onlychanged": lambda: app.set_only_changed(), "midfocus": lambda: app.mid_focus("list"),
+            "onlychanged": lambda: app.set_only_changed(), "midfocus": lambda: app.mid_focus("list"), "figtitle": lambda: app.focus_title(),
             "treecols": lambda: app.tree_cols_menu(app.tree.winfo_rootx() + 40, app.tree.winfo_rooty() + 10),
             "cardtable": lambda: app.copy_cards("excel"),
             "numfmt": lambda: app.status("數字欄可以打 1e-9、1n、1 nA、2.5k、500μ（參數名稱有單位就換成那個單位）", "info"),

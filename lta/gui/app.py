@@ -1685,6 +1685,23 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.export_cb.bind("<<ComboboxSelected>>", self._on_export_choice)
         ttk.Button(exr, text="⚙ 存圖設定", style="Small.TButton", command=self.edit_export).pack(side="left", padx=(6, 0))
         self._refresh_export_choice()
+        # v2.143.0（使用者 2026-12-24「疊圖設定那邊 設定標題的功能要保留 不要移除」）：標題直接放在圖例、顏色、排序這一列，任何模式都看得到
+        g = self._title_row = disp.group()
+        tk.Label(g, text="標題", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
+        self.title_var = tk.StringVar()
+        self.title_entry = ttk.Entry(g, textvariable=self.title_var, width=18, font=T.font(9))
+        self.title_entry.pack(side="left")
+        for k_ in ("<Return>", "<KP_Enter>"):
+            self.title_entry.bind(k_, lambda e: (self.set_fig_title(self.title_var.get()), "break")[1])
+        self.title_entry.bind("<FocusOut>", lambda e: self.set_fig_title(self.title_var.get(), quiet=True), add="+")
+        self.title_entry.bind("<Escape>", lambda e: (self._sync_title(force=True), "break")[1])
+        Tooltip(self.title_entry, lambda: "圖的標題（疊圖也可以設）：打好按 Enter；清空 = 自動；打「-」= 不顯示。\n"
+                                          "疊圖的幾筆名稱不一樣時，自動的標題是空白的，要自己打。\n"
+                                          + ("現在改的是：這個分析的所有圖" if self.label_scope() == "analysis" else "現在改的是：只有這張圖（同樣這幾筆 run）")
+                                          + "（按 ✎ 可以換、改軸標籤）")
+        b_t = ttk.Button(g, text="✎", width=3, style="Small.TButton", command=self.edit_labels)
+        b_t.pack(side="left", padx=(4, 0))
+        Tooltip(b_t, "標題、軸標籤與每張子圖的範圍；也可以選「這個分析的所有圖」都用同一個標題")
 
         btn = tk.Frame(prm, bg=T.CARD)
         btn.pack(side="bottom", fill="x", pady=(8, 0), before=disp)
@@ -2841,6 +2858,54 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if saved in names or (" · " in saved and saved.startswith("run ") and saved.split(" · ", 1)[1] in names):
                 saved = ""
         return (saved or auto), auto, bool(saved)
+
+    def _sync_title(self, a=None, items=None, force=False):
+        """左邊「標題」欄位寫現在這張圖的標題；正在打字時不動它。"""
+        if not hasattr(self, "title_var"):
+            return
+        try:
+            if not force and self.root.focus_get() is self.title_entry:
+                return
+        except (KeyError, tk.TclError):
+            pass
+        a = a or self.current[self.category]
+        shown = self._suptitle_for(a, items)[0]
+        self._title_shown = shown
+        self.title_var.set(shown)
+
+    def focus_title(self):
+        """Ctrl+K「圖的標題」：游標放到「標題」那一格（收起來時改開 ✎ 視窗）。"""
+        if self.title_entry.winfo_ismapped():
+            self.title_entry.focus_set()
+            self.title_entry.icursor("end")
+            self.status("打標題，按 Enter 套用；清空 = 自動", "info")
+            return True
+        self.edit_labels()
+        return False
+
+    def set_fig_title(self, text, quiet=False):
+        """改整張圖的標題（左邊「標題」欄位）：清空或和自動的一樣 → 回到自動。和 ✎ 視窗存在同一個地方。回傳有沒有改。"""
+        text = " ".join(str(text or "").split())
+        if text == str(getattr(self, "_title_shown", "") or "").strip():
+            return False
+        if not getattr(self, "last_items", None):
+            if not quiet:
+                self.status("先畫出圖，再設定標題", "warn")
+            return False
+        a = self.current[self.category]
+        own = "" if text == self.auto_title() else text
+        if own and self.label_scope() == "plot":
+            self._plot_labels(a, create=True)["suptitle"] = own
+        else:                                            # 這個分析的所有圖、或回到自動：這張圖自己的也拿掉
+            self._drop_plot_labels(a, keys=("suptitle",))
+            if own or (self.labels.get(a.name) or {}).get("suptitle"):
+                self.labels.setdefault(a.name, {})["suptitle"] = own
+        self._save_per_run()
+        self._title_shown = own or self.auto_title()
+        self.title_var.set(self._title_shown)
+        self.status(f"標題：{own}" if own else "標題回到自動", "ok")
+        self.plot()
+        return True
 
     def _drop_dup_titles(self):
         """v2.112.0：圖的大標題已經寫了「run 9 · 1.6 K」，子圖又只寫「run 9」→ 重複的那一行拿掉（只有一張子圖有標題、
@@ -11361,6 +11426,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if partial:
                 return
             self.result, self.last_items = res, items
+            self._sync_title(a, items)
             self._attach_tools(res)
             if res.on_click:
                 h = self._wrap_click(res.on_click, self.toolbar)

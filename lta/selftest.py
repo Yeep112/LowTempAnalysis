@@ -1739,6 +1739,69 @@ def check_fx():
     return f"漸層 {len(r)} 色、圓角 {cuts}、主題 {len(THEME_PRESETS)} 套"
 
 
+def check_peak_width():
+    """v2.143.0：半高寬對照真值（Gauss、Lorentz、兩側的底不一樣高、有雜訊），± 誤差合理，太窄的要標成被量測間隔限制，旁邊有大 100 倍的峰也要找得到。"""
+    from .core import peakwidth as PW
+    from .analysis1d._common import compute_derivative, METHODS
+    from .analysis1d import peak_width as W
+    rng = np.random.default_rng(3)
+    dx = 0.5
+    x = np.arange(-250, 250 + dx / 2, dx)
+    fine = np.arange(-250, 250.001, 0.01)
+
+    def deriv(a, b):
+        return compute_derivative(a, b, METHODS[0], 11, 3, True)
+
+    def one(w, shape="g", step=0.0, sig=0.01, big=0.0, c=60.0):
+        u = (fine - c) / w
+        d = (np.exp(-4 * np.log(2) * u ** 2) if shape == "g" else 1 / (1 + 4 * u ** 2)) + step * (fine > c)
+        d = d + big * np.exp(-((fine - 134) / 1.5) ** 2)
+        V = np.interp(x, fine, np.cumsum(d) * 0.01) + rng.normal(0, sig * dx / np.sqrt(2), x.size)
+        xd, dd = deriv(x, V)
+        k = PW.track([(xd, dd)], 1)[0]
+        assert k is not None, ("找不到峰", w, shape, step, sig, big)
+        return PW.measure(xd, dd, k, res=PW.width_of_step(deriv, dx))
+    worst = 0.0
+    for w, shape, step, sig in ((10, "g", 0, 0.01), (10, "l", 0, 0.01), (5, "g", 0, 0.03), (3, "g", 0.1, 0.02), (10, "g", 0.2, 0.01), (10, "g", 0, 0.05)):
+        got = [one(w, shape, step, sig, c=60 + rng.uniform(-0.5, 0.5) * dx) for _ in range(40)]
+        f = np.array([q["fwhm"] for q in got])
+        e = np.array([q["err"] for q in got])
+        bias = abs(f.mean() / w - 1)
+        worst = max(worst, bias)
+        assert bias < 0.03, (w, shape, step, sig, f.mean())
+        assert 0.6 < np.median(e) / max(np.std(f), 1e-9) < 3.5 and not any(q["limited"] for q in got), (w, shape, np.median(e), np.std(f))
+        assert abs(got[0]["x0"] - 60) < 0.3 * w
+    lim = [one(0.05, sig=0.001) for _ in range(5)]                       # 一格之內跳上去：寬度 = 量測間隔，要說是上限
+    assert all(q["limited"] and 0.9 * dx < q["fwhm"] < 2 * dx for q in lim), [(q["fwhm"], q["limited"]) for q in lim]
+    assert abs(one(5, big=100.0)["fwhm"] - 5) < 0.3, "旁邊有高 100 倍的峰也要量得到"
+    sg = PW.width_of_step(lambda a, b: compute_derivative(a, b, METHODS[1], 11, 3, True), dx)
+    assert 3 * dx < sg < 11 * dx, ("平滑後的分辨率要變差", sg)
+    # 追同一個峰：位置隨溫度往內移；手動指定、不要這一筆
+    cur = []
+    for c in (80, 76, 70, 62, 52):
+        d = 20 * np.exp(-((fine - c) / 2) ** 2) + 200 * np.exp(-((fine - 134) / 2) ** 2) + 15 * np.exp(-((fine + 30) / 2) ** 2)
+        cur.append(deriv(x, np.interp(x, fine, np.cumsum(d) * 0.01) + rng.normal(0, 0.05, x.size)))
+    at = [cur[i][0][k] for i, k in enumerate(PW.track(cur, 1))]
+    assert np.allclose(at, (80, 76, 70, 62, 52), atol=1.0), at
+    assert np.allclose([cur[i][0][k] for i, k in enumerate(PW.track(cur, 1, rule="max"))], 134, atol=1.0)
+    assert np.allclose([cur[i][0][k] for i, k in enumerate(PW.track(cur, -1))], -30, atol=1.0)
+    ks = PW.track(cur, 1, manual={1: None, 2: 133.0})
+    assert ks[1] is None and abs(cur[2][0][ks[2]] - 134) < 1.0
+    # 逐筆設定的文字：正、負兩邊各自記，不會互相蓋掉
+    sx = 1e-6
+    t = W.set_at("", 1, "12.3 μA", sx)
+    t = W.set_at(t, -1, "-11 μA", sx)
+    assert abs(W.get_at(t, 1, sx) - 12.3e-6) < 1e-12 and abs(W.get_at(t, -1, sx) + 11e-6) < 1e-12, t
+    t = W.set_at(t, 1, "none+", sx)
+    assert W.get_at(t, 1, sx) is None and abs(W.get_at(t, -1, sx) + 11e-6) < 1e-12, t
+    assert W.get_at(W.set_at(t, 1, "", sx), 1, sx) == "" and W.get_at("12.3", 1, sx) == 12.3 * sx
+    h = W.set_at(W.set_at("", 1, "11.8 μA ~ 12.6 μA", sx), -1, "-12 μA ~ -11 μA", sx)
+    assert np.allclose(W.get_half(h, 1, sx), (11.8e-6, 12.6e-6)) and np.allclose(W.get_half(h, -1, sx), (-12e-6, -11e-6)), h
+    h = W.set_at(h, 1, "11.5 μA ~ 12.6 μA", sx)
+    assert np.allclose(W.get_half(h, 1, sx), (11.5e-6, 12.6e-6)) and h.count("~") == 2
+    return f"6 種情況平均差最多 {worst:.1%}；一格寬的峰標成上限；平滑 11 點的分辨率 {sg / dx:.1f} 格"
+
+
 def check_narrow_legend():
     """視窗很窄時，放在圖裡面、比圖寬的圖例不能把圖擠扁（v2.142.0，Mac 雲端 329 px 寬的畫布：圖只剩 7 px 寬）。"""
     from matplotlib.figure import Figure
@@ -11675,6 +11738,155 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app._axes.pop("appl_TG", None)
             app._apply_gate_roles()
             app._save_per_run()
+            _lap("捲軸拖得動、疊圖的標題")
+            from .gui.widgets import Flow as _Fl43
+            _f43 = _Fl43(root, bg="white")
+            _f43.place(x=0, y=0, width=300)
+            _ga43, _gb43 = _f43.group(), _f43.group()
+            _la43, _lb43 = tk.Label(_ga43, text="a" * 30), tk.Label(_gb43, text="b" * 30)
+            _la43.pack()
+            _lb43.pack()
+            for _ in range(3):
+                root.update()
+            _h2_43 = int(_f43.cget("height"))
+            _la43.pack_forget()
+            _f43.reflow()
+            root.update()
+            assert int(_f43.cget("height")) < 0.7 * _h2_43, "整組收起來的按鈕不能還佔一列"
+            _la43.pack()
+            root.update()
+            _f43.reflow()
+            root.update()
+            assert int(_f43.cget("height")) == _h2_43 and _ga43.winfo_ismapped(), "放回來要看得到"
+            _f43.destroy()
+            # v2.143.0（使用者 2026-12-24「可以滾動的功能消失了 檔案數量很多時沒辦法快速找到」）：v2.141.0 的滑塊永遠畫滿整條、拖不動
+            from tkinter import ttk
+            _w43 = tk.Toplevel(root)
+            _w43.geometry("320x300+60+60")
+            _tv43 = ttk.Treeview(_w43, columns=("a",), show="headings")
+            _sb43 = ttk.Scrollbar(_w43, orient="vertical", command=_tv43.yview)
+            _tv43.configure(yscrollcommand=_sb43.set)
+            _sb43.pack(side="right", fill="y")
+            _tv43.pack(side="left", fill="both", expand=True)
+            for k_ in range(394):
+                _tv43.insert("", "end", iid=str(k_), values=(f"run {k_}",))
+            for _ in range(3):
+                root.update()
+            _h43 = _sb43.winfo_height()
+            _el43 = [str(_sb43.identify(_sb43.winfo_width() // 2, y_)).split(".")[-1] for y_ in range(2, _h43 - 2, 2)]
+            assert "thumb" in _el43 and "trough" in _el43 and _el43.count("thumb") < 0.5 * len(_el43), ("滑塊要照比例、看得到位置", _h43, _el43[:8], _el43.count("thumb"))
+            assert _el43.count("thumb") * 2 >= 16, "幾百筆時滑塊也要抓得到"
+            _top43 = float(_tv43.yview()[0])
+            _y43 = 2 + 2 * (_el43.index("thumb") + _el43.count("thumb") // 2)
+            _sb43.event_generate("<ButtonPress-1>", x=_sb43.winfo_width() // 2, y=_y43)
+            _sb43.event_generate("<B1-Motion>", x=_sb43.winfo_width() // 2, y=_y43 + int(_h43 * 0.5))
+            _sb43.event_generate("<ButtonRelease-1>", x=_sb43.winfo_width() // 2, y=_y43 + int(_h43 * 0.5))
+            root.update()
+            assert 0.3 < float(_tv43.yview()[0]) - _top43 < 0.75, ("拖滑塊半條 → 清單要捲到一半左右", _top43, _tv43.yview())
+            _w43.destroy()
+            _bars43 = []
+            _todo43 = [root]
+            while _todo43:                                     # 整個視窗的捲軸：放不下的都要有滑塊和軌道
+                x_ = _todo43.pop()
+                _todo43 += x_.winfo_children()
+                if x_.winfo_class() == "TScrollbar" and x_.winfo_viewable():
+                    lo_, hi_ = x_.get()
+                    ver_ = str(x_.cget("orient")) == "vertical"
+                    len_ = x_.winfo_height() if ver_ else x_.winfo_width()
+                    if hi_ - lo_ < 0.9 and len_ > 120:
+                        names_ = {str(x_.identify(*((x_.winfo_width() // 2, p_) if ver_ else (p_, x_.winfo_height() // 2)))).split(".")[-1]
+                                  for p_ in range(1, len_ - 1, 3)}
+                        _bars43.append((str(x_), names_))
+            assert all({"thumb", "trough"} <= n_ for _p, n_ in _bars43), _bars43
+            # 滑鼠下面換了一筆 → 小圖收起來（以前捲走了還留著別筆的）
+            _rt43 = app._row_tip
+            _still43, _rt43._still = _rt43._still, lambda row: True
+            _rt43.row = str(runs["iv"][0])
+            _rt43._show(_rt43.row, 100, 100)
+            _w1_43 = _rt43.win
+            _rt43._show(_rt43.row, 100, 100)
+            assert _w1_43 is not None and not _w1_43.winfo_exists() and _rt43.win.winfo_exists(), "再顯示一次時，上一個要關掉"
+            _rt43._still = lambda row: False
+            t_end = time.time() + 2
+            while _rt43.win is not None and time.time() < t_end:
+                root.update()
+                time.sleep(0.02)
+            assert _rt43.win is None, "滑鼠下面已經不是那一筆，小圖要收起來"
+            del _rt43._still
+            # 使用者 2026-12-24「疊圖設定那邊 設定標題的功能要保留」：圖例、顏色、排序那一列直接有標題
+            app.kind_bar.select("1D")
+            wait()
+            app.features.select("曲線（IV / VI）")
+            app.tree.selection_set([str(r_) for r_ in runs["iv"][:3]])
+            _scope43 = app.label_scope()
+            app._set_label_scope("plot")
+            _plot_done()
+            assert app.title_entry.winfo_ismapped() and app.title_entry.winfo_width() > 60, "標題那一格要看得到"
+            assert len(app.last_items) == 3
+            app.title_var.set("三筆疊圖 $T$ 比較")
+            app.set_fig_title(app.title_var.get())                   # Enter、離開那一格做的就是這個
+            _plot_done()
+            assert app.fig._suptitle is not None and "三筆疊圖" in app.fig._suptitle.get_text(), "疊圖的標題沒有畫出來"
+            _plot_done()
+            assert "三筆疊圖" in app.fig._suptitle.get_text() and app.title_var.get().startswith("三筆疊圖"), "重畫之後標題要留著"
+            app.tree.selection_set([str(runs["iv"][0])])
+            _plot_done()
+            assert "三筆疊圖" not in app.title_var.get(), "只有那張疊圖用這個標題"
+            app.tree.selection_set([str(r_) for r_ in runs["iv"][:3]])
+            _plot_done()
+            assert "三筆疊圖" in app.title_var.get() and "三筆疊圖" in app.fig._suptitle.get_text(), "選回同樣幾筆，標題要回來"
+            app.set_fig_title("")
+            _plot_done()
+            assert app.title_var.get() == app.auto_title() and not (app._plot_labels(app.current["1D"]).get("suptitle")), "清空 = 回到自動"
+            app._set_label_scope("analysis")
+            app.set_fig_title("這個分析都用")
+            app.tree.selection_set([str(runs["iv"][0])])
+            _plot_done()
+            assert app.title_var.get() == "這個分析都用"
+            app.set_fig_title("")
+            app._set_label_scope(_scope43)
+            _plot_done()
+            assert app.title_var.get() == app.auto_title()
+            _lap("峰的半高寬對溫度")
+            from .analysis1d import peak_width as _PW44
+            app.kind_bar.select("1D")
+            wait()
+            app.tree.selection_set([str(r_) for r_ in runs["iv"]])
+            app.features.select(_PW44.NAME)
+            _plot_done()
+            assert "找不到明顯的峰" in app.result.text and not app.result.cards, "範例的 IV 是台階、沒有峰：不能把雜訊當成峰"
+            _legs44 = _PW44._legs
+
+            def _fake44(curves, p):                                # 換成有峰的微分曲線（位置隨溫度往內移、變寬），試圖上的操作
+                out, pd = _legs44(curves, p)
+                top_ = max(float(np.max(np.abs(x_))) for x_, _d in out)
+                return [(x_, 5 + 100 * np.exp(-4 * np.log(2) * ((np.abs(x_) - top_ * (0.6 - 0.04 * i_)) / (top_ * (0.05 + 0.01 * i_))) ** 2))
+                        for i_, (x_, _d) in enumerate(out)], pd
+            _PW44._legs = _fake44
+            _plot_done()
+            assert app.current["1D"].name == _PW44.NAME and "半高寬" in app.result.text, app.result.text[:200]
+            _pk44 = [q_ for q_ in app._draggables if app._drag_spec(q_).key == "pk_at"]
+            assert len(_pk44) >= 2 and "peak_fwhm" in app.result.export, app.result.text
+            _sp44 = app._drag_spec(_pk44[0])
+            _n44 = len(_pk44)
+            app._drag_write(_sp44, _sp44.menu[0][1](app._current_item_text(_sp44.key, _sp44.run_id)))      # 右鍵：這一筆不要
+            _plot_done()
+            assert "你選了不要" in app.result.text and len([q_ for q_ in app._draggables if app._drag_spec(q_).key == "pk_at"]) == _n44 - 1
+            app.undo()
+            _plot_done()
+            assert "你選了不要" not in app.result.text and app.current["1D"].name == _PW44.NAME
+            _hf44 = next(q_ for q_ in app._draggables if app._drag_spec(q_).key == "pk_half")
+            app.apply_drag(app._drag_spec(_hf44), float(_hf44.get_xdata()[0]) - 0.01 * abs(float(_hf44.get_xdata()[0])))
+            _plot_done()
+            assert "＊" in app.result.text and "~" in str(app._current_item_text("pk_half", app._drag_spec(_hf44).run_id)), "拖半高點 → 手動"
+            app.undo()
+            for v_ in _PW44.VIEWS:
+                app.set_params({"view": v_, "extra": True, "side": _PW44.SIDES[2], "axes": _PW44.AXES[1]})
+                _plot_done()
+                assert app.fig.axes and app.result.text, v_
+            app.set_params({"view": _PW44.VIEWS[0], "extra": False, "side": _PW44.SIDES[0], "axes": _PW44.AXES[0]})
+            _plot_done()
+            _PW44._legs = _legs44
             _lap("自動找的轉折線：方向鍵微調、固定、加一條")
             # v2.142.0（使用者 2026-12-24「自動尋找後也要能手動微調」）
             from .analysis1d import step_transitions as _TR42
@@ -12296,6 +12508,7 @@ def main(gui=True, log=print, only=None):
         rep.check("原始資料模式：處理一次先關掉、圖上的處理標籤", check_raw_mode)
         rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
         rep.check("美術：圖示、配色對比、標題列的干涉紋", check_look)
+        rep.check("峰的半高寬：對照真值、± 誤差、量測間隔的限制", check_peak_width)
         rep.check("排版：視窗窄時圖裡面的圖例不擠扁圖", check_narrow_legend)
         rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
         rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)
