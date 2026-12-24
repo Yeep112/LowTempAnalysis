@@ -18,12 +18,12 @@ from . import theme as T
 from .widgets import Tooltip
 from ..core.quiet import swallowed as _swallowed
 
-# (鍵, 標題, 會得到什麼, 功能名稱開頭, run 的實驗名稱, 是不是 2D)
+# (鍵, 標題, 會得到什麼, 功能名稱開頭, run 的實驗名稱, 用白話問的問題 = 卡片上的大字，v2.137.0)
 TILES = [
-    ("fraunhofer", "磁場色圖 → 干涉圖案", "Ic(B)、ΔB、接面有效面積", "切換電流 Ic vs B", r"IV_vs_By_.*, demo"),
-    ("iv_t", "IV 隨溫度", "超導轉變、dV/dI、Ic", "曲線 + 微分 上下對照", r"IV_I.*, demo, T_"),
-    ("tc", "降溫曲線 R(T)", "T_c、轉變寬度、RRR", "降溫曲線 R(T)", r"R_vs_T"),
-    ("fan", "閘極 × 磁場", "Landau fan、填充因子 ν", "Landau fan", r"Rxx_BG"),
+    ("fraunhofer", "磁場色圖 → 干涉圖案", "Ic(B)、ΔB、接面有效面積", "切換電流 Ic vs B", r"IV_vs_By_.*, demo", "磁場讓超導忽強忽弱？"),
+    ("iv_t", "IV 隨溫度", "超導轉變、dV/dI、Ic", "曲線 + 微分 上下對照", r"IV_I.*, demo, T_", "電流多大會撐不住？"),
+    ("tc", "降溫曲線 R(T)", "T_c、轉變寬度、RRR", "降溫曲線 R(T)", r"R_vs_T", "冷到幾度電阻消失？"),
+    ("fan", "閘極 × 磁場", "Landau fan、填充因子 ν", "Landau fan", r"Rxx_BG", "這些條紋怎麼來的？"),
 ]
 W_IMG, H_IMG = 190, 106                                    # 小圖在 100% 縮放時的大小
 
@@ -106,7 +106,7 @@ def _tile(app, parent, t, acc, scale=1.0):
         im.image = img
         im.pack(anchor="w")
         parts.append(im)
-    for w in (_lab(fr, t[1], 10, True, cursor="hand2"), _lab(fr, t[2], 8, fg=T.MUTED, cursor="hand2")):
+    for w in (_lab(fr, t[5], 10, True, cursor="hand2"), _lab(fr, t[1], 8, fg=T.MUTED, cursor="hand2")):
         w.pack(anchor="w", fill="x")
         parts.append(w)
     for w in parts:                                        # 整張卡片都可以點
@@ -152,7 +152,7 @@ def build_open(app, parent):
     acc = T.ACCENTS[app.category]
     f = tk.Frame(parent, bg=T.CARD, padx=T.px(18), pady=T.px(12))
     _lab(f, "開一個 .db，馬上看到結果", 17, True).pack(anchor="w")
-    _lab(f, "qcodes 的資料庫；只會讀，不會改到你的檔案", 9, fg=T.MUTED).pack(anchor="w", pady=(T.px(2), T.px(8)))
+    _lab(f, "量測存下來的檔案（qcodes 資料庫）。只會讀，不會改到你的檔案", 9, fg=T.MUTED).pack(anchor="w", pady=(T.px(2), T.px(8)))
     row = tk.Frame(f, bg=T.CARD)
     row.pack(anchor="w", fill="x")
     b = ttk.Button(row, text="▤ 開啟資料庫…", style="Accent.TButton", command=app.open_file)
@@ -175,7 +175,7 @@ def build_open(app, parent):
     if nbs:
         _link(f, f"▤ 量過的 notebook（{len(nbs)}）→", app.open_notebooks, acc)
     if not rec:
-        _lab(f, "或點一張，看看它能做什麼（範例資料，可以放心試）", 10, True, fg=acc["text"]).pack(anchor="w", pady=(T.px(14), T.px(4)))
+        _lab(f, "或點一個問題，馬上看到答案（範例資料，可以放心試）", 10, True, fg=acc["text"]).pack(anchor="w", pady=(T.px(14), T.px(4)))
         grid = tk.Frame(f, bg=T.CARD)
         grid.pack(anchor="w")
         f._lta_tiles = []

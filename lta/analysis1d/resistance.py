@@ -25,7 +25,7 @@ def resistance(fig, items, p):
     gs = fig.add_gridspec(1, 2, width_ratios=[1.3, 1])
     ax_c = fig.add_subplot(gs[0])
     ax_r = fig.add_subplot(gs[1])
-    pts, lines, rows, fits = [], [], [], []
+    pts, lines, rows, fits, bent = [], [], [], [], False
     for it, c in zip(items, curves):
         x, y = c.x.values, c.y.values
         m = np.isfinite(x) & np.isfinite(y) & (x >= lo) & (x <= hi)
@@ -55,6 +55,7 @@ def resistance(fig, items, p):
                       rmse_unit=yl[yl.rfind("(") + 1:-1] if yl.endswith(")") else "", rmse_scale=sy,
                       run=it.run_id, label=it.label)
         fits.append(rep)
+        bent = bent or (rep["r2"] < 0.98 and np.isfinite(dR) and abs(R) > 3 * dR)
         lines.append(FR.line(rep, low_r2=np.isfinite(dR) and abs(R) > 3 * dR))    # R ≈ 0（超導態）時 R² 低是正常的
     excl = {t.strip() for t in str(p.get("exclude_runs", "")).split(",") if t.strip()}
     rid_of = {}
@@ -76,6 +77,13 @@ def resistance(fig, items, p):
             rt_lines, rt_rep = _rt_line(ax_r, np.array([q[0] for q in keep], float), np.array([q[1] for q in keep], float))
             lines += [""] + rt_lines
             fits.append(rt_rep)
+    actions = []
+    if not str(p.get("lo", "")).strip() and not str(p.get("hi", "")).strip() and bent:
+        top = max(float(np.nanmax(np.abs(c.x.values))) for c in curves)          # v2.137.0：整段不是直線（有超導轉變）→ 給按鈕只看中間
+        lim = float(f"{0.1 * top / sx:.2g}")
+        actions.append((f"只用中間 ±{lim:g}（小電流的電阻）", lambda app, v=lim: app.set_params(
+            {"lo": f"{-v:g}", "hi": f"{v:g}"}, f"電阻：只用中間 ±{v:g} 擬合（Ctrl+Z 復原）")))
+        lines.append("（整段不是一條直線：這個 R 是超導和正常態混在一起的平均。要小電流的電阻 → 圖上方「只用中間」）")
     shade_range(ax_c, lo, hi, sx)
     ax_c.set_xlabel(xl)
     ax_c.set_ylabel(yl)
@@ -90,7 +98,7 @@ def resistance(fig, items, p):
             cards.append(("R", f"{min(rs):.4g} ~ {max(rs):.4g} Ω"))
     if rt_rep is not None:
         cards.append(("TCR", FR.par_text(rt_rep["params"][2]).split("= ", 1)[1]))
-    return Result(text="\n".join(lines), cards=cards, fits=fits, export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
+    return Result(text="\n".join(lines), cards=cards, fits=fits, actions=actions, export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
                   hint=SPAN_HINT + " · 右邊 R vs T：點一下點排除 / 放回",
                   span=dict(ax=ax_c, lo="lo", hi="hi", label="擬合範圍"),
                   pick=dict(ax=ax_r, key="exclude_runs", points=pick_pts, label=" run"))

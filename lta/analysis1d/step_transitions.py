@@ -222,5 +222,6 @@ def step_transitions(fig, items, p):
     if ax_it is not None:
         _i_vs_T(ax_it, data, p)
     text, export = report(data)
+    text = "\n".join(x for x in (text, LIN.auto_note(items, p)) if x)
     return Result(text=text, export=export,
                   hint="疊圖左右拖曳紅點、I vs T 上下拖曳都可修改 · 空心點拖曳可補點 · 右鍵：刪除 / 恢復自動")

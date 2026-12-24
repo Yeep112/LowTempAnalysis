@@ -9,6 +9,7 @@ holder 方向（平行板 / 垂直板）和中途換 holder 的分段、每筆�
 from __future__ import annotations
 
 import json
+import os
 import re
 import tkinter as tk
 
@@ -118,6 +119,37 @@ class CondMixin:
         else:
             self.cond_bar.select(cond)
         self._update_conditions()
+        self._auto_pick_soon()
+
+    # ---------------------------------------------------------------- v2.137.0：點了種類 / 功能，一定看得到圖
+    def _auto_pick_soon(self):
+        """使用者用滑鼠點了圖的種類或功能、但那一種還沒選資料 → 先選最近看過的（沒看過就最新的）一筆。
+        以前點了左邊的圖示，右邊只剩一張「選一筆資料」的卡片。程式自己切換（開檔、AI 連線、測試）的不會動。"""
+        if self.db is None or not self.gui_settings.get("auto_pick", True):
+            return
+        job = getattr(self, "_pick_job", None)
+        if job is not None:
+            self.root.after_cancel(job)
+        self._pick_job = self.root.after(60, self._auto_pick)
+
+    def _auto_pick(self):
+        self._pick_job = None
+        if self._dead or self.db is None or self.tree.selection() or not Tooltip.pressed_within(1.5):
+            return None                                      # 按下的時間記在 bind_all，比元件自己的動作晚 → 到這裡才看
+        rows = [int(r) for r in self.tree.get_children() if str(r).isdigit()]
+        a = self.current.get(self.category)
+        if a is not None:
+            rows = [r for r in rows if a.accepts(self.db.info(r))]
+        if not rows:
+            return None
+        last = getattr(self, "_kind_last", {}).get(self._current_kind())
+        pick = last if last in rows else max(rows)
+        self.tree.selection_set(str(pick))
+        self.tree.see(str(pick))
+        self._on_select()
+        self.root.after(250, lambda: self.tree.exists(str(pick)) and self.tree.see(str(pick)))     # 參數區排好之後清單高度會變
+        self.status(f"先顯示{'剛剛看的' if pick == last else '最新的一筆'} run {pick}；要看別筆，點中間的清單", "info")
+        return pick
 
     def _on_probe(self, key):
         """① 量測方式：4 點（給 I 量 V）/ 2 點（給 V 量 I）。"""
@@ -444,7 +476,9 @@ class CondMixin:
         if bar is None:
             return
         has = self.db is not None and self._has_xyz_field()
-        show = has and not (self._view or {}).get("holder_ok")
+        from .examples import demo_path                  # 範例資料不用問（第一次用的人不知道這是什麼）
+        demo = has and os.path.normcase(getattr(self.db, "path", "") or "") == os.path.normcase(demo_path())
+        show = has and not (self._view or {}).get("holder_ok") and not demo
         cb = getattr(self, "_dir_cb", None)
         try:
             if cb is not None:

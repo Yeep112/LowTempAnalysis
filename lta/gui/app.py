@@ -1610,6 +1610,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         one_line(self.plot_title, lines=2)                 # v2.97.0：功能名稱放不下時換成兩行（以前只有一行加「…」）
         self._hint_tip = Tooltip(self.plot_hint, lambda: getattr(self, "_hint_full", "") or "")
         one_line(self.plot_hint)
+        from . import plainbar as _PLB                            # v2.137.0：💬 白話（簡單模式預設開）
+        _PLB.build(self, self._head_extra)
         self.cards_row = tk.Frame(self._head_extra, bg=T.CARD)   # 結果卡：最重要的幾個數字（點一下複製）
         self.fix_bar = tk.Frame(parent, bg=T.CARD)               # 一鍵按鈕（出錯、筆數不夠、把結果填進設定…）
         self.aux_bar = tk.Frame(self._head_extra, bg=T.CARD)     # v2.73.0「＋ 輔助」：圖上另外加的標記，預設關、一顆一顆開
@@ -3562,9 +3564,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 return need_w, need_h
             if aw < need_w <= aw * 1.08:                     # 和「要不要改成上下排」同一個容許範圍（_want_auto_stack）
                 need_w = aw
-            if rows == 2 and not getattr(self, "_auto_stacked", False) and ah < need_h and ah >= 2 * T.px(225) \
+            if rows == 2 and not getattr(self, "_auto_stacked", False) and ah < need_h and ah >= 2 * T.px(205) \
                     and int(self.plot_style.get("panel_h", 380)) == ST.DEFAULT_STYLE["panel_h"]:
-                need_h = ah                                  # 上下兩張（曲線＋微分…）：每張還有 225 以上就一次看到兩張
+                need_h = ah                                  # 上下兩張（曲線＋微分…）：每張還有 205 以上（v2.137.0：多了白話那一行，原本 225）就一次看到兩張
         return need_w, need_h
 
     # 常用的數學式軸標籤（第一次開軟體、還沒有自己的紀錄時先準備這些）
@@ -4856,7 +4858,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _more_items(self):
         """「⋯ 更多」裡有什麼：[(文字, 動作)]；("", None) = 分隔線。"""
-        items = []
+        from . import plainbar as _PLB
+        items = [(("✓ " if _PLB.is_on(self) else "") + "ⓘ 白話說明（圖的標題下面一行）", lambda: _PLB.toggle(self))]
         hid = lambda k: not self.icon_shown(k) and self.icon_where(k) == "more"     # noqa: E731
         if self.ui_simple():                              # 簡單模式：圖的設定三列、資料處理也從這裡開
             for key, (_b, text) in (getattr(self, "_row_btns", None) or {}).items():
@@ -5385,6 +5388,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _on_feature(self, name):
         self.use(f"feature:{name}")
+        self._close_save_win()
         self.current[self.category] = next(a for a in self.analyses[self.category] if a.name == name)
         self._view.setdefault("current", {})[self.category] = name
         self._schedule_view_save()
@@ -5392,6 +5396,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._fill_rail()
         self._build_params()
         self._schedule_plot(20)                         # 點功能是一次動作：馬上畫（以前等 0.3 秒）
+        self._auto_pick_soon()
 
     PARAM_FILTER_MIN = 9                                  # 參數這麼多才出現「篩選參數」
 
@@ -5560,7 +5565,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         u = getattr(self, "usage", None)
         cnt = [(u.count(f"param:{defs[k].label}") if u is not None else 0, i, k) for i, k in enumerate(order) if k in defs]
         used = [k for c, _i, k in sorted(cnt, key=lambda t: (-t[0], t[1])) if c > 0]
-        rest = [k for k in order if k in defs and k not in used and defs[k].kind != "bool"
+        off = getattr(self, "_unused_keys", None) or ()
+        used = [k for k in used if k not in off]            # 現在用不到的不推薦
+        rest = [k for k in order if k in defs and k not in used and k not in off and defs[k].kind != "bool"
                 and not k.endswith("pre") and k not in ("cmap", "offset", "curve_offsets", "stack_auto")]
         return (used + rest)[:n]
 
@@ -5587,14 +5594,20 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         for w in fr.winfo_children():
             w.destroy()
         defs = {q.key: q for q in a.global_params}
-        tk.Label(fr, text="💡 第一次用這個功能：最常調的是", bg=T.SUBTLE, fg=T.TEXT, font=T.font(9)).pack(side="left")
+        x = tk.Label(fr, text="✕", bg=T.SUBTLE, fg=T.MUTED, font=T.font(9), cursor="hand2")
+        x.pack(side="right")                                 # 先放 ✕：參數名稱很長時也不會被擠掉
+        head = tk.Label(fr, text="💡 第一次用？最常調：", bg=T.SUBTLE, fg=T.TEXT, font=T.font(9))
+        head.pack(side="left")
+        room = max(int(self.param_scroll.winfo_width() or 0), T.px(380)) - head.winfo_reqwidth() - x.winfo_reqwidth() - T.px(16)
         for k in keys:
             lab = tk.Label(fr, text=f"「{defs[k].label.split('（')[0][:14]}」", bg=T.SUBTLE, fg=T.ACCENTS[self.category]["text"],
                            font=T.font(9, "underline"), cursor="hand2")
+            room -= lab.winfo_reqwidth()
+            if room < 0 and k != keys[0]:                    # 放不下的就不列（以前最後一個被切掉一半）
+                lab.destroy()
+                break
             lab.pack(side="left")
             lab.bind("<Button-1>", lambda e, k_=k: self.reveal_param(k_))
-        x = tk.Label(fr, text="✕", bg=T.SUBTLE, fg=T.MUTED, font=T.font(9), cursor="hand2")
-        x.pack(side="right")
         x.bind("<Button-1>", lambda e: self._hide_first_hint())
         Tooltip(x, "關掉（每個功能只提示一次）")
         try:
@@ -8897,26 +8910,29 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         m.add_command(label="📄 開啟結果檔或軟體存的 PNG（重現當時的圖）…", command=self.open_result_file)
         m.add_command(label="📨 Telegram 通知（量完 run、批次做完）…", command=self.open_telegram)
         self._measure_menu(m)                                          # v2.88.0：🔬 量測（每台都有；上方按鈕只有量測電腦）
+        m.add_separator()
+        # v2.137.0：很少用的收進下一層（以前 22 項排一整排，第一次用的人找不到要的）
+        sub = tk.Menu(m, tearoff=0)
+        sub.add_command(label="執行批次分析設定檔…", command=self._tool_run_job)
+        sub.add_command(label="執行全部批次分析", command=lambda: self.spawn_console("run-all", "--pause"))
+        sub.add_command(label="更新資料總表（catalog.xlsx）",
+                        command=lambda: self.spawn_console("catalog", "--open", "--pause"))
+        sub.add_command(label="為目前的資料庫建立批次設定檔",
+                        command=lambda: self.spawn_console("new", self.db.path) if self.db else None,
+                        state="normal" if self.db else "disabled")
+        sub.add_command(label="開啟 jobs 資料夾", command=lambda: self._open_path(os.path.join(TOOL_ROOT, "jobs")))
+        sub.add_command(label="從舊的工具資料夾匯入 jobs 設定檔…", command=self.import_jobs)
+        m.add_cascade(label="📊 批次分析（一次跑很多筆、資料總表）", menu=sub)
+        sub2 = tk.Menu(m, tearoff=0)
         n_tmp = getattr(self, "_temp_count", None)                  # 先顯示目前有幾個可以清（背景算好的）
-        m.add_command(label="🧹 清理暫存（沒有在用的）" + ("" if n_tmp is None else
-                                                      f"　目前 {n_tmp} 個可以清" if n_tmp else "　目前沒有要清的"),
-                      command=self.clean_temp)
-        m.add_command(label="🧹 看大小再清（暫存、超過 90 天的錯誤紀錄和舊備份）…", command=self.open_cleanup)
+        sub2.add_command(label="🧹 清理暫存（沒有在用的）" + ("" if n_tmp is None else
+                                                       f"　目前 {n_tmp} 個可以清" if n_tmp else "　目前沒有要清的"),
+                         command=self.clean_temp)
+        sub2.add_command(label="🧹 看大小再清（暫存、超過 90 天的錯誤紀錄和舊備份）…", command=self.open_cleanup)
         self._refresh_temp_count()                                   # 下次打開選單時是最新的
-        m.add_separator()
-        m.add_command(label="執行批次分析設定檔…", command=self._tool_run_job)
-        m.add_command(label="執行全部批次分析", command=lambda: self.spawn_console("run-all", "--pause"))
-        m.add_separator()
-        m.add_command(label="更新資料總表（catalog.xlsx）",
-                      command=lambda: self.spawn_console("catalog", "--open", "--pause"))
-        m.add_command(label="為目前的資料庫建立批次設定檔",
-                      command=lambda: self.spawn_console("new", self.db.path) if self.db else None,
-                      state="normal" if self.db else "disabled")
-        m.add_command(label="開啟 jobs 資料夾", command=lambda: self._open_path(os.path.join(TOOL_ROOT, "jobs")))
-        m.add_command(label="從舊的工具資料夾匯入 jobs 設定檔…", command=self.import_jobs)
-        m.add_separator()
-        m.add_command(label="文字選單（tools.bat）", command=lambda: self.spawn_console("menu"))
-        m.add_command(label="環境檢查（diag）", command=lambda: self.spawn_console("diag", pause=True))
+        sub2.add_command(label="文字選單（tools.bat）", command=lambda: self.spawn_console("menu"))
+        sub2.add_command(label="環境檢查（diag）", command=lambda: self.spawn_console("diag", pause=True))
+        m.add_cascade(label="🧹 清理與檢查", menu=sub2)
         return m
 
     def import_jobs(self, folder=None):
@@ -10417,7 +10433,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             body += f"\n\n可能的解法 — {fix[0]}：\n{fix[1]}"
         else:
             body += "\n\n參數區上方的「怎麼用 → 常見問題」可能有答案；還是不行就用 ▾ 工具 →「打包錯誤記錄」傳給維護者。"
-        self._message("發生錯誤", body, error=True)
+        # v2.137.0：資料不合、設定不對（ValueError）是平常會遇到的，不要用紅色的「發生錯誤」嚇人；真的程式錯誤才用紅色
+        plain = isinstance(e, ValueError) and "\n" not in str(e)
+        self._message("這筆資料還畫不出這張圖" if plain else "發生錯誤", body, error=not plain)
         head = (f"可能的解法 — {fix[0]}：{fix[1]}\n\n" if fix else "")
         self._set_text(f"{a.name} 發生錯誤", head + tb, error=True)
         self.status(f"錯誤：{e}" + (f"　→ {fix[0]}" if fix else ""), "error")
@@ -11149,6 +11167,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         acc = T.ACCENTS[self.category]
         flow = Flow(row, bg=T.CARD, gap=T.px(6), pady=T.px(2))   # 放不下時換行（窄螢幕不會被切掉）
         flow.pack(fill="x")
+        from .. import plain as _PL
         for name, val in sig:
             card = tk.Frame(flow.group(), bg=acc["soft"], padx=T.px(7), pady=T.px(2), cursor="hand2")
             card.pack()
@@ -11159,7 +11178,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             for w in (card, l1, l2):
                 w.bind("<Button-1>", lambda e, v=val, n=name: self._copy_card(n, v, False))
                 w.bind("<Button-3>", lambda e, v=val, n=name: self._copy_card(n, v, True))
-            Tooltip(card, f"點一下複製「{val}」· 右鍵複製「{name} = {val}」")
+            why = _PL.term(name)                             # v2.137.0：符號的白話解釋
+            Tooltip(card, (why + "\n" if why else "") + f"點一下複製「{val}」· 右鍵複製「{name} = {val}」")
         tb = tk.Label(flow.group(), text="⧉ 表格", bg=T.CARD, fg=acc["text"], font=T.font(8), cursor="hand2")
         tb.pack()
         tb.bind("<Button-1>", lambda e: self.cards_menu(e.x_root, e.y_root))
@@ -11364,6 +11384,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _hide_open_card(self):
         w = getattr(self, "_open_card", None)
         self._open_card = None
+        if getattr(self, "_mid_cover", None) is not None:
+            from . import plainbar as PLB
+            PLB.cover(self, False)
         if w is not None:
             try:
                 w.destroy()
@@ -11373,8 +11396,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _show_open_card(self):
         """還沒開資料庫：圖的正中間放「開啟資料庫…」和最近開過的（v2.111.0）。開了資料庫、畫了圖就拿掉。"""
         self._hide_open_card()
-        from . import startpage as SP
+        from . import plainbar as PLB, startpage as SP
         f, btns = SP.build_open(self, self.canvas.get_tk_widget())
+        PLB.cover(self, True)                            # 中間欄還沒東西：寫三步，不要露出一排不能用的參數
         return self._place_card(f, btns)
 
     def _show_db_card(self):
@@ -11387,6 +11411,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _place_card(self, f, btns):
         f.place(relx=0.5, rely=0.5, anchor="center")
         self._open_card, self._open_card_btns = f, btns
+        self._plain_bar.pack_forget()                    # 還沒有圖：不用說「這張圖」
         cw = self.canvas.get_tk_widget()
         self._open_card_size = (cw.winfo_width(), cw.winfo_height())
         if not getattr(self, "_open_card_bound", False):
@@ -11523,8 +11548,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _relayout_head(self):
         """標題列下面依序放：提示 → 結果卡 → 一鍵按鈕；收成一行時只放一行摘要（點一下展開）。"""
         try:
-            for w in (self.plot_hint, self.cards_row, self.aux_bar, self.compact_row, self._done_row):
+            for w in (self._plain_bar, self.plot_hint, self.cards_row, self.aux_bar, self.compact_row, self._done_row):
                 w.pack_forget()
+            from . import plainbar as _PLB
+            if _PLB.refresh(self):
+                self._plain_bar.pack(fill="x", pady=(T.px(3), T.px(2)))
             if not self._bar_inline["fix"]:
                 self.fix_bar.pack_forget()
             self._place_bars_later()

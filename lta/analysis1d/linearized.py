@@ -19,9 +19,12 @@ NEG_COLOR, POS_COLOR = "#2563eb", "#16a34a"
 NAME = "線性化 dV/dI（兩側直線取代雜訊）"
 STORE = NAME        # 轉折點追蹤、Ic 擬合用 store=STORE 共用這裡的 edge 與逐筆設定
 
+EDGE_DEFAULT = "-870, 950"           # 原本 notebook 那個樣品的；別的樣品超出範圍時用 auto_edges
+AUTO_FRAC = 0.7
+
 # 線性化的共用參數（轉折點分析也會列出）
 EDGE_PARAMS = [
-    P("edges", "預設 edges (μA)", "-870, 950",
+    P("edges", "預設 edges (μA)", EDGE_DEFAULT,
       tip="沒有個別設定的 run 用這組。全部同一組：-870, 950　｜　依溫度內插：1.6: -870, 950; 2.8: -666, 718"),
     P("width", "擬合寬度 (μA)", 500.0),
     P("despike", "去除往下尖峰（log）", True, raw=False, tag="去尖峰"),
@@ -36,12 +39,40 @@ ITEM_PARAMS = [
 ]
 
 
+def auto_edges(it, neg, pos, width):
+    """預設的 edge 落在這筆的電流範圍外（例如只掃 ±2 μA）→ 改成掃描範圍的 70 %；放得下就照原本的。回傳 (neg, pos, 有沒有改)。"""
+    try:
+        I = np.asarray(it.iv()[0], float) / 1e-6
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError):
+        return neg, pos, False
+    I = I[np.isfinite(I)]
+    if I.size < 8 or not I.min() < 0 < I.max():
+        return neg, pos, False
+    if np.count_nonzero((I < neg) & (I >= neg - width)) >= 3 and np.count_nonzero((I > pos) & (I <= pos + width)) >= 3:
+        return neg, pos, False
+    return float(f"{AUTO_FRAC * I.min():.3g}"), float(f"{AUTO_FRAC * I.max():.3g}"), True
+
+
+def auto_note(items, p):
+    """用了自動 edge 時，文字結果多一行說明。"""
+    if str(p.get("edges", "")).strip() != EDGE_DEFAULT:
+        return ""
+    n, p0 = 0, parse_T_table(p["edges"], 2, "edges")
+    for it in items:
+        n += bool(auto_edges(it, *p0(it.T), float(p.get("width", 500)))[2])
+    return (f"（{n} 筆的電流掃不到預設的 edge {EDGE_DEFAULT} μA，先用掃描範圍的 {100 * AUTO_FRAC:.0f} %；"
+            "要落在轉變的外面，拖曳標記或自己填「預設 edges」可以改）") if n else ""
+
+
 def defaults(items, p):
     """每筆的預設值（逐筆設定表顯示用）。"""
     edge_of = parse_T_table(p["edges"], 2, "edges")
+    auto = str(p["edges"]).strip() == EDGE_DEFAULT           # 自己填過的照填的（填錯要說，不要偷偷換掉）
     out = {}
     for k, it in enumerate(items):
         neg, pos = edge_of(it.T)
+        if auto:
+            neg, pos, _ = auto_edges(it, neg, pos, float(p.get("width", 500)))
         out[it.run_id] = {"neg_edge": round(neg, 3), "pos_edge": round(pos, 3),
                           "item_offset": round(k * p["offset"], 6), "patch": ""}
     return out
@@ -161,6 +192,8 @@ def linearized(fig, items, p):
     if len(items) > 1:
         ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
     lines.append("（＊ = 有個別設定的 run）")
+    if auto_note(items, p):
+        lines.append(auto_note(items, p))
     hint = "拖曳藍 / 綠虛線調整這筆的 edge" if single else "拖曳 ▼ 標記可調整該筆的 edge"
     return Result(text="\n".join(lines), hint=hint, export={"edge_settings": (
         ["run_id", "T_K", "neg_edge_uA", "pos_edge_uA", "offset", "patch_ranges_uA",

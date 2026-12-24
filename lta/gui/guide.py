@@ -549,6 +549,7 @@ def action_map(app):
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]),
             "datefilter": app.date_menu,
+            "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
             "paper": lambda: app.open_library("paper"), "library": lambda: app.open_library(), "perf": app.open_perf_report,
@@ -814,6 +815,7 @@ class CommandPalette:
                 return
             self.shown = _rank(self.app, self.items, q, lambda e: (e[0], "", e[2]),
                                boost=lambda e: 1.0 if e[0].startswith("　·") else (2.0 if e[0] in rel else 1.6))
+            self.shown = self._everyday_first(q, self.shown)
             if not self.shown:                          # 找不到：最接近的 3 個 + 功能地圖
                 from .. import helptext as H
                 from ..core import findhelp as FH
@@ -829,6 +831,17 @@ class CommandPalette:
                                                lambda q=q: self.app.find_setting(q), "action:find_setting")]
         self._fill_grouped(grouped=bool(q) and not self.nearest and len(self.shown) > 5)
         self.describe()
+
+    def _everyday_first(self, q, shown):
+        """平常講的話（「字太小」「印出來」「變黑」）→ 真的要的那一項放最上面（v2.137.0，plain.EVERYDAY）。"""
+        from .. import plain as P
+        first = []
+        for code in P.everyday(q):
+            feat = code.startswith("feature:")
+            e = next((e for e in self.items if (str(e[4] or "").startswith(code) if feat else str(e[4] or "") == "action:" + code)), None)
+            if e is not None and e not in first:
+                first.append(e)
+        return first + [e for e in shown if e not in first]
 
     # v2.100.0（使用者建議 27）：打字搜尋的結果分組（功能／怎麼做／流程範本／動作與設定），每組有標題；
     # 組的順序照最符合的那一項（最好的結果還是在最上面），標題列選不到（上下鍵會跳過）
@@ -964,9 +977,16 @@ class CommandPalette:
 # ---------------------------------------------------------------------------
 # 📘 說明 選單
 # ---------------------------------------------------------------------------
+def _plain_show(app):
+    from . import plainbar
+    return plainbar.show(app)
+
+
 def help_menu(app, widget):
     from .. import helptext as H
     m = tk.Menu(app.root, tearoff=0, font=T.font(10))
+    from . import plainbar as _PLB
+    m.add_command(label="ⓘ 看懂這張圖（白話說明）", command=lambda: _PLB.show(app))
     m.add_command(label="📖 說明中心：所有功能、參數、流程（F1）", command=lambda: HelpCenter(app))
     m.add_command(label="🔍 我想要…（Ctrl+K 搜尋功能與設定）", command=lambda: CommandPalette(app))
     m.add_command(label="🗺 功能地圖：每一區有什麼（按鈕、選單、參數在哪裡）", command=lambda: HelpCenter(app, ("map", None)))
@@ -974,9 +994,10 @@ def help_menu(app, widget):
     m.add_command(label="▶ 找功能的三個方法（30 秒小導覽）", command=lambda: app.show_intro_tour(0))
     m.add_command(label="❔ 怎麼做：手動調 B₀、holder、切線、色階…（一步一步）", command=lambda: app.show_howto(None))
     m.add_separator()
+    fl = tk.Menu(m, tearoff=0, font=T.font(10))
     for name in H.FLOWS:
-        m.add_command(label=f"▶ 流程範本：{name}", command=lambda n=name: FlowGuide(app, n))
-    m.add_separator()
+        fl.add_command(label=name, command=lambda n=name: FlowGuide(app, n))
+    m.add_cascade(label="▶ 一步一步帶我做（流程範本）", menu=fl)
     m.add_command(label="📘 開啟範例資料（合成的假資料，可以放心試）", command=lambda: open_demo(app))
     m.add_command(label="❓ 顯示 / 收起每個功能的「怎麼用」", command=app._toggle_help)
     m.add_command(label="📄 完整使用說明（README）", command=app._open_readme)

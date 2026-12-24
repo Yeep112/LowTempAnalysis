@@ -248,12 +248,22 @@ class OutputMixin:
                 pass
         return out
 
+    def _close_save_win(self):
+        """換了資料 / 功能：開著的「存圖」視窗是舊的圖，關掉。"""
+        win, self._save_win = getattr(self, "_save_win", None), None
+        if win is not None:
+            try:
+                win.destroy()
+            except tk.TclError:
+                _swallowed()
+
     def open_save_panels(self):
         """存圖前的小視窗：勾要存的子圖（預設 = 畫面上看得到的）、標題留不留、要不要加大標題。"""
         from . import panels as PN
         gs_all = PN.groups(self.fig)
         win = tk.Toplevel(self.root)
         win.title("存圖：選要存的圖")
+        self._save_win = win                             # 換了一張圖 → 自己關掉（以前還留著舊圖的預覽，按下去存的是新的圖）
         win.configure(bg=T.CARD)
         try:
             win.transient(self.root)

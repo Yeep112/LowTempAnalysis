@@ -1141,6 +1141,7 @@ class Tooltip:
     AUTO_HIDE_MS = 8000
     _current = None                  # 現在顯示的那一個（同一時間只有一個）
     _last_motion = 0.0               # 整個程式最後一次滑鼠移動的時間
+    _press = None                    # 最後一次按下：(時間, x, y)
     _hooked = set()                  # 已經掛上「滑鼠移動」紀錄的視窗
 
     def __init__(self, widget, text, wrap=480):
@@ -1162,6 +1163,7 @@ class Tooltip:
             if str(top) not in Tooltip._hooked:
                 Tooltip._hooked.add(str(top))
                 top.bind_all("<Motion>", Tooltip._note_motion, add="+")
+                top.bind_all("<ButtonPress>", Tooltip._note_press, add="+")
                 top.bind_all("<KeyPress>", lambda e: Tooltip.hide_current(), add="+")
         except Exception:
             _swallowed()
@@ -1170,6 +1172,19 @@ class Tooltip:
     def _note_motion(event=None):
         import time as _t
         Tooltip._last_motion = _t.monotonic()
+
+    @staticmethod
+    def _note_press(event=None):
+        """按過了就不用再提示（v2.137.0）：滑鼠離開按下的位置 12 px 以上才會再出現，不然提示會蓋住剛打開的視窗。"""
+        import time as _t
+        Tooltip._press = (_t.monotonic(), getattr(event, "x_root", 0), getattr(event, "y_root", 0))
+        Tooltip.hide_current()
+
+    @staticmethod
+    def pressed_within(sec):
+        """使用者在幾秒內按過滑鼠（分得出「使用者點的」還是程式自己切換的）。"""
+        import time as _t
+        return Tooltip._press is not None and _t.monotonic() - Tooltip._press[0] < sec
 
     @classmethod
     def hide_current(cls):
@@ -1219,6 +1234,11 @@ class Tooltip:
                 return                                  # 滑鼠沒動（是版面變動讓元件跑到滑鼠下面）
             if not self._pointer_on_widget():
                 return
+            if Tooltip._press is not None:
+                px, py = self.widget.winfo_pointerxy()
+                if abs(px - Tooltip._press[1]) + abs(py - Tooltip._press[2]) < T.px(12):
+                    return                              # 剛按過、滑鼠還停在原地
+                Tooltip._press = None
         try:
             text = self.text() if callable(self.text) else self.text      # 也可以給函式（每次顯示時才算）
             if not text:                                                     # 沒有要說的（例如一行就放得下）不顯示空框

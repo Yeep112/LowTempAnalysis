@@ -127,6 +127,10 @@ def excess_current(fig, items, p):
         ax_t.set_xlabel("T (K)")
         ax_t.set_ylabel("I (nA)")
         ax_t.legend(fontsize=8)
+    if ax_t is not None and not rows:                       # v2.137.0：一筆都擬合不了 → 不留一張空的 0–1 圖
+        ax_t.set_axis_off()
+        ax_t.text(0.5, 0.5, f"電壓都沒有超過 {vmin * 1e3:.3g} mV\n要更大的電流才看得到正常態", transform=ax_t.transAxes,
+                  ha="center", va="center", fontsize=10, color="0.45", gid="nohover")
     lines.append("")
     src = "填的" if float(p["delta"]) > 0 else "1.764·k_B·T_c，T_c = " + f"{float(p['tc']):g} K"
     lines.append(f"Δ = {delta / PH.E * 1e3:.4g} meV（{src}）　"

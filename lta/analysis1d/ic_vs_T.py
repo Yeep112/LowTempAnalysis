@@ -28,14 +28,16 @@ CURVE_COLORS = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple", 
 EXP_COLORS = ["#1f4e79", "#d35400", "#1e7b34", "#9b1c1c", "#5b2c83", "#6d4c2f"]
 FIT_STYLES = ["-", "--", "-.", ":"]
 
-SOURCES = ["log dV/dI 台階（轉折點追蹤）", "IV 二次微分"]
+SOURCES = ["log dV/dI 台階（轉折點追蹤）", "IV 二次微分", "直接從 I–V（斜率變化最大，不用設定）"]
 
 IC_DEFS = ["兩邊相減（正側 − 負側）", "單邊（再除以 2）"]
 
 PARAMS = [
     P("ic_view", "顯示", VIEWS[0], choices=VIEWS),
     P("ic_source", "轉折點來源", SOURCES[0], choices=SOURCES,
-      tip="和「轉折點追蹤 + I vs T」或「IV 轉折點（二次微分）」用同一組設定（含手動修改的紅點）"),
+      tip="和「轉折點追蹤 + I vs T」或「IV 轉折點（二次微分）」用同一組設定（含手動修改的紅點）。"
+          "「直接從 I–V」每個溫度找電阻突然變大的地方，一條曲線（outer），適合只有一個轉變的樣品；"
+          "前兩種一個點都找不到時會自動改用它（文字結果會寫）"),
     P("ic_curves", "Ic 的定義（台階來源）　名稱: 正側線, 負側線", "outer: outer +, outer -; inner: inner +, inner -",
       tip="線名稱和「轉折點追蹤」的轉折線設定相同。要多一條：…; center: center +, center -。二次微分來源固定為 outer、inner"),
     P("ic_def", "Ic 要用", IC_DEFS[0], choices=IC_DEFS,
@@ -136,6 +138,29 @@ def read_csv_positions(path):
     raise ValueError("CSV 需要有 T_K 欄（寬格式）或 line / T_K / I_uA 欄（長格式）")
 
 
+def direct_positions(items):
+    """v2.137.0：每個溫度直接從 I–V 找切換電流（斜率變化最大、而且前後電阻真的差一倍以上）。→ (Ts, pos (mA), defs, 找到幾筆)"""
+    from ..analysis2d import _common as C2
+    items = sorted(items, key=lambda it: (it.T is None, it.T or 0, it.run_id))
+    Ts, plus, minus = [], [], []
+    for it in items:
+        I, V = ST.LIN.clean_sort(*it.iv())
+        I, V = np.asarray(I, float)[None], np.asarray(V, float)[None]
+        a, b = C2.ic_rows(I, V, C2.IC_METHODS[1], 0.0, 0, True, None)
+        a = float(a[0]) if C2._is_switch(I[0], V[0], a[0]) else np.nan
+        b = float(b[0]) if C2._is_switch(-I[0], -V[0], b[0]) else np.nan
+        Ts.append(np.nan if it.T is None else it.T)
+        plus.append(a * 1e3)
+        minus.append(-b * 1e3)
+    pos = {"Ic +": np.array(plus), "Ic -": np.array(minus)}
+    n = int((np.isfinite(pos["Ic +"]) & np.isfinite(pos["Ic -"])).sum())
+    return np.array(Ts, float), pos, [("outer", "Ic +", "Ic -")], n
+
+
+def _nothing(Ic):
+    return not any(np.isfinite(v).any() and np.nanmax(np.asarray(v, float)) > 0 for v in Ic.values())
+
+
 def gather(items, p, progress=None):
     """→ dict(Ts, pos, Ic, curve_defs, source)"""
     defs = parse_curves(p["ic_curves"])
@@ -152,6 +177,10 @@ def gather(items, p, progress=None):
         note = duplicate_note(data["items"])
         if not data["has_T"]:
             raise ValueError("Ic 擬合需要每筆 run 的溫度")
+    elif p.get("ic_source") == SOURCES[2]:
+        Ts, pos, defs, n_ = direct_positions(items)
+        source = f"選取的 {len(items)} 筆 run（直接從 I–V 找，{n_} 筆找得到）"
+        note = duplicate_note(items)
     else:
         items = sorted(items, key=lambda it: (it.T is None, it.T or 0, it.run_id))
         data = ST.compute(items, p)
@@ -162,7 +191,14 @@ def gather(items, p, progress=None):
         pos = {n: np.array([tab[r][n] for r in runs]) * 1e-3 for n in names}
         source = f"選取的 {len(runs)} 筆 run（轉折點追蹤的設定與手動修改）"
         note = duplicate_note(items)
-    Ts, pos, Ic = apply_rules(Ts, pos, defs, p, parse_floats(p["extra_zero_T"], "額外 Ic = 0 的溫度"))
+    zero_T = parse_floats(p["extra_zero_T"], "額外 Ic = 0 的溫度")
+    Ts, pos, Ic = apply_rules(Ts, pos, defs, p, zero_T)
+    if _nothing(Ic) and p.get("ic_source") != SOURCES[2] and not str(p.get("csv", "")).strip():
+        Ts2, pos2, defs2, n_ = direct_positions(items)      # 台階的設定是原本 notebook 那個樣品的；別的樣品常常一個都找不到
+        if n_ >= 3:
+            Ts, pos, Ic = apply_rules(Ts2, pos2, defs2, p, zero_T)
+            defs = defs2
+            source = f"選取的 {len(items)} 筆 run（直接從 I–V 找：{p.get('ic_source', SOURCES[0])} 一個點都找不到，自動改用）"
     half = p.get("ic_def", IC_DEFS[0]) == IC_DEFS[1]
     if half:
         Ic = {n: np.asarray(v, float) / 2 for n, v in Ic.items()}
@@ -177,7 +213,7 @@ def _prefetch(items, p):
         return
     if p.get("ic_source") == SOURCES[1]:
         D2.prefetch(items, p)
-    else:
+    elif p.get("ic_source") != SOURCES[2]:
         ST.warm(items, p)
 
 
@@ -477,7 +513,7 @@ def _fit_all(d, p, progress=None):
 # 介面
 # ---------------------------------------------------------------------------
 def _compute_hook(items, p, progress):
-    if p.get("ic_source") != SOURCES[1] and not str(p.get("csv", "")).strip():
+    if p.get("ic_source") not in SOURCES[1:] and not str(p.get("csv", "")).strip():
         ST.warm(items, p, progress)
     d = gather(items, p, progress)
     return dict(d=d, fitter=fit_all(d, p, progress))

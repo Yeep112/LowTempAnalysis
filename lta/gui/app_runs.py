@@ -1039,7 +1039,10 @@ class RunsMixin:
         if self._suspend:
             return
         self._show_desc(None)
+        self._close_save_win()
         cur = set(self.tree.selection())
+        if cur:
+            self.__dict__.setdefault("_kind_last", {})[self._current_kind()] = int(self.tree.selection()[-1])
         held = getattr(self, "_held_sel", set())
         # 重填清單時 Tk 會連送好幾個選取事件（刪除、重新選取），都和重填後的選取一樣 → 不算使用者改的
         if held and cur != getattr(self, "_last_fill_sel", None):

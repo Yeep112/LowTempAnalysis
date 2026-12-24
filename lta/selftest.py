@@ -2199,6 +2199,72 @@ def check_startpage():
     return f"4 張範例（ΔB {dB[0]}）、{len(CO.SWATCHES)} 種配色"
 
 
+def check_plain_words():
+    """v2.137.0（使用者：用完全沒有理工背景的角度操作）：每個功能都有一句白話、不用符號；結果卡的符號有解釋；平常講的話找得到功能。"""
+    from . import plain as PL, helptext as H
+    from .core import registry as RG
+    reg = [a for lst in RG.load_analyses(plugins=False).values() for a in lst]
+    miss = [a.name for a in reg if PL.feature(a.name) is None]
+    assert not miss, f"沒有白話說明（加在 lta/plain.py 的 PLAIN）：{miss}"
+    for k, (one, pts) in PL.PLAIN.items():
+        assert 10 <= len(one) <= 60 and one[-1] in "。？！" and pts, (k, len(one))
+        assert not re.search(r"dV/dI|擬合|微分|Ic|T_c|B⊥|V_g|run", one), f"白話那一句不要用符號：{k}：{one}"
+        assert any(a.name.startswith(k) or a.name.lstrip().startswith(k) for a in reg), f"沒有這個功能了：{k}"
+    assert PL.term("T_c（50 %）") and PL.term("|Ic−| 最大").startswith("反方向") and PL.term("n（SdH）") and PL.term("Z")
+    assert PL.term("n_SiO2") == "" and PL.term("筆數") == "" and PL.term("") == ""
+    assert [t[0] for t in PL.terms([("Ic+ 最大", "1 μA"), ("筆數", "3"), ("ΔB", "2 mT")])] == ["Ic+ 最大", "ΔB"]
+    codes = {c for _t, _d, _k, c, _w in H.ACTIONS}
+    for words, cs in PL.EVERYDAY:
+        for c in cs:
+            assert c in codes or (c.startswith("feature:") and any(a.name.startswith(c[8:]) for a in reg)), (words, c)
+    assert PL.everyday("字太小")[0] == "set_theme" and PL.everyday("我想復原")[0] == "undo" and PL.everyday("Ic") == []
+    return f"{len(reg)} 個功能、{len(PL.GLOSS)} 個符號、{sum(len(w) for w, _c in PL.EVERYDAY)} 個日常用語"
+
+
+def check_small_samples():
+    """v2.137.0：只掃幾 μA 的樣品（預設值是原本 mA 樣品的）：edge 自動用掃描範圍、Ic vs T 直接從 I–V 找（對照真值）、電阻提醒混在一起。"""
+    from .gui import demo_extra
+    from .core import registry as RG
+    from .core.db import QDB
+    from .analysis1d import linearized as LIN, ic_vs_T as IT
+    from matplotlib.figure import Figure
+    tmp = TMP.mkdtemp("lta_small_")
+    try:
+        path = os.path.join(tmp, "demo.db")
+        make_db(path, extra=demo_extra.add_all)
+        db = QDB(path)
+        reg = {a.name: a for lst in RG.load_analyses(plugins=False).values() for a in lst}
+        its = _items(db, [r.run_id for r in db.runs() if re.match(r"IV_I.*, demo, T_", str(r.exp_name or ""))])
+        assert len(its) >= 5
+        get = lambda k: next(a for n, a in reg.items() if n.startswith(k))
+        lin = get("線性化 dV/dI")
+        p = RG.defaults_for(lin, its)
+        d = LIN.defaults(its, p)
+        assert all(abs(abs(v["neg_edge"]) - 1.4) < 0.05 and abs(v["pos_edge"] - 1.4) < 0.05 for v in d.values()), d
+        assert "掃描範圍的 70 %" in lin.func(Figure(), its, p).text
+        try:                                                   # 自己填的不要偷偷換掉
+            lin.func(Figure(), its, dict(p, edges="-800, 900"))
+            raise AssertionError("自己填的 edge 超出範圍要說")
+        except ValueError:
+            pass
+        Ts, pos, _defs, n = IT.direct_positions(its)
+        assert n >= 5
+        fit = get("Ic vs T 擬合")
+        q = RG.defaults_for(fit, its)
+        g = IT.gather(its, q)
+        assert "自動改用" in g["source"] and np.nanmax(g["Ic"]["outer"]) > 1e-3, g["source"]
+        g2 = IT.gather(its, dict(q, ic_source=IT.SOURCES[2]))
+        assert np.allclose(np.nan_to_num(g["Ic"]["outer"]), np.nan_to_num(g2["Ic"]["outer"]))
+        res = fit.func(Figure(), its, q)
+        tc = float(next(c[1] for c in res.cards if c[0].startswith("Tc")).split()[0])
+        assert abs(tc - 2.2) < 0.08, tc                        # 範例資料的真值 T_c = 2.2 K
+        r = get("電阻 R（直線擬合）").func(Figure(), its, RG.defaults_for(get("電阻 R（直線擬合）"), its))
+        assert r.actions and "只用中間" in r.actions[0][0], r.actions
+    finally:
+        TMP.remove(tmp)
+    return f"Ic vs T：T_c = {tc:.3f} K（真值 2.2）、{n} 個溫度找得到"
+
+
 def check_hall_truth():
     """v2.136.0：霍爾斜率和 ± 誤差對照真值：混進 R_xx、來回掃、磁場不等距（各 120 次）；磁場零點差造成的偏差估得出來；漂移會標出來。"""
     from .analysis1d import hall as HA
@@ -8277,6 +8343,37 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.features.select(_cur136[_cat136].name)
                 root.update()
                 assert app.category == _cat136, (app.category, _cat136)
+            _lap("白話那一行、點了一定有圖、提示不蓋住視窗")
+            from .gui import plainbar as _PB137
+            from .gui.widgets import Tooltip as _Tp137
+            _keep137 = (app.gui_settings.get("plain_on"), app.gui_settings.get("auto_pick"), [int(i_) for i_ in app.tree.selection()])
+            try:
+                assert not app._plain_bar.winfo_manager() or app.ui_simple(), "完整模式預設不顯示白話那一行"
+                assert _PB137.toggle(app, True) and app._plain_bar.winfo_manager() == "pack" and app._plain_text
+                _w137 = _PB137.show(app)
+                root.update()
+                assert _w137 is not None and app._plain_win is not None and _PB137.show(app) is None and app._plain_win is None, "再點一次要收起"
+                assert not _PB137.toggle(app, False) and not app._plain_bar.winfo_manager()
+                assert any("白話說明" in l_ for l_, _f in app._more_items())
+                # 使用者點了種類 / 功能、還沒選資料 → 先選一筆；程式自己切換的不動
+                _s137 = app._suspend
+                app._suspend = True
+                app.tree.selection_remove(app.tree.selection())
+                app._suspend = _s137
+                _Tp137._press = None
+                assert app._auto_pick() is None and not app.tree.selection(), "不是使用者點的不要自己選"
+                _Tp137._note_press()
+                _got137 = app._auto_pick()
+                assert _got137 and [int(i_) for i_ in app.tree.selection()] == [_got137], _got137
+                assert "先顯示" in app.status_var.get()
+            finally:
+                _Tp137._press = None
+                for _k137, _v137 in zip(("plain_on", "auto_pick"), _keep137):
+                    app.gui_settings.pop(_k137, None) if _v137 is None else app.gui_settings.__setitem__(_k137, _v137)
+                app._relayout_head()
+                if _keep137[2]:
+                    app.select_run_ids(_keep137[2])
+                root.update()
             _lap("同一類的參數放一起")
             # 使用者 2026-12-15：同一類功能放一起比較好找 →「對準磁場中心 B₀」「色階」「右邊的切線」各一區、上面有小標題
             app._panel_cache = {}                           # 重建參數區（不用快取）
@@ -11328,6 +11425,8 @@ def main(gui=True, log=print, only=None):
         rep.check("起始頁的範例、單色圖示、配色", check_startpage)
         rep.check("開啟舊檔（最近 10 個、位置）、量過的 notebook、左欄圖示名稱", check_recent_files)
         rep.check("振盪週期 ΔB（Fraunhofer、SQUID、色圖）、SdH 頻率：對照已知答案", check_osc_period)
+        rep.check("白話說明：每個功能一句話、符號解釋、平常講的話找得到", check_plain_words)
+        rep.check("小電流的樣品：預設值自動配合、Ic vs T 直接從 I–V 找（對照已知答案）", check_small_samples)
         rep.check("霍爾斜率和誤差：混 R_xx、不等距、漂移、零點差（對照已知答案）", check_hall_truth)
         rep.check("描出 Ic 邊界：電流點很密、雜訊大（對照已知答案）", check_edges_truth)
         rep.check("Landau fan：從谷的位置找 C 和 V₀（對照已知答案）", check_landau_fit)
