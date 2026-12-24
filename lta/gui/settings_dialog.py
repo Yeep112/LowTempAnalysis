@@ -120,8 +120,8 @@ class SettingsDialog:
             t = w.cget("text")
             if isinstance(t, str) and t.strip():
                 out.append((w, t))
-        except Exception:
-            _swallowed()
+        except tk.TclError:                            # 框、輸入框本來就沒有 text（打開設定會有七百多次，不用記）
+            pass
         for k in w.winfo_children():
             out += SettingsDialog._walk_texts(k)
         return out

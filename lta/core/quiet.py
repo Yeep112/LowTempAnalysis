@@ -14,6 +14,7 @@ import time
 MAX_SITES = 200
 SITES: dict = {}          # (檔名, 行號) -> {"n": 次數, "err": 最後一次的錯誤, "t": 最後一次的時間}
 TOTAL = [0]
+WATCH = None              # 自我測試用（v2.145.0）：設成 {} 就另外記 (檔名, 函式, 錯誤種類, 出錯的地方) -> [次數, 錯誤]，reset() 不會清掉；平常是 None、不做事
 
 
 def swallowed():
@@ -24,6 +25,8 @@ def swallowed():
             return
         TOTAL[0] += 1
         f = sys._getframe(1)
+        if WATCH is not None:
+            _watch(et, ev, tb, f)
         key = (os.path.basename(f.f_code.co_filename), f.f_lineno)
         rec = SITES.get(key)
         if rec is None:
@@ -37,6 +40,21 @@ def swallowed():
         pass
     finally:
         et = ev = tb = None
+
+
+def _watch(et, ev, tb, f):
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    at = ""
+    while tb is not None:                              # 最裡面那個「自己的程式」：錯是從哪裡出來的
+        c = tb.tb_frame.f_code
+        if os.path.abspath(c.co_filename).startswith(here):
+            at = f"{os.path.basename(c.co_filename)}:{c.co_name}"
+            line = tb.tb_lineno
+        tb = tb.tb_next
+    key = (os.path.basename(f.f_code.co_filename), f.f_code.co_name, et.__name__, at)
+    rec = WATCH.setdefault(key, [0, ""])
+    rec[0] += 1
+    rec[1] = f"第 {line} 行：{str(ev)[:200]}" if at else str(ev)[:200]
 
 
 def note(where, text):

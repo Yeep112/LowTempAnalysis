@@ -1739,6 +1739,54 @@ def check_fx():
     return f"漸層 {len(r)} 色、圓角 {cuts}、主題 {len(THEME_PRESETS)} 套"
 
 
+KNOWN_SWALLOWED = {                              # 自我測試裡故意製造、已經確認無害的：(檔名, 函式, 錯誤種類) → 為什麼可以忽略
+    ("app.py", "_warm_figure", "ValueError"): "測試故意放一個壞的數學式，看軟體會不會當掉",
+}
+_WINDOW_GONE = ("bad window path", "invalid command name", "application has been destroyed", "can't invoke")
+
+
+def swallowed_problems(watch):
+    """整個自我測試裡被 `_swallowed()` 忽略的錯誤（quiet.WATCH）→ 要看的那幾個（v2.145.0）。
+    v2.144.0 的「移開圖例」在 matplotlib 3.5 遇到色條就 AttributeError，被吞掉、整段沒作用，測試照樣全過。
+    不算：檔案讀不到（OSError）、視窗已經關掉（TclError 的那幾句）、KNOWN_SWALLOWED 裡寫了原因的。"""
+    out = []
+    for (fn, func, err, at), (n, msg) in sorted(watch.items()):
+        if (fn, func, err) in KNOWN_SWALLOWED or (err == "TclError" and any(t in msg for t in _WINDOW_GONE)):
+            continue
+        kind = getattr(__import__("builtins"), err, None)
+        if isinstance(kind, type) and issubclass(kind, OSError):
+            continue
+        out.append(f"{fn} 的 {func}：{err}（{n} 次；出錯的地方 {at or fn}，{msg}）")
+    return out
+
+
+def check_swallowed(log):
+    """被忽略的錯誤也算沒通過。在使用者的電腦上（收更新）只列出來、不擋：那台可能少裝可有可無的套件；雲端和 Linux 一定擋。"""
+    from .core import quiet as Q
+    fake = {("a.py", "tidy", "AttributeError", "b.py:f"): [1, "第 3 行：沒有這個方法"], ("a.py", "x", "TclError", ""): [2, 'bad window path name ".!f"'],
+            ("a.py", "x", "TclError", "a.py:x"): [1, 'unknown option "-text"'], ("a.py", "r", "FileNotFoundError", ""): [1, "x"],
+            ("a.py", "r", "PermissionError", ""): [1, "x"], ("app.py", "_warm_figure", "ValueError", ""): [1, "x"]}
+    got = swallowed_problems(fake)
+    assert len(got) == 2 and "tidy：AttributeError" in got[0] and "unknown option" in got[1], got
+    keep, Q.WATCH = Q.WATCH, {}
+    try:
+        try:
+            _it = object()
+            _it.nope
+        except Exception:
+            Q.swallowed()
+        assert list(Q.WATCH) == [("selftest.py", "check_swallowed", "AttributeError", "selftest.py:check_swallowed")], Q.WATCH
+    finally:
+        Q.WATCH = keep
+    bad = swallowed_problems(Q.WATCH or {})
+    text = "這些錯誤被忽略了，功能可能沒有作用（修好它，或在 KNOWN_SWALLOWED 寫明為什麼無害）：\n    " + "\n    ".join(bad)
+    if bad and not (os.environ.get("CI") or os.environ.get("LTA_STRICT") or sys.platform.startswith("linux")):
+        log("    ⚠ " + text)
+        return f"{len(bad)} 個（只列出來，不影響收更新）"
+    assert not bad, text
+    return f"沒有；另外 {len(Q.WATCH or {})} 種是視窗關掉、讀不到檔案這類"
+
+
 def check_peak_width():
     """v2.143.0：半高寬對照真值（Gauss、Lorentz、兩側的底不一樣高、有雜訊），± 誤差合理，太窄的要標成被量測間隔限制，旁邊有大 100 倍的峰也要找得到。"""
     from .core import peakwidth as PW
@@ -1780,6 +1828,23 @@ def check_peak_width():
     xd, dd = deriv(x, np.interp(x, fine, np.cumsum(dd_) * 0.01) + rng.normal(0, 0.002, x.size))
     assert abs(xd[PW.track([(xd, dd)], 1)[0]] - 200) < 1.5 and abs(xd[PW.track([(xd, dd)], -1)[0]] + 180) < 1.5
     assert abs(one(5, big=100.0)["fwhm"] - 5) < 0.3, "旁邊有高 100 倍的峰也要量得到"
+    # v2.145.0：太窄的峰 → 建議重掃；照建議的範圍和間隔真的再量一次，寬度要對、不再是「≤」
+    assert [PW.nice_down(v) for v in (0.1, 0.13, 0.4, 7.0, 1.0)] == [0.1, 0.1, 0.2, 5.0, 1.0] and not np.isfinite(PW.nice_down(0))
+    for w_ in (0.3, 0.6, 1.0):
+        q_ = one(w_, sig=0.002, c=60.13)
+        assert q_["limited"], w_
+        s_ = PW.rescan(q_, x[0], x[-1])
+        assert s_["step"] == 0.1 and s_["a"] < 60 - 5 * w_ and s_["b"] > 60 + 5 * w_ and s_["n"] == int(round((s_["b"] - s_["a"]) / 0.1)) + 1 < 400, s_
+        x2_ = np.linspace(s_["a"], s_["b"], s_["n"])
+        ff_ = np.linspace(s_["a"] - 1, s_["b"] + 1, 20001)
+        v2_ = np.interp(x2_, ff_, np.cumsum(np.exp(-4 * np.log(2) * ((ff_ - 60.13) / w_) ** 2)) * (ff_[1] - ff_[0]))
+        xd_, dd2_ = deriv(x2_, v2_)
+        m2_ = PW.measure(xd_, dd2_, int(np.argmax(dd2_)), res=PW.width_of_step(deriv, s_["step"]))
+        assert not m2_["limited"] and abs(m2_["fwhm"] / w_ - 1) < 0.08, (w_, m2_["fwhm"], s_)
+    s_ = PW.rescan(dict(x0=248.0, fwhm=1.0, dx=0.5), x[0], x[-1])
+    assert s_["b"] <= 250 + 1e-9, "不建議掃超過這次的最大電流"
+    al_ = PW.rescan_all([("a", dict(a=1.0, b=3.0, step=0.1, n=21)), ("b", None), ("c", dict(a=2.0, b=5.0, step=0.05, n=61))])
+    assert al_["a"] == 1.0 and al_["b"] == 5.0 and al_["step"] == 0.05 and al_["n"] == 81, al_
     sg = PW.width_of_step(lambda a, b: compute_derivative(a, b, METHODS[1], 11, 3, True), dx)
     assert 3 * dx < sg < 11 * dx, ("平滑後的分辨率要變差", sg)
     # 追同一個峰：位置隨溫度往內移；手動指定、不要這一筆
@@ -2177,7 +2242,8 @@ def check_v2116():
 def check_quiet():
     """v2.117.0：`except Exception: pass` 都換成會記下來的 `_swallowed()`（行為不變）；不能再加新的；啟動時不載入 scipy。"""
     from .core import quiet as Q
-    keep_sites, keep_total = dict(Q.SITES), Q.TOTAL[0]
+    keep_sites, keep_total, keep_watch = dict(Q.SITES), Q.TOTAL[0], Q.WATCH
+    Q.WATCH = None                                        # 這裡是故意製造的錯，不算進「沒有新的被忽略的錯誤」
     try:
         Q.reset()
         assert Q.summary_text() == "被忽略的錯誤：沒有" and Q.top() == []
@@ -2212,6 +2278,7 @@ def check_quiet():
         Q.reset()
         Q.SITES.update(keep_sites)
         Q.TOTAL[0] = keep_total
+        Q.WATCH = keep_watch
     import importlib.util
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     spec = importlib.util.spec_from_file_location("lta_quiet_codemod", os.path.join(here, "tools", "quiet_codemod.py"))
@@ -4645,6 +4712,8 @@ def check_b0_fallback():
     from .batch.jobs import field as BF
 
     class _Ctx:
+        db = type("D", (), dict(path="/nonexistent/x.db"))()
+
         def __init__(self):
             self.notes = []
 
@@ -12237,6 +12306,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _PW44._legs = _fake44
             _plot_done()
             assert app.current["1D"].name == _PW44.NAME and "半高寬" in app.result.text, app.result.text[:200]
+
+            def _thin44(curves, p):                                # 只有一格寬的峰 → 要寫「怎麼重掃」、可以複製（v2.145.0）
+                out, pd = _legs44(curves, p)
+                res_ = []
+                for x_, _d in out:
+                    d_ = np.full(len(x_), 5.0)
+                    for t_ in (0.5, -0.5):
+                        d_[int(np.argmin(np.abs(x_ - t_ * float(np.max(np.abs(x_))))))] = 100.0
+                    res_.append((x_, d_))
+                return res_, pd
+            _PW44._legs = _thin44
+            _plot_done()
+            assert "建議重掃" in app.result.text and "全部溫度用同一段" in app.result.text and "peak_rescan" in app.result.export, app.result.text
+            assert any(c_[0] == "重掃的間隔" for c_ in app.result.cards), app.result.cards
+            assert len(app.result.export["peak_rescan"][1]) == app.result.text.count("≤ ") - app.result.text.count("還是「≤ "), app.result.text
+            next(f_ for t_, f_ in app.result.actions if "重掃清單" in t_)(app)
+            assert "建議重掃" in root.clipboard_get() and "間隔" in root.clipboard_get()
+            _PW44._legs = _fake44
+            _plot_done()
+            assert "建議重掃" not in app.result.text and not any("重掃" in t_ for t_, _f in app.result.actions or [])
             _ax44 = app.fig.axes[-1]
             assert {t_.get_text().replace(" ", "")[-2:] for t_ in _ax44.get_legend().get_texts()} == {">0", "<0"}, "兩邊各一條線"
             app.set_params({"join": _PW44.JOIN[1]})
@@ -12712,6 +12801,8 @@ def main(gui=True, log=print, only=None):
     rep = Report(log, only=only)
     hist = {} if rep.only else TT.load_times(tpath)
     TT.reset(_ETA, log, hist)                          # 每一項花多久、預計還要幾分鐘（開視窗那一大項也分段）
+    from .core import quiet as _Q0
+    _Q0.WATCH = {}                                      # 整個測試裡被忽略的錯誤，最後一起看（check_swallowed）
     t0 = time.time()
     try:
         from . import __version__
@@ -13090,6 +13181,8 @@ def main(gui=True, log=print, only=None):
         return ("這次測試建的暫存資料夾都刪掉了，沒有留在電腦上" + (f"（{late} 個由最後的清理刪掉）" if late else "")
                 + (f"；另外清掉 {old_n} 個以前留下的殘留" if old_n else ""))
     rep.check("測試的暫存資料用完都刪掉", temp_gone)
+    rep.check("沒有被忽略的錯誤（功能其實沒作用）", lambda: check_swallowed(log), always=True)
+    _Q0.WATCH = None
     rep.summary()
     if not rep.only and not rep.fails and _ETA["rec"]:  # 整套跑完、全過才記時間（下次算「預計還要幾分鐘」）
         from . import __version__ as _v

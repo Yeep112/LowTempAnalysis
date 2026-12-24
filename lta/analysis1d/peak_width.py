@@ -257,6 +257,37 @@ def _relation(ax, data, get, label, swap=False, err=None, hollow=None, res=None,
         (ax.set_xlim if swap else ax.set_ylim)(0, hi * (1.12 if res is not None else 1))
 
 
+def _rescan_text(data, lim, sx, u, both):
+    """太窄、量不準的峰 → 每個溫度「從哪裡掃到哪裡、間隔多少、幾點」。回傳 (幾行字, 表格)。"""
+    out, table, by = [], [], {}
+    for r in lim:
+        x = data["ders"][r["i"]][0]
+        q = PW.rescan(r["m"], float(x[0]), float(x[-1]))
+        if q is None:
+            continue
+        it = r["it"]
+        by.setdefault(r["side"], []).append((it, q))
+        table.append([it.run_id, it.T, "+" if r["side"] > 0 else "-", q["a"], q["b"], q["step"], q["n"]])
+    if not table:
+        return out, table
+
+    def one(q):
+        return f"{q['a'] / sx:.6g} → {q['b'] / sx:.6g} {u}，間隔 {q['step'] / sx:.3g} {u}，{q['n']} 點"
+    out.append("建議重掃（只掃峰的附近；方向和這次一樣，來回掃描的兩個方向峰的位置會不同）：")
+    for sd in sorted(by, reverse=True):
+        if both:
+            out.append(f"　{data['xl'].split(' (')[0]} {'>' if sd > 0 else '<'} 0：")
+        for it, q in by[sd]:
+            out.append("　" + (f"{it.T:g} K（run {it.run_id}）" if it.T is not None else f"run {it.run_id}") + "：" + one(q))
+        if len(by[sd]) > 1:
+            out.append("　全部溫度用同一段：" + one(PW.rescan_all(by[sd])))
+    small = min(q[5] for q in table)
+    out.append(f"　這樣最窄可以量到 {2.5 * small / sx:.2g} {u}；重掃後還是「≤」→ 間隔再小 5 倍。")
+    if any(pre_order(data["curves"][r["i"]].y) for r in lim):
+        out.append("　lock-in 量的 dV/dI：交流激發也會把峰變寬，激發的大小（峰到峰）也要比這個寬度小。")
+    return out, table
+
+
 def _hook(items, p, progress):
     return compute(items, p, progress)
 
@@ -338,8 +369,9 @@ def peak_width(fig, items, p):
         rs = max(r["m"]["res"] for r in lim) / sx
         smooth = "Savitzky" in str(p["method"])
         out += ["", f"⚠ {len(lim)} / {len(good)} 個峰只有一、兩格寬（空心點，箭頭 = 真正的值在下面）：量到的寬度是{'平滑' if smooth else '電流間隔'}決定的（約 {rs:.3g} {u}），"
-                    "真正的峰只會更窄，不能拿來看隨溫度的變化。",
-                "　要量到真的寬度：" + ("微分方法改「相鄰點差分」，或" if smooth else "") + f"在峰附近重掃，間隔至少小到現在的 1/5（≤ {min(r['m']['dx'] for r in lim) / sx / 5:.2g} {u}）。"]
+                    "真正的峰只會更窄，不能拿來看隨溫度的變化。"] + (["　先試：微分方法改「相鄰點差分」（不用重掃，平滑會把峰變寬）。"] if smooth else [])
+        plan, plan_rows = _rescan_text(data, lim, sx, u, both)
+        out += [""] + plan
     if not good:
         out += ["", "沒有量到半高寬：換「量哪一邊的峰」、清掉範圍，或把「峰要多明顯」調小。"]
     cards = []
@@ -352,11 +384,17 @@ def peak_width(fig, items, p):
                           + (f"FWHM @ {r['it'].T:g} K" if r["it"].T is not None else f"FWHM run {r['it'].run_id}"),
                           ("≤ " if m["limited"] else "") + f"{m['fwhm'] / sx:.4g}" + (f" ± {m['err'] / sx:.2g}" if np.isfinite(m["err"]) and not m["limited"] else "")
                           + (f" {u}" if u else "")))
+    actions = []
     if lim:
         cards.append(("被量測間隔限制", f"{len(lim)} / {len(good)} 個"))
+        if plan_rows:
+            cards.append(("重掃的間隔", f"{min(q[5] for q in plan_rows) / sx:.3g}" + (f" {u}" if u else "")))
+            actions.append(("⧉ 複製重掃清單", lambda app, t="\n".join(plan): app.copy_text(t, "已複製重掃清單：每個溫度掃哪一段、間隔多少")))
     ux = c0.x.unit or ""
     export = {"peak_fwhm": (["run_id", "T_K", "side", f"peak_{ux}", f"FWHM_{ux}", f"dFWHM_{ux}", f"half_left_{ux}", f"half_right_{ux}",
                              "height_SI", "area_SI", f"resolution_{ux}", "note"], table)}
+    if lim and plan_rows:
+        export["peak_rescan"] = (["run_id", "T_K", "side", f"from_{ux}", f"to_{ux}", f"step_{ux}", "points"], plan_rows)
     hint = "拖 ▼ 換峰、拖 ◆ 改半高的兩點 · 點一下再按 ← → 細調 · 右鍵：不要這一筆 / 恢復自動 · Shift + 拖曳：只在這個範圍找峰"
-    return Result(text="\n".join(out), cards=cards, export=export, hint=hint if ax_c is not None else "",
+    return Result(text="\n".join(out), cards=cards, export=export, actions=actions, hint=hint if ax_c is not None else "",
                   span=dict(ax=ax_c, lo="lo", hi="hi", label="找峰的範圍") if ax_c is not None else None)

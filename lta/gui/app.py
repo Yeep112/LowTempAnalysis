@@ -12077,7 +12077,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 f = flows[key]
                 need = 0
                 if want[key] and f is not None and f.winfo_exists():
-                    need = f.gap + sum(int(g.winfo_reqwidth()) + f.gap for g, _r in f.groups)
+                    need = f.gap + sum(int(g.winfo_reqwidth()) + f.gap for g, _r in f.groups if g.winfo_exists())     # 剛重建過：舊的群組可能還在名單裡
                 ok = need > 0 and W > 50 and used + need + row.gap <= W
                 was, self._bar_inline[key] = self._bar_inline[key], ok
                 if ok:

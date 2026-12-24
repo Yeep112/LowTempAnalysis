@@ -121,6 +121,38 @@ def measure(x, d, k, base="auto", sigma=None, res=None):
     return out
 
 
+def nice_down(v):
+    """不超過 v 的 1、2、5 × 10ⁿ（量測時好填的間隔）。"""
+    if not v > 0 or not np.isfinite(v):
+        return np.nan
+    e = 10.0 ** np.floor(np.log10(v) + 1e-9)
+    return float(e * max(k for k in (1, 2, 5) if k * e <= v * (1 + 1e-9)))
+
+
+def rescan(m, x_min, x_max, finer=5.0):
+    """峰只有一兩格寬時建議的重掃：dict(a, b, step, n)（SI）。m = measure() 的結果；x_min、x_max = 這次掃到哪裡，不會建議超出去。
+    間隔 = 現在的 1/finer 以下、取好填的數字；範圍 = 峰的左右各 6 個（量到的）寬度，峰兩側的底才量得到。"""
+    dx, w = float(m["dx"]), float(m["fwhm"])
+    step = nice_down(dx / finer)
+    if not np.isfinite(step) or not np.isfinite(w):
+        return None
+    half, grid = 6 * max(w, dx), 5 * step
+    a = max(np.floor((m["x0"] - half) / grid) * grid, np.ceil(x_min / step - 1e-6) * step)
+    b = min(np.ceil((m["x0"] + half) / grid) * grid, np.floor(x_max / step + 1e-6) * step)
+    if not b > a:
+        return None
+    return dict(a=float(a), b=float(b), step=step, n=int(round((b - a) / step)) + 1)
+
+
+def rescan_all(rows):
+    """[(名稱, rescan 結果)…] → 全部共用一段時的設定（間隔取最小的）。同一邊的峰才放在一起。"""
+    g = [r for _n, r in rows if r]
+    if not g:
+        return None
+    a, b, step = min(r["a"] for r in g), max(r["b"] for r in g), min(r["step"] for r in g)
+    return dict(a=a, b=b, step=step, n=int(round((b - a) / step)) + 1)
+
+
 def width_of_step(deriv, dx, n=201):
     """分辨率：一格之內跳上去的台階，經過同樣的微分 deriv(x, y) → (x, d) 之後峰的半高寬。相鄰點差分 = 一格；平滑越多越寬。"""
     x = (np.arange(n) - n // 2) * float(dx)
