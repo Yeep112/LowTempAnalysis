@@ -565,8 +565,9 @@ def ic_edges(ctx, job):
     for d in out:                                                       # 振盪的週期（總表、FFT 都用）
         d["q"] = E.osc_period(d["B"], np.abs(d["p"]) - np.abs(d["ep"]),
                               float(job["fft_lo_mT"]) if job.get("fft_lo_mT") not in (None, "") else None,
-                              float(job["fft_hi_mT"]) if job.get("fft_hi_mT") not in (None, "") else None)
-        d["segs"] = (E.segment_periods(d["B"], np.abs(d["p"]) - np.abs(d["ep"]), np.abs(d["p"]), segm) if segm else [])
+                              float(job["fft_hi_mT"]) if job.get("fft_hi_mT") not in (None, "") else None,
+                              E.ic_for_period(d["p"], pe))
+        d["segs"] = (E.segment_periods(d["B"], np.abs(d["p"]) - np.abs(d["ep"]), np.abs(d["p"]), segm, E.ic_for_period(d["p"], pe)) if segm else [])
         for nm, a_, b_, qs in d["segs"]:
             seg_rows.append([d["rid"], d["lab"], nm, f"{a_:.6g}", f"{b_:.6g}", f"{qs['dB']:.6g}" if qs else "",
                              f"{qs['d_dB']:.3g}" if qs else ""])

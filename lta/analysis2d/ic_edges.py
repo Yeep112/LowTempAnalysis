@@ -66,8 +66,8 @@ def edge_params(active=None, needs=""):
         P("edge_smooth", "先沿電流平滑 V（點數，0 = 不平滑）", 0, raw=0, tag="平滑 V {v}", tip="雜訊很大時試 3–5；太大會把邊界抹寬", **kw),
         P("env_method", "包絡怎麼算", ENV_METHODS[0], ENV_METHODS,
           tip="高斯平滑：沿磁場平滑，振盪在包絡上下；通過每個 lobe 谷底的連線：找每個 lobe 的谷底連起來，"
-              "振盪 = Ic − 谷底連線（都 ≥ 0），比較接近干涉本身（谷底少於兩個時自動改用高斯平滑）；"
-              "Fraunhofer 理論曲線：用 Ic₀|sinc(π(B − B₀)/ΔB)| 擬合，振盪 = Ic − 理論曲線，看偏離理想 Fraunhofer 多少（文字結果寫 R²、偏離的 RMS）",
+              "振盪 = Ic − 谷底連線（都 ≥ 0），比較接近干涉本身（谷底少於兩個時自動改用高斯平滑）；這兩種的週期都直接從 Ic 算，和包絡無關；"
+              "Fraunhofer 理論曲線：用 Ic₀|sinc(π(B − B₀)/ΔB)| 擬合，振盪 = Ic − 理論曲線，看偏離理想 Fraunhofer 多少（文字結果寫 R²、偏離的 RMS），週期是偏離的部分的週期",
           **kw),
         P("env_w", "包絡的寬度（磁場單位，空白 = 自動：掃描範圍的 1/8）", "",
           tip="高斯平滑：平滑的寬度，寬一點 → 包絡比較平、振盪比較明顯；谷底連線：兩個谷底至少隔這個寬度的一半（小的起伏不算谷底）",
@@ -555,11 +555,17 @@ def make_env(x, y, p, width=None):
     return envelope(x, y, w), f"高斯平滑（寬 {w:.4g}）"
 
 
-def osc_period(x, y, lo=None, hi=None):
-    """振盪（已經減掉包絡）的主要週期：均勻重新取樣、Hann 窗、補零 16 倍的 FFT，找最大的峰（至少看得到 1.5 個週期），
-    拋物線找峰頂。先減掉寬度 L/5 的平滑（包絡沒扣乾淨的慢起伏），週期至少要看得到 2 個。
-    回傳 dict(dB, d_dB, f, spec_f, spec_a) 或 None。"""
-    x, y = np.asarray(x, float), np.asarray(y, float)
+def osc_period(x, y, lo=None, hi=None, ic=None):
+    """振盪的主要週期 → dict(dB, d_dB, f, spec_f, spec_a, sure) 或 None（範圍裡看不到 2 個週期）。
+
+    ic（|Ic| 本身）有給 → 用 ln|Ic|（v2.133.0）：Fraunhofer、SQUID 都是「慢的包絡 × 週期性的谷」，取 log 之後谷是等高的週期訊號，
+      和包絡、中央 lobe 的大小無關。以前對「|Ic| − 包絡」做 FFT：中央 lobe 又高又寬（兩倍週期），頻譜最高的是它，
+      標準的 |sinc| 會算出 1.7–5 倍的 ΔB，磁場掃得越寬錯越多。
+      頻譜 × f^0.7（壓低沒扣乾淨的慢起伏）、先扣掉雜訊的高度；慢的起伏用寬度逐次縮到 2 個週期的平滑扣掉。
+      sure：權重改成 f^0.5、f^0.9 還是同一個週期才算可靠（合成資料 1300 次：錯的有八成五會標成不可靠）。
+    ic 沒給 → 直接用 y（例如「偏離 Fraunhofer 理論」的殘差有沒有週期）。"""
+    x = np.asarray(x, float)
+    y = np.asarray(y if ic is None else ic, float)
     ok = np.isfinite(x) & np.isfinite(y)
     if lo is not None:                                                # 只用一段磁場（v2.65.0：看中央和兩邊 lobe 的週期有沒有變）
         ok &= x >= lo
@@ -576,27 +582,64 @@ def osc_period(x, y, lo=None, hi=None):
     n = max(64, int(xs.size))
     xu = np.linspace(xs[0], xs[-1], n)
     yu = np.interp(xu, xs, ys)
-    yu = yu - envelope(xu, yu, L / 5.0)                              # 去掉很慢的起伏（包絡沒扣乾淨的那種），只留振盪
-    yu = (yu - np.nanmean(yu)) * np.hanning(n)
+    if ic is None:
+        r = _osc_peak(xu, yu, L, L / 5.0, 0.0)                        # 先減掉寬度 L/5 的平滑（包絡沒扣乾淨的慢起伏）
+        return None if r is None else dict(r, sure=True)
+    yu = np.abs(yu)
+    top = float(np.max(yu))
+    if not top > 0:
+        return None
+    noise = 1.4826 * float(np.median(np.abs(np.diff(ys, 2)))) / np.sqrt(6.0)      # 相鄰三點的二次差 → 雜訊的 σ
+    g = np.log(yu + max(0.03 * top, 2.0 * noise))                    # 谷底碰到 0（或雜訊）時 log 不要衝到負無限大
+    got = []
+    for pw in (0.7, 0.5, 0.9):
+        w, last, r = L / 5.0, None, None
+        for _ in range(6):
+            r = _osc_peak(xu, g, L, w, pw)
+            if r is None or (last is not None and abs(r["dB"] / last - 1) < 0.02):
+                break
+            last, w = r["dB"], min(w, 2.0 * r["dB"])
+        got.append(r)
+    if got[0] is None:
+        return None
+    sure = all(q is not None and abs(q["dB"] / got[0]["dB"] - 1) < 0.1 for q in got[1:])
+    return dict(got[0], sure=sure)
+
+
+def _osc_peak(xu, yu, L, w, pw):
+    """均勻取樣的訊號：減掉寬度 w 的平滑、Hann 窗、補零 16 倍的 FFT，× f^pw 之後最高的峰（至少 2 個週期），拋物線找峰頂。"""
+    n = xu.size
+    a = yu - envelope(xu, yu, w)
+    a = (a - np.nanmean(a)) * np.hanning(n)
     m = 16 * n
-    spec = np.abs(np.fft.rfft(yu, m))
+    spec = np.abs(np.fft.rfft(a, m))
     f = np.fft.rfftfreq(m, d=(xu[1] - xu[0]))
+    if pw:
+        spec = np.maximum(spec - 1.5 * np.median(spec[f > 0.5 * f[-1]]), 0.0) * f ** pw
     sel = f >= 2.0 / L
     if not sel.any() or not np.isfinite(spec[sel]).any() or spec[sel].max() <= 0:
         return None
     k = int(np.where(sel)[0][np.argmax(spec[sel])])
+    dk = 0.0
     if 0 < k < f.size - 1:
         a0, a1, a2 = spec[k - 1], spec[k], spec[k + 1]
         den = a0 - 2 * a1 + a2
         dk = 0.5 * (a0 - a2) / den if den < 0 else 0.0
-    else:
-        dk = 0.0
     f0 = float(f[k] + dk * (f[1] - f[0]))
     if f0 <= 0:
         return None
     dB = 1.0 / f0
-    d_dB = dB ** 2 * (0.5 / L)                                        # 頻率解析度的一半
-    return dict(dB=dB, d_dB=d_dB, f=f0, spec_f=f, spec_a=spec)
+    return dict(dB=dB, d_dB=dB ** 2 * (0.5 / L), f=f0, spec_f=f, spec_a=spec)            # ± = 頻率解析度的一半
+
+
+def ic_for_period(y, p):
+    """算週期要用的 |Ic|；包絡選「Fraunhofer 理論曲線」時要看的是偏離理論的部分有沒有週期 → None（照舊用殘差）。"""
+    return None if p.get("env_method") == ENV_METHODS[2] else np.abs(np.asarray(y, float))
+
+
+def unsure(q):
+    """接在週期後面的文字：不可靠時提醒。"""
+    return "" if not q or q.get("sure", True) else "（⚠ 不確定：頻譜有好幾個差不多高的峰，看「振盪的頻譜」或把磁場範圍改一下）"
 
 
 SEGMENTS = ["不分段", "中央 lobe、左邊、右邊（照最大的 lobe 兩邊的谷底分）", "等分成 3 段"]
@@ -631,9 +674,9 @@ def fft_segments(x, y, mode):
     return [("左邊", lo, xa), ("中央 lobe", xa, xb), ("右邊", xb, hi)]
 
 
-def segment_periods(x, y_osc, y_ic, mode):
-    """每一段的週期：[(名稱, 下限, 上限, osc_period 結果或 None), …]。"""
-    return [(n, a, b, osc_period(x, y_osc, a, b)) for n, a, b in fft_segments(x, y_ic, mode)]
+def segment_periods(x, y_osc, y_ic, mode, ic=None):
+    """每一段的週期：[(名稱, 下限, 上限, osc_period 結果或 None), …]。ic：見 osc_period。"""
+    return [(n, a, b, osc_period(x, y_osc, a, b, ic)) for n, a, b in fft_segments(x, y_ic, mode)]
 
 
 def gate_values(name):
@@ -779,10 +822,10 @@ def ic_edges(fig, items, p):
     f_lo, f_hi = to_float(p.get("fft_lo")), to_float(p.get("fft_hi"))
     ranged = f_lo is not None or f_hi is not None
     for key, (y, env) in curves.items():                              # 振盪的週期（FFT；可以只用一段磁場）
-        periods[key] = osc_period(x, np.abs(y) - np.abs(env), f_lo, f_hi)
-        periods_all[key] = osc_period(x, np.abs(y) - np.abs(env)) if ranged else periods[key]
+        periods[key] = osc_period(x, np.abs(y) - np.abs(env), f_lo, f_hi, ic_for_period(y, p))
+        periods_all[key] = osc_period(x, np.abs(y) - np.abs(env), ic=ic_for_period(y, p)) if ranged else periods[key]
     seg_mode = p.get("fft_seg", SEGMENTS[0])
-    segs = {key: segment_periods(x, np.abs(y) - np.abs(env), np.abs(y), seg_mode) for key, (y, env) in curves.items()}
+    segs = {key: segment_periods(x, np.abs(y) - np.abs(env), np.abs(y), seg_mode, ic_for_period(y, p)) for key, (y, env) in curves.items()}
     seg_cols = ["#a78bfa", "#34d399", "#fbbf24", "#60a5fa"]
     first = next(iter(segs.values()), [])
     for k_, (nm, a_, b_, _q) in enumerate(first):                     # 色圖上標出每一段（用第一邊的分法）
@@ -853,7 +896,7 @@ def ic_edges(fig, items, p):
             continue
         parts = []
         for nm, a_, b_, qs in lst:
-            parts.append(f"{nm}（{a_:.4g} ~ {b_:.4g}）" + (f" ΔB = {qs['dB']:.4g} ± {qs['d_dB']:.2g}" if qs else " 太短（不到 2 個週期）"))
+            parts.append(f"{nm}（{a_:.4g} ~ {b_:.4g}）" + (f" ΔB = {qs['dB']:.4g} ± {qs['d_dB']:.2g}" + ("" if qs["sure"] else "（⚠ 不確定）") if qs else " 太短（不到 2 個週期）"))
             seg_rows.append(["I>0" if key == "p" else "I<0", nm, f"{a_:.6g}", f"{b_:.6g}",
                              f"{qs['dB']:.6g}" if qs else "", f"{qs['d_dB']:.3g}" if qs else ""])
         head.append(f"{'I>0' if key == 'p' else 'I<0'} 各段的週期（{unit_s}）：" + "；".join(parts))
@@ -865,7 +908,7 @@ def ic_edges(fig, items, p):
             A = PHI0 / (q["dB"] * v.s_scale) * 1e12 if q["dB"] > 0 else np.nan
             rng = (f"（只用 {f_lo if f_lo is not None else '…'} ~ {f_hi if f_hi is not None else '…'} {unit_s}）" if ranged else "")
             head.append(f"{'I>0' if key == 'p' else 'I<0'} 振盪的週期（FFT）{rng}：ΔB = {q['dB']:.4g} ± {q['d_dB']:.2g} {unit_s}"
-                        f"，有效面積 Φ₀/ΔB = {A:.4g} μm²")
+                        f"，有效面積 Φ₀/ΔB = {A:.4g} μm²" + unsure(q))
             qa = periods_all.get(key)
             if ranged and qa is not None:
                 head.append(f"　全部的磁場：ΔB = {qa['dB']:.4g} ± {qa['d_dB']:.2g} {unit_s}"

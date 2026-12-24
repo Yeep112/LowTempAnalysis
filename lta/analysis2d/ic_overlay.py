@@ -406,9 +406,9 @@ def ic_overlay(fig, items, p):
 
 
 def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=None):
-    """每筆的振盪（|Ic| − 包絡）做 FFT → 週期 ΔB、有效面積；右邊畫選的量（ΔB / A_eff / Ic 最大值 / 偏離 Fraunhofer）對閘極：
+    """每筆的振盪做 FFT → 週期 ΔB、有效面積；右邊畫選的量（ΔB / A_eff / Ic 最大值 / 偏離 Fraunhofer）對閘極：
     線（橫軸 V_TG、每個 V_BG 一條）、2D 色塊（V_TG × V_BG）或每筆的頻譜。p 的 fft_lo / fft_hi：FFT 只用這段磁場。"""
-    from .ic_edges import osc_period, gate_values, segment_periods, SEGMENTS, PHI0 as _P
+    from .ic_edges import osc_period, gate_values, segment_periods, ic_for_period, SEGMENTS, PHI0 as _P
     from ._common import fraunhofer_fit, current_unit
     p = p or {}
     lo, hi = to_float(p.get("fft_lo")), to_float(p.get("fft_hi"))
@@ -419,7 +419,7 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
         y0, env = np.abs(d[key + "0"]), d.get("env_" + key)
         if env is None:
             continue
-        q = osc_period(d["x"], y0 - env, lo, hi)
+        q = osc_period(d["x"], y0 - env, lo, hi, ic_for_period(y0, p))
         bg, tg = gate_values(getattr(d["it"].info, "exp_name", "") or "")
         ff = fraunhofer_fit(d["x"], y0) if qty == FFT_QTYS[3] else None
         okf = np.isfinite(y0)
@@ -521,21 +521,24 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
             key = "n" if side == SIDES[1] else "p"
             y0, env = np.abs(r["d"][key + "0"]), r["d"].get("env_" + key)
             parts = []
-            for nm, a_, b_, qs in segment_periods(r["d"]["x"], y0 - env, y0, seg_mode):
-                parts.append(f"{nm} {qs['dB']:.4g}" if qs else f"{nm} —")
+            for nm, a_, b_, qs in segment_periods(r["d"]["x"], y0 - env, y0, seg_mode, ic_for_period(y0, p)):
+                parts.append(f"{nm} {qs['dB']:.4g}" + ("" if qs["sure"] else "（⚠）") if qs else f"{nm} —")
                 seg_rows.append([r["d"]["it"].run_id, r["d"]["label"], nm, a_, b_, qs["dB"] if qs else "",
                                  qs["d_dB"] if qs else ""])
             seg_lines.append(f"  {r['d']['it'].run_id:>5}  {r['d']['label']:<18} " + "、".join(parts))
         export["fft_segments"] = (["run_id", "label", "段", f"下限 ({us})", f"上限 ({us})", f"dB ({us})", "d_dB"], seg_rows)
     rng = (f"，只用 {lo if lo is not None else '…'} ~ {hi if hi is not None else '…'} {us}" if lo is not None or hi is not None else "")
     axq.set_title(("振盪的頻譜（FFT）" if view == FFT_VIEWS[2] else qty.split("（")[0]) + rng, fontsize=9)
-    out = [f"振盪的週期（FFT，|Ic| − 包絡{rng}）：", f"  {'run':>5}  {'設定':<18} {'ΔB':>12}  {'A_eff':>10}"] + out_note
+    out = [f"振盪的週期（FFT{rng}）：", f"  {'run':>5}  {'設定':<18} {'ΔB':>12}  {'A_eff':>10}"] + out_note
     for r in res:
         if r["q"] is None:
             out.append(f"  {r['d']['it'].run_id:>5}  {r['d']['label']:<18} 找不到週期")
         else:
             out.append(f"  {r['d']['it'].run_id:>5}  {r['d']['label']:<18} {r['q']['dB']:>8.4g} ± {r['q']['d_dB']:.2g} {us}"
-                       f"  {r['A']:>7.4g} μm²" + (f"  偏離 Fraunhofer {r['dev']:.1f} %" if np.isfinite(r["dev"]) else ""))
+                       f"  {r['A']:>7.4g} μm²" + (f"  偏離 Fraunhofer {r['dev']:.1f} %" if np.isfinite(r["dev"]) else "")
+                       + ("" if r["q"]["sure"] else "  ⚠ 不確定"))
+    if any(r["q"] is not None and not r["q"]["sure"] for r in res):
+        out.append("⚠ 不確定 = 頻譜有好幾個差不多高的峰：右邊選「頻譜」看，或把磁場範圍改一下")
     if seg_lines:
         out += [f"各段的週期 ΔB（{us}，{seg_mode.split('（')[0]}）："] + seg_lines
     if view == FFT_VIEWS[1] and two:

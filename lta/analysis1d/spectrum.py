@@ -115,7 +115,7 @@ def _unit_of(label):
       tip="低磁場沒有振盪、1/B 很大會把頻譜弄亂；從看得到振盪的磁場開始"),
     P("degen", "簡併度 g", "4（石墨烯：自旋 × 能谷）", ["4（石墨烯：自旋 × 能谷）", "2（一般 2DEG：自旋）", "1"],
       section="SdH 振盪（橫軸是磁場時）", tip="每個 Landau 能階的簡併：石墨烯 4（自旋 × 能谷）、GaAs 等一般 2DEG 是 2（自旋）"),
-], help="曲線的 FFT：振幅對頻率（1 / X 的單位），最高的峰換成週期（例如 Fraunhofer 的 ΔB、振盪的週期、雜訊頻率）。"
+], help="曲線的 FFT：振幅對頻率（1 / X 的單位），最高的峰換成週期（例如 SQUID 的振盪、雜訊頻率；Ic(B) 的 Fraunhofer 圖案用 2D 的「描出 Ic 邊界」，那裡會去掉中央 lobe 的影響）。"
         "橫軸是磁場時：週期 ΔB 換成 SQUID / 接面的有效面積 A = Φ₀/ΔB；勾「橫軸換成 1/B」做 SdH 振盪 → 載子濃度。")
 def fft_spectrum(fig, items, p):
     curves = curves_of(items)
@@ -144,7 +144,10 @@ def fft_spectrum(fig, items, p):
         if peak:
             ax.axvline(peak * sx, color=it.color, ls=":", lw=1)
             per = 1.0 / peak / sx
-            lines.append(f"{it.label}：最高的峰 f = {peak * sx:.4g} /{xu}　週期 = {per:.4g} {xu}")
+            xf = np.asarray(c.x.values, float)
+            span = float(np.nanmax(xf) - np.nanmin(xf))        # 頻率解析度 1/L：週期的 ± 取一半
+            lines.append(f"{it.label}：最高的峰 f = {peak * sx:.4g} ± {0.5 / span * sx:.2g} /{xu}　週期 = {per:.4g} {xu}"
+                         f"（這段有 {span * peak:.3g} 個週期{'，⚠ 太少，數字只能參考' if span * peak < 3 else ''}）")
             if sdh:                                    # 1/B 的頻率就是 B_F（T）
                 from ..core import physics as PH
                 g = int(str(p.get("degen", "4"))[0])

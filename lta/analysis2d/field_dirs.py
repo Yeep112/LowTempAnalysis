@@ -105,6 +105,9 @@ def critical_field(B, I, V, level=0.5):
       active=lambda p: p.get("right") in (CUT_I, CUT_B), needs="「右邊畫」選切線",
       tip="直接打數字：同一個電流的切線打電流（色圖電流軸的單位，例如 2.5 = 2.5 μA）；同一個磁場的切線打磁場"
           "（磁場軸的單位；磁場軸選 (B − B₀) / B_c 時打 0.5 這種比例）。點色圖、按圖上方的 ◀ ▶ 也會換位置"),
+    P("hide_line", "藏色圖時線也藏", False, section="右邊的切線",
+      active=lambda p: p.get("right") != RIGHTS[2], needs="右邊畫不是「不畫」",
+      tip="勾：在「顯示哪幾張圖」把某個方向的色圖藏起來時，右邊那個方向的線和圖例也一起藏；沒勾（預設）：線留著"),
     P("range", "色階範圍", RANGES[0], RANGES),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
@@ -206,8 +209,10 @@ def field_dirs(fig, items, p):
             for q in panels:
                 x = np.asarray(q["S"], float)[:, 0]
                 o = np.argsort(x)
-                axr.plot(x[o], q["Icp"][o] / cs, "o-", ms=2.5, lw=1.2, color=q["color"],
-                         label=f"{q['sym']}（run {q['it'].info.run_id}）")
+                ln, = axr.plot(x[o], q["Icp"][o] / cs, "o-", ms=2.5, lw=1.2, color=q["color"],
+                               label=f"{q['sym']}（run {q['it'].info.run_id}）")
+                if p.get("hide_line"):
+                    follow(ln, q["ax"])
             axr.set_ylabel(f"Ic ({cu})")
             axr.set_title("Ic(B)：每個方向", fontsize=10)
         else:                                       # 切線：同一個電流（對磁場）或同一個磁場（對電流）
@@ -275,6 +280,8 @@ def _cut_panel(fig, axr, panels, items, p, axis_mode, ref_unit):
     cut_lines, marks = [], []
     for q in panels:
         ln, = axr.plot([], [], lw=1.4, color=q["color"], label=f"{q['sym']}（run {q['it'].info.run_id}）")
+        if p.get("hide_line"):
+            follow(ln, q["ax"])                          # 這個方向的色圖藏起來 → 線也藏
         cut_lines.append(ln)
         mk = q["ax"].axvline(0.0, color=q["color"], lw=1, ls="--", gid="nohover") if by_B else \
             q["ax"].axhline(0.0, color=q["color"], lw=1, ls="--", gid="nohover")

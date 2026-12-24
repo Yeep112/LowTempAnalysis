@@ -259,11 +259,35 @@ def _hide_marks(fig, vis, gone):
     off = {id(g["main"]) for g in gone if getattr(g["main"], "_lta_marks_off", False)}
     for g in vis:
         for ax in g["axes"]:
+            names = set()
             for art in ax.get_children():
                 main = getattr(art, "_lta_follow", None)
                 if main is not None and id(main) in off and art.get_visible():
                     art.set_visible(False)
+                    names.add(str(art.get_label()))
                     fig._lta_undo.append(lambda a=art: a.set_visible(True))
+            _trim_legend(fig, ax, names)
+
+
+def _trim_legend(fig, ax, names):
+    """圖例裡拿掉藏起來的那幾項（names）；還原時換回原本的圖例。"""
+    from .legendhide import _legend_kwargs, legend_handles
+    leg = ax.get_legend()
+    if leg is None or not names:
+        return
+    pairs = [(h, t.get_text()) for h, t in zip(legend_handles(leg), leg.get_texts())]
+    keep = [(h, n) for h, n in pairs if n not in names]
+    if len(keep) == len(pairs):
+        return
+    if keep:
+        shown = {ln.get_label(): ln for ln in ax.lines if ln.get_visible()}      # 用真的線：點圖例一下還能藏那條
+        ax.legend([shown.get(n, h) for h, n in keep], [n for _h, n in keep], **_legend_kwargs(leg))
+    else:
+        ax.legend_ = None
+
+    def back(ax=ax, leg=leg):
+        ax.legend_ = leg
+    fig._lta_undo.append(back)
 
 
 def _map_art(ax):

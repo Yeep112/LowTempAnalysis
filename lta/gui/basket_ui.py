@@ -81,7 +81,7 @@ def add(app, note=""):
         _swallowed()
     entry = dict(png=name, t=time.time(), title=a.title(app.probe), db=db, runs=ids[:40], temps=temps, proc=proc,
                  cards=[[str(c[0]), str(c[1])] for c in (getattr(app.result, "cards", None) or [])][:10],
-                 params=[[str(k), str(v)] for k, v in app.changed_params()][:12], note=str(note or ""))
+                 params=[[str(k), str(v)] for k, v in app.changed_params()][:12], note=str(note or ""), origins=origins(app.result))
     items.append(entry)
     if len(items) > MAX_ITEMS:                          # 最舊的拿掉（圖檔也刪）
         for old in items[:-MAX_ITEMS]:
@@ -122,6 +122,16 @@ def clear():
     save([])
 
 
+def origins(result):
+    """文字結果裡「↔ 原點」那幾行（磁場軸平移過）→ 投影片小字用的短句，例如「run 58：0 = 原本的 B⊥ = +2 mT」。沒平移 = []。"""
+    from ..analysis2d._common import ORIGIN_MARK
+    out = []
+    for ln in str(getattr(result, "text", "") or "").splitlines():
+        if ln.startswith(ORIGIN_MARK):
+            out.append(ln[len(ORIGIN_MARK):].split("；")[0].replace("：平移後的 ", "：", 1).strip().lstrip("：").strip())
+    return out[:6]
+
+
 def sub_line(e):
     """投影片標題下面那行小字：run、溫度（一個值或範圍）、處理（「原始」/ 有哪些 / 沒有）。舊的項目沒有記溫度、處理 → 只寫 run。"""
     parts = []
@@ -134,6 +144,9 @@ def sub_line(e):
         parts.append(f"T = {lo:.3g} K" if abs(hi - lo) < 1e-9 else f"T = {lo:.3g}–{hi:.3g} K")
     if e.get("proc") is not None:
         parts.append("原始資料（沒有處理）" if e["proc"] == "原始" else ("處理：" + e["proc"] if e["proc"] else "沒有平滑、扣背景等處理"))
+    og = [str(o) for o in (e.get("origins") or [])]
+    if og:                                              # v2.133.0：磁場軸平移過，看投影片的人要知道原本的原點在哪
+        parts.append("↔ 磁場軸平移過，" + "、".join(og[:3]) + ("…" if len(og) > 3 else ""))
     return "　·　".join(parts)
 
 

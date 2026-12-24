@@ -1926,6 +1926,11 @@ def check_basket_subline():
     assert B.sub_line({"runs": [1, 2], "temps": [1.6, 2.8], "proc": "平滑 5 · B − B₀"}) == "run 1, 2　·　T = 1.6–2.8 K　·　處理：平滑 5 · B − B₀"
     assert B.sub_line({"runs": [3], "temps": [], "proc": "原始"}) == "run 3　·　原始資料（沒有處理）"
     assert B.sub_line({}) == "" and B.sub_line({"runs": list(range(30))}).endswith("…")
+    from .analysis2d._common import origin_note
+    from .core.registry import Result
+    og = B.origins(Result(text="標題\n" + origin_note("B⊥", 2.0, "mT") + "\n" + origin_note("B∥x", -1.5, "mT", " run 58") + "\n其他"))
+    assert og == ["0 = 原本的 B⊥ = +2 mT", "run 58：0 = 原本的 B∥x = -1.5 mT"], og
+    assert B.sub_line({"runs": [9], "origins": og[:1]}) == "run 9　·　↔ 磁場軸平移過，0 = 原本的 B⊥ = +2 mT" and B.origins(Result(text="沒有")) == []
     return "run · 溫度 · 處理"
 
 
@@ -1950,7 +1955,25 @@ def check_value_table():
     tsv = TU.as_tsv(h, up)
     assert tsv.split("\n")[0] == "T_K\tIc_A\trun_id" and tsv.split("\n")[1] == "2.0\t3e-07\t5" and tsv.count("\n") == 4
     assert TU.tables(Result()) == [] and TU.tables(None) == [] and TU.text_width("Ic 擬合") == 7
-    return "排序、格式、run 欄、複製"
+    # v2.133.0：點一列 → 找到圖上那一點（表是 A、圖是 nA 也對得上；兩個座標都要對）、圈起來、存圖時不會存進去
+    from matplotlib.figure import Figure
+    from .gui import legendhide as LH
+    fig = Figure()
+    ax = fig.add_subplot(121)
+    ax2 = fig.add_subplot(122)
+    ax.plot([1.6, 2.0, 2.4], [500.0, 300.0, 100.0], "o-")
+    ax2.plot([0.0, 1.0, 2.0], [0.0, 5.0, 7.0])
+    lim, n_line = ax.get_xlim() + ax.get_ylim(), len(ax.lines)
+    pts = TU.find_points(fig, h, [2.0, 3e-7, 5])
+    assert [(p[0] is ax, p[1], p[2]) for p in pts] == [(True, 2.0, 300.0)], pts
+    assert TU.find_points(fig, h, [2.0, 3.1e-7, 5]) == [] and TU.find_points(fig, h, [2.0, None, 5]) == [], "只有一個座標對到不算"
+    assert TU.find_points(fig, ["x", "y"], [0.0, 0.0]) and TU.find_points(fig, ["name", "y"], ["a", 5.0]) == []
+    TU.mark_points(fig, pts)
+    assert len(fig._lta_table_marks) == 2 and ax.get_xlim() + ax.get_ylim() == lim and len(ax.lines) == n_line
+    with LH.clean_legends(fig):
+        assert not any(m.get_visible() for m in fig._lta_table_marks), "圈起來的點不能存進圖檔"
+    assert all(m.get_visible() for m in fig._lta_table_marks) and TU.clear_marks(fig) and not fig.lines and not TU.clear_marks(fig)
+    return "排序、格式、run 欄、複製、圈出那一點"
 
 
 def check_fit_report():
@@ -2030,6 +2053,46 @@ def check_fit_report():
     finally:
         PH.set_resid(True)
     return f"公式誤差 ÷ 實際散佈 = {min(out):.2f} ~ {max(out):.2f}（1 = 剛好）"
+
+
+def check_osc_period():
+    """v2.133.0：Ic(B) 振盪週期 ΔB 對照真值（以前 Fraunhofer 圖案差 1.7–5 倍）；色圖沿磁場的週期；SdH 頻率；過剩電流。"""
+    from .analysis2d import ic_edges as E
+    from .analysis2d.spectrum2d import field_period
+    from .analysis1d.spectrum import spectrum
+    rng = np.random.default_rng(11)
+    env = lambda x, w: np.abs(np.sinc(x / w))
+    n_ok = n_all = n_bad_sure = 0
+    for h in (2.5, 4, 8, 15):                                      # ± 幾個週期
+        x = np.linspace(-h, h, 241) + 0.17
+        for name, y0, P in (("Fraunhofer", np.abs(np.sinc(x)), 1.0), ("谷底不到 0", np.hypot(np.sinc(x), 0.06), 1.0),
+                            ("SQUID", np.abs(np.cos(np.pi * x)), 1.0), ("cos", 1 + 0.4 * np.cos(2 * np.pi * x), 1.0),
+                            ("Fraunhofer 包絡 + SQUID", env(x, 4.0) * np.abs(np.cos(np.pi * x)), 1.0)):
+            for scale in (1.0, 1e-9):                              # 單位是 A：數值很小也要一樣
+                for noise in (0.0, 0.02):
+                    y = np.abs(y0 + noise * rng.normal(size=x.size)) * scale
+                    q = E.osc_period(x * 1e-3, y, ic=y)
+                    good = q is not None and abs(q["dB"] / (P * 1e-3) - 1) < max(0.08, q["d_dB"] / q["dB"])
+                    n_all += 1
+                    n_ok += good
+                    n_bad_sure += (not good) and (q is None or q["sure"])
+                    assert good or noise > 0, (name, h, scale, q and q["dB"])
+    assert n_ok >= 0.95 * n_all and n_bad_sure == 0, (n_ok, n_all, n_bad_sure)
+    old = E.osc_period(x, y0)                                       # 不給 ic：照舊看 y 自己（偏離理論曲線的殘差）
+    assert old["sure"] is True and E.ic_for_period(y0, {"env_method": E.ENV_METHODS[2]}) is None
+    B, I = np.linspace(-5, 5, 161), np.linspace(-1.5, 1.5, 121)
+    ic = np.hypot(np.sinc(B), 0.03)[:, None]
+    V = np.sign(I) * np.sqrt(np.maximum(I ** 2 - ic ** 2, 0))
+    BB = np.repeat(B[:, None], I.size, 1)
+    dv = np.minimum(np.gradient(V, axis=1) / np.gradient(I), 6)
+    a = field_period(BB, V + 0.02 * rng.normal(size=V.shape), True)[1]
+    b = field_period(BB, dv + 0.05 * rng.normal(size=V.shape), False)[1]
+    assert abs(a["dB"] - 1) < 0.05 and abs(b["dB"] - 1) < 0.05 and a["sure"] and b["sure"], (a["dB"], b["dB"])
+    u = np.linspace(1 / 9.0, 1 / 2.0, 400)                          # SdH：1/B 均勻，頻率 40 T
+    r = 100 + 5 * u + np.exp(-8 * u) * np.cos(2 * np.pi * 40 * u) + 0.02 * rng.normal(size=u.size)
+    f, _amp, peaks = spectrum(u, r)
+    assert abs(float(np.ravel(peaks)[0]) / 40 - 1) < 0.05, np.ravel(peaks)[:3]
+    return f"ΔB 對 {n_ok}/{n_all}（其他的都標「不確定」）；色圖 V {a['dB']:.3f}、dV/dI {b['dB']:.3f}（真值 1）；SdH 40 T ✓"
 
 
 def check_neutrality():
@@ -5527,6 +5590,18 @@ def check_field_dirs(db_path):
         assert resB.on_click.position() > 0 and "同一個磁場" in axr.get_title(), axr.get_title()
         maps = [x for x in fig.axes if x.get_title() and x is not axr]
         assert [M.plain(x.get_title()).split("\n")[0] for x in maps] == ["B⊥（垂直樣品）", "B∥x（平行樣品）", "B∥z（平行樣品）"]
+        # v2.133.0：「藏色圖時線也藏」：藏一張色圖 → 右邊那個方向的線、圖例一起藏；預設不勾 = 線留著
+        from .gui import panels as PNd
+        for on in (False, True):
+            for right in (FD.CUT_I, FD.RIGHTS[1]):
+                fig = Figure()
+                FD.field_dirs(fig, its, dict(defaults_for(a_fd), right=right, hide_line=on))
+                axr = next(x for x in fig.axes if getattr(x, "_lta_dirs_right", False))
+                assert PNd.hide(fig, [0]) == 1
+                shown = [ln.get_visible() for ln in axr.lines if len(ln.get_xdata()) > 2]
+                assert shown == [not on, True, True] and len(axr.get_legend().get_texts()) == (2 if on else 3), (on, right, shown)
+                PNd.undo_extras(fig)
+                assert all(ln.get_visible() for ln in axr.lines) and len(axr.get_legend().get_texts()) == 3
         # 每張同一個範圍
         fig = Figure()
         FD.field_dirs(fig, its, dict(defaults_for(a_fd), axis=FD.AXES[1], right=FD.RIGHTS[2]))
@@ -10943,6 +11018,7 @@ def main(gui=True, log=print, only=None):
         rep.check("T_c：溫度有重複值、停在一個溫度、300 K 降溫；遷移率誤差；平滑過的提醒", check_tc_robust)
         rep.check("多張圖：每個功能的每一張都摺疊一次，收得乾淨、共用的還在", lambda: check_panel_hide(db, runs))
         rep.check("中性點（R vs Vg）、台階位置：對照已知答案", check_neutrality)
+        rep.check("振盪週期 ΔB（Fraunhofer、SQUID、色圖）、SdH 頻率：對照已知答案", check_osc_period)
         rep.check("FET：Vth、gm、SS、on/off 對照已知答案（有雜訊）", check_fet_truth)
         rep.check("Ic vs T 擬合：mA、μA、nA 的樣品都算得對", check_ic_T_scale)
         rep.check("磁場軸平移：文字結果寫原本和平移後的原點", lambda: check_origin_note(db, runs))

@@ -225,6 +225,9 @@ def _legend_kwargs(leg):
 def clean_legends(fig):
     """暫時換成「只有看得到的那幾項」的圖例（藏起來的拿掉），離開時換回原本的。"""
     swaps = []
+    marks = [m for m in (getattr(fig, "_lta_table_marks", None) or []) if m.get_visible()]      # 數值表圈起來的點不存進圖檔
+    for m in marks:
+        m.set_visible(False)
     try:
         for ax in list(fig.axes):
             leg = ax.get_legend()
@@ -251,5 +254,7 @@ def clean_legends(fig):
             swaps.append((ax, leg))
         yield len(swaps)
     finally:
+        for m in marks:
+            m.set_visible(True)
         for ax, leg in swaps:
             ax.legend_ = leg

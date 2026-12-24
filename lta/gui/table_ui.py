@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+import numpy as np
 import tkinter as tk
 from tkinter import ttk
 
@@ -96,6 +97,79 @@ def text_width(s):
     return sum(2 if ord(c) > 0x2E7F else 1 for c in str(s))
 
 
+def find_points(fig, header, row, limit=12):
+    """這一列畫在圖上的哪裡：[(ax, x, y)]（v2.133.0）。找一條線上的點，x、y 剛好都是這一列的兩個數字（可以差 10³ 的倍數：表是 A、圖是 nA）。
+    不猜欄位名稱：兩個座標都要對上才算；對到太多點（> limit，例如整欄都一樣的表）= 分不出來 → []。"""
+    rc = run_col(header)
+    vals = [(i, _num(v)) for i, v in enumerate(row) if i != rc]
+    vals = [(i, v) for i, v in vals if v is not None]
+    if len(vals) < 2:
+        return []
+
+    def same(data, v):
+        """data 裡和 v 一樣的（差 10^3k 倍也算）；0 只對 0。"""
+        if v == 0:
+            top = float(np.nanmax(np.abs(data))) if data.size else 0.0
+            return np.abs(data) <= 1e-9 * top
+        with np.errstate(divide="ignore", invalid="ignore"):
+            r = data / v
+            k = np.round(np.log10(np.where(r > 0, r, np.nan)) / 3.0)
+            return np.abs(r / 10.0 ** (3 * k) - 1) < 2e-5
+    out, seen = [], set()
+    for ax in fig.axes:
+        if not ax.get_visible():
+            continue
+        for ln in ax.lines:
+            if not ln.get_visible() or ln.get_transform() != ax.transData:
+                continue
+            try:
+                x = np.asarray(ln.get_xdata(orig=False), float).ravel()
+                y = np.asarray(ln.get_ydata(orig=False), float).ravel()
+            except (TypeError, ValueError):
+                continue
+            if x.size < 2 or x.size != y.size or x.size > 200000:
+                continue
+            hx = [(i, same(x, v)) for i, v in vals]
+            for i, mx in hx:
+                if not mx.any() or mx.all():                 # 每一點都一樣的 x：不是這一列的座標
+                    continue
+                for j, v in vals:
+                    if j == i:
+                        continue
+                    for k in np.flatnonzero(mx)[:50]:
+                        key = (id(ax), float(x[k]), float(y[k]))
+                        if key not in seen and same(y[k:k + 1], v)[0] and (v != 0 or i < j):
+                            seen.add(key)
+                            out.append((ax, float(x[k]), float(y[k])))
+                            if len(out) > limit:
+                                return []
+    return out
+
+
+def clear_marks(fig):
+    """拿掉圈起來的點。有拿掉東西 → True。"""
+    marks = getattr(fig, "_lta_table_marks", None) or []
+    fig._lta_table_marks = []
+    for m in marks:
+        try:
+            m.remove()
+        except (ValueError, NotImplementedError, AttributeError):       # 圖已經重畫過：本來就不在了
+            continue
+    return bool(marks)
+
+
+def mark_points(fig, pts):
+    """在圖上圈出這幾點（畫在整張圖上，不進 ax.lines：不影響座標範圍、拖拉、圖例）；存圖時不會存進去（legendhide.clean_legends）。"""
+    from matplotlib.lines import Line2D
+    clear_marks(fig)
+    for ax, x, y in pts:
+        for size, color, lw in ((15, "white", 4.0), (15, "#E11D48", 2.0)):
+            m = Line2D([x], [y], ls="", marker="o", ms=size, mfc="none", mec=color, mew=lw, transform=ax.transData, zorder=60, gid="nohover")
+            fig.add_artist(m)
+            m.set_clip_path(ax.patch)
+            fig._lta_table_marks.append(m)
+
+
 def as_tsv(header, rows):
     """貼進 Excel / Google 試算表用（Tab 分隔，數字不四捨五入）。"""
     def cell(v):
@@ -148,7 +222,7 @@ class TableWindow:
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.hint = tk.Label(win, text="點表頭排序（再點一次反過來）；有 run 編號的表，點一列 = 圖上那一筆加粗。", bg=T.CARD, fg=T.FAINT,
+        self.hint = tk.Label(win, text="點表頭排序（再點一次反過來）；點一列 = 圖上圈出那一點（有畫在圖上的話），有 run 編號的那一筆加粗。", bg=T.CARD, fg=T.FAINT,
                              font=T.font(8), anchor="w", justify="left", wraplength=T.px(600))
         self.hint.pack(fill="x", padx=pad, pady=(0, pad))
         win.protocol("WM_DELETE_WINDOW", self.close)
@@ -171,6 +245,8 @@ class TableWindow:
 
     def close(self):
         try:
+            if clear_marks(self.app.fig):
+                self.app.canvas.draw_idle()
             self.app._clear_item_highlight()
         except Exception:
             _swallowed()
@@ -242,10 +318,22 @@ class TableWindow:
     def _on_select(self, _e=None):
         sel = self.tree.selection()
         rc = run_col(self._header)
-        if not sel or rc is None:
+        if not sel:
             return
         try:
             row = self._rows[int(sel[0])]
+        except (ValueError, IndexError):
+            return
+        fig = self.app.fig
+        had = clear_marks(fig)
+        pts = find_points(fig, self._header, row)            # 這一列的數字有畫在圖上 → 圈出那一點
+        if pts:
+            mark_points(fig, pts)
+        if pts or had:
+            self.app.canvas.draw_idle()
+        if rc is None:
+            return
+        try:
             rid = int(float(row[rc]))
         except (ValueError, IndexError, TypeError):
             return

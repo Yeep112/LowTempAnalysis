@@ -13,6 +13,19 @@
 （目前沒有）
 
 
+## v2.133.0（2026-12-24，低溫分析的對話）— 振盪週期 ΔB 對照真值後重做；數值表圈點
+
+- **`ic_edges.osc_period` 多了 `ic=`**：給 |Ic| 就用 ln|Ic|（谷變成等高的週期訊號），不給照舊看殘差（包絡選 Fraunhofer 理論時）。
+  以前對「|Ic| − 包絡」做 FFT，標準 |sinc| 掃 ±2.5／±4／±8／±15 個週期得到 1.7／1.9／3.0／5.1 倍。
+  權重 f^0.7；`sure` = 換成 f^0.5、f^0.9 還是同一個週期。合成 1296 組（含 6 % 雜訊）：對而且可靠 1042、對但標不確定 170、錯而且標不確定 75、錯但說可靠 9。
+- **`spectrum2d.field_period`**：每個磁場把 |V| 少掉的面積開根號（∝ Ic）、dV/dI 用低於正常電阻的部分（不削平的話轉折的尖峰會抵掉）→ `osc_period`。
+- `check_osc_period`（Fraunhofer、谷底不到 0、SQUID、cos、Fraunhofer 包絡 + SQUID；A 和 nA；色圖；SdH）加進驗證案例。
+- **數值表**：`table_ui.find_points` 用「兩個座標都對上」找點，不猜欄位名稱；圈圈是 fig 的 artist（`fig._lta_table_marks`），`legendhide.clean_legends`（存圖都會經過）時藏起來。
+- `field_dirs` 的 `hide_line`：線用 `follow(ln, 色圖)`；`panels._trim_legend` 把跟著藏的線從圖例拿掉、還原時換回來。
+- 簡報籃 `origins`：從文字結果的「↔ 原點」那幾行取。
+- SdH 頻率、過剩電流（I_exc、R_N 和誤差）核對過，沒有錯。還沒核對：Landau fan 的斜率、霍爾在有 R_xx 混入時。
+
+
 ## v2.132.0（2026-12-24，低溫分析的對話）— 中性點、T_c 誤差用已知答案核對後重做
 
 - **中性點**（`gate.neutrality_fit`）：1/R² 對 V 的三次擬合（二次 = 對稱的峰，三次項給電子、電洞不對稱），範圍是半高以上。誤差 = 擬合誤差 ⊕ 有沒有三次項差的一半。
