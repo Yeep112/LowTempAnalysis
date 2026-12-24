@@ -76,7 +76,7 @@ def _state(app):
         "selected_runs": sel,
         "runs_in_list": len(app.tree.get_children()),
         "pipeline": app._pipeline, "pipeline_active": PL.describe(PL.active_steps(app._pipeline, app.category)),
-        "plot_title": app.title_text(), "plot_sub": app.plot_sub.cget("text"),
+        "plot_title": app.title_text(), "plot_sub": getattr(app.plot_sub, "_lta_full", "") or app.plot_sub.cget("text"),
         "axis_ranges": {"fixed": app.range_fixed(a) if hasattr(app, "range_fixed") else {},
                         "panels": [n for _k, n in getattr(app, "_range_ax_map", [])]},
         "status": app.status_var.get(),

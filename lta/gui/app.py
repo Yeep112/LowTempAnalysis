@@ -1615,6 +1615,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.preset_btn = ttk.Button(head, text="☰ 組合", style="Small.TButton",
                                      command=lambda: self._preset_popup(self.preset_btn))
         self.preset_btn.pack(side="right", padx=(0, 4))
+        self._pf_btn = ttk.Button(head, text="⌕", width=3, style="Small.TButton", command=self._toggle_filter_row)      # 矮的時候才出現（_mid_tight）
+        Tooltip(self._pf_btn, "篩選參數：打幾個字只留相關的。這一欄比較矮，平常收起來，把位置留給參數")
         Tooltip(self.preset_btn, "設定組合：把這個功能目前的一組參數取名字存起來（例如「小訊號 Ic」），之後一鍵套用；"
                                  "每個功能各自記，存在這台電腦")
         self.prm_changed = tk.Label(head, text="", bg=T.CARD, fg=T.WARNING, font=T.font(9), cursor="hand2")
@@ -1680,12 +1682,18 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         g = self._autoplot_row = disp.group()
         ttk.Checkbutton(g, text="自動重畫", variable=self.autoplot_var).pack(side="left")
         exr = self._export_row = disp.group()
-        tk.Label(exr, text="存圖大小", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
+        self._export_lab = tk.Label(exr, text="存圖大小", bg=T.CARD, fg=T.MUTED, font=T.font(9))
+        self._export_lab.pack(side="left", padx=(0, 4))
         self.export_var = tk.StringVar()
         self.export_cb = ttk.Combobox(exr, textvariable=self.export_var, state="readonly", width=18)
         self.export_cb.pack(side="left")
         self.export_cb.bind("<<ComboboxSelected>>", self._on_export_choice)
-        ttk.Button(exr, text="⚙ 存圖設定", style="Small.TButton", command=self.edit_export).pack(side="left", padx=(6, 0))
+        self._export_btn = ttk.Button(exr, text="⚙ 存圖設定", style="Small.TButton", command=self.edit_export)
+        self._export_btn.pack(side="left", padx=(6, 0))
+        Tooltip(self._export_btn, lambda: "存圖的大小、格式、解析度。現在：" + str(self.export_var.get() or "同畫面大小"))
+        self._mid_is_tight = False
+        self._pf_open = False
+        prm.bind("<Configure>", lambda e: self._mid_tight(e.height) if e.widget is prm else None, add="+")
         self._refresh_export_choice()
         # v2.143.0（使用者 2026-12-24「疊圖設定那邊 設定標題的功能要保留 不要移除」）：標題直接放在圖例、顏色、排序這一列，任何模式都看得到
         g = self._title_row = disp.group()
@@ -1733,6 +1741,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.plot_title.pack(fill="x")
         self.plot_sub = tk.Label(tt, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", width=1)
         self.plot_sub.pack(fill="x")
+        one_line(self.plot_sub)                          # v2.146.0：放不下寫「…」、停著看完整的（以前字被切一半）
         # 提示、結果卡、一鍵按鈕放在標題列下面、整個寬度（不擠在標題那一欄：窄螢幕時才不會一個一行把圖擠掉）
         self._head_extra = tk.Frame(parent, bg=T.CARD)
         self._head_extra.pack(fill="x")
@@ -3965,16 +3974,32 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             fig.set_layout_engine("none")
             self._layout_saved, self._layout_hold = eng, fig.get_layout_engine()
 
+    def _tidy_legends(self, drawn=False):
+        """圖例擋到資料就換位置（設定「圖例位置」= 自動時）；使用者自己拖過的不動。回傳移了幾個。"""
+        if self.gui_settings.get("legend_place", "auto") != "auto":
+            return 0
+        from ..analysis1d._common import tidy_legends
+        placed = ((self.labels.get(self.current[self.category].name) or {}).get("legend") or {}) if self.__dict__.get("labels") else {}
+        axes = self._label_axes() if placed else []
+        return tidy_legends(self.fig, self.canvas.get_renderer(), skip=[axes[int(k)] for k in placed if int(k) < len(axes)], drawn=drawn)
+
+    def _tidy_after_draw(self):
+        """v2.146.0：排好版才知道座標軸真正多大（窄的時候改成上下排、圖例換行都會變）→ 畫完再看一次，還擋到就再排一次；同一張圖最多兩次。"""
+        key = (id(self.result), tuple(int(v) for v in self.fig.bbox.size))
+        last, n = self.__dict__.get("_tidy_seen", (None, 0))
+        n = n + 1 if last == key else 1
+        self._tidy_seen = (key, n)
+        if n > 2 or not self._tidy_legends(drawn=True):
+            return
+        self.root.after(20, lambda: None if self._dead else (self._relayout_next(), self.canvas.draw_idle()))
+
     def _relayout_next(self):
         """下一次重畫要重新排版（換圖、改大小、改字、改標籤、點擊）；畫完會再凍結。"""
         fig = self.fig
         try:
-            from ..analysis1d._common import free_inner_legends, tidy_legends, tidy_ylabels
+            from ..analysis1d._common import free_inner_legends, tidy_ylabels
             tidy_ylabels(fig, self.canvas.get_renderer())
-            if self.gui_settings.get("legend_place", "auto") == "auto":
-                placed = ((self.labels.get(self.current[self.category].name) or {}).get("legend") or {}) if self.__dict__.get("labels") else {}
-                axes = self._label_axes() if placed else []
-                tidy_legends(fig, self.canvas.get_renderer(), skip=[axes[int(k)] for k in placed if int(k) < len(axes)])
+            self._tidy_legends()
             free_inner_legends(fig)
         except Exception:
             _swallowed()
@@ -4045,6 +4070,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     self._freeze_layout()
                     return
                 self._freeze_layout()
+                try:
+                    self._tidy_after_draw()
+                except Exception:
+                    _swallowed()
                 if self._layout_saved is not None:        # 剛完整排版過 → 記住位置，下一張同樣結構的圖可以先用
                     key = self._layout_key()
                     if key is not None:
@@ -4826,6 +4855,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                             "raw": ("◇ 原始", "◇原")}
         self._icon_btns["out"] = self._out_btn
         self._icons_compact = False
+        self._icons_tiny = False
         for key in self._icon_texts:
             self._apply_icon_text(key)
         self._apply_overflow()                            # v2.76.0：少用的收進「比較」「畫面」、只在 1D / 2D 有用的只在那邊出現
@@ -5106,6 +5136,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     ICON_IN = {"raw": "proc", "submean": "proc", "labels": "view", "pin": "cmp", "notes": "cmp"}
     SIMPLE_IN = {"clim": "view", "cut": "view", "focus": "view"}       # 簡單模式再收這幾個
     OVERFLOW = {"clim": "view", "cut": "view"}                         # 窄螢幕時收進去的
+    # 很窄時這兩顆自己佔掉一整行（v2.146.0）：複製圖就是「輸出」那一列的第一個（Ctrl+C 也可以），專注在「畫面」裡（F11 也可以）
+    TINY_IN = {"copy": "out", "focus": "view"}
 
     def icon_shown(self, key):
         """圖上方那排按鈕現在有沒有直接顯示（沒有 → 在哪個選單，或這一類資料用不到）。"""
@@ -5122,6 +5154,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return self.SIMPLE_IN[key]
         if getattr(self, "_icons_compact", False) and key in self.OVERFLOW:
             return self.OVERFLOW[key]
+        if getattr(self, "_icons_tiny", False) and key in self.TINY_IN:
+            return self.TINY_IN[key]
         return "bar"
 
     def menu_btn(self, where):
@@ -5201,10 +5235,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 items.append(("✂ 切線（一組切線、複製貼上、斜率）…",
                               lambda: self._cuts_ui().cut_menu(self, self.menu_btn("view"))))
             items.append(("", None))
+            if self.rows_side() or not getattr(self, "_icons_tiny", False):       # 圖已經很窄時放右邊只會更擠：不列（開著的還是列出來，才關得掉）
+                items.append((("✓ " if self.rows_side() else "") + "▤ 設定列放在圖的右邊（不把圖往下擠）", self.set_rows_side))
             if inside("focus"):
                 items.append(("⛶ 專注（只看圖）", self._icon_btns["focus"].invoke))
             items += [((("✓ " if getattr(self, "_undocked", False) else "") + "⧉ 圖拖出成獨立視窗（第二個螢幕）"), self.undock_figure),
-                      ((("✓ " if self.rows_side() else "") + "▤ 設定列放在圖的右邊（不把圖往下擠）"), self.set_rows_side),
                       ("🌙 深色模式" + ("（開著：點一下回到淺色）" if T.DARK else "（存圖照樣白底）"), self.toggle_dark),
                       ((("✓ " if _PLB.is_on(self) else "") + "ⓘ 白話說明（圖的標題下面一行）"), lambda: _PLB.toggle(self))]
         return items
@@ -6002,13 +6037,55 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if self.param_filter_var.get():
                 self.param_filter_var.set("")
             n = len(getattr(self, "_param_widgets", None) or {})
-            want = n >= self.PARAM_FILTER_MIN
-            shown = bool(getattr(self, "_pf_shown", False))
-            if want and not shown:
+            self._pf_want = n >= self.PARAM_FILTER_MIN
+            self._pf_open = False
+            self._place_filter_row()
+        except (tk.TclError, AttributeError):
+            pass
+
+    MID_TIGHT = 400                                      # 參數那一欄比這個矮（100% 大小的像素）就把不常用的收起來
+
+    def _mid_tight(self, height):
+        """v2.146.0：筆電（1536×864、125%）參數區只看得到一兩個參數，上下的固定列就佔了一半 →
+        矮的時候「存圖大小」收進「⚙ 存圖設定」、「篩選參數」收成標題旁邊的 ⌕；夠高就照舊。"""
+        try:
+            tight = 1 < int(height) < T.px(self.MID_TIGHT)
+        except (TypeError, ValueError):
+            return
+        if tight == self._mid_is_tight:
+            return
+        self._mid_is_tight = tight
+        if tight:
+            self._export_lab.pack_forget()
+            self.export_cb.pack_forget()
+        else:
+            self._export_lab.pack(side="left", padx=(0, 4), before=self._export_btn)
+            self.export_cb.pack(side="left", before=self._export_btn)
+        self._place_filter_row()
+
+    def _toggle_filter_row(self):
+        self._pf_open = not self._pf_open
+        if not self._pf_open and self.param_filter_var.get():
+            self.param_filter_var.set("")
+        self._place_filter_row()
+        if self._pf_open:
+            self._pf_entry.focus_set()
+
+    def _place_filter_row(self):
+        """「篩選參數」那一列：參數多才有；矮的時候按 ⌕ 才展開（正在篩選就一直開著）。"""
+        try:
+            want = bool(getattr(self, "_pf_want", False))
+            show = want and (not self._mid_is_tight or self._pf_open or bool(self.param_filter_var.get()))
+            if show and not self._pf_frame.winfo_manager():
                 self._pf_frame.pack(fill="x", pady=(0, 4), before=self.param_scroll)
-            elif not want and shown:
+            elif not show and self._pf_frame.winfo_manager():
                 self._pf_frame.pack_forget()
-            self._pf_shown = want
+            btn = want and self._mid_is_tight
+            if btn and not self._pf_btn.winfo_manager():
+                self._pf_btn.pack(side="right", padx=(0, 4), after=self.preset_btn)
+            elif not btn and self._pf_btn.winfo_manager():
+                self._pf_btn.pack_forget()
+            self._pf_shown = show
         except (tk.TclError, AttributeError):
             pass
 
@@ -11567,7 +11644,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if used and any(PL.is_lockin(c) for c in used):          # lock-in：交流振幅（和直流 V–I、dV/dI 物理意義不同）
             li = any(st.get("key") == "lockin" for st in self.steps_now())
             chan += "（lock-in → 已換成 dV/dI）" if li else "（lock-in 交流振幅 V_ac）"
-        self.plot_sub.configure(text=f"{sub}{chan}  ·  {self.db.name if self.db else ''}")
+        one_line(self.plot_sub, f"{sub}{chan}  ·  {self.db.name if self.db else ''}")
         self.n_chip.set(f"{len(items)} 筆", fg=a_col["text"], bg=a_col["soft"])
         self.gui_settings.setdefault("intro_seen", True)       # 畫出第一張圖之後，才開始提示「最常調的參數」
         modes = sorted({it.info.mode_short for it in items})
@@ -12402,7 +12479,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         acc_ = T.ACCENTS[self.category]
         if IC.put(self.plot_icon, "curve", "◢", box=36, size=25, color=acc_["main"], fill=acc_["soft"], back=T.CARD):
             self.plot_icon.configure(bg=T.CARD, width=0)
-        self.plot_sub.configure(text=self.db.name if self.db else "請先選擇資料庫")
+        one_line(self.plot_sub, self.db.name if self.db else "請先選擇資料庫")
         self.n_chip.set("")
         self.mode_chip.set("", bg=T.CARD)
         if self.db is None:                           # v2.111.0：等一下再放（開軟體時資料庫正在背景開，不要閃一下又消失）

@@ -144,6 +144,37 @@ class Engine:
             self.values = {}
         return new
 
+    @staticmethod
+    def _is_off(v, off_value):
+        """輸出開關讀到的值是不是「關」（驅動程式可能回 0、False、"off"）。"""
+        t = {"0", "0.0", "off", "false"}
+        a, b = str(v).strip().lower(), str(off_value).strip().lower()
+        return a == b or (a in t and b in t)
+
+    def _need_output_on(self, names):
+        """v2.146.0：安全停止最後會把輸出關掉。沒有重新打開就開始量，電流設了也不會真的出去，整筆量到的只有雜訊、看不出錯；
+        先設了電流再去開輸出，會直接跳一大步到樣品上。所以輸出是關的就不開始、不設值，說清楚要做什麼。
+        軟體不替你打開真的輸出；模擬儀器沒有面板可以按，自己打開並記一筆。只看這次要用到的那台儀器。"""
+        outs = self.cfg.get("outputs") or {}
+        for off in self.cfg.get("off") or []:
+            inst = str(off.get("param") or "").split(".")[0] + "."
+            used = [n for n in names if n in outs and str(outs[n].get("param") or "").startswith(inst)]
+            if not used:
+                continue
+            try:
+                v = self.bk.get(off["param"])
+            except (B.BackendError, KeyError) as e:
+                self.note(f"讀不到輸出開關 {off.get('param')}（{e}）：請看一下儀器面板，輸出有沒有開")
+                continue
+            if not self._is_off(v, off.get("value", 0)):
+                continue
+            if self.mode == "sim":
+                self.bk.set(off["param"], 1)
+                self.note("模擬儀器：輸出重新打開了（真實儀器要自己到面板上打開）")
+                continue
+            raise EngineBusy(f"{'、'.join(used)} 的輸出是關的（{off['param']}；安全停止最後會關掉它）：現在開始量只會量到雜訊。"
+                             "先確認設定值是 0，再到儀器面板（或 notebook）把輸出打開，然後再按一次")
+
     # ---- 動作 ----
     def set_output(self, name, target, confirm=False, wait=False):
         outs = self.cfg.get("outputs") or {}
@@ -160,6 +191,8 @@ class Engine:
                 cur = self._phys(name, float(self.bk.get(o["param"])))
             target = S.check_target(name, o, target, confirm=confirm, current=cur,
                                     big_change=(self.cfg.get("safety") or {}).get("big_change"))
+            if target != 0:                                          # 歸零永遠可以
+                self._need_output_on([name])
             steps = S.ramp(cur, target, o["rate"], self.dt)
             self.job = {"name": name, "target": target, "start": cur, "t0": time.time(), "steps": len(steps), "done": 0,
                         "seconds": S.ramp_seconds(cur, target, o["rate"])}
@@ -233,6 +266,7 @@ class Engine:
                 raise SW.SpecError("還沒選樣品資料夾（.db 要放哪）")
             clean = plan["spec"]
             two = plan["dim"] == 2
+            self._need_output_on([clean["sweep"], clean.get("slow")] + list(clean.get("fixed") or {}))
             xs = SW.setpoints(clean["start"], clean["stop"], clean["points"], clean["twoway"] and not two)
             o = self.cfg["outputs"][clean["sweep"]]
             so = self.cfg["outputs"][clean["slow"]] if two else {}

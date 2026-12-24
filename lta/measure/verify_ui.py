@@ -13,6 +13,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
+from ..core.quiet import swallowed as _swallowed
 from . import verify as V
 
 
@@ -82,7 +83,7 @@ class VerifyWindow:
             from ..gui.widgets import Tooltip
             Tooltip(self.btn_rec, "把現在每一項的狀態、備註、自動檢查的結果存成一份紀錄（日期、誰）；全部打勾時會自動存")
         except Exception:
-            pass
+            _swallowed()
         ttk.Button(bar, style="Ghost.TButton", text="關閉", command=self.close).pack(side="right")
         w.protocol("WM_DELETE_WINDOW", self.close)
         self._job = w.after(150, self._drain)
@@ -160,7 +161,7 @@ class VerifyWindow:
             if self.con is not None:
                 self.con.say(msg)
         except Exception:
-            pass
+            _swallowed()
 
     def save_note(self, key):
         it = self.state["items"].setdefault(key, {})

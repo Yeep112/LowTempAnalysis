@@ -17,8 +17,10 @@ import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from ..core.quiet import swallowed as _swallowed
 from . import paths as P
 from . import sweep as SW
+from .plotaxis import eng_axis, min_span
 
 FORM_FILE = "sweep_form.json"
 RECIPE_FILE = "recipes.json"
@@ -128,7 +130,7 @@ def export_recipes(path, names=None, batches=None):
         from ..core import identity
         data["by"] = identity.name() or ""
     except Exception:
-        pass
+        _swallowed()
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
     return len(rec), len(bat)
@@ -234,7 +236,7 @@ class SweepPanel:
             from ..gui.widgets import Tooltip
             Tooltip(mb, "配方匯出成一個檔（.json），實驗室其他人匯入就有同一組常用設定")
         except Exception:
-            pass
+            _swallowed()
         row += 1
         lab("範本", row)
         self.tpl = ttk.Combobox(f, state="readonly", values=[t["title"] for t in self.T.values()])
@@ -433,7 +435,7 @@ class SweepPanel:
                 from ..gui.widgets import Tooltip
                 Tooltip(self.chk_deriv, "下面「最後一條」改畫數值微分（量的時候就看得到超導峰、MAR 的位置）；色圖不變")
             except Exception:
-                pass
+                _swallowed()
         from matplotlib.figure import Figure
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
         self.fig = Figure(figsize=(4, 4.4 if self.dim == 2 else 3), dpi=90, layout="constrained")
@@ -485,7 +487,7 @@ class SweepPanel:
             from ..gui.widgets import Tooltip
             Tooltip(lab, full)
         except Exception:
-            pass
+            _swallowed()
         lab._full = full
         return lab
 
@@ -861,7 +863,7 @@ class SweepPanel:
             from .gui import save_ui_prefs
             save_ui_prefs(**{key: value})
         except Exception:
-            pass
+            _swallowed()
 
     def _show_queue_section(self):
         n = len(self._queue_items()) if hasattr(self, "_qrows") else 0
@@ -1124,7 +1126,7 @@ class SweepPanel:
                 cb((f"量測中 {job.get('done', 0)}/{max(job['steps'], 1)}", job.get("done", 0) / max(job["steps"], 1))
                    if measuring and job.get("steps") else None)
             except Exception:
-                pass
+                _swallowed()
         if res and not measuring and int(res.get("dim", 1)) == self.dim:
             self.result = res
             ok = res.get("run_id") is not None
@@ -1281,25 +1283,17 @@ class SweepPanel:
             ys = self.ys.get(yk) or []
             n = min(len(self.xs), len(ys))
             self.line.set_data(self.xs[:n], ys[:n])
-            self.ax.set_ylabel(f"{yk} ({yu})" if yk else "")
             self.ax.relim()
             self.ax.autoscale_view()
-            self.eng_axis(self.ax.yaxis, yu)                 # v2.112.0：刻度寫 2 µA、4 mV（跟分析頁一樣好讀），不再是 1e-6
-        self.ax.set_xlabel(f"{m.get('xname', '')} ({m.get('xunit', '')})")
-        self.eng_axis(self.ax.xaxis, m.get("xunit", ""))
+            self.eng_axis(self.ax.yaxis, yu, yk)                 # v2.112.0：刻度寫 2 µA、4 mV（跟分析頁一樣好讀），不再是 1e-6
+        self.eng_axis(self.ax.xaxis, m.get("xunit", ""), m.get("xname") or "")
         self.ax.set_title(self.title(), fontsize=9)
         self.canvas.draw_idle()
 
     @staticmethod
-    def eng_axis(axis, unit):
-        """這個軸的刻度用工程記號加單位（2 µA、−4 mV、50 mK）；沒有單位的照原本的。只改顯示，資料不動。"""
-        from matplotlib.ticker import EngFormatter, ScalarFormatter
-        cur = axis.get_major_formatter()
-        if unit:
-            if not isinstance(cur, EngFormatter) or cur.unit != unit:
-                axis.set_major_formatter(EngFormatter(unit=unit, sep=" "))
-        elif isinstance(cur, EngFormatter):
-            axis.set_major_formatter(ScalarFormatter())
+    def eng_axis(axis, unit, name=None):
+        """刻度用工程記號加單位（plotaxis.eng_axis）。"""
+        eng_axis(axis, unit, name)
 
     def title(self):
         """「run 12 · 名稱」（v2.92.1，使用者：每一筆量測的數據標題都要標第幾個 run）。"""
@@ -1362,6 +1356,7 @@ class SweepPanel:
             self.ax.clear()
             self.img = self.ax.imshow(z, origin="lower", aspect="auto", extent=(x0, x1, s0, s1), interpolation="nearest",
                                       cmap="viridis", vmin=vmin, vmax=vmax)
+            self.ax.grid(False)                                          # 格線蓋在色圖上會看成資料的線（v2.146.0）
             if self.cbar is None:
                 self.cbar = self.fig.colorbar(self.img, ax=self.ax)
             else:
@@ -1371,10 +1366,8 @@ class SweepPanel:
             self.img.set_extent((x0, x1, s0, s1))
             self.img.set_clim(vmin, vmax)
         if self.cbar is not None:
-            self.cbar.set_label(f"{yk} ({yu})" if yk else "")
-            self.eng_axis(self.cbar.ax.yaxis, yu if yk else "")          # v2.114.0：色條和慢軸的刻度也用 µ、m（跟 1D 一樣）
-        self.ax.set_ylabel(f"{m.get('sname') or ''} ({m.get('sunit') or ''})")
-        self.eng_axis(self.ax.yaxis, m.get("sunit") or "")
+            self.eng_axis(self.cbar.ax.yaxis, yu if yk else "", yk or "")          # v2.114.0：色條和慢軸的刻度也用 µ、m（跟 1D 一樣）
+        self.eng_axis(self.ax.yaxis, m.get("sunit") or "", m.get("sname") or "")
         last = self.last_line(yk)
         ac = self.ax_cut
         if ac is not None:
@@ -1404,14 +1397,20 @@ class SweepPanel:
                 if px and not getattr(self, "_cut_leg", False):
                     ac.legend(fontsize=7, loc="best")
                     self._cut_leg = True
-            ac.set_xlabel(f"{m.get('xname', '')} ({m.get('xunit', '')})", fontsize=8)
+            self.eng_axis(ac.xaxis, m.get("xunit", ""), m.get("xname") or "")          # 以前這張還是 1e-6、+1e3 那種寫法（v2.146.0）
             if self.cut_deriv.get() and yk:
-                ac.set_ylabel(f"d{yk}/d{m.get('xname', '')} ({self.deriv_unit(yu, m.get('xunit', ''))})", fontsize=8)
+                self.eng_axis(ac.yaxis, self.deriv_unit(yu, m.get("xunit", "")), f"d{yk}/d{m.get('xname', '')}")
             else:
-                ac.set_ylabel(f"{yk} ({yu})" if yk else "", fontsize=8)
+                self.eng_axis(ac.yaxis, yu if yk else "", yk or "")
+            ac.xaxis.label.set_size(8)
+            ac.yaxis.label.set_size(8)
             ac.tick_params(labelsize=7)
             ac.relim()
+            ac.set_autoscaley_on(True)
             ac.autoscale_view()
+            lo, hi = ac.get_ylim()
+            if min_span(lo, hi) != (lo, hi):
+                ac.set_ylim(*min_span(lo, hi), auto=True)                  # auto=True：之後的資料照樣自動調範圍
 
     def _resize_now(self):
         self._resize_job = None

@@ -571,7 +571,7 @@ def action_map(app):
             "set_data": lambda: app.open_settings(tab="資料與輸出"), "set_launch": lambda: app.open_settings(tab="啟動與安裝"),
             "set_update": lambda: app.open_settings(tab="更新"),
             "presets": lambda: app._preset_popup(app.preset_btn),
-            "param_filter": lambda: (app._pf_entry.focus_set() if getattr(app, "_pf_shown", False) else
+            "param_filter": lambda: (app._pf_entry.focus_set() if getattr(app, "_pf_shown", False) else app._toggle_filter_row() if getattr(app, "_pf_want", False) else
                                      app.status("這個功能的參數不多（9 個以上才有「⌕ 篩選參數」）", "info")),
             "intro": lambda: app.show_intro_tour(0),
             "step_bg": lambda: app.add_pipeline_step("bg"), "step_linearize": lambda: app.add_pipeline_step("linearize")}

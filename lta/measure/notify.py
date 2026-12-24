@@ -91,6 +91,7 @@ def plot_png(data, size=(7.2, 4.4), dpi=100):
     import numpy as np
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .plotaxis import eng_axis
     ys = data.get("ys") or {}
     if not ys:
         return None
@@ -103,7 +104,6 @@ def plot_png(data, size=(7.2, 4.4), dpi=100):
     y = np.asarray(ys[yk], float)
     n = min(len(x), len(y))
     x, y = x[:n], y[:n]
-    xl = f"{data.get('xname', '')} ({data.get('xunit', '')})"
     if int(data.get("dim") or 1) == 2 and data.get("shape"):
         d = np.asarray((data.get("d") or [1] * n)[:n])
         x, y = x[d > 0], y[d > 0]                       # 2D 來回：色圖只畫去程（回程在另一個 run）
@@ -117,13 +117,14 @@ def plot_png(data, size=(7.2, 4.4), dpi=100):
             x0, x1, Z = x1, x0, Z[:, ::-1]
         img = ax.imshow(Z, origin="lower", aspect="auto", interpolation="nearest", cmap="viridis",
                         extent=(x0, x1, sv[0], sv[-1]))
-        fig.colorbar(img, ax=ax, label=f"{yk} ({yu})")
-        ax.set_ylabel(f"{data.get('sname') or ''} ({data.get('sunit') or ''})")
+        ax.grid(False)
+        eng_axis(fig.colorbar(img, ax=ax).ax.yaxis, yu, yk)
+        eng_axis(ax.yaxis, data.get("sunit") or "", data.get("sname") or "")
     else:
         ax.plot(x, y, ".-", ms=3, lw=1, color="#1565c0")
-        ax.set_ylabel(f"{yk} ({yu})")
+        eng_axis(ax.yaxis, yu, yk)
         ax.grid(alpha=0.3)
-    ax.set_xlabel(xl)
+    eng_axis(ax.xaxis, data.get("xunit") or "", data.get("xname") or "")
     ax.set_title(title_of(data.get("run_id"), data.get("name")), fontsize=10)
     buf = io.BytesIO()
     fig.savefig(buf, format="png")

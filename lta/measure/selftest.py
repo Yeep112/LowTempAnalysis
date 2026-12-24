@@ -46,6 +46,20 @@ def check_py39():
     return "語法、future import 都對"
 
 
+@check("即時圖的座標軸")
+def check_plotaxis():
+    from matplotlib.figure import Figure
+    from .plotaxis import eng_axis, min_span
+    assert min_span(999.99, 1000.01) == (999.5, 1000.5) and min_span(0.0, 5.0) == (0.0, 5.0) and min_span(-1e-9, 1e-9) == (-1e-9, 1e-9)
+    assert min_span(-1000.01, -999.99) == (-1000.5, -999.5)
+    ax = Figure().add_subplot()
+    eng_axis(ax.xaxis, "A", "I")
+    assert ax.get_xlabel() == "I" and ax.xaxis.get_major_formatter()(2e-6) == "2 µA", ax.xaxis.get_major_formatter()(2e-6)
+    eng_axis(ax.xaxis, "", "n")
+    assert ax.get_xlabel() == "n" and type(ax.xaxis.get_major_formatter()).__name__ == "ScalarFormatter"
+    return "工程記號、名稱不重複寫單位、平的曲線不放大雜訊"
+
+
 @check("設定與真實模式條件")
 def check_config():
     from . import config as C
@@ -1052,6 +1066,60 @@ def S_LimitError():
     return S.LimitError
 
 
+@check("安全停止之後：輸出是關的就不能開始量")
+def check_output_off():
+    """v2.146.0：安全停止最後關掉輸出；以前接著按開始，電流設了但沒有真的出去，整筆都是雜訊、也沒有任何提醒。"""
+    from . import engine as E
+    from ..core.db import QDB
+    tmp = TMP.mkdtemp("lta_measure_off_")
+    base = {"template": "IV", "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 11, "read": ["V"], "delay": 0, "folder": os.path.join(tmp, "樣品_off")}
+    try:
+        eng, bk = _sim_engine()
+        eng.safe_stop(wait=True)
+        assert bk.values["src.output"] == 0 and eng.state == "idle"
+        eng.start_sweep(dict(base), wait=True)
+        xs, ys = eng.data["x"], eng.data["ys"]["V"]
+        assert bk.values["src.output"] == 1 and abs((ys[-1] - ys[0]) / (xs[-1] - xs[0]) - 1000) < 5, "模擬：重新打開、量到 1 kΩ"
+        assert any("輸出重新打開" in t for t in eng.log)
+        n_run = len(QDB(eng.result["db"]).runs())
+        eng.safe_stop(wait=True)
+        eng.mode = "real"                                                  # 假裝是真的儀器：不替使用者打開、也不能開始
+        for off_v in (0, False, "off", "OFF"):
+            bk.values["src.output"] = off_v
+            before = bk.sets
+            for go in (lambda: eng.start_sweep(dict(base), wait=True), lambda: eng.start_sweep(dict(base, template="gate", sweep="BG", start=0, stop=1), wait=True),
+                       lambda: eng.set_output("I", 1e-7, wait=True)):
+                try:
+                    go()
+                    raise AssertionError(f"輸出是關的（{off_v!r}）要擋下來")
+                except E.EngineBusy as e:
+                    assert "輸出是關的" in str(e) and "面板" in str(e), e
+            assert bk.sets == before and eng.state == "idle" and bk.values["src.output"] == off_v, "擋下來時一個值都不能設、狀態不能卡住"
+        assert len(QDB(eng.result["db"]).runs()) == n_run if eng.result else True
+        eng.set_output("I", 0.0, wait=True)                                # 歸零永遠可以
+        eng.set_output("By", 1e-3, wait=True)                              # 別台儀器（磁鐵）不受影響
+        assert eng.values["By"] == 1e-3
+        for on_v in (1, True, "on"):
+            assert not eng._is_off(on_v, 0)
+        bk.values["src.output"] = 1
+        eng.set_output("I", 1e-7, wait=True)
+        assert abs(eng.values["I"] - 1e-7) < 1e-15
+        eng.mode = "sim"
+        get = bk.get
+
+        def broken(param):
+            if param == "src.output":
+                raise E.B.BackendError("沒有回應")
+            return get(param)
+        bk.get = broken
+        eng.set_output("I", 0.0, wait=True)
+        eng.set_output("I", 1e-7, wait=True)
+        assert any("讀不到輸出開關" in t for t in eng.log), "讀不到開關：照做，但要提醒"
+    finally:
+        TMP.remove(tmp)
+    return "模擬自己打開；真實儀器說清楚要做什麼、一個值都不設；歸零和別台儀器照樣可以"
+
+
 @check("1D 量測：寫進真的 qcodes .db（有 qcodes 才跑）")
 def check_qcodes_writer():
     import importlib.util
@@ -1533,7 +1601,11 @@ def check_gui():
         sp2.redraw(force=True)
         sp2.cut_deriv.set(True)                                             # v2.94.0：切線看 dV/dI（1 kΩ → 約 1000 Ω）
         sp2.redraw(force=True)
-        assert "dV/dI" in sp2.ax_cut.get_title() and "Ω" in sp2.ax_cut.get_ylabel(), sp2.ax_cut.get_ylabel()
+        assert "dV/dI" in sp2.ax_cut.get_title() and "dV/dI" in sp2.ax_cut.get_ylabel() and sp2.ax_cut.yaxis.get_major_formatter().unit == "Ω", sp2.ax_cut.get_ylabel()
+        _lo46, _hi46 = sp2.ax_cut.get_ylim()                                # v2.146.0：幾乎是平的 1 kΩ 不要把 0.01 Ω 的雜訊放大成整張圖；刻度不要 1e-6、+1e3
+        assert _hi46 - _lo46 >= 0.99e-3 * 0.5 * (_hi46 + _lo46) > 0, (_lo46, _hi46)
+        assert isinstance(sp2.ax_cut.xaxis.get_major_formatter(), _EF14) and "(" not in sp2.ax_cut.get_xlabel() + sp2.ax.get_xlabel()
+        assert not any(g_.get_visible() for g_ in sp2.ax.get_xgridlines()), "格線不要蓋在色圖上"
         _l4 = sp2.last_line()
         _want = sp2.deriv(_l4[2], _l4[3])[1]
         assert len(_want) == 9 and list(sp2.cut_line.get_ydata()) == _want, "切線要是最後一條的 dV/dI"

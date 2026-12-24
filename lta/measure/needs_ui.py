@@ -12,6 +12,7 @@ import threading
 import tkinter as tk
 from tkinter import ttk
 
+from ..core.quiet import swallowed as _swallowed
 from . import auth as A
 from . import config as C
 from . import envcheck as E
@@ -135,7 +136,7 @@ class NeedsWindow:
                     try:                                  # v2.89.0：記下來給控制台「🤖 複製給 Claude」
                         E.save_last(N.to_text(N.items(C.load(), A.is_authorized(), payload)) + "\n\n" + E.to_text(payload))
                     except Exception:
-                        pass
+                        _swallowed()
                     self.msg.configure(text=f"掃描完成（{payload.get('seconds', 0)} 秒）")
                     self.refresh()
                 else:

@@ -2033,11 +2033,11 @@ def check_tidy_legends():
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from .analysis1d import _common as C
 
-    def make(w, loc, lab, n=3, pts=lambda x, k: x + k, **kw):
+    def make(w, loc, lab, n=3, pts=lambda x, k: x + k, m=50, **kw):
         fig = Figure(figsize=(w, 4), dpi=100, layout="constrained") if _mpl_at_least(3, 6) else Figure(figsize=(w, 4), dpi=100, constrained_layout=True)
         cv = FigureCanvasAgg(fig)
         ax = fig.add_subplot()
-        x = np.linspace(0, 1, 50)
+        x = np.linspace(0, 1, m)
         for k in range(n):
             ax.plot(x, pts(x, k), label=lab % k)
         ax.set_xlabel("x")
@@ -2046,7 +2046,21 @@ def check_tidy_legends():
     fig, ax, r = make(7, "upper left", "run %d")                       # 左上角沒有資料：不動
     keep = ax.get_legend()
     assert C.tidy_legends(fig, r) == 0 and ax.get_legend() is keep
-    fig, ax, r = make(4, "lower right", "run %d", pts=lambda x, k: 1 - x + 0.02 * k)       # 蓋在線上
+    # v2.146.0：有空的角落就換過去（不佔高度）；★ 被蓋到也算；點很少的線看線段
+    fig, ax, r = make(7, "lower right", "run %d", pts=lambda x, k: 1 - x + 0.02 * k)
+    h0 = ax.get_legend()
+    assert C.tidy_legends(fig, r) == 1 and ax.get_legend() is h0 and h0._loc in (1, 3), h0._loc
+    assert C.tidy_legends(fig, r) == 0 and not getattr(h0, "_lta_under", False), "換好了就不要一直換"
+    fig, ax, r = make(7, "upper left", "run %d")
+    ax.plot([0.06], [2.75], "*", ms=12, label="_")
+    assert C.tidy_legends(fig, r) == 1 and ax.get_legend()._loc == 4, "★ 被蓋住要移開"
+    fig, ax, r = make(7, "upper left", "run %d", n=1)
+    ax.lines[0].set_data([0, 0.5, 1], [0, 1, 0])
+    ax.set_ylim(0, 1)
+    ax.lines[0].set_data([0, 0.02, 1], [0, 1, 0.97])
+    assert C.tidy_legends(fig, r) == 1 and ax.get_legend()._loc in (4, 3), "只有三個點的線：線段被蓋住也算"
+    full = lambda x, k: (np.arange(x.size) % 2) * 3.0                                    # 點都在最上面和最下面：每個角落都有
+    fig, ax, r = make(4, "lower right", "run %d", pts=full, m=150)                              # 蓋在線上
     ax.get_legend().get_texts()[1].set_text("改過的名字")
     ax.get_legend().get_texts()[1].lta_orig = "run 1"
     ax.get_legend().get_texts()[2].set_alpha(0.3)
@@ -2056,7 +2070,7 @@ def check_tidy_legends():
     assert [t.get_text() for t in ts] == ["run 0", "改過的名字", "run 2"] and ts[1].lta_orig == "run 1" and ts[2].get_alpha() == 0.3
     e = ax.get_legend().get_window_extent(r)
     assert e.y1 < ax.bbox.y0 and e.y0 > -2, "要在座標軸下面，而且整個在圖裡"
-    fig, ax, r = make(4, "lower right", "run %d", pts=lambda x, k: 1 - x + 0.02 * k)
+    fig, ax, r = make(4, "lower right", "run %d", pts=full, m=150)
     assert C.tidy_legends(fig, r, skip=[ax]) == 0, "使用者自己拖過位置的不動"
     fig, ax, r = make(4, "lower right", "run %d", pts=lambda x, k: 1 - x + 0.02 * k)       # 有色條的圖（matplotlib 3.5 的色條座標軸少一個方法：整段會白做）
     fig.colorbar(ax.scatter([0.1, 0.2], [0.1, 0.2], c=[0, 1]), ax=ax)
@@ -8826,7 +8840,30 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _plot_done()
             _np = len(app._param_widgets)
             if _np >= app.PARAM_FILTER_MIN:
-                assert app._pf_shown, "參數多的功能要出現「篩選參數」"
+                assert app._pf_want and (app._pf_shown or app._pf_btn.winfo_manager()), "參數多的功能要出現「篩選參數」（矮的時候是 ⌕）"
+                # v2.146.0：參數那一欄矮 → 「存圖大小」收進存圖設定、篩選收成 ⌕；夠高就放回來；換來的高度真的給參數
+                _tight46 = app._mid_is_tight
+                app.MID_TIGHT = 0                                  # 只這個測試：高度一律算夠
+                app._mid_tight(500)
+                root.update()
+                assert app._pf_frame.winfo_manager() and not app._pf_btn.winfo_manager() and app.export_cb.winfo_manager()
+                _h46 = app.param_scroll.winfo_height()
+                app.MID_TIGHT = 10 ** 5
+                app._mid_tight(500)
+                for _ in range(5):
+                    root.update()
+                    time.sleep(0.02)
+                assert not app._pf_frame.winfo_manager() and app._pf_btn.winfo_manager() and not app.export_cb.winfo_manager()
+                assert app._export_btn.winfo_manager() and app.title_entry.winfo_manager(), "存圖設定、標題一定要留著"
+                assert app.param_scroll.winfo_height() >= _h46 + T.px(20), (_h46, app.param_scroll.winfo_height())
+                app._pf_btn.invoke()
+                assert app._pf_frame.winfo_manager(), "按 ⌕ 要展開篩選"
+                app.param_filter_var.set("門檻")
+                app._place_filter_row()
+                app._pf_btn.invoke()
+                assert not app._pf_frame.winfo_manager() and not app.param_filter_var.get(), "再按一次收起，篩選一起清掉（不能藏著還在篩）"
+                del app.MID_TIGHT
+                app._mid_tight(T.px(app.MID_TIGHT) + (-60 if _tight46 else 200))
                 _lab0 = next(q_.label for q_ in app.current[app.category].params if q_.key in app._param_widgets)
                 app.param_filter_var.set(_lab0[:3])
                 assert app._pf_active and 1 <= app._pf_n <= _np, (app._pf_n, _np, _lab0)
@@ -9212,7 +9249,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     app._apply_overflow()
                     root.update()
                     for _k76 in _shown:                       # 窄視窗（雲端）時 OVERFLOW 的也收進「⋯ 更多」
-                        _exp76 = app.OVERFLOW[_k76] if (app._icons_compact and _k76 in app.OVERFLOW) else "bar"
+                        _exp76 = app.OVERFLOW[_k76] if (app._icons_compact and _k76 in app.OVERFLOW) else \
+                            app.TINY_IN[_k76] if (app._icons_tiny and _k76 in app.TINY_IN) else "bar"
                         assert app.icon_where(_k76) == _exp76 and app.icon_shown(_k76) == (_exp76 == "bar"), \
                             (_c76, _k76, app._icons_compact)
                     for _k76 in _hidden:
@@ -11760,7 +11798,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.set_ui_mode("簡單")
             try:
                 assert app.ui_simple() and app.icon_shown("pipe") and app.icon_shown("out"), "處理、輸出在簡單模式也要直接看得到"
-                assert app.icon_shown("copy")
+                assert app.icon_shown("copy") or (app._icons_tiny and app.icon_where("copy") == "out")
                 _labs78 = [l_ for l_, _f in app._more_items()]
                 assert any(l_.startswith("🎨 樣式") for l_ in _labs78) and any(l_.startswith("⛶") for l_ in _labs78), _labs78
                 assert not app._adv_open("任何功能"), "簡單模式進階設定收起來"
@@ -12562,8 +12600,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             def _txt_shown():                                  # v2.97.0：展開可能是分隔的那一塊，或圖空間不夠時浮在圖下方的小面板
                 return app._text_open or app.text_peek_open()
             was = _txt_shown()
-            app.toggle_text()
-            app.toggle_text()
+            for _ in range(2):                                 # 兩次按之間畫面會更新（實際按也是）：圖的高度跟著變，才決定展開還是浮在圖上
+                app.toggle_text()
+                for _k in range(5):
+                    root.update()
+                    time.sleep(0.02)
             assert _txt_shown() == was
             _lap("文字結果整列可點")
             # 「≡ 文字結果」那一列：點標題、點說明文字、點列的空白處都可以展開，展開後點同一列也能收起

@@ -654,22 +654,53 @@ def free_inner_legends(fig):
 _LOC = {1: (1, 1), 2: (0, 1), 3: (0, 0), 4: (1, 0), 5: (1, .5), 6: (0, .5), 7: (1, .5), 8: (.5, 0), 9: (.5, 1), 10: (.5, .5)}
 
 
-def _legend_covers(ax, lg, w, h):
-    """圖例（固定位置）蓋住幾成的資料點；w、h = 圖例佔座標軸的比例。loc="best" 已經自己避開了 → 0。"""
-    at = _LOC.get(getattr(lg, "_loc", getattr(lg, "_loc_real", 0)))
-    if at is None:
+def _legend_covers(ax, lg, w, h, code=None, renderer=None):
+    """圖例蓋住幾成的資料點；w、h = 圖例佔座標軸的比例。loc="best" 只保證「蓋得最少」，要看它實際放在哪裡（renderer）。
+    蓋到標記（★、◆ 這種只有一兩點的）算 1（一定要移）。code = 換成放在這個角落來算。"""
+    at = _LOC.get(getattr(lg, "_loc", getattr(lg, "_loc_real", 0)) if code is None else code)
+    if at is not None:
+        x0, y0 = at[0] * (1 - w), at[1] * (1 - h)
+    elif renderer is not None and ax.bbox.width > 1 and ax.bbox.height > 1:
+        e, b = lg.get_window_extent(renderer), ax.bbox
+        x0, y0, w, h = (e.x0 - b.x0) / b.width, (e.y0 - b.y0) / b.height, e.width / b.width, e.height / b.height
+    else:
         return 0.0
-    x0, y0 = at[0] * (1 - w), at[1] * (1 - h)
     tot = hit = 0
+    mark = False
     for ln in ax.lines:
         if not ln.get_visible() or ln.get_transform() is not ax.transData:
             continue
         q = (ax.transData - ax.transAxes).transform(np.column_stack([np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)]))
         q = q[np.isfinite(q).all(axis=1)]
+        few = len(q) <= 2
+        if not few and len(q) < 100 and str(ln.get_linestyle()) not in ("None", "", " "):       # 點很少的線：兩點之間的線段也會被蓋住
+            t = np.linspace(0, len(q) - 1, 200)
+            q = np.column_stack([np.interp(t, np.arange(len(q)), q[:, k]) for k in (0, 1)])
         q = q[(q >= 0).all(axis=1) & (q <= 1).all(axis=1)]
+        n = int(((q[:, 0] >= x0) & (q[:, 0] <= x0 + w) & (q[:, 1] >= y0) & (q[:, 1] <= y0 + h)).sum())
+        mark = mark or bool(few and n and str(ln.get_marker()) not in ("None", "", " "))
         tot += len(q)
-        hit += int(((q[:, 0] >= x0) & (q[:, 0] <= x0 + w) & (q[:, 1] >= y0) & (q[:, 1] <= y0 + h)).sum())
-    return hit / tot if tot else 0.0
+        hit += n
+    for co in ax.collections:                                                # 用 scatter 畫的點
+        if not co.get_visible() or not hasattr(co, "get_offsets") or type(co).__name__ != "PathCollection":
+            continue
+        q = np.asarray(np.ma.filled(np.ma.asarray(co.get_offsets(), float), np.nan), float).reshape(-1, 2)
+        q = (co.get_offset_transform() - ax.transAxes).transform(q) if hasattr(co, "get_offset_transform") else (ax.transData - ax.transAxes).transform(q)
+        q = q[np.isfinite(q).all(axis=1)]
+        q = q[(q >= 0).all(axis=1) & (q <= 1).all(axis=1)]
+        n = int(((q[:, 0] >= x0) & (q[:, 0] <= x0 + w) & (q[:, 1] >= y0) & (q[:, 1] <= y0 + h)).sum())
+        mark = mark or bool(n and len(q) <= 2)
+        tot += len(q)
+        hit += n
+    return 1.0 if mark else (hit / tot if tot else 0.0)
+
+
+def _free_corner(ax, lg, w, h):
+    """蓋到資料的圖例：四個角落、上下中間有沒有完全空的 → 位置代碼；都沒有 → None（v2.146.0）。"""
+    for code in (1, 2, 4, 3, 9, 8):
+        if _legend_covers(ax, lg, w, h, code) == 0:
+            return code
+    return None
 
 
 def _spec(ax):
@@ -678,9 +709,10 @@ def _spec(ax):
     return f() if f is not None else None
 
 
-def tidy_legends(fig, renderer, skip=()):
-    """圖例擋到東西就移到圖下面（v2.144.0，每次重新排版前）：放在圖裡面的，蓋住 5 % 以上的資料點、或佔座標軸 20 % 以上（色圖 10 %）；
-    放在圖右邊的，比整張圖的 42 % 還寬（圖會被擠掉、字被切掉）。其他的不動；skip = 使用者自己拖過位置的座標軸。回傳移了幾個。"""
+def tidy_legends(fig, renderer, skip=(), drawn=False):
+    """圖例擋到東西就換到空的角落（v2.146.0），沒有空的就移到圖下面（v2.144.0；每次重新排版前）：放在圖裡面的，蓋住 5 % 以上的資料點、或佔座標軸 20 % 以上（色圖 10 %）；
+    放在圖右邊的，比整張圖的 42 % 還寬（圖會被擠掉、字被切掉）。其他的不動；skip = 使用者自己拖過位置的座標軸。
+    drawn=True：已經排好、畫過了，用座標軸真正的大小再看一次（第一次畫之前只能用估的）。回傳移了幾個。"""
     W, H = (float(v) for v in fig.bbox.size)
     n = 0
     for ax in list(fig.axes):
@@ -689,15 +721,27 @@ def tidy_legends(fig, renderer, skip=()):
         if lg is None or sp is None or ax in skip or not (ax.get_visible() and lg.get_visible()) or getattr(lg, "_lta_under", False) \
                 or getattr(ax, "name", "") == "3d":
             continue
+        ax.get_xlim(), ax.get_ylim()                                         # matplotlib 等到要用才算自動範圍：不先問，還沒畫過的圖會用 0～1 去算
         e = lg.get_window_extent(renderer)
         cell = sp.get_position(fig)                                          # 排版前的大小：分到的那一格扣掉刻度、標籤
         aw, ah = max(cell.width * W / 0.8 - 75, 60.0), max(cell.height * H / 0.8 - 55, 50.0)
+        if drawn and ax.bbox.width > 1 and ax.bbox.height > 1:
+            aw, ah = float(ax.bbox.width), float(ax.bbox.height)
         if getattr(lg, "_bbox_to_anchor", None) is not None:
             at = lg.get_bbox_to_anchor().transformed(ax.transAxes.inverted())
             bad = at.x0 >= 0.99 and e.width > 0.42 * W
         else:
-            w, h = min(e.width / aw, 1.0), min(e.height / ah, 1.0)
-            bad = w * h > (0.10 if ax.images or ax.collections else 0.20) or _legend_covers(ax, lg, w, h) > 0.05
+            pad = float(fig.dpi) * 5 / 72                                    # 圖例離邊框的空隙，加一點點不要貼著資料
+            w, h = min((e.width + pad) / aw, 1.0), min((e.height + pad) / ah, 1.0)
+            big = w * h > (0.10 if ax.images or ax.collections else 0.20)
+            cov = _legend_covers(ax, lg, w, h, renderer=renderer)
+            if cov > 0.0075 and not big:                                          # 先換到空的角落（不佔圖的高度），沒有空的才放到圖下面
+                code = _free_corner(ax, lg, w, h)
+                if code is not None:
+                    lg._set_loc(code)
+                    n += 1
+                    continue
+            bad = big or cov > 0.05
         if bad:
             share = min(cell.width / 0.8, 1.0)
             n += _legend_down(ax, lg, share)
