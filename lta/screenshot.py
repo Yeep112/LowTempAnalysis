@@ -77,10 +77,11 @@ def main(out_dir, size="1366x768", scale=None):
         from PIL import ImageGrab
         from .gui import app as A
         from .gui import style as ST
+        cfg = ST.load_settings()
+        cfg["mono_icons"] = True                               # v2.141.0：截圖要和使用者看到的一樣（自我測試平常照文字符號跑）
         if scale:
-            cfg = ST.load_settings()
             cfg["ui_scale"] = scale
-            ST.save_settings(cfg)
+        ST.save_settings(cfg)
         root = tk.Tk()
         root.geometry(f"{size}+0+0")
         A.prepare(root)

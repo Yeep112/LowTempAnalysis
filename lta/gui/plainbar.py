@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import theme as T
-from .widgets import Tooltip, one_line
+from .widgets import Tooltip, one_line, Pill, round_box
 from ..core.quiet import swallowed as _swallowed
 
 
@@ -64,6 +64,7 @@ def refresh(app):
     acc = T.ACCENTS[app.category]
     for w in (app._plain_bar, app._plain_lab, app._plain_more):
         w.configure(bg=acc["soft"])
+    round_box(app._plain_bar)
     app._plain_more.configure(fg=acc["text"])
     one_line(app._plain_lab, f[0])
     if app._plain_win is not None:
@@ -117,7 +118,7 @@ def _fill(app):
         for name, val, why in terms[:6]:
             row = tk.Frame(box, bg=T.CARD)
             row.pack(fill="x", pady=(T.px(2), 0))
-            tk.Label(row, text=f"{name}  {val}", bg=acc["soft"], fg=acc["text"], font=T.font(10, "bold"), padx=T.px(6), pady=T.px(1)).pack(anchor="w")
+            Pill(row, radius=6, text=f"{name}  {val}", bg=acc["soft"], fg=acc["text"], font=T.font(10, "bold"), padx=T.px(6), pady=T.px(1)).pack(anchor="w")
             tk.Label(row, text=why, bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", justify="left", wraplength=wrap).pack(anchor="w", padx=(T.px(6), 0))
     bar = tk.Frame(box, bg=T.CARD)
     bar.pack(fill="x", pady=(T.px(12), 0))
@@ -187,7 +188,7 @@ def cover(app, on):
                                           ("3", "圖馬上出來", "下面可以調整，右邊存圖；看不懂就按「看懂這張圖」"))):
         row = tk.Frame(box, bg=T.CARD)
         row.pack(fill="x", pady=T.px(9))
-        tk.Label(row, text=n, bg=acc["soft"], fg=acc["text"], font=T.font(15, "bold"), width=3, pady=T.px(6)).pack(side="left", anchor="n")
+        Pill(row, text=n, bg=acc["soft"], fg=acc["text"], font=T.num(16, "bold"), padx=T.px(15), pady=T.px(8), radius=10).pack(side="left", anchor="n")
         col = tk.Frame(row, bg=T.CARD)
         col.pack(side="left", fill="x", expand=True, padx=(T.px(12), 0))
         tk.Label(col, text=title, bg=T.CARD, fg=T.TEXT, font=T.font(12, "bold"), anchor="w").pack(fill="x")

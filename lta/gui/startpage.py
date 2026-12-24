@@ -15,7 +15,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import theme as T
-from .widgets import Tooltip
+from .widgets import Tooltip, round_box
 from ..core.quiet import swallowed as _swallowed
 
 # (鍵, 標題, 會得到什麼, 功能名稱開頭, run 的實驗名稱, 用白話問的問題 = 卡片上的大字，v2.137.0)
@@ -98,7 +98,12 @@ def _lab(parent, text, size=9, bold=False, fg=None, **kw):
 
 
 def _tile(app, parent, t, acc, scale=1.0):
+    def hot(on):
+        c = acc["main"] if on else T.BORDER
+        fr.configure(highlightbackground=c, highlightcolor=c)
+        round_box(fr, line=c)
     fr = tk.Frame(parent, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER, cursor="hand2", padx=T.px(6), pady=T.px(6))
+    round_box(fr, line=T.BORDER)
     img = load_image(app.root, t[0], scale)
     parts = [fr]
     if img is not None:
@@ -111,8 +116,8 @@ def _tile(app, parent, t, acc, scale=1.0):
         parts.append(w)
     for w in parts:                                        # 整張卡片都可以點
         w.bind("<Button-1>", lambda e, k=t[0]: open_tile(app, k))
-        w.bind("<Enter>", lambda e: fr.configure(highlightbackground=acc["main"], highlightcolor=acc["main"]))
-        w.bind("<Leave>", lambda e: fr.configure(highlightbackground=T.BORDER, highlightcolor=T.BORDER))
+        w.bind("<Enter>", lambda e: hot(True))
+        w.bind("<Leave>", lambda e: hot(False))
     Tooltip(fr, f"用範例資料（合成的）直接畫出來：{t[1]} → {t[2]}")
     fr._lta_tile = t[0]
     return fr
@@ -132,6 +137,7 @@ def _recent_row(app, parent, path, ok, t, acc):
     fr.pack(fill="x", pady=(0, T.px(2)))
     folder = os.path.dirname(path)
     parts = [fr]
+    round_box(fr, radius=6)
     for text, side, fg, size in ((os.path.basename(path), "left", T.TEXT if ok else T.FAINT, 10),
                                  (_when(t) if ok else "找不到檔案", "right", T.MUTED if ok else T.FAINT, 8),
                                  (folder if len(folder) <= 52 else "…" + folder[-50:], "left", T.MUTED if ok else T.FAINT, 8)):
@@ -235,6 +241,7 @@ def build_db(app, parent):
     for name, n, r in kinds(app)[:6]:
         w = tk.Frame(f, bg=acc["soft"], cursor="hand2", padx=T.px(10), pady=T.px(4))
         w.pack(anchor="w", fill="x", pady=(0, T.px(3)))
+        round_box(w, radius=6)
         a = tk.Label(w, text=name, bg=acc["soft"], fg=T.TEXT, font=T.font(10), cursor="hand2", anchor="w")
         a.pack(side="left")
         c = tk.Label(w, text=f"{n} 筆　最新 run {r.run_id} ›", bg=acc["soft"], fg=acc["text"], font=T.font(9), cursor="hand2")

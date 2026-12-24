@@ -86,7 +86,9 @@ DEFAULT_CYCLE = ["#2563eb", "#e4572e", "#17a398", "#f2a541", "#7c3aed", "#ef476f
 import colorsys
 
 # 名稱 → 基準色。淺色當背景、飽和色當主色、很深的顏色自動切成深色版面
+LOOK_BASE = "#e9eef0"     # v2.141.0「液氦 × 鍍金」：預設的一整套（look_theme）
 SWATCHES = {
+    "液氦": LOOK_BASE,
     "預設藍": "#eef2f8",
     "薰衣草紫": "#e9e5fb",
     "晴空藍": "#dfeafb",
@@ -199,6 +201,17 @@ def derive_theme(base, accent_1d=None, accent_2d=None):
         c = parse_color(c)
         t["ACCENTS"][key] = dict(main=c, dark=mix(c, "#000000", 0.18), soft=acc_soft(c), text=acc_text(c),
                                  on=readable_on(c))
+    return t
+
+
+def look_theme(accent_1d=None, accent_2d=None):
+    """v2.141.0 預設配色「液氦 × 鍍金」：顏色從稀釋冷凍機來 —— 液氦的深藍綠（標題列）、霜（底色）、鍍金銅盤（只給主要動作和一條細線）；
+    1D = 冷藍、2D = 干涉圖的紫紅。"""
+    t = derive_theme(LOOK_BASE, accent_1d or "#17708a", accent_2d or "#8c3a6e")
+    t.update(BORDER="#d3dce0", HEADER="#143d4a", TEXT="#14262e", MUTED="#586c75", FAINT="#93a3aa", HOVER="#f1f5f6", STRIPE="#f6f9fa", SUBTLE="#f2f6f7",
+             CHIP="#e6edef", TEXT_BG="#f4f7f8", GOLD="#c9a04e", GOLD_DARK="#9a7328", GOLD_INK="#2b2008")
+    _header_shades(t)
+    t["HEADER_TEXT"], t["HEADER_2"], t["HEADER_MUTED"] = "#eaf3f4", "#225463", "#9dbcc4"
     return t
 
 

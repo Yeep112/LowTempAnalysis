@@ -19,6 +19,7 @@ from . import theme as T
 ON = True                 # 外觀效果總開關（app 啟動、改設定時設）
 FLASH_MS = 110            # 按鈕放開後多亮多久
 CACHE_MAX = 48
+_CORNERS: dict = {}
 _CACHE: dict = {}
 _ORDER: list = []
 MAKES = [0]               # 真的重畫了幾張漸層（自我測試：同樣大小不重畫）
@@ -96,8 +97,8 @@ def corner(master, radius, outside, border, inside, where="nw"):
     """卡片圓角用的小圖（radius × radius）：弧線外面 = 卡片後面的底色、弧線 = 邊框色、裡面 = 卡片的顏色。
     where："nw" / "ne" / "sw" / "se"（哪一個角）。有快取。"""
     r = max(int(radius), 2)
-    key = (str(master), "corner", r, outside, border, inside, where)
-    img = _CACHE.get(key)
+    key = (getattr(master, "tk", None), r, outside, border, inside, where)       # v2.141.0：同一個視窗程式共用（種類有限，不和漸層搶快取）
+    img = _CORNERS.get(key)
     if img is not None:
         return img
     rows = []
@@ -105,7 +106,9 @@ def corner(master, radius, outside, border, inside, where="nw"):
         row = []
         for x in range(r):
             d = ((r - x - 0.5) ** 2 + (r - y - 0.5) ** 2) ** 0.5       # 到圓心（右下角那一點）的距離
-            row.append(outside if d > r else border if d > r - 1.15 else inside)
+            a, b = min(max(r - d + 0.5, 0), 1), min(max(r - 1 - d + 0.5, 0), 1)      # v2.141.0：弧線有反鋸齒，不是一格一格的
+            c = inside if b >= 1 else T.mix_color(border, inside, b) if b > 0 else border
+            row.append(c if a >= 1 else outside if a <= 0 else T.mix_color(outside, c, a))
         rows.append(row)
     if "e" in where:
         rows = [list(reversed(row)) for row in rows]
@@ -114,10 +117,7 @@ def corner(master, radius, outside, border, inside, where="nw"):
     img = tk.PhotoImage(master=master, width=r, height=r)
     img.put(" ".join("{" + " ".join(row) + "}" for row in rows))
     MAKES[0] += 1
-    _CACHE[key] = img
-    _ORDER.append(key)
-    while len(_ORDER) > CACHE_MAX:
-        _CACHE.pop(_ORDER.pop(0), None)
+    _CORNERS[key] = img
     return img
 
 
@@ -165,7 +165,8 @@ def shades(c1, c2):
 class GradButton(tk.Frame):
     """漸層底、圓角的主要按鈕。外觀效果關掉時是單色（主色）。可以 Tab 到、空白鍵 / Enter 觸發；`invoke()` 和 ttk 按鈕一樣。"""
 
-    def __init__(self, parent, text, command=None, accent="1D", bg=None, radius=7, padx=16, pady=8, weight="bold"):
+    def __init__(self, parent, text, command=None, accent="1D", bg=None, radius=8, padx=16, pady=9, weight="bold", gold=False):
+        self.gold = gold
         self._font = T.font(10, weight)
         import tkinter.font as tkfont
         f = tkfont.Font(font=self._font)
@@ -214,6 +215,8 @@ class GradButton(tk.Frame):
         a = T.ACCENTS.get(self.accent) or next(iter(T.ACCENTS.values()))
         if not ON:
             return {"normal": (a["main"], a["main"]), "hover": (a["dark"], a["dark"]), "down": (a["dark"], a["dark"])}
+        if self.gold:                                    # v2.141.0：主要動作是鍍金的（整個畫面只有這一個）
+            return shades(T.mix_color(T.GOLD, "#ffffff", 0.10), T.mix_color(T.GOLD, T.GOLD_DARK, 0.45))
         return shades(*pair(self.accent))
 
     def paint(self):
@@ -225,7 +228,7 @@ class GradButton(tk.Frame):
             a = T.ACCENTS.get(self.accent) or next(iter(T.ACCENTS.values()))
             c1, c2 = self.colors()[self.state_]
             self._img = gradient(self, w, h, c1, c2, self.radius)
-            self.lab.configure(image=self._img, fg=a.get("on", "#ffffff"), bg=super().cget("bg"))
+            self.lab.configure(image=self._img, fg=T.GOLD_INK if self.gold and ON else a.get("on", "#ffffff"), bg=super().cget("bg"))
         except tk.TclError:
             pass
 

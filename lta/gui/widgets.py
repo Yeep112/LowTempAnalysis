@@ -232,7 +232,127 @@ def section_title(parent, text, icon=None, color=None):
     return row, lab
 
 
-class Chip(tk.Label):
+def round_box(fr, back=None, fill=None, radius=8, line=None):
+    """v2.141.0：一塊有底色的 Frame 變成圓角（四個角蓋上小圖）。顏色變了再叫一次就好；外觀效果關掉 → 直角。"""
+    from . import fx as _FX
+    labs = getattr(fr, "_lta_round", None)
+    fr._lta_round_args = (back, fill, radius, line)
+    if not _FX.ON:
+        for lab in labs or ():
+            lab.destroy()
+        fr._lta_round = None
+        return fr
+    fill, back = str(fill or fr.cget("bg")), str(back or T.CARD)
+    r = T.px(radius)
+    hl = int(str(fr.cget("highlightthickness")) or 0)
+    sig = (fill, back, r, line)
+    if labs and getattr(fr, "_lta_round_sig", None) == sig:
+        return fr
+    if labs is None:
+        labs = fr._lta_round = [tk.Label(fr, bd=0, padx=0, pady=0, highlightthickness=0) for _ in range(4)]
+        px, py = (int(str(fr.cget(k)) or 0) for k in ("padx", "pady"))          # place 從內距裡面算起：往外推回邊上
+        for lab, (where, rx, ry) in zip(labs, (("nw", 0, 0), ("ne", 1, 0), ("sw", 0, 1), ("se", 1, 1))):
+            lab._where = where
+            lab.place(relx=rx, rely=ry, x=(px + hl) * (1 if rx else -1), y=(py + hl) * (1 if ry else -1), anchor=where)
+    for lab in labs:
+        lab._img = _FX.corner(lab, r, back, line or fill, fill, lab._where)
+        lab.configure(image=lab._img, bg=fill)
+    fr._lta_round_sig = sig
+    return fr
+
+
+def repaint_round(root):
+    """外觀效果開 / 關之後：圓角的框、膠囊標籤照現在的狀態重畫。"""
+    n, stack = 0, [root]
+    while stack:
+        w = stack.pop()
+        try:
+            stack += w.winfo_children()
+            if isinstance(w, Pill):
+                w.configure(text=w._o["text"])
+                n += 1
+            elif getattr(w, "_lta_round_args", None) is not None:
+                round_box(w, *w._lta_round_args)
+                n += 1
+        except tk.TclError:
+            continue
+    return n
+
+
+_PILL_SIZE: dict = {}
+
+
+def _measure(w, font, text):
+    from tkinter import font as tkfont
+    key = (w.tk, str(font), text)                           # 同樣的字量一次就好（問 Tk 一次要 1–2 ms，切換 1D／2D 有上百個）
+    got = _PILL_SIZE.get(key)
+    if got is None:
+        fk = (w.tk, str(font))
+        f = _PILL_SIZE.get(fk)
+        if f is None:
+            f = _PILL_SIZE[fk] = tkfont.Font(root=w, font=font)
+            f._line = f.metrics("linespace")
+        if len(_PILL_SIZE) > 3000:
+            _PILL_SIZE.clear()
+        got = _PILL_SIZE[key] = (f.measure(text), f._line)
+    return got
+
+
+class Pill(tk.Label):
+    """膠囊形的小標籤（v2.141.0）：用起來和 tk.Label 一樣（configure / cget 的 bg、padx、pady 都照舊），底色畫成圓的。
+    外觀效果關掉 → 就是普通的 Label。"""
+    MINE = {"bg", "background", "padx", "pady", "text", "font", "highlightbackground", "highlightcolor", "highlightthickness", "back", "radius"}
+
+    def __init__(self, parent, back=None, radius=None, **kw):
+        self._o = dict(bg=T.CHIP, padx=0, pady=0, text="", font=T.font(9), line=None, back=back or T.CARD, radius=radius)
+        super().__init__(parent, bd=0)
+        self.configure(**kw)
+
+    def configure(self, cnf=None, **kw):
+        kw = dict(cnf or {}, **kw)
+        if not kw:
+            return super().configure()
+        o = self._o
+        mine = {k: kw.pop(k) for k in list(kw) if k in self.MINE}
+        for k, v in mine.items():
+            k = {"background": "bg", "highlightbackground": "line", "highlightcolor": None, "highlightthickness": None}.get(k, k)
+            if k:
+                o[k] = v
+        if mine:
+            kw.update(self._render(o))
+        return super().configure(**kw)
+
+    config = configure
+
+    def _render(self, o):
+        from . import fx as _FX
+        text, bg, back = str(o["text"]), str(o["bg"]), str(o["back"])
+        px, py = int(float(str(o["padx"]))), int(float(str(o["pady"])))
+        plain = dict(text=text, font=o["font"], bg=bg, padx=px, pady=py, image="", highlightthickness=1 if o["line"] else 0)
+        if o["line"]:
+            plain.update(highlightbackground=o["line"], highlightcolor=o["line"])
+        if not _FX.ON or not text or not bg.startswith("#") or bg == back and not o["line"]:
+            self._img = None
+            return plain
+        from . import skin
+        w, h = _measure(self, o["font"], text)
+        lines = text.count("\n") + 1
+        img = skin.pill(self, w + 2 * px + T.px(4), h * lines + 2 * py, bg, back, o["line"], T.px(o["radius"]) if o["radius"] else None)
+        self._img = img
+        return dict(text=text, font=o["font"], bg=back, padx=0, pady=0, image=str(img), compound="center", highlightthickness=0)
+
+    def cget(self, key):
+        k = {"background": "bg", "highlightbackground": "line"}.get(key, key)
+        if k in ("bg", "padx", "pady", "text", "font"):
+            return self._o[k]
+        if k == "line":
+            return self._o["line"] or super().cget(key)
+        return super().cget(key)
+
+    __getitem__ = cget
+
+
+class Chip(Pill):
     """小標籤，例如「13 筆」「I→V」。"""
 
     def __init__(self, parent, text="", fg=None, bg=None, **kw):
@@ -545,6 +665,8 @@ class Segmented(tk.Frame):
                     w.configure(bg=T.CHIP)
                 t.configure(fg=T.MUTED)
                 s.configure(fg=T.FAINT)
+            round_box(b, back=T.CHIP, fill=str(b.cget("bg")), radius=7)
+        round_box(self, fill=T.CHIP, radius=9)
 
 
 class ChoiceBar(tk.Frame):
@@ -686,6 +808,7 @@ class ChoiceBar(tk.Frame):
                     w.configure(bg=T.CHIP)
                 it["title"].configure(fg=T.BORDER if it["dim"] else T.MUTED)
                 it["sub"].configure(fg=T.BORDER if it["dim"] else T.FAINT)
+                round_box(it["frame"], fill=T.CHIP, radius=7)
         self._overlay_soon()
 
     def _overlay_soon(self):
@@ -709,8 +832,8 @@ class ChoiceBar(tk.Frame):
             w, h = fr.winfo_width(), fr.winfo_height()
             a = T.ACCENTS.get(it["accent"], next(iter(T.ACCENTS.values())))
             on = a.get("on", "#ffffff")
-            c1, c2 = _FX.pair(it["accent"])
-            self._ov_img = _FX.gradient(self, w, h, c1, c2, T.px(6))
+            from . import skin
+            self._ov_img = skin.pill(self, w, h, a["main"], T.CARD, r=T.px(7))      # v2.141.0：一塊實心的主色（漸層換掉了）
             cv = self._ov
             cv.configure(bg=T.CARD)
             cv.delete("all")
@@ -746,7 +869,7 @@ class ChipBar(tk.Frame):
         self.items = {}
         self.counts = {}
         for i, (key, text, tip) in enumerate(options):
-            lab = tk.Label(self, text=text, bg=T.CHIP, fg=T.MUTED, font=T.font(9, "bold"), padx=T.px(7),
+            lab = Pill(self, text=text, bg=T.CHIP, fg=T.MUTED, font=T.font(9, "bold"), padx=T.px(7),
                            pady=T.px(3), cursor="hand2")
             lab.grid(row=0, column=i, sticky="ew", padx=(0, T.px(3)))
             self.columnconfigure(i, weight=1)
@@ -916,8 +1039,8 @@ class FeatureList(tk.Frame):
         chips = Flow(txt, bg=T.CARD, gap=T.px(3), pady=T.px(1))
         chips.pack(fill="x", pady=(2, 0))
         for n, lab in members:
-            ch = tk.Label(chips.group(), text=lab, bg=T.HOVER, fg=T.TEXT, font=T.font(8), padx=T.px(5), pady=T.px(1),
-                          cursor="hand2")
+            ch = Pill(chips.group(), text=lab, bg=T.CHIP, fg=T.TEXT, font=T.font(8), padx=T.px(6), pady=T.px(2),
+                      cursor="hand2")
             ch.pack()
             ch.bind("<Button-1>", lambda e, n_=n: (self.select(n_), "break")[1])
             ch.bind("<Button-3>", lambda e, n_=n: self._pin_menu(e, n_))
@@ -928,7 +1051,8 @@ class FeatureList(tk.Frame):
                         wraplength=self._wrap, cursor="hand2")
         desc.pack(fill="x")
         self._wrap_labels += [tl, desc]
-        c.update(frame=fr, bar=bar, icon=icon, title=tl, desc=desc, txt=txt)
+        c.update(frame=fr, bar=bar, icon=icon, title=tl, desc=desc, txt=txt, flow=chips, glyph=icon_text)
+        self._look(c, False)
         for w in (fr, txt, icon, tl, desc):
             w.bind("<Button-1>", lambda e, c_=c: self.select(c_["active"]))
             w.bind("<Button-3>", lambda e, c_=c: self._pin_menu(e, c_["active"]))
@@ -980,8 +1104,9 @@ class FeatureList(tk.Frame):
         flow.pack(fill="x", padx=2)
         for n in lst:
             a = names[n]
-            lab = tk.Label(flow.group(), text=f"{a.icon} {short_name(n)}", bg=T.HOVER, fg=T.TEXT, font=T.font(9),
-                           padx=T.px(6), pady=T.px(2), cursor="hand2")
+            from . import icons as IC
+            lab = Pill(flow.group(), text=short_name(n) if IC.on() else f"{a.icon} {short_name(n)}", bg=T.CHIP, fg=T.TEXT, font=T.font(9),
+                       padx=T.px(8), pady=T.px(3), cursor="hand2")
             lab.pack()
             lab.bind("<Button-1>", lambda e, n=n: self.select(n))
             if title.startswith("⭐"):
@@ -1030,12 +1155,42 @@ class FeatureList(tk.Frame):
             w.bind("<Button-3>", lambda e, n=a.name: self._pin_menu(e, n))
             w.bind("<Enter>", lambda e, n=a.name: self._hover(n, True))
             w.bind("<Leave>", lambda e, n=a.name: self._hover(n, False))
-        return dict(frame=fr, bar=bar, icon=icon, title=title, desc=desc, txt=txt, enabled=True, members=[a.name])
+        c = dict(frame=fr, bar=bar, icon=icon, title=title, desc=desc, txt=txt, enabled=True, members=[a.name], glyph=a.icon)
+        self._look(c, False)
+        return c
 
-    def _paint(self, name, bg):
-        c = self.cards[name]
+    def _look(self, c, on, over=False):
+        """v2.141.0：一張功能卡片的底色和圖示。選到的 = 圓角淡主色底＋實心的圖示；圖示是這個分析畫出來的形狀（icons.py）。"""
+        from . import icons as IC
+        acc = T.ACCENTS[self.accent]
+        bg = acc["soft"] if on else T.HOVER if over else T.CARD
+        from . import fx as _FX
+        sig = (bg, on, c["enabled"], acc["main"], IC.on(), _FX.ON)
+        if c.get("sig") == sig:
+            return
+        c["sig"] = sig
         for k in ("frame", "icon", "title", "desc", "txt"):
             c[k].configure(bg=bg)
+        fl = c.get("flow")
+        if fl is not None:
+            fl.bg = bg
+            for w in [fl] + [g for g, _r in fl.groups]:
+                w.configure(bg=bg)
+            for ch in c["chips"].values():
+                ch.configure(back=bg)
+        drawn = False
+        if IC.on():
+            ok = c["enabled"]
+            pic = IC.feature(self.accent, c.get("merged") or c["members"][0])
+            drawn = IC.put(c["icon"], pic, c["glyph"], box=34, size=22, r=9, back=bg, fill=acc["main"] if on else acc["soft"] if ok else T.SUBTLE,
+                           color=acc["on"] if on else acc["text"] if ok else T.FAINT)
+            if drawn:
+                c["icon"].configure(width=0)
+        c["bar"].configure(bg=bg if drawn else acc["main"] if on else T.CARD)
+        round_box(c["frame"], fill=bg, radius=9)
+
+    def _paint(self, name, bg):
+        self._look(self.cards[name], False, over=bg != T.CARD)
 
     def _hover(self, name, inside):
         if name not in self.cards or self.selected in self.cards[name]["members"]:
@@ -1058,21 +1213,19 @@ class FeatureList(tk.Frame):
                             _swallowed()
                 c["active"] = name
                 self._merged_desc(c)
-            for k in ("frame", "icon", "title", "desc", "txt"):
-                c[k].configure(bg=acc["soft"] if on else T.CARD)
-            c["bar"].configure(bg=acc["main"] if on else T.CARD)
+            self._look(c, on)
             c["title"].configure(fg=acc["text"] if on else (T.TEXT if c["enabled"] else T.FAINT))
             for n, ch in (c.get("chips") or {}).items():
                 act = on and n == name
                 try:
-                    ch.configure(bg=acc["main"] if act else T.HOVER, fg="white" if act else
+                    ch.configure(bg=acc["main"] if act else T.CARD if on else T.CHIP, fg=acc["on"] if act else
                                  (T.TEXT if c.get("en", {}).get(n, True) else T.FAINT))
                 except tk.TclError:
                     pass
         for n, labs in (getattr(self, "quick", None) or {}).items():
             for lab in labs:
                 try:
-                    lab.configure(bg=acc["soft"] if n == name else T.HOVER, fg=acc["text"] if n == name else T.TEXT)
+                    lab.configure(bg=acc["soft"] if n == name else T.CHIP, fg=acc["text"] if n == name else T.TEXT)
                 except tk.TclError:
                     pass
         self.selected = name
@@ -1087,6 +1240,7 @@ class FeatureList(tk.Frame):
             ok = any(en.values())
             c["enabled"], c["en"] = ok, en
             c["icon"].configure(fg=acc["main"] if ok else T.BORDER)
+            self._look(c, self.selected in c["members"])
             if self.selected not in c["members"]:
                 c["title"].configure(fg=T.TEXT if ok else T.FAINT)
             c["desc"].configure(fg=T.MUTED if ok else T.BORDER)

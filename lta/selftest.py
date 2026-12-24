@@ -1739,6 +1739,45 @@ def check_fx():
     return f"漸層 {len(r)} 色、圓角 {cuts}、主題 {len(THEME_PRESETS)} 套"
 
 
+def check_look():
+    """v2.141.0（使用者 2026-12-24）：自己畫的圖示一整套、預設配色「液氦」、舊設定只換一次、標題列的干涉紋。"""
+    from PIL import Image  # noqa: F401
+    from .gui import brand, icons as IC, theme as T_, colors as CL
+    from .gui.colors import contrast
+    from .core.registry import load_analyses
+    blank = [n for n in IC.DRAW if not IC.mask(n, 22)[0].getbbox()]
+    assert not blank, f"圖示是空白的：{blank}"
+    seen = {}
+    for n in IC.DRAW:
+        seen.setdefault(IC.mask(n, 22)[0].tobytes(), []).append(n)
+    same = [sorted(v) for v in seen.values() if len(v) > 1]
+    assert all(v in (["sliders", "tools"], ["eye", "view"], ["data", "list"], ["basket", "slides"]) for v in same), f"不同的東西用了同一個圖示：{same}"
+    miss = [(c, a.name) for c, lst in load_analyses().items() for a in lst if IC.feature(c, a.name) not in IC.DRAW]
+    assert not [m for m in miss if m[0] in ("1D", "2D")], f"沒有圖示的分析：{miss}"
+    assert not [g for g, n in IC.GLYPH.items() if n not in IC.DRAW] and all(n in IC.DRAW for n in IC.KIND.values())
+    look = T_.theme_palette({})
+    assert look["BG"] == CL.LOOK_BASE and "GOLD" in look and "GOLD" not in T_.theme_palette({"theme_base": CL.SWATCHES["預設藍"]})
+    pairs = [("TEXT", "CARD", 7), ("MUTED", "CARD", 4.5), ("HEADER_TEXT", "HEADER", 7), ("HEADER_MUTED", "HEADER", 4.5), ("GOLD_INK", "GOLD", 4.5), ("GOLD_INK", "GOLD_DARK", 3)]
+    for f, b, need in pairs:
+        assert contrast(look[f], look[b]) >= need, (f, b, contrast(look[f], look[b]))
+    for k, a in look["ACCENTS"].items():
+        assert contrast(a["on"], a["main"]) >= 4.5 and contrast(a["text"], a["soft"]) >= 4.5, k
+    im = brand.lobes(300, 60, look["HEADER"], look["HEADER_TEXT"], look["GOLD"])
+    assert im.size == (300, 60) and im.getpixel((0, 30)) == im.getpixel((299, 30)), "左右兩邊要淡出成標題列的顏色"
+    from .gui.app import App
+    from .gui import style as ST
+    keep = ST.save_settings
+    ST.save_settings = lambda g: None
+    try:
+        for before, after in (({}, None), ({"theme_base": "#eef2f8"}, None), ({"theme_base": "#ede9fe"}, "#ede9fe"), ({"theme_base": "#eef2f8", "look_v2141": True}, "#eef2f8")):
+            fake = type("X", (), {"gui_settings": dict(before)})()
+            App._migrate_look(fake)
+            assert fake.gui_settings.get("theme_base") == after and App._migrate_look(fake) is False, before
+    finally:
+        ST.save_settings = keep
+    return f"{len(IC.DRAW)} 個圖示、每個分析都有、對比夠"
+
+
 def check_v2116():
     """v2.116.0：圓角卡片的小圖、說明小字的大小、圖的「簡潔」樣式、驗證案例表列得出每一項。"""
     from .gui import fx as FX, theme as T_, style as ST
@@ -7487,7 +7526,37 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             root.update()
             assert not _is15.shown and app.kind_bar._overlay() is False and not app.kind_bar._ov.winfo_manager()
             assert app.plot_btn.colors()["normal"][0] == app.plot_btn.colors()["normal"][1], "關掉 → 單色"
+            assert "Lta." not in str(app.style.layout("Small.TButton")), "關掉 → ttk 原本的樣子"
             assert app.apply_fx(True) is True and _is15.shown
+            # v2.141.0：圓角外皮、圖示、膠囊標籤
+            from tkinter import ttk as _ttk41
+            from .gui import skin as _sk41, monoicons as _mi41, icons as _ic41, widgets as _wd41
+            assert "Lta.Small.TButton" in str(app.style.layout("Small.TButton")) and "Lta.field" in str(app.style.layout("TEntry"))
+            _n41 = _sk41.MADE[0]
+            _FX15.T.setup_ttk(app.style, app.category)
+            assert _sk41.MADE[0] == _n41, "同樣的配色不用重畫底圖"
+            _p41 = _wd41.Pill(app.root, text="測試", bg="#123456", padx=6, pady=2)
+            assert _p41.cget("bg") == "#123456" and _p41.cget("text") == "測試" and str(tk.Label.cget(_p41, "image"))
+            _p41.configure(text="")
+            assert not str(tk.Label.cget(_p41, "image")), "空的標籤看不到"
+            _p41.destroy()
+            _on41 = dict(_mi41.ON), dict(_mi41.DRAWN)
+            try:
+                _mi41.install(True)
+                _mi41.DRAWN["on"] = True
+                _b41 = _ttk41.Button(app.root, text="⬇ 存圖", style="Small.TButton")
+                assert str(_b41.cget("image")) and _b41.cget("text").strip() == "存圖"
+                _b41.configure(text="存圖")
+                assert not str(_b41.cget("image")), "字的開頭不是符號了 → 圖示拿掉"
+                _f41 = tk.Frame(app.root, bg=_FX15.T.ACCENTS[app.category]["soft"])
+                assert str(_ttk41.Button(_f41, text="x", style="Small.TButton").cget("style")) == "On.Small.TButton"
+                app.features.select(app.features.selected, notify=False)
+                assert app.features._uniq()[0]["icon"].cget("image"), "功能卡片要有圖示"
+                _b41.destroy(), _f41.destroy()
+            finally:
+                _mi41.install(_on41[0]["on"])
+                _mi41.DRAWN.update(_on41[1])
+                app.features.select(app.features.selected, notify=False)
             root.update()
             # v2.121.0：清單右鍵「當參考」→ 資料處理多一步「和另一筆 run 相減」；自己減自己 = 0；取消之後回到原樣
             import copy as _copy21
@@ -12016,6 +12085,7 @@ def main(gui=True, log=print, only=None):
         rep.check("找 B₀ 是附加功能：預設看原始的磁場", check_b0_optional)
         rep.check("原始資料模式：處理一次先關掉、圖上的處理標籤", check_raw_mode)
         rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
+        rep.check("美術：圖示、配色對比、標題列的干涉紋", check_look)
         rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
         rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)
         rep.check("資料處理：和另一筆 run 相減 / 相除（參考 run）", check_ref_run)

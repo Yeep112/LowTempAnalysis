@@ -19,7 +19,7 @@ from ..core import measurement as M
 from ..core import pipeline as PL
 from . import theme as T
 from . import style as ST
-from .widgets import Tooltip, Flow, scroll_dialog
+from .widgets import Tooltip, Flow, scroll_dialog, round_box
 
 
 class CondMixin:
@@ -452,7 +452,8 @@ class CondMixin:
         長的說明放在滑鼠移上去的提示。"""
         acc = T.ACCENTS[self.category]
         bar = self._holder_bar = tk.Frame(parent, bg=acc["soft"], padx=T.px(6), pady=T.px(3),
-                                          highlightthickness=1, highlightbackground=acc["main"])
+                                          highlightthickness=0)
+        round_box(bar)
         flow = Flow(bar, bg=acc["soft"], gap=T.px(5))
         flow.pack(fill="x")
         g = flow.group()

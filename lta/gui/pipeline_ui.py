@@ -7,7 +7,7 @@ from tkinter import ttk
 
 from ..core import pipeline as PL
 from . import theme as T
-from .widgets import Tooltip, scroll_dialog
+from .widgets import Tooltip, scroll_dialog, round_box
 
 
 class PipelineDialog:
@@ -341,6 +341,7 @@ class PipelineDialog:
         bg = acc["soft"] if on and master_on else T.SUBTLE
         fr = tk.Frame(parent, bg=bg, highlightthickness=1, highlightbackground=T.BORDER, padx=8, pady=5)
         fr.pack(fill="x", pady=2)
+        round_box(fr, back=T.CARD, line=T.BORDER)
         head = tk.Frame(fr, bg=bg)
         head.pack(fill="x")
         var = tk.BooleanVar(value=on)

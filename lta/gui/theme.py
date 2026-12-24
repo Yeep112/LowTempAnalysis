@@ -24,6 +24,9 @@ CHIP = "#f1f4f9"         # 小標籤底色
 TEXT_BG = "#f8fafc"      # 文字結果底色
 DARK = False             # 深色版面
 PLOT_FONT_SAME = True    # v2.83.0：圖上的英文數字也用中文字型（一致）
+GOLD = "#c9a04e"         # v2.141.0：鍍金 —— 只用在「繪圖」和標題列下面那條線（一個畫面一個主角）
+GOLD_DARK = "#9a7328"
+GOLD_INK = "#2b2008"
 SUCCESS = "#16a34a"
 WARNING = "#d97706"
 ERROR = "#dc2626"
@@ -48,11 +51,12 @@ PLOT_LIGHT = dict(bg="#ffffff", edge="#a3acb9", label="#374151", title="#1f2937"
 
 FONT_FAMILY = "TkDefaultFont"
 MONO_FAMILY = "Consolas"
+NUM_FAMILY = ""          # v2.141.0：數字、單位用的字型（儀表的 DIN 體）；沒有 → 介面字型
 
 
 def pick_fonts(tkfont):
     """依系統可用字型挑中文介面字型與等寬字型。"""
-    global FONT_FAMILY, MONO_FAMILY
+    global FONT_FAMILY, MONO_FAMILY, NUM_FAMILY
     fams = set(tkfont.families())
     for f in ("Microsoft JhengHei UI", "Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC",
               "Noto Sans TC", "Segoe UI"):
@@ -63,6 +67,7 @@ def pick_fonts(tkfont):
         if f in fams:
             MONO_FAMILY = f
             break
+    NUM_FAMILY = next((f for f in ("Bahnschrift", "DIN Alternate", "Barlow", "D-DIN") if f in fams), "")
 
 
 def mix_color(c1, c2, t):
@@ -72,6 +77,11 @@ def mix_color(c1, c2, t):
 
 def font(size=10, weight="normal"):
     return (FONT_FAMILY, size, weight)
+
+
+def num(size=10, weight="normal"):
+    """數字（結果卡、run 編號、版本）：儀表上的 DIN 體。中文字系統會自動換回中文字型。"""
+    return (NUM_FAMILY or FONT_FAMILY, size, weight)
 
 
 def desc_size():
@@ -259,6 +269,14 @@ def setup_ttk(style, accent):
     style.configure("TSpinbox", fieldbackground=FIELD, foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER)
     style.configure("TPanedwindow", background=BG)
     style.configure("Sash", sashthickness=8, background=BG)
+    try:                                              # v2.141.0：自己畫的圓角外皮（外觀效果關掉 → 上面設的 clam 樣子）
+        from . import skin
+        if fb:
+            skin.apply(style, accent)
+        else:
+            skin.restore(style)
+    except Exception:
+        _swallowed()
     return a
 
 
@@ -374,7 +392,7 @@ def apply_mpl_style():
 
 def theme_palette(cfg):
     """設定 → 一整套顏色（dict）。新版：theme_base（一個顏色）；舊版：theme_preset / theme_custom。"""
-    from .colors import THEME_PRESETS, SWATCHES, DEFAULT_PRESET, PRESET_ALIASES, derive_theme, legacy_theme, parse_color
+    from .colors import THEME_PRESETS, SWATCHES, DEFAULT_PRESET, PRESET_ALIASES, derive_theme, legacy_theme, look_theme, LOOK_BASE, parse_color
     cfg = cfg or {}
     a1, a2 = cfg.get("theme_accent_1d") or None, cfg.get("theme_accent_2d") or None
     try:
@@ -386,12 +404,16 @@ def theme_palette(cfg):
     if base:
         try:
             base = parse_color(SWATCHES.get(base, base))
+            if base == LOOK_BASE:
+                return look_theme(a1, a2)
             if base == SWATCHES["預設藍"]:
                 th = THEME_PRESETS[DEFAULT_PRESET]
                 return legacy_theme(th["header"], th["bg"], a1 or th["accent_1d"], a2 or th["accent_2d"])
             return derive_theme(base, a1, a2)
         except ValueError:
             pass
+    if not cfg.get("theme_preset") and not cfg.get("theme_custom"):       # 沒選過 → v2.141.0 的預設
+        return look_theme(a1, a2)
     th = dict(THEME_PRESETS[DEFAULT_PRESET])
     preset = PRESET_ALIASES.get(cfg.get("theme_preset"), cfg.get("theme_preset"))
     if preset in THEME_PRESETS:
@@ -417,6 +439,9 @@ def apply_theme(cfg):
     for k in ("BG", "CARD", "BORDER", "HEADER", "HEADER_2", "HEADER_TEXT", "HEADER_MUTED", "TEXT", "MUTED",
               "FAINT", "HOVER", "STRIPE", "SUBTLE", "FIELD", "CHIP", "TEXT_BG"):
         g[k] = t[k]
+    a_ = t["ACCENTS"]["1D"]
+    for k, alt in (("GOLD", a_["main"]), ("GOLD_DARK", a_["dark"]), ("GOLD_INK", a_["on"])):      # 其他配色沒有金色：用主色
+        g[k] = t.get(k, alt)
     if cfg.get("bg_three", True):
         # v2.85.0（第二份清單「底色三種」）：底色只用三種 —— 視窗底色、白色卡片、強調色的淡底；
         # 以前的樣式列淡底、小標籤底、文字結果底、清單斑馬紋、滑鼠移上去各是一種很接近的灰，看起來雜。

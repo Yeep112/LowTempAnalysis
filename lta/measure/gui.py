@@ -402,7 +402,7 @@ class Console:
             probs = [f"設定檔讀不了：{e}"]
         self.real_ready = not probs
         if self.mode == "sim":
-            self.mode_lab.configure(text="模擬模式（不碰儀器）　" + auth_msg, foreground="#1565c0")
+            self.mode_lab.configure(text="模擬模式（不碰儀器）　" + auth_msg, foreground="#17708a")
             self.btn_real.state(["!disabled"] if self.real_ready else ["disabled"])
             if probs:
                 more = f"\n・……還有 {len(probs) - 3} 項" if len(probs) > 3 else ""
@@ -543,8 +543,8 @@ class Console:
             elif not pts and c.winfo_manager():
                 c.pack_forget()
             if pts:
-                c.create_line(*pts, fill="#1565c0", width=1.5)
-                c.create_oval(pts[-2] - 2, pts[-1] - 2, pts[-2] + 2, pts[-1] + 2, fill="#1565c0", outline="")
+                c.create_line(*pts, fill="#17708a", width=1.5)
+                c.create_oval(pts[-2] - 2, pts[-1] - 2, pts[-2] + 2, pts[-1] + 2, fill="#17708a", outline="")
         except tk.TclError:
             pass
 

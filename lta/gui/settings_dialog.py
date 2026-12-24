@@ -15,9 +15,9 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser
 
 from . import theme as T
-from .widgets import ScrollFrame, Tooltip
+from .widgets import ScrollFrame, Tooltip, Flow
 from . import style as ST
-from .colors import THEME_PRESETS, DEFAULT_CYCLE, SWATCHES, parse_color, describe_base
+from .colors import THEME_PRESETS, DEFAULT_CYCLE, SWATCHES, LOOK_BASE, parse_color, describe_base
 from .launcher import TOOL_ROOT, log_dir
 
 
@@ -176,7 +176,7 @@ class SettingsDialog:
             return (self.cfg.get("theme_custom") or {}).get("bg", SWATCHES["預設藍"])
         if self.cfg.get("theme_preset") in THEME_PRESETS:
             return THEME_PRESETS[self.cfg["theme_preset"]]["bg"]
-        return SWATCHES["預設藍"]
+        return LOOK_BASE
 
     # ------------------------------------------------------------------ 小工具
     def _h(self, parent, text, sub=None):
@@ -230,18 +230,21 @@ class SettingsDialog:
                  justify="left").pack(anchor="w", pady=(2, 8))
 
         self._h(f, "介面顏色", None)
-        row = tk.Frame(f, bg=T.CARD)
+        row = Flow(f, bg=T.CARD, gap=T.px(8), pady=T.px(3))
         row.pack(fill="x", pady=(4, 8))
         self._circles = {}
         cur = self._safe(self.base_var.get(), "")
         for name, c in SWATCHES.items():
-            cell = tk.Frame(row, bg=T.CARD)
-            cell.pack(side="left", padx=(0, 10))
-            d = T.px(52)
-            cv = tk.Canvas(cell, width=d, height=d, bg=T.CARD, highlightthickness=0, cursor="hand2")
+            cell = row.group()
+            w, h = T.px(76), T.px(56)
+            cv = tk.Canvas(cell, width=w, height=h, bg=T.CARD, highlightthickness=0, cursor="hand2")
             cv.pack()
-            cv.create_oval(d * .12, d * .12, d * .88, d * .88, fill=c, outline=T.BORDER, width=1)
-            ring = cv.create_oval(d * .04, d * .04, d * .96, d * .96, outline="", width=max(2, T.px(2.5)))
+            cv._img = self._mini(cv, c, w, h)                 # v2.141.0：縮小的軟體畫面（標題列、卡片、1D／2D 主色），不只是一個圓點
+            if cv._img is not None:
+                cv.create_image(0, 0, image=cv._img, anchor="nw")
+            else:
+                cv.create_rectangle(4, 4, w - 4, h - 4, fill=c, outline=T.BORDER)
+            ring = cv.create_rectangle(1, 1, w - 2, h - 2, outline="", width=max(2, T.px(2)))
             tk.Label(cell, text=name, bg=T.CARD, fg=T.TEXT, font=T.font(9)).pack()
             cv.bind("<Button-1>", lambda e, col=c: self._choose_base(col))
             self._circles[c] = (cv, ring)
@@ -295,6 +298,32 @@ class SettingsDialog:
         tk.Label(frow, text=f"目前使用：{T.current_cjk_font() or '（找不到中文字型）'}", bg=T.CARD, fg=T.MUTED,
                  font=T.font(9)).pack(side="left", padx=10)
         self._update_preview()
+
+    def _mini(self, master, base, w, h):
+        """這個配色的縮圖：標題列、鍍金線（有的話）、一張卡片、1D／2D 主色。"""
+        try:
+            from PIL import Image, ImageDraw
+            from .icons import photo
+            t = T.theme_palette({"theme_base": base})
+            a, b, k = t["ACCENTS"]["1D"], t["ACCENTS"]["2D"], 4
+            im = Image.new("RGB", (w * k, h * k), T.CARD)
+            d = ImageDraw.Draw(im)
+            u = w * k / 76
+            d.rounded_rectangle((4 * u, 4 * u, 72 * u, 52 * u), radius=5 * u, fill=t["BG"], outline=t["BORDER"], width=int(u))
+            d.rounded_rectangle((4 * u, 4 * u, 72 * u, 20 * u), radius=5 * u, fill=t["HEADER"])
+            d.rectangle((4 * u, 14 * u, 72 * u, 16 * u), fill=t["HEADER"])
+            d.rectangle((4 * u, 16 * u, 72 * u, 21 * u), fill=t["BG"])
+            if "GOLD" in t:
+                d.rectangle((4 * u, 16 * u, 72 * u, 17.2 * u), fill=t["GOLD"])
+            d.rounded_rectangle((9 * u, 22 * u, 67 * u, 47 * u), radius=3 * u, fill=t["CARD"], outline=t["BORDER"], width=int(u))
+            d.rounded_rectangle((13 * u, 26 * u, 36 * u, 33 * u), radius=3 * u, fill=a["main"])
+            d.rounded_rectangle((40 * u, 26 * u, 63 * u, 33 * u), radius=3 * u, fill=b["main"])
+            for y, x1 in ((37.5, 58), (41.5, 46)):
+                d.rectangle((13 * u, y * u, x1 * u, (y + 1.6) * u), fill=t["MUTED"])
+            return photo(master, im.resize((w, h), Image.LANCZOS), ("mini", base, w, h, T.CARD))
+        except Exception:
+            _swallowed()
+            return None
 
     def _apply_scale(self):
         """換介面大小 → 立刻重建畫面（資料與選取都保留）。"""

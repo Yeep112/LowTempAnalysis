@@ -12,7 +12,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from . import theme as T
-from .widgets import Flow, Tooltip
+from .widgets import Flow, Pill, Tooltip, round_box
 from . import shift_ui as SH
 from ..core import figdata as FD
 from ..core import pipeline as PL
@@ -67,6 +67,7 @@ def show(app):
             SH.build(app, fr, acc, fl, _group)
         if is_open(app, "out"):
             _build_out(app, fr, acc)
+        round_box(fr)
         refresh(app)
     app._relayout_head()
     _paint_buttons(app)
@@ -108,7 +109,7 @@ def _group(fl, acc):
 
 def _chip(parent, text, tip, fn):
     """開關用的小標籤：開、關字一樣寬，按了旁邊的不會移位。"""
-    c = tk.Label(parent, text=text, font=T.font(9, "bold"), padx=T.px(8), pady=T.px(3), cursor="hand2", bd=0,
+    c = Pill(parent, back=str(parent.cget("bg")), text=text, font=T.font(9, "bold"), padx=T.px(8), pady=T.px(3), cursor="hand2",
                  highlightthickness=1, highlightbackground=T.BORDER)
     c.bind("<Button-1>", lambda e: fn())
     Tooltip(c, tip)

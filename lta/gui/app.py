@@ -50,7 +50,8 @@ from .app_db import DbMixin, CATS             # v2.118.0：「資料庫」那一
 from . import theme as T
 from . import style as ST
 from . import channels_ui
-from . import pickbar, shift_ui, workbar
+from . import icons as IC
+from . import pickbar, shift_ui, skin, workbar
 from .colors import parse_color, mix, rgb_text
 import json
 import math
@@ -123,7 +124,7 @@ class FitToolbar(NavigationToolbar2Tk):
 
     def home(self, *args):
         self._on_home()
-from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line
+from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line, round_box, Pill
 from ..core import tmpfiles as TMP
 
 
@@ -324,6 +325,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.gui_settings = ST.load_settings()
         self._default_ui_mode()                           # v2.78.0：🔰 簡單 / 🧰 完整（一開始就要知道，按鈕照它排）
         self._migrate_clean_ui()
+        self._migrate_look()
         from ..core import registry as _RG
         _RG.HIDDEN_PARAMS.clear()                # 右鍵隱藏的選項（例如「扣背景」）：所有分析頁都不顯示、當作預設值
         _RG.HIDDEN_PARAMS.update(self.gui_settings.get("hidden_params") or [])
@@ -710,18 +712,22 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._header = h
         from . import fx as _FX
         if _FX.ON:                                       # v2.115.0：標題列下面一條漸層細線（1D 的顏色 → 2D 的顏色）
-            self._header_line = _FX.GradLine(self.root, T.ACCENTS["1D"]["main"], T.ACCENTS["2D"]["main"], height=T.px(3),
+            gilt = T.HEADER_TEXT != T.TEXT and T.GOLD != T.ACCENTS["1D"]["main"]       # v2.141.0：深色標題列下面一條鍍金的線
+            self._header_line = _FX.GradLine(self.root, T.GOLD if gilt else T.ACCENTS["1D"]["main"], T.GOLD_DARK if gilt else T.ACCENTS["2D"]["main"], height=T.px(2 if gilt else 3),
                                              off_color=T.BORDER if T.header_is_light() else T.HEADER)
             self._header_line.pack(fill="x")
         elif T.header_is_light():                        # v2.76.0：白色標題列下面一條細線（不用整塊深色分開）
             self._header_line = tk.Frame(self.root, bg=T.BORDER, height=1)
             self._header_line.pack(fill="x")
+        self._header_art = tk.Label(h, bg=T.HEADER, bd=0, highlightthickness=0) if _FX.ON else None     # v2.141.0：刻在標題列上的干涉紋（brand.py）
         logo = tk.Frame(h, bg=T.HEADER)
         logo.pack(side="left", padx=(16, 24), pady=8)
         self.logo_mark = tk.Label(logo, text="◢", bg=T.HEADER, fg=T.ACCENTS["1D"]["main"],
                                   font=T.font(22, "bold"))
         try:                                   # 有圖示檔就用圖示
-            self._logo_img = tk.PhotoImage(file=os.path.join(ASSETS, "icon_40.png"))
+            from . import brand
+            path_ = os.path.join(ASSETS, "icon_40.png")
+            self._logo_img = (brand.logo(self.root, path_) if self._header_art is not None else None) or tk.PhotoImage(file=path_)
             self.logo_mark.configure(image=self._logo_img, text="")
         except Exception:
             _swallowed()
@@ -735,8 +741,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._subtitle = tk.Label(sub, text="Low-Temperature Analysis", bg=T.HEADER, fg=T.HEADER_MUTED, font=T.font(9))
         self._subtitle.pack(side="left")
         from .. import __version__
-        self.version_badge = tk.Label(sub, text=f"v{__version__}", bg=T.HEADER_2, fg=T.HEADER_MUTED,
-                                      font=T.font(8, "bold"), padx=6, cursor="hand2")
+        self.version_badge = Pill(sub, back=T.HEADER, text=f"v{__version__}", bg=T.HEADER_2, fg=T.HEADER_MUTED,
+                                      font=T.num(9, "bold"), padx=6, cursor="hand2")
         self.version_badge.pack(side="left", padx=(8, 0))
         self.version_badge.bind("<Button-1>", lambda e: self._badge_click())
         self._running_version = __version__
@@ -748,7 +754,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         right.pack(side="left", fill="x", expand=True, pady=12, padx=(0, 16))
         tk.Label(right, text="資料庫", bg=T.HEADER, fg=T.HEADER_MUTED, font=T.font(10)).pack(side="left", padx=(0, 8))
         self.db_var = tk.StringVar()
-        self.db_combo = ttk.Combobox(right, textvariable=self.db_var, state="readonly", font=T.font(10))
+        self.db_combo = ttk.Combobox(right, textvariable=self.db_var, state="readonly", font=T.font(10), style="Header.TCombobox")
         self.db_combo.pack(side="left", fill="x", expand=True, ipady=2)
         getattr(self, "_build_lap", lambda n: None)("上方列·資料庫選單")
         self.db_combo.bind("<<ComboboxSelected>>", lambda e: self.open_db(self._db_paths.get(self.db_var.get())))
@@ -789,7 +795,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._refresh_btn.pack_forget()                  # v2.98.0：「⟳ 重整」和「自動更新」放在一起（都是重新讀資料）
         self._refresh_btn.pack(side="left", padx=(10, 0), before=acb)
         acb.pack_configure(padx=(4, 0))
-        self._hdr_right = right
+        self._hdr_right, self._logo_box = right, logo
         self._hdr_compact = False
         self._hdr_level = 0
         self._hdr_full_need = 0
@@ -842,23 +848,62 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         lv = int(getattr(self, "_hdr_level", 0) or 0)
         try:
             h.update_idletasks()
-            needs[lv] = h.winfo_reqwidth()
+            needs[lv] = h.winfo_reqwidth() - getattr(self, "_art_gap", 0)
         except tk.TclError:
             return self._hdr_compact
+        if self._art_ok() and lv < 1 and w >= T.px(1180) and needs[lv] + T.px(210) > w:      # v2.141.0：名稱縮成兩個字就放得下招牌 → 縮一段
+            lv = 1
+            self._set_hdr_level(lv)
+            h.update_idletasks()
+            needs[lv] = h.winfo_reqwidth() - getattr(self, "_art_gap", 0)
         while needs[lv] > w and lv < 2:                  # 放不下：縮一段
             lv += 1
             self._set_hdr_level(lv)
             try:
                 h.update_idletasks()
-                needs[lv] = h.winfo_reqwidth()
+                needs[lv] = h.winfo_reqwidth() - getattr(self, "_art_gap", 0)
             except tk.TclError:
                 break
-        while lv > 0 and lv - 1 in needs and w >= needs[lv - 1] + T.px(8):   # 放得下：展開一段
+        room = T.px(210) if self._art_ok() and lv == 1 else T.px(8)
+        while lv > 0 and lv - 1 in needs and w >= needs[lv - 1] + room:   # 放得下：展開一段
             lv -= 1
             self._set_hdr_level(lv)
         if lv == 0:
             self._hdr_full_need = needs.get(0, 0)
+        self._place_header_art(w, w - needs.get(lv, w))
         return self._hdr_compact
+
+    def _art_ok(self):
+        return getattr(self, "_header_art", None) is not None and self.gui_settings.get("fx", True) and T.GOLD != T.ACCENTS["1D"]["main"]
+
+    def _place_header_art(self, w, spare):
+        """招牌右邊留一塊放干涉紋：標題列夠寬、有剩下的地方才放（按鈕、資料庫選單優先）。"""
+        art = getattr(self, "_header_art", None)
+        if art is None:
+            return
+        try:
+            old = getattr(self, "_art_gap", 0)
+            gap = min(T.px(230), int(spare - T.px(80))) if self._art_ok() else 0
+            gap = gap if gap >= T.px(110) else 0
+            if abs(gap - old) < T.px(16) and (gap > 0) == (old > 0):
+                return
+            self._art_gap = gap
+            self._hdr_right.pack_configure(padx=(gap, 16))
+            if not gap:
+                art.place_forget()
+                return
+            from . import brand
+            x0 = self._logo_box.winfo_x() + self._logo_box.winfo_width() - T.px(70)
+            width, h = gap + T.px(94), self._header.winfo_height()
+            img = brand.backdrop(art, width, h)
+            if img is None:
+                return
+            art._img = img
+            art.configure(image=img)
+            art.place(x=x0, y=0, width=width, height=h)
+            art.lower()
+        except (tk.TclError, AttributeError):
+            _swallowed()
 
     def _set_hdr_compact(self, on):
         self._set_hdr_level(2 if on else 0)
@@ -891,6 +936,20 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 if wdg is not None:
                     Tooltip(wdg, lambda k=key: self.HDR_TEXT[k][0] + {"open": "：最近開過的 10 個（寫在電腦的哪裡）、常用、資料夾裡的全部、量過的 notebook；也可以選別的檔案（Ctrl+O）", "refresh": "：重新讀資料庫（F5）",
                                                                          "settings": "：外觀、資料與輸出、AI 連線…"}[k])
+
+    def _migrate_look(self):
+        """v2.141.0 一次性：以前用「預設藍」（預設的那個）的人換成新的預設「液氦」；自己選過別的顏色的不動。⚙ 設定 → 外觀可以換回去。"""
+        g = self.gui_settings
+        if g.get("look_v2141"):
+            return False
+        g["look_v2141"] = True
+        if str(g.get("theme_base") or "").lower() in ("#eef2f8", "預設藍"):
+            g.pop("theme_base", None)
+        try:
+            ST.save_settings(g)
+        except Exception:
+            _swallowed()
+        return True
 
     def _migrate_clean_ui(self):
         """v2.76.0 一次性：以前記住「樣式列都展開」「說明卡展開」的，改成新的乾淨版面（都收起來，之後照使用者自己開的記）。"""
@@ -1122,7 +1181,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             except (tk.TclError, TypeError):
                 return done
         elif (getattr(self, "_auto_rail", False) and self._left_rail
-              and W - b - (getattr(self, "_left_width", None) or T.px(300)) + T.px(66) >= want):
+              and W - b - (getattr(self, "_left_width", None) or T.px(300)) + T.px(74) >= want):
             self._auto_rail = False                       # 視窗夠寬了：展開回來
             self._set_left_rail(False)
             return "unrail"
@@ -1201,7 +1260,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._left_width = a
             self._left_rail = True
             self._rail.pack(fill="both", expand=True)
-            width = T.px(66)
+            width = T.px(74)
             self._fill_rail()
         else:
             self._rail.pack_forget()
@@ -1234,8 +1293,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         from ..core.flow import merge_map, rail_label
         acc = T.ACCENTS.get(self.category, T.ACCENTS["1D"])
 
-        def icon(master, text, tip, cmd, on=False, dim=False, size=14, label=""):
+        def icon(master, text, tip, cmd, on=False, dim=False, size=14, label="", pic=None):
             """一格：圖示 + 下面的短名稱（v2.135.0，不用滑過去就認得出來）。整格都可以點。"""
+            if pic and IC.on():
+                return tile(master, pic, tip, cmd, on, dim, label or text)
             bg = acc["soft"] if on else T.CARD
             fr = tk.Frame(master, bg=bg, cursor="hand2")
             fr.pack(fill="x", pady=1)
@@ -1254,11 +1315,39 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 Tooltip(x, tip)
             fr._lta_rail = label or text
             return fr
+
+        def tile(master, pic, tip, cmd, on, dim, label):
+            """v2.141.0：自己畫的圖示＋短名稱；選到的是整塊主色（圓角），一眼看得到現在在哪。"""
+            fr = tk.Frame(master, bg=T.CARD, cursor="hand2")
+            fr.pack(fill="x", pady=T.px(1))
+            w, h = T.px(54), T.px(48)
+            line = T.FAINT if dim else acc["on"] if on else T.TEXT
+            fg = T.FAINT if dim else acc["on"] if on else T.MUTED
+            cv = tk.Canvas(fr, width=w, height=h, bg=T.CARD, highlightthickness=0, bd=0, cursor="hand2")
+            cv.pack()
+
+            def paint(fill, w=w, h=h):
+                cv.delete("plate")
+                if fill:
+                    cv.create_image(0, 0, image=skin.pill(cv, w, h, fill, T.CARD, r=T.px(10)), anchor="nw", tags="plate")
+                    cv.tag_lower("plate")
+            img = IC.image(cv, pic, 22, line, None if on or dim else acc["main"], 0.30 if on else 0.34)
+            cv.create_image(w // 2, T.px(17), image=img)
+            cv.create_text(w // 2, T.px(38), text=label, fill=fg, font=T.font(8, "bold" if on else "normal"))
+            if on:
+                paint(acc["main"])
+            else:
+                cv.bind("<Enter>", lambda e: paint(acc["soft"]), add="+")
+                cv.bind("<Leave>", lambda e: paint(None), add="+")
+            cv.bind("<Button-1>", lambda e, f=fr: cmd(f) if getattr(cmd, "_rail_menu", False) else cmd())
+            Tooltip(cv, tip)
+            fr._lta_rail = label
+            return fr
         icon(r, "»", "展開左欄（量測方式、圖的種類、功能清單）", self.toggle_left_rail, size=12)
         pr = getattr(self, "probe", "4")
         icon(r, "4P" if pr == "4" else "2P",
              f"量測方式：{'4 點（給 I 量 V）' if pr == '4' else '2 點（給 V 量 I）'}，點一下切換",
-             lambda: self.probe_bar.select("2" if self.probe == "4" else "4"), size=10, label="4 點" if pr == "4" else "2 點")
+             lambda: self.probe_bar.select("2" if self.probe == "4" else "4"), size=10, label="4 點" if pr == "4" else "2 點", pic="p4" if pr == "4" else "p2")
         cur = self._current_kind()
         for key, title, _a in self.KINDS:
             item = getattr(self.kind_bar, "items", {}).get(key) or {}
@@ -1267,7 +1356,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             glyph, lab = {"1D": ("∿", "1D 曲線"), "2D:field": ("⊗", "磁場"), "2D:gate": ("⚡", "閘極"), "2D:dualgate": ("⚡²", "雙閘極"),
                           "2D:none": ("○", "其他 2D")}[key]
             icon(r, glyph, f"圖的種類：{title}", lambda k=key: self.kind_bar.select(k), on=key == cur, dim=bool(item.get("dim")),
-                 size=11, label=lab)
+                 size=11, label=lab, pic=IC.KIND.get(key))
         tk.Frame(r, bg=T.BORDER, height=1).pack(fill="x", pady=4)
         sf = ScrollFrame(r)
         sf.pack(fill="both", expand=True)
@@ -1305,7 +1394,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
                 def cmd(n=a.name):
                     self.features.select(n)
-            self._rail_items[title] = icon(sf.body, glyph, tip, cmd, on=on, dim=not c.get("enabled", True), size=12, label=lab)
+            self._rail_items[title] = icon(sf.body, glyph, tip, cmd, on=on, dim=not c.get("enabled", True), size=12, label=lab,
+                                           pic=IC.feature(self.category, title))
 
     def _build_middle(self, parent):
         vp = Paned(parent, orient="vertical")
@@ -1598,7 +1688,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         btn.pack(side="bottom", fill="x", pady=(8, 0), before=disp)
         btn._lta_region = disp._lta_region = "plotbar"
         from . import fx as _FX                         # v2.115.0：主要按鈕用漸層底（滑過變亮、按下變深、放開閃一下）
-        self.plot_btn = _FX.GradButton(btn, "▶  繪圖", command=self.plot, accent=self.category)
+        self.plot_btn = _FX.GradButton(btn, "▶  繪圖", command=self.plot, accent=self.category, gold=T.GOLD != T.ACCENTS["1D"]["main"])
         self.plot_btn.pack(side="left", fill="x", expand=True)
         Tooltip(self.plot_btn, "▶ 繪圖：照現在選的 run 和參數重新畫（改參數、換 run 時通常會自動畫；自動繪圖關掉時按這裡）")
         ttk.Button(btn, text="⬇ 存圖", style="Ghost.TButton", command=self.save_figure).pack(side="left", padx=(6, 0))
@@ -4620,7 +4710,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         # 三列都可以收起來，讓圖有更多空間（螢幕矮時預設全部收起，只留一排小圖示）
         self._style_rows = {}
         for key in ("style", "size", "general"):
-            fr = Flow(rows_box, bg=T.SUBTLE, highlightthickness=1, highlightbackground=T.BORDER)
+            fr = Flow(rows_box, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER)
+            round_box(fr, line=T.BORDER, radius=9)
             self._style_rows[key] = fr
         self._style_rows["general"]._lta_region = "general"
         for var in list(self.range_vars.values()) + [self.gen_vars["ylog"], self.gen_vars["offset"]]:
@@ -4675,7 +4766,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     @staticmethod
     def _row_label(master, text, bold=False, fg=None):
-        tk.Label(master, text=text, bg=T.SUBTLE, fg=fg or T.MUTED,
+        tk.Label(master, text=text, bg=T.CARD, fg=fg or T.MUTED,
                  font=T.font(9, "bold" if bold else "normal")).pack(side="left", padx=(0, 4))
 
     def _build_row_style(self, bar):
@@ -4694,8 +4785,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         cbc.pack(side="left", padx=(0, 6))
         cbc.bind("<<ComboboxSelected>>", lambda e: self.set_color_cycle(self.cycle_var.get()))
         Tooltip(cbc, "曲線的顏色順序：「色盲也分得出來（Okabe–Ito）」紅綠色盲、黑白列印也分得出來")
-        tk.Checkbutton(g, text="格線", variable=self.style_vars["grid"], bg=T.SUBTLE, fg=T.TEXT,
-                       activebackground=T.SUBTLE, selectcolor=T.FIELD, font=T.font(9), bd=0,
+        tk.Checkbutton(g, text="格線", variable=self.style_vars["grid"], bg=T.CARD, fg=T.TEXT,
+                       activebackground=T.CARD, selectcolor=T.FIELD, font=T.font(9), bd=0,
                        highlightthickness=0).pack(side="left")
         for key, label in ST.FIELDS:
             g = bar.group()
@@ -4722,7 +4813,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             var = self.style_vars[key]
             ttk.Spinbox(g, from_=300, to=6000, increment=50, width=5, textvariable=var,
                         command=self._schedule_restyle).pack(side="left", padx=(0, 6))
-        tk.Label(g, text="px", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left")
+        tk.Label(g, text="px", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left")
         g = bar2.group()
         ttk.Button(g, text="用目前大小", style="Small.TButton", command=self._freeze_size).pack(side="left")
         g = bar2.group(right=True)
@@ -4743,7 +4834,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         w.bind("<Button-4>", lambda e: self._wheel_offset(e, +1))
         w.bind("<Button-5>", lambda e: self._wheel_offset(e, -1))
         self.gen_widgets["offset"] = w
-        tk.Label(g, text="/條", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        tk.Label(g, text="/條", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
         g = bar3.group()                                     # v2.127.0：太寬的組拆開（Mac 的元件比較寬，以前會被切掉）
         w = ttk.Button(g, text="⇕ 自動", style="Small.TButton", command=self.auto_offset)
         w.pack(side="left")
@@ -4777,7 +4868,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                         command=self._commit_general)
         w.pack(side="left")
         self.gen_widgets["smooth"] = w
-        tk.Label(g, text="點", bg=T.SUBTLE, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
+        tk.Label(g, text="點", bg=T.CARD, fg=T.FAINT, font=T.font(8)).pack(side="left", padx=(2, 0))
         for key in ("offset", "smooth"):
             self.gen_widgets[key].bind("<Return>", self._commit_general)
             self.gen_widgets[key].bind("<FocusOut>", self._commit_general)
@@ -4815,7 +4906,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                "疊圖平移可以用滑鼠滾輪調整；要單獨移動某一條，在逐筆設定表改「平移（這一筆）」。"
                "座標範圍：灰字 = 現在自動的範圍（整張圖），直接改成想要的數字按 Enter；有好幾張子圖時先在左邊選哪一張；"
                "用工具列放大鏡框選後按「套用」可以固定那個範圍；「自動」= 回到整張圖。每個功能、每張子圖各自記住。")
-        info = tk.Label(g, text="ⓘ", bg=T.SUBTLE, fg=T.FAINT, font=T.font(10), cursor="question_arrow")
+        info = tk.Label(g, text="ⓘ", bg=T.CARD, fg=T.FAINT, font=T.font(10), cursor="question_arrow")
         info.pack(side="left", padx=(8, 0))
         Tooltip(info, tip)
         for axis in ("x", "y"):
@@ -4828,7 +4919,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._range_ax_box.bind("<<ComboboxSelected>>", lambda e: self._on_range_axis())
                 Tooltip(self._range_ax_box, "要調整哪一張圖的範圍（每張子圖各自記住）")
                 self._range_ax_group = g
-            tk.Label(g, text=axis.upper(), bg=T.SUBTLE, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
+            tk.Label(g, text=axis.upper(), bg=T.CARD, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left", padx=(4, 2))
             for end in ("lo", "hi"):
                 var = self.range_vars[(axis, end)]
                 e = ttk.Entry(g, textvariable=var, width=7, style="Auto.TEntry")
@@ -4840,7 +4931,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                            "用工具列的放大鏡框選後按「套用」也可以把那個範圍固定下來；「自動」= 回到整張圖")
                 self.range_entries[(axis, end)] = e
                 if end == "lo":
-                    tk.Label(g, text="~", bg=T.SUBTLE, fg=T.MUTED).pack(side="left")
+                    tk.Label(g, text="~", bg=T.CARD, fg=T.MUTED).pack(side="left")
         g = bar3.group()
         ttk.Button(g, text="套用", style="Small.TButton", command=self._set_range_from_row).pack(side="left")
         ttk.Button(g, text="自動", style="Small.TButton",
@@ -5286,7 +5377,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if on is not None:
             self.gui_settings["fx"] = bool(on)
         _FX.set_on(self.gui_settings.get("fx", True))
+        from . import monoicons as _MI
+        _MI.DRAWN["on"] = bool(_FX.ON and _MI.ON["on"])
         self._apply_accent()
+        feats = getattr(self, "features", None)
+        if feats is not None and getattr(feats, "selected", None):
+            feats.select(feats.selected, notify=False)
+        self._fill_rail()
+        self.fit_header()
         for bar in (getattr(self, "kind_bar", None), getattr(self, "probe_bar", None)):
             if bar is not None:
                 bar.paint()
@@ -5299,9 +5397,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         isl = getattr(self, "island", None)
         if isl is not None:
             isl.place()
-        from .widgets import repaint_shadows, repaint_corners
+        from .widgets import repaint_shadows, repaint_corners, repaint_round
         repaint_shadows()
         repaint_corners()
+        repaint_round(self.root)
         return _FX.ON
 
     def open_value_table(self):
@@ -5331,10 +5430,25 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.probe_bar.paint()
         self.logo_mark.configure(fg=a["main"])
         self.prm_icon.configure(fg=a["main"])
-        self.plot_icon.configure(bg=a["soft"], fg=a["main"])
+        self.plot_icon.configure(fg=a["main"])
+        cur = (getattr(self, "current", None) or {}).get(self.category)
+        if cur is not None:
+            self._set_plot_icon(cur)
+            IC.put(self.prm_icon, IC.feature(self.category, cur.name), cur.icon, size=20, color=a["main"])
         if getattr(self, "plot_btn", None) is not None:
             self.plot_btn.set_accent(self.category)
         self.text.tag_configure("head", foreground=a["text"])
+        hb = getattr(self, "_holder_bar", None)
+        if hb is not None and str(hb.cget("bg")) != a["soft"]:
+            old = str(hb.cget("bg"))
+            stack = [hb]
+            while stack:                                       # 整塊換成現在分類的淡色
+                w = stack.pop()
+                stack += w.winfo_children()
+                if w.winfo_class() in ("Frame", "Label") and str(w.cget("bg")) == old:
+                    w.configure(bg=a["soft"])
+            self._holder_q.configure(fg=a["text"])
+            round_box(hb)
         if hasattr(self, "_icon_btns"):
             self._apply_overflow()                        # v2.76.0：色階 / 切線只在 2D、橡皮擦只在 1D
 
@@ -5857,7 +5971,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _build_params_inner(self, a):
         self._panel_hit = False
-        self.prm_icon.configure(text=a.icon)
+        IC.put(self.prm_icon, IC.feature(self.category, a.name), a.icon, size=20, color=T.ACCENTS[self.category]["main"])
         one_line(self.prm_title, a.title(self.probe))   # v2.85.0：一行（放不下變「…」，滑鼠移上去看完整的）
         self._range_dirty.clear() if hasattr(self, "_range_dirty") else None
         self._range_ax_idx = 0
@@ -6879,6 +6993,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         is_open = bool(self.gui_settings.get("help_open", False))          # v2.76.0：預設收起來（點一下展開）
         box = tk.Frame(self.param_frame, bg=bg, padx=10, pady=7 if is_open else 4)
         box.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        round_box(box)
         labels = []
 
         def lab(text, **kw):
@@ -11261,10 +11376,16 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._schedule_prefetch(a, items, params)
                 self._refresh_pins_soon()
 
+    def _set_plot_icon(self, a):
+        """圖的標題左邊：這個分析的圖示（放在圓角底上）。"""
+        acc = T.ACCENTS[self.category]
+        drawn = IC.put(self.plot_icon, IC.feature(self.category, a.name), a.icon, box=36, size=25, color=acc["on"], fill=acc["main"], back=T.CARD)
+        self.plot_icon.configure(bg=T.CARD if drawn else acc["soft"], width=0 if drawn else 2)
+
     def _set_plot_header(self, a, items):
         a_col = T.ACCENTS[self.category]
         self._update_proc_chip()
-        self.plot_icon.configure(text=a.icon)
+        self._set_plot_icon(a)
         one_line(self.plot_title, a.title(self.probe))
         ids = [it.run_id for it in items]
         sub = f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）"
@@ -11303,12 +11424,15 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         flow.pack(fill="x")
         from .. import plain as _PL
         for name, val in sig:
-            card = tk.Frame(flow.group(), bg=acc["soft"], padx=T.px(7), pady=T.px(2), cursor="hand2")
+            from . import fx as _FX
+            fancy = _FX.ON                                   # v2.141.0：像儀表的讀數 —— 名稱小小的在上面，數字大
+            card = tk.Frame(flow.group(), bg=acc["soft"], padx=T.px(12 if fancy else 7), pady=T.px(5 if fancy else 2), cursor="hand2")
             card.pack()
-            l1 = tk.Label(card, text=name, bg=acc["soft"], fg=T.MUTED, font=T.font(8), cursor="hand2")
-            l1.pack(side="left")
-            l2 = tk.Label(card, text=val, bg=acc["soft"], fg=acc["text"], font=T.font(10, "bold"), cursor="hand2")
-            l2.pack(side="left", padx=(T.px(4), 0))
+            l1 = tk.Label(card, text=name, bg=acc["soft"], fg=T.MUTED, font=T.font(8), cursor="hand2", pady=0, bd=0)
+            l1.pack(**(dict(anchor="w") if fancy else dict(side="left")))
+            l2 = tk.Label(card, text=val, bg=acc["soft"], fg=acc["text"], font=T.num(14, "bold") if fancy else T.font(10, "bold"), cursor="hand2", pady=0, bd=0)
+            l2.pack(**(dict(anchor="w") if fancy else dict(side="left", padx=(T.px(4), 0))))
+            round_box(card)
             for w in (card, l1, l2):
                 w.bind("<Button-1>", lambda e, v=val, n=name: self._copy_card(n, v, False))
                 w.bind("<Button-3>", lambda e, v=val, n=name: self._copy_card(n, v, True))
@@ -12104,6 +12228,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         except Exception:
             _swallowed()
         one_line(self.plot_title, "尚未繪圖")
+        acc_ = T.ACCENTS[self.category]
+        if IC.put(self.plot_icon, "curve", "◢", box=36, size=25, color=acc_["main"], fill=acc_["soft"], back=T.CARD):
+            self.plot_icon.configure(bg=T.CARD, width=0)
         self.plot_sub.configure(text=self.db.name if self.db else "請先選擇資料庫")
         self.n_chip.set("")
         self.mode_chip.set("", bg=T.CARD)
@@ -12370,7 +12497,7 @@ def island_text(msg, kind="ok"):
 
 # ---- Yeep Hub 共用的外觀（v2.55.0，yeep-core yeepmsg prefs.json）----
 SHARED_DARK_BASE = "#151a24"     # 跟著 Yeep Hub 的深色：很深的基準色 → derive_theme 自動切成深色版面
-SHARED_LIGHT_BASE = "#eef2f8"    # 跟著淺色、而自己選的是深色時：用預設藍
+SHARED_LIGHT_BASE = "#e9eef0"    # 跟著淺色、而自己選的是深色時：用預設的「液氦」
 _LOOK = {"t": None, "theme": None, "font_scale": None}
 
 
@@ -12425,7 +12552,8 @@ def prepare(root):
     T.apply_mpl_style()
     try:                                    # v2.83.0：彩色 emoji → 單色字形（⚙ 設定 →「外觀」可以換回 emoji；自我測試照原本的文字）
         from . import monoicons as _MI
-        _MI.install(bool(cfg.get("mono_icons", not os.environ.get("LTA_SELFTEST"))))
+        mono_ = _MI.install(bool(cfg.get("mono_icons", not os.environ.get("LTA_SELFTEST"))))
+        _MI.DRAWN["on"] = bool(mono_ and cfg.get("fx", True))      # v2.141.0：自己畫的一整套圖示
     except Exception:
         _swallowed()
     from .widgets import install_cursor_end, install_no_wheel_change
