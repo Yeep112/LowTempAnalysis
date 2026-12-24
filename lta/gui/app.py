@@ -3788,6 +3788,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 ah = ph
             ph = max(T.px(240), min(ph, ah - 4))
         need_w, need_h = cols * pw if cols > 1 else 0, rows * ph if rows > 1 else 0
+        need_h = max(need_h, self.__dict__.get("_need_more", {}).get(self._need_key(), 0))
         if self.plot_style.get("layout") == ST.LAYOUTS[0]:   # v2.135.0：只差一點點就放得下 → 縮一點放進來，不要為了幾個像素出現捲軸
             try:
                 aw, ah = int(self.plot_host.winfo_width()), int(self.plot_host.winfo_height())
@@ -3987,6 +3988,44 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._layout_saved = None
         self._freeze_after_draw = True
 
+    def _need_key(self):
+        try:
+            return self.current[self.category].name, len(self._primary_axes()), int(self.plot_host.winfo_width()) // 20
+        except (tk.TclError, KeyError, AttributeError, TypeError):
+            return None
+
+    def _layout_failed(self):
+        """圖區太矮時 constrained 排版會整個放棄（不是排得擠，是完全不排）：軸名稱被切掉、色條壓在圖中間。看座標軸是不是還在沒排過的位置。"""
+        from matplotlib.layout_engine import ConstrainedLayoutEngine
+        fig, prim = self.fig, self._primary_axes()
+        if len(prim) < 2 or not isinstance(fig.get_layout_engine(), ConstrainedLayoutEngine):
+            return False
+        return all(abs(a - b) < 1e-6 for ax in prim for a, b in zip(ax.get_position(original=True).bounds, ax.get_subplotspec().get_position(fig).bounds))
+
+    def _grow_plot(self):
+        """排不下 → 圖高一點、往下捲（v2.144.0）；記住這種圖在這個寬度要多高，下次直接用。"""
+        self._grow_job = None
+        if self._dead or self._fixed_size() or self.plot_style.get("layout") == ST.LAYOUTS[2]:
+            return
+        h, key, memo = float(self.fig.bbox.height), self._need_key(), self.__dict__.setdefault("_need_more", {})
+        top = 2 * max(int(self.plot_host.winfo_height()), T.px(600))
+        if key is None or memo.get(key, 0) >= top:           # 加高也排不下（不是高度的問題）：到此為止，不要一直重畫
+            return
+        if len(memo) > 60:
+            memo.clear()
+        if h < memo.get(key, 0) - 4 and not self.__dict__.get("_grow_wait"):       # 已經說要加高、視窗還沒變過來就先畫了：等它，不要再加
+            self._grow_wait = True
+            self._plot_need = self._panel_need()
+            self._layout_plot()
+            self.root.after(120, lambda: None if self._dead else (self._relayout_next(), self.canvas.draw_idle()))
+            return
+        self._grow_wait = False
+        memo[key] = min(int(max(h, memo.get(key, 0)) * 1.25) + 1, top)
+        self._plot_need = self._panel_need()
+        self._layout_plot()
+        self._relayout_next()
+        self.canvas.draw_idle()
+
     def _on_draw_event(self, event):
         if getattr(event, "canvas", None) is self.canvas:
             try:
@@ -3996,6 +4035,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if getattr(self, "_freeze_after_draw", False) and getattr(event, "canvas", None) is self.canvas:
             self._freeze_after_draw = False
             try:
+                if self._layout_failed():
+                    if self.__dict__.get("_grow_job") is None:
+                        self._grow_job = self.root.after(30, self._grow_plot)
+                    self._freeze_layout()
+                    return
                 self._freeze_layout()
                 if self._layout_saved is not None:        # 剛完整排版過 → 記住位置，下一張同樣結構的圖可以先用
                     key = self._layout_key()

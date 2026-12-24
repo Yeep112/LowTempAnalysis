@@ -12287,9 +12287,35 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     _plot_done()
                     app._relayout_next()
                     app.canvas.draw()
+                    for _ in range(6):                                    # 排不下的會自己長高再畫一次（_grow_plot）
+                        root.update()
                     _bad144 += [f"{_a.name}：{m_}" for m_ in narrow_problems(app)]
             assert len(_seen144) >= 35, f"只檢查到 {len(_seen144)} 種"
             assert not _bad144, "窄視窗：" + "；".join(_bad144)
+            # 圖區太矮、排版整個放棄（Mac 上抓到的：色條壓在圖中間、Y 軸名稱被切掉）→ 圖自己長高、往下捲
+            _cnp = next((a_.name for a_ in app.analyses[app.category] if a_.name.startswith("雙閘極：電荷中性線")), None)
+            if _cnp and app.category.startswith("2D"):
+                app.features.select(_cnp)
+                _plot_done()
+                assert not app._layout_failed()
+                app._need_more = {}
+                app.features.select(_cnp)
+                _plot_done()
+                app._relayout_next()
+                app.canvas.draw()
+                for _ in range(60):
+                    root.update()
+                    time.sleep(0.02)
+                _host144 = (app.plot_host.winfo_width(), app.plot_host.winfo_height(), app.fig.bbox.size.tolist(), root.winfo_height())
+                assert not app._layout_failed() and not narrow_problems(app), (app._need_more, app.fig.bbox.size, app.plot_host.winfo_height(), narrow_problems(app))
+                if app._need_more:
+                    assert app.fig.bbox.height > app.plot_host.winfo_height(), "加高之後要能往下捲"
+                _grown144 = dict(app._need_more)
+                _sz144 = app._need_more[app._need_key()] = 2 * max(int(app.plot_host.winfo_height()), T.px(600))
+                app._grow_plot()
+                assert app._need_more[app._need_key()] == _sz144, "加到上限還排不下就停，不能一直重畫"
+                app._need_more = {}
+                print("    窄又矮：", _grown144 or "不用加高", _host144)
             app._main_paned.set_sash(1, _sash144)
             app._set_text_open(_open144, save=False)
             _lap("自動找的轉折線：方向鍵微調、固定、加一條")
