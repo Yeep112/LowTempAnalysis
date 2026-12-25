@@ -1061,6 +1061,19 @@ def resize_cost(root, n=40):
     return took, own
 
 
+def wall_limit(ref_s):
+    """連續改 40 次大小「全部的時間」上限（秒）。ref_s：同一個時間量的小視窗（只有幾顆按鈕）改 40 次要幾秒。
+    電腦不忙時小視窗不到 1 秒 → 上限照舊 60 秒；電腦當下很慢（別的程式在忙）時，小視窗每慢 1 秒上限多 60 秒，最多 300 秒。
+    只會放寬、不會變嚴；程式自己的時間（own < 1.5 秒）另外算，不跟著放寬。"""
+    return min(max(60.0, 60.0 * float(ref_s)), 300.0)
+
+
+def resize_ref(root, n=40):
+    """現在這台電腦改一個小視窗（8 顆按鈕）n 次要幾秒：看電腦當下快不快，不是看程式。"""
+    from . import gui as G
+    return G.bench_drag(root, ["開始", "停止", "安全停止", "暫停", "設定", "重新整理", "說明", "關閉"], n=n) * n / 1000.0
+
+
 def S_LimitError():
     from . import safety as S
     return S.LimitError
@@ -2020,7 +2033,23 @@ def check_gui():
         # 其中控制台自己的 Python 只有幾十 ms；以前扣空視窗的算法在 Tk 畫得慢的電腦上會誤判）。
         took, own = resize_cost(root, 40)
         assert own < 1.5, f"連續改大小時程式自己花太多時間：{own:.2f} 秒（40 次；全部 {took:.1f} 秒）"
-        assert took < 60, f"連續改大小 40 次要 {took:.1f} 秒（程式自己 {own:.2f} 秒）"
+        # v2.155.0（使用者電腦 2026-12-26 收 v2.154.0 沒過：「40 次要 95.9 秒（程式自己 0.08 秒）」，整套測試也比平常慢好幾倍）：
+        # 全部的時間要看電腦當下的速度，所以同一個時間量一個小視窗當對照（wall_limit）；電腦不忙時上限還是 60 秒。
+        # 沒過就等一下再量一次（剛好碰到別的程式在忙），兩次取比較好的那一次。
+        assert wall_limit(0.3) == 60.0 and wall_limit(1.6) == 96.0 and wall_limit(30.0) == 300.0
+        ref = resize_ref(root)
+        if took >= wall_limit(ref):
+            pump(3.0)
+            took2, own2 = resize_cost(root, 40)
+            ref2 = resize_ref(root)
+            assert own2 < 1.5, f"連續改大小時程式自己花太多時間：{own2:.2f} 秒（40 次；全部 {took2:.1f} 秒）"
+            if took2 / wall_limit(ref2) < took / wall_limit(ref):
+                took, own, ref = took2, own2, ref2
+        assert took < wall_limit(ref), (f"連續改大小 40 次要 {took:.1f} 秒（程式自己 {own:.2f} 秒；同一個時間小視窗 40 次 {ref:.1f} 秒"
+                                        f" → 上限 {wall_limit(ref):.0f} 秒）")
+        if took >= 60:
+            print(f"    （這台電腦現在很慢：連續改大小 40 次 {took:.1f} 秒、小視窗 {ref:.1f} 秒、程式自己 {own:.2f} 秒 → 照電腦當下的速度算）")
+        _resize_note = f"連續改大小 40 次 {took:.1f} 秒（小視窗 {ref:.1f} 秒、程式自己 {own:.2f} 秒，上限 {wall_limit(ref):.0f} 秒）"
         con.close(shutdown_sim=False)
     finally:
         try:
@@ -2031,7 +2060,7 @@ def check_gui():
         srv.server_close()
     return ("4 種大小 × 100%／150% 都不被切掉、設定走斜坡、大幅改變先問、安全停止、溫度、range／gain（提醒撥開關）、"
             "還缺什麼視窗（背景掃描、複製報告）、1D 量測（預估、超過上限擋下、即時曲線、量完在分析頁打開）、"
-            "解鎖精靈、複製給 Claude、連續改大小不卡")
+            "解鎖精靈、複製給 Claude、" + _resize_note)
 
 
 def register(rep, gui=True):
