@@ -51,7 +51,7 @@ from . import theme as T
 from . import style as ST
 from . import channels_ui
 from . import icons as IC
-from . import nudge, pickbar, shift_ui, skin, workbar
+from . import kinkmark, nudge, pickbar, shift_ui, skin, workbar
 from .colors import parse_color, mix, rgb_text
 import json
 import math
@@ -11827,6 +11827,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._draw_progress(0.55, "繪圖中… 排版")
             self._restore_cuts(res, a, items)
             self._apply_panel_hide(a, items)
+            try:
+                kinkmark.apply(self, a, items, res)          # v2.155.0：◆ 轉折點（任何曲線圖都能加；只讀畫出來的線）
+            except Exception:
+                _swallowed()
             self._relayout_panels()
             self._apply_labels(a, items)
             self._panel_ticks()
@@ -12552,12 +12556,22 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         t = q.label.split("（")[0].strip()
         return t or q.label
 
+    def toggle_kink(self, on=None):
+        """◆ 轉折點標記開 / 關（v2.155.0；這個功能的圖，各自記）。"""
+        return kinkmark.toggle(self, on)
+
+    def _aux_buttons(self):
+        """「輔助：」那一列的每一顆：[(文字, 說明, 開著沒, 指令)]。這個功能自己的（P.aux）在前面，每張曲線圖都能加的（轉折點）在後面。"""
+        out = [(self._aux_label(q), q.tip or q.label, on, (lambda k=q.key: self.toggle_aux(k))) for q, on in self.aux_params()]
+        out += [(text, tip, on, cmd) for _k, text, tip, on, cmd in kinkmark.aux_items(self)]
+        return out
+
     def _show_aux(self):
         """圖上方「＋ 輔助：」那一列：這個功能可以另外加在圖上的標記、比對線（預設都不畫，只看原始的圖；使用者 2026-12-17）。"""
         try:
             for w in self.aux_bar.winfo_children():
                 w.destroy()
-            items = self.aux_params()
+            items = self._aux_buttons()
             self._aux_n = len(items)
             if items:
                 flow = Flow(self.aux_bar, bg=T.CARD, gap=T.px(6), pady=T.px(2))
@@ -12565,12 +12579,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 lab = tk.Label(flow.group(), text="輔助：", bg=T.CARD, fg=T.MUTED, font=T.font(9))
                 lab.pack()
                 Tooltip(lab, "圖上另外加的標記、比對線、找峰 / 谷：預設都不畫（只看原始的圖），需要時按一下加上，再按一下拿掉")
-                for q, on in items:
-                    b = ttk.Button(flow.group(), text=("✓ " if on else "＋ ") + self._aux_label(q),
-                                   style="SmallAccent.TButton" if on else "Small.TButton",
-                                   command=lambda k=q.key: self.toggle_aux(k))
+                for text, tip, on, cmd in items:
+                    b = ttk.Button(flow.group(), text=("✓ " if on else "＋ ") + text,
+                                   style="SmallAccent.TButton" if on else "Small.TButton", command=cmd)
                     b.pack()
-                    Tooltip(b, (q.tip or q.label) + ("（開著：按一下拿掉）" if on else "（按一下加上）"))
+                    Tooltip(b, tip + ("（開著：按一下拿掉）" if on else "（按一下加上）"))
             self._aux_items = items
             self._merge_aux_into_fix()
             self._relayout_head()
@@ -12593,15 +12606,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     pass
             self._merged_aux_groups = []
             if items and not self.ui_simple():
-                for i, (q, on) in enumerate(items):
+                for i, (text, tip, on, cmd) in enumerate(items):
                     g = flow.group()
                     if i == 0:                               # 「輔助：」和第一顆放在同一組：不會單獨掉在行尾
                         tk.Label(g, text="│ 輔助：", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(side="left")
-                    b = ttk.Button(g, text=("✓ " if on else "＋ ") + self._aux_label(q),
-                                   style="SmallAccent.TButton" if on else "Small.TButton",
-                                   command=lambda k=q.key: self.toggle_aux(k))
+                    b = ttk.Button(g, text=("✓ " if on else "＋ ") + text,
+                                   style="SmallAccent.TButton" if on else "Small.TButton", command=cmd)
                     b.pack(side="left")
-                    Tooltip(b, (q.tip or q.label) + ("（開著：按一下拿掉）" if on else "（按一下加上）"))
+                    Tooltip(b, tip + ("（開著：按一下拿掉）" if on else "（按一下加上）"))
                     self._merged_aux_groups.append(g)
                 flow.reflow() if hasattr(flow, "reflow") else None
             self._aux_merged = bool(items)

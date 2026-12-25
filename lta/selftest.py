@@ -4331,6 +4331,96 @@ def check_lockin_d2():
     return "±500 nA 的小台階變成最大的尖峰；log、疊圖、橡皮擦"
 
 
+def check_kink():
+    """v2.155.0（使用者 2026-12-26「轉折點的定義是第一個斜率改變量最大的點」「剛開始跳起來那個點」）：
+    從 X = 0 往外找，標在起跳點（平台的最後一點），對照已知答案。編的曲線（一格 2，平台的最後一點剛好在格點上）：
+    一格就跳上去的、RSJ 那種圓的、要六格才爬上去中間還有肩膀的；畫的是 V、dV/dI、d²V/dI² 三種都要標在同一個地方。"""
+    from .core import kink as K
+    from .gui import kinkmark as KM
+    rng = np.random.default_rng(11)
+    x = np.linspace(-1000, 1000, 1001)
+
+    def iv(kind, ic_p, ic_n, noise, pre=None):
+        a, ic = np.abs(x), np.where(x > 0, ic_p, ic_n)
+        if kind == "ramp":
+            v = np.sign(x) * np.interp(a - ic, [0, 4, 8, 12, 400], [0, 60, 80, 300, 494])
+        else:
+            v = np.where(a > ic, np.sign(x) * 0.5 * (np.sqrt(np.maximum(a ** 2 - ic ** 2, 0)) if kind == "rsj" else a), 0.0)
+        if pre:
+            v = v + np.where(x < -pre, -3.0, 0.0)                    # 負的那一邊，真正的轉折前面先有一個小台階
+        return v + rng.normal(0, noise, x.size)
+
+    n_all = 0
+    for kind in ("jump", "rsj", "ramp"):
+        for noise in (0.0, 0.05, 0.5):
+            for t in range(6):
+                icp, icn = 690 + 14 * t, 510 + 12 * t                # 兩邊不一樣（不能靠對稱）
+                v = iv(kind, icp, icn, noise)
+                d1 = np.gradient(v, x)
+                for order, y in ((0, v), (1, d1), (2, np.gradient(d1, x))):
+                    for side, ic in ((1, icp), (-1, -icn)):
+                        k = K.first_kink(x, y, side, order)
+                        assert k is not None and k["sharp"], (kind, noise, order, side, k)
+                        off = (k["x"] - ic) * side                   # 正 = 標得比平台最後一點還外面
+                        # V、dV/dI：剛好是平台最後一點；d²V/dI²（兩次中央差分算的）在前一格就不是 0 → 早一格
+                        want = (-2.0, 0.0) if order == 2 and kind != "ramp" else (0.0,)
+                        assert any(abs(off - w_) < 1e-6 for w_ in want), (kind, noise, order, side, k["x"], ic)
+                        assert k["strength"] >= 8 * k["noise"] > 0 and k["n"] >= 1
+                        if kind == "ramp":                           # 要好幾格才爬上去：中心在外面好幾格，起跳點不能跟著跑
+                            assert (k["mid"] - ic) * side >= 4, (k["mid"], ic)
+                        n_all += 1
+    weak = K.first_kink(x, iv("ramp", 700, 520, 8.0), 1)             # 雜訊和第一段抬起來的一樣大：找得到，但說不準是哪一格
+    assert weak is not None and 0 <= weak["x"] - 700 <= 12, weak
+    assert K.first_kink(x, iv("rsj", 700, 520, 8.0), 1) is None      # 圓的轉折埋在雜訊裡：寧可說沒找到
+    v = iv("jump", 800, 620, 0.05, pre=384)
+    far, near = K.first_kink(x, v, -1, frac=0.3), K.first_kink(x, v, -1)
+    assert abs(near["x"] + 384) < 1e-6, near                         # 預設：從 0 往外第一個夠明顯的（小台階也算）
+    assert abs(far["x"] + 620) < 1e-6 and far["n"] >= 2, far        # 「只算夠大的」→ 前面的小台階（主要那個的 1 %）跳過
+    # 使用者圖上那種：先一個比較緩的轉折（斜率變一點），後面才是很陡的台階 → 預設要標前面那個的起跳點
+    soft = np.where(x < -300, 1.2 * (x + 300), 0.0) + np.where(x < -640, -40.0, 0.0) + rng.normal(0, 0.05, x.size)
+    assert abs(K.first_kink(x, soft, -1)["x"] + 300) < 1e-6 and abs(K.first_kink(x, soft, -1, frac=0.3)["x"] + 640) < 1e-6
+    assert abs(K.first_kink(x, v, 1)["x"] - 800) < 1e-6
+    assert K.first_kink(x, rng.normal(0, 1, x.size), 1) is None      # 只有雜訊：不能硬找一個
+    assert K.first_kink(x, 0.5 * x, 1) is None and K.first_kink(x[:5], x[:5], 1) is None      # 直線、點太少
+    pos = x > 0
+    assert K.first_kink(x[pos], v[pos], -1) is None and abs(K.first_kink(x[pos], v[pos], 1)["x"] - 800) < 1e-6   # 只掃一邊
+    assert abs(K.first_kink(x[::-1], v[::-1], 1)["x"] - 800) < 1e-6  # 由大掃到小也一樣
+    two = np.concatenate([x, x[::-1]])                               # 來回掃在同一條線上（沒有遲滯）
+    assert abs(K.first_kink(two, np.concatenate([v, v[::-1]]), 1)["x"] - 800) < 1e-6
+    # 有遲滯的來回掃（0 → + → 0 → − → 0，回來時比較晚才掉回去）：用往外掃的那一段 = 切換，不是 retrapping
+    up, dn = np.linspace(1, 999, 500), np.linspace(-1, -999, 500)
+    leg = lambda xx, ic: np.where(np.abs(xx) > ic, 0.5 * xx, 0.0)   # noqa: E731
+    xh = np.concatenate([up, up[::-1] + 0.5, dn, dn[::-1] - 0.5])
+    yh = np.concatenate([leg(up, 700), leg(up[::-1] + 0.5, 300), leg(dn, 600), leg(dn[::-1] - 0.5, 250)]) + rng.normal(0, 0.05, xh.size)
+    assert K.segments(xh) == [(0, 500), (500, 1500), (1500, 1999)], K.segments(xh)     # 往上、往下（一路到負的最大）、再往上
+    kp, kn = K.first_kink(xh, yh, 1), K.first_kink(xh, yh, -1)
+    assert abs(kp["x"] - 699) < 1e-6 and abs(kn["x"] + 599) < 1e-6, (kp, kn)          # 這裡的格點是奇數：699、−599 是平台最後一點
+    assert abs(K.y_at(xh, yh, 650.0, 1)) < 1 and abs(K.y_at(xh, yh, 750.0, 1) - 375) < 2    # 標記畫在往外掃的那一段上
+    # 橫軸是量到的值（間隔不平均）：不能因為兩點靠太近就多出假的尖峰
+    xj = np.sort(x + rng.uniform(-0.9, 0.9, x.size))
+    vj = np.where(np.abs(xj) > np.where(xj > 0, 800, 620), 0.5 * xj, 0.0) + rng.normal(0, 0.05, x.size)
+    assert abs(K.first_kink(xj, vj, 1)["x"] - 800) <= 4 and abs(K.first_kink(xj, vj, -1)["x"] + 620) <= 4
+    assert K.segments(x + rng.uniform(-3, 3, x.size)) == [(0, len(x) - 1)]
+    hi = K.first_kink(x, iv("jump", 800, 620, 0.5), 1, need=64)
+    assert hi is not None and abs(hi["x"] - 800) < 1e-6              # 更嚴格：真的跳變照樣找得到
+    for lab, order in (("V (mV)", 0), ("$dV/dI$ (kΩ)", 1), ("dI/dV (S)", 1), ("d²V/dI² (Ω/A)", 2), ("$d^2V/dI^2$", 2),
+                       ("R (Ω)", 0), ("log₁₀(dV/dI [Ω])", 1), ("I (μA)", 0), ("", 0)):
+        assert K.order_of(lab) == order, (lab, K.order_of(lab))
+    # 手動位置的文字：讀寫來回、別的橫軸和另一邊留著
+    t = KM.set_side("", "I (μA)", 1, 12.25)
+    assert t == "＋邊 12.25　@ I (μA)" and KM.parse(t) == {"I (μA)": {1: 12.25}}, t
+    t = KM.set_side(t, "I (μA)", -1, None)
+    t = KM.set_side(t, "V_g (V)", -1, -3.5)
+    assert KM.parse(t) == {"I (μA)": {1: 12.25, -1: None}, "V_g (V)": {-1: -3.5}}, t
+    assert KM.parse(KM.fmt(KM.parse(t))) == KM.parse(t) and t == t.strip()
+    t = KM.set_side(t, "I (μA)", 1, "")
+    assert KM.parse(t) == {"I (μA)": {-1: None}, "V_g (V)": {-1: -3.5}}, t
+    assert KM.set_side(KM.set_side(t, "I (μA)", -1, ""), "V_g (V)", -1, "") == ""
+    assert KM.parse("亂寫") == {} and KM.parse("＋邊 abc　@ I (μA)") == {}
+    assert KM.split_label("I (μA)") == ("I", "μA") and KM.split_label("B") == ("B", "") and KM.split_label("V_g（V）") == ("V_g", "V")
+    return f"一格跳上去、RSJ、六格才爬上去 × 雜訊 3 種 × 畫 V / dV/dI / d²V/dI²：{n_all} 個都標在平台最後一點（d² 的圖早一格）；小台階、只有雜訊、來回掃、文字讀寫"
+
+
 def check_empty_run():
     """v2.149.0（使用者 2026-12-25 的錯誤記錄：選了正在量、還沒有點的 run）：曲線不能丟出 numpy 的英文錯誤；
     和有資料的一起選時，有資料的照畫、沒有的那一筆寫「還沒有資料點」；全部都沒有 → 一句看得懂的話。"""
@@ -13190,6 +13280,114 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert str(app._current_item_text("item_offset", int(_iid49))) == "0.25", app._current_item_text("item_offset", int(_iid49))
                 app.undo()
                 _plot_done()
+            # v2.155.0（使用者 2026-12-25「…不用一定要到特定介面才能處理數據」、12-26「剛開始跳起來那個點」）：
+            # ◆ 轉折點：任何曲線圖都能加（「輔助：」那一列），標在起跳點；可以拖、不標、復原；數字進文字結果、數值表、對溫度的圖
+            from .gui import kinkmark as _KM55
+            from .core import quiet as _Q55
+            _a55 = app.current[app.category]
+            _mk55 = lambda: [ln_ for ax_ in app.fig.axes for ln_ in ax_.lines if getattr(ln_, "_lta_kink", None)]    # noqa: E731
+            assert _a55.name == _D49.NAME and not _KM55.is_on(app) and app._kinks == [] and not _mk55(), "預設不標"
+            _w0_55 = len(_Q55.WATCH or {})
+            assert app._kink_ok and "轉折點" in [b_[0] for b_ in app._aux_buttons()], "有曲線的圖「輔助：」要有這一顆"
+            _txt55 = app.result.text
+            assert app.toggle_kink() is True
+            _plot_done()
+            _its55 = list(app.last_items)
+            assert len(_its55) >= 3 and len(app._kinks) == 2 * len(_its55), (len(_its55), len(app._kinks))
+            for r_ in app._kinks:                                        # 假樣品從 0 往外第一個轉折（斜率只變一點點的那個）：一格是 2 μA，微分的點在兩格中間
+                assert r_["xl"].endswith("(μA)") and r_["order"] == 1 and not r_["manual"] and r_["found"]["sharp"], r_
+                _want55 = transitions_at(float(next(i_.T for i_ in _its55 if i_.run_id == r_["run"])))["center +" if r_["side"] > 0 else "center -"]
+                assert abs(r_["x"] - _want55) <= 2.5, (r_["run"], r_["side"], r_["x"], _want55)
+            assert len(_mk55()) == 2 * len(_its55) and all(m_ in app._draggables and m_.get_markerfacecolor() == "white" for m_ in _mk55())
+            assert app.result.text.startswith(_txt55.rstrip()[:60]) and "◆ 轉折點" in app.result.text and "剛開始跳起來" in app.result.text
+            _exp55 = next(v_ for k_, v_ in app.result.export.items() if k_.startswith("轉折點"))
+            assert _exp55[0][:4] == ["run_id", "T_K", "x_neg", "x_pos"] and len(_exp55[1]) == len(_its55) and all(q_[2] < 0 < q_[3] for q_ in _exp55[1])
+            assert sum(1 for q_ in app.result.fits if q_["name"].startswith("轉折點")) == len(_its55)
+            assert any("轉折點對溫度" in t_ for t_, _f in app.result.actions) and not any("回到自動" in t_ for t_, _f in app.result.actions)
+            def _walk55(w_):
+                yield w_
+                for c_ in w_.winfo_children():
+                    yield from _walk55(c_)
+            _btn55 = [b_ for top_ in (app.aux_bar, getattr(app, "_fix_flow", None)) if top_ is not None and top_.winfo_exists()
+                      for b_ in _walk55(top_) if b_.winfo_class() == "TButton" and "轉折點" in str(b_.cget("text"))]
+            assert any(str(b_.cget("text")) == "✓ 轉折點" for b_ in _btn55), ("開著的那一顆要打勾", [str(b_.cget("text")) for b_ in _btn55])
+            _rid55 = _its55[1].run_id
+            _auto55 = {(r_["run"], r_["side"]): r_["x"] for r_ in app._kinks}
+            _m55 = next(m_ for m_ in _mk55() if m_._lta_kink == (_rid55, 1))
+            assert app.apply_drag(_m55.lta_drag, -5.0) is False, "不能拖到 0 的另一邊"
+            assert app.apply_drag(_m55.lta_drag, _auto55[(_rid55, 1)] - 40.0) is True      # 拖 = 手動（實心）
+            _plot_done()
+            _r55 = next(r_ for r_ in app._kinks if (r_["run"], r_["side"]) == (_rid55, 1))
+            assert _r55["manual"] and abs(_r55["x"] - (_auto55[(_rid55, 1)] - 40.0)) < 1e-3, _r55
+            assert next(r_ for r_ in app._kinks if (r_["run"], r_["side"]) == (_rid55, -1))["x"] == _auto55[(_rid55, -1)], "另一邊不動"
+            _m55 = next(m_ for m_ in _mk55() if m_._lta_kink == (_rid55, 1))
+            assert _m55.get_markerfacecolor() != "white" and "✎" in app.result.text and any("回到自動（1 處" in t_ for t_, _f in app.result.actions)
+            assert _KM55.parse(app._current_item_text(_KM55.KEY, _rid55)) == {_r55["xl"]: {1: _r55["x"]}}
+            _hide55 = next(f_ for t_, f_ in _m55.lta_drag.menu if "不標" in t_)
+            app._drag_write(_m55.lta_drag, _hide55(app._current_item_text(_KM55.KEY, _rid55)))            # 右鍵「這一邊不標」
+            _plot_done()
+            assert len(_mk55()) == 2 * len(_its55) - 1 and f"＋邊 {_KM55.NONE}" in app.result.text
+            app.undo()                                                                                      # Ctrl+Z：回到手動的位置
+            _plot_done()
+            assert len(_mk55()) == 2 * len(_its55) and next(r_ for r_ in app._kinks if (r_["run"], r_["side"]) == (_rid55, 1))["manual"]
+            next(f_ for t_, f_ in app.result.actions if "回到自動" in t_)(app)
+            _plot_done()
+            assert not app.per_run.get(_a55.store_key, {}).get(_KM55.KEY) and {(r_["run"], r_["side"]): r_["x"] for r_ in app._kinks} == _auto55
+            _m55 = next(m_ for m_ in _mk55() if m_._lta_kink == (_rid55, 1))
+            _big55 = next(f_ for t_, f_ in _m55.lta_drag.menu if "只算夠大的" in t_)
+            app._drag_write(_m55.lta_drag, _big55(app._current_item_text(_KM55.KEY, _rid55)))            # 右鍵「只算夠大的」
+            _plot_done()
+            assert app.gui_settings["kink_frac"] == _KM55.BIG and not app.per_run.get(_a55.store_key, {}).get(_KM55.KEY)
+            for r_ in app._kinks:                                        # 假樣品最外面那個轉折（斜率變最多的那個）
+                _tr55 = transitions_at(float(next(i_.T for i_ in _its55 if i_.run_id == r_["run"])))
+                _c55 = _tr55["outer +" if r_["side"] > 0 else "outer -"]
+                assert r_["x"] is not None and abs(r_["x"] - _c55) <= 2.5, (r_["run"], r_["side"], r_["x"], _c55)
+            _m55 = next(m_ for m_ in _mk55() if m_._lta_kink == (_rid55, 1))
+            assert any("小的也算" in t_ for t_, _f in _m55.lta_drag.menu)
+            _KM55.tune(app, frac=_KM55.FRAC)
+            _plot_done()
+            assert {(r_["run"], r_["side"]): r_["x"] for r_ in app._kinks} == _auto55
+            _w55 = _KM55.open_vs(app)                                    # 「📈 轉折點對溫度／閘極」：用原本的趨勢圖視窗，直接選好
+            root.update()
+            assert _w55 is not None and _w55.y_var.get().startswith("轉折點 +") and len(_w55.s["run"]) == len(_its55), _w55.y_var.get()
+            assert "沒有誤差棒" in _w55.info.cget("text")
+            _w55.close()
+            from matplotlib.figure import Figure as _Fig55                # 另外開的視窗（⇱）：也標，不能拖；主視窗的結果不動
+            _f55 = _Fig55(figsize=(6, 4))
+            app._render(_f55, _a55, _its55, app._params())
+            _n55 = len(app.result.fits)
+            _KM55.apply(app, _a55, _its55, fig=_f55, drags=False)
+            _l55 = [ln_ for ax_ in _f55.axes for ln_ in ax_.lines if getattr(ln_, "_lta_kink", None)]
+            assert len(_l55) == 2 * len(_its55) and not any(hasattr(ln_, "lta_drag") for ln_ in _l55) and len(app.result.fits) == _n55
+            _tops55 = set(root.winfo_children())
+            app.pop_out()
+            root.update()
+            for w_ in set(root.winfo_children()) - _tops55:
+                w_.destroy()
+            app.features.select("曲線 + 微分 上下對照")                    # 每個功能各自記：這裡沒開；開了兩張子圖都標在同一個 I
+            _plot_done()
+            assert not _KM55.is_on(app) and not _mk55() and "◆" not in app.result.text
+            app.toggle_kink(True)
+            _plot_done()
+            assert len(app._kinks) == 2 * len(_its55) and all(len(r_["where"]) == 2 and r_["order"] == 0 for r_ in app._kinks)
+            for r_ in app._kinks:                                        # 畫 V 找到的和剛才畫 dV/dI 找到的是同一點
+                assert abs(r_["x"] - _auto55[(r_["run"], r_["side"])]) <= 2.01, (r_["run"], r_["side"], r_["x"], _auto55[(r_["run"], r_["side"])])
+            assert len(_mk55()) == 4 * len(_its55) and len({round(float(m_.get_xdata()[0]), 6) for m_ in _mk55() if m_._lta_kink == (_rid55, 1)}) == 1
+            app.toggle_kink(False)
+            _plot_done()
+            assert not _mk55() and "◆" not in app.result.text and app.gui_settings["kink_on"] == {_D49.NAME: True}
+            app.features.select(_D49.NAME_V)                              # 「對 V」的圖：不給標（超導那一段全部擠在 V = 0）
+            _plot_done()
+            assert not _KM55.aux_items(app) and app.toggle_kink(True) is False and not _mk55()
+            app.features.select(_D49.NAME)
+            _plot_done()
+            assert _KM55.is_on(app) and len(_mk55()) == 2 * len(_its55), "回到原本的功能：還開著"
+            app.toggle_kink(False)
+            _plot_done()
+            assert not _mk55() and app.gui_settings["kink_on"] == {} and app.result.text.rstrip() == _txt55.rstrip()
+            app.gui_settings.pop("kink_frac", None)
+            app.gui_settings.pop("kink_need", None)
+            assert len(_Q55.WATCH or {}) == _w0_55, _Q55.WATCH
             app.features.select(_PW44.NAME)
             _plot_done()
             assert list(app.item_tree["columns"]) == ["run", "T", "pk_at", "pk_half"] == list(app._item_cols)
@@ -13930,6 +14128,7 @@ def main(gui=True, log=print, only=None):
         rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
         rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 修 noise）、同一組的所有溫度", check_spikes)
         rep.check("曲線：選到還沒有資料點的 run（正在量）不出錯", check_empty_run)
+        rep.check("轉折點：從 X = 0 往外第一個斜率改變量最大的點（對照已知答案）", check_kink)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
         rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)
         rep.check("疊圖：原始的微分整條看得到、曲線放下面；平滑自己選；電壓跳躍", check_twin_smooth)

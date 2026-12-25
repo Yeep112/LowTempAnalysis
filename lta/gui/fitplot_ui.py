@@ -249,7 +249,7 @@ class FitPlotWindow:
         xlab = self.x_var.get()
         self.s = series(self.reps(), fit, p, self._axes.get(xlab, {}))
         draw(self.fig, self.s, xlab, ylab, T.ACCENTS[self.app.category]["main"], self.line_var.get(), fit)
-        bits = [f"{len(self.s['run'])} 筆，誤差棒 = ±1σ 擬合誤差"]
+        bits = [f"{len(self.s['run'])} 筆" + ("，誤差棒 = ±1σ 擬合誤差" if np.isfinite(self.s["err"]).any() else "（這個量沒有誤差棒）")]
         if self.s["missing"]:
             bits.append("沒有這個橫軸的值：run " + "、".join(map(str, self.s["missing"][:6])) + ("…" if len(self.s["missing"]) > 6 else ""))
         self.info.configure(text="；".join(bits))
