@@ -598,6 +598,101 @@ def threshold_unusable(I, V, Ic, threshold_V, bg=False):
     return ""
 
 
+def voltage_noise(V):
+    """電壓的雜訊 σ（每一列相鄰兩點相減的 MAD，取各列的中位數；切換的那一跳只佔少數點，不影響）。"""
+    V = np.asarray(V, float)
+    out = []
+    for row in V[:: max(1, len(V) // 60)]:
+        q = np.diff(row[np.isfinite(row)])
+        if len(q) >= 8:
+            out.append(1.4826 * np.median(np.abs(q - np.median(q))) / np.sqrt(2))
+    return float(np.median(out)) if out else np.nan
+
+
+THR_MOVED = 0.8          # 門檻減半，Ic 剩不到這個比例 = 這一列的 Ic 是跟著門檻走的
+THR_NOISE = 8.0          # 建議的門檻至少是電壓雜訊的幾倍
+THR_SIZE = 0.05          # 少掉的量至少是最大 Ic 的這個比例才算（只有剛好在谷底的那幾列差一點點：不提）
+
+
+def threshold_too_high(I, V, Icp, Icn, threshold_V, smooth=0, negative=True, window=None, bg=False):
+    """電壓門檻是不是設太高（v2.150.0）。回傳 None（沒問題，或判斷不了）或
+    dict(n=找得到的列數, moved=會變的列數, worst=最多少掉的比例, suggest=建議的門檻（V）, noise=電壓雜訊, rows=哪幾列)。
+
+    原理：真正的切換是電壓一下子跳起來，門檻減半找到的電流不變。Ic × 正常態電阻比門檻小的列（Ic 小的地方：Fraunhofer 的谷、旁瓣），
+    切換那一跳不夠高，要再沿著正常態 V = R·I 走一段才碰到門檻 → 量到的電流是「門檻 ÷ R」，比真正的切換電流大，而且門檻減半就跟著少一半。
+    所以：門檻減半（要還比雜訊大 THR_NOISE 倍、而且不會變成被背景電阻爬過去）之後，Ic 剩不到 THR_MOVED、
+    而且少掉的量 ≥ 最大 Ic 的 THR_SIZE 的列夠多（≥ 3 列而且 ≥ 一成）才提。
+    建議的門檻：一直減半到「再減半也不太變了」或碰到雜訊／背景電阻的限制為止。"""
+    I, V = np.asarray(I, float), np.asarray(V, float)
+    Icp = np.asarray(Icp, float)
+    Icn = np.asarray(Icn, float) if negative else np.full(len(Icp), np.nan)
+    noise = voltage_noise(V)
+    if not np.isfinite(noise) or threshold_V <= 0 or not np.isfinite(Icp).any():
+        return None
+    floor = THR_NOISE * noise
+    dI = float(np.nanmedian(np.abs(np.diff(I, axis=1)))) if I.shape[1] > 1 else 0.0
+    top = float(np.nanmax(np.concatenate([Icp[np.isfinite(Icp)], Icn[np.isfinite(Icn)]])))
+    size = max(2 * dI, THR_SIZE * top)
+
+    def rows_at(t):
+        return ic_rows(I, V, IC_METHODS[0], t, smooth, negative, window, 0, bg)
+
+    def moved(a_p, a_n, b_p, b_n):
+        out = np.zeros(len(a_p), bool)
+        worst = 0.0
+        for a, b in ((a_p, b_p), (a_n, b_n)):
+            ok = np.isfinite(a) & np.isfinite(b) & (a > 0)
+            m = ok & (b < THR_MOVED * a) & (a - b > size)
+            out |= m
+            if m.any():
+                worst = max(worst, float(np.max(1 - b[m] / a[m])))
+        return out, worst
+
+    def usable(t, p_):
+        return t >= floor and not threshold_unusable(I, V, p_, t, bg)
+
+    t = threshold_V / 2
+    if t < floor:
+        return None
+    hp, hn = rows_at(t)
+    if not usable(t, hp):
+        return None
+    m0, worst = moved(Icp, Icn, hp, hn)
+    n = int((np.isfinite(Icp) | np.isfinite(Icn)).sum())
+    if m0.sum() < max(3, 0.1 * n):
+        return None
+    cp, cn = hp, hn
+    for _ in range(6):                                    # 再往下：還會變、而且還能用，就繼續減半
+        t2 = t / 2
+        if t2 < floor:
+            break
+        np_, nn_ = rows_at(t2)
+        if not usable(t2, np_):
+            break
+        m2, _w = moved(cp, cn, np_, nn_)
+        if m2.sum() < max(3, 0.1 * n):
+            break
+        t, cp, cn = t2, np_, nn_
+    all_m, worst = moved(Icp, Icn, cp, cn)
+    return dict(n=n, moved=int(all_m.sum()), worst=worst, suggest=float(t), noise=noise, rows=np.flatnonzero(all_m))
+
+
+def threshold_note(I, V, Icp, Icn, thr_mV, smooth=0, negative=True, window=None, bg=False):
+    """門檻太高 → (提醒的那一行, 一鍵動作)；沒有 → ("", None)。"""
+    try:
+        got = threshold_too_high(I, V, Icp, Icn, float(thr_mV) * 1e-3, smooth, negative, window, bg)
+    except Exception:
+        return "", None
+    if not got:
+        return "", None
+    new = float(f"{got['suggest'] * 1e3:.2g}")
+    line = (f"⚠ 門檻 {float(thr_mV):g} mV 可能太高：{got['moved']}/{got['n']} 列的切換電流是跟著門檻走的（門檻改成 {new:g} mV，這些列的 Ic 會變小，"
+            f"最多少 {got['worst']:.0%}）。這些列切換時電壓跳得比門檻小，現在量到的是正常態 V = R·I 碰到門檻的電流，比真正的切換電流大"
+            f"——Ic 小的地方（谷、旁瓣）最明顯。{new:g} mV 是電壓雜訊的 {got['suggest'] / got['noise']:.0f} 倍")
+    text = f"門檻改成 {new:g} mV"
+    return line, (text, lambda app: app.set_params({"thr": f"{new:g}"}, f"切換門檻 {float(thr_mV):g} → {new:g} mV：{got['moved']} 列的 Ic 變小（Ctrl+Z 復原）"))
+
+
 def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None, bg=False):
     B_list = B[:, 0]
     Ic = np.array([ic_of(I[k], V[k], method, threshold_mV * 1e-3, smooth, window, 0, bg) for k in range(len(B_list))])

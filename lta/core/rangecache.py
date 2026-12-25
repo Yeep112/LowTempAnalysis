@@ -43,6 +43,8 @@ def _key(info):
 
 def _tup(v):
     """JSON 讀回來是 list → 和 compute_ranges 一樣的 (最小, 最大, 路徑)。"""
+    if isinstance(v, list) and len(v) == 4:                     # v2.150.0：2D 的快軸多一個「一條幾點」
+        return (float(v[0]), float(v[1]), [float(x) for x in (v[2] or [])], int(v[3]))
     if isinstance(v, list) and len(v) == 3:
         return (float(v[0]), float(v[1]), [float(x) for x in (v[2] or [])])
     if isinstance(v, list) and len(v) == 2:
@@ -78,7 +80,7 @@ def put(cache, info):
     if info.ranges is None:
         return
     with _LOCK:
-        cache.setdefault("runs", {})[_key(info)] = {n: [v[0], v[1], list(v[2]) if len(v) > 2 else []]
+        cache.setdefault("runs", {})[_key(info)] = {n: [v[0], v[1], list(v[2]) if len(v) > 2 else []] + ([int(v[3])] if len(v) > 3 else [])
                                                     for n, v in info.ranges.items()}
 
 

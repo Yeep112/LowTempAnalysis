@@ -258,6 +258,26 @@ def remove_peak(text, x, sx, u, mirror=True):
     return None
 
 
+def move_edge(text, name, which, x, sx, u, mirrored=False):
+    """拖框的邊（v2.150.0）：名字是 name 的那個框，which = "lo" / "hi" 那一邊移到 x（SI）。
+    mirrored：拖的是對面自動加的那一個 → 換回原本那一邊（−x，左右也對調）。拖過另一邊 = 兩邊對調；拖到一樣的位置 → 不改。"""
+    if mirrored:
+        x, which = -x, ("hi" if which == "lo" else "lo")
+    peaks = list(parse_peaks(text, sx))
+    for k, (nm, lo, hi) in enumerate(peaks):
+        if nm == name:
+            a, b = (x, hi) if which == "lo" else (lo, x)
+            if abs(a - b) <= 1e-9 * max(abs(a), abs(b)):
+                return text
+            peaks[k] = (nm, min(a, b), max(a, b))
+            return fmt_peaks(peaks, sx, u)
+    return text
+
+
+def remove_named(text, name, sx, u):
+    return fmt_peaks([q for q in parse_peaks(text, sx) if q[0] != name], sx, u)
+
+
 def groups_of(p, sx):
     """這次要比哪幾組峰。有框 → 每個框一組（勾了對稱 → 對面再一組）；沒有 → 照「量哪一邊的峰」。"""
     framed = parse_peaks(p.get("peaks", ""), sx)[:MAX_PEAKS]
@@ -345,6 +365,17 @@ def _draw_curves(ax, data, p, sy, yl):
         ax.axvspan(G.lo / sx, G.hi / sx, color=col, alpha=0.06 if G.mirrored else 0.11, lw=0, zorder=0, gid="nohover")
         ax.annotate(G.name + ("′" if G.mirrored else ""), (0.5 * (G.lo + G.hi) / sx, 1.0), xycoords=ax.get_xaxis_transform(),
                     xytext=(0, -3), textcoords="offset points", ha="center", va="top", fontsize=8, fontweight="bold", color=col, gid="nohover")
+        if data["items"]:                                         # v2.150.0：框的兩邊可以直接拖（以前要重框，或改那一格的數字）
+            nm = G.name + ("′" if G.mirrored else "")
+            for which, xe in (("lo", G.lo), ("hi", G.hi)):
+                ed = ax.axvline(xe / sx, color=col, lw=1.0, alpha=0.45 if G.mirrored else 0.7, zorder=1, gid="nohover")
+
+                def edge(v, old, G=G, which=which):
+                    return {"peaks": lambda cur: move_edge(cur, G.name, which, v * sx, sx, u, G.mirrored)}
+                ed.lta_drag = Drag("pk_at", data["items"][0].run_id, value=edge, group=("frame", G.name, G.mirrored, which),
+                                   menu=[(f"✕ 拿掉框 {G.name}", lambda old, G=G: {"peaks": lambda cur: remove_named(cur, G.name, sx, u)})],
+                                   tip=f"框 {nm} 的邊：左右拖改範圍，放開後重新找峰；點一下再按 ← → 細調；右鍵拿掉這個框"
+                                       + ("（這是自動加的對面那一邊，會跟著改原本的框）" if G.mirrored else ""))
     for r in good:
         m, it, sd = r["m"], r["it"], groups[r["g"]]
         step = m["dx"] / sx

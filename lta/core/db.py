@@ -181,7 +181,34 @@ def compute_ranges(ds) -> dict:
             continue
         seg = v[:first_row] if (first_row and name != slow) else v
         out[name] = (float(fin.min()), float(fin.max()), sweep_path(seg))
+        if first_row and name != slow:                    # v2.150.0：2D 的快軸多記「一條幾點」（清單的「每步」用）
+            out[name] = out[name] + (int(first_row),)
     return out
+
+
+def grid_shape(ranges, n_points):
+    """2D：(一條幾點, 幾條)；不知道 → (None, None)。一條幾點是 compute_ranges 記在快軸那一格第 4 個的。"""
+    nf = next((int(v[3]) for v in (ranges or {}).values() if len(v) > 3 and v[3]), None)
+    if not nf or nf < 1:
+        return None, None
+    return nf, int(n_points) // nf
+
+
+def is_empty(ds) -> bool:
+    """這筆 run 一個量測值都沒有（正在量、還沒寫進第一個點；量測被中斷；或量測值全部是空的）。"""
+    names = list(ds.dependents) or [n for n in ds.data if n not in ds.setpoints]
+    for n in names:
+        t = ds.tables.get(n)
+        arr = t.get(n) if t is not None and n in t else ds.data.get(n)
+        if arr is None:
+            continue
+        try:
+            if np.isfinite(np.asarray(arr, float)).any():
+                return False
+        except (TypeError, ValueError):                   # 不是數字（文字欄位）：有東西就算有
+            if len(arr):
+                return False
+    return True
 
 
 @dataclass

@@ -19,7 +19,7 @@ from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis, sections
 from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
                       fraunhofer_rep, ic_rows,
-                      is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable,
+                      is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable, threshold_too_high,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
                       SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params, origin_note)
 from .overlay import COLOR_SETS, _color
@@ -76,7 +76,7 @@ def _label(fmt, it):
     return lab or (f"#{it.run_id} {gate}".strip() if gate else str(it.label))
 
 
-def _item_ic(it, p, why=None, alt=None):
+def _item_ic(it, p, why=None, alt=None, high=None):
     """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。why（list）：門檻法判斷不了這筆時加上原因（背景電阻…）。
     alt（list）：比較模式時加上另一種（有扣 ↔ 沒扣背景）的 (Ic+, |Ic−|)。"""
     if p.get("ic_method") == EDGE_M:                                  # 描邊：和「描出 Ic 邊界」同一套
@@ -114,6 +114,14 @@ def _item_ic(it, p, why=None, alt=None):
         w = threshold_unusable(I, V, Icp, float(p.get("thr") or 0.5) * 1e-3, bg)
         if w:
             why.append((it.run_id, w))
+        elif high is not None:                             # v2.150.0：門檻設太高（Ic 小的地方量到的是 V = R·I 碰到門檻的電流）
+            try:
+                got = threshold_too_high(I, V, Icp, Icn, float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0),
+                                         neg, int(p.get("ic_win") or 5), bg)
+            except Exception:
+                got = None
+            if got:
+                high.append((it.run_id, got))
     return np.asarray(S, float), Icp, Icn, m.slow
 
 
@@ -184,9 +192,9 @@ def ic_overlay(fig, items, p):
     from ..core.registry import HIDDEN_PARAMS
     thrm = not is_slope_method(method) and method != EDGE_M          # 電壓門檻（描邊、斜率法沒有門檻）
     compare = bool(p.get("bg_compare")) and thrm and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
-    data, notes, whys, alts = [], [], [], ([] if compare else None)
+    data, notes, whys, alts, highs = [], [], [], ([] if compare else None), []
     for it in items:
-        S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts)
+        S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts, highs)
         if ax_s.unit != m0.slow.unit:
             notes.append(f"run {it.run_id} 慢軸單位是 {ax_s.unit}，和第一筆（{m0.slow.unit}）不同，照數字直接畫")
         x = S / ps
@@ -354,6 +362,16 @@ def ic_overlay(fig, items, p):
                 {"bg_sub": True}, "多筆 Ic(B)：先扣掉低電流的背景 V = R·I 再用門檻（Ctrl+Z 復原）")))
         actions.append(("改用斜率變化最大", lambda app: app.set_params(
             {"ic_method": IC_METHODS[1]}, "多筆 Ic(B)：判斷方式改成「斜率變化最大」（Ctrl+Z 復原）")))
+    if highs and not whys:                          # 門檻太高：所有筆都能用的門檻 = 各筆建議的裡面最大的
+        thr_now = float(p.get("thr") or 0.5)
+        new = float(f"{max(g['suggest'] for _r, g in highs) * 1e3:.2g}")
+        if new < thr_now:
+            lines.append(f"⚠ 門檻 {thr_now:g} mV 可能太高：" + "、".join(f"run {r}（{g['moved']}/{g['n']} 列）" for r, g in highs[:4])
+                         + (f" …共 {len(highs)} 筆" if len(highs) > 4 else "")
+                         + f" 的切換電流是跟著門檻走的：切換時電壓跳得比門檻小，量到的是正常態 V = R·I 碰到門檻的電流，比真正的大（Ic 小的地方最明顯）。"
+                         f"門檻改成 {new:g} mV 這些列的 Ic 會變小；不想管門檻可以改用「斜率變化最大」")
+            actions.append((f"門檻改成 {new:g} mV", lambda app: app.set_params(
+                {"thr": f"{new:g}"}, f"多筆 Ic(B)：切換門檻 {thr_now:g} → {new:g} mV（Ctrl+Z 復原）")))
     for d, off in zip(data, offs):
         pk = np.nanmax(d["p"]) if np.isfinite(d["p"]).any() else np.nan
         nk = np.nanmax(d["n"]) if np.isfinite(d["n"]).any() else np.nan

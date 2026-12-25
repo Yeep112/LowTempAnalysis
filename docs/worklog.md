@@ -13,6 +13,37 @@
 （目前沒有）
 
 
+## v2.150.0（2026-12-25，低溫分析的對話）— Ic vs B 門檻太高的提醒、框的邊可以拖、清單標出正在量／還沒有點的 run、2D 的每步
+
+使用者 17:38 回「1235都做」（v2.149.0 之後那張評估過的清單的第 1、2、3、5 項）。開工時 v2.149.0 還沒收、接在 pending 後面做；推之前使用者收了（main 多了「v2.149.0 簽章」），rebase 到 main 上。測試全部用編的資料。
+- **3 門檻太高**（`analysis2d/_common.py`：`voltage_noise`、`threshold_too_high`、`threshold_note`；`switching.py`、`ic_overlay.py` 接上）
+  - 問題：門檻法是「|V − V(0)| 第一次超過門檻前的電流」。Ic × 正常態電阻 < 門檻的列，切換那一跳不夠高，要沿著 V = R·I 再走一段才碰到門檻
+    → 量到「門檻 ÷ R」，比真正的 Ic 大；Fraunhofer 的谷、旁瓣被填平。以前只有「一半以上的列找不到」和「背景電阻」會提，這種不會。
+  - 判斷：門檻減半再算一次（`ic_rows` 有快取），Ic 剩不到 `THR_MOVED` = 0.8、而且少掉的量 ≥ 最大 Ic 的 `THR_SIZE` = 5 % 的列 ≥ 3 列且 ≥ 一成才提。
+    減半後的門檻要 ≥ `THR_NOISE` = 8 × 電壓雜訊（每列相鄰差的 MAD），而且 `threshold_unusable` 說能用（不能變成被背景電阻爬過去）；不然不提。
+    建議的門檻：一直減半到「再減半也不太變」或碰到上面兩個限制。真正的切換（一下子跳起來）門檻減半 Ic 不變，所以好的資料不會被提。
+  - 量到的（161 × 401 的編的 Fraunhofer，知道每列真正的 Ic）：Ic0·R = 1 mV、門檻 0.5 mV → 谷的地方中位誤差 Ic0 的 38～40 %，
+    建議 0.0625 mV，改完 0.7～1.1 %、沒有找不到的列；Ic0·R = 10 mV、門檻已經 0.05 mV、雜訊 40 µV 三種都不提；超導段有背景電阻時建議 0.125 mV（沒有低到被爬過去）。
+    多算的時間：7～21 ms（第一次；之後 `ic_rows` 有快取）。
+  - **不自動改**：只多一行提醒和一顆「門檻改成 … mV」（`set_params({"thr": …})`，Ctrl+Z）。疊圖：各筆建議的裡面取最大的（每一筆都能用）。
+  - 沒做：`gate.py`（Ic vs Vg）沒有接這個檢查（它本來也沒有 `threshold_unusable`）；雜訊大到不能降門檻時沒有改用斜率法比對。
+- **1 框的邊可以拖**（`analysis1d/peak_width.py`：`move_edge`、`remove_named`；`_draw_curves` 每個框兩條 `axvline` + `Drag`，`value` 回 `{"peaks": fn}`）
+  - 用現成的拖曳（`app._near_draggable` 本來就認 `axvline`）、方向鍵（`nudge`）、右鍵選單。對面自動加的（mirrored）：x → −x、lo ↔ hi，改的是原本那個框。
+  - `app._drag_press`：有 SpanTool 要接這一下（Shift 或按了「＋ 框…」）時不開始拖點——不然 Shift + 拖曳在框的邊附近會兩個一起動。
+- **2 正在量／還沒有點的 run**（`core/db.py` `is_empty`；`gui/app_db.py` `empty_runs`／`run_is_empty`／`live_run_id`；`gui/app_runs.py` `_pts_cell`、`empty` tag；`gui/app.py` `_items`、`plot`、`_render`、`skipped_text`）
+  - `_items()`：選超過一筆時，`is_empty(ds)` 的略過（記在 `_skipped_empty`）；文字結果第一行寫略過哪幾筆；全部都空 → `_message`。只選一筆空的：照舊（功能自己的訊息）。
+  - `_preload`：空的 run 記進 `empty_runs()`、不畫縮圖不做體檢。重現過錯誤記錄那一句：2D、有列但量測值是空的 run，縮圖 `reshape_grid` 丟 `ValueError`、被吞掉；
+    2 筆 × 重新整理 3 次：以前 6 筆、現在 0 筆（要關掉舊電腦模式才重現得出來：雲端只有 2 核會自動開，不畫縮圖）。
+  - 「正在量」沿用 `_run_in_progress` 的定義（最後一筆、沒有完成時間、15 分鐘內有寫入），`live_run_id()` 整張清單只問一次。
+- **5 2D 的每步**：`compute_ranges` 在 2D 快軸那一格多放第 4 個數字「一條幾點」；`grid_shape(ranges, n_points)`；`rangecache` 讀寫都收 4 個（**沒有升 VERSION**：
+  升了所有資料庫都要重讀一遍）。以前記的 2D 範圍沒有這個數字 → `_preload` 在資料本來就會讀（畫縮圖）時順便重算；舊電腦模式只有「每步」那一欄有顯示才為了它讀，
+  讀了還是看不出來的記在 `_regrid_tried` 不再重試。`_step_cell`（快軸）、`_step_tip`（兩個軸）、`_step_key`。`ai/tools.py` 回傳的 `ranges` 2D 快軸也會多這一格。
+- **測試**：`check_threshold_too_high`（新的一項：真值、不該提的四種、兩個功能的一鍵改）；`check_peak_width`（`move_edge`）；`check_empty_run`（`is_empty`、`grid_shape`、範圍快取來回）；
+  介面：拖框的邊（含對面的、右鍵拿掉、Shift 不抓邊）、略過空的 run（一筆／全部）、清單的 ●／變淡／2D 每步。
+- **「舊版檢查新版」**：沒有多連網、叫別的程式，沒動 `tools/gate.json` 列的檔案（`updategate.look_at` 對 main：要問的 0 項）。
+- **推之前**：本機完整自我測試 327 s、小螢幕 1024×768 321 s 都過；`tools/inventory.py`、`tools/verify_report.py`（30／30）重跑過；`tools/prepush.py` ✓。
+
+
 ## v2.149.0（2026-12-25，低溫分析的對話）— 半高寬：框要比的峰；資料清單：點數、每步、⊞ 欄位；錯誤記錄裡的三個錯
 
 使用者 14:09「一些訊息資料 我希望也能顯示出來 例如點數等等」、15:21／15:32 半高寬要比的不是自動挑的那個峰（「用滑鼠選取特定的peak是不是也能採納或是有更好的建議」）、

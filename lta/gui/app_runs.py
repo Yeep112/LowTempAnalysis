@@ -251,7 +251,7 @@ class RunsMixin:
         keyf = {"mk": lambda r: ({"star": 0, None: 1, "x": 2}.get(marks.get(r.run_id), 1), r.run_id),
                 "run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
                 "pts": lambda r: r.n_points, "mode": lambda r: r.mode_short, "time": lambda r: r.start,
-                "step": lambda r: (self.run_step(r) is None, self.run_step(r) or 0, r.run_id),
+                "step": lambda r: self._step_key(r),
                 "gv": lambda r: (not voltage_settings(r.exp_name), [v for _k, v in voltage_settings(r.exp_name)], r.run_id),
                 "name": lambda r: r.exp_name,
                 "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1),
@@ -345,15 +345,66 @@ class RunsMixin:
         return total / (r.n_points - 1) if total > 0 else None
 
     def _step_cell(self, r):
-        """清單「每步」那一格：0.1 μA；還沒讀到範圍 →「…」；2D、只有一點 → 空白。"""
+        """清單「每步」那一格：0.1 μA；還沒讀到範圍 →「…」；只有一點、算不出來 → 空白。
+        2D（v2.150.0）：每一條掃描（快軸）的間隔，慢軸的間隔寫在滑鼠提示。"""
         if getattr(r, "ranges", None) is None:
-            return "…" if len(r.setpoints) == 1 else ""
+            return "…" if len(r.setpoints) in (1, 2) else ""
+        if len(r.setpoints) == 2:
+            fast, _slow = self.run_steps_2d(r)
+            return self._fmt_step(fast[0], r.units.get(fast[1], "")) if fast else ""
         st = self.run_step(r)
         if st is None:
             return ""
-        unit = r.units.get(r.setpoints[0], "")
+        return self._fmt_step(st, r.units.get(r.setpoints[0], ""))
+
+    @staticmethod
+    def _fmt_step(st, unit):
         p_, u_ = M.si_scale([st], unit)
         return f"{st / p_:.3g} {u_}".strip()
+
+    def run_steps_2d(self, r):
+        """2D：((快軸每步, 快軸名稱), (慢軸每步, 慢軸名稱))；算不出來的那個是 None。
+        快軸 = 範圍欄第二格的那個軸（compute_ranges 只留它第一條的路）；一條幾點 = 第一條的路走完用掉的點數，
+        資料庫沒有直接記，用「總點數 ÷ 條數」不行（條數也不知道）→ 用 shapes（量測程式有存的話），沒有就不寫。"""
+        rg, sp = getattr(r, "ranges", None) or {}, list(r.setpoints)
+        if len(sp) != 2 or not rg:
+            return None, None
+        from ..core.db import grid_shape
+        fast_name = next((n for n in sp if len(rg.get(n) or ()) > 3), None)
+        if fast_name is None:
+            return None, None
+        slow_name = next(n for n in sp if n != fast_name)
+        nf, ns = grid_shape(rg, r.n_points)
+        out = []
+        for name, n in ((fast_name, nf), (slow_name, ns)):
+            v = rg.get(name)
+            if not v or not n or n < 2:
+                out.append(None)
+                continue
+            path = list(v[2]) if len(v) > 2 and v[2] else [v[0], v[1]]
+            total = sum(abs(b - a) for a, b in zip(path, path[1:]))
+            out.append((total / (n - 1), name) if total > 0 else None)
+        return out[0], out[1]
+
+    def _step_key(self, r):
+        st = self.run_step(r)
+        if st is None and len(r.setpoints) == 2:
+            fast = self.run_steps_2d(r)[0]
+            st = fast[0] if fast else None
+        return (st is None, st or 0, r.run_id)
+
+    def _step_tip(self, r):
+        """滑鼠提示裡的「每步 …」：2D 兩個軸都寫（I 100 nA × B 50 μT）。"""
+        if len(r.setpoints) == 2:
+            parts = [f"{M.plain(M.symbol(n, r.units.get(n, '')))} {self._fmt_step(s, r.units.get(n, ''))}"
+                     for s, n in (x for x in self.run_steps_2d(r) if x)]
+            return " × ".join(parts)
+        st = self._step_cell(r)
+        return st if st and st != "…" else ""
+
+    def _pts_cell(self, r, live_id=None):
+        """清單「點數」那一格：正在量的那一筆前面加 ●（v2.150.0）。"""
+        return f"● {r.n_points}" if live_id is not None and r.run_id == live_id else r.n_points
 
     def _range_key(self, r, k):
         ax = self._range_axes(r)[k]
@@ -413,7 +464,7 @@ class RunsMixin:
         from ..core.runfilter import voltage_settings
         gv = any(voltage_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False
         sc = self.snap_col()
-        cols = ["mk", "run", "pts", "mode", "T"] + (["gv"] if gv else []) + ["rng"] + (["step"] if not h2 else []) + (["rng2"] if h2 else []) \
+        cols = ["mk", "run", "pts", "mode", "T"] + (["gv"] if gv else []) + ["rng"] + (["step"] if not h2 else []) + (["rng2", "step"] if h2 else []) \
             + (["snap"] if sc else []) + ["time", "dur", "tags"] + (["cd"] if self._cooldowns() else []) + ["name"]
         off = self.tree_cols_off()
         cols = [c for c in cols if c not in off]
@@ -514,8 +565,12 @@ class RunsMixin:
         from ..core.runfilter import voltage_text
         if voltage_text(r.exp_name):
             lines.append(f"名稱裡的電壓：{voltage_text(r.exp_name)} V")
-        st_ = self._step_cell(r)
-        lines.append(f"{r.n_points} 點" + (f"　每步 {st_}" if st_ and st_ != "…" else "") + f"　{r.start}")
+        st_ = self._step_tip(r)
+        if self.run_is_empty(r):                            # v2.150.0
+            lines.append("還沒有資料點（還沒開始量、正在量第一個點，或量測被中斷）：一次選很多筆時這一筆會略過")
+        elif r.run_id == self.live_run_id():
+            lines.append("● 正在量")
+        lines.append(f"{r.n_points} 點" + (f"　每步 {st_}" if st_ else "") + f"　{r.start}")
         if r.exp_name:
             lines.append(self.desc_shown(r))
             if str(r.run_id) in self._desc_fixes():
@@ -663,6 +718,16 @@ class RunsMixin:
                 self.tree.set(iid, "rng2", rng2)
                 self.tree.set(iid, "step", self._step_cell(r))
                 changed = True
+            try:                                           # v2.150.0：讀完才知道量測值全部是空的 → 那一列變淡
+                tg = tuple(self.tree.item(iid, "tags") or ())
+                if self.run_is_empty(r) != ("empty" in tg):
+                    self.tree.item(iid, tags=(tg + ("empty",)) if self.run_is_empty(r) else tuple(t for t in tg if t != "empty"))
+            except tk.TclError:
+                pass
+            if self.tree.set(iid, "step") == "" and len(r.setpoints) == 2 and r.ranges:      # 2D 重讀之後才知道一條幾點
+                st2 = self._step_cell(r)
+                if st2:
+                    self.tree.set(iid, "step", st2)
             try:                                           # v2.81.0：資料體檢讀完資料才知道 → 補上「△」
                 mt = str(self.tree.set(iid, "mode"))
                 if self.run_health(r) and not mt.endswith(" △"):
@@ -752,12 +817,14 @@ class RunsMixin:
         keep = set(self.tree.selection()) | held
         self._suspend = True
         self.tree.delete(*self.tree.get_children())
+        live_id = self.live_run_id() if self.db else None
         for k, r in enumerate(self._visible_runs()):
             T_txt = f"{r.T_K:g}" if r.T_K is not None else ""
             mtag = "m_2D" if r.is_2d else f"m_{r.mode}"
             col = self.run_colors.get(r.run_id)
             mark = self.run_marks.get(r.run_id)
-            tags = (mtag,) + (("odd",) if k % 2 else ()) + (("crossed",) if mark == "x" else ())
+            tags = (mtag,) + (("odd",) if k % 2 else ()) + (("crossed",) if mark == "x" else ()) \
+                + (("empty",) if self.run_is_empty(r) else ())
             if col:
                 ctag = "c_" + col[1:]
                 self.tree.tag_configure(ctag, foreground=col)
@@ -768,7 +835,7 @@ class RunsMixin:
                     + (" 〰?" if self.run_no_iac(r) else "") + self._spike_mark(r.run_id) \
                     + (" △" if self.run_health(r) else "") + (" ⇄" if getattr(r, "raw_units", None) else "")
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
-                             values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
+                             values=(self.MARK_TEXT.get(mark, ""), r.run_id, self._pts_cell(r, live_id), mode_txt, T_txt,
                                      voltage_text(r.exp_name),
                                      rng, self._step_cell(r), rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
                                      r.start[5:16], self.tag_prefix(r.run_id) + self.desc_shown(r),

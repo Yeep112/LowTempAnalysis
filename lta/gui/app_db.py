@@ -21,7 +21,7 @@ import traceback
 
 from ..core.quiet import swallowed as _swallowed
 from tkinter import filedialog, messagebox
-from ..core.db import QDB, compute_ranges
+from ..core.db import QDB, compute_ranges, is_empty
 from ..core.cache import RunCache
 from ..core import sysinfo
 from ..core import snapshot as SNP
@@ -347,6 +347,7 @@ class DbMixin:
             self.root.after(300, self._select_pending_run)
         self._tg_done = {r.run_id for r in runs if r.duration_s == r.duration_s}   # 已經量完的不通知
         self._thumb_png = {}
+        self._empty_runs = set()                             # v2.150.0：讀過、一個量測值都沒有的 run（清單變淡、一次選很多筆時略過）
         self.__dict__.pop("_thumbs", None)
         self._mtime = db_mtime(db.path)
         self._load_per_run()
@@ -613,6 +614,10 @@ class DbMixin:
         清單上看得到的先讀。"""
         from ..core import rangecache as RC
         gen, db, ids = self._gen, self.db, self._preload_order()
+        # v2.150.0：2D 以前記的範圍沒有「一條幾點」（清單的「每步」要用）。資料本來就會讀（畫縮圖）的時候順便補；
+        # 舊電腦模式不畫縮圖、不讀資料 → 只有「每步」那一欄有顯示才為了它讀
+        step_on = "step" in (getattr(self, "_tree_shown", None) or ())
+        tried = self.__dict__.setdefault("_regrid_tried", set())
         cache = self.cache
         thumbs = not self.lite
         disk = RC.load(db.path)
@@ -632,7 +637,10 @@ class DbMixin:
                 except Exception:
                     info = None
                 ds = cache.get(rid)
-                need = info is not None and (info.ranges is None or
+                regrid = bool(info is not None and info.ranges and len(info.setpoints) == 2
+                              and not any(len(v) > 3 for v in info.ranges.values())
+                              and (rid, info.n_points) not in tried)
+                need = info is not None and (info.ranges is None or (regrid and step_on) or
                                              (thumbs and (rid, info.n_points) not in self._thumb_png))
                 if ds is None and (need or cache.total < cache.budget * 0.6):
                     try:
@@ -645,9 +653,19 @@ class DbMixin:
                         ds = None
                     if ds is not None and cache.fits(ds, 0.6):
                         cache[rid] = ds
-                if info is not None:
+                if info is not None and ds is not None and is_empty(ds):
+                    # v2.150.0：一個點都沒有的 run（正在量、被中斷）：記下來就好。以前照樣去畫縮圖、做體檢 → 每看一次就多一筆
+                    # 被忽略的錯誤「這筆 run 沒有資料點」（使用者 2026-12-25 的錯誤記錄：同一句 40 次）
+                    self.empty_runs().add(rid)
+                    if info.ranges is None:
+                        info.ranges = {}
+                elif info is not None:
+                    if ds is not None:
+                        self.empty_runs().discard(rid)
                     try:
-                        if info.ranges is None:
+                        if info.ranges is None or (regrid and ds is not None):
+                            if regrid:
+                                tried.add((rid, info.n_points))           # 讀了還是看不出一條幾點的：不要每次重新整理都再讀
                             info.ranges = compute_ranges(ds) if ds is not None else {}
                             if ds is not None and info.duration_s == info.duration_s:     # 量完的才記（量測中的會變）
                                 RC.put(disk, info)
@@ -813,6 +831,7 @@ class DbMixin:
         for r in runs:
             if old.get(r.run_id) != r.n_points:
                 self.cache.pop(r.run_id, None)
+                self.empty_runs().discard(r.run_id)          # 有新的點了：重新看
         self.all_runs = runs
         self._mtime = db_mtime(self.db.path)
         new = [r.run_id for r in runs if r.run_id not in old]
@@ -1132,6 +1151,26 @@ class DbMixin:
                 self.canvas.draw_idle()
             except Exception:
                 _swallowed()
+
+    def empty_runs(self):
+        return self.__dict__.setdefault("_empty_runs", set())
+
+    def run_is_empty(self, r):
+        """這筆還沒有資料點（清單上變淡；一次選很多筆時略過）：點數是 0，或讀過、量測值全部是空的。"""
+        return r.n_points == 0 or r.run_id in self.empty_runs()
+
+    def live_run_id(self):
+        """正在量的那一筆的 run 編號（沒有 → None）：資料庫最後一筆、沒有完成時間、15 分鐘內有寫入。整張清單只問一次。"""
+        try:
+            runs = self.db.runs()
+            if not runs:
+                return None
+            last = max(runs, key=lambda r: r.run_id)
+            if last.duration_s == last.duration_s or time.time() - db_mtime(self.db.path) >= 900:
+                return None
+            return last.run_id
+        except Exception:
+            return None
 
     def _run_in_progress(self, rid):
         """這筆還在量：沒有完成時間、是資料庫最後一筆、資料庫 15 分鐘內有寫入（量到一半中斷的舊資料不算）。"""

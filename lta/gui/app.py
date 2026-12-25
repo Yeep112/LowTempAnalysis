@@ -29,7 +29,7 @@ from matplotlib.figure import Figure
 from matplotlib import colormaps
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 
-from ..core.db import QDB, compute_ranges
+from ..core.db import QDB, compute_ranges, is_empty
 from ..core.cache import RunCache
 from ..core import sysinfo
 from ..core.common import fmt_T, safe_name, ensure_dir
@@ -1560,6 +1560,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.tree.tag_configure("crossed", foreground=T.FAINT)
         for m, col in T.MODE_COLORS.items():
             self.tree.tag_configure(f"m_{m}", foreground=col)
+        self.tree.tag_configure("empty", foreground=T.FAINT)       # v2.150.0：還沒有資料點的 run（放在量測方式的顏色後面 = 蓋過它）
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Control-a>", lambda e: (self._select_all(), "break")[1])
         for key, step in (("<Up>", -1), ("<Down>", 1), ("<Prior>", -10), ("<Next>", 10)):
@@ -8647,6 +8648,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         if event.button != 1:
             return
+        if any(type(t).__name__ == "SpanTool" and event.inaxes in t.axes and (t._shift(event) or t._armed())
+               for t in (getattr(self, "_tools", None) or [])):
+            return                                       # v2.150.0：Shift + 拖曳（或按了「＋ 框…」）是在框範圍：不要順便抓到旁邊可以拖的點、框的邊
         ln = self._near_draggable(event)
         if ln is None:
             if getattr(self, "_nudge", None):
@@ -9945,6 +9949,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         qualitative = cm in ("tab10", "tab20")
         steps = self.steps_now()                         # v2.115.0：原始資料模式 = 不做資料處理
         items = []
+        self._skipped_empty = skipped = []                # v2.150.0：一次選很多筆，裡面還沒有資料點的（正在量、被中斷）略過，其他的照畫
         for k, info in enumerate(infos):
             if cm == "tab10" and self.cmap_var.get() == "自動":
                 color = T.PLOT_CYCLE[k % len(T.PLOT_CYCLE)]
@@ -9953,10 +9958,27 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             else:
                 color = cmap(0.05 + 0.9 * k / max(n - 1, 1)) if n > 1 else cmap(0.25)
             color = self.run_colors.get(info.run_id, color)
-            items.append(Item(self._get_ds(info.run_id), self._label(info), color, steps=steps))
+            ds = self._get_ds(info.run_id)
+            if n > 1 and is_empty(ds):
+                skipped.append(info.run_id)
+                self.empty_runs().add(info.run_id)
+                continue
+            items.append(Item(ds, self._label(info), color, steps=steps))
         if self.gui_settings.get("stack_dir") == STACK_DIRS[1]:
             items.reverse()                  # 由高溫往上：最高溫在最下面（顏色仍跟著原本的順序）
         return items
+
+    def skipped_text(self):
+        """略過的 run 編號：連著的寫成 427–430。"""
+        ids = sorted(getattr(self, "_skipped_empty", None) or [])
+        out, k = [], 0
+        while k < len(ids):
+            j = k
+            while j + 1 < len(ids) and ids[j + 1] == ids[j] + 1:
+                j += 1
+            out.append(str(ids[k]) if j == k else f"{ids[k]}–{ids[j]}")
+            k = j + 1
+        return "、".join(out)
 
     def _label(self, info):
         custom = self.run_labels.get(info.run_id)          # 點兩下圖例改過名字：所有圖都用它
@@ -9990,6 +10012,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     res.text = (res.text + "\n\n" if res.text else "") + t_
                 if self._curve_notes:
                     res.text = "\n".join([n_[0] for n_ in self._curve_notes] + ([res.text] if res.text else []))
+                if getattr(self, "_skipped_empty", None):       # v2.150.0
+                    res.text = (f"略過 {len(self._skipped_empty)} 筆還沒有資料點的 run：{self.skipped_text()}"
+                                "（可能還在量測中；有點了重新整理就會加進來）\n" + (res.text or ""))
         except Exception:
             _swallowed()
         if res.title:
@@ -10028,6 +10053,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         except Exception as e:
             self.status(f"讀取資料失敗：{e}", "error")
+            return
+        if not items and getattr(self, "_skipped_empty", None):
+            self._compute_gen += 1
+            self._set_busy(None)
+            self._message(f"選的 {len(self._skipped_empty)} 筆 run 都還沒有資料點",
+                          "可能還在量測中（還沒寫進第一個點），或是量測被中斷的空 run。\n有點了按 F5 重新整理；勾著「量測中自動更新」會自己重畫。")
+            self.status(f"選的 run 都還沒有資料點：{self.skipped_text()}", "warn")
             return
         if not items:
             self._compute_gen += 1

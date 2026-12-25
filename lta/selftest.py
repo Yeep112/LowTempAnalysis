@@ -567,6 +567,95 @@ def _small_signal_map(Ic0=100e-9, dB=0.3e-3, B0=0.05e-3, seed=2, positive_only=F
     return M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("V", "V", V), "current_bias"), Ic
 
 
+def check_threshold_too_high():
+    """v2.150.0：電壓門檻設太高 → 提醒＋建議的門檻，對照已知答案（編的 Fraunhofer：Ic(B) = Ic0·|sinc|，知道每一列真正的 Ic）。
+    Ic0 × 正常態電阻 = 1 mV、門檻 0.5 mV：谷和旁瓣量到的是「門檻 ÷ R」= Ic0 的一半左右，不是真正的 Ic。"""
+    from .analysis2d import _common as C
+    rng = np.random.default_rng(3)
+
+    def make(kind="jump", Ic0=2e-6, Rn=500.0, noise=2e-6, Rsc=0.0, nB=161, nI=401, Imax=4e-6):
+        B = np.linspace(-3, 3, nB)
+        Ic = Ic0 * np.abs(np.sinc(B)) + 1e-9
+        I = np.tile(np.linspace(-Imax, Imax, nI), (nB, 1))
+        V = np.zeros_like(I)
+        for k in range(nB):
+            a = np.abs(I[k])
+            up = np.sqrt(np.maximum(a ** 2 - Ic[k] ** 2, 0)) if kind == "rsj" else a
+            V[k] = np.where(a > Ic[k], np.sign(I[k]) * Rn * up, Rsc * I[k])
+        return I, V + rng.normal(0, noise, V.shape), Ic
+
+    def run(thr_mV, **kw):
+        I, V, Ic = make(**kw)
+        p, n = C.ic_rows(I, V, C.IC_METHODS[0], thr_mV * 1e-3, 0, True, None, 0, False)
+        return I, V, Ic, p, n, C.threshold_too_high(I, V, p, n, thr_mV * 1e-3)
+    low = lambda Ic: Ic < 0.25 * 2e-6                       # 谷和旁瓣
+    worst = 0.0
+    for kind in ("jump", "rsj"):                            # 一下子跳起來的、圓滑的（RSJ）都要抓到
+        I, V, Ic, p, n, got = run(0.5, kind=kind)
+        before = float(np.nanmedian(np.abs(p - Ic)[low(Ic)])) / 2e-6
+        assert before > 0.3, ("沒改之前谷的地方差很多（這個測試的前提）", before)
+        assert got and got["moved"] > 0.5 * got["n"] and got["suggest"] < 0.2e-3 and got["suggest"] >= C.THR_NOISE * got["noise"], (kind, got)
+        p2, _n2 = C.ic_rows(I, V, C.IC_METHODS[0], got["suggest"], 0, True, None, 0, False)
+        after = float(np.nanmedian(np.abs(p2 - Ic)[low(Ic)])) / 2e-6
+        assert after < 0.03 and not np.isnan(p2).any(), (kind, "照建議的門檻改完要對", after)
+        worst = max(worst, after)
+        line, act = C.threshold_note(I, V, p, n, 0.5)
+        assert "可能太高" in line and act[0].startswith("門檻改成 ") and "mV" in act[0], (line, act)
+    assert run(0.5, Rn=5000.0)[-1] is None, "Ic0·R = 10 mV：門檻 0.5 mV 沒問題（只有剛好在谷底的幾列差一點點），不提"
+    assert run(0.05)[-1] is None, "門檻已經夠低：不提"
+    assert run(0.5, noise=4e-5)[-1] is None, "雜訊大到門檻不能再低：不亂建議（那種資料要用斜率法）"
+    I, V, Ic, p, n, got = run(0.5, Rsc=60.0)                 # 超導段有一點背景電阻：建議的門檻不能低到被背景爬過去
+    assert got and not C.threshold_unusable(I, V, C.ic_rows(I, V, C.IC_METHODS[0], got["suggest"], 0, True, None, 0, False)[0], got["suggest"]), got
+    assert C.threshold_note(I, V, np.full(len(p), np.nan), n, 0.5) == ("", None) and C.threshold_note(I[:, :1], V[:, :1], p, n, 0.5) == ("", None)
+    # 功能裡：切換電流 Ic vs B、多筆 Ic(B) 疊圖都要提、給一鍵動作；照著改完就不再提
+    from matplotlib.figure import Figure
+    from .core import measurement as M
+    from .core.registry import load_analyses, defaults_for
+    from .analysis2d import switching as SW, ic_overlay as O
+
+    class It:
+        def __init__(self, rid, mm):
+            self.run_id, self.label, self.color, self.T = rid, f"run {rid}", "C0", 0.05
+            self.info, self._m = type("Info", (), {"exp_name": "IV_vs_By, T_50mK"})(), mm
+
+        def map2d(self):
+            return self._m
+
+    class App:
+        def set_params(self, vals, msg=""):
+            self.got = (dict(vals), msg)
+
+    def item(rid, **kw):
+        I, V, _Ic = make(**kw)
+        S = np.repeat(np.linspace(-3e-3, 3e-3, len(I))[:, None], I.shape[1], axis=1)
+        return It(rid, M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", I), M.Axis("V", "V", V), "current_bias"))
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    pS = defaults_for(reg["切換電流 Ic vs B（磁場）"])
+    pS.update(fraun=False, check=False)
+    res = SW.switching(Figure(figsize=(11, 6.5)), [item(1)], pS)
+    act = [x for x in res.actions if x[0].startswith("門檻改成 ")]
+    assert "可能太高" in res.text and len(act) == 1, (res.text[:400], [x[0] for x in res.actions])
+    app = App()
+    act[0][1](app)
+    assert set(app.got[0]) == {"thr"} and 0 < float(app.got[0]["thr"]) < float(pS["thr"]) and "Ctrl+Z" in app.got[1], app.got
+    before = float(res.cards[0][1].split()[0])
+    pS2 = dict(pS, thr=float(app.got[0]["thr"]))
+    res2 = SW.switching(Figure(figsize=(11, 6.5)), [item(1)], pS2)
+    assert "可能太高" not in res2.text and not [x for x in res2.actions if x[0].startswith("門檻改成 ")], res2.text[:400]
+    assert abs(float(res2.cards[0][1].split()[0]) / before - 1) < 0.05, ("最大的 Ic 幾乎不變（變的是 Ic 小的地方）", res.cards, res2.cards)
+    assert "可能太高" not in SW.switching(Figure(figsize=(11, 6.5)), [item(1, Rn=5000.0)], pS).text
+    assert "可能太高" not in SW.switching(Figure(figsize=(11, 6.5)), [item(1)], dict(pS, ic_method=C.IC_METHODS[1])).text, "斜率法沒有門檻：不提"
+    pO = defaults_for(reg["多筆 Ic(B) 疊圖（干涉圖案比較）"])
+    pO.update(fraun=False, ic_method=C.IC_METHODS[0], thr=0.5)
+    resO = O.ic_overlay(Figure(figsize=(11, 6.5)), [item(11), item(12, Rn=5000.0), item(13, kind="rsj")], pO)
+    actO = [x for x in resO.actions if x[0].startswith("門檻改成 ")]
+    assert "可能太高" in resO.text and "run 11" in resO.text and "run 13" in resO.text and "run 12（" not in resO.text and len(actO) == 1, resO.text[:500]
+    actO[0][1](app)
+    resO2 = O.ic_overlay(Figure(figsize=(11, 6.5)), [item(11), item(12, Rn=5000.0), item(13, kind="rsj")], dict(pO, thr=float(app.got[0]["thr"])))
+    assert "可能太高" not in resO2.text, resO2.text[:500]
+    return f"門檻 0.5 mV、Ic0·R = 1 mV：谷的地方原本差 Ic0 的三成以上，照建議的門檻改完差 {worst:.1%}；不該提的四種情況都沒提；兩個功能都有一鍵改"
+
+
 def check_ic_slope_method():
     """不用門檻的切換電流（斜率變化最大）：μV / nA 小訊號要找得到、B₀ 要對；多筆 Ic(B) 疊圖、閘極圖例、逐筆擬合。"""
     from matplotlib.figure import Figure
@@ -1929,6 +2018,14 @@ def check_peak_width():
     assert W.get_at(W.set_at(o9, g9[1], "", sx), g9[1], sx) == "" and W.get_at("none", g9[2], sx) is None and W.get_at("none+", g9[0], sx) == ""
     h9 = W.set_at(W.set_at("", g9[0], "11 μA ~ 13 μA", sx), g9[2], "199 μA ~ 201 μA", sx)
     assert np.allclose(W.get_half(h9, g9[0], sx), (11e-6, 13e-6)) and np.allclose(W.get_half(h9, g9[2], sx), (199e-6, 201e-6)) and W.get_half(h9, g9[1], sx) is None
+    # v2.150.0：拖框的邊
+    assert W.move_edge("A: 10 μA ~ 40 μA", "A", "hi", 50e-6, sx, u9) == "A: 10 μA ~ 50 μA"
+    assert W.move_edge("A: 10 μA ~ 40 μA", "A", "lo", 60e-6, sx, u9) == "A: 40 μA ~ 60 μA", "拖過另一邊 = 兩邊對調"
+    assert W.move_edge("A: 10 μA ~ 40 μA", "A", "lo", -45e-6, sx, u9, mirrored=True) == "A: 10 μA ~ 45 μA", "拖對面那一個的外側 = 改原本的外側"
+    assert W.move_edge("A: 10 μA ~ 40 μA", "A", "hi", -5e-6, sx, u9, mirrored=True) == "A: 5 μA ~ 40 μA"
+    assert W.move_edge(t9, "B", "lo", 180e-6, sx, u9) == "A: 10 μA ~ 40 μA; B: 180 μA ~ 210 μA", "只改那一個"
+    assert W.move_edge(t9, "X", "lo", 1e-6, sx, u9) == t9 and W.move_edge("A: 10 μA ~ 40 μA", "A", "lo", 40e-6, sx, u9) == "A: 10 μA ~ 40 μA"
+    assert W.remove_named(t9, "A", sx, u9) == "B: 190 μA ~ 210 μA" and W.remove_named("A: 10 μA ~ 40 μA", "A", sx, u9) == ""
     return (f"6 種情況平均差最多 {worst:.1%}；一格寬的峰標成上限；平滑 11 點的分辨率 {sg / dx:.1f} 格；"
             f"框的矮峰（旁邊有高 20 倍的、外面雜訊大 30 倍）寬度差最多 {worst9:.1%}")
 
@@ -4202,7 +4299,28 @@ def check_empty_run():
             assert any("\u4e00" <= ch <= "\u9fff" for ch in str(e)) and "zero-size" not in str(e), str(e)
         else:
             raise AssertionError("全部都沒有點：要說沒有可以畫的資料點")
-    return "有點的照畫、沒有點的寫「還沒有資料點」；全部沒有 → 中文說明"
+    # v2.150.0：一個量測值都沒有的 run 認得出來（清單變淡、一次選很多筆時略過）；2D 的範圍多記「一條幾點」（清單的「每步」）
+    from .core.db import is_empty, compute_ranges, grid_shape
+    from .core import rangecache as RC
+    assert not is_empty(full.ds) and is_empty(none.ds) and is_empty(nan.ds) and compute_ranges(none.ds) == {}
+    u2 = {"B": "T", "I": "A", "V": "V"}
+    Bg, Ig = np.repeat(np.linspace(-1e-3, 1e-3, 21), 101), np.tile(np.linspace(-1e-6, 1e-6, 101), 21)
+    i2 = RunInfo(run_id=9, exp_id=1, exp_name="IV vs B", sample_name="", kind="IV vs B", parameters=list(u2), n_points=Bg.size, start="",
+                 duration_s=1.0, measured=["V"], units=u2, setpoints=["B", "I"], guid="grid-9")
+    d2 = Dataset(run_id=9, info=i2, data={"B": Bg, "I": Ig, "V": 1e3 * Ig}, units=u2, dependents=["V"], setpoints=["B", "I"])
+    rg = compute_ranges(d2)
+    assert len(rg["I"]) == 4 and rg["I"][3] == 101 and len(rg["B"]) == 3 and grid_shape(rg, Bg.size) == (101, 21), rg
+    assert grid_shape({"B": rg["B"], "I": rg["I"][:3]}, Bg.size) == (None, None), "以前記的（沒有一條幾點）→ 不知道，不亂猜"
+    i2.ranges = rg
+    c2 = {"v": RC.VERSION, "runs": {}}
+    RC.put(c2, i2)
+    assert RC.get(json.loads(json.dumps(c2)), i2) == rg, "記在電腦上再讀回來要一樣（多的那一格不能掉）"
+    i2.ranges = {"B": rg["B"], "I": rg["I"][:3]}                    # 以前版本記的照樣讀得到
+    RC.put(c2, i2)
+    assert RC.get(c2, i2) == i2.ranges
+    assert not is_empty(d2) and is_empty(Dataset(run_id=9, info=i2, data={k_: v_[:0] for k_, v_ in d2.data.items()}, units=u2,
+                                                 dependents=["V"], setpoints=["B", "I"]))
+    return "有點的照畫、沒有點的寫「還沒有資料點」；全部沒有 → 中文說明；空的 run 認得出來；2D 一條幾點記得住"
 
 
 def check_spikes():
@@ -12136,6 +12254,36 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert app._step_cell(_NS49(ranges=None, setpoints=["I"], n_points=5, units={})) == "…"
             assert app._step_cell(_NS49(ranges={"I": (0, 1)}, setpoints=["I", "B"], n_points=50, units={})) == "" and app.run_step(_NS49(ranges={"I": (0, 0)}, setpoints=["I"], n_points=9)) is None
             assert "step" in app.tree["columns"] and app._cols_btn.winfo_ismapped() and "pts" in app._tree_base_cols
+            # v2.150.0：2D 的「每步」（每一條的間隔；滑鼠提示兩個軸都寫）
+            _r2 = _NS49(ranges={"B": (-1e-3, 1e-3, [-1e-3, 1e-3]), "I": (-1e-6, 1e-6, [-1e-6, 1e-6], 101)}, setpoints=["B", "I"], n_points=2121,
+                        units={"B": "T", "I": "A"})
+            assert app._step_cell(_r2) == "20 nA" and "20 nA" in app._step_tip(_r2) and "100 μT" in app._step_tip(_r2) and "×" in app._step_tip(_r2), \
+                (app._step_cell(_r2), app._step_tip(_r2))
+            _r2.ranges = {"B": (-1e-3, 1e-3, [-1e-3, 1e-3]), "I": (-1e-6, 1e-6, [-1e-6, 1e-6])}      # 以前記的範圍沒有「一條幾點」：先空著
+            assert app._step_cell(_r2) == "" and app._step_tip(_r2) == ""
+            _r2.ranges = None
+            assert app._step_cell(_r2) == "…"
+            _two50 = [r_ for r_ in app.db.runs() if len(r_.setpoints) == 2 and r_.ranges]
+            assert not _two50 or any(app._step_cell(r_) for r_ in _two50), "資料庫裡的 2D：讀完資料以後「每步」有東西"
+            # v2.150.0：正在量的那一筆點數前面 ●；還沒有資料點的 run 整列變淡
+            _r50 = app._visible_runs()[0]
+            assert app._pts_cell(_r50, _r50.run_id) == f"● {_r50.n_points}" and app._pts_cell(_r50) == _r50.n_points and app._pts_cell(_r50, -1) == _r50.n_points
+            assert app.live_run_id() is None or isinstance(app.live_run_id(), int)
+            assert "empty" not in app.tree.item(str(_r50.run_id), "tags")
+            app.empty_runs().add(_r50.run_id)
+            try:
+                assert app.run_is_empty(_r50)
+                app._update_range_cells()
+                assert "empty" in app.tree.item(str(_r50.run_id), "tags"), "讀完才知道是空的：那一列補上變淡"
+                app._fill_tree()
+                assert "empty" in app.tree.item(str(_r50.run_id), "tags") and "還沒有資料點" in app._row_tip_text(str(_r50.run_id))[0]
+            finally:
+                app.empty_runs().discard(_r50.run_id)
+                app._fill_tree()
+            assert "empty" not in app.tree.item(str(_r50.run_id), "tags")
+            app._skipped_empty = [427, 430, 428, 429, 433]
+            assert app.skipped_text() == "427–430、433"
+            app._skipped_empty = []
             _labs49 = _menu_labels(app.tree_cols_menu_build())
             assert any(x_.startswith("點數") for x_ in _labs49) and any(x_.startswith("每步") for x_ in _labs49) and "欄寬回到自動" in _labs49, _labs49
             _w49t = app.tree.winfo_width
@@ -12657,6 +12805,51 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert "A′" not in app.result.text and not any(r_[2] == "-" for r_ in app.result.export["peak_fwhm"][1])
             app.set_params({"mirror": True})
             _plot_done()
+            # v2.150.0：框的兩邊可以拖（A、A′ 各兩條）；拖完只改那個框；右鍵拿掉；Shift + 拖曳不會抓到邊
+            _ed50 = {app._drag_spec(q_).gid[1:]: q_ for q_ in app._draggables
+                     if isinstance(app._drag_spec(q_).gid, tuple) and app._drag_spec(q_).gid[0] == "frame"}
+            assert sorted(_ed50) == [("A", False, "hi"), ("A", False, "lo"), ("A", True, "hi"), ("A", True, "lo")], sorted(_ed50)
+            _pk50 = str(app.current_param("peaks"))
+            _hi50 = float(_ed50[("A", False, "hi")].get_xdata()[0])
+            assert app.apply_drag(app._drag_spec(_ed50[("A", False, "hi")]), _hi50 * 1.05)
+            _plot_done()
+            _new50 = str(app.current_param("peaks"))
+            assert _new50 != _pk50 and _new50.startswith("A: ") and _new50.split("~")[0] == _pk50.split("~")[0], (_pk50, _new50)
+            _ed50b = {app._drag_spec(q_).gid[1:]: q_ for q_ in app._draggables
+                      if isinstance(app._drag_spec(q_).gid, tuple) and app._drag_spec(q_).gid[0] == "frame"}
+            assert abs(float(_ed50b[("A", False, "hi")].get_xdata()[0]) - _hi50 * 1.05) < 1e-3 * abs(_hi50) \
+                and abs(float(_ed50b[("A", True, "lo")].get_xdata()[0]) + _hi50 * 1.05) < 1e-3 * abs(_hi50), "對面那一個跟著改"
+            app.undo()
+            _plot_done()
+            assert str(app.current_param("peaks")) == _pk50
+            _ed50 = {app._drag_spec(q_).gid[1:]: q_ for q_ in app._draggables
+                     if isinstance(app._drag_spec(q_).gid, tuple) and app._drag_spec(q_).gid[0] == "frame"}
+            _sm50 = app._drag_spec(_ed50[("A", True, "lo")])                # 拖對面那個的外側：改的是原本那個框的外側
+            assert app.apply_drag(_sm50, float(_ed50[("A", True, "lo")].get_xdata()[0]) * 1.05)
+            _plot_done()
+            assert str(app.current_param("peaks")).split("~")[0] == _pk50.split("~")[0] and str(app.current_param("peaks")) != _pk50
+            app.undo()
+            _plot_done()
+            _ed50 = {app._drag_spec(q_).gid[1:]: q_ for q_ in app._draggables
+                     if isinstance(app._drag_spec(q_).gid, tuple) and app._drag_spec(q_).gid[0] == "frame"}
+            _sp50 = app._drag_spec(_ed50[("A", False, "lo")])
+            assert _sp50.menu and "拿掉框 A" in _sp50.menu[0][0]
+            app._drag_write(_sp50, _sp50.menu[0][1](""))
+            _plot_done()
+            assert not str(app.current_param("peaks") or "")
+            app.undo()
+            _plot_done()
+            assert str(app.current_param("peaks")) == _pk50
+            _ed50 = {app._drag_spec(q_).gid[1:]: q_ for q_ in app._draggables
+                     if isinstance(app._drag_spec(q_).gid, tuple) and app._drag_spec(q_).gid[0] == "frame"}
+            _ax50 = app.result.span["ax"]
+            _xe50 = float(_ed50[("A", False, "lo")].get_xdata()[0])
+            _px50 = _ax50.transData.transform((_xe50, 0.0))
+            _ev50 = type("E", (), dict(x=float(_px50[0]), y=float(_ax50.bbox.y0 + 0.5 * _ax50.bbox.height), xdata=_xe50, ydata=0.0, inaxes=_ax50,
+                                       button=1, key="shift", modifiers=("shift",), dblclick=False))()
+            assert app._near_draggable(_ev50) is _ed50[("A", False, "lo")], "滑鼠在框的邊上"
+            app._drag_press(_ev50)
+            assert app._drag is None, "Shift + 拖曳是在框新的範圍：不能順便抓到框的邊"
             _sp49 = app.result.span                                     # 再框大的那個峰：兩個一起比（各自一個顏色）
             _vals49, _msg49 = _sp49["add"](0.05 * _top49, 0.7 * _top49)
             app.set_params(_vals49, _msg49)
@@ -12664,7 +12857,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _leg49 = [t_.get_text() for t_ in app.fig.axes[-1].get_legend().get_texts()]
             assert sorted(t_[0] for t_ in _leg49) == ["A", "A", "B", "B"] and len(app.result.cards) >= 4, (_leg49, app.result.cards)
             assert {r_[-1] for r_ in app.result.export["peak_fwhm"][1]} == {"A", "B"}
-            _pk49 = [q_ for q_ in app._draggables if app._drag_spec(q_).key == "pk_at"]
+            _pk49 = [q_ for q_ in app._draggables if app._drag_spec(q_).key == "pk_at" and app._drag_spec(q_).gid[0] == "pk"]
             _s49 = app._drag_spec(_pk49[0])                              # 「這一筆不要」只拿掉那一組的那一筆
             _n49 = app.result.text.count("你選了不要")
             app._drag_write(_s49, _s49.menu[0][1](app._current_item_text(_s49.key, _s49.run_id)))
@@ -12684,6 +12877,34 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert not str(app.current_param("peaks") or "") and "要比的峰（框的範圍）" not in app.result.text
             root.update()
             assert app._param_widgets["side"][1].winfo_manager(), "清掉以後「量哪一邊」回來"
+            # v2.150.0：一次選很多筆，裡面還沒有資料點的 run（正在量、被中斷）略過、其他的照畫；全部都沒有 → 一句看得懂的話
+            import dataclasses as _dc50
+            _sel50 = [r_.run_id for r_ in app._selected_infos()]
+            assert len(_sel50) >= 3
+            _orig50 = app._get_ds
+
+            def _hollow50(rid_):
+                ds_ = _orig50(rid_)
+                return _dc50.replace(ds_, data={k_: v_[:0] for k_, v_ in ds_.data.items()}, tables={})
+            try:
+                app._get_ds = lambda rid_: _hollow50(rid_) if rid_ == _sel50[-1] else _orig50(rid_)
+                assert len(app._items()) == len(_sel50) - 1 and app._skipped_empty == [_sel50[-1]]
+                app.plot()
+                _plot_done()
+                assert app.result.text.startswith(f"略過 1 筆還沒有資料點的 run：{_sel50[-1]}"), app.result.text[:160]
+                assert app.run_is_empty(app.db.info(_sel50[-1])), "略過的那一筆清單上也要變淡"
+                app._get_ds = _hollow50
+                assert app._items() == [] and sorted(app._skipped_empty) == sorted(_sel50)
+                app.plot()
+                root.update()
+                assert "都還沒有資料點" in app.status_var.get() and any("都還沒有資料點" in t_.get_text() for t_ in app.fig.texts), app.status_var.get()
+            finally:
+                app.__dict__.pop("_get_ds", None)
+                app.empty_runs().clear()
+                app._skipped_empty = []
+            app.plot()
+            _plot_done()
+            assert "略過" not in app.result.text and "半高寬" in app.result.text
             _PW44._legs = _legs44
             # v2.149.0（使用者 2026-12-25 的錯誤記錄）：切到別的功能再切回來，逐筆設定表的格子要改得了
             # ——參數區是拿留著的那一份，以前欄位名單還是別的功能的 → 按 Enter 沒反應、背後 StopIteration
@@ -13446,6 +13667,7 @@ def main(gui=True, log=print, only=None):
         rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
         rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
         rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)
+        rep.check("切換電流：門檻設太高的提醒和建議的門檻（對照已知答案）", check_threshold_too_high)
         rep.check("閘極換算：n、μ、量子電容、雙閘極 D、中性點", check_gate_conversion)
         rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
         rep.check("lock-in 三張、交流激發自動找（appl_current_AC、lockin_1e-9）", check_lockin3)
