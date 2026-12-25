@@ -2008,6 +2008,11 @@ class OutputMixin:
             live += [a_ for _ax, _x, _y, arts in getattr(self.hover, "pins", []) for a_ in arts if a_.get_visible()]
         if not self.gui_settings.get("proc_tags_save", True):     # v2.115.0：角落的「原始」/ 處理標籤，存圖時可以不留
             live += [t_ for t_ in self._tag_artists(fig) if t_.get_visible()]
+        tt = None if self.gui_settings.get("proc_tags_save", True) else getattr(fig, "_lta_title_tags", None)
+        tt_old = None
+        if tt:                                       # v2.153.0：處理接在標題後面的那一段，存圖不留 → 暫時拿掉
+            tt_old = tt[0].get_text()
+            tt[0].set_text(tt_old.replace(tt[1], "", 1))
         for a_ in live:                              # 量測中「最新」那條線只在畫面上，不存進圖檔
             a_.set_visible(False)
         if fig is self.fig:
@@ -2021,6 +2026,8 @@ class OutputMixin:
             undo()
             for a_ in live:
                 a_.set_visible(True)
+            if tt_old is not None:
+                tt[0].set_text(tt_old)
             if fig is self.fig:
                 self._relayout_next()                 # 回到畫面大小也要重新排版
                 self._freeze_after_draw = True

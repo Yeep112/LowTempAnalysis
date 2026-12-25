@@ -690,7 +690,16 @@ def threshold_check(I, V, Icp, Icn, thr, smooth=0, negative=True, window=None, b
     except Exception:
         return "", None, []
     if not got:
-        return "", None, []
+        try:                                              # v2.153.0：雜訊大到門檻不能再降 → 只能說哪一段不能信（沒有一鍵改）
+            fl = None if bg else threshold_floor(I, V, Icp, Icn, float(thr) * scale, negative)
+        except Exception:
+            fl = None
+        if not fl:
+            return "", None, []
+        return (f"⚠ 門檻 {float(thr):g} {unit} 可能太高，而且電壓雜訊大（σ ≈ {fl['noise'] / scale:.2g} {unit}），門檻不能再降："
+                f"{fl['at']}/{fl['n']} 列的 Ic 貼在「門檻 ÷ 正常態電阻」≈ {fmt_current(fl['floor'])} 附近，量到的可能只是 V = R·I 碰到門檻的位置。"
+                f"Ic 小於 {fmt_current(fl['floor'])} 的地方，這筆資料分不出來（斜率法在這種雜訊下更不穩，不建議換）；"
+                "要看更小的 Ic 得降低量測的電壓雜訊", None, fl["rows"])
     new = float(f"{got['suggest'] / scale:.2g}")
     line = (f"⚠ 門檻 {float(thr):g} {unit} 可能太高：{got['moved']}/{got['n']} 列的切換電流是跟著門檻走的（門檻改成 {new:g} {unit}，這些列的 Ic 會變小，"
             f"最多少 {got['worst']:.0%}）。這些列切換時電壓跳得比門檻小，現在量到的是正常態 V = R·I 碰到門檻的電流，比真正的切換電流大"
@@ -698,6 +707,43 @@ def threshold_check(I, V, Icp, Icn, thr, smooth=0, negative=True, window=None, b
     text = f"門檻改成 {new:g} {unit}"
     act = (text, lambda app: app.set_params({key: f"{new:g}"}, f"切換門檻 {float(thr):g} → {new:g} {unit}：{got['moved']} 列的 Ic 變小（Ctrl+Z 復原）"))
     return line, act, got["rows"]
+
+
+def threshold_floor(I, V, Icp, Icn, threshold_V, negative=True):
+    """雜訊大到門檻不能再降時（threshold_too_high 沒辦法用「減半」判斷）：看有沒有很多列的 Ic 貼在「門檻 ÷ 正常態電阻」附近（v2.153.0）。
+    回傳 None 或 dict(n, at=貼著的列數, floor=門檻 ÷ R_N [A], rn, noise, rows)。
+    R_N：每一列 |I| ≥ 最大電流 80 % 那一段的斜率，取中位數。貼著 = Ic ≤ 1.3 × floor；floor 要 ≥ 最大 Ic 的一成才算
+    （不然只是谷底那幾列差一點點）。這裡**不建議改用斜率法**：編的資料驗證過，雜訊 ≥ 門檻的 1/25 時斜率法在谷的地方
+    九成位數的誤差是最大 Ic 的 1.5 倍以上，比門檻法的系統誤差（約四成）更糟。"""
+    I, V = np.asarray(I, float), np.asarray(V, float)
+    Icp = np.asarray(Icp, float)
+    Icn = np.asarray(Icn, float) if negative else np.full(len(Icp), np.nan)
+    noise = voltage_noise(V)
+    if not np.isfinite(noise) or threshold_V <= 0 or threshold_V / 2 >= THR_NOISE * noise:
+        return None                                       # 門檻還能降：那是 threshold_too_high 的事
+    rn = []
+    for k in range(0, len(I), max(1, len(I) // 60)):
+        x, y = I[k], V[k]
+        ok = np.isfinite(x) & np.isfinite(y)
+        if ok.sum() < 12:
+            continue
+        top_i = np.nanmax(np.abs(x[ok]))
+        for sgn in (1, -1):
+            m = ok & (sgn * x >= 0.8 * top_i)
+            if m.sum() >= 4 and np.ptp(x[m]) > 0:
+                rn.append(abs(float(np.polyfit(x[m], y[m], 1)[0])))
+    rn = float(np.median(rn)) if rn else np.nan
+    both = np.concatenate([Icp[np.isfinite(Icp)], Icn[np.isfinite(Icn)]])
+    if not np.isfinite(rn) or rn <= 0 or not len(both):
+        return None
+    floor, top = threshold_V / rn, float(np.max(both))
+    if floor < 2 * THR_SIZE * top:
+        return None
+    at = (np.isfinite(Icp) & (Icp <= 1.3 * floor)) | (np.isfinite(Icn) & (Icn <= 1.3 * floor))
+    n = int((np.isfinite(Icp) | np.isfinite(Icn)).sum())
+    if at.sum() < max(3, 0.1 * n):
+        return None
+    return dict(n=n, at=int(at.sum()), floor=floor, rn=rn, noise=noise, rows=np.flatnonzero(at))
 
 
 def hollow_points(ax, x, ys, rows, colors):
@@ -1364,7 +1410,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
                 state["marks"][-1].set_visible(False)
         ax_cut.relim()
         ax_cut.autoscale_view()
-        ax_cut.legend(fontsize=7, title=tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
+        ax_cut.legend(fontsize=7, title=getattr(ax_cut, "_lta_leg_title", None) or tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
         select(len(state["lines"]) - 1)
 
     def select(k):
@@ -1390,7 +1436,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         if state["lines"]:
             ax_cut.relim()
             ax_cut.autoscale_view()
-            ax_cut.legend(fontsize=7, title=tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
+            ax_cut.legend(fontsize=7, title=getattr(ax_cut, "_lta_leg_title", None) or tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
             select(min(k, len(state["lines"]) - 1))
         else:
             state["sel"] = None
@@ -1410,7 +1456,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
     def refresh_legend():
         ax_cut.relim()
         ax_cut.autoscale_view()
-        ax_cut.legend(fontsize=7, title=tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
+        ax_cut.legend(fontsize=7, title=getattr(ax_cut, "_lta_leg_title", None) or tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
 
     def mark_near(event, tol=7):
         """滑鼠附近（像素）的切線標記序號。"""

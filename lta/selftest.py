@@ -653,6 +653,20 @@ def check_threshold_too_high():
     f2 = Figure(figsize=(11, 6.5))
     SW.switching(f2, [item(1)], pS2)
     assert not [ln_ for ax_ in f2.axes for ln_ in ax_.get_lines() if ln_.get_label() == "跟著門檻走（偏大）"]
+    # v2.153.0：雜訊大到門檻不能再降（「減半」的判斷做不了）→ 說哪一段不能信、沒有一鍵改、不建議斜率法；該安靜的時候安靜
+    for kind in ("jump", "rsj"):
+        I, V, Ic, p, n, got = run(0.5, kind=kind, noise=4e-5)
+        fl = C.threshold_floor(I, V, p, n, 0.5e-3)
+        assert got is None and fl and abs(fl["floor"] / 1e-6 - 1) < 0.05 and abs(fl["rn"] / 500 - 1) < 0.05 and fl["at"] > 0.6 * fl["n"], (kind, fl)
+        ln_, act_, rows_ = C.threshold_check(I, V, p, n, 0.5)
+        assert "不能再降" in ln_ and "不建議換" in ln_ and act_ is None and len(rows_) == fl["at"], ln_
+        assert set(np.flatnonzero(Ic < 0.4e-6)) <= set(rows_), "真正的 Ic 很小的列都要標到"
+    I, V, Ic, p, n, got = run(0.5, noise=1e-4, Rn=5000.0)
+    assert got is None and C.threshold_floor(I, V, p, n, 0.5e-3) is None, "門檻 ÷ R 只有最大 Ic 的 5 %：不提"
+    I, V, Ic, p, n, got = run(0.5)
+    assert got and C.threshold_floor(I, V, p, n, 0.5e-3) is None, "門檻還能降的時候是另一個提醒（有一鍵改）"
+    rN = SW.switching(Figure(figsize=(11, 6.5)), [item(1, noise=4e-5)], pS)
+    assert "不能再降" in rN.text and not [x for x in rN.actions if x[0].startswith("門檻改成 ")], rN.text[:300]
     from .analysis2d import gate as G
     aG = reg["Ic vs Vg（切換電流）"]
 
@@ -2531,7 +2545,7 @@ def check_ref_run():
         want = tgt.y.values - 1000.0 * x
         assert np.allclose(out.y.values[inside], want[inside], atol=1e-12), "範圍裡：這筆 − 內插後的參考"
         assert np.all(np.isnan(out.y.values[outside])) and inside.sum() > 50 and outside.sum() > 50, "超出參考範圍的點要是空的"
-        assert asked[-1] == (7, "meas_voltage_K2", "curve") and out.y.unit == "V" and "Δ" in M.plain(out.y.sym), (asked[-1], out.y.sym)
+        assert asked[-1] == (7, "meas_voltage_K2", "curve") and out.y.unit == "V" and "Δ" not in M.plain(out.y.sym), (asked[-1], out.y.sym)
         div = PL.apply_curve(tgt, [dict(st, op=PL.REF_OPS[1])])
         mid = inside & (np.abs(x) > 1e-8)
         assert np.allclose(div.y.values[mid], (tgt.y.values / (1000.0 * x))[mid], rtol=1e-9) and div.y.unit == "", div.y.unit
@@ -6792,7 +6806,8 @@ def check_pipeline():
     assert "Δ" not in M.plain(dsub.z.sym) and M.plain(dsub.z.sym) == M.plain(PL.apply_map(mp, [PL.new_step("deriv")]).z.sym), dsub.z.sym
     assert np.allclose(dsub.z.values, PL.apply_map(mp, [PL.new_step("deriv")]).z.values, equal_nan=True, atol=1e-9), "減每條的平均不改變 dV/dI"
     cols = PL.apply_map(mp, [dict(PL.new_step("submean"), how="每欄減平均（沿慢軸）")])
-    assert M.plain(cols.z.sym).startswith("Δ"), "每欄減是真的扣背景：名稱要寫 Δ"
+    assert not M.plain(cols.z.sym).startswith("Δ"), "v2.153.0：處理不改軸的名稱（寫在標題後面）"
+    assert "Δ" not in M.plain(PL.apply_map(mp, [PL.new_step("bg")]).z.sym) and PL.short_tags([PL.new_step("bg"), PL.new_step("submean")]) == ["扣背景", "減平均"]
     assert np.allclose(np.nanmean(cols.z.values, axis=0), 0, atol=1e-12)
     assert np.allclose(cols.z.values[:, 5] - cols.z.values[:, 9], 0, atol=1e-9)   # 只剩隨慢軸變的部分
     med = PL.apply_map(mp, [dict(PL.new_step("submean"), how="每條掃描減自己的中位數")])
@@ -8261,6 +8276,34 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _cut52.set_ylabel(_cut52.get_ylabel()[:-1])
             _PN.fix_ticks(app.fig)
             assert app.gui_settings.get("layout_by") in (None, {}), app.gui_settings.get("layout_by")
+            # v2.153.0：切線圖圖例的標題可以改名（點兩下／右鍵），重畫之後還在；空白 = 恢復自動
+            _ax53 = _PN.groups(app.fig)[_kc]["main"]
+            if _ax53.get_legend() is not None and _ax53.get_legend().get_title().get_text():
+                _k53 = app._label_axes().index(_ax53)
+                _auto53 = _ax53.get_legend().get_title().get_text()
+                if root.winfo_viewable():
+                    app.canvas.draw()
+                    _bb53 = _ax53.get_legend().get_title().get_window_extent()
+                    _ev53 = type("E", (), dict(x=float(0.5 * (_bb53.x0 + _bb53.x1)), y=float(0.5 * (_bb53.y0 + _bb53.y1)), xdata=None, ydata=None,
+                                               inaxes=_ax53, button=3, key=None, dblclick=False, guiEvent=None, canvas=app.canvas))()
+                    assert app._legend_title_at(_ev53) is not None
+                    app._drag_press(_ev53)
+                    root.update()
+                    assert app._rename_win.winfo_exists() and app._rename_win._var.get() == _auto53
+                    app._rename_win._var.set("我的切線")
+                    app._rename_win._ok()
+                else:
+                    app.set_legend_title(_k53, "我的切線")
+                root.update()
+                assert _ax53.get_legend().get_title().get_text() == "我的切線"
+                app.plot()
+                _plot_done()
+                _ax53 = _PN.groups(app.fig)[_kc]["main"]
+                assert _ax53.get_legend().get_title().get_text() == "我的切線" and _ax53._lta_leg_title == "我的切線", "重畫之後還在"
+                app.set_legend_title(_k53, "")
+                _plot_done()
+                assert _PN.groups(app.fig)[_kc]["main"].get_legend().get_title().get_text() == _auto53, "空白 = 恢復自動"
+                assert "legend_title" not in (app.labels.get(app.current[app.category].name) or {})
             # v2.152.0：滑鼠停在軸名稱上 → 旁邊浮「✎ 點兩下改名」；按右鍵直接開改名的小視窗；提示的滑鼠提示一件事一行
             if root.winfo_viewable():
                 _xl52 = _PN.groups(app.fig)[0]["main"].xaxis.label
@@ -8343,7 +8386,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             from .gui import app_raw as _AR15
             _a15 = app.current[app.category]
             _v15 = app.param_vars.get(_a15.store_key, {})
-            _tagtxt = lambda: [t_.get_text() for t_ in app.fig.texts if t_.get_gid() == _AR15.TAG_GID]   # noqa: E731
+            # v2.153.0：有標題時處理接在標題後面（「…　｜ B − B₀ · 平滑 5」），角落不重複寫；沒有標題才寫在角落
+            _tagtxt = lambda: ([t_.get_text() for t_ in app.fig.texts if t_.get_gid() == _AR15.TAG_GID]   # noqa: E731
+                               or ([app.fig._lta_title_tags[1].replace(_AR15.TITLE_SEP, "", 1)] if getattr(app.fig, "_lta_title_tags", None) else []))
             if "shift" in _v15 and "smooth" in _v15:
                 _old15 = (_v15["shift"].get(), _v15["smooth"].get())
                 _set15 = dict(app.gui_settings)
@@ -8355,6 +8400,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     _t15 = app.proc_tags()
                     assert "B − B₀" in _t15 and "平滑 5" in _t15, _t15
                     assert _tagtxt() and "B − B₀" in _tagtxt()[0] and "平滑 5" in _tagtxt()[0], _tagtxt()
+                    _st53 = app.fig._suptitle.get_text() if app.fig._suptitle is not None else ""
+                    if app.fig._lta_title_tags:
+                        assert _st53.split("\n")[0].endswith(_AR15.TITLE_SEP + _tagtxt()[0]) and not app._tag_artists(app.fig), _st53
+                        assert _AR15.TITLE_SEP not in app.title_without_tags() and app.title_without_tags() in _st53
+                        app._apply_labels(app.current[app.category], app.last_items)       # 再套一次標籤：不會接兩次
+                        assert app.fig._suptitle.get_text().count(_AR15.TITLE_SEP) == 1
                     assert app.proc_chip.winfo_manager() and "B − B₀" in app.proc_chip.cget("text"), app.proc_chip.cget("text")
                     assert "平滑" in app._chip_tip()
                     assert app._name_tags() == ""                                   # 檔名預設不加
@@ -8381,13 +8432,16 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                         _seen15 = []
                         _orig15 = app._export_figure_inner
                         app._export_figure_inner = lambda fig, path, ex, dpi: (
-                            _seen15.append([t_.get_visible() for t_ in app._tag_artists(fig)]), _orig15(fig, path, ex, dpi))[1]
+                            _seen15.append([t_.get_visible() for t_ in app._tag_artists(fig)]
+                                           or [_AR15.TITLE_SEP in (fig._suptitle.get_text() if fig._suptitle is not None else "")]),
+                            _orig15(fig, path, ex, dpi))[1]
                         try:
                             app._export_figure(app.fig, os.path.join(_d15, "t.png"))
                         finally:
                             app._export_figure_inner = _orig15
                         assert _seen15 == [[False]], _seen15
                         assert all(t_.get_visible() for t_ in app._tag_artists(app.fig)), "存完畫面上的小字要回來"
+                        assert _tagtxt() == ["原始"], "存完標題後面那一段要回來"
                     finally:
                         TMP.remove(_d15)
                     # 圖上不標（設定關掉）：重畫後沒有那行字，標題旁邊的小標籤還在
@@ -12405,6 +12459,13 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert "empty" in app.tree.item(str(_r50.run_id), "tags"), "讀完才知道是空的：那一列補上變淡"
                 app._fill_tree()
                 assert "empty" in app.tree.item(str(_r50.run_id), "tags") and "還沒有資料點" in app._row_tip_text(str(_r50.run_id))[0]
+                # v2.153.0：⊞ 選單可以把還沒有資料點的 run 藏起來（記住；取消就回來）
+                assert any(x_.startswith("藏起還沒有資料點的 run（現在 ") for x_ in _menu_labels(app.tree_cols_menu_build()))
+                _n53 = len(app.tree.get_children())
+                app.set_hide_empty(True)
+                assert not app.tree.exists(str(_r50.run_id)) and len(app.tree.get_children()) < _n53 and app.gui_settings["hide_empty"] is True
+                app.set_hide_empty(False)
+                assert app.tree.exists(str(_r50.run_id)) and len(app.tree.get_children()) == _n53
             finally:
                 app.empty_runs().discard(_r50.run_id)
                 app._fill_tree()

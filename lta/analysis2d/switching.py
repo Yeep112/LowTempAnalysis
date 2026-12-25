@@ -224,8 +224,9 @@ def switching(fig, items, p):
         elif not auto:                                     # v2.150.0：門檻設太高（Ic 小的地方量到的是 V = R·I 碰到門檻的電流）→ 提醒＋一鍵改
             note, act, hrows = threshold_check(I, V, Icp, Icn, p["thr"], sm, bool(p["negative"]), win, bg)
             if note:
-                lines.append(note + "（右上圖空心的點）；不想管門檻可以改用「斜率變化最大」")
-                actions.append(act)
+                lines.append(note + ("（右上圖空心的點）；不想管門檻可以改用「斜率變化最大」" if act else "（右上圖空心的點）"))
+                if act:
+                    actions.append(act)
                 hollow_points(ax2, S, [Icp / cs, (Icn / cs) if ln_n is not None else None], hrows,
                               [ln_p.get_color(), ln_n.get_color() if ln_n is not None else "C1"])
                 if ax2.get_legend() is not None:

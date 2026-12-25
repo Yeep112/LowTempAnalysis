@@ -2967,6 +2967,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             else:
                 self.fig.suptitle(auto, fontsize=11, wrap=True)
         self._drop_dup_titles()
+        self.tags_into_title(custom)                                     # v2.153.0：做了哪些處理接在標題後面
         line = self.snap_fig_line(items)                                 # ⓘ 儀器設定「加到圖上」：標題下面一行
         if line:
             st = getattr(self.fig, "_suptitle", None)
@@ -2981,6 +2982,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             k = int(idx)
             if k < len(axes) and axes[k].get_legend() is not None:
                 self._place_legend(axes[k].get_legend(), axes[k], *pos)
+        self._apply_legend_titles(ov)                                   # v2.153.0：改過的圖例標題
         for idx, names in (ov.get("legend_names") or {}).items():      # 點兩下圖例改的名字（只改這張圖）
             k = int(idx)
             leg = axes[k].get_legend() if k < len(axes) else None
@@ -3208,6 +3210,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self.plot()
         def restore_legend_names():
             ov.pop("legend_names", None)
+            ov.pop("legend_title", None)
             self._save_per_run()
             self.plot()
         ttk.Button(bf, text="圖例名稱恢復自動", style="Ghost.TButton", command=restore_legend_names).pack(
@@ -8453,6 +8456,99 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 continue
         return None
 
+    def _legend_title_at(self, event):
+        """滑鼠底下的圖例標題 → (legend, ax, 軸序號) 或 None。"""
+        hit = self._legend_at(event)
+        if hit is None:
+            return None
+        leg, ax = hit
+        t = leg.get_title()
+        try:
+            if t.get_text() and t.get_visible() and t.get_window_extent().contains(event.x, event.y):
+                axes = self._label_axes()
+                return leg, ax, (axes.index(ax) if ax in axes else None)
+        except Exception:
+            _swallowed()
+        return None
+
+    def set_legend_title(self, k, value):
+        """第 k 張圖的圖例標題改成 value（空白 = 恢復自動）；記在這個功能。圖例重畫（例如切線圖加一條線）也照這個名字。"""
+        a = self.current[self.category]
+        ov = self.labels.setdefault(a.name, {})
+        d = dict(ov.get("legend_title") or {})
+        if value:
+            d[str(k)] = value
+        else:
+            d.pop(str(k), None)
+        if d:
+            ov["legend_title"] = d
+        else:
+            ov.pop("legend_title", None)
+        self._save_per_run()
+        if value:
+            self._apply_legend_titles(ov)
+            self._relayout_next()
+            self.canvas.draw_idle()
+        else:
+            self.plot()
+
+    def _apply_legend_titles(self, ov):
+        axes = self._label_axes()
+        for idx, title in (ov.get("legend_title") or {}).items():
+            k = int(idx)
+            if k >= len(axes) or not title:
+                continue
+            axes[k]._lta_leg_title = self._label_value(title)      # 功能之後重畫圖例（切線加一條）時用這個
+            leg = axes[k].get_legend()
+            if leg is not None:
+                leg.set_title(axes[k]._lta_leg_title, prop=leg.get_title().get_fontproperties())
+
+    def _rename_legend_title(self, lt):
+        """小視窗改圖例的標題（空白 = 恢復自動）。"""
+        leg, ax, k = lt
+        if k is None:
+            return None
+        a = self.current[self.category]
+        saved = ((self.labels.get(a.name) or {}).get("legend_title") or {}).get(str(k), "")
+        win = tk.Toplevel(self.root)
+        win.title("改圖例的標題")
+        win.configure(bg=T.CARD)
+        try:
+            win.transient(self.root)
+        except Exception:
+            _swallowed()
+        tk.Label(win, text=f"✎ 圖例的標題（第 {k + 1} 張圖）", bg=T.CARD, fg=T.ACCENTS[self.category]["text"],
+                 font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
+        var = tk.StringVar(value=saved or leg.get_title().get_text())
+        ent = ttk.Entry(win, textvariable=var, width=44, font=T.font(11))
+        ent.pack(fill="x", padx=12)
+        tk.Label(win, text="這個功能的這張圖都用這個名字；可以用 $...$ 寫數學式，例如 $dV/dI$ @ $B_\\perp$ (mT)", bg=T.CARD, fg=T.FAINT,
+                 font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(4, 0))
+        err = tk.Label(win, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), justify="left", anchor="w")
+        err.pack(fill="x", padx=12)
+
+        def ok(e=None, value=None):
+            from ..core import mathsafe as MS
+            v = var.get().strip() if value is None else value
+            if not MS.ok(v):
+                err.configure(text=f"⚠ 這個數學式看不懂。{MS.HINT}")
+                return "break"
+            win.destroy()
+            self.set_legend_title(k, v)
+            self.status(f"圖例的標題已改成「{v}」" if v else "圖例的標題已恢復自動", "ok")
+        bf = tk.Frame(win, bg=T.CARD)
+        bf.pack(fill="x", padx=12, pady=10)
+        ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bf, text="恢復自動", style="Ghost.TButton", command=lambda: ok(value="")).pack(side="right", padx=6)
+        ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
+        ent.bind("<Return>", ok)
+        win.bind("<Escape>", lambda e: win.destroy())
+        ent.focus_set()
+        ent.icursor("end")
+        win._ok, win._var = ok, var
+        self._rename_win = win
+        return win
+
     def _rename_legend(self, lh):
         """點兩下圖例的一項：改這一筆資料的名字（所有圖都用）或只改這張圖的圖例。"""
         leg, ax, k, t, orig = lh
@@ -8590,7 +8686,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         what = self.LABEL_NAMES.get(key, key) + ("" if k is None else f"（第 {k + 1} 張圖）")
         tk.Label(win, text=f"✎ {what}", bg=T.CARD, fg=T.ACCENTS[self.category]["text"],
                  font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
-        var = tk.StringVar(value=saved or text.get_text())
+        var = tk.StringVar(value=saved or (self.title_without_tags(text.get_text()) if key == "suptitle" else text.get_text()))
         ent = ttk.Entry(win, textvariable=var, width=44, font=T.font(11))
         ent.pack(fill="x", padx=12)
         scope = tk.StringVar(value="plot" if own_v else self.label_scope())
@@ -8681,6 +8777,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _drag_press(self, event):
         if str(getattr(self.toolbar, "mode", "")):
             return
+        if getattr(event, "dblclick", False) or event.button == 3:       # v2.153.0：圖例的標題（切線圖的「dV/dI @ B⊥ (mT)」那一行）點兩下／右鍵 → 改名
+            lt = self._legend_title_at(event)
+            if lt is not None and (event.button == 3 or event.button == 1):
+                self._rename_legend_title(lt)
+                return
         if event.button == 1 and getattr(event, "dblclick", False):      # 點兩下圖例的一項 → 改名
             lh = self._legend_text_at(event)
             if lh is not None:

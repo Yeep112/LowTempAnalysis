@@ -29,6 +29,7 @@ def _legend_outside(fig):
         return False
 RAW_TEXT = "原始"
 TAG_SEP = " · "
+TITLE_SEP = "　｜ "         # 整張圖的標題和後面接的處理之間
 
 
 def tags_text(tags, raw=False):
@@ -217,6 +218,35 @@ class RawMixin:
 
     def _tag_artists(self, fig):
         return [t for t in fig.texts if t.get_gid() == TAG_GID]
+
+    def tags_into_title(self, custom=False):
+        """v2.153.0（使用者 2026-12-25「減平均等外加修飾功能可以顯示在標題，接續原本標題一直往後加上去」）：
+        做了哪些處理（減平均、扣背景、微分、平滑…）接在整張圖標題的後面：「run 451 · 名稱　｜ 減平均 · 微分」，角落那行小字就不寫了。
+        沒有標題、或標題是自己改過的（不動使用者打的字）→ 照舊寫在角落。⚙ 設定關掉「圖上標出處理」→ 都不寫。
+        存圖時設定不留這行字：_export_figure 會暫時把後面那一段拿掉。回傳有沒有接上去。"""
+        fig = self.fig
+        fig._lta_title_tags = None
+        text = getattr(fig, "_lta_proc_tags", "")
+        st = getattr(fig, "_suptitle", None)
+        if not text or custom or not self.tags_on_figure() or st is None or not st.get_text().strip():
+            return False
+        suffix = TITLE_SEP + text
+        base = st.get_text()
+        if suffix not in base:
+            st.set_text(base + suffix)
+            st.set_wrap(True)
+        fig._lta_title_tags = (st, suffix)
+        for t in self._tag_artists(fig):
+            t.remove()
+        return True
+
+    def title_without_tags(self, text=None):
+        """標題去掉後面接的處理（改標題的小視窗預填用：不然按確定會把那一段也存成自己打的標題）。"""
+        tt = getattr(self.fig, "_lta_title_tags", None)
+        if text is None:
+            st = getattr(self.fig, "_suptitle", None)
+            text = st.get_text() if st is not None else ""
+        return text.replace(tt[1], "", 1) if tt else text
 
     def _name_tags(self):
         """預設檔名後面要不要加處理（⚙ 設定 →「資料與輸出」，預設不加）。"""

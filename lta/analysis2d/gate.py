@@ -303,8 +303,9 @@ def ic_vs_gate(fig, items, p):
         note, act, hrows = threshold_check(I, smooth_rows(V, p["smooth"]), Icp, -Icn, p["thr_uV"], 0, bool(p["negative"]), None, bg_on(p),
                                    key="thr_uV", unit="μV", scale=1e-6)
         if note:
-            extra.append(note + "（右圖空心的點）；不想管門檻可以把方法改成「dV/dI 峰值」")
-            actions.append(act)
+            extra.append(note + ("（右圖空心的點）；不想管門檻可以把方法改成「dV/dI 峰值」" if act else "（右圖空心的點）"))
+            if act:
+                actions.append(act)
             cols = [ln_.get_color() for ln_ in ax2.get_lines()[:2]]
             hollow_points(ax2, S, [Icp / v.f_scale, (-Icn / v.f_scale) if p["negative"] else None], hrows, cols + ["C1"])
     ax2.legend(fontsize=8)

@@ -778,20 +778,14 @@ def axis_after(y_axis, x_axis, steps, values):
         elif k == "ref" and ref_run(st) is not None:
             if _ref_is_div(st):
                 sym, unit, order = f"{M.plain(sym)} / {M.plain(sym)}(run {ref_run(st)})", "", 99
-            elif order == 0:
-                sym = f"Δ{M.plain(sym)}" if "$" not in sym and not M.plain(sym).startswith("Δ") else sym
+            # v2.153.0（使用者 2026-12-25）：減參考、扣背景、減平均都不改軸的名稱（V 還是 V、微分後是 dV/dI）；
+            # 做了哪些處理寫在整張圖的標題後面（app_raw.tags_into_title）
         elif k == "log":
             sym, unit, name, order = f"log₁₀|{M.plain(sym)}|", "", f"log_{name}", 99
         elif k == "abs" and unit:
             sym = f"|{M.plain(sym)}|"
         elif k == "norm":
             sym, unit, order = f"{M.plain(sym)} (norm.)", "", 99
-        elif k == "bg" and order == 0:
-            sym = f"Δ{M.plain(sym)}" if "$" not in sym else sym
-        elif k == "submean" and order == 0 and _is_col(st):
-            # v2.152.0（使用者 2026-12-25「不用寫 ΔV…其實就是 V，微分後就是 dV/dI」）：每條掃描減自己的平均只是整條平移，名稱照舊（V、dV/dI）；
-            # 每欄減、整張扣平面是真的扣掉一個隨位置變的背景，才寫 Δ
-            sym = f"Δ{M.plain(sym)}" if "$" not in sym and not M.plain(sym).startswith("Δ") else sym
         elif k == "symx":
             pass
         if order == 99:

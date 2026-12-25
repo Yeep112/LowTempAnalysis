@@ -13,6 +13,29 @@
 （目前沒有）
 
 
+## v2.153.0（2026-12-25，低溫分析的對話）— 處理接在標題後面（軸名稱都不寫 Δ）、圖例標題改名、藏起空的 run、雜訊大時的門檻提醒
+
+使用者 23:04 把 v2.152.0 之後那張清單的 1～4 貼回來，加一句「減平均等外加修飾功能 可以顯示在標題 接續原本標題一直往後加上去 讓我清楚就可以了」
+（= 第 2 項的答案：軸名稱不用寫 Δ，做了什麼寫在標題）。開工時 v2.152.0 還沒收；推之前使用者收了，rebase 到 main（v2.152.0 簽章）上。
+- **推之前**：本機完整自我測試 336 s、小螢幕 1024×768 346 s 都過；`updategate.look_at` 對 main：要問的 0 項。
+- **處理接在標題後面**（`gui/app_raw.py` `tags_into_title`、`title_without_tags`、`TITLE_SEP`；`app._apply_labels` 在 `_drop_dup_titles` 之後叫）：
+  `fig._lta_proc_tags`（`_draw_proc_tags` 本來就會算）接在 `fig._suptitle` 後面，角落那個 `TAG_GID` 的字拿掉；`fig._lta_title_tags = (Text, 接上去的那一段)`。
+  沒有標題／自己改過的標題（`custom`）／設定 `proc_tags` 關掉 → 不接（前兩種照舊寫角落）。再套一次標籤不會接兩次。
+  存圖不留（`proc_tags_save` 關）：`_export_figure` 暫時把那一段拿掉、存完放回。改標題的小視窗預填用 `title_without_tags`（不然按確定會把那一段存成自己的標題）。
+  另外開的視窗（`app_output` 的 `_render(fig…)`）沒有走 `_apply_labels`，照舊是角落小字。
+- **軸名稱都不寫 Δ**（`core/pipeline.py` `axis_after`）：`bg`、`ref`（相減）、`submean`（含每欄、扣平面）都不改 sym；相除（`ref` ÷）照舊寫「V / V(run N)」（單位都沒了，是不同的量）。
+- **圖例標題改名**（`app._legend_title_at`、`_rename_legend_title`、`set_legend_title`、`_apply_legend_titles`）：存在 `labels[功能]["legend_title"][軸序號]`；
+  套用時順便設 `ax._lta_leg_title`，`_common.map_with_cut` 三個重畫切線圖例的地方先看它（加一條切線不會變回自動的）。「圖例名稱恢復自動」也會清掉。
+- **藏起空的 run**：`gui_settings["hide_empty"]`、`_visible_runs` 過濾（`live_run_id()` 那一筆不藏）、⊞ 選單的勾選（`set_hide_empty`）。
+- **雜訊大時的門檻提醒**（`_common.threshold_floor`，`threshold_check` 在 `threshold_too_high` 沒結果時叫；`bg` 開著不做）：
+  條件 = 門檻 ÷ 2 < 8σ（降不了）＋「門檻 ÷ R_N」≥ 最大 Ic 的一成＋Ic ≤ 1.3 × 它的列 ≥ 3 列且 ≥ 一成。R_N = 各列 |I| ≥ 80 % 那段斜率的中位數。沒有一鍵動作。
+  **先驗證的結果**（161 × 401 編的 Fraunhofer，Ic0·R = 1 mV、門檻 0.5 mV）：雜訊 20／40／100 µV 時，斜率法（平滑 0／5／11 點都試了）在谷的地方
+  九成位數誤差 = Ic0 的 136～191 %（中位數 3～70 %），門檻法是固定偏大 25～39 %。所以不建議、也不提供「改用斜率法」。
+  新的提醒在同樣的資料：R_N 差 < 2 %、門檻 ÷ R_N 差 < 2 %、真正 Ic 很小的列全部標到；Ic0·R = 10 mV（門檻 ÷ R 只有 5 %）不提；雜訊小時走原本「一鍵改」那條。
+- 測試：`check_pipeline`（不寫 Δ）、`check_threshold_too_high`（`threshold_floor` 的真值、安靜的情況、功能裡沒有一鍵改）、介面（標題接上去／不接兩次／存圖不留／
+  圖例標題右鍵改名、重畫還在、恢復自動／藏起空的 run）。
+- **還沒做**：門檻法先平滑 V 再判斷（Ic vs B 的門檻法沒有平滑；加了雜訊大的資料就能降門檻，但會改數字，要先問）；另外開的視窗也把處理接在標題後面；框跟著峰移動。
+
 ## v2.152.0（2026-12-25，低溫分析的對話）— 減平均不寫 ΔV、軸名稱改名更好找、色條名稱不重複、上下排每個功能各記、Ic vs Vg 門檻檢查＋空心點
 
 使用者 22:19 把 v2.151.0 之後那張清單 5 項整張貼回來，加一句「要能手動更改軸的名稱 不用寫ΔV vs I 其實就是V vs I 微分後就是dV vs dI」。接在還沒收的 v2.151.0 後面。

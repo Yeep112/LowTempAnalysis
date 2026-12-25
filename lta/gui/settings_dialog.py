@@ -574,10 +574,10 @@ class SettingsDialog:
                         variable=self.png_prov).pack(anchor="w")
         # v2.115.0：圖上的處理標籤（「原始」、「平滑 5 · 扣背景 · B − B₀」）
         self.proc_tags = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags", True))
-        ttk.Checkbutton(f, text="圖的右上角用小字標出有作用的處理（平滑、扣背景、B − B₀…；原始資料模式標「原始」）",
+        ttk.Checkbutton(f, text="圖上標出有作用的處理（減平均、平滑、扣背景、B − B₀…；原始資料模式標「原始」）：接在標題後面，沒有標題時寫在右上角",
                         variable=self.proc_tags).pack(anchor="w")
         self.proc_tags_save = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags_save", True))
-        ttk.Checkbutton(f, text="存圖、複製圖時也留著這行小字（關掉 = 只在畫面上看得到）",
+        ttk.Checkbutton(f, text="存圖、複製圖時也留著這些字（關掉 = 只在畫面上看得到）",
                         variable=self.proc_tags_save).pack(anchor="w")
         self.proc_tags_name = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags_name", False))
         ttk.Checkbutton(f, text="存圖的預設檔名後面加上處理（例如 run9_色圖_平滑5_扣背景.png、…_原始.png）",

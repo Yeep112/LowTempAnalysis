@@ -209,6 +209,9 @@ class RunsMixin:
             runs = [r for r in runs if marks.get(r.run_id) == "star"]
         if getattr(self, "hide_x_var", None) is not None and self.hide_x_var.get():
             runs = [r for r in runs if marks.get(r.run_id) != "x"]
+        if self.gui_settings.get("hide_empty"):               # v2.153.0：藏起還沒有資料點的 run（⊞ 選單勾；正在量的那一筆不藏）
+            live = self.live_run_id() if self.db else None
+            runs = [r for r in runs if r.run_id == live or not self.run_is_empty(r)]
         dv = self.dir_var.get() if getattr(self, "dir_var", None) is not None else self.DIR_FILTERS[0]
         if dv != self.DIR_FILTERS[0]:                        # 只看 B⊥ / 只看 B∥
             want = "perp" if "⊥" in dv else "inplane"
@@ -1090,9 +1093,21 @@ class RunsMixin:
             m.add_checkbutton(label=hd + ("（視窗太窄先收起來了：再勾一次就一直顯示）" if c in hidden else ""), variable=v,
                               command=lambda c=c, v=v, h=c in hidden: self.set_tree_col(c, True if h else v.get()))
         m.add_separator()
+        n_empty = sum(1 for r in self._bucket_runs() if self.run_is_empty(r))
+        hv = tk.BooleanVar(value=bool(self.gui_settings.get("hide_empty")))
+        m.add_checkbutton(label=f"藏起還沒有資料點的 run（現在 {n_empty} 筆）", variable=hv, command=lambda: self.set_hide_empty(hv.get()))
+        m._hide_empty_var = hv
         m.add_command(label="欄寬回到自動", command=self.reset_col_widths)
         self._cols_menu = m                             # 測試用
         return m
+
+    def set_hide_empty(self, on):
+        """清單藏起還沒有資料點的 run（變淡的那些；正在量的那一筆照樣顯示）。記住。"""
+        self.gui_settings["hide_empty"] = bool(on)
+        ST.save_settings(self.gui_settings)
+        self._fill_tree()
+        n = sum(1 for r in self._bucket_runs() if self.run_is_empty(r))
+        self.status(f"清單藏起 {n} 筆還沒有資料點的 run（⊞ 取消勾選就回來）" if on else "還沒有資料點的 run 顯示回來（變淡的那些）", "ok")
 
     def tree_cols_menu(self, x=0, y=0):
         """清單的欄位標題按右鍵（或按搜尋列的 ⊞）：勾要顯示哪些欄（點數、每步、時間、量了多久、標籤…）；記住。"""
