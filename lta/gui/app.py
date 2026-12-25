@@ -3582,6 +3582,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                          font=T.font(8, "underline"))
             b.pack()
             b.bind("<Button-1>", lambda e: self.show_all_panels())
+        # v2.151.0（使用者 2026-12-25「多張圖 放上下挺好的」）：上下排／左右排直接在這裡切，不用進「▦ 多張圖・大小」找
+        stacked = self.plot_style.get("layout") == ST.LAYOUTS[1]
+        b = self._stack_btn = tk.Label(flow.group(), text="⇆ 改左右排" if stacked else "⇅ 改上下排", cursor="hand2", bg=T.SUBTLE, fg=T.TEXT,
+                                       font=T.font(8), padx=T.px(6), pady=T.px(1))
+        b.pack()
+        b.bind("<Button-1>", lambda e: self.toggle_stack())
+        Tooltip(b, ("現在多張圖是上下排。點一下改回左右並排。" if stacked else "現在多張圖是左右並排。點一下改成上下排：每張圖都用整個寬度，色圖和切線的橫軸比較好讀。")
+                + "\n會記住，所有功能都一樣；也可以在「▦ 多張圖・大小」選（那裡還有「縮放填滿視窗」）。")
         if not self._bar_inline["strip"]:
             self._pack_bar("strip")
         self._place_bars_later()
@@ -3592,6 +3600,12 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             except tk.TclError:
                 pass
         self._thumb_job = self.root.after(400, self._grab_panel_thumbs)
+
+    def toggle_stack(self):
+        """多張圖：上下排 ↔ 左右並排（改的就是「▦ 多張圖・大小」的那個選項，會記住）。"""
+        new = ST.LAYOUTS[0] if self.plot_style.get("layout") == ST.LAYOUTS[1] else ST.LAYOUTS[1]
+        self.style_vars["layout"].set(new)
+        self.status("多張圖改成上下排（每張用整個寬度；再點一次改回左右並排）" if new == ST.LAYOUTS[1] else "多張圖改回左右並排", "ok")
 
     PANEL_THUMB_H = 16          # 多張圖開關上的小縮圖高度（px，再乘螢幕縮放）
 

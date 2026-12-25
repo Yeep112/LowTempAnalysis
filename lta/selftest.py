@@ -4320,6 +4320,10 @@ def check_empty_run():
     assert RC.get(c2, i2) == i2.ranges
     assert not is_empty(d2) and is_empty(Dataset(run_id=9, info=i2, data={k_: v_[:0] for k_, v_ in d2.data.items()}, units=u2,
                                                  dependents=["V"], setpoints=["B", "I"]))
+    from .analysis2d.color_map import grid_line                        # v2.151.0：色圖文字結果的格點那一行
+    gl = grid_line(Bg.reshape(21, 101) * 1e3, Ig.reshape(21, 101) * 1e9, "$B_\\perp$ (mT)", "$I$ (nA)")
+    assert gl.startswith("21 條 × 101 點") and "每步 0.1 mT" in gl and "每步 20 nA" in gl and "-1 ~ 1 mT" in gl, gl
+    assert grid_line(np.zeros((0, 0)), np.zeros((0, 0)), "B", "I") == "" and "每步" not in grid_line(np.ones((1, 1)), np.ones((1, 1)), "B (T)", "I (A)")
     return "有點的照畫、沒有點的寫「還沒有資料點」；全部沒有 → 中文說明；空的 run 認得出來；2D 一條幾點記得住"
 
 
@@ -8142,6 +8146,24 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.show_all_panels()
             _plot_done()
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
+            # v2.151.0：「多張圖：」那一列直接切上下排／左右排（色圖和切線各佔整個寬度）；文字結果寫格點和每步
+            from .gui import style as _ST51
+            assert app.plot_style.get("layout") == _ST51.LAYOUTS[0] and "上下排" in app._stack_btn.cget("text")
+            _sp51 = [a_.get_subplotspec() for a_ in (_PN.groups(app.fig)[0]["main"], _PN.groups(app.fig)[1]["main"])]
+            app.toggle_stack()
+            root.update()
+            _plot_done()
+            assert app.plot_style.get("layout") == _ST51.LAYOUTS[1] and app.gui_settings["style"]["layout"] == _ST51.LAYOUTS[1]
+            assert "左右排" in app._stack_btn.cget("text")
+            _g51 = _PN.groups(app.fig)
+            _b0, _b1 = _g51[0]["main"].get_position(), _g51[1]["main"].get_position()
+            assert _b1.y1 < _b0.y0 + 0.02 and abs(_b0.x0 - _b1.x0) < 0.15, ("上下排：切線圖在色圖下面", _b0, _b1)
+            app.toggle_stack()
+            root.update()
+            _plot_done()
+            assert app.plot_style.get("layout") == _ST51.LAYOUTS[0]
+            _g51 = _PN.groups(app.fig)
+            assert _g51[1]["main"].get_position().x0 > _g51[0]["main"].get_position().x1 - 0.02 or getattr(app, "_auto_stacked", False), "改回左右並排"
             # v2.130.0（使用者 2026-12-24）：3D 瀑布圖收起來 → 色圖上標 3D 線位置的虛線也要不見；一筆一張的記的是哪一筆 run
             app.features.select("3D 瀑布圖（每條掃描一條線）")
             _plot_done()
@@ -8159,6 +8181,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             _kc = app.cut_panel_index()
             assert _kc is not None and "✂ 切線圖" in _PN.groups(app.fig)[_kc]["short"]
+            assert "條 × " in app.result.text and "每步" in app.result.text, app.result.text[:200]      # v2.151.0：文字結果寫格點和每步
             assert app.toggle_cut_panel() is False
             _plot_done()
             _gc = _PN.groups(app.fig)
@@ -9428,6 +9451,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             try:
                 app._update_live_badge()
                 assert app._live_text.startswith("● 量測中… run ") and "秒更新" in app._live_text, app._live_text
+                # v2.151.0：「● 量測中…」排在圖的下面（圖的外面），不是貼在圖上——以前剛好蓋住最下面那張圖的 X 軸名稱
+                root.update()
+                assert app._live_lab.winfo_manager() == "pack" and app._live_lab.master is app._panel_host.master
+                if root.winfo_viewable():
+                    assert app._live_lab.winfo_rooty() >= app._panel_host.winfo_rooty() + app._panel_host.winfo_height() - 1, "不能疊在圖上"
                 # 已量多久、還要多久（使用者 2026-12-16）：自己填總點數 → 寫幾 %、還要約…；清掉回到自動
                 _r_live = app._live_ids[0]
                 _n_live = app.db.info(_r_live).n_points
@@ -9463,6 +9491,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 del app._export_figure_inner
             app._update_live_badge()
             assert app._live_text == "" and not [a_ for a_ in _ax_live.lines if a_.get_gid() == "lta_live"]
+            root.update()
+            assert not app._live_lab.winfo_manager(), "量完了：那一列收起來，高度還給圖"
             # ⓘ 儀器設定「加到圖上」：標題下面一行；「當清單的一欄」：背景讀、可以篩選
             app.set_snap_on_fig(("lockin", "frequency"), True, replot=False)
             assert app.snap_fig_line(app.last_items) == "frequency = 17.77 Hz", app.snap_fig_line(app.last_items)

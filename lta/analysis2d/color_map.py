@@ -104,8 +104,7 @@ def value_map(fig, items, p):
                             suggest=None if sw else _suggest(v), zero_cut=_zero_cut(v, sw))
     _mark_last(fig, v.S, sw)
     _sym_ylim(fig, p, sw)
-    text = (f"run {it.run_id}  {it.info.mode_short}：{v.S.shape[0]} × {v.S.shape[1]} 點，"
-            f"{plain(v.s_label)} {v.s_axis.min():.4g} ~ {v.s_axis.max():.4g}\n{v.note}")
+    text = f"run {it.run_id}  {it.info.mode_short}：{grid_line(v.S, v.F, v.s_label, v.f_label)}\n{v.note}"
     return Result(text=text, on_click=on_click, hint=CUT_HINT if on_click else "",
                   curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p), actions=shift_actions(v),
                   section_status=b0_status(v))
@@ -122,6 +121,28 @@ DERIV_TAIL = [
 ]
 
 
+def grid_line(S, F, s_label, f_label):
+    """文字結果的一行：幾條 × 一條幾點、兩個軸各自的範圍和每步（v2.151.0；量測中看得到已經量到哪裡）。"""
+    S, F = np.asarray(S, float), np.asarray(F, float)
+    if S.ndim != 2 or S.size == 0:
+        return ""
+
+    def one(v, label):
+        v = v[np.isfinite(v)]
+        if not len(v):
+            return ""
+        name, _, unit = plain(label).partition(" (")
+        unit = unit.rstrip(")")
+        st = np.abs(np.diff(v))
+        st = st[st > 0]
+        step = f"，每步 {np.median(st):.3g} {unit}".rstrip() if len(st) else ""
+        return f"{name} {v.min():.4g} ~ {v.max():.4g} {unit}".rstrip() + step
+    with np.errstate(all="ignore"):
+        slow = np.nanmedian(S, axis=1) if S.shape[1] else np.array([])
+    parts = [x for x in (one(slow, s_label), one(F[0], f_label)) if x]
+    return f"{S.shape[0]} 條 × {S.shape[1]} 點　" + "；".join(parts)
+
+
 def _deriv_map(fig, items, p, axis, order):
     it = items[0]
     v = load_view(it, p.get("shift", False), p.get("b0_thr", 0.5), p.get("x0"), bg=bg_on(p),
@@ -131,6 +152,7 @@ def _deriv_map(fig, items, p, axis, order):
                                                 it.info.exp_name)                  # 先微分（對 V_g）再換軸
     if p.get("positive_only"):
         D = np.where(F > 0, D, np.nan)
+    grid = grid_line(S, F, s_label, f_label)
     S_last = np.asarray(S)
     S, F, D, s_label, f_label, sw = _swap(p, S, F, D, s_label, f_label)
     ax_r = D_AXES_OLD.get(axis, axis)
@@ -152,7 +174,7 @@ def _deriv_map(fig, items, p, axis, order):
     _sym_ylim(fig, p, sw)
     if p.get("positive_only") and fig.axes:
         (fig.axes[0].set_xlim(left=0) if sw else fig.axes[0].set_ylim(bottom=0))
-    note = "\n".join(x for x in (v.note, gnote) if x)
+    note = "\n".join(x for x in (grid, v.note, gnote) if x)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{note}",
                   on_click=on_click, curves=getattr(on_click, "curve_info", None),
                   hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=shift_actions(v),

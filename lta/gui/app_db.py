@@ -1256,21 +1256,22 @@ class DbMixin:
             self._eta_job = None
 
     def _update_live_badge(self):
-        """圖的左下角：正在量的那筆標「● 量測中…」（不會存進圖檔、不會被複製）。"""
+        """圖的正下方（圖的外面）：正在量的那筆標「● 量測中…」（不會存進圖檔、不會被複製）。
+        v2.151.0：以前貼在圖的左下角 → 剛好蓋住最下面那張圖的 X 軸名稱（使用者 2026-12-25 的截圖：色圖下面的「B⊥ (mT)」看不到）。"""
         ids = [r for r in self._plotted_ids() if self._run_in_progress(r)] if self.db is not None else []
         self._draw_live_scan(bool(ids))
         lab = getattr(self, "_live_lab", None)
         if not ids:
             if lab is not None:
                 try:
-                    lab.place_forget()
+                    lab.pack_forget()
                 except tk.TclError:
                     pass
             self._live_text = ""
             self._live_ids = []
             return
         if lab is None:
-            lab = self._live_lab = tk.Label(self.canvas.get_tk_widget(), text="", bg="#fff7ed", fg="#c2410c",
+            lab = self._live_lab = tk.Label(self._panel_host.master, text="", bg="#fff7ed", fg="#c2410c",
                                             font=T.font(8, "bold"), padx=T.px(6), pady=T.px(1), bd=1, relief="solid")
             self._live_tip = Tooltip(lab, "")
             lab.bind("<Button-3>", lambda e: self._eta_menu(e))
@@ -1289,8 +1290,8 @@ class DbMixin:
         self._eta_schedule()
         try:
             lab.configure(text=self._live_text)
-            lab.place(relx=0, rely=1, x=T.px(4), y=-T.px(4), anchor="sw")   # 左下角：不蓋住標題（使用者 12-16 截圖）
-            lab.lift()
+            if not lab.winfo_manager():                    # 排在圖的前面 = 先拿到位置，圖讓出這一列的高度（不蓋住任何東西）
+                lab.pack(side="bottom", anchor="w", padx=T.px(4), pady=(T.px(1), T.px(2)), before=self._panel_host)
         except tk.TclError:
             pass
 
