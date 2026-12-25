@@ -2065,6 +2065,19 @@ def check_peak_width():
     assert W.get_at(W.set_at(o9, g9[1], "", sx), g9[1], sx) == "" and W.get_at("none", g9[2], sx) is None and W.get_at("none+", g9[0], sx) == ""
     h9 = W.set_at(W.set_at("", g9[0], "11 μA ~ 13 μA", sx), g9[2], "199 μA ~ 201 μA", sx)
     assert np.allclose(W.get_half(h9, g9[0], sx), (11e-6, 13e-6)) and np.allclose(W.get_half(h9, g9[2], sx), (199e-6, 201e-6)) and W.get_half(h9, g9[1], sx) is None
+    # v2.154.0：圖例換排法重做（4 欄 → 1 欄）：名字、改過的名字、藏起來的樣子、標題都要照舊
+    from matplotlib.figure import Figure as _F54
+    from .analysis1d._common import relegend
+    axl = _F54().add_subplot(111)
+    for k_ in range(6):
+        axl.plot([0, 1], [k_, k_], label=f"{k_} K")
+    lg0 = axl.legend(ncol=4, title="溫度")
+    lg0.get_texts()[2].lta_orig = "2 K"
+    lg0.get_texts()[2].set_text("我改的")
+    lg0.get_texts()[4].set_alpha(0.3)
+    lg1 = relegend(axl, lg0, ncol=1)
+    assert lg1 is axl.get_legend() and lg1._ncols == 1 and [t_.get_text() for t_ in lg1.get_texts()] == ["0 K", "1 K", "我改的", "3 K", "4 K", "5 K"]
+    assert lg1.get_texts()[2].lta_orig == "2 K" and lg1.get_texts()[4].get_alpha() == 0.3 and lg1.get_title().get_text() == "溫度"
     # v2.150.0：拖框的邊
     assert W.move_edge("A: 10 μA ~ 40 μA", "A", "hi", 50e-6, sx, u9) == "A: 10 μA ~ 50 μA"
     assert W.move_edge("A: 10 μA ~ 40 μA", "A", "lo", 60e-6, sx, u9) == "A: 40 μA ~ 60 μA", "拖過另一邊 = 兩邊對調"
@@ -13094,6 +13107,57 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.plot()
             _plot_done()
             assert "略過" not in app.result.text and "半高寬" in app.result.text
+            # v2.154.0：圖的大小沒有跟上畫面（使用者的截圖：圖只佔左邊七成、右邊空白）→ 自己發現、調回來、記一筆
+            from .core import quiet as _Q54
+            if root.winfo_viewable():
+                _cw54 = app.canvas.get_tk_widget()
+                root.update()
+                _ww54, _hh54 = _cw54.winfo_width(), _cw54.winfo_height()
+                assert app._check_fig_size() is False, "大小一樣的時候不動"
+                app.fig.set_size_inches(0.7 * _ww54 / app.fig.dpi, _hh54 / app.fig.dpi, forward=False)
+                assert app._check_fig_size() is False and app.__dict__.get("_size_job") is not None, "第一次量到不一樣：先等一下再量"
+                root.after_cancel(app._size_job)
+                _n54 = _Q54.SITES.get(("app._check_fig_size", 0), {}).get("n", 0)
+                assert app._check_fig_size((_ww54, _hh54)) is True
+                root.update()
+                assert abs(app.fig.bbox.width - _ww54) <= 2 and abs(app.fig.bbox.height - _hh54) <= 2, (app.fig.bbox.size, _ww54, _hh54)
+                assert _Q54.SITES[("app._check_fig_size", 0)]["n"] == _n54 + 1 and "不一樣" in _Q54.SITES[("app._check_fig_size", 0)]["err"]
+                app._exporting = True                                   # 存圖時大小是暫時改的：不動
+                app.fig.set_size_inches(0.7 * _ww54 / app.fig.dpi, _hh54 / app.fig.dpi, forward=False)
+                assert app._check_fig_size((_ww54, _hh54)) is False and app.fig.bbox.width < 0.75 * _ww54
+                app._exporting = False
+                assert app._check_fig_size((_ww54, _hh54)) is True
+                root.update()
+                _plot_done()
+            # 拖過位置的圖例：好幾欄的（圖窄時放下面的排法）先重排成一欄再放；放在外面又太寬 → 這次放回右邊
+            _ax54 = app.fig.axes[0]
+            _h54 = [ln_ for ln_ in _ax54.get_lines() if len(ln_.get_xdata()) > 50][:6]
+            for k_, ln_ in enumerate(_h54):
+                ln_.set_label(f"{k_ + 1} K")
+            _ax54.legend(_h54, [ln_.get_label() for ln_ in _h54], ncol=4, fontsize=8, title="溫度")
+            _lg54 = app._place_saved_legend(_ax54, [1.03, 0.4])
+            assert _lg54 is _ax54.get_legend() and _lg54._ncols == 1 and [t_.get_text() for t_ in _lg54.get_texts()] == [f"{k_ + 1} K" for k_ in range(len(_h54))]
+            assert _lg54.get_title().get_text() == "溫度"
+            _at54 = _lg54.get_bbox_to_anchor().transformed(_ax54.transAxes.inverted())
+            assert abs(_at54.x0 - 1.03) < 1e-6 and abs(_at54.y0 - 0.4) < 1e-6, "不寬：照拖過的位置放"
+            _ax54.legend(_h54, ["很長很長的名字 " * 12] * len(_h54), ncol=4, fontsize=8)
+            _lg54 = app._place_saved_legend(_ax54, [1.03, 0.4])
+            _at54 = _lg54.get_bbox_to_anchor().transformed(_ax54.transAxes.inverted())
+            assert abs(_at54.x0 - 1.01) < 1e-6 and "放回右邊" in app.status_var.get(), "外面又太寬：不能照放（會把圖擠成一小條）"
+            _lg54 = app._place_saved_legend(_ax54, [0.05, 0.5])           # 拖進圖裡面：照放
+            assert abs(_lg54.get_bbox_to_anchor().transformed(_ax54.transAxes.inverted()).x0 - 0.05) < 1e-6
+            # 圖窄才放下面的圖例，圖夠寬了 → 重畫
+            _lg54._lta_below = True
+            _want54 = bool(app.fig.bbox.width >= 1.1 * 560)
+            _keep54 = dict(app.gui_settings)
+            app.gui_settings["legend_place"] = "auto"
+            assert app._legend_form_check() is _want54, (app.fig.bbox.width, app.result is None)
+            app.gui_settings["legend_place"] = "below"
+            assert app._legend_form_check() is False, "自己選「放下面」的不動"
+            app.gui_settings.clear()
+            app.gui_settings.update(_keep54)
+            app.plot()
+            _plot_done()
             _PW44._legs = _legs44
             # v2.149.0（使用者 2026-12-25 的錯誤記錄）：切到別的功能再切回來，逐筆設定表的格子要改得了
             # ——參數區是拿留著的那一份，以前欄位名單還是別的功能的 → 按 Enter 沒反應、背後 StopIteration

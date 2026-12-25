@@ -2015,6 +2015,7 @@ class OutputMixin:
             tt[0].set_text(tt_old.replace(tt[1], "", 1))
         for a_ in live:                              # 量測中「最新」那條線只在畫面上，不存進圖檔
             a_.set_visible(False)
+        self._exporting = True                       # v2.154.0：存圖時圖的大小是暫時改的，「圖有沒有跟上畫面」那個檢查先不要動它
         if fig is self.fig:
             self._relayout_next()                     # 存圖的大小不一樣：要重新排版
         from . import legendhide as LH, darkfig as DF
@@ -2024,6 +2025,7 @@ class OutputMixin:
             return how + self.file_size_text(path)           # v2.107.0：順便說檔案多大
         finally:
             undo()
+            self._exporting = False
             for a_ in live:
                 a_.set_visible(True)
             if tt_old is not None:

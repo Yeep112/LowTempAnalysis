@@ -794,6 +794,28 @@ def _legend_down(ax, lg, share):
     return 1
 
 
+def relegend(ax, lg, **kw):
+    """同一個圖例（項目、改過的名字、藏起來的樣子、標題都照舊）換一種排法重做一次（例如 4 欄 → 1 欄）。做不了 → None。"""
+    old = lg.get_texts()
+    hs, labs = ax.get_legend_handles_labels()
+    if len(hs) != len(old) or [str(t) for t in labs] != [getattr(t, "lta_orig", t.get_text()) for t in old]:
+        hs = list(getattr(lg, "legend_handles", None) or getattr(lg, "legendHandles", None) or [])
+    if len(hs) != len(old) or not old:
+        return None
+    title = lg.get_title().get_text()
+    old_h = list(getattr(lg, "legend_handles", None) or getattr(lg, "legendHandles", None) or [])
+    new = ax.legend(hs, [t.get_text() for t in old], fontsize=float(old[0].get_fontsize()), title=title or None, **kw)
+    for a, b in zip(old, new.get_texts()):
+        b.set_alpha(a.get_alpha())
+        b.set_color(a.get_color())
+        if hasattr(a, "lta_orig"):
+            b.lta_orig = a.lta_orig
+    for a, b in zip(old_h, getattr(new, "legend_handles", None) or getattr(new, "legendHandles", None) or []):
+        if a is not None and b is not None:
+            b.set_alpha(a.get_alpha())
+    return new
+
+
 def legend_under(ax, share=1.0, fontsize=7, handles=None, labels=None):
     """圖例放在這張圖的 X 軸標籤下面（不蓋住資料；自動排版會留位置，v2.144.0）。share = 這張圖大約佔整張圖多寬，用來算一列放幾個。"""
     from matplotlib.transforms import offset_copy
@@ -844,8 +866,9 @@ def finish(axs, xlabel, ylabel, overlay, n):
         fs = float(ax0.xaxis.label.get_fontsize()) + 10 + 14          # 刻度數字＋X 軸標籤的高度（pt）
         tr = offset_copy(ax0.transAxes, fig=ax0.figure, y=-fs, units="points")
         ncol = min(n, 4)
-        axs[0].legend(fontsize=8, loc="upper center", bbox_to_anchor=(0.5, 0), bbox_transform=tr,
-                      borderaxespad=0, ncol=ncol, frameon=False, columnspacing=1.0, handlelength=1.6)
+        lg = axs[0].legend(fontsize=8, loc="upper center", bbox_to_anchor=(0.5, 0), bbox_transform=tr,
+                           borderaxespad=0, ncol=ncol, frameon=False, columnspacing=1.0, handlelength=1.6)
+        lg._lta_below = True                 # v2.154.0：因為圖窄才放下面、排成好幾欄的（圖變寬了介面會重畫成放右邊）
     elif overlay and n > 1:
         axs[0].legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1),
                       borderaxespad=0, ncol=1 if n <= 20 else 2)

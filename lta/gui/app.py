@@ -2981,7 +2981,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         for idx, pos in (ov.get("legend") or {}).items():
             k = int(idx)
             if k < len(axes) and axes[k].get_legend() is not None:
-                self._place_legend(axes[k].get_legend(), axes[k], *pos)
+                self._place_saved_legend(axes[k], pos)
         self._apply_legend_titles(ov)                                   # v2.153.0：改過的圖例標題
         for idx, names in (ov.get("legend_names") or {}).items():      # 點兩下圖例改的名字（只改這張圖）
             k = int(idx)
@@ -3261,6 +3261,93 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             leg.set_loc("lower left")
         except Exception:
             leg._loc = 3
+
+    def _place_saved_legend(self, ax, pos):
+        """圖例放到使用者拖過的位置（v2.154.0）。圖例如果是「圖窄 → 放下面、排成好幾欄」那種形狀，照樣搬過去會是很寬的一塊：
+        搬到圖的右邊外面時，自動排版要替它留位置，圖就被擠成一小條（實際重現過：座標軸只剩 13 % 寬）。
+        所以：(1) 好幾欄的先重排成一欄（超過 20 項兩欄）再放；(2) 放在座標軸外面而且比整張圖的 42 % 還寬 → 這次不照存的位置，放回右邊預設的地方。"""
+        from ..analysis1d._common import relegend
+        leg = ax.get_legend()
+        n = len(leg.get_texts())
+        if getattr(leg, "_ncols", 1) > (1 if n <= 20 else 2):
+            leg = relegend(ax, leg, ncol=1 if n <= 20 else 2) or leg
+        self._place_legend(leg, ax, *pos)
+        try:
+            outside = not (-0.02 <= float(pos[0]) <= 1.0 and -0.02 <= float(pos[1]) <= 1.0)
+            wide = leg.get_window_extent(self.canvas.get_renderer()).width > 0.42 * float(self.fig.bbox.width)
+        except Exception:
+            _swallowed()
+            return leg
+        if outside and wide:
+            leg.set_bbox_to_anchor((1.01, 1), transform=ax.transAxes)
+            leg._loc = 2
+            self.status("圖例太寬，放在你拖過的位置會把圖擠掉：這次先放回右邊（把圖例拖進圖裡面就不會擠到圖）", "info")
+        return leg
+
+    # ---------------------------------------------------------------- v2.154.0：圖的大小要跟著畫面
+    def _schedule_size_check(self, delay=700):
+        job = self.__dict__.get("_size_job")
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                _swallowed()
+        try:
+            self._size_job = self.root.after(delay, self._check_fig_size)
+        except tk.TclError:
+            self._size_job = None
+
+    def _check_fig_size(self, again=None):
+        """圖（matplotlib 的畫布）有沒有跟上畫面上那一塊的大小。使用者 2026-12-25 的截圖：圖只佔左邊七成、右邊一塊空白，
+        圖例還是「圖很窄」時的排法——像是圖的大小停在舊的。雲端重現不出來，所以這裡不猜原因：停下來之後量一次，
+        差超過 3 %（隔 0.5 秒再量還是一樣）就照畫面的大小重新調整、重排、重畫，並記一筆（錯誤記錄裡看得到，下次才知道是什麼情況）。
+        順便：圖例是「圖窄才放下面」的排法、現在圖夠寬了 → 重畫一次（放回右邊一欄）。回傳有沒有調整。"""
+        self._size_job = None
+        if self._dead:
+            return False
+        try:
+            w = self.canvas.get_tk_widget()
+            ww, hh = int(w.winfo_width()), int(w.winfo_height())
+            fw, fh = (float(v) for v in self.fig.bbox.size)
+        except (tk.TclError, TypeError, ValueError):
+            return False
+        if ww < 50 or hh < 50 or getattr(self.canvas, "_resize_job", None) is not None or not w.winfo_viewable() \
+                or getattr(self, "_exporting", False) or self._drag is not None or self._legdrag is not None:
+            return False
+        if abs(fw - ww) <= max(8, 0.03 * ww) and abs(fh - hh) <= max(8, 0.03 * hh):
+            return self._legend_form_check()
+        if again != (ww, hh):                              # 可能只是還在調整：等一下再量一次
+            try:
+                self._size_job = self.root.after(500, lambda: self._check_fig_size((ww, hh)))
+            except tk.TclError:
+                pass
+            return False
+        from ..core import quiet as _Q
+        _Q.note("app._check_fig_size", f"圖 {fw:.0f}×{fh:.0f} 和畫面上的 {ww}×{hh} 不一樣：重新調整")
+        try:
+            FigureCanvasTkAgg.resize(self.canvas, type("E", (), {"width": ww, "height": hh})())
+            self._relayout_next()
+            self.canvas.draw_idle()
+        except Exception:
+            _swallowed()
+        self._schedule_size_check(900)                     # 調完再看圖例要不要重排
+        return True
+
+    def _legend_form_check(self):
+        """圖例是因為「圖窄」才放在下面排成好幾欄的，現在圖夠寬了（例如視窗放大、進專注模式）→ 重畫，放回右邊。"""
+        if self.result is None or (self.gui_settings.get("legend_place") or "auto") != "auto":
+            return False
+        from ..analysis1d._common import LEGEND_BELOW_PX
+        try:
+            if float(self.fig.bbox.width) < 1.1 * LEGEND_BELOW_PX:
+                return False
+            if not any(getattr(ax.get_legend(), "_lta_below", False) for ax in self.fig.axes if ax.get_legend() is not None):
+                return False
+        except Exception:
+            _swallowed()
+            return False
+        self._schedule_plot(delay=30)
+        return True
 
     def _legend_motion(self, event):
         d = self._legdrag
@@ -4276,6 +4363,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self.plot_host.xview_moveto(0)
         if H <= ah:
             self.plot_host.yview_moveto(0)
+        self._schedule_size_check()                         # v2.154.0：停下來之後確認圖有跟上這個大小
 
     def _plot_wheel(self, event, horizontal=False, delta=None):
         d = delta if delta is not None else getattr(event, "delta", 0)
