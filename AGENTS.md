@@ -13,7 +13,7 @@
   `receivemark` 的路徑不在暫存資料夾裡就直接失敗（雲端也抓得到）。收更新的測試把 `root` 指到 `TMP.mkdtemp(...)`。
 - **和 Magic Tool 共用的程式碼**：正本在獨立 repo `Yeep112/yeep-core`（2026-12-12 起）；`lta/core/` 裡的 tmpfiles、testtiming、netstate、sharedqueue、helprefs
   是從 yeep-core **複製來的固定版本**（`lta/core/_yeep_core.json` 記版本和每個檔的指紋，自我測試會擋住直接改）。要改先到 yeep-core 改、發新版本，
-  再用 yeep-core 的 `python tools/vendor.py <這裡>/lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg` 重新複製。
+  再用 yeep-core 的 `python tools/vendor.py <這裡>/lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp,sampletags,pptx,telegram,testguard,updategate` 重新複製（findhelp：yeep-core 1.8.0 起；sampletags：1.9.0 起；pptx：1.10.0 起；telegram：1.12.0 起；updategate：1.15.0 起）。
   共用的程式碼 / 檔案格式（identity.json、結果檔 schema 2…）記在 `docs/shared-code.md`（和 Magic Tool 一模一樣）：改了要更新那份表格，
   並在**兩個 repo** 的 `docs/worklog.md` 都記一筆。雲端測試會跑 `tools/check_shared_remote.py`：讀另一個 repo main / pending 的 shared-code.md 比對指紋。
 - **暫存資料用完就刪**（使用者要求）：程式和測試要用暫存資料夾一律用 `lta/core/tmpfiles.py` 的 `mkdtemp("lta_xxx_")`
@@ -82,6 +82,18 @@
   - 新的 AI 工具、卡片、跨軟體的功能，先當作「別的對話一定會去叫它」來設計：叫了也拿不到私人內容才行。
 - **修改、優化時用自己做的測試檔**（使用者 2026-12-24）：自己建一個測試檔（編的資料，格式和真的一樣），實際把改到的功能測過一遍；不要拿使用者真的檔案、帳本、量測資料來測。用完就刪，不留在使用者的電腦或 repo（`tests/` 裡固定會跑的自動測試照留）。
 
+## 更新不能自己放寬保護：舊版檢查新版、防火牆鎖（使用者 2026-12-25，所有 Yeep 的軟體都一樣，以後新加的也是）
+
+軟體和它的檢查程式都是 AI 寫的，同一次更新可以兩個一起改。所以檢查由使用者電腦上**已經在用的舊版**來做（yeep-core `updategate`）：
+- 收更新程式在雲端測試通過之後、套用新版和執行新版的任何東西（包括測試）之前，叫 `updategate.approve(...)`；不是 True 就停、不發佈、什麼都沒改。
+- 新版多了連網、叫別的程式、執行文字裡的程式碼、沒連過的網站、看不到內容的程式檔，或動到收更新／檢查本身 → 停下來用白話列給使用者看，按 Y 才繼續。
+  在資料夾收就在那個視窗問；從 Yeep Hub 在背景收就直接跳出視窗，回答完背景接著收完。
+- **不能加任何跳過的方法**（參數、環境變數、設定、「這次先不檢查」），`YEEP_RECEIVE_CONFIRMED` 不算看過這個；AI 不能替使用者按 Y。檢查做不了也要問。
+- 每個軟體的 `tools/gate.json`：`watch`（改到一定要問的保護檔）、`keep`（一定要留著的那幾行字）、`look`（只提一下的）。新的保護要加進去；加嚴可以，放寬要先問使用者。
+- **不要讓它常常問**：沒必要就不要多開一個連線或多叫一個程式。這版會被問到的，交付時先告訴使用者「收的時候會問哪幾項、為什麼」。
+- 完全不用連網的軟體另外加防火牆鎖（yeep-core `netlock`；規則放在 Windows，由使用者自己按同意，Claude 不動電腦的安全設定）。要連網的不能整個擋，靠上面的「多了網站就問」。
+- 說明時老實講擋不住的：刻意繞的寫法可能漏掉、叫別的程式代傳、DNS、會操作螢幕的 AI 也按得到 Y。
+
 ## 好幾個對話同時更新（2026-12-12 起，所有 Yeep 軟體都一樣）
 
 使用者常同時開好幾個對話改不同的軟體或同一個軟體的不同地方。為了不互相蓋掉：
@@ -136,6 +148,12 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
 - 要能在 **Python 3.9**（量測電腦 qcodes 0.38.1）執行：每個檔案開頭 `from __future__ import annotations`，
   不用 `match`、`zip(strict=)`、`tomllib`（要有 tomli 備援）、numpy 2 才有的函式（`np.trapezoid` 要有備援）。
 - 新功能要有測試：數值放 `selftest.py` 的 `check_*`，介面流程放 GUI 自我測試（雲端會實際開視窗）。
+- **圖上方的按鈕照「要做什麼」分**（使用者 2026-12-24：「非常多功能都藏在更多裡面…要一個一個尋找」）：處理、修 noise、輸出、比較、畫面，沒有「⋯ 更多」。
+  新功能放進適合的那一個（`app._menu_items`、`workbar`），每個選單最多十項（自我測試會擋），放不下就再分，不要又變成一長串。
+- **介面的樣子（v2.141.0，使用者 2026-12-24「藝術總監的角度…不是單純很陽春的設定介面」）**：
+  顏色只用 `theme` 的變數，不寫死；**鍍金（`T.GOLD`）一個畫面只給一個主要動作**；圖示用 `gui/icons.py`（新分析要在 `FEATURE` 加一個畫得出那張圖的圖示，自我測試會擋），
+  不用 emoji；小標籤用 `widgets.Pill`、有底色的框用 `round_box`、ttk 元件的外皮在 `gui/skin.py`。放在淡主色底上的按鈕、輸入框會自動換成角落接得上的樣式。
+  加外觀不能變慢：同樣的圖先問快取（`icons.cached`），切換 1D ↔ 2D 要在 150 ms 內；外觀效果關掉要回到樸素的樣子。
 - 新按鈕要有 `Tooltip`；新的一鍵動作加進 `helptext.ACTIONS` 與 `gui/guide.py`（Ctrl+K 搜尋得到）。
 - 改了功能要更新 `release.json` 的 notes，必要時更新 `README.md`、說明卡片。
 - AI 連線（MCP）權限：擁有者的電腦可以讀和改（走可以復原的介面路徑）；其他使用者只能看；發佈只有擁有者。

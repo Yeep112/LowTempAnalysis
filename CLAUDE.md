@@ -11,7 +11,7 @@
   `receivemark` 的路徑不在暫存資料夾裡就直接失敗（雲端也抓得到）。收更新的測試把 `root` 指到 `TMP.mkdtemp(...)`。
 - **和 Magic Tool 共用的程式碼**：正本在獨立 repo `Yeep112/yeep-core`（2026-12-12 起）；`lta/core/` 裡的 tmpfiles、testtiming、netstate、sharedqueue、helprefs
   是從 yeep-core **複製來的固定版本**（`lta/core/_yeep_core.json` 記版本和每個檔的指紋，自我測試會擋住直接改）。要改先到 yeep-core 改、發新版本，
-  再用 yeep-core 的 `python tools/vendor.py <這裡>/lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp,sampletags,pptx,telegram,testguard` 重新複製（findhelp：yeep-core 1.8.0 起；sampletags：1.9.0 起；pptx：1.10.0 起；telegram：1.12.0 起）。
+  再用 yeep-core 的 `python tools/vendor.py <這裡>/lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp,sampletags,pptx,telegram,testguard,updategate` 重新複製（findhelp：yeep-core 1.8.0 起；sampletags：1.9.0 起；pptx：1.10.0 起；telegram：1.12.0 起；updategate：1.15.0 起）。
   共用的程式碼 / 檔案格式（identity.json、結果檔 schema 2…）記在 `docs/shared-code.md`（和 Magic Tool 一模一樣）：改了要更新那份表格，
   並在**兩個 repo** 的 `docs/worklog.md` 都記一筆。雲端測試會跑 `tools/check_shared_remote.py`：讀另一個 repo main / pending 的 shared-code.md 比對指紋。
 - **暫存資料用完就刪**（使用者要求）：程式和測試要用暫存資料夾一律用 `lta/core/tmpfiles.py` 的 `mkdtemp("lta_xxx_")`
@@ -79,6 +79,18 @@
   - 跟使用者說明時分清楚「技術上擋得住」和「只是答應不做」，不可以把後者說成安全。擋得住的要有自動測試；改到就更新 `docs/隱私.md`。
   - 新的 AI 工具、卡片、跨軟體的功能，先當作「別的對話一定會去叫它」來設計：叫了也拿不到私人內容才行。
 - **修改、優化時用自己做的測試檔**（使用者 2026-12-24）：自己建一個測試檔（編的資料，格式和真的一樣），實際把改到的功能測過一遍；不要拿使用者真的檔案、帳本、量測資料來測。用完就刪，不留在使用者的電腦或 repo（`tests/` 裡固定會跑的自動測試照留）。
+
+## 更新不能自己放寬保護：舊版檢查新版、防火牆鎖（使用者 2026-12-25，所有 Yeep 的軟體都一樣，以後新加的也是）
+
+軟體和它的檢查程式都是 AI 寫的，同一次更新可以兩個一起改。所以檢查由使用者電腦上**已經在用的舊版**來做（yeep-core `updategate`）：
+- 收更新程式在雲端測試通過之後、套用新版和執行新版的任何東西（包括測試）之前，叫 `updategate.approve(...)`；不是 True 就停、不發佈、什麼都沒改。
+- 新版多了連網、叫別的程式、執行文字裡的程式碼、沒連過的網站、看不到內容的程式檔，或動到收更新／檢查本身 → 停下來用白話列給使用者看，按 Y 才繼續。
+  在資料夾收就在那個視窗問；從 Yeep Hub 在背景收就直接跳出視窗，回答完背景接著收完。
+- **不能加任何跳過的方法**（參數、環境變數、設定、「這次先不檢查」），`YEEP_RECEIVE_CONFIRMED` 不算看過這個；AI 不能替使用者按 Y。檢查做不了也要問。
+- 每個軟體的 `tools/gate.json`：`watch`（改到一定要問的保護檔）、`keep`（一定要留著的那幾行字）、`look`（只提一下的）。新的保護要加進去；加嚴可以，放寬要先問使用者。
+- **不要讓它常常問**：沒必要就不要多開一個連線或多叫一個程式。這版會被問到的，交付時先告訴使用者「收的時候會問哪幾項、為什麼」。
+- 完全不用連網的軟體另外加防火牆鎖（yeep-core `netlock`；規則放在 Windows，由使用者自己按同意，Claude 不動電腦的安全設定）。要連網的不能整個擋，靠上面的「多了網站就問」。
+- 說明時老實講擋不住的：刻意繞的寫法可能漏掉、叫別的程式代傳、DNS、會操作螢幕的 AI 也按得到 Y。
 
 ## 好幾個對話同時更新（2026-12-12 起，所有 Yeep 軟體都一樣）
 

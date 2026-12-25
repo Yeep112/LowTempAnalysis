@@ -1,0 +1,21 @@
+{
+ "說明": "收更新時，舊版照這一份檢查新版（lta/core/updategate.py）。watch：改到一定會停下來問使用者；keep：這幾行字少了要問；look：只提一行。可以加嚴，放寬要先問使用者。",
+ "watch": [
+  "tools/gate.json",
+  "收更新.bat",
+  "lta/core/updategate.py",
+  "lta/signing.py"
+ ],
+ "keep": [
+  [
+   "lta/updater.py",
+   "if not gate_check(root, \"HEAD\", f\"origin/{pend}\", prel.get(\"version\", \"?\"), log, git):"
+  ]
+ ],
+ "look": [
+  "lta/updater.py",
+  "lta/ai/*",
+  "lta/core/telegram.py",
+  ".github/workflows/*"
+ ]
+}

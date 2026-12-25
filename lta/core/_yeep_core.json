@@ -1,6 +1,6 @@
 {
   "package": "yeep-core",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "source": "https://github.com/Yeep112/yeep-core",
   "files": {
     "findhelp.py": "fdaf9ddbce06",
@@ -18,6 +18,7 @@
     "testguard.py": "875715cb47fd",
     "testtiming.py": "e7e0027b8918",
     "tmpfiles.py": "9bc65e8fd69c",
+    "updategate.py": "6a82118053f4",
     "yeepmsg.py": "cefc3a1e5e9a"
   },
   "note": "這個資料夾列在 files 的檔案是從 yeep-core 複製來的固定版本，不要直接改；要改先改 yeep-core、發新版本，再重新複製。"

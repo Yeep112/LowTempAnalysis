@@ -777,6 +777,17 @@ def receive(log=print, ask=input, root=None, test=True):
             RM.cancel(root, prev)                     # 沒有東西可收：不蓋掉上一次的紀錄
 
 
+def gate_check(root, old, new, version, log, git="git"):
+    """用這台電腦上現在這一版檢查新版（yeep-core updategate；使用者 2026-12-25）。一定要在執行新版的任何東西（包括測試）之前。
+    多了會連網、叫別的程式的地方才會停下來問（在背景收時跳視窗）；檢查不了也不能當作沒事。沒有跳過的方法。"""
+    try:
+        from .core import updategate
+        return updategate.approve(root, old, new, "LowTempAnalysis", version, log=log, git=git)[0]
+    except Exception as e:  # noqa: BLE001
+        log(f"✗ 檢查新版的程式跑不起來（{type(e).__name__}: {e}），先不收。把這段貼給 Claude。")
+        return False
+
+
 def _receive(log, ask, root, test, out):
     if not os.path.isdir(os.path.join(root, ".git")):
         log("這個資料夾不是用 GitHub Desktop 複製（Clone）下來的，沒辦法收更新。請照「發佈與更新.md」設定。")
@@ -841,6 +852,8 @@ def _receive(log, ask, root, test, out):
         explain_ci(ci, rel.get("repo", ""), log)
         return False
     log("  ✓ Windows、Mac 全部通過")
+    if not gate_check(root, "HEAD", f"origin/{pend}", prel.get("version", "?"), log, git):
+        return False
     if confirmed_in_hub():
         log("（已經在 Yeep Hub 確認過要收，這裡不再問）")
     elif (ask("\n收下並發佈？（直接 Enter = 是，輸入 n = 取消）：") or "").strip().lower() in ("n", "no"):
