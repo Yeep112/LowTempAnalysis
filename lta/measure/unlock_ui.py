@@ -12,6 +12,7 @@ from tkinter import ttk
 
 from . import auth as A
 from . import config as C
+from . import look as LK
 from . import unlock as U
 
 
@@ -33,7 +34,7 @@ class UnlockWizard:
         from ..gui.widgets import ScrollFrame
         self.sf = ScrollFrame(w)
         self.sf.grid(row=1, column=0, sticky="nsew", padx=8)
-        self.msg = ttk.Label(w, text="", foreground="#c62828", padding=(10, 2), justify="left")
+        self.msg = ttk.Label(w, text="", foreground=LK.c("error"), padding=(10, 2), justify="left")
         self.msg.grid(row=2, column=0, sticky="ew")
         bar = ttk.Frame(w, padding=(8, 6))
         bar.grid(row=3, column=0, sticky="ew")
@@ -94,17 +95,17 @@ class UnlockWizard:
         self.btn_next.configure(text="✓ 確認並儲存" if self.step == len(U.STEPS) - 1 else "下一步 ▸")
         getattr(self, f"_page{self.step}")(self.sf.body)
 
-    def _note(self, f, text, row, fg="#555555"):
-        lab = ttk.Label(f, text=text, foreground=fg, justify="left", wraplength=620)
+    def _note(self, f, text, row, fg=None):
+        lab = ttk.Label(f, text=text, foreground=fg or LK.c("muted"), justify="left", wraplength=620)
         lab.grid(row=row, column=0, columnspan=6, sticky="w", pady=(2, 6))
         return lab
 
     def _page0(self, f):
         self._note(f, "真實儀器會照你填的數字動。先確認下面兩項，再一步一步填輸出接法和安全數值。", 0)
         for k, (text, ok) in enumerate(U.pre_items(self.cfg, A.is_authorized()), start=1):
-            ttk.Label(f, text=("✓ " if ok else "✗ ") + text, foreground="#2e7d32" if ok else "#c62828").grid(
+            ttk.Label(f, text=("✓ " if ok else "✗ ") + text, foreground=LK.c("ok") if ok else LK.c("error")).grid(
                 row=k, column=0, columnspan=6, sticky="w", pady=2)
-        self._note(f, "沒有授權：控制台按「申請授權」把電腦代碼傳給 Yeep。沒有儀器設定：控制台按「從 init_BF1.py 匯入…」。\n"
+        self._note(f, "沒有授權：控制台「⚙ 設定與解鎖」→「申請授權」把電腦代碼傳給 Yeep。沒有儀器設定：同一個選單的「從 init_BF1.py 匯入…」。\n"
                       "這兩項沒好也可以先往下填（存起來），最後一步才會檢查。", 4)
 
     def _page1(self, f):
@@ -170,10 +171,10 @@ class UnlockWizard:
             self.lims[n] = (e1, e2)
             row += 1
             if hints.get(n):
-                ttk.Label(f, text="　" + hints[n], foreground="#777777").grid(row=row, column=0, columnspan=6, sticky="w")
+                ttk.Label(f, text="　" + hints[n], foreground=LK.c("muted")).grid(row=row, column=0, columnspan=6, sticky="w")
                 row += 1
         if not self.lims:
-            self._note(f, "還沒有輸出：回上一步填「輸出接法」。", row, "#c62828")
+            self._note(f, "還沒有輸出：回上一步填「輸出接法」。", row, LK.c("error"))
 
     def _page3(self, f):
         hints = U.hints(self.rep, self.cfg)
@@ -194,7 +195,7 @@ class UnlockWizard:
             self._note(f, "（儀器設定裡沒有找到 2400／2440 這類電壓源）", row)
             row += 1
         if hints.get("_compliance"):
-            ttk.Label(f, text="　" + hints["_compliance"], foreground="#777777").grid(row=row, column=0, columnspan=6, sticky="w")
+            ttk.Label(f, text="　" + hints["_compliance"], foreground=LK.c("muted")).grid(row=row, column=0, columnspan=6, sticky="w")
             row += 1
         s = self.cfg.get("safety") or {}
         ttk.Label(f, text="閘極一次改超過多少 V 要先問：").grid(row=row, column=0, columnspan=2, sticky="w", pady=(10, 2))
@@ -208,7 +209,7 @@ class UnlockWizard:
 
     def _page4(self, f):
         self._note(f, "最後確認：真實儀器會照下面的數字動。看過每一行（最好請老師或學長姐也看一下），打勾再按「✓ 確認並儲存」。", 0)
-        txt = tk.Text(f, height=10, wrap="word", relief="flat")
+        txt = tk.Text(f, height=10, wrap="word", relief="flat", bg=LK.c("field"), fg=LK.c("text"))
         txt.insert("end", "\n".join(U.summary(self.cfg)))
         txt.configure(state="disabled")
         txt.grid(row=1, column=0, columnspan=6, sticky="nsew", pady=4)
@@ -222,7 +223,7 @@ class UnlockWizard:
         import copy
         probs = C.real_mode_problems(C.confirm_limits(copy.deepcopy(self.cfg)), A.is_authorized())
         if probs:
-            self._note(f, "確認之後真實模式還是不能用，因為：\n・" + "\n・".join(probs), 4, "#c62828")
+            self._note(f, "確認之後真實模式還是不能用，因為：\n・" + "\n・".join(probs), 4, LK.c("error"))
 
     # ---------------- 按鈕 ----------------
     def _apply_page(self):
@@ -268,8 +269,8 @@ class UnlockWizard:
             self.msg.configure(text="✗ " + str(e))
             return False
         C.save(self.cfg)
-        self.msg.configure(text="已存起來（還沒確認：真實模式還鎖著）", foreground="#2e7d32")
-        self.after_msg = self.win.after(3000, lambda: self.msg.configure(foreground="#c62828"))
+        self.msg.configure(text="已存起來（還沒確認：真實模式還鎖著）", foreground=LK.c("ok"))
+        self.after_msg = self.win.after(3000, lambda: self.msg.configure(foreground=LK.c("error")))
         return True
 
     def close(self):

@@ -8,6 +8,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from . import look as LK
 from . import ranges as R
 
 
@@ -38,11 +39,11 @@ class RangesDialog:
             cb.set(R.fmt(self.current.get(name)) if name in self.current else "")
             cb.grid(row=i, column=1, sticky="ew", pady=2)
             cb.bind("<FocusIn>", lambda e: e.widget.after_idle(lambda: e.widget.icursor("end")))
-            ttk.Label(w, text=spec.get("unit", ""), foreground="#666666").grid(row=i, column=2, sticky="w", padx=(4, 8))
+            ttk.Label(w, text=spec.get("unit", ""), foreground=LK.c("muted")).grid(row=i, column=2, sticky="w", padx=(4, 8))
             self.boxes[name] = cb
         bar = ttk.Frame(w, padding=8)
         bar.grid(row=len(names) + 1, column=0, columnspan=3, sticky="ew")
-        self.msg = ttk.Label(bar, text="", foreground="#c62828", wraplength=300, justify="left")
+        self.msg = ttk.Label(bar, text="", foreground=LK.c("error"), wraplength=300, justify="left")
         self.msg.pack(side="left", fill="x", expand=True)
         ttk.Button(bar, style="Ghost.TButton", text="取消", command=w.destroy).pack(side="right")
         ttk.Button(bar, style="Ghost.TButton", text="套用", command=self.apply).pack(side="right", padx=(0, 6))

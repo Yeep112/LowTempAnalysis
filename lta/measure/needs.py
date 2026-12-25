@@ -107,7 +107,7 @@ def items(cfg, authorized, rep=None):
         st = TODO
         det = "還沒匯入" + (f"；掃描找到的 init 檔：{rep.get('init_file')}" if (rep or {}).get("init_file") else "")
     out.append(_item("instruments", "儀器清單（從 init 檔匯入）", st, det,
-                     "按控制台上方「從 init_BF1.py 匯入…」，選上一項找到的 init 檔（量測電腦現在用的是 D:\\fridge_specific\\init_BF1.py 那一份，"
+                     "按控制台上方「⚙ 設定與解鎖」→「從 init_BF1.py 匯入…」，選上一項找到的 init 檔（量測電腦現在用的是 D:\\fridge_specific\\init_BF1.py 那一份，"
                      "不是 C:\\qcodes 裡的舊版）。只讀、不執行那個檔；位址存在這台電腦，不會上傳。"))
 
     # 4. 輸出接法

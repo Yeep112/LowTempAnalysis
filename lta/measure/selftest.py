@@ -1120,6 +1120,235 @@ def check_output_off():
     return "模擬自己打開；真實儀器說清楚要做什麼、一個值都不設；歸零和別台儀器照樣可以"
 
 
+@check("安全停止馬上回應、同一時間只有一段在動儀器、沒想到的錯也自動收尾")
+def check_stop_now():
+    """v2.148.0（使用者 2026-12-25 同意；歸零順序不變）：
+    以前 safe_stop() 先等量測那一段把電流降完（最多 5 秒），介面跟著卡住、超過 5 秒還顯示「連不到量測引擎」；
+    等不到就直接開始歸零，變成兩段程式同時在降同一個輸出。現在馬上回來，量測那一段看到就放手，歸零只由安全停止做。"""
+    from . import engine as E
+    tmp = TMP.mkdtemp("lta_measure_stop_")
+    base = {"template": "IV", "sweep": "I", "start": -4e-6, "stop": 4e-6, "points": 801, "read": ["V"], "delay": 0.01,
+            "folder": os.path.join(tmp, "樣品_stop")}
+
+    def slow_engine(nap=0.004):
+        eng, bk = _sim_engine()
+        eng.sleep = lambda s: time.sleep(nap)
+        trace, real_set = [], bk.set
+
+        def traced(param, value):
+            trace.append((threading.current_thread(), param, value))
+            return real_set(param, value)
+        bk.set = traced
+        return eng, bk, trace
+
+    def until(cond, timeout=10.0):
+        end = time.time() + timeout
+        while time.time() < end:
+            if cond():
+                return True
+            time.sleep(0.005)
+        return cond()
+
+    try:
+        # 1. 量到一半按安全停止：馬上回來、狀態馬上是「安全停止中」、之後只有安全停止那一段在設儀器、電流一路往 0
+        eng, bk, trace = slow_engine()
+        eng.start_sweep(dict(base))
+        assert until(lambda: eng.data and len(eng.data["x"]) > 15), "沒有開始量"
+        assert eng.status()["job"].get("phase") is None, "量測中不該有「走到起點」這種說明"
+        worker = eng._worker
+        t0 = time.time()
+        assert E.handle(eng, {"token": "t", "cmd": "safe_stop"}, "t")["ok"]
+        took = time.time() - t0
+        st = eng.status()
+        assert took < 0.5, f"安全停止要馬上回來（花了 {took:.2f} 秒）"
+        assert st["state"] == "stopping" and st["job"]["kind"] == "stop" and st["job"]["seconds"] > 0, st["job"]
+        stopper = eng._stopper
+        E.handle(eng, {"token": "t", "cmd": "safe_stop"}, "t")              # 連按兩下：不開第二段
+        assert eng._stopper is stopper
+        stopper.join(20)
+        assert not stopper.is_alive() and eng.state == "idle", eng.state
+        assert bk.values["src.current"] == 0 and bk.values["src.output"] == 0, bk.values
+        assert sum("安全停止：開始" in t for t in eng.log) == 1, list(eng.log)[-8:]
+        first = next(i for i, (th, _p, _v) in enumerate(trace) if th is stopper)
+        late = [(p, v) for th, p, v in trace[first:] if th is not stopper]
+        assert not late, f"安全停止開始之後，量測那一段還在設儀器：{late[:3]}"
+        amps = [abs(v) for th, p, v in trace[first:] if p == "src.current"]
+        assert amps and all(b <= a + 1e-15 for a, b in zip(amps, amps[1:])) and amps[-1] == 0, "電流要一路往 0，不能跳"
+        assert not worker.is_alive() and eng.result and eng.result["aborted"] and 0 < eng.result["points"] < 801, eng.result
+        assert eng.status()["output_on"] is False, "狀態要說輸出是關的"
+        assert not eng._halt.is_set() and eng._released.is_set()
+        # 2. 「停止這次」：馬上回來；電流還在照速率歸零的時候狀態不能變成待命（不然又能按開始）
+        #    （用事件卡住量測那一段，不靠時間差：雲端慢的機器也不會誤判）
+        eng, bk, trace = slow_engine()
+        ready, zeroing, gate = threading.Event(), threading.Event(), threading.Event()
+
+        def nap2(_s):
+            ph = (eng.job or {}).get("phase") or {}
+            if ph.get("why") == "停止：歸零":
+                zeroing.set()
+                gate.wait(30)                                             # 歸零走了第一步停在這裡，等下面檢查完才放行
+            elif abs(eng.values.get("I") or 0) > 3e-6 and not eng._abort.is_set():
+                ready.set()
+                eng._abort.wait(30)                                       # 量到夠大的電流：等「停止這次」
+        eng.sleep = nap2
+        eng.start_sweep(dict(base, points=41, start=0, stop=8e-6))
+        assert ready.wait(20), "沒有量到夠大的電流"
+        assert eng.status()["output_on"] is True
+        t0 = time.time()
+        assert E.handle(eng, {"token": "t", "cmd": "abort"}, "t")["ok"]
+        took = time.time() - t0
+        assert took < 2.0, f"停止這次要馬上回來（花了 {took:.2f} 秒）"
+        assert zeroing.wait(20), "被停止之後電流沒有開始歸零"
+        seen = eng.status()
+        assert seen["state"] == "measuring" and seen["job"]["phase"]["why"] == "停止：歸零", (seen["state"], seen["job"])
+        try:
+            eng.start_sweep(dict(base))
+            raise AssertionError("還在歸零就能再開始")
+        except E.EngineBusy:
+            pass
+        gate.set()
+        assert eng.wait_idle(20) and eng.state == "idle" and eng.values["I"] == 0.0 and bk.values["src.output"] == 1
+        amps = [abs(v) for _th, p, v in trace if p == "src.current"]
+        k = max(range(len(amps)), key=lambda i: amps[i])
+        assert all(b <= a + 1e-15 for a, b in zip(amps[k:], amps[k + 1:])), "停止之後電流照速率往 0"
+        assert max(abs(a - b) for a, b in zip(amps, amps[1:])) <= 2e-6 * 0.1 * 1.001, "每一步都不超過速率"
+        # 3. 兩點隔很遠（中間補斜坡）時按停止：停在走到的地方，不跳到下一點；每點等很久也馬上停
+        eng, bk, trace = slow_engine()
+
+        def nap3(_s):
+            if (eng.values.get("BG") or 0) >= 1.0:                        # 走到 1 V 的時候按「停止這次」
+                eng._abort.set()
+        eng.sleep = nap3
+        eng.start_sweep(dict(base, template="gate", sweep="BG", start=0, stop=4, points=2, delay=0), wait=True)
+        assert eng.state == "idle" and 1.0 <= bk.values["src.bg"] < 1.3, bk.values
+        assert eng.result["aborted"] and eng.result["points"] == 1, eng.result
+        steps = [v for _th, p, v in trace if p == "src.bg"]
+        assert max(abs(a - b) for a, b in zip([0.0] + steps, steps)) <= 1.0 * 0.1 * 1.001, "閘極每一步都不超過速率"
+        eng, bk, trace = slow_engine(nap=0.002)
+        eng.start_sweep(dict(base, points=5, delay=300))
+        assert until(lambda: abs((eng.values.get("I") or 0) + 4e-6) < 1e-12 and not (eng.status()["job"] or {}).get("phase"))
+        time.sleep(0.05)                                                  # 這時候在等第一點的 300 秒
+        t0 = time.time()
+        eng.abort(wait=10)
+        assert time.time() - t0 < 5.0 and eng.state == "idle" and eng.values["I"] == 0.0, "每點等 300 秒也要馬上停得下來"
+        assert eng.result["aborted"] and eng.result["points"] == 0, eng.result
+        # 4. 開始之後先走到起點：狀態說得出正在做什麼（以前只寫「第 0 點」）
+        eng, bk, trace = slow_engine(nap=0.01)
+        ph = {}
+
+        def approach():
+            got = (eng.status()["job"] or {}).get("phase")
+            if got:
+                ph.update(got)
+            return bool(ph)
+        eng.start_sweep(dict(base, template="gate", sweep="BG", start=3, stop=4, points=3, delay=0))
+        assert until(approach, 5.0), "走到起點的時候狀態沒有說"
+        assert ph["why"] == "走到起點" and ph["name"] == "BG" and ph["target"] == 3, ph
+        eng.safe_stop(wait=True)
+        assert eng.state == "idle" and bk.values["src.bg"] == 0 and bk.values["src.output"] == 0
+        # 5. 沒想到的錯（不是「儀器沒回應」那一類）：一樣自動安全收尾，不能電流留著、狀態卡在「量測中」
+        for dim in (1, 2):
+            eng, bk = _sim_engine()
+            real_get, n = bk.get, [0]
+
+            def odd(param):
+                if param == "dmm.voltage":
+                    n[0] += 1
+                    if n[0] > 6:
+                        raise KeyError("沒想到的錯")
+                return real_get(param)
+            bk.get = odd
+            spec = dict(base, points=21, delay=0)
+            if dim == 2:
+                spec.update(template="IV_gate", slow="TG", slow_start=0.0, slow_stop=0.2, slow_points=3)
+            eng.start_sweep(spec, wait=True)
+            assert eng.state == "error" and "KeyError" in eng.error, (dim, eng.state, eng.error)
+            assert bk.values["src.current"] == 0 and bk.values["src.tg"] == 0 and bk.values["src.output"] == 0, (dim, bk.values)
+            assert any("自動安全收尾" in t for t in eng.log) and eng._released.is_set()
+            eng.safe_stop(wait=True)                                       # 出錯之後按安全停止：回到待命
+            assert eng.state == "idle"
+        eng, bk = _sim_engine()
+        eng.set_output("TG", 1.0, wait=True)
+        real_set = bk.set
+
+        def bad_set(param, value):
+            if param == "src.bg":
+                raise KeyError("沒想到的錯")
+            return real_set(param, value)
+        bk.set = bad_set
+        eng.set_output("BG", 1.0, wait=True)
+        assert eng.state == "error" and bk.values["src.tg"] == 0 and bk.values["src.output"] == 0, (eng.state, bk.values)
+        # 6. 量測那一段沒放手（儀器沒回應卡住）：等一下就照樣歸零，而且說出來
+        eng, bk = _sim_engine()
+        eng.set_output("TG", 1.0, wait=True)
+        eng.STOP_WAIT_S = 0.15
+        eng._released.clear()
+        eng.safe_stop(wait=True)
+        assert bk.values["src.tg"] == 0 and bk.values["src.output"] == 0 and eng.state == "idle"
+        assert any("還沒停下來" in t for t in eng.log)
+        eng._released.set()
+    finally:
+        TMP.remove(tmp)
+    return ("安全停止 0.5 秒內回來、連按兩下只跑一次、之後只有它在設儀器、電流一路往 0；停止這次馬上回來、歸零中不算待命；"
+            "兩點隔很遠／每點等很久也停得下來；走到起點說得出來；沒想到的錯自動收尾（1D、2D、手動）；量測沒放手照樣歸零")
+
+
+@check("狀態列的文字、開始前把掃描範圍寫出來、大圖少畫幾次、顏色跟主題")
+def check_console_text():
+    """v2.148.0：這幾樣都是純函式（不開視窗）：狀態列寫什麼、範圍怎麼寫、重畫隔多久、量測介面檔沒有寫死色碼。"""
+    import glob
+    import re
+    from . import gui as G
+    from . import look as LK
+    from . import sweep_ui as SU
+    outs = {"I": {"value": 0.0, "unit": "A"}, "TG": {"value": 2.0, "unit": "V"}, "BG": {"value": 0.0, "unit": "V"}}
+    st = {"state": "idle", "job": None, "outputs": outs, "output_on": True}
+    assert G.Console.state_text(st) == "待命（沒有在動）" and G.Console.outs_text(st) == "TG 2 V（其他是 0）"
+    assert G.Console.outs_text(dict(st, outputs={k: dict(v, value=0.0) for k, v in outs.items()})) == "輸出都是 0"
+    assert "I ？" in G.Console.outs_text(dict(st, outputs=dict(outs, I={"value": None, "unit": "A"}))), "讀不到的要寫出來，不能當成 0"
+    assert G.Console.outs_text({"outputs": {}}) == ""
+    job = {"name": "量測 IV", "kind": "sweep", "steps": 21, "done": 0, "seconds": 12, "t0": 100.0,
+           "phase": {"why": "走到起點", "name": "BG", "target": 3.0}}
+    assert G.Console.phase_text(dict(st, job=job)) == "走到起點：BG → 3 V"
+    assert G.Console.state_text(dict(st, state="measuring", job=job)) == "走到起點：BG → 3 V（第 0 / 21 點）"
+    assert G.Console.state_text(dict(st, state="measuring", job=dict(job, phase=None, done=7))) == "量測中：第 7 / 21 點"
+    assert G.Console.state_text(dict(st, state="ramping", job={"name": "TG", "target": 1.5})) == "斜坡中：TG → 1.5 V"
+    stop = {"name": "安全停止", "kind": "stop", "seconds": 20.0, "t0": 100.0, "phase": {"why": "安全停止", "name": "I", "target": 0.0}}
+    assert G.Console.state_text(dict(st, state="stopping", job=stop), now=105.0) == "安全停止：I → 0 A（還要約 15 秒）"
+    assert G.Console.state_text(dict(st, state="stopping", job=dict(stop, phase={"why": "安全停止", "name": None})), now=130.0) == "安全停止：關輸出"
+    assert G.Console.state_text(dict(st, state="stopping", job=dict(stop, phase=None)), now=130.0) == "安全停止中"
+    err = G.Console.state_text(dict(st, state="error", error="量測中斷：沒有回應\n第二行"))
+    assert err.startswith("✗ 出錯了：量測中斷：沒有回應") and "第二行" not in err and "安全停止" in err
+    # 掃描範圍連單位寫出來（表單上打的是 -1u、20n 這種）
+    fake = type("P", (), {"outputs": {"I": {"unit": "A"}, "TG": {"unit": "V"}, "By": {"unit": "T"}}})()
+    rt = SU.SweepPanel.range_text
+    assert rt(fake, {"sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 101}) == "I：-1 μA → 1 μA，每步 20 nA"
+    assert rt(fake, {"sweep": "I", "start": 0, "stop": 1e-3, "points": 11, "twoway": True, "fixed": {"TG": 1.5}}) == \
+        "I：0 A → 1 mA，每步 100 μA，來回；固定 TG = 1.5 V"
+    assert rt(fake, {"slow": "By", "slow_start": -5e-3, "slow_stop": 5e-3, "slow_points": 21, "sweep": "I", "start": -1e-6, "stop": 1e-6,
+                     "points": 51}) == "By：-5 mT → 5 mT，每條差 500 μT（21 條）；I：-1 μA → 1 μA，每步 40 nA"
+    assert rt(fake, {"sweep": "I"}) == "", "表單還沒填完不能出錯"
+    # 重畫的間隔：小圖照舊 0.3 秒；畫一次 0.2 秒的色圖隔 0.8 秒；再大也不超過 3 秒
+    gap = SU.SweepPanel.redraw_gap
+    assert gap(0) == SU.REDRAW_S and gap(0.05) == SU.REDRAW_S and abs(gap(0.2) - 0.8) < 1e-9 and gap(5) == SU.REDRAW_MAX
+    assert gap(None) == SU.REDRAW_S and gap("x") == SU.REDRAW_S
+    # 顏色：量測的介面檔不寫死色碼（都從 look.c 拿，跟著主題）；每個名字都拿得到
+    for name in LK.NAMES:
+        assert re.fullmatch(r"#[0-9a-fA-F]{6}|[a-z]+", str(LK.c(name))), (name, LK.c(name))
+    assert LK.STOP_RED == "#c62828", "安全停止的紅色是固定的"
+    here = os.path.join(ROOT, "lta", "measure")
+    bad = []
+    ui_files = sorted(glob.glob(os.path.join(here, "*_ui.py"))) + [os.path.join(here, "gui.py")]
+    assert len(ui_files) >= 6, ui_files
+    for f in ui_files:                                   # 介面檔（notify.py 的圖是傳到 Telegram 的 PNG，固定白底，不算）
+        with open(f, encoding="utf-8") as fh:
+            for i, line in enumerate(fh, 1):
+                if re.search(r"[\"']#[0-9a-fA-F]{6}[\"']", line):
+                    bad.append(f"{os.path.basename(f)}:{i}")
+    assert not bad, f"量測的介面檔寫死了色碼（改用 look.c(...)）：{bad}"
+    return "狀態列（待命、走到起點、量到第幾點、安全停止做到哪、出錯）、哪些輸出不是 0、範圍連單位（1D、2D、固定、來回）、重畫間隔、沒有寫死色碼"
+
+
 @check("1D 量測：寫進真的 qcodes .db（有 qcodes 才跑）")
 def check_qcodes_writer():
     import importlib.util
@@ -1298,12 +1527,30 @@ def check_gui():
         pump(1.0)
         assert con.status and set(con.pick["values"]) == {"I", "TG", "BG", "Vb", "By"}
         keys = [con.btn_set, con.btn_stop, con.btn_abort, con.target, con.pick, con.outs, con.rds, con.log, con.why,
-                con.btn_init, con.btn_ok, con.btn_real, con.btn_verify, con.btn_claude, con.btn_more,
-                con.btn_need, con.btn_rng, con.temp_lab, con.rng_lab]
-        labels = [con.more_menu.entrycget(i, "label") for i in range(con.more_menu.index("end") + 1)
-                  if con.more_menu.type(i) != "separator"]
-        assert any("申請授權" in x for x in labels) and any("匯入授權檔" in x for x in labels) and \
-            any("emoji" in x for x in labels), labels
+                con.btn_real, con.btn_setup, con.btn_tell, con.btn_need, con.btn_rng, con.temp_lab, con.rng_lab,
+                con.strip, con.mode_lab]
+
+        def menu_labels(m):
+            return [m.entrycget(i, "label") for i in range(m.index("end") + 1) if m.type(i) != "separator"]
+        # v2.148.0：第二列只留常用的，其他照「要做什麼」分進兩個選單（每個最多十項，沒有「更多」）
+        setup, tell = menu_labels(con.setup_menu), menu_labels(con.tell_menu)
+        for want in ("從 init_BF1.py 匯入", "解鎖真實模式", "真實儀器驗證", "看最近一份驗證紀錄", "申請授權", "匯入授權檔", "打開設定檔", "emoji"):
+            assert any(want in x for x in setup), (want, setup)
+        for want in ("量完一筆就傳 Telegram", "Telegram 設定", "複製給 Claude", "打開給 Claude 的報告檔"):
+            assert any(want in x for x in tell), (want, tell)
+        assert len(setup) <= 10 and len(tell) <= 10 and not any("更多" in b_.cget("text") for b_ in con.bar.items if b_.winfo_class() in ("TButton", "TMenubutton"))
+        assert len([b_ for b_ in con.bar.items if b_.winfo_class() in ("TButton", "TMenubutton")]) <= 6, "第二列最多六顆"
+        assert con.mode_lab.cget("text").startswith("模擬") and "待命" in con._strip_full and "輸出都是 0" in con._strip_full, con._strip_full
+        assert con.sw_lab.cget("text") == "輸出：開", con.sw_lab.cget("text")
+        from . import look as _LKs
+        assert con.strip.cget("bg") == _LKs.c("card")
+        con.mode = "real"                                              # 真實儀器：整條換成琥珀色（只是換顏色看看，引擎還是模擬的）
+        con._strip_colors()
+        assert con.strip.cget("bg") == _LKs.c("real_bg") != _LKs.c("card") and con.mode_lab.cget("bg") == _LKs.c("real_line")
+        assert con.btn_stop.cget("bg") == _LKs.STOP_RED, "安全停止的紅色不跟模式、主題變"
+        con.mode = "sim"
+        con._strip_colors()
+        assert con.strip.cget("bg") == _LKs.c("card")
         sizes = [(760, 480), (1024, 640), (1366, 768), (1920, 1040)]
         for scale in (1.0, 1.5):
             root.tk.call("tk", "scaling", scale * 96 / 72)
@@ -1330,9 +1577,16 @@ def check_gui():
         con.do_set()
         assert asked and asked[-1] == "確認大幅改變"
         pump(0.4)
-        con.do_safe_stop()
+        t_stop = time.time()
+        sent = con.do_safe_stop()
+        assert time.time() - t_stop < 1.0 and sent is not None, "按安全停止不能卡住視窗"
+        assert "安全停止：已送出" in con._strip_full, con._strip_full
         pump(2.5)
         assert bk.values["src.tg"] == 0 and bk.values["src.output"] == 0, bk.values
+        until(lambda: con.status and con.status["state"] == "idle" and con.sw_lab.cget("text") == "輸出：關")
+        assert con.sw_lab.cget("text") == "輸出：關" and "待命" in con._strip_full and "沒有送到" not in con.log.get("1.0", "end"), \
+            (con.sw_lab.cget("text"), con._strip_full)
+        assert any("安全停止：完成" in t for t in con.status["log"]), con.status["log"][-5:]
         # v0.2.0：溫度（假的 Fridge log）、range／gain、還缺什麼
         for _ in range(50):
             if "樣品（FSE）" in con.temp_lab.cget("text"):
@@ -1419,6 +1673,11 @@ def check_gui():
             if "共 15 點" in sp.plan_lab.cget("text"):
                 break
         assert "共 15 點" in sp.plan_lab.cget("text") and ".db" in sp.plan_lab.cget("text"), sp.plan_lab.cget("text")
+        first_line = sp.plan_lab.cget("text").split("\n")[0]                # v2.148.0：第一行是掃描範圍，連單位
+        assert first_line.startswith("I：") and "→" in first_line and "每步" in first_line and "A" in first_line, first_line
+        assert sp.plan_lab.master is sp.act and sp.btn_go.master.master is sp.act, "預估和開始按鈕要在表單下面固定的那一塊"
+        assert not sp.prog.winfo_manager() and not sp.btn_open.winfo_manager(), "還沒量：進度條、打開結果不佔位置"
+        assert sp.btn_open.master is sp.canvas.get_tk_widget().master, "「在分析頁打開」放在圖的上面"
         sp.ent["stop"].delete(0, "end")
         sp.ent["stop"].insert(0, "1m")                                  # 超過上限：寫在下面，不能開始
         sp._changed()
@@ -1442,6 +1701,20 @@ def check_gui():
                 break
         assert eng.result and eng.result["points"] == 15 and not eng.result["aborted"], eng.result
         assert len(sp.line.get_xdata()) == 15, "即時曲線沒有畫到全部的點"
+        # v2.148.0：畫一次要很久的圖 → 重畫隔久一點、排一次晚一點的（最後那一張一定會畫）
+        until(lambda: sp._draw_cost > 0, 10)
+        assert sp._draw_cost > 0, "沒有量到畫一次要多久"
+        cost_, job_ = sp._draw_cost, sp._draw_job
+        if job_ is not None:
+            sp.frame.after_cancel(job_)
+            sp._draw_job = None
+        sp._draw_cost, sp._last_draw = 0.5, time.time()
+        mark_ = sp._last_draw
+        sp.redraw()
+        assert sp._last_draw == mark_ and sp._draw_job is not None, "上一次畫了 0.5 秒：2 秒內不該馬上再畫，要排一次晚一點的"
+        sp.frame.after_cancel(sp._draw_job)
+        sp._draw_job, sp._draw_cost = None, cost_
+        sp.redraw(force=True)
         assert sp.ax.get_title().startswith(f"run {eng.result['run_id']} · "), ("即時圖的標題要標第幾個 run", sp.ax.get_title())
         from matplotlib.ticker import EngFormatter as _EF12                 # v2.112.0：刻度用 µA、mV，不是 1e-6
         assert isinstance(sp.ax.xaxis.get_major_formatter(), _EF12) and sp.ax.xaxis.get_major_formatter().unit == "A"
@@ -1476,10 +1749,12 @@ def check_gui():
             root.geometry(f"{w}x{h}")
             pump(0.25)
             W, H = root.winfo_width(), root.winfo_height()
-            for k in (sp.tpl, sp.swp, sp.canvas.get_tk_widget(), sp.scroll, con.btn_stop):
+            for k in (sp.tpl, sp.swp, sp.canvas.get_tk_widget(), sp.scroll, con.btn_stop, sp.btn_go, sp.btn_halt, sp.plan_lab,
+                      sp.prog_lab, sp.btn_open):                              # v2.148.0：開始、停止、進度不用捲就看得到
                 x, y = k.winfo_rootx() - root.winfo_rootx(), k.winfo_rooty() - root.winfo_rooty()
                 assert k.winfo_ismapped() and x >= 0 and x + k.winfo_width() <= W + 1 and y + k.winfo_height() <= H + 1, \
                     f"{w}x{h}：1D 量測的 {k} 被切掉"
+            assert sp.scroll.winfo_height() >= 60, f"{w}x{h}：表單可以捲的那一塊太矮（{sp.scroll.winfo_height()} px）"
         cw_ = sp.canvas.get_tk_widget()                                   # 拖曳停下來之後圖照新的大小畫（不是每一次都重畫）
         # v2.140.1：等到真的重畫完才量（以前固定等 0.6 秒，使用者電腦忙的時候還沒畫好就檢查 → 收更新沒過）
         done_ = lambda: sp._resize_job is None and sp._resize_ev is not None and abs(sp._resize_ev.width - cw_.winfo_width()) <= 2      # noqa: E731
@@ -1524,7 +1799,8 @@ def check_gui():
         # v2.94.0：做完的兩個在上面（灰色、標 run 編號）
         _done_rows = [x for k_, x in sp._qrows if k_ == "done"]
         assert len(_done_rows) >= 2 and sp.qlist.get(0).startswith("✓ run "), sp.qlist.get(0)
-        assert sp.qlist.itemcget(0, "foreground") == "#8a8a8a"
+        from . import look as _LK47
+        assert sp.qlist.itemcget(0, "foreground") == _LK47.c("faint")     # 做完的：淡色（跟主題；v2.148.0）
         assert sp._q_index(0) is None and sp._q_index(len(_done_rows)) == 0
         # 再排兩個 → 拖曳調順序、點兩下修改
         sp.ent["points"].delete(0, "end")

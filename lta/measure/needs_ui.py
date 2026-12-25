@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..core.quiet import swallowed as _swallowed
+from . import look as LK
 from . import auth as A
 from . import config as C
 from . import envcheck as E
@@ -55,13 +56,13 @@ class NeedsWindow:
         rf.grid(row=1, column=1, sticky="nsew")
         rf.columnconfigure(0, weight=1)
         rf.rowconfigure(0, weight=1)
-        self.text = tk.Text(rf, wrap="word", relief="flat", padx=8, pady=6)
+        self.text = tk.Text(rf, wrap="word", relief="flat", padx=8, pady=6, bg=LK.c("field"), fg=LK.c("text"))
         sb2 = ttk.Scrollbar(rf, command=self.text.yview)
         self.text.configure(yscrollcommand=sb2.set, state="disabled")
         self.text.grid(row=0, column=0, sticky="nsew")
         sb2.grid(row=0, column=1, sticky="ns")
         self.text.tag_configure("h", font=("TkDefaultFont", 11, "bold"))
-        self.text.tag_configure("sub", foreground="#555555")
+        self.text.tag_configure("sub", foreground=LK.c("muted"))
         bar = ttk.Frame(w, padding=(8, 6))
         bar.grid(row=2, column=0, columnspan=2, sticky="ew")
         self.btn_scan = ttk.Button(bar, style="Ghost.TButton", text="🔍 掃描這台電腦", command=self.scan)

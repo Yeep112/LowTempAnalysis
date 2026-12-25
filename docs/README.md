@@ -37,6 +37,10 @@ analysis1d/*.py         analysis2d/*.py       ← 一個功能一個檔案，回
   v2.92.0：2D（`sweep.check2d`／`estimate2d`、引擎 `_run_sweep2d`）、排隊（引擎 `enqueue`／`queue_start`／`_queue_next`）、
   配方（`sweep_ui.save_recipe`，recipes.json）、`SweepPanel(dim=1|2)`、驗證清單 `measure/verify.py`＋`verify_ui.py`、
   拖曳速度 `gui.bench_drag`、按鈕不用 emoji（`ui.json` 的 plain_labels）。
+  v2.148.0：安全停止不等量測那一段（引擎 `_halt`／`_released`／`_stop_lock`，同一時間只有一段在設儀器）、狀態列（`Console.state_text`／
+  `outs_text`／`show_strip`，引擎的 `job["phase"]`、`status()["output_on"]`）、開始／停止／進度固定在表單下面（`SweepPanel.act`）、
+  範圍連單位（`SweepPanel.range_text`）、重畫間隔跟著畫一次多久（`redraw_gap`）、顏色一律從 `measure/look.py` 的 `c(名字)` 拿（跟主題；
+  安全停止的紅色固定）、換外觀時控制台開回來（`app_measure._measure_keep`／`_measure_reopen`）。
   設計決定見 `docs/measure-decisions.md`。
 - **單位**（v2.91.0）：.db 裡帶前綴的單位（nA、μV、kOhm、mT…）讀進來就換成 SI（`measurement.base_unit`），之後的分析一律假設 SI；
   原本的單位在 `Dataset.raw_units`。

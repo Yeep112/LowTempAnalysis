@@ -203,6 +203,7 @@ class MeasureMixin:
         if view is None or not view.winfo_exists():
             from . import theme as T
             view = self._measure_view = tk.Frame(self.root, bg=T.BG)
+            view.pack_propagate(False)                   # v2.148.0：量測頁剛好佔標題列和狀態列中間——裡面的東西變高（進度、結果出現）不會把最下面的狀態列擠出視窗
         for c in view.winfo_children():
             c.destroy()
         inner = ttk.Frame(view)
@@ -260,6 +261,54 @@ class MeasureMixin:
         self._save_measure_settings()
         return self.open_measure(mode=getattr(con, "mode", "sim"), info=E.running_info(), where="window")
 
+    def _measure_keep(self):
+        """換外觀（深色、主題：整個介面重建）之前：記下量測控制台開著的樣子，把它的視窗收掉。**引擎不關**——量測照常在背景跑。
+        回傳重建之後要怎麼開回來（_measure_reopen 用）；沒開 → None。
+        以前重建完控制台就不見了：量測還在跑，可是看不到進度、也按不到「安全停止」，舊的那個還在背景一直問引擎（v2.148.0）。"""
+        con = self._measure_alive()
+        if con is None:
+            return None
+        keep = {"mode": getattr(con, "mode", "sim"), "where": "tab" if getattr(con, "embedded", False) else "window",
+                "shown": bool(getattr(self, "_measure_shown", False)), "tab": 0, "geometry": None}
+        try:
+            keep["tab"] = int(con.tabs.index("current"))
+            if keep["where"] == "window":
+                keep["geometry"] = con.root.winfo_geometry()
+        except (tk.TclError, ValueError):
+            _swallowed()
+        for p_ in (getattr(con, "panels", None) or {}).values():      # 表單上打到一半的數字留著（開回來讀同一份）
+            try:
+                p_.save_form()
+            except Exception:
+                _swallowed()
+        try:
+            con.close(shutdown_sim=False)                              # 停掉它的輪詢；引擎留著
+        except tk.TclError:
+            _swallowed()
+        self._measure_console = None
+        return keep
+
+    def _measure_reopen(self, keep):
+        """重建介面之後把量測控制台開回原來的樣子（同一個引擎、同一個分頁；原本在看分析就留在分析）。回傳控制台或 None。"""
+        if not keep:
+            return None
+        from ..measure import engine as E
+        info = E.running_info()
+        if info is None:                                               # 引擎已經不在了（沒有在量）：不用開
+            return None
+        con = self.open_measure(mode=keep.get("mode", "sim"), info=info, where=keep.get("where"))
+        if con is None:
+            return None
+        try:
+            con.tabs.select(int(keep.get("tab") or 0))
+            if keep.get("where") == "window" and keep.get("geometry"):
+                con.root.geometry(keep["geometry"])
+        except (tk.TclError, ValueError):
+            _swallowed()
+        if keep.get("where") == "tab" and not keep.get("shown"):
+            self.show_analysis_view()
+        return con
+
     def measure_open_run(self, db, run_id):
         """量完的 run → 分析頁打開那個資料庫、選那一筆（同命令列 --db --run）。"""
         self.show_analysis_view()
@@ -295,7 +344,7 @@ class MeasureMixin:
         txt = ("這台是量測電腦，左上角多了「🔬 量測」。\n\n"
                "・點它切到量測控制台（主視窗的一個分頁；「◂ 回到分析」回來，量測照常在背景跑）。\n"
                "・1D 量測：IV、VI、閘極掃描，有即時曲線；量完按「📈 在分析頁打開」直接分析。\n"
-               "・模擬模式不碰儀器，可以先試；真實儀器要先過「🔓 解鎖真實模式」（授權＋你確認過的安全數值）。\n"
+               "・模擬模式不碰儀器，可以先試；真實儀器要先過「⚙ 設定與解鎖」裡的「🔓 解鎖真實模式」（授權＋你確認過的安全數值）。\n"
                "・量測 notebook 照舊可以用、拿來核對；只是真實儀器的時候，notebook 和這裡不要同時連同一台儀器。")
         tk.Label(w, text=txt, bg=T.CARD, fg=T.TEXT, justify="left", font=T.font(10), wraplength=T.px(460),
                  padx=16, pady=12).pack(fill="x")

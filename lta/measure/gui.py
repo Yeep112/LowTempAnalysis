@@ -18,6 +18,7 @@ from . import auth as A
 from . import client as CL
 from . import config as C
 from . import fridgelog as FL
+from . import look as LK
 from . import ranges as R
 from . import version
 
@@ -126,8 +127,27 @@ class FlowBar(ttk.Frame):
 
     def add(self, widget):
         self.items.append(widget)
+        widget.bind("<Configure>", self._item_resized, add="+")
         self._reflow()
         return widget
+
+    def _pad_x(self):
+        """左右留白加起來幾 px（padding 可以是 1、2 或 4 個數字）。"""
+        try:
+            p = [int(float(str(v))) for v in (self.cget("padding") or ())]
+        except (TypeError, ValueError, tk.TclError):
+            return 0
+        if not p:
+            return 0
+        return p[0] + p[2] if len(p) >= 4 else 2 * p[0]
+
+    def _item_resized(self, e):
+        """按鈕自己變寬變窄（換了字、換了縮放、溫度那一段變長）也要重排——以前只在整列的寬度變的時候排，
+        按鈕後來才變寬就會凸出去被切掉（v2.148.0）。只看大小，位置變了不算（不然自己排自己會一直叫）。"""
+        size = (e.width, e.height)
+        if getattr(e.widget, "_flow_size", None) != size:
+            e.widget._flow_size = size
+            self._reflow()
 
     def _reflow(self, _e=None):
         """用 place 一顆一顆排：每一行各自從左邊排起（grid 會讓不同行的同一欄一樣寬，換行後反而更寬）。"""
@@ -135,6 +155,7 @@ class FlowBar(ttk.Frame):
         if w == self._last_w and _e is not None:
             return
         self._last_w = w
+        w -= self._pad_x()                               # v2.148.0：扣掉左右的留白（以前沒扣，最右邊那顆剛好卡在邊上時會凸出去十幾 px）
         x = y = row_h = 0
         placed = getattr(self, "_placed", {})
         for it in self.items:
@@ -206,28 +227,76 @@ class Console:
         r.columnconfigure(1, weight=1, minsize=280)
         r.rowconfigure(2, weight=1)
 
+        L = self.L
         head = ttk.Frame(r, padding=(8, 6, 8, 0))
         head.grid(row=0, column=0, columnspan=2, sticky="ew")
         head.columnconfigure(1, weight=1)
-        ttk.Label(head, text=self.L("🔬 量測控制台"), font=("TkDefaultFont", 13, "bold")).grid(row=0, column=0, sticky="w")
-        self.mode_lab = ttk.Label(head, text="", anchor="e")
-        self.mode_lab.grid(row=0, column=1, sticky="e")
+        ttk.Label(head, text=L("🔬 量測控制台"), font=("TkDefaultFont", 13, "bold")).grid(row=0, column=0, sticky="w")
+        self._build_strip(head)
         hb = ttk.Frame(head)
-        hb.grid(row=0, column=2, rowspan=2, sticky="ne", padx=(8, 0))
+        hb.grid(row=0, column=2, sticky="e", padx=(8, 0))
         self.action_btns = []
         for text, cmd, _tip in self.actions:
             b_ = ttk.Button(hb, style="Ghost.TButton", text=text, command=cmd)
             b_.pack(side="left", padx=(0, 4))
             self.action_btns.append(b_)
-        # v2.89.0：安全停止一直在右上角（手動、1D 量測兩個分頁都看得到）
-        self.btn_stop = tk.Button(hb, text="■ 安全停止", command=self.do_safe_stop, bg="#c62828", fg="white",
-                                  activebackground="#8e0000", activeforeground="white", font=("TkDefaultFont", 11, "bold"),
-                                  relief="flat", padx=10, pady=4)
+        # v2.89.0：安全停止一直在右上角（手動、1D 量測兩個分頁都看得到）。紅色是固定的，不跟主題變。
+        self.btn_stop = tk.Button(hb, text="■ 安全停止", command=self.do_safe_stop, bg=LK.STOP_RED, fg=LK.STOP_TEXT,
+                                  activebackground=LK.STOP_RED_DOWN, activeforeground=LK.STOP_TEXT,
+                                  font=("TkDefaultFont", 11, "bold"), relief="flat", padx=10, pady=4)
         self.btn_stop.pack(side="left")
-        trow = ttk.Frame(head)                                # v2.108.0：溫度文字＋最近 30 筆樣品溫度的小趨勢線
-        trow.grid(row=1, column=0, columnspan=2, sticky="ew")
-        self.temp_lab = ttk.Label(trow, text="溫度：讀取中…", anchor="w", foreground="#555555")    # v0.2.0：Fridge log
-        self.temp_lab.pack(side="left", fill="x", expand=True)
+
+        # v2.148.0：第二列只留常用的兩顆，設定、解鎖、通知各收進一個選單（照「要做什麼」分，不叫「更多」）；溫度也放這一列
+        # （以前標題下面一列溫度、再一列九顆按鈕，筆電上表單被擠到下面）。放不下會自己換行。
+        self.bar = FlowBar(r, padding=(6, 2))
+        self.bar.grid(row=1, column=0, columnspan=2, sticky="ew")
+        self.btn_need = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("📋 還缺什麼"), command=self.open_needs))
+        self.btn_rng = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text="range／gain…", command=self.open_ranges))
+        if self.on_notebooks is not None:                 # 只是打開記住的清單，不碰儀器
+            self.btn_nb = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("📓 量過的 notebook"), command=self.on_notebooks))
+        self.btn_setup = self.bar.add(ttk.Menubutton(self.bar, text=L("⚙ 設定與解鎖")))
+        setup = tk.Menu(self.btn_setup, tearoff=0)
+        setup.add_command(label="從 init_BF1.py 匯入…", command=self.import_init)
+        setup.add_command(label=L("🔓 解鎖真實模式…"), command=self.open_unlock)
+        setup.add_command(label=L("✅ 真實儀器驗證…"), command=self.open_verify)
+        setup.add_command(label="📄 看最近一份驗證紀錄", command=self.show_last_record)
+        setup.add_separator()
+        setup.add_command(label="申請授權（複製電腦代碼）", command=self.request_auth)
+        setup.add_command(label="匯入授權檔…", command=self.import_auth)
+        setup.add_command(label="打開設定檔（instruments.json）", command=self.open_config)
+        setup.add_separator()
+        setup.add_command(label="量拖曳視窗的速度（按鈕有／沒有 emoji 比一比）", command=self.measure_drag_speed)
+        self._plain_var = tk.BooleanVar(value=self.plain)
+        setup.add_checkbutton(label="按鈕不用 emoji（下次打開控制台生效）", variable=self._plain_var,
+                              command=lambda: self.set_plain(self._plain_var.get()))
+        self.btn_setup["menu"] = setup
+        self.setup_menu = setup
+        self.btn_tell = self.bar.add(ttk.Menubutton(self.bar, text=L("🔔 通知與回報")))
+        tell = tk.Menu(self.btn_tell, tearoff=0)
+        from . import notify as NT                        # v2.94.0：量完的 Telegram 通知
+        np_ = NT.prefs()
+        self._tg_vars = {}
+        for key, label in (("each", "量完一筆就傳 Telegram"), ("queue", "整串排隊量完傳 Telegram（總結）"),
+                           ("photo", "Telegram 附上最後一張圖")):
+            v = tk.BooleanVar(value=np_[key])
+            self._tg_vars[key] = v
+            tell.add_checkbutton(label=label, variable=v, command=lambda k=key: self.set_notify(k, self._tg_vars[k].get()))
+        tell.add_command(label="Telegram 設定（bot、聊天室；和分析頁共用）…", command=self.open_telegram)
+        tell.add_separator()
+        tell.add_command(label=L("🤖 複製給 Claude（還缺什麼＋檢查報告，位址遮掉）"), command=self.copy_for_claude)
+        tell.add_command(label="📂 打開給 Claude 的報告檔（貼上有亂碼時用）", command=self.open_report_file)
+        self.btn_tell["menu"] = tell
+        self.tell_menu = tell
+        try:
+            from ..gui.widgets import Tooltip
+            Tooltip(self.btn_setup, "第一次用真實儀器要做的：匯入 init 檔、🔓 解鎖真實模式（填安全數值）、✅ 真實儀器驗證、授權、設定檔；按鈕要不要 emoji")
+            Tooltip(self.btn_tell, "量完要不要傳 Telegram（一筆、整串排隊、附圖）；把「還缺什麼＋檢查報告」複製給 Claude")
+        except (ImportError, tk.TclError):               # 單獨開控制台、沒有主程式的元件：沒有提示而已
+            pass
+        self.btn_real = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text="切換到真實儀器", command=self.switch_real))
+        trow = ttk.Frame(self.bar)                            # v2.108.0：溫度文字＋最近 30 筆樣品溫度的小趨勢線
+        self.temp_lab = ttk.Label(trow, text="溫度：讀取中…", anchor="w", foreground=LK.c("muted"))    # v0.2.0：Fridge log
+        self.temp_lab.pack(side="left")
         self.btn_fridge = ttk.Button(trow, text="選資料夾…", style="Small.TButton", command=self.pick_fridge_log)    # v2.112.0：找不到 Fridge log 時才出現
         self.trend = tk.Canvas(trow, width=120, height=22, highlightthickness=0, bd=0)
         try:                                                  # 底色跟著視窗（預設的灰底在沒有資料時會變成一塊灰色）
@@ -235,44 +304,7 @@ class Console:
         except tk.TclError:
             pass
         self.trend_vals = []                                  # v2.111.0：有資料才放上去（draw_trend）
-
-        self.bar = FlowBar(r, padding=(6, 2))
-        self.bar.grid(row=1, column=0, columnspan=2, sticky="ew")
-        L = self.L
-        self.btn_need = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("📋 還缺什麼"), command=self.open_needs))
-        self.btn_rng = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text="range／gain…", command=self.open_ranges))
-        self.btn_init = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text="從 init_BF1.py 匯入…", command=self.import_init))
-        self.btn_ok = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("🔓 解鎖真實模式…"), command=self.open_unlock))
-        self.btn_verify = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("✅ 真實儀器驗證…"), command=self.open_verify))
-        self.btn_claude = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("🤖 複製給 Claude"), command=self.copy_for_claude))
-        if self.on_notebooks is not None:                 # 只是打開記住的清單，不碰儀器
-            self.btn_nb = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text=L("📓 量過的 notebook"), command=self.on_notebooks))
-        # v2.92.0：比較少用的收進「⋯ 更多」（按鈕列短一點，拖曳視窗也比較順）
-        self.btn_more = self.bar.add(ttk.Menubutton(self.bar, text="⋯ 更多"))
-        more = tk.Menu(self.btn_more, tearoff=0)
-        more.add_command(label="申請授權（複製電腦代碼）", command=self.request_auth)
-        more.add_command(label="匯入授權檔…", command=self.import_auth)
-        more.add_command(label="打開設定檔（instruments.json）", command=self.open_config)
-        more.add_separator()
-        more.add_command(label="📄 看最近一份驗證紀錄", command=self.show_last_record)
-        more.add_command(label="📂 打開給 Claude 的報告檔（貼上有亂碼時用）", command=self.open_report_file)
-        more.add_command(label="量拖曳視窗的速度（按鈕有／沒有 emoji 比一比）", command=self.measure_drag_speed)
-        self._plain_var = tk.BooleanVar(value=self.plain)
-        more.add_checkbutton(label="按鈕不用 emoji（下次打開控制台生效）", variable=self._plain_var,
-                             command=lambda: self.set_plain(self._plain_var.get()))
-        more.add_separator()                              # v2.94.0：量完的 Telegram 通知
-        from . import notify as NT
-        np_ = NT.prefs()
-        self._tg_vars = {}
-        for key, label in (("each", "量完一筆就傳 Telegram"), ("queue", "整串排隊量完傳 Telegram（總結）"),
-                           ("photo", "Telegram 附上最後一張圖")):
-            v = tk.BooleanVar(value=np_[key])
-            self._tg_vars[key] = v
-            more.add_checkbutton(label=label, variable=v, command=lambda k=key: self.set_notify(k, self._tg_vars[k].get()))
-        more.add_command(label="Telegram 設定（bot、聊天室；和分析頁共用）…", command=self.open_telegram)
-        self.btn_more["menu"] = more
-        self.more_menu = more
-        self.btn_real = self.bar.add(ttk.Button(self.bar, style="Ghost.TButton", text="切換到真實儀器", command=self.switch_real))
+        self.trow = self.bar.add(trow)                        # 溫度那一段變長變短，按鈕列會自己重排（放不下換行）
 
         self.tabs = ttk.Notebook(r)
         self.tabs.grid(row=2, column=0, columnspan=2, sticky="nsew", padx=6)
@@ -313,11 +345,11 @@ class Console:
         tfr.columnconfigure(0, weight=1)
         self.target = ttk.Entry(tfr, width=12)
         self.target.grid(row=0, column=0, sticky="ew")
-        self.target_unit = ttk.Label(tfr, text="", width=3, foreground="#555555")      # v2.99.0：單位跟著選的輸出
+        self.target_unit = ttk.Label(tfr, text="", width=3, foreground=LK.c("muted"))      # v2.99.0：單位跟著選的輸出
         self.target_unit.grid(row=0, column=1, sticky="w", padx=(4, 0))
         cf = ttk.Frame(right)
         cf.grid(row=5, column=0, columnspan=3, sticky="ew")
-        self.cur_lab = ttk.Label(cf, text="", foreground="#555555")
+        self.cur_lab = ttk.Label(cf, text="", foreground=LK.c("muted"))
         self.cur_lab.pack(side="left")
         self.btn_cur = ttk.Button(cf, style="Small.TButton", text="⤓ 帶入現在值", command=self.fill_current)
         self.btn_cur.pack(side="left", padx=(6, 0))
@@ -332,13 +364,14 @@ class Console:
         self.btn_abort.grid(row=3, column=2, sticky="e", padx=(4, 0), pady=(4, 0))
         self.job_lab = ttk.Label(right, text="", anchor="w")
         self.job_lab.grid(row=4, column=0, columnspan=3, sticky="ew")
-        self.rng_lab = ttk.Label(right, text="", anchor="w", foreground="#555555")          # v0.2.0：目前的 range／gain
+        self.rng_lab = ttk.Label(right, text="", anchor="w", foreground=LK.c("muted"))          # v0.2.0：目前的 range／gain
         self.rng_lab.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         logf = ttk.Frame(right)
         logf.grid(row=6, column=0, columnspan=3, sticky="nsew")
         logf.columnconfigure(0, weight=1)
         logf.rowconfigure(0, weight=1)
-        self.log = tk.Text(logf, height=6, wrap="word", state="disabled", relief="flat")
+        self.log = tk.Text(logf, height=6, wrap="word", state="disabled", relief="flat", bg=LK.c("field"), fg=LK.c("text"),
+                           highlightthickness=1, highlightbackground=LK.c("border"), highlightcolor=LK.c("border"))
         sb = ttk.Scrollbar(logf, command=self.log.yview)
         self.log.configure(yscrollcommand=sb.set)
         self.log.grid(row=0, column=0, sticky="nsew")
@@ -351,6 +384,119 @@ class Console:
         # v2.91.0：綁在說明文字自己身上（綁在視窗上，視窗裡每個元件改大小都會叫一次，Windows 上連續改大小會慢）
         self.why.bind("<Configure>", self._wrap, add="+")
         self._refresh_mode()
+
+    # ---------------- 狀態列（v2.148.0）----------------
+    def _build_strip(self, head):
+        """一直看得到的狀態列：模式、現在在做什麼、哪些輸出不是 0、輸出開關——在哪個分頁、表單捲到哪都看得到。
+        高度固定、寬度跟著視窗（字變長變短不會把視窗撐大）；放不下的變「…」，滑鼠移上去看完整的。
+        這裡只顯示引擎回報的狀態，不另外問儀器。"""
+        import tkinter.font as tkfont
+        try:
+            line_h = int(tkfont.nametofont("TkDefaultFont").metrics("linespace"))
+        except tk.TclError:
+            line_h = 16
+        s = tk.Frame(head, height=line_h + 10, width=120, highlightthickness=1, bd=0)
+        s.grid(row=0, column=1, sticky="ew", padx=(10, 0))
+        s.pack_propagate(False)
+        self.strip = s
+        self.mode_lab = tk.Label(s, text="", font=("TkDefaultFont", 9, "bold"), padx=8)
+        self.mode_lab.pack(side="left", fill="y")
+        self.sw_lab = tk.Label(s, text="", padx=8)
+        self.sw_lab.pack(side="right", fill="y")
+        self.state_lab = tk.Label(s, text="", anchor="w", padx=8)
+        self.state_lab.pack(side="left", fill="both", expand=True)
+        self._mode_tip, self._strip_full, self._strip_kind = "", "", None
+        try:
+            from ..gui.widgets import Tooltip, one_line
+            one_line(self.state_lab)
+            Tooltip(self.mode_lab, lambda: self._mode_tip)
+            Tooltip(self.sw_lab, "儀器輸出的開關（安全停止的最後一步會關掉）。真實儀器關著的時候不能開始量：軟體不替你打開，要自己到面板上開")
+            self._one_line = one_line
+        except (ImportError, tk.TclError):               # 單獨開控制台、沒有主程式的元件時：照樣顯示（只是沒有「…」）
+            self._one_line = None
+        self._strip_colors()
+
+    def _strip_colors(self):
+        real = self.mode == "real"
+        bg = LK.c("real_bg") if real else LK.c("card")
+        self.strip.configure(bg=bg, highlightbackground=LK.c("real_line") if real else LK.c("border"))
+        self.mode_lab.configure(bg=LK.c("real_line") if real else LK.c("soft"), fg=LK.c("real_ink") if real else LK.c("info"))
+        self.sw_lab.configure(bg=bg)
+        self.state_lab.configure(bg=bg)
+
+    def _set_mode(self, text, tip):
+        self._mode_tip = tip
+        if self.mode_lab.cget("text") != text:
+            self.mode_lab.configure(text=text)
+        self._strip_colors()
+
+    @staticmethod
+    def phase_text(st):
+        """引擎現在在做的那一小段：「走到起點：BG → 3 V」「量完歸零：I → 0 A」；沒有 → ""。"""
+        ph = (st.get("job") or {}).get("phase") or {}
+        if not ph.get("why"):
+            return ""
+        if not ph.get("name"):
+            return f"{ph['why']}：關輸出"
+        unit = ((st.get("outputs") or {}).get(ph["name"]) or {}).get("unit", "")
+        return f"{ph['why']}：{ph['name']} → {fmt_si(ph.get('target'), unit)}"
+
+    @staticmethod
+    def state_text(st, now=None):
+        """狀態列中間那一句（現在在做什麼）。"""
+        state, job = st.get("state"), (st.get("job") or {})
+        ph = Console.phase_text(st)
+        if state == "stopping":
+            left = float(job.get("seconds") or 0) - ((now or time.time()) - float(job.get("t0") or (now or time.time())))
+            eta = f"（還要約 {max(1, math.ceil(left))} 秒）" if left > 0.5 else ""
+            return (ph or "安全停止中") + eta
+        if state == "error":
+            return "✗ 出錯了：" + str(st.get("error") or "").split("\n")[0] + "　→ 看過之後按「安全停止」回到待命"
+        if state == "ramping":
+            unit = ((st.get("outputs") or {}).get(job.get("name")) or {}).get("unit", "")
+            return f"斜坡中：{job.get('name')} → {fmt_si(job.get('target'), unit)}"
+        if state == "measuring":
+            if job.get("steps"):
+                count = f"量測中：第 {job.get('done', 0)} / {job['steps']} 點"
+                return f"{ph}（{count[4:]}）" if ph else count
+            return ph or "量測中"
+        if state == "idle":
+            return "待命（沒有在動）"
+        return str(state or "")
+
+    @staticmethod
+    def outs_text(st):
+        """哪些輸出不是 0：「TG 2 V、BG 8 V（其他是 0）」；都是 0 →「輸出都是 0」；讀不到的寫「？」。"""
+        outs = st.get("outputs") or {}
+        if not outs:
+            return ""
+        live = [f"{n} {fmt_si(d.get('value'), d.get('unit', '')) if d.get('value') is not None else '？'}"
+                for n, d in outs.items() if d.get("value") is None or abs(float(d["value"])) > 0]
+        if not live:
+            return "輸出都是 0"
+        return "、".join(live) + ("（其他是 0）" if len(live) < len(outs) else "")
+
+    def _strip_say(self, text, kind=None):
+        """狀態列中間換一句話。kind：idle／busy／stop／error（決定字的顏色）。"""
+        if text != self._strip_full:
+            self._strip_full = text
+            if self._one_line is not None:
+                self._one_line(self.state_lab, text)
+            else:
+                self.state_lab.configure(text=text)
+        if kind != self._strip_kind:
+            self._strip_kind = kind
+            self.state_lab.configure(fg={"busy": LK.c("info"), "stop": LK.c("warn"), "error": LK.c("error")}.get(kind, LK.c("text")))
+
+    def show_strip(self, st):
+        state = st.get("state")
+        kind = {"idle": "idle", "error": "error", "stopping": "stop"}.get(state, "busy")
+        outs = self.outs_text(st)
+        self._strip_say(self.state_text(st) + ("　｜　" + outs if outs else ""), kind)
+        on = st.get("output_on")
+        sw = {True: "輸出：開", False: "輸出：關"}.get(on, "")
+        if self.sw_lab.cget("text") != sw:
+            self.sw_lab.configure(text=sw, fg=LK.c("ok") if on else LK.c("muted"))
 
     def _tree(self, parent, row, cols, heads, widths):
         f = ttk.Frame(parent)
@@ -402,7 +548,7 @@ class Console:
             probs = [f"設定檔讀不了：{e}"]
         self.real_ready = not probs
         if self.mode == "sim":
-            self.mode_lab.configure(text="模擬模式（不碰儀器）　" + auth_msg, foreground="#17708a")
+            self._set_mode("模擬（不碰儀器）", "模擬模式：不碰儀器，可以放心試。" + auth_msg)
             self.btn_real.state(["!disabled"] if self.real_ready else ["disabled"])
             if probs:
                 more = f"\n・……還有 {len(probs) - 3} 項" if len(probs) > 3 else ""
@@ -411,7 +557,7 @@ class Console:
             else:
                 self.set_why("真實儀器模式可以用了：按「切換到真實儀器」。")
         else:
-            self.mode_lab.configure(text="真實儀器　" + auth_msg, foreground="#c62828")
+            self._set_mode("真實儀器", "正在控制真實儀器。" + auth_msg)
             self.btn_real.state(["disabled"])
             self.set_why("正在控制真實儀器：每個輸出都走斜坡和上限；有疑慮就按「安全停止」。")
 
@@ -478,6 +624,8 @@ class Console:
                 elif item[0] == "plan":
                     seq, ok, payload, dim = item[1]
                     self.panels[dim].show_plan(seq, ok, payload)
+                elif item[0] == "sent":
+                    self._sent(*item[1])
                 else:
                     last = item
         except queue.Empty:
@@ -543,8 +691,9 @@ class Console:
             elif not pts and c.winfo_manager():
                 c.pack_forget()
             if pts:
-                c.create_line(*pts, fill="#17708a", width=1.5)
-                c.create_oval(pts[-2] - 2, pts[-1] - 2, pts[-2] + 2, pts[-1] + 2, fill="#17708a", outline="")
+                col = LK.c("accent")
+                c.create_line(*pts, fill=col, width=1.5)
+                c.create_oval(pts[-2] - 2, pts[-1] - 2, pts[-2] + 2, pts[-1] + 2, fill=col, outline="")
         except tk.TclError:
             pass
 
@@ -569,6 +718,7 @@ class Console:
 
     def apply_status(self, st):
         self.status = st
+        self.show_strip(st)
         rg = st.get("ranges") or {}
         txt = "range／gain：" + ("、".join(f"{k} {R.fmt(v)}" for k, v in rg.items()) if rg else "還沒選")
         if self.rng_lab.cget("text") != txt:
@@ -600,7 +750,12 @@ class Console:
                 self.prog.grid()
             self.prog["value"] = 100.0 * job.get("done", 0) / max(job["steps"], 1)
             left = max(0.0, job.get("seconds", 0) * (1 - job.get("done", 0) / max(job["steps"], 1)))
-            self.job_lab.configure(text=f"{job['name']} → {fmt(job['target'])}（還要約 {max(1, math.ceil(left))} 秒）")
+            eta = f"（還要約 {max(1, math.ceil(left))} 秒）"
+            if job.get("kind") == "sweep":               # 量測：和狀態列寫一樣的話（以前是「量測 IV（…）→ 1e-06」，看不懂）
+                self.job_lab.configure(text=self.state_text(st) + eta)
+            else:
+                unit = ((st.get("outputs") or {}).get(job.get("name")) or {}).get("unit", "")
+                self.job_lab.configure(text=f"{job['name']} → {fmt_si(job['target'], unit)}{eta}")
         else:
             self.prog["value"] = 0
             if self.prog.winfo_manager():                # v2.99.0：沒在動的時候不顯示灰色的一整條（看起來像壞掉），寫「待命」
@@ -683,13 +838,42 @@ class Console:
         if r and not r.get("ok"):
             self.say("✗ " + r.get("error", "不能設定"))
 
+    def _send_now(self, cmd):
+        """安全停止、停止這次：在背景送出去（v2.148.0）。引擎忙、連線慢都不會讓視窗卡住；有沒有送到回到主執行緒再寫（_sent）。
+        以前在主執行緒等引擎回答：引擎要先把電流降完才回，視窗最多卡 5 秒，還會寫「連不到量測引擎」。"""
+        cl = self.client
+        if not cl:
+            self.say("✗ 量測引擎沒有開")
+            return None
+
+        def work():
+            try:
+                r = cl.call(cmd)
+            except (OSError, ValueError, CL.NoEngine) as e:
+                r = {"ok": False, "error": f"連不到量測引擎：{e}"}
+            self.q.put(("sent", (cmd, r)))
+            self._wake.set()
+        t = threading.Thread(target=work, daemon=True)
+        t.start()
+        return t
+
+    def _sent(self, cmd, r):
+        what = "安全停止" if cmd == "safe_stop" else "停止這次"
+        if (r or {}).get("ok"):                           # 送到了：做到哪一步看狀態列和下面的紀錄（引擎自己會寫）
+            return True
+        self.say(f"✗ {what}沒有送到量測引擎（{(r or {}).get('error') or '沒有回應'}）"
+                 + ("——請直接到儀器上把輸出降下來" if cmd == "safe_stop" else ""))
+        self._strip_say(f"✗ {what}沒有送到量測引擎", "error")
+        return False
+
     def do_abort(self):
-        self._call("abort")
+        self._strip_say("停止這次：已送出…", "stop")
+        return self._send_now("abort")
 
     def do_safe_stop(self):
-        r = self._call("safe_stop")
-        if r and r.get("ok"):
-            self.say("安全停止：已送出")
+        self.say("安全停止：已送出")
+        self._strip_say("安全停止：已送出…", "stop")
+        return self._send_now("safe_stop")
 
     def request_auth(self):
         txt = A.request_text()
@@ -771,15 +955,15 @@ class Console:
 
     def measure_drag_speed(self, n=30, ask=True):
         """⏱ 拖曳視窗的速度：同樣的按鈕列，有 emoji 和沒有 emoji 各量一次。差很多就建議改成沒有 emoji。"""
-        texts = ["📋 還缺什麼", "range／gain…", "從 init_BF1.py 匯入…", "🔓 解鎖真實模式…", "✅ 真實儀器驗證…",
-                 "🤖 複製給 Claude", "⋯ 更多", "切換到真實儀器", "🔬 量測控制台", "📈 在分析頁打開"]
+        texts = ["📋 還缺什麼", "range／gain…", "📓 量過的 notebook", "⚙ 設定與解鎖", "🔔 通知與回報", "切換到真實儀器",
+                 "🔬 量測控制台", "📈 在分析頁打開"]
         emo = bench_drag(self.root, texts, n)
         pla = bench_drag(self.root, [plain(t) for t in texts], n)
         self.say(f"⏱ 拖曳視窗：有 emoji 每次 {emo:.1f} ms、沒有 emoji 每次 {pla:.1f} ms")
         better = emo > pla * 1.25 and emo - pla > 3
         if better and not self.plain and ask and self.ask(
                 "按鈕改成不用 emoji？", f"這台電腦上，按鈕有 emoji 時拖曳視窗每次 {emo:.1f} ms，沒有 emoji {pla:.1f} ms。\n\n"
-                                    "要把控制台的按鈕改成不用 emoji 嗎？（下次打開控制台生效，「⋯ 更多」可以改回來）"):
+                                    "要把控制台的按鈕改成不用 emoji 嗎？（下次打開控制台生效，「⚙ 設定與解鎖」可以改回來）"):
             self._plain_var.set(True)
             self.set_plain(True)
         return {"emoji_ms": emo, "plain_ms": pla, "suggest_plain": better}
@@ -817,7 +1001,7 @@ class Console:
         from . import verify as V
         rec = V.latest_record()
         if not rec:
-            self.say("還沒有驗證紀錄：「✅ 真實儀器驗證…」全部打勾時會自動存一份（也可以按「📄 存一份紀錄」）")
+            self.say("還沒有驗證紀錄：「⚙ 設定與解鎖」→「✅ 真實儀器驗證…」全部打勾時會自動存一份（也可以按「📄 存一份紀錄」）")
             return None
         old = getattr(self, "_rec_win", None)
         try:
@@ -903,7 +1087,7 @@ class Console:
         except OSError:
             pass
         self.say("已複製給 Claude（還缺什麼＋量測電腦檢查＋最近一份驗證紀錄，位址已遮掉）：直接貼到對話；"
-                 "貼上有亂碼 → ⋯ 更多 →「📂 打開給 Claude 的報告檔」")
+                 "貼上有亂碼 →「🔔 通知與回報」→「📂 打開給 Claude 的報告檔」")
         return txt
 
     @staticmethod

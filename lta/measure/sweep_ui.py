@@ -18,6 +18,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from ..core.quiet import swallowed as _swallowed
+from . import look as LK
 from . import paths as P
 from . import sweep as SW
 from .plotaxis import eng_axis, min_span
@@ -26,6 +27,8 @@ FORM_FILE = "sweep_form.json"
 RECIPE_FILE = "recipes.json"
 AFTER = {"zero": "歸零", "start": "回起點", "stay": "留著"}
 REDRAW_S = 0.3
+REDRAW_MAX = 3.0          # v2.148.0：大的色圖畫一次要零點幾秒 → 重畫的間隔跟著拉長（最多隔這麼久；量完那一次一定畫）
+REDRAW_SHARE = 4.0        # 兩次重畫至少隔「上一次花的時間 × 這個數」：畫圖最多佔介面四分之一的時間
 NO_FIX = "（不設）"
 RECIPE_KEYS = ("template", "start", "stop", "points", "delay", "twoway", "read", "after", "sweep", "fixed_out", "fixed_value",
                "slow", "slow_start", "slow_stop", "slow_points", "settle", "settle_temp", "settle_tol")
@@ -207,6 +210,7 @@ class SweepPanel:
         from ..gui.widgets import ScrollFrame
         sf = ScrollFrame(self.frame)
         sf.grid(row=0, column=0, sticky="nsew", padx=(6, 4), pady=4)
+        sf.canvas.configure(height=160)                  # 只是「至少要這麼高」：實際高度跟著視窗（下面固定那一塊長高時由這裡讓）
         self.scroll = sf
         f = sf.body
         f.columnconfigure(1, weight=1)
@@ -327,7 +331,7 @@ class SweepPanel:
         self.fix_val = ttk.Entry(f, width=9)
         self.fix_val.grid(row=row, column=3, sticky="ew", pady=2)
         row += 1
-        ttk.Label(f, text="值可以填好幾個（0, 5, 10）：一個值排一個量測", foreground="#777777").grid(
+        ttk.Label(f, text="值可以填好幾個（0, 5, 10）：一個值排一個量測", foreground=LK.c("muted")).grid(
             row=row, column=0, columnspan=4, sticky="w")
         row += 1
         lab("說明", row)
@@ -343,33 +347,32 @@ class SweepPanel:
         ttk.Checkbutton(f, text="開新的 .db（不勾：接著用資料夾裡最新的，同 notebook）", variable=self.new_db,
                         command=self._changed).grid(row=row, column=0, columnspan=4, sticky="w", pady=2)
         row += 1
-        self.plan_lab = ttk.Label(f, text="", justify="left", foreground="#555555")
-        self.plan_lab.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(4, 2))
-        row += 1
-        bf = ttk.Frame(f)
-        bf.grid(row=row, column=0, columnspan=4, sticky="ew", pady=2)
+        # v2.148.0：要量什麼（範圍、幾點、多久）、開始、停止、進度固定在表單下面，不跟著表單捲——
+        # 筆電螢幕（1536×864・125%）表單比畫面高，以前「▶ 開始量測」要往下捲才看得到。
+        act = ttk.Frame(self.frame)
+        act.grid(row=1, column=0, sticky="ew", padx=(6, 4), pady=(0, 4))
+        act.columnconfigure(0, weight=1)
+        self.act = act
+        ttk.Separator(act, orient="horizontal").grid(row=0, column=0, sticky="ew", pady=(0, 3))
+        self.plan_lab = ttk.Label(act, text="", justify="left", foreground=LK.c("muted"))
+        self.plan_lab.grid(row=1, column=0, sticky="ew", pady=(0, 2))
+        bf = ttk.Frame(act)
+        bf.grid(row=2, column=0, sticky="ew", pady=2)
         self.btn_go = ttk.Button(bf, style="Accent.TButton", text="▶ 開始量測", command=self.start)
         self.btn_go.pack(side="left")
         self.btn_add = ttk.Button(bf, style="Ghost.TButton", text="＋ 加到排隊", command=self.add_to_queue)
         self.btn_add.pack(side="left", padx=(6, 0))
         self.btn_halt = ttk.Button(bf, style="Ghost.TButton", text="■ 停止這次", command=self.con.do_abort)
         self.btn_halt.pack(side="left", padx=(6, 0))
-        self.btn_cancel_edit = ttk.Button(f, style="Ghost.TButton", text="✕ 不改了", command=self.cancel_edit)
-        self.btn_cancel_edit.grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        self.btn_cancel_edit = ttk.Button(act, style="Ghost.TButton", text="✕ 不改了", command=self.cancel_edit)
+        self.btn_cancel_edit.grid(row=3, column=0, sticky="w", pady=(2, 0))
         self.btn_cancel_edit.grid_remove()
-        row += 1
-        row += 1
-        self.prog = ttk.Progressbar(f, mode="determinate", maximum=100)
-        self.prog.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(4, 0))
-        row += 1
-        self.prog_lab = ttk.Label(f, text="", justify="left")
-        self.prog_lab.grid(row=row, column=0, columnspan=4, sticky="ew")
-        row += 1
-        self.btn_open = ttk.Button(f, style="Ghost.TButton", text=self.con.L("📈 在分析頁打開") if hasattr(self.con, "L") else "📈 在分析頁打開",
-                                   command=self.open_result)
-        self.btn_open.grid(row=row, column=0, columnspan=4, sticky="w", pady=(4, 2))
-        self.btn_open.state(["disabled"])
-        row += 1
+        self.prog = ttk.Progressbar(act, mode="determinate", maximum=100)       # 進度條、說明：有東西才佔位置
+        self.prog.grid(row=4, column=0, sticky="ew", pady=(4, 0))
+        self.prog.grid_remove()
+        self.prog_lab = ttk.Label(act, text="", justify="left")
+        self.prog_lab.grid(row=5, column=0, sticky="ew")
+        self.prog_lab.grid_remove()
         # v2.99.0（使用者建議 23）：排隊這一區可以收起來（點整列；記住）
         self.q_head = ttk.Label(f, text="", cursor="hand2", font=("TkDefaultFont", 9, "bold"))
         self.q_head.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(8, 0))
@@ -379,7 +382,9 @@ class SweepPanel:
         qf.grid(row=row, column=0, columnspan=4, sticky="ew", pady=(2, 2))
         self.q_body = qf
         qf.columnconfigure(0, weight=1)
-        self.qlist = tk.Listbox(qf, height=5, activestyle="none", exportselection=False)
+        self.qlist = tk.Listbox(qf, height=5, activestyle="none", exportselection=False, bg=LK.c("field"), fg=LK.c("text"),
+                                highlightthickness=1, highlightbackground=LK.c("border"), highlightcolor=LK.c("border"),
+                                selectbackground=LK.c("accent"), selectforeground=LK.c("on_accent"))
         self.qlist.grid(row=0, column=0, columnspan=3, sticky="ew")
         # v2.94.0：拖曳調順序、雙擊修改；上面灰色的是做完的（標 run 編號）
         self._qrows = []                                 # listbox 每一列：("done", 項目) 或 ("q", 項目)
@@ -393,9 +398,9 @@ class SweepPanel:
         self.btn_qrun.grid(row=1, column=0, sticky="w", pady=(4, 0))
         ttk.Button(qf, style="Small.TButton", text="移除", command=self.remove_queued).grid(row=1, column=1, sticky="e", pady=(4, 0), padx=(4, 0))
         ttk.Button(qf, style="Small.TButton", text="清空", command=self.clear_queue).grid(row=1, column=2, sticky="e", pady=(4, 0), padx=(4, 0))
-        self.q_lab = ttk.Label(qf, text="", foreground="#555555", wraplength=300, justify="left")
+        self.q_lab = ttk.Label(qf, text="", foreground=LK.c("muted"), wraplength=300, justify="left")
         self.q_lab.grid(row=2, column=0, columnspan=3, sticky="w")
-        ttk.Label(qf, text="拖曳調順序、點兩下修改；灰色的是做完的", foreground="#777777").grid(
+        ttk.Label(qf, text="拖曳調順序、點兩下修改；灰色的是做完的", foreground=LK.c("muted")).grid(
             row=3, column=0, columnspan=3, sticky="w")
         bt = ttk.Frame(qf)                               # 批次：一整串排隊存起來，下次一鍵排回去
         bt.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(4, 0))
@@ -416,21 +421,27 @@ class SweepPanel:
                 self._wrap_w = w
                 for lab_ in (self.plan_lab, self.prog_lab):
                     lab_.configure(wraplength=w)
-        f.bind("<Configure>", rewrap, add="+")
+        act.bind("<Configure>", rewrap, add="+")
 
         right = ttk.Frame(self.frame)
-        right.grid(row=0, column=1, sticky="nsew", padx=(4, 6), pady=4)
+        right.grid(row=0, column=1, rowspan=2, sticky="nsew", padx=(4, 6), pady=4)
         right.columnconfigure(1, weight=1)
         right.rowconfigure(1, weight=1)
         ttk.Label(right, text="即時色圖" if self.dim == 2 else "即時曲線").grid(row=0, column=0, sticky="w")
         self.ysel = ttk.Combobox(right, state="readonly", width=10)
         self.ysel.grid(row=0, column=1, sticky="w", padx=(6, 0))
         self.ysel.bind("<<ComboboxSelected>>", lambda e: self.redraw(force=True))
+        # v2.148.0：「在分析頁打開」放在圖的上面（打開的就是這張圖的 run），有量完的 run 才出現；左邊固定那一塊矮一點
+        self.btn_open = ttk.Button(right, style="Ghost.TButton", text=self.con.L("📈 在分析頁打開") if hasattr(self.con, "L") else "📈 在分析頁打開",
+                                   command=self.open_result)
+        self.btn_open.grid(row=0, column=2, sticky="e", padx=(6, 0))
+        self.btn_open.state(["disabled"])
+        self.btn_open.grid_remove()
         self.cut_deriv = tk.BooleanVar(value=False)
         if self.dim == 2:
             self.chk_deriv = ttk.Checkbutton(right, text="切線看 dV/dI", variable=self.cut_deriv,
                                              command=lambda: self.redraw(force=True))
-            self.chk_deriv.grid(row=0, column=2, sticky="e", padx=(6, 0))
+            self.chk_deriv.grid(row=0, column=3, sticky="e", padx=(6, 0))
             try:
                 from ..gui.widgets import Tooltip
                 Tooltip(self.chk_deriv, "下面「最後一條」改畫數值微分（量的時候就看得到超導峰、MAR 的位置）；色圖不變")
@@ -443,8 +454,8 @@ class SweepPanel:
             gs = self.fig.add_gridspec(2, 1, height_ratios=[3, 1.6])
             self.ax = self.fig.add_subplot(gs[0])
             self.ax_cut = self.fig.add_subplot(gs[1])
-            self.cut_prev, = self.ax_cut.plot([], [], "-", lw=1, color="#9e9e9e", label="上一條")
-            self.cut_line, = self.ax_cut.plot([], [], ".-", ms=3, lw=1, color="#1565c0", label="現在這條")
+            self.cut_prev, = self.ax_cut.plot([], [], "-", lw=1, color=LK.c("faint"), label="上一條")
+            self.cut_line, = self.ax_cut.plot([], [], ".-", ms=3, lw=1, color=LK.c("plot1"), label="現在這條")
         else:
             self.ax = self.fig.add_subplot(111)
             self.ax_cut = None
@@ -453,8 +464,10 @@ class SweepPanel:
         self.cbar = None
         self.ax.set_xlabel("（還沒有資料）")
         self.canvas = FigureCanvasTkAgg(self.fig, master=right)
+        self._draw_cost, self._draw_t0 = 0.0, None
+        self.canvas.mpl_connect("draw_event", self._drawn)          # 量每次真的畫了多久（redraw_gap 用）
         cw = self.canvas.get_tk_widget()
-        cw.grid(row=1, column=0, columnspan=3, sticky="nsew")
+        cw.grid(row=1, column=0, columnspan=4, sticky="nsew")
         # 拖曳視窗時圖不要每一次都重畫（一次要幾十 ms）：停下來 0.15 秒後才照新的大小畫一次
         self._resize_job = None
         self._resize_ev = None
@@ -481,7 +494,7 @@ class SweepPanel:
     @staticmethod
     def _hint(f, row, short, full):
         """v2.99.0：灰色說明只佔一行，完整的在滑鼠提示（表單短一點，少捲動）。"""
-        lab = ttk.Label(f, text=short, foreground="#777777", cursor="question_arrow")
+        lab = ttk.Label(f, text=short, foreground=LK.c("muted"), cursor="question_arrow")
         lab.grid(row=row, column=0, columnspan=4, sticky="w")
         try:
             from ..gui.widgets import Tooltip
@@ -752,14 +765,40 @@ class SweepPanel:
         seq = self._plan_seq
         dim = self.dim
 
+        echo = self.range_text(spec)
+
         def work():
             try:
                 r = cl.call("plan", spec=spec, confirm=True)
-                pl = dict(r.get("plan"), more=n_more) if r.get("ok") else r.get("error")
+                pl = dict(r.get("plan"), more=n_more, echo=echo) if r.get("ok") else r.get("error")
                 self.con.q.put(("plan", (seq, bool(r.get("ok")), pl, dim)))
             except Exception as e:                        # 連不到引擎：寫出來就好
                 self.con.q.put(("plan", (seq, False, f"連不到量測引擎：{e}", dim)))
         threading.Thread(target=work, daemon=True).start()
+
+    def range_text(self, spec):
+        """按開始之前，把要掃的範圍連單位寫出來（v2.148.0）：「I：−1 μA → 1 μA，每步 20 nA」。
+        數字是照表單算的（1u、5m 這種寫法換成讀得懂的樣子），打錯一個字母在這裡就看得出來。"""
+        from .gui import fmt_si
+
+        def unit(name):
+            return (self.outputs.get(name) or {}).get("unit", "")
+
+        def axis(name, a, b, n, each="每步"):
+            u = unit(name)
+            step = abs(float(b) - float(a)) / max(int(n) - 1, 1)
+            return f"{name}：{fmt_si(a, u)} → {fmt_si(b, u)}，{each} {fmt_si(step, u)}"
+        try:
+            parts = []
+            if spec.get("slow"):
+                parts.append(axis(spec["slow"], spec["slow_start"], spec["slow_stop"], spec["slow_points"], "每條差")
+                             + f"（{int(spec['slow_points'])} 條）")
+            parts.append(axis(spec["sweep"], spec["start"], spec["stop"], spec["points"]) + ("，來回" if spec.get("twoway") else ""))
+            for n, v in (spec.get("fixed") or {}).items():
+                parts.append(f"固定 {n} = {fmt_si(v, unit(n))}")
+            return "；".join(parts)
+        except (KeyError, TypeError, ValueError):
+            return ""
 
     def show_plan(self, seq, ok, payload):
         if seq != self._plan_seq:                      # 舊的回答（後來又改了）不顯示
@@ -769,13 +808,15 @@ class SweepPanel:
             more = payload.get("more") or 0
             shape = payload.get("shape")
             pts = f"{shape[0]} × {shape[1]} = {payload['points']}" if shape else str(payload["points"])
-            self.plan_lab.configure(foreground="#2e7d32", text=(
-                f"共 {pts} 點，大約 {SW.fmt_seconds(payload['seconds'])}"
+            echo = payload.get("echo") or ""
+            self.plan_lab.configure(foreground=LK.c("ok"), text=(
+                (echo + "\n" if echo else "")
+                + f"共 {pts} 點，大約 {SW.fmt_seconds(payload['seconds'])}"
                 + (f"（固定值還有 {more} 個：按「開始量測」會全部排隊依序量）" if more else "") + "；\n"
                 f"寫進 {os.path.basename(payload['db']) or '（還沒選資料夾）'}，run 名稱「{payload['name']}…」"))
         else:
             self.plan = None
-            self.plan_lab.configure(foreground="#c62828", text="✗ " + str(payload))
+            self.plan_lab.configure(foreground=LK.c("error"), text="✗ " + str(payload))
 
     # ---------------- 開始、排隊 ----------------
     def _send(self, cmd, spec, what):
@@ -816,7 +857,7 @@ class SweepPanel:
             return None
         self.save_form()
         self.result = None
-        self.btn_open.state(["disabled"])
+        self._show_open(False)
         return r
 
     def add_to_queue(self, specs=None):
@@ -1112,14 +1153,21 @@ class SweepPanel:
         job = st.get("job") or {}
         mine = int(self.meta.get("dim") or 1) == self.dim
         res = st.get("result")
-        if measuring and job.get("steps") and mine:
+        running = bool(measuring and job.get("steps") and mine)
+        if running:
             done, n = job.get("done", 0), max(job["steps"], 1)
             self.prog["value"] = 100.0 * done / n
             left = max(0.0, job.get("seconds", 0) - (time.time() - job.get("t0", time.time())))
-            txt = f"量測中：第 {done} / {n} 點，還要約 {SW.fmt_seconds(left)}"
+            ph = self.con.phase_text(st) if hasattr(self.con, "phase_text") else ""
+            if ph and not done:                           # v2.148.0：還在走到起點（以前只寫「第 0 點」，看不出在做什麼）
+                txt = f"{ph}，到了就開始量（共 {n} 點，全部還要約 {SW.fmt_seconds(left)}）"
+            else:
+                txt = f"量測中：第 {done} / {n} 點，還要約 {SW.fmt_seconds(left)}" + (f"（{ph}）" if ph else "")
         else:
             self.prog["value"] = 100 if res and not res.get("aborted") and int(res.get("dim", 1)) == self.dim else 0
             txt = ""
+        if running != bool(self.prog.winfo_manager()):
+            (self.prog.grid if running else self.prog.grid_remove)()
         cb = getattr(self.con, "on_activity", None)      # v2.115.0：分析頁的動態島也看得到量到第幾點（只是顯示，不碰引擎）
         if cb is not None and mine:
             try:
@@ -1133,9 +1181,11 @@ class SweepPanel:
             txt = (("⚠ 停在第 %d 點" % res.get("points", 0)) if res.get("aborted") else f"✓ 量完 {res.get('points', 0)} 點") \
                 + (f"：run {res['run_id']}（{os.path.basename(res.get('db') or '')}）" if ok else "") \
                 + (f"\n{res['error']}" if res.get("error") else "")
-            self.btn_open.state(["!disabled"] if ok else ["disabled"])
+            self._show_open(ok)
         if self.prog_lab.cget("text") != txt:
             self.prog_lab.configure(text=txt)
+        if bool(txt) != bool(self.prog_lab.winfo_manager()):
+            (self.prog_lab.grid if txt else self.prog_lab.grid_remove)()
         q = st.get("queue") or []
         done = (st.get("queue_done") or [])[-5:]
         starts = self.queue_starts(st) if (st.get("queue_on") or st.get("state") == "measuring") else []
@@ -1153,7 +1203,7 @@ class SweepPanel:
                 if x.get("run_id_back") is not None:
                     tag += f"＋{x['run_id_back']}"
                 self.qlist.insert("end", f"{tag} · {x.get('name') or ''}")
-                self.qlist.itemconfigure("end", foreground="#c62828" if x.get("aborted") else "#8a8a8a")
+                self.qlist.itemconfigure("end", foreground=LK.c("error") if x.get("aborted") else LK.c("faint"))
                 self._qrows.append(("done", x))
             for k, x in enumerate(q, start=1):
                 self.qlist.insert("end", f"{k}. {'2D ' if x.get('dim') == 2 else ''}{x['name']}"
@@ -1218,6 +1268,12 @@ class SweepPanel:
                 + (f"，預計 {self.fmt_clock(end, now)} 做完" if end else "")
                 + ("　· 排隊進行中" if st.get("queue_on") else ""))
 
+    def _show_open(self, ok):
+        """「📈 在分析頁打開」：有量完的 run 才出現（平常不佔位置）。"""
+        self.btn_open.state(["!disabled"] if ok else ["disabled"])
+        if bool(ok) != bool(self.btn_open.winfo_manager()):
+            (self.btn_open.grid if ok else self.btn_open.grid_remove)()
+
     def add_data(self, d):
         if not d or int(d.get("dim", 1)) != self.dim:
             return
@@ -1267,13 +1323,32 @@ class SweepPanel:
         z[:n] = ys[:n]
         return z.reshape(ns, nf)
 
+    @staticmethod
+    def redraw_gap(cost):
+        """兩次重畫至少隔多久（秒）：上一次畫了 cost 秒 → 隔 cost × REDRAW_SHARE，最少 REDRAW_S、最多 REDRAW_MAX。
+        小圖（幾十 ms）照舊每 0.3 秒；大的色圖一次零點幾秒，隔久一點，量測中按按鈕、切分頁才不會一頓一頓。"""
+        try:
+            cost = float(cost or 0.0)
+        except (TypeError, ValueError):
+            cost = 0.0
+        return min(max(REDRAW_S, cost * REDRAW_SHARE), REDRAW_MAX)
+
+    def _drawn(self, _event=None):
+        t0 = getattr(self, "_draw_t0", None)
+        if t0 is not None:
+            self._draw_cost = time.perf_counter() - t0
+            self._draw_t0 = None
+
     def redraw(self, force=False):
         now = time.time()
-        if not force and now - self._last_draw < REDRAW_S:            # 太常重畫會卡：最多每 0.3 秒一次
+        gap = self.redraw_gap(getattr(self, "_draw_cost", 0.0))
+        if not force and now - self._last_draw < gap:                 # 太常重畫會卡（v2.148.0：間隔跟著上一次畫了多久）
             if self._draw_job is None:
-                self._draw_job = self.frame.after(int(REDRAW_S * 1000), self._late_draw)
+                wait = max(gap - (now - self._last_draw), 0.05)
+                self._draw_job = self.frame.after(int(wait * 1000), self._late_draw)
             return
         self._last_draw = now
+        self._draw_t0 = time.perf_counter()
         yk = self.ysel.get()
         m = self.meta
         yu = (m.get("yunits") or {}).get(yk, "")
@@ -1388,7 +1463,7 @@ class SweepPanel:
                 if self.cut_line.get_label() != want[0]:
                     self.cut_line.set_label(want[0])
                     self.cut_prev.set_label(want[1])
-                    self.cut_prev.set_color("#ef6c00" if two else "#9e9e9e")
+                    self.cut_prev.set_color(LK.c("plot2") if two else LK.c("faint"))
                     self._cut_leg = False
                 ns = int((m.get("shape") or [0])[0])
                 svt = f"{m.get('sname') or ''} = {sv_:.4g} {m.get('sunit') or ''}" if sv_ is not None else ""

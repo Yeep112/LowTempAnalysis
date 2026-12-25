@@ -13,6 +13,40 @@
 （目前沒有）
 
 
+## v2.148.0（2026-12-25，低溫分析的對話）— 量測頁：安全停止馬上回應、狀態列、開始固定在下面、換外觀控制台留著
+
+（開工時佔的是 v2.147.0、推了 `claim/v2.147.0`；做的時候 Daybook 對話用同一個號碼推了「舊版檢查新版」上 pending，所以接在它後面、改成 v2.148.0。）
+使用者 11:29 要「資深工程師的角度」看量測頁，11:43 回「1到8都做」（第 1 項動到安全收尾，列清單時先問過）。全部只用模擬儀器量過、測過。
+- **1 安全停止（引擎）**：以前 `safe_stop()` 先 `abort()`（`join` 最多 5 秒）才開始：介面卡 1.5～5 秒，超過 5 秒控制台還寫「連不到量測引擎」；
+  等不到就直接開歸零的執行緒 → 量測那一段和安全停止**同時在設同一個輸出**（量到 31 次交錯）。現在：`_halt`（安全停止要接手）、
+  `_released`（量測／斜坡那一段不碰儀器了）、`_stopper`（連按兩下只跑一段）、`_stop_lock`（收尾一次一份）。`safe_stop()` 馬上回來，
+  歸零的執行緒等 `_released`（最多 `STOP_WAIT_S` = 5 秒，等不到寫進紀錄、照樣歸零）。`_ramp_to` 看到 `_halt` 一律放手（連 `abortable=False`
+  的量完歸零也是：歸零交給安全停止，順序不變）。`abort(wait=)`：介面送來的只等 0.3 秒；量測那一段還活著就不把狀態改成待命。
+  `_step_to`（點和點之間補的斜坡）、每點等（改用 `_wait`）都看得到停止。順序、速率、`safety.py` 都沒改。
+- **1 沒想到的錯**：`_run_sweep`／`_run_sweep2d`／`_run_ramp` 加 `except Exception` → `_sweep_failed`／`_fail`（自動安全收尾）＋ `finally: _released.set()`；
+  `_safe_stop_run` 的 `refresh()`、每個輸出、關輸出都各自接住任何錯（一個失敗不擋下一個）。測試用 `KeyError` 重現：以前電流留在 1.8 µA、狀態卡在量測中。
+- **1 介面**：`Console._send_now`（背景送、結果回主執行緒 `_sent`）；`do_safe_stop`／`do_abort` 不再在主執行緒等。量到：呼叫 5 ms、畫面最長停 68～88 ms。
+- **3 狀態列**：`Console._build_strip`／`show_strip`／`state_text`／`outs_text`／`phase_text`（後三個是純函式）。引擎 `job["phase"]`（`_phase`：走到起點、
+  量測前、換下一條、量完歸零、安全停止的哪個輸出）、`job["kind"]`、`status()["output_on"]`（`_read_switches`：待命時跟著 `refresh` 讀；量測中不另外問儀器）。
+  狀態列高度固定、不照內容長寬（`pack_propagate(False)`）：字變長不會把視窗撐大；放不下用 `one_line` 變「…」。真實儀器：琥珀色（紅色留給安全停止）。
+- **2 開始固定在下面**：`SweepPanel.act`（`frame` 的第 1 列）放預估、開始／加到排隊／停止、進度；進度條、進度文字有東西才 `grid`。「📈 在分析頁打開」搬到圖的上面（有量完的 run 才出現），左邊那一塊矮約 48 px。
+  表單的 canvas 要求高度改 160（以前是 Tk 預設 7 cm，125% 時 331 px）；嵌在主視窗的 `_measure_view` `pack_propagate(False)`——
+  不然下面那一塊長高時整頁要求的高度超過視窗，主視窗最下面的狀態列被擠出去（探測時真的發生）。
+- **5 範圍**：`SweepPanel.range_text(spec)`（表單 → 「I：-1 μA → 1 μA，每步 20 nA」；2D、固定、來回），在送去問引擎之前算好、跟預估一起顯示。
+- **6 按鈕**：第二列六顆以內：還缺什麼、range／gain、（量過的 notebook）、`btn_setup`「⚙ 設定與解鎖」（`setup_menu`）、`btn_tell`「🔔 通知與回報」（`tell_menu`）、
+  切換到真實儀器；溫度那一段（`trow`）也是 `FlowBar` 的一項。沒有「⋯ 更多」（同分析頁 2026-12-24 的規則：照要做什麼分）。`btn_init`／`btn_ok`／`btn_verify`／
+  `btn_claude`／`btn_more`／`more_menu` 沒有了；說明文字裡的位置（needs、config、unlock_ui、verify、helptext、README）跟著改。
+- **7 顏色**：新檔 `measure/look.py` 的 `c(名字)`（muted、ok、error、info、field…，深色時狀態色調亮）；六個介面檔的 38 個寫死色碼都換掉，
+  自我測試擋（`check_console_text`：`*_ui.py`＋`gui.py` 不能有 `"#rrggbb"`）。`tk.Text`／`Listbox` 給底色（深色時不再是白的）。`notify.py` 的圖是傳 Telegram 的 PNG，不算。
+- **4 換外觀**：`App.rebuild()` 存 `measure=self._measure_keep()`（存表單、`con.close(shutdown_sim=False)`、記模式／分頁／有沒有顯示／視窗位置），
+  新的 App `_measure_reopen`（引擎還在才開、回到同一個分頁；原本在看分析就留在分析）。以前：引擎照量、控制台不見、舊的輪詢執行緒還在跑。
+- **8 重畫**：`SweepPanel.redraw_gap(cost)` = cost × 4，夾在 0.3～3 秒；`draw_event` 量每次真的畫多久。41×201 的色圖（一次約 0.18 秒）從每 0.5 秒一次變成約每 1 秒一次。
+- 測試：`量測：安全停止馬上回應…`（6 段約 1 秒；用事件卡住量測那一段，不靠時間差）、`量測：狀態列的文字…`、控制台視窗（選單內容、最多六顆、開始按鈕在 760×480 也看得到、按安全停止不卡視窗）、
+  主程式 `_measure_keep`／`_measure_reopen`。
+- 沒做、之後可以做：真實儀器上的驗證（等使用者的安全數值；先接 1 kΩ 假負載）；進度條在深色主題的底色（ttk 外皮的事，分析頁也一樣）；
+  量測引擎的程序裡被忽略的錯誤也盤點一次。
+
+
 ## v2.147.0（2026-12-25，Daybook 對話）— 收更新時由現在這一版檢查新版｜狀態：推 pending（接在還沒收的 v2.146.0 後面）
 
 使用者 2026-12-25 要「舊版檢查新版」，所有軟體都要有（11:30 貼回清單）。原因：軟體和檢查都是 AI 寫的，同一次更新可以兩個一起改。

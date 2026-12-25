@@ -186,7 +186,7 @@ def real_mode_problems(cfg: dict, authorized: bool) -> list:
     if not authorized:
         probs.append("這台電腦還沒有量測授權（按「申請授權」把電腦代碼傳給 Yeep）")
     if not cfg.get("instruments"):
-        probs.append("還沒有儀器設定（按「從 init_BF1.py 匯入」）")
+        probs.append("還沒有儀器設定（「⚙ 設定與解鎖」→「從 init_BF1.py 匯入」）")
     if not cfg.get("outputs"):
         probs.append("還沒有設定輸出（哪個參數是電流、閘極、磁場）")
     probs += validate(cfg)

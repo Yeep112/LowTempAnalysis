@@ -79,6 +79,13 @@ class Engine:
         self._abort = threading.Event()
         self._lock = threading.RLock()
         self._worker = None
+        # v2.148.0（安全停止馬上回應）：
+        self._halt = threading.Event()       # 安全停止要接手：量測那一段連「不能中斷」的歸零也放手（歸零改由安全停止照順序做）
+        self._released = threading.Event()   # 量測／斜坡那一段已經不碰儀器了（安全停止等這個再開始，同一時間只有一段在動儀器）
+        self._released.set()
+        self._stopper = None                 # 正在跑安全停止的執行緒（連按兩下不要開第二段）
+        self._stop_lock = threading.Lock()   # 收尾一次只跑一份（出錯的自動收尾和按鈕的安全停止不會交錯）
+        self.out_on = None                   # 輸出開關：True 開、False 關、None 不知道（只在待命時讀；量測中不另外問儀器）
 
     # ---- 紀錄、狀態 ----
     def note(self, msg):
@@ -102,6 +109,32 @@ class Engine:
                 self.readings[name] = float(self.bk.get(r["param"])) / self._scale(r)
             except (B.BackendError, TypeError, ValueError, R.RangeError):
                 self.readings[name] = None
+        self._read_switches()
+
+    def _read_switches(self):
+        """輸出開關現在是開還是關（只給介面顯示；能不能開始量還是 _need_output_on 當場再讀一次）。讀不到 → None。"""
+        offs = self.cfg.get("off") or []
+        if not offs:
+            self.out_on = None
+            return
+        on = True
+        for off in offs:
+            try:
+                if self._is_off(self.bk.get(off["param"]), off.get("value", 0)):
+                    on = False
+            except (B.BackendError, KeyError, TypeError, ValueError):
+                self.out_on = None
+                return
+        self.out_on = on
+
+    def _phase(self, why=None, name=None, target=None):
+        """現在在做哪一小段（走到起點、量完歸零、安全停止的哪個輸出…）：只給介面顯示。"""
+        with self._lock:
+            if self.job is not None:
+                if why:
+                    self.job["phase"] = {"why": why, "name": name, "target": target}
+                else:
+                    self.job.pop("phase", None)
 
     def status(self):
         with self._lock:
@@ -118,7 +151,7 @@ class Engine:
                 "result": dict(self.result) if self.result else None,
                 "data_n": len(self.data["x"]) if self.data else 0,
                 "queue": [{k: q[k] for k in ("id", "name", "points", "seconds", "dim")} for q in self.queue],
-                "queue_on": self.queue_on, "queue_done": list(self.queue_done[-20:])}
+                "queue_on": self.queue_on, "queue_done": list(self.queue_done[-20:]), "output_on": self.out_on}
 
     def set_ranges(self, ranges):
         """換 range／gain（v0.2.0）：只能在沒有動的時候換（換到一半換算會錯）。數值要 > 0；範圍外的由介面先問過。"""
@@ -170,6 +203,7 @@ class Engine:
                 continue
             if self.mode == "sim":
                 self.bk.set(off["param"], 1)
+                self.out_on = True
                 self.note("模擬儀器：輸出重新打開了（真實儀器要自己到面板上打開）")
                 continue
             raise EngineBusy(f"{'、'.join(used)} 的輸出是關的（{off['param']}；安全停止最後會關掉它）：現在開始量只會量到雜訊。"
@@ -198,6 +232,7 @@ class Engine:
                         "seconds": S.ramp_seconds(cur, target, o["rate"])}
             self.state = "ramping"
             self._abort.clear()
+            self._released.clear()
             self.note(f"{name}：{cur:g} → {target:g} {o.get('unit', '')}（約 {self.job['seconds']:.0f} 秒）")
             self._worker = threading.Thread(target=self._run_ramp, args=(name, steps), daemon=True)
             self._worker.start()
@@ -229,6 +264,10 @@ class Engine:
                     self.state, self.job = "idle", None
         except B.BackendError as e:
             self._fail(f"{name}：{e}")
+        except Exception as e:                            # v2.148.0：沒想到的錯也一樣收尾（以前這一段會直接結束，狀態卡在「斜坡中」）
+            self._fail(f"{name}：{type(e).__name__}：{e}")
+        finally:
+            self._released.set()
 
     # ---- 1D 量測（v2.89.0）----
     def _current_values(self):
@@ -287,6 +326,7 @@ class Engine:
             self.state = "measuring"
             self._current_qid = qid
             self._abort.clear()
+            self._released.clear()
             self.note(f"開始量測：{plan['name']}（{plan['points']} 點，約 {SW.fmt_seconds(plan['seconds'])}）→ {plan['db']}")
             self._worker = threading.Thread(target=self._run_sweep2d if two else self._run_sweep, args=(clean, xs, plan),
                                             daemon=True)
@@ -295,28 +335,50 @@ class Engine:
             self._worker.join()
         return dict(self.job or {}, db=plan["db"], name=plan["name"])
 
-    def _ramp_to(self, name, target, abortable=True):
+    def _ramp_to(self, name, target, abortable=True, why=""):
+        """照速率走到 target。abortable=False：「停止這次」不打斷（量完、被停止之後的歸零）；
+        安全停止（_halt）一律打斷——它自己會照順序把每個輸出降到 0，兩段不能同時動同一個輸出。why：給介面看的說明。"""
         o = self.cfg["outputs"][name]
         cur = self.values.get(name)
         if cur is None:
             cur = self._phys(name, float(self.bk.get(o["param"])))
-        for v in S.ramp(cur, target, o["rate"], self.dt):
-            if abortable and self._abort.is_set():
+        steps = S.ramp(cur, target, o["rate"], self.dt)
+        if steps and why:
+            self._phase(why, name, target)
+        try:
+            for v in steps:
+                if self._halt.is_set() or (abortable and self._abort.is_set()):
+                    return False
+                self._apply(name, v)
+                self.sleep(self.dt)
+        finally:
+            if steps and why:
+                self._phase()
+        return True
+
+    def _step_to(self, name, prev, x, o):
+        """點和點之間：點距比速率大就中間補斜坡，最後到 x。被停止（停止這次、安全停止）→ False，停在走到的地方、不跳到下一點
+        （v2.148.0：以前這一段不看停止，兩點隔很遠時要等它走完）。"""
+        for v in S.ramp(prev, x, o["rate"], self.dt)[:-1]:
+            if self._abort.is_set() or self._halt.is_set():
                 return False
             self._apply(name, v)
             self.sleep(self.dt)
+        if self._abort.is_set() or self._halt.is_set():
+            return False
+        self._apply(name, x)
         return True
 
     def _wait(self, seconds):
         """等 seconds 秒（每 0.1 秒看一次「停止這次」）；被停止 → False。"""
         left = float(seconds or 0)
         while left > 1e-9:
-            if self._abort.is_set():
+            if self._abort.is_set() or self._halt.is_set():
                 return False
             step = min(0.1, left)
             self.sleep(step)
             left -= step
-        return not self._abort.is_set()
+        return not (self._abort.is_set() or self._halt.is_set())
 
     SETTLE_READS = 3          # 等溫度穩定：最近幾筆 Fridge log（不同時間）的變化都在範圍內才算穩定
     SETTLE_POLL = 5.0         # 每幾秒看一次 Fridge log
@@ -381,11 +443,11 @@ class Engine:
         try:
             for fn, fv in spec["fixed"].items():                      # 1. 固定的輸出（例如偏壓電流）先走斜坡
                 self.note(f"量測前：{fn} → {fv:g}")
-                if not self._ramp_to(fn, fv):
+                if not self._ramp_to(fn, fv, why="量測前"):
                     aborted = True
                     break
             if not aborted:                                          # 2. 掃描的輸出走到起點
-                aborted = not self._ramp_to(name, xs[0])
+                aborted = not self._ramp_to(name, xs[0], why="走到起點")
             if not aborted and spec.get("settle"):                   # v2.96.0：開始掃之前先等（等溫度穩定）
                 aborted = not self._settle(spec)
             if not aborted:
@@ -407,14 +469,13 @@ class Engine:
                     if self._abort.is_set():
                         aborted = True
                         break
-                    if i:
-                        for v in S.ramp(prev, x, o["rate"], self.dt)[:-1]:   # 點距比速率大：中間補斜坡
-                            self._apply(name, v)
-                            self.sleep(self.dt)
-                    self._apply(name, x)
+                    if not (self._step_to(name, prev, x, o) if i else (self._apply(name, x) or True)):   # 點距比速率大：中間補斜坡
+                        aborted = True
+                        break
                     prev = x
-                    if spec["delay"]:
-                        self.sleep(spec["delay"])
+                    if spec["delay"] and not self._wait(spec["delay"]):      # 每點等的時間也看得到停止（最長可以設 600 秒）
+                        aborted = True
+                        break
                     row = {xdb: x}
                     ys = {}
                     for r in spec["read"]:
@@ -435,9 +496,10 @@ class Engine:
             after = spec["after"]
             self._abort.clear()
             if after == "zero" or (aborted and o.get("kind") == "current"):
-                self._ramp_to(name, 0.0, abortable=False)
+                self._ramp_to(name, 0.0, abortable=False, why="停止：歸零" if aborted else "量完歸零")
             elif after == "start" and not aborted:
-                self._ramp_to(name, xs[0], abortable=False)
+                self._ramp_to(name, xs[0], abortable=False, why="量完回起點")
+            self._released.set()                                     # 之後只剩記錄和通知，不碰儀器了
             n = len(self.data["x"]) if self.data else 0
             self.result = {"db": plan["db"], "run_id": writer.run_id if writer else None, "name": (self.data or {}).get("name"),
                            "points": n, "aborted": aborted}
@@ -449,6 +511,10 @@ class Engine:
             self._finished(not aborted)
         except (B.BackendError, DW.WriterError, S.LimitError, R.RangeError, OSError, TypeError, ValueError) as e:
             self._sweep_failed(writer, plan, e)
+        except Exception as e:                            # v2.148.0：沒想到的錯也一樣自動安全收尾（以前執行緒直接結束：
+            self._sweep_failed(writer, plan, RuntimeError(f"{type(e).__name__}：{e}"))   # 電流留在原地、狀態卡在「量測中」）
+        finally:
+            self._released.set()
 
     def _finished(self, ok):
         """一筆量完（或被停止）：記到排隊做完的清單、通知、接下一個。"""
@@ -487,25 +553,27 @@ class Engine:
             self.note(f"通知沒有傳出去：{e}")
 
     def _sweep_failed(self, writer, plan, e):
-        if writer is not None:
-            try:
-                writer.finish()
-            except Exception:
-                pass
-        self.result = {"db": plan["db"], "run_id": writer.run_id if writer else None,
-                       "name": (self.data or {}).get("name"), "points": len((self.data or {}).get("x") or []),
-                       "aborted": True, "error": str(e)}
-        if self.queue_on:
-            self.queue_on = False
-            self.note(f"排隊暫停：出錯了（還有 {len(self.queue)} 個在排）")
-        if self._current_qid is not None:
-            self.queue_done.append({"id": self._current_qid, "name": self.result.get("name"),
-                                    "run_id": self.result.get("run_id"), "aborted": True, "dim": 1, "error": str(e)})
-            self._current_qid = None
-            self._save_queue()
-        self._send_notice("error", dict(self.result))
-        self._batch, self._batch_on = [], False
-        self._fail(f"量測中斷：{e}")
+        try:
+            if writer is not None:
+                try:
+                    writer.finish()
+                except Exception:
+                    pass
+            self.result = {"db": plan["db"], "run_id": writer.run_id if writer else None,
+                           "name": (self.data or {}).get("name"), "points": len((self.data or {}).get("x") or []),
+                           "aborted": True, "error": str(e)}
+            if self.queue_on:
+                self.queue_on = False
+                self.note(f"排隊暫停：出錯了（還有 {len(self.queue)} 個在排）")
+            if self._current_qid is not None:
+                self.queue_done.append({"id": self._current_qid, "name": self.result.get("name"),
+                                        "run_id": self.result.get("run_id"), "aborted": True, "dim": 1, "error": str(e)})
+                self._current_qid = None
+                self._save_queue()
+            self._send_notice("error", dict(self.result))
+            self._batch, self._batch_on = [], False
+        finally:                                          # 上面記錄、通知哪一步出錯，自動安全收尾都一定要做（v2.148.0）
+            self._fail(f"量測中斷：{e}")
 
     def _run_sweep2d(self, spec, xs, plan):
         """2D：慢軸一個值一個值走（照速率），每個值先等「穩定時間」，快軸從起點掃到終點、再照速率走回起點。
@@ -522,11 +590,11 @@ class Engine:
         try:
             for fn, fv in spec["fixed"].items():
                 self.note(f"量測前：{fn} → {fv:g}")
-                if not self._ramp_to(fn, fv):
+                if not self._ramp_to(fn, fv, why="量測前"):
                     aborted = True
                     break
             if not aborted:
-                aborted = not (self._ramp_to(slow, ss[0]) and self._ramp_to(fast, xs[0]))
+                aborted = not (self._ramp_to(slow, ss[0], why="走到起點") and self._ramp_to(fast, xs[0], why="走到起點"))
             if not aborted:
                 T = self._temp_meta()
                 temp_txt = (f"{T * 1e3:.0f}mK" if T < 1 else f"{T:.3g}K") if T is not None else ""
@@ -548,8 +616,8 @@ class Engine:
                 k = 0
 
                 def one(x, sv, w, d):
-                    if spec["delay"]:
-                        self.sleep(spec["delay"])
+                    if spec["delay"] and not self._wait(spec["delay"]):
+                        return False
                     row = {sdb: sv, xdb: x}
                     ys = {}
                     for r in spec["read"]:
@@ -564,6 +632,7 @@ class Engine:
                         self.data["d"].append(d)
                         for r, v in ys.items():
                             self.data["ys"][r].append(v)
+                    return True
 
                 def line(pts, sv, w, d):
                     nonlocal k
@@ -571,13 +640,11 @@ class Engine:
                     for i, x in enumerate(pts):
                         if self._abort.is_set():
                             return False
-                        if i:
-                            for v in S.ramp(prev, x, fo["rate"], self.dt)[:-1]:
-                                self._apply(fast, v)
-                                self.sleep(self.dt)
-                        self._apply(fast, x)
+                        if not (self._step_to(fast, prev, x, fo) if i else (self._apply(fast, x) or True)):
+                            return False
                         prev = x
-                        one(x, sv, w, d)
+                        if not one(x, sv, w, d):
+                            return False
                         k += 1
                         with self._lock:
                             if self.job:
@@ -585,10 +652,10 @@ class Engine:
                     return True
 
                 for j, sv in enumerate(ss):
-                    if self._abort.is_set() or not self._ramp_to(slow, sv):
+                    if self._abort.is_set() or not self._ramp_to(slow, sv, why="換下一條"):
                         aborted = True
                         break
-                    if j and not two and not self._ramp_to(fast, xs[0]):   # 快軸照速率走回起點（不跳）
+                    if j and not two and not self._ramp_to(fast, xs[0], why="回到起點"):   # 快軸照速率走回起點（不跳）
                         aborted = True
                         break
                     if settle and not self._settle(spec):                  # 換了慢軸的值：等溫度、磁場穩定
@@ -605,9 +672,10 @@ class Engine:
                     w.finish()
             self._abort.clear()
             if spec["after"] == "zero" or (aborted and fo.get("kind") == "current"):
-                self._ramp_to(fast, 0.0, abortable=False)
+                self._ramp_to(fast, 0.0, abortable=False, why="停止：歸零" if aborted else "量完歸零")
             elif spec["after"] == "start" and not aborted:
-                self._ramp_to(fast, xs[0], abortable=False)
+                self._ramp_to(fast, xs[0], abortable=False, why="量完回起點")
+            self._released.set()
             n = len(self.data["x"]) if self.data else 0
             self.result = {"db": plan["db"], "run_id": writer.run_id if writer else None, "name": (self.data or {}).get("name"),
                            "points": n, "aborted": aborted, "dim": 2, "run_id_back": back.run_id if back else None}
@@ -624,6 +692,15 @@ class Engine:
                 except Exception:
                     pass
             self._sweep_failed(writer, plan, e)
+        except Exception as e:                            # 沒想到的錯：一樣自動安全收尾（同 1D）
+            if back is not None:
+                try:
+                    back.finish()
+                except Exception:
+                    pass
+            self._sweep_failed(writer, plan, RuntimeError(f"{type(e).__name__}：{e}"))
+        finally:
+            self._released.set()
 
     # ---- 排隊（v2.92.0；v2.94.0 存在本機、調順序、修改、做完的清單）----
     QKEYS = ("id", "spec", "confirm", "name", "points", "seconds", "dim")
@@ -804,63 +881,102 @@ class Engine:
             self._safe_stop_run()
         finally:
             with self._lock:
-                self.state = "error"
+                t = self._stopper
+                if not (t is not None and t.is_alive()):      # 這時候使用者又按了安全停止：狀態交給那一段，不要閃回「出錯」
+                    self.state = "error"
 
-    def abort(self):
+    def abort(self, wait=5.0):
+        """「停止這次」：量測那一段自己收尾（電流源照速率歸零），做完才回到待命。
+        wait：最多等它幾秒（介面送來的只等一下就回，視窗不會卡住；v2.148.0）。
+        還沒收尾完就不把狀態改成待命——以前等 5 秒就當作停了，其實還在降電流，這時候又能按開始。"""
         self._abort.set()
-        if self._worker and self._worker is not threading.current_thread():
-            self._worker.join(timeout=5)
+        w = self._worker
+        if wait and w and w is not threading.current_thread():
+            w.join(timeout=float(wait))
         with self._lock:
-            if self.state in ("ramping", "measuring"):
+            if self.state in ("ramping", "measuring") and not (w is not None and w.is_alive()):
                 self.state, self.job = "idle", None
 
+    STOP_WAIT_S = 5.0        # 安全停止最多等量測那一段放手幾秒（正常不到一步；儀器沒回應才會等到）
+
+    def _stop_seconds(self):
+        """安全停止大概要多久（每個要歸零的輸出照速率算；只給介面顯示）。"""
+        tot = 0.0
+        for name, _zero in S.stop_plan(self.cfg, self.values):
+            o, v = self.cfg["outputs"][name], self.values.get(name)
+            if v is not None and o.get("rate"):
+                tot += S.ramp_seconds(v, 0.0, o["rate"])
+        return tot
+
     def safe_stop(self, wait=False):
-        """停止正在做的，依序：電流歸零 → 閘極慢慢降回 0 →（設定要的話）磁場 → 其他 → 關輸出。排隊一起暫停。"""
+        """停止正在做的，依序：電流歸零 → 閘極慢慢降回 0 →（設定要的話）磁場 → 其他 → 關輸出。排隊一起暫停。
+        v2.148.0：馬上回來、狀態馬上是「安全停止中」（以前要先等量測那一段把電流降完，最多 5 秒，介面跟著卡住，
+        超過 5 秒還會變成兩段程式同時在降同一個輸出）。量測那一段看到 _halt 就放手，歸零由這裡照同樣的順序做。"""
         self.queue_on = False
-        self.abort()
         with self._lock:
-            self.state = "stopping"
-            self.job = {"name": "安全停止", "target": 0, "start": 0, "t0": time.time(), "steps": 0, "done": 0, "seconds": 0}
-        t = threading.Thread(target=self._safe_stop_thread, daemon=True)
-        t.start()
+            t = self._stopper
+            if t is None or not t.is_alive():                 # 已經在停了（連按兩下）就不再開一段
+                self._halt.set()
+                self._abort.set()
+                self.state = "stopping"
+                self.job = {"name": "安全停止", "kind": "stop", "target": 0, "start": 0, "t0": time.time(), "steps": 0, "done": 0,
+                            "seconds": self._stop_seconds()}
+                t = self._stopper = threading.Thread(target=self._safe_stop_thread, daemon=True)
+                t.start()
         if wait:
             t.join()
 
     def _safe_stop_thread(self):
-        ok = self._safe_stop_run()
-        with self._lock:
-            self.job = None
-            if ok:
-                self.state, self.error = "idle", ""
-            else:
-                self.state = "error"
+        ok = False
+        try:
+            if not self._released.wait(self.STOP_WAIT_S) and not self._stop_lock.locked():
+                self.note("✗ 安全停止：量測那一段還沒停下來（儀器可能沒回應），照樣開始歸零")
+            ok = self._safe_stop_run()
+        except Exception as e:                                # 沒想到的錯：不能讓狀態卡在「安全停止中」
+            self.note(f"✗ 安全停止：出錯了（{type(e).__name__}：{e}）——請到儀器上手動處理")
+        finally:
+            self._halt.clear()
+            with self._lock:
+                self.job = None
+                if ok:
+                    self.state, self.error = "idle", ""
+                else:
+                    self.state = "error"
+                    self.error = self.error or "安全停止沒有全部完成，看紀錄裡的 ✗"
 
     def _safe_stop_run(self):
-        self.note("安全停止：開始")
-        ok = True
-        self.refresh()
-        for name, _zero in S.stop_plan(self.cfg, self.values):
-            o = self.cfg["outputs"][name]
-            cur = self.values.get(name)
+        with self._stop_lock:                                 # 一次只跑一份（順序和以前一樣）
+            self.note("安全停止：開始")
+            ok = True
             try:
-                if cur is None:
-                    cur = self._phys(name, float(self.bk.get(o["param"])))
-                for v in S.ramp(cur, 0.0, o["rate"], self.dt):
-                    self._apply(name, v)
-                    self.sleep(self.dt)
-                self.note(f"安全停止：{name} → 0")
-            except (B.BackendError, S.LimitError, TypeError, ValueError) as e:
-                ok = False
-                self.note(f"✗ 安全停止：{name} 沒辦法歸零（{e}）——請到儀器上手動處理")
-        for off in self.cfg.get("off") or []:
-            try:
-                self.bk.set(off["param"], off.get("value", 0))
-                self.note(f"安全停止：關掉 {off['param']}")
-            except (B.BackendError, KeyError) as e:
-                ok = False
-                self.note(f"✗ 安全停止：關不掉 {off.get('param')}（{e}）")
-        self.note("安全停止：完成" if ok else "安全停止：有項目沒完成，看上面 ✗")
-        return ok
+                self.refresh()
+            except Exception as e:                            # 讀值讀不到不能擋住歸零（照記得的值降；v2.148.0）
+                self.note(f"安全停止：讀現在的值時出錯（{type(e).__name__}：{e}），照記得的值歸零")
+            for name, _zero in S.stop_plan(self.cfg, self.values):
+                o = self.cfg["outputs"][name]
+                cur = self.values.get(name)
+                self._phase("安全停止", name, 0.0)             # 只是給介面看做到哪
+                try:
+                    if cur is None:
+                        cur = self._phys(name, float(self.bk.get(o["param"])))
+                    for v in S.ramp(cur, 0.0, o["rate"], self.dt):
+                        self._apply(name, v)
+                        self.sleep(self.dt)
+                    self.note(f"安全停止：{name} → 0")
+                except Exception as e:                        # 哪一種錯都一樣：記下來，接著做下一個輸出（不能因為一個就整個停掉）
+                    ok = False
+                    self.note(f"✗ 安全停止：{name} 沒辦法歸零（{e}）——請到儀器上手動處理")
+            self._phase("安全停止", None, None)
+            for off in self.cfg.get("off") or []:
+                try:
+                    self.bk.set(off["param"], off.get("value", 0))
+                    self.out_on = False
+                    self.note(f"安全停止：關掉 {off['param']}")
+                except Exception as e:
+                    ok = False
+                    self.note(f"✗ 安全停止：關不掉 {off.get('param')}（{e}）")
+            self.note("安全停止：完成" if ok else "安全停止：有項目沒完成，看上面 ✗")
+            return ok
 
 
 # ---------------------------------------------------------------------------
@@ -908,7 +1024,7 @@ def handle(engine, req, token):
         if cmd == "ranges":
             return {"ok": True, "ranges": engine.set_ranges(req.get("ranges") or {})}
         if cmd == "abort":
-            engine.abort()
+            engine.abort(wait=0.3)                            # 介面不等它收尾完（電流歸零可能要好幾秒）；做到哪看狀態
             return {"ok": True}
         if cmd == "safe_stop":
             engine.safe_stop()

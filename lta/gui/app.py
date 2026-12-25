@@ -380,6 +380,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._init_usage()
         if restore:
             self._restore(restore)
+            self._measure_reopen(restore.get("measure"))
         else:
             if self.gui_settings.get("auto_update_check", True):
                 root.after(3000, self.check_update)
@@ -572,7 +573,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                      selection=list(self.tree.selection()), filters=dict(self._filters),
                      filter=self.filter_var.get(), db_paths=dict(self._db_paths),
                      update_info=self._update_info, prompted=self._prompted_version,
-                     history=(self._history, self._redo), cond=dict(self.cond), probe=self.probe)
+                     history=(self._history, self._redo), cond=dict(self.cond), probe=self.probe,
+                     measure=self._measure_keep())           # v2.148.0：量測控制台開著的話，重建完開回來（引擎不關）
         self._save_sash()
         self._dead = True
         self._rebuilt_at = time.time()

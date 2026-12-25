@@ -9727,6 +9727,36 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 root.update()
                 assert _pn10.ent["points"].get() == "9" and app._measure_shown, _pn10.ent["points"].get()
                 assert eng_m.state == "idle" and eng_m.result["run_id"] == 1, "照這筆再量一次不能自己開始量"
+                # v2.148.0：換外觀（整個介面重建）時量測控制台要留著——記下來、收掉舊的（引擎不關）、重建完開回來
+                import inspect as _ins47
+                assert "_measure_keep()" in _ins47.getsource(type(app).rebuild) and \
+                    "_measure_reopen(" in _ins47.getsource(type(app).__init__), "rebuild 要把量測控制台開回來"
+                con_t.tabs.select(1)
+                con_t.sweep.ent["points"].delete(0, "end")
+                con_t.sweep.ent["points"].insert(0, "33")
+                root.update()
+                keep47 = app._measure_keep()
+                root.update()
+                assert keep47 == {"mode": "sim", "where": "tab", "shown": True, "tab": 1, "geometry": None}, keep47
+                assert app._measure_alive() is None and con_t._stop.is_set(), "舊的控制台要收掉、不再一直問引擎"
+                assert _Em.running_info() is not None, "收掉控制台不能把引擎關了"
+                con_r = app._measure_reopen(keep47)
+                root.update()
+                assert con_r is not None and con_r is not con_t and con_r.embedded and app._measure_alive() is con_r
+                assert app._measure_shown and con_r.tabs.index("current") == 1 and con_r.btn_stop.winfo_ismapped()
+                assert con_r.sweep.ent["points"].get() == "33", "表單上打到一半的數字要留著"
+                app.show_analysis_view()
+                root.update()
+                keep47b = app._measure_keep()
+                assert keep47b["shown"] is False
+                con_r2 = app._measure_reopen(keep47b)
+                root.update()
+                assert con_r2 is not None and not app._measure_shown and app._body.winfo_ismapped(), "原本在看分析：開回來之後還是在分析頁"
+                assert app._measure_keep() is not None and app._measure_keep() is None, "沒有開著 → None"
+                assert app._measure_reopen(None) is None
+                app.open_measure(info=_Em.running_info())
+                root.update()
+                assert app._measure_shown
                 app.toggle_measure_view()
                 root.update()
                 assert app.follow_run(1) is True and list(app.tree.selection()) == ["1"]

@@ -14,6 +14,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from ..core.quiet import swallowed as _swallowed
+from . import look as LK
 from . import verify as V
 
 
@@ -47,15 +48,15 @@ class VerifyWindow:
             t = ttk.Label(f, text=f"{i + 1}. {title}", font=("TkDefaultFont", 10, "bold"), cursor="hand2", justify="left")
             t.grid(row=r, column=1, sticky="w", pady=(8, 0))
             t.bind("<Button-1>", lambda e, k=key: (self.vars[k].set(not self.vars[k].get()), self.toggle(k)))
-            h = ttk.Label(f, text=how, foreground="#555555", justify="left")
+            h = ttk.Label(f, text=how, foreground=LK.c("muted"), justify="left")
             h.grid(row=r + 1, column=1, sticky="w")
-            a = ttk.Label(f, text="", foreground="#1565c0", justify="left")       # 自動檢查的結果（自己一行，長的會換行）
+            a = ttk.Label(f, text="", foreground=LK.c("info"), justify="left")       # 自動檢查的結果（自己一行，長的會換行）
             a.grid(row=r + 2, column=1, sticky="w")
             self.autos[key] = a
             nf = ttk.Frame(f)
             nf.grid(row=r + 3, column=1, sticky="ew")
             nf.columnconfigure(1, weight=1)
-            ttk.Label(nf, text="備註", foreground="#777777").grid(row=0, column=0, sticky="w")
+            ttk.Label(nf, text="備註", foreground=LK.c("muted")).grid(row=0, column=0, sticky="w")
             e = ttk.Entry(nf)
             e.insert(0, it.get("note", ""))
             e.grid(row=0, column=1, sticky="ew", padx=(6, 0))
@@ -235,8 +236,8 @@ class VerifyWindow:
             if ok is None and not txt:
                 self.autos[k].configure(text="")
                 continue
-            self.autos[k].configure(text=f"{V.fmt_ok(ok)} {txt}", foreground="#2e7d32" if ok else
-                                    ("#c62828" if ok is False else "#1565c0"))
+            self.autos[k].configure(text=f"{V.fmt_ok(ok)} {txt}", foreground=LK.c("ok") if ok else
+                                    (LK.c("error") if ok is False else LK.c("info")))
             if ok and not self.vars[k].get():
                 self.vars[k].set(True)
                 V.mark(self.state, k, True, self.notes[k].get(), by=self._who())
