@@ -403,6 +403,39 @@ def fix_ticks(fig):
                     ax._lta_yl_auto = True
                     fig._lta_undo.append(lambda a=ax: (a.set_ylabel(""), setattr(a, "_lta_yl_auto", False)))
                 ax.set_ylabel(src[0].get_ylabel())
+    dedupe_cbar_labels(fig, vis, pos)
+
+
+def dedupe_cbar_labels(fig, vis=None, pos=None):
+    """色條的名稱和緊鄰右邊那張圖的 Y 軸名稱一模一樣（色圖 + 切線圖左右並排：兩個「dV/dI (Ω)」擠在一起）→ 色條的那個先不顯示，
+    色條的刻度旁邊就是右邊那張的名稱，讀得出來（v2.152.0，使用者 2026-12-25 的截圖）。每次排版都重看一次：改成上下排、右邊那張收起來、
+    其中一個改了名字 → 色條的名稱回來。只動「看不看得到」，不改文字（改名、存檔都照原本的）。"""
+    if vis is None:
+        mains = [g["main"] for g in groups(fig) if getattr(g["main"], "name", "") != "3d"]
+        pos = {id(a): spec_of(a).get_position(fig) for a in mains}
+        vis = [a for a in mains if a.get_visible()]
+    eps = 1e-6
+    for ax in vis:
+        art = _map_art(ax)
+        cb = getattr(art, "colorbar", None) if art is not None else None
+        if cb is None or cb.ax is None:
+            continue
+        lab = cb.ax.yaxis.label
+        text = lab.get_text()
+        hide = False
+        if text and getattr(cb, "orientation", "vertical") == "vertical":
+            p = pos[id(ax)]
+            right = [a for a in vis if a is not ax and pos[id(a)].x0 >= p.x1 - eps
+                     and min(pos[id(a)].y1, p.y1) - max(pos[id(a)].y0, p.y0) > eps]
+            if right:
+                nb = min(right, key=lambda a: pos[id(a)].x0)
+                hide = nb.get_ylabel() == text and nb.yaxis.label.get_visible() and nb.yaxis.get_label_position() == "left"
+        if hide and lab.get_visible():
+            lab.set_visible(False)
+            lab._lta_dedup = True
+        elif not hide and getattr(lab, "_lta_dedup", False):
+            lab.set_visible(True)
+            lab._lta_dedup = False
 
 
 class Keep:

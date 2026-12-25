@@ -677,20 +677,43 @@ def threshold_too_high(I, V, Icp, Icn, threshold_V, smooth=0, negative=True, win
     return dict(n=n, moved=int(all_m.sum()), worst=worst, suggest=float(t), noise=noise, rows=np.flatnonzero(all_m))
 
 
-def threshold_note(I, V, Icp, Icn, thr_mV, smooth=0, negative=True, window=None, bg=False):
+def threshold_note(*args, **kw):
     """門檻太高 → (提醒的那一行, 一鍵動作)；沒有 → ("", None)。"""
+    return threshold_check(*args, **kw)[:2]
+
+
+def threshold_check(I, V, Icp, Icn, thr, smooth=0, negative=True, window=None, bg=False, key="thr", unit="mV", scale=1e-3):
+    """門檻太高 → (提醒的那一行, 一鍵動作, 受影響的是哪幾列)；沒有 → ("", None, [])。key／unit／scale：門檻那個參數的名字、單位、
+    換成 V 要乘多少（Ic vs B 是 thr [mV]，Ic vs Vg 是 thr_uV [μV]，v2.152.0）。"""
     try:
-        got = threshold_too_high(I, V, Icp, Icn, float(thr_mV) * 1e-3, smooth, negative, window, bg)
+        got = threshold_too_high(I, V, Icp, Icn, float(thr) * scale, smooth, negative, window, bg)
     except Exception:
-        return "", None
+        return "", None, []
     if not got:
-        return "", None
-    new = float(f"{got['suggest'] * 1e3:.2g}")
-    line = (f"⚠ 門檻 {float(thr_mV):g} mV 可能太高：{got['moved']}/{got['n']} 列的切換電流是跟著門檻走的（門檻改成 {new:g} mV，這些列的 Ic 會變小，"
+        return "", None, []
+    new = float(f"{got['suggest'] / scale:.2g}")
+    line = (f"⚠ 門檻 {float(thr):g} {unit} 可能太高：{got['moved']}/{got['n']} 列的切換電流是跟著門檻走的（門檻改成 {new:g} {unit}，這些列的 Ic 會變小，"
             f"最多少 {got['worst']:.0%}）。這些列切換時電壓跳得比門檻小，現在量到的是正常態 V = R·I 碰到門檻的電流，比真正的切換電流大"
-            f"——Ic 小的地方（谷、旁瓣）最明顯。{new:g} mV 是電壓雜訊的 {got['suggest'] / got['noise']:.0f} 倍")
-    text = f"門檻改成 {new:g} mV"
-    return line, (text, lambda app: app.set_params({"thr": f"{new:g}"}, f"切換門檻 {float(thr_mV):g} → {new:g} mV：{got['moved']} 列的 Ic 變小（Ctrl+Z 復原）"))
+            f"——Ic 小的地方（谷、旁瓣）最明顯。{new:g} {unit} 是電壓雜訊的 {got['suggest'] / got['noise']:.0f} 倍")
+    text = f"門檻改成 {new:g} {unit}"
+    act = (text, lambda app: app.set_params({key: f"{new:g}"}, f"切換門檻 {float(thr):g} → {new:g} {unit}：{got['moved']} 列的 Ic 變小（Ctrl+Z 復原）"))
+    return line, act, got["rows"]
+
+
+def hollow_points(ax, x, ys, rows, colors):
+    """門檻太高時受影響的那幾列：在 Ic 圖上畫成空心（白底、原本的顏色的邊），圖例多一項（v2.152.0）。"""
+    rows = np.asarray(rows, int)
+    if not len(rows):
+        return
+    first = True
+    for y, col in zip(ys, colors):
+        if y is None:
+            continue
+        ok = rows[np.isfinite(np.asarray(y, float)[rows])]
+        if len(ok):
+            ax.plot(np.asarray(x)[ok], np.asarray(y, float)[ok], "o", ms=5, mfc="white", mec=col, mew=1.2, zorder=4, gid="nohover",
+                    label="跟著門檻走（偏大）" if first else None)
+            first = False
 
 
 def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None, bg=False):

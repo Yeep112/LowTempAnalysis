@@ -644,6 +644,39 @@ def check_threshold_too_high():
     assert "可能太高" not in res2.text and not [x for x in res2.actions if x[0].startswith("門檻改成 ")], res2.text[:400]
     assert abs(float(res2.cards[0][1].split()[0]) / before - 1) < 0.05, ("最大的 Ic 幾乎不變（變的是 Ic 小的地方）", res.cards, res2.cards)
     assert "可能太高" not in SW.switching(Figure(figsize=(11, 6.5)), [item(1, Rn=5000.0)], pS).text
+    # v2.152.0：受影響的列在 Ic 圖上畫成空心（圖例多一項），改完就沒有；Ic vs Vg 也接同一個檢查（門檻的單位是 μV）
+    f1 = Figure(figsize=(11, 6.5))
+    SW.switching(f1, [item(1)], pS)
+    hol = [ln_ for ax_ in f1.axes for ln_ in ax_.get_lines() if ln_.get_label() == "跟著門檻走（偏大）"]
+    assert len(hol) == 1 and hol[0].get_markerfacecolor() == "white" and len(hol[0].get_xdata()) > 20, hol
+    assert any(t_.get_text() == "跟著門檻走（偏大）" for t_ in hol[0].axes.get_legend().get_texts())
+    f2 = Figure(figsize=(11, 6.5))
+    SW.switching(f2, [item(1)], pS2)
+    assert not [ln_ for ax_ in f2.axes for ln_ in ax_.get_lines() if ln_.get_label() == "跟著門檻走（偏大）"]
+    from .analysis2d import gate as G
+    aG = reg["Ic vs Vg（切換電流）"]
+
+    class ItG(It):
+        def __init__(self, rid, mm):
+            It.__init__(self, rid, mm)
+            self.info = type("Info", (), {"exp_name": "IV_vs_Vg, T_50mK", "mode_short": "Vg×I→V"})()
+
+    def gitem(**kw):
+        I, V, _Ic = make(**kw)
+        Sg = np.repeat(np.linspace(-3, 3, len(I))[:, None], I.shape[1], axis=1)
+        return ItG(2, M.Map2D(M.Axis("appl_TG", "V", Sg), M.Axis("appl_current", "A", I), M.Axis("V", "V", V), "current_bias"))
+    pG = defaults_for(aG)
+    pG.update(method=G.METHODS[1], thr_uV=500.0)
+    fg = Figure(figsize=(11, 6.5))
+    rg_ = G.ic_vs_gate(fg, [gitem()], pG)
+    actG = [x for x in (rg_.actions or []) if x[0].startswith("門檻改成 ")]
+    assert "可能太高" in rg_.text and len(actG) == 1 and actG[0][0].endswith(" μV"), (rg_.text[-400:], rg_.actions)
+    assert [ln_ for ax_ in fg.axes for ln_ in ax_.get_lines() if ln_.get_label() == "跟著門檻走（偏大）"]
+    actG[0][1](app)
+    assert set(app.got[0]) == {"thr_uV"} and 0 < float(app.got[0]["thr_uV"]) < 500, app.got
+    rg2 = G.ic_vs_gate(Figure(figsize=(11, 6.5)), [gitem()], dict(pG, thr_uV=float(app.got[0]["thr_uV"])))
+    assert "可能太高" not in rg2.text and not rg2.actions, rg2.text[-300:]
+    assert "可能太高" not in G.ic_vs_gate(Figure(figsize=(11, 6.5)), [gitem()], dict(pG, method=G.METHODS[0])).text, "dV/dI 峰值法沒有門檻：不提"
     assert "可能太高" not in SW.switching(Figure(figsize=(11, 6.5)), [item(1)], dict(pS, ic_method=C.IC_METHODS[1])).text, "斜率法沒有門檻：不提"
     pO = defaults_for(reg["多筆 Ic(B) 疊圖（干涉圖案比較）"])
     pO.update(fraun=False, ic_method=C.IC_METHODS[0], thr=0.5)
@@ -6754,8 +6787,12 @@ def check_pipeline():
                  "current_bias")
     rows = PL.apply_map(mp, [PL.new_step("submean")])
     assert np.allclose(np.nanmean(rows.z.values, axis=1), 0, atol=1e-12), np.nanmean(rows.z.values, axis=1)[:3]
-    assert rows.z.sym.startswith("Δ") and rows.z.unit == "V", (rows.z.sym, rows.z.unit)
+    assert not M.plain(rows.z.sym).startswith("Δ") and M.plain(rows.z.sym) == M.plain(mp.z.sym) and rows.z.unit == "V", (rows.z.sym, rows.z.unit)
+    dsub = PL.apply_map(mp, [PL.new_step("submean"), PL.new_step("deriv")])      # v2.152.0：每條減平均再微分 = dV/dI，名稱不能變成 dΔV/dI
+    assert "Δ" not in M.plain(dsub.z.sym) and M.plain(dsub.z.sym) == M.plain(PL.apply_map(mp, [PL.new_step("deriv")]).z.sym), dsub.z.sym
+    assert np.allclose(dsub.z.values, PL.apply_map(mp, [PL.new_step("deriv")]).z.values, equal_nan=True, atol=1e-9), "減每條的平均不改變 dV/dI"
     cols = PL.apply_map(mp, [dict(PL.new_step("submean"), how="每欄減平均（沿慢軸）")])
+    assert M.plain(cols.z.sym).startswith("Δ"), "每欄減是真的扣背景：名稱要寫 Δ"
     assert np.allclose(np.nanmean(cols.z.values, axis=0), 0, atol=1e-12)
     assert np.allclose(cols.z.values[:, 5] - cols.z.values[:, 9], 0, atol=1e-9)   # 只剩隨慢軸變的部分
     med = PL.apply_map(mp, [dict(PL.new_step("submean"), how="每條掃描減自己的中位數")])
@@ -8148,12 +8185,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert all(x["main"].get_visible() for x in _PN.groups(app.fig))
             # v2.151.0：「多張圖：」那一列直接切上下排／左右排（色圖和切線各佔整個寬度）；文字結果寫格點和每步
             from .gui import style as _ST51
-            assert app.plot_style.get("layout") == _ST51.LAYOUTS[0] and "上下排" in app._stack_btn.cget("text")
+            assert app.layout_now() == _ST51.LAYOUTS[0] and "上下排" in app._stack_btn.cget("text")
             _sp51 = [a_.get_subplotspec() for a_ in (_PN.groups(app.fig)[0]["main"], _PN.groups(app.fig)[1]["main"])]
             app.toggle_stack()
             root.update()
             _plot_done()
-            assert app.plot_style.get("layout") == _ST51.LAYOUTS[1] and app.gui_settings["style"]["layout"] == _ST51.LAYOUTS[1]
+            _a51 = app.current[app.category]                       # v2.152.0：只記在這個功能，「▦ 多張圖・大小」選的不動
+            assert app.layout_now() == _ST51.LAYOUTS[1] and app.gui_settings["layout_by"] == {_a51.store_key: _ST51.LAYOUTS[1]}
+            assert app.plot_style.get("layout") == _ST51.LAYOUTS[0] and (app.gui_settings.get("style") or {}).get("layout", _ST51.LAYOUTS[0]) == _ST51.LAYOUTS[0]
             assert "左右排" in app._stack_btn.cget("text")
             _g51 = _PN.groups(app.fig)
             _b0, _b1 = _g51[0]["main"].get_position(), _g51[1]["main"].get_position()
@@ -8161,9 +8200,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_stack()
             root.update()
             _plot_done()
-            assert app.plot_style.get("layout") == _ST51.LAYOUTS[0]
+            assert app.layout_now() == _ST51.LAYOUTS[0] and not app.gui_settings.get("layout_by"), app.gui_settings.get("layout_by")
             _g51 = _PN.groups(app.fig)
             assert _g51[1]["main"].get_position().x0 > _g51[0]["main"].get_position().x1 - 0.02 or getattr(app, "_auto_stacked", False), "改回左右並排"
+            app.gui_settings["layout_by"] = {"別的功能": _ST51.LAYOUTS[1]}      # 別的功能記的不影響這個功能
+            assert app.layout_now() == _ST51.LAYOUTS[0]
+            app.toggle_stack()
+            root.update()
+            _plot_done()
+            assert app.layout_now() == _ST51.LAYOUTS[1]
+            app.style_vars["layout"].set(_ST51.LAYOUTS[2])                     # 在選單重選：這個功能自己記的清掉，照選單的
+            app._restyle()
+            root.update()
+            _plot_done()
+            assert app.layout_now() == _ST51.LAYOUTS[2] and app.gui_settings["layout_by"] == {"別的功能": _ST51.LAYOUTS[1]}, app.gui_settings.get("layout_by")
+            app.style_vars["layout"].set(_ST51.LAYOUTS[0])
+            app._restyle()
+            root.update()
+            _plot_done()
+            app.gui_settings.pop("layout_by", None)
+            assert app.layout_now() == _ST51.LAYOUTS[0]
             # v2.130.0（使用者 2026-12-24）：3D 瀑布圖收起來 → 色圖上標 3D 線位置的虛線也要不見；一筆一張的記的是哪一筆 run
             app.features.select("3D 瀑布圖（每條掃描一條線）")
             _plot_done()
@@ -8182,6 +8238,48 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _kc = app.cut_panel_index()
             assert _kc is not None and "✂ 切線圖" in _PN.groups(app.fig)[_kc]["short"]
             assert "條 × " in app.result.text and "每步" in app.result.text, app.result.text[:200]      # v2.151.0：文字結果寫格點和每步
+            # v2.152.0：色條的名稱和右邊切線圖的 Y 軸名稱一樣 → 左右並排時色條的先不顯示；上下排、切線圖收起來 → 回來
+            _g52 = _PN.groups(app.fig)
+            _cb52 = _PN._map_art(_g52[0]["main"]).colorbar.ax.yaxis.label
+            _cut52 = _g52[_kc]["main"]
+            assert _cb52.get_text() and _cb52.get_text() == _cut52.get_ylabel(), (_cb52.get_text(), _cut52.get_ylabel())
+            if not getattr(app, "_auto_stacked", False):
+                assert not _cb52.get_visible(), "左右並排：兩個一樣的名稱只留切線圖那個"
+            app.toggle_stack()
+            root.update()
+            _plot_done()
+            _cb52 = _PN._map_art(_PN.groups(app.fig)[0]["main"]).colorbar.ax.yaxis.label
+            assert _cb52.get_visible() and _cb52.get_text(), "上下排：色條的名稱要在"
+            app.toggle_stack()
+            root.update()
+            _plot_done()
+            _cb52 = _PN._map_art(_PN.groups(app.fig)[0]["main"]).colorbar.ax.yaxis.label
+            _cut52 = _PN.groups(app.fig)[_kc]["main"]
+            _cut52.set_ylabel(_cut52.get_ylabel() + "′")                      # 其中一個改了名字：兩個都要看得到
+            _PN.fix_ticks(app.fig)
+            assert _cb52.get_visible()
+            _cut52.set_ylabel(_cut52.get_ylabel()[:-1])
+            _PN.fix_ticks(app.fig)
+            assert app.gui_settings.get("layout_by") in (None, {}), app.gui_settings.get("layout_by")
+            # v2.152.0：滑鼠停在軸名稱上 → 旁邊浮「✎ 點兩下改名」；按右鍵直接開改名的小視窗；提示的滑鼠提示一件事一行
+            if root.winfo_viewable():
+                _xl52 = _PN.groups(app.fig)[0]["main"].xaxis.label
+                _bb52 = _xl52.get_window_extent(app.canvas.get_renderer())
+                _ev52 = type("E", (), dict(x=float(0.5 * (_bb52.x0 + _bb52.x1)), y=float(0.5 * (_bb52.y0 + _bb52.y1)), xdata=None, ydata=None,
+                                           inaxes=None, button=3, key=None, dblclick=False, guiEvent=None, name="button_press_event"))()
+                app._lab_probe_t = 0
+                app._drag_motion(_ev52)
+                root.update()
+                assert app._lab_tip.winfo_manager() == "place" and "改名" in app._lab_tip.cget("text")
+                app._drag_press(_ev52)
+                root.update()
+                assert app._rename_win.winfo_exists() and not app._lab_tip.winfo_manager(), "右鍵點軸名稱 → 改名的小視窗"
+                app._rename_win.destroy()
+                root.update()
+            app._hint_full = "左鍵點色圖加切線 · 在切線上按住可拖曳 · Delete 鍵刪除剛選的那一條"
+            assert app.hint_lines().count("\n") == 2 and app.hint_lines().startswith("• 左鍵點色圖加切線"), app.hint_lines()
+            app._hint_full = "只有一句"
+            assert app.hint_lines() == "只有一句"
             assert app.toggle_cut_panel() is False
             _plot_done()
             _gc = _PN.groups(app.fig)

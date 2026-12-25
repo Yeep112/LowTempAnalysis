@@ -297,10 +297,20 @@ def ic_vs_gate(fig, items, p):
             ax2.plot(S[o], avg[o] / v.f_scale, "-", color="0.3", lw=2, label="平均")
         ax2.set_ylabel(f"Ic ({unit})" if unit else "Ic")
     ax2.set_xlabel(v.s_label)
+    actions = []
+    if p["method"] == METHODS[1] and not icrn:               # v2.152.0：門檻設太高（和 Ic vs B 同一個檢查）
+        from ._common import threshold_check, hollow_points
+        note, act, hrows = threshold_check(I, smooth_rows(V, p["smooth"]), Icp, -Icn, p["thr_uV"], 0, bool(p["negative"]), None, bg_on(p),
+                                   key="thr_uV", unit="μV", scale=1e-6)
+        if note:
+            extra.append(note + "（右圖空心的點）；不想管門檻可以把方法改成「dV/dI 峰值」")
+            actions.append(act)
+            cols = [ln_.get_color() for ln_ in ax2.get_lines()[:2]]
+            hollow_points(ax2, S, [Icp / v.f_scale, (-Icn / v.f_scale) if p["negative"] else None], hrows, cols + ["C1"])
     ax2.legend(fontsize=8)
     ax2.set_ylim(bottom=0)
     if not icrn and p["negative"] and p.get("diode", True):
-        extra = diode_axis(ax2, S, Icp, -Icn, v.f_scale, unit, current_step(v.m.fast.values))
+        extra = extra + diode_axis(ax2, S, Icp, -Icn, v.f_scale, unit, current_step(v.m.fast.values))
 
     g, gu = _gate_text(v)
     lines = [f"run {it.run_id}  {it.info.mode_short}：{len(S)} 個閘極電壓，{g} = {S.min():.4g} ~ {S.max():.4g} {gu}",
@@ -333,7 +343,7 @@ def ic_vs_gate(fig, items, p):
     if icrn and np.isfinite(icrn_p).any():
         cards.append(("Ic·R_N 最大", f"{np.nanmax(icrn_p):.4g} μV"))
     return Result(text="\n".join(lines), cards=cards + gate_cards(v0, p),
-                  export={"Ic_vs_Vg": (head, rows)})
+                  export={"Ic_vs_Vg": (head, rows)}, actions=actions)
 
 
 # ---------------------------------------------------------------------------

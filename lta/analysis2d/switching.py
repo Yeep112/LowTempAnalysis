@@ -6,7 +6,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis, sections
 from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
-                      current_unit, fmt_current, pre_order, threshold_unusable, threshold_note, slope_change_current,
+                      current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
                       background_rows, background_jumps, compare_lines, shift_actions, before_label, B0_SECTION, cross_param, b0_status,
                       SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, ic_find_params, uses_threshold)
@@ -222,10 +222,14 @@ def switching(fig, items, p):
             actions.append(("改用斜率變化最大", lambda app: app.set_params({"ic_method": IC_METHODS[1]},
                                                                       "切換電流的判斷方式改成「斜率變化最大」（Ctrl+Z 復原）")))
         elif not auto:                                     # v2.150.0：門檻設太高（Ic 小的地方量到的是 V = R·I 碰到門檻的電流）→ 提醒＋一鍵改
-            note, act = threshold_note(I, V, Icp, Icn, p["thr"], sm, bool(p["negative"]), win, bg)
+            note, act, hrows = threshold_check(I, V, Icp, Icn, p["thr"], sm, bool(p["negative"]), win, bg)
             if note:
-                lines.append(note + "；不想管門檻可以改用「斜率變化最大」")
+                lines.append(note + "（右上圖空心的點）；不想管門檻可以改用「斜率變化最大」")
                 actions.append(act)
+                hollow_points(ax2, S, [Icp / cs, (Icn / cs) if ln_n is not None else None], hrows,
+                              [ln_p.get_color(), ln_n.get_color() if ln_n is not None else "C1"])
+                if ax2.get_legend() is not None:
+                    ax2.legend(fontsize=8)
     if not np.isfinite(Icp).any():
         lines.append("找不到切換點：" + ("描邊沒有描到（到「描出 Ic 邊界」看哪裡描不到、調「描邊」的設定）" if edge else
                                          "每一列正電流的點太少" if slope else

@@ -1924,6 +1924,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.canvas.mpl_connect("button_release_event", self._drag_release)
         self.canvas.mpl_connect("motion_notify_event", self._axcopy_motion)     # 每張子圖右上角的 ⧉（像 plottr 的 Copy Figure）
         self.canvas.mpl_connect("figure_leave_event", lambda e: self._axcopy_hide_later(900))
+        self.canvas.mpl_connect("figure_leave_event", lambda e: self._label_tip(None))
 
         tbox = tk.Frame(txtf, bg=T.CARD)
         txtf._lta_region = "text"
@@ -3583,13 +3584,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             b.pack()
             b.bind("<Button-1>", lambda e: self.show_all_panels())
         # v2.151.0（使用者 2026-12-25「多張圖 放上下挺好的」）：上下排／左右排直接在這裡切，不用進「▦ 多張圖・大小」找
-        stacked = self.plot_style.get("layout") == ST.LAYOUTS[1]
+        stacked = self.layout_now() == ST.LAYOUTS[1]
         b = self._stack_btn = tk.Label(flow.group(), text="⇆ 改左右排" if stacked else "⇅ 改上下排", cursor="hand2", bg=T.SUBTLE, fg=T.TEXT,
                                        font=T.font(8), padx=T.px(6), pady=T.px(1))
         b.pack()
         b.bind("<Button-1>", lambda e: self.toggle_stack())
         Tooltip(b, ("現在多張圖是上下排。點一下改回左右並排。" if stacked else "現在多張圖是左右並排。點一下改成上下排：每張圖都用整個寬度，色圖和切線的橫軸比較好讀。")
-                + "\n會記住，所有功能都一樣；也可以在「▦ 多張圖・大小」選（那裡還有「縮放填滿視窗」）。")
+                + "\n只記在現在這個功能（別的功能各記各的）。所有功能一起改：「▦ 多張圖・大小」的「多張圖」。")
         if not self._bar_inline["strip"]:
             self._pack_bar("strip")
         self._place_bars_later()
@@ -3601,11 +3602,30 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 pass
         self._thumb_job = self.root.after(400, self._grab_panel_thumbs)
 
+    def layout_now(self):
+        """現在這個功能的多張圖怎麼排：這個功能自己切過（⇅ 那一顆）就用它的，沒有就用「▦ 多張圖・大小」選的（v2.152.0）。"""
+        a = self.current.get(self.category) if getattr(self, "current", None) else None
+        own = (self.gui_settings.get("layout_by") or {}).get(getattr(a, "store_key", None))
+        return own if own in ST.LAYOUTS else self.plot_style.get("layout")
+
     def toggle_stack(self):
-        """多張圖：上下排 ↔ 左右並排（改的就是「▦ 多張圖・大小」的那個選項，會記住）。"""
-        new = ST.LAYOUTS[0] if self.plot_style.get("layout") == ST.LAYOUTS[1] else ST.LAYOUTS[1]
-        self.style_vars["layout"].set(new)
-        self.status("多張圖改成上下排（每張用整個寬度；再點一次改回左右並排）" if new == ST.LAYOUTS[1] else "多張圖改回左右並排", "ok")
+        """多張圖：上下排 ↔ 左右並排。只記在現在這個功能（v2.152.0：色圖適合上下排，別的功能不一定）；
+        「▦ 多張圖・大小」選的是沒有自己切過的功能用的，在那裡重選會把這個功能自己記的清掉。"""
+        a = self.current.get(self.category)
+        if a is None:
+            return
+        new = ST.LAYOUTS[0] if self.layout_now() == ST.LAYOUTS[1] else ST.LAYOUTS[1]
+        by = dict(self.gui_settings.get("layout_by") or {})
+        if new == self.plot_style.get("layout"):
+            by.pop(a.store_key, None)
+        else:
+            by[a.store_key] = new
+        self.gui_settings["layout_by"] = by
+        ST.save_settings(self.gui_settings)
+        if self.result is not None:
+            self._schedule_plot(delay=10)
+        self.status(f"「{a.name}」的多張圖改成上下排（每張用整個寬度；只有這個功能，再點一次改回來）" if new == ST.LAYOUTS[1]
+                    else f"「{a.name}」的多張圖改回左右並排", "ok")
 
     PANEL_THUMB_H = 16          # 多張圖開關上的小縮圖高度（px，再乘螢幕縮放）
 
@@ -3671,7 +3691,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._auto_stacked = False
         self._panel_orig = None
         self._stack_blocks = 0
-        layout = self.plot_style.get("layout")
+        layout = self.layout_now()
         if layout not in (ST.LAYOUTS[0], ST.LAYOUTS[1]):
             return
         prim = self._primary_axes()
@@ -3745,7 +3765,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _check_auto_stack(self):
         """視窗或分隔線改變大小後：該上下排就改成上下排，夠寬了就回到左右並排（不用重新計算）。"""
         orig = getattr(self, "_panel_orig", None)
-        if not orig or self.plot_style.get("layout") != ST.LAYOUTS[0] or self._fixed_size():
+        if not orig or self.layout_now() != ST.LAYOUTS[0] or self._fixed_size():
             return False
         try:
             if any(ax.figure is not self.fig for ax, _ in orig[0]):
@@ -3789,7 +3809,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         pw = int(self.plot_style.get("panel_w", 520))
         w = int(pw * T.PX)                                              # 設定值以 100% 大小為準
         try:
-            if ncols == 2 and pw == ST.DEFAULT_STYLE["panel_w"] and self.plot_style.get("layout") == ST.LAYOUTS[0] and \
+            if ncols == 2 and pw == ST.DEFAULT_STYLE["panel_w"] and self.layout_now() == ST.LAYOUTS[0] and \
                     self.plot_host.winfo_height() < 2 * int(self.plot_style.get("panel_h", 380)) * T.PX:
                 return int(w * 0.8)
         except (tk.TclError, TypeError, ValueError):
@@ -3800,7 +3820,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """這張圖需要的最小像素大小 (寬, 高)；0 = 跟視窗一樣大。固定大小時就是設定的大小。"""
         if self._fixed_size():
             return (int(self.plot_style.get("fig_w", 1400) * T.PX), int(self.plot_style.get("fig_h", 800) * T.PX))
-        if self.plot_style.get("layout") == ST.LAYOUTS[2]:
+        if self.layout_now() == ST.LAYOUTS[2]:
             return (0, 0)
         prim = self._primary_axes()
         if len(prim) < 2:
@@ -3823,7 +3843,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             ph = max(T.px(240), min(ph, ah - 4))
         need_w, need_h = cols * pw if cols > 1 else 0, rows * ph if rows > 1 else 0
         need_h = max(need_h, self.__dict__.get("_need_more", {}).get(self._need_key(), 0))
-        if self.plot_style.get("layout") == ST.LAYOUTS[0]:   # v2.135.0：只差一點點就放得下 → 縮一點放進來，不要為了幾個像素出現捲軸
+        if self.layout_now() == ST.LAYOUTS[0]:   # v2.135.0：只差一點點就放得下 → 縮一點放進來，不要為了幾個像素出現捲軸
             try:
                 aw, ah = int(self.plot_host.winfo_width()), int(self.plot_host.winfo_height())
             except (tk.TclError, TypeError, ValueError):
@@ -4059,7 +4079,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _grow_plot(self):
         """排不下 → 圖高一點、往下捲（v2.144.0）；記住這種圖在這個寬度要多高，下次直接用。"""
         self._grow_job = None
-        if self._dead or self._fixed_size() or self.plot_style.get("layout") == ST.LAYOUTS[2]:
+        if self._dead or self._fixed_size() or self.layout_now() == ST.LAYOUTS[2]:
             return
         h, key, memo = float(self.fig.bbox.height), self._need_key(), self.__dict__.setdefault("_need_more", {})
         top = 2 * max(int(self.plot_host.winfo_height()), T.px(600))
@@ -5488,6 +5508,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         ST.save_settings(self.gui_settings)
         if self.result is not None:
             if old.get("layout") != self.plot_style["layout"]:
+                a_ = self.current.get(self.category)       # 在選單重選 = 這個功能也照選單的（它自己用 ⇅ 切過的清掉）
+                by_ = dict(self.gui_settings.get("layout_by") or {})
+                if a_ is not None and by_.pop(a_.store_key, None) is not None:
+                    self.gui_settings["layout_by"] = by_
+                    ST.save_settings(self.gui_settings)
                 self._schedule_plot(delay=10)          # 排列方式改了要重新排版
                 return
             if any(old.get(k) != self.plot_style.get(k) for k in ("size_mode", "fig_w", "fig_h")):
@@ -8521,6 +8546,31 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._rename_win = win
         return win
 
+    def _label_tip(self, event):
+        """滑鼠停在軸名稱、標題上：旁邊浮一個小字「✎ 點兩下改名」（v2.152.0；狀態列的提示太不顯眼，使用者不知道可以改）。
+        event = None → 收起來。只是一個放在圖上的 Label，不重畫圖。"""
+        lab = getattr(self, "_lab_tip", None)
+        if event is None:
+            if lab is not None and getattr(self, "_lab_tip_on", False):
+                self._lab_tip_on = False
+                try:
+                    lab.place_forget()
+                except tk.TclError:
+                    pass
+            return
+        try:
+            w = self.canvas.get_tk_widget()
+            if lab is None:
+                lab = self._lab_tip = tk.Label(w, text="✎ 點兩下改名", bg=T.TEXT, fg=T.CARD, font=T.font(8), padx=T.px(5), pady=T.px(1))
+            h, ww = w.winfo_height(), w.winfo_width()
+            x = min(max(int(event.x) + T.px(14), 0), max(ww - T.px(96), 0))
+            y = min(max(h - int(event.y) + T.px(14), 0), max(h - T.px(22), 0))
+            lab.place(x=x, y=y)
+            lab.lift()
+            self._lab_tip_on = True
+        except (tk.TclError, TypeError, ValueError):
+            pass
+
     def _rename_label(self, hit, event=None):
         """小視窗改一個標籤（只改這張圖，依資料庫、功能記住；空白 = 恢復自動、「-」= 不顯示）。"""
         k, key, text = hit
@@ -8642,6 +8692,12 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if lh is not None:
                 self._legend_menu(event, lh)
                 return
+            if event.inaxes is None:                     # v2.152.0：軸名稱、標題按右鍵 → 改名（以前只有點兩下，不容易發現）
+                hit = self._label_at(event, near_axis=False)
+                if hit is not None:
+                    self._label_tip(None)
+                    self._rename_label(hit, event)
+                    return
         if event.button == 1 and getattr(event, "dblclick", False):      # 點兩下標籤 → 直接改名
             hit = self._label_at(event)
             if hit is not None:
@@ -8724,7 +8780,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 over_label = getattr(self, "_over_label", False)
             if over_label:
                 cursor = "xterm"                             # 滑鼠在標籤上：點兩下可以改名
-                self.status("點兩下可以改這個標籤的名字（只改這張圖；所有圖一起改用「✎ 軸名稱」）", "info")
+                self.status("點兩下（或按右鍵）可以改這個標籤的名字（只改這張圖；所有圖一起改用「✎ 軸名稱」）", "info")
+            self._label_tip(event if over_label else None)
             if near is not None:
                 spec = self._drag_spec(near)
                 cursor = "sb_v_double_arrow" if spec.axis == "y" else "sb_h_double_arrow"
@@ -12037,11 +12094,16 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """圖的完整標題（畫面上可能因為太長變成「…」）。"""
         return getattr(self.plot_title, "_lta_full", None) or self.plot_title.cget("text")
 
+    def hint_lines(self):
+        """提示的滑鼠提示：一件事一行（v2.152.0；以前是一整段用「·」接起來，長的很難讀）。"""
+        parts = [x.strip() for x in str(getattr(self, "_hint_full", "") or "").replace("\n", " · ").split(" · ") if x.strip()]
+        return "\n".join(("• " + x) for x in parts) if len(parts) > 1 else (parts[0] if parts else "")
+
     def _set_hint(self, text):
         """圖上方的提示：只佔一行（v2.85.0，放不下變「…」，不把圖擠小），完整內容在滑鼠提示。"""
         self._hint_full = text or ""
         if not getattr(self, "_hint_tip", None):
-            self._hint_tip = Tooltip(self.plot_hint, lambda: self._hint_full or "")
+            self._hint_tip = Tooltip(self.plot_hint, lambda: self.hint_lines())
         try:
             if text:
                 self.plot_hint.configure(fg=T.ACCENTS[self.category]["text"])
