@@ -464,7 +464,7 @@ class ScrollFrame(tk.Frame):
         if w is None:
             return None
         try:                                                    # 清單、文字框自己還能捲的時候讓它自己捲
-            if first is not None and first.winfo_class() in _SELF_SCROLLING:
+            if first is not None and first.winfo_class() in _SELF_SCROLLING and hasattr(first, "yview"):   # 下拉選單、數字框沒有 yview：照舊捲外面那一塊
                 top, bottom = first.yview()
                 if top > 0 or bottom < 1:
                     return None

@@ -49,6 +49,9 @@ class SpanTool:
             self.axes = {self.ax}
         self.lo_key, self.hi_key = spec.get("lo", "lo"), spec.get("hi", "hi")
         self.label = spec.get("label", "範圍")
+        # v2.149.0：可以框好幾段（半高寬「要比的峰」）。add(a, b) → (要改的參數, 狀態列的話)；remove(x) → 同上，或 None（那裡沒有框）；
+        # none = 點在框外面時說的話。有 add 時，app._span_arm（按了圖上方的按鈕）之後的一次拖曳不用按 Shift。
+        self.add, self.remove, self.none_text = spec.get("add"), spec.get("remove"), spec.get("none", "")
         self.press = None
         self.patch = None
         c = app.canvas
@@ -73,10 +76,26 @@ class SpanTool:
     def _busy(self):
         return bool(str(getattr(self.app.toolbar, "mode", "")))
 
+    ARM_S = 90.0        # 按了「＋ 框…」之後多久內的拖曳算數（放著沒用就失效，不會過很久突然框一段）
+
+    def _armed(self):
+        import time
+        t = getattr(self.app, "_span_arm", None)
+        return self.add is not None and bool(t) and time.time() - float(t) < self.ARM_S
+
     def on_press(self, event):
-        if self._busy() or event.inaxes not in self.axes or not self._shift(event) or event.xdata is None:
+        if self._busy() or event.inaxes not in self.axes or event.xdata is None:
             return
-        if event.button == 3:                                   # Shift + 右鍵：清除範圍
+        if not (self._shift(event) or (event.button == 1 and self._armed())):
+            return
+        if event.button == 3:                                   # Shift + 右鍵：清除範圍（可以框好幾段的：拿掉點到的那一段）
+            if self.remove is not None:
+                got = self.remove(event.xdata)
+                if got:
+                    self.app.set_params(*got)
+                elif self.none_text:
+                    self.app.status(self.none_text, "info")
+                return
             self.app.set_params({self.lo_key: "", self.hi_key: ""}, f"{self.label}：清除（用全部的點）")
             return
         if event.button != 1:
@@ -113,6 +132,17 @@ class SpanTool:
             self.app.canvas.draw_idle()
             return
         a, b = sorted((x0, x1))
+        if self.add is not None:
+            self.app._span_arm = None
+            vals, msg = self.add(a, b)
+            self._drop_patch()
+            if vals:
+                self.app.set_params(vals, msg)
+            else:
+                self.app.canvas.draw_idle()
+                self.app.status(msg, "warn")
+            return
+        self._drop_patch()
         self.app.set_params({self.lo_key: _fmt(a), self.hi_key: _fmt(b)}, f"{self.label}：{_fmt(a)} ~ {_fmt(b)}")
 
     def _drop_patch(self):
@@ -120,6 +150,8 @@ class SpanTool:
             rubber_done(self.app, self.patch)
             try:
                 self.patch.remove()
+            except NotImplementedError:                         # 圖已經重畫了：這一塊跟著舊的圖一起沒了，不用再拿
+                self.patch = None
             except Exception:
                 _swallowed()
             self.patch = None

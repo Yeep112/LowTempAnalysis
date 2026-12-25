@@ -1870,7 +1870,67 @@ def check_peak_width():
     assert np.allclose(W.get_half(h, 1, sx), (11.8e-6, 12.6e-6)) and np.allclose(W.get_half(h, -1, sx), (-12e-6, -11e-6)), h
     h = W.set_at(h, 1, "11.5 μA ~ 12.6 μA", sx)
     assert np.allclose(W.get_half(h, 1, sx), (11.5e-6, 12.6e-6)) and h.count("~") == 2
-    return f"6 種情況平均差最多 {worst:.1%}；一格寬的峰標成上限；平滑 11 點的分辨率 {sg / dx:.1f} 格"
+    # v2.149.0：框要比的峰（數字都是編的）。±200 有高 5 的窄峰、外面（正常態）雜訊 0.15；靠近 0 的峰只有 0.25 高、隨溫度變寬、往內移，
+    # 只有中間幾個溫度有。自動挑的會挑到 ±200 那個（矮的不夠明顯）；框 10～45 → 挑到矮的，寬度對、沒有的溫度說沒有
+    xs = np.arange(-400, 400.05, 0.1)
+    cur9, truth9 = [], []
+    for i_ in range(12):
+        d9 = 0.02 + np.where(np.abs(xs) > 201, 0.9, 0.0) + 5.0 * np.exp(-4 * np.log(2) * ((xs - 200.7 + 0.1 * i_) / 0.3) ** 2) \
+            + 4.5 * np.exp(-4 * np.log(2) * ((xs + 200.2 - 0.1 * i_) / 0.3) ** 2)
+        has9, w9, c9 = 2 <= i_ <= 8, 2.0 + 0.3 * i_, 30 - 1.2 * i_
+        if has9:
+            d9 = d9 + 0.25 * np.exp(-4 * np.log(2) * ((xs - c9) / w9) ** 2) + 0.1 * np.exp(-4 * np.log(2) * ((xs + c9 - 8) / (0.8 * w9)) ** 2)
+        cur9.append((xs, d9 + rng.normal(0, 1, xs.size) * np.where(np.abs(xs) > 201, 0.15, 0.005)))
+        truth9.append((has9, c9, w9))
+    assert all(abs(xs[k_] - 200) < 1.5 for k_ in PW.track(cur9, 1)), "自動挑：挑到 +200 的高峰（矮的不夠明顯）"
+    assert PW.local_noise(xs, cur9[3][1], 10.0, 45.0) < 0.5 * PW.noise_of(cur9[3][1]), "框裡的雜訊要用附近的，不是整條的"
+    worst9 = 0.0
+    for (has9, c9, w9), k_, (x9, d9) in zip(truth9, PW.track_in(cur9, 10.0, 45.0), cur9):
+        assert (k_ is not None) == has9, ("有沒有峰要對", has9, k_)
+        if has9:
+            m9 = PW.measure(x9, d9, k_)
+            assert abs(m9["x0"] - c9) < 0.5 and abs(m9["fwhm"] / w9 - 1) < 0.08 and not m9["limited"], (c9, w9, m9["x0"], m9["fwhm"])
+            worst9 = max(worst9, abs(m9["fwhm"] / w9 - 1))
+    got9 = PW.track_in(cur9, -45.0, -10.0)
+    assert [k_ is not None for k_ in got9] == [t_[0] for t_ in truth9] and all(abs(xs[k_] + c_ - 8) < 0.8 for k_, (h_, c_, _w) in zip(got9, truth9) if h_)
+    assert all(abs(xs[k_] - 200) < 1.5 for k_ in PW.track_in(cur9, 190.0, 210.0)), "高的那個峰框起來也照樣量得到"
+    assert PW.track_in(cur9, 80.0, 120.0) == [None] * 12 and PW.pick_in(xs, cur9[0][1], 60.0, 60.1) is None, "框裡沒有峰 → 沒有，不能把雜訊當成峰"
+    assert PW.track_in(cur9, 10.0, 45.0, manual={3: None, 4: 200.0})[3] is None
+    two9 = 1.0 * np.exp(-((xs - 10) / 1.0) ** 2) + 0.9 * np.exp(-((xs - 18) / 1.0) ** 2)     # 框裡兩個差不多的峰：跟著上一個溫度的位置
+    assert abs(xs[PW.pick_in(xs, two9, 5.0, 25.0)] - 10) < 0.3 and abs(xs[PW.pick_in(xs, two9, 5.0, 25.0, prev=17.0)] - 18) < 0.3
+    # 框的範圍寫成文字、名字、對面對稱的位置、逐筆設定各組不互相蓋掉
+    u9 = "μA"
+    t9, n9 = W.add_peak("", 40e-6, 10e-6, sx, u9)
+    assert (t9, n9) == ("A: 10 μA ~ 40 μA", "A")
+    t9, n9 = W.add_peak(t9, 190e-6, 210e-6, sx, u9)
+    assert n9 == "B" and W.parse_peaks(t9, sx)[1][0] == "B" and abs(W.parse_peaks(t9, sx)[1][2] - 210e-6) < 1e-12
+    t9b, n9 = W.add_peak(t9, 12e-6, 36e-6, sx, u9)                                             # 和 A 重疊一半以上 = 改 A 的範圍
+    assert n9 == "A" and t9b.startswith("A: 12 μA ~ 36 μA") and len(W.parse_peaks(t9b, sx)) == 2
+    assert [q_[0] for q_ in W.parse_peaks("10~40; 小峰: -30 μA ~ -8 μA; 亂打的; 9~3", sx)] == ["A", "小峰", "B"], "沒寫單位 = 顯示的單位；看不懂的跳過"
+    full9 = t9
+    for a_ in (50, 70, 90, 110):
+        full9 = W.add_peak(full9, a_ * 1e-6, (a_ + 10) * 1e-6, sx, u9)[0]
+    assert len(W.parse_peaks(full9, sx)) == W.MAX_PEAKS and W.add_peak(full9, 300e-6, 310e-6, sx, u9) == (full9, None), "最多 6 個"
+    assert W.remove_peak(t9, -200e-6, sx, u9) == ("A: 10 μA ~ 40 μA", "B") and W.remove_peak(t9, -200e-6, sx, u9, mirror=False) is None
+    assert W.remove_peak(t9, 60e-6, sx, u9) is None and W.remove_peak("A: 10 μA ~ 40 μA", 20e-6, sx, u9) == ("", "A")
+    g9 = W.groups_of({"peaks": t9, "mirror": True, "side": W.SIDES[0]}, sx)
+    assert [(g_.name, g_.side, g_.mirrored) for g_ in g9] == [("A", 1, False), ("A", -1, True), ("B", 1, False), ("B", -1, True)]
+    assert abs(g9[1].lo + 40e-6) < 1e-12 and [g_.short() for g_ in g9] == ["A＋", "A−", "B＋", "B−"] and g9[0].label("I") == "A · I > 0"
+    assert len(W.groups_of({"peaks": t9, "mirror": False}, sx)) == 2
+    assert len(W.groups_of({"peaks": t9 + "; C: -211 μA ~ -189 μA", "mirror": True}, sx)) == 4, "對面自己框了：用框的，不再自動加一個"
+    gx9 = W.groups_of({"peaks": "Z: -3 μA ~ 3 μA", "mirror": True}, sx)
+    assert len(gx9) == 1 and gx9[0].crossing and gx9[0].label("I") == "Z", "跨過 0 的沒有對面"
+    assert [g_.side for g_ in W.groups_of({"peaks": "", "side": W.SIDES[2]}, sx)] == [1, -1] and not W.groups_of({"side": W.SIDES[1]}, sx)[0].target
+    assert W.style_of(g9[0], g9)[0] != W.style_of(g9[2], g9)[0] and W.style_of(g9[0], g9)[0] == W.style_of(g9[1], g9)[0], "一個峰一個顏色，對面同色"
+    assert W.style_of(g9[1], g9)[1:] == ("s", "--") and W.style_of(W.Group(1), [W.Group(1), W.Group(-1)]) == (W.SIDE_COLORS[1], "o", "-")
+    o9 = W.set_at(W.set_at(W.set_at("", g9[0], "12.3 μA", sx), g9[2], "200 μA", sx), g9[1], g9[1].none_text(sx, u9), sx)
+    assert abs(W.get_at(o9, g9[0], sx) - 12.3e-6) < 1e-12 and W.get_at(o9, g9[1], sx) is None and abs(W.get_at(o9, g9[2], sx) - 200e-6) < 1e-12 \
+        and W.get_at(o9, g9[3], sx) == "", o9
+    assert W.get_at(W.set_at(o9, g9[1], "", sx), g9[1], sx) == "" and W.get_at("none", g9[2], sx) is None and W.get_at("none+", g9[0], sx) == ""
+    h9 = W.set_at(W.set_at("", g9[0], "11 μA ~ 13 μA", sx), g9[2], "199 μA ~ 201 μA", sx)
+    assert np.allclose(W.get_half(h9, g9[0], sx), (11e-6, 13e-6)) and np.allclose(W.get_half(h9, g9[2], sx), (199e-6, 201e-6)) and W.get_half(h9, g9[1], sx) is None
+    return (f"6 種情況平均差最多 {worst:.1%}；一格寬的峰標成上限；平滑 11 點的分辨率 {sg / dx:.1f} 格；"
+            f"框的矮峰（旁邊有高 20 倍的、外面雜訊大 30 倍）寬度差最多 {worst9:.1%}")
 
 
 def operate_widgets(root):
@@ -4111,6 +4171,38 @@ def check_lockin_d2():
     finally:
         SP.clear()
     return "±500 nA 的小台階變成最大的尖峰；log、疊圖、橡皮擦"
+
+
+def check_empty_run():
+    """v2.149.0（使用者 2026-12-25 的錯誤記錄：選了正在量、還沒有點的 run）：曲線不能丟出 numpy 的英文錯誤；
+    和有資料的一起選時，有資料的照畫、沒有的那一筆寫「還沒有資料點」；全部都沒有 → 一句看得懂的話。"""
+    from matplotlib.figure import Figure
+    from .core.db import Dataset, RunInfo
+    from .core.registry import Item, load_analyses, defaults_for
+    from .analysis1d import curve as C1
+    reg = {a.name: a for lst in load_analyses().values() for a in lst}
+    units = {"appl_current": "A", "meas_voltage_K2": "V"}
+
+    def item(run, x, y):
+        info = RunInfo(run_id=run, exp_id=1, exp_name="IV, T_2K", sample_name="", kind="IV",
+                       parameters=["appl_current", "meas_voltage_K2"], n_points=len(x), start="", duration_s=0.0, T_K=2.0,
+                       measured=["meas_voltage_K2"], units=units, mode="current_bias", setpoints=["appl_current"], guid=f"empty-{run}")
+        return Item(Dataset(run_id=run, info=info, data={"appl_current": x, "meas_voltage_K2": y}, units=units,
+                            dependents=["meas_voltage_K2"], setpoints=["appl_current"]), "2 K", "C0")
+    I = np.linspace(-1e-6, 1e-6, 101)
+    full, none, nan = item(1, I, 1000.0 * I), item(2, np.array([]), np.array([])), item(3, np.full(5, np.nan), np.full(5, np.nan))
+    p = defaults_for(reg["曲線（IV / VI）"])
+    res = C1.curve(Figure(), [full, none, nan], p)
+    txt = res.text if hasattr(res, "text") else str(res)
+    assert txt.count("還沒有資料點") == 2 and "101 點" in txt, txt
+    for only in ([none], [nan], [none, nan]):
+        try:
+            C1.curve(Figure(), only, p)
+        except ValueError as e:
+            assert any("\u4e00" <= ch <= "\u9fff" for ch in str(e)) and "zero-size" not in str(e), str(e)
+        else:
+            raise AssertionError("全部都沒有點：要說沒有可以畫的資料點")
+    return "有點的照畫、沒有點的寫「還沒有資料點」；全部沒有 → 中文說明"
 
 
 def check_spikes():
@@ -12028,6 +12120,43 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.set_tree_col("dur", False)
             assert "dur" not in app._tree_base_cols
             assert app._dur_text(30) == "30 秒" and app._dur_text(600) == "10 分" and app._dur_text(7200) == "2.0 時"
+            # v2.149.0：滑鼠停在下拉選單上滾滾輪（它沒有 yview）不能出錯，照舊捲外面那一塊（最後「沒有被忽略的錯誤」會抓）
+            from .gui.widgets import ScrollFrame as _SF49
+            _cb49 = next((w_ for _l, w_ in app._param_widgets.values() if w_ is not None and w_.winfo_class() == "TCombobox" and w_.winfo_ismapped()), None)
+            if _cb49 is not None:
+                root.update()
+                _SF49._dispatch(type("E", (), dict(widget=_cb49, state=0, delta=-120, x_root=_cb49.winfo_rootx() + 5, y_root=_cb49.winfo_rooty() + 5))(), -120)
+            # v2.149.0：點數一直顯示；「每步」；⊞ 欄位（以前只有標題右鍵）；自己勾的欄視窗窄也不收
+            from types import SimpleNamespace as _NS49
+            _r49 = _NS49(ranges={"I": (-1e-6, 1e-6)}, setpoints=["I"], n_points=201, units={"I": "A"})
+            assert abs(app.run_step(_r49) - 1e-8) < 1e-15 and app._step_cell(_r49) == "10 nA", app._step_cell(_r49)
+            _r49.ranges = {"I": (-1e-6, 1e-6, [0.0, 1e-6, -1e-6, 0.0])}                # 來回掃：算整條路
+            _r49.n_points = 401
+            assert abs(app.run_step(_r49) - 1e-8) < 1e-15
+            assert app._step_cell(_NS49(ranges=None, setpoints=["I"], n_points=5, units={})) == "…"
+            assert app._step_cell(_NS49(ranges={"I": (0, 1)}, setpoints=["I", "B"], n_points=50, units={})) == "" and app.run_step(_NS49(ranges={"I": (0, 0)}, setpoints=["I"], n_points=9)) is None
+            assert "step" in app.tree["columns"] and app._cols_btn.winfo_ismapped() and "pts" in app._tree_base_cols
+            _labs49 = _menu_labels(app.tree_cols_menu_build())
+            assert any(x_.startswith("點數") for x_ in _labs49) and any(x_.startswith("每步") for x_ in _labs49) and "欄寬回到自動" in _labs49, _labs49
+            _w49t = app.tree.winfo_width
+            try:
+                app.tree.winfo_width = lambda: T_px49                    # 假裝清單很窄
+                T_px49 = 420
+                app.gui_settings.pop("tree_cols_on", None)
+                app._tree_shown = None
+                app._fit_tree_columns()
+                assert "pts" in app._tree_shown and "time" not in app._tree_shown, ("窄：時間先收、點數留著", app._tree_shown)
+                assert any("太窄" in x_ for x_ in _menu_labels(app.tree_cols_menu_build()))
+                app.set_tree_col("time", True)                           # 自己勾了：窄也留著
+                app._fit_tree_columns()
+                assert "time" in app._tree_shown and "time" in app.gui_settings["tree_cols_on"], app._tree_shown
+                app.set_tree_col("time", False)
+                assert "time" not in app._tree_base_cols and "time" not in app.gui_settings["tree_cols_on"]
+                app.gui_settings["tree_cols_off"] = [c_ for c_ in app.gui_settings["tree_cols_off"] if c_ != "time"]
+                app.gui_settings.pop("tree_cols_on", None)
+            finally:
+                app.tree.winfo_width = _w49t
+                app._apply_range_columns()
             # ⇱ 放大：清單 / 參數，再按一次還原
             assert app.mid_focus("list") == "list" and app.mid_focus("list") is None
             assert app.mid_focus("params") == "params" and app.mid_focus(None) is None
@@ -12475,7 +12604,119 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert app.fig.axes and app.result.text, v_
             app.set_params({"view": _PW44.VIEWS[0], "extra": False, "axes": _PW44.AXES[0]})
             _plot_done()
+            # v2.149.0：框要比的峰。每條多兩個矮的峰（在大峰外面，高度只有大峰的 1/40）：自動挑的是最靠近 0 的大峰，框起來才量得到這兩個
+            # （「旁邊雜訊大、矮的峰自動找不到」那種情況在 check_peak_width 用有雜訊的曲線對過真值）
+            def _two49(curves, p):
+                out, pd = _fake44(curves, p)
+                res_ = []
+                for i_, (x_, d_) in enumerate(out):
+                    top_ = float(np.max(np.abs(x_)))
+                    res_.append((x_, d_ + 2.5 * np.exp(-4 * np.log(2) * ((x_ - 0.85 * top_) / (top_ * (0.02 + 0.002 * i_))) ** 2)
+                                 + 2.0 * np.exp(-4 * np.log(2) * ((x_ + 0.86 * top_) / (top_ * 0.02)) ** 2)))
+                return res_, pd
+            _PW44._legs = _two49
+            _plot_done()
+            _sp49 = app.result.span
+            assert _sp49 and callable(_sp49.get("add")) and callable(_sp49.get("remove")) and any("框要比的峰" in t_ for t_, _f in app.result.actions)
+            assert not any("清掉框的峰" in t_ for t_, _f in app.result.actions) and "要比的峰（框的範圍）" not in app.result.text
+            _top49 = max(float(np.max(np.abs(l_.get_xdata()))) for l_ in app.result.span["ax"].get_lines() if len(l_.get_xdata()) > 50)
+            _big49 = [float(r_[3]) for r_ in app.result.export["peak_fwhm"][1] if r_[3] != "" and r_[2] == "+"]
+            assert _big49, "沒有框：自動挑的是最靠近 0 的大峰"
+            _tool49 = next(t_ for t_ in app._tools if type(t_).__name__ == "SpanTool")
+            _ax49 = _sp49["ax"]
+
+            def _E49(xd_, b_=1, key_=None):
+                px_ = _ax49.transData.transform((xd_, 0.0))
+                return type("E", (), dict(x=float(px_[0]), y=float(px_[1]), xdata=float(xd_), ydata=0.0, inaxes=_ax49, button=b_, key=key_, modifiers=()))()
+            _a49, _b49 = 0.78 * _top49, 0.92 * _top49
+            _tool49.on_press(_E49(_a49))                                # 沒按 Shift、也沒按「＋ 框要比的峰」：拖了不算
+            _tool49.on_release(_E49(_b49))
+            assert _tool49.press is None and not str(app.current_param("peaks") or "")
+            next(f_ for t_, f_ in app.result.actions if "框要比的峰" in t_)(app)      # 按了按鈕：接下來拖一次就是框
+            assert getattr(app, "_span_arm", None)
+            _tool49.on_press(_E49(_a49))
+            _tool49.on_move(_E49(0.5 * (_a49 + _b49)))
+            _tool49.on_release(_E49(_b49))
+            _plot_done()
+            assert str(app.current_param("peaks")).startswith("A: ") and not getattr(app, "_span_arm", None), app.current_param("peaks")
+            _txt49 = app.result.text
+            assert "要比的峰（框的範圍）：A = " in _txt49 and "A′" in _txt49 and "A＋" in _txt49 and "A−" in _txt49, _txt49[:400]
+            _rows49 = [r_ for r_ in app.result.export["peak_fwhm"][1] if r_[3] != ""]
+            assert _rows49 and all(r_[-1] == "A" for r_ in app.result.export["peak_fwhm"][1]), "匯出的最後一欄是框的名字"
+            _pos49 = [float(r_[3]) for r_ in _rows49 if r_[2] == "+"]
+            assert _pos49 and min(_pos49) > 1.2 * max(_big49), ("框了以後量的是框裡那個矮的峰", _pos49[:3], _big49[:3], app.current_param("peaks"), _top49)
+            assert any(r_[2] == "-" and r_[3] != "" for r_ in app.result.export["peak_fwhm"][1]), "對面對稱的位置也量到"
+            assert any("清掉框的峰" in t_ for t_, _f in app.result.actions) and any(c_[0].startswith("A · ") for c_ in app.result.cards), app.result.cards
+            _leg49 = [t_.get_text() for t_ in app.fig.axes[-1].get_legend().get_texts()]
+            assert len(_leg49) == 2 and all(t_.startswith("A · ") for t_ in _leg49), _leg49
+            root.update()
+            _w49 = app._param_widgets
+            assert _w49["mirror"][1].winfo_manager() and not _w49["side"][1].winfo_manager(), "框了：「對面也量」出現，「量哪一邊」收起來"
+            app.set_params({"mirror": False})
+            _plot_done()
+            assert "A′" not in app.result.text and not any(r_[2] == "-" for r_ in app.result.export["peak_fwhm"][1])
+            app.set_params({"mirror": True})
+            _plot_done()
+            _sp49 = app.result.span                                     # 再框大的那個峰：兩個一起比（各自一個顏色）
+            _vals49, _msg49 = _sp49["add"](0.05 * _top49, 0.7 * _top49)
+            app.set_params(_vals49, _msg49)
+            _plot_done()
+            _leg49 = [t_.get_text() for t_ in app.fig.axes[-1].get_legend().get_texts()]
+            assert sorted(t_[0] for t_ in _leg49) == ["A", "A", "B", "B"] and len(app.result.cards) >= 4, (_leg49, app.result.cards)
+            assert {r_[-1] for r_ in app.result.export["peak_fwhm"][1]} == {"A", "B"}
+            _pk49 = [q_ for q_ in app._draggables if app._drag_spec(q_).key == "pk_at"]
+            _s49 = app._drag_spec(_pk49[0])                              # 「這一筆不要」只拿掉那一組的那一筆
+            _n49 = app.result.text.count("你選了不要")
+            app._drag_write(_s49, _s49.menu[0][1](app._current_item_text(_s49.key, _s49.run_id)))
+            _plot_done()
+            assert app.result.text.count("你選了不要") == _n49 + 1 and "none@" in str(app._current_item_text("pk_at", _s49.run_id))
+            app.undo()
+            _plot_done()
+            _tool49 = next(t_ for t_ in app._tools if type(t_).__name__ == "SpanTool")
+            _ax49 = app.result.span["ax"]
+            _tool49.on_press(_E49(0.97 * _top49, 3, "shift"))            # Shift + 右鍵點在框外面：不動
+            assert len(_PW44.parse_peaks(app.current_param("peaks"), 1.0)) == 2
+            _tool49.on_press(_E49(-0.5 * _top49, 3, "shift"))            # 點在 B 對面那一條色帶：拿掉 B
+            _plot_done()
+            assert [q_[0] for q_ in _PW44.parse_peaks(app.current_param("peaks"), 1.0)] == ["A"], app.current_param("peaks")
+            next(f_ for t_, f_ in app.result.actions if "清掉框的峰" in t_)(app)
+            _plot_done()
+            assert not str(app.current_param("peaks") or "") and "要比的峰（框的範圍）" not in app.result.text
+            root.update()
+            assert app._param_widgets["side"][1].winfo_manager(), "清掉以後「量哪一邊」回來"
             _PW44._legs = _legs44
+            # v2.149.0（使用者 2026-12-25 的錯誤記錄）：切到別的功能再切回來，逐筆設定表的格子要改得了
+            # ——參數區是拿留著的那一份，以前欄位名單還是別的功能的 → 按 Enter 沒反應、背後 StopIteration
+            from .analysis1d import derivative as _D49
+            app.features.select(_D49.NAME)
+            _plot_done()
+            app.features.select(_PW44.NAME)
+            _plot_done()
+            app.features.select(_D49.NAME)
+            _plot_done()
+            _tr49 = app.item_tree
+            assert getattr(app, "_panel_hit", False) and list(_tr49["columns"]) == ["run", "T", "item_offset"] == list(app._item_cols), (list(_tr49["columns"]), app._item_cols)
+            _iid49 = _tr49.get_children()[0]
+            root.update()
+            _bb49 = _tr49.bbox(_iid49, "#3")
+            _x49 = next((x_ for x_ in range(2, max(_tr49.winfo_width(), 4), 3) if _tr49.identify_column(x_) == "#3"), None)
+            if _bb49 and _x49 is not None:
+                app._edit_item_cell(type("E", (), dict(x=_x49 + 3, y=_bb49[1] + 4))())
+                _ens49 = [c_ for c_ in _tr49.winfo_children() if c_.winfo_class() == "TEntry"]
+                assert _ens49, ("點格子要出現輸入框", _bb49, _x49, _tr49.identify_row(_bb49[1] + 4))
+                _en49 = _ens49[-1]
+                root.update()
+                _en49.delete(0, "end")
+                _en49.insert(0, "0.25")
+                _en49.event_generate("<Return>")
+                root.update()
+                _plot_done()
+                assert str(app._current_item_text("item_offset", int(_iid49))) == "0.25", app._current_item_text("item_offset", int(_iid49))
+                app.undo()
+                _plot_done()
+            app.features.select(_PW44.NAME)
+            _plot_done()
+            assert list(app.item_tree["columns"]) == ["run", "T", "pk_at", "pk_half"] == list(app._item_cols)
             _lap("每一種分析在窄視窗的樣子")
             # v2.144.0：右邊那一欄縮到最窄，每一種分析畫一次；以前只有 Ic 邊界有檢查
             _sash144 = app._main_paned.get_sash(1)
@@ -13211,6 +13452,7 @@ def main(gui=True, log=print, only=None):
         rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
         rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
         rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 修 noise）、同一組的所有溫度", check_spikes)
+        rep.check("曲線：選到還沒有資料點的 run（正在量）不出錯", check_empty_run)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
         rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)
         rep.check("疊圖：原始的微分整條看得到、曲線放下面；平滑自己選；電壓跳躍", check_twin_smooth)

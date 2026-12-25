@@ -251,6 +251,7 @@ class RunsMixin:
         keyf = {"mk": lambda r: ({"star": 0, None: 1, "x": 2}.get(marks.get(r.run_id), 1), r.run_id),
                 "run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
                 "pts": lambda r: r.n_points, "mode": lambda r: r.mode_short, "time": lambda r: r.start,
+                "step": lambda r: (self.run_step(r) is None, self.run_step(r) or 0, r.run_id),
                 "gv": lambda r: (not voltage_settings(r.exp_name), [v for _k, v in voltage_settings(r.exp_name)], r.run_id),
                 "name": lambda r: r.exp_name,
                 "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1),
@@ -330,6 +331,30 @@ class RunsMixin:
         return (self._fmt_range(rg.get(m), r.units.get(m, "")) if m else "",
                 self._fmt_range(rg.get(o), r.units.get(o, "")) if o else "")
 
+    @staticmethod
+    def run_step(r):
+        """每一步多大（SI；掃描走過的總路程 ÷ (點數 − 1)，來回掃的算整條路）。只有 1D、範圍讀到了才有；不然 None。"""
+        rg, sp = getattr(r, "ranges", None), list(r.setpoints)
+        if not rg or len(sp) != 1 or r.n_points < 2:
+            return None
+        v = rg.get(sp[0])
+        if not v:
+            return None
+        path = list(v[2]) if len(v) > 2 and v[2] else [v[0], v[1]]
+        total = sum(abs(b - a) for a, b in zip(path, path[1:]))
+        return total / (r.n_points - 1) if total > 0 else None
+
+    def _step_cell(self, r):
+        """清單「每步」那一格：0.1 μA；還沒讀到範圍 →「…」；2D、只有一點 → 空白。"""
+        if getattr(r, "ranges", None) is None:
+            return "…" if len(r.setpoints) == 1 else ""
+        st = self.run_step(r)
+        if st is None:
+            return ""
+        unit = r.units.get(r.setpoints[0], "")
+        p_, u_ = M.si_scale([st], unit)
+        return f"{st / p_:.3g} {u_}".strip()
+
     def _range_key(self, r, k):
         ax = self._range_axes(r)[k]
         v = (getattr(r, "ranges", None) or {}).get(ax)
@@ -367,7 +392,7 @@ class RunsMixin:
             if v is None:
                 v = fw[key] = font.measure(text)
             return v
-        for c in ("mode", "T", "gv", "rng", "rng2", "pts", "dur", "tags"):
+        for c in ("mode", "T", "gv", "rng", "step", "rng2", "pts", "dur", "tags"):
             if c not in cols or c in mine:              # 自己拉過的欄寬照你的
                 continue
             k = cols.index(c)
@@ -388,7 +413,7 @@ class RunsMixin:
         from ..core.runfilter import voltage_settings
         gv = any(voltage_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False
         sc = self.snap_col()
-        cols = ["mk", "run", "pts", "mode", "T"] + (["gv"] if gv else []) + ["rng"] + (["rng2"] if h2 else []) \
+        cols = ["mk", "run", "pts", "mode", "T"] + (["gv"] if gv else []) + ["rng"] + (["step"] if not h2 else []) + (["rng2"] if h2 else []) \
             + (["snap"] if sc else []) + ["time", "dur", "tags"] + (["cd"] if self._cooldowns() else []) + ["name"]
         off = self.tree_cols_off()
         cols = [c for c in cols if c not in off]
@@ -400,8 +425,9 @@ class RunsMixin:
         self._fit_tree_columns()
 
     def _fit_tree_columns(self, event=None):
-        """清單太窄時（例如筆電 125% 縮放）：先收起「時間」，再收起「I 範圍」（移到滑鼠提示；點數一直顯示），
-        實驗描述欄寬度 = 剩下的空間（不夠就左右捲動）。"""
+        """清單太窄時（例如筆電 125% 縮放）：先收起「時間」，再「每步」，再「I 範圍」（移到滑鼠提示），
+        實驗描述欄寬度 = 剩下的空間（不夠就左右捲動）。
+        v2.149.0：點數一直顯示（以前說是這樣、其實也會被收起來）；自己在「⊞ 欄位」勾過的欄不會被自動收起來。"""
         cols = list(getattr(self, "_tree_base_cols", None) or self.tree["columns"] or ())
         try:
             avail = int(self.tree.winfo_width())
@@ -415,10 +441,11 @@ class RunsMixin:
                 except Exception:
                     return 0
             name_min = max(T.px(150), min(self._desc_need(), int(avail * 0.55)))   # v2.75.1：描述放得下最重要
-            for drop in ("time", "rng2", "pts"):
+            pinned = set(self.gui_settings.get("tree_cols_on") or ())
+            for drop in ("time", "step", "rng2"):
                 if sum(width(c) for c in cols if c != "name") + name_min <= avail:
                     break
-                if drop in cols:
+                if drop in cols and drop not in pinned:
                     cols.remove(drop)
                     hidden.append(drop)
             rest = avail - sum(width(c) for c in cols if c != "name") - 4
@@ -487,7 +514,8 @@ class RunsMixin:
         from ..core.runfilter import voltage_text
         if voltage_text(r.exp_name):
             lines.append(f"名稱裡的電壓：{voltage_text(r.exp_name)} V")
-        lines.append(f"{r.n_points} 點　{r.start}")
+        st_ = self._step_cell(r)
+        lines.append(f"{r.n_points} 點" + (f"　每步 {st_}" if st_ and st_ != "…" else "") + f"　{r.start}")
         if r.exp_name:
             lines.append(self.desc_shown(r))
             if str(r.run_id) in self._desc_fixes():
@@ -633,6 +661,7 @@ class RunsMixin:
                 rng, rng2 = self._range_cells(r)
                 self.tree.set(iid, "rng", rng)
                 self.tree.set(iid, "rng2", rng2)
+                self.tree.set(iid, "step", self._step_cell(r))
                 changed = True
             try:                                           # v2.81.0：資料體檢讀完資料才知道 → 補上「△」
                 mt = str(self.tree.set(iid, "mode"))
@@ -741,7 +770,7 @@ class RunsMixin:
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, r.n_points, mode_txt, T_txt,
                                      voltage_text(r.exp_name),
-                                     rng, rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
+                                     rng, self._step_cell(r), rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
                                      r.start[5:16], self.tag_prefix(r.run_id) + self.desc_shown(r),
                                      self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or []),
                                      self.cooldown_text(r)))
@@ -971,29 +1000,45 @@ class RunsMixin:
         off = self.tree_cols_off()
         (off.discard if on else off.add)(col)
         self.gui_settings["tree_cols_off"] = sorted(off)
+        pin = set(self.gui_settings.get("tree_cols_on") or ())      # v2.149.0：自己勾的 = 一直顯示（視窗窄也不自動收）
+        (pin.add if on else pin.discard)(col)
+        self.gui_settings["tree_cols_on"] = sorted(pin)
         try:
             ST.save_settings(self.gui_settings)
         except Exception:
             _swallowed()
         self._apply_range_columns()
 
-    def tree_cols_menu(self, x=0, y=0):
-        """清單的欄位標題按右鍵：勾要顯示哪些欄（點數、時間、量了多久、標籤…）；記住。"""
+    def tree_cols_menu_build(self):
+        """清單欄位的選單（只建、不跳出來：自我測試叫這個，tk_popup 在 Windows / Mac 會等到選單關掉才回來）。"""
         m = tk.Menu(self.root, tearoff=0)
         off = self.tree_cols_off()
+        hidden = set(getattr(self, "_tree_hidden", None) or ())
+        self._cols_vars = []
         for c, hd in self._tree_heads.items():
             if c in self.TREE_COL_FIXED or c in ("gv", "rng2", "snap"):
                 continue                                 # 依資料自動出現的欄不在這裡選
             v = tk.BooleanVar(value=c not in off)
-            m.add_checkbutton(label=hd, variable=v, command=lambda c=c, v=v: self.set_tree_col(c, v.get()))
+            self._cols_vars.append(v)
+            m.add_checkbutton(label=hd + ("（視窗太窄先收起來了：再勾一次就一直顯示）" if c in hidden else ""), variable=v,
+                              command=lambda c=c, v=v, h=c in hidden: self.set_tree_col(c, True if h else v.get()))
         m.add_separator()
         m.add_command(label="欄寬回到自動", command=self.reset_col_widths)
         self._cols_menu = m                             # 測試用
+        return m
+
+    def tree_cols_menu(self, x=0, y=0):
+        """清單的欄位標題按右鍵（或按搜尋列的 ⊞）：勾要顯示哪些欄（點數、每步、時間、量了多久、標籤…）；記住。"""
+        m = self.tree_cols_menu_build()
         try:
             m.tk_popup(x, y)
         finally:
             m.grab_release()
         return "break"
+
+    def tree_cols_popup(self):
+        b = self._cols_btn
+        return self.tree_cols_menu(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height())
 
     def _remember_col_widths(self, event=None):
         """拖過欄位分隔線：記住那幾欄的寬度（之後不會被自動寬度蓋掉）。"""

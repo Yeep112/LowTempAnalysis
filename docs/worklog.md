@@ -13,6 +13,45 @@
 （目前沒有）
 
 
+## v2.149.0（2026-12-25，低溫分析的對話）— 半高寬：框要比的峰；資料清單：點數、每步、⊞ 欄位；錯誤記錄裡的三個錯
+
+使用者 14:09「一些訊息資料 我希望也能顯示出來 例如點數等等」、15:21／15:32 半高寬要比的不是自動挑的那個峰（「用滑鼠選取特定的peak是不是也能採納或是有更好的建議」）、
+16:21 傳了錯誤記錄（沒有文字）。真的資料的數字、樣品、路徑不寫在這裡；測試全部用編的資料。
+- **半高寬「要比的峰」**（`analysis1d/peak_width.py`、`core/peakwidth.py`、`gui/interact.py`）
+  - 原因：自動挑的是「最靠近 0 的明顯峰」，明不明顯用**整條曲線**的雜訊（`noise_of`）乘 `need`。旁邊有很高的峰、進了正常態雜訊又大時，
+    靠近 0 那幾個矮的不夠明顯 → 挑到外面高的那個（全部是「≤」）。
+  - 做法（評估過三種：點一下峰／框範圍／清單勾）：**框範圍**。點一下只指定一個溫度的位置，峰會隨溫度移動、有的溫度沒有，別的溫度還是要猜；
+    框一段 = 對每個溫度都講清楚「在這裡面找」，沒有就是沒有。點峰的功能本來就有（拖 ▼ = 這一筆指定位置），留著當逐筆修正。
+  - `PW.local_noise(x, d, a, b)`：框左右各多看一個框寬（至少 30 點）的 `noise_of`；`PW.pick_in`：框裡 `find_peaks(prominence ≥ need × 附近雜訊)`，
+    最突出的；有上一個溫度的位置時，突出程度 ≥ 最大的一半的裡面挑最近的；沒有 → `None`。`PW.track_in(curves, a, b, manual, need)`。
+  - 參數 `peaks`（文字：`A: 10 μA ~ 40 μA; B: …`，最多 `MAX_PEAKS` = 6；`parse_peaks`／`fmt_peaks`／`add_peak`（重疊一半以上 = 改那一個）／`remove_peak`）、
+    `mirror`（對面對稱的位置也量；跨過 0 的、對面自己有框的不加）。`Group(side, name, lo, hi, target, pair, mirrored, crossing)`、`groups_of(p, sx)`：
+    沒有框 = 原來的 ±兩邊（`target=False`，走原來的 `PW.track`，**數字不變**）。有框時 `side`／`join`／`rule`／`lo`／`hi` 用不到（`active`），收起來。
+  - 逐筆設定 `pk_at`／`pk_half` 的寫法沒變（`+`／`-` 開頭），`get_at`／`set_at`／`get_half` 多收 `Group`：同一邊有兩個框時看值落在哪個框（`owns`）；
+    「這一筆不要」寫 `none@<框的中間>`（`none`、`none+`、`none-` 照舊）。
+  - 圖：框 = 淡色帶＋名字（對面的加 ′），一個框一個顏色（`PEAK_COLORS`，對面同色、虛線方塊）；`style_of`。關係圖圖例「A · I > 0」；
+    超過 2 組時結果卡一組一張（低溫 → 高溫）。匯出 `peak_fwhm` 最後多一欄 `framed_peak`。
+  - `SpanTool`：`spec` 多 `add(a, b)`／`remove(x)`／`none`。`app._span_arm`（圖上方「＋ 框要比的峰」設的時間，90 秒內的一次左鍵拖曳不用 Shift）；
+    Shift + 右鍵 → `remove`。放開時先 `_drop_patch()` 再 `set_params`（以前重畫後才拿，`patch.remove()` 對已經清掉的圖丟 `NotImplementedError`、被吞掉）。
+  - `app._on_param_change`：以前只有勾選、下拉改了才 `_refresh_active`；現在功能裡有任何 `active` 的參數就都叫（`peaks` 是打字的，框了以後「對面也量」要出現）。
+- **資料清單**（`gui/app_runs.py`、`gui/app.py`）：欄位多 `step`（「每步」：1D 整條掃描的路 ÷ (點數 − 1)，`run_step`／`_step_cell`；2D、讀取中不寫）；
+  `_fit_tree_columns` 收的順序改成 時間 → 每步 → 第二個範圍（**點數不再收**）；`gui_settings["tree_cols_on"]` = 使用者自己勾的，窄也不收；
+  搜尋列 `_cols_btn`（⊞）→ `tree_cols_popup`；`tree_cols_menu_build()`（不跳出來的，給測試）會把「太窄先收起來」的欄標出來，再勾一次 = 釘住。
+- **錯誤記錄裡的**（只記結論）：
+  1. 逐筆設定的格子按 Enter 沒反應＋`StopIteration`：參數區拿 `_panel_cache` 留著的那一份時，`item_tree` 換回來了但 `self._item_cols` 還是最後**建**的那張表的。
+     → `_edit_item_cell` 的欄位改讀表自己的 `tr["columns"]`、對不上就說；快取多存 `item_cols` 和 `undo`（↶ ↷ 按鈕也一樣是舊的）。
+  2. 選到還沒有點的 run（正在量）：`curve.py` 的 `np.nanmin` 丟 numpy 的錯。→ 那一筆寫「還沒有資料點」，全部都沒有 → 中文的 `ValueError`。
+  3. 滾輪在下拉選單上：`ScrollFrame._dispatch` 對沒有 `yview` 的元件叫 `yview()`（被吞掉，畫面沒事）。→ 先看 `hasattr`。
+  另外記錄裡有 40 筆「這筆 run 沒有資料點」（`app_db.py`）：選了還沒開始量的 run、訊息本身是對的，沒改。
+- **測試**：`check_peak_width` 加一段（框的矮峰對真值、有沒有峰、對面、文字的讀寫、各組的逐筆設定）；`check_empty_run`（新的一項）；
+  介面：框（按鈕 → 拖、沒按不算、Shift + 右鍵拿掉、清掉）、`mirror` 開關、兩個框的圖例和卡片、切功能回來改格子、清單的欄位／釘住、下拉選單上的滾輪。
+  測試裡 `Treeview.bbox(iid, "#3")` 的 x 和 `identify_column` 在自我測試的視窗裡對不上（差一欄），所以點格子的位置用 `identify_column` 掃出來。
+- **「舊版檢查新版」**：這版沒有多連網、叫別的程式，也沒動 `tools/gate.json` 列的檔案（推之前 `updategate.look_at(".", "origin/main", "HEAD")`：要問的 0 項、提一下的 0 項）。
+- **推之前**：本機完整自我測試 382 s、小螢幕 1024×768 342 s 都過；`tools/inventory.py`、`tools/verify_report.py`（30／30）重跑過；`tools/prepush.py` ✓。
+- **還沒做**：框的範圍不能在圖上拖邊緣調整（要重框，或改那一格的數字）；框跟著溫度移動（峰移出框的溫度會寫沒有，要框大一點）；
+  2D 清單的「每步」；量測頁沒有動。
+
+
 ## v2.148.0（2026-12-25，低溫分析的對話）— 量測頁：安全停止馬上回應、狀態列、開始固定在下面、換外觀控制台留著
 
 （開工時佔的是 v2.147.0、推了 `claim/v2.147.0`；做的時候 Daybook 對話用同一個號碼推了「舊版檢查新版」上 pending，所以接在它後面、改成 v2.148.0。）

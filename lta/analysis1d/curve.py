@@ -53,9 +53,15 @@ def curve(fig, items, p):
         rows += [[it.run_id, it.T, a, b] for a, b in zip(c.x.values, c.y.values)]
         okf = np.isfinite(c.x.values) & np.isfinite(c.y.values)       # 移除的跳點是 NaN
         slope = np.polyfit(c.x.values[okf], c.y.values[okf], 1)[0] if okf.sum() > 1 else np.nan
+        xf = c.x.values[np.isfinite(c.x.values)]
+        if not len(xf):                                  # v2.149.0：正在量、還沒有點的 run（以前這裡丟出 numpy 的英文錯誤，整張圖畫不出來）
+            lines.append(f"run {it.run_id:>4}  {it.label:<14} {c.mode_short}  還沒有資料點（可能還在量測中）")
+            continue
         lines.append(f"run {it.run_id:>4}  {it.label:<14} {c.mode_short}  {len(c.x.values):>6} 點  "
-                     f"{c.x.sym}: {np.nanmin(c.x.values) / sx:+.4g} ~ {np.nanmax(c.x.values) / sx:+.4g}   "
+                     f"{c.x.sym}: {xf.min() / sx:+.4g} ~ {xf.max() / sx:+.4g}   "
                      f"直線斜率 d{c.y.sym}/d{c.x.sym} = {slope:.5g} {derivative_unit(c.y.unit, c.x.unit)}")
+    if lines and all("還沒有資料點" in ln for ln in lines):
+        raise ValueError("選的 run 都還沒有資料點（可能還在量測中）：等量出幾個點再按 F5 重新整理")
     if not drawn:
         raise ValueError("選的資料沒有回程（只往一個方向掃）：「去程 / 回程」改選「兩者」或「只看去程」"
                          if p.get("sweep") == SWEEP_MODES[2] else "沒有可以畫的資料點")

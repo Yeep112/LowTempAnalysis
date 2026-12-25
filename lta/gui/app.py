@@ -1487,6 +1487,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._group_filter = None                        # v2.124.0：🏷 只看某一組（第幾次降溫、標籤）
         self._group_btn = ttk.Button(side, text="🏷", style="Small.TButton", width=0, command=self.group_menu)
         self._group_btn.pack(side="left", padx=(4, 0))
+        # v2.149.0：清單要顯示哪些欄（以前只有在欄位標題上按右鍵，沒有人知道；使用者 2026-12-25「點數等等也要顯示出來」）
+        self._cols_btn = ttk.Button(side, text="⊞", style="Small.TButton", width=0, command=self.tree_cols_popup)
+        self._cols_btn.pack(side="left", padx=(4, 0))
+        Tooltip(self._cols_btn, lambda: "⊞ 清單要顯示哪些欄：點數、每步（掃描的間隔）、時間、量了多久、標籤、降溫…勾了就一直顯示。"
+                                        "現在顯示：" + "、".join(self._tree_heads.get(c, c) for c in (getattr(self, "_tree_shown", None) or [])
+                                                             if c not in ("mk", "run", "name"))
+                                        + ("；視窗太窄先收起來的：" + "、".join(self._tree_heads.get(c, c) for c in self._tree_hidden)
+                                           if getattr(self, "_tree_hidden", None) else ""))
         Tooltip(self._group_btn, lambda: "🏷 只看某一組：這一類的 run 依「第幾次降溫」和「標籤」各有幾筆，點一個就只列那一組"
                                          "（標籤在 run 上按右鍵「🏷 標籤…」加；降溫次數要先設定冷凍機 log）。目前：" + self.group_filter_text())
         self.dir_var = tk.StringVar(value=self.DIR_FILTERS[0])     # 只看 B⊥ / 只看 B∥（有 x/y/z 磁場的資料庫才出現）
@@ -1513,10 +1521,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         tf.pack(fill="both", expand=True, pady=(4, 0))
         self._tree_frame = tf
         # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
-        cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "rng2", "snap", "time", "name", "dur", "tags", "cd")
-        heads = ("★", "run", "點數", "量測", "T (K)", "閘極 (V)", "掃描範圍", "I 範圍", "儀器設定", "時間", "實驗描述",
+        cols = ("mk", "run", "pts", "mode", "T", "gv", "rng", "step", "rng2", "snap", "time", "name", "dur", "tags", "cd")
+        heads = ("★", "run", "點數", "量測", "T (K)", "閘極 (V)", "掃描範圍", "每步", "I 範圍", "儀器設定", "時間", "實驗描述",
                  "量了多久", "標籤", "降溫")
-        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 80, 112, 96, 96, 88, 250, 64, 110, 56))
+        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 80, 112, 64, 96, 96, 88, 250, 64, 110, 56))
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
         for c, hd, w in zip(cols, heads, widths):
             self.tree.heading(c, text=hd, command=lambda c=c: self._sort_by(c))
@@ -6222,6 +6230,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._param_widgets, self._text_boxes = ent["widgets"], ent["text_boxes"]
             self._wrap_labels, self.item_tree, self._param_conds = ent["wrap"], ent["item_tree"], conds
             self.item_hint = ent.get("item_hint")
+            self._item_cols = list(ent.get("item_cols") or [])         # v2.149.0：逐筆設定表的欄位、復原／重做按鈕也換回這一份的
+            if ent.get("undo"):
+                self.undo_btn, self.redo_btn = ent["undo"]
+                self._update_undo_buttons()
             self._fill_entry, self._fill_key = ent.get("fill") or (None, None)
             self._adv = ent.get("adv")
             (self._section_heads, self._section_all, self._section_widgets, self._section_keys,
@@ -6455,6 +6467,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                             section_help=self._section_help,
                             wrap=self._wrap_labels, item_tree=self.item_tree,
                             item_hint=getattr(self, "item_hint", None) if self.item_tree is not None else None,
+                            item_cols=list(getattr(self, "_item_cols", None) or []) if self.item_tree is not None else [],
+                            undo=(getattr(self, "undo_btn", None), getattr(self, "redo_btn", None)) if self.item_tree is not None else None,
                             fill=(self._fill_entry, self._fill_key))
         while len(cache) > 14:                                   # 最多留 14 個功能的參數區
             old = next(iter(cache))
@@ -7418,8 +7432,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if not self._undoing:
             self._push_param_history(store, prm, old_val, val)
         self._param_last[(store, prm.key)] = val
-        if a_cur is not None and store == a_cur.store_key and prm.kind in ("bool", "choice"):
-            self._refresh_active(a_cur)
+        if a_cur is not None and store == a_cur.store_key and (prm.kind in ("bool", "choice") or any(q.active for q in a_cur.params)):
+            self._refresh_active(a_cur)              # v2.149.0：打字的欄位也會決定別的選項用不用得到（半高寬「要比的峰」一框，「對面也量」要出現）
         saved = self.saved_params.setdefault(store, {})
         default = prm.default if prm.kind == "bool" else str(prm.default)
         if val == default:
@@ -8150,12 +8164,20 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         idx = int(col.replace("#", "")) - 1
         if idx < 2:
             return
-        key = self._item_cols[idx]
+        # v2.149.0：欄位照「這張表自己」的，不用 self._item_cols——切到別的功能再切回來時參數區是拿留著的那一份（_panel_cache），
+        # _item_cols 還是最後建的那張表的（別的功能）：格子改完按 Enter 沒反應、背後丟 StopIteration（使用者 2026-12-25 的錯誤記錄）。
+        cols = [str(c) for c in tr["columns"]]
+        if idx >= len(cols):
+            return
+        key = cols[idx]
         bbox = tr.bbox(row, col)
         if not bbox:
             return
         x, y, w, h = bbox
         a = self.current[self.category]
+        if not any(q.key == key for q in a.per_item_params):
+            self.status("這一欄現在不能改（表格和目前的功能對不上）：按 F5 重新整理再試", "warn")
+            return
         cur = self.per_run.get(a.store_key, {}).get(key, {}).get(int(row), "")
         ent = ttk.Entry(tr)
         ent.insert(0, cur)
@@ -8170,7 +8192,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             done["v"] = True
             val = ent.get()
             ent.destroy()
-            prm = next(q for q in a.per_item_params if q.key == key)
+            prm = next((q for q in a.per_item_params if q.key == key), None)
+            if prm is None:
+                return
             if val.strip():
                 try:
                     prm.parse(val)

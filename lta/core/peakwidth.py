@@ -197,6 +197,58 @@ def nearest_top(x, d, at, reach):
     return int(m[np.argmax(np.asarray(d)[m])])
 
 
+def local_noise(x, d, a, b, min_pts=30):
+    """範圍 a～b 附近的雜訊（左右各多看一個範圍的寬度，至少 min_pts 點）。
+    整條曲線的雜訊常常是外面那一段（進了正常態、雜訊大）決定的；中間安靜的地方有小峰時，要用附近的雜訊判斷它明不明顯
+    （v2.149.0：旁邊有高十幾倍的峰、外面雜訊大幾十倍時，用整條的雜訊判斷就找不到矮的那個）。"""
+    x, d = np.asarray(x, float), np.asarray(d, float)
+    w = max(float(b - a), 0.0)
+    m = (x >= a - w) & (x <= b + w)
+    if m.sum() < min_pts and len(x):
+        k = np.argsort(np.abs(x - 0.5 * (a + b)), kind="stable")[:min_pts]
+        m = np.zeros(len(x), bool)
+        m[k] = True
+    s = noise_of(d[m])
+    return s if s > 0 else noise_of(d)
+
+
+def pick_in(x, d, a, b, need=8.0, prev=None):
+    """使用者框的範圍 a～b 裡要比的那個峰 → 峰頂的序號；裡面沒有夠明顯的峰 → None（這個溫度沒有這個峰，也是一種結果）。
+    明不明顯：突出程度 ≥ need × 範圍附近的雜訊（local_noise）；不和整條、也不和別的峰比高低。
+    裡面有好幾個 → 最突出的；prev（上一個溫度這個峰的位置）有給時，突出程度有最大那個一半以上的裡面挑離 prev 最近的。"""
+    from .lazy import find_peaks
+    x, d = np.asarray(x, float), np.asarray(d, float)
+    if ((x >= a) & (x <= b)).sum() < 3:
+        return None
+    sigma = local_noise(x, d, a, b)
+    idx, props = find_peaks(d, prominence=max(need * sigma, 1e-300))
+    keep = (x[idx] >= a) & (x[idx] <= b)
+    idx, prom = idx[keep], np.asarray(props["prominences"])[keep]
+    if not len(idx):
+        return None
+    if prev is not None:
+        near = prom >= 0.5 * prom.max()
+        return int(idx[near][np.argmin(np.abs(x[idx[near]] - prev))])
+    return int(idx[np.argmax(prom)])
+
+
+def track_in(curves, a, b, manual=None, need=8.0):
+    """框的範圍 a～b 裡，每個溫度挑同一個峰（由低溫到高溫）。回傳每條的峰頂序號（那個溫度沒有 → None）。
+    manual = {第幾條: 位置 或 None（這筆不要）}，和 track 一樣。"""
+    out, prev = [], None
+    for i, (x, d) in enumerate(curves):
+        if manual and i in manual:
+            at = manual[i]
+            dx = float(np.median(np.diff(x))) if len(x) > 1 else 0.0
+            k = None if at is None else nearest_top(x, d, at, 3 * dx)
+        else:
+            k = pick_in(x, d, a, b, need, prev)
+        out.append(k)
+        if k is not None:
+            prev = float(x[k])
+    return out
+
+
 def track(curves, side, rule="inner", manual=None, reach=0.35, lo=None, hi=None, need=8.0):
     """每個溫度挑同一個峰。curves = [(x, d)…]（由低溫到高溫），side = +1 / −1。回傳每條的峰頂序號（沒有 → None）。
     rule = "inner"：最低溫挑最靠近 0 的明顯峰，之後挑離上一個溫度最近的（跑太遠就當作沒有）；"max"：範圍裡最高的。
