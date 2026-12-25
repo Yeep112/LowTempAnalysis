@@ -5811,6 +5811,11 @@ def _gate_check_works(tmp):
         assert not UG.approve(root, "v2", "nowhere", "x", "1", log=logs.append, git=exe, ask=lambda t: False)[0]      # 檢查不了也要問
     finally:
         UG._tty, UG.ask_here = keep
+        for dp, _dn, names in os.walk(root):                                  # git 的檔案在 Windows 上是唯讀的，不改掉就刪不掉
+            for n in names:
+                os.chmod(os.path.join(dp, n), 0o600)
+        TMP.remove(root)
+    assert not os.path.exists(root), "測試用的 git repo 沒有刪掉"
 
 
 def check_offline():
