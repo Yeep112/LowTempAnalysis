@@ -3266,10 +3266,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """圖例放到使用者拖過的位置（v2.154.0）。圖例如果是「圖窄 → 放下面、排成好幾欄」那種形狀，照樣搬過去會是很寬的一塊：
         搬到圖的右邊外面時，自動排版要替它留位置，圖就被擠成一小條（實際重現過：座標軸只剩 13 % 寬）。
         所以：(1) 好幾欄的先重排成一欄（超過 20 項兩欄）再放；(2) 放在座標軸外面而且比整張圖的 42 % 還寬 → 這次不照存的位置，放回右邊預設的地方。"""
-        from ..analysis1d._common import relegend
+        from ..analysis1d._common import relegend, legend_ncols
         leg = ax.get_legend()
         n = len(leg.get_texts())
-        if getattr(leg, "_ncols", 1) > (1 if n <= 20 else 2):
+        if legend_ncols(leg) > (1 if n <= 20 else 2):
             leg = relegend(ax, leg, ncol=1 if n <= 20 else 2) or leg
         self._place_legend(leg, ax, *pos)
         try:

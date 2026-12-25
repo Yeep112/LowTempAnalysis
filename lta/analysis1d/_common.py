@@ -794,6 +794,11 @@ def _legend_down(ax, lg, share):
     return 1
 
 
+def legend_ncols(lg):
+    """圖例排成幾欄（matplotlib 3.6 起叫 _ncols，量測電腦的 3.5 叫 _ncol）。"""
+    return int(getattr(lg, "_ncols", None) or getattr(lg, "_ncol", None) or 1)
+
+
 def relegend(ax, lg, **kw):
     """同一個圖例（項目、改過的名字、藏起來的樣子、標題都照舊）換一種排法重做一次（例如 4 欄 → 1 欄）。做不了 → None。"""
     old = lg.get_texts()

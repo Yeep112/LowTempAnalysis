@@ -2067,16 +2067,17 @@ def check_peak_width():
     assert np.allclose(W.get_half(h9, g9[0], sx), (11e-6, 13e-6)) and np.allclose(W.get_half(h9, g9[2], sx), (199e-6, 201e-6)) and W.get_half(h9, g9[1], sx) is None
     # v2.154.0：圖例換排法重做（4 欄 → 1 欄）：名字、改過的名字、藏起來的樣子、標題都要照舊
     from matplotlib.figure import Figure as _F54
-    from .analysis1d._common import relegend
+    from .analysis1d._common import relegend, legend_ncols
     axl = _F54().add_subplot(111)
     for k_ in range(6):
         axl.plot([0, 1], [k_, k_], label=f"{k_} K")
     lg0 = axl.legend(ncol=4, title="溫度")
+    assert legend_ncols(lg0) == 4
     lg0.get_texts()[2].lta_orig = "2 K"
     lg0.get_texts()[2].set_text("我改的")
     lg0.get_texts()[4].set_alpha(0.3)
     lg1 = relegend(axl, lg0, ncol=1)
-    assert lg1 is axl.get_legend() and lg1._ncols == 1 and [t_.get_text() for t_ in lg1.get_texts()] == ["0 K", "1 K", "我改的", "3 K", "4 K", "5 K"]
+    assert lg1 is axl.get_legend() and legend_ncols(lg1) == 1 and [t_.get_text() for t_ in lg1.get_texts()] == ["0 K", "1 K", "我改的", "3 K", "4 K", "5 K"]
     assert lg1.get_texts()[2].lta_orig == "2 K" and lg1.get_texts()[4].get_alpha() == 0.3 and lg1.get_title().get_text() == "溫度"
     # v2.150.0：拖框的邊
     assert W.move_edge("A: 10 μA ~ 40 μA", "A", "hi", 50e-6, sx, u9) == "A: 10 μA ~ 50 μA"
@@ -13130,13 +13131,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 root.update()
                 _plot_done()
             # 拖過位置的圖例：好幾欄的（圖窄時放下面的排法）先重排成一欄再放；放在外面又太寬 → 這次放回右邊
+            from .analysis1d._common import legend_ncols as _LN54
             _ax54 = app.fig.axes[0]
             _h54 = [ln_ for ln_ in _ax54.get_lines() if len(ln_.get_xdata()) > 50][:6]
             for k_, ln_ in enumerate(_h54):
                 ln_.set_label(f"{k_ + 1} K")
             _ax54.legend(_h54, [ln_.get_label() for ln_ in _h54], ncol=4, fontsize=8, title="溫度")
             _lg54 = app._place_saved_legend(_ax54, [1.03, 0.4])
-            assert _lg54 is _ax54.get_legend() and _lg54._ncols == 1 and [t_.get_text() for t_ in _lg54.get_texts()] == [f"{k_ + 1} K" for k_ in range(len(_h54))]
+            assert _lg54 is _ax54.get_legend() and _LN54(_lg54) == 1 and [t_.get_text() for t_ in _lg54.get_texts()] == [f"{k_ + 1} K" for k_ in range(len(_h54))]
             assert _lg54.get_title().get_text() == "溫度"
             _at54 = _lg54.get_bbox_to_anchor().transformed(_ax54.transAxes.inverted())
             assert abs(_at54.x0 - 1.03) < 1e-6 and abs(_at54.y0 - 0.4) < 1e-6, "不寬：照拖過的位置放"
