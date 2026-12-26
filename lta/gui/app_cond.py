@@ -147,7 +147,7 @@ class CondMixin:
         self.tree.selection_set(str(pick))
         self.tree.see(str(pick))
         self._on_select()
-        self.root.after(250, lambda: self.tree.exists(str(pick)) and self.tree.see(str(pick)))     # 參數區排好之後清單高度會變
+        self.root.after(250, lambda: None if self._dead else self.tree.exists(str(pick)) and self.tree.see(str(pick)))     # 參數區排好之後清單高度會變
         self.status(f"先顯示{'剛剛看的' if pick == last else '最新的一筆'} run {pick}；要看別筆，點中間的清單", "info")
         return pick
 

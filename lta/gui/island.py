@@ -72,6 +72,7 @@ class Island:
         self._at = (0.5, 0, None)
         self._w_min = 0                 # 蓋在右上角小標籤上面時，至少和它們一樣寬（不要露出半截）
         self._move_job = None
+        self._later_job = None
         parent.bind("<Configure>", self._parent_moved, add="+")
         self.draw()
 
@@ -120,7 +121,7 @@ class Island:
         self._refresh()
 
     def _msg_done(self):
-        self._hide_job = None
+        self._cancel_hide()                              # 提早收起來的話，原本的倒數也要停：不然會把下一則訊息關掉（v2.166.0）
         self._msg = None
         self._refresh()
 
@@ -142,7 +143,12 @@ class Island:
         return "msg" if self._msg else "busy" if self._busy else "live" if self._live else "idle"
 
     # ---------------- 畫 ----------------
-    def _refresh(self):
+    def _recheck(self):
+        self._later_job = None
+        if self.text and self.shown:
+            self._refresh(again=True)
+
+    def _refresh(self, again=False):
         if self._msg:
             self.text, self.kind, self.frac = self._msg[0], self._msg[1], None
         elif self._busy:
@@ -152,6 +158,11 @@ class Island:
         else:
             self.text, self.kind, self.frac = "", "info", None
         self._fit_free()
+        if self.text and self.shown and not again and self._later_job is None and self.free is not None:
+            try:                                         # 剛好在重排標題列的時候出現（換功能、換大小）：量到的是排到一半的位置 → 0.25 秒後再看一次（v2.166.0）
+                self._later_job = self.cv.after(250, self._recheck)
+            except tk.TclError:
+                self._later_job = None
         self.w_to, self.h_to = self.size_for(self.text)
         self.w_to = max(self.w_to, self._w_min)
         if not self.animate or not self.shown:
@@ -283,9 +294,11 @@ class Island:
     def stop(self):
         self._cancel_hide()
         self._cancel_anim()
-        if self._move_job is not None:
-            try:
-                self.cv.after_cancel(self._move_job)
-            except tk.TclError:
-                pass
-            self._move_job = None
+        for name in ("_move_job", "_later_job"):
+            job = getattr(self, name)
+            if job is not None:
+                try:
+                    self.cv.after_cancel(job)
+                except tk.TclError:
+                    pass
+                setattr(self, name, None)

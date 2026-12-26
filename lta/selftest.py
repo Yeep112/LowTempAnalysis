@@ -9557,6 +9557,23 @@ def check_tkgc():
     return f"背景回收 {dt * 1000:.0f} ms 就回來、主執行緒再刪；計時器的名字不重複"
 
 
+_JOBS = ("_plot_job", "_compute_job", "_layout_job", "_relayout_job", "_restyle_job", "_bars_job", "_tier_job", "_fit_fix_job", "_open_card_job", "_grow_job", "_size_job")
+
+
+def gui_settle(app, root, limit=20):
+    """排好隊的事（換大小、重新排版、按鈕換行、補畫）都做完，圖也跟上畫布的大小。電腦在忙的時候要等久一點，不能只算次數。
+    雲端 Windows 3.9（2026-12-27）：只等「畫布換大小」那一件，下一圈又排了一次，圖比畫布矮 33 px。"""
+    t, calm, cv = time.time(), 0, app.canvas.get_tk_widget()
+    while calm < 6:
+        if time.time() - t > limit:
+            raise TimeoutError(("畫面一直排不好", {k: getattr(app, k, None) for k in _JOBS if getattr(app, k, None) is not None}, app.fig.bbox.height, cv.winfo_height()))
+        root.update()
+        app._poll_queue()
+        busy = any(getattr(app, k, None) is not None for k in _JOBS) or getattr(app.canvas, "_resize_job", None) or getattr(app.canvas, "_idle_draw_id", None)
+        calm = 0 if busy or abs(app.fig.bbox.height - cv.winfo_height()) >= 3 else calm + 1
+        time.sleep(0.008)
+
+
 def run_gui_looks(rep, timeout=60):
     """v2.166.0：介面檢查一遍之後改的地方，另外開一個視窗看——樣品那一列、工具列排成一列、第一張圖連 X 軸看得到、
     曲線旁的字在框裡、畫不出來那一頁、動態島不蓋標題、中文換行、小視窗的按鈕看得到。"""
@@ -9590,7 +9607,8 @@ def run_gui_looks(rep, timeout=60):
             root.attributes("-alpha", 0.0)
         except Exception:
             pass
-        root.geometry("1400x900+20+20")
+        W0, H0 = min(1400, root.winfo_screenwidth() - 40), min(900, root.winfo_screenheight() - 80)      # 雲端的螢幕只有 1024×768：Windows 會自己把視窗縮小
+        root.geometry(f"{W0}x{H0}+20+20")
         root.deiconify()
         app = None
 
@@ -9620,18 +9638,15 @@ def run_gui_looks(rep, timeout=60):
             settle()
 
         def settle():
-            """排好隊的事（換大小、重新排版、按鈕換行、補畫）都做完——電腦在忙的時候要等久一點，不能只算次數。"""
-            jobs = ("_plot_job", "_compute_job", "_layout_job", "_relayout_job", "_restyle_job", "_bars_job", "_tier_job", "_fit_fix_job", "_open_card_job",
-                    "_grow_job", "_size_job")
-            calm = 0
+            gui_settle(app, root)
+        lost, real_bind = [], tk.Misc._bind
 
-            def ok():
-                nonlocal calm
-                busy = any(getattr(app, k, None) is not None for k in jobs) or getattr(app.canvas, "_resize_job", None) or getattr(app.canvas, "_idle_draw_id", None)
-                calm = 0 if busy else calm + 1
-                return calm >= 6
-            pump(ok, "畫面排好", limit=20)
+        def watch_bind(self, what, sequence, func, add, needcleanup=1):
+            if sequence and callable(func) and not add and "%#" in str(self.tk.call(what + (sequence,))):
+                lost.append((str(self)[-50:], sequence, traceback.extract_stack(limit=3)[0].name))
+            return real_bind(self, what, sequence, func, add, needcleanup)
         try:
+            tk.Misc._bind = watch_bind
             app = App(root, path)
             app.gui_settings["auto_update_check"] = False
             pump(lambda: app.db is not None and app.tree.get_children(), "開檔")
@@ -9639,6 +9654,8 @@ def run_gui_looks(rep, timeout=60):
             app.kind_bar.select("1D")
             DU.refresh(app)
             pump()
+            tk.Misc._bind = real_bind
+            assert not lost, ("同一個按鍵 / 滑鼠動作綁了兩次，後面那次把前面的蓋掉（要加 add=\"+\"）", len(lost), lost[:4])
             # ① 樣品那一列：兩個以上（每個至少三筆）才出現；點一下只看那一個，工具列的 🏷 換成主色
             assert app._dev_bar.winfo_manager() == "pack", "有兩個樣品：要有那一列"
             devs, where, loose = DU.index(app)
@@ -9675,8 +9692,8 @@ def run_gui_looks(rep, timeout=60):
             # ② 工具列：寬度不同時自己換短的字；能排成一列就一列，換幾次都一樣（不會改來改去）
             drawn(runs["iv"], "1D", "曲線（IV / VI）")
             tiers = {}
-            for w in (1720, 1500, 1400, 1300, 1200, 1100):
-                root.geometry(f"{w}x900+20+20")
+            for w in (1720, 1500, 1400, 1300, 1200, 1100) if W0 >= 1400 else (W0, W0 - 60, W0 - 120):
+                root.geometry(f"{w}x{H0}+20+20")
                 pump(extra=30)
                 settle()
                 a_, b_ = app._row_tier_now(), app._row_tier
@@ -9687,7 +9704,7 @@ def run_gui_looks(rep, timeout=60):
                 rows = len({int(g.winfo_y()) // T.px(20) for g in own if g.winfo_ismapped()})
                 assert need > app._icon_row.winfo_width() or rows == 1, ("放得下就要是一列", w, need, app._icon_row.winfo_width(), rows)
                 tiers[w] = (a_, rows)
-            root.geometry("1400x900+20+20")
+            root.geometry(f"{W0}x{H0}+20+20")
             pump(extra=30)
             # ③ 曲線旁標溫度：最後一個字整個在框裡
             app.gui_settings["end_labels"] = True
@@ -9715,7 +9732,8 @@ def run_gui_looks(rep, timeout=60):
                 r, H, seen = app.canvas.get_renderer(), app.fig.bbox.height, app.plot_host.winfo_height()
                 first = app.fig.axes[0]
                 low = H - first.xaxis.label.get_window_extent(r).y0
-                assert first.xaxis.label.get_text() and low <= seen + 2, ("第一張的 X 軸要不用捲就看得到", low, seen)
+                top_ = app.fig._suptitle.get_window_extent(r).height if getattr(app.fig, "_suptitle", None) is not None else 0      # 每張至少 210：畫面比這個還矮就一定要捲
+                assert first.xaxis.label.get_text() and (low <= seen + 2 or seen < T.px(210) + top_ + T.px(24)), ("第一張的 X 軸要不用捲就看得到", low, seen)
             # ⑤ 畫不出來：用中文說是哪一格；上面「多張圖」的開關收起來；標題和內文不疊在一起
             drawn(runs["iv"], "1D", "電阻 R（直線擬合）vs T")
             a = app.current["1D"]
@@ -9733,17 +9751,19 @@ def run_gui_looks(rep, timeout=60):
             # ⑥ 動態島：標題多長都不蓋住（放右邊、小字那一列，或蓋在右上角的小標籤上）
             for kind, name, ids_ in (("1D", "曲線（IV / VI）", runs["iv"]), ("2D:dualgate", "雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）", runs["dual"])):
                 drawn(ids_, kind, name)
-                for w in (1400, 1150):
-                    root.geometry(f"{w}x900+20+20")
+                for w in (1400, 1150) if W0 >= 1400 else (W0, W0 - 80):
+                    root.geometry(f"{w}x{H0}+20+20")
                     pump(extra=20)
-                    app.status("已存圖：一個很長很長的檔名_dVdI_vs_B_1.6K.png", "ok")
+                    app.status("已存圖：一個很長很長的檔名_dVdI_vs_B_1.6K.png", "ok")      # 故意不等標題列排好：出現之後 0.25 秒會再看一次位置
                     pump(extra=12)
+                    pump(lambda: app.island._later_job is None and app.island._move_job is None, "動態島再看一次位置", limit=5)
                     cv, lab = app.island.cv, app.plot_title
                     x1 = lab.winfo_rootx() + max(text_width(lab.cget("font"), x) for x in str(lab.cget("text")).split("\n"))
                     over = cv.winfo_rootx() < min(x1, lab.winfo_rootx() + lab.winfo_width()) - 2 and cv.winfo_rooty() < lab.winfo_rooty() + lab.winfo_height() - T.px(3)
-                    assert app.island.text and not over, ("蓋住標題了", w, name, app.island._at, app._island_free())
+                    assert app.island.text, ("沒有顯示訊息", w, name, app.island.state(), app.status_var.get())
+                    assert not over, ("蓋住標題了", w, name, app.island.text, app.island._at, app._island_free())
                     app.island._msg_done()
-            root.geometry("1400x900+20+20")
+            root.geometry(f"{W0}x{H0}+20+20")
             pump(extra=12)
             # ⑦ 中文換行：畫面上的字分好行、程式讀到的還是原本那一段；換寬度會重新分
             raw = "把 Fraunhofer 圖案和 100 μA 的資料疊在一起，（例如 1.6 K）看得比較清楚，滑鼠停著看完整的說明。"
@@ -9866,9 +9886,32 @@ def run_gui_looks(rep, timeout=60):
                 assert (a_, b_, app._poll_wait()) == (8, 20, 60)
             finally:
                 app._loading = keep
+            # ⑫ 換配色：舊的介面留下的快捷鍵、計時、「這一格改了就重畫」都拿掉；按一下按鈕只記一次
+            count_ = lambda: sum(str(root.bind(q)).count("%#") for q in root.bind())      # noqa: E731
+            n0, tok = count_(), app._btn_actions[0][0]
+            for _ in range(2):
+                olds = [app.filter_var, app.param_filter_var, *app.style_vars.values(), *app.range_vars.values()]
+                assert any(v.trace_info() for v in olds)
+                app = app.toggle_dark()
+                pump(lambda: app._plot_job is None and app._compute_job is None, "換配色", extra=20)
+                assert not any(v.trace_info() for v in olds), "舊的介面還在等這些格子改變（放不掉）"
+            assert count_() == n0, ("換配色之後快捷鍵不能越綁越多", n0, count_())
+            win, hits = tk.Toplevel(root), []
+            lb = tk.Label(win, text=tok)
+            lb.pack()
+            root.update()
+            app.use = hits.append
+            try:
+                lb.event_generate("<ButtonRelease-1>")
+                root.update()
+            finally:
+                app.__dict__.pop("use", None)
+                win.destroy()
+            assert len(hits) == 1 and hits[0].startswith("action:"), ("換過配色後，按一下只能記一次", hits)
             return (f"{len(devs)} 個樣品（點一下只看一個、取名字、只看一種接法）；工具列 {tiers}；曲線旁 {n_end} 個字在框裡；"
                     f"第一張圖連 X 軸看得到；畫不出來說得出哪一格；動態島不蓋標題；中文換行；小視窗的按鈕看得到（{seen_}）；下拉清單 {wide['長'][1]} → {wide['長'][0]} px；點一下等 {waits[0]} ms 就畫")
         finally:
+            tk.Misc._bind = real_bind
             if app is not None:
                 app._gc_back()
                 app._release_db()
@@ -13948,6 +13991,17 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_eraser(False)                       # 使用者 17:02：再按一次「⌫ 修 noise」= 套用並關掉
             assert _SPK.count(_rid) == 0 and not app._eraser_on, "再按一次橡皮擦要套用（放回）"
             app.toggle_eraser(True)
+            _plot_done()
+            for _w_ in (root, app.tree):                   # v2.166.0：焦點不在圖上（剛關掉視窗、點過清單）按 Enter 也要套用，不能直接重畫、選好的點就不見
+                _et = next(t for t in app._tools if type(t).__name__ == "EraserTool")
+                _ax, _rid, _ch, _xs, _ys, _ix = _erof(app.fig)[0]
+                _px, _py = _ax.transData.transform((_xs[_k + 5], _ys[_k + 5]))
+                _n = _SPK.count(_rid)
+                assert _et.erase_at(_px, _py) == 1
+                assert app._enter_key(type("Ev", (), dict(keysym="Return", widget=_w_))()) == "break" and _SPK.count(_rid) == _n + 1, str(_w_)
+                app.undo()
+                _plot_done()
+                assert _SPK.count(_rid) == _n
             app.toggle_eraser(False)
             # v2.140.0（使用者 2026-12-24）：打 run 編號 → Enter 疊圖；「處理」一按就好；「輸出」選現在看到的 / 單純疊圖
             from .gui import pickbar as _PK40, workbar as _WB40
@@ -15580,7 +15634,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert app._items() == [] and sorted(app._skipped_empty) == sorted(_sel50)
                 app.plot()
                 root.update()
-                assert "都還沒有資料點" in app.status_var.get() and any("都還沒有資料點" in t_.get_text() for t_ in app.fig.texts), app.status_var.get()
+                assert "都還沒有資料點" in app.status_var.get() and any("都還沒有資料點" in t_.get_text().replace("\n", "") for t_ in app.fig.texts), (app.status_var.get(), [t_.get_text() for t_ in app.fig.texts])
             finally:
                 app.__dict__.pop("_get_ds", None)
                 app.empty_runs().clear()
@@ -16022,10 +16076,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _bb42 = _cv42.coords(_NG42.RING)
             assert _bb42, "重畫之後圈還在"
             _q42 = _NG42._line(app)
-            _t42 = time.time()
-            while app.canvas._resize_job is not None and time.time() - _t42 < 5:      # 畫布剛換大小：等圖跟上（平常 0.15 秒）
-                root.update()
-                time.sleep(0.01)
+            gui_settle(app, root)                                     # 畫布剛換大小：等圖跟上
             app.canvas.draw()
             root.update()
             _bb42 = _cv42.coords(_NG42.RING)

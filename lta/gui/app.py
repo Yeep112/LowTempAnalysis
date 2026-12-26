@@ -391,7 +391,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if db_path:
                 self.open_db(db_path)
             self._scan_dbs(open_newest=not db_path)
-        root.after(self.UPDATE_INTERVAL_MS, self._periodic_update_check)
+        self._update_job = root.after(self.UPDATE_INTERVAL_MS, self._periodic_update_check)
         if not restore:
             root.after(1500, self._maybe_whats_new)
 
@@ -417,11 +417,15 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 tok = H.where_token(where).rstrip("…").strip()
                 if c not in ("tools", "settings", "listmenu", "keys", "figure") and len(tok) >= 2:
                     self._btn_actions.append((tok, code))
-            for cls in ("TButton", "Button", "TCheckbutton", "Label"):
-                self.root.bind_class(cls, "<ButtonRelease-1>", self._count_click, add="+")
+            root = self.root
+            root._lta_count_click = self._count_click             # 換配色會重建整個介面：類別上只綁一次、永遠叫最新的那個（v2.166.0：以前換幾次就多記幾次）
+            if not getattr(root, "_lta_counting", False):
+                root._lta_counting = True
+                for cls in ("TButton", "Button", "TCheckbutton", "Label"):
+                    root.bind_class(cls, "<ButtonRelease-1>", lambda e: root._lta_count_click(e), add="+")
         except Exception:
             _swallowed()
-        self.root.after(60000, self._save_usage_loop)
+        self._usage_job = self.root.after(60000, self._save_usage_loop)
 
     INTRO_TOUR = [
         ("🗺 功能地圖（F1）", "按 F1，說明中心最上面的「🗺 功能地圖」照主視窗由上往下、由左往右列出每一區有什麼；"
@@ -505,12 +509,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         return None
 
     def _save_usage_loop(self):
+        if self._dead:                                            # 換過配色：新的介面自己會存，舊的不能把它蓋掉
+            return
         try:
             self.usage.save()
         except Exception:
             _swallowed()
         try:
-            self.root.after(60000, self._save_usage_loop)
+            self._usage_job = self.root.after(60000, self._save_usage_loop)
         except Exception:
             _swallowed()
 
@@ -585,6 +591,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._dead = True
         self._rebuilt_at = time.time()
         self._gen += 1
+        try:
+            self.usage.save()                              # 新的介面從檔案讀起：先把用了幾次存好
+        except Exception:
+            _swallowed()
+        self._unbind_root()
         for w in self.root.winfo_children():
             if not isinstance(w, tk.Toplevel):
                 w.destroy()
@@ -594,6 +605,49 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         from . import winlook
         winlook.install(self.root)                        # 標題列、之後開的視窗的底色跟著新的配色
         return App(self.root, restore=state)
+
+    def _unbind_root(self):
+        """主視窗上的快捷鍵、「大小改變」、關視窗、很久才做一次的計時、「這一格改了就重畫」：都是這個介面加的，新的介面會自己再加一次。
+        v2.166.0：以前沒拿掉 → 換一次配色，舊的介面就還會跟著每個按鍵、每次改大小做事，而且一直留在記憶體裡。回傳拿掉幾個。"""
+        n = 0
+        for name in ("_usage_job", "_update_job"):
+            job = self.__dict__.pop(name, None)
+            if job is not None:
+                self.root.after_cancel(job)
+        try:
+            close = str(self.root.protocol("WM_DELETE_WINDOW") or "")
+            if close:
+                self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
+                self.root.deletecommand(close)
+                n += 1
+        except (tk.TclError, ValueError):
+            _swallowed()
+
+        def untrace(o, deep=4):                                   # 「這一格改了就重畫」：Tcl 那邊一直記著舊的介面，Python 收不掉
+            if isinstance(o, tk.Variable):
+                for modes, name in o.trace_info():
+                    o.trace_remove(modes, name)
+            elif deep and isinstance(o, (dict, list, tuple)):
+                for v in list(o.values() if isinstance(o, dict) else o):
+                    untrace(v, deep - 1)
+        try:
+            for v in list(self.__dict__.values()):
+                untrace(v)
+        except (tk.TclError, ValueError):
+            _swallowed()
+        try:
+            for seq in list(self.root.bind() or ()):
+                names = re.findall(r"\[(\S+) %#", str(self.root.bind(seq)))
+                self.root.unbind(seq)
+                for name in names:
+                    try:
+                        self.root.deletecommand(name)
+                        n += 1
+                    except (tk.TclError, ValueError):
+                        _swallowed()
+        except tk.TclError:
+            _swallowed()
+        return n
 
     def _restore(self, st):
         self._db_paths = st["db_paths"]
@@ -714,11 +768,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self.root.bind("<Command-c>", lambda e: self._ctrl_c(e, vector=False))
             self.root.bind("<Command-C>", lambda e: self._ctrl_c(e, vector=True))
         self.root.bind("<Control-z>", self.undo)
-        for _k in ("<Return>", "<KP_Enter>", "<Escape>"):          # v2.73.0：⌫ 修 noise 選好的點按 Enter 套用、Esc 取消
-            self.root.bind(_k, self._eraser_key, add="+")
+        self.root.bind("<Escape>", self._eraser_key, add="+")          # v2.73.0：⌫ 修 noise 選好的點按 Enter 套用、Esc 取消
         self.root.bind("<Control-y>", self.redo)
         self.root.bind("<Control-Z>", self.redo)
-        self.root.bind("<Return>", lambda e: None if isinstance(e.widget, (tk.Entry, ttk.Entry)) else self.plot())
+        for _k in ("<Return>", "<KP_Enter>"):
+            self.root.bind(_k, self._enter_key)
 
     def _build_header(self):
         h = tk.Frame(self.root, bg=T.HEADER, height=T.px(64))
@@ -4206,7 +4260,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         memo = self._layout_memo_get()
         if memo is not None:
             # 快速預覽：圖的結構和上一張一樣（同樣幾張子圖、色條、同樣大小）→ 先用上次算好的位置直接畫（快 5–10 倍），
-            # 停下來 0.45 秒後再完整排版一次（連續按 ↓ 換下一筆時只有最後一張會完整排版）
+            # 停下來 0.45 秒後再完整排版一次（連續按 ↓ 換下一筆時只有最後一張會完整排版；軸名稱被切掉的話 0.18 秒）
             self._relayout_next()
             self._freeze_layout()
             self._freeze_after_draw = False
@@ -4222,7 +4276,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 except Exception:
                     _swallowed()
             c.draw()
-            self._schedule_relayout(450)
+            self._schedule_relayout(180 if self._label_cut() else 450)      # 這一筆的刻度字比較寬、名稱超出圖了：早一點排好（連續按 ↓ 時還是只排最後一張）
             self._last_draw = (time.perf_counter() - t, True)
         else:
             self._relayout_next()                        # 這次要排版；畫完自動凍結（之後的互動不再重算排版）
@@ -10168,7 +10222,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         if self.gui_settings.get("auto_update_check", True):
             self.check_update()
-        self.root.after(self.UPDATE_INTERVAL_MS, self._periodic_update_check)
+        self._update_job = self.root.after(self.UPDATE_INTERVAL_MS, self._periodic_update_check)
 
     def bug_report(self, parent=None):
         """📦 打包錯誤記錄（error.log、crash.log、app.log、環境資訊），存成 zip 傳給維護者。"""

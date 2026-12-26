@@ -1333,8 +1333,8 @@ class FeatureList(tk.Frame):
         for w in widgets:
             w.bind("<Button-1>", lambda e, n=a.name: self.select(n))
             w.bind("<Button-3>", lambda e, n=a.name: self._pin_menu(e, n))
-            w.bind("<Enter>", lambda e, n=a.name: self._hover(n, True))
-            w.bind("<Leave>", lambda e, n=a.name: self._hover(n, False))
+            w.bind("<Enter>", lambda e, n=a.name: self._hover(n, True), add="+")      # add：說明那一行自己有滑鼠提示（_set_desc），以前被這裡蓋掉、看不到完整的（v2.166.0）
+            w.bind("<Leave>", lambda e, n=a.name: self._hover(n, False), add="+")
         c = dict(frame=fr, bar=bar, icon=icon, title=title, desc=desc, txt=txt, enabled=True, members=[a.name], glyph=a.icon)
         self._look(c, False)
         return c

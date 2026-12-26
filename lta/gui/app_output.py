@@ -1321,7 +1321,7 @@ class OutputMixin:
         try:
             if w is self.canvas.get_tk_widget():
                 return None
-            if w.winfo_class() in ("Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox", "Treeview"):
+            if w.winfo_class() in ("Entry", "TEntry", "Text", "Spinbox", "TSpinbox", "TCombobox"):
                 return None
         except Exception:
             _swallowed()
@@ -1330,6 +1330,17 @@ class OutputMixin:
         else:
             tool.apply()
         return "break"
+
+    def _enter_key(self, event):
+        """主視窗按 Enter：⌫ 修 noise 有選好的點 → 套用；輸入框照它自己的；其他 = 重畫。
+        v2.166.0：以前焦點不在圖上（剛關掉一個視窗、點過清單）時會直接重畫，選好的點就不見了。"""
+        if self._eraser_key(event) == "break":
+            return "break"
+        if event.widget is self.canvas.get_tk_widget() and self._eraser_on:
+            return None                                    # 圖自己收 Enter（剛套用完會重畫），不用再畫一次
+        if not isinstance(event.widget, (tk.Entry, ttk.Entry, tk.Text)):
+            self.plot()
+        return None
 
     def toggle_eraser(self, on=None):
         """⌫ 修 noise 的開關：開著時左鍵點圖 / 拖曳 = 選點（紅圈），按 Enter 拿掉（或放回），Esc 取消。"""
