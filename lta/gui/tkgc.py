@@ -7,6 +7,7 @@ tkinter 就會停下來等主執行緒來做。主執行緒那時如果正在等
 """
 from __future__ import annotations
 
+import sys
 import threading
 from collections import deque
 
@@ -33,8 +34,8 @@ def install():
         if real is None or getattr(real, "_lta", False):
             continue
 
-        def __del__(self, _real=real, _later=later):
-            if _in_main():
+        def __del__(self, _real=real, _later=later, _main=_in_main, _ending=sys.is_finalizing):
+            if _ending() or _main():                         # Python 正在結束：模組裡的名字已經清掉了，照 tkinter 原本的（v2.167.0）
                 _real(self)
             else:
                 _later(self)

@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 _PIN = re.compile(r"(?<![A-Za-z])([IV])[+-]?_(\d+)(?![\dA-Za-z]|\.\d)")      # V_0.1、I_1e-9 是數值，不是接點
 
 
+@lru_cache(maxsize=8192)                                            # 同一個描述會問很多次（分樣品、找另一張、找每個溫度）
 def wiring(name):
     """描述 → (接法的寫法, 用到的接點)。四點「I 1–4 · V 2–3」、兩點「1–4」；同一組接點正反接算同一種。看不出來 → ("", 空的)。"""
     got = {"I": [], "V": []}

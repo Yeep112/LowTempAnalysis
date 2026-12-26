@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 
 import numpy as np
 
@@ -799,6 +800,7 @@ def segment_periods(x, y_osc, y_ic, mode, ic=None):
     return [(n, a, b, osc_period(x, y_osc, a, b, ic)) for n, a, b in fft_segments(x, y_ic, mode)]
 
 
+@lru_cache(maxsize=8192)
 def gate_values(name):
     """實驗名稱裡的閘極電壓：(V_BG, V_TG)（認 BG / TG 開頭；沒有的話照名稱裡的順序；沒有就 None）。"""
     from .ic_overlay import name_settings

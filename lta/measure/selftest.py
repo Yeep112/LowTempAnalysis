@@ -591,12 +591,19 @@ def check_sweep():
     base = {"template": "IV", "sweep": "I", "start": -1e-6, "stop": 1e-6, "points": 11, "read": ["V"], "delay": 0}
     for bad, why in (({"stop": 1e-3}, "超過上限"), ({"points": 1}, "至少 2 點"), ({"read": []}, "至少要記"),
                      ({"sweep": "TG"}, "不能用來做"), ({"read": ["X"]}, "沒有 X"), ({"fixed": {"I": 0}}, "不能同時固定"),
-                     ({"delay": -1}, "0～600"), ({"template": "XY"}, "不認得")):
+                     ({"delay": -1}, "0～600"), ({"template": "XY"}, "不認得"), ({"folder": "樣品1"}, "完整的路徑"), ({"folder": "data/樣品1"}, "完整的路徑")):
         try:
             SW.check(cfg, dict(base, **bad))
             raise AssertionError(f"要擋下：{bad}")
         except (SW.SpecError, S_LimitError()) as e:
             assert why in str(e), (bad, e)
+    here = set(os.listdir("."))
+    try:                                                                  # v2.167.0：資料夾只寫一個字時，以前會存進程式自己的資料夾
+        _sim_engine()[0].start_sweep(dict(base, folder="樣品1"), wait=True)
+        raise AssertionError("沒寫完整路徑要擋下")
+    except SW.SpecError as e:
+        assert "完整的路徑" in str(e) and set(os.listdir(".")) == here, (e, set(os.listdir(".")) - here)
+    assert SW.check_folder(' "D:\\data\\樣品" ') == "D:\\data\\樣品" and SW.check_folder("") == "" and SW.check_folder("/tmp/a") == "/tmp/a", "「複製路徑」的引號要去掉"
     try:                                                                  # 閘極一次 0 → 8 V：要確認
         SW.check(cfg, dict(base, template="gate", sweep="BG", start=8, stop=9, read=["V"]), current={"BG": 0.0})
         raise AssertionError("大幅改變要先確認")
@@ -660,7 +667,7 @@ def check_sweep():
             pass
     finally:
         TMP.remove(tmp)
-    return ("IV／VI／閘極的掃描輸出、八種錯誤擋下、大改變要確認、預估時間、run 名稱、檔名規則（接著用／開新的）、"
+    return ("IV／VI／閘極的掃描輸出、十種錯誤擋下、大改變要確認、預估時間、run 名稱、檔名規則（接著用／開新的）、"
             "LowTempAnalysis 讀得出量測方式、即時資料、停止這次（電流歸零）、儀器沒回應自動收尾、不寫進 qcodes 的 .db")
 
 

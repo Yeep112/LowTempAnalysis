@@ -21,7 +21,7 @@ from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, c
                       fraunhofer_rep, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable, threshold_too_high,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
-                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params, origin_note, resolve_threshold,
+                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_TRACE_M, IC_ALL, uses_threshold, ic_find_params, origin_note, resolve_threshold,
                       IC_THERMAL, thermal_rows, thermal_text)
 from .overlay import COLOR_SETS, _color
 
@@ -87,6 +87,12 @@ def _item_ic(it, p, why=None, alt=None, high=None, heat=None):
         if alt is not None:
             alt.append(None)
         return ex["S"] * v.s_scale + v.origin, ex["p"], np.abs(ex["n"]), v.m.slow
+    if p.get("ic_method") == IC_TRACE_M:                              # v2.167.0：和「描出隨磁場變的 Ic」同一套
+        from .ic_trace import map_ic
+        m = it.map2d()
+        if alt is not None:
+            alt.append(None)
+        return (np.nanmedian(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values, *map_ic(m, p, it.run_id), m.slow)
     m = it.map2d()
     if m.mode != "current_bias":
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，不能找切換電流")
@@ -142,7 +148,8 @@ def _fft_range():
 
 def _edge_params():
     from .ic_edges import edge_params
-    return edge_params(active=lambda p: p.get("ic_method") == EDGE_M, needs="切換電流選「描邊」")
+    from .switching import _trace_params
+    return edge_params(active=lambda p: p.get("ic_method") == EDGE_M, needs="切換電流選「描邊」") + _trace_params()
 
 
 @analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="超導 × 磁場", icon="≋", order=103, multi=True,
@@ -200,7 +207,7 @@ def ic_overlay(fig, items, p):
     ps, us = si_scale(m0.slow.values, m0.slow.unit)
     lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
     from ..core.registry import HIDDEN_PARAMS
-    thrm = not is_slope_method(method) and method != EDGE_M          # 電壓門檻（描邊、斜率法沒有門檻）
+    thrm = uses_threshold(method)                                    # 電壓門檻（描邊、描線、斜率法沒有門檻）
     compare = bool(p.get("bg_compare")) and thrm and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
     data, notes, whys, alts, highs, heats = [], [], [], ([] if compare else None), [], []
     for it in items:

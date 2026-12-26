@@ -15,7 +15,7 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis
-from ._common import (auto_slope, CMAPS, RANGES, IC_METHODS, IC_EDGE_M, add_map, color_limits, switching_current, to_float,
+from ._common import (auto_slope, CMAPS, RANGES, IC_METHODS, IC_EDGE_M, IC_TRACE_M, add_map, color_limits, switching_current, to_float,
                       ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note, resolve_threshold, auto_threshold_text, IC_THERMAL,
                       thermal_rows, thermal_text)
 
@@ -48,6 +48,9 @@ def _ic_shared(it, m, p, note=None):
         from .ic_edges import extract
         ex = extract(it, p, shift=False)
         return np.asarray(ex["p"], float), np.abs(np.asarray(ex["n"], float))
+    if method == IC_TRACE_M:                                         # v2.167.0：和「描出隨磁場變的 Ic」同一套（兩張拼起來的不看手動改過的點：編號是原本那張的）
+        from .ic_trace import map_ic
+        return map_ic(m, p, it.run_id if m is it.map2d() else None)
     zo = 1 if pre_order(m) == 1 else 0
     bg = bg_on(p) and not is_slope_method(method) and not zo
     I_, V_, thr = m.fast.values, m.z.values, 5e-4
@@ -188,7 +191,8 @@ def back_calc(x, J, beta, half=0.5):
 
 def _edge_params():
     from .ic_edges import edge_params
-    return edge_params(active=lambda p: p.get("ic_method") == IC_EDGE_M, needs="切換電流選「描邊」")
+    from .switching import _trace_params
+    return edge_params(active=lambda p: p.get("ic_method") == IC_EDGE_M, needs="切換電流選「描邊」") + _trace_params()
 
 
 @analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="超導 × 磁場", icon="∫", order=105, multi=False,

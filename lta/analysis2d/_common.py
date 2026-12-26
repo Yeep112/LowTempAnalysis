@@ -61,22 +61,26 @@ BG_HIDE_TIP = ("\n覺得不準：取消勾選就回到原本的判斷。不想�
 
 
 IC_EDGE_M = "描邊（往兩邊追、不超導的不畫；和「描出 Ic 邊界」同一套設定）"
-IC_ALL = IC_METHODS + [IC_EDGE_M]
+IC_TRACE_M = "描出隨磁場變的那條（不理一直不動的橫線；和「描出隨磁場變的 Ic」同一套設定）"      # v2.167.0（ic_trace.map_ic）
+IC_MAP_METHODS = (IC_EDGE_M, IC_TRACE_M)      # 要看整張圖才找得到的（不是一條一條找）
+IC_ALL = IC_METHODS + list(IC_MAP_METHODS)
 IC_SECTION = "切換電流怎麼找"      # v2.67.0：Ic vs B、多筆 Ic(B) 疊圖、J(x) 用同一套（shared，改一頁其他頁跟著改）
 
 
 def uses_threshold(method):
-    """這個判斷方式有沒有用到電壓門檻（描邊、斜率法不用）。"""
-    return not is_slope_method(method) and method != IC_EDGE_M
+    """這個判斷方式有沒有用到電壓門檻（描邊、描線、斜率法不用）。"""
+    return not is_slope_method(method) and method not in IC_MAP_METHODS
 
 
 def ic_find_params(default_method=None, edge=True, thr_old=(), tip_bg=""):
     """「切換電流怎麼找」：判斷方式、門檻、斜率法的點數 / 平滑、扣背景；所有找 Ic 的頁共用同一個值（shared）。
-    edge=True：多一個「描邊」（和「描出 Ic 邊界」同一套，描邊的參數另外放）。thr_old：門檻以前的 key（例如 J(x) 的 df_thr）。"""
+    edge=True：多「描邊」（和「描出 Ic 邊界」同一套）、「描出隨磁場變的那條」（和「描出隨磁場變的 Ic」同一套），參數另外放。thr_old：門檻以前的 key（例如 J(x) 的 df_thr）。"""
     from ..core.registry import P
     ch = IC_ALL if edge else IC_METHODS
     tip = IC_METHOD_TIP + ("\n描邊：從 B₀ 往兩邊一列一列追 dV/dI 的峰，不超導的尾巴不畫、突出的點拿掉；"
-                           "設定在「描邊（Ic 邊界怎麼找）」那一區，和「描出 Ic 邊界」同一套" if edge else "") + \
+                           "設定在「描邊（Ic 邊界怎麼找）」那一區，和「描出 Ic 邊界」同一套"
+                           "\n描出隨磁場變的那條：圖上有一直不動的橫線（引線、接點自己的轉變）時用，不會描到橫線上；"
+                           "設定在「描線（怎麼找）」那一區，手動移過、排除過的點也算" if edge else "") + \
         "\n這一區所有找 Ic 的頁共用（Ic vs B、多筆 Ic(B) 疊圖、J(x)）：改一頁，其他頁跟著改"
     slope = lambda p: is_slope_method(p.get("ic_method"))      # noqa: E731
     return [
@@ -405,6 +409,27 @@ def peak_center(S, Ic, I_row=None):
         dI = float(np.median(steps)) if len(steps) else np.nan
     top = ok & (Ic >= peak - 0.5 * dI) if np.isfinite(dI) else ok & (Ic >= peak)
     return float(S[top].mean()), peak
+
+
+def halves(m):
+    """2D → {1: dict, -1: dict}：每個磁場的那一半，|I| 由小到大。out = 每條都是往外掃（0 → 最大）；idx = 原本是第幾條。"""
+    S = np.nanmedian(m.slow.values, axis=1)
+    out = {}
+    for side in (1, -1):
+        rows, bs, outs, ids = [], [], [], []
+        for j, (b, x, y) in enumerate(zip(S, m.fast.values, m.z.values)):
+            k = np.isfinite(x) & np.isfinite(y) & (side * x >= 0)
+            if k.sum() < 8 or not np.isfinite(b) or np.ptp(x[k]) <= 0:
+                continue
+            u, v = np.abs(x[k]), y[k]
+            outs.append(u[-1] > u[0])
+            o = np.argsort(u, kind="stable")
+            rows.append((u[o], v[o]))
+            bs.append(float(b))
+            ids.append(j)
+        if len(rows) >= 3:
+            out[side] = dict(B=np.array(bs), rows=rows, out=np.mean(outs) > 0.5, idx=np.array(ids))
+    return out
 
 
 def fmt_current(A):

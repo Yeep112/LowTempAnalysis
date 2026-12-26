@@ -4115,7 +4115,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _first_panel_h(self, prim, ah):
         """自動上下排、放不下一個畫面時：整張圖多高，第一張（最高的那一張）連標題、X 軸剛好在一個畫面裡（v2.166.0）。
-        以前每張平均算，色圖分到的比較多，X 軸掉在畫面下面，要往下捲才看得到橫軸是什麼。每張至少 210。"""
+        以前每張平均算，色圖分到的比較多，X 軸掉在畫面下面，要往下捲才看得到橫軸是什麼。第一張至少 210、最小的那張至少 168（v2.167.0：以前每張都要 210，畫面矮的時候第一張又被撐到放不下）。"""
         try:
             gs = prim[0].get_subplotspec().get_topmost_subplotspec().get_gridspec()
             hr = [float(v) for v in (gs.get_height_ratios() or [1] * gs.nrows)]
@@ -4124,7 +4124,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             blocks = [sum(hr[i * k:(i + 1) * k]) for i in range(n)]
             t = getattr(self.fig, "_suptitle", None)
             top = (t.get_fontsize() * 1.9 * self.fig.dpi / 72 * (t.get_text().count("\n") + 1)) if t is not None and t.get_text() else 0.0
-            return int(top + max((ah - 4 - top) / max(blocks), T.px(210) / min(blocks)) * sum(blocks))
+            return int(top + max((ah - 4 - top) / max(blocks), T.px(210) / max(blocks), T.px(168) / min(blocks)) * sum(blocks))
         except (AttributeError, ValueError, ZeroDivisionError, IndexError):
             return None
 
@@ -4308,7 +4308,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         last, n = self.__dict__.get("_tidy_seen", (None, 0))
         n = n + 1 if last == key else 1
         self._tidy_seen = (key, n)
-        if n > 2 or not (self._tidy_legends(drawn=True) or self._label_cut()):
+        if n > 2:
+            if n == 3 and self._slide_labels():
+                self.root.after(20, lambda: None if self._dead else self.canvas.draw_idle())
+            return
+        if not (self._tidy_legends(drawn=True) or self._label_cut()):
             return
         self.root.after(20, lambda: None if self._dead else (self._relayout_next(), self.canvas.draw_idle()))
 
@@ -4325,9 +4329,37 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                         return True
         return False
 
+    def _slide_labels(self):
+        """軸名稱比那張圖還高（或還寬），排了兩次還是伸到圖外：順著軸往裡面移一點，整個名稱看得到（v2.167.0）。回傳移了幾個。"""
+        r, n = self.canvas.get_renderer(), 0
+        for ax in self.fig.axes:
+            if not ax.get_visible():
+                continue
+            for axis, k, top in ((ax.xaxis, 0, self.fig.bbox.width), (ax.yaxis, 1, self.fig.bbox.height)):
+                t = axis.label
+                if not t.get_visible() or not t.get_text().strip() or not getattr(axis, "_autolabelpos", True):
+                    continue
+                b = t.get_window_extent(r)
+                lo, hi = (b.x0, b.x1) if k == 0 else (b.y0, b.y1)
+                if (lo >= -0.5 and hi <= top + 0.5) or hi - lo > top:
+                    continue
+                pos = list(t.get_position())
+                t.__dict__.setdefault("_lta_at", (k, pos[k]))
+                pos[k] += ((1 - lo) if lo < 0 else (top - 1 - hi)) / (ax.bbox.width if k == 0 else ax.bbox.height)
+                t.set_position(pos)
+                n += 1
+        return n
+
     def _relayout_next(self):
         """下一次重畫要重新排版（換圖、改大小、改字、改標籤、點擊）；畫完會再凍結。"""
         fig = self.fig
+        for ax in fig.axes:                                  # 上次往裡面移過的名稱：放回中間再重新排
+            for t in (ax.xaxis.label, ax.yaxis.label):
+                at = t.__dict__.pop("_lta_at", None)
+                if at is not None:
+                    pos = list(t.get_position())
+                    pos[at[0]] = at[1]
+                    t.set_position(pos)
         try:
             from ..analysis1d._common import free_inner_legends, tidy_ylabels
             tidy_ylabels(fig, self.canvas.get_renderer())
@@ -12383,7 +12415,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                            else (self._folded_hint(res) or res.hint or self._next_hint(a, items)))
             if not partial:
                 self._clear_bad_marks()
-                acts = [(t, (lambda f=f: f(self))) for t, f in (getattr(res, "actions", None) or [])]
+                acts = []
+                for t, f in (getattr(res, "actions", None) or []):
+                    t = f.offer(self, t) if hasattr(f, "offer") else t      # v2.167.0：要看清單才知道有沒有用的（例如有沒有別的溫度）→ None = 不給這個按鈕
+                    if t:
+                        acts.append((t, (lambda f=f: f(self))))
                 acts += self._next_steps(a, [t for t, _f in acts])
                 if len(acts) > 1 and acts[0][0].startswith("✎ 判斷錯了"):      # 更正判斷的不佔第一顆（主色、收成一行時露出來的那顆）
                     acts[0], acts[1] = acts[1], acts[0]

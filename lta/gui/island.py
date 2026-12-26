@@ -197,9 +197,12 @@ class Island:
                 if need > x1 - x0:
                     from ..core.textfit import fit_text
                     self.text = fit_text(self.text, x1 - x0 - T.px(46), lambda t: text_width(font, t))
-                w = max(text_width(font, self.text) + T.px(46), self._w_min)
-                mid = self.parent.winfo_width() / 2.0 if rooms else x1 - w / 2.0
-                at = 0, int(min(max(mid, x0 + w / 2.0), x1 - w / 2.0)), int(y)
+                if len(self.text.strip("… ✓⚠✗")) < 3:                    # 圖那一欄拉到非常窄：只剩「…」沒有意義，也會蓋住標題 → 不展開（狀態列照樣有完整的）
+                    self.text, self._w_min = "", 0
+                else:
+                    w = max(text_width(font, self.text) + T.px(46), self._w_min)
+                    mid = self.parent.winfo_width() / 2.0 if rooms else x1 - w / 2.0
+                    at = 0, int(min(max(mid, x0 + w / 2.0), x1 - w / 2.0)), int(y)
             if at != self._at:
                 self._at = at
                 self.cv.place_configure(relx=at[0], x=at[1], y=T.px(2) if at[2] is None else at[2])

@@ -12,32 +12,12 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis
-from ._common import (CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, ic_find_params, load_view, pre_order,
+from ._common import (CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, pre_order,
                       switching_current)
 from .dynes_fulton import _ic_shared
 
 NAME = "正負對折 2D（Ic⁺、|Ic⁻| 對磁場）"
 LEFT = ["差：|V⁺| − |V⁻|（紅 = 正電流先有電壓、藍 = 負電流先有）", "接成一張（上半 I > 0、下半 I < 0）"]
-
-
-def halves(m):
-    """2D → {1: dict, -1: dict}：每個磁場的那一半，|I| 由小到大。out = 每條都是往外掃（0 → 最大）。"""
-    S = np.nanmedian(m.slow.values, axis=1)
-    out = {}
-    for side in (1, -1):
-        rows, bs, outs = [], [], []
-        for b, x, y in zip(S, m.fast.values, m.z.values):
-            k = np.isfinite(x) & np.isfinite(y) & (side * x >= 0)
-            if k.sum() < 8 or not np.isfinite(b) or np.ptp(x[k]) <= 0:
-                continue
-            u, v = np.abs(x[k]), y[k]
-            outs.append(u[-1] > u[0])
-            o = np.argsort(u, kind="stable")
-            rows.append((u[o], v[o]))
-            bs.append(float(b))
-        if len(rows) >= 3:
-            out[side] = dict(B=np.array(bs), rows=rows, out=np.mean(outs) > 0.5)
-    return out
 
 
 def combine(hp, hn, like):

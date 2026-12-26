@@ -5483,9 +5483,95 @@ def check_ic_trace():
     f, r1 = go([up])
     assert dict(r1.cards)["Ic⁺ 最大"] and "Ic_plus_run12" in r1.export and "反過來" not in r1.text, "只有一張也能描"
     many = go([up, dn, It(22, 1, T_K=3.0), It(23, -1, T_K=3.0)], tr_by=T.BY[1])
-    assert len(many[0].axes[0].get_lines()) == 4 and "正：run 12，負：run 13" in many[1].text, "好幾個溫度一起疊"
+    assert len(many[0].axes[0].get_lines()) == 4 and "2 組（2.1 K ~ 3 K）" in many[1].text and "2.1 K  12 / 13" in many[1].text, "好幾個溫度一起疊"
+    # v2.167.0：每個溫度一對——順序打亂也配得好；一個溫度一個顏色；下面是最大的 Ic、η 對溫度（已知答案）；沒配到的單邊也畫
+    size, its = {1.6: 1.0, 2.1: 0.85, 2.6: 0.62, 3.1: 0.38}, []
+    for k, (t_, s_) in enumerate(size.items()):
+        for side in (1, -1):
+            its.append(It(40 + 2 * k + (side < 0), side, icf=lambda b, s_=s_: ic(b) * s_ + 10, T_K=t_ * (1 + 0.004 * side)))
+            its[-1].color = f"C{2 * k + (side < 0)}"
+    f, r5 = go([its[5], *its[:5], its[7], its[6]])
+    by = {ax.get_title(): ax for ax in f.axes}
+    over = by["照 dV/dI 的峰（實線 I > 0、虛線 I < 0 翻成正的）"]
+    assert [t_.get_text() for t_ in over.get_legend().get_texts()] == ["1.6 K", "2.1 K", "2.6 K", "3.1 K"], [t_.get_text() for t_ in over.get_legend().get_texts()]
+    drawn = [(ln.get_color(), ln.get_linestyle()) for ln in over.get_lines()]
+    assert [ls_ for _c, ls_ in drawn] == ["-", "--"] * 4 and len({c_ for c_, _l in drawn}) == 4 and all(drawn[k][0] == drawn[k + 1][0] for k in (0, 2, 4, 6)), \
+        ("一個溫度一個顏色，實線正、虛線負", drawn)
+    grey = [type("I", (), dict(color=(g_, g_, g_)))() for g_ in np.linspace(0, 1, 8)]                 # 漸層：取每一對的第一個，不會擠在一半
+    assert T.group_colors([({"it": grey[2 * k]}, {"it": grey[2 * k + 1]}) for k in range(4)], grey) == [grey[2 * k].color for k in range(4)]
+    top_of = max(np.nanmax(ln.get_ydata()) for ln in over.get_lines())
+    assert over.get_ylim()[1] > 1.2 * top_of, "最上面留給橫排的圖例"
+    top = by["最大的 Ic（照 dV/dI 的峰）"]
+    want = np.array([max(ic(np.linspace(-8, 8, 121))) * s_ + 10 for s_ in size.values()])
+    assert top.get_xlabel() == "T (K)" and all(np.max(np.abs(ln.get_ydata() - want)) <= 8.1 for ln in top.get_lines()), [ln.get_ydata() for ln in top.get_lines()]
+    head, tab = r5.export["Ic_summary"]
+    tab = [dict(zip(head[:2] + ["p", "n", "d+", "B+", "eta+", "d-", "B-", "eta-", "B0"], row)) for row in tab]
+    assert [q["runs"] for q in tab] == ["40 / 41", "42 / 43", "44 / 45", "46 / 47"] and len(head) == 11, tab
+    assert all(q["eta+"] > 30 and q["eta-"] < -30 and q["B+"] < B0 < q["B-"] and abs(q["B0"] - B0) < 0.15 for q in tab), ("正負不對稱跟著磁場換邊：兩邊各找一個", tab)
+    assert r5.pick["ax"] is over and len(r5.pick["points"]) > 400 and not r5.actions and go([up, dn])[1].actions[0][1] is T.open_all
+    f, r6 = go(its, tr_flip=True)
+    assert any("電流、磁場都反過來" in ax.get_title() for ax in f.axes) and len({q[2] for q in r6.pick["points"] if "-" in q[2]}) == 0, "反過來畫的那條不能點（位置不是量到的）"
+    f, r7b = go(its, tr_etaB=True)                                  # 加畫 η 對磁場：一個溫度一條；磁場反過來 η 要反號（編的資料就是這樣）
+    low = next(ax for ax in f.axes if ax.get_title().startswith("η 對磁場"))
+    assert len(low.get_lines()) == 5 and "照 dV/dI 的峰" in low.get_title() and any(ax.get_title().startswith("η 對溫度") for ax in f.axes) and r7b.export["Ic_eta"][0][0] == "set", [ln.get_label() for ln in low.get_lines()]
+    f, r7c = go([up, dn], tr_etaB=True, tr_by=T.BY[2])
+    tab = np.array([[float(x) for x in row[1:]] for row in r7c.export["Ic_eta"][1]])
+    ok_ = np.isfinite(tab[:, 4])
+    back = np.interp(2 * B0 - tab[ok_, 0], tab[ok_, 0], tab[ok_, 4], left=np.nan, right=np.nan)
+    assert np.nanmedian(np.abs(tab[ok_, 4] + back)) < 3 and np.nanmax(np.abs(tab[ok_, 4])) > 30 and len(f.axes) >= 5, np.nanmedian(np.abs(tab[ok_, 4] + back))
+    assert np.allclose(tab[ok_, 3], tab[ok_, 1] - tab[ok_, 2])
+    assert "Ic_eta" not in go([up], tr_etaB=True)[1].export, "只有一邊：沒有 η"
+    f, r7 = go([its[0], its[2], its[4]], tr_by=T.BY[2])
+    assert [ax.get_title() for ax in f.axes] == ["照原始的 V", "最大的 Ic（照原始的 V）"] and "Ic⁺ 最大" in r7.text and "大最多" not in r7.text and "|Ic⁻|" not in r7.text, "只有一邊：沒有 η"
+    assert T.text_table([["", "中文"], ["abc", "1"]]) == ["     中文", "abc  1"], "中文字算兩格"
+    app5 = type("A", (), dict(_selected_infos=lambda self: [], all_runs=[]))()
+    assert T.open_all.offer(app5, "疊") is None
     warm = go([up, It(24, -1, T_K=3.0)])[1]
     assert "⚠ 兩張的溫度不一樣" in warm.text
+    # 同一個溫度、換了閘極，先量完全部的正電流再量負的：照閘極配，不能只看 run 編號近不近
+    its = []
+    for k, (side, vg) in enumerate([(s_, v_) for s_ in (1, -1) for v_ in (-10, 0, 20)]):
+        its.append(It(60 + k, side, icf=lambda b, v_=vg: ic(b) * (1 + v_ / 60), T_K=2.1))
+        its[-1].info = type("I", (), dict(exp_name=f"IV vs By, BG_26={vg}V, TG_10=5V", mode_short="", run_id=60 + k))()
+    f, r8 = go(its)
+    assert [q[:2] for q in r8.export["Ic_summary"][1]] == [[-10.0, "60 / 63"], [0.0, "61 / 64"], [20.0, "62 / 65"]] and r8.export["Ic_summary"][0][0] == "V_BG (V)", r8.export["Ic_summary"]
+    assert [t_.get_text() for t_ in f.axes[0].get_legend().get_texts()] == ["−10 V", "0 V", "20 V"] and f.axes[2].get_xlabel() == "V_BG (V)"
+    # v2.167.0：別的功能的「切換電流怎麼找」也能用這條線（有一直不動的橫線時，斜率最大的是那條橫線）；手動改過的也算；中心照這條線
+    from .analysis2d import _common as C, dynes_fulton as DF, ic_overlay as OV, mirror2d as MR, switching as SW
+    by2 = {x.func: x for lst in load_analyses().values() for x in lst}
+    two = It(21, 0, lines=((300, 900),), n=301)
+    both = {1: np.array([ic(b) for b in np.linspace(-8, 8, 121)]), -1: np.array([ic(2 * B0 - b) for b in np.linspace(-8, 8, 121)])}
+
+    def sw(it_, **kw):
+        return SW.switching(Figure(figsize=(12, 7)), [it_], dict(defaults_for(by2[SW.switching], [it_]), fraun=False, **kw))
+    r9 = sw(two, ic_method=C.IC_TRACE_M, shift=False)
+    tab = np.array(r9.export["Ic"][1], float)
+    for col, side in ((1, 1), (2, -1)):
+        off_ = np.abs(tab[:, col] - both[side])
+        assert np.isfinite(off_).mean() > 0.95 and np.nanmedian(off_) <= 2.1 and np.nanmax(off_) <= 12, ("和答案差多少", side, np.nanmedian(off_), np.nanmax(off_))
+    assert "一直不動的橫線不理" in r9.text and "I<0 描到" in r9.text and "看描得對不對" in [t_ for t_, _f in r9.actions], r9.text[:200]
+    assert "I<0" not in sw(up, ic_method=C.IC_TRACE_M, shift=False).text.splitlines()[0], "只掃正電流：不用寫 I<0 描到 0 個"
+    r10 = sw(two, ic_method=C.IC_METHODS[1], shift=False)
+    assert "都找到同一個電流" in r10.text and "改描隨磁場變的那條" in [t_ for t_, _f in r10.actions], ("斜率最大的是橫線：要提醒", r10.text[:300])
+    clean = It(21, 0, lines=(), n=301)
+    g_ = clean._m.fast.values * 1e6
+    clean._m.z.values[:] = np.where(g_ > both[1][:, None], g_ - 0.4 * both[1][:, None], np.where(g_ < -both[-1][:, None], g_ + 0.4 * both[-1][:, None], 0)) * 1e-6
+    assert "都找到同一個電流" not in sw(clean, ic_method=C.IC_METHODS[1], shift=False).text, "沒有橫線就不提醒"
+    clean._m.z.values[:] = np.where(np.abs(g_) > 150, g_ - np.sign(g_) * 60, 0) * 1e-6
+    assert "都找到同一個電流" not in sw(clean, ic_method=C.IC_METHODS[1], shift=False).text, "Ic 本來就不隨磁場變、沒有另一條會動的：不提醒"
+    row_ = 40
+    r11 = sw(two, ic_method=C.IC_TRACE_M, shift=True, tr_fix=f"21+{row_}=111uA")
+    tab = np.array(r11.export["Ic"][1], float)
+    top_b = float(np.linspace(-8, 8, 121)[int(np.argmax(both[1]))])
+    assert abs(tab[row_, 1] - 111) < 1e-6 and "描出來的那條線" in r11.text and abs((tab[0, -1] - tab[0, 0]) - top_b) < 0.5, ("手動移過的點、中心都照這條線", tab[row_], top_b, r11.text[:200])
+    warm = [It(80, 0, lines=((300, 900),)), It(81, 0, lines=((300, 900),), icf=lambda b: ic(b) * 0.6)]
+    r12 = OV.ic_overlay(Figure(figsize=(12, 7)), warm, dict(defaults_for(by2[OV.ic_overlay], warm), ic_method=C.IC_TRACE_M, side=OV.SIDES[2]))
+    top_ = [max(row[3] for row in r12.export["ic_overlay"][1] if row[0] == r_ and np.isfinite(row[3])) for r_ in (80, 81)]
+    assert abs(top_[0] - both[1].max()) < 9 and abs(top_[1] - 0.6 * both[1].max()) < 9, ("多筆疊圖用同一條線", top_)
+    a_, b_ = DF._ic_shared(two, two.map2d(), dict(ic_method=C.IC_TRACE_M))
+    assert np.nanmedian(np.abs(a_ * 1e6 - both[1])) <= 2.1 and np.nanmedian(np.abs(b_ * 1e6 - both[-1])) <= 2.1
+    r13 = MR.mirror2d(Figure(figsize=(12, 7)), [up, dn], dict(defaults_for(by2[MR.mirror2d], [up, dn]), ic_method=C.IC_TRACE_M)) if hasattr(MR, "mirror2d") else None
+    assert r13 is None or "差最多" in r13.text
     # 手動：移一點、排除一點（兩種描法分開記）；清單重新讀過、多量了幾條，編號不會跑掉
     pid = T.point_id(12, 1, 40, "d")
     pts = {q[2]: q for q in r.pick["points"]}
@@ -5509,8 +5595,30 @@ def check_ic_trace():
                              status=lambda self, *k: log.append("說"), features=type("F", (), dict(select=lambda self, n: log.append(n)))()))()
     T.open_pair(app)
     assert log == [[5, 7], T.NAME], log
+    # 每個溫度都疊上來：同一段磁場、同一組接點；同一個溫度量兩次用現在選的那一對、別的溫度用最後量的；沒記溫度的不算
+    info2 = lambda run, side, T_K, b=0.008, pins="I+_1, V+_2, V-_3, I-_4", top=6e-4: type("R", (), dict(      # noqa: E731
+        run_id=run, is_2d=True, condition="field", T_K=T_K, exp_name=f"IV_{pins}, By", ranges={
+            "y_field": (-b, b, []), "appl_current": (0 if side > 0 else -top, top if side >= 0 else 0, [], 9)}))()
+    rs2 = [info2(30, 1, 1.6), info2(31, -1, 1.6), info2(32, 1, 2.0), info2(33, -1, 2.01), info2(34, 1, 2.5), info2(35, 1, 1.6), info2(36, -1, 1.6),
+           info2(37, 0, 3.0, top=3e-4), info2(38, 1, 3.5, b=0.002), info2(39, -1, 3.5, b=0.002), info2(50, 1, 4.0, pins="I+_11, V+_12, V-_13, I-_14"),
+           info2(51, -1, 4.0, pins="I+_11, V+_12, V-_13, I-_14"), info2(52, 1, None), info2(53, -1, None), info2(54, 1, 2.0), info2(55, -1, 2.0)]
+    assert T.find_sets(rs2[0], rs2) == [(1.6, (30, 31)), (2.0, (54, 55)), (3.0, (37,))], T.find_sets(rs2[0], rs2)
+    seen = type("A", (), dict(_selected_infos=lambda self: [rs2[0]], all_runs=rs2))()
+    assert T.open_all.offer(seen, "每個溫度都疊上來") == "每個溫度都疊上來（3 個）" and T.open_gates.offer(seen, "閘極") is None
+    vg_ = [info2(70 + k, s_, 1.6, pins=f"I+_1, V+_2, V-_3, I-_4, BG_26={v_}V") for k, (s_, v_) in enumerate([(s_, v_) for s_ in (1, -1) for v_ in (0, 5, 10)])]
+    assert T.find_sets(vg_[1], vg_, by="gate") == [((0.0, None), (70, 73)), ((5.0, None), (71, 74)), ((10.0, None), (72, 75))] and len(T.find_sets(vg_[1], vg_)) == 1
+    assert T.find_partner(vg_[2], vg_) == 75, "另一邊的那一張：閘極也要一樣"
+    log.clear()
+    app = type("A", (), dict(_selected_infos=lambda self: [rs2[5]], all_runs=rs2, select_run_ids=lambda self, ids: log.append(ids),
+                             status=lambda self, *k: log.append(k[0]), features=type("F", (), dict(select=lambda self, n: log.append(n)))()))()
+    T.open_all(app)
+    assert log[0] == [35, 36, 37, 54, 55] and log[1] == T.NAME and "3 個溫度" in log[2], log
+    log.clear()
+    app.__class__._selected_infos, app.__class__.all_runs = (lambda self: [rs2[0], rs2[2], rs2[4]]), rs2[:12]
+    T.open_pair(app)                                                # 選了三個溫度的正電流：每一張都找另一邊；run 34 沒有另一邊
+    assert log[0] == [30, 31, 32, 33, 34] and log[1] == T.NAME and "run 34" in log[2], log
     assert RD.best_path(np.zeros((4, 9))).tolist() == [-1] * 4 and not len(RD.best_path(np.zeros((0, 5))))
-    return "兩種描法對得上答案（橫線不理、雜訊、串聯電阻、穿過橫線、點很密、lock-in）；反過來找到中心；只有雜訊不亂描；手動移／排除"
+    return "兩種描法對得上答案（橫線不理、雜訊、串聯電阻、穿過橫線、點很密、lock-in）；反過來找到中心；只有雜訊不亂描；手動移／排除；好幾個溫度：配對、Ic 和 η 對溫度"
 
 
 def check_mirror2d():
@@ -9607,7 +9715,9 @@ def run_gui_looks(rep, timeout=60):
             root.attributes("-alpha", 0.0)
         except Exception:
             pass
-        W0, H0 = min(1400, root.winfo_screenwidth() - 40), min(900, root.winfo_screenheight() - 80)      # 雲端的螢幕只有 1024×768：Windows 會自己把視窗縮小
+        SW0 = root.winfo_screenwidth() - 40
+        W0, H0 = min(T.px(1400), SW0), min(T.px(900), root.winfo_screenheight() - 80)      # 雲端的螢幕只有 1024×768：Windows 會自己把視窗縮小；螢幕縮放 125%、150% 時視窗也要跟著大
+        big = W0 >= T.px(1400)
         root.geometry(f"{W0}x{H0}+20+20")
         root.deiconify()
         app = None
@@ -9692,7 +9802,7 @@ def run_gui_looks(rep, timeout=60):
             # ② 工具列：寬度不同時自己換短的字；能排成一列就一列，換幾次都一樣（不會改來改去）
             drawn(runs["iv"], "1D", "曲線（IV / VI）")
             tiers = {}
-            for w in (1720, 1500, 1400, 1300, 1200, 1100) if W0 >= 1400 else (W0, W0 - 60, W0 - 120):
+            for w in [min(T.px(v), SW0) for v in (1720, 1500, 1400, 1300, 1200, 1100)] if big else (W0, W0 - T.px(60), W0 - T.px(120)):
                 root.geometry(f"{w}x{H0}+20+20")
                 pump(extra=30)
                 settle()
@@ -9751,7 +9861,7 @@ def run_gui_looks(rep, timeout=60):
             # ⑥ 動態島：標題多長都不蓋住（放右邊、小字那一列，或蓋在右上角的小標籤上）
             for kind, name, ids_ in (("1D", "曲線（IV / VI）", runs["iv"]), ("2D:dualgate", "雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）", runs["dual"])):
                 drawn(ids_, kind, name)
-                for w in (1400, 1150) if W0 >= 1400 else (W0, W0 - 80):
+                for w in (T.px(1400), T.px(1150)) if big else (W0, W0 - T.px(80)):
                     root.geometry(f"{w}x{H0}+20+20")
                     pump(extra=20)
                     app.status("已存圖：一個很長很長的檔名_dVdI_vs_B_1.6K.png", "ok")      # 故意不等標題列排好：出現之後 0.25 秒會再看一次位置
@@ -9765,6 +9875,15 @@ def run_gui_looks(rep, timeout=60):
                     app.island._msg_done()
             root.geometry(f"{W0}x{H0}+20+20")
             pump(extra=12)
+            # 圖那一欄拉到非常窄（只放得下「…」）：不展開，也不蓋住標題
+            real_free = app.island.free
+            app.island.free = lambda: ([], (T.px(40), T.px(97), T.px(32), T.px(130)))
+            try:
+                app.status("已存圖：很長很長的檔名.png", "ok")
+                assert app.island.text == "" and app.island._at == (0.5, 0, None) and "很長很長" in app.status_var.get(), (app.island.text, app.island._at)
+            finally:
+                app.island.free = real_free
+                app.island._msg_done()
             # ⑦ 中文換行：畫面上的字分好行、程式讀到的還是原本那一段；換寬度會重新分
             raw = "把 Fraunhofer 圖案和 100 μA 的資料疊在一起，（例如 1.6 K）看得比較清楚，滑鼠停著看完整的說明。"
             win = tk.Toplevel(root)
@@ -9886,6 +10005,25 @@ def run_gui_looks(rep, timeout=60):
                 assert (a_, b_, app._poll_wait()) == (8, 20, 60)
             finally:
                 app._loading = keep
+            # ⑬ 軸名稱比那張圖還高（去回差那一小張）：順著軸往裡面移，整個看得到；重新排版時放回中間（v2.167.0）
+            drawn(runs["iv"][:1], "1D", "曲線（IV / VI）")
+            app.set_params({"hyst": True})
+            drawn()
+            settle()
+            low, lab_ = app.fig.axes[1], app.fig.axes[1].yaxis.label
+            text = lab_.get_text()
+            ext = lambda: lab_.get_window_extent(app.canvas.get_renderer())      # noqa: E731
+            while ext().y0 > -8:
+                text += "長"
+                lab_.set_text(text)
+            if ext().height < app.fig.bbox.height:
+                assert app._label_cut() and app._slide_labels() == 1
+                app.canvas.draw()
+                assert ext().y0 >= 0 and ext().y1 <= app.fig.bbox.height and not app._label_cut(), (ext(), app.fig.bbox.height)
+                app._relayout_next()
+                assert lab_.get_position()[1] == 0.5, lab_.get_position()
+            app.set_params({"hyst": False})
+            drawn()
             # ⑫ 換配色：舊的介面留下的快捷鍵、計時、「這一格改了就重畫」都拿掉；按一下按鈕只記一次
             count_ = lambda: sum(str(root.bind(q)).count("%#") for q in root.bind())      # noqa: E731
             n0, tok = count_(), app._btn_actions[0][0]
@@ -11978,7 +12116,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _st136 = dict(_st136) if _st136 is not None else None
                 _q136 = next(q_ for q_ in _a136.params if q_.key == "ic_method")
                 _seen = lambda: {k_ for k_, (l_, w_) in app._param_widgets.items() if (w_ if w_ is not None else l_).grid_info()}
-                for _c136, _in136, _out136 in ((_q136.choices[0], "thr", "ic_win"), (_q136.choices[1], "ic_win", "thr"), (_q136.choices[2], "thr", "ic_win"), (_q136.choices[-1], "edge_method", "ic_win")):
+                for _c136, _in136, _out136 in ((_q136.choices[0], "thr", "ic_win"), (_q136.choices[1], "ic_win", "thr"), (_q136.choices[2], "thr", "ic_win"), (_q136.choices[3], "edge_method", "ic_win"),
+                                               (_q136.choices[-1], "tr_by", "edge_method")):
                     app.set_params({"ic_method": _c136})
                     root.update()
                     app._refresh_active()
@@ -15648,16 +15787,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _cw54 = app.canvas.get_tk_widget()
 
                 def _settle54():
-                    """等排隊中的「調整大小」都做完、大小不再變（電腦忙的時候會晚到），再回傳畫面的大小。"""
-                    t_, last_ = time.time(), None
-                    while time.time() - t_ < 20:
-                        root.update()
-                        now_ = (_cw54.winfo_width(), _cw54.winfo_height())
-                        if app.canvas._resize_job is None and now_ == last_:
-                            break
-                        last_ = now_
-                        time.sleep(0.03)
-                    return now_
+                    """等排隊中的「調整大小」「重新排版」都做完（電腦忙的時候會晚到），再回傳畫面的大小。"""
+                    gui_settle(app, root)
+                    return _cw54.winfo_width(), _cw54.winfo_height()
                 _ww54, _hh54 = _settle54()
                 assert app._check_fig_size() is False, "大小一樣的時候不動"
                 app.fig.set_size_inches(0.7 * _ww54 / app.fig.dpi, _hh54 / app.fig.dpi, forward=False)

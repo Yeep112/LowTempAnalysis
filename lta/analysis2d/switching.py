@@ -9,7 +9,7 @@ from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, I
                       current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
                       background_rows, background_jumps, compare_lines, shift_actions, before_label, B0_SECTION, cross_param, b0_status,
-                      SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, ic_find_params, uses_threshold, resolve_threshold, auto_threshold_text, IC_THERMAL, ROUND_MIN, is_rounded, thermal_rows, thermal_text, bg_known, ic_doubt, too_high_reason)
+                      SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, IC_TRACE_M, ic_find_params, uses_threshold, resolve_threshold, auto_threshold_text, IC_THERMAL, ROUND_MIN, is_rounded, thermal_rows, thermal_text, bg_known, ic_doubt, too_high_reason)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
@@ -20,12 +20,38 @@ def _edge_params():
     return edge_params(active=lambda p: p.get("ic_method") == IC_EDGE_M, needs="切換電流選「描邊」")
 
 
+def _trace_params():
+    from .ic_trace import trace_params
+    return trace_params(lambda p: p.get("ic_method") == IC_TRACE_M, needs="切換電流選「描出隨磁場變的那條」")
+
+
+def stays(I, y, share=0.6):
+    """六成以上的磁場找到的都是同一個電流（差不到三個電流點）：那條線不隨磁場變。"""
+    y = np.asarray(y, float)
+    ok = np.isfinite(y)
+    if ok.sum() < 12 or ok.mean() < share:
+        return False
+    row = np.asarray(I, float)[0]
+    step = float(np.median(np.abs(np.diff(row[np.isfinite(row)])))) if np.isfinite(row).sum() > 2 else 0.0
+    return bool(np.mean(np.abs(y[ok] - np.median(y[ok])) <= 3 * step) >= share)
+
+
+def moves(I, y, share=0.3, steps=6):
+    """三成以上的磁場描得到、而且上下差超過六個電流點：真的有一條跟著磁場走的線。"""
+    y = np.asarray(y, float)
+    ok = np.isfinite(y)
+    row = np.asarray(I, float)[0]
+    row = row[np.isfinite(row)]
+    return bool(len(y) and len(row) > 2 and ok.mean() >= share and np.ptp(y[ok]) > steps * float(np.median(np.abs(np.diff(row)))))
+
+
 @analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="超導 × 磁場", icon="↯", order=100, multi=False,
           modes=("current_bias",), conditions=("field",), family="switching", params=sections({
               "fraun": FRAUN_SECTION, "fit_on": FRAUN_SECTION,
               "W_um": FRAUN_SECTION, "L_um": FRAUN_SECTION, "lo": FRAUN_SECTION, "hi": FRAUN_SECTION}, [
     *ic_find_params(IC_METHODS[0], tip_bg="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
     *_edge_params(),
+    *_trace_params(),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", False, raw=False, tag="B − B₀", section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
     P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}", section=B0_SECTION),
     cross_param(conditions=None),
@@ -64,7 +90,8 @@ def switching(fig, items, p):
     it = items[0]
     method = p.get("ic_method", IC_METHODS[0])
     edge = method == IC_EDGE_M                              # v2.67.0：和「描出 Ic 邊界」同一套描邊
-    slope = is_slope_method(method) or edge                 # 描邊也不用門檻（門檻檢查、扣背景比較不適用）
+    line = method == IC_TRACE_M                             # v2.167.0：和「描出隨磁場變的 Ic」同一套描線
+    slope = is_slope_method(method) or edge or line         # 描邊、描線也不用門檻（門檻檢查、扣背景比較不適用）
     sm = int(p.get("ic_smooth") or 0)
     win = int(p.get("ic_win") or 5)
     bg = bg_on(p) and not slope
@@ -75,6 +102,10 @@ def switching(fig, items, p):
         v = edge_ex["v"]
         if str(p.get("x0", "") or "").strip():
             v = load_view(it, False, p["thr"], p.get("x0"), cross=p.get("cross_pct"))
+    elif line:
+        from .ic_trace import map_ic, view_centered
+        traced = map_ic(it.map2d(), p, it.run_id)
+        v = view_centered(it, traced[0], bool(p["shift"]), p.get("x0"), p.get("cross_pct"))
     else:
         v = load_view(it, p["shift"], p["thr"], p.get("x0"), method=method, smooth=sm, window=win, bg=bg,
                       cross=p.get("cross_pct"))
@@ -88,6 +119,8 @@ def switching(fig, items, p):
     if edge:
         Icp = np.asarray(edge_ex["p"], float)
         Icn = np.abs(np.asarray(edge_ex["n"], float)) if p["negative"] else np.full(len(Icp), np.nan)
+    elif line:
+        Icp, Icn = traced[0], traced[1] if p["negative"] else np.full(len(traced[0]), np.nan)
     else:
         Icp, Icn = ic_rows(I, V, method, thr, sm, bool(p["negative"]), win, zo, bg and not zo)
     fit = thermal_rows(method, I, V_raw, Icp, bool(p["negative"])) if not zo else None      # v2.164.0：扣掉熱擾動
@@ -105,7 +138,7 @@ def switching(fig, items, p):
                     "前後看不出轉變的磁場沒有畫點")
     cs, cu = current_unit(np.concatenate([Icp, Icn]))       # Ic 的顯示單位（μA / nA …）
     S = v.s_axis
-    check = bool(p.get("check", True)) and not edge         # 描邊：檢查描得對不對到「描出 Ic 邊界」頁（點一下排除）
+    check = bool(p.get("check", True)) and not edge and not line      # 描邊、描線：檢查描得對不對到那一頁（點一下排除）
     from ..core.registry import HIDDEN_PARAMS
     compare = bool(p.get("bg_compare")) and not slope and not zo and not fit_ok and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
     show_R = bool(p.get("bg_R")) and not zo and not edge and "bg_R" not in HIDDEN_PARAMS
@@ -210,6 +243,11 @@ def switching(fig, items, p):
         from .ic_edges import flags_text
         lines.append("判斷方式：描邊（和「描出 Ic 邊界」同一套設定）；I>0：" + flags_text(edge_ex["fp"])
                      + ("；I<0：" + flags_text(edge_ex["fn"]) if p["negative"] else ""))
+    elif line:
+        lines.append("判斷方式：描出隨磁場變的那條（和「描出隨磁場變的 Ic」同一套設定，一直不動的橫線不理）；" + "、".join(
+            f"{who} 描到 {int(np.isfinite(y).sum())} / {len(y)} 個磁場" for who, y, sg in (("I>0", Icp, 1), ("I<0", Icn, -1))
+            if (sg > 0 or p["negative"]) and np.nanmax(sg * I) > 0.05 * np.nanmax(np.abs(I))))
+        actions.append(("看描得對不對", lambda app: app.features.select("描出隨磁場變的 Ic（正負疊在一起）")))
     elif method == IC_THERMAL and not zo and not auto:
         lines.append(f"判斷方式：{method}" + ("" if fit_ok else f"，門檻 {thr_text}"))
         lines.append(thermal_text(fit, getattr(it, "T", None)))
@@ -237,6 +275,14 @@ def switching(fig, items, p):
         rounded_act = [("扣掉熱擾動", lambda app: app.set_params({"ic_method": IC_THERMAL}, "切換電流：扣掉熱擾動（RSJ＋溫度擬合；Ctrl+Z 復原）"))]
     else:
         rounded_act = []
+    stuck = [who for who, y in (("I>0", Icp), ("I<0", Icn)) if is_slope_method(method) and stays(I, y)]
+    if stuck:                                              # v2.167.0：斜率最大的常常是一直不動的那條橫線；真的另外有一條會動的才提醒（Ic 本來就不太變的不吵）
+        from .ic_trace import map_ic
+        moving = map_ic(m, {}, None)
+        stuck = [who for who in stuck if moves(I, moving[0 if who == "I>0" else 1])]
+    if stuck:
+        lines.append(f"⚠ {'、'.join(stuck)}：六成以上的磁場都找到同一個電流，可能是一直不動的橫線（引線、接點自己的轉變），不是隨磁場變的 Ic → 改用「描出隨磁場變的那條」")
+        actions.append(("改描隨磁場變的那條", lambda app: app.set_params({"ic_method": IC_TRACE_M}, "切換電流改用「描出隨磁場變的那條」（Ctrl+Z 復原）")))
     if not slope and not zo and not fit_ok:
         why = threshold_unusable(I, V, Icp, thr, bg or bg_known(auto_thr))
         high = too_high_reason(I, V, thr) if why and not auto_thr and not bg else ""
@@ -271,6 +317,7 @@ def switching(fig, items, p):
     actions += rounded_act
     if not np.isfinite(Icp).any():
         lines.append("找不到切換點：" + ("描邊沒有描到（到「描出 Ic 邊界」看哪裡描不到、調「描邊」的設定）" if edge else
+                                         "看不到隨磁場變的線（到「描出隨磁場變的 Ic」看是哪裡描不到）" if line else
                                          "每一列正電流的點太少" if slope else
                                          f"門檻 {thr_text} 可能太大（門檻填 0 = 自動，或改用「斜率變化最大」）"))
     lines += cmp_text + r_text + extra

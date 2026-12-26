@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import math
+import ntpath
+import os
 
 from . import config as C
 from . import safety as S
@@ -31,6 +33,14 @@ MAX_POINTS = 100_000
 
 class SpecError(ValueError):
     pass
+
+
+def check_folder(text):
+    """資料放哪：一定要完整的路徑（v2.167.0）。只寫「abc」會存進程式自己的資料夾——找不到、更新時也可能不見。空白 = 還沒選。"""
+    s = str(text or "").strip().strip('"').strip()                         # 「複製路徑」會多一對引號
+    if s and not (ntpath.isabs(s) or os.path.isabs(s)):
+        raise SpecError(f"資料夾要寫完整的路徑（例如 D:\\data\\樣品），或按「選…」；只寫「{s}」不知道要存到哪裡")
+    return s
 
 
 def sweepable(cfg, template):
@@ -140,7 +150,7 @@ def check(cfg, spec, current=None, confirm=False):
         raise SpecError("量完要「歸零」「回起點」或「留著」")
     clean = {"template": tpl, "sweep": name, "start": xs[0], "stop": float(spec.get("stop")), "points": int(spec.get("points")),
              "twoway": bool(spec.get("twoway")), "delay": delay, "read": reads, "fixed": fixed, "after": after,
-             "label": str(spec.get("label") or "").strip(), "folder": str(spec.get("folder") or ""),
+             "label": str(spec.get("label") or "").strip(), "folder": check_folder(spec.get("folder")),
              "new_db": bool(spec.get("new_db")), "settle": settle, "settle_temp": settle_temp, "settle_tol": settle_tol}
     return clean, xs
 
@@ -265,7 +275,7 @@ def check2d(cfg, spec, current=None, confirm=False):
              "sweep": fast, "start": fs[0], "stop": fs[-1], "points": len(fs), "twoway": bool(spec.get("twoway")),
              "settle": settle, "settle_temp": settle_temp, "settle_tol": settle_tol, "delay": delay,
              "read": reads, "fixed": fixed, "after": after, "label": str(spec.get("label") or "").strip(),
-             "folder": str(spec.get("folder") or ""), "new_db": bool(spec.get("new_db"))}
+             "folder": check_folder(spec.get("folder")), "new_db": bool(spec.get("new_db"))}
     return clean, ss, fs
 
 
