@@ -36,6 +36,11 @@
   `_ensure_list_rows` 以前只要關過一次軟體就不作用（存過位置就當成自己拖的），改成真的拖過（`panes["mid_own"]`）才不動；`_fit_rows` 讓清單下面那兩排放得下。
 - **做到一半抓到的卡死**：`_put_compact` 每次都 pack_forget 再 pack → 觸發 `<Configure>` → 又叫 `_place_bars` → 在 `update_idletasks` 裡無限循環（整套測試跑不完才發現，單獨跑開視窗那項看不出來）。
   改成位置沒變就完全不動；`_place_bars_later` 半秒 20 次以上改用 `after(300)`。**在 idle 裡改版面的程式：同樣的狀態再跑一次要什麼都不動**，介面測試有數次數。
+- **雲端的 Mac 真的又卡死一次**（18 分鐘逾時被切掉，Windows 全過）：開著「⌫ 修 noise」「處理」「輸出」時標題下面那一塊被佔用、「一鍵」不會放上去，
+  `_place_bars` 看到「一鍵沒放」就 `_relayout_head_once()` → `_head_extra.configure(height=1)` 再長回來 → 圖示那一列移動 → `<Configure>` → 又叫 `_place_bars`。
+  Linux、Windows 排 4～5 次會停，Mac 停不下來；「半秒 20 次」的保險在慢的電腦數不到（每秒只排 16 次）。改法：`_head_taken()` 時不要求重排；`_place_bars` 位置沒變就不動；
+  高度只在真的空了才收成 1；保險改成數「還沒回到主迴圈」排了幾次（`BARS_PER_TURN`，歸零用 `after`：計時器在 `update_idletasks` 裡不會跑）。**排程重排不要用時間當保險。**
+- 自我測試新增：`_watch`（同一段超過 180 秒就印出每個執行緒停在哪一行；雲端會即時印出現在跑到哪一段）、`_head_again`（每一段開始時再排一次位置，什麼都不能動：舊的寫法在 Linux 上就會被抓到）。
 - 踩過的坑：第一次產生假資料和擬合用同一個粗的積分格點，低溫時兩邊一起錯、看起來卻很準。測試改成用另一種算法（積分）產生資料。
 - `gui/app.py`：`_put_compact`、`_fix_beside_cards`、`_flow_need`、`_rows_of`；`compact_row` 的父元件改成右欄（才能放進標題列）。
   圖上面的高度（編的 Ic vs B）：1600×860 148 → 121 px、1920×1040 221 → 193 px、1366×768 圖的起點往上約 22 px。

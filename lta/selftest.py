@@ -377,13 +377,65 @@ def perf_check(log=print):
 _ETA = TT.new_state()
 
 
+STUCK_S = 180                                       # 同一段這麼久沒有進到下一段 → 印出停在哪一行（v2.164.0）
+
+
+def _watch(label=None):
+    """卡住時看得出停在哪：同一段超過 STUCK_S 秒，把每個執行緒正在跑的那一行印到 stderr（之後每 STUCK_S 秒一次）。
+    以前卡住只會等到雲端 18 分鐘的時限被切掉，紀錄裡什麼都沒有。label=None：關掉。"""
+    import faulthandler
+    try:
+        faulthandler.cancel_dump_traceback_later()
+        if label is not None:
+            faulthandler.dump_traceback_later(STUCK_S, repeat=True, file=sys.__stderr__)
+            if os.environ.get("GITHUB_ACTIONS"):
+                print(f"[{time.strftime('%H:%M:%S')}] {label}", file=sys.__stderr__, flush=True)
+    except (AttributeError, ValueError, OSError, RuntimeError):
+        pass                                         # 沒有主控台（pythonw）
+
+
+_STABLE = {"app": None, "bad": []}                  # 每一段開始時檢查排版會不會自己觸發自己（v2.164.0）
+
+
+def _head_again(app):
+    """圖上方那幾列排好之後再排一次：什麼都不能動。會動 = 自己觸發自己，在 Mac、慢的電腦上會整個卡住
+    （v2.164.0：開著「⌫ 修 noise」時每排一次就整塊重排，Linux、Windows 排幾次會停，雲端的 Mac 停不下來）。回傳哪裡動了（空字串 = 沒有）。"""
+    if app is None or getattr(app, "_dead", True) or getattr(app, "_icon_row", None) is None:
+        return ""
+    n, old = [], app._relayout_head
+
+    def where():
+        out = []
+        for name in ("fix_bar", "panel_strip", "compact_row", "cards_row", "aux_bar", "plot_hint"):
+            w = getattr(app, name, None)
+            m = w.winfo_manager() if w is not None else ""
+            out.append((name, m, str(w.pack_info().get("in")) if m == "pack" else ""))
+        return out + [str(g) for g, _r in app._icon_row.groups]
+    try:
+        app._place_bars()
+        app._relayout_head = lambda: (n.append(1), old())[1]
+        was = where()
+        app._place_bars()
+        now = where()
+    finally:
+        app.__dict__.pop("_relayout_head", None)
+    if n:
+        return f"再排一次又整塊重排了 {len(n)} 次"
+    return "" if was == now else f"再排一次位置變了：{[(a, b) for a, b in zip(was, now) if a != b]}"
+
+
 def _lap(label):
     """「軟體視窗：開啟並畫圖」這一大項裡分段計時：從這裡開始是下一段（看哪一段最慢）。"""
     TT.lap(_ETA, "gui:" + label, label)
+    _watch(label)
+    msg = _head_again(_STABLE["app"])
+    if msg:
+        _STABLE["bad"].append(f"「{label}」開始時：{msg}")
 
 
 def _lap_end():
     TT.lap_end(_ETA)
+    _watch()
 
 
 def times_path(local=None, mode="gui"):
@@ -8998,6 +9050,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
         root.deiconify()
         os.environ["LTA_NO_YEEP_REGISTER"] = "1"           # 測試不動真的 yeep:// 登錄（另外用測試專用的開頭測）
         app = App(root, db_path)
+        _STABLE["app"], _STABLE["bad"] = app, []              # 每一段開始時都檢查排版不會自己觸發自己（v2.164.0）
         assert app._rows_open or (len(app._row_todo) == 3 and not app.gen_widgets), "v2.127.0：收著的三列開軟體時不能先建好"
         app.gui_settings["auto_update_check"] = False
 
@@ -13008,32 +13061,50 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                         root.update()
                         assert not app._compact_inline and _in164(app.compact_row) == str(app._head_extra), "放不下要自己一列"
                         assert app.compact_row.winfo_width() <= app._head_extra.winfo_width() and app._compact_btn.winfo_ismapped()
-                    # 排好之後再排一次：什麼都不能動（動了會自己觸發自己，整個軟體卡住；這一版做到一半真的發生過）
+                    # 排好之後再排一次：什麼都不能動（動了會自己觸發自己，整個軟體卡住；這一版做到一半真的發生過）。
+                    # 結果卡展開 / 收起 ×（平常、開著「修 noise」「處理」「輸出」）都要試：雲端的 Mac 就是卡在「修 noise」開著的時候
                     from collections import Counter as _Cnt164
                     _n164, _pb164 = _Cnt164(), app._place_bars
                     app._place_bars = lambda: (_n164.update(["n"]), _pb164())[1]
+                    _open_with164 = dict(平常=None, 修noise=(lambda on_: app.toggle_eraser(on_)), 處理=(lambda on_: _WB40.toggle(app, "proc", on_)),
+                                         輸出=(lambda on_: _WB40.toggle(app, "out", on_)))
                     try:
                         for _open164 in (False, True):
-                            app.gui_settings["cards_open"] = _open164
-                            app._cards_sig = (("Ic", "1 μA"),)
-                            app._relayout_head()
-                            for _ in range(3):
-                                root.update()
-                            _n164.clear()
-                            app._place_bars_later()
-                            _t164 = time.time() + 0.4
-                            while time.time() < _t164:
-                                root.update()
-                            assert _n164["n"] <= 2, ("一直在重排", _open164, _n164)
+                            for _name164, _tog164 in _open_with164.items():
+                                app.gui_settings["cards_open"] = _open164
+                                app._cards_sig = (("Ic", "1 μA"),)
+                                if _tog164 is not None:
+                                    _tog164(True)
+                                app._relayout_head()
+                                for _ in range(3):
+                                    root.update()
+                                assert (_name164 == "平常") == (not app._head_taken()), (_name164, "這一塊有沒有被佔用要認得出來")
+                                _msg164 = _head_again(app)
+                                assert not _msg164, (_name164, _open164, _msg164)
+                                _n164.clear()
+                                app._bars_turn = 0
+                                app._place_bars_later()
+                                _t164 = time.time() + 0.4
+                                while time.time() < _t164:
+                                    root.update()
+                                assert _n164["n"] <= 2, ("一直在重排", _name164, _open164, _n164)
+                                if _tog164 is not None:
+                                    _tog164(False)
+                                    root.update()
+                                    assert not app._head_taken() and (app.fix_bar.winfo_manager() or not app._fix_n or app.cards_compact()), "關掉之後「一鍵」要回來"
+                        # 保險：就算哪天又寫出會自己觸發自己的，也不能困在 update_idletasks 裡出不來（和電腦快慢無關）
+                        app._place_bars = lambda: (_n164.update(["n"]), setattr(app, "_bars_job", None), app._place_bars_later())
+                        _n164.clear()
+                        app._bars_turn, app._bars_job = 0, None
+                        app._place_bars_later()
+                        root.update_idletasks()
+                        assert 1 < _n164["n"] <= app.BARS_PER_TURN and "timer" in str(root.tk.call("after", "info", app._bars_job)), \
+                            ("連排太多次時要改用計時器", _n164)
                     finally:
                         app._place_bars = _pb164
-                    app._bars_job, _was164 = None, list(getattr(app, "_bars_when", []))
-                    app._bars_when = [time.monotonic()] * 30
-                    app._place_bars_later()
-                    assert app._bars_job and str(app._bars_job) in root.tk.splitlist(root.tk.call("after", "info")) \
-                        and "timer" in str(root.tk.call("after", "info", app._bars_job)), "保險：太密集時要改成等一下再排"
-                    root.after_cancel(app._bars_job)
-                    app._bars_job, app._bars_when = None, _was164
+                        if app._bars_job:
+                            root.after_cancel(app._bars_job)
+                        app._bars_job, app._bars_turn = None, 0
                     assert app._rows_of([300, 300, 100], 800, 10) == 1 and app._rows_of([300, 300, 100], 700, 10) == 2 and app._rows_of([900], 700, 10) == 1
                     app.gui_settings["cards_open"] = True
                     app._cards_sig = None
@@ -15122,8 +15193,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
     def go_timed():
         _lap("開啟軟體、每個分析畫一次")
         try:
-            return go()
+            note = go()
+            assert not _STABLE["bad"], "圖上方那幾列會一直重排（Mac、慢的電腦會卡死）：" + "；".join(_STABLE["bad"][:4])
+            return note
         finally:
+            _STABLE["app"] = None
             _lap_end()
     rep.check("軟體視窗：開啟並畫圖", go_timed, also=item_names()[1])
 

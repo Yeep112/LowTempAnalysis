@@ -12576,12 +12576,25 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             parts.append("一鍵：" + "、".join(getattr(self, "_fix_actions_shown", [])))
         return "\n".join(parts + ["點一下展開"])
 
+    def _head_taken(self):
+        """標題下面那一塊正被「⌫ 修 noise」或「處理」「輸出」佔著（提示、結果卡、一鍵都先收起來）。"""
+        return getattr(self, "_noise_bar", None) is not None or getattr(self, "_work_bar", None) is not None
+
     def _relayout_head(self):
         """標題列下面依序放：提示 → 結果卡 → 一鍵按鈕；收成一行時只放一行摘要（點一下展開）。"""
         try:
+            self._fill_head()
+        finally:                                             # 裡面真的全部收走了才把高度縮掉：先縮再放，Mac 上會真的縮一下又長回來（v2.164.0 卡死的原因之一）
+            try:
+                if not self._head_extra.pack_slaves():
+                    self._head_extra.configure(height=1)
+            except tk.TclError:
+                _swallowed()
+
+    def _fill_head(self):
+        try:
             for w in (self._plain_bar, self.plot_hint, self.cards_row, self.aux_bar, self.compact_row, self._done_row):
                 w.pack_forget()
-            self._head_extra.configure(height=1)             # 裡面全部收走時不留下原來的高度
             from . import plainbar as _PLB
             if _PLB.refresh(self):
                 self._plain_bar.pack(fill="x", pady=(T.px(3), T.px(2)))
@@ -12703,15 +12716,23 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             row.pack(in_=self._head_extra, fill="x", pady=T.px(2))
         row.lift()
 
+    BARS_PER_TURN = 6
+
     def _place_bars_later(self):
+        """等一下排位置。保險（v2.164.0）：互相觸發時最多連排 BARS_PER_TURN 次，之後改用計時器。計時器只有回到主迴圈才會跑，
+        所以不會困在 update_idletasks 裡出不來，和電腦快慢無關（以前是數「半秒 20 次」，慢的 Mac 每秒只排 16 次，數不到就整個卡死）。"""
         if getattr(self, "_bars_job", None) is None:
             try:
-                now = time.monotonic()                       # 保險（v2.164.0）：半秒內排了 20 次 = 可能在互相觸發，改成等一下再排，不會卡住整個軟體
-                self._bars_when = [t for t in getattr(self, "_bars_when", []) if now - t < 0.5] + [now]
-                self._bars_job = self.root.after_idle(self._place_bars) if len(self._bars_when) <= 20 \
-                    else self.root.after(300, self._place_bars)
+                self._bars_turn = n = getattr(self, "_bars_turn", 0) + 1
+                if n == 1:
+                    self.root.after(300, self._bars_new_turn)
+                self._bars_job = self.root.after_idle(self._place_bars) if n <= self.BARS_PER_TURN \
+                    else self.root.after(320, self._place_bars)
             except tk.TclError:
                 pass
+
+    def _bars_new_turn(self):
+        self._bars_turn = 0
 
     def _place_bars(self):
         """「一鍵：」和「多張圖：」在「⋯ 更多」那一列放得下就放那裡（圖多一兩列的高度），放不下照舊各自一列。回傳 {哪一個: 有沒有併}。"""
@@ -12746,32 +12767,36 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     ws = [int(g.winfo_reqwidth()) for g, _r in groups]
                     ok = self._rows_of(ws[:at] + [need] + ws[at:], W, row.gap) <= self._rows_of(ws, W, row.gap)
                 was, self._bar_inline[key] = self._bar_inline[key], ok
+                here = bars[key].winfo_manager() == "pack" and str(bars[key].pack_info().get("in")) == str(hold[key])
                 if ok:
                     used += need + row.gap
-                    f.configure(width=need)
-                    bars[key].pack_forget()
-                    bars[key].pack(in_=hold[key], side="left")
-                    bars[key].lift()
+                    if int(f.cget("width") or 0) != need:
+                        f.configure(width=need)
+                    if not here:                             # 已經在這裡就不動：拿掉再放回去會觸發重排，重排又叫到這裡
+                        bars[key].pack_forget()
+                        bars[key].pack(in_=hold[key], side="left")
+                        bars[key].lift()
                     groups.insert(at, (hold[key], False))
                     at += 1
                 else:
                     hold[key].place_forget()
-                    if was or not want[key]:
+                    if was or here or not want[key]:
                         bars[key].pack_forget()
                     if want[key] and (was or not bars[key].winfo_manager()):
-                        if key == "fix":
-                            self._relayout_head_once()
-                        else:
+                        if key == "strip":
                             self._pack_bar(key)
-            row.groups = groups
-            row._last = None
+                        elif not self._head_taken():         # 那一塊正開著「修 noise」「處理」「輸出」：關掉時會自己重排，這裡一直要求重排就停不下來
+                            self._relayout_head_once()
+            if [str(g) for g, _r in groups] != [str(g) for g, _r in row.groups]:
+                row.groups = groups
+                row._last = None
             row.after_idle(row.reflow)
             if self.compact_row.winfo_manager():             # 視窗寬度、標題變了：重新決定放哪裡
                 was_ = self._compact_inline
                 self._put_compact()
-                if self._compact_inline != was_ and self._compact_inline:
+                if self._compact_inline != was_ and self._compact_inline and not self._head_extra.pack_slaves():
                     self._head_extra.configure(height=1)
-            elif self._fix_n and not self._bar_inline["fix"] and self.cards_row.winfo_manager() \
+            elif self._fix_n and not self._bar_inline["fix"] and self.cards_row.winfo_manager() and self.fix_bar.winfo_manager() == "pack" \
                     and self._fix_beside_cards() != (str(self.fix_bar.pack_info().get("in")) == str(self.cards_row)):
                 self._relayout_head_once()
         except (tk.TclError, AttributeError):
