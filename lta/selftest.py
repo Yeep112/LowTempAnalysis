@@ -16007,8 +16007,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     _plot_done()
                     app._relayout_next()
                     app.canvas.draw()
-                    for _ in range(6):                                    # 排不下的會自己長高再畫一次（_grow_plot）
-                        root.update()
+                    gui_settle(app, root)                                 # 排不下的會自己長高再畫一次（_grow_plot）；電腦在忙時只等幾圈不夠（雲端 Windows 3.9）
                     _bad144 += [f"{_a.name}：{m_}" for m_ in narrow_problems(app)]
             assert len(_seen144) >= 35, f"只檢查到 {len(_seen144)} 種"
             assert not _bad144, "窄視窗：" + "；".join(_bad144)
