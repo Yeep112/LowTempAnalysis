@@ -390,7 +390,7 @@ def report(app, a, recs, res):
         lines.append(f"◆ 轉折點（從 {name or 'X'} = 0 往兩邊，各自第一個斜率突然改變的地方：標在剛開始跳起來的那一點）　橫軸：{xl}")
         lines.append(f"　　怎麼算：{ORDER_TEXT[min(max(int(order), 0), 2)]}，找第一個比雜訊高 {need:g} 倍"
                      + (f"、至少有那一邊最大的 {frac:.0%}" if frac > 0 else "")
-                     + " 的峰，再回到沒平滑的資料定出從哪一點開始離開平台。空心 = 自動、實心 ✎ = 手動")
+                     + " 的轉折（跳變看 |d²| 的峰、緩的看兩邊各擬合一條直線的斜率差），再定出從哪一點開始離開平台。空心 = 自動、實心 ✎ = 手動")
         rows, reps = [], []
         for rid, sub in dict.fromkeys((r["run"], r["sub"]) for r in mine):
             two = {r["side"]: r for r in mine if (r["run"], r["sub"]) == (rid, sub)}
@@ -405,7 +405,7 @@ def report(app, a, recs, res):
                 elif r["x"] is None:
                     cells.append(f"{SIDE[side]} 沒找到")
                 else:
-                    mark = {"band": "≈ ", "mid": "？ "}.get((r["found"] or {}).get("how"), "")
+                    mark = {"band": "≈ ", "fit": "≈ ", "mid": "？ "}.get((r["found"] or {}).get("how"), "")
                     marks.add(mark)
                     cells.append(f"{SIDE[side]} {mark}{_num(r['x'])}" + (" ✎" if r["manual"] else ""))
                     pars.append(FR.par(f"{KEY} {'+' if side > 0 else '−'}", r["x"], unit=unit, offset=True))
@@ -418,12 +418,14 @@ def report(app, a, recs, res):
             rows.append(row[:1] + [sub] + row[1:] if cuts else row)
             if pars and not cuts:
                 reps.append(FR.make(f"{KEY}（{name or 'X'}）", pars, run=rid, label=lab))
+        if res is not None and cuts:
+            res.trend = cut_trend(app, mine, name, unit)
         if res is not None:
             head = ["run_id", "T_K", "x_neg", "x_pos", "manual_neg", "manual_pos"]
             res.export[f"{KEY}（{xl}）"] = (head[:1] + ["cut"] + head[1:] if cuts else head, rows)
             res.fits = list(getattr(res, "fits", None) or []) + reps
     if "≈ " in marks:
-        lines.append("　　≈：逐點看分不出是哪一格（轉折比較緩、或雜訊大）→ 用前面平台的直線定的（編的曲線實測差 1 格以內）")
+        lines.append("　　≈：逐點看分不出是哪一格（轉折比較緩、或雜訊大）→ 用好幾點擬合的直線定的（編的曲線實測大多差 1 格以內，雜訊很大時到 3 格）")
     if "？ " in marks:
         lines.append("　　？：平台太短、直線也定不出來 → 用平滑後的位置（可能差兩格左右；可以自己拖，或按「◆ 點一下指定」）")
     missing = sum(1 for r in recs if r["x"] is None and not r["hidden"])
@@ -439,11 +441,38 @@ def report(app, a, recs, res):
         acts.append((f"◆ 點一下指定{KEY}" + (f"（{missing} 處沒找到）" if missing else ""), arm))
     if not cuts and len({r["run"] for r in recs if r["x"] is not None and not r["hidden"]}) >= 2:
         acts.append((f"📈 {KEY}對溫度／閘極", open_vs))
+    if cuts and len({r["sub"] for r in recs if r["x"] is not None and not r["hidden"]}) >= 2:
+        acts.append((f"📈 {KEY}對切線位置", open_vs))
     touched = sum(1 for r in recs if r["manual"] or r["hidden"])
     if touched:
         acts.append((f"↺ {KEY}全部回到自動（{touched} 處手動 / 不標）", reset))
     res.actions = acts
     return lines
+
+
+def cut_axis(app):
+    """2D：切線是切在色圖的哪一個軸上（「B⊥ (mT)」）；問不到 = 「切線位置」。"""
+    oc = getattr(getattr(app, "result", None), "on_click", None)
+    lab = (getattr(oc, "axis_labels", None) or ("",))[0]
+    return str(lab).replace("$", "").strip() or "切線位置"
+
+
+def cut_trend(app, recs, name, unit):
+    """2D 每條切線的轉折點 → 可以畫趨勢的清單（fitplot_ui.all_reps；v2.157.0）：一條切線算一「筆」（負的編號），橫軸 = 切線位置。
+    和原本「切換電流 Ic vs B」並存：那個是電壓超過門檻的地方，這個是斜率開始變的地方。"""
+    out, axis = [], cut_axis(app)
+    for n, sub in enumerate(dict.fromkeys(r["sub"] for r in recs), 1):
+        try:
+            pos = float(str(sub).replace("−", "-"))
+        except ValueError:
+            continue
+        pars = [FR.par(f"{KEY} {'+' if r['side'] > 0 else '−'}", r["x"], unit=unit, offset=True)
+                for r in sorted((r for r in recs if r["sub"] == sub and r["x"] is not None and not r["hidden"]), key=lambda r: -r["side"])]
+        if pars:
+            rep = FR.make(f"{KEY}（{name or 'X'}）", pars, run=-n, label=f"切線 {sub}")
+            rep["x"] = {axis: pos}
+            out.append(rep)
+    return out
 
 
 def apply(app, a, items, res=None, fig=None, drags=True):
@@ -482,6 +511,13 @@ def refresh_cuts(app):
     draw(app, recs)
     app._kinks = recs
     app._collect_draggables()
+    res = getattr(app, "result", None)
+    if res is not None:                                  # 「📈 轉折點對切線位置」開著的話跟著更新
+        res.trend = [q for xl in dict.fromkeys(r["xl"] for r in recs)
+                     for q in cut_trend(app, [r for r in recs if r["xl"] == xl], *split_label(xl))]
+        win = getattr(app, "_fitplot_win", None)
+        if win is not None and win.alive():
+            win.refresh()
     app.canvas.draw_idle()
     return recs
 
@@ -566,5 +602,8 @@ def open_vs(app):
     name = next((n for n in w._names if n.startswith(f"{KEY} +")), None) or next((n for n in w._names if n.startswith(KEY)), None)
     if name:
         w.y_var.set(name)
+        axis = cut_axis(app)
+        if axis in w._axes:                              # 2D：橫軸 = 切線位置
+            w.x_var.set(axis)
         w.choose()
     return w

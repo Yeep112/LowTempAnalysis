@@ -1718,6 +1718,10 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
                 if not (held or moved):
                     return
                 d = state["drag"] = dict(k=press["k"])
+                lab_ = state["lines"][press["k"]].get_label()            # v2.157.0：這條切線上的 ◆ 轉折點先藏起來（拖的時候線一直在變；
+                for mk_ in ax_cut.lines:                                 # 放開之後 notify → 介面照新的位置重標）
+                    if (getattr(mk_, "_lta_kink", None) or ("",))[-1] == lab_:
+                        mk_.set_visible(False)
             x = event.xdata if event.inaxes is ax else None
             if x is None:
                 inv = ax.transData.inverted()

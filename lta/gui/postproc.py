@@ -13,7 +13,10 @@
   - 原始資料模式（看原始）不做。
 之後的 ◆ 轉折點是照再處理後的線找的（知道已經多微分了幾次）。
 
-這一版只開給畫曲線的那幾個功能（MODULES）；其他功能的圖上記號太多，藏掉之後剩下的圖容易誤會，之後一個一個看。
+v2.156.0 只開給畫曲線的那五類；v2.157.0（使用者貼回建議）開給所有 1D 的功能，除了 SKIP 那幾個：
+  FFT / 直方圖（橫軸是頻率、數值的格子，不是掃的量）、Ic vs T、電阻 vs T、TLM（圖上是幾個點加一條擬合線，再處理到的會是擬合線）。
+只處理「橫軸和主圖一樣、而且線對得到 run」的子圖：旁邊「對溫度」的小圖（擬合線有幾百點）不會被當成資料拿去微分。
+自我測試在「每個分析畫一次」那一段，把開給的每一個功能都實際套一次再微分。
 """
 from __future__ import annotations
 
@@ -26,7 +29,7 @@ from ..core import kink as K
 from . import kinkmark as KM
 from . import style as ST
 
-MODULES = ("curve", "derivative", "curve_and_derivative", "lockin3", "lockin_d2")
+SKIP = ("spectrum", "ic_vs_T", "resistance", "tlm")
 MAX_STEPS = 4
 SMOOTH_N = 5
 STEPS = {                                   # 代碼 → (選單上的字, 接在標題後面的短字)
@@ -142,7 +145,7 @@ def chain_text(chain, xname="X"):
 
 # ---------------------------------------------------------------- 開關
 def available(a):
-    return a is not None and a.category == "1D" and a.func.__module__.rsplit(".", 1)[-1] in MODULES
+    return a is not None and a.category == "1D" and a.func.__module__.rsplit(".", 1)[-1] not in SKIP
 
 
 def chain_of(app, a=None):
@@ -157,7 +160,7 @@ def chain_of(app, a=None):
 def set_chain(app, chain, a=None):
     a = a or app.current.get(app.category)
     if not available(a):
-        app.status("這個功能的圖還不能再處理（這一版先開給：曲線、微分、上下對照 / 疊圖、lock-in）", "info")
+        app.status("這個功能的圖不能再處理（2D、FFT / 直方圖、Ic vs T、電阻 vs T、TLM：圖上不是掃出來的曲線）", "info")
         return []
     chain = [c for c in chain if c in STEPS][:MAX_STEPS]
     d = dict(app.gui_settings.get("post") or {})
@@ -267,12 +270,14 @@ def apply(app, a, items, res=None, fig=None):
     axes = [ax for ax in app._primary_axes(fig) if not getattr(ax, "_lta_cutpanel", False)]
     n_lines = n_hidden = 0
     rows, head = [], None
+    owners = {id(ax): KM.match(ax, items) for ax in axes}
+    main_xl = next((KM._xlabel(ax, fig) for ax in axes if owners[id(ax)]), None)     # 主圖的橫軸（第一張對得到 run 的子圖）
     for ax in axes:
         lines = KM.data_lines(ax)
-        if not lines:
+        if not lines or not owners[id(ax)] or KM._xlabel(ax, fig) != main_xl:        # 「對溫度」的小圖、只有擬合線的子圖：不動
             continue
         xl, yl = KM._xlabel(ax, fig), KM._ylabel(ax, fig, axes)
-        owner = {id(ln): rid for rid, ln in KM.match(ax, items).items()}
+        owner = {id(ln): rid for rid, ln in owners[id(ax)].items()}
         for ln in lines:
             x = np.asarray(ln.get_xdata(orig=True), float)
             y = run_chain(x, ln.get_ydata(orig=True), chain)

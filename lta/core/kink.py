@@ -5,7 +5,10 @@
 畫面上畫的可以是 V（order = 0）、dV/dI（order = 1）或 d²V/dI²（order = 2）：都換成同一個量 d²V/dI² 來找，標在同一個 X。
 
 分兩步：
-  1. 哪一個：平滑 5 點後的 |d²V/dI²| 從 0 往外第一個「夠明顯」的峰。夠明顯 =
+  1. 哪一個：從 0 往外第一個「夠明顯」的。兩種找法，哪一種認出來都算（v2.157.0 加第二種）：
+     - 平滑 5 點後的 |d²V/dI²| 的峰：跳變、尖的轉折很靈；但是微分兩次雜訊放大很多，緩的轉折（斜率只變一點）在雜訊裡看不到。
+     - 每一點的裡面、外面各取十幾點擬合一條直線，看兩條線的斜率差和高度差（`_fit_stats`）：平均掉雜訊，緩的轉折也認得出來。
+     夠明顯 =
      (a) 比雜訊高 need 倍（雜訊 = 這一邊的 1.4826 × MAD，少數幾個峰不影響）；
      (b) frac > 0 時還要至少是這一邊最大那個的 frac 倍（前面比較小的不算）。預設 0 = 第一個夠明顯的就是：
          使用者的圖上，負的那一邊先有一個比較緩的轉折、後面才是更陡的台階，他指的是前面那個。
@@ -194,11 +197,54 @@ def _band_onset(xi, v, ui, k_lead, k_end, edge, span=40, step=False):
     return float(onset)
 
 
+def _fit_stats(xi, w, L):
+    """每一點 k：裡面那 L+1 點（k−L … k）和外面那 L+1 點（k+1 … k+L+1）各擬合一條直線
+    → (D 兩條線的斜率差, J 兩條線在 k 和 k+1 中間的高度差)；窗放不下的地方 = NaN。xi 已經排成往外走。
+    用累積和算，整條 O(n)。這是找「緩的轉折」用的：平均了十幾點，雜訊裡的小斜率變化也看得出來（v2.157.0）。"""
+    n, m = len(xi), int(L) + 1
+    D, J = np.full(n, np.nan), np.full(n, np.nan)
+    if n < 2 * m + 1:
+        return D, J
+    xc = xi - xi.mean()
+
+    def cs(v):
+        return np.concatenate([[0.0], np.cumsum(v)])
+    c1, cy, cxx, cxy = cs(xc), cs(w), cs(xc * xc), cs(xc * w)
+
+    def fit(s0):
+        sx, sy = c1[s0 + m] - c1[s0], cy[s0 + m] - cy[s0]
+        sxx, sxy = cxx[s0 + m] - cxx[s0], cxy[s0 + m] - cxy[s0]
+        sl = (m * sxy - sx * sy) / (m * sxx - sx * sx)
+        return sl, (sy - sl * sx) / m
+    k = np.arange(L, n - m)
+    s_in, a_in = fit(k - L)
+    s_out, a_out = fit(k + 1)
+    xm = 0.5 * (xc[k] + xc[k + 1])
+    D[k] = s_out - s_in
+    J[k] = (a_out + s_out * xm) - (a_in + s_in * xm)
+    return D, J
+
+
+def _zscore(v, ok, floor):
+    """和這一邊自己平常的起伏比，高出幾倍（1.4826 × MAD 當 1 倍；整條都彎的曲線，「平常的起伏」就大，不會到處都算轉折）。"""
+    good = ok & np.isfinite(v)
+    z = np.zeros(len(v))
+    if good.sum() < 6:
+        return z
+    dev = np.abs(v - np.median(v[good]))
+    sig = max(1.4826 * float(np.median(dev[good])), float(floor))
+    if not sig > 0:
+        return z
+    z[good] = dev[good] / sig
+    return z
+
+
 def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0):
     """從 x0 往 side（+1 / −1）那一邊走，第一個夠明顯的轉折的起跳點。回傳 dict 或 None：
-    x, y：起跳點；mid：那個轉折平滑後的中心；how：起跳點怎麼定的——"sharp" 逐點、"band" 平台直線（雜訊大、轉折緩）、
-    "mid" 平滑後的前緣重心（最不準，會差兩格左右）；sharp = (how == "sharp")；
-    strength：那個峰的 |d²V/dI²|；noise：這一邊的雜訊；top：這一邊最大的；n：這一邊夠明顯的有幾個。"""
+    x, y：起跳點；mid：那個轉折的中心；how：起跳點怎麼定的——"sharp" 逐點、"band" 平台直線（雜訊大）、
+    "fit" 兩段直線斜率差最大的地方（緩的轉折）、"mid" 只知道大概在哪（最不準）；sharp = (how == "sharp")；by：是哪一種找法認出來的——"curv" 平滑後 |d²| 的峰（跳變、尖的轉折）、
+    "fit" 兩邊各擬合一條直線的斜率差 / 高度差（緩的轉折；v2.157.0）；
+    strength / noise：那個轉折比這一邊平常的起伏高幾倍（curv 是 |d²V/dI²| 和它的雜訊；fit 是倍數和 1）；top：這一邊最大的 |d²|；n：夠明顯的有幾個。"""
     x, y = side_part(x, y, side, x0)
     xs, ys = _grid(x, y)
     if len(xs) < 8:
@@ -214,17 +260,28 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0):
     xi, yi, di, ui = xs[m], ys[m], d[m], use[m]
     if side < 0:
         xi, yi, di, ui = xi[::-1], yi[::-1], di[::-1], ui[::-1]      # 都排成「往外走」
-    a = np.abs(di - np.median(di[ui]))
+    o = int(order)
+    med_d = np.median(di[ui])
+    a = np.abs(di - med_d)
     noise = 1.4826 * float(np.median(a[ui]))
     if not np.isfinite(noise) or noise <= 0:
         pos = a[ui & (a > 0)]
         noise = float(pos.min()) if len(pos) else 0.0
-    if noise <= 0:
-        return None
     # 完全沒有雜訊的直線，微分兩次只剩浮點數的誤差（1e-17 那種）：比它高幾倍不算數。要有曲線本身大小的十億分之一
     step = float(np.median(np.diff(xs)))
-    floor = 1e-9 * float(np.ptp(ys)) / (step ** max(2 - int(order), 0)) if step > 0 else 0.0
-    hot = np.flatnonzero(ui & (a >= max(float(need) * noise, floor)))
+    span_y = float(np.ptp(ys))
+    floor = 1e-9 * span_y / (step ** max(2 - o, 0)) if step > 0 else 0.0
+    hot_c = ui & (a >= max(float(need) * noise, floor)) if noise > 0 else np.zeros(len(a), bool)
+    # 找法二：兩邊各擬合一條直線，看斜率差和高度差。畫的是 dV/dI、d² 時先積分回「像 V」的曲線再做（直接在 dV/dI 上看台階，
+    # 雜訊大一倍就認不出來：編的緩轉折、雜訊 0.2 只認出四成）。積分累積出來的慢慢飄，會被「和這一邊平常的起伏比」吃掉。
+    L = int(min(max(len(xi) // 25, 6), 15))
+    wv = _integrate(xi, yi, max(o - 1, 0))                   # 定位（平台直線）用的：V 或 dV/dI
+    vv = _integrate(xi, yi, o)                               # 找轉折用的：像 V
+    D, J = _fit_stats(xi, vv, L)
+    span_v = float(np.ptp(vv[np.isfinite(vv)])) if np.isfinite(vv).any() else 0.0
+    zt = np.maximum(_zscore(J, ui, 1e-9 * span_v), _zscore(D, ui, 1e-9 * span_v / (L * step) if step > 0 else 0.0))
+    hot_t = ui & (zt >= float(need))
+    hot = np.flatnonzero(hot_c | hot_t)
     if not len(hot):
         return None
     gap = max(int(smooth or 0), 3) + 1                       # 一個跳變在 d² 上是一正一負兩三點：連在一起算同一個
@@ -236,36 +293,58 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0):
             groups.append(cur)
             cur = [int(k)]
     groups.append(cur)
+    # 「只算夠大的」（frac）比的是 |d²| 的峰有多高（和 v2.155.0 一樣）：緩的轉折在這個量上本來就小，開了 frac 就會被跳過
     peaks = [(g, float(a[g].max())) for g in groups]
     top = max(s for _g, s in peaks)
+    r = np.abs(_raw(xi, yi, order))
+    sig = 1.4826 * float(np.median(r[ui])) if ui.any() else 0.0
+
+    def sharp_in(lo, hi):
+        """沒平滑的二次差分在 lo…hi 裡第一個明顯離開平台的點（≥ 這一段最大的 1/4、而且比逐點雜訊高 4 倍）；分不出來 = None。"""
+        lo, hi = max(lo, 0), min(hi, len(xi) - 1)
+        win = np.where(ui[lo:hi + 1], r[lo:hi + 1], 0.0)
+        if len(win) and win.max() > 0 and win.max() >= 4.0 * sig:
+            return float(xi[lo + int(np.flatnonzero(win >= max(0.25 * win.max(), 4.0 * sig))[0])])
+        return None
+
     for g, s in peaks:
         if s < float(frac) * top:
             continue
-        w, xw = a[g[0]:g[-1] + 1], xi[g[0]:g[-1] + 1]
-        w = np.where(w >= 0.5 * s, w, 0.0)
-        mid = float(np.sum(w * xw) / np.sum(w))
-        sign = np.sign(di[g[0]] - np.median(di[ui]))         # 前緣：這一群最前面、同一個方向的那幾點（斜率開始變的地方）
-        lead = [g[0]]
-        for k in g[1:]:
-            if np.sign(di[k] - np.median(di[ui])) != sign:
+        gc = [k for k in g if hot_c[k]]
+        for j in range(1, len(gc)):                          # 兩段直線那個找法的窗很寬，會把相鄰的兩個轉折連成一群：
+            if gc[j] - gc[j - 1] > gap:                      # |d²| 的峰只取最前面連在一起的那一個（不然會拿後面比較大的那個來定位）
+                gc = gc[:j]
                 break
-            lead.append(k)
-        s1 = float(a[lead].max())
-        wl = np.array([a[k] if a[k] >= 0.5 * s1 else 0.0 for k in lead])
-        xk, how = float(np.sum(wl * xi[lead]) / np.sum(wl)), "mid"
-        r = np.abs(_raw(xi, yi, order))
-        sig = 1.4826 * float(np.median(r[ui])) if ui.any() else 0.0
-        lo, hi = max(lead[0] - edge, 0), min(lead[-1] + edge, len(xi) - 1)
-        win = np.where(ui[lo:hi + 1], r[lo:hi + 1], 0.0)
-        if len(win) and win.max() > 0 and win.max() >= 4.0 * sig:
-            first = np.flatnonzero(win >= max(0.25 * win.max(), 4.0 * sig))
-            xk, how = float(xi[lo + int(first[0])]), "sharp"
-        else:
+        if gc:                                               # 跳變、尖的轉折（|d²| 的峰）：和 v2.155.0 一樣
+            w, xw = a[gc[0]:gc[-1] + 1], xi[gc[0]:gc[-1] + 1]
+            sc = float(a[gc].max())
+            w = np.where(w >= 0.5 * sc, w, 0.0)
+            mid = float(np.sum(w * xw) / np.sum(w))
+            sign = np.sign(di[gc[0]] - med_d)                # 前緣：這一群最前面、同一個方向的那幾點（斜率開始變的地方）
+            lead = [gc[0]]
+            for k in gc[1:]:
+                if np.sign(di[k] - med_d) != sign:
+                    break
+                lead.append(k)
+            s1 = float(a[lead].max())
+            wl = np.array([a[k] if a[k] >= 0.5 * s1 else 0.0 for k in lead])
+            xk, how = float(np.sum(wl * xi[lead]) / np.sum(wl)), "mid"
+            k_lead, k_end, by, strength, base = lead[0], gc[-1], "curv", sc, noise
+            xsh = sharp_in(lead[0] - edge, lead[-1] + edge)
+        else:                                                # 緩的轉折：只有兩段直線那個找法認得出來
+            c0 = g[int(np.argmax(zt[g]))]                    # 斜率差最大的地方 ≈ 轉折本身（窗一邊全在裡面、一邊全在外面）
+            mid = float(xi[c0])
+            # 位置就用它：編的緩轉折實測（雜訊 0.2～0.8，各 200 條）比「平台直線」準——雜訊 0.4 時 92 %～96 % 在 1 格以內（平台直線 66 %～79 %）
+            xk, how = mid, "fit"
+            k_lead, k_end, by, strength, base = c0, c0, "fit", float(zt[c0]), 1.0
+            xsh = sharp_in(c0 - edge, c0 + edge)
+        if xsh is not None:
+            xk, how = xsh, "sharp"
+        elif by == "curv":
             # 畫的是 V：折線的交點；畫的是 dV/dI（或 d² 積分一次）：直接看台階，不積分回 V（積分會把雜訊累積成慢慢飄的假訊號）
-            o = int(order)
-            xb = _band_onset(xi, _integrate(xi, yi, max(o - 1, 0)), ui, lead[0], g[-1], edge, step=o >= 1)
+            xb = _band_onset(xi, wv, ui, k_lead, k_end, edge, step=o >= 1)
             if xb is not None:
                 xk, how = xb, "band"
-        return dict(x=xk, y=float(np.interp(xk, xs, ys)), mid=mid, how=how, sharp=how == "sharp",
-                    strength=s, noise=noise, top=top, n=len(peaks))
+        return dict(x=xk, y=float(np.interp(xk, xs, ys)), mid=mid, how=how, sharp=how == "sharp", by=by,
+                    strength=strength, noise=base, top=top, n=len(peaks))
     return None

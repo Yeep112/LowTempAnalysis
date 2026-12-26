@@ -47,9 +47,18 @@ def x_axes(reps, info):
             out.setdefault(f"{k} ({u})" if u else k, {}).setdefault(rid, float(v))
         if t is not None and np.isfinite(t):
             out.setdefault(T_AXIS, {})[rid] = float(t)
+    for r in with_run(reps):                               # v2.157.0：這一份自己帶的橫軸（2D 切線的位置：每條切線算一「筆」）
+        for k, v in (r.get("x") or {}).items():
+            out.setdefault(k, {})[r["run"]] = float(v)
     out = {k: v for k, v in out.items() if len(set(v.values())) >= 2}
     out[RUN_AXIS] = {rid: float(rid) for rid in ids}
     return out
+
+
+def all_reps(result):
+    """這張圖可以畫趨勢的東西：擬合的參數（Result.fits）＋ 不是擬合、但是一筆一個數字的（Result.trend：2D 每條切線的轉折點，
+    「run」是負的編號，橫軸自己帶；不進 ⊞ 數值表的擬合參數、⇩ CSV——它們有自己的表）。"""
+    return with_run(getattr(result, "fits", None)) + with_run(getattr(result, "trend", None))
 
 
 def custom_axis(ids, text):
@@ -203,7 +212,7 @@ class FitPlotWindow:
 
     # ------------------------------------------------------------------
     def reps(self):
-        return with_run(getattr(getattr(self.app, "result", None), "fits", None))
+        return all_reps(getattr(self.app, "result", None))
 
     def _info(self, rid):
         it = next((i for i in getattr(self.app, "last_items", None) or [] if i.run_id == rid), None)
@@ -318,6 +327,11 @@ class FitPlotWindow:
         rid = self.s["run"][k]
         n, p, ylab = self.labels()
         unit = ylab[len(p) + 2:-1] if ylab != p else ""
+        who = f"run {rid}"
+        if rid < 0:                                          # 不是 run（2D 的切線）：寫它自己的名字，主視窗沒有哪一筆可以加粗
+            who = next((r.get("label") for r in self.reps() if r["run"] == rid and r.get("label")), who)
+            self.app.status(f"{who}：{p} = {fmt_pm(self.s['y'][k], self.s['err'][k], unit)}　{self.x_var.get()} = {self.s['x'][k]:g}", "ok")
+            return rid
         self.app.status(f"run {rid}：{p} = {fmt_pm(self.s['y'][k], self.s['err'][k], unit)}"
                         f"　{self.x_var.get()} = {self.s['x'][k]:g}", "ok")
         try:
@@ -384,7 +398,7 @@ def open_window(app):
         except tk.TclError:
             _swallowed()
         return win
-    if not params(getattr(getattr(app, "result", None), "fits", None)):
+    if not params(all_reps(getattr(app, "result", None))):
         app.status("先選 2 筆以上的 run、畫有擬合的功能（霍爾、過剩電流、電阻、多筆 Ic(B) 疊圖勾 Fraunhofer 擬合…），才有參數可以畫", "warn")
         return None
     app._fitplot_win = FitPlotWindow(app)

@@ -4418,9 +4418,36 @@ def check_kink():
             assert k is not None and k["how"] in ("sharp", "band") and abs(k["x"] - kn) <= 0.8 + 1e-6, (t, order, k, kn)
             hows[k["how"]] = hows.get(k["how"], 0) + 1
     assert hows.get("band", 0) >= 10, hows
+    # v2.157.0：雜訊再大（0.2、0.4；轉折每格斜率只變 0.72），微分兩次已經看不到：以前會跳過它、標到後面比較陡的台階。
+    # 現在用兩邊各擬合一條直線的斜率差認出來（by = "fit"），畫 V、畫 dV/dI 都要標在緩的那個，3 格以內
+    near = {0.2: 0, 0.4: 0}
+    for nz in near:
+        for t in range(20):
+            kn = -96.0 - 4.0 * t
+            yk = -0.015 * xk + np.where(xk < kn, 0.9 * (xk - kn), 0.0) + np.where(xk < kn - 110, -18.0, 0.0) + rng.normal(0, nz, xk.size)
+            for order, yy in ((0, yk), (1, np.gradient(yk, xk))):
+                k = K.first_kink(xk, yy, -1, order)
+                assert k is not None and k["by"] == "fit" and abs(k["x"] - kn) <= 3 * 0.8 + 1e-6, (nz, t, order, k, kn)
+                near[nz] += abs(k["x"] - kn) <= 0.8 + 1e-6
+    assert near[0.2] >= 36 and near[0.4] >= 30, near              # 40 條裡在 1 格以內的
+    for _ in range(30):                                              # 新的找法不能把只有雜訊、平滑彎曲的曲線認成有轉折
+        yn = rng.normal(0, 1, x.size)
+        assert K.first_kink(x, yn, 1) is None and K.first_kink(x, np.gradient(yn, x), -1, 1) is None
+    for smooth_y in (1e-3 * x ** 2, 1e-6 * x ** 3):
+        assert K.first_kink(x, smooth_y, 1) is None and K.first_kink(x, smooth_y + rng.normal(0, 0.05, x.size), 1) is None
+    # 兩個轉折靠得近（第一個比較小、離 0 只有 9 格，第二個大很多、再過去 31 格）：要標第一個，不能被第二個搶走
+    two_k = np.cumsum(np.where(np.abs(x) > 80, 0.3, np.where(np.abs(x) > 18, 0.05, 0.01)) * 2.0) + rng.normal(0, 2e-3, x.size)
+    two_k -= two_k[len(x) // 2]
+    for order, yy in ((0, two_k), (1, np.gradient(two_k, x))):
+        for side in (1, -1):
+            k2 = K.first_kink(x, yy, side, order)
+            assert k2 is not None and abs(abs(k2["x"]) - 18) <= 2.01, (order, side, k2)
+    kt = K.first_kink(x, 50 * np.tanh(x / 150) + rng.normal(0, 0.05, x.size), 1)     # 慢慢變平的曲線（大部分是平的）：彎得最厲害的地方在 x ≈ 99
+    assert kt is None or (kt["by"] == "fit" and 60 <= kt["x"] <= 140), kt
     weak = K.first_kink(x, iv("ramp", 700, 520, 8.0), 1)             # 雜訊和第一段抬起來的一樣大：找得到，但說不準是哪一格
     assert weak is not None and 0 <= weak["x"] - 700 <= 12, weak
-    assert K.first_kink(x, iv("rsj", 700, 520, 8.0), 1) is None      # 圓的轉折埋在雜訊裡：寧可說沒找到
+    kr = K.first_kink(x, iv("rsj", 700, 520, 8.0), 1)                # 圓的轉折埋在雜訊裡：v2.155.0 找不到；v2.157.0 用兩段直線認得出來，
+    assert kr is None or (kr["by"] == "fit" and -16 <= kr["x"] - 700 <= 4), kr   # 位置大概早 2～7 格（實測 60 條裡 59 條找到，差 −14～−4）
     v = iv("jump", 800, 620, 0.05, pre=384)
     far, near = K.first_kink(x, v, -1, frac=0.3), K.first_kink(x, v, -1)
     assert abs(near["x"] + 384) < 1e-6, near                         # 預設：從 0 往外第一個夠明顯的（小台階也算）
@@ -8290,6 +8317,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app._poll_queue()
                 time.sleep(0.02)
             done = []
+            done_post = []                                     # v2.157.0：再處理實際套過的功能 → (名稱, (改了幾條線, 藏了幾個記號))
             for cat, ids in (("1D", runs["iv"]), ("2D", runs["map"]), ("2D", runs["gate"])):
                 info = app.db.info(ids[0])
                 app.probe_bar.select(info.probe)               # ① 量測方式
@@ -8323,10 +8351,55 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     if not (status.startswith("完成") or any(m.startswith(f"完成：{a.title(app.probe)}")
                                                              for m in recent)) or app.result is None:
                         raise RuntimeError(f"{a.name}：{status}")
+                    from .gui import postproc as _PP57, kinkmark as _KM57
+                    from .core import quiet as _Q57
+                    if _PP57.available(a):                     # v2.157.0：再處理開給的每一個功能，都實際套一次「再微分」看
+                        _w57 = len(_Q57.WATCH or {})
+                        _lab57 = {id(x_): x_.get_ylabel() for x_ in app.fig.axes}
+                        app.gui_settings.setdefault("post", {})[a.name] = ["diff"]
+                        for _on57 in (True, False):
+                            if not _on57:
+                                app.gui_settings["post"].pop(a.name, None)
+                            app.status_var.set("")
+                            app.plot()
+                            wait()
+                            for _ in range(200):
+                                if app.status_var.get().startswith(("完成", "錯誤")) or "失敗" in app.status_var.get():
+                                    break
+                                root.update()
+                                app._poll_queue()
+                                if app._plot_job is not None:
+                                    app.plot()
+                                wait()
+                                time.sleep(0.02)
+                            _s57 = app.status_var.get()
+                            _r57 = [m for _t, m, _k in getattr(app, "_status_log", [])[-6:]]
+                            assert _s57.startswith("完成") or any(m.startswith(f"完成：{a.title(app.probe)}") for m in _r57), (a.name, "再處理", _on57, _s57)
+                            assert len(_Q57.WATCH or {}) == _w57, (a.name, "再處理時有被忽略的錯誤", _Q57.WATCH)
+                            _post57 = [x_ for x_ in app.fig.axes if getattr(x_, "_lta_post", None)]
+                            if _on57:
+                                assert (app._post_done[0] > 0) == bool(_post57), (a.name, app._post_done, len(_post57))
+                                for x_ in _post57:             # 再微分後：名稱換了、線上還有數字（不是整條 NaN）、橫軸沒被動到
+                                    _dl57 = _KM57.data_lines(x_)
+                                    assert x_.get_ylabel() and _dl57, (a.name, x_.get_ylabel())
+                                    assert any(np.isfinite(np.asarray(l_.get_ydata(orig=True), float)).sum() >= 10 for l_ in _dl57), a.name
+                                if app._post_done[0]:
+                                    assert "再處理：" in app.result.text and any(k_.startswith("再處理（") for k_ in app.result.export), a.name
+                                done_post.append((a.name, app._post_done))
+                            else:
+                                assert not _post57 and app._post_done == (0, 0) and "再處理：" not in (app.result.text or ""), a.name
+                    else:
+                        assert not _PP57.aux_items(app) or app.raw_mode, a.name
                     app.status_var.set("")
                     done.append(a.name)
             app.undo(); app.redo()
             _lap("Yeep Hub 卡片的即時數據")
+            _did57 = [n_ for n_, d_ in done_post if d_[0]]                # v2.157.0：再處理真的改到線的功能（這份假資料畫得出曲線的）
+            assert len(done_post) >= 15 and len(_did57) >= 10, (len(done_post), _did57)
+            print(f"    再處理套過 {len(done_post)} 個功能，其中 {len(_did57)} 個有曲線被改：" + "、".join(n_[:8] for n_ in _did57))
+            _nd57 = [n_[:10] for n_, d_ in done_post if not d_[0]]
+            if _nd57:
+                print("    沒有曲線可以改的（這份資料畫出來的不是 20 點以上、對得到 run 的線）：" + "、".join(_nd57))
             # 畫完圖寫了 Yeep Hub 卡片的即時數據（測試寫在暫存的 YEEPHUB_STATUS_DIR，不動到真的 Yeep Hub）
             from .core import hubstatus as _HS
             _hs_dir = os.environ.get("YEEPHUB_STATUS_DIR", "")
@@ -10558,15 +10631,41 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _e56 = next(v_ for k_, v_ in app.result.export.items() if k_.startswith("轉折點"))
             assert _e56[0][:2] == ["run_id", "cut"] and not any(q_["name"].startswith("轉折點") for q_ in (app.result.fits or []))
             assert not any("對溫度" in t_ for t_, _f in app.result.actions) and any("點一下指定" in t_ for t_, _f in app.result.actions)
+            assert all(q_["run"] < 0 and q_["x"] for q_ in (getattr(app.result, "trend", None) or [])), "切線的趨勢：負的編號、自己帶橫軸"
             from matplotlib.backend_bases import MouseEvent as _ME56
             app.canvas.draw()
             _bb56 = app.fig.axes[0].get_window_extent()
             for _nm in ("button_press_event", "button_release_event"):     # 在色圖上點一下 = 多一條切線 → 馬上多標，不用整張重畫
                 app.result.on_click(_ME56(_nm, app.canvas, _bb56.x0 + _bb56.width * .27, _bb56.y0 + _bb56.height * .5, button=1))
             assert len(app.result.on_click.get_cuts()) == _n56 + 1 and len({r_["sub"] for r_ in app._kinks}) == _n56 + 1
+            # v2.157.0：選取的切線用 ← → 移到隔壁 → ◆ 跟著新的位置重標（名字是新的切線位置）；「📈 轉折點對切線位置」
+            _lab57 = lambda: {str(l_.get_label()) for ax_ in _KM56.cut_axes(app, app.fig) for l_ in _KM56.data_lines(ax_)}   # noqa: E731
+            assert {r_["sub"] for r_ in app._kinks} == _lab57()
+            _old57 = _lab57()
+            if app.result.on_click.step_selected(app.canvas, 1) is not None:
+                assert _lab57() != _old57 and {r_["sub"] for r_ in app._kinks} == _lab57(), "切線移了，◆ 要跟著"
+            _tr57 = getattr(app.result, "trend", None) or []
+            _found57 = {r_["sub"] for r_ in app._kinks if r_["x"] is not None}
+            assert len(_tr57) == len(_found57) and all(q_["label"].startswith("切線 ") for q_ in _tr57)
+            if len(_found57) >= 2:
+                _plot_done()
+                assert any("對切線位置" in t_ for t_, _f in app.result.actions)
+                _w57 = _KM56.open_vs(app)
+                root.update()
+                assert _w57 is not None and _w57.x_var.get() == _KM56.cut_axis(app) and _w57.y_var.get().startswith("轉折點"), (_w57.x_var.get(), _w57.y_var.get())
+                assert len(_w57.s["run"]) >= 2 and all(r_ < 0 for r_ in _w57.s["run"])
+
+                class _E57:
+                    button = 1
+                _e57 = _E57()
+                _e57.inaxes = _w57.fig.axes[0]
+                _e57.x, _e57.y = _e57.inaxes.transData.transform((_w57.s["x"][0], _w57.s["y"][0]))
+                assert _w57._on_click(_e57) == _w57.s["run"][0] and app.status_var.get().startswith("切線 "), app.status_var.get()
+                _w57.close()
             _k56 = [ln_ for ax_ in app.fig.axes for ln_ in ax_.lines if getattr(ln_, "_lta_kink", None)]
             _f56 = [r_ for r_ in app._kinks if r_["x"] is not None]
-            assert len(_k56) == len(_f56) and all(m_ in app._draggables and len(m_._lta_kink) == 3 for m_ in _k56)
+            # （兩條切線移到同一個位置時名字一樣，算同一條、兩條線上各畫一顆）
+            assert len(_k56) == sum(len(r_["where"]) for r_ in _f56) and all(m_ in app._draggables and len(m_._lta_kink) == 3 for m_ in _k56)
             if _f56:                                                      # 拖一顆：手動位置連同是哪一條切線一起記
                 _r0 = _f56[0]
                 _m0 = next(m_ for m_ in _k56 if m_._lta_kink == (_r0["run"], _r0["side"], _r0["sub"]))
@@ -13619,7 +13718,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.features.select("曲線 + 微分 上下對照")                    # 每個功能各自記
             _plot_done()
             assert _PP56.chain_of(app) == [] and "再處理" not in app.result.text
-            app.features.select("FFT 頻譜（找週期、雜訊頻率）")           # 這一版沒開給的功能：沒有那一顆
+            app.features.select("FFT 頻譜（找週期、雜訊頻率）")           # 不開給的功能（橫軸不是掃的量）：沒有那一顆
             _plot_done()
             assert not _PP56.aux_items(app) and _PP56.set_chain(app, ["diff"]) == []
             app.features.select(_D49.NAME)
