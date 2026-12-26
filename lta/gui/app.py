@@ -35,6 +35,7 @@ from ..core import sysinfo
 from ..core.common import fmt_T, safe_name, ensure_dir
 from ..core import measurement as M
 from ..core import pipeline as PL
+from ..core import logorder as LOGO
 from ..core import snapshot as SNP
 from ..core.measurement import MODES, CONDITIONS
 from ..core.registry import load_analyses, Item, Drag, P, group_params
@@ -4875,7 +4876,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if a.compute is None:                          # 不平移重畫一次（在背景的圖上，不影響畫面）
             try:
                 from matplotlib.figure import Figure
-                params = dict(self._params())
+                params = dict(self._plot_params())
                 params[g["offset"]] = 0.0
                 if "item_offset" in params:
                     params["item_offset"] = {}
@@ -10195,6 +10196,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             p = raw_params(a, p)
         return p
 
+    def _plot_params(self):
+        """拿去畫圖的參數（v2.160.0）：log₁₀ 永遠最後取 → 功能自己會微分的，交給它微分完再取。"""
+        return LOGO.params_for(self.current[self.category], self.steps_now(), self._params())
+
     # ================================================================== 繪圖
     def _schedule_plot(self, delay=300):
         if not self.autoplot_var.get():
@@ -10224,7 +10229,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             cm = "tab10" if n <= 10 else "turbo"
         cmap = colormaps[cm]
         qualitative = cm in ("tab10", "tab20")
-        steps = self.steps_now()                         # v2.115.0：原始資料模式 = 不做資料處理
+        # v2.115.0：原始資料模式 = 不做資料處理；v2.160.0：log₁₀ 看功能決定先不做（微分完再取、或不能取）
+        steps = LOGO.split(self.current[self.category], self.steps_now(), self._params(per_item=False))[0]
         items = []
         self._skipped_empty = skipped = []                # v2.150.0：一次選很多筆，裡面還沒有資料點的（正在量、被中斷）略過，其他的照畫
         for k, info in enumerate(infos):
@@ -10289,6 +10295,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     res.text = (res.text + "\n\n" if res.text else "") + t_
                 if self._curve_notes:
                     res.text = "\n".join([n_[0] for n_ in self._curve_notes] + ([res.text] if res.text else []))
+                if LOGO.split(analysis, self.steps_now(), params)[1] == LOGO.DROP:
+                    res.text = LOGO.NOTE + "\n" + (res.text or "")
                 if getattr(self, "_skipped_empty", None):       # v2.150.0
                     res.text = (f"略過 {len(self._skipped_empty)} 筆還沒有資料點的 run：{self.skipped_text()}"
                                 "（可能還在量測中；有點了重新整理就會加進來）\n" + (res.text or ""))
@@ -10377,7 +10385,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self.status(f"{a.name}：資料模式不符", "warn")
             return
         try:
-            params = self._params()
+            params = self._plot_params()
         except Exception as e:
             self._show_error(a, e)
             return

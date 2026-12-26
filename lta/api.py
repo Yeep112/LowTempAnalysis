@@ -274,6 +274,8 @@ def _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, 
             p[k] = {int(r): x for r, x in val.items()}
         else:
             p[k] = val
+    from .core import logorder as LOGO
+    p, _kind = LOGO.apply(a, items, p)                    # v2.160.0：log₁₀ 永遠最後取（微分完才取）
     if fig is None:
         fig = Figure(figsize=figsize, layout="constrained", facecolor="white")
         try:

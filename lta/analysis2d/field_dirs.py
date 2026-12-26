@@ -14,7 +14,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, IC_METHODS, RANGES, add_map, color_limits, derivative_view, follow, ic_rows, load_view, origin_note
+from ._common import CMAPS, IC_METHODS, RANGES, add_map, color_limits, derivative_view, follow, log_after, ic_rows, load_view, origin_note
 
 SHOWS = ["微分 dV/dI", "量測值 V"]
 SCALES = ["同一個色階（直接比大小）", "每張自己的色階"]
@@ -136,6 +136,9 @@ def field_dirs(fig, items, p):
             S, F, Z, zlabel, _sc = derivative_view(v, int(p.get("smooth") or 0))
         else:
             S, F, Z, zlabel = v.S, v.F, v.Z, v.z_label
+        under = None
+        if p.get("_log"):                                # v2.160.0：處理列的 log₁₀：微分完（或量測值）才取
+            Z, zlabel, under = log_after(Z, zlabel, signed=not deriv)
         sym = M.plain(M.symbol(v.m.slow.name, v.m.slow.unit))
         role = M.field_role(v.m.slow.name)
         tag = {"perp": "垂直樣品", "inplane": "平行樣品"}.get(role, "")

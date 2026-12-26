@@ -84,6 +84,10 @@ def waterfall3d(fig, items, p):
             ax_name = "fast" if along_fast else "slow"
         S, F, Z, wrt_axis, zunit = derivative_si(m, p["smooth"], ax_name, order)
         zname = deriv_name(m, wrt_axis, order, ax_name)
+        if p.get("_log"):                                # v2.160.0：微分完才取 log（單位寫進名稱，不再換 μ、m）
+            with np.errstate(divide="ignore", invalid="ignore"):
+                Z = np.log10(np.where(np.abs(Z) > 0, np.abs(Z), np.nan))
+            zname, zunit = f"log₁₀|{zname}| [{zunit}]", ""
     else:
         S, F = m.slow.values, m.fast.values
         Z = smooth_rows(m.z.values, p["smooth"]) if along_fast else smooth_rows(m.z.values.T, p["smooth"]).T

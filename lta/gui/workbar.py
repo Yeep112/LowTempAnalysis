@@ -313,7 +313,7 @@ def offscreen(app, raw=False, data=False):
         items = [it for it in app._items() if int(it.run_id) in want] or list(app.last_items)
         if not a.multi:
             items = items[:1]
-        p = dict(app._params())
+        p = dict(app._plot_params())
         off = app._general_map(a)["offset"]
         if data or raw:
             if off:

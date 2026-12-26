@@ -408,7 +408,7 @@ QUICK = (("smooth", "平滑", "抹掉小雜訊；右邊選用幾個點"), ("bg",
          ("offset", "對齊平台", "每條各自找中間平掉的地方（超導區間）移到 0：量測時 DC drift 造成的整條平移就對齊了。沒有平台的 → 用電流 0 附近的值"),
          ("deriv", "微分", "dy/dx：V 對 I → dV/dI。雜訊大就一起開「平滑」"), ("deriv2", "二次微分", "再微分一次：找轉折、小台階"),
          ("norm", "正規化", "每條除以自己的最大值：形狀放在一起比"),
-         ("log", "log₁₀", "把數值取 log₁₀|y|（數字本身變成 log）。只想讓縱軸用 log 刻度 → 勾「Y 軸 log」"))
+         ("log", "log₁₀", "永遠最後才取：有微分的圖 = log₁₀(dV/dI)，沒有微分的 = log₁₀|V|。只想讓縱軸用 log 刻度 → 勾「Y 軸 log」"))
 
 
 def quick_state(pipe, category=None):
@@ -781,7 +781,7 @@ def axis_after(y_axis, x_axis, steps, values):
             # v2.153.0（使用者 2026-12-25）：減參考、扣背景、減平均都不改軸的名稱（V 還是 V、微分後是 dV/dI）；
             # 做了哪些處理寫在整張圖的標題後面（app_raw.tags_into_title）
         elif k == "log":
-            sym, unit, name, order = f"log₁₀|{M.plain(sym)}|", "", f"log_{name}", 99
+            sym, unit, name, order = f"log₁₀|{M.plain(sym)}" + (f" [{unit}]" if unit else "") + "|", "", f"log_{name}", 99
         elif k == "abs" and unit:
             sym = f"|{M.plain(sym)}|"
         elif k == "norm":

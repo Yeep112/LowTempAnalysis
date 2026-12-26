@@ -98,6 +98,8 @@ def compare_cuts(fig, items, p):
     for it, x, z, actual, xa, fa, pos in cuts:
         if show in (SHOWS[1], SHOWS[3]):
             xx, yy = _deriv(x, z, p["smooth"], order)
+            if p.get("_log"):                            # v2.160.0：微分完才取 log
+                yy = np.log10(np.where(np.abs(yy) > 0, np.abs(yy), np.nan))
         else:
             o = np.argsort(x)
             xx, yy = x[o], z[o]
@@ -117,6 +119,8 @@ def compare_cuts(fig, items, p):
                           else [1.0], yu)
         ysym = deriv_symbol(m0.z.sym, xa0.sym, order) if show in (SHOWS[1], SHOWS[3]) else m0.z.sym
         ylab = f"{ysym} ({uy})"
+        if p.get("_log") and show in (SHOWS[1], SHOWS[3]):
+            py, ylab = 1.0, f"log₁₀|{ysym}| [{yu}]"
     ys_disp = [y / py for y in ys]
     offs, step = stacking.stack(ys_disp, 0.0, p["offset"], p.get("curve_offsets", ""),
                                 p.get("stack_auto", False) and len(items) > 1 and not p.get("ylog"))

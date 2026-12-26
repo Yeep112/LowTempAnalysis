@@ -894,7 +894,7 @@ def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smoot
     if origin:
         note = "\n".join(x for x in (origin_note(m.slow.sym, origin / ps, us), note) if x)
     return View((m.slow.values - origin) / ps, m.fast.values / pf, m.z.values / pz,
-                f"{s_sym} ({us})", f"{m.fast.sym} ({uf})", f"{m.z.sym} ({uz})",
+                f"{s_sym} ({us})", f"{m.fast.sym} ({uf})", f"{m.z.sym} ({uz})" if uz else m.z.sym,
                 ps, pf, pz, origin, note, m, state, suggest, revert)
 
 
@@ -1265,7 +1265,36 @@ def _display_cap(Z, cap=MAP_CAP):
         return np.nanmean(Z[:n0, :n1].reshape(n0 // k0, k0, n1 // k1, k1), axis=(1, 3))
 
 
-def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
+def log_after(D, label, signed=False):
+    """微分（或量測值）算完之後才取 log₁₀（v2.160.0）→ (log 過的, 新的名稱, 取不了 log 的格子)。
+    signed：本來就有正有負的（二次微分…）取絕對值；dV/dI 不取絕對值，≤ 0 的格子（雜訊）取不了 log。"""
+    D = np.asarray(D, float)
+    val = np.abs(D) if signed else D
+    under = np.isfinite(D) & ~(val > 0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = np.log10(np.where(val > 0, val, np.nan))
+    name, _, unit = str(label).partition(" (")
+    name = f"|{name}|" if signed else name
+    unit = unit.rstrip(")")
+    return out, f"log$_{{10}}$({name} [{unit}])" if unit else f"log$_{{10}}$({name})", under
+
+
+def noise_floor(D, vlim):
+    """log₁₀(dV/dI) 色階的自動下限（v2.160.0）→ (新的 vlim, 雜訊 3σ 或 None)。
+    超導區的 dV/dI 是 0 附近的雜訊，有正有負；取 log 後正的那一半會變成一片亂點，看起來像有結構。
+    負的那一半的大小就是雜訊：σ = 1.4826 × 中位數。比 3σ 小的塗成最低的顏色；只改色階，數字、切線不變。"""
+    D = np.asarray(D, float)
+    neg = -D[np.isfinite(D) & (D < 0)]
+    if vlim[0] is None or len(neg) < max(20, 0.01 * np.isfinite(D).sum()):
+        return vlim, None
+    s3 = 3 * 1.4826 * float(np.median(neg))
+    lo = float(np.log10(s3)) if s3 > 0 else -np.inf
+    if not vlim[0] < lo < vlim[0] + 0.8 * (vlim[1] - vlim[0]):      # 雜訊蓋過大半的色階：不動
+        return vlim, None
+    return AutoLim((lo, vlim[1])), s3
+
+
+def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel, under=None):
     """畫色圖並掛上給滑鼠讀值用的資料。
     規則網格用 imshow（大色圖畫、縮放、重畫快約 5 倍），不規則的才用 pcolormesh。"""
     from ..core import repair as RP
@@ -1273,10 +1302,16 @@ def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
     if RP.MAP_HOOK is not None:                       # v2.139.0：⌫ 修 noise「只有這張圖」（先改好再畫，切線、滑鼠讀值才一樣）
         Z, mkey = RP.MAP_HOOK(Z)
     vlim = centered(vlim, cmap)                       # v2.81.0：雙色色盤 + 有正有負 → 0 在正中間
+    shown = Z
+    if under is not None and np.any(under) and np.shape(under) == np.shape(Z):
+        # v2.160.0：dV/dI ≤ 0（零電阻附近的雜訊）取不了 log：色圖塗成最低的顏色。留白的話 hot 這種色盤會看成最高的
+        fin = np.asarray(Z, float)[np.isfinite(np.asarray(Z, float))]
+        low = vlim[0] if vlim[0] is not None else (float(fin.min()) if len(fin) else 0.0)
+        shown = np.where(under & ~np.isfinite(np.asarray(Z, float)), low, Z)
     reg = regular_grid(X, Y)
     if reg is not None:
         xs, ys, dx, dy = reg
-        Zp = np.asarray(Z, float)
+        Zp = np.asarray(shown, float)
         if dx < 0:                                      # 由大往小掃 → 翻過來，軸的方向維持由小到大
             xs, Zp, dx = xs[::-1], Zp[::-1], -dx
         if dy < 0:
@@ -1286,7 +1321,7 @@ def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel):
                          vmin=vlim[0], vmax=vlim[1],
                          extent=(xs[0] - dx / 2, xs[-1] + dx / 2, ys[0] - dy / 2, ys[-1] + dy / 2))
     else:
-        mesh = ax.pcolormesh(X, Y, Z, cmap=cmap, shading="auto", vmin=vlim[0], vmax=vlim[1],
+        mesh = ax.pcolormesh(X, Y, shown, cmap=cmap, shading="auto", vmin=vlim[0], vmax=vlim[1],
                              rasterized=True)
     X2, Y2 = np.asarray(X, float), np.asarray(Y, float)
     if (X2.ndim == 2 and Y2.ndim == 2 and X2.shape == np.shape(Z)
@@ -1336,7 +1371,7 @@ def first_cut_x(x_axis, origin_line=False, zero_cut=False):
 
 def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_line=False,
                  cut_title="cut", show_origin=True, cut_marks=True, first_cut=True, stack=None, suggest=None,
-                 zero_cut=False):
+                 zero_cut=False, under=None):
     """色圖（左）＋ 切線面板（右）。回傳點擊處理函式（左鍵加切線、右鍵刪除）或 None。
     labels = (x 軸, y 軸, z 軸)
     suggest：只掃一邊、沒有平移時「切換電流最大的位置」（建議的 B₀）：色圖上畫點虛線，按「對準 B₀」之前就看得到
@@ -1350,7 +1385,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
     else:
         ax = fig.add_subplot(111)
         ax_cut = None
-    add_map(fig, ax, X, Y, Z, cmap, vlim, zl)
+    add_map(fig, ax, X, Y, Z, cmap, vlim, zl, under=under)
     ax.set_xlabel(xl)
     ax.set_ylabel(yl)
     if title:

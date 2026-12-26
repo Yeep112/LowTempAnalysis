@@ -4645,6 +4645,87 @@ def check_postproc_sweeps():
     return "、".join(out)
 
 
+def check_log_last():
+    """v2.160.0（使用者 2026-12-26「先微分再取 log」「不是 dlogV/dI」）：log₁₀ 永遠最後取。
+    每個功能都開著 log₁₀ 畫一次：不能出現 dlog…；微分色圖 = 微分的 log₁₀；沒有微分的 = log₁₀|V|；算 Ic、電阻的數字和沒開 log 一樣。"""
+    import re
+    from matplotlib.figure import Figure
+    from .core import logorder as LO, pipeline as PL
+    from .core.db import QDB
+    from .core.registry import Item, defaults_for, load_analyses
+    LOG = [{"key": "log", "on": True, "floor": "1e-15"}]
+    d = TMP.mkdtemp("lta_loglast_")
+    n = {LO.KEEP: 0, LO.AFTER: 0, LO.DROP: 0}
+    try:
+        runs = make_db(os.path.join(d, "a.db"), seed=3)
+        db = QDB(os.path.join(d, "a.db"))
+
+        def draw(a, ids, steps, **kw):
+            its = [Item(db.load(r), f"run {r}", f"C{k}", steps=steps) for k, r in enumerate(ids if a.multi else ids[:1])]
+            q, kind = LO.apply(a, its, dict(defaults_for(a, its), **kw))
+            if a.compute is not None:
+                q = dict(q, _data=a.compute(its, dict(q), lambda *x: None))
+            fig = Figure()
+            return fig, a.func(fig, its, q), kind
+
+        def words(fig):
+            return [t.replace("$", "").replace("_{10}", "₁₀") for ax in fig.axes for t in (ax.get_xlabel(), ax.get_ylabel(), ax.get_title())]
+
+        def images(fig):
+            return [np.ma.filled(np.ma.asarray(im.get_array(), float), np.nan) for ax in fig.axes for im in ax.images if im.get_array().ndim == 2]
+        reg = load_analyses()
+        for cat, ids in (("1D", runs["iv"][:2]), ("2D", runs["map"][:1]), ("2D", runs["gate"][:1])):
+            for a in reg[cat]:
+                if not a.accepts(db.info(ids[0])):
+                    continue
+                try:
+                    f0, r0, _k = draw(a, ids, [])
+                except ValueError:                            # 這組假資料這個功能本來就畫不出來（例如要好幾個溫度）
+                    continue
+                f1, r1, kind = draw(a, ids, LOG)
+                bad = [w for w in words(f1) if re.search(r"[d∂]\S{0,2}\s*\|?log", w)]
+                assert not bad, (a.name, bad)
+                n[kind] += 1
+                if kind == LO.DROP:
+                    assert r1.text == r0.text, (a.name, "算 Ic、電阻的功能不能用 log 過的 V")
+        cm = {a.name: a for a in reg["2D"]}
+        dmap, zmap = (next(a for nm, a in cm.items() if nm.startswith(k)) for k in ("色圖（微分", "色圖（量測值）"))
+        ids = runs["map"][:1]
+        D, L = images(draw(dmap, ids, [])[0])[0], images(draw(dmap, ids, LOG)[0])[0]
+        f_, _r, _k = draw(dmap, ids, LOG)
+        assert any(w.startswith("log₁₀(dV/dI") for w in words(f_)), words(f_)
+        pos = np.isfinite(D) & (D > 0)
+        assert pos.sum() > 100 and np.allclose(L[pos], np.log10(D[pos])), "要是微分的 log₁₀"
+        neg = np.isfinite(D) & ~(D > 0)
+        im = next(im for ax in f_.axes for im in ax.images)
+        assert not neg.any() or np.allclose(L[neg], im.get_clim()[0]), "取不了 log 的格子要是最低的顏色，不是留白"
+        # 色階下限 = 雜訊的 3σ（已知答案）：超導區整片最低的顏色，轉變和正常態的顏色範圍不變
+        from .analysis2d._common import noise_floor
+        rng = np.random.default_rng(5)
+        S_ = np.full((60, 200), 80.0) + rng.normal(0, 2.0, (60, 200))
+        S_[:, 70:130] -= 80.0
+        lim = (np.log10(0.05), np.log10(85))
+        (lo, hi), s3 = noise_floor(S_, lim)
+        assert abs(s3 - 6.0) < 0.6 and abs(lo - np.log10(s3)) < 1e-9 and hi == lim[1], (lo, hi, s3)
+        assert (np.log10(np.abs(S_[:, 70:130])) <= lo).mean() > 0.99 and (np.log10(np.abs(S_[:, :70])) > lo).all()
+        assert noise_floor(np.abs(S_), lim) == (lim, None), "沒有負的（看不出雜訊多大）：不動"
+        chk = images(draw(dmap, ids, [], log=True)[0])[0]
+        assert np.allclose(L, chk, equal_nan=True), "log₁₀ 按鈕和「色階用 log10」要是同一張圖"
+        Z, LZ = images(draw(zmap, ids, [])[0])[0], images(draw(zmap, ids, LOG)[0])[0]
+        ok = np.isfinite(Z) & (np.abs(Z) > 0)
+        gap = LZ[ok] - np.log10(np.abs(Z[ok]))
+        assert np.ptp(gap) < 1e-6 and abs(gap.mean() - round(gap.mean())) < 1e-6, "沒有微分的要是 log₁₀|V|（差一個單位的次方）"
+        # 資料處理裡自己排成 log → 微分：換成微分 → log
+        a1 = next(a for a in reg["1D"] if a.func.__module__.endswith(".curve"))
+        st, kind, _o = LO.split(a1, LOG + [{"key": "deriv", "on": True}])
+        assert [x["key"] for x in st] == ["deriv", "log"] and kind == LO.KEEP, st
+        assert PL.QUICK_RANK[-1] == "log"
+    finally:
+        TMP.remove(d)
+    assert min(n.values()) >= 2, n
+    return f"量測值取 log {n[LO.KEEP]} 個、微分完才取 {n[LO.AFTER]} 個、不取 {n[LO.DROP]} 個"
+
+
 def check_empty_run():
     """v2.149.0（使用者 2026-12-25 的錯誤記錄：選了正在量、還沒有點的 run）：曲線不能丟出 numpy 的英文錯誤；
     和有資料的一起選時，有資料的照畫、沒有的那一筆寫「還沒有資料點」；全部都沒有 → 一句看得懂的話。"""
@@ -12249,6 +12330,26 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _h40d, _r40d, _ = _WB40.table(app, "raw")
                 _z40 = next(im_ for ax_ in app.fig.axes for im_ in list(ax_.images) + list(ax_.collections) if hasattr(im_, "_lta_mapkey")).lta_grid
                 assert len(_r40d) == len(_z40[1]) and len(_h40d) == len(_z40[0]) + 1, "色圖 = 橫軸 × 縱軸的矩陣，不含切線"
+                # v2.160.0（使用者 2026-12-26）：log₁₀ 按下去 = 先微分再取 log；和勾「色階用 log10」同一張圖；沒有微分的 = log₁₀|V|
+                app.set_pipeline({"on": False, "scope": "全部", "steps": []})
+                _WB40.press(app, "log")
+                _plot_done()
+                _lab40 = lambda: " ".join(ax_.get_ylabel() for ax_ in app.fig.axes).replace("$", "").replace("_{10}", "₁₀")      # noqa: E731
+                _img40 = lambda: np.ma.filled(np.ma.asarray(next(im_ for ax_ in app.fig.axes for im_ in ax_.images).get_array(), float), np.nan)      # noqa: E731
+                assert "log₁₀|" in _lab40() and "()" not in _lab40(), _lab40()
+                app.features.select("色圖（微分 dZ/dF）+ 點擊切線")
+                _plot_done()
+                assert "log₁₀(dV/dI" in _lab40() and "dlog" not in _lab40() and "log₁₀|" not in _lab40(), _lab40()
+                assert app._params()["log"] is False, "使用者自己的「色階用 log10」不能被改掉"
+                _one40 = _img40()
+                _WB40.set_ylog(app, True)
+                _plot_done()
+                assert not _WB40.PL.quick_state(app._pipeline, "2D")["log"] and np.allclose(_one40, _img40(), equal_nan=True), "兩個開關要是同一張圖"
+                _WB40.press(app, "log")
+                app.features.select("切換電流 Ic vs B（磁場）")
+                _plot_done()
+                assert app.result.text.startswith("log₁₀ 沒有套用") and "log" not in app.proc_tags(), app.result.text[:80]
+                _WB40.press(app, "log")
             finally:
                 from .core import repair as _RP40
                 _RP40.clear()
@@ -14631,6 +14732,7 @@ def main(gui=True, log=print, only=None):
         rep.check("轉折點：從 X = 0 往外第一個斜率改變量最大的點（對照已知答案）", check_kink)
         rep.check("再處理：再微分 / 取 log / 絕對值 / 平滑（對照已知答案）", check_postproc)
         rep.check("再處理：上下掃比較、降溫曲線（來回掃、R(T)）", check_postproc_sweeps)
+        rep.check("log₁₀ 永遠最後取（每個功能：先微分再 log、不會出現 dlog）", check_log_last)
         rep.check("整套測試開始前先看電腦現在快不快（只提醒）", check_speed_note)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
         rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)

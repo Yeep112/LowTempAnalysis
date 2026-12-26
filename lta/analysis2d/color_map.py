@@ -7,7 +7,7 @@ from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OLD, D_ORDERS, load_view, derivative_view,
                       color_limits, map_with_cut, gate_x_params, gate_arrays, convert_view, gate_cards,
-                      bg_sub_param, bg_on, shift_actions, shift_tag, B0_SECTION, cross_param, b0_status)
+                      bg_sub_param, bg_on, shift_actions, shift_tag, B0_SECTION, cross_param, b0_status, log_after, noise_floor)
 
 COMMON = [
     P("shift", "以切換電流最大處為慢軸原點（B₀）", False, raw=False, tag="B − B₀", conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
@@ -157,24 +157,27 @@ def _deriv_map(fig, items, p, axis, order):
     S, F, D, s_label, f_label, sw = _swap(p, S, F, D, s_label, f_label)
     ax_r = D_AXES_OLD.get(axis, axis)
     signed = order == D_ORDERS[1] or axis == "gate" or ax_r in ("slow", D_AXES[1])   # 會有正負號的微分
-    if p["log"]:
-        with np.errstate(divide="ignore", invalid="ignore"):   # 二次微分、沿慢軸的微分有正負號 → 取絕對值
-            D = np.log10(np.where(np.abs(D) > 0, np.abs(D), np.nan) if signed else np.where(D > 0, D, np.nan))
-        name, _, unit = dlabel.partition(" (")
-        name = f"|{name}|" if signed else name
-        dlabel = f"log$_{{10}}$({name} [{unit.rstrip(')')}])" if unit else f"log$_{{10}}$({dlabel})"
-    on_click = map_with_cut(fig, S, F, D, (s_label, f_label, dlabel), p["cmap"],
-                            color_limits(D, p["range"], p["vmin"], p["vmax"]), p["cut"],
+    under, raw, s3 = None, D, None
+    if p["log"]:                                         # 微分完才取 log；二次微分、沿慢軸的微分有正負號 → 取絕對值
+        D, dlabel, under = log_after(D, dlabel, signed)
+    vlim = color_limits(D, p["range"], p["vmin"], p["vmax"])
+    if under is not None and not signed and p["range"] == RANGES[0]:
+        vlim, s3 = noise_floor(raw, vlim)
+    on_click = map_with_cut(fig, S, F, D, (s_label, f_label, dlabel), p["cmap"], vlim, p["cut"],
                             title=f"run {it.run_id}{shift_tag(v)}" + ("（X、Y 對調）" if sw else ""),
                             origin_line=bool(v.origin) and not sw, cut_title=dlabel.split(" (")[0],
                             show_origin=p.get("aux_b0line", False), cut_marks=p["cut_marks"],
                             first_cut=p["first_cut"], stack=_stack(p), suggest=None if sw else _suggest(v),
-                            zero_cut=_zero_cut(v, sw))
+                            zero_cut=_zero_cut(v, sw), under=under)
     _mark_last(fig, S_last, sw)
     _sym_ylim(fig, p, sw)
     if p.get("positive_only") and fig.axes:
         (fig.axes[0].set_xlim(left=0) if sw else fig.axes[0].set_ylim(bottom=0))
-    note = "\n".join(x for x in (grid, v.note, gnote) if x)
+    low = f"{int(under.sum())} 格的微分 ≤ 0（雜訊）取不了 log：色圖塗成最低的顏色、切線上空著" \
+        if under is not None and under.any() else ""
+    if s3:
+        low += f"\n色階下限 = 雜訊的 3σ（{s3:.3g} {dlabel.rsplit('[', 1)[-1].split(']')[0]}），比這個小的都塗成最低的顏色；要看全部：色階範圍選「{RANGES[1]}」"
+    note = "\n".join(x for x in (grid, v.note, gnote, low) if x)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{note}",
                   on_click=on_click, curves=getattr(on_click, "curve_info", None),
                   hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=shift_actions(v),

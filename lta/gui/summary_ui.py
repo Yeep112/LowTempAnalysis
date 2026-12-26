@@ -76,6 +76,7 @@ def run_one(app, tpl, rid, thumb=True, pre=None):
     from ..core.registry import Item, defaults_for
     from ..core import measurement as M
     from ..core import registry as RG
+    from ..core import logorder as LOGO
     from .. import api
     pre = pre or prepare_one(app, rid)
     info = pre["info"]
@@ -89,6 +90,7 @@ def run_one(app, tpl, rid, thumb=True, pre=None):
         it = Item(app._get_ds(int(rid)), pre["label"], "C0", steps=steps)
         p = defaults_for(a, [it])
         p.update({k: v for k, v in (tpl.get("params") or {}).items() if k in p or not str(k).startswith("_")})
+        p, _kind = LOGO.apply(a, [it], p)                  # v2.160.0：log₁₀ 永遠最後取
         keep = list(RG.PREFERRED_MEASURED)
         if tpl.get("channel"):
             RG.PREFERRED_MEASURED[:] = [tpl["channel"]]

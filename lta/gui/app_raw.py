@@ -69,7 +69,11 @@ class RawMixin:
             p = self._params(per_item=True) if params is None else params
         except Exception:
             p = {}
-        tags = PL.short_tags(self.steps_now()) + [t for t in RG.proc_tags(a, p)]
+        from ..core import logorder as LOGO
+        steps = self.steps_now()
+        if LOGO.split(a, steps, p)[1] == LOGO.DROP:          # v2.160.0：這個功能沒有取 log → 標題後面也不寫
+            steps = [st for st in steps if st.get("key") != "log"]
+        tags = PL.short_tags(steps) + [t for t in RG.proc_tags(a, p)]
         try:
             ids = [it.run_id for it in items] if items is not None else [r.run_id for r in self._selected_infos()]
             n = sum(SP.count(r) for r in ids)

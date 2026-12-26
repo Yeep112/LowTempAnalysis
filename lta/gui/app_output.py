@@ -2524,7 +2524,7 @@ class OutputMixin:
         install_ctrl_zoom(canvas, lambda: tb)
         win._lta_hover = Hover(canvas)
         try:
-            res = self._render(fig, a, self.last_items, self._params())
+            res = self._render(fig, a, self.last_items, self._plot_params())
             self._restore_cuts(res, a, self.last_items)
             from . import kinkmark, postproc
             postproc.apply(self, a, self.last_items, res, fig=fig)

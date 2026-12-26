@@ -12,7 +12,7 @@ from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
 from ..core import fitreport as FR
 from ..core.physics import fmt_pm
-from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, smooth_rows,
+from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, log_after, smooth_rows,
                       switching_current, diode_axis, current_step, gate_x_params, gate_arrays, convert_view, gate_cards,
                       subtract_background, bg_sub_param, bg_on)
 
@@ -262,9 +262,11 @@ def ic_vs_gate(fig, items, p):
     ax = fig.add_subplot(gs[0])
     ax2 = fig.add_subplot(gs[1])
     if p["left"] == "dV/dI 色圖":
-        add_map(fig, ax, S_d, F_d, D_disp, p["cmap"], color_limits(D_disp, RANGES[0]), dlabel)
+        Zs, zl, under = log_after(D_disp, dlabel) if p.get("_log") else (D_disp, dlabel, None)   # v2.160.0：只影響顏色
+        add_map(fig, ax, S_d, F_d, Zs, p["cmap"], color_limits(Zs, RANGES[0]), zl, under=under)
     else:
-        add_map(fig, ax, v.S, v.F, v.Z, p["cmap"], color_limits(v.Z, RANGES[0]), v.z_label)
+        Zs, zl, under = log_after(v.Z, v.z_label, signed=True) if p.get("_log") else (v.Z, v.z_label, None)
+        add_map(fig, ax, v.S, v.F, Zs, p["cmap"], color_limits(Zs, RANGES[0]), zl, under=under)
     ax.plot(S, Icp / v.f_scale, ".", color="cyan", ms=4, label="Ic+")
     if p["negative"]:
         ax.plot(S, Icn / v.f_scale, ".", color="lime", ms=4, label="Ic−")

@@ -19,7 +19,7 @@ import numpy as np
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis
 from ..analysis1d._common import legend_under
-from ._common import CMAPS, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, \
+from ._common import CMAPS, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, log_after, \
     to_float, B0_SECTION
 
 GROUP = "超導 × 磁場"
@@ -897,11 +897,14 @@ def ic_edges(fig, items, p):
     side = p.get("side", SIDES[0])
     want_p, want_n = side != SIDES[2], side != SIDES[1]
     S, F, D, zlabel, _sc = derivative_view(v, int(p.get("edge_smooth") or 0))
+    under = None
+    if p.get("_log"):                                    # v2.160.0：處理列的 log₁₀ 只影響色圖顏色，邊界照原本的 V 描
+        D, zlabel, under = log_after(D, zlabel)
     right = p.get("right", RIGHTS[0])
     has_right = right != RIGHTS[2]
     gs = fig.add_gridspec(1, 2 if has_right else 1, width_ratios=[1.35, 1] if has_right else [1])
     ax = fig.add_subplot(gs[0, 0])
-    add_map(fig, ax, S, F, D, p.get("cmap", "hot"), color_limits(D, p["range"], p["vmin"], p["vmax"]), zlabel)
+    add_map(fig, ax, S, F, D, p.get("cmap", "hot"), color_limits(D, p["range"], p["vmin"], p["vmax"]), zlabel, under=under)
     x = ex["S"]
     fs = v.f_scale or 1.0
     w = ex["env_w"]
@@ -1168,6 +1171,8 @@ def preview_edges(fig, it, p, vals):
     for ax, e, q, name in ((axes[0], old, run_params(p, it.info.run_id), "現在的設定"), (axes[1], ex, new, "新設定")):
         v = e["v"]
         S, F, D, zlabel, _sc = derivative_view(v, int(q.get("edge_smooth") or 0))
+        if p.get("_log"):
+            D, zlabel, _u = log_after(D, zlabel)
         add_map(fig, ax, S, F, D, p.get("cmap", "hot"), color_limits(D, p.get("range", RANGES[0]), p.get("vmin", 0),
                                                                       p.get("vmax", 1)), zlabel)
         x, fs = e["S"], v.f_scale or 1.0
