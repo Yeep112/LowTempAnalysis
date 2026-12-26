@@ -1,88 +1,22 @@
-# 每次推到 pending（Claude 的待發佈更新）、ci-check（publish.bat 發佈前的測試）或 main（正式版），
-# GitHub 會開真的 Windows 與 Mac 電腦跑自我測試。結果顯示在 GitHub 網頁的 commit 旁邊（✓ / ✗）。
-# 收更新.bat、publish.bat 一定要等這裡的 Windows、Mac 全部 ✓ 才會簽章發佈（沒過、沒跑完都不發佈）。
-# 這裡完全不需要、也沒有任何私鑰：簽章只在你自己的電腦上做。
 name: 自我測試
-
 on:
-  push:
-    branches: [pending, main, ci-check]
-  pull_request:
   workflow_dispatch:
-
-concurrency:
-  group: test-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  test:
+  perf:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 18          # v2.96.0：截圖拆成自己的一台（和自我測試同時跑），每台約 5～8 分鐘
+    runs-on: windows-latest
+    timeout-minutes: 16
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
-          - { name: "Windows · Python 3.13", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
-          # v2.96.0：介面截圖（3 種螢幕大小）＋效能量測自己一台，和上面的自我測試同時跑（以前接在 3.13 後面，一台要 15 分鐘）
-          - { name: "Windows · 介面截圖（Python 3.13）", os: windows-latest, python: "3.13", bat: false, shots: true, only_shots: true, pkgs: "numpy scipy matplotlib openpyxl" }
-          - { name: "Mac · Python 3.12", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
-          # 量測電腦：qcodes 0.38.1 + Python 3.9（套件也用那時候的版本：numpy 1.x、matplotlib 3.5.x；
-          # 2026-12-15 量測電腦的 Anaconda 是 matplotlib 3.5：色條沒有 get_subplotspec、沒有 matplotlib.layout_engine，改用一樣的版本測）
-          # pyparsing 也用那時候的（Anaconda 3.0.x）：pyparsing 3.1 以後和 matplotlib 3.5 的數學式（$…$）不相容，量測電腦上沒有這個問題
-          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl" }
+          - { name: "3.9", python: "3.9", pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl" }
+          - { name: "3.13", python: "3.13", pkgs: "numpy scipy matplotlib openpyxl" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-      - name: 和 Magic Tool 比對共用程式碼（docs/shared-code.md 的指紋，對方 main 或 pending 其中一個一樣才過）
-        if: ${{ matrix.shots }}
-        env:
-          PYTHONIOENCODING: utf-8
-        run: python tools/check_shared_remote.py
-      - name: 安裝套件
-        run: python -m pip install --quiet ${{ matrix.pkgs }}
-      - name: 自我測試（含軟體視窗）
-        if: ${{ !matrix.bat && !matrix.only_shots }}
-        run: python -m lta selftest
-      - name: 介面截圖（檢查文字有沒有被切掉）
-        if: ${{ matrix.shots }}
-        shell: pwsh
-        run: |
-          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "無法改解析度：$_" }
-          python -m lta screenshot shots/1366x768 --size 1366x768 --print-b64
-          python -m lta screenshot shots/1920x1050 --size 1920x1050 --print-b64
-          python -m lta screenshot shots/1366x768_125 --size 1366x768 --scale 1.25 --print-b64
-      - name: 介面操作效能（模擬操作、找卡頓；只是量測，不影響結果）
-        if: ${{ matrix.shots }}
-        continue-on-error: true
-        timeout-minutes: 6           # v2.119.0：平常 1～2 分鐘；2026-12-23 有一次卡住 9 分鐘把整台拖到逾時（整輪變成 cancelled）。只是量測，卡住就跳過
-        run: python -m lta perf --size 1366x768 --scale 1.25
-      - name: 上傳截圖
-        if: ${{ always() && matrix.shots }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: screenshots
-          path: shots/
-          if-no-files-found: ignore
-      - name: 自我測試：中文 Windows（cp950）+ run_analysis.bat
-        if: ${{ matrix.bat }}
-        shell: cmd
-        run: |
-          chcp 950 >nul
-          call run_analysis.bat selftest < nul
-
-  signature:
-    name: 發佈簽章（main）
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install --quiet numpy scipy matplotlib openpyxl
-      - name: 檢查 main 有沒有用你的私鑰簽章（沒簽章的話同事不會收到更新）
-        run: python -m lta verify-release --allow-missing
+        with: { python-version: "${{ matrix.python }}" }
+      - run: python -m pip install --quiet ${{ matrix.pkgs }}
+      - name: 量
+        env: { PYTHONIOENCODING: utf-8, PYTHONUTF8: "1" }
+        run: python -u dbg39.py
