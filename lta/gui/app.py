@@ -581,6 +581,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                      measure=self._measure_keep())           # v2.148.0：量測控制台開著的話，重建完開回來（引擎不關）
         self._save_sash()
         self._gc_back()
+        self._release_db()
         self._dead = True
         self._rebuilt_at = time.time()
         self._gen += 1
@@ -4098,8 +4099,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         def main_step(tries=0):
             if self._dead:
                 return
-            busy = (self._compute_job is not None or self._plot_job is not None
-                    or getattr(self, "_loading", None) or getattr(self, "_drag", None))
+            busy = self._at_work() or self._plot_job is not None or getattr(self, "_drag", None)
             if busy and tries < 20:                        # 正在算 / 畫 / 拖曳 → 晚一點再做
                 self.root.after(500, lambda: main_step(tries + 1))
                 return
@@ -10634,6 +10634,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._start_compute(a, items, params)
         else:
             self._compute_gen += 1
+            self._compute_job = None                     # 前面在背景算的被這張取代了（它會自己停，不會再回報）
             self._set_busy(None)
             self._show(a, items, params)
 
@@ -10657,6 +10658,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _load_then_plot(self, ids):
         """選到還沒讀進來的 run：先在背景讀（畫面不會卡住），讀完再畫。"""
         self._compute_gen += 1
+        self._compute_job = None                         # 前面在背景算的被取代了
         gen, db = self._compute_gen, self.db
         self._loading = gen                              # 背景讀檔中（量效能、等畫完時用）
         self._set_busy((0, len(ids), "讀取資料"))
@@ -10673,6 +10675,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                         return
                     except Exception as e:
                         self._queue.put(("status", (f"run {rid} 讀取失敗：{e}", "error")))
+                        if self._loading == gen:             # 這次不讀了（不然會一直當作「讀取中」）
+                            self._loading = None
                         return
                 self._queue.put(("progress_load", (gen, k + 1, len(ids))))
             self._queue.put(("ready_for_plot", gen))

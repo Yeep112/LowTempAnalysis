@@ -697,11 +697,17 @@ class DbMixin:
             st["run"] = True
         threading.Thread(target=self._bg_work, args=(st,), daemon=True, name="lta-preload").start()
 
+    def _at_work(self):
+        """現在有沒有正在讀要畫的資料、正在算圖。被後來的取代掉的不算：讀到一半又選了別筆時，_loading／_compute_job 會留著舊的號碼，
+        只看「是不是 None」的話背景讀檔會以為一直在忙，每一筆都白等 0.8 秒（雲端 Windows 3.9 抓到的）。"""
+        gen, job, load = self._compute_gen, self._compute_job, getattr(self, "_loading", None)
+        return (job is not None and job.get("gen") == gen) or (load is not None and load == gen)
+
     def _bg_yield(self, st):
         """讀下一筆之前：使用者正在操作（0.4 秒內有動滑鼠、按鍵）或正在算圖就先等，最多等 0.8 秒（一直動也不會完全不做）。"""
         end = time.monotonic() + 0.8
         while time.monotonic() < end and st["gen"] == self._gen and not self._dead:
-            if self._compute_job is None and getattr(self, "_loading", None) is None and time.monotonic() - Tooltip.last_user > 0.4:
+            if not self._at_work() and time.monotonic() - Tooltip.last_user > 0.4:
                 break
             time.sleep(0.03)
         time.sleep(0.002)
@@ -1201,7 +1207,7 @@ class DbMixin:
         try:
             now = time.monotonic()
             quiet = now - Tooltip.last_user
-            if quiet > 0.5 and self._compute_job is None and self._plot_job is None and getattr(self, "_loading", None) is None:
+            if quiet > 0.5 and self._plot_job is None and not self._at_work():
                 if not getattr(self, "_gc_froze", 0.0) or (getattr(self, "_gc_slow", False) and quiet > 5 and now - self._gc_froze > 60):
                     gc.unfreeze()                            # 第一次，或後來又多了很多一直在用的物件
                     gc.collect()
@@ -1227,6 +1233,12 @@ class DbMixin:
         """關軟體、換配色重建介面：回到 Python 平常的做法（舊介面的物件才收得掉）。"""
         gc.unfreeze()
         gc.set_threshold(700, 10, 10)
+
+    def _release_db(self):
+        """關軟體、重建介面：看資料庫有沒有新資料用的那條連線關掉（開著的話 Windows 上那個 .db 搬不動、刪不掉）。"""
+        dv = getattr(self, "_dv", None)
+        if dv is not None:
+            dv.close()
 
     def live_s(self):
         """量測中自動更新：每幾秒看一次資料庫（⚙ 設定、右鍵「量測中自動更新」可以改；預設 10）。"""

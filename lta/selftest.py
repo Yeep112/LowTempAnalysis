@@ -9514,6 +9514,19 @@ def run_gui_many(rep, timeout=60):
             with open(f, encoding="utf-8") as h:
                 assert os.path.basename(path) in json.load(h)
             assert os.path.exists(f + ".壞掉的"), "壞掉的檔案留一份"
+            # ⑧ 讀到一半改選別筆：舊的號碼不算在忙（以前背景讀檔會每一筆白等 0.8 秒，400 筆要五分鐘）；改選之後不留舊的
+            app._loading = app._compute_gen - 1
+            app._compute_job = {"gen": app._compute_gen - 1}
+            assert not app._at_work(), "被取代掉的讀取、計算不算在忙"
+            t_ = time.monotonic()
+            app._bg_yield(app._bg_state())
+            assert time.monotonic() - t_ < 0.5, "沒有在忙就不要等"
+            app._loading = app._compute_gen
+            assert app._at_work()
+            app._loading = None
+            app.plot()
+            pump(lambda: app._plot_job is None and not app._at_work(), "重畫")
+            assert app._compute_job is None, "畫完不能留著舊的計算"
             # ⑦ 垃圾回收：停手的時候在主執行緒做；關軟體時回到平常的做法
             Tooltip.last_user = 0.0
             app._gc_froze = 0.0
@@ -9525,14 +9538,19 @@ def run_gui_many(rep, timeout=60):
                 live.close()
             if app is not None:
                 app._gc_back()
+                app._release_db()
                 app._dead = True
                 app._per_run_flush()
             try:
                 root.destroy()
             except tk.TclError:
                 pass
+            if os.path.isdir("/proc/self/fd"):                      # Windows 上檔案還開著就刪不掉（雲端才看得到）→ Linux 直接看有沒有還開著的
+                gc.collect()
+                left = [p_ for p_ in (os.path.realpath(f"/proc/self/fd/{f_}") for f_ in os.listdir("/proc/self/fd")) if p_.startswith(os.path.realpath(path))]
+                assert not left, ("關掉之後資料庫還開著", left)
             TMP.remove(d)
-        assert gc.get_threshold() == (700, 10, 10) and gc.get_freeze_count() == 0
+        assert gc.get_threshold() == (700, 10, 10) and gc.get_freeze_count() < 1000      # （Python 3.12 自己會留幾百個）
         return f"{n} 筆：多一筆只插一列、多幾點只改一列、圖只畫一次；每一筆背景只讀一次；1D ↔ 2D 不重建"
     rep.check("軟體視窗：資料很多筆（多一筆、多幾點只動有變的）", go)
 

@@ -23,6 +23,8 @@
   - `gui/app_runs.py`：`_put_rows`／`_row_put`／`_refresh_rows` 清單只改有變的列（直接改清單的地方都要經過 `_row_put`，不然 `_rows_was` 會對不上）；縮圖改成滑鼠停在那一列才畫。
   - `gui/app.py`：`_save_per_run` 在背景寫、內容沒變不寫、先寫暫存檔再換過去、壞掉的檔案留一份；執行緒換手間隔 0.5 ms（`SWITCH_S`）。`gui/widgets.py`：功能清單每一類建好的卡片留著（`FeatureList._pages`，最多 5 頁）。
   - 測試不計時，數「做了幾件事」（`run_gui_many`、`check_db_incremental`、`LiveRun`）：和電腦快慢無關，工作量跟著總筆數變多就會被擋。
+  - 第一次推 `pending`，雲端三台 Windows 都沒過：看資料庫有沒有新資料的那條連線（`dbwatch.DataVersion`）關軟體時沒關，Windows 上開著的檔案刪不掉。`_release_db()` 在關軟體、重建介面時關掉；測試多一項「關掉之後資料庫還開著嗎」，在 Linux 上也抓得到。
+  - 同一次雲端 Windows 3.9 還抓到：讀到一半改選別筆時 `_loading`／`_compute_job` 留著舊的號碼，背景讀檔（`_bg_yield`）以為一直在忙，每一筆白等 0.8 秒。改用 `_at_work()`（只算現在這一次的），被取代的當場清掉。
 - **座標軸**（使用者 12-26 23:49「將微分過後的數據再微分一次就是二次微分，要稍微注意一下座標軸表示的正確度，同時檢查所有功能的座標軸都正確」）
   - 新檔 `lta/axischeck.py`：用有公式的假資料（V = R·(I − Ic·tanh(I/Ic))），每個功能 × 每種資料處理都畫，把圖上的數字照軸上寫的名稱、單位換回 SI 再和公式比。名稱、單位在那個檔案裡自己解讀，不用 `measurement.py` 的（不然兩邊一起錯看不出來）。
     自我測試跑常用的處理（約 20 秒），`python -m lta axes` 跑全部。**新功能、改軸名稱都要過這一關。**
