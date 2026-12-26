@@ -1,0 +1,228 @@
+"""正負對折 2D（v2.164.0，使用者 2026-12-26 的量法：同一段磁場，一張掃 0 → +I、一張掃 0 → −I）。
+
+I < 0 那一張繞 I = 0 翻過來，和 I > 0 那一張在同一個 B、同一個 |I| 比：
+  · 差的色圖 |V⁺| − |V⁻|：紅 = 正電流那邊先有電壓，藍 = 負電流那邊先有，白 = 一樣（= V 對 I 的偶部分的兩倍）
+  · Ic⁺(B)、|Ic⁻|(B) 疊在一起；虛線 = 把 |Ic⁻| 的磁場也繞 B₀ 反過來：時間反轉只要求 Ic⁺(B) = |Ic⁻|(−B)，疊得起來 = 差別是磁場造成的
+  · η(B) =（Ic⁺ − |Ic⁻|）÷（Ic⁺ + |Ic⁻|）
+也可以是一筆正負都掃的；第二張還在量也能先看（只比兩張都有的磁場）。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from ..core import measurement as M
+from ..core.registry import P, Result, analysis
+from ._common import (CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, ic_find_params, load_view, pre_order,
+                      switching_current)
+from .dynes_fulton import _ic_shared
+
+NAME = "正負對折 2D（Ic⁺、|Ic⁻| 對磁場）"
+LEFT = ["差：|V⁺| − |V⁻|（紅 = 正電流先有電壓、藍 = 負電流先有）", "接成一張（上半 I > 0、下半 I < 0）"]
+
+
+def halves(m):
+    """2D → {1: dict, -1: dict}：每個磁場的那一半，|I| 由小到大。out = 每條都是往外掃（0 → 最大）。"""
+    S = np.nanmedian(m.slow.values, axis=1)
+    out = {}
+    for side in (1, -1):
+        rows, bs, outs = [], [], []
+        for b, x, y in zip(S, m.fast.values, m.z.values):
+            k = np.isfinite(x) & np.isfinite(y) & (side * x >= 0)
+            if k.sum() < 8 or not np.isfinite(b) or np.ptp(x[k]) <= 0:
+                continue
+            u, v = np.abs(x[k]), y[k]
+            outs.append(u[-1] > u[0])
+            o = np.argsort(u, kind="stable")
+            rows.append((u[o], v[o]))
+            bs.append(float(b))
+        if len(rows) >= 3:
+            out[side] = dict(B=np.array(bs), rows=rows, out=np.mean(outs) > 0.5)
+    return out
+
+
+def combine(hp, hn, like):
+    """兩半 → 一張 −I ~ +I 的 Map2D（只留兩邊都有的磁場）；拿它去用和「Ic vs B」同一套的找 Ic。回傳 (Map2D, B, g, V⁺, V⁻) 或 None。"""
+    op, on = np.argsort(hp["B"], kind="stable"), np.argsort(hn["B"], kind="stable")
+    Bp, Bn = hp["B"][op], hn["B"][on]
+    step = min(np.median(np.abs(np.diff(np.unique(b)))) if len(np.unique(b)) > 1 else np.inf for b in (Bp, Bn))
+    pick = []
+    for i, b in enumerate(Bp):
+        j = int(np.argmin(np.abs(Bn - b)))
+        if abs(Bn[j] - b) <= 0.6 * step:
+            pick.append((i, j))
+    if len(pick) < 3:
+        return None
+    P_, N_ = [hp["rows"][op[i]] for i, _j in pick], [hn["rows"][on[j]] for _i, j in pick]
+    lo = max(np.median([r[0][0] for r in P_]), np.median([r[0][0] for r in N_]))
+    hi = min(np.median([r[0][-1] for r in P_]), np.median([r[0][-1] for r in N_]))
+    if hi <= lo:
+        return None
+    n = int(max(np.median([len(r[0]) for r in P_]), np.median([len(r[0]) for r in N_])))
+    g = np.linspace(lo, hi, max(n, 8))
+    Vp, Vn = (np.array([np.interp(g, x, y, left=y[0], right=np.nan) for x, y in rs]) for rs in (P_, N_))
+    B = np.array([Bp[i] for i, _j in pick])
+    k = 1 if lo <= 1e-3 * hi else 0                          # 0 只留一次
+    F = np.concatenate([-g[::-1], g[k:]])
+    Z = np.concatenate([Vn[:, ::-1], Vp[:, k:]], axis=1)
+    ax = lambda a, v: M.Axis(a.name, a.unit, v)      # noqa: E731
+    m = M.Map2D(ax(like.slow, np.tile(B[:, None], (1, len(F)))), ax(like.fast, np.tile(F, (len(B), 1))), ax(like.z, Z), like.mode)
+    return m, B, g, Vp, Vn
+
+
+def flip_match(B, a, b):
+    """把 b 的磁場繞 B₀ 反過來，哪個 B₀ 和 a 最合。回傳 dict(B0, curve, rms, plain) 或 None。plain = 不反過來時的差。"""
+    ok = np.isfinite(a) & np.isfinite(b)
+    if ok.sum() < 8:
+        return None
+    x, a1, b1 = B[ok], a[ok], b[ok]
+    mid, span, best = (x[0] + x[-1]) / 2, x[-1] - x[0], None
+    for c in np.linspace(mid - 0.2 * span, mid + 0.2 * span, 401):
+        q = 2 * c - x
+        m = (q >= x[0]) & (q <= x[-1])
+        if m.sum() < 0.6 * len(x):
+            continue
+        r = float(np.sqrt(np.mean((a1[m] - np.interp(q[m], x, b1)) ** 2)))
+        if best is None or r < best[0]:
+            best = (r, float(c))
+    if best is None:
+        return None
+    q = 2 * best[1] - B
+    curve = np.where((q >= x[0]) & (q <= x[-1]), np.interp(q, x, b1), np.nan)
+    return dict(B0=best[1], curve=curve, rms=best[0], plain=float(np.sqrt(np.mean((a1 - b1) ** 2))))
+
+
+def _levels(text):
+    out = []
+    for t in str(text or "").replace("，", ",").replace("、", ",").split(","):
+        try:
+            v = float(t)
+        except ValueError:
+            continue
+        if v > 0:
+            out.append(v)
+    return out[:4]
+
+
+@analysis("2D", NAME, group="超導 × 磁場", icon="⇋", order=101, multi=True, modes=("current_bias",), conditions=("field",), params=[
+    P("left", "左邊畫", LEFT[0], LEFT, tip="差：最容易看出哪個磁場、哪個電流兩邊不一樣；接成一張：和一次掃 −I ~ +I 的圖一樣"),
+    *ic_find_params(IC_METHODS[0], edge=False, tip_bg="兩半用同一個門檻。"),
+    P("steps_mV", "後面的台階也比：電壓（mV，逗號分開；空白 = 不比）", "",
+      tip="有好幾個電壓台階時，第一個 Ic 只看得到第一個台階。填台階中間的電壓，例如 1, 1.8：每個電壓各畫一對「電壓第一次到這裡的電流」"),
+    P("flipB", "虛線：把 |Ic⁻| 的磁場也反過來", True, tip="時間反轉只要求 Ic⁺(B) = |Ic⁻|(−B)。中心 B₀（殘留磁場）由軟體找最合的"),
+    P("cmap2", "接成一張時的色盤", "magma", CMAPS, active=lambda p: p.get("left") == LEFT[1], needs="左邊畫選「接成一張」",
+      tip="差的色圖固定用紅–白–藍（白 = 兩邊一樣），不受這裡影響"),
+], help="選兩張 2D：一張掃 0 → +I、一張掃 0 → −I（同一段磁場）。畫兩邊的差、Ic⁺(B) 和 |Ic⁻|(B)、η(B)，"
+        "並檢查把磁場反過來兩條疊不疊得起來。一筆正負都掃的也可以。")
+def mirror2d(fig, items, p):
+    got = [(it, halves(it.map2d())) for it in items]
+    both = [(it, h) for it, h in got if len(h) == 2]
+    lines, actions = [], []
+    if both:
+        ip = in_ = both[0][0]
+        h = both[0][1]
+    else:
+        pos, neg = [(it, h) for it, h in got if 1 in h], [(it, h) for it, h in got if -1 in h]
+        if not pos or not neg:
+            only = "正" if pos else "負"
+            raise ValueError(f"選到的只有{only}電流的：再選一張{'負' if only == '正' else '正'}電流的 2D（按住 Ctrl 點），或選正負都有掃的那一筆")
+        (ip, a), (in_, b) = min(((x, y) for x in pos for y in neg),
+                                key=lambda q: (q[0][0].T != q[1][0].T, abs(q[0][0].run_id - q[1][0].run_id)))
+        h = {1: a[1], -1: b[-1]}
+    left_out = [it.run_id for it in items if it is not ip and it is not in_]
+    comb = combine(h[1], h[-1], ip.map2d())
+    if comb is None:
+        raise ValueError("兩張沒有一樣的磁場（或電流範圍沒有重疊），沒辦法比：磁場的範圍和點數要一樣")
+    m, B, g, Vp, Vn = comb
+    v = load_view(ip)
+    odd = (pre_order(m) or 0) % 2 == 0
+    bs = B / v.s_scale
+    who = f"run {ip.run_id}" if ip is in_ else f"run {ip.run_id}（I > 0）、{in_.run_id}（I < 0）"
+    lines.append(f"{who}：{len(B)} 個磁場兩邊都有" + (f"（一張 {len(h[1]['B'])}、一張 {len(h[-1]['B'])} 個）" if len(h[1]["B"]) != len(h[-1]["B"]) else ""))
+    if h[1]["out"] != h[-1]["out"]:
+        lines.append("⚠ 一邊往外掃、一邊往回掃：切換電流和回復電流本來就不一樣大，下面的差不全是不對稱")
+    if ip is not in_ and ip.T is not None and in_.T is not None and abs(ip.T - in_.T) > 0.02 * max(ip.T, in_.T):
+        lines.append(f"⚠ 兩張的溫度不一樣（{ip.T:g} K、{in_.T:g} K）")
+    if left_out:
+        lines.append("沒有用到：run " + "、".join(str(r) for r in left_out) + "（一次比一對）")
+    note = []
+    pp = dict(p, ic_method=IC_METHODS[0]) if p.get("ic_method") == IC_EDGE_M else p
+    Icp, Icn = _ic_shared(ip, m, pp, note)
+    lines += note
+    step = float(np.median(np.diff(g)))
+    cs, cu = current_unit(np.concatenate([Icp, Icn]))
+
+    gs = fig.add_gridspec(2, 2, width_ratios=[1.35, 1], height_ratios=[1.4, 1])
+    ax, ax2 = fig.add_subplot(gs[:, 0]), fig.add_subplot(gs[0, 1])
+    ax3 = fig.add_subplot(gs[1, 1], sharex=ax2)
+    zname = v.z_label.partition(" (")[0]
+    if p.get("left", LEFT[0]) == LEFT[0]:
+        D = (Vp + Vn if odd else Vp - Vn) / v.z_scale
+        fin = np.abs(D[np.isfinite(D)])
+        top = float(np.percentile(fin, 98)) if fin.size else 1.0
+        unit = v.z_label.partition(" (")[2].rstrip(")")
+        add_map(fig, ax, np.tile(bs[:, None], (1, len(g))), np.tile(g / v.f_scale, (len(B), 1)), D, "RdBu_r", (-(top or 1.0), top or 1.0),
+                f"|{zname}⁺| − |{zname}⁻|" + (f" ({unit})" if unit else ""))
+        fname, _, fu = v.f_label.partition(" (")
+        ax.set_ylabel(f"|{fname}| ({fu}" if fu else f"|{fname}|")
+        ax.plot(bs, Icp / v.f_scale, ".", ms=3, color="k", label="Ic⁺")
+        ax.plot(bs, Icn / v.f_scale, ".", ms=3, color="#2ca02c", label="|Ic⁻|")
+    else:
+        Z = m.z.values / v.z_scale
+        add_map(fig, ax, m.slow.values / v.s_scale, m.fast.values / v.f_scale, Z, p.get("cmap2", "magma"), color_limits(Z, "自動 (1–99%)"), v.z_label)
+        ax.set_ylabel(v.f_label)
+        ax.plot(bs, Icp / v.f_scale, ".", ms=3, color="cyan", label="Ic⁺")
+        ax.plot(bs, -Icn / v.f_scale, ".", ms=3, color="lime", label="−|Ic⁻|")
+    ax.set_xlabel(v.s_label)
+    ax.legend(fontsize=7, loc="lower right")
+
+    ax2.plot(bs, Icp / cs, "o-", ms=3, lw=1.2, color="C0", label="Ic⁺")
+    ax2.plot(bs, Icn / cs, "s-", ms=3, lw=1.2, color="C1", label="|Ic⁻|")
+    extra = {}
+    for q in _levels(p.get("steps_mV")):
+        a, b = (np.array([switching_current(g, sg * V[k] if odd else V[k], q * 1e-3) for k in range(len(B))], float) for sg, V in ((1, Vp), (-1, Vn)))
+        extra[q] = (a, b)
+        ax2.plot(bs, a / cs, "-", lw=1, color="C0", alpha=0.55, label=f"到 {q:g} mV")
+        ax2.plot(bs, b / cs, "-", lw=1, color="C1", alpha=0.55, label="_nolegend_")
+        if np.isfinite(a - b).any():
+            lines.append(f"電壓到 {q:g} mV：正、負平均 {fmt_current(np.nanmean(a))}、{fmt_current(np.nanmean(b))}，平均差 {np.nanmean(a - b) / cs:+.3g} {cu}")
+    d, s = Icp - Icn, Icp + Icn
+    with np.errstate(divide="ignore", invalid="ignore"):
+        eta = np.where(s > 0, d / s, np.nan) * 100
+    cards, fl = [], None
+    if np.isfinite(d).any():
+        k = int(np.nanargmax(np.abs(d)))
+        lines.append(f"差最多：{d[k] / cs:+.3g} {cu} @ {v.s_label.partition(' (')[0]} = {bs[k]:.4g}（η = {eta[k]:+.1f} %）；每個電流點 {fmt_current(step)}")
+        cards = [("差最多", f"{d[k] / cs:+.3g} {cu}"), ("η", f"{eta[k]:+.1f} %"), ("在", f"{bs[k]:.4g} {v.s_label.partition('(')[2].rstrip(')')}")]
+        fl = flip_match(B, Icp, Icn) if p.get("flipB", True) else None
+        su = v.s_label.partition("(")[2].rstrip(")")
+        if fl:
+            b0 = fl["B0"] / v.s_scale
+            ax2.plot(bs, fl["curve"] / cs, "--", lw=1.3, color="0.35", label="|Ic⁻|，B 反過來")
+            ax3.axvline(b0, color="0.6", lw=0.9, ls=":", gid="nohover")
+            r, q = fl["rms"], fl["plain"]
+            if q <= 1.5 * step:
+                lines.append(f"兩條平均只差 {fmt_current(q)}（不到兩個電流點）：看不出不對稱")
+            elif r <= 0.5 * q:
+                lines.append(f"磁場反過來就疊得起來：平均差 {fmt_current(q)} → {fmt_current(r)}（中心 B₀ = {b0:.3g} {su}）")
+                lines.append("  = 差別會跟著磁場反號，是磁場造成的（渦旋、電流分布不均勻、或真的二極體效應都會這樣，還要再分）")
+            else:
+                lines.append(f"磁場反過來還是疊不起來：平均差 {fmt_current(q)} → {fmt_current(r)}（最合的中心 {b0:.3g} {su}）")
+                lines.append("  = 不全是磁場造成的：兩張之間溫度或磁通飄了、發熱、殘留磁通，或樣品本身就不對稱")
+    ax2.set_ylabel(f"Ic ({cu})")
+    ax2.legend(fontsize=7)
+    ax2.tick_params(labelbottom=False)
+    ax3.plot(bs, eta, "o-", ms=3, lw=1.1, color="C3")
+    ax3.axhline(0, color="0.6", lw=0.8, gid="nohover")
+    ax3.set_ylabel("η (%)")
+    ax3.set_xlabel(v.s_label)
+    if not np.isfinite(Icp).any() or not np.isfinite(Icn).any():
+        lines.append("有一邊找不到切換點：到「切換電流怎麼找」調門檻，或改用「斜率變化最大」")
+    ue = cu.replace("μ", "u")
+    head = [v.s_label, f"Ic+ ({ue})", f"|Ic-| ({ue})", f"Ic+ - |Ic-| ({ue})", "eta (%)"] + ([f"|Ic-| flipped B ({ue})"] if fl else [])
+    tab = [[bs[i], Icp[i] / cs, Icn[i] / cs, d[i] / cs, eta[i]] + ([fl["curve"][i] / cs] if fl else []) for i in range(len(B))]
+    for q, (a, b) in extra.items():
+        head += [f"I+ at {q:g} mV ({ue})", f"|I-| at {q:g} mV ({ue})"]
+        for i, r in enumerate(tab):
+            r += [a[i] / cs, b[i] / cs]
+    return Result(text="\n".join(lines), cards=cards, actions=actions, export={"Ic": (head, tab)},
+                  hint="左：紅 = 正電流那邊先有電壓、藍 = 負電流那邊先有；右上虛線和藍線疊在一起 = 差別是磁場造成的；右下 η(B)")

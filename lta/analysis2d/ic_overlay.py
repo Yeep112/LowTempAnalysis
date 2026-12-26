@@ -21,7 +21,8 @@ from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, c
                       fraunhofer_rep, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable, threshold_too_high,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
-                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params, origin_note, resolve_threshold)
+                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params, origin_note, resolve_threshold,
+                      IC_THERMAL, thermal_rows, thermal_text)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -76,7 +77,7 @@ def _label(fmt, it):
     return lab or (f"#{it.run_id} {gate}".strip() if gate else str(it.label))
 
 
-def _item_ic(it, p, why=None, alt=None, high=None):
+def _item_ic(it, p, why=None, alt=None, high=None, heat=None):
     """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。why（list）：門檻法判斷不了這筆時加上原因（背景電阻…）。
     alt（list）：比較模式時加上另一種（有扣 ↔ 沒扣背景）的 (Ic+, |Ic−|)。"""
     if p.get("ic_method") == EDGE_M:                                  # 描邊：和「描出 Ic 邊界」同一套
@@ -125,6 +126,12 @@ def _item_ic(it, p, why=None, alt=None, high=None):
                 got = None
             if got and not auto_thr:
                 high.append((it.run_id, got))
+    if not zo and p.get("ic_method") == IC_THERMAL:                  # v2.164.0
+        fit = thermal_rows(IC_THERMAL, I, m.z.values, Icp, neg)
+        if fit and fit["ok"]:
+            Icp, Icn = fit["p"], fit["n"]
+        if heat is not None:
+            heat.append((it.run_id, fit))
     return np.asarray(S, float), Icp, Icn, m.slow
 
 
@@ -195,9 +202,9 @@ def ic_overlay(fig, items, p):
     from ..core.registry import HIDDEN_PARAMS
     thrm = not is_slope_method(method) and method != EDGE_M          # 電壓門檻（描邊、斜率法沒有門檻）
     compare = bool(p.get("bg_compare")) and thrm and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
-    data, notes, whys, alts, highs = [], [], [], ([] if compare else None), []
+    data, notes, whys, alts, highs, heats = [], [], [], ([] if compare else None), [], []
     for it in items:
-        S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts, highs)
+        S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts, highs, heats)
         if ax_s.unit != m0.slow.unit:
             notes.append(f"run {it.run_id} 慢軸單位是 {ax_s.unit}，和第一筆（{m0.slow.unit}）不同，照數字直接畫")
         x = S / ps
@@ -353,6 +360,7 @@ def ic_overlay(fig, items, p):
     bg = bg_on(p) and thrm
     lines = [f"判斷方式：{method}" + ("" if not thrm else
                                     f"（門檻 {float(p.get('thr') or 0):g} mV" + ("，已扣背景 V − R·I" if bg else "") + "）")]
+    lines += [f"run {r}：" + thermal_text(f) for r, f in heats]
     lines += cmp_text
     actions = []
     if whys:                                       # 門檻法判斷不了的筆（μV 訊號、超導段有背景電阻）→ 一鍵改法

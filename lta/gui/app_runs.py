@@ -249,13 +249,14 @@ class RunsMixin:
                 t = tok.lower()
                 runs = [r for r in runs if t in r.exp_name.lower() or t in r.kind.lower()
                         or t in r.mode_short.lower() or t in self._mode_compact(r).lower()]
-        from ..core.runfilter import voltage_settings
+        from ..core.runfilter import voltage_settings, field_settings
         col, desc = self._sort
         keyf = {"mk": lambda r: ({"star": 0, None: 1, "x": 2}.get(marks.get(r.run_id), 1), r.run_id),
                 "run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
                 "pts": lambda r: r.n_points, "mode": lambda r: r.mode_short, "time": lambda r: r.start,
                 "step": lambda r: self._step_key(r),
                 "gv": lambda r: (not voltage_settings(r.exp_name), [v for _k, v in voltage_settings(r.exp_name)], r.run_id),
+                "B": lambda r: ([(f[1], f[0]) for f in field_settings(r.exp_name)] or [(0.0, "")], r.run_id),
                 "name": lambda r: r.exp_name,
                 "rng": lambda r: self._range_key(r, 0), "rng2": lambda r: self._range_key(r, 1),
                 "snap": lambda r: self._snap_key(r.run_id),
@@ -363,6 +364,9 @@ class RunsMixin:
     @staticmethod
     def _fmt_step(st, unit):
         p_, u_ = M.si_scale([st], unit)
+        if unit and st / p_ >= 999.5:                    # 1600 nA → 1.6 μA（不要寫成 1.6e+03 nA）
+            p_, pre = next(((q, s_) for q, s_ in reversed(M._PREFIXES) if st / q >= 0.9995), M._PREFIXES[-1])
+            u_ = pre + unit
         return f"{st / p_:.3g} {u_}".strip()
 
     def run_steps_2d(self, r):
@@ -446,7 +450,7 @@ class RunsMixin:
             if v is None:
                 v = fw[key] = font.measure(text)
             return v
-        for c in ("mode", "T", "gv", "rng", "step", "rng2", "pts", "dur", "tags"):
+        for c in ("mode", "T", "B", "gv", "rng", "step", "rng2", "pts", "dur", "tags"):
             if c not in cols or c in mine:              # 自己拉過的欄寬照你的
                 continue
             k = cols.index(c)
@@ -464,13 +468,17 @@ class RunsMixin:
         h1, h2 = self.RANGE_HEADS.get(kind, ("掃描範圍", None))
         self.tree.heading("rng", text=h1)
         # 名稱裡有固定的電壓（BG_26=20V、TG=-3V）時多一欄「閘極」：一眼看出每筆是哪個電壓（可以排序）
-        from ..core.runfilter import voltage_settings
+        from ..core.runfilter import voltage_settings, field_settings
         gv = any(voltage_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False
         sc = self.snap_col()
-        cols = ["mk", "run", "pts", "mode", "T"] + (["gv"] if gv else []) + ["rng"] + (["step"] if not h2 else []) + (["rng2", "step"] if h2 else []) \
+        bf = any(field_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False      # v2.164.0：有一筆寫了磁場就多一欄
+        self._has_B = bf
+        cols = ["mk", "run", "pts", "mode", "T"] + (["B"] if bf else []) + (["gv"] if gv else []) + ["rng"] + (["step"] if not h2 else []) + (["rng2", "step"] if h2 else []) \
             + (["snap"] if sc else []) + ["time", "dur", "tags"] + (["cd"] if self._cooldowns() else []) + ["name"]
         off = self.tree_cols_off()
         cols = [c for c in cols if c not in off]
+        from ..core.runfilter import OMIT
+        self.tree.heading("name", text="實驗描述" + ("（有省略）" if any(k in self.desc_omit() for k in OMIT) else ""))
         if h2:
             self.tree.heading("rng2", text=h2)
         if sc:
@@ -504,7 +512,7 @@ class RunsMixin:
                     hidden.append(drop)
             rest = avail - sum(width(c) for c in cols if c != "name") - 4
             try:
-                self.tree.column("name", width=max(rest, name_min))
+                self.tree.column("name", width=max(rest, name_min, self._desc_need()))      # 放不下就左右捲：捲到底一定看得到最後一個字（v2.164.0）
             except Exception:
                 _swallowed()
         self._tree_hidden = hidden
@@ -520,9 +528,13 @@ class RunsMixin:
         try:
             import tkinter.font as tkfont
             f = tkfont.Font(font=ttk.Style().lookup("Treeview", "font") or "TkDefaultFont")
-            names = [self.tree.set(i, "name") for i in self.tree.get_children()[:400]]
-            longest = max(names, key=len) if names else ""
-            return f.measure(longest) + T.px(16)
+            rows = self.tree.get_children()
+            key = (len(rows), rows[:1], rows[-1:], str(f.actual()), tuple(sorted(self.desc_omit())), getattr(self, "_fill_n", 0))
+            old = getattr(self, "_desc_need_was", None)
+            if old is None or old[0] != key:             # 字最多的幾個量寬度（全部的列都看；以前只看前 400 筆，後面的會被切）
+                names = sorted({self.tree.set(i, "name") for i in rows}, key=len)[-12:]
+                old = self._desc_need_was = (key, max([f.measure(t) for t in names] or [0]) + T.px(24))
+            return old[1]
         except Exception:
             return T.px(150)
 
@@ -569,7 +581,9 @@ class RunsMixin:
         for ax_name in (m, o):
             if ax_name and rg.get(ax_name):
                 lines.append(f"{M.plain(M.symbol(ax_name, r.units.get(ax_name, '')))}：{self._fmt_range(rg[ax_name], r.units.get(ax_name, ''))}")
-        from ..core.runfilter import voltage_text
+        from ..core.runfilter import voltage_text, field_text
+        if field_text(r.exp_name):
+            lines.append(f"名稱裡的磁場：{field_text(r.exp_name)}")
         if voltage_text(r.exp_name):
             lines.append(f"名稱裡的電壓：{voltage_text(r.exp_name)} V")
         st_ = self._step_tip(r)
@@ -817,8 +831,9 @@ class RunsMixin:
         return self._nav_runs(step)
 
     def _fill_tree(self):
-        from ..core.runfilter import voltage_text
+        from ..core.runfilter import voltage_text, field_text, shorten
         self._apply_range_columns()
+        omit, self._fill_n = self.desc_omit(), getattr(self, "_fill_n", 0) + 1
         # 篩選（只看 ⭐、藏 ✗、搜尋框）藏起來的選取先記著，取消篩選時選回來
         held = getattr(self, "_held_sel", set())
         keep = set(self.tree.selection()) | held
@@ -843,9 +858,9 @@ class RunsMixin:
                     + (" △" if self.run_health(r) else "") + (" ⇄" if getattr(r, "raw_units", None) else "")
             self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
                              values=(self.MARK_TEXT.get(mark, ""), r.run_id, self._pts_cell(r, live_id), mode_txt, T_txt,
-                                     voltage_text(r.exp_name),
+                                     field_text(r.exp_name) or "—", voltage_text(r.exp_name),
                                      rng, self._step_cell(r), rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
-                                     r.start[5:16], self.tag_prefix(r.run_id) + self.desc_shown(r),
+                                     r.start[5:16], self.tag_prefix(r.run_id) + shorten(self.desc_shown(r), omit),
                                      self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or []),
                                      self.cooldown_text(r)))
         again = [i for i in keep if self.tree.exists(i)]
@@ -1090,12 +1105,20 @@ class RunsMixin:
         hidden = set(getattr(self, "_tree_hidden", None) or ())
         self._cols_vars = []
         for c, hd in self._tree_heads.items():
-            if c in self.TREE_COL_FIXED or c in ("gv", "rng2", "snap"):
+            if c in self.TREE_COL_FIXED or c in ("gv", "rng2", "snap") or (c == "B" and not getattr(self, "_has_B", False)):
                 continue                                 # 依資料自動出現的欄不在這裡選
             v = tk.BooleanVar(value=c not in off)
             self._cols_vars.append(v)
             m.add_checkbutton(label=hd + ("（視窗太窄先收起來了：再勾一次就一直顯示）" if c in hidden else ""), variable=v,
                               command=lambda c=c, v=v, h=c in hidden: self.set_tree_col(c, True if h else v.get()))
+        from ..core.runfilter import OMIT                # v2.164.0（使用者「看要忽略甚麼的都可以」）：描述裡不想看到的部分
+        sub, om = tk.Menu(m, tearoff=0), self.desc_omit()
+        for k, (nm, ex) in OMIT.items():
+            v = tk.BooleanVar(value=k in om)
+            self._cols_vars.append(v)
+            sub.add_checkbutton(label=f"{nm}（{ex}）", variable=v, command=lambda k=k, v=v: self.set_desc_omit(k, v.get()))
+        m.add_cascade(label="描述裡省略哪些", menu=sub)
+        m._omit_menu = sub
         m.add_separator()
         n_empty = sum(1 for r in self._bucket_runs() if self.run_is_empty(r))
         hv = tk.BooleanVar(value=bool(self.gui_settings.get("hide_empty")))
@@ -1104,6 +1127,20 @@ class RunsMixin:
         m.add_command(label="欄寬回到自動", command=self.reset_col_widths)
         self._cols_menu = m                             # 測試用
         return m
+
+    def desc_omit(self):
+        """清單的描述裡省略哪些部分（runfilter.OMIT 的 key）。"""
+        return set(self.gui_settings.get("desc_omit") or ())
+
+    def set_desc_omit(self, key, on):
+        """描述裡省略接點／溫度／磁場／閘極：只有清單的那一欄變短（滑鼠提示、下面那一行、複製照樣是完整的）。記住。"""
+        om = self.desc_omit()
+        (om.add if on else om.discard)(key)
+        self.gui_settings["desc_omit"] = sorted(om)
+        ST.save_settings(self.gui_settings)
+        self._fill_tree()
+        from ..core.runfilter import OMIT
+        self.status("描述裡省略：" + "、".join(OMIT[k][0] for k in OMIT if k in om) + "（滑鼠停在那一筆看完整的）" if om else "描述顯示完整的", "ok")
 
     def set_hide_empty(self, on):
         """清單藏起還沒有資料點的 run（變淡的那些；正在量的那一筆照樣顯示）。記住。"""

@@ -4,6 +4,7 @@
     cond.match(exp_name, T_K) → True / False
 """
 import re
+from functools import lru_cache
 
 _NUM = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _TOKEN = re.compile(rf"^([A-Za-z][A-Za-z0-9]*)(?:_\d+)?\s*=\s*({_NUM})?\s*(?:(?:\.\.|~|:)\s*({_NUM})?)?\s*([a-zA-Zμ]*)$")
@@ -16,8 +17,8 @@ def _scale(unit):
 
 
 class ValueCondition:
-    def __init__(self, key, lo, hi, exact):
-        self.key, self.lo, self.hi, self.exact = key, lo, hi, exact
+    def __init__(self, key, lo, hi, exact, unit=""):
+        self.key, self.lo, self.hi, self.exact, self.unit = key, lo, hi, exact, unit
 
     def _ok(self, v):
         if v is None:
@@ -42,6 +43,14 @@ class ValueCondition:
             if T_K is not None:
                 return self._ok(float(T_K))
             return any(self._ok(v) for v in self.values(exp_name))
+        ax = _FIELD_KEY.fullmatch(self.key)
+        if ax:                                             # v2.164.0：By=-2.5mT、B=-5..5（沒寫單位 = 照名稱裡寫的那個數字）；沒寫磁場的 = 0
+            got = field_settings(exp_name)
+            axis = ax.group(1).lower()
+            hit = [f for f in got if not axis or f[0] == axis]
+            if hit:
+                return any(self._ok(f[1] if self.unit else f[2]) for f in hit)
+            return not got and self._ok(0.0)
         return any(self._ok(v) for v in self.values(exp_name))
 
 
@@ -60,10 +69,10 @@ def value_condition(token):
     lo = float(a) * sc if a is not None else None
     hi = float(b) * sc if b is not None else None
     if not rng:
-        return ValueCondition(key, lo, lo, True)
+        return ValueCondition(key, lo, lo, True, unit)
     if lo is not None and hi is not None and lo > hi:
         lo, hi = hi, lo
-    return ValueCondition(key, lo, hi, False)
+    return ValueCondition(key, lo, hi, False, unit)
 
 
 _UNITS_TEXT = "V、mV、K、mK、T、mT、A、mA、μA、nA"
@@ -113,6 +122,52 @@ def voltage_settings(name):
 def voltage_text(name):
     """清單的「閘極」欄：'BG=20, TG=−15'（V；沒有就空字串）。"""
     return ", ".join(f"{k}={v:g}".replace("-", "−") for k, v in voltage_settings(name))
+
+
+# ---------------------------------------------------------------- 名稱裡固定的磁場（v2.164.0，使用者 2026-12-26：掃 IV 時停在某個磁場）
+_FIELD_KEY = re.compile(r"[Bb]_?([xyzXYZ]?)")
+_FSET = re.compile(rf"(?<![A-Za-z0-9])B_?([xyzXYZ]?)[_\s=]*({_NUM})\s*(mT|uT|μT|µT|kG|T|G|Oe)(?![A-Za-z])(?!\s*_?(?:to(?![A-Za-z])|→|~|->|\.\.))")
+_FSCALE = {"T": 1.0, "mT": 1e-3, "uT": 1e-6, "μT": 1e-6, "µT": 1e-6, "kG": 0.1, "G": 1e-4, "Oe": 1e-4}
+
+
+@lru_cache(maxsize=4096)
+def field_settings(name):
+    """名稱裡固定的磁場：'IV_I+_1, …, T_2.4k, By_-2.5mT, I+_I-' → (('y', -0.0025, -2.5, 'mT'),)：(方向, T, 寫的數字, 寫的單位)。
+    只寫方向（By）、寫的是範圍（By_-2mT_to_2mT，掃磁場）、沒寫單位的不算。"""
+    out = []
+    for ax, num, unit in _FSET.findall(str(name or "").replace("−", "-")):
+        v = float(num)
+        out.append((ax.lower(), v * _FSCALE[unit], v, unit.replace("µ", "μ").replace("uT", "μT")))
+    return tuple(out)
+
+
+def field_text(name):
+    """清單的「磁場」欄：'By −2.5 mT'；名稱裡沒寫 = 沒有磁場 → ''。"""
+    return ", ".join(f"B{ax} {v:g} {u}".replace("-", "−") for ax, _t, v, u in field_settings(name))
+
+
+# 描述裡可以省略的部分（已經有自己的欄、或每筆都一樣）：只影響清單的顯示，資料庫不動
+_PIN = r"[IV][+-]?_\d+"
+OMIT = {"pins": ("接點", "I+_1, V+_2"), "T": ("溫度", "T_2.4K"), "B": ("磁場", "By_-2.5mT"), "gate": ("閘極電壓", "BG_26=20V")}
+
+
+def shorten(name, omit):
+    """照 omit（OMIT 的 key）把描述的那幾段拿掉；全部拿光就照原本的。"""
+    if not omit:
+        return name
+    out = []
+    for part in str(name or "").split(","):
+        t = part.strip()
+        if "pins" in omit:
+            t = re.sub(rf"^([A-Za-z]+)_{_PIN}$", r"\1", t)        # 'IV_I+_1' → 'IV'
+            if re.fullmatch(_PIN, t):
+                continue
+        if ("T" in omit and re.fullmatch(rf"T[_=]?\s*{_NUM}\s*m?[kK]", t)) or ("gate" in omit and _VSET.fullmatch(t)) \
+                or ("B" in omit and _FSET.fullmatch(t.replace("−", "-"))):
+            continue
+        if t:
+            out.append(t)
+    return ", ".join(out) or name
 
 
 # ---------------------------------------------------------------- run 編號清單（v2.140.0）：261, 289-290, 316

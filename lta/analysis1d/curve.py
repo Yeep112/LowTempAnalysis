@@ -81,6 +81,11 @@ def curve(fig, items, p):
     side_text, acts = show_side(used, items, curves, p)
     if side_text:
         lines = [side_text] + lines                      # 放最前面：筆數多時寫在最後看不到
+    if len(items) <= 4 and c0.x.unit == "A":              # v2.164.0：正、負電流兩半都有 → 一鍵疊在一起比
+        lo, hi = (max((float(np.nanmax(s * c.x.values)) for c in curves if len(c.x.values)), default=0.0) for s in (-1, 1))
+        if min(lo, hi) > 0.2 * max(lo, hi):
+            from .mirror import NAME as MIRROR
+            acts = list(acts) + [("正負對折比較", lambda app: app.features.select(MIRROR))]
     return Result(text="\n".join(lines), cards=cards, actions=acts, export={"data": (
         ["run_id", "T_K", f"{c0.x.name} ({c0.x.unit})", f"{c0.y.name} ({c0.y.unit})"], rows)})
 

@@ -9,7 +9,7 @@ from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, I
                       current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
                       background_rows, background_jumps, compare_lines, shift_actions, before_label, B0_SECTION, cross_param, b0_status,
-                      SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, ic_find_params, uses_threshold, resolve_threshold, auto_threshold_text, bg_known, ic_doubt, too_high_reason)
+                      SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, ic_find_params, uses_threshold, resolve_threshold, auto_threshold_text, IC_THERMAL, ROUND_MIN, is_rounded, thermal_rows, thermal_text, bg_known, ic_doubt, too_high_reason)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
@@ -89,6 +89,11 @@ def switching(fig, items, p):
         Icn = np.abs(np.asarray(edge_ex["n"], float)) if p["negative"] else np.full(len(Icp), np.nan)
     else:
         Icp, Icn = ic_rows(I, V, method, thr, sm, bool(p["negative"]), win, zo, bg and not zo)
+    fit = thermal_rows(method, I, V_raw, Icp, bool(p["negative"])) if not zo else None      # v2.164.0：扣掉熱擾動
+    onset = Icp
+    fit_ok = bool(fit and fit["ok"])
+    if fit_ok:
+        Icp, Icn, V, bg = fit["p"], fit["n"], V_raw, False
     auto = ""
     if not slope and not zo and not np.isfinite(Icp).any() and not np.isfinite(Icn).any():
         found = auto_slope(I, V, bool(p["negative"]), sm, win)      # v2.134.0：門檻比整張圖的電壓都大 → 這次自動改用斜率
@@ -101,7 +106,7 @@ def switching(fig, items, p):
     S = v.s_axis
     check = bool(p.get("check", True)) and not edge         # 描邊：檢查描得對不對到「描出 Ic 邊界」頁（點一下排除）
     from ..core.registry import HIDDEN_PARAMS
-    compare = bool(p.get("bg_compare")) and not slope and not zo and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
+    compare = bool(p.get("bg_compare")) and not slope and not zo and not fit_ok and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
     show_R = bool(p.get("bg_R")) and not zo and not edge and "bg_R" not in HIDDEN_PARAMS
     axR = None
     if check:
@@ -188,9 +193,9 @@ def switching(fig, items, p):
     on_click = None
     if ax3 is not None:
         on_click = _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, (pts_p, pts_n, ln_p, ln_n, o, cs),
-                                    method, sm, win, bg and not zo, alt_lines, bool(auto_thr and auto_thr["R"]))
+                                    method, sm, win, bg and not zo, alt_lines, bool(auto_thr and auto_thr["R"]), fit if fit_ok else None)
     lines = [v.note] if v.note else []
-    side_act = []
+    side_act, actions = [], []
     if p["negative"]:                                       # v2.162.0：有一邊是平的／兩邊對不對稱，提示一句（線照畫）
         from ..core.sides import flat_side
         side_text, side_act = flat_side(it, m)
@@ -201,6 +206,12 @@ def switching(fig, items, p):
         from .ic_edges import flags_text
         lines.append("判斷方式：描邊（和「描出 Ic 邊界」同一套設定）；I>0：" + flags_text(edge_ex["fp"])
                      + ("；I<0：" + flags_text(edge_ex["fn"]) if p["negative"] else ""))
+    elif method == IC_THERMAL and not zo and not auto:
+        lines.append(f"判斷方式：{method}" + ("" if fit_ok else f"，門檻 {thr_text}"))
+        lines.append(thermal_text(fit, getattr(it, "T", None)))
+        if fit_ok and np.isfinite(onset).any():
+            lines.append(f"剛離開零電壓的位置（門檻 {thr_text}）最大 {fmt_current(np.nanmax(onset))}；下面的 Ic 是沒有熱擾動時的，會比較大")
+        actions.append(("回到電壓門檻", lambda app: app.set_params({"ic_method": IC_METHODS[0]}, "切換電流的判斷方式改回「電壓門檻」（Ctrl+Z 復原）")))
     else:
         lines.append(f"判斷方式：{method}" + (f"（前後各 {win} 點" + (f"、平滑 {sm} 點" if sm >= 3 else "") + "）"
                                           if slope else "")
@@ -213,12 +224,16 @@ def switching(fig, items, p):
     if p["negative"] and np.isfinite(Icn).any():
         k = int(np.nanargmax(Icn))
         lines.append(f"|Ic−| 最大 {fmt_current(Icn[k])} @ {v.s_label} = {S[k]:+.4g}")
-    actions = []
     doubt = ic_doubt(I, Icp, Icn if p["negative"] else None)          # 上面的大數字能不能信（v2.163.0）
     if auto:
         actions.append(("固定用斜率變化最大", lambda app: app.set_params({"ic_method": IC_METHODS[1]},
                                                                  "切換電流的判斷方式固定用「斜率變化最大」（Ctrl+Z 復原）")))
-    if not slope and not zo:
+    if method == IC_METHODS[0] and not zo and not auto and is_rounded(I, V, Icp) >= ROUND_MIN:      # v2.164.0
+        lines.append("轉折是圓的：上面的 Ic 是剛離開零電壓的位置；想要沒有熱擾動時的 Ic，按「扣掉熱擾動」（溫度造成的才算得出來，對不上會告訴你）")
+        rounded_act = [("扣掉熱擾動", lambda app: app.set_params({"ic_method": IC_THERMAL}, "切換電流：扣掉熱擾動（RSJ＋溫度擬合；Ctrl+Z 復原）"))]
+    else:
+        rounded_act = []
+    if not slope and not zo and not fit_ok:
         why = threshold_unusable(I, V, Icp, thr, bg or bg_known(auto_thr))
         high = too_high_reason(I, V, thr) if why and not auto_thr and not bg else ""
         doubt = ic_doubt(I, Icp, Icn if p["negative"] else None, why=high or why)
@@ -249,6 +264,7 @@ def switching(fig, items, p):
                               [ln_p.get_color(), ln_n.get_color() if ln_n is not None else "C1"])
                 if ax2.get_legend() is not None:
                     ax2.legend(fontsize=8)
+    actions += rounded_act
     if not np.isfinite(Icp).any():
         lines.append("找不到切換點：" + ("描邊沒有描到（到「描出 Ic 邊界」看哪裡描不到、調「描邊」的設定）" if edge else
                                          "每一列正電流的點太少" if slope else
@@ -269,6 +285,8 @@ def switching(fig, items, p):
         hint = ""
     elif slope:
         hint = "右下：點色圖換位置，看 dV/dI 和斜率法找到的切換點"
+    elif fit_ok:
+        hint = "右下：點色圖換位置，看擬合的曲線（紅）和量到的合不合"
     else:
         hint = "右下門檻檢查：點色圖換位置 · 拖曳虛線（門檻）重算全部的 Ic，放開後存成參數"
     span, fits = None, []
@@ -409,12 +427,13 @@ def _background_R(axR, ax2, S, o, I, V, Icp, Icn, thr, sm, win, negative, bg, cs
 
 
 def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=None, sm=0, win=None, bg_sub=False,
-                     alt_lines=None, common_bg=False):
+                     alt_lines=None, common_bg=False, fit=None):
     """common_bg：自動門檻扣掉了共同的背景 → 拖曳改成自己的門檻時一起勾「扣背景」，不然結果會跳。
     右下：某一列的 V–I，虛線 = V(0) ± 門檻；拖曳虛線改門檻（即時重算全部的 Ic），點色圖換列。
     斜率法：沒有門檻線，右軸畫 dV/dI，點 = 斜率變化最大的位置。"""
     pts_p, pts_n, ln_p, ln_n, o, cs = arts
-    slope = is_slope_method(method)
+    slope = is_slope_method(method) or fit is not None      # 扣掉熱擾動：不畫門檻線，改畫擬合的曲線
+    fit_line = ax3.plot([], [], "-", color="C3", lw=1.3, gid="nohover")[0] if fit is not None else None
     state = {"k": int(np.nanargmax(Icp)) if np.isfinite(Icp).any() else len(S) // 2, "thr": thr, "drag": False}
     zs = v.z_scale
 
@@ -448,6 +467,7 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
     if slope:
         up.set_visible(False)
         dn.set_visible(False)
+    if slope and fit is None:
         tw = ax3.twinx()
         dvdi, = tw.plot([], [], "-", color="C3", lw=0.9, alpha=0.75, gid="nohover")
         tw.set_ylabel("dV/dI (Ω)", fontsize=8, color="C3")
@@ -463,7 +483,7 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
         order = np.argsort(I[k])
         Vr = row_V(k)
         curve.set_data(I[k][order] / v.f_scale, Vr[order] / zs)
-        bg = None if bg_sub else background(k)            # 已經扣掉背景：不再畫背景線
+        bg = None if bg_sub or fit is not None else background(k)            # 已經扣掉背景：不再畫背景線
         if bg is not None:                              # 背景電阻小到可以忽略（一般超導：V ≈ 0）就不畫
             ref = bg[2] if np.isfinite(bg[2]) and bg[2] > 0 else float(np.nanmax(np.abs(I[k])))
             if abs(bg[0]) * ref < 0.05 * max(state["thr"], 1e-12):
@@ -485,11 +505,14 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
             bg_cross.set_data([], [])
         up.set_ydata([(V0 + state["thr"]) / zs] * 2)
         dn.set_ydata([(V0 - state["thr"]) / zs] * 2)
-        ip = ic_of(I[k], V[k], method, state["thr"], sm, win, 0, bg_sub)
+        ip = fit["p"][k] if fit is not None else ic_of(I[k], V[k], method, state["thr"], sm, win, 0, bg_sub)
+        if fit is not None:
+            from .rounded import curve as fitted
+            fit_line.set_data(I[k][order] / v.f_scale, fitted(fit, k, I[k][order]) / zs)
         mk_p.set_data([ip / v.f_scale] if np.isfinite(ip) else [], [np.interp(ip, I[k][order], Vr[order]) / zs]
                       if np.isfinite(ip) else [])
         if pts_n is not None:
-            im = ic_of(-I[k], -V[k], method, state["thr"], sm, win, 0, bg_sub)
+            im = fit["n"][k] if fit is not None else ic_of(-I[k], -V[k], method, state["thr"], sm, win, 0, bg_sub)
             mk_n.set_data([-im / v.f_scale] if np.isfinite(im) else [],
                           [np.interp(-im, I[k][order], Vr[order]) / zs] if np.isfinite(im) else [])
         (sel.set_ydata if sw else sel.set_xdata)([S[k], S[k]])
@@ -506,6 +529,8 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
                 dvdi.axes.relim()
                 dvdi.axes.autoscale_view()
             ax3.set_title(f"斜率法檢查 @ {S[k]:+.4g}：Ic+ = {fmt_current(ip)}", fontsize=8)
+        elif fit is not None:
+            ax3.set_title(f"擬合檢查（紅 = 模型）@ {S[k]:+.4g}：Ic+ = {fmt_current(ip)}", fontsize=8)
         else:
             warn = ""
             if bg is not None and np.isfinite(bg[2]) and abs(bg[0]) * bg[2] >= 0.5 * state["thr"]:

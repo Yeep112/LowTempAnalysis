@@ -16,7 +16,8 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis
 from ._common import (auto_slope, CMAPS, RANGES, IC_METHODS, IC_EDGE_M, add_map, color_limits, switching_current, to_float,
-                      ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note, resolve_threshold, auto_threshold_text)
+                      ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note, resolve_threshold, auto_threshold_text, IC_THERMAL,
+                      thermal_rows, thermal_text)
 
 BRANCHES = ["Ic+", "|Ic−|", "平均 (Ic+ + |Ic−|)/2"]
 METHODS = ["標準 Dynes–Fulton（假設 J(x) 對稱）", "最小相位（Hilbert，可以不對稱）"]
@@ -62,6 +63,12 @@ def _ic_shared(it, m, p, note=None):
             if note is not None:
                 note.append(f"⚠ 門檻 {thr * 1e3:g} mV 比整張圖的電壓都大 → 這次自動改用「斜率變化最大」（參數沒有改）")
             return found
+    if not zo and method == IC_THERMAL:                              # v2.164.0
+        fit = thermal_rows(method, m.fast.values, m.z.values, a, True)
+        if note is not None:
+            note.append(thermal_text(fit, getattr(it, "T", None)))
+        if fit and fit["ok"]:
+            return fit["p"], fit["n"]
     return a, b
 
 

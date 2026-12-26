@@ -1,0 +1,211 @@
+"""正負對折比較（v2.164.0，使用者 2026-12-26：「把橘色翻成正的再對 0 鏡像，畫在一起，用顏色區分」）。
+
+I < 0 那一半繞原點翻過來（I → −I、V → −V），和 I > 0 那一半疊在同一張圖：兩邊的轉折差多少直接看得到（超導二極體效應、
+接觸不對稱、零點沒對準）。可以是同一筆的兩半，也可以是兩筆（一筆 0 → +、一筆 0 → −）。
+dV/dI 是偶函數，翻的時候只翻 X；V 是奇函數，X、Y 都變號：看兩邊最外面的正負號自動判斷。
+
+比較的兩半要是「同一個方向」掃的：從 0 往外量到的是切換電流，回到 0 量到的是回復電流（retrapping），本來就不一樣大。
+所以自動只拿往外掃的那兩段（−800 → +800 那種單向掃的，一半往外、一半往回；選兩筆相反方向的就能各取一半）。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from ..core.registry import P, Result, analysis
+from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
+
+NAME = "正負對折比較（Ic⁺、|Ic⁻| 差多少）"
+LEGS = ["自動（兩邊都有往外掃的就只比往外）", "往外掃（0 → 最大，切換電流）", "往回掃（最大 → 0，回復電流）", "全部"]
+FLIP = ["自動", "X、Y 都變號（V 對 I）", "只有 X 變號（dV/dI、電阻）"]
+
+
+def halves(x, y):
+    """一筆拆成每一段掃描的正、負兩半：[dict(side, out, x=|x| 由小到大, y)]。out = 往外掃。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    res = []
+    for a, b, _f in sweep_legs(x):
+        xs, ys = x[a:b], y[a:b]
+        for side in (1, -1):
+            m = np.isfinite(xs) & np.isfinite(ys) & (side * xs >= 0)
+            if m.sum() < 6 or np.ptp(xs[m]) <= 0:
+                continue
+            u, v = np.abs(xs[m]), ys[m]
+            o = np.argsort(u, kind="stable")
+            res.append(dict(side=side, out=bool(u[-1] > u[0]), x=u[o], y=v[o]))
+    return res
+
+
+def pick(parts, how=LEGS[0]):
+    """照「掃的方向」留下要比較的；同一筆、同一邊有好幾段的留第一段。回傳 (留下的, 方向一致嗎)。"""
+    def have(ps, side):
+        return any(q["side"] == side for q in ps)
+    out, back = [q for q in parts if q["out"]], [q for q in parts if not q["out"]]
+    if how == LEGS[1]:
+        use = out
+    elif how == LEGS[2]:
+        use = back
+    elif how == LEGS[0] and have(out, 1) and have(out, -1):
+        use = out
+    elif how == LEGS[0] and have(back, 1) and have(back, -1):
+        use = back
+    else:
+        use = list(parts)
+    if how != LEGS[3]:
+        seen, one = set(), []
+        for q in use:
+            k = (q.get("run"), q["side"])
+            if k not in seen:
+                seen.add(k)
+                one.append(q)
+        use = one
+    return use, len({q["out"] for q in use}) <= 1
+
+
+def is_odd(parts):
+    """V 對 I（奇函數）→ True；dV/dI、電阻（偶函數）→ False。看兩邊最外面兩成的正負號。"""
+    end = {}
+    for q in parts:
+        far = q["x"] >= 0.8 * q["x"][-1]
+        end.setdefault(q["side"], []).append(float(np.median(q["y"][far])))
+    if len(end) < 2:
+        return True
+    return float(np.median(end[1])) * float(np.median(end[-1])) <= 0
+
+
+def pairs(parts):
+    """正的那一半配哪一條負的：同一筆優先，不然找溫度、磁場一樣而且 run 編號最近的。"""
+    neg, out = [q for q in parts if q["side"] < 0], []
+    for own in (True, False):
+        for q in [q for q in parts if q["side"] > 0 and not any(q is a for a, _b in out)]:
+            ok = [r for r in neg if (r["run"] == q["run"]) == own and r["cond"] == q["cond"]]
+            if ok:
+                r = min(ok, key=lambda r: abs(r["run"] - q["run"]))
+                out.append((q, r))
+                neg = [n for n in neg if n is not r]
+    return out
+
+
+def _start(q):
+    """I ≈ 0 的 Y（最裡面幾點的中位數）；沒有量到 0 附近 → None。"""
+    n = max(3, int(0.01 * len(q["x"])))
+    return float(np.median(q["y"][:n])) if q["x"][0] <= 0.05 * q["x"][-1] else None
+
+
+@analysis("1D", NAME, group="看資料", icon="⇋", order=39, params=[
+    P("legs", "比哪一段", LEGS[0], LEGS, tip="往外掃（0 → 最大）量到的是切換電流，往回掃的是回復電流，本來就不一樣大：兩邊要用同一種才能比"),
+    P("flip", "翻過來的時候", FLIP[0], FLIP, tip="V 對 I 是奇函數：X、Y 都變號；dV/dI、電阻是偶函數：只有 X 變號。自動看兩邊最外面的正負號"),
+    P("zero", "兩條都從 0 開始（減掉 I = 0 的電壓）", False, tag="從 0 開始",
+      tip="放大器的零點沒對準時，翻過來兩條會差兩倍的零點，看起來像不對稱"),
+    P("kink", "標出剛開始跳起來的那一點", True, tip="和 ◈ 轉折點同一個找法：從 0 往外第一個明顯的轉折。找不到、慢慢彎的不標"),
+    P("mirror_diff", "下面加畫兩條的差", False, aux=True, shared=True, tip="同一個 |I|：（I > 0）−（I < 0 翻過來）"),
+], help="把 I < 0 那一半繞原點翻過來，和 I > 0 那一半疊在一起（不同顏色），直接看兩邊差多少。"
+        "同一筆的兩半，或兩筆（0 → + 和 0 → −）都可以。")
+def mirror(fig, items, p):
+    from ..core.kink import first_kink, y_at
+    from ..core.runfilter import field_settings
+    curves = curves_of(items)
+    sx, xl = axis_scale([c.x for c in curves])
+    sy, yl = axis_scale([c.y for c in curves])
+    order = pre_order(curves[0].y) or 0
+    parts = []
+    for it, c in zip(items, curves):
+        cond = (None if it.T is None else float(f"{it.T:.2g}"), field_settings(getattr(it.info, "exp_name", "")))
+        for q in halves(c.x.values, c.y.values):
+            parts.append(dict(q, it=it, run=it.run_id, cond=cond))
+    use, same = pick(parts, p.get("legs", LEGS[0]))
+    name, _, unit = xl.partition(" (")
+    unit = unit.rstrip(")")
+    sides = {q["side"] for q in use}
+    if len(sides) < 2:
+        have = "正" if 1 in sides else "負"
+        more = "" if not use else f"現在只有{have}電流的：\n再選一筆{'負' if have == '正' else '正'}電流的（按住 Ctrl 點），\n或選正負都有掃的那一筆"
+        if len({q["side"] for q in parts}) == 2:
+            more = "「比哪一段」選的方向只有一邊有：\n改成「自動」或「全部」"
+        empty_page(fig, "要有正電流、負電流兩半才能對折", more)
+        return Result(text="要有正電流、負電流兩半才能對折。" + more.replace("\n", ""))
+    odd = {FLIP[1]: True, FLIP[2]: False}.get(p.get("flip"), is_odd(use))
+    runs = {q["run"] for q in use}
+    pr = pairs(use)
+    for q in use:
+        q["y"] = -q["y"] if odd and q["side"] < 0 else q["y"]
+        q["y0"] = _start(q)
+        if p.get("zero") and q["y0"] is not None:
+            q["y"] = q["y"] - q["y0"]
+    if p.get("mirror_diff"):
+        gs = fig.add_gridspec(2, 1, height_ratios=[2.2, 1])
+        ax = fig.add_subplot(gs[0])
+        axd = fig.add_subplot(gs[1], sharex=ax)
+    else:
+        ax, axd = fig.add_subplot(111), None
+    two = len(use) == 2                                       # 兩條：一定兩種顏色；好幾對：同一筆同一色，翻過來的用虛線
+    for q in sorted(use, key=lambda q: -q["side"]):
+        col = q["it"].color
+        if two and q["side"] < 0 and len(runs) == 1:
+            col = contrast_color(col)
+        q["color"] = col
+        neg = q["side"] < 0
+        lab = ("I < 0 翻過來" if neg else "I > 0").replace("I", name.replace("$", ""), 1)
+        ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two else "-", color=col, lw=1.4,
+                label=f"{lab}　{q['it'].label}")
+    kinks = {}
+    if p.get("kink", True):
+        for q in use:
+            got = first_kink(q["x"], q["y"], side=1, order=order)
+            if got:
+                kinks[id(q)] = float(got["x"])
+                ax.plot([got["x"] / sx], [y_at(q["x"], q["y"], got["x"]) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
+    ax.set_xlabel(f"|{name}|" + (f" ({unit})" if unit else ""))
+    ax.set_ylabel(yl)
+    ax.legend(fontsize=8)
+    ax.margins(x=0.02)
+    lines = [("I < 0 的那一半繞原點翻過來（I → −I、V → −V）" if odd else "I < 0 的那一半左右翻過來（I → −I，Y 不變號）")
+             + "；" + ("兩邊都是往外掃（0 → 最大）" if same and use[0]["out"] else "兩邊都是往回掃（最大 → 0）" if same else
+                      "⚠ 一邊往外掃、一邊往回掃：切換電流和回復電流本來就不一樣大，差距不全是不對稱")]
+    cards, table, actions = [], [], []
+    P_, N_ = ("Ic⁺", "|Ic⁻|") if curves[0].x.unit == "A" else ("+ 邊", "− 邊")
+    fmt = lambda v: f"{v / sx:.4g} {unit}".strip()      # noqa: E731
+    for q, r in pr:
+        who = f"run {q['run']}" if q["run"] == r["run"] else f"run {q['run']}（+）、{r['run']}（−）"
+        a, b = kinks.get(id(q)), kinks.get(id(r))
+        step = float(max(np.median(np.diff(np.unique(q["x"]))), np.median(np.diff(np.unique(r["x"])))))
+        if a and b:
+            d, eta = a - b, (a - b) / (a + b)
+            tie = abs(d) <= 1.5 * step
+            lines.append(f"{who}：{P_} {fmt(a)}、{N_} {fmt(b)}，差 {d / sx:+.3g} {unit}"
+                         + (f"（不到兩個電流點，每步 {fmt(step)}：分不出來）" if tie else f"，η = {eta * 100:+.1f} %"))
+            table.append([q["run"], r["run"], a, b, d, eta])
+            if not cards:
+                cards = [(P_, fmt(a)), (N_, fmt(b)), ("差", f"{d / sx:+.3g} {unit}")] + ([] if tie else [("η", f"{eta * 100:+.1f} %")])
+        elif p.get("kink", True):
+            lines.append(f"{who}：" + ("兩邊都" if not a and not b else P_ if not a else N_) + "找不到明顯的轉折，只畫圖")
+        if q["y0"] is not None and r["y0"] is not None and not p.get("zero"):
+            gap = q["y0"] - r["y0"]
+            full = max(np.ptp(q["y"]), np.ptp(r["y"]))
+            if odd and abs(gap) > 0.01 * full:
+                lines.append(f"⚠ {who}：I = 0 的電壓差 {gap / sy:+.3g}（零點沒對準的話，翻過來會差兩倍）")
+                if not actions:
+                    actions.append(("兩條都從 0 開始", lambda app: app.set_params({"zero": True}, "正負對折：減掉 I = 0 的電壓（Ctrl+Z 復原）")))
+        if axd is not None:
+            hi = min(q["x"][-1], r["x"][-1])
+            g = np.linspace(max(q["x"][0], r["x"][0]), hi, max(200, min(len(q["x"]), 4000)))
+            axd.plot(g / sx, (np.interp(g, q["x"], q["y"]) - np.interp(g, r["x"], r["y"])) / sy, color=q["color"], lw=1.1, label=who)
+    if table:
+        lines.append(f"η =（{P_} − {N_}）÷（{P_} + {N_}）")
+        if len(table) == 1:
+            lines += ["只有一對：切換電流每次量本來就會跳一點。", "要重複量幾次、或反轉磁場看差的方向會不會跟著反過來，才能說是二極體效應"]
+    left = [q for q in use if not any(q is x for ab in pr for x in ab)]
+    if left:
+        lines.append("沒有配到對的（溫度、磁場不一樣）：" + "、".join(f"run {q['run']}（{'+' if q['side'] > 0 else '−'}）" for q in left))
+    if axd is not None:
+        axd.axhline(0, color="0.6", lw=0.8, gid="nohover")
+        axd.set_xlabel(ax.get_xlabel())
+        axd.set_ylabel("（+）−（−）", fontsize=8)
+        ax.set_xlabel("")
+        ax.tick_params(labelbottom=False)
+    c0 = curves[0]
+    rows = [[q["run"], "+" if q["side"] > 0 else "-", a, b] for q in use for a, b in zip(q["x"], q["y"])]
+    ex = {"folded": (["run_id", "side", f"|{c0.x.name}| ({c0.x.unit})", f"{c0.y.name} ({c0.y.unit})"], rows)}
+    if table:
+        ex["Ic"] = (["run_plus", "run_minus", f"Ic+ ({c0.x.unit})", f"|Ic-| ({c0.x.unit})", f"delta ({c0.x.unit})", "eta"], table)
+    return Result(text="\n".join(lines), cards=cards, actions=actions, export=ex,
+                  hint="圈 = 從 0 往外剛開始跳起來的那一點；想看哪裡差最多：「＋ 輔助 → 下面加畫兩條的差」")

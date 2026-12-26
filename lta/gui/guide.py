@@ -1660,7 +1660,7 @@ class HelpCenter:
 
     # ---- 目錄
     def _build_entries(self):
-        from .. import helptext as H
+        from .. import helptext as H, physics as PHY
         app = self.app
         out = [("🗺 功能地圖：每一區有什麼", ("map", None), "地圖 功能地圖 在哪裡 哪裡 找不到 位置 區域 按鈕 選單 map"),
                ("📌 開始之前：怎麼用這個軟體", ("intro", None), "開始 入門 快捷鍵 步驟 卡 慢 舊電腦")]
@@ -1707,7 +1707,7 @@ class HelpCenter:
                     out.append((f"— {cat} · {group} —", None, ""))
                 f = H.feature(a.name) or {}
                 text = " ".join([a.name, " ".join((a.titles or {}).values()), a.help or "", f.get("when", ""),
-                                 f.get("keywords", ""), cat, " ".join(p.label for p in a.params)])
+                                 f.get("keywords", ""), cat, " ".join(p.label for p in a.params), PHY.text(a.name)])
                 out.append((f"{a.icon} {a.title(app.probe)}", ("feature", a.name), text))
         # v2.67.0：按鈕、選單（ACTIONS）和每個參數也找得到，頁面上寫在哪一區
         out.append(("— ⚙ 按鈕、選單、設定（寫在哪一區）—", None, ""))
@@ -2226,6 +2226,15 @@ class HelpCenter:
                 self._lab(f"{'①②③④⑤⑥'[k]} {st}", padx=(6, 0))
             self._head("怎麼看結果")
             self._lab(f["read"])
+        from .. import physics as PHY                       # v2.164.0
+        phy = PHY.note(name)
+        if phy:
+            self._head("⚛ 可能看到的物理")
+            self._lab("怎麼量：" + phy["how"], fg=T.MUTED)
+            for seen, means in phy["see"]:
+                self._lab(f"• {seen}", font=T.font(10, "bold"), pady=(3, 0), padx=(6, 0))
+                self._lab(f"→ {means}", padx=(18, 0))
+            self._lab("⚠ 小心：" + phy["care"], pady=(4, 0))
         self._head("示意圖（範例資料畫出來的樣子）")
         self._example(name)
         if f.get("faq"):

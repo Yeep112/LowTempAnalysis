@@ -38,12 +38,15 @@ def switching_current(I_row, V_row, threshold_V):
     return I_p[max(sw[0] - 1, 0)]
 
 
-IC_METHODS = ["電壓門檻 |V − V(0)|", "斜率變化最大（d²V/dI² 峰，不用門檻）"]
+IC_THERMAL = "扣掉熱擾動（圓的轉折：RSJ＋溫度擬合）"             # v2.164.0（rounded.py）
+IC_METHODS = ["電壓門檻 |V − V(0)|", "斜率變化最大（d²V/dI² 峰，不用門檻）", IC_THERMAL]
 IC_WIN_TIP = ("比較切換點前後各幾點的平均斜率：1 = notebook 原本的 diff(slope)（最尖但最怕雜訊）；"
               "3–7 比較穩，切換不夠陡（圓滑）時用大一點")
 IC_METHOD_TIP = ("電壓門檻：從 I = 0 往外走，|V − V(0)| 第一次超過門檻前的電流（訊號是 mV 等級時好用）。\n"
                  "斜率變化最大：每一列算 dV/dI，取 dV/dI 跳最多的地方（超導 → 有電阻），不用設門檻，"
-                 "μV / nA 等級的小訊號、或每一列的背景電壓不一樣時比較穩。")
+                 "μV / nA 等級的小訊號、或每一列的背景電壓不一樣時比較穩。\n"
+                 "扣掉熱擾動：溫度讓轉折變圓時，門檻找到的是「剛離開零電壓」的電流，比沒有熱擾動時的 Ic 小。"
+                 "這個方法用 RSJ＋溫度的模型擬合整張圖，得到沒有熱擾動時的 Ic；模型對不上就照電壓門檻，並寫出來。")
 
 
 def is_slope_method(method):
@@ -719,12 +722,46 @@ def auto_threshold(I, V, background=True):
                     R, vn, thr = R1, v1, t1
         if not thr > 0:
             return None
-        return dict(thr=thr, R=R, noise=noise, vn=vn, by="noise" if AUTO_K * noise > AUTO_FRAC * vn else "size",
+        by = "noise" if AUTO_K * noise > AUTO_FRAC * vn else "size"
+        first = _first_step(rows, R, thr, noise)
+        if first:
+            thr, by = first, "step"
+        return dict(thr=thr, R=R, noise=noise, vn=vn, by=by,
                     ohmic=bool(background and not R and _looks_ohmic(rows, thr, top)))
     try:
         return _cached(("autothr", _fingerprint(I, V), bool(background)), make)
     except Exception:
         return make()
+
+
+def _first_step(rows, R, thr, noise):
+    """v2.164.0：好幾個電壓台階的資料，第一個台階可能比「正常態電壓的 5 %」還低 → 會整個跳過。
+    看每一條：從低門檻（8σ）到原本的門檻之間，是不是一離開零電壓就先跳到一個平台（圓的轉折是慢慢爬上去的，不算）。
+    四成以上的列都這樣 → 門檻改成第一個台階高度的四成。回傳新的門檻或 None。"""
+    low = 8 * noise
+    if not 0 < low < 0.6 * thr:
+        return None
+    n, heights = 0, []
+    for x, y in rows:
+        z = np.abs(y - R * x)
+        for sg in (1, -1):
+            k = np.flatnonzero(sg * x > 0)
+            if len(k) < 12:
+                continue
+            k = k[np.argsort(np.abs(x[k]), kind="stable")]
+            a, u = np.abs(x[k]), z[k]
+            hi = np.flatnonzero(u > thr)
+            if not len(hi) or hi[0] < 6:
+                continue
+            n += 1
+            lo = np.flatnonzero(u[:hi[0]] > low)
+            lo = [i for i in lo if i + 1 < len(u) and u[i + 1] > low]            # 單獨一點跳過去的是雜訊
+            if not lo or lo[0] < 4 or hi[0] - lo[0] < 3:
+                continue
+            i = int(lo[0])
+            if u[i + 1] - u[i - 1] >= max(0.25 * thr, 1.2 * low):              # 兩點之內就跳上去（圓的轉折一點一點爬，跳不了這麼多）
+                heights.append(float(np.median(u[i + 1:hi[0]])))
+    return max(low, 0.4 * float(np.median(heights))) if n >= 3 and len(heights) >= 0.4 * n else None
 
 
 def resolve_threshold(value, I, V, scale=1e-3, bg=False, default=5e-4):
@@ -740,6 +777,59 @@ def resolve_threshold(value, I, V, scale=1e-3, bg=False, default=5e-4):
     if not got:
         return default, V, None
     return got["thr"], (np.asarray(V, float) - got["R"] * np.asarray(I, float) if got["R"] else V), got
+
+
+ROUND_MIN = 1.1          # 「電壓到正常態的三成」的電流 ÷ Ic：跳躍式 1.02、沒有熱擾動的 RSJ 1.04；超過這個 = 轉折是圓的，Ic 會少算約一成
+
+
+def is_rounded(I, V, Icp):
+    """轉折是不是圓的（v2.164.0）：Ic 大的那幾列，從離開零電壓走到「電壓 = 正常態的三成」要多走多少電流。回傳比值（看不出來 = 0）。"""
+    I, V, Icp = np.asarray(I, float), np.asarray(V, float), np.asarray(Icp, float)
+    if not np.isfinite(Icp).any():
+        return 0.0
+    out = []
+    for x, y, c in zip(I, V, Icp):
+        m = np.isfinite(x) & np.isfinite(y) & (x > 0)
+        if not np.isfinite(c) or c < 0.5 * np.nanmax(Icp) or m.sum() < 10:
+            continue
+        o = np.argsort(x[m])
+        a, u = x[m][o], np.abs(y[m][o])
+        far = a >= 0.9 * a[-1]
+        hit = (u >= 0.3 * float(np.median(u[far] / a[far])) * a) & (a > c)
+        if hit.any():
+            out.append(float(a[np.argmax(hit)]) / max(c, float(a[1])))
+    return float(np.median(out)) if len(out) >= 3 else 0.0
+
+
+def thermal_rows(method, I, V, Icp, negative=True):
+    """判斷方式選「扣掉熱擾動」時：從電壓門檻的 Ic 出發擬合整張圖（V 是沒扣過背景的）。
+    回傳 rounded.fit_rows 的 dict（"ok" = False：模型對不上，照門檻的 Ic）；不是這個方法、資料不夠 → None。"""
+    if method != IC_THERMAL:
+        return None
+    from .rounded import fit_rows
+    got = auto_threshold(I, V)
+
+    def make():
+        return fit_rows(I, V, Icp, got["noise"] if got else 0.0, negative)
+    try:
+        return _cached(("thermal", _fingerprint(I, V, np.asarray(Icp, float)), bool(negative)), make)
+    except np.linalg.LinAlgError:
+        return None
+
+
+def thermal_text(fit, T=None):
+    """「扣掉熱擾動」用了什麼、可不可信的那一句。"""
+    if fit is None:
+        return "⚠ 扣掉熱擾動：資料太少，沒辦法擬合 → 這次照電壓門檻"
+    if not fit["ok"]:
+        return f"⚠ 扣掉熱擾動：模型對不上這筆資料（扣掉雜訊還差正常態電壓的 {fit['misfit'] * 100:.2g} %）→ 這次照電壓門檻；轉折不是熱擾動弄圓的，或是跳躍式的"
+    tk = fit["T"]
+    temp = f"{tk * 1e3:.3g} mK" if tk < 1 else f"{tk:.3g} K"
+    here = f"，樣品溫度 {T * 1e3:.3g} mK" if isinstance(T, (int, float)) and 0 < T < 1 else \
+        f"，樣品溫度 {T:.3g} K" if isinstance(T, (int, float)) and T >= 1 else ""
+    return (f"RSJ＋溫度擬合：R = {fit['R']:.4g} Ω" + (f"、串聯電阻 {fit['Rs']:.3g} Ω" if fit["Rs"] > 0.01 * fit["R"] else "")
+            + f"、γ = {fit['gamma']:.3g}，熱擾動相當於 {temp}{here}"
+            + ("（比樣品溫度高很多：線路的雜訊，或不是單純的 RSJ）" if here and tk > 3 * T else ""))
 
 
 def bg_known(got):
@@ -779,7 +869,7 @@ def auto_threshold_text(got):
     """「自動 25.5 μV（正常態電壓的 5 %）」那一段。"""
     def volt(x):
         return f"{x * 1e3:.3g} mV" if x >= 1e-3 else f"{x * 1e6:.3g} μV"
-    why = "雜訊 σ 的 5 倍" if got["by"] == "noise" else f"正常態電壓 {volt(got['vn'])} 的 5 %"
+    why = "雜訊 σ 的 5 倍" if got["by"] == "noise" else "第一個電壓台階的四成" if got["by"] == "step" else f"正常態電壓 {volt(got['vn'])} 的 5 %"
     return f"自動 {volt(got['thr'])}（{why}）" + (f"，已扣掉超導段共同的背景 R = {got['R']:.3g} Ω" if got["R"] else "")
 
 
