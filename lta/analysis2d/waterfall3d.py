@@ -127,7 +127,7 @@ def waterfall3d(fig, items, p):
         return fn, lab
     fpos, pos_label = conv(pos_ax, pp, pu)
     fline, line_label = conv(line_ax, lp, lu)
-    zp, zu = si_scale(Z[rows][np.isfinite(Z[rows])] if np.isfinite(Z[rows]).any() else [1.0], zunit)
+    zp, zu = si_scale(Z[rows][np.isfinite(Z[rows])] if np.isfinite(Z[rows]).any() else [1.0], zunit, per=lp)
     side = bool(p.get("side_map", True))
     if side:
         # v2.103.0：圖區窄（長寬比 < 1.5，例如筆電 125% 縮放、或左右兩欄都開著）→ 色圖在上、3D 在下；

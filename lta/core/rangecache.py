@@ -4,7 +4,9 @@
 大的資料庫（幾千筆、放在網路磁碟）在舊電腦上會拖很久。現在算好的照「GUID ＋ 點數」記在使用者資料夾，
 下次開同一個資料庫（或它的複本）直接用，不用再讀資料。點數變了（量測中、續量）就重算。
 
-檔案：<使用者資料夾>/range_cache/<資料庫路徑的雜湊>.json；只放範圍數字，不放量測資料。"""
+v2.165.0：資料體檢（清單的「△」）、是不是空的也一起記（"extra"）：以前每次開檔為了這兩樣還是整個讀一遍。舊版讀到會略過。
+
+檔案：<使用者資料夾>/range_cache/<資料庫路徑的雜湊>.json；只放範圍數字和體檢的說明文字，不放量測資料。"""
 from __future__ import annotations
 
 import hashlib
@@ -84,15 +86,31 @@ def put(cache, info):
                                                     for n, v in info.ranges.items()}
 
 
+def get_extra(cache, info):
+    """記得的體檢 → {"tau": lock-in 時間常數或 None, "data": [說明…], "empty": 是不是一個點都沒有}；沒有記過 → None。"""
+    raw = (cache or {}).get("extra", {}).get(_key(info))
+    if not isinstance(raw, dict):
+        return None
+    tau = raw.get("t")
+    return {"tau": float(tau) if isinstance(tau, (int, float)) else None,
+            "data": [str(x) for x in raw.get("h") or []], "empty": bool(raw.get("e"))}
+
+
+def put_extra(cache, info, tau=None, data=(), empty=False):
+    with _LOCK:
+        cache.setdefault("extra", {})[_key(info)] = {k: v for k, v in (("t", tau), ("h", list(data)), ("e", 1 if empty else 0)) if v}
+
+
 def save(db_path, cache):
     """寫回（太多筆時丟掉最早記的）；寫不進去不影響使用。"""
     try:
         with _LOCK:
-            runs = cache.get("runs", {})
-            if len(runs) > MAX_ENTRIES:
-                for k in list(runs)[:len(runs) - MAX_ENTRIES]:
-                    runs.pop(k, None)
-            text = json.dumps({"v": VERSION, "db": os.path.abspath(str(db_path)), "runs": runs}, ensure_ascii=False)
+            runs, extra = cache.get("runs", {}), cache.get("extra", {})
+            for d in (runs, extra):
+                if len(d) > MAX_ENTRIES:
+                    for k in list(d)[:len(d) - MAX_ENTRIES]:
+                        d.pop(k, None)
+            text = json.dumps({"v": VERSION, "db": os.path.abspath(str(db_path)), "runs": runs, "extra": extra}, ensure_ascii=False)
         p = path_for(db_path)
         tmp = p + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:

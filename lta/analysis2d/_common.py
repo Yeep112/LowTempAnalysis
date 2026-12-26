@@ -1388,10 +1388,12 @@ def pre_order(m, axis="fast"):
 
 
 def deriv_name(m, wrt, n, axis="fast"):
-    """n 次微分的符號（lock-in 的 dV/dI 再微分一次 → d²V/dI²，不是 d(dV/dI)/dI）。"""
+    """n 次微分的符號（lock-in 的 dV/dI 再微分一次 → d²V/dI²，不是 d(dV/dI)/dI）。
+    lock-in 的已經有兩次、只要一次 → 照手上的寫（v2.165.0）；資料處理微分過的再微分 → 次數加上去；對另一個軸 → d²V/(dI dB)。"""
     from ..core.measurement import deriv_symbol
-    if pre_order(m, axis):
-        return deriv_symbol(m.z.d_base_sym or m.z.sym, wrt.sym, n)
+    k = pre_order(m, axis)
+    if k:
+        return deriv_symbol(m.z.d_base_sym or m.z.sym, wrt.sym, max(int(n), k))
     return deriv_symbol(m.z.sym, wrt.sym, n)
 
 
@@ -1454,7 +1456,7 @@ def derivative_view(v: View, smooth=0, edge_skip=0, axis=D_AXES[0], order=D_ORDE
     if k > 0 and D.shape[1] > 2 * k + 2:
         D[:, :k] = np.nan
         D[:, -k:] = np.nan
-    pd, ud = si_scale(D, unit)
+    pd, ud = si_scale(D, unit, per=abs(v.f_scale if wrt is m.fast else v.s_scale))
     return ((S - v.origin) / v.s_scale, F / v.f_scale, D / pd,
             f"{deriv_name(m, wrt, n, axis)} ({ud})", pd)
 
@@ -1680,6 +1682,15 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         z = np.asarray(Z[i], float)
         return np.asarray(state["post"](np.asarray(Y[i], float), z), float) if state["post"] else z
 
+    def hint():
+        """一條切線都沒有：右邊寫一句怎麼加（v2.165.0，使用者 2026-12-26 的截圖：右邊空的一格）。只在螢幕上，不存進圖檔（legendhide）。"""
+        old = state.pop("hint", None)
+        if old is not None:
+            old.remove()
+        if not state["lines"]:
+            state["hint"] = ax_cut.text(0.5, 0.5, "點一下色圖，\n這裡就畫那個位置的切線", transform=ax_cut.transAxes, ha="center", va="center",
+                                        fontsize=10, color="0.55", gid="lta_screen")
+
     def restack():
         """右邊好幾條切線：自動等距（剛好不重疊）或照逐條平移的設定往上移。"""
         lines = state["lines"]
@@ -1710,6 +1721,8 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         ln, = ax_cut.plot(Y[i], cut_z(i), color=c, lw=1.3, label=f"{X_axis[i]:+.4g}")
         ln.lta_raw = cut_z(i)
         state["lines"].append(ln)
+        if state.get("hint") is not None:
+            hint()
         restack()
         state["xs"].append(float(X_axis[i]))
         if cut_marks:
@@ -1748,6 +1761,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             select(min(k, len(state["lines"]) - 1))
         else:
             state["sel"] = None
+            hint()
         return True
 
     def clear():
@@ -1757,9 +1771,12 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         leg = ax_cut.get_legend()
         if leg:
             leg.remove()
+        hint()
 
     if first_cut:
         add_cut(first_cut_x(X_axis, origin_line, zero_cut))
+    else:
+        hint()
 
     def refresh_legend():
         ax_cut.relim()

@@ -161,7 +161,7 @@ def _draw_iv(ax, data, p):
         ax.scatter(data["raw_I"][k], data["all_V"][k] + off, s=30, facecolors="none",
                    edgecolors=it.color, linewidths=1.3, zorder=5)
     ax.set_xlabel("I (mA)")
-    ax.set_ylabel("V (mV)")
+    ax.set_ylabel("V + shift (mV)" if len(data["items"]) > 1 and p["d2_offset"] else "V (mV)")       # 每條往上移：和其他疊圖一樣寫 + shift（v2.165.0）
     if str(p["d2_ylim"]).strip():
         ax.set_ylim(*parse_floats(p["d2_ylim"], 2, "Y 範圍"))
     ax.legend(title="Temperature", fontsize=8, title_fontsize=8, loc="upper left",

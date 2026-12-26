@@ -337,7 +337,18 @@ def cmd_verify_release(a, settings):
     print(f"✓ 簽章正確：v{body.get('version')}，{len(body.get('files', {}))} 個檔案，{body.get('signed', '')} 簽章")
 
 
+def cmd_axes(a, settings):
+    import warnings
+    warnings.filterwarnings("ignore")
+    from .axischeck import report
+    raise SystemExit(1 if report(True, a.only) else 0)
+
+
 def cmd_perf(a, settings):
+    if a.runs:
+        from . import perf_many
+        perf_many.main(a.runs, a.size, a.scale, a.lite, profile=a.profile, sample=a.sample)
+        return
     from . import perf
     perf.main(a.size, a.scale)
 
@@ -556,6 +567,12 @@ def main(argv=None):
     s = sub.add_parser("perf", help="用合成資料模擬介面操作，量每個操作的時間（找卡頓）")
     s.add_argument("--size", default="1366x768")
     s.add_argument("--scale", type=float, default=None)
+    s.add_argument("--runs", type=int, default=0, help="改量「資料很多筆」：做一個這麼多筆的合成資料庫（例如 400）")
+    s.add_argument("--lite", default="關", choices=["自動", "開", "關"], help="--runs 用：舊電腦模式")
+    s.add_argument("--profile", default=None, help="--runs 用：名字含這些字的操作印出 cProfile")
+    s.add_argument("--sample", action="store_true", help="--runs 用：每個操作列出主執行緒的時間花在哪")
+    s = sub.add_parser("axes", help="每個功能 × 每種資料處理：軸上寫的名稱、單位和已知答案比（v2.165.0）")
+    s.add_argument("only", nargs="?", default="", help="只看名字含這幾個字的功能")
     s = sub.add_parser("screenshot", help="用合成資料開啟軟體並截圖（檢查排版）")
     s.add_argument("out", nargs="?", default="screenshots")
     s.add_argument("--size", default="1366x768")
@@ -580,7 +597,7 @@ def main(argv=None):
         p.print_help()
         return
     settings = load_settings()
-    if a.cmd not in ("release", "publish", "selftest", "receive", "verify-release", "screenshot", "perf"):
+    if a.cmd not in ("release", "publish", "selftest", "receive", "verify-release", "screenshot", "perf", "axes"):
         try:
             import numpy  # noqa: F401   這個 Python 能用才記下來
             from .gui.launcher import register_paths
@@ -592,7 +609,7 @@ def main(argv=None):
      "menu": cmd_menu, "open": cmd_open, "gui": cmd_gui, "app": cmd_gui, "shortcut": cmd_install,
      "install": cmd_install, "uninstall": cmd_uninstall, "diag": cmd_diag, "report": cmd_report,
      "update": cmd_update, "release": cmd_release, "publish": cmd_publish,
-     "receive": cmd_receive, "verify-release": cmd_verify_release, "screenshot": cmd_screenshot, "selftest": cmd_selftest, "perf": cmd_perf}[a.cmd](a, settings)
+     "receive": cmd_receive, "verify-release": cmd_verify_release, "screenshot": cmd_screenshot, "selftest": cmd_selftest, "perf": cmd_perf, "axes": cmd_axes}[a.cmd](a, settings)
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ import tkinter as tk
 import numpy as np
 
 from ..core import kink as K
+from ..core import measurement as M
 from . import kinkmark as KM
 from . import style as ST
 
@@ -106,36 +107,30 @@ def run_chain(x, y, chain):
     return y
 
 
-_PRE = {"p": -12, "n": -9, "μ": -6, "u": -6, "m": -3, "": 0, "k": 3, "M": 6, "G": 9}
-_PRE_BACK = {-12: "p", -9: "n", -6: "μ", -3: "m", 0: "", 3: "k", 6: "M", 9: "G"}
-
-
-def ratio_unit(yu, xu):
-    """「mV」÷「μA」→「kΩ」、「μA」÷「mV」→「mS」；認不出來的照寫「yu/xu」。"""
-    def split(u, base):
-        return _PRE.get(u[:-len(base)]) if u.endswith(base) else None
-    for top, bottom, out in (("V", "A", "Ω"), ("A", "V", "S")):
-        a, b = split(yu, top), split(xu, bottom)
-        if a is not None and b is not None and (a - b) in _PRE_BACK:
-            return _PRE_BACK[a - b] + out
-    return f"{yu}/{xu}"
-
-
 def relabel(ylabel, xlabel, chain):
-    """Y 軸名稱跟著改：「V (mV)」「I (μA)」＋ 再微分 →「dV/dI (kΩ)」（認不出來的單位照寫 mV/T 那樣）；log →「log₁₀|V [mV]|」；絕對值 →「|V| (mV)」。"""
-    name, unit = KM.split_label(str(ylabel).replace("$", "").strip())
-    xname, xunit = KM.split_label(str(xlabel).replace("$", "").strip())
+    """Y 軸名稱跟著改：「V (mV)」對「I (μA)」再微分 →「dV/dI (kΩ)」；已經是 dV/dI 的 →「d²V/dI² (kΩ/μA)」（v2.165.0）；
+    log →「log₁₀|V [mV]|」；絕對值 →「|V| (mV)」。"""
+    name, unit = KM.split_label(str(ylabel).strip())
+    xname, xunit = KM.split_label(str(xlabel).strip())
     xname = xname or "X"
     for code in chain:
         if code == "diff":
-            plain = name.replace("_", "").isalnum()
-            name = f"d{name}/d{xname}" if plain else f"d({name})/d{xname}"
-            unit = ratio_unit(unit, xunit) if unit and xunit else (unit or (f"1/{xunit}" if xunit else ""))
+            name, unit = M.deriv_symbol(name, xname), M.derivative_unit(unit, xunit)
         elif code == "log":
-            name, unit = f"log₁₀|{name}" + (f" [{unit}]" if unit else "") + "|", ""
+            name, unit = f"log₁₀|{M.plain(name)}" + (f" [{unit}]" if unit else "") + "|", ""
         elif code == "abs":
-            name = f"|{name}|"
+            name = f"|{M.plain(name)}|"
     return f"{name} ({unit})" if unit else name
+
+
+def fit_unit(label, ys):
+    """再處理後的數字太大、太小 → (除以多少, 換了單位的名稱)：再微分一次常常變成 1e4、1e-5 那種。"""
+    name, unit = KM.split_label(label)
+    v = np.concatenate([np.abs(y[np.isfinite(y)]) for y in ys] or [np.array([])])
+    if not unit or not v.size:
+        return 1.0, label
+    div, u = M.rescale_unit(float(v.max()), unit)
+    return (div, f"{name} ({u})") if div != 1.0 else (1.0, label)
 
 
 def chain_text(chain, xname="X"):
@@ -272,8 +267,11 @@ def _apply_cuts(app, chain, items, res, fig, note):
     if ax is None or not hasattr(oc, "set_post"):
         return 0
     xl, yl = oc.cut_labels
-    new = relabel(yl, xl, chain)
-    oc.set_post(lambda x, y: run_chain(x, y, chain), new)
+    new, div = relabel(yl, xl, chain), 1.0
+    if "diff" in chain and "log" not in chain:
+        div, new = fit_unit(new, [run_chain(np.asarray(ln.get_xdata(orig=True), float), np.asarray(getattr(ln, "lta_raw", ln.get_ydata(orig=True)), float), chain)
+                                  for ln in KM.data_lines(ax)])
+    oc.set_post(lambda x, y: run_chain(x, y, chain) / div, new)
     ax._lta_post = tuple(chain)
     if "log" not in chain and "abs" not in chain:
         ax._lta_post_order = min(2, K.order_of(yl) + chain.count("diff"))
@@ -287,7 +285,7 @@ def _apply_cuts(app, chain, items, res, fig, note):
                 for p, q in zip(*(np.asarray(v, float) for v in (ln.get_xdata(orig=True), ln.lta_raw if hasattr(ln, "lta_raw") else ln.get_ydata(orig=True))))
                 if np.isfinite(p) and np.isfinite(q)]
         if rows:
-            res.export["再處理（" + "→".join(STEPS[c][1] for c in chain) + "）"] = (["run_id", "cut", str(xl).replace("$", ""), new], rows)
+            res.export["再處理（" + "→".join(STEPS[c][1] for c in chain) + "）"] = (["run_id", "cut", M.plain(xl), M.plain(new)], rows)
     return len(lines)
 
 
@@ -316,9 +314,11 @@ def apply(app, a, items, res=None, fig=None):
             continue
         xl, yl = KM._xlabel(ax, fig), KM._ylabel(ax, fig, axes)
         owner = {id(ln): rid for rid, ln in owners[id(ax)].items()}
-        for ln in lines:
+        done = [run_chain(np.asarray(ln.get_xdata(orig=True), float), ln.get_ydata(orig=True), chain) for ln in lines]
+        div, new = fit_unit(relabel(yl, xl, chain), done) if "diff" in chain and "log" not in chain else (1.0, relabel(yl, xl, chain))
+        for ln, y in zip(lines, done):
             x = np.asarray(ln.get_xdata(orig=True), float)
-            y = run_chain(x, ln.get_ydata(orig=True), chain)
+            y = y / div
             ln.set_ydata(y)
             n_lines += 1
             if id(ln) in owner:
@@ -336,9 +336,8 @@ def apply(app, a, items, res=None, fig=None):
                 art.set_visible(False)
                 n_hidden += 1
         ax.__dict__["_lta_erase"] = []                       # ⌫ 修 noise 的點對不上了
-        new = relabel(yl, xl, chain)
         ax.set_ylabel(new)
-        head = head or ["run_id", xl or "x", new]
+        head = head or ["run_id", M.plain(xl) or "x", M.plain(new)]
         ax._lta_post = tuple(chain)
         if "log" not in chain and "abs" not in chain:
             ax._lta_post_order = min(2, K.order_of(yl) + chain.count("diff"))

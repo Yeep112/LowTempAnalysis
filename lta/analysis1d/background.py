@@ -5,6 +5,7 @@ notebook 的做法是 10 次多項式擬合原始資料、再相減；這裡可�
 import numpy as np
 from ..core.lazy import savgol_filter
 
+from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis, item_value
 from ._common import curves_of, axis_scale, PREFIXES, shade_range, SPAN_HINT
 from ..core import stacking
@@ -69,24 +70,25 @@ def background_subtract(fig, items, p):
         bg = background_of(x, y, p["bg_method"], p["deg"], p["bg_window"], lo, hi)
         r = y - bg
         res_list.append((it, x, r))
-        rms = float(np.sqrt(np.nanmean(r ** 2)))
-        lines.append(f"run {it.run_id:>4}  {it.label:<14} 殘差 RMS = {rms / sy:.4g} {yl[yl.rfind('(') + 1:-1]}")
         rows += [[it.run_id, it.T, a, b, cc, d] for a, b, cc, d in zip(x, y, bg, r) if np.isfinite(a)]
         if ax_d is not None:
             ax_d.plot(x / sx, y / sy, color=it.color, lw=1.2, label=it.label)
             ax_d.plot(x / sx, bg / sy, "--", color=it.color, lw=1, gid="nohover", label=f"_{it.label} 背景")
-    offs, step = stacking.stack([r / sy for _, _, r in res_list], 0.0, p["offset"], p.get("curve_offsets", ""),
+    sr, u = si_scale(np.concatenate([r for _, _, r in res_list]) if res_list else [1.0], curves[0].y.unit) \
+        if str(p["ypre"]) == PREFIXES[0] else (sy, yl[yl.rfind("(") + 1:-1] if yl.endswith(")") else "")      # 殘差常常比原本的訊號小很多：自己挑單位（v2.165.0）
+    for it, _x, r in res_list:
+        lines.append(f"run {it.run_id:>4}  {it.label:<14} 殘差 RMS = {float(np.sqrt(np.nanmean(r ** 2))) / sr:.4g} {u}")
+    offs, step = stacking.stack([r / sr for _, _, r in res_list], 0.0, p["offset"], p.get("curve_offsets", ""),
                                 p.get("stack_auto", False) and len(res_list) > 1)
     for (it, x, r), off in zip(res_list, offs):
-        ax_r.plot(x / sx, r / sy + off, color=it.color, lw=1.2, label=it.label)
+        ax_r.plot(x / sx, r / sr + off, color=it.color, lw=1.2, label=it.label)
     for ax in (ax_d, ax_r):
         if ax is not None and (lo is not None or hi is not None):
             shade_range(ax, lo if lo is not None else -np.inf, hi if hi is not None else np.inf, sx)
     if ax_d is not None:
         ax_d.set_ylabel(yl)
         ax_d.set_title("實線 = 資料、虛線 = 背景", fontsize=9)          # 用哪種背景看參數區：寫在標題裡窄視窗會被切掉
-    name, _, u = yl.partition(" (")
-    ax_r.set_ylabel(f"{name} − 背景" + (" + shift" if any(offs) else "") + (f" ({u}" if u else ""))
+    ax_r.set_ylabel(f"{curves[0].y.sym} − 背景" + (" + shift" if any(offs) else "") + (f" ({u})" if u else ""))
     ax_r.set_xlabel(xl)
     if len(items) > 1:
         ax_r.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)

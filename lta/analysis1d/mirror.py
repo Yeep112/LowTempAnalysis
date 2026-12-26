@@ -106,7 +106,7 @@ def mirror(fig, items, p):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
-    order = pre_order(curves[0].y) or 0
+    order = min(2, max(pre_order(curves[0].y), int(getattr(curves[0].y, "times", 0) or 0)))      # lock-in 的 dV/dI、資料處理微分過的
     parts = []
     for it, c in zip(items, curves):
         cond = (None if it.T is None else float(f"{it.T:.2g}"), field_settings(getattr(it.info, "exp_name", "")))
@@ -199,7 +199,7 @@ def mirror(fig, items, p):
     if axd is not None:
         axd.axhline(0, color="0.6", lw=0.8, gid="nohover")
         axd.set_xlabel(ax.get_xlabel())
-        axd.set_ylabel("（+）−（−）", fontsize=8)
+        axd.set_ylabel("（+）−（−）" + (" " + yl[yl.rfind("("):] if yl.endswith(")") else ""), fontsize=8)
         ax.set_xlabel("")
         ax.tick_params(labelbottom=False)
     c0 = curves[0]

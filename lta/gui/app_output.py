@@ -2575,7 +2575,9 @@ class OutputMixin:
                 self.root.after_cancel(self._save_job)
             except Exception:
                 _swallowed()
-            self._save_per_run()
+            self._save_per_run(wait=True)
+        self._per_run_flush()                         # 背景還在寫的（v2.165.0）寫完再關
+        self._gc_back()
         self._gen += 1
         # v2.126.0：先標成結束、停掉輪詢，再拆畫面。拆整個介面在使用者的電腦上要 1～2 秒，中間還會處理事件，
         # 以前這時候背景結果照樣進來 → 碰到已經拆掉的元件（12-23 error.log 兩次「invalid command name ".!frame3.!label"」）。

@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import gc
 import numpy as np
 import os
 import queue
@@ -18,6 +19,7 @@ import threading
 import time
 import tkinter as tk
 import traceback
+from collections import deque
 
 from ..core.quiet import swallowed as _swallowed
 from tkinter import filedialog, messagebox
@@ -71,14 +73,16 @@ class DbMixin:
         known = set((getattr(self, "_db_paths", None) or {}).values())
 
         def work():
+            t0 = time.monotonic()
             try:
-                dbs = sorted(find_dbs(root_dir), key=db_mtime, reverse=True)
+                dbs = find_dbs(root_dir)
                 new = [p for p in dbs if p not in known]
-                if new and known:
-                    self._queue.put(("dblist_new", (dbs, new)))
+                if new and known:                            # 有新的才需要看每個檔案的時間來排順序
+                    self._queue.put(("dblist_new", (sorted(dbs, key=db_mtime, reverse=True), new)))
             except Exception:
                 _swallowed()
             finally:
+                self._walk_s = time.monotonic() - t0         # 資料夾很大、在網路磁碟：掃一次要很久 → 隔久一點再掃（_auto_update）
                 self._watching = False
         threading.Thread(target=work, name="lta-watch-dbs", daemon=True).start()
 
@@ -397,11 +401,12 @@ class DbMixin:
                 self._date_btn.configure(text="📅 7 天" if big else "📅")
             except (tk.TclError, AttributeError):
                 pass
+        self._bg_known()                                 # 記得的範圍、體檢：清單一出來就是完整的（不是先「…」再一筆一筆補）
         self._fill_tree()
-        self._preload()
         n2 = sum(r.is_2d for r in runs)
         self.status(f"已開啟 {db.name}：{len(runs)} 筆（1D {len(runs) - n2}、2D {n2}），背景載入中…"
                     + ("　大的資料庫：清單先列最近 7 天（📅 改成全部）" if self._date_filter else ""), "busy")
+        self._preload()
         self._find_nbs(db.path)                          # 是哪個 notebook 量的 → 記住（v2.135.0）
         self._welcome()
         if getattr(self, "_start_tile", None):           # 起始頁點了一張範例圖：開好就直接選、直接畫（v2.134.0）
@@ -605,87 +610,199 @@ class DbMixin:
         seen = set(shown)
         return shown + [r.run_id for r in sorted(self.all_runs, key=lambda r: -r.run_id) if r.run_id not in seen]
 
-    def _preload(self):
-        """背景掃過每一筆 run：算範圍（掃描方向）、縮圖；記憶體快取還有空間才留在記憶體。
+    WARM = 24                   # 開檔之後先讀進記憶體的筆數（清單上看得到、最新的）：點下去馬上畫
 
-        舊版把所有 run 全部讀進記憶體，大的資料庫在記憶體小的電腦會閃退；現在最多用到快取上限的 60%，
-        其餘的 run 讀完算好範圍就放掉，要畫的時候再讀。
-        v2.77.0：算好的範圍記在電腦上（core/rangecache，照 GUID ＋ 點數），下次開同一個資料庫不用再讀一遍；
-        清單上看得到的先讀。"""
+    def _bg_state(self):
+        """這個資料庫的背景工作：還有哪幾筆要讀、記在電腦上的範圍和體檢。換資料庫就換一份新的。"""
+        st = self.__dict__.get("_preload_st")
+        if st is None or st["gen"] != self._gen or st["db"] is not self.db:
+            from ..core import rangecache as RC
+            st = self._preload_st = dict(gen=self._gen, db=self.db, lock=threading.Lock(), todo=deque(), warm=deque(), run=False,
+                                 changed=set(), told=False, dirty=0, tried=set(), busy=None, disk=RC.load(self.db.path))
+        return st
+
+    def _bg_known(self):
+        """記得的範圍、體檢先放上去（不用讀資料）。在填清單之前叫，清單一出來就是完整的。"""
         from ..core import rangecache as RC
-        gen, db, ids = self._gen, self.db, self._preload_order()
-        # v2.150.0：2D 以前記的範圍沒有「一條幾點」（清單的「每步」要用）。資料本來就會讀（畫縮圖）的時候順便補；
-        # 舊電腦模式不畫縮圖、不讀資料 → 只有「每步」那一欄有顯示才為了它讀
-        step_on = "step" in (getattr(self, "_tree_shown", None) or ())
-        tried = self.__dict__.setdefault("_regrid_tried", set())
-        cache = self.cache
-        thumbs = not self.lite
-        disk = RC.load(db.path)
-        for r in self.all_runs:                            # 記得的範圍先放上去（不用讀資料）
+        st, hd = self._bg_state(), self.__dict__.setdefault("_health", {})
+        for r in self.all_runs:
             if r.ranges is None:
-                got = RC.get(disk, r)
+                got = RC.get(st["disk"], r)
                 if got is not None:
                     r.ranges = got
+            key = (self.db.path, int(r.run_id))
+            if key not in hd:
+                ex = RC.get_extra(st["disk"], r)
+                if ex is not None:
+                    hd[key] = {"tau": ex["tau"], "data": ex["data"]}
+                    if ex["empty"]:
+                        self.empty_runs().add(r.run_id)
+                        r.ranges = r.ranges or {}
+        return st
 
-        def work():
-            dirty = 0
-            for k, rid in enumerate(ids):
-                if gen != self._gen or self._dead:
-                    break
-                try:
-                    info = db.info(rid)
-                except Exception:
-                    info = None
-                ds = cache.get(rid)
-                regrid = bool(info is not None and info.ranges and len(info.setpoints) == 2
-                              and not any(len(v) > 3 for v in info.ranges.values())
-                              and (rid, info.n_points) not in tried)
-                need = info is not None and (info.ranges is None or (regrid and step_on) or
-                                             (thumbs and (rid, info.n_points) not in self._thumb_png))
-                if ds is None and (need or cache.total < cache.budget * 0.6):
-                    try:
-                        ds = db.load(rid)
-                    except MemoryError:
-                        cache.clear()
-                        self._queue.put(("status", ("記憶體不足：已清空資料快取，停止背景預讀（要畫的資料還是會讀）", "warn")))
-                        return
-                    except Exception:
-                        ds = None
-                    if ds is not None and cache.fits(ds, 0.6):
-                        cache[rid] = ds
-                if info is not None and ds is not None and is_empty(ds):
-                    # v2.150.0：一個點都沒有的 run（正在量、被中斷）：記下來就好。以前照樣去畫縮圖、做體檢 → 每看一次就多一筆
-                    # 被忽略的錯誤「這筆 run 沒有資料點」（使用者 2026-12-25 的錯誤記錄：同一句 40 次）
-                    self.empty_runs().add(rid)
-                    if info.ranges is None:
-                        info.ranges = {}
-                elif info is not None:
-                    if ds is not None:
-                        self.empty_runs().discard(rid)
-                    try:
-                        if info.ranges is None or (regrid and ds is not None):
-                            if regrid:
-                                tried.add((rid, info.n_points))           # 讀了還是看不出一條幾點的：不要每次重新整理都再讀
-                            info.ranges = compute_ranges(ds) if ds is not None else {}
-                            if ds is not None and info.duration_s == info.duration_s:     # 量完的才記（量測中的會變）
-                                RC.put(disk, info)
-                                dirty += 1
-                        key = (rid, info.n_points)
-                        if thumbs and ds is not None and key not in self._thumb_png:
-                            self._thumb_png[key] = self._thumb_png_bytes(ds, info)
-                        if ds is not None:
-                            self._health_from(db, rid, ds)      # v2.81.0：資料體檢
-                    except Exception:
-                        _swallowed()
-                ds = None                                   # 沒放進快取的就讓它被回收
-                if dirty >= 200:
-                    RC.save(db.path, disk)
-                    dirty = 0
-                if k % 10 == 0 or k == len(ids) - 1:
-                    self._queue.put(("loaded", (gen, k + 1, len(ids))))
-            if dirty:
-                RC.save(db.path, disk)
-        threading.Thread(target=work, daemon=True).start()
+    def _bg_need(self, st, r, step_on, lite):
+        """這一筆還要不要讀：範圍不知道、沒做過體檢、2D 不知道一條幾點（清單有顯示「每步」才需要）。"""
+        if r.ranges is None:
+            return True
+        if self._bg_regrid(st, r) and step_on:
+            return True
+        return not lite and self.gui_settings.get("health_marks", True) and (self.db.path, int(r.run_id)) not in self._health
+
+    @staticmethod
+    def _bg_regrid(st, r):
+        """v2.150.0 以前記的 2D 範圍沒有「一條幾點」：讀一次補上（讀了還是看不出來的不要一直讀）。"""
+        return bool(r.ranges and len(r.setpoints) == 2 and not any(len(v) > 3 for v in r.ranges.values()) and (r.run_id, r.n_points) not in st["tried"])
+
+    def _preload(self, ids=None):
+        """背景讀每一筆還不知道的東西：掃描範圍、資料體檢（清單的「△」）、是不是空的。ids = 只看這幾筆（新的、有變的）。
+
+        v2.165.0（使用者 2026-12-26：「到 400 多筆，軟體會卡頓」）重寫：
+        - 讀過一次就記在這台電腦（core/rangecache，照 GUID ＋ 點數），下次開同一個資料庫不用再讀；
+          以前每次開檔都為了滑鼠提示的小縮圖把每一筆重讀一遍（400 筆約 25 秒）→ 縮圖改成滑鼠停在那一列時才畫（_thumb_ahead）；
+        - 正在量的時候只補新的、有變的那幾筆，不再每 10 秒從頭跑一遍；同一個資料庫同時只有一條執行緒；
+        - 主執行緒只改有變的那幾列（以前每讀 10 筆就把整張清單檢查一遍：400 筆 = 40 次）；
+        - 使用者正在操作、正在算圖時先讓路。"""
+        if not self.db:
+            return
+        st = self._bg_known()
+        by = {r.run_id: r for r in self.all_runs}
+        step_on, lite = "step" in (getattr(self, "_tree_shown", None) or ()), self.lite
+        order = [i for i in (self._preload_order() if ids is None else sorted(ids, reverse=True)) if i in by]
+        todo = [i for i in order if self._bg_need(st, by[i], step_on, lite)]
+        with st["lock"]:
+            if ids is None:
+                st["todo"] = deque(todo)
+                st["warm"] = deque(i for i in order[:self.WARM if not lite else 6] if i not in self.cache)
+            else:                                            # 新的排前面；還在排隊的不要排兩次
+                left = set(st["todo"])
+                st["todo"].extendleft(i for i in reversed(todo) if i not in left)
+        self._bg_show(st)
+        self._bg_start(st)
+
+    def _bg_warm(self, ids):
+        """等一下可能會看的（選到的上一筆、下一筆）先讀進記憶體：↑ ↓ 換 2D 色圖時不用等讀檔。"""
+        st = self.__dict__.get("_preload_st")
+        if st is None or st["gen"] != self._gen:
+            return
+        ids = [int(i) for i in ids if int(i) not in self.cache]
+        if ids:
+            with st["lock"]:
+                st["warm"] = deque(ids + [i for i in st["warm"] if i not in ids][:self.WARM])
+            self._bg_start(st)
+
+    def _bg_start(self, st):
+        with st["lock"]:
+            if st["run"] or not (st["todo"] or st["warm"]):
+                return
+            st["run"] = True
+        threading.Thread(target=self._bg_work, args=(st,), daemon=True, name="lta-preload").start()
+
+    def _bg_yield(self, st):
+        """讀下一筆之前：使用者正在操作（0.4 秒內有動滑鼠、按鍵）或正在算圖就先等，最多等 0.8 秒（一直動也不會完全不做）。"""
+        end = time.monotonic() + 0.8
+        while time.monotonic() < end and st["gen"] == self._gen and not self._dead:
+            if self._compute_job is None and getattr(self, "_loading", None) is None and time.monotonic() - Tooltip.last_user > 0.4:
+                break
+            time.sleep(0.03)
+        time.sleep(0.002)
+
+    def _bg_work(self, st):
+        from ..core import rangecache as RC
+        while True:
+            with st["lock"]:
+                over = st["gen"] != self._gen or self._dead
+                full = bool(st["todo"])
+                rid = None if over or not (full or st["warm"]) else (st["todo"] if full else st["warm"]).popleft()
+                st["busy"] = rid if full else None
+                if rid is None and (over or not st["dirty"]):
+                    st["run"] = False
+            if rid is None:
+                if st["dirty"]:                              # 做完了（或換資料庫了）：記到電腦上，再看一次有沒有新的
+                    st["dirty"] = 0
+                    RC.save(st["db"].path, st["disk"])
+                    if not over:
+                        continue
+                self._bg_tell(st)
+                return
+            self._bg_yield(st)
+            try:
+                self._bg_one(st, rid, full)
+            except MemoryError:
+                self.cache.clear()
+                self._queue.put(("status", ("記憶體不足：已清空資料快取，停止背景預讀（要畫的資料還是會讀）", "warn")))
+                with st["lock"]:
+                    st["todo"].clear()
+                    st["warm"].clear()
+            except Exception:
+                _swallowed()
+            if st["dirty"] >= 100:
+                st["dirty"] = 0
+                RC.save(st["db"].path, st["disk"])
+
+    def _bg_one(self, st, rid, full):
+        """讀一筆。full = 補範圍、體檢；不是的話只是先放進記憶體。"""
+        from ..core import rangecache as RC
+        db, cache = st["db"], self.cache
+        try:
+            info = db.info(rid)
+        except KeyError:
+            return
+        ds = cache.get(rid)
+        if ds is None:
+            if not full and cache.total >= cache.budget * 0.6:
+                return
+            ds = db.load(rid)
+            if st["gen"] != self._gen:
+                return
+            if cache.fits(ds, 0.6):
+                cache[rid] = ds
+        if not full:
+            return
+        over = info.duration_s == info.duration_s                 # 量完的才記在電腦上（還在量的會變）
+        if is_empty(ds):
+            # v2.150.0：一個點都沒有的 run（正在量、被中斷）：記下來就好，不要去畫、去檢查
+            self.empty_runs().add(rid)
+            info.ranges = info.ranges or {}
+            self.__dict__.setdefault("_health", {}).setdefault((db.path, int(rid)), {"tau": None, "data": []})
+            if over:
+                RC.put_extra(st["disk"], info, empty=True)
+        else:
+            self.empty_runs().discard(rid)
+            if info.ranges is None or self._bg_regrid(st, info):
+                st["tried"].add((rid, info.n_points))
+                info.ranges = compute_ranges(ds)
+            self._health_from(db, rid, ds)                        # v2.81.0：資料體檢
+            if over:
+                h = self._health.get((db.path, int(rid))) or {}
+                RC.put(st["disk"], info)
+                RC.put_extra(st["disk"], info, h.get("tau"), h.get("data") or ())
+        st["dirty"] += 1 if over else 0
+        with st["lock"]:
+            st["changed"].add(rid)
+        self._bg_tell(st)
+
+    def _bg_tell(self, st):
+        """請主執行緒更新畫面：還沒處理上一次的通知就不再送（好幾筆一起更新）。"""
+        with st["lock"]:
+            if st["told"]:
+                return
+            st["told"] = True
+        self._queue.put(("loaded", st))
+
+    def _bg_show(self, st):
+        """主執行緒：把背景讀到的補到清單上（只動那幾列）、更新「已載入」。"""
+        if st is not self.__dict__.get("_preload_st") or st["gen"] != self._gen:
+            return
+        with st["lock"]:
+            ids, st["changed"], st["told"] = st["changed"], set(), False
+            left = len(st["todo"]) + (st["busy"] is not None)
+        n = len(self.all_runs)
+        self.load_chip.set(f"已載入 {n - left}/{n}" if left else f"✓ 已載入 {n}/{n}", fg=T.WARNING if left else T.SUCCESS)
+        self._load_tip_text = f"{self.cache.usage_text()}；其餘的 run 要畫時再從檔案讀" + ("（舊電腦模式）" if self.lite else "")
+        if ids:
+            self._update_range_cells(ids)
+        if not left and self.status_var.get().endswith("背景載入中…"):
+            self.status(self.status_var.get().replace("背景載入中…", "全部載入完成"), "ok")
 
     # ---------------------------------------------------------------- 記憶體上限、舊電腦模式
     LITE_CHOICES = ["自動", "開", "關"]
@@ -819,22 +936,31 @@ class DbMixin:
         self.status("記憶體不足：已清空資料快取", "error")
 
     def refresh(self):
+        """F5：現在就重新讀一次（全部）。正在量的時候自動更新走 _live_check（在背景讀，只讀新的）。"""
         if not self.db:
             self._scan_dbs()
             return
-        old = {r.run_id: r.n_points for r in self.all_runs}
         try:
-            runs = self.db.runs(refresh=True)
+            m = db_mtime(self.db.path)
+            runs, _new, changed = self.db.update_runs(full=True)
         except Exception as e:
             self.status(f"重新整理失敗：{e}", "error")
             return
-        for r in runs:
-            if old.get(r.run_id) != r.n_points:
-                self.cache.pop(r.run_id, None)
-                self.empty_runs().discard(r.run_id)          # 有新的點了：重新看
-        self.all_runs = runs
-        self._mtime = db_mtime(self.db.path)
+        self._apply_runs(runs, changed, m, say=True)
+
+    def _apply_runs(self, runs, changed, mtime, say=False):
+        """新讀到的 run 清單 → 畫面。只動有變的：新的列插進去、有變的列改字；畫著的 run 沒有變就不重畫
+        （v2.165.0：以前每次都整張清單重建、整張圖重畫、400 筆重讀，正在量的時候每 10 秒停一次）。"""
+        old = {r.run_id: r.n_points for r in self.all_runs}
         new = [r.run_id for r in runs if r.run_id not in old]
+        changed = {i for i in changed if i in old} | {r.run_id for r in runs if r.run_id in old and old[r.run_id] != r.n_points}
+        gone = set(old) - {r.run_id for r in runs}
+        for rid in changed | gone:
+            self.cache.pop(rid, None)
+            self.empty_runs().discard(rid)               # 有新的點了：重新看
+            (self.__dict__.get("_health") or {}).pop((self.db.path, int(rid)), None)
+        self.all_runs = runs
+        self._mtime = mtime
         try:
             self._notify_finished_runs(runs, getattr(self, "_tg_done", None))
         except Exception:
@@ -842,9 +968,9 @@ class DbMixin:
         fresh = getattr(self, "_fresh_runs", None)
         if fresh is None:
             fresh = self._fresh_runs = {}
-        elsewhere = {}
+        elsewhere, is_new = {}, set(new)
         for r in runs:                         # 新量測放在別的分類：那一格標「🆕 N」，狀態列說在哪裡（使用者 2026-12-15：以為沒更新）
-            if r.run_id in new:
+            if r.run_id in is_new:
                 kind = "1D" if not r.is_2d else f"2D:{r.condition}"
                 if kind != self._current_kind() or r.probe != self.probe:
                     fresh[r.run_id] = (r.probe, kind)
@@ -852,20 +978,43 @@ class DbMixin:
                     if r.probe != self.probe:
                         title = ("4 點量測" if r.probe == "4" else "2 點量測") + " · " + title
                     elsewhere.setdefault(title, []).append(r.run_id)
-        self._fill_tree()
+        self._bg_known()
+        if new or gone or say or not self._refresh_rows(changed):
+            self._fill_tree()
         if new and self.snap_col():                    # 新的 run：清單的「ⓘ 儀器設定」欄也讀一下
             self._load_snap_col()
         if new:
             self._update_holder_bar()
-        self._preload()
-        self._update_conditions()
-        where = "；".join(f"run {', '.join(map(str, ids))} 在「{t}」" for t, ids in elsewhere.items())
-        self.status(f"已重新整理：{len(runs)} 筆" + (f"，新增 run {', '.join(map(str, new))}" if new else "")
-                    + (f"（{where}，點左邊那一格看）" if where else ""), "ok")
+        self._preload(None if say else is_new | changed)
+        if new or say:                                 # 同一筆多了幾點：圖下面的「● 量測中…」會寫，不用每次都說
+            where = "；".join(f"run {', '.join(map(str, ids))} 在「{t}」" for t, ids in elsewhere.items())
+            self.status(f"已重新整理：{len(runs)} 筆" + (f"，新增 run {', '.join(map(str, new))}" if new else "")
+                        + (f"（{where}，點左邊那一格看）" if where else ""), "ok")
+        shown = {int(i) for i in self.tree.selection()} | set(self._plotted_ids())
         if new and self.gui_settings.get("follow_new", False):     # v2.110.0：跟著量——有新的 run 就選它、畫它
             self.follow_run(max(new))
-        elif self.autoplot_var.get() and self.tree.selection():
-            self._schedule_plot()
+        elif self.autoplot_var.get() and self.tree.selection() and (say or shown & (changed | gone)):
+            self._schedule_plot() if say else self._plot_when_quiet()
+
+    def _plot_when_quiet(self, until=None):
+        """正在看的那一筆有新的點、要重畫：使用者正在操作（0.6 秒內有動滑鼠、按鍵）就等他停一下再畫，最多等 5 秒。
+        大的 2D 色圖重畫一次要 0.2～0.3 秒，剛好在打字、拖曳時就會頓一下（v2.165.0）。"""
+        now = time.monotonic()
+        until = until or now + 5.0
+        self._cancel_quiet()
+        if now < until and now - Tooltip.last_user < 0.6:
+            self._quiet_job = self.root.after(200, lambda: self._plot_when_quiet(until))
+            return False
+        self._schedule_plot()
+        return True
+
+    def _cancel_quiet(self):
+        job, self._quiet_job = getattr(self, "_quiet_job", None), None
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
 
     def follow_run(self, rid):
         """選最新的那筆 run 並畫出來（「跟著量」；清單裡看不到它——在別的分類、被篩掉——就不動）。回傳有沒有選。"""
@@ -893,7 +1042,9 @@ class DbMixin:
             _swallowed()
         try:
             self._watch_tick = getattr(self, "_watch_tick", 0) + 1
-            if self.auto_var.get() and self._watch_tick % 6 == 0:          # 每分鐘看一次資料夾有沒有新的 .db
+            # 每分鐘看一次資料夾有沒有新的 .db；掃一次要 3 秒以上的，隔 20 倍的時間再掃（v2.165.0：不要一直佔著硬碟）
+            every = max(6, int(getattr(self, "_walk_s", 0.0) * 20 / 10))
+            if self.auto_var.get() and self._watch_tick % every == 0:
                 self._watch_new_dbs()
             if self._watch_tick % 30 == 1:                                 # 每 5 分鐘補傳離線時排隊的通知
                 self._flush_telegram()
@@ -1037,6 +1188,46 @@ class DbMixin:
     # ------------------------------------------------------------------ 量測中自動更新（間隔可以改）
     LIVE_CHOICES = (2, 5, 10, 30, 60)
 
+    # ---------------------------------------------------------------- 垃圾回收（v2.165.0）
+    GC_AUTO = (50000, 20, 100)      # 平常不讓 Python 自己挑時間（預設 700）；一直沒有空閒時（一次存幾百張圖）的保險
+
+    def _gc_idle(self):
+        """Python 的垃圾回收改成使用者停手的時候、在主執行緒做。
+
+        以前 Python 自己挑時間：做到一半整個停 0.08 秒以上（量到每十幾個動作一次），有時候還在背景執行緒做，
+        碰到介面的物件就出錯（main thread is not in main loop）。介面本身十幾萬個固定的物件用 gc.freeze 先記下來，不用每次重看。"""
+        if self._dead:
+            return
+        try:
+            now = time.monotonic()
+            quiet = now - Tooltip.last_user
+            if quiet > 0.5 and self._compute_job is None and self._plot_job is None and getattr(self, "_loading", None) is None:
+                if not getattr(self, "_gc_froze", 0.0) or (getattr(self, "_gc_slow", False) and quiet > 5 and now - self._gc_froze > 60):
+                    gc.unfreeze()                            # 第一次，或後來又多了很多一直在用的物件
+                    gc.collect()
+                    gc.freeze()
+                    gc.set_threshold(*self.GC_AUTO)
+                    self._gc_froze, self._gc_slow, self._gc_draws = now, False, getattr(self, "_draw_n", 0)
+                elif getattr(self, "_draw_n", 0) != self._gc_draws:       # 畫過新的圖：舊的那張（色圖的陣列很大）收掉
+                    self._gc_draws = self._draw_n
+                    gc.collect()
+                    self._gc_slow = time.monotonic() - now > 0.03
+                else:
+                    gc.collect(1)
+        except Exception:
+            _swallowed()
+        finally:
+            try:
+                self.root.after(1500, self._gc_idle)
+            except tk.TclError:
+                pass
+
+    @staticmethod
+    def _gc_back():
+        """關軟體、換配色重建介面：回到 Python 平常的做法（舊介面的物件才收得掉）。"""
+        gc.unfreeze()
+        gc.set_threshold(700, 10, 10)
+
     def live_s(self):
         """量測中自動更新：每幾秒看一次資料庫（⚙ 設定、右鍵「量測中自動更新」可以改；預設 10）。"""
         try:
@@ -1074,12 +1265,8 @@ class DbMixin:
         if self._dead:
             return
         try:
-            if self.auto_var.get() and self.db and os.path.exists(self.db.path):
-                m = db_mtime(self.db.path)
-                if self._mtime is not None and m != self._mtime and self._db_really_changed():
-                    self.refresh()
-                elif self._mtime is not None and m != self._mtime:
-                    self._mtime = m                                # 檔案時間變了但沒有新資料（checkpoint）：不重讀
+            if self.auto_var.get() and self.db:
+                self._live_check()
         except Exception:
             _swallowed()
         finally:
@@ -1087,6 +1274,40 @@ class DbMixin:
                 self.root.after(self.live_s() * 1000, self._live_loop)
             except tk.TclError:
                 pass
+
+    def _live_check(self):
+        """看資料庫有沒有新的點，有就讀（都在背景：檔案在同步、被量測程式鎖住時以前畫面會跟著停住；v2.165.0）。
+        上一次還沒看完就不重複看。回傳有沒有開始看。"""
+        if getattr(self, "_live_busy", False) or self._mtime is None:
+            return False
+        db, gen, last = self.db, self._gen, self._mtime
+        self._live_busy = True
+
+        def work():
+            try:
+                if not os.path.exists(db.path):
+                    return None
+                m = db_mtime(db.path)
+                if m == last:
+                    return None
+                if not self._db_really_changed():            # 檔案時間變了但沒有新資料（checkpoint）：不重讀
+                    return m, None
+                return m, db.update_runs()
+            except Exception:
+                _swallowed()
+                return None
+
+        def done(res):
+            self._live_busy = False
+            if res is None or self._dead or gen != self._gen or db is not self.db:
+                return
+            m, got = res
+            if got is None:
+                self._mtime = m
+                return
+            self._apply_runs(got[0], got[2], m)
+        self.submit(work, done)
+        return True
 
     def _db_really_changed(self):
         """v2.84.0（改進清單第 41 項）：PRAGMA data_version —— 量測程式寫了新資料才重讀；
@@ -1356,16 +1577,7 @@ class DbMixin:
                     if data == self._compute_gen and not self._dead:
                         self.plot()
                 elif kind == "loaded":
-                    gen, k, n = data
-                    if gen == self._gen:
-                        done = k >= n
-                        self.load_chip.set(f"{'✓ ' if done else ''}已載入 {k}/{n}",
-                                           fg=T.SUCCESS if done else T.WARNING)
-                        self._load_tip_text = (f"{self.cache.usage_text()}；其餘的 run 要畫時再從檔案讀"
-                                               + ("（舊電腦模式）" if self.lite else ""))
-                        self._update_range_cells()
-                        if done and self.status_var.get().endswith("背景載入中…"):
-                            self.status(self.status_var.get().replace("背景載入中…", "全部載入完成"), "ok")
+                    self._bg_show(data)
                 elif kind == "warm_main":
                     self.root.after(300, data)
                 elif kind == "ai_event":

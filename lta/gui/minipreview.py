@@ -106,20 +106,22 @@ def photo_png(master, png):
 def app_curves(app, limit=8):
     """畫面上選的 1D 資料（只用已經讀進來的，不另外讀檔）→ ([(x, y, 名稱)…], (x 軸, y 軸))；沒有 → (None, 預設軸名)。"""
     try:
+        import numpy as np
         from ..core.registry import Item
         from ..core import measurement as M
         if not app.db or app.category != "1D":
             return None, ("I (μA)", "V (mV)")
-        out, labs = [], None
+        got = []
         for info in app._selected_infos()[:limit]:
             ds = app.cache.get(info.run_id)
-            if ds is None:
-                continue
-            c = Item(ds, "", "#000", steps=[]).curve()
-            (sx, ux), (sy, uy) = M.si_scale(c.x.values, c.x.unit), M.si_scale(c.y.values, c.y.unit)
-            out.append((c.x.values / sx, c.y.values / sy, app._label(info)))
-            if labs is None:
-                labs = tuple(f"{M.strip_unit(a.name)} ({u})" if u else M.strip_unit(a.name) for a, u in ((c.x, ux), (c.y, uy)))
-        return (out or None), (labs or ("I (μA)", "V (mV)"))
+            if ds is not None:
+                got.append((Item(ds, "", "#000", steps=[]).curve(), app._label(info)))
+        if not got:
+            return None, ("I (μA)", "V (mV)")
+        c0 = got[0][0]                                        # 全部共用一個單位（以前每條各自換，疊在一起會差 1000 倍；v2.165.0）
+        (sx, ux), (sy, uy) = (M.si_scale(np.concatenate([np.ravel(getattr(c, k).values) for c, _l in got]), getattr(c0, k).unit) for k in "xy")
+        out = [(c.x.values / sx, c.y.values / sy, lab) for c, lab in got]
+        labs = tuple(f"{a.sym} ({u})" if u else a.sym for a, u in ((c0.x, ux), (c0.y, uy)))
+        return out, labs
     except Exception:
         return None, ("I (μA)", "V (mV)")

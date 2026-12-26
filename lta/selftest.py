@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import compileall
+import gc
 import json
 import os
 import re
@@ -4624,8 +4625,20 @@ def check_speed_note():
     return f"慢兩倍以上才提醒、只留最近幾次、紀錄壞掉當作沒有；這台電腦現在 {ms:.0f} ms"
 
 
+def _same_shape(got, want, what=""):
+    """畫出來的 = 算出來的 ÷ 10ⁿ（換成好讀的單位）；回傳 n。"""
+    got, want = np.asarray(got, float), np.asarray(want, float)
+    assert got.shape == want.shape and np.array_equal(np.isfinite(got), np.isfinite(want)), what
+    ok = np.isfinite(want)
+    k = float(np.nanmax(np.abs(want[ok]))) / (float(np.nanmax(np.abs(got[ok]))) or 1.0)
+    n = int(round(np.log10(k))) if k > 0 else 0
+    assert n % 3 == 0 and np.allclose(got[ok] * 10.0 ** n, want[ok], rtol=1e-6), (what, n, k)
+    return n
+
+
 def check_postproc():
     """v2.156.0（使用者 2026-12-25「…再微分或是取 log…不用一定要到特定介面」）：再處理的計算和軸名稱，對照已知答案。"""
+    from .core import measurement as _M165
     from .gui import postproc as PP
     x = np.linspace(-2, 2, 81)
     y = x ** 3
@@ -4645,9 +4658,12 @@ def check_postproc():
     assert np.allclose(PP.logabs(np.array([-100.0, 10.0])), [2.0, 1.0]) and np.isnan(PP.logabs(np.array([0.0]))).all()
     assert np.allclose(PP.run_chain(x, y, ["abs", "log"])[-1], np.log10(8.0))
     assert np.allclose(PP.run_chain(x, y, ["diff", "abs"])[1:-1], np.abs(d[1:-1]))      # 順序 = 選的順序
-    assert PP.relabel("V (mV)", "I (μA)", ["diff"]) == "dV/dI (kΩ)" and PP.relabel("V (μV)", "I (μA)", ["diff"]) == "dV/dI (Ω)"
-    assert PP.relabel("I (μA)", "V (mV)", ["diff"]) == "dI/dV (mS)" and PP.relabel("V (mV)", "B (mT)", ["diff"]) == "dV/dB (mV/mT)"
-    assert PP.relabel("$dV/dI$ (kΩ)", "I (μA)", ["diff", "log"]) == "log₁₀|d(dV/dI)/dI [kΩ/μA]|"
+    _rl = lambda *k: _M165.plain(PP.relabel(*k))      # noqa: E731
+    assert _rl("V (mV)", "I (μA)", ["diff"]) == "dV/dI (kΩ)" and _rl("V (μV)", "I (μA)", ["diff"]) == "dV/dI (Ω)"
+    assert _rl("I (μA)", "V (mV)", ["diff"]) == "dI/dV (mS)" and _rl("V (mV)", "B (mT)", ["diff"]) == "dV/dB (mV/mT)"
+    assert _rl("$dV/dI$ (kΩ)", "I (μA)", ["diff", "log"]) == "log₁₀|d²V/dI² [kΩ/μA]|", "v2.165.0：再微分一次 = 二次微分"
+    assert _rl("$d^{2}V/dI^{2}$ (Ω/μA)", "I (μA)", ["diff"]) == "d³V/dI³ (Ω/μA²)"
+    assert PP.fit_unit("$d^{2}V/dI^{2}$ (Ω/μA)", [np.array([3e4, -5.0])]) == (1000.0, "$d^{2}V/dI^{2}$ (kΩ/μA)") and PP.fit_unit("V (mV)", [np.array([12.0])])[0] == 1.0
     assert PP.relabel("V (mV)", "I (μA)", ["abs", "smooth"]) == "|V| (mV)" and PP.relabel("phase", "B", ["diff"]) == "dphase/dB"
     assert PP.chain_text(["diff", "log", "smooth"], "I") == "d/dI → log₁₀|Y| → 平滑 5 點"
     return "再微分（中央差分、NaN 斷開各算各的、來回掃）、平滑、log、絕對值、順序、Y 軸名稱"
@@ -4697,6 +4713,192 @@ def check_postproc_sweeps():
             assert np.allclose(np.asarray(ln.get_ydata(orig=True), float), PP.diff(x0, y0), equal_nan=True), key
         out.append(f"{a.name[:6]} {n} 條")
     return "、".join(out)
+
+
+class LiveRun:
+    """在測試的資料庫裡假裝正在量：開一筆還沒量完的 run、一次加幾列、量完。用另一條 sqlite 連線寫（和真的量測程式一樣）。"""
+
+    def __init__(self, path, kind, sample, specs, columns):
+        self.con = sqlite3.connect(path)
+        self.id = 1 + (self.con.execute("select max(run_id) from runs").fetchone()[0] or 0)
+        self.table, self.cols = f"results-{self.id}-live", list(columns)
+        self.con.execute("insert into experiments (exp_id, name, sample_name, run_counter, format_string) values (?, ?, ?, 1, '{}-{}-{}')", (self.id, kind, sample))
+        desc = {"version": 3, "interdependencies": {"paramspecs": [
+            {"name": n, "paramtype": "numeric", "label": n, "unit": u, "inferred_from": [], "depends_on": d} for n, u, d in specs]}}
+        self.con.execute(f'create table "{self.table}" (id INTEGER PRIMARY KEY, ' + ", ".join(f'"{c}" numeric' for c in columns) + ")")
+        self.con.execute("insert into runs (run_id, exp_id, name, result_table_name, result_counter, run_timestamp, is_completed, parameters, run_description, guid, "
+                         "captured_run_id, captured_counter) values (?,?,?,?,0,?,0,?,?,?,?,?)",
+                         (self.id, self.id, "results", self.table, time.time(), ",".join(columns), json.dumps(desc), fake_guid(path, self.id), self.id, self.id))
+        self.con.commit()
+
+    def add(self, rows):
+        self.con.executemany(f'insert into "{self.table}" ({", ".join(chr(34) + c + chr(34) for c in self.cols)}) values ({", ".join("?" * len(self.cols))})',
+                             [tuple(float(x) for x in r) for r in rows])
+        self.con.commit()
+
+    def finish(self):
+        self.con.execute("update runs set completed_timestamp = ?, is_completed = 1 where run_id = ?", (time.time() + 5, self.id))
+        self.con.commit()
+
+    def sql(self, text, *args):
+        self.con.execute(text, args)
+        self.con.commit()
+
+    def close(self):
+        self.con.close()
+
+
+def check_db_incremental():
+    """v2.165.0（使用者 2026-12-26「到 400 多筆，軟體會卡頓」）：正在量的時候只讀新的。清單：量完的 run 不重新解析；
+    資料：還沒量完的那一筆只讀新的列。讀到的要和整個重讀一模一樣（1D、2D 量到一半、量完、改名、刪掉）。"""
+    from .core.db import QDB
+    d = TMP.mkdtemp("lta_dbinc_")
+    path = os.path.join(d, "a.db")
+    live = []
+    try:
+        runs = make_db(path, seed=5)
+        db = QDB(path)
+        parsed, real = [], db._info_from
+        db._info_from = lambda row, counts: (parsed.append(int(row[0])), real(row, counts))[1]
+        first, new, changed = db.update_runs()
+        n = len(first)
+        assert new == {r.run_id for r in first} and not changed and len(parsed) == n
+        db.info(1).ranges = {"mark": (0.0, 1.0)}
+        parsed.clear()
+        again, new, changed = db.update_runs()
+        assert not new and not changed and len(parsed) <= 3, ("沒有新的：最多只重看最後三筆", parsed)
+        assert all(a is b for a, b in zip(first, again)) and db.info(1).ranges == {"mark": (0.0, 1.0)}, "量完的沿用同一個物件（算好的範圍也在）"
+
+        def same(rid):
+            """這樣讀到的 = 重新開檔整個讀的。"""
+            a, b = db.load(rid), QDB(path).load(rid)
+            assert set(a.data) == set(b.data) and a.dependents == b.dependents, rid
+            for k in b.data:
+                assert np.array_equal(a.data[k], b.data[k], equal_nan=True), (rid, k, a.data[k].shape, b.data[k].shape)
+            return a
+
+        def asked(rid):
+            """讀這一筆時問了資料庫什麼。"""
+            out, conn = [], db._connect
+
+            def spy():
+                c = conn()
+                c.set_trace_callback(out.append)
+                return c
+            db._connect = spy
+            try:
+                same(rid)
+            finally:
+                db._connect = conn
+            return [q for q in out if "results-" in q and q.lstrip().lower().startswith("select id")]
+        I = np.linspace(-1e-6, 1e-6, 400)
+        L = LiveRun(path, "IV", f"IV_{CONTACTS}, T_1.6K", [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])], ["appl_current", "meas_voltage_K2"])
+        live.append(L)
+        L.add(np.column_stack([I, 800 * I])[:50])
+        parsed.clear()
+        out, new, changed = db.update_runs()
+        assert new == {L.id} and not changed and len(out) == n + 1 and len(parsed) <= 4, (new, changed, parsed)
+        assert db.info(L.id).n_points == 50 and same(L.id).data["appl_current"].size == 50
+        L.add(np.column_stack([I, 800 * I])[50:80])
+        out, new, changed = db.update_runs()
+        assert not new and changed == {L.id} and db.info(L.id).n_points == 80
+        q = asked(L.id)
+        assert len(q) == 1 and "where id > 50" in q[0], ("只讀新的 30 列", q)
+        # 2D 量到一半（最後一條還沒掃完），一次加一條半
+        b, i = (v.ravel() for v in np.meshgrid(np.linspace(-0.01, 0.01, 12), np.linspace(-1e-6, 1e-6, 61), indexing="ij"))
+        rows = np.column_stack([b, i, 700 * i * (1 + 20 * b)])
+        M2 = LiveRun(path, "IV vs By", f"IV_vs_By_{CONTACTS}, T_1.6K", [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage_K2", "V", ["y_field", "appl_current"])],
+                     ["y_field", "appl_current", "meas_voltage_K2"])
+        live.append(M2)
+        for k in range(0, len(rows), 91):
+            M2.add(rows[k:k + 91])
+            _o, new, changed = db.update_runs()
+            assert (new or changed) == {M2.id}
+            got = same(M2.id)
+            assert got.data["y_field"].size == min(k + 91, len(rows))
+        M2.finish()
+        _o, new, changed = db.update_runs()
+        assert changed == {M2.id} and db.info(M2.id).duration_s > 0, "量完了：時間要更新"
+        same(M2.id)
+        assert not any(k[0] == M2.id for k in db._tail), "量完的不用再記著讀到哪裡"
+        # 量完之後別人改了名稱：平常不會每 10 秒全部重看；F5（full）看得到，算好的範圍還在
+        L.sql("update experiments set sample_name = ? where exp_id = 1", f"IV_{CONTACTS}, T_9.9K")
+        assert db.update_runs()[2] == set() and db.info(1).T_K != 9.9
+        out, new, changed = db.update_runs(full=True)
+        assert changed == {1} and db.info(1).T_K == 9.9 and db.info(1).ranges == {"mark": (0.0, 1.0)}, (new, changed)
+        L.sql("delete from runs where run_id = 2")
+        out, new, changed = db.update_runs()
+        assert 2 not in {r.run_id for r in out} and len(out) == n + 1 and not new, "刪掉的要不見"
+        try:
+            db.info(2)
+        except KeyError:
+            pass
+        else:
+            raise AssertionError("刪掉的還查得到")
+    finally:
+        for x in live:
+            x.close()
+        TMP.remove(d)
+    return f"{n} 筆：沒有新的時只重看最後三筆；多 30 點只讀 30 列；2D 量到一半和整個重讀一樣"
+
+
+def check_axes_truth():
+    """v2.165.0（使用者 2026-12-26「二次微分…座標軸表示的正確度 同時檢查所有功能的座標軸都正確」）：每個功能 × 常用的資料處理，
+    照軸上寫的名稱、單位把圖上的數字換回 SI，和公式算的比（lta/axischeck.py；全部的處理：python -m lta axes）。"""
+    from . import axischeck as AX
+    from .core import logorder as LO, pipeline as PL, registry as RG
+    from .core.db import QDB
+    I = np.linspace(-1e-3, 1e-3, 800)
+    V, D, D2, D3 = (AX._f(I, n, AX.R, AX.IC) for n in range(4))
+    J = lambda yl, y, **kw: AX.judge("I", "I (μA)", I * 1e6, yl, y, **kw)[0]      # noqa: E731
+    good = [("V (mV)", V * 1e3), ("$dV/dI$ (Ω)", D), ("$d^{2}V/dI^{2}$ (kΩ/A)", D2 / 1e3), ("$d^{3}V/dI^{3}$ (mΩ/μA²)", D3 * 1e-9),
+            ("log₁₀|V [V]|", np.log10(np.abs(np.where(V, V, 1e-15)))), ("dV/dI + shift (Ω)", D + 7), ("|V| (μV)", np.abs(V) * 1e6)]
+    wrong = [("V (μV)", V * 1e3), ("V (mV)", D), ("$dV/dI$ (Ω)", D2), ("$dV/dI$ (mV)", D), ("$d(dV/dI)/dI$ (Ω)", D2), ("dV/dI (Ω)", D + 7), ("log₁₀(dV/dI [Ω])", np.log10(D + 1e-12) + 2)]
+    assert [J(*g) for g in good] == ["ok"] * len(good), [AX.judge("I", "I (μA)", I * 1e6, *g) for g in good]
+    assert all(J(*w) != "ok" for w in wrong), "寫錯的（單位、次數、沒寫平移）要抓得到"
+    d = TMP.mkdtemp("lta_axes_")
+    keep = list(RG.PREFERRED_MEASURED)
+    try:
+        path = os.path.join(d, "a.db")
+        runs = make_db(path, extra=AX.make)
+        db = QDB(path)
+        got = AX.run(db, runs)
+        assert not got["bad"], (len(got["bad"]), got["bad"][:6])
+        assert sum(got["n"].values()) >= 400 and len(got["n"]) >= 24, (sum(got["n"].values()), len(got["n"]))
+        # 選了 lock-in 通道、功能要用 V（電阻、過剩電流）：有直流的讀直流，沒有的積分回去 → 和直流的同一個答案
+        reg = {a.name: a for a in RG.load_analyses()["1D"]}
+        st = [{"key": "lockin", "on": True, "amp": "1e-9", "only": "是"}]
+        out = {}
+        for nm, col, tail in (("電阻 R（直線擬合）vs T", 2, {}), ("過剩電流", 3, {"vmin": 1.0})):
+            a = next(v for k, v in reg.items() if k.startswith(nm))
+            for key in ("t_iv", "t_lock", "t_lockonly"):
+                RG.PREFERRED_MEASURED[:] = [] if key == "t_iv" else ["meas_voltage_Lockin1"]
+                its = [RG.Item(db.load(runs[key][0]), "x", "C0", steps=[] if key == "t_iv" else st)]
+                q, _k = LO.apply(a, its, dict(RG.defaults_for(a, its), **tail))
+                fig = AX_FIG()
+                r = a.func(fig, its, q)
+                out[nm, key] = (float(next(iter(r.export.values()))[1][0][col]), its[0].volt_how, LO.volt_note(its))
+            ref = out[nm, "t_iv"][0]
+            assert [out[nm, k][1] for k in ("t_iv", "t_lock", "t_lockonly")] == ["", "dc", "int"], out
+            assert all(abs(out[nm, k][0] / ref - 1) < 0.01 for k in ("t_lock", "t_lockonly")), (nm, out)
+            assert "meas_voltage_K2" in out[nm, "t_lock"][2] and "積分" in out[nm, "t_lockonly"][2] and not out[nm, "t_iv"][2]
+            # 開著「扣背景（直線）」「微分」「正規化」：這些功能先不套用 → 數字和沒開的一樣，而且說得出為什麼
+            RG.PREFERRED_MEASURED[:] = []
+            for key in ("bg", "deriv", "norm"):
+                its = [RG.Item(db.load(runs["t_iv"][0]), "x", "C0", steps=[PL.new_step(key)])]
+                gone = LO.skipped(a, its[0].steps)
+                q, _k = LO.apply(a, its, dict(RG.defaults_for(a, its), **tail))
+                r = a.func(AX_FIG(), its, q)
+                assert gone == {key} and "沒有套用" in LO.note(gone, a) and abs(float(next(iter(r.export.values()))[1][0][col]) / ref - 1) < 1e-9, (nm, key, gone)
+    finally:
+        RG.PREFERRED_MEASURED[:] = keep
+        TMP.remove(d)
+    return f"{len(got['n'])} 個功能、比了 {sum(got['n'].values())} 條線／色圖（{got['s']:.0f} 秒）；lock-in 通道的電阻、過剩電流和直流的一樣"
+
+
+def AX_FIG():
+    from matplotlib.figure import Figure
+    return Figure()
 
 
 def check_log_last():
@@ -5187,6 +5389,127 @@ def check_mirror():
     acts = lambda its: [t for t, _c in cv.func(Figure(), its, _df(cv, its)).actions]      # noqa: E731
     assert "正負對折比較" in acts([item(1, up), item(2, dn)]) and "正負對折比較" not in acts([item(1, up)])
     return "同一筆、兩筆、來回掃、dV/dI、零點沒對準都對；差不到兩格的不硬說有差"
+
+
+def check_ic_trace():
+    """v2.165.0（使用者 2026-12-27「把隨著磁場會變化的 Ic 描出來，都畫成正的電流疊在一起；照原始數據描、照微分後的描」）。
+    已知答案：編的圖，Ic(B) 是歪的山、中間掉一格；另外有兩條更亮、不隨磁場變的橫線；離中心越遠跳得越小；每一條的零點不一樣。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import ic_trace as T
+    from .core import measurement as M, ridge as RD
+    from .core.registry import defaults_for, load_analyses
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == T.NAME)
+    rng, B0 = np.random.default_rng(5), 0.5
+
+    def ic(b):
+        return 70 + 170 * np.exp(-((b + 2.4) / 4.2) ** 2) - 45 * ((b > -0.6) & (b < 0.4))
+
+    class It:
+        def __init__(self, run, side, icf=ic, lines=((300, 420), (340, 500)), jump=None, noise=2.0, Rs=0.0, n=151, nb=121, T_K=2.1, lock=False):
+            B, g = np.linspace(-8, 8, nb), np.linspace(0, 600, n)
+            rows, self.truth = [], []
+            for b in B:
+                q = b if side >= 0 else 2 * B0 - b
+                half = []
+                for sg in ((1, -1) if side == 0 else (side,)):
+                    qq = b if sg > 0 else 2 * B0 - b
+                    c = float(icf(qq))
+                    j = jump if jump is not None else 120 * np.exp(-((qq + 2.4) / 4.5) ** 2)
+                    v = np.where(g > c, j + 1.2 * (g - c), 0) + sum(np.where(g > x, h, 0) for x, h in lines) + np.where(g > 340, 9 * (g - 340), 0) + Rs * g
+                    if lock:
+                        v = np.gradient(v, g)                    # 量到的是 dV/dI（Ω）
+                    half.append((sg * g, v * (1 if lock else sg)))
+                I = half[0][0] if side else np.concatenate([half[1][0][:0:-1], half[0][0]])
+                v = half[0][1] if side else np.concatenate([half[1][1][:0:-1], half[0][1]])
+                rows.append(v + rng.normal(0, noise, len(I)) * (0.05 if lock else 1) + (0 if lock else rng.normal(0, 15)))
+                self.truth.append(float(icf(q)))
+            self.truth = np.array(self.truth)
+            self.run_id, self.label, self.color, self.T, self.steps = run, f"run {run}", "C1", T_K, []
+            z = M.Axis("meas", "V", np.array(rows) * 1e-6)
+            if lock:
+                from .core.pipeline import ProcAxis
+                z = ProcAxis("meas", "Ω", np.array(rows), sym_text="$dV/dI$", d_order=1, d_base_sym="V", d_base_unit="V")
+            self._m = M.Map2D(M.Axis("y_field", "T", np.tile(B[:, None] * 1e-3, (1, len(I)))), M.Axis("appl_current", "A", np.tile(I * 1e-6, (nb, 1))), z, "current_bias")
+            self.info = type("I", (), dict(exp_name="IV vs By", mode_short="B⊥×I→V", run_id=run))()
+
+        def map2d(self):
+            return self._m
+
+    def go(its, **kw):
+        f = Figure(figsize=(12, 7))
+        return f, a.func(f, its, dict(defaults_for(a, its), **kw))
+
+    def err(it, side=1, lock=False, **kw):
+        t = T.trace(T.side_map(T.halves(it.map2d())[side], side, odd=not lock), lock, **kw)
+        return t, {k: t[k] * 1e6 - it.truth for k in "dv"}
+    # 兩種描法各自對答案；橫線認得出來、不會跳過去；雜訊大、線路有串聯電阻、穿過橫線、完全不隨磁場變
+    up, dn = It(12, 1), It(13, -1)
+    for it, side in ((up, 1), (dn, -1), (It(14, 1, Rs=0.3), 1), (It(15, 1, noise=5.0), 1)):
+        t, e = err(it, side)
+        ok = {k: np.isfinite(e[k]) for k in e}
+        assert ok["d"].mean() > 0.5 and np.max(np.abs(e["d"][ok["d"]])) <= 8.1, ("dV/dI 的峰：差最多兩個電流點", ok["d"].mean(), np.max(np.abs(e["d"][ok["d"]])))
+        assert ok["v"].mean() > 0.98 and np.median(np.abs(e["v"][ok["v"]])) <= 4.1, ("原始的 V：尾巴也描得到", ok["v"].mean(), np.median(np.abs(e["v"][ok["v"]])))
+        assert len(t["bands"]) == 2 and abs(np.mean(t["bands"][0]) * 1e6 - 300) < 12 and abs(np.mean(t["bands"][1]) * 1e6 - 340) < 12, t["bands"]
+        assert abs(t["Rs"] - (0.3 if it.run_id == 14 else 0)) < 0.03, ("串聯的電阻", t["Rs"])
+    t, e = err(It(16, 1, icf=lambda b: 90 + 380 * np.exp(-((b + 1) / 4) ** 2), jump=300))
+    top = np.isfinite(e["d"]) & (t["d"] > 360e-6)
+    assert top.sum() > 15 and np.nanmax(np.abs(e["d"])) <= 8.1 and not np.any(t["v"] > 300e-6), ("比橫線高的那一段：dV/dI 描得過去，原始的 V 到橫線就停", top.sum())
+    flat = It(17, 1, icf=lambda b: 200, jump=100)
+    assert not np.isfinite(err(flat)[0]["d"]).any() and np.isfinite(err(flat, static=False, hi=280e-6)[1]["d"]).mean() > 0.95, \
+        "完全不隨磁場變：預設不描；關掉「不理橫線」、只在那一段電流找就描得到"
+    none = It(18, 1, icf=lambda b: 0, jump=0, lines=())
+    none._m.z.values[:] = rng.normal(0, 2e-6, none._m.z.values.shape)
+    t, _e = err(none)
+    assert not np.isfinite(t["d"]).any() and not np.isfinite(t["v"]).any(), "只有雜訊：什麼都不能描出來"
+    t, e = err(It(19, 1, n=601, nb=61))
+    assert np.nanmax(np.abs(e["d"])) <= 2.6 and np.isfinite(e["d"]).mean() > 0.5, ("點很密：合起來找，回到原本的點上", np.nanmax(np.abs(e["d"])))
+    t, e = err(It(20, 1, lock=True), lock=True)
+    assert np.isfinite(e["d"]).mean() > 0.4 and np.nanmax(np.abs(e["d"])) <= 8.1, "lock-in 量到的 dV/dI 直接用"
+    # 疊在一起、反過來、文字和 CSV
+    f, r = go([up, dn])
+    ov = [ax for ax in f.axes if ax.get_ylabel().startswith("Ic")]
+    assert [ax.get_title() for ax in ov] == ["照 dV/dI 的峰", "照原始的 V"] and all("I < 0 翻成正的" in ax.get_legend().get_texts()[1].get_text() for ax in ov)
+    assert all(np.nanmin(ln.get_ydata()) > 0 for ax in ov for ln in ax.get_lines()), "都畫成正的"
+    cards = dict(r.cards)
+    assert 140 <= abs(float(cards["差最多"].split()[0].replace("−", "-"))) <= 158 and abs(float(cards["中心 B₀"].split()[0]) - B0) < 0.1 and cards["磁場反過來差"].startswith("<"), r.cards
+    assert r.text.count("反過來就疊得起來") == 2 and "不隨磁場變的橫線，沒有描" in r.text and "描到" in r.text, r.text
+    head, tab = r.export["Ic"]
+    assert len(head) == 7 and len(tab) == 121 and head[1] == "Ic+ dV/dI peak (uA)" and abs(np.nanmax(np.array(tab, float)[:, 1]) - 240) < 6, head
+    assert not any("反過來" in t_.get_text() for t_ in ov[0].get_legend().get_texts()) and any(
+        "反過來" in t_.get_text() for t_ in go([up, dn], tr_flip=True)[0].axes[0].get_legend().get_texts())
+    f, r2 = go([It(21, 0)])
+    assert dict(r2.cards)["中心 B₀"] and "正、負各一半" in r2.text and len([x for x in f.axes if x.get_title().startswith("I ")]) == 2, r2.text
+    f, r1 = go([up])
+    assert dict(r1.cards)["Ic⁺ 最大"] and "Ic_plus_run12" in r1.export and "反過來" not in r1.text, "只有一張也能描"
+    many = go([up, dn, It(22, 1, T_K=3.0), It(23, -1, T_K=3.0)], tr_by=T.BY[1])
+    assert len(many[0].axes[0].get_lines()) == 4 and "正：run 12，負：run 13" in many[1].text, "好幾個溫度一起疊"
+    warm = go([up, It(24, -1, T_K=3.0)])[1]
+    assert "⚠ 兩張的溫度不一樣" in warm.text
+    # 手動：移一點、排除一點（兩種描法分開記）；清單重新讀過、多量了幾條，編號不會跑掉
+    pid = T.point_id(12, 1, 40, "d")
+    pts = {q[2]: q for q in r.pick["points"]}
+    assert pid == "12+40" and pid in pts and "12+40v" in pts and r.pick["key"] == "tr_exclude"
+    ch = r.pick["move"](pid, 111.0)
+    fix = ch["tr_fix"]("13-5v=80uA")
+    assert "12+40=111uA" in fix and "13-5v=80uA" in fix and ch["tr_exclude"]("12+40, 12+41") == "12+41", (fix, ch["tr_exclude"]("12+40, 12+41"))
+    r3 = go([up, dn], tr_fix=fix, tr_exclude="12+41, 12+42v")[1]
+    t3 = np.array(r3.export["Ic_plus_run12"][1], float)
+    assert abs(t3[40, 1] - 111) < 1e-6 and np.isnan(t3[41, 1]) and np.isfinite(t3[41, 2]) and np.isnan(t3[42, 2]), t3[40:43]
+    assert "1 點是你移的" in r3.text and "排除 1 點" in r3.text and T.parse_marks("亂打, 12+x=3") == {}
+    assert np.nanmax(np.array(go([up], tr_hi="150")[1].export["Ic_plus_run12"][1], float)[:, 1]) <= 150, "只在這段電流找"
+    # 找另一邊的那一張：溫度、磁場、最大電流都要一樣，最近的優先
+    info = lambda run, lo, hi, T_K=2.1, b=0.008: type("R", (), dict(run_id=run, is_2d=True, condition="field", T_K=T_K, ranges={      # noqa: E731
+        "y_field": (-b, b, []), "appl_current": (lo, hi, [], 9)}))()
+    rs = [info(5, 0, 6e-4), info(6, -6e-4, 0, T_K=3.0), info(7, -6e-4, 0), info(8, -3e-4, 0), info(3, -6e-4, 0), info(9, -6e-4, 0, b=0.002)]
+    assert T.find_partner(rs[0], rs) == 3 or T.find_partner(rs[0], rs) == 7, T.find_partner(rs[0], rs)
+    assert T.find_partner(rs[2], rs) == 5 and T.find_partner(info(20, -6e-4, 6e-4), rs) is None and T.find_partner(info(60, 0, 6e-4), rs) is None
+    log = []
+    app = type("A", (), dict(_selected_infos=lambda self: [rs[0]], all_runs=rs[:1] + rs[2:3], select_run_ids=lambda self, ids: log.append(ids),
+                             status=lambda self, *k: log.append("說"), features=type("F", (), dict(select=lambda self, n: log.append(n)))()))()
+    T.open_pair(app)
+    assert log == [[5, 7], T.NAME], log
+    assert RD.best_path(np.zeros((4, 9))).tolist() == [-1] * 4 and not len(RD.best_path(np.zeros((0, 5))))
+    return "兩種描法對得上答案（橫線不理、雜訊、串聯電阻、穿過橫線、點很密、lock-in）；反過來找到中心；只有雜訊不亂描；手動移／排除"
 
 
 def check_mirror2d():
@@ -7842,7 +8165,7 @@ def check_holder():
         ax = M.Axis("y_field", "T", np.linspace(-1e-3, 1e-3, 5))
         assert ax.scaled()[1].startswith("B∥y ("), ax.scaled()
         assert M.deriv_symbol("V", "B∥y") == "$dV/dB_{\\parallel y}$" and M.math_sym("B⊥") == "B_{\\perp}"
-        assert M.plain("$dV/dB_{\\parallel y}$") == "dV/dB_∥y" and M.tex_safe("B∥z (μT) $x$") == "B$_{\\parallel z}$ (μT) $x$"
+        assert M.plain("$dV/dB_{\\parallel y}$") == "dV/dB∥y" and M.tex_safe("B∥z (μT) $x$") == "B$_{\\parallel z}$ (μT) $x$"
         assert M.field_role("z_field") == "perp" and M.field_role("x_field") == "inplane" and M.field_role("I") is None
         M.FIELD_HOLDER = "平行板"
         assert M.field_role("y_field") == "perp" and M.field_axis("appl_current") is None
@@ -9029,6 +9352,191 @@ def cursor_end_problems(root, top=None):
     return seen, bad
 
 
+def run_gui_many(rep, timeout=60):
+    """v2.165.0（使用者 2026-12-26「一個好的樣品會量很多筆數據 或是同時會量好幾個樣品…到 400 多筆 這時候 軟體會卡頓」）：
+    另外開一個視窗，數「做了幾件事」而不是計時（和電腦快慢無關）：多一筆、多幾點時，工作量不能跟著總筆數變多。"""
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        rep.log(f"  - 略過很多筆的視窗測試（這台電腦沒有可用的 Tk：{e}）")
+        return
+    root.withdraw()
+
+    def go():
+        import threading
+        from collections import Counter
+        from .core import db as DB
+        from .gui.app import App, prepare
+        from .gui.widgets import Tooltip
+        d = TMP.mkdtemp("lta_many_")
+        path = os.path.join(d, "many.db")
+        I = np.linspace(-1e-6, 1e-6, 81)
+
+        def more(add, rng):
+            spec = [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])]
+            return {"many": [add("IV", f"IV_{CONTACTS}, T_{1.5 + 0.05 * k:.2f}K", spec, ["appl_current", "meas_voltage_K2"], np.column_stack([I, 800 * I]))
+                             for k in range(60)]}
+        make_db(path, seed=11, extra=more)
+        prepare(root)
+        try:
+            root.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        root.geometry("1400x900+20+20")
+        root.deiconify()
+        loads, busy, top, real = Counter(), [0], [0], DB.QDB.load
+
+        def load(self, rid):
+            bg = threading.current_thread().name == "lta-preload"
+            if bg:
+                loads[int(rid)] += 1
+                busy[0] += 1
+                top[0] = max(top[0], busy[0])
+            try:
+                return real(self, rid)
+            finally:
+                busy[0] -= bg
+        DB.QDB.load = load
+        app = live = None
+
+        def pump(ok, what, limit=timeout):
+            t = time.time()
+            while not ok():
+                if time.time() - t > limit:
+                    raise TimeoutError(what)
+                root.update()
+                app._poll_queue()
+                time.sleep(0.01)
+        try:
+            app = App(root, path)
+            app.gui_settings["auto_update_check"] = False
+            pump(lambda: app.db is not None and app.tree.get_children(), "開檔")
+            n = len(app.all_runs)
+            pump(lambda: "✓" in str(app.load_chip.cget("text") if hasattr(app.load_chip, "cget") else app.load_chip.get()), "背景讀完")
+            assert top[0] <= 1, ("同時只能有一條執行緒在讀", top)
+            assert set(loads.values()) <= {1} and len(loads) == n, ("每一筆只讀一次", [i for i, k in loads.items() if k != 1][:5], len(loads), n)
+            app.kind_bar.select("1D")
+            pump(lambda: len(app.tree.get_children()) > 60, "切到 1D")
+            # 數清單做了幾件事
+            did = Counter()
+            for name in ("insert", "delete", "item"):
+                fn = getattr(app.tree, name)
+                setattr(app.tree, name, lambda *a, _f=fn, _n=name, **kw: (did.update([_n] if _n != "item" or kw else []), _f(*a, **kw))[1])
+            parsed, real_info = [], app.db._info_from
+            app.db._info_from = lambda row, counts: (parsed.append(int(row[0])), real_info(row, counts))[1]
+            rows = app.tree.get_children()
+            app.tree.selection_set(rows[5])
+            pump(lambda: app._plot_job is None and app._compute_job is None and str(app.status_var.get()).startswith("完成"), "畫圖")
+            app.tree.yview_moveto(0.5)
+            root.update()
+            view, draws = app.tree.yview(), [0]
+            real_plot = app.plot
+            app.plot = lambda *a, **k: (draws.__setitem__(0, draws[0] + 1), real_plot(*a, **k))[1]
+            live = LiveRun(path, "IV", f"IV_{CONTACTS}, T_1.6K", [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])], ["appl_current", "meas_voltage_K2"])
+            data = np.column_stack([np.linspace(-1e-6, 1e-6, 200), np.linspace(-1e-6, 1e-6, 200) * 900])
+
+            def look():
+                """量測中自動更新看一次（平常每 10 秒），等它做完。"""
+                did.clear()
+                parsed.clear()
+                assert app._live_check(), "沒有開始看"
+                pump(lambda: not app._live_busy, "看資料庫")
+                for _ in range(5):
+                    root.update()
+                    app._poll_queue()
+            # ① 多一筆（沒有在看它）：清單只插一列、捲到的位置和選取不變、圖不重畫、別的 run 不重新解析
+            live.add(data[:50])
+            look()
+            iid = str(live.id)
+            assert app.tree.exists(iid) and len(app.all_runs) == n + 1
+            assert did["insert"] == 1 and did["delete"] == 0 and did["item"] <= n // 2 + 6, ("只插新的那一列（隔列的底色會跟著換）", dict(did))
+            assert len(parsed) <= 4, ("量完的不用重新解析", len(parsed))
+            assert app.tree.selection() == (rows[5],) and abs(app.tree.yview()[0] - view[0]) < 0.05, (app.tree.selection(), view, app.tree.yview())
+            assert draws[0] == 0, "沒有在看新的那一筆：不重畫"
+            # ② 正在看的那一筆多了 30 點：只改那一列、畫一次、圖上是全部的點；別的列不動
+            app.tree.selection_set(iid)
+            pump(lambda: app._plot_job is None and app._compute_job is None and app._plotted_ids() == [live.id], "畫新的那一筆")
+            draws[0] = 0
+            live.add(data[50:80])
+            Tooltip.last_user = time.monotonic()                        # 使用者正在動滑鼠：先不要重畫
+            look()
+            assert did["insert"] == did["delete"] == 0 and did["item"] <= 2, dict(did)
+            assert draws[0] == 0 and app._quiet_job is not None, "使用者正在操作：等他停一下再畫"
+            Tooltip.last_user = 0.0
+            pump(lambda: draws[0] >= 1 and app._plot_job is None and app._compute_job is None, "停手之後畫一次")
+            pump(lambda: any(len(np.asarray(l_.get_xdata())) == 80 for ax in app.fig.axes for l_ in ax.lines), "圖上要有 80 點")
+            assert draws[0] <= 2, draws
+            assert "80" in str(app.tree.item(iid, "values")[2]), app.tree.item(iid, "values")
+            # ③ 檔案時間變了、沒有新的點：什麼都不做
+            draws[0] = 0
+            os.utime(path, (time.time() + 3, time.time() + 3))
+            look()
+            assert not did and not parsed and draws[0] == 0, (dict(did), parsed)
+            # ④ 量完：只有那一列改（不是「正在量」了）
+            live.finish()
+            look()
+            assert did["insert"] == did["delete"] == 0 and did["item"] <= 2 and app.live_run_id() != live.id, (dict(did), app.live_run_id())
+            # ⑤ 1D ↔ 2D：功能卡片建過一次就留著，換回來不重建
+            for kind in ("2D:field", "1D", "2D:field", "1D"):
+                app.kind_bar.select(kind)
+                pump(lambda: app._plot_job is None and app._compute_job is None, kind)
+            pages = {k: id(p_["frame"]) for k, p_ in app.features._pages.items()}
+            for kind in ("2D:field", "1D"):
+                app.kind_bar.select(kind)
+                pump(lambda: app._plot_job is None and app._compute_job is None, kind)
+            assert len(pages) >= 2 and {k: id(p_["frame"]) for k, p_ in app.features._pages.items()} == pages, "換回來要用原本的那一頁"
+            assert sum(bool(p_["frame"].winfo_manager()) for p_ in app.features._pages.values()) == 1, "同時只能看到一頁"
+            # ⑥ 逐筆設定在背景存：內容沒變不寫；檔案壞了留一份，別的資料庫的設定不能不見
+            f = app._per_run_path()
+            app._save_per_run(wait=True)
+            with open(f, encoding="utf-8") as h:
+                j = json.load(h)
+            j["別的資料庫.db"] = {"a": {"b": {"1": "2"}}}
+            with open(f, "w", encoding="utf-8") as h:
+                json.dump(j, h, ensure_ascii=False)
+            was = os.stat(f).st_mtime_ns
+            app._save_per_run(wait=False)
+            app._per_run_flush()
+            assert os.stat(f).st_mtime_ns == was, "內容一樣：不寫"
+            app.run_marks[live.id] = "star"
+            app._save_per_run(wait=False)
+            app._per_run_flush()
+            with open(f, encoding="utf-8") as h:
+                got = json.load(h)
+            assert got["別的資料庫.db"] == j["別的資料庫.db"] and "star" in json.dumps(got[os.path.basename(path)], ensure_ascii=False), "別的資料庫的要留著"
+            assert not os.path.exists(f + ".tmp")
+            with open(f, "w", encoding="utf-8") as h:
+                h.write('{"寫到一半')
+            app.run_marks.pop(live.id)
+            app._save_per_run(wait=False)
+            app._per_run_flush()
+            with open(f, encoding="utf-8") as h:
+                assert os.path.basename(path) in json.load(h)
+            assert os.path.exists(f + ".壞掉的"), "壞掉的檔案留一份"
+            # ⑦ 垃圾回收：停手的時候在主執行緒做；關軟體時回到平常的做法
+            Tooltip.last_user = 0.0
+            app._gc_froze = 0.0
+            app._gc_idle()
+            assert gc.get_threshold() == app.GC_AUTO and gc.get_freeze_count() > 1000, (gc.get_threshold(), gc.get_freeze_count())
+        finally:
+            DB.QDB.load = real
+            if live is not None:
+                live.close()
+            if app is not None:
+                app._gc_back()
+                app._dead = True
+                app._per_run_flush()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            TMP.remove(d)
+        assert gc.get_threshold() == (700, 10, 10) and gc.get_freeze_count() == 0
+        return f"{n} 筆：多一筆只插一列、多幾點只改一列、圖只畫一次；每一筆背景只讀一次；1D ↔ 2D 不重建"
+    rep.check("軟體視窗：資料很多筆（多一筆、多幾點只動有變的）", go)
+
+
 def run_gui(db_path, runs, rep, timeout=60, out=None):
     try:
         import tkinter as tk
@@ -9294,13 +9802,27 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _cb52 = _PN._map_art(_g52[0]["main"]).colorbar.ax.yaxis.label
             _cut52 = _g52[_kc]["main"]
             assert _cb52.get_text() and _cb52.get_text() == _cut52.get_ylabel(), (_cb52.get_text(), _cut52.get_ylabel())
+            _top65 = lambda: [t_.get_text() for t_ in _PN._map_art(_PN.groups(app.fig)[0]["main"]).colorbar.ax.texts if t_.get_gid() == "lta_cb_name"]      # noqa: E731
             if not getattr(app, "_auto_stacked", False):
                 assert not _cb52.get_visible(), "左右並排：兩個一樣的名稱只留切線圖那個"
+                assert len(_top65()) == 1 and _top65()[0].replace("\n", " ") == _cb52.get_text(), ("v2.165.0：色條上面用小字寫一次", _top65(), _cb52.get_text())
+            # v2.165.0：切線全部刪掉 → 右邊寫一句怎麼加（只在螢幕上，不存進圖檔）；加回來就不見
+            _oc65, _scr65 = app.result.on_click, lambda: [t_ for t_ in _PN.groups(app.fig)[_kc]["main"].texts if t_.get_gid() == "lta_screen"]
+            _xs65 = _oc65.get_cuts()
+            assert _xs65 and _scr65() == []
+            _oc65.set_cuts([])
+            assert len(_scr65()) == 1 and "色圖" in _scr65()[0].get_text()
+            from .gui import legendhide as _LH65
+            with _LH65.clean_legends(app.fig):
+                assert not _scr65()[0].get_visible(), "提示不能存進圖檔"
+            assert _scr65()[0].get_visible()
+            _oc65.set_cuts(_xs65)
+            assert _scr65() == [] and _oc65.get_cuts() == _xs65
             app.toggle_stack()
             root.update()
             _plot_done()
             _cb52 = _PN._map_art(_PN.groups(app.fig)[0]["main"]).colorbar.ax.yaxis.label
-            assert _cb52.get_visible() and _cb52.get_text(), "上下排：色條的名稱要在"
+            assert _cb52.get_visible() and _cb52.get_text() and _top65() == [], "上下排：色條的名稱要在"
             app.toggle_stack()
             root.update()
             _plot_done()
@@ -10096,6 +10618,59 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _IE.goto_run(app, _rid) and app.current[app.category].name == _IE.NAME
             _plot_done()
             assert [int(i_) for i_ in app.tree.selection()] == [_rid]
+            # v2.165.0（使用者 2026-12-27「把隨著磁場會變化的 Ic 描出來…都畫成正的電流疊在一起」）：色圖一鍵 → 描出來；點一下排除、上下拖、復原、輔助線
+            _lap("描出隨磁場變的 Ic")
+            from .analysis2d import ic_trace as _IT65
+            app.features.select("色圖（微分 dZ/dF）+ 點擊切線")
+            _plot_done()
+            _go65 = [f_ for t_, f_ in app.result.actions if t_.startswith("描出 Ic")]
+            assert len(_go65) == 1, [t_ for t_, _f in app.result.actions]
+            _go65[0](app)
+            _plot_done()
+            assert app.current[app.category].name == _IT65.NAME and {i_ for i_ in app.tree.selection()} == {str(runs["map"][0])}, "正負都有掃的一張：不用再選別張"
+            _pk65 = app.result.pick
+            assert _pk65["key"] == "tr_exclude" and len(_pk65["points"]) > 20 and "Ic" in app.result.text
+
+            def _at65(pid):
+                """圖上那一點（重畫後要用新的座標軸）→ (點, 事件產生器)。"""
+                q_ = next(p_ for p_ in app.result.pick["points"] if p_[2] == pid)
+                app.canvas.draw()
+
+                def ev(dy=0.0):
+                    px_, py_ = q_[3].transData.transform(q_[:2])
+                    d_ = q_[3].transData.inverted().transform((px_, py_ + dy))
+                    return type("Ev", (), dict(x=float(px_), y=float(py_ + dy), xdata=float(d_[0]), ydata=float(d_[1]), inaxes=q_[3], button=1, dblclick=False,
+                                               key=None, guiEvent=None))()
+                return q_, ev
+            _id65 = _pk65["points"][len(_pk65["points"]) // 3][2]
+            _q65, _ev65 = _at65(_id65)
+            _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
+            _tool.on_press(_ev65())
+            _tool.on_release(_ev65())
+            _plot_done()
+            assert str(app.current_param("tr_exclude")).strip() == _id65, app.current_param("tr_exclude")
+            app.undo()
+            _plot_done()
+            assert not str(app.current_param("tr_exclude") or "").strip(), "Ctrl+Z 要放回來"
+            _q65, _ev65 = _at65(_id65)                                       # 上下拖 = 移動那一點
+            _tool = next(t for t in app._tools if type(t).__name__ == "PickTool")
+            _tool.on_press(_ev65())
+            for _d65 in (6, 14, 24):
+                _tool.on_motion(_ev65(_d65))
+            _tool.on_release(_ev65(24))
+            _plot_done()
+            assert _id65 in str(app.current_param("tr_fix")) and not str(app.current_param("tr_exclude") or "").strip(), (app.current_param("tr_fix"), app.current_param("tr_exclude"))
+            _n65 = next(p_ for p_ in app.result.pick["points"] if p_[2] == _id65)
+            assert abs(_n65[1]) != abs(_q65[1]), "移過的點要畫在新的位置"
+            app.set_params({"tr_fix": ""})
+            _plot_done()
+            assert any("反過來" in b_[0] for b_ in app._aux_buttons()), [b_[0] for b_ in app._aux_buttons()]
+            app.set_params({"tr_flip": True})
+            _plot_done()
+            assert any("反過來" in str(l_.get_label()) for ax_ in app.fig.axes for l_ in ax_.lines), "輔助：負電流的磁場也反過來"
+            app.set_params({"tr_flip": False})
+            app.features.select(_IE.NAME)
+            _plot_done()
             _lap("功能整理：釘選、最近用過、下一步、共用找 Ic")
             # v2.67.0（使用者 2026-12-16「整理一下 都做」）
             from .analysis2d import _common as _C2, switching as _SW2, dynes_fulton as _DF2
@@ -11451,9 +12026,10 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _PP59.set_chain(app, ["diff"])
             _plot_done()
             _ax59 = _KM56.cut_axes(app, app.fig)[0]
-            assert _ax59._lta_post == ("diff",) and _ax59.get_ylabel() != _yl59 and _ax59.get_ylabel().startswith("d"), _ax59.get_ylabel()
+            from .core.measurement import plain as _plain59
+            assert _ax59._lta_post == ("diff",) and _ax59.get_ylabel() != _yl59 and _plain59(_ax59.get_ylabel()).startswith("d"), _ax59.get_ylabel()
             for l_ in _KM56.data_lines(_ax59):
-                assert np.allclose(l_.lta_raw, _PP59.diff(*_z59[str(l_.get_label())]), equal_nan=True), l_.get_label()
+                _same_shape(l_.lta_raw, _PP59.diff(*_z59[str(l_.get_label())]), l_.get_label())
             assert "再處理：" in app.result.text and any(k_.startswith("再處理（") and v_[0][1] == "cut" for k_, v_ in app.result.export.items())
             _c59 = list(app.result.on_click.get_cuts())
             app.result.on_click.set_cuts(_c59 + [_c59[0] + 1e9])              # 之後加的切線（最邊邊那條）也要是處理過的
@@ -11779,6 +12355,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert len(_pv[0][1]) and len(_pv[1][1]) and not _npv.allclose(
                 _npv.nan_to_num(_npv.asarray(_pv[0][1], float)[:5]), _npv.nan_to_num(_npv.asarray(_pv[1][1], float)[:5])), \
                 "處理前後的預覽應該不一樣（有扣背景、微分）"
+            assert not any(w_ in t_ for t_ in (_pv[2],) + tuple(_pv[3]) for w_ in ("appl_", "meas_")), ("v2.165.0：預覽的軸也要用符號和換好的單位", _pv[2], _pv[3])
             _dlg.draw_preview()
             if _dlg.win.winfo_exists() not in (0, False, None):
                 assert getattr(_dlg.prev_lab, "_img", None) is not None, _dlg.prev_lab.cget("text")
@@ -12993,7 +13570,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _WB40.press(app, "log")
                 app.features.select("切換電流 Ic vs B（磁場）")
                 _plot_done()
-                assert app.result.text.startswith("log₁₀ 沒有套用") and "log" not in app.proc_tags(), app.result.text[:80]
+                assert app.result.text.startswith("資料處理的「log₁₀」沒有套用") and "log" not in app.proc_tags(), app.result.text[:80]
                 _WB40.press(app, "log")
                 # v2.162.0（使用者 2026-12-26「誤判的時候 也要有功能讓我修改」）：「✎ 判斷錯了…」選單 → 圖跟著變、記得住、Ctrl+Z
                 from .core import sides as _SD40
@@ -14704,9 +15281,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             _axp56 = app._primary_axes(app.fig)[0]
             _l56 = _KM55.data_lines(_axp56)
-            assert app._post_done[0] >= len(_d56) and len(_l56) == len(_d56) and _axp56.get_ylabel() != _yl56 and _axp56.get_ylabel().startswith("d("), _axp56.get_ylabel()
-            for (x_, y_), l_ in zip(_d56, _l56):
-                assert np.allclose(np.asarray(l_.get_ydata(orig=True), float), _PP56.diff(x_, y_), equal_nan=True), "畫出來的要等於原本那條線的微分"
+            from .core.measurement import plain as _plain56
+            assert app._post_done[0] >= len(_d56) and len(_l56) == len(_d56) and _axp56.get_ylabel() != _yl56, _axp56.get_ylabel()
+            assert _plain56(_yl56).startswith("dV/dI") and _plain56(_axp56.get_ylabel()).startswith("d²V/dI²"), "v2.165.0：微分再微分 = 二次微分"
+            _k56 = {_same_shape(np.asarray(l_.get_ydata(orig=True), float), _PP56.diff(x_, y_), "畫出來的要等於原本那條線的微分")
+                    for (x_, y_), l_ in zip(_d56, _l56)}
+            assert len(_k56) == 1, ("同一張圖上每條都除以同一個倍率", _k56)
             assert "再處理：d/dI" in app.result.text and any(k_.startswith("再處理（微分）") for k_ in app.result.export)
             assert "再處理：微分" in app.proc_tags() and "再處理：微分 ▾" in [b_[0] for b_ in app._aux_buttons()]
             assert len(_PP56.menu_items(app)) == 7 and all(r_["order"] == 2 for r_ in app._kinks), "轉折點要知道這張圖已經多微分一次"
@@ -15541,9 +16121,12 @@ def main(gui=True, log=print, only=None):
         rep.check("圓的轉折：扣掉熱擾動的 Ic（已知答案）", check_rounded_ic)
         rep.check("正負對折：I < 0 翻過來和 I > 0 疊在一起（已知答案）", check_mirror)
         rep.check("正負對折 2D：0 → +I、0 → −I 兩張比（已知答案）", check_mirror2d)
+        rep.check("描出隨磁場變的 Ic：正負疊在一起、兩種描法（已知答案）", check_ic_trace)
         rep.check("名稱裡的磁場自成一欄、描述可以省略", check_field_column)
         rep.check("每個功能都寫了可能看到的物理", check_physics_notes)
         rep.check("log₁₀ 永遠最後取（每個功能：先微分再 log、不會出現 dlog）", check_log_last)
+        rep.check("座標軸：每個功能的名稱、單位和已知答案比（二次微分、lock-in、平移）", check_axes_truth)
+        rep.check("資料很多筆：正在量的時候清單、資料都只讀新的（和整個重讀一樣）", check_db_incremental)
         rep.check("整套測試開始前先看電腦現在快不快（只提醒）", check_speed_note)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
         rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)
@@ -15597,6 +16180,7 @@ def main(gui=True, log=print, only=None):
         rep.check("打包錯誤記錄", report)
         if gui:
             run_gui(db_path, runs, rep, out=tmp)
+            run_gui_many(rep)
             run_startup(db_path, runs, rep, tmp)
     finally:
         os.environ.pop("LTA_SELFTEST", None)

@@ -3,7 +3,10 @@
 每一步可以開關、↑↓ 調順序、刪除；改了馬上重畫。設定存在每個資料庫，Ctrl+Z 可以復原。"""
 import copy
 import tkinter as tk
+from dataclasses import replace
 from tkinter import ttk
+
+import numpy as np
 
 from ..core import pipeline as PL
 from . import theme as T
@@ -160,6 +163,14 @@ class PipelineDialog:
             self.prev_multi = False
             self.set_preview_run(int(name.split()[-1]))
 
+    @staticmethod
+    def shown(x, y):
+        """預覽的一條線：換成和正式的圖一樣的符號、單位（以前寫 appl_current (A)、0.0003；v2.165.0）→ (x 數字, y 數字, x 名稱, y 名稱)。x、y 是 Axis。"""
+        from ..core import measurement as M
+        sx, ux = M.si_scale(x.values, x.unit, name=x.name)
+        sy, uy = M.si_scale(y.values, y.unit, name=y.name, per=sx)
+        return x.values / sx, y.values / sy, f"{x.sym} ({ux})" if ux else x.sym, f"{y.sym} ({uy})" if uy else y.sym
+
     def multi_data(self, n=3):
         """「前 3 筆疊在一起」：選取的前 n 筆 1D 各自處理後的曲線 → ([(x, y, 名稱)], (x 標籤, y 標籤))；
         還沒讀進來的在背景讀（回 None 和說明）。"""
@@ -170,23 +181,24 @@ class PipelineDialog:
         if not infos:
             return None, "在資料清單選幾筆資料。"
         steps = PL.active_steps(PL.normalize(app._pipeline), app.category)
-        curves, labs = [], ("", "")
+        raw = []
         for info in infos:
             ds = app.cache.get(info.run_id)
             if ds is None:
                 self._load_bg(info.run_id)
                 return None, f"讀取 run {info.run_id} 中…（讀好就畫）"
-            f = lambda ax: f"{M.strip_unit(ax.name)} ({ax.unit})" if ax.unit else M.strip_unit(ax.name)
             if getattr(info, "is_2d", False):                        # 2D：中間那一條掃描
                 m = Item(ds, "", "#2563eb", steps=steps).map2d()
                 r = m.z.values.shape[0] // 2
-                curves.append((m.fast.values[r], m.z.values[r], f"run {info.run_id}"))
-                labs = (f(m.fast), f(m.z))
+                raw.append((replace(m.fast, values=m.fast.values[r]), replace(m.z, values=m.z.values[r]), info.run_id))
                 continue
             c = Item(ds, "", "#2563eb", steps=steps).curve()
-            curves.append((c.x.values, c.y.values, f"run {info.run_id}"))
-            labs = (f(c.x), f(c.y))
-        return (curves, labs), ""
+            raw.append((c.x, c.y, info.run_id))
+        x0, y0 = (replace(raw[0][k], values=np.concatenate([np.ravel(q[k].values) for q in raw])) for k in (0, 1))      # 好幾條共用一個單位
+        _x, _y, xl, yl = self.shown(x0, y0)
+        sx = M.si_scale(x0.values, x0.unit, name=x0.name)[0]
+        sy = M.si_scale(y0.values, y0.unit, name=y0.name, per=sx)[0]
+        return ([(x.values / sx, y.values / sy, f"run {rid}") for x, y, rid in raw], (xl, yl)), ""
 
     def step_times(self, ds, steps, is_2d):
         """每個步驟各花多久（毫秒）：[(名稱, ms)]。1D 逐步累加著量；2D 只量整筆（回一項「整筆」）。只在預覽時量一次。"""
@@ -226,7 +238,6 @@ class PipelineDialog:
     def preview_data(self):
         """(處理前 (x, y), 處理後 (x, y), x 標籤, (y 標籤前, 後), 說明)；沒有可以預覽的 → None 和原因。"""
         from ..core.registry import Item
-        from ..core import measurement as M
         app = self.app
         if not app.db:
             return None, "開了資料庫、選一筆資料，這裡會畫處理前後的比較。"
@@ -242,20 +253,17 @@ class PipelineDialog:
         steps = PL.active_steps(PL.normalize(app._pipeline), app.category)
         it0 = Item(ds, "", "#9ca3af", steps=[])
         it1 = Item(ds, "", "#2563eb", steps=steps)
-
-        def lab(ax):
-            try:
-                return f"{M.strip_unit(ax.name)} ({ax.unit})" if ax.unit else M.strip_unit(ax.name)
-            except Exception:
-                return ""
+        what = f"run {info.run_id}"
         if getattr(info, "is_2d", False):
             m0, m1 = it0.map2d(), it1.map2d()
             r0, r1 = m0.z.values.shape[0] // 2, m1.z.values.shape[0] // 2
-            return ((m0.fast.values[r0], m0.z.values[r0]), (m1.fast.values[r1], m1.z.values[r1]), lab(m0.fast),
-                    (lab(m0.z), lab(m1.z)), f"run {info.run_id} 中間那一條（2D 每一條各自處理）"), ""
-        c0, c1 = it0.curve(), it1.curve()
-        return ((c0.x.values, c0.y.values), (c1.x.values, c1.y.values), lab(c0.x), (lab(c0.y), lab(c1.y)),
-                f"run {info.run_id}"), ""
+            was, now = (((replace(m.fast, values=m.fast.values[r]), replace(m.z, values=m.z.values[r]))) for m, r in ((m0, r0), (m1, r1)))
+            what += " 中間那一條（2D 每一條各自處理）"
+        else:
+            c0, c1 = it0.curve(), it1.curve()
+            was, now = (c0.x, c0.y), (c1.x, c1.y)
+        (x0, y0, xl, yl0), (x1, y1, _xl, yl1) = self.shown(*was), self.shown(*now)
+        return ((x0, y0), (x1, y1), xl, (yl0, yl1), what), ""
 
     def set_preview_run(self, rid):
         self.prev_run = int(rid)

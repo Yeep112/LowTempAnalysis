@@ -284,6 +284,14 @@ def _(p):
     p.y(up, 2.6, 21.4, n=120, base=12).y(dn, 2.6, 21.4, n=120, base=12)
 
 
+@icon("domes")
+def _(p):
+    a = lambda x: 19 - 13.5 * math.exp(-((x - 8.6) / 4.6) ** 2)          # noqa: E731
+    b = lambda x: 19 - 13.5 * math.exp(-((x - 15.4) / 4.6) ** 2)         # noqa: E731
+    p.y(b, 2.6, 21.4, n=90, base=19, w=0.8).y(a, 2.6, 21.4, n=90)
+    p.l(2.6, 20.6, 21.4, 20.6, w=0.7)
+
+
 @icon("lobes2")
 def _(p):
     p.y(lambda x: 13 - 9.4 * _sinc((x - 12) / 3.4), 2.6, 21.4, n=120, base=13, w=0.9)
@@ -791,7 +799,7 @@ FEATURE = {
            ("找轉折點", "steps"), ("轉折點追蹤", "steps"), ("IV 轉折點", "steps"), ("Ic vs T", "ict"), ("峰的半高寬", "fwhm"), ("電阻 R", "res"), ("過剩電流", "iexc"),
            ("降溫曲線", "tc"), ("轉移曲線", "fet"), ("TLM", "tlm"), ("霍爾", "hall")],
     "2D": [("色圖", "cmap"), ("閘極微分", "cmap"), ("3D", "waterfall"), ("FFT", "fft"), ("指定位置的 IV", "stack"), ("跨 run", "cross"),
-           ("指定位置切線", "steps"), ("切換電流 Ic vs B", "lobes"), ("正負對折", "mirror"), ("描出 Ic", "edge"), ("多筆 Ic", "lobes2"), ("超電流分布", "jx"),
+           ("指定位置切線", "steps"), ("切換電流 Ic vs B", "lobes"), ("描出隨磁場變", "domes"), ("正負對折", "mirror"), ("描出 Ic", "edge"), ("多筆 Ic", "lobes2"), ("超電流分布", "jx"),
            ("磁場方向", "dirs"), ("Ic vs Vg", "icvg"), ("R vs Vg", "rvg"), ("雙閘極色圖", "dual"), ("雙閘極：", "neutral"), ("Landau", "fan")],
 }
 KIND = {"1D": "curve", "2D:field": "field", "2D:gate": "gate", "2D:dualgate": "dualgate", "2D:none": "other", "2D:all": "grid"}

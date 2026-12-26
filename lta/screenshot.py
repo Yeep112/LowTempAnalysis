@@ -128,6 +128,7 @@ def main(out_dir, size="1366x768", scale=None):
                 ("2D:field", runs["map"], "指定位置的 IV / dV/dI 疊圖", "2D_磁場_疊圖"),
                 ("2D:field", runs["map"], "超電流分布 J(x)（Dynes–Fulton）", "2D_磁場_DynesFulton"),
                 ("2D:field", runs["map"], "切換電流 Ic vs B（磁場）", "2D_磁場_切換電流_門檻檢查"),
+                ("2D:field", runs["map"], "描出隨磁場變的 Ic（正負疊在一起）", "2D_磁場_描出Ic_正負疊在一起"),
                 ("2D:field", runs.get("map2") or runs["map"], "多筆 Ic(B) 疊圖（干涉圖案比較）", "2D_磁場_多筆Ic疊圖"),
                 ("2D:gate", runs["gate"], "Ic vs Vg（切換電流）", "2D_電場_Ic"),
                 ("2D:gate", runs.get("gate_bg") or runs["gate"], "R vs Vg（電阻）", "2D_電場_R多筆中性線"),

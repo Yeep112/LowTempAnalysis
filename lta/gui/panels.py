@@ -409,7 +409,8 @@ def fix_ticks(fig):
 def dedupe_cbar_labels(fig, vis=None, pos=None):
     """色條的名稱和緊鄰右邊那張圖的 Y 軸名稱一模一樣（色圖 + 切線圖左右並排：兩個「dV/dI (Ω)」擠在一起）→ 色條的那個先不顯示，
     色條的刻度旁邊就是右邊那張的名稱，讀得出來（v2.152.0，使用者 2026-12-25 的截圖）。每次排版都重看一次：改成上下排、右邊那張收起來、
-    其中一個改了名字 → 色條的名稱回來。只動「看不看得到」，不改文字（改名、存檔都照原本的）。"""
+    其中一個改了名字 → 色條的名稱回來。只動「看不看得到」，不改文字（改名、存檔都照原本的）。
+    v2.165.0（使用者 2026-12-26「注意座標軸表示的正確度」）：不顯示的時候在色條上面用小字寫一次（名稱一行、單位一行），才不會看不出顏色是什麼。"""
     if vis is None:
         mains = [g["main"] for g in groups(fig) if getattr(g["main"], "name", "") != "3d"]
         pos = {id(a): spec_of(a).get_position(fig) for a in mains}
@@ -436,6 +437,24 @@ def dedupe_cbar_labels(fig, vis=None, pos=None):
         elif not hide and getattr(lab, "_lta_dedup", False):
             lab.set_visible(True)
             lab._lta_dedup = False
+        top_name(cb.ax, text if getattr(lab, "_lta_dedup", False) else "", lab)
+
+
+def top_name(cax, text, lab):
+    """色條上面的小字（text 空的 = 拿掉）：「dV/dI (Ω)」→ 兩行，和色條左邊對齊。"""
+    old = next((t for t in cax.texts if t.get_gid() == "lta_cb_name"), None)
+    if not text:
+        if old is not None:
+            old.remove()
+        return
+    head, sep, unit = text.rpartition(" (")
+    text = f"{head}\n({unit}" if sep and text.endswith(")") else text
+    size = min(lab.get_fontsize(), 9)
+    if old is None:
+        cax.text(0.0, 1.012, text, transform=cax.transAxes, ha="left", va="bottom", fontsize=size, color=lab.get_color(), linespacing=1.05, gid="lta_cb_name")
+    elif old.get_text() != text or old.get_fontsize() != size:
+        old.set_text(text)
+        old.set_fontsize(size)
 
 
 class Keep:

@@ -4,9 +4,9 @@ import numpy as np
 from ..core import fitreport as FR
 from ..core.physics import fmt_pm
 from ..core.registry import P, Result, analysis, item_value
-from ..core.measurement import si_scale, derivative_unit
+from ..core.measurement import deriv_times, si_scale, si_text
 from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDERS, D_ORDER_TIP, curves_of,
-                      axis_scale, make_axes, finish, contrast_color, TWIN_PARAMS, TWIN_MULTI, twin_axes, align_zero, robust_ylim, style_twin, compute_derivative, derivative_label, deriv_unit, sweep_legs,
+                      axis_scale, make_axes, finish, contrast_color, TWIN_PARAMS, TWIN_MULTI, twin_axes, align_zero, robust_ylim, style_twin, compute_derivative, derivative_label, derivative_name, sweep_legs,
                       _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort, erasable_on_line,
                       want_smooth, smooth_window, smooth_ylim, plot_smooth_over,
                       break_jumps, JUMP_NOTE, place_twin, side_param_1d, show_side)
@@ -44,13 +44,21 @@ def _inverse(p):
     return _OLD_DIRECTIONS.get(p["direction"], p["direction"]) == DIRECTIONS[1]
 
 
+def _done(axis, inverse):
+    """這條曲線已經微分過幾次（這幾次不用再做）：lock-in 的 dV/dI；要倒數時，資料處理微分過的也算（1 ÷ (dV/dI)，不是再微分一次才取倒數）。"""
+    return max(pre_order(axis), int(getattr(axis, "times", 0) or 0)) if inverse else pre_order(axis)
+
+
 def _deriv(x, y, p, inverse, k=0):
     if k and not inverse:                       # lock-in 量到的 dV/dI：要一次微分 → 直接用；二次 → 只再微分一次
         need = _order(p) - k
         if need <= 0:
             return clean_sort(x, y, p["merge"])
         return compute_derivative(x, y, p["method"], p["window"], p["order"], p["merge"])
-    x1, d = compute_derivative(x, y, p["method"], p["window"], p["order"], p["merge"])
+    if k:                                       # 倒數，而且手上的就是 dV/dI
+        x1, d = clean_sort(x, y, p["merge"])
+    else:
+        x1, d = compute_derivative(x, y, p["method"], p["window"], p["order"], p["merge"])
     if _order(p) == 2 and len(x1) >= 3:
         x2, dd = compute_derivative(x1, d, p["method"], p["window"], p["order"], False)
         if inverse:                     # d²X/dY² = −y″ / y′³（在 x 上算，避免 y 不單調）
@@ -108,7 +116,7 @@ def derivative_legs(curves, p, with_other=False, dcs=None, split_jumps=False):
     out = []
     for ci, c in enumerate(curves):
         x, y = c.x.values, c.y.values
-        k = pre_order(c.y)
+        k = _done(c.y, inverse)
         dc = dcs[ci] if dcs else None
 
         def oth(a_, b_, xd_):
@@ -159,17 +167,7 @@ def _no_leg(p):
 
 def d_unit(curves, p):
     """這張圖的微分是什麼單位（SI，還沒挑前綴）：dV/dI → Ω、dI/dV → S、二次 → Ω/A。文字結果用（v2.156.0：不再寫「SI」）。"""
-    inverse, c0 = _inverse(p), curves[0]
-    num, den = (c0.x, c0.y) if inverse else (c0.y, c0.x)
-    return deriv_unit(num.unit if inverse else base_of(num)[1], den.unit, _order(p))
-
-
-def si_text(v, unit):
-    """SI 的數字寫成看得懂的：687.42、"Ω" → 「687.42 Ω」、3.1e-5、"S" → 「31 μS」；沒有單位就只寫數字。"""
-    if not unit or not np.isfinite(v):
-        return f"{v:.5g}"
-    sc, u = si_scale(np.array([abs(float(v))]), unit)
-    return f"{v / sc:.5g} {u}"
+    return derivative_name(curves[0], _inverse(p), _order(p))[1]
 
 
 def derivatives(curves, p):
@@ -180,15 +178,14 @@ def derivatives(curves, p):
     inverse = _inverse(p)
     n = _order(p)
     c0 = curves[0]
-    num, den = (c0.x, c0.y) if inverse else (c0.y, c0.x)
-    unit = deriv_unit(num.unit if inverse else base_of(num)[1], den.unit, n)
+    name, unit = derivative_name(c0, inverse, n)
     if p["ylog"]:
-        return out, derivative_label(c0, inverse, log=True, order=n), (None if n == 1 else "abs")
+        return out, derivative_label(c0, inverse, log=True, order=n), (None if deriv_times(name) <= 1 else "abs")
     parts = [d for _, d in out if len(d)]
     if not parts:
         _no_leg(p)
     allv = np.concatenate(parts)
-    sd, u = si_scale(allv, unit)
+    sd, u = si_scale(allv, unit, per=axis_scale([c.x for c in curves], p.get("xpre", "自動"))[0])
     return out, derivative_label(c0, inverse, unit_text=u, order=n), sd
 
 
@@ -460,6 +457,14 @@ def derivative_vs_v_ov(fig, items, p):
 
 def _plot(fig, items, p, by_v, iv_mode=None):
     curves = curves_of(items)
+    notes = []
+    if _inverse(p) and any(_done(c.y, True) >= 2 for c in curves):         # v2.165.0：d²V/dI² 沒有「倒數」可以取
+        p = dict(p, direction=DIRECTIONS[0])
+        notes.append("「微分方向」的倒數（dX/dY）沒有取：資料已經微分兩次，倒數只對 dV/dI 有意義")
+    first = deriv_times(derivative_name(curves[0], _inverse(p), _order(p))[0]) == 1      # 畫的真的是 dV/dI（或 dI/dV），不是二次微分
+    if not first and (p.get("norm_rn") or p.get("vs_T")):
+        notes.append("÷ R_N、「隨溫度」小圖沒有畫：那些只對 dV/dI 有意義，現在畫的是二次以上的微分")
+        p = dict(p, norm_rn=False, vs_T=False)
     sx, xl = axis_scale([c.x for c in curves], p["xpre"])
     ders, yl, sd = derivatives(curves, p)
     du = d_unit(curves, p)
@@ -631,6 +636,8 @@ def _plot(fig, items, p, by_v, iv_mode=None):
                         + ("；lock-in：V 用同一筆的直流電壓通道" if lk and has_dc else
                            ("；lock-in 沒有直流電壓，用 dV/dI 對 I 積分（I = 0 時 V = 0）" if lk else "")))
     lines += [""] + nl
+    if notes:
+        lines = notes + [""] + lines
     cards = []
     fits = []
     export = {"derivative": (["run_id", "T_K", ("V (SI)" if by_v else "x (SI)"), "derivative (SI)"], rows)}

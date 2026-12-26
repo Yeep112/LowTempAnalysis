@@ -28,7 +28,7 @@ def order_of(ylabel: str) -> int:
     """從 Y 軸名稱看畫的是幾次微分：「d²V/dI²」→ 2、「dV/dI」「dI/dV」→ 1、其他 → 0。"""
     t = str(ylabel or "").replace("$", "").replace("{", "").replace("}", "").replace("\\mathrm", "").replace(" ", "")
     low = t.lower()
-    if "d²" in low or "d^2" in low or "d2" in low[:3]:
+    if any(k in low for k in ("d²", "d^2", "d³", "d^3", "d⁴", "d^4")) or "d2" in low[:3]:       # 三次以上也當二次看（往外找峰）
         return 2
     head = low.lstrip("|(log₁₀10_")                       # 舊的 matplotlib（量測電腦）下標會被換成 log$_{10}$ → 這裡看到的是 log_10
     if head.startswith("d") and "/d" in head:

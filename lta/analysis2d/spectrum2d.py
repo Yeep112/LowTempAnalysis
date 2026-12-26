@@ -80,7 +80,8 @@ def map_spectrum(fig, items, p):
         raise ValueError("點太少，沒辦法做 FFT")
     A = np.mean(amps, axis=0)
     fs = f_ref * sx
-    ax.plot(fs[1:], A[1:] / zscale, color="C0", lw=1.2, label="每條的頻譜平均")
+    sa, ua = si_scale(A[1:], m.z.unit)                       # 振幅常常比原本的訊號小很多：自己挑單位（v2.165.0）
+    ax.plot(fs[1:], A[1:] / sa, color="C0", lw=1.2, label="每條的頻譜平均")
     lo = min(8, max(A.size - 2, 0))                          # 補零 4 倍：前 8 格 = 不到 2 個週期（整段的趨勢），不能當週期
     k = lo + int(np.argmax(A[lo:])) if A.size > lo + 2 else None
     mode = str(getattr(it.info, "mode", "") or "")
@@ -105,7 +106,7 @@ def map_spectrum(fig, items, p):
         cards.append(("週期", f"{per:.4g} {xu}"))
         text += f"；最高的峰 {fs[k]:.4g} /{xu}，週期 {per:.4g} {xu}"
     ax.set_xlabel(f"頻率 (1/{xu})" if xu else "頻率")
-    ax.set_ylabel(f"平均振幅 ({_unit_of(zl)})" if _unit_of(zl) else "平均振幅")
+    ax.set_ylabel(f"平均振幅 ({ua})" if ua else "平均振幅")
     if p["ylog"]:
         ax.set_yscale("log")
     return Result(text=text, cards=cards, hint="虛線 = 週期；Fraunhofer：週期 ΔB = Φ₀ / 有效面積")

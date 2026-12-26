@@ -432,7 +432,7 @@ class RunsMixin:
         except Exception:
             return
         cols = list(self.tree["columns"] or ())
-        rows = [self.tree.item(i, "values") for i in self.tree.get_children()]
+        rows = [v for v, _t in (getattr(self, "_rows_was", None) or {}).values()]      # v2.165.0：不用一列一列問 Tk
         mine = self.gui_settings.get("tree_widths") or {}
         # v2.103.0：同一欄很多列內容一樣（模式、T、範圍…）→ 去重後才量，量過的字存起來（換字型／縮放才重量）；
         # 546 筆的資料庫這一步從 4 秒降到 0.1 秒以內
@@ -526,14 +526,14 @@ class RunsMixin:
     def _desc_need(self):
         """清單裡最長的實驗描述要多寬（像素）。"""
         try:
-            import tkinter.font as tkfont
-            f = tkfont.Font(font=ttk.Style().lookup("Treeview", "font") or "TkDefaultFont")
-            rows = self.tree.get_children()
-            key = (len(rows), rows[:1], rows[-1:], str(f.actual()), tuple(sorted(self.desc_omit())), getattr(self, "_fill_n", 0))
+            from .widgets import text_width
+            font = ttk.Style().lookup("Treeview", "font") or "TkDefaultFont"
+            k = list(self.tree["columns"]).index("name")
+            names = tuple(sorted({v[k] for v, _t in (getattr(self, "_rows_was", None) or {}).values()}, key=lambda t: (-len(t), t))[:12])
+            key = (names, str(font), T.PX)
             old = getattr(self, "_desc_need_was", None)
-            if old is None or old[0] != key:             # 字最多的幾個量寬度（全部的列都看；以前只看前 400 筆，後面的會被切）
-                names = sorted({self.tree.set(i, "name") for i in rows}, key=len)[-12:]
-                old = self._desc_need_was = (key, max([f.measure(t) for t in names] or [0]) + T.px(24))
+            if old is None or old[0] != key:             # 字最多的幾個量寬度（全部的列都看；量過的字有記）
+                old = self._desc_need_was = (key, max([text_width(font, t) for t in names] or [0]) + T.px(24))
             return old[1]
         except Exception:
             return T.px(150)
@@ -601,27 +601,19 @@ class RunsMixin:
             lines.append("（縮圖畫好後會自動出現）")
         return "\n".join(lines), img
 
+    THUMB_KEEP = 300
+
     def _thumb_for(self, r):
-        """一筆 run 的小縮圖（tk.PhotoImage）。背景已經算好的直接用；還沒有的話在背景讀檔、畫好再補上
-        （滑鼠停留時不會卡住）。"""
+        """一筆 run 的小縮圖（tk.PhotoImage）；還沒畫過 → 在背景讀檔、畫好再補上，先回 None（滑鼠停留時不會卡住）。"""
         import base64
-        rid = int(r.run_id)
-        key = (rid, r.n_points)
+        key = (int(r.run_id), r.n_points)
         imgs = self.__dict__.setdefault("_thumbs", {})
         if key in imgs:
             return imgs[key]
         png = self._thumb_png.get(key)
         if png is None:
-            ds = self.cache.get(rid)
-            if ds is not None:
-                try:
-                    png = self._thumb_png_bytes(ds, r)
-                except Exception:
-                    png = b""
-                self._thumb_png[key] = png
-            else:
-                self._thumb_background(r)
-                return None
+            self._thumb_background(r)
+            return None
         img = None
         if png:
             try:
@@ -633,21 +625,38 @@ class RunsMixin:
         imgs[key] = img
         return img
 
+    def _thumb_ahead(self, iid):
+        """滑鼠停在清單的一列 0.12 秒：先在背景把縮圖畫好，提示出現時就有圖（v2.165.0）。
+        以前是開檔時把每一筆都先畫好：400 筆要 25 秒，那段時間點什麼都慢。"""
+        if not self.db or not self.gui_settings.get("row_thumbs", True):
+            return
+        try:
+            r = self.db.info(int(iid))
+        except (KeyError, ValueError):
+            return
+        if r.setpoints and not self.run_is_empty(r) and (int(r.run_id), r.n_points) not in self._thumb_png:
+            self._thumb_background(r)
+
     def _thumb_background(self, r):
         key = (int(r.run_id), r.n_points)
         if key in self._thumb_busy or not self.db:
             return
         self._thumb_busy.add(key)
-        db = self.db
+        db, cache, png = self.db, self.cache, self._thumb_png
 
         def work():
             try:
-                ds = db.load(key[0])
-                self._thumb_png[key] = self._thumb_png_bytes(ds, r)
+                ds = cache.get(key[0]) or db.load(key[0])
+                png[key] = self._thumb_png_bytes(ds, r)
             except Exception:
-                self._thumb_png[key] = b""
+                png[key] = b""
             finally:
                 self._thumb_busy.discard(key)
+            while len(png) > self.THUMB_KEEP:
+                try:
+                    png.pop(next(iter(png)), None)
+                except (StopIteration, RuntimeError):
+                    break
             self._queue.put(("thumb", key[0]))
         threading.Thread(target=work, daemon=True).start()
 
@@ -723,39 +732,19 @@ class RunsMixin:
         fig.savefig(buf, format="png", dpi=dpi, facecolor=fig.get_facecolor())
         return buf.getvalue()
 
-    def _update_range_cells(self):
-        """背景讀完資料後補上範圍欄位（不重建清單、不影響選取）。"""
+    def _update_range_cells(self, ids=None):
+        """背景讀完資料後補上範圍、每步、「△」、變淡（不重建清單、不影響選取）。ids = 只看這幾筆（None = 整張清單）。
+        v2.165.0：以前背景每讀 10 筆就把整張清單從頭檢查一次，400 筆的資料庫每次重新整理要檢查 40 次。"""
         if not self.db:
             return
-        changed = False
-        for iid in self.tree.get_children():
-            try:
-                r = self.db.info(int(iid))
-            except (KeyError, ValueError):
-                continue
-            if r.ranges is not None and self.tree.set(iid, "rng") == "…":
-                rng, rng2 = self._range_cells(r)
-                self.tree.set(iid, "rng", rng)
-                self.tree.set(iid, "rng2", rng2)
-                self.tree.set(iid, "step", self._step_cell(r))
-                changed = True
-            try:                                           # v2.150.0：讀完才知道量測值全部是空的 → 那一列變淡
-                tg = tuple(self.tree.item(iid, "tags") or ())
-                if self.run_is_empty(r) != ("empty" in tg):
-                    self.tree.item(iid, tags=(tg + ("empty",)) if self.run_is_empty(r) else tuple(t for t in tg if t != "empty"))
-            except tk.TclError:
-                pass
-            if self.tree.set(iid, "step") == "" and len(r.setpoints) == 2 and r.ranges:      # 2D 重讀之後才知道一條幾點
-                st2 = self._step_cell(r)
-                if st2:
-                    self.tree.set(iid, "step", st2)
-            try:                                           # v2.81.0：資料體檢讀完資料才知道 → 補上「△」
-                mt = str(self.tree.set(iid, "mode"))
-                if self.run_health(r) and not mt.endswith(" △"):
-                    self.tree.set(iid, "mode", mt + " △")
-            except (tk.TclError, TypeError):
-                pass
-        if changed:
+        self._refresh_rows([int(i) for i in self.tree.get_children()] if ids is None else ids, tidy=False)
+        job = getattr(self, "_autofit_job", None)
+        if job is None:                                      # 欄寬等一批都補完再調一次（不要每一筆都重算）
+            self._autofit_job = self.root.after(150, self._autofit_later)
+
+    def _autofit_later(self):
+        self._autofit_job = None
+        if not self._dead:
             self._autofit_columns()
 
     # ---------------------------------------------------------------- v2.81.0：資料體檢（清單的「△」）
@@ -830,44 +819,116 @@ class RunsMixin:
             return None
         return self._nav_runs(step)
 
-    def _fill_tree(self):
+    def _row_of(self, k, r, ctx):
+        """清單的一列：(列 id, 每一欄的字, 標籤)。k = 第幾列（隔列換底色）。ctx = _row_ctx()。"""
         from ..core.runfilter import voltage_text, field_text, shorten
+        live_id, omit, snap = ctx
+        T_txt = f"{r.T_K:g}" if r.T_K is not None else ""
+        col = self.run_colors.get(r.run_id)
+        mark = self.run_marks.get(r.run_id)
+        tags = ("m_2D" if r.is_2d else f"m_{r.mode}",) + (("odd",) if k % 2 else ()) + (("crossed",) if mark == "x" else ()) \
+            + (("empty",) if self.run_is_empty(r) else ())
+        if col:
+            ctag = "c_" + col[1:]
+            self.tree.tag_configure(ctag, foreground=col)
+            tags = tags + (ctag,)
+        rng, rng2 = self._range_cells(r)
+        with M.holder_as(self.holder_for(r.run_id)):         # 中途換過 holder：照那一段的
+            mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "") \
+                + (" 〰?" if self.run_no_iac(r) else "") + self._spike_mark(r.run_id) \
+                + (" △" if self.run_health(r) else "") + (" ⇄" if getattr(r, "raw_units", None) else "")
+        return str(r.run_id), (self.MARK_TEXT.get(mark, ""), r.run_id, self._pts_cell(r, live_id), mode_txt, T_txt,
+                               field_text(r.exp_name) or "—", voltage_text(r.exp_name),
+                               rng, self._step_cell(r), rng2, self._snap_col_vals.get(r.run_id, "…" if snap else ""),
+                               r.start[5:16], self.tag_prefix(r.run_id) + shorten(self.desc_shown(r), omit),
+                               self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or []),
+                               self.cooldown_text(r)), tags
+
+    def _row_ctx(self):
+        return self.live_run_id() if self.db else None, self.desc_omit(), self.snap_col()
+
+    def _put_rows(self, rows):
+        """清單換成這些列，只動有變的（v2.165.0；以前每次都全部刪掉重建，正在量的時候捲到一半還會跳回最上面）。
+        現在清單上有什麼記在 self._rows_was：{列 id: (字, 標籤)}；直接改清單的地方都要經過 _row_put。"""
+        tr = self.tree
+        had = getattr(self, "_rows_was", None) or {}
+        if tuple(had) != tuple(tr.get_children()):           # 對不上（介面重建過）→ 全部重來
+            had = {}
+        want = {iid: (vals, tags) for iid, vals, tags in rows}
+        stay = [i for i in had if i in want]
+        if not stay or stay != [i for i in want if i in had]:       # 順序變了（換排序）
+            tr.delete(*tr.get_children())
+            for iid, (vals, tags) in want.items():
+                tr.insert("", "end", iid=iid, tags=tags, values=vals)
+        else:
+            drop = [i for i in had if i not in want]
+            if drop:
+                tr.delete(*drop)
+            for k, (iid, now) in enumerate(want.items()):
+                was = had.get(iid)
+                if was is None:
+                    tr.insert("", k, iid=iid, tags=now[1], values=now[0])
+                elif was != now:
+                    self._row_put(iid, now, was)
+        self._rows_was = want
+
+    def _row_put(self, iid, now, was=None):
+        """改清單的一列：(字, 標籤)。"""
+        rows = self.__dict__.setdefault("_rows_was", {})
+        was = was or rows.get(iid) or (None, None)
+        if was[0] != now[0] and was[1] != now[1]:
+            self.tree.item(iid, values=now[0], tags=now[1])
+        elif was[0] != now[0]:
+            self.tree.item(iid, values=now[0])
+        elif was[1] != now[1]:
+            self.tree.item(iid, tags=now[1])
+        if iid in rows:
+            rows[iid] = now
+
+    def _refresh_rows(self, ids, tidy=True):
+        """只重寫這幾列（內容變了、順序和有哪些列不變）。回傳 False = 這樣不夠，要整張重填（照會變的欄排序、藏起沒有點的）。"""
+        if not ids:
+            return True
+        rows = getattr(self, "_rows_was", None) or {}
+        if tidy and (self._sort[0] in ("pts", "step", "rng", "rng2", "dur") or self.gui_settings.get("hide_empty")):
+            return False
+        ctx, n = self._row_ctx(), 0
+        for rid in ids:
+            iid = str(rid)
+            was = rows.get(iid)
+            if was is None:
+                continue                                     # 在別的分類、被篩掉
+            try:
+                r = self.db.info(int(rid))
+            except (KeyError, ValueError):
+                continue
+            _i, vals, tags = self._row_of(1 if "odd" in was[1] else 0, r, ctx)
+            if (vals, tags) != was:
+                self._row_put(iid, (vals, tags), was)
+                n += 1
+        if n and tidy:
+            self._autofit_columns()
+        return True
+
+    def _fill_tree(self):
         self._apply_range_columns()
-        omit, self._fill_n = self.desc_omit(), getattr(self, "_fill_n", 0) + 1
+        self._fill_n = getattr(self, "_fill_n", 0) + 1
         # 篩選（只看 ⭐、藏 ✗、搜尋框）藏起來的選取先記著，取消篩選時選回來
         held = getattr(self, "_held_sel", set())
         keep = set(self.tree.selection()) | held
         self._suspend = True
-        self.tree.delete(*self.tree.get_children())
-        live_id = self.live_run_id() if self.db else None
-        for k, r in enumerate(self._visible_runs()):
-            T_txt = f"{r.T_K:g}" if r.T_K is not None else ""
-            mtag = "m_2D" if r.is_2d else f"m_{r.mode}"
-            col = self.run_colors.get(r.run_id)
-            mark = self.run_marks.get(r.run_id)
-            tags = (mtag,) + (("odd",) if k % 2 else ()) + (("crossed",) if mark == "x" else ()) \
-                + (("empty",) if self.run_is_empty(r) else ())
-            if col:
-                ctag = "c_" + col[1:]
-                self.tree.tag_configure(ctag, foreground=col)
-                tags = tags + (ctag,)
-            rng, rng2 = self._range_cells(r)
-            with M.holder_as(self.holder_for(r.run_id)):     # 中途換過 holder：照那一段的
-                mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "") \
-                    + (" 〰?" if self.run_no_iac(r) else "") + self._spike_mark(r.run_id) \
-                    + (" △" if self.run_health(r) else "") + (" ⇄" if getattr(r, "raw_units", None) else "")
-            self.tree.insert("", "end", iid=str(r.run_id), tags=tags,
-                             values=(self.MARK_TEXT.get(mark, ""), r.run_id, self._pts_cell(r, live_id), mode_txt, T_txt,
-                                     field_text(r.exp_name) or "—", voltage_text(r.exp_name),
-                                     rng, self._step_cell(r), rng2, self._snap_col_vals.get(r.run_id, "…" if self.snap_col() else ""),
-                                     r.start[5:16], self.tag_prefix(r.run_id) + shorten(self.desc_shown(r), omit),
-                                     self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or []),
-                                     self.cooldown_text(r)))
-        again = [i for i in keep if self.tree.exists(i)]
+        try:
+            ctx = self._row_ctx()
+            self._put_rows([self._row_of(k, r, ctx) for k, r in enumerate(self._visible_runs())])
+        except Exception:
+            self._suspend = False                            # 不要停在「不理會選取」的狀態
+            raise
+        have = self._rows_was
+        again = [i for i in keep if i in have]
         bucket = {str(r.run_id) for r in self._bucket_runs()} if self.db else set()
-        self._held_sel = {i for i in keep if i not in again and i in bucket}     # 同一類、只是被篩選藏起來的
+        self._held_sel = {i for i in keep if i not in have and i in bucket}     # 同一類、只是被篩選藏起來的
         self._schedule_fit_tree()                            # v2.75.1：描述的寬度照這次的內容重算
-        if again:
+        if again and set(self.tree.selection()) != set(again):
             self.tree.selection_set(again)
         self._last_fill_sel = set(again)
         try:
@@ -1242,6 +1303,17 @@ class RunsMixin:
         self._refresh_item_table()
         fast, self._nav_fast = getattr(self, "_nav_fast", False), False
         self._schedule_plot(120 if fast else 150)       # 按住 ↓ 或拖曳選取時只畫最後一筆；點一下 0.15 秒內就畫
+        if len(cur) == 1:
+            self._warm_near(next(iter(cur)))
+
+    def _warm_near(self, iid):
+        """只選一筆時：下一筆、上一筆、下下一筆先在背景讀進記憶體（↑ ↓ 一張一張看 2D 色圖時不用等讀檔）。"""
+        rows = list(getattr(self, "_rows_was", None) or ())
+        try:
+            k = rows.index(iid)
+        except ValueError:
+            return
+        self._bg_warm([rows[j] for j in (k + 1, k - 1, k + 2) if 0 <= j < len(rows)])
 
     def _update_feature_compat(self):
         infos = self._selected_infos()

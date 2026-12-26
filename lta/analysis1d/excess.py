@@ -10,6 +10,7 @@ import numpy as np
 
 from ..core import fitreport as FR
 from ..core import physics as PH
+from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis
 
 NAME = "過剩電流 I_exc、I_c·R_N（接面透明度）"
@@ -71,10 +72,11 @@ def excess_current(fig, items, p):
     ax = fig.add_subplot(121 if multi else 111)
     ax_t = fig.add_subplot(122) if multi else None
     lines, cards, rows, ts, fits = [], [], [], [], []
-    for it in items:
-        I, V = it.iv()
-        I, V = np.asarray(I, float), np.asarray(V, float)
-        ax.plot(I * 1e6, V * 1e3, ".", ms=1.5, color=it.color, label=it.label)
+    data = [(it, *(np.asarray(q, float) for q in it.iv())) for it in items]
+    sx, ux = si_scale(np.concatenate([q[1] for q in data]), "A")
+    sy, uy = si_scale(np.concatenate([q[2] for q in data]), "V")
+    for it, I, V in data:
+        ax.plot(I / sx, V / sy, ".", ms=1.5, color=it.color, label=it.label)
         if np.nanmax(np.abs(V)) <= vmin:
             lines.append(f"run {it.run_id}：|V| 沒有超過 {vmin * 1e3:.3g} mV，沒有正常態可以擬合（「|V| 下限」填小一點）")
             continue
@@ -88,8 +90,8 @@ def excess_current(fig, items, p):
             if f is None:
                 continue
             ii = np.linspace(I0, f["x"].max() if side == "p" else f["x"].min(), 30)
-            ax.plot(ii * 1e6, (f["a"] * ii + f["b"]) * 1e3, "--", color=it.color, lw=0.9, gid="nohover")
-            ax.plot([I0 * 1e6], [0], "x", color=it.color, ms=6, gid="nohover")
+            ax.plot(ii / sx, (f["a"] * ii + f["b"]) / sy, "--", color=it.color, lw=0.9, gid="nohover")
+            ax.plot([I0 / sx], [0], "x", color=it.color, ms=6, gid="nohover")
         icp, icn = ic_of(I, V, float(p["ic_v"]) * 1e-6)
         Ic = float(np.nanmean([icp, icn])) if np.isfinite([icp, icn]).any() else float("nan")
         ratio = PH.E * Iexc * RN / delta
@@ -114,18 +116,19 @@ def excess_current(fig, items, p):
     ax.axhline(0, color="0.7", lw=0.6)
     ax.axvline(0, color="0.7", lw=0.6)
     for sgn in (1, -1):
-        ax.axhline(sgn * vmin * 1e3, color="#3b82f6", ls=":", lw=0.8, gid="nohover")
-    ax.set_xlabel("I (μA)")
-    ax.set_ylabel("V (mV)")
+        ax.axhline(sgn * vmin / sy, color="#3b82f6", ls=":", lw=0.8, gid="nohover")
+    ax.set_xlabel(f"I ({ux})")
+    ax.set_ylabel(f"V ({uy})")
     ax.set_title("虛線 = 高偏壓直線，× = 外插到 V = 0（I₀）", fontsize=8)
     if len(items) <= 8:
         ax.legend(fontsize=7, loc="upper left")
     if ax_t is not None and ts:
         ts.sort()
-        ax_t.plot([t[0] for t in ts], [t[1] * 1e9 for t in ts], "o-", color="#2563eb", label="I_exc")
-        ax_t.plot([t[0] for t in ts], [t[2] * 1e9 for t in ts], "s--", color="#f59e0b", label="I_c")
+        st, ut = si_scale([v for t in ts for v in t[1:3]], "A")
+        ax_t.plot([t[0] for t in ts], [t[1] / st for t in ts], "o-", color="#2563eb", label="I_exc")
+        ax_t.plot([t[0] for t in ts], [t[2] / st for t in ts], "s--", color="#f59e0b", label="I_c")
         ax_t.set_xlabel("T (K)")
-        ax_t.set_ylabel("I (nA)")
+        ax_t.set_ylabel(f"I ({ut})")
         ax_t.legend(fontsize=8)
     if ax_t is not None and not rows:                       # v2.137.0：一筆都擬合不了 → 不留一張空的 0–1 圖
         ax_t.set_axis_off()

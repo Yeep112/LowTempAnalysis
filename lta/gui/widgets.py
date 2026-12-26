@@ -930,6 +930,7 @@ class FeatureList(tk.Frame):
         self.accent = "1D"
         self._wrap_labels = []
         self._wrap = T.px(210)
+        self._pages, self._page = {}, None                   # v2.165.0：每一類（1D、2D 磁場…）建好的卡片留著，換回來不用重建
         self.bind("<Configure>", self._rewrap)
 
     def _rewrap(self, event=None):
@@ -938,6 +939,13 @@ class FeatureList(tk.Frame):
         if abs(w - self._wrap) < 6:
             return
         self._wrap = w
+        self._wrap_page()
+
+    def _wrap_page(self):
+        """現在這一頁的字照現在的欄寬換行。"""
+        w = self._wrap
+        if self._page is not None:
+            self._page["wrap"] = w
         for lab in self._wrap_labels:
             try:
                 lab.configure(wraplength=w)
@@ -963,24 +971,51 @@ class FeatureList(tk.Frame):
         """pins：⭐ 釘選的功能；recent：最近用過的（新的在前）。兩者放在最上面一列小按鈕（點一下就切過去）。
         on_pin(name)：卡片右鍵「⭐ 釘選 / 取消釘選」。"""
         self.probe = probe
-        for w in self.winfo_children():
-            w.destroy()
-        self.cards = {}
-        self._wrap_labels = []
-        self.accent = accent
         self.on_pin = on_pin
-        self.merge_last = dict(merge_last or {})            # v2.68.0：合起來的卡片上次選哪一種（卡片名稱 → 功能名稱）
         self.on_merge = on_merge
+        self.accent = accent
         self._names = {a.name: a for a in analyses}
-        self._quick_fr = tk.Frame(self, bg=T.CARD)
-        self._quick_fr.pack(fill="x")
+        if getattr(self, "_quick_fr", None) is None:
+            self._quick_fr = tk.Frame(self, bg=T.CARD)
+            self._quick_fr.pack(fill="x")
         self.refresh_quick(pins, recent, frequent)
+        key = (accent, probe, tuple(a.name for a in analyses))
+        if self._page is not None and self._page["key"] != key:
+            self._page["frame"].pack_forget()
+        pg = self._pages.pop(key, None)
+        if pg is None:
+            pg = self._page = dict(key=key, frame=tk.Frame(self, bg=T.CARD), cards={}, wraps=[], step=None, wrap=self._wrap)
+            self.merge_last = dict(merge_last or {})        # v2.68.0：合起來的卡片上次選哪一種（卡片名稱 → 功能名稱）
+            self.cards, self._wrap_labels = pg["cards"], pg["wraps"]
+            self._build_page(analyses)
+        else:                                                # 建過的：拿出來用，只補會變的（上次選哪一種、欄寬）
+            self._page = pg
+            self.cards, self._wrap_labels = pg["cards"], pg["wraps"]
+            self._drop_step_card()
+            self.merge_last = dict(merge_last or {})
+            for c in self._uniq():
+                last = self.merge_last.get(c.get("merged"))
+                if c.get("merged") and last in c["members"] and last != c["active"]:
+                    c["active"] = last
+                    self._merged_desc(c)
+            if pg["wrap"] != self._wrap:
+                self._wrap_page()
+        self._pages[key] = pg                                # 最近用的排最後
+        while len(self._pages) > self.PAGES:
+            old = self._pages.pop(next(iter(self._pages)))
+            old["frame"].destroy()
+        if not pg["frame"].winfo_manager():
+            pg["frame"].pack(fill="x")
+        self.select(selected_name, notify=False)
+
+    PAGES = 5                   # 最多留幾頁（每頁約 200 個元件）
+
+    def _build_page(self, analyses):
         group = None
         from ..core.flow import merge_map
         from ..core.pipeline import DETAIL
         mmap = merge_map()
         self._as_steps = set(DETAIL.values())             # v2.68.0：背景相減、線性化改成資料處理的步驟，不單獨列卡片
-        self._step_label = None
         for a in analyses:
             if a.name in self.cards:                       # 已經在合起來的卡片裡
                 continue
@@ -988,7 +1023,7 @@ class FeatureList(tk.Frame):
                 continue
             if a.group != group:
                 group = a.group
-                tk.Label(self, text=group, bg=T.CARD, fg=T.FAINT, font=T.font(9, "bold"),
+                tk.Label(self._page["frame"], text=group, bg=T.CARD, fg=T.FAINT, font=T.font(9, "bold"),
                          anchor="w").pack(fill="x", pady=(10, 3), padx=2)
             m = mmap.get(a.name)
             here = [(n, lab) for n, lab in (m[2] if m else []) if n in self._names]
@@ -998,18 +1033,34 @@ class FeatureList(tk.Frame):
                     self.cards[n] = card
             else:
                 self.cards[a.name] = self._make_card(a)
-        self.select(selected_name, notify=False)
+
+    def _drop_step_card(self):
+        """拿掉暫時列在最下面的「前處理」卡片（換別的功能、換頁之後就不見）。"""
+        st = self._page.get("step") if self._page else None
+        if not st:
+            return
+        for n in st["names"]:
+            c = self.cards.pop(n, None)
+            if c is not None:
+                for lab in (c["title"], c["desc"]):
+                    if lab in self._wrap_labels:
+                        self._wrap_labels.remove(lab)
+                c["frame"].destroy()
+        st["label"].destroy()
+        self._page["step"] = None
 
     def _show_step_card(self, name):
         """資料處理的步驟（背景相減、線性化）被打開時，暫時在清單最下面列一張卡片（換別的功能後下次重建就不見）。"""
         a = self._names.get(name)
         if a is None or name in self.cards:
             return
-        if self._step_label is None:
-            self._step_label = tk.Label(self, text="前處理（平常在 🧪 資料處理）", bg=T.CARD, fg=T.FAINT,
-                                        font=T.font(9, "bold"), anchor="w")
-            self._step_label.pack(fill="x", pady=(10, 3), padx=2)
+        if not self._page["step"]:
+            lab = tk.Label(self._page["frame"], text="前處理（平常在 🧪 資料處理）", bg=T.CARD, fg=T.FAINT,
+                           font=T.font(9, "bold"), anchor="w")
+            lab.pack(fill="x", pady=(10, 3), padx=2)
+            self._page["step"] = dict(label=lab, names=[])
         self.cards[name] = self._make_card(a)
+        self._page["step"]["names"].append(name)
 
     def _uniq(self):
         out, seen = [], set()
@@ -1025,7 +1076,7 @@ class FeatureList(tk.Frame):
         names = [n for n, _l in members]
         last = self.merge_last.get(title)
         c = dict(members=names, active=last if last in names else names[0], chips={}, enabled=True, merged=title)
-        fr = tk.Frame(self, bg=T.CARD, cursor="hand2")
+        fr = tk.Frame(self._page["frame"], bg=T.CARD, cursor="hand2")
         fr.pack(fill="x", pady=2)
         bar = tk.Frame(fr, bg=T.CARD, width=4)
         bar.pack(side="left", fill="y")
@@ -1128,7 +1179,7 @@ class FeatureList(tk.Frame):
 
     def _make_card(self, a):
         acc = T.ACCENTS[self.accent]
-        fr = tk.Frame(self, bg=T.CARD, cursor="hand2")
+        fr = tk.Frame(self._page["frame"], bg=T.CARD, cursor="hand2")
         fr.pack(fill="x", pady=2)
         bar = tk.Frame(fr, bg=T.CARD, width=4)
         bar.pack(side="left", fill="y")
@@ -1295,6 +1346,7 @@ class Tooltip:
     AUTO_HIDE_MS = 8000
     _current = None                  # 現在顯示的那一個（同一時間只有一個）
     _last_motion = 0.0               # 整個程式最後一次滑鼠移動的時間
+    last_user = 0.0                  # 使用者最後一次動滑鼠、按鍵的時間（v2.165.0：背景讀檔看這個讓路）
     _press = None                    # 最後一次按下：(時間, x, y)
     _hooked = set()                  # 已經掛上「滑鼠移動」紀錄的視窗
 
@@ -1318,20 +1370,27 @@ class Tooltip:
                 Tooltip._hooked.add(str(top))
                 top.bind_all("<Motion>", Tooltip._note_motion, add="+")
                 top.bind_all("<ButtonPress>", Tooltip._note_press, add="+")
-                top.bind_all("<KeyPress>", lambda e: Tooltip.hide_current(), add="+")
+                top.bind_all("<KeyPress>", Tooltip._note_key, add="+")
         except Exception:
             _swallowed()
 
     @staticmethod
     def _note_motion(event=None):
         import time as _t
-        Tooltip._last_motion = _t.monotonic()
+        Tooltip._last_motion = Tooltip.last_user = _t.monotonic()
+
+    @staticmethod
+    def _note_key(event=None):
+        import time as _t
+        Tooltip.last_user = _t.monotonic()
+        Tooltip.hide_current()
 
     @staticmethod
     def _note_press(event=None):
         """按過了就不用再提示（v2.137.0）：滑鼠離開按下的位置 12 px 以上才會再出現，不然提示會蓋住剛打開的視窗。"""
         import time as _t
         Tooltip._press = (_t.monotonic(), getattr(event, "x_root", 0), getattr(event, "y_root", 0))
+        Tooltip.last_user = Tooltip._press[0]
         Tooltip.hide_current()
 
     @staticmethod
@@ -1431,9 +1490,10 @@ class Tooltip:
 class RowTip:
     """清單（Treeview）的列提示：滑鼠停在某一列 0.5 秒，顯示 text_for(列 id) 回傳的文字（空字串 = 不顯示）。"""
 
-    def __init__(self, tree, text_for, delay=500):
-        self.tree, self.text_for, self.delay = tree, text_for, delay
-        self.win, self.job, self.row = None, None, None
+    def __init__(self, tree, text_for, delay=500, ahead=None):
+        """ahead(列 id)：滑鼠停 0.12 秒就先叫（提示出現之前先在背景把縮圖畫好；一路掃過去的列不會叫）。"""
+        self.tree, self.text_for, self.delay, self.ahead = tree, text_for, delay, ahead
+        self.win, self.job, self.row, self.ahead_job = None, None, None, None
         tree.bind("<Motion>", self._move, add="+")
         tree.bind("<Leave>", self.hide, add="+")
         tree.bind("<ButtonPress>", self.hide, add="+")
@@ -1450,6 +1510,16 @@ class RowTip:
         self.row = row
         if row:
             self.job = self.tree.after(self.delay, lambda: self._show(row, e.x_root, e.y_root))
+            if self.ahead is not None:
+                self.ahead_job = self.tree.after(120, lambda: self._go_ahead(row))
+
+    def _go_ahead(self, row):
+        self.ahead_job = None
+        if row == self.row:
+            try:
+                self.ahead(row)
+            except Exception:
+                _swallowed()
 
     def refresh(self):
         """內容變了（例如縮圖畫好了）：在原位置重新顯示。"""
@@ -1530,12 +1600,13 @@ class RowTip:
             _swallowed()
 
     def hide(self, e=None):
-        if self.job is not None:
-            try:
-                self.tree.after_cancel(self.job)
-            except Exception:
-                _swallowed()
-            self.job = None
+        for name in ("job", "ahead_job"):
+            if getattr(self, name) is not None:
+                try:
+                    self.tree.after_cancel(getattr(self, name))
+                except Exception:
+                    _swallowed()
+                setattr(self, name, None)
         if e is not None:                        # 離開、按下、捲動：下次移動時重新計時
             self.row = None
         if self.win is not None:

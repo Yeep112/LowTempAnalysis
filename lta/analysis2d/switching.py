@@ -56,6 +56,7 @@ def _edge_params():
       hide_with="fraun",
       needs="勾「Fraunhofer sinc 擬合」"),
     P("cmap", "色盤", "magma", CMAPS),
+    P("map_d", "左邊色圖畫微分 dV/dI", False, tip="邊界是一條亮線，比較看得出 Ic 的點有沒有貼著它；找 Ic 還是用原本的 V"),
     P("swap", "⇄ 交換左邊色圖的 X / Y 軸（電流放 X、磁場放 Y）", False,
       tip="只換左邊的色圖（切換點跟著換）；右邊的 Ic 圖、門檻檢查不變。依資料庫記住"),
 ]), help="左：色圖與切換點；右：Ic+、|Ic−| 對慢軸（Fraunhofer sinc 擬合、右軸 ΔIc 看二極體效應）；右下：門檻檢查（拖曳門檻線重算）。")
@@ -135,11 +136,14 @@ def switching(fig, items, p):
         ax2 = fig.add_subplot(gs[1])
         ax3 = None
     sw = bool(p.get("swap"))                               # ⇄ 左邊色圖：電流放 X、磁場放 Y
+    mS, mF, mZ, mlab = v.S, v.F, v.Z, v.z_label
+    if p.get("map_d") and not zo:                          # v2.165.0：色圖畫 dV/dI（處理列開著「微分」時也是）
+        from ._common import derivative_view
+        mS, mF, mZ, mlab, _sc = derivative_view(v)
     if sw:
-        add_map(fig, ax, np.asarray(v.F).T, np.asarray(v.S).T, np.asarray(v.Z).T, p["cmap"],
-                color_limits(v.Z, RANGES[0]), v.z_label)
+        add_map(fig, ax, np.asarray(mF).T, np.asarray(mS).T, np.asarray(mZ).T, p["cmap"], color_limits(mZ, RANGES[0]), mlab)
     else:
-        add_map(fig, ax, v.S, v.F, v.Z, p["cmap"], color_limits(v.Z, RANGES[0]), v.z_label)
+        add_map(fig, ax, mS, mF, mZ, p["cmap"], color_limits(mZ, RANGES[0]), mlab)
 
     def _pts(y, **kw):
         return ax.plot(*((y, S) if sw else (S, y)), ".", ms=3, **kw)[0]

@@ -127,16 +127,57 @@ def _center(v, how, axis=None):
 @dataclass
 class ProcAxis(M.Axis):
     """處理過的軸：自己帶圖上的符號（例如 dV/dI、log|V|）。
+    times / of_sym / of_unit（v2.165.0）：資料處理總共微分過幾次、原本是哪個量（取倒數 dI/dV、分辨是不是「再微分一次」用）。
     d_order / d_base_sym / d_base_unit：這個量已經是「原本的量」對掃描軸的幾次微分（lock-in 量到的 dV/dI 是 1 次），
     之後的分析要 dV/dI 時直接用它、要 d²V/dI² 時只再微分一次。"""
     sym_text: str = ""
     d_order: int = 0
+    times: int = 0
+    of_sym: str = ""
+    of_unit: str = ""
     d_base_sym: str = ""
     d_base_unit: str = ""
 
     @property
     def sym(self):
         return self.sym_text or M.symbol(self.name, self.unit)
+
+
+def cum_integral(x, y):
+    """∫y dx，照量測的順序往下加（來回掃也對）；x = 0 的地方 = 0（沒掃過 0 → 第一點 = 0）。沒有數字的點用前後內插去加，那一點還是 NaN。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    out = np.full(y.shape, np.nan)
+    if ok.sum() < 2:
+        return out
+    xs, ys = x[ok], y[ok]
+    v = np.concatenate([[0.0], np.cumsum(0.5 * (ys[1:] + ys[:-1]) * np.diff(xs))])
+    if xs.min() <= 0 <= xs.max():
+        k = int(np.argmin(np.abs(xs)))                       # 最靠近 0 的那一點，再用那裡的斜率補到剛好 0
+        v = v - (v[k] - ys[k] * xs[k])
+    out[ok] = v
+    return out
+
+
+def _volt_axis(ax, values):
+    return ProcAxis(ax.name, ax.d_base_unit or ax.unit, values, sym_text=ax.d_base_sym or ax.sym)
+
+
+def back_to_volt_curve(c):
+    """lock-in 的 dV/dI → V（對掃描軸積分）；給要用 V 算、又沒有直流通道的功能（v2.165.0，registry.Item.volt_how）。"""
+    if not int(getattr(c.y, "d_order", 0) or 0):
+        return c
+    from dataclasses import replace
+    return replace(c, y=_volt_axis(c.y, cum_integral(c.x.values, c.y.values)))
+
+
+def back_to_volt_map(m):
+    """2D 的同一件事：每一條掃描各自積分。"""
+    if not int(getattr(m.z, "d_order", 0) or 0):
+        return m
+    from dataclasses import replace
+    F, Z = np.asarray(m.fast.values, float), np.asarray(m.z.values, float)
+    return replace(m, z=_volt_axis(m.z, np.array([cum_integral(f, z) for f, z in zip(F, Z)]).reshape(Z.shape)))
 
 
 # ---------------------------------------------------------------- 每一步
@@ -719,16 +760,7 @@ def run_1d(x, y, steps, x_scale=1.0):
     return x, y
 
 
-def _unit_div(yu, xu):
-    if yu == "V" and xu == "A":
-        return "Ω"
-    if yu == "A" and xu == "V":
-        return "S"
-    if not xu:
-        return yu
-    if not yu:
-        return f"1/{xu}"
-    return f"{yu}/{xu}"
+_unit_div = M.derivative_unit          # y 的單位 ÷ x 的單位（v2.165.0：和圖上的微分用同一個）
 
 
 def lockin_steps(steps, y_name, run_name="", override=None, auto=None):
@@ -751,6 +783,10 @@ def axis_after(y_axis, x_axis, steps, values):
     d_order = 0
     for st in steps:
         k = st["key"]
+        if k == "lockin" and order and base_sym.endswith("$_\\mathrm{ac}$"):      # 先微分 V_ac 再 ÷ I_ac：一樣是 dV/dI 再微分
+            sym = M.deriv_symbol(M.deriv_symbol(base_sym[0], x_axis.sym if x_axis.unit in ("A", "V") else ("I" if base_unit == "V" else "V")), x_axis.sym, order)
+            unit = _unit_div(unit, "A" if base_unit == "V" else "V")
+            continue
         if k == "lockin" and order == 0:
             if base_sym in ("V$_\\mathrm{ac}$", "I$_\\mathrm{ac}$"):     # V_ac ÷ I_ac 就是 dV/dI：用一般的 V、I
                 base_sym = base_sym[0]
@@ -768,12 +804,8 @@ def axis_after(y_axis, x_axis, steps, values):
             continue
         if k == "deriv":
             order += 1
-            if order <= 2:
-                unit = _unit_div(base_unit, x_axis.unit) if order == 1 else _unit_div(unit, x_axis.unit)
-                sym = M.deriv_symbol(base_sym, x_axis.sym, order)
-            else:
-                unit = _unit_div(unit, x_axis.unit)
-                sym = f"d{M.plain(sym)}/d{M.plain(x_axis.sym)}"
+            unit = _unit_div(unit, x_axis.unit)
+            sym = M.deriv_symbol(sym, x_axis.sym)           # v2.165.0：已經是微分的再微分 → 次數加上去（d²V/dI²、d³V/dI³）
             name = f"d{order}_{y_axis.name}"
         elif k == "ref" and ref_run(st) is not None:
             if _ref_is_div(st):
@@ -790,9 +822,10 @@ def axis_after(y_axis, x_axis, steps, values):
             pass
         if order == 99:
             base_sym, base_unit, order = sym, unit, 0
+    more = dict(times=order, of_sym=base_sym, of_unit=base_unit) if order else {}
     if d_order and 0 < order <= 2:                  # 微分的次數（給之後要 dV/dI、d²V/dI² 的分析用）
-        return ProcAxis(name, unit, values, sym_text=sym, d_order=order, d_base_sym=base_sym, d_base_unit=base_unit)
-    return ProcAxis(name, unit, values, sym_text=sym)
+        more.update(d_order=order, d_base_sym=base_sym, d_base_unit=base_unit)
+    return ProcAxis(name, unit, values, sym_text=sym, **more)
 
 
 def with_shift(steps, dy):

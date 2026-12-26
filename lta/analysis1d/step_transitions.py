@@ -196,7 +196,7 @@ def _overlay(ax, data, p):
                             if q["removed"] else f"{name} · run {q['run_id']}：沒找到，拖曳到正確位置可補點")
                 mk.lta_drag = spec
     ax.set_xlabel("I (μA)")
-    ax.set_ylabel("log10(dV/dI / Ω)")
+    ax.set_ylabel("log₁₀(dV/dI [Ω])" + (" + shift" if any(q["shift"] for q in data["processed"]) else ""))      # v2.165.0：每條往上移要寫出來
     ax.legend(title="Temperature", fontsize=8, title_fontsize=8, loc="upper left",
               bbox_to_anchor=(1.01, 1), borderaxespad=0)
 

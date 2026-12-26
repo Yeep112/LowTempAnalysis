@@ -445,6 +445,9 @@ class QDB:
         self._chan_arg = channels
         self.channels = {} if channels is None else chanmap.clean(channels)
         self._runs: list[RunInfo] | None = None
+        self._by_id: dict = {}                      # run 編號 → RunInfo（v2.165.0：以前每次都從頭找）
+        self._seen: dict = {}                       # run 編號 → (結果表, 開始, 結束, GUID)：下次重新整理時看得出哪幾筆沒有變
+        self._tail: dict = {}                       # 正在量的那一筆已經讀進來的列：{(run, 表, 欄位): (最後一列的 id, 陣列)}
 
     # 以唯讀模式開啟；SynologyDrive 等同步資料夾上 -wal/-shm 檔正常存在
     def _connect(self):
@@ -469,75 +472,122 @@ class QDB:
     def runs(self, refresh: bool = False) -> list[RunInfo]:
         if self._runs is not None and not refresh:
             return self._runs
-        rows, counts = with_lock_retry(self._read_runs)
-        if self._chan_arg is None:
-            self.channels = chanmap.load(self.path)
-        out = []
-        for (run_id, exp_id, exp_name, sample, table, counter,
-             t0, t1, params, desc_text, guid) in rows:
-            params_list = [p for p in (params or "").split(",") if p]
-            # qcodes: load_or_create_experiment(name, sample_name)
-            #   name        → 'IV'、'IV vs By'（量測種類）
-            #   sample_name → 'IV_I+_1, V+_2, V-_3, I-_4, T_1.6K'（描述，溫度在這裡）
-            kind = (exp_name or "").strip()
-            description = (sample or exp_name or "").strip()
-            parsed = parse_exp_name(description)
-            if parsed["T_K"] is None and exp_name:
-                parsed = {**parsed, **{k: v for k, v in parse_exp_name(exp_name).items() if v}}
-            units, deps = _parse_description(desc_text)
-            sig = chanmap.signature(self.channels, params_list)
-            raw_u, came = prefixed_units(desc_text), {}
-            if sig:                                     # v2.130.0：使用者指定過通道 → 換成軟體認得的名稱和單位
-                came = chanmap.origins(self.channels, params_list, _raw_units(desc_text))
-                _t0 = chanmap.targets(self.channels, params_list)
-                raw_u = {n: u for n, u in raw_u.items() if n not in _t0}
-                params_list, units, deps, _tg = chanmap.describe(self.channels, params_list, units, deps)
-            field_axis = next((p for p in params_list if p.endswith("_field")), None)
-            measured = [n for n in params_list if deps.get(n)] or params_list[-1:]
-            # 掃描軸最多的量測值排前面（例如 meas_voltage_K2 依 Vg、I；每個 Vg 記一次的溫度排後面）
-            measured.sort(key=lambda n: -len(deps.get(n, [])))
-            setpoints = []
-            for m in measured:
-                for d in deps.get(m, []):
-                    if d not in setpoints:
-                        setpoints.append(d)
-            if not setpoints:
-                setpoints = [n for n in params_list if n not in measured]
-            mode = detect_mode(units.get(setpoints[-1], "") if setpoints else "",
-                               units.get(measured[0], "") if measured else "",
-                               setpoints[-1] if setpoints else "")
-            start = (datetime.fromtimestamp(t0).strftime("%Y-%m-%d %H:%M:%S")
-                     if t0 else "")
-            duration = float(t1 - t0) if (t0 and t1) else float("nan")
-            out.append(RunInfo(
-                run_id=int(run_id), exp_id=int(exp_id or 0),
-                exp_name=description, sample_name=sample or "",
-                kind=kind, parameters=params_list,
-                n_points=int(counts.get(table, 0)), start=start,
-                duration_s=round(duration, 1),
-                T_K=parsed["T_K"], contacts=parsed["contacts"],
-                sweep=parsed["sweep"], field_axis=field_axis,
-                is_2d=len(setpoints) >= 2, table=table or "",
-                setpoints=setpoints, measured=measured, units=units, mode=mode,
-                ndim=max(len(setpoints), 1), db_path=self.path, guid=str(guid or ""),
-                shape_total=shape_points(desc_text), raw_units=raw_u, chan_sig=sig, chan_from=came,
-            ))
-        self._runs = out
-        return out
+        return self.update_runs(full=True)[0]
 
-    def _read_runs(self):
+    def update_runs(self, full: bool = False):
+        """重新讀 run 清單，回傳 (全部, 新的編號, 有變的編號)。
+
+        v2.165.0（使用者 2026-12-26：400 多筆就卡）：qcodes 的 run 量完（有結束時間）就不會再變，所以沿用上次讀到的那一筆
+        （連算好的範圍一起），只讀新的和還沒量完的。以前正在量的時候每 10 秒 400 筆全部重讀、重新解析一次。
+        full = 全部重讀（F5）；內容沒變的，算好的範圍還是留著。可以在背景執行緒叫。"""
+        old = {} if self._runs is None else self._by_id
+        if self._chan_arg is None:
+            chan = chanmap.load(self.path)
+            if chan != self.channels:
+                full = True                         # 🔌 指定通道改過：每一筆的名稱、單位都要重算
+            self.channels = chan
+        keep = {} if full or not old else self._seen
+        rows, counts, seen = with_lock_retry(lambda: self._read_runs(keep))
+        fresh = {int(row[0]): self._info_from(row, counts) for row in rows}
+        out, new, changed = [], set(), set()
+        for rid in seen:                             # 照編號排好的
+            was, r = old.get(rid), fresh.get(rid)
+            if r is None:
+                r = was
+            elif was is None:
+                new.add(rid)
+            elif was.n_points == r.n_points and was.guid == r.guid and was.chan_sig == r.chan_sig:
+                r.ranges = was.ranges
+                if (was.duration_s == was.duration_s) != (r.duration_s == r.duration_s) or was.exp_name != r.exp_name:
+                    changed.add(rid)                 # 剛量完（點數一樣）、名稱改了
+                elif not full:
+                    r = was                          # 還沒量完、但是沒有新的點：沿用同一個物件
+            else:
+                changed.add(rid)
+            out.append(r)
+        ids = {r.run_id: r for r in out}
+        self._seen, self._by_id, self._runs = seen, ids, out
+        return out, (new if old else set(ids)), changed
+
+    def _info_from(self, row, counts) -> RunInfo:
+        """runs 表的一列 → RunInfo。"""
+        (run_id, exp_id, exp_name, sample, table, counter, t0, t1, params, desc_text, guid) = row
+        params_list = [p for p in (params or "").split(",") if p]
+        # qcodes: load_or_create_experiment(name, sample_name)
+        #   name        → 'IV'、'IV vs By'（量測種類）
+        #   sample_name → 'IV_I+_1, V+_2, V-_3, I-_4, T_1.6K'（描述，溫度在這裡）
+        kind = (exp_name or "").strip()
+        description = (sample or exp_name or "").strip()
+        parsed = parse_exp_name(description)
+        if parsed["T_K"] is None and exp_name:
+            parsed = {**parsed, **{k: v for k, v in parse_exp_name(exp_name).items() if v}}
+        units, deps = _parse_description(desc_text)
+        sig = chanmap.signature(self.channels, params_list)
+        raw_u, came = prefixed_units(desc_text), {}
+        if sig:                                     # v2.130.0：使用者指定過通道 → 換成軟體認得的名稱和單位
+            came = chanmap.origins(self.channels, params_list, _raw_units(desc_text))
+            _t0 = chanmap.targets(self.channels, params_list)
+            raw_u = {n: u for n, u in raw_u.items() if n not in _t0}
+            params_list, units, deps, _tg = chanmap.describe(self.channels, params_list, units, deps)
+        field_axis = next((p for p in params_list if p.endswith("_field")), None)
+        measured = [n for n in params_list if deps.get(n)] or params_list[-1:]
+        # 掃描軸最多的量測值排前面（例如 meas_voltage_K2 依 Vg、I；每個 Vg 記一次的溫度排後面）
+        measured.sort(key=lambda n: -len(deps.get(n, [])))
+        setpoints = []
+        for m in measured:
+            for d in deps.get(m, []):
+                if d not in setpoints:
+                    setpoints.append(d)
+        if not setpoints:
+            setpoints = [n for n in params_list if n not in measured]
+        mode = detect_mode(units.get(setpoints[-1], "") if setpoints else "",
+                           units.get(measured[0], "") if measured else "",
+                           setpoints[-1] if setpoints else "")
+        start = (datetime.fromtimestamp(t0).strftime("%Y-%m-%d %H:%M:%S")
+                 if t0 else "")
+        duration = float(t1 - t0) if (t0 and t1) else float("nan")
+        return RunInfo(
+            run_id=int(run_id), exp_id=int(exp_id or 0),
+            exp_name=description, sample_name=sample or "",
+            kind=kind, parameters=params_list,
+            n_points=int(counts.get(table, 0)), start=start,
+            duration_s=round(duration, 1),
+            T_K=parsed["T_K"], contacts=parsed["contacts"],
+            sweep=parsed["sweep"], field_axis=field_axis,
+            is_2d=len(setpoints) >= 2, table=table or "",
+            setpoints=setpoints, measured=measured, units=units, mode=mode,
+            ndim=max(len(setpoints), 1), db_path=self.path, guid=str(guid or ""),
+            shape_total=shape_points(desc_text), raw_units=raw_u, chan_sig=sig, chan_from=came,
+        )
+
+    ASK_EACH = 200              # 要重讀的少於這麼多筆就一筆一筆問；再多就整張 runs 表讀一次
+
+    def _read_runs(self, keep=None):
+        """回傳 (要重讀的列, 點數, 現在有哪些 run：{編號: (結果表, 開始, 結束, GUID)})。
+        keep = 上次看到的：量完了、四樣都一樣的就不用重讀。"""
+        keep = keep or {}
         con = self._connect()
         try:
             cols = {c[1] for c in con.execute("pragma table_info(runs)")}
             guid = "r.guid" if "guid" in cols else "''"           # 很舊的 qcodes 沒有 guid 欄
-            rows = con.execute(
-                f"""select r.run_id, r.exp_id, e.name, e.sample_name,
+            seen, need = {}, []
+            for rid, table, t0, t1, g in con.execute(
+                    f"select r.run_id, r.result_table_name, r.run_timestamp, r.completed_timestamp, {guid} from runs r order by r.run_id"):
+                rid = int(rid)
+                sig = seen[rid] = (table, t0, t1, g)
+                if not t1 or keep.get(rid) != sig:
+                    need.append(rid)
+            need = sorted(set(need) | set(list(seen)[-3:]))       # 最後三筆一定重看一次點數（別的程式可能先寫結束時間才寫完點）
+            sql = f"""select r.run_id, r.exp_id, e.name, e.sample_name,
                           r.result_table_name, r.result_counter,
                           r.run_timestamp, r.completed_timestamp, r.parameters,
                           r.run_description, {guid}
-                   from runs r left join experiments e on r.exp_id = e.exp_id
-                   order by r.run_id"""
-            ).fetchall()
+                   from runs r left join experiments e on r.exp_id = e.exp_id"""
+            if len(need) > self.ASK_EACH:
+                want = set(need)
+                rows = [row for row in con.execute(sql + " order by r.run_id") if int(row[0]) in want]
+            else:
+                rows = [row for rid in need for row in con.execute(sql + " where r.run_id = ?", (rid,))]
             counts = {}
             for row in rows:          # 每個 run 的資料點數（result_counter 不是點數）
                 table = row[4]
@@ -549,7 +599,11 @@ class QDB:
                     counts[table] = 0
                 except sqlite3.Error:
                     counts[table] = 0
-            return rows, counts
+            have = {int(row[0]) for row in rows}
+            for rid in need:                         # 列清單和讀內容之間被刪掉的（幾乎不會發生）
+                if rid not in have:
+                    seen.pop(rid, None)
+            return rows, counts, seen
         finally:
             con.close()
 
@@ -603,13 +657,44 @@ class QDB:
         return snap if isinstance(snap, dict) and snap else None
 
     def info(self, run_id: int) -> RunInfo:
-        for r in self.runs():
-            if r.run_id == int(run_id):
-                return r
-        raise KeyError(f"{self.name} 裡沒有 run {run_id}")
+        self.runs()
+        r = self._by_id.get(int(run_id))
+        if r is None:
+            raise KeyError(f"{self.name} 裡沒有 run {run_id}")
+        return r
+
+    CHUNK = 4000                # 一次搬幾列：整張表一次轉成數字時別的執行緒完全不能動（16 萬點約 0.1 秒），畫面會頓一下
+
+    def _read_table(self, con, info, cols):
+        """結果表的這幾欄 → 二維陣列。還沒量完的那一筆：記得上次讀到哪一列，下次只讀新的（結果表只會往後加）。"""
+        live = info.duration_s != info.duration_s
+        key = (info.run_id, info.table, info.guid, tuple(cols))
+        last, parts = 0, []
+        if key in self._tail:
+            last, got = self._tail[key]
+            parts.append(got)
+        try:
+            cur = con.execute(f'select id, {", ".join(chr(34) + c + chr(34) for c in cols)} from "{info.table}"'
+                              + (f" where id > {int(last)}" if last else "") + " order by id")
+        except sqlite3.OperationalError as e:
+            if is_locked_error(e) or "id" not in str(e).lower():
+                raise
+            cur, live, last, parts = None, False, 0, []          # 沒有 id 欄的表（不是 qcodes 寫的）：照原本的順序整張讀
+            con_rows = con.execute(f'select {", ".join(chr(34) + c + chr(34) for c in cols)} from "{info.table}"').fetchall()
+            return np.array(con_rows, dtype=float) if con_rows else np.empty((0, len(cols)))
+        while True:
+            rows = cur.fetchmany(self.CHUNK)
+            if not rows:
+                break
+            last = max(last, int(rows[-1][0] or 0))
+            parts.append(np.array(rows, dtype=float)[:, 1:])
+        arr = np.concatenate(parts) if len(parts) > 1 else (parts[0] if parts else np.empty((0, len(cols))))
+        self._tail = {key: (last, arr)} if live and len(arr) else {k: v for k, v in self._tail.items() if k != key}
+        return arr
 
     def load(self, run_id: int) -> Dataset:
         info = self.info(run_id)
+        got = {}
 
         def read():
             con = self._connect()
@@ -619,39 +704,36 @@ class QDB:
                 ).fetchone()[0]
                 cols = [c[1] for c in con.execute(f'pragma table_info("{info.table}")')]
                 cols = [c for c in cols if c != "id"]
-                rows = con.execute(
-                    f'select {", ".join(chr(34) + c + chr(34) for c in cols)} '
-                    f'from "{info.table}" order by id'
-                ).fetchall()
-                return desc_text, cols, rows
+                units, labels, deps = {}, {}, {}
+                try:
+                    desc = json.loads(desc_text)
+                    for spec in desc["interdependencies"]["paramspecs"]:
+                        units[spec["name"]] = spec.get("unit", "")
+                        labels[spec["name"]] = spec.get("label", spec["name"])
+                        deps[spec["name"]] = spec.get("depends_on", [])
+                except Exception:
+                    _swallowed()
+                cfg = self.channels if info.chan_sig else {}
+                scale, use = {}, cols
+                if cfg:                                 # v2.130.0：🔌 指定通道（名稱、單位、倍數一起換；忽略的欄不讀）
+                    scale = {n: chanmap.factor(cfg, n, units.get(n, "")) for n in cols}
+                    _p, si_units, deps, tg = chanmap.describe(cfg, cols, {n: base_unit(units.get(n, ""))[0] for n in cols}, deps)
+                    use = [n for n in cols if tg.get(n, n) is not None]
+                arr = self._read_table(con, info, use)
+                if cfg:
+                    labels = {tg.get(n, n): labels.get(n, n) for n in use}
+                    units = {tg.get(n, n): si_units.get(tg.get(n, n), "") for n in use}
+                    scale = {tg.get(n, n): scale[n] for n in use}
+                    use = [tg.get(n, n) for n in use]
+                got.update(units=units, labels=labels, deps=deps, cfg=cfg, scale=scale, cols=use)
+                return arr
             finally:
                 con.close()
-        desc_text, cols, rows = with_lock_retry(read)
-
-        units, labels, deps = {}, {}, {}
-        try:
-            desc = json.loads(desc_text)
-            for spec in desc["interdependencies"]["paramspecs"]:
-                units[spec["name"]] = spec.get("unit", "")
-                labels[spec["name"]] = spec.get("label", spec["name"])
-                deps[spec["name"]] = spec.get("depends_on", [])
-        except Exception:
-            _swallowed()
-        cfg = self.channels if info.chan_sig else {}
-        scale = {}
-        if cfg:                                         # v2.130.0：🔌 指定通道（名稱、單位、倍數一起換；忽略的欄不讀）
-            scale = {n: chanmap.factor(cfg, n, units.get(n, "")) for n in cols}
-            _p, si_units, deps, tg = chanmap.describe(cfg, cols, {n: base_unit(units.get(n, ""))[0] for n in cols}, deps)
-            use = [n for n in cols if tg.get(n, n) is not None]
-            rows = [tuple(r[cols.index(n)] for n in use) for r in rows] if len(use) != len(cols) else rows
-            labels = {tg.get(n, n): labels.get(n, n) for n in use}
-            units = {tg.get(n, n): si_units.get(tg.get(n, n), "") for n in use}
-            scale = {tg.get(n, n): scale[n] for n in use}
-            cols = [tg.get(n, n) for n in use]
+        arr = with_lock_retry(read)
+        units, labels, deps, cfg, scale, cols = (got[k] for k in ("units", "labels", "deps", "cfg", "scale", "cols"))
         dependents = [n for n in cols if deps.get(n)]
         setpoints = [n for n in info.setpoints if n in cols] or [n for n in cols if n not in dependents]
 
-        arr = np.array(rows, dtype=float) if rows else np.empty((0, len(cols)))
         tables = {}
         # 和 qcodes get_parameter_data 一樣：丟掉量測值是空的列
         if dependents and len(arr):

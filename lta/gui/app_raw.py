@@ -71,8 +71,7 @@ class RawMixin:
             p = {}
         from ..core import logorder as LOGO
         steps = self.steps_now()
-        if LOGO.split(a, steps, p)[1] == LOGO.DROP:          # v2.160.0：這個功能沒有取 log → 標題後面也不寫
-            steps = [st for st in steps if st.get("key") != "log"]
+        steps = LOGO.keep(steps, LOGO.skipped(a, steps, p))     # v2.160.0：這個功能沒有做的（log、微分…）→ 標題後面也不寫
         tags = PL.short_tags(steps) + [t for t in RG.proc_tags(a, p)]
         try:
             ids = [it.run_id for it in items] if items is not None else [r.run_id for r in self._selected_infos()]

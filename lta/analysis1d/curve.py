@@ -2,7 +2,7 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis, item_value
-from ..core.measurement import derivative_unit
+from ..core.measurement import deriv_symbol, derivative_unit, plain, si_text
 from ._common import (LAYOUTS, STYLES, PREFIXES, SWEEP_MODES, SWEEP_TIP, curves_of, axis_scale, make_axes,
                       style_kw, finish, split_sweep, plot_sweep, sweep_difference, erasable_curve, side_param_1d, show_side)
 
@@ -60,7 +60,7 @@ def curve(fig, items, p):
             continue
         lines.append(f"run {it.run_id:>4}  {it.label:<14} {c.mode_short}  {len(c.x.values):>6} 點  "
                      f"{c.x.sym}: {xf.min() / sx:+.4g} ~ {xf.max() / sx:+.4g}   "
-                     f"直線斜率 d{c.y.sym}/d{c.x.sym} = {slope:.5g} {derivative_unit(c.y.unit, c.x.unit)}")
+                     f"直線斜率 {plain(deriv_symbol(c.y.sym, c.x.sym))} = {si_text(slope, derivative_unit(c.y.unit, c.x.unit))}")
     if lines and all("還沒有資料點" in ln for ln in lines):
         raise ValueError("選的 run 都還沒有資料點（可能還在量測中）：等量出幾個點再按 F5 重新整理")
     if not drawn:

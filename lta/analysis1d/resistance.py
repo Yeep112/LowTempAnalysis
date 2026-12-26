@@ -2,6 +2,7 @@
 import numpy as np
 
 from ..core import fitreport as FR
+from ..core.measurement import si_scale
 from ..core.physics import fmt_pm
 from ..core.registry import P, Result, analysis
 from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
@@ -62,19 +63,20 @@ def resistance(fig, items, p):
     for it in items:
         rid_of[(it.T if it.T is not None else it.run_id)] = it.run_id
     pick_pts, rt_rep = [], None
+    sr, ur = si_scale([v for q in pts for v in (q[1], q[3])] or [1.0], "Ω")       # v2.165.0：幾十萬 Ω 寫成 kΩ、MΩ
     if pts:
         pts.sort(key=lambda t: t[0])
         keep = [q for q in pts if str(rid_of.get(q[0])) not in excl]
-        ax_r.plot([q[0] for q in keep], [q[1] for q in keep], "-", color="0.7", gid="nohover")
+        ax_r.plot([q[0] for q in keep], [q[1] / sr for q in keep], "-", color="0.7", gid="nohover")
         for a, b, col, db in pts:
             out_ = str(rid_of.get(a)) in excl
-            ax_r.errorbar(a, b, yerr=db if np.isfinite(db) else None, fmt="o", color=col, ms=6, capsize=2,
+            ax_r.errorbar(a, b / sr, yerr=db / sr if np.isfinite(db) else None, fmt="o", color=col, ms=6, capsize=2,
                           mfc="white" if out_ else col, mew=1.4 if out_ else 1.0)
-            pick_pts.append((a, b, rid_of.get(a), ax_r))
+            pick_pts.append((a, b / sr, rid_of.get(a), ax_r))
         if excl:
             lines.append("R vs T 排除：run " + ", ".join(sorted(excl, key=lambda t: (len(t), t))) + "（空心）")
         if p.get("rt_fit") == RT_FITS[1] and len(keep) >= 3:
-            rt_lines, rt_rep = _rt_line(ax_r, np.array([q[0] for q in keep], float), np.array([q[1] for q in keep], float))
+            rt_lines, rt_rep = _rt_line(ax_r, np.array([q[0] for q in keep], float), np.array([q[1] for q in keep], float), sr)
             lines += [""] + rt_lines
             fits.append(rt_rep)
     actions = []
@@ -88,7 +90,7 @@ def resistance(fig, items, p):
     ax_c.set_xlabel(xl)
     ax_c.set_ylabel(yl)
     ax_r.set_xlabel("T (K)" if all(it.T is not None for it in items) else "run")
-    ax_r.set_ylabel("R (Ω)")
+    ax_r.set_ylabel(f"R ({ur})")
     cards = []
     if len(rows) == 1:
         cards.append(("R", fmt_pm(rows[0][2], rows[0][3], "Ω")))
@@ -104,11 +106,11 @@ def resistance(fig, items, p):
                   pick=dict(ax=ax_r, key="exclude_runs", points=pick_pts, label=" run"))
 
 
-def _rt_line(ax, T, R):
-    """R = R₀ + α·T，± 1σ 與 95% 信賴區間（t 分布）、χ²。回傳 (文字, rep)。"""
+def _rt_line(ax, T, R, sr=1.0):
+    """R = R₀ + α·T，± 1σ 與 95% 信賴區間（t 分布）、χ²。回傳 (文字, rep)。sr：圖上的 R 除以多少（kΩ → 1000）。"""
     (alpha, r0), cov = np.polyfit(T, R, 1, cov=True) if len(T) > 3 else (np.polyfit(T, R, 1), None)
     tt = np.linspace(T.min(), T.max(), 50)
-    ax.plot(tt, r0 + alpha * tt, "--", color="C3", lw=1.2, gid="nohover", label="R = R₀ + α·T")
+    ax.plot(tt, (r0 + alpha * tt) / sr, "--", color="C3", lw=1.2, gid="nohover", label="R = R₀ + α·T")
     ax.legend(fontsize=7, loc="best")
     resid = R - (r0 + alpha * T)
     dof = max(len(T) - 2, 1)

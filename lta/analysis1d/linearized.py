@@ -189,7 +189,8 @@ def linearized(fig, items, p):
                      + f" | neg V = {fit['neg_intercept']:+.5f} + {fit['neg_slope']:+.7f} I"
                      f" | pos V = {fit['pos_intercept']:+.5f} + {fit['pos_slope']:+.7f} I")
     ax.set_xlabel("I (μA)")
-    ax.set_ylabel("log10(dV/dI / Ω)" if p["ylog"] else "dV/dI (Ω)")
+    moved = len(items) > 1 and any(s[2] for s in settings.values())              # 每條往上移：軸要寫 + shift（v2.165.0；以前沒寫，讀到的 dV/dI 差好幾倍）
+    ax.set_ylabel(("log₁₀(dV/dI [Ω])" + (" + shift" if moved else "")) if p["ylog"] else "dV/dI + shift (Ω)" if moved else "dV/dI (Ω)")
     if len(items) > 1:
         ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
     lines.append("（＊ = 有個別設定的 run）")

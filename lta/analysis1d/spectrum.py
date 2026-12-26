@@ -6,8 +6,11 @@ FFT：曲線先排好、內插成等間距、減掉背景（直線 / 平均 / �
        超過 5σ 的有幾點（可能是跳點，可以用 ⌫ 修 noise 拿掉）。"""
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
+from ..core.measurement import si_scale, si_text
 from ..core.registry import P, Result, analysis
 from ._common import curves_of, axis_scale
 
@@ -128,7 +131,7 @@ def fft_spectrum(fig, items, p):
     field = curves[0].x.unit == "T" and not sdh
     ax_c = fig.add_subplot(211) if p["show_curve"] else None
     ax = fig.add_subplot(212) if ax_c is not None else fig.add_subplot(111)
-    lines, rows, cards = [], [], []
+    lines, rows, cards, amps, left = [], [], [], [], []
     for it, c in zip(items, curves):
         sp = spectrum(c.x.values, c.y.values, p["detrend"], p["window"])
         if sp is None:
@@ -136,11 +139,11 @@ def fft_spectrum(fig, items, p):
             continue
         f, amp, peak = sp
         fs = f * sx                                            # 1 / (顯示的 X 單位)
-        ax.plot(fs[1:], amp[1:] / sy, color=it.color, label=it.label, lw=1.1)
+        amps.append((ax.plot(fs[1:], amp[1:], color=it.color, label=it.label, lw=1.1)[0], amp[1:]))
         if ax_c is not None:
             u = uniform(c.x.values, c.y.values)
             if u is not None:
-                ax_c.plot(u[0] / sx, detrend(u[0], u[1], p["detrend"]) / sy, color=it.color, lw=1, label=it.label)
+                left.append((ax_c.plot(u[0] / sx, detrend(u[0], u[1], p["detrend"]), color=it.color, lw=1, label=it.label)[0]))
         if peak:
             ax.axvline(peak * sx, color=it.color, ls=":", lw=1)
             per = 1.0 / peak / sx
@@ -169,12 +172,22 @@ def fft_spectrum(fig, items, p):
                 cards.append((f"週期（{it.label}）" if len(items) > 1 else "週期", f"{per:.4g} {xu}"))
             rows.append([it.run_id, peak, 1 / peak])
     ax.set_xlabel(f"頻率 (1/{xu})" if xu else "頻率")
-    ax.set_ylabel(f"振幅 ({_unit_of(yl)})" if _unit_of(yl) else "振幅")
+    sa, ua = si_scale(np.concatenate([a for _l, a in amps]) if amps else [1.0], curves[0].y.unit)      # 振幅常常比原本的訊號小很多：自己挑單位
+    for ln, a in amps:
+        ln.set_ydata(a / sa)
+    ax.relim()
+    ax.autoscale_view()
+    ax.set_ylabel(f"振幅 ({ua})" if ua else "振幅")
     if p["ylog"]:
         ax.set_yscale("log")
     if ax_c is not None:
         ax_c.set_xlabel(xl)
-        ax_c.set_ylabel(yl + ("（減掉背景）" if p["detrend"] != "不減" else ""))
+        sc, uc = si_scale(np.concatenate([ln.get_ydata() for ln in left]) if left else [1.0], curves[0].y.unit)
+        for ln in left:
+            ln.set_ydata(ln.get_ydata() / sc)
+        ax_c.relim()
+        ax_c.autoscale_view()
+        ax_c.set_ylabel(curves[0].y.sym + (f" ({uc})" if uc else "") + ("（減掉背景）" if p["detrend"] != "不減" else ""))
         ax_c.set_title("原本的曲線", fontsize=9)
     if len(items) > 1:
         ax.legend(fontsize=8)
@@ -195,22 +208,17 @@ def fft_spectrum(fig, items, p):
         "有加微波時填頻率：照 n·hf/2e 標 Shapiro 台階（台階在直方圖上是尖峰）。")
 def histogram(fig, items, p):
     curves = curves_of(items)
-    sy, yl = axis_scale([c.y for c in curves])
-    yu = _unit_of(yl)
-    ax = fig.add_subplot(111)
-    lines, cards, rows = [], [], []
+    what, vals = p["what"], []
     for it, c in zip(items, curves):
         y = np.asarray(c.y.values, float)
         y = y[np.isfinite(y)]
-        if y.size < 5:
-            continue
-        what = p["what"]
-        if "殘差" in what:
-            v = y - smooth(y, int(p["smooth"]))
-        elif "差" in what:
-            v = np.diff(y)
-        else:
-            v = y
+        if y.size >= 5:
+            vals.append((it, y - smooth(y, int(p["smooth"])) if "殘差" in what else np.diff(y) if "差" in what else y))
+    sy, yu = si_scale(np.concatenate([v for _i, v in vals]) if vals else [1.0], curves[0].y.unit)      # 殘差、相鄰點的差比訊號小很多：照要畫的數字挑單位（v2.165.0）
+    yl = f"{curves[0].y.sym} ({yu})" if yu else curves[0].y.sym
+    ax = fig.add_subplot(111)
+    lines, cards, rows = [], [], []
+    for it, v in vals:
         sig = noise_sigma(v)
         med = float(np.median(v))
         out = int(np.sum(np.abs(v - med) > 5 * sig)) if sig > 0 else 0
@@ -219,11 +227,13 @@ def histogram(fig, items, p):
             xs = np.linspace(med - 5 * sig, med + 5 * sig, 200)
             n_bins = max(int(p["bins"]), 5)
             width = (np.nanmax(v) - np.nanmin(v)) / n_bins or 1.0
-            g = v.size * width / (sig * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((xs - med) / sig) ** 2)
+            up, lo = (xs - med + width / 2) / (sig * 2 ** 0.5), (xs - med - width / 2) / (sig * 2 ** 0.5)
+            g = 0.5 * v.size * np.array([math.erf(a) - math.erf(b) for a, b in zip(up, lo)])       # 每一格預期幾次：不會超過總點數（σ 比一格小很多時以前會畫到 1e15；v2.165.0）
             ax.plot(xs / sy, g, ls="--", color=it.color, lw=0.9)
-        lines.append(f"{it.label}：σ = {sig / sy:.4g} {yu}（MAD）　超過 5σ：{out} 點" + ("（可能是跳點）" if out else ""))
+        s_txt = si_text(sig, curves[0].y.unit, 4)                # σ 自己挑單位：比最大的殘差小很多時以前寫成 0.000223 μV
+        lines.append(f"{it.label}：σ = {s_txt}（MAD）　超過 5σ：{out} 點" + ("（可能是跳點）" if out else ""))
         if len(cards) < 2:
-            cards.append(("雜訊 σ" if len(items) == 1 else f"σ（{it.label}）", f"{sig / sy:.4g} {yu}"))
+            cards.append(("雜訊 σ" if len(items) == 1 else f"σ（{it.label}）", s_txt))
         if len(items) == 1:
             cards.append(("超過 5σ", f"{out} 點"))
         rows.append([it.run_id, sig, out])

@@ -11,7 +11,7 @@ from ..core.lazy import savgol_filter
 from ..core import stacking
 from ..core.measurement import derivative_unit, deriv_symbol, plain, si_scale
 from ..core.registry import P, Result, analysis, item_value
-from ._common import to_float, gate_x_params, gate_axis_fn
+from ._common import to_float, gate_x_params, gate_axis_fn, pre_order
 
 DIRS = ["固定慢軸位置 → 畫 Z 對快軸", "固定快軸位置 → 畫 Z 對慢軸"]
 SHOWS = ["量測值", "一次微分（對畫的那個軸）", "log₁₀|量測值|", "二次微分（對畫的那個軸）"]
@@ -95,9 +95,11 @@ def compare_cuts(fig, items, p):
     xa0 = cuts[0][4]
     ys, xs = [], []
     zunit = m0.z.unit
+    have = pre_order(m0) if slow_fixed else 0                # lock-in 量到的已經是 dV/dI：要一次就直接用，要二次只再微分一次
+    more = max(order - have, 0) if show in (SHOWS[1], SHOWS[3]) else 0
     for it, x, z, actual, xa, fa, pos in cuts:
         if show in (SHOWS[1], SHOWS[3]):
-            xx, yy = _deriv(x, z, p["smooth"], order)
+            xx, yy = _deriv(x, z, p["smooth"], more) if more else (np.sort(x), z[np.argsort(x)])
             if p.get("_log"):                            # v2.160.0：微分完才取 log
                 yy = np.log10(np.where(np.abs(yy) > 0, np.abs(yy), np.nan))
         else:
@@ -113,11 +115,11 @@ def compare_cuts(fig, items, p):
         py, ylab = 1.0, f"log₁₀|{m0.z.sym}| [{zunit}]"
     else:
         yu = zunit
-        for _ in range(order if show in (SHOWS[1], SHOWS[3]) else 0):
+        for _ in range(more):
             yu = derivative_unit(yu, xa0.unit)
         py, uy = si_scale(np.concatenate([y[np.isfinite(y)] for y in ys]) if any(np.isfinite(y).any() for y in ys)
-                          else [1.0], yu)
-        ysym = deriv_symbol(m0.z.sym, xa0.sym, order) if show in (SHOWS[1], SHOWS[3]) else m0.z.sym
+                          else [1.0], yu, per=px)
+        ysym = deriv_symbol(m0.z.sym, xa0.sym, more) if more else m0.z.sym
         ylab = f"{ysym} ({uy})"
         if p.get("_log") and show in (SHOWS[1], SHOWS[3]):
             py, ylab = 1.0, f"log₁₀|{ysym}| [{yu}]"

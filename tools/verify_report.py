@@ -54,6 +54,12 @@ CASES = [
     ("check_pick_and_table", "圖上數據 → 表格（和圖上的數字一樣）、處理步驟的順序、電壓上限的判斷"),
     ("check_repair_truth", "手動修 noise：平滑、直線補、接回去對照真值；沒選到的點不動"),
     ("check_raw_mode", "原始資料模式：處理全部關掉後沒有任何處理標籤"),
+    ("check_auto_threshold", "切換電流 Ic：電壓門檻自動定（24 種編的 Ic(B)、串聯電阻、整張正常態）"),
+    ("check_rounded_ic", "轉折被溫度變圓時扣掉熱擾動的 Ic（RSJ＋雜訊，用另一種算法產生的資料）"),
+    ("check_mirror", "正負對折：I < 0 翻過來和 I > 0 比（Ic⁺、|Ic⁻|、η）"),
+    ("check_mirror2d", "正負對折 2D：0 → +I、0 → −I 兩張比，找磁場反轉的中心"),
+    ("check_ic_trace", "描出隨磁場變的 Ic：照 dV/dI 的峰、照原始的 V；不理不隨磁場變的線；純雜訊不亂描"),
+    ("check_axes_truth", "座標軸：每個功能 × 每種資料處理，圖上的數字照軸的名稱、單位換回來和公式比"),
 ]
 
 

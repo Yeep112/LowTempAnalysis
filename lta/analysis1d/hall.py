@@ -6,6 +6,7 @@ import numpy as np
 
 from ..core import fitreport as FR
 from ..core import physics as PH
+from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis
 from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
 
@@ -23,21 +24,25 @@ def _runs(text):
     return out
 
 
+NO_I = "量的是電壓、不知道電流：畫的是 V_xy，算不出載子濃度 n。在「偏壓電流」填（例如 1e-8）、實驗名稱寫 I=1e-8，或（用 lock-in 量的）資料處理加「lock-in → dV/dI」"
+
+
 def _resistance(it, c, current):
-    """量測值 → 電阻（Ω）：本來就是 Ω（lock-in 換成 dV/dI 之後）直接用；量的是電壓就除以偏壓電流
-    （填的優先；沒填就讀實驗名稱裡的 I=1e-7，v2.129.0）。"""
+    """量測值 → (數值, 說明, 是不是電阻)：本來就是 Ω（lock-in 換成 dV/dI 之後）直接用；量的是電壓就除以偏壓電流
+    （填的優先；沒填就讀實驗名稱裡的 I=1e-7，v2.129.0）。不知道電流 → 還是 V：軸寫 V_xy、不算 n
+    （v2.165.0：以前當成 Ω 算，n 差一個電流的倍數，圖上還寫 R_xy (Ω)）。"""
     y = np.asarray(c.y.values, float)
     if c.y.unit in ("Ω", "Ohm", "ohm"):
-        return y, ""
+        return y, "", True
     if c.y.unit == "V":
         if current:
-            return y / current, ""
+            return y / current, "", True
         from ..analysis2d.dualgate import _bias_current
         I = _bias_current(getattr(getattr(it, "info", None), "exp_name", ""))
         if I:
-            return y / I, f"量的是電壓：除以實驗名稱裡的電流 I = {I:g} A（不對的話在「偏壓電流」填）"
-        return y, "量的是電壓、沒有填偏壓電流：直接當成電阻（數值會差一個電流倍數；左邊資料處理加「lock-in → dV/dI」或填偏壓電流）"
-    return y, f"量測值的單位是 {c.y.unit or '（沒有）'}，當成電阻算"
+            return y / I, f"量的是電壓：除以實驗名稱裡的電流 I = {I:g} A（不對的話在「偏壓電流」填）", True
+        return y, NO_I, False
+    return y, f"量測值的單位是 {c.y.unit or '（沒有）'}，不是電阻也不是電壓：沒辦法算載子濃度", False
 
 
 def antisym(B, R):
@@ -142,10 +147,12 @@ def hall(fig, items, p):
     for it, c in zip(items, curves):
         if it.run_id not in rxx_ids:
             continue
-        R, note = _resistance(it, c, current)
+        R, note, is_r = _resistance(it, c, current)
         B = np.asarray(c.x.values, float)
         ok = np.isfinite(B) & np.isfinite(R)
-        if ok.sum() < 2:
+        if ok.sum() < 2 or not is_r:
+            if note:
+                notes.append(note)
             continue
         k = np.argsort(np.abs(B[ok]))[:max(3, ok.sum() // 50)]
         r0 = float(np.median(R[ok][k]))
@@ -162,18 +169,25 @@ def hall(fig, items, p):
         if len(rho) > 1:
             d_rho = max(d_rho, float(np.std(rho, ddof=1)) / np.sqrt(len(rho)))
     fit_main = None
-    for it, c in zip(items, curves):
-        if it.run_id in rxx_ids:
-            continue
-        R, note = _resistance(it, c, current)
+    todo = [(it, c) + _resistance(it, c, current) for it, c in zip(items, curves) if it.run_id not in rxx_ids]
+    known = all(q[4] for q in todo)                       # 有一筆不知道電流 → 全部畫電壓（單位才一樣）
+    if not known:
+        todo = [(it, c, np.asarray(c.y.values, float), "" if ok_ and c.y.unit == "V" else note, ok_) for it, c, _y, note, ok_ in todo]
+    unit = "Ω" if known else (todo[0][1].y.unit if todo else "")
+    for it, c, *_r in [q for q in todo if not known and q[1].y.unit != unit]:
+        notes.append(f"run {it.run_id} 的單位是 {c.y.unit or '（沒有）'}，和前面的 {unit or '（沒有）'} 不一樣，沒有畫在一起")
+    todo = [q for q in todo if known or q[1].y.unit == unit]
+    q_ = "R_xy" if known else "V_xy" if unit == "V" else "量測值"
+    sy, uy = si_scale(np.concatenate([q[2] for q in todo]) if todo else [1.0], unit)
+    for it, c, R, note, _k in todo:
         if note:
             notes.append(note)
         B = np.asarray(c.x.values, float)
         Bp, Rp = (antisym(B, R) if p["antisym"] else (B, R))
         if p["antisym"] and Bp.size == B[np.isfinite(B)].size and (np.nanmin(B) >= 0 or np.nanmax(B) <= 0):
             notes.append(f"run {it.run_id} 只量了一邊的磁場：沒辦法反對稱化，混進來的 R_xx 會直接算進斜率（n 可能差十幾 %）；要準就正負磁場都量")
-        ax.plot(B / sx, R, ".", ms=2, color=it.color, alpha=0.35, gid="nohover")
-        ax.plot(Bp / sx, Rp, "-", color=it.color, lw=1.2, label=it.label + ("（反對稱化）" if p["antisym"] else ""))
+        ax.plot(B / sx, R / sy, ".", ms=2, color=it.color, alpha=0.35, gid="nohover")
+        ax.plot(Bp / sx, Rp / sy, "-", color=it.color, lw=1.2, label=it.label + ("（反對稱化）" if p["antisym"] else ""))
         m = (Bp >= lo) & (Bp <= hi)
         f = PH.linfit(Bp[m], Rp[m])
         if f is None:
@@ -189,11 +203,20 @@ def hall(fig, items, p):
             if off > 0.01:
                 notes.append(f"run {it.run_id}：混進來的 R_xx 隨磁場變很多，反對稱化要 B = 0 準才消得乾淨 —— 磁鐵零點每差 10 mT，n 會差約 {off * 100:.2g} %"
                              "（來回掃一起選可以抵掉大部分）")
+        xx = np.array([Bp[m].min(), Bp[m].max()])
+        ax.plot(xx / sx, (RH * xx + f["b"]) / sy, "--", color=it.color, lw=1, gid="nohover")
+        if fit_main is None:
+            fit_main = (f, it)
+            drawn = (Bp / sx, Rp / sy)
+        if not known:                                    # 不知道電流：只有斜率
+            rep = FR.make("直線擬合（不知道電流，算不出 n）", [FR.par(f"d{q_}/dB", RH, dRH, f"{unit or '?'}/T")], k=2, r2=f["r2"], n=n_pt,
+                          rmse=float(np.sqrt(np.mean(f["resid"] ** 2))), rmse_unit=unit, notes=fit_notes, run=it.run_id, label=it.label)
+            fits.append(rep)
+            lines.append(FR.line(rep, low_r2=abs(RH) > 3 * dRH))
+            continue
         n = PH.hall_density(RH)
         dn = abs(n) * dRH / abs(RH) if RH else float("nan")
         kind = "電洞" if n > 0 else "電子"
-        xx = np.array([Bp[m].min(), Bp[m].max()])
-        ax.plot(xx / sx, RH * xx + f["b"], "--", color=it.color, lw=1, gid="nohover")
         mu = PH.mobility(n, rho_sq) if rho_sq else float("nan")
         dmu = mu * float(np.hypot(dRH / RH, d_rho / rho_sq)) if np.isfinite(mu) and RH else float("nan")   # μ = R_H / ρ□
         rep = FR.make("霍爾直線擬合", [
@@ -204,31 +227,29 @@ def hall(fig, items, p):
         fits.append(rep)
         lines.append(FR.line(rep, low_r2=abs(RH) > 3 * dRH) + f"　載子：{kind}")
         rows.append([it.run_id, it.T, RH, dRH, n, dn, mu, dmu])
-        if fit_main is None:
-            fit_main = (f, it)
-            drawn = (Bp / sx, Rp)
+        if not cards:
             cards += [("n", PH.fmt_pm(abs(n) * 1e-4, dn * 1e-4, "cm⁻²")), ("載子", kind)]
             if np.isfinite(mu):
                 cards.append(("μ", PH.fmt_pm(mu * 1e4, dmu * 1e4, "cm²/Vs")))
             cards.append(("R_H", PH.fmt_pm(RH, dRH, "Ω/T")))
     nus = NU_SETS.get(p["nu"])
-    if nus:
+    if nus and known:
         y0, y1 = ax.get_ylim()
         for nu in nus:
             for sgn in (1, -1):
-                Rq = sgn * PH.plateau_R(nu)
+                Rq = sgn * PH.plateau_R(nu) / sy
                 if min(y0, y1) <= Rq <= max(y0, y1):
                     ax.axhline(Rq, color="0.55", ls=":", lw=0.8, gid="nohover")
                     ax.text(ax.get_xlim()[1], Rq, f" ν={sgn * nu}", fontsize=7, color="0.4", va="center", gid="nohover")
         ax.set_ylim(y0, y1)
     if fit_main is not None:
         f, it = fit_main
-        PH.residual_inset(ax, f["x"], f["resid"], sx, data=drawn, skip=("左上",))      # 圖例在左上
+        PH.residual_inset(ax, f["x"], f["resid"], sx, sy, data=drawn, skip=("左上",))      # 圖例在左上
     shade_range(ax, lo, hi, sx)
     ax.set_xlabel(xl)
-    ax.set_ylabel("R_xy (Ω)")
+    ax.set_ylabel(f"{q_} ({uy})" if uy else q_)
     ax.legend(fontsize=7, loc="upper left")
-    if not rows:
+    if not todo:
         lines.append("沒有霍爾的資料：選 R_xy 對磁場的 run（R_xx 的寫在「哪幾筆是 R_xx」）")
     if rxx_ids and not rho:
         notes.append("「哪幾筆是 R_xx」寫的 run 沒有一起選：先在清單一起選")

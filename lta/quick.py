@@ -7,7 +7,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from .core.common import clean_sort, derivative, coord, enable_hover, ensure_dir
-from .core.measurement import si_scale, derivative_unit
+from .core.measurement import deriv_symbol, derivative_unit, plain, si_scale
 
 
 def quick_view(db, run_id=None, show=True, save_dir=None, log=print):
@@ -24,14 +24,14 @@ def quick_view(db, run_id=None, show=True, save_dir=None, log=print):
         Z, zl = m.z.scaled()
         with np.errstate(divide="ignore", invalid="ignore"):
             D = np.diff(m.z.values, axis=1) / np.diff(m.fast.values, axis=1)
-        pd, ud = si_scale(D, derivative_unit(m.z.unit, m.fast.unit))
+        pd, ud = si_scale(D, derivative_unit(m.z.unit, m.fast.unit), per=si_scale(m.fast.values, m.fast.unit, name=m.fast.name)[0])
         fig, axes = plt.subplots(1, 2, figsize=(14, 5.5))
         m0 = axes[0].pcolormesh(S, F, Z, cmap="magma", shading="auto")
         fig.colorbar(m0, ax=axes[0], label=zl)
         lo, hi = np.nanpercentile(D / pd, [1, 99])
         m1 = axes[1].pcolormesh(S[:, :-1], (F[:, :-1] + F[:, 1:]) / 2, D / pd, cmap="hot",
                                 shading="auto", vmin=lo, vmax=hi)
-        fig.colorbar(m1, ax=axes[1], label=f"d{m.z.sym}/d{m.fast.sym} ({ud})")
+        fig.colorbar(m1, ax=axes[1], label=f"{deriv_symbol(m.z.sym, m.fast.sym)} ({ud})")
         for ax in axes:
             ax.set_xlabel(sl)
             ax.set_ylabel(fl)
@@ -46,13 +46,13 @@ def quick_view(db, run_id=None, show=True, save_dir=None, log=print):
         axes[0].set_ylabel(yl)
         xs, ys = clean_sort(c.x.values, c.y.values)
         xm, d = derivative(xs, ys)
-        pd, ud = si_scale(d, derivative_unit(c.y.unit, c.x.unit))
+        pd, ud = si_scale(d, derivative_unit(c.y.unit, c.x.unit), per=si_scale(c.x.values, c.x.unit, name=c.x.name)[0])
         px = x[0] / c.x.values[0] if c.x.values[0] else 1.0
         axes[1].plot(xm * px, d / pd, lw=1, color="tab:red")
         axes[1].set_xlabel(xl)
-        axes[1].set_ylabel(f"d{c.y.sym}/d{c.x.sym} ({ud})")
+        axes[1].set_ylabel(f"{deriv_symbol(c.y.sym, c.x.sym)} ({ud})")
         slope = np.polyfit(xs, ys, 1)[0]
-        log(f"  直線斜率 d{c.y.sym}/d{c.x.sym} = {slope:.6g} {derivative_unit(c.y.unit, c.x.unit)}")
+        log(f"  直線斜率 {plain(deriv_symbol(c.y.sym, c.x.sym))} = {slope:.6g} {derivative_unit(c.y.unit, c.x.unit)}")
         if show:
             enable_hover(fig, axes[0], x, y, "x = {x:+.4f}\ny = {y:+.4f}")
         for ax in axes:

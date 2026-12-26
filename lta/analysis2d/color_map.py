@@ -72,6 +72,16 @@ def _stack(p):
 GROUP = "看資料"
 
 
+def _trace_action(v):
+    """磁場的 I→V 色圖：一鍵把隨磁場變的 Ic 描出來（只掃一邊的會自動找另一邊那一張；v2.165.0）。"""
+    from ..core.measurement import is_field
+    m = v.m
+    if m.mode != "current_bias" or m.fast.unit != "A" or not is_field(m.slow.name, m.slow.unit):
+        return []
+    from .ic_trace import open_pair
+    return [("描出 Ic，正負疊在一起", open_pair)]
+
+
 def _sym_ylim(fig, p, swapped=False):
     if p.get("fast_sym") and fig.axes:          # 交換 X / Y 之後掃描軸（快軸）在 X 軸
         ax = fig.axes[0]
@@ -112,7 +122,7 @@ def value_map(fig, items, p):
     if side_text:
         text += "\n" + side_text
     return Result(text=text, on_click=on_click, hint=CUT_HINT if on_click else "",
-                  curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p), actions=side_act + shift_actions(v),
+                  curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p), actions=side_act + shift_actions(v) + _trace_action(v),
                   section_status=b0_status(v))
 
 
@@ -185,7 +195,7 @@ def _deriv_map(fig, items, p, axis, order):
     note = "\n".join(x for x in (side_text, grid, v.note, gnote, low) if x)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{note}",
                   on_click=on_click, curves=getattr(on_click, "curve_info", None),
-                  hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=side_act + shift_actions(v),
+                  hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=side_act + shift_actions(v) + _trace_action(v),
                   section_status=b0_status(v))
 
 

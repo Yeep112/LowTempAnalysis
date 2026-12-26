@@ -378,6 +378,9 @@ def apply_mpl_style():
         "xtick.direction": "in", "ytick.direction": "in",
         "lines.linewidth": 1.4, "legend.frameon": False, "legend.fontsize": 8,
         "font.size": 10, "figure.dpi": 100, "savefig.facecolor": "white",
+        # v2.165.0：刻度直接寫真的數字，不要把共同的部分拿到角落寫成「+2.5e1」（容易漏看）。
+        # 不開 use_mathtext：每個刻度都會變成數學式，畫圖變慢（單位都有挑過，角落的 1e5 很少出現）
+        "axes.formatter.useoffset": False,
     })
     if DARK:                                 # v2.83.0：深色介面 → 圖區也是深色（存圖、複製圖照樣白底：darkfig.light_export）
         _upd = {

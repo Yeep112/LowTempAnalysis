@@ -294,6 +294,9 @@ def _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, 
         p["_data"] = a.compute(items, dict(p), lambda *x: None)
     with M.holder_as(sess.holder_for(items[0].run_id) if items else None):
         res = a.func(fig, items, p)
+    note = LOGO.volt_note(items)                          # 選的通道是 lock-in、這個功能要用 V：寫清楚 V 是哪裡來的（v2.165.0）
+    if note:
+        res.text = note + "\n" + (res.text or "")
     if getattr(res, "title", "") and suptitle is None:
         fig.suptitle(res.title, fontsize=10)
     finish(fig, view=view, suptitle=suptitle, style=style)
@@ -314,6 +317,12 @@ def main_axes(fig):
 def finish(fig, view=None, suptitle=None, style=None):
     """收尾：照介面上的範圍、軸名稱、log、標題、字的大小（介面產生的程式碼會把這些寫成 view=[...]）。"""
     axes = main_axes(fig)
+    from matplotlib.ticker import ScalarFormatter
+    for ax in fig.axes:                                    # 和介面一樣：刻度寫真的數字，不把共同的部分拿到角落（v2.165.0）
+        for axis in (ax.xaxis, ax.yaxis):
+            f = axis.get_major_formatter()
+            if isinstance(f, ScalarFormatter):
+                f.set_useOffset(False)
     for ax, v in zip(axes, view or []):
         if not v:
             continue

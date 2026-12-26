@@ -1413,7 +1413,8 @@ class SweepPanel:
 
     @staticmethod
     def deriv_unit(yu, xu):
-        return {("V", "A"): "Ω", ("A", "V"): "S"}.get((yu, xu), f"{yu}/{xu}" if yu or xu else "")
+        from ..core.measurement import derivative_unit
+        return derivative_unit(yu, xu)
 
     def _draw_map(self, yk, yu):
         import numpy as np

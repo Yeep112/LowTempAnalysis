@@ -6,7 +6,7 @@ import numpy as np
 from ..core.lazy import savgol_filter
 
 from ..core.common import clean_sort, derivative
-from ..core.measurement import si_scale, derivative_unit, deriv_symbol, PREFIX_CHOICES
+from ..core.measurement import si_scale, derivative_unit, deriv_symbol, deriv_times, PREFIX_CHOICES
 
 LAYOUTS = ["疊圖", "分開（子圖）"]
 STYLES = ["線", "點", "線+點"]
@@ -293,8 +293,9 @@ D_ORDER_TIP = ("一次 = dV/dI（4 點：給 I 量 V）或 dI/dV（2 點：給 V
 
 
 def deriv_unit(num_unit, den_unit, order=1):
-    u = derivative_unit(num_unit, den_unit)
-    return derivative_unit(u, den_unit) if order == 2 else u
+    for _ in range(max(1, int(order))):
+        num_unit = derivative_unit(num_unit, den_unit)
+    return num_unit
 
 
 def pre_order(axis):
@@ -309,16 +310,34 @@ def base_of(axis):
     return axis.sym, axis.unit
 
 
+def total_order(axis, order=1):
+    """要 order 次微分時，結果是「原本的量」的幾次：lock-in 的 dV/dI 已經一次，要一次就直接用它；它又被微分過 → 至少兩次。"""
+    return max(int(order), pre_order(axis))
+
+
+def origin_of(axis):
+    """(符號, 單位)：資料處理微分之前的那個量（V）；沒有微分過 = 自己。"""
+    if int(getattr(axis, "times", 0) or 0):
+        return axis.of_sym or axis.sym, axis.of_unit or axis.unit
+    return axis.sym, axis.unit
+
+
+def derivative_name(c, inverse=False, order=1):
+    """(符號, SI 單位)：dV/dI、Ω；倒數 → dI/dV、S；已經是 dV/dI 的再微分 → d²V/dI²、Ω/A（v2.165.0）。"""
+    if inverse:
+        (nsym, nunit), (dsym, dunit) = (c.x.sym, c.x.unit), origin_of(c.y)
+    else:
+        (nsym, nunit), (dsym, dunit), order = base_of(c.y), (c.x.sym, c.x.unit), total_order(c.y, order)
+    return deriv_symbol(nsym, dsym, order), deriv_unit(nunit, dunit, order)
+
+
 def derivative_label(c, inverse=False, log=False, unit_text=None, order=1):
     """例如 '$dV/dI$ (Ω)'、'$dI/dV$ (μS)'、'$d^{2}I/dV_{g}^{2}$ (nS/V)'、'log₁₀($dV/dI$ [Ω])'
     lock-in 的 dV/dI（已經微分過一次）：order 一樣是對原本的量 V 的次數。"""
-    num, den = (c.x, c.y) if inverse else (c.y, c.x)
-    nsym, nunit = base_of(num) if not inverse else (num.sym, num.unit)
-    name = deriv_symbol(nsym, den.sym, order)
-    base = deriv_unit(nunit, den.unit, order)
+    name, base = derivative_name(c, inverse, order)
     unit = unit_text or base
-    if log:
-        return f"log$_{{10}}$(|{name}| [{base}])" if order == 2 else f"log$_{{10}}$({name} [{base}])"
+    if log:                                         # 二次以上有正有負：取絕對值
+        return f"log$_{{10}}$(|{name}| [{base}])" if deriv_times(name) >= 2 else f"log$_{{10}}$({name} [{base}])"
     return f"{name} ({unit})" if unit else name
 
 

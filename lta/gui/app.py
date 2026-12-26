@@ -293,6 +293,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._click_cid = None
         self._plot_job = None
         self._compute_gen = 0
+        self._per_run_saved, self._per_run_todo = {}, set()      # 逐筆設定：上次存的內容、背景還沒寫的（_save_per_run）
+        self._per_run_lock, self._per_run_saver = threading.Lock(), None
         self._compute_job = None
         self._history, self._redo = [], []
         self._undoing = False
@@ -377,6 +379,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         root.after(5000, self._net_start)                  # 狀態列的網路狀態：開軟體時看一次（離線模式不連網）
         root.after(10000, self._auto_update)
         root.after(self.live_s() * 1000, self._live_loop)        # 量測中自動更新：每幾秒看一次資料庫（⚙ 設定可以改）
+        root.after(2500, self._gc_idle)                          # v2.165.0：垃圾回收挑使用者停手的時候做
         root.protocol("WM_DELETE_WINDOW", self._close)
         self._init_usage()
         if restore:
@@ -562,7 +565,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """套用新配色：在同一個視窗裡重建整個介面，資料、選取、功能都保留（不用重新開啟）。"""
         if self._save_job is not None:
             self.root.after_cancel(self._save_job)
-        self._save_per_run()
+        self._save_per_run(wait=True)
         for job in (self._plot_job, self._restyle_job):
             if job is not None:
                 try:
@@ -577,6 +580,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                      history=(self._history, self._redo), cond=dict(self.cond), probe=self.probe,
                      measure=self._measure_keep())           # v2.148.0：量測控制台開著的話，重建完開回來（引擎不關）
         self._save_sash()
+        self._gc_back()
         self._dead = True
         self._rebuilt_at = time.time()
         self._gen += 1
@@ -1606,7 +1610,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.tree.bind("<Button-2>", self._tree_menu)
         self.tree.bind("<Motion>", self._tree_motion, add="+")
         self.tree.bind("<Configure>", self._schedule_fit_tree, add="+")
-        self._row_tip = RowTip(self.tree, self._row_tip_text)
+        self._row_tip = RowTip(self.tree, self._row_tip_text, ahead=self._thumb_ahead)
         # v2.75.1（使用者 2026-12-17「實驗描述因為排版看不到完整資訊」）：清單下面一行寫完整的實驗描述（滑鼠指的那筆，不然選的第一筆），會自己換行
         self.desc_line = tk.Label(data, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", justify="left",
                                   width=1, cursor="hand2")
@@ -2183,8 +2187,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return None
         try:
             n = len(self.tree.get_children())
-            self.tree.configure(height=max(3, min(n or self.LIST_FIT_MAX, self.LIST_FIT_MAX)))
             pos = int(vp.get_sash(0) or 0)
+            # v2.165.0：和上次一模一樣（筆數都超過一頁、分隔線和視窗大小沒變）就不用再排一次：下面要叫三次 update_idletasks，每次都把整個畫面排過
+            sig = lambda p_: (min(n, self.LIST_FIT_MAX), p_, int(vp.winfo_height() or 0), int(self.param_scroll.winfo_height() or 0), int(self.tree.cget("height")),      # noqa: E731
+                              tuple(int(w.winfo_reqheight()) for w in getattr(self, "_list_tail", ())), T.PX)
+            if getattr(self, "_fit_sig", None) == sig(pos):
+                return None
+            self.tree.configure(height=max(3, min(n or self.LIST_FIT_MAX, self.LIST_FIT_MAX)))
             fitted = getattr(self, "_mid_fitted", None)
             if fitted is None or abs(pos - fitted) > 3:      # 現在的位置就是原本的（不是上次縮的）
                 self._mid_base = pos
@@ -2199,6 +2208,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 vp.set_sash(0, new)
             self._mid_fitted = new if new < base - 3 else None
             self._fit_rows(new)
+            self._fit_sig = sig(int(vp.get_sash(0) or 0))
             return new
         except (tk.TclError, TypeError, ValueError):
             return None
@@ -4123,6 +4133,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _draw_now(self):
         """畫圖到畫面上，而且只畫一次：先把圖的大小對齊畫布（不等 0.15 秒的延遲），畫完取消已經排隊的重畫。"""
+        self._draw_n = getattr(self, "_draw_n", 0) + 1       # 畫了幾次（_gc_idle 看有沒有舊的圖要收）
         c = self.canvas
         self._guard_mathtext(c.figure)
         w = c.get_tk_widget()
@@ -7856,6 +7867,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._notes = []
         hist = {}
         path = self._per_run_path()
+        self._per_run_flush()                            # 背景還在寫的先寫完（同一個資料夾的資料庫共用一個檔案）
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f).get(self.db.name, {})
@@ -7942,71 +7954,142 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 "redo": [[[clean(x) for x in c] for c in g] for g in self._redo[-self.HISTORY_KEEP:]],
                 "log": [{k: clean(v) for k, v in e.items()} for e in self._setting_log[-self.LOG_KEEP:]]}
 
-    def _save_per_run(self):
+    def _per_run_mine(self):
+        """這個資料庫要存的設定（逐筆設定、⭐、標籤、參數、標題、修過的點、Ctrl+Z 紀錄…）。"""
+        clean = {an: {k: {str(r): v for r, v in vals.items()} for k, vals in keys.items() if vals}
+                 for an, keys in self.per_run.items()}
+        mine = {an: keys for an, keys in clean.items() if keys}
+        if self.run_colors:
+            mine["__colors__"] = {str(r): c for r, c in self.run_colors.items()}
+        if self.run_marks:
+            mine["__marks__"] = {str(r): m for r, m in self.run_marks.items()}
+        if getattr(self, "run_tags", None):
+            mine["__tags__"] = {str(r): v for r, v in self.run_tags.items() if v}
+        params = {st: v for st, v in self.saved_params.items() if v}
+        if params:
+            mine["__params__"] = params
+        labels = {an: v for an, v in self.labels.items()
+                  if v.get("suptitle") or v.get("axes") or v.get("legend") or any((v.get("hidden") or {}).values())
+                  or any((v.get("legend_names") or {}).values())}
+        if labels:
+            mine["__labels__"] = labels
+        self._view["filters"] = dict(self._filters, **{self.category: self.filter_var.get()})
+        mine["__view__"] = self._view
+        if self._axes:
+            mine["__axes__"] = self._axes
+        if self._gatecal:
+            mine["__gatecal__"] = self._gatecal
+        if self._lockin_amp:
+            mine["__lockin_amp__"] = {str(r): v for r, v in self._lockin_amp.items()}
+        from ..core import spikes as _SPK
+        if _SPK.SPIKES:
+            mine["__spikes__"] = _SPK.to_store()
+        from ..core import repair as _RP
+        from ..core import sides as _SDF
+        if _SDF.to_store():
+            mine["__side__"] = _SDF.to_store()
+        fx_ = _RP.to_store()
+        if fx_:
+            mine["__fix__"] = fx_
+        if self._symbols:
+            mine["__symbols__"] = self._symbols
+        if self._param_units:
+            mine["__units__"] = self._param_units
+        if self._param_kinds:
+            mine["__kinds__"] = self._param_kinds
+        if self.run_labels:
+            mine["__runlabels__"] = {str(r): v for r, v in self.run_labels.items() if v}
+        if self._notes:
+            mine["__notes__"] = self._notes
+        if self._pipeline.get("steps") or self._pipeline.get("on"):
+            mine["__pipeline__"] = self._pipeline
+        if self._history or self._redo or self._setting_log:
+            mine["__history__"] = self._history_json()
+        return mine
+
+    def _save_per_run(self, wait=None):
+        """存這個資料庫的設定（樣品資料夾的 01 Figure/gui/per_run_settings.json，同一個資料夾的資料庫共用）。
+
+        v2.165.0（使用者 2026-12-26：資料多了會卡）：以前每點一筆，1.2 秒後在主執行緒把整個檔案讀出來、改、寫回去，
+        同一個資料夾的資料庫越多越久（16 個約 0.1 秒，放在網路磁碟更久）→ 內容沒變就不寫，寫檔在背景做。
+        wait = True：寫完才回來（關軟體、換資料庫）；None = 平常在背景（自我測試照舊等寫完，很多測試接著就讀檔）。"""
         self._save_job = None
         path = self._per_run_path()
         if not path:
             return
+        text = json.dumps(self._per_run_mine(), ensure_ascii=False)      # 先轉好再寫：有東西存不了的話，原本的檔案不會被寫壞一半
+        key = (path, self.db.name)
+        if wait is None:
+            wait = bool(os.environ.get("LTA_SELFTEST"))
+        if not wait and self._per_run_saved.get(key) == text:
+            return
+        self._per_run_saved[key] = text
+        if wait:
+            self._per_run_flush()
+            err = self._per_run_write(key)
+            if err:
+                self._per_run_saved.pop(key, None)           # 沒存成：下次內容一樣也要再試
+                self.status(f"無法儲存逐筆設定：{err}", "warn")
+            return
+        with self._per_run_lock:
+            self._per_run_todo.add(key)
+            if self._per_run_saver is not None:              # 正在寫的那一條會接著寫這一個
+                return
+            self._per_run_saver = threading.Thread(target=self._per_run_work, name="lta-save", daemon=True)
+        self._per_run_saver.start()
+
+    def _per_run_work(self):
+        while True:
+            with self._per_run_lock:
+                key = self._per_run_todo.pop() if self._per_run_todo else None
+                if key is None:
+                    self._per_run_saver = None
+                    return
+            err = self._per_run_write(key)
+            if err:
+                self._per_run_saved.pop(key, None)
+                self._queue.put(("status", (f"無法儲存逐筆設定：{err}", "warn")))
+
+    def _per_run_flush(self, timeout=5.0):
+        """等背景寫完（關軟體、換資料庫、要讀同一個檔案之前）。"""
+        th = getattr(self, "_per_run_saver", None)
+        if th is not None and th is not threading.current_thread():
+            th.join(timeout)
+
+    def _per_run_write(self, key):
+        """讀出整個檔案、換掉這個資料庫那一段、寫回去（先寫到暫存檔再換過去：寫到一半當掉，原本的檔案還在）。回傳錯誤（None = 好了）。"""
+        path, name = key
         try:
             ensure_dir(os.path.dirname(path))
             try:
                 with open(path, encoding="utf-8") as f:
                     allc = json.load(f)
-            except (OSError, ValueError):
+                if not isinstance(allc, dict):
+                    raise ValueError("不是設定檔的格式")
+            except OSError:
                 allc = {}
-            clean = {an: {k: {str(r): v for r, v in vals.items()} for k, vals in keys.items() if vals}
-                     for an, keys in self.per_run.items()}
-            allc[self.db.name] = {an: keys for an, keys in clean.items() if keys}
-            if self.run_colors:
-                allc[self.db.name]["__colors__"] = {str(r): c for r, c in self.run_colors.items()}
-            if self.run_marks:
-                allc[self.db.name]["__marks__"] = {str(r): m for r, m in self.run_marks.items()}
-            if getattr(self, "run_tags", None):
-                allc[self.db.name]["__tags__"] = {str(r): v for r, v in self.run_tags.items() if v}
-            params = {st: v for st, v in self.saved_params.items() if v}
-            if params:
-                allc[self.db.name]["__params__"] = params
-            labels = {an: v for an, v in self.labels.items()
-                      if v.get("suptitle") or v.get("axes") or v.get("legend") or any((v.get("hidden") or {}).values())
-                      or any((v.get("legend_names") or {}).values())}
-            if labels:
-                allc[self.db.name]["__labels__"] = labels
-            self._view["filters"] = dict(self._filters, **{self.category: self.filter_var.get()})
-            allc[self.db.name]["__view__"] = self._view
-            if self._axes:
-                allc[self.db.name]["__axes__"] = self._axes
-            if self._gatecal:
-                allc[self.db.name]["__gatecal__"] = self._gatecal
-            if self._lockin_amp:
-                allc[self.db.name]["__lockin_amp__"] = {str(r): v for r, v in self._lockin_amp.items()}
-            from ..core import spikes as _SPK
-            if _SPK.SPIKES:
-                allc[self.db.name]["__spikes__"] = _SPK.to_store()
-            from ..core import repair as _RP
-            from ..core import sides as _SDF
-            if _SDF.to_store():
-                allc[self.db.name]["__side__"] = _SDF.to_store()
-            fx_ = _RP.to_store()
-            if fx_:
-                allc[self.db.name]["__fix__"] = fx_
-            if self._symbols:
-                allc[self.db.name]["__symbols__"] = self._symbols
-            if self._param_units:
-                allc[self.db.name]["__units__"] = self._param_units
-            if self._param_kinds:
-                allc[self.db.name]["__kinds__"] = self._param_kinds
-            if self.run_labels:
-                allc[self.db.name]["__runlabels__"] = {str(r): v for r, v in self.run_labels.items() if v}
-            if self._notes:
-                allc[self.db.name]["__notes__"] = self._notes
-            if self._pipeline.get("steps") or self._pipeline.get("on"):
-                allc[self.db.name]["__pipeline__"] = self._pipeline
-            if self._history or self._redo or self._setting_log:
-                allc[self.db.name]["__history__"] = self._history_json()
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(allc, f, ensure_ascii=False, indent=1)
+            except ValueError:                               # 檔案壞了（以前寫到一半當掉、同步到一半）：留一份，不要直接蓋掉別的資料庫的設定
+                allc = {}
+                try:
+                    os.replace(path, path + ".壞掉的")
+                except OSError:
+                    _swallowed()
+            allc[name] = json.loads(self._per_run_saved[key])
+            text, tmp = json.dumps(allc, ensure_ascii=False), path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write(text)
+            for k in range(6):
+                try:
+                    os.replace(tmp, path)
+                    return None
+                except PermissionError:                      # Windows：同步軟體、防毒正在讀那個檔案，等一下就好
+                    time.sleep(0.05 * (k + 1))
+            with open(path, "w", encoding="utf-8") as f:     # 換不過去就照舊直接寫
+                f.write(text)
+            os.remove(tmp)
+            return None
         except OSError as e:
-            self.status(f"無法儲存逐筆設定：{e}", "warn")
+            return e
 
     def set_item_value(self, key, run_id, value, record=True):
         """逐筆設定：寫入一個值（空字串 = 恢復預設）。圖上拖曳也會呼叫這裡。可以 Ctrl+Z 復原。"""
@@ -9713,13 +9796,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if self.only_star_var.get() or self.hide_x_var.get():
             self._fill_tree()
             return
-        for iid in self.tree.get_children():
-            mk = self.run_marks.get(int(iid))
-            self.tree.set(iid, "mk", self.MARK_TEXT.get(mk, ""))
-            tags = [t for t in (self.tree.item(iid, "tags") or ()) if t != "crossed"]
-            if mk == "x":
-                tags.append("crossed")
-            self.tree.item(iid, tags=tags)
+        self._refresh_rows([int(i) for i, (v, _t) in (getattr(self, "_rows_was", None) or {}).items()
+                            if v[0] != self.MARK_TEXT.get(self.run_marks.get(int(i)), "")], tidy=False)
 
     def toggle_run_mark(self, mark, ids=None):
         """S / X：選取的 run 全部標上（已經全部是這個標記 → 清除）。"""
@@ -10354,6 +10432,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         if self._plot_job is not None:
             self.root.after_cancel(self._plot_job)
+        self._cancel_quiet()                             # 自動更新在等的那一次：這次就會畫到了
         self._plot_job = self.root.after(delay, self.plot)
 
     def _get_ds(self, rid):
@@ -10453,8 +10532,12 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     res.text = (res.text + "\n\n" if res.text else "") + t_
                 if self._curve_notes:
                     res.text = "\n".join([n_[0] for n_ in self._curve_notes] + ([res.text] if res.text else []))
-                if LOGO.split(analysis, self.steps_now(), params)[1] == LOGO.DROP:
-                    res.text = LOGO.NOTE + "\n" + (res.text or "")
+                t_ = LOGO.note(LOGO.skipped(analysis, self.steps_now(), params), analysis)
+                if t_:
+                    res.text = t_ + "\n" + (res.text or "")
+                t_ = LOGO.volt_note(items)
+                if t_:
+                    res.text = t_ + "\n" + (res.text or "")
                 if getattr(self, "_skipped_empty", None):       # v2.150.0
                     res.text = (f"略過 {len(self._skipped_empty)} 筆還沒有資料點的 run：{self.skipped_text()}"
                                 "（可能還在量測中；有點了重新整理就會加進來）\n" + (res.text or ""))
@@ -11092,7 +11175,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._prefetch_job = None
         if self._dead or self._compute_job is not None or self._plot_job is not None or getattr(self, "_prefetching", False):
             return
-        db, steps = self.db, list(items[0].steps) if items else []
+        db, steps = self.db, items[0].all_steps if items else []
         targets = []
         for rid in self._neighbor_runs():
             try:
@@ -11146,7 +11229,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         targets = [int(rows[j]) for j in (k + 1, k - 1) if 0 <= j < len(rows)]
         if not targets:
             return
-        db, steps = self.db, list(item.steps)
+        db, steps = self.db, item.all_steps
         infos = {}
         for rid in targets:
             try:
@@ -13425,8 +13508,14 @@ def apply_look(root, cfg):
     return prefs
 
 
+SWITCH_S = 0.0005            # 執行緒換手的間隔（Python 預設 0.005 秒）
+
+
 def prepare(root):
     """字型、ttk 與 matplotlib 樣式（建立 App 之前呼叫一次）。"""
+    # v2.165.0（使用者 2026-12-26：資料多了會卡）：背景在算東西時，介面每叫 Tk 一次都要排隊等背景讓出來，最久等一個換手間隔。
+    # 重填 280 列的清單要叫一千多次：背景在做純 Python 運算時從 0.06 秒變成 3.5 秒；間隔改短後 0.3 秒左右，背景讀檔的速度量不出差別。
+    sys.setswitchinterval(SWITCH_S)
     try:
         from tkinter import font as tkfont
         T.pick_fonts(tkfont)

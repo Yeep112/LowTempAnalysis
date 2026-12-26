@@ -570,8 +570,18 @@ class Item:
         self.label = label
         self.color = color
         self.T = T if T is not None else ds.info.T_K
-        self.steps = list(steps or [])          # 可疊的資料處理（core/pipeline.py）；空 = 原始資料
+        self.set_steps(steps)
+
+    def set_steps(self, steps):
+        """可疊的資料處理（core/pipeline.py）；空 = 原始資料。裡面有 {"key": "volt"}（core/logorder 加的）= 這個功能要用 V 算，見 volt_how。"""
+        self.volt = any(st.get("key") == "volt" for st in steps or [])
+        self.steps = [st for st in steps or [] if st.get("key") != "volt"]
         self._proc = {}
+
+    @property
+    def all_steps(self):
+        """拿去做同樣設定的另一筆用（背景先算下一筆）：連「要用 V 算」也一起。"""
+        return list(self.steps) + ([{"key": "volt"}] if self.volt else [])
 
     def _shared(self, kind, make):
         """處理過的資料存在資料本身（同一筆、同樣的處理步驟：換功能、背景預先計算都共用，不重算）。"""
@@ -592,7 +602,7 @@ class Item:
         """快取用：資料處理的步驟（沒有就是空字串）。"""
         from .pipeline import key_of
         from . import repair as RP, spikes as SP
-        k = key_of(self.steps)
+        k = key_of(self.steps) + ("@volt" if self.volt_how == "int" else "")
         fix, gone = RP.key_of(self.run_id), SP.all_key(self.run_id)      # v2.139.0：拿掉、修過的點也算（以前線性化 dV/dI 不會更新）
         return f"{k}#{gone}#{fix}" + ("#fit" if self.fitting else "") if (fix or gone) else k
 
@@ -603,11 +613,37 @@ class Item:
     @property
     def measured(self):
         """這筆要用的量測通道（介面選的、這筆有的那個）；None = 第一個。"""
+        got = self._chosen()
+        return (self._dc_of(got) or got) if self.volt else got
+
+    def _chosen(self):
         deps = list(getattr(self.ds, "dependents", None) or [])
         for name in PREFERRED_MEASURED:
             if name in deps:
                 return name
         return None
+
+    def _dc_of(self, name):
+        """name 是 lock-in 通道、同一筆也有同單位的直流通道（例如 meas_voltage_K2）→ 直流那個的名字；不然 None。"""
+        from .pipeline import is_lockin
+        deps = list(getattr(self.ds, "dependents", None) or [])
+        name = name or (deps[0] if deps else "")
+        if not is_lockin(name):
+            return None
+        units = getattr(self.ds, "units", {}) or {}
+        return next((n for n in deps if not is_lockin(n) and units.get(n) == units.get(name)), None)
+
+    @property
+    def volt_how(self):
+        """要用 V 算的功能（Ic、電阻、擬合），選的通道卻是 lock-in（量到的是 dV/dI）時，V 從哪裡來（v2.165.0；以前直接把 dV/dI 當成 V 算）：
+        "" 本來就是 V；"dc" 改讀同一筆的直流通道；"int" 沒有直流的，dV/dI 對 I 積分；"ac" 沒辦法（還沒除以交流激發的 V_ac）。"""
+        if not self.volt:
+            return ""
+        from .pipeline import is_lockin
+        name = self._chosen() or next(iter(getattr(self.ds, "dependents", None) or []), "")
+        if not is_lockin(name):
+            return ""
+        return "dc" if self._dc_of(name) else "int" if any(st.get("key") == "lockin" for st in self.steps) else "ac"
 
     def iac_candidate(self):
         """量測值是 lock-in、施加的電流只從 0 往正掃：可能是交流振幅（要問使用者一次）。"""
@@ -692,10 +728,12 @@ class Item:
             return self.raw_curve()
         if "c" not in self._proc:
             from .pipeline import apply_curve
-            from .pipeline import auto_ac
-            self._proc["c"] = self._shared("c", lambda: apply_curve(self.raw_curve(), steps,
-                                                                          getattr(self.info, "exp_name", ""),
-                                                                          LOCKIN_AMP.get(self.run_id), auto_ac(self.info)))
+            from .pipeline import auto_ac, back_to_volt_curve
+
+            def make():
+                c = apply_curve(self.raw_curve(), steps, getattr(self.info, "exp_name", ""), LOCKIN_AMP.get(self.run_id), auto_ac(self.info))
+                return back_to_volt_curve(c) if self.volt_how == "int" else c
+            self._proc["c"] = self._shared("c", make)
         c = self._proc["c"]
         from dataclasses import replace
         return replace(c, x=replace(c.x, values=c.x.values.copy()), y=replace(c.y, values=c.y.values.copy()))
@@ -709,10 +747,12 @@ class Item:
             return self.raw_map()
         if "m" not in self._proc:
             from .pipeline import apply_map
-            from .pipeline import auto_ac
-            self._proc["m"] = self._shared("m", lambda: apply_map(self.raw_map(), self.steps,
-                                                                      getattr(self.info, "exp_name", ""),
-                                                                      LOCKIN_AMP.get(self.run_id), auto_ac(self.info)))
+            from .pipeline import auto_ac, back_to_volt_map
+
+            def make():
+                m = apply_map(self.raw_map(), self.steps, getattr(self.info, "exp_name", ""), LOCKIN_AMP.get(self.run_id), auto_ac(self.info))
+                return back_to_volt_map(m) if self.volt_how == "int" else m
+            self._proc["m"] = self._shared("m", make)
         m = self._proc["m"]
         from dataclasses import replace
         return replace(m, slow=replace(m.slow, values=m.slow.values.copy()),

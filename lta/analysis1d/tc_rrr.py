@@ -8,6 +8,7 @@ import numpy as np
 
 from ..core import fitreport as FR
 from ..core import physics as PH
+from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis
 
 NAME = "降溫曲線 R(T)：T_c、RRR、升溫／降溫"
@@ -37,6 +38,16 @@ def rt_of(it):
     return T[:n], y[:n], units.get(yname, "")
 
 
+def as_R(it, y, unit):
+    """(數值, 單位, 說明)：量的是電壓、名稱裡寫了電流（I=1e-7）→ 換成電阻；不知道電流 → 還是 V，軸也寫 V（v2.165.0：以前寫成「R (V)」）。"""
+    if unit == "V":
+        from ..analysis2d.dualgate import _bias_current
+        I = _bias_current(getattr(getattr(it, "info", None), "exp_name", ""))
+        if I:
+            return y / abs(I), "Ω", f"量的是電壓：除以實驗名稱裡的電流 I = {abs(I):g} A 換成電阻"
+    return y, ("Ω" if unit in ("Ohm", "ohm") else unit), ""
+
+
 def split_dir(T, min_pts=20):
     """依溫度變化的方向分成升溫、降溫（先平滑，量測雜訊不會一直換方向）。回傳 {"升溫": mask, "降溫": mask}。"""
     T = np.asarray(T, float)
@@ -58,18 +69,28 @@ def split_dir(T, min_pts=20):
 def tc_rrr(fig, items, p):
     ax = fig.add_subplot(111)
     lines, cards, rows, fits = [], [], [], []
-    yunit = ""
+    data, yunit = [], None
     for it in items:
         got = rt_of(it)
         if got is None:
             lines.append(f"run {it.run_id}：找不到溫度（要有單位是 K 的掃描軸或量測值）")
             continue
-        T, R, yunit = got
+        R, u, note = as_R(it, *got[1:])
+        yunit = u if yunit is None else yunit
+        if u != yunit:
+            lines.append(f"run {it.run_id}：量測值的單位是 {u or '（沒有）'}，和前面的 {yunit or '（沒有）'} 不一樣，沒有畫在一起")
+            continue
+        data.append((it, got[0], R))
+        if note:
+            lines.append(f"run {it.run_id}：{note}")
+    q_ = "V" if yunit == "V" else "R"                       # 不知道電流：畫的是電壓
+    sy, u_ = si_scale(np.concatenate([R for _i, _T, R in data]) if data else [1.0], yunit or "")
+    for it, T, R in data:
         groups = split_dir(T) if p["dirs"] == DIRS[0] else {"全部": np.isfinite(T)}
         tc50, e50 = {}, {}
         for k, (name, m) in enumerate(groups.items()):
             ls = "-" if name != "降溫" else "--"
-            ax.plot(T[m], R[m], ls, color=it.color, lw=1.1, label=f"{it.label} {name}" if len(groups) > 1 else it.label)
+            ax.plot(T[m], R[m] / sy, ls, color=it.color, lw=1.1, label=f"{it.label} {name}" if len(groups) > 1 else it.label)
             RN = None
             if float(p["rn_T"]) > 0:
                 o = np.argsort(T[m])
@@ -87,15 +108,15 @@ def tc_rrr(fig, items, p):
             dwidth = float(np.hypot(er.get(0.9, np.nan), er.get(0.1, np.nan)))
             tc50[name], e50[name] = lv.get(0.5), er.get(0.5, np.nan)
             for lvl, tt in lv.items():
-                ax.plot([tt], [lvl * RN], "o", ms=4, mfc="white", color=it.color, gid="nohover")
-            ax.axhline(RN, color=it.color, lw=0.5, ls=":", gid="nohover")
-            rname = "RRR" if tmax > 250 else f"R({tmax:.3g} K)/R_N"
+                ax.plot([tt], [lvl * RN / sy], "o", ms=4, mfc="white", color=it.color, gid="nohover")
+            ax.axhline(RN / sy, color=it.color, lw=0.5, ls=":", gid="nohover")
+            rname = "RRR" if tmax > 250 else f"{q_}({tmax:.3g} K)/{q_}_N"
             notes = [f"轉變裡只有 {det['n_in']} 個點：T_c 是內插出來的，要準就在轉變附近量密一點"] \
                 if 0.1 in lv and 0.9 in lv and det["n_in"] < 4 else []
             rep = FR.make(f"T_c（{name}）" if len(groups) > 1 else "T_c", [
                 FR.par("T_c 50 %", lv.get(0.5), er.get(0.5), "K"), FR.par("T 10 %", lv.get(0.1), er.get(0.1), "K"),
                 FR.par("T 90 %", lv.get(0.9), er.get(0.9), "K"), FR.par("ΔT", width, dwidth, "K"),
-                FR.par("R_N", RN, det["dRN"], yunit), FR.par(rname, rrr, drrr)], k=0, run=it.run_id,
+                FR.par(f"{q_}_N", RN, det["dRN"], yunit or ""), FR.par(rname, rrr, drrr)], k=0, run=it.run_id,
                 label=name if len(groups) > 1 else "", notes=notes)
             fits.append(rep)
             lines.append(FR.line(rep))
@@ -114,11 +135,11 @@ def tc_rrr(fig, items, p):
     if fits:
         lines.append("± 看轉變裡實際的散佈（R 的雜訊、溫度的雜訊都算在裡面）；不含溫度計校正，也不含升降溫太快的遲滯（看上面的升降溫差）")
     ax.set_xlabel("T (K)")
-    ax.set_ylabel(f"R ({yunit})" if yunit else "R")
+    ax.set_ylabel(f"{q_} ({u_})" if u_ else q_)
     if p["logy"]:
         ax.set_yscale("log")
-    if items:
+    if data:
         ax.legend(fontsize=7)
     return Result(text="\n".join(lines), cards=cards[:4], fits=fits, export={"tc": (
         ["run_id", "dir", "T10 (K)", "T50 (K)", "T90 (K)", "R_N", "RRR", "T_max (K)", "dT10", "dT50", "dT90", "dR_N", "dRRR"], rows)},
-        hint="空心點 = 10 / 50 / 90 % 的位置；虛點線 = R_N；實線升溫、虛線降溫")
+        hint=f"空心點 = 10 / 50 / 90 % 的位置；虛點線 = {q_}_N；實線升溫、虛線降溫")

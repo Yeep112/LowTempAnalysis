@@ -142,9 +142,9 @@ def lockin_d2(fig, items, p):
         for xx, yy in ((fx, _fd), (bx, _bd)):
             rows += [[it.run_id, it.T, a_, b_] for a_, b_ in zip(xx, yy) if np.isfinite(a_)]
     if ax_t is not None:
-        ax_t.set_ylabel(f"dV/dI ({uR})" + ("  + shift" if step_t else ""))
+        ax_t.set_ylabel("dV/dI" + (" + shift" if step_t else "") + f" ({uR})")
         ax_t.tick_params(labelbottom=False)
-    ax_b.set_ylabel((f"log₁₀|d²V/dI² ({u2})|" if use_log else f"d²V/dI² ({u2})") + ("  + shift" if off_step else ""))
+    ax_b.set_ylabel(f"log₁₀|d²V/dI² [{u2}]|" + (" + shift" if off_step else "") if use_log else "d²V/dI²" + (" + shift" if off_step else "") + f" ({u2})")
     ax_b.set_xlabel(f"I ({ux})")
     if not use_log:
         ax_b.axhline(0, color="0.75", lw=0.6, gid="nohover", zorder=0)

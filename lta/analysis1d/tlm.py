@@ -246,7 +246,7 @@ def _draw_tlm(ax_t, ax_res, pts, p, title="TLM：R 對間距"):
     resid = (R * W - (2 * f["rcw"] + f["rsh"] * L)) / div
     ax_res.axhline(0, color="0.6", lw=0.8, gid="nohover")
     ax_res.plot(L, resid, "o", color="C3", ms=4)
-    ax_res.set_ylabel("殘差", fontsize=8)
+    ax_res.set_ylabel("殘差 " + ylab[ylab.index("("):], fontsize=8)
     ax_res.set_xlabel("間距 L (μm)")
     extra = []
     if f["n"] <= 3:

@@ -288,7 +288,7 @@ def lockin3(fig, items, p):
         sV, uV = si_scale(np.concatenate([q["Vdc"] for q in data if q["Vdc"] is not None]), "V")
         ax["dc"].set_ylabel(f"V_DC ({uV})")
     if "ac" in ax:
-        ax["ac"].set_ylabel(f"dV/dI ({uR})" + ("  + shift" if off_step else ""))
+        ax["ac"].set_ylabel("dV/dI" + (" + shift" if off_step else "") + f" ({uR})")
     if "ph" in ax:
         ax["ph"].set_ylabel("相位 (°)")
         lim = float(p.get("phase_lim") or 0.0)

@@ -107,6 +107,7 @@ def sweep_compare(fig, items, p):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
+    yu = yl.rsplit("(", 1)[-1].rstrip(")") if yl.endswith(")") else ""
     ax = fig.add_subplot(211)
     axd = fig.add_subplot(212, sharex=ax)
     lines, cards, rows = [], [], []
@@ -124,11 +125,12 @@ def sweep_compare(fig, items, p):
             ax.axvspan(a / sx, b / sx, color=it.color, alpha=0.06, lw=0, gid="nohover")
         reg = "、".join(f"{a / sx:.4g} ~ {b / sx:.4g}（寬 {(b - a) / sx:.3g}）" for a, b in h["regions"][:6]) or "沒有"
         unit = xl.rsplit("(", 1)[-1].rstrip(")") if "(" in xl else ""
-        lines.append(f"run {it.run_id}  {it.label}：遲滯的範圍 {reg} {unit}；最大差 {h['max_d'] / sy:.4g} 在 {h['x_at_max'] / sx:.4g} {unit}")
+        dmax = f"{h['max_d'] / sy:.4g} {yu}".strip()
+        lines.append(f"run {it.run_id}  {it.label}：遲滯的範圍 {reg} {unit}；最大差 {dmax} 在 {h['x_at_max'] / sx:.4g} {unit}")
         rows += [[it.run_id, a, b, b - a] for a, b in h["regions"]]
         if not cards:
             tot = sum(b - a for a, b in h["regions"])
-            cards = [("遲滯寬度", f"{tot / sx:.4g} {unit}"), ("最大差", f"{h['max_d'] / sy:.4g}"),
+            cards = [("遲滯寬度", f"{tot / sx:.4g} {unit}"), ("最大差", dmax),
                      ("在", f"{h['x_at_max'] / sx:.4g} {unit}")]
     axd.axhline(0, color="0.6", lw=0.6)
     if not ax.lines:                                      # v2.131.0 寫原因；v2.136.0 不畫空的座標軸、給按鈕
@@ -136,7 +138,7 @@ def sweep_compare(fig, items, p):
                    "要選同一筆裡來回掃的資料（例如電流 0 → 最大 → 0，或 −最大 → 最大 → −最大）")
         return Result(text="\n".join(lines), actions=[("找有來回掃的資料", select_return_runs)])
     ax.set_ylabel(yl)
-    axd.set_ylabel("去程 − 回程")
+    axd.set_ylabel("去程 − 回程" + (f" ({yu})" if yu else f"（{curves[0].y.sym}）"))
     axd.set_xlabel(xl)
     if len(items) <= 6:
         ax.legend(fontsize=7)
