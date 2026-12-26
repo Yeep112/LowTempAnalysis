@@ -4442,8 +4442,33 @@ def check_kink():
         for side in (1, -1):
             k2 = K.first_kink(x, yy, side, order)
             assert k2 is not None and abs(abs(k2["x"]) - 18) <= 2.01, (order, side, k2)
-    kt = K.first_kink(x, 50 * np.tanh(x / 150) + rng.normal(0, 0.05, x.size), 1)     # 慢慢變平的曲線（大部分是平的）：彎得最厲害的地方在 x ≈ 99
-    assert kt is None or (kt["by"] == "fit" and 60 <= kt["x"] <= 140), kt
+    # v2.158.0：整段慢慢變平、沒有折點的曲線不標（v2.157.0 會標，40 條標 40 條）；雜訊很小也一樣
+    n_bend = n_all2 = 0
+    for w_ in (60, 150):
+        for nz in (0.0, 0.002, 0.05, 0.5):
+            for _ in range(5):
+                yt = 50 * np.tanh(x / w_) + rng.normal(0, nz, x.size)
+                for order, yy in ((0, yt), (1, np.gradient(yt, x))):
+                    n_all2 += 1
+                    n_bend += K.first_kink(x, yy, 1, order) is not None
+    assert n_bend <= 6, (n_bend, n_all2)                             # 實測 1600 條裡 10 條
+    got_b = []
+    assert K.first_kink(x, 50 * np.tanh(x / 60) + rng.normal(0, 0.05, x.size), 1, bends=got_b) is None and got_b and 0 < got_b[0] < 150, got_b
+    for order in (0, 1):                                             # 前面慢慢彎、後面才有真的：跳過彎的，標真的那個
+        yb = 50 * np.tanh(x / 60) + np.where(x > 600, 100.0, 0.0) + rng.normal(0, 0.05, x.size)
+        kb = K.first_kink(x, yb if order == 0 else np.gradient(yb, x), 1, order)
+        assert kb is not None and abs(kb["x"] - 600) <= 2.01, (order, kb)
+    n_r = 0
+    for _ in range(20):                                              # 圓角只有幾格的真轉折照樣要標
+        yr = 0.9 * 1.6 * np.log1p(np.exp((xk - 150) / 1.6)) + rng.normal(0, 0.2, xk.size)
+        kr2 = K.first_kink(xk, yr, 1)
+        n_r += kr2 is not None and abs(kr2["x"] - 150) <= 3 * 0.8
+    assert n_r >= 19, n_r
+    # 「只算夠大的」而這一邊只有一個：看它自己變多少（v2.158.0；以前只和同一邊最大的比，只有一個就永遠算大）
+    for big, f_ in ((False, x + np.where(x > 500, 0.1 * (x - 500), 0)), (True, np.where(x > 500, 0.5 * (x - 500), 0)),
+                    (True, 0.1 * x + np.where(x > 500, 300.0, 0))):
+        kk = K.first_kink(x, f_ + rng.normal(0, 0.1, x.size), 1, frac=0.3)
+        assert (kk is not None) == big, (big, kk)
     weak = K.first_kink(x, iv("ramp", 700, 520, 8.0), 1)             # 雜訊和第一段抬起來的一樣大：找得到，但說不準是哪一格
     assert weak is not None and 0 <= weak["x"] - 700 <= 12, weak
     kr = K.first_kink(x, iv("rsj", 700, 520, 8.0), 1)                # 圓的轉折埋在雜訊裡：v2.155.0 找不到；v2.157.0 用兩段直線認得出來，
@@ -4551,6 +4576,52 @@ def check_postproc():
     assert PP.relabel("V (mV)", "I (μA)", ["abs", "smooth"]) == "|V| (mV)" and PP.relabel("phase", "B", ["diff"]) == "dphase/dB"
     assert PP.chain_text(["diff", "log", "smooth"], "I") == "d/dI → log₁₀|Y| → 平滑 5 點"
     return "再微分（中央差分、NaN 斷開各算各的、來回掃）、平滑、log、絕對值、順序、Y 軸名稱"
+
+
+def check_postproc_sweeps():
+    """v2.158.0：再處理套在上下掃比較（來回掃、有遲滯）、降溫曲線 R(T) 上（每個分析畫一次那一段的假資料是 IV，這兩個等於沒測到）。"""
+    from matplotlib.figure import Figure
+    from .analysis1d import sweep_compare as SC, tc_rrr as TC
+    from .core.measurement import Axis, Curve
+    from .core.registry import load_analyses
+    from .gui import postproc as PP
+
+    class It:
+        def __init__(s, rid, x, y, xu, yu, color):
+            s.run_id, s.T, s.label, s.color, s.steps = rid, None, f"run {rid}", color, []
+            s._c = Curve(Axis("x_field" if xu in ("T", "K") else "appl_current", xu, np.asarray(x, float)), Axis("meas", yu, np.asarray(y, float)), "current_bias")
+            s.ds = type("D", (), dict(units={}, data={}, dependents=[], setpoints=[]))()
+
+        def curve(s):
+            return s._c
+
+        def iv(s):
+            return s._c.x.values, s._c.y.values
+    up = np.linspace(-9e-6, 9e-6, 301)
+    lp = np.r_[up, up[::-1]]
+    ic = np.where((lp > 0) == (np.arange(602) < 301), 6e-6, 3e-6)
+    T = np.linspace(300, 2, 400)
+    R = (5 + 0.3 * T) / (1 + np.exp(-(T - 8) / 0.3))
+    ans = {a.func.__module__.rsplit(".", 1)[-1]: a for a in load_analyses()["1D"]}
+    out = []
+    for key, mod, items, unit in (("sweep_compare", SC, [It(1, lp, np.where(np.abs(lp) > ic, 37 * lp, 0.0), "A", "V", "#1f77b4")], "dV/dI"),
+                                  ("tc_rrr", TC, [It(3, T, R, "K", "Ohm", "#d62728")], "dR/dT")):
+        a = ans[key]
+        assert PP.available(a), key
+        fig = Figure()
+        a.func(fig, items, {q.key: q.default for q in a.params})
+        app = type("A", (), dict(gui_settings={"post": {a.name: ["diff"]}}, raw_mode=False,
+                                 _primary_axes=lambda s, f=None: [x_ for x_ in f.axes if x_.axison]))()
+        before = {id(ln): (np.array(ln.get_xdata(orig=True), float), np.array(ln.get_ydata(orig=True), float)) for ax in fig.axes for ln in ax.lines}
+        n, _h = PP.apply(app, a, items, fig=fig)
+        done = [ax for ax in fig.axes if getattr(ax, "_lta_post", None)]
+        assert n >= 1 and done and done[0].get_ylabel().replace("$", "").startswith(unit), (key, n, [ax.get_ylabel() for ax in fig.axes])
+        from .gui import kinkmark as KM
+        for ln in KM.data_lines(done[0]):
+            x0, y0 = before[id(ln)]
+            assert np.allclose(np.asarray(ln.get_ydata(orig=True), float), PP.diff(x0, y0), equal_nan=True), key
+        out.append(f"{a.name[:6]} {n} 條")
+    return "、".join(out)
 
 
 def check_empty_run():
@@ -14480,6 +14551,7 @@ def main(gui=True, log=print, only=None):
         rep.check("曲線：選到還沒有資料點的 run（正在量）不出錯", check_empty_run)
         rep.check("轉折點：從 X = 0 往外第一個斜率改變量最大的點（對照已知答案）", check_kink)
         rep.check("再處理：再微分 / 取 log / 絕對值 / 平滑（對照已知答案）", check_postproc)
+        rep.check("再處理：上下掃比較、降溫曲線（來回掃、R(T)）", check_postproc_sweeps)
         rep.check("整套測試開始前先看電腦現在快不快（只提醒）", check_speed_note)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
         rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)

@@ -199,12 +199,12 @@ def _band_onset(xi, v, ui, k_lead, k_end, edge, span=40, step=False):
 
 def _fit_stats(xi, w, L):
     """每一點 k：裡面那 L+1 點（k−L … k）和外面那 L+1 點（k+1 … k+L+1）各擬合一條直線
-    → (D 兩條線的斜率差, J 兩條線在 k 和 k+1 中間的高度差)；窗放不下的地方 = NaN。xi 已經排成往外走。
+    → (D 兩條線的斜率差, J 兩條線在 k 和 k+1 中間的高度差, S 兩條線裡比較陡的那個斜率)；窗放不下的地方 = NaN。xi 已經排成往外走。
     用累積和算，整條 O(n)。這是找「緩的轉折」用的：平均了十幾點，雜訊裡的小斜率變化也看得出來（v2.157.0）。"""
     n, m = len(xi), int(L) + 1
-    D, J = np.full(n, np.nan), np.full(n, np.nan)
+    D, J, S = np.full(n, np.nan), np.full(n, np.nan), np.full(n, np.nan)
     if n < 2 * m + 1:
-        return D, J
+        return D, J, S
     xc = xi - xi.mean()
 
     def cs(v):
@@ -222,7 +222,41 @@ def _fit_stats(xi, w, L):
     xm = 0.5 * (xc[k] + xc[k + 1])
     D[k] = s_out - s_in
     J[k] = (a_out + s_out * xm) - (a_in + s_in * xm)
-    return D, J
+    S[k] = np.maximum(np.abs(s_in), np.abs(s_out))
+    return D, J, S
+
+
+ARC_W = 25                                                   # 比「折點 / 圓弧」時兩邊各看幾點
+ARC_SCORE = 20.0
+
+
+def _arc_score(xi, v, c, lo, hi, step=False):
+    """這一段是「一個折點」還是「整段慢慢彎」（v2.158.0）：同一段資料擬合折線（折點在 c 附近 ±5 點找最好的）和三次曲線
+    （兩個都是 4 個參數），回傳 n·ln(折線殘差 ÷ 三次曲線殘差)：正 = 三次曲線比較合（慢慢彎，沒有折點），負 = 真的有折點。
+    step=True：折線可以在折點同時跳一格（|d²| 的峰那種找法會找到跳變）。兩邊各不到 8 點 → None（看不出來，不拿來否決）。"""
+    lo, hi = max(int(lo), c - ARC_W, 0), min(int(hi), c + ARC_W + 1, len(xi))
+    if c - lo < 8 or hi - 1 - c < 8:
+        return None
+    x, y = xi[lo:hi], v[lo:hi]
+    half = 0.5 * float(np.ptp(x))
+    if not half > 0 or not np.isfinite(y).all():
+        return None
+    t = (x - x.mean()) / half
+    y = y - y.mean()
+    scale = float(np.abs(y).max())
+    if not scale > 0:
+        return None
+    y = y / scale
+
+    def sse(A):
+        r = y - A @ np.linalg.lstsq(A, y, rcond=None)[0]
+        return float(r @ r)
+    one = np.ones_like(t)
+    tiny = 1e-20 * len(t)
+    arc = sse(np.column_stack([one, t, t * t, t ** 3])) + tiny
+    bent = min(sse(np.column_stack([one, t, np.maximum(t - t[j], 0.0)] + ([(t > t[j]).astype(float)] if step else [])))
+               for j in range(max(c - lo - 5, 3), min(c - lo + 6, len(t) - 3))) + tiny
+    return len(t) * float(np.log(bent / arc))
 
 
 def _zscore(v, ok, floor):
@@ -239,8 +273,9 @@ def _zscore(v, ok, floor):
     return z
 
 
-def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0):
+def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0, bends=None):
     """從 x0 往 side（+1 / −1）那一邊走，第一個夠明顯的轉折的起跳點。回傳 dict 或 None：
+    （bends：給一個 list → 因為「慢慢彎、沒有折點」所以跳過的位置會加進去，畫面上說明用）
     x, y：起跳點；mid：那個轉折的中心；how：起跳點怎麼定的——"sharp" 逐點、"band" 平台直線（雜訊大）、
     "fit" 兩段直線斜率差最大的地方（緩的轉折）、"mid" 只知道大概在哪（最不準）；sharp = (how == "sharp")；by：是哪一種找法認出來的——"curv" 平滑後 |d²| 的峰（跳變、尖的轉折）、
     "fit" 兩邊各擬合一條直線的斜率差 / 高度差（緩的轉折；v2.157.0）；
@@ -277,7 +312,7 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0):
     L = int(min(max(len(xi) // 25, 6), 15))
     wv = _integrate(xi, yi, max(o - 1, 0))                   # 定位（平台直線）用的：V 或 dV/dI
     vv = _integrate(xi, yi, o)                               # 找轉折用的：像 V
-    D, J = _fit_stats(xi, vv, L)
+    D, J, S = _fit_stats(xi, vv, L)
     span_v = float(np.ptp(vv[np.isfinite(vv)])) if np.isfinite(vv).any() else 0.0
     zt = np.maximum(_zscore(J, ui, 1e-9 * span_v), _zscore(D, ui, 1e-9 * span_v / (L * step) if step > 0 else 0.0))
     hot_t = ui & (zt >= float(need))
@@ -307,7 +342,40 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0):
             return float(xi[lo + int(np.flatnonzero(win >= max(0.25 * win.max(), 4.0 * sig))[0])])
         return None
 
-    for g, s in peaks:
+    runs, where_c = [], np.flatnonzero(hot_c)                # |d²| 的峰一片一片的（中間隔超過 gap 才算兩片）
+    if len(where_c):
+        cut = np.flatnonzero(np.diff(where_c) > gap) + 1
+        runs = [(int(q[0]), int(q[-1])) for q in np.split(where_c, cut)]
+
+    def smooth_bend(c, step=False):
+        """中心在 c 的那個，其實是整段慢慢彎（沒有折點）？比的那一段不跨進前後別的轉折（別片 |d²| 的峰）。
+        平滑的曲線雜訊很小時，|d²| 是一大片連在一起：c 自己在的那一片不算「別的」。"""
+        lo = max([b_ + edge for _a, b_ in runs if b_ < c - edge], default=0)
+        hi = min([a_ - edge for a_, _b in runs if a_ > c + edge], default=len(xi))
+        score = _arc_score(xi, vv, c, lo, hi, step)
+        if score is None or score <= ARC_SCORE:
+            return False
+        if bends is not None:
+            bends.append(float(xi[c]))
+        return True
+
+    def small_alone(c):
+        """「只算夠大的」、而這一邊只有一個轉折（v2.158.0）：沒有別的可以比 → 看它自己改變多少：
+        斜率變不到 frac、跳的高度也不到這一邊起伏的 frac = 小的，不標。窗放不下（太靠近兩端）→ 看不出來，照標。"""
+        if not (float(frac) > 0 and len(peaks) == 1):
+            return False
+        near = np.arange(max(c - edge, 0), min(c + edge + 1, len(xi)))
+        near = near[np.isfinite(D[near])]
+        if not len(near):
+            return False
+        c = int(near[np.argmax(zt[near])])                   # 兩條線剛好分在轉折兩邊的那一點（差一格，台階會被算成斜率變了）
+        turn = abs(D[c]) / S[c] if S[c] > 0 else 0.0
+        jump = abs(J[c]) / span_v if span_v > 0 else 0.0
+        return max(turn, jump) < float(frac)
+
+    todo = list(peaks)
+    while todo:
+        g, s = todo.pop(0)
         if s < float(frac) * top:
             continue
         gc = [k for k in g if hot_c[k]]
@@ -318,6 +386,13 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0):
         if gc:                                               # 跳變、尖的轉折（|d²| 的峰）：和 v2.155.0 一樣
             w, xw = a[gc[0]:gc[-1] + 1], xi[gc[0]:gc[-1] + 1]
             sc = float(a[gc].max())
+            if small_alone(gc[int(np.argmax(a[gc]))]):
+                continue
+            if smooth_bend(gc[int(np.argmax(a[gc]))], step=True):    # 雜訊很小時，慢慢彎的曲線在 |d²| 上也比雜訊高很多
+                rest = [k for k in g if hot_c[k] and k > gc[-1] + gap]    # 同一群後面還有別片：接著看
+                if rest:
+                    todo.insert(0, (rest, float(a[rest].max())))
+                continue
             w = np.where(w >= 0.5 * sc, w, 0.0)
             mid = float(np.sum(w * xw) / np.sum(w))
             sign = np.sign(di[gc[0]] - med_d)                # 前緣：這一群最前面、同一個方向的那幾點（斜率開始變的地方）
@@ -333,6 +408,10 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0):
             xsh = sharp_in(lead[0] - edge, lead[-1] + edge)
         else:                                                # 緩的轉折：只有兩段直線那個找法認得出來
             c0 = g[int(np.argmax(zt[g]))]                    # 斜率差最大的地方 ≈ 轉折本身（窗一邊全在裡面、一邊全在外面）
+            if small_alone(c0):
+                continue
+            if smooth_bend(c0):                         # v2.158.0：慢慢變平、慢慢彎上去的曲線沒有折點 → 不標，繼續往外看
+                continue
             mid = float(xi[c0])
             # 位置就用它：編的緩轉折實測（雜訊 0.2～0.8，各 200 條）比「平台直線」準——雜訊 0.4 時 92 %～96 % 在 1 格以內（平台直線 66 %～79 %）
             xk, how = mid, "fit"

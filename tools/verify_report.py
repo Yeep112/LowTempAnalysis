@@ -49,6 +49,7 @@ CASES = [
     ("check_peak_width", "峰的半高寬 FWHM 對 T：Gauss、Lorentz、底不一樣高、± 誤差、被量測間隔限制的判斷"),
     ("check_kink", "◆ 轉折點：從 0 往外第一個斜率突然改變的地方，標在起跳點（一格跳上去、RSJ、慢慢爬上去；V / dV/dI / d²V/dI²）"),
     ("check_postproc", "再處理：再微分（中央差分、NaN 斷開、來回掃）、平滑、log、絕對值、順序、Y 軸名稱和單位"),
+    ("check_postproc_sweeps", "再處理套在上下掃比較（來回掃）、降溫曲線 R(T)：畫出來的線 = 原本那條線的微分"),
     ("check_plateau_align", "對齊超導平台（去掉 DC drift 的整條平移）、拿掉頂到電壓上限的那段"),
     ("check_pick_and_table", "圖上數據 → 表格（和圖上的數字一樣）、處理步驟的順序、電壓上限的判斷"),
     ("check_repair_truth", "手動修 noise：平滑、直線補、接回去對照真值；沒選到的點不動"),

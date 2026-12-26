@@ -33,7 +33,8 @@ KEY = "轉折點"                    # 逐筆設定裡的名字（Ctrl+Z 的說�
 MIN_PTS = 20                      # 少於這麼多點的線不找（對溫度的小圖、擬合線的幾個點）
 SKIP = ("spectrum", "transitions", "step_transitions")     # 橫軸不是掃的量，或本來就在找轉折點的功能
 NEED, FRAC = 8.0, 0.0             # 預設：比雜訊高 8 倍就算、從 0 往外第一個（使用者的圖：前面比較緩的那個轉折才是他要的）
-BIG = 0.3                         # 右鍵「只算夠大的」：至少要有那一邊最大那個的三成（前面的小突起不算）
+BIG = 0.3                         # 右鍵「只算夠大的」：至少要有那一邊最大那個的三成（前面的小突起不算）；
+                                  # 那一邊只有一個時沒得比 → 看它自己：斜率變不到三成、跳的高度也不到三成 = 小的（core/kink.small_alone）
 NONE = "不標"
 SIDE = {1: "＋邊", -1: "−邊"}
 SEP_AX, SEP_AT, SEP_SIDE = " ‖ ", "　@ ", " · "
@@ -320,7 +321,9 @@ def find(app, a, items, fig):
                     rec["hidden"] = manual[side] is None
                     rec["x"] = manual[side]
                 else:
-                    rec["found"] = K.first_kink(x, y, side, order, need=need, frac=frac)
+                    bends = []
+                    rec["found"] = K.first_kink(x, y, side, order, need=need, frac=frac, bends=bends)
+                    rec["bend"] = bool(bends) and rec["found"] is None     # 這一邊有彎，但是整段慢慢彎、沒有折點 → 沒標（v2.158.0）
                     rec["x"] = rec["found"]["x"] if rec["found"] else None
                 if rec["x"] is None and not rec["hidden"] and not ((x[np.isfinite(x)] * side) > 0).any():
                     continue                                   # 這一邊根本沒有掃到：不算「沒找到」
@@ -341,7 +344,7 @@ def _menu(app, rec, need, frac):
     if frac > 0:
         menu.append((f"前面比較小的也算（現在：至少要有那一邊最大的 {frac:.0%}）", lambda old: tune(app, frac=0.0) or old))
     else:
-        menu.append((f"只算夠大的：至少要有那一邊最大的 {BIG:.0%}（前面的小突起、小台階跳過）", lambda old: tune(app, frac=BIG) or old))
+        menu.append((f"只算夠大的：至少要有那一邊最大的 {BIG:.0%}（只有一個時：斜率或高度要變三成以上）", lambda old: tune(app, frac=BIG) or old))
     return menu
 
 
@@ -403,7 +406,7 @@ def report(app, a, recs, res):
                 if r["hidden"]:
                     cells.append(f"{SIDE[side]} {NONE}")
                 elif r["x"] is None:
-                    cells.append(f"{SIDE[side]} 沒找到")
+                    cells.append(f"{SIDE[side]} " + ("慢慢彎，沒標" if r.get("bend") else "沒找到"))
                 else:
                     mark = {"band": "≈ ", "fit": "≈ ", "mid": "？ "}.get((r["found"] or {}).get("how"), "")
                     marks.add(mark)
@@ -429,8 +432,11 @@ def report(app, a, recs, res):
     if "？ " in marks:
         lines.append("　　？：平台太短、直線也定不出來 → 用平滑後的位置（可能差兩格左右；可以自己拖，或按「◆ 點一下指定」）")
     missing = sum(1 for r in recs if r["x"] is None and not r["hidden"])
-    if missing:
-        lines.append(f"　　{missing} 處沒找到夠明顯的：按「◆ 點一下指定」自己點，或在任何一個 ◆ 上按右鍵「找得更敏感」")
+    bent = sum(1 for r in recs if r["x"] is None and not r["hidden"] and r.get("bend"))
+    if bent:
+        lines.append(f"　　{bent} 處是整段慢慢彎的（平滑曲線比「一個折點」更合），看不出從哪一點開始，所以沒標；要標就按「◆ 點一下指定」")
+    if missing > bent:
+        lines.append(f"　　{missing - bent} 處沒找到夠明顯的：按「◆ 點一下指定」自己點，或在任何一個 ◆ 上按右鍵「找得更敏感」")
     if not recs:
         lines.append("◆ 轉折點：這張圖沒有可以找的曲線（要 20 點以上、橫軸有掃過 0 的某一邊" + ("；先在色圖上點一下加切線）" if cuts else "）"))
     if res is None:
