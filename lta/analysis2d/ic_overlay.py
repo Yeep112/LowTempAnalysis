@@ -21,7 +21,7 @@ from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, c
                       fraunhofer_rep, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable, threshold_too_high,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
-                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params, origin_note)
+                      SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_ALL, ic_find_params, origin_note, resolve_threshold)
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -95,7 +95,10 @@ def _item_ic(it, p, why=None, alt=None, high=None):
     neg = side != SIDES[0]
     zo = 1 if pre_order(m) == 1 else 0
     bg = bg_on(p) and not is_slope_method(p.get("ic_method")) and not zo
-    Icp, Icn = ic_rows(I, V, p.get("ic_method"), float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0), neg,
+    thr, auto_thr = 5e-4, None
+    if not zo and not is_slope_method(p.get("ic_method")):        # v2.163.0：門檻 0 = 自動，每一筆各自定
+        thr, V, auto_thr = resolve_threshold(p.get("thr"), I, V, bg=bg or alt is not None)
+    Icp, Icn = ic_rows(I, V, p.get("ic_method"), thr, int(p.get("ic_smooth") or 0), neg,
                        int(p.get("ic_win") or 5), zo, bg)
     if not zo and not is_slope_method(p.get("ic_method")) and not np.isfinite(Icp).any() and not np.isfinite(Icn).any():
         found = auto_slope(I, V, neg, int(p.get("ic_smooth") or 0), int(p.get("ic_win") or 5))      # v2.134.0
@@ -103,24 +106,24 @@ def _item_ic(it, p, why=None, alt=None, high=None):
             if alt is not None:
                 alt.append(None)
             if why is not None:
-                why.append((it.run_id, f"門檻 {float(p.get('thr') or 0.5):g} mV 比整張圖的電壓都大 → 這筆自動改用「斜率變化最大」"))
+                why.append((it.run_id, f"門檻 {thr * 1e3:.3g} mV 比整張圖的電壓都大 → 這筆自動改用「斜率變化最大」"))
             return np.asarray(S, float), found[0], found[1], m.slow
     if alt is not None and not zo and not is_slope_method(p.get("ic_method")):
-        alt.append(ic_rows(I, V, p.get("ic_method"), float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0),
+        alt.append(ic_rows(I, V, p.get("ic_method"), thr, int(p.get("ic_smooth") or 0),
                            neg, int(p.get("ic_win") or 5), 0, not bg))
     elif alt is not None:
         alt.append(None)
     if why is not None and not zo and not is_slope_method(p.get("ic_method")):
-        w = threshold_unusable(I, V, Icp, float(p.get("thr") or 0.5) * 1e-3, bg)
+        w = threshold_unusable(I, V, Icp, thr, bg)
         if w:
             why.append((it.run_id, w))
         elif high is not None:                             # v2.150.0：門檻設太高（Ic 小的地方量到的是 V = R·I 碰到門檻的電流）
             try:
-                got = threshold_too_high(I, V, Icp, Icn, float(p.get("thr") or 0.5) * 1e-3, int(p.get("ic_smooth") or 0),
+                got = threshold_too_high(I, V, Icp, Icn, thr, int(p.get("ic_smooth") or 0),
                                          neg, int(p.get("ic_win") or 5), bg)
             except Exception:
                 got = None
-            if got:
+            if got and not auto_thr:
                 high.append((it.run_id, got))
     return np.asarray(S, float), Icp, Icn, m.slow
 
@@ -140,7 +143,7 @@ def _edge_params():
                "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
                "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION,
                "order": STACK_SECTION, "order_desc": STACK_SECTION}, [
-    *ic_find_params(IC_METHODS[1], 0.05, tip_bg="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
+    *ic_find_params(IC_METHODS[1], tip_bg="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     *_edge_params(),
     P("what", "畫什麼", WHATS[0], WHATS,
       tip="振盪：每筆減掉自己的平滑包絡（寬度在「▪ 描邊」的包絡寬度），只看干涉的起伏；Ic ÷ 包絡：大小不同的也能比形狀"),
@@ -363,7 +366,7 @@ def ic_overlay(fig, items, p):
         actions.append(("改用斜率變化最大", lambda app: app.set_params(
             {"ic_method": IC_METHODS[1]}, "多筆 Ic(B)：判斷方式改成「斜率變化最大」（Ctrl+Z 復原）")))
     if highs and not whys:                          # 門檻太高：所有筆都能用的門檻 = 各筆建議的裡面最大的
-        thr_now = float(p.get("thr") or 0.5)
+        thr_now = float(p.get("thr") or 0) or 0.5
         new = float(f"{max(g['suggest'] for _r, g in highs) * 1e3:.2g}")
         if new < thr_now:
             lines.append(f"⚠ 門檻 {thr_now:g} mV 可能太高：" + "、".join(f"run {r}（{g['moved']}/{g['n']} 列）" for r, g in highs[:4])

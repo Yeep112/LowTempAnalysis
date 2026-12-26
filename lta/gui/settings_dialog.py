@@ -627,6 +627,9 @@ class SettingsDialog:
         self.auto_width = tk.BooleanVar(value=self.app.gui_settings.get("auto_width", True))
         ttk.Checkbutton(f, text="視窗窄的時候左欄自動縮成圖示、中欄變窄，圖至少佔一半寬度（變寬會展開回來）",
                         variable=self.auto_width).pack(anchor="w")
+        self.big_plot = tk.BooleanVar(value=self.app.gui_settings.get("big_plot", True))
+        ttk.Checkbutton(f, text="圖放大：1600、1920 寬的螢幕左欄也縮成圖示，視窗不高時結果收成一行（關掉 = 以前的樣子）",
+                        variable=self.big_plot).pack(anchor="w")
         self.plot_font_same = tk.BooleanVar(value=self.app.gui_settings.get("plot_font_same", True))
         ttk.Checkbutton(f, text="圖上的英文、數字也用中文字型（「Ic（μA）」字型一致；關掉 = 英文用 DejaVu Sans）",
                         variable=self.plot_font_same).pack(anchor="w")
@@ -901,6 +904,8 @@ class SettingsDialog:
                     "fit_resid"):
             if hasattr(self, key):
                 cfg[key] = bool(getattr(self, key).get())
+        if hasattr(self, "big_plot") and bool(self.big_plot.get()) != self.app.big_plot():
+            self.app.set_big_plot(bool(self.big_plot.get()))
         if hasattr(self, "start_db"):
             cfg["start_db"] = self.start_db.get()
         if hasattr(self, "rows_one"):

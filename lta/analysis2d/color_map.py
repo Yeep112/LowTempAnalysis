@@ -12,7 +12,7 @@ from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OL
 
 COMMON = [
     P("shift", "以切換電流最大處為慢軸原點（B₀）", False, raw=False, tag="B − B₀", conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
-    P("b0_thr", "B₀ 判斷門檻 (mV)", 0.5, conditions=("field",), section=B0_SECTION,
+    P("b0_thr", "B₀ 判斷門檻（mV，0 = 自動）", 0.0, conditions=("field",), section=B0_SECTION,
       active=lambda p: p.get("shift") and not str(p.get("x0", "")).strip(), needs="上面勾了自動找 B₀、X 軸平移空白"),
     P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}", section=B0_SECTION, tip="例如填 7.8 → X 軸變成 B − 7.8 mT；閘極資料也可以用"),
     cross_param(),
@@ -150,7 +150,7 @@ def grid_line(S, F, s_label, f_label):
 
 def _deriv_map(fig, items, p, axis, order):
     it = items[0]
-    v = load_view(it, p.get("shift", False), p.get("b0_thr", 0.5), p.get("x0"), bg=bg_on(p),
+    v = load_view(it, p.get("shift", False), p.get("b0_thr", 0), p.get("x0"), bg=bg_on(p),
                   cross=p.get("cross_pct"))
     S, F, D, dlabel, _ = derivative_view(v, p.get("smooth", 0), p.get("edge_skip", 0), axis, order)
     S, F, s_label, f_label, gnote = gate_arrays(v, S, F, p.get("gate_x"), bool(p.get("gate_other")),

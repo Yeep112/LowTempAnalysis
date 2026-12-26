@@ -16,7 +16,7 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis
 from ._common import (auto_slope, CMAPS, RANGES, IC_METHODS, IC_EDGE_M, add_map, color_limits, switching_current, to_float,
-                      ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note)
+                      ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note, resolve_threshold, auto_threshold_text)
 
 BRANCHES = ["Ic+", "|Ic−|", "平均 (Ic+ + |Ic−|)/2"]
 METHODS = ["標準 Dynes–Fulton（假設 J(x) 對稱）", "最小相位（Hilbert，可以不對稱）"]
@@ -47,11 +47,15 @@ def _ic_shared(it, m, p, note=None):
         from .ic_edges import extract
         ex = extract(it, p, shift=False)
         return np.asarray(ex["p"], float), np.abs(np.asarray(ex["n"], float))
-    thr = float(p.get("thr") if p.get("thr") not in (None, "") else 0.5) * 1e-3
     zo = 1 if pre_order(m) == 1 else 0
     bg = bg_on(p) and not is_slope_method(method) and not zo
+    I_, V_, thr = m.fast.values, m.z.values, 5e-4
+    if not zo and not is_slope_method(method):                       # v2.163.0：門檻 0 = 自動
+        thr, V_, auto_thr = resolve_threshold(p.get("thr"), I_, V_, bg=bg)
+        if auto_thr and note is not None:
+            note.append("切換電流：電壓門檻 " + auto_threshold_text(auto_thr))
     sm, win = int(p.get("ic_smooth") or 0), int(p.get("ic_win") or 5)
-    a, b = ic_rows(m.fast.values, m.z.values, method, thr, sm, True, win, zo, bg)
+    a, b = ic_rows(I_, V_, method, thr, sm, True, win, zo, bg)
     if not zo and not is_slope_method(method) and not np.isfinite(a).any() and not np.isfinite(b).any():
         found = auto_slope(m.fast.values, m.z.values, True, sm, win)     # 門檻比整張圖的電壓都大（v2.134.0）
         if found is not None:
@@ -182,7 +186,7 @@ def _edge_params():
 
 @analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="超導 × 磁場", icon="∫", order=105, multi=False,
           modes=("current_bias",), conditions=("field",), params=[
-    *ic_find_params(IC_METHODS[0], 0.5, thr_old=("df_thr",)),
+    *ic_find_params(IC_METHODS[0], thr_old=("df_thr",)),
     *_edge_params(),
     P("df_branch", "用哪一支 Ic", BRANCHES[2], BRANCHES,
       tip="平均可以減少遲滯、雜訊的影響；兩支差很多時代表有自場或不對稱，DF 的結果要小心"),

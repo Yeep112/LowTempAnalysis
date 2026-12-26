@@ -107,6 +107,7 @@ def run_one(app, tpl, rid, thumb=True, pre=None):
         for c in cards:
             if len(c) >= 2 and str(c[0]) not in row["cards"]:
                 row["cards"][str(c[0])] = str(c[1])
+        row["doubt"] = {str(k): str(v) for k, v in (getattr(res, "doubt", None) or {}).items()}      # v2.163.0：不可信的
         if thumb:
             if getattr(res, "title", ""):
                 fig.suptitle(res.title, fontsize=9)

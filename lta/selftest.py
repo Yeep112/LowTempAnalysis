@@ -669,7 +669,7 @@ def check_threshold_too_high():
         return It(rid, M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", I), M.Axis("V", "V", V), "current_bias"))
     reg = {a.name: a for lst in load_analyses().values() for a in lst}
     pS = defaults_for(reg["切換電流 Ic vs B（磁場）"])
-    pS.update(fraun=False, check=False)
+    pS.update(fraun=False, check=False, thr=0.5)            # 自己填的門檻（v2.163.0 起預設是自動）
     res = SW.switching(Figure(figsize=(11, 6.5)), [item(1)], pS)
     act = [x for x in res.actions if x[0].startswith("門檻改成 ")]
     assert "可能太高" in res.text and len(act) == 1, (res.text[:400], [x[0] for x in res.actions])
@@ -2902,7 +2902,7 @@ def check_startpage():
                 p["_data"] = a.compute(its, dict(p), lambda *x: None)
             text[t[0]] = a.func(Figure(), its, p)
         dB = [c[1] for c in text["fraunhofer"].cards if "ΔB" in c[0]]
-        assert dB and abs(float(dB[0].split()[0]) - 2.0) < 0.05 and "自動改用" in text["fraunhofer"].text, (dB, text["fraunhofer"].text)
+        assert dB and abs(float(dB[0].split()[0]) - 2.0) < 0.05 and "門檻 自動" in text["fraunhofer"].text, (dB, text["fraunhofer"].text)
         assert SP.tile_layout(T_.px(1000), T_.px(500)) == (4, 1.0) and SP.tile_layout(T_.px(640), T_.px(300))[0] == 2
         assert 0.45 <= SP.tile_layout(T_.px(640), T_.px(450))[1] < 1
     finally:
@@ -4905,6 +4905,76 @@ def check_side_symmetry():
     return f"{len(cases)} 種 × 3 次都對；Ic 的提示、1D 溫度系列（至少 6 筆）都對；判斷錯了可以逐筆改"
 
 
+def check_auto_threshold():
+    """v2.163.0：電壓門檻自動定（以前固定 0.5 mV，正常態電壓 0.5～1 mV 的 Ic 會差一倍以上）、不可信的結果卡要標出來。
+    已知答案：編的 Ic(B)，四種大小的訊號 × 有沒有背景電阻 × 尖／圓的轉折，自動門檻的誤差中位數都要 ≤ 15 %。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _common as C
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    reg = {a.func.__name__: a for lst in load_analyses().values() for a in lst}
+
+    class It:
+        def __init__(self, I, V, B=None):
+            S = np.tile(np.linspace(-1e-3, 1e-3, len(I))[:, None] if B is None else B[:, None], (1, I.shape[1]))
+            self.run_id, self.label, self.color, self.T, self.steps = 1, "run 1", "C0", 2.0, []
+            self._m = M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", I), M.Axis("meas", "V", V), "current_bias")
+            self.info = type("I", (), dict(exp_name="IV vs B", mode_short="B⊥×I→V"))()
+
+        def map2d(self):
+            return self._m
+
+    def make(R, Ic0, top, noise=2e-3, wid=0.0, bg=0.0, seed=1):
+        rng = np.random.default_rng(seed)
+        B, x = np.linspace(-1, 1, 81), np.linspace(-top, top, 241)
+        ic = (Ic0 * np.abs(np.sinc(B / 0.35)) + 0.03 * Ic0)[:, None]
+        a = np.abs(x)[None]
+        V = np.sign(x) * R * (np.sqrt(np.maximum(a ** 2 - ic ** 2, 0)) if not wid else wid * Ic0 * np.log1p(np.exp((a - ic) / (wid * Ic0))))
+        return np.tile(x, (81, 1)), V + bg * R * x + rng.normal(0, noise * R * top, (81, 241)), ic[:, 0]
+    worst, old = 0.0, 0.0
+    for R, Ic0, top in ((85, 3.8e-6, 6e-6), (500, 5e-6, 1e-5), (200, 1e-7, 1.5e-7), (2000, 3e-7, 6e-7)):
+        for bg in (0.0, 0.2):
+            for wid, noise in ((0.0, 2e-3), (0.05, 1e-2), (0.15, 2e-3)):
+                I, V, ic = make(R, Ic0, top, noise, wid, bg)
+                thr, V2, got = C.resolve_threshold(0, I, V)
+                assert got and abs(got["R"] / R - bg) < 0.05, (R, bg, wid, got)          # 圓的轉折低電流本來就有一點斜率
+                e = float(np.nanmedian(np.abs(C.ic_rows(I, V2, C.IC_METHODS[0], thr)[0] - ic))) / ic.max()
+                worst = max(worst, e)
+                assert e <= 0.15, (R, Ic0, bg, wid, e)
+                with np.errstate(all="ignore"):
+                    e0 = np.abs(C.ic_rows(I, V, C.IC_METHODS[0], 5e-4)[0] - ic)
+                old = max(old, float(np.nanmedian(e0)) / ic.max() if np.isfinite(e0).any() else 0.0)
+    assert old > 0.5, "這組假資料要能看出以前的問題"
+    # 串聯電阻很大、切換只跳幾 μV（以前要靠斜率法補救）；整張都是正常態：不能說找到 Ic
+    rng = np.random.default_rng(11)
+    B2, I2 = np.meshgrid(np.linspace(-800e-6, 800e-6, 161), np.linspace(0, 220e-9, 100), indexing="ij")
+    ic2 = 160e-9 * np.clip(1 - np.abs(B2 - 50e-6) / 900e-6, 0.05, None)
+    V = 640 * I2 + np.where(I2 > ic2, 6e-6 + 30 * (I2 - ic2), 0) + rng.normal(0, 0.15e-6, I2.shape)
+    b0, pk, _ic = C.find_B0(B2, I2, V, 0)
+    assert abs(b0 - 50e-6) < 15e-6 and abs(pk - 160e-9) < 6e-9, (b0, pk)
+    flat = C.auto_threshold(I2, 500 * I2 + rng.normal(0, 0.15e-6, I2.shape))
+    assert flat["ohmic"] and not flat["R"], flat
+    # 結果卡：可信的不標；門檻固定太高、擬合不起來的標出來（真正的 Ic 3.9 μA，0.5 mV 會說 5.9 μA）
+    a = reg["switching"]
+    I, V, ic = make(85, 3.8e-6, 6e-6)
+    p = defaults_for(a, [It(I, V)])
+    assert p["thr"] == 0, "預設要是自動"
+    r = a.func(Figure(), [It(I, V)], p)
+    assert not r.doubt and "門檻 自動" in r.text and abs(float(r.cards[0][1].split()[0]) - 3.9) < 0.2, (r.doubt, r.cards)
+    r = a.func(Figure(), [It(I, V)], dict(p, thr=0.5))
+    assert "太高" in r.doubt["Ic+ 最大"] and "背景電阻" not in r.text, ("沒有背景電阻，原因要說對", r.doubt)
+    assert "Ic+ 最大" in r.doubt and "ΔB" in r.doubt and any(t == "門檻改成自動" for t, _c in r.actions), (r.doubt, r.actions)
+    I, V, ic = make(85, 3.8e-6, 6e-6, bg=0.2)
+    r = a.func(Figure(), [It(I, V)], p)
+    assert not r.doubt and "共同的背景 R" in r.text and "扣掉背景再用門檻" not in [t for t, _c in r.actions], (r.doubt, r.text[:200])
+    r = a.func(Figure(), [It(I2, 500 * I2 + rng.normal(0, 0.15e-6, I2.shape))], p)
+    assert r.doubt or not r.cards, ("整張都是正常態，不能當成 Ic", r.cards, r.doubt)
+    for name in ("ic_overlay", "dynes_fulton", "ic_vs_gate"):
+        q = next(q for q in reg[name].params if q.key in ("thr", "thr_uV"))
+        assert q.default == 0 and "0 = 自動" in q.label, name
+    return f"24 種假資料：自動門檻最差 {worst:.0%}（以前固定 0.5 mV 最差 {old:.0%}）；不可信的結果卡會標"
+
+
 def check_empty_run():
     """v2.149.0（使用者 2026-12-25 的錯誤記錄：選了正在量、還沒有點的 run）：曲線不能丟出 numpy 的英文錯誤；
     和有資料的一起選時，有資料的照畫、沒有的那一筆寫「還沒有資料點」；全部都沒有 → 一句看得懂的話。"""
@@ -5474,7 +5544,7 @@ def check_b0_fallback():
             return self.m
     a = next(x for lst in load_analyses().values() for x in lst if x.name == "色圖（量測值）+ 點擊切線")
     fig = Figure()
-    res = CM.value_map(fig, [It(640 * I2 + jump)], dict(defaults_for(a), shift=True))
+    res = CM.value_map(fig, [It(640 * I2 + jump)], dict(defaults_for(a), shift=True, b0_thr=0.5))
     assert "自動改用「斜率變化最大」" in res.text, res.text
     # lock-in 通道：標成交流振幅 V_ac（和直流 V–I、dV/dI 物理意義不同）
     assert "交流電壓振幅 V_ac" in res.text, res.text
@@ -5484,7 +5554,7 @@ def check_b0_fallback():
     from .analysis2d import switching as SW
     asw = next(x for lst in load_analyses().values() for x in lst if x.name == "切換電流 Ic vs B（磁場）")
     fig = Figure(figsize=(9, 6))
-    res = SW.switching(fig, [It(5000 * I2 + jump)], dict(defaults_for(asw), shift=True, check=True))
+    res = SW.switching(fig, [It(5000 * I2 + jump)], dict(defaults_for(asw), shift=True, check=True, thr=0.5))
     assert any(t.startswith("改用斜率") for t, _f in res.actions), res.actions
     ax3 = next(x for x in fig.axes if x.get_title().startswith("門檻檢查"))
     bgl = next(ln for ln in ax3.get_lines() if ln.get_label().startswith("背景 R"))
@@ -5696,10 +5766,10 @@ def check_bg_and_iac():
         def map2d(self):
             return self.m
     asw = next(x for lst in load_analyses().values() for x in lst if x.name == "切換電流 Ic vs B（磁場）")
-    res = SW.switching(Figure(figsize=(9, 6)), [It(V)], dict(defaults_for(asw), shift=False, check=True))
-    assert [t for t, _f in res.actions][:1] == ["扣掉背景再用門檻"], res.actions
+    res = SW.switching(Figure(figsize=(9, 6)), [It(V)], dict(defaults_for(asw), shift=False, check=True, thr=0.5))
+    assert [t for t, _f in res.actions][:2] == ["門檻改成自動", "扣掉背景再用門檻"], res.actions
     fig = Figure(figsize=(9, 6))
-    res = SW.switching(fig, [It(V)], dict(defaults_for(asw), shift=False, check=True, bg_sub=True))
+    res = SW.switching(fig, [It(V)], dict(defaults_for(asw), shift=False, check=True, bg_sub=True, thr=0.5))
     assert "扣掉每一列低電流的背景" in res.text and [t for t, _c in res.actions] == ["✎ 判斷錯了…"], (res.text, res.actions)      # 除了更正判斷的那顆，沒有要處理的
     ax3 = next(x for x in fig.axes if x.get_title().startswith("門檻檢查"))
     assert "已扣背景" in ax3.get_title(), ax3.get_title()
@@ -5768,7 +5838,7 @@ def check_bg_everywhere():
     notes = {}
     for bg in (False, True):
         fig = Figure(figsize=(9, 6))
-        res = CM.value_map(fig, [It(9)], dict(defaults_for(an[pages[0]]), shift=True, bg_sub=bg, cut=False))
+        res = CM.value_map(fig, [It(9)], dict(defaults_for(an[pages[0]]), shift=True, bg_sub=bg, cut=False, b0_thr=0.5))
         notes[bg] = res.text
         num, unit = res.text.split("B₀ = ")[1].split()[:2] if "B₀ = " in res.text else ("nan", "μT")
         b0 = float(num) * {"μT": 1e-6, "mT": 1e-3, "T": 1.0}.get(unit[:2].rstrip("（"), 1e-6)
@@ -5797,7 +5867,7 @@ def check_bg_everywhere():
     try:
         RG.HIDDEN_PARAMS.add("bg_sub")
         assert not C.bg_on({"bg_sub": True}) and RG.is_hidden(next(q for q in an[pages[0]].params if q.key == "bg_sub"))
-        res = CM.value_map(Figure(figsize=(9, 6)), [It(9)], dict(defaults_for(an[pages[0]]), shift=True, bg_sub=True, cut=False))
+        res = CM.value_map(Figure(figsize=(9, 6)), [It(9)], dict(defaults_for(an[pages[0]]), shift=True, bg_sub=True, cut=False, b0_thr=0.5))
         assert "自動改用" in res.text, res.text[:300]
         res = IO.ic_overlay(Figure(figsize=(9, 6)), [It(1), It(2)], dict(po, bg_sub=True))
         assert "已扣背景" not in res.text and "扣掉背景再用門檻" not in [t for t, _f in res.actions], res.actions
@@ -12550,6 +12620,50 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 app.undo()
                 _plot_done()
                 assert not _SD40.to_store() and app.fig.axes[0].get_ylim() == _y162, "Ctrl+Z 回到自動判斷"
+                # v2.163.0：改過判斷的是哪幾筆（清單右鍵、滑鼠提示）、一次回到自動；不可信的結果卡；圖放大
+                assert _SU40.add_run_menu(app, _WB40.tk.Menu(app.root), [_rid162]) is None, "沒有改過的不多一項"
+                _SU40.change(app, "side", [_rid162], "both")
+                _SU40.change(app, "sym", [_rid162], "diff")
+                assert "✎ 判斷是你改的：兩邊都畫、兩邊不對稱" in str(app._row_tip_text(str(_rid162)))
+                _mm163 = _WB40.tk.Menu(app.root, tearoff=0)
+                assert _SU40.add_run_menu(app, _mm163, [_rid162]).index("end") == 2 and "（1 筆）" in _mm163.entrycget(0, "label")
+                _mm163.destroy()
+                assert _SU40.select(app) == 1 and _SU40.clear(app, [_rid162]) == 1 and not _SU40.fixed_runs()
+                app.undo()
+                assert _SU40.fixed_runs() == [_rid162], "一次 Ctrl+Z 回來"
+                app.undo()
+                app.undo()
+                _plot_done()
+                _tiny163 = lambda: app.ui_simple() or getattr(app, "_icons_tiny", False)      # noqa: E731
+                _walk163 = lambda w_: [w_] + [x_ for c_ in w_.winfo_children() for x_ in _walk163(c_)]      # noqa: E731
+                _keep163 = {k_: app.gui_settings.get(k_) for k_ in ("cards_open", "big_plot", "left_rail")}
+                _work163 = _WB40.is_open(app, "proc")
+                app._toggle_work("proc", False)                    # 「處理」那一列開著時不顯示結果卡
+                try:
+                    app.gui_settings["cards_open"] = True
+                    app._show_cards([("Ic+ 最大", "5.9 μA"), ("ΔB", "3 mT")], {"Ic+ 最大": "落在電流掃描範圍的邊上"})
+                    _txt163 = [w_.cget("text") for w_ in _walk163(app.cards_row) if w_.winfo_class() == "Label"]
+                    assert "Ic+ 最大（不可信）" in _txt163 and "ΔB" in _txt163 and any(t_.startswith("⚠ 落在") for t_ in _txt163), _txt163
+                    app.gui_settings["cards_open"] = False
+                    app._relayout_head()
+                    assert "⚠ 5.9 μA" in app._compact_lab.cget("text") and "不可信" in app._compact_lab.cget("text"), app._compact_lab.cget("text")
+                    _rail163 = app._left_rail
+                    assert app.set_big_plot(False) is False and not app._left_rail and (_tiny163() or any("⤢ 圖放大" in t_ and not t_.startswith("✓") for t_, _f in app._menu_items("view")))
+                    app.toggle_left_rail()
+                    app.toggle_left_rail()                         # 自己展開的：視窗再窄也不自動縮
+                    assert app.auto_width(width=900) in ("", "mid") and not app._left_rail, "自己按 » 展開的要照他的"
+                    app.set_big_plot(True)
+                    assert "left_rail" not in app.gui_settings and (_tiny163() or any(t_.startswith("✓ ⤢ 圖放大") for t_, _f in app._menu_items("view")))
+                    app._auto_rail = False
+                    app._set_left_rail(_rail163)
+                    root.update()
+                finally:
+                    for k_, v_ in _keep163.items():
+                        app.gui_settings.pop(k_, None) if v_ is None else app.gui_settings.__setitem__(k_, v_)
+                    app._cards_sig = None
+                    app._show_cards(getattr(app.result, "cards", None) or [], getattr(app.result, "doubt", None))
+                    app._relayout_head()
+                    app._toggle_work("proc", _work163)
             finally:
                 from .core import repair as _RP40
                 _RP40.clear()
@@ -14951,6 +15065,7 @@ def main(gui=True, log=print, only=None):
         rep.check("再處理：上下掃比較、降溫曲線（來回掃、R(T)）", check_postproc_sweeps)
         rep.check("畫哪一邊的電流：自動看哪一邊隨磁場有變化", check_which_side)
         rep.check("兩邊對不對稱、Ic 平的那邊提示、1D 溫度系列畫哪一邊", check_side_symmetry)
+        rep.check("Ic 的電壓門檻自動定、不可信的結果卡標出來", check_auto_threshold)
         rep.check("log₁₀ 永遠最後取（每個功能：先微分再 log、不會出現 dlog）", check_log_last)
         rep.check("整套測試開始前先看電腦現在快不快（只提醒）", check_speed_note)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)

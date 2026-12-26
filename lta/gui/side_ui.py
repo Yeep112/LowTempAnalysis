@@ -71,3 +71,57 @@ def popup(app, run_ids, fast_sym="I"):
         except tk.TclError:
             _swallowed()
     return m
+
+
+# ---------------------------------------------------------------- v2.163.0：改過判斷的是哪幾筆
+NAMES = {"pos": "只畫 I > 0", "neg": "只畫 I < 0", "both": "兩邊都畫", "same": "兩邊對稱", "diff": "兩邊不對稱", "none": "不寫對不對稱"}
+
+
+def fixed_runs():
+    return sorted(set(SD.FIX["side"]) | set(SD.FIX["sym"]))
+
+
+def describe(run_id):
+    """這一筆改過什麼（沒改過 = ""）。"""
+    return "、".join(NAMES[v] for v in (SD.FIX["side"].get(int(run_id)), SD.FIX["sym"].get(int(run_id))) if v)
+
+
+def clear(app, run_ids):
+    """這幾筆全部回到自動判斷（一次 Ctrl+Z 就回來）。回傳幾筆。"""
+    ids = [int(r) for r in run_ids if describe(r)]
+    old = _now()
+    for what in SD.FIX:
+        SD.set_fix(what, ids, None)
+    if ids:
+        app._push_history([("__side__", "", "", old, _now())])
+        app._save_per_run()
+        app.status(f"{len(ids)} 筆回到自動判斷（Ctrl+Z 復原）", "ok")
+        if app.tree.selection():
+            app._schedule_plot(30)
+    return len(ids)
+
+
+def select(app):
+    """在清單選出改過判斷的（被篩選藏起來的不算）。回傳選了幾筆。"""
+    ids = fixed_runs()
+    shown = [str(r) for r in ids if app.tree.exists(str(r))]
+    if shown:
+        app.tree.selection_set(shown)
+        app.tree.see(shown[0])
+    app.status(f"改過判斷的有 {len(ids)} 筆" + (f"，清單上看得到 {len(shown)} 筆（其他的在別的圖種類，或被篩選藏起來）" if len(shown) < len(ids) else "，已選起來"), "info")
+    return len(shown)
+
+
+def add_run_menu(app, m, ids):
+    """run 清單右鍵：有改過的才多這一項。"""
+    every = fixed_runs()
+    if not every:
+        return None
+    mine = [r for r in ids if describe(r)]
+    sub = tk.Menu(m, tearoff=0)
+    sub.add_command(label="在清單選出來", command=lambda: select(app))
+    if mine:
+        sub.add_command(label=f"選的這 {len(mine)} 筆回到自動判斷", command=lambda: clear(app, mine))
+    sub.add_command(label=f"全部 {len(every)} 筆回到自動判斷", command=lambda: clear(app, every))
+    m.add_cascade(label=f"✎ 改過判斷的（{len(every)} 筆）", menu=sub)
+    return sub

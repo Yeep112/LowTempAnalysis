@@ -550,6 +550,10 @@ class RunsMixin:
             lines.append("⚠ " + warn)
         for h_ in self.run_health(r):                       # v2.81.0：資料體檢
             lines.append("△ " + h_)
+        from . import side_ui as _SIDE
+        fixed_ = _SIDE.describe(r.run_id)                    # v2.163.0：「✎ 判斷錯了…」改過的
+        if fixed_:
+            lines.append("✎ 判斷是你改的：" + fixed_)
         ru = getattr(r, "raw_units", None) or {}
         if ru:                                              # v2.92.0：資料庫存的是 nA、μV…，軟體換成 SI 算
             lines.append("⇄ 資料庫存的單位：" + "、".join(f"{M.plain(M.symbol(n, r.units.get(n, '')))} {u}" for n, u in ru.items())

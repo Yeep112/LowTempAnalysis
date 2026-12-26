@@ -67,7 +67,7 @@ def uses_threshold(method):
     return not is_slope_method(method) and method != IC_EDGE_M
 
 
-def ic_find_params(default_method=None, default_thr=0.5, edge=True, thr_old=(), tip_bg=""):
+def ic_find_params(default_method=None, edge=True, thr_old=(), tip_bg=""):
     """「切換電流怎麼找」：判斷方式、門檻、斜率法的點數 / 平滑、扣背景；所有找 Ic 的頁共用同一個值（shared）。
     edge=True：多一個「描邊」（和「描出 Ic 邊界」同一套，描邊的參數另外放）。thr_old：門檻以前的 key（例如 J(x) 的 df_thr）。"""
     from ..core.registry import P
@@ -79,9 +79,10 @@ def ic_find_params(default_method=None, default_thr=0.5, edge=True, thr_old=(), 
     return [
         P("ic_method", "切換電流怎麼判斷", default_method or IC_METHODS[0], ch, tip=tip, section=IC_SECTION,
           shared=True),
-        P("thr", "切換門檻 |V − V(0)| (mV)", float(default_thr), section=IC_SECTION, shared=True,
+        P("thr", "切換門檻 |V − V(0)|（mV，0 = 自動）", 0.0, section=IC_SECTION, shared=True,
           old_keys=tuple(thr_old), active=lambda p: uses_threshold(p.get("ic_method")), needs="判斷方式選「電壓門檻」",
-          tip="電壓離開 V(0) 超過這個值就算切換；訊號是 μV 等級時改小，或改用「斜率變化最大」"),
+          tip="電壓離開 V(0) 超過這個值就算切換。0 = 自動：雜訊的 5 倍，或正常態電壓的 5 %，取大的；超導段有共同的背景電阻會先扣掉。"
+              "用了多少寫在文字結果；想自己定就填數字，或在門檻檢查那張圖拖曳虛線"),
         P("ic_win", "斜率法：前後各比較幾點的平均斜率（1 = notebook 原本做法）", 5, section=IC_SECTION, shared=True,
           active=slope, needs="判斷方式選「斜率變化最大」", tip=IC_WIN_TIP),
         P("ic_smooth", "斜率法：先平滑 V（點數，0 = 不平滑）", 0, raw=0, tag="平滑 V {v}", section=IC_SECTION, shared=True,
@@ -425,14 +426,14 @@ def current_unit(values):
     return 1e-12, "pA"
 
 
-def find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None, info=None, bg=False):
+def find_B0(B, I, V, threshold_mV=0, search_mT=None, method=None, smooth=0, window=None, info=None, bg=False):
     """正向切換電流最大的慢軸位置。B, I, V 為 SI 的 (N_slow, N_fast) 陣列。
     method：IC_METHODS 之一（預設電壓門檻）。回傳 (B0 [SI], Ic_peak [A], 每列的 Ic)（有快取）。
     電壓門檻用不了時（訊號只有 μV、或超導那段就有背景電阻，|V| 到不了門檻 / 一開始就超過）自動改用斜率變化最大；
     info（dict）會填 "how"（"門檻" / "斜率" / "斜率（自動改用）"）與 "why"（為什麼改用）。"""
     slope = is_slope_method(method)
     try:
-        key = ("b0", _fingerprint(B, I, V), 0.0 if slope else float(threshold_mV),
+        key = ("b0", _fingerprint(B, I, V), 0.0 if slope else float(threshold_mV or 0),
                tuple(search_mT) if search_mT else None, slope, int(smooth or 0), int(window or 0),
                bool(bg) and not slope)
     except Exception:
@@ -644,6 +645,144 @@ def voltage_noise(V):
     return float(np.median(out)) if out else np.nan
 
 
+AUTO_K, AUTO_FRAC = 5.0, 0.05     # 自動門檻 = max(5σ, 正常態電壓的 5 %)：編的資料試過 3～6 %，5 % 最壞的情況最好
+
+
+def _looks_ohmic(rows, thr, top):
+    """整張都像一條直線（低電流就有和正常態差不多的電阻）：沒有超導，門檻找到的不是切換。"""
+    lo, hi = [], []
+    for x, y in rows:
+        near = np.argsort(np.abs(x))[:max(6, int((np.abs(x) <= 0.25 * top).sum()))]
+        far = np.abs(x) >= 0.6 * top
+        if np.ptp(x[near]) > 0 and far.sum() >= 4:
+            lo.append(abs(np.polyfit(x[near], y[near], 1)[0]))
+            hi.append(np.median(np.abs(y[far]) / np.abs(x[far])))
+    return bool(lo) and np.percentile(lo, 25) > 0.7 * np.median(hi)
+
+
+def auto_threshold(I, V, background=True):
+    """v2.163.0：電壓門檻照資料決定（以前固定 0.5 mV：正常態電壓只有 0.5～1 mV 的樣品，Ic 會差一倍以上）。
+    → dict(thr [V], R=超導段共同的背景電阻 [Ω]（0 = 沒有）, noise=σ [V], vn=正常態的電壓 [V], by="noise"／"size")，算不出來 → None。
+    背景：低電流斜率最小的那一群列（還在超導的）；扣完看不到切換的不扣（整張都是正常態，ohmic=True）。一張圖扣同一個 R，
+    比每一列各自擬合穩（谷底那幾列的低電流段已經不超導了，各自擬合會扣錯）。"""
+    I, V = np.asarray(I, float), np.asarray(V, float)
+    if I.ndim != 2 or I.shape[1] < 12:
+        return None
+
+    def make():
+        r = np.arange(0, len(I), max(1, len(I) // 150))
+        top = float(np.nanmax(np.abs(I)))
+        rows, d2 = [], []
+        for k in r:
+            ok = np.isfinite(I[k]) & np.isfinite(V[k])
+            x, y = I[k][ok], V[k][ok]
+            if len(x) >= 12 and top > 0:
+                o = np.argsort(x, kind="stable")
+                x, y = x[o], y[o]
+                d2.append(np.median(np.abs(np.diff(y, 2))))
+                rows.append((x, y - y[int(np.argmin(np.abs(x)))]))
+        if len(rows) < 3:
+            return None
+        noise = 1.4826 * float(np.median(d2)) / np.sqrt(6)
+
+        def level(R):
+            """扣掉 R 之後：正常態（|I| 最大的兩成）的電壓、自動門檻。"""
+            v = [np.median(np.abs((y - R * x)[np.abs(x) >= 0.8 * top])) for x, y in rows if (np.abs(x) >= 0.8 * top).any()]
+            vn = float(np.median(v)) if v else 0.0
+            return vn, max(AUTO_K * noise, AUTO_FRAC * vn)
+        R = 0.0
+        vn, thr = level(0.0)
+        if background:
+            lows, ses = [], []
+            for x, y in rows:
+                near = np.argsort(np.abs(x))[:max(6, int((np.abs(x) <= 0.1 * top).sum()))]
+                if np.ptp(x[near]) > 0:
+                    lows.append(np.polyfit(x[near], y[near], 1)[0])
+                    ses.append(noise / (np.std(x[near]) * np.sqrt(len(near))))
+            if len(lows) >= 3:
+                lows, se = np.array(lows), float(np.median(ses))
+                cut = np.percentile(lows, 10) + 3 * se + 0.02 * abs(np.percentile(lows, 10))
+                R1 = float(np.median(lows[lows <= cut]))              # 斜率最小的那一群 = 還在超導的列
+                if R1 > 0:
+                    _v, t1 = level(R1)                                # 用找到的切換點把背景擬合準一點（低電流那幾點太少）
+                    fits = []
+                    for x, y in rows:
+                        z = np.abs(y - R1 * x) > max(t1, AUTO_K * noise)
+                        lim = float(np.min(np.abs(x[z]))) if z.any() else top
+                        m = np.abs(x) <= 0.6 * lim
+                        if m.sum() >= 6 and lim >= 0.15 * top:
+                            fits.append(np.polyfit(x[m], y[m], 1)[0])
+                    R1 = float(np.median(fits)) if len(fits) >= 3 else R1
+                v1, t1 = level(R1)
+                # 背景真的會影響門檻（掃到底時超過門檻的一半），而且扣完還看得到切換（不是整張都是正常態的直線）
+                if R1 * top > 0.5 * thr and v1 >= 10 * noise:
+                    R, vn, thr = R1, v1, t1
+        if not thr > 0:
+            return None
+        return dict(thr=thr, R=R, noise=noise, vn=vn, by="noise" if AUTO_K * noise > AUTO_FRAC * vn else "size",
+                    ohmic=bool(background and not R and _looks_ohmic(rows, thr, top)))
+    try:
+        return _cached(("autothr", _fingerprint(I, V), bool(background)), make)
+    except Exception:
+        return make()
+
+
+def resolve_threshold(value, I, V, scale=1e-3, bg=False, default=5e-4):
+    """參數的門檻（0、空白 = 自動）→ (門檻 [V], 拿去判斷的 V, 自動的結果或 None)。自動時順便扣掉共同的背景（勾了「扣背景」、或把它隱藏的不扣）。"""
+    try:
+        t = float(value or 0)
+    except (TypeError, ValueError):
+        t = 0.0
+    if t > 0:
+        return t * scale, V, None
+    from ..core.registry import HIDDEN_PARAMS
+    got = auto_threshold(I, V, background=not bg and "bg_sub" not in HIDDEN_PARAMS)
+    if not got:
+        return default, V, None
+    return got["thr"], (np.asarray(V, float) - got["R"] * np.asarray(I, float) if got["R"] else V), got
+
+
+def bg_known(got):
+    """自動門檻已經看過有沒有共同的背景（有就扣掉了）：不用再提醒背景電阻。使用者把「扣背景」隱藏的照舊提醒。"""
+    from ..core.registry import HIDDEN_PARAMS
+    return bool(got) and not got.get("ohmic") and "bg_sub" not in HIDDEN_PARAMS
+
+
+def too_high_reason(I, V, thr):
+    """自己填的門檻比這筆資料該用的大很多（4 倍以上）→ 直接說門檻太高；不然 ""。
+    沒有這個判斷時，門檻太高也會被說成「有背景電阻」（低電流段取到正常態去了），原因是錯的。"""
+    got = auto_threshold(I, V)
+    if not got or got["ohmic"] or got["R"] or thr <= 4 * got["thr"]:
+        return ""
+    volt = lambda x: f"{x * 1e3:.3g} mV" if x >= 1e-3 else f"{x * 1e6:.3g} μV"      # noqa: E731
+    return f"門檻 {volt(thr)} 太高（照這筆資料的雜訊和電壓，大約 {volt(got['thr'])} 就夠）：量到的是正常態電壓碰到門檻的電流，不是切換"
+
+
+def ic_doubt(I, Icp, Icn=None, why="", note="", rows=()):
+    """Ic 那幾張結果卡能不能信（v2.163.0）→ {卡片名稱: 原因}。why：門檻法用不了；note、rows：門檻太高／貼著雜訊的列。"""
+    out = {}
+    top = float(np.nanmax(np.abs(I))) if np.size(I) else np.nan
+    for name, ic in (("Ic+ 最大", Icp), ("|Ic−| 最大", Icn)):
+        if ic is None or not np.isfinite(ic).any():
+            continue
+        k = int(np.nanargmax(ic))
+        if why:
+            out[name] = why
+        elif float(ic[k]) >= 0.97 * top:
+            out[name] = "落在電流掃描範圍的邊上：真正的 Ic 可能更大，或根本不是切換"
+        elif note and (k in set(int(r) for r in rows) or len(rows) > 0.5 * len(ic)):
+            out[name] = "這幾列量到的是電壓碰到門檻的電流，不是切換"
+    return out
+
+
+def auto_threshold_text(got):
+    """「自動 25.5 μV（正常態電壓的 5 %）」那一段。"""
+    def volt(x):
+        return f"{x * 1e3:.3g} mV" if x >= 1e-3 else f"{x * 1e6:.3g} μV"
+    why = "雜訊 σ 的 5 倍" if got["by"] == "noise" else f"正常態電壓 {volt(got['vn'])} 的 5 %"
+    return f"自動 {volt(got['thr'])}（{why}）" + (f"，已扣掉超導段共同的背景 R = {got['R']:.3g} Ω" if got["R"] else "")
+
+
 THR_MOVED = 0.8          # 門檻減半，Ic 剩不到這個比例 = 這一列的 Ic 是跟著門檻走的
 THR_NOISE = 8.0          # 建議的門檻至少是電壓雜訊的幾倍
 THR_SIZE = 0.05          # 少掉的量至少是最大 Ic 的這個比例才算（只有剛好在谷底的那幾列差一點點：不提）
@@ -797,12 +936,16 @@ def hollow_points(ax, x, ys, rows, colors):
             first = False
 
 
-def _find_B0(B, I, V, threshold_mV=0.5, search_mT=None, method=None, smooth=0, window=None, bg=False):
+def _find_B0(B, I, V, threshold_mV=0, search_mT=None, method=None, smooth=0, window=None, bg=False):
     B_list = B[:, 0]
-    Ic = np.array([ic_of(I[k], V[k], method, threshold_mV * 1e-3, smooth, window, 0, bg) for k in range(len(B_list))])
+    if is_slope_method(method):
+        thr_ = 5e-4
+    else:                                                # v2.163.0：門檻 0 = 自動
+        thr_, V, _auto = resolve_threshold(threshold_mV, I, V, bg=bg)
+    Ic = np.array([ic_of(I[k], V[k], method, thr_, smooth, window, 0, bg) for k in range(len(B_list))])
     how = {"how": "斜率" if is_slope_method(method) else ("門檻（扣背景）" if bg else "門檻"), "why": ""}
     if not is_slope_method(method):
-        why = threshold_unusable(I, V, Ic, threshold_mV * 1e-3, bg)
+        why = threshold_unusable(I, V, Ic, thr_, bg or bg_known(_auto))
         if why:
             Ic2 = np.array([slope_change_current(I[k], V[k], smooth, window=window) for k in range(len(B_list))])
             if np.isfinite(Ic2).sum() >= max(3, np.isfinite(Ic).sum()):
@@ -866,7 +1009,7 @@ LOCKIN_VAC_NOTE = ("量測值是 lock-in 量到的交流電壓振幅 V_ac（不�
 X0_PARAM_LABEL = "X 軸平移：原點設在（慢軸單位，例如 mT；空白 = 磁場自動找 B₀、其他不平移）"
 
 
-def load_view(it, shift=False, threshold_mV=0.5, manual=None, method=None, smooth=0, window=None, bg=False,
+def load_view(it, shift=False, threshold_mV=0, manual=None, method=None, smooth=0, window=None, bg=False,
               cross=None):
     """讀一筆 2D 資料並縮放。
     manual：手動原點（慢軸顯示單位，例如 7.8 mT），有填就用它（任何 2D 資料都可以）；

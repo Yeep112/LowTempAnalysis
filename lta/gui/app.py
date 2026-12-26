@@ -1148,6 +1148,29 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     # ---------------------------------------------------------------- v2.80.0：欄寬照視窗寬度自動調整
     PLOT_MIN_FRAC = 0.5          # 圖至少佔視窗寬度的一半
+    PLOT_BIG_FRAC = 0.6          # v2.163.0「⤢ 圖放大」（預設開）：至少六成 → 1600、1920 寬的螢幕左欄也會縮成圖示
+
+    def big_plot(self):
+        return bool(self.gui_settings.get("big_plot", True))
+
+    def set_big_plot(self, on=None):
+        """「畫面 ▾ → ⤢ 圖放大」：開 = 左欄縮成圖示、視窗不高時結果卡收成一行；關 = 回到以前的樣子。"""
+        on = (not self.big_plot()) if on is None else bool(on)
+        self.gui_settings["big_plot"] = on
+        self.gui_settings.pop("left_rail", None)                 # 以前自己收過、展開過左欄的：照這次按的
+        ST.save_settings(self.gui_settings)
+        if getattr(self, "_focus", None):
+            self.toggle_focus()
+        if on:
+            self.auto_width()
+        elif self._left_rail:
+            self._auto_rail = False
+            self._set_left_rail(False)
+        self._compact_auto_last = None
+        self._relayout_head()
+        self._schedule_layout()
+        self.status("圖放大：左欄縮成圖示（按 » 展開）" if on else "回到原本的大小：左欄展開；窄的視窗還是會自動縮", "ok")
+        return on
 
     def _schedule_auto_width(self):
         if os.environ.get("LTA_SELFTEST") and not getattr(self, "_auto_width_test", False):
@@ -1176,9 +1199,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return ""
         if not W or W < 400 or not a or not b:
             return ""
-        want = int(W * self.PLOT_MIN_FRAC)
+        want = int(W * (self.PLOT_BIG_FRAC if self.big_plot() else self.PLOT_MIN_FRAC))
         done = ""
-        if W - b < want and not self._left_rail and not self.gui_settings.get("left_rail"):
+        # 自己按過「»」展開左欄的（left_rail 記成 False）：照你的，不再自動縮（v2.163.0；以前視窗一動又縮回去）
+        if W - b < want and not self._left_rail and "left_rail" not in self.gui_settings:
             self._set_left_rail(True)                     # 1) 左欄縮成圖示
             self._auto_rail = True
             done = "rail"
@@ -1198,7 +1222,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._main_paned.set_sash(1, nb)
                 done = (done + "+mid") if done else "mid"
         if done:
-            self.status("視窗比較窄：左欄先縮成圖示、中欄變窄，圖至少佔一半寬度（⚙ 設定 →「外觀」可以關掉；視窗變寬會展開回來）", "info")
+            self.status("左欄先縮成圖示、中欄變窄，讓圖大一點（按 » 展開，或「畫面 ▾」關掉「圖放大」）" if self.big_plot() else
+                        "視窗比較窄：左欄先縮成圖示、中欄變窄，圖至少佔一半寬度（⚙ 設定 →「外觀」可以關掉；視窗變寬會展開回來）", "info")
         return done
 
     # ---------------------------------------------------------------- v2.80.0：中欄「資料」「參數」一鍵放大
@@ -5389,6 +5414,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             items.append(("", None))
             if self.rows_side() or not getattr(self, "_icons_tiny", False):       # 圖已經很窄時放右邊只會更擠：不列（開著的還是列出來，才關得掉）
                 items.append((("✓ " if self.rows_side() else "") + "▤ 設定列放在圖的右邊（不把圖往下擠）", self.set_rows_side))
+            if not (self.ui_simple() or getattr(self, "_icons_tiny", False)):     # 選單已經很長時不放（⚙ 設定 → 外觀也有）
+                items.append((("✓ " if self.big_plot() else "") + "⤢ 圖放大（左欄縮成圖示、結果收成一行）", self.set_big_plot))
             if inside("focus"):
                 items.append(("⛶ 專注（只看圖）", self._icon_btns["focus"].invoke))
             items += [((("✓ " if getattr(self, "_undocked", False) else "") + "⧉ 圖拖出成獨立視窗（第二個螢幕）"), self.undock_figure),
@@ -9366,6 +9393,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                       command=lambda: self.select_same_group(ids[0]), state="normal" if len(grp) >= 2 else "disabled")
         m.add_command(label="🌡 同一組、只選某個溫度範圍…", command=lambda: self.ask_same_group_range(ids[0]),
                       state="normal" if len(grp) >= 2 else "disabled")
+        from . import side_ui as _SIDE
+        _SIDE.add_run_menu(self, m, ids)                       # v2.163.0：改過判斷的是哪幾筆、一次回到自動
         from ..core import spikes as _SPK
         n_sp = sum(_SPK.count(r_) for r_ in ids)
         if n_sp:
@@ -11888,7 +11917,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._layout_plot()
             self._cancel_idle_draw()                     # 前面排隊的重畫（畫到一半的圖）不要在下一行被畫出來
             self.root.update_idletasks()
-            self._show_cards([] if partial else (getattr(res, "cards", None) or []))
+            self._show_cards([] if partial else (getattr(res, "cards", None) or []), getattr(res, "doubt", None))
             self._refresh_panel_strip()
             workbar.refresh(self)
             if not partial:
@@ -11900,6 +11929,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._clear_bad_marks()
                 acts = [(t, (lambda f=f: f(self))) for t, f in (getattr(res, "actions", None) or [])]
                 acts += self._next_steps(a, [t for t, _f in acts])
+                if len(acts) > 1 and acts[0][0].startswith("✎ 判斷錯了"):      # 更正判斷的不佔第一顆（主色、收成一行時露出來的那顆）
+                    acts[0], acts[1] = acts[1], acts[0]
                 hints = self._hint_fixes(a, items)
                 self._show_fixes(hints + acts, keep=len(hints))
                 self._show_aux()                                            # v2.73.0「＋ 輔助」
@@ -12010,13 +12041,15 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         mcol = T.MODE_COLORS["2D"] if self.category == "2D" else T.MODE_COLORS.get(items[0].mode, T.MUTED)
         self.mode_chip.set(" · ".join(modes), fg="white", bg=mcol)
 
-    def _show_cards(self, cards):
-        """圖上方的結果卡：[(名稱, 數值文字), …]；點一下複製數值，右鍵複製「名稱 = 數值」。"""
+    def _show_cards(self, cards, doubt=None):
+        """圖上方的結果卡：[(名稱, 數值文字), …]；點一下複製數值，右鍵複製「名稱 = 數值」。
+        doubt（v2.163.0）：{名稱: 原因} = 這個數字不可信 → 灰色、細字、前面加 ⚠，原因寫在卡片下面那一行和提示。"""
         row = self.cards_row
-        sig = tuple((str(c[0]), str(c[1])) for c in cards[:6])
-        if sig == getattr(self, "_cards_sig", None):
+        bad = {str(k): str(v) for k, v in (doubt or {}).items()}
+        sig = tuple((str(c[0]), ("⚠ " if str(c[0]) in bad else "") + str(c[1])) for c in cards[:6])
+        if sig == getattr(self, "_cards_sig", None) and bad == getattr(self, "_cards_bad", {}):
             return
-        self._cards_sig = sig
+        self._cards_sig, self._cards_bad = sig, bad
         for w in row.winfo_children():
             w.destroy()
         self._cards_n = len(sig)
@@ -12030,18 +12063,21 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         for name, val in sig:
             from . import fx as _FX
             fancy = _FX.ON                                   # v2.141.0：像儀表的讀數 —— 名稱小小的在上面，數字大
-            card = tk.Frame(flow.group(), bg=acc["soft"], padx=T.px(12 if fancy else 7), pady=T.px(5 if fancy else 2), cursor="hand2")
+            why_not = bad.get(name, "")
+            soft = T.CHIP if why_not else acc["soft"]
+            card = tk.Frame(flow.group(), bg=soft, padx=T.px(12 if fancy else 7), pady=T.px(5 if fancy else 2), cursor="hand2")
             card.pack()
-            l1 = tk.Label(card, text=name, bg=acc["soft"], fg=T.MUTED, font=T.font(8), cursor="hand2", pady=0, bd=0)
+            l1 = tk.Label(card, text=name + ("（不可信）" if why_not else ""), bg=soft, fg=T.WARNING if why_not else T.MUTED, font=T.font(8), cursor="hand2", pady=0, bd=0)
             l1.pack(**(dict(anchor="w") if fancy else dict(side="left")))
-            l2 = tk.Label(card, text=val, bg=acc["soft"], fg=acc["text"], font=T.num(14, "bold") if fancy else T.font(10, "bold"), cursor="hand2", pady=0, bd=0)
+            l2 = tk.Label(card, text=val, bg=soft, fg=T.MUTED if why_not else acc["text"],
+                          font=(T.num(11) if fancy else T.font(10)) if why_not else (T.num(14, "bold") if fancy else T.font(10, "bold")), cursor="hand2", pady=0, bd=0)
             l2.pack(**(dict(anchor="w") if fancy else dict(side="left", padx=(T.px(4), 0))))
             round_box(card)
             for w in (card, l1, l2):
                 w.bind("<Button-1>", lambda e, v=val, n=name: self._copy_card(n, v, False))
                 w.bind("<Button-3>", lambda e, v=val, n=name: self._copy_card(n, v, True))
             why = _PL.term(name)                             # v2.137.0：符號的白話解釋
-            Tooltip(card, (why + "\n" if why else "") + f"點一下複製「{val}」· 右鍵複製「{name} = {val}」")
+            Tooltip(card, (f"⚠ 不可信：{why_not}\n" if why_not else "") + (why + "\n" if why else "") + f"點一下複製「{val}」· 右鍵複製「{name} = {val}」")
         tb = tk.Label(flow.group(), text="⧉ 表格", bg=T.CARD, fg=acc["text"], font=T.font(8), cursor="hand2")
         tb.pack()
         tb.bind("<Button-1>", lambda e: self.cards_menu(e.x_root, e.y_root))
@@ -12051,12 +12087,19 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         fold.bind("<Button-1>", lambda e: self.set_cards_open(False))
         Tooltip(fold, "提示、結果卡、一鍵按鈕收成一行，圖區多一點高度（矮螢幕預設收起；這個選擇會記住）")
         self._fold_lab = fold
+        shown = [bad[n] for n, _v in sig if n in bad]
+        if shown:                                            # 原因直接寫出來，不用滑過去才看得到
+            lab = tk.Label(row, text="⚠ " + shown[0], bg=T.CARD, fg=T.WARNING, font=T.font(9), anchor="w", justify="left")
+            lab.pack(fill="x")
+            lab.bind("<Configure>", lambda e, w=lab: w.configure(wraplength=max(e.width - 4, 80)) if w.winfo_exists() else None)
         self._relayout_head()
 
     def copy_cards(self, fmt="excel"):
         """v2.80.0：全部的結果卡複製成表格（excel / latex / markdown）。回傳複製的文字。"""
         from ..core import cardtable as CT
-        cards = [(str(c[0]), str(c[1])) for c in (getattr(self.result, "cards", None) or [])] if self.result else []
+        bad = getattr(self.result, "doubt", None) or {}
+        cards = [(str(c[0]) + ("（⚠ 不可信）" if c[0] in bad else ""), str(c[1]))
+                 for c in (getattr(self.result, "cards", None) or [])] if self.result else []
         if not cards:
             self.status("目前沒有結果卡可以複製", "warn")
             return ""
@@ -12350,7 +12393,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return True
         try:
             h = self.root.winfo_height()
-            return isinstance(h, int) and h > 200 and h / max(T.PX, 0.5) < 780
+            return isinstance(h, int) and h > 200 and h / max(T.PX, 0.5) < (960 if self.big_plot() else 780)
         except (tk.TclError, TypeError, ValueError):
             return False
 
@@ -12441,7 +12484,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._done_row.pack(fill="x", pady=(T.px(2), 0))
             if self.cards_compact():
                 sig = getattr(self, "_cards_sig", None) or ()
-                self._compact_lab.configure(text="▸ " + " · ".join(f"{n} {v}" for n, v in sig))
+                bad = getattr(self, "_cards_bad", None) or {}
+                why_not = next((bad[n] for n, _v in sig if n in bad), "")
+                self._compact_lab.configure(text="▸ " + " · ".join(f"{n} {v}" for n, v in sig) + (f"　不可信：{why_not}" if why_not else ""),
+                                            fg=T.WARNING if why_not else T.TEXT)
                 self._compact_fix.pack_forget()
                 acts = getattr(self, "_fix_list", None) or []
                 if acts:                                   # 第一個一鍵動作直接放在這一行，不用先展開

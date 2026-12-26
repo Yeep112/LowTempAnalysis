@@ -9,7 +9,7 @@ from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, I
                       current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
                       background_rows, background_jumps, compare_lines, shift_actions, before_label, B0_SECTION, cross_param, b0_status,
-                      SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, ic_find_params, uses_threshold)
+                      SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, ic_find_params, uses_threshold, resolve_threshold, auto_threshold_text, bg_known, ic_doubt, too_high_reason)
 from ..core.measurement import is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
@@ -24,7 +24,7 @@ def _edge_params():
           modes=("current_bias",), conditions=("field",), family="switching", params=sections({
               "fraun": FRAUN_SECTION, "fit_on": FRAUN_SECTION,
               "W_um": FRAUN_SECTION, "L_um": FRAUN_SECTION, "lo": FRAUN_SECTION, "hi": FRAUN_SECTION}, [
-    *ic_find_params(IC_METHODS[0], 0.5, tip_bg="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
+    *ic_find_params(IC_METHODS[0], tip_bg="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),
     *_edge_params(),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", False, raw=False, tag="B − B₀", section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
     P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}", section=B0_SECTION),
@@ -79,8 +79,11 @@ def switching(fig, items, p):
                       cross=p.get("cross_pct"))
     m = v.m
     I, V = m.fast.values, m.z.values                       # SI
-    thr = p["thr"] * 1e-3
     zo = 1 if pre_order(m) == 1 else 0                      # lock-in 的 dV/dI：直接找峰
+    thr, auto_thr, V_raw = float(p["thr"] or 0) * 1e-3 or 5e-4, None, V
+    if not slope and not zo:                                # v2.163.0：門檻 0 = 自動（同時畫有扣／沒扣的比較：不先扣共同的背景）
+        thr, V, auto_thr = resolve_threshold(p["thr"], I, V, bg=bg or bool(p.get("bg_compare")))
+    thr_text = auto_threshold_text(auto_thr) if auto_thr else f"{thr * 1e3:g} mV"
     if edge:
         Icp = np.asarray(edge_ex["p"], float)
         Icn = np.abs(np.asarray(edge_ex["n"], float)) if p["negative"] else np.full(len(Icp), np.nan)
@@ -92,7 +95,7 @@ def switching(fig, items, p):
         if found is not None:
             (Icp, Icn), slope, bg, method = found, True, False, IC_METHODS[1]
             top = float(np.nanmax(np.abs(np.asarray(V, float))))
-            auto = (f"⚠ 門檻 {p['thr']:g} mV 用不了（整張圖的電壓最大只有 {top * 1e3:.3g} mV）→ 這次自動改用「斜率變化最大」，參數沒有改；"
+            auto = (f"⚠ 門檻 {thr_text} 用不了（整張圖的電壓最大只有 {top * 1e3:.3g} mV）→ 這次自動改用「斜率變化最大」，參數沒有改；"
                     "前後看不出轉變的磁場沒有畫點")
     cs, cu = current_unit(np.concatenate([Icp, Icn]))       # Ic 的顯示單位（μA / nA …）
     S = v.s_axis
@@ -177,7 +180,7 @@ def switching(fig, items, p):
     ax2.legend(fontsize=8)
     r_text, r_cards, r_export = [], [], {}
     if axR is not None:
-        r_text, r_cards = _background_R(axR, ax2, S, o, I, V, Icp, Icn, thr, sm, win, bool(p["negative"]), bg, cs,
+        r_text, r_cards = _background_R(axR, ax2, S, o, I, V_raw, Icp, Icn, thr, sm, win, bool(p["negative"]), bg, cs,
                                         ln_p, ln_n, v, r_export)
     extra = []
     if p["negative"] and p.get("diode", True):
@@ -185,7 +188,7 @@ def switching(fig, items, p):
     on_click = None
     if ax3 is not None:
         on_click = _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, (pts_p, pts_n, ln_p, ln_n, o, cs),
-                                    method, sm, win, bg and not zo, alt_lines)
+                                    method, sm, win, bg and not zo, alt_lines, bool(auto_thr and auto_thr["R"]))
     lines = [v.note] if v.note else []
     side_act = []
     if p["negative"]:                                       # v2.162.0：有一邊是平的／兩邊對不對稱，提示一句（線照畫）
@@ -201,7 +204,7 @@ def switching(fig, items, p):
     else:
         lines.append(f"判斷方式：{method}" + (f"（前後各 {win} 點" + (f"、平滑 {sm} 點" if sm >= 3 else "") + "）"
                                           if slope else "")
-                 + ("" if slope else f"，門檻 {p['thr']:g} mV" + ("，先扣掉每一列低電流的背景 V = R·I" if bg else "")))
+                 + ("" if slope else f"，門檻 {thr_text}" + ("，先扣掉每一列低電流的背景 V = R·I" if bg else "")))
     if auto:
         lines.append(auto)
     if np.isfinite(Icp).any():
@@ -211,14 +214,21 @@ def switching(fig, items, p):
         k = int(np.nanargmax(Icn))
         lines.append(f"|Ic−| 最大 {fmt_current(Icn[k])} @ {v.s_label} = {S[k]:+.4g}")
     actions = []
+    doubt = ic_doubt(I, Icp, Icn if p["negative"] else None)          # 上面的大數字能不能信（v2.163.0）
     if auto:
         actions.append(("固定用斜率變化最大", lambda app: app.set_params({"ic_method": IC_METHODS[1]},
                                                                  "切換電流的判斷方式固定用「斜率變化最大」（Ctrl+Z 復原）")))
     if not slope and not zo:
-        why = threshold_unusable(I, V, Icp, thr, bg)
+        why = threshold_unusable(I, V, Icp, thr, bg or bg_known(auto_thr))
+        high = too_high_reason(I, V, thr) if why and not auto_thr and not bg else ""
+        doubt = ic_doubt(I, Icp, Icn if p["negative"] else None, why=high or why)
+        if why and not auto_thr:
+            actions.append(("門檻改成自動", lambda app: app.set_params({"thr": "0"}, "切換門檻改成自動（照雜訊和電壓定；Ctrl+Z 復原）")))
         if why:                                            # 門檻法不適合這筆（μV 訊號、超導段有背景電阻）→ 一鍵改法
             from ..core.registry import HIDDEN_PARAMS
-            if "背景電阻" in why and not bg and "bg_sub" not in HIDDEN_PARAMS:      # 使用者隱藏了扣背景就不推薦
+            if high:
+                lines.append(f"⚠ {high}：按「門檻改成自動」")
+            elif "背景電阻" in why and not bg and "bg_sub" not in HIDDEN_PARAMS:      # 使用者隱藏了扣背景就不推薦
                 lines.append(f"⚠ {why}：可以「扣掉背景 V = R·I 再用門檻」，或改用「斜率變化最大」（不用門檻）")
                 actions.append(("扣掉背景再用門檻", lambda app: app.set_params({"bg_sub": True},
                                                                          "切換電流：先扣掉低電流的背景 V = R·I 再用門檻（Ctrl+Z 復原）")))
@@ -227,11 +237,14 @@ def switching(fig, items, p):
             actions.append(("改用斜率變化最大", lambda app: app.set_params({"ic_method": IC_METHODS[1]},
                                                                       "切換電流的判斷方式改成「斜率變化最大」（Ctrl+Z 復原）")))
         elif not auto:                                     # v2.150.0：門檻設太高（Ic 小的地方量到的是 V = R·I 碰到門檻的電流）→ 提醒＋一鍵改
-            note, act, hrows = threshold_check(I, V, Icp, Icn, p["thr"], sm, bool(p["negative"]), win, bg)
+            note, act, hrows = threshold_check(I, V, Icp, Icn, thr * 1e3, sm, bool(p["negative"]), win, bg)
+            if auto_thr and act:                           # 自動的門檻已經照雜訊、電壓定好了：不再建議更低的
+                note, act, hrows = "", None, []
+            doubt = ic_doubt(I, Icp, Icn if p["negative"] else None, note=note, rows=hrows)
             if note:
                 lines.append(note + ("（右上圖空心的點）；不想管門檻可以改用「斜率變化最大」" if act else "（右上圖空心的點）"))
                 if act:
-                    actions.append(act)
+                    actions += [("門檻改成自動", lambda app: app.set_params({"thr": "0"}, "切換門檻改成自動（照雜訊和電壓定；Ctrl+Z 復原）")), act]
                 hollow_points(ax2, S, [Icp / cs, (Icn / cs) if ln_n is not None else None], hrows,
                               [ln_p.get_color(), ln_n.get_color() if ln_n is not None else "C1"])
                 if ax2.get_legend() is not None:
@@ -239,7 +252,7 @@ def switching(fig, items, p):
     if not np.isfinite(Icp).any():
         lines.append("找不到切換點：" + ("描邊沒有描到（到「描出 Ic 邊界」看哪裡描不到、調「描邊」的設定）" if edge else
                                          "每一列正電流的點太少" if slope else
-                                         f"門檻 {p['thr']:g} mV 可能太大（訊號是 μV 等級時改小，或改用「斜率變化最大」）"))
+                                         f"門檻 {thr_text} 可能太大（門檻填 0 = 自動，或改用「斜率變化最大」）"))
     lines += cmp_text + r_text + extra
     cards = []
     if np.isfinite(Icp).any():
@@ -263,9 +276,15 @@ def switching(fig, items, p):
         fl, fc, span = _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs, cu, fits)
         lines += [""] + fl
         cards = cards[:1] + fc
+        r2 = fits[0].get("r2", np.nan) if fits else np.nan
+        for name, _v in fc:
+            if doubt:
+                doubt[name] = "用的 Ic 不可信：" + next(iter(doubt.values()))
+            elif np.isfinite(r2) and r2 < 0.5:
+                doubt[name] = f"Fraunhofer 擬合不起來（R² = {r2:.2g}）"
         hint = ("Shift + 拖曳右上的 Ic 圖：只擬合那一段（Shift + 右鍵清除）· " + hint) if span else hint
     cards += r_cards                                         # 背景 R 的卡片放最後（Fraunhofer 會換掉前面的卡片）
-    return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, span=span, fits=fits,
+    return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, doubt=doubt, span=span, fits=fits,
                   actions=actions + side_act + shift_actions(v), section_status=b0_status(v))
 
 
@@ -390,8 +409,9 @@ def _background_R(axR, ax2, S, o, I, V, Icp, Icn, thr, sm, win, negative, bg, cs
 
 
 def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=None, sm=0, win=None, bg_sub=False,
-                     alt_lines=None):
-    """右下：某一列的 V–I，虛線 = V(0) ± 門檻；拖曳虛線改門檻（即時重算全部的 Ic），點色圖換列。
+                     alt_lines=None, common_bg=False):
+    """common_bg：自動門檻扣掉了共同的背景 → 拖曳改成自己的門檻時一起勾「扣背景」，不然結果會跳。
+    右下：某一列的 V–I，虛線 = V(0) ± 門檻；拖曳虛線改門檻（即時重算全部的 Ic），點色圖換列。
     斜率法：沒有門檻線，右軸畫 dV/dI，點 = 斜率變化最大的位置。"""
     pts_p, pts_n, ln_p, ln_n, o, cs = arts
     slope = is_slope_method(method)
@@ -539,7 +559,7 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
             state["drag"] = False
             req = getattr(on_mouse, "request_params", None)
             if req is not None:
-                req({"thr": f"{state['thr'] * 1e3:.4g}"}, f"切換門檻改成 {state['thr'] * 1e3:.4g} mV（Ctrl+Z 復原）")
+                req(dict({"thr": f"{state['thr'] * 1e3:.4g}"}, **({"bg_sub": True} if common_bg else {})), f"切換門檻改成 {state['thr'] * 1e3:.4g} mV（Ctrl+Z 復原）")
 
     on_mouse.full_events = True
     on_mouse.request_params = None

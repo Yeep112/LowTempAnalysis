@@ -14,7 +14,7 @@ from ..core import fitreport as FR
 from ..core.physics import fmt_pm
 from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, log_after, smooth_rows,
                       switching_current, diode_axis, current_step, gate_x_params, gate_arrays, convert_view, gate_cards,
-                      subtract_background, bg_sub_param, bg_on)
+                      subtract_background, bg_sub_param, bg_on, resolve_threshold, auto_threshold_text, ic_doubt)
 
 GROUP = "閘極"
 COND = ("gate",)
@@ -219,7 +219,7 @@ def _ohm(x):
       tip="dV/dI 峰值：每個 Vg 在正、負電流各找 dV/dI 最大處（色圖上那兩條亮線）；電壓門檻：|V − V(0)| 第一次超過門檻"),
     P("min_I", "忽略 |I| 小於（圖上電流的單位，例如 nA）", 0.0, tip="I≈0 附近雜訊大時可以排除"),
     P("prominence", "峰值至少是該條 dV/dI 中位數的幾倍", 3.0, tip="沒有明顯峰值的 Vg（沒有超導）就不畫"),
-    P("thr_uV", "電壓門檻 |V − V(0)|（μV，方法 = 電壓門檻）", 20.0),
+    P("thr_uV", "電壓門檻 |V − V(0)|（μV，方法 = 電壓門檻；0 = 自動）", 0.0),
     P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}"),
     P("edge_skip", "去掉每條掃描頭尾的點數", 2, tip="掃描端點常有很大的假 dV/dI"),
     P("negative", "也找負向 Ic−", True),
@@ -248,11 +248,13 @@ def ic_vs_gate(fig, items, p):
     I, V = m.fast.values, m.z.values
     S = v.s_axis
     min_I = float(p["min_I"]) * v.f_scale
+    auto_thr = None
     if p["method"] == METHODS[0]:
         Fm = F_d * v.f_scale                                   # SI
         Icp, Icn, _, _ = ic_from_peaks(Fm, D_disp * d_scale, min_I, float(p["prominence"]))
     else:
-        Icp, Icn = ic_from_threshold(I, smooth_rows(V, p["smooth"]), float(p["thr_uV"]) * 1e-6, bg_on(p))
+        thr_V, V_t, auto_thr = resolve_threshold(p["thr_uV"], I, smooth_rows(V, p["smooth"]), scale=1e-6, bg=bg_on(p), default=2e-5)
+        Icp, Icn = ic_from_threshold(I, V_t, thr_V, bg_on(p))
         if min_I > 0:
             Icp[Icp < min_I] = np.nan
             Icn[Icn > -min_I] = np.nan
@@ -300,10 +302,14 @@ def ic_vs_gate(fig, items, p):
         ax2.set_ylabel(f"Ic ({unit})" if unit else "Ic")
     ax2.set_xlabel(v.s_label)
     actions = []
+    doubt = ic_doubt(I, Icp, -Icn)
     if p["method"] == METHODS[1] and not icrn:               # v2.152.0：門檻設太高（和 Ic vs B 同一個檢查）
         from ._common import threshold_check, hollow_points
-        note, act, hrows = threshold_check(I, smooth_rows(V, p["smooth"]), Icp, -Icn, p["thr_uV"], 0, bool(p["negative"]), None, bg_on(p),
+        note, act, hrows = threshold_check(I, V_t, Icp, -Icn, thr_V * 1e6, 0, bool(p["negative"]), None, bg_on(p),
                                    key="thr_uV", unit="μV", scale=1e-6)
+        if auto_thr and act:                                 # 自動的門檻已經照雜訊、電壓定好了
+            note, act, hrows = "", None, []
+        doubt = ic_doubt(I, Icp, -Icn, note=note, rows=hrows)
         if note:
             extra.append(note + ("（右圖空心的點）；不想管門檻可以把方法改成「dV/dI 峰值」" if act else "（右圖空心的點）"))
             if act:
@@ -317,7 +323,7 @@ def ic_vs_gate(fig, items, p):
 
     g, gu = _gate_text(v)
     lines = [f"run {it.run_id}  {it.info.mode_short}：{len(S)} 個閘極電壓，{g} = {S.min():.4g} ~ {S.max():.4g} {gu}",
-             f"方法：{p['method']}" + ("（已扣背景 V − R·I）" if p["method"] == METHODS[1] and bg_on(p) else "")] \
+             f"方法：{p['method']}" + (f"，{auto_threshold_text(auto_thr)}" if auto_thr else "") + ("（已扣背景 V − R·I）" if p["method"] == METHODS[1] and bg_on(p) else "")] \
         + ([v.note] if v.note else [])
     for name, arr in (("Ic+", Icp), ("|Ic−|", -Icn)):
         if np.isfinite(arr).any():
@@ -345,7 +351,9 @@ def ic_vs_gate(fig, items, p):
             cards.append((name, f"{np.nanmax(arr) / v.f_scale:.4g} {unit}"))
     if icrn and np.isfinite(icrn_p).any():
         cards.append(("Ic·R_N 最大", f"{np.nanmax(icrn_p):.4g} μV"))
-    return Result(text="\n".join(lines), cards=cards + gate_cards(v0, p),
+        if doubt:
+            doubt["Ic·R_N 最大"] = "用的 Ic 不可信：" + next(iter(doubt.values()))
+    return Result(text="\n".join(lines), doubt=doubt, cards=cards + gate_cards(v0, p),
                   export={"Ic_vs_Vg": (head, rows)}, actions=actions)
 
 

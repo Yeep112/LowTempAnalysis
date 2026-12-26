@@ -562,7 +562,7 @@ def ic_vs_T(fig, items, p):
     hint = "點一下資料點：排除 / 放回（空心 = 排除，擬合馬上更新）· 點圖例可隱藏 / 顯示曲線；拖曳圖例可移動" \
         if pick else "點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置"
     return Result(text=text, export=export, hint=hint, pick=pick, cards=_best_cards(fitter, iu),
-                  fits=[fit_rep(r, fitter.curves[r["curve"]], iu) for r in fitter.results.values()])
+                  doubt=_doubt(fitter), fits=[fit_rep(r, fitter.curves[r["curve"]], iu) for r in fitter.results.values()])
 
 
 def _best_cards(fitter, iu=(1.0, "mA")):
@@ -584,6 +584,19 @@ def _best_cards(fitter, iu=(1.0, "mA")):
     except Exception:
         _swallowed()
     return cards[:4]
+
+
+def _doubt(fitter):
+    """擬合不起來的 Tc（v2.163.0）：最好的模型 R² 都不到 0.5。"""
+    out = {}
+    try:
+        for n in fitter.curves:
+            r2 = [float(r["R2"]) for r in fitter.results.values() if r["curve"] == n and np.isfinite(r["R2"])]
+            if r2 and max(r2) < 0.5:
+                out[f"Tc（{n}）"] = f"擬合不起來（最好的模型 R² = {max(r2):.2g}）"
+    except (KeyError, TypeError, ValueError):
+        _swallowed()
+    return out
 
 
 def _grid(axs, d, fitter, Ts, final):

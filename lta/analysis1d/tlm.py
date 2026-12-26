@@ -193,7 +193,7 @@ def tlm(fig, items, p):
                       export={"tlm_runs": (["run_id", "pads", "L_um", "W_um", "R_ohm"], rows)}, span=span)
     f, extra = _draw_tlm(ax_t, ax_res, pts, p)
     res = _fit_lines(f) + extra
-    return Result(text="\n".join(head + res + [""] + lines), hint=SPAN_HINT, span=span, cards=_cards(f), fits=[_rep(f)],
+    return Result(text="\n".join(head + res + [""] + lines), hint=SPAN_HINT, span=span, cards=_cards(f), doubt=_doubt(f), fits=[_rep(f)],
                   export={"tlm_runs": (["run_id", "pads", "L_um", "W_um", "R_ohm"], rows),
                           "tlm_fit": (["Rc_ohm", "dRc_ohm", "RcW_ohm_um", "Rsheet_ohm_sq", "dRsheet", "LT_um", "dLT_um",
                                        "rho_c_ohm_cm2", "R2"],
@@ -252,6 +252,13 @@ def _draw_tlm(ax_t, ax_res, pts, p, title="TLM：R 對間距"):
     if f["n"] <= 3:
         extra.append(f"只有 {f['n']} 個點：誤差估計不可靠，建議至少 4–5 個不同間距")
     return f, extra
+
+
+def _doubt(f, suffix=""):
+    """直線擬合不起來 → R_c、R_sheet 都不能信（v2.163.0）。"""
+    if not np.isfinite(f["r2"]) or f["r2"] >= 0.5:
+        return {}
+    return {c[0]: f"R 對 L 不是一條直線（R² = {f['r2']:.2g}）" for c in _cards(f, suffix)}
 
 
 def _cards(f, suffix=""):
@@ -341,6 +348,6 @@ def _tlm_gate(fig, items, p):
     lines += [f"Vg 範圍（各筆重疊的部分）：{lo:.4g} ~ {hi:.4g}，{len(grid)} 點", f"── Vg = {vg_at:.4g} V 的 TLM ──"]
     lines += _fit_lines(f) + extra
     rows = [[v, a, b, c_, d] for v, a, b, c_, d in zip(grid, rc, drc, rsh, drsh)]
-    return Result(text="\n".join(lines), cards=_cards(f, f"@ {vg_at:.3g} V"),
+    return Result(text="\n".join(lines), cards=_cards(f, f"@ {vg_at:.3g} V"), doubt=_doubt(f, f"@ {vg_at:.3g} V"),
                   fits=[_rep(f, name=f"TLM 直線擬合 @ Vg = {vg_at:.4g} V")],
                   export={"tlm_vs_vg": (["Vg_V", "Rc_ohm", "dRc_ohm", "Rsheet_ohm_sq", "dRsheet"], rows)})

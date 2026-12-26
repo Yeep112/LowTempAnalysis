@@ -159,6 +159,7 @@ class Result:
     span: dict | None = None     # 在圖上拖曳選範圍：{"ax": ax, "lo": "lo", "hi": "hi", "label": "擬合範圍"}
     pick: dict | None = None     # 點一下排除 / 放回點：{"ax": ax, "key": "exclude", "points": [(x, y, id), …]}
     cards: list = field(default_factory=list)   # 圖上方的結果卡：[(名稱, 數值文字), …]，點一下複製
+    doubt: dict = field(default_factory=dict)    # v2.163.0 不可信的結果卡：{卡片名稱: 原因}，畫成灰的、加 ⚠；複製時一起帶著
     actions: list = field(default_factory=list)  # 圖上方的一鍵按鈕：[(按鈕文字, fn(app))]，例如把擬合結果填進設定
     section_status: dict = field(default_factory=dict)  # 參數區小標題右邊的狀態：{區名: 文字}，例如 B₀ 自動 / 手動 / 只掃一邊
     step_marks: list = field(default_factory=list)  # v2.68.0 步驟列真的做完：["① 描邊", ("② 檢查", run_id) = 看過這一筆, …]
