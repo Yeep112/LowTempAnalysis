@@ -9,11 +9,17 @@
 手動的位置記在逐筆設定（per_run[功能]["轉折點"][run]，所以 Ctrl+Z 可以復原），連同是哪一種橫軸：橫軸換了（I ↔ V、單位）就不套用。
 數字接在文字結果後面，進「⇩ CSV」「⊞ 數值表」，也放進 Result.fits →「📈 擬合參數對溫度、閘極」直接畫成對溫度的圖（不另外開新視窗）。
 
+v2.156.0：
+  - 2D 色圖右邊的切線圖也能標（每一條切線各標各的；手動位置連同是哪一條切線一起記；加、刪切線時馬上重標）。
+  - 「◆ 點一下指定」：按了之後在曲線上點一下，那一筆、那一邊（看點在 0 的哪一邊）的轉折點就放在那裡——沒找到的那一邊也能自己補。
+  - 逐點分不出來的（緩的轉折、雜訊大）改用平台直線定位（core/kink.py 的 how = "band"），文字結果標「≈」；再不行才是「？」。
+
 這裡不改資料、不重算功能本身的結果：只讀畫出來的線。
 """
 from __future__ import annotations
 
 import re
+import time
 
 import numpy as np
 from matplotlib.colors import to_hex
@@ -31,6 +37,8 @@ BIG = 0.3                         # 右鍵「只算夠大的」：至少要有�
 NONE = "不標"
 SIDE = {1: "＋邊", -1: "−邊"}
 SEP_AX, SEP_AT, SEP_SIDE = " ‖ ", "　@ ", " · "
+SEP_SUB = "｜"                    # 2D 切線：橫軸名稱後面接是哪一條切線（「I (μA)｜+12.5」）
+ARM_S = 90.0                      # 「點一下指定」按了之後等多久
 ORDER_TEXT = ("畫的是原始曲線 → 微分兩次", "畫的已經是一次微分 → 再微分一次", "畫的已經是二次微分 → 直接用")
 TIP = ("轉折點：每一條曲線從 X = 0 往正、負兩邊，各自第一個斜率突然改變的地方，標在剛開始跳起來的那一點（平台的最後一點），用菱形標出來。"
        "空心 = 自動找的、實心 = 手動；可以左右拖、右鍵不標或調整要多明顯。數字會列在文字結果和 ⊞ 數值表")
@@ -95,9 +103,24 @@ def split_label(xl):
 
 # ---------------------------------------------------------------- 開關、設定
 def available(a):
-    """哪些功能的圖可以標：1D、橫軸是掃的量。「對 V」的圖不行（4 點量測時 V 是量到的，超導那一段全部擠在 V = 0，從 0 往外找沒有意義）。"""
-    return (a is not None and a.category == "1D" and a.func.__module__.rsplit(".", 1)[-1] not in SKIP
-            and "對 V" not in a.name)
+    """哪些功能的圖可以標：1D、橫軸是掃的量。「對 V」的圖不行（4 點量測時 V 是量到的，超導那一段全部擠在 V = 0，從 0 往外找沒有意義）。
+    2D（v2.156.0）：有切線圖的都可以（標在切線上；橫軸是快軸）。"""
+    if a is None:
+        return False
+    if a.category == "2D":
+        return True
+    return a.category == "1D" and a.func.__module__.rsplit(".", 1)[-1] not in SKIP and "對 V" not in a.name
+
+
+def cut_axes(app, fig):
+    return [ax for ax in fig.axes if getattr(ax, "_lta_cutpanel", False) and ax.get_visible() and ax.axison]
+
+
+def target_axes(app, a, fig):
+    """要看哪幾張子圖：2D = 切線圖；1D = 一般的子圖。"""
+    if a.category == "2D":
+        return cut_axes(app, fig)
+    return [ax for ax in app._primary_axes(fig) if not getattr(ax, "_lta_cutpanel", False)]
 
 
 def is_on(app, a=None):
@@ -247,28 +270,50 @@ def _y_at(ln, x, side):
 
 
 # ---------------------------------------------------------------- 找、畫、寫結果
-def find(app, a, items, fig):
-    """[dict(run, label, T, xl, order, side, x, manual, hidden, found, where=[(ax, 線)])]：每筆 run、每種橫軸、每一邊一個。"""
-    need, frac = settings(app)
-    axes = app._primary_axes(fig)
-    store = app.per_run.get(a.store_key, {}).get(KEY, {})
-    per_xl = {}
-    for ax in axes:
-        m = match(ax, items)
-        if m:
-            per_xl.setdefault(_xlabel(ax, fig), []).append((ax, m))
-    out = []
-    for xl, lst in per_xl.items():
-        for it in items:
-            where = [(ax, m[it.run_id]) for ax, m in lst if it.run_id in m]
-            if not where:
+def series(app, a, items, fig):
+    """畫面上要找的每一條：{(橫軸, run, 哪一條切線): dict(label, T, color, where=[(ax, 線)])}，照畫的順序。
+    1D：一筆 run 一條（上下對照的兩張子圖算同一條）；2D：切線圖上每一條切線各一條（sub = 圖例上那個切線的位置）。"""
+    from . import panels as PN
+    out = {}
+    for ax in target_axes(app, a, fig):
+        xl = _xlabel(ax, fig)
+        if a.category == "2D":
+            rid = PN.run_of(ax)
+            it = next((i for i in items if i.run_id == rid), None) or (items[0] if items else None)
+            if it is None:
                 continue
+            for ln in data_lines(ax):
+                sub = str(ln.get_label() or "").lstrip("_")
+                d = out.setdefault((xl, it.run_id, sub), dict(label=f"切線 {sub}", T=it.T, color=ln.get_color(), where=[]))
+                d["where"].append((ax, ln))
+            continue
+        m = match(ax, items)
+        for it in items:
+            if it.run_id in m:
+                d = out.setdefault((xl, it.run_id, ""), dict(label=it.label, T=it.T, color=it.color, where=[]))
+                d["where"].append((ax, m[it.run_id]))
+    return out
+
+
+def find(app, a, items, fig):
+    """[dict(run, sub, key, label, T, xl, order, side, x, manual, hidden, found, where=[(ax, 線)])]：每一條、每一邊一個。
+    key：手動位置記在哪個名字下面（橫軸名稱；2D 再接「｜切線的位置」）。"""
+    need, frac = settings(app)
+    axes = target_axes(app, a, fig)
+    store = app.per_run.get(a.store_key, {}).get(KEY, {})
+    out = []
+    for (xl, rid, sub), d in series(app, a, items, fig).items():
+        if d["where"]:
+            where = d["where"]
+            key = xl + (SEP_SUB + sub if sub else "")
             ax0, ln0 = where[0]
-            order = K.order_of(_ylabel(ax0, fig, axes))
+            order = getattr(ax0, "_lta_post_order", None)
+            if order is None:
+                order = K.order_of(_ylabel(ax0, fig, axes))
             x, y = _xy(ln0)
-            manual = parse(store.get(int(it.run_id), "")).get(xl, {})
+            manual = parse(store.get(int(rid), "")).get(key, {})
             for side in (1, -1):
-                rec = dict(run=it.run_id, label=it.label, T=it.T, color=it.color, xl=xl, order=order, side=side,
+                rec = dict(run=rid, sub=sub, key=key, label=d["label"], T=d["T"], color=d["color"], xl=xl, order=order, side=side,
                            x=None, manual=False, hidden=False, found=None, where=where)
                 if side in manual:
                     rec["manual"] = manual[side] is not None
@@ -284,7 +329,7 @@ def find(app, a, items, fig):
 
 
 def _menu(app, rec, need, frac):
-    xl, side = rec["xl"], rec["side"]
+    xl, side = rec["key"], rec["side"]
     menu = [("✕ 這一邊不標", lambda old: set_side(old, xl, side, None))]
     if rec["manual"]:
         menu.append(("↺ 回到自動找的位置", lambda old: set_side(old, xl, side, "")))
@@ -306,7 +351,7 @@ def draw(app, recs, drags=True):
     for rec in recs:
         if rec["x"] is None or rec["hidden"]:
             continue
-        xl, side, rid = rec["xl"], rec["side"], rec["run"]
+        xl, side, rid = rec["key"], rec["side"], rec["run"]
         for ax, ln in rec["where"]:
             y = _y_at(ln, rec["x"], side)
             if not np.isfinite(y):
@@ -314,7 +359,7 @@ def draw(app, recs, drags=True):
             mk, = ax.plot([rec["x"]], [y], "D", ms=6.5, mfc=rec["color"] if rec["manual"] else "white",
                           mec="black" if rec["manual"] else rec["color"], mew=0.9 if rec["manual"] else 1.6,
                           zorder=14, gid="nohover")
-            mk._lta_kink = (rid, side)
+            mk._lta_kink = (rid, side) if not rec["sub"] else (rid, side, rec["sub"])
             n += 1
             if not drags:
                 continue
@@ -334,20 +379,21 @@ def _num(v):
 
 
 def report(app, a, recs, res):
-    """文字結果、⇩ CSV / ⊞ 數值表、Result.fits（→ 📈 對溫度、閘極）、一鍵按鈕。"""
+    """文字結果、⇩ CSV / ⊞ 數值表、Result.fits（→ 📈 對溫度、閘極；只有 1D）、一鍵按鈕。"""
     need, frac = settings(app)
-    lines, any_rough = [], False
+    cuts = a.category == "2D"
+    lines, marks = [], set()
     for xl in dict.fromkeys(r["xl"] for r in recs):
         mine = [r for r in recs if r["xl"] == xl]
         name, unit = split_label(xl)
         order = mine[0]["order"]
         lines.append(f"◆ 轉折點（從 {name or 'X'} = 0 往兩邊，各自第一個斜率突然改變的地方：標在剛開始跳起來的那一點）　橫軸：{xl}")
-        lines.append(f"　　怎麼算：{ORDER_TEXT[order]}，找第一個比雜訊高 {need:g} 倍"
+        lines.append(f"　　怎麼算：{ORDER_TEXT[min(max(int(order), 0), 2)]}，找第一個比雜訊高 {need:g} 倍"
                      + (f"、至少有那一邊最大的 {frac:.0%}" if frac > 0 else "")
                      + " 的峰，再回到沒平滑的資料定出從哪一點開始離開平台。空心 = 自動、實心 ✎ = 手動")
         rows, reps = [], []
-        for rid in dict.fromkeys(r["run"] for r in mine):
-            two = {r["side"]: r for r in mine if r["run"] == rid}
+        for rid, sub in dict.fromkeys((r["run"], r["sub"]) for r in mine):
+            two = {r["side"]: r for r in mine if (r["run"], r["sub"]) == (rid, sub)}
             cells, vals, pars = [], {}, []
             for side in (-1, 1):
                 r = two.get(side)
@@ -359,32 +405,39 @@ def report(app, a, recs, res):
                 elif r["x"] is None:
                     cells.append(f"{SIDE[side]} 沒找到")
                 else:
-                    rough = bool(r["found"]) and not r["found"]["sharp"]
-                    any_rough = any_rough or rough
-                    cells.append(f"{SIDE[side]} {'≈ ' if rough else ''}{_num(r['x'])}" + (" ✎" if r["manual"] else ""))
+                    mark = {"band": "≈ ", "mid": "？ "}.get((r["found"] or {}).get("how"), "")
+                    marks.add(mark)
+                    cells.append(f"{SIDE[side]} {mark}{_num(r['x'])}" + (" ✎" if r["manual"] else ""))
                     pars.append(FR.par(f"{KEY} {'+' if side > 0 else '−'}", r["x"], unit=unit, offset=True))
                 vals[side] = (r["x"] if (r["x"] is not None and not r["hidden"]) else float("nan"), int(r["manual"]))
-            lab = next(r["label"] for r in mine if r["run"] == rid) or f"run {rid}"
+            any_ = next(iter(two.values()))
+            lab = any_["label"] or f"run {rid}"
             lines.append(f"　　{lab}　" + "　".join(cells) + (f"　{unit}" if unit and pars else ""))
-            T = next(r["T"] for r in mine if r["run"] == rid)
-            rows.append([rid, float("nan") if T is None else float(T), vals[-1][0], vals[1][0], vals[-1][1], vals[1][1]])
-            if pars:
+            T = any_["T"]
+            row = [rid, float("nan") if T is None else float(T), vals[-1][0], vals[1][0], vals[-1][1], vals[1][1]]
+            rows.append(row[:1] + [sub] + row[1:] if cuts else row)
+            if pars and not cuts:
                 reps.append(FR.make(f"{KEY}（{name or 'X'}）", pars, run=rid, label=lab))
         if res is not None:
-            res.export[f"{KEY}（{xl}）"] = (["run_id", "T_K", "x_neg", "x_pos", "manual_neg", "manual_pos"], rows)
+            head = ["run_id", "T_K", "x_neg", "x_pos", "manual_neg", "manual_pos"]
+            res.export[f"{KEY}（{xl}）"] = (head[:1] + ["cut"] + head[1:] if cuts else head, rows)
             res.fits = list(getattr(res, "fits", None) or []) + reps
-    if any_rough:
-        lines.append("　　≈：雜訊和剛抬起來的那一段差不多大，分不出是哪一格 → 用平滑後的位置（可能差兩格左右；可以自己拖到對的地方）")
+    if "≈ " in marks:
+        lines.append("　　≈：逐點看分不出是哪一格（轉折比較緩、或雜訊大）→ 用前面平台的直線定的（編的曲線實測差 1 格以內）")
+    if "？ " in marks:
+        lines.append("　　？：平台太短、直線也定不出來 → 用平滑後的位置（可能差兩格左右；可以自己拖，或按「◆ 點一下指定」）")
     missing = sum(1 for r in recs if r["x"] is None and not r["hidden"])
     if missing:
-        lines.append(f"　　{missing} 處沒找到夠明顯的：在任何一個 ◆ 上按右鍵「找得更敏感」")
+        lines.append(f"　　{missing} 處沒找到夠明顯的：按「◆ 點一下指定」自己點，或在任何一個 ◆ 上按右鍵「找得更敏感」")
     if not recs:
-        lines.append("◆ 轉折點：這張圖沒有可以找的曲線（要 20 點以上、橫軸有掃過 0 的某一邊）")
+        lines.append("◆ 轉折點：這張圖沒有可以找的曲線（要 20 點以上、橫軸有掃過 0 的某一邊" + ("；先在色圖上點一下加切線）" if cuts else "）"))
     if res is None:
         return lines
     res.text = (res.text + "\n\n" if res.text else "") + "\n".join(lines)
     acts = list(getattr(res, "actions", None) or [])
-    if len({r["run"] for r in recs if r["x"] is not None and not r["hidden"]}) >= 2:
+    if recs:
+        acts.append((f"◆ 點一下指定{KEY}" + (f"（{missing} 處沒找到）" if missing else ""), arm))
+    if not cuts and len({r["run"] for r in recs if r["x"] is not None and not r["hidden"]}) >= 2:
         acts.append((f"📈 {KEY}對溫度／閘極", open_vs))
     touched = sum(1 for r in recs if r["manual"] or r["hidden"])
     if touched:
@@ -399,7 +452,7 @@ def apply(app, a, items, res=None, fig=None, drags=True):
     fig = fig or app.fig
     if main:
         app._kinks = []
-        app._kink_ok = available(a) and any(data_lines(ax) for ax in app._primary_axes(fig))
+        app._kink_ok = available(a) and any(data_lines(ax) for ax in target_axes(app, a, fig))
     if not available(a) or not is_on(app, a):
         return []
     recs = find(app, a, items, fig)
@@ -408,6 +461,81 @@ def apply(app, a, items, res=None, fig=None, drags=True):
         app._kinks = recs
         report(app, a, recs, res)
     return recs
+
+
+def refresh_cuts(app):
+    """2D：加、刪了切線（沒有整張重畫）→ 切線圖上的 ◆ 重標。文字結果要等下一次整張重畫才更新。"""
+    a = app.current.get(app.category)
+    if a is None or a.category != "2D":
+        return None
+    fig = app.fig
+    was = bool(getattr(app, "_kink_ok", False))
+    app._kink_ok = any(data_lines(ax) for ax in cut_axes(app, fig))
+    if app._kink_ok != was and not is_on(app, a):
+        app._show_aux()                                  # 第一條切線出現：「輔助：」那一列才有這一顆
+    if not is_on(app, a):
+        return None
+    for ax in fig.axes:
+        for ln in [ln for ln in ax.lines if getattr(ln, "_lta_kink", None)]:
+            ln.remove()
+    recs = find(app, a, getattr(app, "last_items", None) or [], fig)
+    draw(app, recs)
+    app._kinks = recs
+    app._collect_draggables()
+    app.canvas.draw_idle()
+    return recs
+
+
+# ---------------------------------------------------------------- 點一下指定（沒找到的那一邊也能自己補）
+def armed(app):
+    return time.time() < float(getattr(app, "_kink_arm", 0) or 0)
+
+
+def arm(app, on=None):
+    """按「◆ 點一下指定」：接下來 90 秒內在曲線上點一下 = 那一條、那一邊的轉折點放在那裡。再按一次取消。"""
+    new = (not armed(app)) if on is None else bool(on)
+    app._kink_arm = time.time() + ARM_S if new else 0
+    app.status("◆ 在曲線上要標的地方點一下：那一條、那一邊（看點在 0 的哪一邊）的轉折點就放在那裡；可以連續點，再按一次按鈕結束"
+               if new else "點一下指定：結束", "info" if new else "ok")
+    return new
+
+
+def place(app, event):
+    """「點一下指定」開著時的左鍵。有處理（不管成不成功）就回傳 True，別的拖曳、選取不要再接這一下。"""
+    if not armed(app) or event.inaxes is None or event.xdata is None or event.ydata is None:
+        return False
+    a = app.current.get(app.category)
+    if not available(a) or not is_on(app, a):
+        return False
+    ax, x = event.inaxes, float(event.xdata)
+    if x == 0:
+        return True
+    side = 1 if x > 0 else -1
+    best = None
+    for (xl, rid, sub), d in series(app, a, getattr(app, "last_items", None) or [], app.fig).items():
+        for ax_, ln in d["where"]:
+            if ax_ is not ax:
+                continue
+            y = _y_at(ln, x, side)
+            if not np.isfinite(y):
+                continue
+            dist = abs(ax.transData.transform((x, y))[1] - ax.transData.transform((x, float(event.ydata)))[1])
+            if best is None or dist < best[0]:
+                best = (dist, xl + (SEP_SUB + sub if sub else ""), rid, ln, d["label"])
+    if best is None or best[0] > 60:
+        app.status("◆ 點一下指定：請點在曲線上（離最近的曲線太遠了）", "warn")
+        return True
+    _dist, key, rid, ln, label = best
+    xs = _xy(ln)[0]
+    xs = xs[np.isfinite(xs) & (xs * side > 0)]
+    if not len(xs):
+        return True
+    xk = float(xs[int(np.argmin(np.abs(xs - x)))])       # 吸到最近的量測點
+    app._kink_arm = time.time() + ARM_S                   # 可以接著點下一個
+    app.set_item_value(KEY, rid, set_side(app._current_item_text(KEY, rid), key, side, xk))
+    app.status(f"◆ {label}　{SIDE[side]} 指定在 {_num(xk)}（Ctrl+Z 復原；可以接著點下一個）", "ok")
+    app._schedule_plot(delay=30)
+    return True
 
 
 # ---------------------------------------------------------------- 一鍵

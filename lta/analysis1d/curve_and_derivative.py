@@ -6,7 +6,7 @@ from ._common import (PREFIXES, SWEEP_MODES, TWIN_MULTI, curves_of, axis_scale, 
                       contrast_color, twin_axes, align_zero, TWIN_PARAMS, robust_ylim, style_twin, erasable_curve,
                       erasable_on_line, want_smooth, smooth_window, smooth_ylim, plot_smooth_over, METHODS as _METHODS,
                       place_twin)
-from .derivative import DERIV_PARAMS, derivatives, derivative_legs, transform
+from .derivative import DERIV_PARAMS, derivatives, derivative_legs, transform, d_unit, si_text
 from ._common import D_ORDERS
 from dataclasses import replace
 from ._common import METHODS
@@ -100,7 +100,7 @@ def _cd(fig, items, p, twin):
                 fx, fd, bx, bd = sfx, sfd, sbx, sbd             # 橡皮擦的點放在平滑的線上（看得到的那條）
             erasable_on_line(ax2, it, c, c.x.values, fx / sx, transform(fd, sd) + od, bx / sx, transform(bd, sd) + od,
                              sx=sx, sweep=p.get("sweep", SWEEP_MODES[0]))
-            lines.append(f"run {it.run_id:>4}  {it.label:<14} 微分最大值 {np.nanmax(d):.5g}（SI）")
+            lines.append(f"run {it.run_id:>4}  {it.label:<14} 微分最大值 {si_text(np.nanmax(d), d_unit(curves, p))}")
     if twin:
         for ax2, ax1 in used:
             ax1.set_ylabel(yl + "（粗線）")

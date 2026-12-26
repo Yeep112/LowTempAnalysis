@@ -157,6 +157,21 @@ def _no_leg(p):
     raise ValueError("資料點太少，沒辦法微分")
 
 
+def d_unit(curves, p):
+    """這張圖的微分是什麼單位（SI，還沒挑前綴）：dV/dI → Ω、dI/dV → S、二次 → Ω/A。文字結果用（v2.156.0：不再寫「SI」）。"""
+    inverse, c0 = _inverse(p), curves[0]
+    num, den = (c0.x, c0.y) if inverse else (c0.y, c0.x)
+    return deriv_unit(num.unit if inverse else base_of(num)[1], den.unit, _order(p))
+
+
+def si_text(v, unit):
+    """SI 的數字寫成看得懂的：687.42、"Ω" → 「687.42 Ω」、3.1e-5、"S" → 「31 μS」；沒有單位就只寫數字。"""
+    if not unit or not np.isfinite(v):
+        return f"{v:.5g}"
+    sc, u = si_scale(np.array([abs(float(v))]), unit)
+    return f"{v / sc:.5g} {u}"
+
+
 def derivatives(curves, p):
     """回傳 [(x SI, d SI)]（去程、回程接在一起，中間用 NaN 斷開）、軸標籤、縮放用的除數"""
     legs = derivative_legs(curves, p)
@@ -446,6 +461,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves], p["xpre"])
     ders, yl, sd = derivatives(curves, p)
+    du = d_unit(curves, p)
     dcs = [dc_of(it, c) for it, c in zip(items, curves)] if by_v else None
     legs = derivative_legs(curves, p, with_other=by_v, dcs=dcs)
     if by_v:                                            # v2.68.0：dV/dI 對 V（橫軸換成量到的量）
@@ -554,8 +570,9 @@ def _plot(fig, items, p, by_v, iv_mode=None):
         zero = np.nanmedian(d[center]) if center.any() else np.nan
         k_max = int(np.nanargmax(d)) if np.isfinite(d).any() else 0
         if not mar:
-            lines.append(f"run {it.run_id:>4}  {it.label:<14} 零偏壓附近 {zero:.5g}   "
-                         f"最大 {d[k_max]:.5g} @ {x[k_max] / sx:+.4g}   （SI 單位）")
+            du_ = "" if it.run_id in rn_used else du         # ÷ R_N 之後沒有單位
+            lines.append(f"run {it.run_id:>4}  {it.label:<14} 零偏壓附近 {si_text(zero, du_)}   "
+                         f"最大 {si_text(d[k_max], du_)} @ {x[k_max] / sx:+.4g} {xl.split('(')[-1].rstrip(')') if '(' in xl else ''}".rstrip())
     if mar and mar["show"] and overlay and used and len(set(map(id, used))) == 1:
         for (n, sg), pts in guide.items():               # 同一階：虛線把每個溫度的記號連起來
             if len(pts) >= 2:
@@ -624,7 +641,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
             export["mar_dips"] = (["run_id", "T_K", "Δ(T) (meV)", "谷的 V (mV)", "n ≈ 2Δ/eV"], mar["rows"])
     if rn_used:
         lines += ["", f"÷ {'G_N' if _inverse(p) else 'R_N'}（兩側 |掃描量| ≥ {float(p.get('rn_frac', 0.7)):.0%} 的中位數）："] + \
-                 [f"  run {r_}：{v_:.5g}（SI）" for r_, v_ in rn_used.items()]
+                 [f"  run {r_}：{si_text(v_, 'S' if _inverse(p) else 'Ω')}" for r_, v_ in rn_used.items()]
     if side:
         _vs_T_panels(side_axes, items, curves, ders, p, mar, lines, export, rn_used, fits)
         if used and used[0].get_legend() is not None:        # 右邊有小圖：圖例放進主圖裡

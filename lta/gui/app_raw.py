@@ -90,6 +90,8 @@ class RawMixin:
             up = 0
         if up:
             tags.append(f"手動平移 {up} 筆")
+        from . import postproc
+        tags += postproc.tags(self, a)                       # v2.156.0：再處理（再微分 / log…）也接在標題後面
         out = []
         for t in tags:
             if t not in out:

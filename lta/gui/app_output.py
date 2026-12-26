@@ -2526,7 +2526,8 @@ class OutputMixin:
         try:
             res = self._render(fig, a, self.last_items, self._params())
             self._restore_cuts(res, a, self.last_items)
-            from . import kinkmark
+            from . import kinkmark, postproc
+            postproc.apply(self, a, self.last_items, fig=fig)
             kinkmark.apply(self, a, self.last_items, fig=fig, drags=False)      # v2.155.0：另外開的視窗也標（這裡不能拖）
             ST.apply_style(fig, self.plot_style)
             self._apply_clims(fig)

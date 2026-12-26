@@ -394,6 +394,44 @@ def times_path(local=None, mode="gui"):
     return os.path.join(P.base_dir(env={}), f"selftest_times_{mode}.json")
 
 
+def machine_speed(rounds=3):
+    """這台電腦現在多快：固定的一小段計算（numpy 排序 + Python 迴圈）要幾毫秒，量幾次取最快的那次。"""
+    best = float("inf")
+    for _ in range(max(int(rounds), 1)):
+        t = time.perf_counter()
+        a = np.arange(120000, dtype=float)
+        acc = 0.0
+        for k in range(6):
+            acc += float(np.sort(np.sin(a * (k + 1.0))).sum())
+        for i in range(60000):
+            acc += i * 0.5
+        best = min(best, (time.perf_counter() - t) * 1000.0)
+    return best
+
+
+def speed_note(ms, path, keep=12):
+    """v2.156.0（使用者電腦收 v2.154.0 那次：整套 18 分鐘才知道電腦在忙）：整套測試開始前先看電腦現在快不快。
+    和這台電腦以前量到最快的比 → (慢幾倍, 要印的提醒或 None)，順便把這次記進去（只留最近 keep 次）。
+    只提醒，不跳過、不放寬任何測試。紀錄讀不到、寫不進去就當作沒有以前的紀錄。"""
+    hist = []
+    try:
+        with open(path, encoding="utf-8") as f:
+            hist = [float(v) for v in json.load(f) if isinstance(v, (int, float)) and v > 0]
+    except (OSError, ValueError, TypeError):
+        hist = []
+    factor = ms / min(hist) if hist else 1.0
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump((hist + [round(float(ms), 2)])[-int(keep):], f)
+    except OSError:
+        pass
+    if factor < 2.0:
+        return factor, None
+    return factor, (f"⚠ 這台電腦現在比平常慢約 {factor:.1f} 倍（別的程式正在用 CPU）：整套測試會比平常久很多。"
+                    "照跑也可以（不會因此跳過或放寬任何一項）；想快一點就按 Ctrl+C 停掉，關掉別的重的程式（或等它跑完）再收一次")
+
+
 def item_names():
     """所有可以用 --only 挑的項目名稱（從這個檔案裡找 rep.check("…") 和 _lap("…")）。→ (項目, 開視窗那一大項裡的各段)"""
     with open(os.path.abspath(__file__), encoding="utf-8") as f:
@@ -4369,6 +4407,17 @@ def check_kink():
                         if kind == "ramp":                           # 要好幾格才爬上去：中心在外面好幾格，起跳點不能跟著跑
                             assert (k["mid"] - ic) * side >= 4, (k["mid"], ic)
                         n_all += 1
+    # v2.156.0：緩的轉折（斜率只變一點）加上雜訊，逐點看分不出是哪一格 → 平台直線定位（how = "band"），要在 1 格以內
+    xk = np.linspace(-400, 400, 1001)                               # 一格 0.8
+    hows = {}
+    for t in range(20):
+        kn = -96.0 - 4.0 * t
+        yk = -0.015 * xk + np.where(xk < kn, 0.9 * (xk - kn), 0.0) + rng.normal(0, 0.1, xk.size)
+        for order, yy in ((0, yk), (1, np.gradient(yk, xk))):
+            k = K.first_kink(xk, yy, -1, order)
+            assert k is not None and k["how"] in ("sharp", "band") and abs(k["x"] - kn) <= 0.8 + 1e-6, (t, order, k, kn)
+            hows[k["how"]] = hows.get(k["how"], 0) + 1
+    assert hows.get("band", 0) >= 10, hows
     weak = K.first_kink(x, iv("ramp", 700, 520, 8.0), 1)             # 雜訊和第一段抬起來的一樣大：找得到，但說不準是哪一格
     assert weak is not None and 0 <= weak["x"] - 700 <= 12, weak
     assert K.first_kink(x, iv("rsj", 700, 520, 8.0), 1) is None      # 圓的轉折埋在雜訊裡：寧可說沒找到
@@ -4399,7 +4448,7 @@ def check_kink():
     # 橫軸是量到的值（間隔不平均）：不能因為兩點靠太近就多出假的尖峰
     xj = np.sort(x + rng.uniform(-0.9, 0.9, x.size))
     vj = np.where(np.abs(xj) > np.where(xj > 0, 800, 620), 0.5 * xj, 0.0) + rng.normal(0, 0.05, x.size)
-    assert abs(K.first_kink(xj, vj, 1)["x"] - 800) <= 4 and abs(K.first_kink(xj, vj, -1)["x"] + 620) <= 4
+    assert abs(K.first_kink(xj, vj, 1)["x"] - 800) <= 6 and abs(K.first_kink(xj, vj, -1)["x"] + 620) <= 6   # 放到等間隔上之後：3 格以內
     assert K.segments(x + rng.uniform(-3, 3, x.size)) == [(0, len(x) - 1)]
     hi = K.first_kink(x, iv("jump", 800, 620, 0.5), 1, need=64)
     assert hi is not None and abs(hi["x"] - 800) < 1e-6              # 更嚴格：真的跳變照樣找得到
@@ -4419,6 +4468,62 @@ def check_kink():
     assert KM.parse("亂寫") == {} and KM.parse("＋邊 abc　@ I (μA)") == {}
     assert KM.split_label("I (μA)") == ("I", "μA") and KM.split_label("B") == ("B", "") and KM.split_label("V_g（V）") == ("V_g", "V")
     return f"一格跳上去、RSJ、六格才爬上去 × 雜訊 3 種 × 畫 V / dV/dI / d²V/dI²：{n_all} 個都標在平台最後一點（d² 的圖早一格）；小台階、只有雜訊、來回掃、文字讀寫"
+
+
+def check_speed_note():
+    """v2.156.0：整套測試開始前看電腦現在快不快：第一次沒有得比、慢兩倍以上才提醒、紀錄只留最近幾次、紀錄壞掉不出錯。"""
+    tmp = TMP.mkdtemp("lta_speed_")
+    try:
+        p = os.path.join(tmp, "sub", "selftest_speed.json")
+        assert speed_note(40.0, p) == (1.0, None)                       # 第一次：沒有以前的紀錄
+        f, note = speed_note(60.0, p)
+        assert abs(f - 1.5) < 1e-9 and note is None                     # 慢一點點：不吵
+        f, note = speed_note(130.0, p)
+        assert abs(f - 3.25) < 1e-9 and "慢約 3.2 倍" in note and "不會因此跳過或放寬" in note, (f, note)
+        f, note = speed_note(30.0, p)                                   # 比以前都快：變成新的基準
+        assert f < 1 and note is None
+        assert speed_note(61.0, p)[1] is not None                       # 30 的兩倍多一點
+        for _ in range(20):
+            speed_note(35.0, p, keep=5)
+        with open(p, encoding="utf-8") as fh:
+            assert json.load(fh) == [35.0] * 5
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write("壞掉的")
+        assert speed_note(50.0, p) == (1.0, None)
+        ms = machine_speed(rounds=1)
+        assert 0 < ms < 5000, ms
+    finally:
+        TMP.remove(tmp)
+    return f"慢兩倍以上才提醒、只留最近幾次、紀錄壞掉當作沒有；這台電腦現在 {ms:.0f} ms"
+
+
+def check_postproc():
+    """v2.156.0（使用者 2026-12-25「…再微分或是取 log…不用一定要到特定介面」）：再處理的計算和軸名稱，對照已知答案。"""
+    from .gui import postproc as PP
+    x = np.linspace(-2, 2, 81)
+    y = x ** 3
+    d = PP.diff(x, y)
+    assert np.nanmax(np.abs(d[1:-1] - 3 * x[1:-1] ** 2)) < 6e-3            # 中央差分：差 h² = 0.0025
+    d2 = PP.run_chain(x, y, ["diff", "diff"])
+    assert np.nanmax(np.abs(d2[2:-2] - 6 * x[2:-2])) < 1e-9                 # 三次式的二次微分：中央差分是準的
+    gap = np.r_[y[:40], np.nan, y[41:]]                                     # 去程、回程中間用 NaN 斷開：各算各的，不跨過去
+    dg = PP.diff(x, gap)
+    assert np.isnan(dg[40]) and abs(dg[39] - (y[39] - y[38]) / (x[39] - x[38])) < 1e-9 and np.isnan(dg).sum() == 1
+    assert np.isnan(PP.diff(x[:2], y[:2])).all()                            # 一段不到 3 點
+    back = np.r_[x, x[::-1]]                                                # 來回掃接在一起（x 會掉頭，不能有 0 除）
+    assert np.isfinite(PP.diff(back, np.r_[y, y[::-1]])).sum() >= 2 * len(x) - 2
+    sm = PP.smooth(np.arange(10.0))
+    assert np.allclose(sm, np.arange(10.0) * 1.0 + np.r_[1.0, 0.5, np.zeros(6), -0.5, -1.0])   # 直線平滑後不變，兩端窗比較短
+    assert np.isnan(PP.smooth(gap)).sum() == 1
+    assert np.allclose(PP.logabs(np.array([-100.0, 10.0])), [2.0, 1.0]) and np.isnan(PP.logabs(np.array([0.0]))).all()
+    assert np.allclose(PP.run_chain(x, y, ["abs", "log"])[-1], np.log10(8.0))
+    assert np.allclose(PP.run_chain(x, y, ["diff", "abs"])[1:-1], np.abs(d[1:-1]))      # 順序 = 選的順序
+    assert PP.relabel("V (mV)", "I (μA)", ["diff"]) == "dV/dI (kΩ)" and PP.relabel("V (μV)", "I (μA)", ["diff"]) == "dV/dI (Ω)"
+    assert PP.relabel("I (μA)", "V (mV)", ["diff"]) == "dI/dV (mS)" and PP.relabel("V (mV)", "B (mT)", ["diff"]) == "dV/dB (mV/mT)"
+    assert PP.relabel("$dV/dI$ (kΩ)", "I (μA)", ["diff", "log"]) == "log₁₀|d(dV/dI)/dI [kΩ/μA]|"
+    assert PP.relabel("V (mV)", "I (μA)", ["abs", "smooth"]) == "|V| (mV)" and PP.relabel("phase", "B", ["diff"]) == "dphase/dB"
+    assert PP.chain_text(["diff", "log", "smooth"], "I") == "d/dI → log₁₀|Y| → 平滑 5 點"
+    return "再微分（中央差分、NaN 斷開各算各的、來回掃）、平滑、log、絕對值、順序、Y 軸名稱"
 
 
 def check_empty_run():
@@ -10436,6 +10541,51 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             thr_var.set("0.9")
             app.features.select("色圖（量測值）+ 點擊切線")
             _plot_done()
+            # v2.156.0：2D 色圖右邊的切線圖也能標 ◆ 轉折點（每一條切線各標各的；加切線馬上多標；沒有「再處理」、沒有對溫度的趨勢）
+            from .gui import kinkmark as _KM56
+            import copy as _copy56
+            app.show_all_panels()
+            _plot_done()
+            _cuts56 = _copy56.deepcopy(app._view.get("cuts"))
+            _a56 = app.current[app.category]
+            _n56 = len(app.result.on_click.get_cuts())
+            assert _n56 >= 1 and app._kink_ok and [b_[0] for b_ in app._aux_buttons()].count("轉折點") == 1 and not _KM56.is_on(app)
+            assert not any(b_[0].startswith("再處理") for b_ in app._aux_buttons())
+            app.toggle_kink(True)
+            _plot_done()
+            assert len({r_["sub"] for r_ in app._kinks}) == _n56 and all(r_["sub"] and r_["key"].endswith(_KM56.SEP_SUB + r_["sub"]) for r_ in app._kinks)
+            assert "◆ 轉折點" in app.result.text and "切線 " in app.result.text
+            _e56 = next(v_ for k_, v_ in app.result.export.items() if k_.startswith("轉折點"))
+            assert _e56[0][:2] == ["run_id", "cut"] and not any(q_["name"].startswith("轉折點") for q_ in (app.result.fits or []))
+            assert not any("對溫度" in t_ for t_, _f in app.result.actions) and any("點一下指定" in t_ for t_, _f in app.result.actions)
+            from matplotlib.backend_bases import MouseEvent as _ME56
+            app.canvas.draw()
+            _bb56 = app.fig.axes[0].get_window_extent()
+            for _nm in ("button_press_event", "button_release_event"):     # 在色圖上點一下 = 多一條切線 → 馬上多標，不用整張重畫
+                app.result.on_click(_ME56(_nm, app.canvas, _bb56.x0 + _bb56.width * .27, _bb56.y0 + _bb56.height * .5, button=1))
+            assert len(app.result.on_click.get_cuts()) == _n56 + 1 and len({r_["sub"] for r_ in app._kinks}) == _n56 + 1
+            _k56 = [ln_ for ax_ in app.fig.axes for ln_ in ax_.lines if getattr(ln_, "_lta_kink", None)]
+            _f56 = [r_ for r_ in app._kinks if r_["x"] is not None]
+            assert len(_k56) == len(_f56) and all(m_ in app._draggables and len(m_._lta_kink) == 3 for m_ in _k56)
+            if _f56:                                                      # 拖一顆：手動位置連同是哪一條切線一起記
+                _r0 = _f56[0]
+                _m0 = next(m_ for m_ in _k56 if m_._lta_kink == (_r0["run"], _r0["side"], _r0["sub"]))
+                assert app.apply_drag(_m0.lta_drag, _r0["x"] * 0.5) is True
+                _plot_done()
+                _g56 = _KM56.parse(app._current_item_text(_KM56.KEY, _r0["run"]))
+                assert list(_g56) == [_r0["key"]] and abs(_g56[_r0["key"]][_r0["side"]] - _r0["x"] * 0.5) < 1e-3, _g56
+                assert sum(1 for r_ in app._kinks if r_["manual"]) == 1 and next(r_ for r_ in app._kinks if r_["manual"])["sub"] == _r0["sub"]
+                assert _KM56.reset(app) == 1
+                _plot_done()
+            assert not app.per_run.get(_a56.store_key, {}).get(_KM56.KEY)
+            app.toggle_kink(False)
+            _plot_done()
+            assert app.gui_settings["kink_on"] == {} and not [ln_ for ax_ in app.fig.axes for ln_ in ax_.lines if getattr(ln_, "_lta_kink", None)]
+            if _cuts56 is None:
+                app._view.pop("cuts", None)
+            else:
+                app._view["cuts"] = _cuts56
+            _plot_done()
             info_ro = app.open_result_file(p_ro)
             root.update()
             _plot_done()
@@ -13385,6 +13535,102 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.toggle_kink(False)
             _plot_done()
             assert not _mk55() and app.gui_settings["kink_on"] == {} and app.result.text.rstrip() == _txt55.rstrip()
+            # v2.156.0（使用者 2026-12-26「沒做的都做」）：「◆ 點一下指定」——按了之後在曲線上點一下，那一筆、那一邊就放在那裡
+            from .gui import postproc as _PP56
+            app.toggle_kink(True)
+            _plot_done()
+            assert not _KM55.armed(app)
+            next(f_ for t_, f_ in app.result.actions if "點一下指定" in t_)(app)
+            assert _KM55.armed(app) and "點一下" in app.status_var.get()
+            _r56 = next(r_ for r_ in app._kinks if (r_["run"], r_["side"]) == (_rid55, -1))
+            _ax56, _ln56 = _r56["where"][0]
+
+            class _E56:
+                button, dblclick, key, guiEvent = 1, False, None, None
+
+            def _ev56(xd_, dy_px=0.0):
+                e_ = _E56()
+                e_.inaxes, e_.xdata, e_.canvas = _ax56, xd_, app.canvas
+                e_.x, e_.y = _ax56.transData.transform((xd_, _KM55._y_at(_ln56, xd_, -1 if xd_ < 0 else 1)))
+                e_.y += dy_px
+                e_.ydata = _ax56.transData.inverted().transform((e_.x, e_.y))[1]
+                return e_
+            _x56 = _r56["x"] * 0.5
+            app._drag_press(_ev56(_x56, 500.0))                            # 點在離曲線很遠的地方：不放
+            assert "請點在曲線上" in app.status_var.get() and not app.per_run.get(_a55.store_key, {}).get(_KM55.KEY)
+            app._drag_press(_ev56(_x56))
+            _plot_done()
+            _m56 = next(r_ for r_ in app._kinks if (r_["run"], r_["side"]) == (_rid55, -1))
+            assert _m56["manual"] and abs(_m56["x"] - _x56) <= 2.01 and _m56["x"] in _KM55._xy(_ln56)[0], (_m56["x"], _x56)   # 吸到量測點
+            assert next(r_ for r_ in app._kinks if (r_["run"], r_["side"]) == (_rid55, 1))["x"] == _auto55[(_rid55, 1)], "另一邊不動"
+            assert _KM55.armed(app), "可以接著點下一個"
+            assert _KM55.arm(app) is False and not _KM55.armed(app)
+            _st56 = dict(app.per_run[_a55.store_key][_KM55.KEY])
+            _r56b = next(r_ for r_ in app._kinks if (r_["run"], r_["side"]) == (_its55[0].run_id, 1))
+            _ax56, _ln56 = _r56b["where"][0]
+            app._drag_press(_ev56(_r56b["x"] * 0.4))                       # 沒按「點一下指定」：點曲線不會亂放
+            if app._drag:
+                app._drag = None
+                app.hover.paused = False
+            assert app.per_run[_a55.store_key][_KM55.KEY] == _st56
+            app.undo()
+            _plot_done()
+            assert {(r_["run"], r_["side"]): r_["x"] for r_ in app._kinks} == _auto55
+            # v2.156.0（使用者 2026-12-25「…再微分或是取 log…不用一定要到特定介面才能處理數據」）：「輔助：」的「再處理 ▾」
+            _axp56 = app._primary_axes(app.fig)[0]
+            _yl56 = _axp56.get_ylabel()
+            _d56 = [(np.asarray(l_.get_xdata(orig=True), float), np.asarray(l_.get_ydata(orig=True), float)) for l_ in _KM55.data_lines(_axp56)]
+            assert "再處理 ▾" in [b_[0] for b_ in app._aux_buttons()] and _PP56.chain_of(app) == [] and len(_PP56.menu_items(app)) == 4
+            _PP56.add(app, "diff")
+            _plot_done()
+            _axp56 = app._primary_axes(app.fig)[0]
+            _l56 = _KM55.data_lines(_axp56)
+            assert app._post_done[0] >= len(_d56) and len(_l56) == len(_d56) and _axp56.get_ylabel() != _yl56 and _axp56.get_ylabel().startswith("d("), _axp56.get_ylabel()
+            for (x_, y_), l_ in zip(_d56, _l56):
+                assert np.allclose(np.asarray(l_.get_ydata(orig=True), float), _PP56.diff(x_, y_), equal_nan=True), "畫出來的要等於原本那條線的微分"
+            assert "再處理：d/dI" in app.result.text and any(k_.startswith("再處理（微分）") for k_ in app.result.export)
+            assert "再處理：微分" in app.proc_tags() and "再處理：微分 ▾" in [b_[0] for b_ in app._aux_buttons()]
+            assert len(_PP56.menu_items(app)) == 7 and all(r_["order"] == 2 for r_ in app._kinks), "轉折點要知道這張圖已經多微分一次"
+            _pm56 = app.post_menu()                                      # 選單：現在做了什麼 + 四種 + 拿掉最後一步 / 全部拿掉
+            assert _pm56.index("end") == 8 and "d/dI" in _pm56.entrycget(0, "label"), _pm56.index("end")
+            _pm56.destroy()
+            for r_ in app._kinks:                                        # 再微分之後找到的還是同一個轉折（差一兩格以內）
+                assert r_["x"] is not None and abs(r_["x"] - _auto55[(r_["run"], r_["side"])]) <= 4.01, (r_["run"], r_["side"], r_["x"])
+            _PP56.add(app, "log")
+            _plot_done()
+            assert app._primary_axes(app.fig)[0].get_ylabel().startswith("log₁₀|") and _PP56.chain_of(app) == ["diff", "log"]
+            _PP56.add(app, "abs")
+            _PP56.add(app, "smooth")
+            assert len(_PP56.chain_of(app)) == 4 and _PP56.add(app, "diff") == _PP56.chain_of(app) and "最多 4 步" in app.status_var.get()
+            _PP56.set_chain(app, ["diff"])
+            _plot_done()
+            from matplotlib.figure import Figure as _Fig56                # 這個功能自己的記號（位置照原本的 y 放的）先藏起來；垂直線留著
+            _f56 = _Fig56(figsize=(6, 4))
+            app._render(_f56, _a55, _its55, app._params())
+            _a0_56 = app._primary_axes(_f56)[0]
+            _mk56, = _a0_56.plot([1.0], [1.0], "v")
+            _tx56 = _a0_56.text(1.0, 1.0, "記號")
+            _vl56 = _a0_56.axvline(0.0)
+            _a0_56.__dict__["_lta_erase"] = [(1, "V", np.zeros(1), np.zeros(1), np.zeros(1, int))]
+            _got56 = _PP56.apply(app, _a55, _its55, fig=_f56)
+            assert _got56[1] >= 2 and not _mk56.get_visible() and not _tx56.get_visible() and _vl56.get_visible(), _got56
+            assert _a0_56.__dict__["_lta_erase"] == [] and _a0_56._lta_post == ("diff",) and _a0_56._lta_post_order == 2
+            app.features.select("曲線 + 微分 上下對照")                    # 每個功能各自記
+            _plot_done()
+            assert _PP56.chain_of(app) == [] and "再處理" not in app.result.text
+            app.features.select("FFT 頻譜（找週期、雜訊頻率）")           # 這一版沒開給的功能：沒有那一顆
+            _plot_done()
+            assert not _PP56.aux_items(app) and _PP56.set_chain(app, ["diff"]) == []
+            app.features.select(_D49.NAME)
+            _plot_done()
+            assert _PP56.chain_of(app) == ["diff"]
+            _PP56.pop(app)
+            _plot_done()
+            assert _PP56.chain_of(app) == [] and app.gui_settings["post"] == {} and app._primary_axes(app.fig)[0].get_ylabel() == _yl56
+            assert "再處理" not in app.result.text and app._post_done == (0, 0)
+            app.toggle_kink(False)
+            _plot_done()
+            assert not _mk55() and app.result.text.rstrip() == _txt55.rstrip()
             app.gui_settings.pop("kink_frac", None)
             app.gui_settings.pop("kink_need", None)
             assert len(_Q55.WATCH or {}) == _w0_55, _Q55.WATCH
@@ -13846,6 +14092,10 @@ def main(gui=True, log=print, only=None):
     try:
         from . import __version__
         log(f"自我測試 v{__version__}（{TOOL_ROOT}）")
+        if not rep.only:                               # v2.156.0：整套跑之前先看電腦現在快不快（只提醒）
+            _slow, _note = speed_note(machine_speed(), os.path.join(os.path.dirname(tpath), "selftest_speed.json"))
+            if _note:
+                log(_note)
         if rep.only:
             log(f"只跑名字含「{'、'.join(rep.only)}」的項目（開發途中用；發佈前一定整套跑）")
         elif hist:
@@ -14129,6 +14379,8 @@ def main(gui=True, log=print, only=None):
         rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 修 noise）、同一組的所有溫度", check_spikes)
         rep.check("曲線：選到還沒有資料點的 run（正在量）不出錯", check_empty_run)
         rep.check("轉折點：從 X = 0 往外第一個斜率改變量最大的點（對照已知答案）", check_kink)
+        rep.check("再處理：再微分 / 取 log / 絕對值 / 平滑（對照已知答案）", check_postproc)
+        rep.check("整套測試開始前先看電腦現在快不快（只提醒）", check_speed_note)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
         rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)
         rep.check("疊圖：原始的微分整條看得到、曲線放下面；平滑自己選；電壓跳躍", check_twin_smooth)

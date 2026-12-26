@@ -1,0 +1,317 @@
+"""再處理（v2.156.0）：對畫面上的曲線再微分 / 取 log / 取絕對值 / 平滑，不用切到別的功能。
+
+使用者 2026-12-25：「想對做到一半的這種圖或是其他種類分析到一半的圖做進一步分析，例如再微分或是取 log…
+不用一定要到特定介面才能處理數據」；12-26 貼回建議清單：「沒做的都做」。
+
+圖上方「輔助：」那一列的「＋ 再處理 ▾」：選一步就加在後面（最多四步，順序 = 選的順序），每個功能各自記。
+做法和 ◆ 轉折點一樣是「畫好之後」：只改畫面上那幾條資料的線（y 值、Y 軸名稱、Y 範圍），不改資料、不重算這個功能自己的結果。所以：
+  - 這個功能自己畫的記號、擬合線、文字（位置是照原本的 y 放的）在有再處理時先藏起來；垂直的參考線留著。
+  - 文字結果、卡片上的數字還是原本的；再處理後的曲線另外放進 ⇩ CSV / ⊞ 數值表。
+  - 「⌫ 修 noise」在有再處理時不能點圖上的點（點的位置對不上）：先拿掉再處理。
+  - 這個功能記住的 Y 範圍不套用（量已經不一樣了）。
+  - 逐條往上平移的圖再微分之後會疊回同一個高度（常數微分是 0）。
+  - 原始資料模式（看原始）不做。
+之後的 ◆ 轉折點是照再處理後的線找的（知道已經多微分了幾次）。
+
+這一版只開給畫曲線的那幾個功能（MODULES）；其他功能的圖上記號太多，藏掉之後剩下的圖容易誤會，之後一個一個看。
+"""
+from __future__ import annotations
+
+import os
+import tkinter as tk
+
+import numpy as np
+
+from ..core import kink as K
+from . import kinkmark as KM
+from . import style as ST
+
+MODULES = ("curve", "derivative", "curve_and_derivative", "lockin3", "lockin_d2")
+MAX_STEPS = 4
+SMOOTH_N = 5
+STEPS = {                                   # 代碼 → (選單上的字, 接在標題後面的短字)
+    "diff": ("再微分一次（d/dX）", "微分"),
+    "log": ("取 log₁₀|Y|", "log"),
+    "abs": ("取絕對值 |Y|", "|Y|"),
+    "smooth": (f"平滑（{SMOOTH_N} 點移動平均）", f"平滑{SMOOTH_N}"),
+}
+TIP = ("再處理：對現在畫出來的曲線再微分、取 log、取絕對值或平滑，照選的順序一步一步做，不用切到別的功能。"
+       "只改畫面上的線（Y 軸名稱會跟著改、標題後面會寫做了什麼）；這個功能自己的數字不變")
+
+
+# ---------------------------------------------------------------- 計算（純函式）
+def _runs(ok):
+    """連續是 True 的每一段 → [(開始, 結束+1)]。"""
+    ok = np.asarray(ok, bool)
+    if not ok.any():
+        return []
+    edge = np.flatnonzero(np.diff(np.concatenate([[False], ok, [False]]).astype(int)))
+    return list(zip(edge[::2], edge[1::2]))
+
+
+def diff(x, y):
+    """dy/dx，一段一段算（去程、回程中間用 NaN 斷開的各算各的）；一段少於 3 點、或 x 沒有在動的地方 = NaN。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    out = np.full(len(y), np.nan)
+    for a, b in _runs(np.isfinite(x) & np.isfinite(y)):
+        if b - a < 3:
+            continue
+        xs, ys = x[a:b], y[a:b]
+        if np.any(np.diff(xs) == 0):
+            keep = np.concatenate([[True], np.diff(xs) != 0])
+            if keep.sum() < 3:
+                continue
+            d = np.full(b - a, np.nan)
+            d[keep] = np.gradient(ys[keep], xs[keep])
+            out[a:b] = d
+        else:
+            out[a:b] = np.gradient(ys, xs)
+    return out
+
+
+def smooth(y, n=SMOOTH_N):
+    """移動平均，一段一段算；兩端用比較短的窗（不補值）。"""
+    y = np.asarray(y, float)
+    out = np.full(len(y), np.nan)
+    h = max(int(n) // 2, 1)
+    for a, b in _runs(np.isfinite(y)):
+        seg = y[a:b]
+        c = np.concatenate([[0.0], np.cumsum(seg)])
+        i = np.arange(b - a)
+        lo, hi = np.maximum(i - h, 0), np.minimum(i + h + 1, b - a)
+        out[a:b] = (c[hi] - c[lo]) / (hi - lo)
+    return out
+
+
+def logabs(y):
+    y = np.abs(np.asarray(y, float))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(y > 0, np.log10(y), np.nan)
+
+
+def run_chain(x, y, chain):
+    y = np.asarray(y, float)
+    for code in chain:
+        if code == "diff":
+            y = diff(x, y)
+        elif code == "log":
+            y = logabs(y)
+        elif code == "abs":
+            y = np.abs(y)
+        elif code == "smooth":
+            y = smooth(y)
+    return y
+
+
+_PRE = {"p": -12, "n": -9, "μ": -6, "u": -6, "m": -3, "": 0, "k": 3, "M": 6, "G": 9}
+_PRE_BACK = {-12: "p", -9: "n", -6: "μ", -3: "m", 0: "", 3: "k", 6: "M", 9: "G"}
+
+
+def ratio_unit(yu, xu):
+    """「mV」÷「μA」→「kΩ」、「μA」÷「mV」→「mS」；認不出來的照寫「yu/xu」。"""
+    def split(u, base):
+        return _PRE.get(u[:-len(base)]) if u.endswith(base) else None
+    for top, bottom, out in (("V", "A", "Ω"), ("A", "V", "S")):
+        a, b = split(yu, top), split(xu, bottom)
+        if a is not None and b is not None and (a - b) in _PRE_BACK:
+            return _PRE_BACK[a - b] + out
+    return f"{yu}/{xu}"
+
+
+def relabel(ylabel, xlabel, chain):
+    """Y 軸名稱跟著改：「V (mV)」「I (μA)」＋ 再微分 →「dV/dI (kΩ)」（認不出來的單位照寫 mV/T 那樣）；log →「log₁₀|V [mV]|」；絕對值 →「|V| (mV)」。"""
+    name, unit = KM.split_label(str(ylabel).replace("$", "").strip())
+    xname, xunit = KM.split_label(str(xlabel).replace("$", "").strip())
+    xname = xname or "X"
+    for code in chain:
+        if code == "diff":
+            plain = name.replace("_", "").isalnum()
+            name = f"d{name}/d{xname}" if plain else f"d({name})/d{xname}"
+            unit = ratio_unit(unit, xunit) if unit and xunit else (unit or (f"1/{xunit}" if xunit else ""))
+        elif code == "log":
+            name, unit = f"log₁₀|{name}" + (f" [{unit}]" if unit else "") + "|", ""
+        elif code == "abs":
+            name = f"|{name}|"
+    return f"{name} ({unit})" if unit else name
+
+
+def chain_text(chain, xname="X"):
+    words = {"diff": f"d/d{xname}", "log": "log₁₀|Y|", "abs": "|Y|", "smooth": f"平滑 {SMOOTH_N} 點"}
+    return " → ".join(words[c] for c in chain)
+
+
+# ---------------------------------------------------------------- 開關
+def available(a):
+    return a is not None and a.category == "1D" and a.func.__module__.rsplit(".", 1)[-1] in MODULES
+
+
+def chain_of(app, a=None):
+    """這個功能現在的再處理（代碼的清單）；原始資料模式、不能用的功能 = []。"""
+    a = a or app.current.get(app.category)
+    if not available(a) or getattr(app, "raw_mode", False):
+        return []
+    got = (app.gui_settings.get("post") or {}).get(a.name) or []
+    return [c for c in got if c in STEPS][:MAX_STEPS]
+
+
+def set_chain(app, chain, a=None):
+    a = a or app.current.get(app.category)
+    if not available(a):
+        app.status("這個功能的圖還不能再處理（這一版先開給：曲線、微分、上下對照 / 疊圖、lock-in）", "info")
+        return []
+    chain = [c for c in chain if c in STEPS][:MAX_STEPS]
+    d = dict(app.gui_settings.get("post") or {})
+    if chain:
+        d[a.name] = chain
+    else:
+        d.pop(a.name, None)
+    app.gui_settings["post"] = d
+    ST.save_settings(app.gui_settings)
+    if getattr(app, "raw_mode", False) and chain:
+        app.status("再處理記下來了，但是現在是「看原始資料」：關掉原始模式才會套用", "warn")
+    else:
+        app.status(("再處理：" + chain_text(chain, xname_now(app)) + "（只改畫面上的線；這個功能自己的記號先藏起來）") if chain
+                   else "再處理拿掉了：回到這個功能原本的圖", "ok")
+    app._schedule_plot(delay=30)
+    return chain
+
+
+def add(app, code):
+    now = chain_of(app)
+    if len(now) >= MAX_STEPS:
+        app.status(f"再處理最多 {MAX_STEPS} 步：先「↶ 拿掉最後一步」", "warn")
+        return now
+    return set_chain(app, now + [code])
+
+
+def pop(app):
+    return set_chain(app, chain_of(app)[:-1])
+
+
+def clear(app):
+    return set_chain(app, [])
+
+
+def xname_now(app):
+    """現在這張圖的橫軸叫什麼（「I」）：選單、狀態列寫「d/dI」比「d/dX」清楚。看不出來 = X。"""
+    try:
+        ax = next(ax for ax in app._primary_axes(app.fig) if not getattr(ax, "_lta_cutpanel", False))
+    except StopIteration:
+        return "X"
+    return KM.split_label(KM._xlabel(ax, app.fig))[0] or "X"
+
+
+def tags(app, a):
+    """接在標題後面的字（和減平均那些處理排在一起）。"""
+    chain = chain_of(app, a)
+    return ["再處理：" + "→".join(STEPS[c][1] for c in chain)] if chain else []
+
+
+def menu_items(app):
+    """選單的每一列：[(文字, 指令)]；None = 分隔線。"""
+    now = chain_of(app)
+    out = [(("＋ " if len(now) < MAX_STEPS else "　") + STEPS[c][0], (lambda c=c: add(app, c))) for c in STEPS]
+    if now:
+        out += [None, (f"↶ 拿掉最後一步（{STEPS[now[-1]][1]}）", lambda: pop(app)), ("✕ 全部拿掉，回到原本的圖", lambda: clear(app))]
+    return out
+
+
+def menu(app):
+    """「再處理 ▾」按下去：在滑鼠的位置跳出選單。"""
+    m = tk.Menu(app.root, tearoff=0)
+    now = chain_of(app)
+    if now:
+        m.add_command(label="現在：" + chain_text(now, xname_now(app)), state="disabled")
+        m.add_separator()
+    for it in menu_items(app):
+        if it is None:
+            m.add_separator()
+        else:
+            m.add_command(label=it[0], command=it[1])
+    app._post_menu = m
+    if os.environ.get("LTA_SELFTEST"):                       # 測試時不真的跳出來（Windows 的選單會卡住等人點）
+        return m
+    try:
+        m.tk_popup(*app.root.winfo_pointerxy())
+    finally:
+        m.grab_release()
+    return m
+
+
+def aux_items(app):
+    """「輔助：」那一列的一顆：[(代碼, 文字, 說明, 開著沒, 指令)]。"""
+    a = app.current.get(app.category)
+    if not available(a) or getattr(app, "raw_mode", False):
+        return []
+    now = chain_of(app, a)
+    text = ("再處理：" + "→".join(STEPS[c][1] for c in now) + " ▾") if now else "再處理 ▾"
+    return [("post", text, TIP, bool(now), lambda: menu(app))]
+
+
+# ---------------------------------------------------------------- 套到畫好的圖
+def _vertical(ln):
+    x = np.asarray(ln.get_xdata(orig=True), float)
+    x = x[np.isfinite(x)]
+    return len(x) >= 2 and np.ptp(x) == 0
+
+
+def apply(app, a, items, res=None, fig=None):
+    """畫好之後、標 ◆ 轉折點之前叫。回傳 (改了幾條線, 藏了幾個這個功能自己的記號)。"""
+    main = fig is None
+    fig = fig or app.fig
+    chain = chain_of(app, a)
+    if main:
+        app._post_done = (0, 0)
+    if not chain:
+        return 0, 0
+    axes = [ax for ax in app._primary_axes(fig) if not getattr(ax, "_lta_cutpanel", False)]
+    n_lines = n_hidden = 0
+    rows, head = [], None
+    for ax in axes:
+        lines = KM.data_lines(ax)
+        if not lines:
+            continue
+        xl, yl = KM._xlabel(ax, fig), KM._ylabel(ax, fig, axes)
+        owner = {id(ln): rid for rid, ln in KM.match(ax, items).items()}
+        for ln in lines:
+            x = np.asarray(ln.get_xdata(orig=True), float)
+            y = run_chain(x, ln.get_ydata(orig=True), chain)
+            ln.set_ydata(y)
+            n_lines += 1
+            if id(ln) in owner:
+                ok = np.isfinite(x) & np.isfinite(y)
+                rows += [[owner[id(ln)], float(p), float(q)] for p, q in zip(x[ok], y[ok])]
+        for ln in ax.lines:                                  # 這個功能自己的記號：位置是照原本的 y 放的
+            if ln in lines or getattr(ln, "_lta_kink", None) or not ln.get_visible() or _vertical(ln):
+                continue
+            if ln.get_transform() is ax.transData:
+                ln.set_visible(False)
+                n_hidden += 1
+        for art in list(ax.collections) + [t for t in ax.texts if t.get_transform() is ax.transData] \
+                + [p for p in ax.patches if p.get_transform() is ax.transData]:
+            if art.get_visible():
+                art.set_visible(False)
+                n_hidden += 1
+        ax.__dict__["_lta_erase"] = []                       # ⌫ 修 noise 的點對不上了
+        new = relabel(yl, xl, chain)
+        ax.set_ylabel(new)
+        head = head or ["run_id", xl or "x", new]
+        ax._lta_post = tuple(chain)
+        if "log" not in chain and "abs" not in chain:
+            ax._lta_post_order = min(2, K.order_of(yl) + chain.count("diff"))
+        if ax.get_yscale() != "linear":
+            ax.set_yscale("linear")
+        ax.relim(visible_only=True)
+        ax.autoscale_view(scalex=False, scaley=True)
+    if main:
+        app._post_done = (n_lines, n_hidden)
+        if res is not None and n_lines:
+            xname = KM.split_label(head[1])[0] if head else "X"
+            note = [f"再處理：{chain_text(chain, xname or 'X')}　→ Y 軸現在是 {head[2] if head else ''}",
+                    "　　只改畫面上的線：上面的數字還是這個功能原本算的；再處理後的曲線在 ⇩ CSV、⊞ 數值表（「再處理」那一張）"]
+            if n_hidden:
+                note.append(f"　　這個功能自己畫的 {n_hidden} 個記號 / 擬合線先藏起來（它們的位置是照原本的 Y 放的）；「⌫ 修 noise」要先拿掉再處理")
+            res.text = (res.text + "\n\n" if res.text else "") + "\n".join(note)
+            if rows and head:
+                res.export["再處理（" + "→".join(STEPS[c][1] for c in chain) + "）"] = (head, rows)
+    return n_lines, n_hidden

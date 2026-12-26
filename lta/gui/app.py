@@ -51,7 +51,7 @@ from . import theme as T
 from . import style as ST
 from . import channels_ui
 from . import icons as IC
-from . import kinkmark, nudge, pickbar, shift_ui, skin, workbar
+from . import kinkmark, nudge, pickbar, postproc, shift_ui, skin, workbar
 from .colors import parse_color, mix, rgb_text
 import json
 import math
@@ -2323,6 +2323,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if ax in cbars:
                 continue
             d = {key: val for key, (val, _src) in self._effective_lims(a, k, ax).items()}
+            if getattr(ax, "_lta_post", None):               # v2.156.0：再處理過的圖，Y 已經是別的量，記住的 Y 範圍不套
+                d.pop("ylim", None)
             if not d:
                 continue
             for key, setter in (("xlim", ax.set_xlim), ("ylim", ax.set_ylim)):
@@ -8907,6 +8909,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         if event.button != 1:
             return
+        if kinkmark.armed(self) and kinkmark.place(self, event):          # v2.156.0：「◆ 點一下指定轉折點」
+            return
         if any(type(t).__name__ == "SpanTool" and event.inaxes in t.axes and (t._shift(event) or t._armed())
                for t in (getattr(self, "_tools", None) or [])):
             return                                       # v2.150.0：Shift + 拖曳（或按了「＋ 框…」）是在框範圍：不要順便抓到旁邊可以拖的點、框的邊
@@ -11828,6 +11832,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._restore_cuts(res, a, items)
             self._apply_panel_hide(a, items)
             try:
+                postproc.apply(self, a, items, res)          # v2.156.0：再處理（再微分 / log / |Y| / 平滑；只改畫面上的線）
                 kinkmark.apply(self, a, items, res)          # v2.155.0：◆ 轉折點（任何曲線圖都能加；只讀畫出來的線）
             except Exception:
                 _swallowed()
@@ -12556,6 +12561,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         t = q.label.split("（")[0].strip()
         return t or q.label
 
+    def post_menu(self):
+        """「再處理 ▾」的選單（v2.156.0：再微分 / 取 log / 絕對值 / 平滑）。"""
+        return postproc.menu(self)
+
     def toggle_kink(self, on=None):
         """◆ 轉折點標記開 / 關（v2.155.0；這個功能的圖，各自記）。"""
         return kinkmark.toggle(self, on)
@@ -12563,7 +12572,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _aux_buttons(self):
         """「輔助：」那一列的每一顆：[(文字, 說明, 開著沒, 指令)]。這個功能自己的（P.aux）在前面，每張曲線圖都能加的（轉折點）在後面。"""
         out = [(self._aux_label(q), q.tip or q.label, on, (lambda k=q.key: self.toggle_aux(k))) for q, on in self.aux_params()]
-        out += [(text, tip, on, cmd) for _k, text, tip, on, cmd in kinkmark.aux_items(self)]
+        out += [(text, tip, on, cmd) for _k, text, tip, on, cmd in postproc.aux_items(self) + kinkmark.aux_items(self)]
         return out
 
     def _show_aux(self):
@@ -12794,6 +12803,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         while len(cuts) > 300:                 # 只留最近的
             cuts.pop(next(iter(cuts)))
         self._schedule_view_save()
+        try:
+            kinkmark.refresh_cuts(self)                      # v2.156.0：切線圖上的 ◆ 轉折點跟著切線重標
+        except Exception:
+            _swallowed()
 
     def _welcome(self):
         """還沒選資料時的引導畫面。"""

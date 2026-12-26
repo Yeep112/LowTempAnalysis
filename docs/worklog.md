@@ -13,6 +13,37 @@
 （目前沒有）
 
 
+## v2.156.0（2026-12-26，低溫分析的對話）— 再處理（再微分 / log / |Y| / 平滑）、轉折點：點一下指定、2D 切線、平台直線定位；文字結果的單位；收更新前先量電腦速度
+
+使用者 12-26 09:46 貼回 v2.155.0 的六項建議：「沒做的都做」。接在還沒收的 v2.153.0～v2.155.0 後面（使用者電腦 main 還是 v2.152.0）。
+- **再處理 `lta/gui/postproc.py`（新）**：`apply(app, a, items, res, fig)` 在 `_show` 裡 `kinkmark.apply` 前面叫（另開的視窗也是）。
+  `gui_settings["post"][功能名稱]` = 代碼的清單（`diff`、`log`、`abs`、`smooth`，最多 4 步，順序 = 選的順序）。只改 `kinkmark.data_lines(ax)` 那幾條線的 y。
+  - 同一張子圖上不是資料線的東西（`transData` 的單點記號、擬合線、文字、collection、patch）先藏起來，垂直線留著；`ax._lta_erase = []`（⌫ 修 noise 的點對不上）。
+  - `relabel`：Y 軸名稱跟著改，`ratio_unit`（mV ÷ μA → kΩ；認不出來的照寫）。`ax._lta_post`、`ax._lta_post_order`（轉折點用：原本的次數 + 再微分幾次；有 log / abs 就不設）。
+  - `app_raw.proc_tags` 最後加 `postproc.tags` → 接在標題後面（和減平均那些一樣）；`_apply_ranges`：`ax._lta_post` 的子圖不套記住的 Y 範圍。
+  - `res.text` 加一段說明、`res.export["再處理（微分→log）"]`（run_id, x, y）。原始資料模式不做（`chain_of` 回 []）。
+  - 只開給 `MODULES = (curve, derivative, curve_and_derivative, lockin3, lockin_d2)`：其他功能的圖上自己的記號多，藏掉之後容易誤會。
+  - 入口：`app._aux_buttons()` 多 `postproc.aux_items`（「再處理 ▾」→ `tk.Menu`）；`guide.action_map["post"]`、`helptext.ACTIONS`。
+  - 已知：逐條平移的圖再微分後會疊回同一個高度；疊圖（左右兩個軸）名稱帶「（粗線）」時新名稱會變成 `d(…)/dI` 很長。
+- **轉折點 `lta/gui/kinkmark.py`**：
+  - `series()`：每一條要找的線 = (橫軸, run, sub)。2D（`target_axes` = `_lta_cutpanel` 的子圖）每條切線一條，`sub` = 圖例上的切線位置；
+    手動位置的名字 `key` = 橫軸 + 「｜」+ sub。`refresh_cuts(app)` 接在 `app._cuts_changed`（加、刪切線沒有整張重畫）。2D 不放 `res.fits`、不給「對溫度」。
+  - `arm` / `armed` / `place`：「◆ 點一下指定」（`res.actions`）→ `_drag_press` 左鍵先問 `kinkmark.place`：最近的線（垂直 60 px 內）、吸到量測點、`set_item_value`。90 秒內可以連續點。
+  - 文字結果：`how == "band"` 寫「≈」、`"mid"` 寫「？」。
+- **`lta/core/kink.py`**：`_band_onset`（平台 40 點擬合直線、往外連續 3 點離開 3σ、V 的圖取兩線交點前面的量測點；dV/dI 的圖直接看台階：
+  第一個離開的點不到後面的 75% 就是平台最後一點）。只在逐點法（`sharp`）失敗時用。一開始把 dV/dI 積分回 V 再做，累積的雜訊會假觸發（最差早 8 格），改掉。
+  實測（編的緩轉折，雜訊 0.1 / 0.15，V 和 dV/dI 各 300 條裡用到 band 的 525 條）：全部 1 格以內。
+  **沒解決的**：緩轉折 + 雜訊大時第一步（平滑後 |d²| ≥ 8σ）就沒認出來 → 標到後面比較陡的（編的例子：斜率每格變 0.72、雜訊 ≥ 0.2 就這樣）。
+  要改成「兩邊各擬合一條直線、看斜率差」那種找法才會好，會動到所有的數字，先沒做（已經列進建議）。
+- **文字結果的單位**：`derivative.d_unit` / `si_text`；`derivative._plot`、`curve_and_derivative` 的「（SI）」拿掉，÷ R_N 後不寫單位。
+- **`lta/selftest.py`**：`machine_speed()`（numpy 排序 + Python 迴圈，三次取最快）、`speed_note(ms, path)`（和 `selftest_speed.json` 裡最快的比，≥ 2 倍印提醒；
+  檔案在真的 `%LOCALAPPDATA%\LowTempAnalysis`，只有幾個毫秒數）。只在整套跑時量；不影響任何測試的門檻。
+- 測試：`check_kink`（加平台直線 40 條）、`check_postproc`、`check_speed_note`；介面：點一下指定（太遠不放、吸到量測點、另一邊不動、沒按不會亂放、Ctrl+Z）、
+  再處理（線 = 原本的微分、名稱、標題、CSV、轉折點的次數、四步上限、藏記號、每個功能各記、沒開的功能、拿掉後和原本一樣）、2D 切線（每條各標、點色圖多一條、拖、回到自動）。
+- **隱私**：沒有碰使用者的資料；測試都是編的。`selftest_speed.json` 只存毫秒數。
+- **還沒做**：再處理開給其他功能、2D 切線圖的再處理；切線逐條平移後 ◆ 不會馬上跟（`restack` 沒有叫 `changed`）；找法換成兩段直線的斜率差。
+
+
 ## v2.155.0（2026-12-26，低溫分析的對話）— ◆ 轉折點：任何曲線圖都能加（輔助列），標在起跳點
 
 使用者 12-25 23:37：「想對做到一半的這種圖…作進一步分析，例如再微分或是取 log、從 I=0 向外找電流轉折點並描繪出來…不用一定要到特定介面才能處理數據」；
