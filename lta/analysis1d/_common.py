@@ -859,6 +859,52 @@ def _fold(s, room):
     return "\n".join(out + ([line] if line else []))
 
 
+def side_param_1d():
+    from ..core import sides as SD
+    from ..core.registry import P
+    return P("positive_only", "畫哪一邊（掃描的正 / 負）", SD.AUTO, SD.CHOICES, renamed=SD.RENAMED,
+             tip="自動：選 6 筆以上（例如溫度系列）時，有一邊每一筆都長一樣 → 只顯示有變化的那邊；看不準就兩邊都畫。"
+                 "只改顯示範圍，數值、匯出不變")
+
+
+def show_side(axes, items, curves, p):
+    """1D 疊圖只顯示有變化的那邊（v2.162.0）：收 X 範圍、Y 範圍照看得到的那半；資料不動。→ (文字結果的一行, 一鍵按鈕)。"""
+    from ..core import sides as SD
+    from ..core.measurement import plain
+    value = p.get("positive_only", SD.AUTO)
+    show, got = SD.choose_1d(value, items, curves)
+    temps = {it.T for it in items if it.T is not None}
+    sym = plain(curves[0].x.sym)
+    text = SD.sentence(show, got, sym, "溫度" if len(temps) >= 0.8 * len(items) else "每一筆")
+    back = SD.choose_1d(SD.AUTO, items, curves)[0] if str(value) == SD.BOTH else "both"
+    acts = []
+    if got:
+        acts = SD.buttons([it.run_id for it in items], show, got, sym)
+    elif back != "both":
+        acts = [(f"只畫 {sym} {'>' if back == 'pos' else '<'} 0（自動判斷）",
+                 lambda app: app.set_params({"positive_only": SD.AUTO}, "回到自動判斷畫哪一邊（Ctrl+Z 復原）"))]
+    if show == "both" or not any((np.asarray(c.x.values) > 0).any() if show == "pos" else (np.asarray(c.x.values) < 0).any() for c in curves):
+        return text, acts
+    for ax in dict.fromkeys(a for a in axes if a is not None):
+        ys = []
+        for ln in ax.get_lines():
+            x, y = np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)
+            if ln.get_gid() == "nohover" or len(x) < 3:
+                continue
+            y = y[(x >= 0) if show == "pos" else (x <= 0)]
+            ys.append(y[np.isfinite(y) & ((y > 0) if ax.get_yscale() == "log" else True)])
+        ax.set_xlim(**{"left" if show == "pos" else "right": 0})
+        ys = np.concatenate(ys) if ys else np.array([])
+        if len(ys) and ys.max() > ys.min():
+            if ax.get_yscale() == "log":
+                r = (ys.max() / ys.min()) ** 0.05
+                ax.set_ylim(ys.min() / r, ys.max() * r)
+            else:
+                pad = 0.05 * (ys.max() - ys.min())
+                ax.set_ylim(ys.min() - pad, ys.max() + pad)
+    return text, acts
+
+
 def finish(axs, xlabel, ylabel, overlay, n):
     for ax in axs:
         ax.set_xlabel(xlabel)

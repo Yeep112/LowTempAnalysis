@@ -4,7 +4,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import derivative_unit
 from ._common import (LAYOUTS, STYLES, PREFIXES, SWEEP_MODES, SWEEP_TIP, curves_of, axis_scale, make_axes,
-                      style_kw, finish, split_sweep, plot_sweep, sweep_difference, erasable_curve)
+                      style_kw, finish, split_sweep, plot_sweep, sweep_difference, erasable_curve, side_param_1d, show_side)
 
 
 def _offset_defaults(items, p):
@@ -25,6 +25,7 @@ ITEM_OFFSET = P("item_offset", "平移（這一筆）", 0.0, per_item=True,
     P("sweep", "去程 / 回程", SWEEP_MODES[0], SWEEP_MODES, tip=SWEEP_TIP),
     P("hyst", "下面加畫「去程 − 回程」（遲滯）", False, aux=True, shared=True,
       tip="來回掃描時，把去程和回程內插到同樣的掃描值相減：switching 與 retrapping 的差距、遲滯範圍一眼看出來"),
+    side_param_1d(),
     ITEM_OFFSET,
 ], help="原始資料：X = 施加的量、Y = 量到的值。可以另外畫去程 − 回程看遲滯。")
 def curve(fig, items, p):
@@ -77,7 +78,10 @@ def curve(fig, items, p):
             used[0].set_xlabel("")
             used[0].tick_params(labelbottom=False)
     c0 = curves[0]
-    return Result(text="\n".join(lines), cards=cards, export={"data": (
+    side_text, acts = show_side(used, items, curves, p)
+    if side_text:
+        lines = [side_text] + lines                      # 放最前面：筆數多時寫在最後看不到
+    return Result(text="\n".join(lines), cards=cards, actions=acts, export={"data": (
         ["run_id", "T_K", f"{c0.x.name} ({c0.x.unit})", f"{c0.y.name} ({c0.y.unit})"], rows)})
 
 

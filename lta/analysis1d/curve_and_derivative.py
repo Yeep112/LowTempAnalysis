@@ -5,7 +5,7 @@ from ..core.registry import P, Result, analysis
 from ._common import (PREFIXES, SWEEP_MODES, TWIN_MULTI, curves_of, axis_scale, split_sweep, plot_sweep, add_sweep_key,
                       contrast_color, twin_axes, align_zero, TWIN_PARAMS, robust_ylim, style_twin, erasable_curve,
                       erasable_on_line, want_smooth, smooth_window, smooth_ylim, plot_smooth_over, METHODS as _METHODS,
-                      place_twin)
+                      place_twin, side_param_1d, show_side)
 from .derivative import DERIV_PARAMS, derivatives, derivative_legs, transform, d_unit, si_text
 from ._common import D_ORDERS
 from dataclasses import replace
@@ -22,7 +22,7 @@ PARAMS = [
 ]
 
 
-@analysis("1D", NAME, group="看資料", icon="⇅", order=30, params=PARAMS,
+@analysis("1D", NAME, group="看資料", icon="⇅", order=30, params=PARAMS + [side_param_1d()],
           help="上：原始曲線；下：微分。縮放上面那張，下面會跟著動。")
 def curve_and_derivative(fig, items, p):
     return _cd(fig, items, p, twin=False)
@@ -145,4 +145,5 @@ def _cd(fig, items, p, twin):
         ax1.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
     elif keyed:
         ax1.legend(fontsize=8, loc="best")
-    return Result(text="\n".join(lines))
+    side_text, acts = show_side([ax1, ax2], items, curves, p)
+    return Result(text="\n".join(([side_text] if side_text else []) + lines), actions=acts)

@@ -187,6 +187,11 @@ def switching(fig, items, p):
         on_click = _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, (pts_p, pts_n, ln_p, ln_n, o, cs),
                                     method, sm, win, bg and not zo, alt_lines)
     lines = [v.note] if v.note else []
+    side_act = []
+    if p["negative"]:                                       # v2.162.0：有一邊是平的／兩邊對不對稱，提示一句（線照畫）
+        from ..core.sides import flat_side
+        side_text, side_act = flat_side(it, m)
+        lines += [side_text] if side_text else []
     if zo:
         lines.append("量測值是 lock-in 的 dV/dI：切換電流 = 每一列 I > 0（I < 0）裡 dV/dI 峰的位置（不用門檻、不用數值微分）")
     if edge:
@@ -261,7 +266,7 @@ def switching(fig, items, p):
         hint = ("Shift + 拖曳右上的 Ic 圖：只擬合那一段（Shift + 右鍵清除）· " + hint) if span else hint
     cards += r_cards                                         # 背景 R 的卡片放最後（Fraunhofer 會換掉前面的卡片）
     return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, span=span, fits=fits,
-                  actions=actions + shift_actions(v), section_status=b0_status(v))
+                  actions=actions + side_act + shift_actions(v), section_status=b0_status(v))
 
 
 def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):

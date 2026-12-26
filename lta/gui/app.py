@@ -7724,6 +7724,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         _SPK.clear()                                     # v2.72.0：移除的跳點（每個資料庫自己的）
         from ..core import repair as _RP
         _RP.clear()                                      # v2.139.0：手動修過的
+        from ..core import sides as _SDF
+        _SDF.load_store(None)                            # v2.162.0：「✎ 判斷錯了…」改過的
         self._symbols = {}
         self._param_units, self._param_kinds = {}, {}
         self.run_labels = {}
@@ -7748,6 +7750,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._lockin_amp = {int(r): float(v) for r, v in (data.pop("__lockin_amp__", {}) or {}).items() if v}
             _SPK.SPIKES.update(_SPK.from_store(data.pop("__spikes__", None)))
             _RP.load_store(data.pop("__fix__", None))
+            _SDF.load_store(data.pop("__side__", None))
             self._symbols = dict(data.pop("__symbols__", {}) or {})
             self._param_units = dict(data.pop("__units__", {}) or {})
             self._param_kinds = dict(data.pop("__kinds__", {}) or {})
@@ -7857,6 +7860,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if _SPK.SPIKES:
                 allc[self.db.name]["__spikes__"] = _SPK.to_store()
             from ..core import repair as _RP
+            from ..core import sides as _SDF
+            if _SDF.to_store():
+                allc[self.db.name]["__side__"] = _SDF.to_store()
             fx_ = _RP.to_store()
             if fx_:
                 allc[self.db.name]["__fix__"] = fx_
@@ -7974,6 +7980,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return f"⚡ 閘極換算{more}"
         if c[0] == "__lockinamp__":
             return f"lock-in 激發振幅{more}"
+        if c[0] == "__side__":
+            return f"✎ 哪一邊有變化、對不對稱{more}"
         if c[0] == "__spikes__":
             return f"⌫ 移除的跳點{more}"
         if c[0] == "__pipe__":
@@ -8070,6 +8078,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                         self.set_spikes_store(json.loads(c[3] if undo else c[4]), record=False)
                     except (ValueError, TypeError):
                         pass
+                elif c[0] == "__side__":
+                    from . import side_ui
+                    side_ui.restore(self, c[3] if undo else c[4])
                 elif c[0] == "__gatecal__":
                     try:
                         self._gatecal = json.loads(c[3] if undo else c[4]) or {}

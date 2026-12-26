@@ -150,6 +150,8 @@ class Session:
         cal.update(s.get("__gatecal__") or {})
         GC.apply(cal)
         SP.clear()
+        from .core import sides as SD
+        SD.load_store(s.get("__side__") if self.use_saved else None)
         if self.use_saved:
             SP.SPIKES.update(SP.from_store(s.get("__spikes__")))
         ch = channel if channel is not None else str(v.get("channel") or "")
@@ -207,6 +209,8 @@ class _Applied:
         from .core import gatecal as GC
         from .core import spikes as SP
         import copy
+        from .core import sides as SD
+        self.side = SD.to_store()
         self.saved = dict(roles=dict(M.GATE_ROLES), sym=dict(M.CUSTOM_SYMBOLS), holder=M.FIELD_HOLDER,
                           amp=dict(RG.LOCKIN_AMP), iac=dict(RG.IAC_LABEL), cal=copy.deepcopy(GC.GATE_CAL),
                           spikes=copy.deepcopy(SP.SPIKES), pref=list(RG.PREFERRED_MEASURED),
@@ -220,6 +224,8 @@ class _Applied:
         from .core import gatecal as GC
         from .core import spikes as SP
         s = self.saved
+        from .core import sides as SD
+        SD.load_store(self.side)
         M.GATE_ROLES.clear(); M.GATE_ROLES.update(s["roles"])                 # noqa: E702
         M.CUSTOM_SYMBOLS.clear(); M.CUSTOM_SYMBOLS.update(s["sym"])           # noqa: E702
         M.PARAM_UNIT.clear(); M.PARAM_UNIT.update(s["punit"])                 # noqa: E702

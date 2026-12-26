@@ -4793,6 +4793,118 @@ def check_which_side():
     return f"{len(cases)} 種 × 3 次全部判斷對；反方向掃、lock-in、X／Y 對調、舊設定都對"
 
 
+def check_side_symmetry():
+    """v2.162.0：兩邊都有變化 → 對稱／差固定的量／B → −B 才對稱／不對稱；算 Ic 的功能提示平的那邊；1D 溫度系列也判斷畫哪一邊。
+    已知答案：編的 V(B, I)，兩邊的 Ic 和電流原點各自指定。說不準的（Ic 每次亂跳、差很小、雜訊大）不能說成對稱或不對稱。"""
+    from matplotlib.figure import Figure
+    from .core import measurement as M, sides as SD
+    from .core.registry import defaults_for, load_analyses
+
+    def volt(I, icp, icn, rng, noise, jump=False):
+        ic = np.where(I > 0, icp, icn)
+        a = np.abs(I)
+        return np.where(a > ic, np.sign(I) * 85 * (a if jump else np.sqrt(np.maximum(a ** 2 - ic ** 2, 0))), 0.0) + rng.normal(0, noise, len(I))
+
+    def make(p_, n_, noise=1e-7, jit=0.0, off=0.0, jump=False, seed=0):
+        rng = np.random.default_rng(seed)
+        B, I = np.linspace(-1, 1, 81), np.linspace(-6e-6, 6e-6, 201)
+        V = np.array([volt(I - off, p_(b) * (1 + jit * rng.normal()), n_(b) * (1 + jit * rng.normal()), rng, noise, jump) for b in B])
+        return np.tile(B[:, None] * 1e-3, (1, 201)), np.tile(I, (81, 1)), V
+    fr = lambda A, s=0.0: (lambda b: A * abs(np.sinc((b + s) / 0.35)) + 1.5e-7)      # noqa: E731
+    cases = [("same", fr(3.8e-6), fr(3.8e-6), {}), ("same", fr(3.8e-6), fr(3.8e-6), dict(noise=1e-6)), ("same", fr(3.8e-6), fr(3.8e-6), dict(jump=True)),
+             ("offset", fr(3.8e-6), fr(3.8e-6), dict(off=2e-7)), ("offset", fr(3.8e-6), fr(3.8e-6), dict(off=3e-7, jump=True)),
+             ("bflip", fr(3.8e-6, 0.05), fr(3.8e-6, -0.05), {}), ("diff", fr(3.8e-6), fr(3.6e-6), {}), ("diff", fr(3.8e-6), fr(2.6e-6), {}),
+             ("diff", fr(3.8e-6), fr(3e-6), dict(jit=0.03)), (None, fr(3.8e-6), fr(3.8e-6), dict(jit=0.06)), (None, fr(3.8e-6), fr(3.61e-6), dict(jump=True))]
+    for k, (want, p_, n_, kw) in enumerate(cases):
+        for seed in range(3):
+            S, F, V = make(p_, n_, seed=seed, **kw)
+            got = SD.judge(F, V, slow=S[:, 0])
+            s = got.get("sym")
+            assert got["show"] == "both" and (s and s["kind"]) == want, (k, seed, want, got)
+            if want == "offset":
+                assert abs(s["shift"] - kw["off"]) < 0.5 * s["step"], (s, kw)
+
+    class It:
+        def __init__(self, run, T=2.0, m=None, c=None):
+            self.run_id, self.label, self.color, self.T, self.steps, self._m, self._c = run, f"run {run}", "C0", T, [], m, c
+            self.info = type("I", (), dict(exp_name="IV vs B", mode_short="B⊥×I→V", run_id=run))()
+
+        def map2d(self):
+            return self._m
+
+        def curve(self):
+            return self._c
+    mp = lambda p_, n_: It(1, m=M.Map2D(*(lambda q: (M.Axis("y_field", "T", q[0]), M.Axis("appl_current", "A", q[1]), M.Axis("meas", "V", q[2])))(      # noqa: E731
+        make(p_, n_)), "current_bias"))
+    reg = {a.func.__name__: a for lst in load_analyses().values() for a in lst}
+    for name in ("switching", "ic_edges"):
+        a = reg[name]
+        for it, word in ((mp(fr(3.8e-6), lambda b: 1.2e-6), "I < 0 那一邊不隨"), (mp(fr(3.8e-6), fr(2.6e-6)), "兩邊不對稱"), (mp(fr(3.8e-6), fr(3.8e-6)), "兩邊對稱")):
+            r = a.func(Figure(), [it], defaults_for(a, [it]))
+            assert word in r.text, (name, word, r.text[-400:])
+    it = mp(fr(3.8e-6), fr(2.6e-6))
+    r = reg["derivative_map"].func(Figure(), [it], defaults_for(reg["derivative_map"], [it]))
+    assert "兩邊都畫" in r.text and "兩邊不對稱" in r.text, r.text
+
+    def series(neg, Ts, seed=0, back=False):
+        rng = np.random.default_rng(seed)
+        out = []
+        for k, T in enumerate(Ts):
+            I = np.linspace(-6e-6, 6e-6, 201 + 2 * k)          # 每一筆的電流點不一樣
+            ic = 3.8e-6 * np.sqrt(max(0.0, 1 - (T / 9) ** 2))
+            I = np.r_[I, I[::-1]] if back else I
+            V = volt(I, ic, neg(T, ic), rng, 1e-7)
+            out.append(It(k + 1, T, c=M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas", "V", V), "current_bias")))
+        return out
+    T8, T5 = (1, 2, 3, 4, 5, 6, 7, 8), (1, 3, 5, 7, 8)
+    flat, same = (lambda T, ic: 1.2e-6), (lambda T, ic: ic)      # noqa: E731
+    for its, want in ((series(flat, T8), "pos"), (series(flat, T8[::-1], back=True), "pos"), (series(same, T8), "both"), (series(flat, T5), "both"),
+                      (series(lambda T, ic: 1.2e-6 - 5e-8 * T, T8), "both")):
+        assert SD.choose_1d(SD.AUTO, its, [i.curve() for i in its])[0] == want, (want, len(its))
+    its = series(flat, T8)
+    for name in ("curve", "derivative", "curve_and_derivative"):
+        a = reg[name]
+        p, f = defaults_for(a, its), Figure()
+        r = a.func(f, its, p)
+        assert f.axes[0].get_xlim()[0] == 0 and "只有 I > 0 會隨溫度變" in r.text and r.actions[0][0] == "兩邊都畫", (name, r.text[-200:])
+        f2 = Figure()
+        r2 = a.func(f2, its, dict(p, positive_only=SD.BOTH))
+        assert f2.axes[0].get_xlim()[0] < 0 and "自動判斷" in r2.actions[0][0], name
+        n_ = lambda f_: [len(ln.get_xdata()) for ln in f_.axes[0].get_lines()]      # noqa: E731
+        assert n_(f) == n_(f2) and [len(v[1]) for v in (r.export or {}).values()] == [len(v[1]) for v in (r2.export or {}).values()], "只改顯示範圍，數字、匯出不能少"
+    # 判斷錯了、使用者自己改：只改那一筆，別筆照樣自動；存檔、讀回一樣；看不懂的略過
+    keep = SD.to_store()
+    try:
+        SD.load_store(None)
+        a = reg["derivative_map"]
+        one, two = mp(fr(3.8e-6), lambda b: 1.2e-6), mp(fr(3.8e-6), lambda b: 1.2e-6)
+        two.run_id = 2
+        draw = lambda it_: (lambda f_: (a.func(f_, [it_], defaults_for(a, [it_])), f_.axes[0].get_ylim()))(Figure())      # noqa: E731
+        SD.set_fix("side", [1], "both")
+        (r1, y1), (r2, y2) = draw(one), draw(two)
+        assert y1[0] < 0 and "你設定的：兩邊都畫（自動判斷是只畫 I > 0）" in r1.text and r1.actions[0][0] == "回到自動判斷", (y1, r1.text)
+        assert y2[0] == 0 and [t for t, _c in r2.actions][:2] == ["兩邊都畫", "✎ 判斷錯了…"], "別筆照樣自動"
+        r = reg["switching"].func(Figure(), [one], defaults_for(reg["switching"], [one]))
+        assert "那一邊不隨" not in r.text and any(t == "✎ 判斷錯了…" for t, _c in r.actions), "改過之後，算 Ic 的功能也不再說那邊是平的"
+        SD.set_fix("side", [1], "neg")
+        assert draw(one)[1][1] == 0
+        SD.set_fix("side", [1], None)
+        assert draw(one)[1][0] == 0 and not SD.to_store(), "回到自動"
+        both = mp(fr(3.8e-6), fr(2.6e-6))
+        for v_, word, no in (("same", "兩邊對稱（你設定的）", "不對稱"), ("none", "兩邊都畫", "對稱"), ("diff", "兩邊不對稱（你設定的）", "retrapping")):
+            SD.set_fix("sym", [1], v_)
+            t_ = draw(both)[0].text
+            assert word in t_ and no not in t_, (v_, t_)
+        SD.set_fix("side", [i.run_id for i in its][:6], "both")
+        assert SD.choose_1d(SD.AUTO, its, [i.curve() for i in its])[0] == "both", "8 筆裡 6 筆改過：照改的"
+        st = json.loads(json.dumps(SD.to_store()))
+        SD.load_store(dict(st, sym={"1": "亂寫", "x": "same"}))
+        assert SD.to_store() == {"side": st["side"]}
+    finally:
+        SD.load_store(keep)
+    return f"{len(cases)} 種 × 3 次都對；Ic 的提示、1D 溫度系列（至少 6 筆）都對；判斷錯了可以逐筆改"
+
+
 def check_empty_run():
     """v2.149.0（使用者 2026-12-25 的錯誤記錄：選了正在量、還沒有點的 run）：曲線不能丟出 numpy 的英文錯誤；
     和有資料的一起選時，有資料的照畫、沒有的那一筆寫「還沒有資料點」；全部都沒有 → 一句看得懂的話。"""
@@ -5588,7 +5700,7 @@ def check_bg_and_iac():
     assert [t for t, _f in res.actions][:1] == ["扣掉背景再用門檻"], res.actions
     fig = Figure(figsize=(9, 6))
     res = SW.switching(fig, [It(V)], dict(defaults_for(asw), shift=False, check=True, bg_sub=True))
-    assert "扣掉每一列低電流的背景" in res.text and not res.actions, (res.text, res.actions)
+    assert "扣掉每一列低電流的背景" in res.text and [t for t, _c in res.actions] == ["✎ 判斷錯了…"], (res.text, res.actions)      # 除了更正判斷的那顆，沒有要處理的
     ax3 = next(x for x in fig.axes if x.get_title().startswith("門檻檢查"))
     assert "已扣背景" in ax3.get_title(), ax3.get_title()
     icp = float(dict(res.cards)["Ic+ 最大"].split()[0])
@@ -12417,6 +12529,27 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _plot_done()
                 assert app.result.text.startswith("log₁₀ 沒有套用") and "log" not in app.proc_tags(), app.result.text[:80]
                 _WB40.press(app, "log")
+                # v2.162.0（使用者 2026-12-26「誤判的時候 也要有功能讓我修改」）：「✎ 判斷錯了…」選單 → 圖跟著變、記得住、Ctrl+Z
+                from .core import sides as _SD40
+                from .gui import side_ui as _SU40
+                app.features.select("色圖（微分 dZ/dF）+ 點擊切線")
+                _plot_done()
+                assert "✎ 判斷錯了…" in app._fix_actions_shown, app._fix_actions_shown
+                _rid162 = app.last_items[0].run_id
+                _y162 = app.fig.axes[0].get_ylim()
+                _m162 = _SU40.menu(app, [_rid162])
+                _txt162 = {_m162.entrycget(k_, "label").strip(): k_ for k_ in range(_m162.index("end") + 1) if _m162.type(k_) != "separator"}
+                _m162.invoke(next(k_ for t_, k_ in _txt162.items() if t_.startswith("只畫 I < 0")))
+                _plot_done()
+                assert app.fig.axes[0].get_ylim()[1] == 0 and "你設定的" in app.result.text, (app.fig.axes[0].get_ylim(), app.result.text[:120])
+                _m162.destroy()
+                app._save_per_run()
+                _SD40.load_store(None)
+                app._load_per_run()
+                assert _SD40.FIX["side"] == {_rid162: "neg"}, ("重開要記得", _SD40.FIX)
+                app.undo()
+                _plot_done()
+                assert not _SD40.to_store() and app.fig.axes[0].get_ylim() == _y162, "Ctrl+Z 回到自動判斷"
             finally:
                 from .core import repair as _RP40
                 _RP40.clear()
@@ -13738,8 +13871,19 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             from .core import quiet as _Q54
             if root.winfo_viewable():
                 _cw54 = app.canvas.get_tk_widget()
-                root.update()
-                _ww54, _hh54 = _cw54.winfo_width(), _cw54.winfo_height()
+
+                def _settle54():
+                    """等排隊中的「調整大小」都做完、大小不再變（電腦忙的時候會晚到），再回傳畫面的大小。"""
+                    t_, last_ = time.time(), None
+                    while time.time() - t_ < 20:
+                        root.update()
+                        now_ = (_cw54.winfo_width(), _cw54.winfo_height())
+                        if app.canvas._resize_job is None and now_ == last_:
+                            break
+                        last_ = now_
+                        time.sleep(0.03)
+                    return now_
+                _ww54, _hh54 = _settle54()
                 assert app._check_fig_size() is False, "大小一樣的時候不動"
                 app.fig.set_size_inches(0.7 * _ww54 / app.fig.dpi, _hh54 / app.fig.dpi, forward=False)
                 assert app._check_fig_size() is False and app.__dict__.get("_size_job") is not None, "第一次量到不一樣：先等一下再量"
@@ -13749,6 +13893,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 root.update()
                 assert abs(app.fig.bbox.width - _ww54) <= 2 and abs(app.fig.bbox.height - _hh54) <= 2, (app.fig.bbox.size, _ww54, _hh54)
                 assert _Q54.SITES[("app._check_fig_size", 0)]["n"] == _n54 + 1 and "不一樣" in _Q54.SITES[("app._check_fig_size", 0)]["err"]
+                # 使用者電腦 2026-12-26 收 v2.161.0：剛好有一次「調整大小」在排隊 → 軟體會等它做完（這是對的），以前的測試沒等就說失敗
+                app.canvas.resize(type("E", (), {"width": _ww54, "height": _hh54})())
+                app.fig.set_size_inches(0.7 * _ww54 / app.fig.dpi, _hh54 / app.fig.dpi, forward=False)
+                assert app._check_fig_size((_ww54, _hh54)) is False, "還有一次調整大小在排隊：先等它"
+                _ww54, _hh54 = _settle54()
+                assert abs(app.fig.bbox.width - _ww54) <= 2, ("排隊的那次做完，大小就對了", app.fig.bbox.size, _ww54)
                 app._exporting = True                                   # 存圖時大小是暫時改的：不動
                 app.fig.set_size_inches(0.7 * _ww54 / app.fig.dpi, _hh54 / app.fig.dpi, forward=False)
                 assert app._check_fig_size((_ww54, _hh54)) is False and app.fig.bbox.width < 0.75 * _ww54
@@ -14800,6 +14950,7 @@ def main(gui=True, log=print, only=None):
         rep.check("再處理：再微分 / 取 log / 絕對值 / 平滑（對照已知答案）", check_postproc)
         rep.check("再處理：上下掃比較、降溫曲線（來回掃、R(T)）", check_postproc_sweeps)
         rep.check("畫哪一邊的電流：自動看哪一邊隨磁場有變化", check_which_side)
+        rep.check("兩邊對不對稱、Ic 平的那邊提示、1D 溫度系列畫哪一邊", check_side_symmetry)
         rep.check("log₁₀ 永遠最後取（每個功能：先微分再 log、不會出現 dlog）", check_log_last)
         rep.check("整套測試開始前先看電腦現在快不快（只提醒）", check_speed_note)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)

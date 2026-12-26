@@ -1098,6 +1098,11 @@ def ic_edges(fig, items, p):
             {"edge_fix": ", ".join(t.strip() for t in str(app.current_param("edge_fix") or "").replace("，", ",").split(",")
                                    if t.strip() and not t.strip().replace("−", "-").startswith((f"{r_}+", f"{r_}-")))},
             f"run {r_} 移過的點恢復自動（Ctrl+Z 復原）")))
+    if want_p and want_n:                                              # v2.162.0：有一邊是平的／兩邊對不對稱，提示一句（線照描）
+        from ..core.sides import flat_side
+        side_text, side_act = flat_side(it, v.m)
+        lines += [side_text] if side_text else []
+        actions += side_act
     marks = [("② 檢查", int(rid))]                                     # v2.68.0 步驟列：真的做完才打 ✓
     if any(np.isfinite(y_).any() for y_, _e in curves.values()):
         marks.append("① 描邊")

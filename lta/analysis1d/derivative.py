@@ -9,7 +9,7 @@ from ._common import (LAYOUTS, METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, D_ORDE
                       axis_scale, make_axes, finish, contrast_color, TWIN_PARAMS, TWIN_MULTI, twin_axes, align_zero, robust_ylim, style_twin, compute_derivative, derivative_label, deriv_unit, sweep_legs,
                       _join, plot_sweep, noise_estimate, pre_order, base_of, clean_sort, erasable_on_line,
                       want_smooth, smooth_window, smooth_ylim, plot_smooth_over,
-                      break_jumps, JUMP_NOTE, place_twin)
+                      break_jumps, JUMP_NOTE, place_twin, side_param_1d, show_side)
 from ..core.measurement import si_scale as _si
 
 from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（與曲線相同）
@@ -354,6 +354,7 @@ PARAMS = [
     *DERIV_PARAMS,
     *NORM_PARAMS,
     P("offset", "疊圖平移（Y 軸單位/條）", 0.0),
+    side_param_1d(),
     ITEM_OFFSET,
 ], help="4 點（給 I 量 V）= dV/dI、2 點（給 V 量 I）= dI/dV、轉移曲線 = dI/dV_g；可以選二次微分。"
         "相鄰點差分 = notebook 做法；Savitzky-Golay = 先平滑再微分，雜訊較小。",
@@ -663,7 +664,12 @@ def _plot(fig, items, p, by_v, iv_mode=None):
     if smooth:
         lines += ["", f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（會把很窄的峰壓低、變寬；參數「微分要不要平滑」可以改）"]
         hint = f"粗線 = 平滑 {w_sm} 點的微分" + ("；" + hint if hint else "")
-    return Result(text="\n".join(lines), cards=cards, export=export, hint=hint, fits=fits)
+    acts = []
+    if not by_v:                                        # 對 V 的那幾張要看正負兩邊的 MAR：不自動收
+        side_text, acts = show_side(used, items, curves, p)
+        if side_text:
+            lines = [side_text] + lines
+    return Result(text="\n".join(lines), cards=cards, export=export, hint=hint, fits=fits, actions=acts)
 
 
 def _plot_iv(ax, items, curves, scales, twin, dcs=None, single=None):

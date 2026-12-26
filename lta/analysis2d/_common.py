@@ -556,9 +556,9 @@ def side_of(p, it, v):
     """→ (show："both"／"pos"／"neg", 文字結果的一行, 一鍵按鈕)。"""
     from ..core import sides as SD
     show, got = SD.choose(p.get("positive_only"), it, v.m)
-    text = SD.sentence(show, got, plain(v.m.fast.sym), plain(v.m.slow.sym))
-    acts = [("兩邊都畫", lambda app: app.set_params({"positive_only": SD.BOTH}, "正、負兩邊都畫（Ctrl+Z 復原）"))] \
-        if got and show != "both" else []
+    unit = v.f_label.rsplit("(", 1)[-1].rstrip(")") if "(" in v.f_label else ""
+    text = SD.sentence(show, got, plain(v.m.fast.sym), plain(v.m.slow.sym), v.f_scale or 1.0, unit)
+    acts = SD.buttons([it.run_id], show, got, plain(v.m.fast.sym))
     if str(p.get("positive_only")) == SD.BOTH:           # 選了兩邊，但這一筆只有一邊有變化：一鍵回到自動（不然之後每一筆都兩邊）
         side, _g = SD.choose(SD.AUTO, it, v.m)
         if side != "both":
