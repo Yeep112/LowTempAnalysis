@@ -52,12 +52,25 @@ def check_plotaxis():
     from .plotaxis import eng_axis, min_span
     assert min_span(999.99, 1000.01) == (999.5, 1000.5) and min_span(0.0, 5.0) == (0.0, 5.0) and min_span(-1e-9, 1e-9) == (-1e-9, 1e-9)
     assert min_span(-1000.01, -999.99) == (-1000.5, -999.5)
-    ax = Figure().add_subplot()
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    fig = Figure()
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot()
+    ax.plot([-5e-6, 5e-6], [999.5, 1000.6])                            # v2.166.0：整個軸同一種單位，寫在軸名稱（以前同一個軸有 1.0002 kΩ、999.8 Ω）
     eng_axis(ax.xaxis, "A", "I")
-    assert ax.get_xlabel() == "I" and ax.xaxis.get_major_formatter()(2e-6) == "2 µA", ax.xaxis.get_major_formatter()(2e-6)
+    eng_axis(ax.yaxis, "Ω", "dV/dI")
+    fig.canvas.draw()
+    tx, ty = ([t.get_text().replace("\u2212", "-") for t in a_.get_majorticklabels()] for a_ in (ax.xaxis, ax.yaxis))
+    assert ax.get_xlabel() == "I (μA)" and "0" in [t.rstrip("0").rstrip(".") or "0" for t in tx] and not any(c.isalpha() for t in tx + ty for c in t), (ax.get_xlabel(), tx)
+    assert ax.get_ylabel() in ("dV/dI (Ω)", "dV/dI (kΩ)") and len(set(ty)) == len(ty) and len({len(t.split(".")[-1]) for t in ty}) == 1, (ax.get_ylabel(), ty)
+    f_ = ax.xaxis.get_major_formatter()
+    assert all(abs(float(t) * f_._lta_scale - v) < 1e-9 for t, v in zip(tx, ax.get_xticks())), "刻度的數字 × 單位要等於真的值"
+    ax.set_xlim(-5e-9, 5e-9)                                            # 範圍變了：單位跟著換
+    fig.canvas.draw()
+    assert ax.get_xlabel() == "I (nA)", ax.get_xlabel()
     eng_axis(ax.xaxis, "", "n")
     assert ax.get_xlabel() == "n" and type(ax.xaxis.get_major_formatter()).__name__ == "ScalarFormatter"
-    return "工程記號、名稱不重複寫單位、平的曲線不放大雜訊"
+    return "整個軸同一種單位、寫在名稱裡，平的曲線不放大雜訊"
 
 
 @check("設定與真實模式條件")
@@ -1858,6 +1871,7 @@ def check_gui():
                 break
         assert "4 × 9 = 36" in sp2.plan_lab.cget("text"), sp2.plan_lab.cget("text")
         assert "settle" in sp2.ent and sp2.spec()["settle"] == 0.0 and sp2.spec()["twoway"] is False
+        assert not sp2.ax.get_visible() and not sp2.ax_cut.get_visible() and "開始量測" in sp2._blank_txt.get_text(), "v2.166.0：還沒量之前不畫空的格子，寫怎麼開始"
         assert sp2.start()["ok"]
         for _ in range(300):
             pump(0.05)
@@ -1866,6 +1880,7 @@ def check_gui():
                 break
         until(lambda: "量完 36 點" in sp2.prog_lab.cget("text") and "disabled" not in sp2.btn_open.state())
         assert eng.result["points"] == 36 and sp2.img is not None and sp2.img.get_array().shape == (4, 9), "2D 即時色圖"
+        assert sp2.ax.get_visible() and sp2.ax_cut.get_visible() and not sp2._blank_txt.get_visible(), "有資料了就照常畫"
         from matplotlib.ticker import EngFormatter as _EF14               # v2.114.0：2D 即時色圖的慢軸、色條也用 µ／m 的刻度
         assert isinstance(sp2.ax.yaxis.get_major_formatter(), _EF14) and isinstance(sp2.ax.xaxis.get_major_formatter(), _EF14)
         assert sp2.cbar is None or isinstance(sp2.cbar.ax.yaxis.get_major_formatter(), _EF14)
@@ -1893,7 +1908,9 @@ def check_gui():
         assert "dV/dI" in sp2.ax_cut.get_title() and "dV/dI" in sp2.ax_cut.get_ylabel() and sp2.ax_cut.yaxis.get_major_formatter().unit == "Ω", sp2.ax_cut.get_ylabel()
         _lo46, _hi46 = sp2.ax_cut.get_ylim()                                # v2.146.0：幾乎是平的 1 kΩ 不要把 0.01 Ω 的雜訊放大成整張圖；刻度不要 1e-6、+1e3
         assert _hi46 - _lo46 >= 0.99e-3 * 0.5 * (_hi46 + _lo46) > 0, (_lo46, _hi46)
-        assert isinstance(sp2.ax_cut.xaxis.get_major_formatter(), _EF14) and "(" not in sp2.ax_cut.get_xlabel() + sp2.ax.get_xlabel()
+        assert isinstance(sp2.ax_cut.xaxis.get_major_formatter(), _EF14)
+        for ax_ in (sp2.ax_cut, sp2.ax):                                     # v2.166.0：單位寫在軸名稱（I (μA)），刻度只寫數字
+            assert ax_.get_xlabel().startswith("I (") and ax_.get_xlabel().endswith("A)"), ax_.get_xlabel()
         assert not any(g_.get_visible() for g_ in sp2.ax.get_xgridlines()), "格線不要蓋在色圖上"
         _l4 = sp2.last_line()
         _want = sp2.deriv(_l4[2], _l4[3])[1]

@@ -32,7 +32,7 @@ from ..batch.runner import TOOL_ROOT
 from ..catalog import find_dbs, db_mtime
 from . import theme as T
 from . import style as ST
-from . import channels_ui
+from . import channels_ui, tkgc
 from .widgets import Tooltip
 from ..core import tmpfiles as TMP
 
@@ -393,14 +393,8 @@ class DbMixin:
             big = len(runs) > self.BIG_DB                  # v2.77.0：大的資料庫一開只列最近 7 天（📅 改）
             self._date_filter = ("days", 7) if big else None
             self._group_filter = None                      # v2.124.0：換資料庫 → 🏷 分組的篩選歸零
-            try:
-                self._group_btn.configure(text="🏷")
-            except (tk.TclError, AttributeError):
-                _swallowed()
-            try:
-                self._date_btn.configure(text="📅 7 天" if big else "📅")
-            except (tk.TclError, AttributeError):
-                pass
+            self._filter_btn(self._group_btn, "🏷", None)
+            self._filter_btn(self._date_btn, "📅", big, "7 天")
         self._bg_known()                                 # 記得的範圍、體檢：清單一出來就是完整的（不是先「…」再一筆一筆補）
         self._fill_tree()
         n2 = sum(r.is_2d for r in runs)
@@ -994,8 +988,17 @@ class DbMixin:
         self._preload(None if say else is_new | changed)
         if new or say:                                 # 同一筆多了幾點：圖下面的「● 量測中…」會寫，不用每次都說
             where = "；".join(f"run {', '.join(map(str, ids))} 在「{t}」" for t, ids in elsewhere.items())
+            where += "，點左邊那一格看" if where else ""
+            gf = getattr(self, "_group_filter", None)
+            if gf and gf[0] in ("dev", "wire"):         # v2.166.0：清單只看一個樣品時，新的 run 是別的樣品的 → 說一聲（不然以為沒更新）
+                from . import device_ui
+                ok_, (_d, at, _l) = device_ui.predicate(self, gf), device_ui.index(self)
+                other = [r.run_id for r in runs if r.run_id in is_new and not ok_(r)]
+                if other:
+                    names = sorted({device_ui.title(self, at[i]) if i in at else "沒寫接點" for i in other})
+                    where += ("；" if where else "") + f"run {', '.join(map(str, other))} 是「{'、'.join(names)}」，清單現在只看{self.group_filter_text()}"
             self.status(f"已重新整理：{len(runs)} 筆" + (f"，新增 run {', '.join(map(str, new))}" if new else "")
-                        + (f"（{where}，點左邊那一格看）" if where else ""), "ok")
+                        + (f"（{where}）" if where else ""), "ok")
         shown = {int(i) for i in self.tree.selection()} | set(self._plotted_ids())
         if new and self.gui_settings.get("follow_new", False):     # v2.110.0：跟著量——有新的 run 就選它、畫它
             self.follow_run(max(new))
@@ -1505,7 +1508,7 @@ class DbMixin:
             return
         if lab is None:
             lab = self._live_lab = tk.Label(self._panel_host.master, text="", bg="#fff7ed", fg="#c2410c",
-                                            font=T.font(8, "bold"), padx=T.px(6), pady=T.px(1), bd=1, relief="solid")
+                                            font=T.font(8, "bold"), padx=T.px(6), pady=T.px(1), bd=0, highlightthickness=1, highlightbackground="#fdba74")
             self._live_tip = Tooltip(lab, "")
             lab.bind("<Button-3>", lambda e: self._eta_menu(e))
         self._live_ids = list(ids)
@@ -1535,6 +1538,25 @@ class DbMixin:
         except Exception:
             return True
 
+    def _poll_wait(self):
+        """多久之後再看一次佇列（ms）：背景正在讀、正在算就勤一點（剛開始 8，久了放慢），平常 200。
+        v2.166.0：以前交給背景之後要等平常那 200 ms 的下一次才看，讀檔、算圖只要 20 ms 的也平均多等 0.1 秒。"""
+        if not self._at_work():
+            return 200
+        sec = time.monotonic() - self.__dict__.get("_work_t0", 0.0)
+        return 8 if sec < 0.4 else 20 if sec < 1.5 else 60
+
+    def _poll_soon(self):
+        """剛交給背景做：馬上開始勤一點看。"""
+        self._work_t0 = time.monotonic()
+        job = getattr(self, "_poll_job", None)
+        try:
+            if job is not None:
+                self.root.after_cancel(job)
+                self._poll_job = self.root.after(8, self._poll_queue)
+        except tk.TclError:
+            _swallowed()
+
     def _poll_queue(self):
         if self._dead:
             return
@@ -1553,6 +1575,8 @@ class DbMixin:
             except Exception:
                 _swallowed()
             return
+        if tkgc.LEFT:
+            tkgc.drain()                                 # 背景執行緒回收的 Tk 變數、圖：輪到主執行緒了，在這裡刪
         try:
             while not self._dead:                        # v2.126.0：處理某一則的途中介面被重建 / 關掉 → 後面的不再處理
                 kind, data = self._queue.get_nowait()
@@ -1647,6 +1671,6 @@ class DbMixin:
             job = getattr(self, "_poll_job", None)
             if job is not None:
                 self.root.after_cancel(job)
-            self._poll_job = self.root.after(60 if self._compute_job else 200, self._poll_queue)
+            self._poll_job = self.root.after(self._poll_wait(), self._poll_queue)
         except tk.TclError:                              # 視窗已經關了
             _swallowed()

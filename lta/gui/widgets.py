@@ -2,6 +2,7 @@
 from __future__ import annotations
 from ..core.quiet import swallowed as _swallowed
 
+import re
 import tkinter as tk
 from tkinter import ttk
 
@@ -42,11 +43,121 @@ def install_cursor_end(root):
     root._lta_cursor_end = True
 
 
+def install_unique_callbacks():
+    """每一個交給 Tk 的函式，名字都不重複（v2.166.0）。
+    tkinter 用物件的位址取名；元件關掉了，它的計時器（after）還留在 Tk 裡，位址剛好又分給新的元件時，時間一到會叫到別的按鈕、別的事件（自我測試遇到過一次）。
+    名字不重複的話，留下來的計時器找不到人就算了。可以重複呼叫。"""
+    import itertools
+    import tkinter
+    real = getattr(getattr(tkinter, "Misc", None), "_register", None)
+    if real is None or getattr(real, "_lta_unique", False):
+        return False
+    count = itertools.count(1)
+
+    def _register(self, func, subst=None, needcleanup=1):
+        f = tkinter.CallWrapper(func, subst, self).__call__
+        name = f"cb{next(count)}_{getattr(func, '__name__', type(func).__name__)}"
+        self.tk.createcommand(name, f)
+        if needcleanup:
+            if self._tclCommands is None:
+                self._tclCommands = []
+            self._tclCommands.append(name)
+        return name
+    _register._lta_unique = True
+    tkinter.Misc._register = tkinter.Misc.register = _register
+    return True
+
+
+_WIDE_COMBO = r"""
+if {[llength [info commands ::ttk::combobox::PlacePopdown]] && ![llength [info commands ::ttk::combobox::LtaPlacePopdown]]} {
+    rename ::ttk::combobox::PlacePopdown ::ttk::combobox::LtaPlacePopdown
+    proc ::ttk::combobox::PlacePopdown {cb popdown} {
+        ::ttk::combobox::LtaPlacePopdown $cb $popdown
+        catch {
+            set lb $popdown.f.l
+            $lb configure -width 0
+            set w [winfo width $cb]
+            set need [expr {[winfo reqwidth $lb] + ([$lb size] > [$lb cget -height] ? [winfo reqwidth $popdown.f.sb] : 0) + 8}]
+            if {$need > $w} {
+                set x [winfo rootx $cb]
+                set y [winfo rooty $cb]
+                set W [winfo screenwidth $cb]
+                if {$x + $w <= $W && $x + $need > $W} { set x [expr {$W > $need ? $W - $need : 0}] }
+                set H [winfo reqheight $popdown]
+                set Y [expr {$y + [winfo height $cb] + $H > [winfo screenheight $popdown] ? $y - $H : $y + [winfo height $cb]}]
+                wm geometry $popdown ${need}x${H}+${x}+${Y}
+            }
+        }
+    }
+}
+"""
+
+
+def install_wide_combo(root):
+    """下拉選單打開時，選項比格子長就把清單加寬（v2.166.0；以前照格子的寬度切掉，「扣掉熱擾動（圓的轉折…」看不到後面）。換不成就照 Tk 原本的。"""
+    try:
+        root.tk.eval("catch {ttk::combobox::PopdownWindow .}")            # 那一段程式用到才載入：先叫一次
+        root.tk.eval(_WIDE_COMBO)
+        return bool(root.tk.eval("info commands ::ttk::combobox::LtaPlacePopdown"))
+    except (tk.TclError, AttributeError):
+        _swallowed()
+        return False
+
+
+def empty_note(tree, text):
+    """清單是空的時候，在中間寫一句「為什麼是空的、要怎麼做」（v2.166.0；以前是一整片白，不知道是壞掉還是還沒有）。有東西就收起來。每次重填完叫一次。"""
+    lab = getattr(tree, "_lta_empty", None)
+    try:
+        if tree.get_children():
+            if lab is not None:
+                lab.place_forget()
+            return False
+        if lab is None:
+            lab = tree._lta_empty = tk.Label(tree, bg=T.CARD, fg=T.MUTED, font=T.font(10), justify="center", wraplength=T.px(420))
+        lab.configure(text=text, bg=T.CARD, fg=T.MUTED)
+        lab.place(relx=0.5, rely=0.45, anchor="center")
+        return True
+    except tk.TclError:
+        return False
+
+
+class WrapCheck(ttk.Checkbutton):
+    """字太長會換行的勾選（v2.166.0；ttk 的勾選放不下就直接切掉）。configure(wraplength=寬度) 用法和標籤一樣；cget("text") 照舊是原本那一整段。"""
+
+    BOX = 30                                            # 勾勾那一格和間隔
+
+    def __init__(self, parent, text="", wraplength=0, **kw):
+        self._raw, self._wl = str(text), 0
+        super().__init__(parent, text=text, **kw)
+        if wraplength:
+            self.configure(wraplength=wraplength)
+
+    def configure(self, cnf=None, **kw):
+        kw = dict(cnf or {}, **kw) if isinstance(cnf, dict) or cnf is None else kw
+        if not kw:
+            return super().configure(cnf)
+        if "text" in kw:
+            self._raw = str(kw["text"])
+        if "wraplength" in kw:
+            self._wl = int(float(kw.pop("wraplength") or 0))
+        elif "text" not in kw:
+            return super().configure(**kw)
+        from .wrapfix import fold
+        room = self._wl - T.px(self.BOX)
+        kw["text"] = fold(self._raw, ttk.Style(self).lookup("TCheckbutton", "font") or "TkDefaultFont", room) if room > T.px(60) else self._raw
+        return super().configure(**kw)
+
+    config = configure
+
+    def cget(self, key):
+        return self._raw if key == "text" else super().cget(key)
+
+    __getitem__ = cget
+
 
 def nudge_text(text, direction, big=False):
     """數字字串往上 / 往下調一格（最後一位數；big = 十倍）。不是單純的數字回 None。
     "0.35" ↑ → "0.36"；"12" ↑ → "13"；"1.5e-6" ↑ → "1.6e-6"；小數位數照原本的。"""
-    import re
     m = re.fullmatch(r"\s*([+-]?)(\d+)(?:\.(\d+))?(?:([eE])([+-]?\d+))?\s*", text or "")
     if not m:
         return None
@@ -381,11 +492,24 @@ def scroll_dialog(win, bg=None, max_frac=0.88):
     sf = ScrollFrame(win, bg=bg or T.CARD)
     sf.pack(fill="both", expand=True)
 
+    def bar(**pack):
+        """最下面那一排按鈕：在捲動區的外面，內容再長都整個看得到（v2.166.0；以前跟著內容一起捲，視窗放不下時只露出上半截）。"""
+        f = tk.Frame(win, bg=bg or T.CARD)
+        f.pack(side="bottom", fill="x", before=sf, **pack)
+        return f
+    sf.bar = bar
+
     def fit(min_w=0):
         try:
             win.update_idletasks()
-            w = max(sf.body.winfo_reqwidth() + sf.sb.winfo_reqwidth() + 6, int(min_w))
-            h = sf.body.winfo_reqheight() + 6
+            out = []
+            for c in win.pack_slaves():                      # 捲動區外面那一排按鈕也要放得下
+                if c is not sf:
+                    pad = [int(n) for n in re.findall(r"\d+", str(c.pack_info().get("padx", 0)))]
+                    out.append(int(c.winfo_reqwidth()) + (sum(pad) if len(pad) > 1 else 2 * sum(pad)))
+            w = max([sf.body.winfo_reqwidth() + sf.sb.winfo_reqwidth() + 6, int(min_w)] + out)
+            rest = max(win.winfo_reqheight() - sf.winfo_reqheight(), 0)      # 捲動區塊以外的（色帶、按鈕列）：以前沒算進去，最下面的按鈕被切掉（v2.166.0）
+            h = sf.body.winfo_reqheight() + 6 + rest
             sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
             w, h = min(w, int(sw * max_frac)), min(h, int(sh * max_frac))
             x = max((sw - w) // 2, 0)
@@ -526,7 +650,7 @@ def notes_dialog(parent, title, head, blocks, buttons, sub=None, accent=None, wi
         win.destroy()
     for k, (text, value, style) in enumerate(buttons):
         ttk.Button(bf, text=text, style=style or "TButton", command=lambda v=value: done(v)).pack(
-            side="right", padx=(6 if k else 0, 0))
+            side="right", padx=(T.px(6), 0))
     if extra:
         extra(bf)
     box = ScrollFrame(win)
@@ -843,7 +967,8 @@ class ChoiceBar(tk.Frame):
                     continue
                 inset = _pixels(lab, lab.cget("bd")) + _pixels(lab, lab.cget("padx"))
                 wrap = _pixels(lab, lab.cget("wraplength"))
-                cv.create_text(lab.winfo_x() + inset, lab.winfo_y() + lab.winfo_height() / 2.0, text=lab.cget("text"),
+                from .wrapfix import shown                      # 分好行的字（畫布自己換行的話，斷的地方會不一樣）
+                cv.create_text(lab.winfo_x() + inset, lab.winfo_y() + lab.winfo_height() / 2.0, text=shown(lab),
                                anchor="w", fill=fg, font=lab.cget("font"), justify="left", width=wrap or 0)
             # place 的原點在框的內距裡面：往外推回內距，蓋滿整個框
             px_, py_ = _pixels(fr, fr.cget("padx")), _pixels(fr, fr.cget("pady"))
@@ -960,6 +1085,10 @@ class FeatureList(tk.Frame):
         if getattr(lab, "_lta_desc_tip", None) is None:
             lab._lta_desc_tip = Tooltip(lab, lambda: lab._lta_desc if lab.cget("text").endswith("…") else "")
         try:
+            from . import wrapfix as WF
+            if WF.ON["on"] and self._wrap >= 24:
+                lab.configure(text=WF.clamp(text, lab.cget("font"), self._wrap, 2)[0])
+                return
             font_ = lab.cget("font")
             measure = lambda t: text_width(font_, t)         # noqa: E731
             lab.configure(text=T.cjk_wrap(fit_text(text, 2 * self._wrap - T.px(24), measure)))
@@ -1462,8 +1591,8 @@ class Tooltip:
             self.win = tk.Toplevel(self.widget)
             self.win.wm_overrideredirect(True)
             self.win.wm_geometry(f"+{x}+{y}")
-            tk.Label(self.win, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
-                     wraplength=T.px(self.wrap), relief="solid", borderwidth=1, padx=8, pady=5).pack()
+            tk.Label(tip_box(self.win), text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
+                     wraplength=T.px(self.wrap), padx=T.px(10), pady=T.px(6)).pack()
             Tooltip._current = self
             self.hide_job = self.widget.after(self.AUTO_HIDE_MS, self._hide)
         except Exception:
@@ -1485,6 +1614,14 @@ class Tooltip:
             self.win = None
         if Tooltip._current is self:
             Tooltip._current = None
+
+
+def tip_box(win):
+    """滑鼠提示的框（v2.166.0）：細的淡色邊線（以前是黑框），Windows 11 小圓角（winlook）。回傳放內容的 Frame。"""
+    win._lta_tip = True
+    box = tk.Frame(win, bg=T.CARD, bd=0, highlightthickness=1, highlightbackground=T.mix_color(T.BORDER, T.TEXT, 0.22))
+    box.pack()
+    return box
 
 
 class RowTip:
@@ -1557,13 +1694,12 @@ class RowTip:
         try:
             self.win = tk.Toplevel(self.tree)
             self.win.wm_overrideredirect(True)
-            box = tk.Frame(self.win, bg=T.CARD, relief="solid", borderwidth=1)
-            box.pack()
+            box = tip_box(self.win)
             if image is not None:
                 tk.Label(box, image=image, bg=T.CARD, borderwidth=0).pack(side="top", padx=6, pady=(6, 0))
             if text:
                 tk.Label(box, text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
-                         wraplength=T.px(320 if image is not None else 460), padx=8, pady=5).pack(side="top", anchor="w")
+                         wraplength=T.px(320 if image is not None else 460), padx=T.px(10), pady=T.px(6)).pack(side="top", anchor="w")
             self.win.update_idletasks()
             sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
             w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
@@ -1719,21 +1855,19 @@ from ..core.textfit import fit_text  # noqa: E402  （v2.85.0：不用 Tk 也能
 
 
 def two_lines(full, width, measure):
-    """v2.97.0：放不下一行時拆成兩行（盡量在「（」、空白、「·」前面斷開），第二行還放不下才加「…」。"""
+    """v2.97.0：放不下一行時拆成兩行，第二行還放不下才加「…」。先找「（」前面、「、」「·」「：」後面這種自然的地方（第一行至少要佔一半），
+    沒有就照中文換行的規矩（v2.166.0：以前第二行會用「、」開頭，或只剩一個「率」）。"""
     if measure(full) <= width:
         return full
-    cut = 0
-    for k in range(1, len(full) + 1):
-        if measure(full[:k]) > width:
-            break
-        cut = k
-    if cut <= 0:
-        return fit_text(full, width, measure)
-    brk = max(full.rfind(ch, 0, cut + 1) for ch in ("（", "(", " ", "·", "、", "/"))
-    if brk >= max(4, cut // 2):
-        cut = brk
-    first, rest = full[:cut].rstrip(), full[cut:].lstrip()
-    return first + ("\n" + fit_text(rest, width, measure) if rest else "")
+    best = 0
+    for k, ch in enumerate(full):
+        cut = k if ch in "（(" else k + 1 if ch in "、·：" else 0
+        if cut and measure(full[:cut].rstrip()) <= width:
+            best = cut
+    if best and measure(full[:best]) >= 0.5 * width and measure(full[best:].lstrip()) <= width:
+        return full[:best].rstrip() + "\n" + full[best:].lstrip()
+    from ..core.textfit import clamp_lines
+    return clamp_lines(full, width, 2, measure)[0]
 
 
 _FONTS, _WIDTHS = {}, {}

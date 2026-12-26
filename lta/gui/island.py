@@ -68,6 +68,11 @@ class Island:
         self.log = []                   # 最近顯示過的（自我測試、除錯用）
         self.cv.bind("<Button-1>", self._click)
         self.on_click = None
+        self.free = None                # 函式 → ([(左, 右, 上), …], 都放不下時蓋在哪一塊上 (左, 右, 上, 標題的右邊))：展開時可以用的位置（v2.166.0：標題右邊、小字那一列的右邊，不蓋住標題）
+        self._at = (0.5, 0, None)
+        self._w_min = 0                 # 蓋在右上角小標籤上面時，至少和它們一樣寬（不要露出半截）
+        self._move_job = None
+        parent.bind("<Configure>", self._parent_moved, add="+")
         self.draw()
 
     # ---------------- 顯示 / 隱藏 ----------------
@@ -76,7 +81,8 @@ class Island:
             self.hide()
             return
         try:
-            self.cv.place(in_=self.parent, relx=0.5, y=T.px(2), anchor="n")
+            self._at = (0.5, 0, None)
+            self.cv.place(in_=self.parent, relx=0.5, x=0, y=T.px(2), anchor="n")
             tk.Misc.tkraise(self.cv)                     # （Canvas.lift 是畫布裡的圖形用的，這裡要抬整個元件）
             self.shown = True
         except tk.TclError:
@@ -145,7 +151,9 @@ class Island:
             self.text, self.kind, self.frac = self._live[0], "live", self._live[1]
         else:
             self.text, self.kind, self.frac = "", "info", None
+        self._fit_free()
         self.w_to, self.h_to = self.size_for(self.text)
+        self.w_to = max(self.w_to, self._w_min)
         if not self.animate or not self.shown:
             self._cancel_anim()
             self.w, self.h = self.w_to, self.h_to
@@ -153,6 +161,52 @@ class Island:
         elif self._anim_job is None:
             self._step(FRAMES)
         # 動畫正在跑：下一格會用新的目標大小
+
+    MIN_FREE = 150                                      # 空位比這個窄就不擠了，照舊放正中間
+
+    def _fit_free(self):
+        """展開時放在標題右邊的空位；標題太長就放它下面小字那一列的右邊；都放不下（窄視窗）就蓋在右上角的小標籤上，標題照樣看得到。
+        字太長照空位剪短（完整的在狀態列）。縮回去時回到正中間。"""
+        self._w_min = 0
+        if not self.shown:
+            return
+        at = 0.5, 0, None
+        try:
+            rooms, cover = self.free() if self.text and self.free is not None else ((), None)
+            rooms = [r for r in rooms if r[1] - r[0] >= T.px(self.MIN_FREE)]
+            if rooms or cover:
+                font = T.font(9, "bold")
+                need = text_width(font, self.text) + T.px(46)
+                if rooms:
+                    x0, x1, y = next((r for r in rooms if r[1] - r[0] >= need), None) or max(rooms, key=lambda r: r[1] - r[0])
+                else:
+                    x0, x1, y, edge = cover
+                    self._w_min = int(x1 - x0)
+                    x0 = min(x0, max(edge, x1 - max(0.5 * self.parent.winfo_width(), T.px(self.MIN_FREE))))        # 字長一點：往左最多到標題的右邊
+                if need > x1 - x0:
+                    from ..core.textfit import fit_text
+                    self.text = fit_text(self.text, x1 - x0 - T.px(46), lambda t: text_width(font, t))
+                w = max(text_width(font, self.text) + T.px(46), self._w_min)
+                mid = self.parent.winfo_width() / 2.0 if rooms else x1 - w / 2.0
+                at = 0, int(min(max(mid, x0 + w / 2.0), x1 - w / 2.0)), int(y)
+            if at != self._at:
+                self._at = at
+                self.cv.place_configure(relx=at[0], x=at[1], y=T.px(2) if at[2] is None else at[2])
+        except (tk.TclError, TypeError, ValueError):
+            _swallowed()
+
+    def _parent_moved(self, _e=None):
+        """右欄變寬變窄（離開專注模式、拖分隔線）：展開著的話重新找空位。"""
+        if self.text and self.shown and self._move_job is None:
+            try:
+                self._move_job = self.cv.after(30, self._moved)
+            except tk.TclError:
+                self._move_job = None
+
+    def _moved(self):
+        self._move_job = None
+        if self.text:
+            self._refresh()
 
     def size_for(self, text):
         if not text:
@@ -229,3 +283,9 @@ class Island:
     def stop(self):
         self._cancel_hide()
         self._cancel_anim()
+        if self._move_job is not None:
+            try:
+                self.cv.after_cancel(self._move_job)
+            except tk.TclError:
+                pass
+            self._move_job = None

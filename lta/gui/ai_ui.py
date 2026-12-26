@@ -109,11 +109,12 @@ class AIPanel:
                 "write": "AI 直接操作（狀態列會顯示它做了什麼，可以 Ctrl+Z 復原）"}
         owner = is_owner()
         for k in PERMS:
-            r = ttk.Radiobutton(pf, text=f"{PERM_LABELS[k]}　— {tips[k]}", value=k, variable=self.perm_var,
-                                command=lambda: app.set_ai_perm(self.perm_var.get()))
+            r = tk.Radiobutton(pf, text=f"{PERM_LABELS[k]}　— {tips[k]}", value=k, variable=self.perm_var, bg=T.SUBTLE, fg=T.TEXT, selectcolor=T.CARD,
+                               activebackground=T.SUBTLE, activeforeground=T.TEXT, disabledforeground=T.FAINT, font=T.font(10), bd=0, highlightthickness=0,
+                               command=lambda: app.set_ai_perm(self.perm_var.get()))      # tk 的：底色跟著這一塊（ttk 的後面會多一條白底；v2.166.0）
             r.pack(anchor="w", pady=1)
             if k != "read" and not owner:
-                r.state(["disabled"])
+                r.configure(state="disabled")
         note = ("這台是擁有者的電腦（有發佈私鑰）：可以開放修改，AI 也能讀 GitHub 測試（CI）結果和錯誤紀錄來找問題。"
                 "發佈更新還是只有你自己雙擊 收更新.bat 才能做，AI 不能發佈。" if owner else
                 "這台不是軟體擁有者的電腦：AI 只能看畫面、讀你的資料和設定，用來回答問題、給建議，"
@@ -172,7 +173,8 @@ class AIPanel:
         top = summ["slowest"][:3]
         txt = f"{summ['total_entries']} 筆紀錄；畫面卡住 {len(summ['stalls'])} 次"
         if top:
-            txt += "；最常慢的：" + "、".join(f"{r['name'] or r['kind']}（{r['median_s']:.2f} s × {r['count']}）"
+            from .perf_ui import what
+            txt += "；最常慢的：" + "、".join(f"{what(r)}（{r['median_s']:.2f} s × {r['count']}）"
                                           for r in top)
         tk.Label(pr, text=txt, bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", anchor="w",
                  wraplength=T.px(540)).pack(side="left", fill="x", expand=True)

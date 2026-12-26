@@ -88,8 +88,7 @@ class ChannelDialog:
         self.default = tk.BooleanVar(value=False)
         ttk.Checkbutton(dlg, text="其他還沒設定過的資料庫也這樣（同一套量測程式存的）", variable=self.default).pack(
             anchor="w", padx=12, pady=(8, 0))
-        bf = tk.Frame(dlg, bg=T.CARD)
-        bf.pack(fill="x", padx=12, pady=10)
+        bf = sf.bar(padx=12, pady=10)
         for text, fn, tip, side, style in (
                 ("套用", self.apply, "存起來，重新讀這個資料庫", "right", "SmallAccent.TButton"),
                 ("取消", win.destroy, "不改", "right", "Small.TButton"),

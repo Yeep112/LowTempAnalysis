@@ -93,6 +93,9 @@ def main(out_dir, size="1366x768", scale=None):
             app._poll_queue()
             time.sleep(0.02)
         _pump(root, app, 1.0)
+        app._auto_width_test = True                            # v2.166.0：左欄照真的預設自動縮成圖示（LTA_SELFTEST 平常把它關掉），拍到的才是使用者看到的
+        app._schedule_auto_width()
+        _pump(root, app, 1.2)
 
         def shot(name, full=False):
             root.update()
@@ -165,12 +168,16 @@ def main(out_dir, size="1366x768", scale=None):
                     bb = app.tree.bbox(row) or (10, 30, 100, 20)
                     tx, ty = app.tree.winfo_rootx() + bb[0] + 60, app.tree.winfo_rooty() + bb[1] + bb[3]
                     t0 = time.time()
+                    app._row_tip._still = lambda _row: True               # 滑鼠不在那一列上：平常不會顯示（v2.143.0），拍照時當作在
+                    app._row_tip.row = row
                     app._row_tip._show(row, tx, ty)
-                    _pump(root, app, 0.4)
+                    _pump(root, app, 0.8)
                     has_img = app._row_tip.win is not None and any(
                         isinstance(w, tk.Label) and str(w.cget("image")) for w in _walk(app._row_tip.win))
                     print(f"  清單縮圖（run {row}）：", "✓" if has_img else "✗ 沒有縮圖", f"{time.time() - t0:.2f} s")
                     shot(f"{name}_清單縮圖")
+                    app._row_tip.hide()
+                    app._row_tip.__dict__.pop("_still", None)
                     app._row_tip.hide()
             if name == "2D_磁場_微分色圖":           # Ctrl + 滾輪：用真的 Tk 滾輪事件放大色圖中間
                 ax = app.fig.axes[0]

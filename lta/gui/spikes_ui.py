@@ -13,6 +13,7 @@ from tkinter import ttk
 import numpy as np
 
 from ..core import spikes as SP
+from . import theme as T
 from .widgets import Tooltip
 
 PREVIEW = dict(marker="o", mfc="none", mec="#dc2626", ms=9, mew=1.4, ls="none", gid="nohover", zorder=19)
@@ -61,7 +62,7 @@ class SpikeFinder:
         ys.pack(side="right", fill="y")
         self.tree.bind("<ButtonRelease-1>", self._on_click, add="+")
         self.tree.bind("<Double-1>", lambda e: self.show_one(self._row_rid()), add="+")
-        self.info = ttk.Label(w, text="", foreground="#555", padding=(10, 2), wraplength=520, justify="left")
+        self.info = ttk.Label(w, text="", foreground=T.MUTED, padding=(10, 2), wraplength=T.px(520), justify="left")
         self.info.pack(fill="x")
         bot = ttk.Frame(w, padding=(10, 4, 10, 10))
         bot.pack(fill="x")

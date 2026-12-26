@@ -125,7 +125,7 @@ class FitToolbar(NavigationToolbar2Tk):
 
     def home(self, *args):
         self._on_home()
-from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line, round_box, Pill
+from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line, round_box, text_width, Pill, WrapCheck
 from ..core import tmpfiles as TMP
 
 
@@ -591,6 +591,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         apply_look(self.root, self.gui_settings)          # 自己的設定＋（有的話）Yeep Hub 共用的外觀
         T.apply_mpl_style()
         self.root.configure(bg=T.BG)
+        from . import winlook
+        winlook.install(self.root)                        # 標題列、之後開的視窗的底色跟著新的配色
         return App(self.root, restore=state)
 
     def _restore(self, st):
@@ -659,6 +661,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         from .island import Island                       # v2.115.0：動態島（圖區上方中間；外觀效果關掉就不顯示）
         self.island = Island(right_o)
         self.island.on_click = lambda: self._island_click()
+        self.island.free = self._island_free
         self.island.place()
         lap("視窗：右欄（圖）")
         self._build_status()
@@ -1501,13 +1504,16 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         Tooltip(self._pick_btn, "▾ 選過的組合：記住現在選的這幾筆（可以取名字）、最近選過的幾組、最近的搜尋")
         side = self._search_side = tk.Frame(fr, bg=T.CARD)       # 這些篩選放一起：點進搜尋框時先讓開（pickbar.widen）
         side.pack(side="left")
+        self._mark_cks = {}
+        for w_ in (fr, side):                             # v2.166.0：放不下就把「只看」「藏」兩個字拿掉（只剩 ⭐、✗），右邊的方向選單才不會被切掉一半
+            w_.bind("<Configure>", lambda e: pickbar.fit_side(self), add="+")
         # ⭐ / ✗：挑資料用（點清單最左邊那格、或選好後按 S / X）；只看 ⭐、藏起 ✗
         self.only_star_var = tk.BooleanVar(value=False)
         self.hide_x_var = tk.BooleanVar(value=False)
-        b = ttk.Checkbutton(side, text="只看 ⭐", variable=self.only_star_var, command=self._on_mark_filter)
+        b = self._mark_cks["star"] = ttk.Checkbutton(side, text="只看 ⭐", variable=self.only_star_var, command=self._on_mark_filter)
         b.pack(side="left", padx=(6, 0))
         Tooltip(b, "只列出標了 ⭐ 的 run（點清單最左邊那格，或選好後按 S 標星號）")
-        b = ttk.Checkbutton(side, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
+        b = self._mark_cks["x"] = ttk.Checkbutton(side, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
         b.pack(side="left", padx=(4, 0))
         self._date_filter = None                         # v2.77.0：📅 只看某幾天（大的資料庫一開只列最近 7 天）
         self._date_btn = ttk.Button(side, text="📅", style="Small.TButton", width=0, command=self.date_menu)
@@ -1526,7 +1532,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                                                              if c not in ("mk", "run", "name"))
                                         + ("；視窗太窄先收起來的：" + "、".join(self._tree_heads.get(c, c) for c in self._tree_hidden)
                                            if getattr(self, "_tree_hidden", None) else ""))
-        Tooltip(self._group_btn, lambda: "🏷 只看某一組：這一類的 run 依「第幾次降溫」和「標籤」各有幾筆，點一個就只列那一組"
+        Tooltip(self._group_btn, lambda: "🏷 只看某一組：這一類的 run 依樣品（接點）、「第幾次降溫」和「標籤」各有幾筆，點一個就只列那一組"
                                          "（標籤在 run 上按右鍵「🏷 標籤…」加；降溫次數要先設定冷凍機 log）。目前：" + self.group_filter_text())
         self.dir_var = tk.StringVar(value=self.DIR_FILTERS[0])     # 只看 B⊥ / 只看 B∥（有 x/y/z 磁場的資料庫才出現）
         self._dir_cb = ttk.Combobox(side, textvariable=self.dir_var, values=list(self.DIR_FILTERS), state="readonly",
@@ -1547,6 +1553,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         pickbar.build(self, data)                        # v2.140.0：找到幾筆 · 疊圖 · 加到已選的
         one_line(ex)                                    # v2.85.0：範例只佔一行（看不懂的條件才展開成完整的警告）
         self._build_holder_bar(data)                    # 🧲 樣品放在哪一種 holder（有磁場資料、還沒回答時才出現）
+        from . import device_ui
+        device_ui.build(self, data)                       # v2.166.0：一個資料庫好幾個樣品時才出現（依接點分）
         channels_ui.build_bar(self, data)                 # 🔌 主要的軸認不出來時才出現（v2.130.0）
         tf = tk.Frame(data, bg=T.CARD)
         tf.pack(fill="both", expand=True, pady=(4, 0))
@@ -1942,6 +1950,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         host.pack(side="top", fill="both", expand=True)
         self._panel_host = host
         self.hover = Hover(self.canvas)
+        self.canvas.mpl_connect("draw_event", lambda e: self._dark_marks(again=True))      # 深色版面：畫完才加上去的記號也要看得到
         from .cbardrag import CbarDrag                    # v2.106.0：色條上拖動調色階上下限
         self._cbar_drag = CbarDrag(self)
         nudge.install(self)                               # v2.142.0：圖上的點選起來用方向鍵微調
@@ -2318,18 +2327,32 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _label_value(text):
         return "" if text.strip() == "-" else text
 
+    def _dark_marks(self, again=False):
+        """深色版面（v2.166.0）：分析裡畫成黑色的擬合線、點、字調亮（darkfig.darken）；自己設的顏色不動。淺色版面什麼都不做。"""
+        if not T.DARK or self._dead:
+            return 0
+        from . import darkfig as DF
+        n = DF.darken(self.fig, [getattr(it, "color", None) for it in (self.last_items or [])])
+        if not again:
+            self._dark_more = 0
+        elif n and self.__dict__.get("_dark_more", 0) < 3:          # 每次重畫最多再補畫三次（不會一直畫下去）
+            self._dark_more = self.__dict__.get("_dark_more", 0) + 1
+            self.canvas.draw_idle()
+        return n
+
     def _guard_mathtext(self, fig):
         """數學式（$...$）寫錯的標籤、標題、圖例：先當一般文字顯示，狀態列說哪裡要改（不再整張圖畫不出來）。"""
         from ..core import mathsafe as MS
         MS.harden_parser()                       # 解析器一次一個執行緒、看不懂之後清快取（舊 matplotlib 會連帶壞掉）
-        n_fix = MS.fix_glyphs(fig)               # 舊 matplotlib（量測電腦）：−、₀ 這些字型裡沒有的字換成畫得出來的寫法
-        bad = MS.sanitize(fig)
+        found = MS.texts(fig)
+        n_fix = MS.fix_glyphs(fig, found)        # −、₀ 這些字型裡沒有的字換成畫得出來的寫法
+        bad = MS.sanitize(fig, found)
         msg = kind = None
         if bad:                                  # 等「完成：…」那一行之後再說（不然馬上被蓋掉）
             msg = f"⚠ 這個數學式看不懂，先照原樣顯示：{bad[0][:40]}　→ 到「✎ 標題、軸標籤與範圍」改（{MS.HINT}）"
             kind = "warn"
             self._mathtext_warn = msg
-        elif n_fix and not getattr(self, "_glyph_told", False):   # 每次開軟體只說一次，免得以為標籤被改掉
+        elif n_fix and MS.needs_glyph_fix() and not getattr(self, "_glyph_told", False):   # 舊 matplotlib：每次開軟體只說一次，免得以為標籤被改掉
             self._glyph_told = True
             msg, kind = MS.GLYPH_NOTE, "info"
         if msg:
@@ -2407,6 +2430,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     setter(left=lo) if key == "xlim" else setter(bottom=lo)
                 if hi is not None:
                     setter(right=hi) if key == "xlim" else setter(top=hi)
+                    if key == "xlim":
+                        ax._lta_xfixed = True                 # 右邊界是使用者定的：曲線旁的字不要再把它往外推（_room_for_end_labels）
 
     @staticmethod
     def _fmt_lim(v):
@@ -3127,7 +3152,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         tk.Label(dlg, text="整張圖的標題預設是資料名稱（實驗描述），可以直接改；空白 = 自動（灰字是目前的自動文字）；"
                  "輸入「-」= 不顯示；可用 $...$ 寫數學式，例如 $I_c$ (mA)。\n"
                  "範圍用圖上的單位，只填一邊也可以（例如 Y 範圍 0 ~ 空白 = 只看正的部分）。",
-                 bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=680, justify="left").pack(anchor="w", padx=12, pady=(10, 4))
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=T.px(680), justify="left").pack(anchor="w", padx=12, pady=(10, 4))
         own = self._plot_labels(a)
         scope_var = tk.StringVar(value="plot" if own else self.label_scope())
         sc = tk.Frame(dlg, bg=T.CARD)
@@ -3146,7 +3171,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         entries = {}
         sup_shown, sup_auto, _sup_custom = self._suptitle_for(a)
         sup_var = tk.StringVar(value=sup_shown)             # 先填好資料名稱（或改過的標題），直接改就好
-        tk.Label(body, text="整張圖的標題", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold")).grid(row=0, column=0, sticky="w")
+        tk.Label(body, text="整張圖的標題", bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold")).grid(row=0, column=0, sticky="w", padx=(0, T.px(6)))
         sup_ent = ttk.Entry(body, textvariable=sup_var, width=50)
         sup_ent.grid(row=0, column=1, columnspan=2, sticky="ew", pady=3)
         auto_var = tk.BooleanVar(value=bool(self.gui_settings.get("auto_title", True)))
@@ -3277,10 +3302,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 for v_ in (var if isinstance(var, tuple) else (var,)):
                     v_.set("")
             apply()
-        bf = tk.Frame(dlg, bg=T.CARD)
-        bf.pack(fill="x", padx=12, pady=10)
-        err_lab = tk.Label(dlg, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), anchor="w", justify="left")
-        err_lab.pack(fill="x", padx=12, before=bf)
+        bf = _sf.bar(padx=12, pady=10)
+        err_lab = tk.Label(win, text="", bg=T.CARD, fg=T.ERROR, font=T.font(9), anchor="w", justify="left")
+        err_lab.pack(side="bottom", fill="x", padx=12, before=_sf)
         ttk.Button(bf, text="完成", style="Accent.TButton", command=lambda: apply(True)).pack(side="right")
         ttk.Button(bf, text="套用", style="Ghost.TButton", command=apply).pack(side="right", padx=6)
         ttk.Button(bf, text="全部恢復自動", style="Ghost.TButton", command=reset).pack(side="left")
@@ -4012,8 +4036,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 ah = int(self.plot_host.winfo_height())
             except (tk.TclError, TypeError, ValueError):
                 ah = ph
+            ah = self._need_ah = self._steady_ah(ah)
             ph = max(T.px(240), min(ph, ah - 4))
         need_w, need_h = cols * pw if cols > 1 else 0, rows * ph if rows > 1 else 0
+        if getattr(self, "_auto_stacked", False) and need_h > ah:
+            need_h = min(need_h, self._first_panel_h(prim, ah) or need_h)
         need_h = max(need_h, self.__dict__.get("_need_more", {}).get(self._need_key(), 0))
         if self.layout_now() == ST.LAYOUTS[0]:   # v2.135.0：只差一點點就放得下 → 縮一點放進來，不要為了幾個像素出現捲軸
             try:
@@ -4026,6 +4053,26 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     and int(self.plot_style.get("panel_h", 380)) == ST.DEFAULT_STYLE["panel_h"]:
                 need_h = ah                                  # 上下兩張（曲線＋微分…）：每張還有 205 以上（v2.137.0：多了白話那一行，原本 225）就一次看到兩張
         return need_w, need_h
+
+    def _steady_ah(self, ah):
+        """看得到的高度差幾個像素（上面的按鈕高一點、矮一點）：照上次的，整張圖不要跟著抖一下。"""
+        was = self.__dict__.get("_need_ah")
+        return was if was is not None and -T.px(3) <= ah - was <= T.px(12) else ah
+
+    def _first_panel_h(self, prim, ah):
+        """自動上下排、放不下一個畫面時：整張圖多高，第一張（最高的那一張）連標題、X 軸剛好在一個畫面裡（v2.166.0）。
+        以前每張平均算，色圖分到的比較多，X 軸掉在畫面下面，要往下捲才看得到橫軸是什麼。每張至少 210。"""
+        try:
+            gs = prim[0].get_subplotspec().get_topmost_subplotspec().get_gridspec()
+            hr = [float(v) for v in (gs.get_height_ratios() or [1] * gs.nrows)]
+            n = max(int(getattr(self, "_stack_blocks", 0) or len(hr)), 1)
+            k = max(len(hr) // n, 1)
+            blocks = [sum(hr[i * k:(i + 1) * k]) for i in range(n)]
+            t = getattr(self.fig, "_suptitle", None)
+            top = (t.get_fontsize() * 1.9 * self.fig.dpi / 72 * (t.get_text().count("\n") + 1)) if t is not None and t.get_text() else 0.0
+            return int(top + max((ah - 4 - top) / max(blocks), T.px(210) / min(blocks)) * sum(blocks))
+        except (AttributeError, ValueError, ZeroDivisionError, IndexError):
+            return None
 
     # 常用的數學式軸標籤（第一次開軟體、還沒有自己的紀錄時先準備這些）
     _MATH_DEFAULT = ("$dV/dI$ (Ω)", "$d^{2}V/dI^{2}$", "$dI/dV$ (S)", "$d^{2}I/dV^{2}$", "$dI/dV_{g}$",
@@ -4136,6 +4183,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._draw_n = getattr(self, "_draw_n", 0) + 1       # 畫了幾次（_gc_idle 看有沒有舊的圖要收）
         c = self.canvas
         self._guard_mathtext(c.figure)
+        self._dark_marks()
         w = c.get_tk_widget()
         job = getattr(c, "_resize_job", None)
         if job is not None:
@@ -4206,9 +4254,22 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         last, n = self.__dict__.get("_tidy_seen", (None, 0))
         n = n + 1 if last == key else 1
         self._tidy_seen = (key, n)
-        if n > 2 or not self._tidy_legends(drawn=True):
+        if n > 2 or not (self._tidy_legends(drawn=True) or self._label_cut()):
             return
         self.root.after(20, lambda: None if self._dead else (self._relayout_next(), self.canvas.draw_idle()))
+
+    def _label_cut(self):
+        """剛排好版：軸名稱、色條名稱有沒有超出圖的邊（v2.166.0）。排版只算兩輪，色條的數字變寬、上下排改了高度時會差幾個像素，最右邊的名稱被切掉一點 → 再排一次就好。"""
+        r, W, H = self.canvas.get_renderer(), self.fig.bbox.width, self.fig.bbox.height
+        for ax in self.fig.axes:
+            if not ax.get_visible():
+                continue
+            for t in (ax.xaxis.label, ax.yaxis.label):
+                if t.get_visible() and t.get_text().strip():
+                    b = t.get_window_extent(r)
+                    if b.x0 < -0.5 or b.y0 < -0.5 or b.x1 > W + 0.5 or b.y1 > H + 0.5:
+                        return True
+        return False
 
     def _relayout_next(self):
         """下一次重畫要重新排版（換圖、改大小、改字、改標籤、點擊）；畫完會再凍結。"""
@@ -4426,13 +4487,17 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         if aw < 20 or ah < 20:
             return
+        if getattr(self, "_auto_stacked", False) and self._steady_ah(ah) != self.__dict__.get("_need_ah", ah):
+            self._plot_need = self._panel_need()             # 自動上下排的高度跟著看得到的高度走：上面多一列、少一列之後要重算
         nw, nh = self._plot_need
         if self._fixed_size() and nw and nh:
             W, H = nw, nh                       # 固定大小：不拉伸、不壓縮，放不下就捲動
         else:
             # 填滿視窗，但不小於最小尺寸（視窗很矮時改成捲動，不把圖壓扁）
             # 最小寬度不能太大：1366×768、125% 時圖的欄只有約 465 px，舊的 525 px 下限會讓右邊（圖例）被切到要捲動才看得到
-            W, H = max(aw, nw, T.px(320)), max(ah, nh, T.px(300))
+            # 只有一張圖、畫面矮（筆電 125%）：230 以上就縮進來，X 軸名稱不用往下捲才看得到（v2.166.0；以前最少 300，差幾個像素也要捲）
+            low = T.px(300) if nh or ah < T.px(230) else min(ah, T.px(300))
+            W, H = max(aw, nw, T.px(320)), max(ah, nh, low)
         self.plot_host.itemconfigure(self._plot_win, width=W, height=H)
         self.plot_host.configure(scrollregion=(0, 0, W, H))
         for sb, need, kw in ((self._hscroll, W > aw, dict(row=1, column=0, sticky="ew")),
@@ -4609,13 +4674,74 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         except (tk.TclError, AttributeError):
             pass
 
+    ROW_SHORT = {"style": "樣式", "size": "多張圖", "general": "範圍"}      # 很擠時的短名字（完整的在滑鼠提示）
+
+    def _row_btn_text(self, key, text, tier):
+        """圖上方那三顆的字：0 = 圖示＋全名、1 = 只有全名、2 = 短名字。"""
+        if tier <= 0:
+            return text
+        bare = text.split(" ", 1)[-1]
+        return bare if tier == 1 else self.ROW_SHORT.get(key, bare)
+
+    def _row_tier_now(self):
+        """v2.166.0：右邊的工具列（放大鏡、複製、專注）只差一點放不進同一列時，三顆按鈕先不放圖示、再換成短名字；
+        還是差一點就把「複製圖」「專注」收進「輸出」「畫面」（第 3 級），圖就多一整列的高度。都不夠：反正要兩列，照第 2 級。
+        用按鈕真正要的寬度算（同樣的字只量一次），不看現在排成怎樣 → 不會改來改去。"""
+        if not getattr(self, "_icons_compact", False):
+            return 0
+        row, right = self._icon_row, self._icon_group_right
+        try:
+            W = int(row.winfo_width())
+            own = [g for g, _r in row.groups if not getattr(g, "_lta_inline", False)]
+            if any(b.winfo_manager() for b in (self._icon_btns["copy"], self._icon_btns["focus"])):
+                self._right_need = sum(int(b.winfo_reqwidth()) + 4 for b in right.pack_slaves()) + row.gap      # 收起來之後就量不到了：先記著
+            extra = 0 if getattr(self, "_icons_tiny", False) else getattr(self, "_right_need", 0)
+            rest = row.gap + extra + sum(int(g.winfo_reqwidth()) + row.gap for g in own[1:] if g is not right and g.pack_slaves())
+            if W < 60:
+                return self._row_tier
+            memo = self.__dict__.setdefault("_row_tier_w", {})
+            dot = any("•" in str(b.cget("text")) for b, _t in self._row_btns.values())
+            for tier in (0, 1, 2):
+                key = (tier, T.PX, str(T.font(9)), dot)
+                if key not in memo:
+                    need = 0
+                    for k, (_b, text) in self._row_btns.items():
+                        t = ttk.Button(row, text=self._row_btn_text(k, text, tier) + (" • ▾" if dot and k == "general" else " ▾"), style="Small.TButton", width=0)
+                        need += int(t.winfo_reqwidth()) + 4
+                        t.destroy()
+                    memo[key] = need
+                if rest + memo[key] + row.gap <= W:
+                    return tier
+            return 3 if extra and rest - extra + memo[key] + row.gap <= W else 2
+        except (tk.TclError, AttributeError, TypeError, ValueError, KeyError):
+            return 0
+
+    def _check_row_tier(self):
+        """寬度變了：要不要換短一點的字（換了才動）。"""
+        self._tier_job = None
+        if self._dead:
+            return
+        t, was = self._row_tier_now(), self._row_tier
+        if t != was:
+            self._row_tier = t
+            self._refresh_row_btns()
+            if (t >= 3) != (was >= 3):
+                self._apply_overflow()
+
+    def _check_row_tier_later(self):
+        if getattr(self, "_tier_job", None) is None:
+            try:
+                self._tier_job = self.root.after_idle(self._check_row_tier)
+            except tk.TclError:
+                pass
+
     def _refresh_row_btns(self):
         badge = self._general_badge() if hasattr(self, "range_vars") else False
         for key, (b, text) in getattr(self, "_row_btns", {}).items():
             on = key in getattr(self, "_rows_open", set())
             mark = " •" if key == "general" and badge and not on else ""
             try:
-                b.configure(text=f"{text}{mark} {'▴' if on else '▾'}")
+                b.configure(text=f"{self._row_btn_text(key, text, self._row_tier)}{mark} {'▴' if on else '▾'}")
             except tk.TclError:
                 pass
         row = getattr(self, "_icon_row", None)
@@ -4742,14 +4868,32 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         for i in range(1, len(order)):
             prev, cur = order[i - 1], order[i]
             placed[cur] = max(placed[cur], placed[prev] + gap)
+        notes = []
         for (ln, xe, ye), d0, d1 in zip(ends, disp, placed):
             ann = ax.annotate(names.get(ln.get_label(), ln.get_label()), (xe, ye),
                               xytext=(5, (d1 - d0) * 72 / fig.dpi), textcoords="offset points",
                               color=ln.get_color(), fontsize=fs, va="center", ha="left", annotation_clip=False)
             ann.lta_endlabel = True
+            notes.append(ann)
         leg = ax.get_legend()
         if leg is not None:
             leg.remove()
+        self._room_for_end_labels(ax, notes, max(e[1] for e in ends))
+
+    @staticmethod
+    def _room_for_end_labels(ax, notes, x_end):
+        """曲線右端的字整個放進框裡：右邊的範圍多留一點（v2.166.0；以前最後一個字壓在框線上、被圖的邊切掉）。使用者自己固定的範圍之後才套用，不受影響。"""
+        try:
+            fig, (lo, hi) = ax.figure, ax.get_xlim()
+            if ax.get_xscale() != "linear" or not lo < x_end <= hi or not notes or getattr(ax, "_lta_xfixed", False):
+                return
+            r = fig.canvas.get_renderer() if hasattr(fig.canvas, "get_renderer") else None
+            need = max(n.get_window_extent(r).width for n in notes) + 11 * fig.dpi / 72
+            W = float(ax.bbox.width)
+            if 0 < need < 0.4 * W:
+                ax.set_xlim(lo, max(hi, lo + (x_end - lo) * W / (W - need)))
+        except (ValueError, AttributeError, RuntimeError):
+            _swallowed()
 
     # ---------------------------------------------------------------- 一鍵自動平移
     @staticmethod
@@ -5001,7 +5145,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                                ("general", "⚙ 通用・範圍", "通用設定（疊圖平移、Y log、微分前平滑、電流 / 電壓 / 磁場單位）與座標範圍")):
             b = ttk.Button(g, text=text, style="Small.TButton", width=0, command=lambda k=key: self._toggle_row(k))
             b.pack(side="left", padx=(0, 4))
-            Tooltip(b, tip + "。點一下展開 / 收起這一列（依功能各自記住）")
+            Tooltip(b, f"{text.split(' ', 1)[-1]}：{tip}。點一下展開 / 收起這一列（依功能各自記住）")
             self._row_btns[key] = (b, text)
         g = icons.group()
         self._pipe_btn = ttk.Button(g, text="🧪 處理", style="Small.TButton", command=lambda: workbar.toggle(self, "proc"))
@@ -5074,6 +5218,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._icon_btns["out"] = self._out_btn
         self._icons_compact = False
         self._icons_tiny = False
+        self._row_tier = 0                                # v2.166.0：三顆樣式按鈕的字現在縮到第幾級（_row_tier_now）
         for key in self._icon_texts:
             self._apply_icon_text(key)
         self._apply_overflow()                            # v2.76.0：少用的收進「比較」「畫面」、只在 1D / 2D 有用的只在那邊出現
@@ -5342,6 +5487,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._apply_icon_text(key)
             self._apply_overflow()
             self._icon_row.after_idle(self._icon_row.reflow)
+        self._check_row_tier_later()
 
     # v2.76.0（使用者 2026-12-18「按鈕介面太複雜，一般人也要一目瞭然」）：圖上方那排按鈕
     #   · 只在 1D / 2D 有用的只在那邊出現（色階、切線是 2D 的；橡皮擦是 1D 的）
@@ -5372,9 +5518,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return self.SIMPLE_IN[key]
         if getattr(self, "_icons_compact", False) and key in self.OVERFLOW:
             return self.OVERFLOW[key]
-        if getattr(self, "_icons_tiny", False) and key in self.TINY_IN:
+        if self._icons_tight() and key in self.TINY_IN:
             return self.TINY_IN[key]
         return "bar"
+
+    def _icons_tight(self):
+        """「複製圖」「專注」現在要不要收進「輸出」「畫面」：很窄，或只差這兩顆就能排成一列（_row_tier_now 的第 3 級）。"""
+        return self._icons_tiny or (self._row_tier >= 3 and self._icons_compact)
 
     def menu_btn(self, where):
         """「處理」「輸出」「比較」「畫面」那個按鈕。"""
@@ -6581,8 +6731,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             elif prm.key in pins:
                 mark = "  📌" + mark
             if prm.kind == "bool":
-                w = ttk.Checkbutton(self.param_frame, text=prm.label + mark, variable=var)
+                w = WrapCheck(self.param_frame, text=prm.label + mark, variable=var, wraplength=T.px(420))
                 w.grid(row=row, column=0, columnspan=2, sticky="w", pady=3)
+                self._wrap_labels.append(w)                  # 欄位變寬變窄時重新分行（rewrap_params）
                 self._param_widgets[prm.key] = (None, w)
                 if tip_text and not inline_tips:
                     Tooltip(w, tip_text)
@@ -6595,7 +6746,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     Tooltip(lab, tip_text)
                 row += 1
                 box = tk.Text(self.param_frame, height=prm.lines, width=48, wrap="none", undo=True,
-                              font=("Consolas", 9), relief="solid", bd=1, highlightthickness=0)
+                              font=("Consolas", 9), relief="flat", bd=0, highlightthickness=1, highlightbackground=T.BORDER)
                 box.insert("1.0", var.get())
                 box.bind("<KeyRelease>", lambda e, b=box, v=var: self._text_to_var(b, v))
                 box.bind("<FocusOut>", lambda e, b=box, v=var: self._text_to_var(b, v))
@@ -7485,8 +7636,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 w.pack(anchor="w")
                 w.bind("<Button-1>", lambda e, n=name: self.start_flow(n))
             self._tips_inline_var = tk.BooleanVar(value=bool(self.gui_settings.get("tips_inline", False)))
-            ttk.Checkbutton(links, text="參數說明直接寫在每個參數下面（不勾 = 滑鼠移到 ⓘ 上才顯示）",
-                            variable=self._tips_inline_var, command=self._toggle_tips_inline).pack(anchor="w", pady=(2, 0))
+            tic = WrapCheck(links, text="參數說明直接寫在每個參數下面（不勾 = 滑鼠移到 ⓘ 上才顯示）", wraplength=T.px(400),
+                            variable=self._tips_inline_var, command=self._toggle_tips_inline)
+            tic.pack(anchor="w", pady=(2, 0))
+            labels.append(tic)
 
         def rewrap(e):
             for w in labels:
@@ -7596,7 +7749,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             img = tk.PhotoImage(master=self.root, file=hit[0])
         except Exception:
             return
-        lab = tk.Label(holder, image=img, bg=bg, cursor="hand2", relief="solid", borderwidth=1)
+        lab = tk.Label(holder, image=img, bg=bg, cursor="hand2", bd=0, highlightthickness=1, highlightbackground=T.BORDER)
         lab.image = img
         lab.pack(anchor="w")
         lab.bind("<Button-1>", lambda e: self._show_example_large(name, hit[1]))
@@ -7626,7 +7779,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         lab = tk.Label(dlg, image=img, bg="white")
         lab.image = img
         lab.pack(padx=8, pady=8)
-        tk.Label(dlg, text="範例資料（合成的假資料）用這個功能、預設參數跑出來的結果", bg="white", fg=T.MUTED,
+        tk.Label(dlg, text="範例資料（合成的假資料）用這個功能、預設參數跑出來的結果", bg="white", fg=T.PLOT_LIGHT["label"],
                  font=T.font(9)).pack(pady=(0, 8))
         win.bind("<Escape>", lambda e: win.destroy())
         _sf.fit()
@@ -8336,7 +8489,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._update_undo_buttons()
         tk.Label(self.param_frame, text="雙擊格子修改，按 Enter 確定；清空 = 用預設（括號內）。"
                  "有個別設定的列會變色，也可以在圖上直接拖曳標記。",
-                 bg=T.CARD, fg=T.FAINT, font=T.font(8), wraplength=410, justify="left",
+                 bg=T.CARD, fg=T.FAINT, font=T.font(8), wraplength=T.px(410), justify="left",
                  anchor="w").grid(row=row + 1, column=0, columnspan=2, sticky="w")
         cols = ["run", "T"] + [q.key for q in a.per_item_params]
         tr = ttk.Treeview(self.param_frame, columns=cols, show="headings", height=6, selectmode="browse")
@@ -10032,7 +10185,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                  font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 4))
         tk.Label(dlg, text="發生了什麼事？（可留空，例如「開 X001 時整個關掉」）", bg=T.CARD, fg=T.TEXT,
                  font=T.font(10)).pack(anchor="w", padx=12)
-        note = tk.Text(dlg, height=4, width=60, wrap="word", relief="solid", borderwidth=1,
+        note = tk.Text(dlg, height=4, width=60, wrap="word", relief="flat", bd=0, highlightthickness=1, highlightbackground=T.BORDER,
                        bg=T.TEXT_BG, fg=T.TEXT, font=T.font(10))
         note.pack(fill="both", expand=True, padx=12, pady=4)
         with_fig = tk.BooleanVar(value=self.result is not None)
@@ -10071,8 +10224,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             bugreport.reveal(path)
             messagebox.showinfo("打包錯誤記錄", f"已存到：\n{path}\n\n內容：{'、'.join(files)}\n\n"
                                 "請把這個 zip 用 Email / Teams / LINE 傳給維護者。", parent=parent)
-        bf = tk.Frame(dlg, bg=T.CARD)
-        bf.pack(fill="x", padx=12, pady=10)
+        bf = _sf.bar(padx=12, pady=10)
         ttk.Button(bf, text="打包並存檔…", style="Accent.TButton", command=go).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         win._go = go
@@ -10662,6 +10814,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         gen, db = self._compute_gen, self.db
         self._loading = gen                              # 背景讀檔中（量效能、等畫完時用）
         self._set_busy((0, len(ids), "讀取資料"))
+        self._poll_soon()
 
         def work():
             for k, rid in enumerate(ids):
@@ -10690,6 +10843,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         job = dict(gen=gen, a=a, items=items, params=params, t0=time.time(), partial_k=0, partial_t=0.0)
         self._compute_job = job
         self._set_busy((0, len(items), "準備中…"))
+        self._poll_soon()
 
         def progress(k, n, text=""):
             if gen != self._compute_gen or self._dead:
@@ -11504,17 +11658,17 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         _fx = self._fix_actions(a, fix[2] if fix else None, err_text)
         self._show_fixes(_fx, keep=len(_fx))                # 解法：全部直接顯示
         self.set_section_status({})
-        body = str(e) or type(e).__name__
+        body = why = self._plain_error(a, e, err_text)
         if fix:
-            body += f"\n\n可能的解法 — {fix[0]}：\n{fix[1]}"
+            body += f"\n\n可能的解法：{fix[0]}\n{fix[1]}"
         else:
             body += "\n\n參數區上方的「怎麼用 → 常見問題」可能有答案；還是不行就用 ▾ 工具 →「打包錯誤記錄」傳給維護者。"
         # v2.137.0：資料不合、設定不對（ValueError）是平常會遇到的，不要用紅色的「發生錯誤」嚇人；真的程式錯誤才用紅色
         plain = isinstance(e, ValueError) and "\n" not in str(e)
         self._message("這筆資料還畫不出這張圖" if plain else "發生錯誤", body, error=not plain)
-        head = (f"可能的解法 — {fix[0]}：{fix[1]}\n\n" if fix else "")
-        self._set_text(f"{a.name} 發生錯誤", head + tb, error=True)
-        self.status(f"錯誤：{e}" + (f"　→ {fix[0]}" if fix else ""), "error")
+        head = why.rstrip() + "\n" + (f"可能的解法：{fix[0]}。{fix[1]}\n" if fix else "") + "\n── 下面是給維護者看的細節 ──\n"
+        self._set_text(f"{a.name}：{'還畫不出來' if plain else '發生錯誤'}", head + tb, error=True)
+        self.status(("畫不出來：" if plain else "發生錯誤：") + " ".join(why.split())[:120] + (f"　→ {fix[0]}" if fix else ""), "error")
 
     # ---------------------------------------------------------------- 一鍵套用解法
     import re as _re_mod
@@ -11620,6 +11774,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             for w in self.fix_bar.winfo_children():
                 w.destroy()
             self._fix_n = len(actions)
+            self._fix_btns = []
             if actions:
                 flow = Flow(self.fix_bar, bg=T.CARD, gap=T.px(6), pady=T.px(2))     # 按鈕多、字長時換行（窄螢幕不被切掉）
                 flow.pack(fill="x")
@@ -11629,8 +11784,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     fb = ttk.Button(flow.group(), text=shown, style="SmallAccent.TButton" if k == 0 else "Small.TButton",
                                     command=lambda f=fn, t=text: self._run_fix(f, t))
                     fb.pack()
-                    if shown != text:
-                        Tooltip(fb, text)
+                    self._fix_btns.append((fb, text))
+                    Tooltip(fb, lambda b=fb, t=text: t if str(b.cget("text")).strip() != t.strip() else "")
                 if more or len(self.text_sections()) >= 3:       # 文字結果分好幾段：「⋯ 更多」可以複製某一段
                     mb = ttk.Button(flow.group(), text=f"⋯ 更多（{len(more)}）" if more else "⋯ 更多",
                                     style="Small.TButton")
@@ -11646,13 +11801,47 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     FIX_MAX = 16
 
-    def _fix_short(self, text):
-        """一鍵按鈕上的字：超過 FIX_MAX 個字就把「下一步 → 」換成「→ 」、再不夠就從後面切掉加「…」。"""
-        t = str(text)
-        if len(t) <= self.FIX_MAX:
+    def _fix_short(self, text, cap=None):
+        """一鍵按鈕上的字：超過 cap（平常 FIX_MAX）個字就把「下一步 → 」換成「→ 」、再不夠就從後面切掉加「…」。"""
+        t, cap = str(text), cap or self.FIX_MAX
+        if len(t) <= cap:
             return t
         t = t.replace("下一步 → ", "→ ")
-        return t if len(t) <= self.FIX_MAX else t[:self.FIX_MAX - 1].rstrip() + "…"
+        if len(t) <= cap:
+            return t
+        for hit in reversed(list(re.finditer(r"[（(，、；：]|\s?[・·]\s?", t[:cap + 1]))):      # 在標點的地方斷（「→ 微分 dV/dI」），不要切在字的中間（v2.166.0）
+            head = t[:hit.start()].rstrip()
+            if len(head.lstrip("→ ")) >= 4 and all(head.count(p) == head.count(q) for p, q in ("「」", "（）", "()")):
+                return head
+        return t[:cap - 1].rstrip() + "…"
+
+    def _fit_fix_row(self):
+        """「一鍵＋輔助」那一列只多出一點就會折成兩行（圖少一列的高度）：把長的字再縮短一點，留在同一行（完整的在滑鼠提示；v2.166.0）。
+        都縮了還放不下就照舊折行、字也照舊。"""
+        self._fit_fix_job = None
+        flow = getattr(self, "_fix_flow", None)
+        try:
+            if self._dead or flow is None or not flow.winfo_exists() or not self._fix_btns:
+                return
+            # 群組的寬度要等 Tk 排過才知道，這裡直接加裡面每一顆要的寬度（剛放進去的也算得到）
+            need = flow.gap + sum(sum(int(w.winfo_reqwidth()) for w in g.pack_slaves()) + flow.gap for g, _r in flow.groups if g.winfo_exists())
+            over = need - int(self._plot_head.winfo_width())
+            if over <= 0:
+                return
+            was = [(b, str(b.cget("text")), int(b.winfo_reqwidth())) for b, _t in self._fix_btns]
+            for cap, group in ((13, self._fix_btns[1:]), (10, self._fix_btns[1:]), (8, self._fix_btns[1:]), (10, self._fix_btns[:1])):      # 主色那一顆最後才縮
+                for b, text in group:
+                    short = self._fix_short(text, cap)
+                    if len(short) < len(str(b.cget("text")).strip()):
+                        w0 = int(b.winfo_reqwidth())
+                        b.configure(text=short)
+                        over -= w0 - int(b.winfo_reqwidth())
+                    if over <= 0:
+                        return
+            for b, text, _w in was:
+                b.configure(text=text)
+        except (tk.TclError, AttributeError):
+            _swallowed()
 
     def _popup_fix_more(self, widget, more):
         m = self._fix_more_menu(more)
@@ -11774,6 +11963,15 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if wrong:
                 bad.append(prm)
         return bad
+
+    def _plain_error(self, a, e, err_text):
+        """錯誤的原因用中文說（v2.166.0）：哪一格填了什麼、要填什麼；看不出來的照原本的訊息。"""
+        text = str(e) or type(e).__name__
+        if "could not convert" not in text and "invalid literal" not in text:
+            return text
+        vars_ = self.param_vars.get(a.store_key, {})
+        got = [f"「{p.label.split('（')[0]}」填的是「{str(vars_[p.key].get()).strip()[:24]}」" for p in self._find_bad_params(a, err_text) if p.key in vars_]
+        return "、".join(got[:3]) + "，這一格只能填數字。" if got else text
 
     def _mark_bad_params(self, prms):
         for prm in prms:
@@ -11916,7 +12114,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         dlg = _sf.body
         tk.Label(dlg, text="dV/dI = lock-in 量到的 δV ÷ 交流激發 δI。每一筆依序找：這裡填的值 → 量測時的儀器設定（appl_current_AC）"
                  "→ 名稱裡的 Iac=… 或 lockin_1e-9 → 資料庫檔名的 lockin_1e-9 → 資料處理的預設值 → 1 nA。\n空白 = 自動；選取中的 run 排在最上面。存在這個資料庫，可以 Ctrl+Z。",
-                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left").pack(anchor="w", padx=12, pady=(10, 6))
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=T.px(720)).pack(anchor="w", padx=12, pady=(10, 6))
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="x", padx=12)
         for c, h in enumerate(("run", "名稱", "自動找到", "這一筆用（A；空白 = 自動）", "目前用")):
@@ -11935,10 +12133,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                      ).grid(row=k, column=0, sticky="w", padx=(0, 8))
             tk.Label(body, text=name[:46] + ("…" if len(name) > 46 else ""), bg=T.CARD, fg=fg, font=T.font(8)).grid(
                 row=k, column=1, sticky="w", padx=(0, 8))
-            tk.Label(body, text=f"{ac:g}" if ac else "—", bg=T.CARD, fg=fg, font=T.font(9)).grid(row=k, column=2, sticky="w")
+            tk.Label(body, text=M.si_text(ac, "A") if ac else "—", bg=T.CARD, fg=fg, font=T.font(9)).grid(row=k, column=2, sticky="w")
             v = tk.StringVar(value=f"{self._lockin_amp[r.run_id]:g}" if r.run_id in self._lockin_amp else "")
             ttk.Entry(body, textvariable=v, width=10).grid(row=k, column=3, sticky="w", padx=(0, 8), pady=1)
-            tk.Label(body, text=f"{amp:g}（{src}）", bg=T.CARD, fg=T.FAINT if src != PL.LOCKIN_SRC_NONE else T.ERROR,
+            tk.Label(body, text="1 nA（哪裡都沒寫，先用這個）" if src == PL.LOCKIN_SRC_NONE else f"{M.si_text(amp, 'A')}（{src}）", bg=T.CARD, fg=T.FAINT if src != PL.LOCKIN_SRC_NONE else T.ERROR,
                      font=T.font(8)).grid(row=k, column=4, sticky="w")
             vars_[r.run_id] = v
         allf = tk.Frame(dlg, bg=T.CARD)
@@ -11982,8 +12180,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self.status(f"lock-in 激發振幅：{len(new)} 筆手動填的（其他自動）", "ok")
             if self.tree.selection():
                 self._schedule_plot(60)
-        bf = tk.Frame(dlg, bg=T.CARD)
-        bf.pack(fill="x", padx=12, pady=10)
+        bf = _sf.bar(padx=12, pady=10)
         ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         win._ok, win._vars, win._all = ok, vars_, all_var
@@ -12244,7 +12441,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.gui_settings.setdefault("intro_seen", True)       # 畫出第一張圖之後，才開始提示「最常調的參數」
         modes = sorted({it.info.mode_short for it in items})
         mcol = T.MODE_COLORS["2D"] if self.category == "2D" else T.MODE_COLORS.get(items[0].mode, T.MUTED)
-        self.mode_chip.set(" · ".join(modes), fg="white", bg=mcol)
+        from .colors import readable_on
+        self.mode_chip.set(" · ".join(modes), fg=readable_on(mcol), bg=mcol)
 
     def _show_cards(self, cards, doubt=None):
         """圖上方的結果卡：[(名稱, 數值文字), …]；點一下複製數值，右鍵複製「名稱 = 數值」。
@@ -12711,9 +12909,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 acts = getattr(self, "_fix_list", None) or []
                 if acts:                                   # 第一個一鍵動作直接放在這一行，不用先展開
                     t0, fn0 = acts[0]
-                    short = self._re_short.sub("", t0).strip() or t0
-                    if len(short) > 12:
-                        short = short[:11] + "…"
+                    short = self._fix_short(self._re_short.sub("", t0).strip() or t0, 12)
                     self._compact_fix_full = f"{t0}（一鍵）"
                     self._compact_fix.configure(text="⚡ " + short, command=lambda f=fn0, t=t0: self._run_fix(f, t))
                     self._compact_fix.pack(side="right", after=self._compact_btn, padx=(T.px(4), 0))
@@ -13003,6 +13199,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     self._merged_aux_groups.append(g)
                 flow.reflow() if hasattr(flow, "reflow") else None
             self._aux_merged = bool(items)
+            if getattr(self, "_fix_btns", None) and getattr(self, "_fit_fix_job", None) is None:
+                self._fit_fix_job = self.root.after_idle(self._fit_fix_row)
         except tk.TclError:
             self._aux_merged = False
 
@@ -13228,15 +13426,49 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._set_text_open(False, save=False)
 
     def _message(self, title, body, error=False):
+        """圖區的一段話（畫不出來、不適用…）。v2.166.0：中文照圖的寬度分行、行距拉開（以前 matplotlib 只在空白換行，兩行會疊在一起），整塊上下置中。"""
         self._reset_plot_area()
         self._axcopy_hide()
         self.fig.clear()
         self.hover.reset()
-        col = T.ERROR if error else T.WARNING
-        self.fig.text(0.5, 0.58, ("✕  " if error else "!  ") + title, ha="center", va="center",
-                      fontsize=15, fontweight="bold", color=col, wrap=True)
-        self.fig.text(0.5, 0.45, body, ha="center", va="center", fontsize=10, color="#4b5563", wrap=True)
+        from ..core.textfit import is_wide, wrap_lines
+        W, H = (float(v) * 72.0 for v in self.fig.get_size_inches())      # 圖有多大（pt）
+        cut = lambda t, size, frac: "\n".join(wrap_lines(t, W * frac, lambda s: sum(size * (1.0 if is_wide(c) else 0.56) for c in s)))      # noqa: E731
+        head, text = cut(("✕  " if error else "!  ") + title, 15, 0.86), cut(str(body).strip(), 10, min(0.8, 520.0 / max(W, 1.0)))
+        h_head, h_text = (head.count("\n") + 1) * 15 * 1.5, (text.count("\n") + 1) * 10 * 1.75
+        up = min((h_head + 10 + h_text) / 2.0, 0.47 * H)
+        from matplotlib.transforms import ScaledTranslation
+        at = lambda dy: self.fig.transFigure + ScaledTranslation(0, dy / 72.0, self.fig.dpi_scale_trans)      # noqa: E731  （從正中間往上幾 pt：圖的大小之後才定下來也不會疊在一起）
+        self.fig.text(0.5, 0.5, head, transform=at(up), ha="center", va="top", fontsize=15, fontweight="bold", color=T.ERROR if error else T.WARNING, linespacing=1.5)
+        self.fig.text(0.5, 0.5, text, transform=at(up - h_head - 10), ha="center", va="top", fontsize=10,
+                      color=T.PLOT_DARK["label"] if T.DARK and "label" in T.PLOT_DARK else "#4b5563", linespacing=1.75)
+        if getattr(self, "_strip_flow", None) is not None:
+            self._refresh_panel_strip()                       # 沒有圖了：上面「多張圖」的開關也收起來
         self.canvas.draw_idle()
+
+    def _island_free(self):
+        """動態島展開時可以放的地方 → ([(左, 右, 上), …], 右上角小標籤那一塊)（以右欄卡片為準）：標題那幾個字的右邊、下面小字那一列的右邊，都到小標籤為止。"""
+        out, cover = [], None
+        try:
+            card = self.island.parent
+            x0, y0 = card.winfo_rootx(), card.winfo_rooty()
+            chips = [w for w in self._plot_head.pack_slaves() if w.pack_info().get("side") == "right" and w.winfo_ismapped() and w.winfo_width() > 4]
+            right = min([w.winfo_rootx() for w in chips], default=x0 + card.winfo_width())
+            if chips:
+                c, t = chips[0], self.plot_title
+                edge = t.winfo_rootx() + min(max(text_width(t.cget("font"), x) for x in str(t.cget("text")).split("\n")), t.winfo_width())
+                cover = right - x0 - T.px(3), max(w.winfo_rootx() + w.winfo_width() for w in chips) - x0 + T.px(3), \
+                    max(c.winfo_rooty() + (c.winfo_height() - T.px(26)) // 2 - y0, T.px(2)), edge - x0 + T.px(8)
+            for lab, two in ((self.plot_title, False), (self.plot_sub, True)):
+                now = str(lab.cget("text"))
+                if not lab.winfo_ismapped() or (not two and "\n" in now):          # 標題自己就兩行：只剩小字那一列
+                    continue
+                left = lab.winfo_rootx() + min(text_width(lab.cget("font"), now), lab.winfo_width())
+                top = lab.winfo_rooty() + (lab.winfo_height() - T.px(26)) // 2 - y0 if two else T.px(2)
+                out.append((left - x0 + T.px(12), right - x0 - T.px(10), max(top, T.px(2))))
+        except (tk.TclError, AttributeError):
+            _swallowed()
+        return out, cover
 
     FOLD_OPEN_WORDS = ("⚠", "注意", "警告", "提醒", "不準")
 
@@ -13536,7 +13768,17 @@ def prepare(root):
         _MI.DRAWN["on"] = bool(mono_ and cfg.get("fx", True))      # v2.141.0：自己畫的一整套圖示
     except Exception:
         _swallowed()
-    from .widgets import install_cursor_end, install_no_wheel_change
+    try:                                    # v2.166.0：中文照排版的規矩換行（英文字、數字不切開，句號不跑到下一行）；視窗的標題列跟著配色
+        from . import winlook as _WL, wrapfix as _WF
+        _WF.install(True)
+        _WL.install(root)
+    except Exception:
+        _swallowed()
+    from .widgets import install_cursor_end, install_no_wheel_change, install_unique_callbacks, install_wide_combo
+    from . import tkgc
+    tkgc.install()                          # Tk 的變數、圖在背景執行緒被回收時不停下來等（會互等卡死）
+    install_unique_callbacks()              # 關掉的元件留下的計時器不會叫到別的函式
+    install_wide_combo(root)                # 下拉選單的選項太長時，清單自己加寬
     install_cursor_end(root)                # 每個文字輸入框：點進去游標放在文字最後
     from .widgets import install_number_nudge
     install_number_nudge(root)              # v2.105.0：數字輸入框 ↑ ↓ 調最後一位數（Shift 十格）

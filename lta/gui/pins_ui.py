@@ -102,13 +102,21 @@ class PinsWindow:
         self.cv.create_window(0, 0, window=self.row, anchor="nw")
         self.row.bind("<Configure>", lambda e: self.cv.configure(scrollregion=self.cv.bbox("all")))
         self._imgs = []
+        self._auto_w = None
         self.refresh()
+
+    def _fit(self):
+        """視窗照圖的張數開（最多三張寬，再多用捲的）；你自己拉過大小就不再動（v2.166.0：以前一律三張寬，兩張時右邊空一大塊）。"""
         try:
-            sw = win.winfo_screenwidth()
-            sh = win.winfo_screenheight()
-            win.geometry(f"{min(int(sw * 0.9), T.px(THUMB_W + 40) * 3)}x{min(int(sh * 0.8), T.px(THUMB_H + 190))}"
-                         f"+{T.px(30)}+{T.px(60)}")
-        except Exception:
+            win, n = self.win, len(self.row.winfo_children())
+            if self._auto_w is not None and abs(win.winfo_width() - self._auto_w) > 4:
+                return
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            w = min(int(sw * 0.9), T.px(THUMB_W + 26) * min(max(n, 2), 3) + T.px(20))
+            place = f"+{T.px(30)}+{T.px(60)}" if self._auto_w is None else ""
+            win.geometry(f"{w}x{min(int(sh * 0.8), T.px(THUMB_H + 150))}{place}")
+            self._auto_w = w
+        except (tk.TclError, TypeError, ValueError):
             _swallowed()
 
     def _card(self, parent, png, title, sub, k=None, live=False):
@@ -130,7 +138,7 @@ class PinsWindow:
             img = None
         if img is not None:
             self._imgs.append(img)
-            lab = tk.Label(card, image=img, bg="white", cursor="hand2")
+            lab = tk.Label(card, image=img, bg=T.CARD, bd=0, highlightthickness=1, highlightbackground=T.BORDER, cursor="hand2")
             lab.pack(pady=(4, 2))
             lab.bind("<Button-1>", lambda e, p=png, t=title: self.zoom(p, t))
         tk.Label(card, text=title, bg=card.cget("bg"), fg=T.TEXT, font=T.font(9, "bold"), anchor="w",
@@ -152,6 +160,7 @@ class PinsWindow:
                 self._card(self.row, snapshot(self.app), title, sub, live=True)
         except Exception:
             _swallowed()
+        self._fit()
         try:
             self.win.after_idle(lambda: self.cv.xview_moveto(1.0))   # 目前的圖在最右邊：捲過去
         except tk.TclError:

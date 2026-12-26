@@ -182,18 +182,13 @@ class FridgeWindow:
         ax = self.fig.add_subplot(111)
         self.tree.delete(*self.tree.get_children())
         if not root:
-            self.msg.configure(text="先選 log 資料夾（BlueFors 存 log 的地方，例如 C:\\BlueFors\\logs）")
-            self._draw()
-            return 0
+            return self._blank("先選 log 資料夾（BlueFors 存 log 的地方，例如 C:\\BlueFors\\logs）")
         if not self.ids:
-            self.msg.configure(text="先在清單選幾筆 run，再打開這個視窗")
-            self._draw()
-            return 0
+            return self._blank("先在清單選幾筆 run，再打開這個視窗")
         wins = [FL.run_window(self.app.db.info(r)) for r in self.ids]
         wins = [w for w in wins if w]
         if not wins:
-            self._draw()
-            return 0
+            return self._blank("這幾筆 run 沒有記時間，對不到 log")
         t0, t1 = min(w[0] for w in wins) - PAD_S, max(w[1] for w in wins) + PAD_S
         t, v = FL.series(root, t0, t1, ch, kind)
         unit = "K" if kind == "T" else "mbar"
@@ -231,6 +226,14 @@ class FridgeWindow:
         self.msg.configure(text=f"{len(self.ids)} 筆、log {n} 點" if n else "這段時間的 log 找不到（資料夾、日期對嗎？）")
         self._draw()
         return n
+
+    def _blank(self, why):
+        """沒有東西可以畫：圖的地方寫為什麼（以前是一張 0～1 的空座標軸，看起來像壞掉）。"""
+        self.msg.configure(text=why)
+        self.fig.clear()
+        self.fig.text(0.5, 0.5, why, ha="center", va="center", fontsize=10, color=T.PLOT_DARK["label"] if T.DARK and "label" in T.PLOT_DARK else "#6b7280")
+        self._draw()
+        return 0
 
     def _draw(self):
         try:

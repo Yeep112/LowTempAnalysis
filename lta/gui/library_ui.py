@@ -16,7 +16,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 
 from . import theme as T
-from .widgets import Tooltip
+from .widgets import Tooltip, empty_note
 
 from ..core.library import (KINDS, RESULT_EXT, MAX_ITEMS, SKIP_DIRS, kind_of, scan, filt,  # noqa: F401
                            write_index, board, next_name)
@@ -144,10 +144,10 @@ class LibraryWindow:
         for c, h, w in (("kind", "種類", 80), ("t", "時間", 120), ("folder", "資料夾", 170)):
             self.tree.heading(c, text=h)
             self.tree.column(c, width=T.px(w))
+        bar = tk.Frame(f1, bg=T.CARD)
+        bar.pack(side="bottom", fill="x", pady=6)             # 先放按鈕，清單用剩下的高度（以前按鈕被擠到視窗外面，只露出上半截）
         self.tree.pack(fill="both", expand=True)
         self.tree.bind("<Double-1>", lambda ev: self.open_sel())
-        bar = tk.Frame(f1, bg=T.CARD)
-        bar.pack(fill="x", pady=6)
         for text, cmd, tip in (("開啟", self.open_sel, "用預設的程式開（圖、CSV、HTML、筆記）"),
                                ("↺ 從結果檔重畫", self.redraw_sel, "選一個結果檔：回到當時的資料庫、run、參數，重畫那張圖"),
                                ("📂 打開資料夾", self.open_folder, "打開 01 Figure"),
@@ -167,10 +167,10 @@ class LibraryWindow:
         for c, h, w in (("an", "分析", 220), ("runs", "run", 170), ("t", "上次匯出", 130)):
             self.btree.heading(c, text=h)
             self.btree.column(c, width=T.px(w))
+        bar2 = tk.Frame(f2, bg=T.CARD)
+        bar2.pack(side="bottom", fill="x", pady=6)
         self.btree.pack(fill="both", expand=True)
         self.btree.bind("<Double-1>", lambda ev: self.board_redraw())
-        bar2 = tk.Frame(f2, bg=T.CARD)
-        bar2.pack(fill="x", pady=6)
         for text, cmd, tip in (("＋ 把目前的圖加進來", lambda: app.add_to_paper(), "取一個名字（Fig1、Fig2a…）存進論文圖板"),
                                ("↺ 打開這張", self.board_redraw, "回到這張圖當時的資料、參數"),
                                ("↻ 全部重新匯出", self.board_reexport, "照每張的結果檔一張一張重畫、同名存回去（PNG ＋ PDF）"),
@@ -197,6 +197,7 @@ class LibraryWindow:
             self.tree.insert("", "end", iid=str(k), text=e["name"],
                              values=(e["kind"], time.strftime("%m-%d %H:%M", time.localtime(e["t"])), e["folder"]))
         self._shown = shown
+        empty_note(self.tree, "沒有符合的" if self.items else "還沒有存過的成果：主畫面按「⇩ 存圖」或「⇩ CSV」，存在 01 Figure 裡的都會列在這裡")
         self.count.config(text=f"{len(shown)} / {len(self.items)} 個" + ("（只列前 800 個）" if len(shown) > 800 else ""))
 
     def _fill_board(self):
@@ -206,6 +207,7 @@ class LibraryWindow:
             runs = ", ".join(str(r) for r in e["runs"][:6]) + ("…" if len(e["runs"]) > 6 else "")
             self.btree.insert("", "end", iid=str(k), text=e["name"],
                               values=(e["analysis"], runs, time.strftime("%m-%d %H:%M", time.localtime(e["t"]))))
+        empty_note(self.btree, "還沒有圖：主畫面調好一張圖，按「＋ 把目前的圖加進來」，取一個名字（Fig1、Fig2a…）")
 
     def _sel(self):
         s = self.tree.selection()

@@ -14,7 +14,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import theme as T
-from .widgets import Tooltip
+from .widgets import Tooltip, empty_note
 from ..core.quiet import swallowed as _swallowed
 
 MAX_ROWS = 2000
@@ -199,8 +199,6 @@ class TableWindow:
         self.pick = ttk.Combobox(top, textvariable=self.pick_var, state="readonly", width=22)
         self.pick.pack(side="left", padx=(6, 10))
         self.pick.bind("<<ComboboxSelected>>", lambda e: self.show(self.pick_var.get()))
-        self.info = tk.Label(top, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
-        self.info.pack(side="left", fill="x", expand=True)
         b = ttk.Button(top, text="⧉ 複製（貼到 Excel）", style="Small.TButton", command=self.copy)
         b.pack(side="right")
         Tooltip(b, "把這張表（照現在的排序）複製到剪貼簿：Tab 分隔，直接貼進 Excel、Google 試算表、Origin")
@@ -210,8 +208,12 @@ class TableWindow:
         b3.pack(side="right", padx=(0, 6))
         Tooltip(b3, "擬合參數（n、R_N、ΔB…）對溫度、閘極畫成一張圖，帶誤差棒：要選 2 筆以上一起擬合")
         Tooltip(b2, "和中間最下面的「⇩ CSV」一樣：把這張圖的數據存成檔案（全部的列）")
+        foot = tk.Frame(win, bg=T.CARD)                       # 先放下面這兩行，表格用剩下的高度（以前表格把它們擠到視窗外面）
+        foot.pack(side="bottom", fill="x", padx=pad, pady=(0, pad))
+        self.info = tk.Label(foot, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
+        self.info.pack(fill="x")
         body = tk.Frame(win, bg=T.CARD)
-        body.pack(fill="both", expand=True, padx=pad, pady=(0, pad))
+        body.pack(fill="both", expand=True, padx=pad, pady=(0, 4))
         self.tree = ttk.Treeview(body, show="headings", height=14, selectmode="browse")
         sy = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
         sx = ttk.Scrollbar(body, orient="horizontal", command=self.tree.xview)
@@ -222,9 +224,9 @@ class TableWindow:
         body.rowconfigure(0, weight=1)
         body.columnconfigure(0, weight=1)
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
-        self.hint = tk.Label(win, text="點表頭排序（再點一次反過來）；點一列 = 圖上圈出那一點（有畫在圖上的話），有 run 編號的那一筆加粗。", bg=T.CARD, fg=T.FAINT,
+        self.hint = tk.Label(foot, text="點表頭排序（再點一次反過來）；點一列 = 圖上圈出那一點（有畫在圖上的話），有 run 編號的那一筆加粗。", bg=T.CARD, fg=T.FAINT,
                              font=T.font(8), anchor="w", justify="left", wraplength=T.px(600))
-        self.hint.pack(fill="x", padx=pad, pady=(0, pad))
+        self.hint.pack(fill="x")
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Escape>", lambda e: self.close())
         self._rows = []
@@ -268,7 +270,8 @@ class TableWindow:
             self.name = None
             self.pick_var.set("")
             self._fill([], [])
-            self.info.configure(text="這個分析功能沒有可以列成表的數字")
+            self.info.configure(text="")
+            empty_note(self.tree, "這個分析功能沒有可以列成表的數字。\n換成有算出數字的功能（例如 Ic vs B、電阻），這裡會自動換成那張表")
             return
         self.show(self.name if self.name in names else names[0], keep_sort=self.name in names)
 
@@ -291,6 +294,7 @@ class TableWindow:
             rows = sort_rows(rows, col, rev)
         self._rows = rows
         self._fill(self._header, rows[:MAX_ROWS])
+        empty_note(self.tree, "這張表是空的")
         more = f"（只顯示前 {MAX_ROWS} 列，全部用「⇩ 存 CSV」）" if len(rows) > MAX_ROWS else ""
         self.info.configure(text=f"{len(rows)} 列 × {len(self._header)} 欄{more}")
 

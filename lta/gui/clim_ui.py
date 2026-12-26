@@ -90,7 +90,7 @@ class ClimDialog:
         self.which_cb.bind("<<ComboboxSelected>>", lambda e: self._load_mesh())
         self.info = tk.Label(body, text="", bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w", justify="left")
         self.info.pack(fill="x", padx=pad)
-        self.cv = tk.Canvas(body, width=self.w, height=self.h, bg="white", highlightthickness=1,
+        self.cv = tk.Canvas(body, width=self.w, height=self.h, bg=T.FIELD if T.DARK else "white", highlightthickness=1,
                             highlightbackground=T.BORDER, cursor="sb_h_double_arrow")
         self.cv.pack(padx=pad, pady=4)
         for ev, fn in (("<ButtonPress-1>", self._press), ("<B1-Motion>", self._drag),
@@ -216,12 +216,12 @@ class ClimDialog:
         top = c.max() or 1.0
         bw = w / len(c)
         a, b = sorted((self._px(self.lo), self._px(self.hi)))
-        cv.create_rectangle(a, 0, b, h, fill="#dbeafe", outline="")
+        cv.create_rectangle(a, 0, b, h, fill=T.mix_color(T.FIELD, T.ACCENTS["2D"]["main"], 0.22) if T.DARK else "#dbeafe", outline="")
         for i, v in enumerate(c):
             if v <= 0:
                 continue
             x = i * bw
-            cv.create_rectangle(x, h - 4 - v / top * (h - 14), x + bw, h - 4, fill="#64748b", outline="")
+            cv.create_rectangle(x, h - 4 - v / top * (h - 14), x + bw, h - 4, fill=T.MUTED if T.DARK else "#64748b", outline="")
         # 色階轉換曲線（gamma）
         pts = []
         for j in range(41):

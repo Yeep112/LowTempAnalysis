@@ -316,7 +316,7 @@ class CondMixin:
             x, y, w, _hh = bb
             ln = tk.Frame(self.tree, bg=acc["main"], height=2)
             ln.place(x=0, y=max(y - 1, 0), relwidth=1.0, height=2)
-            lab = tk.Label(self.tree, text=f"▼ 以下是{h}（run {iid} 起）", bg=acc["main"], fg="white",
+            lab = tk.Label(self.tree, text=f"▼ 以下是{h}（run {iid} 起）", bg=acc["main"], fg=acc.get("on", "white"),
                            font=T.font(8, "bold"), padx=T.px(4), pady=0)
             lab.place(relx=1.0, x=-T.px(18), y=max(y - 1, 0), anchor="e")
             marks += [ln, lab]
@@ -738,8 +738,7 @@ class CondMixin:
         if prov_all or dsrc:
             tk.Label(dlg, text="目前的值從哪裡來：\n" + "\n".join(t for t in (prov_all, dsrc) if t), bg=T.CARD, fg=T.MUTED,
                      font=T.font(8), justify="left").pack(anchor="w", padx=12, pady=(6, 0))
-        bf = tk.Frame(dlg, bg=T.CARD)
-        bf.pack(fill="x", padx=12, pady=10)
+        bf = _sf.bar(padx=12, pady=10)
         ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         ttk.Button(bf, text="📜 變更紀錄", style="Ghost.TButton", command=self.show_gatecal_log).pack(side="left", padx=6)
@@ -785,7 +784,7 @@ class CondMixin:
                  "寫法：V_ds → V 加下標 ds；也可以用 $...$ 寫數學式。空白 = 自動。設定存在這個資料庫。\n"
                  "這裡改的是「所有圖」。只想改這一張圖、或只改這個分析的圖：在圖上點兩下那個軸標籤，"
                  "或用圖上方的「✎ 標題、軸標籤與範圍」，可以選「只有這張圖」或「這個分析的所有圖」。",
-                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=720).pack(anchor="w", padx=12, pady=(10, 6))
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=T.px(720)).pack(anchor="w", padx=12, pady=(10, 6))
         roles = list(M.GATE_ROLES_INFO)
         labels = [M.GATE_ROLES_INFO[r]["label"] for r in roles]
         role_vars, sym_vars = {}, {}
@@ -797,14 +796,14 @@ class CondMixin:
             for k, n in enumerate(gates):
                 tk.Label(gb, text=n, bg=T.CARD, fg=T.TEXT, font=T.font(10, "bold")).grid(row=k, column=0, sticky="w", pady=2)
                 var = tk.StringVar(value=labels[roles.index(M.gate_role(n))])
-                ttk.Combobox(gb, textvariable=var, values=labels, state="readonly", width=40).grid(
+                ttk.Combobox(gb, textvariable=var, values=labels, state="readonly", width=58).grid(
                     row=k, column=1, sticky="w", padx=(10, 0), pady=2)
                 role_vars[n] = var
         tk.Label(dlg, text="✎ 軸名稱", bg=T.CARD, fg=T.ACCENTS["1D"]["text"],
                  font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
         tk.Label(dlg, text="先選「是哪一種數據」，名稱、單位就有常用的選項（下拉選或自己打）。單位會照數值自動加在名稱後面，"
                            "名稱裡不用打單位；要固定某個單位（例如電流一律 nA）用「顯示單位」。",
-                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=720).pack(anchor="w", padx=12, pady=(0, 4))
+                 bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=T.px(720)).pack(anchor="w", padx=12, pady=(0, 4))
         body = tk.Frame(dlg, bg=T.CARD)
         body.pack(fill="x", padx=12)
         for c, h in enumerate(("參數", "資料庫單位", "是哪一種數據", "自動的名稱", "名稱（下拉或自己打，空白 = 自動）", "顯示單位",
@@ -856,7 +855,7 @@ class CondMixin:
             tk.Label(dlg, text="⚠ 名稱裡的單位拿掉了（單位會自動加，不用打）：" + "、".join(stripped_now)
                      + "。按「確定」存起來；要固定單位請用「顯示單位」。",
                      bg=T.CARD, fg=T.WARNING, font=T.font(9), justify="left",
-                     wraplength=720).pack(anchor="w", padx=12, pady=(4, 0))
+                     wraplength=T.px(720)).pack(anchor="w", padx=12, pady=(4, 0))
         as_default = tk.BooleanVar(value=False)
         ttk.Checkbutton(dlg, text="其他資料庫也預設這樣設定（閘極與軸名稱）", variable=as_default).pack(
             anchor="w", padx=12, pady=(10, 0))
@@ -945,8 +944,7 @@ class CondMixin:
             win._last_msg = msg
             if self.tree.selection():
                 self._schedule_plot()
-        bf = tk.Frame(dlg, bg=T.CARD)
-        bf.pack(fill="x", padx=12, pady=10)
+        bf = _sf.bar(padx=12, pady=10)
         ttk.Button(bf, text="確定", style="Accent.TButton", command=ok).pack(side="right")
         ttk.Button(bf, text="全部改回自動", style="Ghost.TButton", command=clear_all).pack(side="right", padx=6)
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")

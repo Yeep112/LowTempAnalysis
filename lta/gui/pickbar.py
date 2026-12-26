@@ -9,7 +9,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import theme as T
-from .widgets import Tooltip, one_line
+from .widgets import Tooltip, one_line, text_width
 from ..core.quiet import swallowed as _swallowed
 from ..core.runfilter import run_list
 
@@ -43,6 +43,34 @@ def widen(app, on):
             side.pack(side="left")
     except tk.TclError:
         _swallowed()
+
+
+def fit_side(app):
+    """搜尋那一列放不放得下（v2.166.0）：1 = 「只看 ⭐」「藏 ✗」只留符號；2 = 搜尋框也先短一點（點進去就變成整行寬）；0 = 都照平常。
+    用平常那個樣子要的寬度算，不看現在是哪一種 → 不會來回換。"""
+    side, cks, ent = app._search_side, getattr(app, "_mark_cks", None) or {}, app._filter_entry
+    if len(cks) < 2 or not side.winfo_manager():
+        return None
+    try:
+        W, now = int(app._search_row.winfo_width()), int(getattr(app, "_side_tier", 0))
+        if W < 60:
+            return now
+        if now < 2:
+            app._entry_full = int(ent.winfo_reqwidth())
+        save = sum(text_width(ttk.Style(side).lookup("TCheckbutton", "font") or T.font(10), x) for x in ("只看 ", "藏 "))
+        rest = sum(int(w.winfo_reqwidth()) for w in app._search_row.pack_slaves() if w not in (side, ent)) + app._entry_full + 6
+        full = int(side.winfo_reqwidth()) + (save if now else 0)
+        room = W + T.px(3)                                   # 差兩三個像素看不出來
+        tier = 0 if rest + full <= room else 1 if rest + full - save <= room else 2
+        if tier != now:
+            app._side_tier = tier
+            cks["star"].configure(text="⭐" if tier else "只看 ⭐")
+            cks["x"].configure(text="✗" if tier else "藏 ✗")
+            ent.configure(width=4 if tier == 2 else 8)
+        return tier
+    except (tk.TclError, ValueError, TypeError, AttributeError):
+        _swallowed()
+        return None
 
 
 def _focus(app, inside):

@@ -13,6 +13,42 @@
 （目前沒有）
 
 
+## v2.166.0（2026-12-27）：好幾個樣品分開看、每個視窗檢查一遍
+
+- 使用者 12-26 21:58「感覺所有介面都可以繼續美化創新」、22:45「同時會量好幾個樣品…到 400 多筆」、12-27 01:09「繼續優化改良直到早上」。
+- **樣品那一列**：新檔 `core/devices.py`（只看描述裡的接點 `I+_1, V+_2`；共用接點的算同一個樣品，union-find；`V_0.1`、`I_1e-9` 是數值不是接點）、`gui/device_ui.py`。
+  篩選走原本 🏷 的 `_group_filter`：`("dev", 最早的 run)`、`("wire", 最早的 run, 接法)`、`("dev", None)`。用「最早的 run」認樣品，新的 run 把兩組接起來也找得到；名字存在 `_view["dev_names"]`（每個資料庫）。
+  少於 3 筆的不算（描述打錯一次就會多一組）；小螢幕不放那一列，從 🏷 選。**限制**：同一組接點換過樣品分不出來。1200 筆分組 6 ms。
+- **看視窗的方法**：把 `guide.action_map` 的每個動作開起來拍照（約 50 個視窗），不是只看主畫面。以後加新視窗也這樣看一次。
+- `gui/wrapfix.py`＋`core/textfit.wrap_lines`：Tk 只在空白換行。接在 `tkinter.Misc._options`（和單色圖示同一個地方），`cget("text")` 還是原本那一段；要拿分好行的用 `wrapfix.shown()`。中文、數字一樣寬所以只量一個字，一個標籤約 0.07 ms。
+- `gui/widgets.py`：`WrapCheck`（ttk 的勾選沒有 wraplength）、`install_wide_combo`（包住 Tk 的 `ttk::combobox::PlacePopdown`，選項比格子長就加寬）、`empty_note`（空的清單寫一句話）、`scroll_dialog.fit` 把捲動區外面的東西也算進去（流程範本的按鈕以前看不到）。
+- `gui/app.py`：`_row_tier_now`（三顆樣式按鈕 0 圖示＋全名／1 全名／2 短名／3 再把「複製圖」「專注」收進選單；只用要的寬度算，不看現在排成怎樣，不會來回改）、`_first_panel_h`／`_steady_ah`（自動上下排時第一張連 X 軸在一個畫面裡；差幾個像素不動）、
+  `_label_cut`（軸名稱超出圖就再排一次）、`_room_for_end_labels`、`_plain_error`、`_message`（位置用「離正中間幾 pt」，圖之後換大小也不會疊）、`_fix_short` 在標點斷、`_fit_fix_row`。
+- `gui/island.py`：`free()` 回傳可以放的位置（標題右邊、小字那一列右邊），都放不下就蓋在右上角的小標籤上；右欄變寬變窄會重新找。
+- `gui/winlook.py`：Windows 11 標題列的顏色（`DwmSetWindowAttribute` 35／36／34）、Windows 10 深淺（20／19）；沒指定底色的 Toplevel 用卡片的底色。只在 Windows 叫。
+- **會卡死的一種情況**：新檔 `gui/tkgc.py`。tkinter 的 Variable／Image／Font 被回收時會叫 Tk；剛好在背景執行緒回收，就會停下來等主執行緒，主執行緒如果正在等那個執行緒手上的鎖 → 互等。用小程式重現過（沒改：主執行緒等 3 秒拿不到鎖；改了：馬上拿到）。
+  現在不在主執行緒回收的先記下來，`_poll_queue` 時由主執行緒刪。v2.165.0 雲端 Windows 3.9 逾時也是這個（測試不在 mainloop 裡，一個等 1 秒）。
+- `install_unique_callbacks`：tkinter 用物件位址當回呼的名字；元件關掉後它的 `after` 還在 Tk 裡，位址被新的元件重用時會叫到別的函式（自我測試遇到一次 `_quick_row` 收到空的參數）。名字改成流水號。
+- **點一下馬上畫**：`_on_select` 離上一次選取 0.3 秒以上就只等 15 ms（以前鍵盤 120、滑鼠 150），連續選照舊等停下來；`_poll_soon`／`_poll_wait`：交給背景之後 8 ms 看一次（0.4 秒後 20、1.5 秒後 60），閒著 200
+  （以前剛交給背景時要等平常那 200 ms 的下一次，平均多等 0.1 秒）。在 mainloop 裡量的中位數：↓ 曲線 212 → 100 ms、微分 239 → 136、色圖 310 → 188、Ic vs B 422 → 327；滑鼠點 276 → 144、363 → 215、497 → 345。
+  剩下的主要是 matplotlib 畫圖本身（曲線約 65 ms、色圖約 120 ms）。
+- **深色版面**：`gui/darkfig.darken(fig, keep)`——分析裡寫死的 "k"、"0.35"、深藍在深色底上看不到，對比低於 2.5 的調亮（同一個色相），空心的點（填白）改填底色，白底亮字的框改深底；
+  色圖上的不動、`keep`（自己設的顏色）不動。原本的顏色記在 `ax._lta_dark`，`light_export`（存圖、複製、報告）時換回去。`App._dark_marks` 在 `_draw_now` 和 `draw_event` 叫（畫完才加的記號也要；每次重畫最多補三次）。
+  `check_dark_marks` 每個功能在深色畫一次、檢查。新功能不用另外處理。`hover._look`（讀值框）、`clim_ui`、`fitplot_ui`（以前白底亮字，存出來也看不到軸名稱）、`Listbox`（Ctrl+K、說明中心）、`TNotebook` 外框。
+  另外存的圖（`summary_ui`、`history_ui`、`fitplot_ui`、`examples`）都要包 `light_export`。
+- **看畫面要用真的預設**：設了 `LTA_SELFTEST` 時左欄不會自動縮成圖示（`_schedule_auto_width`），拍出來的不是使用者看到的。拍照的程式要設 `app._auto_width_test = True`（`lta/screenshot.py` 已經改了）。
+  用真的預設看才發現：1366×768、125% 時圖比畫面高十幾個像素、X 軸名稱要捲才看得到（`_layout_plot` 只有一張圖時 230 以上就縮進來）；方向選單被切一半（`pickbar.fit_side`：放不下時「只看 ⭐」「藏 ✗」只留符號、搜尋框先短一點）。
+- `scroll_dialog(...).bar()`：最下面那一排按鈕放在捲動區外面。**新的對話框按鈕都用這個**，不要放在 `sf.body` 裡。
+- 中文換行差一點漏掉一大半：標籤常常先有字、視窗開好才設 `wraplength`，第一版只在「同時有字和寬度」時才記得原本的字 → 1200 個例子裡 734 個還是 Tk 自己斷的。現在字一進來就先記著；寬度量 20 個字再除（只量一個會四捨五入，50 個字差十幾個像素）、留 3 px。
+- `core/mathsafe.beside_math`：和 `$…$` 寫在一起的一般文字，matplotlib（新版也是）用主字型畫、不借別的字型 → 主字型沒有的「⁻」「₀」「−」「⊥」變成 ¤（自我測試的紀錄裡一直有 `Font 'default' does not have a glyph`，這次才查）。沒有的才改成數學式寫法，原本的字記在 `lta_orig`。
+  `mathsafe.texts(fig)` 一個一個地方拿字，不用 `findobj` 整張圖翻（每次重畫少十毫秒左右）。
+- `widgets.two_lines`（功能名稱拆兩行）改用同一套換行規矩；快捷鍵表在小螢幕把說明換窄一點（以前右邊被切掉）。
+- `lta/screenshot.py`：清單縮圖那兩張以前沒有縮圖（v2.143.0 起滑鼠不在那一列就不顯示，拍照時滑鼠不在）→ 拍照時當作在。
+- 量測：`measure/plotaxis.py` 整個軸一種單位、名稱寫單位；`sweep_ui`「最後一條」用同一種寫法。
+- 測試：`check_textfit`、`check_devices`、`check_tkgc`、`check_dark_marks`、`run_gui_looks`（另外開一個視窗看版面）。「量測：控制台視窗」的名字沒有「軟體視窗」，`--only 軟體視窗` 跑不到它，改量測畫面要另外跑 `--only 控制台視窗`。
+- 還沒做：說明中心裡用 `tk.Text(wrap="word")` 的長文字還是 Tk 自己換行；描出 Ic 一次疊好幾個溫度。
+
+
 ## v2.165.0（2026-12-27）：400 多筆也順、座標軸全部檢查、描出隨磁場變的 Ic
 
 - **資料很多筆不卡**（使用者 12-26 22:45「一個好的樣品會量很多筆數據，或是同時會量好幾個樣品…到 400 多筆，軟體會卡頓」）。量的方法：`python -m lta perf --runs 400`（`lta/perf_many.py`，假裝正在量，量主執行緒停多久）。

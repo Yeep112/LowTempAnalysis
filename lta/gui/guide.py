@@ -120,8 +120,9 @@ class FlowGuide:
             _swallowed()
         head = tk.Frame(self.win, bg=acc["main"], padx=12, pady=6)
         head.pack(fill="x")
-        tk.Label(head, text=f"流程範本：{name}", bg=acc["main"], fg="white", font=T.font(10, "bold")).pack(anchor="w")
-        self.step_lab = tk.Label(head, text="", bg=acc["main"], fg="white", font=T.font(8))
+        ink = acc.get("on", "white")                      # 深色版面的主色是亮的：字用深的才看得清楚（v2.166.0）
+        tk.Label(head, text=f"流程範本：{name}", bg=acc["main"], fg=ink, font=T.font(10, "bold")).pack(anchor="w")
+        self.step_lab = tk.Label(head, text="", bg=acc["main"], fg=ink, font=T.font(8))
         self.step_lab.pack(anchor="w")
         from .widgets import scroll_dialog
         self._sf = scroll_dialog(self.win, max_frac=0.6)        # 說明很長、螢幕很小時可以用滾輪捲
@@ -749,21 +750,21 @@ class CommandPalette:
         self.var = tk.StringVar()
         self.entry = ttk.Entry(self.win, textvariable=self.var, font=T.font(11))
         self.entry.pack(fill="x", padx=12)
+        foot = tk.Frame(self.win, bg=T.CARD)              # 說明和按鍵提示先佔好位置：說明長到三行時，縮的是清單，不是把最下面那一行擠掉
+        foot.pack(side="bottom", fill="x", padx=12, pady=(0, 8))
+        self.desc = tk.Label(self.win, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", anchor="w",
+                             wraplength=w - T.px(30))
+        self.desc.pack(side="bottom", fill="x", padx=12, pady=(0, 4))
         box = tk.Frame(self.win, bg=T.CARD)
         box.pack(fill="both", expand=True, padx=12, pady=6)
-        self.lb = tk.Listbox(box, font=T.font(10), activestyle="none", height=12, relief="flat",
-                             highlightthickness=1, highlightbackground=T.BORDER,
+        self.lb = tk.Listbox(box, font=T.font(10), activestyle="none", height=12, relief="flat", bg=T.CARD, fg=T.TEXT,
+                             highlightthickness=1, highlightbackground=T.BORDER, highlightcolor=T.BORDER,
                              selectbackground=acc["soft"], selectforeground=T.TEXT)
         sb = ttk.Scrollbar(box, orient="vertical", command=self.lb.yview)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        self.desc = tk.Label(self.win, text="", bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", anchor="w",
-                             wraplength=w - T.px(30))
-        self.desc.pack(fill="x", padx=12, pady=(0, 4))
         from .widgets import Tooltip
-        foot = tk.Frame(self.win, bg=T.CARD)
-        foot.pack(fill="x", padx=12, pady=(0, 8))
         self.clear_btn = tk.Label(foot, text="清掉找過的", bg=T.CARD, fg=T.FAINT, font=T.font(8, "underline"), cursor="hand2")
         self.clear_btn.bind("<Button-1>", lambda e: self.forget(all_=True))
         Tooltip(self.clear_btn, "清掉「🕘 找過的」全部紀錄；只清一個：選到它按 Delete。紀錄只存在這台電腦，匯出設定不會帶出去")
@@ -1619,9 +1620,9 @@ class HelpCenter:
         ent.pack(fill="x", pady=(2, 6))
         box = tk.Frame(left, bg=T.CARD)
         box.pack(fill="both", expand=True)
-        self.lb = tk.Listbox(box, font=T.font(10), activestyle="none", relief="flat", highlightthickness=1,
+        self.lb = tk.Listbox(box, font=T.font(10), activestyle="none", relief="flat", highlightthickness=1, bg=T.CARD, fg=T.TEXT,
                              highlightbackground=T.BORDER, selectbackground=self.acc["soft"], selectforeground=T.TEXT)
-        sb = ttk.Scrollbar(box, orient="vertical", command=self.lb.yview)
+        sb = self._lb_bar = ttk.Scrollbar(box, orient="vertical", command=self.lb.yview)
         self.lb.configure(yscrollcommand=sb.set)
         self.lb.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
@@ -1667,7 +1668,7 @@ class HelpCenter:
         a_ctx = self._context_analysis()
         rel = H.related_howtos(a_ctx)
         if rel:                                     # 跟目前的功能有關的先列（使用者 2026-12-16）
-            out.append((f"— ❔ 和「{a_ctx.title(app.probe)}」有關的怎麼做 —", None, ""))
+            out.append((f"— ❔ 和「{a_ctx.title(app.probe).split('（')[0]}」有關的怎麼做 —", None, ""))
             for name in rel:
                 h = H.HOWTO[name]
                 out.append((f"★ {name}", ("howto", name), " ".join([name, h["why"], h.get("keywords", "")])))
@@ -1774,8 +1775,11 @@ class HelpCenter:
                 self.nearest = True
             else:
                 rows = [(e[0], e[1]) for e in hits]
+        from ..core.textfit import fit_text
+        from .wrapfix import measurer
+        room, wide = T.px(300) - int(self._lb_bar.winfo_reqwidth()) - T.px(14), measurer(T.font(10))
         for title, target in rows:
-            self.lb.insert("end", title)
+            self.lb.insert("end", fit_text(title, room, wide))              # 放不下的寫「…」，不要切在捲軸後面（完整的名稱在右邊那一頁）
             if target is None:
                 self.lb.itemconfigure("end", fg=T.FAINT)
             self.shown.append(target)
@@ -2298,7 +2302,7 @@ class HelpCenter:
             img = tk.PhotoImage(master=self.win, file=hit[0])
         except Exception:
             return
-        lab = tk.Label(holder, image=img, bg=T.CARD, relief="solid", borderwidth=1, cursor="hand2")
+        lab = tk.Label(holder, image=img, bg=T.CARD, bd=0, highlightthickness=1, highlightbackground=T.BORDER, cursor="hand2")
         lab.image = img
         lab.pack(anchor="w")
         lab.bind("<Button-1>", lambda e: self.app._show_example_large(name, hit[1]))

@@ -56,12 +56,11 @@ def ok(text):
     harden_parser()
     try:
         from matplotlib import cbook
-        if not cbook.is_math_text(s):                   # $ 是單數（例如「$5」）：matplotlib 本來就當一般文字
-            good = True
-        else:
-            from matplotlib.mathtext import MathTextParser
-            MathTextParser("path").parse(s, dpi=72)
-            good = True
+        for line in s.split("\n"):                      # 一行一行看，和 matplotlib 畫的時候一樣（v2.166.0；整段一起看會抱怨沒有「換行」這個字）
+            if "$" in line and cbook.is_math_text(line):        # $ 是單數（例如「$5」）：matplotlib 本來就當一般文字
+                from matplotlib.mathtext import MathTextParser
+                MathTextParser("path").parse(line, dpi=72)
+        good = True
     except Exception:
         good = False
     if len(_cache) > 1000:
@@ -75,14 +74,50 @@ def plain(text):
     return s.replace("\\$", "$").replace("$", "\\$")
 
 
-def sanitize(fig):
-    bad = []
+def texts(fig):
+    """圖上的字（標題、軸名稱、刻度、圖例、註解、小圖）。v2.166.0：一個一個地方拿；整張圖 findobj 一次要十幾 ms（每條線、每個刻度都翻一遍），每次重畫都多等。"""
+    from matplotlib.text import Text
+    out, seen = [], set()
+
+    def add(*ts):
+        for t in ts:
+            if t is not None and id(t) not in seen:
+                seen.add(id(t))
+                out.append(t)
+
+    def leg(g):
+        if g is not None:
+            add(*g.get_texts(), g.get_title())
+
+    def axes(ax):
+        add(ax.title, getattr(ax, "_left_title", None), getattr(ax, "_right_title", None), *ax.texts)
+        for axis in (ax.xaxis, ax.yaxis, getattr(ax, "zaxis", None)):
+            if axis is not None:
+                add(axis.label, axis.offsetText)
+                for tk in axis.majorTicks:
+                    add(tk.label1, tk.label2)
+        leg(ax.get_legend())
+        for a in list(ax.artists) + list(ax.tables):
+            add(a) if isinstance(a, Text) else [leg(a) if hasattr(a, "get_texts") else add(*a.findobj(Text))]
+        for c in getattr(ax, "child_axes", ()):
+            axes(c)
     try:
-        from matplotlib.text import Text
-        texts = fig.findobj(Text)
-    except Exception:
-        return bad
-    for t in texts:
+        add(getattr(fig, "_suptitle", None), *fig.texts)
+        for g in fig.legends:
+            leg(g)
+        for ax in fig.axes:
+            axes(ax)
+        return out
+    except Exception:                                    # 沒看過的圖：照以前全部翻一遍
+        try:
+            return fig.findobj(Text)
+        except Exception:
+            return []
+
+
+def sanitize(fig, found=None):
+    bad = []
+    for t in (texts(fig) if found is None else found):
         try:
             s = t.get_text()
             if "$" in s and not t.get_usetex() and not ok(s):
@@ -140,20 +175,48 @@ GLYPH_NOTE = ("ⓘ 這台的 matplotlib 比較舊（3.6 以前），字型裡沒
               "標籤本身沒有被改（存的還是原本的文字）")
 
 
-def fix_glyphs(fig):
-    """舊 matplotlib：整張圖的文字換成畫得出來的寫法；回傳改了幾個。新版不用改（回傳 0）。"""
-    if not needs_glyph_fix():
-        return 0
+_ODD = "−⊥∥₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺"
+_SUPS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
+_HAS = {}
+
+
+def _lacks(ch):
+    """主字型沒有這個字。"""
     try:
-        from matplotlib.text import Text
-        texts = fig.findobj(Text)
+        from matplotlib import font_manager as FM
+        path = FM.findfont(FM.FontProperties())
+        if (path, ch) not in _HAS:
+            _HAS[(path, ch)] = FM.get_font(path).get_char_index(ord(ch)) != 0
+        return not _HAS[(path, ch)]
     except Exception:
-        return 0
+        return False
+
+
+def beside_math(text, lacks=_lacks):
+    """有數學式的字（「$d^{3}V/dI^{3}$ (kΩ·A⁻¹)」）：式子外面的字 matplotlib 用主字型畫，**不會**借別的字型（新版也一樣），
+    主字型沒有的「⁻」「₀」「−」「⊥」變成 ¤（v2.166.0 發現）→ 改用數學式寫。主字型都有的不動。"""
+    import re
+    s = str(text or "")
+    if "$" not in s or not any(c in _ODD and lacks(c) for c in set(s)):
+        return s
+    parts = re.split(r"(?<!\\)\$", s)
+    if len(parts) % 2 == 0:                               # $ 不成對：當一般文字，會借字型
+        return s
+    for k in range(0, len(parts), 2):                    # 偶數段 = 式子外面
+        p = re.sub(r"[⁻⁺⁰¹²³⁴⁵⁶⁷⁸⁹]+", lambda m: "$^{" + m.group(0).translate(_SUPS) + "}$", parts[k])
+        p = re.sub(r"[₀₁₂₃₄₅₆₇₈₉]+", lambda m: "$_{" + m.group(0).translate(_SUBS) + "}$", p)
+        parts[k] = p.replace("−", "$-$").replace("⊥", "$\\perp$").replace("∥", "$\\parallel$")
+    return "".join(p if k % 2 == 0 else f"${p}$" for k, p in enumerate(parts))
+
+
+def fix_glyphs(fig, found=None):
+    """整張圖的文字換成畫得出來的寫法；回傳改了幾個。舊 matplotlib：safe_glyphs；新版會借字型，只有和數學式寫在一起的字要換（beside_math）。"""
+    fix = safe_glyphs if needs_glyph_fix() else beside_math
     n = 0
-    for t in texts:
+    for t in (texts(fig) if found is None else found):
         try:
             s = t.get_text()
-            new = safe_glyphs(s)
+            new = fix(s)
             if new != s and not t.get_usetex() and ok(new):   # 這台的數學式畫不了（套件版本不合）就不換
                 if not hasattr(t, "lta_orig"):                # v2.79.0：記住原本的字（圖例點一下隱藏、改名用原本的名字對）
                     t.lta_orig = s

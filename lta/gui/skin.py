@@ -200,6 +200,9 @@ def apply(style, accent):
             _put(tk_, master, f"{o}thumb:a", _thumb(w, h, T.ACCENTS["1D"]["main"], rail))
             _put(tk_, master, f"{o}thumb:d", _thumb(w, h, T.CARD))
             _put(tk_, master, f"{o}trough", _thumb(w, h, rail))
+        _put(tk_, master, "scale:rail", _slider("rail", T.mix_color(T.BORDER, T.TEXT, 0.12)))
+        for st, fill in (("n", T.CARD), ("a", a["soft"]), ("p", a["main"])):
+            _put(tk_, master, f"scale:{st}", _slider("knob", T.mix_color(T.BORDER, T.TEXT, 0.12), fill, a["main"]))
         _put(tk_, master, "tab:n", plate(60, 30, 0, T.BG, T.BG))
         _put(tk_, master, "tab:a", plate(60, 30, 7, T.mix_color(T.BG, T.CARD, 0.6), T.BG))
         _put(tk_, master, "tab:s", _tab(a["main"]))
@@ -253,6 +256,25 @@ def _thumb(w, h, color, under=None):
     return im.resize((W, H), Image.LANCZOS)
 
 
+def _slider(kind, rail, color=None, line=None):
+    """滑桿（色階的 gamma）：一條細的圓角軌道＋一顆圓鈕；圓鈕後面也畫軌道，拖到哪裡都接得上（v2.166.0，以前是 clam 的灰色方塊）。"""
+    from PIL import Image, ImageDraw
+    W, H = (max(T.px(48), 24), max(T.px(18), 10)) if kind == "rail" else (max(T.px(18), 10),) * 2
+    im = Image.new("RGB", (W * SS, H * SS), _hex(T.CARD))
+    d = ImageDraw.Draw(im)
+    k = SS * T.PX
+    y = H * SS / 2
+    if kind == "rail":
+        d.rounded_rectangle((0, y - 2 * k, W * SS - 1, y + 2 * k), radius=2 * k, fill=_hex(rail))
+    else:
+        d.rectangle((0, y - 2 * k, W * SS, y + 2 * k), fill=_hex(rail))
+        r = 7.4 * k
+        d.ellipse((W * SS / 2 - r, y - r, W * SS / 2 + r, y + r), fill=_hex(line))
+        r -= 2.2 * k
+        d.ellipse((W * SS / 2 - r, y - r, W * SS / 2 + r, y + r), fill=_hex(color))
+    return im.resize((W, H), Image.LANCZOS)
+
+
 def _tab(color):
     """選到的分頁：下面一條主色的粗線。"""
     from PIL import ImageDraw
@@ -294,6 +316,8 @@ def _elements(style, im):
         # 名字最後一段一定要是 thumb / trough：ttk 照名字找滑塊來擺位置、判斷按到哪裡（v2.141.0 取成 vthumb → 滑塊永遠整條、拖不動）
         make(f"Lta{o}.thumb", f"{o}thumb:n", ("disabled", f"{o}thumb:d"), ("active", f"{o}thumb:a"), ("pressed", f"{o}thumb:a"), border=bb, sticky="nsew", padding=0)
         make(f"Lta{o}.trough", f"{o}trough", border=b, sticky="nsew", padding=0)      # 沒寫 padding = 用 border：捲軸會胖一倍、圖變窄
+    make("Ltas.trough", "scale:rail", border=(T.px(6), 0), sticky="we", padding=0)
+    make("Ltas.slider", "scale:n", ("pressed", "scale:p"), ("active", "scale:a"), sticky="", padding=0)
     make("Lta.tab", "tab:n", ("selected", "tab:s"), ("active", "tab:a"), border=(T.px(12), T.px(10), T.px(12), T.px(6)), sticky="nsew", width=1, height=1, padding=0)
 
 
@@ -323,6 +347,7 @@ def _layouts(style):
         lay(name, [("Checkbutton.padding", {"sticky": "nswe", "children": [(f"Lta.{k}", {"side": "left", "sticky": ""}), ("Checkbutton.label", {"side": "left", "sticky": "nswe"})]})])
     lay("Vertical.TScrollbar", [("Ltav.trough", {"sticky": "nswe", "children": [("Ltav.thumb", {"expand": "1", "sticky": "nswe"})]})])
     lay("Horizontal.TScrollbar", [("Ltah.trough", {"sticky": "nswe", "children": [("Ltah.thumb", {"expand": "1", "sticky": "nswe"})]})])
+    lay("Horizontal.TScale", [("Ltas.trough", {"sticky": "nswe", "children": [("Ltas.slider", {"side": "left", "sticky": ""})]})])
     lay("TNotebook.Tab", [("Lta.tab", {"sticky": "nswe", "children": [("Notebook.padding", {"sticky": "nswe", "children": [("Notebook.label", {"side": "top", "sticky": ""})]})]})])
 
 

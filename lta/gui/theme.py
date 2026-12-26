@@ -263,7 +263,7 @@ def setup_ttk(style, accent):
                         arrowcolor=MUTED, gripcount=0, bordercolor=CARD, lightcolor=BORDER, darkcolor=BORDER)
         style.map(f"{orient}.TScrollbar", background=[("disabled", CARD), ("active", mix_color(BORDER, MUTED, 0.45))],
                   lightcolor=[("disabled", CARD)], darkcolor=[("disabled", CARD)])
-    style.configure("TNotebook", background=BG, borderwidth=0)
+    style.configure("TNotebook", background=BG, borderwidth=0, bordercolor=BORDER, lightcolor=CARD, darkcolor=CARD)      # 深色版面以前外框是一圈白線（v2.166.0）
     style.configure("TNotebook.Tab", background=SUBTLE, foreground=MUTED, padding=(12, 5))
     style.map("TNotebook.Tab", background=[("selected", CARD)], foreground=[("selected", a["text"])])
     style.configure("TSpinbox", fieldbackground=FIELD, foreground=TEXT, arrowcolor=MUTED, bordercolor=BORDER)
@@ -469,9 +469,12 @@ def apply_theme(cfg):
 
 
 def cjk_wrap(text):
-    """中文為主的文字換行：把空白換成不換行空白，Tk 就會一個字一個字換行填滿整行，
-    不會在「3D 瀑布圖」的空白斷開、第一行只剩「3D」。"""
+    """中文為主的文字換行。v2.166.0 起由 gui/wrapfix.py 照排版的規矩分行（英文字、數字不切開），這裡原樣回傳；
+    沒有裝那一段的（測試用的假 Tk）照以前：把空白換成不換行空白，Tk 就會一個字一個字換行填滿整行。"""
     t = str(text or "")
+    from . import wrapfix
+    if wrapfix.ON["on"]:
+        return t
     if any("\u3000" <= ch <= "\u9fff" or "\uff00" <= ch <= "\uffef" for ch in t):
         return t.replace(" ", "\u00a0")
     return t

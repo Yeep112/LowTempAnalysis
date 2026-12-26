@@ -462,7 +462,7 @@ class SweepPanel:
         self.line, = self.ax.plot([], [], ".-", ms=3, lw=1)
         self.img = None
         self.cbar = None
-        self.ax.set_xlabel("（還沒有資料）")
+        self._blank(self.BLANK)
         self.canvas = FigureCanvasTkAgg(self.fig, master=right)
         self._draw_cost, self._draw_t0 = 0.0, None
         self.canvas.mpl_connect("draw_event", self._drawn)          # 量每次真的畫了多久（redraw_gap 用）
@@ -812,7 +812,7 @@ class SweepPanel:
             self.plan_lab.configure(foreground=LK.c("ok"), text=(
                 (echo + "\n" if echo else "")
                 + f"共 {pts} 點，大約 {SW.fmt_seconds(payload['seconds'])}"
-                + (f"（固定值還有 {more} 個：按「開始量測」會全部排隊依序量）" if more else "") + "；\n"
+                + (f"（固定值還有 {more} 個：按「開始量測」會全部排隊依序量）" if more else "") + "\n"
                 f"寫進 {os.path.basename(payload['db']) or '（還沒選資料夾）'}，run 名稱「{payload['name']}…」"))
         else:
             self.plan = None
@@ -1323,6 +1323,23 @@ class SweepPanel:
         z[:n] = ys[:n]
         return z.reshape(ns, nf)
 
+    BLANK = "還沒有資料\n設定好按「開始量測」，量的時候會即時畫在這裡"
+
+    def _blank(self, text):
+        """還沒有資料：座標軸先收起來，中間寫怎麼開始（v2.166.0；以前是 −0.04～0.04 的空格子，看不出是壞掉還是還沒量）。text 空的 = 有資料了，照常畫。"""
+        on = bool(text)
+        for a in (self.ax, self.ax_cut, self.cbar.ax if self.cbar is not None else None):
+            if a is not None and a.get_visible() == on:
+                a.set_visible(not on)
+        t = self.__dict__.get("_blank_txt")
+        if t is None:
+            if not on:
+                return
+            t = self._blank_txt = self.fig.text(0.5, 0.5, "", ha="center", va="center", fontsize=10, color=LK.c("muted"), linespacing=1.6)
+            t.set_in_layout(False)
+        t.set_text(text or "")
+        t.set_visible(on)
+
     @staticmethod
     def redraw_gap(cost):
         """兩次重畫至少隔多久（秒）：上一次畫了 cost 秒 → 隔 cost × REDRAW_SHARE，最少 REDRAW_S、最多 REDRAW_MAX。
@@ -1352,6 +1369,11 @@ class SweepPanel:
         yk = self.ysel.get()
         m = self.meta
         yu = (m.get("yunits") or {}).get(yk, "")
+        if not self.xs:                                               # 還沒有點：不畫空的格子
+            self._blank("等第一個點…" if m.get("name") or m.get("run_id") is not None else self.BLANK)
+            self.canvas.draw_idle()
+            return
+        self._blank("")
         if self.dim == 2:
             self._draw_map(yk, yu)
         else:
@@ -1467,7 +1489,8 @@ class SweepPanel:
                     self.cut_prev.set_color(LK.c("plot2") if two else LK.c("faint"))
                     self._cut_leg = False
                 ns = int((m.get("shape") or [0])[0])
-                svt = f"{m.get('sname') or ''} = {sv_:.4g} {m.get('sunit') or ''}" if sv_ is not None else ""
+                from .gui import fmt_si
+                svt = f"{m.get('sname') or ''} = {fmt_si(sv_, m.get('sunit') or '')}" if sv_ is not None else ""      # 和旁邊的軸同一種寫法（5 mT，不是 0.005 T）
                 ac.set_title(f"最後一條{'（dV/dI）' if dv else ''}：{svt}（第 {j + 1} / {ns} 條，{len(last[2])} 點）",
                              fontsize=8)
                 if px and not getattr(self, "_cut_leg", False):

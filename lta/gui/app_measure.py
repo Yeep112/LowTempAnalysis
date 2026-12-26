@@ -36,7 +36,7 @@ class MeasureMixin:
         from . import theme as T
         from .widgets import Tooltip
         acc = T.ACCENTS["1D"]
-        self.measure_btn = tk.Label(sub, text="🔬 量測", bg=acc["main"], fg="white", font=T.font(9, "bold"),
+        self.measure_btn = tk.Label(sub, text="🔬 量測", bg=acc["main"], fg=acc.get("on", "white"), font=T.font(9, "bold"),
                                     padx=8, pady=1, cursor="hand2")
         self.measure_btn.bind("<Button-1>", lambda e: self.toggle_measure_view())
         Tooltip(self.measure_btn, lambda: "🔬 量測控制台：儀器、斜坡、安全停止、還缺什麼（只有量測電腦顯示這個按鈕："

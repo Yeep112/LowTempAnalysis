@@ -15,7 +15,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from . import theme as T
-from .widgets import Tooltip, one_line
+from .widgets import Tooltip, empty_note, one_line
 
 MAX_FAVS = 30
 
@@ -204,10 +204,8 @@ class DbPicker:
             self.tree.insert("", "end", iid=str(k), tags=() if ok else ("gone",),
                              values=("" if nb else "★" if fav else "☆", ("▶ " if p == cur else "") + lab, os.path.dirname(p), _when(t) if ok else "找不到檔案"))
         first = next((k for k, e in enumerate(self.items) if e[5] and e[1] != cur), 0 if self.items else None)      # 現在開著的不用再開：先選下一個
-        if not self.items:                                 # 空的：說一聲，不要只留一片白
-            tip = ("找不到符合的" if self.q.get().strip() else "還沒有：打開資料庫時會自動記住同一個資料夾的量測 notebook，或按右上角「選別的檔案…」" if nb
-                   else "還沒有開過資料庫：按右上角「選別的檔案…」")
-            self.tree.insert("", "end", iid="h_empty", values=("", tip, "", ""), tags=("gone",))
+        empty_note(self.tree, "找不到符合的" if self.q.get().strip() else "還沒有：打開資料庫時會自動記住同一個資料夾的量測 notebook，或按右上角「選別的檔案…」" if nb
+                   else "還沒有開過資料庫：按右上角「選別的檔案…」")          # 空的：說一聲，不要只留一片白
         if first is not None:
             self.tree.selection_set(str(first))
             self.tree.see(str(first))

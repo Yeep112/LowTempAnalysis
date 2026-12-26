@@ -231,6 +231,8 @@ class BasketWindow:
             self.tree.insert("", "end", iid=str(k), values=(k + 1, e.get("title", ""),
                                                              ", ".join(map(str, runs[:6])) + ("…" if len(runs) > 6 else ""),
                                                              e.get("note", "")))
+        from .widgets import empty_note
+        empty_note(self.tree, "還沒有圖：在主畫面看到要的圖按 Ctrl+B，或按下面的「＋ 加入目前的圖」")
 
     def _sel(self):
         s = self.tree.selection()

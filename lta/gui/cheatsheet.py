@@ -83,6 +83,7 @@ def show_shortcuts(app):
     cols = tk.Frame(body, bg=T.CARD)
     cols.pack(fill="both", expand=True, padx=pad, pady=pad)
     acc = T.ACCENTS.get(getattr(app, "category", "1D"), T.ACCENTS["1D"])
+    whats = []
     for k, (group, rows) in enumerate(SHORTCUTS):
         box = tk.Frame(cols, bg=T.CARD)
         box.grid(row=k // 2, column=k % 2, sticky="nw", padx=(0, pad), pady=(0, pad))
@@ -92,9 +93,15 @@ def show_shortcuts(app):
             r.pack(fill="x", pady=1)
             tk.Label(r, text=key, bg=T.SUBTLE, fg=T.TEXT, font=T.font(9, "bold"), padx=6, pady=1,
                      width=22, anchor="w").pack(side="left")
-            tk.Label(r, text=what, bg=T.CARD, fg=T.TEXT, font=T.font(9), anchor="w", justify="left",
-                     wraplength=T.px(300)).pack(side="left", padx=(8, 0))
+            lab = tk.Label(r, text=what, bg=T.CARD, fg=T.TEXT, font=T.font(9), anchor="w", justify="left", wraplength=T.px(300))
+            lab.pack(side="left", padx=(8, 0))
+            whats.append(lab)
     ttk.Button(body, text="關閉", style="Small.TButton", command=win.destroy).pack(anchor="e", padx=pad, pady=(0, pad))
+    win.update_idletasks()
+    over = body.winfo_reqwidth() + sf.sb.winfo_reqwidth() + 6 - int(win.winfo_screenwidth() * 0.88)
+    if over > 0:                                         # 小螢幕：說明換窄一點的欄，右邊才不會被切掉（v2.166.0）
+        for lab in whats:
+            lab.configure(wraplength=max(T.px(300) - over // 2 - 4, T.px(140)))
     sf.fit(min_w=T.px(820))
     return win
 

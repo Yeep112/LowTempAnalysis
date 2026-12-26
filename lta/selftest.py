@@ -12,6 +12,7 @@ from __future__ import annotations
 import compileall
 import gc
 import json
+import logging
 import os
 import re
 import shutil
@@ -7693,8 +7694,30 @@ def check_mathsafe():
         MS.FORCE_GLYPH_FIX = False
         ax2.set_xlabel("B⊥ − B₀ (μT)")
         assert MS.fix_glyphs(fig2) == 0 and ax2.get_xlabel() == "B⊥ − B₀ (μT)", "新版 matplotlib 會借字型：不用改"
+        # v2.166.0：和數學式寫在一起的字新版也不借字型（kΩ·A⁻¹ 畫成 A¤¹）→ 主字型沒有的改用數學式
+        few = lambda c: c in "⁻₀−"                                                   # noqa: E731
+        assert MS.beside_math("$d^{3}V/dI^{3}$ (kΩ·A⁻¹·μA⁻¹)", few) == "$d^{3}V/dI^{3}$ (kΩ·A$^{-1}$·μA$^{-1}$)"
+        assert MS.beside_math("$dV/dI$ @ B⊥ − B₀₁", few) == "$dV/dI$ @ B$\\perp$ $-$ B$_{01}$"
+        assert MS.beside_math("$dV/dI$ (Ω·A⁻¹)", lambda c: False) == "$dV/dI$ (Ω·A⁻¹)" and MS.beside_math("kΩ·A⁻¹", few) == "kΩ·A⁻¹"
+        ax2.set_ylabel("$d^{3}V/dI^{3}$ (kΩ·A⁻¹·μA⁻¹)")
+        MS.fix_glyphs(fig2)
+        seen = []
+        hook = logging.Handler()
+        hook.emit = lambda r: seen.append(r.getMessage())
+        logging.getLogger("matplotlib.mathtext").addHandler(hook)
+        try:
+            FigureCanvasAgg(fig2).draw()
+        finally:
+            logging.getLogger("matplotlib.mathtext").removeHandler(hook)
+        assert not [m for m in seen if "does not have a glyph" in m], seen[:2]
     finally:
         MS.FORCE_GLYPH_FIX = keep
+    got = {t.get_text() for t in MS.texts(fig2)}
+    ax2.plot([0, 1], [0, 1], label="甲")
+    ax2.legend(title="題")
+    ax2.text(0, 0, "註")
+    fig2.suptitle("大")
+    assert {"甲", "題", "註", "大"} <= {t.get_text() for t in MS.texts(fig2)} - got, "圖例、註解、大標題都要拿得到"
     here = os.path.dirname(os.path.abspath(__file__))
     with open(os.path.join(here, "gui", "launcher.py"), encoding="utf-8") as f:
         src = f.read()
@@ -9352,6 +9375,520 @@ def cursor_end_problems(root, top=None):
     return seen, bad
 
 
+def check_textfit():
+    """中文換行（v2.166.0）：英文字、數字和單位不從中間切開，標點不跑到行首，最後一行不會只剩一兩個字，字不會變多變少。"""
+    from .core.textfit import _NO_END, _NO_START, clamp_lines, has_wide, is_wide, wrap_lines
+    size = lambda t: sum(2 if is_wide(c) else 1 for c in t)      # noqa: E731
+    texts = ("把 Fraunhofer 圖案和 100 μA 的資料疊在一起，（例如「1.6 K」）看得比較清楚。",
+             "數字欄只能填數字；多個數字用逗號分開（例如 -870, 950）；範圍用 起:終:間隔（例如 -1:-10:1）。",
+             "依參數名稱（appl_BG → V_BG、appl_TG → V_TG，其他 → V_g）。設定存在這個資料庫。")
+    n = 0
+    for t in texts:
+        for width in range(22, 90, 3):
+            lines = wrap_lines(t, width, size)
+            assert max(map(size, lines)) <= width, (width, lines)
+            assert "".join(x.replace(" ", "") for x in lines) == t.replace(" ", ""), (width, lines)
+            for k, x in enumerate(lines):
+                assert not x or k == 0 or x[0] not in _NO_START, (width, lines)
+                assert k == len(lines) - 1 or x[-1] not in _NO_END, (width, lines)
+            for word in ("Fraunhofer", "100 μA", "appl_BG", "-870"):
+                assert word not in t or any(word in x for x in lines), (word, width, lines)
+            assert len(lines) < 2 or size(lines[-1]) >= 4, (width, lines)
+            n += 1
+    assert wrap_lines("English only text stays", 100, size) == ["English only text stays"] and not has_wide("abc μA")
+    got, cut = clamp_lines(texts[0], 30, 2, size)
+    assert cut and got.count("\n") == 1 and got.endswith("…") and max(map(size, got.split("\n"))) <= 30, got
+    assert clamp_lines("短的", 30, 2, size) == ("短的", False)
+    long_ = "C:/" + "a" * 60
+    assert "".join(wrap_lines(long_, 20, size)) == long_, "一整塊比整行寬的（路徑）只好切開，字不能少"
+    return f"{n} 種寬度：不切開英文字和數字、標點不在行首、最後一行不落單；放不下加「…」"
+
+
+def check_devices():
+    """一個資料庫好幾個樣品（v2.166.0）：共用接點的算同一個樣品；數值（V_0.1、I_1e-9）不能當成接點。"""
+    from .core import devices as DV
+    assert DV.wiring(f"IV_{CONTACTS}, T_1.6K") == ("I 1–4 · V 2–3", frozenset({1, 2, 3, 4}))
+    assert DV.wiring("VI_I_20, V_46, T_2K")[1] == {20, 46} and DV.wiring("IV_I-_4, V-_3, V+_2, I+_1")[0] == "I 1–4 · V 2–3"
+    for text in ("V_0.1, I_1e-9", "gate V_BG, I_5", "", None, "appl_V_3V"):
+        assert DV.wiring(text) == ("", frozenset()), (text, DV.wiring(text))
+    four = lambda a, b, c, d: f"IV_I+_{a}, V+_{b}, V-_{c}, I-_{d}, T_1.6K"      # noqa: E731
+    pairs = [(1, four(1, 2, 3, 4)), (2, four(11, 12, 13, 14)), (3, "沒有寫接點"), (4, four(5, 6, 7, 8)), (5, four(3, 4, 5, 6)), (6, four(12, 13, 14, 15))]
+    devs, loose = DV.split(pairs)
+    assert [d.runs for d in devs] == [[1, 4, 5], [2, 6]] and loose == [3], ("run 5 把 1–4 和 5–8 接起來", [d.runs for d in devs], loose)
+    assert [DV.pins_text(d.pins) for d in devs] == ["1–8", "11–15"] and devs[0].first == 1
+    assert DV.pins_text({1, 2, 3, 4, 7, 9, 10}) == "1–4、7、9、10" and [DV.letter(k) for k in (0, 25, 26)] == ["A", "Z", "AA"]
+    rng = np.random.default_rng(0)
+    many = [(k, four(*(int(v) + 30 * (k % 4) for v in rng.integers(1, 20, 4)))) for k in range(1, 1201)]
+    t = time.perf_counter()
+    devs, _l = DV.split(many)
+    ms = (time.perf_counter() - t) * 1e3
+    assert len(devs) == 4 and sum(len(d.runs) for d in devs) + len(_l) == 1200 and ms < 200, (len(devs), ms)
+    return f"共用接點的是同一個、數值不當接點；1200 筆分成 4 個樣品 {ms:.0f} ms"
+
+
+def check_dark_marks():
+    """v2.166.0：深色版面——每個功能畫一次，黑色、深灰的擬合線、點、字要看得到；存圖（白底）用原本的顏色；自己設的顏色不動。"""
+    import matplotlib
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.colors import to_hex, to_rgba
+    from matplotlib.figure import Figure
+    from .core import registry as RG
+    from .core.db import QDB
+    from .gui import darkfig as DF, theme as T
+    from .gui.colors import contrast
+    hexa = lambda c: to_hex(to_rgba(c)[:3])      # noqa: E731
+
+    def poor(fig):
+        """[哪裡看不到]（線、字；色圖上的不算）。"""
+        out = []
+        for ax in fig.axes:
+            if getattr(ax, "name", "") == "3d" or DF._on_map(ax):
+                continue
+            for ln in ax.lines:
+                if (str(ln.get_linestyle()) not in ("None", "none", "", " ") or str(ln.get_marker()) not in ("None", "none", "", " ")) \
+                        and contrast(hexa(ln.get_color()), bg) < DF.NEED and hexa(ln.get_color()) != bg:
+                    out.append(f"線 {hexa(ln.get_color())}")
+            for t in ax.texts:
+                box = t.get_bbox_patch()
+                if t.get_text() and (contrast(hexa(t.get_color()), bg) < DF.NEED if box is None else DF._is_light(box.get_facecolor()) and DF._is_light(t.get_color())):
+                    out.append(f"字 {t.get_text()[:12]}")
+        return out
+    d, was = TMP.mkdtemp("lta_dark_"), T.DARK
+    n = fixed = 0
+    before = set()
+    try:
+        path = os.path.join(d, "d.db")
+        make_db(path, seed=3)
+        db = QDB(path)
+        with matplotlib.rc_context():
+            T.DARK = True
+            T.apply_mpl_style()
+            bg = hexa(T.PLOT_DARK["bg"])
+            for cat, lst in RG.load_analyses().items():
+                for a in lst:
+                    ids = [r.run_id for r in db.runs() if a.accepts(r) and (cat == "1D") == (len(r.setpoints) == 1)][:4 if a.multi else 1]
+                    if not ids:
+                        continue
+                    items = [RG.Item(db.load(r), f"run {r}", T.PLOT_CYCLE[k % len(T.PLOT_CYCLE)]) for k, r in enumerate(ids)]
+                    p_ = RG.defaults_for(a, items)
+                    p_.update({k: v for k, v in overrides(a).items() if k in p_})
+                    fig = Figure(figsize=(8, 5))
+                    FigureCanvasAgg(fig)
+                    try:
+                        if a.compute is not None:
+                            p_ = dict(p_, _data=a.compute(items, dict(p_), lambda *x: None))
+                        a.func(fig, items, p_)
+                    except ValueError:
+                        continue
+                    n += 1
+                    if poor(fig):
+                        before.add(a.name)
+                    lines = [ln for ax in fig.axes for ln in ax.lines]
+                    raw = [(ln.get_color(), ln.get_markerfacecolor()) for ln in lines]
+                    fixed += DF.darken(fig, [it.color for it in items])
+                    lit = [(ln.get_color(), ln.get_markerfacecolor()) for ln in lines]
+                    assert not poor(fig), (a.name, poor(fig))
+                    assert DF.darken(fig, [it.color for it in items]) == 0, (a.name, "第二次不該再改（會一直重畫）")
+                    with DF.light_export(fig):
+                        assert [(ln.get_color(), ln.get_markerfacecolor()) for ln in lines] == raw, (a.name, "存圖要用原本的顏色")
+                        assert DF.darken(fig) == 0, "存圖途中不要又調亮"
+                    assert [(ln.get_color(), ln.get_markerfacecolor()) for ln in lines] == lit, (a.name, "存完要換回來")
+            fig = Figure()
+            ax = fig.add_subplot(111)
+            mine, = ax.plot([0, 1], [0, 1], color="#101010")
+            hollow, = ax.plot([0, 1], [1, 0], "o", mfc="white", mec="black")
+            box = ax.text(0.5, 0.5, "讀值", bbox=dict(fc="white", ec="gray"))
+            DF.darken(fig, ["#101010"])
+            assert mine.get_color() == "#101010", "自己設的顏色不動"
+            assert hexa(hollow.get_markerfacecolor()) == bg and contrast(hexa(hollow.get_markeredgecolor()), bg) > DF.NEED, "空心的點：填底色、邊看得到"
+            assert not DF._is_light(box.get_bbox_patch().get_facecolor()), "白底亮字的框要換成深底"
+            T.DARK = False
+            assert DF.darken(fig) == 0, "淺色版面什麼都不做"
+        assert n >= 30 and before, (n, before)
+    finally:
+        T.DARK = was
+        TMP.remove(d)
+    return f"{n} 個功能；{len(before)} 個以前有看不到的線或字（{'、'.join(sorted(before))[:60]}…），調亮 {fixed} 處；存圖用原本的顏色"
+
+
+def check_tkgc():
+    """Tk 的變數在背景執行緒被回收時不能停下來等主執行緒（v2.166.0）：主執行緒那時在等背景執行緒手上的鎖，兩邊就互等卡死。"""
+    import threading
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        return f"（跳過：這台電腦沒有可用的 Tk：{e}）"
+    from .gui import tkgc, widgets as W, winlook as WL
+    try:
+        root.withdraw()
+        tkgc.install()
+        assert not tkgc.install(), "可以重複呼叫，只換一次"
+        tkgc.drain(10 ** 6)
+        box = [tk.StringVar(root, "x"), tk.PhotoImage(master=root, width=2, height=2)]
+        names = str(box[0]), str(box[1])
+        th = threading.Thread(target=box.clear)                      # 最後一個參照在背景執行緒放掉 → 在那裡回收
+        t = time.monotonic()
+        th.start()
+        th.join(5)
+        dt = time.monotonic() - t
+        assert not th.is_alive() and dt < 0.5, ("背景執行緒不能等主執行緒", dt)
+        assert len(tkgc.LEFT) == 2 and root.tk.getboolean(root.tk.call("info", "exists", names[0])), len(tkgc.LEFT)
+        assert tkgc.drain() == 2 and not tkgc.LEFT
+        assert not root.tk.getboolean(root.tk.call("info", "exists", names[0])) and names[1] not in root.tk.splitlist(root.tk.call("image", "names"))
+        # 交給 Tk 的函式名字不重複：關掉的元件留下的計時器，不會叫到後來才建的元件
+        W.install_unique_callbacks()
+        assert not W.install_unique_callbacks()
+        seen, hit = set(), []
+        for k in range(300):
+            f = tk.Frame(root)
+            f.after(1, lambda: hit.append("留下的計時器"))
+            seen.update(f._tclCommands)
+            f.destroy()
+        assert len(seen) == 300, ("名字重複了", len(seen))
+        end = time.monotonic() + 0.05
+        while time.monotonic() < end:
+            root.update()
+        assert not hit
+        # 標題列的顏色：Windows 的 COLORREF 是藍綠紅；不是 Windows 就不動
+        assert WL._ref("#123456") == 0x563412 and len(WL.wanted()) == 3 and (sys.platform == "win32" or WL.paint(root) == "")
+    finally:
+        root.destroy()
+    return f"背景回收 {dt * 1000:.0f} ms 就回來、主執行緒再刪；計時器的名字不重複"
+
+
+def run_gui_looks(rep, timeout=60):
+    """v2.166.0：介面檢查一遍之後改的地方，另外開一個視窗看——樣品那一列、工具列排成一列、第一張圖連 X 軸看得到、
+    曲線旁的字在框裡、畫不出來那一頁、動態島不蓋標題、中文換行、小視窗的按鈕看得到。"""
+    try:
+        import tkinter as tk
+        from tkinter import ttk
+        root = tk.Tk()
+    except Exception as e:
+        rep.log(f"  - 略過版面的視窗測試（這台電腦沒有可用的 Tk：{e}）")
+        return
+    root.withdraw()
+
+    def go():
+        from .core.textfit import _NO_START
+        from .gui import device_ui as DU, theme as T, wrapfix as WF
+        from .gui.app import App, prepare
+        from .gui.widgets import text_width
+        gc.collect()
+        d = TMP.mkdtemp("lta_looks_")
+        path = os.path.join(d, "two_samples.db")
+        I = np.linspace(-1e-6, 1e-6, 81)
+
+        def more(add, rng):                                      # 第二個樣品：21–24、23–26（共用 23、24 → 同一個）；第三個只有兩筆（不列）
+            spec = [("appl_current", "A", []), ("meas_voltage_K2", "V", ["appl_current"])]
+            iv = lambda p, k: add("IV", f"IV_I+_{p}, V+_{p + 1}, V-_{p + 2}, I-_{p + 3}, T_{1.5 + 0.05 * k:.2f}K", spec,      # noqa: E731
+                                  ["appl_current", "meas_voltage_K2"], np.column_stack([I, 800 * I]))
+            return {"b": [iv(21, k) for k in range(4)], "b2": [iv(23, k) for k in range(3)], "c": [iv(41, k) for k in range(2)]}
+        runs = make_db(path, seed=5, extra=more)
+        prepare(root)
+        try:
+            root.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        root.geometry("1400x900+20+20")
+        root.deiconify()
+        app = None
+
+        def pump(ok=lambda: True, what="", limit=timeout, extra=6):
+            t = time.time()
+            while not ok():
+                if time.time() - t > limit:
+                    raise TimeoutError(what)
+                root.update()
+                app._poll_queue()
+                time.sleep(0.01)
+            for _ in range(extra):
+                root.update()
+                app._poll_queue()
+                time.sleep(0.004)
+
+        def drawn(ids=None, kind=None, name=None):
+            if kind:
+                app.kind_bar.select(kind)
+                pump()
+            if name:
+                app.features.select(name)
+            if ids:
+                app.tree.selection_set([str(i) for i in ids])
+                app._on_select()
+            pump(lambda: app._plot_job is None and app._compute_job is None, "畫圖", extra=14)
+            settle()
+
+        def settle():
+            """排好隊的事（換大小、重新排版、按鈕換行、補畫）都做完——電腦在忙的時候要等久一點，不能只算次數。"""
+            jobs = ("_plot_job", "_compute_job", "_layout_job", "_relayout_job", "_restyle_job", "_bars_job", "_tier_job", "_fit_fix_job", "_open_card_job",
+                    "_grow_job", "_size_job")
+            calm = 0
+
+            def ok():
+                nonlocal calm
+                busy = any(getattr(app, k, None) is not None for k in jobs) or getattr(app.canvas, "_resize_job", None) or getattr(app.canvas, "_idle_draw_id", None)
+                calm = 0 if busy else calm + 1
+                return calm >= 6
+            pump(ok, "畫面排好", limit=20)
+        try:
+            app = App(root, path)
+            app.gui_settings["auto_update_check"] = False
+            pump(lambda: app.db is not None and app.tree.get_children(), "開檔")
+            app._small_screen = lambda: False                     # 雲端的螢幕很矮：這裡要看一般螢幕的樣子
+            app.kind_bar.select("1D")
+            DU.refresh(app)
+            pump()
+            # ① 樣品那一列：兩個以上（每個至少三筆）才出現；點一下只看那一個，工具列的 🏷 換成主色
+            assert app._dev_bar.winfo_manager() == "pack", "有兩個樣品：要有那一列"
+            devs, where, loose = DU.index(app)
+            kb, kc = where[runs["b"][0]], where[runs["c"][0]]
+            assert where[runs["b2"][0]] == kb != where[runs["iv"][0]], "共用接點 23、24 → 同一個樣品"
+            assert kb in app._dev_chips and kc not in app._dev_chips and "all" in app._dev_chips, "只有兩筆的不列"
+            alln = len(app.tree.get_children())
+            app._dev_chips[kb].event_generate("<Button-1>")
+            pump()
+            ids = {int(i) for i in app.tree.get_children()}
+            assert ids == set(runs["b"] + runs["b2"]) and len(ids) < alln, sorted(ids)
+            assert "接點 21–26" in app.status_var.get() and str(app._group_btn.cget("style")) == "SmallAccent.TButton", app.status_var.get()
+            DU.rename(app, kb, "NbSe2 #3")
+            pump()
+            assert "NbSe2 #3" in app._dev_chips[kb].cget("text") and DU.title(app, kb) == "NbSe2 #3"
+            app._save_per_run(wait=True)
+            with open(app._per_run_path(), encoding="utf-8") as h:
+                assert "NbSe2 #3" in h.read(), "名字要記得住"
+            app.set_group_filter(("wire", devs[kb].first, "I 21–24 · V 22–23"))
+            assert {int(i) for i in app.tree.get_children()} == set(runs["b"]), "只看一種接法"
+            menu = app.group_menu_build()
+            labels = [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) != "separator"]
+            assert any("NbSe2 #3" in x for x in labels) and any(x.startswith("接法") for x in labels), labels
+            menu.destroy()
+            pump()
+            app._dev_chips["all"].event_generate("<Button-1>")
+            pump()
+            assert len(app.tree.get_children()) == alln and str(app._group_btn.cget("style")) == "Small.TButton"
+            app._small_screen = lambda: True                      # 小螢幕：那一列讓給清單，從 🏷 選
+            DU.refresh(app)
+            assert not app._dev_bar.winfo_manager()
+            app._small_screen = lambda: False
+            DU.refresh(app)
+            # ② 工具列：寬度不同時自己換短的字；能排成一列就一列，換幾次都一樣（不會改來改去）
+            drawn(runs["iv"], "1D", "曲線（IV / VI）")
+            tiers = {}
+            for w in (1720, 1500, 1400, 1300, 1200, 1100):
+                root.geometry(f"{w}x900+20+20")
+                pump(extra=30)
+                settle()
+                a_, b_ = app._row_tier_now(), app._row_tier
+                assert a_ == b_, ("算出來和現在用的要一樣", w, a_, b_)
+                assert app.icon_where("copy") == ("out" if app._icons_tight() else "bar"), (w, a_)
+                own = [g for g, _r in app._icon_row.groups if not getattr(g, "_lta_inline", False) and g.pack_slaves()]
+                need = app._icon_row.gap + sum(int(g.winfo_reqwidth()) + app._icon_row.gap for g in own)
+                rows = len({int(g.winfo_y()) // T.px(20) for g in own if g.winfo_ismapped()})
+                assert need > app._icon_row.winfo_width() or rows == 1, ("放得下就要是一列", w, need, app._icon_row.winfo_width(), rows)
+                tiers[w] = (a_, rows)
+            root.geometry("1400x900+20+20")
+            pump(extra=30)
+            # ③ 曲線旁標溫度：最後一個字整個在框裡
+            app.gui_settings["end_labels"] = True
+            try:
+                app.endlab_var.set(True)
+                app.gen_vars["offset"].set("自動")
+                drawn(runs["iv"][:5])
+                app.plot()
+                drawn()
+                ax = app.fig.axes[0]
+                notes = [t for t in ax.texts if getattr(t, "lta_endlabel", False)]
+                r = app.canvas.get_renderer()
+                assert not notes or max(t.get_window_extent(r).x1 for t in notes) <= ax.get_window_extent(r).x1 + 1, "字不能壓在框線上"
+                n_end = len(notes)
+            finally:
+                app.gui_settings["end_labels"] = False
+                app.endlab_var.set(False)
+                app.gen_vars["offset"].set("")
+            # ④ 2D：上下排的第一張，連 X 軸名稱一起在看得到的範圍裡；軸名稱、色條名稱沒有超出圖
+            drawn(runs["map"], "2D:field", "色圖（微分 dZ/dF）+ 點擊切線")
+            pump(extra=20)
+            settle()
+            assert not app._label_cut(), "軸名稱、色條名稱要整個在圖裡"
+            if app._auto_stacked:
+                r, H, seen = app.canvas.get_renderer(), app.fig.bbox.height, app.plot_host.winfo_height()
+                first = app.fig.axes[0]
+                low = H - first.xaxis.label.get_window_extent(r).y0
+                assert first.xaxis.label.get_text() and low <= seen + 2, ("第一張的 X 軸要不用捲就看得到", low, seen)
+            # ⑤ 畫不出來：用中文說是哪一格；上面「多張圖」的開關收起來；標題和內文不疊在一起
+            drawn(runs["iv"], "1D", "電阻 R（直線擬合）vs T")
+            a = app.current["1D"]
+            key = a.params[0].key
+            app.param_vars[a.store_key][key].set("abc")
+            app.plot()
+            drawn()
+            say = app.status_var.get()
+            assert say.startswith("畫不出來：「") and "填的是「abc」" in say and "could not convert" not in say, say
+            assert "could not convert" not in app.island.text and app._strip_flow is None, app.island.text
+            r = app.canvas.get_renderer()
+            b1, b2 = (t.get_window_extent(r) for t in app.fig.texts[:2])
+            assert b1.y0 >= b2.y1 - 1 and b1.x0 > 0 and b2.x1 < app.fig.bbox.width, "標題在內文上面、都在圖裡"
+            app.param_vars[a.store_key][key].set("")
+            # ⑥ 動態島：標題多長都不蓋住（放右邊、小字那一列，或蓋在右上角的小標籤上）
+            for kind, name, ids_ in (("1D", "曲線（IV / VI）", runs["iv"]), ("2D:dualgate", "雙閘極色圖（V_b × V_t → 載子濃度 n、位移場 D）", runs["dual"])):
+                drawn(ids_, kind, name)
+                for w in (1400, 1150):
+                    root.geometry(f"{w}x900+20+20")
+                    pump(extra=20)
+                    app.status("已存圖：一個很長很長的檔名_dVdI_vs_B_1.6K.png", "ok")
+                    pump(extra=12)
+                    cv, lab = app.island.cv, app.plot_title
+                    x1 = lab.winfo_rootx() + max(text_width(lab.cget("font"), x) for x in str(lab.cget("text")).split("\n"))
+                    over = cv.winfo_rootx() < min(x1, lab.winfo_rootx() + lab.winfo_width()) - 2 and cv.winfo_rooty() < lab.winfo_rooty() + lab.winfo_height() - T.px(3)
+                    assert app.island.text and not over, ("蓋住標題了", w, name, app.island._at, app._island_free())
+                    app.island._msg_done()
+            root.geometry("1400x900+20+20")
+            pump(extra=12)
+            # ⑦ 中文換行：畫面上的字分好行、程式讀到的還是原本那一段；換寬度會重新分
+            raw = "把 Fraunhofer 圖案和 100 μA 的資料疊在一起，（例如 1.6 K）看得比較清楚，滑鼠停著看完整的說明。"
+            win = tk.Toplevel(root)
+            for cls in (tk.Label, ttk.Label):
+                lb = cls(win, text=raw, wraplength=T.px(170), font=T.font(9))
+                lb.pack()
+                root.update()
+                lines = WF.shown(lb).split("\n")
+                assert lb.cget("text") == lb["text"] == raw and len(lines) > 2, lines
+                assert all(x[0] not in _NO_START for x in lines) and any("Fraunhofer" in x for x in lines) and any("100 μA" in x for x in lines), lines
+                assert int(lb.winfo_reqheight()) >= len(lines) * 10 and int(lb.winfo_reqwidth()) <= T.px(170) + 12
+                lb.configure(wraplength=T.px(3000))
+                assert WF.shown(lb) == raw, WF.shown(lb)
+            # 先有字、後來才知道要多寬（視窗拉開的時候設）：一樣要照排版的規矩分，Tk 不能自己又斷一次
+            for cls in (tk.Label, ttk.Label):
+                for w_ in range(180, 700, 47):
+                    lb = cls(win, text=raw, font=T.font(9))
+                    lb.pack()
+                    lb.configure(wraplength=w_)
+                    root.update_idletasks()
+                    k_, h_ = WF.shown(lb).count("\n") + 1, int(lb.winfo_reqheight())
+                    lb.configure(wraplength=0)
+                    lb.configure(text="\n".join("中" * k_))
+                    root.update_idletasks()
+                    assert k_ == 1 or WF.shown(lb) != raw
+                    assert h_ <= int(lb.winfo_reqheight()) + 2, ("Tk 自己又斷了一次", w_, k_, h_, int(lb.winfo_reqheight()))
+                    lb.destroy()
+            assert str(win.cget("bg")) == T.CARD, "沒指定底色的視窗用卡片的底色"
+            win.destroy()
+            # ⑧ 流程範本的小視窗：下面那一排按鈕整個看得到
+            from .gui import guide as G
+            flow = G.FlowGuide(app, "Ic vs T 完整流程")
+            for k in (0, 1, 2):
+                flow.go(k)
+                pump(extra=20)
+                bottom = flow.win.winfo_rooty() + flow.win.winfo_height()
+                btns = [w for w in _walk_widgets(flow.win) if w.winfo_class() in ("TButton", "Button") and w.winfo_ismapped()]
+                assert btns and all(b.winfo_rooty() + b.winfo_height() <= bottom + 1 for b in btns), ("按鈕被切掉", k)
+            flow.win.destroy()
+            assert "Ltas.slider" in str(ttk.Style(root).layout("Horizontal.TScale"))
+            # ⑨ 放不下的勾選會換行（讀到的字不變）；下拉選單的清單比格子寬；空的清單說為什麼是空的
+            from .gui.widgets import WrapCheck, empty_note, install_wide_combo
+            win = tk.Toplevel(root)
+            long_ = "關掉這個選項的話，已經算好的結果還是會留著，只是不再自動更新（要更新按一下上面的「重新分析」）"
+            ck = WrapCheck(win, text=long_, wraplength=T.px(240))
+            ck.pack()
+            root.update()
+            assert ck.cget("text") == ck["text"] == long_ and int(ck.winfo_reqwidth()) <= T.px(240) + 6, ck.winfo_reqwidth()
+            tall = int(ck.winfo_reqheight())
+            ck.configure(wraplength=T.px(2000))
+            root.update_idletasks()
+            assert int(ck.winfo_reqheight()) < tall and ck.cget("text") == long_, "寬度夠就回到一行"
+            assert install_wide_combo(root)
+            wide = {}
+            for name, vals in (("長", ["自動", "扣掉熱擾動（圓的轉折也算得出沒有熱擾動的 Ic）"]), ("短", ["自動", "開", "關"])):
+                cb = ttk.Combobox(win, values=vals, state="readonly", width=10)
+                cb.pack()
+                root.update()
+                pop = str(root.tk.call("ttk::combobox::PopdownWindow", cb))
+                root.tk.call("ttk::combobox::ConfigureListbox", cb)
+                root.update_idletasks()
+                # 不真的打開（會搶滑鼠）：看它要把清單放多寬——最後一次 wm geometry
+                root.tk.eval("rename wm _lta_wm; proc wm {args} { if {[lindex $args 0] eq {geometry} && [llength $args] == 3} { set ::_lta_geo [lindex $args 2] }; uplevel 1 [list _lta_wm {*}$args] }")
+                try:
+                    root.tk.call("ttk::combobox::PlacePopdown", cb, pop)
+                finally:
+                    root.tk.eval("rename wm {}; rename _lta_wm wm")
+                wide[name] = (int(str(root.tk.eval("set ::_lta_geo")).split("x")[0]), int(cb.winfo_width()),
+                              max(int(root.tk.call("font", "measure", root.tk.call(pop + ".f.l", "cget", "-font"), v)) for v in vals))
+            assert wide["長"][0] >= wide["長"][2] and wide["長"][0] > wide["長"][1] and wide["短"][0] <= wide["短"][1] + 1, wide
+            tr = ttk.Treeview(win, columns=("a",), show="headings", height=4)
+            tr.pack()
+            assert empty_note(tr, "還沒有：先存一張圖") and tr._lta_empty.winfo_manager() == "place"
+            tr.insert("", "end", values=("x",))
+            assert not empty_note(tr, "還沒有：先存一張圖") and not tr._lta_empty.winfo_manager(), "有東西就收起來"
+            win.destroy()
+            # ⑩ 有很多按鈕的視窗：按鈕整個看得到（以前被清單擠出去、切掉一半）
+            app.kind_bar.select("1D")
+            drawn(runs["iv"], "1D", "曲線（IV / VI）")
+            seen_ = {}
+            for name, op in (("數值表", app.open_value_table), ("資料庫", app.open_library)):
+                before = {w for w in root.winfo_children() if w.winfo_class() == "Toplevel"}
+                op()
+                pump(extra=30)
+                tops = [w for w in root.winfo_children() if w.winfo_class() == "Toplevel" and w not in before and w.winfo_ismapped() and not w.overrideredirect()]
+                assert tops, name
+                for w_ in tops:
+                    root.update()
+                    X, Y, W, H = w_.winfo_rootx(), w_.winfo_rooty(), w_.winfo_width(), w_.winfo_height()
+                    btns = [b for b in _walk_widgets(w_) if b.winfo_class() == "TButton" and b.winfo_ismapped()]
+                    cut = [str(b.cget("text")) for b in btns if b.winfo_rootx() + b.winfo_width() > X + W + 1 or b.winfo_rooty() + b.winfo_height() > Y + H + 1
+                           or b.winfo_height() < b.winfo_reqheight() - 2]
+                    assert btns and not cut, (name, cut, (W, H))
+                    seen_[name] = len(btns)
+                    w_.destroy()
+                pump()
+            # ⑪ 點一下馬上畫：單獨點一下不先等；連續選的時候只畫最後那一次；背景在做事時勤一點看有沒有好了
+            waits, real_sched = [], app._schedule_plot
+            app._schedule_plot = lambda delay=300: (waits.append(delay), real_sched(delay))[1]
+            try:
+                for gap in (0.35, 0.0, 0.0):
+                    pump(lambda: app._plot_job is None and app._compute_job is None, "畫圖")
+                    time.sleep(gap)
+                    app._on_select()
+                app._nav_fast = True
+                app._on_select()
+            finally:
+                app.__dict__.pop("_schedule_plot", None)
+            assert waits[0] <= 20 and waits[-1] == 120, waits
+            pump(lambda: app._plot_job is None and app._compute_job is None, "畫圖", extra=14)
+            assert app._poll_wait() == 200
+            keep = app._loading if hasattr(app, "_loading") else None
+            try:
+                app._loading, app._work_t0 = app._compute_gen, time.monotonic()
+                a_ = app._poll_wait()
+                app._work_t0 -= 1.0
+                b_ = app._poll_wait()
+                app._work_t0 -= 9.0
+                assert (a_, b_, app._poll_wait()) == (8, 20, 60)
+            finally:
+                app._loading = keep
+            return (f"{len(devs)} 個樣品（點一下只看一個、取名字、只看一種接法）；工具列 {tiers}；曲線旁 {n_end} 個字在框裡；"
+                    f"第一張圖連 X 軸看得到；畫不出來說得出哪一格；動態島不蓋標題；中文換行；小視窗的按鈕看得到（{seen_}）；下拉清單 {wide['長'][1]} → {wide['長'][0]} px；點一下等 {waits[0]} ms 就畫")
+        finally:
+            if app is not None:
+                app._gc_back()
+                app._release_db()
+                app._dead = True
+                app._per_run_flush()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            TMP.remove(d)
+    rep.check("軟體視窗：版面（樣品、工具列、動態島、畫不出來那一頁、中文換行）", go)
+
+
+def _walk_widgets(w):
+    out = [w]
+    for c in w.winfo_children():
+        out += _walk_widgets(c)
+    return out
+
+
 def run_gui_many(rep, timeout=60):
     """v2.165.0（使用者 2026-12-26「一個好的樣品會量很多筆數據 或是同時會量好幾個樣品…到 400 多筆 這時候 軟體會卡頓」）：
     另外開一個視窗，數「做了幾件事」而不是計時（和電腦快慢無關）：多一筆、多幾點時，工作量不能跟著總筆數變多。"""
@@ -10043,8 +10580,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             from .gui import fx as _FX15
             assert _FX15.ON and app.island.shown, "外觀效果預設開、動態島要在"
             _is15 = app.island
+
+            def _says15(want):                                      # 位置不夠（字型比較寬的電腦）會切短、加「…」：也算
+                return _is15.text == want or (_is15.text.endswith("…") and want.startswith(_is15.text[:-1]) and len(_is15.text) > 3)
             app.status("已存圖：t.png（12 KB）", "ok")
-            assert _is15.state() == "msg" and _is15.text == "✓ 已存圖：t.png", (_is15.state(), _is15.text)
+            assert _is15.state() == "msg" and _says15("✓ 已存圖：t.png"), (_is15.state(), _is15.text)
             assert _is15.w > T.px(54) and _is15.h == T.px(26)
             _n15 = len(_is15.log)
             app.status("完成：色圖，1 筆，0.10 s", "ok")
@@ -10052,11 +10592,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _is15._msg_done()
             assert _is15.state() == "idle" and _is15.text == "" and _is15.h == T.px(6)
             app._set_busy((3, 7, "讀取資料"))
-            assert _is15.state() == "busy" and _is15.text == "讀取資料　3/7" and abs(_is15.frac - 3 / 7) < 1e-9
+            assert _is15.state() == "busy" and _says15("讀取資料　3/7") and abs(_is15.frac - 3 / 7) < 1e-9
             app._set_busy(None)
             assert _is15.state() == "idle"
             app._measure_activity(("量測中 12/200", 0.06))
-            assert _is15.state() == "live" and _is15.text == "量測中 12/200"
+            assert _is15.state() == "live" and _says15("量測中 12/200")
             app.status("注意", "warn")
             assert _is15.state() == "msg"                      # 短訊息蓋在量測中上面，過了就回到量測中
             _is15._msg_done()
@@ -11325,7 +11865,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     root.update()
                     for _k76 in _shown:                       # 窄視窗（雲端）時 OVERFLOW 的也收進「⋯ 更多」
                         _exp76 = app.OVERFLOW[_k76] if (app._icons_compact and _k76 in app.OVERFLOW) else \
-                            app.TINY_IN[_k76] if (app._icons_tiny and _k76 in app.TINY_IN) else "bar"
+                            app.TINY_IN[_k76] if (app._icons_tight() and _k76 in app.TINY_IN) else "bar"
                         assert app.icon_where(_k76) == _exp76 and app.icon_shown(_k76) == (_exp76 == "bar"), \
                             (_c76, _k76, app._icons_compact)
                     for _k76 in _hidden:
@@ -14226,7 +14766,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.set_ui_mode("簡單")
             try:
                 assert app.ui_simple() and app.icon_shown("pipe") and app.icon_shown("out"), "處理、輸出在簡單模式也要直接看得到"
-                assert app.icon_shown("copy") or (app._icons_tiny and app.icon_where("copy") == "out")
+                assert app.icon_shown("copy") or (app._icons_tight() and app.icon_where("copy") == "out")
                 _labs78 = [l_ for l_, _f in app._more_items()]
                 assert any(l_.startswith("🎨 樣式") for l_ in _labs78) and any(l_.startswith("⛶") for l_ in _labs78), _labs78
                 assert not app._adv_open("任何功能"), "簡單模式進階設定收起來"
@@ -14623,7 +15163,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert _pk85.toggle(_k85) and next(e for e in _pk85.items if e[1] == app.db.path)[3]
             assert os.path.dirname(app.db.path) in [_pk85.tree.set(i_, "folder") for i_ in _pk85.tree.get_children()], "要看得到在哪個資料夾"
             _pk85.set_mode("nb")                                 # v2.135.0：第二頁 = 量過的 notebook（空的也要說怎麼加）
-            assert _pk85.open_btn.cget("text") == "打開 notebook" and _pk85.tree.get_children()
+            assert _pk85.open_btn.cget("text") == "打開 notebook"
+            assert _pk85.tree.get_children() or ("notebook" in _pk85.tree._lta_empty.cget("text") and _pk85.tree._lta_empty.winfo_manager() == "place"), "空的要說怎麼加"
             _pk85.set_mode("db")
             _pk85.q.set("沒有這種名字zzz")
             assert _pk85.items == []
@@ -15481,7 +16022,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _bb42 = _cv42.coords(_NG42.RING)
             assert _bb42, "重畫之後圈還在"
             _q42 = _NG42._line(app)
-            assert abs(app.fig.bbox.height - _cv42.winfo_height()) < 3
+            _t42 = time.time()
+            while app.canvas._resize_job is not None and time.time() - _t42 < 5:      # 畫布剛換大小：等圖跟上（平常 0.15 秒）
+                root.update()
+                time.sleep(0.01)
+            app.canvas.draw()
+            root.update()
+            _bb42 = _cv42.coords(_NG42.RING)
+            assert abs(app.fig.bbox.height - _cv42.winfo_height()) < 3, (app.fig.bbox.height, _cv42.winfo_height())
             _at42 = _q42.axes.transData.transform((float(_q42.get_xdata()[0]), float(_q42.get_ydata()[0])))
             assert abs((_bb42[0] + _bb42[2]) / 2 - _at42[0]) < 2 and abs((_bb42[1] + _bb42[3]) / 2 - (app.fig.bbox.height - _at42[1])) < 2, (_bb42, _at42)
             app.undo()
@@ -15801,31 +16349,11 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
     rep.check("軟體視窗：開啟並畫圖", go_timed, also=item_names()[1])
 
 
-def _tk_del_no_wait():
-    """測試沒有在 mainloop 裡：前一個視窗留下的 Tk 變數、圖、字型剛好在背景執行緒被回收時，tkinter 會等主執行緒 1 秒才放棄，
-    一個 1 秒——雲端 Windows 3.9 有一次背景讀檔就這樣等掉一分多鐘，「背景讀完」逾時。測試時別的執行緒不用等（視窗早就關了）。"""
-    import threading
-    try:
-        import tkinter
-        from tkinter import font as tkfont
-    except ImportError:
-        return
-    for cls in (tkinter.Variable, tkinter.Image, tkfont.Font):
-        real = cls.__del__
-        if getattr(real, "_lta", False):
-            continue
-
-        def __del__(self, _real=real):
-            if threading.current_thread() is threading.main_thread():
-                _real(self)
-        __del__._lta = True
-        cls.__del__ = __del__
-
-
 def main(gui=True, log=print, only=None):
     os.environ.setdefault("MPLBACKEND", "Agg")
     if gui:
-        _tk_del_no_wait()
+        from .gui import tkgc
+        tkgc.install()                      # 前一個視窗留下的 Tk 變數在背景執行緒被回收時不要一個等 1 秒（v2.165.0 雲端 Windows 3.9 等掉一分多鐘）
     tmp = TMP.mkdtemp(prefix="lta_selftest_")
     old_local = os.environ.get("LOCALAPPDATA")
     tpath = times_path(old_local, "gui" if gui else "nogui")         # 真的資料夾（算預計時間用）
@@ -16176,6 +16704,11 @@ def main(gui=True, log=print, only=None):
         rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
         rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
         rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)
+        rep.check("中文換行：英文字和數字不切開、標點不在行首、最後一行不落單", check_textfit)
+        rep.check("一個資料庫好幾個樣品：依描述裡的接點分", check_devices)
+        rep.check("深色版面：每個功能的線、點、字都看得到；存圖是原本的顏色", check_dark_marks)
+        if gui:
+            rep.check("背景執行緒回收 Tk 變數不會互等卡死、計時器不會叫錯人", check_tkgc)
         rep.check("找 B₀：門檻用不了時自動改用斜率法（μV 訊號、背景電阻）", check_b0_fallback)
         rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
         rep.check("扣背景用在色圖 / 切線 / 多筆 Ic(B) / Ic vs Vg，可以隱藏", check_bg_everywhere)
@@ -16223,6 +16756,7 @@ def main(gui=True, log=print, only=None):
         if gui:
             run_gui(db_path, runs, rep, out=tmp)
             run_gui_many(rep)
+            run_gui_looks(rep)
             run_startup(db_path, runs, rep, tmp)
     finally:
         os.environ.pop("LTA_SELFTEST", None)

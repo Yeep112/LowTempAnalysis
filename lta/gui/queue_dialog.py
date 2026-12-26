@@ -105,6 +105,8 @@ class QueueDialog(tk.Toplevel):
             self.tree.insert("", "end", iid=x["id"], values=(time.strftime("%m/%d %H:%M", time.localtime(x["t"])),
                                                               "Telegram 通知", what))
         self.tree.selection_set([i for i in keep if self.tree.exists(i)])
+        from .widgets import empty_note
+        empty_note(self.tree, "沒有排隊的通知，都傳出去了")
         other = SQ.read_all(exclude="lta")
         if other:
             parts = []

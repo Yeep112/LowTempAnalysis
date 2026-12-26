@@ -15,7 +15,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser
 
 from . import theme as T
-from .widgets import ScrollFrame, Tooltip, Flow
+from .widgets import ScrollFrame, Tooltip, Flow, WrapCheck
 from . import style as ST
 from .colors import THEME_PRESETS, DEFAULT_CYCLE, SWATCHES, LOOK_BASE, parse_color, describe_base
 from .launcher import TOOL_ROOT, log_dir
@@ -204,7 +204,7 @@ class SettingsDialog:
         # ---- 外觀效果（v2.115.0，使用者 2026-12-23）----
         self._h(f, "外觀效果", None)
         self.fx = tk.BooleanVar(value=self.app.gui_settings.get("fx", True))
-        ttk.Checkbutton(f, text="外觀效果：按鈕按下去的回饋、漸層、卡片陰影、圖上方的動態島（按儲存後馬上生效）",
+        WrapCheck(f, wraplength=T.px(760), text="外觀效果：按鈕按下去的回饋、漸層、卡片陰影、圖上方的動態島（按儲存後馬上生效）",
                         variable=self.fx).pack(anchor="w")
         tk.Label(f, text="量測電腦、舊電腦可以關掉，回到樸素的樣子（功能都一樣）。動態島 = 圖上方中間的小膠囊：讀資料、存圖、量測時展開寫進度，"
                          "點一下看最近的訊息。", bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=T.px(740),
@@ -527,7 +527,7 @@ class SettingsDialog:
         ttk.Button(row, text="瀏覽…", style="Small.TButton", command=self._browse_root).pack(side="left", padx=6)
 
         self.restore_view = tk.BooleanVar(value=self.app.gui_settings.get("restore_view", True))
-        ttk.Checkbutton(f, text="開啟資料庫時回到上次的畫面（1D/2D、功能、選的 run、篩選）",
+        WrapCheck(f, wraplength=T.px(760), text="開啟資料庫時回到上次的畫面（1D/2D、功能、選的 run、篩選）",
                         variable=self.restore_view).pack(anchor="w", pady=(6, 0))
         live_row = tk.Frame(f, bg=T.CARD)
         live_row.pack(fill="x", pady=(4, 0))
@@ -570,29 +570,29 @@ class SettingsDialog:
                                  justify="left", anchor="w", wraplength=T.px(520))
         self.week_lab.pack(anchor="w", pady=(2, 6))
         self.png_prov = tk.BooleanVar(value=self.app.gui_settings.get("png_provenance", True))
-        ttk.Checkbutton(f, text="存 PNG 時把「這張圖怎麼做的」寫進圖檔（run、功能、參數；不含名字和資料夾路徑），之後可以從圖檔還原",
+        WrapCheck(f, wraplength=T.px(760), text="存 PNG 時把「這張圖怎麼做的」寫進圖檔（run、功能、參數；不含名字和資料夾路徑），之後可以從圖檔還原",
                         variable=self.png_prov).pack(anchor="w")
         # v2.115.0：圖上的處理標籤（「原始」、「平滑 5 · 扣背景 · B − B₀」）
         self.proc_tags = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags", True))
-        ttk.Checkbutton(f, text="圖上標出有作用的處理（減平均、平滑、扣背景、B − B₀…；原始資料模式標「原始」）：接在標題後面，沒有標題時寫在右上角",
+        WrapCheck(f, wraplength=T.px(760), text="圖上標出有作用的處理（減平均、平滑、扣背景、B − B₀…；原始資料模式標「原始」）：接在標題後面，沒有標題時寫在右上角",
                         variable=self.proc_tags).pack(anchor="w")
         self.proc_tags_save = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags_save", True))
-        ttk.Checkbutton(f, text="存圖、複製圖時也留著這些字（關掉 = 只在畫面上看得到）",
+        WrapCheck(f, wraplength=T.px(760), text="存圖、複製圖時也留著這些字（關掉 = 只在畫面上看得到）",
                         variable=self.proc_tags_save).pack(anchor="w")
         self.proc_tags_name = tk.BooleanVar(value=self.app.gui_settings.get("proc_tags_name", False))
-        ttk.Checkbutton(f, text="存圖的預設檔名後面加上處理（例如 run9_色圖_平滑5_扣背景.png、…_原始.png）",
+        WrapCheck(f, wraplength=T.px(760), text="存圖的預設檔名後面加上處理（例如 run9_色圖_平滑5_扣背景.png、…_原始.png）",
                         variable=self.proc_tags_name).pack(anchor="w")
         self.fit_resid = tk.BooleanVar(value=self.app.gui_settings.get("fit_resid", True))
-        ttk.Checkbutton(f, text="擬合的圖在角落畫殘差小圖（自動放在資料點最少的角落；放進簡報不想要就關掉）",
+        WrapCheck(f, wraplength=T.px(760), text="擬合的圖在角落畫殘差小圖（自動放在資料點最少的角落；放進簡報不想要就關掉）",
                         variable=self.fit_resid).pack(anchor="w")
         self.follow_new = tk.BooleanVar(value=self.app.gui_settings.get("follow_new", False))
-        ttk.Checkbutton(f, text="🔴 跟著量：量測中有新的 run 就自動選它、畫它（要勾上方的「量測中自動更新」）",
+        WrapCheck(f, wraplength=T.px(760), text="🔴 跟著量：量測中有新的 run 就自動選它、畫它（要勾上方的「量測中自動更新」）",
                         variable=self.follow_new).pack(anchor="w")
         self.copy_transparent = tk.BooleanVar(value=self.app.gui_settings.get("copy_transparent", False))
-        ttk.Checkbutton(f, text="⧉ 複製圖用透明背景（貼到有底色的簡報不用去背；存檔不受影響）",
+        WrapCheck(f, wraplength=T.px(760), text="⧉ 複製圖用透明背景（貼到有底色的簡報不用去背；存檔不受影響）",
                         variable=self.copy_transparent).pack(anchor="w")
         self.row_thumbs = tk.BooleanVar(value=self.app.gui_settings.get("row_thumbs", True))
-        ttk.Checkbutton(f, text="滑鼠停在清單某一列時顯示那一筆的小縮圖（1D 曲線、2D 微分色圖）",
+        WrapCheck(f, wraplength=T.px(760), text="滑鼠停在清單某一列時顯示那一筆的小縮圖（1D 曲線、2D 微分色圖）",
                         variable=self.row_thumbs).pack(anchor="w")
         lrow = tk.Frame(f, bg=T.CARD)                      # v2.100.0：圖例放哪（窄螢幕自動放到圖下面）
         lrow.pack(anchor="w", pady=(2, 0))
@@ -603,13 +603,13 @@ class SettingsDialog:
         ttk.Combobox(lrow, textvariable=self.legend_place, state="readonly", width=26,
                      values=["自動（圖窄的時候放到圖下面）", "一律放右邊", "一律放下面"]).pack(side="left")
         self.fast_preview = tk.BooleanVar(value=self.app.gui_settings.get("fast_preview", True))
-        ttk.Checkbutton(f, text="快速預覽：結構一樣的圖先用上次的排版畫出來，停下來 0.45 秒後再完整排版",
+        WrapCheck(f, wraplength=T.px(760), text="快速預覽：結構一樣的圖先用上次的排版畫出來，停下來 0.45 秒後再完整排版",
                         variable=self.fast_preview).pack(anchor="w")
         self.auto_stack = tk.BooleanVar(value=self.app.gui_settings.get("auto_stack", True))
-        ttk.Checkbutton(f, text="圖的欄位太窄時，左右並排的多張圖自動改成上下排（拉寬後自動回來）",
+        WrapCheck(f, wraplength=T.px(760), text="圖的欄位太窄時，左右並排的多張圖自動改成上下排（拉寬後自動回來）",
                         variable=self.auto_stack).pack(anchor="w")
         self.db_picker = tk.BooleanVar(value=self.app.gui_settings.get("db_picker", True))
-        ttk.Checkbutton(f, text="點上方「資料庫」選單時用可以打字搜尋、⭐ 常用排前面的小視窗（關掉 = 原本的下拉選單）",
+        WrapCheck(f, wraplength=T.px(760), text="點上方「資料庫」選單時用可以打字搜尋、⭐ 常用排前面的小視窗（關掉 = 原本的下拉選單）",
                         variable=self.db_picker).pack(anchor="w")
         sdf = tk.Frame(f, bg=T.CARD)
         sdf.pack(anchor="w")
@@ -619,31 +619,31 @@ class SettingsDialog:
                      width=10).pack(side="left", padx=(4, 0))
         tk.Label(sdf, text="（最新的 = 最後修改的資料庫，例如正在量的）", bg=T.CARD, fg=T.FAINT, font=T.font(9)).pack(side="left")
         self.bg_three = tk.BooleanVar(value=self.app.gui_settings.get("bg_three", True))
-        ttk.Checkbutton(f, text="底色只用三種：視窗、白色卡片、強調色淡底（關掉 = 以前好幾種很接近的灰；重新開啟後生效）",
+        WrapCheck(f, wraplength=T.px(760), text="底色只用三種：視窗、白色卡片、強調色淡底（關掉 = 以前好幾種很接近的灰；重新開啟後生效）",
                         variable=self.bg_three).pack(anchor="w")
         self.fig_by_date = tk.BooleanVar(value=self.app.gui_settings.get("fig_by_date", True))
-        ttk.Checkbutton(f, text="存圖、CSV 預設放在 01 Figure\\gui\\日期 資料夾（一天一個；關掉 = 全部放在 gui）",
+        WrapCheck(f, wraplength=T.px(760), text="存圖、CSV 預設放在 01 Figure\\gui\\日期 資料夾（一天一個；關掉 = 全部放在 gui）",
                         variable=self.fig_by_date).pack(anchor="w")
         self.auto_width = tk.BooleanVar(value=self.app.gui_settings.get("auto_width", True))
-        ttk.Checkbutton(f, text="視窗窄的時候左欄自動縮成圖示、中欄變窄，圖至少佔一半寬度（變寬會展開回來）",
+        WrapCheck(f, wraplength=T.px(760), text="視窗窄的時候左欄自動縮成圖示、中欄變窄，圖至少佔一半寬度（變寬會展開回來）",
                         variable=self.auto_width).pack(anchor="w")
         self.big_plot = tk.BooleanVar(value=self.app.gui_settings.get("big_plot", True))
-        ttk.Checkbutton(f, text="圖放大：1600、1920 寬的螢幕左欄也縮成圖示，視窗不高時結果收成一行（關掉 = 以前的樣子）",
+        WrapCheck(f, wraplength=T.px(760), text="圖放大：1600、1920 寬的螢幕左欄也縮成圖示，視窗不高時結果收成一行（關掉 = 以前的樣子）",
                         variable=self.big_plot).pack(anchor="w")
         self.plot_font_same = tk.BooleanVar(value=self.app.gui_settings.get("plot_font_same", True))
-        ttk.Checkbutton(f, text="圖上的英文、數字也用中文字型（「Ic（μA）」字型一致；關掉 = 英文用 DejaVu Sans）",
+        WrapCheck(f, wraplength=T.px(760), text="圖上的英文、數字也用中文字型（「Ic（μA）」字型一致；關掉 = 英文用 DejaVu Sans）",
                         variable=self.plot_font_same).pack(anchor="w")
         self.mono_icons = tk.BooleanVar(value=self.app.gui_settings.get("mono_icons", True))
-        ttk.Checkbutton(f, text="圖示用單色字形（不用彩色 emoji：Windows、Mac 一樣大小，舊電腦不會變方框；重開軟體後生效）",
+        WrapCheck(f, wraplength=T.px(760), text="圖示用單色字形（不用彩色 emoji：Windows、Mac 一樣大小，舊電腦不會變方框；重開軟體後生效）",
                         variable=self.mono_icons).pack(anchor="w")
         self.health_marks = tk.BooleanVar(value=self.app.gui_settings.get("health_marks", True))
-        ttk.Checkbutton(f, text="資料體檢：清單上可能有問題的 run 標「△」（點數太少、中斷、跳點多、lock-in 相位偏、掃太快）",
+        WrapCheck(f, wraplength=T.px(760), text="資料體檢：清單上可能有問題的 run 標「△」（點數太少、中斷、跳點多、lock-in 相位偏、掃太快）",
                         variable=self.health_marks).pack(anchor="w")
         self.feat_frequent = tk.BooleanVar(value=self.app.gui_settings.get("feat_frequent", True))
-        ttk.Checkbutton(f, text="左邊功能清單最上面顯示「★ 常用」（這台電腦用得最多的 3 個功能）",
+        WrapCheck(f, wraplength=T.px(760), text="左邊功能清單最上面顯示「★ 常用」（這台電腦用得最多的 3 個功能）",
                         variable=self.feat_frequent).pack(anchor="w")
         self.rows_one = tk.BooleanVar(value=bool(self.app._rows_exclusive()))
-        ttk.Checkbutton(f, text="樣式 / 多張圖 / 通用三列一次只展開一列（小螢幕預設打開，圖才不會被擠掉）",
+        WrapCheck(f, wraplength=T.px(760), text="樣式 / 多張圖 / 通用三列一次只展開一列（小螢幕預設打開，圖才不會被擠掉）",
                         variable=self.rows_one).pack(anchor="w")
 
         self._h(f, "輸出", "「存圖」的解析度，以及批次分析輸出的圖檔格式。")
@@ -763,17 +763,17 @@ class SettingsDialog:
         tk.Label(f, text=f"更新來源　github.com/{repo}　分支 {rel.get('branch', 'main')}", bg=T.CARD,
                  fg=T.MUTED).pack(anchor="w", pady=(2, 8))
         self.auto_upd = tk.BooleanVar(value=self.app.gui_settings.get("auto_update_check", True))
-        ttk.Checkbutton(f, text="開啟軟體時與執行中（每 30 分鐘）自動檢查更新", variable=self.auto_upd).pack(anchor="w")
+        WrapCheck(f, wraplength=T.px(760), text="開啟軟體時與執行中（每 30 分鐘）自動檢查更新", variable=self.auto_upd).pack(anchor="w")
         self.offline = tk.BooleanVar(value=self.app.offline_mode())
-        ttk.Checkbutton(f, text="✈ 離線模式（只在收更新、你自己按的時候連網）", variable=self.offline,
+        WrapCheck(f, wraplength=T.px(760), text="✈ 離線模式（只在收更新、你自己按的時候連網）", variable=self.offline,
                         command=lambda: self.app.set_offline_mode(self.offline.get())).pack(anchor="w")
         tk.Label(f, text="打開後不自動檢查更新、Telegram 通知先存在本機；按「收更新」「立即檢查更新」或狀態列右下角的"
                  "「立刻同步」才連網。量測電腦可以一直開著；同一台電腦的 Magic Tool 也會一起切換。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), justify="left", wraplength=T.px(620)).pack(anchor="w", padx=(22, 0))
         self.show_new = tk.BooleanVar(value=self.app.gui_settings.get("show_whats_new", True))
-        ttk.Checkbutton(f, text="更新後第一次開啟時，顯示「這版新增了什麼」", variable=self.show_new).pack(anchor="w")
+        WrapCheck(f, wraplength=T.px(760), text="更新後第一次開啟時，顯示「這版新增了什麼」", variable=self.show_new).pack(anchor="w")
         self.no_countdown = tk.BooleanVar(value=bool(self.app.gui_settings.get("restart_no_countdown")))   # v2.92.0
-        ttk.Checkbutton(f, text="收了新版時直接關掉舊的、開新版（不倒數 10 秒）", variable=self.no_countdown).pack(anchor="w")
+        WrapCheck(f, wraplength=T.px(760), text="收了新版時直接關掉舊的、開新版（不倒數 10 秒）", variable=self.no_countdown).pack(anchor="w")
         row = tk.Frame(f, bg=T.CARD)
         row.pack(fill="x", pady=8)
         ttk.Button(row, text="立即檢查更新", style="Ghost.TButton",

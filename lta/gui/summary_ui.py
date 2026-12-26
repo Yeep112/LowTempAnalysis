@@ -112,7 +112,9 @@ def run_one(app, tpl, rid, thumb=True, pre=None):
             if getattr(res, "title", ""):
                 fig.suptitle(res.title, fontsize=9)
             buf = io.BytesIO()
-            fig.savefig(buf, format="png", dpi=THUMB_DPI)
+            from .darkfig import light_export
+            with light_export(fig):                          # 深色介面時報告也是白底深字（v2.166.0；以前是白底亮字，看不到）
+                fig.savefig(buf, format="png", dpi=THUMB_DPI)
             row["png"] = buf.getvalue()
     except Exception as e:
         row["error"] = f"{type(e).__name__}: {e}"[:160]
@@ -144,7 +146,9 @@ def summary_png(rows, col, xkey="T"):
     ax.set_xlabel("T (K)" if xkey == "T" else "run")
     ax.grid(True, alpha=0.4)
     buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=100)
+    from .darkfig import light_export
+    with light_export(fig):
+        fig.savefig(buf, format="png", dpi=100)
     return buf.getvalue(), fig
 
 
@@ -470,6 +474,8 @@ class SummaryWindow:
                              values=(r["run"], "" if r.get("T") is None else f"{r['T']:g}", r.get("desc", ""),
                                      *[(r.get("cards") or {}).get(c, "") for c in cols],
                                      ("⚠ " + r["error"]) if r.get("error") else ""))
+        from .widgets import empty_note
+        empty_note(self.tree, "選一個範本、按「▶ 開始」，每一筆的結果會列在這裡")
         num = [c for c in cols if S.column_values(self.rows, c)]
         self.col_box.configure(values=num)
         if self.col_var.get() not in num:

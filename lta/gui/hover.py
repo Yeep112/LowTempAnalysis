@@ -6,6 +6,15 @@ from ..core.quiet import swallowed as _swallowed
 
 import numpy as np
 
+from . import theme as T
+
+
+def _look():
+    """讀值框的顏色（v2.166.0）：深色版面用深底亮字；以前框是白的、字跟著主題是亮的，整個看不到。"""
+    if T.DARK:
+        return dict(color=T.PLOT_DARK["title"], fc=T.mix_color(T.PLOT_DARK["bg"], "#ffffff", 0.12), ec=T.PLOT_DARK["edge"], dot=T.PLOT_DARK["title"])
+    return dict(color=T.PLOT_LIGHT["title"], fc="white", ec="gray", dot="black")
+
 
 def _clean(label):
     return (label or "").replace("$", "").replace(r"\mu", "μ").replace(r"\Omega", "Ω") \
@@ -151,7 +160,7 @@ class Hover:
                                     arrowprops=dict(arrowstyle="-", linestyle="--", color="#dc2626", lw=1.0)))
             arts.append(ax.annotate(txt, xy=((x + x1) / 2, (y + y1) / 2), xytext=(8, 8), textcoords="offset points",
                                     fontsize=8, gid="nohover", zorder=998, annotation_clip=False,
-                                    bbox=dict(boxstyle="round", fc="white", ec="#dc2626", alpha=0.92)))
+                                    color=_look()["color"], bbox=dict(boxstyle="round", fc=_look()["fc"], ec="#dc2626", alpha=0.92)))
             out = ("delta", dx, dy, slope)
         self.pins.append((ax, x, y, arts))
         self.bg = None
@@ -185,11 +194,11 @@ class Hover:
     def _box(self, ax):
         if ax not in self.boxes:
             ann = ax.annotate("", xy=(0, 0), xytext=(12, 12), textcoords="offset points",
-                              fontsize=9, zorder=1000, annotation_clip=False,
-                              bbox=dict(boxstyle="round", fc="white", ec="gray", alpha=0.92),
+                              fontsize=9, zorder=1000, annotation_clip=False, color=_look()["color"],
+                              bbox=dict(boxstyle="round", fc=_look()["fc"], ec=_look()["ec"], alpha=0.92),
                               animated=True)
             ann.set_visible(False)
-            dot, = ax.plot([], [], "o", ms=7, mfc="none", mec="black", mew=1.2,
+            dot, = ax.plot([], [], "o", ms=7, mfc="none", mec=_look()["dot"], mew=1.2,
                            zorder=999, gid="nohover", animated=True)
             self.boxes[ax] = (ann, dot)
         return self.boxes[ax]

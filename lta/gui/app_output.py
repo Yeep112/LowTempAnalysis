@@ -387,8 +387,7 @@ class OutputMixin:
                 pass
             return self._save_with(keep if len(keep) < len(gs_all) else None, bool(t_var.get()), s_var.get().strip(),
                                    path=path)
-        bf = tk.Frame(dlg, bg=T.CARD)
-        bf.pack(fill="x", padx=12, pady=10)
+        bf = _sf.bar(padx=12, pady=10)
         ttk.Button(bf, text="⬇ 存圖…", style="Accent.TButton", command=go).pack(side="right")
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")
         win._go, win._vars, win._titles, win._sup = go, vars_, t_var, s_var
@@ -741,8 +740,7 @@ class OutputMixin:
                 win.destroy()
         b_conn.config(command=connect)
         b_find.config(command=find)
-        bf = tk.Frame(dlg, bg=T.CARD)
-        bf.pack(fill="x", padx=12, pady=10)
+        bf = _sf.bar(padx=12, pady=10)
         b_save = ttk.Button(bf, text="儲存", style="Accent.TButton", command=save)
         b_save.pack(side="right")
         b_test = ttk.Button(bf, text="傳測試訊息", style="Ghost.TButton", command=test)
@@ -1745,14 +1743,14 @@ class OutputMixin:
         acc = T.ACCENTS[self.category]
         f = tk.Frame(self.canvas.get_tk_widget(), bg=T.CARD, bd=0, highlightthickness=0)
         b = tk.Label(f, text="⧉ 複製", cursor="hand2", bg=T.CARD, fg=acc["text"],
-                     font=T.font(8, "bold"), padx=T.px(4), pady=0, bd=1, relief="solid", highlightthickness=0)
+                     font=T.font(8, "bold"), padx=T.px(5), pady=T.px(1), bd=0, highlightthickness=1, highlightbackground=T.mix_color(T.BORDER, T.TEXT, 0.22))
         b.pack(side="left")
         b.bind("<Button-1>", lambda e: self._axcopy_click(vector=False))
         b.bind("<Shift-Button-1>", lambda e: (self._axcopy_click(vector=True), "break")[1])
         Tooltip(b, "把這張圖複製到剪貼簿（PNG），到 PowerPoint / Word 按 Ctrl+V 貼上；Shift + 點：向量圖（放大不會糊）。"
                    "有好幾張子圖時只複製這一張；整張圖用上面的「⧉ 複製圖」或 Ctrl+C")
         i = tk.Label(f, text="ⓘ", cursor="hand2", bg=T.CARD, fg=acc["text"], font=T.font(8, "bold"),
-                     padx=T.px(4), pady=0, bd=1, relief="solid", highlightthickness=0)
+                     padx=T.px(5), pady=T.px(1), bd=0, highlightthickness=1, highlightbackground=T.mix_color(T.BORDER, T.TEXT, 0.22))
         i.pack(side="left", padx=(T.px(3), 0))
         i.bind("<Button-1>", lambda e: self._axinfo_menu(i))
         Tooltip(i, "這張圖的資料：複製資訊（資料庫、run、GUID、實驗描述、量測時間、點數）、看量測時的儀器設定")
@@ -2204,12 +2202,14 @@ class OutputMixin:
         ttk.Radiobutton(body, text="指定大小", value="fixed", variable=mode).grid(row=1, column=0, columnspan=4,
                                                                              sticky="w", pady=(4, 0))
         w_var, h_var = tk.StringVar(value=f"{ex['w_cm']:g}"), tk.StringVar(value=f"{ex['h_cm']:g}")
-        for col, (lab, var) in enumerate((("寬", w_var), ("高", h_var))):
-            tk.Label(body, text=lab, bg=T.CARD, fg=T.TEXT).grid(row=2, column=2 * col, sticky="e", padx=(18 if col == 0 else 10, 4))
-            sp = ttk.Spinbox(body, from_=2, to=100, increment=0.5, width=7, textvariable=var)
-            sp.grid(row=2, column=2 * col + 1, sticky="w")
+        wh = tk.Frame(body, bg=T.CARD)
+        wh.grid(row=2, column=0, columnspan=5, sticky="w", padx=(18, 0))
+        for lab, var in (("寬", w_var), ("×　高", h_var)):
+            tk.Label(wh, text=lab, bg=T.CARD, fg=T.TEXT).pack(side="left", padx=(0, 4))
+            sp = ttk.Spinbox(wh, from_=2, to=100, increment=0.5, width=7, textvariable=var)
+            sp.pack(side="left", padx=(0, 8))
             sp.bind("<FocusIn>", lambda e: mode.set("fixed"))
-        tk.Label(body, text="cm", bg=T.CARD, fg=T.MUTED).grid(row=2, column=4, sticky="w", padx=4)
+        tk.Label(wh, text="cm", bg=T.CARD, fg=T.MUTED).pack(side="left")
         pre = tk.Frame(body, bg=T.CARD)
         pre.grid(row=3, column=0, columnspan=5, sticky="w", padx=(18, 0), pady=4)
         for label, size in ST.EXPORT_PRESETS[1:]:
@@ -2283,8 +2283,7 @@ class OutputMixin:
             else:
                 ex2 = ST.export_cfg(self.gui_settings)
                 self.status(f"之後存圖使用：{ST.export_label(ex2)}", "ok")
-        bf = tk.Frame(dlg, bg=T.CARD)
-        bf.pack(fill="x", padx=12, pady=10)
+        bf = _sf.bar(padx=12, pady=10)
         ttk.Button(bf, text="確定並存圖…", style="Accent.TButton", command=lambda: apply(True)).pack(side="right")
         ttk.Button(bf, text="確定", style="Ghost.TButton", command=apply).pack(side="right", padx=6)
         ttk.Button(bf, text="取消", style="Ghost.TButton", command=win.destroy).pack(side="left")

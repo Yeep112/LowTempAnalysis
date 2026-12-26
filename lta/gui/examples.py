@@ -120,8 +120,10 @@ def render(name):
                 fig.suptitle(res.title, fontsize=10)
             small, large = paths(name)
             os.makedirs(os.path.dirname(small), exist_ok=True)
-            fig.savefig(large + ".tmp", dpi=LARGE_DPI, format="png")
-            fig.savefig(small + ".tmp", dpi=SMALL_DPI, format="png")
+            from .darkfig import light_export
+            with light_export(fig):
+                fig.savefig(large + ".tmp", dpi=LARGE_DPI, format="png")
+                fig.savefig(small + ".tmp", dpi=SMALL_DPI, format="png")
             os.replace(large + ".tmp", large)
             os.replace(small + ".tmp", small)
             return small, large

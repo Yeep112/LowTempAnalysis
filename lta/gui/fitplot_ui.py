@@ -11,7 +11,7 @@ from tkinter import ttk, filedialog
 
 import numpy as np
 
-from . import theme as T
+from . import darkfig as DF, theme as T
 from .widgets import Tooltip
 
 RUN_AXIS = "run 編號"
@@ -173,7 +173,7 @@ class FitPlotWindow:
         lb = ttk.Checkbutton(top, text="連線", variable=self.line_var, command=self.redraw)
         lb.pack(side="left")
         Tooltip(lb, "把點照橫軸的順序連起來（只是方便看趨勢，不是擬合）")
-        self.fig = Figure(figsize=(6.0, 3.9), layout="constrained", facecolor="white")
+        self.fig = Figure(figsize=(6.0, 3.9), layout="constrained", facecolor=T.PLOT_DARK["bg"] if T.DARK else "white")      # v2.166.0：深色版面以前是白底亮字，軸名稱看不到
         self.canvas = FigureCanvasTkAgg(self.fig, master=win)
         bar = tk.Frame(win, bg=T.CARD)                       # 先放按鈕列，視窗縮小時按鈕不會被圖擠掉
         bar.pack(side="bottom", fill="x", padx=pad, pady=(4, pad))
@@ -250,7 +250,7 @@ class FitPlotWindow:
         if self.y_var.get() not in getattr(self, "_names", []):
             self.s = None
             self.fig.clear()
-            self.fig.text(0.5, 0.5, "選 2 筆以上、有擬合的 run\n（霍爾、過剩電流、電阻、多筆 Ic(B) 疊圖…）", ha="center", va="center", color="0.4")
+            self.fig.text(0.5, 0.5, "選 2 筆以上、有擬合的 run\n（霍爾、過剩電流、電阻、多筆 Ic(B) 疊圖…）", ha="center", va="center", color=T.MUTED)
             self.info.configure(text="")
             self.canvas.draw_idle()
             return
@@ -258,6 +258,7 @@ class FitPlotWindow:
         xlab = self.x_var.get()
         self.s = series(self.reps(), fit, p, self._axes.get(xlab, {}))
         draw(self.fig, self.s, xlab, ylab, T.ACCENTS[self.app.category]["main"], self.line_var.get(), fit)
+        DF.darken(self.fig, [T.ACCENTS[self.app.category]["main"]])
         bits = [f"{len(self.s['run'])} 筆" + ("，誤差棒 = ±1σ 擬合誤差" if np.isfinite(self.s["err"]).any() else "（這個量沒有誤差棒）")]
         if self.s["missing"]:
             bits.append("沒有這個橫軸的值：run " + "、".join(map(str, self.s["missing"][:6])) + ("…" if len(self.s["missing"]) > 6 else ""))
@@ -361,7 +362,8 @@ class FitPlotWindow:
         tmp = TMP.mkdtemp("lta_fitplot_")
         try:
             path = os.path.join(tmp, "fit.png")
-            self.fig.savefig(path, dpi=200, facecolor="white")
+            with DF.light_export(self.fig):
+                self.fig.savefig(path, dpi=200, facecolor="white")
             ok, msg = clipboard.copy_image(path)
         except Exception as e:
             ok, msg = False, f"複製失敗：{e}"
@@ -381,7 +383,8 @@ class FitPlotWindow:
         if not path:
             return None
         try:
-            self.fig.savefig(path, dpi=300, facecolor="white")
+            with DF.light_export(self.fig):
+                self.fig.savefig(path, dpi=300, facecolor="white")
         except (OSError, ValueError) as e:
             self.app.status(f"存圖失敗：{e}", "error")
             return None

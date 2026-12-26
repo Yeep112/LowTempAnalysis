@@ -36,7 +36,7 @@ class CleanupDialog(tk.Toplevel):
         bot = tk.Frame(self, bg=T.CARD)                       # 按鈕先放最下面（視窗矮時不會被擠掉）
         bot.pack(side="bottom", fill="x", pady=(8, 0))
         self.msg = tk.Label(bot, text="算大小中…", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w",
-                            justify="left", wraplength=500)
+                            justify="left", wraplength=T.px(500))
         self.msg.pack(side="top", fill="x", pady=(0, 6))
         self.msg.bind("<Configure>", lambda e: self.msg.configure(wraplength=max(e.width - 8, 200)))
         br = tk.Frame(bot, bg=T.CARD)
@@ -53,7 +53,7 @@ class CleanupDialog(tk.Toplevel):
         self.go_btn.state(["disabled"])
         head = tk.Label(self, text="這些都可以放心刪。超過 90 天的錯誤紀錄、舊版本備份預設不勾，看過下面的清單再自己勾。"
                                    "設定、token、簽章私鑰、identity.json、jobs、結果檔不在這裡，不會被刪。",
-                        bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", justify="left", wraplength=500)
+                        bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", justify="left", wraplength=T.px(500))
         head.pack(fill="x")
         head.bind("<Configure>", lambda e: head.configure(wraplength=max(e.width - 8, 200)))
         sf = ScrollFrame(self, bg=T.CARD)                     # 視窗縮小時可以捲（不會被切掉）
@@ -92,12 +92,12 @@ class CleanupDialog(tk.Toplevel):
             if not g["n"]:
                 cb.state(["disabled"])
             tk.Label(row, text=g["why"], bg=T.CARD, fg=T.FAINT, font=T.font(8), anchor="w", justify="left",
-                     wraplength=460).pack(fill="x", padx=(22, 0))
+                     wraplength=T.px(460)).pack(fill="x", padx=(22, 0))
             names = g.get("names") or []
             if names:
                 more = f"\n…還有 {len(names) - 8} 個" if len(names) > 8 else ""
                 tk.Label(row, text="會刪：\n" + "\n".join("‧ " + x for x in names[:8]) + more, bg=T.CARD, fg=T.MUTED,
-                         font=T.font(8), anchor="w", justify="left", wraplength=460).pack(fill="x", padx=(22, 0))
+                         font=T.font(8), anchor="w", justify="left", wraplength=T.px(460)).pack(fill="x", padx=(22, 0))
         if err:
             self.done_text = f"算的時候出錯：{err}"
         self._update_msg()

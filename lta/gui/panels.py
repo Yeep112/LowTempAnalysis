@@ -440,6 +440,14 @@ def dedupe_cbar_labels(fig, vis=None, pos=None):
         top_name(cb.ax, text if getattr(lab, "_lta_dedup", False) else "", lab)
 
 
+def _tick_size(cax):
+    try:
+        t = cax.yaxis.get_major_ticks(1)[0]
+        return float((t.label2 if t.label2.get_visible() else t.label1).get_fontsize())
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return 9.0
+
+
 def top_name(cax, text, lab):
     """色條上面的小字（text 空的 = 拿掉）：「dV/dI (Ω)」→ 兩行，和色條左邊對齊。"""
     old = next((t for t in cax.texts if t.get_gid() == "lta_cb_name"), None)
@@ -449,7 +457,7 @@ def top_name(cax, text, lab):
         return
     head, sep, unit = text.rpartition(" (")
     text = f"{head}\n({unit}" if sep and text.endswith(")") else text
-    size = min(lab.get_fontsize(), 9)
+    size = min(lab.get_fontsize(), _tick_size(cax))                # 和色條的刻度一樣大（v2.166.0；以前固定 9，在大螢幕上小得看不清楚）
     if old is None:
         cax.text(0.0, 1.012, text, transform=cax.transAxes, ha="left", va="bottom", fontsize=size, color=lab.get_color(), linespacing=1.05, gid="lta_cb_name")
     elif old.get_text() != text or old.get_fontsize() != size:

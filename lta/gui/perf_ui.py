@@ -10,13 +10,19 @@ from tkinter import ttk
 from . import theme as T
 from .widgets import Tooltip
 
-KIND = {"plot": "畫圖", "panel": "換功能（建參數區）", "open": "開資料庫", "stall": "畫面卡住", "startup": "開啟軟體",
+KIND = {"plot": "畫圖", "panel": "換功能（建參數區）", "open": "開資料庫", "open_db": "開資料庫", "stall": "畫面卡住", "startup": "開啟軟體",
         "batch": "批次", "export": "存圖"}
+
+
+def what(r):
+    """「畫圖：曲線（IV / VI）」；沒有名稱的只寫是什麼事（「開資料庫」）。"""
+    kind = KIND.get(r["kind"], r["kind"])
+    return f"{kind}：{r['name']}" if r["name"] and r["name"] != "—" else kind
 
 
 def week_line(r):
     """一行：「畫圖：曲線（IV / VI）　中位數 0.12 s、最慢 0.50 s、40 次」。"""
-    return (f"{KIND.get(r['kind'], r['kind'])}：{r['name'] or '—'}　中位數 {r['median_s']:.2f} s、"
+    return (f"{what(r)}　中位數 {r['median_s']:.2f} s、"
             f"最慢 {r['max_s']:.2f} s、{r['count']} 次")
 
 
@@ -42,7 +48,7 @@ def report(app, top=3):
     except Exception:
         ent = []
     s = PLG.summarize(ent, only_slow=True)            # v2.104.0：不算背景預先算的、第一次開資料庫（含選檔時間）
-    rows = [(f"{KIND.get(r['kind'], r['kind'])}：{r['name'] or '—'}", r["median_s"], r["max_s"], r["count"])
+    rows = [(what(r), r["median_s"], r["max_s"], r["count"])
             for r in s["slowest"]]
     stalls = s["stalls"]
     lines = [f"LowTempAnalysis 效能報告（{time.strftime('%Y-%m-%d %H:%M')}，{s['total_entries']} 筆紀錄）", "",

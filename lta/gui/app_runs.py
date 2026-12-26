@@ -10,6 +10,7 @@ from __future__ import annotations
 import numpy as np
 import re
 import threading
+import time
 import tkinter as tk
 
 from ..core.quiet import swallowed as _swallowed
@@ -73,13 +74,17 @@ class RunsMixin:
             return "全部日期"
         return f"只看 {f[1]}" if f[0] == "day" else f"只看最近 {f[1]} 天（有量的）"
 
+    def _filter_btn(self, b, icon, on, text=""):
+        """📅、🏷：正在篩選時按鈕換成主色，不用看字就知道清單列的不是全部（v2.166.0）。"""
+        try:
+            b.configure(text=f"{icon} {text}" if on and text else icon, style="SmallAccent.TButton" if on else "Small.TButton")
+        except (tk.TclError, AttributeError):
+            _swallowed()
+
     def set_date_filter(self, flt):
         """None = 全部；("days", 7) = 最近 7 個有量的日子；("day", "2026-12-17") = 那一天。"""
         self._date_filter = flt
-        try:
-            self._date_btn.configure(text="📅" if not flt else ("📅 " + (flt[1][5:] if flt[0] == "day" else f"{flt[1]} 天")))
-        except (tk.TclError, AttributeError):
-            pass
+        self._filter_btn(self._date_btn, "📅", flt, "" if not flt else flt[1][5:] if flt[0] == "day" else f"{flt[1]} 天")
         self._fill_tree()
         return flt
 
@@ -107,9 +112,13 @@ class RunsMixin:
 
     # ------------------------------------------------------------------ 🏷 只看某一組（v2.124.0）
     def group_ok(self, r, flt):
-        """這一筆在不在這一組：("cd", 2) = 第 2 次降溫；("tag", "論文") = 有這個標籤；("notag",) = 沒有任何標籤。"""
+        """這一筆在不在這一組：("cd", 2) = 第 2 次降溫；("tag", "論文") = 有這個標籤；("notag",) = 沒有任何標籤；
+        ("dev", run)、("wire", run, 接法) = 哪個樣品（device_ui）。"""
         if not flt:
             return True
+        if flt[0] in ("dev", "wire"):
+            from . import device_ui
+            return device_ui.predicate(self, flt)(r)
         if flt[0] == "cd":
             return self.cooldown_of(r) == flt[1]
         tags = (getattr(self, "run_tags", None) or {}).get(r.run_id) or []
@@ -141,20 +150,26 @@ class RunsMixin:
         f = getattr(self, "_group_filter", None)
         if not f:
             return "全部（不分組）"
+        if f[0] in ("dev", "wire"):
+            from . import device_ui
+            return device_ui.filter_text(self, f)
         return {"cd": lambda: f"第 {f[1]} 次降溫", "tag": lambda: f"標籤「{f[1]}」", "notag": lambda: "沒有標籤的"}[f[0]]()
 
     def set_group_filter(self, flt):
-        """None = 全部；("cd", 2)；("tag", "論文")；("notag",)。回傳現在的篩選。"""
+        """None = 全部；("cd", 2)；("tag", "論文")；("notag",)；("dev", run)；("wire", run, 接法)。回傳現在的篩選。"""
         self._group_filter = tuple(flt) if flt else None
         f = self._group_filter
-        try:
-            self._group_btn.configure(text="🏷" if not f else ("🏷 " + (f"第 {f[1]} 次" if f[0] == "cd" else
-                                                                  f[1][:8] if f[0] == "tag" else "沒標籤")))
-        except (tk.TclError, AttributeError):
-            pass
+        short = "" if not f else f"第 {f[1]} 次" if f[0] == "cd" else f[1][:8] if f[0] == "tag" else "沒標籤"
+        if f and f[0] in ("dev", "wire"):
+            from . import device_ui
+            devs, where, _l = device_ui.index(self)
+            k = where.get(int(f[1])) if f[1] is not None else None
+            short = "" if self._dev_bar.winfo_manager() else device_ui.title(self, k)[:8] if k is not None else "沒寫接點"      # 上面那一列已經寫了是哪一個：不要把旁邊的選單擠掉
+        self._filter_btn(self._group_btn, "🏷", f, short)
         self._fill_tree()
         if f:
-            self.status(f"清單只看{self.group_filter_text()}（{len(self.tree.get_children())} 筆）：🏷 → 全部 取消", "ok")
+            back = "，點上面的「全部」回到全部的 run" if f[0] in ("dev", "wire") and self._dev_bar.winfo_manager() else "：🏷 → 全部 取消"
+            self.status(f"清單只看{self.group_filter_text()}（{len(self.tree.get_children())} 筆）{back}", "ok")
         return f
 
     def group_menu(self):
@@ -175,6 +190,8 @@ class RunsMixin:
         cur = getattr(self, "_group_filter", None)
         m = tk.Menu(self.root, tearoff=0)
         m.add_command(label=("✓ " if not cur else "") + f"全部（{g['n']} 筆）", command=lambda: self.set_group_filter(None))
+        from . import device_ui
+        has_dev = device_ui.add_menu(self, m, cur)
         if g["cooldowns"]:
             m.add_separator()
             for n, k in g["cooldowns"]:
@@ -187,7 +204,7 @@ class RunsMixin:
                               command=lambda t=t: self.set_group_filter(("tag", t)))
             m.add_command(label=("✓ " if cur == ("notag",) else "") + f"沒有標籤的（{g['untagged']} 筆）",
                           command=lambda: self.set_group_filter(("notag",)))
-        if not g["cooldowns"] and not g["tags"]:
+        if not g["cooldowns"] and not g["tags"] and not has_dev:
             m.add_separator()
             m.add_command(label="還沒有可以分的組：在 run 上按右鍵「🏷 標籤…」，或設定冷凍機 log（第幾次降溫）", state="disabled")
         self._last_group_menu = m
@@ -202,7 +219,11 @@ class RunsMixin:
         elif flt:
             runs = [r for r in runs if self.date_ok(r)]
         gf = getattr(self, "_group_filter", None)            # v2.124.0：🏷 只看某一組（第幾次降溫 / 某個標籤 / 沒有標籤的）
-        if gf:
+        if gf and gf[0] in ("dev", "wire"):
+            from . import device_ui
+            ok_ = device_ui.predicate(self, gf)                 # 只算一次（每一筆各算一次的話 400 筆要重看 400 次描述）
+            runs = [r for r in runs if ok_(r)]
+        elif gf:
             runs = [r for r in runs if self.group_ok(r, gf)]
         marks = getattr(self, "run_marks", {})
         if getattr(self, "only_star_var", None) is not None and self.only_star_var.get():
@@ -682,7 +703,7 @@ class RunsMixin:
         dpi = 100
         fig = Figure(figsize=(w / dpi, h / dpi), dpi=dpi, facecolor="white" if size else T.CARD)
         FigureCanvasAgg(fig)
-        ax = fig.add_axes([0.17, 0.2, 0.79, 0.68 if len(ds.setpoints) > 1 else 0.75], facecolor="white")
+        ax = fig.add_axes([0.17, 0.2, 0.79, 0.68 if len(ds.setpoints) > 1 else 0.75], facecolor=T.PLOT_DARK["bg"] if T.DARK and size is None else "white")
         fs = 6.5 if size is None else 9
         if len(ds.setpoints) == 1:
             c = ds.curve()
@@ -932,8 +953,9 @@ class RunsMixin:
             self.tree.selection_set(again)
         self._last_fill_sel = set(again)
         try:
-            from . import pickbar as PB
+            from . import device_ui, pickbar as PB
             PB.refresh(self)
+            device_ui.refresh(self)
         except Exception:
             _swallowed()
         self._autofit_columns()
@@ -1302,7 +1324,9 @@ class RunsMixin:
         self._update_feature_compat()
         self._refresh_item_table()
         fast, self._nav_fast = getattr(self, "_nav_fast", False), False
-        self._schedule_plot(120 if fast else 150)       # 按住 ↓ 或拖曳選取時只畫最後一筆；點一下 0.15 秒內就畫
+        was, self._sel_t = self.__dict__.get("_sel_t", 0.0), time.monotonic()
+        # 單獨點一下、按一下（離上一次 0.3 秒以上）馬上畫（v2.166.0；以前每一下都先等 0.12～0.15 秒）；按住 ↓、連續點選時等停下來才畫最後那一次
+        self._schedule_plot(15 if self._sel_t - was > 0.3 else 120 if fast else 150)
         if len(cur) == 1:
             self._warm_near(next(iter(cur)))
 

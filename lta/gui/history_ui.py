@@ -293,7 +293,9 @@ def to_note(app, e):
         rel = os.path.join("notes", f"{time.strftime('%Y%m%d_%H%M%S')}_hist{e['id']}.png")
         path = app._note_path(rel)
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        fig.savefig(path, dpi=110)
+        from .darkfig import light_export
+        with light_export(fig):                              # 筆記裡的圖一律白底
+            fig.savefig(path, dpi=110)
     n = app.add_note("\n".join(lines), title=e["name"], source="🗂 歷史圖")
     if rel:
         n["image"] = rel.replace(os.sep, "/")
