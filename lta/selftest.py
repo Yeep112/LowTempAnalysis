@@ -4726,6 +4726,73 @@ def check_log_last():
     return f"量測值取 log {n[LO.KEEP]} 個、微分完才取 {n[LO.AFTER]} 個、不取 {n[LO.DROP]} 個"
 
 
+def check_which_side():
+    """v2.161.0（使用者 2026-12-26「負電流沒有變化…要能判斷實驗的目的」）：自動看哪一邊的電流隨 B 有變化。
+    已知答案：編的 V(B, I)，正負兩邊的 Ic(B) 各自指定。只能在真的只有一邊在變時收掉另一邊；分不清楚一律兩邊都畫。"""
+    from matplotlib.figure import Figure
+    from .core import measurement as M, sides as SD
+    from .core.registry import defaults_for, load_analyses
+
+    def make(icp, icn, noise=1e-7, nI=201, nB=81, jit=0.0, seed=0, offs=0.0):
+        rng = np.random.default_rng(seed)
+        B, I = np.linspace(-1, 1, nB), np.linspace(-6e-6, 6e-6, nI)
+        V = np.zeros((nB, nI))
+        for k, b in enumerate(B):
+            ic = np.where(I > 0, icp(b) * (1 + jit * rng.normal()), icn(b) * (1 + jit * rng.normal()))
+            V[k] = np.sign(I) * 85 * np.sqrt(np.maximum(I ** 2 - ic ** 2, 0)) + offs * rng.normal()
+        return np.tile(B[:, None] * 1e-3, (1, nI)), np.tile(I, (nB, 1)), V + rng.normal(0, noise, V.shape)
+    fr = lambda A: (lambda b: A * abs(np.sinc(b / 0.35)) + 1.5e-7)      # noqa: E731
+    flat = lambda c: (lambda b: c)      # noqa: E731
+    weak = lambda d: (lambda b: 1.2e-6 - d * abs(b))      # noqa: E731
+    cases = [("pos", fr(3.8e-6), flat(1.2e-6), {}), ("pos", fr(3.8e-6), flat(2.2e-6), dict(jit=0.03)), ("neg", flat(1.2e-6), fr(3.8e-6), {}),
+             ("pos", fr(3.8e-6), flat(1.2e-6), dict(noise=1e-6)), ("pos", fr(3.8e-6), flat(1.2e-6), dict(offs=5e-6)),
+             ("pos", fr(3.8e-6), flat(1.2e-6), dict(nI=61, nB=31)), ("both", fr(3.8e-6), fr(3.8e-6), {}), ("both", fr(3.8e-6), fr(2.6e-6), {}),
+             ("both", fr(3.8e-6), weak(3e-7), {}), ("both", fr(3.8e-6), weak(3e-7), dict(noise=1e-6)), ("both", flat(2e-6), flat(2e-6), {}),
+             ("both", fr(3.8e-6), flat(1.2e-6), dict(noise=3e-6))]
+    for k, (want, p_, n_, kw) in enumerate(cases):
+        for seed in range(3):
+            _B, F, V = make(p_, n_, seed=seed, **kw)
+            got = SD.judge(F, V)
+            assert got["show"] == want, (k, seed, want, got)
+            assert SD.judge(F[:, ::-1], V[:, ::-1])["show"] == want, "從 + 掃到 − 也要一樣"
+    _B, F, V = make(fr(3.8e-6), flat(1.2e-6))
+    D = np.gradient(V, axis=1)
+    assert SD.judge(F, D, is_deriv=True)["show"] == "pos", "lock-in 直接量的 dV/dI"
+    assert SD.judge(np.abs(F), V) is None, "只掃一個方向：不用判斷"
+
+    class It:
+        def __init__(self, m):
+            self.run_id, self.label, self.color, self.T, self.steps, self._m = 1, "run 1", "C0", 2.0, [], m
+            self.info = type("I", (), dict(exp_name="IV vs B", mode_short="B⊥×I→V"))()
+
+        def map2d(self):
+            return self._m
+    reg = {a.func.__name__: a for a in load_analyses()["2D"]}
+    for neg, want in ((flat(1.2e-6), "pos"), (fr(3.8e-6), "both")):
+        S, F, V = make(fr(3.8e-6), neg)
+        it = It(M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("meas", "V", V), "current_bias"))
+        for name in ("derivative_map", "value_map"):
+            a = reg[name]
+            p = defaults_for(a, [it])
+            f = Figure()
+            r = a.func(f, [it], p)
+            lo = f.axes[0].get_ylim()[0]
+            assert (lo == 0) == (want == "pos") and "自動判斷" in r.text, (name, want, lo, r.text)
+            assert any(t == "兩邊都畫" for t, _c in r.actions) == (want == "pos"), r.actions
+            for v_, ok in ((SD.BOTH, lambda x: x[0] < 0 < x[1]), (SD.NEG, lambda x: x[0] < 0 == x[1]), (True, lambda x: x[0] == 0 < x[1])):
+                f = Figure()
+                a.func(f, [it], dict(p, positive_only=v_))
+                assert ok(f.axes[0].get_ylim()), (name, v_, f.axes[0].get_ylim())
+            r = a.func(Figure(), [it], dict(p, positive_only=SD.BOTH))
+            assert any("自動判斷" in t for t, _c in r.actions) == (want == "pos"), "選了兩邊要能一鍵回到自動"
+            f = Figure()
+            a.func(f, [it], dict(p, positive_only=SD.POS, swap=True))
+            assert f.axes[0].get_xlim()[0] == 0, "X、Y 對調：收 X 軸"
+    q = next(q for q in reg["derivative_map"].params if q.key == "positive_only")
+    assert q.restore("True") == SD.POS and q.restore("False") == SD.AUTO, "以前勾過的設定要接得起來"
+    return f"{len(cases)} 種 × 3 次全部判斷對；反方向掃、lock-in、X／Y 對調、舊設定都對"
+
+
 def check_empty_run():
     """v2.149.0（使用者 2026-12-25 的錯誤記錄：選了正在量、還沒有點的 run）：曲線不能丟出 numpy 的英文錯誤；
     和有資料的一起選時，有資料的照畫、沒有的那一筆寫「還沒有資料點」；全部都沒有 → 一句看得懂的話。"""
@@ -14732,6 +14799,7 @@ def main(gui=True, log=print, only=None):
         rep.check("轉折點：從 X = 0 往外第一個斜率改變量最大的點（對照已知答案）", check_kink)
         rep.check("再處理：再微分 / 取 log / 絕對值 / 平滑（對照已知答案）", check_postproc)
         rep.check("再處理：上下掃比較、降溫曲線（來回掃、R(T)）", check_postproc_sweeps)
+        rep.check("畫哪一邊的電流：自動看哪一邊隨磁場有變化", check_which_side)
         rep.check("log₁₀ 永遠最後取（每個功能：先微分再 log、不會出現 dlog）", check_log_last)
         rep.check("整套測試開始前先看電腦現在快不快（只提醒）", check_speed_note)
         rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)

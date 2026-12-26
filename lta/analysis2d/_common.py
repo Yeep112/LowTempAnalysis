@@ -543,6 +543,41 @@ def shift_actions(v):
     return acts
 
 
+def side_param():
+    """掃描有正有負時畫哪一邊（v2.161.0：以前是「只用正偏壓」打勾；自動 = 看哪一邊隨慢軸有變化）。"""
+    from ..core import sides as SD
+    from ..core.registry import P
+    return P("positive_only", "畫哪一邊（掃描的正 / 負）", SD.AUTO, SD.CHOICES, renamed=SD.RENAMED,
+             tip="自動：負電流那半每一條都長一樣（沒有隨磁場、閘極變）→ 只畫正的，反過來也一樣；兩邊都有變化或分不清楚 → 兩邊都畫。"
+                 "判斷的理由寫在文字結果，按「兩邊都畫」可以改回來")
+
+
+def side_of(p, it, v):
+    """→ (show："both"／"pos"／"neg", 文字結果的一行, 一鍵按鈕)。"""
+    from ..core import sides as SD
+    show, got = SD.choose(p.get("positive_only"), it, v.m)
+    text = SD.sentence(show, got, plain(v.m.fast.sym), plain(v.m.slow.sym))
+    acts = [("兩邊都畫", lambda app: app.set_params({"positive_only": SD.BOTH}, "正、負兩邊都畫（Ctrl+Z 復原）"))] \
+        if got and show != "both" else []
+    if str(p.get("positive_only")) == SD.BOTH:           # 選了兩邊，但這一筆只有一邊有變化：一鍵回到自動（不然之後每一筆都兩邊）
+        side, _g = SD.choose(SD.AUTO, it, v.m)
+        if side != "both":
+            acts = [(f"只畫 {plain(v.m.fast.sym)} {'>' if side == 'pos' else '<'} 0（自動判斷）", lambda app: app.set_params(
+                {"positive_only": SD.AUTO}, "回到自動判斷畫哪一邊（Ctrl+Z 復原）"))]
+    return show, text, acts
+
+
+def side_mask(F, Z, show):
+    """不畫的那半變空的（色階也只看畫的那半）。"""
+    return Z if show == "both" else np.where((F > 0) if show == "pos" else (F < 0), Z, np.nan)
+
+
+def side_lim(ax, show, on_x=False):
+    if show != "both":
+        kw = {("left" if on_x else "bottom") if show == "pos" else ("right" if on_x else "top"): 0}
+        ax.set_xlim(**kw) if on_x else ax.set_ylim(**kw)
+
+
 def shift_status(v):
     """參數區「對準磁場中心 B₀」小標題右邊的狀態：自動 B₀ = …、手動 …、只掃一邊沒有平移、沒有平移。"""
     st = getattr(v, "shift_state", "")

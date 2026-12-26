@@ -14,7 +14,7 @@ from ..core.registry import P, Result, analysis, sections
 from ..core import stacking
 from ._common import (CMAPS, X0_PARAM_LABEL, derivative_view, load_view, to_float, gate_x_params, convert_view,
                       bg_sub_param, bg_on, shift_actions, B0_SECTION, cross_param, b0_status,
-                      STACK_SECTION, STYLE_SECTION)
+                      STACK_SECTION, STYLE_SECTION, side_param, side_of, side_lim)
 from .cuts import parse_positions
 
 COLOR_SETS = ["每條不同", "turbo", "viridis", "plasma", "coolwarm", "magma"]
@@ -76,7 +76,7 @@ def _color(name, n, total):
     P("colors", "顏色", COLOR_SETS[0], COLOR_SETS),
     P("legend_out", "圖例放在圖外右側", True),
     P("ylog", "Y 軸用 log10", False),
-    P("positive_only", "只畫正電流（I > 0）", False),
+    side_param(),
     P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}"),
     P("edge_skip", "去掉每條掃描頭尾的點數", 0),
     P("shift", "以切換電流最大處為慢軸原點（B₀，磁場）", False, raw=False, tag="B − B₀", conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
@@ -112,7 +112,8 @@ def position_overlay(fig, items, p):
 
         def cut(kind, k):
             return (v.F[k], v.Z[k]) if kind == "iv" else (F_d[k], D[k])
-    pos_only = bool(p["positive_only"]) and not sw
+    show_side, side_text, side_act = ("both", "", []) if sw else side_of(p, it, v)
+    on_side = lambda f_: np.ones(np.shape(f_), bool) if show_side == "both" else (f_ > 0 if show_side == "pos" else f_ < 0)      # noqa: E731
     targets = parse_positions(p["positions"])
     if not targets:
         raise ValueError("請在「切線位置」填至少一個數字")
@@ -133,7 +134,7 @@ def position_overlay(fig, items, p):
     ys_main = []
     for t, k, x in rows:
         f, z = cut(main, k)
-        ok = np.isfinite(f) & np.isfinite(z) & ((f > 0) if pos_only else True)
+        ok = np.isfinite(f) & np.isfinite(z) & on_side(f)
         ys_main.append(z[ok])
     offs, step_used = stacking.stack(ys_main, o0, o1, p.get("curve_offsets", ""), p.get("stack_auto", False))
     if len(panels) == 2:                                  # IV + dV/dI：IV 那張單位不同，另外自動等距
@@ -157,8 +158,7 @@ def position_overlay(fig, items, p):
             sh = shift if kind == main else offs_iv[n]
             f, z = cut(kind, k)
             ok = np.isfinite(f) & np.isfinite(z)
-            if pos_only:
-                ok &= f > 0
+            ok &= on_side(f)
             o = np.argsort(f[ok])
             ax.plot(f[ok][o], z[ok][o] + sh, color=col, lw=1.4, label=lab)
             if kind == panels[-1]:
@@ -171,8 +171,7 @@ def position_overlay(fig, items, p):
             name, _, u = ylab.partition(" (")
             ylab = f"{name} + shift ({u}" if u else f"{ylab} + shift"
         ax.set_ylabel(ylab)
-        if p["positive_only"]:
-            ax.set_xlim(left=0)
+        side_lim(ax, show_side, on_x=True)
         if p.get("ylog") and kind == "d":
             ax.set_yscale("log")
     leg_ax = axs[-1]
@@ -182,6 +181,8 @@ def position_overlay(fig, items, p):
         leg_ax.legend(fontsize=8, ncol=2 if len(rows) > 12 else 1)
     axs[0].set_title(f"run {it.run_id}")
     lines = [f"run {it.run_id}：畫了 {len(rows)} 條"]
+    if side_text:
+        lines.append(side_text)
     if v.note:
         lines.append(v.note)
     lines += notes
@@ -190,7 +191,7 @@ def position_overlay(fig, items, p):
     if p.get("stack_auto") and not o1 and step_used and len(rows) > 1:
         hint = (f"自動等距：每條 {step_used:g}（曲線不重疊）。通用設定的「疊圖平移」可以改間距，"
                 "「✎ 逐條」可以每條分別調")
-    return Result(text="\n".join(lines), hint=hint, actions=shift_actions(v), section_status=b0_status(v),
+    return Result(text="\n".join(lines), hint=hint, actions=side_act + shift_actions(v), section_status=b0_status(v),
                   curves=dict(key="curve_offsets", labels=labels_out, colors=colors_out, offsets=offs,
                               step=step_used if not o1 else o1, base=o0, raws=ys_main),
                   export={"curves": ([plain(pos_label), plain(x_label), ylab, ylab + " + shift"], export)})

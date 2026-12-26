@@ -7,7 +7,8 @@ from ..core.measurement import plain
 from ..core.registry import P, Result, analysis
 from ._common import (CMAPS, RANGES, CUT_HINT, X0_PARAM_LABEL, D_AXES, D_AXES_OLD, D_ORDERS, load_view, derivative_view,
                       color_limits, map_with_cut, gate_x_params, gate_arrays, convert_view, gate_cards,
-                      bg_sub_param, bg_on, shift_actions, shift_tag, B0_SECTION, cross_param, b0_status, log_after, noise_floor)
+                      bg_sub_param, bg_on, shift_actions, shift_tag, B0_SECTION, cross_param, b0_status, log_after, noise_floor,
+                      side_param, side_of, side_mask, side_lim)
 
 COMMON = [
     P("shift", "以切換電流最大處為慢軸原點（B₀）", False, raw=False, tag="B − B₀", conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
@@ -89,12 +90,13 @@ def _zero_cut(v, swapped):
 
 
 @analysis("2D", "色圖（量測值）+ 點擊切線", group=GROUP, icon="▦", order=10, multi=False,
-          params=[P("cmap", "色盤", "magma", CMAPS), *COMMON],
+          params=[P("cmap", "色盤", "magma", CMAPS), *COMMON, side_param()],
           help="左鍵點色圖 → 右邊加一條該位置的切線；在切線上按右鍵刪除那一條，空白處按右鍵全部清除。")
 def value_map(fig, items, p):
     it = items[0]
     v = convert_view(load_view(it, p["shift"], p["b0_thr"], p.get("x0"), bg=bg_on(p), cross=p.get("cross_pct")), p, it.info.exp_name)
-    S, F, Z, sl, fl, sw = _swap(p, v.S, v.F, v.Z, v.s_label, v.f_label)
+    show, side_text, side_act = side_of(p, it, v)
+    S, F, Z, sl, fl, sw = _swap(p, v.S, v.F, side_mask(v.F, v.Z, show), v.s_label, v.f_label)
     on_click = map_with_cut(fig, S, F, Z, (sl, fl, v.z_label), p["cmap"],
                             color_limits(Z, p["range"], p["vmin"], p["vmax"]), p["cut"],
                             title=f"run {it.run_id}{shift_tag(v)}" + ("（X、Y 對調）" if sw else ""),
@@ -104,9 +106,13 @@ def value_map(fig, items, p):
                             suggest=None if sw else _suggest(v), zero_cut=_zero_cut(v, sw))
     _mark_last(fig, v.S, sw)
     _sym_ylim(fig, p, sw)
+    if fig.axes:
+        side_lim(fig.axes[0], show, sw)
     text = f"run {it.run_id}  {it.info.mode_short}：{grid_line(v.S, v.F, v.s_label, v.f_label)}\n{v.note}"
+    if side_text:
+        text += "\n" + side_text
     return Result(text=text, on_click=on_click, hint=CUT_HINT if on_click else "",
-                  curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p), actions=shift_actions(v),
+                  curves=getattr(on_click, "curve_info", None), cards=gate_cards(v, p), actions=side_act + shift_actions(v),
                   section_status=b0_status(v))
 
 
@@ -116,8 +122,7 @@ DERIV_TAIL = [
       tip="雜訊大時填 5、7、9…、15（Savitzky–Golay，沿微分的方向；notebook 的 smooth=15）"),
     P("edge_skip", "去掉每條掃描頭尾的點數", 0,
       tip="掃描起點、終點常有很大的假微分（例如 ±150 nA 處的尖峰），填 2–3 可去掉"),
-    P("positive_only", "只用正偏壓（快軸 > 0；色階也只看正的那半）", False,
-      tip="等同 notebook 的 log10 dV/dI positive I；Y 軸從 0 開始"),
+    side_param(),
 ]
 
 
@@ -150,8 +155,8 @@ def _deriv_map(fig, items, p, axis, order):
     S, F, D, dlabel, _ = derivative_view(v, p.get("smooth", 0), p.get("edge_skip", 0), axis, order)
     S, F, s_label, f_label, gnote = gate_arrays(v, S, F, p.get("gate_x"), bool(p.get("gate_other")),
                                                 it.info.exp_name)                  # 先微分（對 V_g）再換軸
-    if p.get("positive_only"):
-        D = np.where(F > 0, D, np.nan)
+    show, side_text, side_act = side_of(p, it, v)
+    D = side_mask(F, D, show)
     grid = grid_line(S, F, s_label, f_label)
     S_last = np.asarray(S)
     S, F, D, s_label, f_label, sw = _swap(p, S, F, D, s_label, f_label)
@@ -171,16 +176,16 @@ def _deriv_map(fig, items, p, axis, order):
                             zero_cut=_zero_cut(v, sw), under=under)
     _mark_last(fig, S_last, sw)
     _sym_ylim(fig, p, sw)
-    if p.get("positive_only") and fig.axes:
-        (fig.axes[0].set_xlim(left=0) if sw else fig.axes[0].set_ylim(bottom=0))
+    if fig.axes:
+        side_lim(fig.axes[0], show, sw)
     low = f"{int(under.sum())} 格的微分 ≤ 0（雜訊）取不了 log：色圖塗成最低的顏色、切線上空著" \
         if under is not None and under.any() else ""
     if s3:
         low += f"\n色階下限 = 雜訊的 3σ（{s3:.3g} {dlabel.rsplit('[', 1)[-1].split(']')[0]}），比這個小的都塗成最低的顏色；要看全部：色階範圍選「{RANGES[1]}」"
-    note = "\n".join(x for x in (grid, v.note, gnote, low) if x)
+    note = "\n".join(x for x in (side_text, grid, v.note, gnote, low) if x)
     return Result(text=f"run {it.run_id}  {it.info.mode_short}：{plain(dlabel.split(' (')[0])}\n{note}",
                   on_click=on_click, curves=getattr(on_click, "curve_info", None),
-                  hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=shift_actions(v),
+                  hint=CUT_HINT if on_click else "", cards=gate_cards(v, p), actions=side_act + shift_actions(v),
                   section_status=b0_status(v))
 
 
