@@ -2140,11 +2140,12 @@ def operate_widgets(root):
         for _ in range(3):
             root.update()
 
-    def click(w, x=None, y=None):
+    def click(w, x=None, y=None, tap=False):
         x, y = w.winfo_width() // 2 if x is None else x, w.winfo_height() // 2 if y is None else y
         for ev in ("<Enter>", "<Motion>", "<ButtonPress-1>", "<ButtonRelease-1>"):
             w.event_generate(ev, x=x, y=y)
-            root.update()
+            if not (tap and ev == "<ButtonPress-1>"):
+                root.update()
 
     def check(name, ok):
         if not ok:
@@ -2204,9 +2205,10 @@ def operate_widgets(root):
         w.pack()
         settle()
         x, h = w.winfo_width() - 10, w.winfo_height()
-        click(w, x, h // 4)
+        # 按下馬上放開（中間不處理別的事件）：上下鍵按住約 0.3 秒會自動連跳，電腦剛好卡一下就會多跳一格（v2.158.0 雲端兩台 Windows 7 → 6）
+        click(w, x, h // 4, tap=True)
         up = v.get()
-        click(w, x, 3 * h // 4)
+        click(w, x, 3 * h // 4, tap=True)
         check(f"數字的上下鍵（{up} → {v.get()}）", up == "6" and v.get() == "5")
         w.destroy()
         w = ttk.Notebook(top)
