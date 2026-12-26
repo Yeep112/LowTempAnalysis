@@ -2140,11 +2140,13 @@ def operate_widgets(root):
         for _ in range(3):
             root.update()
 
-    def click(w, x=None, y=None, tap=False):
+    def click(w, x=None, y=None, hold=False):
+        """按一下。按下、放開中間不處理別的事件：電腦剛好卡一下，會被當成按住不放（上下鍵、捲軸箭頭會自動連跳；v2.159.0 全部改成這樣）。
+        hold=True：中間先處理事件（下拉選單要先打開）。"""
         x, y = w.winfo_width() // 2 if x is None else x, w.winfo_height() // 2 if y is None else y
         for ev in ("<Enter>", "<Motion>", "<ButtonPress-1>", "<ButtonRelease-1>"):
             w.event_generate(ev, x=x, y=y)
-            if not (tap and ev == "<ButtonPress-1>"):
+            if hold or ev != "<ButtonPress-1>":
                 root.update()
 
     def check(name, ok):
@@ -2187,7 +2189,7 @@ def operate_widgets(root):
             w.pack()
             settle()
             w.focus_force()
-            w.event_generate("<Down>") if sys.platform == "darwin" else click(w, w.winfo_width() - 9)      # Mac 的下拉清單是系統的，用鍵盤打開
+            w.event_generate("<Down>") if sys.platform == "darwin" else click(w, w.winfo_width() - 9, hold=True)      # Mac 的下拉清單是系統的，用鍵盤打開
             settle()
             pd = root.tk.call("ttk::combobox::PopdownWindow", w._w)
             up = bool(int(root.tk.call("winfo", "ismapped", pd)))
@@ -2205,10 +2207,10 @@ def operate_widgets(root):
         w.pack()
         settle()
         x, h = w.winfo_width() - 10, w.winfo_height()
-        # 按下馬上放開（中間不處理別的事件）：上下鍵按住約 0.3 秒會自動連跳，電腦剛好卡一下就會多跳一格（v2.158.0 雲端兩台 Windows 7 → 6）
-        click(w, x, h // 4, tap=True)
+        # 上下鍵按住約 0.3 秒會自動連跳，電腦剛好卡一下就會多跳一格（v2.158.0 雲端兩台 Windows 7 → 6）
+        click(w, x, h // 4)
         up = v.get()
-        click(w, x, 3 * h // 4, tap=True)
+        click(w, x, 3 * h // 4)
         check(f"數字的上下鍵（{up} → {v.get()}）", up == "6" and v.get() == "5")
         w.destroy()
         w = ttk.Notebook(top)
@@ -4466,6 +4468,23 @@ def check_kink():
         kr2 = K.first_kink(xk, yr, 1)
         n_r += kr2 is not None and abs(kr2["x"] - 150) <= 3 * 0.8
     assert n_r >= 19, n_r
+    # v2.159.0：圓的轉折（RSJ）埋在雜訊裡，位置不能早幾格（以前早 2～7 格）；兩個靠近的折點取前面那個；圓角不能被當成兩個折點
+    e_r, e_t, e_c = [], [], []
+    for _ in range(20):
+        for order in (0, 1):
+            D_ = lambda v_, x_: v_ if order == 0 else np.gradient(v_, x_)       # noqa: E731
+            q_ = K.first_kink(x, D_(iv("rsj", 700, 520, 4.0), x), 1, order)
+            e_r.append(abs(q_["x"] - 700) / 2)
+            f_ = np.where(xk > 150.4, 0.6 * (xk - 150.4), 0) + np.where(xk > 162.4, 1.2 * (xk - 162.4), 0)
+            q_ = K.first_kink(xk, D_(f_ + rng.normal(0, 0.2, xk.size), xk), 1, order)
+            e_t.append(abs(q_["x"] - 150.4) / 0.8)
+            q_ = K.first_kink(xk, D_(0.9 * 3.2 * np.log1p(np.exp((xk - 150.4) / 3.2)) + rng.normal(0, 0.2, xk.size), xk), 1, order)
+            e_c.append(0 if q_ is None else abs(q_["x"] - 150.4) / 0.8)
+    assert np.mean(np.array(e_r) <= 1.01) >= 0.95, e_r
+    assert np.mean(np.array(e_t) <= 2.01) >= 0.75, e_t
+    assert np.max(e_c) <= 5, e_c
+    kr3 = K.first_kink(x, 50 * np.tanh(x / 60) + rng.normal(0, 0.05, x.size), 1, rounded=True)     # 「很圓的也標」：彎得最厲害的附近
+    assert kr3 is not None and 20 <= kr3["x"] <= 80, kr3
     # 「只算夠大的」而這一邊只有一個：看它自己變多少（v2.158.0；以前只和同一邊最大的比，只有一個就永遠算大）
     for big, f_ in ((False, x + np.where(x > 500, 0.1 * (x - 500), 0)), (True, np.where(x > 500, 0.5 * (x - 500), 0)),
                     (True, 0.1 * x + np.where(x > 500, 300.0, 0))):
@@ -10696,7 +10715,34 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _a56 = app.current[app.category]
             _n56 = len(app.result.on_click.get_cuts())
             assert _n56 >= 1 and app._kink_ok and [b_[0] for b_ in app._aux_buttons()].count("轉折點") == 1 and not _KM56.is_on(app)
-            assert not any(b_[0].startswith("再處理") for b_ in app._aux_buttons())
+            # v2.159.0：切線也能再處理：現在的、之後加的、拿掉之後都對；色圖不變
+            from .gui import postproc as _PP59
+            _oc59 = app.result.on_click
+            assert "再處理 ▾" in [b_[0] for b_ in app._aux_buttons()] and hasattr(_oc59, "set_post")
+            _ax59 = _KM56.cut_axes(app, app.fig)[0]
+            _z59 = {str(l_.get_label()): (np.array(l_.get_xdata(orig=True), float), np.array(l_.lta_raw, float)) for l_ in _KM56.data_lines(_ax59)}
+            _yl59 = _ax59.get_ylabel()
+            _PP59.set_chain(app, ["diff"])
+            _plot_done()
+            _ax59 = _KM56.cut_axes(app, app.fig)[0]
+            assert _ax59._lta_post == ("diff",) and _ax59.get_ylabel() != _yl59 and _ax59.get_ylabel().startswith("d"), _ax59.get_ylabel()
+            for l_ in _KM56.data_lines(_ax59):
+                assert np.allclose(l_.lta_raw, _PP59.diff(*_z59[str(l_.get_label())]), equal_nan=True), l_.get_label()
+            assert "再處理：" in app.result.text and any(k_.startswith("再處理（") and v_[0][1] == "cut" for k_, v_ in app.result.export.items())
+            _c59 = list(app.result.on_click.get_cuts())
+            app.result.on_click.set_cuts(_c59 + [_c59[0] + 1e9])              # 之後加的切線（最邊邊那條）也要是處理過的
+            _new59 = _KM56.data_lines(_ax59)[-1]
+            app.result.on_click.set_post(None)
+            _raw59 = np.array(_new59.lta_raw, float)
+            app.result.on_click.set_post(lambda x_, y_: _PP59.run_chain(x_, y_, ["diff"]), "d")
+            assert np.allclose(_new59.lta_raw, _PP59.diff(np.asarray(_new59.get_xdata(orig=True), float), _raw59), equal_nan=True)
+            app.result.on_click.set_cuts(_c59)
+            _PP59.clear(app)
+            _plot_done()
+            _ax59 = _KM56.cut_axes(app, app.fig)[0]
+            assert _ax59.get_ylabel() == _yl59 and "再處理：" not in app.result.text and getattr(_ax59, "_lta_post", None) is None
+            for l_ in _KM56.data_lines(_ax59):
+                assert np.allclose(l_.lta_raw, _z59[str(l_.get_label())][1], equal_nan=True)
             app.toggle_kink(True)
             _plot_done()
             assert len({r_["sub"] for r_ in app._kinks}) == _n56 and all(r_["sub"] and r_["key"].endswith(_KM56.SEP_SUB + r_["sub"]) for r_ in app._kinks)
@@ -13797,6 +13843,37 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.features.select(_D49.NAME)
             _plot_done()
             assert _PP56.chain_of(app) == ["diff"]
+            # v2.159.0：再處理後的 Y 範圍分開記：設了只用在這種再處理，拿掉就回到原本的；X 照舊共用；再套上去又回來
+            _y0 = tuple(app._primary_axes(app.fig)[0].get_ylim())
+            app._range_ax_idx = 0
+            app._refresh_range_row(_a55, live=True)
+            _lim59 = (round(_y0[0] - 7.0, 3), round(_y0[1] + 9.0, 3))
+            app.range_vars[("y", "lo")].set(str(_lim59[0]))
+            app.range_vars[("y", "hi")].set(str(_lim59[1]))
+            app._set_range_from_row()
+            _plot_done()
+            assert np.allclose(app._primary_axes(app.fig)[0].get_ylim(), _lim59), app._primary_axes(app.fig)[0].get_ylim()
+            _st59 = app.range_fixed(_a55)["0"]
+            assert "ylim@diff" in _st59 and "ylim" not in _st59, _st59
+            _PP56.pop(app)
+            _plot_done()
+            assert not np.allclose(app._primary_axes(app.fig)[0].get_ylim(), _lim59), "拿掉再處理：不能用再處理的 Y 範圍"
+            _PP56.add(app, "diff")
+            _plot_done()
+            assert np.allclose(app._primary_axes(app.fig)[0].get_ylim(), _lim59), "再套上同一種：記得"
+            app._set_range_from_row(clear=True)
+            _plot_done()
+            assert not (app.range_fixed(_a55).get("0") or {}).get("ylim@diff")
+            # v2.159.0：「很圓的也標」開關（右鍵、一鍵）
+            _m59 = next(m_ for m_ in _mk55() if m_._lta_kink == (_rid55, 1))
+            _r59 = next(f_ for t_, f_ in _m59.lta_drag.menu if "很圓的也標" in t_)
+            app._drag_write(_m59.lta_drag, _r59(app._current_item_text(_KM55.KEY, _rid55)))
+            _plot_done()
+            assert _KM55.rounded(app) and not app.per_run.get(_a55.store_key, {}).get(_KM55.KEY)
+            assert any("只標看得出折點的" in t_ for t_, _f in next(iter(_mk55())).lta_drag.menu)
+            _KM55.set_rounded(app, False)
+            app.gui_settings.pop("kink_round", None)
+            _plot_done()
             _PP56.pop(app)
             _plot_done()
             assert _PP56.chain_of(app) == [] and app.gui_settings["post"] == {} and app._primary_axes(app.fig)[0].get_ylabel() == _yl56

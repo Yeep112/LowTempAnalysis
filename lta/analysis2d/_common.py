@@ -1364,13 +1364,18 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
 
     X_axis = X[:, 0]
     state = {"lines": [], "marks": [], "xs": [], "n": 0, "sel": None, "offs": [], "step": 0.0,
-             "slopes": [], "slope_arts": [], "sdrag": None}
+             "slopes": [], "slope_arts": [], "sdrag": None, "post": None, "zl": zl}
     palette = colormaps["tab10"]
     ax_cut.set_xlabel(yl)
     ax_cut.set_ylabel(zl)
 
     def folded():
         return not ax_cut.get_visible()
+
+    def cut_z(i):
+        """第 i 條切線的值；有「再處理」（v2.159.0：再微分、log…）就先套上去。色圖本身不變。"""
+        z = np.asarray(Z[i], float)
+        return np.asarray(state["post"](np.asarray(Y[i], float), z), float) if state["post"] else z
 
     def restack():
         """右邊好幾條切線：自動等距（剛好不重疊）或照逐條平移的設定往上移。"""
@@ -1380,7 +1385,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             for ln in lines:
                 ln.set_ydata(ln.lta_raw)
                 ln.lta_offset = 0.0
-            ax_cut.set_ylabel(zl)
+            ax_cut.set_ylabel(state["zl"])
             return
         from ..core import stacking
         offs, used = stacking.stack([ln.lta_raw for ln in lines], 0.0, stack.get("step", 0.0),
@@ -1390,17 +1395,17 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             ln.lta_offset = o
         state["offs"], state["step"] = offs, used
         if any(offs):
-            name, _, u = zl.partition(" (")
-            ax_cut.set_ylabel(f"{name} + shift ({u}" if u else f"{zl} + shift")
+            name, _, u = state["zl"].partition(" (")
+            ax_cut.set_ylabel(f"{name} + shift ({u}" if u else f"{state['zl']} + shift")
         else:
-            ax_cut.set_ylabel(zl)
+            ax_cut.set_ylabel(state["zl"])
 
     def add_cut(x):
         i = int(np.argmin(np.abs(X_axis - x)))
         c = palette(state["n"] % 10)
         state["n"] += 1
-        ln, = ax_cut.plot(Y[i], Z[i], color=c, lw=1.3, label=f"{X_axis[i]:+.4g}")
-        ln.lta_raw = np.asarray(Z[i], float)
+        ln, = ax_cut.plot(Y[i], cut_z(i), color=c, lw=1.3, label=f"{X_axis[i]:+.4g}")
+        ln.lta_raw = cut_z(i)
         state["lines"].append(ln)
         restack()
         state["xs"].append(float(X_axis[i]))
@@ -1483,8 +1488,8 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         state["marks"][k].set_xdata([X_axis[i], X_axis[i]])
         state["xs"][k] = float(X_axis[i])
         ln = state["lines"][k]
-        ln.lta_raw = np.asarray(Z[i], float)
-        ln.set_data(Y[i], Z[i] + getattr(ln, "lta_offset", 0.0))   # 拖曳中先用原本的平移，放開再重新等距
+        ln.lta_raw = cut_z(i)
+        ln.set_data(Y[i], ln.lta_raw + getattr(ln, "lta_offset", 0.0))   # 拖曳中先用原本的平移，放開再重新等距
         ln.set_label(f"{X_axis[i]:+.4g}")
 
     # ---- 只重畫切線面板：色圖畫一次存成背景，之後加 / 移 / 清切線都只重畫右邊那張和標記線
@@ -1605,6 +1610,8 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         prof = None
         if abs(y1 - y0) > 1e-12 * max(abs(y0), abs(y1), 1):
             fy, fz = profile(x0, y0, x1, y1)
+            if state["post"]:
+                fz = state["post"](fy, fz)
             prof, = ax_cut.plot(fy, fz, ls=(0, (5, 2)), color="0.25", lw=1.2, label=f"斜線 #{k + 1}")
         state["slopes"].append(dict(x0=float(x0), y0=float(y0), x1=float(x1), y1=float(y1), m=float(m), t=float(t),
                                     note=note, unit=s_unit, xl=xl, yl=yl))
@@ -1807,6 +1814,22 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             except (TypeError, ValueError):
                 pass
 
+    def set_post(fn=None, label=None):
+        """切線圖的再處理（v2.159.0）：fn(x, y) → 新的 y（None = 拿掉）、label = 新的 Y 軸名稱。現在的切線、之後加的、拖的都套。"""
+        state["post"], state["zl"] = fn, (label or zl) if fn else zl
+        for ln, x in zip(state["lines"], state["xs"]):
+            ln.lta_raw = cut_z(int(np.argmin(np.abs(X_axis - x))))
+            ln.set_ydata(ln.lta_raw + getattr(ln, "lta_offset", 0.0))
+        for sl, (_a, _t, prof) in zip(state["slopes"], state["slope_arts"]):
+            if prof is not None:
+                fy, fz = profile(sl["x0"], sl["y0"], sl["x1"], sl["y1"])
+                prof.set_data(fy, fn(fy, fz) if fn else fz)
+        restack()
+        ax_cut.relim()
+        ax_cut.autoscale_view()
+
+    on_mouse.set_post = set_post
+    on_mouse.cut_labels = (yl, zl)
     on_mouse.full_events = True        # 介面會把按下、移動、放開都交給它
     on_mouse.drag_ax = ax
     on_mouse.get_cuts = lambda: list(state["xs"])

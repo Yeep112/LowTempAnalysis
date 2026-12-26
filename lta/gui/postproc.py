@@ -145,7 +145,11 @@ def chain_text(chain, xname="X"):
 
 # ---------------------------------------------------------------- 開關
 def available(a):
-    return a is not None and a.category == "1D" and a.func.__module__.rsplit(".", 1)[-1] not in SKIP
+    """1D：除了 SKIP。2D（v2.159.0）：色圖 + 點擊切線的那兩個（只處理右邊的切線，色圖不變）。"""
+    if a is None:
+        return False
+    mod = a.func.__module__.rsplit(".", 1)[-1]
+    return mod == "color_map" if a.category == "2D" else a.category == "1D" and mod not in SKIP
 
 
 def chain_of(app, a=None):
@@ -160,7 +164,7 @@ def chain_of(app, a=None):
 def set_chain(app, chain, a=None):
     a = a or app.current.get(app.category)
     if not available(a):
-        app.status("這個功能的圖不能再處理（2D、FFT / 直方圖、Ic vs T、電阻 vs T、TLM：圖上不是掃出來的曲線）", "info")
+        app.status("這個功能的圖不能再處理（沒有切線圖的 2D、FFT / 直方圖、Ic vs T、電阻 vs T、TLM：圖上不是掃出來的曲線）", "info")
         return []
     chain = [c for c in chain if c in STEPS][:MAX_STEPS]
     d = dict(app.gui_settings.get("post") or {})
@@ -198,7 +202,8 @@ def clear(app):
 def xname_now(app):
     """現在這張圖的橫軸叫什麼（「I」）：選單、狀態列寫「d/dI」比「d/dX」清楚。看不出來 = X。"""
     try:
-        ax = next(ax for ax in app._primary_axes(app.fig) if not getattr(ax, "_lta_cutpanel", False))
+        a = app.current.get(app.category)
+        ax = next(ax for ax in (KM.target_axes(app, a, app.fig) if a is not None else []))
     except StopIteration:
         return "X"
     return KM.split_label(KM._xlabel(ax, app.fig))[0] or "X"
@@ -246,6 +251,8 @@ def aux_items(app):
     a = app.current.get(app.category)
     if not available(a) or getattr(app, "raw_mode", False):
         return []
+    if a.category == "2D" and not KM.cut_axes(app, app.fig):
+        return []
     now = chain_of(app, a)
     text = ("再處理：" + "→".join(STEPS[c][1] for c in now) + " ▾") if now else "再處理 ▾"
     return [("post", text, TIP, bool(now), lambda: menu(app))]
@@ -258,6 +265,32 @@ def _vertical(ln):
     return len(x) >= 2 and np.ptp(x) == 0
 
 
+def _apply_cuts(app, chain, items, res, fig, note):
+    """2D：交給切線圖自己套（之後點色圖加的、拖的切線也會是處理過的）。回傳改了幾條。"""
+    oc = getattr(res, "on_click", None)
+    ax = next((ax for ax in fig.axes if getattr(ax, "_lta_cutpanel", False)), None)
+    if ax is None or not hasattr(oc, "set_post"):
+        return 0
+    xl, yl = oc.cut_labels
+    new = relabel(yl, xl, chain)
+    oc.set_post(lambda x, y: run_chain(x, y, chain), new)
+    ax._lta_post = tuple(chain)
+    if "log" not in chain and "abs" not in chain:
+        ax._lta_post_order = min(2, K.order_of(yl) + chain.count("diff"))
+    lines = KM.data_lines(ax)
+    if note and lines:
+        res.text = (res.text + "\n\n" if res.text else "") + (
+            f"再處理：{chain_text(chain, KM.split_label(str(xl).replace('$', ''))[0] or 'X')}　→ 右邊切線的 Y 軸現在是 {new}\n"
+            "　　色圖不變；之後點色圖加的、拖的切線也會照這樣處理")
+        rid = items[0].run_id if items else 0
+        rows = [[rid, str(ln.get_label()), float(p), float(q)] for ln in lines
+                for p, q in zip(*(np.asarray(v, float) for v in (ln.get_xdata(orig=True), ln.lta_raw if hasattr(ln, "lta_raw") else ln.get_ydata(orig=True))))
+                if np.isfinite(p) and np.isfinite(q)]
+        if rows:
+            res.export["再處理（" + "→".join(STEPS[c][1] for c in chain) + "）"] = (["run_id", "cut", str(xl).replace("$", ""), new], rows)
+    return len(lines)
+
+
 def apply(app, a, items, res=None, fig=None):
     """畫好之後、標 ◆ 轉折點之前叫。回傳 (改了幾條線, 藏了幾個這個功能自己的記號)。"""
     main = fig is None
@@ -267,6 +300,11 @@ def apply(app, a, items, res=None, fig=None):
         app._post_done = (0, 0)
     if not chain:
         return 0, 0
+    if a.category == "2D":
+        n = _apply_cuts(app, chain, items, res, fig, note=main)
+        if main:
+            app._post_done = (n, 0)
+        return n, 0
     axes = [ax for ax in app._primary_axes(fig) if not getattr(ax, "_lta_cutpanel", False)]
     n_lines = n_hidden = 0
     rows, head = [], None

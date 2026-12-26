@@ -139,6 +139,20 @@ def settings(app):
     return need, frac
 
 
+def rounded(app):
+    """「很圓的也標」開著沒（所有功能共用；預設關）。"""
+    return bool(app.gui_settings.get("kink_round", False))
+
+
+def set_rounded(app, on):
+    """整段慢慢彎、看不出折點的要不要也標（v2.159.0）：溫度高、真的轉折變圓的那幾筆用。"""
+    app.gui_settings["kink_round"] = bool(on)
+    ST.save_settings(app.gui_settings)
+    app.status("◆ 轉折點：很圓、整段慢慢彎的也標（標在彎得最厲害的地方，數字前面是「≈」）" if on
+               else "◆ 轉折點：只標看得出折點的（整段慢慢彎的不標）", "ok")
+    app._schedule_plot(delay=30)
+
+
 def tune(app, need=None, frac=None):
     """改「要多明顯才算」（所有功能共用）；記住。"""
     if need is not None:
@@ -322,7 +336,7 @@ def find(app, a, items, fig):
                     rec["x"] = manual[side]
                 else:
                     bends = []
-                    rec["found"] = K.first_kink(x, y, side, order, need=need, frac=frac, bends=bends)
+                    rec["found"] = K.first_kink(x, y, side, order, need=need, frac=frac, bends=bends, rounded=rounded(app))
                     rec["bend"] = bool(bends) and rec["found"] is None     # 這一邊有彎，但是整段慢慢彎、沒有折點 → 沒標（v2.158.0）
                     rec["x"] = rec["found"]["x"] if rec["found"] else None
                 if rec["x"] is None and not rec["hidden"] and not ((x[np.isfinite(x)] * side) > 0).any():
@@ -345,6 +359,10 @@ def _menu(app, rec, need, frac):
         menu.append((f"前面比較小的也算（現在：至少要有那一邊最大的 {frac:.0%}）", lambda old: tune(app, frac=0.0) or old))
     else:
         menu.append((f"只算夠大的：至少要有那一邊最大的 {BIG:.0%}（只有一個時：斜率或高度要變三成以上）", lambda old: tune(app, frac=BIG) or old))
+    if rounded(app):
+        menu.append(("只標看得出折點的（現在：很圓、慢慢彎的也標）", lambda old: set_rounded(app, False) or old))
+    else:
+        menu.append(("很圓的也標（整段慢慢彎、看不出折點的）", lambda old: set_rounded(app, True) or old))
     return menu
 
 
@@ -434,7 +452,7 @@ def report(app, a, recs, res):
     missing = sum(1 for r in recs if r["x"] is None and not r["hidden"])
     bent = sum(1 for r in recs if r["x"] is None and not r["hidden"] and r.get("bend"))
     if bent:
-        lines.append(f"　　{bent} 處是整段慢慢彎的（平滑曲線比「一個折點」更合），看不出從哪一點開始，所以沒標；要標就按「◆ 點一下指定」")
+        lines.append(f"　　{bent} 處是整段慢慢彎的（平滑曲線比「一個折點」更合），看不出從哪一點開始，所以沒標；要標就按「很圓的也標」，或「◆ 點一下指定」自己點")
     if missing > bent:
         lines.append(f"　　{missing - bent} 處沒找到夠明顯的：按「◆ 點一下指定」自己點，或在任何一個 ◆ 上按右鍵「找得更敏感」")
     if not recs:
@@ -445,6 +463,8 @@ def report(app, a, recs, res):
     acts = list(getattr(res, "actions", None) or [])
     if recs:
         acts.append((f"◆ 點一下指定{KEY}" + (f"（{missing} 處沒找到）" if missing else ""), arm))
+    if bent:
+        acts.append((f"◆ 很圓的也標（{bent} 處）", lambda app_: set_rounded(app_, True)))
     if not cuts and len({r["run"] for r in recs if r["x"] is not None and not r["hidden"]}) >= 2:
         acts.append((f"📈 {KEY}對溫度／閘極", open_vs))
     if cuts and len({r["sub"] for r in recs if r["x"] is not None and not r["hidden"]}) >= 2:

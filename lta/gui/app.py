@@ -2296,14 +2296,21 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """「套到同類」設定的範圍：{軸名稱（例如 'B⊥ (μT)'）: [下限, 上限]}，所有功能裡同樣軸名稱的圖都用（存在這個資料庫）。"""
         return self._view.setdefault("shared_ranges", {}) if isinstance(getattr(self, "_view", None), dict) else {}
 
+    @staticmethod
+    def _ykey(ax):
+        """記住 Y 範圍用的名字（v2.159.0）：再處理過的圖 Y 是別的量，和原本的分開記（"ylim@diff→log"）；拿掉再處理就用回原本的。"""
+        post = getattr(ax, "_lta_post", None)
+        return "ylim@" + "→".join(post) if post else "ylim"
+
     def _effective_lims(self, a, k, ax):
         """一張子圖實際要用的範圍：這個功能自己設定的 > 同類（依軸名稱）> 自動。回傳 {"xlim": (值, 來源), …}。"""
         own = ((self.labels.get(a.name) or {}).get("axes") or {}).get(str(k), {})
         shared = self._shared_ranges()
         out = {}
         for key, getlab in (("xlim", ax.get_xlabel), ("ylim", ax.get_ylabel)):
-            if own.get(key) and self._parse_lim(own.get(key)) != [None, None]:
-                out[key] = (own[key], "own")
+            mine = self._ykey(ax) if key == "ylim" else key
+            if own.get(mine) and self._parse_lim(own.get(mine)) != [None, None]:
+                out[key] = (own[mine], "own")
             else:
                 try:
                     lab = getlab().strip()
@@ -2323,8 +2330,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if ax in cbars:
                 continue
             d = {key: val for key, (val, _src) in self._effective_lims(a, k, ax).items()}
-            if getattr(ax, "_lta_post", None):               # v2.156.0：再處理過的圖，Y 已經是別的量，記住的 Y 範圍不套
-                d.pop("ylim", None)
             if not d:
                 continue
             for key, setter in (("xlim", ax.set_xlim), ("ylim", ax.set_ylim)):
@@ -2410,7 +2415,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._range_auto = {}
         self._range_from_shared = {k[0] for k, (_v, src) in eff.items() if src == "shared"}
         for axis in ("x", "y"):
-            fixed = self._parse_lim((eff.get(axis + "lim") or (d.get(axis + "lim"), ""))[0])
+            store = self._ykey(ax) if axis == "y" and ax is not None else axis + "lim"
+            fixed = self._parse_lim((eff.get(axis + "lim") or (d.get(store), ""))[0])
             cur = None
             if ax is not None:
                 try:
@@ -2490,8 +2496,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                         self.status(f"「{lab}」的同類範圍也取消了", "info")
         d = self.labels.setdefault(a.name, {}).setdefault("axes", {}).setdefault(idx, {})
         changed = []
+        axes_ = self._label_axes(self.fig)
+        ykey = self._ykey(axes_[int(idx)]) if int(idx) < len(axes_) else "ylim"
         for axis in ("x", "y"):
-            old = self._parse_lim(d.get(axis + "lim"))
+            store = ykey if axis == "y" else "xlim"
+            old = self._parse_lim(d.get(store))
             lim = []
             for j, end in enumerate(("lo", "hi")):
                 key = (axis, end)
@@ -2510,9 +2519,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self.status(f"{axis.upper()} 的兩端一樣（{lim[0]:g}），看不到東西：改一下", "warn")
                 return
             if lim == [None, None]:
-                d.pop(axis + "lim", None)
+                d.pop(store, None)
             else:
-                d[axis + "lim"] = lim
+                d[store] = lim
             if lim != old:
                 changed.append(axis.upper())
         if not d:
@@ -3097,7 +3106,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if hasattr(ax, "get_zlabel"):
                 keys = keys + (("zlabel", "Z 標籤"),)
             if ax not in cbars:
-                for key, lab, cur in (("xlim", "X 範圍", ax.get_xlim()), ("ylim", "Y 範圍", ax.get_ylim())):
+                for key, lab, cur in (("xlim", "X 範圍", ax.get_xlim()), (self._ykey(ax), "Y 範圍", ax.get_ylim())):
                     lo, hi = self._parse_lim(saved_axes.get(str(k), {}).get(key))
                     fr = tk.Frame(body, bg=T.CARD)
                     tk.Label(body, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=row, column=0, sticky="w", padx=(12, 0))
@@ -3146,6 +3155,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._set_label_scope(scope)
             old = ov.get("axes") or {}
             ranges, texts = {}, {}
+            for i, d in old.items():                      # 別種再處理記的 Y 範圍（這個視窗沒有列出來的）留著
+                for kk, vv in d.items():
+                    if kk.startswith("ylim") and (int(i), kk) not in entries:
+                        ranges.setdefault(i, {})[kk] = vv
             for (k, key), var in entries.items():
                 if isinstance(var, tuple):
                     lim = self._parse_lim([var[0].get().strip(), var[1].get().strip()])
@@ -4545,7 +4558,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _general_badge(self):
         """通用設定那一列收起來時，有改過的值（座標範圍、Y log、平移）就在按鈕上加一個點提醒。"""
         try:
-            if any(d.get("xlim") or d.get("ylim") for d in self.range_fixed().values()):
+            if any(v and kk.startswith(("xlim", "ylim")) for d in self.range_fixed().values() for kk, v in d.items()):
                 return True
             if bool(self.gen_vars["ylog"].get()):
                 return True

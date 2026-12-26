@@ -259,6 +259,77 @@ def _arc_score(xi, v, c, lo, hi, step=False):
     return len(t) * float(np.log(bent / arc))
 
 
+REFINE_W = 40                                                # 微調緩的轉折時兩邊各看幾點
+TWO_APART = 15                                               # 兩個折點至少要隔這麼多格才分得開（更近的和「圓角」長得一樣）
+
+
+def _refine(xi, v, c, lo, hi):
+    """緩的轉折（by = "fit"）認出來之後的兩個修正（v2.159.0），回傳新的位置（xi 的第幾點）或 None：
+    1. 兩個折點靠得近時，斜率差最大的是後面那個 → 「兩個折點」比「一個折點」明顯合、而且隔 15 格以上，就用前面那個。
+    2. 圓的轉折（RSJ：V ∝ √(I² − Ic²)，剛離開平台時像平方根）→ 兩段直線的交點會早幾格；平方根的形狀明顯比較合就用它的起點。
+    都是最小平方；先把常數、直線投影掉，剩下的用公式一次算完所有候選，不用一個一個擬合。"""
+    lo, hi = max(int(lo), c - REFINE_W, 0), min(int(hi), c + REFINE_W + 1, len(xi))
+    n, cc = hi - lo, c - lo
+    if cc < 8 or n - cc < 10:
+        return None
+    x, y = xi[lo:hi], v[lo:hi]
+    half = 0.5 * float(np.ptp(x))
+    if not half > 0 or not np.isfinite(y).all():
+        return None
+    t = (x - x.mean()) / half
+    base, _r = np.linalg.qr(np.column_stack([np.ones(n), t]))
+
+    def out(M):
+        return M - base @ (base.T @ M)
+    r = out(y - y.mean())
+    yy = float(r @ r)
+    if not yy > 0:
+        return None
+    knee = np.maximum(t[:, None] - t[None, :], 0.0)          # 第 j 欄：折點在第 j 點
+    Q, R = out(knee), out(np.sqrt(knee))
+    b = Q.T @ r
+    qq = np.einsum("ij,ij->j", Q, Q)
+    tiny = 1e-20 * yy + 1e-300
+
+    def pair(b1, g11, b2, g22, g12):
+        """兩個基底一起擬合之後剩下的平方和。"""
+        det = g11 * g22 - g12 * g12
+        with np.errstate(divide="ignore", invalid="ignore"):
+            gain = (b1 * b1 * g22 - 2 * b1 * b2 * g12 + b2 * b2 * g11) / det
+        return np.where(det > 1e-12 * g11 * g22, yy - gain, yy)
+    one = np.arange(max(cc - 6, 4), min(cc + 7, n - 4))
+    if not len(one):
+        return None
+    s_one = max(float((yy - b[one] ** 2 / qq[one]).min()), 0.0) + tiny
+    late = np.arange(max(cc - 4, 4 + TWO_APART), min(cc + 5, n - 4))
+    early = np.arange(4, cc)
+    if len(late) and len(early):
+        G = Q[:, early].T @ Q[:, late]
+        s2 = pair(b[early][:, None], qq[early][:, None], b[late][None, :], qq[late][None, :], G)
+        s2 = np.where(late[None, :] - early[:, None] >= TWO_APART, s2, yy)
+        k = np.unravel_index(int(np.argmin(s2)), s2.shape)
+        s_two = max(float(s2[k]), 0.0) + tiny
+        # 圓角（斜率從 i 到 j 慢慢換過去）也很像「i、j 各折一次」→ 同一段再和圓角比，明顯比圓角還像兩個折點才算
+        if n * np.log(s_two / s_one) < -60.0:
+            C = np.cumsum(np.cumsum(np.pad(Q.T @ Q, ((1, 0), (1, 0))), axis=0), axis=1)
+            cb = np.concatenate([[0.0], np.cumsum(b)])
+            i, j = np.triu_indices(n - 7, 2)
+            i, j = i + 4, j + 4
+            num = cb[j] - cb[i]
+            den = C[j, j] - C[i, j] - C[j, i] + C[i, i]
+            s_round = max(float((yy - num * num / np.maximum(den, 1e-300)).min()), 0.0) + tiny
+            if n * np.log(s_two / s_round) < -20.0:
+                return lo + int(early[k[0]])
+    root = np.arange(max(cc - 12, 4), min(cc + 18, n - 6))
+    if len(root):
+        g12 = np.einsum("ij,ij->j", Q[:, root], R[:, root])
+        s3 = pair(b[root], qq[root], (R.T @ r)[root], np.einsum("ij,ij->j", R[:, root], R[:, root]), g12)
+        k = int(np.argmin(s3))
+        if root[k] >= cc + 1 and n * np.log((max(float(s3[k]), 0.0) + tiny) / s_one) < -20.0:
+            return lo + int(root[k])                         # 只往外修：圓角（往裡修）不是這種形狀
+    return None
+
+
 def _zscore(v, ok, floor):
     """和這一邊自己平常的起伏比，高出幾倍（1.4826 × MAD 當 1 倍；整條都彎的曲線，「平常的起伏」就大，不會到處都算轉折）。"""
     good = ok & np.isfinite(v)
@@ -273,9 +344,10 @@ def _zscore(v, ok, floor):
     return z
 
 
-def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0, bends=None):
+def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0, bends=None, rounded=False):
     """從 x0 往 side（+1 / −1）那一邊走，第一個夠明顯的轉折的起跳點。回傳 dict 或 None：
-    （bends：給一個 list → 因為「慢慢彎、沒有折點」所以跳過的位置會加進去，畫面上說明用）
+    （rounded=True：整段慢慢彎、沒有折點的也標（v2.159.0，右鍵「很圓的也標」）；
+    bends：給一個 list → 因為「慢慢彎、沒有折點」所以跳過的位置會加進去，畫面上說明用）
     x, y：起跳點；mid：那個轉折的中心；how：起跳點怎麼定的——"sharp" 逐點、"band" 平台直線（雜訊大）、
     "fit" 兩段直線斜率差最大的地方（緩的轉折）、"mid" 只知道大概在哪（最不準）；sharp = (how == "sharp")；by：是哪一種找法認出來的——"curv" 平滑後 |d²| 的峰（跳變、尖的轉折）、
     "fit" 兩邊各擬合一條直線的斜率差 / 高度差（緩的轉折；v2.157.0）；
@@ -347,12 +419,26 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0, bend
         cut = np.flatnonzero(np.diff(where_c) > gap) + 1
         runs = [(int(q[0]), int(q[-1])) for q in np.split(where_c, cut)]
 
+    def clear_of_others(c):
+        """c 附近可以拿來擬合的範圍：不跨進別片 |d²| 的峰。"""
+        return (max([b_ + edge for _a, b_ in runs if b_ < c - edge], default=0),
+                min([a_ - edge for a_, _b in runs if a_ > c + edge], default=len(xi)))
+
+    def step_at(c, reach):
+        """c 附近（±reach 點）是台階（兩條線中間差一截）而不是折線？→ 高度差最大的那一點；是折線 = None。"""
+        nb = np.arange(max(c - reach, 0), min(c + reach + 1, len(xi)))
+        nb = nb[np.isfinite(D[nb])]
+        if not len(nb):
+            return c
+        k = int(nb[np.argmax(np.abs(J[nb]))])
+        return None if abs(J[k]) < 0.5 * float(np.abs(D[nb]).max()) * L * step else k
+
     def smooth_bend(c, step=False):
         """中心在 c 的那個，其實是整段慢慢彎（沒有折點）？比的那一段不跨進前後別的轉折（別片 |d²| 的峰）。
         平滑的曲線雜訊很小時，|d²| 是一大片連在一起：c 自己在的那一片不算「別的」。"""
-        lo = max([b_ + edge for _a, b_ in runs if b_ < c - edge], default=0)
-        hi = min([a_ - edge for a_, _b in runs if a_ > c + edge], default=len(xi))
-        score = _arc_score(xi, vv, c, lo, hi, step)
+        if rounded:
+            return False
+        score = _arc_score(xi, vv, c, *clear_of_others(c), step)
         if score is None or score <= ARC_SCORE:
             return False
         if bends is not None:
@@ -406,6 +492,15 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0, bend
             xk, how = float(np.sum(wl * xi[lead]) / np.sum(wl)), "mid"
             k_lead, k_end, by, strength, base = lead[0], gc[-1], "curv", sc, noise
             xsh = sharp_in(lead[0] - edge, lead[-1] + edge)
+            # v2.159.0：抓到的可能是「兩個靠近的折點」裡後面比較尖的那個 → 前面還有一個就改標前面的。
+            # 只在這裡是折線（兩條線接得起來）時才看；跳變（兩條線中間差一截）完全不走這一段
+            c2 = int(gc[int(np.argmax(a[gc]))])
+            if step_at(c2, edge) is None:
+                c1 = _refine(xi, vv, c2, *clear_of_others(c2))
+                if c1 is not None and c1 <= c2 - TWO_APART + edge:
+                    by, strength, base = "fit", float(zt[c1]), 1.0
+                    mid = float(xi[c1])
+                    xsh = mid
         else:                                                # 緩的轉折：只有兩段直線那個找法認得出來
             c0 = g[int(np.argmax(zt[g]))]                    # 斜率差最大的地方 ≈ 轉折本身（窗一邊全在裡面、一邊全在外面）
             if small_alone(c0):
@@ -414,11 +509,14 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0, bend
                 continue
             mid = float(xi[c0])
             # 位置就用它：編的緩轉折實測（雜訊 0.2～0.8，各 200 條）比「平台直線」準——雜訊 0.4 時 92 %～96 % 在 1 格以內（平台直線 66 %～79 %）
-            xk, how = mid, "fit"
+            c1 = step_at(c0, L)                              # 小台階（兩條線中間差一截）：高度差最大的地方；折線才用 _refine
+            if c1 is None:
+                c1 = _refine(xi, vv, c0, *clear_of_others(c0))
+            xk, how = float(xi[c1 if c1 is not None else c0]), "fit"
             k_lead, k_end, by, strength, base = c0, c0, "fit", float(zt[c0]), 1.0
             xsh = sharp_in(c0 - edge, c0 + edge)
         if xsh is not None:
-            xk, how = xsh, "sharp"
+            xk, how = xsh, ("fit" if by == "fit" and xsh == mid else "sharp")
         elif by == "curv":
             # 畫的是 V：折線的交點；畫的是 dV/dI（或 d² 積分一次）：直接看台階，不積分回 V（積分會把雜訊累積成慢慢飄的假訊號）
             xb = _band_onset(xi, wv, ui, k_lead, k_end, edge, step=o >= 1)
