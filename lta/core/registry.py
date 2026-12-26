@@ -164,6 +164,7 @@ class Result:
     section_status: dict = field(default_factory=dict)  # 參數區小標題右邊的狀態：{區名: 文字}，例如 B₀ 自動 / 手動 / 只掃一邊
     step_marks: list = field(default_factory=list)  # v2.68.0 步驟列真的做完：["① 描邊", ("② 檢查", run_id) = 看過這一筆, …]
     fits: list = field(default_factory=list)     # v2.125.0 擬合參數（core/fitreport.make 的 dict）：⊞ 數值表多一張「擬合參數」、匯出到資料夾時多一個檔
+    hide_aux: tuple = ()          # v2.168.0 這張圖用不到的「輔助」（P.aux 的 key，例如溫度不夠多）：那一列先不列
     file_cards: list = field(default_factory=list)  # 只存進結果檔（.mtres.json 的 results.cards）、不顯示在圖上方的數值：[(名稱, 文字), …]
 
 

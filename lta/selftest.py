@@ -2387,7 +2387,8 @@ def check_tidy_legends():
     e = ax.get_legend().get_window_extent(r)
     assert e.y1 < ax.bbox.y0 and e.y0 > -2, "要在座標軸下面，而且整個在圖裡"
     fig, ax, r = make(4, "lower right", "run %d", pts=full, m=150)
-    assert C.tidy_legends(fig, r, skip=[ax]) == 0, "使用者自己拖過位置的不動"
+    assert C.tidy_legends(fig, r, skip=[ax], low=[ax]) == 0, "使用者自己拖過位置的不動"
+    assert C.tidy_legends(fig, r, low=[ax]) == 1 and ax.get_legend()._lta_under, "上一張同樣的圖最後放在下面：直接放下面"
     fig, ax, r = make(4, "lower right", "run %d", pts=lambda x, k: 1 - x + 0.02 * k)       # 有色條的圖（matplotlib 3.5 的色條座標軸少一個方法：整段會白做）
     fig.colorbar(ax.scatter([0.1, 0.2], [0.1, 0.2], c=[0, 1]), ax=ax)
     assert C.tidy_legends(fig, r) == 1 and C.tidy_ylabels(fig, r) == 0
@@ -5508,9 +5509,38 @@ def check_ic_trace():
     tab = [dict(zip(head[:2] + ["p", "n", "d+", "B+", "eta+", "d-", "B-", "eta-", "B0"], row)) for row in tab]
     assert [q["runs"] for q in tab] == ["40 / 41", "42 / 43", "44 / 45", "46 / 47"] and len(head) == 11, tab
     assert all(q["eta+"] > 30 and q["eta-"] < -30 and q["B+"] < B0 < q["B-"] and abs(q["B0"] - B0) < 0.15 for q in tab), ("正負不對稱跟著磁場換邊：兩邊各找一個", tab)
-    assert r5.pick["ax"] is over and len(r5.pick["points"]) > 400 and not r5.actions and go([up, dn])[1].actions[0][1] is T.open_all
+    assert r5.pick["ax"] is over and len(r5.pick["points"]) > 400 and go([up, dn])[1].actions[0][1] is T.open_all
+    picked = []
+    appx = type("A", (), dict(select_run_ids=lambda self, ids: picked.append(ids), status=lambda self, *k: picked.append(k[0])))()
+    assert [t_ for t_, _f in r5.actions] == ["一個一個對照色圖"] and r5.actions[0][1](appx) is None and picked[0] == [40, 41] and picked[1].startswith("1.6 K："), picked
     f, r6 = go(its, tr_flip=True)
     assert any("電流、磁場都反過來" in ax.get_title() for ax in f.axes) and len({q[2] for q in r6.pick["points"] if "-" in q[2]}) == 0, "反過來畫的那條不能點（位置不是量到的）"
+    # v2.168.0 選很多個溫度：背景先描好，重畫不用再描（不計時，數描了幾次）
+    done, real = [], T._find
+    T._find = lambda *k: (done.append(1), real(*k))[1]
+    try:
+        T._FOUND.clear()
+        a.compute(its, defaults_for(a), lambda *k: None)
+        warm = len(done)
+        go(its)
+        go(its, tr_flip=True, range=T.RANGES[1])
+        assert warm == len(done) == 8, ("一張描一次", warm, len(done))
+        go(its, tr_hi="150")
+        assert len(done) == 16, "換了找的範圍要重描"
+    finally:
+        T._find = real
+    # v2.168.0 加畫 Ic 對溫度的理論線（AB）：已知答案；只有低溫的定不出 Tc、鄰近效應的形狀不合要說；溫度不到四個就不給按鈕
+    from .core import icfit
+    Ts_, noise = np.array([1.6, 2.1, 2.6, 3.1, 3.6, 4.0]), np.array([1.01, 0.995, 1.0, 1.008, 0.99, 1.0])
+    got = T.ab_fit(Ts_, icfit.ab_tunneling(Ts_, 250e-6, 4.4) * noise)
+    assert abs(got["Tc"] - 4.4) < 0.05 and abs(got["Ic0"] - 250e-6) < 5e-6 and got["R2"] > 0.995 and not got["edge"], got
+    slow, flat_ = T.ab_fit(Ts_, icfit.sns_diffusive(Ts_, 1e-3, 5.0, 0.8)), T.ab_fit([0.02, 0.1, 0.3, 0.5], [250e-6, 251e-6, 249e-6, 250e-6])
+    assert slow["R2"] < 0.97 and slow["fast"] and (flat_["edge"] or flat_["dTc"] > 0.15 * flat_["Tc"]) and T.ab_fit([1, 2, 3], [3, 2, 1]) is None and T.ab_fit([1, 2, 3, 4], [np.nan] * 4) is None, (slow, flat_)
+    f, r5b = go(its, tr_ab=True)
+    low = next(ax for ax in f.axes if ax.get_title().startswith("最大的 Ic"))
+    head, tab = r5b.export["Ic_AB"]
+    assert [ln.get_linestyle() for ln in low.get_lines()] == ["-", "--", ":", ":"] and "AB 理論線（穿隧接面" in r5b.text and "Tc = " in r5b.text and len(tab) == 200 and len(head) == 3, head
+    assert "Ic_AB" not in r5.export and "AB" not in r5.text and r5.hide_aux == () and go([up, dn])[1].hide_aux == ("tr_ab",) and go(its[:6], tr_ab=True)[1].hide_aux == ("tr_ab",), "預設不畫"
     f, r7b = go(its, tr_etaB=True)                                  # 加畫 η 對磁場：一個溫度一條；磁場反過來 η 要反號（編的資料就是這樣）
     low = next(ax for ax in f.axes if ax.get_title().startswith("η 對磁場"))
     assert len(low.get_lines()) == 5 and "照 dV/dI 的峰" in low.get_title() and any(ax.get_title().startswith("η 對溫度") for ax in f.axes) and r7b.export["Ic_eta"][0][0] == "set", [ln.get_label() for ln in low.get_lines()]
@@ -5608,6 +5638,30 @@ def check_ic_trace():
     vg_ = [info2(70 + k, s_, 1.6, pins=f"I+_1, V+_2, V-_3, I-_4, BG_26={v_}V") for k, (s_, v_) in enumerate([(s_, v_) for s_ in (1, -1) for v_ in (0, 5, 10)])]
     assert T.find_sets(vg_[1], vg_, by="gate") == [((0.0, None), (70, 73)), ((5.0, None), (71, 74)), ((10.0, None), (72, 75))] and len(T.find_sets(vg_[1], vg_)) == 1
     assert T.find_partner(vg_[2], vg_) == 75, "另一邊的那一張：閘極也要一樣"
+    # 最低溫時溫度計自己會差幾 mK：10.0 和 10.7 mK 是同一個溫度（配得到另一邊、掃閘極時不會被當成換溫度），20 和 50 mK 不是（v2.168.0）
+    assert T.near_T(0.0100, 0.0107) and T.near_T(1.6, 1.64) and not T.near_T(0.020, 0.030) and not T.near_T(1.6, 1.7) and T.near_T(None, 1.6)
+    cold = [info2(80, 1, 0.0100), info2(81, -1, 0.0107), info2(82, 1, 0.0204), info2(83, -1, 0.0199), info2(84, 1, 0.0510), info2(85, -1, 0.0502)]
+    assert T.find_partner(cold[0], cold) == 81 and [ids for _t, ids in T.find_sets(cold[0], cold)] == [(80, 81), (82, 83), (84, 85)], T.find_sets(cold[0], cold)
+    cg = [It(90 + k, s_, icf=lambda b, v_=v_: ic(b) * (1 + v_ / 60), T_K=t_) for k, (s_, v_, t_) in enumerate([(1, 0, 0.0100), (-1, 0, 0.0104), (1, 20, 0.0112), (-1, 20, 0.0108)])]
+    for q_, v_ in zip(cg, (0, 0, 20, 20)):
+        q_.info = type("I", (), dict(exp_name=f"IV vs By, BG_26={v_}V", mode_short="", run_id=q_.run_id))()
+    rc = go(cg)[1]
+    assert "2 組（0 V ~ 20 V）" in rc.text and "⚠" not in rc.text, rc.text[:200]
+    # 一個一個看：下一個溫度（閘極），最後一個之後回到第一個（v2.168.0）
+    def step_on(f_, runs, now):
+        log.clear()
+        a_ = type("A", (), dict(_selected_infos=lambda self: [r for r in runs if r.run_id in now], all_runs=runs, select_run_ids=lambda self, ids: log.append(ids),
+                                status=lambda self, *k: log.append(k[0]), features=type("F", (), dict(select=lambda self, n: log.append(n)))()))()
+        said = f_.offer(a_, "下一個")
+        f_(a_)
+        assert not f_.first(a_) or said is None
+        if said is not None:                                              # 按過一次之後，那一對畫出來時「看下一個」要在第一顆
+            a_.__class__._selected_infos = lambda self: [r for r in runs if r.run_id in log[0]]
+            assert f_.first(a_)
+        return said, list(log)
+    assert step_on(T.next_T, rs2, (30, 31)) == ("下一個：2 K", [[54, 55], T.NAME, "2 K（第 2 個，共 3 個溫度）"]), log
+    assert step_on(T.next_T, rs2, (37,)) == ("下一個：1.6 K", [[35, 36], T.NAME, "1.6 K（第 1 個，共 3 個溫度）"]), log
+    assert step_on(T.next_gate, vg_, (71, 74)) == ("下一個：BG 10 V", [[72, 75], T.NAME, "BG 10 V（第 3 個，共 3 個閘極電壓）"]) and step_on(T.next_T, vg_, (71,)) == (None, []), log
     log.clear()
     app = type("A", (), dict(_selected_infos=lambda self: [rs2[5]], all_runs=rs2, select_run_ids=lambda self, ids: log.append(ids),
                              status=lambda self, *k: log.append(k[0]), features=type("F", (), dict(select=lambda self, n: log.append(n)))()))()
@@ -10005,6 +10059,96 @@ def run_gui_looks(rep, timeout=60):
                 assert (a_, b_, app._poll_wait()) == (8, 20, 60)
             finally:
                 app._loading = keep
+            # ⑭ 換一筆、按一鍵：圖上面那幾列和圖都留在原地（v2.168.0）。以前每次重畫：那幾列拿掉再放回去、「多張圖」先排成一直條，
+            #    圖被推下去又彈回來，整張圖空白 0.3 秒（看 Configure／Unmap：有動過才會收到，和電腦快慢無關）
+            maps = [r.run_id for r in app.all_runs if r.is_2d and r.condition == "field" and r.mode == "current_bias"][:2]
+            app.set_cards_open(False)
+            drawn(maps[:1], "2D:field", "切換電流 Ic vs B（磁場）")
+            for one in (maps[1:], maps[:1], maps[1:]):                    # 兩筆都看過：每一種排法都記得了
+                drawn(one)
+            host, moved, keep_ = app.canvas.get_tk_widget().master, [], list(app._panel_buttons)
+            assert len(keep_) >= 2 and app.panel_strip.winfo_manager() == "pack", ("這個功能有好幾張圖", len(keep_))
+            rows_ = dict(圖=host, 多張圖=app.panel_strip, 白話那一行=app._plain_bar, 結果那一行=app.compact_row, 一鍵=app._compact_fix, 多張圖的按鈕=keep_[0])
+            for nm_, w_ in rows_.items():
+                for ev_ in ("<Configure>", "<Unmap>"):
+                    w_.bind(ev_, lambda e, nm_=nm_, ev_=ev_, w_=w_: moved.append((nm_, ev_, e.y, e.width, e.height)) if e.widget is w_ else None, add="+")
+            place = lambda: {k: str(w.pack_info().get("in")) if w.winfo_manager() == "pack" else "" for k, w in rows_.items()}      # noqa: E731
+            low_of = lambda: [i for i, ax in enumerate(app.fig.axes) if ax.get_legend() is not None and getattr(ax.get_legend(), "_lta_under", False)]      # noqa: E731
+            pump(extra=20)
+            for one in (maps[:1], maps[1:], maps[:1]):
+                was_, seen_low = place(), []
+                moved.clear()
+                cid_ = app.canvas.mpl_connect("draw_event", lambda e, seen_low=seen_low: seen_low.append(low_of()))      # 每次畫到畫面上時圖例在哪裡（量測電腦的 matplotlib 3.5 也有）
+                try:
+                    drawn(one)
+                finally:
+                    app.canvas.mpl_disconnect(cid_)
+                now_ = place()
+                hops = [q for q in moved if q[0] == "圖" and q[1] == "<Configure>"]              # 這一筆的字比較長、多一行：直接到新的大小（一次），不能推下去又彈回來
+                gone = [q for q in moved if q[1] == "<Unmap>" and was_[q[0]] and was_[q[0]] == now_[q[0]]]
+                assert len(hops) <= 1 and not gone, ("換一筆的時候，圖和上面那幾列不能動來動去", one, hops, gone)
+                assert seen_low and seen_low[0] == low_of(), ("圖例第一次畫就放在最後的位置，不要半秒後再跳", seen_low, low_of())
+            assert app._panel_buttons == keep_, "同樣幾張圖：「多張圖」的按鈕留著"
+            # 按了一鍵：那一排留著，畫好才換字；還沒畫好又按一次不算
+            did = []
+            app._show_fixes([("甲", lambda: did.append("甲")), ("乙", lambda: did.append("乙"))])
+            app._fix_t = 0.0
+            app._click_fix(app._fix_list[0][1], "甲")
+            app._click_fix(app._fix_list[0][1], "甲")
+            assert did == ["甲"] and app._fix_n == 2 and app._compact_fix.winfo_manager() == "pack", (did, app._fix_n)
+            drawn()
+            app._show_fixes([("丙", lambda: did.append("丙")), ("丁", lambda: did.append("丁"))])
+            btn_ = [b for b, _t in app._fix_btns]
+            app._show_fixes([("戊", lambda: did.append("戊")), ("己", lambda: did.append("己"))])
+            assert [b for b, _t in app._fix_btns] == btn_ and [str(b.cget("text")) for b in btn_] == ["戊", "己"], "同樣幾顆：按鈕留著，只換字"
+            btn_[1].invoke()
+            assert did == ["甲", "己"], ("動作也要跟著換", did)
+            drawn()
+            app.set_cards_open(True)
+            drawn(maps[1:])
+            card_ = [c for c, _l in app._card_labs]
+            app._show_cards([(n_, "123 nA") for n_, _v in app._cards_sig])
+            assert card_ and [c for c, _l in app._card_labs] == card_ and all(str(l_.cget("text")) == "123 nA" for _c, l_ in app._card_labs) and card_[0]._lta_val == "123 nA", "同樣幾張卡：只換數字"
+            app.set_cards_open(False)
+            drawn(maps[:1])
+            # 程式自己選的：Tk 等一下會再送一次同樣的選取，不能被當成連續點選（會多等 0.15 秒）
+            waits2, real_sched = [], app._schedule_plot
+            app._schedule_plot = lambda delay=300: (waits2.append(delay), real_sched(delay))[1]
+            time.sleep(0.35)
+            try:
+                app.select_run_ids(maps[1:])
+                pump(extra=12)
+            finally:
+                app.__dict__.pop("_schedule_plot", None)
+            assert waits2 and max(waits2) <= 20, waits2
+            drawn()
+            # 換種類（1D ↔ 2D）：舊的圖留著、直接換成那一筆，起始頁不要先閃一下；真的沒有選資料才出現起始頁
+            pages, real_card = [], app._show_db_card
+            app._show_db_card = lambda: (pages.append(1), real_card())[1]
+            try:
+                for one in (runs["iv"][:1], maps[:1]):
+                    app.select_run_ids(one)
+                    drawn()
+                    assert not pages and app.result is not None and [it.run_id for it in app.last_items] == list(one), ("換種類", one, pages)
+                (app._view.get("sel") or {}).pop("1D", None)
+                app.kind_bar.select("1D")
+                assert app.result is None, "舊的結果馬上就不能再用"
+                pump(lambda: pages and app._open_card is not None, "沒有選資料：過一下出現起始頁")
+            finally:
+                app.__dict__.pop("_show_db_card", None)
+            drawn(maps[:1], "2D:field")
+            assert app._open_card is None
+            # 背景的工作很快就好：不要閃一下進度條；久了才顯示
+            app._set_busy((0, 2, "準備中…"), soon=True)
+            app._set_busy((1, 2, "描線"))
+            assert not app.progress_bar.winfo_manager() and app._busy_wait is not None
+            app._set_busy(None)
+            assert app._busy_wait is None and not app.progress_bar.winfo_manager()
+            app._set_busy((0, 2, "準備中…"), soon=True)
+            app._set_busy((1, 2, "描線"))
+            pump(lambda: app.progress_bar.winfo_manager() == "pack", "等久一點就要顯示進度")
+            assert "描線　1/2" in app.progress_lab.cget("text"), app.progress_lab.cget("text")
+            app._set_busy(None)
             # ⑬ 軸名稱比那張圖還高（去回差那一小張）：順著軸往裡面移，整個看得到；重新排版時放回中間（v2.167.0）
             drawn(runs["iv"][:1], "1D", "曲線（IV / VI）")
             app.set_params({"hyst": True})

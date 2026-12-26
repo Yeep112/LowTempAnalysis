@@ -48,7 +48,7 @@ class CondMixin:
         self._schedule_view_save()
         self._fill_tree()
         self._load_feature_list()
-        self._welcome()
+        self._welcome_soon()
 
     def _current_kind(self):
         return "1D" if self.category == "1D" else f"2D:{self.cond.get('2D', 'all')}"
@@ -161,7 +161,7 @@ class CondMixin:
         self._suspend = False
         self._fill_tree()
         self._load_feature_list()
-        self._welcome()
+        self._welcome_soon()
         self._ensure_nonempty_kind()
 
     def _ensure_nonempty_kind(self):
@@ -973,7 +973,7 @@ class CondMixin:
         else:
             self._fill_tree()
         self._load_feature_list()
-        self._welcome()
+        self._welcome_soon()
         self._view["category"] = cat
         self._schedule_view_save()
         self._restore_selection(cat)

@@ -411,6 +411,11 @@ def peak_center(S, Ic, I_row=None):
     return float(S[top].mean()), peak
 
 
+def near_T(a, b, tol=0.03):
+    """同一個溫度：差 3 % 以內，或 5 mK 以內——稀釋冷凍機最低溫時溫度計自己就會差幾 mK，10.0 和 10.6 mK 不是兩個溫度（v2.168.0）。沒有記溫度的不擋。"""
+    return a is None or b is None or abs(a - b) <= max(tol * max(a, b), 0.005)
+
+
 def halves(m):
     """2D → {1: dict, -1: dict}：每個磁場的那一半，|I| 由小到大。out = 每條都是往外掃（0 → 最大）；idx = 原本是第幾條。"""
     S = np.nanmedian(m.slow.values, axis=1)
@@ -1387,17 +1392,19 @@ import threading as _threading
 _LOCK = _threading.Lock()
 
 
-def _cached(key, make):
+def _cached(key, make, box=None, most=None):
+    """算過的留著。box、most：自己的一份、最多幾個——結果很小、一次要看很多張的用自己的（共用的只留 8 個，都是整張圖）。"""
+    box, most = _CACHE if box is None else box, most or _CACHE_MAX
     with _LOCK:
-        hit = _CACHE.pop(key, None)
+        hit = box.pop(key, None)
         if hit is not None:
-            _CACHE[key] = hit                         # 移到最新
+            box[key] = hit                            # 移到最新
             return hit
     val = make()
     with _LOCK:
-        _CACHE[key] = val
-        while len(_CACHE) > _CACHE_MAX:
-            _CACHE.pop(next(iter(_CACHE)))
+        box[key] = val
+        while len(box) > most:
+            box.pop(next(iter(box)))
     return val
 
 

@@ -728,10 +728,11 @@ def _spec(ax):
     return f() if f is not None else None
 
 
-def tidy_legends(fig, renderer, skip=(), drawn=False):
+def tidy_legends(fig, renderer, skip=(), drawn=False, low=()):
     """圖例擋到東西就換到空的角落（v2.146.0），沒有空的就移到圖下面（v2.144.0；每次重新排版前）：放在圖裡面的，蓋住 5 % 以上的資料點、或佔座標軸 20 % 以上（色圖 10 %）；
     放在圖右邊的，比整張圖的 42 % 還寬（圖會被擠掉、字被切掉）。其他的不動；skip = 使用者自己拖過位置的座標軸。
-    drawn=True：已經排好、畫過了，用座標軸真正的大小再看一次（第一次畫之前只能用估的）。回傳移了幾個。"""
+    drawn=True：已經排好、畫過了，用座標軸真正的大小再看一次（第一次畫之前只能用估的）。low = 上一張同樣的圖最後放在圖下面的座標軸：直接放下面，
+    不要先畫在裡面、半秒後又跳下去（v2.168.0）。回傳移了幾個。"""
     W, H = (float(v) for v in fig.bbox.size)
     n = 0
     for ax in list(fig.axes):
@@ -740,9 +741,12 @@ def tidy_legends(fig, renderer, skip=(), drawn=False):
         if lg is None or sp is None or ax in skip or not (ax.get_visible() and lg.get_visible()) or getattr(lg, "_lta_under", False) \
                 or getattr(ax, "name", "") == "3d":
             continue
+        cell = sp.get_position(fig)                                          # 排版前的大小：分到的那一格扣掉刻度、標籤
+        if ax in low:
+            n += _legend_down(ax, lg, min(cell.width / 0.8, 1.0))
+            continue
         ax.get_xlim(), ax.get_ylim()                                         # matplotlib 等到要用才算自動範圍：不先問，還沒畫過的圖會用 0～1 去算
         e = lg.get_window_extent(renderer)
-        cell = sp.get_position(fig)                                          # 排版前的大小：分到的那一格扣掉刻度、標籤
         aw, ah = max(cell.width * W / 0.8 - 75, 60.0), max(cell.height * H / 0.8 - 55, 50.0)
         if drawn and ax.bbox.width > 1 and ax.bbox.height > 1:
             aw, ah = float(ax.bbox.width), float(ax.bbox.height)

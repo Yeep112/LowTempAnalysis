@@ -12,7 +12,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis
-from ._common import (CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, pre_order,
+from ._common import (CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
                       switching_current)
 from .dynes_fulton import _ic_shared
 
@@ -120,7 +120,7 @@ def mirror2d(fig, items, p):
     lines.append(f"{who}：{len(B)} 個磁場兩邊都有" + (f"（一張 {len(h[1]['B'])}、一張 {len(h[-1]['B'])} 個）" if len(h[1]["B"]) != len(h[-1]["B"]) else ""))
     if h[1]["out"] != h[-1]["out"]:
         lines.append("⚠ 一邊往外掃、一邊往回掃：切換電流和回復電流本來就不一樣大，下面的差不全是不對稱")
-    if ip is not in_ and ip.T is not None and in_.T is not None and abs(ip.T - in_.T) > 0.02 * max(ip.T, in_.T):
+    if ip is not in_ and not near_T(ip.T, in_.T, 0.02):
         lines.append(f"⚠ 兩張的溫度不一樣（{ip.T:g} K、{in_.T:g} K）")
     if left_out:
         lines.append("沒有用到：run " + "、".join(str(r) for r in left_out) + "（一次比一對）")

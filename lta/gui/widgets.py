@@ -1753,6 +1753,30 @@ class RowTip:
             self.win = None
 
 
+def _both(pad):
+    """pack 的 padx／pady：一個數字 = 兩邊各這麼多，兩個 = (左, 右)。回傳兩邊加起來。"""
+    v = [float(x) for x in (pad if isinstance(pad, (tuple, list)) else str(pad).split())]
+    return int(sum(v) if len(v) > 1 else 2 * sum(v))
+
+
+def req_size(w):
+    """這個框要多大。剛建好、Tk 還沒排過的會說要 1 px → 從裡面 pack 的元件加起來（v2.168.0）。
+    不然第一次會照 1 px 排成一直條、撐高好幾列再縮回來，圖跟著被推下去又彈回來：每次重畫都閃一下。"""
+    rw, rh = int(w.winfo_reqwidth()), int(w.winfo_reqheight())
+    if rw > 1:
+        return rw, rh
+    total_w = total_h = 0
+    for c in w.pack_slaves():
+        q = c.pack_info()
+        cw, ch = req_size(c)
+        cw, ch = cw + _both(q.get("padx", 0)) + _both(q.get("ipadx", 0)), ch + _both(q.get("pady", 0)) + _both(q.get("ipady", 0))
+        if q.get("side") in ("left", "right"):
+            total_w, total_h = total_w + cw, max(total_h, ch)
+        else:
+            total_w, total_h = max(total_w, cw), total_h + ch
+    return (total_w, total_h) if total_w else (rw, rh)
+
+
 class Flow(tk.Frame):
     """會自動換行的一列：放不下時，後面的群組換到下一行（不會被切掉）。
     用法：g = flow.group(); 在 g 裡 pack 標籤與元件。right=True 的群組靠右（同一行放得下時）。"""
@@ -1808,12 +1832,15 @@ class Flow(tk.Frame):
                 g.place_forget()
             else:
                 shown.append((g, r))
-        if width <= 1:
-            width = int(self.winfo_reqwidth() or 600) if isinstance(self.winfo_reqwidth(), int) else 600
+        if width <= 1:                                 # 剛建好、還沒排過：用外框的寬度；外框也還沒有就先當作一行放得下
+            w = self.master
+            while w is not None and width <= 1:
+                width, w = int(w.winfo_width()), getattr(w, "master", None)
+            width = width if width > 1 else 100000
         sizes = []
         for g, right in shown:
             try:
-                sizes.append((int(g.winfo_reqwidth()), int(g.winfo_reqheight())))
+                sizes.append(req_size(g))
             except (tk.TclError, TypeError, ValueError):
                 sizes.append((100, 24))
         key = (width, tuple(sizes), tuple(str(g) for g, _r in shown))
