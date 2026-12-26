@@ -27,7 +27,7 @@ def order_of(ylabel: str) -> int:
     low = t.lower()
     if "d²" in low or "d^2" in low or "d2" in low[:3]:
         return 2
-    head = low.lstrip("|(log₁₀10")
+    head = low.lstrip("|(log₁₀10_")                       # 舊的 matplotlib（量測電腦）下標會被換成 log$_{10}$ → 這裡看到的是 log_10
     if head.startswith("d") and "/d" in head:
         return 1
     return 0

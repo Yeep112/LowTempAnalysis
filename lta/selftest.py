@@ -4453,7 +4453,7 @@ def check_kink():
     hi = K.first_kink(x, iv("jump", 800, 620, 0.5), 1, need=64)
     assert hi is not None and abs(hi["x"] - 800) < 1e-6              # 更嚴格：真的跳變照樣找得到
     for lab, order in (("V (mV)", 0), ("$dV/dI$ (kΩ)", 1), ("dI/dV (S)", 1), ("d²V/dI² (Ω/A)", 2), ("$d^2V/dI^2$", 2),
-                       ("R (Ω)", 0), ("log₁₀(dV/dI [Ω])", 1), ("I (μA)", 0), ("", 0)):
+                       ("R (Ω)", 0), ("log₁₀(dV/dI [Ω])", 1), ("log$_{10}$($dV/dI$ [Ω])", 1), ("I (μA)", 0), ("", 0)):
         assert K.order_of(lab) == order, (lab, K.order_of(lab))
     # 手動位置的文字：讀寫來回、別的橫軸和另一邊留著
     t = KM.set_side("", "I (μA)", 1, 12.25)
@@ -13598,7 +13598,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert r_["x"] is not None and abs(r_["x"] - _auto55[(r_["run"], r_["side"])]) <= 4.01, (r_["run"], r_["side"], r_["x"])
             _PP56.add(app, "log")
             _plot_done()
-            assert app._primary_axes(app.fig)[0].get_ylabel().startswith("log₁₀|") and _PP56.chain_of(app) == ["diff", "log"]
+            _yl56b = app._primary_axes(app.fig)[0].get_ylabel().replace("$_{10}$", "₁₀")     # 舊的 matplotlib 沒有下標的字，會換成 log$_{10}$
+            assert _yl56b.startswith("log₁₀|") and _PP56.chain_of(app) == ["diff", "log"], _yl56b
             _PP56.add(app, "abs")
             _PP56.add(app, "smooth")
             assert len(_PP56.chain_of(app)) == 4 and _PP56.add(app, "diff") == _PP56.chain_of(app) and "最多 4 步" in app.status_var.get()
