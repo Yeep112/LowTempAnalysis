@@ -603,7 +603,7 @@ def check_sweep():
         raise AssertionError("沒寫完整路徑要擋下")
     except SW.SpecError as e:
         assert "完整的路徑" in str(e) and set(os.listdir(".")) == here, (e, set(os.listdir(".")) - here)
-    assert SW.check_folder(' "D:\\data\\樣品" ') == "D:\\data\\樣品" and SW.check_folder("") == "" and SW.check_folder("/tmp/a") == "/tmp/a", "「複製路徑」的引號要去掉"
+    assert SW.check_folder(' "D:\\data\\樣品" ') == "D:\\data\\樣品" and SW.check_folder("") == "" and SW.check_folder(os.path.abspath("a")) == os.path.abspath("a"), "「複製路徑」的引號要去掉"
     try:                                                                  # 閘極一次 0 → 8 V：要確認
         SW.check(cfg, dict(base, template="gate", sweep="BG", start=8, stop=9, read=["V"]), current={"BG": 0.0})
         raise AssertionError("大幅改變要先確認")
