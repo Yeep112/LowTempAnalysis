@@ -9366,6 +9366,7 @@ def run_gui_many(rep, timeout=60):
     def go():
         import threading
         from collections import Counter
+        gc.collect()                                          # 前一個視窗（整個介面那一項）留下的先收乾淨
         from .core import db as DB
         from .gui.app import App, prepare
         from .gui.widgets import Tooltip
@@ -15800,8 +15801,31 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
     rep.check("軟體視窗：開啟並畫圖", go_timed, also=item_names()[1])
 
 
+def _tk_del_no_wait():
+    """測試沒有在 mainloop 裡：前一個視窗留下的 Tk 變數、圖、字型剛好在背景執行緒被回收時，tkinter 會等主執行緒 1 秒才放棄，
+    一個 1 秒——雲端 Windows 3.9 有一次背景讀檔就這樣等掉一分多鐘，「背景讀完」逾時。測試時別的執行緒不用等（視窗早就關了）。"""
+    import threading
+    try:
+        import tkinter
+        from tkinter import font as tkfont
+    except ImportError:
+        return
+    for cls in (tkinter.Variable, tkinter.Image, tkfont.Font):
+        real = cls.__del__
+        if getattr(real, "_lta", False):
+            continue
+
+        def __del__(self, _real=real):
+            if threading.current_thread() is threading.main_thread():
+                _real(self)
+        __del__._lta = True
+        cls.__del__ = __del__
+
+
 def main(gui=True, log=print, only=None):
     os.environ.setdefault("MPLBACKEND", "Agg")
+    if gui:
+        _tk_del_no_wait()
     tmp = TMP.mkdtemp(prefix="lta_selftest_")
     old_local = os.environ.get("LOCALAPPDATA")
     tpath = times_path(old_local, "gui" if gui else "nogui")         # 真的資料夾（算預計時間用）
