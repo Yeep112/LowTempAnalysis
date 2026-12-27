@@ -36,6 +36,9 @@ def toggle(app, key, on=None):
     if on and getattr(app, "last_items", None) is not None and not app.last_items:
         app.status("先選資料、畫出圖，再用「處理」「輸出」", "info")
         return False
+    if on and key == "shift" and app.category != "1D":       # 2D 沒有哪一條線可以拖（v2.172.0：以前打得開、什麼都沒出現，還把點色圖的左鍵搶走）
+        app.status("手動平移是 1D 曲線用的（點一條線上下拖）；色圖要每條對齊：「處理」→「對齊平台」或「減平均」", "info")
+        return False
     if on:
         if getattr(app, "_eraser_on", False):               # 同一個位置：先關掉修 noise
             app.toggle_eraser(False)
@@ -128,9 +131,9 @@ def _build_proc(app, fr, acc):
         g = _group(fl, acc)
         c = fr._chips[key] = _chip(g, text, tip, lambda k=key: press(app, k))
         c.pack(side="left")
-        if key == "offset":                                 # 自動對齊旁邊：手動調哪一筆
+        if key == "offset" and app.category == "1D":        # 自動對齊旁邊：手動調哪一筆（2D 沒有「哪一條線」可以拖，不列；v2.172.0）
             m = fr._chips["shift"] = _chip(g, "手動平移", "選一筆（點圖上那條線），上下拖、按 ↑↓ 或打數字，調整那一筆的高低。"
-                                           "記在那一筆資料上，每個分析都用；可以先「對齊平台」再微調", lambda: toggle(app, "shift"))
+                                           "記在那一筆資料上，每個分析都用；可以先「對齊平台」再微調", lambda: press_shift(app))
             m.pack(side="left", padx=(T.px(4), 0))
         if key == "smooth":
             fr._win = tk.StringVar(master=fr, value="11")
@@ -144,12 +147,35 @@ def _build_proc(app, fr, acc):
     k.pack()
     fr._logw = k
     Tooltip(k, "縱軸改成 log 刻度（色圖是 log 色階）：數字還是原本的數字。負的點在 log 軸上畫不出來")
-    fr._twice = tk.Label(_group(fl, acc), text="", bg=acc["soft"], fg=T.WARNING, font=T.font(9, "underline"), cursor="hand2")
-    fr._twice.bind("<Button-1>", lambda e: app.features.select(BASE[app.category]))
-    Tooltip(fr._twice, "現在這個分析本來就會微分，處理又先微分一次 → 等於多微一次。按這裡換成單純的曲線（色圖），微分交給這裡就好")
     b = ttk.Button(_group(fl, acc), text="詳細…", style="Small.TButton", width=0, command=app.open_pipeline)
     b.pack()
     Tooltip(b, "每一步的參數、順序、範本；裁切範圍、和另一筆相減、對稱化、lock-in 換算也在裡面")
+    fr._flow = fl                                           # 會出現、消失的提醒放在最後面：前面的按鈕不會被推來推去（v2.172.0）
+    fr._twice = tk.Label(_group(fl, acc), text="", bg=acc["soft"], fg=T.WARNING, font=T.font(9, "underline"), cursor="hand2")
+    fr._twice.bind("<Button-1>", lambda e: app.features.select(BASE[app.category]))
+    Tooltip(fr._twice, "現在這個分析本來就會微分，處理又先微分一次 → 等於多微一次。按這裡換成單純的曲線（色圖），微分交給這裡就好")
+    fr._same = tk.Label(_group(fl, acc), text="", bg=acc["soft"], fg=T.MUTED, font=T.font(9))
+    Tooltip(fr._same, "這些只是把一條線整條上下移（減掉一個數字）。微分看的是斜率，整條上下移斜率不變，所以現在這張圖看起來和沒開一樣；換成量測值的圖就看得到")
+
+
+def press_shift(app):
+    """「手動平移」：原始資料模式開著 → 先關掉（原始的時候本來就沒有平移）。"""
+    if getattr(app, "raw_mode", False) and not is_open(app, "shift"):
+        app.toggle_raw(False)
+    toggle(app, "shift")
+
+
+DERIV_ONLY = ("微分 dV/dI · dI/dV", "色圖（微分")          # 圖上只有微分後的東西的分析
+
+
+def unseen(app, st):
+    """開著、可是微分後看不出差別的處理（每條減一個數字）→ ["減平均", …]。後面有正規化、log 的話數字會變，不算。"""
+    a = app.current.get(app.category)
+    if a is None or st.get("raw") or st.get("norm") or st.get("log") or not (st.get("deriv") or st.get("deriv2") or a.name.startswith(DERIV_ONLY)):
+        return []
+    from ..core.pipeline import SUBMEAN, active_steps
+    whole = any(q["key"] == "submean" and q.get("how", SUBMEAN[0]) in SUBMEAN[:2] for q in active_steps(getattr(app, "_pipeline", None), app.category))
+    return (["減平均"] if st.get("submean") and whole else []) + (["對齊平台"] if st.get("offset") else [])
 
 
 def press(app, key):
@@ -208,7 +234,7 @@ def refresh(app):
         if is_open(app, "proc"):
             st = dict(PL.quick_state(getattr(app, "_pipeline", None), app.category), raw=raw, shift=is_open(app, "shift"))
             for key, c in fr._chips.items():
-                on = st.get(key) and (key in ("raw", "shift") or not raw)
+                on = st.get(key) and (key == "raw" or not raw)
                 c.configure(bg=acc["main"] if on else T.CARD, fg=acc.get("on", "white") if on else (T.FAINT if raw and key != "raw" else T.TEXT))
             win = next((q["window"] for q in PL.normalize(getattr(app, "_pipeline", None))["steps"] if q["key"] == "smooth"), None)
             if win:
@@ -218,6 +244,10 @@ def refresh(app):
             twice = a is not None and not raw and (st["deriv"] or st["deriv2"]) and any(w in a.name for w in ("微分", "dV/dI", "轉折", "MAR"))
             fr._twice.configure(text="⚠ 這個分析自己會再微分：換成曲線" if twice else "")
             (fr._twice.pack if twice else fr._twice.pack_forget)()
+            none = unseen(app, st)
+            fr._same.configure(text=f"ⓘ {'、'.join(none)}：微分後看不出差別" if none else "")
+            (fr._same.pack if none else fr._same.pack_forget)()
+            fr._flow.reflow()                               # 出現、消失 Tk 不會通知排版：自己叫，不然會留一塊空的、或整個沒出現
             fr._logw.configure(state="normal" if can else "disabled")
             fr._log.set(_ylog(app) if can else False)
         SH.refresh(app)

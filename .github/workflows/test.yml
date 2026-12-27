@@ -18,7 +18,7 @@ jobs:
   test:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 18          # v2.96.0：截圖拆成自己的一台（和自我測試同時跑），每台約 5～8 分鐘
+    timeout-minutes: 26          # v2.96.0：截圖拆成自己的一台（和自我測試同時跑）。現在平常 11～15 分鐘；2026-12-27 有一台特別慢，剛好 18 分鐘被取消（v2.172.0：18 → 26）
     strategy:
       fail-fast: false
       matrix:

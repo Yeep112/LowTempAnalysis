@@ -14,7 +14,7 @@ import tkinter as tk
 
 from . import theme as T
 from . import fx
-from .widgets import text_width
+from .widgets import paint_now, text_width
 
 IDLE_W, IDLE_H = 54, 6          # 平常：一小條
 OPEN_H = 26                     # 展開的高度
@@ -208,6 +208,15 @@ class Island:
                 self.cv.place_configure(relx=at[0], x=at[1], y=T.px(2) if at[2] is None else at[2])
         except (tk.TclError, TypeError, ValueError):
             _swallowed()
+
+    def settle(self):
+        """動畫直接走到底、馬上畫出來（v2.172.0）：接下來主執行緒要忙，不然會停在展開到一半、還沒有字的樣子。"""
+        if self._anim_job is None and (self.w, self.h) == (self.w_to, self.h_to):
+            return
+        self._cancel_anim()
+        self.w, self.h = self.w_to, self.h_to
+        self.draw()
+        paint_now(self.cv)
 
     def _parent_moved(self, _e=None):
         """右欄變寬變窄（離開專注模式、拖分隔線）：展開著的話重新找空位。"""

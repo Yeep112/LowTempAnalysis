@@ -27,11 +27,16 @@ def _channel(it):
 
 def grabbing(app):
     """左鍵現在歸誰：修 noise 或手動平移開著 → True（切線、選點、拖分界這些先不要動）。"""
-    return bool(getattr(app, "_eraser_on", False)) or "shift" in (getattr(app, "_work_open", None) or ())
+    return bool(getattr(app, "_eraser_on", False)) or is_on(app)
+
+
+def is_on(app):
+    """手動平移真的在用：開著、而且現在是 1D（v2.172.0：以前在 2D 按了，色圖就點不出切線，也沒有說為什麼）。"""
+    return app.category == "1D" and "shift" in (getattr(app, "_work_open", None) or ())
 
 
 def items(app):
-    return [it for it in (getattr(app, "last_items", None) or []) if app.category == "1D"]
+    return [it for it in (getattr(app, "last_items", None) or []) if app.category == "1D" and not getattr(it.info, "is_2d", False)]      # 2D → 1D 換到一半：還是上一張的
 
 
 def current(app):
@@ -240,7 +245,7 @@ class ShiftTool:
         self.cids = []
 
     def _on(self):
-        return "shift" in getattr(self.app, "_work_open", ()) and not str(getattr(self.app.toolbar, "mode", ""))
+        return is_on(self.app) and not str(getattr(self.app.toolbar, "mode", ""))
 
     def highlight(self, draw=True):
         """選到的那一條粗一點、畫在最上面。"""

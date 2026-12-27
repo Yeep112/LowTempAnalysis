@@ -390,6 +390,30 @@ def repaint_round(root):
     return n
 
 
+def paint_now(top):
+    """這個元件（和裡面的）現在就畫出來，不等回到主迴圈（v2.172.0）：剛出現的小視窗，主執行緒馬上又要忙（畫圖）的話，會先看到一個空框。
+    只叫它們自己重畫，不處理別的事件，所以不會在畫到一半時收到滑鼠、鍵盤。"""
+    try:
+        top.update_idletasks()
+        todo = [top]
+        while todo:
+            w = todo.pop()
+            if w.winfo_ismapped():
+                todo += w.winfo_children()
+                w.event_generate("<Expose>", x=0, y=0, width=w.winfo_width(), height=w.winfo_height())
+        top.update_idletasks()
+    except tk.TclError:
+        _swallowed()
+
+
+def conf_new(w, **kw):
+    """設定元件，和現在一樣的就不設（設一次 Tk 就重畫、重排一次；問一次便宜得多）。回傳有沒有真的設。"""
+    new = {k: v for k, v in kw.items() if str(w.cget(k)) != str(v)}
+    if new:
+        w.configure(**new)
+    return bool(new)
+
+
 _PILL_SIZE: dict = {}
 
 
@@ -431,7 +455,10 @@ class Pill(tk.Label):
                 o[k] = v
         if mine:
             kw.update(self._render(o))
-        return super().configure(**kw)
+        was = self.__dict__.setdefault("_was", {})           # 和現在一樣的就不設：設一次 Tk 就重畫一次（v2.172.0）
+        kw = {k: v for k, v in kw.items() if k not in was or was[k] != v}
+        was.update(kw)
+        return super().configure(**kw) if kw else None
 
     config = configure
 
@@ -1419,11 +1446,11 @@ class FeatureList(tk.Frame):
             en = {n: enabled.get(n, True) for n in c["members"]}
             ok = any(en.values())
             c["enabled"], c["en"] = ok, en
-            c["icon"].configure(fg=acc["main"] if ok else T.BORDER)
+            conf_new(c["icon"], fg=acc["main"] if ok else T.BORDER)
             self._look(c, self.selected in c["members"])
             if self.selected not in c["members"]:
-                c["title"].configure(fg=T.TEXT if ok else T.FAINT)
-            c["desc"].configure(fg=T.MUTED if ok else T.BORDER)
+                conf_new(c["title"], fg=T.TEXT if ok else T.FAINT)
+            conf_new(c["desc"], fg=T.MUTED if ok else T.BORDER)
             for n, ch in (c.get("chips") or {}).items():
                 if not (self.selected == n):
                     try:
@@ -1593,6 +1620,7 @@ class Tooltip:
             self.win.wm_geometry(f"+{x}+{y}")
             tk.Label(tip_box(self.win), text=text, bg=T.CARD, fg=T.TEXT, font=T.font(9), justify="left",
                      wraplength=T.px(self.wrap), padx=T.px(10), pady=T.px(6)).pack()
+            paint_now(self.win)
             Tooltip._current = self
             self.hide_job = self.widget.after(self.AUTO_HIDE_MS, self._hide)
         except Exception:
@@ -1705,6 +1733,7 @@ class RowTip:
             w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
             yy = y + 18 if y + 18 + h < sh - 40 else max(y - h - 12, 0)      # 底部放不下就放到滑鼠上方
             self.win.wm_geometry(f"+{min(x + 14, sw - w - 8)}+{yy}")
+            paint_now(self.win)
             self.tree.after(250, lambda w_=self.win: self._watch(w_, row))
         except Exception:
             if self.win is not None:

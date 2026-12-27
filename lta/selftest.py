@@ -5544,7 +5544,29 @@ def check_mirror():
     cv = next(x for lst in load_analyses().values() for x in lst if x.func is C1.curve or x.name == "曲線（IV / VI）")
     acts = lambda its: [t for t, _c in cv.func(Figure(), its, _df(cv, its)).actions]      # noqa: E731
     assert "正負對折比較" in acts([item(1, up), item(2, dn)]) and "正負對折比較" not in acts([item(1, up)])
-    return "同一筆、兩筆、來回掃、dV/dI、零點沒對準都對；差不到兩格的不硬說有差"
+    # v2.172.0（使用者 2026-12-27「要標記區分一下當下磁場」）：同一個溫度、停在好幾個磁場各量正、負 → 一對同一個顏色、一行圖例寫磁場；表照磁場排
+    from .core import runfilter as RF
+    B, its = [-0.3, 0.7, 1.7, -1.3, -2.3, 2.7], []
+    ic = lambda b, s: float(_ic_shape(np.array(s * (b + 0.3)))) * 1e-6      # noqa: E731
+    for k, b in enumerate(B):
+        for s_, I in ((1, up), (-1, dn)):
+            its.append(item(81 + 2 * k + (s_ < 0), I, f"#{20 + 35 * k:02x}80{60 + 90 * (s_ > 0):02x}", V=volt(I, ic(b, 1), ic(b, -1)) + rng.normal(0, 1e-6, len(I)), name=f"IV_I+_1, V+_2, V-_3, I-_4, T_2K, By_{b}mT, I_0_I{'+' if s_ > 0 else '-'}"))
+    infos = [i.info for i in its]
+    vary = RF.varies(infos)
+    assert vary == {"B"} and RF.condition(infos[0], vary) == "By −0.3 mT" and RF.varies(infos[:2]) == set(), vary
+    f, r = go(its, mirror_b=True)
+    ax = f.axes[0]
+    names = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert names == [f"By {b:g} mT（{81 + 2 * B.index(b)} / {82 + 2 * B.index(b)}）".replace("-", "−") for b in sorted(B)], names
+    assert "實線 I > 0、虛線 I < 0" in ax.get_legend().get_title().get_text()
+    long = [x for x in ax.lines if len(x.get_xdata()) > 50]
+    cols = [x.get_color() for x in long if x.get_linestyle() == "-"]
+    assert len(long) == 12 and len(set(cols)) == 6 and sorted(cols) == sorted(x.get_color() for x in long if x.get_linestyle() == "--"), "一對同一個顏色"
+    head, tab = r.export["Ic"]
+    assert [round(t[7] * 1e3, 6) for t in tab] == sorted(B) and all(abs(t[2] - ic(b, 1)) < 2.5e-6 and abs(t[3] - ic(b, -1)) < 2.5e-6 for t, b in zip(tab, sorted(B))), tab
+    assert len(f.axes) == 2 and f.axes[1].get_xlabel() == "B (mT)" and np.allclose(f.axes[1].lines[0].get_xdata(), sorted(B)) and r.hide_aux == (), f.axes[1].get_xlabel()
+    assert len(go(its[:4], mirror_b=True)[0].axes) == 1 and go(its[:4])[1].hide_aux == ("mirror_b",), "磁場不到三個：不畫"
+    return "同一筆、兩筆、來回掃、dV/dI、零點沒對準都對；差不到兩格的不硬說有差；好幾個磁場一對一色、圖例寫磁場"
 
 
 def check_zero_on_axis():
@@ -5617,6 +5639,39 @@ def check_jj_models():
     return "KO-1、KO-2 和照定義算的差不到 0.002；編的四種接面都認得（Tc " + "、".join(f"{k} {v:.2f}" for k, v in said.items()) + "，答案 4）；只量到 0.6 Tc、電流步距很粗、溫度太少時說分不出來"
 
 
+def _ic_shape(x):
+    """編的 Ic(B)（μA）：一邊是平台（有小鋸齒），一邊斜下去。x = 離中心多遠（mT）。"""
+    y = np.where(x < 0, 322 - 6 * np.cos(2.2 * x), np.maximum(322 - 75 * x, 120 - 14 * (x - 2.7)))
+    return np.where((x < -0.9) & (x > -1.2), y - 25, y)
+
+
+class _IcMap:
+    """編的磁場 × 電流 2D（當成選到的一筆）：side 電流方向、B0 中心（mT）、up 磁場往上掃、jumps 跳多高、foot 跳之前的小電壓、where 描述寫的磁場來路。"""
+
+    def __init__(self, run, side, B0=-0.42, up=True, jumps=(10, 60, 600), foot=1.0, drift=0.0, noise=2.0, T_K=1.6, R=1.4, nb=121, n=201, seed=0, where="", minutes=0):
+        from .core import measurement as M
+        rng = np.random.default_rng(100 * run + seed)
+        B, g, rows, self.truth = np.linspace(-5, 5, nb)[::1 if up else -1], np.linspace(0, 800, n), [], []
+        for b in B:
+            x = (b - B0) * side
+            c = float(_ic_shape(np.array(x)))
+            v = np.where(g > c, np.interp(c, [40, 120, 320], jumps) + R * (g - c), 0.0) + np.where(g > 390, 900, 0) + np.where(g > 415, 700, 0)
+            if foot and x < -1.8:
+                i1 = max(60, 300 - 110 * (-x - 1.8))
+                v = v + np.where((g > i1) & (g <= c), foot * 2.0 * (np.maximum(g - i1, 0) / 40) ** 1.5, 0)
+            v = v + np.cumsum(rng.normal(0, drift * 2.0 / np.sqrt(n), n)) + rng.normal(0, noise, n) + rng.normal(0, 8)
+            rows.append(side * v * 1e-6)
+            self.truth.append(c)
+        self.truth = np.array(self.truth if up else self.truth[::-1])            # 照磁場由小到大（和描出來的一樣）
+        self.run_id, self.label, self.color, self.T, self.steps = run, f"run {run}", f"C{run % 8}", T_K, []
+        self._m = M.Map2D(M.Axis("y_field", "T", np.tile(B[:, None] * 1e-3, (1, n))), M.Axis("appl_current", "A", np.tile(side * g * 1e-6, (nb, 1))), M.Axis("meas", "V", np.array(rows)), "current_bias")
+        self.info = type("I", (), dict(exp_name="IV vs By, I+_1, V+_2, V-_3, I-_4" + where, mode_short="B⊥×I→V", run_id=run, is_2d=True, condition="field", mode="current_bias", T_K=T_K, duration_s=60.0 * minutes,
+                                         ranges={"y_field": (-5e-3, 5e-3, [-5e-3, 5e-3] if up else [5e-3, -5e-3]), "appl_current": (0 if side > 0 else -8e-4, 8e-4 if side > 0 else 0, [], n)}))()
+
+    def map2d(self):
+        return self._m
+
+
 def check_ic_trace_v2171():
     """v2.171.0（使用者 2026-12-27 貼回建議 1～4）：原始的 V 不亂跳、dV/dI 描不到的用原始的 V 補、一個溫度也寫 Ic·R_N、往上掃和往下掃的中心分開比。
     已知答案：Ic 一邊是平台、一邊斜下去；離中心遠的平台，主要的跳變之前先有慢慢抬起來的一點點電壓（他的截圖就是這樣）；磁場越往下掃中心越偏。"""
@@ -5626,31 +5681,7 @@ def check_ic_trace_v2171():
     from .core.registry import defaults_for, load_analyses
     a = next(x for lst in load_analyses().values() for x in lst if x.name == T.NAME)
 
-    def shape(x):
-        y = np.where(x < 0, 322 - 6 * np.cos(2.2 * x), np.maximum(322 - 75 * x, 120 - 14 * (x - 2.7)))
-        return np.where((x < -0.9) & (x > -1.2), y - 25, y)
-
-    class It:
-        def __init__(self, run, side, B0=-0.42, up=True, jumps=(10, 60, 600), foot=1.0, drift=0.0, noise=2.0, T_K=1.6, R=1.4, nb=121, n=201, seed=0):
-            rng = np.random.default_rng(100 * run + seed)
-            B, g, rows, self.truth = np.linspace(-5, 5, nb)[::1 if up else -1], np.linspace(0, 800, n), [], []
-            for b in B:
-                x = (b - B0) * side
-                c = float(shape(np.array(x)))
-                v = np.where(g > c, np.interp(c, [40, 120, 320], jumps) + R * (g - c), 0.0) + np.where(g > 390, 900, 0) + np.where(g > 415, 700, 0)
-                if foot and x < -1.8:
-                    i1 = max(60, 300 - 110 * (-x - 1.8))
-                    v = v + np.where((g > i1) & (g <= c), foot * 2.0 * (np.maximum(g - i1, 0) / 40) ** 1.5, 0)
-                v = v + np.cumsum(rng.normal(0, drift * 2.0 / np.sqrt(n), n)) + rng.normal(0, noise, n) + rng.normal(0, 8)
-                rows.append(side * v * 1e-6)
-                self.truth.append(c)
-            self.truth = np.array(self.truth if up else self.truth[::-1])            # 照磁場由小到大（和描出來的一樣）
-            self.run_id, self.label, self.color, self.T, self.steps = run, f"run {run}", f"C{run % 8}", T_K, []
-            self._m = M.Map2D(M.Axis("y_field", "T", np.tile(B[:, None] * 1e-3, (1, n))), M.Axis("appl_current", "A", np.tile(side * g * 1e-6, (nb, 1))), M.Axis("meas", "V", np.array(rows)), "current_bias")
-            self.info = type("I", (), dict(exp_name="IV vs By", mode_short="B⊥×I→V", run_id=run))()
-
-        def map2d(self):
-            return self._m
+    It = _IcMap
 
     def trace(it, side=1, **kw):
         t = T.trace(T.side_map(T.halves(it.map2d())[side], side), **kw)
@@ -5733,7 +5764,7 @@ def check_ic_trace_v2171():
     assert "這是兩個方向的平均" in mixed, mixed[:300]
     T3 = go([*four, It(27, 1, B0=-0.34, T_K=2.4), It(28, -1, B0=-0.34, T_K=2.4)])
     assert [t_.get_text() for t_ in T3[0].axes[0].get_legend().get_texts()] == ["1.6 K ↑", "1.6 K ↓", "2.4 K ↑"], [t_.get_text() for t_ in T3[0].axes[0].get_legend().get_texts()]
-    # 清單上的配對：磁場往同一邊掃的先配；「加上磁場往另一邊掃的那一對」；每個溫度都疊上來時挑同一個方向
+    # 清單上的配對：磁場往同一邊掃的先配；「加上磁場往另一邊掃的」；每個溫度都疊上來時挑同一個方向
     row = lambda run, side, up, T_K=1.6: type("R", (), dict(run_id=run, is_2d=True, condition="field", T_K=T_K, exp_name="IV_I+_1, V+_2, V-_3, I-_4, By", ranges={      # noqa: E731
         "y_field": (-5e-3, 5e-3, [-5e-3, 5e-3] if up else [5e-3, 2e-3, 2.1e-3, -5e-3]), "appl_current": (0 if side > 0 else -8e-4, 8e-4 if side > 0 else 0, [], 9)}))()
     rs = [row(1, 1, True), row(2, 1, False), row(3, -1, False), row(4, -1, True), row(5, 1, True, 3.0), row(6, -1, True, 3.0), row(7, 1, False, 3.0), row(8, -1, False, 3.0)]
@@ -5747,6 +5778,74 @@ def check_ic_trace_v2171():
     T.add_other_way(app)
     assert log == [[1, 2, 3, 4], T.NAME, "說"], log
     return "原始的 V：95 % 的磁場差不到 " + "、".join(f"{v:.0f}（{k_}）" for k_, v in worst.items()) + " μA；補的點有標；一個溫度寫 Ic·R_N；往上、往下的中心分開"
+
+
+def check_next_scan_v2172():
+    """v2.172.0（使用者 2026-12-27「增加量測建議」「準確的磁場中心」）：磁場的來路、只有一種電流時推另一個方向的中心、固定磁場要設多少、怎麼用 4 條 IV 校正、還缺哪幾張。
+    已知答案：往上掃的中心 −0.30、往下掃 +0.30 mT，從 −8 mT 過來的那張 −0.40。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import ic_trace as T, next_scan as NS
+    from .core.registry import defaults_for, load_analyses
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == T.NAME)
+
+    def go(its):
+        return a.func(Figure(figsize=(12, 7)), its, defaults_for(a, its))
+    kw = dict(nb=201, n=199, minutes=80)
+    r = [_IcMap(77, 1, B0=-0.40, where=", from -8mT", **kw), _IcMap(78, -1, B0=-0.30, where=", from 8mT", **kw), _IcMap(79, -1, B0=-0.30, **kw),
+         _IcMap(80, -1, B0=0.30, up=False, **kw), _IcMap(81, 1, B0=0.30, up=False, **kw)]
+    num = lambda t: float(t.replace(NS.MINUS, "-"))      # noqa: E731
+    centre = lambda text, way: next((float(m[1]) for m in re.finditer(r"磁場中心 B₀（" + way + r"(?:，推的)?） = (-?[\d.]+) ±", text)), None)      # noqa: E731
+    # 來路
+    assert [NS.came_from(q.info) for q in r] == [-0.008, 0.008, None, None, None] and NS.came_from(type("I", (), dict(exp_name="from 0.2T"))()) == 0.2
+    two = go(r[:2])
+    assert abs(centre(two.text, "往上掃") + 0.35) <= 0.03 and "run 77 從 −8 mT、run 78 從 +8 mT 過來" in two.text and "是兩個的平均" in two.text, two.text[:500]
+    # 只有負電流的往下掃：和 run 78 比整條移了 0.6 mT → 推出往下掃的中心；同方向重複量的寫差多少
+    for its in (r[:4], [r[3], r[1], r[0], r[2]]):
+        four = go(its)
+        assert abs(centre(four.text, "往下掃") - 0.25) <= 0.06 and "推的" in four.text and "整條移了 0.6" in four.text, four.text[:900]
+        assert re.search(r"run 79 和 run 78（都是 I < 0）掃的方向一樣，兩次差 -?0.0", four.text), four.text[:900]
+    # 兩個方向都有一對：直接算，不用推
+    full = go([r[2], r[3], r[4], _IcMap(82, 1, B0=-0.30, **kw)])
+    assert "推的" not in full.text and abs(centre(full.text, "往上掃") + 0.30) <= 0.03 and abs(centre(full.text, "往下掃") - 0.30) <= 0.03, full.text[:600]
+    # 同樣條件的兩到四張（使用者 2026-12-27 19:07「之前比較兩張圖時下面會放兩個磁場圖的描點 現在怎麼沒了」）：配不成正負一對也一樣，下面放每一張的色圖和描的線
+    for its, n in ((r[2:4], 2), ([r[0], r[1], r[3]], 3), (r[:4], 4)):
+        fig = Figure(figsize=(12, 9))
+        got = a.func(fig, its, defaults_for(a, its))
+        low = [ax for ax in fig.axes if "（run " in ax.get_title()]
+        assert len(low) == n and all(ax.images or ax.collections for ax in low) and all(any(len(ln.get_xdata()) > 50 for ln in ax.lines) for ax in low), [ax.get_title() for ax in fig.axes]
+        assert not [ax for ax in fig.axes if ax.get_title().startswith("最大的 Ic")] and ("往下掃" in low[-1].get_title()), [ax.get_title() for ax in low]
+    two = go(r[2:4])
+    assert re.search(r"run 80（往下掃） 比 run 79（往上掃） 整條移了 0\.(59|60|61)\d* ± [\d.]+ mT：掃的方向不同，是磁滯", two.text), two.text[:400]
+    assert "沒有移" in go([r[1], r[2]]).text, go([r[1], r[2]]).text[:300]
+    # 一張往上、一張往下：平均不能拿來設磁場，也不給固定磁場的表
+    mix = go([r[0], r[3]])
+    assert "不能拿來設磁場" in mix.text and "磁場設在這裡" not in mix.text and mix.advice == [], mix.text[:300]
+    # 固定磁場的表：真正的磁場 b → 設 b + 中心；預期的 Ic 對得上答案
+    rows = [re.split(r" {2,}", x.strip()) for x in full.advice if re.match(r"  [0+−]", x)]
+    assert [q[0] for q in rows] == ["0", "+1", "−1", "+2", "−2"], full.advice
+    for q in rows:
+        b = num(q[0])
+        assert abs(num(q[1]) - (b - 0.30)) <= 0.03 and abs(num(q[2]) - (b + 0.30)) <= 0.03, q
+        assert abs(float(q[3]) - float(_ic_shape(np.array(b)))) < 8 and abs(float(q[4]) - float(_ic_shape(np.array(-b)))) < 8, (q, _ic_shape(np.array(b)))
+    # 校正：照它寫的做一次。中心其實差 δ：Ic⁺(+t) 和 |Ic⁻|(−t) 的差 ÷ 它給的數字，要剛好把 δ 補回來
+    say = re.search(r"量「([+−][\d.]+)」的 Ic⁺ 和「([+−][\d.]+)」的 \|Ic⁻\|.*中心要(加|減)（差多少 \S+ ÷ ([\d.]+)）mT", "\n".join(full.advice))
+    assert say and num(say[1]) == -num(say[2]), full.advice
+    for d in (-0.15, 0.1):                                                           # 真正的磁場比以為的高 d（中心少算 −d）
+        diff = float(_ic_shape(np.array(num(say[1]) + d))) - float(_ic_shape(np.array(-(num(say[2]) + d))))
+        fix = diff / float(say[4]) * (1 if say[3] == "加" else -1)
+        assert abs(fix + d) <= 0.02, (d, fix)
+    # 還缺哪幾張
+    infos = [q.info for q in r[:4]]
+    miss = "\n".join(NS.missing([infos[3]], infos))
+    assert "先補 I > 0、+5 → −5 mT，和 run 80 配成一對，才算得出往下掃的中心（照 run 80 約 80 分鐘）" in miss and "77（從 −8 mT）" in miss and miss.count("缺") == 1, miss
+    assert "四種都有" in "\n".join(NS.missing([infos[3]], [*infos, r[4].info]))
+    one = "\n".join(NS.missing([infos[0]], infos[:1]))
+    assert one.count("缺") == 3 and "先補 I < 0、−5 → +5 mT，和 run 77 配成一對" in one, one
+    other = type("I", (), dict(infos[0].__class__.__dict__, condition="gate"))()
+    assert NS.missing([other], infos) == [] and NS.missing([], infos) == []
+    # 清單：只量了一種電流的往下掃也找得到；磁場來路一樣的先配
+    assert T.other_way(infos[0], infos) == (80,) and T.find_partner(infos[2], [*infos, _IcMap(70, 1, **kw).info]) == 70, T.find_partner(infos[2], [*infos, _IcMap(70, 1, **kw).info])
+    return "往下掃只有負電流也推得出中心（差不到 0.06 mT）；來路不一樣、方向混在一起會說；固定磁場的表和 4 條 IV 的校正照做一次都對得回答案"
 
 
 def check_jj_size():
@@ -5910,7 +6009,7 @@ def check_ic_trace():
     tl = r.text.split("\n")
     assert "磁場軸：沒有平移，0 就是資料裡記錄的 0" in r.text and "− B₀" not in ov[0].get_xlabel(), r.text[:300]
     # 磁場中心寫在文字結果的第一行：中心 ± 誤差、換成 T（填進 notebook 用），兩種描法各自的，磁場往哪邊掃（使用者 2026-12-27「在下方列表寫出…讓我方便量測」）
-    num_ = re.match(r"磁場中心 B₀ = (-?[\d.]+) ± ([\d.]+) mT（= (-?[\d.]+) T）", tl[0])
+    num_ = re.match(r"磁場中心 B₀（往上掃） = (-?[\d.]+) ± ([\d.]+) mT（= (-?[\d.]+) T）", tl[0])
     assert num_ and abs(float(num_[1]) - B0) <= 2 * float(num_[2]) and abs(float(num_[3]) * 1e3 - float(num_[1])) < 1e-9 and 0.02 < float(num_[2]) < 0.2, tl[:4]
     assert all(k_ in tl[1] for k_ in ("照 dV/dI 的峰 ", "照原始的 V ")) and "往上掃的" in tl[2] and "" not in tl[:5], tl[:6]
     assert T.pm(-0.512, 0.032) == ("-0.51", "0.03", 2) and T.pm(-0.004, 0.13) == ("0.00", "0.13", 2) and T.pm(12.34, 3.1)[:2] == ("12", "3"), "位數照誤差，不寫 -0.00"
@@ -11271,6 +11370,221 @@ def run_gui_many(rep, timeout=60):
     rep.check("軟體視窗：資料很多筆（多一筆、多幾點只動有變的）", go)
 
 
+def run_gui_measure(rep, timeout=60):
+    """v2.172.0（使用者 2026-12-27 的兩段影片：量測電腦上一直換磁場色圖、按「處理」那一列）：量測建議、手動平移、微分後看不出差別的處理、
+    換一筆只畫一次、不重建元件、動態島和滑鼠提示不會先跳出一塊空的。數「做了幾件事」，和電腦快慢無關。"""
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        rep.log(f"  - 略過量測時換圖的視窗測試（這台電腦沒有可用的 Tk：{e}）")
+        return
+    root.withdraw()
+
+    def go():
+        gc.collect()
+        from .analysis2d import ic_trace as ICT, next_scan as NS
+        from .gui import shift_ui as SH, theme as T, widgets as W, workbar as WB
+        from .gui.app import App, prepare
+        d = TMP.mkdtemp("lta_meas_")
+        path = os.path.join(d, "meas.db")
+
+        def more(add, rng):
+            spec = [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage", "V", ["y_field", "appl_current"])]
+
+            def one(k, side, B0, up, where=""):
+                q = _IcMap(k, side, B0=B0, up=up, nb=61, n=101)._m
+                return add("IV vs By", "IV vs By_I+_1, V+_2, V-_3, I-_4, T_1.60K" + where, spec, ["y_field", "appl_current", "meas_voltage"],
+                           np.column_stack([q.slow.values.ravel(), q.fast.values.ravel(), q.z.values.ravel()]))
+            I = np.linspace(-1e-6, 1e-6, 61)
+            line = [add("IV", f"IV_{CONTACTS}, T_{1.5 + 0.1 * k:.2f}K", [("appl_current", "A", []), ("meas_voltage", "V", ["appl_current"])], ["appl_current", "meas_voltage"],
+                        np.column_stack([I, 800 * I + 1e-5 * k])) for k in range(3)]
+            return {"maps": [one(1, 1, -0.30, True, ", from -8mT"), one(2, -1, -0.30, True, ", from 8mT"), one(3, -1, 0.30, False)], "lines": line}
+        got = make_db(path, seed=12, extra=more)
+        pos, neg, down = got["maps"]
+        prepare(root)
+        try:
+            root.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        root.geometry("1600x900+10+10")
+        root.deiconify()
+        app = None
+
+        def pump(ok, what, limit=timeout):
+            t = time.time()
+            while not ok():
+                if time.time() - t > limit:
+                    raise TimeoutError(what)
+                root.update()
+                app._poll_queue()
+                time.sleep(0.004)
+        ready = lambda: app._plot_job is None and app._compute_job is None and app.result is not None      # noqa: E731
+
+        def rest(sec):
+            t = time.monotonic()
+            pump(lambda: time.monotonic() - t > sec, "停一下")
+
+        def pick(rid):
+            app.tree.selection_set(str(rid))
+            pump(lambda: ready() and app._plotted_ids() == [rid], f"run {rid}")
+        try:
+            app = App(root, path)
+            app.gui_settings["auto_update_check"] = False
+            pump(lambda: app.db is not None and len(app.all_runs) >= pos, "開檔")
+            pump(lambda: all(i.ranges for i in app.all_runs if i.run_id in got["maps"]), "掃描範圍")
+            app.probe_bar.select("4")
+            app.kind_bar.select("2D:field")
+            pick(neg)
+            app.features.select("色圖（微分 dZ/dF）+ 點擊切線")
+            pump(ready, "色圖")
+            gui_settle(app, root)
+            # ① 量測建議：文字結果下面自己一段、預設打開、寫還缺哪一張；收起來會記住；不進結果檔的文字
+            f = next(q for q in app._folds if q["title"] == NS.TITLE)
+            body = app.text.get("1.0", "end")
+            assert f["open"] and f["k"] == 1 and f"I > 0、+5 → −5 mT，和 run {down} 配成一對" in body and "77" not in NS.missing([app.db.info(neg)], app.all_runs)[1], body
+            assert NS.TITLE not in app.result.text, "只是顯示，不混進分析的文字"
+            app.toggle_text_fold(1)
+            pick(pos)
+            assert not next(q for q in app._folds if q["title"] == NS.TITLE)["open"], "收起來要記住"
+            # 下面那一列的「量測建議」：跳過去（收著就打開），再按一次回到最上面；沒有建議的圖不出現
+            assert app._advice_btn.winfo_manager()
+            rest(0.1)
+            there = app.show_advice()
+            f = next(q for q in app._folds if q["title"] == NS.TITLE)
+            assert f["open"] and (not there or app.text.index("@0,0").split(".")[0] == str(app.text.tag_ranges("fh1")[0]).split(".")[0]), (there, app.text.index("@0,0"))
+            if there:
+                assert app.show_advice() is False and app.text.index("@0,0") == "1.0"
+            # ② 選正、負兩張：固定磁場的表；一鍵把往下掃的那一張加進來，推得出往下掃的中心
+            app.select_run_ids([pos, neg])
+            app.features.select(ICT.NAME)
+            pump(lambda: ready() and len(app._plotted_ids()) == 2, "描 Ic")
+            assert "固定磁場量 IV" in app.text.get("1.0", "end") and "來路不一樣" in app.result.text, app.result.text[:400]
+            ICT.add_other_way(app)
+            pump(lambda: ready() and len(app._plotted_ids()) == 3, "加上往下掃的")
+            assert "（往下掃，推的）" in app.result.text and "從 +5.0 往下走到" in app.text.get("1.0", "end"), app.result.text[:500]
+            app.features.select("色圖（微分 dZ/dF）+ 點擊切線")
+            pick(neg)
+            # ③ 處理那一列：2D 沒有「手動平移」；減平均在微分的圖上看不出差別要說；提醒出現、消失，前面的按鈕不動、不留空位
+            WB.toggle(app, "proc", True)
+            pump(ready, "處理")
+            fr = app._work_bar
+            assert "shift" not in fr._chips and SH.is_on(app) is False, "2D 沒有哪一條線可以拖"
+            assert WB.toggle(app, "shift", True) is False and "shift" not in app._work_open and "1D 曲線用的" in app.status_var.get(), "Ctrl+K 打開的也一樣：說原因"
+            rest(0.1)
+            det = next(w for g, _r in fr._flow.groups for w in g.winfo_children() if str(w.winfo_class()) == "TButton")
+            where = lambda: (det.winfo_rootx() - fr.winfo_rootx(), det.winfo_rooty() - fr.winfo_rooty())      # noqa: E731
+            x0, h0 = where(), fr._flow.winfo_height()
+            WB.press(app, "submean")
+            pump(ready, "減平均")
+            rest(0.1)
+            assert "減平均：微分後看不出差別" in fr._same.cget("text") and fr._same.winfo_ismapped() and where() == x0, (fr._same.cget("text"), where(), x0)
+            WB.press(app, "submean")
+            WB.press(app, "deriv")
+            pump(ready, "微分")
+            rest(0.1)
+            assert not fr._same.winfo_ismapped() and "自己會再微分" in fr._twice.cget("text") and fr._twice.winfo_ismapped() and where() == x0, "第一次按微分就要說"
+            WB.press(app, "deriv")
+            pump(ready, "微分關")
+            rest(0.1)
+            assert not fr._twice.winfo_ismapped() and where() == x0 and fr._flow.winfo_height() == h0, (where(), x0, fr._flow.winfo_height(), h0)
+            app.features.select("色圖（量測值）+ 點擊切線")
+            pump(ready, "量測值")
+            assert WB.unseen(app, dict(submean=True)) == [] and WB.unseen(app, dict(submean=True, deriv=True)) == [], "量測值的圖看得到；沒有開的處理不寫"
+            app.features.select("色圖（微分 dZ/dF）+ 點擊切線")
+            pump(ready, "微分色圖")
+            # ④ 換一筆：同樣的圖排過一次就記得 → 只畫一次；不新建元件；沒有動過的不叫它重畫；位置和完整排版一樣
+            app._set_left_rail(True)
+            for rid in (pos, neg, pos, neg):                                       # 兩種刻度（正、負電流）都排過一次
+                pick(rid)
+                gui_settle(app, root)
+            made, shown, draws = [0], [0], [0]
+            real_init, real_ev, real_draw = tk.BaseWidget.__init__, tk.Misc.event_generate, app.canvas.draw
+            tk.BaseWidget.__init__ = lambda self, *a_, **k_: (made.__setitem__(0, made[0] + 1), real_init(self, *a_, **k_))[1]
+            tk.Misc.event_generate = lambda self, q, **k_: (shown.__setitem__(0, shown[0] + (q == "<Expose>")), real_ev(self, q, **k_))[1]
+            app.canvas.draw = lambda *a_, **k_: (draws.__setitem__(0, draws[0] + 1), real_draw(*a_, **k_))[1]
+            try:
+                for rid in (pos, neg, pos):
+                    rest(0.35)                                                     # 和上一次點隔久一點：單獨點一下
+                    made[0] = shown[0] = draws[0] = 0
+                    pick(rid)
+                    rest(0.8)
+                    assert draws[0] == 1, ("換一筆只畫一次", rid, draws)
+                    assert made[0] == 0 and shown[0] <= 12, ("換一筆不用新建元件", rid, made, shown)
+            finally:
+                tk.BaseWidget.__init__, tk.Misc.event_generate = real_init, real_ev
+                app.canvas.__dict__.pop("draw", None)
+            quick = [ax.get_position().bounds for ax in app.fig.axes]
+            app._relayout_next()
+            app.canvas.draw()
+            W_, H_ = app.fig.bbox.size
+            assert all(abs(a_ - b_) * k_ < 1.5 for p_, q_ in zip(quick, [ax.get_position().bounds for ax in app.fig.axes]) for a_, b_, k_ in zip(p_, q_, (W_, H_, W_, H_))), "省掉的那一次排版，結果要一樣"
+            # ⑤ 縮成圖示的左欄：選到的、變淡的跟著變；1D ↔ 2D 各留一排
+            on2 = dict(app._rail_items)
+            page = app._rail_pages["2D"]["frame"]
+            app.kind_bar.select("1D")
+            app.tree.selection_set([str(k_) for k_ in got["lines"]])
+            pump(lambda: ready() and len(app._plotted_ids()) == 3, "1D")
+            assert not page.winfo_manager() and app._rail_items and set(app._rail_items) != set(on2)
+            assert not app._advice_btn.winfo_manager(), "沒有建議：不出現"
+            # ⑥ 1D 的手動平移：開著時左鍵給它；按「原始」就收起來；換到 2D 色圖照樣點得出切線
+            app.features.select("曲線（IV / VI）")
+            pump(ready, "曲線")
+            WB.toggle(app, "shift", True)
+            assert "shift" in app._work_bar._chips and SH.grabbing(app)
+            app.kind_bar.select("2D:field")
+            pick(neg)
+            assert app._rail_pages["2D"]["frame"] is page and page.winfo_manager(), "換回來用原本的那一排"
+            assert "shift" in app._work_open and not SH.grabbing(app) and "shift" not in app._work_bar._chips, "在 1D 開著的手動平移，2D 不能搶滑鼠"
+            app.kind_bar.select("1D")
+            app.tree.selection_set([str(k_) for k_ in got["lines"]])
+            pump(lambda: ready() and len(app._plotted_ids()) == 3, "1D")
+            app.toggle_raw(True)
+            pump(ready, "原始")
+            assert "shift" not in app._work_open, "原始的時候沒有平移：那一列收起來"
+            WB.press_shift(app)
+            assert not app.raw_mode and "shift" in app._work_open, "再按手動平移：回到有處理的樣子"
+            WB.toggle(app, "shift", False)
+            app._set_left_rail(False)
+            # ⑦ 動態島：畫圖之前就要整個展開、有字（以前停在半路，一塊黑的）；滑鼠提示一出現就畫好
+            isl, seen = app.island, []
+            was_anim, real_now = isl.animate, app._draw_now
+            isl._msg_done()                                               # 先縮回去
+            isl.animate = True
+            app._draw_now = lambda *a_, **k_: (seen.append((isl.w == isl.w_to, isl.text, sum(isl.cv.type(i_) == "text" for i_ in isl.cv.find_all()))), real_now(*a_, **k_))[1]
+            try:
+                app.status("資料處理：減平均", "ok")
+                assert isl.w != isl.w_to or not isl.shown, "動畫才剛開始"
+                app.plot()
+                pump(ready, "重畫")
+            finally:
+                app.__dict__.pop("_draw_now", None)
+                isl.animate = was_anim
+            assert not isl.shown or seen and seen[0][0] and (not seen[0][1] or seen[0][2] == 1), seen
+            tip = W.Tooltip(app.plot_title, "一出現就要有字")
+            order, real_paint = [], W.paint_now
+            W.paint_now = lambda w_: (real_paint(w_), order.append(bool(w_.winfo_ismapped())))[0]
+            try:
+                tip._show(force=True)
+            finally:
+                W.paint_now = real_paint
+            assert tip.win is not None and order == [True], order
+            tip._hide()
+        finally:
+            if app is not None:
+                app._gc_back()
+                app._release_db()
+                app._dead = True
+                app._per_run_flush()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            TMP.remove(d)
+        return "量測建議會寫還缺哪一張、固定磁場設多少；2D 沒有手動平移、不搶滑鼠；換一筆只畫一次、不新建元件；動態島、提示一出現就有字"
+    rep.check("軟體視窗：量測時一直換圖（量測建議、處理那一列、只畫一次）", go)
+
+
 def run_gui(db_path, runs, rep, timeout=60, out=None):
     try:
         import tkinter as tk
@@ -13315,6 +13629,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                         app.legend_var.set("磁場 (run)")
                         app.sort_var.set("磁場")
                         assert app._label(_inf164[0]) == f"By −2.5 mT ({_i0})" and app._label(_inf164[1]).startswith("B = 0")
+                        app.legend_var.set("溫度 (run)")           # v2.172.0：同一個溫度、磁場不一樣 → 圖例自己寫磁場；都一樣就照舊只寫溫度
+                        assert app._label(_inf164[0], {"B"}) == f"By −2.5 mT ({_i0})" and app._label(_inf164[0], {"T", "B"}).endswith(f"K、By −2.5 mT ({_i0})") and app._label(_inf164[0]).endswith(f"K ({_i0})"), app._label(_inf164[0], {"T", "B"})
+                        app.legend_var.set("磁場 (run)")
                         assert [r_.run_id for r_ in sorted(_inf164[:2][::-1], key=app._run_sort_key())] == [int(_i0), int(_i1)], "負的磁場排在 0 前面"
                 finally:
                     for r_, n_ in zip(_inf164, _old164):
@@ -13842,9 +14159,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             from matplotlib.backend_bases import MouseEvent as _ME56
             app.canvas.draw()
             _bb56 = app.fig.axes[0].get_window_extent()
+            _have56 = [float(app.fig.axes[0].transData.transform((c_, 0))[0]) for c_ in app.result.on_click.get_cuts()]      # 已經有的切線在哪個像素
+            _x56 = next(x_ for x_ in (_bb56.x0 + _bb56.width * f_ for f_ in (.27, .31, .23, .35, .19, .39)) if min(abs(x_ - h_) for h_ in _have56) > 16)      # 離它們遠一點：太近是「選那一條」，不是加一條（視窗窄的 Mac 剛好差幾個像素；v2.172.0）
             for _nm in ("button_press_event", "button_release_event"):     # 在色圖上點一下 = 多一條切線 → 馬上多標，不用整張重畫
-                app.result.on_click(_ME56(_nm, app.canvas, _bb56.x0 + _bb56.width * .27, _bb56.y0 + _bb56.height * .5, button=1))
-            assert len(app.result.on_click.get_cuts()) == _n56 + 1 and len({r_["sub"] for r_ in app._kinks}) == _n56 + 1
+                app.result.on_click(_ME56(_nm, app.canvas, _x56, _bb56.y0 + _bb56.height * .5, button=1))
+            assert len(app.result.on_click.get_cuts()) == _n56 + 1 and len({r_["sub"] for r_ in app._kinks}) == _n56 + 1, \
+                (_n56, app.result.on_click.get_cuts(), sorted({r_["sub"] for r_ in app._kinks}), _x56, _have56, _bb56.bounds)
             # v2.157.0：選取的切線用 ← → 移到隔壁 → ◆ 跟著新的位置重標（名字是新的切線位置）；「📈 轉折點對切線位置」
             _lab57 = lambda: {str(l_.get_label()) for ax_ in _KM56.cut_axes(app, app.fig) for l_ in _KM56.data_lines(ax_)}   # noqa: E731
             assert {r_["sub"] for r_ in app._kinks} == _lab57()
@@ -17663,6 +17983,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("Ic 對溫度像哪一種接面：AB、KO-1、KO-2、SNS（已知答案）", check_jj_models)
     rep.check("接面的 R_N、Ic·R_N 的大小（已知答案）", check_jj_size)
     rep.check("描 Ic：原始的 V 不亂跳、補 dV/dI、往上往下掃的中心（已知答案）", check_ic_trace_v2171)
+    rep.check("量測建議：磁場中心分方向、固定磁場設多少、還缺哪幾張（v2.172.0）", check_next_scan_v2172)
     rep.check("掃描軸上的 0：浮點誤差不寫成 8.7e-16", check_zero_on_axis)
     rep.check("名稱裡的磁場自成一欄、描述可以省略", check_field_column)
     rep.check("每個功能都寫了可能看到的物理", check_physics_notes)
@@ -17729,6 +18050,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     if gui:
         run_gui(db_path, runs, rep, out=tmp)
         run_gui_many(rep)
+        run_gui_measure(rep)
         run_gui_looks(rep)
         run_startup(db_path, runs, rep, tmp)
 

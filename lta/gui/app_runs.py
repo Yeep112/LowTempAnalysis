@@ -18,6 +18,7 @@ from tkinter import ttk
 from matplotlib.figure import Figure
 from ..core import measurement as M
 from ..core import snapshot as SNP
+from . import shift_ui
 from . import theme as T
 from . import style as ST
 from .widgets import one_line, text_width
@@ -824,7 +825,7 @@ class RunsMixin:
         if self._dead:
             return None
         w = event.widget
-        if "shift" in self._work_open and w is self.canvas.get_tk_widget():       # 手動平移開著、焦點在圖上：↑↓ 是微調那一條
+        if shift_ui.is_on(self) and w is self.canvas.get_tk_widget():       # 手動平移開著、焦點在圖上：↑↓ 是微調那一條
             return "break"
         try:
             cls = w.winfo_class()

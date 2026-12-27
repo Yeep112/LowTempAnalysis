@@ -10,11 +10,13 @@ dV/dI 是偶函數，翻的時候只翻 X；V 是奇函數，X、Y 都變號：�
 from __future__ import annotations
 
 import numpy as np
+from matplotlib import __version__ as mpl_version
 
 from ..core.registry import P, Result, analysis
 from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
 
 NAME = "正負對折比較（Ic⁺、|Ic⁻| 差多少）"
+_LEFT = tuple(int(v) for v in mpl_version.split(".")[:2]) >= (3, 6)          # 圖例標題靠左：matplotlib 3.6 起才有（量測電腦是 3.5）
 LEGS = ["自動（兩邊都有往外掃的就只比往外）", "往外掃（0 → 最大，切換電流）", "往回掃（最大 → 0，回復電流）", "全部"]
 FLIP = ["自動", "X、Y 都變號（V 對 I）", "只有 X 變號（dV/dI、電阻）"]
 
@@ -98,18 +100,21 @@ def _start(q):
       tip="放大器的零點沒對準時，翻過來兩條會差兩倍的零點，看起來像不對稱"),
     P("kink", "標出剛開始跳起來的那一點", True, tip="和 ◈ 轉折點同一個找法：從 0 往外第一個明顯的轉折。找不到、慢慢彎的不標"),
     P("mirror_diff", "下面加畫兩條的差", False, aux=True, shared=True, tip="同一個 |I|：（I > 0）−（I < 0 翻過來）"),
+    P("mirror_b", "下面加畫 Ic⁺、|Ic⁻| 對磁場", False, aux=True, shared=True, active=lambda p: p.get("kink", True), needs="「標出剛開始跳起來的那一點」要開著",
+      tip="停在三個以上的磁場各量正、負：磁場是描述裡寫的那個（By_-0.5mT）。可以和磁場掃描的 2D「描出隨磁場變的 Ic」對照"),
 ], help="把 I < 0 那一半繞原點翻過來，和 I > 0 那一半疊在一起（不同顏色），直接看兩邊差多少。"
         "同一筆的兩半，或兩筆（0 → + 和 0 → −）都可以。")
 def mirror(fig, items, p):
     from ..core.kink import first_kink, y_at
-    from ..core.runfilter import field_settings
+    from ..core.runfilter import condition, field_settings, varies, voltage_settings
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
     order = min(2, max(pre_order(curves[0].y), int(getattr(curves[0].y, "times", 0) or 0)))      # lock-in 的 dV/dI、資料處理微分過的
     parts = []
     for it, c in zip(items, curves):
-        cond = (None if it.T is None else float(f"{it.T:.2g}"), field_settings(getattr(it.info, "exp_name", "")))
+        exp = getattr(it.info, "exp_name", "")
+        cond = (None if it.T is None else float(f"{it.T:.2g}"), tuple((ax, round(b, 9)) for ax, b, _v, _u in field_settings(exp)), tuple(voltage_settings(exp)))
         for q in halves(c.x.values, c.y.values):
             parts.append(dict(q, it=it, run=it.run_id, cond=cond))
     use, same = pick(parts, p.get("legs", LEGS[0]))
@@ -126,27 +131,38 @@ def mirror(fig, items, p):
     odd = {FLIP[1]: True, FLIP[2]: False}.get(p.get("flip"), is_odd(use))
     runs = {q["run"] for q in use}
     pr = pairs(use)
+    if len(pr) > 1:                                           # 好幾個磁場：照溫度、磁場由小到大排（圖例、表都是）
+        rank = lambda q: (q["cond"][0] or 0.0, [b for _ax, b in q["cond"][1]], q["run"])      # noqa: E731
+        pr.sort(key=lambda ab: rank(ab[0]))
+        use = sorted(use, key=rank)
     for q in use:
         q["y"] = -q["y"] if odd and q["side"] < 0 else q["y"]
         q["y0"] = _start(q)
         if p.get("zero") and q["y0"] is not None:
             q["y"] = q["y"] - q["y0"]
-    if p.get("mirror_diff"):
-        gs = fig.add_gridspec(2, 1, height_ratios=[2.2, 1])
-        ax = fig.add_subplot(gs[0])
-        axd = fig.add_subplot(gs[1], sharex=ax)
-    else:
-        ax, axd = fig.add_subplot(111), None
-    two = len(use) == 2                                       # 兩條：一定兩種顏色；好幾對：同一筆同一色，翻過來的用虛線
+    at_B = {b for q, _r in pr for _ax, b in q["cond"][1][:1]}      # 停在哪幾個磁場
+    vs = bool(p.get("mirror_b")) and p.get("kink", True) and len(at_B) >= 3
+    gs = fig.add_gridspec(1 + bool(p.get("mirror_diff")) + vs, 1, height_ratios=[2.2] + [1] * bool(p.get("mirror_diff")) + [1.3] * vs)
+    ax = fig.add_subplot(gs[0])
+    axd = fig.add_subplot(gs[1], sharex=ax) if p.get("mirror_diff") else None
+    two = len(use) == 2                                       # 兩條：一定兩種顏色；好幾對：同一對同一色，翻過來的用虛線
+    vary = varies([it.info for it in items])
+    mate = {id(r): q for q, r in pr} if not two else {}        # 好幾個磁場：正、負兩筆同一個顏色，圖例一對一行，寫是哪個磁場（v2.172.0，使用者 2026-12-27）
+    paired = {id(q): r for q, r in pr} if not two else {}
+    named = lambda q: condition(q["it"].info, vary)      # noqa: E731
+
+    def both(q, r):
+        """一對的名字：「By −0.5 mT（12 / 13）」。"""
+        return (named(q) or q["it"].label.split(" (")[0]) + (f"（{q['run']} / {r['run']}）" if q["run"] != r["run"] else f"（{q['run']}）")
     for q in sorted(use, key=lambda q: -q["side"]):
-        col = q["it"].color
+        col = mate[id(q)]["it"].color if id(q) in mate else q["it"].color
         if two and q["side"] < 0 and len(runs) == 1:
             col = contrast_color(col)
         q["color"] = col
         neg = q["side"] < 0
         lab = ("I < 0 翻過來" if neg else "I > 0").replace("I", name.replace("$", ""), 1)
         ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two else "-", color=col, lw=1.4,
-                label=f"{lab}　{q['it'].label}")
+                label="_nolegend_" if id(q) in mate else both(q, paired[id(q)]) if id(q) in paired else f"{lab}　{q['it'].label}")
     kinks = {}
     if p.get("kink", True):
         for q in use:
@@ -156,7 +172,8 @@ def mirror(fig, items, p):
                 ax.plot([got["x"] / sx], [y_at(q["x"], q["y"], got["x"]) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
     ax.set_xlabel(f"|{name}|" + (f" ({unit})" if unit else ""))
     ax.set_ylabel(yl)
-    ax.legend(fontsize=8)
+    title = f"實線 {name} > 0、虛線 {name} < 0 翻過來".replace("$", "") if paired else None
+    ax.legend(fontsize=8, title=title, title_fontsize=8, alignment="left") if title and _LEFT else ax.legend(fontsize=8, title=title)
     ax.margins(x=0.02)
     lines = [("I < 0 的那一半繞原點翻過來（I → −I、V → −V）" if odd else "I < 0 的那一半左右翻過來（I → −I，Y 不變號）")
              + "；" + ("兩邊都是往外掃（0 → 最大）" if same and use[0]["out"] else "兩邊都是往回掃（最大 → 0）" if same else
@@ -164,16 +181,24 @@ def mirror(fig, items, p):
     cards, table, actions = [], [], []
     P_, N_ = ("Ic⁺", "|Ic⁻|") if curves[0].x.unit == "A" else ("+ 邊", "− 邊")
     fmt = lambda v: f"{v / sx:.4g} {unit}".strip()      # noqa: E731
+    rows_ = []
     for q, r in pr:
         who = f"run {q['run']}" if q["run"] == r["run"] else f"run {q['run']}（+）、{r['run']}（−）"
+        if vary:
+            who = f"{named(q)}　{who}"
         a, b = kinks.get(id(q)), kinks.get(id(r))
         step = float(max(np.median(np.diff(np.unique(q["x"]))), np.median(np.diff(np.unique(r["x"])))))
         if a and b:
             d, eta = a - b, (a - b) / (a + b)
             tie = abs(d) <= 1.5 * step
-            lines.append(f"{who}：{P_} {fmt(a)}、{N_} {fmt(b)}，差 {d / sx:+.3g} {unit}"
-                         + (f"（不到兩個電流點，每步 {fmt(step)}：分不出來）" if tie else f"，η = {eta * 100:+.1f} %"))
-            table.append([q["run"], r["run"], a, b, d, eta])
+            if len(pr) < 3:
+                lines.append(f"{who}：{P_} {fmt(a)}、{N_} {fmt(b)}，差 {d / sx:+.3g} {unit}"
+                             + (f"（不到兩個電流點，每步 {fmt(step)}：分不出來）" if tie else f"，η = {eta * 100:+.1f} %"))
+            else:                                              # 好幾個磁場：排成表，一眼看得到 Ic 怎麼跟著磁場變
+                rows_.append([named(q) or q["it"].label.split(" (")[0], f"{q['run']}" + (f" / {r['run']}" if r["run"] != q["run"] else ""), f"{a / sx:.4g}", f"{b / sx:.4g}",
+                              f"{d / sx:+.3g}", "分不出來" if tie else f"{eta * 100:+.1f} %"])
+            B_ = field_settings(getattr(q["it"].info, "exp_name", ""))
+            table.append([q["run"], r["run"], a, b, d, eta, q["it"].T if q["it"].T is not None else "", B_[0][1] if B_ else ""])
             if not cards:
                 cards = [(P_, fmt(a)), (N_, fmt(b)), ("差", f"{d / sx:+.3g} {unit}")] + ([] if tie else [("η", f"{eta * 100:+.1f} %")])
         elif p.get("kink", True):
@@ -189,23 +214,41 @@ def mirror(fig, items, p):
             hi = min(q["x"][-1], r["x"][-1])
             g = np.linspace(max(q["x"][0], r["x"][0]), hi, max(200, min(len(q["x"]), 4000)))
             axd.plot(g / sx, (np.interp(g, q["x"], q["y"]) - np.interp(g, r["x"], r["y"])) / sy, color=q["color"], lw=1.1, label=who)
+    if rows_:
+        from ..analysis2d.ic_trace import text_table
+        lines += ["  " + t for t in text_table([["條件", "run", f"{P_}（{unit}）" if unit else P_, f"{N_}（{unit}）" if unit else N_, "差", "η"]] + rows_)]
+        cards = [(f"{len(rows_)} 組", "、".join(dict.fromkeys(q[0] for q in rows_)) if len(rows_) <= 3 else f"{rows_[0][0]} ~ {rows_[-1][0]}")]
+        big = max(table, key=lambda t: abs(t[5]))
+        cards += [("η 最大", f"{big[5] * 100:+.1f} %（{rows_[table.index(big)][0]}）")]
     if table:
         lines.append(f"η =（{P_} − {N_}）÷（{P_} + {N_}）")
         if len(table) == 1:
             lines += ["只有一對：切換電流每次量本來就會跳一點。", "要重複量幾次、或反轉磁場看差的方向會不會跟著反過來，才能說是二極體效應"]
     left = [q for q in use if not any(q is x for ab in pr for x in ab)]
     if left:
-        lines.append("沒有配到對的（溫度、磁場不一樣）：" + "、".join(f"run {q['run']}（{'+' if q['side'] > 0 else '−'}）" for q in left))
+        lines.append("沒有配到對的（溫度、磁場、閘極不一樣）：" + "、".join(f"run {q['run']}（{'+' if q['side'] > 0 else '−'}）" for q in left))
     if axd is not None:
         axd.axhline(0, color="0.6", lw=0.8, gid="nohover")
         axd.set_xlabel(ax.get_xlabel())
         axd.set_ylabel("（+）−（−）" + (" " + yl[yl.rfind("("):] if yl.endswith(")") else ""), fontsize=8)
         ax.set_xlabel("")
         ax.tick_params(labelbottom=False)
+    if vs and table:
+        from ..core import measurement as M
+        axb = fig.add_subplot(gs[-1])
+        got = np.array([[t[7], t[2], t[3]] for t in table if t[7] != ""], float)
+        got = got[np.argsort(got[:, 0], kind="stable")]
+        kb, ub = M.si_scale(got[:, 0], "T")
+        for k, (lab, mark, col) in enumerate(((P_, "o-", "#2563eb"), (N_, "s--", "#f59e0b"))):
+            axb.plot(got[:, 0] / kb, got[:, 1 + k] / sx, mark, ms=5, lw=1.3, color=col, label=lab)
+        axb.set_xlabel(f"B ({ub})")
+        axb.set_ylabel("Ic" + (f" ({unit})" if unit else ""))
+        axb.set_ylim(bottom=0)
+        axb.legend(fontsize=8)
     c0 = curves[0]
     rows = [[q["run"], "+" if q["side"] > 0 else "-", a, b] for q in use for a, b in zip(q["x"], q["y"])]
     ex = {"folded": (["run_id", "side", f"|{c0.x.name}| ({c0.x.unit})", f"{c0.y.name} ({c0.y.unit})"], rows)}
     if table:
-        ex["Ic"] = (["run_plus", "run_minus", f"Ic+ ({c0.x.unit})", f"|Ic-| ({c0.x.unit})", f"delta ({c0.x.unit})", "eta"], table)
-    return Result(text="\n".join(lines), cards=cards, actions=actions, export=ex,
+        ex["Ic"] = (["run_plus", "run_minus", f"Ic+ ({c0.x.unit})", f"|Ic-| ({c0.x.unit})", f"delta ({c0.x.unit})", "eta", "T (K)", "B in name (T)"], table)
+    return Result(text="\n".join(lines), cards=cards, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
                   hint="圈 = 從 0 往外剛開始跳起來的那一點；想看哪裡差最多：「＋ 輔助 → 下面加畫兩條的差」")

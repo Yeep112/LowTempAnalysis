@@ -146,6 +146,28 @@ def field_text(name):
     return ", ".join(f"B{ax} {v:g} {u}".replace("-", "−") for ax, _t, v, u in field_settings(name))
 
 
+def varies(infos):
+    """這幾筆的條件哪幾樣不一樣（名稱裡寫的）→ {"T", "B", "gate"} 的子集：圖例只寫不一樣的那幾樣（v2.172.0，使用者 2026-12-27「要標記區分一下當下磁場」）。"""
+    out = set()
+    T = [getattr(i, "T_K", None) for i in infos]
+    if len({None if t is None else float(f"{t:.3g}") for t in T}) > 1:
+        out.add("T")
+    names = [getattr(i, "exp_name", "") for i in infos]
+    if len({tuple((ax, round(t, 9)) for ax, t, _v, _u in field_settings(n)) for n in names}) > 1:
+        out.add("B")
+    if len({tuple(voltage_settings(n)) for n in names}) > 1:
+        out.add("gate")
+    return out
+
+
+def condition(info, vary):
+    """這一筆在「不一樣的那幾樣」上是多少：「By −0.5 mT」「2.4 K、By 1 mT」。沒寫磁場 = B = 0。"""
+    from .common import fmt_T
+    T, name = getattr(info, "T_K", None), getattr(info, "exp_name", "")
+    return "、".join(([fmt_T(T)] if "T" in vary and T is not None else []) + ([field_text(name) or "B = 0"] if "B" in vary else [])
+                    + ([voltage_text(name)] if "gate" in vary and voltage_text(name) else []))
+
+
 # 描述裡可以省略的部分（已經有自己的欄、或每筆都一樣）：只影響清單的顯示，資料庫不動
 _PIN = r"[IV][+-]?_\d+"
 OMIT = {"pins": ("接點", "I+_1, V+_2"), "T": ("溫度", "T_2.4K"), "B": ("磁場", "By_-2.5mT"), "gate": ("閘極電壓", "BG_26=20V")}

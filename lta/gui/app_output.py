@@ -1686,7 +1686,7 @@ class OutputMixin:
         if dlg is not None:
             dlg.refresh()
         steps = PL.active_steps(new, self.category)
-        self.status(("🧪 資料處理：" + PL.describe(steps)) if steps else "資料處理：不處理（原始資料）", "ok")
+        self.status(("🧪 資料處理：" + " → ".join(PL.short_tags(steps))) if steps else "資料處理：不處理（原始資料）", "ok")
         self._schedule_plot(delay=30)
 
     # ------------------------------------------------------------------ Ctrl+C 複製圖

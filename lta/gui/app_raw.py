@@ -170,6 +170,9 @@ class RawMixin:
                 self.toggle_eraser(False)
             except Exception:
                 _swallowed()
+        if on and "shift" in (getattr(self, "_work_open", None) or ()):     # 手動平移也是：原始的時候本來就沒有平移（v2.172.0）
+            from . import workbar
+            workbar.toggle(self, "shift", False)
         self.raw_mode = on
         SP.pause(on)
         self._paint_raw_btn()
