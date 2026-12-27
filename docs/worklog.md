@@ -10,6 +10,7 @@
 
 ## 進行中
 
+- **`claude/rules` 分支，等下一版合進來一起收**（2026-12-27，Tallomi 對話；使用者 19:36、21:58）：`CLAUDE.md`、`AGENTS.md` 多兩節每個軟體都一樣的規則「測試：通過的不重跑，被打斷只補跑剩下的」「只改規則，不單獨出一版」。程式沒有改，不加版本號。
 - v2.175.0（同一個對話，12-27 20:20 起）：先認出是哪一種樣品再決定給不給 Ic（`core/ivkind.py`，新）＋ 左欄照選的資料排。會動到 `analysis2d/switching.py`、`ic_edges.py`、`ic_trace.py`、`analysis1d/mirror.py`、`excess.py`、`ic_vs_T.py`、`gui/widgets.py`（功能清單）、`gui/app.py`。
 
 
