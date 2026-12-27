@@ -280,7 +280,7 @@ def step_transitions(fig, items, p):
     data = p.get("_data") or compute(items, p)
     view = p["view"]
     if view == VIEWS[0]:
-        gs = fig.add_gridspec(1, 2, width_ratios=[1.55, 1], wspace=0.55)
+        gs = fig.add_gridspec(1, 2, width_ratios=[1.55, 1], wspace=0.02)      # 自動排版自己會替圖例、軸名稱留位置（v2.169.0：以前多留 0.55，中間空一大塊、兩張都被擠扁）
         ax_ov, ax_it = fig.add_subplot(gs[0]), fig.add_subplot(gs[1])
     elif view == VIEWS[1]:
         ax_ov, ax_it = fig.add_subplot(111), None

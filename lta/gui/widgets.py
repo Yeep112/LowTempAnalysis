@@ -1777,6 +1777,45 @@ def req_size(w):
     return (total_w, total_h) if total_w else (rw, rh)
 
 
+def _pads(v):
+    """padx 的值（4、(0, 4)、"0 4"）→ (左, 右)。"""
+    q = [int(float(x)) for x in re.findall(r"-?[0-9.]+", str(v))] or [0]
+    return q[0], q[-1]
+
+
+def pack_row(managed, want):
+    """一排按鈕照順序排好（v2.169.0）。managed：這一排由我們決定要不要出現的全部按鈕；want：[(按鈕, padx)] 要出現的、照順序。
+    已經在位置上的完全不動，只拿掉不要的、插進少的：全部拿掉再放回去的話，要等回到主迴圈才會畫出來，那一排會空白一下
+    （1D ↔ 2D 切換時工具列以前空白 0.05～0.2 秒）。回傳動了幾顆。"""
+    n, ids = 0, {id(b) for b, _p in want}
+    for b in managed:
+        if id(b) not in ids and b.winfo_manager() == "pack":
+            b.pack_forget()
+            n += 1
+    rows = {}
+    for b, pad in want:
+        rows.setdefault(str(b.master), []).append((b, pad))
+    for row in rows.values():
+        mine = {str(b) for b, _p in row}
+        now = [str(w) for w in row[0][0].master.pack_slaves() if str(w) in mine]
+        if now != [str(b) for b, _p in row if str(b) in now]:                     # 順序不一樣：整排重排
+            for b, _p in row:
+                b.pack_forget()
+            now = []
+        first = next((b for b, _p in row if str(b) in now), None)
+        prev = None
+        for b, pad in row:
+            if str(b) in now:
+                if _pads(b.pack_info().get("padx", 0)) != _pads(pad):
+                    b.pack_configure(padx=pad)
+            else:
+                where = dict(after=prev) if prev is not None else dict(before=first) if first is not None else {}
+                b.pack(side="left", padx=pad, **where)
+                n += 1
+            prev = b
+    return n
+
+
 class Flow(tk.Frame):
     """會自動換行的一列：放不下時，後面的群組換到下一行（不會被切掉）。
     用法：g = flow.group(); 在 g 裡 pack 標籤與元件。right=True 的群組靠右（同一行放得下時）。"""

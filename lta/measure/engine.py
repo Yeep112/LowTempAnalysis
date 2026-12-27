@@ -27,6 +27,10 @@ from ..core import receivemark as RM
 INFO = "engine.json"
 
 
+class TempNotReady(RuntimeError):
+    """等不到要的溫度：這一個不量（不在錯的溫度量），排隊停在這裡（v2.169.0）。"""
+
+
 class EngineBusy(RuntimeError):
     pass
 
@@ -72,8 +76,11 @@ class Engine:
         self._batch = []             # 這一串排隊量完的 run（整串做完時一起通知）
         self._batch_on = False
         self._current_qid = None     # 正在量的是排隊的第幾號（不是排隊的 → None）
+        self._current_item = None    # 正在量的那一項（等不到溫度時放回排隊最前面；v2.169.0）
         self._batch_t0 = None        # v2.95.0：這一串排隊什麼時候開始（Telegram 總結寫實際花了多久）
         self.read_temp = self._read_temp   # v2.95.0：等溫度穩定用（測試換成假的）
+        self.temps = self._temps           # v2.169.0：等到某個溫度用（測試換成假的）
+        self.clock = time.time             # 等了多久（測試換成假的）
         self.error = ""
         self.log = deque(maxlen=200)
         self._abort = threading.Event()
@@ -150,7 +157,8 @@ class Engine:
                 "fridge": self.cfg.get("fridge"), "ranges": dict(self.cfg.get("ranges") or {}),
                 "result": dict(self.result) if self.result else None,
                 "data_n": len(self.data["x"]) if self.data else 0,
-                "queue": [{k: q[k] for k in ("id", "name", "points", "seconds", "dim")} for q in self.queue],
+                "queue": [dict({k: q[k] for k in ("id", "name", "points", "seconds", "dim")}, wait_T=(q.get("spec") or {}).get("wait_T"))
+                          for q in self.queue],                                    # wait_T：先等樣品到幾 K（v2.169.0；沒有 = None）
                 "queue_on": self.queue_on, "queue_done": list(self.queue_done[-20:]), "output_on": self.out_on}
 
     def set_ranges(self, ranges):
@@ -325,6 +333,8 @@ class Engine:
                         "seconds": plan["seconds"]}
             self.state = "measuring"
             self._current_qid = qid
+            if qid is None:
+                self._current_item = None
             self._abort.clear()
             self._released.clear()
             self.note(f"開始量測：{plan['name']}（{plan['points']} 點，約 {SW.fmt_seconds(plan['seconds'])}）→ {plan['db']}")
@@ -384,11 +394,92 @@ class Engine:
     SETTLE_POLL = 5.0         # 每幾秒看一次 Fridge log
 
     def _read_temp(self):
+        """樣品溫度最新的一筆 {"value", "time"（秒，同 time.time()）, "stale"}；讀不到 → None。"""
         try:
             from . import fridgelog as FL
-            return FL.latest(FL.find_dir(self.cfg), FL.SAMPLE)
+            got = FL.latest(FL.find_dir(self.cfg), FL.SAMPLE)
+            return dict(got, time=got["time"].timestamp()) if got else None     # v2.169.0：以前直接回傳 datetime，_settle 一比就出錯，量測會中斷
         except Exception:
             return None
+
+    def _temps(self, n=None):
+        """樣品溫度最近幾筆 [(秒, K)]（舊 → 新）；太久沒更新、讀不到 → []。模擬時是模擬的溫度。"""
+        n = n or self.SETTLE_READS
+        if self._sim_temp() is not None:
+            now = time.time()
+            self._sim_log = (getattr(self, "_sim_log", None) or [])[-20:] + [(now, self._sim_temp())]
+            return self._sim_log[-n:]
+        try:
+            from . import fridgelog as FL
+            root = FL.find_dir(self.cfg)
+            got = FL.latest(root, FL.SAMPLE)
+            if not got or got["stale"]:
+                return []
+            rows = [(t.timestamp(), v) for t, v in FL.recent(root, n, FL.SAMPLE)]
+            return [q for q in rows if rows[-1][0] - q[0] <= 1.5 * FL.STALE_S]       # 中間斷過的，以前那幾筆不算
+        except Exception:
+            return []
+
+    def _sim_temp(self):
+        """模擬模式正在模擬的樣品溫度（K）；真實儀器、沒有在模擬 → None。"""
+        fn = getattr(self.bk, "temp", None)
+        return fn() if self.mode == "sim" and fn is not None else None
+
+    def _wait_temp(self, spec):
+        """量之前先等樣品（Fridge log CH9）到 wait_T：最近 3 筆都在 ± wait_tol 裡才開始（v2.169.0）。沒設定 → 馬上 True。
+        **軟體不控制冷凍機的溫度**：要變溫度的時候通知使用者去設，這裡只看到了沒有。這段時間輸出都不動（還沒走到起點，電流是上一個量完歸零的 0）。
+        按停止 → False；等太久 → TempNotReady（不在錯的溫度量）。"""
+        T = spec.get("wait_T")
+        if not T:
+            return True
+        tol, most = float(spec["wait_tol"]), float(spec["wait_max"])
+        if self.mode == "sim" and hasattr(self.bk, "go_to_temp"):
+            self.bk.go_to_temp(T)
+            self._sim_log = []
+        t0, told, now_T = time.time(), False, None
+        poll = 0.2 if self._sim_temp() is not None else 3 * self.SETTLE_POLL        # Fridge log 一分鐘才一筆：每 15 秒看一次就夠
+        try:
+            while True:
+                rows = self.temps()
+                now_T = rows[-1][1] if rows else None
+                if len(rows) >= self.SETTLE_READS and all(abs(v - T) <= tol for _t, v in rows[-self.SETTLE_READS:]):
+                    self.note(f"樣品到 {SW.fmt_T(T)} 了（{now_T:.4g} K）" + (f"，等了 {SW.fmt_seconds(time.time() - t0)}" if told else ""))
+                    return True
+                waited = self.clock() - t0
+                if waited >= most:
+                    raise TempNotReady(f"等了 {SW.fmt_seconds(waited)}，樣品還沒到 {SW.fmt_T(T)}"
+                                       + (f"（現在 {now_T:.4g} K）" if now_T is not None else "（讀不到 Fridge log 的 CH9）"))
+                if not told:
+                    told = True
+                    self.note(f"等樣品到 {SW.fmt_T(T)}（現在 " + (f"{now_T:.4g} K" if now_T is not None else "讀不到") + "）：請把冷凍機設到這個溫度，到了會自己開始量")
+                    self._send_notice("temp", {"T": T, "now": now_T, "left": len(self.queue), "name": (self.data or {}).get("name"), "mode": self.mode})
+                with self._lock:
+                    if self.job is not None:
+                        self.job["wait"] = {"T": T, "tol": tol, "now": now_T, "since": t0, "most": most}
+                        self.job["t0"] = time.time()                       # 量測還沒開始：「還要多久」從到了才算
+                if not self._wait(poll):
+                    return False
+        finally:
+            with self._lock:
+                if self.job is not None:
+                    self.job.pop("wait", None)
+                    self.job["t0"] = time.time()
+
+    def _not_started(self, plan, e):
+        """等不到溫度：什麼都還沒量，也沒動過輸出 → 不用安全收尾；放回排隊最前面、排隊暫停、通知。"""
+        item, self._current_item = self._current_item, None
+        with self._lock:
+            if item is not None:
+                self.queue.insert(0, item)
+            self._current_qid, self.queue_on = None, False
+            self.result = {"db": plan["db"], "run_id": None, "name": plan["name"], "points": 0, "aborted": True, "error": str(e)}
+            if self.state == "measuring":
+                self.state, self.job = "idle", None
+        self._released.set()
+        self._save_queue()
+        self.note(f"✗ {e}：這一個先不量" + (f"，放回排隊最前面，排隊暫停（還有 {len(self.queue)} 個）" if item is not None else ""))
+        self._send_notice("temp_late", dict(self.result, left=len(self.queue)))
+        self._batch, self._batch_on = [], False
 
     def _settle(self, spec):
         """慢軸換值之後先等：固定秒數，或（v2.95.0）等到樣品溫度（Fridge log CH9）穩定，最多等 settle 秒。被停止 → False。"""
@@ -424,6 +515,8 @@ class Engine:
         return True
 
     def _temp_meta(self):
+        if self._sim_temp() is not None:                  # 模擬的溫度（run 的名字才會有 T，分析頁才配得起來）
+            return self._sim_temp()
         try:
             from . import fridgelog as FL
             got = FL.latest(FL.find_dir(self.cfg), FL.SAMPLE)
@@ -441,7 +534,8 @@ class Engine:
         writer = None
         aborted = False
         try:
-            for fn, fv in spec["fixed"].items():                      # 1. 固定的輸出（例如偏壓電流）先走斜坡
+            aborted = not self._wait_temp(spec)                       # 0. 等樣品到要的溫度（沒設定就馬上過；這時候輸出都還沒動）
+            for fn, fv in (spec["fixed"] if not aborted else {}).items():     # 1. 固定的輸出（例如偏壓電流）先走斜坡
                 self.note(f"量測前：{fn} → {fv:g}")
                 if not self._ramp_to(fn, fv, why="量測前"):
                     aborted = True
@@ -452,7 +546,7 @@ class Engine:
                 aborted = not self._settle(spec)
             if not aborted:
                 T = self._temp_meta()
-                temp_txt = (f"{T * 1e3:.0f}mK" if T < 1 else f"{T:.3g}K") if T is not None else ""
+                temp_txt = SW.fmt_T(T) if T is not None else ""
                 run = SW.run_name(spec, self.cfg, temp_txt)
                 xdb = C.db_name(name, o)
                 params = [(xdb, o.get("unit", ""), [])] + [(C.db_name(r, rds[r], reading=True), rds[r].get("unit", ""),
@@ -509,6 +603,8 @@ class Engine:
                 if self.state == "measuring":
                     self.state, self.job = "idle", None
             self._finished(not aborted)
+        except TempNotReady as e:
+            self._not_started(plan, e)
         except (B.BackendError, DW.WriterError, S.LimitError, R.RangeError, OSError, TypeError, ValueError) as e:
             self._sweep_failed(writer, plan, e)
         except Exception as e:                            # v2.148.0：沒想到的錯也一樣自動安全收尾（以前執行緒直接結束：
@@ -588,7 +684,8 @@ class Engine:
         writer = back = None
         aborted = False
         try:
-            for fn, fv in spec["fixed"].items():
+            aborted = not self._wait_temp(spec)                       # 等樣品到要的溫度（沒設定就馬上過；這時候輸出都還沒動）
+            for fn, fv in (spec["fixed"] if not aborted else {}).items():
                 self.note(f"量測前：{fn} → {fv:g}")
                 if not self._ramp_to(fn, fv, why="量測前"):
                     aborted = True
@@ -597,7 +694,7 @@ class Engine:
                 aborted = not (self._ramp_to(slow, ss[0], why="走到起點") and self._ramp_to(fast, xs[0], why="走到起點"))
             if not aborted:
                 T = self._temp_meta()
-                temp_txt = (f"{T * 1e3:.0f}mK" if T < 1 else f"{T:.3g}K") if T is not None else ""
+                temp_txt = SW.fmt_T(T) if T is not None else ""
                 run = SW.run_name2d(spec, self.cfg, temp_txt)
                 sdb, xdb = C.db_name(slow, so), C.db_name(fast, fo)
                 params = [(sdb, so.get("unit", ""), []), (xdb, fo.get("unit", ""), [])] + \
@@ -685,6 +782,8 @@ class Engine:
                 if self.state == "measuring":
                     self.state, self.job = "idle", None
             self._finished(not aborted)
+        except TempNotReady as e:
+            self._not_started(plan, e)
         except (B.BackendError, DW.WriterError, S.LimitError, R.RangeError, OSError, TypeError, ValueError) as e:
             if back is not None:
                 try:
@@ -740,7 +839,8 @@ class Engine:
         plan = self.plan_sweep(spec, confirm=confirm)
         if not plan["db"]:
             raise SW.SpecError("還沒選樣品資料夾（.db 要放哪）")
-        return {"spec": spec, "confirm": bool(confirm), "name": plan["name"], "points": plan["points"],
+        side = SW.side_text(plan["spec"])                    # 「2 K，I 0 → −」：同一串裡分得出是哪一張
+        return {"spec": spec, "confirm": bool(confirm), "name": plan["name"] + (f"（{side}）" if side else ""), "points": plan["points"],
                 "seconds": plan["seconds"], "dim": plan["dim"]}
 
     def enqueue(self, spec, confirm=False):
@@ -835,6 +935,7 @@ class Engine:
                 return None
             item = self.queue.pop(0)
         self._save_queue()
+        self._current_item = item
         try:
             return self.start_sweep(item["spec"], confirm=item["confirm"], qid=item["id"])
         except (SW.SpecError, S.LimitError, EngineBusy, B.BackendError, R.RangeError, OSError, ValueError) as e:
@@ -1023,6 +1124,12 @@ def handle(engine, req, token):
             return {"ok": True, "data": engine.get_data(req.get("since") or 0)}
         if cmd == "ranges":
             return {"ok": True, "ranges": engine.set_ranges(req.get("ranges") or {})}
+        if cmd == "sim_sample":                              # 模擬的樣品：1 kΩ 假負載／超導接面（只有模擬模式有）
+            if engine.mode != "sim" or req.get("kind") not in ("load", "junction"):
+                return {"ok": False, "error": "只有模擬模式可以選模擬的樣品"}
+            engine.bk.sample = req["kind"]
+            engine.note("模擬的樣品：" + ("超導接面（Ic 隨磁場、溫度變）" if req["kind"] == "junction" else "1 kΩ 電阻"))
+            return {"ok": True, "kind": engine.bk.sample}
         if cmd == "abort":
             engine.abort(wait=0.3)                            # 介面不等它收尾完（電流歸零可能要好幾秒）；做到哪看狀態
             return {"ok": True}

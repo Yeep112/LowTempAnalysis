@@ -463,16 +463,59 @@ def machine_speed(rounds=3):
     return best
 
 
+def _speed_hist(path):
+    """這台電腦以前量到的 machine_speed（毫秒）；讀不到 → []。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return [float(v) for v in json.load(f) if isinstance(v, (int, float)) and v > 0]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
+# 流暢度（v2.169.0，收更新的輕量測試）：名稱 → 最多幾秒。給得寬（4K 螢幕、比較慢的電腦也過得了），真的變慢靠「和這台電腦以前比」抓
+SMOOTH = {"1D、2D 切換（按下去到畫面有反應）": 0.6, "換一筆（到圖畫好）": 3.0, "換功能（到圖畫好，一半的功能比這個快）": 3.0}
+SMOOTH_TIMES, SMOOTH_MIN_S = 2.0, 0.12                   # 比這台電腦以前慢這麼多倍、而且多這麼多秒，才算變慢
+
+
+def smooth_judge(now, hist, busy=1.0):
+    """這次量到的（{名稱: 秒}）太慢了嗎？hist：以前通過的那幾次 [{名稱: 秒, "busy": 那時候電腦忙幾倍}]；busy：現在忙幾倍（1 = 不忙）。
+    → 問題的清單。兩種才算：超過 SMOOTH 的上限；或以前量過三次以上，扣掉電腦忙不忙之後，還比那幾次的中間值慢兩倍以上。"""
+    bad = []
+    for name, top in SMOOTH.items():
+        v = now.get(name)
+        if v is None:
+            continue
+        old = [float(h[name]) / max(float(h.get("busy") or 1.0), 1.0) for h in hist or [] if isinstance(h, dict) and isinstance(h.get(name), (int, float))]
+        mid = float(np.median(old)) if len(old) >= 3 else None
+        if v > top * max(busy, 1.0):
+            bad.append(f"{name} {v:.2f} 秒（最多 {top:g} 秒" + (f"，電腦現在忙 {busy:.1f} 倍" if busy > 1.05 else "") + "）")
+        elif mid is not None and v / max(busy, 1.0) > max(mid * SMOOTH_TIMES, mid + SMOOTH_MIN_S):
+            bad.append(f"{name} {v:.2f} 秒：這台電腦以前約 {mid:.2f} 秒" + (f"（已經扣掉電腦現在忙 {busy:.1f} 倍）" if busy > 1.05 else ""))
+    return bad
+
+
+def smooth_hist(path, add=None, keep=12):
+    """這台電腦以前量到的流暢度（只留通過的最近 keep 次）。add：把這次的加進去。讀不到、寫不進去就當作沒有。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = [h for h in json.load(f) if isinstance(h, dict)]
+    except (OSError, ValueError, TypeError):
+        old = []
+    if add:
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump((old + [add])[-int(keep):], f, ensure_ascii=False)
+        except OSError:
+            pass
+    return old
+
+
 def speed_note(ms, path, keep=12):
     """v2.156.0（使用者電腦收 v2.154.0 那次：整套 18 分鐘才知道電腦在忙）：整套測試開始前先看電腦現在快不快。
     和這台電腦以前量到最快的比 → (慢幾倍, 要印的提醒或 None)，順便把這次記進去（只留最近 keep 次）。
     只提醒，不跳過、不放寬任何測試。紀錄讀不到、寫不進去就當作沒有以前的紀錄。"""
-    hist = []
-    try:
-        with open(path, encoding="utf-8") as f:
-            hist = [float(v) for v in json.load(f) if isinstance(v, (int, float)) and v > 0]
-    except (OSError, ValueError, TypeError):
-        hist = []
+    hist = _speed_hist(path)
     factor = ms / min(hist) if hist else 1.0
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -490,7 +533,8 @@ def item_names():
     """所有可以用 --only 挑的項目名稱（從這個檔案裡找 rep.check("…") 和 _lap("…")）。→ (項目, 開視窗那一大項裡的各段)"""
     with open(os.path.abspath(__file__), encoding="utf-8") as f:
         src = f.read()
-    checks = [n for n in dict.fromkeys(re.findall(r'rep\.check\(\s*"([^"]+)"', src)) if n != "…"]
+    found = [a or globals().get(b, "…") for a, b in re.findall(r'rep\.check\(\s*(?:"([^"]+)"|([A-Z][A-Z_]+)\b)', src)]      # 名字寫在常數裡的（LOOKS…）也算
+    checks = [n for n in dict.fromkeys(found) if n != "…" and isinstance(n, str)]
     laps = [n for n in dict.fromkeys(re.findall(r'_lap\("([^"]+)"\)', src)) if n != "…"]
     return checks, laps
 
@@ -513,16 +557,29 @@ def list_items(log=print, local=None):
     return checks, laps
 
 
+# 收更新時在使用者電腦上跑的（python -m lta selftest --light；v2.169.0，使用者 2026-12-27 同意）：只看「要在這台電腦上才看得出來」的——
+# 真的開得起來、每個功能畫得出來、這個螢幕和縮放的排版、快慢。整套的在雲端（沒有全部通過，收更新走不到這一步）。
+# **不能再少**：LIGHT_GUI、LOOKS、STARTUP 拿掉，收更新時會停下來問（tools/gate.json 的 keep）。
+LIGHT_GUI = "軟體視窗（輕量）：每個功能畫一次、右邊拉窄再看一次、流暢度"
+LOOKS = "軟體視窗：版面（樣品、工具列、動態島、畫不出來那一頁、中文換行）"
+STARTUP = "真正的啟動流程（啟動畫面 → 主視窗）"
+LIGHT = ("程式檔語法", "啟動檔 LowTempAnalysis.pyw", "bat 檔格式", "效能（大資料）", "載入所有模組", "產生測試資料", "讀取資料庫",
+         LIGHT_GUI, LOOKS, STARTUP, "測試的暫存資料用完都刪掉", "沒有被忽略的錯誤（功能其實沒作用）")
+
+
 class Report:
     """一項一項跑、記時間。only = 只跑名字含這些字的項目（開發途中只跑受影響的；發佈前一定整套跑）。"""
 
-    def __init__(self, log, only=None):
+    def __init__(self, log, only=None, exact=None):
         self.log = log
         self.fails = []
         self.only = [k.strip().lower() for k in (only or []) if k.strip()]
+        self.exact = set(exact) if exact else None        # 只跑這幾項（名字整個一樣；收更新的輕量測試）
         self.skipped = []
 
     def wanted(self, name, also=()):
+        if self.exact is not None:
+            return name in self.exact
         return not self.only or any(k in n.lower() for k in self.only for n in (name, *also))
 
     def check(self, name, fn, always=False, also=()):
@@ -552,7 +609,9 @@ class Report:
             self.log("")
             for ln in lines:
                 self.log(ln)
-        if self.skipped:
+        if self.exact is not None:
+            self.log("（輕量：每個功能畫一次、排版、流暢度。整套的雲端 Windows、Mac 都跑過才會收）")
+        elif self.skipped:
             self.log(f"（只跑名字含「{'、'.join(self.only)}」的項目；略過 {len(self.skipped)} 項。發佈前一定要整套跑）")
 
 
@@ -2320,18 +2379,19 @@ def operate_widgets(root):
     return bad
 
 
-def narrow_problems(app):
-    """現在這張圖在窄視窗的樣子：座標軸被擠扁、東西超出圖外、圖例蓋住資料 → 說明的清單（v2.144.0）。"""
-    from .analysis1d._common import _spec
+def narrow_problems(app, least=0.28):
+    """現在這張圖在窄視窗的樣子：座標軸被擠扁（比整張圖寬度的 least 還窄）、東西超出圖外、圖例蓋住資料 → 說明的清單（v2.144.0）。"""
+    from .analysis1d._common import _spec, dot
+    k = dot(app.fig)                                              # 螢幕縮放（4K 200 % 時 8 個像素只有一半大）
     fw, fh = (float(v) for v in app.fig.bbox.size)
     host, r, out = max(app.plot_host.winfo_width(), 50), app.canvas.get_renderer(), []
     for n, ax in enumerate(app.fig.axes):
         if not ax.get_visible() or getattr(ax, "_colorbar", None) is not None or _spec(ax) is None:
             continue
         b, t = ax.bbox, ax.get_tightbbox(r)
-        if t is not None and (t.x0 < -8 or t.y0 < -8 or t.x1 > fw + 8 or t.y1 > fh + 8):
+        if t is not None and (t.x0 < -8 * k or t.y0 < -8 * k or t.x1 > fw + 8 * k or t.y1 > fh + 8 * k):
             out.append(f"第 {n + 1} 張超出圖外 {[round(v) for v in t.extents]}／{fw:.0f}×{fh:.0f}")
-        if getattr(ax, "name", "") != "3d" and (b.width < 0.28 * min(fw, host) or b.height < 24):
+        if getattr(ax, "name", "") != "3d" and (b.width < least * min(fw, host) or b.height < 24 * k):
             out.append(f"第 {n + 1} 張被擠扁 {b.width:.0f}×{b.height:.0f}")
         lg = ax.get_legend()
         if lg is None or not lg.get_visible() or getattr(lg, "_lta_under", False):
@@ -3714,8 +3774,7 @@ def check_panel_hide(db, runs):
         p.update({k: v for k, v in overrides(a).items() if k in p})
         try:
             f = draw(a, its, p)
-        except Exception:                                 # 這組資料不適用的功能（別的測試會驗）
-            _swallowed()
+        except (ValueError, KeyError, IndexError, TypeError, RuntimeError, AttributeError, ZeroDivisionError):      # 這組資料不適用的功能（別的測試會驗）
             continue
         n = len(PN.groups(f))
         if n < 2:
@@ -4169,6 +4228,14 @@ def check_perf_week():
     return f"最慢 5 件事 {names}"
 
 
+def _free_layout(fig):
+    """自動排版關掉（位置照現在的）：之後看「同一個位置」時不會又排一次。"""
+    if hasattr(fig, "set_layout_engine"):
+        fig.set_layout_engine("none")
+    else:
+        fig.set_constrained_layout(False)                              # 量測電腦的 matplotlib 3.5
+
+
 def check_waterfall_narrow():
     """v2.103.0：3D 瀑布圖（左邊加色圖）：圖區窄 → 色圖在上、3D 在下；寬 → 左右並排；兩種都不能有標籤超出畫布。"""
     from matplotlib.figure import Figure
@@ -4201,7 +4268,53 @@ def check_waterfall_narrow():
         w3, wm = out["wide"]
         assert nm.y0 > n3.y1 - 1e-6, ("窄：色圖要在 3D 上面", nm, n3)
         assert wm.x1 <= w3.x0 + 1e-6, ("寬：色圖要在 3D 左邊", wm, w3)
-        return "窄＝上下排、寬＝左右並排，標籤都在畫布內"
+        # v2.169.0：高度的名稱不壓到色條的名稱；Ctrl + 滾輪放大的是範圍——名稱留在原地、刻度還在、滑鼠指的那一點不動、線不跑出立方體；縮回來、🏠 都一模一樣
+        from mpl_toolkits.mplot3d import proj3d
+        for size in ((9.0, 5.4), (7.6, 4.6), (4.6, 6.4)):
+            fig = Figure(figsize=size, dpi=100, layout="constrained") if _mpl_at_least(3, 6) else Figure(figsize=size, dpi=100, constrained_layout=True)
+            cv = FigureCanvasAgg(fig)
+            a.func(fig, items, defaults_for(a, items))
+            cv.draw()
+            cv.draw()
+            r_ = cv.get_renderer()
+            ax3 = [x for x in fig.axes if getattr(x, "name", "") == "3d"][0]
+            bar = [x for x in fig.axes if x.get_label() == "<colorbar>"][0]
+            b1, b2 = bar.yaxis.label.get_window_extent(r_), ax3.zaxis.label.get_window_extent(r_)
+            assert b1.x1 <= b2.x0 or b2.x1 <= b1.x0 or b1.y1 <= b2.y0 or b2.y1 <= b1.y0, ("高度的名稱壓到色條的名稱", size, b1, b2)
+            z3 = ax3._lta_zoom3d
+            axes3 = (ax3.xaxis, ax3.yaxis, ax3.zaxis)
+            names = lambda: np.array([x.label.get_window_extent(r_).extents for x in axes3])      # noqa: E731
+            data = lambda: [np.array(q[0].get_data_3d(), float) for q in z3.lines]                 # noqa: E731
+            on = lambda pt: ax3.transData.transform(proj3d.proj_transform(*pt, ax3.M)[:2])         # noqa: E731
+            _free_layout(fig)
+            cv.draw()
+            was, raw = names(), data()
+            pt = raw[len(raw) // 2][:, raw[len(raw) // 2].shape[1] // 3]
+            at = on(pt)
+            assert np.allclose(z3.near(*at), pt)
+            for _k in range(5):
+                assert z3.zoom(0.8, *at)
+            cv.draw()
+            assert np.abs(names() - was).max() < 2 and np.abs(on(pt) - at).max() < 2, (size, np.abs(names() - was).max(), on(pt), at)
+            assert all(sum(bool(t.get_text()) for t in x.get_ticklabels()) >= 3 for x in axes3), "放大之後每一軸都要有刻度"
+            some = 0
+            for (_l, pos, _x, _z), (xs, ys, zs) in zip(z3.lines, data()):
+                (x0, x1), (y0, y1), (z0, z1) = (sorted(q) for q in z3.now())
+                assert (y0 <= pos <= y1) == bool(len(xs)), (pos, y0, y1, len(xs))
+                ok = np.isfinite(zs)
+                some += int(ok.sum())
+                assert (xs >= x0 - 1e-9 * abs(x0)).all() and (xs <= x1 + 1e-9 * abs(x1)).all() and (zs[ok] >= z0).all() and (zs[ok] <= z1).all(), "線不能跑出立方體"
+            assert some > 20
+            while z3.zoom(0.8, *at):                                       # 一直放大：有上限，不會變成 0
+                assert _k < 60
+                _k += 1
+            for _k in range(40):
+                z3.zoom(1.25, *at)
+            assert z3.now() == z3.full and all(np.array_equal(p, q) for p, q in zip(data(), raw)), "縮回來要和原本一樣"
+            z3.zoom(0.5, *at)
+            z3.reset()
+            assert z3.now() == z3.full and all(np.array_equal(p, q) for p, q in zip(data(), raw))
+        return "窄＝上下排、寬＝左右並排，標籤都在畫布內、不互相壓到；放大時名稱和刻度留在原地，往滑鼠指的地方放大"
     finally:
         TMP.remove(tmp)
 
@@ -5393,6 +5506,76 @@ def check_mirror():
     return "同一筆、兩筆、來回掃、dV/dI、零點沒對準都對；差不到兩格的不硬說有差"
 
 
+def check_zero_on_axis():
+    """v2.169.0（自己試的時候看到切線的圖例寫「+8.674e-16」）：掃描軸上該是 0 的那一點，浮點誤差要當成 0。真的量很小的點不能動。"""
+    from .analysis2d._common import at_text
+    from .core.db import clean_zero
+    B = np.linspace(-6e-3, 6e-3, 49)
+    B[24] = 8.674e-19                                                                        # 量測程式一格一格加上去，正中間常常剩這個
+    assert clean_zero(B)[24] == 0 and np.array_equal(np.delete(clean_zero(B), 24), np.delete(B, 24)), "只動那一點"
+    small = np.array([0.0, 1e-12, 1e-6, 1e-3])
+    assert np.array_equal(clean_zero(small), small) and clean_zero(np.array([])).size == 0 and np.isnan(clean_zero(np.array([np.nan, 1.0]))[0]), "九個數量級的對數掃描不能動"
+    I = 1e-3 * B
+    assert clean_zero(I)[24] == 0, "電流 1e-6 A 的也一樣"
+    assert at_text(7.8 - 7.8 + 8.9e-16, B * 1e3) == "0" and at_text(0.25, B * 1e3) == "+0.25" and at_text(-2.0, B * 1e3) == "-2"
+    from .core.db import Dataset
+    n = 49 * 5
+    ds = Dataset(run_id=1, info=None, data={"y_field": np.repeat(B, 5), "appl_current": np.tile(np.linspace(-1e-6, 1e-6, 5), 49), "meas_voltage": np.arange(n, dtype=float)},
+                 units={"y_field": "T", "appl_current": "A", "meas_voltage": "V"}, labels={}, dependents=["meas_voltage"], setpoints=["y_field", "appl_current"])
+    m = ds.map2d()
+    assert m.slow.values[24, 0] == 0 and ds.data["y_field"][24 * 5] != 0, "色圖的軸是 0；原始資料不改"
+    return "−6～6 mT 正中間那一點 = 0（以前圖例寫 +8.674e-16）；其他點、九個數量級的對數掃描都沒動；原始資料不改"
+
+
+def check_jj_models():
+    """v2.169.0（使用者 2026-12-27「12345 都做」第 3 項）：最大的 Ic 對溫度像哪一種接面——AB、KO-1、KO-2、SNS，正、負一起擬合。
+    已知答案：式子和直接照定義算的一樣；編的資料認得出是哪一種、Tc 對、範圍包得住；資料不夠好的時候要說分不出來，不能硬說一種。"""
+    from .core import icfit as F
+    # 式子：另外照定義硬算（頻率加到 4000 項、相位切 4000 格）
+    phi = np.linspace(1e-4, np.pi - 1e-4, 4000)
+    s_, c_ = np.sin(phi / 2), np.cos(phi / 2)
+    for t in (0.2, 0.5, 0.8):
+        d = 1.764 * float(F.bcs_gap(t))
+        tot = np.zeros_like(phi)
+        for n in range(4000):
+            w = np.pi * t * (2 * n + 1)
+            e = np.sqrt((d * c_) ** 2 + w * w)
+            tot += d * c_ / e * np.arctan(d * s_ / e)
+        k1 = float(np.max(4 * np.pi * t * tot)) / 1.764                              # Ic·R_N（× Δ(0)/e）
+        k2 = float(np.max(np.pi * d * s_ * np.tanh(d * c_ / (2 * t)))) / 1.764
+        assert abs(F.ko1_diffusive(t, F.JJ_ICRN["KO-1"], 1.0)[0] - k1) < 2e-3 and abs(F.ko2_ballistic(t, F.JJ_ICRN["KO-2"], 1.0)[0] - k2) < 2e-3, (t, k1, k2)
+        assert abs(F.jj_curve("AB", t, 1.0) - F.ab_tunneling(t, 1.0, 1.0)[0]) < 2e-3, "和「Ic vs T」那一頁的 AB 同一個式子"
+    assert abs(F.JJ_ICRN["KO-1"] - 2.082) < 1e-3 and np.all(np.diff(F._ko_curves()[1]) <= 1e-9) and np.all(np.diff(F._ko_curves()[2]) <= 1e-9)
+    # 編的資料：六個溫度、誤差 1 %、正負大小不一樣（固定的亂數）
+    noise = np.array([[0.7, -1.1, 0.4, 1.2, -0.6, 0.3], [-0.5, 0.9, -1.0, 0.2, 1.1, -0.8]]) * 0.01
+    Ts, said = np.linspace(1.2, 3.8, 6), {}
+    for true in F.JJ:
+        y = F.jj_curve(true, Ts, 4.0, 0.35)
+        sides = [(Ts * (1 + 0.003 * k), 3e-6 * a * (y / y.max() + e)) for k, (a, e) in enumerate(zip((1.0, 0.9), noise))]
+        r = F.jj_compare(sides, 3e-8)
+        assert r[0]["model"] == true and not any(q["same"] for q in r[1:]) and len(r) == 4, (true, [(q["model"], q["d"]) for q in r])
+        assert abs(r[0]["Tc"] - 4.0) < 0.06 and r[0]["lo"] < 4.02 and r[0]["hi"] > 3.98 and r[0]["hi"] - r[0]["lo"] < 0.4 and r[0]["rms"] < 0.015, r[0]
+        assert abs(r[0]["amp"][1] / r[0]["amp"][0] - 0.9) < 0.02 and (true != "SNS" or abs(r[0]["T0"] - 0.35) < 0.05), r[0]
+        said[true] = r[0]["Tc"]
+        r2 = F.jj_compare([(T_, y_ * 1e6) for T_, y_ in sides], 3e-2)                  # 同樣的資料單位換成 μA：答案不能變
+        assert [q["model"] for q in r2] == [q["model"] for q in r] and abs(r2[0]["Tc"] - r[0]["Tc"]) < 1e-9, "和單位無關"
+    # 只量到 0.6 Tc、誤差 4 %：不能硬說是哪一種
+    Tl = np.linspace(1.2, 2.4, 6)
+    y = F.jj_curve("KO-1", Tl, 4.0)
+    r = F.jj_compare([(Tl, y / y.max() + 4 * noise[0]), (Tl, y / y.max() + 4 * noise[1])])
+    assert sum(q["same"] for q in r) >= 2 and "KO-1" in [q["model"] for q in r if q["same"]], [(q["model"], q["d"]) for q in r]
+    flat = F.jj_fit("AB", [(np.array([0.02, 0.1, 0.3, 0.5]), np.array([1.0, 1.004, 0.996, 1.0]))])
+    assert flat["hi"] > 1.5 * flat["lo"], ("只有低溫：Tc 定不出來要看得出來", flat)
+    # 點不夠：SNS 多一個參數，要五個溫度以上（正負都有）；四個溫度只有一邊 = 一種都不比
+    four = np.linspace(1.6, 3.6, 4)
+    assert {q["model"] for q in F.jj_compare([(four, F.jj_curve("AB", four, 4.0))] * 2)} == {"AB", "KO-1", "KO-2"} and F.jj_compare([(four, F.jj_curve("AB", four, 4.0))]) == []
+    # 差不到一格的電流不算差：步距很粗時不能照零點幾格的差硬分
+    y = F.jj_curve("KO-1", Ts, 4.0)
+    coarse = F.jj_compare([(Ts, y + 0.2 * noise[0])] * 2, 0.3)
+    assert sum(q["same"] for q in coarse) >= 3, [(q["model"], q["d"]) for q in coarse]
+    return "KO-1、KO-2 和照定義算的差不到 0.002；編的四種接面都認得（Tc " + "、".join(f"{k} {v:.2f}" for k, v in said.items()) + "，答案 4）；只量到 0.6 Tc、電流步距很粗、溫度太少時說分不出來"
+
+
 def check_ic_trace():
     """v2.165.0（使用者 2026-12-27「把隨著磁場會變化的 Ic 描出來，都畫成正的電流疊在一起；照原始數據描、照微分後的描」）。
     已知答案：編的圖，Ic(B) 是歪的山、中間掉一格；另外有兩條更亮、不隨磁場變的橫線；離中心越遠跳得越小；每一條的零點不一樣。"""
@@ -5529,18 +5712,21 @@ def check_ic_trace():
         assert len(done) == 16, "換了找的範圍要重描"
     finally:
         T._find = real
-    # v2.168.0 加畫 Ic 對溫度的理論線（AB）：已知答案；只有低溫的定不出 Tc、鄰近效應的形狀不合要說；溫度不到四個就不給按鈕
-    from .core import icfit
-    Ts_, noise = np.array([1.6, 2.1, 2.6, 3.1, 3.6, 4.0]), np.array([1.01, 0.995, 1.0, 1.008, 0.99, 1.0])
-    got = T.ab_fit(Ts_, icfit.ab_tunneling(Ts_, 250e-6, 4.4) * noise)
-    assert abs(got["Tc"] - 4.4) < 0.05 and abs(got["Ic0"] - 250e-6) < 5e-6 and got["R2"] > 0.995 and not got["edge"], got
-    slow, flat_ = T.ab_fit(Ts_, icfit.sns_diffusive(Ts_, 1e-3, 5.0, 0.8)), T.ab_fit([0.02, 0.1, 0.3, 0.5], [250e-6, 251e-6, 249e-6, 250e-6])
-    assert slow["R2"] < 0.97 and slow["fast"] and (flat_["edge"] or flat_["dTc"] > 0.15 * flat_["Tc"]) and T.ab_fit([1, 2, 3], [3, 2, 1]) is None and T.ab_fit([1, 2, 3, 4], [np.nan] * 4) is None, (slow, flat_)
+    # v2.169.0 加畫 Ic 對溫度的理論線：四個以上的溫度才有；比四種接面，畫最合的；指定哪一種就畫哪一種；每張自己的溫度
     f, r5b = go(its, tr_ab=True)
     low = next(ax for ax in f.axes if ax.get_title().startswith("最大的 Ic"))
-    head, tab = r5b.export["Ic_AB"]
-    assert [ln.get_linestyle() for ln in low.get_lines()] == ["-", "--", ":", ":"] and "AB 理論線（穿隧接面" in r5b.text and "Tc = " in r5b.text and len(tab) == 200 and len(head) == 3, head
-    assert "Ic_AB" not in r5.export and "AB" not in r5.text and r5.hide_aux == () and go([up, dn])[1].hide_aux == ("tr_ab",) and go(its[:6], tr_ab=True)[1].hide_aux == ("tr_ab",), "預設不畫"
+    head, tab = r5b.export["Ic_theory"]
+    fits = r5b.export["Ic_theory_fit"][1]
+    assert [ln.get_linestyle() for ln in low.get_lines()] == ["-", "--", ":", ":"] and "和接面的理論線比（Ic⁺、|Ic⁻|一起擬合，Tc 共用" in r5b.text, r5b.text
+    assert {row[0] for row in fits} == {"AB", "KO-1", "KO-2"} and "要五個溫度以上才比" in r5b.text and len(tab) == 200 and len(head) == 1 + 2 * 3, (fits, head)
+    assert low.get_legend().get_texts()[-1].get_text().startswith(fits[0][0] + "（Tc ") and len(low.get_legend().get_texts()) == 3, "兩條理論線只寫一次"
+    assert low.get_ylim()[1] > max(np.max(ln.get_ydata()) for ln in low.get_lines()) and r5b.cards[0][0] == "像哪種接面" and "< " in r5b.text.split("最大的 Ic 對溫度")[0], "理論線不能被切掉；像哪一種寫在結果卡"
+    f, r5c = go(its, tr_ab=True, tr_model=T.THEORY[3])
+    low = next(ax for ax in f.axes if ax.get_title().startswith("最大的 Ic"))
+    assert low.get_legend().get_texts()[-1].get_text().startswith("KO-2（Tc ") and [r_[0] for r_ in r5c.export["Ic_theory_fit"][1]] == [r_[0] for r_ in fits], "指定哪一種只換畫的線，比的結果一樣"
+    f, r5d = go([q for q in its if q.run_id % 2 == 0], tr_ab=True)                                   # 只有一邊、四個溫度：比不出來，照舊只畫 AB
+    assert [row[0] for row in r5d.export["Ic_theory_fit"][1]] == ["AB"] and "溫度還太少，只畫穿隧（AB）的" in r5d.text, r5d.text
+    assert "Ic_theory" not in r5.export and "理論線" not in r5.text and r5.hide_aux == () and go([up, dn])[1].hide_aux == ("tr_ab",) and go(its[:6], tr_ab=True)[1].hide_aux == ("tr_ab",), "預設不畫"
     f, r7b = go(its, tr_etaB=True)                                  # 加畫 η 對磁場：一個溫度一條；磁場反過來 η 要反號（編的資料就是這樣）
     low = next(ax for ax in f.axes if ax.get_title().startswith("η 對磁場"))
     assert len(low.get_lines()) == 5 and "照 dV/dI 的峰" in low.get_title() and any(ax.get_title().startswith("η 對溫度") for ax in f.axes) and r7b.export["Ic_eta"][0][0] == "set", [ln.get_label() for ln in low.get_lines()]
@@ -7522,8 +7708,7 @@ def _gate_check_works(tmp):
     root = os.path.join(tmp, "gate")
     os.makedirs(root)
 
-    def git(*a):
-        _sp.run([exe, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a], cwd=root, check=True, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+    git = _test_git(exe, root)
 
     def commit(text, tag):
         with open(os.path.join(root, "a.py"), "w", encoding="utf-8") as f:
@@ -7547,11 +7732,130 @@ def _gate_check_works(tmp):
         assert not UG.approve(root, "v2", "nowhere", "x", "1", log=logs.append, git=exe, ask=lambda t: False)[0]      # 檢查不了也要問
     finally:
         UG._tty, UG.ask_here = keep
-        for dp, _dn, names in os.walk(root):                                  # git 的檔案在 Windows 上是唯讀的，不改掉就刪不掉
-            for n in names:
-                os.chmod(os.path.join(dp, n), 0o600)
-        TMP.remove(root)
+        _drop_git(root)
     assert not os.path.exists(root), "測試用的 git repo 沒有刪掉"
+
+
+def check_light_receive():
+    """v2.169.0（使用者 2026-12-27）：收更新時這台電腦只跑輕量的測試——但只有在雲端全部通過、舊版檢查過新版之後；
+    整套跑的方法（full）還在；自己發佈（publish.bat）一律整套；沒過就還原、不發佈。整個收一次（暫存的 git repo，內容是編的）。"""
+    import json as _json
+    import types
+    from . import updater as U
+    from .core import netstate as NS
+    assert U.receive_light({}) and U.receive_light({U.FULL_ENV: ""}) and U.receive_light({U.FULL_ENV: "0"})
+    assert not any(U.receive_light({U.FULL_ENV: v}) for v in ("1", "full", "TRUE", " yes "))
+    # 真的叫自我測試時帶的參數
+    ran, keep_sp = [], U.subprocess
+    U.subprocess = types.SimpleNamespace(PIPE=-1, STDOUT=-2, Popen=lambda cmd, **k: ran.append(cmd) or types.SimpleNamespace(stdout=["✓\n"], wait=lambda: 0))
+    try:
+        assert U.run_selftest(".", lambda *a: None, light=True) and U.run_selftest(".", lambda *a: None)
+    finally:
+        U.subprocess = keep_sp
+    assert ran[0][-1] == "--light" and ran[0][:-1] == ran[1] and ran[1][-3:] == ["-m", "lta", "selftest"], ran
+    # 輕量的那幾項真的有這個名字（改名、拿掉就不會跑到）
+    names = item_names()[0]
+    must = (LIGHT_GUI, LOOKS, STARTUP)
+    assert set(LIGHT) <= set(names) | {"效能（大資料）"}, set(LIGHT) - set(names)
+    assert set(must) <= set(LIGHT)
+    r_ = Report(lambda *a: None, exact=LIGHT)
+    assert r_.wanted(LOOKS) and not r_.wanted("軟體視窗：開啟並畫圖", also=(LOOKS,)) and not r_.wanted("Telegram")
+    # 變慢的判斷：上限、和這台電腦以前比、電腦在忙
+    n1, n2, n3 = SMOOTH
+    old = [{n1: 0.10, n2: 0.30, n3: 0.50, "busy": 1.0}] * 4
+    assert smooth_judge({n1: 0.12, n2: 0.4, n3: 0.6}, old) == [] == smooth_judge({n1: 0.5, n2: 2.0, n3: 2.0}, [])
+    assert len(smooth_judge({n1: 0.35, n2: 0.4, n3: 0.6}, old)) == 1 and "以前約 0.10 秒" in smooth_judge({n1: 0.35}, old)[0]
+    assert smooth_judge({n1: 0.35}, old, busy=2.5) == [], "電腦忙 2.5 倍：慢 3.5 倍裡面大半是因為忙"
+    assert smooth_judge({n1: 0.21}, old) == [], "只多 0.1 秒：量測本身的上下，不算"
+    assert len(smooth_judge({n1: 0.7, n2: 3.1, n3: 9}, [])) == 3 and smooth_judge({n1: 0.7}, [], busy=1.5) == []
+    exe = U.find_git()
+    if not exe:
+        return "參數、項目、快慢的判斷都對（這台電腦沒有 git，沒有整個收一次）"
+    d = TMP.mkdtemp("lta_recv_light_")
+    keep = {k: getattr(U, k) for k in ("wait_for_ci", "gate_check", "pre_release_check", "run_selftest", "ensure_signing_key", "sign_head", "keep_user_files", "check", "confirmed_in_hub")}
+    probe, env0 = NS.probe, os.environ.pop(U.FULL_ENV, None)
+    try:
+        here = _test_git(exe, d)
+        here("init", "-q", "-b", "main", "origin")
+        up = os.path.join(d, "origin")
+        origin = _test_git(exe, up)
+
+        def release(ver):
+            with open(os.path.join(up, "release.json"), "w", encoding="utf-8") as f:
+                _json.dump({"version": ver, "repo": "o/r", "branch": "main", "pending_branch": "pending", "notes": ["編的"]}, f)
+            origin("add", "-A")
+            origin("commit", "-qm", ver)
+        release("1.0.0")
+        origin("checkout", "-qb", "pending")
+        release("1.1.0")
+        origin("checkout", "-q", "--detach")                          # 不然推不進正在用的分支
+        here("clone", "-q", "-b", "main", "origin", "dev")
+        dev, seen = os.path.join(d, "dev"), []
+
+        def now(where, ref="main"):
+            return _json.loads(U._git_runner(exe, where, lambda *a: None)("show", f"{ref}:release.json", quiet=True).stdout)["version"]
+        ci, passed, allowed = ["success"], [True], [True]
+        NS.probe = lambda *a, **k: True
+        U.wait_for_ci = lambda repo, sha, log, **k: seen.append("ci") or ci[0]
+        U.gate_check = lambda *a, **k: seen.append("gate") or allowed[0]
+        U.pre_release_check = lambda *a, **k: True
+        U.run_selftest = lambda root, log=print, python=None, light=False: seen.append("light" if light else "full") or passed[0]
+        U.ensure_signing_key = lambda *a, **k: b""
+        U.sign_head = lambda *a, **k: None
+        U.confirmed_in_hub = lambda *a, **k: False
+
+        def receive(**env):
+            seen.clear()
+            for k, v in env.items():
+                os.environ[k] = v
+            try:
+                return U._receive(lambda *a: None, lambda q: "", dev, True, {})
+            finally:
+                for k in env:
+                    os.environ.pop(k, None)
+        for state in ("failure", "pending", "missing", "error", "ratelimit"):      # 雲端沒有全部通過：什麼都不跑，不發佈
+            ci[0] = state
+            assert receive() is False and seen == ["ci"] and now(up) == now(dev, "HEAD") == "1.0.0", (state, seen)
+        ci[0], allowed[0] = "success", False                                       # 舊版檢查新版，使用者按 N：新版的東西一行都沒跑
+        assert receive() is False and seen == ["ci", "gate"] and now(dev, "HEAD") == "1.0.0", seen
+        allowed[0], passed[0] = True, False                                        # 這台電腦的測試沒過：還原、不發佈
+        assert receive() is False and seen == ["ci", "gate", "light"] and now(up) == now(dev, "HEAD") == "1.0.0", seen
+        assert receive(**{U.FULL_ENV: "1"}) is False and seen == ["ci", "gate", "full"], seen
+        passed[0] = True
+        assert receive() is True and seen == ["ci", "gate", "light"] and now(up) == "1.1.0", (seen, now(up))
+        # 自己發佈：一律整套（就算這個視窗剛剛收過更新）
+        U.check = lambda *a, **k: {"latest": "1.1.0"}
+        with open(os.path.join(dev, "mine.txt"), "w", encoding="utf-8") as f:
+            f.write("自己改的")
+        seen.clear()
+        passed[0] = False
+        assert U.publish(lambda *a: None, lambda q: "", dev) is False and seen == ["full"], seen
+    finally:
+        NS.probe = probe
+        for k, v in keep.items():
+            setattr(U, k, v)
+        if env0 is not None:
+            os.environ[U.FULL_ENV] = env0
+        _drop_git(d)
+    assert not os.path.exists(d)
+    return "雲端沒過、沒跑完、使用者按 N：新版一行都不跑；過了才跑輕量的，沒過就還原；full、自己發佈都是整套"
+
+
+def _test_git(exe, root):
+    """測試用的 git（在暫存資料夾裡，作者是編的）。"""
+    import subprocess as _sp
+
+    def git(*a):
+        _sp.run([exe, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *a], cwd=root, check=True, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+    return git
+
+
+def _drop_git(root):
+    """刪掉測試用的 git repo：git 的檔案在 Windows 上是唯讀的，不改掉就刪不掉。"""
+    for dp, _dn, names in os.walk(root):
+        for n in names:
+            os.chmod(os.path.join(dp, n), 0o600)
+    TMP.remove(root)
 
 
 def check_offline():
@@ -9480,7 +9784,7 @@ def run_startup(db_path, runs, rep, tmp):
         if "這版新增了什麼" not in tops:
             raise RuntimeError(f"主視窗出現後沒有跳出「這版新增了什麼」：{tops}\n{out[-3000:]}")
         return f"{line.split()[1]} 就進到主視窗；{tops}"
-    rep.check("真正的啟動流程（啟動畫面 → 主視窗）", go)
+    rep.check(STARTUP, go)
 
 
 def _dialog_fits(root, win, sf, btns, name):
@@ -9731,8 +10035,13 @@ def gui_settle(app, root, limit=20):
             raise TimeoutError(("畫面一直排不好", {k: getattr(app, k, None) for k in _JOBS if getattr(app, k, None) is not None}, app.fig.bbox.height, cv.winfo_height()))
         root.update()
         app._poll_queue()
-        busy = any(getattr(app, k, None) is not None for k in _JOBS) or getattr(app.canvas, "_resize_job", None) or getattr(app.canvas, "_idle_draw_id", None)
-        calm = 0 if busy or abs(app.fig.bbox.height - cv.winfo_height()) >= 3 else calm + 1
+        left = [k for k in _JOBS if getattr(app, k, None) is not None]
+        busy = getattr(app.canvas, "_resize_job", None) or getattr(app.canvas, "_idle_draw_id", None) or abs(app.fig.bbox.height - cv.winfo_height()) >= 3
+        calm = 0 if busy or [k for k in left if k != "_size_job"] else calm + 1
+        if calm >= 3 and left == ["_size_job"]:                 # 只剩「畫完 0.7 秒再量一次圖有沒有跟上畫面」：不用等，現在就量（v2.169.0；每畫一次省 0.7 秒）
+            root.after_cancel(app._size_job)
+            app._check_fig_size()
+            calm = 0
         time.sleep(0.008)
 
 
@@ -10122,6 +10431,28 @@ def run_gui_looks(rep, timeout=60):
                 app.__dict__.pop("_schedule_plot", None)
             assert waits2 and max(waits2) <= 20, waits2
             drawn()
+            # 換種類時，工具列上兩邊都有的按鈕不拿掉再放回去（以前那一排空白 0.05～0.1 秒）；圖上面的字、按鈕在畫圖之前就先畫好（v2.169.0）
+            tools = [b for b, _t in app._row_btns.values()] + [app._pipe_btn, app._erase_btn, app._out_btn, *app._group_btns.values()]
+            tools = [b for b in tools if b.winfo_ismapped()]
+            gone, order = [], []
+            for b in tools:
+                b.bind("<Unmap>", lambda e: gone.append(str(e.widget.cget("text"))), add="+")
+            real_paint, real_draw = app._paint_head, app._draw_now
+            app._paint_head = lambda: (order.append("字"), real_paint())[1]
+            app._draw_now = lambda: (order.append("圖"), real_draw())[1]
+            try:
+                for one in (runs["iv"][:1], maps[:1], runs["iv"][:1], maps[:1]):
+                    order.clear()
+                    app.select_run_ids(one)
+                    drawn()
+                    assert "字圖" in "".join(order), order
+            finally:
+                app.__dict__.pop("_paint_head", None)
+                app.__dict__.pop("_draw_now", None)
+            assert len(tools) >= 4 and not gone, ("換 1D ↔ 2D 時工具列的按鈕不能拿掉再放回去", len(tools), gone)
+            app._apply_overflow()
+            pump()
+            assert not gone and app._clim_btn.winfo_ismapped() == app.icon_shown("clim")
             # 換種類（1D ↔ 2D）：舊的圖留著、直接換成那一筆，起始頁不要先閃一下；真的沒有選資料才出現起始頁
             pages, real_card = [], app._show_db_card
             app._show_db_card = lambda: (pages.append(1), real_card())[1]
@@ -10134,6 +10465,8 @@ def run_gui_looks(rep, timeout=60):
                 app.kind_bar.select("1D")
                 assert app.result is None, "舊的結果馬上就不能再用"
                 pump(lambda: pages and app._open_card is not None, "沒有選資料：過一下出現起始頁")
+                gui_settle(app, root)
+                assert not app.aux_bar.winfo_ismapped() and app._aux_n == 0, "起始頁沒有圖可以加畫，「輔助」那一列不要留著（v2.169.0）"
             finally:
                 app.__dict__.pop("_show_db_card", None)
             drawn(maps[:1], "2D:field")
@@ -10204,7 +10537,151 @@ def run_gui_looks(rep, timeout=60):
             except tk.TclError:
                 pass
             TMP.remove(d)
-    rep.check("軟體視窗：版面（樣品、工具列、動態島、畫不出來那一頁、中文換行）", go)
+    rep.check(LOOKS, go)
+
+
+def run_gui_light(db_path, runs, rep, folder=None, timeout=60):
+    """收更新時在使用者電腦上跑的那一份（LIGHT；v2.169.0）：視窗照這個螢幕、這個縮放開成平常的大小，每個功能畫一次；右邊那一欄拉窄再看一次；
+    量換種類、換一筆、換功能要多久。folder：放「這台電腦以前多快」的資料夾（selftest_speed.json、selftest_smooth.json）。"""
+    def go():
+        import tkinter as tk
+        from .gui import theme as T
+        from .gui.app import App, prepare
+        gc.collect()
+        root = tk.Tk()                                            # 開不了視窗就是沒過（這一份就是要看這台電腦的畫面）
+        root.withdraw()
+        prepare(root)
+        try:
+            root.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+        W, H = min(T.px(1500), root.winfo_screenwidth() - 40), min(T.px(950), root.winfo_screenheight() - 80)
+        root.geometry(f"{W}x{H}+20+20")
+        root.deiconify()
+        app = None
+
+        def until(ok, what, limit=timeout):
+            t = time.time()
+            while not ok():
+                if time.time() - t > limit:
+                    raise TimeoutError(what)
+                root.update()
+                app._poll_queue()
+                time.sleep(0.004)
+
+        def idle():
+            return app._plot_job is None and app._compute_job is None
+
+        def drawn(what):
+            """等到圖畫好。回傳到畫好為止的時間點。"""
+            until(lambda: idle() and app.result is not None, what)
+            root.update()
+            return time.perf_counter()
+
+        def pick(kind, ids):
+            app.probe_bar.select(app.db.info(ids[0]).probe)
+            app.kind_bar.select(kind)
+            until(idle, "換種類")
+            app.tree.selection_set([str(i) for i in ids])
+            app._on_select()
+            until(idle, "選資料")
+
+        def looks_ok(a, where):
+            gui_settle(app, root)                                 # 排不下的會自己長高再畫一次
+            out = narrow_problems(app, 0.28 if where == "窄" else 0.18)      # 平常的寬度：左右兩張、右邊那張小一點是故意的
+            if app._label_cut():
+                r_, (w_, h_) = app.canvas.get_renderer(), app.fig.bbox.size
+                boxes = [(t.get_text(), t.get_window_extent(r_)) for ax in app.fig.axes if ax.get_visible() for t in (ax.xaxis.label, ax.yaxis.label) if t.get_text().strip()]
+                out += [f"「{s_}」超出圖外 {[round(v) for v in b_.extents]}／{w_:.0f}×{h_:.0f}" for s_, b_ in boxes if b_.x0 < -0.5 or b_.y0 < -0.5 or b_.x1 > w_ + 0.5 or b_.y1 > h_ + 0.5]
+            return [f"{a.name}（{where}）：{m}" for m in out]
+        try:
+            t0 = time.perf_counter()
+            app = App(root, db_path)
+            app.gui_settings["auto_update_check"] = False
+            until(lambda: app.db is not None and app.tree.get_children(), "開檔")
+            opened = time.perf_counter() - t0
+            wide, thin = app._main_paned.get_sash(1), app._main_paned.winfo_width() - T.px(410)
+            seen, bad, took = set(), [], {}
+            for kind, tag in (("1D", "tlm"), ("1D", "fet"), ("1D", "iv"), ("1D", "vi"), ("2D:field", "map"), ("2D:gate", "gate"), ("2D:gate", "vmap"), ("2D:dualgate", "dual")):
+                ids = list(runs.get(tag) or [])
+                if not ids:
+                    continue
+                infos = [app.db.info(i) for i in ids]
+                pick(kind, ids)
+                todo = [a for a in app.analyses[app.category] if a.name not in seen and (tag == "tlm") == ("TLM" in a.name) and all(
+                    a.supports(i.mode) and a.supports_condition(i.condition) and (a.requires is None or a.requires(i)) for i in infos)]
+                for where in ("平常", "窄"):
+                    app._main_paned.set_sash(1, thin if where == "窄" else wide)
+                    root.update()
+                    for a in todo:
+                        t0 = time.perf_counter()
+                        app.features.select(a.name)
+                        app.plot()
+                        t1 = drawn(f"{a.name}（{where}）")
+                        assert app.current[app.category] is a, (a.name, app.current[app.category].name)
+                        if where == "平常":
+                            took[a.name] = t1 - t0
+                        seen.add(a.name)
+                        bad += looks_ok(a, where)
+                app._main_paned.set_sash(1, wide)
+                root.update()
+            assert len(seen) >= 35, f"只畫到 {len(seen)} 種"
+            assert not bad, f"{len(bad)} 個排版的問題（視窗 {W}×{H}，縮放 {T.px(100)} %）：" + "；".join(bad[:8])
+
+            def one_round():
+                pick("2D:field", runs["map"])
+                app.features.select("切換電流 Ic vs B（磁場）")
+                drawn("Ic vs B")
+                pick("1D", runs["iv"][:1])
+                app.features.select("曲線（IV / VI）")
+                drawn("曲線")
+                gui_settle(app, root)
+                flip, step = [], []
+                for k in range(6):
+                    t_ = time.perf_counter()
+                    app.kind_bar.select("2D:field" if k % 2 == 0 else "1D")
+                    root.update()
+                    flip.append(time.perf_counter() - t_)
+                    drawn("換種類")
+                    gui_settle(app, root)
+                for k in range(5):
+                    t_ = time.perf_counter()
+                    before = [it.run_id for it in app.last_items]
+                    app._nav_runs(1 if k % 2 == 0 else -1)
+                    until(lambda: idle() and app.result is not None and [it.run_id for it in app.last_items] != before, "換一筆")
+                    root.update()
+                    step.append(time.perf_counter() - t_)
+                    gui_settle(app, root)
+                return dict(zip(SMOOTH, (float(np.median(flip)), float(np.median(step)), float(np.median(list(took.values()))))))
+            here = os.path.join(folder, "selftest_smooth.json") if folder else ""
+            hist = smooth_hist(here) if here else []
+            for k in range(3):                                      # 電腦剛好在忙：等一下再量，最多三次
+                now = one_round()
+                speed = _speed_hist(os.path.join(folder, "selftest_speed.json")) if folder else []
+                busy = max(machine_speed() / min(speed), 1.0) if speed else 1.0
+                slow = smooth_judge(now, hist, busy)
+                if not slow:
+                    break
+                rep.log(f"    （第 {k + 1} 次量到比較慢：{'；'.join(slow)}）")
+                time.sleep(4 * (k + 1))
+            assert not slow, "比以前慢：" + "；".join(slow)
+            if here:
+                from . import __version__ as _v
+                smooth_hist(here, dict(now, busy=round(busy, 2), v=_v))
+            worst = max(took, key=took.get)
+            return (f"{len(seen)} 個功能，平常、窄的都看過（視窗 {W}×{H}，縮放 {T.px(100)} %）；開檔 {opened:.1f} 秒；"
+                    + "；".join(f"{n} {v:.2f} 秒" for n, v in now.items()) + f"；最慢的功能：{worst} {took[worst]:.1f} 秒")
+        finally:
+            if app is not None:
+                app._gc_back()
+                app._release_db()
+                app._dead = True
+                app._per_run_flush()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+    rep.check(LIGHT_GUI, go)
 
 
 def _walk_widgets(w):
@@ -10671,6 +11148,25 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.show_all_panels()
             _plot_done()
             assert sum(c_.get_visible() for c_ in app.fig.axes[0].get_children() if getattr(c_, "_lta_follow", None) is not None) > 3
+            # v2.169.0：Ctrl + 滾輪往滑鼠指的地方放大（名稱、刻度留在原地）；放大後滑鼠指線照樣對照色圖；🏠 回到全部
+            from .gui.app import ctrl_zoom as _cz69
+            from matplotlib.backend_bases import MouseEvent as _ME69
+            _ax69 = [x_ for x_ in app.fig.axes if getattr(x_, "name", "") == "3d"][0]
+            _z69, _w69 = _ax69._lta_zoom3d, app.canvas.get_tk_widget()
+            _bb69 = _ax69.bbox
+            _at69 = (_bb69.x0 + 0.5 * _bb69.width, _bb69.y0 + 0.5 * _bb69.height)
+            _ev69 = type("E", (), dict(x_root=_w69.winfo_rootx() + _at69[0] - _w69.canvasx(0), y_root=_w69.winfo_rooty() + app.fig.bbox.height - _at69[1] - _w69.canvasy(0)))()
+            _r69 = app.canvas.get_renderer()
+            _nm69 = _ax69.xaxis.label.get_window_extent(_r69).extents
+            for _k69 in range(3):
+                assert _cz69(app.canvas, app.toolbar, _ev69, 120) == "break"
+            app.canvas.draw()
+            assert _z69.now() != _z69.full and np.abs(_ax69.xaxis.label.get_window_extent(_r69).extents - _nm69).max() < 2, (_z69.now(), _z69.full)
+            for _q69 in (0.3, 0.5, 0.7):
+                app.result.on_click(_ME69("motion_notify_event", app.canvas, _bb69.x0 + _q69 * _bb69.width, _bb69.y0 + 0.5 * _bb69.height))
+            app._fit_view()
+            assert _z69.now() == _z69.full, "🏠：高度那一軸也要回到全部"
+            _plot_done()
             # v2.102.0：開關用短名字（完整的在滑鼠提示）；色圖 + 點擊切線 → 切線圖可以收起，收起來點色圖照樣加切線
             assert all(len(x["short"]) <= 14 for x in _PN.groups(app.fig)), [x["short"] for x in _PN.groups(app.fig)]
             app.features.select("色圖（量測值）+ 點擊切線")
@@ -11553,6 +12049,35 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             assert any("反過來" in str(l_.get_label()) for ax_ in app.fig.axes for l_ in ax_.lines), "輔助：負電流的磁場也反過來"
             app.set_params({"tr_flip": False})
+            # v2.169.0（使用者 2026-12-27「描線反轉軸的功能在哪呢」）：簡單模式也看得到這個功能自己的輔助；找功能打「反轉磁場軸」找得到，帶過去會框出那一顆
+            _plot_done()
+            _gd69 = app._guide()
+
+            def _seen69(txt):
+                return [w_ for top_ in (app.aux_bar, getattr(app, "_fix_flow", None)) if top_ is not None and top_.winfo_exists()
+                        for w_ in [_gd69._find_text(top_, txt)] if w_ is not None and w_.winfo_ismapped()]
+            for _mode69 in ("簡單", "完整"):
+                app.set_ui_mode(_mode69)
+                root.update()
+                assert _seen69("＋ 加畫：負電流的磁場也反過來"), f"{_mode69}模式看不到「負電流的磁場也反過來」"
+            app.set_ui_mode("簡單")
+            assert not any("再處理" in b_[0] or "轉折點" in b_[0] for b_ in app._aux_buttons()), "簡單模式只留這個功能自己的"
+            app.set_ui_mode("完整")
+            _it69 = _gd69._entries(app)
+            for _q69 in ("反轉磁場軸", "描線反轉軸", "磁場反過來"):
+                _r69 = [e_[0] for e_ in _gd69._rank(app, _it69, _q69, lambda e_: (e_[0], "", e_[2]))[:5]]
+                assert any("正負對折 2D" in t_ or "描出隨磁場變的 Ic" in t_ for t_ in _r69) and any("怎麼做：比較正、負電流" in t_ for t_ in _r69), (_q69, _r69)
+            _e69 = next(e_ for e_ in _it69 if "負電流的磁場也反過來" in e_[0] and "加畫" in e_[0])
+            assert "圖上方「輔助：」那一列" in _e69[1] and "參數區" not in _e69[1], _e69[1]
+            app._flash_bars = None
+            assert _e69[3]()
+            for _ in range(60):
+                root.update()
+                if getattr(app, "_flash_bars", None):
+                    break
+                time.sleep(0.05)
+            assert getattr(app, "_flash_bars", None), "帶過去要框出圖上方那一顆"
+            _plot_done()
             app.features.select(_IE.NAME)
             _plot_done()
             _lap("功能整理：釘選、最近用過、下一步、共用找 Ic")
@@ -14554,6 +15079,9 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                                 assert (_name164 == "平常") == (not app._head_taken()), (_name164, "這一塊有沒有被佔用要認得出來")
                                 _msg164 = _head_again(app)
                                 assert not _msg164, (_name164, _open164, _msg164)
+                                _t164 = time.time() + 3                     # 上一張圖的縮圖畫完 0.4 秒後才貼上，貼好會請它再排一次：等它做完才數（v2.169.0 本機三次過一次不過就是這個）
+                                while getattr(app, "_thumb_job", None) is not None and time.time() < _t164:
+                                    root.update()
                                 _n164.clear()
                                 app._bars_turn = 0
                                 app._place_bars_later()
@@ -16675,14 +17203,167 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
     rep.check("軟體視窗：開啟並畫圖", go_timed, also=item_names()[1])
 
 
-def main(gui=True, log=print, only=None):
+def _run_all(db, db_path, runs, rep, tmp, gui):
+    """整套（輕量以外的每一項）：分析的已知答案、批次、量測、開視窗的全部流程。"""
+    run_analyses(db, runs, rep)
+    rep.check("📜 複製成 Python 程式碼：lta.api 畫出和介面一樣的圖", lambda: check_api_codegen(db_path, runs))
+    rep.check("FFT／直方圖、範本總表、冷凍機 log、範圍快取、互動 HTML", check_v276_tools)
+    rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
+    rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
+    rep.check("圖例位置：窄的圖放下面、設定可以固定", check_legend_below)
+    rep.check("3D 瀑布圖：窄的圖區上下排、標籤不超出、放大時名稱留著", check_waterfall_narrow)
+    rep.check("效能紀錄：一週最慢 5 件事、不算選檔時間、啟動各步驟", check_perf_week)
+    rep.check("批次：沒過的項目記下來、只重跑沒過的", check_batch_failed)
+    rep.check("圖的標題：大標題已經有的不重複寫在子圖", check_dup_titles)
+    rep.check("找 B₀ 是附加功能：預設看原始的磁場", check_b0_optional)
+    rep.check("原始資料模式：處理一次先關掉、圖上的處理標籤", check_raw_mode)
+    rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
+    rep.check("美術：圖示、配色對比、標題列的干涉紋", check_look)
+    rep.check("峰的半高寬：對照真值、± 誤差、量測間隔的限制", check_peak_width)
+    rep.check("Ctrl+K 找過的紀錄", check_find_log)
+    rep.check("排版：圖例擋到資料就移到圖下面", check_tidy_legends)
+    rep.check("排版：視窗窄時圖裡面的圖例不擠扁圖", check_narrow_legend)
+    rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
+    rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)
+    rep.check("資料處理：和另一筆 run 相減 / 相除（參考 run）", check_ref_run)
+    rep.check("簡報籃：投影片小字寫 run、溫度、處理", check_basket_subline)
+    rep.check("數值表：排序、格式、複製", check_value_table)
+    rep.check("擬合結果統一格式：± 誤差對照實際散佈、提醒、殘差小圖", check_fit_report)
+    rep.check("T_c：溫度有重複值、停在一個溫度、300 K 降溫；遷移率誤差；平滑過的提醒", check_tc_robust)
+    rep.check("多張圖：每個功能的每一張都摺疊一次，收得乾淨、共用的還在", lambda: check_panel_hide(db, runs))
+    rep.check("中性點（R vs Vg）、台階位置：對照已知答案", check_neutrality)
+    rep.check("切換電流：門檻用不了時自動改用斜率、ΔIc 不到一格不畫", check_auto_slope)
+    rep.check("起始頁的範例、單色圖示、配色", check_startpage)
+    rep.check("開啟舊檔（最近 10 個、位置）、量過的 notebook、左欄圖示名稱", check_recent_files)
+    rep.check("振盪週期 ΔB（Fraunhofer、SQUID、色圖）、SdH 頻率：對照已知答案", check_osc_period)
+    rep.check("白話說明：每個功能一句話、符號解釋、平常講的話找得到", check_plain_words)
+    rep.check("小電流的樣品：預設值自動配合、Ic vs T 直接從 I–V 找（對照已知答案）", check_small_samples)
+    rep.check("自動找轉折線：1–3 個轉變、nA 到 mA（對照已知答案）", check_auto_lines)
+    rep.check("對齊超導平台（DC drift）、手動平移、頂到上限", check_plateau_align)
+    rep.check("打 run 編號選資料、圖上數據變成表、一鍵處理的順序、電壓上限提醒", check_pick_and_table)
+    rep.check("⌫ 修 noise：平滑、直線補、接回去（對照已知答案）", check_repair_truth)
+    rep.check("⌫ 修 noise：修原始資料所有功能都跟著變、放回一模一樣、存取", lambda: check_repair(db, runs))
+    rep.check("擬合不用平滑過、直線補的點（± 誤差對照已知答案）", lambda: check_fit_skips_fixed(db, runs))
+    rep.check("霍爾斜率和誤差：混 R_xx、不等距、漂移、零點差（對照已知答案）", check_hall_truth)
+    rep.check("描出 Ic 邊界：電流點很密、雜訊大（對照已知答案）", check_edges_truth)
+    rep.check("Landau fan：從谷的位置找 C 和 V₀（對照已知答案）", check_landau_fit)
+    rep.check("FET：Vth、gm、SS、on/off 對照已知答案（有雜訊）", check_fet_truth)
+    rep.check("Ic vs T 擬合：mA、μA、nA 的樣品都算得對", check_ic_T_scale)
+    rep.check("磁場軸平移：文字結果寫原本和平移後的原點", lambda: check_origin_note(db, runs))
+    rep.check("🔌 指定通道：別的名稱和單位存的資料，指定後讀出來一模一樣", check_channels)
+    rep.check("第一印象：README 的圖和連結、範例資料每個功能都畫得出來", check_first_look)
+    rep.check("擬合參數對溫度、閘極：參數、橫軸、缺值、誤差棒", check_fit_plot)
+    rep.check("自我測試沒有直接叫會跳出選單的函式", check_no_popup_in_tests)
+    rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
+    rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
+    rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
+    rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
+    rep.check("v2.81.0 霍爾、SdH、過剩電流、T_c、遲滯、扣平面、體檢", check_v281_physics)
+    rep.check("v2.82.0 製程紀錄、第幾次降溫、Telegram 附圖、簡報籃", check_v282_integration)
+    rep.check("v2.83.0 單色圖示、深色模式存白底、一鍵樣式、色盲配色", check_v283_look)
+    rep.check("v2.84.0 成果庫、論文圖板、設定包、色圖上限、data_version", check_v284_store)
+    rep.check("v2.85.0 一行文字、Ic·R_N vs Vg、設定包不帶資料庫路徑", check_v285_compact)
+    rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
+    rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
+    rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)
+    rep.check("切換電流：門檻設太高的提醒和建議的門檻（對照已知答案）", check_threshold_too_high)
+    rep.check("閘極換算：n、μ、量子電容、雙閘極 D、中性點", check_gate_conversion)
+    rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
+    rep.check("lock-in 三張、交流激發自動找（appl_current_AC、lockin_1e-9）", check_lockin3)
+    rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
+    rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
+    rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 修 noise）、同一組的所有溫度", check_spikes)
+    rep.check("曲線：選到還沒有資料點的 run（正在量）不出錯", check_empty_run)
+    rep.check("轉折點：從 X = 0 往外第一個斜率改變量最大的點（對照已知答案）", check_kink)
+    rep.check("再處理：再微分 / 取 log / 絕對值 / 平滑（對照已知答案）", check_postproc)
+    rep.check("再處理：上下掃比較、降溫曲線（來回掃、R(T)）", check_postproc_sweeps)
+    rep.check("畫哪一邊的電流：自動看哪一邊隨磁場有變化", check_which_side)
+    rep.check("兩邊對不對稱、Ic 平的那邊提示、1D 溫度系列畫哪一邊", check_side_symmetry)
+    rep.check("Ic 的電壓門檻自動定、不可信的結果卡標出來", check_auto_threshold)
+    rep.check("圓的轉折：扣掉熱擾動的 Ic（已知答案）", check_rounded_ic)
+    rep.check("正負對折：I < 0 翻過來和 I > 0 疊在一起（已知答案）", check_mirror)
+    rep.check("正負對折 2D：0 → +I、0 → −I 兩張比（已知答案）", check_mirror2d)
+    rep.check("描出隨磁場變的 Ic：正負疊在一起、兩種描法（已知答案）", check_ic_trace)
+    rep.check("Ic 對溫度像哪一種接面：AB、KO-1、KO-2、SNS（已知答案）", check_jj_models)
+    rep.check("掃描軸上的 0：浮點誤差不寫成 8.7e-16", check_zero_on_axis)
+    rep.check("名稱裡的磁場自成一欄、描述可以省略", check_field_column)
+    rep.check("每個功能都寫了可能看到的物理", check_physics_notes)
+    rep.check("log₁₀ 永遠最後取（每個功能：先微分再 log、不會出現 dlog）", check_log_last)
+    rep.check("座標軸：每個功能的名稱、單位和已知答案比（二次微分、lock-in、平移）", check_axes_truth)
+    rep.check("資料很多筆：正在量的時候清單、資料都只讀新的（和整個重讀一樣）", check_db_incremental)
+    rep.check("整套測試開始前先看電腦現在快不快（只提醒）", check_speed_note)
+    rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
+    rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)
+    rep.check("疊圖：原始的微分整條看得到、曲線放下面；平滑自己選；電壓跳躍", check_twin_smooth)
+    rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
+    rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
+    rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)
+    rep.check("中文換行：英文字和數字不切開、標點不在行首、最後一行不落單", check_textfit)
+    rep.check("一個資料庫好幾個樣品：依描述裡的接點分", check_devices)
+    rep.check("深色版面：每個功能的線、點、字都看得到；存圖是原本的顏色", check_dark_marks)
+    if gui:
+        rep.check("背景執行緒回收 Tk 變數不會互等卡死、計時器不會叫錯人", check_tkgc)
+    rep.check("找 B₀：門檻用不了時自動改用斜率法（μV 訊號、背景電阻）", check_b0_fallback)
+    rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
+    rep.check("扣背景用在色圖 / 切線 / 多筆 Ic(B) / Ic vs Vg，可以隱藏", check_bg_everywhere)
+    rep.check("磁場單位（nT／μT／mT／T）：所有圖和 run 清單照它", check_field_unit)
+    rep.check("扣背景比較模式、背景電阻 R(B)、隱藏少用的選項", check_bg_compare_R)
+    rep.check("開 .db 的點數不掃整張表（max(rowid)）", lambda: check_point_counts(db_path))
+    rep.check("批次圖檔預設 png（選過的格式照舊）", lambda: check_fig_format(db_path))
+    rep.check("整合準備：GUID、命令列開 run、鎖住重試、identity.json、結果檔 schema 2、發佈前檢查",
+              lambda: check_integration_prep(db_path))
+    rep.check("yeep:// 連結（解析、轉送、Windows 登錄）與開啟結果檔", lambda: check_yeep_and_reopen(db_path))
+    rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
+    rep.check("沒有網路時：狀態列說「離線中」、網路回來自動再檢查（不連網路）", check_offline)
+    rep.check("待同步摘要（yeep-core）、說明對照介面", check_sharedqueue)
+    rep.check("標籤數學式寫錯也畫得出來、啟動順序（工作列圖示開得起來）", check_mathsafe)
+    rep.check("從 yeep-core 複製來的檔沒被直接改（_yeep_core.json）", check_yeep_core)
+    rep.check("暫存資料用完就刪（core/tmpfiles）", check_tmpfiles)
+    rep.check("外部擴充資料夾（自動更新不會蓋掉）", check_plugins)
+    rep.check("使用者資料夾只有一個位置（Mac 統一、舊的搬過來）", check_user_paths)
+    rep.check("自我測試本身：只跑某幾項、預計時間、最慢的 5 項", check_report_timing)
+    rep.check("收更新：雲端全過、你看過之後才在這台電腦跑輕量測試（整個收一次）", check_light_receive)
+    rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
+    rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
+    rep.check("資料庫單位帶前綴（nA、μV）：換成 SI，軸和微分才對", check_prefixed_units)
+    rep.check("量測時的儀器設定（snapshot：讀、攤平、比較）", lambda: check_snapshot(db_path))
+    rep.check("樣品的 holder（平行板 / 垂直板）決定 B⊥、B∥x、B∥y、B∥z", check_holder)
+    rep.check("磁場方向並排：切線、(B − B₀)/B_c、同一個範圍；批次的方向總表", lambda: check_field_dirs(db_path))
+    rep.check("❔ 怎麼做：照目前的功能推薦（Ic vs B 先列 B₀、門檻）", check_howto_related)
+    rep.check("功能地圖：按鈕、選單、參數都記在哪一區（盤點表）", check_where)
+    rep.check("量測中：已量多久、還要多久、幾點量完", check_eta)
+    rep.check("干涉圖案：描出 I>0 / I<0 的 Ic 邊界、疊圖比較不同 Vg、批次", lambda: check_ic_edges(db_path))
+    rep.check("功能整理：分組、共用找 Ic（含描邊）、舊參數名字、下一步", check_organize)
+    rep.check("第四批：前處理步驟（背景相減、線性化）、結果檔記組合", check_batch4)
+    rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
+    from .measure import selftest as MS                  # v2.88.0：🔬 量測（模擬儀器、合成資料）
+    MS.register(rep, gui=gui)
+    run_batch(db_path, runs, rep, tmp)
+
+    def report():
+        from . import bugreport
+        import zipfile
+        path, files = bugreport.make_report(os.path.join(tmp, "report.zip"), extra={"測試": "selftest"})
+        names = zipfile.ZipFile(path).namelist()
+        assert "環境資訊.txt" in names, names
+        return f"{len(names)} 個檔案"
+    rep.check("打包錯誤記錄", report)
+    if gui:
+        run_gui(db_path, runs, rep, out=tmp)
+        run_gui_many(rep)
+        run_gui_looks(rep)
+        run_startup(db_path, runs, rep, tmp)
+
+
+def main(gui=True, log=print, only=None, light=False, scale=None):
+    """light：只跑 LIGHT 那幾項（收更新時在使用者電腦上跑的）；scale：介面大小（1.5 = 150 %），檢查別的縮放用。"""
     os.environ.setdefault("MPLBACKEND", "Agg")
     if gui:
         from .gui import tkgc
         tkgc.install()                      # 前一個視窗留下的 Tk 變數在背景執行緒被回收時不要一個等 1 秒（v2.165.0 雲端 Windows 3.9 等掉一分多鐘）
     tmp = TMP.mkdtemp(prefix="lta_selftest_")
     old_local = os.environ.get("LOCALAPPDATA")
-    tpath = times_path(old_local, "gui" if gui else "nogui")         # 真的資料夾（算預計時間用）
+    tpath = times_path(old_local, "light" if light else "gui" if gui else "nogui")         # 真的資料夾（算預計時間用）
     os.environ["LOCALAPPDATA"] = os.path.join(tmp, "appdata")        # 不動到你自己的設定
     old_net = os.environ.get("YEEP_NETWORK")
     os.environ["YEEP_NETWORK"] = os.path.join(tmp, "appdata", "Yeep", "network.json")   # 離線模式開關也用假的
@@ -16713,7 +17394,7 @@ def main(gui=True, log=print, only=None):
             os.environ[_TGM0.ENV] = old_tg
     if isinstance(only, str):
         only = only.split(",")
-    rep = Report(log, only=only)
+    rep = Report(log, only=only, exact=LIGHT if light else None)
     hist = {} if rep.only else TT.load_times(tpath)
     TT.reset(_ETA, log, hist)                          # 每一項花多久、預計還要幾分鐘（開視窗那一大項也分段）
     from .core import quiet as _Q0
@@ -16726,7 +17407,14 @@ def main(gui=True, log=print, only=None):
             _slow, _note = speed_note(machine_speed(), os.path.join(os.path.dirname(tpath), "selftest_speed.json"))
             if _note:
                 log(_note)
-        if rep.only:
+        if scale:
+            from .gui import style as _ST0
+            _cfg0 = _ST0.load_settings()
+            _cfg0["ui_scale"] = scale
+            _ST0.save_settings(_cfg0)
+        if light:
+            log("只跑輕量的：每個功能畫一次、排版、流暢度" + (f"（上次 {TT.fmt_dur(sum(hist.values()))}）" if hist else ""))
+        elif rep.only:
             log(f"只跑名字含「{'、'.join(rep.only)}」的項目（開發途中用；發佈前一定整套跑）")
         elif hist:
             log(f"上次整套跑了 {TT.fmt_dur(sum(hist.values()))}，跑的時候會寫預計還要多久")
@@ -16745,6 +17433,11 @@ def main(gui=True, log=print, only=None):
                         bad.append(f"{fn} 有非英文字元（cmd 會讀錯）")
                     elif b.count(b"\n") != b.count(b"\r\n"):
                         bad.append(f"{fn} 換行不是 CRLF（cmd 可能跳行）")
+                    # 收更新的途中 git 會把 bat 換成新版；cmd 是照「讀到第幾個位元組」接著讀的，新版多幾個字就會從半行開始跑（v2.169.0）。
+                    # 跑收更新的那一行後面直接接 exit /b：整行一次讀進來，換掉也沒關係
+                    for ln in b.split(b"\r\n"):
+                        if (b"-m lta receive" in ln or b'run_analysis.bat" receive' in ln) and not ln.rstrip().endswith(b"& exit /b"):
+                            bad.append(f"{fn} 跑收更新的那一行要接 & exit /b（收的時候 bat 自己會被換掉）")
             assert not bad, "；".join(bad)
             return "全部是 ASCII + CRLF"
         rep.check("bat 檔格式", bats)
@@ -16788,6 +17481,7 @@ def main(gui=True, log=print, only=None):
                      ((W, *ok), (Mc, "completed", "failure")), "failure",
                      ((W, *ok), (Mc, "in_progress", None)), "pending",
                      ((W, *ok), (W2, *ok)), "missing",
+                     ((Mc, *ok), ("Windows · 收更新的輕量測試（縮放 150 %）", *ok), ("Windows · 介面截圖（Python 3.13）", *ok)), "missing",      # 整套的 Windows 沒有跑
                      (), "missing",
                      ((W, *ok), (Mc, "completed", "cancelled")), "failure"]
             for jobs, want in zip(cases[::2], cases[1::2]):
@@ -16939,151 +17633,12 @@ def main(gui=True, log=print, only=None):
             assert abs(info[runs["iv"][0]].T_K - 1.6) < 1e-9
             return "量測模式、溫度、2D 判斷正確"
         rep.check("讀取資料庫", detect)
-        run_analyses(db, runs, rep)
-        rep.check("📜 複製成 Python 程式碼：lta.api 畫出和介面一樣的圖", lambda: check_api_codegen(db_path, runs))
-        rep.check("FFT／直方圖、範本總表、冷凍機 log、範圍快取、互動 HTML", check_v276_tools)
-        rep.check("範本的程式碼、歷史圖存檔、樣品標籤、HTML 下載 CSV", lambda: check_v278_tools(db_path, runs))
-        rep.check("圖例隱藏：點跟著線藏、存圖的圖例只留看得到的", check_legend_hide)
-        rep.check("圖例位置：窄的圖放下面、設定可以固定", check_legend_below)
-        rep.check("3D 瀑布圖：窄的圖區上下排、標籤不超出", check_waterfall_narrow)
-        rep.check("效能紀錄：一週最慢 5 件事、不算選檔時間、啟動各步驟", check_perf_week)
-        rep.check("批次：沒過的項目記下來、只重跑沒過的", check_batch_failed)
-        rep.check("圖的標題：大標題已經有的不重複寫在子圖", check_dup_titles)
-        rep.check("找 B₀ 是附加功能：預設看原始的磁場", check_b0_optional)
-        rep.check("原始資料模式：處理一次先關掉、圖上的處理標籤", check_raw_mode)
-        rep.check("外觀效果：漸層、圓角、動態島的字", check_fx)
-        rep.check("美術：圖示、配色對比、標題列的干涉紋", check_look)
-        rep.check("峰的半高寬：對照真值、± 誤差、量測間隔的限制", check_peak_width)
-        rep.check("Ctrl+K 找過的紀錄", check_find_log)
-        rep.check("排版：圖例擋到資料就移到圖下面", check_tidy_legends)
-        rep.check("排版：視窗窄時圖裡面的圖例不擠扁圖", check_narrow_legend)
-        rep.check("外觀第二批：簡潔樣式、字級；驗證案例表", check_v2116)
-        rep.check("被忽略的錯誤記下來、啟動不載入 scipy", check_quiet)
-        rep.check("資料處理：和另一筆 run 相減 / 相除（參考 run）", check_ref_run)
-        rep.check("簡報籃：投影片小字寫 run、溫度、處理", check_basket_subline)
-        rep.check("數值表：排序、格式、複製", check_value_table)
-        rep.check("擬合結果統一格式：± 誤差對照實際散佈、提醒、殘差小圖", check_fit_report)
-        rep.check("T_c：溫度有重複值、停在一個溫度、300 K 降溫；遷移率誤差；平滑過的提醒", check_tc_robust)
-        rep.check("多張圖：每個功能的每一張都摺疊一次，收得乾淨、共用的還在", lambda: check_panel_hide(db, runs))
-        rep.check("中性點（R vs Vg）、台階位置：對照已知答案", check_neutrality)
-        rep.check("切換電流：門檻用不了時自動改用斜率、ΔIc 不到一格不畫", check_auto_slope)
-        rep.check("起始頁的範例、單色圖示、配色", check_startpage)
-        rep.check("開啟舊檔（最近 10 個、位置）、量過的 notebook、左欄圖示名稱", check_recent_files)
-        rep.check("振盪週期 ΔB（Fraunhofer、SQUID、色圖）、SdH 頻率：對照已知答案", check_osc_period)
-        rep.check("白話說明：每個功能一句話、符號解釋、平常講的話找得到", check_plain_words)
-        rep.check("小電流的樣品：預設值自動配合、Ic vs T 直接從 I–V 找（對照已知答案）", check_small_samples)
-        rep.check("自動找轉折線：1–3 個轉變、nA 到 mA（對照已知答案）", check_auto_lines)
-        rep.check("對齊超導平台（DC drift）、手動平移、頂到上限", check_plateau_align)
-        rep.check("打 run 編號選資料、圖上數據變成表、一鍵處理的順序、電壓上限提醒", check_pick_and_table)
-        rep.check("⌫ 修 noise：平滑、直線補、接回去（對照已知答案）", check_repair_truth)
-        rep.check("⌫ 修 noise：修原始資料所有功能都跟著變、放回一模一樣、存取", lambda: check_repair(db, runs))
-        rep.check("擬合不用平滑過、直線補的點（± 誤差對照已知答案）", lambda: check_fit_skips_fixed(db, runs))
-        rep.check("霍爾斜率和誤差：混 R_xx、不等距、漂移、零點差（對照已知答案）", check_hall_truth)
-        rep.check("描出 Ic 邊界：電流點很密、雜訊大（對照已知答案）", check_edges_truth)
-        rep.check("Landau fan：從谷的位置找 C 和 V₀（對照已知答案）", check_landau_fit)
-        rep.check("FET：Vth、gm、SS、on/off 對照已知答案（有雜訊）", check_fet_truth)
-        rep.check("Ic vs T 擬合：mA、μA、nA 的樣品都算得對", check_ic_T_scale)
-        rep.check("磁場軸平移：文字結果寫原本和平移後的原點", lambda: check_origin_note(db, runs))
-        rep.check("🔌 指定通道：別的名稱和單位存的資料，指定後讀出來一模一樣", check_channels)
-        rep.check("第一印象：README 的圖和連結、範例資料每個功能都畫得出來", check_first_look)
-        rep.check("擬合參數對溫度、閘極：參數、橫軸、缺值、誤差棒", check_fit_plot)
-        rep.check("自我測試沒有直接叫會跳出選單的函式", check_no_popup_in_tests)
-        rep.check("效能紀錄：畫面卡住時記下停在哪", check_stall_where)
-        rep.check("Ctrl+K 太長的列只放前半段", check_palette_rows)
-        rep.check("按鈕樣式統一：每個按鈕都有指定樣式", check_button_styles)
-        rep.check("v2.80.0 數字寫法（1n、1 nA）、結果卡表格", check_v280_parse)
-        rep.check("v2.81.0 霍爾、SdH、過剩電流、T_c、遲滯、扣平面、體檢", check_v281_physics)
-        rep.check("v2.82.0 製程紀錄、第幾次降溫、Telegram 附圖、簡報籃", check_v282_integration)
-        rep.check("v2.83.0 單色圖示、深色模式存白底、一鍵樣式、色盲配色", check_v283_look)
-        rep.check("v2.84.0 成果庫、論文圖板、設定包、色圖上限、data_version", check_v284_store)
-        rep.check("v2.85.0 一行文字、Ic·R_N vs Vg、設定包不帶資料庫路徑", check_v285_compact)
-        rep.check("Dynes–Fulton：由合成的 Fraunhofer 反推 J(x)", check_dynes_fulton)
-        rep.check("Fraunhofer sinc 擬合：找回 ΔB、B₀、有效面積", check_fraunhofer)
-        rep.check("斜率法切換電流（μV / nA 小訊號）＋ 多筆 Ic(B) 疊圖", check_ic_slope_method)
-        rep.check("切換電流：門檻設太高的提醒和建議的門檻（對照已知答案）", check_threshold_too_high)
-        rep.check("閘極換算：n、μ、量子電容、雙閘極 D、中性點", check_gate_conversion)
-        rep.check("lock-in 訊號（dV/dI，已經微分過一次）", check_lockin)
-        rep.check("lock-in 三張、交流激發自動找（appl_current_AC、lockin_1e-9）", check_lockin3)
-        rep.check("微分 dV/dI 對 V（MAR 隨溫度）", check_dvdi_vs_v)
-        rep.check("dV/dI ÷ R_N、隨溫度小圖（Ic、R_N、MAR + BCS）", check_norm_vs_T)
-        rep.check("跳點：記在那一筆資料上、所有功能都拿掉（⌫ 修 noise）、同一組的所有溫度", check_spikes)
-        rep.check("曲線：選到還沒有資料點的 run（正在量）不出錯", check_empty_run)
-        rep.check("轉折點：從 X = 0 往外第一個斜率改變量最大的點（對照已知答案）", check_kink)
-        rep.check("再處理：再微分 / 取 log / 絕對值 / 平滑（對照已知答案）", check_postproc)
-        rep.check("再處理：上下掃比較、降溫曲線（來回掃、R(T)）", check_postproc_sweeps)
-        rep.check("畫哪一邊的電流：自動看哪一邊隨磁場有變化", check_which_side)
-        rep.check("兩邊對不對稱、Ic 平的那邊提示、1D 溫度系列畫哪一邊", check_side_symmetry)
-        rep.check("Ic 的電壓門檻自動定、不可信的結果卡標出來", check_auto_threshold)
-        rep.check("圓的轉折：扣掉熱擾動的 Ic（已知答案）", check_rounded_ic)
-        rep.check("正負對折：I < 0 翻過來和 I > 0 疊在一起（已知答案）", check_mirror)
-        rep.check("正負對折 2D：0 → +I、0 → −I 兩張比（已知答案）", check_mirror2d)
-        rep.check("描出隨磁場變的 Ic：正負疊在一起、兩種描法（已知答案）", check_ic_trace)
-        rep.check("名稱裡的磁場自成一欄、描述可以省略", check_field_column)
-        rep.check("每個功能都寫了可能看到的物理", check_physics_notes)
-        rep.check("log₁₀ 永遠最後取（每個功能：先微分再 log、不會出現 dlog）", check_log_last)
-        rep.check("座標軸：每個功能的名稱、單位和已知答案比（二次微分、lock-in、平移）", check_axes_truth)
-        rep.check("資料很多筆：正在量的時候清單、資料都只讀新的（和整個重讀一樣）", check_db_incremental)
-        rep.check("整套測試開始前先看電腦現在快不快（只提醒）", check_speed_note)
-        rep.check("電壓單位（nV／μV／mV／V）：量到的電壓換、閘極照自動", check_volt_unit)
-        rep.check("lock-in dV/dI 再對 I 微分（d²V/dI²、log）", check_lockin_d2)
-        rep.check("疊圖：原始的微分整條看得到、曲線放下面；平滑自己選；電壓跳躍", check_twin_smooth)
-        rep.check("雙閘極電荷中性線：原點、斜率 → hBN 厚度", check_cnp_line)
-        rep.check("中性線彎曲、R(D) 對稱找 D = 0、R vs Vg 多筆 → 斜率", check_cnp_shapes)
-        rep.check("搜尋框條件（BG=-20..20、T=1..2）", check_runfilter)
-        rep.check("中文換行：英文字和數字不切開、標點不在行首、最後一行不落單", check_textfit)
-        rep.check("一個資料庫好幾個樣品：依描述裡的接點分", check_devices)
-        rep.check("深色版面：每個功能的線、點、字都看得到；存圖是原本的顏色", check_dark_marks)
-        if gui:
-            rep.check("背景執行緒回收 Tk 變數不會互等卡死、計時器不會叫錯人", check_tkgc)
-        rep.check("找 B₀：門檻用不了時自動改用斜率法（μV 訊號、背景電阻）", check_b0_fallback)
-        rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
-        rep.check("扣背景用在色圖 / 切線 / 多筆 Ic(B) / Ic vs Vg，可以隱藏", check_bg_everywhere)
-        rep.check("磁場單位（nT／μT／mT／T）：所有圖和 run 清單照它", check_field_unit)
-        rep.check("扣背景比較模式、背景電阻 R(B)、隱藏少用的選項", check_bg_compare_R)
-        rep.check("開 .db 的點數不掃整張表（max(rowid)）", lambda: check_point_counts(db_path))
-        rep.check("批次圖檔預設 png（選過的格式照舊）", lambda: check_fig_format(db_path))
-        rep.check("整合準備：GUID、命令列開 run、鎖住重試、identity.json、結果檔 schema 2、發佈前檢查",
-                  lambda: check_integration_prep(db_path))
-        rep.check("yeep:// 連結（解析、轉送、Windows 登錄）與開啟結果檔", lambda: check_yeep_and_reopen(db_path))
-        rep.check("Telegram 通知（假的 Telegram 回應，不連網路）", check_telegram)
-        rep.check("沒有網路時：狀態列說「離線中」、網路回來自動再檢查（不連網路）", check_offline)
-        rep.check("待同步摘要（yeep-core）、說明對照介面", check_sharedqueue)
-        rep.check("標籤數學式寫錯也畫得出來、啟動順序（工作列圖示開得起來）", check_mathsafe)
-        rep.check("從 yeep-core 複製來的檔沒被直接改（_yeep_core.json）", check_yeep_core)
-        rep.check("暫存資料用完就刪（core/tmpfiles）", check_tmpfiles)
-        rep.check("外部擴充資料夾（自動更新不會蓋掉）", check_plugins)
-        rep.check("使用者資料夾只有一個位置（Mac 統一、舊的搬過來）", check_user_paths)
-        rep.check("自我測試本身：只跑某幾項、預計時間、最慢的 5 項", check_report_timing)
-        rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
-        rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
-        rep.check("資料庫單位帶前綴（nA、μV）：換成 SI，軸和微分才對", check_prefixed_units)
-        rep.check("量測時的儀器設定（snapshot：讀、攤平、比較）", lambda: check_snapshot(db_path))
-        rep.check("樣品的 holder（平行板 / 垂直板）決定 B⊥、B∥x、B∥y、B∥z", check_holder)
-        rep.check("磁場方向並排：切線、(B − B₀)/B_c、同一個範圍；批次的方向總表", lambda: check_field_dirs(db_path))
-        rep.check("❔ 怎麼做：照目前的功能推薦（Ic vs B 先列 B₀、門檻）", check_howto_related)
-        rep.check("功能地圖：按鈕、選單、參數都記在哪一區（盤點表）", check_where)
-        rep.check("量測中：已量多久、還要多久、幾點量完", check_eta)
-        rep.check("干涉圖案：描出 I>0 / I<0 的 Ic 邊界、疊圖比較不同 Vg、批次", lambda: check_ic_edges(db_path))
-        rep.check("功能整理：分組、共用找 Ic（含描邊）、舊參數名字、下一步", check_organize)
-        rep.check("第四批：前處理步驟（背景相減、線性化）、結果檔記組合", check_batch4)
-        rep.check("AI 連線：MCP 伺服器（python -m lta mcp）", check_mcp_stdio)
-        from .measure import selftest as MS                  # v2.88.0：🔬 量測（模擬儀器、合成資料）
-        MS.register(rep, gui=gui)
-        run_batch(db_path, runs, rep, tmp)
-
-        def report():
-            from . import bugreport
-            import zipfile
-            path, files = bugreport.make_report(os.path.join(tmp, "report.zip"), extra={"測試": "selftest"})
-            names = zipfile.ZipFile(path).namelist()
-            assert "環境資訊.txt" in names, names
-            return f"{len(names)} 個檔案"
-        rep.check("打包錯誤記錄", report)
-        if gui:
-            run_gui(db_path, runs, rep, out=tmp)
-            run_gui_many(rep)
+        if light:                                    # 輕量：下面每一項都不在 LIGHT 裡（rep.check 自己會略過），準備工作也不用做
+            run_gui_light(db_path, runs, rep, folder=os.path.dirname(tpath))
             run_gui_looks(rep)
             run_startup(db_path, runs, rep, tmp)
+        else:
+            _run_all(db, db_path, runs, rep, tmp, gui)
     finally:
         os.environ.pop("LTA_SELFTEST", None)
         if old_gh is None:

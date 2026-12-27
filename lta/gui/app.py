@@ -125,7 +125,7 @@ class FitToolbar(NavigationToolbar2Tk):
 
     def home(self, *args):
         self._on_home()
-from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line, round_box, text_width, Pill, WrapCheck, req_size
+from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line, round_box, text_width, Pill, WrapCheck, req_size, pack_row
 from ..core import tmpfiles as TMP
 
 
@@ -155,15 +155,10 @@ def ctrl_zoom(canvas, toolbar, event, delta=None):
     if target is None:
         return "break"
     f = 0.8 if d > 0 else 1.25
-    if getattr(target, "name", "") == "3d":                    # 3D 圖：整個立方體放大 / 縮小
-        z = getattr(target, "_lta_zoom", 1.0) / f
-        z = min(max(z, 0.3), 5.0)
-        target._lta_zoom = z
-        try:
-            target.set_box_aspect(None, zoom=z)
-        except Exception:
-            _swallowed()
-        canvas.draw_idle()
+    if getattr(target, "name", "") == "3d":                    # 3D 圖：範圍縮小，立方體、軸名稱、刻度留在原地（v2.169.0，waterfall3d.Zoom3D）
+        z = getattr(target, "_lta_zoom3d", None)
+        if z is not None and z.zoom(f, x, y):
+            canvas.draw_idle()
         return "break"
     try:
         if toolbar is not None:
@@ -1063,7 +1058,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if hasattr(self, "_icon_btns"):
             self._apply_overflow()
         try:
-            self._relayout_head()
+            self._show_aux()                                  # 「輔助：」有哪幾顆兩種模式不一樣（v2.169.0）；裡面會重排標題下面那幾列
             self._apply_adv()
         except (tk.TclError, AttributeError):
             pass
@@ -3497,9 +3492,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """圖例是因為「圖窄」才放在下面排成好幾欄的，現在圖夠寬了（例如視窗放大、進專注模式）→ 重畫，放回右邊。"""
         if self.result is None or (self.gui_settings.get("legend_place") or "auto") != "auto":
             return False
-        from ..analysis1d._common import LEGEND_BELOW_PX
+        from ..analysis1d._common import LEGEND_BELOW_PX, dot
         try:
-            if float(self.fig.bbox.width) < 1.1 * LEGEND_BELOW_PX:
+            if float(self.fig.bbox.width) < 1.1 * LEGEND_BELOW_PX * dot(self.fig):
                 return False
             if not any(getattr(ax.get_legend(), "_lta_below", False) for ax in self.fig.axes if ax.get_legend() is not None):
                 return False
@@ -4664,6 +4659,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if ax in fig.axes:
                 ax.set_xlim(xl)
                 ax.set_ylim(yl)
+        for ax in fig.axes:
+            if getattr(ax, "_lta_zoom3d", None) is not None:           # 3D 圖還有高度那一軸，線也要放回全部
+                ax._lta_zoom3d.reset()
         if fig is self.fig:
             self._relayout_next()
         canvas.draw_idle()
@@ -5659,25 +5657,15 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         btns = getattr(self, "_icon_btns", {})
         try:
             simple = self.ui_simple() or getattr(self, "_icons_tiny", False)
-            for _key, (b, _t) in (getattr(self, "_row_btns", None) or {}).items():     # 簡單模式：圖的設定三顆收進「畫面」
-                b.pack_forget()
-                if not simple:
-                    b.pack(side="left", padx=(0, 4))
-            for grp, keys in self.ICON_ORDER.items():
-                for key in keys:
-                    b = btns.get(key)
-                    if b is not None:
-                        b.pack_forget()
+            rows_ = [b for b, _t in (getattr(self, "_row_btns", None) or {}).values()]
+            want = [] if simple else [(b, (0, 4)) for b in rows_]                    # 簡單模式：圖的設定三顆收進「畫面」
+            for grp, keys in self.ICON_ORDER.items():          # 照固定的順序（不會因為收起來又放回去而亂掉）
+                pad = (4, 0) if grp == "main" else (0, 4)
+                want += [(btns[k], pad) for k in keys if btns.get(k) is not None and self.icon_shown(k)]
                 if grp == "main":
-                    for b in self._group_btns.values():
-                        b.pack_forget()
-                for key in keys:                            # 照固定的順序重新排（不會因為收起來又放回去而亂掉）
-                    b = btns.get(key)
-                    if b is not None and self.icon_shown(key):
-                        b.pack(side="left", padx=(4, 0) if grp == "main" else (0, 4))
-                if grp == "main":
-                    for b in self._group_btns.values():
-                        b.pack(side="left", padx=(4, 0))
+                    want += [(b, (4, 0)) for b in self._group_btns.values()]
+            managed = rows_ + [btns[k] for keys in self.ICON_ORDER.values() for k in keys if btns.get(k) is not None] + list(self._group_btns.values())
+            pack_row(managed, want)                            # 已經在位置上的不動（1D ↔ 2D 切換時那一排不要空白一下）
             row = getattr(self, "_icon_row", None)
             if row is not None:
                 row.after_idle(row.reflow)
@@ -12512,7 +12500,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 hints = self._hint_fixes(a, items)
                 self._show_fixes(hints + acts, keep=len(hints))
                 self._hide_aux = tuple(getattr(res, "hide_aux", ()) or ())
-                self._show_aux()                                            # v2.73.0「＋ 輔助」
+                self._show_aux(res)                                         # v2.73.0「＋ 輔助」（這時候 self.result 還是上一張的）
                 self.set_section_status(getattr(res, "section_status", None))   # 小標題右邊的狀態（例如 B₀ 怎麼對準的）
                 self._mark_steps(a, items, getattr(res, "step_marks", None))  # 步驟列：真的做完才打 ✓
                 self._update_live_badge()                                   # 正在量的那筆：左下角「● 量測中…」
@@ -12525,6 +12513,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     self.root.after(1, cb)
             if self._draw_on or time.time() - t_draw > self.PROGRESS_S:
                 self._draw_progress(0.8, "繪圖中… 畫到畫面上")
+            self._paint_head()
             self._draw_now()                              # 只畫一次（以前畫好又因為大小同步再畫一次）
             self._home_limits = self._remember_view()
             try:
@@ -13064,6 +13053,24 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             except tk.TclError:
                 _swallowed()
 
+    def _paint_head(self):
+        """圖上面那幾列換好了：現在就畫出來，不要等圖也畫好（v2.169.0）。新建的、換過位置的元件要等回到主迴圈收到 Expose／WM_PAINT 才會畫，
+        可是接下來主執行緒要跑 matplotlib 0.1～0.5 秒，那一列就空白那麼久。這裡只叫它們自己重畫一次（event generate 給那一個元件），
+        不處理別的事件：不會在畫圖畫到一半時收到滑鼠、鍵盤。"""
+        try:
+            self.root.update_idletasks()                          # 先排好位置（放上去）
+            todo, seen = [self._head_extra, self.fix_bar, self.panel_strip, self.compact_row, self._icon_row], set()
+            while todo:
+                w = todo.pop()
+                if w is None or str(w) in seen or not w.winfo_exists() or not w.winfo_ismapped():
+                    continue
+                seen.add(str(w))
+                todo += w.winfo_children()
+                w.event_generate("<Expose>")
+            self.root.update_idletasks()                          # 畫
+        except (tk.TclError, AttributeError):
+            pass
+
     def _head_rows(self, want):
         """標題列下面由上往下就這幾列：[(元件, pack 的選項)]。順序、選項和現在一樣就完全不動（v2.168.0）：
         拿掉再放回去，元件要等回到主迴圈才會重新畫出來，中間在畫圖的那半秒整列是空白的 → 每點一下就閃一次。"""
@@ -13118,7 +13125,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._put_compact()
                 if not self._compact_inline:
                     want.append((self.compact_row, dict(fill="x", pady=T.px(2))))
-                if self._aux_n and not self.ui_simple():
+                if self._aux_n:
                     want.append((self.aux_bar, dict(fill="x")))
                 self._head_rows(want)
                 self._remind_hint_once()
@@ -13134,8 +13141,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     want.append((self.fix_bar, dict(fill="x")))
             if not beside and self.fix_bar not in [w for w, _o in want]:
                 self._drop_fix_bar()
-            if self._aux_n and not self.ui_simple() and not (self._fix_n and getattr(self, "_aux_merged", False)):
-                want.append((self.aux_bar, dict(fill="x")))      # 簡單模式不顯示「＋ 輔助」；有一鍵按鈕時已經併在同一列
+            if self._aux_n and not (self._fix_n and getattr(self, "_aux_merged", False)):
+                want.append((self.aux_bar, dict(fill="x")))      # 有一鍵按鈕時已經併在同一列
             self._head_rows(want)
             if beside:
                 self._pack_bar("beside")
@@ -13362,13 +13369,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """「輔助：」那一列的每一顆：[(文字, 說明, 開著沒, 指令)]。這個功能自己的（P.aux）在前面，每張曲線圖都能加的（轉折點）在後面。"""
         out = [(self._aux_label(q), q.tip or q.label, on, (lambda k=q.key: self.toggle_aux(k))) for q, on in self.aux_params()
                if q.key not in getattr(self, "_hide_aux", ())]
-        out += [(text, tip, on, cmd) for _k, text, tip, on, cmd in postproc.aux_items(self) + kinkmark.aux_items(self)]
+        if not self.ui_simple():                             # 簡單模式只留這個功能自己的（v2.169.0：以前整列都沒有，「負電流的磁場也反過來」在簡單模式找不到）
+            out += [(text, tip, on, cmd) for _k, text, tip, on, cmd in postproc.aux_items(self) + kinkmark.aux_items(self)]
         return out
 
-    def _show_aux(self):
+    def _show_aux(self, res=None):
         """圖上方「＋ 輔助：」那一列：這個功能可以另外加在圖上的標記、比對線（預設都不畫，只看原始的圖；使用者 2026-12-17）。"""
         try:
-            items = self._aux_buttons()
+            items = self._aux_buttons() if (res or self.result) is not None else []      # 還沒有圖（起始頁）：沒有東西可以加畫（v2.169.0：以前取消選取之後這一列還在）
             sig = (self.category, tuple((t, tip, on) for t, tip, on, _c in items))
             if sig == getattr(self, "_aux_bar_sig", None) and (not items or self.aux_bar.winfo_children()):
                 self._aux_items = items                      # 一樣的幾顆（指令也是同一件事）：不用重建（v2.168.0）
@@ -13417,7 +13425,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 except tk.TclError:
                     pass
             self._merged_aux_groups = []
-            if items and not self.ui_simple():
+            if items:
                 for i, (text, tip, on, cmd) in enumerate(items):
                     g = flow.group()
                     if i == 0:                               # 「輔助：」和第一顆放在同一組：不會單獨掉在行尾
@@ -13646,6 +13654,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self.result = None
         try:                                             # v2.134.0：上一張圖的一鍵按鈕、「多張圖」、文字結果也要清掉（以前還留著）
             self._show_fixes([])
+            self._show_aux()
             self._refresh_panel_strip()
             self._set_text("", "")
         except Exception:

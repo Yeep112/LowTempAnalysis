@@ -74,6 +74,49 @@ jobs:
           chcp 950 >nul
           call run_analysis.bat selftest < nul
 
+  # v2.169.0：收更新時在使用者電腦上跑的是輕量的（每個功能畫一次、排版、流暢度；selftest.LIGHT）。這條路在雲端也實際走一次，
+  # 而且照使用者會用的大螢幕：4K 縮放 200 %、1080p 縮放 150 %——上面那幾台都是 100 %，縮放才會出現的排版問題以前要到使用者電腦上才看得到。
+  light:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "Windows · 收更新的輕量測試（縮放 150 %）", os: windows-latest, scale: "1.5" }
+          - { name: "Linux · 收更新的輕量測試（4K 螢幕、縮放 200 %）", os: ubuntu-latest, scale: "" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: 安裝套件
+        run: python -m pip install --quiet numpy scipy matplotlib openpyxl
+      - name: 輕量測試（Windows）
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "無法改解析度：$_" }
+          python -m lta selftest --light --scale ${{ matrix.scale }}
+      - name: 虛擬螢幕、Tk、中文字型（裝不起來就跳過這一台：整套的 Windows、Mac 照樣要過）
+        if: runner.os == 'Linux'
+        id: screen
+        shell: bash
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update -qq || true
+            if sudo apt-get install -y -qq xvfb fonts-noto-cjk && { sudo apt-get install -y -qq tk || sudo apt-get install -y -qq libtk8.6 || sudo apt-get install -y -qq tk8.6; } \
+               && xvfb-run -a python -c "import tkinter; r = tkinter.Tk(); r.update(); r.destroy()"; then
+              echo "ok=1" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            sleep 15
+          done
+          echo "::warning::虛擬螢幕或 Tk 裝不起來，這次沒有跑 4K 的輕量測試"
+      - name: 輕量測試（Linux，4K、200 %）
+        if: runner.os == 'Linux' && steps.screen.outputs.ok == '1'
+        run: xvfb-run -a -s "-screen 0 3840x2160x24 -dpi 192" python -m lta selftest --light
+
   signature:
     name: 發佈簽章（main）
     if: github.ref == 'refs/heads/main'

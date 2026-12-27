@@ -81,13 +81,13 @@ python -m lta perf --size 1366x768 --scale 1.25                            # 介
 ```
 
 - 只用合成資料：`selftest.make_db()` 產生 qcodes 0.38 格式的小資料庫（含 GUID）。
-- 雲端（GitHub Actions）跑四台：Windows 3.11（中文 cp950、用 bat 啟動）、Windows 3.13（含截圖、效能）、
-  Mac 3.12、Windows 3.9（量測電腦的版本，numpy 1.x）。
+- 雲端（GitHub Actions）整套跑四台：Windows 3.11（中文 cp950、用 bat 啟動）、Windows 3.13、Mac 3.12、Windows 3.9（量測電腦的版本，numpy 1.x）；
+  另外一台截圖、量效能；兩台跑收更新時的輕量測試（`selftest --light`）：Windows 縮放 150 %、Linux 4K 螢幕縮放 200 %。
 
 ## 怎麼發佈
 
 ```
-Claude 推到 pending → 雲端測試全過 → 使用者雙擊 收更新.bat → 發佈前檢查 → 自我測試 → 簽章 → main
+Claude 推到 pending → 雲端測試全過 → 使用者雙擊 收更新.bat → 舊版檢查新版 → 發佈前檢查 → 輕量測試（full = 整套） → 簽章 → main
 ```
 
 - 發佈前檢查的項目見 `CLAUDE.md`；沒過會列出原因、還原，不會上傳。

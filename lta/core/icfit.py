@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 from .lazy import curve_fit
 
@@ -69,6 +71,159 @@ def sns_clean(T, A, Tc, T0):
     """(7) Clean (ballistic) SNS：A (1-T/Tc) T exp(-T/T0)"""
     T, out, m = _below(T, Tc)
     out[m] = A * (1 - T[m] / Tc) * T[m] * np.exp(-T[m] / T0)
+    return out
+
+
+# ---- 完整的 KO（v2.169.0）：上面的 (5) 是近 Tc 的簡化式，要和 AB 比形狀就得用整條 ----
+def bcs_gap(t):
+    """Δ(T)/Δ(0)，t = T/Tc（和 ab_tunneling 同一個近似式）。"""
+    t = np.clip(np.asarray(t, float), 1e-9, 1.0)
+    return np.tanh(1.74 * np.sqrt(1.0 / t - 1.0))
+
+
+@lru_cache(maxsize=1)
+def _ko_curves():
+    """(t, KO-1, KO-2)：Ic(T)/Ic(0)。每個溫度把電流–相位關係對相位取最大；只算一次（約 0.05 秒）。
+    KO-1（短、擴散；Kulik–Omelyanchuk 1975）：I(φ) ∝ T Σ_{ω>0} (Δ cos(φ/2)/δ) arctan(Δ sin(φ/2)/δ)，δ² = Δ² cos²(φ/2) + ω²，ω = πkT(2n+1)
+    KO-2（短、彈道；1977）：I(φ) ∝ Δ sin(φ/2) tanh(Δ cos(φ/2)/2kT)"""
+    ts = np.r_[0.0, 0.01, np.linspace(0.02, 0.98, 49), 0.99, 0.995, 1.0]
+    phi = np.pi - np.r_[0.0, np.geomspace(1e-4, np.pi, 300)]                  # KO-2 低溫的最大值貼著 φ = π：那裡切密一點
+    s, c = np.sin(phi / 2), np.abs(np.cos(phi / 2))
+    k1, k2 = [1.0], [1.0]
+    for t in ts[1:-1]:
+        d = 1.764 * float(bcs_gap(t))                                          # Δ / kTc
+        k2.append(float(np.max(d * s * np.tanh(d * c / (2 * t)))) / 1.764)
+        n = int(np.ceil(12 * d / (np.pi * t))) + 8                             # 夠高的頻率之後每項 ∝ 1/ω²：剩下的用積分補
+        w = (np.pi * t * (2 * np.arange(n) + 1))[:, None]
+        e = np.sqrt((d * c) ** 2 + w ** 2)
+        got = 4 * np.pi * t * ((d * c / e * np.arctan(d * s / e)).sum(axis=0) + d * d * s * c / (np.pi * t) ** 2 / (4 * n))
+        k1.append(float(np.max(got)) / (JJ_ICRN["KO-1"] * 1.764))              # T = 0：max √(1−s²)·artanh(s) = 0.662743（Ic·R_N = 2.08 Δ/e）
+    return ts, np.array(k1 + [0.0]), np.array(k2 + [0.0])
+
+
+def ko1_diffusive(T, Ic0, Tc):
+    """KO-1（短接面、擴散）：Ic(0) 和 Tc。"""
+    ts, k1, _k2 = _ko_curves()
+    return Ic0 * np.interp(np.atleast_1d(np.asarray(T, float)) / Tc, ts, k1)
+
+
+def ko2_ballistic(T, Ic0, Tc):
+    """KO-2（短接面、彈道、完全透明）：Ic(0) 和 Tc。"""
+    ts, _k1, k2 = _ko_curves()
+    return Ic0 * np.interp(np.atleast_1d(np.asarray(T, float)) / Tc, ts, k2)
+
+
+# ---- 像哪一種接面（v2.169.0）：正、負一起擬合，Tc 共用 ----
+JJ = {"AB": "穿隧", "KO-1": "短、擴散", "KO-2": "短、彈道", "SNS": "長、擴散"}
+JJ_SAME = 6.0                 # ΔAICc 在這以內 = 一樣合。編的資料（隨機誤差 1～3 %、4～12 個溫度）：對的那一種被說成不合，平均 1 %、最多 12 %（只有一邊、只量到 0.7 Tc）
+JJ_ICRN = {"AB": np.pi / 2, "KO-1": np.pi * 0.662743, "KO-2": np.pi}          # T = 0 的 Ic·R_N（× Δ/e）：形狀分不出來時看大小
+
+
+def jj_curve(model, T, Tc, T0=None):
+    """大小沒有定（乘上一個數字才是 Ic）的形狀；T、Tc、T0 可以廣播。T ≥ Tc = 0。"""
+    T, Tc = np.asarray(T, float), np.asarray(Tc, float)
+    t = T / Tc
+    x = np.clip(t, 1e-9, 1.0)
+    if model == "AB":
+        g = bcs_gap(x)
+        y = g * np.tanh(1.764 * g / (2 * x))
+    elif model == "SNS":
+        y = (1 - x) * np.sqrt(T) * np.exp(-np.sqrt(T / T0))
+    else:
+        ts, k1, k2 = _ko_curves()
+        y = np.interp(x, ts, k1 if model == "KO-1" else k2)
+    return np.where(t < 1, y, 0.0)
+
+
+def _amplitudes(model, sides, Tc, T0=None):
+    """每一組 (Tc, T0)：大小是線性的，直接算最合的 → (每一邊的大小, 誤差平方和)。"""
+    amp, rss = [], 0.0
+    for T, y in sides:
+        f = jj_curve(model, T[None, :], Tc[:, None], None if T0 is None else T0[:, None])
+        d = (f * f).sum(axis=1)
+        a = np.where(d > 0, (f * y).sum(axis=1) / np.where(d > 0, d, 1.0), 0.0)
+        amp.append(a)
+        rss = rss + ((y - a[:, None] * f) ** 2).sum(axis=1)
+    return amp, rss
+
+
+def _profile(model, sides, x):
+    """Tc 固定在 x（一串）時最小的誤差平方和、那時候的 T0（SNS 才有）。"""
+    if model != "SNS":
+        return _amplitudes(model, sides, x)[1], None
+    first = min(T.min() for T, _y in sides)                                    # 式子只在接面比 ξ_N 長時成立（√(T/T0) ≥ 1）：T0 不超過最低的溫度
+    z, row = np.tile(np.geomspace(1e-3 * first, first, 40), (len(x), 1)), np.arange(len(x))
+    for _ in range(4):
+        r = _amplitudes(model, sides, np.repeat(x, z.shape[1]), z.ravel())[1].reshape(z.shape)
+        q = r.argmin(axis=1)
+        out = r[row, q], z[row, q]
+        a, b = z[row, np.maximum(q - 1, 0)], z[row, np.minimum(q + 1, z.shape[1] - 1)]
+        z = a[:, None] * (b / a)[:, None] ** np.linspace(0, 1, 15)
+    return out
+
+
+def jj_fit(model, sides, most=20.0):
+    """一種接面擬合一次：sides = [(T, Ic), …]（同一個接面的正、負方向：Tc、T0 一樣，大小各自）。
+    → dict(Tc, lo, hi = Tc 可能的範圍（95 %；hi 找不到 = inf）, T0（SNS）, amp = 每一邊的係數, rss, n, k)。
+    大小直接算、只在 Tc（SNS 再加 T0）上找：不會停在半路，也不用 scipy。"""
+    sides = [(np.asarray(T, float), np.asarray(y, float)) for T, y in sides]
+    low = max(T.max() for T, _y in sides) * (1 + 1e-6)                         # Tc 至少比最後一個還有 Ic 的溫度高
+    top = max(most, 2 * low)
+    x = grid = low * (1 + np.r_[0.0, np.geomspace(1e-4, top / low - 1, 120)])
+    r, z = _profile(model, sides, x)
+    first = r
+    for _ in range(3):
+        q = int(np.argmin(r))
+        x = np.linspace(x[max(q - 1, 0)], x[min(q + 1, len(x) - 1)], 21)
+        r, z = _profile(model, sides, x)
+    q = int(np.argmin(r))
+    rss, Tc, T0 = float(r[q]), float(x[q]), None if z is None else float(z[q])
+    n, k = sum(len(T) for T, _y in sides), len(sides) + (2 if model == "SNS" else 1)
+    nu = max(n - k, 1)
+    lim = rss * (1 + (1.96 + 2.4 / nu + 3.0 / nu ** 2) ** 2 / nu) + 1e-30      # 誤差平方和還差不多的 Tc 都算可能（t 分布的近似，自由度 3 以上差不到 3 %）
+    ends = []
+    for out in (grid[grid < Tc][::-1], grid[grid > Tc]):                       # 往兩邊找第一個超過門檻的，再對半切
+        bad = next((v for v in out if first[int(np.searchsorted(grid, v))] > lim), None)
+        if bad is None:
+            ends.append(None)
+            continue
+        a = Tc
+        for _ in range(24):
+            mid = 0.5 * (a + bad)
+            a, bad = (mid, bad) if _profile(model, sides, np.array([mid]))[0][0] <= lim else (a, mid)
+        ends.append(float(a))
+    amp = [float(a[0]) for a in _amplitudes(model, sides, np.array([Tc]), None if T0 is None else np.array([T0]))[0]]
+    return dict(model=model, Tc=Tc, lo=low if ends[0] is None else ends[0], hi=float("inf") if ends[1] is None else ends[1], T0=T0, amp=amp, rss=rss, n=n, k=k)
+
+
+def jj_value(fit, side, T):
+    """擬合出來的 Ic(T)；side：第幾邊。"""
+    return fit["amp"][side] * jj_curve(fit["model"], np.asarray(T, float), fit["Tc"], fit["T0"])
+
+
+def jj_zero(fit, side):
+    """Ic(0)。SNS 的式子在 T → 0 不成立（會變成 0）→ None。"""
+    return None if fit["model"] == "SNS" else fit["amp"][side]
+
+
+def jj_compare(sides, step=0.0, models=tuple(JJ)):
+    """像哪一種接面：每一種都擬合，照「差多少、用了幾個參數」（AICc）排。step：電流的一格（差得比它的 0.29 倍還小就不算差）。
+    → list（最合的在前面），每個是 jj_fit 的結果再加 rms（佔最大 Ic 的幾分之幾）、d（ΔAICc）、same（和最合的分不出來）。
+    點數不夠比那一種（自由度剩不到 3）就不列；一種都不能比 → 空的。"""
+    top = max(float(np.max(y)) for _T, y in sides)
+    out = []
+    for m in models:
+        n, K = sum(len(T) for T, _y in sides), len(sides) + (2 if m == "SNS" else 1) + 1
+        if n - K - 1 < 3:
+            continue
+        f = jj_fit(m, sides)
+        rss = max(f["rss"], n * (0.29 * step) ** 2, 1e-12 * n * top ** 2)
+        f.update(rms=float(np.sqrt(f["rss"] / n)) / top, aicc=n * np.log(rss / n) + 2 * K + 2 * K * (K + 1) / (n - K - 1))
+        out.append(f)
+    out.sort(key=lambda f: f["aicc"])
+    for f in out:
+        f["d"] = float(f["aicc"] - out[0]["aicc"])
+        f["same"] = f["d"] <= JJ_SAME
     return out
 
 

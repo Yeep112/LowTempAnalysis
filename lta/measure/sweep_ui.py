@@ -192,6 +192,8 @@ class SweepPanel:
         self.frame.columnconfigure(1, weight=1)
         self.frame.rowconfigure(0, weight=1)
         self.outputs, self.readings = {}, {}
+        self.limits = {}                                  # 每個輸出的上限、速率（引擎給的；「每個溫度兩張」算要多久用）
+        self._edit_keep = {}                              # 正在改的那一項裡、表單上沒有的設定（等到幾 K）：改完要留著
         self.read_vars = {}
         self._plan_job = None
         self._plan_seq = 0
@@ -412,6 +414,16 @@ class SweepPanel:
         ttk.Button(bt, style="Small.TButton", text="存", width=4, command=self.ask_save_batch).grid(row=0, column=3, padx=(4, 0))
         ttk.Button(bt, style="Small.TButton", text="刪", width=4, command=self.remove_batch).grid(row=0, column=4, padx=(4, 0))
         self._refresh_batches()
+        self.btn_pairs = None
+        if self.dim == 2:                                # v2.169.0：一次排好一整串
+            self.btn_pairs = ttk.Button(qf, style="Small.TButton", text="每個溫度量正、負兩張…", command=self.open_pairs)
+            self.btn_pairs.grid(row=5, column=0, columnspan=3, sticky="w", pady=(4, 0))
+            try:
+                from ..gui.widgets import Tooltip
+                Tooltip(self.btn_pairs, "填幾個溫度，每個溫度排兩個 2D：電流 0 → ＋最大、0 → −最大（磁場同一個方向掃）。輪到下一個溫度時你去設冷凍機，"
+                                        "樣品（CH9）到了、穩定了就自己開始量。量完在分析頁用「描出隨磁場變的 Ic」疊起來比")
+            except Exception:
+                _swallowed()
         self._q_open = not bool(self._pref("queue_closed"))
         self._show_queue_section()
 
@@ -869,6 +881,7 @@ class SweepPanel:
             return 0
         if self.editing is not None:                     # 正在改排隊的一項：換掉那一項（固定值好幾個時只用第一個）
             qid = self.editing
+            specs = [dict(specs[0], **self._edit_keep)]
             r = self.con._call("queue_update", id=qid, spec=specs[0])
             if r and not r.get("ok") and r.get("need_confirm"):
                 if not self.con.ask("確認大幅改變", r["error"] + "\n\n確定要這樣改嗎？（一樣會走斜坡）"):
@@ -921,7 +934,28 @@ class SweepPanel:
         self._show_queue_section()
         return self._q_open
 
+    def show_queue(self):
+        """v2.169.0：一次排好一整串之後，把排隊那一段打開、捲到看得到的地方（不改使用者「收起來」的設定）。"""
+        if not self._q_open:
+            self._q_open = True
+            self._show_queue_section()
+        body, cv = self.scroll.body, self.scroll.canvas
+        body.update_idletasks()
+        cv.yview_moveto(max(0.0, (self.q_head.winfo_rooty() - body.winfo_rooty() - 4) / max(1, body.winfo_height())))
+
     # ---------------- 排隊：拖曳、修改、批次（v2.94.0）----------------
+    def open_pairs(self):
+        """「每個溫度量正、負兩張」小視窗（pair_ui）。快軸要是電流。"""
+        if "current" not in SW.TEMPLATES2D[self._template_key()]["fast"]:
+            self.con.say("✗ 「每個溫度量正、負兩張」要快軸是電流：範本先選「IV vs 磁場」或「IV vs 閘極」")
+            return None
+        if not self.outputs:
+            self.con.say("✗ 量測引擎還沒準備好，等一下再按")
+            return None
+        from .pair_ui import PairDialog
+        self.pairs = PairDialog(self)
+        return self.pairs
+
     def _queue_items(self):
         return [x for kind, x in self._qrows if kind == "q"]
 
@@ -981,13 +1015,14 @@ class SweepPanel:
             return None
         self.fill_spec(spec)
         self.editing = qid
+        self._edit_keep = {k: spec[k] for k in ("wait_T", "wait_tol", "wait_max") if k in spec}
         self.btn_add.configure(text=f"✔ 更新排隊 #{qid}")
         self.btn_cancel_edit.grid()
-        self.con.say(f"正在改排隊 #{qid}：改好按「✔ 更新排隊 #{qid}」")
+        self.con.say(f"正在改排隊 #{qid}：改好按「✔ 更新排隊 #{qid}」" + (f"（照樣先等樣品到 {SW.fmt_T(spec['wait_T'])}）" if spec.get("wait_T") else ""))
         return spec
 
     def cancel_edit(self):
-        self.editing = None
+        self.editing, self._edit_keep = None, {}
         self.btn_add.configure(text="＋ 加到排隊")
         self.btn_cancel_edit.grid_remove()
 
@@ -1140,6 +1175,7 @@ class SweepPanel:
         outs, rds = st.get("outputs") or {}, st.get("readings") or {}
         new_o = {n: {"kind": d.get("kind"), "unit": d.get("unit", "")} for n, d in outs.items()}
         new_r = {n: {"unit": d.get("unit", "")} for n, d in rds.items()}
+        self.limits = {n: dict(d) for n, d in outs.items()}
         if new_o != self.outputs or new_r != self.readings:
             first = not self.outputs
             self.outputs, self.readings = new_o, new_r
@@ -1171,7 +1207,8 @@ class SweepPanel:
         cb = getattr(self.con, "on_activity", None)      # v2.115.0：分析頁的動態島也看得到量到第幾點（只是顯示，不碰引擎）
         if cb is not None and mine:
             try:
-                cb((f"量測中 {job.get('done', 0)}/{max(job['steps'], 1)}", job.get("done", 0) / max(job["steps"], 1))
+                wait_T = (job.get("wait") or {}).get("T")
+                cb((f"等樣品到 {SW.fmt_T(wait_T)}" if wait_T else f"量測中 {job.get('done', 0)}/{max(job['steps'], 1)}", job.get("done", 0) / max(job["steps"], 1))
                    if measuring and job.get("steps") else None)
             except Exception:
                 _swallowed()
@@ -1208,7 +1245,7 @@ class SweepPanel:
             for k, x in enumerate(q, start=1):
                 self.qlist.insert("end", f"{k}. {'2D ' if x.get('dim') == 2 else ''}{x['name']}"
                                          f"（{x['points']} 點，約 {SW.fmt_seconds(x['seconds'])}）"
-                                  + (f"　{self.fmt_clock(starts[k - 1])} 開始" if k - 1 < len(starts) else "")
+                                  + (f"　{'最快 ' if self.waits_temp(q[:k]) else ''}{self.fmt_clock(starts[k - 1])} 開始" if k - 1 < len(starts) else "")
                                   + ("　✎" if x["id"] == self.editing else ""))
                 self._qrows.append(("q", x))
             if keep and keep[0] < len(self._qrows):
@@ -1252,6 +1289,11 @@ class SweepPanel:
         return out
 
     @staticmethod
+    def waits_temp(items):
+        """這幾項裡有沒有「先等樣品到幾 K」的（v2.169.0）：等多久算不出來，時間只能說「最快」。"""
+        return any(x.get("wait_T") is not None for x in items)
+
+    @staticmethod
     def fmt_clock(t, now=None):
         """幾點做完：今天 → 「16:45」，明天以後 → 「12/22 03:10」。"""
         now = time.time() if now is None else now
@@ -1264,8 +1306,9 @@ class SweepPanel:
             return "排隊是空的" + ("　· 排隊進行中" if st.get("queue_on") else "")
         left, end = self.queue_eta(st, now)
         total = sum(float(x.get("seconds") or 0) for x in q)
-        return (f"{len(q)} 個，約 {SW.fmt_seconds(total)}"
-                + (f"，預計 {self.fmt_clock(end, now)} 做完" if end else "")
+        wait = self.waits_temp(q)
+        return (f"{len(q)} 個，約 {SW.fmt_seconds(total)}" + ("（不含等溫度）" if wait else "")
+                + (f"，{'最快' if wait else '預計'} {self.fmt_clock(end, now)} 做完" if end else "")
                 + ("　· 排隊進行中" if st.get("queue_on") else ""))
 
     def _show_open(self, ok):

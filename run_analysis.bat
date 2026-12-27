@@ -13,7 +13,7 @@ REM  run_analysis.bat menu         text menu (same as tools.bat)
 REM  run_analysis.bat install      Start menu + desktop shortcuts
 REM  run_analysis.bat diag         show diagnostics
 REM  run_analysis.bat publish      developer: upload this version to GitHub
-REM  run_analysis.bat receive      developer: receive Claude's pending update, test, sign, publish
+REM  run_analysis.bat receive [full]  developer: test, sign, publish pending
 REM  run_analysis.bat selftest     run the self test
 REM ============================================================
 setlocal EnableExtensions
@@ -92,7 +92,7 @@ pause
 exit /b
 
 :receive
-"%PYEXE%" -m lta receive
+"%PYEXE%" -m lta receive %~2 & pause & exit /b
 pause
 exit /b
 

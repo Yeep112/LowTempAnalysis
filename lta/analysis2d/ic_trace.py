@@ -24,6 +24,7 @@ LIGHT = "照描到的線（暗的那一段也看得到）"
 KINDS = {"d": "照 dV/dI 的峰", "v": "照原始的 V"}
 COL = {1: "#2563eb", -1: "#f59e0b"}
 FIND, FIX, SHADE = "描線（怎麼找）", "手動修正", "色階"
+THEORY = ["自動（差最少的）", "AB（穿隧）", "KO-1（短、擴散）", "KO-2（短、彈道）", "SNS（長、擴散）"]
 _PID = re.compile(r"(\d+)([+-])(\d+)(v?)$")
 
 
@@ -489,9 +490,11 @@ def view_centered(it, Ic, shift, x0=None, cross=None):
       tip="Ic⁺(B) 和 |Ic⁻|(−B) 疊得起來 = 正負不一樣是磁場造成的。反轉的中心 B₀（殘留磁場）由軟體找最合的"),
     P("tr_etaB", "加畫：η 對磁場（正負差多少）", False, aux=True, shared=True,
       tip="多一張 η = (Ic⁺ − |Ic⁻|) ÷ (Ic⁺ + |Ic⁻|) 對磁場；選了好幾個溫度時一個溫度一條。磁場反過來 η 也反號 = 正負不一樣是磁場造成的"),
-    P("tr_ab", "加畫：Ic 對溫度的理論線（AB）", False, aux=True, shared=True,
-      tip="四個以上的溫度才有。Ambegaokar–Baratoff（穿隧接面）：Ic(T) = Ic(0)·[Δ(T)/Δ(0)]·tanh(Δ(T)/2kT)，擬合 Ic(0) 和 Tc。"
+    P("tr_ab", "加畫：Ic 對溫度的理論線", False, aux=True, shared=True,
+      tip="四個以上的溫度才有。Ic⁺、|Ic⁻| 一起擬合（Tc 共用），比四種接面：穿隧 AB、短接面 KO-1（擴散）和 KO-2（彈道）、長接面 SNS，畫最合的那一種，差多少寫在文字結果。"
           "用的是每個溫度最大的 Ic（那個磁場剛好抵消殘留磁場），不是 B = 0 的：中心不在 0 的時候 B = 0 的 Ic 偏小"),
+    P("tr_model", "理論線畫哪一種", THEORY[0], THEORY, shared=True, active=lambda p: bool(p.get("tr_ab")), needs="圖上方「＋ 加畫：Ic 對溫度的理論線」", section="Ic 對溫度的理論線",
+      tip="自動 = 畫差最少的那一種。想看別種疊起來差在哪裡再指定；四種的 Tc、差多少都在文字結果的表"),
     P("range", "色階範圍", LIGHT, [LIGHT, *RANGES], section=SHADE, tip="照描到的線：不隨磁場變的橫線太亮，會把要看的那條壓到看不見，所以照描到的那條決定最亮是多少"),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section=SHADE),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section=SHADE),
@@ -630,9 +633,9 @@ def ic_trace(fig, items, p):
     cur = lambda x: f"{x / fs:.4g} {unit}"      # noqa: E731
     table = None
     if many:
-        got = _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu, unit, bool(p.get("tr_ab")))
+        got = _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu, unit, (p.get("tr_model") or THEORY[0]) if p.get("tr_ab") else None)
         lines += got[0]
-        cards, table, got_ab = got[1:]
+        cards, table, more_tables = got[1:]
         lines += [w for i in full for w in _warn(groups[i])]
     if pair:
         lines.append(f"正：run {pair[0]['run']}，負：run {pair[1]['run']}" if pair[0]["run"] != pair[1]["run"] else f"run {pair[0]['run']}：正、負各一半")
@@ -678,7 +681,7 @@ def ic_trace(fig, items, p):
         export["Ic_eta"] = _eta_panel(fig.add_subplot(gs[1, whole], sharex=first), [groups[i] for i in full], [names[i] for i in full],
                                       [cols[i] for i in full] if many else ["#7c3aed"], want[0], ss, fs, v0.s_label, unit)
     if table is not None:
-        export = {"Ic_summary": table, **got_ab, **export}
+        export = {"Ic_summary": table, **more_tables, **export}
     axes = [*maps, *overs.values()]
     return Result(text="\n".join(lines), cards=cards[:4], export=export,
                   pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True,
@@ -713,55 +716,72 @@ def _eta_panel(ax, pairs, names, cols, kind, ss, fs, slab, unit):
 AB_MIN = 4           # 理論線：幾個溫度以上才擬合（兩個參數，三個點什麼都疊得起來）
 
 
-def ab_fit(T, Ic):
-    """最大的 Ic 對溫度 → Ambegaokar–Baratoff（core/icfit 同一個式子）：dict(Ic0, Tc, dIc0, dTc, R2, edge, fast) 或 None。
-    edge = Tc 貼著擬合的邊界；fast = 升溫時掉得比理論線快。"""
-    from ..core import icfit
-    T, Ic = np.asarray(T, float), np.asarray(Ic, float)
-    ok = np.isfinite(T) & np.isfinite(Ic)
-    if ok.sum() < AB_MIN:
-        return None
-    c = icfit.prepare_curve(T[ok], Ic[ok])
-    if c is None or len(c["T_fit"]) < AB_MIN:
-        return None
-    lo, hi = c["Tc_lo"], min(c["Tc_hi"], 20.0)
-    r = icfit.IcFitter({"a": c}).fit("", "a", "AB", icfit.ab_tunneling, free=dict(Ic0=(1.0, 0, 50), Tc=(min(1.05 * lo, (lo + hi) / 2), lo, hi)))
-    if r is None:
-        return None
-    gap = c["y_fit"] - icfit.ab_tunneling(c["T_fit"], r["params"]["Ic0"], r["params"]["Tc"])
-    k = len(gap) // 3                                                       # 中間那幾個溫度比理論線低 = 掉得比 AB 快（往下凹）
-    return dict(Ic0=r["params"]["Ic0"], Tc=r["params"]["Tc"], dIc0=r["errors"]["Ic0"], dTc=r["errors"]["Tc"], R2=r["R2"], edge="Tc" in r["at_bound"],
-                fast=bool(np.mean(gap[k:len(gap) - k]) < 0))
-
-
-def _ab(ax, xs, top, sides, fs, unit):
-    """「最大的 Ic 對溫度」那張加畫 AB 理論線（每一邊一條點線）→ (文字, ⇩ CSV 的表)。"""
-    from ..core import icfit
-    fits = {side: ab_fit(xs, top[side]) for side, _n in sides}
-    if not any(fits.values()):
-        return [], {}
-    T = np.linspace(0, max(f["Tc"] for f in fits.values() if f), 201)[1:]
-    say, cols = [], []
+def _theory(ax, groups, xs, top, sides, fs, unit, which=THEORY[0]):
+    """「最大的 Ic 對溫度」那張加畫接面的理論線（v2.169.0）：Ic⁺、|Ic⁻| 一起擬合（同一個接面：Tc 共用、大小各自），
+    穿隧 AB、短接面 KO-1／KO-2、長接面 SNS 都比，畫最合的（或指定的）那一種 → (文字, ⇩ CSV 的表, 結果卡)。"""
+    from ..core import icfit as F
+    data, steps = [], [0.0]
     for side, name in sides:
-        f = fits[side]
-        if f is None:
-            continue
-        y = icfit.ab_tunneling(T, f["Ic0"], f["Tc"])
-        cols.append((name, y / fs))
-        ax.plot(T, y / fs, ":", color=COL[side], lw=1.3, label=f"AB（Tc {f['Tc']:.3g} K）", gid="nohover")
-        err = lambda v: f" ± {v:.2g}" if np.isfinite(v) else ""      # noqa: E731
-        say.append(f"  {name}：Ic(0) = {f['Ic0'] / fs:.4g}{err(f['dIc0'] / fs)} {unit}、Tc = {f['Tc']:.3g}{err(f['dTc'])} K（R² {f['R2']:.3f}）")
-        if f["edge"] or not f["dTc"] < 0.15 * f["Tc"]:
-            say.append(f"    Tc 還定不準：最小的 Ic 還有最大的 {100 * np.nanmin(top[side]) / np.nanmax(top[side]):.0f} %，要再量幾個更高的溫度")
-        elif f["R2"] < 0.97:
-            say.append("    和 AB 的形狀不合：" + ("升溫時掉得比點線快，常見的原因是鄰近效應（SNS）" if f["fast"] else "低溫那幾點比點線低，常見的原因是加熱或雜訊把低溫的 Ic 壓小"))
+        qs = [g[0 if side > 0 else 1] for g in groups]
+        T = np.array([np.nan if q is None else float(q["it"].T or x) for q, x in zip(qs, xs)])      # 每一筆自己的溫度（正、負兩張常差一點）
+        ok = np.isfinite(T) & np.isfinite(top[side]) & (top[side] > 0)
+        if len(np.unique(np.round(T[ok], 4))) >= AB_MIN:
+            data.append((side, name, T[ok], top[side][ok]))
+            steps += [float(np.median(np.diff(q["g"]))) for q in qs if q is not None]
+    if not data:
+        return [], {}, []
+    sets = [(T, y) for _s, _n, T, y in data]
+    big = max(float(y.max()) for _T, y in sets)
+    fits = F.jj_compare(sets, max(steps))
+    alone = not fits
+    if alone:                                                                 # 點太少，分不出哪一種：照舊只畫 AB
+        f = F.jj_fit("AB", sets)
+        fits = [dict(f, rms=(f["rss"] / f["n"]) ** 0.5 / big, d=0.0, same=True)]
+    by, best = {f["model"]: f for f in fits}, fits[0]
+    shown = by.get(which.partition("（")[0], best)
+    Tmin = min(float(T.min()) for T, _y in sets)
+    for k, (side, _name, _T, _y) in enumerate(data):
+        x = np.linspace(0.7 * Tmin if shown["model"] == "SNS" else 0.0, shown["Tc"], 161)[1:]      # SNS 的式子低溫不成立：不要畫到 0
+        ax.plot(x, F.jj_value(shown, k, x) / fs, ":", color=COL[side], lw=1.3, gid="nohover",
+                label=f"{shown['model']}（Tc {shown['Tc']:.3g} K）" if k == 0 else "_nolegend_")
+    ax.set_ylim(0, 1.06 * max(float(np.max(ln.get_ydata()[np.isfinite(ln.get_ydata())], initial=0.0)) for ln in ax.get_lines()))      # 理論線到 T = 0 比量到的高
     ax.legend(fontsize=7)
-    un = unit.replace("μ", "u")
-    return (["", "AB 理論線（穿隧接面，用每個溫度最大的 Ic）："] + say,
-            {"Ic_AB": (["T (K)"] + [f"{M.plain(n)} AB ({un})" for n, _y in cols], [[float(t)] + [float(y[k]) for _n, y in cols] for k, t in enumerate(T)])})
+    head = ["", "Tc (K)", "可能的範圍", *[f"{n}(0)" for _s, n, _T, _y in data], "平均差", ""]
+    grid = [head]
+    for f in fits:
+        zero = [F.jj_zero(f, k) for k in range(len(data))]
+        grid.append([f"{f['model']} {F.JJ[f['model']]}", f"{f['Tc']:.3g}", f"{f['lo']:.3g}～{f['hi']:.3g}" if np.isfinite(f["hi"]) else f"{f['lo']:.3g} 以上",
+                     *["—" if z is None else f"{z / fs:.4g}" for z in zero], f"{100 * f['rms']:.1f} %",
+                     "" if alone else "最合" if f is best else "一樣合" if f["same"] else "不合"])
+    who = "、".join(n for _s, n, _T, _y in data)
+    say = ["", f"最大的 Ic 對溫度，和接面的理論線比（{who}" + ("一起擬合，Tc 共用" if len(data) > 1 else "") + f"；電流 {unit}）："] + ["  " + t for t in text_table(grid)]
+    same = [f["model"] for f in fits if f["same"]]
+    if alone:
+        say.append("  溫度還太少，只畫穿隧（AB）的；五個溫度以上、正負都有，才比得出像哪一種接面")
+        card = ("Tc（AB）", f"{best['Tc']:.3g} K")
+    elif best["rms"] > max(0.05, 1.5 * max(steps) / big):
+        say.append(f"  = 每一種都不太合（最合的也差 {100 * best['rms']:.0f} %）：低溫的 Ic 被加熱或雜訊壓小、溫度沒有等穩、接面不均勻時會這樣")
+        card = ("像哪種接面", "都不太合")
+    elif len(same) == 1:
+        say.append(f"  = 形狀最像 {best['model']}（{F.JJ[best['model']]}）" + (f"，T₀ = {best['T0']:.3g} K（E_Th ≈ {best['T0'] * 541.4:.3g} μeV）" if best["T0"] else ""))
+        card = ("像哪種接面", f"{best['model']}（{F.JJ[best['model']]}），Tc {best['Tc']:.3g} K")
+    else:
+        say.append(f"  = 分不出來：{'、'.join(same)} 都合得起來。溫度多量幾個、量到 0.95 Tc，每一步電流小一點，才分得開")
+        card = ("像哪種接面", f"分不出 {'／'.join(same)}")
+    if not alone and "SNS" not in by:
+        say.append("  長接面（SNS）多一個參數，要五個溫度以上才比")
+    if best["hi"] > 1.15 * best["lo"]:
+        say.append(f"  Tc 還定不準：最小的 Ic 還有最大的 {100 * min(float(y.min()) for _T, y in sets) / big:.0f} %，要再量幾個更高的溫度")
+    un, names = unit.replace("μ", "u"), [M.plain(n) for _s, n, _T, _y in data]
+    x = np.linspace(0, max(f["Tc"] for f in fits), 201)[1:]
+    curves = [F.jj_value(f, k, x) / fs for f in fits for k in range(len(data))]
+    return say, {"Ic_theory": (["T (K)"] + [f"{n} {f['model']} ({un})" for f in fits for n in names], [[float(t), *(float(c[i]) for c in curves)] for i, t in enumerate(x)]),
+                 "Ic_theory_fit": (["model", "Tc (K)", "Tc low", "Tc high", "T0 (K)", *[f"{n} at 0 K ({un})" for n in names], "rms (% of max)", "dAICc"],
+                                   [[f["model"], f["Tc"], f["lo"], f["hi"], f["T0"] if f["T0"] else np.nan,
+                                     *[np.nan if F.jj_zero(f, k) is None else F.jj_zero(f, k) / fs for k in range(len(data))], 100 * f["rms"], f["d"]] for f in fits])}, [card]
 
 
-def _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu, unit, ab=False):
+def _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu, unit, theory=None):
     """好幾組：Ic 最大值、η 對溫度（閘極）。回傳 (文字, 結果卡, 表, 理論線的表)。"""
     main = want[0]
     whole = slice(None)
@@ -801,17 +821,19 @@ def _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu
         row = [name, runs] + [("" if g[0 if side > 0 else 1] is None else num(top[side][i])) for side, _lab in sides if np.isfinite(top[side]).any()]
         if full:
             row += [f"{w['d'] / fs:+.4g}（{w['B'] / ss:.3g}、{w['eta']:+.0f} %）" if w else "" for w in ws]
-            row += [f"{fl['B0'] / ss:.3g}", (f"{fl['same'] / fs:.3g} → " if np.isfinite(fl["same"]) else "") + f"{fl['med'] / fs:.3g}"] if fl else ["", ""]
+            half = 0.5 * max(float(np.median(np.diff(q["g"]))) for q in g if q is not None)              # 差不到半格：寫「< 半格」，不寫 4e-16 這種
+            gap = lambda v, half=half: f"{v / fs:.3g}" if v >= half else f"< {half / fs:.2g}"      # noqa: E731
+            row += [f"{fl['B0'] / ss:.3g}", (f"{gap(fl['same'])} → " if np.isfinite(fl["same"]) else "") + gap(fl["med"])] if fl else ["", ""]
         grid.append(row)
         rows.append([xs[i], runs, top[1][i] / fs, top[-1][i] / fs] + [v for w in ws for v in ((w["d"] / fs, w["B"] / ss, w["eta"]) if w else (np.nan,) * 3)]
                     + [fl["B0"] / ss if fl else np.nan])
     lines = [f"{len(groups)} 組（{names[0]} ~ {names[-1]}），{KINDS[main]}（電流 {unit}、磁場 {bu}）："] + ["  " + t for t in text_table(grid)]
-    say, ab_table = _ab(ax, xs, top, sides, fs, unit) if ab and xlab == "T (K)" else ([], {})
+    say, extra, told = _theory(ax, groups, xs, top, sides, fs, unit, theory) if theory and xlab == "T (K)" else ([], {}, [])
     lines += say
     un = unit.replace("μ", "u")
     table = ([xlab, "runs", f"Ic+ max ({un})", f"|Ic-| max ({un})"] + [h for c in ("largest +", "largest -") for h in (f"{c}(Ic+ - |Ic-|) ({un})", f"at {bn} ({bu})", "eta (%)")]
              + [f"flip centre B0 ({bu})"], rows)
-    cards = [("疊了", f"{len(groups)} 組")]
+    cards = told or [("疊了", f"{len(groups)} 組")]
     for side, lab in ((1, "Ic⁺ 最大"), (-1, "|Ic⁻| 最大")):
         ok = np.flatnonzero(np.isfinite(top[side]))
         if len(ok) and len(cards) < 3:
@@ -821,7 +843,7 @@ def _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu
     if etas:
         _e, side, i = max(etas)
         cards.append(("η 最大", f"{worst[side][i]['eta']:+.0f} %（{names[i]}）"))
-    return lines, cards, table, ab_table
+    return lines, cards, table, extra
 
 
 def _worst(pair, kind, side=0):

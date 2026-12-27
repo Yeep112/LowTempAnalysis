@@ -10,6 +10,18 @@
   [
    "lta/updater.py",
    "if not gate_check(root, \"HEAD\", f\"origin/{pend}\", prel.get(\"version\", \"?\"), log, git):"
+  ],
+  [
+   "lta/updater.py",
+   "    if ci != \"success\":\n        explain_ci(ci, rel.get(\"repo\", \"\"), log)\n        return False\n    log(\"  ✓ Windows、Mac 全部通過\")"
+  ],
+  [
+   "lta/updater.py",
+   "        if not run_selftest(root, log, light=light):"
+  ],
+  [
+   "lta/selftest.py",
+   "            run_gui_light(db_path, runs, rep, folder=os.path.dirname(tpath))\n            run_gui_looks(rep)\n            run_startup(db_path, runs, rep, tmp)"
   ]
  ],
  "look": [

@@ -1,6 +1,6 @@
 """量測介面的顏色（v2.148.0）：跟著主程式的主題走——深色、各種主題色都看得清楚。
 
-量測的介面檔（gui、sweep_ui、verify_ui、unlock_ui、needs_ui、ranges_ui）不寫死色碼，一律從這裡拿（自我測試會擋）。
+量測的介面檔（gui、sweep_ui、pair_ui、verify_ui、unlock_ui、needs_ui、ranges_ui）不寫死色碼，一律從這裡拿（自我測試會擋）。
 只有「■ 安全停止」的紅色是固定的：哪個主題都要一眼認得，不跟著主題變。
 """
 from __future__ import annotations

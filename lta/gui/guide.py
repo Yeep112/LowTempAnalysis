@@ -76,6 +76,36 @@ def reveal_param(app, name, key):
         return False
 
 
+def reveal_aux(app, name, key, tries=40):
+    """v2.169.0：「加畫…」這種輔助的開關不在參數區，在圖上方「輔助：」那一列——帶到那個功能，等圖畫好、那一列出來了，把那一顆框起來閃。"""
+    if not goto_feature(app, name):
+        return False
+    a = next((x for lst in app.analyses.values() for x in lst if x.name == name), None)
+    q = next((q_ for q_ in (a.params if a is not None else ()) if q_.key == key), None)
+    if q is None:
+        return False
+    label = app._aux_label(q)
+
+    def look(k=0):
+        try:
+            for top in (getattr(app, "_fix_flow", None), app.aux_bar):
+                if top is None or not top.winfo_exists():
+                    continue
+                w = _find_text(top, "＋ " + label) or _find_text(top, "✓ " + label)
+                if w is not None and w.winfo_ismapped():
+                    flash_box(app, w)
+                    app.status(f"圖上方「輔助：」這一顆：{label}（按一下加上，再按一下拿掉）", "info")
+                    return
+            if k < tries:
+                app.root.after(150, look, k + 1)
+            else:
+                app.status(f"「{label}」在圖上方「輔助：」那一列；要先選適合的資料才會出現", "info")
+        except tk.TclError:
+            pass
+    app.root.after(150, look)
+    return True
+
+
 def flash(widget, times=6, color=None):
     """把元件閃幾下（提示「按這裡」）。只對 tk 元件有效，ttk 元件會略過。"""
     color = color or T.ACCENTS["1D"]["main"]
@@ -291,12 +321,24 @@ def use(app, key):
         _swallowed()
 
 
+def _concepts(query, syn):
+    """一口氣打好幾個意思（中間沒有空格）：「反轉磁場軸」= 磁場＋反過來，每個意思是一組同義字。只有一個意思 → 空的。"""
+    q = str(query or "").lower()
+    out = []
+    for grp in syn:
+        low = [str(g).lower() for g in grp]
+        if any(len(g) >= 2 and not g.isascii() and g in q for g in low):
+            out.append(low)
+    return out if len(out) >= 2 else []
+
+
 def _rank(app, items, query, fields, boost=None, limit=60):
     """找功能（yeep-core findhelp）：同義字、完全有的太少再容錯（打錯一個字）、用過的次數加分；boost(項目) 再乘一個倍數。"""
     from .. import helptext as H
     from ..core import findhelp as FH
     usage = getattr(app, "usage", None)
     syn = synonyms(app)
+    ideas = _concepts(query, syn)
 
     def run(fuzzy):
         out = []
@@ -304,6 +346,10 @@ def _rank(app, items, query, fields, boost=None, limit=60):
             sc = FH.score(query, fields(e), synonyms=syn, fuzzy=fuzzy)
             if sc <= 0:
                 continue
+            if ideas:                                        # v2.169.0：打的每個意思都有的排前面（以前只要有「磁場」兩個字就算，「反轉磁場軸」找到一堆只跟磁場有關的）
+                low = [str(f or "").lower() for f in fields(e)]
+                hit = [sum(any(v in f for v in grp) for grp in ideas) for f in (low[0], " ".join(low))]
+                sc += 4.0 * max(0, hit[0] - 1) + 1.5 * max(0, hit[1] - 1)
             if boost is not None:
                 sc *= boost(e)
             n = usage.count(e[4]) if usage is not None and len(e) > 4 and e[4] else 0
@@ -587,7 +633,7 @@ def _param_entries(app, out):
             for p in a.params:
                 tip = p.tip or H.tip(a.name, p.key)
                 ent = params.setdefault(p.label, {"tip": tip, "where": [], "key": p.key, "sec": p.section,
-                                                  "default": p.default})
+                                                  "default": p.default, "aux": bool(getattr(p, "aux", False))})
                 ent["where"].append(a.name)
     for label, ent in params.items():
         where = ent["where"]
@@ -596,6 +642,9 @@ def _param_entries(app, out):
         sec = ent.get("sec") or ""
         loc = f"參數區 ›「{sec}」那一區" if sec else "參數區"
         fn = (lambda n=where[0], k=ent["key"]: reveal_param(app, n, k))
+        if ent["aux"]:                                    # v2.169.0：以前寫「在參數區」，去了也找不到
+            loc, val = "圖上方「輔助：」那一列（按一下加上）", None
+            fn = (lambda n=where[0], k=ent["key"]: reveal_aux(app, n, k))
         shown = f" ＝ {val}" if val not in (None, "") else ""          # v2.67.0：現在的值（打數字、單位也找得到）
         out.append((f"　· {label}{shown}", f"參數，在 {names}的{loc}：{ent['tip']}" + (f"\n現在：{val}" if shown else ""),
                     f"{label} {ent['tip']} {sec} {val} 預設 {ent.get('default', '')}", fn, f"param:{label}", fn))

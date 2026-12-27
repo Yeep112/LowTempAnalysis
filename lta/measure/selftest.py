@@ -1967,6 +1967,52 @@ def check_gui():
                 x, y = k.winfo_rootx() - root.winfo_rootx(), k.winfo_rooty() - root.winfo_rooty()
                 assert k.winfo_ismapped() and x >= 0 and x + k.winfo_width() <= W + 1 and y + k.winfo_height() <= H + 1, \
                     f"{w}x{h}：2D 量測的 {k} 被切掉"
+        # v2.169.0：每個溫度量正、負兩張，一次排好一整串
+        keep_folder = sp2.ent["folder"].get()
+        dlg = sp2.open_pairs()
+        pump(0.1)
+        assert dlg.btn.instate(["disabled"]) and "先填" in dlg.msg.cget("text")
+        for bad, why in (("1.6, abc", "溫度不是數字"), ("-3", "0～400"), ("1.6, 2.4", "")):
+            dlg.ent["temps"].delete(0, "end")
+            dlg.ent["temps"].insert(0, bad)
+            dlg.refresh()
+            assert why in dlg.msg.cget("text") and dlg.btn.instate(["disabled"]) == bool(why), (bad, dlg.msg.cget("text"))
+        rows_ = dlg.box.get(0, "end")
+        assert len(rows_) == 4 and rows_[0].startswith("1. 1.6 K") and "0 → -" not in rows_[0] and "0 → -" in rows_[1] and "2.4 K" in rows_[3], rows_
+        assert "2 個溫度、4 張" in dlg.msg.cget("text") and "不含等溫度" in dlg.msg.cget("text"), dlg.msg.cget("text")
+        def all_seen(d_, what):
+            pump(0.1)
+            X, Y, W_, H_ = d_.win.winfo_rootx(), d_.win.winfo_rooty(), d_.win.winfo_width(), d_.win.winfo_height()
+            assert H_ <= root.winfo_screenheight() * 0.86 and W_ <= root.winfo_screenwidth(), f"{what}：視窗比螢幕大 {W_}x{H_}"
+            for k in (d_.btn, d_.box, d_.msg, d_.head, *d_.ent.values()):
+                assert k.winfo_ismapped() and k.winfo_height() > 8 and k.winfo_rootx() >= X and k.winfo_rootx() + k.winfo_width() <= X + W_ + 1 \
+                    and k.winfo_rooty() >= Y and k.winfo_rooty() + k.winfo_height() <= Y + H_ + 1, f"{what}：{k} 被切掉"
+        all_seen(dlg, "每個溫度兩張 100%")
+        root.tk.call("tk", "scaling", 1.5 * 96 / 72)                          # 顯示縮放 150 %
+        big = sp2.open_pairs()
+        big.ent["temps"].insert(0, "1.6, 2, 2.4, 2.8, 3.2, 3.6")
+        big.refresh()
+        all_seen(big, "每個溫度兩張 150%")
+        big.win.destroy()
+        root.tk.call("tk", "scaling", 96 / 72)
+        dlg.tell.set(False)
+        nq = len(eng.queue)
+        assert dlg.apply() == 4 and not dlg.win.winfo_exists() and len(eng.queue) == nq + 4 and eng.bk.sample == "junction", (len(eng.queue), eng.bk.sample)
+        q0 = eng.queue[nq]
+        assert "1.6 K，I 0 → ＋" in q0["name"] and q0["spec"]["wait_T"] == 1.6 and q0["spec"]["start"] == 0.0, q0
+        until(lambda: "不含等溫度" in sp2.q_lab.cget("text"))
+        assert "最快" in sp2.q_lab.cget("text") and "預計" not in sp2.q_lab.cget("text"), "等溫度要多久算不出來，時間只能說「最快」：" + sp2.q_lab.cget("text")
+        pump(0.1)
+        cv_ = sp2.scroll.canvas
+        assert cv_.winfo_rooty() <= sp2.q_head.winfo_rooty() < cv_.winfo_rooty() + cv_.winfo_height() - 20, "排好之後，排隊那一段要看得到"
+        con.poke()
+        until(lambda: any(x["id"] == q0["id"] for x in sp2._queue_items()))
+        assert sp2.edit_queued(q0["id"]) and "照樣先等樣品到 1.6K" in con.log.get("1.0", "end")
+        assert sp2.add_to_queue() == 1 and eng.queue[nq]["spec"]["wait_T"] == 1.6 and sp2.editing is None and not sp2._edit_keep, "改排隊的一項：等到幾 K 要留著"
+        sp2.clear_queue()
+        eng.bk.sample = "load"
+        sp2.ent["folder"].delete(0, "end")
+        sp2.ent["folder"].insert(0, keep_folder)
         con.tabs.select(1)
         # ✅ 真實儀器驗證清單
         vw = con.open_verify()
@@ -2085,6 +2131,174 @@ def check_gui():
     return ("4 種大小 × 100%／150% 都不被切掉、設定走斜坡、大幅改變先問、安全停止、溫度、range／gain（提醒撥開關）、"
             "還缺什麼視窗（背景掃描、複製報告）、1D 量測（預估、超過上限擋下、即時曲線、量完在分析頁打開）、"
             "解鎖精靈、複製給 Claude、" + _resize_note)
+
+
+@check("v2.169.0：每個溫度量正、負兩張——到了溫度才量、到不了就停、量完分析頁配得起來（模擬接面的已知答案）")
+def check_pairs():
+    import datetime as _dt
+    from . import fridgelog as FL
+    from . import notify as NT
+    from . import sweep as SW
+    base = {"template": "IV_B", "slow": "By", "slow_start": -5e-3, "slow_stop": 5e-3, "slow_points": 21, "sweep": "I", "start": -6e-6, "stop": 6e-6,
+            "points": 121, "read": ["V"], "delay": 0, "label": "I+_1, V+_2, V-_3, I-_4", "twoway": True, "after": "stay"}
+    # 1. 排出來的一串：每個溫度正、負各一張，磁場同一個方向，電流都從 0 開始、量完歸零、不來回
+    assert SW.one_side(base) == (6e-6, 61) and SW.one_side(dict(base, start=0, stop=-2e-6, points=41)) == (2e-6, 41)
+    got = SW.pair_specs(base, [1.6, 0.05], percent=1)
+    assert [(g["wait_T"], g["start"], g["stop"], g["points"]) for g in got] == [(1.6, 0.0, 6e-6, 61), (1.6, 0.0, -6e-6, 61), (0.05, 0.0, 6e-6, 61), (0.05, 0.0, -6e-6, 61)], got
+    assert all((g["slow_start"], g["slow_stop"], g["twoway"], g["after"], g["label"]) == (-5e-3, 5e-3, False, "zero", base["label"]) for g in got)
+    assert abs(got[0]["wait_tol"] - 0.016) < 1e-12 and got[2]["wait_tol"] == 0.005 and SW.side_text(got[1]) == "1.6 K，I 0 → −" and SW.side_text(got[2]) == "50 mK，I 0 → ＋"
+    assert SW.side_text(base) == "" and SW.check_wait(base) == {} == SW.check_wait({"wait_T": ""})
+    for kw, why in ((dict(temps=[]), "要量哪幾個溫度"), (dict(temps=[1.6], top=0), "大於 0"), (dict(temps=list(range(1, 40))), "最多"), (dict(temps=[-1]), "0～400"),
+                    (dict(temps=[500]), "0～400"), (dict(temps=[2], percent=50), "範圍太大"), (dict(temps=[2], most=5), "1 分鐘"), (dict(temps=[2], most=1e6), "1 分鐘")):
+        try:
+            SW.pair_specs(base, **kw)
+            raise AssertionError(f"要擋下：{kw}")
+        except SW.SpecError as e:
+            assert why in str(e), (kw, e)
+    try:
+        SW.pair_specs({k: v for k, v in base.items() if k != "slow"}, [2])
+        raise AssertionError("1D 不能用")
+    except SW.SpecError:
+        pass
+    # 2. 引擎：到了才量；到不了就不量（輸出一次都沒動、那一項放回最前面、排隊暫停）；按停止馬上停；讀不到也不量
+    tmp, told = TMP.mkdtemp("lta_pairs_"), []
+    small = dict(base, slow_points=3, points=11, folder=os.path.join(tmp, "樣品 X"))
+    try:
+        def fresh():
+            eng, bk = _sim_engine()
+            eng.notify = lambda kind, payload, data: told.append((kind, payload))
+            told.clear()
+            return eng, bk
+
+        def feed(eng, seq):
+            """每看一次就多一筆紀錄（最近三筆）。"""
+            n = [0]
+
+            def rows():
+                n[0] += 1
+                return [(float(k), v) for k, v in enumerate(seq[:min(n[0], len(seq))])][-3:]
+            eng.temps = rows
+            return n
+        one = SW.pair_specs(small, [2.0])[0]
+        eng, bk = fresh()
+        n = feed(eng, [1.5, 1.5, 1.5, 1.8, 1.97, 1.99, 2.01, 2.0, 2.0])
+        eng.start_sweep(one, wait=True)
+        assert n[0] == 8 and eng.result["points"] == 18 and not eng.result["aborted"], (n, eng.result)       # 1.99、2.01、2.0 三筆都在 ±0.02 裡
+        eng.wait_idle()
+        kinds = [k for k, _p in told]
+        assert kinds.count("temp") == 1 and "run" in kinds and told[kinds.index("temp")][1]["T"] == 2.0, told
+        eng, bk = fresh()                                                                                     # 本來就在那個溫度（同一個溫度的第二張）：不等、不通知
+        n = feed(eng, [2.0, 2.0, 2.0])
+        eng.temps = lambda: [(0.0, 2.0), (1.0, 2.0), (2.0, 2.001)]
+        eng.start_sweep(one, wait=True)
+        assert eng.result["points"] == 18 and "temp" not in [k for k, _p in told]
+        for rows, why in (([(0.0, 1.5)] * 3, "現在 1.5 K"), ([], "讀不到 Fridge log")):                             # 到不了、讀不到
+            eng, bk = fresh()
+            eng.temps = lambda rows=rows: rows
+            t = [time.time()]
+            eng.clock = lambda t=t: t.__setitem__(0, t[0] + 600) or t[0]
+            for g in SW.pair_specs(small, [2.0]):
+                eng.enqueue(g)
+            ids, sets = [q["id"] for q in eng.queue], bk.sets
+            assert "2 K，I 0 → ＋" in eng.queue[0]["name"] and "2 K，I 0 → −" in eng.queue[1]["name"], [q["name"] for q in eng.queue]
+            eng.queue_start()
+            assert eng.wait_idle(10)
+            assert bk.sets == sets, "等不到溫度：輸出一次都不能動"
+            assert [q["id"] for q in eng.queue] == ids and not eng.queue_on and eng.state == "idle" and not eng.queue_done, (eng.queue, eng.state)
+            assert why in eng.result["error"] and eng.result["run_id"] is None and "temp_late" in [k for k, _p in told], (eng.result, told)
+            assert not os.path.exists(os.path.join(tmp, "樣品 X", "nothing"))
+        eng, bk = fresh()                                                                                     # 等的時候按「停止這次」
+        eng.temps = lambda: (eng._abort.set(), [(0.0, 1.5)])[1]
+        sets = bk.sets
+        eng.start_sweep(one, wait=True)
+        assert eng.result["aborted"] and eng.result["run_id"] is None and bk.sets == sets and eng.state == "idle", eng.result
+        # 等的時候看得到在等什麼；「還要多久」不會一直減少
+        from .gui import Console
+        job = {"steps": 33, "done": 0, "seconds": 100, "t0": time.time(), "wait": {"T": 0.05, "now": 0.021, "since": time.time() - 125, "most": 10800}}
+        txt = Console.state_text({"state": "measuring", "job": job, "outputs": {}})
+        assert "等樣品到 50mK" in txt and "現在 0.021 K" in txt and "2 分" in txt and "最多 3 小時" in txt, txt
+        # 3. 通知：新的那一種預設不傳；只寫溫度，不寫樣品名稱；模擬的不叫人去設
+        assert NT.prefs()["temp"] is False
+        head, lines = NT.message("temp", {"T": 2.0, "now": 1.6, "left": 3, "name": "秘密樣品", "mode": "real"})
+        h2, l2 = NT.message("temp_late", {"error": "等了 3 小時 0 分，樣品還沒到 2K（現在 1.6 K）", "name": "秘密樣品"})
+        assert "2K" in head and any("1.6 K" in x for x in lines) and "秘密" not in " ".join([head, h2, *lines, *l2])
+        sent = []
+        tg = type("T", (), dict(load=staticmethod(lambda: {}), ready=staticmethod(lambda c: True), format_message=staticmethod(lambda h, x, link=None: h),
+                                deliver=staticmethod(lambda t_, c: sent.append(t_) or "sent"), deliver_photo=staticmethod(lambda p_, t_, c: sent.append(t_) or "sent")))
+        assert NT.send_done("temp", {"T": 2.0, "mode": "real"}, None, tg) is None and not sent
+        NT.set_pref("temp", True)
+        try:
+            assert NT.send_done("temp", {"T": 2.0, "mode": "sim"}, None, tg) is None and NT.send_done("temp", {"T": 2.0, "mode": "real"}, None, tg) == "sent" and len(sent) == 1
+        finally:
+            NT.set_pref("temp", False)
+        # 4. 真的 Fridge log 檔（編的數字）：讀得到、時間是秒、太舊的不算；「等到溫度穩定」以前一讀到檔就出錯
+        log, now = os.path.join(tmp, "log"), _dt.datetime.now().replace(microsecond=0)
+        keep_env = os.environ.get("LTM_FRIDGE_LOG")
+        os.environ["LTM_FRIDGE_LOG"] = log
+
+        def write(rows):
+            for f in (FL.file_for(log, "CH9", d) for d in {t.date() for t, _v in rows}):
+                os.makedirs(os.path.dirname(f), exist_ok=True)
+                with open(f, "w", encoding="utf-8") as h:
+                    h.writelines(f"{t:%d-%m-%y,%H:%M:%S},{v:.4e}\n" for t, v in rows if FL.file_for(log, "CH9", t.date()) == f)
+        try:
+            eng, bk = fresh()
+            write([(now - _dt.timedelta(minutes=m), v) for m, v in ((3, 1.9), (2, 1.99), (1, 2.0), (0, 2.01))])
+            got = eng.temps()
+            assert [v for _t, v in got] == [1.99, 2.0, 2.01] and abs(got[-1][0] - now.timestamp()) < 2, got
+            r = eng.read_temp()
+            assert isinstance(r["time"], float) and abs(r["time"] - now.timestamp()) < 2 and r["value"] == 2.01, r
+            assert eng._settle({"settle": 10, "settle_temp": True, "settle_tol": 0.02})                              # 不會出錯
+            assert eng._wait_temp(SW.pair_specs(small, [2.0])[0]) and bk.temp() is not None
+            write([(now - _dt.timedelta(hours=5, minutes=m), 2.0) for m in (2, 1, 0)])
+            assert fresh()[0].temps() == [], "五小時前的紀錄不能當作現在的溫度"
+        finally:
+            if keep_env is None:
+                os.environ.pop("LTM_FRIDGE_LOG", None)
+            else:
+                os.environ["LTM_FRIDGE_LOG"] = keep_env
+        # 5. 整條走一遍：模擬的超導接面 → 排隊量四個溫度 → 分析頁自動配對、最大的 Ic 對溫度和已知的一樣
+        eng, bk = fresh()
+        bk.sample, bk.temp_tau = "junction", 0.02
+        temps = [1.6, 2.6, 3.2]
+        full = dict(base, folder=os.path.join(tmp, "接面"), twoway=False, slow_points=11, points=81)
+        for g in SW.pair_specs(full, temps):
+            eng.enqueue(g)
+        eng.queue_start()
+        assert eng.wait_idle(120) and not eng.queue and len(eng.queue_done) == 6 and not any(d["aborted"] for d in eng.queue_done), eng.queue_done
+        assert abs(eng.values["I"]) < 1e-15, "量完電流要在 0"
+        from matplotlib.figure import Figure
+        from ..analysis2d import ic_trace as IT
+        from ..core.db import QDB, compute_ranges
+        from ..core.registry import Item, defaults_for, load_analyses
+        path = eng.result["db"]
+        db = QDB(path)
+        try:
+            infos = db.runs()
+            assert len(infos) == 6 and all("T_" in r.exp_name for r in infos), [r.exp_name for r in infos]
+            for r in infos:
+                r.ranges = compute_ranges(db.load(r.run_id))                                              # 軟體在背景讀的時候算的
+            sets = IT.find_sets(infos[0], infos)
+            assert len(sets) == 3 and all(abs(v - t) <= 0.011 * t for (v, _r), t in zip(sets, temps)) and all(len(r) == 2 for _v, r in sets), sets
+            a = next(x for x in load_analyses()["2D"] if x.name == IT.NAME)
+            items = [Item(db.load(i), f"run {i}", "C0") for _v, r in sets for i in r]
+            res = a.func(Figure(figsize=(9, 7)), items, defaults_for(a, items))
+            head, rows = res.export["Ic_summary"]
+            B = [-5e-3 + 1e-3 * k for k in range(11)]
+            step = 6e-6 / 40
+            real = {r.run_id: r.T_K for r in infos}                                                             # 那一張真的量的溫度（在 ±1 % 裡就開始）
+            for (_T, ids), row in zip(sets, sorted(rows, key=lambda q: float(q[0]))):
+                want = [max(bk.critical(b, real[i], s) for b in B) for i, s in zip(ids, (1, -1))]
+                vals = [abs(float(v)) for v in row[1:] if v not in ("", None) and not isinstance(v, str)]
+                scale = 1e-6 if "μA" in str(head) or "uA" in str(head) else 1.0
+                near = [min(abs(v * scale - w) for v in vals) for w in want]
+                assert max(near) <= 1.6 * step + 0.02 * max(want), (ids, want, head, row, near)
+        finally:
+            getattr(db, "close", lambda: None)()
+    finally:
+        TMP.remove(tmp)
+    return ("每個溫度正、負各一張（磁場同方向、電流從 0 開始）；最近三筆都在範圍裡才量；到不了、讀不到、按停止：輸出一次都沒動，那一項放回最前面；"
+            "通知預設關、只寫溫度；真的 log 檔讀得到（修好「等到溫度穩定」一讀檔就出錯）；模擬接面三個溫度量完，分析頁配成三對，最大的 Ic 和已知的一樣（1.6 格＋2 % 以內）")
 
 
 def register(rep, gui=True):

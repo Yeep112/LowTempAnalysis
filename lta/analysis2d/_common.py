@@ -542,6 +542,12 @@ def small_cross(B, frac=None):
 ORIGIN_MARK = "↔ 原點"
 
 
+def at_text(v, axis):
+    """切線在哪裡（圖例）：+0.5、-2；平移過、相減剩下的 8.9e-16 寫 0（v2.169.0）。"""
+    top = float(np.nanmax(np.abs(np.asarray(axis, float)))) if np.size(axis) else 0.0
+    return "0" if abs(v) <= 1e-9 * top else f"{v:+.4g}"
+
+
 def origin_note(sym, origin, unit, who=""):
     """軸平移過之後，文字結果要寫的一行（使用者 2026-12-24：原本的原點、平移後的原點各是多少；收起來的說明列也看得到）。
     origin：新原點在原本軸上的位置（顯示單位）。沒有平移 → ""。"""
@@ -1750,7 +1756,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         i = int(np.argmin(np.abs(X_axis - x)))
         c = palette(state["n"] % 10)
         state["n"] += 1
-        ln, = ax_cut.plot(Y[i], cut_z(i), color=c, lw=1.3, label=f"{X_axis[i]:+.4g}")
+        ln, = ax_cut.plot(Y[i], cut_z(i), color=c, lw=1.3, label=at_text(X_axis[i], X_axis))
         ln.lta_raw = cut_z(i)
         state["lines"].append(ln)
         if state.get("hint") is not None:
@@ -1842,7 +1848,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         ln = state["lines"][k]
         ln.lta_raw = cut_z(i)
         ln.set_data(Y[i], ln.lta_raw + getattr(ln, "lta_offset", 0.0))   # 拖曳中先用原本的平移，放開再重新等距
-        ln.set_label(f"{X_axis[i]:+.4g}")
+        ln.set_label(at_text(X_axis[i], X_axis))
 
     # ---- 只重畫切線面板：色圖畫一次存成背景，之後加 / 移 / 清切線都只重畫右邊那張和標記線
     fast = {"bg": None, "own": False, "size": None, "left": None}

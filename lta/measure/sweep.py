@@ -79,7 +79,8 @@ def setpoints(start, stop, points, twoway=False):
         raise SpecError("至少 2 點")
     if n * (2 if twoway else 1) > MAX_POINTS:
         raise SpecError(f"點數太多（最多 {MAX_POINTS}）")
-    xs = [start + (stop - start) * i / (n - 1) for i in range(n)]
+    tiny = 1e-12 * max(abs(start), abs(stop))                       # 掃過 0 的那一點剛好是 0，不要寫進 8.7e-19（v2.169.0）
+    xs = [0.0 if abs(v) < tiny else v for v in (start + (stop - start) * i / (n - 1) for i in range(n))]
     if twoway:
         xs = xs + xs[-2::-1]
     return xs
@@ -103,6 +104,39 @@ def check_settle(spec):
     if settle_temp and not (0 < settle_tol <= 10):
         raise SpecError("溫度穩定的範圍要在 0～10 K（例如 2m = 2 mK）")
     return settle, settle_temp, settle_tol
+
+
+WAIT_MAX_S = 24 * 3600
+
+
+def near_tol(T, percent=1.0):
+    """「到了」的範圍（K）：差 percent % 以內，至少 5 mK（和分析頁「同一個溫度」的算法一樣的下限）。"""
+    return max(abs(float(T)) * float(percent) / 100.0, 0.005)
+
+
+def check_wait(spec):
+    """量之前先等樣品到某個溫度（v2.169.0）：{"wait_T": K, "wait_tol": K, "wait_max": 最多等幾秒}；沒設定 → {}。
+    **軟體不控制冷凍機的溫度**，只看 Fridge log 的 CH9 到了沒有；到不了就不量（不在錯的溫度量），排隊停在這一個。"""
+    if spec.get("wait_T") in (None, ""):
+        return {}
+    try:
+        T = float(spec["wait_T"])
+        tol = float(spec.get("wait_tol") or near_tol(T))
+        most = float(spec.get("wait_max") or 3 * 3600)
+    except (TypeError, ValueError):
+        raise SpecError("要等到幾 K、差多少算到了、最多等多久，都要是數字")
+    if not (0 < T <= 400):
+        raise SpecError("要等的溫度要在 0～400 K")
+    if not (0 < tol <= 0.2 * T + 0.005):
+        raise SpecError(f"「到了」的範圍太大（{tol:g} K）：要在 {T:g} K 的 20 % 以內")
+    if not (60 <= most <= WAIT_MAX_S):
+        raise SpecError("最多等的時間要在 1 分鐘～24 小時")
+    return {"wait_T": T, "wait_tol": tol, "wait_max": most}
+
+
+def fmt_T(T):
+    """寫進 run 名字的溫度：1.6K、20mK。"""
+    return f"{T * 1e3:.0f}mK" if T < 1 else f"{T:.3g}K"
 
 
 def check(cfg, spec, current=None, confirm=False):
@@ -152,6 +186,7 @@ def check(cfg, spec, current=None, confirm=False):
              "twoway": bool(spec.get("twoway")), "delay": delay, "read": reads, "fixed": fixed, "after": after,
              "label": str(spec.get("label") or "").strip(), "folder": check_folder(spec.get("folder")),
              "new_db": bool(spec.get("new_db")), "settle": settle, "settle_temp": settle_temp, "settle_tol": settle_tol}
+    clean.update(check_wait(spec))
     return clean, xs
 
 
@@ -276,6 +311,7 @@ def check2d(cfg, spec, current=None, confirm=False):
              "settle": settle, "settle_temp": settle_temp, "settle_tol": settle_tol, "delay": delay,
              "read": reads, "fixed": fixed, "after": after, "label": str(spec.get("label") or "").strip(),
              "folder": check_folder(spec.get("folder")), "new_db": bool(spec.get("new_db"))}
+    clean.update(check_wait(spec))
     return clean, ss, fs
 
 
@@ -318,3 +354,55 @@ def expand_fixed(spec, values):
         return [spec]
     name = next(iter(fixed))
     return [dict(spec, fixed={name: v}) for v in values]
+
+
+# ---------------------------------------------------------------------------
+# v2.169.0（使用者 2026-12-27 同意）：每個溫度量正、負兩張 2D（電流 0 → +最大、0 → −最大），排成一串
+# ---------------------------------------------------------------------------
+MAX_TEMPS = 30
+
+
+def one_side(spec):
+    """表單上的電流範圍 → (單邊最大, 單邊幾點)：−1 μA → 1 μA、101 點 → 1 μA、51 點；本來就從 0 開始的照舊。"""
+    a, b, n = float(spec["start"]), float(spec["stop"]), int(spec["points"])
+    top = max(abs(a), abs(b))
+    if a * b < 0 and abs(b - a) > 0:
+        n = int(round((n - 1) * top / abs(b - a))) + 1
+    return top, max(n, 2)
+
+
+def pair_specs(spec, temps, top=None, points=None, percent=1.0, most=3 * 3600.0):
+    """每個溫度兩個 2D：電流 0 → +top、0 → −top；其他（慢軸、讀值、等待、說明、資料夾）照 spec。照 temps 的順序。
+    兩張的慢軸都從同一邊掃：磁鐵有磁滯，一張往上、一張往下的話中心會錯開，疊起來比就不準了。
+    電流都從 0 開始：量到的都是「從超導跳出去」的電流，正負才能直接比。"""
+    if not is_2d(spec):
+        raise SpecError("這是 2D 用的（慢軸 × 電流）")
+    if not temps:
+        raise SpecError("要量哪幾個溫度？例如 1.6, 2, 2.4")
+    if len(temps) > MAX_TEMPS:
+        raise SpecError(f"一次最多 {MAX_TEMPS} 個溫度")
+    top0, n0 = one_side(spec)
+    top, n = abs(float(top if top is not None else top0)), int(points if points is not None else n0)
+    if not top > 0:
+        raise SpecError("電流掃到多少要大於 0")
+    out = []
+    for T in temps:
+        T = float(T)
+        for sign in (1.0, -1.0):
+            one = dict(spec, start=0.0, stop=sign * top, points=n, twoway=False, after="zero", wait_T=T,
+                       wait_tol=near_tol(T, percent), wait_max=float(most))
+            one.update(check_wait(one))
+            out.append(one)
+    return out
+
+
+def side_text(spec):
+    """排隊清單上分得出是哪一張：「2 K，I 0 → −10 μA」；不是這種量測 → ""。"""
+    if not spec.get("wait_T"):
+        return ""
+    T = float(spec["wait_T"])
+    out = f"{T * 1e3:.0f} mK" if T < 1 else f"{T:.3g} K"
+    a, b = float(spec.get("start") or 0.0), float(spec.get("stop") or 0.0)
+    if is_2d(spec) and a == 0.0 and b:
+        out += f"，{spec['sweep']} 0 → " + ("＋" if b > 0 else "−")
+    return out

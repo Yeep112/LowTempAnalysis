@@ -4,7 +4,7 @@
   · 線的方向：沿快軸或沿慢軸（每條線 = 另一軸的一個位置）
   · 高度：量測值、一次 / 二次微分（對線的方向、對閘極軸、快軸或慢軸）
   · 線太多時自動挑等距的 ≤ 上限條、每條最多 600 點（舊電腦也不會卡）
-  · 滑鼠在圖上拖曳可以旋轉；Ctrl + 滾輪放大縮小；「仰角」「方位角」可以固定視角（存圖用）
+  · 滑鼠在圖上拖曳可以旋轉；Ctrl + 滾輪放大（縮小範圍，立方體和軸名稱留在原地：Zoom3D）；「仰角」「方位角」可以固定視角（存圖用）
 """
 from ..core.quiet import swallowed as _swallowed
 import numpy as np
@@ -140,7 +140,7 @@ def waterfall3d(fig, items, p):
         if narrow:
             gs = fig.add_gridspec(2, 1, height_ratios=[1, 1.6], hspace=0.12, left=0.2, right=0.84, top=0.96, bottom=0.04)
         else:
-            gs = fig.add_gridspec(1, 2, width_ratios=[1, 1.7])
+            gs = fig.add_gridspec(1, 2, width_ratios=[1, 1.7], wspace=0.09)      # 高度的名稱不要壓到色條的名稱（v2.169.0）
         ax_m = fig.add_subplot(gs[0])
         ax = fig.add_subplot(gs[1], projection="3d")
         Zd = Z / zp
@@ -156,7 +156,7 @@ def waterfall3d(fig, items, p):
         ax = fig.add_subplot(111, projection="3d")
     cmap = None if p["colors"] == COLORS[0] else colormaps[p["colors"]]
     out = []
-    drawn = []
+    drawn, full = [], []
     for n, k in enumerate(rows):
         x, z = F[k], Z[k]
         ok = np.isfinite(x) & np.isfinite(z)
@@ -169,6 +169,9 @@ def waterfall3d(fig, items, p):
         pk = float(fpos(pos[k]))
         ln, = ax.plot(xx, np.full_like(xx, pk), zz, color=col, lw=1.3)
         drawn.append((ln, pk, col))
+        fx, fz = np.asarray(fline(x[ok][o]), float), z[ok][o] / zp
+        o = np.argsort(fx, kind="stable")                 # 換成 n、D 之後方向可能反過來
+        full.append((ln, pk, fx[o], fz[o]))
         out += [[pos[k], a, b * zp] for a, b in zip(xs_, zz)]
     ax.set_xlabel(line_label, labelpad=8)
     ax.set_ylabel(pos_label, labelpad=8)
@@ -180,17 +183,97 @@ def waterfall3d(fig, items, p):
     if p.get("flip_x"):
         ax.invert_xaxis()
     ax.view_init(elev=float(p["elev"]), azim=float(p["azim"]))
+    ax._lta_zoom3d = Zoom3D(ax, full)
     title = f"{zname}" + (f", smooth={int(p['smooth'])}" if int(p["smooth"] or 0) >= 3 else "")
     ax.set_title(f"{title},  run {it.run_id}", fontsize=10)
     lines = [f"run {it.run_id}：畫了 {len(rows)} 條（共 {int(keep.sum())} 條在範圍內）；"
              f"高度 = {plain(zname)}（{zu}）",
-             "滑鼠在圖上按住拖曳 = 旋轉；Ctrl + 滾輪 = 放大縮小；存圖前可以在「仰角」「方位角」固定視角"] + gnotes
+             "滑鼠在圖上按住拖曳 = 旋轉；Ctrl + 滾輪 = 往滑鼠指的地方放大（刻度跟著變細），🏠 回到全部；存圖前可以在「仰角」「方位角」固定視角"] + gnotes
     on_click = _link(ax, ax_m, drawn) if ax_m is not None and drawn else None
-    hint = "3D 圖：按住滑鼠拖曳旋轉 · Ctrl + 滾輪放大縮小" + \
+    hint = "3D 圖：按住滑鼠拖曳旋轉 · Ctrl + 滾輪往滑鼠指的地方放大（🏠 回到全部）" + \
         (" · 滑鼠指到 3D 的線 → 左邊色圖標出位置（在色圖上移動也會標亮 3D 的線）" if on_click else "")
     return Result(text="\n".join(lines), hint=hint, hint_folded=hint.split(" · 滑鼠指到")[0] if on_click else "", on_click=on_click,
                   export={"waterfall3d": ([f"{plain(pos_ax.sym)} ({pos_ax.unit})", f"{plain(line_ax.sym)} ({line_ax.unit})",
                                            f"{plain(zname)} ({zunit})"], out)})
+
+
+class Zoom3D:
+    """Ctrl + 滾輪放大 3D 圖（v2.169.0）：縮小的是「範圍」，立方體留在原地 → 軸名稱、刻度都還在，刻度會變細，讀得出數字；
+    滑鼠指到哪一條線的哪裡就往哪裡放大。以前是把整個立方體變大：名稱和刻度跑到圖外面，灰色的底還蓋到旁邊的色圖。"""
+    MOST = 200.0                                        # 最多放大幾倍
+
+    def __init__(self, ax, lines):
+        self.ax = ax
+        self.lines = lines                               # [(線, 位置, 沿線的座標, 高度)]；座標由小到大、沒有抽稀
+        self.full = None                                 # 還沒放大時的範圍（第一次放大時記）
+
+    def now(self):
+        return [tuple(map(float, get())) for get in (self.ax.get_xlim3d, self.ax.get_ylim3d, self.ax.get_zlim3d)]
+
+    def near(self, px, py):
+        """畫面上這個位置（像素）最近的線上的點 → (x, y, z)；附近都沒有線 → None（從中間放大）。"""
+        from mpl_toolkits.mplot3d import proj3d
+        M, best = getattr(self.ax, "M", None), (float("inf"), None)
+        if M is None:
+            M = self.ax.get_proj()
+        for ln, _pos, _x, _z in self.lines:
+            xs, ys, zs = (np.asarray(v, float) for v in ln.get_data_3d())
+            if not ln.get_visible() or not len(xs):
+                continue
+            u, v, _w = proj3d.proj_transform(xs, ys, zs, M)
+            q = self.ax.transData.transform(np.column_stack([u, v]))
+            d = np.hypot(q[:, 0] - px, q[:, 1] - py)
+            if np.isfinite(d).any():
+                k = int(np.nanargmin(d))
+                if d[k] < best[0]:
+                    best = (float(d[k]), (xs[k], ys[k], zs[k]))
+        return best[1] if best[0] <= 0.25 * min(self.ax.bbox.width, self.ax.bbox.height) else None
+
+    def zoom(self, f, px=None, py=None):
+        """f < 1 放大、> 1 縮小；縮到比原本大就回到原本。"""
+        was = self.now()
+        if self.full is None:
+            self.full = was
+        at = self.near(px, py) if px is not None and f < 1 else None
+        new = []
+        for k, ((lo, hi), (a, b)) in enumerate(zip(was, self.full)):
+            c = at[k] if at is not None else (lo + hi) / 2
+            lo2, hi2 = c + (lo - c) * f, c + (hi - c) * f
+            if abs(hi2 - lo2) < abs(b - a) / self.MOST:
+                return False
+            if abs(hi2 - lo2) >= abs(b - a) * (1 - 1e-9):
+                lo2, hi2 = a, b
+            else:                                         # 不要超出原本的範圍：靠著邊放
+                s = 1 if b >= a else -1
+                over = max((a - lo2) * s, 0.0) - max((hi2 - b) * s, 0.0)
+                lo2, hi2 = lo2 + over * s, hi2 + over * s
+            new.append((lo2, hi2))
+        self.show(new)
+        return True
+
+    def reset(self):
+        if self.full is not None:
+            self.show(self.full)
+
+    def show(self, lims):
+        """範圍換成 lims，每一條線只留裡面的（剛好切在邊上；放大後重新挑點，看得到更細的）。"""
+        for set_, (lo, hi) in zip((self.ax.set_xlim3d, self.ax.set_ylim3d, self.ax.set_zlim3d), lims):
+            set_(lo, hi)
+        (x0, x1), (y0, y1), (z0, z1) = (sorted(q) for q in lims)
+        whole = self.full is not None and all(abs(p - q) < 1e-12 * max(abs(p), abs(q), 1e-300) for a, b in zip(lims, self.full) for p, q in zip(a, b))
+        for ln, pos, x, z in self.lines:
+            ln._lta_out = not whole and not (y0 <= pos <= y1)              # 這一條不在範圍裡：滑鼠指的時候也不算
+            if whole:
+                xs, zs = _thin(x, z)
+            elif ln._lta_out:
+                xs, zs = np.array([]), np.array([])
+            else:
+                k = (x > x0) & (x < x1)
+                xs, _z = _thin(x[k], z[k])
+                xs = np.concatenate([[x0] if x[0] <= x0 <= x[-1] else [], xs, [x1] if x[0] <= x1 <= x[-1] else []])
+                zs = np.interp(xs, x, z)
+                zs = np.where((zs >= z0) & (zs <= z1), zs, np.nan)
+            ln.set_data_3d(xs, np.full(len(xs), pos), zs)
 
 
 def _link(ax3, ax_m, drawn):

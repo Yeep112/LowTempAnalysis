@@ -1,7 +1,8 @@
 """量完的通知（v2.94.0）：量完一筆、或整串排隊做完時，用 Telegram 傳訊息，附上最後一張圖。
 
 - Telegram 的 bot、聊天室和分析頁共用（▾ 工具 →「📨 Telegram 通知…」，`lta/core/telegram.py`，yeep-core 那一份）；沒設定就不傳。
-- 開關存在量測的使用者資料夾 notify.json：`each`（每量完一筆就傳）、`queue`（整串排隊做完傳一則總結）、`photo`（附圖）。
+- 開關存在量測的使用者資料夾 notify.json：`each`（每量完一筆就傳）、`queue`（整串排隊做完傳一則總結）、`photo`（附圖）、
+  `temp`（v2.169.0：輪到下一個溫度，請你去設冷凍機；等不到也會說。預設關，自己打開才傳；只寫溫度和還有幾個，不寫樣品名稱）。
 - 沒網路或離線模式：文字先排隊，連上再補傳（圖不存，省空間）——同分析頁的通知。
 - 圖在引擎的背景執行緒用 matplotlib Agg 畫（不碰 Tk），標題「run N · 名稱」和控制台的即時圖一樣。
 - 分析頁「量測中自動更新」看到同一筆量完也會通知：引擎傳過的記在 notified.json，分析頁就不重複傳（`was_notified`）。
@@ -17,7 +18,7 @@ from . import paths as P
 
 FILE = "notify.json"
 SENT = "notified.json"
-DEFAULTS = {"each": True, "queue": True, "photo": True}
+DEFAULTS = {"each": True, "queue": True, "photo": True, "temp": False}      # temp：新的一種訊息，自己打開才傳
 
 
 def prefs():
@@ -132,7 +133,7 @@ def plot_png(data, size=(7.2, 4.4), dpi=100):
 
 
 def message(kind, payload):
-    """(標題, 幾行說明)。kind：run（量完一筆）、queue（整串排隊做完）、error（量測中斷）。"""
+    """(標題, 幾行說明)。kind：run（量完一筆）、queue（整串排隊做完）、error（量測中斷）、temp（輪到下一個溫度）、temp_late（等不到）。"""
     if kind == "queue":
         runs = payload.get("runs") or []
         ids = [r.get("run_id") for r in runs if r.get("run_id") is not None]
@@ -149,6 +150,14 @@ def message(kind, payload):
         if left:
             lines.append(f"還有 {left} 個在排（暫停中）")
         return head, lines
+    if kind in ("temp", "temp_late"):
+        from .sweep import fmt_T
+        now = payload.get("now")
+        if kind == "temp":
+            return (f"🌡 輪到 {fmt_T(payload['T'])}：請把冷凍機設到這個溫度",
+                    ["現在樣品（CH9）" + (f"{now:.4g} K" if now is not None else "讀不到"), "到了、穩定之後會自己開始量",
+                     f"後面還有 {int(payload.get('left') or 0)} 個在排" if payload.get("left") else ""])
+        return ("⚠ 等不到要的溫度，排隊停了", [str(payload.get("error") or "")[:200], "還沒開始量、輸出沒有動。溫度好了之後按「▶ 開始排隊」接著量"])
     rid = payload.get("run_id")
     name = payload.get("name") or ""
     db = os.path.basename(payload.get("db") or "")
@@ -168,7 +177,9 @@ def send_done(kind, payload, data, tg=None):
     if kind in ("run", "error") and payload.get("db"):     # 量測的 run 由這裡決定要不要通知（分析頁不再另外傳）
         mark_notified(payload["db"], [payload.get("run_id"), payload.get("run_id_back")])
     p = prefs()
-    if (kind == "run" and not p["each"]) or (kind == "queue" and not p["queue"]):
+    if (kind == "run" and not p["each"]) or (kind == "queue" and not p["queue"]) or (kind in ("temp", "temp_late") and not p["temp"]):
+        return None
+    if kind == "temp" and payload.get("mode") == "sim":      # 模擬的溫度自己會變，不用叫人去設
         return None
     if tg is None:
         from ..core import telegram as tg

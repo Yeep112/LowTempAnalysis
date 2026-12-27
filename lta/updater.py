@@ -418,11 +418,24 @@ def bump_patch(version):
 PERSONAL_FILES = ("settings.toml", "catalog.csv", "catalog.xlsx", ".catalog_cache.json", "release_signing_key.txt")
 
 
-def run_selftest(root, log=print, python=None):
-    """在工具資料夾跑 python -m lta selftest（獨立的行程，用的是資料夾裡的新程式）。回傳 True/False。"""
+FULL_ENV = "LTA_RECEIVE_FULL"                # =1（收更新.bat full）：這次在這台電腦整套跑
+LIGHT_NOTE = "輕量：每個功能畫一次、排版、流暢度；整套的雲端 Windows、Mac 都跑過了。這次也想整套跑：收更新.bat full"
+
+
+def receive_light(env=None):
+    """收更新時，這台電腦要不要只跑輕量的測試（v2.169.0，使用者 2026-12-27 同意）。預設要：整套的以雲端為準——
+    雲端沒有全部通過，根本走不到測試這一步。只有這台電腦才看得出來的（螢幕、縮放、快慢）還是在這裡測。
+    LTA_RECEIVE_FULL=1（收更新.bat full）→ 這次整套跑。publish.bat 發佈自己改的程式一律整套。"""
+    env = os.environ if env is None else env
+    return str(env.get(FULL_ENV, "")).strip().lower() not in ("1", "true", "yes", "full")
+
+
+def run_selftest(root, log=print, python=None, light=False):
+    """在工具資料夾跑 python -m lta selftest（獨立的行程，用的是資料夾裡的新程式）。回傳 True/False。
+    light：只跑輕量的（selftest.LIGHT）；只有收更新確認雲端全部通過之後才會帶。"""
     import sys as _sys
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", MPLBACKEND="Agg")
-    proc = subprocess.Popen([python or _sys.executable, "-m", "lta", "selftest"], cwd=root, env=env,
+    proc = subprocess.Popen([python or _sys.executable, "-m", "lta", "selftest"] + (["--light"] if light else []), cwd=root, env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                             errors="replace")
     for line in proc.stdout:
@@ -606,7 +619,7 @@ def ci_status(repo, sha, timeout=8):
 # ---------------------------------------------------------------------------
 # 發佈前一定要 GitHub 上的 Windows 與 Mac 測試全部通過（持續整合 CI）
 # ---------------------------------------------------------------------------
-CI_PLATFORMS = ("Windows", "Mac")       # 每個平台至少要有一個測試，而且全部通過
+CI_PLATFORMS = ("Windows · Python", "Mac · Python")       # 每個平台至少要有一台跑過**整套**的（v2.169.0：只有截圖、輕量測試的不算），而且全部通過
 CI_WAIT_S = 20 * 60                     # 測試還在跑時最多等多久
 CI_POLL_S = 30                          # v2.52.0：20 → 30 秒（沒登入的 GitHub API 一小時只有 60 次，Yeep Hub 也在用）
 CI_MAX_ERRORS = 6                       # 連續讀不到幾次才放棄（中間讀到一次就重算）
@@ -739,7 +752,7 @@ def receive(log=print, ask=input, root=None, test=True):
     """收更新：把 Claude 推到 pending 分支的更新收下來 → 自我測試 → 簽章 → 發佈到 main。
 
     · 不會動到你資料夾裡還沒發佈的修改（有的話會先停下來請你處理）
-    · 測試沒過就還原，main 不會變
+    · 測試沒過就還原，main 不會變。這台電腦預設只跑輕量的（receive_light），雲端沒有全部通過就不會走到那一步
     · 可以在資料夾雙擊「收更新.bat」，也可以從 Yeep Hub 收（同一個 bat，Yeep Hub 多設 YEEP_RECEIVE_BY=yeephub）；
       兩邊用 .git/yeep-receive.json 互相提醒（yeep-core receivemark）：另一邊正在收就不開始，收完記下誰收了哪一版"""
     root = root or TOOL_ROOT
@@ -885,8 +898,9 @@ def _receive(log, ask, root, test, out):
         log("把上面 ✗ 的項目貼給 Claude 就可以修正。")
         return False
     if test:
-        log("\n--- 自我測試（約 15–40 秒）---")
-        if not run_selftest(root, log):
+        light = receive_light()                       # 走到這裡 = 雲端已經全部通過
+        log(f"\n--- 自我測試（{LIGHT_NOTE if light else '整套，十幾分鐘'}）---")
+        if not run_selftest(root, log, light=light):
             undo("自我測試沒有通過")
             log("把上面 ✗ 的錯誤訊息貼給 Claude 就可以修正。")
             return False
@@ -964,7 +978,7 @@ def publish(log=print, ask=input, root=None, test=True):
             log(f"release.json → v{new}")
 
     if test:
-        log("\n--- 上傳前自我測試（約 15–40 秒）---")
+        log("\n--- 上傳前自我測試（整套，十幾分鐘）---")
         if not run_selftest(root, log):
             ans = (ask("\n自我測試沒有通過，所以還沒上傳（避免把壞掉的版本推給同事）。\n"
                        "確定要強制上傳請輸入 yes，直接 Enter = 取消：") or "").strip().lower()

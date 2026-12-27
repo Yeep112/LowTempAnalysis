@@ -277,7 +277,7 @@ class Console:
         np_ = NT.prefs()
         self._tg_vars = {}
         for key, label in (("each", "量完一筆就傳 Telegram"), ("queue", "整串排隊量完傳 Telegram（總結）"),
-                           ("photo", "Telegram 附上最後一張圖")):
+                           ("photo", "Telegram 附上最後一張圖"), ("temp", "輪到下一個溫度時傳 Telegram 提醒我去設（只寫溫度）")):
             v = tk.BooleanVar(value=np_[key])
             self._tg_vars[key] = v
             tell.add_checkbutton(label=label, variable=v, command=lambda k=key: self.set_notify(k, self._tg_vars[k].get()))
@@ -433,6 +433,12 @@ class Console:
     @staticmethod
     def phase_text(st):
         """引擎現在在做的那一小段：「走到起點：BG → 3 V」「量完歸零：I → 0 A」；沒有 → ""。"""
+        w = (st.get("job") or {}).get("wait") or {}
+        if w.get("T"):                                    # v2.169.0：等你把冷凍機設到要的溫度
+            from .sweep import fmt_T, fmt_seconds
+            now = w.get("now")
+            return (f"等樣品到 {fmt_T(w['T'])}（現在 " + (f"{now:.4g} K" if now is not None else "讀不到") + f"；已經等 {fmt_seconds(max(time.time() - float(w.get('since') or time.time()), 0))}，"
+                    f"最多 {fmt_seconds(w.get('most') or 0)}）")
         ph = (st.get("job") or {}).get("phase") or {}
         if not ph.get("why"):
             return ""
@@ -938,7 +944,7 @@ class Console:
     def set_notify(self, key, on):
         from . import notify as NT
         NT.set_pref(key, on)
-        self.say({"each": "量完一筆", "queue": "整串排隊量完", "photo": "附圖"}[key] + ("：會傳 Telegram" if on else "：不傳")
+        self.say({"each": "量完一筆", "queue": "整串排隊量完", "photo": "附圖", "temp": "輪到下一個溫度"}[key] + ("：會傳 Telegram" if on else "：不傳")
                  if key != "photo" else ("Telegram 通知附上最後一張圖" if on else "Telegram 通知不附圖"))
 
     def open_telegram(self):

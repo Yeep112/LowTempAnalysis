@@ -285,7 +285,8 @@ def cmd_selftest(a, settings):
     if getattr(a, "list", False):                  # 列出所有項目名稱（挑 --only 的關鍵字用）
         selftest.list_items()
         sys.exit(0)
-    sys.exit(0 if selftest.main(gui=not a.no_gui, only=getattr(a, "only", None)) else 1)
+    sys.exit(0 if selftest.main(gui=not a.no_gui, only=getattr(a, "only", None), light=getattr(a, "light", False),
+                                scale=getattr(a, "scale", None)) else 1)
 
 
 def cmd_publish(a, settings):
@@ -303,6 +304,8 @@ def cmd_publish(a, settings):
 def cmd_receive(a, settings):
     from . import updater
     print("=== 收更新：pending → 測試 → 簽章 → 發佈 ===\n")
+    if str(getattr(a, "how", "") or "").strip().lower() == "full":
+        os.environ[updater.FULL_ENV] = "1"
     try:
         ok = updater.receive()
     except Exception as e:
@@ -563,7 +566,8 @@ def main(argv=None):
     s.add_argument("version", nargs="?"); s.add_argument("-n", "--notes", nargs="*", default=None)
     s.add_argument("--repo"); s.add_argument("--branch"); s.add_argument("--push", action="store_true")
     sub.add_parser("publish", help="一鍵發佈到 GitHub（開發者用）")
-    sub.add_parser("receive", help="收更新：pending 分支 → 測試 → 簽章 → 發佈（開發者用）")
+    s = sub.add_parser("receive", help="收更新：pending 分支 → 測試 → 簽章 → 發佈（開發者用）")
+    s.add_argument("how", nargs="?", default="", help="full = 這次在這台電腦也整套跑（預設只跑輕量的，整套的以雲端為準）")
     s = sub.add_parser("perf", help="用合成資料模擬介面操作，量每個操作的時間（找卡頓）")
     s.add_argument("--size", default="1366x768")
     s.add_argument("--scale", type=float, default=None)
@@ -586,6 +590,8 @@ def main(argv=None):
     s.add_argument("--no-gui", action="store_true")
     s.add_argument("--only", default=None, help="只跑名字含這些字的項目，用逗號分開（開發途中用；發佈前一定整套跑）")
     s.add_argument("--list", action="store_true", help="列出所有項目名稱（挑 --only 的關鍵字用）")
+    s.add_argument("--light", action="store_true", help="收更新時在使用者電腦跑的：每個功能畫一次、排版、流暢度（整套的雲端已經跑過）")
+    s.add_argument("--scale", default=None, help="介面大小，例如 1.5（和 --light 一起用：檢查別的縮放）")
     sub.add_parser("install")
     sub.add_parser("uninstall")
     sub.add_parser("shortcut")

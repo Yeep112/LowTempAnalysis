@@ -626,9 +626,15 @@ def add_sweep_key(ax):
 LEGEND_BELOW_PX = 560          # v2.100.0：畫面上的圖比這個窄、筆數 ≥ 3 → 圖例放到圖下面（不佔寬度）
 
 
+def dot(fig):
+    """螢幕縮放幾倍（v2.169.0）：這裡的寬度、高度都是照 100 %（100 dpi）量的，螢幕縮放 200 % 時圖的 dpi 也是兩倍，同一個字佔兩倍的像素。
+    以前直接拿像素比：4K 螢幕（200 %）上很窄的圖也當成很寬，圖例留在右邊、把圖擠扁。"""
+    return max(float(fig.dpi) / 100.0, 0.1)
+
+
 def legend_cost(fig, n, labels=()):
     """v2.102.0：圖例放右邊佔掉的寬度比例、放下面佔掉的高度比例（估計值）。"""
-    w_px, h_px = fig.get_figwidth() * fig.dpi, fig.get_figheight() * fig.dpi
+    w_px, h_px = fig.get_figwidth() * fig.dpi / dot(fig), fig.get_figheight() * fig.dpi / dot(fig)
     chars = max([len(str(t)) for t in labels] or [9])
     leg_w = chars * 6.5 + 34                                   # 一個字約 6.5 px（8 pt）＋線段
     rows = -(-n // min(n, 4))
@@ -650,7 +656,7 @@ def legend_below(fig, n, labels=()):
             return False
         if getattr(fig, "_lta_legend", "auto") == "below":
             return True
-        if fig.get_figwidth() * fig.dpi >= LEGEND_BELOW_PX:
+        if fig.get_figwidth() * fig.dpi >= LEGEND_BELOW_PX * dot(fig):
             return False
         right, below = legend_cost(fig, n, labels)
         return below < right
@@ -747,7 +753,8 @@ def tidy_legends(fig, renderer, skip=(), drawn=False, low=()):
             continue
         ax.get_xlim(), ax.get_ylim()                                         # matplotlib 等到要用才算自動範圍：不先問，還沒畫過的圖會用 0～1 去算
         e = lg.get_window_extent(renderer)
-        aw, ah = max(cell.width * W / 0.8 - 75, 60.0), max(cell.height * H / 0.8 - 55, 50.0)
+        k = dot(fig)
+        aw, ah = max(cell.width * W / 0.8 - 75 * k, 60.0 * k), max(cell.height * H / 0.8 - 55 * k, 50.0 * k)
         if drawn and ax.bbox.width > 1 and ax.bbox.height > 1:
             aw, ah = float(ax.bbox.width), float(ax.bbox.height)
         if getattr(lg, "_bbox_to_anchor", None) is not None:

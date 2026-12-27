@@ -149,6 +149,16 @@ def sweep_path(v, rel_tol=1e-6):
     return path
 
 
+def clean_zero(a):
+    """掃描軸上該是 0、卻存成 8.7e-19 的那一點（−6 → 6 mT 切 49 點的正中間就是這樣，浮點誤差）→ 真的 0（v2.169.0）：
+    標籤、標題不會寫「+8.674e-16 mT」，log 軸也不會被拉到 1e-19。只動不到最大值 1e-12 倍的，真的量很小的點不受影響。"""
+    a = np.asarray(a, dtype=float)
+    top = np.nanmax(np.abs(a)) if a.size and np.isfinite(a).any() else 0.0
+    if top > 0:
+        a = np.where(np.abs(a) < 1e-12 * top, 0.0, a)
+    return a
+
+
 def compute_ranges(ds) -> dict:
     """每個掃描軸的 (最小, 最大, 路徑)，給資料清單的「掃描範圍」「B 範圍」「Vg 範圍」等欄位用。
     路徑見 sweep_path；2D 的快軸只看第一條（第一個慢軸數值的那一段）。"""
@@ -264,7 +274,7 @@ class Dataset:
         y = measured if measured in self.data else (self.dependents[0] if self.dependents else None)
         if y is None:
             raise KeyError(f"Run {self.run_id}: 找不到量測值")
-        return Curve(Axis(x, self.units.get(x, ""), self.data[x].copy()),
+        return Curve(Axis(x, self.units.get(x, ""), clean_zero(self.data[x].copy())),
                      Axis(y, self.units.get(y, ""), self.data[y].copy()),
                      detect_mode(self.units.get(x, ""), self.units.get(y, ""), x))
 
@@ -282,6 +292,7 @@ class Dataset:
             data = self.tables.get(z, self.data)
             slow, fast = order_setpoints(data, self.setpoints)
             S, F, Z = reshape_grid(data[slow], data[fast], data[z])
+            S, F = clean_zero(S), clean_zero(F)
             u = self.units
             hit = cache[z] = Map2D(Axis(slow, u.get(slow, ""), S), Axis(fast, u.get(fast, ""), F),
                                    Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast))
