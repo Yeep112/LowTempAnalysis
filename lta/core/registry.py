@@ -561,8 +561,20 @@ def _iac_axis(ax):
     return ProcAxis(ax.name, ax.unit, ax.values, sym_text="I$_\\mathrm{ac}$")
 
 
+class Book:
+    """同一個資料庫的其他 run：分析要看沒有選的那幾筆時用（v2.173.0，例如磁場色圖上疊固定磁場量的 IV）。runs：清單（RunInfo）；load(run) → Dataset。"""
+
+    def __init__(self, runs, load):
+        self.runs, self.load = list(runs or ()), load
+
+    def item(self, run, like):
+        """那一筆做成 Item：處理步驟和 like（選的那一筆）一樣。"""
+        return Item(self.load(run), f"run {run}", like.color, steps=like.all_steps)
+
+
 class Item:
     """一筆被選取的資料：給分析函式用。"""
+    book = None                                 # Book：同一個資料庫的其他 run；None = 沒有給（分析就當作沒有別筆）
     fitting = False                             # True：給擬合用（平滑過、直線補的點不算，見 _fitting）
 
     def __init__(self, ds, label, color, T=None, steps=None):
@@ -579,6 +591,16 @@ class Item:
         self.volt = any(st.get("key") == "volt" for st in steps or [])
         self.steps = [st for st in steps or [] if st.get("key") != "volt"]
         self._proc = {}
+
+    def sharp(self):
+        """找 Ic、轉折用的那一份：不做「平滑」（v2.173.0）。平滑 11 點會把一格就跳上去的地方抹成 11 格寬：Ic 少約 5 格，
+        靠近不隨磁場變的橫線時兩條黏在一起、整段描不到（使用者 12-27 20:23 的影片）。沒有開平滑就是自己。"""
+        if not any(st.get("key") == "smooth" for st in self.steps):
+            return self
+        import copy
+        it = copy.copy(self)
+        it.set_steps([st for st in self.all_steps if st.get("key") != "smooth"])
+        return it
 
     @property
     def all_steps(self):
@@ -766,6 +788,12 @@ class Item:
         if c.mode == "voltage_bias":
             return c.y.values, c.x.values
         return c.x.values, c.y.values
+
+
+def sharp(it):
+    """Item.sharp()；不是 Item 的（外部擴充、測試自己做的）沒有這個 → 就是自己。"""
+    f = getattr(it, "sharp", None)
+    return f() if callable(f) else it
 
 
 def migrate_params(params, analyses=None):

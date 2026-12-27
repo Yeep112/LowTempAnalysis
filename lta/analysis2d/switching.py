@@ -3,7 +3,7 @@
 （閘極電壓的版本在 gate.py：「Ic vs Vg（切換電流）」，兩者 family="switching"。）"""
 import numpy as np
 
-from ..core.registry import P, Result, analysis, sections
+from ..core.registry import P, Result, analysis, sections, sharp
 from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
@@ -104,7 +104,7 @@ def switching(fig, items, p):
             v = load_view(it, False, p["thr"], p.get("x0"), cross=p.get("cross_pct"))
     elif line:
         from .ic_trace import map_ic, view_centered
-        traced = map_ic(it.map2d(), p, it.run_id)
+        traced = map_ic(sharp(it).map2d(), p, it.run_id)
         v = view_centered(it, traced[0], bool(p["shift"]), p.get("x0"), p.get("cross_pct"))
     else:
         v = load_view(it, p["shift"], p["thr"], p.get("x0"), method=method, smooth=sm, window=win, bg=bg,

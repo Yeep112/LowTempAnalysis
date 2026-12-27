@@ -186,16 +186,17 @@ class Session:
         return ds
 
     def items(self, infos, pipeline=None, labels=None, colors=None):
-        from .core.registry import Item
+        from .core.registry import Book, Item
         from .core import pipeline as PL
         steps = PL.normalize({"on": True, "steps": list(pipeline or [])})["steps"] if pipeline else []
         steps = [st for st in steps if st.get("on", True)]
         names = self.saved.get("__runlabels__") or {}
-        out = []
+        out, book = [], Book(self.db.runs(), lambda r: self.dataset(self.db.info(int(r))))
         for k, info in enumerate(infos):
             lab = (labels[k] if labels and k < len(labels) else None) or names.get(str(info.run_id)) or f"run {info.run_id}"
             col = (colors[k] if colors and k < len(colors) else None) or f"C{k % 10}"
             out.append(Item(self.dataset(info), lab, col, steps=steps))
+            out[-1].book = book
         return out
 
 

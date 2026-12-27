@@ -14,7 +14,7 @@
 """
 import numpy as np
 
-from ..core.registry import P, Result, analysis
+from ..core.registry import P, Result, analysis, sharp
 from ._common import (auto_slope, CMAPS, RANGES, IC_METHODS, IC_EDGE_M, IC_TRACE_M, add_map, color_limits, switching_current, to_float,
                       ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note, resolve_threshold, auto_threshold_text, IC_THERMAL,
                       thermal_rows, thermal_text)
@@ -50,7 +50,8 @@ def _ic_shared(it, m, p, note=None):
         return np.asarray(ex["p"], float), np.abs(np.asarray(ex["n"], float))
     if method == IC_TRACE_M:                                         # v2.167.0：和「描出隨磁場變的 Ic」同一套（兩張拼起來的不看手動改過的點：編號是原本那張的）
         from .ic_trace import map_ic
-        return map_ic(m, p, it.run_id if m is it.map2d() else None)
+        own = m is it.map2d()
+        return map_ic(sharp(it).map2d() if own else m, p, it.run_id if own else None)
     zo = 1 if pre_order(m) == 1 else 0
     bg = bg_on(p) and not is_slope_method(method) and not zo
     I_, V_, thr = m.fast.values, m.z.values, 5e-4

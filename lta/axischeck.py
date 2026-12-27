@@ -235,6 +235,35 @@ def pipes(full=False):
     return out
 
 
+def clipped(fig, share=0.02):
+    """圖上有沒有曲線被縱軸的範圍切掉（使用者 2026-12-27：「好像有東西被蓋住 看不到完整分析數據」）→ [哪一張、哪一條、切掉幾成]。
+    只看落在橫軸範圍裡的點；使用者自己縮放、手動填範圍的不會走到這裡。"""
+    out = []
+    for ax in fig.axes:
+        if not ax.get_visible() or getattr(ax, "name", "") == "3d":
+            continue
+        (x0, x1), (y0, y1) = sorted(ax.get_xlim()), sorted(ax.get_ylim())
+        slack = 1e-6 * (y1 - y0)
+        for ln in ax.lines:
+            if ln.get_transform() != ax.transData or not ln.get_visible():      # 參考線（axvline 這類）用的是別的座標
+                continue
+            try:
+                x, y = np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)
+            except (TypeError, ValueError):
+                continue
+            if x.shape != y.shape:
+                continue
+            ok = np.isfinite(x) & np.isfinite(y) & (x >= x0) & (x <= x1)
+            if ax.get_yscale() == "log":
+                ok &= y > 0
+            if ok.sum() < 3:
+                continue
+            gone = float(((y[ok] < y0 - slack) | (y[ok] > y1 + slack)).mean())
+            if gone > share:
+                out.append(f"「{ax.get_title() or ax.get_ylabel()}」的 {ln.get_label()} 有 {gone:.0%} 在範圍外")
+    return out
+
+
 SETS = {"1D": [("t_iv", "I", 0), ("t_vi", "V", 0), ("t_lock", "I", 1), ("t_lockonly", "I", 1), ("fet", "", 0), ("tlm", "", 0)],
         "2D": [("t_map", "I", 0), ("t_maplock", "I", 1), ("t_maplockonly", "I", 1), ("gate", "", 0), ("vmap", "", 0), ("dual", "", 0)]}      # "" = 只看名稱
 
@@ -271,7 +300,7 @@ def run(db, runs, full=False, only=""):
                         except ValueError as e:                       # 這組假資料這個功能本來就畫不出來（例如要看得到週期）
                             skip[f"{a.name}：{str(e)[:40]}"] += 1
                             continue
-                        bad += [(where, t) for t in words(fig)]
+                        bad += [(where, t) for t in words(fig)] + [(where, "被切掉：" + t) for t in clipped(fig)]
                         if not kind:
                             continue
 

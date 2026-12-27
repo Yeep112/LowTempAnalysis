@@ -38,7 +38,7 @@ from ..core import pipeline as PL
 from ..core import logorder as LOGO
 from ..core import snapshot as SNP
 from ..core.measurement import MODES, CONDITIONS
-from ..core.registry import load_analyses, Item, Drag, P, group_params
+from ..core.registry import load_analyses, Book, Item, Drag, P, group_params
 from ..batch.runner import load_settings, TOOL_ROOT
 from ..catalog import find_dbs, db_mtime
 from .hover import Hover
@@ -10846,6 +10846,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         steps = LOGO.split(self.current[self.category], self.steps_now(), self._params(per_item=False))[0]
         items = []
         vary = varies(infos)
+        book = Book(self.all_runs, self._get_ds)         # v2.173.0：分析要看沒有選的那幾筆時用
         self._skipped_empty = skipped = []                # v2.150.0：一次選很多筆，裡面還沒有資料點的（正在量、被中斷）略過，其他的照畫
         for k, info in enumerate(infos):
             if cm == "tab10" and self.cmap_var.get() == "自動":
@@ -10861,6 +10862,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self.empty_runs().add(info.run_id)
                 continue
             items.append(Item(ds, self._label(info, vary), color, steps=steps))
+            items[-1].book = book
         if self.gui_settings.get("stack_dir") == STACK_DIRS[1]:
             items.reverse()                  # 由高溫往上：最高溫在最下面（顏色仍跟著原本的順序）
         return items
@@ -13892,7 +13894,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """文字結果 + 「量測建議」那一段（v2.172.0）：放在摘要下面、自己一段，不想看就點一下收起來（會記住）。只是顯示：結果檔、匯出的文字不含這一段。"""
         from ..analysis2d import next_scan as NS
         try:
-            lines = list(getattr(res, "advice", ()) or ()) + NS.missing([it.info for it in items], self.all_runs)      # 磁場要設多少的表先：這一塊平常只看得到七行
+            infos = [it.info for it in items]
+            lines = NS.moved_on(infos, self.all_runs, str(res.text or "")) + list(getattr(res, "advice", ()) or ()) + NS.missing(infos, self.all_runs)      # 中心還能不能用 → 磁場要設多少的表 → 還缺哪幾張（這一塊平常只看得到七行）
         except Exception:
             _swallowed()
             lines = []

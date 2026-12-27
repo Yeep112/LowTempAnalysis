@@ -16,7 +16,7 @@ import numpy as np
 
 from ..core import stacking
 from ..core.measurement import is_field, plain, si_scale
-from ..core.registry import P, Result, analysis, sections
+from ..core.registry import P, Result, analysis, sections, sharp
 from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
                       fraunhofer_rep, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable, threshold_too_high,
@@ -92,7 +92,7 @@ def _item_ic(it, p, why=None, alt=None, high=None, heat=None):
         m = it.map2d()
         if alt is not None:
             alt.append(None)
-        return (np.nanmedian(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values, *map_ic(m, p, it.run_id), m.slow)
+        return (np.nanmedian(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values, *map_ic(sharp(it).map2d(), p, it.run_id), m.slow)
     m = it.map2d()
     if m.mode != "current_bias":
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，不能找切換電流")

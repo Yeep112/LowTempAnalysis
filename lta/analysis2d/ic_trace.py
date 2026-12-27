@@ -14,7 +14,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core import ridge as RD
-from ..core.registry import Drag, P, Result, analysis
+from ..core.registry import Drag, P, Result, analysis, sharp
 from ._common import CMAPS, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, load_view, near_T, pre_order, to_float
 from .ic_edges import fix_value, set_fix, without
 
@@ -516,13 +516,17 @@ def trace_params(when=None, needs=""):
 
 
 def _warm(items, p, progress):
-    """背景先描好（畫圖的時候直接拿）：選很多個溫度時畫面不會停住。"""
+    """背景先描好、固定磁場的 IV 先讀好（畫圖的時候直接拿）：選很多個溫度時畫面不會停住。"""
     fs = None
     for k, it in enumerate(items):
         progress(k, len(items), f"描線 run {it.run_id}")
-        m = it.map2d()
         fs = fs or load_view(it).f_scale or 1.0
-        item_parts(m, p, fs, it.run_id)
+        item_parts(sharp(it).map2d(), p, fs, it.run_id)
+    book = getattr(items[0], "book", None) if items else None
+    if p.get("tr_iv") and book is not None:
+        from .fixed_iv import find
+        for r in find([it.info for it in items], book.runs):
+            book.load(r.run_id)
 
 
 def item_parts(m, p, fs, run=None):
@@ -811,6 +815,9 @@ def _axis_note(v0, moved, names, ss, bu, on):
     P("tr_ab", "加畫：Ic 對溫度的理論線", False, aux=True, shared=True,
       tip="四個以上的溫度才有。Ic⁺、|Ic⁻| 一起擬合（Tc 共用），比四種接面：穿隧 AB、短接面 KO-1（擴散）和 KO-2（彈道）、長接面 SNS，畫最合的那一種，差多少寫在文字結果。"
           "用的是每個溫度最大的 Ic（那個磁場剛好抵消殘留磁場），不是 B = 0 的：中心不在 0 的時候 B = 0 的 Ic 偏小"),
+    P("tr_iv", "加畫：固定磁場量的 IV", False, aux=True, shared=True,
+      tip="同樣條件、停在一個磁場量的 IV（描述寫 By_-0.5mT）自動找來，Ic 用同一套規則讀，疊在描線上：▲ 往上走到那個磁場、▼ 往下走到。"
+          "看得到落在往上掃還是往下掃的那條；紅圈 = 和描線對不上。同一個磁場量了好幾次畫平均和最小到最大"),
     P("tr_model", "理論線畫哪一種", THEORY[0], THEORY, shared=True, active=lambda p: bool(p.get("tr_ab")), needs="圖上方「＋ 加畫：Ic 對溫度的理論線」", section="Ic 對溫度的理論線",
       tip="自動 = 畫差最少的那一種。想看別種疊起來差在哪裡再指定；四種的 Tc、差多少都在文字結果的表"),
     P("tr_rn", "接面的 R_N（Ω，空白 = 自動）", "", section=SIZE,
@@ -828,7 +835,7 @@ def ic_trace(fig, items, p):
     views = {}
     v0 = load_view(items[0])
     fs = v0.f_scale or 1.0
-    parts = [dict(q, it=it, run=it.run_id, m=it.map2d()) for it in items for q in item_parts(it.map2d(), p, fs, it.run_id)]
+    parts = [dict(q, it=it, run=it.run_id, m=m) for it in items for m in [sharp(it).map2d()] for q in item_parts(m, p, fs, it.run_id)]      # 描線不用平滑過的（Item.sharp）
     if not parts:
         raise ValueError("這張圖的電流點太少，描不出來")
     want = [q for q in KINDS if p.get("tr_by", BY[0]) in (BY[0], BY[1] if q == "d" else BY[2])]
@@ -847,6 +854,7 @@ def ic_trace(fig, items, p):
     v0, moved = _to_center(v0, groups, full, want) if p.get("tr_zero") else (v0, {})
     few = many and xlab == "run" and len(parts) <= 4                       # 溫度、閘極都一樣，只有兩到四張（例如往上掃、往下掃各一張）：「對 run」沒有東西可看，下面照樣放每一張的色圖和描的線（v2.172.0）
     shown = [q for g in groups for q in g if q is not None] if few else [] if many else list(pair) if pair else parts[:1]
+    blunt = _as_smoothed(shown)                                           # 有開平滑：色圖照平滑過的畫（描線不用）
 
     more = bool(p.get("tr_etaB")) and bool(full)
     hr = [1, 1.05] if shown else [1.35, 1]
@@ -954,7 +962,6 @@ def ic_trace(fig, items, p):
         ax.set_ylabel(f"Ic ({unit})" if unit else "Ic")
         ax.set_title(KINDS[kind] + ("" if not many or not (pos and neg) else "（虛線 I < 0：電流、磁場都反過來）" if p.get("tr_flip") and full
                                     else "（實線 I > 0、虛線 I < 0 翻成正的）"), fontsize=9)
-        ax.set_ylim(bottom=0)
         ax.set_xlabel(v0.s_label)
         if any(np.isfinite(q[kind]).any() for q in parts) and (not many or ax is first):
             rows = -(-len(groups) // 5)
@@ -964,6 +971,9 @@ def ic_trace(fig, items, p):
             else:
                 ax.legend(fontsize=7)
 
+    if not many:                                                           # 上面兩張同一個縱軸：全部畫完、兩種描法都看過再定範圍（以前照第一張的定，另一張比較高的被切掉）
+        high = max((float(np.nanmax(q["raw_" + k])) for q in parts for k in want if np.isfinite(q["raw_" + k]).any()), default=0.0) / fs
+        first.set_ylim(0, 1.06 * high if high > 0 else None)
     bn, _, bu = v0.s_label.partition(" (")
     bu = bu.rstrip(")")
     bn = M.plain(bn)
@@ -978,6 +988,8 @@ def ic_trace(fig, items, p):
     head, mids = center_lines(v0, groups, full, many, flips, want, ss, bu)
     lines = head + [_axis_note(v0, moved, names, ss, bu, p.get("tr_zero"))] \
         + ([] if p.get("tr_ab") and xlab == "T (K)" and len(groups) >= AB_MIN else size_lines(groups, want[0], p.get("tr_rn"), p.get("tr_gap"), fs, unit)) + lines      # 放最上面，不空行：空行以下的段落會收起來
+    if blunt:
+        lines.append(f"描線用沒有平滑的資料：平滑 {blunt} 點會把跳變抹寬，Ic 少約 {(blunt - 1) // 2} 個電流點，靠近橫線的還會描不到。色圖照你開的平滑畫")
     if pair:
         lines.append(f"正：run {pair[0]['run']}，負：run {pair[1]['run']}" if pair[0]["run"] != pair[1]["run"] else f"run {pair[0]['run']}：正、負各一半")
         lines += _warn(pair)
@@ -1030,6 +1042,11 @@ def ic_trace(fig, items, p):
     if table is not None:
         export = {"Ic_summary": table, **more_tables, **export}
     axes = [*maps, *overs.values()]
+    ivs, extra = _fixed(items, parts, groups, overs, want, p, moved, cols if many else None, ss, fs, bu, unit, mids)
+    if extra:
+        lines[len(head):len(head)] = extra[0]
+        lines += extra[1]
+        export.update(extra[2])
     from .next_scan import fixed_field
     use = next((groups[i] for i in full if group_way(groups[i]) in mids), None)
     return Result(text="\n".join(lines), cards=cards[:4], export=export, advice=fixed_field(mids, use, want[0], ss, fs, bu, unit) if use else [],
@@ -1037,9 +1054,40 @@ def ic_trace(fig, items, p):
                             move=lambda pid, yv: _moved(pid, yv * fs), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=[("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
                   [("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)],
-                  hide_aux=() if xlab == "T (K)" and len(groups) >= AB_MIN else ("tr_ab",),
+                  hide_aux=(() if xlab == "T (K)" and len(groups) >= AB_MIN else ("tr_ab",)) + (() if ivs else ("tr_iv",)),
                   hint="描錯的點：上下拖到對的位置（變 ◆）、點一下 = 排除（紅 ×）、斜著拖 = 框一段一起排除；"
                        + ("要看線有沒有描對：圖上方「一個一個對照色圖」" if many and not few else "描到別條線：參數區「只在這段 |I| 找」"))
+
+
+def _fixed(items, parts, groups, overs, want, p, moved, cols, ss, fs, bu, unit, mids):
+    """「加畫：固定磁場量的 IV」（v2.173.0，算法在 fixed_iv.py）→ (找到幾條, None 或 ([摘要…], [下面的字…], {CSV}))。磁場後來去過更遠的地方也在這裡提醒。"""
+    from . import fixed_iv as FI
+    book = getattr(items[0], "book", None)
+    if book is None:
+        return 0, None
+    infos = [it.info for it in items]
+    ivs, gone = FI.find(infos, book.runs), FI.farther(infos, book.runs) if mids else None
+    top, low, out = [FI.farther_line(gone)] if gone else [], [], {}
+    if ivs and not p.get("tr_iv"):
+        top.append(f"同樣條件還有 {len(ivs)} 條停在固定磁場量的 IV：圖上方「＋ 加畫：固定磁場量的 IV」疊上來比")
+    if ivs and p.get("tr_iv"):
+        axis = FI.map_axis(items[0].info)
+        pts = FI.gather(ivs, book, items, parts, p, fs, axis)
+        rest = next(iter(moved.values()), 0.0) if moved else 0.0
+
+        def group_of(q):
+            ref = q["ways"].get(FI.own_way(q)) or next(iter(q["ways"].values()))
+            return next((i for i, g in enumerate(groups) if any(w is ref for w in g)), 0)
+        for k, (kind, ax) in enumerate(overs.items()):
+            one = FI.merge(pts, kind)
+            FI.draw(ax, one, kind, ss, fs, lambda q: moved.get(group_of(q), rest), lambda q: cols[group_of(q)] if cols else COL[q["side"]], many=bool(cols))
+            hi = max([q["hi"] for q in one if np.isfinite(q["hi"])], default=0.0) / fs
+            if hi > 0.97 * ax.get_ylim()[1]:
+                ax.set_ylim(top=1.08 * hi)
+            if k == 0 and one:
+                head, more, csv = FI.report(one, kind, ss, fs, bu, unit, mids)
+                top, low, out = top + [head], ["", *more], {"Ic_fixed_field": csv}
+    return len(ivs), (top, low, out) if top or low else None
 
 
 def _eta_panel(ax, pairs, names, cols, kind, ss, fs, slab, unit):
@@ -1343,6 +1391,24 @@ def _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu
         _e, side, i = max(etas)
         cards.append(("η 最大", f"{worst[side][i]['eta']:+.0f} %（{names[i]}）"))
     return lines, cards, table, extra
+
+
+def _as_smoothed(shown):
+    """「處理」開了平滑的那幾張：描線用沒平滑的，色圖換成平滑過的 dV/dI（q["D"]）。→ 平滑幾點（0 = 沒有開）。"""
+    wide = 0
+    for q in shown:
+        it = q["it"]
+        if sharp(it) is it:
+            continue
+        wide = max([wide, *(int(float(st.get("window") or 11)) for st in it.steps if st.get("key") == "smooth")])
+        h = halves(it.map2d()).get(q["side"])
+        if h is None:
+            continue
+        s = side_map(h, q["side"], odd=not q["lock"])
+        D, gm = _slope(s["g"], s["V"], q["lock"])
+        if D.shape == q["D"].shape:
+            q["D"], q["gm"] = D, gm
+    return wide
 
 
 def _worst(pair, kind, side=0):

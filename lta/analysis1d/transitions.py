@@ -112,6 +112,7 @@ def track_transitions(curves, initial_guess, window_length=15, poly_order=3,
 # ---------------------------------------------------------------------------
 # 介面
 # ---------------------------------------------------------------------------
+YLIM = "-0.7, 6.5"          # IV 圖預設的 Y 範圍（mV）
 VIEWS = ["IV + 轉折位置 + Ic", "轉折位置 + Ic vs T", "只有轉折位置 vs T", "只有 Ic vs T", "只有 IV"]
 NAME_COLORS = {"neg outer": "tab:blue", "neg inner": "tab:orange", "pos inner": "tab:green", "pos outer": "tab:red"}
 CURVE_DEFS = [("outer", "pos outer", "neg outer"), ("inner", "pos inner", "neg inner")]
@@ -127,7 +128,7 @@ PARAMS = [
     P("d2_step_out", "往外搜尋 (mA)", 0.05),
     P("d2_min_gap", "outer/inner 最小間距 (mA)", 0.08),
     P("d2_offset", "IV 平移 (mV/條)", 0.5),
-    P("d2_ylim", "IV 的 Y 範圍 (mV，空白=自動)", "-0.7, 6.5"),
+    P("d2_ylim", "IV 的 Y 範圍 (mV，空白=自動)", YLIM),
 ] + RULES
 
 
@@ -163,7 +164,10 @@ def _draw_iv(ax, data, p):
     ax.set_xlabel("I (mA)")
     ax.set_ylabel("V + shift (mV)" if len(data["items"]) > 1 and p["d2_offset"] else "V (mV)")       # 每條往上移：和其他疊圖一樣寫 + shift（v2.165.0）
     if str(p["d2_ylim"]).strip():
-        ax.set_ylim(*parse_floats(p["d2_ylim"], 2, "Y 範圍"))
+        lo, hi = parse_floats(p["d2_ylim"], 2, "Y 範圍")
+        out = max((float(np.mean((y < lo) | (y > hi))) for k, (_I, V) in enumerate(data["curves"]) for y in [V[np.isfinite(V)] + k * p["d2_offset"]] if y.size), default=0.0)
+        if out <= 0.02 or str(p["d2_ylim"]) != YLIM:             # 預設的範圍是某一個樣品的：別的樣品放不進去就照資料（以前曲線整條被切掉；v2.173.0）
+            ax.set_ylim(lo, hi)
     ax.legend(title="Temperature", fontsize=8, title_fontsize=8, loc="upper left",
               bbox_to_anchor=(1.01, 1), borderaxespad=0)
 
