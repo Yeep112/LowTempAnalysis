@@ -134,7 +134,7 @@ def flipped(Ba, Bb, b, c):
 
 def best_flip(Ba, a, Bb, b):
     """把負電流的磁場反過來，哪個中心 B₀ 疊得最好（平均差最小；至少一半的磁場要重疊）。
-    回傳 dict(B0, curve, med = 差的中位數, n, same = 不反過來時差的中位數) 或 None。"""
+    回傳 dict(B0, err = 中心大概差多少, curve, med = 差的中位數, n, same = 不反過來時差的中位數) 或 None。"""
     return _cached(("flip", _fingerprint(Ba, a, Bb, b)), lambda: (_best_flip(Ba, a, Bb, b),), _FOUND, 300)[0]
 
 
@@ -144,17 +144,17 @@ def _best_flip(Ba, a, Bb, b):
         return None
     need = 0.5 * min(ok.sum(), np.isfinite(b).sum())
     lo, hi = float(min(Ba.min(), Bb.min())), float(max(Ba.max(), Bb.max()))
-    best = None
-    for c in np.linspace((lo + hi) / 2 - 0.25 * (hi - lo), (lo + hi) / 2 + 0.25 * (hi - lo), 501):
-        d = np.abs(a - flipped(Ba, Bb, b, c))
-        n = int(np.isfinite(d).sum())
-        if n >= max(8, need) and (best is None or np.nanmean(d) < best[0]):
-            best = (float(np.nanmean(d)), float(c), n)
-    if best is None:
+    cs = np.linspace((lo + hi) / 2 - 0.25 * (hi - lo), (lo + hi) / 2 + 0.25 * (hi - lo), 501)
+    d = np.array([np.abs(a - flipped(Ba, Bb, b, c)) for c in cs])
+    n = np.isfinite(d).sum(axis=1)
+    use = n >= max(8, need)
+    if not use.any():
         return None
-    f = flipped(Ba, Bb, b, best[1])
+    cs, d, n = cs[use], d[use], n[use]
+    k = int(np.argmin(np.nansum(d, axis=1) / n))
+    f = flipped(Ba, Bb, b, cs[k])
     here = np.abs(a - np.interp(Ba, Bb, b, left=np.nan, right=np.nan))
-    return dict(B0=best[1], curve=f, n=best[2], med=float(np.nanmedian(np.abs(a - f))),
+    return dict(B0=float(cs[k]), err=_flip_err(cs, d, k, Ba), curve=f, n=int(n[k]), med=float(np.nanmedian(np.abs(a - f))),
                 same=float(np.nanmedian(here)) if np.isfinite(here).any() else float("nan"))
 
 
@@ -483,11 +483,120 @@ def view_centered(it, Ic, shift, x0=None, cross=None):
                    note="\n".join(x for x in (origin_note(m.slow.sym, b0 / v.s_scale, unit), note, v.note) if x), shift_state="small_cross" if sc is not None else "auto")
 
 
+def _flip_err(cs, d, k, Ba, parts=6):
+    """中心大概差多少：重疊的磁場切成幾段，每次拿掉一段再找一次中心，看它跑多遠（block jackknife；一段一段拿，隔壁幾點一起錯也算得到）。
+    最少寫半個磁場間距：間距多大，中心就只能看到多細。d：(中心, 磁場) 的差。"""
+    step = float(np.median(np.abs(np.diff(np.sort(Ba))))) if len(Ba) > 1 else 0.0
+    at = np.flatnonzero(np.isfinite(d[k]))
+    got = []
+    for cut in np.array_split(at, parts):
+        rest = np.delete(d, cut, axis=1)
+        m = np.isfinite(rest).sum(axis=1)
+        if m.max() >= 4:
+            got.append(cs[int(np.argmin(np.where(m >= 0.5 * m.max(), np.nansum(rest, axis=1) / np.maximum(m, 1), np.inf)))])
+    c = np.array(got)
+    return max(float(np.sqrt((len(c) - 1) / len(c) * np.sum((c - c.mean()) ** 2))) if len(c) > 1 else 0.0, 0.5 * step)
+
+
+def _flip(g, kind):
+    """一對正負反過來的中心：B0 = 圖上現在的磁場軸，raw = 資料裡記錄的磁場（磁場軸移過也一樣）。"""
+    a, b = g
+    fl = best_flip(a["B"], a[kind], b["B"], b[kind])
+    return dict(fl, raw=fl["B0"] + a.get("zero", 0.0), step=float(max(np.median(np.diff(a["g"])), np.median(np.diff(b["g"]))))) if fl else None
+
+
+def _to_center(v0, groups, full, want):
+    """「磁場的 0 移到中心 B₀」：每一對用自己的中心；沒有配到的單邊用別對的中位數。→ (換過軸名稱的 v0, {第幾組: 移了多少})。找不到中心就不動。"""
+    from dataclasses import replace
+    kind = next((k for k in want if any(_flip(groups[i], k) for i in full)), want[0])
+    got = {i: _flip(groups[i], kind) for i in full}
+    moved = {i: fl["B0"] for i, fl in got.items() if fl}
+    if not moved:
+        return v0, {}
+    rest = float(np.median(list(moved.values())))
+    for i, g in enumerate(groups):
+        for q in g:
+            if q is not None:
+                q["zero"] = moved.setdefault(i, rest)
+                q["B"] = q["B"] - q["zero"]
+    unit = v0.s_label.partition(" (")[2]
+    return replace(v0, s_label=f"{v0.m.slow.sym} − {v0.m.slow.sym[0]}₀" + (f" ({unit}" if unit else ""), origin=rest), moved
+
+
+def pm(x, err):
+    """中心的寫法：位數照誤差（-0.51 ± 0.03；誤差是 1 開頭的多留一位）。→ (中心, 誤差, 小數幾位)。"""
+    e = int(np.floor(np.log10(err))) if err > 0 else -3
+    dec = int(np.clip(-e + (1 if err / 10.0 ** e < 1.95 else 0), 0, 6))
+    return f"{round(x, dec) + 0.0:.{dec}f}", f"{err:.{dec}f}", dec
+
+
+def _sweep_way(groups):
+    """磁場往哪邊掃：磁鐵有磁滯，往上掃、往下掃的中心會不一樣（量測要用這個中心時要知道）。"""
+    way = {q["run"]: bool(q["m"].slow_1d[-1] > q["m"].slow_1d[0]) for g in groups for q in g if q is not None and len(q["m"].slow_1d) > 1}
+    if not way:
+        return ""
+    if len(set(way.values())) == 1:
+        return f"磁場都是{'往上' if way.popitem()[1] else '往下'}掃的；換方向掃，磁鐵的磁滯會讓中心不一樣"
+    return "磁場有往上掃、也有往下掃的：這是兩個方向的平均，只往一邊掃時會再偏一點（磁滯）"
+
+
+def center_lines(v0, groups, full, many, flips, want, ss, bu):
+    """文字結果最上面：軟體算出來的磁場中心，量測時可以直接填（使用者 2026-12-27：「在下方列表寫出 軟體算出來的磁場中心是多少 讓我方便量測」）。
+    一律是資料裡記錄的磁場，不管圖上的軸有沒有移過。"""
+    if not full:
+        return ["磁場中心 B₀：要正、負電流都有（同一段磁場各一張）才算得出來"]
+    got = {k: [fl for fl in (flips.get((k, i) if many else k) for i in full) if fl] for k in want}
+    main = next((k for k in want if got[k]), None)
+    if main is None:
+        return ["磁場中心 B₀：描到的點太少，算不出來"]
+
+    def one(k):
+        c = np.array([fl["raw"] for fl in got[k]]) / ss
+        err = float(np.median([fl["err"] for fl in got[k]])) / ss
+        if len(c) > 2:                                                     # 好幾個溫度：彼此差得比各自的誤差多，就寫差的那個
+            err = max(err, float(np.subtract(*np.percentile(c, [84, 16]))) / 2)
+        return float(np.median(c)), err, c
+    mid, err, c = one(main)
+    x, e, dec = pm(mid, err)
+    raw = v0.m.slow.unit
+    line = f"磁場中心 B₀ = {x} ± {e} {bu}"
+    if raw and raw != bu and 0 < ss < 1:
+        line += f"（= {round(mid * ss, dec + int(round(-np.log10(ss)))) + 0.0:.{dec + int(round(-np.log10(ss)))}f} {raw}）"
+    out = [line + "　← 量測時磁場設在這裡，大約就是樣品的零磁場"]
+    lo, hi = pm(c.min(), err)[0], pm(c.max(), err)[0]
+    more = [f"{len(c)} 組的中位數（{lo} ~ {hi} {bu}）" if lo != hi else f"{len(c)} 組都一樣"] if many and len(c) > 1 else []
+    if len(want) > 1:
+        more += [f"{KINDS[k]} " + (" ± ".join(pm(*one(k)[:2])[:2]) + f" {bu}" if got[k] else "算不出來") for k in want]
+    if more:
+        out.append("  " + "、".join(more) + ("（上面用的是照原始的 V）" if len(want) > 1 and main == "v" else ""))
+    bad = [fl for fl in got[main] if np.isfinite(fl["same"]) and fl["med"] > max(0.35 * fl["same"], 2.0 * fl["step"])]
+    if len(bad) > 0.5 * len(got[main]):
+        out.append("  ⚠ 正負反過來疊不太起來，中心只當參考")
+    way = _sweep_way([groups[i] for i in full])
+    return out + (["  " + way] if way else [])
+
+
+def _axis_note(v0, moved, names, ss, bu, on):
+    """文字結果的一行：磁場軸有沒有平移、移了多少（使用者 2026-12-27：「這個磁場的 0 是磁場本身的 0 還是有修正過的」）。"""
+    from ._common import ORIGIN_MARK, origin_note
+    sym = v0.m.slow.sym
+    if len(moved) == 1:
+        return origin_note(sym, next(iter(moved.values())) / ss, bu) or "磁場軸：中心剛好在記錄的 0，沒有移動"
+    if moved:
+        each = {i: f"{moved[i] / ss:+.3g}" for i in sorted(moved)}
+        return f"{ORIGIN_MARK}：每一組平移到自己的中心，平移後的 0 = 原本的 {M.plain(sym)} = " + (
+            f"{next(iter(each.values()))} {bu}（每一組都一樣）" if len(set(each.values())) == 1 else "、".join(f"{t}（{names[i]}）" for i, t in each.items()) + f" {bu}")
+    return "磁場軸：沒有平移，0 就是資料裡記錄的 0" + ("" if on else "（要移到中心：圖上方「磁場的 0 移到中心 B₀」）")
+
+
 # ---------------------------------------------------------------- 功能
 @analysis("2D", NAME, group="超導 × 磁場", icon="⌁", order=100.5, multi=True, modes=("current_bias",), conditions=("field",), compute=_warm, params=[
     *trace_params(),
     P("tr_flip", "加畫：負電流的磁場也反過來（虛線）", False, aux=True, shared=True,
       tip="Ic⁺(B) 和 |Ic⁻|(−B) 疊得起來 = 正負不一樣是磁場造成的。反轉的中心 B₀（殘留磁場）由軟體找最合的"),
+    P("tr_zero", "磁場的 0 移到中心 B₀", False, aux=True, shared=True,
+      tip="沒打開：磁場軸就是資料裡記錄的值，完全沒有動。打開：每一對各自移到「正負反過來疊得最好」的中心，灰色虛線標出原本的 0，移了多少寫在文字結果。"
+          "中心是假設正負反過來一樣找出來的，不能反過來拿去證明沒有零磁場的二極體效應"),
     P("tr_etaB", "加畫：η 對磁場（正負差多少）", False, aux=True, shared=True,
       tip="多一張 η = (Ic⁺ − |Ic⁻|) ÷ (Ic⁺ + |Ic⁻|) 對磁場；選了好幾個溫度時一個溫度一條。磁場反過來 η 也反號 = 正負不一樣是磁場造成的"),
     P("tr_ab", "加畫：Ic 對溫度的理論線", False, aux=True, shared=True,
@@ -495,6 +604,10 @@ def view_centered(it, Ic, shift, x0=None, cross=None):
           "用的是每個溫度最大的 Ic（那個磁場剛好抵消殘留磁場），不是 B = 0 的：中心不在 0 的時候 B = 0 的 Ic 偏小"),
     P("tr_model", "理論線畫哪一種", THEORY[0], THEORY, shared=True, active=lambda p: bool(p.get("tr_ab")), needs="圖上方「＋ 加畫：Ic 對溫度的理論線」", section="Ic 對溫度的理論線",
       tip="自動 = 畫差最少的那一種。想看別種疊起來差在哪裡再指定；四種的 Tc、差多少都在文字結果的表"),
+    P("tr_rn", "接面的 R_N（Ω，空白 = 自動）", "", active=lambda p: bool(p.get("tr_ab")), needs="圖上方「＋ 加畫：Ic 對溫度的理論線」", section="Ic 對溫度的理論線",
+      tip="接面在正常態的電阻，用來算 Ic·R_N 的大小。自動：找電流是 Ic 好幾倍、V 對 I 是直線的那一段（橫線以上不用）。找不到或包含了引線的電阻時自己填"),
+    P("tr_gap", "Δ(0)（meV，空白 = 由 Tc 換算）", "", active=lambda p: bool(p.get("tr_ab")), needs="圖上方「＋ 加畫：Ic 對溫度的理論線」", section="Ic 對溫度的理論線",
+      tip="電極的超導能隙。空白用 1.764 k·Tc（弱耦合 BCS，Tc 是擬合出來的）；有從 dI/dV 或文獻知道就填，例如 NbSe₂ 的塊材約 1.1"),
     P("range", "色階範圍", LIGHT, [LIGHT, *RANGES], section=SHADE, tip="照描到的線：不隨磁場變的橫線太亮，會把要看的那條壓到看不見，所以照描到的那條決定最亮是多少"),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section=SHADE),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section=SHADE),
@@ -522,6 +635,7 @@ def ic_trace(fig, items, p):
         cols = group_colors(groups, items)
     pair = groups[0] if not many and None not in groups[0] else None
     full = [i for i, g in enumerate(groups) if None not in g]
+    v0, moved = _to_center(v0, groups, full, want) if p.get("tr_zero") else (v0, {})
     shown = [] if many else list(pair) if pair else parts[:1]
 
     more = bool(p.get("tr_etaB")) and bool(full)
@@ -556,7 +670,7 @@ def ic_trace(fig, items, p):
                                menu=[("恢復自動", lambda _old, pid=pid: {"tr_fix": lambda old: set_fix(old, pid, None)}),
                                      ("排除這一點", lambda _old, pid=pid: {"tr_fix": lambda old: set_fix(old, pid, None),
                                                                      "tr_exclude": lambda old: (old + ", " if str(old or "").strip() else "") + pid})],
-                               tip=f"手動移過的點：上下拖曳修改；點一下再按 ↑ ↓ 細調；右鍵恢復自動或排除")
+                               tip="手動移過的點：上下拖曳修改；點一下再按 ↑ ↓ 細調；右鍵恢復自動或排除")
         for j in np.flatnonzero(np.isfinite(q["raw_" + kind]) & (True if skip is None else ~skip)):
             pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], kind), ax, j in q["moved_" + kind]))
         return ln
@@ -593,7 +707,7 @@ def ic_trace(fig, items, p):
     for kind, ax in overs.items():
         for i, g in enumerate(groups):
             if many and None not in g:
-                flips[kind, i] = best_flip(g[0]["B"], g[0][kind], g[1]["B"], g[1][kind])
+                flips[kind, i] = _flip(g, kind)
             for q in g:
                 if q is None:
                     continue
@@ -609,10 +723,16 @@ def ic_trace(fig, items, p):
                      label=names[i] if q is next(w for w in g if w is not None) else "_nolegend_")
         if pair:
             a, b = pair
-            fl = flips[kind] = best_flip(a["B"], a[kind], b["B"], b[kind])
+            fl = flips[kind] = _flip(pair, kind)
             if fl and p.get("tr_flip"):
                 ax.plot(a["B"] / ss, fl["curve"] / fs, "--", lw=1.4, color="0.35", label="I < 0，磁場也反過來", gid="nohover")
                 ax.axvline(fl["B0"] / ss, color="0.6", lw=0.9, ls=":", gid="nohover")
+        old0 = sorted({round(z / ss, 6) for z in moved.values()})
+        for b0 in old0:                                                      # 原本的 0 在哪裡（使用者 2026-12-24：平移磁場軸要標出原本的原點）
+            ax.axvline(-b0, color="0.45", lw=0.9, ls=(0, (4, 3)), gid="nohover")
+            if len(old0) == 1:
+                ax.annotate("原本的 0", (-b0, 0), xycoords=("data", "axes fraction"), xytext=(3 if b0 < 0 else -3, 3), textcoords="offset points",
+                            fontsize=6.5, color="0.4", ha="left" if b0 < 0 else "right", va="bottom", gid="nohover")
         ax.set_ylabel(f"Ic ({unit})" if unit else "Ic")
         ax.set_title(KINDS[kind] + ("" if not many or not (pos and neg) else "（虛線 I < 0：電流、磁場都反過來）" if p.get("tr_flip") and full
                                     else "（實線 I > 0、虛線 I < 0 翻成正的）"), fontsize=9)
@@ -633,10 +753,11 @@ def ic_trace(fig, items, p):
     cur = lambda x: f"{x / fs:.4g} {unit}"      # noqa: E731
     table = None
     if many:
-        got = _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu, unit, (p.get("tr_model") or THEORY[0]) if p.get("tr_ab") else None)
+        got = _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu, unit, dict(which=p.get("tr_model") or THEORY[0], rn=p.get("tr_rn"), gap=p.get("tr_gap")) if p.get("tr_ab") else None)
         lines += got[0]
         cards, table, more_tables = got[1:]
         lines += [w for i in full for w in _warn(groups[i])]
+    lines = center_lines(v0, groups, full, many, flips, want, ss, bu) + [_axis_note(v0, moved, names, ss, bu, p.get("tr_zero"))] + lines      # 放最上面，不空行：空行以下的段落會收起來
     if pair:
         lines.append(f"正：run {pair[0]['run']}，負：run {pair[1]['run']}" if pair[0]["run"] != pair[1]["run"] else f"run {pair[0]['run']}：正、負各一半")
         lines += _warn(pair)
@@ -650,7 +771,10 @@ def ic_trace(fig, items, p):
     lines += [f"run {'、'.join(dict.fromkeys(who))} 不隨磁場變的橫線，沒有描：{say}" for say, who in bands.items()]      # 每個溫度的橫線常常在同一個地方：寫成一行
     for q in parts:
         if q["Rs"] and "v" in want:
-            lines.append(f"run {q['run']}：超導的時候也有 {q['Rs']:.3g} Ω（線路串聯的電阻），照原始的 V 描之前先扣掉")
+            far = q["g"] >= 0.8 * q["g"][-1]                                 # 一開始的斜率和最大電流那裡差不多 = 從頭到尾都有電阻，不是線路的
+            rest = float(np.nanmedian(_slopes_at(q["g"], q["V"], far))) if far.sum() >= 6 else np.inf
+            lines.append(f"run {q['run']}：從 I = 0 開始就有 {q['Rs']:.3g} Ω，和大電流時一樣：這個溫度大部分的磁場已經不超導，或 Ic 小到看不出來" if q["Rs"] > 0.6 * rest else
+                         f"run {q['run']}：超導的時候也有 {q['Rs']:.3g} Ω（線路串聯的電阻），照原始的 V 描之前先扣掉")
     for kind in want:
         lines.append("")
         lines.append(f"{KINDS[kind]}：" if not many or any(np.isfinite(q[kind]).sum() <= 0.5 * len(q[kind]) or q["moved_" + kind] or q["off_" + kind] for q in parts)
@@ -716,7 +840,98 @@ def _eta_panel(ax, pairs, names, cols, kind, ss, fs, slab, unit):
 AB_MIN = 4           # 理論線：幾個溫度以上才擬合（兩個參數，三個點什麼都疊得起來）
 
 
-def _theory(ax, groups, xs, top, sides, fs, unit, which=THEORY[0]):
+def _slopes_at(g, V, cols):
+    """每一列在 cols 那幾格的斜率。"""
+    from ..core.icfit import _row_slopes
+    use = np.isfinite(V) & cols[None, :]
+    r = _row_slopes(g, V, use)[0]
+    return r if len(r) else np.array([np.inf])
+
+
+def normal_R(groups, kind):
+    """每一張各找一次接面的 R_N → dict(R 中位數, lo, hi, n = 幾張, of = 共幾張, top 用到的最大電流, drift) 或 None。橫線（引線、接點的轉變）以上不用。"""
+    from ..core import icfit as F
+    got, qs = [], [q for g in groups for q in g if q is not None]
+    for q in qs:
+        y = np.where(np.isfinite(q[kind]), q[kind], q["v" if kind == "d" else "d"])
+        if not np.isfinite(y).any():
+            continue
+        x = q["gm"] if q["lock"] else q["g"]
+        wall = [a for a, _b in q["bands"] if a > np.nanmin(y)]
+        stop = min(wall) - 3 * float(np.median(np.diff(x))) if wall else np.inf
+        r = F.normal_resistance(x, q["D"] if q["lock"] else q["V"], y, stop, q["Rs"], q["lock"])
+        if r is not None:
+            got.append(dict(r, wall=bool(wall)))
+    if not got:
+        return None
+    R = np.array([r["R"] for r in got])
+    lo, hi = np.percentile(R, [16, 84]) if len(R) > 2 else (R.min(), R.max())
+    return dict(R=float(np.median(R)), lo=float(lo), hi=float(hi), n=len(R), of=len(qs), top=max(r["top"] for r in got),
+                drift=float(np.median([r["drift"] for r in got])), wall=any(r["wall"] for r in got))
+
+
+def _sizes(fits, groups, kind, rn, gap):
+    """Ic(0)·R_N 有多大（mV）、是那一種接面上限的幾倍 → (一行說明, {模型: (mV, 幾倍, Δ meV)}, R_N 不可靠的理由 [字…])。"""
+    from ..core import icfit as F
+    mine, D = to_float(rn), to_float(gap)
+    auto = None if mine else normal_R(groups, kind)
+    if not mine and auto is None:
+        wall = any(q is not None and q["bands"] for g in groups for q in g)
+        return ("大小（Ic·R_N）沒有比：找不到 R_N。要有電流到 Ic 的 2.5 倍以上的地方" + ("（橫線以上是引線的轉變，不用）" if wall else "") + "；可以在參數區自己填「接面的 R_N」", {}, [])
+    R, out, bad = mine or auto["R"], {}, []
+    for f in fits:
+        if f["model"] in F.JJ_ICRN:
+            d = D or 1.764 * F.K_MEV * f["Tc"]
+            mV = 1e3 * R * float(np.mean(f["amp"]))
+            out[f["model"]] = (mV, mV / (F.JJ_ICRN[f["model"]] * d), d)
+    d0 = D or 1.764 * F.K_MEV * fits[0]["Tc"]
+    if auto:
+        if abs(auto["drift"]) > 0.1:
+            bad.append(f"斜率到最大的電流還在變（後半段{'大' if auto['drift'] > 0 else '小'} {100 * abs(auto['drift']):.0f} %）")
+        if 1e3 * auto["top"] * R < 2 * d0:
+            bad.append(f"電壓只到 {1e3 * auto['top'] * R:.3g} mV，還沒超過 2Δ/e（{2 * d0:.3g} mV），可能是能隙裡面的電阻")
+    say = f"大小：R_N = {R:.4g} Ω（" + ("你填的" if mine else f"自動，{auto['n']} / {auto['of']} 張找得到" + (f"，{auto['lo']:.4g}～{auto['hi']:.4g}" if auto["n"] > 1 else "") + ("，只用橫線以下" if auto["wall"] else ""))
+    say += f"）、Δ(0) = {d0:.3g} meV（{'你填的' if D else '1.764 k·Tc'}）"
+    return say, out, bad
+
+
+def _judge(fits, best, steps, big, sizes, shaky, known):
+    """形狀＋大小 → (幾句話, 結果卡)。大小只能用來「排除」：超過那一種的上限就不是它；比上限小很常見（界面、雜訊），排除不了誰。known：Δ 是使用者填的。"""
+    from ..core import icfit as F
+    name = lambda m: f"{m}（{F.JJ[m]}）"      # noqa: E731
+    same, by = [f["model"] for f in fits if f["same"]], {f["model"]: f for f in fits}
+    ratio = {m: v[1] for m, v in sizes.items()}
+    over = [m for m in same if ratio.get(m, 0) > F.JJ_OVER[known] and not shaky]
+    left = [m for m in same if m not in over]
+    if best["rms"] > max(0.05, 1.5 * max(steps) / big):
+        return [f"  = 每一種都不太合（最合的也差 {100 * best['rms']:.0f} %）：低溫的 Ic 被加熱或雜訊壓小、溫度沒有等穩、接面不均勻時會這樣"], ("像哪種接面", "都不太合")
+    if len(same) == 1:
+        say = f"  = 形狀最像 {name(same[0])}" + (f"，T₀ = {best['T0']:.3g} K（E_Th ≈ {best['T0'] * 541.4:.3g} μeV）" if best["T0"] else "")
+    else:
+        say = f"  = 形狀分不出來：{'、'.join(same)} 都合得起來"
+    tail = "溫度多量幾個、量到 0.95 Tc，每一步電流小一點，才分得開"
+    gone = "、".join(f"{m} 上限的 {ratio[m]:.2g} 倍" for m in over)
+    if over and not left:
+        return [say + f"；可是大小是{gone}，不可能這麼大：R_N 裡有引線的電阻、Δ 比填的大，或不是這幾種"], ("像哪種接面", f"{'／'.join(same)} 的形狀，大小不合")
+    pick = by[left[0]]
+    if over:
+        say += f"；大小是{gone}，超過了 → 剩 {'、'.join(name(m) for m in left)}"
+    elif len(same) > 1:
+        say += "。" + tail
+    if len(left) == 1:
+        card = f"{name(left[0])}，Tc {pick['Tc']:.3g} K"
+    else:
+        card = f"分不出 {'／'.join(left)}"
+    out = [say]
+    small = [ratio[m] for m in left if m in ratio]
+    if small and not over and min(small) >= 0.5 and not shaky and len(left) == 1:
+        out[0] += f"；大小是它上限的 {small[0]:.2g} 倍，也說得通"
+    if small and max(small) < 0.5 and not shaky:
+        out.append(f"  大小只有上限的 {max(small):.2g} 倍以下：界面不乾淨、雜訊或加熱讓切換電流變小時常見，排除不了哪一種")
+    return out, ("像哪種接面", card)
+
+
+def _theory(ax, groups, xs, top, sides, fs, unit, which=THEORY[0], kind="d", rn="", gap=""):
     """「最大的 Ic 對溫度」那張加畫接面的理論線（v2.169.0）：Ic⁺、|Ic⁻| 一起擬合（同一個接面：Tc 共用、大小各自），
     穿隧 AB、短接面 KO-1／KO-2、長接面 SNS 都比，畫最合的（或指定的）那一種 → (文字, ⇩ CSV 的表, 結果卡)。"""
     from ..core import icfit as F
@@ -746,28 +961,25 @@ def _theory(ax, groups, xs, top, sides, fs, unit, which=THEORY[0]):
                 label=f"{shown['model']}（Tc {shown['Tc']:.3g} K）" if k == 0 else "_nolegend_")
     ax.set_ylim(0, 1.06 * max(float(np.max(ln.get_ydata()[np.isfinite(ln.get_ydata())], initial=0.0)) for ln in ax.get_lines()))      # 理論線到 T = 0 比量到的高
     ax.legend(fontsize=7)
-    head = ["", "Tc (K)", "可能的範圍", *[f"{n}(0)" for _s, n, _T, _y in data], "平均差", ""]
+    told, sizes, shaky = _sizes(fits, groups, kind, rn, gap)
+    head = ["", "Tc (K)", "可能的範圍", *[f"{n}(0)" for _s, n, _T, _y in data], "平均差", "", *(["Ic(0)·R_N", "上限的幾倍"] if sizes else [])]
     grid = [head]
     for f in fits:
-        zero = [F.jj_zero(f, k) for k in range(len(data))]
+        zero, size = [F.jj_zero(f, k) for k in range(len(data))], sizes.get(f["model"])
         grid.append([f"{f['model']} {F.JJ[f['model']]}", f"{f['Tc']:.3g}", f"{f['lo']:.3g}～{f['hi']:.3g}" if np.isfinite(f["hi"]) else f"{f['lo']:.3g} 以上",
                      *["—" if z is None else f"{z / fs:.4g}" for z in zero], f"{100 * f['rms']:.1f} %",
-                     "" if alone else "最合" if f is best else "一樣合" if f["same"] else "不合"])
+                     "" if alone else "最合" if f is best else "一樣合" if f["same"] else "不合",
+                     *([f"{size[0]:.3g} mV", f"{size[1]:.2g}"] if size else ["—", "—"] if sizes else [])])
     who = "、".join(n for _s, n, _T, _y in data)
     say = ["", f"最大的 Ic 對溫度，和接面的理論線比（{who}" + ("一起擬合，Tc 共用" if len(data) > 1 else "") + f"；電流 {unit}）："] + ["  " + t for t in text_table(grid)]
-    same = [f["model"] for f in fits if f["same"]]
+    say.append("  " + told)
+    say += [f"  ⚠ R_N 不太可靠：{'；'.join(shaky)}。只當參考，不拿來排除"] if shaky else []
     if alone:
         say.append("  溫度還太少，只畫穿隧（AB）的；五個溫度以上、正負都有，才比得出像哪一種接面")
         card = ("Tc（AB）", f"{best['Tc']:.3g} K")
-    elif best["rms"] > max(0.05, 1.5 * max(steps) / big):
-        say.append(f"  = 每一種都不太合（最合的也差 {100 * best['rms']:.0f} %）：低溫的 Ic 被加熱或雜訊壓小、溫度沒有等穩、接面不均勻時會這樣")
-        card = ("像哪種接面", "都不太合")
-    elif len(same) == 1:
-        say.append(f"  = 形狀最像 {best['model']}（{F.JJ[best['model']]}）" + (f"，T₀ = {best['T0']:.3g} K（E_Th ≈ {best['T0'] * 541.4:.3g} μeV）" if best["T0"] else ""))
-        card = ("像哪種接面", f"{best['model']}（{F.JJ[best['model']]}），Tc {best['Tc']:.3g} K")
     else:
-        say.append(f"  = 分不出來：{'、'.join(same)} 都合得起來。溫度多量幾個、量到 0.95 Tc，每一步電流小一點，才分得開")
-        card = ("像哪種接面", f"分不出 {'／'.join(same)}")
+        more, card = _judge(fits, best, steps, big, sizes, shaky, bool(to_float(gap)))
+        say += more
     if not alone and "SNS" not in by:
         say.append("  長接面（SNS）多一個參數，要五個溫度以上才比")
     if best["hi"] > 1.15 * best["lo"]:
@@ -776,9 +988,9 @@ def _theory(ax, groups, xs, top, sides, fs, unit, which=THEORY[0]):
     x = np.linspace(0, max(f["Tc"] for f in fits), 201)[1:]
     curves = [F.jj_value(f, k, x) / fs for f in fits for k in range(len(data))]
     return say, {"Ic_theory": (["T (K)"] + [f"{n} {f['model']} ({un})" for f in fits for n in names], [[float(t), *(float(c[i]) for c in curves)] for i, t in enumerate(x)]),
-                 "Ic_theory_fit": (["model", "Tc (K)", "Tc low", "Tc high", "T0 (K)", *[f"{n} at 0 K ({un})" for n in names], "rms (% of max)", "dAICc"],
+                 "Ic_theory_fit": (["model", "Tc (K)", "Tc low", "Tc high", "T0 (K)", *[f"{n} at 0 K ({un})" for n in names], "rms (% of max)", "dAICc", "Ic(0)*R_N (mV)", "x upper limit"],
                                    [[f["model"], f["Tc"], f["lo"], f["hi"], f["T0"] if f["T0"] else np.nan,
-                                     *[np.nan if F.jj_zero(f, k) is None else F.jj_zero(f, k) / fs for k in range(len(data))], 100 * f["rms"], f["d"]] for f in fits])}, [card]
+                                     *[np.nan if F.jj_zero(f, k) is None else F.jj_zero(f, k) / fs for k in range(len(data))], 100 * f["rms"], f["d"], *(sizes.get(f["model"], (np.nan, np.nan))[:2])] for f in fits])}, [card]
 
 
 def _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu, unit, theory=None):
@@ -823,16 +1035,16 @@ def _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu
             row += [f"{w['d'] / fs:+.4g}（{w['B'] / ss:.3g}、{w['eta']:+.0f} %）" if w else "" for w in ws]
             half = 0.5 * max(float(np.median(np.diff(q["g"]))) for q in g if q is not None)              # 差不到半格：寫「< 半格」，不寫 4e-16 這種
             gap = lambda v, half=half: f"{v / fs:.3g}" if v >= half else f"< {half / fs:.2g}"      # noqa: E731
-            row += [f"{fl['B0'] / ss:.3g}", (f"{gap(fl['same'])} → " if np.isfinite(fl["same"]) else "") + gap(fl["med"])] if fl else ["", ""]
+            row += [" ± ".join(pm(fl["raw"] / ss, fl["err"] / ss)[:2]), (f"{gap(fl['same'])} → " if np.isfinite(fl["same"]) else "") + gap(fl["med"])] if fl else ["", ""]
         grid.append(row)
         rows.append([xs[i], runs, top[1][i] / fs, top[-1][i] / fs] + [v for w in ws for v in ((w["d"] / fs, w["B"] / ss, w["eta"]) if w else (np.nan,) * 3)]
-                    + [fl["B0"] / ss if fl else np.nan])
+                    + ([fl["raw"] / ss, fl["err"] / ss] if fl else [np.nan] * 2))
     lines = [f"{len(groups)} 組（{names[0]} ~ {names[-1]}），{KINDS[main]}（電流 {unit}、磁場 {bu}）："] + ["  " + t for t in text_table(grid)]
-    say, extra, told = _theory(ax, groups, xs, top, sides, fs, unit, theory) if theory and xlab == "T (K)" else ([], {}, [])
+    say, extra, told = _theory(ax, groups, xs, top, sides, fs, unit, kind=main, **theory) if theory and xlab == "T (K)" else ([], {}, [])
     lines += say
     un = unit.replace("μ", "u")
     table = ([xlab, "runs", f"Ic+ max ({un})", f"|Ic-| max ({un})"] + [h for c in ("largest +", "largest -") for h in (f"{c}(Ic+ - |Ic-|) ({un})", f"at {bn} ({bu})", "eta (%)")]
-             + [f"flip centre B0 ({bu})"], rows)
+             + [f"flip centre B0 ({bu})", f"B0 error ({bu})"], rows)
     cards = told or [("疊了", f"{len(groups)} 組")]
     for side, lab in ((1, "Ic⁺ 最大"), (-1, "|Ic⁻| 最大")):
         ok = np.flatnonzero(np.isfinite(top[side]))
@@ -894,13 +1106,13 @@ def _compare(pair, kind, fl, ss, fs, bn, bu, unit):
     lines = [f"  同一個磁場：差最多 {w['d'] / fs:+.4g} {unit}（{bn} = {w['B'] / ss:.3g} {bu}，Ic⁺ {a[kind][w['j']] / fs:.4g}、|Ic⁻| {w['here'] / fs:.4g}），η = {w['eta']:+.0f} %"]
     cards = [("差最多", f"{w['d'] / fs:+.4g} {unit}"), ("η", f"{w['eta']:+.0f} %")]
     if fl:
-        b0 = f"{fl['B0'] / ss:.3g} {bu}"
+        b0 = " ± ".join(pm(fl["raw"] / ss, fl["err"] / ss)[:2]) + f" {bu}"
         med = f"{fl['med'] / fs:.3g} {unit}" if fl["med"] >= 0.5 * step else f"不到半個電流點（{0.5 * step / fs:.3g} {unit}）"
         lines.append(f"  把負電流的磁場反過來（中心 B₀ = {b0}）：差的中位數 {fl['same'] / fs:.3g} {unit} → {med}（{fl['n']} 個磁場）")
         if np.isfinite(fl["same"]) and fl["same"] <= 1.5 * step:
             lines.append("  = 不反過來就差不到兩個電流點：看不出正負不對稱")
         elif fl["med"] <= max(0.35 * fl["same"], 2.0 * step) and fl["med"] < fl["same"]:
-            lines.append("  = 反過來就疊得起來：正負不一樣是跟著磁場走的（Ic⁺(B) ≈ |Ic⁻|(−B)），中心就是真正的零磁場")
+            lines.append("  = 反過來就疊得起來：正負不一樣是跟著磁場走的（Ic⁺(B) ≈ |Ic⁻|(−B)），中心大約就是真正的零磁場（假設正負反過來一樣）")
         else:
             lines.append("  = 反過來還是疊不起來：不全是磁場造成的（兩張之間溫度或磁通飄了、發熱，或樣品本身不對稱）")
         cards += [("磁場反過來差", f"{fl['med'] / fs:.3g} {unit}" if fl["med"] >= 0.5 * step else f"< {0.5 * step / fs:.3g} {unit}"), ("中心 B₀", b0)]
@@ -909,13 +1121,15 @@ def _compare(pair, kind, fl, ss, fs, bn, bu, unit):
 
 def _tables(parts, want, pair, flips, v0):
     """⇩ CSV：每一筆一張表（單位和圖上一樣）；正負一對的再多一張並排的。"""
+    from ._common import before_label
     ss, fs = v0.s_scale or 1.0, v0.f_scale or 1.0
     bl, un = M.plain(v0.s_label), v0.f_label.partition("(")[2].rstrip(")").replace("μ", "u")
     names = {"d": f"dV/dI peak ({un})", "v": f"V onset ({un})"}
     out = {}
     for q in parts:
-        rows = [[q["B"][j] / ss] + [q[k][j] / fs for k in want] for j in range(len(q["B"]))]
-        out[f"Ic_{'plus' if q['side'] > 0 else 'minus'}_run{q['run']}"] = ([bl] + [("Ic+ " if q["side"] > 0 else "|Ic-| ") + names[k] for k in want], rows)
+        z = q.get("zero")                                                   # 磁場軸移過：最後多一欄移之前（記錄的）磁場
+        rows = [[q["B"][j] / ss] + [q[k][j] / fs for k in want] + ([] if z is None else [(q["B"][j] + z) / ss]) for j in range(len(q["B"]))]
+        out[f"Ic_{'plus' if q['side'] > 0 else 'minus'}_run{q['run']}"] = ([bl] + [("Ic+ " if q["side"] > 0 else "|Ic-| ") + names[k] for k in want] + ([] if z is None else [before_label(v0)]), rows)
     if pair:
         a, b = pair
         head, cols = [bl], [a["B"] / ss]
@@ -925,6 +1139,9 @@ def _tables(parts, want, pair, flips, v0):
             if flips.get(k):
                 head.append(f"|Ic-| flipped B {names[k]}")
                 cols.append(flips[k]["curve"] / fs)
+        if "zero" in a:
+            head.append(before_label(v0))
+            cols.append((a["B"] + a["zero"]) / ss)
         out = {"Ic": (head, [list(r) for r in zip(*cols)]), **out}
     return out
 

@@ -227,6 +227,57 @@ def jj_compare(sides, step=0.0, models=tuple(JJ)):
     return out
 
 
+# ---- 大小：Ic·R_N（v2.170.0）。形狀分不出來時看這個：每一種在 T = 0 都有上限（JJ_ICRN × Δ/e），超過就不是那一種 ----
+K_MEV = 0.0861733                 # k_B（meV/K）
+JJ_OVER = (1.3, 1.15)             # 超過上限幾倍才說「不是」：Δ 是由 Tc 換算的（強耦合時 Δ/kTc 可以比 1.764 大到約 1.3 倍）、Δ 是自己填的（只剩 R_N 的誤差）
+
+
+def _weighted_median(x, w):
+    o = np.argsort(x)
+    c = np.cumsum(w[o])
+    return float(x[o][int(np.searchsorted(c, 0.5 * c[-1]))])
+
+
+def _row_slopes(g, V, use):
+    """每一列只看 use 的那幾點，擬合直線 → (斜率, 份量)；不到 6 點的列不算。"""
+    n = use.sum(axis=1)
+    x, y = np.where(use, g[None, :], 0.0), np.where(use, V, 0.0)
+    m = np.maximum(n, 1)
+    dx = np.where(use, g[None, :] - (x.sum(axis=1) / m)[:, None], 0.0)
+    sxx = (dx * dx).sum(axis=1)
+    ok = (n >= 6) & (sxx > 0)
+    return ((dx * y).sum(axis=1) / np.where(ok, sxx, 1.0))[ok], sxx[ok]
+
+
+def normal_resistance(g, V, Ic, stop=np.inf, Rs=0.0, lock=False):
+    """從一張 IV 對磁場的圖找接面的正常態電阻：電流是那個磁場的 Ic 好幾倍的地方，V 對 I 是直線，斜率就是 R_N（Ic 被磁場壓小的那幾條最好用）。
+    g 電流格點、V[磁場, 電流]（lock = 量到的本身就是 dV/dI）、Ic 每個磁場一個（NaN = 不知道）；stop：到這個電流為止（再上去是引線、接點自己的轉變）；
+    Rs：線路串聯的電阻。用直線擬合不用逐點微分：電壓解析度粗的時候逐點微分只有幾個值。
+    → dict(R, far = 用了 Ic 的幾倍以上, drift = 後半段比前半段大幾成, top = 用到多大的電流, n) 或 None（沒有夠大的電流）。"""
+    g, V, Ic = np.asarray(g, float), np.asarray(V, float), np.asarray(Ic, float)
+    ok = np.isfinite(Ic) & (Ic > 0)
+    for far in (4.0, 3.0, 2.5):
+        use = ok[:, None] & (g[None, :] >= far * np.where(ok, Ic, np.inf)[:, None]) & (g[None, :] <= stop) & np.isfinite(V)
+        if (use.sum(axis=1) >= 6).sum() >= 3 and use.sum() >= 40:
+            break
+    else:
+        return None
+
+    def slope(u):
+        if lock:
+            return float(np.median(V[u])) if u.sum() >= 12 else None
+        r, w = _row_slopes(g, V, u)
+        return _weighted_median(r, w) if len(r) else None
+    R = slope(use)
+    first = np.where(use.any(axis=1), use.argmax(axis=1), 0)                      # 前半段、後半段的斜率要一樣，才是真的到了正常態
+    half = (first + use.sum(axis=1) // 2)[:, None] > np.arange(len(g))[None, :]
+    a, b = slope(use & half), slope(use & ~half)
+    R = R - (0.0 if lock else Rs)
+    if not R > 0:
+        return None
+    return dict(R=R, far=far, drift=(b - a) / R if a is not None and b is not None else 0.0, top=float(g[use.any(axis=0)].max()), n=int(use.sum()))
+
+
 FILM_MODELS = ["AB (Tc bracketed)", "AB (free Tc)", "KO (Tc bracketed)",
                "GL depairing (Tc bracketed)", "KL dirty limit (Tc bracketed)"]
 SNS_MODELS = ["Diffusive SNS (free Tc)", "Diffusive SNS (shared Tc)",

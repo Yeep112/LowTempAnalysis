@@ -2252,7 +2252,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                               tuple(int(w.winfo_reqheight()) for w in getattr(self, "_list_tail", ())), T.PX)
             if getattr(self, "_fit_sig", None) == sig(pos):
                 return None
-            self.tree.configure(height=max(3, min(n or self.LIST_FIT_MAX, self.LIST_FIT_MAX)))
+            self._list_rows(max(3, min(n or self.LIST_FIT_MAX, self.LIST_FIT_MAX)))
             fitted = getattr(self, "_mid_fitted", None)
             if fitted is None or abs(pos - fitted) > 3:      # 現在的位置就是原本的（不是上次縮的）
                 self._mid_base = pos
@@ -2272,18 +2272,23 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         except (tk.TclError, TypeError, ValueError):
             return None
 
+    def _list_rows(self, rows):
+        """清單畫幾列；一樣就不動（v2.170.0：設成一樣的值 Tk 也會把整個畫面重排一次）。"""
+        if int(self.tree.cget("height")) != int(rows):
+            self.tree.configure(height=int(rows))
+
     def _fit_rows(self, pane):
         """v2.164.0：清單下面的描述、「全選 清除…」那兩排不要只露出一半：少畫一兩列讓它們放得下（至少留 LIST_MIN_ROWS 列，
         放不下那麼多的照舊）。pane = 清單那一塊的高度。"""
         data = self._mid_panes[0]
-        self.tree.configure(height=max(3, min(len(self.tree.get_children()) or self.LIST_FIT_MAX, self.LIST_FIT_MAX)))
+        self._list_rows(max(3, min(len(self.tree.get_children()) or self.LIST_FIT_MAX, self.LIST_FIT_MAX)))
         data.update_idletasks()
         over = int(data.winfo_reqheight()) - int(pane)
         if over > 0:
             row_h = int(ttk.Style().lookup("Treeview", "rowheight") or T.px(22))
             rows = int(self.tree.cget("height")) - -(-over // max(row_h, 1))
             if rows >= self.LIST_MIN_ROWS:
-                self.tree.configure(height=rows)
+                self._list_rows(rows)
         data.update_idletasks()
         if abs(int(self._mid_paned.get_sash(0) or 0) - int(pane)) > 1:      # 清單的高度變了，分隔線會自己跟著跑：放回去
             self._mid_paned.set_sash(0, int(pane))
@@ -4424,13 +4429,34 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return False
         return all(abs(a - b) < 1e-6 for ax in prim for a, b in zip(ax.get_position(original=True).bounds, ax.get_subplotspec().get_position(fig).bounds))
 
-    def _grow_plot(self):
-        """排不下 → 圖高一點、往下捲（v2.144.0）；記住這種圖在這個寬度要多高，下次直接用。"""
+    FLAT_PX, FLAT_WANT = 90, 125           # 座標軸矮到這樣就看不出東西；加高到最矮的那張有這麼高（再乘螢幕縮放）
+
+    def _flat_need(self):
+        """小視窗、好幾張圖：有一張被壓得太扁 → 整張圖要多高它才看得清楚；不用加高 → 0（v2.170.0：1600×860 時「描出隨磁場變的 Ic」只剩 63 px 高）。
+        多出來的高度照每一列現在的高度分（標題、軸名稱那些不會跟著變），所以看它在自己那一欄佔幾成。"""
+        if self._fixed_size() or self.layout_now() == ST.LAYOUTS[2]:
+            return 0
+        box = [ax.bbox for ax in self._primary_axes() if getattr(ax, "name", "") != "3d" and ax.get_label() != "<colorbar>"]
+        if len(box) < 2:
+            return 0
+        low = min(box, key=lambda b: b.height)
+        if low.height >= T.px(self.FLAT_PX):
+            return 0
+        rows = {}
+        for b in box:                                        # 同一欄、每一列一個（左右 Y 軸疊在同一個位置的只算一次）
+            if min(b.x1, low.x1) - max(b.x0, low.x0) > 0.3 * min(b.width, low.width):
+                rows[round(b.y0)] = max(rows.get(round(b.y0), 0), b.height)
+        share = max(low.height, 1.0) / max(sum(rows.values()), 1.0)
+        share = max(share, 0.5 / len(rows))                  # 快要沒有高度的時候比例不準
+        return int(self.fig.bbox.height + (T.px(self.FLAT_WANT) - low.height) / share)
+
+    def _grow_plot(self, want=0):
+        """排不下 → 圖高一點、往下捲（v2.144.0）；記住這種圖在這個寬度要多高，下次直接用。want：知道要多高就直接加到那麼高（_flat_need）。"""
         self._grow_job = None
         if self._dead or self._fixed_size() or self.layout_now() == ST.LAYOUTS[2]:
             return
         h, key, memo = float(self.fig.bbox.height), self._need_key(), self.__dict__.setdefault("_need_more", {})
-        top = 2 * max(int(self.plot_host.winfo_height()), T.px(600))
+        top = (3 if want else 2) * max(int(self.plot_host.winfo_height()), T.px(600))
         if key is None or memo.get(key, 0) >= top:           # 加高也排不下（不是高度的問題）：到此為止，不要一直重畫
             return
         if len(memo) > 60:
@@ -4439,14 +4465,20 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._grow_wait = True
             self._plot_need = self._panel_need()
             self._layout_plot()
-            self.root.after(120, lambda: None if self._dead else (self._relayout_next(), self.canvas.draw_idle()))
+            self._grow_job = self.root.after(120, self._grow_again)
             return
         self._grow_wait = False
-        memo[key] = min(int(max(h, memo.get(key, 0)) * 1.25) + 1, top)
+        memo[key] = min(max(int(want), int(memo.get(key, 0) * 1.05) + 1) if want else int(max(h, memo.get(key, 0)) * 1.25) + 1, top)
         self._plot_need = self._panel_need()
         self._layout_plot()
         self._relayout_next()
         self.canvas.draw_idle()
+
+    def _grow_again(self):
+        self._grow_job = None
+        if not self._dead:
+            self._relayout_next()
+            self.canvas.draw_idle()
 
     def _on_draw_event(self, event):
         if getattr(event, "canvas", None) is self.canvas:
@@ -4457,9 +4489,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if getattr(self, "_freeze_after_draw", False) and getattr(event, "canvas", None) is self.canvas:
             self._freeze_after_draw = False
             try:
-                if self._layout_failed():
+                failed = self._layout_failed()
+                flat = 0 if failed else self._flat_need()
+                if failed or flat > self.fig.bbox.height + 4:       # 排不下、或有一張被壓扁了（v2.170.0）：加高、往下捲。放在 _freeze_layout 前面：量測電腦的 matplotlib 3.5 沒有那個模組，會直接跳到最下面
                     if self.__dict__.get("_grow_job") is None:
-                        self._grow_job = self.root.after(30, self._grow_plot)
+                        self._grow_job = self.root.after(30, self._grow_plot) if failed else self.root.after(1, lambda: self._grow_plot(flat))
                     self._freeze_layout()
                     return
                 self._freeze_layout()
@@ -10832,6 +10866,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if missing:
             self._load_then_plot(missing)
             return
+        job = getattr(self, "_fitlist_job", None)
+        if job is not None:                            # v2.170.0：清單的高度先排好再畫圖，不要圖畫完清單才跳一下
+            self.root.after_cancel(job)
+            self._fit_list()
         try:
             items = self._items()
         except MemoryError:

@@ -1309,9 +1309,9 @@ class RunsMixin:
         if event is None:                                  # 程式自己選的（一鍵、← →）：Tk 等一下還會再送一次同樣的選取事件
             self._sel_echo = (now, time.monotonic())
         elif was is not None:
+            if was[0] == now and time.monotonic() - was[1] < 1.0:
+                return                                     # 就是那一次：不理，不然會被當成連續點選、多等 0.15 秒才畫（v2.168.0）。換 1D ↔ 2D 時會送兩次（取消舊的、選新的），所以先不清掉（v2.170.0）
             self._sel_echo = None
-            if was[0] == now and time.monotonic() - was[1] < 0.5:
-                return                                     # 就是那一次：不理，不然會被當成連續點選、多等 0.15 秒才畫（v2.168.0）
         self._show_desc(None)
         self._close_save_win()
         cur = set(self.tree.selection())
