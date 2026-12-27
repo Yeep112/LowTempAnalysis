@@ -5966,32 +5966,31 @@ def _sample_zoo(seed=5):
 
 
 def check_undefined_names():
-    """v2.177.0：每一支程式的函式裡用到的名字都要有定義（刪掉一個函式、忘了 import，只有剛好走到那一行才會出錯）。看編譯好的程式碼，不用執行。"""
+    """v2.177.0：每一支程式的函式裡用到的名字都要有定義（刪掉一個函式、忘了 import，只有剛好走到那一行才會出錯）。只看原始碼，不執行。"""
     import builtins
-    import dis
+    import symtable
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     known, bad, n = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__path__", "__package__", "__spec__", "__builtins__", "__class__", "__annotations__"}, [], 0
 
-    def walk(code):
-        yield code
-        for c in code.co_consts:
-            if hasattr(c, "co_code"):
-                yield from walk(c)
+    def walk(table):
+        yield table
+        for t in table.get_children():
+            yield from walk(t)
     for folder, _d, files in os.walk(os.path.join(root, "lta")):
         for f in files:
             if not f.endswith(".py"):
                 continue
             path = os.path.join(folder, f)
             with open(path, encoding="utf-8") as h:
-                top = compile(h.read(), path, "exec")
-            codes = [(c, list(dis.get_instructions(c))) for c in walk(top)]
-            if any(q.argval == "*" or q.opname == "IMPORT_STAR" for q in codes[0][1]):
+                src = h.read()
+            if re.search(r"^from .+ import \*", src, re.M):
                 continue
-            have = known | {q.argval for q in codes[0][1] if q.opname in ("STORE_NAME", "STORE_GLOBAL")} | {q.argval for _c, ins in codes for q in ins if q.opname == "STORE_GLOBAL"}
-            for c, ins in codes[1:]:
-                own = {q.argval for q in ins if q.opname == "STORE_NAME"}      # class 裡面的
-                bad += [f"{os.path.relpath(path, root)}：{c.co_name} 用到 {q.argval}" for q in ins if q.opname in ("LOAD_GLOBAL", "LOAD_NAME") and q.argval not in have and q.argval not in own]
-            n += len(codes)
+            tables = list(walk(symtable.symtable(src, path, "exec")))
+            have = known | {q.get_name() for q in tables[0].get_symbols() if q.is_assigned() or q.is_imported() or q.is_namespace()} \
+                | {q.get_name() for t in tables[1:] for q in t.get_symbols() if q.is_declared_global() and q.is_assigned()}
+            bad += [f"{os.path.relpath(path, root)}：{t.get_name()} 用到 {q.get_name()}" for t in tables[1:] for q in t.get_symbols()
+                    if q.is_global() and not q.is_local() and q.is_referenced() and q.get_name() not in have]      # 函式剛好叫 top 時，symtable 會把它自己的變數也說成 global
+            n += len(tables)
     assert not bad, sorted(set(bad))[:12]
     return f"{n} 段程式用到的名字都有定義"
 
