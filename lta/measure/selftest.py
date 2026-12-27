@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import shutil
 import sys
 import threading
 import time
@@ -2237,6 +2238,7 @@ def check_pairs():
         os.environ["LTM_FRIDGE_LOG"] = log
 
         def write(rows):
+            shutil.rmtree(log, ignore_errors=True)           # 半夜跑的時候，五小時前是前一天的檔：上一次寫的今天那個檔要先拿掉
             for f in (FL.file_for(log, "CH9", d) for d in {t.date() for t, _v in rows}):
                 os.makedirs(os.path.dirname(f), exist_ok=True)
                 with open(f, "w", encoding="utf-8") as h:

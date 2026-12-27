@@ -480,14 +480,13 @@ class DbMixin:
         glob, per = group_params(a)
         gkeys = {q.key: q for q in glob}
         vals = {}
-        from ..core.registry import migrate_params as _mig
-        params = _mig(params or {}, [a])                  # 舊版結果檔的參數名字 → 現在的
+        from ..core.registry import migrate_store as _mig
+        params = _mig(a.store_key, params or {}, whole=True)      # 舊版結果檔的參數名字 → 現在的；那時還沒有的找法選項 → 照那時的
         for k, v in (params or {}).items():
             q = gkeys.get(k)
             if q is None or isinstance(v, dict):
                 continue
-            if v is None:
-                v = q.default
+            v = q.default if v is None else q.restore(v)       # 選項改過文字的換成現在的
             vals[k] = bool(v) if q.kind == "bool" else ("" if v == "" else str(v) if not isinstance(v, str) else v)
         n = len(vals)
         pkeys = {q.key for q in per}

@@ -426,6 +426,48 @@ def _link(cands, Ts):
     return tracks
 
 
+def _named(found):
+    """兩側各自連好的線 {"neg": [{溫度序號: (位置, 高度)}…], "pos": …}（由外往內）→ [(名稱, ±1, 線)]：兩側照平均位置配對。"""
+    base, out = max(found.values(), key=len), []
+    for side, sg in (("neg", -1), ("pos", 1)):
+        used = set()
+        for t in found[side]:
+            pos0 = np.mean([v[0] for v in t.values()])
+            j = min((a for a in range(len(base)) if a not in used), default=None,
+                    key=lambda a: abs(np.mean([v[0] for v in base[a].values()]) - pos0))
+            if j is not None:
+                used.add(j)
+                out.append((f"{AUTO_NAMES[j]} {'-' if sg < 0 else '+'}", sg, t))
+    return out
+
+
+def _line_order(line):
+    """線的順序：負側由外往內、正側由內往外。"""
+    b, s = line["name"].rsplit(" ", 1)
+    k = AUTO_NAMES.index(b)
+    return k if s == "-" else 2 * len(AUTO_NAMES) - 1 - k
+
+
+def kink_lines(Ts, kinks, width):
+    """每個溫度的轉折（v2.177.0）→ 線。Ts：每一筆的溫度；kinks：[{-1: [(位置 μA, 大小)…], 1: …}]（和 Ts 同順序）；width：找的時候一窗多寬（μA）。
+    → [(線（normalize 過的格式）, {第幾筆: 帶正負號的位置 μA})]；連不起來 → []。連線的方法和 auto_lines 一樣（_link）。"""
+    order = sorted(range(len(Ts)), key=lambda a: Ts[a])
+    need = min(len(Ts), 2 if len(Ts) < 4 else 3)
+    found = {}
+    for side, sg in (("neg", -1), ("pos", 1)):
+        tr = [t for t in _link([kinks[a][sg] for a in order], [Ts[a] for a in order]) if len(t) >= need]
+        tr.sort(key=lambda t: (-len(t), -np.mean([v[1] for v in t.values()])))
+        found[side] = sorted(tr[:len(AUTO_NAMES)], key=lambda t: -t[min(t)][0])
+    if not any(found.values()):
+        return []
+    out = []
+    for name, sg, t in _named(found):
+        at = {order[q]: sg * float(v[0]) for q, v in t.items()}
+        out.append((dict(name=name, side="neg" if sg < 0 else "pos", guess_uA=[[Ts[a], v] for a, v in at.items()], search_uA=float(1.5 * width), min_step=0.1,
+                         window_uA=float(width), max_missing=2, seen=sorted(Ts[a] for a in at)), at))
+    return sorted(out, key=lambda q: _line_order(q[0]))
+
+
 def auto_lines(curves):
     """curves: [(T, I μA, V mV)]。→ (lines（normalize 過的格式）, [每筆的 (x, log)], 說明) 或 lines = []（找不到）。"""
     order = sorted(range(len(curves)), key=lambda a: curves[a][0])
@@ -447,29 +489,17 @@ def auto_lines(curves):
         tr = [t for t in _link(cands, Ts) if len(t) >= need]
         tr.sort(key=lambda t: (-len(t), -np.mean([v[1] for v in t.values()])))
         found[side] = sorted(tr[:3], key=lambda t: -t[min(t)][0])
-    n = max(len(v) for v in found.values())
     # 兩側配對：只有一側有的線也留著；照最低溫的位置由外往內命名
     lines = []
-    if n == 0:
+    if not any(found.values()):
         return [], prof, step
-    base = max(found.values(), key=len)
-    for side, sg in (("neg", -1), ("pos", 1)):
-        used = set()
-        for t in found[side]:
-            pos0 = np.mean([v[0] for v in t.values()])
-            j = min((a for a in range(len(base)) if a not in used), default=None,
-                    key=lambda a: abs(np.mean([v[0] for v in base[a].values()]) - pos0))
-            if j is None:
-                continue
-            used.add(j)
-            w = 2 * np.median([p[3] for p in prof]) * step
-            lines.append(dict(name=f"{AUTO_NAMES[j]} {'-' if sg < 0 else '+'}", side=side,
-                              guess_uA=[[Ts[q], sg * v[0]] for q, v in sorted(t.items())], search_uA=float(1.5 * w),
-                              min_step=float(max(0.1, 0.4 * np.median([v[1] for v in t.values()]))),
-                              window_uA=float(w), max_missing=2, seen=sorted(Ts[q] for q in t)))
-    order_ = {f"{b} {s}": k for k, (b, s) in enumerate([(AUTO_NAMES[0], "-"), (AUTO_NAMES[1], "-"), (AUTO_NAMES[2], "-"),
-                                                       (AUTO_NAMES[2], "+"), (AUTO_NAMES[1], "+"), (AUTO_NAMES[0], "+")])}
-    lines.sort(key=lambda l: order_[l["name"]])
+    w = 2 * np.median([p[3] for p in prof]) * step
+    for name, sg, t in _named(found):
+        lines.append(dict(name=name, side="neg" if sg < 0 else "pos",
+                          guess_uA=[[Ts[q], sg * v[0]] for q, v in sorted(t.items())], search_uA=float(1.5 * w),
+                          min_step=float(max(0.1, 0.4 * np.median([v[1] for v in t.values()]))),
+                          window_uA=float(w), max_missing=2, seen=sorted(Ts[q] for q in t)))
+    lines.sort(key=_line_order)
     return lines, prof, step
 
 

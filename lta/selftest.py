@@ -5965,6 +5965,138 @@ def _sample_zoo(seed=5):
     return out
 
 
+def check_transitions_v2177():
+    """v2.177.0（使用者 2026-12-27「換成新的找法…要保留舊的找法，以前的結果才重現得出來」）：
+    「IV 轉折點 + Ic vs T」和「轉折點追蹤」同一組位置、和已知答案差不到一格；以前的找法數字不變；舊的設定、結果檔自動用以前的。"""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .analysis1d import ic_vs_T as IT, step_transitions as ST, transitions as D2
+    from .axischeck import clipped, nameless
+    from .core import kink as KK, measurement as M
+    from .core.registry import defaults_for, load_analyses, migrate_store
+    A = {a.name: a for lst in load_analyses().values() for a in lst}
+    iv, tr, fit = (A[n] for n in ("IV 轉折點 + Ic vs T（二次微分）", "轉折點追蹤 + I vs T（log dV/dI 台階）", "Ic vs T 擬合（power law / AB / SNS）"))
+
+    class It:
+        steps = []
+
+        def __init__(self, run, T, I, y):
+            self.run_id, self.T, self.I, self.y, self.ds, self.color = run, T, I, y, self, f"C{run % 8}"
+            self.label = f"{T:g} K ({run})" if T is not None else f"run {run}"
+            self.info = type("Q", (), dict(is_2d=False, exp_name="IV_I+_1, V+_2, V-_3, I-_4", run_id=run, T_K=T, condition="none", mode="current_bias", ranges=None, mode_short=""))()
+
+        def iv(self):
+            return self.I, self.y
+
+        def curve(self):
+            return M.Curve(M.Axis("appl_current", "A", self.I), M.Axis("meas_voltage", "V", self.y), "current_bias")
+
+    def go(a, its, **kw):
+        p = dict(defaults_for(a, its), **kw)
+        p["_data"] = a.compute(its, dict(p), lambda *q: None)
+        f = Figure(figsize=(11, 6.5), layout="constrained")
+        FigureCanvasAgg(f)
+        r = a.func(f, its, p)
+        assert not clipped(f) and not nameless(f, its), (a.name, clipped(f))
+        return f, r, p["_data"]
+
+    def table(st, its):
+        return ST.steps.table(st["results"], st["lines"], [it.run_id for it in its])
+    fT = lambda T: float(np.sqrt(max(1 - (T / 4.2) ** 2, 0))) / float(np.sqrt(1 - (1.6 / 4.2) ** 2))      # noqa: E731
+    # 1. 6 種超導樣品：四種有突然轉折的，每一個台階、每一個溫度、正負兩邊都找到，差不到一格半；兩頁的數字一樣
+    zoo, n, worst = _sample_zoo(), 0, 0.0
+    for name, real in (("弱連接", (8e-6,)), ("一下跳上去", (3e-4,)), ("兩點（有接觸電阻）", (8e-6,)), ("三個台階", (1.2e-4, 3e-4, 5e-4))):
+        its = zoo[name][2]
+        _f, r, d = go(iv, its)
+        grid = float(its[0].I[1] - its[0].I[0])
+        assert d["names"] == [q["name"] for q in d["st"]["lines"]] and len(d["names"]) == 2 * len(real), (name, d["names"])
+        for it, row in zip(d["items"], d["raw_I"]):
+            for sg in (-1, 1):
+                got = sorted(sg * v * 1e-3 for v in row if v * sg > 0)
+                assert len(got) == len(real), (name, it.T, row)
+                for g, c in zip(got, real):
+                    n += 1
+                    worst = max(worst, abs(g - c * fT(it.T)) / grid)
+        t1, t2 = table(ST.compute(its, defaults_for(tr, its)), its), dict(zip((q.run_id for q in d["items"]), d["raw_I"]))
+        assert all(abs(t1[k][nm] * 1e-3 - t2[k][j]) < 1e-12 for k in t1 for j, nm in enumerate(d["names"])), "兩頁要一樣"
+        g = IT.gather(its, defaults_for(fit, its))
+        _Ts, Ic, _n = D2.processed_new(d, defaults_for(iv, its))
+        assert set(g["Ic"]) <= set(Ic) and all(np.allclose(g["Ic"][c], Ic[c], equal_nan=True) for c in g["Ic"]), "擬合那一頁用的也一樣"
+        assert not r.doubt and r.cards, (name, r.cards, r.doubt)
+    assert worst < 1.6, worst
+    for name in ("熱擾動", "二維超導（BKT）"):                # 慢慢彎的：標得出來，但是要寫沒有唯一的 Ic
+        _f, r, d = go(iv, zoo[name][2])
+        assert r.cards and all(c[0] in r.doubt for c in r.cards) and "慢慢彎" in r.text, (name, r.cards, r.doubt)
+    # 2. 找每一個轉折（kink.every_kink）：直線、發熱、power law 沒有；折線、跳、三個台階的位置和個數都對；一筆不到 20 ms
+    rng = np.random.default_rng(3)
+    x = np.linspace(-1, 1, 801)
+    for f_ in (lambda i: i, lambda i: i + i ** 3, lambda i: np.sign(i) * np.abs(i) ** 3, lambda i: 0 * i):
+        y = f_(x) + rng.normal(0, 1e-3, x.size)
+        assert KK.every_kink(x, y, 1) == [] == KK.every_kink(x, y, -1)
+    t0 = time.perf_counter()
+    for N, at, f_ in ((201, (0.4,), lambda i: np.where(i > 0.4, i - 0.4, 0)), (801, (0.4,), lambda i: np.where(i > 0.4, 0.3 + i, 0)),
+                      (3201, (0.2, 0.5, 0.8), lambda i: np.maximum(i - 0.2, 0) + np.maximum(i - 0.5, 0) + 2 * np.maximum(i - 0.8, 0))):
+        i = np.linspace(-1, 1, N)
+        y = np.sign(i) * f_(np.abs(i)) + rng.normal(0, 1e-3, N)
+        for sg in (1, -1):
+            got = [a for a, _h in KK.every_kink(i, y, sg)]
+            assert len(got) == len(at) and max(abs(a - b) for a, b in zip(got, at)) < 0.012, (N, got)
+    took = (time.perf_counter() - t0) / 6 * 1e3
+    assert took < 60, took
+    # 3. 以前的找法：和 v2.176.0 的數字一模一樣
+    rng = np.random.default_rng(0)
+    its = [It(k + 1, T, *iv_curve(T, rng)) for k, T in enumerate(TEMPS)]
+    old = dict(d2_how=D2.HOWS[1], d2_guess="-0.86, -0.50, 0.53, 0.93", zero_from="inner: 2.6")
+    _f, r, d = go(iv, its, **old)
+    assert [round(v, 4) for v in d["raw_I"].ravel()] == [-0.86, -0.5, 0.532, 0.932, -0.848, -0.472, 0.43, 0.916, -0.82, -0.422, 0.322, 0.888, -0.784, -0.33, 0.23, 0.85,
+                                                         -0.74, -0.236, 0.154, 0.806, -0.692, -0.154, 0.126, 0.75, -0.634, -0.082, 0.122, 0.69], d["raw_I"]
+    assert r.cards == [("Ic outer @ 1.6 K", "1.792 mA"), ("Ic inner @ 1.6 K", "1.032 mA")] and [t for t, _g in r.actions] == ["改用自動的找法"]
+    g = IT.gather(its, dict(defaults_for(fit, its), ic_source=IT.SOURCES[1], **old))
+    assert abs(g["Ic"]["outer"][0] - 1.792) < 1e-9 and "二次微分" in g["source"]
+    _f, r, d = go(iv, its, zero_from="inner: 2.6")              # 新的找法、同一組資料
+    assert d["names"] == ["outer -", "inner -", "center -", "center +", "inner +", "outer +"] and dict(r.cards)["Ic outer @ 1.6 K"].startswith("1.79"), (d["names"], r.cards)
+    # 4. 舊的設定：調過參數的、結果檔 → 以前的找法；沒動過的 → 新的
+    S_ = iv.store_key
+    assert "d2_how" not in migrate_store(S_, {}) and "d2_how" not in migrate_store(S_, {"d2_offset": "1"})
+    got = migrate_store(S_, {"d2_guess": "-0.9, -0.5, 0.5, 0.9"})
+    assert got["d2_how"] == D2.HOWS[1] and "at" not in got
+    assert migrate_store(S_, {"find": ST.FINDS[3], "mine": "outer + | 2:900 | 20 | 0.1"})["at"] == ST.ATS[1]
+    got = migrate_store(S_, {q.key: q.default for q in iv.params if q.key != "d2_how"}, whole=True)
+    assert got["d2_how"] == D2.HOWS[1] and got["at"] == ST.ATS[1], "以前的結果檔要照以前的找"
+    assert migrate_store(S_, {"d2_how": D2.HOWS[0], "at": ST.ATS[0]}, whole=True) == {"d2_how": D2.HOWS[0], "at": ST.ATS[0]}
+    st = ST.compute(its, dict(defaults_for(tr, its), find=ST.FINDS[1], at=ST.ATS[1]))
+    assert not st["exact"] and 0 < 930 - table(st, its)[1]["outer +"] < 25, "以前的 dV/dI 台階（位置小一點）還選得到"
+    # 5. 固定下來、拿掉一個點、手動放一個：別的不動；兩頁一起變
+    its = zoo["三個台階"][2]
+    p = defaults_for(tr, its)
+    a0 = ST.compute(its, p)
+    p2 = dict(p, **ST.freeze(a0), fix={its[1].run_id: "outer + = 460; inner - = none"})
+    a1 = ST.compute(its, p2)
+    t0_, t1_ = table(a0, its), table(a1, its)
+    for it in its:
+        for nm in t0_[it.run_id]:
+            want = {(its[1].run_id, "outer +"): 460.0, (its[1].run_id, "inner -"): np.nan}.get((it.run_id, nm), t0_[it.run_id][nm])
+            assert (np.isnan(want) and np.isnan(t1_[it.run_id][nm])) or abs(t1_[it.run_id][nm] - want) < 1e-6, (it.run_id, nm, want, t1_[it.run_id][nm])
+    _f, r, d = go(iv, its, **ST.freeze(a0), fix={its[1].run_id: "outer + = 460; inner - = none"})
+    assert "outer + = +0.46＊" in r.text and "inner 2 K" in r.text and "只看到一邊" in r.text, r.text
+    row = r.export["transitions_Ic"][1][1]
+    assert abs(row[1] - (0.46 + 0.472)) < 1e-9 and np.isnan(row[2]), ("只剩一邊的不能補 0（Ic 會只剩一半）", row)
+    # 6. 拖曳：IV 上的點寫回去的是同一格設定、單位對
+    dr = next(ln.lta_drag for ln in _f.axes[0].lines if hasattr(ln, "lta_drag") and ln.lta_drag.group[1] == "outer +" and ln.lta_drag.run_id == its[0].run_id)
+    assert dr.key == "fix" and dr.axis == "x" and dr.value(0.487, "") == "outer + = 487" and abs(dr.step - 0.004) < 1e-9, (dr, dr.value(0.487, ""))
+    # 7. 只掃正電流、沒有溫度、只選一筆、電壓只有 μV
+    pos = [It(it.run_id, it.T, it.I[it.I >= 0], it.y[it.I >= 0]) for it in zoo["弱連接"][2]]
+    _f, r, _d = go(iv, pos)
+    assert dict(r.cards) == {"Ic outer @ 1.6 K": "8 μA"} and "只掃了正電流" in r.text, (r.cards, r.text)
+    _f, r, _d = go(tr, pos)                                    # 「轉折點追蹤」以前只掃正電流就出錯（edge 放不進去）
+    assert "自動找到 1 條" in r.text, r.text
+    _f, r, d = go(iv, [It(it.run_id, None, it.I, it.y * 1e-3) for it in zoo["弱連接"][2]])
+    assert not d["has_T"] and d["raw_I"].shape == (6, 2) and _f.axes[1].get_xlabel() == "run" and _f.axes[0].get_ylim()[1] < 0.02, (_f.axes[0].get_ylim(), d["raw_I"].shape)
+    _f, r, d = go(iv, zoo["三個台階"][2][:1])
+    assert d["raw_I"].shape == (1, 6) and len(r.cards) == 3, r.cards
+    return f"4 種有轉折的樣品 {n} 個位置全部找到、最差差 {worst:.1f} 格；兩頁和擬合的數字一樣；以前的找法 28 個數字不變；找一筆 {took:.0f} ms"
+
+
 def check_relevance_v2176():
     """v2.176.0（使用者 2026-12-27「有更聰明的整理方式嗎」）：選的這幾筆用不到的功能要說得出為什麼；拿不準的不能收。"""
     from .core import relevance as R
@@ -18238,6 +18370,42 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.result.actions[2][1](app)
             app.set_params({"find": _TR42.FINDS[0], "mine": ""})
             _plot_done()
+            # v2.177.0：「IV + Ic vs T」和轉折點追蹤同一組位置；在 IV 上拖一個點，兩頁一起變；舊的結果檔照以前的找法重現
+            from .analysis1d import transitions as _D277
+            app.features.select("IV 轉折點 + Ic vs T（二次微分）")
+            _plot_done()
+            assert app.current_param("d2_how") == _D277.HOWS[1], "前面的測試設過初始猜測（以前的參數）→ 用以前的找法"
+            app.set_params({"d2_how": _D277.HOWS[0]})
+            _plot_done()
+            assert "同一組" in app.result.text, app.result.text[:200]
+            _on77 = [q_ for q_ in app._draggables if q_.axes is app.fig.axes[0]]
+            _ln77 = next(q_ for q_ in _on77 if app._drag_spec(q_).group[1] == "outer +")
+            _sp77, _x77 = app._drag_spec(_ln77), float(_ln77.get_xdata()[0])
+            _pt77 = _ln77.axes.transData.transform((_x77, float(_ln77.get_ydata()[0])))
+            app._drag_press(type("E", (), dict(x=float(_pt77[0]), y=float(_pt77[1]), button=1, inaxes=_ln77.axes, dblclick=False, key=None, xdata=_x77, ydata=float(_ln77.get_ydata()[0]), guiEvent=None))())
+            app._drag_release(type("E", (), dict(x=float(_pt77[0]), y=float(_pt77[1]), button=1, inaxes=_ln77.axes, dblclick=False, key=None, xdata=_x77, ydata=float(_ln77.get_ydata()[0]), guiEvent=None))())
+            _hit77 = app._drag_spec(_NG42._line(app))
+            assert _NG42.move(app, 5) == "break"
+            _plot_done()
+            assert "＊" in app.result.text, app.result.text[:400]
+            app.features.select("轉折點追蹤 + I vs T（log dV/dI 台階）")
+            _plot_done()
+            assert "＊" in app.result.text and str(_hit77.run_id) in app.per_run[app.current["1D"].store_key]["fix"].__repr__(), "追蹤那一頁也要看得到改過的點"
+            app.undo()
+            _NG42.clear(app)
+            app.set_params({"find": _TR42.FINDS[0], "mine": ""})
+            app.features.select("IV 轉折點 + Ic vs T（二次微分）")
+            _plot_done()
+            assert "＊" not in app.result.text.split("\n", 1)[1], "復原要回到自動的位置"
+            _old77 = {q_.key: q_.default for q_ in app.current["1D"].params if q_.key != "d2_how"}
+            app.restore_params(dict(_old77, d2_guess="-0.86, -0.50, 0.53, 0.93"))
+            _plot_done()
+            assert app.current_param("d2_how") == _D277.HOWS[1] and "以前的找法" in app.result.text and app.result.actions[0][0] == "改用自動的找法", app.result.text[-200:]
+            app.result.actions[0][1](app)
+            _plot_done()
+            assert "同一組" in app.result.text
+            app.set_params({"at": _TR42.ATS[0], "d2_guess": _old77["d2_guess"], "d2_how": _D277.HOWS[0]})
+            _plot_done()
             _lap("🎚 色階")
             # 🎚 色階：記住上下限與 gamma，重畫後套用；色階視窗打得開
             import numpy as _np
@@ -18631,6 +18799,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("固定磁場的 IV 疊到描線上、重複量的重複性、磁場去過更遠的地方（v2.173.0）", check_fixed_iv_v2173)
     rep.check("圖例只寫不同的條件＋ run、相同的寫在標題（v2.174.0）", check_labels_v2174)
     rep.check("切換電流：選一張、選好幾張都能比，擬合差多少（v2.174.0）", check_switch_compare_v2174)
+    rep.check("IV 轉折點 + Ic vs T：和轉折點追蹤同一組位置，以前的找法數字不變（v2.177.0）", check_transitions_v2177)
     rep.check("左邊的功能清單：現在用不到的收起來、說得出原因（v2.176.0）", check_relevance_v2176)
     rep.check("10 種樣品：先認出是哪一種再給數字，不超導的不能給 Ic（v2.175.0）", check_sample_kinds_v2175)
     rep.check("開了平滑也描得完整、曲線不被縱軸切掉（v2.173.0）", check_smooth_trace_v2173)

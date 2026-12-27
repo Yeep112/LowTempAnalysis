@@ -304,7 +304,7 @@ def prepare_curve(T, Ic):
     return dict(T=T, Ic=Ic, T_fit=T[nonzero], y_fit=Ic[nonzero], Tc_lo=float(Tc_lo), Tc_hi=float(Tc_hi))
 
 
-def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclude_T=(), extra_zero_T=()):
+def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclude_T=(), extra_zero_T=(), gaps=None):
     """轉折位置 → Ic（notebook Cell 3 的規則）。
 
     Ts          溫度 (K) array
@@ -314,10 +314,20 @@ def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclu
     zero_from   {曲線名稱: T}：T 以上這條曲線的兩個位置強制為 0
     exclude_T   這些溫度整列不使用（NaN）
     extra_zero_T 額外加入的溫度，所有位置 = 0（已知 Ic = 0，用來限制 Tc 上限）
+    gaps        給一個 dict → 只看到一邊、或更高溫還看得到的溫度不補 0、那個溫度的 Ic 留空（v2.177.0：補 0 的話 Ic 只剩一半），
+                並寫進去 {曲線名稱: [溫度…]}；None = notebook 原本的規則（每一個找不到的都補 0）
     回傳 (Ts, positions, Ic)；Ic = {曲線名稱: array}
     """
     Ts = np.asarray(Ts, float)
     pos = {n: np.array(v, float) for n, v in positions.items()}
+    blank = {}
+    for name, plus, minus in curve_defs if gaps is not None else ():
+        if plus in pos and minus in pos:
+            a, b = np.isfinite(pos[plus]), np.isfinite(pos[minus])
+            last = Ts[a | b].max() if (a | b).any() else -np.inf
+            blank[name] = ((a != b) | (~a & ~b & (Ts < last - 1e-9))) & (Ts < (zero_from or {}).get(name, np.inf) - 1e-9)
+            if blank[name].any():
+                gaps[name] = [float(t) for t in Ts[blank[name]]]
     extra = [t for t in extra_zero_T if not np.any(np.isclose(Ts, t))]
     if extra:
         Ts = np.r_[Ts, extra]
@@ -325,6 +335,7 @@ def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclu
     order = np.argsort(Ts, kind="stable")
     Ts = Ts[order]
     pos = {n: v[order] for n, v in pos.items()}
+    blank = {n: np.r_[v, np.zeros(len(extra), bool)][order] for n, v in blank.items()}
     for name, plus, minus in curve_defs:
         for n in (plus, minus):
             if n not in pos:
@@ -350,6 +361,10 @@ def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclu
         out = np.full(len(Ts), np.nan)
         ok = np.isfinite(a) & np.isfinite(b)
         out[ok] = a[ok] - b[ok]
+        if name in blank:
+            out[blank[name]] = np.nan
+            for n in (plus, minus):                          # 補上去的 0 拿掉，量到的那一邊留著
+                pos[n][blank[name] & (pos[n] == 0)] = np.nan
         Ic[name] = out
     return Ts, pos, Ic
 

@@ -10,8 +10,9 @@
 """
 import numpy as np
 
-from ..core.registry import P, Result, Drag, analysis, item_value
+from ..core.registry import P, Result, Drag, _same_value, analysis, item_value
 from ..core import steps
+from ..core.kink import every_kink
 from . import linearized as LIN
 
 VIEWS = ["疊圖 + I vs T", "只有疊圖", "只有 I vs T"]
@@ -23,7 +24,19 @@ FINDS = ["自動判斷（設定不合用才自動找）", "一律自動找", "�
 _MAN = lambda p: p.get("find") not in (FINDS[1], FINDS[3])          # noqa: E731
 _MINE = lambda p: p.get("find") == FINDS[3]                          # noqa: E731
 
+ATS = ["電壓剛開始跳起來的那一點", "dV/dI 台階開始變大的地方（v2.176.0 以前）"]
+_TUNED = ("find", "lines", "mine", "median_uA", "step_window", "max_missing", "min_gap")
+
+
+def _old_at(saved, whole):
+    """以前存的設定沒有「轉折點放在哪裡」：結果檔、自己調過線的 → 照以前的，結果才重現得出來。"""
+    return ATS[1] if whole or any(k in saved and not _same_value(saved[k], q.default) for k, q in _BY_KEY.items() if k in _TUNED) else None
+
+
 PARAMS = [
+    P("at", "轉折點放在哪裡", ATS[0], choices=ATS, missing=_old_at,
+      tip="電壓剛開始跳起來的那一點：和圖上右鍵的「轉折點」同一個定義，每一個突然的轉折都看，再照溫度連成線（最多 outer、inner、center 三條）；慢慢彎、沒有突然轉折的樣品照舊看 dV/dI。"
+          "dV/dI 台階：以前的找法，位置會小一點、小的台階會漏掉；以前存的結果檔和自己調過的線會自動用這個，數字才對得上"),
     P("find", "轉折線怎麼找", FINDS[0], choices=FINDS,
       tip="自動找：每個溫度找 log dV/dI 往上跳的台階，照「幾條會一起往內縮」連成線（最多 outer、inner、center 三條），不用填位置，任何電流大小都可以；"
           "看不出是哪一條的溫度留空，可以拖曳補。自動判斷：下面的設定還是預設、而且這些資料的電流根本掃不到預設的位置時才自動找。"
@@ -43,6 +56,7 @@ PARAMS = [
     P("show_empty", "顯示沒找到的空位（拖曳可補點）", True),
     P("connect", "疊圖上用紅線連接", True),
 ]
+_BY_KEY = {q.key: q for q in PARAMS}
 FIX = P("fix", "手動轉折點", "", per_item=True,
         tip="例：inner + = 430; center - = none（none = 這筆不畫點）。在圖上拖曳紅點會自動填入。")
 
@@ -82,33 +96,80 @@ def _auto(items, p):
         lines = steps.normalize_lines(steps.parse_lines_text(p["mine"]))
         prof = [steps.floored_log(I, V) for _T, I, V in curves]
         return lines, prof, float(np.nanmedian([q[2] for q in prof]))
+    if p.get("at", ATS[0]) == ATS[0]:
+        got = _from_kinks(items, curves)
+        if got:
+            return got
     lines, prof, dx = steps.auto_lines(curves)
     return (lines, prof, dx) if lines else _from_jumps(items, prof, dx)
 
 
-def _from_jumps(items, prof, dx):
-    """log dV/dI 看不到台階（電壓一格就跳上去，dV/dI 是一根尖峰）：直接用電壓跳起來的地方，照由外往內一條一條接起來（v2.175.0）→ (線, 曲線, 一格, 結果)；兩個溫度以下看得到 → None。"""
-    from ..core.ivkind import marks
-    lines, results = [], {}
-    got = {it.run_id: marks(it) for it in items}
-    for side, sg in (("neg", -1), ("pos", 1)):
-        at = {it.run_id: sorted((abs(a) / 1e-6 for a in got[it.run_id] if a * sg > 0), reverse=True) for it in items}
-        n = int(np.median([len(v) for v in at.values() if v])) if sum(bool(v) for v in at.values()) >= 2 else 0
-        for k in range(min(n, len(steps.AUTO_NAMES))):
-            name, pts = f"{steps.AUTO_NAMES[k]} {'-' if sg < 0 else '+'}", []
-            for it, q in zip(items, prof):
-                if len(at[it.run_id]) != n:                    # 條數不一樣的溫度接不起來：留空
+_KINKS = {}                                   # 每一筆的轉折（同樣的資料不重算）
+
+
+def kinks(it):
+    """這一筆每一個突然的轉折（v2.177.0）→ {-1: [(|位置| μA, 大小)…], 1: [...]}，由內往外；慢慢彎的、沒有轉折的 → 空的。"""
+    key = (id(it.ds), it.run_id, getattr(it, "proc_key", ""))
+    hit = _KINKS.get(key)
+    if hit is None or hit[0] is not it.ds:
+        I, V = (np.asarray(a, float) for a in it.iv())
+        ok = np.isfinite(I) & np.isfinite(V)
+        if len(_KINKS) > 600:
+            _KINKS.clear()
+        hit = _KINKS[key] = (it.ds, {sg: [(a / 1e-6, float(np.log10(max(h, 1.0)))) for a, h in every_kink(I[ok], V[ok], sg)] for sg in (-1, 1)})
+    return hit[1]
+
+
+def _from_kinks(items, curves):
+    """自動找（v2.177.0）：每個溫度每一個突然跳起來的地方，照溫度連成線 → (線, 曲線, 一格, 結果)；慢慢彎的樣品沒有這種地方、或連不起來 → None（看 dV/dI 台階）。"""
+    prof = [steps.floored_log(I, V) for _T, I, V in curves]
+    dx = float(np.nanmedian([q[2] for q in prof]))
+    if not np.isfinite(dx):
+        return None
+    found = steps.kink_lines([it.T for it in items], [kinks(it) for it in items], 2 * np.median([q[3] for q in prof]) * dx)
+    if not found:
+        return None
+    results = {}
+    for line, at in found:
+        results[line["name"]] = [dict(run_id=it.run_id, T=it.T, label=it.label, I_uA=float(f"{at[k]:.6g}"), y=_y_at(prof[k], at[k]), step=float("nan"), manual=False)
+                                 for k, it in enumerate(items) if k in at]
+    return [line for line, _at in found], prof, dx, results
+
+
+def _y_at(q, x):
+    """log dV/dI 曲線在 x（μA）的高度。"""
+    return float(q[1][int(np.argmin(np.abs(np.asarray(q[0], float) - x)))])
+
+
+def _snap(items, processed, lines, results, empty, mine):
+    """自己設的線、固定下來的線（v2.177.0）：點對到旁邊真正跳起來的那一點；固定下來的線照它記的位置對，沒找到的也補。手動放的、刪掉的點不動。"""
+    by, info = {it.run_id: it for it in items}, {l["name"]: l for l in lines}
+    for q in processed:
+        near = [sg * a for sg in (-1, 1) for a, _h in kinks(by[q["run_id"]])[sg]]
+        want = []
+        for n, l in info.items():
+            r = next((r for r in results[n] + empty[n] if r["run_id"] == q["run_id"]), None)
+            if (r is None and not mine) or (r and (r.get("manual") or r.get("removed"))):
+                continue
+            if mine:
+                if l.get("seen") is not None and not any(abs(q["T"] - t) < 1e-5 for t in l["seen"]):
                     continue
-                x = sg * at[it.run_id][k]
-                j = int(np.argmin(np.abs(np.asarray(q[0], float) - x)))
-                pts.append(dict(run_id=it.run_id, T=it.T, label=it.label, I_uA=float(f"{x:.6g}"), y=float(q[1][j]), step=float("nan"), manual=False))
-            if len(pts) >= 2:
-                lines.append(dict(name=name, side=side, guess_uA=[[q["T"], q["I_uA"]] for q in pts], search_uA=float(15 * dx), min_step=0.1, window_uA=float(10 * dx), max_missing=2,
-                                  seen=[q["T"] for q in pts]))
-                results[name] = pts
-    order = [f"{b} {s}" for s, names in (("-", steps.AUTO_NAMES), ("+", steps.AUTO_NAMES[::-1])) for b in names]
-    lines.sort(key=lambda l: order.index(l["name"]))
-    return (lines, prof, dx, results) if lines else None
+                x = float(steps.line_guess(l, q, None))
+            elif "manual" in r:
+                x = r["I_uA"]
+            else:
+                continue
+            tol = max(float(l.get("window_uA") or 15.0), 0.03 * abs(x) if mine else 0.0)
+            want += [(abs(a - x), n, r, a) for a in near if a * x > 0 and abs(a - x) <= tol]
+        done, used = set(), set()
+        for _d, n, r, a in sorted(want, key=lambda t: t[0]):
+            if n in done or a in used:
+                continue
+            done.add(n)
+            used.add(a)
+            for group in (results[n], empty[n]):
+                group[:] = [o for o in group if o is not r]
+            results[n].append(dict(run_id=q["run_id"], T=q["T"], label=q["label"], I_uA=float(f"{a:.6g}"), y=_y_at((q["I"], q["log"]), a), step=float("nan"), manual=False))
 
 
 def _untouched(p):
@@ -129,8 +190,13 @@ def compute(items, p, _again=False):
     processed, manual, unknown = [], {}, set()
     for k_, it in enumerate(items):
         neg, pos, off, ranges = settings[it.run_id]
-        r = (dict(x_uA=got[1][k_][0], y=got[1][k_][1]) if got else
-             LIN.process(it, neg, pos, p["width"], True, p["despike"], ranges))
+        try:
+            r = (dict(x_uA=got[1][k_][0], y=got[1][k_][1]) if got else
+                 LIN.process(it, neg, pos, p["width"], True, p["despike"], ranges))
+        except ValueError:                                       # 預設的 edge 放不進這筆（例如只掃正電流）：沒動過設定就自動找（v2.177.0）
+            if auto or mine or _again or not _untouched(p):
+                raise
+            return compute(items, dict(p, find=FINDS[1]), True)
         processed.append(dict(run_id=it.run_id, T=it.T, label=it.label, color=it.color,
                               I=r["x_uA"], log=r["y"], neg_edge=neg, pos_edge=pos, shift=off))
         for n, v in steps.parse_fix(item_value(p, "fix", it, "")).items():
@@ -140,12 +206,16 @@ def compute(items, p, _again=False):
                 unknown.add(n)
     if got and len(got) > 3:                                     # 用電壓跳起來的地方；手動改過的照手動的
         results, empty = {l["name"]: [] for l in lines}, {l["name"]: [] for l in lines}
-        for n, q in ((n, q) for n, pts in got[3].items() for q in pts):
-            v = manual.get((n, q["run_id"]), q["I_uA"])
-            if v is None:                                       # 使用者刪掉的
-                empty[n].append(dict(run_id=q["run_id"], T=q["T"], I_uA=q["I_uA"], y=q["y"], removed=True))
-            else:
-                results[n].append(dict(q, I_uA=float(v), manual=(n, q["run_id"]) in manual))
+        for n, pts in got[3].items():
+            at, pts = {q["run_id"]: q for q in pts}, sorted(pts, key=lambda q: q["T"])
+            for q in processed:                                 # 線上缺的溫度留空心點，可以拖過去補（v2.177.0）
+                have = at.get(q["run_id"])
+                v = manual.get((n, q["run_id"]), have["I_uA"] if have else None)
+                x = have["I_uA"] if have else float(np.interp(q["T"], [r["T"] for r in pts], [r["I_uA"] for r in pts]))
+                if v is None:
+                    empty[n].append(dict(run_id=q["run_id"], T=q["T"], I_uA=x, y=_y_at((q["I"], q["log"]), x), removed=(n, q["run_id"]) in manual))
+                else:
+                    results[n].append(dict(run_id=q["run_id"], T=q["T"], label=q["label"], I_uA=float(v), y=_y_at((q["I"], q["log"]), v), step=float("nan"), manual=(n, q["run_id"]) in manual))
     elif got:
         results, empty = steps.detect(processed, lines, got[2], 10 * got[2], 2, 0.0, manual)
     else:
@@ -158,9 +228,11 @@ def compute(items, p, _again=False):
                 hit.setdefault(q["run_id"], []).append(q["I_uA"] * 1e-6)
             if misses(items, hit):
                 return compute(items, dict(p, find=FINDS[1]), True)
+    if p.get("at", ATS[0]) == ATS[0] and not (got and len(got) > 3):
+        _snap(items, processed, lines, results, empty, mine)
     dx = got[2] if got else float(np.median([np.median(np.abs(np.diff(q["I"]))) for q in processed if len(q["I"]) > 1] or [0.0]))
     from ..core.runfilter import legend_title
-    return dict(auto=bool(got) and auto, mine=mine, legend=legend_title([it.info for it in items]), tried_auto=auto, dx=dx, lines=lines, processed=processed, results=results, empty=empty,
+    return dict(auto=bool(got) and auto, mine=mine, exact=bool(got) and len(got) > 3, legend=legend_title([it.info for it in items]), tried_auto=auto, dx=dx, lines=lines, processed=processed, results=results, empty=empty,
                 unknown=sorted(unknown), manual=manual)
 
 
@@ -171,7 +243,10 @@ def warm(items, p, progress=None):
         if progress:
             progress(k, len(items), f"線性化 run {it.run_id}")
         neg, pos, off, ranges = settings[it.run_id]
-        LIN.process(it, neg, pos, p["width"], True, p["despike"], ranges)
+        try:
+            LIN.process(it, neg, pos, p["width"], True, p["despike"], ranges)
+        except ValueError:                                       # 放不進預設的 edge：compute 會自動找，或在那裡說清楚
+            return
 
 
 def _compute_hook(items, p, progress):

@@ -314,6 +314,8 @@ def restore(app, e):
         app.status(f"選不回那幾筆：{ex}", "warn")
     vals = {k: v for k, v in (e.get("params") or {}).items() if not isinstance(v, dict)}
     if vals:
+        from ..core.registry import migrate_store
+        vals = migrate_store(app.current[app.category].store_key, vals, whole=True)      # 存的時候還沒有的「找法」選項 → 照那時的（v2.177.0）
         app.set_params(vals, f"↺ 回到歷史圖「{e['name']}」的設定（Ctrl+Z 復原）")
     return True
 

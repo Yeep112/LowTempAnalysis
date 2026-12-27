@@ -525,3 +525,133 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0, bend
         return dict(x=xk, y=float(np.interp(xk, xs, ys)), mid=mid, how=how, sharp=how == "sharp", by=by,
                     strength=strength, noise=base, top=top, n=len(peaks))
     return None
+
+
+# ---------------------------------------------------------------- 每一個轉折（v2.177.0，「轉折點追蹤」自動找用）
+CELLS = 160              # 一邊最多合併成幾格來分段（點很密的先平均：雜訊小、也不會變慢）
+PARTS = 9                # 最多分幾段
+GAIN = 30.0              # 多分一段，平方差要少這麼多倍的雜訊變異數才算（亂數最多大約 20）
+
+
+def _two_lines(x, y, i, j, lo, hi, w):
+    """x[:i] 的最後 w 點、x[j:] 的前 w 點各擬合一條直線（不跨出 lo…hi），都算到 x[i − 1] 那裡 → (斜率差, 高度差, 斜率差的誤差, 高度差的誤差, 裡外比較大的斜率)；點不夠 → None。"""
+    p, q = slice(max(i - w, lo), i), slice(j, min(j + w, hi))
+    if p.stop - p.start < 3 or q.stop - q.start < 3:
+        return None
+    a, fit = x[i - 1], []
+    for g in (p, q):
+        u, v = x[g] - a, y[g]
+        um, suu = u.mean(), float(((u - u.mean()) ** 2).sum())
+        k = float(((u - um) * (v - v.mean())).sum() / suu)
+        fit.append((k, float(v.mean() - k * um), 1.0 / suu, 1.0 / len(u) + um * um / suu))
+    (k1, c1, a1, b1), (k2, c2, a2, b2) = fit
+    return k2 - k1, c2 - c1, np.sqrt(a1 + a2), np.sqrt(b1 + b2), max(abs(k1), abs(k2))
+
+
+def _split(x, y):
+    """y（單位：雜訊的 σ）分成幾段直線最划算（每一段各自擬合，段和段可以接不起來）→ 每一段的開頭 [0, i, j, …]。動態規劃，一次算完，沒有起始猜測。"""
+    n = len(x)
+    c = lambda a: np.concatenate([[0.0], np.cumsum(a)])      # noqa: E731
+    xm, ym = x - x.mean(), y - y.mean()
+    s1, sx, sy, sxx, sxy, syy = c(np.ones(n)), c(xm), c(ym), c(xm * xm), c(xm * ym), c(ym * ym)
+    d = lambda a: a[None, :] - a[:, None]                    # noqa: E731    d[i, j] = i … j−1 的和
+    m = np.maximum(d(s1), 1.0)
+    vx, vy, vxy = d(sxx) - d(sx) ** 2 / m, d(syy) - d(sy) ** 2 / m, d(sxy) - d(sx) * d(sy) / m
+    cost = np.maximum(vy - vxy ** 2 / np.maximum(vx, 1e-300), 0.0)
+    i, j = np.indices(cost.shape)
+    cost[j - i < 2] = np.inf
+    best, back = [cost[0]], []
+    for _ in range(PARTS - 1):
+        tot = best[-1][:, None] + cost
+        back.append(np.argmin(tot, axis=0))
+        best.append(np.min(tot, axis=0))
+    k = int(np.argmin([b[n] + GAIN * q for q, b in enumerate(best)]))
+    cuts, at = [], n
+    for q in range(k - 1, -1, -1):
+        at = int(back[q][at])
+        cuts.append(at)
+    return [0] + cuts[::-1]
+
+
+def every_kink(x, y, side=1, most=4):
+    """往 side 那一邊從 0 走到底，每一個突然的轉折的起跳點 → [(|x|, 高出雜訊幾倍)]，由內往外。
+    和 first_kink 同一個定義（電壓剛開始跳起來的那一點），但是要的是全部的，所以用不同的算法：整段分成幾條直線最划算（動態規劃），再看每一個分界是不是
+      ① 往外變陡、或往上跳（離開之後慢慢彎回來的不是轉折）；
+      ② 突然的：前後那一段用一條平滑的曲線（三次）擬合，要比兩條直線差很多。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    xs, ys = _grid(*side_part(x, y, side))
+    m = xs * side > 0
+    xs, ys = (xs[m], ys[m]) if side > 0 else (-xs[m][::-1], -ys[m][::-1])      # 都排成「往外走、往上」
+    n = len(xs)
+    if n < 16 or not np.ptp(ys) > 0:
+        return []
+    top, full = float(xs[-1]), float(np.ptp(ys))
+    u, r = xs / top, np.abs(np.diff(ys, 2))
+    raw = max(1.4826 * float(np.median(r)) / np.sqrt(6), 1e-5 * full)
+    f = max(1, int(np.ceil(n / CELLS)))
+    cut = n // f * f
+    bx, by = u[:cut].reshape(-1, f).mean(axis=1), ys[:cut].reshape(-1, f).mean(axis=1)
+    v = by / max(raw / np.sqrt(f), 1e-4 * full)
+    N = len(bx)
+    heads = _split(bx, v)
+    group = []                                               # 靠得很近的分界是同一個（跳上去的中間會多一小段）：[第一個, 最後一個]
+    for h in heads[1:]:
+        if group and h - group[-1][1] <= 4:
+            group[-1][1] = h
+        else:
+            group.append([h, h])
+    out, last = [], 0
+    for k, (i, j) in enumerate(group):
+        lo, hi = group[k - 1][1] if k else 0, group[k + 1][0] if k + 1 < len(group) else N
+        w = max(3, min(max(i - lo, hi - j), N // 4))
+        got = _two_lines(bx, v, i, j, lo, hi, w)
+        if got is None:
+            continue
+        D, J, eD, eJ, steep = got                            # 高度差不到「斜率差 × 一格」：只是分界沒有剛好在格子上，不是跳
+        jump = J > 6 * eJ and J > 1.5 * abs(D) * (bx[1] - bx[0]) and J * max(raw / np.sqrt(f), 1e-4 * full) > 0.004 * full
+        if jump and j > i:                                   # 花了好幾格才上去的：前面那一段要是平的，不然只是慢慢彎的曲線最陡的地方
+            d = np.diff(v[i - 1:j + 1])
+            if float(np.convolve(d, np.ones(2), "valid").max() if len(d) > 1 else d.max()) < 0.5 * J and _bends(bx, v, i, i, max(last, i - max(12, N // 6)), j):
+                continue
+        if not jump:
+            if not (D > 6 * eD and D > 0.1 * steep):
+                continue
+            if _bends(bx, v, i, j, lo, hi):
+                continue                                     # 慢慢彎的
+        out.append((_where(u, ys / raw, float(bx[i - 1]), f, w * f, jump, lo * f, hi * f) * top, float(max(J / eJ, D / eD))))
+        last = j
+    return out[-most:]
+
+
+def _bends(x, y, i, j, lo, hi):
+    """lo…i、j…hi 這一段是慢慢彎的？一條三次曲線和兩條直線參數一樣多：曲線的平方差沒有比直線大（10 倍雜訊變異數以上）= 慢慢彎的。點太少看不出來 → 當作不是。"""
+    g = np.r_[lo:i, j:hi]
+    if len(g) < 9:
+        return False
+    line = sum(float(((y[p] - np.polyval(np.polyfit(x[p], y[p], 1), x[p])) ** 2).sum()) for p in (slice(lo, i), slice(j, hi)))
+    t = (x[g] - x[g[0]]) / max(x[g[-1]] - x[g[0]], 1e-300) * 2 - 1
+    A = np.stack([np.ones_like(t), t, 2 * t * t - 1, 4 * t ** 3 - 3 * t], axis=1)
+    q, _r = np.linalg.qr(A)
+    e = y[g] - q @ (q.T @ y[g])
+    return float((e ** 2).sum()) < line + max(10.0, 0.5 * line)
+
+
+def _where(x, y, a, f, w, jump, lo, hi):
+    """粗的格子的分界 → 原本的哪一點：跳上去的 = 跳之前的最後一點；變陡的 = 裡外兩條直線的交點。"""
+    k = int(np.searchsorted(x, a, side="right"))
+    if jump:
+        near = np.arange(max(k - 2 * f - 1, 0), min(k + 3 * f + 1, len(x) - 1))
+        d = np.diff(y)[near]
+        return float(x[near[int(np.flatnonzero(d >= 0.5 * d.max())[0])]])
+    for _ in range(3):                                       # 分界偏了幾點，兩條線就會混到對面的點：用交點重新分一次
+        got = _two_lines(x, y, k, k, lo, hi, w)
+        if got is None or not got[0] > 0:
+            break
+        t = x[k - 1] - got[1] / got[0]
+        if abs(t - a) > 5 * f * (x[1] - x[0]):
+            break
+        new = int(np.argmin(np.abs(x - t))) + 1
+        if new == k:
+            break
+        k = new
+    return float(x[max(k - 1, 0)])
