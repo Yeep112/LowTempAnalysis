@@ -1,7 +1,7 @@
 """Ic vs T 擬合（Ic_T_analysis.ipynb 的四個階段）。
 
 資料來源：
-  · 預設：選取的 run → 「轉折點追蹤 + I vs T」的轉折位置（同一組設定，包含你拖曳修改過的紅點）
+  · 預設：選取的 run → 「轉折點追蹤 + I vs T」的轉折位置（同一組設定，包含你拖曳修改過的紅點；和「IV 轉折點 + Ic vs T」一樣）
   · 或從 CSV 讀（轉折點分析匯出的 transitions.csv / transitions_long.csv）
 Ic = 正側轉折 − 負側轉折（mA），例如 Ic outer = (outer +) − (outer −)。
 計算核心在 lta/core/icfit.py。
@@ -19,7 +19,7 @@ from ..core.physics import residual_inset
 from . import linearized as LIN
 from . import step_transitions as ST
 from . import transitions as D2
-from ._ic_rules import RULES, apply as apply_rules, parse_floats, parse_zero_from, duplicate_note
+from ._ic_rules import RULES, apply as apply_rules, parse_floats, parse_zero_from, duplicate_note, gap_note
 
 VIEWS = ["最終圖（總覽）", "轉折位置 + Ic vs T", "Stage 1：power law（自由 Tc, p, q）",
          "Stage 2：power law（固定 bulk Tc）", "Stage 3：共用 Tc", "Stage 4：接面 / 薄膜模型",
@@ -28,14 +28,15 @@ CURVE_COLORS = ["tab:blue", "tab:orange", "tab:green", "tab:red", "tab:purple", 
 EXP_COLORS = ["#1f4e79", "#d35400", "#1e7b34", "#9b1c1c", "#5b2c83", "#6d4c2f"]
 FIT_STYLES = ["-", "--", "-.", ":"]
 
-SOURCES = ["log dV/dI 台階（轉折點追蹤）", "IV 二次微分", "直接從 I–V（斜率變化最大，不用設定）"]
+SOURCES = ["轉折點追蹤（和「IV 轉折點 + Ic vs T」同一組）", "IV 二次微分", "直接從 I–V（斜率變化最大，不用設定）"]
 
 IC_DEFS = ["兩邊相減（正側 − 負側）", "單邊（再除以 2）"]
 
 PARAMS = [
     P("ic_view", "顯示", VIEWS[0], choices=VIEWS),
-    P("ic_source", "轉折點來源", SOURCES[0], choices=SOURCES,
-      tip="和「轉折點追蹤 + I vs T」或「IV 轉折點（二次微分）」用同一組設定（含手動修改的紅點）。"
+    P("ic_source", "轉折點來源", SOURCES[0], choices=SOURCES, renamed={"log dV/dI 台階（轉折點追蹤）": SOURCES[0]},
+      tip="轉折點追蹤：和「轉折點追蹤 + I vs T」「IV 轉折點 + Ic vs T」同一組位置（含手動修改的紅點）。"
+          "IV 二次微分：以前的找法（「IV 轉折點 + Ic vs T」的「找法」也選得到），要先填 mA 的初始猜測。"
           "「直接從 I–V」每個溫度找電阻突然變大的地方，一條曲線（outer），適合只有一個轉變的樣品；"
           "前兩種一個點都找不到時會自動改用它（文字結果會寫）"),
     P("ic_curves", "Ic 的定義（台階來源）　名稱: 正側線, 負側線", "outer: outer +, outer -; inner: inner +, inner -",
@@ -164,12 +165,12 @@ def _nothing(Ic):
 def gather(items, p, progress=None):
     """→ dict(Ts, pos, Ic, curve_defs, source)"""
     defs = parse_curves(p["ic_curves"])
-    note = ""
+    note, gaps = "", None
     if str(p.get("csv", "")).strip():
         Ts, pos = read_csv_positions(p["csv"])
         source = f"CSV：{os.path.basename(str(p['csv']).strip().strip(chr(34)))}"
     elif p.get("ic_source") == SOURCES[1]:
-        data = D2.compute(items, p, progress)
+        data = D2.second_derivative(items, p, progress)
         Ts = data["xs"]
         pos = {n: data["raw_I"][:, k] for k, n in enumerate(D2.NAMES)}
         defs = D2.CURVE_DEFS
@@ -192,14 +193,15 @@ def gather(items, p, progress=None):
         Ts = np.array([q["T"] for q in data["processed"]], float)
         pos = {n: np.array([tab[r][n] for r in runs]) * 1e-3 for n in names}
         source = f"選取的 {len(runs)} 筆 run（轉折點追蹤" + ("自動找的線與手動修改）" if data.get("auto") else "的設定與手動修改）")
-        note = duplicate_note(items)
-        if data.get("auto") and not data["manual"] and len({ST.base_name(n) for n in names}) == 1:
+        note, gaps = duplicate_note(items), {}
+        if data.get("auto") and not data.get("exact") and not data["manual"] and len({ST.base_name(n) for n in names}) == 1:
             Ts_, pos_, defs_, n_ = direct_positions(items)    # 只有一個轉變：用斜率最大的位置（台階法是「開始變大」，會偏小 1–3 %）
             if n_ >= 3:
                 Ts, pos, defs = Ts_, pos_, defs_
                 source = f"選取的 {len(items)} 筆 run（只有一個轉變，直接從 I–V 找斜率變化最大的位置，{n_} 筆找得到）"
     zero_T = parse_floats(p["extra_zero_T"], "額外 Ic = 0 的溫度")
-    Ts, pos, Ic = apply_rules(Ts, pos, defs, p, zero_T)
+    Ts, pos, Ic = apply_rules(Ts, pos, defs, p, zero_T, gaps)
+    note = "\n".join(t for t in (note, gap_note(gaps)) if t)
     if _nothing(Ic) and p.get("ic_source") != SOURCES[2] and not str(p.get("csv", "")).strip():
         Ts2, pos2, defs2, n_ = direct_positions(items)      # 台階的設定是原本 notebook 那個樣品的；別的樣品常常一個都找不到
         if n_ >= 3:
@@ -219,7 +221,7 @@ def _prefetch(items, p):
     if str(p.get("csv", "")).strip():
         return
     if p.get("ic_source") == SOURCES[1]:
-        D2.prefetch(items, p)
+        D2.prefetch_d2(items, p)
     elif p.get("ic_source") != SOURCES[2]:
         ST.warm(items, p)
 
@@ -528,7 +530,7 @@ def _compute_hook(items, p, progress):
 
 @analysis("1D", "Ic vs T 擬合（power law / AB / SNS）", group="超導 × 溫度", icon="↘", order=106,
           modes=("current_bias",), needs_sc="Ic、Tc", store=LIN.STORE, params=PARAMS, compute=_compute_hook, prefetch=_prefetch,
-          help="轉折位置來自「轉折點追蹤」或「IV 二次微分」（同一組設定，含手動修改的紅點）。Ic = 正側 − 負側。")
+          help="轉折位置來自「轉折點追蹤」（同一組設定，含手動修改的紅點）。Ic = 正側 − 負側。")
 def ic_vs_T(fig, items, p):
     if p.get("_data"):
         d, fitter = p["_data"]["d"], p["_data"]["fitter"]

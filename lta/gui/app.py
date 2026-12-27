@@ -2758,8 +2758,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             sm = "smooth"
         elif "window" in keys and "method" in keys:
             sm = "window+method"
-        elif "d2_window" in keys:
-            sm = "d2_window"
         else:
             sm = None
         log = ("ylog" if "ylog" in keys else "log" if "log" in keys      # 色圖：log10 dV/dI（色階＋切線）
@@ -5334,7 +5332,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 d = None
         if d is None and cur_ax is not None:           # 退而求其次：扣掉目前的平移後估算
             try:
-                cur = float(self._param_var(a.store_key, defs[g["offset"]]).get() or 0)
+                shown = getattr(self.result, "curves", None)      # 畫面上真的移了多少（預設的平移不適合這個樣品時，分析自己會改；v2.177.0）
+                cur = float(shown["step"] if isinstance(shown, dict) and "step" in shown else self._param_var(a.store_key, defs[g["offset"]]).get() or 0)
             except (TypeError, ValueError):
                 cur = 0.0
             _, lines = self._curve_lines(self.fig, len(items))

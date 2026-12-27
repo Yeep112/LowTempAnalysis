@@ -94,6 +94,8 @@ class P:
     raw: Any = NO_RAW                 # v2.115.0「原始資料模式」：這個參數會動到資料（平滑、扣背景、B₀ 平移…）時，寫「不處理」是哪個值；
     #                                   NO_RAW（預設）= 這個參數不算處理。原始資料模式開著時一律當成這個值（設定本身不改）
     tag: str = ""                     # 有作用（值 ≠ raw）時圖上的小標籤，例如 "平滑 {v}"、"B − B₀"（{v} = 現在的值）
+    missing: Any = None               # v2.177.0：以前存的設定沒有這個參數時用什麼：(存的值 dict, 是不是整份的結果檔) → 值，None = 用預設。
+    #                                   換了預設的找法時用：舊的結果檔、使用者自己調過的設定要照舊，數字才重現得出來
 
     @property
     def fillable(self):
@@ -807,9 +809,9 @@ def sharp(it):
     return f() if callable(f) else it
 
 
-def migrate_params(params, analyses=None):
+def migrate_params(params, analyses=None, whole=False):
     """舊的參數名字 → 現在的（P.old_keys）：{舊 key: 值} 換成 {新 key: 值}；新 key 已經有值就不蓋掉。
-    analyses：要看哪些功能的參數（None = 全部）。回傳新的 dict（不改原本的）。"""
+    analyses：要看哪些功能的參數（None = 全部）。whole：params 是整份的結果檔（以前還沒有的參數照 P.missing 補）。回傳新的 dict（不改原本的）。"""
     if not params:
         return dict(params or {})
     out = dict(params)
@@ -820,10 +822,14 @@ def migrate_params(params, analyses=None):
                 if old in out and old != q.key:
                     val = out.pop(old)
                     out.setdefault(q.key, val)
+            if getattr(q, "missing", None) is not None and q.key not in out:
+                val = q.missing(out, whole)
+                if val is not None:
+                    out[q.key] = val
     return out
 
 
-def migrate_store(store, params):
-    """設定群組（store_key）記住的參數：舊 key 換成新 key。"""
+def migrate_store(store, params, whole=False):
+    """設定群組（store_key）記住的參數：舊 key 換成新 key。whole：整份的結果檔（見 migrate_params）。"""
     lst = [a for v in ANALYSES.values() for a in v if a.store_key == store]
-    return migrate_params(params, lst) if lst else dict(params or {})
+    return migrate_params(params, lst, whole) if lst else dict(params or {})

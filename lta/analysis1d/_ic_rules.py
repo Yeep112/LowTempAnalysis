@@ -41,11 +41,22 @@ def parse_zero_from(text):
     return out
 
 
-def apply(Ts, positions, curve_defs, p, extra_zero_T=()):
-    """套用規則 → (Ts, positions, Ic)。positions 單位 mA。"""
-    return icfit.ic_table(Ts, positions, curve_defs, bool(p.get("missing_zero", True)),
-                          parse_zero_from(p.get("zero_from", "")),
-                          parse_floats(p.get("exclude_T", ""), "沒有轉折的溫度"), extra_zero_T)
+AUTO = ("outer", "inner", "center")                      # 自動找的線用的名字
+
+
+def apply(Ts, positions, curve_defs, p, extra_zero_T=(), gaps=None):
+    """套用規則 → (Ts, positions, Ic)。positions 單位 mA。gaps：見 icfit.ic_table（只看到一邊的溫度不補 0）。"""
+    zero, have = parse_zero_from(p.get("zero_from", "")), {c[0] for c in curve_defs}
+    if gaps is not None:                                 # 自動找的線條數不一定：規則寫到這次沒有的那條（例如 inner: 2.6）不用理
+        zero = {n: T for n, T in zero.items() if n in have or n not in AUTO}
+    return icfit.ic_table(Ts, positions, curve_defs, bool(p.get("missing_zero", True)), zero,
+                          parse_floats(p.get("exclude_T", ""), "沒有轉折的溫度"), extra_zero_T, gaps)
+
+
+def gap_note(gaps):
+    """哪幾個溫度只看到一邊、沒有拿來算。"""
+    txt = "；".join(f"{n} {'、'.join(f'{t:g}' for t in sorted(set(v)))} K" for n, v in (gaps or {}).items() if v)
+    return f"只看到一邊、或中間漏掉的溫度沒有算 Ic（補 0 的話會只剩一半）：{txt}。在圖上把空心點拖到正確的位置就會算進去" if txt else ""
 
 
 def duplicate_note(items):
