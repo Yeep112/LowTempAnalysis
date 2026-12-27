@@ -877,7 +877,7 @@ def flags_text(fl):
     return "，".join(parts)
 
 
-@analysis("2D", NAME, group=GROUP, icon="⌇", order=102, multi=False, modes=("current_bias",), conditions=("field",),
+@analysis("2D", NAME, group=GROUP, icon="⌇", order=102, multi=False, needs_sc="Ic", modes=("current_bias",), conditions=("field",),
           params=[
     P("side", "擷取哪一邊", SIDES[0], SIDES, tip="I>0 實線（橘）、I<0 實線（灰）；虛線是平滑的包絡"),
     *edge_params(),

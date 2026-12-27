@@ -55,6 +55,8 @@ def menu(app, run_ids, fast_sym="I"):
             m.add_radiobutton(label="　" + text, variable=var, value=str(value), command=lambda v=value: change(app, what, ids, v))
     group("side", f"{who}：畫哪一邊", (("自動判斷", None), ("兩邊都畫", "both"), (f"只畫 {fast_sym} > 0（另一邊沒有變化）", "pos"),
                                  (f"只畫 {fast_sym} < 0（另一邊沒有變化）", "neg")))
+    m.add_separator()
+    group("sc", "有沒有超導轉變", (("自動判斷", None), ("有（照常找 Ic）", "yes"), ("沒有（不要給 Ic）", "no")))
     if len(ids) == 1:
         m.add_separator()
         group("sym", "兩邊對不對稱", (("自動判斷", None), ("對稱", "same"), ("不對稱", "diff"), ("不要寫這句", "none")))
@@ -74,16 +76,17 @@ def popup(app, run_ids, fast_sym="I"):
 
 
 # ---------------------------------------------------------------- v2.163.0：改過判斷的是哪幾筆
-NAMES = {"pos": "只畫 I > 0", "neg": "只畫 I < 0", "both": "兩邊都畫", "same": "兩邊對稱", "diff": "兩邊不對稱", "none": "不寫對不對稱"}
+NAMES = {"pos": "只畫 I > 0", "neg": "只畫 I < 0", "both": "兩邊都畫", "same": "兩邊對稱", "diff": "兩邊不對稱", "none": "不寫對不對稱",
+         "yes": "有超導轉變", "no": "沒有超導轉變"}
 
 
 def fixed_runs():
-    return sorted(set(SD.FIX["side"]) | set(SD.FIX["sym"]))
+    return sorted(set().union(*SD.FIX.values()))
 
 
 def describe(run_id):
     """這一筆改過什麼（沒改過 = ""）。"""
-    return "、".join(NAMES[v] for v in (SD.FIX["side"].get(int(run_id)), SD.FIX["sym"].get(int(run_id))) if v)
+    return "、".join(NAMES[v] for v in (d.get(int(run_id)) for d in SD.FIX.values()) if v)
 
 
 def clear(app, run_ids):

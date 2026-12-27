@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..core import measurement as M
-from ..core.registry import P, Result, analysis
+from ..core.registry import P, Result, analysis, sharp
 from ._common import (CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
                       switching_current)
 from .dynes_fulton import _ic_shared
@@ -83,7 +83,7 @@ def _levels(text):
     return out[:4]
 
 
-@analysis("2D", NAME, group="超導 × 磁場", icon="⇋", order=101, multi=True, modes=("current_bias",), conditions=("field",), params=[
+@analysis("2D", NAME, group="超導 × 磁場", icon="⇋", order=101, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), params=[
     P("left", "左邊畫", LEFT[0], LEFT, tip="差：最容易看出哪個磁場、哪個電流兩邊不一樣；接成一張：和一次掃 −I ~ +I 的圖一樣"),
     *ic_find_params(IC_METHODS[0], edge=False, tip_bg="兩半用同一個門檻。"),
     P("steps_mV", "後面的台階也比：電壓（mV，逗號分開；空白 = 不比）", "",
@@ -127,7 +127,12 @@ def mirror2d(fig, items, p):
         lines.append("沒有用到：run " + "、".join(str(r) for r in left_out) + "（一次比一對）")
     note = []
     pp = dict(p, ic_method=IC_METHODS[0]) if p.get("ic_method") == IC_EDGE_M else p
-    Icp, Icn = _ic_shared(ip, m, pp, note)
+    find = m
+    if sharp(ip) is not ip or sharp(in_) is not in_:                # 開了平滑：找 Ic 用沒平滑的（v2.175.0）
+        a_, b_ = halves(sharp(ip).map2d()), halves(sharp(in_).map2d())
+        again = combine(a_[1], b_[-1], sharp(ip).map2d()) if 1 in a_ and -1 in b_ else None
+        find = again[0] if again is not None and again[0].z.values.shape == m.z.values.shape else m
+    Icp, Icn = _ic_shared(ip, find, pp, note)
     lines += note
     step = float(np.median(np.diff(g)))
     cs, cu = current_unit(np.concatenate([Icp, Icn]))

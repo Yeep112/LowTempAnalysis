@@ -805,7 +805,7 @@ def _axis_note(v0, moved, names, ss, bu, on):
 
 
 # ---------------------------------------------------------------- 功能
-@analysis("2D", NAME, group="超導 × 磁場", icon="⌁", order=100.5, multi=True, modes=("current_bias",), conditions=("field",), compute=_warm, params=[
+@analysis("2D", NAME, group="超導 × 磁場", icon="⌁", order=100.5, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
     *trace_params(),
     P("tr_fill", "dV/dI 描不到的磁場，用原始的 V 補（空心點）", True, section=FIND, shared=True, active=lambda p: p.get("tr_by") != BY[2], needs="「照什麼描」有 dV/dI",
       tip="跳得很小的地方看不到亮線，原始的 V 還描得到：補上去，正負重疊的磁場變多，中心 B₀ 比較準。兩種描法在都描得到的地方差太多就不補。補的點是空心的，⇩ CSV 也有標"),

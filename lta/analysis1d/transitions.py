@@ -196,7 +196,7 @@ def _compute_hook(items, p, progress):
 
 
 @analysis("1D", "IV 轉折點 + Ic vs T（二次微分）", group="超導 × 溫度", icon="◆", order=104,
-          modes=("current_bias",), store=LIN_STORE, params=PARAMS, compute=_compute_hook, prefetch=prefetch,
+          modes=("current_bias",), needs_sc="Ic", store=LIN_STORE, params=PARAMS, compute=_compute_hook, prefetch=prefetch,
           help="依溫度由低到高逐條追蹤四個轉折。後處理規則（視為 0、強制為 0、排除溫度）和「Ic vs T 擬合」共用。")
 def iv_transitions(fig, items, p):
     data = p.get("_data") or compute(items, p)
@@ -233,13 +233,20 @@ def iv_transitions(fig, items, p):
     if note:
         out.append("\n" + note)
     proc_rows = [[T] + [pos[n][k] for n in NAMES] + [Ic["outer"][k], Ic["inner"][k]] for k, T in enumerate(Ts)]
-    cards = []
+    cards, blind = [], not np.isfinite(np.asarray(data["raw_I"], float)).any()
+    if blind:                                              # 一個轉折都沒找到：以前結果卡會寫「Ic 0 mA」（v2.175.0）
+        out.insert(0, "⚠ 一個轉折都沒有找到（這一頁的找法是照有兩個台階的 mA 級樣品設的）：改用「轉折點追蹤 + I vs T」，會自動看這組資料\n")
+    from ..core.ivkind import misses
+    off = not blind and misses(data["items"], {it.run_id: [c * 1e-3 for c in data["raw_I"][k]] for k, it in enumerate(data["items"])})
+    if off:                                                # 大小差不多、但不是這種樣品：找到的不是真正跳起來的地方
+        out.insert(0, "⚠ 找到的四個轉折都不在電壓真正跳起來的地方（這一頁的找法是照有兩個台階的樣品設的）：改用「轉折點追蹤 + I vs T」\n")
     for name in ("outer", "inner"):
-        v = np.isfinite(Ic[name])
+        v = np.isfinite(Ic[name]) & (not blind)
         if v.any():
             k = int(np.argmin(np.where(v, Ts, np.inf)))
             cards.append((f"Ic {name} @ {Ts[k]:.3g} K" if data["has_T"] else f"Ic {name}", f"{Ic[name][k]:.4g} mA"))
-    return Result(text="\n".join(out), cards=cards, export={
+    acts = [("改用轉折點追蹤", lambda app: app.features.select("轉折點追蹤 + I vs T（log dV/dI 台階）"))] if blind or off else []
+    return Result(text="\n".join(out), cards=cards, actions=acts, doubt={c[0]: "找到的不是電壓真正跳起來的地方" for c in cards} if off else {}, export={
         "transitions_raw": (["run_id", "T_K", *[f"{n} (mA)" for n in NAMES]], rows),
         "transitions_Ic": (["T_K", *[f"{n} (mA)" for n in NAMES], "Ic_outer_mA", "Ic_inner_mA"], proc_rows)},
         hint="點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置")

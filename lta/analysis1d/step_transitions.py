@@ -66,7 +66,7 @@ def use_auto(items, p):
     how = p.get("find", FINDS[0])
     if how != FINDS[0]:
         return how == FINDS[1] or (how == FINDS[3] and not str(p.get("mine") or "").strip())
-    if str(p["lines"]).strip() != steps.DEFAULT_LINES_TEXT.strip() or str(p.get("edges", "")).strip() != LIN.EDGE_DEFAULT:
+    if not _untouched(p):
         return False
     edge_of = LIN.parse_T_table(p["edges"], 2, "edges")
     return bool(items) and all(LIN.auto_edges(it, *edge_of(it.T), float(p.get("width", 500)))[2] for it in items)
@@ -83,10 +83,40 @@ def _auto(items, p):
         prof = [steps.floored_log(I, V) for _T, I, V in curves]
         return lines, prof, float(np.nanmedian([q[2] for q in prof]))
     lines, prof, dx = steps.auto_lines(curves)
-    return (lines, prof, dx) if lines else None
+    return (lines, prof, dx) if lines else _from_jumps(items, prof, dx)
 
 
-def compute(items, p):
+def _from_jumps(items, prof, dx):
+    """log dV/dI 看不到台階（電壓一格就跳上去，dV/dI 是一根尖峰）：直接用電壓跳起來的地方，照由外往內一條一條接起來（v2.175.0）→ (線, 曲線, 一格, 結果)；兩個溫度以下看得到 → None。"""
+    from ..core.ivkind import marks
+    lines, results = [], {}
+    got = {it.run_id: marks(it) for it in items}
+    for side, sg in (("neg", -1), ("pos", 1)):
+        at = {it.run_id: sorted((abs(a) / 1e-6 for a in got[it.run_id] if a * sg > 0), reverse=True) for it in items}
+        n = int(np.median([len(v) for v in at.values() if v])) if sum(bool(v) for v in at.values()) >= 2 else 0
+        for k in range(min(n, len(steps.AUTO_NAMES))):
+            name, pts = f"{steps.AUTO_NAMES[k]} {'-' if sg < 0 else '+'}", []
+            for it, q in zip(items, prof):
+                if len(at[it.run_id]) != n:                    # 條數不一樣的溫度接不起來：留空
+                    continue
+                x = sg * at[it.run_id][k]
+                j = int(np.argmin(np.abs(np.asarray(q[0], float) - x)))
+                pts.append(dict(run_id=it.run_id, T=it.T, label=it.label, I_uA=float(f"{x:.6g}"), y=float(q[1][j]), step=float("nan"), manual=False))
+            if len(pts) >= 2:
+                lines.append(dict(name=name, side=side, guess_uA=[[q["T"], q["I_uA"]] for q in pts], search_uA=float(15 * dx), min_step=0.1, window_uA=float(10 * dx), max_missing=2,
+                                  seen=[q["T"] for q in pts]))
+                results[name] = pts
+    order = [f"{b} {s}" for s, names in (("-", steps.AUTO_NAMES), ("+", steps.AUTO_NAMES[::-1])) for b in names]
+    lines.sort(key=lambda l: order.index(l["name"]))
+    return (lines, prof, dx, results) if lines else None
+
+
+def _untouched(p):
+    """找法、線、edge 都還是預設的。"""
+    return p.get("find", FINDS[0]) == FINDS[0] and str(p["lines"]).strip() == steps.DEFAULT_LINES_TEXT.strip() and str(p.get("edges", "")).strip() == LIN.EDGE_DEFAULT
+
+
+def compute(items, p, _again=False):
     """選取的 run → 轉折點。Ic 擬合也用這個函式。"""
     if any(it.T is None for it in items):
         miss = ", ".join(str(it.run_id) for it in items if it.T is None)
@@ -108,11 +138,26 @@ def compute(items, p):
                 manual[(n, it.run_id)] = v
             else:
                 unknown.add(n)
-    if got:
+    if got and len(got) > 3:                                     # 用電壓跳起來的地方；手動改過的照手動的
+        results, empty = {l["name"]: [] for l in lines}, {l["name"]: [] for l in lines}
+        for n, q in ((n, q) for n, pts in got[3].items() for q in pts):
+            v = manual.get((n, q["run_id"]), q["I_uA"])
+            if v is None:                                       # 使用者刪掉的
+                empty[n].append(dict(run_id=q["run_id"], T=q["T"], I_uA=q["I_uA"], y=q["y"], removed=True))
+            else:
+                results[n].append(dict(q, I_uA=float(v), manual=(n, q["run_id"]) in manual))
+    elif got:
         results, empty = steps.detect(processed, lines, got[2], 10 * got[2], 2, 0.0, manual)
     else:
         results, empty = steps.detect(processed, lines, p["median_uA"], p["step_window"],
                                       p["max_missing"], p["min_gap"], manual)
+        if not manual and not _again and _untouched(p):          # 預設的線是照某一個樣品寫的：大小差不多的別種樣品會硬描到別的地方（v2.175.0）
+            from ..core.ivkind import misses
+            hit = {}
+            for q in (q for pts in results.values() for q in pts):
+                hit.setdefault(q["run_id"], []).append(q["I_uA"] * 1e-6)
+            if misses(items, hit):
+                return compute(items, dict(p, find=FINDS[1]), True)
     dx = got[2] if got else float(np.median([np.median(np.abs(np.diff(q["I"]))) for q in processed if len(q["I"]) > 1] or [0.0]))
     from ..core.runfilter import legend_title
     return dict(auto=bool(got) and auto, mine=mine, legend=legend_title([it.info for it in items]), tried_auto=auto, dx=dx, lines=lines, processed=processed, results=results, empty=empty,
@@ -271,7 +316,7 @@ def report(data):
 
 
 @analysis("1D", "轉折點追蹤 + I vs T（log dV/dI 台階）", group="超導 × 溫度", icon="◈", order=102,
-          modes=("current_bias",), item_defaults=defaults, store=LIN.STORE, compute=_compute_hook,
+          modes=("current_bias",), needs_sc="轉折點", item_defaults=defaults, store=LIN.STORE, compute=_compute_hook,
           prefetch=lambda items, p: warm(items, p),
           progressive=True,
           params=LIN.EDGE_PARAMS + PARAMS + LIN.ITEM_PARAMS[:3] + [FIX] + LIN.ITEM_PARAMS[3:],

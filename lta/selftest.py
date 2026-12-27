@@ -5384,7 +5384,7 @@ def check_auto_threshold():
     r = a.func(Figure(), [It(I, V)], p)
     assert not r.doubt and "共同的背景 R" in r.text and "扣掉背景再用門檻" not in [t for t, _c in r.actions], (r.doubt, r.text[:200])
     r = a.func(Figure(), [It(I2, 500 * I2 + rng.normal(0, 0.15e-6, I2.shape))], p)
-    assert r.doubt or not r.cards, ("整張都是正常態，不能當成 Ic", r.cards, r.doubt)
+    assert r.cards[0] == ("Ic", "沒有看到"), ("整張都是正常態，不能當成 Ic", r.cards, r.doubt)
     for name in ("ic_overlay", "dynes_fulton", "ic_vs_gate"):
         q = next(q for q in reg[name].params if q.key in ("thr", "thr_uV"))
         assert q.default == 0 and "0 = 自動" in q.label, name
@@ -5904,6 +5904,156 @@ class _Book:
         return self.by[run]
 
 
+def _sample_zoo(seed=5):
+    """編的 10 種樣品（使用者 2026-12-27：「我們的目標是要做到可以分析所有種類的樣品」；每一版都要過）：
+    名字 → (有沒有超導轉變 yes／no／soft = 慢慢彎的, 1.6 K 的 Ic（A）或 None, [6 個溫度的 1D], 一張 IV × B 的 2D)。"""
+    from .core import measurement as M
+    rng = np.random.default_rng(seed)
+    trap = getattr(np, "trapezoid", None) or np.trapz
+
+    def ah(i, ic, R, g):
+        """過阻尼接面＋熱擾動（Ambegaokar–Halperin 精確解）。e^{−s}·I₀(s) 用積分算，不用 scipy。"""
+        D, z, th = 2.0 / g, np.linspace(0, 2 * np.pi, 201), np.linspace(0, np.pi, 161)
+        s_ = (2 / D) * np.sin(z / 2)
+        i0e = trap(np.exp(s_[:, None] * (np.cos(th) - 1)), th, axis=1) / np.pi
+        return np.sign(i) * ic * R * np.array([0.0 if u <= 0 else D * -np.expm1(-2 * np.pi * u / D) / trap(np.exp(-u * z / D + s_) * i0e, z) for u in np.abs(i) / ic])
+    a_ = np.abs
+    rsj = lambda i, ic, R: np.sign(i) * R * np.sqrt(np.maximum(i * i - ic * ic, 0))      # noqa: E731
+    kinds = {
+        "一般電阻": (1e-6, 5e-8, "no", None, lambda i, s: 1000 * i),
+        "發熱": (2e-4, 2e-7, "no", None, lambda i, s: 100 * i * (1 + 0.5 * (i / 2e-4) ** 2)),
+        "像二極體的接觸": (1e-6, 1e-6, "no", None, lambda i, s: 5e-3 * np.arcsinh(i / 5e-8)),
+        "接觸斷了": (1e-6, 2e-5, "no", None, lambda i, s: 0 * i),
+        "弱連接": (20e-6, 2e-7, "yes", 8e-6, lambda i, s: rsj(i, 8e-6 * s, 50)),
+        "一下跳上去": (8e-4, 2e-6, "yes", 3e-4, lambda i, s: np.sign(i) * np.where(a_(i) > 3e-4 * s, 1.5e-4 + 1.4 * (a_(i) - 3e-4 * s), 0)),
+        "三個台階": (8e-4, 2e-6, "yes", 1.2e-4, lambda i, s: np.sign(i) * sum(np.where(a_(i) > c * s, v + 1.4 * (a_(i) - c * s), 0) for c, v in ((1.2e-4, 6e-5), (3e-4, 7e-4), (5e-4, 5e-4)))),
+        "兩點（有接觸電阻）": (20e-6, 2e-7, "yes", 8e-6, lambda i, s: 300 * i + rsj(i, 8e-6 * s, 50)),
+        "熱擾動": (20e-6, 2e-7, "soft", 8e-6, lambda i, s: ah(i, 8e-6 * s, 50, 8 * s)),
+        "二維超導（BKT）": (1e-4, 2e-7, "soft", None, lambda i, s: np.sign(i) * np.minimum(200 * a_(i) * (a_(i) / (6e-5 * s)) ** (3 * s - 1), 200 * a_(i))),
+    }
+    fT = lambda T: float(np.sqrt(max(1 - (T / 4.2) ** 2, 0))) / float(np.sqrt(1 - (1.6 / 4.2) ** 2))      # noqa: E731
+    out, run = {}, 0
+    for n, (top, noise, sc, ic, f) in kinds.items():
+        I, one = np.linspace(-top, top, 401), []
+
+        class It:
+            steps = []
+
+            def __init__(self, run, T, y=None, m=None, I=I):
+                self.run_id, self.T, self.color, self.m, self.y = run, T, f"C{run % 8}", m, y
+                self.I = I
+                self.ds = self                             # 快取用 id(ds) 分辨是哪一筆
+                self.label = f"{T:g} K ({run})"
+                self.info = type("I", (), dict(exp_name=f"IV{' vs By' if m is not None else ''}_I+_1, V+_2, V-_3, I-_4, T_{T}K", mode_short="", run_id=run, T_K=T, ranges=None, is_2d=m is not None, mode="current_bias", condition="field" if m is not None else "none"))()
+
+            def curve(self):
+                return M.Curve(M.Axis("appl_current", "A", self.I), M.Axis("meas_voltage", "V", self.y), "current_bias")
+
+            def iv(self):
+                return self.I, self.y
+
+            def map2d(self):
+                return self.m
+        for T in (1.6, 2.0, 2.4, 2.8, 3.2, 3.6):
+            run += 1
+            one.append(It(run, T, f(I, fT(T)) + rng.normal(0, noise, I.size)))
+        Ib, B = np.linspace(-top, top, 161), np.linspace(-10e-3, 10e-3, 41)
+        Z = np.array([f(Ib, abs(np.sinc((b - 1e-3) / 4e-3)) * 0.9 + 0.1) + rng.normal(0, noise, Ib.size) for b in B])
+        run += 1
+        S_, F_ = np.meshgrid(B, Ib, indexing="ij")
+        out[n] = (sc, ic, one, It(run, 1.6, m=M.Map2D(M.Axis("y_field", "T", S_), M.Axis("appl_current", "A", F_), M.Axis("meas_voltage", "V", Z), "current_bias")))
+    return out
+
+
+def check_sample_kinds_v2175():
+    """v2.175.0：先認出是哪一種再決定給不給數字。10 種編的樣品 × 每個會給 Ic 的功能：不超導的一個 Ic、Tc、週期都不能給；超導的數字要對，不可信的要標。"""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .axischeck import clipped
+    from .core import ivkind as K, sides as SD
+    from .core.registry import defaults_for, load_analyses
+    A = {a.name: a for lst in load_analyses().values() for a in lst}
+    gated = [a for a in A.values() if a.needs_sc]
+    assert len(gated) >= 11, [a.name for a in gated]
+
+    def go(a, its):
+        p = defaults_for(a, its)
+        if a.compute is not None:
+            p["_data"] = a.compute(its, dict(p), lambda *q: None)
+        f = Figure(figsize=(11, 6.5), layout="constrained")
+        FigureCanvasAgg(f)
+        r = a.func(f, its, p)
+        assert not clipped(f), (a.name, clipped(f))
+        return f, r
+    zoo, n_no, n_yes, worst = _sample_zoo(), 0, 0, 0.0
+    t0 = time.perf_counter()
+    for n, (sc, _ic, one, two) in zoo.items():
+        got = [K.verdict(it) for it in (*one, two)]
+        assert all(g is not None for g in got), n
+        want = {"no": {"no"}, "yes": {"yes"}, "soft": {"yes", "unsure"}}[sc]
+        assert {g["sc"] for g in got} <= want, (n, [(g["sc"], g["kind"]) for g in got])
+        assert got[0]["kind"] == {"一般電阻": "ohmic", "發熱": "up", "像二極體的接觸": "down", "接觸斷了": "flat", "三個台階": "steps", "熱擾動": "round", "二維超導（BKT）": "round"}.get(n, "jump"), (n, got[0]["kind"])
+    took = (time.perf_counter() - t0) / 70 * 1000
+    for n, (sc, ic, one, two) in zoo.items():
+        for a in gated:
+            its = [two] if a.category == "2D" else one
+            if a.category == "2D" and "gate" in (a.conditions or ()):
+                continue
+            try:
+                _f, r = go(a, its)
+            except ValueError as e:                        # 找不到週期之類的：說清楚為什麼就可以
+                assert sc != "no" and str(e), (n, a.name, e)
+                continue
+            if sc == "no":
+                n_no += 1
+                assert r.cards and r.cards[0][1] == "沒有看到" and not any(q in c[0] for c in r.cards[1:] for q in ("Ic", "Tc", "ΔB", "I_exc")), (n, a.name, r.cards)
+                assert "沒有看到超導轉變" in r.text and "當作有超導轉變" in [t for t, _g in r.actions], (n, a.name, r.text[:120])
+                continue
+            n_yes += 1
+            nums = {c[0]: c[1] for c in r.cards if c[0] not in r.doubt}
+            if ic and sc == "yes":                          # 給得出來、沒有標不可信的 Ic 都要對（有正負各一邊的、也有兩邊加起來的）
+                scale = {"μA": 1e-6, "nA": 1e-9, "mA": 1e-3}
+                real = [c * k for c in ((1.2e-4, 3e-4, 5e-4) if n == "三個台階" else (ic,)) for k in (1, 2)]
+                for c, t in nums.items():
+                    if c.startswith(("Ic", "|Ic")) and t.split()[-1] in scale and "差" not in c:
+                        v = float(t.split()[0]) * scale[t.split()[-1]]
+                        e = min(abs(v / q - 1) for q in real)
+                        worst = max(worst, e)
+                        assert e <= 0.07, (n, a.name, c, t)
+            if sc == "soft" and n == "二維超導（BKT）" and a.category == "1D":
+                assert "看不出是不是超導轉變" in r.text or "沒有唯一的 Ic" in r.text, (n, a.name, r.text[-300:])
+    # 正負對折：不超導的照畫，不標轉折點
+    m = A["正負對折比較（Ic⁺、|Ic⁻| 差多少）"]
+    _f, r = go(m, zoo["一般電阻"][2][:1])
+    assert not any("Ic" in c[0] for c in r.cards) and "沒有看到超導轉變" in r.text, r.cards
+    # 一下跳上去的（log dV/dI 看不到台階）：轉折點追蹤的位置就是跳起來的地方
+    _f, r = go(A["轉折點追蹤 + I vs T（log dV/dI 台階）"], zoo["一下跳上去"][2])
+    first = next(ln for ln in r.text.splitlines() if ln.strip().startswith(str(zoo["一下跳上去"][2][0].run_id)))
+    assert "300" in first and "29" in first, first
+    # 溫度系列裡有幾筆已經回到正常態：不拿來算，寫是哪幾筆
+    mix = zoo["弱連接"][2][:5] + zoo["一般電阻"][2][5:]
+    _f, r = go(A["Ic vs T 擬合（power law / AB / SNS）"], mix)
+    assert f"沒有用來算 Ic、Tc：run {mix[-1].run_id}" in r.text and any(t == "那幾筆也要算" for t, _g in r.actions), r.text[-300:]
+    # 慢慢彎的：同一條用不同標準各是多少
+    crit = K.criteria(K.verdict(zoo["二維超導（BKT）"][2][0]))
+    assert len(crit) == 3 and max(c for _n, c in crit) > 1.3 * min(c for _n, c in crit), crit
+    # 判斷錯了：改成「有」就照常算（會寫是照使用者的），改回來；清單的「改過判斷的」也列得到
+    keep = SD.to_store()
+    a, it = A["切換電流 Ic vs B（磁場）"], zoo["一般電阻"][3]
+    try:
+        SD.set_fix("sc", [it.run_id], "yes")
+        _f, r = go(a, [it])
+        assert "照你設定的當作有超導轉變" in r.text and "回到自動判斷" in [t for t, _g in r.actions], r.text
+        SD.load_store(SD.to_store())
+        assert K.verdict(it)["sc"] == "yes" and K.verdict(it)["fixed"]
+        SD.set_fix("sc", [zoo["弱連接"][3].run_id], "no")
+        assert go(a, [zoo["弱連接"][3]])[1].cards[0][1] == "沒有看到"
+    finally:
+        SD.load_store(keep)
+    assert K.verdict(it)["sc"] == "no" and took < 60, took
+    return f"4 種不超導的樣品 × 每個功能共 {n_no} 次都沒有給 Ic、Tc；6 種超導的 {n_yes} 次，沒有標不可信的 Ic 最差差 {worst:.1%}；一筆判斷 {took:.0f} ms"
+
+
 def check_switch_compare_v2174():
     """v2.174.0（使用者 2026-12-27）：「切換電流」選一張、選兩張都能用。已知答案：編的正負兩張中心在 −0.3 mT、往下掃的比往上掃的偏 0.6 mT、寬度一樣。"""
     from matplotlib.figure import Figure
@@ -6175,6 +6325,16 @@ def check_smooth_trace_v2173():
             assert new.shape == ref.shape and np.allclose(new, ref, equal_nan=True), "開平滑不能改變描出來的 Ic"
             assert f"平滑 {w} 點會把跳變抹寬" in got.text and "描線用沒有平滑" not in plain.text, got.text[:600]
             assert not clipped(f), clipped(f)
+        # v2.175.0：其他會找 Ic 的功能（門檻、斜率）也一樣：開平滑，Ic 一個都不能變
+        for name, runs in (("切換電流 Ic vs B（磁場）", ids[:1]), ("切換電流 Ic vs B（磁場）", ids[:2]), ("多筆 Ic(B) 疊圖（干涉圖案比較）", ids[:2]), ("正負對折 2D（Ic⁺、|Ic⁻| 對磁場）", ids[:2])):
+            for how in A[name].params:
+                if how.key != "ic_method":
+                    continue
+                for m_ in how.choices[:2]:
+                    a1, a2 = (go(A[name], runs, w, ic_method=m_)[0].export for w in (0, 11))
+                    k1 = next(k for k in a1 if not k.startswith("fraun"))
+                    n1, n2 = (np.array([[v if isinstance(v, (int, float, np.floating)) else np.nan for v in row] for row in e[k1][1]], float) for e in (a1, a2))
+                    assert n1.shape == n2.shape and np.isfinite(n1).any() and np.allclose(n1, n2, equal_nan=True), (name, m_, "開平滑 Ic 變了")
         # 色圖還是照平滑過的畫
         amount = lambda f_: float(np.nanmax([np.nanmax(np.abs(np.asarray(im.get_array(), float))) for ax in f_.axes for im in [*ax.images, *ax.collections] if im.get_array() is not None and np.size(im.get_array()) > 500]))      # noqa: E731
         assert amount(go(a, ids[:2], 11)[1]) < 0.6 * amount(_f), "色圖照平滑過的畫：峰會變矮"
@@ -18407,6 +18567,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("固定磁場的 IV 疊到描線上、重複量的重複性、磁場去過更遠的地方（v2.173.0）", check_fixed_iv_v2173)
     rep.check("圖例只寫不同的條件＋ run、相同的寫在標題（v2.174.0）", check_labels_v2174)
     rep.check("切換電流：選一張、選好幾張都能比，擬合差多少（v2.174.0）", check_switch_compare_v2174)
+    rep.check("10 種樣品：先認出是哪一種再給數字，不超導的不能給 Ic（v2.175.0）", check_sample_kinds_v2175)
     rep.check("開了平滑也描得完整、曲線不被縱軸切掉（v2.173.0）", check_smooth_trace_v2173)
     rep.check("掃描軸上的 0：浮點誤差不寫成 8.7e-16", check_zero_on_axis)
     rep.check("名稱裡的磁場自成一欄、描述可以省略", check_field_column)

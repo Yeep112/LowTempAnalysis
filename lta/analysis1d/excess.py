@@ -54,7 +54,7 @@ def excess(I, V, vmin):
     return out
 
 
-@analysis("1D", NAME, group="超導 × 溫度", icon="⊿", order=109, fits=True, modes=("current_bias",), params=[
+@analysis("1D", NAME, group="超導 × 溫度", icon="⊿", order=109, fits=True, modes=("current_bias",), needs_sc="I_exc、Ic", params=[
     P("vmin", "高偏壓擬合：|V| 下限（mV；0 = 自動 = 4Δ/e）", 0.0,
       tip="這個電壓以上當成正常態（直線）；要在 MAR 結構外面（|V| > 2Δ/e，最好 3–5Δ/e）"),
     P("delta", "Δ（meV；0 = 用 T_c 算 1.764·k_B·T_c）", 0.0, tip="例如 Al 約 0.18 meV、Nb 約 1.4 meV"),
@@ -71,7 +71,7 @@ def excess_current(fig, items, p):
     multi = len(items) > 1
     ax = fig.add_subplot(121 if multi else 111)
     ax_t = fig.add_subplot(122) if multi else None
-    lines, cards, rows, ts, fits = [], [], [], [], []
+    lines, cards, rows, ts, fits, doubt = [], [], [], [], [], {}
     data = [(it, *(np.asarray(q, float) for q in it.iv())) for it in items]
     sx, ux = si_scale(np.concatenate([q[1] for q in data]), "A")
     sy, uy = si_scale(np.concatenate([q[2] for q in data]), "V")
@@ -113,6 +113,9 @@ def excess_current(fig, items, p):
         if not cards:
             cards = [("I_exc", PH.fmt_pm(Iexc * 1e9, ex["dIexc"] * 1e9, "nA")), ("R_N", PH.fmt_pm(RN, ex["dRN"], "Ω")), ("I_cR_N", f"{icrn * 1e6:.4g} μV"),
                      ("eI_excR_N/Δ", f"{ratio:.3g}"), ("Z", f"{Z:.3g}"), ("透明度 D", f"{D:.2f}")]
+            most = PH.excess_ratio(0, sns)                  # 完全透明（Z = 0）時的上限：超過就不是這個模型能解釋的（v2.175.0）
+            if ratio > 1.05 * most:
+                doubt = {k: f"eI_excR_N/Δ = {ratio:.3g} 超過理論上限 {most:.3g}：高偏壓那一段還不是正常態（發熱、後面還有台階），或 Δ 填小了" for k in ("I_exc", "eI_excR_N/Δ", "Z", "透明度 D")}
     ax.axhline(0, color="0.7", lw=0.6)
     ax.axvline(0, color="0.7", lw=0.6)
     for sgn in (1, -1):
@@ -139,6 +142,7 @@ def excess_current(fig, items, p):
     lines.append(f"Δ = {delta / PH.E * 1e3:.4g} meV（{src}）　"
                  f"擬合 |V| > {vmin * 1e3:.3g} mV　{'OTBK（SNS）' if sns else 'BTK（NS）'}，"
                  f"Z = 0 時 eI_excR_N/Δ = {PH.excess_ratio(0, sns):.3g}")
-    return Result(text="\n".join(lines), cards=cards, fits=fits, export={"excess": (
+    lines += ["⚠ " + next(iter(doubt.values()))] if doubt else []
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, fits=fits, export={"excess": (
         ["run_id", "T (K)", "R_N (Ohm)", "I_exc (A)", "eIexcRN/Delta", "Z", "D", "Ic (A)", "IcRN (V)"], rows)},
         hint="藍色虛線 = 擬合的電壓下限（要在 MAR 結構外面）；I_exc 是負的 = 有 deficit current（介面很差或還沒到正常態）")

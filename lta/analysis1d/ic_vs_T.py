@@ -527,7 +527,7 @@ def _compute_hook(items, p, progress):
 
 
 @analysis("1D", "Ic vs T 擬合（power law / AB / SNS）", group="超導 × 溫度", icon="↘", order=106,
-          modes=("current_bias",), store=LIN.STORE, params=PARAMS, compute=_compute_hook, prefetch=_prefetch,
+          modes=("current_bias",), needs_sc="Ic、Tc", store=LIN.STORE, params=PARAMS, compute=_compute_hook, prefetch=_prefetch,
           help="轉折位置來自「轉折點追蹤」或「IV 二次微分」（同一組設定，含手動修改的紅點）。Ic = 正側 − 負側。")
 def ic_vs_T(fig, items, p):
     if p.get("_data"):
@@ -587,13 +587,22 @@ def _best_cards(fitter, iu=(1.0, "mA")):
 
 
 def _doubt(fitter):
-    """擬合不起來的 Tc（v2.163.0）：最好的模型 R² 都不到 0.5。"""
+    """Tc 的結果卡能不能信 → {卡片: 原因}：最好的模型 R² 都不到 0.5（v2.163.0）；± 誤差超過數值的一半；外插到量過的最高溫的三倍以上（v2.175.0）。"""
     out = {}
     try:
-        for n in fitter.curves:
+        rows = fitter.summary()
+        for n, c in fitter.curves.items():
             r2 = [float(r["R2"]) for r in fitter.results.values() if r["curve"] == n and np.isfinite(r["R2"])]
+            best = next((r for r in rows if r["curve"] == n), None)
+            res = fitter.find(n, best["model"]) if best else None
+            tc, dtc = (res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)) if res else (np.nan, np.nan)
+            top = float(np.nanmax(c["T"]))
             if r2 and max(r2) < 0.5:
                 out[f"Tc（{n}）"] = f"擬合不起來（最好的模型 R² = {max(r2):.2g}）"
+            elif np.isfinite(dtc) and dtc > 0.5 * abs(tc):
+                out[f"Tc（{n}）"] = f"± 誤差比數值的一半還大（{tc:.3g} ± {dtc:.2g} K）：這組資料定不出 Tc"
+            elif tc > 3 * top:
+                out[f"Tc（{n}）"] = f"Tc = {tc:.3g} K 是量過的最高溫（{top:.3g} K）的三倍以上：Ic 幾乎沒有隨溫度變，外插出來的不能用"
     except (KeyError, TypeError, ValueError):
         _swallowed()
     return out

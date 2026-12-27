@@ -197,7 +197,7 @@ def _edge_params():
 
 
 @analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="超導 × 磁場", icon="∫", order=105, multi=False,
-          modes=("current_bias",), conditions=("field",), params=[
+          needs_sc="Ic、J(x)", modes=("current_bias",), conditions=("field",), params=[
     *ic_find_params(IC_METHODS[0], thr_old=("df_thr",)),
     *_edge_params(),
     P("df_branch", "用哪一支 Ic", BRANCHES[2], BRANCHES,

@@ -190,6 +190,7 @@ class Analysis:
     titles: dict | None = None  # 介面顯示的名稱依量測方式變：{"4": "微分 dV/dI", "2": "微分 dI/dV"}（name 不變，設定照舊）
     prefetch: Callable | None = None   # (items, p)：背景先把這些 run 的逐筆計算放進快取（停在某一筆時預先算鄰近的溫度）
     requires: Callable | None = None   # (RunInfo) -> bool：額外的條件（例如兩個掃描軸都是閘極）
+    needs_sc: str = ""          # 要有超導轉變才有意義：給不出來的那個量（v2.175.0）；空的 = 任何樣品都可以
 
     def title(self, probe=None):
         """介面上顯示的名稱：4 點 / 2 點量測各自的寫法（沒設定就用 name）。"""
@@ -260,7 +261,7 @@ def _fitting(func):
 
 def analysis(category, name, params=None, help="", multi=True, modes=None,
              group="進階", icon="•", order=100, item_defaults=None, store=None, compute=None,
-             progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None, fits=False):
+             progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None, fits=False, needs_sc=""):
     """登錄一個分析功能（裝飾器）。
 
     逐筆參數：P(..., per_item=True)。函式收到的 p[key] 是 {run_id: 使用者設定的值}
@@ -276,17 +277,27 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
     family="switching"：不同外加條件的同一種分析；選到不適用的資料時介面會自動換成同 family 的版本。
     titles={"4": ..., "2": ...}：介面顯示的名稱依 4 點 / 2 點量測改變（例如 dV/dI ↔ dI/dV），內部名稱不變。
     prefetch=fn(items, p)：只算逐筆、可以快取的部分（例如每筆的二次微分），介面在背景對鄰近的 run 先算好。
-    fits=True：直接對量到的點做擬合的功能 → 手動平滑過、直線補的點不拿來擬合（v2.142.0，core/repair.made_up），文字結果寫明。"""
+    fits=True：直接對量到的點做擬合的功能 → 手動平滑過、直線補的點不拿來擬合（v2.142.0，core/repair.made_up），文字結果寫明。
+    needs_sc="Ic"：要有超導轉變才有意義的功能（v2.175.0，core/ivkind）：先看這一筆是哪一種，沒有轉變的不給數字（寫為什麼、畫電阻），
+                   慢慢彎的寫清楚標準；字串 = 給不出來的那個量的名字。"""
+    if needs_sc and compute is not None:
+        from .ivkind import gate_compute
+        compute = gate_compute(compute)
+
     def deco(func):
         shown = _fitting(func) if fits else func
+        if needs_sc:
+            from .ivkind import gate
+            shown = gate(shown, name, needs_sc)
         lst = ANALYSES[category]
         lst[:] = [a for a in lst if a.name != name]        # 重新載入時不重複
         lst.append(Analysis(category, name, shown, params or [], help, multi,
                             tuple(modes) if modes else None, group, icon, order, item_defaults, store,
                             compute, progressive, tuple(conditions) if conditions else None, family,
                             dict(titles) if titles else None, prefetch, requires))
+        lst[-1].needs_sc = needs_sc
         lst.sort(key=lambda a: (a.order, a.name))
-        return func
+        return shown if needs_sc else func                    # 直接呼叫（批次、程式碼）也要先看有沒有超導轉變
     return deco
 
 

@@ -157,6 +157,9 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
 - Tk 只能在主執行緒碰：背景工作的結果用 `self._queue.put(...)` 回到主執行緒再更新畫面。
 - 要能在 **Python 3.9**（量測電腦 qcodes 0.38.1）執行：每個檔案開頭 `from __future__ import annotations`，
   不用 `match`、`zip(strict=)`、`tomllib`（要有 tomli 備援）、numpy 2 才有的函式（`np.trapezoid` 要有備援）。
+- **新功能先放進已經有的頁面**（多選就能比、「輔助」加畫、下面多一張小圖），只有全新的圖才開新卡片（使用者 2026-12-27：「功能越來越多 有更聰明的整理方式嗎」→ 同意這樣做）。
+- **會給 Ic、Tc 的功能**要在 `@analysis(...)` 加 `needs_sc="Ic"`（v2.175.0，`core/ivkind.py`）：不超導的樣品不給數字、看不出來的標不可信。固定測試的 10 種樣品在 `selftest._sample_zoo`，遇到新種類就加一種。
+- 圖例只寫不同的條件＋ run 編號、標題寫相同的條件（使用者 2026-12-27）：用 `core/runfilter.py` 的 `labels`／`common_name`，不要自己組；`axischeck.nameless` 會擋沒寫 run 的圖例。
 - 新功能要有測試：數值放 `selftest.py` 的 `check_*`，介面流程放 GUI 自我測試（雲端會實際開視窗）。
 - **圖上方的按鈕照「要做什麼」分**（使用者 2026-12-24：「非常多功能都藏在更多裡面…要一個一個尋找」）：處理、修 noise、輸出、比較、畫面，沒有「⋯ 更多」。
   新功能放進適合的那一個（`app._menu_items`、`workbar`），每個選單最多十項（自我測試會擋），放不下就再分，不要又變成一長串。

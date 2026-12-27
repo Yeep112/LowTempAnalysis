@@ -161,6 +161,11 @@ def _start(q):
 def mirror(fig, items, p):
     from ..core.kink import first_kink, y_at
     from ..core.runfilter import condition, field_settings, field_text, tell_apart, varies, voltage_settings
+    from ..core import ivkind as IK
+    seen = [IK.verdict(it) for it in items]
+    flat = p.get("kink", True) and seen and all(v and v["sc"] == "no" for v in seen)      # 沒有超導轉變的：對折照畫，不標轉折點、不給 Ic（v2.175.0）
+    if flat:
+        p = dict(p, kink=False)
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
@@ -332,5 +337,8 @@ def mirror(fig, items, p):
         ex["Ic_repeat"] = (["condition", "n", f"Ic+ mean ({c0.x.unit})", f"Ic+ std ({c0.x.unit})", f"|Ic-| mean ({c0.x.unit})", f"|Ic-| std ({c0.x.unit})"], rep)
     if at_B:
         actions.append(("和磁場色圖的描線比", on_map))
+    if flat:
+        lines.append(f"沒有標轉折點、不給 Ic：沒有看到超導轉變（run {items[0].run_id}：{IK.why(seen[0])}）")
+        actions.append(("當作有超導轉變", IK._act("yes", [it.run_id for it in items])))
     return Result(text="\n".join(lines), cards=cards, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
                   hint="圈 = 從 0 往外剛開始跳起來的那一點；想看哪裡差最多：「＋ 輔助 → 下面加畫兩條的差」")

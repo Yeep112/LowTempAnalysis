@@ -10,7 +10,20 @@
 
 ## 進行中
 
-- v2.175.0（同一個對話，12-27 20:20 起）：先認出是哪一種樣品再決定給不給 Ic（`core/ivkind.py`，新）＋ 左欄照選的資料排。會動到 `analysis2d/switching.py`、`ic_edges.py`、`ic_trace.py`、`analysis1d/mirror.py`、`excess.py`、`ic_vs_T.py`、`gui/widgets.py`（功能清單）、`gui/app.py`。
+- v2.176.0（同一個對話，12-27 起）：左欄照選的資料排（前 3～5 個用得到的，其他收成一列「其他 N 個」並寫為什麼）。會動到 `gui/widgets.py`（FeatureList）、`core/flow.py`、`gui/app.py`。
+
+
+## v2.175.0（2026-12-27）：先認出是哪一種樣品再決定給不給 Ic；10 種樣品變成固定測試
+
+- 使用者 12-27 20:08「我們的目標是要做到可以分析所有種類的樣品 一步一步來」、20:16 同意三件事（先認出是哪一種再給數字、10 種樣品固定測試、慢慢彎的寫清楚標準）。
+- 起因：10 種編的樣品 × 9 個功能試過，4 種不超導的 36 次裡有 11 次硬給 Ic、Tc、I_exc，而且沒有提醒。
+- **`core/ivkind.py`（新）**：`one` 看一段從 0 往外的 I–V（kind：flat、ohmic、up、down、jump、steps、round、dip）；`verdict(it)` 一筆（2D 最多看 20 個磁場）；`split` 分出要算的、沒有轉變的、看不出來的；`gate`／`gate_compute` 包在功能外面；`_page` 沒有轉變時的頁面；`criteria` 慢慢彎的各種標準；`marks` 電壓真正跳起來的位置、`misses` 找到的位置和它對不對得上。
+  只看形狀，2000 條隨機的曲線：超導的說成沒有 0.4 %（都是雜訊大、接觸電阻是訊號好幾倍的）、不超導的說成有 0.1 %；一條 0.8 ms。
+- **`registry.analysis(needs_sc="Ic")`**：要有超導轉變才有意義的功能加這個（字串 = 給不出來的那個量），裝飾器會包好 func 和 compute；模組裡的名字就是包過的，直接呼叫也會先看。新的會給 Ic 的功能一定要加，`check_sample_kinds_v2175` 會自動測到。
+- 使用者的更正存在 `core/sides.FIX["sc"]`（和「畫哪一邊」同一個地方、同一個選單、同一種 Ctrl+Z）。
+- `step_transitions.compute`：預設的線對不上 `marks` → 自動找；log 看不到台階 → `_from_jumps` 直接用跳起來的地方。`transitions`（二次微分）對不上只標 ⚠，找法沒有改。
+- `switching`（門檻、斜率）、`ic_overlay._item_ic`、`mirror2d`：開平滑也用 `sharp` 的資料找。
+- 固定測試的 10 種樣品在 `selftest._sample_zoo`（熱擾動用 Ambegaokar–Halperin 精確解）。以後看到新種類的樣品，照樣子加一種進去。
 
 
 ## v2.174.0（2026-12-27）：切換電流選一張、兩張、好幾張都能用；圖例只寫不同的條件＋ run，相同的寫在標題

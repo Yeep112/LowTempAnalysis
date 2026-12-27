@@ -3,7 +3,7 @@
 （閘極電壓的版本在 gate.py：「Ic vs Vg（切換電流）」，兩者 family="switching"。）"""
 import numpy as np
 
-from ..core.registry import P, Result, analysis, sections
+from ..core.registry import P, Result, analysis, sections, sharp
 from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
@@ -53,7 +53,7 @@ def _warm(items, p, progress):
 
 
 @analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="超導 × 磁場", icon="↯", order=100, multi=True, compute=_warm,
-          modes=("current_bias",), conditions=("field",), family="switching", params=sections({
+          needs_sc="Ic", modes=("current_bias",), conditions=("field",), family="switching", params=sections({
               "fraun": FRAUN_SECTION, "fit_on": FRAUN_SECTION,
               "W_um": FRAUN_SECTION, "L_um": FRAUN_SECTION, "lo": FRAUN_SECTION, "hi": FRAUN_SECTION}, [
     *ic_find_params(IC_TRACE_M, tip_bg="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),      # v2.174.0：預設描線（使用者 2026-12-27）
@@ -127,6 +127,10 @@ def switching(fig, items, p):
                       cross=p.get("cross_pct"))
     m = v.m
     I, V = m.fast.values, m.z.values                       # SI
+    raw = sharp(it)
+    if raw is not it and not line and not edge:             # 開了平滑：找 Ic 用沒平滑的（平滑會把跳變抹寬，Ic 少半個窗；v2.175.0），色圖照平滑的畫
+        q = raw.map2d()
+        I, V = (q.fast.values, q.z.values) if q.z.values.shape == V.shape else (I, V)
     zo = 1 if pre_order(m) == 1 else 0                      # lock-in 的 dV/dI：直接找峰
     thr, auto_thr, V_raw = float(p["thr"] or 0) * 1e-3 or 5e-4, None, V
     if not slope and not zo:                                # v2.163.0：門檻 0 = 自動（同時畫有扣／沒扣的比較：不先扣共同的背景）

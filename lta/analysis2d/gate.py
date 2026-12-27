@@ -214,7 +214,7 @@ def _ohm(x):
 # Ic vs Vg
 # ---------------------------------------------------------------------------
 @analysis("2D", "Ic vs Vg（切換電流）", group=GROUP, icon="↯", order=200, multi=False,
-          modes=("current_bias",), conditions=COND, family="switching", params=[
+          needs_sc="Ic", modes=("current_bias",), conditions=COND, family="switching", params=[
     P("method", "找 Ic 的方法", METHODS[0], METHODS,
       tip="dV/dI 峰值：每個 Vg 在正、負電流各找 dV/dI 最大處（色圖上那兩條亮線）；電壓門檻：|V − V(0)| 第一次超過門檻"),
     P("min_I", "忽略 |I| 小於（圖上電流的單位，例如 nA）", 0.0, tip="I≈0 附近雜訊大時可以排除"),

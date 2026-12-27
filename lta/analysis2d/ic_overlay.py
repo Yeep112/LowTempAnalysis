@@ -93,7 +93,7 @@ def _item_ic(it, p, why=None, alt=None, high=None, heat=None):
         if alt is not None:
             alt.append(None)
         return (np.nanmedian(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values, *map_ic(sharp(it).map2d(), p, it.run_id), m.slow)
-    m = it.map2d()
+    m = sharp(it).map2d()                                             # 開了平滑也用沒平滑的找（v2.175.0）
     if m.mode != "current_bias":
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，不能找切換電流")
     I, V = m.fast.values, m.z.values
@@ -153,7 +153,7 @@ def _edge_params():
 
 
 @analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="超導 × 磁場", icon="≋", order=103, multi=True,
-          modes=("current_bias",), conditions=("field",), params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION,
+          needs_sc="Ic", modes=("current_bias",), conditions=("field",), params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION,
                "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
                "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION,
                "order": STACK_SECTION, "order_desc": STACK_SECTION}, [
