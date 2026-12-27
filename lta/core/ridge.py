@@ -230,6 +230,74 @@ def leave_plateau(V, noise, k=6.0, hold=3, start=0):
     return out
 
 
+def rise_score(V, noise, k=6.0, start=0, stop=None):
+    """每一列、每一格：V 從這裡開始「抬了多少倍」（取對數；還在雜訊裡的算 1 倍）。一下子跳上去的分數高（最多 RISE_TOP），慢慢爬的每一格都很小。
+    跳得再高也不加分（RISE_TOP）：很清楚的小台階和後面的大台階一樣重要。stop：這一格以上不看。→ (分數, 離平台多遠 |V − 平台|)。"""
+    V = np.asarray(V, float)
+    n, m = V.shape
+    n0 = max(3, min(int(0.03 * m), 12))
+    with np.errstate(all="ignore"):
+        up = np.abs(V - np.nanmedian(V[:, start:start + n0], axis=1)[:, None])
+    up = np.where(np.isfinite(up), up, 0.0)
+    L = np.log(np.maximum(up / (k * noise), 1.0))
+    pad = lambda q, a, b: np.pad(q, ((0, 0), (a, b)), mode="edge")      # noqa: E731
+    before = np.max([pad(L, 2, 0)[:, 2 - q:2 - q + m] for q in range(3)], axis=0)          # 這一格和前面兩格裡最高的
+    low3 = np.min([pad(L, 0, 2)[:, q:q + m] for q in range(3)], axis=0)                     # 從某一格起連續三格裡最低的（一個尖刺不算）
+    out = np.zeros((n, m))
+    for w, much in ((1, 1.0), (3, 0.8), (max(5, int(0.03 * m)), 0.6)):                      # 一格就跳上去、三格、一小段
+        q = much * (pad(low3, 0, w)[:, w:w + m] - before)
+        q[:, max((m if stop is None else int(stop)) - w - 2, 0):] = 0.0                      # 不能看到 stop（橫線）以上：那裡一定跳得很高
+        out = np.maximum(out, q)
+    out[:, :start] = 0.0
+    return np.clip(out, 0.0, RISE_TOP), up
+
+
+RISE_TOP = 2.1           # 一下子抬 8 倍（門檻的 8 倍 ≈ 雜訊的 50 倍）就算滿分
+
+
+def leave_main(V, noise, k=6.0, start=0, stop=None, near=0.1):
+    """每一列：V「主要跳上去」之前的最後一格（−1 = 沒有）。和 leave_plateau 一樣照原始的 V，但是整張圖一起看（v2.171.0，使用者 2026-12-27：
+    「照原始的 V」在 Ic 很大的那一側亂跳）。那裡主要的跳變之前常常先有一點點慢慢抬起來的電壓，或放大器的零點在飄：只看「剛離開雜訊」，
+    停在哪裡是看那一列的雜訊剛好多大，隔壁磁場就差上百 μA。這裡：
+      1. 每一格算「從這裡開始抬了多少倍」（rise_score），用和 dV/dI 一樣的方法挑一條連續的線；
+      2. 從那一格往回，還不到這次跳的 near（一成）都算平台上（沒有明顯一格跳上去的：0.3 成）——跳得很小、慢慢抬起來的地方比雜訊還小，就退到和雜訊分不開的地方（和 leave_plateau 一樣）。
+    stop：每一列看到第幾格為止（不隨磁場變的橫線以上不看）。"""
+    V = np.asarray(V, float)
+    n, m = V.shape
+    old = leave_plateau(V, noise, k=k, start=start)
+    if m - start < 8 or not np.isfinite(noise) or noise <= 0:
+        return old
+    score, up = rise_score(V, noise, k, start, stop)
+    path, n0 = best_path(score, need=0.1, gap=0.4), max(3, min(int(0.03 * m), 12))
+    out = old.copy()
+    for i in np.flatnonzero(path >= 0):
+        j = int(path[i])
+        w = max(5, int(0.03 * m))
+        q = up[i, j:min(j + w + 1, m)]
+        sharp = len(q) > 1 and np.max(np.diff(q)) > max(0.35 * (q[-1] - q[0]), 6.0 * noise)      # 一格就跳了三成五以上、比雜訊大很多
+        if sharp:
+            j += int(np.argmax(np.diff(q)))                     # 視窗裡真正跳的那一格
+        else:                                                   # 慢慢抬起來：往前走到連續三點都比雜訊高的地方，再從那裡往回退
+            hit = np.flatnonzero(np.lib.stride_tricks.sliding_window_view(up[i, j:min(j + w + 4, m)] > k * noise, 3).all(axis=1)) if j + 3 <= m else []
+            j += max(int(hit[0]) - 1, 0) if len(hit) else 0
+        high = (1.0 if sharp else 0.3) * float(np.median(up[i, min(j + 1, m - 1):min(j + 4, m)]))
+        z = V[i, start:j + 1]
+        good = np.isfinite(z)
+        if good.sum() < 6:
+            continue                                            # 平台太短：照 leave_plateau 的
+        z = np.where(good, z - np.nanmean(z[:max(n0, int(0.6 * len(z)))]), 0.0)
+        if sharp and abs(z[-1]) <= max(4.0 * noise, near * high):
+            out[i] = j                                          # 一格就跳上去、前一點還在平台上：就是它，不用再退
+            continue
+        c = np.cumsum(np.concatenate([[0.0], z]))
+        q = np.arange(len(z))
+        lo = np.maximum(q - 4, 0)
+        size = q - lo + 1
+        ok = np.flatnonzero((np.abs(c[q + 1] - c[lo]) / size <= np.maximum(2.6 * noise / np.sqrt(size), near * high)) & (np.abs(z) <= max(4.0 * noise, near * high)))
+        out[i] = start + int(ok[-1]) if len(ok) else j
+    return out
+
+
 def fixed_rows(at, m, wide=None, share=0.6):
     """六成以上的列都停在同一個地方（左右 wide 格）= 不隨磁場變的：回傳那幾列 True。at：每一列第幾格（−1 = 沒有）。"""
     at = np.asarray(at, int)

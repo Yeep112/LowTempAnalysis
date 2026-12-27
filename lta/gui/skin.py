@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import io
 
 from . import theme as T
@@ -14,6 +15,7 @@ from ..core.quiet import swallowed as _swallowed
 
 SS = 4
 _IMG: dict = {}           # tkapp → {名字: PhotoImage}
+_NOW: dict = {}           # tkapp → {名字: 現在放的那張}：一樣就不換
 _DONE: dict = {}          # tkapp → 上次畫的顏色（一樣就不重畫）
 _LAYOUT: dict = {}        # tkapp → {樣式: clam 原本的排法}
 MADE = [0]                # 畫了幾張（自我測試：切換 1D／2D 只畫需要的）
@@ -29,17 +31,25 @@ def _hex(c):
 _PLATES: dict = {}
 
 
+def _kept(f):
+    """畫過的留著：1D ↔ 2D 來回切換時同樣的底圖不用重畫。回傳同一張：不要在上面畫（要畫的先 copy）。"""
+    @functools.wraps(f)
+    def g(*a, **kw):
+        key = (f.__name__, a, tuple(sorted(kw.items())), T.PX, T.CARD, T.BG)
+        im = _PLATES.get(key)
+        if im is None:
+            if len(_PLATES) > 600:
+                _PLATES.clear()
+            im = _PLATES[key] = f(*a, **kw)
+        return im
+    return g
+
+
 def plate(*a, **kw):
-    """_plate 有快取：1D ↔ 2D 來回切換時同樣的底圖不用重畫。"""
-    key = (a, tuple(sorted(kw.items())), T.PX)
-    im = _PLATES.get(key)                                   # 回傳同一張：不要在上面畫（要畫的先 copy）
-    if im is None:
-        if len(_PLATES) > 600:
-            _PLATES.clear()
-        im = _PLATES[key] = _plate(*a, **kw)
-    return im
+    return _plate(*a, **kw)
 
 
+@_kept
 def _plate(w, h, r, fill, back, line=None, lw=1.0, ring=None, shine=None, shade=None):
     """一塊圓角的板子（設計像素）。line = 邊線、ring = 外圈（焦點）、shine / shade = 上緣亮線、下緣暗線（按鈕有一點厚度）。"""
     from PIL import Image, ImageDraw
@@ -71,6 +81,10 @@ def _plate(w, h, r, fill, back, line=None, lw=1.0, ring=None, shine=None, shade=
 def _put(tk_, master, name, im):
     """同一個名字的圖：已經有 → 換內容（用到它的元件會自己重畫）。"""
     import tkinter as tk
+    now = _NOW.setdefault(tk_, {})
+    if name in now and now[name] is im and name in _IMG.get(tk_, {}):          # 和現在一樣：不動（換內容會叫用到它的元件都重畫一次）
+        return _IMG[tk_][name]
+    now[name] = im
     data = getattr(im, "_lta_png", None)                    # 快取的底圖連 PNG 也留著：切換 1D／2D 不用再壓一次
     if data is None:
         buf = io.BytesIO()
@@ -85,6 +99,7 @@ def _put(tk_, master, name, im):
     return store[name]
 
 
+@_kept
 def _check(kind, on, color, back, line, mark="#ffffff", size=16, field=None):
     """勾選框 / 單選：（空的、勾起來的）。"""
     from PIL import Image, ImageDraw
@@ -108,6 +123,7 @@ def _check(kind, on, color, back, line, mark="#ffffff", size=16, field=None):
     return im.resize((n, n), Image.LANCZOS)
 
 
+@_kept
 def _chevron(color, back, w=17, h=14, up=False):
     from PIL import Image, ImageDraw
     W, H = max(T.px(w), 12), max(T.px(h), 9)
@@ -241,6 +257,7 @@ def apply(style, accent):
     return True
 
 
+@_kept
 def _thumb(w, h, color, under=None):
     """捲軸的滑塊、軌道：圓角的長條；under = 滑塊後面軌道的顏色（滑塊的角落才接得上）。"""
     from PIL import Image, ImageDraw
@@ -256,6 +273,7 @@ def _thumb(w, h, color, under=None):
     return im.resize((W, H), Image.LANCZOS)
 
 
+@_kept
 def _slider(kind, rail, color=None, line=None):
     """滑桿（色階的 gamma）：一條細的圓角軌道＋一顆圓鈕；圓鈕後面也畫軌道，拖到哪裡都接得上（v2.166.0，以前是 clam 的灰色方塊）。"""
     from PIL import Image, ImageDraw
@@ -275,6 +293,7 @@ def _slider(kind, rail, color=None, line=None):
     return im.resize((W, H), Image.LANCZOS)
 
 
+@_kept
 def _tab(color):
     """選到的分頁：下面一條主色的粗線。"""
     from PIL import ImageDraw

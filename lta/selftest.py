@@ -463,6 +463,36 @@ def machine_speed(rounds=3):
     return best
 
 
+def tk_speed(root):
+    """這台電腦的畫面多快（毫秒）：建 100 個元件再拿掉、畫一張 1000×1000 的圖。軟體慢的時候分得出是計算慢、元件慢、還是貼圖慢。"""
+    import tkinter as tk
+    win = tk.Toplevel(root)
+    win.geometry("1000x1000+0+0")
+    win.update()
+    t = time.perf_counter()
+    box = tk.Frame(win)
+    box.pack()
+    for k in range(100):
+        tk.Label(box, text=f"字 {k}").grid(row=k // 10, column=k % 10)
+    win.update()
+    box.destroy()
+    win.update()
+    a = time.perf_counter()
+    im = tk.PhotoImage(master=win, width=1000, height=1000)
+    im.put("#336699", to=(0, 0, 1000, 1000))
+    cv = tk.Canvas(win, width=1000, height=1000, highlightthickness=0)
+    cv.pack()
+    it = cv.create_image(0, 0, anchor="nw", image=im)
+    win.update()
+    b = time.perf_counter()
+    for k in range(5):
+        cv.move(it, 1, 0)
+        win.update()
+    c = time.perf_counter()
+    win.destroy()
+    return {"建 100 個元件": 1e3 * (a - t), "貼一張大圖": 1e3 * (c - b) / 5}
+
+
 def _speed_hist(path):
     """這台電腦以前量到的 machine_speed（毫秒）；讀不到 → []。"""
     try:
@@ -477,14 +507,22 @@ def _speed_hist(path):
 # 慢一點的電腦連圖一起畫完才量完（0.55～0.8 秒），同一版在雲端有時過有時不過。現在「有反應」只算按鈕、清單、參數換好並畫出來（雲端 Windows 0.24 秒，上限 0.6 → 0.5），圖畫好另外有上限（雲端 0.54 秒）。
 SMOOTH = {"1D、2D 切換（按下去到畫面有反應）": 0.5, "換一筆（到圖畫好）": 3.0, "換功能（到圖畫好，一半的功能比這個快）": 3.0,
           "1D、2D 切換（到圖畫好）": 1.5}
+# 上面是雲端的上限（那幾台電腦多快是知道的）。使用者的電腦：這幾個數字以前沒有量過，v2.170.0 照雲端的標準就收不了（1.47、2.20 秒）——
+# 頭三次只擋慢到這樣的，之後和那台電腦自己以前比（慢兩倍以上就擋）。v2.171.0
+SMOOTH_HOME = {"1D、2D 切換（按下去到畫面有反應）": 3.0, "1D、2D 切換（到圖畫好）": 4.5}
 SMOOTH_TIMES, SMOOTH_MIN_S = 2.0, 0.12                   # 比這台電腦以前慢這麼多倍、而且多這麼多秒，才算變慢
 
 
-def smooth_judge(now, hist, busy=1.0):
+def on_cloud():
+    return bool(os.environ.get("GITHUB_ACTIONS"))
+
+
+def smooth_judge(now, hist, busy=1.0, cloud=True):
     """這次量到的（{名稱: 秒}）太慢了嗎？hist：以前通過的那幾次 [{名稱: 秒, "busy": 那時候電腦忙幾倍}]；busy：現在忙幾倍（1 = 不忙）。
-    → 問題的清單。兩種才算：超過 SMOOTH 的上限；或以前量過三次以上，扣掉電腦忙不忙之後，還比那幾次的中間值慢兩倍以上。"""
+    → 問題的清單。兩種才算：超過 SMOOTH 的上限（cloud=False：使用者的電腦，用 SMOOTH_HOME 的）；或以前量過三次以上，扣掉電腦忙不忙之後，還比那幾次的中間值慢兩倍以上。"""
     bad = []
     for name, top in SMOOTH.items():
+        top = top if cloud else SMOOTH_HOME.get(name, top)
         v = now.get(name)
         if v is None:
             continue
@@ -5579,6 +5617,138 @@ def check_jj_models():
     return "KO-1、KO-2 和照定義算的差不到 0.002；編的四種接面都認得（Tc " + "、".join(f"{k} {v:.2f}" for k, v in said.items()) + "，答案 4）；只量到 0.6 Tc、電流步距很粗、溫度太少時說分不出來"
 
 
+def check_ic_trace_v2171():
+    """v2.171.0（使用者 2026-12-27 貼回建議 1～4）：原始的 V 不亂跳、dV/dI 描不到的用原始的 V 補、一個溫度也寫 Ic·R_N、往上掃和往下掃的中心分開比。
+    已知答案：Ic 一邊是平台、一邊斜下去；離中心遠的平台，主要的跳變之前先有慢慢抬起來的一點點電壓（他的截圖就是這樣）；磁場越往下掃中心越偏。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import ic_trace as T
+    from .core import measurement as M, ridge as RD
+    from .core.registry import defaults_for, load_analyses
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == T.NAME)
+
+    def shape(x):
+        y = np.where(x < 0, 322 - 6 * np.cos(2.2 * x), np.maximum(322 - 75 * x, 120 - 14 * (x - 2.7)))
+        return np.where((x < -0.9) & (x > -1.2), y - 25, y)
+
+    class It:
+        def __init__(self, run, side, B0=-0.42, up=True, jumps=(10, 60, 600), foot=1.0, drift=0.0, noise=2.0, T_K=1.6, R=1.4, nb=121, n=201, seed=0):
+            rng = np.random.default_rng(100 * run + seed)
+            B, g, rows, self.truth = np.linspace(-5, 5, nb)[::1 if up else -1], np.linspace(0, 800, n), [], []
+            for b in B:
+                x = (b - B0) * side
+                c = float(shape(np.array(x)))
+                v = np.where(g > c, np.interp(c, [40, 120, 320], jumps) + R * (g - c), 0.0) + np.where(g > 390, 900, 0) + np.where(g > 415, 700, 0)
+                if foot and x < -1.8:
+                    i1 = max(60, 300 - 110 * (-x - 1.8))
+                    v = v + np.where((g > i1) & (g <= c), foot * 2.0 * (np.maximum(g - i1, 0) / 40) ** 1.5, 0)
+                v = v + np.cumsum(rng.normal(0, drift * 2.0 / np.sqrt(n), n)) + rng.normal(0, noise, n) + rng.normal(0, 8)
+                rows.append(side * v * 1e-6)
+                self.truth.append(c)
+            self.truth = np.array(self.truth if up else self.truth[::-1])            # 照磁場由小到大（和描出來的一樣）
+            self.run_id, self.label, self.color, self.T, self.steps = run, f"run {run}", f"C{run % 8}", T_K, []
+            self._m = M.Map2D(M.Axis("y_field", "T", np.tile(B[:, None] * 1e-3, (1, n))), M.Axis("appl_current", "A", np.tile(side * g * 1e-6, (nb, 1))), M.Axis("meas", "V", np.array(rows)), "current_bias")
+            self.info = type("I", (), dict(exp_name="IV vs By", mode_short="B⊥×I→V", run_id=run))()
+
+        def map2d(self):
+            return self._m
+
+    def trace(it, side=1, **kw):
+        t = T.trace(T.side_map(T.halves(it.map2d())[side], side), **kw)
+        return t, t["v"] * 1e6 - it.truth
+    # 1. 不亂跳：有小電壓、放大器在飄、雜訊大、跳得很小（和舊的一樣好）；舊的描法還在、真的會跳（不然這個測試沒有意義）
+    step, worst = 4.0, {}
+    for name, kw in (("小電壓", {}), ("小電壓＋零點在飄", dict(drift=3.0)), ("只有飄", dict(foot=0, drift=6.0)), ("雜訊大", dict(noise=5.0, foot=0.5)), ("點少", dict(nb=61, n=101))):
+        it = It(1, 1, **kw)
+        width = 800 / (it._m.fast.values.shape[1] - 1)
+        t, e = trace(it)
+        old, eo = trace(it, first=True)
+        assert np.isfinite(e).mean() > 0.98 and np.percentile(np.abs(e), 95) <= 1.6 * width, (name, np.isfinite(e).mean(), np.percentile(np.abs(e), 95))
+        assert np.percentile(np.abs(eo), 95) > 25, (name, "舊的描法在這裡會亂跳", np.percentile(np.abs(eo), 95))
+        worst[name] = float(np.percentile(np.abs(e), 95))
+    t, _e = trace(It(2, 1))
+    far = np.isfinite(t["early"])
+    assert 15 < far.sum() < 60 and 3e-6 < t["pre"] < 60e-6 and np.mean(np.linspace(-5, 5, 121)[far] < -2) > 0.9, ("主要跳上去之前就有電壓的那幾個磁場", far.sum(), t["pre"])
+    smooth = It(3, 1, jumps=(0, 0, 0), foot=0)                                       # 沒有跳、慢慢抬起來：和舊的一樣準（橫線之前就看得到）
+    (_t, e1), (_t2, e0) = trace(smooth), trace(smooth, first=True)
+    assert np.isfinite(e1).mean() > 0.95 and np.nanmedian(np.abs(e1)) <= np.nanmedian(np.abs(e0)) + 1.0 <= 7, (np.nanmedian(np.abs(e1)), np.nanmedian(np.abs(e0)))
+    big = np.zeros((9, 200))                                                         # 很清楚的小台階（門檻的十幾倍）不能當成雜訊跳過
+    big[:, 60:] += 100.0
+    big[:, 140:] += 3000.0
+    q = RD.leave_main(big + np.random.default_rng(1).normal(0, 1, big.shape), 1.0)
+    assert np.all(np.abs(q - 59) <= 1) or np.all(np.abs(q - 139) <= 1), ("整張圖挑同一條，不能一列這條一列那條", q)
+    assert np.all(RD.leave_main(np.random.default_rng(2).normal(0, 1, (20, 200)), 1.0) == -1), "只有雜訊：什麼都不描"
+
+    def go(its, **kw):
+        f = Figure(figsize=(12, 7))
+        return f, a.func(f, its, dict(defaults_for(a, its), **kw))
+    # 2. dV/dI 看不到的那一段用原始的 V 補：空心、CSV 有標、中心一樣對；關掉就不補；兩種差太多不補
+    B0, weak = -0.42, dict(jumps=(0, 2, 600))
+    pair = [It(11, 1, **weak), It(12, -1, **weak)]
+    f, r = go(pair)
+    f0, r0 = go(pair, tr_fill=False)
+    ax, ax0 = f.axes[0], f0.axes[0]
+    hollow = [ln for ln in ax.get_lines() if ln.get_markerfacecolor() == "none" and ln.get_linestyle() == "None"]
+    assert len(hollow) == 2 and min(len(ln.get_xdata()) for ln in hollow) > 10 and not [ln for ln in ax0.get_lines() if ln.get_markerfacecolor() == "none"], "補的點是空心的"
+    assert "個用原始的 V 補（空心點）" in r.text and "空心點" not in r0.text, r.text
+    head, tab = r.export["Ic_plus_run11"]
+    tab = np.array(tab, float)
+    k = head.index(T.FILLED)
+    lack = np.isnan(np.array(r0.export["Ic_plus_run11"][1], float)[:, 1])
+    assert tab[:, k].sum() == len(hollow[0].get_xdata()) and np.array_equal(tab[:, k] > 0, lack & np.isfinite(tab[:, 1])) and np.isfinite(tab[:, 1]).mean() > 0.97 > 0.85 > (~lack).mean(), "只補描不到的"
+    assert np.nanpercentile(np.abs(tab[:, 1] - pair[0].truth), 95) <= 2 * step
+    line = lambda r_: re.match(r"磁場中心 B₀(（往[上下]掃）)? = (-?[\d.]+) ± ([\d.]+) mT", r_)      # noqa: E731
+    got = line(r.text)
+    assert abs(float(got[2]) - B0) <= 2 * float(got[3]) and float(got[3]) <= 0.1, r.text[:80]
+    cut = dict(d=np.full(20, 2e-4), v=np.full(20, 1e-4), off_d=[])
+    cut["d"][15:] = np.nan
+    assert not T._fill(cut, np.linspace(0, 8e-4, 201))[0].any() and T._fill(cut, np.linspace(0, 8e-4, 201))[1], "兩種描法差太多：不補，說原因"
+    one = [q for q in r.pick["points"] if q[2].endswith("v") and q[3] is ax]
+    assert len(one) == int(tab[:, k].sum() + np.array(r.export["Ic_minus_run12"][1], float)[:, k].sum()), "補的點點得到（排除原始的 V 那一點）"
+    gone = go(pair, tr_exclude=one[0][2])[1]
+    assert np.array(gone.export["Ic_plus_run11"][1], float)[:, k].sum() == tab[:, k].sum() - 1 or np.array(gone.export["Ic_minus_run12"][1], float)[:, k].sum() == np.array(r.export["Ic_minus_run12"][1], float)[:, k].sum() - 1
+    # 小電壓：正、負在反過來的磁場都有 → 說比較像樣品的；只有一邊飄不能這樣說
+    assert r.text.count("在主要跳上去之前就有一點點電壓") == 2 and "比較像樣品真的先有一點電阻" in r.text and "選「剛離開零電壓」" in r.text, r.text[:900]
+    assert "一點點電壓" not in go([It(13, 1, foot=0), It(14, -1, foot=0)])[1].text
+    # 3. 一個溫度就寫 R_N、Ic·R_N（答案：1.4 Ω、326 μA）；自己填 R_N、Δ；找不到就說
+    q = re.search(r"接面大小：R_N = ([\d.]+) Ω（自動）、最大的 Ic = ([\d.]+) μA → Ic·R_N = ([\d.]+) mV（1.6 K）", r.text)
+    assert q and abs(float(q[1]) - 1.4) < 0.05 and abs(float(q[3]) - 1.4 * 0.326) < 0.02, r.text[:600]
+    mine = go(pair, tr_rn="3", tr_gap="1.1")[1].text
+    assert "R_N = 3 Ω（你填的）" in mine and "× Δ/e（T 遠低於 Tc 時的上限：AB 1.57、KO-1 2.08、KO-2 3.14）" in mine and abs(float(mine.split(" mV")[1].split("= ")[1].split(" ×")[0]) - 3 * 0.326 / 1.1) < 0.02, mine[:600]
+    short = It(15, 1, foot=0)                                                        # 只留 Ic 大的那些磁場：橫線以下的電流都不到 Ic 的 2.5 倍
+    short._m = M.Map2D(*[M.Axis(q_.name, q_.unit, q_.values[:70]) for q_ in (short._m.slow, short._m.fast, short._m.z)], "current_bias")
+    assert "接面大小：找不到 R_N" in go([short])[1].text, go([short])[1].text[:300]
+    # 4. 往上掃、往下掃：配對不會混到、各自的中心、差 = 磁滯、平均 = 固定的；選的順序打亂也一樣
+    four = [It(21, 1, B0=-0.34), It(22, 1, B0=-0.50, up=False), It(23, -1, B0=-0.34), It(24, -1, B0=-0.50, up=False)]
+    for its in (four, four[::-1]):
+        f, r = go(its)
+        tl = r.text.split("\n")
+        c = {m_[1]: (float(m_[2]), float(m_[3])) for m_ in map(line, tl) if m_}
+        assert set(c) == {"（往上掃）", "（往下掃）"} and abs(c["（往上掃）"][0] + 0.34) <= 0.05 and abs(c["（往下掃）"][0] + 0.50) <= 0.05, tl[:6]
+        gap = re.search(r"往上、往下差 (-?[\d.]+) ± ([\d.]+) mT：是磁滯", r.text)
+        assert gap and abs(float(gap[1]) - 0.16) <= 0.06 and abs(float(re.search(r"兩個方向的平均 (-?[\d.]+)", r.text)[1]) + 0.42) <= 0.05, tl[:8]
+        assert [t_.get_text() for t_ in f.axes[0].get_legend().get_texts()] == ["往上掃", "往下掃"] and {"21 / 23", "22 / 24"} == {q_[1] for q_ in r.export["Ic_summary"][1]}, r.export["Ic_summary"][1]
+    same = go([four[0], It(25, 1, B0=-0.34, up=False), four[2], It(26, -1, B0=-0.34, up=False)])[1].text
+    assert "看不出磁滯" in same and "是磁滯" not in same, same[:500]
+    mixed = go([four[0], four[3]])[1].text
+    assert "這是兩個方向的平均" in mixed, mixed[:300]
+    T3 = go([*four, It(27, 1, B0=-0.34, T_K=2.4), It(28, -1, B0=-0.34, T_K=2.4)])
+    assert [t_.get_text() for t_ in T3[0].axes[0].get_legend().get_texts()] == ["1.6 K ↑", "1.6 K ↓", "2.4 K ↑"], [t_.get_text() for t_ in T3[0].axes[0].get_legend().get_texts()]
+    # 清單上的配對：磁場往同一邊掃的先配；「加上磁場往另一邊掃的那一對」；每個溫度都疊上來時挑同一個方向
+    row = lambda run, side, up, T_K=1.6: type("R", (), dict(run_id=run, is_2d=True, condition="field", T_K=T_K, exp_name="IV_I+_1, V+_2, V-_3, I-_4, By", ranges={      # noqa: E731
+        "y_field": (-5e-3, 5e-3, [-5e-3, 5e-3] if up else [5e-3, 2e-3, 2.1e-3, -5e-3]), "appl_current": (0 if side > 0 else -8e-4, 8e-4 if side > 0 else 0, [], 9)}))()
+    rs = [row(1, 1, True), row(2, 1, False), row(3, -1, False), row(4, -1, True), row(5, 1, True, 3.0), row(6, -1, True, 3.0), row(7, 1, False, 3.0), row(8, -1, False, 3.0)]
+    assert T.scan_up(rs[0]) is True and T.scan_up(rs[1]) is False and T.scan_up(type("R", (), dict(ranges=None))()) is None
+    assert T.find_partner(rs[0], rs) == 4 and T.find_partner(rs[1], rs) == 3 and T.other_way(rs[0], rs) == (2, 3) and T.other_way(rs[1], rs) == (1, 4), T.other_way(rs[0], rs)
+    assert T.other_way(rs[0], rs[:1] + rs[4:]) == () and [i for _t, i in T.find_sets(rs[0], rs)] == [(1, 4), (5, 6)] and [i for _t, i in T.find_sets(rs[1], rs)] == [(2, 3), (7, 8)]
+    log = []
+    app = type("A", (), dict(_selected_infos=lambda self: [rs[0], rs[3]], all_runs=rs, select_run_ids=lambda self, ids: log.append(ids),
+                             status=lambda self, *k: log.append("說"), features=type("F", (), dict(select=lambda self, n: log.append(n)))()))()
+    assert T.add_other_way.offer(app, "加上") == "加上"
+    T.add_other_way(app)
+    assert log == [[1, 2, 3, 4], T.NAME, "說"], log
+    return "原始的 V：95 % 的磁場差不到 " + "、".join(f"{v:.0f}（{k_}）" for k_, v in worst.items()) + " μA；補的點有標；一個溫度寫 Ic·R_N；往上、往下的中心分開"
+
+
 def check_jj_size():
     """v2.170.0（使用者 2026-12-27「好 繼續做」）：接面的 R_N 從同一批 2D 找，Ic(0)·R_N 和每一種接面的上限比。已知答案：
     R_N 對（RCSJ 圓角、一跳就到直線、線路串聯電阻、電壓解析度很粗、lock-in）；橫線以上不用；電流不夠大、還在能隙裡要說；只在超過上限時排除，比較小的不排除。"""
@@ -5764,7 +5934,8 @@ def check_ic_trace():
     many = go([up, dn, It(22, 1, T_K=3.0), It(23, -1, T_K=3.0)], tr_by=T.BY[1])
     mz = go([up, dn, It(22, 1, T_K=3.0), It(23, -1, T_K=3.0)], tr_by=T.BY[1], tr_zero=True)
     assert "每一組平移到自己的中心" in mz[1].text and re.search(r"\n  2 組(的中位數（.* mT）|都一樣)\n", mz[1].text) and "\n\n" not in mz[1].text.split("中心 B₀  ")[0] and "− B₀" in mz[0].axes[0].get_xlabel(), mz[1].text[:200]
-    assert len(many[0].axes[0].get_lines()) == 4 and "2 組（2.1 K ~ 3 K）" in many[1].text and "2.1 K  12 / 13" in many[1].text, "好幾個溫度一起疊"
+    own = lambda ax: [ln for ln in ax.get_lines() if ln.get_gid() != "nohover"]      # 描出來的線（不算補的空心點、輔助線）
+    assert len(own(many[0].axes[0])) == 4 and "2 組（2.1 K ~ 3 K）" in many[1].text and "2.1 K  12 / 13" in many[1].text, "好幾個溫度一起疊"
     # v2.167.0：每個溫度一對——順序打亂也配得好；一個溫度一個顏色；下面是最大的 Ic、η 對溫度（已知答案）；沒配到的單邊也畫
     size, its = {1.6: 1.0, 2.1: 0.85, 2.6: 0.62, 3.1: 0.38}, []
     for k, (t_, s_) in enumerate(size.items()):
@@ -5775,7 +5946,7 @@ def check_ic_trace():
     by = {ax.get_title(): ax for ax in f.axes}
     over = by["照 dV/dI 的峰（實線 I > 0、虛線 I < 0 翻成正的）"]
     assert [t_.get_text() for t_ in over.get_legend().get_texts()] == ["1.6 K", "2.1 K", "2.6 K", "3.1 K"], [t_.get_text() for t_ in over.get_legend().get_texts()]
-    drawn = [(ln.get_color(), ln.get_linestyle()) for ln in over.get_lines()]
+    drawn = [(ln.get_color(), ln.get_linestyle()) for ln in own(over)]
     assert [ls_ for _c, ls_ in drawn] == ["-", "--"] * 4 and len({c_ for c_, _l in drawn}) == 4 and all(drawn[k][0] == drawn[k + 1][0] for k in (0, 2, 4, 6)), \
         ("一個溫度一個顏色，實線正、虛線負", drawn)
     grey = [type("I", (), dict(color=(g_, g_, g_)))() for g_ in np.linspace(0, 1, 8)]                 # 漸層：取每一對的第一個，不會擠在一半
@@ -7864,6 +8035,8 @@ def check_light_receive():
     assert len(smooth_judge({n1: 0.35, n2: 0.4, n3: 0.6}, old)) == 1 and "以前約 0.10 秒" in smooth_judge({n1: 0.35}, old)[0]
     assert smooth_judge({n1: 0.35}, old, busy=2.5) == [], "電腦忙 2.5 倍：慢 3.5 倍裡面大半是因為忙"
     assert smooth_judge({n1: 0.21}, old) == [], "只多 0.1 秒：量測本身的上下，不算"
+    assert smooth_judge({n1: 1.47, n4: 2.2}, [], cloud=False) == [] and len(smooth_judge({n1: 1.47, n4: 2.2}, [])) == 2, "使用者的電腦沒有以前的紀錄：不能用雲端的標準擋"
+    assert len(smooth_judge({n1: 3.2, n4: 4.6}, [], cloud=False)) == 2 and len(smooth_judge({n1: 1.47}, [{n1: 0.6}] * 3, cloud=False)) == 1, "慢到不像話、比自己以前慢兩倍：照樣擋"
     assert len(smooth_judge({n1: 0.7, n2: 3.1, n3: 9, n4: 1.6}, [])) == 4 and smooth_judge({n1: 0.7}, [], busy=1.5) == []
     exe = U.find_git()
     if not exe:
@@ -10694,9 +10867,10 @@ def run_gui_light(db_path, runs, rep, folder=None, timeout=60):
         def painted():
             """現在該排、該畫的元件都畫出來（視窗的事件和 idle），不等計時器：圖是計時器排的，不算在「有反應」裡面。"""
             import _tkinter
-            t = time.perf_counter()
+            t, n = time.perf_counter(), 0
             while root.tk.dooneevent(_tkinter.WINDOW_EVENTS | _tkinter.IDLE_EVENTS | _tkinter.DONT_WAIT) and time.perf_counter() - t < 5:
-                pass
+                n += 1
+            return n
 
         def pick(kind, ids):
             app.probe_bar.select(app.db.info(ids[0]).probe)
@@ -10750,6 +10924,20 @@ def run_gui_light(db_path, runs, rep, folder=None, timeout=60):
             assert len(seen) >= 35, f"只畫到 {len(seen)} 種"
             assert not bad, f"{len(bad)} 個排版的問題（視窗 {W}×{H}，縮放 {T.px(100)} %）：" + "；".join(bad[:8])
 
+            where = {}                                              # 切換花在哪裡（毫秒）：使用者的電腦慢在哪一步，雲端看不出來
+            steps = {"_apply_accent": "換顏色", "_fill_tree": "清單", "_load_feature_list": "功能", "_build_params": "參數", "_show": "畫圖", "_draw_now": "其中 matplotlib"}
+
+            def clocked(n):
+                f = getattr(app, n)
+
+                def g(*a, **k):
+                    t = time.perf_counter()
+                    try:
+                        return f(*a, **k)
+                    finally:
+                        where[steps[n]] = where.get(steps[n], 0.0) + time.perf_counter() - t
+                return g
+
             def one_round():
                 pick("2D:field", runs["map"])
                 app.features.select("切換電流 Ic vs B（磁場）")
@@ -10759,13 +10947,21 @@ def run_gui_light(db_path, runs, rep, folder=None, timeout=60):
                 drawn("曲線")
                 gui_settle(app, root)
                 flip, full, step = [], [], []
+                where.clear()
+                for n in steps:
+                    setattr(app, n, clocked(n))
                 for k in range(6):
                     t_ = time.perf_counter()
                     app.kind_bar.select("2D:field" if k % 2 == 0 else "1D")
-                    painted()
+                    t1_ = time.perf_counter()
+                    where["事件"] = where.get("事件", 0) + painted() / 1e3
                     flip.append(time.perf_counter() - t_)
+                    where["按下去的程式"] = where.get("按下去的程式", 0.0) + t1_ - t_
+                    where["排版、畫元件"] = where.get("排版、畫元件", 0.0) + flip[-1] - (t1_ - t_)
                     full.append(drawn("換種類") - t_)
                     gui_settle(app, root)
+                for n in steps:
+                    app.__dict__.pop(n, None)
                 for k in range(5):
                     t_ = time.perf_counter()
                     before = [it.run_id for it in app.last_items]
@@ -10781,11 +10977,13 @@ def run_gui_light(db_path, runs, rep, folder=None, timeout=60):
                 now = one_round()
                 speed = _speed_hist(os.path.join(folder, "selftest_speed.json")) if folder else []
                 busy = max(machine_speed() / min(speed), 1.0) if speed else 1.0
-                slow = smooth_judge(now, hist, busy)
+                slow = smooth_judge(now, hist, busy, on_cloud())
                 if not slow:
                     break
                 rep.log(f"    （第 {k + 1} 次量到比較慢：{'；'.join(slow)}）")
                 time.sleep(4 * (k + 1))
+            rep.log("    切換 1D ↔ 2D 一次花在哪裡（毫秒）：" + "、".join(f"{n} {1e3 * where.get(n, 0) / 6:.0f}" for n in ("按下去的程式", *list(steps.values())[:4], "排版、畫元件", *list(steps.values())[4:])) + f"（{1e3 * where.get('事件', 0) / 6:.0f} 個事件）"
+                    + f"；這台電腦：計算 {machine_speed():.0f}、" + "、".join(f"{n} {v:.0f}" for n, v in tk_speed(root).items()) + f"；視窗 {W}×{H}，縮放 {T.px(100)} %")
             assert not slow, "比以前慢：" + "；".join(slow)
             if here:
                 from . import __version__ as _v
@@ -10973,6 +11171,38 @@ def run_gui_many(rep, timeout=60):
             finally:
                 for n_ in ("_schedule_plot", "_fit_list", "_draw_now"):
                     app.__dict__.pop(n_, None)
+            # ⑤'' 換一次種類：參數區只準備一次、不重建；標題列只排一次；只換主色時不叫整個視窗重排，畫出來的顏色和重排的一模一樣（v2.171.0）
+            import tkinter as _tk
+            built, fresh, heads = [], [0], [0]
+            real_in, real_init, real_head = app._build_params_inner, _tk.BaseWidget.__init__, app._fill_head
+
+            def counted(self, *a_, **k_):
+                fresh[0] += 1
+                return real_init(self, *a_, **k_)
+            app._build_params_inner = lambda a_: (built.append(a_.name), real_in(a_))[1]
+            app._fill_head = lambda: (heads.__setitem__(0, heads[0] + 1), real_head())[1]
+            _tk.BaseWidget.__init__ = counted
+            try:
+                for kind in ("2D:field", "1D", "2D:field", "1D"):
+                    built.clear()
+                    fresh[0] = heads[0] = 0
+                    app.kind_bar.select(kind)
+                    made = fresh[0]
+                    pump(lambda: app._plot_job is None and app._compute_job is None and app.result is not None, kind)
+                    assert len(built) == 1 and made <= 12, ("換種類：參數區只準備一次、元件留著用", kind, built, made)
+                    assert heads[0] <= 4, ("標題列那幾列一起換好再排", kind, heads)
+                    assert app._head_hold is False and app._params_hold is False
+                    want = app._active_conditions()
+                    assert app._param_conds == want and (app.item_tree is None or app.item_tree.winfo_exists()), (kind, app._param_conds, want)
+            finally:
+                _tk.BaseWidget.__init__ = real_init
+                for n_ in ("_build_params_inner", "_fill_head"):
+                    app.__dict__.pop(n_, None)
+            assert root.tk.eval("info procs ::ttk::ltaThemeChanged") and str(root.tk.eval("set ::lta_only_accent")) == "0", "只在換主色那一次省掉整個重排"
+            acc = app.style.lookup("Treeview", "foreground", ("selected",))
+            app.kind_bar.select("2D:field")
+            pump(lambda: app._plot_job is None and app._compute_job is None, "2D")
+            assert acc != app.style.lookup("Treeview", "foreground", ("selected",)), "主色真的換了"
             # ⑥ 逐筆設定在背景存：內容沒變不寫；檔案壞了留一份，別的資料庫的設定不能不見
             f = app._per_run_path()
             app._save_per_run(wait=True)
@@ -17432,6 +17662,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("描出隨磁場變的 Ic：正負疊在一起、兩種描法（已知答案）", check_ic_trace)
     rep.check("Ic 對溫度像哪一種接面：AB、KO-1、KO-2、SNS（已知答案）", check_jj_models)
     rep.check("接面的 R_N、Ic·R_N 的大小（已知答案）", check_jj_size)
+    rep.check("描 Ic：原始的 V 不亂跳、補 dV/dI、往上往下掃的中心（已知答案）", check_ic_trace_v2171)
     rep.check("掃描軸上的 0：浮點誤差不寫成 8.7e-16", check_zero_on_axis)
     rep.check("名稱裡的磁場自成一欄、描述可以省略", check_field_column)
     rep.check("每個功能都寫了可能看到的物理", check_physics_notes)

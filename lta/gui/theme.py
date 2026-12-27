@@ -181,10 +181,52 @@ def fx_on():
         return False
 
 
+_LOOK: dict = {}          # tkapp → (主色以外的樣子, 主色)：只換主色時不用整個重排
+
+
+def _only_accent(style, accent):
+    """只有主色變（切換 1D ↔ 2D）時，叫 ttk「重畫」看得到的元件就好（v2.171.0，使用者 2026-12-27 收更新時量到切換要 1.5 秒才有反應）。
+    樣式只要改一個顏色，Tk 本來會對視窗裡每一個元件（一千多個，看不到的也算）送 <<ThemeChanged>>，每一個都重新算大小、整個視窗再排一次。
+    字、間距、大小一樣，只有顏色不同，不用重排。第一次、換配色、換縮放、開關外觀效果：照 Tk 原本的做。"""
+    tk_ = style.tk
+    rest = (PX, CARD, BG, BORDER, TEXT, MUTED, FAINT, HEADER, HEADER_2, HEADER_TEXT, FIELD, SUBTLE, ERROR, fx_on(), font(10))
+    was = _LOOK.get(tk_)
+    _LOOK[tk_] = (rest, accent)
+    try:
+        tk_.eval(_QUIET)
+        tk_.eval(f"set ::lta_only_accent {int(was is not None and was[0] == rest)}")
+    except Exception:
+        _swallowed()
+
+
+_QUIET = """
+if {[info procs ::ttk::ltaThemeChanged] eq ""} {
+    ::ttk::style theme names
+    catch {auto_load ::ttk::ThemeChanged}
+    rename ::ttk::ThemeChanged ::ttk::ltaThemeChanged
+    proc ::ttk::ThemeChanged {} {
+        if {!$::lta_only_accent} { return [::ttk::ltaThemeChanged] }
+        set ::lta_only_accent 0
+        set q [list .]
+        while {[llength $q]} {
+            set next {}
+            foreach w $q {
+                if {![winfo exists $w] || ![winfo ismapped $w]} continue
+                if {[string match {T[A-Z]*} [winfo class $w]] || [winfo class $w] eq "Treeview"} { event generate $w <Expose> }
+                foreach c [winfo children $w] { lappend next $c }
+            }
+            set q $next
+        }
+    }
+}
+"""
+
+
 def setup_ttk(style, accent):
     """ttk 元件樣式（clam 主題可以自由上色）。切換 1D/2D 時重新呼叫以更新主色。"""
     a = ACCENTS[accent]
-    if "clam" in style.theme_names():
+    _only_accent(style, accent)
+    if "clam" in style.theme_names() and style.theme_use() != "clam":       # 已經是就不要再換一次：Tk 會叫每一個元件重新排版
         style.theme_use("clam")
     style.configure(".", background=CARD, foreground=TEXT, font=font(10), bordercolor=BORDER,
                     focuscolor=a["main"])

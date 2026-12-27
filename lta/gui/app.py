@@ -6671,6 +6671,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         return n
 
     def _build_params(self):
+        if getattr(self, "_params_hold", False):              # 正在換 1D ↔ 2D：等選好資料再一次建好（_on_category）
+            return None
         t = time.perf_counter()
         a = self.current[self.category]
         self.perf.action = f"換功能：{a.name}"
@@ -8692,7 +8694,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _refresh_item_table(self):
         tr = getattr(self, "item_tree", None)
-        if tr is None:
+        if tr is None or getattr(self, "_params_hold", False):          # 換種類途中：這張表還是上一種的，等參數區建好會重填
             return
         a = self.current[self.category]
         tr.delete(*tr.get_children())
@@ -12517,6 +12519,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._layout_plot()
             self._cancel_idle_draw()                     # 前面排隊的重畫（畫到一半的圖）不要在下一行被畫出來
             self.root.update_idletasks()
+            self._head_hold, self._head_late = True, False             # v2.171.0：下面四樣各自都會重排標題列那幾列，換好再排一次就好
             self._show_cards([] if partial else (getattr(res, "cards", None) or []), getattr(res, "doubt", None))
             self._refresh_panel_strip()
             workbar.refresh(self)
@@ -12551,6 +12554,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     self.root.after(1, cb)
             if self._draw_on or time.time() - t_draw > self.PROGRESS_S:
                 self._draw_progress(0.8, "繪圖中… 畫到畫面上")
+            self._release_head()
             self._paint_head()
             self._draw_now()                              # 只畫一次（以前畫好又因為大小同步再畫一次）
             self._home_limits = self._remember_view()
@@ -12595,8 +12599,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         except Exception as e:
             if partial:
                 return                      # 部分結果畫不出來沒關係，等完整結果
+            self._release_head()
             self._show_error(a, e)
         finally:
+            self._release_head()
             self.root.config(cursor="")
             if not partial:
                 dt = time.time() - t_draw
@@ -13080,8 +13086,17 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """標題下面那一塊正被「⌫ 修 noise」或「處理」「輸出」佔著（提示、結果卡、一鍵都先收起來）。"""
         return getattr(self, "_noise_bar", None) is not None or getattr(self, "_work_bar", None) is not None
 
+    def _release_head(self):
+        """_show 裡先記著的重排：現在排（出錯跳出來時也要叫，不然標題列就一直不動了）。"""
+        late, self._head_hold, self._head_late = getattr(self, "_head_late", False), False, False
+        if late:
+            self._relayout_head()
+
     def _relayout_head(self):
         """標題列下面依序放：提示 → 結果卡 → 一鍵按鈕；收成一行時只放一行摘要（點一下展開）。"""
+        if getattr(self, "_head_hold", False):                # 正在換一張圖（_show）：卡片、提示、一鍵、輔助都換好再排一次
+            self._head_late = True
+            return
         try:
             self._fill_head()
         finally:                                             # 裡面真的全部收走了才把高度縮掉：先縮再放，Mac 上會真的縮一下又長回來（v2.164.0 卡死的原因之一）
@@ -13240,9 +13255,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _put_compact(self):
         """收成一行的結果：標題右邊的空位放得下（標題不會因此被切）就放那裡，不然自己一列。"""
-        from tkinter import font as tkfont
         row, lab, head = self.compact_row, self._compact_lab, self._plot_head
-        measure = lambda w, t: tkfont.Font(root=self.root, font=w.cget("font")).measure(t)      # noqa: E731
+        measure = lambda w, t: text_width(str(w.cget("font")), t)      # noqa: E731（v2.171.0：量過的記著；以前每次都新建三個字型，畫一張圖要排七次）
         full = lambda w: str(getattr(w, "_lta_full", None) or w.cget("text")).replace("\n", " ")      # noqa: E731
         side = sum(int(w.winfo_reqwidth()) + T.px(10) for w in head.pack_slaves() if w not in (row, self.plot_title.master))
         title = max(measure(self.plot_title, full(self.plot_title)), min(measure(self.plot_sub, full(self.plot_sub)), T.px(360)))

@@ -20,7 +20,7 @@ from ..core import measurement as M
 from ..core import snapshot as SNP
 from . import theme as T
 from . import style as ST
-from .widgets import one_line
+from .widgets import one_line, text_width
 
 
 class RunsMixin:
@@ -446,18 +446,13 @@ class RunsMixin:
 
     def _autofit_columns(self):
         """量測、範圍、T 等欄位的寬度配合內容（不會被切掉，也不會太寬）。"""
-        try:
-            import tkinter.font as tkfont
-            body = tkfont.Font(font=T.font(10))
-            head = tkfont.Font(font=T.font(9, "bold"))
-        except Exception:
-            return
+        body, head = T.font(10), T.font(9, "bold")
         cols = list(self.tree["columns"] or ())
         rows = [v for v, _t in (getattr(self, "_rows_was", None) or {}).values()]      # v2.165.0：不用一列一列問 Tk
         mine = self.gui_settings.get("tree_widths") or {}
         # v2.103.0：同一欄很多列內容一樣（模式、T、範圍…）→ 去重後才量，量過的字存起來（換字型／縮放才重量）；
         # 546 筆的資料庫這一步從 4 秒降到 0.1 秒以內
-        fk = (tuple(sorted(body.actual().items())), tuple(sorted(head.actual().items())))
+        fk = (str(body), str(head), T.PX)
         cache = getattr(self, "_fw_cache", None)
         if cache is None or cache[0] != fk:
             cache = self._fw_cache = (fk, {})
@@ -469,7 +464,7 @@ class RunsMixin:
             key = (tag, text)
             v = fw.get(key)
             if v is None:
-                v = fw[key] = font.measure(text)
+                v = fw[key] = text_width(font, text)
             return v
         for c in ("mode", "T", "B", "gv", "rng", "step", "rng2", "pts", "dur", "tags"):
             if c not in cols or c in mine:              # 自己拉過的欄寬照你的

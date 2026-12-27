@@ -66,6 +66,7 @@ class CondMixin:
         """量測方式、圖的種類的筆數與 X × Y，以及閘極設定那一行。"""
         if not hasattr(self, "kind_bar"):
             return
+        self._cond_n = getattr(self, "_cond_n", 0) + 1
         runs = self.all_runs if self.db else []
         for pr in ("4", "2"):
             rs = [r for r in runs if r.probe == pr]
@@ -114,11 +115,13 @@ class CondMixin:
         cond = cond or "all"
         self.cond[cat] = cond
         self._view.setdefault("cond", {})[cat] = cond
+        n = getattr(self, "_cond_n", 0)
         if cat != self.category:
             self.segment.select(0 if cat == "1D" else 1)
         else:
             self.cond_bar.select(cond)
-        self._update_conditions()
+        if getattr(self, "_cond_n", 0) == n:                   # 重填清單時已經更新過（v2.171.0）
+            self._update_conditions()
         self._auto_pick_soon()
 
     # ---------------------------------------------------------------- v2.137.0：點了種類 / 功能，一定看得到圖
@@ -972,8 +975,13 @@ class CondMixin:
             self.filter_var.set(self._filters[cat])
         else:
             self._fill_tree()
-        self._load_feature_list()
-        self._welcome_soon()
-        self._view["category"] = cat
-        self._schedule_view_save()
-        self._restore_selection(cat)
+        self._params_hold = True                          # v2.171.0：參數區等選好資料再建一次就好（以前先照「沒選資料」建、馬上又照選的資料重建，
+        try:                                              # 八十幾個元件全部砍掉重做，Windows 上很慢）
+            self._load_feature_list()
+            self._welcome_soon()
+            self._view["category"] = cat
+            self._schedule_view_save()
+            self._restore_selection(cat)
+        finally:
+            self._params_hold = False
+        self._build_params()
