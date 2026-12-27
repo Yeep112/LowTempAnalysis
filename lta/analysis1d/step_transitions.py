@@ -12,7 +12,7 @@ import numpy as np
 
 from ..core.registry import P, Result, Drag, _same_value, analysis, item_value
 from ..core import steps
-from ..core.kink import every_kink
+from ..core.kink import edge_gain, every_kink, near_kink
 from . import linearized as LIN
 
 VIEWS = ["疊圖 + I vs T", "只有疊圖", "只有 I vs T"]
@@ -107,16 +107,16 @@ def _auto(items, p):
 _KINKS = {}                                   # 每一筆的轉折（同樣的資料不重算）
 
 
-def kinks(it):
-    """這一筆每一個突然的轉折（v2.177.0）→ {-1: [(|位置| μA, 大小)…], 1: [...]}，由內往外；慢慢彎的、沒有轉折的 → 空的。"""
-    key = (id(it.ds), it.run_id, getattr(it, "proc_key", ""))
+def kinks(it, firm=True):
+    """這一筆每一個突然的轉折（v2.177.0）→ {-1: [(|位置| μA, 大小)…], 1: [...]}，由內往外；慢慢彎的、沒有轉折的 → 空的。firm=False：勉強看得到的也列。"""
+    key = (id(it.ds), it.run_id, getattr(it, "proc_key", ""), firm)
     hit = _KINKS.get(key)
     if hit is None or hit[0] is not it.ds:
         I, V = (np.asarray(a, float) for a in it.iv())
         ok = np.isfinite(I) & np.isfinite(V)
         if len(_KINKS) > 600:
             _KINKS.clear()
-        hit = _KINKS[key] = (it.ds, {sg: [(a / 1e-6, float(np.log10(max(h, 1.0)))) for a, h in every_kink(I[ok], V[ok], sg)] for sg in (-1, 1)})
+        hit = _KINKS[key] = (it.ds, {sg: [(a / 1e-6, float(np.log10(max(h, 1.0)))) for a, h in every_kink(I[ok], V[ok], sg, firm=firm)] for sg in (-1, 1)})
     return hit[1]
 
 
@@ -126,14 +126,175 @@ def _from_kinks(items, curves):
     dx = float(np.nanmedian([q[2] for q in prof]))
     if not np.isfinite(dx):
         return None
-    found = steps.kink_lines([it.T for it in items], [kinks(it) for it in items], 2 * np.median([q[3] for q in prof]) * dx)
-    if not found:
+    width = 2 * np.median([q[3] for q in prof]) * dx
+    found = steps.kink_lines([it.T for it in items], [kinks(it) for it in items], width)
+    _match_sides(items, found)
+    faint = _faint_lines(items, found, width)
+    if not found and not faint:
         return None
+    helped = _ask_neighbours(items, found)
+    _match_sides(items, found)
+    if faint:                                                # 兩側的線重新配對、照由外往內命名
+        found, helped = _rename(items, found, faint, helped, width)
     results = {}
     for line, at in found:
-        results[line["name"]] = [dict(run_id=it.run_id, T=it.T, label=it.label, I_uA=float(f"{at[k]:.6g}"), y=_y_at(prof[k], at[k]), step=float("nan"), manual=False)
-                                 for k, it in enumerate(items) if k in at]
+        results[line["name"]] = [dict(run_id=it.run_id, T=it.T, label=it.label, I_uA=float(f"{at[k]:.6g}"), y=_y_at(prof[k], at[k]), step=float("nan"), manual=False,
+                                      helped=(line["name"], k) in helped) for k, it in enumerate(items) if k in at]
     return [line for line, _at in found], prof, dx, results
+
+
+def _match_sides(items, found):
+    """同一條線的正、負兩邊大小差不多固定（v2.178.0）：某個溫度突然差很多，而另一邊的對面剛好有一個沒用到的轉折 → 那一邊接錯了，換成它。直接改 found。"""
+    pair = {}
+    for ln, at in found:
+        pair.setdefault(base_name(ln["name"]), {})[-1 if ln["side"] == "neg" else 1] = (ln, at)
+    for two in pair.values():
+        if len(two) < 2:
+            continue
+        both = sorted(set(two[1][1]) & set(two[-1][1]))
+        if len(both) < 4:
+            continue
+        ratio = {k: abs(two[-1][1][k]) / abs(two[1][1][k]) for k in both}
+        mid = float(np.median(list(ratio.values())))
+        for k in both:
+            if abs(np.log(ratio[k] / mid)) < 0.2:
+                continue
+            fix = []
+            for sg, want in ((-1, abs(two[1][1][k]) * mid), (1, abs(two[-1][1][k]) / mid)):
+                taken = [abs(at[k]) for ln, at in found if k in at and (ln["side"] == "neg") == (sg < 0)]
+                fix += [(sg, a) for a, _h in kinks(items[k])[sg] if abs(a / want - 1) < 0.1 and not any(abs(a - t) < 1e-9 * a for t in taken)]
+            if len({sg for sg, _a in fix}) == 1:             # 兩邊都有得換就不知道是哪一邊錯，不動
+                sg, a = fix[0]
+                two[sg][1][k] = sg * a
+                two[sg][0]["guess_uA"] = [[items[j].T, v] for j, v in sorted(two[sg][1].items(), key=lambda q: items[q[0]].T)]
+
+
+def _sharp_there(it, sg, a):
+    """這一筆在 |I| = a（μA）那裡，折一下比慢慢彎好多少（kink.edge_gain，前後不跨過別的候選）。"""
+    I, V = (np.asarray(v, float) for v in it.iv())
+    ok, c = np.isfinite(I) & np.isfinite(V), [b for b, _h in kinks(it, False)[sg]]
+    inner, outer = max([b for b in c if b < 0.98 * a], default=0.0), min([b for b in c if b > 1.02 * a], default=np.inf)
+    return edge_gain(I[ok], V[ok], sg, a * 1e-6, inner * 1e-6, outer * 1e-6)
+
+
+def _faint_lines(items, found, width):
+    """勉強看得到的轉折（單獨一個溫度不敢認），好幾個溫度排成一條平滑的線就算（v2.178.0）→ [(哪一邊, {第幾筆: 帶正負號的位置})]。
+    任三個溫度的位置定一條二次曲線，看有幾個溫度也落在上面（4 %）；要五個以上、而且佔全部溫度的六成。已經有線的地方不重複找。"""
+    from itertools import combinations
+    order = sorted(range(len(items)), key=lambda a: items[a].T)
+    n = len(order)
+    if n < 5:
+        return []
+    Ts, out = np.array([items[k].T for k in order], float), []
+    u = (Ts - Ts.mean()) / max(np.ptp(Ts), 1e-12)
+    for sg in (-1, 1):
+        track = []
+        for ln, at in found:
+            if (ln["side"] == "neg") == (sg < 0):
+                got = sorted((items[k].T, abs(v)) for k, v in at.items())
+                line = np.interp(Ts, *zip(*got))
+                line[(Ts < got[0][0]) | (Ts > got[-1][0])] = np.nan          # 線沒有到的溫度：不知道在哪，不擋
+                track.append(line)
+        pts = [(q, a) for q, k in enumerate(order) for a, _h in kinks(items[k], False)[sg] if not any(abs(a - t[q]) < max(0.1 * t[q], width) for t in track)]
+        while len(track) < len(steps.AUTO_NAMES) and len({q for q, _a in pts}) >= max(5, 0.6 * n):
+            Q, X = np.array([q for q, _a in pts]), np.array([a for _q, a in pts])
+            tri = np.array([c for c in combinations(range(len(pts)), 3) if Q[c[0]] < Q[c[1]] < Q[c[2]] and Q[c[2]] - Q[c[0]] >= n // 2][:20000])
+            if not len(tri):
+                break
+            V = np.stack([np.ones(tri.shape), u[Q[tri]], u[Q[tri]] ** 2], axis=2)
+            C = np.linalg.solve(V + 1e-9 * np.eye(3), X[tri][..., None])[..., 0]
+            P = C @ np.stack([np.ones(len(Q)), u[Q], u[Q] ** 2])               # 每一條曲線在每一個候選點那個溫度的位置
+            off = np.where(P > 0, np.abs(X[None, :] - P) / np.maximum(P, 1e-300), np.inf)
+            hit = np.zeros((len(tri), n), bool)
+            np.logical_or.at(hit, (slice(None), Q), off < 0.04)
+            count = hit.sum(1)
+            k = int(np.lexsort((np.minimum(off, 0.04).sum(1), -count))[0])
+            if count[k] < max(5, 0.6 * n):
+                break
+            best = {}
+            for i in np.flatnonzero(off[k] < 0.04):
+                if Q[i] not in best or off[k][i] < off[k][best[Q[i]]]:
+                    best[Q[i]] = i
+            at = {int(q): float(X[i]) for q, i in best.items()}
+            line = np.interp(Ts, Ts[sorted(at)], [at[q] for q in sorted(at)])
+            pts = [(q, a) for q, a in pts if abs(a - line[q]) >= max(0.1 * line[q], width)]
+            if np.mean([_sharp_there(items[order[q]], sg, v) for q, v in at.items()]) < 8:
+                continue                                     # 每個溫度都差不多的平滑曲線，分段的地方也會排成一條線：不是轉折
+            track.append(line)
+            out.append((sg, {order[q]: sg * v for q, v in at.items()}))
+    return out
+
+
+def _rename(items, found, faint, helped, width):
+    """多了勉強看得到的線：兩側重新配對、照由外往內命名 → (found, helped)。"""
+    old = {id(at): ln["name"] for ln, at in found}
+    lines = {"neg": [], "pos": []}
+    for sg, at in [(-1 if ln["side"] == "neg" else 1, at) for ln, at in found] + faint:
+        lines["neg" if sg < 0 else "pos"].append((at, any(at is a for _s, a in faint)))
+    tracks = {}
+    for side, group in lines.items():
+        group.sort(key=lambda t: -np.mean([abs(v) for v in t[0].values()]))
+        tracks[side] = [{k: (abs(v), 0.0) for k, v in at.items()} for at, _new in group]
+    out, more = [], set()
+    for (name, sg, t) in steps._named(tracks):
+        side = "neg" if sg < 0 else "pos"
+        at, new = lines[side][next(i for i, q in enumerate(tracks[side]) if q is t)]
+        plain = lambda k: any(abs(a - abs(at[k])) < 0.01 * a for a, _h in kinks(items[k])[sg])      # noqa: E731    那個溫度自己就看得清楚的不算靠別人
+        more |= {(name, k) for k in at if (new and not plain(k)) or (old.get(id(at)), k) in helped}
+        out.append((dict(name=name, side=side, guess_uA=[[items[k].T, v] for k, v in sorted(at.items(), key=lambda q: items[q[0]].T)], search_uA=float(1.5 * width), min_step=0.1,
+                         window_uA=float(width), max_missing=2, seen=sorted(items[k].T for k in at)), at))
+    return sorted(out, key=lambda q: steps._line_order(q[0])), more
+
+
+def _ask_neighbours(items, found):
+    """線上缺的溫度，用隔壁溫度的位置幫忙找（v2.178.0，使用者 2026-12-28）：直接補進 found → {(線, 第幾筆)…} = 靠隔壁才找到的。
+    先看那個溫度自己找到、但是看不出是哪一條的；沒有才在內插的位置附近用低一點的門檻找。中間缺的內插；最外面只往外推一個溫度。"""
+    order = sorted(range(len(items)), key=lambda a: items[a].T)
+    helped = set()
+    for _round in range(len(order)):                         # 補了一個之後，隔壁的缺口就有得內插；一輪都沒有補到就停
+        before = sum(len(at) for _ln, at in found)
+        for line, at in found:
+            sg = -1 if line["side"] == "neg" else 1
+            have = [q for q in range(len(order)) if order[q] in at]
+            for q, k in enumerate(order):
+                if k in at or len(have) < 3:
+                    continue
+                left, right = [h for h in have if h < q], [h for h in have if h > q]
+                if left and right:
+                    a, b = left[-1], right[0]
+                elif (left and q - left[-1] == 1) or (right and right[0] - q == 1):
+                    a, b = left[-2:] if left else right[:2]
+                else:
+                    continue
+                Ta, Tb, xa, xb = items[order[a]].T, items[order[b]].T, abs(at[order[a]]), abs(at[order[b]])
+                if Ta == Tb:
+                    continue
+                x = xa + (xb - xa) * (items[k].T - Ta) / (Tb - Ta)
+                if not x > 0:
+                    continue
+                tol = max(0.5 * abs(xb - xa) * (1.0 if left and right else 2.0), 0.06 * x)
+                others = sorted(abs(o[k]) for ln, o in found if o is not at and k in o and (ln["side"] == line["side"]))
+                free = [a_ for a_, _h in kinks(items[k])[sg] if abs(a_ - x) <= tol and not any(abs(a_ - o) < 1e-9 * a_ for o in others)]
+                inner, outer = max([o for o in others if o < x], default=0.0), min([o for o in others if o > x], default=np.inf)
+                if free:
+                    at[k] = sg * min(free, key=lambda a_: abs(a_ - x))
+                    continue
+                faint = [a_ for a_, _h in kinks(items[k], False)[sg] if abs(a_ - x) <= tol and inner < a_ < outer]
+                if faint:                                    # 那個溫度勉強看得到、位置又剛好接得上
+                    at[k] = sg * min(faint, key=lambda a_: abs(a_ - x))
+                    helped.add((line["name"], k))
+                    continue
+                I, V = (np.asarray(v, float) for v in items[k].iv())
+                ok = np.isfinite(I) & np.isfinite(V)
+                got = near_kink(I[ok], V[ok], sg, x * 1e-6, min(tol, 0.5 * (x - inner), 0.5 * (outer - x)) * 1e-6, inner * 1e-6, outer * 1e-6)
+                if got:
+                    at[k] = sg * got[0] / 1e-6
+                    helped.add((line["name"], k))
+            line["guess_uA"] = [[items[k].T, v] for k, v in sorted(at.items(), key=lambda t: items[t[0]].T)]
+            line["seen"] = sorted(items[k].T for k in at)
+        if sum(len(at) for _ln, at in found) == before:
+            break
+    return helped
 
 
 def _y_at(q, x):
@@ -146,7 +307,7 @@ def _snap(items, processed, lines, results, empty, mine):
     by, info = {it.run_id: it for it in items}, {l["name"]: l for l in lines}
     for q in processed:
         near = [sg * a for sg in (-1, 1) for a, _h in kinks(by[q["run_id"]])[sg]]
-        want = []
+        want, lost = [], []
         for n, l in info.items():
             r = next((r for r in results[n] + empty[n] if r["run_id"] == q["run_id"]), None)
             if (r is None and not mine) or (r and (r.get("manual") or r.get("removed"))):
@@ -160,7 +321,10 @@ def _snap(items, processed, lines, results, empty, mine):
             else:
                 continue
             tol = max(float(l.get("window_uA") or 15.0), 0.03 * abs(x) if mine else 0.0)
-            want += [(abs(a - x), n, r, a) for a in near if a * x > 0 and abs(a - x) <= tol]
+            hits = [(abs(a - x), n, r, a) for a in near if a * x > 0 and abs(a - x) <= tol]
+            want += hits
+            if mine and not hits and not (r and "manual" in r and abs(r["I_uA"] - x) <= tol) and any(abs(q["T"] - g[0]) < 1e-5 for g in l["guess_uA"]):
+                lost.append((n, r, x))                       # 靠相鄰溫度才找到的：自己看不清楚，照固定的時候記的位置
         done, used = set(), set()
         for _d, n, r, a in sorted(want, key=lambda t: t[0]):
             if n in done or a in used:
@@ -170,6 +334,10 @@ def _snap(items, processed, lines, results, empty, mine):
             for group in (results[n], empty[n]):
                 group[:] = [o for o in group if o is not r]
             results[n].append(dict(run_id=q["run_id"], T=q["T"], label=q["label"], I_uA=float(f"{a:.6g}"), y=_y_at((q["I"], q["log"]), a), step=float("nan"), manual=False))
+        for n, r, x in lost:
+            for group in (results[n], empty[n]):
+                group[:] = [o for o in group if o is not r]
+            results[n].append(dict(run_id=q["run_id"], T=q["T"], label=q["label"], I_uA=float(f"{x:.6g}"), y=_y_at((q["I"], q["log"]), x), step=float("nan"), manual=False, helped=True))
 
 
 def _from_jumps(items, prof, dx):
@@ -254,7 +422,8 @@ def compute(items, p, _again=False):
                 if v is None:
                     empty[n].append(dict(run_id=q["run_id"], T=q["T"], I_uA=x, y=_y_at((q["I"], q["log"]), x), removed=(n, q["run_id"]) in manual))
                 else:
-                    results[n].append(dict(run_id=q["run_id"], T=q["T"], label=q["label"], I_uA=float(v), y=_y_at((q["I"], q["log"]), v), step=float("nan"), manual=(n, q["run_id"]) in manual))
+                    results[n].append(dict(run_id=q["run_id"], T=q["T"], label=q["label"], I_uA=float(v), y=_y_at((q["I"], q["log"]), v), step=float("nan"), manual=(n, q["run_id"]) in manual,
+                                           helped=bool(have and have.get("helped")) and (n, q["run_id"]) not in manual))
     elif got:
         results, empty = steps.detect(processed, lines, got[2], 10 * got[2], 2, 0.0, manual)
     else:
@@ -341,6 +510,8 @@ def _overlay(ax, data, p):
             if q["manual"]:
                 mk, = ax.plot([q["I_uA"]], [y], "D", ms=6.5, color=RED, mec="black", mew=1.0,
                               zorder=11, gid="nohover")
+            elif q.get("helped"):
+                mk, = ax.plot([q["I_uA"]], [y], "s", ms=5.5, mfc="white", mec=RED, mew=1.4, zorder=11, gid="nohover")
             else:
                 mk, = ax.plot([q["I_uA"]], [y], "o", ms=5.5, color=RED, zorder=11, gid="nohover")
             mk.lta_drag = _drag(name, q["run_id"], "x", step=data["dx"], also=also)
@@ -385,6 +556,8 @@ def _i_vs_T(ax, data, p):
         ax.plot([q["T"] for q in pts], [q["I_uA"] * scale for q in pts], "-", color=col, lw=1.5,
                 marker="o", ms=6, mfc="white" if hollow else col, mec=col, label=name)
         for q in pts:
+            if q.get("helped"):                              # 靠相鄰溫度找到的：外面多一個方框
+                ax.plot([q["T"]], [q["I_uA"] * scale], "s", ms=10, mfc="none", mec=col, mew=1.0, zorder=10, gid="nohover")
             mk, = ax.plot([q["T"]], [q["I_uA"] * scale], "D" if q["manual"] else "o",
                           ms=7 if q["manual"] else 6, color=col, mfc="white" if hollow else col,
                           mec="black" if q["manual"] else col, mew=1.2 if q["manual"] else 1.0,
@@ -393,8 +566,16 @@ def _i_vs_T(ax, data, p):
     ax.axhline(0, color="gray", lw=0.8, gid="nohover")
     ax.set_xlabel("Temperature (K)")
     ax.set_ylabel(f"I ({unit})")
+    if any(q.get("helped") for pts in data["results"].values() for q in pts):
+        ax.plot([], [], "s", ms=8, mfc="none", mec="0.4", label="靠相鄰溫度", gid="nohover")
     if order:
         ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
+
+
+def helped_note(data):
+    """有幾個點是靠相鄰溫度找到的、能不能信（v2.178.0）；沒有 → 空白。"""
+    n = sum(bool(q.get("helped")) for pts in data["results"].values() for q in pts)
+    return f"～（方框）= 那個溫度雜訊大、自己看不清楚，照相鄰溫度的位置找到的，共 {n} 點：比較不準（用已知答案試過，八成差 5 % 以內），重要的溫度自己看一下" if n else ""
 
 
 def report(data):
@@ -402,7 +583,8 @@ def report(data):
     names = [l["name"] for l in data["lines"]]
     tab = steps.table(data["results"], data["lines"], [q["run_id"] for q in data["processed"]])
     manual = data["manual"]
-    out = ["轉折位置 (μA)　＊ = 手動修改",
+    helped = {(n, q["run_id"]) for n, pts in data["results"].items() for q in pts if q.get("helped")}
+    out = ["轉折位置 (μA)　＊ = 手動修改" + ("　～ = 靠相鄰溫度" if helped else ""),
            "run    T(K) " + "".join(f"{n:>12s}" for n in names)]
     wide, long_rows = [], []
     top = _top(data)
@@ -413,7 +595,7 @@ def report(data):
         row = f"{rid:<5d} {q['T']:5.2f} "
         for n in names:
             v = tab[rid][n]
-            mark = "＊" if (n, rid) in manual else " "
+            mark = "＊" if (n, rid) in manual else "～" if (n, rid) in helped else " "
             row += (f"{v:+10.{nd}f}{mark}" if np.isfinite(v) else f"{'--':>10s}{mark}")
         out.append(row)
         wide.append([rid, q["T"]] + [keep(tab[rid][n]) if np.isfinite(tab[rid][n]) else "" for n in names])
@@ -421,7 +603,9 @@ def report(data):
         for q in sorted(data["results"][n], key=lambda q: q["T"]):
             long_rows.append([n, q["run_id"], q["T"], keep(q["I_uA"]), round(q["y"], 5),
                               "" if not np.isfinite(q["step"]) else round(q["step"], 4),
-                              "manual" if q["manual"] else "auto"])
+                              "manual" if q["manual"] else "neighbour" if q.get("helped") else "auto"])
+    if helped:
+        out.append(helped_note(data))
     if data["unknown"]:
         out.append(f"\n⚠ 手動轉折點裡有不存在的線名稱：{', '.join(data['unknown'])}")
     export = {"transitions": (["run_id", "T_K"] + [f"{n} (uA)" for n in names], wide),

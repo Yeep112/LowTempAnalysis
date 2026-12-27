@@ -276,7 +276,7 @@ def _draw_iv_new(ax, data, p, scale):
                 I, V = data["curves"][k]
                 x = q["I_uA"] * 1e-3
                 look = dict(marker="o", ms=5.5, mfc="none", mec="0.55", mew=1.0) if empty else \
-                    dict(marker="D", ms=6.5, mfc=data["items"][k].color, mec="black", mew=1.0) if q["manual"] else dict(marker="o", ms=5.5, mfc="white", mec=data["items"][k].color, mew=1.5)
+                    dict(marker="D", ms=6.5, mfc=data["items"][k].color, mec="black", mew=1.0) if q["manual"] else dict(marker="s" if q.get("helped") else "o", ms=5.5, mfc="white", mec=data["items"][k].color, mew=1.5)
                 mk, = ax.plot([x * k_], [_v_at(I, V, x) + k * p["d2_offset"]], ls="none", zorder=10 if empty else 11, gid="nohover", **look)
                 mk.lta_drag = ST._drag(name, q["run_id"], "x", to_uA=lambda v, s=1e3 / k_: v * s, step=st["dx"] * 1e-3 * k_, also=also)
     _iv_axes(ax, data, p, unit, 0.6)
@@ -377,9 +377,10 @@ def page(fig, data, p):
     names, raw = data["names"], data["raw_I"]
     fmt = lambda v: f"{v * k_:+.4g}" if np.isfinite(v) else "--"      # noqa: E731
     at = lambda T: f"{T:.4g} K" if data["has_T"] else f"run {T:g}"    # noqa: E731
-    out = [f"轉折的位置（{unit}，和「轉折點追蹤 + I vs T」同一組；＊ = 手動改過）"]
+    helped = {(n, q["run_id"]) for n, pts in st["results"].items() for q in pts if q.get("helped")}
+    out = [f"轉折的位置（{unit}，和「轉折點追蹤 + I vs T」同一組；＊ = 手動改過{'；～ = 靠相鄰溫度找到' if helped else ''}）"]
     for k, it in enumerate(items):
-        out.append(f"{it.label:<14} " + "  ".join(f"{n} = {fmt(raw[k][j])}{'＊' if (n, it.run_id) in st['manual'] else ''}" for j, n in enumerate(names)))
+        out.append(f"{it.label:<14} " + "  ".join(f"{n} = {fmt(raw[k][j])}{'＊' if (n, it.run_id) in st['manual'] else '～' if (n, it.run_id) in helped else ''}" for j, n in enumerate(names)))
     cards, doubt, soft = [], {}, _soft(items)
     for name, v in Ic.items():
         ok = np.isfinite(v)
@@ -390,9 +391,13 @@ def page(fig, data, p):
             cards.append((f"Ic {name} @ {Ts[j]:.3g} K" if data["has_T"] else f"Ic {name}", f"{v[j] * k_:.4g} {unit}"))
             if soft:
                 doubt[cards[-1][0]] = soft
+            elif any((ln, r) in helped for ln in names if ST.base_name(ln) == name for r in [it.run_id for it, x in zip(items, data["xs"]) if x == Ts[j]]):
+                doubt[cards[-1][0]] = "這個溫度雜訊大，位置是照相鄰溫度找到的"
     if not names:
         out = ["⚠ 一個轉折都沒有找到：這幾筆沒有看到電阻突然變大的地方（電流可能沒有掃到，或要多選幾個溫度）。可以到「轉折點追蹤 + I vs T」自己放線"]
     out += ["", *notes] if notes else []
+    if helped:
+        out.append(ST.helped_note(st))
     if soft:
         out.append("⚠ " + soft)
     note = duplicate_note(items)

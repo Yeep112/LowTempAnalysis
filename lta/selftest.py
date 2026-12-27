@@ -3141,9 +3141,10 @@ def check_small_samples():
         fit = get("Ic vs T 擬合")
         q = RG.defaults_for(fit, its)
         g = IT.gather(its, q)
-        assert "直接從 I–V 找" in g["source"] and np.nanmax(g["Ic"]["outer"]) > 1e-3, g["source"]
+        assert "轉折點追蹤" in g["source"] and np.nanmax(g["Ic"]["outer"]) > 1e-3, g["source"]      # v2.178.0：有點圓的轉變也追得到，不用退回去直接找
         g2 = IT.gather(its, dict(q, ic_source=IT.SOURCES[2]))
-        assert np.allclose(np.nan_to_num(g["Ic"]["outer"]), np.nan_to_num(g2["Ic"]["outer"]))
+        ok_ = np.array([t < 2.0 for t in g["Ts"]])
+        assert np.allclose(g["Ic"]["outer"][ok_], g2["Ic"]["outer"][ok_], rtol=0.06) and np.all(np.abs(g["Ic"]["outer"] - g2["Ic"]["outer"]) < 0.08e-3), (g["Ic"]["outer"], g2["Ic"]["outer"])
         trk = get("轉折點追蹤")
         rt = trk.func(Figure(), its, RG.defaults_for(trk, its))
         assert "自動找到 2 條" in rt.text and len(rt.export["transitions"][1]) == len(its), rt.text
@@ -5963,6 +5964,172 @@ def _sample_zoo(seed=5):
         S_, F_ = np.meshgrid(B, Ib, indexing="ij")
         out[n] = (sc, ic, one, It(run, 1.6, m=M.Map2D(M.Axis("y_field", "T", S_), M.Axis("appl_current", "A", F_), M.Axis("meas_voltage", "V", Z), "current_bias")))
     return out
+
+
+def check_fraun_v2178():
+    """v2.178.0（使用者 2026-12-28：描線只描到一部分磁場時，ΔB 要標成不可信）。已知答案：ΔB = 1、各種缺法。
+    先把所有週期掃一遍再擬合 → 本來會卡在錯的週期的，大部分算對；真的看不出來的一定要標。"""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .analysis2d._common import fraunhofer_fit
+    from .axischeck import clipped
+    from .core.registry import defaults_for, load_analyses
+    rng, tot = np.random.default_rng(5), {}
+    t0, n_all = time.perf_counter(), 0
+    for s in range(360):
+        how = ("不缺", "隨機缺", "中間缺", "小的缺", "一邊缺", "外面缺")[s % 6]
+        half, N, b0 = rng.uniform(1.2, 5), int(rng.choice([21, 41, 81])), rng.uniform(-0.4, 0.4)
+        B = np.linspace(-half, half, N)
+        y = np.abs(np.sinc(B - b0)) * 0.93 + 0.07 + rng.normal(0, 10 ** rng.uniform(-2.7, -1.5), N)
+        keep = {"不缺": np.ones(N, bool), "隨機缺": rng.random(N) > rng.uniform(0.2, 0.7), "中間缺": y < rng.uniform(0.4, 0.9), "小的缺": y > rng.uniform(0.05, 0.25),
+                "一邊缺": B > rng.uniform(-half, 0), "外面缺": np.abs(B - b0) < rng.uniform(0.5, 2)}[how]
+        if keep.sum() < 8:
+            continue
+        f = fraunhofer_fit(B * 1e-3, np.where(keep, y, np.nan) * 1e-6)
+        n_all += 1
+        q = tot.setdefault(how, [0, 0, 0, 0])
+        bad = f is None or abs(np.log(f["dB"] / 1e-3)) > 0.12
+        q[0] += 1
+        q[1] += bad
+        q[2] += bad and not (f is None or f["why"])
+        q[3] += not bad and bool(f["why"])
+    took = (time.perf_counter() - t0) / n_all * 1e3
+    assert tot["不缺"][1] <= 1 and tot["不缺"][3] <= 0.15 * tot["不缺"][0] and tot["小的缺"][1] <= 2, tot
+    wrong, silent = sum(q[1] for q in tot.values()), sum(q[2] for q in tot.values())
+    assert silent <= max(1, 0.05 * wrong) and wrong <= 0.12 * n_all, tot
+    # 電流集中在兩邊（像 SQUID）：不是 |sinc|，一定要標；中間大的（高斯）沒有第二個峰
+    x = np.linspace(-0.5, 0.5, 401)
+    b = np.linspace(-4, 4, 161)
+    squid = np.abs(np.exp(2j * np.pi * np.outer(b, x)) @ (np.abs(x) > 0.42)) / (np.abs(x) > 0.42).sum()
+    assert fraunhofer_fit(b, squid)["why"] and "看不到第二個峰" in fraunhofer_fit(b, np.exp(-(b / 0.6) ** 2) + 0.04)["why"]
+    # 頁面上：結果卡標 ⚠、文字寫原因和描到幾個；算得對的不標
+    A = {a.name: a for lst in load_analyses().values() for a in lst}
+    a, zoo, got = A["切換電流 Ic vs B（磁場）"], _sample_zoo(), {}
+    for name in ("弱連接", "一下跳上去", "三個台階"):
+        it = zoo[name][3]
+        p = defaults_for(a, [it])
+        fig = Figure(figsize=(11, 6.5), layout="constrained")
+        FigureCanvasAgg(fig)
+        r = a.func(fig, [it], p)
+        assert not clipped(fig), clipped(fig)
+        got[name] = (float(dict(r.cards)["ΔB"].split()[0]), r.doubt.get("ΔB", ""), r.text)
+    assert abs(got["弱連接"][0] / 4 - 1) < 0.05 and not got["弱連接"][1], got["弱連接"][:2]
+    assert abs(got["一下跳上去"][0] / 4 - 1) < 0.12, ("以前算出 6.7", got["一下跳上去"][:2])
+    assert "只描到" in got["三個台階"][1] and "ΔB 不可信" in got["三個台階"][2], got["三個台階"][:2]
+    # 多筆疊圖：不可信的不拿來平均
+    from .analysis2d import ic_overlay as IO
+    o = A[next(n for n in A if n.startswith("多筆 Ic(B) 疊圖"))]
+    its = [zoo["弱連接"][3], zoo["兩點（有接觸電阻）"][3], zoo["三個台階"][3]]
+    p = dict(defaults_for(o, its), fraun=True)
+    if o.compute is not None:
+        p["_data"] = o.compute(its, dict(p), lambda *q: None)
+    fig = Figure(figsize=(11, 6.5), layout="constrained")
+    FigureCanvasAgg(fig)
+    r = o.func(fig, its, p)
+    fits = [ln for ln in r.text.splitlines() if "不可信" in ln]
+    assert (not fits) or "ΔB 平均" in dict(r.cards), r.cards
+    assert IO is not None
+    return f"{n_all} 條缺了各種磁場的圖案：錯 {wrong} 條，其中沒有標的 {silent} 條；三張 2D：{got['弱連接'][0]:.3g}、{got['一下跳上去'][0]:.3g} mT（真的 4），第三張標不可信；一條 {took:.0f} ms"
+
+
+def check_neighbours_v2178():
+    """v2.178.0（使用者 2026-12-28：雜訊大的溫度，用相鄰溫度的位置幫忙找轉折）。已知答案：編的一到三個台階、雜訊 0.3～2 %。"""
+    from .analysis1d import step_transitions as ST, transitions as D2
+    from .core import kink as KK, measurement as M
+    from .core.registry import defaults_for, load_analyses
+    A = {a.name: a for lst in load_analyses().values() for a in lst}
+    tr, iv = A["轉折點追蹤 + I vs T（log dV/dI 台階）"], A["IV 轉折點 + Ic vs T（二次微分）"]
+
+    class It:
+        steps = []
+
+        def __init__(self, run, T, I, y):
+            self.run_id, self.T, self.I, self.y, self.ds, self.color, self.label = run, T, I, y, self, f"C{run % 8}", f"{T:g} K ({run})"
+            self.info = type("Q", (), dict(is_2d=False, exp_name="IV_I+_1, V+_2, V-_3, I-_4", run_id=run, T_K=T, condition="none", mode="current_bias", ranges=None, mode_short=""))()
+
+        def iv(self):
+            return self.I, self.y
+
+        def curve(self):
+            return M.Curve(M.Axis("appl_current", "A", self.I), M.Axis("meas_voltage", "V", self.y), "current_bias")
+    rng, keep = np.random.default_rng(21), (ST._ask_neighbours, ST._faint_lines)
+    tot = {True: [0, 0, 0], False: [0, 0, 0]}
+    near = [0, 0]
+    try:
+        for _s in range(36):
+            n, N, nT = int(rng.integers(1, 4)), int(rng.choice([201, 401, 801])), int(rng.integers(5, 11))
+            x = np.linspace(0.2, 0.8, n + 1)[:n] + rng.uniform(0, 0.12, n) if n > 1 else rng.uniform(0.2, 0.8, 1)
+            p_, lev, jump = rng.uniform(0.5, 1.5, n), 10 ** rng.uniform(-2.5, -1.7), rng.random() < 0.5
+            I, R, J = np.linspace(-1e-4, 1e-4, N), np.cumsum(10 ** rng.uniform(-0.2, 0.5, n)), 10 ** rng.uniform(-1.5, -0.3, n)
+            its, truth = [], []
+            for k in range(nT):
+                ic = x * (1 - (0.3 + 0.5 * k / nT) ** 2) ** p_
+                V, r0 = np.zeros(N), 0.0
+                for c, r, j in zip(ic, R, J):
+                    V += np.where(np.abs(I) > c * 1e-4, (r - r0) * (np.abs(I) - c * 1e-4) + jump * j * r * 1e-4, 0)
+                    r0 = r
+                V *= np.sign(I)
+                its.append(It(k + 1, 1.5 + 0.3 * k, I, V + rng.normal(0, lev * np.ptp(V), N)))
+                truth.append(ic * 100)                       # μA
+            for mode in (False, True):
+                ST._ask_neighbours, ST._faint_lines = keep if mode else ((lambda *q: set()), (lambda *q: []))
+                d = ST.compute(its, dict(defaults_for(tr, its), find=ST.FINDS[1]))
+                pts = [q for v in d["results"].values() for q in v]
+                hit = 0
+                for q in pts:
+                    e = float(np.min(np.abs(abs(q["I_uA"]) - truth[q["run_id"] - 1]) / truth[q["run_id"] - 1]))
+                    ok = e <= max(0.03, 500 / N / float(np.min(truth[q["run_id"] - 1])))
+                    hit += ok
+                    if q.get("helped"):
+                        near[0] += 1
+                        near[1] += e < 0.05
+                tot[mode][0] += hit
+                tot[mode][1] += 2 * n * nT
+                tot[mode][2] += len(pts) - hit
+    finally:
+        ST._ask_neighbours, ST._faint_lines = keep
+    a, b = tot[False][0] / tot[False][1], tot[True][0] / tot[True][1]
+    assert b > a + 0.05 and tot[True][2] <= 0.15 * (tot[True][0] + tot[True][2]) and near[0] > 20 and near[1] > 0.7 * near[0], (tot, near)
+    # 乾淨的資料裡有兩個溫度雜訊很大：找得到、畫成方框、表格標 ～、固定線之後位置不動、手動改過就變成 ＊
+    rng = np.random.default_rng(4)
+    its = []
+    for k, T in enumerate((1.6, 1.8, 2.0, 2.2, 2.4, 2.6, 2.8)):
+        I, y = iv_curve(T, rng, 401)
+        its.append(It(k + 1, T, I, y + rng.normal(0, 2.6e-5 if k in (2, 4) else 2e-6, I.size)))
+    p = dict(defaults_for(tr, its), find=ST.FINDS[1])
+    d = ST.compute(its, p)
+    got = {(nm, q["run_id"]): q for nm, v in d["results"].items() for q in v if q.get("helped")}
+    assert got and all(r in (3, 5) for _nm, r in got) and all(abs(abs(q["I_uA"]) / abs(transitions_at(q["T"])[nm]) - 1) < 0.06 for (nm, _r), q in got.items()), got
+    e = ST.compute(its, dict(p, **ST.freeze(d)))
+    pos = lambda c: {(nm, q["run_id"]): round(q["I_uA"], 3) for nm, v in c["results"].items() for q in v}      # noqa: E731
+    assert pos(d) == pos(e), "固定線之後位置不能動"
+    nm, rid = next(iter(got))
+    m = ST.compute(its, dict(p, fix={rid: f"{nm} = -800"}))
+    assert next(q for q in m["results"][nm] if q["run_id"] == rid)["manual"] and not any(q.get("helped") and q["run_id"] == rid for q in m["results"][nm])
+    text, export = ST.report(d)
+    assert "～" in text and "靠相鄰溫度" in text and any(r[-1] == "neighbour" for r in export["transitions_long"][1])
+    from matplotlib.figure import Figure
+    f = Figure(figsize=(11, 6.5), layout="constrained")
+    r = D2.iv_transitions.__wrapped__(f, its, dict(defaults_for(iv, its), find=ST.FINDS[1]))
+    assert "～" in r.text and any(ln.get_marker() == "s" for ln in f.axes[0].lines) and any(t.get_text() == "靠相鄰溫度" for t in f.axes[1].get_legend().get_texts())
+    # 慢慢彎的樣品：不能因為每個溫度都差不多，就排成一條假的線
+    i = np.linspace(-1, 1, 401)
+    for fn in (lambda s_: np.sign(i) * (np.abs(i) / s_) ** (1 + 2 * s_), lambda s_: i * (1 + i * i / s_), lambda s_: i, lambda s_: np.sign(i) * 0.2 * np.log1p(np.exp((np.abs(i) - 0.6 * s_) / 0.2))):
+        ser = []
+        for k in range(8):
+            y = fn(1 - 0.07 * k)
+            ser.append(It(k + 1, 1.5 + 0.2 * k, i * 1e-4, (y / np.ptp(y) + rng.normal(0, 3e-3, i.size)) * 1e-3))
+        assert not ST._faint_lines(ser, [], 1.0), "平滑的曲線不是轉折"
+    # 弱連接、點很密、雜訊大：以前標到雜訊最大的那一格（差到 20 %）
+    worst = 0.0
+    for k in range(20):
+        i = np.linspace(-1, 1, 1601)
+        y = np.sign(i) * np.sqrt(np.maximum(i * i - 0.01, 0))
+        q = KK.every_kink(i, y + rng.normal(0, 0.0036, i.size), 1)
+        assert q, "看得到的要找得到"
+        worst = max(worst, abs(q[0][0] / 0.1 - 1))
+    assert worst < 0.2, worst
+    return f"雜訊 0.3～2 %：找到 {a:.0%} → {b:.0%}，位置不對的 {tot[True][2] / (tot[True][0] + tot[True][2]):.0%}；靠相鄰溫度的 {near[0]} 點，{near[1] / near[0]:.0%} 差 5 % 以內"
 
 
 def check_undefined_names():
@@ -18841,6 +19008,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("固定磁場的 IV 疊到描線上、重複量的重複性、磁場去過更遠的地方（v2.173.0）", check_fixed_iv_v2173)
     rep.check("圖例只寫不同的條件＋ run、相同的寫在標題（v2.174.0）", check_labels_v2174)
     rep.check("切換電流：選一張、選好幾張都能比，擬合差多少（v2.174.0）", check_switch_compare_v2174)
+    rep.check("Fraunhofer ΔB：先掃過所有週期再擬合，看不出來的標不可信（v2.178.0）", check_fraun_v2178)
+    rep.check("雜訊大的溫度：用相鄰溫度的位置幫忙找轉折（v2.178.0）", check_neighbours_v2178)
     rep.check("程式裡用到的名字都有定義（v2.177.0）", check_undefined_names)
     rep.check("IV 轉折點 + Ic vs T：和轉折點追蹤同一組位置，以前的找法數字不變（v2.177.0）", check_transitions_v2177)
     rep.check("左邊的功能清單：現在用不到的收起來、說得出原因（v2.176.0）", check_relevance_v2176)

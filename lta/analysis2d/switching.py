@@ -363,14 +363,18 @@ def switching(fig, items, p):
     span, fits = None, []
     if p.get("fraun"):
         fl, fc, span = _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs, cu, fits)
+        shaky = fits[0].pop("why", "") if fits else ""
         lines += [""] + fl
         cards = cards[:1] + fc
         r2 = fits[0].get("r2", np.nan) if fits else np.nan
+        base = next(iter(doubt.values()), "")
         for name, _v in fc:
-            if doubt:
-                doubt[name] = "用的 Ic 不可信：" + next(iter(doubt.values()))
+            if base:
+                doubt[name] = "用的 Ic 不可信：" + base
             elif np.isfinite(r2) and r2 < 0.5:
                 doubt[name] = f"Fraunhofer 擬合不起來（R² = {r2:.2g}）"
+            elif shaky:                                      # v2.178.0（使用者 2026-12-28）：只描到一部分磁場時 ΔB 會差很多，以前沒有提醒
+                doubt[name] = shaky
         hint = ("Shift + 拖曳右上的 Ic 圖：只擬合那一段（Shift + 右鍵清除）· " + hint) if span else hint
     cards += r_cards                                         # 背景 R 的卡片放最後（Fraunhofer 會換掉前面的卡片）
     return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, doubt=doubt, span=span, fits=fits,
@@ -398,7 +402,7 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
         return ["Fraunhofer 擬合失敗：點太少或看不出中央的 lobe（可以用 Shift + 拖曳選範圍）"], [], span
     xx = np.linspace(np.nanmin(S) if lo is None else lo, np.nanmax(S) if hi is None else hi, 600)
     ax2.plot(xx, f["func"](xx) / cs, "--", color="0.15", lw=1.3, gid="nohover",
-             label=f"sinc 擬合（ΔB = {f['dB']:.3g} {unit}）")
+             label=f"sinc 擬合（ΔB = {f['dB']:.3g} {unit}{'，不可信' if f['why'] else ''}）")
     hs, ls = [], []
     for a in [ax2] + [x for x in ax2.get_shared_x_axes().get_siblings(ax2)       # 右軸 ΔIc 也放進圖例
                       if x is not ax2 and not getattr(x, "_lta_rpanel", False)]:  # 下面的背景 R 小圖不算
@@ -423,7 +427,7 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
     lines, cards = fraunhofer_report(f, v.s_scale, unit, float(p.get("W_um") or 0), float(p.get("L_um") or 0))
     lines[0] = f"{lines[0]}（用 {which}）"
     if fits is not None:
-        fits.append(f["rep"])
+        fits.append(dict(f["rep"], why=f["why"]))
     export["fraunhofer_fit"] = (["dB", "d_dB", "B0", "Ic0_uA", "A_eff_um2", "R2"],
                                 [[f["dB"], f["d_dB"], f["B0"], f["Ic0"] / 1e-6,
                                   2.067833848e-15 / (f["dB"] * v.s_scale) * 1e12, f["r2"]]])

@@ -193,7 +193,7 @@ def gather(items, p, progress=None):
         Ts = np.array([q["T"] for q in data["processed"]], float)
         pos = {n: np.array([tab[r][n] for r in runs]) * 1e-3 for n in names}
         source = f"選取的 {len(runs)} 筆 run（轉折點追蹤" + ("自動找的線與手動修改）" if data.get("auto") else "的設定與手動修改）")
-        note, gaps = duplicate_note(items), {}
+        note, gaps = "\n".join(t for t in (duplicate_note(items), ST.helped_note(data)) if t), {}
         if data.get("auto") and not data.get("exact") and not data["manual"] and len({ST.base_name(n) for n in names}) == 1:
             Ts_, pos_, defs_, n_ = direct_positions(items)    # 只有一個轉變：用斜率最大的位置（台階法是「開始變大」，會偏小 1–3 %）
             if n_ >= 3:

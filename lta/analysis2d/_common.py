@@ -2304,27 +2304,11 @@ def _sinc_abs(B, Ic0, B0, dB):
     return Ic0 * np.abs(y)
 
 
-def _first_minima_guess(B, Ic):
-    """中央 lobe 的半寬當 ΔB 的初始猜測：最大值往兩邊走到第一個局部最小值。"""
-    o = np.argsort(B)
-    B, Ic = B[o], Ic[o]
-    k0 = int(np.nanargmax(Ic))
-    w = max(3, len(Ic) // 60) | 1
-    sm = np.convolve(np.nan_to_num(Ic, nan=np.nanmin(Ic)), np.ones(w) / w, mode="same")
-    dists = []
-    for step in (1, -1):
-        k = k0
-        while 0 <= k + step < len(sm) and sm[k + step] <= sm[k]:   # 一路往下走到谷底
-            k += step
-        if k != k0 and sm[k] < 0.6 * sm[k0]:
-            dists.append(abs(B[k] - B[k0]))
-    span = B[-1] - B[0]
-    return B[k0], float(np.mean(dists)) if dists else span / 6, float(np.nanmax(Ic))
-
-
 def fraunhofer_fit(B, Ic, lo=None, hi=None):
-    """B（任意單位）、Ic → dict(Ic0, B0, dB, d_Ic0, d_B0, d_dB, r2, n, func)；擬合失敗回傳 None。
-    lo / hi：只用這個範圍的點（例如只擬合中央幾個 lobe）。"""
+    """B（任意單位）、Ic → dict(Ic0, B0, dB, d_Ic0, d_B0, d_dB, r2, n, func, why, of)；擬合失敗回傳 None。
+    lo / hi：只用這個範圍的點（例如只擬合中央幾個 lobe）。
+    起點不是猜的：所有可能的 ΔB 先掃過一遍（core/fraun.search，v2.178.0）。why = 這個 ΔB 為什麼不能信（空白 = 可以）；of = 範圍裡有幾個磁場（n 個有 Ic）。"""
+    from ..core import fraun
     from ..core.lazy import curve_fit
     B, Ic = np.asarray(B, float), np.asarray(Ic, float)
     ok = np.isfinite(B) & np.isfinite(Ic)
@@ -2332,15 +2316,20 @@ def fraunhofer_fit(B, Ic, lo=None, hi=None):
         ok &= B >= lo
     if hi is not None:
         ok &= B <= hi
+    of = int((np.isfinite(B) & (B >= (-np.inf if lo is None else lo)) & (B <= (np.inf if hi is None else hi))).sum())
     B, Ic = B[ok], Ic[ok]
     if len(B) < 6 or not np.nanmax(Ic) > 0:
         return None
-    B0, dB, Ic0 = _first_minima_guess(B, Ic)
+    found = fraun.search(B, Ic)
+    if not found:
+        return None
+    _r, dB, B0, a0 = found[0]
+    Ic0 = float(np.max(Ic))
     span = B.max() - B.min()
     # 先把 Ic 正規化成 ~1（nA 等級的 Ic 和 μT 等級的 B 差 10¹¹ 倍，不正規化時 B₀、ΔB 會卡在初始猜測不動）
     y = Ic / Ic0
     try:
-        popt, pcov = curve_fit(_sinc_abs, B, y, p0=[1.0, B0, dB], x_scale=[1.0, max(dB, 1e-300), max(dB, 1e-300)],
+        popt, pcov = curve_fit(_sinc_abs, B, y, p0=[min(max(a0, 1e-3), 2.99), B0, dB], x_scale=[1.0, max(dB, 1e-300), max(dB, 1e-300)],
                                bounds=([0, B.min(), span / 200], [3.0, B.max(), span * 2]), maxfev=20000)
     except Exception:
         return None
@@ -2351,7 +2340,10 @@ def fraunhofer_fit(B, Ic, lo=None, hi=None):
     pred = _sinc_abs(B, *popt)
     ss = float(np.sum((Ic - Ic.mean()) ** 2))
     r2 = 1 - float(np.sum((Ic - pred) ** 2)) / ss if ss > 0 else np.nan
-    return dict(Ic0=float(popt[0]), B0=float(popt[1]), dB=float(abs(popt[2])), d_Ic0=float(err[0]),
+    why = fraun.why(B, Ic, found)
+    if why and len(B) < 0.8 * of:
+        why += f"（{of} 個磁場只描到 {len(B)} 個）"
+    return dict(why=why, of=of, Ic0=float(popt[0]), B0=float(popt[1]), dB=float(abs(popt[2])), d_Ic0=float(err[0]),
                 d_B0=float(err[1]), d_dB=float(err[2]), r2=r2, n=len(B), x=B, y=Ic, resid=Ic - pred,
                 rmse=float(np.sqrt(np.mean((Ic - pred) ** 2))),
                 func=lambda x, q=tuple(popt): _sinc_abs(np.asarray(x, float), *q))
@@ -2401,6 +2393,12 @@ def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
         if closer != "寬接面":
             lines.append("　⚠ 很窄的接面（寬度小於電極的 Pearl 長度，薄膜常見）週期會改成 ΔB ≈ 1.84Φ₀/W²，"
                          "這時候 Φ₀/ΔB 不是真的面積，聚集因子也不能這樣算")
+    if f.get("why"):
+        lines.append(f"　⚠ 這個 ΔB 不可信：{f['why']}")
+        if f["n"] < 0.8 * f["of"]:
+            lines.append("　　先把沒描到的磁場補起來（調「切換電流怎麼判斷」、開平滑，或到「描出隨磁場變的 Ic」看哪裡描不到），再看 ΔB")
+    elif f["n"] < 0.8 * f.get("of", 0):
+        lines.append(f"　（{f['of']} 個磁場描到 {f['n']} 個：週期看得出來，缺的補起來會更準）")
     if f["r2"] < 0.8:
         lines.append("　注意：R² 偏低，圖案可能不是理想的 sinc（電流分布不均勻、SQUID 形狀等）："
                      "可以試「超電流分布 J(x)（Dynes–Fulton）」，或用 Shift + 拖曳只擬合中央幾個 lobe")

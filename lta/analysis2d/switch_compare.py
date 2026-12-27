@@ -202,9 +202,11 @@ def compare(fig, items, p):
                 fits.append(f["rep"])
                 A = 2.067833848e-15 / (f["dB"] * v0.s_scale) * 1e12 if f["dB"] > 0 else np.nan
                 pm = lambda k, s=1.0, f=f: f"{f[k] / s:.4g}" + (f" ± {f['d_' + k] / s:.2g}" if np.isfinite(f.get("d_" + k, np.nan)) else "")      # noqa: E731
-                row += [pm("dB"), pm("B0"), pm("Ic0", cs), f"{A:.4g}", f"{f['r2']:.3f}"]
+                row += [pm("dB") + (" ⚠" if f["why"] else ""), pm("B0"), pm("Ic0", cs), f"{A:.4g}", f"{f['r2']:.3f}"]
                 if f["r2"] < 0.5:
                     doubt.update({k: f"{q['name']} 的 Fraunhofer 擬合不起來（R² = {f['r2']:.2g}）" for k in ("ΔB", "B₀")})
+                elif f["why"]:
+                    doubt.setdefault("ΔB", f"{q['name']}：{f['why']}")
         rows.append(row)
     if any_fit:
         ax2.plot([], [], "--", color="0.35", lw=1.1, label="sinc 擬合", gid="nohover")
@@ -226,6 +228,7 @@ def compare(fig, items, p):
             said[0] = said[0][:-1] + "（比 Ic⁺）："
         lines += said
     lines += ["", f"判斷方式：{how.partition('（')[0]}（和選一張時同一套設定）"]
+    lines += [f"⚠ {q['name']} 的 ΔB 不可信：{q['fit']['why']}" for q in curves if q.get("fit") and q["fit"]["why"]]
     lines += [f"run {d['it'].run_id}：⚠ {d['note']}" for d in data if d["note"]]
     for d in data:
         said = origin_note(d["v"].m.slow.sym, (d["v"].origin or 0.0) / d["v"].s_scale, unit, f" run {d['it'].run_id}")

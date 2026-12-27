@@ -406,14 +406,19 @@ def ic_overlay(fig, items, p):
         export["ic_overlay"] = (export["ic_overlay"][0] + [f"B before shift ({us})"], [r + [r[2] + b0_of[r[0]]] for r in rows])
     if want_fft:                                           # 振盪的週期（FFT）→ ΔB 對閘極
         lines += [""] + _fft_panel(axq, data, colors, side, us, ps, export, p.get("fft_view", FFT_VIEWS[0]), fig, p)
-    reps = []
+    reps, shaky = [], {}
     if want_fit:
         lines += [""] + _fit_table(axf, fits, us, cu, cs, ps)
         if fits:
             reps = [q["rep"] for q in fits]
-            dB = np.array([q["f"]["dB"] for q in fits])
+            use = [q for q in fits if not q["f"]["why"]] or fits      # 不可信的不拿來平均；每一筆都不可信 → 照算、標出來（v2.178.0）
+            dB = np.array([q["f"]["dB"] for q in use])
             cards += [("ΔB 平均", f"{np.mean(dB):.4g} {us}" + (f" ± {np.std(dB):.2g}" if len(dB) > 1 else "")),
-                      ("A_eff 平均", f"{np.nanmean([q['A'] for q in fits]):.4g} μm²")]
+                      ("A_eff 平均", f"{np.nanmean([q['A'] for q in use]):.4g} μm²")]
+            if use[0]["f"]["why"]:
+                shaky = {k: f"run {use[0]['it'].run_id}：{use[0]['f']['why']}" for k in ("ΔB 平均", "A_eff 平均")}
+            elif len(use) < len(fits):
+                lines.append(f"  ΔB 平均只用 {len(use)}／{len(fits)} 筆：標 ⚠ 的沒有算進去")
             export["fraunhofer_fits"] = (["run_id", "label", f"dB ({us})", "d_dB", f"B0 ({us})", "Ic0 (A)",
                                           "A_eff (um2)", "R2"],
                                          [[q["it"].run_id, q["label"], q["f"]["dB"], q["f"]["d_dB"], q["f"]["B0"],
@@ -442,7 +447,7 @@ def ic_overlay(fig, items, p):
     n_sh = sum(1 for d in data if d["how"].startswith("平移"))
     sec_st = ({B0_SECTION: f"每筆各自對準：{n_sh} / {len(data)} 筆有平移"} if p.get("center")
               else {B0_SECTION: "沒有平移"})
-    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, actions=actions, on_click=on_click, fits=reps,
+    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, doubt=shaky, actions=actions, on_click=on_click, fits=reps,
                   section_status=sec_st, step_marks=["④ 多筆比較"] if len(data) >= 2 else [],
                   span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
@@ -600,7 +605,7 @@ def _fit_table(axf, fits, us, cu, cs, ps=1.0):
     dB = np.array([q["f"]["dB"] for q in fits])
     err = np.array([q["f"]["d_dB"] if np.isfinite(q["f"]["d_dB"]) else 0.0 for q in fits])
     for y, q, e in zip(ys, fits, err):
-        axf.errorbar([q["f"]["dB"]], [y], xerr=[e], fmt="o", color=q["col"], ms=6, capsize=3)
+        axf.errorbar([q["f"]["dB"]], [y], xerr=[e], fmt="o", color=q["col"], ms=6, capsize=3, mfc="none" if q["f"]["why"] else q["col"])      # 空心 = 不可信
     axf.set_yticks(ys)
     axf.set_yticklabels([q["label"] for q in fits], fontsize=7)
     axf.invert_yaxis()
@@ -612,6 +617,8 @@ def _fit_table(axf, fits, us, cu, cs, ps=1.0):
     for q in fits:
         q["rep"] = fraunhofer_rep(q["f"], ps, us, run=q["it"].run_id, label=q["label"])
         out.append("  " + FR.line(q["rep"]))
+        if q["f"]["why"]:
+            out.append(f"    ⚠ 這個 ΔB 不可信：{q['f']['why']}")
     if len(fits) > 1:
         out.append(f"  ΔB 範圍 {dB.min():.4g} – {dB.max():.4g} {us}（相差 {100 * (dB.max() / dB.min() - 1):.1f}%）")
     return out
