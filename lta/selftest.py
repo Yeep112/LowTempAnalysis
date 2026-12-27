@@ -5965,6 +5965,37 @@ def _sample_zoo(seed=5):
     return out
 
 
+def check_undefined_names():
+    """v2.177.0：每一支程式的函式裡用到的名字都要有定義（刪掉一個函式、忘了 import，只有剛好走到那一行才會出錯）。看編譯好的程式碼，不用執行。"""
+    import builtins
+    import dis
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    known, bad, n = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__path__", "__package__", "__spec__", "__builtins__", "__class__", "__annotations__"}, [], 0
+
+    def walk(code):
+        yield code
+        for c in code.co_consts:
+            if hasattr(c, "co_code"):
+                yield from walk(c)
+    for folder, _d, files in os.walk(os.path.join(root, "lta")):
+        for f in files:
+            if not f.endswith(".py"):
+                continue
+            path = os.path.join(folder, f)
+            with open(path, encoding="utf-8") as h:
+                top = compile(h.read(), path, "exec")
+            codes = [(c, list(dis.get_instructions(c))) for c in walk(top)]
+            if any(q.argval == "*" or q.opname == "IMPORT_STAR" for q in codes[0][1]):
+                continue
+            have = known | {q.argval for q in codes[0][1] if q.opname in ("STORE_NAME", "STORE_GLOBAL")} | {q.argval for _c, ins in codes for q in ins if q.opname == "STORE_GLOBAL"}
+            for c, ins in codes[1:]:
+                own = {q.argval for q in ins if q.opname == "STORE_NAME"}      # class 裡面的
+                bad += [f"{os.path.relpath(path, root)}：{c.co_name} 用到 {q.argval}" for q in ins if q.opname in ("LOAD_GLOBAL", "LOAD_NAME") and q.argval not in have and q.argval not in own]
+            n += len(codes)
+    assert not bad, sorted(set(bad))[:12]
+    return f"{n} 段程式用到的名字都有定義"
+
+
 def check_transitions_v2177():
     """v2.177.0（使用者 2026-12-27「換成新的找法…要保留舊的找法，以前的結果才重現得出來」）：
     「IV 轉折點 + Ic vs T」和「轉折點追蹤」同一組位置、和已知答案差不到一格；以前的找法數字不變；舊的設定、結果檔自動用以前的。"""
@@ -6092,6 +6123,18 @@ def check_transitions_v2177():
     assert "自動找到 1 條" in r.text, r.text
     _f, r, d = go(iv, [It(it.run_id, None, it.I, it.y * 1e-3) for it in zoo["弱連接"][2]])
     assert not d["has_T"] and d["raw_I"].shape == (6, 2) and _f.axes[1].get_xlabel() == "run" and _f.axes[0].get_ylim()[1] < 0.02, (_f.axes[0].get_ylim(), d["raw_I"].shape)
+    rng = np.random.default_rng(2)                              # 雜訊大到兩種找法都找不到線：說清楚，不能出錯
+    dirty = [It(it.run_id, it.T, it.I, it.y + rng.normal(0, 0.12 * np.ptp(it.y), it.y.size)) for it in zoo["弱連接"][2]]
+    for a_ in (iv, tr):                                        # 使用者按過「當作有超導轉變」時也會走到這裡：直接叫沒有先看種類的那一段
+        for at in ST.ATS:
+            p = dict(defaults_for(a_, dirty), at=at)
+            f = Figure(figsize=(11, 6.5), layout="constrained")
+            FigureCanvasAgg(f)
+            r = a_.func.__wrapped__(f, dirty, p)
+            assert any(w in r.text for w in (("一個轉折都沒有找到",) if a_ is iv else ("沒有找到轉折線", "自動也找不到轉折線"))) and not r.cards and not r.actions, (a_.name, at, r.text[:200], r.cards)
+    p = dict(defaults_for(tr, pos), find=ST.FINDS[1])           # 只掃一邊又找不到：預設的 edge 也放不進去
+    r = tr.func.__wrapped__(Figure(figsize=(11, 6.5), layout="constrained"), [It(it.run_id, it.T, it.I, np.abs(it.I) * 50 + rng.normal(0, 1e-6, it.I.size)) for it in pos], p)
+    assert "沒有找到轉折線" in r.text and not r.actions, r.text
     _f, r, d = go(iv, zoo["三個台階"][2][:1])
     assert d["raw_I"].shape == (1, 6) and len(r.cards) == 3, r.cards
     return f"4 種有轉折的樣品 {n} 個位置全部找到、最差差 {worst:.1f} 格；兩頁和擬合的數字一樣；以前的找法 28 個數字不變；找一筆 {took:.0f} ms"
@@ -18799,6 +18842,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("固定磁場的 IV 疊到描線上、重複量的重複性、磁場去過更遠的地方（v2.173.0）", check_fixed_iv_v2173)
     rep.check("圖例只寫不同的條件＋ run、相同的寫在標題（v2.174.0）", check_labels_v2174)
     rep.check("切換電流：選一張、選好幾張都能比，擬合差多少（v2.174.0）", check_switch_compare_v2174)
+    rep.check("程式裡用到的名字都有定義（v2.177.0）", check_undefined_names)
     rep.check("IV 轉折點 + Ic vs T：和轉折點追蹤同一組位置，以前的找法數字不變（v2.177.0）", check_transitions_v2177)
     rep.check("左邊的功能清單：現在用不到的收起來、說得出原因（v2.176.0）", check_relevance_v2176)
     rep.check("10 種樣品：先認出是哪一種再給數字，不超導的不能給 Ic（v2.175.0）", check_sample_kinds_v2175)

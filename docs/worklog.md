@@ -25,6 +25,8 @@
 - **`P.missing`（registry）**：換預設的找法時用。以前存的設定沒有這個參數時用什麼：`missing(存的值, whole)`；`migrate_store` 會問。`whole=True` = 整份的結果檔（`restore_params`、歷史圖）→ 一律照以前的。
 - `icfit.ic_table(gaps=…)`：只看到一邊、或更高溫還看得到的溫度不補 0。以前 `missing_zero` 會讓那一點的 Ic 只剩一半。CSV、二次微分、批次照 notebook 的規則不變。
 - `ic_vs_T`：來源第一個改名（`renamed` 對得到舊的）；「IV 二次微分」一定是以前的找法。`_ic_rules.apply`：自動找的線這次沒有 inner 時，`inner: 2.6` 不出錯。
+- **第一次推上 pending 的那個 commit 有錯**：改寫 `_snap` 時把 `_from_jumps` 一起刪掉，兩種找法都找不到線時 `NameError`；全部的測試都過，是量雜訊大的資料才看到的。補回來，加 `check_undefined_names`（每一支程式的函式用到的名字都要有定義，看編譯好的程式碼，2 秒）。
+  完全找不到時（`_none`）照樣畫曲線、直接說沒找到，以前是「edge 擬合範圍點數不足」。
 - 測試：`check_transitions_v2177`、視窗測試接在「自動找的轉折線」後面。`measure/selftest` 的「五小時前的紀錄」在半夜 0～5 點會失敗（前一次寫的今天那個檔沒清掉），順手修好。
 
 

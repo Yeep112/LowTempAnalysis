@@ -172,9 +172,48 @@ def _snap(items, processed, lines, results, empty, mine):
             results[n].append(dict(run_id=q["run_id"], T=q["T"], label=q["label"], I_uA=float(f"{a:.6g}"), y=_y_at((q["I"], q["log"]), a), step=float("nan"), manual=False))
 
 
+def _from_jumps(items, prof, dx):
+    """log dV/dI 看不到台階（電壓一格就跳上去，dV/dI 是一根尖峰）：直接用電壓跳起來的地方，照由外往內一條一條接起來（v2.175.0）→ (線, 曲線, 一格, 結果)；兩個溫度以下看得到 → None。"""
+    from ..core.ivkind import marks
+    lines, results = [], {}
+    got = {it.run_id: marks(it) for it in items}
+    for side, sg in (("neg", -1), ("pos", 1)):
+        at = {it.run_id: sorted((abs(a) / 1e-6 for a in got[it.run_id] if a * sg > 0), reverse=True) for it in items}
+        n = int(np.median([len(v) for v in at.values() if v])) if sum(bool(v) for v in at.values()) >= 2 else 0
+        for k in range(min(n, len(steps.AUTO_NAMES))):
+            name, pts = f"{steps.AUTO_NAMES[k]} {'-' if sg < 0 else '+'}", []
+            for it, q in zip(items, prof):
+                if len(at[it.run_id]) != n:                    # 條數不一樣的溫度接不起來：留空
+                    continue
+                x = sg * at[it.run_id][k]
+                j = int(np.argmin(np.abs(np.asarray(q[0], float) - x)))
+                pts.append(dict(run_id=it.run_id, T=it.T, label=it.label, I_uA=float(f"{x:.6g}"), y=float(q[1][j]), step=float("nan"), manual=False))
+            if len(pts) >= 2:
+                lines.append(dict(name=name, side=side, guess_uA=[[q["T"], q["I_uA"]] for q in pts], search_uA=float(15 * dx), min_step=0.1, window_uA=float(10 * dx), max_missing=2,
+                                  seen=[q["T"] for q in pts]))
+                results[name] = pts
+    order = [f"{b} {s}" for s, names in (("-", steps.AUTO_NAMES), ("+", steps.AUTO_NAMES[::-1])) for b in names]
+    lines.sort(key=lambda l: order.index(l["name"]))
+    return (lines, prof, dx, results) if lines else None
+
+
 def _untouched(p):
     """找法、線、edge 都還是預設的。"""
     return p.get("find", FINDS[0]) == FINDS[0] and str(p["lines"]).strip() == steps.DEFAULT_LINES_TEXT.strip() and str(p.get("edges", "")).strip() == LIN.EDGE_DEFAULT
+
+
+def _none(items, p):
+    """自動也找不到任何一條（雜訊太大、沒有掃到）：照樣畫曲線，沒有線（以前是「edge 點數不足」的錯誤，看不懂；v2.177.0）。"""
+    from ..core.runfilter import legend_title
+    settings, out, dx = LIN.item_settings(items, p), [], []
+    for it in items:
+        I, V = LIN.clean_sort(*it.iv())
+        x, y, d, _k = steps.floored_log(np.asarray(I, float) / 1e-6, np.asarray(V, float) / 1e-3)
+        neg, pos, off, _r = settings[it.run_id]
+        out.append(dict(run_id=it.run_id, T=it.T, label=it.label, color=it.color, I=x, log=y, neg_edge=neg, pos_edge=pos, shift=off))
+        dx.append(d)
+    return dict(auto=True, mine=False, exact=False, legend=legend_title([it.info for it in items]), tried_auto=True, dx=float(np.nanmedian(dx)), lines=[], processed=out,
+                results={}, empty={}, unknown=[], manual={})
 
 
 def compute(items, p, _again=False):
@@ -194,9 +233,9 @@ def compute(items, p, _again=False):
             r = (dict(x_uA=got[1][k_][0], y=got[1][k_][1]) if got else
                  LIN.process(it, neg, pos, p["width"], True, p["despike"], ranges))
         except ValueError:                                       # 預設的 edge 放不進這筆（例如只掃正電流）：沒動過設定就自動找（v2.177.0）
-            if auto or mine or _again or not _untouched(p):
+            if mine or not (auto or _again or _untouched(p)):
                 raise
-            return compute(items, dict(p, find=FINDS[1]), True)
+            return _none(items, p) if auto or _again else compute(items, dict(p, find=FINDS[1]), True)
         processed.append(dict(run_id=it.run_id, T=it.T, label=it.label, color=it.color,
                               I=r["x_uA"], log=r["y"], neg_edge=neg, pos_edge=pos, shift=off))
         for n, v in steps.parse_fix(item_value(p, "fix", it, "")).items():
@@ -354,7 +393,8 @@ def _i_vs_T(ax, data, p):
     ax.axhline(0, color="gray", lw=0.8, gid="nohover")
     ax.set_xlabel("Temperature (K)")
     ax.set_ylabel(f"I ({unit})")
-    ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
+    if order:
+        ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
 
 
 def report(data):
@@ -412,7 +452,9 @@ def step_transitions(fig, items, p):
     if ax_it is not None:
         _i_vs_T(ax_it, data, p)
     text, export = report(data)
-    if data.get("auto"):
+    if data.get("auto") and not data["lines"]:
+        note = "⚠ 沒有找到轉折線：至少要 2–3 個溫度看得到電阻突然變大。可能是雜訊太大（先開「處理 › 平滑」）、電流沒有掃到，或這些溫度已經不超導"
+    elif data.get("auto"):
         n_ = "、".join(f"{l['name']}（{len(data['results'][l['name']])}／{len(items)} 個溫度）" for l in data["lines"])
         note = (f"自動找到 {len(data['lines'])} 條：{n_}。位置 = 電阻開始變大的地方；看不出是哪一條的溫度留空（空心點，拖曳可以補）。"
                 "雜訊以下的 dV/dI 畫成平的")
@@ -421,7 +463,7 @@ def step_transitions(fig, items, p):
         if data.get("tried_auto"):
             note += "\n自動也找不到轉折線：至少要 2–3 個溫度看得到電阻突然變大"
     actions = []
-    if data.get("auto"):
+    if data.get("auto") and data["lines"]:
         now = freeze(data)
         actions = [("固定這些線，自己調", lambda app: app.set_params(now, "線固定下來了：拖曳、方向鍵、右鍵都可以改；參數「固定下來的線」可以改名稱、刪掉不要的"))]
     elif data.get("mine"):
