@@ -160,7 +160,7 @@ def _start(q):
         "同一筆的兩半，或兩筆（0 → + 和 0 → −）都可以。")
 def mirror(fig, items, p):
     from ..core.kink import first_kink, y_at
-    from ..core.runfilter import condition, field_settings, field_text, varies, voltage_settings
+    from ..core.runfilter import condition, field_settings, field_text, tell_apart, varies, voltage_settings
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
@@ -204,25 +204,27 @@ def mirror(fig, items, p):
     axd = fig.add_subplot(gs[1], sharex=ax) if p.get("mirror_diff") else None
     two = len(use) == 2                                       # 兩條：一定兩種顏色；好幾對：同一對同一色，翻過來的用虛線
     vary = varies([it.info for it in items])
+    say = tell_apart([q["it"].info for q, _r in pr]) if len(pr) > 1 and all(hasattr(q["it"].info, "exp_name") for q, _r in pr) else {}
     mate = {id(r): q for q, r in pr} if not two else {}        # 好幾個磁場：正、負兩筆同一個顏色，圖例一對一行，寫是哪個磁場（v2.172.0，使用者 2026-12-27）
     paired = {id(q): r for q, r in pr} if not two else {}
     named = lambda q: condition(q["it"].info, vary)      # noqa: E731
 
     def both(q, r):
-        """一對的名字：「By −0.5 mT（12 / 13）」。"""
-        return (named(q) or q["it"].label.split(" (")[0]) + (f"（{q['run']} / {r['run']}）" if q["run"] != r["run"] else f"（{q['run']}）")
+        """一對的名字：「By −0.5 mT (12 / 13)」。"""
+        ids, t = str(q["run"]) if q["run"] == r["run"] else f"{q['run']} / {r['run']}", say.get(q["run"]) or named(q)
+        return f"{t} ({ids})" if t else f"run {ids}"
     sign = {s: t.replace("I", name.replace("$", ""), 1) for s, t in ((1, "I > 0"), (-1, "I < 0 翻過來"))}
     if paired:                                                 # 圖例最上面兩行：實線 = I > 0、虛線 = I < 0 翻過來（v2.173.0，使用者 2026-12-27「確實需要標記」；以前只有一行小字）
         for s, dash in ((1, "-"), (-1, "--")):
             ax.plot([], [], dash, color="0.35", lw=1.6, label=sign[s], gid="nohover")
 
-    def at_field(it):
-        """只有一對：名字後面補上停在哪個磁場（圖例本來只寫溫度）。"""
-        say, lab = field_text(getattr(it.info, "exp_name", "")), it.label
-        if not say or say in lab:
-            return lab
-        head, sep, tail = lab.partition(" (")
-        return f"{head}、{say}{sep}{tail}"
+    def line_name(q):
+        """一條一行的圖例：「I > 0　By −0.5 mT (12)」。自己改過名字的（點兩下圖例）照自己的。"""
+        it = q["it"]
+        if f"({it.run_id})" not in it.label and it.label != f"run {it.run_id}":
+            return f"{sign[q['side']]}　{it.label}"
+        say = named(q) or field_text(getattr(it.info, "exp_name", ""))
+        return sign[q["side"]] + (f"　{say}" if say else "") + f" ({it.run_id})"
     for q in sorted(use, key=lambda q: -q["side"]):
         col = mate[id(q)]["it"].color if id(q) in mate else q["it"].color
         if two and q["side"] < 0 and len(runs) == 1:
@@ -230,7 +232,7 @@ def mirror(fig, items, p):
         q["color"] = col
         neg = q["side"] < 0
         ln, = ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two else "-", color=col, lw=1.4,
-                      label="_nolegend_" if id(q) in mate else both(q, paired[id(q)]) if id(q) in paired else f"{sign[q['side']]}　{at_field(q['it'])}")
+                      label="_nolegend_" if id(q) in mate else both(q, paired[id(q)]) if id(q) in paired else line_name(q))
         ln.lta_groups = (sign[q["side"]],) if paired else ()   # 點圖例的「I > 0」：所有 I > 0 的一起藏
     kinks = {}
     if p.get("kink", True):

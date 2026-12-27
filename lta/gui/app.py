@@ -233,7 +233,7 @@ class SmoothCanvas(FigureCanvasTkAgg):
         except Exception:
             _swallowed()
 
-LEGENDS = ["溫度 (run)", "溫度", "磁場 (run)", "run", "實驗描述"]
+LEGENDS = ["自動 (run)", "溫度 (run)", "溫度", "磁場 (run)", "run", "實驗描述"]      # 自動：只寫和別筆不同的條件＋ run（相同的寫在標題）
 CMAP_CHOICES = ["自動", "turbo", "viridis", "plasma", "coolwarm", "tab10", "tab20", "jet"]
 SORTS = ["溫度", "磁場", "run"]
 STACK_DIRS = ["由低溫往上", "由高溫往上"]
@@ -1805,6 +1805,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             tk.Label(g, text=lab, bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 4))
             cb = ttk.Combobox(g, textvariable=var, values=ch, state="readonly", width=w)
             cb.pack(side="left")
+            if lab == "圖例":
+                self.legend_cb = cb
+                Tooltip(cb, "自動 (run)：每一條只寫和別條不同的條件，加上 run 編號（By −0.5 mT (53)）；都一樣的接點、溫度、磁場寫在圖的標題。\n其他：一律寫溫度、磁場、run 或整段實驗描述")
             cb.bind("<<ComboboxSelected>>", lambda e: self._schedule_plot(20))
         self.autoplot_var = tk.BooleanVar(value=True)
         g = self._autoplot_row = disp.group()
@@ -2951,7 +2954,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     # ---------------------------------------------------------------- 整張圖的標題：預設用資料名稱（實驗描述），可以改
     def auto_title(self, items=None):
-        """沒改過標題時用的「資料名稱」：選的資料都是同一個名稱（實驗描述）→ 那個名稱；名稱不一樣（圖例分得出來）或沒有名稱 → 空白。
+        """沒改過標題時用的「資料名稱」：選的資料都是同一個名稱（實驗描述）→ 那個名稱；名稱不一樣 → 寫相同的那幾段（接點、溫度…；
+        不同的在圖例，v2.174.0，使用者 2026-12-27「相同的東西可以寫在標題裡」）；沒有相同的 → 空白。
         ⚙ 標題視窗的「沒填時用資料名稱當標題」取消勾選 → 一律空白（使用者 2026-12-15）。"""
         if not self.gui_settings.get("auto_title", True):
             return ""
@@ -2965,9 +2969,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             rid = getattr(info, "run_id", None)
             if rid is not None and rid not in ids:
                 ids.append(int(rid))
-        if len(names) != 1:
-            return ""
-        return self.run_title(names[0], ids)                # v2.92.1（使用者 2026-12-21）：標題標第幾個 run
+        if len(names) > 1:
+            from ..core.runfilter import common_name
+            same = common_name([it.info for it in items if getattr(it, "info", None) is not None])
+            return self.run_title(same, ids) if same else ""
+        return self.run_title(names[0], ids) if names else ""      # v2.92.1（使用者 2026-12-21）：標題標第幾個 run
 
     def _short_title(self, auto, items=None):
         """(短標題, 圖下方的小字)：自動標題比圖寬時 →（「run 9 · 1.6 K」, 完整名稱）；放得下 → ("", "")。"""
@@ -2983,11 +2989,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         items = self.last_items if items is None else items
         infos = [getattr(it, "info", None) for it in items or ()]
         ids = sorted({int(i.run_id) for i in infos if i is not None and getattr(i, "run_id", None) is not None})
-        temps = {round(float(i.T_K), 6) for i in infos if i is not None and getattr(i, "T_K", None) is not None}
-        from ..core.common import fmt_T
-        tag = self.run_title("", ids) if ids else ""
-        if len(temps) == 1:
-            tag = f"{tag} · {fmt_T(next(iter(temps)))}" if tag else fmt_T(next(iter(temps)))
+        from ..core.runfilter import shared
+        tag = " · ".join(t for t in (self.run_title("", ids) if ids else "", shared(infos)) if t)      # 相同的溫度、磁場、閘極（v2.174.0；以前只有溫度）
         if not tag:
             return "", ""
         names = {str(getattr(i, "exp_name", "") or "").strip() for i in infos if i is not None}
@@ -5048,7 +5051,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._set_style_rows(want)
             self._schedule_layout() if hasattr(self, "_schedule_layout") else None
 
-    # ---------------------------------------------------------------- 疊圖方向、曲線旁標溫度
+    # ---------------------------------------------------------------- 疊圖方向、曲線旁寫圖例
     def _on_stack_dir(self, event=None):
         self.gui_settings["stack_dir"] = self.stack_var.get()
         ST.save_settings(self.gui_settings)
@@ -5063,7 +5066,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self.plot()
 
     def _apply_end_labels(self, a, items, fig=None):
-        """疊圖時在每條曲線右端寫溫度（字依高度錯開，不會疊在一起），並收起圖例。"""
+        """疊圖時在每條曲線右端寫它的圖例名字（不同的條件＋ run；字依高度錯開，不會疊在一起），並收起圖例。"""
         fig = fig or self.fig
         if not self.gui_settings.get("end_labels") or not self._general_map(a).get("offset"):
             return
@@ -5074,11 +5077,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         names = {}
         for i, it in enumerate(items):
-            T_K = getattr(getattr(it, "info", None), "T_K", None)
-            txt = fmt_T(T_K) if T_K is not None else it.label
-            names[it.label] = txt
+            names[it.label] = it.label                          # v2.174.0：以前只寫溫度，同一個溫度、磁場不一樣的分不出來，也看不到是哪一筆
             if i < len(lines) and lines[i].get_label() not in names:
-                names[lines[i].get_label()] = txt
+                names[lines[i].get_label()] = it.label
         lo, hi = sorted(ax.get_xlim())
         ends = []
         for ln in lines:
@@ -5613,7 +5614,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         w = ttk.Checkbutton(g, text="Y 軸 log", variable=self.gen_vars["ylog"], command=self._commit_general)
         w.pack(side="left")
         self.gen_widgets["ylog"] = w
-        w = ttk.Checkbutton(g, text="曲線旁標溫度", variable=self.endlab_var, command=self._on_end_labels)
+        w = ttk.Checkbutton(g, text="曲線旁寫圖例", variable=self.endlab_var, command=self._on_end_labels)
         w.pack(side="left", padx=(10, 0))
         self.gen_widgets["end_labels"] = w
         Tooltip(w, "在每條曲線右端寫溫度（例如 1.6 K），並收起圖例；沒有溫度的 run 寫圖例上的名字。"
@@ -10823,8 +10824,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _run_sort_key(self):
         """「排序」選的順序：溫度、磁場（名稱裡寫的，沒寫 = 0）、run。"""
         how = self.sort_var.get()
-        if how == "溫度":
-            return lambda r: (r.T_K is None, r.T_K or 0, r.run_id)
+        if how == "溫度":                                       # 同一個溫度（三位有效數字）：再照磁場、run（v2.174.0：圖例一個磁場一個磁場排好）
+            from ..core.runfilter import field_settings
+            return lambda r: (r.T_K is None, float(f"{r.T_K or 0:.3g}"), next((f[1] for f in field_settings(r.exp_name)), 0.0), r.run_id)
         if how == "磁場":
             from ..core.runfilter import field_settings
             return lambda r: (next((f[1] for f in field_settings(r.exp_name)), 0.0), r.run_id)
@@ -10835,7 +10837,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if not infos:
             return []
         infos.sort(key=self._run_sort_key())
-        from ..core.runfilter import varies
+        from ..core.runfilter import labels
         n = len(infos)
         cm = self.cmap_var.get()
         if cm == "自動":
@@ -10845,9 +10847,16 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         # v2.115.0：原始資料模式 = 不做資料處理；v2.160.0：log₁₀ 看功能決定先不做（微分完再取、或不能取）
         steps = LOGO.split(self.current[self.category], self.steps_now(), self._params(per_item=False))[0]
         items = []
-        vary = varies(infos)
         book = Book(self.all_runs, self._get_ds)         # v2.173.0：分析要看沒有選的那幾筆時用
         self._skipped_empty = skipped = []                # v2.150.0：一次選很多筆，裡面還沒有資料點的（正在量、被中斷）略過，其他的照畫
+        for info in infos if n > 1 else ():
+            ds = self._get_ds(info.run_id)
+            if is_empty(ds):
+                skipped.append(info.run_id)
+                self.empty_runs().add(info.run_id)
+            elif info.ranges is None:                     # 背景還沒看到這一筆：圖例要分「I > 0」「I < 0」（資料已經讀進來了，只看最大最小，不到 1 ms）
+                info.ranges = compute_ranges(ds)
+        named = labels([i for i in infos if i.run_id not in skipped])
         for k, info in enumerate(infos):
             if cm == "tab10" and self.cmap_var.get() == "自動":
                 color = T.PLOT_CYCLE[k % len(T.PLOT_CYCLE)]
@@ -10856,12 +10865,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             else:
                 color = cmap(0.05 + 0.9 * k / max(n - 1, 1)) if n > 1 else cmap(0.25)
             color = self.run_colors.get(info.run_id, color)
-            ds = self._get_ds(info.run_id)
-            if n > 1 and is_empty(ds):
-                skipped.append(info.run_id)
-                self.empty_runs().add(info.run_id)
+            if info.run_id in skipped:
                 continue
-            items.append(Item(ds, self._label(info, vary), color, steps=steps))
+            items.append(Item(self._get_ds(info.run_id), self._label(info, named), color, steps=steps))
             items[-1].book = book
         if self.gui_settings.get("stack_dir") == STACK_DIRS[1]:
             items.reverse()                  # 由高溫往上：最高溫在最下面（顏色仍跟著原本的順序）
@@ -10879,17 +10885,17 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             k = j + 1
         return "、".join(out)
 
-    def _label(self, info, vary=()):
-        """圖例的名字。vary：選的這幾筆哪幾樣條件不一樣（runfilter.varies）。圖例選「溫度」時，磁場、閘極不一樣也要寫出來，
-        不然同一個溫度、不同磁場的每一條都叫 2.4 K（v2.172.0）；溫度都一樣就不寫溫度。"""
+    def _label(self, info, named=None):
+        """圖例的名字。named：選的這幾筆一起看的名字（runfilter.labels）：只寫和別筆不同的條件＋ run 編號；
+        都一樣的（溫度、接點…）寫在標題（v2.174.0，使用者 2026-12-27）。"""
         custom = self.run_labels.get(info.run_id)          # 點兩下圖例改過名字：所有圖都用它
         if custom:
             return custom
         mode = self.legend_var.get()
         Tt = fmt_T(info.T_K) if info.T_K is not None else None
-        if {"B", "gate"} & set(vary) and mode in ("溫度", "溫度 (run)"):
-            from ..core.runfilter import condition
-            Tt = condition(info, vary) or Tt
+        if mode == LEGENDS[0]:
+            from ..core.runfilter import labels
+            return (named or {}).get(info.run_id) or labels([info])[info.run_id]
         if mode == "溫度" and Tt:
             return Tt
         if mode == "磁場 (run)":

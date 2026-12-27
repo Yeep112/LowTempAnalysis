@@ -23,6 +23,7 @@ BY = ["兩種都畫（dV/dI 的峰、原始的 V）", "只照 dV/dI 的峰（亮
 LIGHT = "照描到的線（暗的那一段也看得到）"
 KINDS = {"d": "照 dV/dI 的峰", "v": "照原始的 V"}
 COL = {1: "#2563eb", -1: "#f59e0b"}
+SIDE_KEY = {1: "I > 0", -1: "I < 0 翻成正的"}
 FIND, FIX, SHADE, SIZE = "描線（怎麼找）", "手動修正", "色階", "接面的大小（Ic·R_N）"
 ONSET = ["主要跳上去的地方（整張圖一起看，不亂跳）", "剛離開零電壓（一個磁場一個磁場看）"]
 THEORY = ["自動（差最少的）", "AB（穿隧）", "KO-1（短、擴散）", "KO-2（短、彈道）", "SNS（長、擴散）"]
@@ -483,9 +484,12 @@ def _vary(groups):
     for k, name in enumerate(("V_BG", "V_TG")):
         v = [q[k] for q in vg]
         if None not in v and max(v) > min(v):
-            return v, f"{name} (V)", [f"{x:g} V".replace("-", "−") for x in v]
+            return v, f"{name} (V)", [f"{name[2:]} {x:g} V".replace("-", "−") for x in v]
     r = [next(q for q in g if q is not None)["run"] for g in groups]
-    return r, "run", [f"run {x}" for x in r]
+    from ..core.runfilter import tell_apart
+    say = tell_apart([next(q for q in g if q is not None)["it"].info for g in groups])      # 接點不一樣、描述裡寫的別的字（v2.174.0）
+    names = [say.get(x) or f"run {x}" for x in r]
+    return r, "run", names if len(set(names)) == len(names) else [f"run {x}" for x in r]
 
 
 # ---------------------------------------------------------------- 參數（別的功能的「切換電流怎麼找」也用這一套：shared）
@@ -849,6 +853,8 @@ def ic_trace(fig, items, p):
         o = sorted(range(len(groups)), key=lambda i: xs[i])
         groups, xs, names = [groups[i] for i in o], [xs[i] for i in o], [names[i] for i in o]
         cols = group_colors(groups, items)
+        tagged = [names[i] if names[i].startswith("run ") and not (g[0] is not None and g[1] is not None and g[0]["run"] != g[1]["run"]) else
+                  f"{names[i]} ({' / '.join(dict.fromkeys(str(q['run']) for q in g if q is not None))})" for i, g in enumerate(groups)]      # 圖例寫是哪幾筆（v2.174.0，使用者 2026-12-27）
     pair = groups[0] if not many and None not in groups[0] else None
     full = [i for i, g in enumerate(groups) if None not in g]
     v0, moved = _to_center(v0, groups, full, want) if p.get("tr_zero") else (v0, {})
@@ -874,10 +880,11 @@ def ic_trace(fig, items, p):
     ylab = f"|{fname}|" + (f" ({unit})" if unit else "")
     d_unit = M.derivative_unit(v0.m.z.unit, v0.m.fast.unit)
     pts = []
+    both_sides = bool(many and pos and neg and not (p.get("tr_flip") and full))
 
     def dots(ax, q, kind, x, col, skip=None, **kw):
         """一條描出來的線 + 排除的（紅 ×）+ 手動移過的（◆，可以再拖）；把點記下來給滑鼠點（skip = 這幾個磁場的不記：同一個地方有另一條線）。"""
-        fill = q["fill"] if kind == "d" else np.zeros(len(x), bool)
+        fill, before = q["fill"] if kind == "d" else np.zeros(len(x), bool), len(ax.lines)
         y = np.where(fill, np.nan, q[kind] / fs)
         ln, = ax.plot(x, y, color=col, **kw)
         if fill.any() and (ax in overs.values() or "v" not in want):              # 用原始的 V 補的：空心、細線；色圖上原始的 V 自己有一條，不用再畫
@@ -897,6 +904,9 @@ def ic_trace(fig, items, p):
                                      ("排除這一點", lambda _old, pid=pid: {"tr_fix": lambda old: set_fix(old, pid, None),
                                                                      "tr_exclude": lambda old: (old + ", " if str(old or "").strip() else "") + pid})],
                                tip="手動移過的點：上下拖曳修改；點一下再按 ↑ ↓ 細調；右鍵恢復自動或排除")
+        if both_sides and ax in overs.values():                               # 點圖例的「I > 0」：那一邊全部一起藏
+            for a_ in ax.lines[before:]:
+                a_.lta_groups = (SIDE_KEY[q["side"]],)
         for j in np.flatnonzero(np.isfinite(q["raw_" + kind]) & (True if skip is None else ~skip)):
             pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], kind), ax, j in q["moved_" + kind]))
         return ln
@@ -931,6 +941,9 @@ def ic_trace(fig, items, p):
 
     flips = {}
     for kind, ax in overs.items():
+        if both_sides:                                                     # 圖例最上面標出實線、虛線是哪一邊（v2.174.0，和 1D 的正負對折一樣）
+            for s_, dash in ((1, "-"), (-1, "--")):
+                ax.plot([], [], dash, color="0.35", lw=1.4, label=SIDE_KEY[s_], gid="nohover")
         for i, g in enumerate(groups):
             if many and None not in g:
                 flips[kind, i] = _flip(g, kind)
@@ -946,7 +959,7 @@ def ic_trace(fig, items, p):
                     ax.plot(g[0]["B"] / ss, fl["curve"] / fs, "--", lw=1.0, color=col, gid="nohover")
                     continue
                 dots(ax, q, kind, q["B"] / ss, col, lw=1.0, ls="-" if q["side"] > 0 else "--", marker="o" if q["side"] > 0 else "s", ms=2,
-                     label=names[i] if q is next(w for w in g if w is not None) else "_nolegend_")
+                     label=tagged[i] if q is next(w for w in g if w is not None) else "_nolegend_")
         if pair:
             a, b = pair
             fl = flips[kind] = _flip(pair, kind)
@@ -960,14 +973,15 @@ def ic_trace(fig, items, p):
                 ax.annotate("原本的 0", (-b0, 0), xycoords=("data", "axes fraction"), xytext=(3 if b0 < 0 else -3, 3), textcoords="offset points",
                             fontsize=6.5, color="0.4", ha="left" if b0 < 0 else "right", va="bottom", gid="nohover")
         ax.set_ylabel(f"Ic ({unit})" if unit else "Ic")
-        ax.set_title(KINDS[kind] + ("" if not many or not (pos and neg) else "（虛線 I < 0：電流、磁場都反過來）" if p.get("tr_flip") and full
-                                    else "（實線 I > 0、虛線 I < 0 翻成正的）"), fontsize=9)
+        ax.set_title(KINDS[kind] + ("（虛線 I < 0：電流、磁場都反過來）" if many and pos and neg and p.get("tr_flip") and full else ""), fontsize=9)
         ax.set_xlabel(v0.s_label)
         if any(np.isfinite(q[kind]).any() for q in parts) and (not many or ax is first):
-            rows = -(-len(groups) // 5)
+            n_ = len(groups) + 2 * both_sides
+            wide = min(n_, 3 if n_ <= 9 else 4)                             # 一列幾項：名字後面有 run 編號，比較長
+            rows = -(-n_ // wide)
             if many:                                                       # 圖例橫著放在最上面，留一條空的給它：放角落會壓到線
                 ax.set_ylim(0, np.nanmax([np.nanmax(q[k]) for q in parts for k in want if np.isfinite(q[k]).any()]) / fs * (1.08 + 0.17 * rows))
-                ax.legend(fontsize=7, ncol=min(len(groups), 5), loc="upper center", columnspacing=1.2, handlelength=1.6)
+                ax.legend(fontsize=7, ncol=wide, loc="upper center", columnspacing=1.2, handlelength=1.6)
             else:
                 ax.legend(fontsize=7)
 

@@ -188,12 +188,15 @@ class Session:
     def items(self, infos, pipeline=None, labels=None, colors=None):
         from .core.registry import Book, Item
         from .core import pipeline as PL
+        from .core.runfilter import labels as auto_labels
+        infos = list(infos)
+        auto = auto_labels(infos)                            # 和軟體的圖例一樣：不同的條件＋ run 編號（v2.174.0）
         steps = PL.normalize({"on": True, "steps": list(pipeline or [])})["steps"] if pipeline else []
         steps = [st for st in steps if st.get("on", True)]
         names = self.saved.get("__runlabels__") or {}
         out, book = [], Book(self.db.runs(), lambda r: self.dataset(self.db.info(int(r))))
         for k, info in enumerate(infos):
-            lab = (labels[k] if labels and k < len(labels) else None) or names.get(str(info.run_id)) or f"run {info.run_id}"
+            lab = (labels[k] if labels and k < len(labels) else None) or names.get(str(info.run_id)) or auto[info.run_id]
             col = (colors[k] if colors and k < len(colors) else None) or f"C{k % 10}"
             out.append(Item(self.dataset(info), lab, col, steps=steps))
             out[-1].book = book

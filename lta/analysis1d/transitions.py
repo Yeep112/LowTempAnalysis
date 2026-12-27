@@ -168,7 +168,8 @@ def _draw_iv(ax, data, p):
         out = max((float(np.mean((y < lo) | (y > hi))) for k, (_I, V) in enumerate(data["curves"]) for y in [V[np.isfinite(V)] + k * p["d2_offset"]] if y.size), default=0.0)
         if out <= 0.02 or str(p["d2_ylim"]) != YLIM:             # 預設的範圍是某一個樣品的：別的樣品放不進去就照資料（以前曲線整條被切掉；v2.173.0）
             ax.set_ylim(lo, hi)
-    ax.legend(title="Temperature", fontsize=8, title_fontsize=8, loc="upper left",
+    from ..core.runfilter import legend_title
+    ax.legend(title=legend_title([it.info for it in data["items"]]), fontsize=8, title_fontsize=8, loc="upper left",
               bbox_to_anchor=(1.01, 1), borderaxespad=0)
 
 

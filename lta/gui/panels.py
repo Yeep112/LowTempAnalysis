@@ -89,8 +89,8 @@ def run_of(ax):
     """小標題寫的是哪一筆 run（「run 12」）；沒寫 → None。"""
     if getattr(ax, "_lta_run", None) is not None:
         return ax._lta_run
-    m = re.search(r"\brun (\d+)", str(ax.get_title() or "") + "\n" + str(ax.get_title("left") or ""))
-    return int(m.group(1)) if m else None
+    m = re.search(r"\brun (\d+)|\((\d+)\)", str(ax.get_title() or "") + "\n" + str(ax.get_title("left") or ""))      # 「1.6 K (3)」也算（v2.174.0）
+    return int(m[1] or m[2]) if m else None
 
 
 def short_label(ax, k, full=""):

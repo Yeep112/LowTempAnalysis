@@ -10,7 +10,21 @@
 
 ## 進行中
 
-- v2.174.0（同一個對話，12-27 20:20 起）：先認出是哪一種樣品再決定給不給 Ic（`core/ivkind.py`，新）＋ 左欄照選的資料排。會動到 `analysis2d/switching.py`、`ic_edges.py`、`ic_trace.py`、`analysis1d/mirror.py`、`excess.py`、`ic_vs_T.py`、`gui/widgets.py`（功能清單）、`gui/app.py`。
+- v2.175.0（同一個對話，12-27 20:20 起）：先認出是哪一種樣品再決定給不給 Ic（`core/ivkind.py`，新）＋ 左欄照選的資料排。會動到 `analysis2d/switching.py`、`ic_edges.py`、`ic_trace.py`、`analysis1d/mirror.py`、`excess.py`、`ic_vs_T.py`、`gui/widgets.py`（功能清單）、`gui/app.py`。
+
+
+## v2.174.0（2026-12-27）：切換電流選一張、兩張、好幾張都能用；圖例只寫不同的條件＋ run，相同的寫在標題
+
+- 使用者 12-27 20:46（影片，一張 2D 開著「切換電流 Ic vs B」）：「切換電流這個功能的分析挺好的 不過現在預設給疊圖使用的樣子 我也想讓單一一張圖也可以試用這樣的分析 若我有選兩張圖也要能比較分析」。
+- **`analysis2d/switch_compare.py`（新）**：`switching` 改成 `multi=True`，選兩張以上就走 `compare`。`read` 一張（描線／描邊／門檻／斜率都和選一張時同一條路，數字一樣）、`lines_of` 要畫的曲線、`two` 兩條差多少（擬合誤差照殘差相關的倍數放大）、`slide` 不靠 sinc 直接比形狀（一正一負 → 磁場中心；同一邊 → 左右差）。三張以內畫色圖。
+- 預設的找法改成描線（`IC_TRACE_M`）：11 種編的圖比過，描得到的地方中位數差 0.7 個電流點以內、差超過 5 點的不到 4 %；斜率法遇到不動的橫線 97 % 以上找錯，門檻法在雜訊大時 35～40 % 找錯。
+  描線的缺點是點太少或雜訊太大時描不到（17～39 % 的磁場）：`traced` 描不到三成就退回電壓門檻並寫出來。測電壓門檻的自我測試都明寫 `ic_method`。
+- 選一張時：只掃正電流就不畫、不寫 |Ic−|（`scanned`）；只掃負電流的擬合自動用 |Ic−|。
+- 使用者 12-27 20:33～20:35：「相同的東西可以寫在標題裡」「在 label 中主要要描述的都是區分不同的分析」「label 也要標記哪一 run 最後回來找資料才會迅速」。
+- **`core/runfilter.py`**：`labels`（圖例：不同的條件＋ run；`tell_apart` 依序看溫度、磁場、閘極、接點 → 電流哪一邊、磁場往哪掃 → 描述裡其他不同的字）、`common_name`（標題：描述裡相同的部分，溫度、磁場、閘極照數值比）、`shared`（標題放不下時）、`legend_title`。
+  `App._label`／`auto_title`／`_short_title`、`api.items`、`examples`、`minipreview`、`axischeck`、自我測試的 `_items` 全部用同一份。圖例的選項第一個改成「自動 (run)」。
+- `axischeck.nameless`：圖例寫了某一筆的條件卻沒寫 run 就抓出來；`selftest.run_analyses` 每個功能都檢查。
+- `ic_trace`、`mirror2d`、`mirror`：一組一個名字的圖例補上 run；`transitions`、`step_transitions` 的圖例標題只有溫度不一樣時才寫 Temperature。`panels.run_of` 看得懂「1.6 K (3)」。
 
 
 ## v2.173.0（2026-12-27）：固定磁場的 IV 疊到描線上；重複量的重複性；磁場去過更遠的地方就提醒
