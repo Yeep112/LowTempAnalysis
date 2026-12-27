@@ -10,13 +10,11 @@ dV/dI 是偶函數，翻的時候只翻 X；V 是奇函數，X、Y 都變號：�
 from __future__ import annotations
 
 import numpy as np
-from matplotlib import __version__ as mpl_version
 
-from ..core.registry import P, Result, analysis
+from ..core.registry import P, Result, analysis, sharp
 from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
 
 NAME = "正負對折比較（Ic⁺、|Ic⁻| 差多少）"
-_LEFT = tuple(int(v) for v in mpl_version.split(".")[:2]) >= (3, 6)          # 圖例標題靠左：matplotlib 3.6 起才有（量測電腦是 3.5）
 LEGS = ["自動（兩邊都有往外掃的就只比往外）", "往外掃（0 → 最大，切換電流）", "往回掃（最大 → 0，回復電流）", "全部"]
 FLIP = ["自動", "X、Y 都變號（V 對 I）", "只有 X 變號（dV/dI、電阻）"]
 
@@ -87,6 +85,62 @@ def pairs(parts):
     return out
 
 
+def repeats(pr, kinks, name_of, fmt, sx, unit):
+    """同一個條件（溫度、磁場、閘極）量了兩對以上（v2.173.0，使用者 2026-12-27）：Ic 平均 ± 每次差多少、有沒有一次比一次大（還在變）、
+    正負差的有沒有比每次的跳動大（= 這個磁場是不是真的正負不一樣）→ (幾行字, [[條件, 次數, Ic⁺, ±, |Ic⁻|, ±]…])。"""
+    P_, N_ = name_of
+    by, out, rows = {}, [], []
+    for q, r in pr:
+        by.setdefault(q["cond"], []).append((q, r))
+    for cond, two in by.items():
+        if len(two) < 2:
+            continue
+        stat = []
+        for k in (0, 1):
+            got = sorted({t[k]["run"]: (kinks.get(id(t[k])), float(np.median(np.diff(np.unique(t[k]["x"]))))) for t in two}.items())
+            y = np.array([v for _r, (v, _s) in got if v], float)
+            stat.append((y, max((s for _r, (_v, s) in got), default=0.0)))
+        if min(len(y) for y, _s in stat) < 2:
+            continue
+        say = []
+        for (y, _s), nm in zip(stat, (P_, N_)):
+            say.append(f"{nm} {fmt(y.mean())} ± {np.std(y, ddof=1) / sx:.2g}（最大差 {np.ptp(y) / sx:.3g}）")
+        out.append(f"重複 {min(len(y) for y, _s in stat)} 次　{two[0][0]['named']}：" + "、".join(say))
+        for (y, s), nm in zip(stat, (P_, N_)):
+            d = np.diff(y)
+            if len(y) >= 3 and (np.all(d > 0) or np.all(d < 0)) and np.ptp(y) > 3 * s:
+                out.append(f"  ⚠ {nm} 一次比一次{'大' if d[0] > 0 else '小'}（{fmt(y[0])} → {fmt(y[-1])}）：還在變，不是亂跳。磁場停下來之後等久一點再量，先不要拿來校正中心")
+        (a, sa), (b, sb) = stat
+        gap, err = a.mean() - b.mean(), float(np.sqrt(np.var(a, ddof=1) / len(a) + np.var(b, ddof=1) / len(b) + (sa ** 2 + sb ** 2) / 12))
+        out.append(f"  {P_} − {N_} = {gap / sx:+.3g} ± {err / sx:.2g} {unit}".rstrip() + (
+            "：比每次的跳動大，這個磁場正負真的不一樣大" if abs(gap) > (4.5 if len(a) < 4 else 3) * err else "：和每次的跳動差不多，這個磁場正負一樣大（像是零場的中心）"))
+        rows.append([two[0][0]["named"], min(len(a), len(b)), float(a.mean()), float(np.std(a, ddof=1)), float(b.mean()), float(np.std(b, ddof=1))])
+    return out, rows
+
+
+def on_map(app):
+    """圖上方的一鍵：跳到同樣條件的磁場色圖，把這些固定磁場的 IV 疊在描線上（v2.173.0）。"""
+    from ..analysis2d import fixed_iv as FI
+    from ..analysis2d.ic_trace import NAME as TRACE
+    infos = [i for i in app._selected_infos() if FI.parked(i) is not None]
+    ids = FI.maps_of(infos[-1], app.all_runs) if infos else ()
+    if not ids:
+        app.status("沒有找到同樣條件的磁場色圖：要同一組接點、同一個溫度、同一個閘極", "info")
+        return
+    app.select_run_ids(sorted(ids))
+    app.features.select(TRACE)
+    app.set_params({"tr_iv": True}, f"run {'、'.join(map(str, sorted(ids)))} 的描線，疊上固定磁場量的 IV：▲ 往上走到、▼ 往下走到，紅圈 = 對不上")
+
+
+def _offer_map(app, text):
+    from ..analysis2d import fixed_iv as FI
+    i = next((i for i in reversed(app._selected_infos()) if FI.parked(i) is not None), None)
+    return text if i is not None and FI.maps_of(i, app.all_runs) else None
+
+
+on_map.offer = _offer_map
+
+
 def _start(q):
     """I ≈ 0 的 Y（最裡面幾點的中位數）；沒有量到 0 附近 → None。"""
     n = max(3, int(0.01 * len(q["x"])))
@@ -106,17 +160,20 @@ def _start(q):
         "同一筆的兩半，或兩筆（0 → + 和 0 → −）都可以。")
 def mirror(fig, items, p):
     from ..core.kink import first_kink, y_at
-    from ..core.runfilter import condition, field_settings, varies, voltage_settings
+    from ..core.runfilter import condition, field_settings, field_text, tell_apart, varies, voltage_settings
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
     order = min(2, max(pre_order(curves[0].y), int(getattr(curves[0].y, "times", 0) or 0)))      # lock-in 的 dV/dI、資料處理微分過的
-    parts = []
+    parts, blunt = [], 0
     for it, c in zip(items, curves):
         exp = getattr(it.info, "exp_name", "")
         cond = (None if it.T is None else float(f"{it.T:.2g}"), tuple((ax, round(b, 9)) for ax, b, _v, _u in field_settings(exp)), tuple(voltage_settings(exp)))
-        for q in halves(c.x.values, c.y.values):
-            parts.append(dict(q, it=it, run=it.run_id, cond=cond))
+        own = sharp(it)         # 開了平滑：曲線照平滑的畫，轉折點用沒平滑的找（平滑會把跳變抹寬，Ic 變小；v2.173.0）
+        cs = c if own is it else own.curve()
+        blunt = max([blunt, *(int(float(st.get("window") or 11)) for st in it.steps if st.get("key") == "smooth")]) if own is not it else blunt
+        for q, w in zip(halves(c.x.values, c.y.values), halves(cs.x.values, cs.y.values)):
+            parts.append(dict(q, raw=(w["x"], w["y"]), it=it, run=it.run_id, cond=cond, named=(condition(it.info, {"T", "B", "gate"}) if hasattr(it.info, "exp_name") else "") or it.label))
     use, same = pick(parts, p.get("legs", LEGS[0]))
     name, _, unit = xl.partition(" (")
     unit = unit.rstrip(")")
@@ -147,33 +204,48 @@ def mirror(fig, items, p):
     axd = fig.add_subplot(gs[1], sharex=ax) if p.get("mirror_diff") else None
     two = len(use) == 2                                       # 兩條：一定兩種顏色；好幾對：同一對同一色，翻過來的用虛線
     vary = varies([it.info for it in items])
+    say = tell_apart([q["it"].info for q, _r in pr]) if len(pr) > 1 and all(hasattr(q["it"].info, "exp_name") for q, _r in pr) else {}
     mate = {id(r): q for q, r in pr} if not two else {}        # 好幾個磁場：正、負兩筆同一個顏色，圖例一對一行，寫是哪個磁場（v2.172.0，使用者 2026-12-27）
     paired = {id(q): r for q, r in pr} if not two else {}
     named = lambda q: condition(q["it"].info, vary)      # noqa: E731
 
     def both(q, r):
-        """一對的名字：「By −0.5 mT（12 / 13）」。"""
-        return (named(q) or q["it"].label.split(" (")[0]) + (f"（{q['run']} / {r['run']}）" if q["run"] != r["run"] else f"（{q['run']}）")
+        """一對的名字：「By −0.5 mT (12 / 13)」。"""
+        ids, t = str(q["run"]) if q["run"] == r["run"] else f"{q['run']} / {r['run']}", say.get(q["run"]) or named(q)
+        return f"{t} ({ids})" if t else f"run {ids}"
+    sign = {s: t.replace("I", name.replace("$", ""), 1) for s, t in ((1, "I > 0"), (-1, "I < 0 翻過來"))}
+    if paired:                                                 # 圖例最上面兩行：實線 = I > 0、虛線 = I < 0 翻過來（v2.173.0，使用者 2026-12-27「確實需要標記」；以前只有一行小字）
+        for s, dash in ((1, "-"), (-1, "--")):
+            ax.plot([], [], dash, color="0.35", lw=1.6, label=sign[s], gid="nohover")
+
+    def line_name(q):
+        """一條一行的圖例：「I > 0　By −0.5 mT (12)」。自己改過名字的（點兩下圖例）照自己的。"""
+        it = q["it"]
+        if f"({it.run_id})" not in it.label and it.label != f"run {it.run_id}":
+            return f"{sign[q['side']]}　{it.label}"
+        say = named(q) or field_text(getattr(it.info, "exp_name", ""))
+        return sign[q["side"]] + (f"　{say}" if say else "") + f" ({it.run_id})"
     for q in sorted(use, key=lambda q: -q["side"]):
         col = mate[id(q)]["it"].color if id(q) in mate else q["it"].color
         if two and q["side"] < 0 and len(runs) == 1:
             col = contrast_color(col)
         q["color"] = col
         neg = q["side"] < 0
-        lab = ("I < 0 翻過來" if neg else "I > 0").replace("I", name.replace("$", ""), 1)
-        ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two else "-", color=col, lw=1.4,
-                label="_nolegend_" if id(q) in mate else both(q, paired[id(q)]) if id(q) in paired else f"{lab}　{q['it'].label}")
+        ln, = ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two else "-", color=col, lw=1.4,
+                      label="_nolegend_" if id(q) in mate else both(q, paired[id(q)]) if id(q) in paired else line_name(q))
+        ln.lta_groups = (sign[q["side"]],) if paired else ()   # 點圖例的「I > 0」：所有 I > 0 的一起藏
     kinks = {}
     if p.get("kink", True):
         for q in use:
-            got = first_kink(q["x"], q["y"], side=1, order=order)
+            x_, y_ = q["raw"]
+            got = first_kink(x_, -y_ if odd and q["side"] < 0 else y_, side=1, order=order)
             if got:
                 kinks[id(q)] = float(got["x"])
-                ax.plot([got["x"] / sx], [y_at(q["x"], q["y"], got["x"]) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
+                mk, = ax.plot([got["x"] / sx], [y_at(q["x"], q["y"], got["x"]) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
+                mk.lta_groups = (sign[q["side"]],) if paired else ()
     ax.set_xlabel(f"|{name}|" + (f" ({unit})" if unit else ""))
     ax.set_ylabel(yl)
-    title = f"實線 {name} > 0、虛線 {name} < 0 翻過來".replace("$", "") if paired else None
-    ax.legend(fontsize=8, title=title, title_fontsize=8, alignment="left") if title and _LEFT else ax.legend(fontsize=8, title=title)
+    ax.legend(fontsize=8)
     ax.margins(x=0.02)
     lines = [("I < 0 的那一半繞原點翻過來（I → −I、V → −V）" if odd else "I < 0 的那一半左右翻過來（I → −I，Y 不變號）")
              + "；" + ("兩邊都是往外掃（0 → 最大）" if same and use[0]["out"] else "兩邊都是往回掃（最大 → 0）" if same else
@@ -220,6 +292,10 @@ def mirror(fig, items, p):
         cards = [(f"{len(rows_)} 組", "、".join(dict.fromkeys(q[0] for q in rows_)) if len(rows_) <= 3 else f"{rows_[0][0]} ~ {rows_[-1][0]}")]
         big = max(table, key=lambda t: abs(t[5]))
         cards += [("η 最大", f"{big[5] * 100:+.1f} %（{rows_[table.index(big)][0]}）")]
+    if blunt and kinks:
+        lines.append(f"轉折點用沒有平滑的資料找：平滑 {blunt} 點會讓它少約 {(blunt - 1) // 2} 個電流點。曲線照你開的平滑畫")
+    again, rep = repeats(pr, kinks, (P_, N_), fmt, sx, unit) if len(pr) > 1 else ([], [])
+    lines += again
     if table:
         lines.append(f"η =（{P_} − {N_}）÷（{P_} + {N_}）")
         if len(table) == 1:
@@ -234,13 +310,15 @@ def mirror(fig, items, p):
         ax.set_xlabel("")
         ax.tick_params(labelbottom=False)
     if vs and table:
-        from ..core import measurement as M
         axb = fig.add_subplot(gs[-1])
         got = np.array([[t[7], t[2], t[3]] for t in table if t[7] != ""], float)
         got = got[np.argsort(got[:, 0], kind="stable")]
-        kb, ub = M.si_scale(got[:, 0], "T")
+        kb, ub = (1.0, "T") if np.abs(got[:, 0]).max() >= 0.5 else (1e-3, "mT")      # 和描述、表裡寫的一樣（以前 −1.3 mT 會寫成 −1300 μT）
+        at = np.unique(got[:, 0])                              # 同一個磁場量了好幾次：線走平均，每一次是淡的點（v2.173.0）
         for k, (lab, mark, col) in enumerate(((P_, "o-", "#2563eb"), (N_, "s--", "#f59e0b"))):
-            axb.plot(got[:, 0] / kb, got[:, 1 + k] / sx, mark, ms=5, lw=1.3, color=col, label=lab)
+            axb.plot(at / kb, [got[got[:, 0] == b, 1 + k].mean() / sx for b in at], mark, ms=5, lw=1.3, color=col, label=lab)
+            if len(at) < len(got):
+                axb.plot(got[:, 0] / kb, got[:, 1 + k] / sx, "o", ms=3, color=col, alpha=0.45, gid="nohover")
         axb.set_xlabel(f"B ({ub})")
         axb.set_ylabel("Ic" + (f" ({unit})" if unit else ""))
         axb.set_ylim(bottom=0)
@@ -250,5 +328,9 @@ def mirror(fig, items, p):
     ex = {"folded": (["run_id", "side", f"|{c0.x.name}| ({c0.x.unit})", f"{c0.y.name} ({c0.y.unit})"], rows)}
     if table:
         ex["Ic"] = (["run_plus", "run_minus", f"Ic+ ({c0.x.unit})", f"|Ic-| ({c0.x.unit})", f"delta ({c0.x.unit})", "eta", "T (K)", "B in name (T)"], table)
+    if rep:
+        ex["Ic_repeat"] = (["condition", "n", f"Ic+ mean ({c0.x.unit})", f"Ic+ std ({c0.x.unit})", f"|Ic-| mean ({c0.x.unit})", f"|Ic-| std ({c0.x.unit})"], rep)
+    if at_B:
+        actions.append(("和磁場色圖的描線比", on_map))
     return Result(text="\n".join(lines), cards=cards, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
                   hint="圈 = 從 0 往外剛開始跳起來的那一點；想看哪裡差最多：「＋ 輔助 → 下面加畫兩條的差」")

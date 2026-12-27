@@ -116,6 +116,7 @@ def mirror2d(fig, items, p):
     v = load_view(ip)
     odd = (pre_order(m) or 0) % 2 == 0
     bs = B / v.s_scale
+    tag = {1: "", -1: ""} if ip is in_ else {1: f" ({ip.run_id})", -1: f" ({in_.run_id})"}      # 圖例寫是哪一筆（v2.174.0）
     who = f"run {ip.run_id}" if ip is in_ else f"run {ip.run_id}（I > 0）、{in_.run_id}（I < 0）"
     lines.append(f"{who}：{len(B)} 個磁場兩邊都有" + (f"（一張 {len(h[1]['B'])}、一張 {len(h[-1]['B'])} 個）" if len(h[1]["B"]) != len(h[-1]["B"]) else ""))
     if h[1]["out"] != h[-1]["out"]:
@@ -144,19 +145,19 @@ def mirror2d(fig, items, p):
                 f"|{zname}⁺| − |{zname}⁻|" + (f" ({unit})" if unit else ""))
         fname, _, fu = v.f_label.partition(" (")
         ax.set_ylabel(f"|{fname}| ({fu}" if fu else f"|{fname}|")
-        ax.plot(bs, Icp / v.f_scale, ".", ms=3, color="k", label="Ic⁺")
-        ax.plot(bs, Icn / v.f_scale, ".", ms=3, color="#2ca02c", label="|Ic⁻|")
+        ax.plot(bs, Icp / v.f_scale, ".", ms=3, color="k", label="Ic⁺" + tag[1])
+        ax.plot(bs, Icn / v.f_scale, ".", ms=3, color="#2ca02c", label="|Ic⁻|" + tag[-1])
     else:
         Z = m.z.values / v.z_scale
         add_map(fig, ax, m.slow.values / v.s_scale, m.fast.values / v.f_scale, Z, p.get("cmap2", "magma"), color_limits(Z, "自動 (1–99%)"), v.z_label)
         ax.set_ylabel(v.f_label)
-        ax.plot(bs, Icp / v.f_scale, ".", ms=3, color="cyan", label="Ic⁺")
-        ax.plot(bs, -Icn / v.f_scale, ".", ms=3, color="lime", label="−|Ic⁻|")
+        ax.plot(bs, Icp / v.f_scale, ".", ms=3, color="cyan", label="Ic⁺" + tag[1])
+        ax.plot(bs, -Icn / v.f_scale, ".", ms=3, color="lime", label="−|Ic⁻|" + tag[-1])
     ax.set_xlabel(v.s_label)
     ax.legend(fontsize=7, loc="lower right")
 
-    ax2.plot(bs, Icp / cs, "o-", ms=3, lw=1.2, color="C0", label="Ic⁺")
-    ax2.plot(bs, Icn / cs, "s-", ms=3, lw=1.2, color="C1", label="|Ic⁻|")
+    ax2.plot(bs, Icp / cs, "o-", ms=3, lw=1.2, color="C0", label="Ic⁺" + tag[1])
+    ax2.plot(bs, Icn / cs, "s-", ms=3, lw=1.2, color="C1", label="|Ic⁻|" + tag[-1])
     extra = {}
     for q in _levels(p.get("steps_mV")):
         a, b = (np.array([switching_current(g, sg * V[k] if odd else V[k], q * 1e-3) for k in range(len(B))], float) for sg, V in ((1, Vp), (-1, Vn)))
@@ -177,7 +178,7 @@ def mirror2d(fig, items, p):
         su = v.s_label.partition("(")[2].rstrip(")")
         if fl:
             b0 = fl["B0"] / v.s_scale
-            ax2.plot(bs, fl["curve"] / cs, "--", lw=1.3, color="0.35", label="|Ic⁻|，B 反過來")
+            ax2.plot(bs, fl["curve"] / cs, "--", lw=1.3, color="0.35", label=f"|Ic⁻|{tag[-1]}，B 反過來")
             ax3.axvline(b0, color="0.6", lw=0.9, ls=":", gid="nohover")
             r, q = fl["rms"], fl["plain"]
             if q <= 1.5 * step:

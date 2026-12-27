@@ -96,6 +96,18 @@ def missing(infos, runs):
     return lines
 
 
+def moved_on(infos, runs, text=""):
+    """磁場後來去過更遠的地方：這裡算的中心（或這幾條 IV 用的中心）不能沿用 → 一行提醒（v2.173.0）；文字結果已經寫了就不重複。"""
+    from . import fixed_iv as FI
+    if "磁滯換了一圈" in text:
+        return []
+    maps = [i for i in infos if getattr(i, "is_2d", False) and getattr(i, "condition", "") == "field" and getattr(i, "mode", "") == "current_bias"]
+    if not maps:
+        return FI.stale_line(infos, runs)
+    got = FI.farther(maps, runs)
+    return [FI.farther_line(got)] if got else []
+
+
 def _nice(x):
     e = 10.0 ** np.floor(np.log10(x))
     return float(max(m * e for m in (1, 2, 5) if m * e <= x * 1.0001))

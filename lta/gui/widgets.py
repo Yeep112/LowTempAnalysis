@@ -96,7 +96,9 @@ if {[llength [info commands ::ttk::combobox::PlacePopdown]] && ![llength [info c
 def install_wide_combo(root):
     """下拉選單打開時，選項比格子長就把清單加寬（v2.166.0；以前照格子的寬度切掉，「扣掉熱擾動（圓的轉折…」看不到後面）。換不成就照 Tk 原本的。"""
     try:
-        root.tk.eval("catch {ttk::combobox::PopdownWindow .}")            # 那一段程式用到才載入：先叫一次
+        # 只載入那一段程式，不能真的叫 PopdownWindow：以前寫成 PopdownWindow . ，建了一半就出錯，留下一個標題是 popdown 的空視窗（v2.166.0～v2.172.0，
+        # 使用者 2026-12-27：「為什麼更新會開啟 popdown 這個東西」）
+        root.tk.eval("catch {auto_load ::ttk::combobox::PlacePopdown}")
         root.tk.eval(_WIDE_COMBO)
         return bool(root.tk.eval("info commands ::ttk::combobox::LtaPlacePopdown"))
     except (tk.TclError, AttributeError):

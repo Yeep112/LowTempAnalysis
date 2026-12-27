@@ -111,11 +111,13 @@ def app_curves(app, limit=8):
         from ..core import measurement as M
         if not app.db or app.category != "1D":
             return None, ("I (μA)", "V (mV)")
-        got = []
-        for info in app._selected_infos()[:limit]:
+        from ..core.runfilter import labels
+        got, infos = [], app._selected_infos()[:limit]
+        named = labels(infos)
+        for info in infos:
             ds = app.cache.get(info.run_id)
             if ds is not None:
-                got.append((Item(ds, "", "#000", steps=[]).curve(), app._label(info)))
+                got.append((Item(ds, "", "#000", steps=[]).curve(), app._label(info, named)))
         if not got:
             return None, ("I (μA)", "V (mV)")
         c0 = got[0][0]                                        # 全部共用一個單位（以前每條各自換，疊在一起會差 1000 倍；v2.165.0）

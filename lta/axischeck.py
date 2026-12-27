@@ -235,6 +235,52 @@ def pipes(full=False):
     return out
 
 
+def nameless(fig, items):
+    """圖例寫的是某一筆的條件（「2.4 K」「By −0.5 mT」），卻沒寫是哪一筆 run 的那幾項
+    （v2.174.0，使用者 2026-12-27「label 也要標記哪一 run，最後回來找資料才會迅速」）。"""
+    from .core.runfilter import tell_apart
+    if len(items) < 2:
+        return []
+    say = {w for t in tell_apart([it.info for it in items]).values() for w in t.split("、") if w and not re.fullmatch(r"[IV] [<>] 0", w)}
+    ids = [re.compile(rf"(?<!\d){int(it.run_id)}(?!\d)") for it in items]
+    out = []
+    for leg in [ax.get_legend() for ax in fig.axes if ax.get_visible()] + list(fig.legends):
+        for t in leg.get_texts() if leg is not None else ():
+            s = t.get_text()
+            if s.split("　")[-1].startswith(tuple(say)) and not any(r.search(s) for r in ids):
+                out.append(s)
+    return out
+
+
+def clipped(fig, share=0.02):
+    """圖上有沒有曲線被縱軸的範圍切掉（使用者 2026-12-27：「好像有東西被蓋住 看不到完整分析數據」）→ [哪一張、哪一條、切掉幾成]。
+    只看落在橫軸範圍裡的點；使用者自己縮放、手動填範圍的不會走到這裡。"""
+    out = []
+    for ax in fig.axes:
+        if not ax.get_visible() or getattr(ax, "name", "") == "3d":
+            continue
+        (x0, x1), (y0, y1) = sorted(ax.get_xlim()), sorted(ax.get_ylim())
+        slack = 1e-6 * (y1 - y0)
+        for ln in ax.lines:
+            if ln.get_transform() != ax.transData or not ln.get_visible():      # 參考線（axvline 這類）用的是別的座標
+                continue
+            try:
+                x, y = np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)
+            except (TypeError, ValueError):
+                continue
+            if x.shape != y.shape:
+                continue
+            ok = np.isfinite(x) & np.isfinite(y) & (x >= x0) & (x <= x1)
+            if ax.get_yscale() == "log":
+                ok &= y > 0
+            if ok.sum() < 3:
+                continue
+            gone = float(((y[ok] < y0 - slack) | (y[ok] > y1 + slack)).mean())
+            if gone > share:
+                out.append(f"「{ax.get_title() or ax.get_ylabel()}」的 {ln.get_label()} 有 {gone:.0%} 在範圍外")
+    return out
+
+
 SETS = {"1D": [("t_iv", "I", 0), ("t_vi", "V", 0), ("t_lock", "I", 1), ("t_lockonly", "I", 1), ("fet", "", 0), ("tlm", "", 0)],
         "2D": [("t_map", "I", 0), ("t_maplock", "I", 1), ("t_maplockonly", "I", 1), ("gate", "", 0), ("vmap", "", 0), ("dual", "", 0)]}      # "" = 只看名稱
 
@@ -243,6 +289,7 @@ def run(db, runs, full=False, only=""):
     """回傳 dict(n={功能: 比過幾條}, bad=[(功能／資料／處理, 說明)], skip=Counter, s=秒)。"""
     from matplotlib.figure import Figure
     from .core import logorder as LO, registry as RG
+    from .core.runfilter import labels
     from .gui import kinkmark as KM
     from .selftest import overrides
     n, bad, skip, t0 = collections.Counter(), [], collections.Counter(), time.time()
@@ -259,7 +306,8 @@ def run(db, runs, full=False, only=""):
                         if bool(need) != bool(li):                    # lock-in 的資料一定先 ÷ 交流激發
                             continue
                         where = f"{a.name}／{key.replace('t_', '')}／{pn}"
-                        items = [RG.Item(db.load(r), f"run {r}", f"C{k}", steps=steps) for k, r in enumerate(ids)]
+                        named = labels([db.info(r) for r in ids])
+                        items = [RG.Item(db.load(r), named[r], f"C{k}", steps=steps) for k, r in enumerate(ids)]
                         fig = Figure(figsize=(11, 6.5))
                         p = RG.defaults_for(a, items)
                         p.update({k: v for k, v in overrides(a).items() if k in p})
@@ -271,7 +319,7 @@ def run(db, runs, full=False, only=""):
                         except ValueError as e:                       # 這組假資料這個功能本來就畫不出來（例如要看得到週期）
                             skip[f"{a.name}：{str(e)[:40]}"] += 1
                             continue
-                        bad += [(where, t) for t in words(fig)]
+                        bad += [(where, t) for t in words(fig)] + [(where, "被切掉：" + t) for t in clipped(fig)] + [(where, "圖例沒寫是哪一筆 run：" + t) for t in nameless(fig, items)]
                         if not kind:
                             continue
 

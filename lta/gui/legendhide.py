@@ -161,10 +161,10 @@ def apply(ax, hidden):
     keys = {label_key(h) for h in hidden or []}
     changed = False
     for art in list(ax.lines) + list(ax.collections) + list(ax.patches):
-        lab = owner_label(ax, art)
-        if not lab:
+        labs = [t for t in (owner_label(ax, art), *(getattr(art, "lta_groups", None) or ())) if t]      # lta_groups：還屬於圖例的哪幾項（正負對折的「I > 0」，v2.173.0）
+        if not labs:
             continue
-        vis = label_key(lab) not in keys
+        vis = not any(label_key(t) in keys for t in labs)
         if art.get_visible() != vis:
             art.set_visible(vis)
             changed = True

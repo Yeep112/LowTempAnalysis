@@ -148,24 +148,164 @@ def field_text(name):
 
 def varies(infos):
     """這幾筆的條件哪幾樣不一樣（名稱裡寫的）→ {"T", "B", "gate"} 的子集：圖例只寫不一樣的那幾樣（v2.172.0，使用者 2026-12-27「要標記區分一下當下磁場」）。"""
-    out = set()
-    T = [getattr(i, "T_K", None) for i in infos]
-    if len({None if t is None else float(f"{t:.3g}") for t in T}) > 1:
-        out.add("T")
-    names = [getattr(i, "exp_name", "") for i in infos]
-    if len({tuple((ax, round(t, 9)) for ax, t, _v, _u in field_settings(n)) for n in names}) > 1:
-        out.add("B")
-    if len({tuple(voltage_settings(n)) for n in names}) > 1:
-        out.add("gate")
-    return out
+    return {k for k in ("T", "B", "gate") if len({_ASPECT[k][0](i) for i in infos}) > 1}
 
 
 def condition(info, vary):
     """這一筆在「不一樣的那幾樣」上是多少：「By −0.5 mT」「2.4 K、By 1 mT」。沒寫磁場 = B = 0。"""
+    return "、".join(t for k in ("T", "B", "gate") if k in vary for t in [_ASPECT[k][1](info)] if t)
+
+
+# ---------------------------------------------------------------- 標題寫相同的、圖例只寫不同的（v2.174.0，使用者 2026-12-27 20:33～20:35）
+# 「相同的例如溫度 可以寫在標題 對於其他分析亦是如此」「在 label 中主要要描述的都是區分不同的」「label 也要標記哪一 run 最後回來找資料才會迅速」
+_TTOK = re.compile(rf"T[_=]?\s*({_NUM})\s*(m?)[kK]")
+_PTOK = re.compile(r"[IV][+-]?_\d+")
+
+
+def _name(info):
+    return str(getattr(info, "exp_name", "") or "")
+
+
+def _t3(info):
+    """溫度（三位有效數字）：量測時溫度計自己會抖，2.400 和 2.401 K 是同一個溫度。"""
+    T = getattr(info, "T_K", None)
+    return None if T is None else float(f"{T:.3g}")
+
+
+def _t_text(info):
     from .common import fmt_T
-    T, name = getattr(info, "T_K", None), getattr(info, "exp_name", "")
-    return "、".join(([fmt_T(T)] if "T" in vary and T is not None else []) + ([field_text(name) or "B = 0"] if "B" in vary else [])
-                    + ([voltage_text(name)] if "gate" in vary and voltage_text(name) else []))
+    T = getattr(info, "T_K", None)
+    return fmt_T(T) if T is not None else ""
+
+
+def sweep_side(info):
+    """清單記得的範圍：施加的電流（電壓）只掃一邊 → ("I", 1) / ("I", −1)；兩邊都有、不知道 → None。"""
+    for name, r in (getattr(info, "ranges", None) or {}).items():
+        sym = "I" if "current" in name else "V" if "voltage" in name else None
+        if sym is None or not name.startswith("appl"):
+            continue
+        lo, hi = float(r[0]), float(r[1])
+        top = max(abs(lo), abs(hi))
+        if not top > 0 or min(abs(lo), abs(hi)) > 0.05 * top:
+            return None
+        return sym, 1 if hi > -lo else -1
+    return None
+
+
+def _way(info):
+    from ..analysis2d.ic_trace import scan_up
+    return scan_up(info)
+
+
+def _pieces(name):
+    """描述拆成一段一段 [(比對用的鍵, 原本的字)]：溫度、磁場、閘極照數值比（T_2.4k = T_2.40K），其他照字比（不分大小寫）。第一段「IV_I+_1」拆成「IV」和「I+_1」。"""
+    out = []
+    for k, part in enumerate(str(name or "").replace("−", "-").split(",")):
+        t = part.strip()
+        if not t:
+            continue
+        m = re.fullmatch(rf"(.+?)_({_PIN})", t) if k == 0 else None
+        for q in ([m[1], m[2]] if m else [t]):
+            T = _TTOK.fullmatch(q)
+            B, V = field_settings(q) if _FSET.fullmatch(q) else (), voltage_settings(q) if _VSET.fullmatch(q) else []
+            key = ("T", float(f"{float(T[1]) * (1e-3 if T[2] else 1):.3g}")) if T else ("B", B[0][0], round(B[0][1], 9)) if B else ("V", V[0]) if V else ("", re.sub(r"\s+", "", q).casefold())
+            out.append((key, q))
+    return out
+
+
+def _rest(info):
+    """描述裡溫度、磁場、閘極、接點以外的字（「I_0_I+」「from -11mT」）。"""
+    return tuple(t for key, t in _pieces(_name(info)) if key[0] == "" and not _PTOK.fullmatch(t))
+
+
+def _wiring(info):
+    from .devices import wiring
+    return wiring(_name(info))
+
+
+_ASPECT = {                              # 哪一樣 → (比對用的值, 寫出來的字)
+    "T": (_t3, _t_text),
+    "B": (lambda i: tuple((ax, round(t, 9)) for ax, t, _v, _u in field_settings(_name(i))), lambda i: field_text(_name(i)) or "B = 0"),
+    "gate": (lambda i: tuple(voltage_settings(_name(i))), lambda i: voltage_text(_name(i))),
+    "pins": (lambda i: _wiring(i)[1], lambda i: _wiring(i)[0]),
+    "side": (sweep_side, lambda i: "" if sweep_side(i) is None else "{} {} 0".format(sweep_side(i)[0], ">" if sweep_side(i)[1] > 0 else "<")),
+    "way": (_way, lambda i: {True: "往上掃", False: "往下掃"}.get(_way(i), "")),
+}
+
+
+def tell_apart(infos):
+    """圖例用：每一筆只寫和別筆不同的條件 → {run: "By −0.5 mT"、"2.4 K、I > 0"…}；都一樣（重複量的）→ ""。
+    溫度、磁場、閘極、接點：不一樣就寫。還分不出來的，再加電流往哪邊掃、磁場往哪邊掃、描述裡其他不同的字（最多兩段）。"""
+    infos = list(infos)
+    if len(infos) < 2:
+        return {i.run_id: "" for i in infos}
+    use = [k for k in ("T", "B", "gate", "pins") if len({_ASPECT[k][0](i) for i in infos}) > 1]
+    text = lambda i: "、".join(t for k in use for t in [_ASPECT[k][1](i)] if t)      # noqa: E731
+
+    def twins():
+        """現在寫出來一模一樣的那幾組。"""
+        got = {}
+        for i in infos:
+            got.setdefault(text(i), []).append(i)
+        return [g for g in got.values() if len(g) > 1]
+    for k in ("side", "way"):
+        if any(len({_ASPECT[k][0](i) for i in g}) > 1 for g in twins()):
+            use.append(k)
+    out = {i.run_id: text(i) for i in infos}
+    for g in twins():
+        words = {i.run_id: _rest(i) for i in g}
+        same = set.intersection(*(set(w) for w in words.values()))
+        for i in g:
+            mine = [w for w in words[i.run_id] if w not in same and not (("side" in use or "way" in use) and re.fullmatch(r"[IV]_0_[IV][+-]", w))][:2]
+            out[i.run_id] = "、".join(t for t in (out[i.run_id], *mine) if t)
+    return out
+
+
+def written(info):
+    """只有一筆時圖例寫的條件：溫度，加上描述裡寫的磁場、閘極（沒寫的不寫）：「2.4 K、By −0.5 mT」。"""
+    return "、".join(t for t in (_t_text(info), field_text(_name(info)), voltage_text(_name(info))) if t)
+
+
+def labels(infos):
+    """每一筆的圖例名字：不同的條件＋ run 編號 → {run: "By −0.5 mT (53)"}；沒有不同的（重複量的）→「run 53」。只有一筆 → 描述裡寫的條件都寫。"""
+    infos = list(infos)
+    say = tell_apart(infos) if len(infos) > 1 else {i.run_id: written(i) for i in infos}
+    return {r: f"{t} ({r})" if t else f"run {r}" for r, t in say.items()}
+
+
+def shared(infos):
+    """這幾筆都一樣的條件：「2.4 K · By −0.5 mT」（標題放不下整段描述時用）。磁場、閘極描述裡有寫才寫。"""
+    infos = [i for i in infos if i is not None]
+    say = {"T": _t_text, "B": lambda i: field_text(_name(i)), "gate": lambda i: voltage_text(_name(i))}
+    return " · ".join(t for k, how in say.items() if infos and len({_ASPECT[k][0](i) for i in infos}) == 1 for t in [how(infos[0])] if t)
+
+
+def legend_title(infos):
+    """圖例上面那一行小字：溫度不一樣才寫 Temperature（以前固定寫，只有磁場不一樣時是錯的；v2.174.0）。"""
+    return "Temperature" if varies(infos) == {"T"} else None
+
+
+def common_name(infos):
+    """標題用：好幾筆的描述裡相同的部分，照第一筆的順序：「IV_I+_1, V+_2, V-_3, I-_4, T_2.4K」。描述一樣 → 整個描述；沒有相同的 → ""。
+    溫度都一樣、但描述寫法不同或沒寫 → 補在最後。"""
+    infos = list(infos)
+    names = [_name(i).strip() for i in infos]
+    if not names or not all(names):
+        return ""
+    if len(set(names)) == 1:
+        return names[0]
+    every = [_pieces(n) for n in names]
+    both = set.intersection(*({k for k, _t in p} for p in every))
+    keep = [(k, t) for k, t in every[0] if k in both]
+    out = ""
+    for n, (_k, t) in enumerate(keep):
+        glue = "" if not n else "_" if n == 1 and _PTOK.fullmatch(t) and keep[0] == every[0][0] and not _PTOK.fullmatch(keep[0][1]) and every[0][1][1] == t else ", "
+        out += glue + t
+    if not any(k[0] == "T" for k, _t in keep):
+        T = {_t3(i) for i in infos}
+        if len(T) == 1 and None not in T:
+            out = ", ".join(x for x in (out, _t_text(infos[0])) if x)
+    return out
 
 
 # 描述裡可以省略的部分（已經有自己的欄、或每筆都一樣）：只影響清單的顯示，資料庫不動

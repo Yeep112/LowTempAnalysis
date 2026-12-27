@@ -114,7 +114,8 @@ def compute(items, p):
         results, empty = steps.detect(processed, lines, p["median_uA"], p["step_window"],
                                       p["max_missing"], p["min_gap"], manual)
     dx = got[2] if got else float(np.median([np.median(np.abs(np.diff(q["I"]))) for q in processed if len(q["I"]) > 1] or [0.0]))
-    return dict(auto=bool(got) and auto, mine=mine, tried_auto=auto, dx=dx, lines=lines, processed=processed, results=results, empty=empty,
+    from ..core.runfilter import legend_title
+    return dict(auto=bool(got) and auto, mine=mine, legend=legend_title([it.info for it in items]), tried_auto=auto, dx=dx, lines=lines, processed=processed, results=results, empty=empty,
                 unknown=sorted(unknown), manual=manual)
 
 
@@ -197,7 +198,7 @@ def _overlay(ax, data, p):
                 mk.lta_drag = spec
     ax.set_xlabel("I (μA)")
     ax.set_ylabel("log₁₀(dV/dI [Ω])" + (" + shift" if any(q["shift"] for q in data["processed"]) else ""))      # v2.165.0：每條往上移要寫出來
-    ax.legend(title="Temperature", fontsize=8, title_fontsize=8, loc="upper left",
+    ax.legend(title=data["legend"], fontsize=8, title_fontsize=8, loc="upper left",
               bbox_to_anchor=(1.01, 1), borderaxespad=0)
 
 

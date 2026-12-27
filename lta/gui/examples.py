@@ -93,6 +93,7 @@ def render(name):
     from matplotlib import colormaps
     from ..core.db import QDB
     from ..core.registry import load_analyses, defaults_for, Item
+    from ..core.runfilter import labels
     from .. import selftest
     a = next((x for lst in load_analyses().values() for x in lst if x.name == name), None)
     if a is None:
@@ -102,7 +103,8 @@ def render(name):
     for ids in _groups(db, a):
         if not ids:
             continue
-        items = [Item(db.load(r), f"run {r}", cm(k / max(len(ids) - 1, 1))) for k, r in enumerate(ids)]
+        named = labels([db.info(r) for r in ids])
+        items = [Item(db.load(r), named[r], cm(k / max(len(ids) - 1, 1))) for k, r in enumerate(ids)]
         items = [it for it in items if a.accepts(it.info)]     # 同一類裡混了不同量測方式時只用適用的
         if not items:
             continue
