@@ -84,20 +84,19 @@ def one(x, y, lock=False):
         return dict(base, kind="flat", R0=float(np.median(y)) if lock else _line(x, y)[0], Rn=float(np.median(y)) if lock else _line(x, y)[0])
     # 一段一段的斜率 r（lock：直接是量到的）
     if lock:
-        r, rx = y, x
         er = sig
         R0, e0 = float(np.median(y[:max(3, int(0.06 * n))])), sig / np.sqrt(max(3, int(0.06 * n)))
         Rn = float(np.median(y[x >= 0.8 * top]))
     else:
         m = max(5, int(0.08 * n))                                          # 零電流的斜率：從 8 % 開始，還是直線就一直加長（雜訊大的時候才準）
-        R0, c0, s0, e0 = _line(x[:m], y[:m])
+        R0, _c, _s, e0 = _line(x[:m], y[:m])
         for k in (0.12, 0.18, 0.27, 0.4, 0.6, 1.0):
             j = max(m + 1, int(k * n))
             a, b, s, e = _line(x[:j], y[:j])
             far = np.abs(y[m:j] - a * x[m:j] - b)
             if s > 1.35 * sig or np.median(far[-max(3, (j - m) // 3):]) > 1.6 * sig:
                 break
-            R0, c0, s0, e0, m = a, b, s, e, j
+            R0, e0, m = a, e, j
         e0 = max(e0, sig / np.sqrt(((x[:m] - x[:m].mean()) ** 2).sum()))
         hi = x >= 0.8 * top
         Rn = _line(x[hi], y[hi])[0]
@@ -203,7 +202,12 @@ def verdict(it):
         return None
     from .sides import FIX
     mine = FIX["sc"].get(int(getattr(it, "run_id", -1) or -1))
-    return dict(got, sc=mine, fixed=True, auto=got["sc"]) if mine else got
+    got = dict(got, sc=mine, fixed=True, auto=got["sc"]) if mine else got
+    try:
+        it.info._sc = got["sc"]                               # 左邊的功能清單用（core/relevance）：只留在記憶體
+    except AttributeError:
+        pass
+    return got
 
 
 def _auto(it):

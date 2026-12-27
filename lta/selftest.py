@@ -5965,6 +5965,46 @@ def _sample_zoo(seed=5):
     return out
 
 
+def check_relevance_v2176():
+    """v2.176.0（使用者 2026-12-27「有更聰明的整理方式嗎」）：選的這幾筆用不到的功能要說得出為什麼；拿不準的不能收。"""
+    from .core import relevance as R
+    from .core.registry import load_analyses
+    every = load_analyses()
+
+    def I(run, name, x="appl_current", T_K=2.4, side=0, path=(0, 1), measured=("meas_voltage",), two=False, sc="", mode="current_bias", cond="none"):
+        lo, hi = (0.0, 8e-4) if side > 0 else (-8e-4, 0.0) if side < 0 else (-8e-4, 8e-4)
+        rg = {x: (lo, hi, list(path))} if x.startswith("appl") else {x: (-1.0, 1.0, list(path))}
+        i = type("I", (), dict(run_id=run, exp_name=name, T_K=T_K, ranges=dict(rg, y_field=(-5e-3, 5e-3, [-5e-3, 5e-3])) if two else rg, setpoints=["y_field", x] if two else [x], measured=list(measured),
+                               mode=mode, is_2d=two, condition=cond, units={x: "A"}, field_axis="y_field" if two else None))()
+        if sc:
+            i._sc = sc
+        return i
+    pins = "I+_1, V+_2, V-_3, I-_4"
+    off = lambda cat, *infos: {k.split("（")[0]: v for k, v in R.reasons(every[cat], infos).items()}      # noqa: E731
+    one = off("1D", I(1, f"IV_{pins}, T_2.4K", side=1))
+    has = lambda d, *heads: all(any(k.startswith(h) for k in d) for h in heads)      # noqa: E731
+    assert has(one, "lock-in", "上下掃", "轉折點追蹤", "Ic vs T", "降溫曲線", "TLM", "霍爾", "正負對折"), one
+    assert not any(k.startswith(("曲線", "微分", "過剩電流", "電阻 R", "峰的", "FFT", "直方圖")) for k in one), one
+    assert next(v for k, v in one.items() if k.startswith("正負對折")).endswith("再選一筆負電流的")
+    more = off("1D", *(I(k, f"IV_{pins}, T_{t}K", T_K=t, path=(0, 1, 0), measured=("meas_voltage", "meas_voltage_Lockin1")) for k, t in enumerate((1.6, 2.0, 2.4))))
+    assert not has(more, "轉折點追蹤") and not has(more, "正負對折") and not has(more, "上下掃"), more
+    normal = off("1D", *(I(k, f"IV_{pins}, T_{t}K", T_K=t, sc="no") for k, t in enumerate((1.6, 2.0, 2.4))))
+    assert has(normal, "轉折點追蹤", "Ic vs T", "過剩電流") and not has(normal, "電阻 R"), normal
+    m = [I(k, f"IV vs By_{pins}, T_2.4K", side=s_, two=True, cond="field") for k, s_ in ((1, 1), (2, -1))]
+    assert has(off("2D", m[0]), "跨 run", "多筆 Ic(B)", "正負對折 2D", "磁場方向並排") and not has(off("2D", m[0]), "切換電流"), off("2D", m[0])
+    assert not has(off("2D", *m), "跨 run") and not has(off("2D", *m), "多筆 Ic(B)") and not has(off("2D", *m), "正負對折 2D"), off("2D", *m)
+    blank = I(9, "x", side=1)
+    blank.ranges, blank.measured, blank.T_K = None, [], None
+    assert not has(off("1D", blank), "正負對折") and not has(off("1D", blank), "上下掃"), ("不知道的不能收", off("1D", blank))
+    assert R.reasons(every["1D"], []) == {}
+    t0 = time.perf_counter()
+    for _k in range(20):
+        R.reasons(every["1D"], [I(k, f"IV_{pins}, T_{1 + k * 0.01:.2f}K", T_K=1 + k * 0.01, side=1) for k in range(100)])
+    took = (time.perf_counter() - t0) / 20
+    assert took < 0.25, took
+    return f"一筆 4 點 IV：{len(one)} 個用不到的都說得出原因；選三個溫度就回來；不知道的不收；100 筆 {took * 1000:.0f} ms"
+
+
 def check_sample_kinds_v2175():
     """v2.175.0：先認出是哪一種再決定給不給數字。10 種編的樣品 × 每個會給 Ic 的功能：不超導的一個 Ic、Tc、週期都不能給；超導的數字要對，不可信的要標。"""
     from matplotlib.figure import Figure
@@ -11068,6 +11108,30 @@ def run_gui_looks(rep, timeout=60):
                 tiers[w] = (a_, rows)
             root.geometry(f"{W0}x{H0}+20+20")
             pump(extra=30)
+            # v2.176.0：左邊的功能清單，現在選的用不到的收成一列；點開看得到原因，點一下就能用；多選幾個溫度就回來；可以關掉
+            drawn(runs["iv"][:1], "1D", "曲線（IV / VI）")
+            fl = app.features
+            off1 = [n_ for n_, _w in fl.folded()]
+            assert "Ic vs T 擬合（power law / AB / SNS）" in off1 and "IV 曲線" not in off1, off1
+            box = fl._page["foldbox"]["box"]
+            assert box.winfo_ismapped() and f"其他 {len(off1)} 個" in box.winfo_children()[0].winfo_children()[0].cget("text")
+            assert not fl.cards["Ic vs T 擬合（power law / AB / SNS）"]["frame"].winfo_manager() and fl.cards["曲線（IV / VI）"]["frame"].winfo_manager()
+            fl._fold_toggle()
+            pump()
+            lines = box.winfo_children()[1].winfo_children()
+            assert len(lines) == len(off1) and all(len(w_.winfo_children()) == 2 and w_.winfo_children()[1].cget("text") for w_ in lines), "每一個都要寫原因"
+            assert max(w_.winfo_x() + w_.winfo_reqwidth() for w_ in lines) <= fl.winfo_width() + 2, "不能超出左欄"
+            fl._fold_toggle()
+            fl.select("Ic vs T 擬合（power law / AB / SNS）")
+            pump()
+            assert fl.cards["Ic vs T 擬合（power law / AB / SNS）"]["frame"].winfo_manager(), "選了收起來的那一個，卡片要回來"
+            drawn(runs["iv"][:4], "1D", "曲線（IV / VI）")
+            assert "Ic vs T 擬合（power law / AB / SNS）" not in [n_ for n_, _w in fl.folded()], fl.folded()
+            app.gui_settings["feat_fold"] = False
+            drawn(runs["iv"][:1])
+            assert fl.folded() == [] and all(c_["frame"].winfo_manager() for c_ in fl._uniq())
+            app.gui_settings["feat_fold"] = True
+            drawn(runs["iv"][:5])
             # ③ 曲線旁寫圖例：最後一個字整個在框裡
             app.gui_settings["end_labels"] = True
             try:
@@ -18567,6 +18631,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("固定磁場的 IV 疊到描線上、重複量的重複性、磁場去過更遠的地方（v2.173.0）", check_fixed_iv_v2173)
     rep.check("圖例只寫不同的條件＋ run、相同的寫在標題（v2.174.0）", check_labels_v2174)
     rep.check("切換電流：選一張、選好幾張都能比，擬合差多少（v2.174.0）", check_switch_compare_v2174)
+    rep.check("左邊的功能清單：現在用不到的收起來、說得出原因（v2.176.0）", check_relevance_v2176)
     rep.check("10 種樣品：先認出是哪一種再給數字，不超導的不能給 Ic（v2.175.0）", check_sample_kinds_v2175)
     rep.check("開了平滑也描得完整、曲線不被縱軸切掉（v2.173.0）", check_smooth_trace_v2173)
     rep.check("掃描軸上的 0：浮點誤差不寫成 8.7e-16", check_zero_on_axis)

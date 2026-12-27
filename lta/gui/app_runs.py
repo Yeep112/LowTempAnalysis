@@ -1342,10 +1342,33 @@ class RunsMixin:
             return
         self._bg_warm([rows[j] for j in (k + 1, k - 1, k + 2) if 0 <= j < len(rows)])
 
+    def _look_kind(self, items):
+        """圖畫好之後看這一、兩筆有沒有超導轉變（一筆 3～30 ms，看過的不再看）：沒有的話，要有轉變才有意義的功能收起來。"""
+        if self._dead or not self.gui_settings.get("feat_fold", True):
+            return
+        from ..core import ivkind
+        for it in items:
+            info = getattr(it, "info", None)
+            if info is not None and getattr(info, "_sc", "") == "":
+                info._sc = None                                # 看過了、判斷不了（不是施加電流的）
+                ivkind.verdict(it)
+        if any(getattr(it.info, "_sc", None) == "no" for it in items):
+            self._fold_features()
+
+    def _fold_features(self, infos=None):
+        """左邊的功能清單：現在選的用不到的收成一列「其他 N 個」（v2.176.0；⚙ 設定可以關）。"""
+        from ..core.relevance import reasons
+        if not self.gui_settings.get("feat_fold", True):
+            self.features.set_relevance({})
+            return
+        infos = self._selected_infos() if infos is None else infos
+        self.features.set_relevance(reasons(self.analyses[self.category], infos) if infos else {})
+
     def _update_feature_compat(self):
         infos = self._selected_infos()
         self.features.set_enabled({a.name: all(a.accepts(i) for i in infos)
                                    for a in self.analyses[self.category]})
+        self._fold_features(infos)
         self._fill_rail()
         if self._active_conditions() != self._param_conds and self.current.get(self.category) is not None:
             self._build_params()            # 參數只顯示適用於選取資料的（例如閘極資料不顯示 B₀ 平移）
