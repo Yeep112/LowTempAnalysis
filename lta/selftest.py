@@ -15831,6 +15831,14 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             _keys191.append(app._layout_key())
             assert app.fig._lta_lang == "zh" and (None in _keys191 or _keys191[0] != _keys191[1]), _keys191
+            _le191 = sys.modules.get("matplotlib.layout_engine")              # 量測電腦的 matplotlib 3.5 沒有這個模組（v2.191.2）：在新的電腦上也假裝沒有，照樣不能出錯
+            sys.modules["matplotlib.layout_engine"] = None
+            try:
+                assert app._layout_key() is None and app._layout_memo_get() is None
+            finally:
+                sys.modules.pop("matplotlib.layout_engine", None)
+                if _le191 is not None:
+                    sys.modules["matplotlib.layout_engine"] = _le191
             from .gui import panels as _PN182                                 # v2.182.0：上下三張共用一條磁場軸——一眼看得到整張才共用，要往下捲的每張自己寫
             _own182 = app._panel_need_own()[1]
             for _ah182, _on182 in ((max(_own182, T.px(600)) + 10, True), (T.px(300), False)):

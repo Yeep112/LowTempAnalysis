@@ -4717,7 +4717,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _layout_key(self):
         """圖的「結構」：子圖的種類與數量、有沒有圖例、畫布大小。一樣的話排版結果幾乎一樣。"""
-        from matplotlib.layout_engine import ConstrainedLayoutEngine
+        try:
+            from matplotlib.layout_engine import ConstrainedLayoutEngine
+        except ImportError:                                  # 量測電腦的 matplotlib 3.5 還沒有 layout_engine：沒有快速預覽
+            return None
         fig = self.fig
         axes = fig.axes
         if not axes:
@@ -4744,7 +4747,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         memo = getattr(self, "_layout_memo", None)
         if not memo:
             return None
-        from matplotlib.layout_engine import ConstrainedLayoutEngine
+        try:
+            from matplotlib.layout_engine import ConstrainedLayoutEngine
+        except ImportError:
+            return None
         eng = self.fig.get_layout_engine()
         if not isinstance(eng, ConstrainedLayoutEngine) and eng is not getattr(self, "_layout_hold", None):
             return None
