@@ -4500,7 +4500,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     # ---- 排版只在需要時算：畫完就凍結，縮放、拖曳、滑鼠提示、隱藏圖例都不用重算整張圖的排版
     def _freeze_layout(self):
-        from matplotlib.layout_engine import ConstrainedLayoutEngine, TightLayoutEngine
+        try:
+            from matplotlib.layout_engine import ConstrainedLayoutEngine, TightLayoutEngine
+        except ImportError:                                  # 量測電腦的 matplotlib 3.5：不凍結。以前在這裡出錯，後面的 _tidy_after_draw（圖例搬開、名稱超出邊再排）從來沒跑到（v2.192.0）
+            return
         fig = self.fig
         eng = fig.get_layout_engine()
         if isinstance(eng, (ConstrainedLayoutEngine, TightLayoutEngine)):

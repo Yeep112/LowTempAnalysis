@@ -26,12 +26,15 @@ from ..analysis1d._common import dot
 from ..core import fridgelog as FL
 from . import _jumps as J
 from . import _merge as MG
+from . import _reading as RE
 from . import _strict as X
 from . import ic_trace as T
 
 NAME = "二極體效應 JDE（I⁺、I⁻、ΔI 對磁場）"
 BY = ["原始的 V（剛離開零電壓）", "dV/dI 的峰（描不到的磁場用原始的 V 補）"]
 LEVEL = 0.7              # 圓頂的位置：最大值的幾成
+MIX = 1.4                # 不變號的比雜訊大這麼多倍、又有反號的一半以上 → 不能說「都是磁場造成的」
+SURE = 2.0               # 不對稱要超過誤差的幾倍，才說和 0 分得出來（編的樣品：2 倍約九成五）
 COOLED = "正、負兩張不是同一次降溫量的：磁通卡的位置不同也會有這個差，不能當成二極體效應"
 
 
@@ -83,10 +86,7 @@ def dome(B, y):
     return 0.5 * (cross(lo_ - 1, lo_) + cross(hi_ + 1, hi_))
 
 
-def noise(y):
-    """一條描線點和點之間的跳動（二次差分的中位數；線本身的彎曲不算）。"""
-    y = y[np.isfinite(y)]
-    return float(1.4826 * np.median(np.abs(np.diff(y, 2))) / np.sqrt(6)) if len(y) > 5 else 0.0
+noise = RE.scatter      # 一條描線點和點之間的跳動
 
 
 def measure(a, b, by, zero=None):
@@ -107,9 +107,43 @@ def measure(a, b, by, zero=None):
     lo, hi = float(max(B.min(), b["B"].min())), float(min(B.max(), b["B"].max()))
     (ap, ep), (an, en) = reading(a, by), reading(b, by)
     an, en = (np.interp(B, b["B"], x) for x in (an, en))
-    return dict(more=ap + an, tilt=ap - an, we=np.hypot(ep, en), up=up, down=down, twin=J.mirrored(up, down, c, lo, hi, float(np.median(np.abs(np.diff(B))))), blocks=J.blocks(up, down, lo, hi), B=B, p=p, n=n, d=d, w=p + n, eta=eta, c=c, given=zero is not None, err=fl["err"] if fl else np.nan, fit=fl["B0"] if fl else np.nan, odd=odd, even=even,
+    we, wide, near = np.hypot(ep, en), p + n + ap + an, np.abs(B[:, None] - b["B"][None, :]).argmin(axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):                     # 不對稱、η 校正後的值和 ±（v2.192.0）
+        dc, ec = d + ap - an, (d + ap - an) / np.where(wide > 0, wide, np.nan)
+        ee = 2.0 * np.hypot((n + an) * ep, (p + ap) * en) / np.where(wide > 0, wide, np.nan) ** 2
+    return dict(more=ap + an, we=we, dc=dc, ec=ec, ee=ee, fixed=bool(a["mid_on"]), run_p=_runs(a), run_n=_runs(b)[near], up=up, down=down, twin=J.mirrored(up, down, c, lo, hi, float(np.median(np.abs(np.diff(B))))), blocks=J.blocks(up, down, lo, hi), B=B, p=p, n=n, d=d, w=p + n, eta=eta, c=c, given=zero is not None, err=fl["err"] if fl else np.nan, fit=fl["B0"] if fl else np.nan, odd=odd, even=even,
                 R_odd=rms(odd), R_even=rms(even), floor=floor, step=step, sep=dome(b["B"], y) - dome(B, p), top=float(max(np.nanmax(p), np.nanmax(y))) if np.isfinite(p).any() and np.isfinite(y).any() else np.nan,
                 tops=(_top(p), _top(y)), same_way=a["out"] == b["out"])
+
+
+def _runs(q):
+    """每一點來自哪一筆 run（接了補掃的，中間那一段是補掃的 run）。"""
+    return np.asarray(q["run_at"]) if "run_at" in q else np.full(len(q["B"]), q.get("run", 0))
+
+
+def clear(q):
+    """不對稱比兩倍誤差大、和 0 分得出來的磁場 → ([(從, 到, 正負)…], 佔幾成)。要連續三點以上、同一個正負：只有兩倍誤差的話，二十點裡本來就會有一點超過（v2.192.0）。"""
+    with np.errstate(invalid="ignore"):
+        s = np.where(np.isfinite(q["dc"]) & (np.abs(q["dc"]) > SURE * q["we"]), np.sign(q["dc"]), 0.0)
+    out, n, i = [], 0, 0
+    while i < len(s):
+        j = i
+        while j + 1 < len(s) and s[j + 1] == s[i]:
+            j += 1
+        if s[i] and j - i >= 2:
+            n += j - i + 1
+            if out and out[-1][2] == s[i] and i - out[-1][1] <= 3:           # 中間只隔一、兩點：同一段
+                i = out.pop()[0]
+            out.append((i, j, int(s[i])))
+        i = j + 1
+    return [(float(q["B"][a]), float(q["B"][b]), k) for a, b, k in out], n / max(int(np.isfinite(q["dc"]).sum()), 1)
+
+
+def gray(q, key="d"):
+    """和 0 分不出來的範圍 → 每個磁場的 (下, 上)：畫出來的線落在裡面 = 校正後不到兩倍誤差。key："d" 不對稱（A）、"eta" η。"""
+    c, e = (q["dc"], q["we"]) if key == "d" else (q["ec"], q["ee"])
+    off = q[key] - c
+    return off - SURE * e, off + SURE * e
 
 
 def _top(y):
@@ -128,7 +162,7 @@ def lopsided(q):
 
 
 def verdict(q):
-    """看得出什麼 → "none" 沒有差、"field" 磁場造成的、"both" 有不變號的部分、"?" 磁場不夠對稱，拆不開。"""
+    """看得出什麼 → "none" 沒有差、"field" 磁場造成的、"both" 有不變號的部分、"mix" 兩種差不多大又沒有比雜訊大很多，分不出來（v2.192.0：以前會說成磁場造成的）、"?" 磁場不夠對稱，拆不開。"""
     least = 3.0 * max(q["floor"], 0.5 * q["step"])
     top = lopsided(q)
     if top and abs(top[0]) > least and abs(top[1]) > 0.03:
@@ -137,7 +171,9 @@ def verdict(q):
         return "none"
     if not np.isfinite(q["R_even"]) or np.isfinite(q["even"]).sum() < 6:
         return "?"
-    return "both" if q["R_even"] > max(3.0 * q["floor"], 0.25 * q["R_odd"]) else "field"
+    if q["R_even"] > max(3.0 * q["floor"], 0.25 * q["R_odd"]):
+        return "both"
+    return "mix" if q["R_even"] > max(MIX * q["floor"], 0.5 * q["R_odd"]) else "field"
 
 
 def fields(text, B, ss, most=11):
@@ -197,6 +233,7 @@ def _eta(q):
 SAY = {"none": "兩邊大小差不到分得出來的程度：看不出二極體效應",
        "field": "二極體效應幾乎都跟著磁場反號：是磁場造成的，看不出零磁場也有的那種",
        "both": "有一部分磁場反過來也不變號：可能是零磁場也有的二極體效應，也可能是兩張之間溫度或磁通飄了、卡住的渦旋。回到 Tc 以上、零磁場降溫重量一次，還在才算",
+       "mix": "有差，但會反號的和不變號的差不多大，不能說是磁場造成的，也還不能說零磁場就有：正、負兩張各重掃一次，同樣的磁場還是差一樣多才算",
        "?": "有差，但中心兩邊量到的磁場不夠對稱，分不出是不是磁場造成的：往另一邊多掃一點"}
 
 
@@ -223,11 +260,44 @@ def fixed_words(q, fs):
     return f"誤差 ± {b}" if c == y else f"校正後 {a} ± {b}"
 
 
-def _words(q, cur, ss, bu, way, fs):
+def most(q, key="dc"):
+    """不對稱（"dc"）或 η（"ec"，太小的地方不算）校正後差最多的那一點 → (值, ± 多少, 第幾點)。"""
+    y = q["dc"] if key == "dc" else np.where(np.isfinite(_eta(q)), q["ec"], np.nan)
+    if not np.isfinite(y).any():
+        return np.nan, np.nan, 0
+    k = int(np.nanargmax(np.abs(y)))
+    return float(y[k]), float(q["we" if key == "dc" else "ee"][k]), k
+
+
+def _pm(x, e, sign=True):
+    """「+14 ± 4」；沒有 → "—"。"""
+    if not (np.isfinite(x) and np.isfinite(e)):
+        return "—"
+    a, b, _dec = T.pm(x, e)
+    return f"{'+' if sign and float(a) > 0 else ''}{a} ± {b}".replace("-", "−")
+
+
+def clear_words(q, ss, bu, show=4):
+    """和 0 分得出來的磁場 → 「−8 ~ −2 mT（I⁺ 大）、3 ~ 9 mT（I⁻ 大），43 % 的點」；沒有 → ""。"""
+    got, part = clear(q)
+    if not got:
+        return ""
+    big = sorted(sorted(got, key=lambda w: abs(w[1] - w[0]), reverse=True)[:show], key=lambda w: min(w[:2]))
+    return "、".join(f"{_n(min(a, b) / ss)} ~ {_n(max(a, b) / ss)} {bu}（{'I⁺' if s > 0 else 'I⁻'} 大）" for a, b, s in big) + (f" 等 {len(got)} 段" if len(got) > show else "") + f"，{100 * part:.0f} % 的點"
+
+
+def sure_words(q, fs, unit, ss, bu):
+    """不對稱、η 準到哪裡、哪些磁場和 0 分得出來 → 兩行（v2.192.0）。"""
+    (x, e, k), (h, he, k2), where = most(q), most(q, "ec"), clear_words(q, ss, bu)
+    return [f"  不對稱差最多的地方{'' if q['fixed'] else '校正後'} {_pm(x / fs, e / fs)} {unit}（{_n(q['B'][k] / ss)} {bu}）；η 最大 {_pm(100 * h, 100 * he)} %（{_n(q['B'][k2] / ss)} {bu}）",
+            f"  不對稱比兩倍誤差大、和 0 分得出來的磁場：{where}" if where else "  沒有一段磁場的不對稱比兩倍誤差大：和 0 分不出來，先不要當成二極體效應"]
+
+
+def _words(q, cur, ss, bu, way, fs, unit):
     """一對 → 幾行字：ΔI 最寬、不對稱最多多少、反號和不變的各多少、所以是什麼。"""
     i, j, k, e, kind = int(np.nanargmax(q["d"])), int(np.nanargmin(q["d"])), int(np.nanargmax(q["w"])), 100 * q["eta"], verdict(q)
     out = [f"  ΔI = I⁺ − I⁻（超導範圍的寬度）最大 {cur(q['w'][k])}（{_n(q['B'][k] / ss)} {bu}）；{fixed_words(q, fs)}",
-           f"  不對稱 I⁺ + I⁻：從 {cur(q['d'][i], True)}（{_n(q['B'][i] / ss)} {bu}，η {_pc(e[i])}）到 {cur(q['d'][j], True)}（{_n(q['B'][j] / ss)} {bu}，η {_pc(e[j])}）；兩邊一樣大就是 0"]
+           f"  不對稱 I⁺ + I⁻：從 {cur(q['d'][i], True)}（{_n(q['B'][i] / ss)} {bu}，η {_pc(e[i])}）到 {cur(q['d'][j], True)}（{_n(q['B'][j] / ss)} {bu}，η {_pc(e[j])}）；兩邊一樣大就是 0", *sure_words(q, fs, unit, ss, bu)]
     top = lopsided(q)
     if top:
         out.append(f"  兩邊最大：I⁺ {cur(q['tops'][0])}、I⁻ {cur(-q['tops'][1])}，" + (
@@ -239,7 +309,7 @@ def _words(q, cur, ss, bu, way, fs):
     if kind != "none" and np.isfinite(k_) and abs(k_) * ss > 2 * q["floor"]:       # 0 mT 的不對稱：零點偏一點點就有（v2.182.0）
         out.append(f"  中心附近每 1 {bu} 差 {cur(abs(k_) * ss)}" + (f"：0 {bu} 的 {cur(a0, True)} 只要零點偏 {_n(abs(a0 / k_) / ss, 2)} {bu} 就會有，單看這一點不能說是零磁場 JDE"
                                                                if np.isfinite(a0) and abs(a0) > 2 * q["floor"] and kind == "field" else ""))
-    out.append("  → " + SAY[kind])
+    out.append("  → " + SAY[kind] + ("。不過沒有連續三點以上比兩倍誤差大，先當作還看不出來" if kind in ("field", "both", "mix") and not clear(q)[0] else ""))
     if way == 0:
         out.append("  ⚠ 正、負兩張的磁場往不同邊掃：磁滯會變成假的不對稱，兩張要往同一邊掃")
     if not q["same_way"]:
@@ -340,7 +410,7 @@ def rescan_plan(got, pairs, names, ok, ss, bu):
     一格裡 Ic 變太多，跳點和坡就分不開。用編的線試過（v2.190.0）：一格變最大值的 2 %，靠很近的兩個跳點也找得到 97 %；3 % 剩 64 %；4 % 連單獨一個都漏四分之一。
     或比別的溫度粗（個數不能直接比）。已經接了補掃的不算。別的溫度補掃過 → 掃一樣的那一段，才能直接比。
     正負一樣、哪裡都沒有跳點的不寫：補掃了也沒有東西看。"""
-    if not any(got[i]["up"] or got[i]["down"] or verdict(got[i]) in ("field", "both") for i in ok):
+    if not any(got[i]["up"] or got[i]["down"] or verdict(got[i]) in ("field", "both", "mix") for i in ok):
         return []
     cell = {i: MG.cell(pairs[i]) for i in ok}
     best, out = min(cell.values()), []
@@ -373,9 +443,25 @@ def rescan_plan(got, pairs, names, ok, ss, bu):
         way = T.group_way(pairs[i])
         s_, e_ = (b_, a_) if way < 0 else (a_, b_)
         start = hi if way < 0 else lo
+        long = _spend(pairs[i], n) or f"大約原本 {100 * n / max(len(a['B']), 1):.0f} % 的時間"
         out.append(f"跳點要看得清楚，補掃 Ic 變最快的那一段就好（{names[i]}，I⁺、I⁻ 各一張）：磁場先回到 {_n(start / ss)} {bu}，再走到 {_n(s_ / ss)}，掃 {_n(s_ / ss)} → {_n(e_ / ss)} {bu}，一格 {_n(want / ss)} {bu}，{n} 點"
-                   f"（原本一格 {_n(cell[i] / ss)}；大約原本 {100 * n / max(len(a['B']), 1):.0f} % 的時間）。電流、每點等的時間、掃的方向和原本一樣；量完按「加上補掃的」")
+                   f"（原本一格 {_n(cell[i] / ss)}；{long}）。電流、每點等的時間、掃的方向和原本一樣；量完按「加上補掃的」")
     return out
+
+
+def _spend(pair, n):
+    """補掃 n 個磁場要多久，照原本那兩張每個磁場花的時間 → 「照 run 30、31 的速度，兩張加起來大約 35 分鐘」；不知道（還在量）→ ""（v2.192.0）。"""
+    from .next_scan import _took
+    each = {}
+    for q in pair:                                                           # 正負掃在同一筆 run 裡的只算一次
+        sec, V = float(getattr(q["it"].info, "duration_s", None) or np.nan), np.asarray(q["V"], float)
+        rows = int(np.isfinite(V).any(axis=1).sum()) if V.ndim == 2 else len(q["B"])
+        each[q["run"]] = sec / rows if np.isfinite(sec) and sec > 0 and rows > 3 else np.nan
+    known = [x for x in each.values() if np.isfinite(x)]
+    if not known:
+        return ""
+    t = n * sum(x if np.isfinite(x) else float(np.mean(known)) for x in each.values())
+    return f"照 run {'、'.join(str(r) for r, x in each.items() if np.isfinite(x))} 的速度，{'兩張加起來' if len(each) > 1 else '這一張'}{'大約 ' + _took(t) if _took(t) else '不到 2 分鐘'}（磁場先回去的時間不算）"
 
 
 def _nice(x):
@@ -495,6 +581,23 @@ def self_field(rows):
     return dict(slope=float(k), n=len(r))
 
 
+def _shade(ax, qs, key, k, ss):
+    """灰色 = 和 0 分不出來（校正後不到兩倍誤差）；好幾組 → 每個磁場畫最寬的。圖例不寫（會多一行擋到線），寫在標題。"""
+    B = np.unique(np.concatenate([q["B"] for q in qs]))
+    lows, highs = [], []
+    for q in qs:
+        lo, hi = gray(q, key)
+        o, on = np.argsort(q["B"]), np.isfinite(lo) & np.isfinite(hi)
+        o = o[on[o]]
+        if len(o) > 1:
+            lows.append(np.interp(B, q["B"][o], lo[o], left=np.nan, right=np.nan))
+            highs.append(np.interp(B, q["B"][o], hi[o], left=np.nan, right=np.nan))
+    if not lows:
+        return
+    lo, hi = np.fmin.reduce(lows), np.fmax.reduce(highs)
+    ax.fill_between(B / ss, lo * k, hi * k, color="0.5", alpha=0.22, lw=0, zorder=0.5, gid="nohover", label="_nolegend_")
+
+
 # ---------------------------------------------------------------- 功能
 def _warm(items, p, progress):
     T._warm(items, dict(p, tr_iv=False), progress)
@@ -507,6 +610,7 @@ def _warm(items, p, progress):
     P("jde_by", "照哪一種描點", BY[0], BY, section="ΔI", tip="原始的 V：每個磁場都描得到。dV/dI 的峰：跳得明顯的地方比較準，看不到亮線的磁場用原始的 V 補"),
     P("jde_merge", "接上補掃的細格子", True, section="ΔI", tip="同一種電流、同一個溫度、往同一邊掃的補掃（範圍窄、格子細）一起選起來，就把中間那一段換成細的。重疊的地方對得上才接，接縫不會被當成跳點；關掉 = 補掃的自己算一組"),
     P("jde_jump", "標出跳點", True, section="ΔI", tip="ΔI 那張圖上的細直線：Ic 一格就跳到另一個高度的磁場（藍 = I⁺、橘 = I⁻），淡色塊 = ΔI 因為兩頭各跳一次而高（低）一截的地方。選好幾個溫度時只寫在文字結果"),
+    P("jde_band", "標出和 0 分不出來的範圍", True, section="ΔI", tip="I⁺ + I⁻（和 η）那張圖的灰色：校正後不到兩倍誤差，線落在裡面 = 看不出正負不一樣大。誤差 = 讀數的誤差、點和點之間的隨機跳動，取大的；兩張之間溫度飄掉的不在裡面。選好幾個溫度時每個磁場畫最大的那一個"),
     P("jde_eta", "加畫：η 對磁場", False, aux=True, shared=True, tip="η =（I⁺ + I⁻）÷（I⁺ − I⁻），I⁻ 是負的；就是文獻的（Ic⁺ − |Ic⁻|）÷（Ic⁺ + |Ic⁻|），二極體效率。除過大小，不同溫度、不同樣品比得起來"),
     P("jde_T", "加畫：ΔI、不對稱對溫度", False, aux=True, shared=True, tip="一個溫度一點：ΔI 的最大值、I⁺ + I⁻ 差最多的地方差多少。⇩ CSV 的 dI_by_T 一個溫度一列。要選兩個溫度以上"),
     P("jde_jT", "加畫：跳點的磁場對溫度", False, aux=True, shared=True, tip="每個跳點在哪個磁場跳（▲ 變大、▼ 變小；藍 = I⁺、橘 = I⁻），同一個跳點用線接起來：直的往上 = 固定在同一個磁場，斜的 = 跟著溫度移。要選兩個溫度以上"),
@@ -609,6 +713,9 @@ def diode(fig, items, p):
             axd.plot(q["B"] / ss, q["even"] / fs, "--", color="0.35", lw=1.1, label="不隨磁場反號的部分", gid="nohover")
             axd.axvline(q["c"] / ss, color="0.5", lw=0.9, ls=":", gid="nohover")
             axd.annotate("你填的零磁場" if q["given"] else "對稱中心", (q["c"] / ss, 0.02), xycoords=("data", "axes fraction"), xytext=(-4, 2), textcoords="offset points", ha="right", va="bottom", fontsize=7, color="0.4", gid="nohover")
+    band = bool(p.get("jde_band", True))
+    if band:
+        _shade(axd, [got[i] for i in ok], "d", 1.0 / fs, ss)
     if not many and p.get("jde_jump", True):
         q = got[ok[0]]
         for a_, b_, _d, _wa, _wb in q["blocks"][:2]:
@@ -619,7 +726,7 @@ def diode(fig, items, p):
     axw.set_ylabel(f"ΔI = I⁺ − I⁻ ({unit})" if unit else "ΔI = I⁺ − I⁻")
     axd.set_ylabel(f"I⁺ + I⁻ ({unit})" if unit else "I⁺ + I⁻")
     axw.set_title("ΔI = I⁺ − I⁻：超導範圍多寬", fontsize=9)
-    axd.set_title("I⁺ + I⁻：正負不對稱多少（看二極體效應）", fontsize=9)
+    axd.set_title("I⁺ + I⁻：正負不對稱多少（" + ("灰色裡面 = 和 0 分不出來）" if band else "看二極體效應）"), fontsize=9)
     hw, hi = (max(np.nanmax(np.abs(got[i][k])) for i in ok) / fs for k in ("w", "d"))
     axw.set_ylim(0, 1.35 * hw if hw > 0 else None)
     axd.set_ylim(-1.1 * hi if hi > 0 else None, 1.5 * hi if hi > 0 else None)
@@ -632,6 +739,11 @@ def diode(fig, items, p):
         axe.axhline(0, color="0.65", lw=0.8, gid="nohover")
         for i in ok:
             axe.plot(got[i]["B"] / ss, 100 * got[i]["eta"], "-", color=cols[i], lw=1.2, label=tagged[i])
+        if band:
+            lim = axe.get_ylim()                                             # 邊上 ΔI 很小，誤差會很大：灰色不能把圖撐開
+            _shade(axe, [got[i] for i in ok], "eta", 100.0, ss)
+            axe.set_ylim(lim)
+            axe.set_title("η：灰色裡面 = 和 0 分不出來", fontsize=9)
         axe.set_ylabel("η (%)")
         axe.set_xlabel(v0.s_label)
         if many:
@@ -655,6 +767,9 @@ def diode(fig, items, p):
             axt.plot([xs[i] for i in ok], [y(got[i]) / fs for i in ok], "-", marker=mk, color=col, ms=5, lw=1.2, label=name)
         w3 = np.array([widest(got[i]) for i in ok]) / fs                          # 校正後的範圍：誤差線（偏一邊 = 標在跳起來的前一點）
         axt.errorbar([xs[i] for i in ok], w3[:, 0], yerr=[np.maximum(w3[:, 0] - w3[:, 1] + w3[:, 2], 0), np.maximum(w3[:, 1] + w3[:, 2] - w3[:, 0], 0)], fmt="none", ecolor="#0f766e", elinewidth=1.1, capsize=3, label="_nolegend_")
+        far_ = [int(np.nanargmax(np.abs(got[i]["d"]))) for i in ok]              # 不對稱也一樣：校正後的範圍（v2.192.0）
+        w4 = np.array([(abs(got[i]["d"][k]), abs(got[i]["dc"][k]), got[i]["we"][k]) for i, k in zip(ok, far_)]) / fs
+        axt.errorbar([xs[i] for i in ok], w4[:, 0], yerr=[np.maximum(w4[:, 0] - w4[:, 1] + w4[:, 2], 0), np.maximum(w4[:, 1] + w4[:, 2] - w4[:, 0], 0)], fmt="none", ecolor="#6d28d9", elinewidth=1.1, capsize=3, label="_nolegend_")
         axt.set_ylim(0, 1.2 * max(np.nanmax(got[i]["w"]) for i in ok) / fs)
         axt.set_xlabel("T (K)")
         axt.set_ylabel(f"電流 ({unit})" if unit else "電流")
@@ -697,14 +812,16 @@ def diode(fig, items, p):
     apart = FL.apart(items, [(a["run"], b["run"]) for a, b in pairs])            # 哪幾對的正、負中間重新降溫過（v2.187.0；和下面文字用同一次判斷，不多讀）
     if many:
         big = [["", f"I⁺ 最大 ({unit})", "I⁻ 最大", "ΔI 最大", "校正後 ± 誤差", "不對稱最大", "η 最大", f"中心 ({bu})", "不變號的", f"圓頂距離 ({bu})", "看起來是"]]
-        short = {"none": "看不出差", "field": "磁場造成的", "both": "有不變號的部分", "?": "分不出來"}
+        short = {"none": "看不出差", "field": "磁場造成的", "both": "有不變號的部分", "mix": "兩種差不多大，分不出來", "?": "分不出來"}
         for i in ok:
             q = got[i]
             big.append([tagged[i], *[_n(k * t / fs) if np.isfinite(t) else "還沒到頂" for k, t in zip((1, -1), q["tops"])], _n(np.nanmax(q["w"]) / fs), " ± ".join(T.pm(*(v_ / fs for v_ in widest(q)[1:]))[:2]), _n(np.nanmax(np.abs(q["d"])) / fs), f"{100 * np.nanmax(np.abs(_eta(q))):.0f} %",
                         _n(q["c"] / ss), _n(q["R_even"] / fs if q["R_even"] > 1e-3 * np.nanmax(q["w"]) else 0.0) if np.isfinite(q["R_even"]) else "—", _n(q["sep"] / ss) if np.isfinite(q["sep"]) else "—", short[verdict(q)] + ("（⚠ 不同次降溫）" if i in apart else "")])
         lines += T.text_table(big)
+        lines += ["", f"不對稱準到哪裡（{'' if got[ok[0]]['fixed'] else '校正後 '}± 誤差；電流 {unit}）："] + ["  " + t for t in T.text_table([["", "差最多", "η 最大 (%)", "比兩倍誤差大、和 0 分得出來的磁場"]] + [
+            [tagged[i], _pm(*(v_ / fs for v_ in most(got[i])[:2])), _pm(*(100 * v_ for v_ in most(got[i], "ec")[:2])), clear_words(got[i], ss, bu, 3) or "沒有"] for i in ok])]
         kinds = {verdict(got[i]) for i in ok}
-        lines += ["", *["→ " + (SAY[k] if len(kinds) == 1 else f"{short[k]}（{'、'.join(names[i] for i in ok if verdict(got[i]) == k)}）：{SAY[k]}") for k in ("both", "field", "?", "none") if k in kinds]]
+        lines += ["", *["→ " + (SAY[k] if len(kinds) == 1 else f"{short[k]}（{'、'.join(names[i] for i in ok if verdict(got[i]) == k)}）：{SAY[k]}") for k in ("both", "mix", "field", "?", "none") if k in kinds]]
         mixed = [names[i] for i in ok if T.group_way(pairs[i]) == 0]
         if mixed:
             lines.append(f"⚠ {'、'.join(mixed)}：正、負兩張的磁場往不同邊掃，磁滯會變成假的不對稱")
@@ -720,7 +837,7 @@ def diode(fig, items, p):
     else:
         q = got[ok[0]]
         lines.append(f"I⁺：run {pairs[0][0]['run']}，I⁻：run {pairs[0][1]['run']}")
-        lines += _words(q, cur, ss, bu, T.group_way(pairs[0]), fs)
+        lines += _words(q, cur, ss, bu, T.group_way(pairs[0]), fs, unit)
         if np.isfinite(q["sep"]):
             lines.append(f"  兩個圓頂的中間差 {_n(q['sep'] / ss)} {bu}（在最大值七成的高度量）")
         lines += jump_words(q, cur, ss, bu)
@@ -777,10 +894,12 @@ def diode(fig, items, p):
     names_ = [f"B ({bu})", f"I+ ({unasc})", f"I- ({unasc})", f"dI = I+ - I- ({unasc})", f"I+ + I- ({unasc})", "eta"]
     num = lambda v: float(v) if np.isfinite(v) else ""      # noqa: E731
     rows = [[tagged[i], got[i]["B"][j] / ss, num(got[i]["p"][j] / fs), num(-got[i]["n"][j] / fs), num(got[i]["w"][j] / fs), num(got[i]["d"][j] / fs), num(got[i]["eta"][j]), num(got[i]["odd"][j] / fs), num(got[i]["even"][j] / fs),
-             num((got[i]["w"][j] + got[i]["more"][j]) / fs), num(got[i]["we"][j] / fs) if np.isfinite(got[i]["w"][j]) else ""]
+             num((got[i]["w"][j] + got[i]["more"][j]) / fs), *((num(got[i]["we"][j] / fs), num(got[i]["dc"][j] / fs), num(got[i]["we"][j] / fs), num(got[i]["ec"][j]), num(got[i]["ee"][j])) if np.isfinite(got[i]["w"][j]) else ("",) * 5),
+             int(got[i]["run_p"][j]), int(got[i]["run_n"][j])]
             for i in ok for j in range(len(got[i]["B"]))]
     picked = [[tagged[i], b, num(w[0] / fs), num(-w[1] / fs), num((w[0] + w[1]) / fs), num(w[2] / fs), num(w[3])] for i in ok for b, w in zip(at, read_at(got[i], [x * ss for x in at]))]
-    export = {"dI_vs_B": (["set", *names_, f"I+ + I- odd ({unasc})", f"I+ + I- even ({unasc})", f"dI corrected ({unasc})", f"dI +- ({unasc})"], rows), "dI_at_fields": (["set", *names_], picked)}
+    export = {"dI_vs_B": (["set", *names_, f"I+ + I- odd ({unasc})", f"I+ + I- even ({unasc})", f"dI corrected ({unasc})", f"dI +- ({unasc})",
+                          f"I+ + I- corrected ({unasc})", f"I+ + I- +- ({unasc})", "eta corrected", "eta +-", "run I+", "run I-"], rows), "dI_at_fields": (["set", *names_], picked)}
     if many:                                                                # 一個溫度三欄（磁場、ΔI、I⁺ + I⁻）：直接貼進 Origin 就是一個溫度一條（v2.186.0）
         cols3 = [(got[i]["B"] / ss, got[i]["w"] / fs, got[i]["d"] / fs) for i in ok]
         export = {"dI_by_set": ([h for i in ok for h in (f"B ({bu}) {tagged[i]}", f"dI = I+ - I- ({unasc}) {tagged[i]}", f"I+ + I- ({unasc}) {tagged[i]}")],
@@ -788,9 +907,11 @@ def diode(fig, items, p):
     if many:                                                                # 一組（一個溫度）一列，直接畫對溫度（v2.189.0：以前要自己抄）
         sign = lambda i: {1: "up", -1: "down", 0: "mixed"}[T.group_way(pairs[i])]      # noqa: E731
         export = {"dI_by_set": export.pop("dI_by_set"), "dI_by_T": (
-            ["T (K)" if heat else "set", "field sweep", "runs", f"I+ max ({unasc})", f"I- max ({unasc})", f"dI max ({unasc})", f"B at dI max ({bu})", f"I+ + I- highest ({unasc})", f"I+ + I- lowest ({unasc})", "eta max", f"center ({bu})", f"even part rms ({unasc})", f"dome distance ({bu})", f"dI max corrected ({unasc})", f"dI max +- ({unasc})", "jumps in I+", "jumps in I-"],
+            ["T (K)" if heat else "set", "field sweep", "runs", f"I+ max ({unasc})", f"I- max ({unasc})", f"dI max ({unasc})", f"B at dI max ({bu})", f"I+ + I- highest ({unasc})", f"I+ + I- lowest ({unasc})", "eta max", f"center ({bu})", f"even part rms ({unasc})", f"dome distance ({bu})", f"dI max corrected ({unasc})", f"dI max +- ({unasc})", "jumps in I+", "jumps in I-",
+             f"I+ + I- largest corrected ({unasc})", f"I+ + I- largest +- ({unasc})", "eta max corrected", "eta max +-"],
             [[xs[i] if heat else names[i], sign(i), runs[i], num(got[i]["tops"][0] / fs), num(-got[i]["tops"][1] / fs), num(np.nanmax(got[i]["w"]) / fs), num(got[i]["B"][int(np.nanargmax(got[i]["w"]))] / ss), num(np.nanmax(got[i]["d"]) / fs),
-              num(np.nanmin(got[i]["d"]) / fs), num(np.nanmax(np.abs(_eta(got[i])))), num(got[i]["c"] / ss), num(got[i]["R_even"] / fs), num(got[i]["sep"] / ss), *(v_ / fs for v_ in widest(got[i])[1:]), len(got[i]["up"]), len(got[i]["down"])] for i in ok]), **export}
+              num(np.nanmin(got[i]["d"]) / fs), num(np.nanmax(np.abs(_eta(got[i])))), num(got[i]["c"] / ss), num(got[i]["R_even"] / fs), num(got[i]["sep"] / ss), *(v_ / fs for v_ in widest(got[i])[1:]), len(got[i]["up"]), len(got[i]["down"]),
+              *(num(v_ / fs) for v_ in most(got[i])[:2]), *(num(v_) for v_ in most(got[i], "ec")[:2])] for i in ok]), **export}
     if fours:
         export["strict_check"] = (["up-sweep pair", "down-sweep pair", "difference", f"B ({bu})", f"difference ({unasc})"],
                                   [[runs[i], runs[j], w_, b_ / ss, num(d_ / fs)] for i, j, r in fours for w_, k_, D_ in (("I+ up - |I-| down (field reversed)", i, r["D"][0]), ("I+ down - |I-| up (field reversed)", j, r["D"][1])) for b_, d_ in zip(got[k_]["B"], D_)])
@@ -798,7 +919,7 @@ def diode(fig, items, p):
         cols2 = [(got[i]["B"] / ss, got[i]["w"] / crest(got[i]["w"])) for i in ok]
         export["dI_over_max"] = ([h for i in ok for h in (f"B ({bu}) {tagged[i]}", f"dI / max {tagged[i]}")],
                                  [[num(c[j]) if j < len(c) else "" for two in cols2 for c in two] for j in range(max(len(two[0]) for two in cols2))])
-    hop = [[tagged[i], who, x / ss, d / fs] for i in ok for who, qs in (("I+", got[i]["up"]), ("|I-|", got[i]["down"])) for x, d in qs]
+    hop = [[tagged[i], who, x / ss, d / fs, int(got[i][from_][int(np.argmin(np.abs(got[i]["B"] - x)))])] for i in ok for who, qs, from_ in (("I+", got[i]["up"], "run_p"), ("|I-|", got[i]["down"], "run_n")) for x, d in qs]
     if steps and len(ok) > 1 and any(lines_T.values()):                      # 同一個跳點一列，一個溫度三欄（v2.190.0）
         tops = {(xs[i], who): got[i]["tops"][k] for i in ok for k, who in enumerate(("I⁺", "I⁻"))}
         table = []
@@ -808,9 +929,9 @@ def diode(fig, items, p):
                 table.append(["I+" if who == "I⁺" else "|I-|", "up" if c_[0][2] > 0 else "down", *[v_ for i in ok for v_ in ((at_T[xs[i]][0] / ss, abs(at_T[xs[i]][1]) / fs, num(abs(at_T[xs[i]][1]) / tops[xs[i], who])) if xs[i] in at_T else ("", "", ""))]])
         export["jumps_by_T"] = (["curve", "step", *[h for i in ok for h in (f"B ({bu}) {tagged[i]}", f"size ({unasc}) {tagged[i]}", f"size / Ic max {tagged[i]}")]], table)
     if hop:
-        export["jumps"] = (["set", "curve", f"B ({bu})", f"jump of the size ({unasc})"], hop)
+        export["jumps"] = (["set", "curve", f"B ({bu})", f"jump of the size ({unasc})", "run"], hop)
     advice = rescan_plan(got, pairs, names if many else [f"run {runs[ok[0]]}"], ok, ss, bu)
-    if any(verdict(got[i]) in ("field", "both") for i in ok):
+    if any(verdict(got[i]) in ("field", "both", "mix") for i in ok):
         c = q["c"] / ss
         advice += [f"確認零磁場有沒有：加熱到 Tc 以上、零磁場降溫，在 {c - 0.5:.2g} ~ {c + 0.5:.2g} {bu} 之間重複量 I⁺、I⁻ 各 10 次以上，看 I⁺ + I⁻ 的平均是不是 0（那些 IV 在 1D 一起選起來，用「重複量 I⁺、I⁻」）".replace("-", "−")]
         if not many:

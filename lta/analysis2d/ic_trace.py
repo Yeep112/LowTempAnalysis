@@ -678,7 +678,8 @@ def _fill(t, g):
 
 
 def reading(q, kind):
-    """一邊的描線（"v"／"d"）→ (校正到真正的 Ic 還要加多少, ± 多少)（A）。dV/dI 的峰本來就在兩點中間；手動移過的點照你放的。"""
+    """一邊的描線（"v"／"d"）→ (校正到真正的 Ic 還要加多少, ± 多少)（A）。dV/dI 的峰本來就在兩點中間；手動移過的點照你放的。
+    ±：讀數的誤差、點和點之間的隨機跳動，取大的（v2.192.0：以前只有讀數的，跳動大的樣品會寫得太小）。"""
     half = 0.5 * float(np.median(np.diff(q["g"])))
     hand = np.isin(np.arange(len(q["B"])), np.asarray(list(q["moved_" + kind]), int))
     if kind == "d":
@@ -686,7 +687,8 @@ def reading(q, kind):
         a, b = np.where(fill, q["mid"], 0.0), np.where(fill, q["err"], half)
     else:
         a, b = q["mid"], q["err"]
-    return np.where(hand | ~np.isfinite(a) | q["mid_on"], 0.0, a), np.where(hand | ~np.isfinite(b), half, b)
+    more = np.where(hand | ~np.isfinite(a) | q["mid_on"], 0.0, a)
+    return more, np.maximum(np.where(hand | ~np.isfinite(b), half, b), RE.scatter(np.asarray(q[kind], float) + more))
 
 
 def reading_line(parts, kind, fs, unit):
@@ -696,10 +698,12 @@ def reading_line(parts, kind, fs, unit):
         return []
     more, err, step = float(np.median(np.concatenate([w[0] for w in got]))), float(np.median(np.concatenate([w[1] for w in got]))), max(w[2] for w in got)
     x, e, _dec = pm(more / fs, err / fs)
+    jumpy = float(np.median([RE.scatter(np.asarray(q[kind], float) + reading(q, kind)[0]) for q in parts if np.isfinite(q[kind]).any()]))
+    step_ = f"電流一格 {step / fs:.3g}" + (f"；點和點之間隨機跳 {jumpy / fs:.2g}，比讀數的誤差大，± 用這個" if jumpy >= 0.98 * err and jumpy > 0.75 * step else "")
     if kind == "d" or parts[0]["mid_on"]:
-        return [f"每個 Ic 的讀數大約 ± {e} {unit}（電流一格 {step / fs:.3g}）"]
+        return [f"每個 Ic 的讀數大約 ± {e} {unit}（{step_}）"]
     sign = "少" if more >= 0 else "多"
-    return [f"每個 Ic 標在剛開始跳起來的前一點，比真正的大約{sign} {x.lstrip('-')} ± {e} {unit}（電流一格 {step / fs:.3g}）；要畫校正後的：參數「原始的 V 讀在哪裡」"]
+    return [f"每個 Ic 標在剛開始跳起來的前一點，比真正的大約{sign} {x.lstrip('-')} ± {e} {unit}（{step_}）；要畫校正後的：參數「原始的 V 讀在哪裡」"]
 
 
 def map_ic(m, p, run=None):

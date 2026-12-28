@@ -39,7 +39,8 @@ WORDS = {
     "最大的 Ic（照原始的 V）": "largest Ic (from raw V)", "對閘極電壓": " vs gate voltage", "對溫度": " vs temperature", "對磁場": " vs field", "，照 dV/dI 的峰": ", from dV/dI peak", "，照原始的 V": ", from raw V",
     "靠相鄰溫度": "using neighbouring temperatures", "沒有看到超導轉變：不給 ": "no superconducting transition seen: not giving ",
     # JDE
-    "ΔI = I⁺ − I⁻：超導範圍多寬": "ΔI = I⁺ − I⁻: width of the superconducting range", "I⁺ + I⁻：正負不對稱多少（看二極體效應）": "I⁺ + I⁻: asymmetry (diode effect)",
+    "ΔI = I⁺ − I⁻：超導範圍多寬": "ΔI = I⁺ − I⁻: width of the superconducting range", "I⁺ + I⁻：正負不對稱多少（灰色裡面 = 和 0 分不出來）": "I⁺ + I⁻: asymmetry (gray: not distinguishable from 0)", "η：灰色裡面 = 和 0 分不出來": "η (gray: not distinguishable from 0)",
+    "I⁺ + I⁻：正負不對稱多少（看二極體效應）": "I⁺ + I⁻: asymmetry (diode effect)",
     "不隨磁場反號的部分": "part even in field", "你填的零磁場": "zero field (entered)", "對稱中心": "symmetry centre", "中間是補掃的細格子": "finer re-scan in the middle",
     "的跳點（▲ 變大、▼ 變小）": " jumps (▲ up, ▼ down)", "的跳點": " jumps", "ΔI ÷ 各自的最大值：比形狀": "ΔI ÷ its own maximum: comparing shapes", "ΔI ÷ 最大": "ΔI ÷ max", "ΔI 最大": "ΔI max",
     "I⁺ + I⁻ 差最多": "largest |I⁺ + I⁻|", "對溫度：ΔI 最大、不對稱最大": "vs temperature: largest ΔI and asymmetry", "跳點在哪個磁場：直的往上 = 不隨溫度移": "field of each jump: vertical = does not move with temperature",

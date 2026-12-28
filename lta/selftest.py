@@ -2433,6 +2433,18 @@ def operate_widgets(root):
     return bad
 
 
+def _tight(ax, r):
+    """子圖連同標題、軸名稱佔的範圍，照畫出來的樣子（太長的標題會自動換行）。matplotlib 3.5 只有畫的時候才換行，量的時候用沒有換行的字 → 會以為超出圖外（v2.192.0）。"""
+    kept = [(t, t.get_text(), t._get_wrapped_text()) for t in (ax.title, ax.xaxis.label) if t.get_wrap() and t.get_text()]
+    try:
+        for t, _was, now in kept:
+            t._text = now
+        return ax.get_tightbbox(r)
+    finally:
+        for t, was, _now in kept:
+            t._text = was
+
+
 def narrow_problems(app, least=0.28):
     """現在這張圖在窄視窗的樣子：座標軸被擠扁（比整張圖寬度的 least 還窄）、東西超出圖外、圖例蓋住資料 → 說明的清單（v2.144.0）。"""
     from .analysis1d._common import _spec, dot
@@ -2442,7 +2454,7 @@ def narrow_problems(app, least=0.28):
     for n, ax in enumerate(app.fig.axes):
         if not ax.get_visible() or getattr(ax, "_colorbar", None) is not None or _spec(ax) is None:
             continue
-        b, t = ax.bbox, ax.get_tightbbox(r)
+        b, t = ax.bbox, _tight(ax, r)
         if t is not None and (t.x0 < -8 * k or t.y0 < -8 * k or t.x1 > fw + 8 * k or t.y1 > fh + 8 * k):
             out.append(f"第 {n + 1} 張超出圖外 {[round(v) for v in t.extents]}／{fw:.0f}×{fh:.0f}")
         if getattr(ax, "name", "") != "3d" and (b.width < least * min(fw, host) or b.height < 24 * k):
@@ -8249,6 +8261,143 @@ def check_reading_v2191():
     return f"校正後偏差最多 {1e6 * worst:.1f} μA（一格 5 μA），± 蓋得住 {cover:.0f} % 以上"
 
 
+OLD_ENV = "tools/old_env.json"
+
+
+def code_mark():
+    """這份程式的指紋（lta 底下全部的 .py；換行統一）。"""
+    import glob
+    import hashlib
+    h = hashlib.sha256()
+    every = {os.path.relpath(x, TOOL_ROOT).replace(os.sep, "/"): x for x in glob.glob(os.path.join(TOOL_ROOT, "lta", "**", "*.py"), recursive=True)}
+    for name in sorted(every):
+        with open(every[name], "rb") as f:
+            h.update(name.encode() + b"\0" + f.read().replace(b"\r\n", b"\n"))
+    return h.hexdigest()[:12]
+
+
+def old_env_state(saved=None, mark=None):
+    """這份程式在和量測電腦一樣的舊環境跑過視窗測試了嗎 → (跑過了, 說明)（v2.192.0）。"""
+    if saved is None:
+        try:
+            with open(os.path.join(TOOL_ROOT, OLD_ENV), encoding="utf-8") as f:
+                saved = json.load(f)
+        except OSError:
+            saved = {}
+    mark = mark or code_mark()
+    lack = [name for key, name in (("part1", "前半"), ("part2", "後半")) if saved.get(key) != mark]
+    return not lack, "舊環境（Python 3.9、matplotlib 3.5）前後兩半都跑過這份程式" if not lack else f"{'、'.join(lack)}還沒在舊環境跑過這份程式（或跑完又改了）：照 tools/old_env.py 開頭的做法跑"
+
+
+def check_old_env_v2192():
+    """v2.192.0（使用者 2026-12-29「1-5都做」）：推新版之前要先在舊環境跑過視窗測試；忘了跑，推上 pending 時每一台都會說。"""
+    assert old_env_state({"part1": "a", "part2": "a"}, "a")[0] and not old_env_state({"part1": "a", "part2": "b"}, "a")[0] and "前半、後半" in old_env_state({}, "a")[1]
+    if not _mpl_at_least(3, 6):
+        return "這台就是舊環境"
+    ok, say = old_env_state()
+    assert ok or os.environ.get("GITHUB_REF_NAME") != "pending", say
+    return ("" if ok else "⚠ ") + say
+
+
+def check_sure_v2192():
+    """不對稱、η 的 ±（v2.192.0，使用者 2026-12-29「1-5都做」）：已知答案——每次切換隨機差多少都蓋得住（1 倍約七成、2 倍約九成五）；正負一樣大的樣品不會說「分得出來」；
+    種進去一段真的不對稱，找得到那一段；接了補掃的每一點寫得出是哪一筆 run；補掃要幾分鐘照原本的速度算。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _reading as RE, diode as D, ic_trace as T
+    from .core.registry import defaults_for, load_analyses
+    a, t = (next(x for lst in load_analyses().values() for x in lst if x.name == n) for n in (D.NAME, T.NAME))
+    rng, step, B = np.random.default_rng(11), 5e-6, np.linspace(-15e-3, 15e-3, 121)
+    dome = 3.5e-4 * np.exp(-(B / 8e-3) ** 2) + 9e-5
+    bump = np.where((B > 2e-3) & (B < 7e-3), 4e-5, 0.0)
+
+    def pair(run, jitter, extra=0.0, secs=(1210.0, 1210.0)):
+        """正負各一張：大小 = dome（I⁺ 多 extra），每個磁場隨機差 jitter 格 → (兩張, 真的不對稱：平均的)。"""
+        out = []
+        for k, side in enumerate((1, -1)):
+            it = _shift_map(rng, run + k, side, 0.0, lo=-15e-3, hi=15e-3, n=121, T=1.6)[0]
+            ic = dome + (extra if side > 0 else 0.0) + rng.normal(0, jitter * step, 121)
+            I = np.abs(it.m.fast.values[0])
+            it.m.z.values[:] = side * (np.where(I > ic[:, None], 1.8 * I, 0.0) + rng.normal(0, 3e-6, (121, len(I))))
+            it.info.duration_s = secs[k]
+            out.append(it)
+        return out
+
+    def page(its, **more):
+        fig = Figure(figsize=(8, 11))
+        return a.func(fig, its, dict(defaults_for(a, its), **more)), fig
+
+    def col(r, name, sheet="dI_vs_B"):
+        head, rows = r.export[sheet]
+        k = head.index(name)
+        return np.array([np.nan if w[k] == "" else w[k] for w in rows], float)
+    one, two, said, eta1 = [], [], 0, []
+    for jitter in (0.0, 1.0, 2.0):
+        for k in range(4):
+            r, _f = page(pair(60, jitter))
+            x, e = col(r, "I+ + I- corrected (uA)"), col(r, "I+ + I- +- (uA)")
+            ok = np.isfinite(x)
+            one.append((jitter, np.mean(np.abs(x[ok]) <= e[ok])))            # 真的是 0
+            two.append((jitter, np.mean(np.abs(x[ok]) <= 2 * e[ok])))
+            h, he = col(r, "eta corrected"), col(r, "eta +-")
+            eta1.append(np.mean((np.abs(h) <= he)[ok]))
+            said += "和 0 分得出來的磁場：" in r.text
+            assert "沒有一段磁場的不對稱比兩倍誤差大" in r.text or "和 0 分得出來的磁場：" in r.text, r.text[:600]
+    low1, low2 = (min(np.mean([v for j, v in q if j == w]) for w in (0.0, 1.0, 2.0)) for q in (one, two))
+    assert low1 > 0.58 and low2 > 0.9 and np.mean(eta1) > 0.62, (low1, low2, np.mean(eta1))
+    assert said <= 1, f"正負一樣大的 12 組，{said} 組說分得出來"
+    # 只算「讀在哪一格」不夠：隨機差兩格的時候蓋不到一半（v2.191 就是這樣）
+    q = T.item_parts(pair(60, 2.0)[0].m, dict(defaults_for(t, pair(60, 2.0)[:1])), 1e-6, 60)[0]
+    assert np.nanmedian(T.reading(q, "v")[1]) > 1.6 * step > 2 * np.nanmedian(q["err"]), "± 要包含隨機跳動"
+    line = T.reading_line([q], "v", 1e-6, "μA")[0]
+    assert "點和點之間隨機跳" in line and "點和點之間隨機跳" not in T.reading_line(T.item_parts(pair(60, 0.0)[0].m, dict(defaults_for(t, pair(60, 0.0)[:1])), 1e-6, 60), "v", 1e-6, "μA")[0], line
+    # 種一段真的不對稱（2 ~ 7 mT，I⁺ 大 40 μA）
+    r, fig = page(pair(60, 1.0, bump), jde_eta=True)
+    got = re.search(r"和 0 分得出來的磁場：(.+?) ~ (.+?) mT（I⁺ 大），(\d+) % 的點", r.text)
+    assert got and abs(float(got[1]) - 2.25) <= 0.6 and abs(float(got[2]) - 6.75) <= 0.6 and 10 <= int(got[3]) <= 22, r.text[:900]
+    assert "會反號的和不變號的差不多大" in r.text and "幾乎都跟著磁場反號" not in r.text, "只有一邊磁場有：不能說都是磁場造成的（v2.192.0 以前會）"
+    for k in range(6):                                                       # 真的是磁場造成的（兩個圓頂各偏一邊）：隨機差兩格也不能說成分不出來
+        two = [_shift_map(rng, 60 + j, side, 0.0, lo=-15e-3, hi=15e-3, n=121, T=1.6)[0] for j, side in enumerate((1, -1))]
+        for it, side in zip(two, (1, -1)):
+            I = np.abs(it.m.fast.values[0])
+            ic = 3.5e-4 * np.exp(-((B - side * 1e-3) / 8e-3) ** 2) + 9e-5 + rng.normal(0, (k % 3) * step, 121)
+            it.m.z.values[:] = side * (np.where(I > ic[:, None], 1.8 * I, 0.0) + rng.normal(0, 3e-6, (121, len(I))))
+        assert "幾乎都跟著磁場反號" in page(two)[0].text, k
+    top = re.search(r"不對稱差最多的地方校正後 \+(\d+) ± (\d+) μA", r.text)
+    assert top and abs(float(top[1]) - 40) <= 3 * float(top[2]), r.text[:900]
+    gray = [c for ax in fig.axes for c in ax.collections if c.get_gid() == "nohover" and c.get_alpha() == 0.22]
+    assert len(gray) == 2 and any("灰色裡面 = 和 0 分不出來" in ax.get_title() for ax in fig.axes), "不對稱、η 各一塊灰色"
+    r2, fig2 = page(pair(60, 1.0, bump), jde_band=False)
+    assert not [c for ax in fig2.axes for c in ax.collections if c.get_alpha() == 0.22] and "和 0 分得出來的磁場" in r2.text, "關掉只是不畫，文字照寫"
+    # 兩個溫度：一個溫度一列
+    colder = pair(60, 1.0, bump) + [_warmer(it) for it in pair(70, 1.0)]
+    r, _f = page(colder, jde_T=True)
+    assert "不對稱準到哪裡（校正後 ± 誤差；電流 μA）" in r.text and np.isfinite(col(r, "I+ + I- largest +- (uA)", "dI_by_T")).all() and np.isfinite(col(r, "eta max +-", "dI_by_T")).all(), r.text[:900]
+    # 接了補掃的：每一點是哪一筆 run；跳點也寫
+    base = [_plant(_shift_map(rng, 60 + k, side, 0.0, lo=-15e-3, hi=15e-3, n=201, T=1.6)[0], [(side * 0.9e-3, side * 8e-5)]) for k, side in enumerate((1, -1))]
+    fine = [_plant(_shift_map(rng, 62 + k, side, 0.0, lo=-3e-3, hi=3e-3, n=121, T=1.6)[0], [(side * 0.9e-3, side * 8e-5)]) for k, side in enumerate((1, -1))]
+    r, _f = page(base + fine)
+    b, up, down = col(r, "B (mT)"), col(r, "run I+"), col(r, "run I-")
+    assert set(up[np.abs(b) < 2.9]) == {62} and set(up[np.abs(b) > 3.2]) == {60} and set(down[np.abs(b) < 2.9]) == {63} and set(down[np.abs(b) > 3.2]) == {61}, ("接起來的每一點要寫對是哪一筆", [(w, float(b[up == w].min()), float(b[up == w].max())) for w in set(up)], [(w, float(b[down == w].min()), float(b[down == w].max())) for w in set(down)])
+    assert r.export["dI_vs_B"][0][-2:] == ["run I+", "run I-"] and r.export["jumps"][0][-1] == "run" and {w[-1] for w in r.export["jumps"][1]} == {62, 63}, r.export["jumps"]
+    # 補掃要幾分鐘：每個磁場 10 秒、一張 30 個點 → 兩張 10 分鐘；還在量（不知道）→ 照原本寫幾成
+    its = pair(60, 0.0)
+    q = [dict(T.item_parts(it.m, dict(defaults_for(a, [it])), 1e-6, it.run_id)[0], it=it, run=it.run_id) for it in its]
+    assert D._spend(q, 30) == "照 run 60、61 的速度，兩張加起來大約 10 分鐘（磁場先回去的時間不算）", D._spend(q, 30)
+    its[1].info.duration_s = float("nan")
+    assert D._spend(q, 30) == "照 run 60 的速度，兩張加起來大約 10 分鐘（磁場先回去的時間不算）", D._spend(q, 30)
+    its[0].info.duration_s = float("nan")
+    assert D._spend(q, 30) == "" and D._spend([dict(q[0], run=60), dict(q[0], run=60)], 30) == ""
+    assert RE.scatter(np.full(4, 1.0)) == 0.0 and D.noise is RE.scatter
+    return f"± 蓋得住 {100 * low1:.0f} %、兩倍 {100 * low2:.0f} %（隨機差 0～2 格）；正負一樣大的 12 組 {said} 組誤認"
+
+
+def _warmer(it, T=2.4):
+    """同一張圖改成另一個溫度（編的資料用）。"""
+    it.T = it.info.T_K = T
+    it.info.exp_name = it.info.exp_name.replace("T_1.6K", f"T_{T}K")
+    return it
+
+
 def check_see_both_v2191():
     """v2.191.0：I > 0、I < 0 幾乎重疊時兩條都看得到（以前後畫的整條蓋住先畫的）；沒有重疊的不動。圖例跟著變。"""
     from matplotlib.figure import Figure
@@ -8517,7 +8666,7 @@ def check_heat_v2189():
     assert np.allclose(lines["ΔI 最大"], [x[head.index("dI max (uA)")] for x in rows]) and np.all(np.diff(lines["ΔI 最大"]) < 0), lines
     assert np.allclose(lines["I⁺ + I⁻ 差最多"], [max(abs(x[head.index("I+ + I- highest (uA)")]), abs(x[head.index("I+ + I- lowest (uA)")])) for x in rows])
     hop = next(ax for t, ax in ax_.items() if t.startswith("跳點在哪個磁場"))
-    assert all(getattr(x, "_lta_extra", False) for x in (hot, hop)) and sum(len(ln.get_xdata()) for ln in hop.get_lines() if ln.get_linestyle() == "None") == sum(x[-1] + x[-2] for x in rows), "每個跳點都在圖上"
+    assert all(getattr(x, "_lta_extra", False) for x in (hot, hop)) and sum(len(ln.get_xdata()) for ln in hop.get_lines() if ln.get_linestyle() == "None") == sum(x[head.index("jumps in I+")] + x[head.index("jumps in I-")] for x in rows), "每個跳點都在圖上"
     assert "三個溫度以上都找得到的有 4 個" in r.text and "2 個固定在同一個磁場" in r.text and "2 個升溫往中心靠" in r.text, r.text[-1800:]
     first = fig.axes[0].get_lines()
     assert sum(len(ln.get_markevery() or []) for ln in first if len(ln.get_xdata()) > 50) <= 3 and all(ln.get_markevery() is not None for ln in first if len(ln.get_xdata()) > 50), "三個溫度以上只畫線"
@@ -21301,10 +21450,12 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("JDE 對溫度、跳點跟不跟著溫度移、還缺一張的溫度（已知答案；v2.189）", check_heat_v2189)
     rep.check("JDE：補掃的細格子接進原本那一張、跳點大小對溫度、建議補掃哪一段（已知答案；v2.190.0）", check_merge_v2190)
     rep.check("Ic、ΔI 的讀數：校正到真正的位置、± 多少（已知答案；v2.191.0）", check_reading_v2191)
+    rep.check("JDE：不對稱、η 的 ±，哪些磁場和 0 分得出來，每一點來自哪一筆 run（已知答案；v2.192.0）", check_sure_v2192)
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)
     rep.check("正負兩條重疊時都看得到（v2.191.0）", check_see_both_v2191)
     rep.check("圖上的字換成英文：每個功能每一句都有（v2.191.0）", lambda: check_figtext_v2191(db, runs))
     rep.check("這一版的數字和上一版比過（v2.191.0）", lambda: check_numbers_v2191(db, runs))
+    rep.check("視窗測試先在量測電腦那種舊環境跑過（v2.192.0）", check_old_env_v2192)
     rep.check("重掃的兩張：跳點有沒有跳在同樣的磁場（已知答案；v2.188）", check_rescan_v2188)
     rep.check("好幾個溫度的 ΔI：直接選溫度、一個溫度三欄（已知答案；v2.186）", check_pairbar_v2186)
     rep.check("每張 2D 磁場圖的偏移：正負反過來疊、和以前的比、範圍太小不給數字（已知答案；v2.185）", check_field_shift_v2185)

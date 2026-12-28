@@ -91,6 +91,7 @@ Claude 推到 pending → 雲端測試全過 → 使用者雙擊 收更新.bat �
 ```
 
 - 每一版推 pending 之前跑 `python tools/compare_numbers.py`：和上一版比每個功能的數字，結果寫進更新說明「數字：…」（v2.191.0；沒跑自我測試會擋）。
+- 再照 `tools/old_env.py` 開頭的做法，在 Python 3.9＋matplotlib 3.5（和量測電腦一樣）把視窗測試的前後兩半跑過，推之前 `python tools/old_env.py --check` 要是 ✓（v2.192.0；記的是程式的指紋，跑完又改了要重跑，推上 pending 沒跑過雲端會擋）。
 - 雲端把整套測試拆成兩台（`selftest --part 1`、`--part 2`），本機照舊 `python -m lta selftest` 一次跑完。
 - 發佈前檢查的項目見 `CLAUDE.md`；沒過會列出原因、還原，不會上傳。
 - 同事的軟體只接受用擁有者私鑰簽章的版本（`release_manifest.json` + `.sig`）。
