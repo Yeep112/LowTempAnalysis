@@ -19,7 +19,7 @@ from ..core.physics import residual_inset
 from . import linearized as LIN
 from . import step_transitions as ST
 from . import transitions as D2
-from ._ic_rules import RULES, apply as apply_rules, parse_floats, parse_zero_from, duplicate_note, gap_note, one_side, swept_side
+from ._ic_rules import RULES, apply as apply_rules, parse_floats, parse_zero_from, dark_advice, duplicate_note, gap_note, one_side, swept_side
 
 VIEWS = ["最終圖（總覽）", "轉折位置 + Ic vs T", "Stage 1：power law（自由 Tc, p, q）",
          "Stage 2：power law（固定 bulk Tc）", "Stage 3：共用 Tc", "Stage 4：接面 / 薄膜模型",
@@ -217,12 +217,13 @@ def gather(items, p, progress=None):
             Ts, pos, Ic = apply_rules(Ts2, pos2, defs, p, zero_T, gaps, curves)
             source = f"選取的 {len(items)} 筆 run（直接從 I–V 找：{p.get('ic_source', SOURCES[0])} 一個點都找不到，自動改用）"
     note = "\n".join(t for t in (note, gap_note(gaps)) if t)
+    todo = dark_advice(gaps)
     half = p.get("ic_def", IC_DEFS[0]) == IC_DEFS[1]
     if half:                                                 # 只掃了一邊的本來就是單邊
         Ic = {n: np.asarray(v, float) / (1 if n in sided else 2) for n, v in Ic.items()}
     Ic, excluded = _exclude(Ts, Ic, p.get("exclude_pts", ""))
     k, u = show_unit(Ic)
-    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded, k=k, u=u, half=half, sided=sided)
+    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded, k=k, u=u, half=half, sided=sided, todo=todo)
 
 
 def _prefetch(items, p):
@@ -447,6 +448,8 @@ def report(d, fitter, missing):
             use = _best_Tc(fitter, n, rows)
             if use is not None and use is not res:
                 out.append(f"　結果卡的 Tc = {use['params']['Tc']:.4g} K 用的是 {use['label']}：Tc 是擬合出來的、而且點比參數多的模型裡 R² 最高的")
+            if use is not None:
+                out.append("　" + _tc_line(fitter, n, use))
     if d.get("excluded"):
         out.append("排除的點（圖上空心，不參加擬合）：" + "、".join(f"{n} @ {T:g} K" for n, T, _ in d["excluded"]))
     if missing:
@@ -506,7 +509,7 @@ def _final_resid(ax, fitter, final, iu=(1.0, "mA")):
 
 
 def _ci_line(res, c, iu=(1.0, "mA")):
-    """Tc 的 95% 信賴區間（t 分布），以及 χ²（殘差平方和）與 χ²/自由度。"""
+    """這個擬合自己的 Tc 95% 信賴區間（t 分布；假設模型是對的，結果卡的 ± 看 _tc_line），以及 χ²（殘差平方和）與 χ²/自由度。"""
     n_pts = len(c["T_fit"])
     k = len([q for q in res["params"] if q not in res["fixed"]])
     dof = max(n_pts - k, 1)
@@ -517,7 +520,7 @@ def _ci_line(res, c, iu=(1.0, "mA")):
     except Exception:
         tq = 1.96
     tc, dtc = res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)
-    ci = (f"Tc 的 95% 信賴區間：{tc - tq * dtc:.3f} ~ {tc + tq * dtc:.3f} K"
+    ci = (f"只算這個擬合的 Tc 95% 信賴區間：{tc - tq * dtc:.3f} ~ {tc + tq * dtc:.3f} K"
           if np.isfinite(dtc) and dtc > 0 else "Tc 的誤差無法估計（固定、貼邊界或點太少）")
     return f"{ci}；χ² = {ssr:.3g} {iu[1]}²，χ²/ν = {ssr / dof:.3g} {iu[1]}²（ν = {dof}，{n_pts} 點 − {k} 參數）"
 
@@ -598,7 +601,7 @@ def ic_vs_T(fig, items, p):
     text, export = report(d, fitter, missing or [f"{c}: {m}" for c, m in final if fitter.find(c, m) is None])
     hint = "點一下資料點：排除 / 放回（空心 = 排除，擬合馬上更新）· 點圖例可隱藏 / 顯示曲線；拖曳圖例可移動" \
         if pick else "點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置"
-    return Result(text=text, export=export, hint=hint, pick=pick, cards=_best_cards(fitter, iu),
+    return Result(text=text, export=export, hint=hint, pick=pick, cards=_best_cards(fitter, iu), advice=d.get("todo") or [],
                   doubt=_doubt(fitter), fits=[fit_rep(r, fitter.curves[r["curve"]], iu) for r in fitter.results.values()])
 
 
@@ -615,8 +618,27 @@ def _best_Tc(fitter, n, rows=None):
     return next((res for res in fits if len(fitter.curves[n]["T_fit"]) > _free(res)), fits[0] if fits else None)
 
 
+def _tc_text(tc, err):
+    """「3.21 ± 0.09」：± 兩位有效數字，Tc 寫到同一位。"""
+    if err is None or not err > 0:
+        return f"{tc:.3f}"
+    d = min(max(1 - int(np.floor(np.log10(err))), 0), 4)
+    return f"{tc:.{d}f} ± {err:.{d}f}"
+
+
+def _tc_line(fitter, n, res):
+    """結果卡的 ± 怎麼來的（v2.180.0）。"""
+    e = fitter.tc_error(n, res)
+    if e is None:
+        return "Tc 的 ± 估不出來（點太少）"
+    parts = ([f"擬合本身 ± {e['fit']:.2g} K"] if e["fit"] > 0 else []) + \
+        ([f"換成別的也說得過去的算法 Tc 在 {e['lo']:.3g} ～ {e['hi']:.3g} K"] if e["hi"] > e["lo"] else [])
+    return f"Tc = {_tc_text(res['params']['Tc'], e['err'])} K：± 是" + "、".join(parts or ["溫度點太少，照夾住的範圍估"]) + \
+        " 合起來（大約七成機會在這個範圍裡，兩倍 ± 約九成）"
+
+
 def _best_cards(fitter, iu=(1.0, "mA")):
-    """結果卡：每條曲線 R² 最高的模型的 Tc（和 Ic(0)）。"""
+    """結果卡：每條曲線 R² 最高的模型的 Tc（± 連換模型的差一起算，icfit.tc_error）和 Ic 最大。"""
     cards = []
     try:
         rows = fitter.summary()
@@ -624,8 +646,7 @@ def _best_cards(fitter, iu=(1.0, "mA")):
             res = _best_Tc(fitter, n, rows)
             if res is None:
                 continue
-            tc, dtc = res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)
-            cards.append((f"Tc（{n}）", f"{tc:.3f}" + (f" ± {dtc:.2g}" if np.isfinite(dtc) and dtc > 0 else "") + " K"))
+            cards.append((f"Tc（{n}）", _tc_text(res["params"]["Tc"], (fitter.tc_error(n, res) or {}).get("err")) + " K"))
         if fitter.curves:
             n0 = next(iter(fitter.curves))
             c = fitter.curves[n0]
@@ -644,7 +665,7 @@ def _doubt(fitter):
         for n, c in fitter.curves.items():
             r2 = [float(r["R2"]) for r in fitter.results.values() if r["curve"] == n and np.isfinite(r["R2"])]
             res = _best_Tc(fitter, n, rows)
-            tc, dtc = (res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)) if res else (np.nan, np.nan)
+            tc, dtc = (res["params"]["Tc"], (fitter.tc_error(n, res) or {}).get("err", np.nan)) if res else (np.nan, np.nan)
             top = float(np.nanmax(c["T"]))
             if r2 and max(r2) < 0.5:
                 out[f"Tc（{n}）"] = f"擬合不起來（最好的模型 R² = {max(r2):.2g}）"

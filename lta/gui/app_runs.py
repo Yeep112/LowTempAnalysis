@@ -611,8 +611,8 @@ class RunsMixin:
         lines.append(f"{r.n_points} 點" + (f"　每步 {st_}" if st_ else "") + f"　{r.start}")
         if r.exp_name:
             lines.append(self.desc_shown(r))
-            if str(r.run_id) in self._desc_fixes():
-                lines.append(f"（原本的描述：{r.exp_name}）")
+            if r.raw_name or str(r.run_id) in self._desc_fixes():
+                lines.append(f"（原本的描述：{r.raw_name or r.exp_name}）")
         img = self._thumb_for(r) if self.gui_settings.get("row_thumbs", True) else None
         if img is None and r.setpoints and self.gui_settings.get("row_thumbs", True):
             lines.append("（縮圖畫好後會自動出現）")
@@ -840,7 +840,9 @@ class RunsMixin:
         """清單的一列：(列 id, 每一欄的字, 標籤)。k = 第幾列（隔列換底色）。ctx = _row_ctx()。"""
         from ..core.runfilter import voltage_text, field_text, shorten
         live_id, omit, snap = ctx
-        T_txt = f"{r.T_K:g}" if r.T_K is not None else ""
+        from ..core.relabel import changed
+        pen = changed(r.exp_name, r.raw_name) if r.raw_name else ()        # v2.180.0：✎ 改過的那一格做記號
+        T_txt = (f"{r.T_K:g}" if r.T_K is not None else "") + (" ✎" if "T" in pen else "")
         col = self.run_colors.get(r.run_id)
         mark = self.run_marks.get(r.run_id)
         tags = ("m_2D" if r.is_2d else f"m_{r.mode}",) + (("odd",) if k % 2 else ()) + (("crossed",) if mark == "x" else ()) \
@@ -850,14 +852,16 @@ class RunsMixin:
             self.tree.tag_configure(ctag, foreground=col)
             tags = tags + (ctag,)
         rng, rng2 = self._range_cells(r)
+        desc = self.desc_shown(r)
         with M.holder_as(self.holder_for(r.run_id)):         # 中途換過 holder：照那一段的
             mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "") \
                 + (" 〰?" if self.run_no_iac(r) else "") + self._spike_mark(r.run_id) \
                 + (" △" if self.run_health(r) else "") + (" ⇄" if getattr(r, "raw_units", None) else "")
         return str(r.run_id), (self.MARK_TEXT.get(mark, ""), r.run_id, self._pts_cell(r, live_id), mode_txt, T_txt,
-                               field_text(r.exp_name) or "—", voltage_text(r.exp_name),
+                               (field_text(r.exp_name) or "—") + (" ✎" if "B" in pen else ""),
+                               voltage_text(r.exp_name) + (" ✎" if "gate" in pen else ""),
                                rng, self._step_cell(r), rng2, self._snap_col_vals.get(r.run_id, "…" if snap else ""),
-                               r.start[5:16], self.tag_prefix(r.run_id) + shorten(self.desc_shown(r), omit),
+                               r.start[5:16], self.tag_prefix(r.run_id) + shorten(desc[:-2] if desc.endswith("　✎") else desc, omit) + ("　✎" if desc.endswith("　✎") else ""),
                                self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or []),
                                self.cooldown_text(r)), tags
 

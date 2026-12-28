@@ -11,7 +11,7 @@ import numpy as np
 
 from ..core.measurement import is_field
 from ..core.registry import Result, sharp
-from ._common import (IC_EDGE_M, IC_METHODS, IC_TRACE_M, add_map, color_limits, current_unit, fmt_current, fraunhofer_fit, fraunhofer_report,
+from ._common import (IC_EDGE_M, IC_METHODS, IC_TRACE_M, add_map, color_limits, current_unit, fmt_current, fraunhofer_fit, fraunhofer_report, fraunhofer_width,
                       ic_doubt, load_view, origin_note, to_float, RANGES)
 
 MAPS = 3                                          # 最多畫幾張色圖
@@ -189,7 +189,7 @@ def compare(fig, items, p):
         top = int(np.nanargmax(q["y"])) if np.isfinite(q["y"]).any() else None
         row = [q["name"], "—" if top is None else fmt_current(q["y"][top]), "—" if top is None else f"{q['x'][top]:.4g}"]
         if want:
-            f = q["fit"] = fraunhofer_fit(q["x"], q["y"], lo, hi)
+            f = q["fit"] = fraunhofer_width(fraunhofer_fit(q["x"], q["y"], lo, hi), unit)
             if f is None:
                 row += ["擬合不起來", "", "", "", ""]
             else:
@@ -203,8 +203,8 @@ def compare(fig, items, p):
                 A = 2.067833848e-15 / (f["dB"] * v0.s_scale) * 1e12 if f["dB"] > 0 else np.nan
                 pm = lambda k, s=1.0, f=f: f"{f[k] / s:.4g}" + (f" ± {f['d_' + k] / s:.2g}" if np.isfinite(f.get("d_" + k, np.nan)) else "")      # noqa: E731
                 row += [pm("dB") + (" ⚠" if f["why"] else ""), pm("B0"), pm("Ic0", cs), f"{A:.4g}", f"{f['r2']:.3f}"]
-                if f["r2"] < 0.5:
-                    doubt.update({k: f"{q['name']} 的 Fraunhofer 擬合不起來（R² = {f['r2']:.2g}）" for k in ("ΔB", "B₀")})
+                if f["r2_all"] < 0.5:
+                    doubt.update({k: f"{q['name']} 的 Fraunhofer 擬合不起來（R² = {f['r2_all']:.2g}）" for k in ("ΔB", "B₀")})
                 elif f["why"]:
                     doubt.setdefault("ΔB", f"{q['name']}：{f['why']}")
         rows.append(row)
@@ -229,6 +229,7 @@ def compare(fig, items, p):
         lines += said
     lines += ["", f"判斷方式：{how.partition('（')[0]}（和選一張時同一套設定）"]
     lines += [f"⚠ {q['name']} 的 ΔB 不可信：{q['fit']['why']}" for q in curves if q.get("fit") and q["fit"]["why"]]
+    lines += [f"{q['name']}：{q['fit']['odd']}" for q in curves if q.get("fit") and q["fit"]["odd"]]
     lines += [f"run {d['it'].run_id}：⚠ {d['note']}" for d in data if d["note"]]
     for d in data:
         said = origin_note(d["v"].m.slow.sym, (d["v"].origin or 0.0) / d["v"].s_scale, unit, f" run {d['it'].run_id}")

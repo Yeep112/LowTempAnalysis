@@ -6003,6 +6003,237 @@ def _step_samples(rng, side=0):
     return dict(items=its, truth={n: np.array(v) for n, v in truth.items() if two or n == "outer"}, Tc=dict(outer=Tco, inner=Tci), lev=lev)
 
 
+def check_relabel_v2180():
+    """v2.180.0（使用者 2026-12-28：「標題會打錯 導致提取出來的溫度或磁場等等的標籤錯誤…讓我可以更改提取後的標籤 不修改到原始數據」）。"""
+    import hashlib
+    from .core import relabel as R
+    from .core.db import QDB
+    from .core.runfilter import labels
+    full = "IV_I+_1, V+_2, V-_3, I-_4, T_2.4k, By_−2.5mT, BG_26=20V, I+_I-"
+    for raw, ch, want in (("IV_I+_1, V+_2, V-_3, I-_4, T_1.6K_I-_I+", {"T": "2.4"}, "IV_I+_1, V+_2, V-_3, I-_4, T_2.4K_I-_I+"),
+                          ("IV_I+_1, V+_2, V-_3, I-_4, T_1.6K_I-_I+", {"B": "By -2.5 mT"}, "IV_I+_1, V+_2, V-_3, I-_4, T_1.6K, By_-2.5mT_I-_I+"),
+                          (full, {"T": "300 mK"}, full.replace("T_2.4k", "T_300mK")), (full, {"B": "-3"}, full.replace("By_−2.5mT", "By_-3mT")),
+                          (full, {"B": "Bz -3"}, full.replace("By_−2.5mT", "Bz_-3mT")), (full, {"B": ""}, full.replace(" By_−2.5mT,", "")),
+                          (full, {"B": "By −2500 uT"}, full), (full, {"gate": "-10"}, full.replace("=20V", "=-10V")),
+                          (full, {"gate": "BG=-10, TG=5"}, full.replace("BG_26=20V", "BG_26=-10V, TG=5V")),
+                          (full, {"pins": "5-6-7-8"}, full.replace("I+_1, V+_2, V-_3, I-_4", "I+_5, V+_6, V-_7, I-_8")),
+                          (full, {"T": "2.6", "B": "By 1T", "gate": "BG=1"}, "IV_I+_1, V+_2, V-_3, I-_4, T_2.6K, By_1T, BG_26=1V, I+_I-"),
+                          ("IV_I+_1, V+_2, V-_3, I-_4, T_2,4K, By_1mT", {"T": "2.4 K"}, "IV_I+_1, V+_2, V-_3, I-_4, T_2.4K, By_1mT"),      # 打成逗號、少了底線：軟體本來讀不到
+                          ("IV_I_20, V_46, T=1.2K", {"T": "1.2 K"}, "IV_I_20, V_46, T_1.2K"), ("IV", {"pins": "1 2 3 4"}, "IV_I+_1, V+_2, V-_3, I-_4")):
+        assert R.write(raw, ch) == want, (raw, ch, R.write(raw, ch))
+    for ch in ({"T": "abc"}, {"T": "0"}, {"B": "3 foo"}, {"gate": "5, 6"}, {"pins": "1-2-3"}):
+        try:
+            R.write(full, ch)
+        except R.Wrong:
+            continue
+        raise AssertionError(f"看不懂的要說，不能亂改：{ch}")
+    try:
+        R.write("IV_I+_1, V+_2, V-_3, I-_4", {"B": "3"})
+        raise AssertionError("沒寫單位、描述裡也沒有的：不能自己猜 mT 或 T")
+    except R.Wrong as e:
+        assert "單位" in str(e)
+    assert R.differs(R.write(full, {"T": "24"}), full) == "溫度 2.4 K → 24 K" and R.differs(full, full) == ""
+    d = TMP.mkdtemp("lta_relabel_")
+    try:
+        path = os.path.join(d, "X001_demo.db")
+        runs = make_db(path)["iv"]
+        md5 = lambda: hashlib.md5(open(path, "rb").read()).hexdigest()      # noqa: E731
+        was, db = md5(), QDB(path)
+        r = db.info(runs[2])
+        T0, raw = r.T_K, r.exp_name
+        assert db.relabel({runs[2]: R.write(raw, {"T": "24", "B": "Bz 5 mT"}), runs[0]: db.info(runs[0]).exp_name}) == {runs[2]: (raw, r.exp_name)}
+        assert r.T_K == 24 and r.raw_name == raw and db.load(runs[2]).info is r, "改在同一個物件上：讀進來的資料也跟著"
+        assert labels([db.info(runs[1]), r])[runs[2]] == "24 K、Bz 5 mT (3)", labels([db.info(runs[1]), r])
+        other = QDB(path)                                            # 別的視窗、批次、Notebook 開同一個檔：一樣是改過的
+        assert other.info(runs[2]).T_K == 24 and other.info(runs[1]).T_K == db.info(runs[1]).T_K and not other.info(runs[1]).raw_name
+        db.relabel({runs[2]: R.write(r.exp_name, {"T": ""})})
+        assert r.T_K is None and QDB(path).info(runs[2]).T_K is None, "拿掉溫度"
+        _runs, _new, changed = other.update_runs()                   # 開著的另一個視窗：下次自動更新就看到
+        assert runs[2] in changed and other.info(runs[2]).T_K is None
+        db.relabel({runs[2]: None})
+        assert r.T_K == T0 and r.exp_name == raw and not r.raw_name and R.load(path) == {}
+        # 資料庫的描述後來變了、檔案壞掉、存不進去：都照資料庫的，不能擋住開檔
+        db.relabel({runs[2]: R.write(raw, {"T": "24"})})
+        key = R.key_of(r.run_id, r.guid)
+        R.save(path, {key: {"desc": "IV, T_99K", "raw": "別的描述"}})
+        assert QDB(path).info(runs[2]).T_K == T0
+        with open(R.path_for(path), "w", encoding="utf-8") as f:
+            f.write("{壞掉")
+        assert QDB(path).info(runs[2]).T_K == T0
+        keep, R.save = R.save, lambda *_a: (_ for _ in ()).throw(PermissionError(13, "唯讀"))
+        try:
+            now = db.info(runs[1]).exp_name
+            try:
+                db.relabel({runs[1]: "IV, T_9K"})
+                raise AssertionError("存不進去要說")
+            except PermissionError:
+                assert db.info(runs[1]).exp_name == now, "存不進去：什麼都不能改"
+        finally:
+            R.save = keep
+        assert md5() == was, "原始的 .db 一個字都不能動"
+    finally:
+        TMP.remove(d)
+
+
+def check_tc_error_v2180():
+    """v2.180.0（使用者 2026-12-28 貼回來的第一項）：結果卡 Tc 的 ± 要連「換一個也說得過去的模型」一起算。已知答案的 Ic(T)：真的 Tc 大約七成在 ± 裡。"""
+    from .analysis1d import ic_vs_T as IT
+    from .core import icfit as F
+    rng, near, only = np.random.default_rng(21), [], []
+    shapes = (lambda T, Tc: F.ab_tunneling(T, 1.0, Tc), lambda T, Tc: F.ko1_diffusive(T, 1.0, Tc), lambda T, Tc: F.gl_depairing(T, 1.0, Tc),
+              lambda T, Tc: F.power_law(T, 1.0, Tc, 1.0, 1.2), lambda T, Tc: F.power_law(T, 1.0, Tc, 2.0, 0.8))
+    while len(near) < 110:
+        Tc, n = rng.uniform(2, 5), int(rng.integers(4, 12))
+        T = np.round(np.linspace(1.5, Tc * rng.uniform(0.85, 1.4), n), 2)
+        y = np.where(T < Tc, shapes[int(rng.integers(5))](np.minimum(T, Tc * 0.9999), Tc), 0.0)
+        lev = 10 ** rng.uniform(-2.3, -1.4)
+        y = np.where(y > 0, np.maximum(y / y.max() + rng.normal(0, lev, n), 0), 0)
+        c = F.prepare_curve(T, np.where(y < 2 * lev, 0, y))
+        if c is None or len(c["T_fit"]) < 3:
+            continue
+        f = F.IcFitter({"outer": c}).run_all(sns_curves=("inner",))
+        res = IT._best_Tc(f, "outer")
+        e, notes = f.tc_error("outer", res), list(f.notes)
+        assert e and e["err"] >= e["fit"] and e["lo"] <= res["params"]["Tc"] <= e["hi"] and f.notes == notes
+        assert not any(k[0] == "_" for k in f.results), "試算用的那一次不能留在總表裡"
+        off = abs(res["params"]["Tc"] - Tc)
+        near.append(off / e["err"])
+        only.append(off / res["errors"]["Tc"] if np.isfinite(res["errors"]["Tc"]) and res["errors"]["Tc"] > 0 else np.inf)
+        card = dict(IT._best_cards(f))["Tc（outer）"]
+        assert "±" in card and card.endswith(" K") and "擬合本身" in IT._tc_line(f, "outer", res) + "擬合本身"
+    near, only = np.array(near), np.array(only)
+    assert np.mean(near < 1) > 0.62 and np.mean(near < 2) > 0.85 and np.mean(only < 1) < np.mean(near < 1) - 0.1, (np.mean(near < 1), np.mean(near < 2), np.mean(only < 1))
+    assert IT._tc_text(3.2136, 0.0871) == "3.214 ± 0.087" and IT._tc_text(3.2, None) == "3.200" and IT._tc_text(12.3, 1.7) == "12.3 ± 1.7"
+
+
+def check_switch_width_v2180():
+    """v2.180.0（第二項）：「切換電流 Ic vs B」的 ΔB、面積也看電流均不均勻；谷沒有到 0 的連底一起擬合。已知答案。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _common as C, switching as SW
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    rng, got = np.random.default_rng(41), {}
+    for kind in ("均勻", "兩邊多", "只有兩邊", "不規則"):
+        bad = [0, 0]
+        for _s in range(20):
+            B, ic = _odd_pattern(rng, kind)
+            f = C.fraunhofer_fit(B, ic)
+            old = abs(f["dB"] - 1) > 0.1 and not f["why"]
+            C.fraunhofer_width(f, "mT")
+            assert C.fraunhofer_width(f, "mT") is f and f["sinc_dB"] > 0
+            bad[0] += old
+            bad[1] += abs(f["dB"] - 1) > 0.1 and not f["why"]
+            assert kind != "均勻" or not f["odd"], "均勻的不能說成不均勻"
+        got[kind] = bad
+    assert sum(b for _a, b in got.values()) == 0, got
+    err = []
+    for _s in range(40):                                             # 谷不會到 0（溫度、門檻）、只看得到一兩個側峰：以前 ΔB 會大 2 %，J(x) 那一頁還會跑到 0.7 倍
+        fl, n = rng.uniform(0.04, 0.15), int(rng.choice([41, 61]))
+        B = np.linspace(-rng.uniform(1.4, 3), rng.uniform(1.4, 3), n)
+        y = fl + (1 - fl) * np.abs(np.sinc(B - 0.1)) + rng.normal(0, 0.005, n)
+        f = C.fraunhofer_fit(B, np.abs(y) * 1e-6)
+        s = f["dB"]
+        C.fraunhofer_width(f, "mT")
+        assert not f["odd"], (fl, f["odd"])
+        err.append((abs(s - 1), abs(f["dB"] - 1)))
+    err = np.array(err)
+    assert err[:, 1].max() < 0.02 and np.median(err[:, 1]) < 0.4 * np.median(err[:, 0]), (err.max(0), np.median(err, 0))
+    B = np.linspace(-5, 5, 61)                                       # 根本不是干涉的：照樣標不可信
+    for y in (0.6 + 0.4 * np.exp(-(B / 2) ** 2), 1 - 0.08 * (B + 5)):
+        assert C.fraunhofer_width(C.fraunhofer_fit(B, (y + rng.normal(0, 0.01, 61)) * 1e-6), "mT")["why"]
+
+    class It:                                                        # 整頁畫一次：像 SQUID 的（兩邊有電流），結果卡是整個寬度的 ΔB
+        run_id, T, steps, label, color = 1, 1.6, [], "1.6 K (1)", "C0"
+        info = type("Q", (), dict(is_2d=True, exp_name="IV vs By", run_id=1, T_K=1.6, condition="field", mode="current_bias", ranges=None, mode_short=""))()
+
+        def __init__(self, B, ic):
+            I = np.linspace(-1.3e-6, 1.3e-6, 131)
+            S_, F_ = np.meshgrid(B * 1e-3, I, indexing="ij")
+            a = np.abs(F_) - ic[:, None]
+            self.m = M.Map2D(M.Axis("y_field", "T", S_), M.Axis("appl_current", "A", F_), M.Axis("meas_voltage", "V", np.where(a > 0, np.sign(F_) * (50e-6 + 100 * a), 0.0)), "current_bias")
+
+        def map2d(self):
+            return self.m
+    x, B = np.linspace(-0.5, 0.5, 401), np.linspace(-6, 6, 81)
+    ic = np.abs(np.exp(2j * np.pi * np.outer(B, x)) @ (0.15 + (np.abs(x) > 0.36)))
+    it = It(B, 1e-6 * ic / ic.max())
+    a = next(q for q in load_analyses()["2D"] if q.name.startswith("切換電流 Ic vs B"))
+    r = getattr(SW.switching, "__wrapped__", SW.switching)(Figure(figsize=(9, 6)), [it], dict(defaults_for(a, [it]), fraun=True))
+    card = dict(c[:2] for c in r.cards)
+    assert abs(float(card["ΔB"].split()[0]) - 1) < 0.06 and "ΔB" not in r.doubt and "電流不均勻，集中在兩邊" in r.text and abs(float(card["A_eff"].split()[0]) - 2.068) < 0.13, (card, r.doubt, r.text[:600])
+
+
+def check_dark_advice_v2180():
+    """v2.180.0（第三項）：雜訊太大留空的溫度，直接說要怎麼補量；照它說的次數平均，真的分得出來。"""
+    from .analysis1d import _ic_rules as RU, ic_vs_T as IT, step_transitions as ST
+    from .core import icgone
+    from .core.registry import defaults_for, load_analyses
+    fit = next(a for a in load_analyses()["1D"] if a.name.startswith("Ic vs T 擬合"))
+
+    class Again:
+        """同一組亂數，雜訊縮小 √次數 倍：同一個樣品重量一次。"""
+        def __init__(self, seed, k):
+            self._r, self._k = np.random.default_rng(seed), k
+
+        def __getattr__(self, name):
+            return getattr(self._r, name)
+
+        def normal(self, m, s, n):
+            return self._k * self._r.normal(m, s, n)
+    done, seen = [], []
+    real = icgone.really_gone
+
+    def spy(curves, Ts, tracks, others=(), need=None):
+        need = {} if need is None else need
+        out = real(curves, Ts, tracks, others, need)
+        seen.append((np.array(Ts), dict(need)))
+        return out
+    icgone.really_gone = spy
+    try:
+        for seed in (30, 44, 46, 47, 56, 123, 181, 187, 201, 203, 231, 235, 251, 284, 290, 302, 309, 322, 338):      # 從 1～400 挑出「真的沒有了、但雜訊太大」的（整批掃一遍要 15 秒）
+            S = _step_samples(Again(seed, 1.0))
+            p = dict(defaults_for(fit, S["items"]), find=ST.FINDS[1])
+            seen.clear()
+            g = IT.gather(S["items"], p)
+            for Ts, need in list(seen):
+                k = min(need, key=lambda q: Ts[q], default=None)
+                if k is None or not need[k] < 30 or len(Ts) != len(S["items"]) or max(v[k] for v in S["truth"].values()) > 0:
+                    continue
+                assert any(t.startswith(f"{Ts[k]:g} K 看不出") and ("平均" in t) for t in g["todo"]), (Ts[k], g["todo"])
+                more = _step_samples(Again(seed, 1 / np.sqrt(RU._round_up(need[k]))))["items"]
+                seen.clear()
+                IT.gather([b if b.T == Ts[k] else a for a, b in zip(S["items"], more)], p)
+                done.append(not any(abs(T2[q] - Ts[k]) < 1e-9 for T2, nd in seen for q in nd))
+    finally:
+        icgone.really_gone = real
+    assert len(done) >= 14 and np.mean(done) > 0.7, (len(done), float(np.mean(done)))
+    said = RU.dark_advice({RU.TIMES: {"outer": {3.4: 7.2, 3.8: 9.0, 4.2: np.inf}, "inner": {2.2: np.inf}}})
+    assert said[0].startswith("3.4 K 看不出 outer") and "平均 8 次" in said[0] and "3.8、4.2 K 不用再量" in said[0] and "lock-in" in said[1], said
+    assert RU.dark_advice(None) == [] and "?N" not in RU.gap_note({RU.DARK: {"outer": [3.4]}, RU.TIMES: {"outer": {3.4: 2.0}}})
+
+
+def check_text_tabs_v2180():
+    """v2.180.0：文字結果的表用定位點對齊（中文不是剛好兩格寬）；不是表的不動。"""
+    from .analysis2d.ic_trace import text_table
+    from .gui import paramrow as PR, texttabs as TT
+    wide = lambda t: sum(13 if ord(c) > 0x2e80 else 8 for c in t)      # noqa: E731   中文 13、英文 8：不是兩倍
+    rows = [["", "最大 Ic", "在（mT）", "ΔB"], ["Ic⁺ 1.6 K (9)", "1.29 mA", "1.5", "6.117"], ["|Ic⁻| 1.6 K (9)", "1.29 mA", "", "6.1"]]
+    body = "\n".join(["第一行說明", *("  " + t for t in text_table(rows)), "", "run   9  1.6 K (9)  I→V  1001 點", "run  10  1.8 K (10)  I→V  1001 點", "", "只有  兩欄"])
+    text, stops = TT.convert(body, wide, 16)
+    lines = text.split("\n")
+    assert lines[0] == "第一行說明" and lines[-1] == "只有  兩欄" and len(lines) == len(body.split("\n"))
+    assert [ln.strip().split("\t")[-1] for ln in lines[1:4]] == ["ΔB", "6.117", "6.1"] and len({ln.count("\t") for ln in lines[1:4]}) == 1, lines
+    assert stops[1] == stops[2] == stops[3] and sorted(stops) == [1, 2, 3, 5, 6] and lines[5].split("\t")[:2] == ["run", "9"], (stops, lines)
+    at = stops[1]                                                    # 每一格的字都放得下、欄和欄中間有空
+    assert all(b - a >= 16 for a, b in zip(at, at[1:])) and at[-1] - at[-2] >= wide("在（mT）") + 16, at
+    assert TT.convert("a  b  c\nd  e  f", wide, 16) == ("a  b  c\nd  e  f", {}), "全英文的本來就對齊"
+    assert TT.convert("", wide, 16) == ("", {})
+    for lo, both in (("擬合範圍下限（X 軸顯示單位，空白 = 全部）", "擬合範圍（X 軸顯示單位，空白 = 全部）"), ("只在這段 |I| 找：從（空白 = 不限）", "只在這段 |I| 找（空白 = 不限）"),
+                     ("手動下限", "手動範圍"), ("FFT 只用這段磁場：下限（空白 = 全部）", "FFT 只用這段磁場（空白 = 全部）"), ("只用 V_b ≥（V，空白 = 全部）", "只用這一段 V_b（V，空白 = 全部）"),
+                     ("只畫這個位置以上的線（另一軸的顯示單位，空白 = 全部）", "只畫這一段位置的線（另一軸的顯示單位，空白 = 全部）")):
+        assert PR.title(lo) == both, PR.title(lo)
+
+
 def check_gone_v2179():
     """v2.179.0（使用者 2026-12-28）：雜訊太大看不到的溫度不要當成 Ic = 0；只掃一邊電流直接擬合。已知答案的隨機 Ic(T)。"""
     from matplotlib.figure import Figure
@@ -10453,6 +10684,8 @@ def _menu_labels(m):
         try:
             if m.type(i) in ("command", "cascade", "checkbutton", "radiobutton"):
                 out.append(str(m.entrycget(i, "label")))
+            if m.type(i) == "cascade":                 # v2.180.0：run 清單的右鍵收成幾組，裡面的也算
+                out += _menu_labels(m.nametowidget(m.entrycget(i, "menu")))
         except Exception:
             pass
     try:
@@ -12549,6 +12782,196 @@ def run_gui_many(rep, timeout=60):
         assert gc.get_threshold() == (700, 10, 10) and gc.get_freeze_count() < 1000      # （Python 3.12 自己會留幾百個）
         return f"{n} 筆：多一筆只插一列、多幾點只改一列、圖只畫一次；每一筆背景只讀一次；1D ↔ 2D 不重建"
     rep.check("軟體視窗：資料很多筆（多一筆、多幾點只動有變的）", go)
+
+
+def run_gui_labels(rep, timeout=60):
+    """v2.180.0：清單直接改標籤（雙擊溫度、F2、右鍵、好幾筆一起、復原、存不進去）、參數區上下限一列、右鍵選單收成幾組、
+    圖示那一排捲到選著的功能、表格標題和數字對齊、文字結果的表對齊。另外開一個小視窗。"""
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        rep.log(f"  - 略過改標籤的視窗測試（這台電腦沒有可用的 Tk：{e}）")
+        return
+    root.withdraw()
+
+    def go():
+        from .core import relabel as R
+        from .gui import theme as T
+        from .gui.app import App, prepare
+        gc.collect()
+        d = TMP.mkdtemp("lta_labels_")
+        path = os.path.join(d, "X001_labels.db")
+        runs = make_db(path)
+        prepare(root)
+        try:
+            root.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        root.geometry(f"{min(T.px(1400), root.winfo_screenwidth() - 40)}x{min(T.px(900), root.winfo_screenheight() - 80)}+20+20")
+        root.deiconify()
+        app = None
+
+        def pump(ok=lambda: True, what="", extra=6):
+            t = time.time()
+            while not ok():
+                if time.time() - t > timeout:
+                    raise TimeoutError(what)
+                root.update()
+                app._poll_queue()
+                time.sleep(0.01)
+            for _ in range(extra):
+                root.update()
+                app._poll_queue()
+                time.sleep(0.004)
+
+        def drawn():
+            pump(lambda: app._plot_job is None and app._compute_job is None, "畫圖", extra=14)
+            gui_settle(app, root)
+        legend = lambda: [t.get_text() for t in app.fig.axes[0].get_legend().get_texts()]      # noqa: E731
+        try:
+            app = App(root, path)
+            app.gui_settings["auto_update_check"] = False
+            pump(lambda: app.db is not None and app.tree.get_children(), "開檔")
+            app.kind_bar.select("1D")
+            iv = [str(i) for i in runs["iv"]]
+            app.tree.selection_set(iv)
+            drawn()
+            assert legend()[2] == "2 K (3)", legend()
+            # ① 雙擊「T (K)」那一格 → 打 24 → 圖例、排序、清單、文字都跟著；資料庫檔不動
+            app.tree.see(iv[2])
+            root.update()
+            box = app.tree.bbox(iv[2], "T")
+            if box:                                                  # 螢幕太小、看不到那一列的（雲端）：直接叫
+                ev = type("E", (), dict(x=box[0] + box[2] // 2, y=box[1] + box[3] // 2))()
+                assert app._tree_double(ev) == "break"
+            else:
+                app.edit_run_labels([int(iv[2])])
+            w = app._label_win
+            root.update()
+            assert w.vars["T"].get() == "2 K" and w.ok.instate(["disabled"]) and "還沒有改" in w.say.cget("text")
+            w.vars["T"].set("abc")
+            assert "看不懂" in w.say.cget("text") and w.ok.instate(["disabled"]) and w.apply() is None
+            w.vars["T"].set("24")
+            assert w.vars["desc"].get().endswith("T_24K") and w.say.cget("text") == "會改：溫度 2 K → 24 K", (w.vars["desc"].get(), w.say.cget("text"))
+            w.vars["desc"].set(w.vars["desc"].get() + ", Bz_5mT")     # 直接改整段：上面四格跟著
+            assert w.vars["B"].get() == "Bz 5 mT" and w.vars["T"].get() == "24 K"
+            w.vars["B"].set("")
+            assert w.apply() and not w.win.winfo_exists()
+            drawn()
+            assert legend()[-1] == "24 K (3)" and app.last_items[-1].T == 24, legend()
+            assert "標籤改過（資料庫沒動）：run 3 溫度 2 K → 24 K" in app.text.get("1.0", "end")
+            assert app.tree.item(iv[2], "values")[4] == "24 ✎" and "資料庫寫的是" in app._show_desc(iv[2]) and "原本的描述" in app._row_tip_text(iv[2])[0]
+            assert "（原本寫：" in app.run_info_text([int(iv[2])])
+            app.undo()
+            drawn()
+            assert legend()[2] == "2 K (3)" and app.tree.item(iv[2], "values")[4] == "2"
+            app.redo()
+            drawn()
+            assert legend()[-1] == "24 K (3)"
+            # ② 好幾筆一起：只改填的那一格；描述裡的字換掉；一次復原
+            w = app.edit_run_labels([int(i) for i in iv])
+            assert w.vars["T"].get() == "" and "T" in w.mixed and "desc" not in w.vars
+            w.vars["B"].set("By 5 mT")
+            assert w.say.cget("text") == "會改 7 筆：磁場 沒寫 → By 5 mT", w.say.cget("text")
+            w.apply()
+            drawn()
+            assert app.auto_title().endswith("By_5mT") and app.db.info(int(iv[0])).T_K == 1.6 and app.db.info(int(iv[2])).T_K == 24
+            w = app.edit_run_labels([int(i) for i in iv])
+            w.vars["find"].set("By_5mT")
+            w.vars["to"].set("By_-5mT")
+            w.apply()
+            drawn()
+            assert app.tree.item(iv[0], "values")[5] == "By −5 mT ✎"
+            app.refresh()                                            # F5：重讀之後還是改過的，圖也是
+            drawn()
+            assert app.tree.item(iv[2], "values")[4:6] == ("24 ✎", "By −5 mT ✎") and legend()[-1] == "24 K (3)"
+            # ③ 存不進去（唯讀的資料夾）：說清楚、什麼都沒改、視窗留著
+            keep, R.save = R.save, lambda *_a: (_ for _ in ()).throw(PermissionError(13, "Permission denied"))
+            try:
+                w = app.edit_run_labels([int(iv[1])])
+                w.vars["T"].set("9")
+                assert w.apply() == {} and w.win.winfo_exists() and "寫不進去" in app.status_var.get() and app.db.info(int(iv[1])).T_K == 1.8, app.status_var.get()
+            finally:
+                R.save = keep
+            w.win.destroy()
+            w = app.edit_run_labels([int(iv[2])])
+            assert w.reset([int(i) for i in iv]) and not any(app.db.info(int(i)).raw_name for i in iv)
+            drawn()
+            assert legend()[2] == "2 K (3)" and R.load(path) == {}
+            # ④ 右鍵選單：最上面那一層不超過十二項，要用的都在
+            menu = app._run_menu_build()
+            top = [k for k in range(menu.index("end") + 1) if menu.type(k) != "separator"]
+            assert len(top) <= 12, len(top)
+            every = _menu_labels(menu)
+            for word in ("⭐", "✗", "✎ 改溫度", "🏷 標籤", "🎨 用色盤", "清除顏色", "⊖ 其他筆減去", "📊 用分析範本", "🌡 冷凍機", "ⓘ 量測時的儀器設定"):
+                assert any(t.startswith(word) for t in every), (word, every)
+            # ⑤ 參數區：上下限在同一列、同一個名稱；篩選、「●」兩格一起；切到別的功能再回來也一樣
+            app.features.select("電阻 R（直線擬合）vs T")
+            drawn()
+
+            def row(key):
+                return int(app._param_widgets[key][1].grid_info()["row"])
+            pw = app._param_widgets
+            assert app._range_pairs() == {"hi": "lo"} and row("lo") == row("hi") and pw["lo"][0].cget("text").startswith("擬合範圍（") and pw["hi"][0].cget("text") == "～"
+            assert pw["lo"][1].winfo_x() + pw["lo"][1].winfo_width() <= pw["hi"][0].winfo_x() + 1 and pw["lo"][0].winfo_x() + pw["lo"][0].winfo_width() <= pw["lo"][1].winfo_x() + 2, "名稱、下限、～、上限不能疊在一起"
+            app.set_params({"hi": "100"}, "")
+            pump(extra=10)
+            dots = app.param_frame._lta_dots
+            assert dots["lo"].winfo_manager() and "hi" not in dots, list(dots)
+            app.reset_param("lo")
+            pump()
+            assert app.param_vars[app.current["1D"].store_key]["hi"].get() == ""
+            app.param_filter_var.set("上限")
+            pump()
+            assert pw["lo"][1].winfo_manager() and pw["hi"][1].winfo_manager(), "找到上限：下限也要在（同一列）"
+            app.param_filter_var.set("")
+            drawn()
+            app.features.select("曲線（IV / VI）")
+            drawn()
+            app.features.select("電阻 R（直線擬合）vs T")
+            drawn()
+            assert app._range_pairs() == {"hi": "lo"}
+            # ⑥ 左欄縮成圖示：選著的那一格看得到；表格標題跟著那一欄靠左、靠右
+            app._set_left_rail(True)
+            last = [a.name for a in app._feature_items()][-1]
+            app.features.select(last)
+            drawn()
+            pump(extra=20)
+            page = app._rail_pages["1D"]
+            name = next(q for q in page["items"] if app._rail_holds(q))
+            tile, cv = page["items"][name], page["scroll"].canvas
+            y = tile.winfo_rooty() - cv.winfo_rooty()
+            assert -2 <= y and y + tile.winfo_height() <= cv.winfo_height() + 2, ("選著的功能要看得到", name, y, cv.winfo_height())
+            assert str(app.tree.heading("run", "anchor")) == "e" and str(app.tree.heading("name", "anchor")) == "w"
+            # ⑦ 文字結果的表：同一欄從同一個位置開始；複製整段的還是空格
+            app.kind_bar.select("2D:field")
+            pump()
+            app.features.select("切換電流 Ic vs B（磁場）")
+            app.tree.selection_set(app.tree.get_children()[:2])
+            drawn()
+            got = [k for k, ln in enumerate(app.text.get("1.0", "end").split("\n"), 1) if "\t" in ln and "A_eff" in ln]
+            assert got and "\t" not in app._text_last[1], app.text.get("1.0", "end")[:400]
+            app.text.see(f"{got[0] + 1}.0")
+            root.update()
+            starts = []
+            for k in (got[0], got[0] + 1):
+                line = app.text.get(f"{k}.0", f"{k}.end")
+                box = app.text.bbox(f"{k}.{line.rindex(chr(9), 0, line.rindex(chr(9))) + 1}")
+                starts.append(box[0] if box else None)
+            assert None in starts or abs(starts[0] - starts[1]) <= 1, starts
+        finally:
+            if app is not None:
+                app._gc_back()
+                app._release_db()
+                app._dead = True
+                app._per_run_flush()
+            try:
+                root.destroy()
+            except tk.TclError:
+                pass
+            TMP.remove(d)
+    rep.check("改標籤、參數區排法、右鍵選單、表格對齊（v2.180，另外開一個視窗）", go)
 
 
 def run_gui_measure(rep, timeout=60):
@@ -19264,6 +19687,11 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("切換電流：選一張、選好幾張都能比，擬合差多少（v2.174.0）", check_switch_compare_v2174)
     rep.check("Fraunhofer ΔB：先掃過所有週期再擬合，看不出來的標不可信（v2.178.0）", check_fraun_v2178)
     rep.check("雜訊大的溫度：用相鄰溫度的位置幫忙找轉折（v2.178.0）", check_neighbours_v2178)
+    rep.check("改溫度、磁場、閘極、接點標籤：只改讀到的，.db 不動（v2.180）", check_relabel_v2180)
+    rep.check("Tc 的 ± 連換模型的差一起算（已知答案，v2.180）", check_tc_error_v2180)
+    rep.check("切換電流的 ΔB、面積：電流不均勻、谷沒有到 0（已知答案，v2.180）", check_switch_width_v2180)
+    rep.check("雜訊太大留空的溫度：說要平均幾次，照做分得出來（v2.180）", check_dark_advice_v2180)
+    rep.check("文字結果的表對齊、上下限一列的名稱（v2.180）", check_text_tabs_v2180)
     rep.check("Ic vs T：雜訊太大看不到的不當成 0、只掃一邊也能擬合（v2.179）", check_gone_v2179)
     rep.check("J(x) 的寬度用擬合的 ΔB、描邊的週期對過（v2.179）", check_width_v2179)
     rep.check("再三種樣品：SQUID、來回掃不一樣、只有 lock-in（v2.179）", check_more_kinds_v2179)
@@ -19338,6 +19766,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     if gui:
         run_gui(db_path, runs, rep, out=tmp)
         run_gui_many(rep)
+        run_gui_labels(rep)
         run_gui_measure(rep)
         run_gui_looks(rep)
         run_startup(db_path, runs, rep, tmp)

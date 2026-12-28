@@ -18,7 +18,7 @@ from ..core import stacking
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis, sections, sharp
 from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
-                      fraunhofer_rep, ic_rows,
+                      fraunhofer_rep, fraunhofer_width, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable, threshold_too_high,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
                       SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_TRACE_M, IC_ALL, uses_threshold, ic_find_params, origin_note, resolve_threshold,
@@ -312,7 +312,7 @@ def ic_overlay(fig, items, p):
         rows += [[it.run_id, d["label"], x, a / cs, b / cs, off] for x, a, b in zip(d["x"], d["p"], d["n"])]
         if want_fit:
             y = d["n"] if side == SIDES[1] else d["p"]
-            f = fraunhofer_fit(d["x"], y)
+            f = fraunhofer_width(fraunhofer_fit(d["x"], y), us)
             if f is not None:
                 xx = np.linspace(np.nanmin(d["x"]), np.nanmax(d["x"]), 500)
                 ax.plot(xx, f["func"](xx) / cs + off, "--", color=col, lw=1.0, alpha=0.8, gid="nohover")
@@ -617,13 +617,15 @@ def _fit_table(axf, fits, us, cu, cs, ps=1.0):
     axf.set_yticklabels([q["label"] for q in fits], fontsize=7)
     axf.invert_yaxis()
     axf.set_xlabel(f"ΔB ({us})")
-    axf.set_title("sinc 擬合的週期", fontsize=9)
+    axf.set_title("擬合的週期", fontsize=9)
     axf.grid(axis="x", alpha=0.3)
     from ..core import fitreport as FR
     out = ["Fraunhofer 擬合（每筆分開，± 是 1σ 擬合誤差）："]
     for q in fits:
         q["rep"] = fraunhofer_rep(q["f"], ps, us, run=q["it"].run_id, label=q["label"])
         out.append("  " + FR.line(q["rep"]))
+        if q["f"]["odd"]:
+            out.append(f"    {q['f']['odd']}")
         if q["f"]["why"]:
             out.append(f"    ⚠ 這個 ΔB 不可信：{q['f']['why']}")
     if len(fits) > 1:

@@ -5,7 +5,7 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis, sections, sharp
 from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
-                      diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
+                      diode_axis, fraunhofer_fit, fraunhofer_report, fraunhofer_width, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
                       background_rows, background_jumps, compare_lines, shift_actions, before_label, B0_SECTION, cross_param, b0_status,
@@ -363,10 +363,9 @@ def switching(fig, items, p):
     span, fits = None, []
     if p.get("fraun"):
         fl, fc, span = _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs, cu, fits)
-        shaky = fits[0].pop("why", "") if fits else ""
+        shaky, r2 = (fits[0].pop("why", ""), fits[0].pop("r2_all")) if fits else ("", np.nan)
         lines += [""] + fl
         cards = cards[:1] + fc
-        r2 = fits[0].get("r2", np.nan) if fits else np.nan
         base = next(iter(doubt.values()), "")
         for name, _v in fc:
             if base:
@@ -396,13 +395,13 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
     if not np.isfinite(y).any():                            # 只掃一邊、選到沒有的那一邊：用有的（v2.174.0；以前只掃負電流的一定擬合失敗）
         which, y = (FIT_ON[1], Icn) if np.isfinite(Icn).any() else (FIT_ON[0], Icp)
     lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
-    f = fraunhofer_fit(S, y, lo, hi)
+    f = fraunhofer_width(fraunhofer_fit(S, y, lo, hi), unit)      # v2.180.0：電流不均勻時 ΔB、面積照整個圖案算
     span = dict(ax=ax2, lo="lo", hi="hi", label="Fraunhofer 擬合範圍")
     if f is None:
         return ["Fraunhofer 擬合失敗：點太少或看不出中央的 lobe（可以用 Shift + 拖曳選範圍）"], [], span
     xx = np.linspace(np.nanmin(S) if lo is None else lo, np.nanmax(S) if hi is None else hi, 600)
     ax2.plot(xx, f["func"](xx) / cs, "--", color="0.15", lw=1.3, gid="nohover",
-             label=f"sinc 擬合（ΔB = {f['dB']:.3g} {unit}{'，不可信' if f['why'] else ''}）")
+             label=f"sinc 擬合（ΔB = {f['sinc_dB']:.3g} {unit}{'，電流不均勻，只當參考' if f['odd'] else '，不可信' if f['why'] else ''}）")
     hs, ls = [], []
     for a in [ax2] + [x for x in ax2.get_shared_x_axes().get_siblings(ax2)       # 右軸 ΔIc 也放進圖例
                       if x is not ax2 and not getattr(x, "_lta_rpanel", False)]:  # 下面的背景 R 小圖不算
@@ -427,10 +426,10 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
     lines, cards = fraunhofer_report(f, v.s_scale, unit, float(p.get("W_um") or 0), float(p.get("L_um") or 0))
     lines[0] = f"{lines[0]}（用 {which}）"
     if fits is not None:
-        fits.append(dict(f["rep"], why=f["why"]))
-    export["fraunhofer_fit"] = (["dB", "d_dB", "B0", "Ic0_uA", "A_eff_um2", "R2"],
+        fits.append(dict(f["rep"], why=f["why"], r2_all=f["r2_all"]))
+    export["fraunhofer_fit"] = (["dB", "d_dB", "B0", "Ic0_uA", "A_eff_um2", "R2", "dB_uniform_sinc"],
                                 [[f["dB"], f["d_dB"], f["B0"], f["Ic0"] / 1e-6,
-                                  2.067833848e-15 / (f["dB"] * v.s_scale) * 1e12, f["r2"]]])
+                                  2.067833848e-15 / (f["dB"] * v.s_scale) * 1e12, f["r2"], f["sinc_dB"]]])
     return lines, cards, span
 
 

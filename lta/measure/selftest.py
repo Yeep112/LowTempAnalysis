@@ -2267,7 +2267,10 @@ def check_pairs():
         for g in SW.pair_specs(full, temps):
             eng.enqueue(g)
         eng.queue_start()
-        assert eng.wait_idle(120) and not eng.queue and len(eng.queue_done) == 6 and not any(d["aborted"] for d in eng.queue_done), eng.queue_done
+        seen = -1                                              # 雲端的機器有時慢三倍：只要還有一張一張量完就繼續等，兩分鐘都沒有新的才算卡住（v2.180.0）
+        while not eng.wait_idle(120) and len(eng.queue_done) > seen:
+            seen = len(eng.queue_done)
+        assert eng.wait_idle(1) and not eng.queue and len(eng.queue_done) == 6 and not any(d["aborted"] for d in eng.queue_done), eng.queue_done
         assert abs(eng.values["I"]) < 1e-15, "量完電流要在 0"
         from matplotlib.figure import Figure
         from ..analysis2d import ic_trace as IT

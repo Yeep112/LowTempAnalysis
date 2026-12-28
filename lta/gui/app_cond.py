@@ -394,7 +394,7 @@ class CondMixin:
         name = getattr(r, "exp_name", "") or ""
         ax = self._desc_fixes().get(str(getattr(r, "run_id", "")))
         if not ax:
-            return name
+            return name + ("　✎" if getattr(r, "raw_name", "") else "")
         new = re.sub(r"(?<![A-Za-z0-9])(B_?)([xyzXYZ])(?![A-Za-z0-9])", lambda m_: m_.group(1) + ax, name)
         return new + "　✎"
 

@@ -75,8 +75,9 @@ def _share(parts):
     return float(c[2] / size[2]), float(s * np.sqrt(max(G[2, 2], 0.0)) / size[2])
 
 
-def really_gone(curves, Ts, tracks, others=()):
+def really_gone(curves, Ts, tracks, others=(), need=None):
     """每個溫度：這條線找不到的地方，是不是真的沒有了 → 跟 Ts 一樣長的 bool（True = 確定沒有、可以補 0；找得到的溫度是 False）。
+    need：給一個空的 dict → {第幾個溫度: 同樣的設定總共要量幾次（平均）才分得出來}，只有看不出來的那幾個；inf = 平均也沒用（點太少）（v2.180.0）。
     curves [(I, V)]、Ts：同樣的順序；tracks {+1／−1: |位置|（和 I 同單位，NaN = 沒找到）}；others：同一筆的其他線 [{+1／−1: |位置|}]。"""
     n = len(Ts)
     Ts = np.asarray(Ts, float)
@@ -115,14 +116,18 @@ def really_gone(curves, Ts, tracks, others=()):
     top = max(at.values(), default=0.0)
     if not top > 0:
         return out
-    zero_from = np.inf
+    zero_from, floor = np.inf, max(tiny / top, 1e-3)
+
+    def ask(k, part):
+        """k 這一筆在「上一次看到的位置 × part」有幾成的這種轉折。"""
+        return _share([(sg, *cut[k, sg], part * at[sg], f, *room(k, sg, part * at[sg]), _noise(cut[k, sg][1])) for sg, f in forms.items()]) if forms else None
     for k in sorted(np.flatnonzero(~seen & (Ts > last)), key=lambda q: Ts[q]):
         if Ts[k] >= zero_from:                               # 比較低溫的已經確定沒有了：更高溫也沒有
             out[k] = True
             continue
         part, limit = 1.0, np.inf
         while True:
-            got = _share([(sg, *cut[k, sg], part * at[sg], f, *room(k, sg, part * at[sg]), _noise(cut[k, sg][1])) for sg, f in forms.items()]) if forms else None
+            got = ask(k, part)
             if not got or got[0] + 3 * got[1] > 0.5:
                 break
             limit = part * top
@@ -132,4 +137,7 @@ def really_gone(curves, Ts, tracks, others=()):
         if limit <= tiny * 1.0001:
             out[k] = True
             zero_from = Ts[k]
+        elif need is not None:                               # 平均 N 次，誤差小 √N 倍；要小到 0.1 才穩（0.5 ÷ 3 是剛剛好，試起來只有三成分得出來；0.1 → 真的沒有了的 87%、還有的 68%）
+            got = [ask(k, q) for q in np.geomspace(1.0, floor, 9)]
+            need[k] = max((10.0 * max(g[1] for g in got)) ** 2, 2.0) if all(got) else np.inf
     return out

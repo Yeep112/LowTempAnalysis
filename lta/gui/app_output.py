@@ -1827,7 +1827,7 @@ class OutputMixin:
             lines = [f"資料庫：{self.db.name}",
                      f"run {info.run_id}　GUID：{info.guid or '—'}",
                      f"實驗描述：{self.desc_shown(info) or '—'}"
-                     + (f"（原本寫：{info.exp_name}）" if str(info.run_id) in self._desc_fixes() else "")]
+                     + (f"（原本寫：{info.raw_name or info.exp_name}）" if info.raw_name or str(info.run_id) in self._desc_fixes() else "")]
             fax = self.run_field_axis(info)
             if fax:
                 lines.append(f"磁場方向：{fax} 方向的磁鐵 = {M.field_symbol(fax, self.holder_for(info.run_id))}"

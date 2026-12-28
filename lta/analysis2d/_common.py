@@ -2349,6 +2349,35 @@ def fraunhofer_fit(B, Ic, lo=None, hi=None):
                 func=lambda x, q=tuple(popt): _sinc_abs(np.asarray(x, float), *q))
 
 
+def fraunhofer_width(f, unit=""):
+    """fraunhofer_fit 的結果再看電流均不均勻（core/fraun.spread，和「超電流分布 J(x)」同一套；v2.180.0）。
+    均勻的：不變。不均勻的：|sinc| 的 ΔB 會差（集中在兩邊差到幾倍、集中在中間大三成），面積、聚集因子跟著錯
+    → f["dB"]、f["d_dB"] 換成照整個圖案算的，原本的留在 f["sinc_dB"]；f["odd"] = 一句說明；f["why"] 連「看不準」一起寫；f["r2_all"] = 不均勻的式子合不合。"""
+    from ..core import fraun
+    if f is None or "sinc_dB" in f:
+        return f
+    q = fraun.spread(f["x"], f["y"], f["dB"], f["B0"])
+    f["sinc_dB"], f["odd"], f["r2_all"] = f["dB"], "", f["r2"]
+    if q["how"] == "free":
+        half = 0.5 * (q["hi"] - q["lo"])
+        f.update(dB=q["dB"], d_dB=max(half, f["d_dB"] if np.isfinite(f["d_dB"]) else 0.0), r2_all=q["r2"])
+        f["odd"] = (f"電流不均勻{fraun.where(q)}：ΔB 照整個圖案算是 {q['dB']:.4g} {unit}（和「超電流分布 J(x)」同一套）；"
+                    f"當成均勻的 |sinc|（虛線）是 {f['sinc_dB']:.4g} {unit}")
+        unseen = f["why"].startswith(("只看得到中央峰", "第一個谷"))          # 看不到谷：不管均不均勻都推不出寬度
+        f["why"] = f["why"] if unseen else fraun.width_doubt(q, f["sinc_dB"], unit)
+    elif q["floor"] > 0.02 and q["tall"] > 0:                # 均勻、但是谷沒有到 0：連底一起擬合（不加底 ΔB 會大 2 %，虛線也對不上側峰）
+        top, b0, d = float(np.max(f["y"])), f["B0"], q["dB"]
+        f.update(dB=d, d_dB=f["d_dB"] * d / f["sinc_dB"], floor=q["floor"] * top, Ic0=(q["tall"] + q["floor"]) * top,
+                 func=lambda x, w=(q["tall"] * top, b0, d), c=q["floor"] * top: c + _sinc_abs(np.asarray(x, float), *w))
+        f["resid"] = f["y"] - f["func"](f["x"])
+        ss = float(np.sum((f["y"] - f["y"].mean()) ** 2))
+        f["r2"] = f["r2_all"] = 1 - float(np.sum(f["resid"] ** 2)) / ss if ss > 0 else np.nan
+        f["rmse"], f["sinc_dB"] = float(np.sqrt(np.mean(f["resid"] ** 2))), d
+    if q["how"] == "even" and not f["why"] and fraun.width_doubt(q, f["sinc_dB"], unit):      # 圖案和均勻的一樣，只是掃得不夠寬：提一下，不算不可信（量過：480 個圖案裡這種的沒有一個差超過 10%）
+        f["loose"] = f"側峰看得不夠多：電流不均勻的話，ΔB 在 {q['lo']:.3g} ～ {q['hi']:.3g} {unit} 之間都說得通；多掃幾個側峰就分得出來"
+    return f
+
+
 def fraunhofer_rep(f, s_scale, unit, run=None, label=""):
     """擬合結果 → 統一格式的 rep（core/fitreport）：ΔB、B₀、Ic₀、A_eff 都有 ± 誤差。"""
     from ..core import fitreport as FR
@@ -2374,6 +2403,8 @@ def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
     f["rep"] = rep
     lines = FR.lines(rep, low_r2=False)        # R² 偏低時下面有更具體的說明（換 Dynes–Fulton、只擬合中央）
     lines.insert(5, "　　（有效面積 A_eff = Φ₀/ΔB）")
+    if f.get("odd"):
+        lines.insert(1, "　" + f["odd"])
     cards = [("ΔB", f"{f['dB']:.4g} {unit}"), ("A_eff", f"{A_um2:.4g} μm²")]
     if W_um > 0 and L_um > 0:
         Ageo = W_um * L_um
@@ -2399,7 +2430,11 @@ def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
             lines.append("　　先把沒描到的磁場補起來（調「切換電流怎麼判斷」、開平滑，或到「描出隨磁場變的 Ic」看哪裡描不到），再看 ΔB")
     elif f["n"] < 0.8 * f.get("of", 0):
         lines.append(f"　（{f['of']} 個磁場描到 {f['n']} 個：週期看得出來，缺的補起來會更準）")
-    if f["r2"] < 0.8:
+    if f.get("floor"):
+        lines.insert(1, f"　Ic 的谷沒有到 0（底大約 {fmt_current(f['floor'])}）：連這個底一起擬合")
+    if f.get("loose"):
+        lines.append("　" + f["loose"])
+    if f["r2"] < 0.8 and not f.get("odd"):
         lines.append("　注意：R² 偏低，圖案可能不是理想的 sinc（電流分布不均勻、SQUID 形狀等）："
                      "可以試「超電流分布 J(x)（Dynes–Fulton）」，或用 Shift + 拖曳只擬合中央幾個 lobe")
     return lines, cards
