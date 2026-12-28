@@ -7992,6 +7992,90 @@ def check_jumps_v2187():
     return f"沒有跳點的 240 條只有 {wrong} 條誤判；種進去的 240 個漏 {miss} 個；對稱 {says['same'].count('same')}/150、亂跳說成對稱 {says['apart'].count('same')}/150；ΔI 高的那一段對"
 
 
+def _plant(it, hops):
+    """在編的圖上種已知的跳點：hops = [(磁場, 大小變多少)…]，那個磁場以後整條 Ic 都多這麼多。"""
+    B, I, Z = it.m.slow.values[:, 0], np.abs(it.m.fast.values[0]), it.m.z.values
+    s = -1.0 if np.nanmean(it.m.fast.values[0]) < 0 else 1.0
+    for x, d in hops:
+        for k in np.flatnonzero(B > x):
+            Z[k] = s * np.interp(I - d, I, np.abs(Z[k]), left=0.0)
+    return it
+
+
+def check_rescan_v2188():
+    """v2.188.0（使用者 2026-12-28「1.2都做」）：重掃的兩張跳點有沒有跳在同樣的磁場。已知答案：同樣的地方、和整條線一起移、只有跳點移、亂跳、只重掃中間一小段；
+    亂放的不能說在同樣的地方；清單上配得到重掃的；JDE 頁第一行就是跳點的結論。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _jumps as J, diode as D, ic_trace as T
+    from .core.registry import defaults_for, load_analyses
+    rng = np.random.default_rng(5)
+    count = dict(stay=[], random=[], shift=[])
+    for k in range(240):
+        lo, hi, dB = ((-15e-3, 15e-3, 1.5e-4), (-15e-3, 15e-3, 5e-5), (-3e-3, 3e-3, 5e-5))[k % 3]
+        n = (2, 4, 7)[k // 3 % 3]
+        a = [(x, float(rng.choice([-1, 1]) * rng.uniform(3e-5, 1e-4))) for x in np.sort(rng.uniform(lo, hi, n))]
+        for what, b in (("stay", [(x + rng.normal(0, 0.7 * dB), d * rng.uniform(0.75, 1.3)) for x, d in a]), ("shift", [(x + 0.06 * (hi - lo), d) for x, d in a]),
+                        ("random", [(x, float(rng.choice([-1, 1]) * rng.uniform(3e-5, 1e-4))) for x in np.sort(rng.uniform(lo, hi, n))])):
+            count[what].append(J.again(a, b, lo, hi, dB, 0.0)["kind"])
+    assert count["stay"].count("stay") >= 215 and count["random"].count("stay") <= 6 and count["random"].count("shift") <= 3 and count["shift"].count("stay") <= 6 and count["shift"].count("apart") <= 6, \
+        {k: {w: v.count(w) for w in set(v)} for k, v in count.items()}
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == T.NAME)
+    hops = [(-7.5e-3, 5e-5), (-3e-3, -5e-5), (-1.2e-3, 6e-5), (1.1e-3, -5e-5), (5.5e-3, 4e-5)]
+
+    def two(at, off=0.0, up=False, side=1, **kw):
+        """第一張往上掃、偏移 0；第二張往 up 掃、整條偏 off，跳點放在 at。"""
+        return [_plant(_shift_map(rng, 60, side, 0.0, n=201)[0], hops), _plant(_shift_map(rng, 61, side, off, up=up, **dict(dict(n=201), **kw))[0], at)]
+    said = {}
+    for what, its in dict(stay=two(hops), again=two(hops, up=True), whole=two([(x + 0.8e-3, d) for x, d in hops], off=0.8e-3), late=two([(x - 0.7e-3, d) for x, d in hops]),
+                          noise=two([(-8.6e-3, -5e-5), (-5.1e-3, 5e-5), (0.1e-3, 5e-5), (3.2e-3, -5e-5), (7.7e-3, -4e-5)], up=True),
+                          part=two(hops, lo=-3.6e-3, hi=3.6e-3, n=145), minus=two(hops, side=-1)).items():
+        fig = Figure(figsize=(8, 8))
+        r = a.func(fig, its, defaults_for(a, its))
+        said[what] = next((t for t in r.text.splitlines() if t.startswith("  → ") and ("跳" in t)), "") + "｜" + next((t for t in r.text.splitlines() if "的跳點（一格就換一個高度）" in t), "")
+        assert "jumps_again" in r.export and any(ln.get_ydata()[-1] == 0.12 for ax in fig.axes for ln in ax.get_lines() if len(ln.get_ydata()) == 2), (what, r.text[:900])
+    want = dict(stay="和磁場怎麼掃過來的沒有關係", again="重掃還在同樣的磁場跳", whole="和整條線一起移了 +0.8", late="跳點跟著掃的方向移了 −0.7", noise="比較像磁通隨機跳動", part="和磁場怎麼掃過來的沒有關係", minus="和磁場怎麼掃過來的沒有關係")
+    assert all(want[k] in said[k] for k in want) and "I⁻ 的跳點" in said["minus"], "\n".join(f"{k}: {v}" for k, v in said.items())
+    pair = [_shift_map(rng, 70, 1, 0.0)[0], _shift_map(rng, 71, -1, 0.0)[0]]
+    assert "跳點" not in a.func(Figure(figsize=(8, 8)), pair, defaults_for(a, pair)).text, "正、負各一張不是重掃"
+
+    # 清單：同方向、反方向、只掃中間一小段的都算重掃；另一種電流、別的溫度、別組接點、磁場沒有重疊的不算
+    def info(run, t=1.6, side=1, lo=-15e-3, hi=15e-3, up=True, pins="I+_1, V+_2, V-_3, I-_4"):
+        r = {"y_field": (lo, hi, (lo, hi) if up else (hi, lo)), "appl_current": (min(0.0, side * 8e-4), max(0.0, side * 8e-4))}
+        return type("I", (), dict(exp_name=f"IV vs By_{pins}", run_id=run, T_K=t, ranges=r, is_2d=True, condition="field"))()
+    me = info(10)
+    runs = [me, info(11, side=-1), info(12, t=2.4), info(13, pins="I+_5, V+_6, V-_7, I-_8"), info(14, lo=20e-3, hi=40e-3), info(20, up=False), info(30, lo=-3e-3, hi=3e-3), info(99)]
+    assert T.rescans(me, runs) == (20, 30) and T.rescans(runs[1], runs) == () and T.rescans(me, runs[:5]) == ()
+
+    class App:
+        all_runs, picked, said = runs, (10, 11), []
+        features = type("F", (), {"select": staticmethod(lambda name: App.said.append(name))})
+
+        def _selected_infos(self):
+            return [r for r in runs if r.run_id in self.picked]
+
+        def select_run_ids(self, ids):
+            self.picked = tuple(ids)
+
+        def status(self, text, *_a):
+            self.said.append(text)
+    app = App()
+    assert T.add_rescans.offer(app, "x") == "x"
+    T.add_rescans(app)
+    assert app.picked == (10, 11, 20, 30) and T.NAME in app.said and "run 20、30" in app.said[-1], (app.picked, app.said)
+    app.picked = (12,)
+    assert T.add_rescans.offer(app, "x") is None
+    # JDE：第一行就是跳點的結論
+    d = next(x for lst in load_analyses().values() for x in lst if x.name == D.NAME)
+    its = [_plant(pair[0], hops), _plant(pair[1], [(-x, -v) for x, v in hops])]
+    r = d.func(Figure(figsize=(8, 8)), its, defaults_for(d, its))
+    assert r.text.splitlines()[0].startswith("跳點：") and "正負對得上" in r.text.splitlines()[0] and "ΔI 最大" not in r.doubt, r.text[:400]
+    # 負的那張還在量：說清楚只算到哪裡，ΔI 最大標「不一定是最後的」；幾乎沒有重疊的也要說是還沒量到，不是描不到
+    half = _shift_map(rng, 72, -1, 0.0, hi=1e-3)[0]
+    r = d.func(Figure(figsize=(8, 8)), [pair[0], half], defaults_for(d, its))
+    assert r.text.startswith("⚠ 兩張的磁場範圍不一樣：run 70 量到 −10 ~ 10 mT、run 72 量到 −10 ~ 1 mT") and "ΔI 最大" in r.doubt, r.text[:300]
+    return f"同樣的地方 {count['stay'].count('stay')}/240、亂放說成同樣 {count['random'].count('stay')}/240；五種情形、只重掃一小段、負電流都對"
+
+
 def check_pairbar_v2186():
     """v2.186.0（使用者 2026-12-28「一個溫度會有兩個 2D 磁場量測圖，可以得到一條 1D 曲線，數個溫度可以得到數條，並且畫出 ΔI 與磁場關係圖」）：
     「溫度」那一列列哪幾對、點下去選哪幾筆；一個溫度三欄的匯出和真的 ΔI 一樣。"""
@@ -20699,6 +20783,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("重複量：照冷凍機 log 分第幾次降溫（log 的內容不外流）、很多筆 run 縮成一段（v2.183）", check_cooldown_log_v2183)
     rep.check("比較磁場圖：中間有沒有重新降溫（log 的內容不外流；v2.184）", check_between_maps_v2184)
     rep.check("Ic 的跳點：ΔI 高一截是不是兩頭跳出來的、正負對不對稱（已知答案；v2.187）", check_jumps_v2187)
+    rep.check("重掃的兩張：跳點有沒有跳在同樣的磁場（已知答案；v2.188）", check_rescan_v2188)
     rep.check("好幾個溫度的 ΔI：直接選溫度、一個溫度三欄（已知答案；v2.186）", check_pairbar_v2186)
     rep.check("每張 2D 磁場圖的偏移：正負反過來疊、和以前的比、範圍太小不給數字（已知答案；v2.185）", check_field_shift_v2185)
     rep.check("圖上的字：量測電腦（舊 matplotlib、正黑體）沒有變成方框的（I⁺、I⁻；v2.185）", check_figure_glyphs_v2185)

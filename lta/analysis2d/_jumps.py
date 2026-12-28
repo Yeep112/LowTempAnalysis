@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+from math import comb
+
 import numpy as np
 
 SIDE = 5                 # 跳的兩邊各看幾點
@@ -87,3 +89,56 @@ def blocks(up, down, lo, hi):
         if wa != wb and da * db < 0 and 0.5 <= abs(da / db) <= 2.0 and b - a <= 0.2 * (hi - lo):
             out.append((a, b, float(np.sign(da)) * (abs(da) + abs(db)) / 2, wa, wb))
     return sorted(out, key=lambda t: -abs(t[2]))
+
+
+# ---------------------------------------------------------------- 重掃的同一段（v2.188.0）
+def _same(a, b, move, near):
+    """同一邊電流、量兩次的跳點，b 整組扣掉 move 之後一個對一個：變大對變大、大小差不到 2.5 倍、位置差 near 以內。"""
+    q = sorted((abs(y[0] - move - x[0]), i, j) for i, x in enumerate(a) for j, y in enumerate(b)
+               if x[1] * y[1] > 0 and 0.4 <= abs(x[1] / y[1]) <= 2.5 and abs(y[0] - move - x[0]) <= near)
+    ui, uj, out = set(), set(), []
+    for _d, i, j in q:
+        if i not in ui and j not in uj:
+            ui.add(i)
+            uj.add(j)
+            out.append((a[i], b[j]))
+    return sorted(out)
+
+
+def _luck(k, n, m, near, span):
+    """跳點位置隨便亂放，n 個裡碰巧有 k 個以上在另一張 m 個的附近（方向也要對）的機會。"""
+    p = 1.0 - (1.0 - min(near / max(span, 1e-30), 1.0)) ** m                  # 左右各 near、方向一半一半
+    return float(sum(comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(max(k, 0), n + 1)))
+
+
+def again(a, b, lo, hi, dB, moved=None):
+    """同一段磁場量兩次，跳點有沒有跳在同樣的地方。lo ~ hi = 兩張都看得到跳點的範圍；moved = 整條線移了多少（算得出來的話）。
+    → dict(kind, pairs, n = (第一張幾個, 第二張幾個), by = 整組移多少, near)：
+      "stay" 同樣的磁場／"with" 和整條線一起移（磁場零點的磁滯）／"shift" 跳點自己整組移／"apart" 對不上（每次不一樣）／"?" 太少。"""
+    a, b = [q for q in a if lo <= q[0] <= hi], [q for q in b if lo <= q[0] <= hi]
+    span, near = hi - lo, max(2.5 * dB, 0.01 * (hi - lo))
+    n, m = len(a), len(b)
+    out = dict(kind="?", pairs=[], n=(n, m), by=0.0, near=near)
+    if not n or not m or not span > 0:
+        return out
+    few, more = min(n, m), max(n, m)
+
+    def tried(move, free=0):
+        q = _same(a, b, move, near)
+        return q, len(q) / few, _luck(len(q) - free, few, more, near, span)
+    ways = [("stay", 0.0, *tried(0.0))]
+    if moved is not None and np.isfinite(moved) and abs(moved) > near:
+        ways.append(("with", float(moved), *tried(float(moved))))
+    good = [w for w in ways if w[3] >= 0.6 and w[4] <= SURE]
+    maybe = []
+    if not good and few >= 3:                                                # 自己找整組移多少：一個跳點用來定移多少，不算數
+        reach = 0.15 * span
+        free = [("shift", y[0] - x[0], *tried(y[0] - x[0], 1)) for x in a for y in b if x[1] * y[1] > 0 and near < abs(y[0] - x[0]) <= reach]
+        maybe = [w for w in free if len(w[2]) >= 3 and w[3] >= 0.75]
+        good = [w for w in maybe if w[4] <= SURE / 5]                          # 試了很多個移法：要更嚴
+    if good:
+        kind, by, pairs, _r, _l = max(good, key=lambda w: (len(w[2]), -abs(w[1])))
+        gone = [y[0] - x[0] for x, y in pairs]
+        return dict(out, kind=kind, pairs=pairs, by=0.0 if kind == "stay" else float(np.median(gone)))
+    best = max(ways, key=lambda w: len(w[2]))
+    return dict(out, pairs=best[2], kind="apart" if few >= 3 and best[3] < 0.35 and not maybe else "?")      # 像是整組移、但不夠確定：不能說是亂跳

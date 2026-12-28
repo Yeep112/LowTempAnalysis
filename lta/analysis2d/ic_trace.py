@@ -17,6 +17,7 @@ from ..core import bulkline as BL
 from ..core import fridgelog as FL
 from ..core import ridge as RD
 from ..core.registry import Drag, P, Result, analysis, sharp
+from . import _jumps as J
 from ._common import CMAPS, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, load_view, near_T, pre_order, to_float
 from .ic_edges import fix_value, set_fix, without
 
@@ -771,6 +772,113 @@ def same_side_lines(groups, kind, ss, bu):
     return out
 
 
+AGAIN = {(True, "stay"): "重掃還在同樣的磁場跳（差 {near} 以內）：不是隨機的，是樣品在那個磁場換狀態",
+         (True, "with"): "跳點和整條線一起移了 {by}：樣品沒變，是兩次之間磁場的零點變了（剩磁）",
+         (True, "shift"): "跳點整組移了 {by}，整條線沒有跟著移這麼多：兩次之間樣品裡卡的磁通變了",
+         (True, "apart"): "跳的地方對不上：每次跳的位置不一樣，比較像磁通隨機跳動。ΔI 因為它高（低）一截的地方不要當成物理",
+         (False, "stay"): "往上掃、往下掃都在同樣的磁場跳（差 {near} 以內）：和磁場怎麼掃過來的沒有關係，是樣品在那個磁場本來就會換狀態",
+         (False, "with"): "跳點和整條線一起移了 {by}：是磁場零點的磁滯（磁鐵的剩磁），對樣品來說還是同一個磁場",
+         (False, "shift"): "跳點跟著掃的方向移了 {by}，整條線沒有跟著移這麼多：比較像磁通進出晚一步的磁滯",
+         (False, "apart"): "往上掃、往下掃跳的地方對不上：磁通隨機跳動，或磁滯大到兩張走不同的狀態。同一個方向再掃一次就分得出來"}
+
+
+def _sees(q, kind):
+    """這條線看得到跳點的磁場範圍（最邊上幾點看不出來）和一格多大；磁場用儀器的讀值。"""
+    b = np.sort(np.asarray(q["B"], float)[np.isfinite(q[kind])]) + q.get("zero", 0.0)
+    return (float(b[J.SIDE - 1]), float(b[-J.SIDE]), float(np.median(np.diff(b)))) if len(b) >= 2 * J.SIDE + 2 else None
+
+
+def again_lines(parts, kind, ss, fs, bu, unit, most=5):
+    """同一種電流、同一個溫度量了兩次以上（重掃、往另一邊掃；v2.188.0，使用者 2026-12-28「重掃一次」）：跳點有沒有跳在同樣的磁場。
+    和第一張比；→ (幾行字, 匯出的表, [(q, 跳點)…] 給圖上畫短線)。沒有重複量的、都沒有跳點 → 空的。"""
+    out, rows, marks, sets = [], [], [], []
+    for q in sorted(parts, key=lambda q: q["run"]):
+        if not np.isfinite(q[kind]).any():
+            continue
+        g = next((g for g in sets if g[0]["side"] == q["side"] and near_T(g[0]["it"].T, q["it"].T) and gates(g[0]["it"].info) == gates(q["it"].info)), None)
+        g.append(q) if g is not None else sets.append([q])
+    say = lambda q: f"run {q['run']}" + (f"（{WAY[1 if swept_up(q) else -1]}）" if swept_up(q) is not None else "")      # noqa: E731
+    at = lambda x: f"{x / ss:.3g}".replace("-", "−")      # noqa: E731
+    plus = lambda x: f"{x / ss:+.2g}".replace("-", "−")      # noqa: E731
+    for g in sets:
+        found = [(q, J.find(q["B"] + q.get("zero", 0.0), q[kind], float(np.median(np.diff(q["g"]))))) for q in g[:4]] if len(g) > 1 else []
+        if sum(bool(f) for _q, f in found) == 0:
+            continue
+        marks += found
+        (a, ja), sa, who = found[0], _sees(found[0][0], kind), "I⁺" if g[0]["side"] > 0 else "I⁻"
+        for b, jb in found[1:]:
+            sb = _sees(b, kind)
+            lo, hi = (max(sa[0], sb[0]), min(sa[1], sb[1])) if sa and sb else (0.0, 0.0)
+            if not hi - lo > 4 * max(sa[2], sb[2]) if sa and sb else True:
+                continue
+            whole = _shift(a, b, kind)
+            r = J.again(ja, jb, lo, hi, max(sa[2], sb[2]), None if whole is None else whole[0] if abs(whole[0]) > whole[1] else 0.0)
+            n, m = r["n"]
+            if not n and not m:
+                continue
+            same = swept_up(a) == swept_up(b)
+            out.append(f"{who} 的跳點（一格就換一個高度）：{say(a)} {n} 個、{say(b)} {m} 個（兩張都量到的 {at(lo)} ~ {at(hi)} {bu}）")
+            told = sorted(r["pairs"], key=lambda t: -abs(t[0][1]))[:most]
+            if told:
+                out.append("  " + "、".join(f"{at(x[0])} → {at(y[0])} {bu}（{plus(y[0] - x[0])}）" for x, y in sorted(told)) + (f"…共 {len(r['pairs'])} 對" if len(r["pairs"]) > most else ""))
+            lone = [("只有 " + say(q), [t for t in j if lo <= t[0] <= hi and t not in had]) for q, j, had in ((a, ja, [x for x, _y in r["pairs"]]), (b, jb, [y for _x, y in r["pairs"]]))]
+            if told and any(t for _w, t in lone):
+                out.append("  " + "；".join(f"{w}有的：{'、'.join(at(t[0]) for t in ts[:most])}{'…' if len(ts) > most else ''} {bu}" for w, ts in lone if ts))
+            by = f"{plus(r['by'])} {bu}"
+            end = AGAIN.get((same, r["kind"]), "跳點太少或對不太上，這兩張還看不出來" + ("" if min(n, m) >= 3 else "；掃大一點的範圍、或再重掃一次")).format(near=f"{at(r['near'])} {bu}", by=by)
+            if r["kind"] == "shift":
+                end += "（整條線" + ("移多少算不出來" if whole is None else f"移了 {plus(whole[0])} {bu}") + "）"
+            out.append("  → " + end)
+            have = {id(x): y for x, y in r["pairs"]}
+            rows += [[a["run"], b["run"], who, x[0] / ss, x[1] / fs, *((have[id(x)][0] / ss, have[id(x)][1] / fs, (have[id(x)][0] - x[0]) / ss) if id(x) in have else ("", "", ""))] for x in ja if lo <= x[0] <= hi]
+            rows += [[a["run"], b["run"], who, "", "", y[0] / ss, y[1] / fs, ""] for y in lone[1][1]]
+    if out and any(q.get("zero") for q in parts):
+        out.append("  （跳點的磁場是儀器的讀值，沒有移到中心）")
+    table = {"jumps_again": (["run A", "run B", "curve", f"B in A ({bu})", f"jump in A ({unit.replace('μ', 'u').replace('µ', 'u')})", f"B in B ({bu})", f"jump in B ({unit.replace('μ', 'u').replace('µ', 'u')})", f"B - A ({bu})"], rows)} if rows else {}
+    return out, table, marks if out else []
+
+
+def rescans(info, runs, most=2):
+    """同一種電流、同樣的條件再量一次的（同方向或反方向；磁場範圍可以小一點，只要大部分重疊）→ (run, …)，近的先；沒有 → ()。"""
+    from ..core.devices import wiring
+    me = _scan(info)
+    if me is None:
+        return ()
+    pins, mine, got = wiring(info.exp_name)[1], gates(info), []
+    for r in runs:
+        if r.run_id == info.run_id or not r.is_2d or r.condition != info.condition or not near_T(r.T_K, info.T_K) or gates(r) != mine:
+            continue
+        s = _scan(r)
+        if s is None or me[0] * s[0] < 0 or wiring(r.exp_name)[1] != pins:
+            continue
+        both, less = min(me[3], s[3]) - max(me[2], s[2]), min(me[3] - me[2], s[3] - s[2])
+        if less > 0 and both >= 0.6 * less:
+            got.append((abs(r.run_id - info.run_id), r.run_id))
+    return tuple(k for _gap, k in sorted(got)[:most])
+
+
+def add_rescans(app):
+    """一鍵：重掃的同一段（同方向、反方向都可以）也選起來，看跳點有沒有跳在同樣的磁場。"""
+    infos = app._selected_infos()
+    have = {i.run_id for i in infos}
+    more = [k for i in infos[:2] for k in rescans(i, app.all_runs) if k not in have]
+    if not more:
+        app.status("沒有找到重掃的：要同一組接點、同一個溫度、同一種電流，磁場大部分重疊", "info")
+        return
+    app.select_run_ids(sorted(have | set(more[:4 - min(len(have), 2)])))
+    app.features.select(NAME)
+    app.status(f"加上重掃的 run {'、'.join(map(str, sorted(set(more[:4 - min(len(have), 2)]))))}：文字結果寫跳點有沒有跳在同樣的磁場", "ok")
+
+
+def _again_offer(app, text):
+    infos = app._selected_infos()
+    have = {i.run_id for i in infos}
+    return text if infos and len(infos) <= 2 and any(k not in have for i in infos for k in rescans(i, app.all_runs)) else None
+
+
+add_rescans.offer = _again_offer
+
+
 def _history_line(g):
     """描述寫了磁場從哪裡過來，而且正、負兩張不一樣 → 一行提醒。"""
     from .next_scan import tesla
@@ -1062,6 +1170,13 @@ def ic_trace(fig, items, p):
         lines += [w for i in full for w in _warn(groups[i])]
     head, mids = center_lines(v0, groups, full, many, flips, want, ss, bu)
     head = head + FL.between(items, [(g[0]["run"], g[1]["run"]) for g in groups if g[0] is not None and g[1] is not None])
+    jumped, jump_table, hops = again_lines(parts, "v" if "v" in want else want[0], ss, fs, bu, unit)
+    for q, js in hops:                                                       # 重複量的：跳的磁場畫短線，看兩次對不對得上（v2.188.0）
+        g_ = next((i for i, g in enumerate(groups) if any(w is q for w in g)), 0)
+        for x_, _d in js:
+            for ax in overs.values():
+                ax.axvline((x_ - q.get("zero", 0.0)) / ss, ymax=0.12, lw=1.2, color=cols[g_] if many else COL[q["side"]], ls="-" if q["side"] > 0 else "--", gid="nohover")
+    head = head + jumped
     lines = head + [_axis_note(v0, moved, names, ss, bu, p.get("tr_zero"))] \
         + ([] if p.get("tr_ab") and xlab == "T (K)" and len(groups) >= AB_MIN else size_lines(groups, want[0], p.get("tr_rn"), p.get("tr_gap"), fs, unit)) + lines      # 放最上面，不空行：空行以下的段落會收起來
     if blunt:
@@ -1128,6 +1243,7 @@ def ic_trace(fig, items, p):
     if more:
         export["Ic_eta"] = _eta_panel(fig.add_subplot(gs[1, whole], sharex=first), [groups[i] for i in full], [names[i] for i in full],
                                       [cols[i] for i in full] if many else ["#7c3aed"], want[0], ss, fs, v0.s_label, unit)
+    export.update(jump_table)
     if table is not None:
         export = {"Ic_summary": table, **more_tables, **export}
     axes = [*maps, *overs.values()]
@@ -1142,7 +1258,7 @@ def ic_trace(fig, items, p):
                   pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True,
                             move=lambda pid, yv: _moved(pid, yv * fs), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=[("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
-                  [("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)],
+                  [("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("和重掃的比跳點", add_rescans), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)],
                   hide_aux=(() if xlab == "T (K)" and len(groups) >= AB_MIN else ("tr_ab",)) + (() if ivs else ("tr_iv",)),
                   hint="描錯的點：上下拖到對的位置（變 ◆）、點一下 = 排除（紅 ×）、斜著拖 = 框一段一起排除；"
                        + ("要看線有沒有描對：圖上方「一個一個對照色圖」" if many and not few else "描到別條線：參數區「只在這段 |I| 找」"))
