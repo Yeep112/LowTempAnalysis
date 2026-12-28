@@ -275,8 +275,7 @@ def dynes_fulton(fig, items, p):
         mins = _flips(b[ok], ic[ok], q["sign"])
         doubt = (f["why"] if q["how"] == "even" else "") or fraun.width_doubt(q, f["dB"], us)
         if q["how"] == "free":
-            where = "，集中在兩邊（像 SQUID）" if fraun.like_squid(q) else "，集中在中間" if q["middle"] > 1.5 * q["edge"] else ""
-            odd = f"電流不均勻{where}：當成均勻接面（「切換電流」那一頁的 |sinc| 擬合）會得到 ΔB = {f['dB']:.4g} {us}，照整個圖案推是 {dB:.4g} {us}"
+            odd = f"電流不均勻{fraun.where(q)}：當成均勻接面（「切換電流」那一頁的 |sinc| 擬合）會得到 ΔB = {f['dB']:.4g} {us}，照整個圖案推是 {dB:.4g} {us}"
     else:
         dB, how_dB = per if per else auto_period(b[ok], ic[ok]), "手動" if per else "自動"
         if not np.isfinite(dB) or dB <= 0:

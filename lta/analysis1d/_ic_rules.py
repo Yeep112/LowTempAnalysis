@@ -53,12 +53,14 @@ def apply(Ts, positions, curve_defs, p, extra_zero_T=(), gaps=None, curves=None)
     if gaps is not None:                                 # 自動找的線條數不一定：規則寫到這次沒有的那條（例如 inner: 2.6）不用理
         zero = {n: T for n, T in zero.items() if n in have or n not in AUTO}
     fill, dark = bool(p.get("missing_zero", True)), None
+    need = {}
     if fill and gaps is not None and curves is not None:
-        dark = unsure(Ts, positions, curve_defs, curves)
+        dark = unsure(Ts, positions, curve_defs, curves, need)
     got = icfit.ic_table(Ts, positions, curve_defs, fill, zero,
                          parse_floats(p.get("exclude_T", ""), "沒有轉折的溫度"), extra_zero_T, gaps, dark)
     if dark:
         gaps[DARK] = {n: v for n, v in dark.items() if len(v)}
+        gaps[TIMES] = {n: {t: need[n][t] for t in v if t in need.get(n, {})} for n, v in gaps[DARK].items()}
     return got
 
 
@@ -80,17 +82,42 @@ def one_side(curve_defs, positions, side=0):
 
 
 DARK = "?"                                               # gaps 裡「雜訊太大、看不出還有沒有」的那幾個溫度放在這個名字下面
+TIMES = "?N"                                             # 同樣那幾個溫度總共要量幾次才分得出來 {曲線: {溫度: 次數}}（v2.180.0）
 
 
-def unsure(Ts, positions, curve_defs, curves):
-    """每條曲線、每個溫度：找不到轉折、但是雜訊太大（或曲線太圓）說不準是不是真的沒有了 → {曲線: bool array}。"""
+def unsure(Ts, positions, curve_defs, curves, need=None):
+    """need：給一個空的 dict → {曲線: {溫度: 總共要量幾次}}。
+    每條曲線、每個溫度：找不到轉折、但是雜訊太大（或曲線太圓）說不準是不是真的沒有了 → {曲線: bool array}。"""
     from ..core import icgone
     track = {n: {sg: np.abs(np.asarray(positions[ln], float)) * 1e-3 for sg, ln in ((1, plus), (-1, minus)) if ln is not None and ln in positions}
              for n, plus, minus in curve_defs}
     out = {}
     for n, tr in track.items():
         miss = np.all([~np.isfinite(v) for v in tr.values()], axis=0) if tr else np.zeros(len(Ts), bool)
-        out[n] = miss & ~icgone.really_gone(curves, Ts, tr, [o for m, o in track.items() if m != n]) if miss.any() else np.zeros(len(Ts), bool)
+        times = {}
+        out[n] = miss & ~icgone.really_gone(curves, Ts, tr, [o for m, o in track.items() if m != n], times) if miss.any() else np.zeros(len(Ts), bool)
+        if need is not None and times:
+            need[n] = {float(Ts[k]): v for k, v in times.items()}
+    return out
+
+
+def _round_up(n):
+    """次數寫成好記的：2、3、4、5、6、8、10、15、20、30；更多就不實際了 → None。"""
+    return next((k for k in (2, 3, 4, 5, 6, 8, 10, 15, 20, 30) if n <= k * 1.05), None)
+
+
+def dark_advice(gaps):
+    """「量測建議」那幾行：雜訊太大、看不出還有沒有 Ic 的溫度要怎麼補量（v2.180.0，使用者 2026-12-28）。
+    只說每一條曲線最低的那個：確定它是 0，更高溫的就跟著確定了。"""
+    out = []
+    for n, by_T in ((gaps or {}).get(TIMES) or {}).items():
+        if not by_T:
+            continue
+        T, more = min(by_T), sorted(t for t in by_T if t > min(by_T))
+        k = _round_up(by_T[T])
+        how = f"同樣的設定平均 {k} 次（或每一點量久 {k} 倍）" if k else "只靠平均要幾十次以上：改用 lock-in 量 dV/dI，或把電流縮到低溫看得到轉折的那一段、量密一點"
+        out.append(f"{T:g} K 看不出 {n} 還有沒有 Ic（雜訊太大）→ 補量這個溫度，{how}"
+                   + (f"。確定是 0 的話，更高的 {'、'.join(f'{t:g}' for t in more)} K 不用再量" if more else ""))
     return out
 
 
@@ -98,7 +125,7 @@ def gap_note(gaps):
     """哪幾個溫度只看到一邊、沒有拿來算；哪幾個溫度雜訊太大、看不出還有沒有（沒有當作 0）。"""
     def say(d):
         return "；".join(f"{n} {'、'.join(f'{t:g}' for t in sorted(set(v)))} K" for n, v in d.items() if len(v))
-    gaps = dict(gaps or {})
+    gaps = {k: v for k, v in (gaps or {}).items() if k != TIMES}
     dark, txt = say(gaps.pop(DARK, {})), say(gaps)
     out = [f"只看到一邊、或中間漏掉的溫度沒有算 Ic（補 0 的話會只剩一半）：{txt}。在圖上把空心點拖到正確的位置就會算進去"] if txt else []
     if dark:

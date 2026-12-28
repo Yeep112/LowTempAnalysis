@@ -15,7 +15,7 @@ from ..core.registry import P, Result, _same_value, analysis
 from ..core.common import clean_sort
 from . import step_transitions as ST
 from ._common import parse_floats
-from ._ic_rules import RULES, apply as apply_rules, duplicate_note, gap_note, swept_side
+from ._ic_rules import RULES, apply as apply_rules, dark_advice, duplicate_note, gap_note, swept_side
 from .linearized import STORE as LIN_STORE
 
 NAMES = ["neg outer", "neg inner", "pos inner", "pos outer"]
@@ -246,6 +246,7 @@ def processed_new(data, p):
         if len(sided) < len(Ic):
             notes.append("Ic = 單邊（正側 − 負側，再除以 2）：照「Ic vs T 擬合」那一頁的設定")
     notes.append(gap_note(gaps))
+    data["todo"] = dark_advice(gaps)
     return Ts, Ic, [t for t in notes if t]
 
 
@@ -411,7 +412,7 @@ def page(fig, data, p):
     step = p["d2_offset"]
     lift = dict(key="item_offset", labels=[it.label for it in items], colors=[it.color for it in items], offsets=[k * step for k in range(len(items))], step=step, base=0.0,
                 raws=[V for _I, V in data["curves"]], run_ids=[it.run_id for it in items]) if a_iv is not None and len(items) > 1 else None
-    return Result(text="\n".join(out), cards=cards, doubt=doubt, actions=acts, curves=lift, export={
+    return Result(text="\n".join(out), cards=cards, doubt=doubt, actions=acts, curves=lift, advice=data.get("todo") or [], export={
         "transitions_raw": (["run_id", "T_K", *[f"{n} (mA)" for n in names]], [[it.run_id, it.T, *raw[k]] for k, it in enumerate(items)]),
         "transitions_Ic": (["T_K" if data["has_T"] else "run_id", *[f"Ic_{n}_mA" for n in Ic]], [[T, *[v[k] for v in Ic.values()]] for k, T in enumerate(Ts)])},
         hint="左右拖曳 IV 上的點、上下拖曳右上圖的點都可以改位置（「轉折點追蹤」跟著改）· 點一下再按方向鍵一格一格調 · 灰色空心點拖過去可以補 · 右鍵：刪除 / 恢復自動")

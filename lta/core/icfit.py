@@ -438,9 +438,45 @@ class IcFitter:
                    params={**dict(zip(names, popt)), **fixed},
                    errors={**dict(zip(names, perr)), **{n: 0.0 for n in fixed}},
                    fixed=set(fixed), R2=r_squared(c["y_fit"], fitted),
-                   RMSE=float(np.sqrt(np.mean((c["y_fit"] - fitted) ** 2))), at_bound=at_bound)
+                   RMSE=float(np.sqrt(np.mean((c["y_fit"] - fitted) ** 2))), at_bound=at_bound, free=dict(free))
         self.results[(stage, name, label)] = res
         return res
+
+    SPREAD = 9.0                # 「也說得過去」的模型：χ²/ν 在最好的那個的幾倍以內
+
+    def tc_error(self, name, res):
+        """這個 Tc 的 ± 該寫多少（v2.180.0）→ dict(err, fit, model, n_models, lo, hi) K；算不出來 → None。
+
+        曲線擬合自己給的 ± 假設「模型就是對的」，寫得太小：820 條已知答案的 Ic(T)，真的 Tc 只有 47% 在 ±1 倍、66% 在 ±2 倍以內。
+        這裡再加上：① 換一個也說得過去的模型，Tc 差多少；② Tc 貼在「第一個 Ic = 0 的溫度」上時，放開之後跑到哪裡；
+        ③ 只有三、四個溫度時，夾住的那一段寬度的 0.2 倍。加完是 72%、89%（同一批曲線）。只有 ② 要多擬合一次（約 5 ms）。"""
+        key = (name, res["label"])
+        box = self.__dict__.setdefault("_tc_err", {})
+        if key in box:
+            return box[key]
+        c, tc = self.curves[name], float(res["params"]["Tc"])
+        n, yy = len(c["T_fit"]), float(np.sum((c["y_fit"] - np.mean(c["y_fit"])) ** 2))
+        size = lambda r: (r["RMSE"] ** 2 * n + 1e-4 * yy) / max(n - sum(k not in r["fixed"] for k in r["params"]), 1)      # noqa: E731
+        near = [r for r in self.results.values() if r["curve"] == name and "Tc" in r["params"] and "Tc" not in r["fixed"]
+                and n >= sum(k not in r["fixed"] for k in r["params"]) and not r["label"].startswith("Shared")]
+        best = min((size(r) for r in near), default=0.0)
+        seen = [float(r["params"]["Tc"]) for r in near if size(r) <= self.SPREAD * best] or [tc]
+        fit, off = res["errors"].get("Tc", np.nan), 0.0
+        fit = float(fit) if np.isfinite(fit) else 0.0
+        if "Tc" in res["at_bound"] and res.get("free"):
+            free = dict(res["free"], Tc=(tc, c["Tc_lo"], max(20.0, 3 * tc)))
+            keep = list(self.notes)
+            r = self.fit("_", name, res["label"], res["func"], free, {k: res["params"][k] for k in res["fixed"]})
+            self.results.pop(("_", name, res["label"]), None)
+            self.notes = keep
+            if r is not None:
+                off = abs(r["params"]["Tc"] - tc)
+                seen.append(float(r["params"]["Tc"]))
+        few = 0.2 * (c["Tc_hi"] - c["Tc_lo"] if np.isfinite(c["Tc_hi"]) else 0.1 * c["Tc_lo"]) if n <= 4 else 0.0
+        model = float(np.sqrt(np.mean((np.array(seen + [tc]) - tc) ** 2) + off ** 2 + few ** 2))
+        err = float(np.hypot(fit, model))
+        box[key] = dict(err=err, fit=fit, model=model, n_models=len(seen), lo=min(seen + [tc]), hi=max(seen + [tc])) if err > 0 else None
+        return box[key]
 
     def _tc0(self, lo, hi):
         return 0.5 * (lo + min(hi, lo + 1))

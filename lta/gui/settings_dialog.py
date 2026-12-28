@@ -14,7 +14,7 @@ import sys
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser
 
-from . import theme as T
+from . import icons as IC, theme as T
 from .widgets import ScrollFrame, Tooltip, Flow, WrapCheck
 from . import style as ST
 from .colors import THEME_PRESETS, DEFAULT_CYCLE, SWATCHES, LOOK_BASE, parse_color, describe_base
@@ -59,7 +59,7 @@ class SettingsDialog:
         bf.pack(side="bottom", fill="x", padx=10, pady=(4, 10))
         sr = tk.Frame(win, bg=T.BG)                  # v2.107.0：找設定（打「圖例」「字型」→ 跳到那一頁、那一項）
         sr.pack(side="top", fill="x", padx=10, pady=(8, 0))
-        tk.Label(sr, text="⌕ 找設定", bg=T.BG, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        IC.lead(tk.Label(sr, bg=T.BG, fg=T.MUTED, font=T.font(9)), "search", "⌕", "找設定").pack(side="left")
         self.find_var = tk.StringVar()
         self.find_entry = ttk.Entry(sr, textvariable=self.find_var, width=22)
         self.find_entry.pack(side="left", padx=6)

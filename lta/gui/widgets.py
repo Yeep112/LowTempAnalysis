@@ -106,6 +106,22 @@ def install_wide_combo(root):
         return False
 
 
+def _align_heads(event):
+    """表格第一次出現時：欄位標題跟著那一欄靠左、靠右（v2.180.0：以前標題一律置中，數字靠右，標題和數字對不起來）。自己指定過的不動。"""
+    tr = event.widget
+    try:
+        for c in tr["columns"]:
+            side = str(tr.column(c, "anchor"))
+            if side in ("w", "e") and str(tr.heading(c, "anchor")) == "center":
+                tr.heading(c, anchor=side)
+    except (tk.TclError, AttributeError):
+        pass                                             # 用文字路徑找不到的元件（Tk 內部自己建的）
+
+
+def install_heads(root):
+    root.bind_class("Treeview", "<Map>", _align_heads, add="+")
+
+
 def empty_note(tree, text):
     """清單是空的時候，在中間寫一句「為什麼是空的、要怎麼做」（v2.166.0；以前是一整片白，不知道是壞掉還是還沒有）。有東西就收起來。每次重填完叫一次。"""
     lab = getattr(tree, "_lta_empty", None)

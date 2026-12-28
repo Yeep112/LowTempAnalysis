@@ -14,7 +14,7 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from . import theme as T
+from . import icons as IC, theme as T
 from .widgets import Tooltip, empty_note, one_line
 
 MAX_FAVS = 30
@@ -124,7 +124,7 @@ class DbPicker:
         Tooltip(self.tab_btns["nb"], "量測用的 notebook：打開資料庫時，會記住放在同一個資料夾的量測 notebook（最多 10 個）；只記位置，不改、不執行")
         top = tk.Frame(win, bg=T.CARD)
         top.pack(fill="x", padx=pad, pady=(T.px(8), T.px(6)))
-        tk.Label(top, text="⌕", bg=T.CARD, fg=T.MUTED, font=T.font(10)).pack(side="left")
+        IC.lead(tk.Label(top, bg=T.CARD, fg=T.MUTED, font=T.font(10)), "search", "⌕").pack(side="left")
         self.q = tk.StringVar()
         self.entry = ttk.Entry(top, textvariable=self.q)
         self.entry.pack(side="left", fill="x", expand=True, padx=(4, 0))

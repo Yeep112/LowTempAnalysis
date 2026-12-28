@@ -7,7 +7,7 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
-from . import theme as T
+from . import icons as IC, theme as T
 from .widgets import Tooltip
 from ..core import snapshot as SNP
 
@@ -47,7 +47,7 @@ class SnapshotWindow:
                  anchor="w").pack(fill="x")
         bar = tk.Frame(top, bg=T.CARD)
         bar.pack(fill="x", pady=(6, 0))
-        tk.Label(bar, text="⌕", bg=T.CARD, fg=T.MUTED).pack(side="left")
+        IC.lead(tk.Label(bar, bg=T.CARD, fg=T.MUTED), "search", "⌕").pack(side="left")
         self.q = tk.StringVar()
         self.entry = ttk.Entry(bar, textvariable=self.q, width=28)
         self.entry.pack(side="left", padx=(4, 8))

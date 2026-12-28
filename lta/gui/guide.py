@@ -596,7 +596,7 @@ def action_map(app):
             "align": lambda: (app._toggle_work("proc", True), app._press_proc("offset")), "out": lambda: app._toggle_work("out", True),
             "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
-            "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]),
+            "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]), "relabel": lambda: app.edit_run_labels(),
             "datefilter": app.date_menu,
             "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),

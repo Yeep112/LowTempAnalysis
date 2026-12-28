@@ -494,6 +494,12 @@ def _(p):
     p.l(19.6, 12, 4.6, 12).l(10.4, 6, 4.4, 12, 10.4, 18)
 
 
+@icon("pan")
+def _(p):
+    p.l(12, 3.4, 12, 20.6).l(3.4, 12, 20.6, 12)
+    p.l(9.2, 6, 12, 3.2, 14.8, 6).l(9.2, 18, 12, 20.8, 14.8, 18).l(6, 9.2, 3.2, 12, 6, 14.8).l(18, 9.2, 20.8, 12, 18, 14.8)
+
+
 @icon("forward")
 def _(p):
     p.l(4.4, 12, 19.4, 12).l(13.6, 6, 19.6, 12, 13.6, 18)
@@ -782,6 +788,17 @@ def badge(master, name, box=34, size=22, color="#000000", fill="#ffffff", back="
         return None
 
 
+def lead(label, name, glyph, text="", size=14, color=None):
+    """標籤前面放一個小圖示（搜尋框旁邊的放大鏡…）；關掉自己畫的圖示 → 照舊用字型的符號。"""
+    img = image(label, name, size, color or T.MUTED) if on() else None
+    label._lta_img = img
+    if img is None:
+        label.configure(text=f"{glyph} {text}".strip())
+    else:
+        label.configure(image=img, text=(" " + text) if text else "", compound="left" if text else "none")
+    return label
+
+
 def put(label, name, text, **kw):
     """標籤上放圖示；沒有自己畫的（或關掉了）→ 放文字符號。image / badge 的參數用 kw 給。"""
     img = None
@@ -812,7 +829,7 @@ def feature(category, title):
 # 文字開頭的符號 → 圖示（按鈕、選單的字不用改，掛在 monoicons 同一個地方換）
 GLYPH = {
     "🧪": "process", "⌫": "eraser", "⬆": "export", "🎨": "palette", "▦": "grid", "⚙": "settings", "🎚": "colorbar", "✂": "cut", "⧉": "copy",
-    "⛶": "focus", "🔍": "search", "🔎": "search", "▤": "open", "📘": "help", "⟳": "refresh", "🔰": "mode", "🧰": "mode", "⬇": "save", "⇩": "table",
+    "⛶": "focus", "🔍": "search", "🔎": "search", "⌕": "search", "▤": "open", "📘": "help", "⟳": "refresh", "🔰": "mode", "🧰": "mode", "⬇": "save", "⇩": "table",
     "📌": "pin", "📝": "note", "🗂": "history", "⊞": "table", "📈": "trend", "📊": "template", "🌡": "thermo", "🧺": "slides", "📄": "paper",
     "🌐": "web", "📜": "code", "🧾": "doc", "✎": "label", "🌙": "moon", "ⓘ": "info", "📤": "send", "⭐": "star", "☆": "star", "🏷": "tag", "📅": "calendar",
     "▷": "play", "▶": "play", "↗": "popout", "☰": "list", "🔬": "measure", "💡": "bulb", "📋": "copy", "❔": "help", "⌨": "table", "📓": "doc",
