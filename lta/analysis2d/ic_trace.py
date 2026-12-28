@@ -387,6 +387,36 @@ def find_sets(info, runs, by="T", most=16, far=40):
     return sorted(out[:most], key=lambda q: q[0] if by == "T" else tuple(-1e9 if x is None else x for x in q[0]))
 
 
+def lone_temps(info, runs, most=8):
+    """同一組接點、同一段磁場、同一個閘極，只量了一種電流的溫度 → [(溫度, run, 缺 "I⁺"／"I⁻", 另一邊還在量的 run 或 None)]，照溫度排（v2.189.0）。
+    另一邊有量、但磁場範圍還沒到（從同一頭開始）→ 還在量。"""
+    from ..core.devices import wiring
+    me = _scan(info)
+    if me is None:
+        return []
+    have = [t for t, _ids in find_sets(info, runs, "T", most=64)]
+    pins, span, mine = wiring(info.exp_name)[1], max(me[3] - me[2], 1e-12), gates(info)
+    full, short = [], []
+    for r in runs:
+        if not r.is_2d or r.condition != info.condition or r.T_K is None or any(near_T(r.T_K, t) for t in have):
+            continue
+        q = _scan(r)
+        if q is None or q[0] == 0 or gates(r) != mine or (pins and wiring(r.exp_name)[1] not in (pins, frozenset())):
+            continue
+        ends = abs(q[2] - me[2]) <= 0.1 * span, abs(q[3] - me[3]) <= 0.1 * span
+        if all(ends):
+            full.append((r, q[0]))
+        elif any(ends) and me[2] - 0.1 * span <= q[2] and q[3] <= me[3] + 0.1 * span:
+            short.append((r, q[0]))
+    out = []
+    for r, side in sorted(full, key=lambda q: -q[0].run_id):
+        if any(near_T(r.T_K, t[0]) for t in out) or any(o is not r and s == -side and near_T(o.T_K, r.T_K) for o, s in full):
+            continue
+        busy = max((o.run_id for o, s in short if s == -side and near_T(o.T_K, r.T_K)), default=None)
+        out.append((r.T_K, r.run_id, "I⁻" if side > 0 else "I⁺", busy))
+    return sorted(out, key=lambda q: q[0])[:most]
+
+
 def _sets(app, by):
     infos = app._selected_infos()
     return find_sets(infos[0], app.all_runs, by) if infos else []

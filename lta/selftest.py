@@ -7938,13 +7938,21 @@ def check_jumps_v2187():
         ok = [any(abs(g[0] - x) <= 1.1 * (B[1] - B[0]) and abs(g[1] - d) < 0.25 * abs(d) for g in got) for x, d in zip(at, size)]
         hit, miss = hit + sum(ok), miss + 3 - sum(ok) + max(len(got) - 3, 0)
     assert miss <= 6, (hit, miss)
+    # v2.189.0：跳在很陡的坡上的也要找得到（零磁場附近 Ic 變最快；以前一格 0.15 mT 時漏四成），而且中心差一點不能說成對不上
+    steep = 0
+    for _k in range(80):
+        B, x = np.linspace(-15e-3, 15e-3, 201), rng.uniform(-3e-3, -1e-3)
+        y = 5.5e-4 * np.maximum(np.where(B < -5e-3, np.exp(-((B + 5e-3) / 8e-3) ** 2), np.exp(-np.abs((B + 5e-3) / 5e-3) ** 2.6)), 0.23)
+        d = float(rng.choice([-1, 1]) * rng.uniform(5e-5, 9e-5))
+        steep += any(abs(g[0] - x) <= 2.4e-4 and g[1] * d > 0 for g in J.find(B, np.round((y + np.where(B > x, d, 0) + rng.normal(0, 1.5e-6, 201)) / step) * step, step))
+    assert steep >= 62, f"陡坡上的跳點只找到 {steep} / 80"
     c, says = -0.4e-3, {"same": [], "apart": []}
     for _k in range(150):
         up = [(x, float(rng.choice([-1, 1]) * rng.uniform(3e-5, 1e-4))) for x in np.sort(rng.uniform(-14e-3, 14e-3, 6))]
         for kind, down in (("same", [(2 * c - x + rng.normal(0, 3e-4), -d * rng.uniform(0.6, 1.4)) for x, d in up]),
                            ("apart", [(x, float(rng.choice([-1, 1]) * 6e-5)) for x in np.sort(rng.uniform(-14e-3, 14e-3, 7))])):
-            says[kind].append(J.mirrored(up, down, c, -15e-3, 15e-3, 0.05e-3)["kind"])
-    assert says["same"].count("same") >= 145 and says["apart"].count("same") <= 2 and says["apart"].count("apart") >= 125, {k: (v.count("same"), v.count("apart")) for k, v in says.items()}
+            says[kind].append(J.mirrored(up, down, c + (5e-4 if _k % 2 else 0.0), -15e-3, 15e-3, 0.05e-3)["kind"])
+    assert says["same"].count("same") >= 145 and says["apart"].count("same") <= 2 and says["apart"].count("apart") >= 90 and "apart" not in says["same"], {k: (v.count("same"), v.count("apart")) for k, v in says.items()}
     assert J.mirrored([(1e-3, 5e-5)], [(-1.8e-3, -5e-5)], c, -15e-3, 15e-3, 1e-4)["kind"] == "?", "一對說不出來（中心本來就是疊出來的）"
     # 整頁：編的兩張，I⁺ 的跳點照著反過來種在 I⁻
     a = next(x for lst in load_analyses().values() for x in lst if x.name == D.NAME)
@@ -7971,7 +7979,7 @@ def check_jumps_v2187():
     a.func(fig, its, dict(defaults_for(a, its), jde_jump=False))
     assert not fig.axes[1].patches and "I⁺ 的跳點" not in [t.get_text() for t in fig.axes[1].get_legend().get_texts()], "關得掉"
     r = a.func(Figure(figsize=(8, 8)), maps([]), defaults_for(a, its))
-    assert "跳點" not in r.text and "jumps" not in r.export and r.hide_aux == ("jde_norm",), r.text
+    assert "跳點" not in r.text and "jumps" not in r.export and r.hide_aux == ("jde_norm", "jde_T", "jde_jT", "jde_strict"), r.text
     # 清單的「偏移」：正負本來就差一點、又有跳點的一對，也要算得出中心，差多少寫進誤差（以前只寫「只有 I⁺」）
     from .analysis2d import field_shift as FS
     two = maps(hops)                                                        # 上面種的跳點加起來不是 0：I⁺ 整條比 I⁻ 大 30 µA 左右
@@ -7988,7 +7996,7 @@ def check_jumps_v2187():
     raw = [x[3] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]] if "dI = " in r.export["dI_vs_B"][0][3] else [x[4] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]]
     want = np.array([np.nan if v == "" else v for v in raw], float)
     have = np.array([np.nan if x[1] == "" else x[1] for x in rows], float)
-    assert len(head) == 4 and np.nanmax(np.abs(have - want / D.crest(want))) < 1e-9 and r.hide_aux == ()
+    assert len(head) == 4 and np.nanmax(np.abs(have - want / D.crest(want))) < 1e-9 and r.hide_aux == ("jde_strict",)
     return f"沒有跳點的 240 條只有 {wrong} 條誤判；種進去的 240 個漏 {miss} 個；對稱 {says['same'].count('same')}/150、亂跳說成對稱 {says['apart'].count('same')}/150；ΔI 高的那一段對"
 
 
@@ -8074,6 +8082,114 @@ def check_rescan_v2188():
     r = d.func(Figure(figsize=(8, 8)), [pair[0], half], defaults_for(d, its))
     assert r.text.startswith("⚠ 兩張的磁場範圍不一樣：run 70 量到 −10 ~ 10 mT、run 72 量到 −10 ~ 1 mT") and "ΔI 最大" in r.doubt, r.text[:300]
     return f"同樣的地方 {count['stay'].count('stay')}/240、亂放說成同樣 {count['random'].count('stay')}/240；五種情形、只重掃一小段、負電流都對"
+
+
+def check_strict_v2189():
+    """v2.189.0（使用者 2026-12-28 貼回建議 4）：往上、往下掃的正負四張照時間反轉直接比。編的樣品：四張各有自己的磁滯狀態、跳點、磁鐵剩磁，
+    只有「有二極體效應」的那幾組 I⁺ 才多一個固定的比例。沒有的一次都不能說有；外面固定的磁場要認得出來、移多少要對；差多少要對；四張不相干的不能說有。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _strict as X, diode as D
+    from .core.registry import defaults_for, load_analyses
+    rng, step, noise = np.random.default_rng(11), 4e-6, 1.5e-6
+
+    def bumps():
+        c, a = rng.uniform(-14e-3, 14e-3, 5), rng.uniform(-2.5e-5, 2.5e-5, 5)
+        return lambda B: sum(y * np.exp(-((B - x) / 2.5e-3) ** 2) for x, y in zip(c, a))
+
+    def four(k=0.0, out=0.0, left=3e-4, n=301):
+        """k = I⁺ 多幾成（真的二極體效應）；out = 外面固定的磁場；left = 磁鐵的剩磁（往上、往下掃相反）。→ (讀值, I⁺↑, |I⁻|↑, I⁺↓, |I⁻|↓)"""
+        at = rng.uniform(-13e-3, 13e-3, 4)
+        ds = rng.choice([-1, 1], 4) * rng.uniform(3e-5, 8e-5, 4)
+        one, two = (bumps(), at), (bumps(), at + rng.uniform(-6e-4, 6e-4, 4))      # 兩種歷史：各自的形狀、跳點
+        dome = lambda B: 5.5e-4 * np.maximum(np.where(B < -5e-3, np.exp(-((B + 5e-3) / 8e-3) ** 2), np.exp(-np.abs((B + 5e-3) / 6e-3) ** 2.4)), 0.2)      # noqa: E731
+        real = lambda B, s: dome(B) + s[0](B) + sum(np.where(B > x, d, 0.0) for x, d in zip(s[1], ds))      # noqa: E731
+        read = lambda y: np.maximum(np.round((y + rng.normal(0, noise, n)) / step) * step, 0.0)      # noqa: E731
+        b = np.linspace(-15e-3, 15e-3, n)
+        return b, read((1 + k) * real(b + left + out, one)), read(real(-(b + left + out), two)), read((1 + k) * real(b - left + out, two)), read(real(-(b - left + out), one))
+
+    def go(q):
+        b, pu, nu, pd, nd = q
+        return X.compare((b, pu, b, nd), (b, pd, b, nu), step, 2e-6)
+    none = [go(four(left=x)) for x in rng.uniform(-8e-4, 8e-4, 60)]
+    away = [(o, go(four(out=o))) for o in rng.choice([-1, 1], 40) * rng.uniform(2.5e-4, 1e-3, 40)]
+    have = [(k, go(four(k=k))) for k in rng.choice([-1, 1], 60) * rng.uniform(0.04, 0.1, 60)]
+    mixed = [go((b, pu, nu, q[3], q[4])) for b, pu, nu, _a, _b in (four() for _k in range(30)) for q in [four()]]
+    assert all(r["kind"] == "none" for r in none), [r["kind"] for r in none]
+    assert all(r["kind"] == "shift" and abs(r["c"] + o) < 1.2e-4 for o, r in away), [(o, r["kind"], r["c"]) for o, r in away if r["kind"] != "shift" or abs(r["c"] + o) >= 1.2e-4]
+    found = [(k, r) for k, r in have if r["kind"] == "real"]
+    assert len(found) >= 52 and all(r["mean"] * k > 0 and abs(200 * r["part"] / (100 * k) - 1) < 0.5 for k, r in found), (len(found), [(k, r["part"]) for k, r in found if abs(2 * r["part"] / k - 1) >= 0.5])
+    assert sum(r["kind"] == "real" for r in mixed) <= 2, [r["kind"] for r in mixed]
+
+    # 整頁：四張選起來（同一個溫度往上、往下各一對）
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == D.NAME)
+
+    def maps(k=0.0, out=0.0, T=1.6, run=80):
+        its = []
+        for n_, (up, side) in enumerate(((True, 1), (True, -1), (False, 1), (False, -1))):
+            it = _shift_map(rng, run + n_, side, out + (-3e-4 if up else 3e-4), n=201, T=T, up=up, top=3.4e-4 * (1 + (k if side > 0 else 0)))[0]      # out：讀值要在這裡才是真的零磁場
+            its.append(_plant(it, [((x + (out if side > 0 else -out)) * 1.0, d) for x, d in ()]))
+        return its
+    said = {}
+    for what, kw in dict(none={}, shift=dict(out=5e-4), real=dict(k=0.1)).items():
+        fig = Figure(figsize=(8, 9))
+        its = maps(**kw)
+        r = a.func(fig, its, dict(defaults_for(a, its), jde_strict=True))
+        said[what] = r.text.splitlines()[0]
+        assert "strict_check" in r.export and any("嚴格檢查" in ax.get_title() and getattr(ax, "_lta_extra", False) for ax in fig.axes) and "jde_strict" not in r.hide_aux, (what, r.text[:400])
+    assert "看不出來：四張反過來都對得上" in said["none"] and "整張移 0.5 mT 就都對得上" in said["shift"] and "有。I⁺ 平均比 I⁻ 的大小大" in said["real"] and "run 80、81" in r.text.splitlines()[1], said
+    two = maps()[:2]
+    r = a.func(Figure(figsize=(8, 8)), two, dict(defaults_for(a, two), jde_strict=True))
+    assert "時間反轉" not in r.text and "strict_check" not in r.export, "只有兩張不能說"
+    return f"沒有的 60 組、移一點的 40 組全對；有 4 ~ 10 % 的 60 組找到 {len(found)} 組，大小對；不相干的四張 30 組說有的 {sum(r['kind'] == 'real' for r in mixed)} 組"
+
+
+def check_heat_v2189():
+    """v2.189.0（使用者 2026-12-28 貼回建議 1～3）：JDE 對溫度的兩張圖、一個溫度一列的表；跳點跨溫度接起來、固定還是移動；三個溫度以上只畫線；只量了一種電流的溫度列得出來。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _jumps as J, diode as D, ic_trace as T
+    from .core.registry import defaults_for, load_analyses
+    from .gui import pairbar as PB
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == D.NAME)
+    rng = np.random.default_rng(6)
+    temps, its = (1.6, 1.8, 2.0, 2.4), []
+    for k, t in enumerate(temps):
+        hops = [(-7.5e-3, 5e-5), (5.5e-3 - 1.2e-3 * (t - 1.6), 4e-5)]        # 一個固定、一個升溫往中心靠 1.2 mT/K
+        for side in (1, -1):
+            it = _shift_map(rng, 100 + 2 * k + (side < 0), side, 0.0, n=201, T=t, top=3.4e-4 * (1 - 0.25 * (t - 1.6)))[0]
+            its.append(_plant(it, [(x * side, d * side) for x, d in hops]))
+    fig = Figure(figsize=(8, 12))
+    r = a.func(fig, its, dict(defaults_for(a, its), jde_T=True, jde_jT=True))
+    head, rows = r.export["dI_by_T"]
+    assert list(r.export)[:2] == ["dI_by_set", "dI_by_T"] and len(rows) == 4 and [round(x[0], 2) for x in rows] == list(temps) and all(h.isascii() for h in head) and all(len(x) == len(head) for x in rows), head
+    ax_ = {ax.get_title(): ax for ax in fig.axes}
+    hot = next(ax for t, ax in ax_.items() if t.startswith("對溫度"))
+    lines = {ln.get_label(): np.array(ln.get_ydata(), float) for ln in hot.get_lines()}
+    assert np.allclose(lines["ΔI 最大"], [x[head.index("dI max (uA)")] for x in rows]) and np.all(np.diff(lines["ΔI 最大"]) < 0), lines
+    assert np.allclose(lines["I⁺ + I⁻ 差最多"], [max(abs(x[head.index("I+ + I- highest (uA)")]), abs(x[head.index("I+ + I- lowest (uA)")])) for x in rows])
+    hop = next(ax for t, ax in ax_.items() if t.startswith("跳點在哪個磁場"))
+    assert all(getattr(x, "_lta_extra", False) for x in (hot, hop)) and sum(len(ln.get_xdata()) for ln in hop.get_lines() if ln.get_linestyle() == "None") == sum(x[-1] + x[-2] for x in rows), "每個跳點都在圖上"
+    assert "三個溫度以上都找得到的有 4 個" in r.text and "2 個固定在同一個磁場" in r.text and "2 個升溫往中心靠" in r.text, r.text[-1800:]
+    first = fig.axes[0].get_lines()
+    assert sum(len(ln.get_markevery() or []) for ln in first if len(ln.get_xdata()) > 50) <= 3 and all(ln.get_markevery() is not None for ln in first if len(ln.get_xdata()) > 50), "三個溫度以上只畫線"
+    f2 = Figure(figsize=(8, 8))
+    r2 = a.func(f2, its[:4], dict(defaults_for(a, its[:4]), jde_jT=True))
+    assert "只有兩個溫度，看不出趨勢" in r2.text and all(ln.get_markevery() is None for ln in f2.axes[0].get_lines()), "兩個溫度照舊有點"
+    assert J.follow([(1.0, [(1e-3, 5e-5), (4e-3, -5e-5)]), (2.0, [(1.2e-3, 6e-5)]), (3.0, [(1.3e-3, 5e-5), (4e-3, -5e-5)])], 5e-4) == [[(1.0, 1e-3, 5e-5), (2.0, 1.2e-3, 6e-5), (3.0, 1.3e-3, 5e-5)], [(1.0, 4e-3, -5e-5)], [(3.0, 4e-3, -5e-5)]]
+
+    # 溫度那一列：只量了一種電流的
+    def info(run, t, side, hi=15e-3, pins="I+_1, V+_2, V-_3, I-_4"):
+        q = {"y_field": (-15e-3, hi, (-15e-3, hi)), "appl_current": (min(0.0, side * 8e-4), max(0.0, side * 8e-4))}
+        return type("I", (), dict(exp_name=f"IV vs By_{pins}", run_id=run, T_K=t, ranges=q, is_2d=True, condition="field"))()
+    runs = [info(1, 1.6, 1), info(2, 1.6, -1), info(3, 1.8, 1), info(4, 2.0, 1), info(5, 2.0, -1, hi=-3e-3), info(6, 2.4, -1), info(7, 2.4, -1), info(8, 2.8, 1, pins="I+_5, V+_6, V-_7, I-_8")]
+    assert T.lone_temps(runs[0], runs) == [(1.8, 3, "I⁻", None), (2.0, 4, "I⁻", 5), (2.4, 7, "I⁺", None)], T.lone_temps(runs[0], runs)
+
+    class App:
+        all_runs = runs
+
+        def _selected_infos(self):
+            return runs[:2]
+    assert [q[:2] for q in PB.lacking(App())] == [(1.8, 3), (2.0, 4), (2.4, 7)] and [q[1] for q in PB.sets(App())] == [(1, 2)]
+    return "四個溫度：表和圖的數字一樣、固定的和往中心靠的跳點分得出來；三個溫度以上只畫線；缺一張、還沒量完的列得出來"
 
 
 def check_pairbar_v2186():
@@ -20783,6 +20899,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("重複量：照冷凍機 log 分第幾次降溫（log 的內容不外流）、很多筆 run 縮成一段（v2.183）", check_cooldown_log_v2183)
     rep.check("比較磁場圖：中間有沒有重新降溫（log 的內容不外流；v2.184）", check_between_maps_v2184)
     rep.check("Ic 的跳點：ΔI 高一截是不是兩頭跳出來的、正負對不對稱（已知答案；v2.187）", check_jumps_v2187)
+    rep.check("零磁場也有的二極體效應：往上、往下掃四張照時間反轉比（已知答案；v2.189）", check_strict_v2189)
+    rep.check("JDE 對溫度、跳點跟不跟著溫度移、還缺一張的溫度（已知答案；v2.189）", check_heat_v2189)
     rep.check("重掃的兩張：跳點有沒有跳在同樣的磁場（已知答案；v2.188）", check_rescan_v2188)
     rep.check("好幾個溫度的 ΔI：直接選溫度、一個溫度三欄（已知答案；v2.186）", check_pairbar_v2186)
     rep.check("每張 2D 磁場圖的偏移：正負反過來疊、和以前的比、範圍太小不給數字（已知答案；v2.185）", check_field_shift_v2185)

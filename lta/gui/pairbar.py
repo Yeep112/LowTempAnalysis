@@ -16,7 +16,7 @@ from .widgets import Flow, Pill, Tooltip
 
 VIEWS = {D.NAME: (("ΔI = I⁺ − I⁻", 1), ("I⁺ + I⁻", 2), ("Ic", 0), ("全部", None))}      # 圖上由上到下第幾張
 PAGES = (D.NAME, T2.NAME)
-BASE, EXTRA = 3, ("jde_eta", "jde_norm")      # 前面固定三張，後面照這個順序是「輔助」加畫的（和 diode.py 排的一樣）
+BASE = 3                 # 前面固定三張，後面是「輔助」加畫的和圓頂距離
 
 
 def build(app, parent):
@@ -45,6 +45,12 @@ def sets(app):
         if i.T_K is not None and not any(near_T(i.T_K, t) for t, _ids, _s in out):
             out.append((i.T_K, tuple(sorted(j.run_id for j in infos if j.T_K is not None and near_T(j.T_K, i.T_K))), "on"))
     return sorted(out, key=lambda q: q[0])
+
+
+def lacking(app):
+    """只量了一種電流的溫度 → [(溫度, run, 缺哪一邊, 另一邊還在量的 run 或 None)]（v2.189.0：以前完全不列，看起來像沒量過）。"""
+    infos = [i for i in app._selected_infos() if i.is_2d and T2._scan(i) is not None]
+    return T2.lone_temps(infos[0], app.all_runs) if infos else []
 
 
 def toggle(app, temp, ids, state):
@@ -81,19 +87,14 @@ def view(app):
     return None if not hid else left[0] if len(left) == 1 else -1
 
 
-def _hide(app, k):
-    """只看前三張的第 k 張時要藏哪幾張：另外兩張、加畫的後面那一張（圓頂距離）；自己按了加畫的要看得到（v2.187.0）。"""
-    on = sum(bool(v) for q, v in app.aux_params() if q.key in EXTRA)
-    return [j for j in range(8) if j != k and not BASE <= j < BASE + on]
-
-
-def aux_changed(app):
-    """開／關了「輔助」：第幾張跟著變，只看一張的時候重新算要藏哪幾張。"""
-    a = app.current.get(app.category)
-    k = view(app) if a is not None and a.name in VIEWS else None
-    if k is not None and k >= 0:
-        app._view["panels_hidden"] = dict(app._view.get("panels_hidden") or {}, **{a.store_key: _hide(app, k)})
-        app._save_per_run()
+def only_view(app, a, hidden):
+    """「看哪張」只看前三張的一張時，實際要藏哪幾張：自己按「輔助」加畫的（圖上標了 _lta_extra）要看得到，其他的都藏。
+    看畫好的圖再決定，不記第幾張：加畫的會跟著溫度有幾個出現、不見（v2.189.0；以前記第幾張，換了選取會藏錯）。手動在「多張圖」打勾的照原樣。"""
+    left = {0, 1, 2} - set(hidden)
+    if a is None or a.name not in VIEWS or len(left) != 1 or max(hidden) < 7 or app.fig is None:
+        return hidden
+    from . import panels as PN
+    return [j for j, g in enumerate(PN.groups(app.fig)) if j not in left and not getattr(g["main"], "_lta_extra", False)]
 
 
 def show_only(app, k):
@@ -103,7 +104,7 @@ def show_only(app, k):
     if k is None:
         d.pop(a.store_key, None)
     else:
-        d[a.store_key] = _hide(app, k)
+        d[a.store_key] = [j for j in range(12) if j != k]                     # 後面加畫的要不要藏，畫好再看（only_view）
     app._view["panels_hidden"] = d
     app._save_per_run()
     app.plot()
@@ -116,17 +117,18 @@ def refresh(app):
         return
     a = app.current.get(app.category) if app.category == "2D" else None
     got = sets(app) if a is not None and a.name in PAGES and app.db else []
+    miss = lacking(app) if got else []
     views = VIEWS.get(a.name, ()) if a is not None and got else ()
-    if len(got) < 2 and not (views and got and got[0][2] == "on"):
+    if len(got) + len(miss) < 2 and not (views and got and got[0][2] == "on"):
         if bar.winfo_manager():
             bar.pack_forget()
         app._pair_sig = None
         return
     cur = view(app) if views else None
-    sig = (a.name, tuple(got), cur, T.CARD, T.PX, T.ACCENTS["2D"]["main"])
+    sig = (a.name, tuple(got), tuple(miss), cur, T.CARD, T.PX, T.ACCENTS["2D"]["main"])
     if sig != app._pair_sig:
         app._pair_sig = sig
-        _fill(app, bar, got, views, cur)
+        _fill(app, bar, got, views, cur, miss)
     if not bar.winfo_manager():
         bar.pack(fill="x", pady=(T.px(2), T.px(4)), before=app.param_scroll)
         app._drop_first_hint()
@@ -143,7 +145,7 @@ def _chip(row, text, on, tip, cmd, half=False):
     return lab
 
 
-def _fill(app, bar, got, views, cur):
+def _fill(app, bar, got, views, cur, miss=()):
     for row in bar.rows:
         row.clear()
         row.pack_forget()
@@ -154,13 +156,19 @@ def _fill(app, bar, got, views, cur):
         lab = tk.Label(row.group(), text=text, bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
         lab.pack(side="left")
         Tooltip(lab, tip)
-    if len(got) > 1:
+    if len(got) + len(miss) > 1:
         head(bar.rows[0], "溫度", "一個溫度 = 正、負電流兩張（軟體自己配：同一組接點、同一段磁場）。點一下疊上去，再點一下拿掉")
         for temp, ids, state in got:
             runs = "/".join(map(str, ids))
             app._pair_chips[ids] = _chip(bar.rows[0], f"{'✓' if state == 'on' else '＋'} {temp:.3g} K　{runs}", state == "on",
                                          f"{temp:.3g} K：run {'、'.join(map(str, ids))}\n" + ("點一下拿掉" if state == "on" else "只選了一張，點一下補上另一張" if state else "點一下疊上去"),
                                          lambda t=temp, i=ids, s=state: toggle(app, t, i, s), half=state == "half")
+        for temp, run, side, busy in miss:                                   # 灰的：點了不會疊，只說缺哪一張
+            what = f"缺 {side}" if busy is None else f"{side} 還沒量完"
+            say = f"{temp:.3g} K 只有 {'I⁻' if side == 'I⁺' else 'I⁺'}（run {run}），" + (f"缺 {side}：同一段磁場再量一張才能算 ΔI" if busy is None else f"{side}（run {busy}）的磁場範圍還不一樣：量完就會自己配起來")
+            lab = _chip(bar.rows[0], f"{temp:.3g} K　{what}", False, say, lambda t=say: app.status(t, "info"))
+            lab.configure(fg=T.MUTED)
+            app._pair_chips["lack", run] = lab
         if any(s != "on" for _t, _i, s in got):
             app._pair_chips["all"] = _chip(bar.rows[0], "全部疊上來", False, f"{len(got)} 個溫度都疊上來", lambda: pick_all(app))
     if views:

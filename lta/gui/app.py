@@ -3813,7 +3813,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         a = a or self.current.get(self.category)
         if a is None:
             return []
-        out = [int(k) for k in ((self._view.get("panels_hidden") or {}).get(a.store_key) or [])]
+        out = pairbar.only_view(self, a, [int(k) for k in ((self._view.get("panels_hidden") or {}).get(a.store_key) or [])])
         runs = (self._view.get("panels_hidden_runs") or {}).get(a.store_key)
         if runs:                                         # 一筆一張的圖：記的是哪一筆 run，換了選取也不會藏到別筆（v2.130.0）
             from . import panels as PN
@@ -13816,7 +13816,6 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         new = (not cur) if on is None else bool(on)
         if new != cur:
             self.set_params({key: new}, f"輔助：{self._aux_label(q)} {'開' if new else '關'}（Ctrl+Z 復原）")
-            pairbar.aux_changed(self)                        # 「看哪張」只看一張時，新加畫的那張也要看得到（v2.187.0）
         return new
 
     @staticmethod

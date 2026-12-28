@@ -32,8 +32,12 @@ def find(B, y, step=0.0):
     lone = 1 + np.flatnonzero((out_ * in_ > 0) & (np.minimum(np.abs(out_), np.abs(in_)) > 0.5 * need))      # 單獨突出的一點不是跳
     v = v.copy()
     v[lone] = (v[lone - 1] + v[lone + 1]) / 2
+    dv = np.diff(v)
+    pad = np.pad(dv, SIDE, mode="edge")
+    slope = np.median(np.stack([pad[k:k + len(dv)] for k in range(2 * SIDE + 1)]), axis=0)      # 每一格附近本來的坡度：跳在很陡的坡上也要看得到（v2.189.0，以前會漏）
+    two = np.append(v[2:] - v[:-2], dv[-1]) - 2 * slope
     got = []
-    for j in np.flatnonzero(np.maximum(np.abs(v[1:] - v[:-1]), np.abs(np.append(v[2:], v[-1]) - v[:-1])) > 0.6 * need):      # 只看差得夠多的地方，其他的不用算
+    for j in np.flatnonzero(np.maximum(np.abs(dv - slope), np.abs(two)) > 0.6 * need):      # 只看差得夠多的地方，其他的不用算
         for gap in (1, 2):                                                  # 中間卡到一點的也算
             lo, hi = v[j - SIDE + 1:j + 1], v[j + gap:j + gap + SIDE]
             if j < SIDE - 1 or len(hi) < SIDE:
@@ -43,8 +47,8 @@ def find(B, y, step=0.0):
             left, right = lo - s * (np.arange(-SIDE + 1, 1) - gap / 2), hi - s * (np.arange(gap, gap + SIDE) - gap / 2)
             d = float(np.median(right) - np.median(left))
             rough = max(float(np.median(np.abs(left - np.median(left)))), float(np.median(np.abs(right - np.median(right)))), 0.25 * float(step))
-            one = float(v[j + gap] - v[j])
-            if abs(d) > need and abs(d) > 5.0 * rough and one * d > 0 and abs(one) > 0.6 * abs(d) and abs(one) > 4.0 * gap * float(np.sort(np.abs(near))[-3]):      # 最後一條：比旁邊每一格的變化都大很多，陡坡不算
+            one = float(v[j + gap] - v[j]) - s * gap                         # 扣掉坡度之後，這一格真的跳多少
+            if abs(d) > need and abs(one) > 8.5 * sway and abs(d) > 5.0 * rough and one * d > 0 and abs(one) > 0.6 * abs(d) and abs(one) > 4.0 * gap * float(np.sort(np.abs(near - s))[-3]):      # 最後一條：比旁邊每一格偏離坡度的都大很多，陡坡的頭尾不算
                 got.append((float(b[j] + b[j + gap]) / 2, d, int(j)))
                 break
     keep = []
@@ -72,12 +76,16 @@ def mirrored(up, down, c, lo, hi, dB):
         return dict(kind="?", pairs=[], n=0, luck=np.nan)
     tol = max(2.5 * dB, 0.03 * (hi - lo))
     seen = lambda q, x: sum(1 for a in q if lo <= 2 * x - a[0] <= hi)      # noqa: E731  對面沒量到的不算
-    pairs, n = _pairs(up, down, c, tol), seen(up, c) + seen(down, c)
-    rate = 2 * len(pairs) / n if n else 0.0
-    other = [x for x in np.linspace(c - 0.25 * (hi - lo), c + 0.25 * (hi - lo), 81) if abs(x - c) > 1.5 * tol]
-    by_luck = [2 * len(_pairs(up, down, x, tol)) / max(seen(up, x) + seen(down, x), 1) for x in other]
-    luck = float(np.mean([r >= rate for r in by_luck])) if by_luck else 1.0
-    kind = "same" if len(pairs) >= 3 and rate >= 0.6 and luck <= SURE else "apart" if n >= 6 and rate < 0.35 else "?"
+    half = 6                                                                 # 中心是疊出來的，會差一點：左右 tol 以內最合的算（v2.189.0）；別的地方也給一樣的餘地再比碰巧的機會
+    xs = c + tol / half * np.arange(-(m := int(0.25 * (hi - lo) / tol * half) + half), m + 1)
+    hits = np.array([len(_pairs(up, down, x, tol)) for x in xs])
+    rates = 2 * hits / np.maximum([seen(up, x) + seen(down, x) for x in xs], 1)
+    here = max(range(m - half, m + half + 1), key=lambda k: (hits[k], rates[k], -abs(k - m)))
+    c = float(xs[here])
+    pairs, n, rate = _pairs(up, down, c, tol), seen(up, c) + seen(down, c), float(rates[here])
+    by_luck = [rates[k - half:k + half + 1].max() for k in range(half, len(xs) - half) if abs(k - m) > 3 * half]
+    luck = float(np.mean(np.array(by_luck) >= rate)) if by_luck else 1.0
+    kind = "same" if len(pairs) >= 3 and rate >= 0.7 and luck <= SURE else "apart" if n >= 6 and rate < 0.35 else "?"
     return dict(kind=kind, pairs=pairs, n=n, luck=luck)
 
 
@@ -142,3 +150,22 @@ def again(a, b, lo, hi, dB, moved=None):
         return dict(out, kind=kind, pairs=pairs, by=0.0 if kind == "stay" else float(np.median(gone)))
     best = max(ways, key=lambda w: len(w[2]))
     return dict(out, pairs=best[2], kind="apart" if few >= 3 and best[3] < 0.35 and not maybe else "?")      # 像是整組移、但不夠確定：不能說是亂跳
+
+
+def follow(sets, near):
+    """好幾個溫度的跳點接起來（v2.189.0）：sets = [(溫度, 跳點)…] 照溫度排 → [[(溫度, 磁場, 大小)…]…]；和前一個溫度比，方向一樣、大小差不到 2.5 倍、磁場差 near 以內才接。中間少一個溫度就斷開。"""
+    chains, ends = [], {}
+    for t, js in sets:
+        now = {}
+        last = [(c[-1][1], c[-1][2]) for c in ends.values()]
+        keys = list(ends)
+        linked = {id(y): keys[last.index(x)] for x, y in _same(last, js, 0.0, near)}
+        for y in js:
+            k = linked.get(id(y))
+            if k is None or k in now:
+                k = len(chains)
+                chains.append([])
+            chains[k].append((t, *y))
+            now[k] = chains[k]
+        ends = now
+    return chains
