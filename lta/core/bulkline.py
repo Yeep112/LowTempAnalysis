@@ -189,3 +189,61 @@ def quiet(up, noise, at, k=6.0):
     v = np.median(up[:, max(at - 3, 0):max(at, 1)], axis=1)
     sure = v > k * noise
     return v <= max(k * noise, 0.2 * float(np.median(v[sure]))) if sure.any() else np.ones(len(v), bool)
+
+
+def width(B, y):
+    """圓頂 → (一個側峰大約多寬 ΔB, 最大值, 最大值在第幾個, 半高往左到第幾個, 往右到第幾個)。照均勻接面算：半高寬 = 1.207 ΔB。
+    半高有一邊在掃描範圍外 → 用另一邊的兩倍；兩邊都沒有 → ΔB = NaN。"""
+    ok = np.flatnonzero(np.isfinite(y))
+    if len(ok) < 8:
+        return np.nan, np.nan, -1, -1, -1
+    v, b = np.asarray(y, float)[ok], np.asarray(B, float)[ok]
+    top = float(np.median(np.sort(v)[-3:]))
+    k = int(np.argmax(v))
+    lo, hi = np.flatnonzero(v[:k] < 0.5 * top), np.flatnonzero(v[k:] < 0.5 * top)
+    a, c = (int(lo[-1]) if len(lo) else -1), (k + int(hi[0]) if len(hi) else -1)
+    mid = b[k] if a < 0 or c < 0 else 0.5 * (b[a] + b[c])
+    full = b[c] - b[a] if a >= 0 and c >= 0 else 2 * (b[c] - mid) if c >= 0 else 2 * (mid - b[a]) if a >= 0 else np.nan
+    return float(full) / 1.207, top, int(ok[k]), int(ok[a]) if a >= 0 else -1, int(ok[c]) if c >= 0 else -1
+
+
+def flat(v, top, step):
+    """這一段是不是真的平：中間沒有掉下去（均勻接面的側峰之間會到 0）、沒有一直變大或變小、起伏不到三成五。"""
+    m = float(np.median(v))
+    if m < max(3.0 * step, 0.05 * top):
+        return False
+    p5, p10, p90 = np.percentile(v, [5, 10, 90])
+    x = np.arange(len(v)) - 0.5 * (len(v) - 1)
+    trend = abs(float((x * v).sum() / (x * x).sum())) * (len(v) - 1)
+    return bool(p5 >= 0.6 * m and p90 - p10 <= max(0.35 * m, 3.0 * step) and trend <= max(0.3 * m, 2.0 * step))
+
+
+def tails(B, y, step):
+    """接面 Ic(B) 的外側有沒有停在一個值、不再隨磁場掉下去（v2.182.0）→ [dict(way = −1 左 / +1 右, lo, hi, level, low、high = 大部分在哪之間, lobes = 幾個側峰寬, sure = 0 太窄／1 可能／2 不是側峰, far = 要掃到哪裡才分得出來)…]。
+    從圓頂半高的地方往外看：最長的、一直平到掃描邊上的那一段。不平的（還在變小、有掉到 0）不列。
+    不到一個側峰的寬度：可能剛好是一個側峰的頂，不下結論。一到兩個：電流分布很歪也會把側峰中間補起來（編的 198 張很歪的，79 張有一個寬度以上看起來是平的），只說可能。
+    兩個以上：109 張很歪的只有 5 張會這麼平。"""
+    dB, top, k, left, right = width(B, y)
+    out = []
+    if not np.isfinite(dB) or dB <= 0:
+        return out
+    n = len(B)
+    for way, start in ((-1, left), (1, right)):
+        if start < 0:
+            continue
+        i = np.arange(start, -1, -1) if way < 0 else np.arange(start, n)
+        good = np.isfinite(y[i])
+        if good.sum() < 8 or good.mean() < 0.8:
+            continue
+        i = i[good]
+        v = np.asarray(y, float)[i]
+        for a in range(0, len(v) - 7, max(1, len(v) // 80)):
+            if flat(v[a:], top, step):
+                b0, b1 = float(B[i[a]]), float(B[i[-1]])
+                lobes = abs(b1 - b0) / dB
+                if lobes >= 0.4:
+                    low, high = (float(q) for q in np.percentile(v[a:], [10, 90]))
+                    out.append(dict(way=way, lo=min(b0, b1), hi=max(b0, b1), level=float(np.median(v[a:])), low=low, high=high, lobes=float(lobes), share=float(np.median(v[a:])) / top,
+                                    sure=2 if lobes >= 2.0 else 1 if lobes >= 1.0 else 0, far=b0 + way * 2.05 * dB, dB=float(dB)))
+                break
+    return out

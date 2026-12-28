@@ -4159,8 +4159,33 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             _swallowed()
         return w
 
+    SHARE_PX = 175                         # 共用 X 軸：每張至少這麼高（連小標題）才縮進一個畫面
+
     def _panel_need(self):
-        """這張圖需要的最小像素大小 (寬, 高)；0 = 跟視窗一樣大。固定大小時就是設定的大小。"""
+        """這張圖需要的最小像素大小 (寬, 高)；0 = 跟視窗一樣大。上下排的共用一條 X 軸：整張一眼看得到才共用，
+        要往下捲的照舊每張自己寫（不然看上面那張的時候不知道橫軸是多少；v2.182.0）。"""
+        w, h = self._panel_need_own()
+        from . import panels as PN
+        try:
+            PN.share_x(self.fig, False)
+            rows = max((len(c) for c in PN.stacked(self.fig)), default=0)
+            self._share_rows = rows
+            if rows < 2:
+                return w, h
+            ah = int(self.plot_host.winfo_height())
+            if self._fixed_size() or self.layout_now() == ST.LAYOUTS[2]:
+                PN.share_x(self.fig, True)
+                return w, h
+            grown = self.__dict__.get("_need_more", {}).get(self._need_key(), 0)
+            if h > ah >= T.px(self.SHARE_PX) * rows + T.px(50) and grown <= ah and int(self.plot_style.get("panel_h", 380)) == ST.DEFAULT_STYLE["panel_h"]:
+                h = ah                                       # 省下來的刻度、名稱剛好讓整張放得進來
+            PN.share_x(self.fig, h <= ah)
+        except (tk.TclError, AttributeError, TypeError, ValueError):
+            _swallowed()
+        return w, h
+
+    def _panel_need_own(self):
+        """每張圖自己寫 X 軸時要多大。"""
         if self._fixed_size():
             return (int(self.plot_style.get("fig_w", 1400) * T.PX), int(self.plot_style.get("fig_h", 800) * T.PX))
         if self.layout_now() == ST.LAYOUTS[2]:
@@ -4611,7 +4636,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     return -1
                 return max((len(t.get_text()) for t in lg.get_texts()), default=0) + (1000 if getattr(lg, "_lta_under", False) else 0)
             sig = tuple((type(ax).__name__, leg_w(ax), bool(ax.get_title()),
-                         bool(ax.get_xlabel()), bool(ax.get_ylabel()), ax.get_visible()) for ax in axes)
+                         bool(ax.get_xlabel()) and ax.xaxis.label.get_visible(), bool(ax.get_ylabel()), ax.get_visible()) for ax in axes)
             return size, sig, len(fig.legends), bool(getattr(fig, "_suptitle", None))
         except Exception:
             return None
@@ -4760,7 +4785,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if aw < 20 or ah < 20 or before and (aw, ah) == self.__dict__.get("_sized"):
             return
         self._sized = (aw, ah)
-        if getattr(self, "_auto_stacked", False) and self._steady_ah(ah) != self.__dict__.get("_need_ah", ah):
+        if self.__dict__.get("_share_rows", 0) > 1 and abs(ah - self.__dict__.get("_share_ah", -99)) > T.px(3):
+            self._share_ah = ah
+            self._plot_need = self._panel_need()             # 看得到的高度變了：要不要共用 X 軸重新決定（v2.182.0）
+        elif getattr(self, "_auto_stacked", False) and self._steady_ah(ah) != self.__dict__.get("_need_ah", ah):
             self._plot_need = self._panel_need()             # 自動上下排的高度跟著看得到的高度走：上面多一列、少一列之後要重算
         nw, nh = self._plot_need
         if self._fixed_size() and nw and nh:

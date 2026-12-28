@@ -307,6 +307,13 @@ def _(p):
     p.l(2.6, 12, 21.4, 12, w=0.7).l(12, 4.5, 12, 19.5, w=0.7)
 
 
+@icon("again")
+def _(p):
+    """一次一次的點，平均線和 0 差一點。"""
+    p.dots(4.4, 9.4, 7.6, 6.2, 10.8, 10.2, 14, 7.0, 17.2, 9.6, 20.2, 6.6, r=1.35)
+    p.l(2.6, 8.2, 21.4, 8.2, w=1.2).l(2.6, 17.4, 21.4, 17.4, w=0.7)
+
+
 @icon("lobes2")
 def _(p):
     p.y(lambda x: 13 - 9.4 * _sinc((x - 12) / 3.4), 2.6, 21.4, n=120, base=13, w=0.9)
@@ -828,7 +835,7 @@ def put(label, name, text, **kw):
 FEATURE = {
     "1D": [("IV 曲線", "iv"), ("曲線 + 二次", "ddi"), ("曲線（", "iv"), ("曲線 + 微分", "ddi"), ("微分 dV/dI 對 V", "mar"), ("微分 dV/dI", "ddi"),
            ("lock-in", "lockin"), ("FFT", "fft"), ("直方圖", "hist"), ("上下掃", "hyst"), ("正負對折", "mirror"), ("背景相減", "bg"), ("線性化", "lin"), ("dV/dI 對 V", "mar"),
-           ("找轉折點", "steps"), ("轉折點追蹤", "steps"), ("IV 轉折點", "steps"), ("Ic vs T", "ict"), ("接面和 bulk", "overbulk"), ("峰的半高寬", "fwhm"), ("電阻 R", "res"), ("過剩電流", "iexc"),
+           ("找轉折點", "steps"), ("轉折點追蹤", "steps"), ("IV 轉折點", "steps"), ("Ic vs T", "ict"), ("接面和 bulk", "overbulk"), ("重複量", "again"), ("峰的半高寬", "fwhm"), ("電阻 R", "res"), ("過剩電流", "iexc"),
            ("降溫曲線", "tc"), ("轉移曲線", "fet"), ("TLM", "tlm"), ("霍爾", "hall")],
     "2D": [("色圖", "cmap"), ("閘極微分", "cmap"), ("3D", "waterfall"), ("FFT", "fft"), ("指定位置的 IV", "stack"), ("跨 run", "cross"),
            ("指定位置切線", "steps"), ("切換電流 Ic vs B", "lobes"), ("描出隨磁場變", "domes"), ("接面和 bulk", "overbulk"), ("二極體效應", "diode"), ("正負對折", "mirror"), ("描出 Ic", "edge"), ("多筆 Ic", "lobes2"), ("超電流分布", "jx"),

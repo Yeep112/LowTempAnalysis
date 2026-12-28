@@ -343,6 +343,9 @@ def mirror(fig, items, p):
         ex["Ic"] = (["run_plus", "run_minus", f"Ic+ ({c0.x.unit})", f"|Ic-| ({c0.x.unit})", f"delta ({c0.x.unit})", "eta", "T (K)", "B in name (T)"], table)
     if rep:
         ex["Ic_repeat"] = (["condition", "n", f"Ic+ mean ({c0.x.unit})", f"Ic+ std ({c0.x.unit})", f"|Ic-| mean ({c0.x.unit})", f"|Ic-| std ({c0.x.unit})"], rep)
+    if rep and max(r[1] for r in rep) >= 3:                                 # 重複量了三對以上：有一頁專門看（v2.182.0）
+        from . import repeat as RP
+        actions.append(("重複量的平均、誤差", RP.open_page))
     if at_B:
         actions.append(("和磁場色圖的描線比", on_map))
     if flat:

@@ -163,7 +163,7 @@ def _n(v, digits=3):
 
 
 def _plus(v):
-    return "0" if v == 0 else f"{v:+.4g}".replace("-", "−")
+    return "0" if abs(v) < 1e-6 else f"{v:+.4g}".replace("-", "−")
 
 
 def _pc(v):
@@ -183,6 +183,16 @@ SAY = {"none": "兩邊大小差不到分得出來的程度：看不出二極體�
        "?": "有差，但中心兩邊量到的磁場不夠對稱，分不出是不是磁場造成的：往另一邊多掃一點"}
 
 
+def slope_at(q):
+    """對稱中心附近，不對稱每 1 T 差多少 [A/T]（反號的那一部分）；點太少 → NaN。"""
+    if not np.isfinite(q["c"]):
+        return np.nan
+    x = q["B"] - q["c"]
+    near = max(4.0 * float(np.median(np.abs(np.diff(q["B"])))), 0.08 * 0.5 * float(np.ptp(q["B"])))
+    k = np.isfinite(q["d"]) & (np.abs(x) <= near)
+    return float((x[k] * q["d"][k]).sum() / (x[k] ** 2).sum()) if k.sum() >= 4 else np.nan
+
+
 def _words(q, cur, ss, bu, way):
     """一對 → 幾行字：ΔI 最寬、不對稱最多多少、反號和不變的各多少、所以是什麼。"""
     i, j, k, e, kind = int(np.nanargmax(q["d"])), int(np.nanargmin(q["d"])), int(np.nanargmax(q["w"])), 100 * q["eta"], verdict(q)
@@ -195,6 +205,10 @@ def _words(q, cur, ss, bu, way):
     small = float(f"{q['floor']:.1g}")
     if np.isfinite(q["R_even"]) and kind != "none":
         out.append(f"  不對稱以 {_n(q['c'] / ss)} {bu}{'（你填的零磁場）' if q['given'] else '（正負反過來疊得最合的中心）'}拆開：會反號的 {cur(q['R_odd'])}、不變號的 {cur(q['R_even'])}（均方根；雜訊大約 {cur(small)}）")
+    k_, a0 = slope_at(q), read_at(q, [0.0])[0][2]
+    if kind != "none" and np.isfinite(k_) and abs(k_) * ss > 2 * q["floor"]:       # 0 mT 的不對稱：零點偏一點點就有（v2.182.0）
+        out.append(f"  中心附近每 1 {bu} 差 {cur(abs(k_) * ss)}" + (f"：0 {bu} 的 {cur(a0, True)} 只要零點偏 {_n(abs(a0 / k_) / ss, 2)} {bu} 就會有，單看這一點不能說是零磁場 JDE"
+                                                               if np.isfinite(a0) and abs(a0) > 2 * q["floor"] and kind == "field" else ""))
     out.append("  → " + SAY[kind])
     if way == 0:
         out.append("  ⚠ 正、負兩張的磁場往不同邊掃：磁滯會變成假的不對稱，兩張要往同一邊掃")
@@ -359,6 +373,13 @@ def diode(fig, items, p):
         axs.set_ylabel(f"圓頂距離 ({bu})")
         axs.set_ylim(bottom=0)
         axs.legend(fontsize=7)
+    kind = "v" if by == BY[0] else "d"
+    told, found = T.flat_tails([q for a, b in pairs for q in (a, b)], kind, ss, fs, bu, unit, {id(q): names[i] for i, g in enumerate(pairs) for q in g} if many else None)
+    if told:
+        lines += ["", *told]
+        if not many and found:
+            T.draw_tails(ax, found, ss, fs, signed=True)
+            ax.legend(fontsize=7.5, ncol=3 if roomy else 2, loc="upper center", columnspacing=1.3)
     title = "指定的磁場" if str(p.get("jde_at") or "").strip() else "每隔一段磁場"
     if many:                                                                # 一列一個磁場、一欄一個溫度
         w = [read_at(got[i], [x * ss for x in at]) for i in ok]
@@ -383,7 +404,7 @@ def diode(fig, items, p):
     advice = []
     if any(verdict(got[i]) in ("field", "both") for i in ok):
         c = q["c"] / ss
-        advice = [f"確認零磁場有沒有：加熱到 Tc 以上、零磁場降溫，在 {c - 0.5:.2g} ~ {c + 0.5:.2g} {bu} 之間重複量 I⁺、I⁻ 各 10 次以上，看 I⁺ + I⁻ 的平均是不是 0".replace("-", "−")]
+        advice = [f"確認零磁場有沒有：加熱到 Tc 以上、零磁場降溫，在 {c - 0.5:.2g} ~ {c + 0.5:.2g} {bu} 之間重複量 I⁺、I⁻ 各 10 次以上，看 I⁺ + I⁻ 的平均是不是 0（那些 IV 在 1D 一起選起來，用「重複量 I⁺、I⁻」）".replace("-", "−")]
         if not many:
             advice.append("再量兩三個溫度一起選起來：看兩個圓頂的距離跟不跟著 Ic 變小（跟著變 = 電流自己的磁場）")
         advice.append("換一組電流接點（從另一邊進電流）：電流分布不均勻造成的，圖案會跟著變")

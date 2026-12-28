@@ -1081,6 +1081,14 @@ def ic_trace(fig, items, p):
             rest = float(np.nanmedian(_slopes_at(q["g"], q["V"], far))) if far.sum() >= 6 else np.inf
             lines.append(f"run {q['run']}：從 I = 0 開始就有 {q['Rs']:.3g} Ω，和大電流時一樣：這個溫度大部分的磁場已經不超導，或 Ic 小到看不出來" if q["Rs"] > 0.6 * rest else
                          f"run {q['run']}：超導的時候也有 {q['Rs']:.3g} Ω（線路串聯的電阻），照原始的 V 描之前先扣掉")
+    kind = "v" if "v" in want else want[0]                                  # 原始的 V：很暗的側峰也描得到
+    told, found = flat_tails(parts, kind, ss, fs, bu, unit, {id(q): names[i] for i, g in enumerate(groups) for q in g if q is not None} if many else None)
+    if told:
+        lines += ["", *told]
+        if not many:
+            draw_tails(overs[kind], found, ss, fs)
+            if found and overs[kind].get_legend() is not None:
+                overs[kind].legend(fontsize=7)
     doubt = {}
     for kind in want:
         lines.append("")
@@ -1498,6 +1506,39 @@ def _worst(pair, kind, side=0):
         return None
     j = int(np.nanargmax(size))
     return dict(d=float(d[j]), eta=float(100 * d[j] / s[j]) if s[j] > 0 else float("nan"), B=float(a["B"][j]), here=float(here[j]), j=j)
+
+
+def flat_tails(parts, kind, ss, fs, bu, unit, names=None):
+    """接面 Ic(B) 的外側停在一個值、不再隨磁場掉下去的那幾段（v2.182.0，使用者 2026-12-28）→ (幾行字, [(q, 那一段)…])。
+    只用原始資料判斷；不平的、窄到可能只是一個側峰的頂，不當成結論。names：{id(q): 溫度…}（選了好幾個條件）。"""
+    out, say = [], []
+    for q in parts:
+        for t in BL.tails(q["B"], q[kind], float(np.median(np.diff(q["g"])))):
+            if t["sure"] or t["lobes"] >= 0.8:                              # 差一點才夠寬的提醒再往外掃；更窄的多半就是側峰，不寫
+                out.append((q, t))
+    if names is not None:                                                   # 選很多張：只寫夠寬的
+        out = [w for w in out if w[1]["sure"]]
+    if not out:
+        return [], []
+    b = lambda x: f"{x / ss:.3g}".replace("-", "−")      # noqa: E731
+    for q, t in out:
+        who = (names[id(q)] + "　" if names is not None else "") + ("I⁺" if q["side"] > 0 else "I⁻")
+        low, high = f"{t['low'] / fs:.3g}", f"{t['high'] / fs:.3g}"
+        say.append(f"  {who} {'左' if t['way'] < 0 else '右'}邊 {b(t['lo'])} ~ {b(t['hi'])} {bu}：{low if low == high else low + ' ~ ' + high} {unit}（最大的 {100 * t['share']:.0f} %），大約 {t['lobes']:.1f} 個側峰寬")
+    best = max(t["sure"] for _q, t in out)
+    far = max(abs(t["far"]) for _q, t in out if t["sure"] == best)
+    say.append("  → " + (
+        "不像側峰（側峰中間會掉到 0）：有一條幾乎不隨磁場變的超導路徑，例如一小塊短路、邊緣，或電流集中在很窄的地方。用 ΔB 算面積、看 η 的時候要記得有它" if best == 2 else
+        f"可能是一條不隨磁場變的超導路徑（短路、邊緣），也可能是電流分布不均勻，把側峰中間補起來。兩邊掃到大約 ±{far / ss:.2g} {bu} 就分得出來" if best == 1 else
+        f"還太窄，可能剛好是一個側峰的頂。兩邊掃到大約 ±{far / ss:.2g} {bu} 才分得出來"))
+    return ["外側停在一個值，不再隨磁場掉下去：", *say], [w for w in out if w[1]["sure"]]
+
+
+def draw_tails(ax, found, ss, fs, signed=False, label="外側停住的值"):
+    """每一段畫一條灰色虛線（signed：I⁻ 畫在 0 的下面）。"""
+    for k, (q, t) in enumerate(found):
+        y = t["level"] / fs * (q["side"] if signed else 1)
+        ax.plot([t["lo"] / ss, t["hi"] / ss], [y, y], "--", color="0.25", lw=1.3, zorder=8, label=label if k == 0 else "_nolegend_", gid="nohover")
 
 
 def _along(q, scale):

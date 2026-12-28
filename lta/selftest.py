@@ -7415,6 +7415,162 @@ def check_bulk_lines_v2181():
     return f"三個溫度的接面、兩條 bulk、超出的磁場都對；交叉 {got_T[0][3]:.2f} K（真的 {true_T:.2f}）；bulk 自己先轉變的分得出來；很多筆 IV 同一套"
 
 
+def _repeat_iv(rng, run, plan, name="By_0mT", T=2.4, top=5e-4, n=201, noise=5e-7):
+    """編的 IV（重複量用）：plan = [(正或負, 往外掃嗎, 切換電流)…]，一段接一段。"""
+    from .core import measurement as M
+    I, V = [], []
+    for s, out, ic in plan:
+        x = np.linspace(0, top, n) if out else np.linspace(top, 0, n)
+        I.append(s * x)
+        V.append(s * np.where(x > ic, 1.8 * np.sqrt(np.maximum(x ** 2 - (0.6 * ic) ** 2, 0)), 0.0))
+    I, V = np.concatenate(I), np.concatenate(V)
+    c = M.Curve(M.Axis("appl_current", "A", I), M.Axis("meas_voltage", "V", V + rng.normal(0, noise, len(V))), "current_bias")
+    way = [float(plan[0][0] * (0 if plan[0][1] else top)), *[float(s * (top if out else 0)) for s, out, _ic in plan]]
+
+    class It:
+        steps, color = [], "C0"
+
+        def __init__(self):
+            self.run_id, self.T, self.label = run, T, f"run {run}"
+            self.info = type("I", (), dict(exp_name=f"IV_I+_1, V+_2, V-_3, I-_4, T_{T}K, {name}", mode_short="", run_id=run, T_K=T, is_2d=False, mode="current_bias", condition="none",
+                                           setpoints=["appl_current"], ranges={"appl_current": (min(way), max(way), way)}))()
+
+        def curve(self):
+            return c
+    return It()
+
+
+def check_repeat_v2182():
+    """v2.182.0（使用者 2026-12-28「重複量零磁場的 I⁺、I⁻，直接給平均和誤差」）。已知答案：平均、誤差、95 % 範圍的涵蓋率、
+    沒有差的時候不亂說有（獨立的、會慢慢飄的）、每次降溫同一邊／變號、從兩邊過來變號、在哪個磁場變成 0、每 1 mT 差多少。"""
+    from matplotlib.figure import Figure
+    from .analysis1d import repeat as RP
+    from .core import relevance as RV, repeat as R
+    from .core.registry import defaults_for, load_analyses
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == RP.NAME)
+    rng = np.random.default_rng(5)
+    # 統計：沒有差的時候
+    for n in (4, 10):
+        got = [R.summary(rng.normal(0, 1, n)) for _ in range(1500)]
+        cover = np.mean([abs(g["mean"]) <= g["half"] for g in got])
+        assert np.mean([g["sure"] for g in got]) < 0.01 and 0.93 < cover < 0.985, (n, np.mean([g["sure"] for g in got]), cover)
+
+    def wander(n):
+        x = np.zeros(n)
+        for i in range(1, n):
+            x[i] = 0.6 * x[i - 1] + rng.normal()
+        return x
+    assert np.mean([R.summary(wander(20))["sure"] for _ in range(600)]) < 0.05, "慢慢飄的資料不能一直說不是 0"
+    assert np.mean([R.summary(rng.normal(1.6, 1, 12))["sure"] for _ in range(300)]) > 0.7, "真的有差要看得出來"
+    s = R.summary([5e-6] * 6, 5e-6)
+    assert s["err"] > 1e-6 and not R.summary([0.0] * 6, 5e-6)["sure"], "每次都落在同一格：誤差不能是 0"
+    assert R.summary(np.arange(10.0) + rng.normal(0, 0.3, 10))["drift"] > 7 and R.summary(rng.normal(0, 1, 10))["drift"] == 0
+    assert R.pair([0, 2, 4], [1, 3, 5]) == [(0, 0), (1, 1), (2, 2)] and len(R.pair([0, 1, 2, 3], [10])) == 1
+    assert R.alternating([0, 2, 4, 6], [1, 3, 5, 7]) and not R.alternating([0, 1, 2, 3], [4, 5, 6, 7])
+
+    def series(n, A, run=100, name="By_0mT", sd=3e-6, block=False):
+        side = [1] * n + [-1] * n if block else [1, -1] * n
+        return [_repeat_iv(rng, run + k, [(s, True, 3.2e-4 + s * A / 2 + rng.normal(0, sd))], name=name) for k, s in enumerate(side)]
+    figs = []
+
+    def draw(its, **kw):
+        figs.append(Figure(figsize=(7, 8)))
+        return a.func(figs[-1], its, dict(defaults_for(a, its), **kw))
+    mean = lambda r: np.array([[row[8], row[9]] for row in r.export["repeat_mean"][1]], float)      # noqa: E731
+    r = draw(series(12, 1.5e-5), rp_slope="85")
+    m = mean(r)[0]
+    assert abs(m[0] - 15) < 3.5 * m[1] and 0.6 < m[1] < 3 and dict(r.cards)["是不是 0"].startswith("不是") and "只有一次降溫" in r.text, (m, r.text)
+    assert "相當於零點偏 0.1" in r.text or "相當於零點偏 0.2" in r.text, r.text
+    ax = figs[-1].axes
+    assert len(ax) == 3 and max(np.nanmax(np.asarray(ln.get_ydata(), float)) for ln in ax[1].get_lines() if len(ln.get_xdata()) > 2) < 0, "I⁻ 不翻轉"
+    tall = [np.ptp(x.get_ylim()) for x in ax[:2]]
+    assert abs(tall[0] - tall[1]) < 0.02 * tall[1], "上面兩張縱軸一樣長，跳得多不多才能直接比"
+    r = draw(series(12, 0.0))
+    assert dict(r.cards)["是不是 0"] == "分不出來" and "以內" in r.text and "→ 不是 0" not in r.text, r.text
+    # 好幾次降溫：同一邊、會變號（結果卡和結論要一樣）
+    same = series(8, 2e-5, 100) + series(8, 1.8e-5, 130) + series(8, 2.4e-5, 160)
+    r = draw(same, rp_cool="130, 160")
+    assert r.text.startswith("3 次降溫：每次都不是 0，而且同一邊") and dict(r.cards)["是不是 0"].startswith("不是（"), (r.cards, r.text)
+    r = draw(same[:16] + series(8, -2e-5, 160), rp_cool="130，160")
+    assert "正負號會變 → 像降溫時卡住" in r.text and dict(r.cards)["是不是 0"] == "每次降溫會變號" and not any("殘留磁場" in t for t in r.advice), (r.cards, r.advice)
+    r = draw(series(8, 2e-5, 100, "By_0mT, from 8mT") + series(8, -2e-5, 130, "By_0mT, from -8mT"))
+    assert "正負號相反 → 是磁滯" in r.text and dict(r.cards)["是不是 0"] == "從兩邊過來會變號", (r.cards, r.text)
+    # 好幾個磁場：在 −0.7 mT 變成 0、每 1 mT 差 85 μA
+    r = draw(sum((series(5, -8.5e-5 * (b + 0.7), 200 + 20 * i, f"By_{b}mT") for i, b in enumerate((-1.5, -1.0, -0.5, 0.0, 0.5))), []))
+    zero = float(r.text.split("I⁺ + I⁻ 在 ")[1].split(" ")[0].replace("−", "-"))
+    slope = float(r.text.split("每 1 mT 差 ")[1].split(" ")[0])
+    assert abs(zero + 0.7) < 0.06 and abs(slope - 85) < 6 and len(figs[-1].axes) == 4, (zero, slope)
+    # 正的全部量完才量負的：提醒；排除、拖曳；一筆裡來回掃好幾次；回復電流
+    its = series(6, 0.0, block=True)
+    r = draw(its)
+    assert "輪流量" in r.text, r.text
+    pid = r.pick["points"][0][2]
+    assert mean(draw(its, tr_exclude=pid))[0][0] != mean(r)[0][0] and draw(its, tr_exclude=pid).export["repeat_mean"][1][0][3] == 5
+    neg = next(p_ for p_ in r.pick["points"] if p_[1] < 0)
+    r2 = draw(its, tr_fix=r.pick["move"](neg[2], -111.0)["tr_fix"](""))
+    assert any(abs(row[4] + 111) < 0.5 for row in r2.export["repeat"][1]), r2.export["repeat"][1]
+    loop = _repeat_iv(rng, 300, [q for _ in range(6) for q in ((1, True, 3.2e-4 + rng.normal(0, 2e-6)), (1, False, 2.5e-4), (-1, True, 3.1e-4 + rng.normal(0, 2e-6)), (-1, False, 2.6e-4))])
+    r = draw([loop])
+    assert r.export["repeat_mean"][1][0][3] == 6 and abs(mean(r)[0][0] - 10) < 4, r.text
+    r = draw([loop], rp_leg=RP.LEG[1])
+    assert abs(mean(r)[0][0] + 10) < 4 and "回復電流" in r.text, r.text
+    r = draw(series(4, 0.0)[::2])
+    assert "現在只有正電流的" in r.text and not r.cards and not r.export
+    # 清單上：重複量的才列
+    infos = [i.info for i in same]
+    assert not RV.reason(a, infos) and "重複量" in RV.reason(a, infos[:2]) and "負電流" in RV.reason(a, infos[::2]) and not RV.reason(a, [loop.info]), (RV.reason(a, infos), RV.reason(a, [loop.info]))
+    one_each = [_repeat_iv(rng, 400 + k, [(s, True, 3e-4)], name=f"By_{b}mT").info for k, (s, b) in enumerate((s, b) for b in range(5) for s in (1, -1))]
+    assert "重複量" in RV.reason(a, one_each)
+    return "平均、誤差、涵蓋率對；沒有差的不亂說；降溫同一邊／變號、兩邊過來、零點和斜率、排除和拖曳、一筆裡好幾次都對"
+
+
+def check_tails_v2182():
+    """v2.182.0（使用者 2026-12-28「寫出不隨磁場掉下去的那一段有多大……先用原始資料確認那段真的是平的，再做」）。
+    均勻接面的側峰不能說成平的；真的停在一個值要找得到、數字要對；範圍不夠寬、電流分布很歪的只說可能。JDE 頁：中心附近每 1 mT 差多少。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import diode as D, ic_trace as T
+    from .core import bulkline as BL
+    from .core.registry import defaults_for, load_analyses
+    rng, step, B = np.random.default_rng(2), 5e-6, np.linspace(-15e-3, 15e-3, 201)
+
+    def curve(kind, dB, c, floor):
+        x = (B - c) / dB
+        if kind == "歪":
+            w = np.linspace(-0.5, 0.5, 201)
+            y = 3.3e-4 * np.abs(((1 + 1.2 * w) * np.exp(2j * np.pi * x[:, None] * w)).mean(axis=1))
+        else:
+            y = np.maximum(3.3e-4 * np.abs(np.sinc(x)), floor)
+        return np.maximum(np.round((y + rng.normal(0, 2e-6, len(B))) / step) * step, step)
+    count = {}
+    for kind in ("側峰", "平", "歪"):
+        for _k in range(60):
+            floor = rng.uniform(5e-5, 1e-4) if kind == "平" else 0.0
+            got = BL.tails(B, curve(kind, rng.uniform(3e-3, 5e-3), rng.uniform(-4e-3, 4e-3), floor), step)
+            top = max((q["sure"] for q in got), default=0)
+            count[kind, top] = count.get((kind, top), 0) + 1
+            assert kind != "平" or all(abs(q["level"] - floor) <= 1.5 * step for q in got if q["sure"]), (floor, got)
+    assert count.get(("側峰", 1), 0) + count.get(("側峰", 2), 0) == 0 and count.get(("平", 2), 0) >= 55 and count.get(("歪", 2), 0) <= 6, count
+    assert BL.tails(B, np.full(len(B), np.nan), step) == [] and BL.tails(B, np.full(len(B), 7e-5), step) == [], "整條都一樣：沒有圓頂，不能說是外側"
+    # 兩頁都寫、都畫虛線；不平的不寫
+    every = {x.name: x for lst in load_analyses().values() for x in lst}
+    for floor in (7e-5, 0.0):
+        its = [_bulk_map(rng, 2.4, peak=3.3e-4, B0=(-0.7 + (3.7 if neg else -3.7)) * 1e-3, dB=5e-3, neg=neg, run=10 + neg, floor=floor)[0] for neg in (False, True)]
+        for name in (D.NAME, T.NAME):
+            f = Figure(figsize=(8, 8))
+            r = every[name].func(f, its, defaults_for(every[name], its))
+            dash = [ln for ax in f.axes for ln in ax.get_lines() if str(ln.get_label()) == "外側停住的值"]
+            assert ("外側停在一個值" in r.text) == bool(dash) == (floor > 0), (name, floor, r.text)
+            if floor:
+                assert "不像側峰" in r.text and abs(abs(dash[0].get_ydata()[0]) - 70) < 8, (dash[0].get_ydata(), r.text)
+            if name == D.NAME and not floor:                                # 斜率：和真的 I⁺ + I⁻ 在中心附近的斜率比
+                x = np.linspace(-0.4e-3, 0.4e-3, 9) - 0.7e-3
+                ic = [np.interp(x, its[0].m.slow.values[:, 0], _bulk_map(np.random.default_rng(0), 2.4, peak=3.3e-4, B0=(-0.7 + (3.7 if neg else -3.7)) * 1e-3, dB=5e-3, neg=neg)[1]) for neg in (False, True)]
+                want = abs(np.polyfit(x, ic[0] - ic[1], 1)[0]) * 1e-3 * 1e6
+                said = float(r.text.split("每 1 mT 差 ")[1].split(" ")[0])
+                assert abs(said - want) < 0.15 * want, (said, want)
+    return f"側峰不會說成平的；平的 60 張找到 {count[('平', 2)]} 張、數字對；歪的只說可能；JDE 頁的斜率對"
+
+
 def check_diode_v2181():
     """v2.181.0（使用者 2026-12-28「單純提取出 I>0 以及 I<0 描點畫出 Ic 與 B 的關係圖…根據特定磁場找出 ΔI = I⁺ − I⁻…我懷疑這個樣品有 JDE」）。已知答案：
     ΔI、對稱中心、反號和不變號的部分、兩邊最大值差多少、圓頂距離跟不跟著 Ic；磁場造成的和零磁場也有的要分得出來。"""
@@ -14590,6 +14746,20 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _plot_done()
             assert "指定的磁場" in app.result.text and len(app.result.export["dI_at_fields"][1]) == 3, app.result.text[:300]
             app.set_params({"jde_at": ""})
+            _plot_done()
+            from .gui import panels as _PN182                                 # v2.182.0：上下三張共用一條磁場軸——一眼看得到整張才共用，要往下捲的每張自己寫
+            _own182 = app._panel_need_own()[1]
+            for _ah182, _on182 in ((max(_own182, T.px(600)) + 10, True), (T.px(300), False)):
+                _wh182 = app.plot_host.winfo_height
+                app.plot_host.winfo_height = lambda v_=_ah182: v_
+                try:
+                    _w182, _h182 = app._panel_need()
+                    _top182 = [ax_ for line_ in _PN182.stacked(app.fig) for ax_ in line_[:-1]]
+                    assert len(_top182) == 2 and all(bool(getattr(ax_, "_lta_sx", False)) == _on182 == (not ax_.xaxis.label.get_visible()) for ax_ in _top182), (_ah182, _h182, [getattr(ax_, "_lta_sx", None) for ax_ in _top182])
+                    assert (_h182 <= _ah182) == _on182 and all(ax_.get_xlabel() for ax_ in _top182), "名稱只是不顯示，文字還在"
+                finally:
+                    app.plot_host.winfo_height = _wh182
+            app._plot_need = app._panel_need()
             app.features.select(_BL181.NAME)
             _plot_done()
             assert app.current[app.category].name == _BL181.NAME and "接面" in app.result.text, app.result.text[:200]
@@ -19893,6 +20063,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("接面的 R_N、Ic·R_N 的大小（已知答案）", check_jj_size)
     rep.check("描 Ic：原始的 V 不亂跳、補 dV/dI、往上往下掃的中心（已知答案）", check_ic_trace_v2171)
     rep.check("二極體效應 JDE：ΔI 對磁場、反號／不變號、是不是磁場造成的（已知答案，v2.181）", check_diode_v2181)
+    rep.check("重複量 I⁺、I⁻：平均、誤差、是不是 0、每次降溫變不變號（已知答案，v2.182）", check_repeat_v2182)
+    rep.check("接面和 bulk：外側停在一個值的那一段、JDE 中心附近的斜率（已知答案，v2.182）", check_tails_v2182)
     rep.check("接面和 bulk 的轉變：分開描、哪裡超出 bulk、幾 K 交叉（已知答案，v2.181）", check_bulk_lines_v2181)
     rep.check("量測建議：磁場中心分方向、固定磁場設多少、還缺哪幾張（v2.172.0）", check_next_scan_v2172)
     rep.check("固定磁場的 IV 疊到描線上、重複量的重複性、磁場去過更遠的地方（v2.173.0）", check_fixed_iv_v2173)

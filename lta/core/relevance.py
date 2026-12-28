@@ -39,6 +39,19 @@ def _one_way(info):
     return len(r[2]) <= 2
 
 
+def repeated(infos):
+    """同一個條件（溫度、磁場、閘極）最多有幾筆；一筆裡來回掃好幾次的照次數算（清單記得的折返點）。"""
+    from .runfilter import field_settings, voltage_settings
+    n = {}
+    for i in infos:
+        exp, T = getattr(i, "exp_name", ""), getattr(i, "T_K", None)
+        r = (getattr(i, "ranges", None) or {}).get(_x(i))
+        legs = max(1, (len(r[2]) - 1) // 2) if r and len(r) > 2 and r[2] else 1
+        k = (None if T is None else float(f"{float(T):.2g}"), field_settings(exp), tuple(voltage_settings(exp)))
+        n[k] = n.get(k, 0) + legs
+    return max(n.values(), default=0)
+
+
 def reason(a, infos):
     """這個功能為什麼現在用不到；用得到（或拿不準）→ ""。"""
     if not infos:
@@ -57,6 +70,12 @@ def reason(a, infos):
             B = {(field_settings(getattr(i, "exp_name", "")) or ((None, 0.0),))[0][1] for i in infos}
             if len(B) < 5:
                 return f"要選 5 個以上不同的磁場（現在 {len(B)} 個）"
+        if name.startswith("重複量"):                                        # v2.182.0：正、負各量幾次才用得到，平常收著
+            s = _sides(infos)
+            if s is not None and len(s) < 2:
+                return f"只有{'正' if s == {1} else '負'}電流：再選{'負' if s == {1} else '正'}電流的"
+            if repeated(infos) < 4:
+                return "要選同一個溫度、磁場重複量的（正、負電流各 2 次以上）"
         if name.startswith("上下掃") and all(_one_way(i) is True for i in infos):
             return "只往一個方向掃，沒有回程可以比"
         if name.startswith("降溫曲線") and x and not _is_temp(x) and (is_field(x, "") or is_gate(x, "") or x.startswith("appl")):
