@@ -14,7 +14,7 @@ import re
 
 import numpy as np
 
-from ..core import stacking
+from ..core import fridgelog as FL, stacking
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis, sections, sharp
 from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
@@ -152,8 +152,13 @@ def _edge_params():
     return edge_params(active=lambda p: p.get("ic_method") == EDGE_M, needs="切換電流選「描邊」") + _trace_params()
 
 
+def _warm(items, p, progress):
+    """背景先看這幾張中間有沒有重新降溫（冷凍機 log；使用者 2026-12-28 同意兩次，v2.187.0）：畫圖時直接拿，畫面不會停住。"""
+    FL.between(items)
+
+
 @analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="比較（正負、溫度）", icon="≋", order=122, multi=True,
-          needs_sc="Ic", modes=("current_bias",), conditions=("field",), params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION,
+          needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION,
                "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
                "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION,
                "order": STACK_SECTION, "order_desc": STACK_SECTION}, [
@@ -201,6 +206,7 @@ def _edge_params():
 ]), help="選好幾筆 IV vs 磁場的 2D 資料：每筆找切換電流 Ic(B)，往上平移疊在一起比較干涉圖案；"
         "圖例自動寫閘極設定，可以每筆做 sinc 擬合比較 ΔB / 有效面積。")
 def ic_overlay(fig, items, p):
+    cooled = FL.between(items)                               # 這幾張中間有沒有重新降溫：只寫有／沒有／看不出來和 run 編號
     method = p.get("ic_method", IC_METHODS[1])
     side = p.get("side", SIDES[0])
     m0 = items[0].map2d()
@@ -447,7 +453,7 @@ def ic_overlay(fig, items, p):
     n_sh = sum(1 for d in data if d["how"].startswith("平移"))
     sec_st = ({B0_SECTION: f"每筆各自對準：{n_sh} / {len(data)} 筆有平移"} if p.get("center")
               else {B0_SECTION: "沒有平移"})
-    return Result(text="\n".join(notes + lines), hint=hint, export=export, cards=cards, doubt=shaky, actions=actions, on_click=on_click, fits=reps,
+    return Result(text="\n".join(notes + cooled + lines), hint=hint, export=export, cards=cards, doubt=shaky, actions=actions, on_click=on_click, fits=reps,
                   section_status=sec_st, step_marks=["④ 多筆比較"] if len(data) >= 2 else [],
                   span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,

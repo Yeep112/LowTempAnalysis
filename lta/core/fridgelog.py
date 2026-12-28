@@ -295,6 +295,15 @@ def between(items, pairs=()):
     return out or [f"這 {len({it.run_id for it in items})} 張中間沒有重新降溫（樣品沒有升到 {above:g} K 以上；照冷凍機 log）"]
 
 
+def apart(items, pairs):
+    """pairs = [(正電流的 run, 負電流的 run)…] → 哪幾對（第幾個）中間重新降溫過；沒有 log、看不出來的不算（v2.187.0：結果卡標 ⚠ 用）。和 between 同一次判斷，不會再讀一次。"""
+    warm = getattr(getattr(items[0], "book", None), "warm", None) if items else None
+    if warm is None or len({it.run_id for it in items}) < 2:
+        return []
+    new, _blank = warm.starts([it.info for it in items], above_of(None))
+    return [k for k, (a, b) in enumerate(pairs) if any(min(a, b) < r <= max(a, b) for r in new)]
+
+
 class WarmLog:
     """給分析用的：只回答「哪幾筆之前樣品升到 above 以上過」。溫度、時間不往外給——分析結果會進文字、CSV、AI 連線，log 的內容不要跟著出去
     （使用者 2026-12-28 同意的範圍：只在這台電腦上讀，不寫進別的地方）。"""

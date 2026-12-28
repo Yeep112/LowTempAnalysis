@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..core import measurement as M
+from ..core import fridgelog as FL
 from ..core.registry import P, Result, analysis, sharp
 from ._common import (CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
                       switching_current)
@@ -83,7 +84,33 @@ def _levels(text):
     return out[:4]
 
 
-@analysis("2D", NAME, group="比較（正負、溫度）", icon="⇋", order=121, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), params=[
+def choose(items):
+    """選的幾張 → (I > 0 那張, I < 0 那張, {1: 一半, −1: 一半})：一張正負都有就用它；不然溫度一樣、編號最近的一對。"""
+    got = [(it, halves(it.map2d())) for it in items]
+    both = [(it, h) for it, h in got if len(h) == 2]
+    if both:
+        return both[0][0], both[0][0], both[0][1]
+    pos, neg = [(it, h) for it, h in got if 1 in h], [(it, h) for it, h in got if -1 in h]
+    if not pos or not neg:
+        only = "正" if pos else "負"
+        raise ValueError(f"選到的只有{only}電流的：再選一張{'負' if only == '正' else '正'}電流的 2D（按住 Ctrl 點），或選正負都有掃的那一筆")
+    (ip, a), (in_, b) = min(((x, y) for x in pos for y in neg),
+                            key=lambda q: (q[0][0].T != q[1][0].T, abs(q[0][0].run_id - q[1][0].run_id)))
+    return ip, in_, {1: a[1], -1: b[-1]}
+
+
+def _warm(items, p, progress):
+    """背景先看正、負兩張中間有沒有重新降溫（冷凍機 log；使用者 2026-12-28 同意兩次，v2.187.0）：畫圖時直接拿，畫面不會停住。"""
+    if len(items) < 2:
+        return
+    try:
+        ip, in_, _h = choose(items)
+    except ValueError:                                                      # 只有一邊的：畫圖時會說
+        return
+    FL.between([ip, in_])
+
+
+@analysis("2D", NAME, group="比較（正負、溫度）", icon="⇋", order=121, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
     P("left", "左邊畫", LEFT[0], LEFT, tip="差：最容易看出哪個磁場、哪個電流兩邊不一樣；接成一張：和一次掃 −I ~ +I 的圖一樣"),
     *ic_find_params(IC_METHODS[0], edge=False, tip_bg="兩半用同一個門檻。"),
     P("steps_mV", "後面的台階也比：電壓（mV，逗號分開；空白 = 不比）", "",
@@ -94,20 +121,8 @@ def _levels(text):
 ], help="選兩張 2D：一張掃 0 → +I、一張掃 0 → −I（同一段磁場）。畫兩邊的差、Ic⁺(B) 和 |Ic⁻|(B)、η(B)，"
         "並檢查把磁場反過來兩條疊不疊得起來。一筆正負都掃的也可以。")
 def mirror2d(fig, items, p):
-    got = [(it, halves(it.map2d())) for it in items]
-    both = [(it, h) for it, h in got if len(h) == 2]
     lines, actions = [], []
-    if both:
-        ip = in_ = both[0][0]
-        h = both[0][1]
-    else:
-        pos, neg = [(it, h) for it, h in got if 1 in h], [(it, h) for it, h in got if -1 in h]
-        if not pos or not neg:
-            only = "正" if pos else "負"
-            raise ValueError(f"選到的只有{only}電流的：再選一張{'負' if only == '正' else '正'}電流的 2D（按住 Ctrl 點），或選正負都有掃的那一筆")
-        (ip, a), (in_, b) = min(((x, y) for x in pos for y in neg),
-                                key=lambda q: (q[0][0].T != q[1][0].T, abs(q[0][0].run_id - q[1][0].run_id)))
-        h = {1: a[1], -1: b[-1]}
+    ip, in_, h = choose(items)
     left_out = [it.run_id for it in items if it is not ip and it is not in_]
     comb = combine(h[1], h[-1], ip.map2d())
     if comb is None:
@@ -212,5 +227,10 @@ def mirror2d(fig, items, p):
             r += [a[i] / cs, b[i] / cs]
     from ..analysis1d.mirror import mixed_doubt
     mixed = h[1]["out"] != h[-1]["out"] and np.isfinite(d).any() and np.nanmax(np.abs(d)) > 1.5 * step
-    return Result(text="\n".join(lines), cards=cards, doubt=mixed_doubt(cards) if mixed else {}, actions=actions, export={"Ic": (head, tab)},
+    two, pair = [ip] if ip is in_ else [ip, in_], [(ip.run_id, in_.run_id)]
+    cooled = FL.between(two, pair)                                          # 只寫有／沒有／看不出來和 run 編號
+    lines = [t for t in cooled if t[0] == "⚠"] + lines + [t for t in cooled if t[0] != "⚠"]
+    from .diode import COOLED
+    doubt = {c[0]: COOLED for c in cards if c[0] in ("差最多", "η")} if FL.apart(two, pair) else mixed_doubt(cards) if mixed else {}
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, actions=actions, export={"Ic": (head, tab)},
                   hint="左：紅 = 正電流那邊先有電壓、藍 = 負電流那邊先有；右上虛線和藍線疊在一起 = 差別是磁場造成的；右下 η(B)")

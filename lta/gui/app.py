@@ -6718,7 +6718,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if a.name in seen:
             return None
         keys = self.most_tuned(a)
-        if not keys:
+        if not keys or self._params_tight(T.px(30)):         # 視窗矮：位置留給參數（v2.187.0）；沒看到就不算提示過，視窗夠高時再提示
             return None
         self.gui_settings["feat_hinted"] = (seen + [a.name])[-300:]
         try:
@@ -6752,6 +6752,25 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._first_hint_shown = a.name
         return keys
 
+    HINT_ROOM = 150          # 參數區剩不到這麼高（100% 縮放的像素）就不放「第一次用？」
+
+    def _params_tight(self, extra=0):
+        """參數區再放一列 extra 高的，是不是就太擠了（v2.187.0；使用者 2026-12-28 同意：1366×768 時參數只剩一列高）。"""
+        prm = self._mid_panes[1]
+        h = int(prm.winfo_height() or 0)
+        if h <= 1:                                           # 還沒排好：不擋
+            return False
+        used = sum(int(w.winfo_reqheight()) + T.px(4) for w in prm.winfo_children() if w.winfo_manager() and w is not self.param_scroll)
+        return h - used - extra < T.px(self.HINT_ROOM)
+
+    def _drop_first_hint(self):
+        """「溫度」「看哪張」那兩列出現、位置不夠了：「第一次用？」讓開（這個功能下次位置夠時再提示一次）。"""
+        name = self._first_hint_shown
+        if name is None or not self._params_tight():
+            return
+        self._hide_first_hint()
+        self.gui_settings["feat_hinted"] = [n for n in self.gui_settings.get("feat_hinted") or [] if n != name]
+
     def _hide_first_hint(self):
         try:
             self._first_hint.pack_forget()
@@ -6764,8 +6783,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._refresh_changed()
         a_ = self.current.get(self.category)
         try:
+            pairbar.refresh(self)                              # 先放「溫度」那兩列，再看還放不放得下「第一次用？」
             self._maybe_first_hint(a_)
-            pairbar.refresh(self)
         except Exception:
             _swallowed()
         dirty = getattr(self, "_filtered_stores", set())
@@ -13797,6 +13816,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         new = (not cur) if on is None else bool(on)
         if new != cur:
             self.set_params({key: new}, f"輔助：{self._aux_label(q)} {'開' if new else '關'}（Ctrl+Z 復原）")
+            pairbar.aux_changed(self)                        # 「看哪張」只看一張時，新加畫的那張也要看得到（v2.187.0）
         return new
 
     @staticmethod

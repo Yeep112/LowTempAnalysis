@@ -88,7 +88,8 @@ def peak(line):
 def _flip(a, b):
     """正、負兩條線 → (中心, 誤差)；反過來也疊不起來 → None。"""
     fl = T.best_flip(a[0], a[1], b[0], b[1])
-    if not fl or fl["med"] > max(0.12 * float(np.nanmedian(a[1])), 3.0 * max(a[2], b[2])):
+    lo, hi = np.nanpercentile(a[1], [5, 95])                                 # 正負本來就差一點（二極體效應、跳點）：和整條線的起伏比，不是和中間的高度比（v2.187.0；差多少會算進誤差）
+    if not fl or fl["med"] > max(0.12 * float(np.nanmedian(a[1])), 0.08 * float(hi - lo), 3.0 * max(a[2], b[2])):
         return None
     return fl["B0"], fl["err"]
 

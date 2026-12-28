@@ -16,6 +16,7 @@ from .widgets import Flow, Pill, Tooltip
 
 VIEWS = {D.NAME: (("ΔI = I⁺ − I⁻", 1), ("I⁺ + I⁻", 2), ("Ic", 0), ("全部", None))}      # 圖上由上到下第幾張
 PAGES = (D.NAME, T2.NAME)
+BASE, EXTRA = 3, ("jde_eta", "jde_norm")      # 前面固定三張，後面照這個順序是「輔助」加畫的（和 diode.py 排的一樣）
 
 
 def build(app, parent):
@@ -72,12 +73,27 @@ def _pick(app, ids):
 
 
 def view(app):
-    """現在只看第幾張：編號；全部都看 → None；看其中幾張 → -1。"""
+    """前三張現在只看第幾張：編號；三張都看 → None；看其中兩張 → -1。後面加畫的不算（要看才會自己加）。"""
     from . import panels as PN
-    n = len(PN.groups(app.fig)) if app.fig is not None else 0
+    n = min(len(PN.groups(app.fig)), BASE) if app.fig is not None else 0
     hid = {k for k in app._hidden_panels() if k < max(n, 1)}
     left = [k for k in range(n) if k not in hid]
     return None if not hid else left[0] if len(left) == 1 else -1
+
+
+def _hide(app, k):
+    """只看前三張的第 k 張時要藏哪幾張：另外兩張、加畫的後面那一張（圓頂距離）；自己按了加畫的要看得到（v2.187.0）。"""
+    on = sum(bool(v) for q, v in app.aux_params() if q.key in EXTRA)
+    return [j for j in range(8) if j != k and not BASE <= j < BASE + on]
+
+
+def aux_changed(app):
+    """開／關了「輔助」：第幾張跟著變，只看一張的時候重新算要藏哪幾張。"""
+    a = app.current.get(app.category)
+    k = view(app) if a is not None and a.name in VIEWS else None
+    if k is not None and k >= 0:
+        app._view["panels_hidden"] = dict(app._view.get("panels_hidden") or {}, **{a.store_key: _hide(app, k)})
+        app._save_per_run()
 
 
 def show_only(app, k):
@@ -87,7 +103,7 @@ def show_only(app, k):
     if k is None:
         d.pop(a.store_key, None)
     else:
-        d[a.store_key] = [j for j in range(8) if j != k]
+        d[a.store_key] = _hide(app, k)
     app._view["panels_hidden"] = d
     app._save_per_run()
     app.plot()
@@ -113,6 +129,7 @@ def refresh(app):
         _fill(app, bar, got, views, cur)
     if not bar.winfo_manager():
         bar.pack(fill="x", pady=(T.px(2), T.px(4)), before=app.param_scroll)
+        app._drop_first_hint()
 
 
 def _chip(row, text, on, tip, cmd, half=False):

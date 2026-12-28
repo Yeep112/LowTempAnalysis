@@ -7813,13 +7813,38 @@ def check_between_maps_v2184():
         book = Book([it.info for it in its], None, warm)
         for it in its:
             it.book = book
-        r = a.func(Figure(figsize=(8, 8)), its, defaults_for(a, its))
-        said = " ".join(map(str, (r.text, r.cards, r.export, r.advice, r.hint)))
+        p = defaults_for(a, its)
+        if a.compute is not None:
+            a.compute(its, dict(p), lambda *_a: None)
+        seen, real = [], FL.warmed                                          # 背景先看好了：畫圖的時候不能再去讀 log（畫面會停住）
+        FL.warmed = lambda *q: seen.append(q) or real(*q)
+        try:
+            r = a.func(Figure(figsize=(8, 8)), its, p)
+        finally:
+            FL.warmed = real
+        assert not seen, (a.name, "畫圖的時候又讀了 log", len(seen))
+        said = " ".join(map(str, (r.text, r.cards, r.export, r.advice, r.hint, r.doubt, r.file_cards, r.title)))
         assert not any(w in said for w in ("23.9", "1.617", "2026", "01-05", "05-01", root)), r.text
+        last.append(r)
         return r.text
-    apart, split, same = (100, 200, 900, 1000), (100, 900, 1000, 1100), (100, 200, 300, 400)
+    apart, split, same, last = (100, 200, 900, 1000), (100, 900, 1000, 1100), (100, 200, 300, 400), []
     try:
         write()
+        # v2.187.0：多筆 Ic(B)、正負對折也寫（使用者 2026-12-28 同意兩次；只有這兩頁）；JDE、正負對折的結果卡標 ⚠
+        over, fold = (next(x for x in every if x.name == n) for n in ("多筆 Ic(B) 疊圖（干涉圖案比較）", "正負對折 2D（Ic⁺、|Ic⁻| 對磁場）"))
+        assert "run 20 之前重新降溫過" in draw(over, maps(apart), FL.WarmLog(root)) and "run 11 之前重新降溫過" in draw(over, maps(split), FL.WarmLog(root))
+        assert "這 4 張中間沒有重新降溫" in draw(over, maps(same), FL.WarmLog(root))
+        assert draw(fold, maps(split), FL.WarmLog(root)).startswith("⚠ 正、負電流不是同一次降溫量的：run 10 和 11（") and set(last[-1].doubt) >= {"差最多", "η"}
+        assert "這 2 張中間沒有重新降溫" in draw(fold, maps(apart), FL.WarmLog(root)) and "降溫" not in str(last[-1].doubt), "只看它比的那一對"
+        for a in (over, fold):
+            assert "降溫" not in draw(a, maps(split), None), (a.name, "沒有 log 就什麼都不寫")
+        draw(jde, maps(split)[:2], FL.WarmLog(root))
+        assert set(last[-1].doubt) == {"I⁺ + I⁻ 最大", "η 最大", "中心"} and "不是同一次降溫" in last[-1].doubt["中心"], last[-1].doubt
+        draw(jde, maps(same)[:2], FL.WarmLog(root))
+        assert not last[-1].doubt, last[-1].doubt
+        assert "（⚠ 不同次降溫）" in draw(jde, maps(split), FL.WarmLog(root)), "好幾對：表裡標是哪一對"
+        reads = {a.name for lst in load_analyses().values() for a in lst if "FL.between" in open(sys.modules[a.func.__module__].__file__, encoding="utf-8").read()}
+        assert reads == {trace.name, jde.name, over.name, fold.name}, ("讀冷凍機 log 的頁面只能是使用者同意過的（重複量另外有自己的檢查）", reads)
         for a in (trace, jde):
             text = draw(a, maps(apart), FL.WarmLog(root))
             assert "run 20 之前重新降溫過" in text and "不是同一次降溫量的" not in text, (a.name, text)
@@ -7883,6 +7908,88 @@ def check_tails_v2182():
                 said = float(r.text.split("每 1 mT 差 ")[1].split(" ")[0])
                 assert abs(said - want) < 0.15 * want, (said, want)
     return f"側峰不會說成平的；平的 60 張找到 {count[('平', 2)]} 張、數字對；歪的只說可能；JDE 頁的斜率對"
+
+
+def check_jumps_v2187():
+    """v2.187.0（使用者 2026-12-28：跳點讓 ΔI 高一截）。已知答案：沒有跳點的圓頂不能說有、陡坡和單獨一點不算；種進去的跳點位置、大小要對；
+    正負對稱的說對稱、亂跳的不能說對稱；JDE 頁寫得出 ΔI 哪一段是兩頭跳出來的；ΔI ÷ 最大的形狀、範圍。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _jumps as J, diode as D
+    from .core.registry import defaults_for, load_analyses
+    rng, step = np.random.default_rng(3), 3e-6
+
+    def dome(B, noise):
+        x = (B - rng.uniform(-6e-3, 6e-3)) / rng.uniform(2e-3, 9e-3)
+        y = np.maximum(3.3e-4 * np.abs(np.sinc(x)), 7e-5) if rng.random() < 0.5 else 3.3e-4 * np.exp(-x ** 2)
+        return np.round((y + rng.normal(0, noise, len(B))) / step) * step
+    wrong = 0
+    for k in range(240):
+        B = np.linspace(-15e-3, 15e-3, (101, 201, 601)[k % 3])
+        y = dome(B, (1e-6, 4e-6, 1e-5)[k // 3 % 3])
+        y[rng.random(len(y)) < 0.01] *= 0.6                                  # 單獨突出的點
+        wrong += bool(J.find(B, y, step))
+    assert wrong <= 5, f"沒有跳點的 240 條說有的 {wrong} 條"
+    hit = miss = 0
+    for _k in range(80):
+        B = np.linspace(-15e-3, 15e-3, int(rng.choice([201, 601])))
+        at, size = np.array([-9e-3, 0.5e-3, 8e-3]) + rng.uniform(-3e-3, 3e-3, 3), rng.choice([-1, 1], 3) * rng.uniform(5e-5, 9e-5, 3)
+        y = 3e-4 + 5e-5 * np.cos(B / 6e-3) + rng.normal(0, 1.5e-6, len(B)) + sum(np.where(B > x, d, 0) for x, d in zip(at, size))
+        got = J.find(B, y, step)
+        ok = [any(abs(g[0] - x) <= 1.1 * (B[1] - B[0]) and abs(g[1] - d) < 0.25 * abs(d) for g in got) for x, d in zip(at, size)]
+        hit, miss = hit + sum(ok), miss + 3 - sum(ok) + max(len(got) - 3, 0)
+    assert miss <= 6, (hit, miss)
+    c, says = -0.4e-3, {"same": [], "apart": []}
+    for _k in range(150):
+        up = [(x, float(rng.choice([-1, 1]) * rng.uniform(3e-5, 1e-4))) for x in np.sort(rng.uniform(-14e-3, 14e-3, 6))]
+        for kind, down in (("same", [(2 * c - x + rng.normal(0, 3e-4), -d * rng.uniform(0.6, 1.4)) for x, d in up]),
+                           ("apart", [(x, float(rng.choice([-1, 1]) * 6e-5)) for x in np.sort(rng.uniform(-14e-3, 14e-3, 7))])):
+            says[kind].append(J.mirrored(up, down, c, -15e-3, 15e-3, 0.05e-3)["kind"])
+    assert says["same"].count("same") >= 145 and says["apart"].count("same") <= 2 and says["apart"].count("apart") >= 125, {k: (v.count("same"), v.count("apart")) for k, v in says.items()}
+    assert J.mirrored([(1e-3, 5e-5)], [(-1.8e-3, -5e-5)], c, -15e-3, 15e-3, 1e-4)["kind"] == "?", "一對說不出來（中心本來就是疊出來的）"
+    # 整頁：編的兩張，I⁺ 的跳點照著反過來種在 I⁻
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == D.NAME)
+
+    def maps(hops, twin=True, T=1.6, pk=5.5e-4, run=30):
+        out = []
+        for neg in (False, True):
+            it = _bulk_map(rng, T, nB=301, peak=pk, B0=(4e-3 if neg else -4e-3) + c, dB=8e-3, neg=neg, run=run + neg, span=15e-3, bulk=(9e-4,), floor=6e-5)[0]
+            B, I, Z = it.m.slow.values[:, 0], np.abs(it.m.fast.values[0]), it.m.z.values
+            for x, d in ([(2 * c - x, -d) for x, d in hops] if neg and twin else [] if neg else hops):
+                for k in np.flatnonzero(B > x):
+                    Z[k] = (-1 if neg else 1) * np.interp(I - d, I, np.abs(Z[k]), left=0.0)
+            out.append(it)
+        return out
+    hops = [(-10e-3, 6e-5), (-6e-3, -7e-5), (-1.1e-3, 9e-5), (3e-3, -5e-5)]
+    fig = Figure(figsize=(8, 8))
+    its = maps(hops)
+    r = a.func(fig, its, defaults_for(a, its))
+    line = next(t for t in r.text.splitlines() if "高出約" in t)
+    lo, hi, big = (float(x.replace("−", "-")) for x in re.search(r"在 (\S+) ~ (\S+) mT 高出約 (\S+) ", line).groups())
+    assert abs(lo + 1.1) < 0.15 and abs(hi - 0.3) < 0.15 and abs(big - 90) < 20 and "找得到（4 對）" in r.text, r.text
+    assert len(r.export["jumps"][1]) == 8 and len(fig.axes[1].patches) == 2 and "I⁺ 的跳點" in [t.get_text() for t in fig.axes[1].get_legend().get_texts()], r.export["jumps"]
+    fig = Figure(figsize=(8, 8))
+    a.func(fig, its, dict(defaults_for(a, its), jde_jump=False))
+    assert not fig.axes[1].patches and "I⁺ 的跳點" not in [t.get_text() for t in fig.axes[1].get_legend().get_texts()], "關得掉"
+    r = a.func(Figure(figsize=(8, 8)), maps([]), defaults_for(a, its))
+    assert "跳點" not in r.text and "jumps" not in r.export and r.hide_aux == ("jde_norm",), r.text
+    # 清單的「偏移」：正負本來就差一點、又有跳點的一對，也要算得出中心，差多少寫進誤差（以前只寫「只有 I⁺」）
+    from .analysis2d import field_shift as FS
+    two = maps(hops)                                                        # 上面種的跳點加起來不是 0：I⁺ 整條比 I⁻ 大 30 µA 左右
+    got = FS._flip(FS.lines_of(two[0])[1], FS.lines_of(two[1])[-1])
+    assert got and abs(1e3 * (got[0] - c)) <= 2 * 1e3 * got[1] and got[1] < 0.5e-3, got
+    # ΔI ÷ 最大：一樣的形狀疊在一起；數字和原本的 ΔI 除出來一樣
+    many = maps([]) + maps([], T=2.4, pk=3.3e-4, run=40)
+    fig = Figure(figsize=(8, 8))
+    r = a.func(fig, many, dict(defaults_for(a, many), jde_norm=True))
+    ax = next(x for x in fig.axes if x.get_ylabel() == "ΔI ÷ 最大")
+    y = [np.array(ln.get_ydata(), float) for ln in ax.get_lines()]
+    assert len(y) == 2 and all(abs(np.nanmax(q) - 1) < 0.03 for q in y) and "一半以上的磁場範圍" in r.text and "只有兩個溫度" in r.text, r.text
+    head, rows = r.export["dI_over_max"]
+    raw = [x[3] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]] if "dI = " in r.export["dI_vs_B"][0][3] else [x[4] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]]
+    want = np.array([np.nan if v == "" else v for v in raw], float)
+    have = np.array([np.nan if x[1] == "" else x[1] for x in rows], float)
+    assert len(head) == 4 and np.nanmax(np.abs(have - want / D.crest(want))) < 1e-9 and r.hide_aux == ()
+    return f"沒有跳點的 240 條只有 {wrong} 條誤判；種進去的 240 個漏 {miss} 個；對稱 {says['same'].count('same')}/150、亂跳說成對稱 {says['apart'].count('same')}/150；ΔI 高的那一段對"
 
 
 def check_pairbar_v2186():
@@ -16014,6 +16121,31 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _done186(lambda: _PB186.view(app) == 1)
             _vis186 = [ax_ for ax_ in app._primary_axes()]
             assert len(_vis186) == 1 and "ΔI" in _vis186[0].get_ylabel() and len([ln_ for ln_ in _vis186[0].get_lines() if not ln_.get_label().startswith("_")]) == 2, "只看 ΔI：一個溫度一條"
+            # v2.187.0：只看 ΔI 的時候按「加畫」，加的那張也看得到；關掉就回到只有一張（以前被一起藏起來，按了沒有反應）
+            for _key in ("jde_eta", "jde_norm"):
+                app.toggle_aux(_key, True)
+                _done186(lambda: True)
+            _ylab = [ax_.get_ylabel() for ax_ in app._primary_axes()]
+            assert len(_ylab) == 3 and "ΔI" in _ylab[0] and "η" in _ylab[1] and _ylab[2] == "ΔI ÷ 最大" and _PB186.view(app) == 1, (_ylab, _PB186.view(app))
+            for _key in ("jde_eta", "jde_norm"):
+                app.toggle_aux(_key, False)
+                _done186(lambda: True)
+            assert len(app._primary_axes()) == 1 and _PB186.view(app) == 1, [ax_.get_ylabel() for ax_ in app._primary_axes()]
+            # v2.187.0：視窗矮的時候「第一次用？」讓出位置，而且不算提示過；位置夠就照舊
+            _seen187, _hint187 = list(app.gui_settings.get("feat_hinted") or []), app.HINT_ROOM
+            app.gui_settings["feat_hinted"] = [n_ for n_ in _seen187 if n_ != _JD186.NAME]
+            app._first_hint_test = True
+            try:
+                app.HINT_ROOM = 5000
+                assert app._maybe_first_hint(app.current["2D"]) is None and _JD186.NAME not in app.gui_settings["feat_hinted"]
+                app.HINT_ROOM = 0
+                assert app._maybe_first_hint(app.current["2D"]) and app._first_hint.winfo_manager()
+                app.HINT_ROOM = 5000                                         # 已經放著、後來位置不夠：收起來
+                app._drop_first_hint()
+                assert not app._first_hint.winfo_manager() and _JD186.NAME not in app.gui_settings["feat_hinted"]
+            finally:
+                app._first_hint_test, app.HINT_ROOM = False, _hint187
+                app.gui_settings["feat_hinted"] = _seen187
             app._pair_views[None].event_generate("<Button-1>")
             _done186(lambda: _PB186.view(app) is None)
             app._pair_chips[_other186].event_generate("<Button-1>")
@@ -20566,6 +20698,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("重複量 I⁺、I⁻：平均、誤差、是不是 0、每次降溫變不變號（已知答案，v2.182）", check_repeat_v2182)
     rep.check("重複量：照冷凍機 log 分第幾次降溫（log 的內容不外流）、很多筆 run 縮成一段（v2.183）", check_cooldown_log_v2183)
     rep.check("比較磁場圖：中間有沒有重新降溫（log 的內容不外流；v2.184）", check_between_maps_v2184)
+    rep.check("Ic 的跳點：ΔI 高一截是不是兩頭跳出來的、正負對不對稱（已知答案；v2.187）", check_jumps_v2187)
     rep.check("好幾個溫度的 ΔI：直接選溫度、一個溫度三欄（已知答案；v2.186）", check_pairbar_v2186)
     rep.check("每張 2D 磁場圖的偏移：正負反過來疊、和以前的比、範圍太小不給數字（已知答案；v2.185）", check_field_shift_v2185)
     rep.check("圖上的字：量測電腦（舊 matplotlib、正黑體）沒有變成方框的（I⁺、I⁻；v2.185）", check_figure_glyphs_v2185)
