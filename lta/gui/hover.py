@@ -17,7 +17,8 @@ def _look():
 
 
 def _clean(label):
-    return (label or "").replace("$", "").replace(r"\mu", "μ").replace(r"\Omega", "Ω") \
+    from ..core.mathsafe import as_signs
+    return as_signs(label).replace("$", "").replace(r"\mu", "μ").replace(r"\Omega", "Ω") \
         .replace(r"\log_{10}", "log10").replace(r"\perp", "⊥").replace("_", "").strip()
 
 
@@ -320,7 +321,9 @@ class Hover:
         ann.set_position((-12 if right else 12, -12 if top else 12))
         ann.set_ha("right" if right else "left")
         ann.set_va("top" if top else "bottom")
-        ann.set_text(text)
+        from ..core.mathsafe import drawable
+        ann.set_text(drawable(text))                      # 舊 matplotlib 不會借字型：I⁺、− 會變方框（v2.185.0）
+        ann.set_multialignment("left")
         ann.set_visible(True)
         has_grid = any(getattr(c, "lta_grid", None) is not None for c in list(ax.collections) + list(ax.images))
         dot.set_data([] if has_grid else [x], [] if has_grid else [y])

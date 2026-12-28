@@ -7329,6 +7329,164 @@ def _bulk_map(rng, T, nB=121, nI=201, top=1e-3, bulk=(4.0e-4, 4.3e-4), peak=6e-4
     return It(), ic, seen
 
 
+def _shift_map(rng, run, side, off, lo=-10e-3, hi=10e-3, n=101, T=2.4, top=3.4e-4, bulk=(4.1e-4, 4.4e-4), jumps=0, noise=1e-6, up=True, nI=201):
+    """編的樣品（v2.185.0）：I⁺、I⁻ 的圓頂各偏一邊、左右不對稱（電流自己的磁場），I⁻(b) = −I⁺(−b)；off = 這一次掃場的偏移（磁鐵讀到 off 才是零磁場）。
+    side：1、−1、0（正負都掃）；jumps：突然跳一下的磁場有幾個（磁通跳動）。→ (item, 真的 Ic（每個磁場）)。"""
+    from .core import measurement as M
+    B, I = np.linspace(lo, hi, n), np.linspace(0, 1e-3, nI)
+
+    def shape(b):
+        """b：扣掉偏移之後的磁場。最大在 −5 mT 附近，往左掉得慢、往右掉得快；旁邊有一個小的側峰，不會掉到 0。"""
+        x = 1e3 * b + 5.0
+        main = np.where(x < 0, np.exp(-(x / 9.0) ** 2), np.exp(-np.abs(x / 5.5) ** 2.6))
+        return top * np.maximum(np.maximum(main, 0.3 * np.exp(-((1e3 * b - 4.5) / 2.2) ** 2)), 0.16)
+    halves_ = []
+    for s in ((1, -1) if side == 0 else (side,)):
+        ic = shape(s * (B - off))
+        for k in rng.choice(n, jumps, replace=False) if jumps else ():
+            ic[k] *= rng.uniform(1.15, 1.6)
+        V = np.where(I > ic[:, None], 1.8 * np.sqrt(np.maximum(I[None, :] ** 2 - ic[:, None] ** 2, 0)), 0.0)
+        for j, R in enumerate((5.0, 4.6)[:len(bulk)]):
+            at = np.maximum(bulk[j], ic)
+            V = V + np.where(I[None, :] > at[:, None], R * (I[None, :] - at[:, None]) + 0.12 * R * at[:, None], 0.0)
+        halves_.append((s * I, s * (V + rng.normal(0, noise, V.shape)), ic))
+    F = np.concatenate([halves_[-1][0][::-1], halves_[0][0][1:]]) if side == 0 else halves_[0][0]
+    V = np.concatenate([halves_[-1][1][:, ::-1], halves_[0][1][:, 1:]], axis=1) if side == 0 else halves_[0][1]
+    o = slice(None) if up else slice(None, None, -1)
+    S, F2 = np.meshgrid(B[o], F, indexing="ij")
+    m = M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F2), M.Axis("meas_voltage_K2", "V", V[o]), "current_bias")
+    a, b = (lo, hi) if up else (hi, lo)
+
+    class It:
+        steps, label, color = [], str(run), "C0"
+
+        def __init__(self):
+            self.run_id, self.T, self.m, self.ds = run, T, m, self
+            self.info = type("I", (), dict(exp_name=f"IV_I+_1, V+_2, V-_3, I-_4, T_{T}K, By sweep", run_id=run, T_K=T, is_2d=True, mode="current_bias", mode_short="", condition="field",
+                                           setpoints=["y_field", "appl_current"], units={}, n_points=n * nI, guid=f"g{run}", chan_sig="", duration_s=60.0,
+                                           ranges={"y_field": (lo, hi, [a, b]), "appl_current": (float(F.min()), float(F.max()), [])}))()
+
+        def map2d(self):
+            return self.m
+    return It(), [h[2] for h in halves_]
+
+
+def check_figure_glyphs_v2185():
+    """v2.185.0（使用者 2026-12-28 的影片：量測電腦上圖的標題、軸、圖例、滑鼠小框裡的 I⁺、I⁻ 都是方框）：舊 matplotlib 不會借字型，微軟正黑體沒有的字要換掉。
+    雲端、開發機的字型剛好都有這些字，看圖看不出來 → 直接掃程式裡放到圖上的字，每一個都要是正黑體有的（Big5、Latin-1）或 mathsafe 會換的。"""
+    import ast
+    from matplotlib.figure import Figure
+    from .analysis2d import diode as D
+    from .core import mathsafe as MS
+    from .core.registry import defaults_for, load_analyses
+    calls = {"set_title", "set_xlabel", "set_ylabel", "suptitle", "text", "annotate", "legend", "plot", "errorbar", "axhline", "axvline", "axvspan", "axhspan", "scatter",
+             "fill_between", "step", "set_label", "set_xticklabels", "set_yticklabels"}
+
+    def fine(c):
+        if ord(c) < 256 or "\u3000" <= c <= "\u9fff" or "\uff00" <= c <= "\uffef":
+            return True
+        try:
+            c.encode("cp950")
+            return True
+        except UnicodeEncodeError:
+            return c not in MS.safe_glyphs(c, lambda _c: True)
+    here, bad, n = os.path.dirname(os.path.abspath(__file__)), [], 0
+    for sub in ("analysis1d", "analysis2d"):
+        for name in sorted(os.listdir(os.path.join(here, sub))):
+            if not name.endswith(".py"):
+                continue
+            with open(os.path.join(here, sub, name), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in calls:
+                    for arg in [*node.args, *(k.value for k in node.keywords if k.arg in ("label", "title", "s", "text"))]:
+                        for c in ast.walk(arg):
+                            if isinstance(c, ast.Constant) and isinstance(c.value, str):
+                                n += 1
+                                bad += [f"{sub}/{name}:{node.lineno} {x}（U+{ord(x):04X}）" for x in sorted(set(c.value)) if not fine(x)]
+    assert not bad, "這些字在量測電腦的圖上會變成方框：加進 mathsafe._SIGNS 或換一種寫法：" + "；".join(bad[:6])
+    assert n > 300, n
+    never = lambda _c: False      # noqa: E731
+    assert MS.safe_glyphs("ΔI = I⁺ − I⁻：超導範圍多寬", never) == "ΔI = I$^{+}$ - I$^{-}$：超導範圍多寬" and MS.safe_glyphs("kΩ·A⁻¹ cm²", never) == "kΩ·A$^{-1}$ cm²"
+    assert MS.safe_glyphs("價格 $5 − I⁺", never) == "價格 $5 - I+" and MS.safe_glyphs("x ≤ 3 ⚠", lambda _c: True) == "x $\\leq$ 3 !"
+    # JDE 那一頁整張：換過之後數學式外面沒有上標；改名視窗拿到原本的寫法；滑鼠小框也會換
+    from .gui import legendhide as LH
+    keep = MS.FORCE_GLYPH_FIX
+    MS.FORCE_GLYPH_FIX = True
+    try:
+        rng = np.random.default_rng(2)
+        its = [_shift_map(rng, 10 + k, s, 0.0)[0] for k, s in enumerate((1, -1))]
+        a = next(x for lst in load_analyses().values() for x in lst if x.name == D.NAME)
+        fig = Figure(figsize=(8, 8))
+        a.func(fig, its, defaults_for(a, its))
+        was = [t.get_text() for t in MS.texts(fig)]
+        assert any("⁺" in s for s in was) and MS.fix_glyphs(fig) >= 4
+        now = [t.get_text() for t in MS.texts(fig)]
+        assert not [s for s in now if any(c in s for c in "⁺⁻−₀")], now
+        assert [MS.original(t) for t in MS.texts(fig)] == was, "改名視窗要寫原本的字"
+        from .gui.hover import _clean
+        assert _clean("ΔI = I$^{+}$ - I$^{-}$ (μA)") == "ΔI = I⁺ - I⁻ (μA)" and _clean("B$_{0}$ (mT)") == "B₀ (mT)"
+        assert MS.drawable("I⁺ = −3") == "I$^{+}$ = -3" and LH.label_key("I⁺ run 5") == LH.label_key("I$^{+}$ run 5")
+    finally:
+        MS.FORCE_GLYPH_FIX = keep
+    return f"圖上的 {n} 段字都畫得出來（正黑體有的，或會換成數學式）"
+
+
+def check_field_shift_v2185():
+    """v2.185.0（使用者 2026-12-28「在每一次掃 2D 磁場的時候…決定每次掃場的時候整張圖偏移多少，標記在說明列…小範圍的掃場 ±1 mT 是看不出來的」）。
+    編的樣品（偏移已知，I⁺、I⁻ 的最大值各偏一邊）：五種情況的數字、範圍太小不給數字、突然跳的磁場、Ic 比 bulk 大或小、磁場間距不一樣、條件不同的不拿來比。"""
+    from types import SimpleNamespace
+    from .analysis2d import field_shift as FS, ic_trace as T
+    from .core import rangecache as RC
+    from .core.runfilter import field_settings
+
+    def run(its):
+        by, memo = {i.run_id: i for i in its}, {}
+        return FS.find(its[0].info, [i.info for i in its], lambda r: memo.setdefault(r, FS.lines_of(by[r])))
+    n = 0
+    for seed, (Tk, top, jumps) in enumerate(((2.4, 3.4e-4, 0), (2.4, 3.4e-4, 6), (1.6, 5.7e-4, 6))):         # 2.4 K：Ic 比 bulk 小；1.6 K：比 bulk 大
+        rng = np.random.default_rng(seed)
+        b, was = rng.uniform(-1.5, 1.5, 2) * 1e-3
+        kw = dict(T=Tk, top=top, jumps=jumps)
+        old = [_shift_map(rng, k, s, was, -15e-3, 15e-3, n=151, **kw)[0] for k, s in ((1, 1), (2, -1))]
+        me = {s: _shift_map(rng, 9, s, b, **kw)[0] for s in (1, -1, 0)}
+        for want, its in (("self", [me[0]]), ("pair", [me[1], _shift_map(rng, 10, -1, b, **kw)[0]]), ("pair", [me[-1], _shift_map(rng, 10, 1, b, **kw)[0], *old]),
+                          ("ref", [me[1], *old]), ("ref", [me[-1], *old]), ("loose", [me[1], _shift_map(rng, 2, -1, b, -15e-3, 15e-3, n=151, **kw)[0]])):
+            r = run(its)
+            assert r["kind"] == want and abs(r["B0"] - b) <= min(2 * r["err"], 0.25e-3), (seed, want, r, b)
+            assert "偏" in FS.short(r) and FS.cell(r) and "零磁場" in FS.explain(r)
+            n += 1
+        r = run([me[1]])                                                     # 只有 I⁺：最大點離真正的零磁場好幾 mT，不能說成偏移
+        assert r["kind"] == "peak" and abs(r["at"] - b) > 3.5e-3 and "不是偏移" in FS.short(r) and FS.cell(r) == "只有 I⁺", r
+        for s in (1, -1, 0):
+            r = run([_shift_map(rng, 9, s, b, -1e-3, 1e-3, n=41, **kw)[0], *old])
+            assert r == {"kind": "small"} and "範圍太小" in FS.short(r) and not any(c.isdigit() for c in FS.cell(r)), r
+    # 條件不一樣的不拿來比：溫度、磁場往另一邊掃的、接點
+    rng = np.random.default_rng(9)
+    a, hot, down = _shift_map(rng, 9, 1, 0.0)[0], _shift_map(rng, 10, -1, 0.0, T=3.0)[0], _shift_map(rng, 11, -1, 0.0, up=False)[0]
+    assert FS.plan(a.info, [i.info for i in (a, hot, down)]) == dict(pair=None, ref=None, loose=None)
+    other = _shift_map(rng, 12, -1, 0.0)[0]
+    other.info.exp_name = other.info.exp_name.replace("I+_1", "I+_7")
+    assert FS.needs(a.info, [i.info for i in (a, other)]) == () and FS.needs(a.info, [a.info, _shift_map(rng, 13, -1, 0.0)[0].info]) == (13,)
+    # 一般電阻：不亂給
+    flat = _shift_map(rng, 9, 1, 0.0)[0]
+    flat.m.z.values[:] = 5.0 * flat.m.fast.values
+    assert run([flat])["kind"] == "none" and FS.short(run([flat])) == ""
+    # 磁場間距不一樣的兩張：以前會漏掉對的中心
+    x, y = np.linspace(-15, 15, 151), np.linspace(-5, 5, 101)
+    f = lambda b_: np.where(b_ < -5, np.exp(-((b_ + 5) / 9) ** 2), np.exp(-np.abs((b_ + 5) / 5.5) ** 2.6)) + 0.1      # noqa: E731
+    fl = T.best_flip(x, f(x - 0.3), y, f(-(y - 0.3)))
+    assert fl and abs(fl["B0"] - 0.3) < 0.1 and fl["med"] < 0.02, fl
+    # 記在電腦上的：讀回來一樣，用到的那幾筆變了就不算數
+    c, info = RC.load(os.devnull), SimpleNamespace(guid="g", run_id=9, n_points=5)
+    got = dict(kind="ref", B0=-0.7e-3, err=1e-4, run=(1, 2), moved=2e-4)
+    RC.put_shift(c, info, got, ["a:1", "b:2"])
+    assert RC.get_shift(json.loads(json.dumps(c)), info) == dict(got, deps=["a:1", "b:2"]) and RC.get_shift(c, SimpleNamespace(guid="g", run_id=9, n_points=6)) is None
+    # 名稱寫 By_-10mT_10mT 是掃的範圍，不是停在 −10 mT
+    assert field_settings("T_1.6k, By_-10mT_10mT, I_0_I+") == () and field_settings("By_-10mT, T_1.6K")[0][1] == -0.01 and field_settings("By_5mT_10K")[0][1] == 0.005
+    return f"{n} 組已知偏移：差都在誤差範圍內；只有一邊電流的不說成偏移；±1 mT 不給數字；條件不同的不拿來比"
+
+
 def check_bulk_lines_v2181():
     """v2.181.0（使用者 2026-12-28「實際量測的樣品有幾個 bulk 電流…低溫時他會超出 bulk…將描繪出來的點提取作圖」）。已知答案（編的樣品）：
     接面、每一條 bulk、哪幾個磁場超出、在幾 K 交叉；接面比 bulk 高的那一段「描出隨磁場變的 Ic」也描得到（以前整段空掉）。"""
@@ -15730,6 +15888,30 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 if _keep137[2]:
                     app.select_run_ids(_keep137[2])
                 root.update()
+            _lap("每張磁場圖的偏移：清單的欄位、圖上方那一行")
+            from .gui import offset_ui as _SH185
+            _maps185 = [r_.run_id for r_ in app.all_runs if _SH185.FS.wanted(r_)]
+            _sel185 = [int(i_) for i_ in app.tree.selection()]
+            assert _maps185, "測試資料裡要有 2D 磁場圖"
+            app.select_run_ids([_maps185[0]])
+            _end185 = time.time() + 30
+            while time.time() < _end185 and (_SH185.of(app, _maps185[0]) is None or not app._plotted_ids() or app._compute_job is not None or app._plot_job is not None):
+                root.update()
+                app._poll_queue()
+                time.sleep(0.01)
+            _got185 = _SH185.of(app, _maps185[0])
+            assert _got185 is not None, "偏移要在背景算好"
+            for _i185 in range(5):
+                root.update()
+                app._poll_queue()
+            assert "sh" in app._tree_base_cols and str(app.tree.set(str(_maps185[0]), "sh")) == _SH185.FS.cell(_got185), (app._tree_base_cols, app.tree.set(str(_maps185[0]), "sh"), _got185)
+            _short185 = _SH185.FS.short(_got185)
+            assert not _short185 or _short185 in app.plot_sub._lta_full, (_short185, app.plot_sub._lta_full)
+            assert _SH185.FS.explain(_got185).split("\n")[0] in str(app._row_tip_text(str(_maps185[0]))), "滑鼠提示要寫怎麼算的"
+            assert _SH185.queue(app) == len([i_ for i_ in app._preload_st["shift"]]) and _maps185[0] not in app._preload_st["shift"], "算過、沒有變的不要再排"
+            if _sel185:
+                app.select_run_ids(_sel185)
+                root.update()
             _lap("run 很少時清單縮矮、文字寬度的快取")
             from .gui.widgets import text_width as _tw138
             assert _tw138(app.plot_title.cget("font"), "測試 abc") == _tw138(app.plot_title.cget("font"), "測試 abc") > 0
@@ -20263,6 +20445,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("重複量 I⁺、I⁻：平均、誤差、是不是 0、每次降溫變不變號（已知答案，v2.182）", check_repeat_v2182)
     rep.check("重複量：照冷凍機 log 分第幾次降溫（log 的內容不外流）、很多筆 run 縮成一段（v2.183）", check_cooldown_log_v2183)
     rep.check("比較磁場圖：中間有沒有重新降溫（log 的內容不外流；v2.184）", check_between_maps_v2184)
+    rep.check("每張 2D 磁場圖的偏移：正負反過來疊、和以前的比、範圍太小不給數字（已知答案；v2.185）", check_field_shift_v2185)
+    rep.check("圖上的字：量測電腦（舊 matplotlib、正黑體）沒有變成方框的（I⁺、I⁻；v2.185）", check_figure_glyphs_v2185)
     rep.check("接面和 bulk：外側停在一個值的那一段、JDE 中心附近的斜率（已知答案，v2.182）", check_tails_v2182)
     rep.check("接面和 bulk 的轉變：分開描、哪裡超出 bulk、幾 K 交叉（已知答案，v2.181）", check_bulk_lines_v2181)
     rep.check("量測建議：磁場中心分方向、固定磁場設多少、還缺哪幾張（v2.172.0）", check_next_scan_v2172)

@@ -126,14 +126,14 @@ def voltage_text(name):
 
 # ---------------------------------------------------------------- 名稱裡固定的磁場（v2.164.0，使用者 2026-12-26：掃 IV 時停在某個磁場）
 _FIELD_KEY = re.compile(r"[Bb]_?([xyzXYZ]?)")
-_FSET = re.compile(rf"(?<![A-Za-z0-9])B_?([xyzXYZ]?)[_\s=]*({_NUM})\s*(mT|uT|μT|µT|kG|T|G|Oe)(?![A-Za-z])(?!\s*_?(?:to(?![A-Za-z])|→|~|->|\.\.))")
+_FSET = re.compile(rf"(?<![A-Za-z0-9])B_?([xyzXYZ]?)[_\s=]*({_NUM})\s*(mT|uT|μT|µT|kG|T|G|Oe)(?![A-Za-z])(?!\s*_?(?:to(?![A-Za-z])|→|~|->|\.\.))(?!\s*_\s*{_NUM}\s*(?:mT|uT|μT|µT|kG|T|G|Oe)(?![A-Za-z]))")
 _FSCALE = {"T": 1.0, "mT": 1e-3, "uT": 1e-6, "μT": 1e-6, "µT": 1e-6, "kG": 0.1, "G": 1e-4, "Oe": 1e-4}
 
 
 @lru_cache(maxsize=4096)
 def field_settings(name):
     """名稱裡固定的磁場：'IV_I+_1, …, T_2.4k, By_-2.5mT, I+_I-' → (('y', -0.0025, -2.5, 'mT'),)：(方向, T, 寫的數字, 寫的單位)。
-    只寫方向（By）、寫的是範圍（By_-2mT_to_2mT，掃磁場）、沒寫單位的不算。"""
+    只寫方向（By）、寫的是範圍（By_-2mT_to_2mT、By_-10mT_10mT，掃磁場）、沒寫單位的不算。"""
     out = []
     for ax, num, unit in _FSET.findall(str(name or "").replace("−", "-")):
         v = float(num)

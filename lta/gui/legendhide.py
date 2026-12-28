@@ -19,7 +19,7 @@ def label_key(s):
     from ..core import mathsafe as MS
     s = str(s or "").strip()
     try:
-        return MS.safe_glyphs(s).replace("$_{", "").replace("}$", "").strip()
+        return MS.safe_glyphs(s).replace("$_{", "").replace("$^{", "").replace("}$", "").strip()
     except Exception:
         return s.replace("−", "-")
 

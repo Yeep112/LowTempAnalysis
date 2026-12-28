@@ -611,7 +611,7 @@ class DbMixin:
         st = self.__dict__.get("_preload_st")
         if st is None or st["gen"] != self._gen or st["db"] is not self.db:
             from ..core import rangecache as RC
-            st = self._preload_st = dict(gen=self._gen, db=self.db, lock=threading.Lock(), todo=deque(), warm=deque(), run=False,
+            st = self._preload_st = dict(gen=self._gen, db=self.db, lock=threading.Lock(), todo=deque(), warm=deque(), shift=deque(), run=False,
                                  changed=set(), told=False, dirty=0, tried=set(), busy=None, disk=RC.load(self.db.path))
         return st
 
@@ -686,7 +686,7 @@ class DbMixin:
 
     def _bg_start(self, st):
         with st["lock"]:
-            if st["run"] or not (st["todo"] or st["warm"]):
+            if st["run"] or not (st["todo"] or st["warm"] or st["shift"]):
                 return
             st["run"] = True
         threading.Thread(target=self._bg_work, args=(st,), daemon=True, name="lta-preload").start()
@@ -712,7 +712,9 @@ class DbMixin:
             with st["lock"]:
                 over = st["gen"] != self._gen or self._dead
                 full = bool(st["todo"])
-                rid = None if over or not (full or st["warm"]) else (st["todo"] if full else st["warm"]).popleft()
+                line = st["todo"] or st["warm"] or st["shift"]                # 先範圍、體檢，再預先讀，最後才算每張磁場圖的偏移（v2.185.0）
+                shift = not full and not st["warm"]
+                rid = None if over or not line else line.popleft()
                 st["busy"] = rid if full else None
                 if rid is None and (over or not st["dirty"]):
                     st["run"] = False
@@ -726,7 +728,11 @@ class DbMixin:
                 return
             self._bg_yield(st)
             try:
-                self._bg_one(st, rid, full)
+                if shift:
+                    from . import offset_ui as SH
+                    SH.work(self, st, rid)
+                else:
+                    self._bg_one(st, rid, full)
             except MemoryError:
                 self.cache.clear()
                 self._queue.put(("status", ("記憶體不足：已清空資料快取，停止背景預讀（要畫的資料還是會讀）", "warn")))
@@ -799,8 +805,12 @@ class DbMixin:
         n = len(self.all_runs)
         self.load_chip.set(f"已載入 {n - left}/{n}" if left else f"✓ 已載入 {n}/{n}", fg=T.WARNING if left else T.SUCCESS)
         self._load_tip_text = f"{self.cache.usage_text()}；其餘的 run 要畫時再從檔案讀" + ("（舊電腦模式）" if self.lite else "")
+        from . import offset_ui as SH
+        SH.show(self, st)                                    # 每張磁場圖的偏移（v2.185.0）
         if ids:
             self._update_range_cells(ids)
+        if not left:
+            SH.queue(self)
         if not left and self.status_var.get().endswith("背景載入中…"):
             self.status(self.status_var.get().replace("背景載入中…", "全部載入完成"), "ok")
 

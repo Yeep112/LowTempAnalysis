@@ -272,6 +272,7 @@ class RunsMixin:
                 runs = [r for r in runs if t in r.exp_name.lower() or t in r.kind.lower()
                         or t in r.mode_short.lower() or t in self._mode_compact(r).lower()]
         from ..core.runfilter import voltage_settings, field_settings
+        from . import offset_ui as SH
         col, desc = self._sort
         keyf = {"mk": lambda r: ({"star": 0, None: 1, "x": 2}.get(marks.get(r.run_id), 1), r.run_id),
                 "run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
@@ -284,6 +285,7 @@ class RunsMixin:
                 "snap": lambda r: self._snap_key(r.run_id),
                 "dur": lambda r: (r.duration_s if r.duration_s == r.duration_s else -1),
                 "cd": lambda r: (self.cooldown_of(r) or 0, r.run_id),
+                "sh": lambda r: SH.key(self, r),
                 "tags": lambda r: ("、".join(self.run_tags.get(r.run_id) or []) or "\uffff", r.run_id)}.get(col, lambda r: r.run_id)
         return sorted(runs, key=keyf, reverse=desc)
 
@@ -467,7 +469,7 @@ class RunsMixin:
             if v is None:
                 v = fw[key] = text_width(font, text)
             return v
-        for c in ("mode", "T", "B", "gv", "rng", "step", "rng2", "pts", "dur", "tags"):
+        for c in ("mode", "T", "sh", "B", "gv", "rng", "step", "rng2", "pts", "dur", "tags"):
             if c not in cols or c in mine:              # 自己拉過的欄寬照你的
                 continue
             k = cols.index(c)
@@ -490,7 +492,8 @@ class RunsMixin:
         sc = self.snap_col()
         bf = any(field_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False      # v2.164.0：有一筆寫了磁場就多一欄
         self._has_B = bf
-        cols = ["mk", "run", "pts", "mode", "T"] + (["B"] if bf else []) + (["gv"] if gv else []) + ["rng"] + (["step"] if not h2 else []) + (["rng2", "step"] if h2 else []) \
+        from . import offset_ui as SH
+        cols = ["mk", "run", "pts", "mode", "T"] + (["sh"] if SH.shown(self) else []) + (["B"] if bf else []) + (["gv"] if gv else []) + ["rng"] + (["step"] if not h2 else []) + (["rng2", "step"] if h2 else []) \
             + (["snap"] if sc else []) + ["time", "dur", "tags"] + (["cd"] if self._cooldowns() else []) + ["name"]
         off = self.tree_cols_off()
         cols = [c for c in cols if c not in off]
@@ -590,6 +593,10 @@ class RunsMixin:
         cf = getattr(r, "chan_from", None) or {}
         if cf:                                              # v2.130.0：🔌 指定通道
             lines.append("🔌 指定的通道：" + "、".join(f"{M.plain(M.symbol(n, r.units.get(n, '')))} ← {t}" for n, t in cf.items()))
+        from . import offset_ui as SH
+        tell = SH.FS.explain(SH.of(self, r.run_id))         # v2.185.0：這張圖偏移多少、怎麼算的
+        if tell:
+            lines.append("↔ " + tell)
         if self.run_no_iac(r):
             lines.append("〰? 有 lock-in 通道，但找不到交流激發 I_ac（儀器設定沒有 appl_current_AC、名稱和檔名也沒寫 lockin_…）："
                          "右鍵或「▾ 工具 →〰 每筆的激發振幅」填")
@@ -841,6 +848,7 @@ class RunsMixin:
         from ..core.runfilter import voltage_text, field_text, shorten
         live_id, omit, snap = ctx
         from ..core.relabel import changed
+        from . import offset_ui as SH
         pen = changed(r.exp_name, r.raw_name) if r.raw_name else ()        # v2.180.0：✎ 改過的那一格做記號
         T_txt = (f"{r.T_K:g}" if r.T_K is not None else "") + (" ✎" if "T" in pen else "")
         col = self.run_colors.get(r.run_id)
@@ -863,7 +871,7 @@ class RunsMixin:
                                rng, self._step_cell(r), rng2, self._snap_col_vals.get(r.run_id, "…" if snap else ""),
                                r.start[5:16], self.tag_prefix(r.run_id) + shorten(desc[:-2] if desc.endswith("　✎") else desc, omit) + ("　✎" if desc.endswith("　✎") else ""),
                                self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or []),
-                               self.cooldown_text(r)), tags
+                               self.cooldown_text(r), SH.cell(self, r)), tags
 
     def _row_ctx(self):
         return self.live_run_id() if self.db else None, self.desc_omit(), self.snap_col()
@@ -911,7 +919,7 @@ class RunsMixin:
         if not ids:
             return True
         rows = getattr(self, "_rows_was", None) or {}
-        if tidy and (self._sort[0] in ("pts", "step", "rng", "rng2", "dur") or self.gui_settings.get("hide_empty")):
+        if tidy and (self._sort[0] in ("pts", "step", "rng", "rng2", "dur", "sh") or self.gui_settings.get("hide_empty")):
             return False
         ctx, n = self._row_ctx(), 0
         for rid in ids:
@@ -953,9 +961,10 @@ class RunsMixin:
             self.tree.selection_set(again)
         self._last_fill_sel = set(again)
         try:
-            from . import device_ui, pickbar as PB
+            from . import device_ui, pickbar as PB, offset_ui as SH
             PB.refresh(self)
             device_ui.refresh(self)
+            SH.queue(self)                                   # 每張磁場圖的偏移：背景慢慢算（v2.185.0）
         except Exception:
             _swallowed()
         self._autofit_columns()

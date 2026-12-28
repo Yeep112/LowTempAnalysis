@@ -207,7 +207,8 @@ def _best_flip(Ba, a, Bb, b, scale=False):
     ok = np.isfinite(a)
     if ok.sum() < 8 or np.isfinite(b).sum() < 8:
         return None
-    need = 0.5 * min(ok.sum(), np.isfinite(b).sum())
+    there = Bb[np.isfinite(b)]                                            # b 有值的那一段在 Ba 上最多幾點：兩張的磁場間距不一樣時不能直接比點數（v2.185.0：0.1、0.2 mT 的兩張以前會漏掉對的中心）
+    need = 0.5 * min(ok.sum(), np.ptp(there) / max(float(np.median(np.abs(np.diff(np.sort(Ba))))), 1e-12))
     lo, hi = float(min(Ba.min(), Bb.min())), float(max(Ba.max(), Bb.max()))
     cs = np.linspace((lo + hi) / 2 - 0.25 * (hi - lo), (lo + hi) / 2 + 0.25 * (hi - lo), 501)
     k_ = float(np.nanpercentile(a, 95) / np.nanpercentile(b, 95)) if scale and np.nanpercentile(b, 95) > 0 else 1.0

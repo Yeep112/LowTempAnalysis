@@ -6,7 +6,9 @@
 
 v2.165.0：資料體檢（清單的「△」）、是不是空的也一起記（"extra"）：以前每次開檔為了這兩樣還是整個讀一遍。舊版讀到會略過。
 
-檔案：<使用者資料夾>/range_cache/<資料庫路徑的雜湊>.json；只放範圍數字和體檢的說明文字，不放量測資料。"""
+v2.185.0：2D 磁場圖的偏移（"shift"：中心、誤差、和哪幾張比）也一起記。
+
+檔案：<使用者資料夾>/range_cache/<資料庫路徑的雜湊>.json；只放範圍、偏移的數字和體檢的說明文字，不放量測資料。"""
 from __future__ import annotations
 
 import hashlib
@@ -101,16 +103,38 @@ def put_extra(cache, info, tau=None, data=(), empty=False):
         cache.setdefault("extra", {})[_key(info)] = {k: v for k, v in (("t", tau), ("h", list(data)), ("e", 1 if empty else 0)) if v}
 
 
+def get_shift(cache, info):
+    """記得的偏移 → field_shift.find 的 dict ＋ deps（算的時候用到的那幾筆的 _key）；沒有 → None。"""
+    raw = (cache or {}).get("shift", {}).get(_key(info))
+    if not isinstance(raw, dict) or not isinstance(raw.get("kind"), str):
+        return None
+    try:
+        out = {k: float(raw[k]) for k in ("B0", "err", "moved", "at") if k in raw}
+        out.update(kind=raw["kind"], deps=[str(d) for d in raw.get("deps") or []])
+        if "side" in raw:
+            out["side"] = int(raw["side"])
+        if "run" in raw:
+            out["run"] = tuple(int(r) for r in raw["run"])
+        return out
+    except (TypeError, ValueError):
+        return None
+
+
+def put_shift(cache, info, got, deps):
+    with _LOCK:
+        cache.setdefault("shift", {})[_key(info)] = dict({k: list(v) if isinstance(v, tuple) else v for k, v in got.items()}, deps=list(deps))
+
+
 def save(db_path, cache):
     """寫回（太多筆時丟掉最早記的）；寫不進去不影響使用。"""
     try:
         with _LOCK:
-            runs, extra = cache.get("runs", {}), cache.get("extra", {})
-            for d in (runs, extra):
+            runs, extra, shift = cache.get("runs", {}), cache.get("extra", {}), cache.get("shift", {})
+            for d in (runs, extra, shift):
                 if len(d) > MAX_ENTRIES:
                     for k in list(d)[:len(d) - MAX_ENTRIES]:
                         d.pop(k, None)
-            text = json.dumps({"v": VERSION, "db": os.path.abspath(str(db_path)), "runs": runs, "extra": extra}, ensure_ascii=False)
+            text = json.dumps({"v": VERSION, "db": os.path.abspath(str(db_path)), "runs": runs, "extra": extra, "shift": shift}, ensure_ascii=False)
         p = path_for(db_path)
         tmp = p + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:

@@ -254,7 +254,7 @@ def _warm(items, p, progress):
     splits(items, p)
 
 
-@analysis("1D", NAME, group="超導 × 溫度", icon="⊳", order=106.6, multi=True, needs_sc="Ic", modes=("current_bias",), compute=_warm, params=[
+@analysis("1D", NAME, group="超導 × 溫度", icon="►", order=106.6, multi=True, needs_sc="Ic", modes=("current_bias",), compute=_warm, params=[
     P("rp_cool", "新的一次降溫從哪幾筆開始（run 編號，逗號分開）", "", section=COOL,
       tip="空白 = 照冷凍機 log 自動找（找不到 log 就當作同一次降溫）。自己填：重新降溫後的第一筆，例如 120, 150；填 0 = 全部是同一次。"
           "每一次降溫分開算平均，看正負號每次一不一樣：卡住的磁通每次會變"),

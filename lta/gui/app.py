@@ -1680,10 +1680,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         tf.pack(fill="both", expand=True, pady=(4, 0))
         self._tree_frame = tf
         # run 在最左邊、緊接著點數（判斷量測有沒有中斷）；自訂顏色的 run 整列文字用那個顏色
-        cols = ("mk", "run", "pts", "mode", "T", "B", "gv", "rng", "step", "rng2", "snap", "time", "name", "dur", "tags", "cd")
+        cols = ("mk", "run", "pts", "mode", "T", "B", "gv", "rng", "step", "rng2", "snap", "time", "name", "dur", "tags", "cd", "sh")
         heads = ("★", "run", "點數", "量測", "T (K)", "磁場", "閘極 (V)", "掃描範圍", "每步", "I 範圍", "儀器設定", "時間", "實驗描述",
-                 "量了多久", "標籤", "降溫")
-        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 84, 80, 112, 64, 96, 96, 88, 250, 64, 110, 56))
+                 "量了多久", "標籤", "降溫", "偏移 (mT)")
+        widths = tuple(T.px(w) for w in (26, 46, 56, 74, 50, 84, 80, 112, 64, 96, 96, 88, 250, 64, 110, 56, 64))
         self.tree = ttk.Treeview(tf, columns=cols, show="headings", selectmode="extended")
         for c, hd, w in zip(cols, heads, widths):
             self.tree.heading(c, text=hd, command=lambda c=c: self._sort_by(c))
@@ -2109,6 +2109,33 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         txs.grid(row=1, column=0, sticky="ew")
         tbox.rowconfigure(0, weight=1)
         tbox.columnconfigure(0, weight=1)
+
+        def whole_lines(e=None):
+            """最後一行不要只露出半行：多出來的高度留在框的下面（v2.185.0，使用者的影片）。每一行的高度照真的畫出來的（中文比英文高）。"""
+            self._lines_job = None
+            try:
+                last, idx, top = None, "@0,0", self.text.dlineinfo("@0,0")
+                while True:
+                    d = self.text.dlineinfo(idx)
+                    if d is None or (last is not None and d[1] <= last[1]):
+                        break
+                    last, idx = d, self.text.index(f"{idx} +1 display lines")
+                now = int(self.text.grid_info().get("pady", (0, 0))[1]) if isinstance(self.text.grid_info().get("pady"), tuple) else 0
+                if top is None or last is None or last[3] <= 0:
+                    return
+                end = int(self.text.winfo_height()) + now - 1 - int(str(self.text.cget("pady")))       # 沒有留空的時候，字最多畫到哪裡
+                gap = (end - (last[1] + last[3])) % last[3]
+                gap = gap if end > 4 * last[3] else 0
+                if gap != now:
+                    self.text.grid_configure(pady=(0, gap))
+            except (tk.TclError, ValueError, TypeError):
+                pass
+
+        def later(e=None):
+            if getattr(self, "_lines_job", None) is None and not self._dead:
+                self._lines_job = self.root.after(60, whole_lines)
+        self._whole_lines = later
+        tbox.bind("<Configure>", later, add="+")
         self.text.tag_configure("head", foreground=T.ACCENTS["1D"]["text"], font=(T.FONT_FAMILY, 10, "bold"))
         self.text.tag_configure("err", foreground=T.ERROR)
         opened = self.gui_settings.get("text_open")
@@ -2389,6 +2416,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 vp.set_sash(0, new)
             self._mid_fitted = new if new < base - 3 else None
             self._fit_rows(new)
+            picked = self.tree.selection()
+            if new < pos - 3 and picked and not any(self.tree.bbox(i) for i in picked[:200]):      # 清單變矮，選的那幾筆被擠到看不到：捲過去（v2.185.0）
+                self.tree.see(picked[-1])
+                self.tree.see(picked[0])
             self._fit_sig = sig(int(vp.get_sash(0) or 0))
             return new
         except (tk.TclError, TypeError, ValueError):
@@ -9531,7 +9562,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 lab = self._lab_tip = tk.Label(w, text="✎ 點兩下改名", bg=T.TEXT, fg=T.CARD, font=T.font(8), padx=T.px(5), pady=T.px(1))
             h, ww = w.winfo_height(), w.winfo_width()
             x = min(max(int(event.x) + T.px(14), 0), max(ww - T.px(96), 0))
-            y = min(max(h - int(event.y) + T.px(14), 0), max(h - T.px(22), 0))
+            y = min(max(h - int(event.y) + T.px(24), 0), max(h - T.px(22), 0))      # 放低一點：以前剛好蓋住圖例的字（v2.185.0）
             lab.place(x=x, y=y)
             lab.lift()
             self._lab_tip_on = True
@@ -9557,7 +9588,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         what = self.LABEL_NAMES.get(key, key) + ("" if k is None else f"（第 {k + 1} 張圖）")
         tk.Label(win, text=f"✎ {what}", bg=T.CARD, fg=T.ACCENTS[self.category]["text"],
                  font=T.font(10, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
-        var = tk.StringVar(value=saved or (self.title_without_tags(text.get_text()) if key == "suptitle" else text.get_text()))
+        from ..core.mathsafe import original
+        var = tk.StringVar(value=saved or (self.title_without_tags(original(text)) if key == "suptitle" else original(text)))      # 舊 matplotlib 換成 $^{+}$ 的：寫原本的 I⁺
         ent = ttk.Entry(win, textvariable=var, width=44, font=T.font(11))
         ent.pack(fill="x", padx=12)
         scope = tk.StringVar(value="plot" if own_v else self.label_scope())
@@ -12980,13 +13012,26 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if used and any(PL.is_lockin(c) for c in used):          # lock-in：交流振幅（和直流 V–I、dV/dI 物理意義不同）
             li = any(st.get("key") == "lockin" for st in self.steps_now())
             chan += "（lock-in → 已換成 dV/dI）" if li else "（lock-in 交流振幅 V_ac）"
-        one_line(self.plot_sub, f"{sub}{chan}  ·  {self.db.name if self.db else ''}")
+        self._sub_parts = (ids if self.category == "2D" else [], sub, chan)
+        self._put_sub()
+        if self._sub_parts[0]:
+            from . import offset_ui as SH
+            SH.queue(self)                                 # 選的這張先算
         self.n_chip.set(f"{len(items)} 筆", fg=a_col["text"], bg=a_col["soft"])
         self.gui_settings.setdefault("intro_seen", True)       # 畫出第一張圖之後，才開始提示「最常調的參數」
         modes = sorted({it.info.mode_short for it in items})
         mcol = T.MODE_COLORS["2D"] if self.category == "2D" else T.MODE_COLORS.get(items[0].mode, T.MUTED)
         from .colors import readable_on
         self.mode_chip.set(" · ".join(modes), fg=readable_on(mcol), bg=mcol)
+
+    def _put_sub(self):
+        """圖上方的說明列：run、這張磁場圖偏移多少（v2.185.0，背景算好會自己補上）、量測值、資料庫。"""
+        ids, sub, chan = getattr(self, "_sub_parts", None) or ((), "", "")
+        if not sub or not self.db:
+            return
+        from . import offset_ui as SH
+        off = SH.sub(self, ids) if ids else ""
+        one_line(self.plot_sub, f"{sub}{'  ·  ↔ ' + off if off else ''}{chan}  ·  {self.db.name}")
 
     def _show_cards(self, cards, doubt=None):
         """圖上方的結果卡：[(名稱, 數值文字), …]；點一下複製數值，右鍵複製「名稱 = 數值」。
@@ -14056,6 +14101,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         acc_ = T.ACCENTS[self.category]
         if IC.put(self.plot_icon, "curve", "◢", box=36, size=25, color=acc_["main"], fill=acc_["soft"], back=T.CARD):
             self.plot_icon.configure(bg=T.CARD, width=0)
+        self._sub_parts = None
         one_line(self.plot_sub, self.db.name if self.db else "請先選擇資料庫")
         self.n_chip.set("")
         self.mode_chip.set("", bg=T.CARD)
@@ -14174,6 +14220,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             elif self._advice_btn.winfo_manager():
                 self._advice_btn.pack_forget()
         self._refresh_text_window()
+        self._whole_lines()
 
     def _text_measure(self):
         """文字結果的字型量字寬（同樣的字只量一次）。"""
