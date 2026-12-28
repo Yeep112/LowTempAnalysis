@@ -1,0 +1,97 @@
+"""補掃中間一小段（格子比較細）的那一張，接進原本那一張的描線（v2.190.0，使用者 2026-12-28）。
+
+零磁場附近 Ic 變最快，格子粗的時候跳點看不到；只補掃中間一小段最省時間。接的風險是兩次走的狀態不一樣（磁滯、溫度飄、重新降溫），接縫會多出一個假的跳點，所以：
+  · 只接同一種電流、同一個溫度和閘極、磁場往同一邊掃的，而且中間沒有重新降溫；
+  · 重疊的地方先比：整段差多少、兩個接縫差多少，超過就不接，寫出差多少；
+  · 跳點各自在自己的格子上找，再合起來：接縫不會被當成跳點。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from . import _jumps as J
+
+NARROW, FINER = 0.7, 0.75      # 範圍要比原本的窄、格子要比原本的細，才算補掃
+CLOSE, SEAM = 0.03, 0.04       # 重疊的地方差到最大 Ic 的幾成以內才接；接縫兩邊
+
+
+def grid(B):
+    return float(np.median(np.abs(np.diff(np.sort(B))))) if len(B) > 1 else np.inf
+
+
+def cell(pair):
+    """正、負兩張找跳點用的一格有多大（接了補掃的看補掃的；一張細一張粗 = 粗的）。"""
+    return max(grid(q.get("fine", q)["B"]) for q in pair)
+
+
+def finer(a, b):
+    """b 是不是 a 的補掃：範圍在 a 裡面、比較窄、格子比較細。a、b = 磁場陣列。"""
+    (lo, hi), (x, y) = (np.min(a), np.max(a)), (np.min(b), np.max(b))
+    g = grid(a)
+    return bool(len(b) >= 2 * J.SIDE + 2 and lo - g <= x and y <= hi + g and y - x <= NARROW * (hi - lo) and grid(b) <= FINER * g)
+
+
+def fits(a, b, line, step):
+    """重疊的地方對不對得上 → (可以接嗎, 整段差的中位數, 接縫差多少)（A）。line(q) → 每個磁場的 Ic。"""
+    y, z = line(a), line(b)
+    ok = np.isfinite(z)
+    inside = (a["B"] >= b["B"].min()) & (a["B"] <= b["B"].max()) & np.isfinite(y)
+    if ok.sum() < 2 * J.SIDE + 2 or inside.sum() < 4:
+        return False, np.nan, np.nan
+    x = a["B"][inside]
+    d = np.interp(x, b["B"][ok], z[ok]) - y[inside]
+    top = float(np.nanmax(y))
+    k = min(3, len(d) // 2)
+    whole, seam = float(np.median(np.abs(d))), max(abs(float(np.median(d[:k]))), abs(float(np.median(d[-k:]))))
+    return bool(whole <= max(CLOSE * top, 1.5 * step) and seam <= max(SEAM * top, 2.0 * step)), whole, seam
+
+
+def join(a, b):
+    """a 中間那一段換成 b 的點 → 一份新的（描線、原始的描線、移過／排除的點都帶著；每一點記著是哪一筆 run 的第幾條）。"""
+    lo, hi = float(b["B"].min()), float(b["B"].max())
+    keep = np.flatnonzero((a["B"] < lo) | (a["B"] > hi))
+    src = [(a, keep), (b, np.arange(len(b["B"])))]
+    B = np.concatenate([q["B"][k] for q, k in src])
+    o = np.argsort(B, kind="stable")
+    out = dict(a, B=B[o], coarse=a, fine=b, part=(lo, hi), run_at=np.concatenate([np.full(len(k), q["run"]) for q, k in src])[o], row=np.concatenate([np.asarray(q["row"])[k] for q, k in src])[o])
+    for name in ("v", "d", "raw_v", "raw_d"):
+        out[name] = np.concatenate([np.asarray(q[name], float)[k] for q, k in src])[o]
+    for name in ("off_v", "off_d", "moved_v", "moved_d"):
+        flag = np.concatenate([np.isin(k, np.asarray(list(q[name]), int)) for q, k in src])[o]
+        out[name] = [int(i) for i in np.flatnonzero(flag)]
+    return out
+
+
+def jumps(q, line, step):
+    """接起來的那一條的跳點：細的那一段用細格子找，其他用原本的格子找，靠近接縫的不重複算。沒有接過的 → 照舊。"""
+    if "fine" not in q:
+        return J.find(q["B"], line(q), step)
+    a, b = q["coarse"], q["fine"]
+    edge = J.SIDE * grid(b["B"])
+    lo, hi = q["part"][0] + edge, q["part"][1] - edge                        # 最邊上幾點看不出來：那裡還是用粗的
+    small = J.find(b["B"], line(b), step)
+    out = [w for w in J.find(a["B"], line(a), step) if not lo <= w[0] <= hi and not any(abs(w[0] - s[0]) <= 1.5 * grid(a["B"]) and w[1] * s[1] > 0 for s in small)]
+    return sorted(out + small)
+
+
+def together(parts, line, same, up, apart=None):
+    """parts 裡的補掃接到原本那一張 → (新的 parts, [(粗, 細, 接了嗎, 整段差, 接縫差, 為什麼不接)…])。
+    same(a, b)：同一個溫度、閘極；up(q)：往上掃 True／往下掃 False；apart(run, run)：中間重新降溫過。一張只接最近的一張補掃。"""
+    log, gone, out = [], set(), []
+    for a in parts:
+        near = [b for b in parts if b is not a and id(b) not in gone and b["side"] == a["side"] and same(a, b) and up(a) == up(b) and finer(a["B"], b["B"])]
+        if not near:
+            continue
+        b = min(near, key=lambda q: abs(q["run"] - a["run"]))
+        gone.add(id(b))
+        step = float(max(np.median(np.diff(a["g"])), np.median(np.diff(b["g"]))))
+        ok, whole, seam = fits(a, b, line, step)
+        why = "" if ok else "描不到" if not np.isfinite(whole) else "差太多"
+        if ok and apart is not None and apart(a["run"], b["run"]):
+            ok, why = False, "中間重新降溫過"
+        log.append((a, b, ok, whole, seam, why))
+    joined = {id(a): join(a, b) for a, b, ok, *_ in log if ok}
+    for q in parts:
+        if id(q) not in gone:
+            out.append(joined.get(id(q), q))
+    return out, log

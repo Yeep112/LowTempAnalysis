@@ -8143,6 +8143,126 @@ def check_strict_v2189():
     return f"沒有的 60 組、移一點的 40 組全對；有 4 ~ 10 % 的 60 組找到 {len(found)} 組，大小對；不相干的四張 30 組說有的 {sum(r['kind'] == 'real' for r in mixed)} 組"
 
 
+def check_merge_v2190():
+    """v2.190.0（使用者 2026-12-28「除了不建議的都做完」）：補掃中間的細格子接進原本那一張、跳點的大小對溫度、建議補掃哪一段。
+    已知答案：對得上的才接、接縫不會多出跳點、接了找得到粗格子漏掉的；偏了的、往另一邊掃的不接；大小照種進去的比例；建議的那一段蓋得住跳點、點數算得對。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _jumps as J, _merge as MG, diode as D, ic_trace as T
+    from .core.registry import defaults_for, load_analyses
+    from .gui import pairbar as PB
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == D.NAME)
+    rng, hops = np.random.default_rng(9), [(-7.5e-3, 5e-5), (-1.2e-3, 8e-5), (0.6e-3, -6e-5), (1.0e-3, 6e-5), (6.5e-3, 4e-5)]      # 0.6、1.0 mT 差不到三個粗格
+
+    def sample(t, run, off=0.0, amp=1.0, top=3.4e-4, up=True, fine=True, fine_up=True):
+        out = []
+        for k, side in enumerate((1, -1)):
+            at = [(x * side, d * side * amp) for x, d in hops]
+            out.append(_plant(_shift_map(rng, run + k, side, 0.0, lo=-15e-3, hi=15e-3, n=201, T=t, top=top, up=up)[0], at))
+            if fine:
+                out.append(_plant(_shift_map(rng, run + 2 + k, side, off, lo=-3e-3, hi=3e-3, n=121, T=t, top=top, up=fine_up)[0], at))
+        return out
+
+    def page(its, **more):
+        fig = Figure(figsize=(8, 11))
+        return a.func(fig, its, dict(defaults_for(a, its), **more)), fig
+
+    def found(r, who):
+        return [x for x in r.export["jumps"][1] if x[1] == who]
+    good = sample(1.6, 60)
+    r, fig = page(good)
+    assert "I⁺ run 60 的 −3 ~ 3 mT 換成補掃的 run 62（一格 0.05 mT，原本 0.15）" in r.text and "I⁻ run 61 的 −3 ~ 3 mT 換成補掃的 run 63" in r.text and "⚠ I⁺" not in r.text, r.text[:900]
+    head = r.export["jumps"][0]
+    at = [i for i, h in enumerate(head) if h.startswith("B")][0]
+    for who, side in (("I+", 1), ("|I-|", -1)):
+        got = sorted(x[at] for x in r.export["jumps"][1] if who in x)
+        want = sorted(1e3 * x * side for x, _d in hops)
+        assert len(got) == len(want) and all(abs(g - w) <= (0.06 if abs(w) < 2.7 else 0.16) for g, w in zip(got, want)), (who, got, want)
+    assert any("補掃" in t.get_text() for t in fig.axes[0].texts), "接起來的地方要標在圖上"
+    base, _f = page([good[0], good[2]])
+    assert len(base.export["jumps"][1]) <= 8 and "補掃的 run" not in base.text, "粗的那一張本來就分不出靠太近的兩個"
+    # 每一點還是記得是哪一筆 run（點圖上的點要移動、排除的是那一筆）
+    q = MG.join(dict(run=60, B=np.linspace(-15, 15, 201), row=np.arange(201), **{k: np.zeros(201) for k in ("v", "d", "raw_v", "raw_d")}, off_v=[0, 100], off_d=[], moved_v=[200], moved_d=[]),
+                dict(run=62, B=np.linspace(-3, 3, 121), row=np.arange(121), **{k: np.ones(121) for k in ("v", "d", "raw_v", "raw_d")}, off_v=[60], off_d=[], moved_v=[], moved_d=[5]))
+    inside = np.abs(q["B"]) <= 3
+    assert np.all(q["run_at"][inside] == 62) and np.all(q["run_at"][~inside] == 60) and np.all(q["v"][inside] == 1) and np.all(np.diff(q["B"]) > 0) and len(q["B"]) == 121 + 160
+    assert [round(float(q["B"][k]), 6) for k in q["off_v"]] == [-15.0, 0.0] and [round(float(q["B"][k]), 6) for k in q["moved_v"] + q["moved_d"]] == [15.0, -2.75], "排除、移過的點跟著接過去；被換掉的不留"
+    pid = next(w[2] for w in r.pick["points"] if str(w[2]).startswith("62+") and abs(w[0]) < 0.1)
+    moved, _f = page(good, tr_exclude=pid)
+    old, new = ({round(w[1], 4) for w in x.export["dI_vs_B"][1] if w[2] != ""} for x in (r, moved))
+    assert len(old - new) == 1 and abs((old - new).pop()) < 0.11, "在圖上排除補掃的那一點：只少那一點"
+    # 不接的：偏了、往另一邊掃、關掉
+    r, _f = page(sample(1.6, 60, off=1.5e-3))
+    assert "⚠ I⁺ run 60 的 −3 ~ 3 mT 沒有換成補掃的 run 62：重疊的地方差" in r.text, r.text[:600]
+    for its, more in ((sample(1.6, 60, fine_up=False), {}), (good, dict(jde_merge=False))):
+        r, _f = page(its, **more)
+        assert "換成補掃的" not in r.text, r.text[:600]
+    # 接縫差一點點（最大值的 2 %）還是接，但不能多出跳點；跳在很陡的坡上的，接了找得到比較多
+    step, more_, less, false = 3e-6, 0, 0, 0
+    for k in range(80):
+        Ba, Bb, x = np.linspace(-15e-3, 15e-3, 201), np.linspace(-3e-3, 3e-3, 121), rng.uniform(-2e-3, 2e-3)
+        dome = lambda B: 5.5e-4 * np.maximum(np.where(B < -5e-3, np.exp(-((B + 5e-3) / 8e-3) ** 2), np.exp(-np.abs((B + 5e-3) / 5e-3) ** 2.6)), 0.23)      # noqa: E731
+        d = float(rng.choice([-1, 1]) * rng.uniform(4e-5, 9e-5)) * (k % 2)
+        y = [np.round((dome(B) + np.where(B > x, d, 0) + rng.normal(0, 1.5e-6, len(B)) + s) / step) * step for B, s in ((Ba, 0.0), (Bb, 0.02 * 5.5e-4))]
+        qa, qb = ({"B": B, "v": v, "run": n, "row": np.arange(len(B)), "raw_v": v, "raw_d": v, "d": v, "off_v": [], "off_d": [], "moved_v": [], "moved_d": []} for B, v, n in ((Ba, y[0], 1), (Bb, y[1], 2)))
+        line = lambda q: q["v"]      # noqa: E731
+        assert MG.finer(Ba, Bb) and not MG.finer(Bb, Ba) and MG.fits(qa, qb, line, step)[0]
+        got = MG.jumps(MG.join(qa, qb), line, step)
+        if d:
+            more_ += any(abs(g[0] - x) < 1.1e-4 and g[1] * d > 0 for g in got)
+            less += any(abs(g[0] - x) < 2.4e-4 and g[1] * d > 0 for g in J.find(Ba, y[0], step))
+        false += sum(not d or abs(g[0] - x) > 2.4e-4 for g in got)
+    assert more_ >= 38 and more_ >= less and false <= 2, (more_, less, false)
+    # 兩個溫度：大小剩幾成照種進去的（0.5），一個跳點一列；粗的那個溫度寫得出補掃哪一段
+    its = good + sample(2.4, 70, amp=0.5, top=2.6e-4, fine=False)
+    r, _f = page(its, jde_jT=True)
+    said = next(t for t in r.text.splitlines() if t.startswith("  大小："))
+    left = float(said.split("跳點剩 ")[1].split(" %")[0])
+    assert 40 <= left <= 60 and "縮得比 Ic 快" in said, said
+    head, rows = r.export["jumps_by_T"]
+    assert all(h.isascii() for h in head) and len(head) == 2 + 3 * 2 and all(len(x) == len(head) for x in rows) and sum(x[3] != "" and x[6] != "" for x in rows) >= 4, (head, rows)
+    plan = [t for t in r.advice if "補掃 Ic 變最快" in t]
+    assert len(plan) == 1 and "2.4 K" in plan[0] and "先回到 −15 mT" in plan[0], r.advice
+    num = lambda t: float(t.replace("−", "-"))      # noqa: E731
+    go, cell, n = plan[0].split("，掃 ")[1].split(" mT，一格 ")[0].split(" → "), num(plan[0].split("一格 ")[1].split(" mT")[0]), int(plan[0].split(" 點（")[0].split("，")[-1])
+    lo, hi = num(go[0]), num(go[1])
+    assert (lo, hi, cell, n) == (-3.0, 3.0, 0.05, 121), (plan, "別的溫度補掃過：掃一樣的那一段")
+    alone = [t for t in page(sample(1.6, 60, fine=False))[0].advice if "補掃 Ic 變最快" in t]
+    go, cell, n = alone[0].split("，掃 ")[1].split(" mT，一格 ")[0].split(" → "), num(alone[0].split("一格 ")[1].split(" mT")[0]), int(alone[0].split(" 點（")[0].split("，")[-1])
+    lo, hi = num(go[0]), num(go[1])
+    assert -6 <= lo <= -1.2 and 1.2 <= hi <= 6 and cell <= 0.1 and n == round((hi - lo) / cell) + 1, (alone, "兩個圓頂中間那一段最陡，種在 ±1.2 mT 裡的跳點也要蓋住")
+    down, _f = page(sample(1.6, 60) + sample(2.4, 70, amp=0.5, top=2.6e-4, fine=False, up=False))
+    turned = next(t for t in down.advice if "補掃 Ic 變最快" in t).split("，掃 ")[1].split(" mT")[0].split(" → ")
+    assert num(turned[0]) > num(turned[1]), "往下掃的，補掃也往下"
+    assert not any("補掃 Ic 變最快" in t for t in page(good)[0].advice), "已經補掃過的不用再叫他補"
+
+    # 清單：補掃的找得到（同一種電流、溫度、接點、往同一邊掃，範圍在裡面）
+    def info(run, t=1.6, side=1, lo=-15e-3, hi=15e-3, up=True, pins="I+_1, V+_2, V-_3, I-_4"):
+        q = {"y_field": (lo, hi, (lo, hi) if up else (hi, lo)), "appl_current": (min(0.0, side * 8e-4), max(0.0, side * 8e-4))}
+        return type("I", (), dict(exp_name=f"IV vs By_{pins}", run_id=run, T_K=t, ranges=q, is_2d=True, condition="field"))()
+    runs = [info(1), info(2, side=-1), info(3, lo=-3e-3, hi=3e-3), info(4, side=-1, lo=-3e-3, hi=3e-3), info(5, lo=-3e-3, hi=3e-3, up=False), info(6, t=2.4, lo=-3e-3, hi=3e-3), info(7, lo=-3e-3, hi=20e-3),
+            info(8, lo=-3e-3, hi=3e-3, pins="I+_5, V+_6, V-_7, I-_8")]
+    assert [T.finer_scans(x, runs) for x in runs[:4]] == [3, 4, None, None], [T.finer_scans(x, runs) for x in runs]
+
+    class App:
+        all_runs, on = runs, [runs[2], runs[0], runs[1], runs[3]]
+
+        def _selected_infos(self):
+            return self.on
+
+        def select_run_ids(self, ids):
+            self.on = [i for i in runs if i.run_id in ids]
+
+        def status(self, text, kind):
+            self.said = text
+    app = App()
+    assert [q[1:] for q in PB.sets(app)] == [((1, 2), "on")], (PB.sets(app), "一起選了補掃的，溫度那一列還是照原本的範圍找")
+    assert T.add_finer.offer(app, "x") is None
+    app.on = runs[:2]
+    assert T.add_finer.offer(app, "x") == "x"
+    T.add_finer(app)
+    assert [i.run_id for i in app.on] == [1, 2, 3, 4] and "3、4" in app.said, app.said
+
+
 def check_heat_v2189():
     """v2.189.0（使用者 2026-12-28 貼回建議 1～3）：JDE 對溫度的兩張圖、一個溫度一列的表；跳點跨溫度接起來、固定還是移動；三個溫度以上只畫線；只量了一種電流的溫度列得出來。"""
     from matplotlib.figure import Figure
@@ -20901,6 +21021,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("Ic 的跳點：ΔI 高一截是不是兩頭跳出來的、正負對不對稱（已知答案；v2.187）", check_jumps_v2187)
     rep.check("零磁場也有的二極體效應：往上、往下掃四張照時間反轉比（已知答案；v2.189）", check_strict_v2189)
     rep.check("JDE 對溫度、跳點跟不跟著溫度移、還缺一張的溫度（已知答案；v2.189）", check_heat_v2189)
+    rep.check("JDE：補掃的細格子接進原本那一張、跳點大小對溫度、建議補掃哪一段（已知答案；v2.190.0）", check_merge_v2190)
     rep.check("重掃的兩張：跳點有沒有跳在同樣的磁場（已知答案；v2.188）", check_rescan_v2188)
     rep.check("好幾個溫度的 ΔI：直接選溫度、一個溫度三欄（已知答案；v2.186）", check_pairbar_v2186)
     rep.check("每張 2D 磁場圖的偏移：正負反過來疊、和以前的比、範圍太小不給數字（已知答案；v2.185）", check_field_shift_v2185)

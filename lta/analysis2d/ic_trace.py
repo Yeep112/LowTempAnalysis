@@ -909,6 +909,43 @@ def _again_offer(app, text):
 add_rescans.offer = _again_offer
 
 
+def finer_scans(info, runs):
+    """補掃中間一小段的那一張（同一種電流、溫度、閘極、接點，磁場往同一邊掃，範圍在裡面、窄三成以上）→ 最近的 run；沒有 → None（v2.190.0）。格子細不細要讀資料才知道，接的時候再看。"""
+    from ..core.devices import wiring
+    me = _scan(info)
+    if me is None:
+        return None
+    pins, mine, span, got = wiring(info.exp_name)[1], gates(info), max(me[3] - me[2], 1e-12), []
+    for r in runs:
+        if r.run_id == info.run_id or not r.is_2d or r.condition != info.condition or not near_T(r.T_K, info.T_K) or gates(r) != mine or scan_up(r) != scan_up(info):
+            continue
+        s = _scan(r)
+        if s is not None and s[0] == me[0] and wiring(r.exp_name)[1] == pins and me[2] - 0.02 * span <= s[2] and s[3] <= me[3] + 0.02 * span and s[3] - s[2] <= 0.7 * span:
+            got.append((abs(r.run_id - info.run_id), r.run_id))
+    return min(got)[1] if got else None
+
+
+def add_finer(app):
+    """一鍵：選起來的每一張，中間有補掃的也選起來（JDE 頁會接成一條）。"""
+    infos = app._selected_infos()
+    have = {i.run_id for i in infos}
+    more = {finer_scans(i, app.all_runs) for i in infos} - have - {None}
+    if not more:
+        app.status("沒有找到補掃的：要同一組接點、同一個溫度、同一種電流、往同一邊掃，磁場範圍比原本的窄", "info")
+        return
+    app.select_run_ids(sorted(have | more))
+    app.status(f"加上補掃的 run {'、'.join(map(str, sorted(more)))}：接了沒有寫在文字結果", "ok")
+
+
+def _finer_offer(app, text):
+    infos = app._selected_infos()
+    have = {i.run_id for i in infos}
+    return text if infos and any(finer_scans(i, app.all_runs) not in have | {None} for i in infos) else None
+
+
+add_finer.offer = _finer_offer
+
+
 def _history_line(g):
     """描述寫了磁場從哪裡過來，而且正、負兩張不一樣 → 一行提醒。"""
     from .next_scan import tesla

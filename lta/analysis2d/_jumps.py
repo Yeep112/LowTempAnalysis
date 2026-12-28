@@ -100,10 +100,10 @@ def blocks(up, down, lo, hi):
 
 
 # ---------------------------------------------------------------- 重掃的同一段（v2.188.0）
-def _same(a, b, move, near):
-    """同一邊電流、量兩次的跳點，b 整組扣掉 move 之後一個對一個：變大對變大、大小差不到 2.5 倍、位置差 near 以內。"""
+def _same(a, b, move, near, times=2.5):
+    """同一邊電流、量兩次的跳點，b 整組扣掉 move 之後一個對一個：變大對變大、大小差不到 times 倍、位置差 near 以內。"""
     q = sorted((abs(y[0] - move - x[0]), i, j) for i, x in enumerate(a) for j, y in enumerate(b)
-               if x[1] * y[1] > 0 and 0.4 <= abs(x[1] / y[1]) <= 2.5 and abs(y[0] - move - x[0]) <= near)
+               if x[1] * y[1] > 0 and 1.0 / times <= abs(x[1] / y[1]) <= times and abs(y[0] - move - x[0]) <= near)
     ui, uj, out = set(), set(), []
     for _d, i, j in q:
         if i not in ui and j not in uj:
@@ -153,13 +153,13 @@ def again(a, b, lo, hi, dB, moved=None):
 
 
 def follow(sets, near):
-    """好幾個溫度的跳點接起來（v2.189.0）：sets = [(溫度, 跳點)…] 照溫度排 → [[(溫度, 磁場, 大小)…]…]；和前一個溫度比，方向一樣、大小差不到 2.5 倍、磁場差 near 以內才接。中間少一個溫度就斷開。"""
+    """好幾個溫度的跳點接起來（v2.189.0）：sets = [(溫度, 跳點)…] 照溫度排 → [[(溫度, 磁場, 大小)…]…]；和前一個溫度比，方向一樣、大小差不到 5 倍（溫度差很多時會縮小很多）、磁場差 near 以內才接。中間少一個溫度就斷開。"""
     chains, ends = [], {}
     for t, js in sets:
         now = {}
         last = [(c[-1][1], c[-1][2]) for c in ends.values()]
         keys = list(ends)
-        linked = {id(y): keys[last.index(x)] for x, y in _same(last, js, 0.0, near)}
+        linked = {id(y): keys[last.index(x)] for x, y in _same(last, js, 0.0, near, times=5.0)}
         for y in js:
             k = linked.get(id(y))
             if k is None or k in now:

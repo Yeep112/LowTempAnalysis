@@ -26,6 +26,11 @@ def build(app, parent):
     return bar
 
 
+def _whole(infos):
+    """選的裡面磁場範圍最大的那一張（一起選了只掃中間的補掃時，不能拿補掃的去找同一段磁場的；v2.190.0）。"""
+    return max(infos, key=lambda i: T2._scan(i)[3] - T2._scan(i)[2])
+
+
 def sets(app):
     """[(溫度, (run, …), "on"／"half"／"")]，照溫度排。自己在清單選了同一個溫度的別一對，就寫自己選的那一對；
     自己選的別種範圍的溫度（軟體不會去配）也列出來，才拿得掉。"""
@@ -34,7 +39,7 @@ def sets(app):
         return []
     picked = {i.run_id for i in infos}
     out = []
-    for temp, ids in T2.find_sets(infos[0], app.all_runs, "T"):
+    for temp, ids in T2.find_sets(_whole(infos), app.all_runs, "T"):
         mine = [i for i in infos if i.T_K is not None and near_T(i.T_K, temp)]
         sides = {T2._scan(i)[0] for i in mine}
         if mine and not set(ids) <= picked and (0 in sides or {1, -1} <= sides):
@@ -50,7 +55,7 @@ def sets(app):
 def lacking(app):
     """只量了一種電流的溫度 → [(溫度, run, 缺哪一邊, 另一邊還在量的 run 或 None)]（v2.189.0：以前完全不列，看起來像沒量過）。"""
     infos = [i for i in app._selected_infos() if i.is_2d and T2._scan(i) is not None]
-    return T2.lone_temps(infos[0], app.all_runs) if infos else []
+    return T2.lone_temps(_whole(infos), app.all_runs) if infos else []
 
 
 def toggle(app, temp, ids, state):
