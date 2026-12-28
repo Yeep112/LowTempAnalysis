@@ -155,6 +155,7 @@ def _edge_params():
 def _warm(items, p, progress):
     """背景先看這幾張中間有沒有重新降溫（冷凍機 log；使用者 2026-12-28 同意兩次，v2.187.0）：畫圖時直接拿，畫面不會停住。"""
     FL.between(items)
+    FL.off_label(items)
 
 
 @analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="比較（正負、溫度）", icon="≋", order=122, multi=True,
@@ -206,7 +207,7 @@ def _warm(items, p, progress):
 ]), help="選好幾筆 IV vs 磁場的 2D 資料：每筆找切換電流 Ic(B)，往上平移疊在一起比較干涉圖案；"
         "圖例自動寫閘極設定，可以每筆做 sinc 擬合比較 ΔB / 有效面積。")
 def ic_overlay(fig, items, p):
-    cooled = FL.between(items)                               # 這幾張中間有沒有重新降溫：只寫有／沒有／看不出來和 run 編號
+    cooled = FL.between(items) + FL.off_label(items)                               # 這幾張中間有沒有重新降溫：只寫有／沒有／看不出來和 run 編號
     method = p.get("ic_method", IC_METHODS[1])
     side = p.get("side", SIDES[0])
     m0 = items[0].map2d()

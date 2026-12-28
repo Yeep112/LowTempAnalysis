@@ -600,6 +600,7 @@ def empty_page(fig, text, more=""):
     """沒有東西可以畫：只寫原因和要選什麼資料，不畫空的 0–1 座標軸（v2.136.0；看起來像畫壞了）。"""
     fig.clear()
     ax = fig.add_subplot(111)
+    ax._lta_message = True                                                  # 給人看的說明，不是圖：不用翻成英文（core/figtext.py 的測試）
     ax.set_axis_off()
     ax.text(0.5, 0.54, text, transform=ax.transAxes, ha="center", va="bottom", fontsize=12, color="0.35", gid="nohover")
     if more:

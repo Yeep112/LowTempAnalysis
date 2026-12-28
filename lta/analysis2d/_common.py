@@ -2438,3 +2438,25 @@ def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
         lines.append("　注意：R² 偏低，圖案可能不是理想的 sinc（電流分布不均勻、SQUID 形狀等）："
                      "可以試「超電流分布 J(x)（Dynes–Fulton）」，或用 Shift + 拖曳只擬合中央幾個 lobe")
     return lines, cards
+
+
+def see_both(under, over):
+    """兩條線幾乎重疊時，後畫的會把先畫的整條蓋住，看起來像少畫一條（v2.191.0）：先畫的改成粗一點的線＋大一點的空心點，從旁邊露出來。
+    沒有重疊就不動。要在做圖例之前叫，圖例才會跟著變。→ 有沒有改。"""
+    if under is None or over is None:
+        return False
+    (x, y), (u, v) = (np.asarray(ln.get_data(), float) for ln in (under, over))
+    a, b = np.isfinite(x) & np.isfinite(y), np.isfinite(u) & np.isfinite(v)
+    if a.sum() < 4 or b.sum() < 4:
+        return False
+    o = np.argsort(u[b], kind="stable")
+    gap = np.abs(np.interp(x[a], u[b][o], v[b][o], left=np.nan, right=np.nan) - y[a])
+    high = max(float(np.ptp(y[a])), float(np.ptp(v[b])), 0.05 * float(np.max(np.abs(y[a]))), 1e-300)
+    if not np.isfinite(gap).any() or np.nanmean(gap < 0.015 * high) < 0.4:
+        return False
+    under.set(linewidth=over.get_linewidth() + 2.6, zorder=min(under.get_zorder(), over.get_zorder()) - 0.1)
+    if under.get_marker() not in (None, "", "None", " "):
+        under.set(markersize=over.get_markersize() + 3.4, markerfacecolor="none", markeredgewidth=1.1)
+        if a.sum() > 150:                                                       # 點很密：空心點擠成一片，線粗一點就看得到
+            under.set_marker("")
+    return True

@@ -594,7 +594,7 @@ def action_map(app):
             "panels": app.show_all_panels, "cut_panel": app.toggle_cut_panel, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
             "pins": app.open_pins, "palette": lambda: CommandPalette(app), "more": lambda: app._group_menu("cmp"), "proc": lambda: app._toggle_work("proc", True), "shift": lambda: (app._toggle_work("proc", True), app._toggle_work("shift", True)),
             "align": lambda: (app._toggle_work("proc", True), app._press_proc("offset")), "out": lambda: app._toggle_work("out", True),
-            "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
+            "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "figlang": app.toggle_fig_lang, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]), "relabel": lambda: app.edit_run_labels(),
             "datefilter": app.date_menu,

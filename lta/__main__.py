@@ -286,7 +286,7 @@ def cmd_selftest(a, settings):
         selftest.list_items()
         sys.exit(0)
     sys.exit(0 if selftest.main(gui=not a.no_gui, only=getattr(a, "only", None), light=getattr(a, "light", False),
-                                scale=getattr(a, "scale", None)) else 1)
+                                scale=getattr(a, "scale", None), part=getattr(a, "part", None)) else 1)
 
 
 def cmd_publish(a, settings):
@@ -592,6 +592,7 @@ def main(argv=None):
     s.add_argument("--list", action="store_true", help="列出所有項目名稱（挑 --only 的關鍵字用）")
     s.add_argument("--light", action="store_true", help="收更新時在使用者電腦跑的：每個功能畫一次、排版、流暢度（整套的雲端已經跑過）")
     s.add_argument("--scale", default=None, help="介面大小，例如 1.5（和 --light 一起用：檢查別的縮放）")
+    s.add_argument("--part", type=int, choices=(1, 2), default=None, help="雲端拆成兩台同時跑：1 = 開視窗那幾項以外的全部、2 = 開視窗那幾項（兩台都過才算整套過）")
     sub.add_parser("install")
     sub.add_parser("uninstall")
     sub.add_parser("shortcut")

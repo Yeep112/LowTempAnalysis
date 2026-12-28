@@ -41,6 +41,8 @@ def state(app):
               colors=[api.to_hex(it.color) for it in items],
               figsize=[float(x) for x in app.fig.get_size_inches()],
               view=api.describe_view(app.fig))
+    if app.fig_lang() == "en":
+        st["lang"] = "en"
     sup = getattr(app.fig, "_suptitle", None)
     if sup is not None and sup.get_text():
         st["suptitle"] = sup.get_text()

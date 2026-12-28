@@ -13,7 +13,7 @@ import numpy as np
 from ..core import measurement as M
 from ..core import fridgelog as FL
 from ..core.registry import P, Result, analysis, sharp
-from ._common import (CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
+from ._common import (see_both, CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
                       switching_current)
 from .dynes_fulton import _ic_shared
 
@@ -176,8 +176,8 @@ def mirror2d(fig, items, p):
     ax.set_xlabel(v.s_label)
     ax.legend(fontsize=7, loc="lower right")
 
-    ax2.plot(bs, Icp / cs, "o-", ms=3, lw=1.2, color="C0", label="Ic⁺" + tag[1])
-    ax2.plot(bs, Icn / cs, "s-", ms=3, lw=1.2, color="C1", label="|Ic⁻|" + tag[-1])
+    lp, = ax2.plot(bs, Icp / cs, "o-", ms=3, lw=1.2, color="C0", label="Ic⁺" + tag[1])
+    see_both(lp, ax2.plot(bs, Icn / cs, "s-", ms=3, lw=1.2, color="C1", label="|Ic⁻|" + tag[-1])[0])
     extra = {}
     for q in _levels(p.get("steps_mV")):
         a, b = (np.array([switching_current(g, sg * V[k] if odd else V[k], q * 1e-3) for k in range(len(B))], float) for sg, V in ((1, Vp), (-1, Vn)))

@@ -608,19 +608,26 @@ LIGHT = ("程式檔語法", "啟動檔 LowTempAnalysis.pyw", "bat 檔格式", "�
          LIGHT_GUI, LOOKS, STARTUP, "測試的暫存資料用完都刪掉", "沒有被忽略的錯誤（功能其實沒作用）")
 
 
-class Report:
-    """一項一項跑、記時間。only = 只跑名字含這些字的項目（開發途中只跑受影響的；發佈前一定整套跑）。"""
+WINDOW = ("軟體視窗：開啟並畫圖", LOOKS, "軟體視窗：量測時一直換圖（量測建議、處理那一列、只畫一次）")      # 雲端分兩台同時跑（v2.191.0）：最久的這幾項一台，其他的全部在另一台
 
-    def __init__(self, log, only=None, exact=None):
+
+class Report:
+    """一項一項跑、記時間。only = 只跑名字含這些字的項目（開發途中只跑受影響的；發佈前一定整套跑）。
+    part：1 = WINDOW 以外的全部、2 = 只有 WINDOW（雲端拆成兩台；兩台都過才算整套過，check_parts_v2191 會擋漏掉的）。"""
+
+    def __init__(self, log, only=None, exact=None, part=None):
         self.log = log
         self.fails = []
         self.only = [k.strip().lower() for k in (only or []) if k.strip()]
         self.exact = set(exact) if exact else None        # 只跑這幾項（名字整個一樣；收更新的輕量測試）
+        self.part = part
         self.skipped = []
 
     def wanted(self, name, also=()):
         if self.exact is not None:
             return name in self.exact
+        if self.part is not None:
+            return (name in WINDOW) == (self.part == 2)
         return not self.only or any(k in n.lower() for k in self.only for n in (name, *also))
 
     def check(self, name, fn, always=False, also=()):
@@ -652,6 +659,8 @@ class Report:
                 self.log(ln)
         if self.exact is not None:
             self.log("（輕量：每個功能畫一次、排版、流暢度。整套的雲端 Windows、Mac 都跑過才會收）")
+        elif self.part is not None:
+            self.log(f"（兩台裡的第 {self.part} 台：這次跑這一半，另一台跑另外 {len(self.skipped)} 項；兩台都過才算整套過）")
         elif self.skipped:
             self.log(f"（只跑名字含「{'、'.join(self.only)}」的項目；略過 {len(self.skipped)} 項。發佈前一定要整套跑）")
 
@@ -2672,6 +2681,10 @@ def check_v2116():
         assert callable(getattr(me, fn_name, None)), f"驗證案例表列的 {fn_name} 不在自我測試裡"
         assert VR._cell(what) in doc, f"docs/驗證案例.md 沒有「{what}」：跑 python tools/verify_report.py"
     assert "✗" not in doc, "驗證案例表裡有沒過的"
+    with open(os.path.abspath(__file__), encoding="utf-8") as f:                # v2.191.0：以前加了新的已知答案，這份表沒有跟著加（JDE、接面和 bulk、重複量都不在）
+        named = {fn for what, fn in re.findall(r'rep\.check\("([^"]+)", (check_\w+)\)', f.read()) if "已知答案" in what}
+    late = sorted(named - {fn for fn, _w in VR.CASES})
+    assert not late, f"有已知答案的檢查要列進 tools/verify_report.py 的 CASES：{late}"
     return f"簡潔樣式、字級、驗證案例 {len(VR.CASES)} 項"
 
 
@@ -7817,14 +7830,18 @@ def check_between_maps_v2184():
         if a.compute is not None:
             a.compute(its, dict(p), lambda *_a: None)
         seen, real = [], FL.warmed                                          # 背景先看好了：畫圖的時候不能再去讀 log（畫面會停住）
-        FL.warmed = lambda *q: seen.append(q) or real(*q)
+        FL.warmed, pull = lambda *q: seen.append(q) or real(*q), FL.series
+        FL.series = lambda *q, **k: seen.append(q) or pull(*q, **k)
         try:
             r = a.func(Figure(figsize=(8, 8)), its, p)
         finally:
-            FL.warmed = real
+            FL.warmed, FL.series = real, pull
         assert not seen, (a.name, "畫圖的時候又讀了 log", len(seen))
-        said = " ".join(map(str, (r.text, r.cards, r.export, r.advice, r.hint, r.doubt, r.file_cards, r.title)))
-        assert not any(w in said for w in ("23.9", "1.617", "2026", "01-05", "05-01", root)), r.text
+        cells = [c for head, rows in r.export.values() for row in [head, *rows] for c in row]
+        said = " ".join(map(str, (r.text, r.cards, r.advice, r.hint, r.doubt, r.file_cards, r.title, [c for c in cells if isinstance(c, str)])))
+        leak = re.search(r"(?<![\d.])(23\.9(?!\d)|23\.917|1\.617|1\.62 ?K|2026(?!\d)|01-05|05-01)", said)
+        assert root not in said and leak is None, said[max(0, leak.start() - 80):leak.end() + 40] if leak else root
+        assert not any(isinstance(c, (int, float)) and min(abs(c - 23.917), abs(c - 1.617)) < 1e-4 for c in cells), "表格裡也不能有 log 的溫度"
         last.append(r)
         return r.text
     apart, split, same, last = (100, 200, 900, 1000), (100, 900, 1000, 1100), (100, 200, 300, 400), []
@@ -7845,6 +7862,28 @@ def check_between_maps_v2184():
         assert "（⚠ 不同次降溫）" in draw(jde, maps(split), FL.WarmLog(root)), "好幾對：表裡標是哪一對"
         reads = {a.name for lst in load_analyses().values() for a in lst if "FL.between" in open(sys.modules[a.func.__module__].__file__, encoding="utf-8").read()}
         assert reads == {trace.name, jde.name, over.name, fold.name}, ("讀冷凍機 log 的頁面只能是使用者同意過的（重複量另外有自己的檢查）", reads)
+        where = {a.name for lst in load_analyses().values() for a in lst if "FL.off_label" in open(sys.modules[a.func.__module__].__file__, encoding="utf-8").read()}
+        assert where == {trace.name, jde.name, over.name}, ("比標的溫度的頁面：使用者 2026-12-28 同意兩次的那三頁，要加先問", where)
+        # v2.191.0：標的溫度對不對（編的 log 是 1.617 K）：只寫 run 編號和差不多／差太多／看不出來
+        def tagged(*temps):
+            its = maps(same)
+            for it, t_ in zip(its, temps):
+                it.info.T_K, it.T = t_, t_
+            return its
+        for a in (trace, jde, over):
+            text = draw(a, tagged(1.6, 1.6, 1.6, 1.6), FL.WarmLog(root))
+            assert "名稱標的溫度和冷凍機 log 差不多（run 10、11、20、21）" in text and "差太多" not in text, (a.name, text)
+            text = draw(a, tagged(1.6, 1.6, 2.4, 2.4), FL.WarmLog(root))
+            assert "⚠ run 20、21 名稱標的溫度和冷凍機 log 差太多" in text and "差不多" not in text, (a.name, text)
+            assert "名稱標的" not in draw(a, tagged(1.6, 1.6, 2.4, 2.4), None), "沒有 log 就什麼都不寫"
+        one, probe = FL.WarmLog(root), maps(same)[0].info
+        says = []
+        for t_ in (2.4, 1.6, 1.7, 1.65, 1.75, 1.6):
+            probe.T_K = t_
+            says.append(one.labels([probe])[probe.run_id])
+        assert says == [False, True, True, None, None, True], (says, "一直換標的溫度來問：第四種以後不回答，猜不出 log 的溫度")
+        probe.duration_s = 60.0
+        assert FL.WarmLog(root).labels([probe]) == {probe.run_id: None}, "太短、log 沒幾點：看不出來"
         for a in (trace, jde):
             text = draw(a, maps(apart), FL.WarmLog(root))
             assert "run 20 之前重新降溫過" in text and "不是同一次降溫量的" not in text, (a.name, text)
@@ -8141,6 +8180,179 @@ def check_strict_v2189():
     r = a.func(Figure(figsize=(8, 8)), two, dict(defaults_for(a, two), jde_strict=True))
     assert "時間反轉" not in r.text and "strict_check" not in r.export, "只有兩張不能說"
     return f"沒有的 60 組、移一點的 40 組全對；有 4 ~ 10 % 的 60 組找到 {len(found)} 組，大小對；不相干的四張 30 組說有的 {sum(r['kind'] == 'real' for r in mixed)} 組"
+
+
+def check_tlm_truth_v2191():
+    """TLM 對照真值：R_c、片電阻、傳輸長度，間距 2～8 μm、R 有 1～5 % 的隨機誤差；± 誤差要和重複模擬的散佈一樣大（v2.191.0，補上以前沒有的）。"""
+    from .analysis1d.tlm import tlm_fit
+    rng, L, W, rc, rsh = np.random.default_rng(4), np.array([2.0, 3.0, 4.0, 6.0, 8.0]), np.array([2.0, 2.0, 2.0, 2.0, 2.0]), 500.0, 1000.0
+    f = tlm_fit(L, 2 * rc + rsh * L / W, W)
+    assert abs(f["rc"] - rc) < 1e-6 and abs(f["rsh"] - rsh) < 1e-6 and abs(f["lt"] - 1.0) < 1e-9 and abs(f["rho_c"] - 500 * 2 * 1.0 * 1e-8) < 1e-12, f
+    said = []
+    for noise in (0.01, 0.05):
+        got = [tlm_fit(L, (2 * rc + rsh * L / W) * (1 + rng.normal(0, noise, 5)), W) for _k in range(600)]
+        for q, d, want in (("rc", "d_rc", rc), ("rsh", "d_rsh", rsh)):
+            v, e = np.array([g[q] for g in got]), np.array([g[d] for g in got])
+            assert abs(v.mean() - want) < 4 * v.std() / np.sqrt(600) and 0.8 < np.sqrt(np.mean(e ** 2)) / v.std() < 1.25, (noise, q, v.mean(), v.std(), np.sqrt(np.mean(e ** 2)))
+        said.append(f"誤差 {100 * noise:.0f} %：R_c {np.mean([g['rc'] for g in got]):.0f} ± {np.std([g['rc'] for g in got]):.0f} Ω（真值 500）")
+    return "、".join(said)
+
+
+def check_reading_v2191():
+    """Ic 的讀數對照真值：一格跳上去、RSJ、直線抬起來 × 三種雜訊；校正後不偏，± 蓋得住；JDE 的 ΔI 也一樣（v2.191.0，使用者 2026-12-28「1-6做」）。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _reading as RE, diode as D, ic_trace as T
+    from .core import ridge as RD
+    from .core.registry import defaults_for, load_analyses
+    rng, I, step, worst, cover = np.random.default_rng(2), np.linspace(0, 1e-3, 201), 5e-6, 0.0, 100.0
+    x = np.linspace(-1.2, 1.2, 60)
+    for kind, f in dict(jump=lambda c: np.where(I > c, 1.8 * I, 0.0), rsj=lambda c: 1.8 * np.sqrt(np.maximum(I ** 2 - c ** 2, 0.0)), foot=lambda c: np.where(I > c, 0.6 * (I - c), 0.0)).items():
+        for noise in (1e-6, 5e-6, 2e-5):
+            if kind == "foot" and noise > 5e-6:
+                continue                                                     # 雜訊是一格電流的電壓變化的七倍：推不準是真的，下面只看它的 ± 有沒有變大
+            ic = np.concatenate([4e-4 * np.exp(-x ** 2) + 8e-5 + rng.uniform(-2.5e-6, 2.5e-6, 60) for _k in range(5)])
+            V = np.array([f(c) for c in ic]) + rng.normal(0, noise, (len(ic), len(I)))
+            s = RD.noise_of(V)
+            at = np.concatenate([RD.leave_main(V[k:k + 60], s) for k in range(0, 300, 60)])
+            more, err = RE.center(V, s, at, I)
+            ok = at >= 0
+            off = I[at[ok]] + more[ok] - ic[ok]
+            assert abs(np.median(off)) < 0.4 * step and np.mean(np.abs(off) <= err[ok]) > 0.7, (kind, noise, np.median(off), np.mean(np.abs(off) <= err[ok]))
+            worst, cover = max(worst, abs(float(np.median(off)))), min(cover, 100 * float(np.mean(np.abs(off) <= err[ok])))
+            assert kind != "jump" or np.allclose(err[ok], 0.5 * step) and abs(np.median(I[at[ok]] - ic[ok]) + 0.5 * step) < 0.2 * step, "一格跳上去：以前剛好少半格"
+    ic = np.full(60, 3e-4)
+    V = np.array([np.where(I > c, 0.6 * (I - c), 0.0) for c in ic]) + rng.normal(0, 2e-5, (60, 201))
+    s = RD.noise_of(V)
+    assert np.nanmedian(RE.center(V, s, RD.leave_main(V, s), I)[1]) > 4 * step, "推不準的要自己說推不準"
+    assert np.isnan(RE.center(V, s, np.full(60, -1), I)[0]).all(), "沒有描到的不給"
+    every = {q.name: q for lst in load_analyses().values() for q in lst}
+    a, t = every[D.NAME], every[T.NAME]
+    pair = [_shift_map(rng, 60 + k, side, 0.0, lo=-15e-3, hi=15e-3, n=101, T=1.6, noise=5e-6) for k, side in enumerate((1, -1))]
+    true = 1e6 * (np.asarray(pair[0][1], float).reshape(-1)[-101:] + np.asarray(pair[1][1], float).reshape(-1)[-101:])
+    its = [q[0] for q in pair]
+
+    def col(r, name):
+        head, rows = r.export["dI_vs_B"]
+        k = head.index(name)
+        return np.array([np.nan if w[k] == "" else w[k] for w in rows], float)
+    r = a.func(Figure(figsize=(8, 8)), its, defaults_for(a, its))
+    shown, fixed, pm = col(r, "dI = I+ - I- (uA)"), col(r, "dI corrected (uA)"), col(r, "dI +- (uA)")
+    assert abs(np.nanmedian(fixed - true)) < 2.0 < abs(np.nanmedian(shown - true)) + 0.5 and np.nanmean((np.abs(fixed - true) <= pm)[np.isfinite(fixed)]) > 0.7, (np.nanmedian(fixed - true), np.nanmedian(shown - true))
+    assert "；校正後 " in r.text and " ± " in r.text.split("；校正後 ")[1][:12], r.text[:300]
+    r2 = a.func(Figure(figsize=(8, 8)), its, dict(defaults_for(a, its), tr_at=T.AT[1]))
+    assert np.allclose(col(r2, "dI = I+ - I- (uA)"), fixed, equal_nan=True) and "；誤差 ± " in r2.text and "校正後" not in r2.text, "選校正後：畫的就是校正後的，不能再校正一次"
+    pid = next(w[2] for w in r.pick["points"] if str(w[2]).startswith("60+"))
+    r3 = a.func(Figure(figsize=(8, 8)), its, dict(defaults_for(a, its), tr_fix=pid + "=0.0002", tr_at=T.AT[1]))
+    assert any(abs(w - 200.0) < 1e-6 for w in col(r3, "I+ (uA)")), "自己放的點照你放的"
+    r4 = t.func(Figure(figsize=(8, 8)), its, defaults_for(t, its))
+    assert "標在剛開始跳起來的前一點" in r4.text and {"corrected (uA)", "+- (uA)"} <= set(r4.export["Ic_plus_run60"][0]), r4.text[-600:]
+    return f"校正後偏差最多 {1e6 * worst:.1f} μA（一格 5 μA），± 蓋得住 {cover:.0f} % 以上"
+
+
+def check_see_both_v2191():
+    """v2.191.0：I > 0、I < 0 幾乎重疊時兩條都看得到（以前後畫的整條蓋住先畫的）；沒有重疊的不動。圖例跟著變。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import ic_trace as T
+    from .analysis2d._common import see_both
+    from .core.registry import defaults_for, load_analyses
+    every = {q.name: q for lst in load_analyses().values() for q in lst}
+    rng = np.random.default_rng(3)
+    its = [_shift_map(rng, 60 + k, s, 0.0, lo=-15e-3, hi=15e-3, n=81, T=1.6)[0] for k, s in enumerate((1, -1))]
+    look = {}
+    for tag in ("apart", "same"):
+        if tag == "same":
+            its[1].m.z.values[:] = -its[0].m.z.values
+        fig = Figure(figsize=(8, 8))
+        every[T.NAME].func(fig, its, defaults_for(every[T.NAME], its))
+        ax = next(a for a in fig.axes if a.get_title().startswith("照 dV/dI"))
+        a, b = (next(ln for ln in ax.get_lines() if str(ln.get_label()).startswith(w)) for w in ("I > 0", "I < 0"))
+        look[tag] = (a.get_markersize() > b.get_markersize() + 2, a.get_linewidth() > b.get_linewidth() + 2, a.get_markerfacecolor() == "none", a.get_zorder() < b.get_zorder())
+        if tag == "same":
+            keys = ax.get_legend().get_lines()
+            assert keys[0].get_markersize() > keys[1].get_markersize(), "圖例也要看得出來是哪一種點"
+    assert look == {"apart": (False, False, False, False), "same": (True,) * 4}, look
+    ax = Figure().add_subplot(111)
+    one, two = ax.plot([0, 1, 2, 3], [np.nan] * 4)[0], ax.plot([0, 1, 2, 3], [1, 2, 3, 4])[0]
+    assert not see_both(one, two) and not see_both(None, two)
+
+
+def check_figtext_v2191(db, runs):
+    """v2.191.0（使用者 2026-12-28）：圖上的字換成英文。每個功能 × 每種資料、「輔助」全開，每一句都翻得出來；自己取的名字照舊；畫完字要換回中文。"""
+    from io import BytesIO
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from . import numcheck as N
+    from .core import figtext as FT, pipeline as PL
+    from .core.registry import load_analyses
+    miss, n = {}, 0
+    for name, a, items, p in N.cases(db, runs):
+        for extra in (False, True) if any(q.aux for q in a.params) else (False,):
+            fig = Figure(figsize=(9, 7))
+            if extra:
+                p = dict(p, **{q.key: True for q in a.params if q.aux})
+            try:
+                if a.compute is not None:
+                    p = dict(p, _data=a.compute(items, dict(p), lambda *x, **k: None))
+                a.func(fig, items, p)
+            except Exception:                                                # 這組資料畫不出來：別的測試在看
+                continue
+            if any(getattr(ax, "_lta_message", False) for ax in fig.axes):   # 「要選什麼資料」那種說明頁，不是圖
+                continue
+            n += 1
+            for t in FT.texts(fig):
+                for w in FT.left(t.get_text()):
+                    miss.setdefault(w, name)
+    tags = {q.tag.format(v=5) for lst in load_analyses().values() for a in lst for q in a.params if q.tag} | {str(t).format(run=3, window=5) for t in PL.SHORT.values()} | {"對齊平台", "二次微分", "移除 3 點", "手動修 2 處", "手動平移 1 筆", "再處理：微分→log"}
+    miss.update({t: "標題後面的處理" for t in tags if FT.left(t)})
+    assert not miss, "圖上這幾句沒有英文，加進 lta/core/figtext.py 的 WORDS：" + "；".join(f"{w}（{k}）" for w, k in list(miss.items())[:12])
+    assert n > 80, n
+    for zh, en in (("溫度 (K)", "Temperature (K)"), ("I < 0 翻成正的　run 11", "I < 0, sign flipped  run 11"), ("沒有看到超導轉變：不給 Ic、Tc", "No superconducting transition seen: not giving Ic, Tc"),
+                   ("run 9 · 樣品甲往上掃　｜ 減平均 · 平滑 5", "run 9 · 樣品甲往上掃  |  Mean subtracted · smoothing 5"), ("$dV/dI$ (Ω)", "$dV/dI$ (Ω)"), ("", "")):
+        assert FT.english(zh) == en, (zh, FT.english(zh))
+    fig = Figure(figsize=(4, 3))
+    FigureCanvasAgg(fig)
+    ax = fig.add_subplot(111)
+    ax.plot([0, 1], [0, 1], label="往上掃")
+    ax.legend()
+    ax.set_xlabel("溫度 (K)")
+    ax.set_title("電流")
+    pic = lambda: (lambda b: (fig.savefig(b, dpi=60, bbox_inches="tight"), b.getvalue())[1])(BytesIO())      # noqa: E731
+    was, zh = [t.get_text() for t in FT.texts(fig)], pic()
+    FT.speak(fig, "en", own=["電流"])
+    en = pic()
+    with FT.swapped(fig):
+        assert [ax.get_xlabel(), ax.get_title(), ax.get_legend().get_texts()[0].get_text()] == ["Temperature (K)", "電流", "Sweep up"], "自己打的字不換"
+    assert [t.get_text() for t in FT.texts(fig)] == was and en != zh, "畫完要換回原本的字：點圖例、改名字靠的是它"
+    FT.speak(fig, "zh")
+    assert pic() == zh, "換回中文要和原本一模一樣"
+    from . import api
+    f2, _r = api.plot(db.path, runs=runs["iv"][:2], use_saved=False, lang="en")
+    assert getattr(f2, "_lta_lang", "") == "en"
+    return f"{n} 張圖每一句都有英文"
+
+
+def check_numbers_v2191(db, runs):
+    """v2.191.0（使用者 2026-12-28）：這一版的數字和上一版比過、寫在更新說明；程式改了數字卻沒有重跑會擋下來。"""
+    import json
+    from . import __version__, numcheck as N
+    old = {"甲｜map": {"Ic": [100.0], "t/x": [5, 1.0, 2.0], "舊的": [1.0]}, "乙｜iv": {"Tc": [7.2]}}
+    new = {"甲｜map": {"Ic": [100.05], "t/x": [5, 1.2, 2.0], "新的": [3.0]}, "乙｜iv": {"Tc": [7.2]}, "丙｜iv": {"Tc": [1.0]}}
+    diff = N.compare(old, new)
+    assert [d[:2] for d in diff] == [("甲｜map", "t/x")] and "「甲」最多差 17 %" in N.say(diff, 2, "1.0") and "沒有改到數字" in N.say([], 2, "1.0"), (diff, N.say(diff, 2, "1.0"))
+    try:
+        saved = N.load(TOOL_ROOT)
+    except OSError:
+        return "沒有 tools/numbers.json（下載的版本）"
+    with open(os.path.join(TOOL_ROOT, "release.json"), encoding="utf-8") as f:
+        notes = json.load(f)["notes"]
+    assert saved["version"] == __version__ and sum(t.startswith(N.HEAD) for t in notes) == 1, f"發佈前要跑 python tools/compare_numbers.py（記的是 v{saved['version']}）"
+    got = N.collect(db, runs)
+    both = set(got) & set(saved["values"])
+    assert len(both) > 100 and len(both) >= 0.95 * len(saved["values"]), (len(both), len(saved["values"]))
+    far = N.compare({k: saved["values"][k] for k in both}, got, tol=0.03)       # 別的系統、別的 numpy 會差一點點：只擋明顯的
+    names = sorted({d[0] for d in far})
+    assert len(names) <= 0.05 * len(both), f"{len(names)} 種情況的數字和 tools/numbers.json 記的不一樣：改了算法要重跑 python tools/compare_numbers.py。" + "；".join(f"{d[0]} {d[1]}：{d[2]} → {d[3]}" for d in far[:6])
+    return f"{len(both)} 種情況" + (f"（這台有 {len(names)} 種差 3 % 以上：{'、'.join(names[:4])}）" if names else "，都和記的一樣")
 
 
 def check_merge_v2190():
@@ -10559,6 +10771,31 @@ def check_housekeep():
     finally:
         TMP.remove(root)
     return "暫存、超過 90 天的錯誤紀錄段落、舊版本備份都列得出來；只刪舊段落、最新備份留著"
+
+
+def check_parts_v2191():
+    """v2.191.0（使用者 2026-12-28「7做」）：雲端的整套測試拆成兩台。每一項剛好在其中一台；每個平台的兩台都要有；收更新、發佈不會只跑一半。"""
+    checks, _laps = item_names()
+    for name in WINDOW:
+        assert name in checks, f"{name} 不在測試裡：名字改了要一起改 WINDOW，不然兩台都不跑"
+    a, b = Report(lambda *_: None, part=1), Report(lambda *_: None, part=2)
+    assert all(a.wanted(n) != b.wanted(n) for n in checks + ["以後新加的項目"]) and a.wanted("以後新加的項目"), "每一項剛好在一台"
+    path = os.path.join(TOOL_ROOT, ".github", "workflows", "test.yml")
+    if not os.path.exists(path):
+        return "沒有 workflow（下載的版本）"
+    with open(path, encoding="utf-8") as f:
+        src = f.read()
+    names = re.findall(r'\{ name: "((?:Windows|Mac) · Python [^"]+)"[^\n]*?\bpart: "?([12])"?', src)
+    whole = {}
+    for n, k in names:
+        assert n.endswith("｜前半" if k == "1" else "｜後半"), n
+        whole.setdefault(n.rsplit("｜", 1)[0], []).append(k)
+    assert len(whole) == 4 and all(sorted(v) == ["1", "2"] for v in whole.values()), whole
+    assert src.count("selftest --part ${{ matrix.part }}") == 2, "一般的和用 bat 的都要帶 part"
+    from . import updater as U
+    import inspect
+    assert "--part" not in inspect.getsource(U), "收更新、發佈在使用者電腦上不能只跑一半"
+    return f"{len(whole)} 個平台各兩台"
 
 
 def check_report_timing():
@@ -15561,6 +15798,18 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert "指定的磁場" in app.result.text and len(app.result.export["dI_at_fields"][1]) == 3, app.result.text[:300]
             app.set_params({"jde_at": ""})
             _plot_done()
+            assert any("Aa 圖上的字用英文" in t_ and not t_.startswith("✓") for t_, _f in app._menu_items("out")) and app.toggle_fig_lang() == "en"      # v2.191.0：圖上的字用英文
+            _plot_done()
+            from .core import figtext as _FT191
+            _zh191 = [t_.get_text() for t_ in _FT191.texts(app.fig)]
+            with _FT191.swapped(app.fig, app.fig._lta_lang):
+                _en191 = [t_.get_text() for t_ in _FT191.texts(app.fig)]
+            assert any("superconducting range" in t_ for t_ in _en191) and any("超導範圍" in t_ for t_ in _zh191) and any(t_.startswith("✓ Aa") for t_, _f in app._menu_items("out")), (_en191, _zh191)
+            from .gui import codegen_ui as _CG191
+            assert 'lang="en"' in _CG191.text(app), "複製成 Python 程式碼也要畫出英文的"
+            assert app.toggle_fig_lang() == "zh"
+            _plot_done()
+            assert app.fig._lta_lang == "zh"
             from .gui import panels as _PN182                                 # v2.182.0：上下三張共用一條磁場軸——一眼看得到整張才共用，要往下捲的每張自己寫
             _own182 = app._panel_need_own()[1]
             for _ah182, _on182 in ((max(_own182, T.px(600)) + 10, True), (T.px(300), False)):
@@ -21022,6 +21271,11 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("零磁場也有的二極體效應：往上、往下掃四張照時間反轉比（已知答案；v2.189）", check_strict_v2189)
     rep.check("JDE 對溫度、跳點跟不跟著溫度移、還缺一張的溫度（已知答案；v2.189）", check_heat_v2189)
     rep.check("JDE：補掃的細格子接進原本那一張、跳點大小對溫度、建議補掃哪一段（已知答案；v2.190.0）", check_merge_v2190)
+    rep.check("Ic、ΔI 的讀數：校正到真正的位置、± 多少（已知答案；v2.191.0）", check_reading_v2191)
+    rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)
+    rep.check("正負兩條重疊時都看得到（v2.191.0）", check_see_both_v2191)
+    rep.check("圖上的字換成英文：每個功能每一句都有（v2.191.0）", lambda: check_figtext_v2191(db, runs))
+    rep.check("這一版的數字和上一版比過（v2.191.0）", lambda: check_numbers_v2191(db, runs))
     rep.check("重掃的兩張：跳點有沒有跳在同樣的磁場（已知答案；v2.188）", check_rescan_v2188)
     rep.check("好幾個溫度的 ΔI：直接選溫度、一個溫度三欄（已知答案；v2.186）", check_pairbar_v2186)
     rep.check("每張 2D 磁場圖的偏移：正負反過來疊、和以前的比、範圍太小不給數字（已知答案；v2.185）", check_field_shift_v2185)
@@ -21084,6 +21338,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("外部擴充資料夾（自動更新不會蓋掉）", check_plugins)
     rep.check("使用者資料夾只有一個位置（Mac 統一、舊的搬過來）", check_user_paths)
     rep.check("自我測試本身：只跑某幾項、預計時間、最慢的 5 項", check_report_timing)
+    rep.check("雲端拆成兩台跑：每一項剛好在一台、每個平台兩台都在（v2.191.0）", check_parts_v2191)
     rep.check("收更新：雲端全過、你看過之後才在這台電腦跑輕量測試（整個收一次）", check_light_receive)
     rep.check("看大小再清：暫存、超過 90 天的錯誤紀錄和舊備份（列出來自己勾）", check_housekeep)
     rep.check("可疊的資料處理（平滑 → 背景相減 → 微分 → log）", check_pipeline)
@@ -21119,8 +21374,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
         run_startup(db_path, runs, rep, tmp)
 
 
-def main(gui=True, log=print, only=None, light=False, scale=None):
-    """light：只跑 LIGHT 那幾項（收更新時在使用者電腦上跑的）；scale：介面大小（1.5 = 150 %），檢查別的縮放用。"""
+def main(gui=True, log=print, only=None, light=False, scale=None, part=None):
+    """part：雲端拆成兩台（1、2），見 Report。light：只跑 LIGHT 那幾項（收更新時在使用者電腦上跑的）；scale：介面大小（1.5 = 150 %），檢查別的縮放用。"""
     os.environ.setdefault("MPLBACKEND", "Agg")
     if gui:
         from .gui import tkgc
@@ -21163,8 +21418,8 @@ def main(gui=True, log=print, only=None, light=False, scale=None):
             os.environ[_TGM0.ENV] = old_tg
     if isinstance(only, str):
         only = only.split(",")
-    rep = Report(log, only=only, exact=LIGHT if light else None)
-    hist = {} if rep.only else TT.load_times(tpath)
+    rep = Report(log, only=only, exact=LIGHT if light else None, part=part)
+    hist = {} if rep.only or part else TT.load_times(tpath)
     TT.reset(_ETA, log, hist)                          # 每一項花多久、預計還要幾分鐘（開視窗那一大項也分段）
     from .core import quiet as _Q0
     _Q0.WATCH = {}                                      # 整個測試裡被忽略的錯誤，最後一起看（check_swallowed）
@@ -21452,7 +21707,7 @@ def main(gui=True, log=print, only=None, light=False, scale=None):
     rep.check("沒有被忽略的錯誤（功能其實沒作用）", lambda: check_swallowed(log), always=True)
     _Q0.WATCH = None
     rep.summary()
-    if not rep.only and not rep.fails and _ETA["rec"]:  # 整套跑完、全過才記時間（下次算「預計還要幾分鐘」）
+    if not rep.only and not part and not rep.fails and _ETA["rec"]:  # 整套跑完、全過才記時間（下次算「預計還要幾分鐘」）
         from . import __version__ as _v
         TT.save_times(tpath, _ETA["rec"], _v)
     _ETA["on"] = False

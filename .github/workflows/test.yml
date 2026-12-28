@@ -23,15 +23,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
-          - { name: "Windows · Python 3.13", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
+          # v2.191.0：每個平台的整套測試拆成兩台同時跑（四天從 11 分鐘長到 20 分鐘，快到 26 分鐘的上限）。兩半加起來剛好是整套（selftest.WINDOW），
+          # 收更新要全部的台都過才算過；每個平台的前半、後半都要在，少一半自我測試會擋（check_parts_v2191）
+          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）｜前半", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "1" }
+          - { name: "Windows · Python 3.11（中文 cp950、用 bat 啟動）｜後半", os: windows-latest, python: "3.11", bat: true, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "2" }
+          - { name: "Windows · Python 3.13｜前半", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "1" }
+          - { name: "Windows · Python 3.13｜後半", os: windows-latest, python: "3.13", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "2" }
           # v2.96.0：介面截圖（3 種螢幕大小）＋效能量測自己一台，和上面的自我測試同時跑（以前接在 3.13 後面，一台要 15 分鐘）
           - { name: "Windows · 介面截圖（Python 3.13）", os: windows-latest, python: "3.13", bat: false, shots: true, only_shots: true, pkgs: "numpy scipy matplotlib openpyxl" }
-          - { name: "Mac · Python 3.12", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl" }
+          - { name: "Mac · Python 3.12｜前半", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "1" }
+          - { name: "Mac · Python 3.12｜後半", os: macos-latest, python: "3.12", bat: false, shots: false, pkgs: "numpy scipy matplotlib openpyxl", part: "2" }
           # 量測電腦：qcodes 0.38.1 + Python 3.9（套件也用那時候的版本：numpy 1.x、matplotlib 3.5.x；
           # 2026-12-15 量測電腦的 Anaconda 是 matplotlib 3.5：色條沒有 get_subplotspec、沒有 matplotlib.layout_engine，改用一樣的版本測）
           # pyparsing 也用那時候的（Anaconda 3.0.x）：pyparsing 3.1 以後和 matplotlib 3.5 的數學式（$…$）不相容，量測電腦上沒有這個問題
-          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl" }
+          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）｜前半", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl", part: "1" }
+          - { name: "Windows · Python 3.9（量測電腦，numpy 1.x、matplotlib 3.5）｜後半", os: windows-latest, python: "3.9", bat: false, shots: false, pkgs: "\"numpy<2\" \"scipy<1.12\" \"matplotlib>=3.5,<3.6\" \"pyparsing<3.1\" openpyxl", part: "2" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,7 +52,7 @@ jobs:
         run: python -m pip install --quiet ${{ matrix.pkgs }}
       - name: 自我測試（含軟體視窗）
         if: ${{ !matrix.bat && !matrix.only_shots }}
-        run: python -m lta selftest
+        run: python -m lta selftest --part ${{ matrix.part }}
       - name: 介面截圖（檢查文字有沒有被切掉）
         if: ${{ matrix.shots }}
         shell: pwsh
@@ -72,7 +78,7 @@ jobs:
         shell: cmd
         run: |
           chcp 950 >nul
-          call run_analysis.bat selftest < nul
+          call run_analysis.bat selftest --part ${{ matrix.part }} < nul
 
   # v2.169.0：收更新時在使用者電腦上跑的是輕量的（每個功能畫一次、排版、流暢度；selftest.LIGHT）。這條路在雲端也實際走一次，
   # 而且照使用者會用的大螢幕：4K 縮放 200 %、1080p 縮放 150 %——上面那幾台都是 100 %，縮放才會出現的排版問題以前要到使用者電腦上才看得到。

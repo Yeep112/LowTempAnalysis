@@ -4,7 +4,7 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis, sections, sharp
-from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
+from ._common import (see_both, auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, fraunhofer_width, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
@@ -216,6 +216,7 @@ def switching(fig, items, p):
     ln_n = None
     if neg:
         ln_n, = ax2.plot(S[o], Icn[o] / cs, "s-", ms=3, label="|Ic−|")
+        see_both(ln_p, ln_n)
     ax2.set_xlabel("" if axR is not None else v.s_label)
     ax2.set_ylabel(f"Ic ({cu})")
     cmp_text, alt_lines = [], None

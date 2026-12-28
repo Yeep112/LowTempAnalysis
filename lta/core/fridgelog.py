@@ -304,17 +304,70 @@ def apart(items, pairs):
     return [k for k, (a, b) in enumerate(pairs) if any(min(a, b) < r <= max(a, b) for r in new)]
 
 
+# 名稱標的溫度和 log 差多少算「差太多」（v2.191.0）。固定的，不能調：可以調的話一直換就猜得出溫度
+OFF_REL, OFF_K, OFF_ASKS = 0.05, 0.05, 3
+
+
+def off_label(items):
+    """名稱標的溫度（T_1.6K）和量測時樣品的溫度（FSE）差不差 → 幾行字（v2.191.0）。
+    涉及隱私，使用者 2026-12-28 同意兩次（「6做A」「同意」）：只讀選的那幾筆開始到結束的 CH9，只在這台電腦上比；寫出去的只有 run 編號＋差不多／差太多／看不出來，
+    溫度、時間、資料夾都不寫。只有 JDE、描線、多筆 Ic(B) 三頁用（測試會擋別的頁面）。"""
+    warm = getattr(getattr(items[0], "book", None), "warm", None) if items else None
+    if warm is None:
+        return []
+    got = warm.labels([it.info for it in items])
+    say = lambda want: "、".join(str(r) for r in sorted(got) if got[r] is want)      # noqa: E731
+    good, bad, blank = say(True), say(False), say(None)
+    out = [f"⚠ run {bad} 名稱標的溫度和冷凍機 log 差太多（差 5 % 或 0.05 K 以上）：對溫度比的時候先不要用，或在清單改成對的溫度"] if bad else []
+    if good and not bad:
+        out.append(f"名稱標的溫度和冷凍機 log 差不多（run {good}）")
+    if blank and (good or bad):                                              # 全部都看不出來（沒有 log、太短）就不寫
+        out.append(f"run {blank} 的冷凍機 log 不夠，看不出來標的溫度對不對")
+    return out
+
+
 class WarmLog:
     """給分析用的：只回答「哪幾筆之前樣品升到 above 以上過」。溫度、時間不往外給——分析結果會進文字、CSV、AI 連線，log 的內容不要跟著出去
     （使用者 2026-12-28 同意的範圍：只在這台電腦上讀，不寫進別的地方）。"""
 
     def __init__(self, root, main=None):
         self.root, self._main, self._memo, self._ch = root, str(main or DEFAULT_MAIN), {}, None
+        self._label, self._asked, self._has = {}, {}, None
 
     def _channel(self):
         if self._ch is None:
             self._ch = SAMPLE if SAMPLE in channels(self.root) else self._main
         return self._ch
+
+    def labels(self, infos):
+        """→ {run: 標的溫度對嗎 True／False／None（看不出來）}；沒有標溫度的不在裡面。只看 CH9（沒有這個通道就都看不出來）；溫度不往外給。"""
+        import time
+        out, t_end = {}, time.monotonic() + SCAN_S
+        if self._has is None:
+            self._has = SAMPLE in channels(self.root)
+        for i in infos:
+            T_, w = getattr(i, "T_K", None), run_window(i)
+            if T_ is None or not math.isfinite(T_) or w is None:
+                continue
+            key, now = (i.run_id, round(float(T_), 6)), time.monotonic()
+            hit = self._label.get(key)
+            if hit is not None and (hit[0] is not None or now - hit[1] < 60):
+                out[i.run_id] = hit[0]
+                continue
+            asked = self._asked.setdefault(i.run_id, set())
+            if key[1] not in asked and len(asked) >= OFF_ASKS:                 # 一直換標的溫度來問，就猜得出 log 裡的溫度：同一筆最多問三種
+                out[i.run_id] = None
+                continue
+            asked.add(key[1])
+            good = None
+            if now < t_end and w[1] - w[0] < 3 * 86400 and self._has:
+                t, v = series(self.root, w[0], w[1], SAMPLE)
+                v = v[np.isfinite(v)]
+                if v.size >= 3 and v.size * 60.0 > 0.5 * (w[1] - w[0]):            # log 每分鐘一筆，少一半以上就不算數
+                    good = bool(abs(float(np.median(v)) - T_) <= max(OFF_REL * abs(T_), OFF_K))
+            self._label[key] = (good, now)
+            out[i.run_id] = good
+        return out
 
     def starts(self, infos, above):
         """→ (重新降溫後的第一筆…, [(前一筆, 後一筆)…中間沒有 log、看不出來的])。infos：RunInfo，照開始時間排。"""

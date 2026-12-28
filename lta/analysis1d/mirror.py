@@ -246,7 +246,11 @@ def mirror(fig, items, p):
         neg = q["side"] < 0
         ln, = ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two else "-", color=col, lw=1.4,
                       label="_nolegend_" if id(q) in mate else both(q, paired[id(q)]) if id(q) in paired else line_name(q))
+        q["line"] = ln
         ln.lta_groups = (sign[q["side"]],) if paired else ()   # 點圖例的「I > 0」：所有 I > 0 的一起藏
+    if two:
+        from ..analysis2d._common import see_both
+        see_both(*(next((q["line"] for q in use if q["side"] == s), None) for s in (1, -1)))
     kinks = {}
     if p.get("kink", True):
         for q in use:

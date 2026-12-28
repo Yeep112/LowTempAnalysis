@@ -31,6 +31,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 
 from ..core.db import QDB, compute_ranges, is_empty
 from ..core.cache import RunCache
+from ..core import figtext as FT
 from ..core import sysinfo
 from ..core.common import fmt_T, safe_name, ensure_dir
 from ..core import measurement as M
@@ -5953,6 +5954,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                      ("📜 複製成 Python 程式碼（貼進 Jupyter 畫出一樣的圖）", self.copy_python),
                      ("🧾 複製方法段落（功能、參數、處理、版本 → 貼進論文／紀錄）", self.copy_methods),
                      ("", None),
+                     (("✓ " if self.fig_lang() == "en" else "") + "Aa 圖上的字用英文（畫面、存圖、複製都一樣）", self.toggle_fig_lang),
                      ("🗂 成果庫（存過的圖、CSV、結果檔、筆記、論文圖板）", self.open_library)]
         elif key == "cmp":
             items = [("🗂 歷史圖（每次畫的圖都記著：勾選幾筆疊在一起比較）", self.open_history),
@@ -6005,7 +6007,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         ids = [it.run_id for it in (getattr(self, "last_items", None) or [])]
         note = (f"{self.db.name if self.db else ''}　{a.title(self.probe) if a else ''}　run "
                 + ", ".join(str(i) for i in ids[:12]) + ("…" if len(ids) > 12 else ""))
-        text = HF.to_html(fig, title=(a.title(self.probe) if a else ""), note=note)
+        with FT.swapped(fig, getattr(fig, "_lta_lang", "zh")):
+            text = HF.to_html(fig, title=(a.title(self.probe) if a else ""), note=note)
         with open(path, "w", encoding="utf-8") as f:
             f.write(text)
         return "互動 HTML：瀏覽器打開可以縮放、看數值"
@@ -11231,7 +11234,35 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._draw_proc_tags(fig, analysis, items, params)   # v2.115.0：角落標「原始」或有作用的處理
         except Exception:
             _swallowed()
+        FT.speak(fig, self.fig_lang(), own=self._own_words(analysis))      # v2.191.0：圖上的字用英文（畫面、存圖、複製都一樣）
         return res
+
+    def fig_lang(self):
+        """圖上的字用哪一種："zh"（照原本）、"en"。"""
+        return "en" if self.gui_settings.get("fig_lang") == "en" else "zh"
+
+    def _own_words(self, a):
+        """自己改過的標題、軸名稱、圖例名字：英文時也照你打的。"""
+        out, todo = set(self.run_labels.values()), [self.labels.get(a.name)]
+        while todo:
+            x = todo.pop()
+            if isinstance(x, dict):
+                todo += list(x.values())
+            elif isinstance(x, (list, tuple)):
+                todo += list(x)
+            elif isinstance(x, str) and x:
+                out.add(x)
+        return out
+
+    def toggle_fig_lang(self, lang=None):
+        """「輸出」→ 圖上的字：中文 ↔ English。介面照舊是中文，只換圖上的字。"""
+        lang = lang if lang in FT.LANGS else "zh" if self.fig_lang() == "en" else "en"
+        self.gui_settings["fig_lang"] = lang
+        ST.save_settings(self.gui_settings)
+        if self.result is not None:
+            self.plot()
+        self.status("圖上的字用英文：畫面、存圖、複製都一樣；你自己改過的名字不動" if lang == "en" else "圖上的字用中文", "ok")
+        return lang
 
     def plot(self):
         try:

@@ -90,6 +90,8 @@ python -m lta perf --size 1366x768 --scale 1.25                            # 介
 Claude 推到 pending → 雲端測試全過 → 使用者雙擊 收更新.bat → 舊版檢查新版 → 發佈前檢查 → 輕量測試（full = 整套） → 簽章 → main
 ```
 
+- 每一版推 pending 之前跑 `python tools/compare_numbers.py`：和上一版比每個功能的數字，結果寫進更新說明「數字：…」（v2.191.0；沒跑自我測試會擋）。
+- 雲端把整套測試拆成兩台（`selftest --part 1`、`--part 2`），本機照舊 `python -m lta selftest` 一次跑完。
 - 發佈前檢查的項目見 `CLAUDE.md`；沒過會列出原因、還原，不會上傳。
 - 同事的軟體只接受用擁有者私鑰簽章的版本（`release_manifest.json` + `.sig`）。
 - 詳細步驟（第一次設定、同事怎麼更新、出問題怎麼辦）：`發佈與更新.md`。

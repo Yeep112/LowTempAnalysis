@@ -103,6 +103,8 @@ def snippet(state):
         args.append(f"    view={_lit(_round_view(s['view']), 9)},   # 每張子圖的範圍、軸名稱（和介面上一樣）")
     if s.get("suptitle"):
         args.append(f"    suptitle={s['suptitle']!r},")
+    if s.get("lang") == "en":
+        args.append("    lang=\"en\",   # 圖上的字用英文")
     if s.get("style"):
         args.append(f"    style={_lit(_clean(s['style']), 10)},   # 字的大小、格線")
     lines.append("fig, res = api.plot(")

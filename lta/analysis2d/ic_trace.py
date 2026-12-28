@@ -18,7 +18,8 @@ from ..core import fridgelog as FL
 from ..core import ridge as RD
 from ..core.registry import Drag, P, Result, analysis, sharp
 from . import _jumps as J
-from ._common import CMAPS, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, load_view, near_T, pre_order, to_float
+from . import _reading as RE
+from ._common import CMAPS, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, load_view, near_T, pre_order, see_both, to_float
 from .ic_edges import fix_value, set_fix, without
 
 NAME = "描出隨磁場變的 Ic（正負疊在一起）"
@@ -29,6 +30,7 @@ COL = {1: "#2563eb", -1: "#f59e0b"}
 SIDE_KEY = {1: "I > 0", -1: "I < 0 翻成正的"}
 FIND, FIX, SHADE, SIZE = "描線（怎麼找）", "手動修正", "色階", "接面的大小（Ic·R_N）"
 ONSET = ["主要跳上去的地方（整張圖一起看，不亂跳）", "剛離開零電壓（一個磁場一個磁場看）"]
+AT = ["剛開始跳起來的前一點（轉折點）", "校正後（跳起來的那一格裡面）"]
 THEORY = ["自動（差最少的）", "AB（穿隧）", "KO-1（短、擴散）", "KO-2（短、彈道）", "SNS（長、擴散）"]
 _PID = re.compile(r"(\d+)([+-])(\d+)(v?)$")
 
@@ -183,7 +185,8 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False):
             at = np.maximum(q, 2)
             pre = float(np.median([np.median(up[r, at[r] - 2:at[r] + 1]) for r in np.flatnonzero(soon)]))
         v = old if first else new
-    return dict(d=d, v=v, bands=bands, noise=noise, Rs=Rs, early=early, pre=pre, past=past)
+    mid, err = RE.center(W, noise, np.where(np.isfinite(v), np.searchsorted(g, np.where(np.isfinite(v), v, 0.0)), -1), g)      # 標在跳起來的前一點：校正多少、± 多少（v2.191.0）
+    return dict(d=d, v=v, bands=bands, noise=noise, Rs=Rs, early=early, pre=pre, past=past, mid=mid, err=err)
 
 
 def flipped(Ba, Bb, b, c):
@@ -603,6 +606,9 @@ def trace_params(when=None, needs=""):
         P("tr_on", "原始的 V 停在哪裡", ONSET[0], ONSET, section=FIND,
           tip="主要跳上去：整張圖一起看，挑一條連續的線；跳之前不到一成的一點點電壓不算。剛離開零電壓：每個磁場自己看，最敏感，"
               "但是跳之前有慢慢抬起來的電壓、或放大器在飄的時候，隔壁磁場會差很多（v2.170.0 以前都是這一種）", **kw(lambda p: p.get("tr_by") != BY[1], "「照什麼描」有原始的 V")),
+        P("tr_at", "原始的 V 讀在哪裡", AT[0], AT, section=FIND,
+          tip="前一點：剛開始跳起來的那一點，還在零電壓的最後一點（轉折點）。真正的在它和下一點之間，平均少半格電流。校正後：一格跳上去的取兩點的中間；"
+              "慢慢抬起來的，用抬起來那一小段往回推到零電壓，不會跟著雜訊跑", **kw(lambda p: p.get("tr_by") != BY[1], "「照什麼描」有原始的 V")),
         P("tr_k", "V 離開零電壓多少才算（× 雜訊）", 6.0, section=FIND,
           tip="連續三點都超過才算。雜訊大、太早就跳起來時調大（10）；想看更早抬起來的地方調小（4）", **kw(lambda p: p.get("tr_by") != BY[1], "「照什麼描」有原始的 V")),
         P("tr_exclude", "排除的點（圖上點一下就會加進來）", "", section=FIX, tip="在色圖或上面的圖點一下描錯的點 = 排除（紅 ×），再點一下放回；斜著拖一個框一次排除一段", **kw()),
@@ -623,6 +629,7 @@ def _warm(items, p, progress):
         for r in find([it.info for it in items], book.runs):
             book.load(r.run_id)
     FL.between(items)                                                       # 冷凍機 log 在背景先看好（v2.184.0）
+    FL.off_label(items)                                                 # 標的溫度對不對（v2.191.0）
 
 
 def item_parts(m, p, fs, run=None):
@@ -639,6 +646,8 @@ def item_parts(m, p, fs, run=None):
         t = dict(_cached(key, lambda: _find(s, D, gm, lock, static, lo, hi, keep, k, first), _FOUND, 300), D=D, gm=gm)
         for kind in KINDS:
             y = np.array(t[kind])
+            if kind == "v" and p.get("tr_at") == AT[1]:
+                y = y + t["mid"]
             where = {int(r): j for j, r in enumerate(s["row"])}
             put = {where[r]: a for r, a in fixed.get((run, side, kind), {}).items() if r in where and a is not None}
             for j, a in put.items():
@@ -647,6 +656,7 @@ def item_parts(m, p, fs, run=None):
             t["raw_" + kind] = np.array(y)
             y[off] = np.nan
             t[kind], t["moved_" + kind], t["off_" + kind] = y, sorted(set(put) - set(off)), off
+        t["mid_on"] = p.get("tr_at") == AT[1]
         t["fill"], t["no_fill"] = _fill(t, s["g"]) if p.get("tr_fill") else (np.zeros(len(t["d"]), bool), "")
         t["d"] = np.where(t["fill"], t["v"], t["d"])
         out.append(dict(s, **t, side=side, lock=lock, idx=h["idx"][s["row"]]))
@@ -665,6 +675,31 @@ def _fill(t, g):
     if gap > max(3.0 * float(np.median(np.diff(g))), 0.05 * float(np.median(t["d"][both]))):
         return np.zeros(len(lack), bool), "兩種描法差太多，描的可能不是同一條線"
     return lack, ""
+
+
+def reading(q, kind):
+    """一邊的描線（"v"／"d"）→ (校正到真正的 Ic 還要加多少, ± 多少)（A）。dV/dI 的峰本來就在兩點中間；手動移過的點照你放的。"""
+    half = 0.5 * float(np.median(np.diff(q["g"])))
+    hand = np.isin(np.arange(len(q["B"])), np.asarray(list(q["moved_" + kind]), int))
+    if kind == "d":
+        fill = np.asarray(q["fill"], bool)
+        a, b = np.where(fill, q["mid"], 0.0), np.where(fill, q["err"], half)
+    else:
+        a, b = q["mid"], q["err"]
+    return np.where(hand | ~np.isfinite(a) | q["mid_on"], 0.0, a), np.where(hand | ~np.isfinite(b), half, b)
+
+
+def reading_line(parts, kind, fs, unit):
+    """讀數準到哪裡 → 一行字（好幾張一起看中位數；v2.191.0）。"""
+    got = [(a[ok], b[ok], float(np.median(np.diff(q["g"])))) for q in parts for a, b in [reading(q, kind)] for ok in [np.isfinite(q[kind])] if ok.any()]
+    if not got:
+        return []
+    more, err, step = float(np.median(np.concatenate([w[0] for w in got]))), float(np.median(np.concatenate([w[1] for w in got]))), max(w[2] for w in got)
+    x, e, _dec = pm(more / fs, err / fs)
+    if kind == "d" or parts[0]["mid_on"]:
+        return [f"每個 Ic 的讀數大約 ± {e} {unit}（電流一格 {step / fs:.3g}）"]
+    sign = "少" if more >= 0 else "多"
+    return [f"每個 Ic 標在剛開始跳起來的前一點，比真正的大約{sign} {x.lstrip('-')} ± {e} {unit}（電流一格 {step / fs:.3g}）；要畫校正後的：參數「原始的 V 讀在哪裡」"]
 
 
 def map_ic(m, p, run=None):
@@ -1177,6 +1212,7 @@ def ic_trace(fig, items, p):
 
     flips = {}
     for kind, ax in overs.items():
+        drawn = {}
         if both_sides:                                                     # 圖例最上面標出實線、虛線是哪一邊（v2.174.0，和 1D 的正負對折一樣）
             for s_, dash in ((1, "-"), (-1, "--")):
                 ax.plot([], [], dash, color="0.35", lw=1.4, label=SIDE_KEY[s_], gid="nohover")
@@ -1187,7 +1223,7 @@ def ic_trace(fig, items, p):
                 if q is None:
                     continue
                 if not many:
-                    dots(ax, q, kind, q["B"] / ss, COL[q["side"]], lw=1.1, ls="-", marker="o" if q["side"] > 0 else "s", ms=3,
+                    drawn[q["side"]] = dots(ax, q, kind, q["B"] / ss, COL[q["side"]], lw=1.1, ls="-", marker="o" if q["side"] > 0 else "s", ms=3,
                          label=f"{'I > 0' if q['side'] > 0 else 'I < 0 翻成正的'}　run {q['run']}")
                     continue
                 col, fl = cols[i], flips.get((kind, i))
@@ -1196,6 +1232,7 @@ def ic_trace(fig, items, p):
                     continue
                 dots(ax, q, kind, q["B"] / ss, col, lw=1.0, ls="-" if q["side"] > 0 else "--", marker="o" if q["side"] > 0 else "s", ms=2,
                      label=tagged[i] if q is next(w for w in g if w is not None) else "_nolegend_")
+        see_both(drawn.get(1), drawn.get(-1))
         if pair:
             a, b = pair
             fl = flips[kind] = _flip(pair, kind)
@@ -1236,7 +1273,7 @@ def ic_trace(fig, items, p):
         cards, table, more_tables = got[1:]
         lines += [w for i in full for w in _warn(groups[i])]
     head, mids = center_lines(v0, groups, full, many, flips, want, ss, bu)
-    head = head + FL.between(items, [(g[0]["run"], g[1]["run"]) for g in groups if g[0] is not None and g[1] is not None])
+    head = head + FL.between(items, [(g[0]["run"], g[1]["run"]) for g in groups if g[0] is not None and g[1] is not None]) + FL.off_label(items)
     jumped, jump_table, hops = again_lines(parts, "v" if "v" in want else want[0], ss, fs, bu, unit)
     for q, js in hops:                                                       # 重複量的：跳的磁場畫短線，看兩次對不對得上（v2.188.0）
         g_ = next((i for i, g in enumerate(groups) if any(w is q for w in g)), 0)
@@ -1246,6 +1283,7 @@ def ic_trace(fig, items, p):
     head = head + jumped
     lines = head + [_axis_note(v0, moved, names, ss, bu, p.get("tr_zero"))] \
         + ([] if p.get("tr_ab") and xlab == "T (K)" and len(groups) >= AB_MIN else size_lines(groups, want[0], p.get("tr_rn"), p.get("tr_gap"), fs, unit)) + lines      # 放最上面，不空行：空行以下的段落會收起來
+    lines += reading_line(parts, "v" if "v" in want else "d", fs, unit)
     if blunt:
         lines.append(f"描線用沒有平滑的資料：平滑 {blunt} 點會把跳變抹寬，Ic 少約 {(blunt - 1) // 2} 個電流點，靠近橫線的還會描不到。色圖照你開的平滑畫")
     if pair:
@@ -1792,8 +1830,9 @@ def _tables(parts, want, pair, flips, v0):
     for q in parts:
         fill = q["fill"].any() and "d" in want                              # 哪幾個磁場是用原始的 V 補的（v2.171.0）
         z = q.get("zero")                                                   # 磁場軸移過：最後多一欄移之前（記錄的）磁場
-        rows = [[q["B"][j] / ss] + [q[k][j] / fs for k in want] + ([int(q["fill"][j])] if fill else []) + ([] if z is None else [(q["B"][j] + z) / ss]) for j in range(len(q["B"]))]
-        out[f"Ic_{'plus' if q['side'] > 0 else 'minus'}_run{q['run']}"] = ([bl] + [("Ic+ " if q["side"] > 0 else "|Ic-| ") + names[k] for k in want] + ([FILLED] if fill else []) + ([] if z is None else [before_label(v0)]), rows)
+        more, err = reading(q, "v")                                          # 校正後的 Ic、± 多少（v2.191.0）
+        rows = [[q["B"][j] / ss] + [q[k][j] / fs for k in want] + ([(q["v"][j] + more[j]) / fs, err[j] / fs if np.isfinite(q["v"][j]) else np.nan] if "v" in want else []) + ([int(q["fill"][j])] if fill else []) + ([] if z is None else [(q["B"][j] + z) / ss]) for j in range(len(q["B"]))]
+        out[f"Ic_{'plus' if q['side'] > 0 else 'minus'}_run{q['run']}"] = ([bl] + [("Ic+ " if q["side"] > 0 else "|Ic-| ") + names[k] for k in want] + ([f"corrected ({un})", f"+- ({un})"] if "v" in want else []) + ([FILLED] if fill else []) + ([] if z is None else [before_label(v0)]), rows)
     if pair:
         a, b = pair
         head, cols = [bl], [a["B"] / ss]

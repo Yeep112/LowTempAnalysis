@@ -1,0 +1,74 @@
+"""Ic 讀在哪裡、準到哪裡（v2.191.0，使用者 2026-12-28）。
+
+描線標的是「剛開始跳起來的那一點」（使用者的定義）= 還在零電壓的最後一點，真正的在它和下一點之間，所以平均少半格電流，I⁺ − I⁻ 少一格。
+慢慢抬起來的不一樣：電壓要超過雜訊好幾倍才看得到，雜訊越大標得越晚。兩種都可以算回來：
+  · 下一點就跳很高 → 兩點的中間，± 半格；
+  · 慢慢抬起來 → 用抬起來的那一小段往回推到零電壓：V² 對 I² 是直線（RSJ）、V 對 I 是直線，哪一種合就用哪一種，兩種都合就把差別算進誤差。
+編的樣品（電流一格 5 μA、雜訊 1～20 μV，一格跳上去／RSJ／直線抬起來）：校正前偏 −2.6～+17 μA，校正後 1.5 μA 以內，± 蓋得住八成以上。
+雜訊比「一格電流的電壓變化」大好幾倍時推不準，± 會很大。
+被溫度弄圓的（還沒到 Ic 就先有電壓）是另一回事：要看「扣掉熱擾動」，這裡不管。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+HIGH = 25.0        # 下一點就比雜訊高這麼多倍 = 一格就跳上去
+BACK = 12          # 往回推最多幾格
+
+
+def _line(x, y, w):
+    """加權直線 → (斜率, y = 0 的 x, 每個自由度的 χ²)。"""
+    W = w ** 2
+    a, b = np.sum(W * x) / W.sum(), np.sum(W * y) / W.sum()
+    dx = x - a
+    s = float(np.sum(W * dx * (y - b)) / max(np.sum(W * dx ** 2), 1e-300))
+    return s, (a - b / s if s > 0 else np.nan), float(np.sum((w * (y - b - s * dx)) ** 2)) / max(len(x) - 2, 1)
+
+
+def center(V, noise, at, g):
+    """V：扣掉串聯電阻的每一條；at：每一條標在第幾格（−1 = 沒有）；g：電流格點 → (要加多少, ± 多少)（A；沒有標的 = NaN）。"""
+    n, m = V.shape
+    shift, err = np.full(n, np.nan), np.full(n, np.nan)
+    if m < 8:
+        return shift, err
+    n0, step = max(3, min(int(0.03 * m), 12)), float(np.median(np.diff(g)))
+    for i in np.flatnonzero(np.asarray(at) >= 0):
+        q = int(at[i])
+        half = 0.5 * float(g[q + 1] - g[q]) if q + 1 < m else 0.5 * step
+        shift[i], err[i] = half, half
+        if q < 2 or q + 5 >= m or not noise > 0:
+            continue
+        base = V[i, :max(n0, int(0.6 * q))]
+        base = base[np.isfinite(base)]
+        zero = base.mean() if len(base) else 0.0
+        u = V[i, q + 1:min(q + 16, m)] - zero
+        x, ok = g[q + 1:min(q + 16, m)], np.isfinite(u)
+        if ok.sum() < 4 or not ok[0]:
+            continue
+        sign = 1.0 if np.median(u[ok][:5]) >= 0 else -1.0
+        u = u * sign
+        if u[0] > HIGH * noise:
+            continue
+        big = np.flatnonzero(u > HIGH * noise)
+        e = max(int(big[0]) + 1 if len(big) else 14, 4)
+        x, u = x[:e][ok[:e]], u[:e][ok[:e]]
+        if len(x) < 4:
+            continue
+        sa, ra, ca = _line(x ** 2, u ** 2 - noise ** 2, 1.0 / np.maximum(2.0 * np.abs(u) * noise, 2.0 * noise ** 2))
+        sb, rb, cb = _line(x, u, np.full(len(x), 1.0 / noise))
+        x0 = g[max(q - BACK, 0):q + 1]                                       # 推回去的線在標的那一點之前就該有電壓：和量到的比，對不上 = 其實是一格跳上去的
+        u0, got = sign * (V[i, max(q - BACK, 0):q + 1] - zero), []
+        for r, c, d, before in ((float(np.sqrt(ra)) if sa > 0 and ra > 0 else np.nan, ca, noise * max(float(np.median(u)), noise) / max(sa * np.sqrt(max(ra, 0.0)), 1e-300) if ra > 0 else np.inf,
+                                 lambda r: np.sqrt(np.maximum(sa * (x0 ** 2 - r ** 2), 0.0))),
+                                (float(rb) if sb > 0 else np.nan, cb, noise / max(sb, 1e-300), lambda r: np.maximum(sb * (x0 - r), 0.0))):
+            if np.isfinite(r) and r > g[q] - BACK * step:
+                want = before(r)
+                if float(np.nansum((u0 - want) ** 2 - u0 ** 2)) <= 6.0 * noise ** 2:
+                    got.append((c, min(r, float(g[q + 1])), d))
+        if not got:
+            continue
+        c, r, d = min(got)
+        near = [w[1] for w in got if w[0] < 2.5 * max(c, 1.0)]
+        shift[i] = r - g[q]
+        err[i] = float(np.sqrt(half ** 2 + (0.5 * (max(near) - min(near))) ** 2 + min(d, 2.0 * BACK * half) ** 2))
+    return shift, err

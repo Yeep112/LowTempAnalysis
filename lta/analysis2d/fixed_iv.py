@@ -157,7 +157,7 @@ def stale_line(infos, runs):
 
 
 # ---------------------------------------------------------------- 讀一條 IV 的 Ic
-def one_row(g, V, lock, line, bands=(), Rs=0.0, lo=None, hi=None, k=6.0, first=False, need=2.5):
+def one_row(g, V, lock, line, bands=(), Rs=0.0, lo=None, hi=None, k=6.0, first=False, need=2.5, mid_on=False):
     """一條 IV（|I| 由小到大、翻成正的）→ (dV/dI 的峰, V 主要跳上去之前)（A；找不到 = NaN）。和 2D 描線同一套規則：
     line = 2D 上描的那條（用它的中位數決定要看哪一段）、bands = 2D 認出來不隨磁場變的橫線。"""
     from .ic_trace import _find, _slope
@@ -181,7 +181,8 @@ def one_row(g, V, lock, line, bands=(), Rs=0.0, lo=None, hi=None, k=6.0, first=F
             j = np.flatnonzero(np.abs(gm - d) <= 0.5 * float(np.median(np.diff(ga))) * (1.0 if lock else 2.0))
             d = float(gm[j[int(np.nanargmax(np.abs(D[0, j])))]])
     s = dict(g=g, V=W)
-    v = float(_find(s, D, gm, lock, False, lo, top if np.isfinite(top) else None, 2.0, k, first)["v"][0])
+    r = _find(s, D, gm, lock, False, lo, top if np.isfinite(top) else None, 2.0, k, first)
+    v = float(r["v"][0] + (r["mid"][0] if mid_on else 0.0))                  # 和 2D 描線讀在同一個地方
     return d, v
 
 
@@ -190,19 +191,20 @@ def read(it, refs, p, fs):
     from ..analysis1d._common import pre_order
     from ..analysis1d.mirror import halves
     from ._common import _cached, _fingerprint, to_float
-    from .ic_trace import _FOUND, ONSET
+    from .ic_trace import _FOUND, AT, ONSET
     c = it.curve()
     lock = pre_order(c.y) == 1
     lo, hi = (None if x is None else abs(x) * fs for x in (to_float(p.get("tr_lo")), to_float(p.get("tr_hi"))))
     k, first, out = float(p.get("tr_k") or 6.0), p.get("tr_on", ONSET[0]) == ONSET[1], []
+    mid_on = p.get("tr_at") == AT[1]
     for q in halves(c.x.values, c.y.values):
         ref = refs.get(q["side"])
         if not q["out"] or ref is None or any(w["side"] == q["side"] for w in out) or len(q["x"]) < 12:
             continue
         line = ref["d"] if np.isfinite(ref["d"]).any() else ref["v"]
         y = q["y"] if lock else q["y"] * q["side"]
-        key = ("iv", _fingerprint(q["x"], y), lock, lo, hi, k, first, tuple(ref["bands"]), ref["Rs"], float(np.nanmedian(line)) if np.isfinite(line).any() else 0.0)
-        d, v = _cached(key, lambda: one_row(q["x"], y, lock, line, ref["bands"], ref["Rs"], lo, hi, k, first), _FOUND, 300)
+        key = ("iv", _fingerprint(q["x"], y), lock, lo, hi, k, first, mid_on, tuple(ref["bands"]), ref["Rs"], float(np.nanmedian(line)) if np.isfinite(line).any() else 0.0)
+        d, v = _cached(key, lambda: one_row(q["x"], y, lock, line, ref["bands"], ref["Rs"], lo, hi, k, first, mid_on=mid_on), _FOUND, 300)
         out.append(dict(side=q["side"], d=d, v=v, step=float(np.median(np.diff(q["x"])))))
     return out
 

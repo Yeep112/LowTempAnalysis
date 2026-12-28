@@ -54,8 +54,9 @@ def join(a, b):
     B = np.concatenate([q["B"][k] for q, k in src])
     o = np.argsort(B, kind="stable")
     out = dict(a, B=B[o], coarse=a, fine=b, part=(lo, hi), run_at=np.concatenate([np.full(len(k), q["run"]) for q, k in src])[o], row=np.concatenate([np.asarray(q["row"])[k] for q, k in src])[o])
-    for name in ("v", "d", "raw_v", "raw_d"):
-        out[name] = np.concatenate([np.asarray(q[name], float)[k] for q, k in src])[o]
+    for name in ("v", "d", "raw_v", "raw_d", "mid", "err", "fill"):
+        if name in a and name in b:
+            out[name] = np.concatenate([np.asarray(q[name], float)[k] for q, k in src])[o]
     for name in ("off_v", "off_d", "moved_v", "moved_d"):
         flag = np.concatenate([np.isin(k, np.asarray(list(q[name]), int)) for q, k in src])[o]
         out[name] = [int(i) for i in np.flatnonzero(flag)]

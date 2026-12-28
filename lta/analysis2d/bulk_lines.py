@@ -28,7 +28,7 @@ FIELD_CMAP = "turbo"
 
 # ---------------------------------------------------------------- 算
 def _settings(p):
-    return dict(p, tr_static=True, tr_by=T.BY[0], tr_on=T.ONSET[0], tr_keep=2.0, tr_fill=False)
+    return dict(p, tr_static=True, tr_by=T.BY[0], tr_on=T.ONSET[0], tr_at=T.AT[0], tr_keep=2.0, tr_fill=False)
 
 
 def _finish(q):
