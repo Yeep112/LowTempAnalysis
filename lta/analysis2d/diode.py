@@ -1,0 +1,393 @@
+"""二極體效應（JDE）：I⁺、I⁻、ΔI 對磁場（v2.181.0，使用者 2026-12-28）。
+
+「單純提取出 I>0 以及 I<0 描點畫出 Ic 與 B 的關係圖……根據特定磁場找出 I difference 與磁場關係圖，我懷疑現在這個樣品有 JDE」
+「不對 I<0 做翻轉，直接作圖；delta I 是直接將 I+ 減去 I−，不用將 I− 取絕對值」
+
+描點和「描出隨磁場變的 Ic」同一套（手動移過、排除的也共用）。I⁻ 一律保留負號：
+  · 上：I⁺、I⁻ 對磁場，只有點，不翻轉
+  · 中：ΔI = I⁺ − I⁻（= 兩邊大小相加）：超導的範圍有多寬，一定是正的，看不出正負一不一樣大
+  · 下：I⁺ + I⁻（= I⁺ − |I⁻|，文獻寫 ΔIc）：正負不對稱多少，看 JDE 用這個。虛線 = 磁場反過來也不變號的那一部分
+  · 拆法：以 B₀ 為中心，不對稱 A 的反號部分 =〔A(B₀+b) − A(B₀−b)〕/2、不變的部分 =〔A(B₀+b) + A(B₀−b)〕/2。
+    時間反轉要求 I⁺(B) = −I⁻(−B)，所以 A 只能反號；不變的那一部分才是零磁場也會有的二極體效應。
+  · B₀ 沒有填就用「正負反過來疊得最合」的中心——這是假設正負對稱找出來的，會把不變的部分壓到最小，不能拿來證明沒有零磁場的二極體效應；知道真正的零磁場就自己填。
+  · 不用知道零磁場在哪裡的判斷：兩邊大小的**最大值**一定一樣大（殘留磁場只會把整條線左右移）。最大值不一樣大 = 有不變號的部分。
+  · 兩個圓頂的距離：兩邊最大值七成的高度量中間的位置。電流自己的磁場造成的話，距離會跟著 Ic 變小（三個以上的溫度會畫出來）。
+
+程式裡：p = I⁺、n = |I⁻|（都是正的）、d = p − n = I⁺ + I⁻（不對稱）、w = p + n = I⁺ − I⁻（ΔI）。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from ..core.registry import P, Result, analysis
+from ._common import load_view, to_float
+from ..analysis1d._common import dot
+from . import ic_trace as T
+
+NAME = "二極體效應 JDE（I⁺、I⁻、ΔI 對磁場）"
+BY = ["原始的 V（剛離開零電壓）", "dV/dI 的峰（描不到的磁場用原始的 V 補）"]
+LEVEL = 0.7              # 圓頂的位置：最大值的幾成
+
+
+# ---------------------------------------------------------------- 算（電流 A、磁場 = 資料的單位）
+def side_line(q, by):
+    """一邊的描線 → 每個磁場一個 Ic（描不到 = NaN）。"""
+    return np.array(q["v"]) if by == BY[0] else np.where(np.isfinite(q["d"]), q["d"], q["v"])
+
+
+def differ(Ba, a, Bb, b):
+    """I⁺(Ba)、|I⁻|(Bb) → 在 Ba 上的 |I⁻|（磁場不一樣才內插；描不到的旁邊不硬接）。"""
+    ok = np.isfinite(b)
+    if ok.sum() < 2:
+        return np.full(len(Ba), np.nan)
+    here = np.interp(Ba, Bb[ok], b[ok], left=np.nan, right=np.nan)
+    hole = np.interp(Ba, Bb, ok.astype(float), left=0.0, right=0.0) < 0.999
+    return np.where(hole, np.nan, here)
+
+
+def split(B, d, c):
+    """ΔI(B) 以 c 為中心拆成兩部分 → (反號的, 不變號的)，都在 B 上；對面那個磁場沒量到的 = NaN。"""
+    ok = np.isfinite(d)
+    if ok.sum() < 4:
+        z = np.full(len(B), np.nan)
+        return z, z.copy()
+    other = differ(2 * c - B, d, B, d)
+    return (d - other) / 2, (d + other) / 2
+
+
+def dome(B, y):
+    """圓頂的中間在哪個磁場：最外面兩個「最大值七成」的地方的中點（左右都要掉到七成以下才算）→ 磁場或 NaN。"""
+    ok = np.isfinite(y)
+    if ok.sum() < 5:
+        return np.nan
+    b, v = B[ok], y[ok]
+    lv, k = LEVEL * float(np.max(v)), int(np.argmax(v))
+    hi = np.flatnonzero(v >= lv)
+    lo_, hi_ = hi[0], hi[-1]
+    if lo_ == 0 or hi_ == len(v) - 1 or not lo_ <= k <= hi_:
+        return np.nan
+    cross = lambda i, j: b[i] + (b[j] - b[i]) * (lv - v[i]) / (v[j] - v[i]) if v[j] != v[i] else b[i]      # noqa: E731
+    return 0.5 * (cross(lo_ - 1, lo_) + cross(hi_ + 1, hi_))
+
+
+def noise(y):
+    """一條描線點和點之間的跳動（二次差分的中位數；線本身的彎曲不算）。"""
+    y = y[np.isfinite(y)]
+    return float(1.4826 * np.median(np.abs(np.diff(y, 2))) / np.sqrt(6)) if len(y) > 5 else 0.0
+
+
+def measure(a, b, by, zero=None):
+    """一對正負 → dict(B, p = I⁺, n = |I⁻|, d = I⁺ + I⁻（不對稱）, w = I⁺ − I⁻（ΔI）, eta, c = 中心, given = 自己填的嗎, err, odd, even, R_odd、R_even = 均方根, floor = 分得出來的最小差, sep = 兩個圓頂的距離, top)。"""
+    B, p = a["B"], side_line(a, by)
+    y = side_line(b, by)
+    n = differ(B, p, b["B"], y)
+    d = p - n
+    with np.errstate(divide="ignore", invalid="ignore"):
+        eta = d / np.where(p + n > 0, p + n, np.nan)
+    step = float(max(np.median(np.diff(a["g"])), np.median(np.diff(b["g"]))))
+    fl = T.best_flip(B, p, b["B"], y, scale=a["out"] != b["out"])
+    c = zero if zero is not None else fl["B0"] if fl else np.nan
+    odd, even = split(B, d, c) if np.isfinite(c) else (np.full(len(B), np.nan),) * 2
+    rms = lambda v: float(np.sqrt(np.nanmean(v ** 2))) if np.isfinite(v).any() else np.nan      # noqa: E731
+    floor = max(0.5 * step, float(np.hypot(noise(p), noise(y))) / np.sqrt(2))
+    return dict(B=B, p=p, n=n, d=d, w=p + n, eta=eta, c=c, given=zero is not None, err=fl["err"] if fl else np.nan, fit=fl["B0"] if fl else np.nan, odd=odd, even=even,
+                R_odd=rms(odd), R_even=rms(even), floor=floor, step=step, sep=dome(b["B"], y) - dome(B, p), top=float(max(np.nanmax(p), np.nanmax(y))) if np.isfinite(p).any() and np.isfinite(y).any() else np.nan,
+                tops=(_top(p), _top(y)), same_way=a["out"] == b["out"])
+
+
+def _top(y):
+    """圓頂最高多少：最高的三點的中位數（一個尖刺不算）。最高的地方在掃描範圍的邊上 → 還沒掃到頂，NaN。"""
+    ok = np.flatnonzero(np.isfinite(y))
+    if len(ok) < 5:
+        return np.nan
+    v = y[ok]
+    return np.nan if int(np.argmax(v)) in (0, len(v) - 1) else float(np.median(np.sort(v)[-3:]))
+
+
+def lopsided(q):
+    """兩邊的最大值差多少（和零磁場在哪裡無關）→ (差 A, 差 ÷ 和) 或 None（還沒掃到頂、一邊切換一邊回復）。"""
+    a, b = q["tops"]
+    return (a - b, (a - b) / (a + b)) if np.isfinite(a) and np.isfinite(b) and a + b > 0 and q["same_way"] else None
+
+
+def verdict(q):
+    """看得出什麼 → "none" 沒有差、"field" 磁場造成的、"both" 有不變號的部分、"?" 磁場不夠對稱，拆不開。"""
+    least = 3.0 * max(q["floor"], 0.5 * q["step"])
+    top = lopsided(q)
+    if top and abs(top[0]) > least and abs(top[1]) > 0.03:
+        return "both"
+    if not np.isfinite(q["d"]).any() or np.nanpercentile(np.abs(q["d"]), 90) <= least:
+        return "none"
+    if not np.isfinite(q["R_even"]) or np.isfinite(q["even"]).sum() < 6:
+        return "?"
+    return "both" if q["R_even"] > max(3.0 * q["floor"], 0.25 * q["R_odd"]) else "field"
+
+
+def fields(text, B, ss, most=11):
+    """要讀的磁場（圖上的單位）：使用者填的；沒填 → 整數的間隔，最多 most 個，盡量包含 0。"""
+    got = []
+    for t in str(text or "").replace("，", ",").replace("、", ",").replace("−", "-").split(","):
+        v = to_float(t)
+        if v is not None:
+            got.append(v)
+    if got:
+        return sorted(set(got))
+    lo, hi = float(np.min(B)) / ss, float(np.max(B)) / ss
+    raw = (hi - lo) / max(most - 1, 1)
+    if not raw > 0:
+        return [lo]
+    e = 10.0 ** np.floor(np.log10(raw))
+    step = next(k * e for k in (1, 2, 5, 10) if k * e >= raw * 0.999)
+    k = np.arange(np.ceil(lo / step - 1e-9), np.floor(hi / step + 1e-9) + 1)
+    return [float(round(x * step, 10)) + 0.0 for x in k]
+
+
+def read_at(q, at):
+    """在指定的磁場讀 (I⁺, |I⁻|, 不對稱, η)：最近的那兩個磁場內插；範圍外、描不到 = NaN。"""
+    out = []
+    for b in at:
+        i = int(np.argmin(np.abs(q["B"] - b)))
+        near = np.isfinite(q["d"])
+        gap = float(np.median(np.abs(np.diff(q["B"])))) if len(q["B"]) > 1 else 0.0
+        if abs(q["B"][i] - b) > 1.01 * gap or not near[i]:
+            out.append((np.nan,) * 4)
+            continue
+        p, n = (float(np.interp(b, q["B"][near], q[k][near])) for k in ("p", "n"))
+        out.append((p, n, p - n, (p - n) / (p + n) if p + n > 0 else np.nan))
+    return out
+
+
+# ---------------------------------------------------------------- 文字
+def _n(v, digits=3):
+    return f"{v:.{digits}g}".replace("-", "−")
+
+
+def _plus(v):
+    return "0" if v == 0 else f"{v:+.4g}".replace("-", "−")
+
+
+def _pc(v):
+    return f"{v:+.0f} %".replace("-", "−").replace("+0 %", "0 %")
+
+
+def _eta(q):
+    """η，太小的地方不算（兩邊都快到 0 的磁場，差一格就 100 %）。"""
+    both = q["p"] + q["n"]
+    with np.errstate(invalid="ignore"):
+        return np.where(both >= 0.2 * np.nanmax(both), q["eta"], np.nan)
+
+
+SAY = {"none": "兩邊大小差不到分得出來的程度：看不出二極體效應",
+       "field": "二極體效應幾乎都跟著磁場反號：是磁場造成的，看不出零磁場也有的那種",
+       "both": "有一部分磁場反過來也不變號：可能是零磁場也有的二極體效應，也可能是兩張之間溫度或磁通飄了、卡住的渦旋。回到 Tc 以上、零磁場降溫重量一次，還在才算",
+       "?": "有差，但中心兩邊量到的磁場不夠對稱，分不出是不是磁場造成的：往另一邊多掃一點"}
+
+
+def _words(q, cur, ss, bu, way):
+    """一對 → 幾行字：ΔI 最寬、不對稱最多多少、反號和不變的各多少、所以是什麼。"""
+    i, j, k, e, kind = int(np.nanargmax(q["d"])), int(np.nanargmin(q["d"])), int(np.nanargmax(q["w"])), 100 * q["eta"], verdict(q)
+    out = [f"  ΔI = I⁺ − I⁻（超導範圍的寬度）最大 {cur(q['w'][k])}（{_n(q['B'][k] / ss)} {bu}）",
+           f"  不對稱 I⁺ + I⁻：從 {cur(q['d'][i], True)}（{_n(q['B'][i] / ss)} {bu}，η {_pc(e[i])}）到 {cur(q['d'][j], True)}（{_n(q['B'][j] / ss)} {bu}，η {_pc(e[j])}）；兩邊一樣大就是 0"]
+    top = lopsided(q)
+    if top:
+        out.append(f"  兩邊最大：I⁺ {cur(q['tops'][0])}、I⁻ {cur(-q['tops'][1])}，" + (
+            f"大小差 {cur(abs(top[0]))}（{100 * abs(top[1]):.1f} %）：不管真正的零磁場在哪裡都不該差，表示有不隨磁場反號的部分" if kind == "both" and abs(top[1]) > 0.03 else "一樣大（磁場造成的就該一樣大，和真正的零磁場在哪裡無關）"))
+    small = float(f"{q['floor']:.1g}")
+    if np.isfinite(q["R_even"]) and kind != "none":
+        out.append(f"  不對稱以 {_n(q['c'] / ss)} {bu}{'（你填的零磁場）' if q['given'] else '（正負反過來疊得最合的中心）'}拆開：會反號的 {cur(q['R_odd'])}、不變號的 {cur(q['R_even'])}（均方根；雜訊大約 {cur(small)}）")
+    out.append("  → " + SAY[kind])
+    if way == 0:
+        out.append("  ⚠ 正、負兩張的磁場往不同邊掃：磁滯會變成假的不對稱，兩張要往同一邊掃")
+    if not q["same_way"]:
+        out.append("  ⚠ 一張從 0 往外掃、一張往回掃：切換電流和回復電流本來就不一樣大，不全是二極體效應")
+    return out
+
+
+def _table(q, at, cur_u, ss, bu, fs):
+    rows = [[f"磁場 ({bu})", f"I⁺ ({cur_u})", "I⁻", "ΔI = I⁺ − I⁻", "I⁺ + I⁻", "η"]]
+    for b, (p, n, d, e) in zip(at, read_at(q, [x * ss for x in at])):
+        rows.append([_n(b, 6)] + (["—"] * 5 if not np.isfinite(d) else [_n(p / fs, 4), _n(-n / fs, 4), _n((p + n) / fs, 4), _plus(d / fs), _pc(100 * e)]))
+    return ["  " + t for t in T.text_table(rows)]
+
+
+def self_field(rows):
+    """[(溫度, Ic 最大, 圓頂距離)…] → 距離跟不跟著 Ic：dict(slope = 距離變幾成 ÷ Ic 變幾成, n) 或 None。1 = 成正比（電流自己的磁場），0 = 不變。"""
+    r = np.array([(a, b) for _t, a, b in rows if np.isfinite(a) and np.isfinite(b) and abs(b) > 0 and a > 0])
+    if len(r) < 2 or np.ptp(np.log(r[:, 0])) < 0.2:
+        return None
+    k = np.polyfit(np.log(r[:, 0]), np.log(np.abs(r[:, 1])), 1)[0]
+    return dict(slope=float(k), n=len(r))
+
+
+# ---------------------------------------------------------------- 功能
+def _warm(items, p, progress):
+    T._warm(items, dict(p, tr_iv=False), progress)
+
+
+@analysis("2D", NAME, group="超導 × 磁場", icon="⊳", order=100.8, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
+    P("jde_at", "要讀的磁場（逗號分開；空白 = 自動）", "", section="ΔI", tip="照圖上磁場軸的單位，例如 -5, -2, 0, 2, 5。這幾個磁場的 I⁺、I⁻、ΔI = I⁺ − I⁻、I⁺ + I⁻ 列成一張表，圖上畫菱形"),
+    P("jde_zero", "真正的零磁場（空白 = 自動找中心）", "", section="ΔI",
+      tip="知道殘留磁場是多少就填（圖上的單位）。自動 = 正負反過來疊得最合的中心，那是假設正負對稱找出來的，會看不到零磁場也有的二極體效應"),
+    P("jde_by", "照哪一種描點", BY[0], BY, section="ΔI", tip="原始的 V：每個磁場都描得到。dV/dI 的峰：跳得明顯的地方比較準，看不到亮線的磁場用原始的 V 補"),
+    P("jde_eta", "加畫：η 對磁場", False, aux=True, shared=True, tip="η =（I⁺ + I⁻）÷（I⁺ − I⁻），I⁻ 是負的；就是文獻的（Ic⁺ − |Ic⁻|）÷（Ic⁺ + |Ic⁻|），二極體效率。除過大小，不同溫度、不同樣品比得起來"),
+    *[q for q in T.trace_params() if q.key not in ("tr_by",)],
+], help="選兩張 2D：一張掃 0 → +I、一張掃 0 → −I（同一段磁場）。只畫描出來的點，I⁻ 不翻轉、保留負號：I⁺ 和 I⁻、ΔI = I⁺ − I⁻（超導範圍多寬）、"
+        "I⁺ + I⁻（正負不對稱多少，看二極體效應用這個）對磁場。不對稱再拆成「磁場反過來會反號」和「不變號」：不變號的才是零磁場也有的。可以一次選好幾個溫度。")
+def diode(fig, items, p):
+    from ..analysis1d._common import empty_page
+    v0 = load_view(items[0])
+    fs, ss = v0.f_scale or 1.0, v0.s_scale or 1.0
+    unit, bu = (s.partition(" (")[2].rstrip(")") for s in (v0.f_label, v0.s_label))
+    by, pp = p.get("jde_by", BY[0]), dict(p, tr_by=T.BY[0], tr_fill=False)
+    from ..core.registry import sharp
+    parts = [dict(q, it=it, run=it.run_id, m=m) for it in items for m in [sharp(it).map2d()] for q in T.item_parts(m, pp, fs, it.run_id)]
+    pos, neg = [q for q in parts if q["side"] > 0], [q for q in parts if q["side"] < 0]
+    pairs = [(pos[0], neg[0])] if len(pos) == len(neg) == 1 else T.match_pairs(pos, neg)
+    if not pairs:
+        have = "正" if pos else "負"
+        empty_page(fig, "要有正、負電流兩張才能比", f"現在只有{have}電流的：按圖上方「加上另一邊電流的」，\n或按住 Ctrl 再選一張 0 → {'−' if pos else '+'}I、同一段磁場的")
+        return Result(text="要有正、負電流兩張（同一段磁場）才能算 ΔI = I⁺ − I⁻。", actions=[("加上另一邊電流的", T.stay(T.open_pair))])
+    many = len(pairs) > 1
+    xs, xlab, names = T.vary(pairs)
+    if many:
+        o = sorted(range(len(pairs)), key=lambda i: xs[i])
+        pairs, xs, names = [pairs[i] for i in o], [xs[i] for i in o], [names[i] for i in o]
+    cols = T.group_colors(pairs, items) if many else ["#6d28d9"]
+    runs = [" / ".join(dict.fromkeys(str(q["run"]) for q in g)) for g in pairs]
+    tagged = [n if n.startswith("run ") and "/" not in r else f"{n} ({r})" for n, r in zip(names, runs)]
+    z = to_float(p.get("jde_zero"))
+    got = [measure(a, b, by, None if z is None else z * ss) for a, b in pairs]
+    ok = [i for i, q in enumerate(got) if np.isfinite(q["d"]).any()]
+    if not ok:
+        raise ValueError("正、負兩張沒有同一個磁場都描得到的點：到「描出隨磁場變的 Ic」看線描在哪裡")
+    at = fields(p.get("jde_at"), np.concatenate([got[i]["B"] for i in ok]), ss)
+    self_rows = [(x, got[i]["top"], got[i]["sep"]) for i, x in enumerate(xs)] if many and xlab == "T (K)" else []
+    far = len([r for r in self_rows if np.isfinite(r[2])]) >= 3
+    more = bool(p.get("jde_eta"))
+    gs = fig.add_gridspec(3 + more + far, 1, height_ratios=[1.35, 0.95, 1.0] + [0.8] * more + [0.8] * far)
+    ax = fig.add_subplot(gs[0])
+    axw, axd = fig.add_subplot(gs[1], sharex=ax), fig.add_subplot(gs[2], sharex=ax)
+    ax._lta_rows = 2                                                        # 三張以上：放不下就往下捲，不要擠扁
+    pts = []
+    ax.axhline(0, color="0.6", lw=0.9, gid="nohover")
+    for i, (a, b) in enumerate(pairs):
+        for q, sign, mk in ((a, 1, "o"), (b, -1, "s")):                      # I⁻ 不翻轉：畫在 0 的下面（使用者 2026-12-28）
+            y, col = sign * side_line(q, by), cols[i] if many else T.COL[sign]
+            lab = (tagged[i] if sign > 0 else "_nolegend_") if many else ("I⁺" if sign > 0 else "I⁻") + f"　run {q['run']}"
+            ax.plot(q["B"] / ss, y / fs, marker=mk, ls="-", color=col, ms=3, lw=0.9, label=lab)
+            kind = np.where(np.isfinite(q["v"]), "v", "d") if by == BY[0] else np.where(np.isfinite(q["d"]), "d", "v")
+            for k in ("v", "d"):
+                off, raw = q["off_" + k], sign * q["raw_" + k] / fs
+                if off:
+                    ax.plot(q["B"][off] / ss, raw[off], "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
+                pts += [(float(q["B"][j] / ss), float(raw[j]), T.point_id(q["run"], sign, q["row"][j], k), ax, j in q["moved_" + k])
+                        for j in np.flatnonzero(np.isfinite(raw)) if kind[j] == k or j in off]
+    ax.set_ylabel(f"Ic ({unit})" if unit else "Ic")
+    ax.set_xlabel(v0.s_label)
+    top = max(got[i]["top"] for i in ok) / fs
+    n_ = len(ax.get_legend_handles_labels()[0])
+    roomy = fig.get_figwidth() * fig.dpi / dot(fig) > 560                      # 窄視窗：圖例少排幾欄
+    wide = min(n_, 4 if many and roomy else 2)
+    ax.set_ylim(-1.08 * top, top * (1.08 + 0.2 * -(-n_ // wide)))
+    ax.legend(fontsize=7.5, ncol=wide, loc="upper center", columnspacing=1.3)
+    axd.axhline(0, color="0.6", lw=0.9, gid="nohover")
+    for i in ok:
+        q = got[i]
+        w = np.array(read_at(q, [x * ss for x in at]), float)
+        for one, y, dots, name, c_ in ((axw, q["w"], w[:, 0] + w[:, 1], "ΔI = I⁺ − I⁻", "#0f766e"), (axd, q["d"], w[:, 2], "I⁺ + I⁻", "#6d28d9")):
+            col = cols[i] if many else c_
+            one.plot(q["B"] / ss, y / fs, "-", color=col, lw=1.3, label=tagged[i] if many else f"{name}　run {runs[i]}")
+            one.plot(at, dots / fs, "D", ms=5, color=col, mec="white", mew=0.7, label="_nolegend_" if many else "要讀的磁場", gid="nohover")
+        if np.isfinite(q["even"]).any() and not many:
+            axd.plot(q["B"] / ss, q["even"] / fs, "--", color="0.35", lw=1.1, label="不隨磁場反號的部分", gid="nohover")
+            axd.axvline(q["c"] / ss, color="0.5", lw=0.9, ls=":", gid="nohover")
+            axd.annotate("你填的零磁場" if q["given"] else "對稱中心", (q["c"] / ss, 0.02), xycoords=("data", "axes fraction"), xytext=(-4, 2), textcoords="offset points", ha="right", va="bottom", fontsize=7, color="0.4", gid="nohover")
+    axw.set_ylabel(f"ΔI = I⁺ − I⁻ ({unit})" if unit else "ΔI = I⁺ − I⁻")
+    axd.set_ylabel(f"I⁺ + I⁻ ({unit})" if unit else "I⁺ + I⁻")
+    axw.set_title("ΔI = I⁺ − I⁻：超導範圍多寬", fontsize=9)
+    axd.set_title("I⁺ + I⁻：正負不對稱多少（看二極體效應）", fontsize=9)
+    hw, hi = (max(np.nanmax(np.abs(got[i][k])) for i in ok) / fs for k in ("w", "d"))
+    axw.set_ylim(0, 1.35 * hw if hw > 0 else None)
+    axd.set_ylim(-1.1 * hi if hi > 0 else None, 1.5 * hi if hi > 0 else None)
+    for one in (axw, axd):
+        one.set_xlabel(v0.s_label)
+        one.legend(fontsize=7.5, ncol=min(max(len(ok), 1), 4 if roomy else 2) if many else 3 if roomy else 2, loc="upper center", columnspacing=1.3)
+    if more:
+        axe = fig.add_subplot(gs[3], sharex=ax)
+        axe.axhline(0, color="0.65", lw=0.8, gid="nohover")
+        for i in ok:
+            axe.plot(got[i]["B"] / ss, 100 * got[i]["eta"], "-", color=cols[i], lw=1.2, label=tagged[i])
+        axe.set_ylabel("η (%)")
+        axe.set_xlabel(v0.s_label)
+        if many:
+            axe.legend(fontsize=7, ncol=min(len(ok), 4))
+    cur = lambda x, s=False: (f"{x / fs:+.3g} {unit}" if s and abs(x) > 0 else f"{x / fs:.3g} {unit}").replace("-", "−")      # noqa: E731
+    lines = []
+    if many:
+        big = [["", f"I⁺ 最大 ({unit})", "I⁻ 最大", "ΔI 最大", "不對稱最大", "η 最大", f"中心 ({bu})", "不變號的", f"圓頂距離 ({bu})", "看起來是"]]
+        short = {"none": "看不出差", "field": "磁場造成的", "both": "有不變號的部分", "?": "分不出來"}
+        for i in ok:
+            q = got[i]
+            big.append([tagged[i], *[_n(k * t / fs) if np.isfinite(t) else "還沒到頂" for k, t in zip((1, -1), q["tops"])], _n(np.nanmax(q["w"]) / fs), _n(np.nanmax(np.abs(q["d"])) / fs), f"{100 * np.nanmax(np.abs(_eta(q))):.0f} %",
+                        _n(q["c"] / ss), _n(q["R_even"] / fs) if np.isfinite(q["R_even"]) else "—", _n(q["sep"] / ss) if np.isfinite(q["sep"]) else "—", short[verdict(q)]])
+        lines += T.text_table(big)
+        kinds = {verdict(got[i]) for i in ok}
+        lines += ["", *["→ " + (SAY[k] if len(kinds) == 1 else f"{short[k]}（{'、'.join(names[i] for i in ok if verdict(got[i]) == k)}）：{SAY[k]}") for k in ("both", "field", "?", "none") if k in kinds]]
+        mixed = [names[i] for i in ok if T.group_way(pairs[i]) == 0]
+        if mixed:
+            lines.append(f"⚠ {'、'.join(mixed)}：正、負兩張的磁場往不同邊掃，磁滯會變成假的不對稱")
+    else:
+        q = got[ok[0]]
+        lines.append(f"I⁺：run {pairs[0][0]['run']}，I⁻：run {pairs[0][1]['run']}")
+        lines += _words(q, cur, ss, bu, T.group_way(pairs[0]))
+        if np.isfinite(q["sep"]):
+            lines.append(f"  兩個圓頂的中間差 {_n(q['sep'] / ss)} {bu}（在最大值七成的高度量）")
+    if any(verdict(got[i]) == "field" and not got[i]["given"] for i in ok):
+        lines.append(("" if many else "  ") + "中心是假設正負對稱找出來的，拆開的「不變號」會被壓到最小；知道真正的零磁場（霍爾探頭、消磁之後）就填在參數「真正的零磁場」")
+    sf = self_field(self_rows)
+    if sf:
+        lines += ["", f"圓頂距離跟不跟著 Ic：Ic 變成兩倍，距離變成 {2 ** sf['slope']:.2g} 倍（{sf['n']} 個溫度）→ " + (
+            "大約成正比：像是電流自己的磁場造成的（電流分布不均勻）" if 0.6 <= sf["slope"] <= 1.6 else
+            "幾乎不變：不像電流自己的磁場" if abs(sf["slope"]) < 0.3 else "介於中間，分不清楚")]
+    if far:
+        axs = fig.add_subplot(gs[-1])
+        r = np.array([(a / fs, s / ss) for _x, a, s in self_rows if np.isfinite(s)])
+        axs.plot(r[:, 0], np.abs(r[:, 1]), "o", color="#2563eb", ms=5, label="兩個圓頂的距離")
+        k = float(np.sum(r[:, 0] * np.abs(r[:, 1])) / np.sum(r[:, 0] ** 2))
+        axs.plot([0, r[:, 0].max()], [0, k * r[:, 0].max()], "--", color="0.5", lw=1, label="和 Ic 成正比（電流自己的磁場）", gid="nohover")
+        axs.set_xlabel(f"最大的 Ic ({unit})")
+        axs.set_ylabel(f"圓頂距離 ({bu})")
+        axs.set_ylim(bottom=0)
+        axs.legend(fontsize=7)
+    title = "指定的磁場" if str(p.get("jde_at") or "").strip() else "每隔一段磁場"
+    if many:                                                                # 一列一個磁場、一欄一個溫度
+        w = [read_at(got[i], [x * ss for x in at]) for i in ok]
+        for name, val in (("ΔI = I⁺ − I⁻", lambda r: _n((r[0] + r[1]) / fs)), ("不對稱 I⁺ + I⁻", lambda r: _plus(r[2] / fs))):
+            lines += ["", f"{title}的 {name}（{unit}）："] + ["  " + t for t in T.text_table([[f"磁場 ({bu})", *[tagged[i] for i in ok]]] + [
+                [_n(b, 6), *[val(r[j]) if np.isfinite(r[j][2]) else "—" for r in w]] for j, b in enumerate(at)])]
+    else:
+        lines += ["", title + "："] + _table(got[ok[0]], at, unit, ss, bu, fs)
+    best = max(ok, key=lambda i: np.nanmax(np.abs(got[i]["d"])))
+    q = got[best]
+    k, e = int(np.nanargmax(np.abs(q["d"]))), int(np.nanargmax(np.abs(np.where(np.isfinite(_eta(q)), _eta(q), 0.0))))
+    v = int(np.nanargmax(q["w"]))
+    cards = [("ΔI 最大", f"{cur(q['w'][v])}（{_n(q['B'][v] / ss)} {bu}）"), ("I⁺ + I⁻ 最大", f"{cur(q['d'][k], True)}（{_n(q['B'][k] / ss)} {bu}）"), ("η 最大", f"{_pc(100 * q['eta'][e])}（{_n(q['B'][e] / ss)} {bu}）"),
+             ("中心", f"{_n(q['c'] / ss)} {bu}" if np.isfinite(q["c"]) else "—")]
+    doubt = {"中心": "兩邊大小差太少，中心只是大約"} if verdict(q) == "none" else {}
+    unasc = unit.replace("μ", "u")
+    names_ = [f"B ({bu})", f"I+ ({unasc})", f"I- ({unasc})", f"dI = I+ - I- ({unasc})", f"I+ + I- ({unasc})", "eta"]
+    num = lambda v: float(v) if np.isfinite(v) else ""      # noqa: E731
+    rows = [[tagged[i], got[i]["B"][j] / ss, num(got[i]["p"][j] / fs), num(-got[i]["n"][j] / fs), num(got[i]["w"][j] / fs), num(got[i]["d"][j] / fs), num(got[i]["eta"][j]), num(got[i]["odd"][j] / fs), num(got[i]["even"][j] / fs)]
+            for i in ok for j in range(len(got[i]["B"]))]
+    picked = [[tagged[i], b, num(w[0] / fs), num(-w[1] / fs), num((w[0] + w[1]) / fs), num(w[2] / fs), num(w[3])] for i in ok for b, w in zip(at, read_at(got[i], [x * ss for x in at]))]
+    advice = []
+    if any(verdict(got[i]) in ("field", "both") for i in ok):
+        c = q["c"] / ss
+        advice = [f"確認零磁場有沒有：加熱到 Tc 以上、零磁場降溫，在 {c - 0.5:.2g} ~ {c + 0.5:.2g} {bu} 之間重複量 I⁺、I⁻ 各 10 次以上，看 I⁺ + I⁻ 的平均是不是 0".replace("-", "−")]
+        if not many:
+            advice.append("再量兩三個溫度一起選起來：看兩個圓頂的距離跟不跟著 Ic 變小（跟著變 = 電流自己的磁場）")
+        advice.append("換一組電流接點（從另一邊進電流）：電流分布不均勻造成的，圖案會跟著變")
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export={"dI_vs_B": (["set", *names_, f"I+ + I- odd ({unasc})", f"I+ + I- even ({unasc})"], rows), "dI_at_fields": (["set", *names_], picked)},
+                  pick=dict(ax=ax, axes=[ax], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs), moved=lambda pid: ("fix", pid)) if pts else None,
+                  actions=[("看描得對不對", lambda app: app.features.select(T.NAME))] + ([] if many else [("每個溫度都疊上來", T.stay(T.open_all))]),
+                  hint="描錯的點：在上面那張圖上下拖到對的位置、點一下 = 排除（紅 ×）。要讀特定的磁場：參數區「要讀的磁場」")

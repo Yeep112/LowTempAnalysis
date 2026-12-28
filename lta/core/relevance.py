@@ -52,6 +52,11 @@ def reason(a, infos):
             return f"要選 {need} 個以上的溫度（現在 {len(Ts)} 個）"
     if a.category == "1D":
         x = _x(infos[0])
+        if name.startswith("接面和 bulk"):                                   # v2.181.0：很多筆停在不同磁場的 IV 才用得到，平常收著
+            from .runfilter import field_settings
+            B = {(field_settings(getattr(i, "exp_name", "")) or ((None, 0.0),))[0][1] for i in infos}
+            if len(B) < 5:
+                return f"要選 5 個以上不同的磁場（現在 {len(B)} 個）"
         if name.startswith("上下掃") and all(_one_way(i) is True for i in infos):
             return "只往一個方向掃，沒有回程可以比"
         if name.startswith("降溫曲線") and x and not _is_temp(x) and (is_field(x, "") or is_gate(x, "") or x.startswith("appl")):

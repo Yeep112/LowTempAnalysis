@@ -13,6 +13,7 @@ import re
 import numpy as np
 
 from ..core import measurement as M
+from ..core import bulkline as BL
 from ..core import ridge as RD
 from ..core.registry import Drag, P, Result, analysis, sharp
 from ._common import CMAPS, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, load_view, near_T, pre_order, to_float
@@ -92,42 +93,85 @@ def trace(s, lock=False, static=True, lo=None, hi=None, keep=2.0, k=6.0, first=F
     return dict(_find(s, D, gm, lock, static, lo, hi, keep, k, first), D=D, gm=gm)
 
 
+def _coarse(g, V, D, gm, lock):
+    """電流點很密：先合成約 220 格來找，再回到原本的點上 → (|dV/dI|, 它的電流格點, 幾點合成一格)。"""
+    f = max(1, int(round(len(g) / 220)))
+    if f == 1:
+        return np.abs(D), gm, 1
+    A, ga = _slope(RD.bins(g, f), RD.bins(V, f), lock)
+    return np.abs(A), ga, f
+
+
+def _steepest(x, D, gm, wide):
+    """每一列：x 附近（左右 wide）真正最陡的那一點（x = NaN 的照舊）。"""
+    x = np.array(x, float)
+    for i in np.flatnonzero(np.isfinite(x)):
+        j = np.flatnonzero(np.abs(gm - x[i]) <= wide)
+        y = np.abs(D[i, j])
+        if np.isfinite(y).any():
+            x[i] = gm[j[int(np.nanargmax(y))]]
+    return x
+
+
+def bulk_lines(q):
+    """item_parts 的一邊 → 不隨磁場動的那幾條（bulk）：[每個磁場的電流 A（看不到 = NaN）…]，由小到大（v2.181.0）。"""
+    if not q["bands"] or q["lock"] or not q["noise"] > 0:
+        return []
+    key = ("bulk", _fingerprint(q["g"], q["B"], q["V"]), tuple(q["bands"]), q["Rs"])
+    return _cached(key, lambda: (_bulk_lines(q),), _FOUND, 300)[0]
+
+
+def _bulk_lines(q):
+    A, ga, f = _coarse(q["g"], q["V"], q["D"], q["gm"], False)
+    out = BL.lines(BL.views(A, ga, BL.plateau(q["V"] - q["Rs"] * q["g"]), q["noise"], q["g"]), A, ga)
+    return [_steepest(y, q["D"], q["gm"], float(np.median(np.diff(ga)))) for y in out] if f > 1 else out
+
+
 def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False):
     """真的去找的那一段（慢的）；結果只有幾條線，留很多張也不佔記憶體。"""
     g, V = s["g"], s["V"]
-    slope = lambda x, y: _slope(x, y, lock)      # noqa: E731
-    f = max(1, int(round(len(g) / 220)))                                 # 電流點很密：先合成約 220 格來找，再回到原本的點上
-    A, ga = (np.abs(D), gm) if f == 1 else [np.abs(q) if q.ndim == 2 else q for q in slope(RD.bins(g, f), RD.bins(V, f))]
-    inside = (ga >= (lo or 0.0)) & (ga <= (hi if hi is not None else np.inf))
+    A, ga, f = _coarse(g, V, D, gm, lock)
+    noise = RD.noise_of(V)
+    Rs = 0.0 if lock else RD.base_slope(g, V, noise)                      # 線路串聯的電阻：超導段也會有一點斜，不能算成離開零電壓
+    W = V - Rs * g
+    begin = int(np.searchsorted(g, lo)) if lo is not None else 0
     score = RD.peaks_score(A)
-    band = RD.static_band(score) if static else np.zeros(len(ga), bool)
+    band, up, rise = np.zeros(len(ga), bool), None, BL.plateau(W, begin)
+    if static:
+        band = RD.static_band(score)
+        for a, b in BL.groups(band):                                     # 側峰停在一個值不會掉到 0 的樣品：那段平的是接面自己，不是 bulk（v2.181.0）
+            if BL.own_tail(rise, noise, g, ga[a], ga[b]):
+                band[a:b + 1] = False
+        if not lock and noise > 0:                                        # 只看已經有電壓的磁場：接面比 bulk 高的那幾個磁場看不到 bulk 的線（v2.181.0）
+            up = rise
+            band = band | BL.where(BL.views(A, ga, up, noise, g), ga)
+    inside = (ga >= (lo or 0.0)) & (ga <= (hi if hi is not None else np.inf))
     score = np.where(inside & ~band, score, 0.0)
     path = RD.tidy(RD.best_path(score), score, keep=keep)
     d = np.where(path >= 0, ga[np.maximum(path, 0)], np.nan)
     if f > 1:
-        wide = 0.5 * float(np.median(np.diff(ga))) * (1.0 if lock else 2.0)
-        for i in np.flatnonzero(path >= 0):                              # 那一格附近真正最陡的地方
-            j = np.flatnonzero(np.abs(gm - d[i]) <= wide)
-            y = np.abs(D[i, j])
-            if np.isfinite(y).any():
-                d[i] = gm[j[int(np.nanargmax(y))]]
-    noise = RD.noise_of(V)
-    Rs = 0.0 if lock else RD.base_slope(g, V, noise)                      # 線路串聯的電阻：超導段也會有一點斜，不能算成離開零電壓
+        d = _steepest(d, D, gm, 0.5 * float(np.median(np.diff(ga))) * (1.0 if lock else 2.0))
     edges = np.flatnonzero(np.diff(np.concatenate([[0], band.astype(int), [0]])))
     bands = [(float(ga[a]), float(ga[b - 1])) for a, b in zip(edges[::2], edges[1::2])]
     wall = bands[0][0] - 1.5 * float(np.median(np.diff(ga))) if bands else np.inf      # 一直到橫線才有電壓：碰到的是那條橫線，不是隨磁場變的 Ic
-    begin = int(np.searchsorted(g, lo)) if lo is not None else 0
-    W = V - Rs * g
+    past = np.zeros(len(V), bool)                                        # 過了橫線還是零電壓的磁場：接面比 bulk 高（v2.181.0）
+    if bands and up is not None:
+        past = BL.quiet(up, noise, int(np.searchsorted(g, wall)))
 
     def onset(q):
         same = RD.fixed_rows(q, len(g)) if static else np.zeros(len(q), bool)
+        if same.any() and BL.own_tail(rise, noise, g, float(g[q[same].min()]), float(g[q[same].max()])):
+            same[:] = False
         y = np.where((q >= 0) & ~same, g[np.maximum(q, 0)], np.nan)
-        y[(y >= wall) | (y > (hi if hi is not None else np.inf))] = np.nan
+        y[(y >= wall) & ~past] = np.nan
+        y[y > (hi if hi is not None else np.inf)] = np.nan
         return y
     old = onset(RD.leave_plateau(W, noise, k=k, start=begin))
     v, early, pre = old, np.full(len(old), np.nan), 0.0
     if not lock:
         q = RD.leave_main(W, noise, k=k, start=begin, stop=int(np.searchsorted(g, min(wall, hi if hi is not None else np.inf))))
+        if past.any():                                                  # 這幾個磁場橫線擋不到：看到最後
+            q[past] = RD.leave_main(W[past], noise, k=k, start=begin, stop=None if hi is None else int(np.searchsorted(g, hi)))
         new = onset(q)
         soon = new - old > np.maximum(3.0 * float(np.median(np.diff(g))), 0.08 * new)      # 主要跳上去之前就離開零電壓了
         early = np.where(soon, old, np.nan)
@@ -137,7 +181,7 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False):
             at = np.maximum(q, 2)
             pre = float(np.median([np.median(up[r, at[r] - 2:at[r] + 1]) for r in np.flatnonzero(soon)]))
         v = old if first else new
-    return dict(d=d, v=v, bands=bands, noise=noise, Rs=Rs, early=early, pre=pre)
+    return dict(d=d, v=v, bands=bands, noise=noise, Rs=Rs, early=early, pre=pre, past=past)
 
 
 def flipped(Ba, Bb, b, c):
@@ -368,6 +412,18 @@ def _opener(by, what, miss):
         n = len(_sets(app, by))
         return f"{text}（{n} 個）" if n > 1 else None
     go.offer = offer
+    return go
+
+
+def stay(fn):
+    """別的頁面借用這裡的一鍵（加上另一邊電流的、疊上別的溫度）：選好之後回到原本那一頁，不要跳到描線這一頁（v2.181.0）。"""
+    def go(app):
+        name = app.current[app.category].name
+        fn(app)
+        if app.current[app.category].name != name:
+            app.features.select(name)
+    if hasattr(fn, "offer"):
+        go.offer = fn.offer
     return go
 
 

@@ -28,7 +28,7 @@ BY_PARAM = {"compare": ("show", "量測值"), "waterfall3d": ("quantity", "量�
 _ALL = frozenset(("deriv", "norm", "abs", "ref÷"))
 NEED = {                                   # 模組 → 這些步驟先不做
     **{m: _ALL for m in ("lockin3", "lockin_d2", "linearized", "step_transitions", "transitions", "ic_vs_T", "resistance", "excess", "tlm", "hall",
-                         "cuts", "switching", "mirror2d", "ic_trace", "ic_edges", "ic_overlay", "dynes_fulton", "field_dirs", "gate", "dualgate",
+                         "cuts", "switching", "mirror2d", "ic_trace", "bulk_lines", "diode", "ic_edges", "ic_overlay", "dynes_fulton", "field_dirs", "gate", "dualgate",
                          "cnp_line", "landau_fan")},
     "fet": _ALL - {"abs"}, "tc_rrr": _ALL - {"abs"},       # 接線反過來量到負的：取絕對值是對的
     "peak_width": frozenset(("deriv",)),                    # 自己會微分一次再找峰

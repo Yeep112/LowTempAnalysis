@@ -292,6 +292,21 @@ def _(p):
     p.l(2.6, 20.6, 21.4, 20.6, w=0.7)
 
 
+@icon("overbulk")
+def _(p):
+    """圓頂比兩條橫線（bulk）高。"""
+    p.y(lambda x: 19 - 15 * math.exp(-((x - 12) / 4.4) ** 2), 2.6, 21.4, n=90, base=19)
+    p.l(2.6, 10.6, 7.4, 10.6, w=1.0).l(16.6, 10.6, 21.4, 10.6, w=1.0)
+    p.l(2.6, 20.6, 21.4, 20.6, w=0.7)
+
+
+@icon("diode")
+def _(p):
+    """ΔI 對磁場：左邊正、右邊負。"""
+    p.y(lambda x: 12 - 8.2 * math.sin((12 - x) / 9.4 * math.pi) * 0.95, 2.6, 21.4, n=90, base=12)
+    p.l(2.6, 12, 21.4, 12, w=0.7).l(12, 4.5, 12, 19.5, w=0.7)
+
+
 @icon("lobes2")
 def _(p):
     p.y(lambda x: 13 - 9.4 * _sinc((x - 12) / 3.4), 2.6, 21.4, n=120, base=13, w=0.9)
@@ -813,10 +828,10 @@ def put(label, name, text, **kw):
 FEATURE = {
     "1D": [("IV 曲線", "iv"), ("曲線 + 二次", "ddi"), ("曲線（", "iv"), ("曲線 + 微分", "ddi"), ("微分 dV/dI 對 V", "mar"), ("微分 dV/dI", "ddi"),
            ("lock-in", "lockin"), ("FFT", "fft"), ("直方圖", "hist"), ("上下掃", "hyst"), ("正負對折", "mirror"), ("背景相減", "bg"), ("線性化", "lin"), ("dV/dI 對 V", "mar"),
-           ("找轉折點", "steps"), ("轉折點追蹤", "steps"), ("IV 轉折點", "steps"), ("Ic vs T", "ict"), ("峰的半高寬", "fwhm"), ("電阻 R", "res"), ("過剩電流", "iexc"),
+           ("找轉折點", "steps"), ("轉折點追蹤", "steps"), ("IV 轉折點", "steps"), ("Ic vs T", "ict"), ("接面和 bulk", "overbulk"), ("峰的半高寬", "fwhm"), ("電阻 R", "res"), ("過剩電流", "iexc"),
            ("降溫曲線", "tc"), ("轉移曲線", "fet"), ("TLM", "tlm"), ("霍爾", "hall")],
     "2D": [("色圖", "cmap"), ("閘極微分", "cmap"), ("3D", "waterfall"), ("FFT", "fft"), ("指定位置的 IV", "stack"), ("跨 run", "cross"),
-           ("指定位置切線", "steps"), ("切換電流 Ic vs B", "lobes"), ("描出隨磁場變", "domes"), ("正負對折", "mirror"), ("描出 Ic", "edge"), ("多筆 Ic", "lobes2"), ("超電流分布", "jx"),
+           ("指定位置切線", "steps"), ("切換電流 Ic vs B", "lobes"), ("描出隨磁場變", "domes"), ("接面和 bulk", "overbulk"), ("二極體效應", "diode"), ("正負對折", "mirror"), ("描出 Ic", "edge"), ("多筆 Ic", "lobes2"), ("超電流分布", "jx"),
            ("磁場方向", "dirs"), ("Ic vs Vg", "icvg"), ("R vs Vg", "rvg"), ("雙閘極色圖", "dual"), ("雙閘極：", "neutral"), ("Landau", "fan")],
 }
 KIND = {"1D": "curve", "2D:field": "field", "2D:gate": "gate", "2D:dualgate": "dualgate", "2D:none": "other", "2D:all": "grid"}

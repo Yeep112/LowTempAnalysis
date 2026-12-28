@@ -7297,6 +7297,204 @@ def check_jj_size():
     return "R_N（答案 50 Ω）：" + "、".join(f"{x:.1f}" for x in said) + "；KO-2 大小的編造資料排除得掉 AB；比上限小、R_N 不可靠時不排除"
 
 
+def _bulk_map(rng, T, nB=121, nI=201, top=1e-3, bulk=(4.0e-4, 4.3e-4), peak=6e-4, B0=-5e-3, dB=8.5e-3, noise=1e-6, span=15e-3, neg=False, run=1, heat=True, floor=0.0):
+    """編的樣品：接面和兩段 bulk 串聯。bulk 只有在接面已經有電阻時才在 bulk 的電流轉變，接面還是零電壓就撐著（heat=False：不管接面，到了就轉變）。
+    → (item, 真的接面 Ic（每個磁場）, bulk 每一條（看不到的磁場 = NaN）)。"""
+    from .core import measurement as M
+    B, I = np.linspace(-span, span, nB), np.linspace(0, top, nI)
+    x = (B - B0) / dB
+    ic = peak * (np.abs(np.sinc(x)) * (1 - 0.12 * np.exp(-((x - 0.45) / 0.08) ** 2)) + 0.02) / 1.02
+    ic = np.maximum(ic, floor)                                              # 側峰不會掉到 0 的樣品
+    lines = np.array(bulk)[:, None] * (1 + 0.01 * B / span)[None, :]
+    at = np.maximum(lines, ic) if heat else lines
+    V = np.where(I > ic[:, None], 1.8 * np.sqrt(np.maximum(I[None, :] ** 2 - ic[:, None] ** 2, 0)), 0.0)
+    for k, R in enumerate((5.0, 4.6, 3.0)[:len(bulk)]):
+        V = V + np.where(I[None, :] > at[k][:, None], R * (I[None, :] - at[k][:, None]) + 0.12 * R * at[k][:, None], 0.0)
+    V = V + rng.normal(0, noise, V.shape)
+    s = -1.0 if neg else 1.0
+    S, F = np.meshgrid(B, s * I, indexing="ij")
+    m = M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("meas_voltage", "V", s * V), "current_bias")
+
+    class It:
+        steps = []
+
+        def __init__(self):
+            self.run_id, self.T, self.color, self.m = run, T, f"C{run % 8}", m
+            self.ds, self.label = self, f"{T:g} K ({run})"
+            self.info = type("I", (), dict(exp_name=f"IV vs By_I+_1, V+_2, V-_3, I-_4, T_{T}K", mode_short="", run_id=run, T_K=T, ranges=None, is_2d=True, mode="current_bias", condition="field"))()
+
+        def map2d(self):
+            return self.m
+    seen = lines if not heat else np.where(lines > ic + 4 * I[1], lines, np.nan)
+    return It(), ic, seen
+
+
+def check_bulk_lines_v2181():
+    """v2.181.0（使用者 2026-12-28「實際量測的樣品有幾個 bulk 電流…低溫時他會超出 bulk…將描繪出來的點提取作圖」）。已知答案（編的樣品）：
+    接面、每一條 bulk、哪幾個磁場超出、在幾 K 交叉；接面比 bulk 高的那一段「描出隨磁場變的 Ic」也描得到（以前整段空掉）。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import bulk_lines as BJ, ic_trace as T
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    every = [x for lst in load_analyses().values() for x in lst]
+    a, a1 = (next(x for x in every if x.name == n) for n in (BJ.NAME, BJ.NAME_1D))
+    draw = lambda an, its, **kw: an.func(Figure(figsize=(9, 9)), its, dict(defaults_for(an, its), **kw))      # noqa: E731
+    rng = np.random.default_rng(3)
+    made = [_bulk_map(rng, t, peak=pk, bulk=b, run=r) for t, pk, b, r in ((1.6, 6e-4, (4.0e-4, 4.3e-4), 11), (2.0, 4.6e-4, (3.93e-4, 4.22e-4), 12), (2.4, 3.4e-4, (3.82e-4, 4.1e-4), 13))]
+    its, step = [q[0] for q in made], 5e-6
+    parts = BJ.parts_2d(its, defaults_for(a, its))
+    for q, (_it, ic, seen) in zip(parts, made):
+        off = np.abs(q["jc"] - ic)
+        assert np.mean(off <= 1.5 * step) > 0.9 and np.nanmax(off) <= 3 * step, (q["run"], np.nanmax(off))      # 谷底附近慢慢抬起來，多一兩格
+        assert len(q["bulk"]) == 2, (q["run"], len(q["bulk"]))
+        for got, true in zip(q["bulk"], seen):
+            both = np.isfinite(got) & np.isfinite(true)
+            assert np.max(np.abs(got - true)[both]) <= 1.5 * step and both.sum() >= 0.93 * np.isfinite(true).sum(), (q["run"], both.sum())
+            assert not np.isfinite(got[ic > true.max() if np.isfinite(true).any() else ic > 0]).any() if (ic > np.nanmax(true) + 4 * step).any() else True, "接面蓋住的磁場不能說看得到 bulk"
+        clear = np.abs(ic - np.nanmin(seen)) > 3 * step
+        assert np.array_equal(q["over"][clear], (ic > np.nanmin(seen))[clear]), q["run"]
+        # 「描出隨磁場變的 Ic」：圓頂在 bulk 上面的那一段以前整段空掉（剛離開零電壓的那條）
+        high = ic > np.nanmax(seen) + 4 * step
+        old = T.item_parts(q["m"], dict(tr_by=T.BY[0], tr_static=True), 1e-6, q["run"])[0]
+        assert not high.any() or np.isfinite(old["v"][high]).mean() > 0.95, np.isfinite(old["v"][high]).mean()
+    r = draw(a, its)
+    x = [(t, pk * 1e6, b) for t, pk, b in ((2.0, 4.6e-4, 393.0), (2.4, 3.4e-4, 382.0))]
+    true_T = 2.0 + 0.4 * (x[0][1] - x[0][2]) / ((x[0][1] - x[0][2]) - (x[1][1] - x[1][2]))
+    got_T = BJ.crossing([(q["T"], s["peak"], s["bulk"], 1) for q in parts for s in [BJ.summary(q)]])
+    assert got_T and abs(got_T[0][3] - true_T) < 0.03 and "交叉" in r.text and dict(r.cards)["交叉溫度"], (got_T, true_T)
+    assert "不是它自己的臨界電流" in r.text and "接面都在 bulk 裡面" in r.text and any("再量" in t for t in r.advice), r.text
+    head, body = r.export["junction_bulk"]
+    assert len(body) == 3 * 121 and head[4] == "I_junction_A" and sum(b[head.index("above_bulk")] for b in body) == sum(int(q["over"].sum()) for q in parts)
+    one = draw(a, its[:1])
+    assert dict(one.cards)["接面 ÷ bulk"].startswith("1.4") and len(one.pick["points"]) >= 115, one.cards
+    # 手動：拖過、排除的點（和「描出隨磁場變的 Ic」共用同一份）
+    row = int(parts[0]["row"][60])
+    q = BJ.parts_2d(its[:1], dict(defaults_for(a, its), tr_fix=f"11+{row}v=250uA", tr_exclude=f"11+{int(parts[0]['row'][20])}v"))[0]
+    assert abs(q["jc"][60] - 250e-6) < 1e-9 and 20 in q["off_v"], (q["jc"][60], q["off_v"])
+    # bulk 不管接面、自己先轉變：要說出來；接面在上面看不出來時不能說「都在裡面」
+    good = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        it, ic, _s = _bulk_map(rng, 1.6, run=5, heat=False, peak=rng.uniform(3e-4, 7e-4), B0=rng.uniform(-8, 2) * 1e-3, dB=rng.uniform(5, 12) * 1e-3, noise=10 ** rng.uniform(-6.3, -5))
+        q = BJ.parts_2d([it], defaults_for(a, [it]))[0]
+        s = BJ.summary(q)
+        assert q["unsure"] or abs(s["peak"] - ic.max()) < 0.04 * ic.max(), (seed, s["peak"], ic.max())
+        good += not q["unsure"]
+    assert good >= 5, good
+    own = draw(a, [_bulk_map(np.random.default_rng(1), 1.6, heat=False, run=5)[0]])
+    assert "bulk 自己先轉變" in own.text and "不是它自己" not in own.text, own.text
+    none = draw(a, [_bulk_map(np.random.default_rng(1), 1.6, bulk=(), run=5)[0]])
+    assert "沒有看到不隨磁場動的線" in none.text and "接面 ÷ bulk" not in dict(none.cards)
+    neg = draw(a, [_bulk_map(np.random.default_rng(1), 1.6, neg=True, run=5)[0]])
+    assert dict(neg.cards)["接面 ÷ bulk"].startswith("1.4") or dict(neg.cards)["接面 ÷ bulk"].startswith("1.5"), neg.cards
+
+    # 很多筆固定磁場的 IV：算的是同一套
+    class One:
+        steps = []
+
+        def __init__(self, run, b, I, V):
+            self.run_id, self.T, self.color, self.I, self.V, self.ds, self.label = run, 1.6, f"C{run % 8}", I, V, self, f"1.6 K ({run})"
+            self.info = type("I", (), dict(exp_name=f"IV_I+_1, V+_2, V-_3, I-_4, T_1.6K, By_{b * 1e3:g}mT", mode_short="", run_id=run, T_K=1.6, ranges=None, is_2d=False, mode="current_bias", condition="none"))()
+
+        def curve(self):
+            return M.Curve(M.Axis("appl_current", "A", self.I), M.Axis("meas_voltage", "V", self.V), "current_bias")
+
+        def iv(self):
+            return self.I, self.V
+    it, ic, _s = _bulk_map(np.random.default_rng(4), 1.6, nB=19, span=1.8e-3, B0=0.1e-3, dB=1.25e-3)
+    ivs = [One(50 + k, round(float(b), 5), it.m.fast.values[k], it.m.z.values[k]) for k, b in enumerate(it.m.slow.values[:, 0])]
+    r1 = draw(a1, ivs[::-1])
+    head, body = r1.export["junction_bulk"]
+    assert [b[0] for b in body] == [q.run_id for q in ivs] and max(abs(b[4] - w) for b, w in zip(body, ic)) <= 1.5 * step, "一列一筆、照磁場排"
+    assert dict(r1.cards)["接面 ÷ bulk"].startswith("1.4") and "超出的磁場" in r1.text, r1.cards
+    assert "五筆以上" in draw(a1, ivs[:3]).text
+    from .core.relevance import reason
+    for q in ivs:
+        q.info.setpoints = ["appl_current"]
+    assert reason(a1, [q.info for q in ivs]) == "" and "磁場" in reason(a1, [q.info for q in ivs[:3]]), "平常收著，選了五個以上的磁場才列"
+    return f"三個溫度的接面、兩條 bulk、超出的磁場都對；交叉 {got_T[0][3]:.2f} K（真的 {true_T:.2f}）；bulk 自己先轉變的分得出來；很多筆 IV 同一套"
+
+
+def check_diode_v2181():
+    """v2.181.0（使用者 2026-12-28「單純提取出 I>0 以及 I<0 描點畫出 Ic 與 B 的關係圖…根據特定磁場找出 ΔI = I⁺ − I⁻…我懷疑這個樣品有 JDE」）。已知答案：
+    ΔI、對稱中心、反號和不變號的部分、兩邊最大值差多少、圓頂距離跟不跟著 Ic；磁場造成的和零磁場也有的要分得出來。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import diode as D, ic_trace as T
+    from .core.registry import defaults_for, load_analyses
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == D.NAME)
+    draw = lambda its, **kw: a.func(Figure(figsize=(8, 8)), its, dict(defaults_for(a, its), **kw))      # noqa: E731
+
+    def pair(rng, t=2.4, peak=3.3e-4, sep=8e-3, c=-0.7e-3, extra=0.0, run=10, noise=1e-6, span=10e-3, floor=0.0):
+        """extra：不隨磁場反號的部分（正的那邊大這麼多、負的小這麼多）。"""
+        got = [_bulk_map(rng, t, peak=peak * (1 - extra if neg else 1 + extra), B0=c + (sep / 2 if neg else -sep / 2), dB=7e-3, neg=neg, run=run + neg, span=span, noise=noise, floor=floor) for neg in (False, True)]
+        return [q[0] for q in got], got[0][1], got[1][1]
+    rng, step = np.random.default_rng(1), 5e-6
+    its, ip, im = pair(rng)
+    B = its[0].m.slow.values[:, 0]
+    r = draw(its, jde_at="-6, −2, 0 , 2,5")
+    head, rows = r.export["dI_vs_B"]
+    def col(start):
+        """CSV 的一欄 → A；空白（描不到）= NaN。"""
+        k = next(k for k, h in enumerate(head) if h.startswith(start))
+        return np.array([np.nan if x[k] == "" else x[k] for x in rows], float) * 1e-6
+    assert np.all(col("I- (") <= 0) and np.allclose(col("dI = I+ - I- ("), col("I+ (") - col("I- (")), "I⁻ 保留負號，ΔI = I⁺ − I⁻ 直接減（使用者 2026-12-28）"
+    assert np.mean(np.abs(col("dI = I+ - I- (") - (ip + im)) <= 3 * step) > 0.95 and np.mean(np.abs(col("I+ + I- (") - (ip - im)) <= 3 * step) > 0.95
+    fig = Figure(figsize=(8, 8))
+    a.func(fig, its, defaults_for(a, its))
+    low = [ln for ln in fig.axes[0].get_lines() if str(ln.get_label()).startswith("I⁻")][0]
+    assert np.nanmax(low.get_ydata()) <= 0 and np.nanmin(low.get_ydata()) < -300 and len(fig.axes) == 3, "I < 0 不翻轉，畫在 0 的下面"
+    # 沒有翻轉的那一邊也拖得動：把 I⁻ 的一點拖到 −111 µA → 描線改成那裡，ΔI 跟著變；拖回 I⁺ 那邊（正的）也當成大小
+    pick = a.func(Figure(figsize=(8, 8)), its, defaults_for(a, its)).pick
+    x0, _y, pid = next(t[:3] for t in pick["points"] if "-" in t[2] and abs(t[0] - 2.0) < 0.1)
+    for y in (-111.0, 111.0):
+        r2 = draw(its, tr_fix=pick["move"](pid, y)["tr_fix"](""))
+        row = min(r2.export["dI_vs_B"][1], key=lambda x: abs(x[1] - x0))
+        assert abs(row[3] + 111) < 1 and abs(row[4] - (row[2] + 111)) < 1, row
+    _h, picked = r.export["dI_at_fields"]
+    assert [x[1] for x in picked] == [-6.0, -2.0, 0.0, 2.0, 5.0], picked
+    for x in picked:
+        assert abs(x[5] * 1e-6 - np.interp(x[1] * 1e-3, B, ip - im)) <= 3 * step and abs(x[4] - (x[2] - x[3])) < 1e-6 and x[3] <= 0, x
+    card = dict(r.cards)
+    assert abs(float(card["中心"].split()[0].replace("−", "-")) + 0.7) < 0.1 and "磁場造成的" in r.text and "一樣大" in r.text and "兩個圓頂的中間差" in r.text, (card, r.text)
+    # 零磁場也有的那一種：兩邊最大值不一樣大 → 不管中心在哪裡都看得出來
+    r = draw(pair(rng, extra=0.1)[0])
+    assert "不變號" in r.text and "零磁場也有的二極體效應" in r.text and "→ 二極體效應幾乎都跟著磁場反號" not in r.text and "大小差" in r.text, r.text
+    r = draw(pair(rng, sep=0.0)[0])
+    assert "看不出二極體效應" in r.text and not r.advice, r.text
+    # 掃得比較寬、兩邊的側峰停在幾十 µA 不會掉到 0（使用者的樣品就是這樣，2026-12-28）：那段平的以前被當成 bulk，只描到三分之一的磁場
+    wide = pair(rng, sep=8.5e-3, floor=7e-5, span=15e-3)
+    r = draw(wide[0])
+    head, rows = r.export["dI_vs_B"]
+    err = [np.abs(col("I+ (") - wide[1]), np.abs(-col("I- (") - wide[2])]
+    assert all(np.isfinite(e).mean() > 0.97 and np.nanmean(e <= 3 * step) > 0.95 for e in err) and "→ 二極體效應幾乎都跟著磁場反號" in r.text, (r.text, [np.isfinite(e).mean() for e in err])
+    # 自己填真正的零磁場
+    r = draw(its, jde_zero="0.5")
+    assert "你填的零磁場" in r.text and dict(r.cards)["中心"].startswith("0.5"), r.cards
+    # 好幾個溫度：圓頂距離跟著 Ic（電流自己的磁場）／不跟著
+    for scale, word in ((True, "大約成正比"), (False, "幾乎不變")):
+        many = sum((pair(rng, t, pk, 8e-3 * (pk / 5.5e-4 if scale else 1.0), run=ru)[0] for t, pk, ru in ((1.6, 5.5e-4, 10), (2.0, 4.4e-4, 20), (2.4, 3.3e-4, 30))), [])
+        r = draw(many[::-1])
+        assert word in r.text and r.text.count("磁場造成的") >= 3 and "2 K (20 / 21)" in r.text, (word, r.text)
+    # 隨機：中心、距離、雜訊、有沒有不變號的部分
+    from .core.registry import sharp
+    for seed in range(16):
+        rng = np.random.default_rng(100 + seed)
+        extra, c, sep = (0.0, 0.08, -0.12, 0.0)[seed % 4], rng.uniform(-1.5, 1.5) * 1e-3, rng.uniform(4, 8) * 1e-3
+        two, _a, _b = pair(rng, c=c, sep=sep, extra=extra, noise=10 ** rng.uniform(-6.3, -5.3))
+        qs = [T.item_parts(sharp(it).map2d(), dict(tr_by=T.BY[0]), 1e-6, it.run_id)[0] for it in two]
+        q = D.measure(qs[0], qs[1], D.BY[0])
+        assert D.verdict(q) == ("both" if extra else "field"), (seed, extra, D.verdict(q), q["tops"], q["R_odd"], q["R_even"])
+        assert extra or abs(q["c"] - c) < 0.25e-3, (seed, q["c"], c)
+    lone = draw(its[:1])
+    assert "要有正、負電流兩張" in lone.text and lone.actions and not lone.cards
+    # 「加上另一邊電流的」：選好之後留在這一頁，不要跳到描線那一頁
+    app = type("App", (), dict(category="2D", current={"2D": a}, features=type("F", (), dict(select=lambda _s, n: app.current.update({"2D": type("A", (), dict(name=n))})))()))()
+    T.stay(lambda ap: ap.features.select(T.NAME))(app)
+    assert app.current["2D"].name == D.NAME and T.stay(T.open_all).offer is T.open_all.offer
+    assert D.fields("", B, 1e-3) == [-10.0, -8.0, -6.0, -4.0, -2.0, 0.0, 2.0, 4.0, 6.0, 8.0, 10.0]
+    return "ΔI、中心、指定磁場的值、反號／不變號、最大值、圓頂距離都對；16 組隨機的分得出磁場造成的和不是的"
+
+
 def check_ic_trace():
     """v2.165.0（使用者 2026-12-27「把隨著磁場會變化的 Ic 描出來，都畫成正的電流疊在一起；照原始數據描、照微分後的描」）。
     已知答案：編的圖，Ic(B) 是歪的山、中間掉一格；另外有兩條更亮、不隨磁場變的橫線；離中心越遠跳得越小；每一條的零點不一樣。"""
@@ -14384,6 +14582,19 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             app.set_params({"tr_fix": ""})
             _plot_done()
             assert any("反過來" in b_[0] for b_ in app._aux_buttons()), [b_[0] for b_ in app._aux_buttons()]
+            from .analysis2d import bulk_lines as _BL181, diode as _JD181      # v2.181.0：同一張直接看 ΔI、看有沒有 bulk
+            app.features.select(_JD181.NAME)
+            _plot_done()
+            assert "ΔI" in app.result.text and app.result.pick and any("η" in b_[0] for b_ in app._aux_buttons()), app.result.text[:200]
+            app.set_params({"jde_at": "-2, 0, 2"})
+            _plot_done()
+            assert "指定的磁場" in app.result.text and len(app.result.export["dI_at_fields"][1]) == 3, app.result.text[:300]
+            app.set_params({"jde_at": ""})
+            app.features.select(_BL181.NAME)
+            _plot_done()
+            assert app.current[app.category].name == _BL181.NAME and "接面" in app.result.text, app.result.text[:200]
+            app.features.select(_IT65.NAME)
+            _plot_done()
             app.set_params({"tr_flip": True})
             _plot_done()
             assert any("反過來" in str(l_.get_label()) for ax_ in app.fig.axes for l_ in ax_.lines), "輔助：負電流的磁場也反過來"
@@ -19681,6 +19892,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("Ic 對溫度像哪一種接面：AB、KO-1、KO-2、SNS（已知答案）", check_jj_models)
     rep.check("接面的 R_N、Ic·R_N 的大小（已知答案）", check_jj_size)
     rep.check("描 Ic：原始的 V 不亂跳、補 dV/dI、往上往下掃的中心（已知答案）", check_ic_trace_v2171)
+    rep.check("二極體效應 JDE：ΔI 對磁場、反號／不變號、是不是磁場造成的（已知答案，v2.181）", check_diode_v2181)
+    rep.check("接面和 bulk 的轉變：分開描、哪裡超出 bulk、幾 K 交叉（已知答案，v2.181）", check_bulk_lines_v2181)
     rep.check("量測建議：磁場中心分方向、固定磁場設多少、還缺哪幾張（v2.172.0）", check_next_scan_v2172)
     rep.check("固定磁場的 IV 疊到描線上、重複量的重複性、磁場去過更遠的地方（v2.173.0）", check_fixed_iv_v2173)
     rep.check("圖例只寫不同的條件＋ run、相同的寫在標題（v2.174.0）", check_labels_v2174)
