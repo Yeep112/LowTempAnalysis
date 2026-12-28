@@ -10,6 +10,8 @@ import re
 from contextlib import contextmanager
 from functools import lru_cache, wraps
 
+from . import mathsafe as MS
+
 LANGS = {"zh": "中文", "en": "English"}
 _CJK = re.compile("[\u4e00-\u9fff]")
 
@@ -23,7 +25,7 @@ WORDS = {
     "（粗線）": " (thick line)", "（微分，左軸）": " (derivative, left axis)", "（曲線，右軸）": " (curve, right axis)", "（右軸）": " (right axis)",
     "run（照量的先後）": "run (in order measured)", "（反對稱化）": " (antisymmetrized)",
     # 正負、方向
-    "I < 0 翻成正的": "I < 0, sign flipped", "I < 0 翻過來": "I < 0, flipped", "V < 0 翻過來": "V < 0, flipped", "I < 0，磁場也反過來": "I < 0, field also reversed",
+    "I < 0 翻成正的": "I < 0 (flipped)", "I < 0 翻過來": "I < 0 (flipped)", "V < 0 翻過來": "V < 0 (flipped)", "I < 0，磁場也反過來": "I < 0, field also reversed",
     "（虛線 I < 0：電流、磁場都反過來）": " (dashed, I < 0: current and field both reversed)", "，B 反過來": ", B reversed",
     "往上掃": "sweep up", "往下掃": "sweep down", "去程": "forward", "回程": "backward", "實線：": "solid: ", "虛線：": "dashed: ", "升溫": "warming", "降溫": "cooling",
     "從正磁場過來": "coming from positive field", "從負磁場過來": "coming from negative field",
@@ -132,8 +134,9 @@ def swapped(fig, lang="en"):
     fig._lta_speaking = True
     try:
         for t in texts(fig):
-            s = t.get_text()
-            new = s if s in own else english(s)
+            s, was = t.get_text(), MS.original(t)                            # 舊的 matplotlib（量測電腦）把「I⁺」換成 I$^{+}$ 才畫得出來：照原本的字翻，再換成畫得出來的
+            new = s if s in own or was in own else english(was)
+            new = s if new == was else MS.drawable(new)
             if new != s:
                 back.append((t, s))
                 t._text = new                                                # 不用 set_text：那會把整張圖標成「要重畫」
@@ -146,8 +149,12 @@ def swapped(fig, lang="en"):
                     f.seq = [english(str(x)) for x in seq]
         yield fig
     finally:
+        zh, old = {t.get_text(): s for t, s in back}, {id(t) for t, _s in back}
         for t, s in back:
             t._text = s
+        for t in texts(fig) if zh else ():                                   # 中間重建過的圖例（擋到資料就搬家）是照英文做的：也換回原本的字
+            if id(t) not in old and t.get_text() in zh:
+                t._text = zh[t.get_text()]
         for f, seq in ticks:
             f.seq = seq
         fig._lta_speaking = False

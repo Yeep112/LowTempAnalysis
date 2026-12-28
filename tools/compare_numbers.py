@@ -2,6 +2,7 @@
 
     python tools/compare_numbers.py                 # 和 tools/numbers.json 記的上一版比，更新它和 release.json 的「數字：」那一行
     python tools/compare_numbers.py --show          # 只印出來，不寫檔
+    python tools/compare_numbers.py --skip-last     # 上一版推了但使用者沒收（雲端沒過）：和更早、他真的在用的那一版比
 說明在 lta/numcheck.py。
 """
 from __future__ import annotations
@@ -33,6 +34,7 @@ def now():
 
 def main():
     from lta import numcheck as N
+    # 同一版重跑、或上一版推了但使用者沒收（--skip-last）：都和他現在用的那一版比
     file, rel_path = ROOT / N.PATH, ROOT / "release.json"
     rel, new = json.loads(rel_path.read_text(encoding="utf-8")), now()
     if not file.exists():
@@ -40,7 +42,7 @@ def main():
         print(f"✓ 第一次：記下 {len(new)} 種情況（v{rel['version']}）")
         return 0
     was = json.loads(file.read_text(encoding="utf-8"))
-    against, old = (was["against"], was["old"]) if was["version"] == rel["version"] else (was["version"], was["values"])      # 同一版重跑：還是和上一版比
+    against, old = (was["against"], was["old"]) if was["against"] and (was["version"] == rel["version"] or "--skip-last" in sys.argv) else (was["version"], was["values"])
     changed = N.compare(old, new)
     line = N.say(changed, len(set(old) & set(new)), against)
     print(line)

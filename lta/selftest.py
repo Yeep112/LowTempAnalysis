@@ -8306,7 +8306,7 @@ def check_figtext_v2191(db, runs):
     miss.update({t: "標題後面的處理" for t in tags if FT.left(t)})
     assert not miss, "圖上這幾句沒有英文，加進 lta/core/figtext.py 的 WORDS：" + "；".join(f"{w}（{k}）" for w, k in list(miss.items())[:12])
     assert n > 80, n
-    for zh, en in (("溫度 (K)", "Temperature (K)"), ("I < 0 翻成正的　run 11", "I < 0, sign flipped  run 11"), ("沒有看到超導轉變：不給 Ic、Tc", "No superconducting transition seen: not giving Ic, Tc"),
+    for zh, en in (("溫度 (K)", "Temperature (K)"), ("I < 0 翻成正的　run 11", "I < 0 (flipped)  run 11"), ("沒有看到超導轉變：不給 Ic、Tc", "No superconducting transition seen: not giving Ic, Tc"),
                    ("run 9 · 樣品甲往上掃　｜ 減平均 · 平滑 5", "run 9 · 樣品甲往上掃  |  Mean subtracted · smoothing 5"), ("$dV/dI$ (Ω)", "$dV/dI$ (Ω)"), ("", "")):
         assert FT.english(zh) == en, (zh, FT.english(zh))
     fig = Figure(figsize=(4, 3))
@@ -8325,6 +8325,24 @@ def check_figtext_v2191(db, runs):
     assert [t.get_text() for t in FT.texts(fig)] == was and en != zh, "畫完要換回原本的字：點圖例、改名字靠的是它"
     FT.speak(fig, "zh")
     assert pic() == zh, "換回中文要和原本一模一樣"
+    with FT.swapped(fig):
+        ax.legend([ax.lines[0]], [ax.get_legend().get_texts()[0].get_text()], loc="lower right")
+    assert ax.get_legend().get_texts()[0].get_text() == "往上掃", "中間重建的圖例也要換回來（v2.191.1）"
+    # v2.191.1：舊的 matplotlib（量測電腦）畫之前把「I⁺」換成 I$^{+}$，換過的也要翻得出來（雲端 Python 3.9 抓到的）
+    from .core import mathsafe as MS
+    keep, MS.FORCE_GLYPH_FIX = MS.FORCE_GLYPH_FIX, True
+    try:
+        old = Figure(figsize=(4, 3))
+        ax = old.add_subplot(111)
+        ax.set_title("ΔI = I⁺ − I⁻：超導範圍多寬")
+        ax.set_ylabel("差 (μA)")
+        MS.fix_glyphs(old)
+        now = [t.get_text() for t in FT.texts(old)]
+        with FT.swapped(old):
+            assert ax.get_title().endswith(": width of the superconducting range") and "$^{+}$" in ax.get_title() and ax.get_ylabel() == "Difference (μA)", (ax.get_title(), ax.get_ylabel())
+        assert [t.get_text() for t in FT.texts(old)] == now and "$^{+}$" in now[0] + "".join(now), now
+    finally:
+        MS.FORCE_GLYPH_FIX = keep
     from . import api
     f2, _r = api.plot(db.path, runs=runs["iv"][:2], use_saved=False, lang="en")
     assert getattr(f2, "_lta_lang", "") == "en"
@@ -15807,9 +15825,12 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             assert any("superconducting range" in t_ for t_ in _en191) and any("超導範圍" in t_ for t_ in _zh191) and any(t_.startswith("✓ Aa") for t_, _f in app._menu_items("out")), (_en191, _zh191)
             from .gui import codegen_ui as _CG191
             assert 'lang="en"' in _CG191.text(app), "複製成 Python 程式碼也要畫出英文的"
+            _keys191 = [app._layout_key()]                                    # 中文、英文各記各的排版（v2.191.1：不然切換後先用到另一種語言的位置）
+            assert not [t_ for t_ in (x_.get_text() for x_ in _FT191.texts(app.fig)) if "Fields read out" in t_ or "Symmetry" in t_], "畫完圖上的字要是中文：點圖例、改名字靠的是它"
             assert app.toggle_fig_lang() == "zh"
             _plot_done()
-            assert app.fig._lta_lang == "zh"
+            _keys191.append(app._layout_key())
+            assert app.fig._lta_lang == "zh" and (None in _keys191 or _keys191[0] != _keys191[1]), _keys191
             from .gui import panels as _PN182                                 # v2.182.0：上下三張共用一條磁場軸——一眼看得到整張才共用，要往下捲的每張自己寫
             _own182 = app._panel_need_own()[1]
             for _ah182, _on182 in ((max(_own182, T.px(600)) + 10, True), (T.px(300), False)):

@@ -267,6 +267,17 @@ class _Cancelled(Exception):
 STEP_DONE_TIP = {"①": "描到邊界（至少一邊有 Ic）", "②": "在這一步看過每一筆（選好幾筆時是選的每一筆）",
                  "③": "算出週期 ΔB", "④": "兩筆以上疊在一起"}
 
+def _as_drawn(fn):
+    """量圖上的字有多寬、放不放得下的函式：圖上的字用英文時，要照畫出來的英文量（figtext 只在畫的那一瞬間換字；v2.191.1）。"""
+    from functools import wraps
+
+    @wraps(fn)
+    def go(self, *a, **k):
+        with FT.swapped(self.fig, getattr(self.fig, "_lta_lang", "zh")):
+            return fn(self, *a, **k)
+    return go
+
+
 class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     UPDATE_INTERVAL_MS = 30 * 60 * 1000      # 執行中每 30 分鐘檢查一次新版本
 
@@ -4496,6 +4507,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             fig.set_layout_engine("none")
             self._layout_saved, self._layout_hold = eng, fig.get_layout_engine()
 
+    @_as_drawn
     def _tidy_legends(self, drawn=False):
         """圖例擋到資料就換位置（設定「圖例位置」= 自動時）；使用者自己拖過的不動。回傳移了幾個。"""
         if self.gui_settings.get("legend_place", "auto") != "auto":
@@ -4518,6 +4530,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             memo.pop(next(iter(memo)))
         return n
 
+    @_as_drawn
     def _tidy_after_draw(self):
         """v2.146.0：排好版才知道座標軸真正多大（窄的時候改成上下排、圖例換行都會變）→ 畫完再看一次，還擋到就再排一次；同一張圖最多兩次。"""
         key = (id(self.result), tuple(int(v) for v in self.fig.bbox.size))
@@ -4532,6 +4545,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             return
         self.root.after(20, lambda: None if self._dead else (self._relayout_next(), self.canvas.draw_idle()))
 
+    @_as_drawn
     def _label_cut(self):
         """剛排好版：軸名稱、色條名稱有沒有超出圖的邊（v2.166.0）。排版只算兩輪，色條的數字變寬、上下排改了高度時會差幾個像素，最右邊的名稱被切掉一點 → 再排一次就好。"""
         r, W, H = self.canvas.get_renderer(), self.fig.bbox.width, self.fig.bbox.height
@@ -4545,6 +4559,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                         return True
         return False
 
+    @_as_drawn
     def _slide_labels(self):
         """軸名稱比那張圖還高（或還寬），排了兩次還是伸到圖外：順著軸往裡面移一點，整個名稱看得到（v2.167.0）。回傳移了幾個。"""
         r, n = self.canvas.get_renderer(), 0
@@ -4566,6 +4581,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 n += 1
         return n
 
+    @_as_drawn
     def _relayout_next(self):
         """下一次重畫要重新排版（換圖、改大小、改字、改標籤、點擊）；畫完會再凍結。"""
         fig = self.fig
@@ -4613,6 +4629,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     FLAT_PX, FLAT_WANT = 90, 125           # 座標軸矮到這樣就看不出東西；加高到最矮的那張有這麼高（再乘螢幕縮放）
 
+    @_as_drawn
     def _flat_need(self):
         """小視窗、好幾張圖：有一張被壓得太扁 → 整張圖要多高它才看得清楚；不用加高 → 0（v2.170.0：1600×860 時「描出隨磁場變的 Ic」只剩 63 px 高）。
         多出來的高度照每一列現在的高度分（標題、軸名稱那些不會跟著變），所以看它在自己那一欄佔幾成。"""
@@ -4632,6 +4649,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         share = max(share, 0.5 / len(rows))                  # 快要沒有高度的時候比例不準
         return int(self.fig.bbox.height + (T.px(self.FLAT_WANT) - low.height) / share)
 
+    @_as_drawn
     def _grow_plot(self, want=0):
         """排不下 → 圖高一點、往下捲（v2.144.0）；記住這種圖在這個寬度要多高，下次直接用。want：知道要多高就直接加到那麼高（_flat_need）。"""
         self._grow_job = None
@@ -4716,7 +4734,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 return max((len(t.get_text()) for t in lg.get_texts()), default=0) + (1000 if getattr(lg, "_lta_under", False) else 0)
             sig = tuple((type(ax).__name__, leg_w(ax), bool(ax.get_title()),
                          bool(ax.get_xlabel()) and ax.xaxis.label.get_visible(), bool(ax.get_ylabel()), ax.get_visible()) for ax in axes)
-            return size, sig, len(fig.legends), bool(getattr(fig, "_suptitle", None))
+            return size, sig, len(fig.legends), bool(getattr(fig, "_suptitle", None)), getattr(fig, "_lta_lang", "zh")      # 英文的字長短不一樣：中文、英文各記各的位置（v2.191.1）
         except Exception:
             return None
 
