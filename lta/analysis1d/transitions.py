@@ -15,7 +15,7 @@ from ..core.registry import P, Result, _same_value, analysis
 from ..core.common import clean_sort
 from . import step_transitions as ST
 from ._common import parse_floats
-from ._ic_rules import RULES, apply as apply_rules, duplicate_note, gap_note
+from ._ic_rules import RULES, apply as apply_rules, duplicate_note, gap_note, swept_side
 from .linearized import STORE as LIN_STORE
 
 NAMES = ["neg outer", "neg inner", "pos inner", "pos outer"]
@@ -230,20 +230,21 @@ def processed_new(data, p):
     from .ic_vs_T import IC_DEFS
     pos = {n: data["raw_I"][:, k] for k, n in enumerate(data["names"])}
     defs, single = pairs(data, p)
-    gaps, notes = {}, []
-    Ts, _pos, Ic = apply_rules(data["xs"], pos, defs, p, gaps=gaps)
-    if p.get("ic_def") == IC_DEFS[1]:
-        Ic = {n: v / 2 for n, v in Ic.items()}
-        notes.append("Ic = 單邊（正側 − 負側，再除以 2）：照「Ic vs T 擬合」那一頁的設定")
-    order = np.argsort(data["xs"], kind="stable")
-    swept = [max((float(np.nanmax(s * I)) for I, _V in data["curves"]), default=0.0) for s in (1.0, -1.0)]
+    gaps, notes, sided, side = {}, [], {}, swept_side(data["curves"])
     for b, n, s in single:
-        other = swept[1] if s > 0 else swept[0]
-        if other < 0.05 * max(swept):                        # 只掃了一邊
-            Ic[b] = np.where(np.isfinite(pos[n]), s * pos[n], np.nan)[order]
-            notes.append(f"Ic {b}：只掃了{'正' if s > 0 else '負'}電流，這是單邊的大小（兩邊相減大約是兩倍）")
+        word = "正" if s > 0 else "負"
+        if side == s:                                        # 只掃了一邊：Ic 就是那一邊的大小，補 0、排除溫度的規則一樣
+            sided[b] = side
+            defs.append((b, n, None) if s > 0 else (b, None, n))
+            notes.append(f"Ic {b}：只掃了{word}電流，這是單邊的大小（兩邊相減大約是兩倍）")
         else:
-            notes.append(f"{b} 只在{'正' if s > 0 else '負'}電流看得到，另一邊沒有找到：不算 Ic")
+            notes.append(f"{b} 只在{word}電流看得到，另一邊沒有找到：不算 Ic")
+    curves = [(I * 1e-3, V * 1e-3) for I, V in data["curves"]] if data["has_T"] and ST.current(p) else None
+    Ts, _pos, Ic = apply_rules(data["xs"], pos, defs, p, gaps=gaps, curves=curves)
+    if p.get("ic_def") == IC_DEFS[1]:
+        Ic = {n: v / (1 if n in sided else 2) for n, v in Ic.items()}
+        if len(sided) < len(Ic):
+            notes.append("Ic = 單邊（正側 − 負側，再除以 2）：照「Ic vs T 擬合」那一頁的設定")
     notes.append(gap_note(gaps))
     return Ts, Ic, [t for t in notes if t]
 
@@ -421,7 +422,7 @@ def _compute_hook(items, p, progress):
 
 
 @analysis("1D", "IV 轉折點 + Ic vs T（二次微分）", group="超導 × 溫度", icon="◆", order=104,
-          modes=("current_bias",), needs_sc="Ic", store=LIN_STORE, params=PARAMS, compute=_compute_hook, prefetch=prefetch,
+          modes=("current_bias",), needs_sc="Ic", normal_zero=lambda p: ST.current(p) and not is_old(p), store=LIN_STORE, params=PARAMS, compute=_compute_hook, prefetch=prefetch,
           titles={"4": "IV 轉折點 + Ic vs T", "2": "IV 轉折點 + Ic vs T"},      # 名字不能改（舊的結果檔、設定靠它找），畫面上不寫「二次微分」
           help="每個溫度的 IV 上標出轉折、右邊看位置和 Ic 對溫度。位置和「轉折點追蹤」同一組；規則（視為 0、強制為 0、排除溫度）和「Ic vs T 擬合」共用。")
 def iv_transitions(fig, items, p):

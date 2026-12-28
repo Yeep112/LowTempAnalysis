@@ -151,20 +151,22 @@ def flipped(Ba, Bb, b, c):
     return np.where(hole, np.nan, out)
 
 
-def best_flip(Ba, a, Bb, b):
+def best_flip(Ba, a, Bb, b, scale=False):
     """把負電流的磁場反過來，哪個中心 B₀ 疊得最好（平均差最小；至少一半的磁場要重疊）。
+    scale=True：找中心的時候先把 b 放大到和 a 差不多大（一邊是切換電流、一邊是回復電流，大小本來就不同，直接疊中心會很不準；v2.179.0）；差多少照原本的算。
     回傳 dict(B0, err = 中心大概差多少, curve, med = 差的中位數, n, same = 不反過來時差的中位數) 或 None。"""
-    return _cached(("flip", _fingerprint(Ba, a, Bb, b)), lambda: (_best_flip(Ba, a, Bb, b),), _FOUND, 300)[0]
+    return _cached(("flip", bool(scale), _fingerprint(Ba, a, Bb, b)), lambda: (_best_flip(Ba, a, Bb, b, scale),), _FOUND, 300)[0]
 
 
-def _best_flip(Ba, a, Bb, b):
+def _best_flip(Ba, a, Bb, b, scale=False):
     ok = np.isfinite(a)
     if ok.sum() < 8 or np.isfinite(b).sum() < 8:
         return None
     need = 0.5 * min(ok.sum(), np.isfinite(b).sum())
     lo, hi = float(min(Ba.min(), Bb.min())), float(max(Ba.max(), Bb.max()))
     cs = np.linspace((lo + hi) / 2 - 0.25 * (hi - lo), (lo + hi) / 2 + 0.25 * (hi - lo), 501)
-    d = np.array([np.abs(a - flipped(Ba, Bb, b, c)) for c in cs])
+    k_ = float(np.nanpercentile(a, 95) / np.nanpercentile(b, 95)) if scale and np.nanpercentile(b, 95) > 0 else 1.0
+    d = np.array([np.abs(a - k_ * flipped(Ba, Bb, b, c)) for c in cs])
     n = np.isfinite(d).sum(axis=1)
     use = n >= max(8, need)
     if not use.any():
@@ -626,7 +628,7 @@ def _flip_err(cs, d, k, Ba, parts=6):
 def _flip(g, kind):
     """一對正負反過來的中心：B0 = 圖上現在的磁場軸，raw = 資料裡記錄的磁場（磁場軸移過也一樣）。"""
     a, b = g
-    fl = best_flip(a["B"], a[kind], b["B"], b[kind])
+    fl = best_flip(a["B"], a[kind], b["B"], b[kind], scale=a["out"] != b["out"])
     return dict(fl, raw=fl["B0"] + a.get("zero", 0.0), step=float(max(np.median(np.diff(a["g"])), np.median(np.diff(b["g"]))))) if fl else None
 
 
@@ -1023,6 +1025,7 @@ def ic_trace(fig, items, p):
             rest = float(np.nanmedian(_slopes_at(q["g"], q["V"], far))) if far.sum() >= 6 else np.inf
             lines.append(f"run {q['run']}：從 I = 0 開始就有 {q['Rs']:.3g} Ω，和大電流時一樣：這個溫度大部分的磁場已經不超導，或 Ic 小到看不出來" if q["Rs"] > 0.6 * rest else
                          f"run {q['run']}：超導的時候也有 {q['Rs']:.3g} Ω（線路串聯的電阻），照原始的 V 描之前先扣掉")
+    doubt = {}
     for kind in want:
         lines.append("")
         lines.append(f"{KINDS[kind]}：" if not many or any(np.isfinite(q[kind]).sum() <= 0.5 * len(q[kind]) or q["moved_" + kind] or q["off_" + kind] for q in parts)
@@ -1038,6 +1041,10 @@ def ic_trace(fig, items, p):
         if pair:
             got = _compare(pair, kind, flips.get(kind), ss, fs, bn, bu, unit)
             lines += got[0]
+            if got[1] and not cards and pair[0]["out"] != pair[1]["out"]:
+                from ..analysis1d.mirror import mixed_doubt
+                w_ = _worst(pair, kind)
+                doubt = mixed_doubt(got[1]) if w_ and abs(w_["d"]) > 1.5 * float(max(np.median(np.diff(q["g"])) for q in pair)) else {}
             cards = cards or got[1]
     if pair and len(want) == 2:
         gap = np.concatenate([np.abs(np.where(q["fill"], np.nan, q["d"]) - q["v"]) for q in pair])
@@ -1063,7 +1070,7 @@ def ic_trace(fig, items, p):
         export.update(extra[2])
     from .next_scan import fixed_field
     use = next((groups[i] for i in full if group_way(groups[i]) in mids), None)
-    return Result(text="\n".join(lines), cards=cards[:4], export=export, advice=fixed_field(mids, use, want[0], ss, fs, bu, unit) if use else [],
+    return Result(text="\n".join(lines), cards=cards[:4], doubt=doubt, export=export, advice=fixed_field(mids, use, want[0], ss, fs, bu, unit) if use else [],
                   pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True,
                             move=lambda pid, yv: _moved(pid, yv * fs), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=[("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
@@ -1482,6 +1489,8 @@ def _compare(pair, kind, fl, ss, fs, bn, bu, unit):
             lines.append("  = 反過來就疊得起來：正負不一樣是跟著磁場走的（Ic⁺(B) ≈ |Ic⁻|(−B)），中心大約就是真正的零磁場（假設正負反過來一樣）")
         else:
             lines.append("  = 反過來還是疊不起來：不全是磁場造成的（兩張之間溫度或磁通飄了、發熱，或樣品本身不對稱）")
+        if a["out"] != b["out"]:
+            lines.append("  （一邊是切換電流、一邊是回復電流，大小本來就不同：找中心的時候先把小的那條照比例放大）")
         cards += [("磁場反過來差", f"{fl['med'] / fs:.3g} {unit}" if fl["med"] >= 0.5 * step else f"< {0.5 * step / fs:.3g} {unit}"), ("中心 B₀", b0)]
     return lines, cards
 

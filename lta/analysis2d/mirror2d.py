@@ -210,5 +210,7 @@ def mirror2d(fig, items, p):
         head += [f"I+ at {q:g} mV ({ue})", f"|I-| at {q:g} mV ({ue})"]
         for i, r in enumerate(tab):
             r += [a[i] / cs, b[i] / cs]
-    return Result(text="\n".join(lines), cards=cards, actions=actions, export={"Ic": (head, tab)},
+    from ..analysis1d.mirror import mixed_doubt
+    mixed = h[1]["out"] != h[-1]["out"] and np.isfinite(d).any() and np.nanmax(np.abs(d)) > 1.5 * step
+    return Result(text="\n".join(lines), cards=cards, doubt=mixed_doubt(cards) if mixed else {}, actions=actions, export={"Ic": (head, tab)},
                   hint="左：紅 = 正電流那邊先有電壓、藍 = 負電流那邊先有；右上虛線和藍線疊在一起 = 差別是磁場造成的；右下 η(B)")

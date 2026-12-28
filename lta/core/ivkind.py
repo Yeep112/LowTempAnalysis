@@ -336,36 +336,55 @@ def criteria(v):
 
 
 # ---------------------------------------------------------------- 接到功能上（registry.analysis 的 needs_sc=）
-def split(items):
-    """→ (照常分析的, 沒有超導轉變的 [(it, v)], 看不出來的 [(it, v)], 每一筆的判斷)。"""
+def split(items, warm=False):
+    """→ (照常分析的, 沒有超導轉變的 [(it, v)], 看不出來的 [(it, v)], 每一筆的判斷)。
+    warm=True（對溫度的功能，v2.179.0）：更高溫、已經回到正常態的那幾筆也留著（`gone_normal`）——「這個溫度沒有 Ic」就是 Tc 的上限。"""
     seen = [(it, verdict(it)) for it in items]
     no = [(it, v) for it, v in seen if v and v["sc"] == "no"]
-    return [it for it, v in seen if not (v and v["sc"] == "no")], no, [(it, v) for it, v in seen if v and v["sc"] == "unsure"], seen
+    if warm and no:
+        stay = gone_normal(seen)
+        no = [(it, v) for it, v in no if not any(it is q for q in stay)]
+    return [it for it, v in seen if not any(it is q for q, _v in no)], no, [(it, v) for it, v in seen if v and v["sc"] == "unsure"], seen
 
 
-def gate_compute(compute):
+def gone_normal(seen):
+    """同一組裡，比每一筆看得到超導的都高溫、從頭到尾一條直線、電阻又和它們高電流時差不多的 → 已經回到正常態（不是別的樣品、不是接觸電阻）。"""
+    hot = [(it.T, v["Rn"]) for it, v in seen if v and v["sc"] != "no" and getattr(it, "T", None) is not None]
+    if not hot:
+        return []
+    last, Rn = max(T for T, _r in hot), float(np.median([r for _T, r in hot]))
+    return [it for it, v in seen if v and v["sc"] == "no" and v["kind"] == "ohmic" and not v.get("fixed") and getattr(it, "T", None) is not None and it.T > last
+            and Rn > 0 and 0.5 < v["Rn"] / Rn < 2]
+
+
+def _warm(warm, p):
+    """normal_zero 可以是 True，或看參數決定（以前存的結果檔照以前的，數字才對得上）。"""
+    return bool(warm(p) if callable(warm) else warm)
+
+
+def gate_compute(compute, warm=False):
     """背景計算也只算有轉變的那幾筆（和 gate 留下的同一批）。"""
     import functools
 
     @functools.wraps(compute)
     def run(items, p, progress):
-        keep = split(items)[0]
+        keep = split(items, _warm(warm, p))[0]
         return compute(keep, p, progress) if keep else None
     return run
 
 
-def gate(func, name, what):
+def gate(func, name, what, warm=False):
     """先看是哪一種樣品再決定給不給數字（使用者 2026-12-27 20:16「先認出這筆是哪一種，再決定給不給數字」）：
     全部沒有轉變 → 畫原始資料和電阻、寫為什麼；有幾筆沒有 → 不拿它們算，寫出來；看不出來的 → 照算，結果卡標成不可信。"""
     import functools
 
     @functools.wraps(func)
     def run(fig, items, p):
-        keep, no, unsure, seen = split(items)
+        keep, no, unsure, seen = split(items, _warm(warm, p))
         if no and not keep:
             return _page(fig, items, seen, what)
         res = func(fig, keep, p)
-        _tell(res, no, unsure, seen, what)
+        _tell(res, no, unsure, seen, what, _warm(warm, p))
         return res
     run.lta_needs_sc = what
     return run
@@ -385,12 +404,15 @@ def _wrong(ids):
     return go
 
 
-def _tell(res, no, unsure, seen, what):
+def _tell(res, no, unsure, seen, what, warm=False):
     from ..analysis2d._common import fmt_current
     from .registry import Result
     if not isinstance(res, Result):
         return
     out, mine = [], [(it, v) for it, v in seen if v and v.get("fixed")]
+    stay = [it for it in (gone_normal(seen) if warm else ()) if not any(it is q for q, _v in no)]
+    if stay:
+        out.append("已經回到正常態、那個溫度沒有轉折的：" + "、".join(f"run {it.run_id}（{it.T:g} K）" for it in stay[:8]) + (f" …共 {len(stay)} 筆" if len(stay) > 8 else "") + "，留著當作 Tc 的上限")
     if no:
         out.append(f"沒有用來算 {what}：" + "；".join(f"run {it.run_id} {NAME[v['kind']]}" for it, v in no[:6]) + (f" …共 {len(no)} 筆" if len(no) > 6 else "")
                    + "（沒有看到超導轉變）")

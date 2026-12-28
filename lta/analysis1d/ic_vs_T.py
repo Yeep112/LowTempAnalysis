@@ -19,7 +19,7 @@ from ..core.physics import residual_inset
 from . import linearized as LIN
 from . import step_transitions as ST
 from . import transitions as D2
-from ._ic_rules import RULES, apply as apply_rules, parse_floats, parse_zero_from, duplicate_note, gap_note
+from ._ic_rules import RULES, apply as apply_rules, parse_floats, parse_zero_from, duplicate_note, gap_note, one_side, swept_side
 
 VIEWS = ["最終圖（總覽）", "轉折位置 + Ic vs T", "Stage 1：power law（自由 Tc, p, q）",
          "Stage 2：power law（固定 bulk Tc）", "Stage 3：共用 Tc", "Stage 4：接面 / 薄膜模型",
@@ -154,7 +154,8 @@ def direct_positions(items):
         plus.append(a * 1e3)
         minus.append(-b * 1e3)
     pos = {"Ic +": np.array(plus), "Ic -": np.array(minus)}
-    n = int((np.isfinite(pos["Ic +"]) & np.isfinite(pos["Ic -"])).sum())
+    side, (a, b) = swept_side([it.iv() for it in items]), (np.isfinite(pos["Ic +"]), np.isfinite(pos["Ic -"]))
+    n = int((a if side > 0 else b if side < 0 else a & b).sum())
     return np.array(Ts, float), pos, [("outer", "Ic +", "Ic -")], n
 
 
@@ -163,11 +164,16 @@ def _nothing(Ic):
 
 
 def gather(items, p, progress=None):
-    """→ dict(Ts, pos, Ic, curve_defs, source)"""
+    """→ dict(Ts, pos, Ic, curve_defs, source, sided = {只有一邊的曲線: 1／−1}…)"""
     defs = parse_curves(p["ic_curves"])
-    note, gaps = "", None
-    if str(p.get("csv", "")).strip():
+    note, gaps, sided, csv_ = "", None, {}, bool(str(p.get("csv", "")).strip())
+    now = ST.current(p)                 # 以前存的結果檔（舊的找法）：補 0 的規則也照以前的，數字才對得上
+    by_T = sorted(items, key=lambda it: (it.T is None, it.T or 0, it.run_id))
+    curves = [it.iv() for it in by_T] if now and not csv_ and all(it.T is not None for it in items) else None
+    side = 0 if csv_ else swept_side([it.iv() for it in items])
+    if csv_:
         Ts, pos = read_csv_positions(p["csv"])
+        defs, sided = one_side(defs, pos)
         source = f"CSV：{os.path.basename(str(p['csv']).strip().strip(chr(34)))}"
     elif p.get("ic_source") == SOURCES[1]:
         data = D2.second_derivative(items, p, progress)
@@ -180,40 +186,43 @@ def gather(items, p, progress=None):
             raise ValueError("Ic 擬合需要每筆 run 的溫度")
     elif p.get("ic_source") == SOURCES[2]:
         Ts, pos, defs, n_ = direct_positions(items)
+        defs, sided = one_side(defs, pos, side)
         source = f"選取的 {len(items)} 筆 run（直接從 I–V 找，{n_} 筆找得到）"
-        note = duplicate_note(items)
+        note, gaps = duplicate_note(items), {} if now else None
     else:
         items = sorted(items, key=lambda it: (it.T is None, it.T or 0, it.run_id))
-        data = ST.compute(items, p)
+        data, lone = ST.compute(items, p), []
         names = [l["name"] for l in data["lines"]]
+        defs, sided = one_side(defs, names, side) if side else (defs, {})
         if data.get("auto") or data.get("mine"):             # 自動找的線可能只有 outer：沒有的曲線就不列
-            defs = [c for c in defs if c[1] in names and c[2] in names]
+            lone = [(c[0], sg) for c in defs for sg, n, m in (("正", c[1], c[2]), ("負", c[2], c[1])) if n in names and m is not None and m not in names]
+            defs = [c for c in defs if all(n is None or n in names for n in c[1:])]
         runs = [q["run_id"] for q in data["processed"]]
         tab = ST.steps.table(data["results"], data["lines"], runs)
         Ts = np.array([q["T"] for q in data["processed"]], float)
         pos = {n: np.array([tab[r][n] for r in runs]) * 1e-3 for n in names}
         source = f"選取的 {len(runs)} 筆 run（轉折點追蹤" + ("自動找的線與手動修改）" if data.get("auto") else "的設定與手動修改）")
-        note, gaps = "\n".join(t for t in (duplicate_note(items), ST.helped_note(data)) if t), {}
+        note, gaps = "\n".join(t for t in (duplicate_note(items), ST.helped_note(data), *(f"{n} 只在{sg}電流看得到，另一邊沒有找到：不算 Ic" for n, sg in lone)) if t), {}
         if data.get("auto") and not data.get("exact") and not data["manual"] and len({ST.base_name(n) for n in names}) == 1:
             Ts_, pos_, defs_, n_ = direct_positions(items)    # 只有一個轉變：用斜率最大的位置（台階法是「開始變大」，會偏小 1–3 %）
             if n_ >= 3:
-                Ts, pos, defs = Ts_, pos_, defs_
+                Ts, pos, (defs, sided) = Ts_, pos_, one_side(defs_, pos_, side)
                 source = f"選取的 {len(items)} 筆 run（只有一個轉變，直接從 I–V 找斜率變化最大的位置，{n_} 筆找得到）"
     zero_T = parse_floats(p["extra_zero_T"], "額外 Ic = 0 的溫度")
-    Ts, pos, Ic = apply_rules(Ts, pos, defs, p, zero_T, gaps)
-    note = "\n".join(t for t in (note, gap_note(gaps)) if t)
-    if _nothing(Ic) and p.get("ic_source") != SOURCES[2] and not str(p.get("csv", "")).strip():
+    Ts, pos, Ic = apply_rules(Ts, pos, defs, p, zero_T, gaps, curves)
+    if _nothing(Ic) and p.get("ic_source") != SOURCES[2] and not csv_:
         Ts2, pos2, defs2, n_ = direct_positions(items)      # 台階的設定是原本 notebook 那個樣品的；別的樣品常常一個都找不到
         if n_ >= 3:
-            Ts, pos, Ic = apply_rules(Ts2, pos2, defs2, p, zero_T)
-            defs = defs2
+            gaps, (defs, sided) = {} if now else None, one_side(defs2, pos2, side)
+            Ts, pos, Ic = apply_rules(Ts2, pos2, defs, p, zero_T, gaps, curves)
             source = f"選取的 {len(items)} 筆 run（直接從 I–V 找：{p.get('ic_source', SOURCES[0])} 一個點都找不到，自動改用）"
+    note = "\n".join(t for t in (note, gap_note(gaps)) if t)
     half = p.get("ic_def", IC_DEFS[0]) == IC_DEFS[1]
-    if half:
-        Ic = {n: np.asarray(v, float) / 2 for n, v in Ic.items()}
+    if half:                                                 # 只掃了一邊的本來就是單邊
+        Ic = {n: np.asarray(v, float) / (1 if n in sided else 2) for n, v in Ic.items()}
     Ic, excluded = _exclude(Ts, Ic, p.get("exclude_pts", ""))
     k, u = show_unit(Ic)
-    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded, k=k, u=u, half=half)
+    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded, k=k, u=u, half=half, sided=sided)
 
 
 def _prefetch(items, p):
@@ -224,6 +233,17 @@ def _prefetch(items, p):
         D2.prefetch_d2(items, p)
     elif p.get("ic_source") != SOURCES[2]:
         ST.warm(items, p)
+
+
+def side_text(sided, n):
+    """圖例上的曲線名稱：只掃了一邊的寫清楚是哪一邊。"""
+    return f"{n}, I {'>' if sided[n] > 0 else '<'} 0" if n in (sided or {}) else n
+
+
+def ic_label(sided, names, unit):
+    """Y 軸：每條曲線都只有同一邊 → 寫出來（大約是兩邊相減的一半，v2.179.0）。"""
+    s = {(sided or {}).get(n, 0) for n in names}
+    return f"Ic, I {'>' if s == {1} else '<'} 0 only ({unit})" if s in ({1}, {-1}) else f"Ic ({unit})"
 
 
 def show_unit(Ic):
@@ -286,7 +306,7 @@ def pick_points(d, fitter, ax):
 def plot_stage(ax, fitter, Ts, results, title, small=False, excluded=(), iu=(1.0, "mA")):
     col = _colors(fitter)
     for n, c in fitter.curves.items():
-        ax.plot(c["T"], c["Ic"] * iu[0], "o", color=col[n][0], ms=4 if small else 6, label=f"Ic {n} (exp.)")
+        ax.plot(c["T"], c["Ic"] * iu[0], "o", color=col[n][0], ms=4 if small else 6, label=f"Ic {side_text(fitter.sided, n)} (exp.)")
     _excluded_marks(ax, excluded, col, 4 if small else 6, iu[0])
     T_fine = _T_fine(fitter, Ts)
     count = {}
@@ -297,7 +317,7 @@ def plot_stage(ax, fitter, Ts, results, title, small=False, excluded=(), iu=(1.0
                 color=col[res["curve"]][0], lw=1.6, gid="nohover",
                 label=f"{res['curve']}: {res['label']} (R²={res['R2']:.3f})" + (" ⚠" if res["at_bound"] else ""))
     ax.set_xlabel("Temperature (K)")
-    ax.set_ylabel(f"Ic ({iu[1]})")
+    ax.set_ylabel(ic_label(fitter.sided, fitter.curves, iu[1]))
     ax.set_title(title, fontsize=9 if small else 11)
     ax.grid(True, ls=":", alpha=0.5)
     if small:
@@ -320,10 +340,10 @@ def plot_data(ax_pos, ax_ic, d, fitter):
     col = _colors(fitter)
     for n, ic in d["Ic"].items():
         ok = np.isfinite(ic)
-        ax_ic.plot(d["Ts"][ok], ic[ok] * d["k"], "o-", lw=1.5, ms=6, label=f"Ic {n}",
+        ax_ic.plot(d["Ts"][ok], ic[ok] * d["k"], "o-", lw=1.5, ms=6, label=f"Ic {side_text(d.get('sided'), n)}",
                    color=col.get(n, ("gray",))[0])
     ax_ic.set_xlabel("Temperature (K)")
-    ax_ic.set_ylabel(f"Ic ({d['u']})")
+    ax_ic.set_ylabel(ic_label(d.get("sided"), d["Ic"], d["u"]))
     ax_ic.legend(fontsize=8)
 
 
@@ -333,7 +353,7 @@ _PREV = {"final": None, "cur": None, "prev": None}     # 換模型時，上一�
 def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None, iu=(1.0, "mA")):
     col = _colors(fitter)
     for n, c in fitter.curves.items():
-        ax.plot(c["T"], c["Ic"] * iu[0], "o", color=col[n][1], ms=5 if small else 7, label=f"Ic {n} (exp.)")
+        ax.plot(c["T"], c["Ic"] * iu[0], "o", color=col[n][1], ms=5 if small else 7, label=f"Ic {side_text(fitter.sided, n)} (exp.)")
     _excluded_marks(ax, excluded, {n: (v[1],) for n, v in col.items()}, 5 if small else 7, iu[0])
     T_fine = _T_fine(fitter, Ts)
     drawn = []
@@ -369,7 +389,7 @@ def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None,
             ax.plot(tx, ty, ls=(0, (4, 3)), color="0.55", lw=1.3, gid="nohover",
                     label=f"上一次：{lab}" if k < 3 else "_prev")
     ax.set_xlabel("Temperature (K)")
-    ax.set_ylabel(f"Ic ({iu[1]})")
+    ax.set_ylabel(ic_label(fitter.sided, fitter.curves, iu[1]))
     ax.grid(True, ls=":", alpha=0.5)
     if small:
         ax.set_title("Final fits", fontsize=9)
@@ -382,10 +402,20 @@ def plot_final(ax, fitter, Ts, final, small=False, excluded=(), final_text=None,
 # ---------------------------------------------------------------------------
 # 文字
 # ---------------------------------------------------------------------------
+def _what(d):
+    """Ic 是怎麼算的：一邊、兩邊的平均、兩邊相減。"""
+    sided = d.get("sided") or {}
+    one = {sg: [n for n in d["Ic"] if sided.get(n) == sg] for sg in (1, -1)}
+    said = "；".join(f"{'' if len(v) == len(d['Ic']) else '、'.join(v) + ' '}只有{'正' if sg > 0 else '負'}電流這一邊" for sg, v in one.items() if v)
+    if len(sided) and all(n in sided for n in d["Ic"]):
+        return f"（{said}：單邊的大小，兩邊相減大約是兩倍。Tc、T0 不受影響）"
+    main = "單邊：正側和負側的平均" if d.get("half") else "正側 − 負側，兩邊加起來；單邊的 Ic 大約是一半。Tc、T0 不受影響；參數「Ic 要用」可以改"
+    return f"（{main}{'；' + said if said else ''}）"
+
+
 def report(d, fitter, missing):
     out = [f"資料來源：{d['source']}"] + ([d["note"]] if d.get("note") else []) + \
-        ["", f"Ic ({d['u']})　" + ("（單邊：正側和負側的平均）" if d.get("half") else
-                                    "（正側 − 負側，兩邊加起來；單邊的 Ic 大約是一半。Tc、T0 不受影響；參數「Ic 要用」可以改）"), "  T(K) " + "".join(f"{n:>11s}" for n in d["Ic"])]
+        ["", f"Ic ({d['u']})　" + _what(d), "  T(K) " + "".join(f"{n:>11s}" for n in d["Ic"])]
     for k, T in enumerate(d["Ts"]):
         out.append(f"  {T:5.2f}" + "".join(f"{v[k] * d['k']:+11.4f}" if np.isfinite(v[k]) else f"{'--':>11s}"
                                          for v in d["Ic"].values()))
@@ -414,6 +444,9 @@ def report(d, fitter, missing):
                 rep = fit_rep(res, fitter.curves[n], (d["k"], d["u"]))
                 out += ["　" + FR.par_text(q) for q in rep["params"]] + [f"　⚠ {w}" for w in FR.warnings(rep)]
                 out.append("　" + _ci_line(res, fitter.curves[n], (d["k"], d["u"])))
+            use = _best_Tc(fitter, n, rows)
+            if use is not None and use is not res:
+                out.append(f"　結果卡的 Tc = {use['params']['Tc']:.4g} K 用的是 {use['label']}：Tc 是擬合出來的、而且點比參數多的模型裡 R² 最高的")
     if d.get("excluded"):
         out.append("排除的點（圖上空心，不參加擬合）：" + "、".join(f"{n} @ {T:g} K" for n, T, _ in d["excluded"]))
     if missing:
@@ -497,8 +530,10 @@ def fit_all(d, p, progress=None):
     key = (d["Ts"].tobytes(), tuple((n, v.tobytes()) for n, v in d["Ic"].items()),
            bool(p["tc_bracket"]), float(p["T_bulk"]), float(p["t0_max"]), str(p["sns_curves"]), str(p["shared_tc"]))
     if key in _FIT_CACHE:
+        _FIT_CACHE[key].sided = d.get("sided", {})
         return _FIT_CACHE[key]
     fitter = _fit_all(d, p, progress)
+    fitter.sided = d.get("sided", {})                        # 只掃了一邊的曲線：圖例、Y 軸要寫
     if len(_FIT_CACHE) > 30:
         _FIT_CACHE.clear()
     _FIT_CACHE[key] = fitter
@@ -510,7 +545,7 @@ def _fit_all(d, p, progress=None):
     empty = [n for n, c in curves.items() if c is None]
     fitter = icfit.IcFitter(curves, p["tc_bracket"], p["T_bulk"], p["t0_max"])
     if not fitter.curves:
-        raise ValueError("所有 Ic 都是 0 或沒有資料，無法擬合")
+        raise ValueError("所有 Ic 都是 0 或沒有資料，無法擬合：每個溫度都沒有找到轉折（到「IV 轉折點 + Ic vs T」看一下曲線，或自己把點拖上去）")
     sns = [s.strip() for s in str(p["sns_curves"]).replace("，", ",").split(",") if s.strip()]
     fitter.run_all(sns, p["shared_tc"], progress=progress)
     if empty:
@@ -529,8 +564,8 @@ def _compute_hook(items, p, progress):
 
 
 @analysis("1D", "Ic vs T 擬合（power law / AB / SNS）", group="超導 × 溫度", icon="↘", order=106,
-          modes=("current_bias",), needs_sc="Ic、Tc", store=LIN.STORE, params=PARAMS, compute=_compute_hook, prefetch=_prefetch,
-          help="轉折位置來自「轉折點追蹤」（同一組設定，含手動修改的紅點）。Ic = 正側 − 負側。")
+          modes=("current_bias",), needs_sc="Ic、Tc", normal_zero=ST.current, store=LIN.STORE, params=PARAMS, compute=_compute_hook, prefetch=_prefetch,
+          help="轉折位置來自「轉折點追蹤」（同一組設定，含手動修改的紅點）。Ic = 正側 − 負側；只掃了一邊電流的就用那一邊。")
 def ic_vs_T(fig, items, p):
     if p.get("_data"):
         d, fitter = p["_data"]["d"], p["_data"]["fitter"]
@@ -567,14 +602,26 @@ def ic_vs_T(fig, items, p):
                   doubt=_doubt(fitter), fits=[fit_rep(r, fitter.curves[r["curve"]], iu) for r in fitter.results.values()])
 
 
+def _free(res):
+    """這個模型擬合幾個參數。"""
+    return sum(k not in res["fixed"] for k in res["params"])
+
+
+def _best_Tc(fitter, n, rows=None):
+    """結果卡的 Tc 用哪個模型（v2.179.0）：Tc 是擬合出來的（固定用 bulk Tc、共用 Tc 的不算，那是填的）、點比參數多的裡面 R² 最高的；點不夠多 → Tc 有放開的裡面 R² 最高的。
+    （以前只看 R²：點少的時候參數多的一定贏，或是 bulk Tc 那個模型贏，結果卡就寫 Tc = 7.2 K。）"""
+    fits = [res for r in (rows if rows is not None else fitter.summary()) if r["curve"] == n
+            for res in [fitter.find(n, r["model"])] if res is not None and "Tc" in res["params"] and "Tc" not in res["fixed"]]
+    return next((res for res in fits if len(fitter.curves[n]["T_fit"]) > _free(res)), fits[0] if fits else None)
+
+
 def _best_cards(fitter, iu=(1.0, "mA")):
     """結果卡：每條曲線 R² 最高的模型的 Tc（和 Ic(0)）。"""
     cards = []
     try:
         rows = fitter.summary()
         for n in fitter.curves:
-            best = next((r for r in rows if r["curve"] == n), None)
-            res = fitter.find(n, best["model"]) if best else None
+            res = _best_Tc(fitter, n, rows)
             if res is None:
                 continue
             tc, dtc = res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)
@@ -582,7 +629,8 @@ def _best_cards(fitter, iu=(1.0, "mA")):
         if fitter.curves:
             n0 = next(iter(fitter.curves))
             c = fitter.curves[n0]
-            cards.append((f"Ic 最大（{n0}）", f"{np.nanmax(c['Ic']) * iu[0]:.4g} {iu[1]}"))
+            side = getattr(fitter, "sided", {}).get(n0)
+            cards.append((f"Ic 最大（{n0}{'' if not side else '，I > 0' if side > 0 else '，I < 0'}）", f"{np.nanmax(c['Ic']) * iu[0]:.4g} {iu[1]}"))
     except Exception:
         _swallowed()
     return cards[:4]
@@ -595,14 +643,18 @@ def _doubt(fitter):
         rows = fitter.summary()
         for n, c in fitter.curves.items():
             r2 = [float(r["R2"]) for r in fitter.results.values() if r["curve"] == n and np.isfinite(r["R2"])]
-            best = next((r for r in rows if r["curve"] == n), None)
-            res = fitter.find(n, best["model"]) if best else None
+            res = _best_Tc(fitter, n, rows)
             tc, dtc = (res["params"].get("Tc", np.nan), res["errors"].get("Tc", np.nan)) if res else (np.nan, np.nan)
             top = float(np.nanmax(c["T"]))
             if r2 and max(r2) < 0.5:
                 out[f"Tc（{n}）"] = f"擬合不起來（最好的模型 R² = {max(r2):.2g}）"
             elif np.isfinite(dtc) and dtc > 0.5 * abs(tc):
                 out[f"Tc（{n}）"] = f"± 誤差比數值的一半還大（{tc:.3g} ± {dtc:.2g} K）：這組資料定不出 Tc"
+            elif res and len(c["T_fit"]) <= _free(res) and c["Tc_hi"] > 1.2 * c["Tc_lo"]:
+                lim = f"{c['Tc_lo']:.3g} ～ {c['Tc_hi']:.3g} K 之間" if np.isfinite(c["Tc_hi"]) else f"比 {c['Tc_lo']:.3g} K 高"
+                out[f"Tc（{n}）"] = f"只有 {len(c['T_fit'])} 個溫度有 Ic，擬合剛好穿過每一點：只知道 Tc {'在 ' if '之間' in lim else ''}{lim}，多量幾個溫度"
+            elif res and not np.isfinite(c["Tc_hi"]) and c["y_fit"][int(np.argmax(c["T_fit"]))] > 0.5 * np.max(c["y_fit"]):
+                out[f"Tc（{n}）"] = f"量到的最高溫（{np.max(c['T_fit']):.3g} K）Ic 還有一半以上，更高溫沒有資料或看不清楚：Tc 是外插的，再往高溫量"
             elif tc > 3 * top:
                 out[f"Tc（{n}）"] = f"Tc = {tc:.3g} K 是量過的最高溫（{top:.3g} K）的三倍以上：Ic 幾乎沒有隨溫度變，外插出來的不能用"
     except (KeyError, TypeError, ValueError):
@@ -615,10 +667,10 @@ def _grid(axs, d, fitter, Ts, final):
     ax = axs[0]
     for n, ic in d["Ic"].items():
         ok = np.isfinite(ic)
-        ax.plot(Ts[ok], ic[ok] * iu[0], "o-", ms=4, lw=1.2, label=f"Ic {n}", color=col.get(n, ("gray",))[0])
+        ax.plot(Ts[ok], ic[ok] * iu[0], "o-", ms=4, lw=1.2, label=f"Ic {side_text(d.get('sided'), n)}", color=col.get(n, ("gray",))[0])
     ax.set_title("Ic vs T", fontsize=9)
     ax.set_xlabel("Temperature (K)")
-    ax.set_ylabel(f"Ic ({iu[1]})")
+    ax.set_ylabel(ic_label(fitter.sided, fitter.curves, iu[1]))
     ax.legend(fontsize=6)
     for a, (title, stage, labels) in zip(axs[1:5], [
             ("Stage 1", "Stage 1", None), ("Stage 2", "Stage 2", None), ("Stage 3", "Stage 3", None),

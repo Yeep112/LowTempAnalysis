@@ -457,7 +457,7 @@ def ic_overlay(fig, items, p):
 def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=None):
     """每筆的振盪做 FFT → 週期 ΔB、有效面積；右邊畫選的量（ΔB / A_eff / Ic 最大值 / 偏離 Fraunhofer）對閘極：
     線（橫軸 V_TG、每個 V_BG 一條）、2D 色塊（V_TG × V_BG）或每筆的頻譜。p 的 fft_lo / fft_hi：FFT 只用這段磁場。"""
-    from .ic_edges import osc_period, gate_values, segment_periods, ic_for_period, SEGMENTS, PHI0 as _P
+    from .ic_edges import check_period, osc_period, gate_values, segment_periods, ic_for_period, SEGMENTS, PHI0 as _P
     from ._common import fraunhofer_fit, current_unit
     p = p or {}
     lo, hi = to_float(p.get("fft_lo")), to_float(p.get("fft_hi"))
@@ -469,6 +469,10 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
         if env is None:
             continue
         q = osc_period(d["x"], y0 - env, lo, hi, ic_for_period(y0, p))
+        if q and ic_for_period(y0, p) is not None:         # 振盪太少時 FFT 會被中央的峰帶著走：和「描出 Ic 邊界」一樣對過（v2.179.0）
+            dB, _said, why = check_period(d["x"], y0, q, us, lo, hi)
+            if dB != q["dB"]:
+                q = dict(q, dB=dB, sure=not why, swapped=True)
         bg, tg = gate_values(getattr(d["it"].info, "exp_name", "") or "")
         ff = fraunhofer_fit(d["x"], y0) if qty == FFT_QTYS[3] else None
         okf = np.isfinite(y0)
@@ -506,6 +510,9 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
     two = all(r["bg"] is not None and r["tg"] is not None for r in use)
     one = all(r["bg"] is not None for r in use)
     out_note = []
+    swapped = [r["d"]["it"].run_id for r in res if r["q"] and r["q"].get("swapped")]
+    if swapped:
+        out_note.append(f"run {'、'.join(str(r) for r in swapped[:12])}{' …' if len(swapped) > 12 else ''}：磁場範圍裡的振盪太少，FFT 和整個圖案對不上，ΔB 改用照圖案擬合的")
     if view == FFT_VIEWS[2]:                               # 頻譜：每筆一條，照疊圖的順序往上平移
         fmax = 3.0 * max(r["q"]["f"] for r in ok)
         for k, r in enumerate(ok):

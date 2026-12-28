@@ -14,6 +14,7 @@ from matplotlib import colormaps
 
 from . import register
 from ...core.common import coord, cmap_n
+from ...core.pipeline import is_lockin
 from ...analysis2d._common import switching_current, find_B0, one_sided, small_cross, cross_frac  # noqa: F401
 from ...analysis2d.cuts import (find_transition_point, bulk_transition, bulk_in_window,  # noqa: F401
                                detect_cut_transitions, _CUT_DEFAULTS, select_nearest)
@@ -505,7 +506,8 @@ def ic_edges(ctx, job):
                  edge_track=int(job.get("track", 8)), edge_despike=int(job.get("despike", 3)), edge_smooth=int(job.get("smooth", 0)))
         q.update(own.get(rid, {}))                                       # 每一筆另外設
         tr = E.trace_edges(I, V, q["edge_method"], float(q["edge_thr"]) * 1e-3, float(q["edge_min_step"]),
-                           int(q["edge_track"]), int(q["edge_despike"]), int(q["edge_smooth"]))
+                           int(q["edge_track"]), int(q["edge_despike"]), int(q["edge_smooth"]),
+                           order=1 if is_lockin(job.get("voltage") or next(iter(getattr(ds, "dependents", None) or []), "")) else 0)
         E.apply_exclude(tr, rid, ", ".join(map(str, job.get("exclude") or [])) if isinstance(job.get("exclude"), list)
                         else str(job.get("exclude") or ""),
                         ", ".join(map(str, job.get("fix") or [])) if isinstance(job.get("fix"), list) else str(job.get("fix") or ""))

@@ -304,30 +304,37 @@ def prepare_curve(T, Ic):
     return dict(T=T, Ic=Ic, T_fit=T[nonzero], y_fit=Ic[nonzero], Tc_lo=float(Tc_lo), Tc_hi=float(Tc_hi))
 
 
-def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclude_T=(), extra_zero_T=(), gaps=None):
+def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclude_T=(), extra_zero_T=(), gaps=None, unsure=None):
     """轉折位置 → Ic（notebook Cell 3 的規則）。
 
     Ts          溫度 (K) array
     positions   {線名稱: 位置 array（mA，NaN = 沒找到）}
-    curve_defs  [(曲線名稱, 正側線, 負側線), ...]   Ic = 正側 − 負側
+    curve_defs  [(曲線名稱, 正側線, 負側線), ...]   Ic = 正側 − 負側；只掃了一邊：另一邊寫 None → Ic = 那一邊的大小（v2.179.0）
     missing_zero 找不到的位置視為 0
     zero_from   {曲線名稱: T}：T 以上這條曲線的兩個位置強制為 0
     exclude_T   這些溫度整列不使用（NaN）
     extra_zero_T 額外加入的溫度，所有位置 = 0（已知 Ic = 0，用來限制 Tc 上限）
     gaps        給一個 dict → 只看到一邊、或更高溫還看得到的溫度不補 0、那個溫度的 Ic 留空（v2.177.0：補 0 的話 Ic 只剩一半），
                 並寫進去 {曲線名稱: [溫度…]}；None = notebook 原本的規則（每一個找不到的都補 0）
+    unsure      {曲線名稱: 每個溫度是不是「雜訊太大、看不出還有沒有」}：這些溫度不補 0、留空（v2.179.0，見 icgone）；
+                補 0 的規則、強制為 0 的溫度都套用之後真的留空的那幾個會寫回去 {曲線名稱: [溫度…]}
     回傳 (Ts, positions, Ic)；Ic = {曲線名稱: array}
     """
     Ts = np.asarray(Ts, float)
     pos = {n: np.array(v, float) for n, v in positions.items()}
     blank = {}
     for name, plus, minus in curve_defs if gaps is not None else ():
-        if plus in pos and minus in pos:
-            a, b = np.isfinite(pos[plus]), np.isfinite(pos[minus])
+        if (plus is None or plus in pos) and (minus is None or minus in pos):
+            a, b = np.isfinite(pos[plus or minus]), np.isfinite(pos[minus or plus])
             last = Ts[a | b].max() if (a | b).any() else -np.inf
-            blank[name] = ((a != b) | (~a & ~b & (Ts < last - 1e-9))) & (Ts < (zero_from or {}).get(name, np.inf) - 1e-9)
+            free = Ts < (zero_from or {}).get(name, np.inf) - 1e-9
+            blank[name] = ((a != b) | (~a & ~b & (Ts < last - 1e-9))) & free
             if blank[name].any():
                 gaps[name] = [float(t) for t in Ts[blank[name]]]
+            if missing_zero and unsure and name in unsure:
+                dark = np.asarray(unsure[name], bool) & ~a & ~b & free & ~blank[name]
+                unsure[name] = [float(t) for t in Ts[dark]]
+                blank[name] = blank[name] | dark
     extra = [t for t in extra_zero_T if not np.any(np.isclose(Ts, t))]
     if extra:
         Ts = np.r_[Ts, extra]
@@ -338,7 +345,7 @@ def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclu
     blank = {n: np.r_[v, np.zeros(len(extra), bool)][order] for n, v in blank.items()}
     for name, plus, minus in curve_defs:
         for n in (plus, minus):
-            if n not in pos:
+            if n not in pos and not (n is None and (plus or minus)):
                 raise ValueError(f"Ic「{name}」用到的線「{n}」不存在（現有：{', '.join(pos)}）")
     if missing_zero:
         for v in pos.values():
@@ -348,8 +355,8 @@ def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclu
         if d is None:
             raise ValueError(f"強制 Ic = 0 的曲線「{name}」不在 Ic 定義裡")
         m = Ts >= T0 - 1e-9
-        pos[d[1]][m] = 0.0
-        pos[d[2]][m] = 0.0
+        for n in filter(None, d[1:]):
+            pos[n][m] = 0.0
     ex = np.zeros(len(Ts), bool)
     for t in exclude_T:
         ex |= np.isclose(Ts, t)
@@ -357,13 +364,13 @@ def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclu
         v[ex] = np.nan
     Ic = {}
     for name, plus, minus in curve_defs:
-        a, b = pos[plus], pos[minus]
+        a, b = pos.get(plus, 0.0 * Ts), pos.get(minus, 0.0 * Ts)
         out = np.full(len(Ts), np.nan)
         ok = np.isfinite(a) & np.isfinite(b)
         out[ok] = a[ok] - b[ok]
         if name in blank:
             out[blank[name]] = np.nan
-            for n in (plus, minus):                          # 補上去的 0 拿掉，量到的那一邊留著
+            for n in filter(None, (plus, minus)):            # 補上去的 0 拿掉，量到的那一邊留著
                 pos[n][blank[name] & (pos[n] == 0)] = np.nan
         Ic[name] = out
     return Ts, pos, Ic
@@ -385,6 +392,7 @@ class IcFitter:
         self.t0_max = float(t0_max)
         self.results = {}           # (stage, curve, label) -> res
         self.notes = []
+        self.sided = {}             # 只掃了一邊電流的曲線 {名稱: 1／−1}：圖例、Y 軸要寫（v2.179.0）
 
     # ---- 工具 ----
     def tc_bounds(self, name, free_hi=20.0):

@@ -28,6 +28,11 @@ ATS = ["電壓剛開始跳起來的那一點", "dV/dI 台階開始變大的地�
 _TUNED = ("find", "lines", "mine", "median_uA", "step_window", "max_missing", "min_gap")
 
 
+def current(p):
+    """用的是現在的找法（不是以前存的結果檔、舊的設定）：補 0、留下正常態的規則也用現在的（v2.179.0）。"""
+    return p.get("at", ATS[0]) == ATS[0]
+
+
 def _old_at(saved, whole):
     """以前存的設定沒有「轉折點放在哪裡」：結果檔、自己調過線的 → 照以前的，結果才重現得出來。"""
     return ATS[1] if whole or any(k in saved and not _same_value(saved[k], q.default) for k, q in _BY_KEY.items() if k in _TUNED) else None
@@ -615,7 +620,7 @@ def report(data):
 
 
 @analysis("1D", "轉折點追蹤 + I vs T（log dV/dI 台階）", group="超導 × 溫度", icon="◈", order=102,
-          modes=("current_bias",), needs_sc="轉折點", item_defaults=defaults, store=LIN.STORE, compute=_compute_hook,
+          modes=("current_bias",), needs_sc="轉折點", normal_zero=current, item_defaults=defaults, store=LIN.STORE, compute=_compute_hook,
           prefetch=lambda items, p: warm(items, p),
           progressive=True,
           params=LIN.EDGE_PARAMS + PARAMS + LIN.ITEM_PARAMS[:3] + [FIX] + LIN.ITEM_PARAMS[3:],

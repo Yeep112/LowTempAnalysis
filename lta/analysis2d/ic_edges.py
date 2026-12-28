@@ -20,7 +20,7 @@ import numpy as np
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis
 from ..analysis1d._common import legend_under
-from ._common import CMAPS, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, log_after, \
+from ._common import pre_order, CMAPS, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, log_after, \
     to_float, B0_SECTION
 
 GROUP = "超導 × 磁場"
@@ -397,8 +397,8 @@ def _smooth1(y, n):
     return np.convolve(pad, k, mode="valid")
 
 
-def _row(I, V, smooth):
-    """一列：照電流排好、拿掉 NaN、算 dV/dI。回傳 (I, V, R) 或 None。"""
+def _row(I, V, smooth, order=0):
+    """一列：照電流排好、拿掉 NaN、算 dV/dI。回傳 (I, V, R) 或 None。order = 1：量到的就是 dV/dI（lock-in）→ R 直接用，V 用積分（v2.179.0，以前又微分一次）。"""
     I, V = np.asarray(I, float), np.asarray(V, float)
     ok = np.isfinite(I) & np.isfinite(V)
     if ok.sum() < 7:
@@ -409,6 +409,8 @@ def _row(I, V, smooth):
     I, V = I[keep], _smooth1(V[keep], smooth)
     if I.size < 7:
         return None
+    if order:
+        return I, np.r_[0.0, np.cumsum(0.5 * (V[1:] + V[:-1]) * np.diff(I))], V
     R = np.gradient(V, I)
     return I, V, R
 
@@ -516,8 +518,8 @@ def _despike(y, k):
 GRID = 160                                       # 描邊用的電流格數（v2.136.0）：找亮線、往兩邊追都是照「幾格」算的
 
 
-def _bin_rows(rows, b):
-    """每 b 個電流點平均成一格，重算 dV/dI。"""
+def _bin_rows(rows, b, order=0):
+    """每 b 個電流點平均成一格，重算 dV/dI（order = 1：量到的就是 dV/dI，直接平均）。"""
     if b < 2:
         return rows
     out = []
@@ -527,12 +529,12 @@ def _bin_rows(rows, b):
             out.append(r)
             continue
         off = (r[0].size - m * b) // 2
-        I, V = (a[off:off + m * b].reshape(m, b).mean(axis=1) for a in r[:2])
-        out.append((I, V, np.gradient(V, I)))
+        I, V, R = (a[off:off + m * b].reshape(m, b).mean(axis=1) for a in r)
+        out.append((I, V, R if order else np.gradient(V, I)))
     return out
 
 
-def grid_bin(rows):
+def grid_bin(rows, order=0):
     """要幾個點平均成一格。電流點很密時，一格的 dV/dI 雜訊很大、轉變也跨很多格，照格數找會漏掉或找錯
     （答案已知的資料：1001 點、2 μV 雜訊，找到的列從 31 % 變成 100 %）→ 平均到大約 GRID 格。
     雜訊比「正常態 − 超導」的電阻差還大時再加倍（至少留 80 格）。不到 GRID × 1.5 點、雜訊不大 → 1（和以前一樣）。"""
@@ -546,6 +548,11 @@ def grid_bin(rows):
         st = float(np.median(np.diff(I))) * b
         sig = 1.4826 * float(np.median(np.abs(np.diff(V, 2)))) / np.sqrt(6.0) / np.sqrt(b)
         far = np.abs(I) >= 0.8 * np.max(np.abs(I))
+        if order:                                            # 直接量的 dV/dI：雜訊就是它自己的
+            step = np.median(R[far]) - np.median(R[np.abs(I) <= 0.1 * np.max(np.abs(I))])
+            if step > 0:
+                ratio.append(1.4826 * float(np.median(np.abs(np.diff(R, 2)))) / np.sqrt(6.0) / np.sqrt(b) / step)
+            continue
         slope = [np.polyfit(I[m], V[m], 1)[0] for m in (far & (I > 0), np.abs(I) <= 0.1 * np.max(np.abs(I))) if m.sum() >= 3]
         if len(slope) == 2 and st > 0 and slope[0] > slope[1]:
             ratio.append(sig / (np.sqrt(2.0) * st) / (slope[0] - slope[1]))
@@ -554,15 +561,15 @@ def grid_bin(rows):
     return b
 
 
-def trace_edges(I, V, method=METHODS[0], thr_V=5e-5, min_step=0.15, track=6, despike=3, smooth=0):
+def trace_edges(I, V, method=METHODS[0], thr_V=5e-5, min_step=0.15, track=6, despike=3, smooth=0, order=0):
     """2D 的 I（N_慢 × N_快，SI）、V → 每一列的邊界：dict(p=Ic+（正）, n=Ic−（負）, fp, fn=旗標, wp, wn=邊界不明顯,
-    start=從哪一列開始追)。旗標：0 好、1 不超導、2 找不到、3 突出的點（拿掉）。
+    start=從哪一列開始追)。order = 1：V 其實是量到的 dV/dI（lock-in）。旗標：0 好、1 不超導、2 找不到、3 突出的點（拿掉）。
     邊界不明顯（v2.65.0）：看不到亮線（用升到中間的位置）、超導和正常態差不多、或跟丟後重新接上的點 → 畫成空心。"""
     I, V = np.asarray(I, float), np.asarray(V, float)
     n = I.shape[0]
-    rows = [_row(I[k], V[k], smooth) for k in range(n)]
-    b = grid_bin(rows)
-    rows = _bin_rows(rows, b)
+    rows = [_row(I[k], V[k], smooth, order) for k in range(n)]
+    b = grid_bin(rows, order)
+    rows = _bin_rows(rows, b, order)
     steps = [float(np.median(np.diff(r[0]))) for r in rows if r is not None]
     res = {"bin": b, "step": float(np.median(steps)) if steps else float("nan")}
     for sgn, key in ((1, "p"), (-1, "n")):
@@ -753,6 +760,38 @@ def _osc_peak(xu, yu, L, w, pw):
     return dict(dB=dB, d_dB=dB ** 2 * (0.5 / L), f=f0, spec_f=f, spec_a=spec)            # ± = 頻率解析度的一半
 
 
+MANY = 6                                         # 範圍裡有這麼多個週期，FFT 就可以信（隨機試：六個以上 95～100 % 對，兩三個的大多是錯的）
+
+
+def check_period(x, ic, q, unit="", lo=None, hi=None):
+    """FFT 的週期和「照整個圖案擬合」（core/fraun）對一下（v2.179.0）→ (要用的 ΔB, 說明, 不可信的原因)。
+    磁場範圍裡只有兩三個振盪時，FFT 會被兩倍寬的中央峰帶著走：標準的 |sinc|、週期 4 mT 掃 ±10 mT，它說 7.2 mT 而且說可靠。"""
+    if not q:
+        return None, "", ""
+    from ..core import fraun
+    from ._common import fraunhofer_fit
+    x, ic = np.asarray(x, float), np.abs(np.asarray(ic, float))
+    span = np.isfinite(x) & (x >= (-np.inf if lo is None else lo)) & (x <= (np.inf if hi is None else hi))
+    use = span & np.isfinite(ic)
+    few = f"只描到 {int(use.sum())}／{int(span.sum())} 個磁場，週期看不準" if use.sum() < 0.5 * span.sum() else ""
+    if use.sum() >= 12 and not few and np.ptp(x[use]) >= MANY * q["dB"]:       # 範圍裡有很多個振盪：FFT 就很準（說不確定的，Ic² 也是這個週期才算）
+        again = None if q.get("sure", True) else fraun.beat(x[use], ic[use] / np.max(ic[use]))
+        if q.get("sure", True) or (again and abs(again / q["dB"] - 1) < 0.1):
+            q["sure"] = True
+            return q["dB"], "", ""
+    f = fraunhofer_fit(x, ic, lo, hi)
+    if f is None or f["n"] < 9:
+        return q["dB"], "", few
+    s = fraun.spread(f["x"], f["y"], f["dB"], f["B0"])
+    if fraun.like_squid(s):                                  # 只有兩邊有電流的：FFT 看到的就是兩邊的距離，和整個寬度本來就差一點
+        return q["dB"], f"電流集中在兩邊（像 SQUID）：這是兩邊的距離對應的週期；整個寬度對應的 ΔB 大約 {s['dB']:.4g} {unit}（看「超電流分布 J(x)」）", few
+    if abs(np.log(q["dB"] / s["dB"])) <= 0.15:               # 兩種做法一樣
+        q["sure"] = q.get("sure", True) or not (few or fraun.width_doubt(s, f["dB"], unit))
+        return q["dB"], "", few
+    why = fraun.width_doubt(s, f["dB"], unit) or few or (f["why"] if s["how"] == "even" else "")
+    return s["dB"], f"FFT 說 {q['dB']:.4g} {unit}，但和整個圖案對不上（範圍裡的振盪太少，中央的峰是兩倍寬，FFT 會被它帶著走）：改用照圖案擬合的 {s['dB']:.4g} {unit}", why
+
+
 def ic_for_period(y, p):
     """算週期要用的 |Ic|；包絡選「Fraunhofer 理論曲線」時要看的是偏離理論的部分有沒有週期 → None（照舊用殘差）。"""
     return None if p.get("env_method") == ENV_METHODS[2] else np.abs(np.asarray(y, float))
@@ -853,7 +892,7 @@ def extract(it, p, shift=None):
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，描不出切換電流的邊界")
     tr = trace_edges(m.fast.values, m.z.values, p.get("edge_method", METHODS[0]),
                      float(p.get("edge_thr") or 0.05) * 1e-3, float(p.get("edge_min_step") or 0.0),
-                     int(p.get("edge_track") or 0), int(p.get("edge_despike") or 0), int(p.get("edge_smooth") or 0))
+                     int(p.get("edge_track") or 0), int(p.get("edge_despike") or 0), int(p.get("edge_smooth") or 0), order=1 if pre_order(m) == 1 else 0)
     S = np.asarray(v.s_axis, float)
     apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""), p.get("edge_fix", ""))
     return dict(v=v, S=S, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], wp=tr["wp"], wn=tr["wn"],
@@ -914,7 +953,7 @@ def ic_edges(fig, items, p):
     if np.isfinite(x).any():
         ax._lta_last_scan = ("v", float(x[np.isfinite(x)][-1]))      # 量測中：最新量到的那一條（介面畫細線）
     sym = M.plain(M.symbol(v.m.slow.name, v.m.slow.unit))
-    curves, cards, lines, env_notes, pick_pts = {}, [], [], [], []
+    curves, cards, lines, env_notes, pick_pts, doubt = {}, [], [], [], [], {}
     for key, sgn, want, col, lab in (("p", 1, want_p, COL_P, "I>0"), ("n", -1, want_n, COL_N, "I<0")):
         if not want:
             continue
@@ -1046,15 +1085,20 @@ def ic_edges(fig, items, p):
     for key, (y, env) in curves.items():
         q = periods.get(key)
         if q is not None:
-            A = PHI0 / (q["dB"] * v.s_scale) * 1e12 if q["dB"] > 0 else np.nan
+            dB, said, why = check_period(x, y, q, unit_s, f_lo, f_hi) if ic_for_period(y, p) is not None else (q["dB"], "", "")
+            A = PHI0 / (dB * v.s_scale) * 1e12 if dB > 0 else np.nan
             rng = (f"（只用 {f_lo if f_lo is not None else '…'} ~ {f_hi if f_hi is not None else '…'} {unit_s}）" if ranged else "")
-            head.append(f"{'I>0' if key == 'p' else 'I<0'} 振盪的週期（FFT）{rng}：ΔB = {q['dB']:.4g} ± {q['d_dB']:.2g} {unit_s}"
-                        f"，有效面積 Φ₀/ΔB = {A:.4g} μm²" + unsure(q))
+            head.append(f"{'I>0' if key == 'p' else 'I<0'} 振盪的週期（{'FFT' if dB == q['dB'] else '照圖案擬合'}）{rng}：ΔB = {dB:.4g}"
+                        + (f" ± {q['d_dB']:.2g}" if dB == q["dB"] else "") + f" {unit_s}，有效面積 Φ₀/ΔB = {A:.4g} μm²" + (unsure(q) if dB == q["dB"] else ""))
+            head += [f"　{said}"] if said else []
+            head += [f"　⚠ 這個 ΔB 不可信：{why}"] if why else []
             qa = periods_all.get(key)
             if ranged and qa is not None:
                 head.append(f"　全部的磁場：ΔB = {qa['dB']:.4g} ± {qa['d_dB']:.2g} {unit_s}"
                             f"（差 {(q['dB'] - qa['dB']) / qa['dB'] * 100:+.1f} %）")
-            cards.append((f"ΔB（{'I>0' if key == 'p' else 'I<0'}）", f"{q['dB']:.4g} {unit_s}"))
+            cards.append((f"ΔB（{'I>0' if key == 'p' else 'I<0'}）", f"{dB:.4g} {unit_s}"))
+            if why or (dB == q["dB"] and unsure(q)):
+                doubt[cards[-1][0]] = why or "頻譜有好幾個差不多高的峰，不確定是哪一個"
     if ex["note"]:
         head.append("ⓘ " + ex["note"])
     if v.note:
@@ -1110,7 +1154,7 @@ def ic_edges(fig, items, p):
         marks.append("① 描邊")
     if any(q_ for q_ in periods.values()):
         marks.append("③ 週期")
-    return Result(text="\n".join(head + lines), cards=cards[:4], export=export, actions=actions, file_cards=file_cards,
+    return Result(text="\n".join(head + lines), cards=cards[:4], doubt=doubt, export=export, actions=actions, file_cards=file_cards,
                   step_marks=marks,
                   pick=dict(ax=ax, key="edge_exclude", points=pick_pts, label="點", box=True,
                             move=lambda pid, yv, f_=fs: _fix_change(pid, yv * f_), moved=lambda pid: ("fix", pid)) if pick_pts else None,

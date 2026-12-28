@@ -151,3 +151,147 @@ def why(B, Ic, found):
     if max(abs(np.log(q)) for q in move[1:]) > 0.05:
         return f"拿掉其中一段磁場，ΔB 就會在 {min(move[1:]) * d:.3g} ～ {max(move[1:]) * d:.3g} 之間變"
     return ""
+
+
+# ---------------------------------------------------------------- 電流不均勻的接面（v2.179.0，J(x) 那一頁用）
+TERMS = 2                # J(x) = 常數 ＋ 幾個對稱的餘弦（再加一個左右不對稱的正弦）
+
+
+def _phase(y, G, S, sign, turns):
+    """|F| 知道、相位不知道：在「量到的大小」和「這種 J(x) 做得出來的形狀」之間來回，直到不動 → (實部, 虛部)。G、S 最後兩維 = (幾個磁場, 幾個基底)。"""
+    Pg, Ps = np.linalg.pinv(G), np.linalg.pinv(S)
+    re, im = y * sign, 0.1 * y * sign * np.sign(S[..., 0] + 1e-300)
+    for _ in range(turns):
+        a, b = (G @ (Pg @ re[..., None]))[..., 0], (S @ (Ps @ im[..., None]))[..., 0]
+        size = np.sqrt(a * a + b * b) + 1e-12
+        re, im = y * a / size, y * b / size
+    return a, b
+
+
+def _bases(u):
+    G = np.stack([np.sinc(u)] + [0.5 * (np.sinc(u - k) + np.sinc(u + k)) for k in range(1, TERMS + 1)], axis=-1)
+    return G, (0.5 * (np.sinc(u - 1) - np.sinc(u + 1)))[..., None]
+
+
+def _starts(u):
+    """正負號從哪裡開始猜：均勻的、只有兩邊的（零點在半個週期）、中間多的（中央峰寬到 1.5 個週期）。"""
+    s = np.where(np.sinc(u) >= 0, 1.0, -1.0)
+    return s, np.where(np.cos(np.pi * u) >= 0, 1.0, -1.0), np.where(np.abs(u) < 1.5, 1.0, -s)
+
+
+def middle(B, y):
+    """左右最對稱的地方（實數的 J(x)，不管均不均勻，|Ic(B)| 都對中心對稱）→ B₀；兩邊至少要重疊到整個範圍的六成。"""
+    o = np.argsort(B)
+    b, z = B[o], y[o]
+    span, t = b[-1] - b[0], np.linspace(0, 1, 81)
+    best = (np.inf, float(b[int(np.argmax(z))]))
+    for c in np.linspace(b[0] + 0.3 * span, b[-1] - 0.3 * span, 161):
+        h = min(c - b[0], b[-1] - c)
+        p, q = np.interp(c + t * h, b, z), np.interp(c - t * h, b, z)
+        v = float(np.mean((p - q) ** 2) / max(np.var(np.r_[p, q]), 1e-300))
+        if v < best[0]:
+            best = (v, float(c))
+    return best[1]
+
+
+def beat(B, y):
+    """Ic² 振盪得最明顯的週期（只有兩邊有電流時很規則，像 SQUID）；沒有明顯的 → None。"""
+    o = np.argsort(B)
+    b, z = B[o], y[o] ** 2
+    span, step = b[-1] - b[0], float(np.median(np.diff(b)))
+    if not step > 0 or len(b) < 12:
+        return None
+    x = (b - b[0]) / span
+    A = np.stack([np.ones(len(b)), x, x * x], axis=1)
+    z = (z - A @ np.linalg.lstsq(A, z, rcond=None)[0]) * np.hanning(len(b) + 2)[1:-1]
+    f = np.linspace(2.5 / span, 0.45 / step, 400)
+    p = np.abs(np.exp(-2j * np.pi * np.outer(f, b)) @ z)
+    k = int(np.argmax(p))
+    return float(1 / f[k]) if 0 < k < len(f) - 1 and p[k] > 4 * np.median(p) else None
+
+
+def _scan(B, y, b0, ds, floors=(0.0,)):
+    """中心固定，每一個寬度各自最合的平方差 → (平方差, 用了多高的底)。floors：Ic 的谷沒有到 0（有限溫度、門檻）時先扣掉的底，哪一個最合用哪一個。"""
+    u = (B - b0)[None, :] / ds[:, None]
+    G, S = _bases(u)
+    r, at = np.full(len(ds), np.inf), np.zeros(len(ds))
+    for c in floors:
+        z = np.maximum(y - c, 0.0)
+        for s in _starts(u):
+            a, b = _phase(z, G, S, s, 12)
+            q = ((z - np.sqrt(a * a + b * b)) ** 2).sum(1)
+            at = np.where(q < r, c, at)
+            r = np.minimum(r, q)
+    return r, at
+
+
+_MEMO = {}
+
+
+def spread(B, Ic, d0, b0, dB=None, fixed=False):
+    """見 _spread；同樣的資料不重算（換顏色、改單位會重畫，一次約 20 ms）。"""
+    B, Ic = np.asarray(B, float), np.asarray(Ic, float)
+    key = (B.tobytes(), Ic.tobytes(), float(d0), float(b0), dB, bool(fixed))
+    if key not in _MEMO:
+        if len(_MEMO) > 200:
+            _MEMO.clear()
+        _MEMO[key] = _spread(B, Ic, d0, b0, dB, fixed)
+    return dict(_MEMO[key])
+
+
+def _spread(B, Ic, d0, b0, dB=None, fixed=False):
+    """電流不一定均勻時的週期（決定 J(x) 的寬度）→ dict(dB, B0, sign 每個磁場的正負號, how, lo, hi 說得通的範圍, middle、edge 中間和兩邊的電流各有多少)；
+    d0、b0：|sinc| 擬合的 ΔB、B₀（fixed：中心是自己給的，不動）；dB：自己給的寬度，只找正負號。
+    how："even" 均勻的就說得通 → 直接用 |sinc| 的（和「切換電流」那一頁同一套）；"free" 電流不均勻：每一個可能的寬度都試，J(x) 是常數加幾個餘弦，看哪一個最合；"given"。
+    編的資料：電流集中在兩邊的，|sinc| 的 ΔB 會小 15 %、甚至去追外面的包絡線，中間多的會大 28 %。"""
+    B, Ic = np.asarray(B, float), np.asarray(Ic, float)
+    y = Ic / np.max(Ic)
+    n, how, lo, hi = len(B), "given", dB, dB
+    tiny = 1e-12 * n                                         # 完全沒有雜訊的資料：比到這裡就好
+    if dB is None:
+        ds, p = d0 * np.geomspace(0.5, 1.8, 48), beat(B, y)
+        if p and not 0.6 * d0 < 0.85 * p < 1.5 * d0:         # 振盪比 |sinc| 的快很多：那附近也要試
+            ds = np.sort(np.r_[ds, p * np.geomspace(0.6, 1.3, 32)])
+        base = float(np.percentile(y, 4))
+        floors = (0.0, 0.5 * base, base) if base > 0.03 else (0.0,)
+        tries = [(c, *_scan(B, y, c, ds, floors)) for c in ([b0] if fixed else [b0, middle(B, y)])]
+        c, r, at = min(tries, key=lambda t: t[1].min())
+        if not fixed:                                        # 中心再細調一次
+            k = int(np.argmin(r))
+            d, near_c = ds[k], c + np.linspace(-0.12, 0.12, 9) * ds[k]
+            c = float(near_c[int(np.argmin([_scan(B, y, q, np.array([d]), (at[k],))[0][0] for q in near_c]))])
+            r, at = _scan(B, y, c, ds, floors)
+        k = int(np.argmin(r))
+        q = _sinc((B - b0) / d0)
+        A = np.column_stack([q, np.ones(n)]) if base > 0.03 else q[:, None]      # 均勻的也讓它有一樣的自由度
+        r0 = float(((y - A @ np.linalg.lstsq(A, y, rcond=None)[0]) ** 2).sum())
+        poor = r0 / max(float(((y - y.mean()) ** 2).sum()), 1e-300)          # 當成均勻的，剩下幾成沒有解釋
+        same = poor < 0.3 and (n * np.log((r0 + tiny) / (r[k] + tiny)) < 2.0 * (TERMS + 3) * np.log(n)
+                               or (poor < 0.08 and abs(np.log(ds[k] / d0)) < 0.05 and abs(c - b0) < 0.1 * d0))      # 差不多、均勻的也合得很好：用同一個數字
+        near = ds[n * np.log((r + tiny) / (r[k] + tiny)) < 6.0]
+        how, dB, lo, hi = "even" if same else "free", float(d0 if same else ds[k]), float(near.min()), float(near.max())
+        b0 = b0 if same else c
+    v = (B - b0) / dB
+    G, S = _bases(v)
+    best = None
+    for s in _starts(v):
+        a, b = _phase(y, G, S, s, 40)
+        q = float(((y - np.sqrt(a * a + b * b)) ** 2).sum())
+        if best is None or q < best[0]:
+            w = np.linalg.pinv(G) @ a                        # J(x) = w₀ ＋ w₁ cos 2πx ＋ …：中間（x = 0）和兩邊（x = ±½）各有多少
+            best = (q, np.where(a >= 0, 1.0, -1.0), abs(float(w.sum())), abs(float((w * (-1.0) ** np.arange(len(w))).sum())))
+    return dict(dB=dB, B0=float(b0), sign=best[1], how=how, lo=lo, hi=hi, middle=best[2], edge=best[3])
+
+
+def width_doubt(q, sinc_dB, unit=""):
+    """spread 的結果能不能信 → 一句原因；可以信 = 空白。sinc_dB：當成均勻接面的 ΔB。"""
+    if q["how"] == "free" and q["dB"] < 0.95 * sinc_dB and q["middle"] > q["edge"]:
+        return f"電流中間多、兩邊少的圖案和比較窄的均勻接面很像，ΔB 可能差到三成（當成均勻的是 {sinc_dB:.4g} {unit}）".replace(" ）", "）")
+    if q["how"] != "given" and q["hi"] > 1.1 * q["lo"]:
+        return f"ΔB 在 {q['lo']:.3g} ～ {q['hi']:.3g} {unit} 之間都說得通".replace("  ", " ")
+    return ""
+
+
+def like_squid(q):
+    """電流集中在兩邊：圖案的振盪週期是兩邊的「距離」決定的，不是整個寬度。"""
+    return q["how"] == "free" and q["edge"] > 1.5 * q["middle"]

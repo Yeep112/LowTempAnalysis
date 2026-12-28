@@ -5966,6 +5966,260 @@ def _sample_zoo(seed=5):
     return out
 
 
+def _step_samples(rng, side=0):
+    """隨機的 Ic(T)：一個或兩個轉折，有的溫度已經在 Tc 上面。→ dict(items, truth {outer／inner: 兩邊相減（mA）}, Tc)。side：1 只掃正、−1 只掃負。"""
+    from .core import measurement as M
+
+    class It:
+        steps = []
+
+        def __init__(self, run, T, I, y):
+            self.run_id, self.T, self.I, self.y, self.ds, self.color, self.label = run, T, I, y, self, f"C{run % 8}", f"{T:g} K ({run})"
+            self.info = type("Q", (), dict(is_2d=False, exp_name="IV_I+_1, V+_2, V-_3, I-_4", run_id=run, T_K=T, condition="none", mode="current_bias", ranges=None, mode_short=""))()
+
+        def iv(self):
+            return self.I, self.y
+
+        def curve(self):
+            return M.Curve(M.Axis("appl_current", "A", self.I), M.Axis("meas_voltage", "V", self.y), "current_bias")
+    rsj, two, top, N = rng.random() < 0.5, rng.random() < 0.5, 10 ** rng.uniform(-7, -3), int(rng.choice([201, 401, 801]))
+    I = np.linspace(-top if side <= 0 else 0.0, top if side >= 0 else 0.0, N if side == 0 else N // 2 + 1)
+    Rn, Tco = 10 ** rng.uniform(0, 3), rng.uniform(2.5, 5)
+    Tci, p, q = max(Tco * rng.uniform(0.55, 0.9), 1.7), rng.uniform(0.5, 1.5), int(rng.choice([1, 2]))
+    Ts = np.round(np.linspace(1.5, max(Tco * rng.uniform(0.8, 1.4), 2.2), int(rng.integers(6, 12))), 2)
+    ico = rng.uniform(0.45, 0.85) * top
+    ici, lev, r1 = ico * rng.uniform(0.25, 0.7) if two else 0.0, 10 ** rng.uniform(-3.7, -1.7), rng.uniform(0.25, 0.6) if two else 1.0
+    f = lambda T, Tc: max(1 - (T / Tc) ** q, 0.0) ** p / (1 - (1.5 / Tc) ** q) ** p      # noqa: E731
+
+    def V(a, R):
+        x = np.abs(I)
+        return R * I if a <= 0 else np.sign(I) * (R * np.sqrt(np.maximum(x * x - a * a, 0)) if rsj else np.where(x > a, R * (0.35 * a + x - a), 0.0))
+    its, truth = [], {"outer": [], "inner": []}
+    for k, T in enumerate(Ts):
+        a, b = ico * f(T, Tco), ici * f(T, Tci)
+        its.append(It(k + 1, float(T), I, (V(b, r1 * Rn) + V(a, (1 - r1) * Rn) if two else V(a, Rn)) + rng.normal(0, lev * Rn * top, len(I))))
+        truth["outer"].append(2e3 * a)
+        truth["inner"].append(2e3 * b)
+    return dict(items=its, truth={n: np.array(v) for n, v in truth.items() if two or n == "outer"}, Tc=dict(outer=Tco, inner=Tci), lev=lev)
+
+
+def check_gone_v2179():
+    """v2.179.0（使用者 2026-12-28）：雜訊太大看不到的溫度不要當成 Ic = 0；只掃一邊電流直接擬合。已知答案的隨機 Ic(T)。"""
+    from matplotlib.figure import Figure
+    from .analysis1d import ic_vs_T as IT, step_transitions as ST
+    from .core import ivkind as K
+    from .core.registry import defaults_for, load_analyses, migrate_store
+    A = {a.name: a for lst in load_analyses().values() for a in lst}
+    fit, iv = A["Ic vs T 擬合（power law / AB / SNS）"], A["IV 轉折點 + Ic vs T（二次微分）"]
+    rng, n = np.random.default_rng(11), dict(curves=0, wrong=0, kept=0, open=0)
+    for _s in range(70):
+        S = _step_samples(rng)
+        g = IT.gather(S["items"], dict(defaults_for(fit, S["items"]), find=ST.FINDS[1]))
+        for name, v in g["Ic"].items():
+            tr = S["truth"].get(name)
+            if tr is None or len(v) != len(tr) or not np.nanmax(np.where(np.isfinite(v), v, 0)) > 0:
+                continue
+            n["curves"] += 1
+            n["wrong"] += int(((v == 0) & (tr > 0.12 * tr.max())).sum())
+            n["kept"] += int(((v == 0) & (tr == 0)).sum())
+            n["open"] += int((~np.isfinite(v) & (tr == 0)).sum())
+    assert n["curves"] > 70 and n["wrong"] <= 1 and n["kept"] > 3 * n["open"], n
+    # 雜訊大的留空、文字寫是哪幾個；以前存的結果檔（舊的找法）照舊補 0
+    while True:
+        S = _step_samples(rng)
+        p = dict(defaults_for(fit, S["items"]), find=ST.FINDS[1])
+        g = IT.gather(S["items"], p)
+        dark = [name for name in g["Ic"] if name in g["note"] and "雜訊太大" in g["note"]]
+        if dark and np.isfinite(g["Ic"][dark[0]]).sum() >= 3:
+            break
+    assert "強制 Ic = 0" in g["note"] and not np.isfinite(g["Ic"][dark[0]]).all(), g["note"]
+    forced = IT.gather(S["items"], dict(p, zero_from="; ".join(f"{d}: 0.1" for d in dark)))["Ic"][dark[0]]
+    assert np.all(forced == 0), forced
+    # 只掃一邊：擬合得起來、是單邊的大小、圖上寫得出來、「單邊（再除以 2）」不會再除一次
+    ok, err = 0, []
+    for side in (1, -1):
+        for _s in range(12):
+            S = _step_samples(rng, side)
+            p = defaults_for(fit, S["items"])
+            g = IT.gather(S["items"], p)
+            ok += bool(IT.fit_all(g, p).curves)
+            v, tr = g["Ic"].get("outer"), S["truth"]["outer"] / 2
+            assert g["sided"].get("outer") == side, g["sided"]
+            assert np.allclose(IT.gather(S["items"], dict(p, ic_def=IT.IC_DEFS[1]))["Ic"]["outer"], v, equal_nan=True)
+            m = np.isfinite(v) & (v > 0) & (tr > 0.1 * tr.max()) if len(v) == len(tr) else np.zeros(len(v), bool)
+            err += list(np.abs(v[m] / tr[m] - 1)) if m.any() else []
+    assert ok == 24 and np.median(err) < 0.03, (ok, float(np.median(err)))
+    fig = Figure(figsize=(11, 6), layout="constrained")
+    r = fit.func(fig, S["items"], defaults_for(fit, S["items"]))
+    assert "I < 0 only" in fig.axes[0].get_ylabel() and "只有負電流這一邊" in r.text and any("I < 0" in c[0] for c in r.cards), (fig.axes[0].get_ylabel(), r.cards)
+    # 已經回到正常態的溫度留著當 Tc 的上限；電阻差很多的（別的樣品）照樣拿掉；以前存的結果檔不變
+    zoo = _sample_zoo()
+    weak = zoo["弱連接"][2]
+    I = weak[0].I
+    hot = type(weak[0])(99, 4.6, 50 * I + np.random.default_rng(1).normal(0, 2e-7, I.size))
+    other = type(weak[0])(98, 4.6, 1000 * I)
+    assert [it.run_id for it in K.split([*weak, hot], True)[0]][-1] == 99 and not K.split([*weak, hot], True)[1]
+    assert len(K.split([*weak, hot])[1]) == 1 and len(K.split([*weak, other], True)[1]) == 1
+    for a in (fit, iv):
+        fig = Figure(figsize=(11, 6), layout="constrained")
+        r = a.func(fig, [*weak, hot], defaults_for(a, weak))
+        assert "已經回到正常態" in r.text and "4.6" in r.text, r.text[-400:]
+    # 溫度很少：結果卡的 Tc 不能是填的 bulk Tc，定不出來要說
+    r = fit.func(Figure(figsize=(11, 6), layout="constrained"), weak[:2], defaults_for(fit, weak[:2]))
+    assert not dict(c[:2] for c in r.cards)["Tc（outer）"].startswith("7.2") and "剛好穿過每一點" in r.doubt["Tc（outer）"], (r.cards, r.doubt)
+    r = fit.func(Figure(figsize=(11, 6), layout="constrained"), weak[:4], defaults_for(fit, weak[:4]))
+    assert "外插" in r.doubt.get("Tc（outer）", ""), (r.cards, r.doubt)
+    old = migrate_store(fit.store_key, {"T_bulk": 7.2}, whole=True)
+    r = fit.func(Figure(figsize=(11, 6)), [*weak, hot], dict(defaults_for(fit, weak), **old))
+    assert "沒有用來算" in r.text, r.text[-300:]
+    return f"{n['curves']} 條 Ic(T)：錯補的 0 有 {n['wrong']} 點，真的沒有的補 {n['kept']}、留空 {n['open']}；只掃一邊 {ok}／24 都擬合得起來、Ic 差 {np.median(err):.1%}"
+
+
+def _odd_pattern(rng, kind):
+    """編的干涉圖案，ΔB = 1（接面整個寬度）→ (B, Ic)。"""
+    x = np.linspace(-0.5, 0.5, 401)
+    J = {"均勻": 1 + 0 * x, "兩邊多": 1 + rng.uniform(0.5, 3) * (np.abs(x) > rng.uniform(0.3, 0.42)), "只有兩邊": 0.02 + 1.0 * (np.abs(x) > rng.uniform(0.35, 0.44)),
+         "不規則": 1 + 0.5 * np.interp(x, np.linspace(-0.5, 0.5, 7), rng.uniform(-1, 1, 7))}[kind]
+    n, span, fl = int(rng.choice([41, 61, 81, 121])), rng.uniform(2.2, 6), rng.choice([0, 0, 0.05, 0.1])
+    B = np.linspace(-span, span, n)
+    Ic = np.abs(np.exp(2j * np.pi * np.outer(B - rng.uniform(-0.3, 0.3), x)) @ J)
+    Ic = np.abs(Ic / Ic.max() + rng.normal(0, rng.uniform(0, 0.03), n)) * (1 - fl) + fl
+    if rng.random() < 0.3:
+        Ic[rng.random(n) < 0.15] = np.nan
+    return B, Ic * 1e-6
+
+
+def check_width_v2179():
+    """v2.179.0（使用者 2026-12-28：J(x) 的寬度直接用擬合出來的 ΔB）。電流不均勻的也要對；看不準的要標。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import dynes_fulton as DF, ic_edges as E
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses, migrate_params
+    a = next(q for q in load_analyses()["2D"] if q.name == "超電流分布 J(x)（Dynes–Fulton）")
+
+    class It:
+        run_id, T, steps = 1, 1.6, []
+
+        def __init__(self, B):
+            S_, F_ = np.meshgrid(B * 1e-3, np.linspace(-1, 1, 5), indexing="ij")
+            self.m = M.Map2D(M.Axis("y_field", "T", S_), M.Axis("appl_current", "A", F_), M.Axis("meas_voltage", "V", F_ * 1.0), "current_bias")
+
+        def map2d(self):
+            return self.m
+    raw, keep = getattr(DF.dynes_fulton, "__wrapped__", DF.dynes_fulton), DF._ic_shared
+    unit, got = {"mT": 1.0, "μT": 1e-3, "T": 1e3}, {}
+    rng = np.random.default_rng(77)
+    try:
+        for kind in ("均勻", "兩邊多", "只有兩邊", "不規則"):
+            bad = told = 0
+            for _s in range(25):
+                B, ic = _odd_pattern(rng, kind)
+                DF._ic_shared = lambda *q, ic=ic: (ic, ic)
+                r = raw(Figure(figsize=(8, 4)), [It(B)], defaults_for(a, [It(B)]))
+                v, u = dict(c[:2] for c in r.cards)["ΔB"].split()
+                off = abs(float(v) * unit[u] - 1) > 0.1
+                bad += off
+                told += off and "ΔB" in r.doubt
+            got[kind] = (bad, told)
+        assert got["均勻"][0] == 0 and sum(b - t for b, t in got.values()) <= 1 and sum(b for b, _t in got.values()) <= 12, got
+        # 像 SQUID 的：|sinc| 擬合會去追外面的包絡線，這裡要說出來；自己填的照用；以前存的結果檔照以前的找法
+        x = np.linspace(-0.5, 0.5, 401)
+        B = np.linspace(-6, 6, 81)
+        ic = 1e-6 * np.abs(np.exp(2j * np.pi * np.outer(B, x)) @ (0.02 + (np.abs(x) > 0.42))) / 66
+        DF._ic_shared = lambda *q: (ic, ic)
+        fig = Figure(figsize=(8, 4))
+        r = raw(fig, [It(B)], defaults_for(a, [It(B)]))
+        xj, j = (np.asarray(v) for v in fig.axes[1].lines[0].get_data())
+        assert abs(float(dict(r.cards)["ΔB"].split()[0]) - 1) < 0.1 and "像 SQUID" in r.text and 0.35 < abs(xj[np.argmax(j)]) < 0.5, (r.cards, r.text[:300])
+        r = raw(Figure(figsize=(8, 4)), [It(B)], dict(defaults_for(a, [It(B)]), df_period="1.25"))
+        assert "ΔB = 1.25 mT（手動）" in r.text and not r.doubt, r.text[:300]
+        assert migrate_params({"df_W": "2"}, [a], whole=True)["df_how"] == DF.HOWS[1] and "df_how" not in migrate_params({"df_W": "2"}, [a])
+    finally:
+        DF._ic_shared = keep
+    # 描出 Ic 邊界的週期：振盪只有兩三個時 FFT 會被中央的峰帶著走（真的 4 mT，以前說 7.2 而且說可靠）
+    B = np.linspace(-10, 10, 41)
+    ic = 7.2e-6 * np.abs(np.sinc((B - 1) / 4)) + 0.8e-6
+    q = E.osc_period(B, ic, ic=ic)
+    dB, said, why = E.check_period(B, ic, q, "mT")
+    assert abs(dB - 4) < 0.25 and not why and (abs(q["dB"] - 4) < 0.6 or "FFT 說" in said), (q["dB"], dB, said, why)
+    q = dict(q, dB=1.5, sure=True)
+    B = np.linspace(-10, 10, 161)
+    assert E.check_period(B, np.abs(np.cos(np.pi * B / 1.5)), q)[0] == 1.5, "振盪很多的時候相信 FFT"
+    return "J(x) 的 ΔB 差 10 % 以上：" + "、".join(f"{k} {b}／25（{t} 個有標）" for k, (b, t) in got.items()) + "；SQUID 找得到兩邊；描邊的週期 4 mT"
+
+
+def _more_kinds(add, rng):
+    """v2.179.0：再三種樣品 → {名字: ([六個溫度的 1D], 2D)}（run 編號）。真的 Ic 都是 8 μA（1.6 K）。"""
+    con, top, out = "I+_1, V+_2, V-_3, I-_4", 20e-6, {}
+    fT = lambda T: float(np.sqrt(1 - (T / 4.2) ** 2) / np.sqrt(1 - (1.6 / 4.2) ** 2))      # noqa: E731
+    B, Ib, Ts = np.linspace(-10e-3, 10e-3, 41), np.linspace(-top, top, 161), (1.6, 2.0, 2.4, 2.8, 3.2, 3.6)
+    sinc = lambda b: 0.1 + 0.9 * abs(np.sinc((b - 1e-3) / 4e-3))      # noqa: E731
+    squid = lambda b: 0.05 + 0.95 * abs(np.cos(np.pi * (b - 0.4e-3) / 1.5e-3) * np.sinc((b - 0.4e-3) / 12e-3))      # noqa: E731
+    rsj = lambda i, ic, outward: np.sign(i) * 50 * np.sqrt(np.maximum(i * i - ic * ic, 0))      # noqa: E731
+    trap = lambda i, ic, outward: np.where(np.abs(i) > np.where(outward, ic, 0.45 * ic), 50 * i, 0.0)      # noqa: E731    往外掃到 Ic 才跳，往回掃到 0.45 Ic 才回去
+    dvdi = lambda i, ic, outward: np.where(np.abs(i) > ic, 50 * np.abs(i) / np.sqrt(np.maximum(i * i - ic * ic, (0.02 * ic) ** 2)), 0.0)      # noqa: E731
+    for name, f, pat, ch, k, noise, tag, fields in (("SQUID", rsj, squid, "meas_voltage_K2", 1.0, 2e-7, "", np.linspace(-10e-3, 10e-3, 81)), ("來回掃不一樣", trap, sinc, "meas_voltage_K2", 1.0, 2e-7, "", B),
+                                                    ("只有 lock-in", dvdi, sinc, "meas_voltage_Lockin1", 1e-8, 1.0, "lockin_1e-8, ", B)):
+        one = []
+        for T in Ts:
+            up = np.linspace(-top, top, 401)
+            I, outward = (np.r_[up, up[::-1]], np.r_[up > 0, up[::-1] < 0]) if name == "來回掃不一樣" else (up, up > 0)
+            one.append(add("IV", f"IV_{tag}{con}, T_{T}K", [("appl_current", "A", []), (ch, "V", ["appl_current"])], ["appl_current", ch],
+                           np.column_stack([I, k * (f(I, 8e-6 * fT(T), outward) + rng.normal(0, noise, I.size))])))
+        rows = np.concatenate([np.column_stack([np.full(Ib.size, b), Ib, k * (f(Ib, 8e-6 * pat(b), Ib > 0) + rng.normal(0, noise, Ib.size))]) for b in fields])
+        out[name] = (one, add("IV vs By", f"IV vs By_{tag}{con}, T_1.6K", [("y_field", "T", []), ("appl_current", "A", []), (ch, "V", ["y_field", "appl_current"])],
+                              ["y_field", "appl_current", ch], rows))
+    return out
+
+
+def check_more_kinds_v2179():
+    """v2.179.0（使用者 2026-12-28：固定測試的樣品再加三種：SQUID、來回掃不一樣的、只有 lock-in 的）。每一個會給 Ic 的功能，沒有標不可信的 Ic、ΔB、中心都要對。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .axischeck import clipped
+    from .core import ivkind as K, logorder as LO, registry as RG
+    from .core.db import QDB
+    d, ids, n = TMP.mkdtemp("lta_kinds_"), {}, 0
+    try:
+        path = os.path.join(d, "a.db")
+
+        def extra(add, rng):
+            ids.update(_more_kinds(add, rng))
+            return {}
+        make_db(path, extra=extra)
+        db = QDB(path)
+        for kind, (one, two) in ids.items():
+            st = [{"key": "lockin", "on": True, "amp": "", "only": "是"}] if "lock" in kind else []
+            mk = lambda runs, st=st: [RG.Item(db.load(r), f"{r}", f"C{k}", steps=[dict(s) for s in st]) for k, r in enumerate(runs)]      # noqa: E731
+            assert all(K.verdict(it)["sc"] == "yes" for it in mk([*one, two])), kind
+            for a in [q for lst in RG.load_analyses().values() for q in lst if q.needs_sc and "gate" not in (q.conditions or ())]:
+                its = mk([two] if a.category == "2D" else one)
+                q, _k = LO.apply(a, its, RG.defaults_for(a, its))
+                if a.compute is not None:
+                    q["_data"] = a.compute(its, dict(q), lambda *z: None)
+                f = Figure(figsize=(11, 6.5), layout="constrained")
+                FigureCanvasAgg(f)
+                r = a.func(f, its, q)
+                n += 1
+                assert not clipped(f), (kind, a.name, clipped(f))
+                for c, t in [c[:2] for c in r.cards]:
+                    if c in r.doubt or not t or t.startswith("<") or t.split()[-1] not in ("μA", "nA", "mA", "mT"):
+                        continue
+                    v = float(t.split()[0]) * {"nA": 1e-3, "mA": 1e3}.get(t.split()[-1], 1.0)
+                    want = ([8.0, 16.0] + ([3.6] if kind == "來回掃不一樣" else []) if c.startswith(("Ic", "|Ic")) else
+                            ([1.5, 1.333] if kind == "SQUID" else [4.0]) if c.startswith("ΔB") else [0.4 if kind == "SQUID" else 1.0] if c.startswith(("中心", "B₀")) else None)
+                    if want:
+                        tol = 0.4 if c.startswith(("中心", "B₀")) else 0.12 * min(want, key=lambda w: abs(v - w))
+                        assert min(abs(v - w) for w in want) <= tol, (kind, a.name, c, t)
+                if "正負" in a.name and kind == "來回掃不一樣":              # 一邊切換、一邊回復：不能說成二極體效應
+                    assert "η" in r.doubt and "二極體" in r.doubt["η"], (a.name, r.cards, r.doubt)
+                if a.name.startswith("過剩電流") and "lock" in kind:
+                    assert "I_exc" in r.doubt and "積分" in r.doubt["I_exc"], (r.cards, r.doubt)
+    finally:
+        TMP.remove(d)
+    return f"3 種 × 每個會給 Ic 的功能，共 {n} 次：沒有標不可信的 Ic、ΔB、中心都對"
+
+
 def check_fraun_v2178():
     """v2.178.0（使用者 2026-12-28：描線只描到一部分磁場時，ΔB 要標成不可信）。已知答案：ΔB = 1、各種缺法。
     先把所有週期掃一遍再擬合 → 本來會卡在錯的週期的，大部分算對；真的看不出來的一定要標。"""
@@ -9823,7 +10077,7 @@ def check_dynes_fulton():
     # 均勻接面：J(x) 在接面內是平的、反算的 Ic(B) 要和量到的一樣、沒有警告
     res = DF.dynes_fulton(Figure(), [It(_fraunhofer_map(lambda x: np.ones_like(x)))], p)
     t = res.text
-    assert "ΔB = 1 mT（自動）" in t, t.splitlines()[0]
+    assert abs(float(t.split("ΔB = ")[1].split()[0]) - 1) < 0.01 and "mT（擬合）" in t, t.splitlines()[:3]
     rms = float(t.split("RMS = ")[1].split("%")[0])
     assert rms < 4, f"均勻接面的反算差太多：{rms}%"
     assert "⚠ 警告" not in t, t
@@ -19010,6 +19264,9 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("切換電流：選一張、選好幾張都能比，擬合差多少（v2.174.0）", check_switch_compare_v2174)
     rep.check("Fraunhofer ΔB：先掃過所有週期再擬合，看不出來的標不可信（v2.178.0）", check_fraun_v2178)
     rep.check("雜訊大的溫度：用相鄰溫度的位置幫忙找轉折（v2.178.0）", check_neighbours_v2178)
+    rep.check("Ic vs T：雜訊太大看不到的不當成 0、只掃一邊也能擬合（v2.179）", check_gone_v2179)
+    rep.check("J(x) 的寬度用擬合的 ΔB、描邊的週期對過（v2.179）", check_width_v2179)
+    rep.check("再三種樣品：SQUID、來回掃不一樣、只有 lock-in（v2.179）", check_more_kinds_v2179)
     rep.check("程式裡用到的名字都有定義（v2.177.0）", check_undefined_names)
     rep.check("IV 轉折點 + Ic vs T：和轉折點追蹤同一組位置，以前的找法數字不變（v2.177.0）", check_transitions_v2177)
     rep.check("左邊的功能清單：現在用不到的收起來、說得出原因（v2.176.0）", check_relevance_v2176)

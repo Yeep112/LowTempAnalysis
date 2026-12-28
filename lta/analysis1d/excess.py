@@ -54,6 +54,26 @@ def excess(I, V, vmin):
     return out
 
 
+def integral_doubt(it):
+    """只有 lock-in 的 dV/dI、V 是積分來的（v2.179.0）：峰很窄的時候積分差多少（V）。不是積分來的 → 0。
+    相鄰兩點差很多的地方，中間長什麼樣子不知道：梯形積分最多差（差 × 一格 ÷ 2）。"""
+    if getattr(it, "volt_how", "") != "int":
+        return 0.0
+    import copy
+    raw = copy.copy(it)
+    raw.set_steps(list(it.steps))                            # 不積分的那一份：dV/dI
+    c = raw.curve()
+    x, y = np.asarray(c.x.values, float), np.asarray(c.y.values, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if len(x) < 12:
+        return 0.0
+    gap, step = np.abs(np.diff(y)), np.abs(np.diff(x))
+    big = gap > 10 * np.median(gap)
+    side = x[1:] > 0
+    return float(max((0.5 * gap * step)[big & m].sum() for m in (side, ~side)))
+
+
 @analysis("1D", NAME, group="超導 × 溫度", icon="⊿", order=109, fits=True, modes=("current_bias",), needs_sc="I_exc、Ic", params=[
     P("vmin", "高偏壓擬合：|V| 下限（mV；0 = 自動 = 4Δ/e）", 0.0,
       tip="這個電壓以上當成正常態（直線）；要在 MAR 結構外面（|V| > 2Δ/e，最好 3–5Δ/e）"),
@@ -116,6 +136,14 @@ def excess_current(fig, items, p):
             most = PH.excess_ratio(0, sns)                  # 完全透明（Z = 0）時的上限：超過就不是這個模型能解釋的（v2.175.0）
             if ratio > 1.05 * most:
                 doubt = {k: f"eI_excR_N/Δ = {ratio:.3g} 超過理論上限 {most:.3g}：高偏壓那一段還不是正常態（發熱、後面還有台階），或 Δ 填小了" for k in ("I_exc", "eI_excR_N/Δ", "Z", "透明度 D")}
+    if cards and not doubt:                                 # 第一筆（結果卡寫的那一筆）
+        first = next(it for it, _I, _V in data if it.run_id == rows[0][0])
+        off = integral_doubt(first)
+        from ..analysis2d._common import fmt_current
+        if off > 0.1 * abs(rows[0][3]) * rows[0][2]:
+            say = (f"沒有直流電壓，V 是 dV/dI 對 I 積分來的：Ic 那裡的峰只有一兩個電流點寬，積分可能差到 {off * 1e6:.3g} μV，"
+                   f"I_exc 就會差到 {fmt_current(off / rows[0][2])}。要準的話同時記直流電壓，或 Ic 附近的點掃密一點")
+            doubt = {k: say for k in ("I_exc", "eI_excR_N/Δ", "Z", "透明度 D")}
     ax.axhline(0, color="0.7", lw=0.6)
     ax.axvline(0, color="0.7", lw=0.6)
     for sgn in (1, -1):
