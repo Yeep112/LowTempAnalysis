@@ -22,6 +22,7 @@ import numpy as np
 from ..core.registry import P, Result, analysis
 from ._common import load_view, to_float
 from ..analysis1d._common import dot
+from ..core import fridgelog as FL
 from . import ic_trace as T
 
 NAME = "二極體效應 JDE（I⁺、I⁻、ΔI 對磁場）"
@@ -358,6 +359,8 @@ def diode(fig, items, p):
             lines.append(f"  兩個圓頂的中間差 {_n(q['sep'] / ss)} {bu}（在最大值七成的高度量）")
     if any(verdict(got[i]) == "field" and not got[i]["given"] for i in ok):
         lines.append(("" if many else "  ") + "中心是假設正負對稱找出來的，拆開的「不變號」會被壓到最小；知道真正的零磁場（霍爾探頭、消磁之後）就填在參數「真正的零磁場」")
+    cooled = FL.between(items, [(a["run"], b["run"]) for a, b in pairs])
+    lines = [t for t in cooled if t[0] == "⚠"] + lines + [t for t in cooled if t[0] != "⚠"]       # 正、負兩張隔了一次降溫：假的不對稱，放最上面（v2.184.0）
     sf = self_field(self_rows)
     if sf:
         lines += ["", f"圓頂距離跟不跟著 Ic：Ic 變成兩倍，距離變成 {2 ** sf['slope']:.2g} 倍（{sf['n']} 個溫度）→ " + (

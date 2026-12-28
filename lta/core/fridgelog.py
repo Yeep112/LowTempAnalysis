@@ -262,8 +262,37 @@ def cooldown_of(start, cds):
 
 # ---------------------------------------------------------------- v2.183.0：兩筆之間樣品有沒有升到 Tc 以上（重複量零磁場時分第幾次降溫）
 SAMPLE = "9"           # 樣品 holder（FSE）的溫度；沒有這個通道就用 🌡 視窗選的那一個
-HOLE_S = 1800.0        # log 每分鐘一筆；空白超過半小時、又佔了中間兩成以上 = 看不出來
+HOLE_S = 1800.0        # log 每分鐘一筆；空白超過半小時 = 看不出來（v2.184.0：不管隔多久。以前隔得久的允許空白兩成，10 小時裡少了 2 小時還說「沒有升溫」）
 SCAN_DAYS, SCAN_S = 60, 6.0          # 一次最多看幾天、花幾秒（Synology 隨選同步：沒網路時一個檔可能卡好幾秒）
+
+
+# 升到幾 K 以上算重新降溫。只有這幾種可以選（v2.184.0）：可以隨便填的話，AI 連線或別的程式一直換門檻重問，就猜得出 log 裡的溫度
+ABOVE = {"8 K（NbSe₂、NbS₂…）": 8.0, "10 K（有 Nb）": 10.0, "20 K（有 NbN、NbTiN）": 20.0}
+
+
+def above_of(choice):
+    """選的門檻 → K；不在清單裡的一律當第一種。"""
+    return ABOVE.get(choice, next(iter(ABOVE.values())))
+
+
+def between(items, pairs=()):
+    """選了好幾張磁場圖：中間有沒有重新降溫 → 幾行字；pairs = [(正電流的 run, 負電流的 run)…]：一對裡面隔了一次降溫的要特別提醒（v2.184.0；使用者 2026-12-28 同意兩次）。只寫有／沒有／看不出來和 run 編號，沒有 log 就什麼都不寫。"""
+    warm = getattr(getattr(items[0], "book", None), "warm", None) if items else None
+    if warm is None or len({it.run_id for it in items}) < 2:
+        return []
+    above = above_of(None)
+    new, blank = warm.starts([it.info for it in items], above)
+    inside = lambda r, a, b: min(a, b) < r <= max(a, b)      # noqa: E731
+    out, other = [], sorted(r for r in new if not any(inside(r, a, b) for a, b in pairs))      # 隔在一對中間的寫在 ⚠ 那一行，不要講兩次
+    if other:
+        out.append(f"run {'、'.join(map(str, other))} 之前重新降溫過（樣品升到 {above:g} K 以上；照冷凍機 log）：卡住的磁通每次降溫會變，前後的磁場中心、正負不一樣，可能是這樣來的")
+    apart = [f"{a} 和 {b}" for a, b in pairs if any(inside(r, a, b) for r in new)]
+    if apart:
+        out.append(f"⚠ 正、負電流不是同一次降溫量的：run {'、'.join(apart[:4])}{'…' if len(apart) > 4 else ''}（中間樣品升到 {above:g} K 以上；照冷凍機 log）。I⁺、I⁻ 的差別可能只是磁通卡的位置不同，不能當成二極體效應；同一次降溫裡補量一張")
+    if blank:
+        some = "、".join(f"{a} 和 {b}" for a, b in blank[:3]) + ("…" if len(blank) > 3 else "")
+        out.append(f"run {some} 中間的冷凍機 log 不完整，看不出來有沒有重新降溫")
+    return out or [f"這 {len({it.run_id for it in items})} 張中間沒有重新降溫（樣品沒有升到 {above:g} K 以上；照冷凍機 log）"]
 
 
 class WarmLog:
@@ -311,4 +340,4 @@ def warmed(root, t0, t1, ch, above):
     if v.size >= 2 and bool(np.any(np.minimum(v[1:], v[:-1]) >= above)):
         return True
     edge = np.concatenate([[t0], t, [t1]])
-    return None if float(np.max(np.diff(edge))) > max(HOLE_S, 0.2 * (t1 - t0)) or (v.size == 0 and t1 - t0 > 600) else False
+    return None if float(np.max(np.diff(edge))) > HOLE_S or (v.size == 0 and t1 - t0 > 600) else False

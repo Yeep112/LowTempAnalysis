@@ -14,6 +14,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core import bulkline as BL
+from ..core import fridgelog as FL
 from ..core import ridge as RD
 from ..core.registry import Drag, P, Result, analysis, sharp
 from ._common import CMAPS, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, load_view, near_T, pre_order, to_float
@@ -589,6 +590,7 @@ def _warm(items, p, progress):
         from .fixed_iv import find
         for r in find([it.info for it in items], book.runs):
             book.load(r.run_id)
+    FL.between(items)                                                       # 冷凍機 log 在背景先看好（v2.184.0）
 
 
 def item_parts(m, p, fs, run=None):
@@ -1058,6 +1060,7 @@ def ic_trace(fig, items, p):
         cards, table, more_tables = got[1:]
         lines += [w for i in full for w in _warn(groups[i])]
     head, mids = center_lines(v0, groups, full, many, flips, want, ss, bu)
+    head = head + FL.between(items, [(g[0]["run"], g[1]["run"]) for g in groups if g[0] is not None and g[1] is not None])
     lines = head + [_axis_note(v0, moved, names, ss, bu, p.get("tr_zero"))] \
         + ([] if p.get("tr_ab") and xlab == "T (K)" and len(groups) >= AB_MIN else size_lines(groups, want[0], p.get("tr_rn"), p.get("tr_gap"), fs, unit)) + lines      # 放最上面，不空行：空行以下的段落會收起來
     if blunt:

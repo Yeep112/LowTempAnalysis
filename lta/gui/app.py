@@ -1568,6 +1568,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         vp.add_pane(prm, stretch=True, minsize=T.px(260))
         self._mid_panes = (data, prm)
         vp.bind("<ButtonRelease-1>", lambda e: self.root.after_idle(self._mid_dragged), add="+")
+        vp.bind("<Configure>", lambda e: self._mid_resized(e) if e.widget is vp else None, add="+")
         self._mid_btns = {}
 
         def big_btn(parent, key):                    # v2.80.0：⇱ 放大（清單或參數用整個中欄）
@@ -2284,6 +2285,47 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         return "break"
 
     LIST_MIN_ROWS = 5
+    LIST_TALL = 840                  # 中欄這麼高才保證 8 列；以前是 640：1366×768、1920×1080 的 125% 時清單佔掉一半以上，參數只剩兩三行（v2.184.0）
+    PARAM_ROOM = 240                 # 參數區盡量看得到這麼高（v2.184.0）
+
+    def _list_cap(self, h):
+        """v2.184.0：清單那一塊最多多高，參數區才看得到 PARAM_ROOM。中欄高 h → 像素。
+        清單至少留 5 列（中欄夠高時 8 列）＋下面那兩排，再不夠就是參數區少一點；很矮的螢幕那兩排先讓開（和以前一樣）。"""
+        data, prm = self._mid_panes
+        fixed = sum(int(w.winfo_reqheight()) for w in prm.winfo_children()
+                    if w.winfo_manager() and w not in (self.param_scroll, self._first_hint, self._step_bar, self.help_lab))      # 只有某些功能才有的那幾列不算，換功能時分隔線才不會跳
+        row_h = int(ttk.Style().lookup("Treeview", "rowheight") or T.px(22))
+        tail = sum(int(w.winfo_reqheight()) + T.px(8) for w in getattr(self, "_list_tail", ()))
+        rows = self.LIST_MIN_ROWS + (3 if h >= T.px(self.LIST_TALL) else 0)
+        least = int(data.winfo_reqheight()) + T.px(2) + row_h * (rows - int(self.tree.cget("height")))
+        if h - fixed - least < T.px(150):
+            least -= tail
+        return max(h - fixed - T.px(self.PARAM_ROOM + 24), least)
+
+    def _mid_resized(self, e):
+        """v2.184.0：中欄的高度變了（最大化、換螢幕）→ 等拖完再重新分清單和參數區的高度。"""
+        h, old = int(e.height), getattr(self, "_mid_h", 0)
+        if abs(h - old) <= T.px(8) or self._dead:
+            return
+        self._mid_h = h
+        if old > 1 and getattr(self, "_mid_fitted", None) is not None:      # 原本的位置跟著比例走，不然放大之後清單還是縮著的
+            self._mid_base = int(min(self._mid_base / old, 0.58) * h)      # 縮小視窗時兩塊各少一樣多，清單佔的比例會越來越大：最多回到預設的 0.58
+        job = getattr(self, "_midh_job", None)
+        if job is not None:
+            self.root.after_cancel(job)
+        self._midh_job = self.root.after(350, self._mid_settled)
+
+    def _mid_settled(self):
+        self._midh_job = None
+        if self._dead:
+            return
+        fitted = getattr(self, "_mid_fitted", None)
+        if not getattr(self, "_mid_manual", False) and not getattr(self, "_mid_focus", None) and not (self.gui_settings.get("panes") or {}).get("mid_own"):
+            pos = int(self._mid_paned.get_sash(0) or 0)
+            if fitted is None:
+                self._mid_base = min(pos, int(0.58 * self._mid_h))
+            self._mid_fitted = pos                                          # 分隔線是跟著視窗動的，不是使用者拖的：照 _mid_base 重新排
+        self._fit_list_soon()
 
     def _ensure_list_rows(self):
         """v2.164.0：螢幕夠高時至少 8 列（以前存過的位置只要不是自己拖的也算；以前關過一次軟體之後這裡就不作用了）。
@@ -2297,7 +2339,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             h = int(vp.winfo_height() or 0)
             pos = int(vp.get_sash(0) or 0)
             row_h = int(ttk.Style().lookup("Treeview", "rowheight") or T.px(22))
-            many = h >= T.px(640)
+            many = h >= T.px(self.LIST_TALL)
             want = tf.winfo_y() + T.px(30) + row_h * (self.LIST_MIN_ROWS + 3 if many else self.LIST_MIN_ROWS) \
                 + (sum(int(w.winfo_reqheight()) + T.px(8) for w in getattr(self, "_list_tail", ())) if many else 0)
             if h > 0 and pos < want:
@@ -2340,6 +2382,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             tail = sum(int(w.winfo_reqheight()) + T.px(8) for w in getattr(self, "_list_tail", ()))
             tight = int(self.param_scroll.winfo_height() or 0) + pos - base < T.px(260)      # 參數區本來就矮（筆電）：先給參數
             want = base if not 0 < n < self.LIST_FIT_MAX else (full - tail if tight or full > base else full)
+            if not (self.gui_settings.get("panes") or {}).get("mid_own"):      # 以前自己拖過的照他的
+                want = min(want, self._list_cap(int(vp.winfo_height() or 0)))
             new = max(min(base, want), T.px(150))
             if abs(new - pos) > 3:
                 vp.set_sash(0, new)
@@ -2435,12 +2479,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                    else self._mid_paned.get_sash(0))          # 放大中：存放大之前的位置
             if getattr(self, "_mid_fitted", None) is not None and mid is not None and abs(mid - self._mid_fitted) <= 3:
                 mid = self._mid_base                          # 筆數少而自動縮矮的：存原本的位置
-            panes = dict(old, main=main, mid=mid)
+            panes = dict(old, mid=mid)
+            if all(v is not None for v in main):          # 左欄一直是圖示、從來沒存過中欄寬度：其他的照樣存（v2.184.0，以前全部都沒存）
+                panes["main"] = main
             if getattr(self, "_mid_manual", False):
                 panes["mid_own"] = True                       # 自己拖過的：以後不自動調
             if self._text_open and not getattr(self, "_focus", None):
                 panes["right"] = self._right_paned.get_sash(0)
-            if all(v is not None for v in panes["main"]) and panes["mid"]:
+            if panes["mid"]:
                 self.gui_settings["panes"] = panes
                 ST.save_settings(self.gui_settings)
         except Exception:

@@ -7500,7 +7500,9 @@ def check_repeat_v2182():
     # 好幾次降溫：同一邊、會變號（結果卡和結論要一樣）
     same = series(8, 2e-5, 100) + series(8, 1.8e-5, 130) + series(8, 2.4e-5, 160)
     r = draw(same, rp_cool="130, 160")
-    assert r.text.startswith("3 次降溫：每次都不是 0，而且同一邊") and dict(r.cards)["是不是 0"].startswith("不是（"), (r.cards, r.text)
+    assert r.text.startswith("3 次降溫：每次都不是 0，而且同一邊") and dict(r.cards)["是不是 0"] == "3 次降溫都不是", (r.cards, r.text)
+    r = draw(same[:32] + series(8, 0.0, 160), rp_cool="130, 160")             # v2.184.0：文字說還不能下結論，卡片不能寫「不是」
+    assert "還不能下結論" in r.text.splitlines()[0] and dict(r.cards)["是不是 0"] == "還不能下結論（3 次裡 2 次不是）", (r.cards, r.text)
     r = draw(same[:16] + series(8, -2e-5, 160), rp_cool="130，160")
     assert "正負號會變 → 像降溫時卡住" in r.text and dict(r.cards)["是不是 0"] == "每次降溫會變號" and not any("殘留磁場" in t for t in r.advice), (r.cards, r.advice)
     r = draw(series(8, 2e-5, 100, "By_0mT, from 8mT") + series(8, -2e-5, 130, "By_0mT, from -8mT"))
@@ -7551,8 +7553,8 @@ def check_cooldown_log_v2183():
     root, rng, t0 = TMP.mkdtemp("lta_cool_"), np.random.default_rng(4), dt.datetime(2026, 1, 5, 8, 0, 0)
 
     def temp(m):
-        """第 m 分鐘的溫度：600～700 分升到 23.917 K；1500 分附近只升到 5.313 K；2000 分一點亂跳。"""
-        return 23.917 if 600 <= m < 700 else 5.313 if 1500 <= m < 1560 else 77.713 if m == 2000 else 1.617
+        """第 m 分鐘的溫度：600～700 分升到 23.917 K；1500 分附近只升到 9.313 K；2000 分一點亂跳。"""
+        return 23.917 if 600 <= m < 700 else 9.313 if 1500 <= m < 1560 else 77.713 if m == 2000 else 1.617
 
     def write(ch, hole=None):
         files = {}
@@ -7579,17 +7581,20 @@ def check_cooldown_log_v2183():
         book = Book([it.info for it in its], None, warm)
         for it in its:
             it.book = book
-        return a.func(Figure(figsize=(7, 8)), its, dict(defaults_for(a, its), **kw))
-    leak = ("23.9", "5.31", "77.7", "1.617", "2026", "01-05", "05-01", "01-06", root)
+        return a.func(Figure(figsize=(7, 8)), its, dict(defaults_for(a, its), **dict(dict(rp_warm=ten), **kw)))
+    eight, ten, twenty = FL.ABOVE
+    leak = ("23.9", "9.31", "77.7", "1.617", "2026", "01-05", "05-01", "01-06", root)
     clean = lambda r: not any(w in " ".join(map(str, (r.text, r.cards, r.export, r.advice, r.hint, [t for t, _f in r.actions]))) for w in leak)      # noqa: E731
     try:
         r = draw(FL.WarmLog(root))
-        assert "run 120 之前升到 8 K 以上過" in r.text and r.text.startswith("2 次降溫：正負號會變") and clean(r), r.text
+        assert "run 120 之前升到 10 K 以上過" in r.text and r.text.startswith("2 次降溫：正負號會變") and clean(r), r.text
         assert [row[2] for row in r.export["repeat_mean"][1]] == [1, 2] and any("填進去" in t for t, _f in r.actions)
         r.actions[0][1](type("App", (), dict(set_params=lambda _s, p, _m: its.append(p)))())
         assert its.pop() == {"rp_cool": "120"}
-        assert "run 120、130 之前升到 5 K 以上過" in draw(FL.WarmLog(root), rp_warm=5.0).text, "5.3 K 那一次：門檻改低就算"
-        assert "沒有升到 30 K 以上，當作同一次降溫" in draw(FL.WarmLog(root), rp_warm=30.0).text
+        assert "run 120、130 之前升到 8 K 以上過" in draw(FL.WarmLog(root), rp_warm=eight).text, "9.3 K 那一次：門檻低就算"
+        assert "run 120 之前升到 20 K 以上過" in draw(FL.WarmLog(root), rp_warm=twenty).text
+        for odd in (30.0, "15 K", "9", 9.2, None):                           # v2.184.0：門檻只有三種。隨便填都行的話，一直換門檻重問就猜得出 log 裡的溫度
+            assert "之前升到 8 K 以上過" in draw(FL.WarmLog(root), rp_warm=odd).text, odd
         r = draw(FL.WarmLog(root), rp_cool="110")                            # 自己填的優先
         assert "冷凍機 log" not in r.text and "第 2 次降溫" in r.text, r.text
         assert "第 2 次降溫" not in draw(FL.WarmLog(root), rp_cool="0").text, "填 0 = 全部同一次"
@@ -7612,6 +7617,67 @@ def check_cooldown_log_v2183():
         FL._CACHE.clear()
         TMP.remove(root)
     return "升到 Tc 以上的找得到、沒升到和亂跳一點的不算、沒有 log 的說看不出來、自己填的優先；log 的內容沒有跟著出去；run 縮成一段 8 種寫法"
+
+
+def check_between_maps_v2184():
+    """v2.184.0（使用者 2026-12-28「比較兩張磁場圖時，標出中間有沒有重新降溫」，同意兩次）：編的 log 和色圖。
+    有重新降溫、沒有、log 不完整、沒有 log 四種；正負隔了一次降溫的要提醒；**log 裡的溫度、時間不能跟著出去**；門檻固定，不能拿來猜溫度。"""
+    import datetime as dt
+    from matplotlib.figure import Figure
+    from .analysis2d import diode as D, ic_trace as T
+    from .core import fridgelog as FL
+    from .core.registry import Book, defaults_for, load_analyses
+    every = [x for lst in load_analyses().values() for x in lst]
+    trace, jde = (next(x for x in every if x.name == n) for n in (T.NAME, D.NAME))
+    root, rng, t0 = TMP.mkdtemp("lta_cool_"), np.random.default_rng(6), dt.datetime(2026, 1, 5, 8, 0, 0)
+
+    def write(hole=None):
+        files = {}
+        for m in range(1500):
+            when = t0 + dt.timedelta(minutes=m)
+            if not (hole and hole[0] <= m < hole[1]):
+                files.setdefault(when.date(), []).append(f"{when:%d-%m-%y},{when:%H:%M:%S},{23.917 if 700 <= m < 760 else 1.617:.6e}\n")
+        for day, rows in files.items():
+            d = f"{day:%y-%m-%d}"
+            os.makedirs(os.path.join(root, d), exist_ok=True)
+            with open(os.path.join(root, d, f"CH9 T {d}.log"), "w", encoding="utf-8") as f:
+                f.writelines(rows)
+        FL._CACHE.clear()
+
+    def maps(starts):
+        """四張：run 10、11 一對，20、21 一對；starts = 各從第幾分鐘開始（每張 90 分鐘）。"""
+        its = [_bulk_map(rng, 2.4, peak=3.3e-4, B0=-0.7e-3 + (4e-3 if neg else -4e-3), dB=7e-3, neg=neg, run=run + neg, span=10e-3, noise=1e-6)[0] for run in (10, 20) for neg in (0, 1)]
+        for it, m in zip(its, starts):
+            it.info.start, it.info.duration_s = f"{t0 + dt.timedelta(minutes=m):%Y-%m-%d %H:%M:%S}", 5400.0
+        return its
+
+    def draw(a, its, warm):
+        book = Book([it.info for it in its], None, warm)
+        for it in its:
+            it.book = book
+        r = a.func(Figure(figsize=(8, 8)), its, defaults_for(a, its))
+        said = " ".join(map(str, (r.text, r.cards, r.export, r.advice, r.hint)))
+        assert not any(w in said for w in ("23.9", "1.617", "2026", "01-05", "05-01", root)), r.text
+        return r.text
+    apart, split, same = (100, 200, 900, 1000), (100, 900, 1000, 1100), (100, 200, 300, 400)
+    try:
+        write()
+        for a in (trace, jde):
+            text = draw(a, maps(apart), FL.WarmLog(root))
+            assert "run 20 之前重新降溫過" in text and "不是同一次降溫量的" not in text, (a.name, text)
+            text = draw(a, maps(split), FL.WarmLog(root))
+            assert text.count("重新降溫過") == 0 and "⚠ 正、負電流不是同一次降溫量的：run 10 和 11（" in text, (a.name, text)
+            text = draw(a, maps(same), FL.WarmLog(root))
+            assert "這 4 張中間沒有重新降溫" in text, (a.name, text)
+            assert "降溫" not in draw(a, maps(apart), None), "沒有 log 就什麼都不寫"
+            assert "降溫" not in draw(a, maps(apart)[:1], FL.WarmLog(root)), "只有一張不寫"
+        assert draw(jde, maps(split), FL.WarmLog(root)).startswith("⚠ 正、負電流不是同一次"), "會當成二極體效應的：放最上面"
+        write(hole=(690, 800))
+        assert "run 11 和 20 中間的冷凍機 log 不完整，看不出來" in draw(trace, maps(apart), FL.WarmLog(root))
+    finally:
+        FL._CACHE.clear()
+        TMP.remove(root)
+    return "兩個頁面：有／沒有／看不出來／沒有 log 都對；正負隔了一次降溫會提醒；log 的溫度、時間沒有跟著出去"
 
 
 def check_tails_v2182():
@@ -15688,6 +15754,35 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     assert _new138 <= app._mid_base, (_new138, app._mid_base)
                 app._mid_manual = True
                 assert app._fit_list() is None, "自己拖過分隔線就不要再自動動"
+                # v2.184.0：run 很多的時候，清單讓到參數區看得到 PARAM_ROOM 為止（自己拖過的不動）
+                app._mid_manual, app._mid_fitted = False, None
+                app._fill_tree()
+                for _j184 in range(12):
+                    app.tree.insert("", "end", iid=f"pad184_{_j184}")
+                _h184, _own184 = app._mid_paned.winfo_height(), dict(app.gui_settings.get("panes") or {})
+                app.gui_settings["panes"] = {k_: v_ for k_, v_ in _own184.items() if k_ != "mid_own"}
+                try:
+                    app._mid_paned.set_sash(0, int(_h184 * 0.7))
+                    root.update()
+                    app._fit_sig = None
+                    _new184 = app._fit_list()
+                    root.update()
+                    assert _new184 <= max(app._list_cap(_h184), T.px(150)) + 3 and _new184 <= app._mid_base, (_new184, app._list_cap(_h184), app._mid_base, _h184)
+                    app._fit_sig = None
+                    assert abs(app._fit_list() - _new184) <= 3, "再排一次要一樣，不能一直動"
+                    app.gui_settings["panes"]["mid_own"] = True
+                    app._mid_fitted, app._fit_sig = None, None
+                    app._mid_paned.set_sash(0, int(_h184 * 0.6))
+                    root.update()
+                    _p184 = app._mid_paned.get_sash(0)
+                    app._fit_list()
+                    assert abs(app._mid_paned.get_sash(0) - _p184) <= 3, "以前自己拖過的照他的"
+                finally:
+                    app.gui_settings["panes"] = _own184
+                    for _j184 in range(12):
+                        if app.tree.exists(f"pad184_{_j184}"):
+                            app.tree.delete(f"pad184_{_j184}")
+                    app._fit_sig = None
             finally:
                 for k_, v_ in _keep138.items():
                     setattr(app, k_, v_)
@@ -20167,6 +20262,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("二極體效應 JDE：ΔI 對磁場、反號／不變號、是不是磁場造成的（已知答案，v2.181）", check_diode_v2181)
     rep.check("重複量 I⁺、I⁻：平均、誤差、是不是 0、每次降溫變不變號（已知答案，v2.182）", check_repeat_v2182)
     rep.check("重複量：照冷凍機 log 分第幾次降溫（log 的內容不外流）、很多筆 run 縮成一段（v2.183）", check_cooldown_log_v2183)
+    rep.check("比較磁場圖：中間有沒有重新降溫（log 的內容不外流；v2.184）", check_between_maps_v2184)
     rep.check("接面和 bulk：外側停在一個值的那一段、JDE 中心附近的斜率（已知答案，v2.182）", check_tails_v2182)
     rep.check("接面和 bulk 的轉變：分開描、哪裡超出 bulk、幾 K 交叉（已知答案，v2.181）", check_bulk_lines_v2181)
     rep.check("量測建議：磁場中心分方向、固定磁場設多少、還缺哪幾張（v2.172.0）", check_next_scan_v2172)

@@ -17,6 +17,7 @@ import numpy as np
 from ..analysis2d import ic_trace as T
 from ..analysis2d._common import _cached, _fingerprint, to_float
 from ..core import measurement as M
+from ..core.fridgelog import ABOVE, above_of
 from ..core import repeat as R
 from ..core.registry import P, Result, analysis, sharp
 from ..core.runfilter import run_span
@@ -24,7 +25,6 @@ from ._common import empty_page
 from .mirror import halves, is_odd
 
 NAME = "重複量 I⁺、I⁻（I⁺ + I⁻ 是不是 0）"
-WARM = 8.0               # 升到幾 K 以上算重新降溫（NbSe₂ 的 Tc 約 7 K）
 LEG = ["往外掃（0 → 最大，切換電流）", "往回掃（最大 → 0，回復電流）"]
 COOL, FIX = "怎麼分組", "手動修正"
 _KINKS = {}
@@ -82,8 +82,7 @@ def splits(items, p):
     warm = getattr(getattr(items[0], "book", None), "warm", None)
     if warm is None:
         return [], "none", []
-    above = to_float(p.get("rp_warm"))
-    new, blank = warm.starts([it.info for it in items], above if above and above > 0 else WARM)
+    new, blank = warm.starts([it.info for it in items], above_of(p.get("rp_warm")))
     return sorted(new), "log", blank
 
 
@@ -91,8 +90,7 @@ def _said_split(starts, how, blank, p):
     """怎麼分的，一行字（不寫 log 裡的溫度、時間）。"""
     if how != "log":
         return []
-    above = to_float(p.get("rp_warm"))
-    above = above if above and above > 0 else WARM
+    above = above_of(p.get("rp_warm"))
     out = [f"照冷凍機 log 分：run {'、'.join(map(str, starts))} 之前升到 {above:g} K 以上過，從那裡開始算新的一次降溫（不對就自己填）" if starts else
            f"照冷凍機 log：這幾筆中間沒有升到 {above:g} K 以上，當作同一次降溫"] if starts or len(blank) == 0 else []
     if blank:
@@ -195,7 +193,7 @@ def _compare(bs, names, auto=False):
             out.append((f"{name_of(cond)}，" if len(by) > 1 else "") + f"{len(some)} 次降溫：" + {
                 "same": "每次都不是 0，而且同一邊 → 不像卡住的磁通（每次降溫卡的位置不同，正負號會變）。剩下要排除的是磁鐵的殘留磁場，它每次也都一樣",
                 "flip": "正負號會變 → 像降溫時卡住的磁通，不是零磁場 JDE",
-                "some": "有的確定不是 0、有的還不夠確定 → 還不能下結論，不夠確定的那幾次多量幾對",
+                "some": f"有的確定不是 0、有的{'還不夠確定' if any(b['stat']['maybe'] for b in some) else '看不出來'} → 還不能下結論，那幾次多量幾對",
                 "none": "都還不夠確定 → 每次降溫多量幾對" if any(b["stat"]["maybe"] for b in some) else "都和 0 分不出來 → 看不出零磁場 JDE"}[k])
     sides = {}
     for b in bs:
@@ -209,6 +207,19 @@ def _compare(bs, names, auto=False):
     if turn != "field" and len({b["cool"] for b in bs}) == 1 and any(b["stat"]["sure"] for b in bs):
         out.append("只有一次降溫：還不能排除卡住的磁通。加熱到 Tc 以上、零磁場再降一次重量，把那幾筆也選起來" + ("" if auto else "，在「新的一次降溫從哪幾筆開始」填第一筆的 run 編號"))
     return out, turn
+
+
+def _card(bs, best):
+    """結果卡「是不是 0」：和文字結論一樣（v2.184.0：以前只看最清楚的那一次，上面寫「不是」、下面寫「還不能下結論」）。best = 卡片上寫平均的那一組。"""
+    enough = [b["stat"] for b in bs if b["stat"]["n"] >= R.LEAST]
+    sure = sum(s["sure"] for s in enough)
+    if len({b["cond"] for b in bs}) == 1 and len(bs) > 1 and len(enough) > 0:      # 同一個條件的好幾次降溫：看全部的
+        if sure == len(bs):
+            return f"{len(bs)} 次降溫都不是"
+        if sure:
+            return f"還不能下結論（{len(bs)} 次裡 {sure} 次不是）"
+        return "像不是，還不確定" if any(s["maybe"] for s in enough) else f"{len(bs)} 次都分不出來"
+    return (f"不是（{best['times']:.1f} 倍誤差）" if best["sure"] else "對數太少" if best["n"] < R.LEAST else "像不是，還不確定" if best["maybe"] else "分不出來")
 
 
 def _cautions(bs, names, reads, fs, unit):
@@ -247,8 +258,8 @@ def _warm(items, p, progress):
     P("rp_cool", "新的一次降溫從哪幾筆開始（run 編號，逗號分開）", "", section=COOL,
       tip="空白 = 照冷凍機 log 自動找（找不到 log 就當作同一次降溫）。自己填：重新降溫後的第一筆，例如 120, 150；填 0 = 全部是同一次。"
           "每一次降溫分開算平均，看正負號每次一不一樣：卡住的磁通每次會變"),
-    P("rp_warm", "升到幾 K 以上算重新降溫（自動找的時候）", WARM, section=COOL, active=lambda p: not str(p.get("rp_cool") or "").strip(), needs="上一格空白（自動找）",
-      tip="要比樣品裡 Tc 最高的那種超導高：NbSe₂ 約 7 K、Nb 約 9 K（用 Nb 電極的改成 10）。看的是樣品 holder 的溫度（CH9）；沒有那個通道就用 🌡 冷凍機 log 視窗選的"),
+    P("rp_warm", "升到幾 K 以上算重新降溫（自動找的時候）", next(iter(ABOVE)), list(ABOVE), section=COOL, active=lambda p: not str(p.get("rp_cool") or "").strip(), needs="上一格空白（自動找）",
+      tip="要比樣品裡 Tc 最高的那種超導高：NbSe₂ 約 7 K、Nb 約 9 K（用 Nb 電極的選 10 K）。看的是樣品 holder 的溫度（CH9）；沒有那個通道就用 🌡 冷凍機 log 視窗選的"),
     P("rp_leg", "比哪一段", LEG[0], LEG, section=COOL, tip="切換電流（往外掃）和回復電流（往回掃）本來就不一樣大，只能同一種比。一筆裡來回掃好幾次的，每一次都算"),
     P("rp_slope", "零磁場附近每 1 mT 差多少（圖上的電流單位）", "", section=COOL,
       tip="磁場掃描的 2D「二極體效應 JDE」文字結果有寫。填了就會把平均換算成「相當於零點偏多少 mT」。這裡選了三個以上的磁場就用這裡擬合的，不用填"),
@@ -362,7 +373,7 @@ def repeat(fig, items, p):
     best = max(bs, key=lambda b: (b["stat"]["n"] >= R.LEAST, b["stat"]["times"]))
     s = best["stat"]
     more = f"（{names[bs.index(best)]}）" if len(bs) > 1 else ""
-    cards = [("I⁺ + I⁻ 平均", _pm(s, fs, unit, True) + more), ("是不是 0", {"cool": "每次降溫會變號", "field": "從兩邊過來會變號"}[turn] if turn else f"不是（{s['times']:.1f} 倍誤差）" if s["sure"] else "對數太少" if s["n"] < R.LEAST else "像不是，還不確定" if s["maybe"] else "分不出來"),
+    cards = [("I⁺ + I⁻ 平均", _pm(s, fs, unit, True) + more), ("是不是 0", {"cool": "每次降溫會變號", "field": "從兩邊過來會變號"}[turn] if turn else _card(bs, s)),
              ("I⁺", _pm(best["p"], fs, unit)), ("I⁻", _pm(best["n"], fs, unit, k=-1.0))]
     u = unit.replace("μ", "u")
     rows = [[n, a["run"], b_["run"], a["ic"] / fs, -b_["ic"] / fs, (a["ic"] - b_["ic"]) / fs] for b, n in zip(bs, names) for a, b_ in b["pairs"]]
