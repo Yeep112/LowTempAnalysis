@@ -266,6 +266,21 @@ def written(info):
     return "、".join(t for t in (_t_text(info), field_text(_name(info)), voltage_text(_name(info))) if t)
 
 
+def run_span(ids, most=4, pieces=4):
+    """很多筆 run 寫成一段（v2.183.0，使用者 2026-12-28）：「run 29, 30」；多於 most 筆：「run 31–78（48 筆）」、跳號的分段「run 31–46、63–78（32 筆）」；
+    斷成太多段（例如只選奇數的）：「run 31–77 裡的 24 筆」。沒有 → ""。"""
+    ids = sorted({int(i) for i in ids or ()})
+    if not ids:
+        return ""
+    if len(ids) <= most:
+        return "run " + ", ".join(map(str, ids))
+    cut = [0, *(k + 1 for k in range(len(ids) - 1) if ids[k + 1] != ids[k] + 1), len(ids)]
+    part = [(ids[a], ids[b - 1]) for a, b in zip(cut, cut[1:])]
+    if len(part) > pieces:
+        return f"run {ids[0]}–{ids[-1]} 裡的 {len(ids)} 筆"
+    return "run " + "、".join(str(a) if a == b else f"{a}–{b}" for a, b in part) + f"（{len(ids)} 筆）"
+
+
 def labels(infos):
     """每一筆的圖例名字：不同的條件＋ run 編號 → {run: "By −0.5 mT (53)"}；沒有不同的（重複量的）→「run 53」。只有一筆 → 描述裡寫的條件都寫。"""
     infos = list(infos)

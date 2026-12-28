@@ -258,3 +258,57 @@ def cooldown_of(start, cds):
         if a <= day <= b:
             return n
     return None
+
+
+# ---------------------------------------------------------------- v2.183.0：兩筆之間樣品有沒有升到 Tc 以上（重複量零磁場時分第幾次降溫）
+SAMPLE = "9"           # 樣品 holder（FSE）的溫度；沒有這個通道就用 🌡 視窗選的那一個
+HOLE_S = 1800.0        # log 每分鐘一筆；空白超過半小時、又佔了中間兩成以上 = 看不出來
+SCAN_DAYS, SCAN_S = 60, 6.0          # 一次最多看幾天、花幾秒（Synology 隨選同步：沒網路時一個檔可能卡好幾秒）
+
+
+class WarmLog:
+    """給分析用的：只回答「哪幾筆之前樣品升到 above 以上過」。溫度、時間不往外給——分析結果會進文字、CSV、AI 連線，log 的內容不要跟著出去
+    （使用者 2026-12-28 同意的範圍：只在這台電腦上讀，不寫進別的地方）。"""
+
+    def __init__(self, root, main=None):
+        self.root, self._main, self._memo, self._ch = root, str(main or DEFAULT_MAIN), {}, None
+
+    def _channel(self):
+        if self._ch is None:
+            self._ch = SAMPLE if SAMPLE in channels(self.root) else self._main
+        return self._ch
+
+    def starts(self, infos, above):
+        """→ (重新降溫後的第一筆…, [(前一筆, 後一筆)…中間沒有 log、看不出來的])。infos：RunInfo，照開始時間排。"""
+        key = (tuple(sorted(i.run_id for i in infos)), float(above))
+        import time
+        now = time.monotonic()
+        hit = self._memo.get(key)
+        if hit is not None and (not hit[1] or now - hit[2] < 60):             # 有看不出來的：可能是還沒同步下來，過一分鐘再看一次
+            return hit[:2]
+        t_end, days = now + SCAN_S, 0
+        seen = sorted(((w[0], w[1], i.run_id) for i in infos for w in [run_window(i)] if w), key=lambda q: (q[0], q[2]))
+        new, blank = [], []
+        for (_a, t0, before), (t1, _b, after) in zip(seen, seen[1:]):
+            gap = t1 - t0
+            if gap <= 120:                                                  # 一分鐘一筆的 log 看不到、也來不及升溫再降溫
+                continue
+            days += gap / 86400
+            got = None if days > SCAN_DAYS or time.monotonic() > t_end else warmed(self.root, t0, t1, self._channel(), above)
+            if got:
+                new.append(after)
+            elif got is None:
+                blank.append((before, after))
+        self._memo[key] = (new, blank, time.monotonic())
+        return new, blank
+
+
+def warmed(root, t0, t1, ch, above):
+    """t0～t1 之間升到 above（K）以上過嗎：True / False；這段時間的 log 不夠 → None。一點突然跳很高的不算（要連續兩點）。"""
+    t, v = series(root, t0, t1, ch)
+    ok = np.isfinite(v)
+    t, v = t[ok], v[ok]
+    if v.size >= 2 and bool(np.any(np.minimum(v[1:], v[:-1]) >= above)):
+        return True
+    edge = np.concatenate([[t0], t, [t1]])
+    return None if float(np.max(np.diff(edge))) > max(HOLE_S, 0.2 * (t1 - t0)) or (v.size == 0 and t1 - t0 > 600) else False

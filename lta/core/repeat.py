@@ -43,12 +43,12 @@ def alternating(plus, minus):
 
 
 def summary(y, step=0.0):
-    """很多次的值 → dict(n, mean, sd, err = 平均的誤差, half = 95 % 範圍的一半, sure = 確定不是 0, times = 平均是誤差的幾倍, lag = 相鄰的相關性, wander = 隔壁幾次會一起偏（誤差已經放大）, drift = 從頭到尾變多少（看得出在變才給，不然 0）)。"""
+    """很多次的值 → dict(n, mean, sd, err = 平均的誤差, half = 95 % 範圍的一半, sure = 確定不是 0（99.7 %）, maybe = 95 % 範圍沒有蓋到 0、但還不到確定, times = 平均是誤差的幾倍, lag = 相鄰的相關性, wander = 隔壁幾次會一起偏（誤差已經放大）, drift = 從頭到尾變多少（看得出在變才給，不然 0）)。"""
     y = np.asarray(y, float)
     y = y[np.isfinite(y)]
     n = len(y)
     if n < 2:
-        return dict(n=n, mean=float(y.mean()) if n else np.nan, sd=np.nan, err=np.nan, half=np.nan, sure=False, times=0.0, lag=0.0, wander=False, drift=0.0)
+        return dict(n=n, mean=float(y.mean()) if n else np.nan, sd=np.nan, err=np.nan, half=np.nan, sure=False, maybe=False, times=0.0, lag=0.0, wander=False, drift=0.0)
     mean, sd, lag, drift, free, wander = float(y.mean()), float(y.std(ddof=1)), 0.0, 0.0, float(n), False
     err = sd / np.sqrt(n)
     if n >= 8 and sd > 0:
@@ -56,7 +56,7 @@ def summary(y, step=0.0):
         lag = float((d[1:] * d[:-1]).sum() / (d * d).sum())
         lag = min(lag + (1 + 4 * lag) / n, 0.9)                             # 次數少的時候算出來的相關性會偏小，補回來
         if lag > 1.0 / np.sqrt(n):
-            free = n * (1 - lag) / (1 + lag)                                # 真正獨立的次數
+            free = max(n * (1 - lag) / (1 + lag), 5.0)                      # 真正獨立的次數；8、10 次算出來的相關性本身就很不準，最多減到 5 次（不然誤差會放大到十幾倍，8 對全部在同一邊也說看不出來）
             err = sd / np.sqrt(free)
             wander = True
     if n >= 6 and sd > 0:
@@ -69,7 +69,9 @@ def summary(y, step=0.0):
     if sd < step:                                                           # 每次都落在同一兩個電流點：平均不會更準
         err = float(np.hypot(err, step / np.sqrt(12)))
     times = abs(mean) / err if err > 0 else (np.inf if mean else 0.0)
-    return dict(n=n, mean=mean, sd=sd, err=err, half=student(max(free, 2.0)) * err, sure=bool(n >= LEAST and times > student(max(free, 2.0), True)), times=float(times), lag=lag, wander=wander, drift=drift)
+    half = student(max(free, 2.0)) * err
+    sure = bool(n >= LEAST and times > student(max(free, 2.0), True))
+    return dict(n=n, mean=mean, sd=sd, err=err, half=half, sure=sure, maybe=bool(n >= LEAST and not sure and abs(mean) > half), times=float(times), lag=lag, wander=wander, drift=drift)
 
 
 def far_off(y, k=8.0):

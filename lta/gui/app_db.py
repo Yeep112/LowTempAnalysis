@@ -28,6 +28,7 @@ from ..core.cache import RunCache
 from ..core import sysinfo
 from ..core import snapshot as SNP
 from ..core.registry import group_params
+from ..core.runfilter import run_span
 from ..batch.runner import TOOL_ROOT
 from ..catalog import find_dbs, db_mtime
 from . import theme as T
@@ -454,7 +455,7 @@ class DbMixin:
         except Exception as e:
             self.status(f"⚠ 選不到 run {rids[0]}：{e}", "error")
             return
-        tag = f"run {rids[0]}" if len(rids) == 1 else f"run {min(rids)}–{max(rids)}（{len(rids)} 筆）"
+        tag = run_span(rids)
         name = req.get("analysis")
         if not name:
             if not bad:

@@ -137,7 +137,8 @@ def sub_line(e):
     parts = []
     runs = e.get("runs") or []
     if runs:
-        parts.append("run " + ", ".join(map(str, runs[:20])) + ("…" if len(runs) > 20 else ""))
+        from ..core.runfilter import run_span
+        parts.append(run_span(runs))
     t = e.get("temps") or []
     if len(t) == 2:
         lo, hi = float(t[0]), float(t[1])
@@ -226,10 +227,11 @@ class BasketWindow:
 
     def refresh(self):
         self.tree.delete(*self.tree.get_children())
+        from ..core.runfilter import run_span
         for k, e in enumerate(load()):
             runs = e.get("runs") or []
             self.tree.insert("", "end", iid=str(k), values=(k + 1, e.get("title", ""),
-                                                             ", ".join(map(str, runs[:6])) + ("…" if len(runs) > 6 else ""),
+                                                             run_span(runs).replace("run ", "", 1),
                                                              e.get("note", "")))
         from .widgets import empty_note
         empty_note(self.tree, "還沒有圖：在主畫面看到要的圖按 Ctrl+B，或按下面的「＋ 加入目前的圖」")

@@ -2814,7 +2814,7 @@ def check_basket_subline():
     assert B.sub_line({"runs": [9], "temps": [1.6, 1.6], "proc": ""}) == "run 9　·　T = 1.6 K　·　沒有平滑、扣背景等處理"
     assert B.sub_line({"runs": [1, 2], "temps": [1.6, 2.8], "proc": "平滑 5 · B − B₀"}) == "run 1, 2　·　T = 1.6–2.8 K　·　處理：平滑 5 · B − B₀"
     assert B.sub_line({"runs": [3], "temps": [], "proc": "原始"}) == "run 3　·　原始資料（沒有處理）"
-    assert B.sub_line({}) == "" and B.sub_line({"runs": list(range(30))}).endswith("…")
+    assert B.sub_line({}) == "" and B.sub_line({"runs": list(range(30))}) == "run 0–29（30 筆）"
     from .analysis2d._common import origin_note
     from .core.registry import Result
     og = B.origins(Result(text="標題\n" + origin_note("B⊥", 2.0, "mT") + "\n" + origin_note("B∥x", -1.5, "mT", " run 58") + "\n其他"))
@@ -7461,6 +7461,12 @@ def check_repeat_v2182():
             x[i] = 0.6 * x[i - 1] + rng.normal()
         return x
     assert np.mean([R.summary(wander(20))["sure"] for _ in range(600)]) < 0.05, "慢慢飄的資料不能一直說不是 0"
+    assert np.mean([R.summary(wander(8))["sure"] for _ in range(600)]) < 0.09
+    one_side = [R.summary(rng.normal(3.0, 1.0, 8)) for _ in range(600)]                                     # v2.183.0：8 對清清楚楚在同一邊，不能因為碰巧看起來有相關就說看不出來
+    assert np.mean([s_["sure"] for s_ in one_side]) > 0.88 and max(s_["half"] / (R.student(8) * s_["sd"] / np.sqrt(8)) for s_ in one_side) < 1.6
+    s = R.summary([3.0, 1.0, 2.6, 0.4, 2.0, 1.2])
+    assert s["maybe"] and not s["sure"] and abs(s["mean"]) > s["half"], s
+    assert all(not (g["maybe"] and g["sure"]) and g["maybe"] == (abs(g["mean"]) > g["half"] and not g["sure"]) for g in (R.summary(rng.normal(0.8, 1, 8)) for _ in range(300)))
     assert np.mean([R.summary(rng.normal(1.6, 1, 12))["sure"] for _ in range(300)]) > 0.7, "真的有差要看得出來"
     s = R.summary([5e-6] * 6, 5e-6)
     assert s["err"] > 1e-6 and not R.summary([0.0] * 6, 5e-6)["sure"], "每次都落在同一格：誤差不能是 0"
@@ -7487,6 +7493,10 @@ def check_repeat_v2182():
     assert abs(tall[0] - tall[1]) < 0.02 * tall[1], "上面兩張縱軸一樣長，跳得多不多才能直接比"
     r = draw(series(12, 0.0))
     assert dict(r.cards)["是不是 0"] == "分不出來" and "以內" in r.text and "→ 不是 0" not in r.text, r.text
+    # 95 % 範圍沒有蓋到 0、但還不到 99.7 %：不能寫「和 0 分不出來」（v2.183.0）
+    bump = [_repeat_iv(rng, 800 + k, [(s, True, 3.2e-4 + s * a_ / 2)]) for k, (s, a_) in enumerate((s, a_) for a_ in (3e-5, 1e-5, 2.6e-5, 4e-6, 2e-5, 1.2e-5) for s in (1, -1))]
+    r = draw(bump)
+    assert dict(r.cards)["是不是 0"] == "像不是，還不確定" and "還不夠確定（95 %" in r.text and "分不出來" not in r.text, (r.cards, r.text)
     # 好幾次降溫：同一邊、會變號（結果卡和結論要一樣）
     same = series(8, 2e-5, 100) + series(8, 1.8e-5, 130) + series(8, 2.4e-5, 160)
     r = draw(same, rp_cool="130, 160")
@@ -7522,6 +7532,86 @@ def check_repeat_v2182():
     one_each = [_repeat_iv(rng, 400 + k, [(s, True, 3e-4)], name=f"By_{b}mT").info for k, (s, b) in enumerate((s, b) for b in range(5) for s in (1, -1))]
     assert "重複量" in RV.reason(a, one_each)
     return "平均、誤差、涵蓋率對；沒有差的不亂說；降溫同一邊／變號、兩邊過來、零點和斜率、排除和拖曳、一筆裡好幾次都對"
+
+
+def check_cooldown_log_v2183():
+    """v2.183.0（使用者 2026-12-28「自動找出新的一次降溫從哪一筆開始……只在你的電腦上讀 log，不傳出去、不寫進別的地方」；「文字結果的標題把很多筆 run 縮成一段」）。
+    編的 log 資料夾：兩筆中間升到 Tc 以上的找得到；沒升到、一點亂跳的不算；沒有 log 的說看不出來；自己填的優先。
+    **log 裡的溫度、時間不能出現在文字、卡片、CSV、參數、按鈕**（這些 AI 連線都讀得到）。"""
+    import datetime as dt
+    from matplotlib.figure import Figure
+    from .analysis1d import repeat as RP
+    from .core import fridgelog as FL
+    from .core.registry import Book, defaults_for, load_analyses
+    from .core.runfilter import run_span
+    for ids, want in (([], ""), ([7], "run 7"), ([9, 7], "run 7, 9"), (range(31, 79), "run 31–78（48 筆）"), ([*range(31, 47), *range(63, 79)], "run 31–46、63–78（32 筆）"),
+                      ([1, 2, 3, 9, 10], "run 1–3、9–10（5 筆）"), (range(31, 79, 2), "run 31–77 裡的 24 筆"), ([5, 5, 6], "run 5, 6")):
+        assert run_span(ids) == want, (run_span(ids), want)
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == RP.NAME)
+    root, rng, t0 = TMP.mkdtemp("lta_cool_"), np.random.default_rng(4), dt.datetime(2026, 1, 5, 8, 0, 0)
+
+    def temp(m):
+        """第 m 分鐘的溫度：600～700 分升到 23.917 K；1500 分附近只升到 5.313 K；2000 分一點亂跳。"""
+        return 23.917 if 600 <= m < 700 else 5.313 if 1500 <= m < 1560 else 77.713 if m == 2000 else 1.617
+
+    def write(ch, hole=None):
+        files = {}
+        for m in range(3400):
+            when = t0 + dt.timedelta(minutes=m)
+            if hole and hole[0] <= m < hole[1]:
+                continue
+            files.setdefault(when.date(), []).append(f"{when:%d-%m-%y},{when:%H:%M:%S},{temp(m):.6e}\n")
+        for day, rows in files.items():
+            d = f"{day:%y-%m-%d}"
+            os.makedirs(os.path.join(root, d), exist_ok=True)
+            with open(os.path.join(root, d, f"CH{ch} T {d}.log"), "w", encoding="utf-8") as f:
+                f.writelines(rows)
+    write("9")
+    its = []
+    for k, start in enumerate((100, 300, 800, 1700, 2100)):                 # 五段，每段 8 筆，一筆 5 分鐘
+        for j in range(8):
+            s = 1 if j % 2 == 0 else -1
+            it = _repeat_iv(rng, 100 + 10 * k + j, [(s, True, 3.2e-4 + s * (1e-5 if k < 2 else -1e-5) + rng.normal(0, 3e-6))])
+            it.info.start, it.info.duration_s = f"{t0 + dt.timedelta(minutes=start + 6 * j):%Y-%m-%d %H:%M:%S}", 300.0
+            its.append(it)
+
+    def draw(warm, **kw):
+        book = Book([it.info for it in its], None, warm)
+        for it in its:
+            it.book = book
+        return a.func(Figure(figsize=(7, 8)), its, dict(defaults_for(a, its), **kw))
+    leak = ("23.9", "5.31", "77.7", "1.617", "2026", "01-05", "05-01", "01-06", root)
+    clean = lambda r: not any(w in " ".join(map(str, (r.text, r.cards, r.export, r.advice, r.hint, [t for t, _f in r.actions]))) for w in leak)      # noqa: E731
+    try:
+        r = draw(FL.WarmLog(root))
+        assert "run 120 之前升到 8 K 以上過" in r.text and r.text.startswith("2 次降溫：正負號會變") and clean(r), r.text
+        assert [row[2] for row in r.export["repeat_mean"][1]] == [1, 2] and any("填進去" in t for t, _f in r.actions)
+        r.actions[0][1](type("App", (), dict(set_params=lambda _s, p, _m: its.append(p)))())
+        assert its.pop() == {"rp_cool": "120"}
+        assert "run 120、130 之前升到 5 K 以上過" in draw(FL.WarmLog(root), rp_warm=5.0).text, "5.3 K 那一次：門檻改低就算"
+        assert "沒有升到 30 K 以上，當作同一次降溫" in draw(FL.WarmLog(root), rp_warm=30.0).text
+        r = draw(FL.WarmLog(root), rp_cool="110")                            # 自己填的優先
+        assert "冷凍機 log" not in r.text and "第 2 次降溫" in r.text, r.text
+        assert "第 2 次降溫" not in draw(FL.WarmLog(root), rp_cool="0").text, "填 0 = 全部同一次"
+        r = draw(None)
+        assert "照冷凍機 log" not in r.text and any("冷凍機 log" in t for t, _f in r.actions) and "第 2 次降溫" not in r.text
+        for d in os.listdir(root):
+            for f in os.listdir(os.path.join(root, d)):
+                os.remove(os.path.join(root, d, f))
+        write("6", hole=(600, 700))                                          # 沒有 CH9：用選的那個通道；升溫那段的 log 不見了
+        FL._CACHE.clear()
+        r = draw(FL.WarmLog(root, "6"))
+        assert "run 117 和 120 中間的 log 不完整" in r.text and "第 2 次降溫" not in r.text and clean(r), r.text
+        old = FL.SCAN_S
+        FL.SCAN_S = -1.0                                                     # 讀得太久（隨選同步、沒網路）：停下來，不要卡住
+        try:
+            assert len(FL.WarmLog(root, "6").starts([it.info for it in its], 8.0)[1]) >= 4
+        finally:
+            FL.SCAN_S = old
+    finally:
+        FL._CACHE.clear()
+        TMP.remove(root)
+    return "升到 Tc 以上的找得到、沒升到和亂跳一點的不算、沒有 log 的說看不出來、自己填的優先；log 的內容沒有跟著出去；run 縮成一段 8 種寫法"
 
 
 def check_tails_v2182():
@@ -16307,6 +16397,18 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             title2 = f"run {info2.run_id} · {name2}"
             assert name1 and name1 != name2 and _sup() == title1, (title1, _sup())
             assert app.run_title("X", [9, 7]) == "run 7, 9 · X" and app.run_title("X", range(3, 9)) == "run 3–8（6 筆） · X"
+            from .core.runfilter import run_span as _rs183                        # v2.183.0：文字結果的標題、圖上面那一行一樣縮成一段
+            assert app._text_last[0].endswith(_rs183([it_.run_id for it_ in app.last_items])), app._text_last[0]
+            from .measure import fridgelog as _mf183
+            assert _mf183.candidates() == [] and app.warm_log() is None, "自我測試不能去讀這台電腦真的冷凍機 log"
+            _keep183 = app.gui_settings.get("fridge_log")
+            _dir183 = os.path.dirname(app.db.path)
+            app.gui_settings["fridge_log"] = {"folder": _dir183, "main": "5"}
+            try:
+                _w183 = app.warm_log()
+                assert _w183.root == _dir183 and _w183._channel() == "5" and app.warm_log() is _w183
+            finally:
+                app.gui_settings.pop("fridge_log", None) if _keep183 is None else app.gui_settings.update(fridge_log=_keep183)
             assert app._default_name().startswith(f"run{info1.run_id}_"), app._default_name()   # v2.94.0：存圖檔名 run 在前面
             from .gui import basket_ui as _BK
             assert _BK.default_pptx_name([{"runs": [12]}, {"runs": [15, 13]}], "20261221") == "LTA_run12_13_15_20261221.pptx"
@@ -20064,6 +20166,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("描 Ic：原始的 V 不亂跳、補 dV/dI、往上往下掃的中心（已知答案）", check_ic_trace_v2171)
     rep.check("二極體效應 JDE：ΔI 對磁場、反號／不變號、是不是磁場造成的（已知答案，v2.181）", check_diode_v2181)
     rep.check("重複量 I⁺、I⁻：平均、誤差、是不是 0、每次降溫變不變號（已知答案，v2.182）", check_repeat_v2182)
+    rep.check("重複量：照冷凍機 log 分第幾次降溫（log 的內容不外流）、很多筆 run 縮成一段（v2.183）", check_cooldown_log_v2183)
     rep.check("接面和 bulk：外側停在一個值的那一段、JDE 中心附近的斜率（已知答案，v2.182）", check_tails_v2182)
     rep.check("接面和 bulk 的轉變：分開描、哪裡超出 bulk、幾 K 交叉（已知答案，v2.181）", check_bulk_lines_v2181)
     rep.check("量測建議：磁場中心分方向、固定磁場設多少、還缺哪幾張（v2.172.0）", check_next_scan_v2172)
@@ -20186,8 +20289,13 @@ def main(gui=True, log=print, only=None, light=False, scale=None):
     old_tg = os.environ.get(_TGM0.ENV)
     os.environ[_TGM0.ENV] = os.path.join(tmp, "appdata", "Yeep", "telegram.json")
     _unguard_data = _TG0.guard_shared_data(sampletags=_ST0, telegram=_TGM0)
+    # v2.183.0：軟體會自己找 SynologyDrive 的冷凍機 log。自我測試在使用者的電腦上跑時不能去讀真的那一份：只認測試自己用環境變數指定的
+    from .measure import fridgelog as _MF0
+    _real_logs = _MF0.candidates
+    _MF0.candidates = lambda: [os.environ[_MF0.ENV]] if os.environ.get(_MF0.ENV) else []
 
     def unguard():
+        _MF0.candidates = _real_logs
         _unguard_recv()
         _unguard_data()
         if old_tg is None:

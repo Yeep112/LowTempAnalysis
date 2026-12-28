@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from . import theme as T
+from ..core.runfilter import run_span
 from .widgets import Tooltip, scroll_dialog
 
 
@@ -96,8 +97,7 @@ class NotesDialog:
             head.pack(fill="x")
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(n.get("t", 0)))
             who = "🤖 AI" + (f"（{n['source']}）" if n.get("source") else "") if ai else "✎ 我"
-            ctx = " · ".join(x for x in (n.get("analysis"), ("run " + ", ".join(map(str, n["runs"][:8])) +
-                                                               ("…" if len(n["runs"]) > 8 else "")) if n.get("runs") else "",
+            ctx = " · ".join(x for x in (n.get("analysis"), run_span(n["runs"]) if n.get("runs") else "",
                                         ("🧪 " + n["pipeline"]) if n.get("pipeline") else "") if x)
             tk.Label(head, text=f"{when}　{who}", bg=bg, fg=T.TEXT, font=T.font(9, "bold")).pack(side="left")
             b = ttk.Button(head, text="刪除", style="Small.TButton", command=lambda i=n["id"]: self._delete(i))

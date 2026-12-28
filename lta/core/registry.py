@@ -576,10 +576,11 @@ def _iac_axis(ax):
 
 
 class Book:
-    """同一個資料庫的其他 run：分析要看沒有選的那幾筆時用（v2.173.0，例如磁場色圖上疊固定磁場量的 IV）。runs：清單（RunInfo）；load(run) → Dataset。"""
+    """同一個資料庫的其他 run：分析要看沒有選的那幾筆時用（v2.173.0，例如磁場色圖上疊固定磁場量的 IV）。runs：清單（RunInfo）；load(run) → Dataset。
+    warm：冷凍機 log（fridgelog.WarmLog，v2.183.0），只回答「哪幾筆之前升到 Tc 以上過」；沒有設定、找不到 = None。"""
 
-    def __init__(self, runs, load):
-        self.runs, self.load = list(runs or ()), load
+    def __init__(self, runs, load, warm=None):
+        self.runs, self.load, self.warm = list(runs or ()), load, warm
 
     def item(self, run, like):
         """那一筆做成 Item：處理步驟和 like（選的那一筆）一樣。"""

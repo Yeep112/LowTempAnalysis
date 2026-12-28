@@ -3040,13 +3040,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     @staticmethod
     def run_title(name, ids):
         """「run 12 · 名稱」；好幾筆同名：「run 7, 8 · 名稱」，超過 4 筆「run 7–15（9 筆）· 名稱」。"""
-        ids = sorted(int(i) for i in ids or ())
-        if not ids:
+        from ..core.runfilter import run_span
+        tag = run_span(ids)
+        if not tag:
             return name
-        if len(ids) <= 4:
-            tag = "run " + ", ".join(map(str, ids))
-        else:
-            tag = f"run {ids[0]}–{ids[-1]}（{len(ids)} 筆）"
         return f"{tag} · {name}" if name else tag
 
     # ---------------------------------------------------------------- 文字標籤改在哪裡：這張圖 / 這個分析的所有圖（使用者 2026-12-15）
@@ -9963,6 +9960,23 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         c = self.gui_settings.get("fridge_log")
         return dict(c) if isinstance(c, dict) else {}
 
+    def warm_log(self):
+        """分析用的冷凍機 log（v2.183.0）：🌡 視窗選的資料夾；沒選過 → 量測那邊本來就會找的位置（SynologyDrive\\02 Data\\Fridge log）。都沒有 → None。"""
+        from ..core import fridgelog as FL
+        cfg = self.fridge_cfg()
+        root = cfg.get("folder")
+        if not root:
+            if "_fridge_auto" not in self.__dict__:
+                from ..measure import fridgelog as MF
+                self._fridge_auto = MF.find_dir()
+            root = self._fridge_auto
+        if not root:
+            return None
+        old = self.__dict__.get("_warm_log")
+        if old is None or old[0] != (root, cfg.get("main")):
+            old = self._warm_log = ((root, cfg.get("main")), FL.WarmLog(root, cfg.get("main")))
+        return old[1]
+
     # ---------------------------------------------------------------- v2.82.0：第幾次降溫（冷凍機 log 的 4K 板）
     def _cooldowns(self):
         """冷凍機 log 判斷的每一次降溫 [(第幾次, 開始日, 結束日)]；沒設定 log 資料夾 → []。背景算，算好才有。"""
@@ -11016,7 +11030,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         # v2.115.0：原始資料模式 = 不做資料處理；v2.160.0：log₁₀ 看功能決定先不做（微分完再取、或不能取）
         steps = LOGO.split(self.current[self.category], self.steps_now(), self._params(per_item=False))[0]
         items = []
-        book = Book(self.all_runs, self._get_ds)         # v2.173.0：分析要看沒有選的那幾筆時用
+        book = Book(self.all_runs, self._get_ds, self.warm_log())         # v2.173.0：分析要看沒有選的那幾筆時用
         self._skipped_empty = skipped = []                # v2.150.0：一次選很多筆，裡面還沒有資料點的（正在量、被中斷）略過，其他的照畫
         for info in infos if n > 1 else ():
             ds = self._get_ds(info.run_id)
@@ -12846,8 +12860,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             elif any(getattr(t, "_b0_align", None) is not None for ax_ in self.fig.axes for t in ax_.texts):
                 h = self._wrap_click(lambda e: None, self.toolbar)       # 沒有切線面板也能點「建議 B₀」
                 self._click_cid = [self.canvas.mpl_connect("button_press_event", h)]
-            ids = ", ".join(str(it.run_id) for it in items)
-            self._set_text(f"{a.icon} {a.title(self.probe)}  ·  run {ids}", self._with_advice(res, items))
+            from ..core.runfilter import run_span
+            self._set_text(f"{a.icon} {a.title(self.probe)}  ·  {run_span([it.run_id for it in items])}", self._with_advice(res, items))
             self._hl_orig = {}
             self._refresh_item_table()
             if getattr(self, "_hl_run", None) is not None and getattr(self, "item_tree", None) is not None \
@@ -12908,7 +12922,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._set_plot_icon(a)
         one_line(self.plot_title, a.title(self.probe))
         ids = [it.run_id for it in items]
-        sub = f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）"
+        from ..core.runfilter import run_span
+        sub = run_span(ids)
         used = []                                          # 用的量測通道（meas_voltage_K2、meas_voltage_Lockin1…）
         for it in items:
             deps = list(getattr(getattr(it, "ds", None), "dependents", None) or [])
@@ -13003,7 +13018,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         title = ""
         try:
             ids = [it.run_id for it in self.last_items]
-            title = f"{self.current[self.category].name}　run " + ", ".join(map(str, ids[:8])) + ("…" if len(ids) > 8 else "")
+            from ..core.runfilter import run_span
+            title = f"{self.current[self.category].name}　{run_span(ids)}"
         except Exception:
             _swallowed()
         txt = {"latex": CT.to_latex, "markdown": CT.to_markdown}.get(fmt, CT.to_tsv)(cards, title)

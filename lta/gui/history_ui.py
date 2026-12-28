@@ -19,6 +19,7 @@ from tkinter import ttk
 import numpy as np
 
 from . import theme as T
+from ..core.runfilter import run_span
 from .widgets import Tooltip
 
 MAX = 40
@@ -203,7 +204,7 @@ def record(app, a, items, params, res):
             schedule_save(app)
             return e
         n = (max((x["id"] for x in lst), default=0) + 1)
-        runs = f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）"
+        runs = run_span(ids)
         diff = "；".join(f"{k}={v}" for k, v in list(changed.items())[:4] if not isinstance(v, dict))
         e = dict(id=n, t=time.time(), analysis=a.name, title=a.title(getattr(app, "probe", None)),
                  category=app.category, runs=ids, runs_text=runs, params=full, changed=changed, steps=steps,
