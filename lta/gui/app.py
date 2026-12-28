@@ -52,7 +52,7 @@ from . import theme as T
 from . import style as ST
 from . import channels_ui
 from . import icons as IC
-from . import kinkmark, nudge, pickbar, postproc, shift_ui, skin, workbar
+from . import kinkmark, nudge, pairbar, pickbar, postproc, shift_ui, skin, workbar
 from .colors import parse_color, mix, rgb_text
 import json
 import math
@@ -1429,14 +1429,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             title = c.get("merged") or a.name
             glyph, lab = rail_label(self.category, title, a.icon)
             opts = dict(mmap[names[0]][2]) if len(names) > 1 else {}
-            feats.append(dict(text=glyph, label=lab, pic=IC.feature(self.category, title), size=12, name=title, on=self.features.selected in names,
+            feats.append(dict(text=glyph, label=lab, group=a.group, pic=IC.feature(self.category, title), size=12, name=title, on=self.features.selected in names,
                               dim=not c.get("enabled", True), cmd=self._rail_pick(names, opts) if opts else lambda n=a.name: self.features.select(n),
                               tip=f"{title}：{'、'.join(opts.get(n, n) for n in names)}\n點一下打開；已經打開時再點一下選別的" if opts else
                               f"{a.title(self.probe)}\n{(a.help or '').split('。')[0]}"))
         if not feats and self._feature_items():             # 換 1D ↔ 2D 換到一半：功能清單還是另一種的，換好會再叫一次
             return
         shape = (T.CARD, T.TEXT, T.px(100), T.font(8), acc["main"], acc["soft"], IC.on(),
-                 tuple((d["text"], d.get("label"), d.get("pic"), d["tip"]) for d in top), tuple((d["name"], d["text"], d["label"], d["pic"], d["tip"]) for d in feats))
+                 tuple((d["text"], d.get("label"), d.get("pic"), d["tip"]) for d in top), tuple((d["name"], d["text"], d["label"], d["pic"], d["tip"], d["group"]) for d in feats))
         pages = self._rail_pages
         page = pages.get(self.category)
         for k, q in pages.items():
@@ -1453,8 +1453,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             sf = ScrollFrame(fr)
             sf.pack(fill="both", expand=True)
             sf.canvas.bind("<Configure>", lambda e: self.root.after_idle(self._rail_see), add="+")      # 剛出現、視窗變高變矮：那時候才知道放得下幾格
-            page["items"], page["scroll"] = {}, sf
+            page["items"], page["scroll"], group = {}, sf, None
             for d in feats:
+                if d["group"] != group:                    # v2.186.0：一長排圖示中間寫「看圖」「找 Ic」「比較」…，和展開的清單同一組
+                    group = d["group"]
+                    tk.Label(sf.body, text=str(group).partition("（")[0], bg=T.CARD, fg=T.FAINT, font=T.font(7, "bold")).pack(fill="x", pady=(T.px(7), T.px(1)))
                 page["items"][d["name"]], look = self._rail_tile(sf.body, d, acc)
                 page["looks"].append(look)
         for look, d in zip(page["looks"], top + feats):
@@ -1817,6 +1820,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._first_hint = tk.Frame(prm, bg=T.SUBTLE, padx=T.px(6), pady=T.px(3))   # v2.68.0：第一次打開某個功能的提示
         self._first_hint_shown = None
         self._step_bar = Flow(prm, bg=T.CARD, gap=T.px(4), pady=T.px(2))   # v2.68.0：有步驟的功能（干涉圖案）的步驟列
+        pairbar.build(self, prm)                         # v2.186.0：好幾個溫度疊在一起比的那幾頁：直接選溫度
         self._step_shown = False
         self._step_btns = []
         self._step_i = {}                               # 功能 → 現在在第幾步（None = 全部）
@@ -2320,7 +2324,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         清單至少留 5 列（中欄夠高時 8 列）＋下面那兩排，再不夠就是參數區少一點；很矮的螢幕那兩排先讓開（和以前一樣）。"""
         data, prm = self._mid_panes
         fixed = sum(int(w.winfo_reqheight()) for w in prm.winfo_children()
-                    if w.winfo_manager() and w not in (self.param_scroll, self._first_hint, self._step_bar, self.help_lab))      # 只有某些功能才有的那幾列不算，換功能時分隔線才不會跳
+                    if w.winfo_manager() and w not in (self.param_scroll, self._first_hint, self._step_bar, self._pair_bar, self.help_lab))      # 只有某些功能才有的那幾列不算，換功能時分隔線才不會跳
         row_h = int(ttk.Style().lookup("Treeview", "rowheight") or T.px(22))
         tail = sum(int(w.winfo_reqheight()) + T.px(8) for w in getattr(self, "_list_tail", ()))
         rows = self.LIST_MIN_ROWS + (3 if h >= T.px(self.LIST_TALL) else 0)
@@ -6761,6 +6765,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         a_ = self.current.get(self.category)
         try:
             self._maybe_first_hint(a_)
+            pairbar.refresh(self)
         except Exception:
             _swallowed()
         dirty = getattr(self, "_filtered_stores", set())
@@ -13013,6 +13018,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             li = any(st.get("key") == "lockin" for st in self.steps_now())
             chan += "（lock-in → 已換成 dV/dI）" if li else "（lock-in 交流振幅 V_ac）"
         self._sub_parts = (ids if self.category == "2D" else [], sub, chan)
+        try:
+            pairbar.refresh(self)                          # 選取換了、子圖收起來了
+        except Exception:
+            _swallowed()
         self._put_sub()
         if self._sub_parts[0]:
             from . import offset_ui as SH

@@ -30,7 +30,7 @@ def field_period(B, Z, volt=True):
     return s, osc_period(np.nanmean(np.asarray(B, float), axis=1), s, ic=s)
 
 
-@analysis("2D", NAME, group="看資料", icon="∿", order=29, multi=False, params=[
+@analysis("2D", NAME, group="看圖", icon="∿", order=29, multi=False, params=[
     P("what", "看什麼", WHAT[0], WHAT,
       tip="沿慢軸：每一個快軸的值（例如每個電流）各自沿慢軸（例如磁場）做 FFT，再平均；磁場 × 電流的圖另外用整條 I–V 算 Fraunhofer 的週期 ΔB；"
           "數值直方圖：整張圖的值的分布"),

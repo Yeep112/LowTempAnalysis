@@ -239,7 +239,7 @@ def _warm(items, p, progress):
     T._warm(items, dict(p, tr_iv=False), progress)
 
 
-@analysis("2D", NAME, group="超導 × 磁場", icon="►", order=100.8, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
+@analysis("2D", NAME, group="比較（正負、溫度）", icon="►", order=120, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
     P("jde_at", "要讀的磁場（逗號分開；空白 = 自動）", "", section="ΔI", tip="照圖上磁場軸的單位，例如 -5, -2, 0, 2, 5。這幾個磁場的 I⁺、I⁻、ΔI = I⁺ − I⁻、I⁺ + I⁻ 列成一張表，圖上畫菱形"),
     P("jde_zero", "真正的零磁場（空白 = 自動找中心）", "", section="ΔI",
       tip="知道殘留磁場是多少就填（圖上的單位）。自動 = 正負反過來疊得最合的中心，那是假設正負對稱找出來的，會看不到零磁場也有的二極體效應"),
@@ -404,6 +404,11 @@ def diode(fig, items, p):
     rows = [[tagged[i], got[i]["B"][j] / ss, num(got[i]["p"][j] / fs), num(-got[i]["n"][j] / fs), num(got[i]["w"][j] / fs), num(got[i]["d"][j] / fs), num(got[i]["eta"][j]), num(got[i]["odd"][j] / fs), num(got[i]["even"][j] / fs)]
             for i in ok for j in range(len(got[i]["B"]))]
     picked = [[tagged[i], b, num(w[0] / fs), num(-w[1] / fs), num((w[0] + w[1]) / fs), num(w[2] / fs), num(w[3])] for i in ok for b, w in zip(at, read_at(got[i], [x * ss for x in at]))]
+    export = {"dI_vs_B": (["set", *names_, f"I+ + I- odd ({unasc})", f"I+ + I- even ({unasc})"], rows), "dI_at_fields": (["set", *names_], picked)}
+    if many:                                                                # 一個溫度三欄（磁場、ΔI、I⁺ + I⁻）：直接貼進 Origin 就是一個溫度一條（v2.186.0）
+        cols3 = [(got[i]["B"] / ss, got[i]["w"] / fs, got[i]["d"] / fs) for i in ok]
+        export = {"dI_by_set": ([h for i in ok for h in (f"B ({bu}) {tagged[i]}", f"dI = I+ - I- ({unasc}) {tagged[i]}", f"I+ + I- ({unasc}) {tagged[i]}")],
+                                [[num(c[j]) if j < len(c) else "" for tri in cols3 for c in tri] for j in range(max(len(tri[0]) for tri in cols3))]), **export}
     advice = []
     if any(verdict(got[i]) in ("field", "both") for i in ok):
         c = q["c"] / ss
@@ -411,7 +416,7 @@ def diode(fig, items, p):
         if not many:
             advice.append("再量兩三個溫度一起選起來：看兩個圓頂的距離跟不跟著 Ic 變小（跟著變 = 電流自己的磁場）")
         advice.append("換一組電流接點（從另一邊進電流）：電流分布不均勻造成的，圖案會跟著變")
-    return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export={"dI_vs_B": (["set", *names_, f"I+ + I- odd ({unasc})", f"I+ + I- even ({unasc})"], rows), "dI_at_fields": (["set", *names_], picked)},
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export,
                   pick=dict(ax=ax, axes=[ax], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=[("看描得對不對", lambda app: app.features.select(T.NAME))] + ([] if many else [("每個溫度都疊上來", T.stay(T.open_all))]),
                   hint="描錯的點：在上面那張圖上下拖到對的位置、點一下 = 排除（紅 ×）。要讀特定的磁場：參數區「要讀的磁場」")

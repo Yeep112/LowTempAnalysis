@@ -83,7 +83,7 @@ def _levels(text):
     return out[:4]
 
 
-@analysis("2D", NAME, group="超導 × 磁場", icon="⇋", order=101, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), params=[
+@analysis("2D", NAME, group="比較（正負、溫度）", icon="⇋", order=121, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), params=[
     P("left", "左邊畫", LEFT[0], LEFT, tip="差：最容易看出哪個磁場、哪個電流兩邊不一樣；接成一張：和一次掃 −I ~ +I 的圖一樣"),
     *ic_find_params(IC_METHODS[0], edge=False, tip_bg="兩半用同一個門檻。"),
     P("steps_mV", "後面的台階也比：電壓（mV，逗號分開；空白 = 不比）", "",

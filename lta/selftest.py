@@ -7885,6 +7885,79 @@ def check_tails_v2182():
     return f"側峰不會說成平的；平的 60 張找到 {count[('平', 2)]} 張、數字對；歪的只說可能；JDE 頁的斜率對"
 
 
+def check_pairbar_v2186():
+    """v2.186.0（使用者 2026-12-28「一個溫度會有兩個 2D 磁場量測圖，可以得到一條 1D 曲線，數個溫度可以得到數條，並且畫出 ΔI 與磁場關係圖」）：
+    「溫度」那一列列哪幾對、點下去選哪幾筆；一個溫度三欄的匯出和真的 ΔI 一樣。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import diode as D
+    from .core.registry import defaults_for, load_analyses
+    from .gui import pairbar as PB
+
+    def info(run, t, side, top=6e-4, span=10e-3):
+        r = {"y_field": (-span, span, (-span, span)), "appl_current": (min(0.0, side * top), max(0.0, side * top))}
+        return type("I", (), dict(exp_name="IV vs By_I+_1, V+_2, V-_3, I-_4", run_id=run, T_K=t, ranges=r, is_2d=True, condition="field"))()
+    runs = [info(10, 1.6, 1, 8e-4), info(11, 1.6, -1, 8e-4), info(12, 2.0, 1), info(13, 2.0, -1), info(14, 2.4, 1), info(15, 2.4, -1), info(16, 2.4, 1), info(17, 2.4, -1), info(18, 3.0, 1, span=1e-3)]
+
+    class App:
+        all_runs, category, said, picked = runs, "2D", [], ()
+        current = {"2D": type("A", (), {"name": D.NAME})}
+
+        def _selected_infos(self):
+            return [r for r in runs if r.run_id in self.picked]
+
+        def select_run_ids(self, ids):
+            self.picked = tuple(ids)
+
+        def status(self, text, *_a):
+            self.said.append(text)
+    app = App()
+    assert PB.sets(app) == [], "什麼都沒選"
+    app.picked = (14, 15)
+    assert PB.sets(app) == [(1.6, (10, 11), ""), (2.0, (12, 13), ""), (2.4, (14, 15), "on")], PB.sets(app)      # 最大電流不一樣的溫度也算
+    PB.toggle(app, *PB.sets(app)[0])
+    assert app.picked == (10, 11, 14, 15)
+    PB.pick_all(app)
+    assert app.picked == tuple(range(10, 16)) and all(s == "on" for _t, _i, s in PB.sets(app))
+    PB.toggle(app, *PB.sets(app)[1])
+    assert app.picked == (10, 11, 14, 15)
+    app.picked = (10, 11, 16, 17)                                           # 自己在清單選了同一個溫度的另一對：不能又疊一對上去
+    assert PB.sets(app)[2] == (2.4, (16, 17), "on"), PB.sets(app)
+    app.picked = (12,)
+    assert PB.sets(app)[1] == (2.0, (12, 13), "half")
+    PB.toggle(app, *PB.sets(app)[1])
+    assert app.picked == (12, 13)
+    PB.toggle(app, *PB.sets(app)[1])
+    assert app.picked == (12, 13) and "至少留一個" in app.said[-1], "最後一個拿不掉"
+    app.picked = (12, 13, 18)                                               # 範圍不一樣、軟體不會配的，自己選了也列出來
+    assert PB.sets(app)[-1] == (3.0, (18,), "on"), PB.sets(app)
+    PB.toggle(app, *PB.sets(app)[-1])
+    assert app.picked == (12, 13)
+    # 匯出：一個溫度三欄，和真的 ΔI、I⁺ + I⁻ 比；磁場點數不一樣的，短的那幾欄下面空白
+    a = next(x for lst in load_analyses().values() for x in lst if x.name == D.NAME)
+    rng, its, true = np.random.default_rng(4), [], []
+    for t, pk, run, nB in ((1.6, 5.5e-4, 10, 121), (2.4, 3.3e-4, 20, 101)):
+        two = [_bulk_map(rng, t, nB=nB, peak=pk, B0=(4e-3 if neg else -4e-3), dB=7e-3, neg=neg, run=run + neg, span=10e-3, bulk=(9e-4,)) for neg in (False, True)]
+        its += [q[0] for q in two]
+        true.append((two[0][1], two[1][1]))
+    r = a.func(Figure(figsize=(8, 8)), its, defaults_for(a, its))
+    assert list(r.export)[0] == "dI_by_set", list(r.export)
+    head, rows = r.export["dI_by_set"]
+    assert len(head) == 6 and len(rows) == 121 and all(h.isascii() for h in head) and "1.6 K" in head[0] and "2.4 K" in head[3] and "20" in head[3], head
+    for k, (ip, im) in enumerate(true):
+        n = len(ip)
+        col = lambda c: np.array([np.nan if x[3 * k + c] == "" else x[3 * k + c] for x in rows[:n]], float)      # noqa: B023, E731
+        assert np.allclose(col(0), np.linspace(-10, 10, n)) and all(x[3 * k] == "" for x in rows[n:])
+        assert np.mean(np.abs(col(1) - (ip + im) * 1e6) <= 15) > 0.95 and np.mean(np.abs(col(2) - (ip - im) * 1e6) <= 15) > 0.95, k
+    one = a.func(Figure(figsize=(8, 8)), its[:2], defaults_for(a, its[:2]))
+    assert "dI_by_set" not in one.export
+    # 分組：照「要做什麼」，每一組的東西都在
+    groups = {}
+    for x in load_analyses()["2D"]:
+        groups.setdefault(x.group.partition("（")[0], []).append(x.name)
+    assert D.NAME in groups["比較"] and len(groups["找 Ic"]) == 3 and "超導 × 磁場" not in groups, groups
+    return "三個溫度：疊上去、拿掉、自己選的那一對、只選一張補另一張；一個溫度三欄和真的 ΔI 一樣；分組照要做什麼"
+
+
 def check_diode_v2181():
     """v2.181.0（使用者 2026-12-28「單純提取出 I>0 以及 I<0 描點畫出 Ic 與 B 的關係圖…根據特定磁場找出 ΔI = I⁺ − I⁻…我懷疑這個樣品有 JDE」）。已知答案：
     ΔI、對稱中心、反號和不變號的部分、兩邊最大值差多少、圓頂距離跟不跟著 Ic；磁場造成的和零磁場也有的要分得出來。"""
@@ -11538,8 +11611,8 @@ def check_organize():
     from matplotlib.figure import Figure
     short_name = FL.short
     load_analyses(plugins=False)
-    want = {"1D": ["看資料", "前處理", "超導 × 溫度", "元件（2 點）", "霍爾 × 量子振盪"],
-            "2D": ["看資料", "切線", "超導 × 磁場", "閘極"]}
+    want = {"1D": ["看圖", "前處理", "超導 × 溫度", "元件（2 點）", "霍爾 × 量子振盪"],
+            "2D": ["看圖", "找 Ic（圖 → 一條線）", "比較（正負、溫度）", "算物理量（週期、電流分布）", "閘極"]}      # v2.186.0：照「要做什麼」分
     for cat, groups in want.items():
         seen = []
         for a in ANALYSES[cat]:
@@ -11718,7 +11791,7 @@ def check_ic_edges(db_path):
     its = [_It(60, 20, 15, 35e-9), _It(61, 0, 15, 25e-9), _It(62, -20, 0, 15e-9)]
     a_e = next(x for x in ANALYSES["2D"] if x.func is E.ic_edges)
     a_o = next(x for x in ANALYSES["2D"] if x.func is O.ic_overlay)
-    assert a_e.group == a_o.group == E.GROUP
+    assert a_e.group == E.GROUP and "週期" in E.GROUP and a_o.group.startswith("比較"), "v2.186.0：描邊界在「算物理量」、疊圖在「比較」"
     fig = Figure()
     res = E.ic_edges(fig, its[:1], dict(defaults_for(a_e)))
     head, rows = res.export["ic_edges"]
@@ -15912,6 +15985,54 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             if _sel185:
                 app.select_run_ids(_sel185)
                 root.update()
+            _lap("JDE 頁直接選溫度、只看 ΔI；圖示列的小標題")
+            from .analysis2d import diode as _JD186
+            from .gui import pairbar as _PB186
+            _was186 = (app.category, app.current[app.category].name, [int(i_) for i_ in app.tree.selection()])
+            _keep186 = dict(app._view.get("panels_hidden") or {})
+
+            def _done186(ok_):
+                end_ = time.time() + 40
+                while time.time() < end_ and not (app._plot_job is None and app._compute_job is None and app._plotted_ids() and ok_()):
+                    root.update()
+                    app._poll_queue()
+                    time.sleep(0.01)
+                for _k in range(5):
+                    root.update()
+                    app._poll_queue()
+            app.select_run_ids([9])
+            app.features.select(_JD186.NAME)
+            _done186(lambda: app._text_last[0].find("JDE") >= 0)
+            _sets186 = _PB186.sets(app)
+            assert len(_sets186) >= 2 and app._pair_bar.winfo_ismapped() and [s_ for _t, i_, s_ in _sets186 if i_ == (9,)] == ["on"], _sets186
+            _other186 = next(i_ for _t, i_, s_ in _sets186 if s_ == "")
+            app._pair_chips[_other186].event_generate("<Button-1>")
+            _done186(lambda: len(app.last_items) == 1 + len(_other186))
+            assert {it_.run_id for it_ in app.last_items} == {9, *_other186} and app.current["2D"].name == _JD186.NAME, "點溫度：疊上去，留在同一頁"
+            assert "dI_by_set" in app.result.export and len(app.result.export["dI_by_set"][0]) == 6, "一個溫度三欄"
+            app._pair_views[1].event_generate("<Button-1>")
+            _done186(lambda: _PB186.view(app) == 1)
+            _vis186 = [ax_ for ax_ in app._primary_axes()]
+            assert len(_vis186) == 1 and "ΔI" in _vis186[0].get_ylabel() and len([ln_ for ln_ in _vis186[0].get_lines() if not ln_.get_label().startswith("_")]) == 2, "只看 ΔI：一個溫度一條"
+            app._pair_views[None].event_generate("<Button-1>")
+            _done186(lambda: _PB186.view(app) is None)
+            app._pair_chips[_other186].event_generate("<Button-1>")
+            _done186(lambda: len(app.last_items) == 1)
+            app._pair_chips[(9,)].event_generate("<Button-1>")                      # 最後一個拿不掉
+            _done186(lambda: True)
+            assert [int(i_) for i_ in app.tree.selection()] == [9]
+            app._view["panels_hidden"] = _keep186
+            _rail186 = app._left_rail
+            app._set_left_rail(True)
+            root.update()
+            _caps186 = [w_.cget("text") for w_ in app._rail_pages["2D"]["scroll"].body.winfo_children() if isinstance(w_, tk.Label)]
+            assert _caps186[:3] == ["看圖", "找 Ic", "比較"], _caps186
+            app._set_left_rail(_rail186)
+            app.features.select(_was186[1]) if _was186[0] == "2D" else None
+            if _was186[2]:
+                app.select_run_ids(_was186[2])
+            _done186(lambda: True)
+            assert not (app.category == "1D" and app._pair_bar.winfo_ismapped()), "別的頁面沒有這一列"
             _lap("run 很少時清單縮矮、文字寬度的快取")
             from .gui.widgets import text_width as _tw138
             assert _tw138(app.plot_title.cget("font"), "測試 abc") == _tw138(app.plot_title.cget("font"), "測試 abc") > 0
@@ -20445,6 +20566,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("重複量 I⁺、I⁻：平均、誤差、是不是 0、每次降溫變不變號（已知答案，v2.182）", check_repeat_v2182)
     rep.check("重複量：照冷凍機 log 分第幾次降溫（log 的內容不外流）、很多筆 run 縮成一段（v2.183）", check_cooldown_log_v2183)
     rep.check("比較磁場圖：中間有沒有重新降溫（log 的內容不外流；v2.184）", check_between_maps_v2184)
+    rep.check("好幾個溫度的 ΔI：直接選溫度、一個溫度三欄（已知答案；v2.186）", check_pairbar_v2186)
     rep.check("每張 2D 磁場圖的偏移：正負反過來疊、和以前的比、範圍太小不給數字（已知答案；v2.185）", check_field_shift_v2185)
     rep.check("圖上的字：量測電腦（舊 matplotlib、正黑體）沒有變成方框的（I⁺、I⁻；v2.185）", check_figure_glyphs_v2185)
     rep.check("接面和 bulk：外側停在一個值的那一段、JDE 中心附近的斜率（已知答案，v2.182）", check_tails_v2182)

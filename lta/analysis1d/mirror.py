@@ -155,7 +155,7 @@ def _start(q):
     return float(np.median(q["y"][:n])) if q["x"][0] <= 0.05 * q["x"][-1] else None
 
 
-@analysis("1D", NAME, group="看資料", icon="⇋", order=39, params=[
+@analysis("1D", NAME, group="看圖", icon="⇋", order=39, params=[
     P("legs", "比哪一段", LEGS[0], LEGS, tip="往外掃（0 → 最大）量到的是切換電流，往回掃的是回復電流，本來就不一樣大：兩邊要用同一種才能比"),
     P("flip", "翻過來的時候", FLIP[0], FLIP, tip="V 對 I 是奇函數：X、Y 都變號；dV/dI、電阻是偶函數：只有 X 變號。自動看兩邊最外面的正負號"),
     P("zero", "兩條都從 0 開始（減掉 I = 0 的電壓）", False, tag="從 0 開始",

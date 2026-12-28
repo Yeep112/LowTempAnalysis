@@ -138,7 +138,7 @@ def dc_at(ds, dc, I):
     return np.interp(I, Id[ok][o], Vd[ok][o], left=np.nan, right=np.nan)
 
 
-@analysis("1D", NAME, group="看資料", icon="〰", order=35, modes=("current_bias",), requires=_requires, params=[
+@analysis("1D", NAME, group="看圖", icon="〰", order=35, modes=("current_bias",), requires=_requires, params=[
     P("panels", "畫哪幾張", PANELS[0], PANELS, tip="上下排、共用橫軸：直流 V–I、dV/dI（lock-in ÷ 交流激發）、相位"),
     P("lk_x", "橫軸", XAXES[0], XAXES,
       tip="V = 每一點的 dV/dI 對到同一點量到的直流電壓（K2）：看 MAR、能隙用；超導段會擠在 V = 0"),

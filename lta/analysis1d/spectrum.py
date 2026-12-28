@@ -106,7 +106,7 @@ def _unit_of(label):
     return label.rsplit("(", 1)[-1].rstrip(")") if "(" in label else ""
 
 
-@analysis("1D", FFT_NAME, group="看資料", icon="∿", order=36, params=[
+@analysis("1D", FFT_NAME, group="看圖", icon="∿", order=36, params=[
     P("detrend", "先減掉", DETRENDS[0], DETRENDS,
       tip="減直線（預設）：斜的背景不會變成很大的低頻；減平滑背景：只留快的振盪（看週期很小的那種）"),
     P("window", "窗函數", WINDOWS[0], WINDOWS, tip="Hann：邊緣不連續造成的假頻率比較小（一般都用這個）"),
@@ -196,7 +196,7 @@ def fft_spectrum(fig, items, p):
                   hint="虛線 = 最高的峰；週期 = 1 / 頻率。最左邊很大的是背景的趨勢：「先減掉」換成減平滑背景試試")
 
 
-@analysis("1D", HIST_NAME, group="看資料", icon="▥", order=37, params=[
+@analysis("1D", HIST_NAME, group="看圖", icon="▥", order=37, params=[
     P("what", "看什麼", HIST_WHAT[0], HIST_WHAT,
       tip="殘差（預設）= 量測值減掉平滑後的曲線 = 雜訊；量測值 = 數值本身的分布；相鄰點的差 = 跳點最明顯"),
     P("smooth", "平滑點數（殘差用）", 21, active=lambda p: "殘差" in str(p.get("what")), needs="看什麼選殘差"),

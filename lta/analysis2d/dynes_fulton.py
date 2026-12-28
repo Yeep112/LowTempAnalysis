@@ -214,7 +214,7 @@ def _edge_params():
     return edge_params(active=lambda p: p.get("ic_method") == IC_EDGE_M, needs="切換電流選「描邊」") + _trace_params()
 
 
-@analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="超導 × 磁場", icon="∫", order=105, multi=False,
+@analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="算物理量（週期、電流分布）", icon="∫", order=141, multi=False,
           needs_sc="Ic、J(x)", modes=("current_bias",), conditions=("field",), params=[
     *ic_find_params(IC_METHODS[0], thr_old=("df_thr",)),
     *_edge_params(),

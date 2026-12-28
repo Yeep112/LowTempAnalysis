@@ -430,7 +430,7 @@ def _warm(items, p, progress):
         parts_2d([it], p)
 
 
-@analysis("2D", NAME, group="超導 × 磁場", icon="⊓", order=100.7, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
+@analysis("2D", NAME, group="找 Ic（圖 → 一條線）", icon="⊓", order=100.7, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
     *_own(),
     P("cmap", "色盤", "hot", CMAPS, section="畫法"),
 ], help="把隨磁場變的切換電流（接面，圓點）和不隨磁場動的轉變（bulk，方塊，可以有好幾條）一起描出來。"

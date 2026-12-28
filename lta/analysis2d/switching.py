@@ -52,7 +52,7 @@ def _warm(items, p, progress):
         warm(items, dict(p, tr_iv=False), progress)
 
 
-@analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="超導 × 磁場", icon="↯", order=100, multi=True, compute=_warm,
+@analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="找 Ic（圖 → 一條線）", icon="↯", order=100, multi=True, compute=_warm,
           needs_sc="Ic", modes=("current_bias",), conditions=("field",), family="switching", params=sections({
               "fraun": FRAUN_SECTION, "fit_on": FRAUN_SECTION,
               "W_um": FRAUN_SECTION, "L_um": FRAUN_SECTION, "lo": FRAUN_SECTION, "hi": FRAUN_SECTION}, [

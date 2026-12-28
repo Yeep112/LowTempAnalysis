@@ -99,7 +99,7 @@ def hysteresis(x, y, k=5.0):
                 fwd=(xf, yf), back=(xb, yb))
 
 
-@analysis("1D", NAME, group="看資料", icon="⇄", order=38, params=[
+@analysis("1D", NAME, group="看圖", icon="⇄", order=38, params=[
     P("k", "門檻（雜訊的幾倍）", 5.0, tip="去程和回程差超過「雜訊 × 這個倍數」的地方才算遲滯"),
 ], help="同一筆裡來回掃的：去程、回程各一條，下面畫兩條的差；標出差很大的範圍（遲滯）和寬度。"
         "例如超導 IV 的切換電流和回復電流、閘極的遲滯、磁滯。")

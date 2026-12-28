@@ -7,7 +7,7 @@
   · 圖例自動從實驗名稱抓閘極設定（BG_26=20V, TG_10=15V → BG=20V, TG=15V）
   · 可以每筆以自己的 B₀（Ic 最大處）為中心、只看一段磁場（Shift + 拖曳）
   · 可以每筆做 Fraunhofer sinc 擬合，列出 ΔB、Ic₀、有效面積對每一筆的變化
-  · v2.64.0（使用者 2026-12-16）：搬到「干涉圖案（Ic 邊界）」那一組（v2.67.0 起分組叫「超導 × 磁場」）；切換電流可以用「描邊」（和「描出 Ic 邊界」同一套：
+  · v2.64.0（使用者 2026-12-16）：搬到「干涉圖案（Ic 邊界）」那一組（v2.186.0 起在「比較（正負、溫度）」）；切換電流可以用「描邊」（和「描出 Ic 邊界」同一套：
     往兩邊追、不超導的尾巴不畫、拿掉突出的點）；可以畫振盪（Ic − 包絡）或 Ic ÷ 包絡；標籤可以寫 (V_BG, V_TG)、寫在曲線旁邊
 """
 import re
@@ -152,7 +152,7 @@ def _edge_params():
     return edge_params(active=lambda p: p.get("ic_method") == EDGE_M, needs="切換電流選「描邊」") + _trace_params()
 
 
-@analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="超導 × 磁場", icon="≋", order=103, multi=True,
+@analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="比較（正負、溫度）", icon="≋", order=122, multi=True,
           needs_sc="Ic", modes=("current_bias",), conditions=("field",), params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION,
                "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
                "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION,

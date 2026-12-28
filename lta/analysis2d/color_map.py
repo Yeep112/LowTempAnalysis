@@ -69,7 +69,7 @@ def _stack(p):
     return dict(step=float(p.get("offset") or 0.0), auto=bool(p.get("stack_auto")), manual=p.get("curve_offsets", ""))
 
 
-GROUP = "看資料"
+GROUP = "看圖"
 
 
 def _trace_action(v):

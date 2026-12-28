@@ -345,7 +345,7 @@ PARAMS = [
 ]
 
 
-@analysis("1D", NAME, group="看資料", icon="∂", order=20, item_defaults=_offset_defaults, params=[
+@analysis("1D", NAME, group="看圖", icon="∂", order=20, item_defaults=_offset_defaults, params=[
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),
     *DERIV_PARAMS,
