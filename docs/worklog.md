@@ -28,6 +28,8 @@
   `repair` 的平滑多記 `keep: 1`；以前存的沒有 → 照以前的 `_savgol`。`postproc.smooth` 5 點移動平均 → 11 點留住跳變。
 - **尖刺**（7）：`edgesmooth.despike`，只有 `pipeline.meter_reading`（電表直接量的 V、I）才用。**看弱的結構**（8）：`clim_ui.show_weak`、`SignedPower`（紅藍的 0 留在中間）；依分析存在 `_view["weak"]`。
 - **簡報籃**（9、10）：`basket_ui.add_board`（`src` 記哪一張，再按一次換圖）、`replace`；論文圖那一頁記 `paper`（樣式），換圖時照同一組重畫。滿 60 頁時不擠掉舊的，說還有幾張放不下。
+- 第一次推，雲端四台後半沒過（都是真的問題，本機沒抓到）：① Mac：同一秒裡加進簡報籃又換圖，新舊圖檔同名，舊的被蓋掉、復原回不來 → `_new_name` 避開還在的檔名，測試固定在同一秒；
+  ② Windows 的字比較寬：色階視窗的按鈕多一個就換行，把上面的內容擠掉一塊（Python 3.9 那台在同一個地方直接結束，沒有印原因）→ 按鈕的字縮短，不換行。
 - 測試：`_gui_enter_v2204`、`check_same_ic_v2204`、`check_tc_excess_v2204`、`check_sharper_v2204`、`_gui_weak_v2204`、`_gui_basket_v2204`。全部用編的資料；影片裡的東西沒有放進來。沒有涉及隱私的改動。
 
 

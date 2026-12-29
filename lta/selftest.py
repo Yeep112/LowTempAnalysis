@@ -10070,6 +10070,7 @@ def _gui_basket_v2202(app, root, runs, wait):
 def _gui_basket_v2204(app, root, runs, wait):
     """v2.204.0：一頁換成現在的圖（標題、備註、順序留著，可以復原；論文圖照同一組樣式）；論文圖板一次全部加進簡報籃、再按一次只換圖。"""
     import json as _json
+    from types import SimpleNamespace
     from PIL import Image
     from .gui import basket_ui as BK, library_ui as LB, paper_ui as PU
     home, tmp, most = PU._file, TMP.mkdtemp("lta_basket3_"), BK.MAX_ITEMS
@@ -10079,7 +10080,8 @@ def _gui_basket_v2204(app, root, runs, wait):
         with Image.open(os.path.join(BK.folder(), e["png"])) as im:
             return np.asarray(im.convert("L"), int).copy(), im.size
     P = w = L = None
-    made = []
+    made, clock = [], BK.time
+    BK.time = SimpleNamespace(strftime=lambda *_a: "20260101_000000", time=time.time)      # 都在同一秒：檔名也不能一樣（v2.204.0 雲端的 Mac 抓到的）
     try:
         BK.clear()
         assert app.add_to_basket("第一頁的備註") is not None
@@ -10120,6 +10122,7 @@ def _gui_basket_v2204(app, root, runs, wait):
         assert abs(a[1][0] - b[1][0]) <= 2 and abs(a[1][1] / b[1][1] - 1) < 0.05, ("論文圖換了之後大小要一樣（高度跟著軸名稱的字高，差一點點）", a[1], b[1])
         w.undo()                                             # 復原 = 剛才那一步：第 2 頁換回來，不會多一頁
         assert [e["png"] for e in BK.load()] == [now[0]["png"], old[1]["png"]] and not w.undo_btn.winfo_manager(), BK.load()
+        assert np.array_equal(look(BK.load()[1])[0], a[0]), "換回來的要是原本那張圖"
         line.remove()
         # 換成另一張圖：字型、大小照舊，原本那張的軸名稱和範圍不能帶過去
         was_runs = [it.run_id for it in app.last_items]
@@ -10159,7 +10162,7 @@ def _gui_basket_v2204(app, root, runs, wait):
         BK.MAX_ITEMS = 1                                     # 滿了：不能偷偷把以前的擠掉
         assert L.board_basket() == (0, 1, 1) and len(BK.load()) == 1, BK.load()
     finally:
-        BK.MAX_ITEMS = most
+        BK.MAX_ITEMS, BK.time = most, clock
         for v in (P, w, L):
             if v is not None and v.win.winfo_exists():
                 v.win.destroy()

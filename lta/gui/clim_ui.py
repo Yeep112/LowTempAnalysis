@@ -15,7 +15,7 @@ import numpy as np
 from matplotlib.colors import Normalize, PowerNorm
 
 from . import theme as T
-from .widgets import Flow, ScrollFrame, Tooltip, fit_scroll_dialog
+from .widgets import ScrollFrame, Tooltip, fit_scroll_dialog
 
 
 def color_meshes(fig):
@@ -169,16 +169,14 @@ class ClimDialog:
         Tooltip(sc, "gamma < 1：放大暗部（弱訊號看得見，不用改成 log）；gamma > 1：壓低背景、突顯最強的訊號")
         self.glab = tk.Label(grow, text="1.00", bg=T.CARD, fg=T.TEXT, width=5)
         self.glab.pack(side="left")
-        fl = Flow(btns, T.CARD, gap=T.px(4), pady=T.px(2))
-        fl.pack(fill="x")
         for text, cmd, tip in (("看弱的結構", self.app.toggle_weak, "顏色多留給小的值，弱的線、暗的地方比較看得出來；數值、上下限不變，再按一次回來"),
-                               ("自動（回到參數設定）", self.auto, "清掉這裡的調整，回到參數區的「色階範圍」"),
+                               ("自動", self.auto, "清掉這裡的調整，回到參數區的「色階範圍」"),
                                ("1–99%", lambda: self.percent(1, 99), "上下限 = 第 1 與第 99 百分位（去掉尖峰）"),
                                ("全部", lambda: self.percent(0, 100), "上下限 = 最小值與最大值"),
                                ("對稱 ±", self.symmetric, "以 0 為中心（有正負號的微分、閘極微分好用）"),
                                ("γ = 1", self.reset_gamma, "gamma 回到 1（線性）")):
-            b = ttk.Button(fl.group(), text=text, style="Small.TButton", width=0, command=cmd)
-            b.pack(side="left")
+            b = ttk.Button(btns, text=text, style="Small.TButton", command=cmd)
+            b.pack(side="left", padx=(0, 4))
             Tooltip(b, tip)
         self.meshes, self.k, self.vals = [], 0, None
         self.lo = self.hi = None

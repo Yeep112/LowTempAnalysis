@@ -52,7 +52,13 @@ def save(items):
 
 
 def _new_name(n):
-    return f"fig_{time.strftime('%Y%m%d_%H%M%S')}_{n}"
+    """新的圖檔名字。同一秒裡放第二次、換圖：不能和還在的同名（舊的那張會被蓋掉，按「復原」就回不來了）。"""
+    base = name = f"fig_{time.strftime('%Y%m%d_%H%M%S')}_{n}"
+    k = 1
+    while os.path.exists(os.path.join(folder(), name + ".png")):
+        k += 1
+        name = f"{base}_{k}"
+    return name
 
 
 def _keep_data(name, spec):
