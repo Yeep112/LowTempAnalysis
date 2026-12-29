@@ -879,6 +879,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                                 "🧰 完整：全部的按鈕和參數。點一下切換（記住）")
         self._open_btn = ttk.Button(right, text="▤ 開啟舊檔", style="Header.TButton", command=self.open_file)
         self._open_btn.pack(side="left", padx=(8, 4))
+        self._sheet_btn = ttk.Button(right, text="◫ 拼圖", style="Header.TButton", command=self.open_sheets)      # v2.197.0
+        self._sheet_btn.pack(side="left", padx=4)
         self._refresh_btn = ttk.Button(right, text="⟳ 重新整理", style="Header.TButton", command=self.refresh)
         self._refresh_btn.pack(side="left", padx=4)
         self.tools_btn = ttk.Button(right, text="▾ 工具", style="Header.TButton",
@@ -914,7 +916,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     # ---------------------------------------------------------------- v2.89.0：標題列放不下 → 按鈕縮成圖示
     # v2.98.0（使用者建議 1）：三段：完整 → 短（兩個字，看得懂）→ 只有圖示（真的放不下才用）
-    HDR_TEXT = {"open": ("▤ 開啟舊檔", "▤ 開檔", "▤"), "refresh": ("⟳ 重新整理", "⟳ 重整", "⟳"),
+    HDR_TEXT = {"open": ("▤ 開啟舊檔", "▤ 開檔", "▤"), "sheet": ("◫ 拼圖", "◫ 拼圖", "◫"), "refresh": ("⟳ 重新整理", "⟳ 重整", "⟳"),
                 "tools": ("▾ 工具", "▾ 工具", "▾ 工具"), "help": ("📘 說明", "📘 說明", "📘"),
                 "settings": ("⚙ 設定", "⚙ 設定", "⚙"), "auto": ("量測中自動更新", "自動更新", "自動更新")}
     FIND_SHORT = "🔍 找功能"
@@ -926,7 +928,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         return self.HDR_TEXT[key][c]
 
     def _hdr_widgets(self):
-        return {"open": getattr(self, "_open_btn", None), "refresh": getattr(self, "_refresh_btn", None),
+        return {"open": getattr(self, "_open_btn", None), "sheet": getattr(self, "_sheet_btn", None), "refresh": getattr(self, "_refresh_btn", None),
                 "tools": getattr(self, "tools_btn", None), "help": getattr(self, "help_btn", None),
                 "settings": getattr(self, "_settings_btn", None), "auto": getattr(self, "_auto_cb", None),
                 "mode": getattr(self, "_mode_btn", None)}
@@ -1023,7 +1025,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 try:
                     wdg.configure(text=self._hdr_text(key))
                     if isinstance(wdg, ttk.Button):              # 標題列按鈕的樣式有固定寬度：縮成圖示時改成剛好放得下
-                        icon_only = self._hdr_level >= 2 and key in ("open", "refresh", "help", "settings", "mode")
+                        icon_only = self._hdr_level >= 2 and key in ("open", "sheet", "refresh", "help", "settings", "mode")
                         wdg.configure(width=3 if icon_only else "")
                 except tk.TclError:
                     pass
@@ -1038,10 +1040,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             fv.set(self.FIND_SHORT if self._hdr_compact else self.FIND_HINT)
         if not getattr(self, "_hdr_tips", False):                    # 縮成圖示時滑鼠停著看得到名稱
             self._hdr_tips = True
-            for key in ("open", "refresh", "settings"):
+            for key in ("open", "sheet", "refresh", "settings"):
                 wdg = self._hdr_widgets()[key]
                 if wdg is not None:
                     Tooltip(wdg, lambda k=key: self.HDR_TEXT[k][0] + {"open": "：最近開過的 10 個（寫在電腦的哪裡）、常用、資料夾裡的全部、量過的 notebook；也可以選別的檔案（Ctrl+O）", "refresh": "：重新讀資料庫（F5）",
+                                                                         "sheet": "：把好幾張圖、照片拼成論文的一張 (a)(b)(c)。每一格可以拖位置、拉大小，也可以加文字、箭頭、比例尺",
                                                                          "settings": "：外觀、資料與輸出、AI 連線…"}[k])
 
     def _migrate_look(self):
@@ -11645,6 +11648,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """「開啟舊檔」視窗的「量過的 notebook」那一頁（量測頁的按鈕也開這個）。"""
         from . import dbpicker
         return dbpicker.open_picker(self, mode="nb")
+
+    def open_sheets(self):
+        """上方「◫ 拼圖」（v2.197.0，使用者 2026-12-29「我是指這個要單獨做」）。"""
+        from . import sheet_ui
+        return sheet_ui.home(self)
 
     def open_library(self, tab=None):
         from . import library_ui

@@ -203,6 +203,13 @@ def main(out_dir, size="1366x768", scale=None):
                 _pump(root, app, 1.0)
                 shot("論文圖_視窗", full=True)
                 w_.close()
+                w_ = app.open_sheets()                   # 拼圖（v2.197.0）
+                w_.add_now()
+                w_.set_mode("free")
+                _pump(root, app, 1.0)
+                shot("拼圖_視窗", full=True)
+                w_._stale = False
+                w_.win.destroy()
             if name == "2D_雙閘極_中性線斜率":           # n–D 自動校正 → 雙閘極色圖 n–D：n = 0 線對準脊線
                 try:
                     acts = getattr(app.result, "actions", None) or []

@@ -32,17 +32,18 @@ def paper_dir(app):
     return os.path.join(r, "paper") if r else None
 
 
-def save_paper_figure(app, name, spec=None):
+def save_paper_figure(app, name, spec=None, folder=None, paper=None):
     """存成 paper/<name>.png、.pdf、.mtres.json（同名就蓋過去：重新匯出用）。回傳 png 路徑。
-    spec：「論文圖」視窗的設定（v2.194.0）→ 照那個樣子存；沒有 → 和以前一樣照畫面。"""
+    spec：「論文圖」視窗的設定（v2.194.0）→ 照那個樣子存；沒有 → 和以前一樣照畫面。
+    folder：拼圖放在別的資料庫的圖板（v2.197.0）；paper：已經照 spec 畫好的那一張，不用再畫。"""
     from ..core.common import safe_name
-    folder = paper_dir(app)
+    folder = folder or paper_dir(app)
     os.makedirs(folder, exist_ok=True)
     name = safe_name(name) or "Fig"
     png, pdf = os.path.join(folder, name + ".png"), os.path.join(folder, name + ".pdf")
     if spec:
         from . import paper_ui as PU
-        PU.save_as(app, [png, pdf], spec)
+        PU.save_as(app, [png, pdf], spec, paper)
     else:
         for p in (png, pdf):
             app.__dict__.get("_paper_saved", {}).pop(os.path.basename(p), None)      # 同名、這次不是論文圖視窗存的
@@ -240,7 +241,7 @@ class LibraryWindow:
         from .papersheet import sheets
         self.sheets = sheets(paper_dir(self.app))
         for k, e in enumerate(self.sheets):
-            self.btree.insert("", "end", iid=f"s{k}", text=e["name"], values=("拼成一張：" + "、".join(e["parts"]), "", time.strftime("%m-%d %H:%M", time.localtime(e["t"]))))
+            self.btree.insert("", "end", iid=f"s{k}", text=e["name"], values=("拼圖：" + "、".join(e["parts"]), "", time.strftime("%m-%d %H:%M", time.localtime(e["t"]))))
         empty_note(self.btree, "還沒有圖：主畫面調好一張圖，按「＋ 把目前的圖加進來」，取一個名字（Fig1、Fig2a…）")
 
     def _sel(self):

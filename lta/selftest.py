@@ -8729,6 +8729,189 @@ def check_papersheet_v2195():
     return "格子、對齊、顏色、照片、PDF、打斷、色條放上面"
 
 
+def check_puzzle_v2197():
+    """拼圖自由擺、標註、比例尺、圖說、有正有負的色圖（v2.197.0，使用者 2026-12-29「自由度需要比較高」）：已知答案——框剛好是填的大小、字變大框不動、
+    比例尺在存出來的圖上真的那麼長、裁照片標註還在同一個東西上、預覽和存出來的一樣、疊到別格會說、搬位置不用重畫。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from PIL import Image
+    from .gui import papercaption as PC, paperfig as PF, papermarks as PM, papersheet as PS, papersnap as SN
+    # -------- 吸附、對齊（只算數字）
+    assert SN.snap([(1.0, "edge"), (3.0, "mid")], [(1.08, "edge"), (3.02, "edge"), (5, "mid")], 0.1) == (1.08 - 1.0, [1.08]), "邊對邊、中間對中間，不能混著吸"
+    assert SN.snap([(1.0, "edge")], [(1.2, "edge")], 0.1) == (0.0, []) and SN.snap([], [(1, "edge")], 1) == (0.0, [])
+    box = [2.0, 1.0, 4.0, 3.0]
+    assert SN.resized(box, "se", 1, 1) == [2, 1, 5, 4] and SN.resized(box, "nw", 1, 1) == [3, 2, 3, 2] and abs(SN.resized(box, "e", -99, 0)[2] - SN.LEAST) < 1e-9 and abs(SN.resized(box, "w", 99, 0)[0] + SN.LEAST - 6.0) < 1e-9, "拉哪一邊，對面那一邊不動；不會拉過頭變成反的"
+    for side in ("se", "nw", "e", "s", "ne"):
+        r = SN.resized(box, side, 1.3, 0.4, ratio=0.75)
+        assert abs(r[3] / r[2] - 0.75) < 1e-9 and (("w" in side) == (abs(r[0] - 2) > 1e-9) or side == "s"), (side, r)
+    three = [[0, 0, 4, 3], [5, 1, 2, 2], [9, 5, 3, 1]]
+    assert [b[0] for b in SN.align(three, "left")] == [0, 0, 0] and [b[0] + b[2] for b in SN.align(three, "right")] == [4, 4, 4] and [b[1] + b[3] / 2 for b in SN.align(three, "middle")] == [1.5] * 3 and [b[2] for b in SN.align(three, "width")] == [4, 4, 4]
+    s = SN.align(three, "spread_x")
+    assert s[0] == three[0] and s[2] == three[2] and abs((s[1][0] - 4) - (9 - s[1][0] - 2)) < 1e-9 and SN.align(three[:1], "left") == three[:1] and SN.align(three, "x") == three, "等距：頭尾不動，中間的空一樣寬"
+    new = SN.fill([[1, 1, 4, 3], [8, 1, 4, 3]], [[0, 0.5, 5.2, 4], [7, 0.5, 6, 4]], 20.0)
+    assert abs(new[0][0] - 1) < 1e-9 and abs(new[1][0] + new[1][2] + 1 - 20) < 1e-9 and abs(new[0][3] / new[0][2] - 0.75) < 1e-9, ("撐滿寬：兩邊的字不放大，形狀不變", new)
+    # -------- 看不懂的資料丟掉
+    bad = PS.sheet_of({"mode": "x", "h": -3, "widths": 5, "cells": [{"name": "A", "box": [1, 2, "q", 4], "um": "x", "z": 1e9}, {"name": "B", "box": [1, 2, 0.01, 4]}],
+                       "marks": [3, {"kind": "zz"}, {"kind": "text", "on": 9}, {"kind": "text", "text": 5, "x": "a", "on": 1}, {"kind": "bar", "um": -3, "id": 1}, {"kind": "line", "id": 1, "lw": 99}]})
+    assert bad["mode"] == "grid" and bad["h"] == 0 and bad["cells"][0]["box"] is None and bad["cells"][1]["box"][2] == SN.LEAST and bad["cells"][0]["z"] == 99 and bad["cells"][0]["letter"] is True, bad
+    assert [(m["id"], m["kind"], m["on"]) for m in bad["marks"]] == [(1, "text", 1), (2, "bar", 0), (3, "line", 0)] and bad["marks"][1]["um"] == 10.0 and bad["marks"][2]["lw"] == 20 and PS.sheet_of(bad) == bad, "跟著的那一格不在 → 一起拿掉；同樣的東西再整理一次不變"
+    assert [PM.nice(w) for w in (100, 90, 41, 3, 0.7)] == [20, 20, 10, 0.5, 0.1] and [PM.length(x) for x in (20, 0.5, 2000)] == ["20 μm", "500 nm", "2 mm"]
+    assert PS.widths_of("2:1", 2, 12) == [8, 4] and PS.widths_of("", 3, 12) == [4, 4, 4]
+
+    def fig(kind, names=(), big=1.0, dark=False):
+        f = Figure(figsize=(7, 5), dpi=100)
+        FigureCanvasAgg(f)
+        a = f.add_subplot()
+        x = np.linspace(-5, 5, 201)
+        if kind == "map":
+            m = a.pcolormesh(x, x, np.outer(np.sin(x), np.cos(x)) * big + (0 if not dark else 5), shading="nearest", cmap="magma")
+            m.lta_grid = (x, x)
+            f.colorbar(m, ax=a).set_label("V (mV)")
+        else:
+            for k, n in enumerate(names):
+                a.plot(x, big * np.tanh(x * (k + 1)), label=n)
+            a.legend()
+        a.set_xlabel("B⊥ (mT)" if kind == "map" else "I (μA)")
+        a.set_ylabel("I (μA)" if kind == "map" else "V (mV)")
+        return PF.Paper(f)
+    tmp = TMP.mkdtemp("lta_puzzle_")
+    try:
+        px = np.zeros((300, 400, 3), np.uint8)
+        px[:, :200], px[:, 200:] = (20, 20, 40), (240, 240, 230)      # 左半暗、右半亮
+        px[140:160, 100:300] = (200, 40, 40)                      # 知道長度的東西：200 個像素
+        Image.fromarray(px).save(os.path.join(tmp, "photo_a.png"))
+        photo = PS.Picture(os.path.join(tmp, "photo_a.png"))
+        kids = [photo, fig("lines", ["1.6 K", "1.8 K"]), fig("map"), fig("lines", ["1.8 K", "2 K"], 12345.0)]
+        sheet = PS.sheet_of(dict(cells=[dict(image="photo_a.png", um=0.1), dict(name="A"), dict(name="B"), dict(name="C")], cols=2, widths="3:2", heights="6, 5"))
+        S = PS.Sheet(kids).apply(sheet)
+        assert abs(S.rects[0][2] / S.rects[1][2] - 1.5) < 1e-6 and abs(S.rects[1][0] + S.rects[1][2] - 17.8) < 1e-6, ("每欄寬 3:2，加起來剛好", S.rects)
+        before = [tuple(f) for f in S.frames]
+        PS.loosen(sheet, S)
+        S.apply(sheet)
+        assert np.allclose(before, S.frames, atol=0.02) and sheet["mode"] == "free", ("換成自由擺：框留在原地、一樣大", before, S.frames)
+        # 填多大就是多大；字變大：框不動，外面的字長出去
+        sheet["cells"][1]["box"] = [11.0, 0.6, 5.0, 3.21]
+        S.apply(sheet)
+        out = S.rects[1]
+        assert np.allclose(S.frames[1], [11.0, 0.6, 5.0, 3.21], atol=0.006), S.frames[1]
+        big = PS.sheet_of({**sheet, "style": {**sheet["style"], "tick": 13.0, "label": 14.0}})
+        S.apply(big)
+        assert np.allclose(S.frames[1], [11.0, 0.6, 5.0, 3.21], atol=0.006) and S.rects[1][2] > out[2] + 0.05 and S.rects[1][3] > out[3] + 0.3, ("字變大：框不能動", S.frames[1], S.rects[1], out)
+        sheet["cells"][1]["box"] = [12.3, 0.6, 5.0, 3.6]
+        S.apply(sheet)
+        # 照片的高照寬算，不會壓扁
+        sheet["cells"][0]["box"] = [0.3, 0.3, 6.0, 1.0]
+        S.apply(sheet)
+        assert np.allclose(S.frames[0], [0.3, 0.3, 6.0, 4.5], atol=0.006), S.frames[0]
+        # 搬位置：不重排、預覽只重新疊；預覽和存出來的是同一張
+        used = []
+        for k in kids:
+            k.apply = (lambda spec, real=k.apply: (used.append(1), real(spec))[1])
+            k.fig.canvas.draw = (lambda real=k.fig.canvas.draw: (used.append(1), real())[1])
+        S.preview(100)
+        used.clear()
+        sheet["cells"][3]["box"][1] += 0.4
+        S.apply(sheet)
+        S.preview(100)
+        assert not used, "只是搬位置：每一格都不用重畫"
+        sheet["marks"] = [dict(kind="bar", on=1, x=0.05, y=0.93, um=10), dict(kind="text", on=1, x=0.8, y=0.1, text="S1"), dict(kind="arrow", on=2, x=0.9, y=0.9, x2=0.6, y2=0.55), dict(kind="box", x=1.0, y=5.4, x2=3.0, y2=6.0, dash=True)]
+        sheet = PS.sheet_of(sheet)
+        S.apply(sheet)
+        png = os.path.join(tmp, "s.png")
+        S.save(png, 200)
+        with Image.open(png) as im:
+            z = np.asarray(im.convert("RGB"), float)
+        p = S.preview(200).astype(float)
+        assert abs(p.shape[0] - z.shape[0]) <= 1 and abs(p.shape[1] - z.shape[1]) <= 1, (p.shape, z.shape)
+        h, w = min(p.shape[0], z.shape[0]) // 8 * 8, min(p.shape[1], z.shape[1]) // 8 * 8
+        soft = lambda a: a[:h, :w].reshape(h // 8, 8, w // 8, 8, 3).mean(axis=(1, 3))      # noqa: E731
+        assert np.abs(soft(p) - soft(z)).max() < 40 and np.abs(soft(p) - soft(z)).mean() < 1.2, ("看到的就是存出來的", np.abs(soft(p) - soft(z)).max(), np.abs(soft(p) - soft(z)).mean())
+        # 比例尺：10 μm ÷ 0.1 μm = 100 個像素 = 照片寬的 1/4 → 存出來的圖上真的這麼長，而且是白的（底下是暗的）
+        x, y, fw, fh = S.frames[0]
+        k = 200 / 2.54
+        row = z[int((y + 0.93 * fh) * k) + 3, int(x * k) + 2:int((x + 0.49 * fw) * k), :].min(axis=1)
+        long = int((row > 200).sum())
+        assert abs(long - fw / 4 * k) <= 2 and S.ink[1] == "white" and S.ink[2] == "black", ("比例尺長度", long, fw / 4 * k, S.ink)
+        # 裁掉照片左邊 25 %：標註還在照片上的同一個地方；照片放大，比例尺跟著變長
+        at = lambda m: PM.points(m, S.spots)[0]                                     # noqa: E731
+        (x1, _y1), bar1 = at(sheet["marks"][1]), PM.bar_cm(sheet["marks"][0], S.scale)
+        assert abs((x1 - x) / fw - 0.8) < 1e-6 and abs(bar1 - fw / 4) < 1e-6
+        sheet["cells"][0]["crop"] = [25, 0, 0, 0]
+        S.apply(sheet)
+        x2, _y2 = at(sheet["marks"][1])
+        assert abs((x2 - S.frames[0][0]) / S.frames[0][2] - (0.8 - 0.25) / 0.75) < 0.01 and abs(PM.bar_cm(sheet["marks"][0], S.scale) - bar1 / 0.75) < 0.02, "裁照片：標註要在同一個東西上，比例尺照新的倍率"
+        sheet["cells"][0]["crop"] = [0, 0, 0, 0]
+        S.apply(sheet)
+        for m in sheet["marks"]:                                  # 換來換去位置不變
+            pts = PM.points(m, S.spots)
+            PM.put(m, pts, S.spots, [c["id"] for c in sheet["cells"]])
+            assert np.allclose(pts, PM.points(m, S.spots), atol=1e-6), m
+        assert sheet["marks"][2]["on"] == 2 and sheet["marks"][3]["on"] == 0, "箭頭看尖的那一頭在哪一格上面"
+        # 疊到別格、超出整張 → 說出來；搬開就沒有了；墊白底、色圖裡面放小圖不算
+        fine = [q for q in S.apply(sheet).problems() if "代替" not in q and "dpi" not in q]
+        assert not fine, fine
+        was = list(sheet["cells"][3]["box"])
+        sheet["cells"][3].update(box=[12.6, 1.6, 2.6, 1.8], letter=False)
+        got = " ".join(S.apply(sheet).problems())
+        assert "「C」 蓋到 (b)" in got and S.tags(3) == [] and S.letters(3) == "" and S.tags(2) == ["(c)"], (got, S.tags(3))
+        sheet["cells"][3]["box"] = [16.5, 6.0, 2.6, 1.8]
+        assert "「C」 超出整張" in " ".join(S.apply(sheet).problems())
+        mx, my, mw, mh = S.frames[2]
+        sheet["cells"][3]["box"] = [mx + 0.45 * mw, my + 0.35 * mh, 0.35 * mw, 0.3 * mh]
+        got = [q for q in S.apply(sheet).problems() if "代替" not in q]
+        assert not [q for q in got if "蓋到" in q], got
+        # 兩格的框上下貼在一起、X 軸一樣 → 上面那格不寫 X（共用）；範圍不一樣 → 不能共用，X 照寫、說疊到了；搬開 → X 回來
+        top, up = S.frames[1], kids[1].groups[0]["main"]
+        wrote = lambda: up.xaxis.label.get_visible() and any(t.label1.get_visible() for t in up.xaxis.get_major_ticks())      # noqa: E731
+        sheet["cells"][3]["box"] = [top[0], top[1] + top[3], top[2], 2.0]
+        got = [q for q in S.apply(sheet).problems() if "蓋到" in q]
+        assert not got and not wrote() and np.allclose(S.frames[1], top, atol=0.006), (got, wrote())
+        sheet["cells"][3]["spec"] = PF.spec_of({"axes": {"0": {"xmax": 3}}})
+        assert [q for q in S.apply(sheet).problems() if "蓋到" in q] and wrote(), "X 範圍不一樣：不能假裝共用"
+        sheet["cells"][3]["spec"] = None
+        S.apply(sheet)
+        assert not wrote()
+        S.apply(PS.sheet_of({**sheet, "mode": "grid"}))
+        assert wrote(), "換回照格子排：X 軸回來"
+        sheet["cells"][3].update(box=was, letter=True, z=-1)
+        S.apply(sheet)
+        assert S.order == [3, 0, 1, 2] and S.hit((was[0] + 1) / 17.8, 1 - (was[1] + 1) / S.H)[0] == 3, S.order
+        # 標註比圖低：整張跟著長；向量
+        sheet["marks"].append({**PM.MARK, "id": 9, "text": "Ic 說明", "x": 0.5, "y": S.H + 0.5})
+        H = S.H
+        S.apply(sheet)
+        assert S.H > H + 0.6 and abs(S.page.get_size_inches()[1] * 2.54 - S.H) < 1e-6
+        pdf = os.path.join(tmp, "s.pdf")
+        S.save(pdf)
+        with open(pdf, "rb") as fh_:
+            raw = fh_.read()
+        assert raw.count(b"/Subtype /Image") <= 3 and b"/Type3" not in raw, "標註也是向量"
+        # -------- 圖說：圖上有的才寫，不知道的留〔…〕
+        kids[1].facts = {"T": [1.6, 1.8], "same": ["By −0.5 mT"], "mean": False}
+        kids[2].facts = {"T": [1.6], "same": [], "mean": False}
+        kids[3].facts = {"T": [1.8, 2.0], "same": [], "mean": True}
+        en = PC.draft([(S.tags(k), kids[k], S.specs[k], [m for m in sheet["marks"] if m["on"] == sheet["cells"][k]["id"]]) for k in range(4)], "en")
+        assert en.startswith("(a) 〔Optical image of the device〕. Scale bar, 10 μm. (b) Voltage V as a function of current I at T = 1.6 and 1.8 K and By = −0.5 mT. Arrow: 〔what it marks〕."), en
+        assert "(c) Color map of voltage V as a function of out-of-plane magnetic field B⊥ and current I at T = 1.6 K. White denotes zero." in en and "(d) Voltage V as a function of current I at T = 1.8 and 2.0 K. Each curve is the average of repeated scans 〔how many〕." in en, en
+        zh = PC.draft([([], kids[1], S.specs[1], [])], "zh")
+        assert zh == "電壓 V 對電流 I，T = 1.6、1.8 K、By = −0.5 mT。" and PC.blanks(en) == 3 and PC.blanks(zh) == 0, zh
+        # -------- 有正有負的色圖：自動用紅藍、0 在中間；只有一邊、自己選過的照舊；以前存的（""）不變
+        M = kids[2]
+        art = M.maps()[0]
+        assert art.get_cmap().name == "RdBu_r" and abs(sum(art.get_clim())) < 1e-9, (art.get_cmap().name, art.get_clim())
+        M.apply({"cmap": ""})
+        assert art.get_cmap().name == "magma"
+        M.own_cmap = True
+        M.apply({})
+        assert art.get_cmap().name == "magma", "自己選過顏色的不動"
+        one = fig("map", dark=True)
+        one.apply({})
+        assert one.maps()[0].get_cmap().name == "magma" and PF.spec_of({})["cmap"] == "auto", "只有正的：照畫面上的"
+    finally:
+        TMP.remove(tmp)
+    return "框、字、吸附、比例尺、裁照片、預覽＝存檔、疊到會說、圖說、紅藍"
+
+
 def _gui_freeze_v2196(app, runs, wait):
     """畫好之後重畫不再重新排版（matplotlib 3.5 也要；v2.196.0）：位置不變、換圖和改大小時會重新排。"""
     app.select_run_ids(runs["iv"][:3])
@@ -8756,6 +8939,297 @@ def _gui_freeze_v2196(app, runs, wait):
         if old:
             type(fig).execute_constrained_layout = real
     app.canvas.draw()
+
+
+def _gui_puzzle_v2197(app, root, runs, wait):
+    """拼圖視窗（v2.197.0，使用者 2026-12-29「我是指這個要單獨做」「自由度需要比較高」）：從最上面的按鈕打開，照使用者會做的順序走一遍——
+    放圖、換成自由擺、用滑鼠拖和拉、吸附、標註、比例尺、復原、改名、複製、刪掉、再打開；每一頁在窄的視窗都不能被切掉。"""
+    from PIL import Image
+    from .gui import library_ui as LB, paper_ui as PU, papermarks as PM, papersheet as PS, sheet_mouse as SM, sheet_ui as SU, theme as T
+    home, tmp = PU._file, TMP.mkdtemp("lta_puzzle_")
+    PU._file = lambda: os.path.join(tmp, "paper_figs.json")
+    kept = {k: app.gui_settings.get(k) for k in ("paper_style", "paper_styles", "sheet_mode")}
+    for k in kept:
+        app.gui_settings.pop(k, None)
+    folder = LB.paper_dir(app)
+    was_there = set(os.listdir(folder)) if os.path.isdir(folder) else set()
+    real, asked = (SM.simpledialog, SM.messagebox, SU.messagebox), []
+    say = {"um": 20.0, "yes": True}
+    clock = [1000]
+
+    class Ask:
+        def __getattr__(self, n):
+            return lambda _t, text="", **k: (asked.append(text), say["um"] if n == "askfloat" else say["yes"])[1]
+    SM.simpledialog = SM.messagebox = SU.messagebox = Ask()
+
+    def pump(s=0.05):
+        t = time.time()
+        while time.time() - t < s:
+            root.update()
+            app._poll_queue()
+            time.sleep(0.004)
+
+    def until(ok, most=40):
+        t = time.time()
+        while not ok():
+            pump(0.02)
+            assert time.time() - t < most, "等太久"
+
+    def show(ids, name):
+        app.select_run_ids(ids)
+        app.features.select(name)
+        app.plot()
+        wait()
+        pump(0.15)
+
+    def ev(X, Y, kind, state=0):
+        x, y = W._px(X, Y)
+        clock[0] += 1000 if kind == "<Button-1>" else 10         # 兩次按下隔一秒：不然 Tk 會當成點兩下
+        W.cv.event_generate(kind, x=int(round(x - W.cv.canvasx(0))), y=int(round(y - W.cv.canvasy(0))), state=state, time=clock[0])
+
+    def drag(a, b, state=0, end=True):
+        ev(*a, "<Button-1>", state & 5)
+        for t in (0.4, 0.8, 1.0):
+            ev(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, "<B1-Motion>", state | 0x100)
+        if end:
+            ev(*b, "<ButtonRelease-1>", state | 0x100)
+            pump(0.05)
+
+    def tap(X, Y, state=0):
+        ev(X, Y, "<Button-1>", state)
+        ev(X, Y, "<ButtonRelease-1>", state | 0x100)
+        pump(0.03)
+
+    def mid(k):
+        x, y, w, h = W.sheet.frames[k]
+        return x + w / 2, y + h / 2
+
+    def whole(what):
+        """每一頁的按鈕、格子都要看得到、不超出右邊。"""
+        for name, tab in W.tabs.items():
+            W.nb.select(tab)
+            pump(0.05)
+            body, room = tab.body, tab.canvas.winfo_width()
+            for w in _walk_widgets(body):
+                if w.winfo_ismapped() and w.winfo_class() in ("TButton", "TEntry", "Entry", "TCombobox", "TCheckbutton", "Label", "Text"):
+                    right = w.winfo_rootx() - body.winfo_rootx() + w.winfo_width()
+                    assert right <= room + 2, (what, name, w.winfo_class(), w.cget("text") if w.winfo_class() in ("TButton", "TCheckbutton", "Label") else "", right, room)
+        X, H = W.win.winfo_rootx() + W.win.winfo_width(), W.win.winfo_rooty() + W.win.winfo_height()
+        for w in _walk_widgets(W.win):
+            if w.winfo_class() in ("TButton", "TMenubutton") and w.winfo_ismapped() and w.winfo_toplevel() is W.win and not any(str(w).startswith(str(t.body)) for t in W.tabs.values()):
+                assert w.winfo_rootx() + w.winfo_width() <= X + 1 and w.winfo_rooty() + w.winfo_height() <= H + 1 and w.winfo_height() >= w.winfo_reqheight() - 2, (what, w.cget("text"))
+    W = None
+    try:
+        show(runs["iv"][:4], "曲線（IV / VI）")
+        app._sheet_btn.invoke()
+        W = app._sheet_win
+        assert isinstance(W, SU.SheetWindow) and W.name == "拼圖1" and app.open_sheets() is W, "按兩次是同一個"
+        until(lambda: W.cv.find_withtag("empty"))
+        assert not os.path.exists(os.path.join(folder, "拼圖1" + PS.SHEET_EXT)), "還沒放東西：不要留下空的檔案"
+        big = [b for b in _walk_widgets(W.cv) if b.winfo_class() == "TButton"]
+        assert [b.cget("text") for b in big][0] == "現在畫面上這張圖" and len(big) == 3
+        # 主畫面現在這張 → 直接進來，同時在論文圖板；換一張再按一次
+        big[0].invoke()
+        until(lambda: len(W.cards) == 1 and W._img is not None)
+        name = W.spec["cells"][0]["name"]
+        assert os.path.isfile(os.path.join(folder, name + ".mtres.json")) and app.last_items and not getattr(app, "_paper_hold", False)
+        show(runs["map"][:1], "色圖（量測值）+ 點擊切線")
+        assert W.add_now()
+        Image.fromarray(np.dstack([np.full((300, 400), v, np.uint8) for v in (40, 50, 90)])).save(os.path.join(tmp, "chip.png"))
+        assert W.add_photo(os.path.join(tmp, "chip.png"))
+        until(lambda: len(W.cards) == 3 and not W._loading and W._job is None)
+        assert [c["name"] or c["image"] for c in W.spec["cells"]][2] == "photo_chip.png" and W.sheet.letters(1) == "(b)–(c)"
+        assert W.sheet.kids[1].maps()[0].get_cmap().name == "RdBu_r", "V 有正有負：紅藍、白色是 0"
+        # 照格子排：拖到別格上面 = 換位置
+        drag(mid(0), mid(2))
+        until(lambda: W._job is None)
+        assert W.spec["cells"][0]["image"] and W.undo()
+        until(lambda: W._job is None)
+        assert W.spec["cells"][2]["image"]
+        # 自由擺：框留在原地
+        before = [tuple(f) for f in W.sheet.frames]
+        assert W.set_mode("free") and app.gui_settings["sheet_mode"] == "free"
+        until(lambda: W._job is None)
+        assert np.allclose(before, W.sheet.frames, atol=0.03), (before, W.sheet.frames)
+        # 拉右下角：照片比例不變；拖過去：靠近別格的左邊會吸過去；按住 Alt 不吸；按住 Shift 只走一個方向
+        W.pick(2)
+        x, y, w, h = W.sheet.frames[2]
+        drag((x + w, y + h), (x + 0.55 * w, y + 0.6 * h))
+        until(lambda: W._job is None)
+        f = W.sheet.frames[2]
+        assert abs(f[3] / f[2] - 0.75) < 0.01 and 0.5 * w < f[2] < 0.65 * w and abs(f[0] - x) < 0.01, (f, (x, y, w, h))
+        near = 3 * 2.54 / W.scale                                 # 三個像素：在吸附的範圍裡
+        to = W.sheet.frames[1][0]
+        c = mid(2)
+        go = to - f[0] + near
+        drag(c, (c[0] + go, c[1] + 0.5))
+        until(lambda: W._job is None)
+        assert abs(W.sheet.frames[2][0] - to) < 0.006, ("要吸到上面那格的左邊", W.sheet.frames[2][0], to)
+        c, f = mid(2), W.sheet.frames[2]
+        drag(c, (c[0] - 3.0 + near, c[1] + 0.02), SM.SHIFT)
+        until(lambda: W._job is None)
+        assert abs(W.sheet.frames[2][1] - f[1]) < 0.006 and W.sheet.frames[2][0] < f[0] - 2, "按住 Shift：只走橫的"
+        W.undo()
+        until(lambda: W._job is None)
+        c = mid(2)
+        drag(c, (c[0] + 5 * near / 3, c[1]), SM.ALT)
+        until(lambda: W._job is None)
+        assert abs(W.sheet.frames[2][0] - to) > 0.5 * near, ("按住 Alt：不要吸", W.sheet.frames[2][0], to)
+        drag(mid(2), (99, mid(2)[1]))                             # 拖到外面：停在整張的邊
+        until(lambda: W._job is None)
+        r = W.sheet.rects[2]
+        assert abs(r[0] + r[2] - 17.8) < 0.01, r
+        drag(mid(2), (mid(2)[0], mid(2)[1] + 1.0), end=False)     # 拖到一半按 Esc：不算
+        W.escape()
+        assert W.drag is None and not W.cv.find_withtag("ghost") and abs(W.sheet.rects[2][0] - r[0]) < 1e-9
+        ev(*mid(2), "<ButtonRelease-1>", 0x100)
+        # 選兩格（Shift 點）→ 對齊、一樣寬；方向鍵
+        tap(*mid(1))
+        tap(*mid(2), SM.SHIFT)
+        assert len(W.sel) == 2 and W.nb.select() == str(W.tabs["page"]), "選好幾格：對齊的按鈕在版面那一頁"
+        assert W.arrange("left") and W.arrange("width")
+        until(lambda: W._job is None)
+        a, b = W.sheet.frames[1], W.sheet.frames[2]
+        assert abs(a[0] - b[0]) < 0.006 and abs(a[2] - b[2]) < 0.006 and not W.arrange("spread_x")
+        W.pick(2)
+        W.cv.focus_force()
+        n = len(W._undo)
+        W.nudge(SM.STEP, 0)
+        W.nudge(SM.STEP, 0)
+        until(lambda: W._job is None)
+        assert abs(W.sheet.frames[2][0] - b[0] - 2 * SM.STEP) < 0.006 and len(W._undo) == n + 1, "連按方向鍵算同一步"
+        # 比例尺：沒量過 → 要先拖；拖一段填 20 μm；之後點一下就放。編號、箭頭、文字
+        x, y, w, h = W.sheet.frames[2]
+        W.use_tool("bar")
+        tap(x + 0.3 * w, y + 0.5 * h)
+        assert not W.spec["marks"] and "量倍率" in W.say.cget("text")
+        drag((x + 0.25 * w, y + 0.5 * h), (x + 0.75 * w, y + 0.5 * h))
+        until(lambda: W._job is None)
+        um = W.spec["cells"][2]["um"]
+        assert abs(um - 20 / 200) < 0.003 and W.spec["marks"][0]["um"] == 10.0 and W.tool is None and abs(W.sheet.mark_boxes[1][2] - w / 4) < 0.3, (um, W.spec["marks"], W.sheet.mark_boxes)
+        W._set(("marks", 0, "um"), 5.0)
+        until(lambda: W._job is None)
+        assert abs(W.sheet.mark_boxes[1][2] - w / 8) < 0.4 and [q for q in _walk_widgets(W.mark_box) if q.winfo_class() == "TEntry"][1].get() == "5 μm", "改長度：圖上變短、字跟著改"
+        W._set(("marks", 0, "um"), 10.0)
+        W.use_tool("num")
+        for q in (0.3, 0.5, 0.7):
+            tap(x + q * w, y + 0.2 * h)
+        W.escape()
+        assert [m["text"] for m in W.spec["marks"][1:]] == ["1", "2", "3"] and W.tool is None
+        fx, fy, fw, fh = W.sheet.frames[0]
+        W.use_tool("arrow")
+        drag((fx + 0.5 * fw, fy + 0.8 * fh), (fx + 0.8 * fw, fy + 0.81 * fh), SM.SHIFT)
+        until(lambda: W._job is None)
+        m = W.spec["marks"][-1]
+        assert m["kind"] == "arrow" and m["on"] == W.spec["cells"][0]["id"] and abs(m["y"] - m["y2"]) < 1e-6, "按住 Shift：走直的"
+        W.use_tool("text")
+        tap(fx + 0.5 * fw, fy + 0.85 * fh)
+        assert W._typing and W.cv.find_withtag("typing")
+        W._typing[3].set("Ic")
+        W.done_typing()                                           # 和按 Enter 一樣
+        until(lambda: W._typing is None and W._job is None)
+        assert W.spec["marks"][-1]["text"] == "Ic" and W.sel == [("mark", W.spec["marks"][-1]["id"])] and W.words.get("1.0", "end-1c") == "Ic"
+        W.words.insert("end", " (1.6 K)")
+        W.words._typed()
+        until(lambda: W._job is None)
+        assert W.spec["marks"][-1]["text"] == "Ic (1.6 K)"
+        W._set(("marks", len(W.spec["marks"]) - 1, "color"), "#d62728")
+        until(lambda: W._job is None)
+        # 搬照片：上面的標註跟著走；刪掉照片一起刪、復原一起回來；複製一份帶著標註
+        box = W.sheet.mark_boxes[2]
+        W.pick(2)
+        W.nudge(-1.0, 0)
+        until(lambda: W._job is None)
+        assert abs(W.sheet.mark_boxes[2][0] - box[0] + 1.0) < 0.01, "標註跟著照片走"
+        n = len(W.spec["marks"])
+        W.remove()
+        until(lambda: W._job is None)
+        assert len(W.spec["cells"]) == 2 and len(W.spec["marks"]) == n - 4 and W.undo()
+        until(lambda: W._job is None)
+        assert len(W.spec["cells"]) == 3 and len(W.spec["marks"]) == n
+        W.pick(2)
+        assert W.double()
+        until(lambda: W._job is None and not W._loading and len(W.sheet.frames) == 4)
+        assert len(W.spec["cells"]) == 4 and len(W.spec["marks"]) == n + 4 and W.spec["cells"][3]["um"] == um and abs(W.sheet.frames[3][0] - W.sheet.frames[2][0] - 0.5) < 0.01
+        W.stack(-1)
+        until(lambda: W._job is None)
+        assert W.sheet.order[0] == 3 and [t for t, _f in W.menu_items() if t][-1].startswith("拿掉") and len(W.menu_items()) <= 10
+        W.remove()
+        # 改這張：拼圖裡的那一格；字變大，框不動
+        until(lambda: W._job is None)
+        child = W.edit(0)
+        f = tuple(W.sheet.frames[0])
+        child._set(("tick",), 11.0)
+        child._draw()
+        until(lambda: W._job is None and child._job is None)
+        assert np.allclose(f, W.sheet.frames[0], atol=0.01) and W.spec["style"]["tick"] == 11.0, (f, W.sheet.frames[0])
+        child.close()
+        W._set(("style", "tick"), 8.0)
+        # 圖說：照圖寫；自己改過的記著，重新寫才會換掉
+        W.nb.select(W.tabs["words"])
+        pump(0.1)
+        s = W.caption.get("1.0", "end-1c")
+        assert s.startswith("(a) Voltage V as a function of current I at T = 1.6, 1.8, 2.0 and 2.2 K") and "Scale bar, 10 μm" in s and "White denotes zero" in s and W.caption.tag_ranges("todo") and "還有" in W.todo.cget("text"), s
+        W.caption.insert("1.0", "FIG. 1. ")
+        W._typed_words()
+        W._draw()
+        assert W.caption.get("1.0", "end-1c").startswith("FIG. 1. (a)") and W.spec["caption"].startswith("FIG. 1.") and W.copy_words().startswith("FIG. 1.")
+        assert W.write_words("zh").startswith("(a)電壓 V 對電流 I") and W.write_words("en") == s
+        # 排版：平常、窄的都不能被切掉
+        whole("平常的大小")
+        W.win.geometry(f"{W.win.minsize()[0]}x{W.win.minsize()[1]}")
+        pump(0.3)
+        W.set_mode("grid")
+        whole("最小的視窗")
+        W.set_mode("free")
+        whole("最小的視窗，自由擺")
+        # 檔案：改名、複製成另一張、換過去、刪掉；關掉再打開是上次那張
+        until(lambda: W._job is None)
+        assert W.rename("Fig_9") == "Fig_9" and os.path.isfile(os.path.join(folder, "Fig_9" + PS.SHEET_EXT)) and not os.path.exists(os.path.join(folder, "拼圖1" + PS.SHEET_EXT))
+        assert W.rename(name) is None, "名字已經有了"
+        old = W
+        W = W.clone("Fig_10")
+        until(lambda: not W._loading and W._img is not None and W._job is None)
+        assert not old.alive() and W.name == "Fig_10" and len(W.spec["marks"]) == n and os.path.isfile(os.path.join(folder, "Fig_9.png")) and app._sheet_win is W
+        assert W.delete() and app._sheet_win is None and not [q for q in os.listdir(folder) if q.startswith("Fig_10")] and os.path.isfile(os.path.join(folder, name + ".mtres.json")), "只刪拼圖，圖板上的圖還在"
+        W = app.open_sheets()
+        until(lambda: not W._loading and W._img is not None and W._job is None)
+        assert W.name == "Fig_9" and len(W.spec["cells"]) == 3 and W.spec["mode"] == "free"
+        f = [tuple(q) for q in W.sheet.frames]
+        W.close()
+        with Image.open(os.path.join(folder, "Fig_9.png")) as im:
+            one = np.asarray(im.convert("L"), float)
+        got = LB.reexport(app, [], sheets=[q for q in PS.sheets(folder) if q["name"] == "Fig_9"])
+        until(lambda: got[0] or got[1])
+        until(lambda: not app._paper_hold)
+        wait()
+        with Image.open(os.path.join(folder, "Fig_9.png")) as im:
+            two = np.asarray(im.convert("L"), float)
+        assert got[0] and got[0][-1] == "Fig_9" and one.shape == two.shape and np.abs(one - two).mean() < 0.5, ("重新匯出：一樣的圖", got, one.shape, two.shape)
+        assert len(f) == 3 and PM.KINDS and T
+    finally:
+        SM.simpledialog, SM.messagebox, SU.messagebox = real
+        for q in (app.__dict__.get("_sheet_win"), app.__dict__.get("_library_win")):
+            try:
+                if q is not None and q.win.winfo_exists():
+                    q._stale = False
+                    q.win.destroy()
+            except Exception:
+                pass
+        app._sheet_win = None
+        for q in (os.listdir(folder) if os.path.isdir(folder) else ()):
+            if q not in was_there:
+                try:
+                    os.remove(os.path.join(folder, q))
+                except OSError:
+                    pass
+        PU._file = home
+        for k, v in kept.items():
+            app.gui_settings.pop(k, None) if v is None else app.gui_settings.__setitem__(k, v)
+        app.gui_settings.pop("paper_cmap_v2197", None)
+        TMP.remove(tmp)
+        app.features.select("曲線（IV / VI）") if app.category == "1D" else None
+        wait()
 
 
 def _gui_sheet_v2195(app, root, runs, wait):
@@ -8852,11 +9326,11 @@ def _gui_sheet_v2195(app, root, runs, wait):
         assert len(W.cards) == 3 and W.undo() and len(W.cards) == 4 and W.redo() and len(W.cards) == 3 and W.undo() and W._draw()
         pump(0.1)
         for n, t in enumerate(W.cards):
-            assert t[0].winfo_width() <= W.tabs["page"].body.winfo_width(), n
+            assert t[0].winfo_width() <= W.tabs["cells"].body.winfo_width(), n
         # 點圖 → 那一格；改這張：只改拼圖裡的，圖板上的不變；字的大小整張一起
         x, y, cw, ch = W.sheet.rects[1]
         pw, ph = W._img.width(), W._img.height()
-        ev = type("E", (), dict(x=int(W.at[0] + (x + cw / 2) / 17.8 * pw - W.cv.canvasx(0)), y=int(W.at[1] + (1 - (y + ch / 2) / W.sheet.H) * ph - W.cv.canvasy(0))))
+        ev = type("E", (), dict(x=int(W.at[0] + (x + cw / 2) / 17.8 * pw - W.cv.canvasx(0)), y=int(W.at[1] + (1 - (y + ch / 2) / W.sheet.H) * ph - W.cv.canvasy(0)), state=0))
         assert W._click(ev)[0] == 1 and W.at_cell == 1 and W.cv.find_withtag("pick")
         child = W.edit(1)
         assert child is W.child and W.edit(0) is None and W.child is child and child.paper is W.kids[W.spec["cells"][1]["id"]] and app.__dict__.get("_paper_win") is None
@@ -14642,7 +15116,7 @@ def run_gui_looks(rep, timeout=60):
             app.kind_bar.select("1D")
             drawn(runs["iv"], "1D", "曲線（IV / VI）")
             seen_ = {}
-            for name, op in (("數值表", app.open_value_table), ("資料庫", app.open_library), ("論文圖", app.open_paper)):
+            for name, op in (("數值表", app.open_value_table), ("資料庫", app.open_library), ("論文圖", app.open_paper), ("拼圖", app.open_sheets)):
                 before = {w for w in root.winfo_children() if w.winfo_class() == "Toplevel"}
                 op()
                 pump(extra=30)
@@ -21108,6 +21582,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _gui_freeze_v2196(app, runs, wait)
             _lap("v2.195.0：拼成一張、整批換樣式")
             _gui_sheet_v2195(app, root, runs, wait)
+            _lap("v2.197.0：拼圖自由擺、標註、圖說")
+            _gui_puzzle_v2197(app, root, runs, wait)
             _pw84 = app.open_perf_report()
             assert "效能報告" in _pw84._text
             _pw84._copy()
@@ -22466,6 +22942,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("論文圖：形狀、公分、相連、改回來一樣、圖例不蓋線（v2.194.0）", check_paperfig_v2194)
     rep.check("論文圖：每個功能都能用、字不會被切掉（v2.194.0）", lambda: check_paper_all_v2194(db, runs))
     rep.check("拼成一張：格子、對齊、顏色、照片、PDF；軸打斷、色條放上面（v2.195.0）", check_papersheet_v2195)
+    rep.check("拼圖：自由擺、吸附、標註、比例尺、圖說、有正有負的色圖（v2.197.0）", check_puzzle_v2197)
     rep.check("JDE：不對稱、η 的 ±，哪些磁場和 0 分得出來，每一點來自哪一筆 run（已知答案；v2.192.0）", check_sure_v2192)
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)
     rep.check("正負兩條重疊時都看得到（v2.191.0）", check_see_both_v2191)

@@ -12,6 +12,8 @@ import time
 import tkinter as tk
 from tkinter import colorchooser, filedialog, simpledialog, ttk
 
+import numpy as np
+
 from ..core import paths as P, tmpfiles as TMP
 from ..core.quiet import swallowed as _swallowed
 from . import darkfig as DF, paperfig as PF, style as ST, theme as T, workbar
@@ -59,7 +61,11 @@ def redraw(app, keep=None, view=None):
     if keep is None:
         keep = [k for k, g in enumerate(PN.groups(was)) if g["main"].get_visible()]
     paper = PF.Paper(fig, keep)
+    default = next((q.default for q in getattr(a, "params", ()) if q.key == "cmap"), None)
+    paper.own_cmap = default is None or any(m.get_cmap().name != default for m in paper.maps())
     paper.view = dict(view) if view else seen
+    from . import papercaption as PC
+    paper.facts = PC.facts(app)
     return paper
 
 
@@ -83,8 +89,19 @@ def _load_figs():
         return {}
 
 
+def _new_cmap(gui):
+    """v2.197.0：以前的「照畫面上的」是預設值，不是自己選的 → 換成新的預設「自動」。只做一次，之後自己選的不動。"""
+    if gui.get("paper_cmap_v2197"):
+        return
+    gui["paper_cmap_v2197"] = True
+    for st in [gui.get("paper_style"), *(gui.get("paper_styles") or {}).values()]:
+        if isinstance(st, dict) and st.get("cmap") == "":
+            st["cmap"] = "auto"
+
+
 def recall(app):
     """這張圖上次的設定 ＋ 現在用的樣式。"""
+    _new_cmap(app.gui_settings)
     got = _load_figs().get(key_of(app))
     base = dict(app.gui_settings.get("paper_style") or {})
     return PF.spec_of({**base, **(got if isinstance(got, dict) else {})})
@@ -195,7 +212,7 @@ def _num(text):
 
 # ---------------------------------------------------------------- 視窗
 class Editor:
-    """左邊看到的就是存出來的樣子、右邊一格一格改、可以復原：「論文圖」和「拼成一張」（sheet_ui）共用的部分。
+    """左邊看到的就是存出來的樣子、右邊一格一格改、可以復原：「論文圖」和「拼圖」（sheet_ui）共用的部分。
     自己要有：spec（設定）、_after_set()、_restore(文字)、_draw()、save()、_ready()、_write(檔案, dpi)。"""
     DEFAULT = PF.STYLE                                            # 必填的格子清空 → 回到這個
 
@@ -340,7 +357,7 @@ class Editor:
 
             def fill():
                 x = self._get(path)
-                v.set("" if x is None or (auto and not x and (len(path) == 1 or path[0] == "cells")) else f"{x:g}")
+                v.set("" if x is None or (auto and not x and (len(path) == 1 or path[0] in ("cells", "marks"))) else f"{round(x, 2) if 'box' in path else x:g}")
 
             def typed(*_a):
                 if self._busy:
@@ -368,7 +385,7 @@ class Editor:
 
             def fill():
                 x = self._get(path)
-                v.set(auto() if x is None else x)
+                v.set(auto() if x is None or x == "" and path[0] == "marks" else x)
 
             def typed(*_a):
                 if not self._busy:
@@ -457,11 +474,15 @@ class Editor:
             with PF.paper_rc(spec):
                 fig.set_facecolor("white")
                 fig.canvas.draw()
-                buf = fig.canvas.buffer_rgba()
-                ph, pw = buf.shape[:2]
-                self._img = tk.PhotoImage(master=self.win, data=_ppm(buf), format="PPM")
+                buf = np.array(fig.canvas.buffer_rgba())
         finally:
             fig.set_dpi(was)
+        self._put(buf, dpi)
+
+    def _put(self, buf, dpi):
+        """影像（高 × 寬 × 3 或 4）放到左邊中間。"""
+        ph, pw = buf.shape[:2]
+        self._img = tk.PhotoImage(master=self.win, data=_ppm(buf), format="PPM")
         self.scale = dpi
         cw, ch = max(self.cv.winfo_width(), 1), max(self.cv.winfo_height(), 1)
         x, y = max((cw - pw) // 2, T.px(10)), max((ch - ph) // 2, T.px(10))
@@ -515,7 +536,7 @@ class Editor:
 
 
 class PaperWindow(Editor):
-    """sheet、cid：「拼成一張」裡的「改這張…」——改的是那一格，大小由拼圖決定，字型這些整張一起改。"""
+    """sheet、cid：「拼圖」裡的「改這張…」——改的是那一格，大小由拼圖決定，字型這些整張一起改。"""
 
     def __init__(self, app, sheet=None, cid=None):
         self.paper, self.key = None, None
@@ -604,7 +625,8 @@ class PaperWindow(Editor):
             Tooltip(b, "關掉這個視窗；改的東西已經在拼圖裡了")
         for text, tip, fn, style in () if self.sheet is not None else (("⬇ 存圖…", "PDF、SVG 是向量（投稿、Illustrator）；PNG、TIFF 照右邊「版面」設定的解析度。大小就是公分數，放進論文不用再縮放（Ctrl+S）", lambda: self.save(), "Accent.TButton"),
                                      ("⧉ 複製", "複製成圖片，貼到 PowerPoint、Word", self.copy, "Small.TButton"),
-                                     ("加到論文圖板…", "取名字（例如 Fig2a）存進 01 Figure\\paper；設定一起記著，之後可以全部重新匯出、整批換樣式，或選幾張拼成 (a)(b)(c)（成果庫 → 論文圖板）", self.to_board, "Small.TButton")):
+                                     ("⧉ 圖說", "複製圖說的草稿：照圖上真的有的寫（軸、溫度、磁場、軸有沒有打斷），〔…〕是要你自己補的", self.copy_words, "Small.TButton"),
+                                     ("加到論文圖板…", "取名字（例如 Fig2a）存進 01 Figure\\paper；設定一起記著，之後可以全部重新匯出、整批換樣式（成果庫 → 論文圖板），或拼成 (a)(b)(c)（最上面的「◫ 拼圖」）", self.to_board, "Small.TButton")):
             b = ttk.Button(bar, text=text, style=style, width=0, command=fn)
             b.pack(side="right", padx=(T.px(5), 0))
             Tooltip(b, tip)
@@ -620,10 +642,11 @@ class PaperWindow(Editor):
 
     # -------- 版面
     def _page(self, b):
-        self._head(b, "大小" if self.sheet is None else "形狀")
-        if self.sheet is None:
-            self._size(b)
-        self._row(b, self.num("框的高 ÷ 寬", ("aspect",), "", "1 = 正方形、0.3 = 長條、1.7 = 直的；空白 = 填滿指定的寬和高", auto=True))
+        if self.sheet is None or self.sheet.spec["mode"] == "grid":      # 自由擺：框的大小在拼圖上直接拉
+            self._head(b, "大小" if self.sheet is None else "形狀")
+            if self.sheet is None:
+                self._size(b)
+            self._row(b, self.num("框的高 ÷ 寬", ("aspect",), "", "1 = 正方形、0.3 = 長條、1.7 = 直的；空白 = 填滿指定的寬和高", auto=True))
         self._head(b, "放哪幾張、怎麼排")
         self.pick = tk.Frame(b, bg=T.CARD)
         self.pick.pack(fill="x", padx=T.px(10))
@@ -820,7 +843,7 @@ class PaperWindow(Editor):
         self.maps = tk.Frame(b, bg=T.CARD)
         self.maps.pack(fill="x")
         self._head(self.maps, "色圖")
-        self._row(self.maps, self.choice("顏色", ("cmap",), [("照畫面上的", "")] + [(c, c) for c in PF.CMAPS if c], "RdBu_r、coolwarm、seismic：兩邊顏色，白色自動放在 0", width=12), self.num("色條寬", ("cbar_w",), "cm", width=5))
+        self._row(self.maps, self.choice("顏色", ("cmap",), [("自動", "auto"), ("照畫面上的", "")] + [(c, c) for c in PF.CMAPS if c], "自動：有正有負的用紅藍、白色是 0（你在畫面上選過顏色的照舊）。RdBu_r、coolwarm、seismic：兩邊顏色，白色自動放在 0", width=12), self.num("色條寬", ("cbar_w",), "cm", width=5))
         self._row(self.maps, self.choice("色條放在", ("cbar_at",), PF.BARS, width=9))
         self._row(self.maps, self.num("範圍 從", ("clim", "all", "lo"), width=8, auto=True, tip="空白 = 自動"), self.num("到", ("clim", "all", "hi"), width=8, auto=True, tip="空白 = 自動"))
 
@@ -1069,6 +1092,19 @@ class PaperWindow(Editor):
     def _write(self, path, dpi=None):
         return self.paper.save(path, min(int(self.spec["dpi"]), dpi or 1200))
 
+    def copy_words(self):
+        """圖說的草稿放進剪貼簿。"""
+        if not self._ready():
+            return ""
+        from . import papercaption as PC
+        n = len(self.paper.groups)
+        tags = [self.paper._letter_text(k, self.spec) for k in range(n)] if self.paper._want_letters(self.spec) else []
+        s = PC.draft([(tags, self.paper, self.spec, [])], self.spec["lang"])
+        self.win.clipboard_clear()
+        self.win.clipboard_append(s)
+        self.say.configure(text=f"✓ 已複製圖說：{s[:60]}…", fg=T.MUTED)
+        return s
+
     def to_board(self, name=None):
         if not self._ready():
             return None
@@ -1076,14 +1112,12 @@ class PaperWindow(Editor):
         remember(self.app, self.spec, self.key)
         p = LU.add_to_paper(self.app, name, spec=PF.spec_of({**self.spec, "view": self.paper.view}), parent=self.win)
         if p:
-            self.say.configure(text=f"✓ 已加到論文圖板：{os.path.splitext(os.path.basename(p))[0]}。要和別張拼成 (a)(b)(c)：成果庫 → 論文圖板 → 選幾張 → 拼成一張", fg=T.MUTED)
+            self.say.configure(text=f"✓ 已加到論文圖板：{os.path.splitext(os.path.basename(p))[0]}。要和別張拼成 (a)(b)(c)：最上面的「◫ 拼圖」", fg=T.MUTED)
         return p
 
 
 def _ppm(buf):
-    import numpy as np
-    a = np.asarray(buf)
-    return b"P6 %d %d 255\n" % (a.shape[1], a.shape[0]) + a[:, :, :3].tobytes()
+    return b"P6 %d %d 255\n" % (buf.shape[1], buf.shape[0]) + np.ascontiguousarray(buf[:, :, :3]).tobytes()
 
 
 def _signs(text):

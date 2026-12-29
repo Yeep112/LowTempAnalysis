@@ -59,11 +59,18 @@ LowTempAnalysis 按「⬇ 存圖」或「CSV」時，可以順便存一份結果
 
 **檔名**：`<量測描述>_run153_<分析功能>.mtres.json`（多筆：`run153-160`）；同名時加 ` (2)`、` (3)`，不會蓋掉舊檔。
 
-### 拼成一張的設定檔 `*.sheet.json`（只有 LowTempAnalysis 用，v2.195.0 起）
+### 拼圖的設定檔 `*.sheet.json`（只有 LowTempAnalysis 用，v2.195.0 起；v2.197.0 是 version 2，舊的讀得到）
 
-論文圖板資料夾（`01 Figure\paper`）裡，和拼好的 PNG、PDF 同名。`format` 固定 `lta-paper-sheet`、`version` 1；`w` 整張寬（cm）、`cols` 幾欄、`heights` 每一列的高、
-`gap_x`／`gap_y`、`style`（整張共用的字型、大小、框線）、`cells`：`[{"name": 圖板上的名字} 或 {"image": 同資料夾的照片}, "cs"／"rs" 佔幾欄／列, "aspect", "crop", "spec"]`
-（`spec` = 在拼圖裡另外改過的；null = 跟著圖板上那張）。程式：`lta/gui/papersheet.py`。別的軟體不用管。
+論文圖板資料夾（`01 Figure\paper`）裡，和拼好的 PNG、PDF 同名。`format` 固定 `lta-paper-sheet`；`w` 整張寬（cm）、`mode` = `grid`（照格子排）或 `free`（自由擺）、`style`（整張共用的字型、大小、框線）、
+`caption`／`caption_lang`（自己改過的圖說；空的 = 照圖自動寫）。
+
+- 照格子排：`cols` 幾欄、`widths` 每欄寬的比例「2:1」、`heights` 每一列的高、`gap_x`／`gap_y`。自由擺：`h` 整張高（0 = 剛好包住）、`snap`。
+- `cells`：`[{"name": 圖板上的名字} 或 {"image": 同資料夾的照片}, "id", "cs"／"rs" 佔幾欄／列, "aspect", "crop" 左上右下各裁幾 %, "box" 自由擺的框 [左, 上, 寬, 高]（cm，座標軸的框，不含外面的字）,
+  "z" 疊放, "back" 墊白底, "letter" 要不要編號, "um" 照片一個像素幾 μm（0 = 沒量）, "spec"]`（`spec` = 在拼圖裡另外改過的；null = 跟著圖板上那張）。
+- `marks`（標註）：`[{"kind": text／num／arrow／line／box／oval／bar, "on" 跟著哪一格（cell 的 id；0 = 整張）, "x", "y", "x2", "y2", "text", "size", "color", "lw", "um" 比例尺幾 μm…}]`；
+  跟著格子的座標 = 在那個框裡的比例（照片 = 沒有裁的整張照片裡的比例），沒有跟的 = 整張的 cm，左上角都是 0。
+
+程式：`lta/gui/papersheet.py`、`papermarks.py`。別的軟體不用管。
 
 ## 2. 共用身分檔 `identity.json`
 

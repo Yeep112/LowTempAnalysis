@@ -33,7 +33,7 @@ STYLE = dict(                                                  # 每張圖共用
     lw=1.2, ms=0.0, marker="", palette="auto",
     show_legend=True, legend_at="auto", legend_col=0, legend_frame=False, legend_each=False, runs=False,
     titles=False, notes=False, refs=True, marks="auto", insets=False,
-    cmap="", cbar_w=0.28, cbar_at="right",
+    cmap="auto", cbar_w=0.28, cbar_at="right",
     dpi=600, transparent=False,
 )
 FIGURE = dict(keep=None, axes={}, curves={}, clim={}, view={})  # 只屬於這一張：放哪幾張子圖、每張的軸、每條線、色階範圍、畫面上放大看的範圍（view：存檔時才記）
@@ -71,6 +71,7 @@ PALETTES = {
 }
 _MONO = ["-", "--", ":", "-", "--", ":"]
 CMAPS = ["", "viridis", "inferno", "magma", "cividis", "RdBu_r", "coolwarm", "seismic", "Blues", "gray", "gray_r", "turbo"]
+SIGNED = "RdBu_r"                                               # 自動：有正有負的色圖用紅藍、白色是 0（v2.197.0）
 _TWO_SIDED = {"RdBu_r", "RdBu", "coolwarm", "seismic", "bwr", "PuOr", "PiYG"}
 
 
@@ -355,6 +356,8 @@ class Paper:
         self._was, self._mine, self._loc, self._faces, self._broken, self.tops = {}, [], [], {}, [], {}
         self.least, self.margins, self.lettered = None, None, False       # 拼成一張時：最少要留多寬的邊（和旁邊的對齊）、實際留了多寬、只有一張子圖也要編號
         self.touch = set()
+        self.bare = self.capped = False                          # 拼圖裡下面（上面）緊貼著另一格、X 軸一樣：最下面那張不寫 X；接縫旁邊的刻度數字不疊到（v2.197.0）
+        self.own_cmap = False                                    # 畫面上的顏色是使用者自己選的（不是那個功能的預設）
         self.mates = ()                                          # 拼成一張時別格有的溫度、磁場（同一個值同一個顏色）
         self.groups_all = PN.groups(fig)
         self.names = [g["label"].split(". ", 1)[-1] for g in self.groups_all]
@@ -558,16 +561,25 @@ class Paper:
                     self._tint(pt, new)
                     self.put(pt, "linewidth", min(float(pt.get_linewidth()), lw))
         for m in self.maps():
-            if spec["cmap"]:
-                self.put(m, "cmap", spec["cmap"])
             lim = spec["clim"].get("all") or {}
             lo, hi = m.get_clim()
-            if spec["cmap"] in _TWO_SIDED and lo is not None and lo < 0 < hi and not lim:
+            name = self._auto_cmap(m) if spec["cmap"] == "auto" else spec["cmap"]
+            if name:
+                self.put(m, "cmap", name)
+            if name in _TWO_SIDED and lo is not None and lo < 0 < hi and not lim:
                 hi = max(-lo, hi)                                # 兩邊顏色的色圖：白色放在 0
                 lo = -hi
             lo, hi = lim.get("lo", lo), lim.get("hi", hi)
             if lo is not None and hi is not None and lo < hi and (lo, hi) != m.get_clim():
                 self.put(m, "clim", (lo, hi))
+
+    def _auto_cmap(self, m):
+        """顏色選「自動」：兩邊都有不少的（V 對 I、磁場）→ 紅藍，看得出哪裡是 0；只有一邊、你自己選過顏色的 → 照畫面上的（""）。"""
+        from matplotlib.colors import LogNorm
+        now, (lo, hi) = m.get_cmap().name, m.get_clim()
+        if self.own_cmap or now in _TWO_SIDED or lo is None or hi is None or isinstance(m.norm, LogNorm) or not lo < 0 < hi:
+            return ""
+        return SIGNED if min(-lo, hi) >= 0.3 * max(-lo, hi) else ""
 
     def _tint(self, art, c):
         """色塊、散點換顏色：本來就透明的那一面不動。"""
@@ -986,6 +998,9 @@ class Paper:
         gone = self.joined(spec, cells)
         under = {(r + 1, c) for k, (r, c) in enumerate(cells) if k in gone}
         self.touch = {id(g["main"]) for g, rc in zip(self.groups, cells) if rc in under}      # 上面緊貼著另一張的：編號放框外會疊到上面那張的刻度數字
+        bare = {k for k, (r, _c) in enumerate(cells) if r == nr - 1} if self.bare else set()
+        if self.capped:
+            self.touch |= {id(g["main"]) for g, (r, _c) in zip(self.groups, cells) if r == 0}
         rows_joined = [all(k in gone for k, (r, _c) in enumerate(cells) if r == i) for i in range(nr)]
         ratios = self._ratios(spec["ratios"], nr)
         gap = spec["gap"] * CM
@@ -993,8 +1008,8 @@ class Paper:
         asp = spec["aspect"]
         for k, g in enumerate(self.groups):
             if getattr(g["main"], "name", "") != "3d":
-                g["main"].tick_params(axis="x", which="major", labelbottom=k not in gone)
-                self.put(g["main"].xaxis.label, "visible", k not in gone)
+                g["main"].tick_params(axis="x", which="major", labelbottom=k not in gone and k not in bare)
+                self.put(g["main"].xaxis.label, "visible", k not in gone and k not in bare)
                 for ax in g["axes"]:
                     if getattr(ax, "_colorbar_info", None) is None:
                         ax.yaxis.labelpad, ax.xaxis.labelpad = 4.0, 3.0
@@ -1058,7 +1073,7 @@ class Paper:
             if turn == 1:
                 self._wrap_names()
             for k, g in enumerate(self.groups if turn < 3 else ()):
-                if k not in gone:
+                if k not in gone and k not in bare:
                     self._corner(g["main"])
         self._line_up(cells, nc)
         self._edges(cells, gone, spec)
@@ -1168,15 +1183,15 @@ class Paper:
 
     def _edges(self, cells, gone, spec):
         """上下貼在一起的地方：兩張的刻度數字會疊到 → 太靠近接縫的那個數字不寫。"""
-        if not gone:
-            return
+        last = max(r for r, _c in cells)
         for k, (r, c) in enumerate(cells):
-            above = any(j in gone and cells[j] == (r - 1, c) for j in range(len(cells)))
-            if k not in gone and not above:
+            above = any(j in gone and cells[j] == (r - 1, c) for j in range(len(cells))) or self.capped and r == 0
+            below = k in gone or self.bare and r == last
+            if not below and not above:
                 continue
             for ax in self.groups[k]["axes"]:
                 if getattr(ax, "_colorbar_info", None) is None:
-                    self._edge(ax, k, k in gone, above, spec)
+                    self._edge(ax, k, below, above, spec)
 
     def _edge(self, ax, k, below, above, spec):
         from matplotlib import ticker as TK
