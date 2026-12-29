@@ -595,7 +595,8 @@ class Sheet:
             if getattr(kid, "_bad", (None,))[0] != turn:
                 kid._bad = (turn, kid.problems())
             out += [f"{self.name(k)}：{x}" for x in kid._bad[1] if "超過一頁" not in x and "代替" not in x]
-        out += self._clash() if self.sheet["mode"] == "free" or any(m["kind"] in ("text", "num") for m in self.sheet["marks"]) else []
+        self.tangled = self._clash() if self.sheet["mode"] == "free" or any(m["kind"] in ("text", "num") for m in self.sheet["marks"]) else []
+        out += [c[3] for c in self.tangled]
         W, H = self.size_cm()
         for m in self.sheet["marks"]:
             x, y, w, h = self.mark_boxes[m["id"]]
@@ -632,8 +633,12 @@ class Sheet:
             kid._ink = (turn, on, p[..., 3] > 130, edge)
         return kid._ink[1:]
 
+    def clashes(self):
+        """疊到的、超出去的：[("out", 第幾格, None)、("over", 上面那格, 下面那格)、("mark", 標註編號, 第幾格)]（挪開用；v2.199.0）。"""
+        return [c[:3] for c in self._clash()]
+
     def _clash(self, most=4):
-        """哪一格的字超出整張、哪一格蓋到別格的線或字、自己加的字疊到線（看畫出來的像素；色圖、照片裡面放小圖不算）。沒有碰到別人的格子不用看。"""
+        """→ [(種類, a, b, 一句話)]。哪一格的字超出整張、哪一格蓋到別格的線或字、自己加的字疊到線（看畫出來的像素；色圖、照片裡面放小圖不算）。沒有碰到別人的格子不用看。"""
         dpi, out = self.LOOK, []
         W, H = (int(round(v / 2.54 * dpi)) for v in self.size_cm())
         n = len(self.kids)
@@ -662,7 +667,7 @@ class Sheet:
                 inside[max(-y, 0):max(H - y, 0), max(-x, 0):max(W - x, 0)] = True
                 x0, y0, fw, fh = self.frames[k]
                 if int((on & ~inside).sum()) > most or min(x0, y0) < -0.02 or x0 + fw > self.sheet["w"] + 0.02 or y0 + fh > self.H + 0.02:
-                    out.append(f"{name(k)} 超出整張")
+                    out.append(("out", k, None, f"{name(k)} 超出整張"))
         for a, low in enumerate(self.order):
             for top in self.order[a + 1:]:
                 box = both((*at[low], *size[low]), (*at[top], *size[top]))
@@ -671,7 +676,7 @@ class Sheet:
                 solid = np.ones((box[3] - box[1], box[2] - box[0]), bool) if self.sheet["cells"][top]["back"] else part(top, box, 1)
                 same = part(low, box, 2) & part(top, box, 2)      # 兩格的框貼在一起（共用 X 軸）是故意的
                 if int((part(low, box) & solid & ~same).sum()) > most:
-                    out.append(f"{name(top)} 蓋到 {name(low)} 的線或字")
+                    out.append(("over", top, low, f"{name(top)} 蓋到 {name(low)} 的線或字"))
         words = [m for m in self.sheet["marks"] if m["kind"] in ("text", "num") and m["text"]]
         if words:
             keep = self.over
@@ -683,7 +688,7 @@ class Sheet:
                 for k in range(n) if mine else ():
                     box = both((mine[0], mine[1], mine[2] - mine[0], mine[3] - mine[1]), (*at[k], *size[k]))
                     if box and int((part(k, box) & over[box[1]:box[3], box[0]:box[2]]).sum()) > most:
-                        out.append(f"{PM.name_of(m)} 疊到 {name(k)} 的線或字")
+                        out.append(("mark", m["id"], k, f"{PM.name_of(m)} 疊到 {name(k)} 的線或字"))
                         break
         return out
 

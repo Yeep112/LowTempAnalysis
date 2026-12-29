@@ -268,26 +268,32 @@ def gates(info):
     return gate_values(getattr(info, "exp_name", "") or "")
 
 
+def _alike_scan(info, r, me, mine):
+    """r 和 info 是不是同樣條件的一張（磁場範圍、最大電流、溫度、閘極）→ 電流的方向（1／−1／0）；不是 → None。me = _scan(info)、mine = gates(info)。"""
+    if not r.is_2d or r.condition != info.condition:
+        return None
+    got, span = _scan(r), max(me[3] - me[2], 1e-12)
+    if got is None or abs(got[1] - me[1]) > 0.1 * me[1] or abs(got[2] - me[2]) > 0.1 * span or abs(got[3] - me[3]) > 0.1 * span:
+        return None
+    return got[0] if near_T(info.T_K, r.T_K) and gates(r) == mine else None
+
+
 def find_partner(info, runs, far=40):
     """電流往另一邊掃、磁場範圍和最大電流一樣、溫度和閘極一樣的那一張（磁場往同一邊掃的先，再來描述寫的來路一樣的，再來 run 編號最近的）；沒有 → None。"""
     me = _scan(info)
     if me is None or me[0] == 0:
         return None
-    best, mine = None, gates(info)
+    best, mine = [], gates(info)
     for r in runs:
         gap = (scan_up(r) != scan_up(info), came_from(r) != came_from(info), abs(r.run_id - info.run_id))
-        if not gap[2] or gap[2] > far or not r.is_2d or r.condition != info.condition or (best and gap >= best[0]):
-            continue
-        got = _scan(r)
-        if got is None or got[0] != -me[0] or abs(got[1] - me[1]) > 0.1 * me[1]:
-            continue
-        span = max(me[3] - me[2], 1e-12)
-        if abs(got[2] - me[2]) > 0.1 * span or abs(got[3] - me[3]) > 0.1 * span:
-            continue
-        if not near_T(info.T_K, r.T_K) or gates(r) != mine:
-            continue
-        best = (gap, r.run_id)
-    return best[1] if best else None
+        if gap[2] and gap[2] <= far and not (best and gap > best[0][0]) and _alike_scan(info, r, me, mine) == -me[0]:
+            best = [w for w in best if w[0] == gap] + [(gap, r.run_id)]
+    if len(best) < 2:
+        return best[0][1] if best else None
+    by, n = {r.run_id: r for r in runs}, 0                                    # 正、負、正、負連著重掃（27 28 29 30）：29 的前後一樣近 → 兩張兩張一組，看前面連著幾張一樣的（v2.199.0；以前 29 會配到 28）
+    while info.run_id - n - 1 in by and _alike_scan(info, by[info.run_id - n - 1], me, mine) is not None:
+        n += 1
+    return max(b[1] for b in best) if n % 2 == 0 else min(b[1] for b in best)
 
 
 def other_way(info, runs, far=40):
@@ -833,8 +839,8 @@ def _to_center(v0, groups, full, want):
     for i, g in enumerate(groups):
         for q in g:
             for m in (q, *q.get("each", ())) if q is not None else ():      # 平均過的：原本的每一張也跟著移
-                m["zero"] = moved.setdefault(i, rest)
-                m["B"] = m["B"] - m["zero"]
+                m["B"] = m["B"] - moved.setdefault(i, rest)
+                m["zero"] = m.get("zero", 0.0) + moved[i]                   # 對齊過的（v2.199.0）本來就移過一次：加起來才是儀器的讀值
     unit = v0.s_label.partition(" (")[2]
     return replace(v0, s_label=f"{v0.m.slow.sym} − {v0.m.slow.sym[0]}₀" + (f" ({unit}" if unit else ""), origin=rest), moved
 
@@ -1181,6 +1187,7 @@ def _axis_note(v0, moved, names, ss, bu, on):
     P("tr_fill", "dV/dI 描不到的磁場，用原始的 V 補（空心點）", True, section=FIND, shared=True, active=lambda p: p.get("tr_by") != BY[2], needs="「照什麼描」有 dV/dI",
       tip="跳得很小的地方看不到亮線，原始的 V 還描得到：補上去，正負重疊的磁場變多，中心 B₀ 比較準。兩種描法在都描得到的地方差太多就不補。補的點是空心的，⇩ CSV 也有標"),
     P("jde_avg", "同樣條件重掃的平均", False, section=FIND, shared=True, tip=AV.TIP),
+    P("jde_align", "整條移了的先對齊再平均", False, section=FIND, shared=True, active=lambda p: bool(p.get("jde_avg")), needs="勾了同樣條件重掃的平均", tip=AV.ALIGN),
     P("tr_flip", "加畫：負電流的磁場也反過來（虛線）", False, aux=True, shared=True,
       tip="Ic⁺(B) 和 |Ic⁻|(−B) 疊得起來 = 正負不一樣是磁場造成的。反轉的中心 B₀（殘留磁場）由軟體找最合的"),
     P("tr_zero", "磁場的 0 移到中心 B₀", False, aux=True, shared=True,
@@ -1190,6 +1197,9 @@ def _axis_note(v0, moved, names, ss, bu, on):
       tip="多一張 η = (Ic⁺ − |Ic⁻|) ÷ (Ic⁺ + |Ic⁻|) 對磁場；選了好幾個溫度時一個溫度一條。磁場反過來 η 也反號 = 正負不一樣是磁場造成的"),
     P("tr_err", "加畫：每個 Ic 的 ±", False, aux=True, shared=True,
       tip="每個磁場的 Ic 準到哪裡（讀數的誤差、點和點之間的隨機跳動，取大的）：點少畫誤差線，點多畫淡色的帶子。帶子偏在線的上面 = 線標的是「剛開始跳起來的前一點」，比真正的小一點"),
+    P("tr_sw", "加畫：Ic 的隨機跳動對溫度", False, aux=True, shared=True,
+      tip="兩個以上的溫度才有。每次切換的電流本來就會差一點：看旁邊的磁場差多少，算出一張圖的標準差 σ（線的彎曲、跳點、電流一格一格讀的那一份都扣掉），不用多量。"
+          "虛線 = 熱擾動造成的話該怎麼隨溫度變（∝ Ic^⅓·T^⅔，只調高度）。比半格電流小的只畫「小於」（空心向下的三角形）"),
     P("tr_ab", "加畫：Ic 對溫度的理論線", False, aux=True, shared=True,
       tip="四個以上的溫度才有。Ic⁺、|Ic⁻| 一起擬合（Tc 共用），比四種接面：穿隧 AB、短接面 KO-1（擴散）和 KO-2（彈道）、長接面 SNS，畫最合的那一種，差多少寫在文字結果。"
           "用的是每個溫度最大的 Ic（那個磁場剛好抵消殘留磁場），不是 B = 0 的：中心不在 0 的時候 B = 0 的 Ic 偏小"),
@@ -1221,7 +1231,7 @@ def ic_trace(fig, items, p):
     again, meant = AV.groups(parts, same_state, swept_up) if len(parts) > 1 else [], []
     if p.get("jde_avg") and again:                                         # 同樣條件重掃的平均成一條（v2.198.0；算法和 JDE 頁同一份）
         parts, meant = AV.together(parts, lambda q: q[main], same_state, swept_up, lambda a, b: bool(FL.apart(items, [(a, b)])),
-                                   lambda a, b: _shift(a, b, main) if np.isfinite(a[main]).any() and np.isfinite(b[main]).any() else None, reading)
+                                   lambda a, b: _shift(a, b, main) if np.isfinite(a[main]).any() and np.isfinite(b[main]).any() else None, reading, bool(p.get("jde_align")))
     pos, neg = [q for q in parts if q["side"] > 0], [q for q in parts if q["side"] < 0]
     groups = [(pos[0], neg[0])] if len(parts) == 2 and pos and neg else match_pairs(pos, neg)      # 一組 = 正、負各一（或只有一邊）
     taken = {id(q) for g in groups for q in g}
@@ -1243,18 +1253,19 @@ def ic_trace(fig, items, p):
     blunt = _as_smoothed(shown)                                           # 有開平滑：色圖照平滑過的畫（描線不用）
 
     more = bool(p.get("tr_etaB")) and bool(full)
+    wob = bool(p.get("tr_sw")) and many and xlab == "T (K)"               # 隨機跳動對溫度（v2.199.0）
     hr = [1, 1.05] if shown else [1.35, 1]
     deep = max(1, -(-len(shown) // 2))                                     # 色圖排幾列（一列兩張）
-    gs = fig.add_gridspec(1 + more + deep, 2, height_ratios=[hr[0], *([0.8] * more), *([hr[1]] * deep)])      # 上面結果（疊在一起），下面對照（色圖＋描的線）；窄的畫面會照這個順序往下排
+    gs = fig.add_gridspec(1 + more + wob + deep, 2, height_ratios=[hr[0], *([0.8] * (more + wob)), *([hr[1]] * deep)])      # 上面結果（疊在一起），下面對照（色圖＋描的線）；窄的畫面會照這個順序往下排
     whole = slice(None)
     overs = {q: fig.add_subplot(gs[0, i if len(want) > 1 else whole]) for i, q in enumerate(want)}
     first = overs[want[0]]
-    if more or deep > 1:
-        first._lta_rows = 2                                                 # 三列：整張圖要兩個一般高度，放不下就往下捲，不要擠扁
+    if more or wob or deep > 1:
+        first._lta_rows = 2 + (more and wob)                                                 # 三列：整張圖要兩個一般高度，放不下就往下捲，不要擠扁
     for ax in list(overs.values())[1:]:
         ax.sharex(first)
         ax.sharey(first)
-    maps = [fig.add_subplot(gs[1 + more + i // 2, whole if i == len(shown) - 1 and i % 2 == 0 else i % 2], sharex=first) for i in range(len(shown))]
+    maps = [fig.add_subplot(gs[1 + more + wob + i // 2, whole if i == len(shown) - 1 and i % 2 == 0 else i % 2], sharex=first) for i in range(len(shown))]
     fname, _, unit = v0.f_label.partition(" (")
     unit = unit.rstrip(")")
     ylab = f"|{fname}|" + (f" ({unit})" if unit else "")
@@ -1417,7 +1428,7 @@ def ic_trace(fig, items, p):
                 ax.axvline((x_ - q.get("zero", 0.0)) / ss, ymax=0.12, lw=1.2, color=cols[g_] if many else COL[q["side"]], ls="-" if q["side"] > 0 else "--", gid="nohover")
     odd, odd_ids = spikes(parts, lambda q: (q["v" if "v" in want else want[0]], ["v" if "v" in want else want[0]] * len(q["B"])), call, ss, fs, bu, unit)
     head = head + jumped + odd
-    head = (AV.words(meant, main, cur) if meant else [AV.offer(again)] if again else []) + head
+    head = (AV.words(meant, main, cur, ss, bu) if meant else [AV.offer(again)] if again else []) + head
     lines = head + [_axis_note(v0, moved, names, ss, bu, p.get("tr_zero"))] \
         + ([] if p.get("tr_ab") and xlab == "T (K)" and len(groups) >= AB_MIN else size_lines(groups, want[0], p.get("tr_rn"), p.get("tr_gap"), fs, unit)) + lines      # 放最上面，不空行：空行以下的段落會收起來
     lines += reading_line(parts, "v" if "v" in want else "d", fs, unit)
@@ -1485,6 +1496,9 @@ def ic_trace(fig, items, p):
     if more:
         export["Ic_eta"] = _eta_panel(fig.add_subplot(gs[1, whole], sharex=first), [groups[i] for i in full], [names[i] for i in full],
                                       [cols[i] for i in full] if many else ["#7c3aed"], want[0], ss, fs, v0.s_label, unit)
+    if wob:
+        told, export["Ic_sigma"] = _sigma_panel(fig.add_subplot(gs[1 + more, whole]), groups, xs, names, "v" if "v" in want else want[0], fs, unit)
+        lines += ["", *told]
     export.update(jump_table)
     if table is not None:
         export = {"Ic_summary": table, **more_tables, **export}
@@ -1499,9 +1513,9 @@ def ic_trace(fig, items, p):
     return Result(text="\n".join(lines), cards=cards[:4], doubt=doubt, export=export, advice=fixed_field(mids, use, want[0], ss, fs, bu, unit) if use else [],
                   pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True, names=call,
                             move=lambda pid, yv: _moved(pid, yv * fs), moved=lambda pid: ("fix", pid)) if pts else None,
-                  actions=fix_actions(parts, odd_ids) + ([("把重掃的平均起來", stay(add_same))] if again else []) + ([("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
+                  actions=fix_actions(parts, odd_ids) + ([("把重掃的平均起來", stay(add_same))] if again else []) + ([("移了的對齊再平均", stay(AV.align_now))] if AV.moved_only(meant) else []) + ([("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
                   [("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("和重掃的比跳點", add_rescans), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)]) + ([] if again else [("加上重掃的並平均", stay(add_same))]),
-                  hide_aux=(() if xlab == "T (K)" and len(groups) >= AB_MIN else ("tr_ab",)) + (() if ivs else ("tr_iv",)),
+                  hide_aux=(() if xlab == "T (K)" and len(groups) >= AB_MIN else ("tr_ab",)) + (() if many and xlab == "T (K)" else ("tr_sw",)) + (() if ivs else ("tr_iv",)),
                   hint="刪掉一點：點一下（紅 ×，再點放回）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以上下拖到對的位置（變 ◆）；"
                        + ("要看線有沒有描對：圖上方「一個一個對照色圖」" if many and not few else "描到別條線：參數區「只在這段 |I| 找」"))
 
@@ -1770,6 +1784,71 @@ def _theory(ax, groups, xs, top, sides, fs, unit, which=THEORY[0], kind="d", rn=
                  "Ic_theory_fit": (["model", "Tc (K)", "Tc low", "Tc high", "T0 (K)", *[f"{n} at 0 K ({un})" for n in names], "rms (% of max)", "dAICc", "Ic(0)*R_N (mV)", "x upper limit"],
                                    [[f["model"], f["Tc"], f["lo"], f["hi"], f["T0"] if f["T0"] else np.nan,
                                      *[np.nan if F.jj_zero(f, k) is None else F.jj_zero(f, k) / fs for k in range(len(data))], 100 * f["rms"], f["d"], *(sizes.get(f["model"], (np.nan, np.nan))[:2])] for f in fits])}, [card]
+
+
+def sigma_of(q, kind):
+    """一條描線的隨機跳動 → (σ, 誤差, 看得出來嗎, 電流一格, 典型的 Ic)（A）。平均過的：用原本的每一張（平均過的會變小）。"""
+    got, w = [], AV.members(q)
+    for m in w:
+        o = np.argsort(m["B"], kind="stable")
+        o = o[np.isfinite(m[kind][o])]
+        b, y, step = m["B"][o], m[kind][o], float(np.median(np.diff(m["g"])))
+        got.append((*RE.wobble(y, step, [int(np.searchsorted(b, x)) - 1 for x, _d in J.find(b, y, step)]), step))
+    got = [g for g in got if np.isfinite(g[0])]
+    if not got:
+        return None
+    s, step = float(np.sqrt(np.mean([g[0] ** 2 for g in got]))), max(g[3] for g in got)
+    return s, float(np.mean([g[1] for g in got])) / np.sqrt(len(got)), s >= 0.5 * step, step, float(np.nanmedian(w[0][kind]))
+
+
+def _sigma_panel(ax, groups, xs, names, kind, fs, unit):
+    """「加畫：Ic 的隨機跳動對溫度」（v2.199.0，使用者 2026-12-29）→ (幾行字, 匯出的表)。"""
+    grid, rows, use = [["", "σ(Ic⁺)", "σ(|Ic⁻|)", "σ ÷ Ic"]], [], []
+    for side, name, mk in ((0, "Ic⁺", "o"), (1, "|Ic⁻|", "s")):
+        got = [(xs[i], sigma_of(g[side], kind)) for i, g in enumerate(groups) if g[side] is not None and np.isfinite(g[side][kind]).sum() >= 14]
+        got = [(T, s) for T, s in got if s is not None]
+        good, low = [w for w in got if w[1][2]], [w for w in got if not w[1][2]]
+        if good:
+            ax.errorbar([T for T, _s in good], [s[0] / fs for _T, s in good], yerr=[s[1] / fs for _T, s in good], fmt=mk, ms=5, color=COL[1 if side == 0 else -1], capsize=3, lw=1.0, label=f"σ({name})")
+        if low:
+            ax.plot([T for T, _s in low], [0.5 * s[3] / fs for _T, s in low], "v", ms=6, mfc="none", mec=COL[1 if side == 0 else -1], ls="none", label=f"σ({name})：小於（半格電流）")
+        use += [(T, *s) for T, s in good]
+    say = lambda s: "" if s is None else f"{s[0] / fs:.2g} ± {s[1] / fs:.1g}" if s[2] else f"< {0.5 * s[3] / fs:.2g}"      # noqa: E731
+    for i, (g, name) in enumerate(zip(groups, names)):
+        two = [None if q is None or np.isfinite(q[kind]).sum() < 14 else sigma_of(q, kind) for q in g]
+        rel = [100 * s[0] / s[4] for s in two if s is not None and s[2] and s[4] > 0]
+        grid.append([name, *(say(s) for s in two), f"{np.mean(rel):.2g} %" if rel else ""])
+        rows.append([xs[i], *(v for s in two for v in ((s[0] / fs, s[1] / fs, 0.5 * s[3] / fs) if s is not None else (np.nan,) * 3))])
+    un = unit.replace("μ", "u")
+    out = [f"Ic 的隨機跳動 σ（{unit}；每個磁場只切換一次，從旁邊的點差多少算的，線的彎曲、跳點、電流格子都扣掉）："] + ["  " + t for t in text_table(grid)]
+    T, s, e, Ic = (np.array([w[k] for w in use]) for k in (0, 1, 2, 5)) if use else (np.array([]),) * 4
+    if len(set(np.round(T, 3))) >= 3:
+        y, w = np.log(s / np.cbrt(Ic)), s / np.maximum(e, 0.05 * s)           # σ ÷ Ic^⅓ 隨溫度的幾次方：熱擾動 = 2/3
+        x = np.log(T) - np.average(np.log(T), weights=w ** 2)
+        c = np.average(y, weights=w ** 2)
+        n = float(np.sum(w ** 2 * x * (y - c)) / np.sum(w ** 2 * x ** 2))
+        chi = float(np.sum((w * (y - c - n * x)) ** 2)) / max(len(T) - 2, 1)
+        err = float(np.sqrt(max(chi, 1.0) / np.sum(w ** 2 * x ** 2)))
+        a = float(np.exp(np.average(y - 2 / 3 * np.log(T), weights=w ** 2)))
+        Tu = np.unique(T)
+        Iu = np.array([np.mean(Ic[T == t]) for t in Tu])
+        tt = np.linspace(Tu[0], Tu[-1], 60)
+        ax.plot(tt, a * np.cbrt(np.interp(tt, Tu, Iu)) * tt ** (2 / 3) / fs, "--", color="0.45", lw=1.1, label="熱擾動的樣子（只調高度）", gid="nohover")
+        out.append(f"  σ ÷ Ic^⅓ 隨溫度的次方 = {n:.2f} ± {err:.2f}（熱擾動造成的是 0.67）：" + (
+            "和熱擾動合得起來" if abs(n - 2 / 3) <= 2 * err and err < 0.35 else "誤差太大，還看不出來：多量幾個溫度、或磁場點數多一點" if abs(n - 2 / 3) <= 2 * err else
+            "長得比熱擾動慢。低溫不再變小：量測的雜訊或量子穿隧；高溫反而變小：常見於相位擴散" if n < 2 / 3 else "長得比熱擾動快：高溫那幾張可能還有別的（溫度不穩、磁通在動）"))
+    elif use:
+        out.append("  三個以上的溫度看得出 σ，才會和熱擾動的樣子比")
+    else:
+        out.append("  都比半格電流小：電流格子改細才看得出來")
+    out.append("  要更準：停在一個磁場重複量幾十次（1D 的「重複量 I⁺、I⁻」）")
+    ax.set_xlabel("T (K)")
+    ax.set_ylabel(f"σ ({unit})")
+    ax.set_title("Ic 的隨機跳動對溫度", fontsize=9)
+    ax.set_ylim(bottom=0)
+    if ax.get_legend_handles_labels()[0]:
+        ax.legend(fontsize=7)
+    return out, (["T (K)"] + [f"{h} ({un})" for c in ("Ic+", "|Ic-|") for h in (f"sigma {c}", f"sigma {c} error", f"half step {c}")], rows)
 
 
 def _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu, unit, theory=None):

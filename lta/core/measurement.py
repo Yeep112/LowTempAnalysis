@@ -355,6 +355,14 @@ def symbol(name: str, unit: str) -> str:
 _LOCKIN_NAME = re.compile(r"lock.?in|lockin|sr8[36]0|sr7265|_li\d*($|_)", re.I)
 
 
+_COUNTER = re.compile(r"(^|_)(counts?|counter|index|repeats?|iterations?|shots?)($|_)", re.I)
+
+
+def is_counter(name: str) -> bool:
+    """掃描軸只是第幾次讀數（count、index…），不是物理量（v2.199.0）。"""
+    return bool(_COUNTER.search(str(name or "")))
+
+
 def is_lockin_name(name: str) -> bool:
     """量測參數名稱看起來是 lock-in 通道（例如 meas_voltage_Lockin1）。"""
     return bool(_LOCKIN_NAME.search(str(name or "")))

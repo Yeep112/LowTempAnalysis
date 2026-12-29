@@ -58,7 +58,7 @@ def reason(a, infos):
         return ""
     name, n = a.name, len(infos)
     if not all(a.accepts(i) for i in infos):
-        return "這筆沒有 lock-in 的通道" if name.startswith("lock-in") else "這種量測方式不能用"
+        return "這筆沒有 lock-in 的通道" if name.startswith("lock-in") else "要橫軸是第幾次讀數、同時記錄電流和電壓的量測" if name.startswith("±I 輪流切換") else "這種量測方式不能用"
     Ts = {round(float(i.T_K), 3) for i in infos if getattr(i, "T_K", None) is not None}
     for head, need in TEMPS.items():
         if name.startswith(head) and len(Ts) < need:

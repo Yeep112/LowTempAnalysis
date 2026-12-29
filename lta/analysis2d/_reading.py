@@ -25,6 +25,22 @@ def scatter(y):
     return float(1.4826 * np.median(np.abs(np.diff(y, 2))) / np.sqrt(6)) if len(y) > 5 else 0.0
 
 
+def wobble(y, step, breaks=()):
+    """每次切換的電流隨機差多少（標準差）→ (σ, σ 的誤差, 看得出來嗎)（A；v2.199.0）。
+    用旁邊三點的二次差分：線本身的彎曲抵消掉；電流一格一格讀的那一份（格子 ÷ √12）扣掉；breaks = 跳點在第幾個磁場之後（磁通跳動，不是切換的隨機）：跨過它的不算。
+    編的線量過：σ 是 0.4～3 格都準（差 0.03 格以內）；比半格小的可能混了沒找到的小跳點，只說「小於」。"""
+    y = np.asarray(y, float)
+    d = np.diff(y, 2) / np.sqrt(6)
+    for k in breaks:                                                         # 第 k、k+1 點之間跳：用到這兩點的三個一組都拿掉
+        d[max(k - 1, 0):k + 1] = np.nan
+    d = d[np.isfinite(d)]
+    if len(d) < 12 or not step > 0:
+        return np.nan, np.nan, False
+    top = 4.0 * max(1.4826 * float(np.median(np.abs(d))), 0.5 * step)        # 單獨描錯的一點：不要讓它決定
+    s = float(np.sqrt(max(np.mean(np.clip(d, -top, top) ** 2) - step ** 2 / 12, 0.0)))
+    return s, s / np.sqrt(len(d)), s >= 0.5 * step
+
+
 def _line(x, y, w):
     """加權直線 → (斜率, y = 0 的 x, 每個自由度的 χ²)。"""
     W = w ** 2

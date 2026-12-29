@@ -66,6 +66,7 @@ WORDS = {
     # 處理
     "微分 平滑": "derivative, smoothing", "SG 平滑微分": "SG smoothed derivative", "微分平滑": "derivative smoothing", "二次微分": "2nd derivative", "三次微分": "3rd derivative", "再微分": "differentiated again", "微分": "derivative",
     "內插修補": "gaps interpolated", "去尖峰": "spikes removed", "去跳點": "spikes removed", "平滑": "smoothing", "從 0 開始": "starting from 0", "扣背景": "background subtracted", "減平均": "mean subtracted", "減偏移": "offset subtracted",
+    "Ic 的隨機跳動對溫度": "random spread of Ic vs temperature", "：小於（半格電流）": ": below (half a current step)", "熱擾動的樣子（只調高度）": "thermal fluctuations (height adjusted only)", "第幾次讀數": "reading number",
     "對齊平台": "plateaus aligned", "正規化": "normalized", "取絕對值": "absolute value", "絕對值": "absolute value", "再處理：": "then: ", "移除": "removed", "手動修": "manually repaired", "手動平移": "manually shifted", "原始": "raw",
     "線性化": "linearized", "去上限": "clipped part removed", "參考": "reference", "平移 y": "shifted in y", "對稱化": "symmetrized", "裁切": "cropped", "平移": "shifted",
 }

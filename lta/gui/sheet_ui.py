@@ -86,6 +86,8 @@ class SheetWindow(Mouse, PU.Editor):
         b.pack(side="left", padx=(0, T.px(5)))
         Tooltip(b, "回到上一步（Ctrl+Z；Ctrl+Y 重做）。拿掉的格子、標註也回得來")
         self._zoom_say(bar)
+        self.apart_btn = ttk.Button(bar, text="挪開", style="Small.TButton", width=0, command=self.pull_apart)      # 疊到的時候才出現（v2.199.0）
+        Tooltip(self.apart_btn, "疊到的格子分開、裡面的小圖和自己加的字移到旁邊空的地方，搬得越少越好；沒有疊到的不動。不喜歡按 ↺ 復原")
 
     # -------- 換一張、開新的、改名
     def _names(self):
@@ -785,11 +787,34 @@ class SheetWindow(Mouse, PU.Editor):
         self._show_words()
         self._outline()
         self._verdict(self.sheet.size_cm(), self.sheet.problems())
+        self._apart_btn(bool(self.sheet.tangled) and (self.free() or any(c[0] == "mark" for c in self.sheet.tangled)))
         self._keep()
         if self.child is not None:
             self.child.sync()
         self.took = time.time() - t
         return True
+
+    def _apart_btn(self, on):
+        if on and not self.apart_btn.winfo_manager():
+            self.apart_btn.pack(side="left", padx=(T.px(8), 0), before=self.say)
+        elif not on and self.apart_btn.winfo_manager():
+            self.apart_btn.pack_forget()
+
+    def pull_apart(self):
+        """一鍵挪開疊到的（v2.199.0）。"""
+        from . import paperapart as PA
+        if not self._ready() or not self.sheet.tangled:
+            return False
+        was = {c["id"]: list(c["box"] or ()) for c in self.spec["cells"]}
+        spots = {m["id"]: (m["on"], m["x"], m["y"]) for m in self.spec["marks"]}
+        new = PA.untangle(self.sheet, self.spec)
+        left = [c[3] for c in self.sheet._clash()]
+        n = sum(list(c["box"] or ()) != was[c["id"]] for c in new["cells"]) + sum((m["on"], m["x"], m["y"]) != spots[m["id"]] for m in new["marks"])
+        self._step()
+        self.spec = new
+        self._changed_list()
+        self.app.status((f"挪開了 {n} 個" if n else "沒有地方可以挪") + (f"；還疊到：{'；'.join(left[:2])}。拉大整張或縮小那一格" if left else "（↺ 復原可以回到原本的位置）"), "warn" if left else "ok")
+        return not left
 
     def _numbers(self):
         """自由擺：排的時候改到的位置（剛加進來的、照片的高）寫回右邊的格子。正在打字的那一格不動。"""

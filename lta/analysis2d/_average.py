@@ -20,7 +20,10 @@ from . import _reading as RE
 COVER, GRID = 0.9, 1.35        # 範圍重疊幾成以上、格子差幾倍以內才算同樣的掃描
 T68 = {1: 1.84, 2: 1.32, 3: 1.20, 4: 1.14, 5: 1.11}      # 幾個自由度的 t 分布：蓋住 68 % 要放大幾倍
 WHY = {"描不到": "描不到線", "差太多": "整條差太多，兩次的狀態不一樣", "移了": "整條線左右移了，兩次的磁場零點不一樣（剩磁）", "跳點": "跳的地方對不上，兩次走的狀態不一樣；平均會把跳點抹平",
-       "中間重新降溫過": "中間重新降溫過，卡住的磁通不一樣"}
+       "中間重新降溫過": "中間重新降溫過，卡住的磁通不一樣",
+       "正負不同": "正、負電流移的不一樣多：不是磁鐵的零點變了，是正負的不對稱變了，對齊會把它藏起來"}
+ALIGN = ("只差在磁鐵的剩磁（整條左右移）的重掃：先移到和最早那一張疊在一起，再平均。零磁場的位置照最早那一張。正、負電流移的要一樣多才做；"
+         "不一樣多代表是正負的不對稱變了，照舊不平均。移了多少寫在文字結果")
 
 
 TIP = ("同一種電流、同一個溫度、往同一邊掃、範圍一樣的幾張，平均成一條，± 會變小（隨機的部分照張數的平方根）。先比對：整條差太多、整條移了、跳點對不上、中間重新降溫過的不平均，寫在文字結果。細線 = 原本的每一張；點平均的那一點 = 刪掉離其他幾張最遠的那一張的那一點。這個設定 JDE、描線、多筆 Ic(B) 三頁共用")
@@ -83,6 +86,61 @@ def alike(a, b, line, shift):
     return ""
 
 
+def finer_shift(a, b, line, x):
+    """粗略的移動 x → 用整條線的斜率再配一次（線斜的地方差多少 ÷ 斜率）→ (移多少, 誤差)。粗略的是照磁場一格找的，誤差會寫得太大。
+    同時讓整條高低差一點（溫度、接觸飄），才不會被當成移動。"""
+    y0, cell = line(a), max(MG.grid(a["B"]), MG.grid(b["B"]))
+    ok = np.isfinite(y0)
+    y = np.interp(np.arange(len(y0)), np.flatnonzero(ok), y0[ok])
+    y = np.convolve(np.pad(y, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s = np.gradient(y, a["B"])
+    at, err = x, cell
+    for _turn in range(4):
+        d = differ(a["B"], None, b["B"] - at, line(b)) - y0
+        k = np.isfinite(d) & np.isfinite(s)
+        if k.sum() < 12:
+            return x, cell
+        rough = max(1.4826 * float(np.median(np.abs(d[k] - np.median(d[k])))), 0.3 * float(np.median(np.diff(a["g"]))))
+        k &= np.abs(d - np.median(d[k])) <= 4 * rough                        # 跳點附近差很多：不要拖著整條移
+        w, u = d[k] - d[k].mean(), s[k] - s[k].mean()
+        if not np.sum(u * u) > 0:
+            return x, cell
+        move = -float(np.sum(u * w) / np.sum(u * u))
+        at += move
+        err = max(float(np.std(w)), 0.3 * float(np.median(np.diff(a["g"])))) / float(np.sqrt(np.sum(u * u)))
+        if abs(move) < 0.01 * cell:
+            break
+    return (at, err) if abs(at - x) <= 1.5 * cell else (x, cell)
+
+
+def slip(first, q, parts, line, same, up, shift):
+    """q 比同一批最早那張移了多少（資料的單位）→ (移多少, 誤差, 對過另一種電流了嗎, 不能對齊的原因 或 "")。
+    磁鐵的零點變了，正、負電流一定移得一樣多；移得不一樣多是不對稱變了。兩邊都有就用兩邊的（照誤差加權）。"""
+    me = shift(first, q)
+    if me is None:
+        return 0.0, 0.0, False, "移了"
+    cell = max(MG.grid(first["B"]), MG.grid(q["B"]))
+    me = finer_shift(first, q, line, float(me[0]))
+    other = sorted((w for w in parts if w["side"] == -q["side"] and up(w) == up(q) and same(first, w)), key=lambda w: w["run"])
+    if len(other) > 1:
+        two = min(other[1:], key=lambda w: abs(w["run"] - q["run"]))
+        him = shift(other[0], two) if same_scan(other[0], two) and abs(two["run"] - q["run"]) <= max(3, abs(other[0]["run"] - first["run"])) else None
+        if him is not None:
+            him = finer_shift(other[0], two, line, float(him[0]))
+            apart_ = abs(me[0] - him[0])
+            if apart_ > max(4.0 * float(np.hypot(me[1], him[1])), 1.0 * cell):
+                return 0.0, 0.0, True, "正負不同"
+            w = np.array([me[1] ** -2, him[1] ** -2])
+            return float((w * (me[0], him[0])).sum() / w.sum()), max(float(w.sum() ** -0.5), 0.5 * apart_), True, ""
+    return float(me[0]), float(me[1]), False, ""
+
+
+def aligned(q, x, err, both):
+    """整張的磁場移 x：zero = 儀器的讀值還要加多少（跳點比較、CSV 用讀值）；slip = 移多少的誤差。"""
+    return dict(q, B=q["B"] - x, zero=q.get("zero", 0.0) + x, slip=err, slid=(q["run"], x, err, both))
+
+
 def members(q):
     """這條線是由哪幾張原本的描線來的（平均過的、接了補掃的拆開；都沒有 → 自己）。"""
     if "coarse" in q:
@@ -130,27 +188,53 @@ def average(qs, reading):
         near = np.nan_to_num(near)
         near = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(near, 2, mode="edge"), 5), axis=1)      # 連續幾個磁場都差很多：那一段照那裡真的差多少算
         err = np.where(near > 2.5 * max(rand, 0.3 * step), np.maximum(err, near / np.sqrt(n)), err)
+        loose = float(np.sqrt(sum(q.get("slip", 0.0) ** 2 for q in qs)))
+        if loose > 0:                                                        # 對齊過的：移多少本來就有誤差，線斜的地方要算進去
+            fill = np.interp(np.arange(len(y)), np.flatnonzero(np.isfinite(y)), y[np.isfinite(y)])
+            fill = np.convolve(np.pad(fill, 2, mode="edge"), np.ones(5) / 5, mode="valid")
+            with np.errstate(divide="ignore", invalid="ignore"):
+                err = np.hypot(err, np.nan_to_num(np.abs(np.gradient(fill, a["B"])), posinf=0.0) * loose / n)
         out[kind], out["raw_" + kind], out["more_" + kind], out["sure_" + kind] = y, np.full(len(y), np.nan), more, err
         ok = np.isfinite(y)
         said[kind] = dict(n=K, rand=rand, whole=whole, was=float(np.median(single[ok])), now=float(np.median(err[ok])), stay=float(np.median(np.sqrt(stay[ok]))), step=step)
     out["mid"], out["err"] = out["more_v"], out["sure_v"]
     out["spread"], out["far"] = said, far
+    out["slid"] = [q["slid"] for q in qs if "slid" in q]
     main = said.get("v") or said.get("d")
     out["shrink"] = min(1.0, main["now"] / main["was"]) if main and main["was"] > 0 else 1.0
     return out
 
 
-def together(parts, line, same, up, apart, shift, reading):
-    """parts 裡同樣條件重掃的平均起來 → (新的 parts, [(平均的那一份, [(沒有平均的那一張, 為什麼)…])…])。沒有可以平均的 → 原本的 parts。"""
+def fits(first, q, parts, line, same, up, shift, align):
+    """q 能不能和同一批最早那張平均 → (要平均的那一份, "") 或 (q, 為什麼不行)。align：只是整條移了的先對齊。"""
+    why = alike(first, q, line, shift)
+    if why == "差太多" or align and why in ("移了", ""):
+        x, err, both, no = slip(first, q, parts, line, same, up, shift)
+        if no or not why and abs(x) < max(4.0 * err, 0.3 * MG.grid(first["B"])):      # 本來就對得上、移得很少：不動它
+            return q, why if why == "差太多" else why and no
+        c = aligned(q, x, err, both)
+        no = alike(first, c, line, lambda a, b: shift(dict(a, zero=0.0), dict(b, zero=0.0)))
+        if no:
+            return q, why if why == "差太多" else why and no
+        return (c, "") if align else (q, "移了")                             # 只移兩三格、線又陡：看起來像差太多，其實對齊就疊得起來
+    return q, why
+
+
+def together(parts, line, same, up, apart, shift, reading, align=False):
+    """parts 裡同樣條件重掃的平均起來 → (新的 parts, [(平均的那一份, [(沒有平均的那一張, 為什麼)…])…])。沒有可以平均的 → 原本的 parts。
+    align（v2.199.0）：只是整條移了的，對齊之後再平均。"""
     log, gone, new = [], set(), {}
     for g in groups(parts, same, up):
         use, bad = [g[0]], []
         for q in g[1:]:
-            why = "中間重新降溫過" if apart(g[0]["run"], q["run"]) else alike(g[0], q, line, shift)
-            bad.append((q, why)) if why else use.append(q)
+            c, why = (q, "中間重新降溫過") if apart(g[0]["run"], q["run"]) else fits(g[0], q, parts, line, same, up, shift, align)
+            if why:
+                bad.append((q, why))
+            else:
+                use.append(c)
+                gone.add(id(q))
         if len(use) > 1:
             new[id(g[0])] = average(use, reading)
-            gone |= {id(q) for q in use[1:]}
         log.append((new.get(id(g[0]), g[0]), bad))
     if not new:
         return parts, log
@@ -194,8 +278,26 @@ def how_many(text):
     return [t.count("+") + 1 for t in re.findall(r"run (\d+(?:\+\d+)+) 平均：", str(text or ""))]
 
 
-def words(log, line_kind, cur):
-    """平均了哪幾張、± 變成多少；沒有平均的為什麼 → 一批一行（cur：電流 → 文字）。"""
+def slid_words(slid, first, ss, bu):
+    """對齊過的那幾張各移了多少 → 幾行字。slid = [(run, 移多少, 誤差, 對過另一種電流了嗎)…]。"""
+    say = lambda x: f"{x / ss:.3g}".replace("-", "−")      # noqa: E731
+    return [f"  run {r} 的磁場先移 {say(-x)} ± {say(e)} {bu} 和 run {first} 對齊（零磁場照 run {first}）"
+            + ("；正、負電流移的一樣多" if both else "；只有一種電流，看不出是磁鐵的零點變了還是正負的不對稱變了") for r, x, e, both in slid]
+
+
+def moved_only(log):
+    """因為整條移了才沒有平均的 → 可以給「對齊再平均」的按鈕。"""
+    return any(why == "移了" for _q, bad in log for _b, why in bad)
+
+
+def align_now(app):
+    """一鍵：整條移了的先對齊再平均。"""
+    app.set_params({"jde_avg": True, "jde_align": True})
+    app.status("整條移了的先對齊再平均：各移了多少、哪幾張還是不能平均，寫在文字結果", "ok")
+
+
+def words(log, line_kind, cur, ss=1.0, bu=""):
+    """平均了哪幾張、± 變成多少；沒有平均的為什麼 → 一批一行（cur：電流 → 文字；ss、bu：磁場的單位）。"""
     out = []
     for q, bad in log:
         side = "I⁺" if q["side"] > 0 else "I⁻"
@@ -203,5 +305,6 @@ def words(log, line_kind, cur):
         if s:
             big = "；大部分是每一張都一樣的誤差（電流一格的大小），再多掃幾張也不會變小，要把電流格子改細" if s["stay"] > 1.5 * s["rand"] / np.sqrt(s["n"]) else ""
             out.append(f"{side} run {who(q)} 平均：每個磁場的 ± 從 {cur(s['was'])} 變成 {cur(s['now'])}（同一個磁場、幾張之間隨機差 {cur(s['rand'])}，整條一起差 {cur(s['whole'])}）{big}")
+        out += slid_words(q.get("slid") or [], q["runs"][0], ss, bu) if "runs" in q else []
         out += [f"⚠ {side} run {b['run']} 沒有和 run {q['run']} 平均：{WHY[why]}" for b, why in bad]
     return out

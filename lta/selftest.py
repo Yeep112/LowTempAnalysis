@@ -4014,7 +4014,7 @@ def check_first_look():
         Figure.savefig = spy
         db = QDB(EX._demo_db())
         names = [str(r.exp_name) for r in db.runs()]
-        assert len(names) == 42 and all(any(n_.startswith(k) for n_ in names) for k in ("Rxy_", "R_vs_T", "Rxx_BG", "Transfer")), names
+        assert len(names) == 43 and all(any(n_.startswith(k) for n_ in names) for k in ("Rxy_", "R_vs_T", "Rxx_BG", "Transfer")), names
         reg = {a.name: a for lst in RG.load_analyses().values() for a in lst}
         for nm in reg:
             shown.clear()
@@ -8834,6 +8834,271 @@ def check_average_v2198():
     return f"離真值 {err(one):.1f} → {err(now):.1f} μA（平均兩張）；描線頁 = JDE 頁；隨機跳 9 μA 的同一個狀態 {same.count('')} / 36 會平均，差 8 % 以上的 {len(other) - other.count('')} / 24 不平均"
 
 
+def check_align_v2199():
+    """v2.199.0（使用者 2026-12-29「1-4」）：整條移了的對齊再平均、Ic 的隨機跳動對溫度、多筆 Ic(B) 的 ±、正負連著重掃的配對。
+    已知答案：移多少找得回來、± 蓋得住；正負移的不一樣多不能對齊；σ 找得回來、比半格小的只說小於；熱擾動的 2/3 次方和不隨溫度變的分得出來。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _average as AV, _reading as RE, diode as D, ic_overlay as O, ic_trace as T
+    from .core import ridge as RD
+    from .core.registry import defaults_for, load_analyses
+    ANA = {x.name: x for lst in load_analyses().values() for x in lst}
+    tr, jde, over = ANA[T.NAME], ANA[D.NAME], next(x for n, x in ANA.items() if n.startswith("多筆 Ic(B) 疊圖"))
+    rng, step, grid, x = np.random.default_rng(5), 5e-6, np.arange(201) * 5e-6, np.linspace(-1, 1, 121)
+    f = lambda x_, k=1.0: k * (4.2e-4 * np.exp(-(x_ / 0.47) ** 2) + 9e-5)      # noqa: E731
+
+    def scan(run, sw, sh=0.0, side=1, k=1.0):
+        c = f(x - sh, k) + rng.normal(0, sw, len(x))
+        V = np.where(grid > c[:, None], 1.8 * grid, 0.0) + rng.normal(0, 3e-6, (len(x), len(grid)))
+        at = RD.leave_main(V, RD.noise_of(V))
+        m, e = RE.center(V, RD.noise_of(V), at, grid)
+        none = np.full(len(x), np.nan)
+        return dict(B=x.copy(), g=grid, v=np.where(at >= 0, grid[np.maximum(at, 0)], np.nan), d=none, mid=m, err=e, fill=np.zeros(len(x), bool), moved_v=[], moved_d=[], off_v=[], off_d=[],
+                    raw_v=none, raw_d=none, mid_on=False, side=side, run=run, row=np.arange(len(x)), out=True)
+
+    def together(qs, align=True):
+        return AV.together(qs, lambda q: q["v"], lambda a, b: True, lambda q: True, lambda a, b: False, lambda a, b: T._shift(a, b, "v"), T.reading, align)
+    one, two, cover, pull = [], [], [], []
+    for sh in (3 / 60, 6 / 60):
+        for sw in (5e-6, 9e-6):
+            for _ in range(8):
+                got, _log = together([scan(60, sw), scan(64, sw, sh)])
+                if len(got) > 1:
+                    continue
+                q = got[0]
+                (run, by, err, both), (m, e) = q["slid"][0], T.reading(q, "v")
+                r = np.abs(q["v"] + m - f(x))
+                two.append(np.sqrt(np.nanmean(r ** 2)) / sw)
+                cover.append(np.nanmean(r <= 2 * e))
+                pull.append((by - sh) / err)
+                assert run == 64 and both is False
+                m1, _e = T.reading(q["each"][0], "v")
+                one.append(np.sqrt(np.nanmean((q["each"][0]["v"] + m1 - f(x)) ** 2)) / sw)
+    assert len(two) >= 30 and np.mean(two) < 0.78 * np.mean(one) and np.mean(cover) > 0.93 and np.std(pull) < 1.8, (len(two), np.mean(one), np.mean(two), np.mean(cover), np.std(pull))
+    same, flip = [scan(60, 5e-6), scan(61, 5e-6, side=-1), scan(64, 5e-6, 0.1), scan(65, 5e-6, 0.1, side=-1)], [scan(60, 5e-6), scan(61, 5e-6, side=-1), scan(64, 5e-6, 0.1), scan(65, 5e-6, -0.1, side=-1)]
+    got, _log = together(same)
+    assert [AV.who(q) for q in got] == ["60+64", "61+65"] and got[0]["slid"][0][3] is True and abs(got[0]["slid"][0][1] - 0.1) < 0.02
+    got, log = together(flip)
+    assert len(got) == 4 and {w for _q, bad in log for _b, w in bad} == {"正負不同"}, "正、負移的方向相反 = 不對稱變了，不能對齊"
+    got, log = together([scan(60, 5e-6), scan(64, 5e-6, 0.1, k=0.85)])
+    assert len(got) == 2, "移了又變小：不平均"
+    got, log = together(same, align=False)
+    assert len(got) == 4 and AV.moved_only(log) and AV.moved_only(together([scan(60, 2e-6), scan(64, 2e-6, 3 / 60)], align=False)[1]) in (True, False)
+
+    # 三頁：同一份算法、寫移多少、按鈕
+    B = np.linspace(-15e-3, 15e-3, 121)
+
+    def maps(first, off=0.0, sw=6e-6, T_=1.6, k=1.0):
+        out = []
+        for j, side in enumerate((1, -1)):
+            it = _shift_map(rng, first + j, side, 0.0, lo=-15e-3, hi=15e-3, n=121, T=T_)[0]
+            b, I = np.asarray(it.m.slow_1d), np.abs(it.m.fast.values[0])
+            ic = k * (4.2e-4 * np.exp(-((b - off + side * 1.2e-3) / 7e-3) ** 2) + 9e-5) + rng.normal(0, sw, len(b))
+            it.m.z.values[:] = side * (np.where(I > ic[:, None], 1.8 * I, 0.0) + rng.normal(0, 3e-6, (len(b), len(I))))
+            out.append(it)
+        return out
+
+    def page(a, its, **p):
+        fig = Figure(figsize=(9, 11))
+        return a.func(fig, its, dict(defaults_for(a, its), **p)), fig
+    its = maps(60) + maps(64, 2e-3)
+    for a, more in ((tr, {}), (jde, {}), (over, dict(ic_method=O.IC_TRACE_M, side=O.SIDES[2]))):
+        r, _f = page(a, its, jde_avg=True, **more)
+        assert "整條線左右移了" in r.text and "移了的對齊再平均" in [t for t, _g in r.actions], (a.name, r.text[:300])
+        r, _f = page(a, its, jde_avg=True, jde_align=True, **more)
+        said = [t for t in r.text.split("\n") if "對齊（零磁場照 run 60）" in t]
+        assert len(said) == 1 and "正、負電流移的一樣多" in said[0] and "移了的對齊再平均" not in [t for t, _g in r.actions] and "60+64" in r.text, (a.name, r.text[:500])
+        by = float(said[0].split("先移 −")[1].split(" ")[0])
+        assert abs(by - 2.0) < 0.12, (a.name, by)
+    # 磁場的 0 移到中心：對齊過的那一張也跟著移，讀值（zero）加起來對
+    r, fig = page(tr, its, jde_avg=True, jde_align=True, tr_zero=True)
+    thin = [ln for ln in fig.axes[0].lines if ln.get_alpha() == 0.4]
+    assert len(thin) >= 4 and max(ln.get_xdata()[-1] for ln in thin) - min(ln.get_xdata()[-1] for ln in thin) > 1.5, "細線：各自移到對齊的地方"
+    assert np.allclose([w[0] for w in page(tr, its, jde_avg=True, jde_align=True)[0].export["Ic_plus_run60+64"][1]], B * 1e3), "平均的磁場照最早那一張"
+
+    # 多筆 Ic(B) 的 ±：點多畫帶子、點少畫誤差線；CSV 多兩欄；平均的比較小
+    for n_, kind in ((121, "PolyCollection"), (31, "LineCollection")):
+        few = its if n_ == 121 else [_shift_map(rng, 60 + j, s_, 0.0, lo=-15e-3, hi=15e-3, n=31, T=1.6)[0] for j, s_ in enumerate((1, -1))]
+        (r0, f0), (r1, f1) = page(over, few, ic_method=O.IC_TRACE_M), page(over, few, ic_method=O.IC_TRACE_M, ov_err=True)
+        assert sum(kind in type(q).__name__ for q in f1.axes[0].collections) > sum(kind in type(q).__name__ for q in f0.axes[0].collections) and len(r1.export["ic_overlay"][0]) == len(r0.export["ic_overlay"][0]) + 2
+    e = lambda r_: np.nanmedian([w[6] for w in r_.export["ic_overlay"][1] if str(w[0]).startswith("60")])      # noqa: E731
+    alone, both_ = page(over, its, ic_method=O.IC_TRACE_M, ov_err=True)[0], page(over, its, ic_method=O.IC_TRACE_M, ov_err=True, jde_avg=True, jde_align=True)[0]
+    assert e(both_) < 0.9 * e(alone), (e(both_), e(alone))
+    assert "PolyCollection" not in {type(q).__name__ for q in page(over, its, ic_method=O.IC_TRACE_M, ov_err=True, what=O.WHATS[2])[1].axes[0].collections}, "÷ 包絡的時候不畫 ±"
+
+    # 隨機跳動 σ：找得回來；有跳點、線的彎曲都不影響；沒有跳動 → 小於
+    for sw in (0.6, 1.0, 2.0, 3.0):
+        g = []
+        for _ in range(12):
+            y = np.round((f(x) + np.where(x > 0.3, 8 * step, 0) + rng.normal(0, sw * step, len(x))) / step) * step
+            g.append(RE.wobble(y, step, [int(np.searchsorted(x, 0.3)) - 1]))
+        s = np.mean([q[0] for q in g]) / step
+        assert abs(s - sw) < 0.12 * sw + 0.05 and all(q[2] for q in g if sw >= 1), (sw, s)
+    assert not RE.wobble(np.round(f(x) / step) * step, step)[2] and np.isnan(RE.wobble(np.full(20, np.nan), step)[0])
+    temps, said = (1.0, 1.6, 2.4, 3.2, 4.0), {}
+    for law in ("熱", "平", "沒有"):
+        its_ = [it for i, t in enumerate(temps) for it in maps(80 + 2 * i, sw={"熱": 5e-6 * t ** (2 / 3) * np.cbrt(1 - 0.15 * t), "平": 7e-6, "沒有": 0.0}[law], T_=t, k=1 - 0.15 * t)]
+        r, fig = page(tr, its_, tr_sw=True)
+        said[law] = r.text[r.text.index("Ic 的隨機跳動"):]
+        head, rows = r.export["Ic_sigma"]
+        assert [round(w[0], 2) for w in rows] == list(temps) and any(ax.get_title() == "Ic 的隨機跳動對溫度" for ax in fig.axes), head
+    n = lambda t: float(t.split("次方 = ")[1].split(" ")[0])      # noqa: E731
+    assert "和熱擾動合得起來" in said["熱"] and abs(n(said["熱"]) - 2 / 3) < 0.25 and "長得比熱擾動慢" in said["平"] and abs(n(said["平"])) < 0.4 and "都比半格電流小" in said["沒有"], said
+    assert "tr_sw" in page(tr, its_[:2])[0].hide_aux and "tr_sw" not in r.hide_aux, "只有一個溫度：不給這個按鈕"
+
+    # 27 正、28 負、29 正、30 負連著重掃：兩張兩張一組
+    def info(run, side):
+        q = {"y_field": (-15e-3, 15e-3, (-15e-3, 15e-3)), "appl_current": (min(0.0, side * 8e-4), max(0.0, side * 8e-4))}
+        return type("I", (), dict(exp_name="IV vs By_I+_1, V+_2, V-_3, I-_4", run_id=run, T_K=1.6, ranges=q, is_2d=True, condition="field"))()
+    rs = [info(27 + k, 1 if k % 2 == 0 else -1) for k in range(6)]
+    assert [T.find_partner(q, rs) for q in rs] == [28, 27, 30, 29, 32, 31] and [T.find_partner(q, rs[::-1]) for q in rs] == [28, 27, 30, 29, 32, 31], [T.find_partner(q, rs) for q in rs]
+    rs = [info(27, 1), info(28, -1), info(29, -1), info(30, 1)]
+    assert [T.find_partner(q, rs) for q in rs] == [28, 27, 30, 29]
+    return f"對齊後離真值 {np.mean(one):.2f} → {np.mean(two):.2f} 倍跳動，2 倍 ± 蓋住 {100 * np.mean(cover):.0f} %；σ 0.6～3 格都對；熱擾動次方 {n(said['熱']):.2f}、不隨溫度變 {n(said['平']):.2f}"
+
+
+def check_switch_v2199():
+    """±I 輪流切換（v2.199.0，使用者 2026-12-29 貼論文的方波圖問怎麼呈現、範圍怎麼設）。已知答案：哪一邊導通、切錯幾段、電阻、功率、磁場換邊要對調；
+    沒有在切換的不硬分；JDE 頁建議的磁場、電流真的落在兩邊的 Ic 中間、在最後一個台階上面。"""
+    from matplotlib.figure import Figure
+    from .analysis1d import switch_pm as SW
+    from .analysis2d import diode as D
+    from .core import chanmap as CH, relevance as RV
+    from .core.registry import defaults_for, load_analyses
+    ANA = {x.name: x for lst in load_analyses().values() for x in lst}
+    a, rng = ANA[SW.NAME], np.random.default_rng(6)
+
+    def run(run_id, on=-1, rounds=10, each=8, early=(), stuck=(), R=1.8, I0=3e-4, zero=False, lockin=False, where="By_1mT", noise=1e-6):
+        I, V, k = [], [], 0
+        for _r in range(rounds):
+            for s in (1, -1):
+                if zero:
+                    I, V = I + [0.0], V + [0.0]
+                hot = (s == on) != (k in early or k in stuck)
+                I, V, k = I + [s * I0] * each, V + [s * I0 * R if hot else 0.0] * each, k + 1
+        n = np.arange(len(I), dtype=float)
+        data = {"count": n, "appl_current": np.array(I), "meas_voltage_K2": np.array(V) + rng.normal(0, noise, len(I))}
+        units = {"count": "", "appl_current": "A", "meas_voltage_K2": "V"}
+        if lockin:
+            data["meas_voltage_Lockin1"], units["meas_voltage_Lockin1"] = np.where(np.abs(V) > 0, R * 1e-6, 0.0) + rng.normal(0, 1e-8, len(I)), "V"
+        info = type("I", (), dict(run_id=run_id, exp_name=f"IV_switch_I+_1, V+_2, V-_3, I-_4, T_1.6K, {where}, lockin_1e-6", is_2d=False, setpoints=["count"], measured=[k_ for k_ in data if k_ != "count"],
+                                  units=units, mode="generic", condition="none", T_K=1.6, ranges=None, _sc=None))()
+        ds = type("D", (), dict(run_id=run_id, info=info, data=data, units=units, setpoints=["count"], tables={}))()
+        return type("It", (), dict(ds=ds, info=info, run_id=run_id, T=1.6, label=str(run_id), color="C0"))()
+
+    def page(*its, **p):
+        fig = Figure(figsize=(8, 6))
+        return a.func(fig, list(its), dict(defaults_for(a, list(its)), **p)), fig
+    r, fig = page(run(1))
+    assert "I < 0 是正常態、I > 0 是超導" in r.text and "20 段裡 20 段每一次讀數都對：失敗率小於 15 %" in r.text and "162 μW" not in r.text and "162 nW" in r.text, r.text
+    assert len(fig.axes) == 2 and [ax.get_ylabel() for ax in fig.axes] == ["I (μA)", "V/I (Ω)"] and fig.axes[0].get_shared_x_axes().joined(*fig.axes), [ax.get_ylabel() for ax in fig.axes]
+    head, rows = r.export["switch_summary"]
+    assert rows[0][2] == -1 and abs(rows[0][4] - 1.8) < 0.02 and rows[0][5:] == [20, 0, 0] and len(r.export["switch_run1"][1]) == 160, rows
+    r, fig = page(run(1), run(2, on=1, where="By_-1mT"))
+    assert "導通的方向有對調" in r.text and len(fig.axes) == 3, r.text
+    assert "導通的方向都一樣" in page(run(1), run(2, where="By_-1mT"))[0].text
+    r, fig = page(run(3, early=(4, 10), stuck=(7,), rounds=20))
+    assert "40 段裡 37 段" in r.text and "2 段該超導卻跳了" in r.text and "1 段該跳卻沒跳" in r.text and r.export["switch_summary"][1][0][5:] == [40, 2, 1], r.text
+    assert sum(q.get_alpha() == 0.18 for q in fig.axes[1].patches) == 3 and not page(run(3, early=(4,), rounds=20), sw_bad=False)[1].axes[1].patches
+    r, _f = page(run(4, zero=True))
+    assert r.export["switch_summary"][1][0][5:] == [20, 0, 0], "回 0 的時候也記了：那幾次不算一段"
+    for bad, why in ((run(5, R=0.0), "看不出在切換"), (run(6, R=0.004, noise=3e-6), "看不出在切換")):
+        r, _f = page(bad)
+        assert why in r.text and not r.cards, r.text
+    both = run(7)
+    both.ds.data["meas_voltage_K2"] = both.ds.data["appl_current"] * 1.8 + rng.normal(0, 1e-6, 160)
+    assert "電阻一直一樣" in page(both)[0].text or "沒有分成" in page(both)[0].text, "兩邊都是正常態"
+    r, fig = page(run(8, lockin=True), sw_down=SW.DOWN[2])
+    assert fig.axes[1].get_ylabel() == "dV/dI (Ω)" and "lock-in ÷ 交流激發" in r.text and abs(r.export["switch_summary"][1][0][4] - 1.8) < 0.05, (fig.axes[1].get_ylabel(), r.text)
+    assert page(run(9), sw_n="0-40")[1].axes[0].get_xlim() == (-0.5, 40.5) and page(run(9), sw_down=SW.DOWN[3])[1].axes[1].get_ylabel() == "V (μV)"
+    # 哪種資料會出現這個功能；count 不用「指定通道」
+    iv = type("I", (), dict(is_2d=False, setpoints=["appl_current"], measured=["meas_voltage_K2"], mode="current_bias", condition="none"))()
+    assert a.accepts(run(1).info) and not a.accepts(iv) and "第幾次讀數" in RV.reason(a, [iv]) and CH.known("count", "", True) and not CH.known("discount_x", "", True) and not CH.known("foo", "", True)
+
+    # JDE 頁：建議的磁場、電流
+    jde = ANA[D.NAME]
+
+    def pair(steps=(4.1e-4, 4.3e-4), split=4e-3):
+        out = []
+        for j, side in enumerate((1, -1)):
+            it = _shift_map(rng, 60 + j, side, 0.0, lo=-12e-3, hi=12e-3, n=121, T=1.6)[0]
+            b, I = np.asarray(it.m.slow_1d), np.abs(it.m.fast.values[0])
+            ic = 5e-4 * np.exp(-((b + side * split) / 6e-3) ** 2) + 1.5e-4 + rng.normal(0, 3e-6, len(b))
+            V = np.where(I > ic[:, None], 0.3 * I, 0.0)
+            for s in steps:
+                V = V + np.where(I > np.maximum(s, ic)[:, None], 3.0 * I, 0.0)
+            it.m.z.values[:] = side * (V + rng.normal(0, 3e-6, V.shape))
+            out.append(it)
+        return out
+    say = lambda **k: [t for its in [pair(**k)] for t in jde.func(Figure(figsize=(9, 11)), its, defaults_for(jde, its)).advice if "輪流切換" in t]      # noqa: E731
+    one, = say()
+    I, lo, hi = (float(one.split(w)[1].split(" μA")[0]) for w in ("|I| = ", "μA（", " ~ "))
+    B = float(one.split("磁場 ")[1].split(" ")[0].replace("−", "-"))
+    ic = [1e6 * (5e-4 * np.exp(-((B * 1e-3 + s * 4e-3) / 6e-3) ** 2) + 1.5e-4) for s in (1, -1)]
+    assert min(ic) < 430 < lo < I < hi < max(ic) and ("I > 0 會是正常態" in one) == (ic[0] < ic[1]) and f"對照量在 {-B:.3g}"[:7].replace("-", "−") in one, (one, ic)
+    one, = say(steps=())
+    assert float(one.split("μA（")[1].split(" μA")[0]) < 260, ("沒有別的台階：離兩邊一樣遠就好", one)
+    assert not say(split=0.0), "正負一樣大：不建議"
+    return "哪一邊導通、切錯幾段、對調、回 0 都對；JDE 頁建議的電流在兩邊 Ic 中間、台階上面"
+
+
+def check_apart_v2199():
+    """拼圖一鍵挪開（v2.199.0）：亂疊的版面挪完沒有疊到、沒有超出去；沒有疊到的不動；裡面的小圖留在那一格裡；字移到旁邊。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from PIL import Image
+    from .gui import paperapart as PA, paperfig as PF, papersheet as PS
+    # 只算數字：搬得最少、沒疊到的不動、右邊放不下就往下、比整張寬的變窄
+    move, thin = PA.apart([[0, 0, 5, 4], [4, 0, 5, 4], [12, 0, 5, 4]], 17.8, [(0, 1)], gap=0.2)
+    assert move[0] == (0, 0) and move[2] == (0, 0) and abs(move[1][0] - 1.2) < 1e-6 and move[1][1] == 0 and thin == [0, 0, 0], move
+    move, _t = PA.apart([[0, 0, 10, 4], [6, 1, 10, 4]], 17.8, [(0, 1)], gap=0.2)
+    assert move[1][0] == 0 and abs(move[1][1] - 3.2) < 1e-6, move
+    move, thin = PA.apart([[-2, -1, 20, 4], [0, 0, 3, 3]], 17.8, [])
+    assert move[0] == (2, 1) and abs(thin[0] - 2.2) < 1e-6
+    busy = np.zeros((60, 60), bool)
+    busy[:, 20:25] = True
+    assert PA.near(busy, (1.0, 1.0), (2.1, 2.0), (0, 0, 6, 6)) == (2.5, 2.0) and PA.near(busy, (4.0, 1.0), (0, 0), (0, 0, 6, 6)) is None
+
+    def fig(kind, names=()):
+        g = Figure(figsize=(7, 5), dpi=100)
+        FigureCanvasAgg(g)
+        a, x = g.add_subplot(), np.linspace(-5, 5, 201)
+        if kind == "map":
+            m = a.pcolormesh(x, x, np.outer(np.sin(x), np.cos(x)), shading="nearest", cmap="magma")
+            m.lta_grid = (x, x)
+            g.colorbar(m, ax=a).set_label("V (mV)")
+        else:
+            for k, n in enumerate(names):
+                a.plot(x, np.tanh(x * (k + 1)), label=n)
+            a.legend()
+        a.set_xlabel("I (μA)")
+        a.set_ylabel("V (mV)")
+        return PF.Paper(g)
+    tmp = TMP.mkdtemp("lta_apart_")
+    try:
+        Image.fromarray(np.full((300, 400, 3), 90, np.uint8)).save(os.path.join(tmp, "a.png"))
+        kids = [PS.Picture(os.path.join(tmp, "a.png")), fig("lines", ["1.6 K", "1.8 K"]), fig("map"), fig("lines", ["a"])]
+
+        def lay(boxes, marks=()):
+            sh = PS.sheet_of(dict(mode="free", cells=[dict(image="a.png" if i == 0 else "", name="" if i == 0 else "ABC"[i - 1], box=list(b), z=i) for i, b in enumerate(boxes)], marks=list(marks)))
+            return PS.Sheet(kids[:len(boxes)]).apply(sh), sh
+        rng, moved = np.random.default_rng(3), []
+        for _ in range(6):
+            S, sh = lay([[*rng.uniform(0, (12, 6)), rng.uniform(3, 6), rng.uniform(2.5, 5)] for _ in range(4)])
+            PA.untangle(S, sh)
+            assert not S.clashes(), S._clash()
+        S, sh = lay([[0.3, 0.3, 5.2, 3], [7.2, 0.3, 10.2, 6.6], [1.5, 5.0, 4.0, 4.6], [13.6, 4.2, 3.2, 2.0]], [dict(id=1, kind="text", text="Ic", on=2, x=0.5, y=0.42)])
+        assert {c[0] for c in S.clashes()} == {"over", "mark"}, S.clashes()
+        new = PA.untangle(S, sh)
+        moved = [i for i, (a, b) in enumerate(zip(sh["cells"], new["cells"])) if max(abs(p - q) for p, q in zip(a["box"], b["box"])) > 0.01]
+        assert not S.clashes() and moved == [3] and PA.hosts(S) == {3: 1} and new["marks"][0]["on"] == 2 and (new["marks"][0]["x"], new["marks"][0]["y"]) != (0.5, 0.42), (S._clash(), moved)
+        assert sh["cells"][3]["box"][0] == 13.6 and json.dumps(new) and PS.sheet_of(new) == new, "原本的設定不動、新的存得起來"
+        S, sh = lay([[0.3, 0.3, 5, 3], [7.5, 0.3, 6, 4]])
+        assert not S.clashes() and PA.untangle(S, sh) == sh, "沒有疊到：一點都不動"
+    finally:
+        TMP.remove(tmp)
+    return "亂疊的 6 個版面都分開了；裡面的小圖、字移到空的地方；沒疊到的不動"
+
+
 def check_puzzle_v2197():
     """拼圖自由擺、標註、比例尺、圖說、有正有負的色圖（v2.197.0，使用者 2026-12-29「自由度需要比較高」）：已知答案——框剛好是填的大小、字變大框不動、
     比例尺在存出來的圖上真的那麼長、裁照片標註還在同一個東西上、預覽和存出來的一樣、疊到別格會說、搬位置不用重畫。"""
@@ -9300,6 +9565,24 @@ def _gui_puzzle_v2197(app, root, runs, wait):
         W = app.open_sheets()
         until(lambda: not W._loading and W._img is not None and W._job is None)
         assert W.name == "Fig_9" and len(W.spec["cells"]) == 3 and W.spec["mode"] == "free"
+        # 一鍵挪開（v2.199.0）：疊到才出現；按了就分開；復原回到原本的位置
+        assert not W.apart_btn.winfo_manager(), W.say.cget("text")
+        kept_ = json.dumps(W.spec)
+        for c_, at_ in zip(W.spec["cells"], ([1.5, 0.5, 6.0, 4.0], [4.0, 2.0, 6.0, 4.0], [9.0, 5.0, 5.0, 3.5])):
+            c_["box"] = at_
+        W._changed_list()
+        until(lambda: W._job is None)
+        assert W.apart_btn.winfo_manager() and "蓋到" in W.say.cget("text"), W.say.cget("text")
+        tangled = [list(c_["box"]) for c_ in W.spec["cells"]]
+        W.apart_btn.invoke()
+        until(lambda: W._job is None)
+        assert not W.sheet.tangled and not W.apart_btn.winfo_manager() and [list(c_["box"]) for c_ in W.spec["cells"]] != tangled, W.say.cget("text")
+        W.undo()
+        until(lambda: W._job is None)
+        assert np.allclose([c_["box"] for c_ in W.spec["cells"]], tangled, atol=0.02) and W.apart_btn.winfo_manager(), "復原"
+        W.spec = PS.sheet_of(json.loads(kept_))
+        W._changed_list()
+        until(lambda: W._job is None)
         f = [tuple(q) for q in W.sheet.frames]
         W.close()
         with Image.open(os.path.join(folder, "Fig_9.png")) as im:
@@ -9310,7 +9593,11 @@ def _gui_puzzle_v2197(app, root, runs, wait):
         wait()
         with Image.open(os.path.join(folder, "Fig_9.png")) as im:
             two = np.asarray(im.convert("L"), float)
-        assert got[0] and got[0][-1] == "Fig_9" and one.shape == two.shape and np.abs(one - two).mean() < 0.5, ("重新匯出：一樣的圖", got, one.shape, two.shape)
+        # 每一格的框差 0.04 mm 以內就算排好（papersheet._fit），所以整張可能差 1 個像素；縮小來比，看的是「一樣的圖」
+        hw = tuple(min(a_, b_) for a_, b_ in zip(one.shape, two.shape))
+        less = [np.asarray(Image.fromarray(q[:hw[0], :hw[1]].astype("uint8")).resize((hw[1] // 8, hw[0] // 8), Image.BOX), float) for q in (one, two)]
+        off = float(np.abs(less[0] - less[1]).mean())
+        assert got[0] and got[0][-1] == "Fig_9" and np.abs(np.subtract(one.shape, two.shape)).max() <= 1 and off < 1.0, ("重新匯出：一樣的圖", got, one.shape, two.shape, off)
         assert len(f) == 3 and PM.KINDS and T
     finally:
         SM.simpledialog, SM.messagebox, SU.messagebox = real
@@ -23048,6 +23335,9 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("論文圖：每個功能都能用、字不會被切掉（v2.194.0）", lambda: check_paper_all_v2194(db, runs))
     rep.check("拼成一張：格子、對齊、顏色、照片、PDF；軸打斷、色條放上面（v2.195.0）", check_papersheet_v2195)
     rep.check("描線頁、多筆 Ic(B)：同樣條件重掃的平均（v2.198.0）", check_average_v2198)
+    rep.check("對齊再平均、Ic 的隨機跳動對溫度、多筆 Ic(B) 的 ±（v2.199.0）", check_align_v2199)
+    rep.check("±I 輪流切換：哪一邊導通、切錯幾段、JDE 頁建議的磁場和電流（v2.199.0）", check_switch_v2199)
+    rep.check("拼圖：一鍵挪開疊到的（v2.199.0）", check_apart_v2199)
     rep.check("拼圖：自由擺、吸附、標註、比例尺、圖說、有正有負的色圖（v2.197.0）", check_puzzle_v2197)
     rep.check("JDE：不對稱、η 的 ±，哪些磁場和 0 分得出來，每一點來自哪一筆 run（已知答案；v2.192.0）", check_sure_v2192)
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)

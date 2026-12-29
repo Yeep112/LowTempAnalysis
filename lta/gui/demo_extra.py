@@ -85,4 +85,10 @@ def add_all(add, rng):
     out["show_map"] = [add("IV vs By", f"IV_vs_By_{CONTACTS}, demo, T_0.05K",
                            [("y_field", "T", []), ("appl_current", "A", []), ("meas_voltage_K2", "V", ["y_field", "appl_current"])],
                            ["y_field", "appl_current", "meas_voltage_K2"], np.concatenate(rows))]
+    # ±I 輪流切換（v2.199.0）：I⁺ = 0.9 μA、|I⁻| = 0.5 μA 的接面灌 ±0.7 μA：只有負的那一邊有電壓
+    seg = np.repeat(np.tile([1.0, -1.0], 8), 12)
+    V = np.where(seg < 0, -180.0 * np.sqrt(0.7 ** 2 - 0.5 ** 2) * 1e-6, 0.0) + rng.normal(0, 1e-6, seg.size)
+    out["switch"] = [add("IV switch", f"IV_switch_{CONTACTS}, demo, T_0.05K, By_1mT",
+                         [("count", "", []), ("appl_current", "A", ["count"]), ("meas_voltage_K2", "V", ["count"])],
+                         ["count", "appl_current", "meas_voltage_K2"], np.column_stack([np.arange(seg.size, dtype=float), seg * 7e-7, V]))]
     return out

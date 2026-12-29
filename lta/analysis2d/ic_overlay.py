@@ -23,7 +23,7 @@ from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, c
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
                       SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_TRACE_M, IC_ALL, uses_threshold, ic_find_params, origin_note, resolve_threshold,
                       IC_THERMAL, thermal_rows, thermal_text)
-from ._average import TIP as AV_TIP, who as _who
+from ._average import ALIGN as AV_ALIGN, TIP as AV_TIP, align_now, slid_words, who as _who
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
@@ -142,18 +142,29 @@ def _item_ic(it, p, why=None, alt=None, high=None, heat=None):
     return np.asarray(S, float), Icp, Icn, m.slow
 
 
-def _again(data, cooled):
+def _err(d, key):
+    """一筆的每個 Ic 準到哪裡（A）：電流半格、點和點之間的隨機跳動，取大的；平均過的（`_again`）用那裡算好的。描不到的 = NaN。"""
+    from ._reading import scatter
+    y = np.asarray(d[key], float)
+    if "e" + key in d:
+        return np.where(np.isfinite(y), d["e" + key], np.nan)
+    step = float(np.median(np.abs(np.diff(np.asarray(d["it"].map2d().fast.values[0], float)))))
+    return np.where(np.isfinite(y), max(0.5 * step, scatter(y) or 0.0), np.nan)
+
+
+def _again(data, cooled, align=False):
     """同樣條件重掃的平均成一條（v2.198.0；規矩和 JDE、描線頁同一份 `_average.py`）→ (新的 data, 一行一行的說明, [(run, …)] 可以平均的)。
-    cooled(a, b) → 中間有沒有重新降溫過；None = 只找有哪些可以平均，不真的平均。
+    cooled(a, b) → 中間有沒有重新降溫過；None = 只找有哪些可以平均，不真的平均。align：只是整條移了的先對齊（v2.199.0）。
     一筆的 Ic⁺、|Ic⁻| 都要對得上才平均（只對得上一邊：兩次的狀態還是不一樣）。"""
-    from . import _average as AV, _reading as RE, ic_trace as T
+    from . import _average as AV, ic_trace as T
 
     def part(d, key, side):
         m, y = d["it"].map2d(), np.asarray(d[key], float)
         step = float(np.median(np.abs(np.diff(np.asarray(m.fast.values[0], float))))) or 1.0
+        err = _err(d, key)
         none, n = np.full(len(y), np.nan), len(y)
         return dict(B=np.asarray(d["x"], float), v=y, d=none, raw_v=none, raw_d=none, row=np.arange(n), g=np.arange(3) * step, it=d["it"], run=d["it"].run_id, m=m, side=side, off_v=[], off_d=[], moved_v=[], moved_d=[],
-                    err=max(0.5 * step, RE.scatter(y) or 0.0), of=d)
+                    err=float(np.nanmax(err)) if np.isfinite(err).any() else np.nan, of=d)
 
     def reading(q, kind):
         return np.zeros(len(q["B"])), np.full(len(q["B"]), q["err"] if kind == "v" and np.isfinite(q["err"]) else np.nan)
@@ -163,33 +174,40 @@ def _again(data, cooled):
     if cooled is None or not sets:
         return data, [], [tuple(q["run"] for q in g) for g in sets]
     gone, new, said = set(), {}, []
+    every = [part(d, *w) for d in data for w in sides if np.isfinite(d[w[0]]).sum() >= 8]      # 對齊的時候要看另一種電流移得一不一樣多
+    line, shift = (lambda w: w["v"]), (lambda s, t: T._shift(s, t, "v") if np.isfinite(s["v"]).any() and np.isfinite(t["v"]).any() else None)
     for g in sets:
-        first, use = g[0]["of"], [g[0]["of"]]
+        first, use, slid = g[0]["of"], [g[0]["of"]], []
         for q in g[1:]:
-            why = "中間重新降溫過" if cooled(first["it"].run_id, q["run"]) else ""
+            why, moves = "中間重新降溫過" if cooled(first["it"].run_id, q["run"]) else "", []
             for key, side in sides if not why else ():
                 a, b = part(first, key, side), part(q["of"], key, side)
-                if np.isfinite(a["v"]).any() or np.isfinite(b["v"]).any():
-                    why = why or AV.alike(a, b, lambda w: w["v"], lambda s, t: T._shift(s, t, "v") if np.isfinite(s["v"]).any() and np.isfinite(t["v"]).any() else None)
+                if not why and (np.isfinite(a["v"]).any() or np.isfinite(b["v"]).any()):
+                    c, why = AV.fits(a, b, every, line, T.same_state, T.swept_up, shift, align)
+                    moves += [c["slid"]] if "slid" in c else []
             if why:
-                said.append(f"⚠ run {q['run']} 沒有和 run {first['it'].run_id} 平均：{AV.WHY[why]}")
+                said.append((why, f"⚠ run {q['run']} 沒有和 run {first['it'].run_id} 平均：{AV.WHY[why]}"))
             else:
-                use.append(q["of"])
+                x = moves[0][1] if moves else 0.0
+                use.append(dict(q["of"], x=np.asarray(q["of"]["x"], float) - x, slip=moves[0][2]) if moves else q["of"])
+                slid += moves[:1]
+                gone.add(id(q["of"]))
         if len(use) < 2:
             continue
         one = {k: v for k, v in first.items() if k not in ("p2", "n2")}     # 有扣、沒扣背景的比較：平均過的不畫
-        one.update(runs=[d["it"].run_id for d in use], each=use)
+        one.update(runs=[d["it"].run_id for d in use], each=use, slid=slid)
         one["label"] = re.sub(rf"(?<!\d){first['it'].run_id}(?!\d)", AV.who(one), first["label"], count=1)
         for key, side in sides:
             if not np.isfinite(first[key]).any():
                 continue
-            got = AV.average([part(d, key, side) for d in use], reading)
-            one[key] = got["v"]
+            got = AV.average([dict(part(d, key, side), slip=d.get("slip", 0.0)) for d in use], reading)
+            one[key], one["e" + key] = got["v"], got["sure_v"]
             s = got["spread"].get("v")
             if s:
                 said.append(("Ic⁺" if side > 0 else "|Ic⁻|", AV.who(one), s))
+        if slid:
+            said.append(slid)
         new[id(first)] = one
-        gone |= {id(d) for d in use[1:]}
     return [new.get(id(d), d) for d in data if id(d) not in gone], said, [tuple(q["run"] for q in g) for g in sets]
 
 
@@ -221,8 +239,11 @@ def _warm(items, p, progress):
       tip="振盪：每筆減掉自己的平滑包絡（寬度在「▪ 描邊」的包絡寬度），只看干涉的起伏；Ic ÷ 包絡：大小不同的也能比形狀"),
     P("side", "畫哪一邊", SIDES[0], SIDES, tip="只掃正電流（0 → +I）的資料只有 Ic+"),
     P("jde_avg", "同樣條件重掃的平均", False, shared=True, tip=AV_TIP),
+    P("jde_align", "整條移了的先對齊再平均", False, shared=True, active=lambda p: bool(p.get("jde_avg")), needs="上面勾了同樣條件重掃的平均", tip=AV_ALIGN),
     P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False, raw=False, tag="B − B₀", section=B0_SECTION,
       tip="不同 run 的剩磁、磁通陷入讓中心偏掉時，對齊中央的 lobe 比較好比"),
+    P("ov_err", "加畫：每個 Ic 的 ±", False, aux=True, shared=True, active=lambda p: p.get("what", WHATS[0]) == WHATS[0], needs="「畫什麼」選 Ic（原本的）",
+      tip="每個磁場的 Ic 準到哪裡：電流半格、點和點之間的隨機跳動，取大的；平均過的用幾張之間真的差多少。點少畫誤差線，點多畫淡色的帶子。兩條線的差比 ± 還小 = 還看不出不一樣"),
     cross_param(conditions=None, active=lambda p: bool(p.get("center")), needs="上面勾了每筆以自己的 B₀ 為中心"),
     P("fraun", "每筆做 Fraunhofer sinc 擬合（ΔB、Ic₀、有效面積）", False, hideable=True,
       tip="Ic(B) = Ic₀·|sinc(π(B − B₀)/ΔB)|，每筆分開擬合；虛線畫在各自的曲線上，右邊列出 ΔB 對每一筆"),
@@ -299,7 +320,7 @@ def ic_overlay(fig, items, p):
             data[-1]["p2"], data[-1]["n2"] = alts[-1][0][keep][o], alts[-1][1][keep][o]
     told, again, vs_field = [], [], is_field(m0.slow.name, m0.slow.unit)
     if vs_field and len(data) > 1:
-        data, told, again = _again(data, (lambda a, b: bool(FL.apart(items, [(a, b)]))) if p.get("jde_avg") else None)
+        data, told, again = _again(data, (lambda a, b: bool(FL.apart(items, [(a, b)]))) if p.get("jde_avg") else None, bool(p.get("jde_align")))
         items = [d["it"] for d in data]
     from .ic_edges import make_env, env_width, gate_values, osc_period, PHI0 as _PHI0
     order = p.get("order", ORDERS[0])
@@ -361,7 +382,7 @@ def ic_overlay(fig, items, p):
     ls = "-" if style != STYLES[0] else "none"
     mk = "o" if style != STYLES[2] else "none"
     ms = float(p.get("ms") or 3.0)
-    labels, colors, rows = [], [], []
+    labels, colors, rows, errs = [], [], [], bool(p.get("ov_err")) and what == WHATS[0]
     for n, (d, off) in enumerate(zip(data, offs)):
         it = d["it"]
         col = it.color if p.get("colors", COLORS[0]) == COLORS[0] else _color(p["colors"], n, len(data))
@@ -371,13 +392,22 @@ def ic_overlay(fig, items, p):
             for key, on in (("p", side != SIDES[1]), ("n", side != SIDES[0])):
                 if on:
                     ax.plot(m["x"], m[key] / cs + off, "-", lw=0.6, color=col, alpha=0.4, gid="nohover", label="_nolegend_")
+        for key, on in (("p", side != SIDES[1]), ("n", side != SIDES[0])) if errs else ():      # ±（v2.199.0）
+            y, e = d[key] / cs + off, _err(d, key) / cs
+            if not on or not np.isfinite(y).any():
+                continue
+            if np.isfinite(y).sum() > 60:
+                ax.fill_between(d["x"], y - e, y + e, color=col, alpha=0.25, lw=0, zorder=0.6, gid="nohover", label="_nolegend_")
+            else:
+                ax.errorbar(d["x"], y, yerr=e, fmt="none", ecolor=col, elinewidth=0.9, capsize=2, alpha=0.7, label="_nolegend_", zorder=0.9)
         if side != SIDES[1]:
             ax.plot(d["x"], d["p"] / cs + off, ls=ls, marker=mk, ms=ms, lw=1.0, color=col, label=d["label"])
         if side != SIDES[0]:
             ax.plot(d["x"], d["n"] / cs + off, ls=ls if side == SIDES[1] else (":" if ls == "-" else "none"),
                     marker=mk, ms=ms, lw=1.0, color=col, mfc=col if side == SIDES[1] else "none",
                     label=d["label"] if side == SIDES[1] else None)
-        rows += [[_who(d) if "runs" in d else it.run_id, d["label"], x, a / cs, b / cs, off] for x, a, b in zip(d["x"], d["p"], d["n"])]
+        more = [_err(d, k_) / cs for k_ in ("p", "n")] if errs else []
+        rows += [[_who(d) if "runs" in d else it.run_id, d["label"], x, a / cs, b / cs, off, *(e[j] for e in more)] for j, (x, a, b) in enumerate(zip(d["x"], d["p"], d["n"]))]
         if want_fit:
             y = d["n"] if side == SIDES[1] else d["p"]
             f = fraunhofer_width(fraunhofer_fit(d["x"], y), us)
@@ -437,8 +467,11 @@ def ic_overlay(fig, items, p):
                                     f"（門檻 {float(p.get('thr') or 0):g} mV" + ("，已扣背景 V − R·I" if bg else "") + "）")]
     big = lambda s: "；大部分是電流一格的大小，再多掃幾張也不會變小，要把電流格子改細" if s["stay"] > 1.5 * s["rand"] / np.sqrt(s["n"]) else ""      # noqa: E731
     for t in told:
-        if isinstance(t, str):
-            lines.append(t)
+        if isinstance(t, list):                                            # 對齊過的各移了多少（v2.199.0）
+            lines += slid_words(t, next(d["runs"][0] for d in data if d.get("slid") is t), 1.0, us)      # x 已經是圖上的單位
+            continue
+        if len(t) == 2:                                                    # 沒有平均的：為什麼
+            lines.append(t[1])
             continue
         us_, un = current_unit(np.array([t[2]["was"]]))
         cur = lambda x: f"{x / us_:.3g} {un}"      # noqa: E731, B023
@@ -478,7 +511,7 @@ def ic_overlay(fig, items, p):
     lines += [t for t in (origin_note(m0.slow.sym, d["b0"], us, f" run {d['it'].run_id}") for d in data) if t]
     cards = [("筆數", str(len(data)))]
     export = {"ic_overlay": (["run_id", "label", f"B ({us})", f"Ic+ ({cu.replace('μ', 'u')})",
-                              f"|Ic-| ({cu.replace('μ', 'u')})", "offset"], rows)}
+                              f"|Ic-| ({cu.replace('μ', 'u')})", "offset", *([f"+- Ic+ ({cu.replace('μ', 'u')})", f"+- |Ic-| ({cu.replace('μ', 'u')})"] if errs else [])], rows)}
     if any(d["b0"] for d in data):                         # v2.131.0：平移過 → 最後多一欄平移之前的磁場
         b0_of = {_who(d) if "runs" in d else d["it"].run_id: d["b0"] for d in data}
         export["ic_overlay"] = (export["ic_overlay"][0] + [f"B before shift ({us})"], [r + [r[2] + b0_of[r[0]]] for r in rows])
@@ -524,7 +557,8 @@ def ic_overlay(fig, items, p):
                                          ("⇧ 讀回排除的點…", lambda app: app.import_edge_settings())]
     if vs_field:
         from .ic_trace import add_same, stay
-        actions = [("把重掃的平均起來", stay(add_same)), *(actions or [])] if again else [*(actions or []), ("加上重掃的並平均", stay(add_same))]
+        actions = ([("把重掃的平均起來", stay(add_same))] if again else []) + ([("移了的對齊再平均", stay(align_now))] if any(t[0] == "移了" for t in told if len(t) == 2) else []) + list(actions or []) + (
+            [] if again else [("加上重掃的並平均", stay(add_same))])
     n_sh = sum(1 for d in data if d["how"].startswith("平移"))
     sec_st = ({B0_SECTION: f"每筆各自對準：{n_sh} / {len(data)} 筆有平移"} if p.get("center")
               else {B0_SECTION: "沒有平移"})

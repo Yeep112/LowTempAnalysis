@@ -16,7 +16,7 @@ import math
 import os
 import re
 
-from .measurement import base_unit, field_axis, is_gate, is_lockin_name, plain, symbol
+from .measurement import is_counter, base_unit, field_axis, is_gate, is_lockin_name, plain, symbol
 
 # key: (介面上的說明, 換成的名稱, 單位, 是不是「施加的」→ 掃描軸)
 KINDS = {
@@ -236,6 +236,8 @@ def known(name, unit, applied):
         return False
     b = base_unit(u)[0]
     if applied:
+        if not u and is_counter(name):                               # 第幾次讀數：不是電流、電壓，也不用指定（v2.199.0）
+            return True
         if b == "T":
             return field_axis(name) is not None
         return b in ("A", "K") or (b == "V" and (is_gate(name, "V") or bool(re.search(r"volt|bias|v_?ds|v_?sd", name, re.I))))
