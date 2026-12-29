@@ -89,6 +89,18 @@ def setup_environment():
         sys.path.insert(0, TOOL_ROOT)
 
 
+def watch_hang(root, say):
+    """整個停住再也沒回來的那種（yeep-core 的 hang）：效能紀錄要等畫面回來才寫得出來，被強制關掉就什麼都沒有。
+    停住超過 30 秒時由 Python 內建的看門的寫下停在哪一行，下次打開時搬進 freeze.log。只有檔名、行號、函式名。"""
+    from ..core import hang
+
+    def note(text):
+        with open(os.path.join(log_dir(), "freeze.log"), "a", encoding="utf-8") as f:
+            f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')}\n{text}\n")
+        say("上次軟體整個沒有反應，停在哪裡已經記下來：⚙ 設定裡的「打包錯誤記錄」會一起帶上")
+    return hang.Watch(root, log_dir(), note, name=APP_NAME, crash=False, back=False).start()
+
+
 def fatal(msg):
     """連 Tk 都起不來時，用 Windows 原生訊息框。"""
     try:
@@ -314,7 +326,14 @@ def main(db_path=None, argv=None):
     root.focus_force()
     root.report_callback_exception = _report_callback(root)
     root.after(400, lambda: set_taskbar_relaunch(root))
+    try:
+        watch = watch_hang(root, lambda text: root.after(2500, lambda: app.status(text, "warn")))
+    except Exception:
+        _swallowed()
+        watch = None
     root.mainloop()
+    if watch is not None:
+        watch.stop()                    # 正常關掉：不算停住
     return 0
 
 

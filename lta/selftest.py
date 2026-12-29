@@ -12643,7 +12643,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py", "findhelp.py", "sampletags.py", "pptx.py", "telegram.py", "testguard.py", "updategate.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py", "findhelp.py", "sampletags.py", "pptx.py", "telegram.py", "testguard.py", "updategate.py", "hang.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -23616,6 +23616,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
         assert "環境資訊.txt" in names, names
         return f"{len(names)} 個檔案"
     rep.check("打包錯誤記錄", report)
+    rep.check("整個停住、被強制關掉：下次打開記下停在哪裡（AI 讀不到）", check_freeze)
     if gui:
         run_gui(db_path, runs, rep, out=tmp)
         run_gui_many(rep)
@@ -23623,6 +23624,42 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
         run_gui_measure(rep)
         run_gui_looks(rep)
         run_startup(db_path, runs, rep, tmp)
+
+
+def check_freeze():
+    """上次停住再也沒回來（從工作管理員關掉）→ 這次打開搬進 freeze.log，只有檔名、行號；打包錯誤記錄帶得到、AI 連線讀不到。"""
+    import types
+    import zipfile
+    from . import bugreport as BR
+    from .ai import tools as AT
+    from .gui import launcher as L
+    folder = L.log_dir()
+    hung, kept = os.path.join(folder, "hang.log"), os.path.join(folder, "freeze.log")
+    root = types.SimpleNamespace(after=lambda ms, fn: 1, after_cancel=lambda job: None)
+    said = []
+    os.makedirs(folder, exist_ok=True)
+    try:
+        with open(hung, "w", encoding="utf-8") as f:
+            f.write('Timeout (0:00:30)!\nThread 0x01 (most recent call first):\n  File "D:\\people\\someone\\lta\\core\\db.py", line 93 in xyzzy\n'
+                    '  File "D:\\people\\someone\\lib\\tkinter\\__init__.py", line 1504 in mainloop\n')
+        L.watch_hang(root, said.append).stop()
+        with open(kept, encoding="utf-8") as f:
+            text = f.read()
+        assert len(said) == 1 and 'File "core/db.py", line 93 in xyzzy' in text and "someone" not in text, text
+        L.watch_hang(root, said.append).stop()                    # 正常關掉：下次不再說
+        assert len(said) == 1 and not os.path.exists(hung)
+        assert "xyzzy" not in str(AT.t_diagnostics(None, {}))
+        d = TMP.mkdtemp("lta_freeze_")
+        try:
+            path, _files = BR.make_report(os.path.join(d, "r.zip"))
+            with zipfile.ZipFile(path) as z:
+                assert b"xyzzy" in z.read("freeze.log")
+        finally:
+            TMP.remove(d)
+    finally:
+        if os.path.exists(kept):
+            os.remove(kept)
+    return "記一次、沒有資料夾名稱、AI 讀不到"
 
 
 def main(gui=True, log=print, only=None, light=False, scale=None, part=None):

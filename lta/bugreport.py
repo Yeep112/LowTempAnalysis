@@ -14,7 +14,8 @@ import sys
 import time
 import zipfile
 
-LOGS = ("error.log", "crash.log", "app.log")
+LOGS = ("error.log", "crash.log", "app.log")          # AI 連線的 get_diagnostics 也讀這幾個（只有擁有者的電腦）
+LOCAL_LOGS = ("freeze.log",)                           # 整個停住時停在哪裡：只有自己按「打包錯誤記錄」才帶出去，AI 讀不到
 TAIL_BYTES = 1_000_000           # 每個記錄檔只取最後 1 MB
 
 
@@ -101,7 +102,7 @@ def make_report(dest=None, extra=None, note="", figure_png=None):
         z.writestr("環境資訊.txt", info.encode("utf-8"))
         added.append("環境資訊.txt")
         ld = log_dir()
-        for name in LOGS:
+        for name in LOGS + LOCAL_LOGS:
             p = os.path.join(ld, name)
             if os.path.isfile(p):
                 try:
