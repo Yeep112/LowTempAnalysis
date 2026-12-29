@@ -361,7 +361,9 @@ class BasketWindow:
         Tooltip(self.tree, "拖曳一列（或 ↑ ↓）換順序；點一列，下面改它的標題和備註")
         self.refresh()
         win.update_idletasks()
-        win.minsize(min(win.winfo_reqwidth(), int(win.winfo_screenwidth() * 0.9)), min(T.px(420), int(win.winfo_screenheight() * 0.8)))
+        # 縮到最小：按鈕全部都在，清單至少看得到兩列（下面多留一塊給「存好了…」）
+        least = win.winfo_reqheight() - self.tree.winfo_reqheight() + T.px(80) + 2 * (h + T.px(6))
+        win.minsize(min(win.winfo_reqwidth(), int(win.winfo_screenwidth() * 0.9)), min(least, int(win.winfo_screenheight() * 0.85)))
 
     def _buttons(self, win, pad):
         bar = tk.Frame(win, bg=T.CARD)

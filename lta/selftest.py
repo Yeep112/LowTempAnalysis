@@ -9574,7 +9574,7 @@ def _gui_basket_v2202(app, root, runs, wait):
         right, low = w.win.winfo_rootx() + w.win.winfo_width() + 1, w.win.winfo_rooty() + w.win.winfo_height() + 1
         for b in [w.title_box, w.note_box, w.side_chk, w.add_btn, w.done.winfo_children()[-1], *w.out_btns.values()]:
             assert b.winfo_ismapped() and b.winfo_rootx() + b.winfo_width() <= right and b.winfo_rooty() + b.winfo_height() <= low, (str(b), b.winfo_rooty() + b.winfo_height(), low)
-        assert w.tree.winfo_height() > 60, w.tree.winfo_height()
+        assert w.tree.winfo_height() > 60 and w.tree.bbox("0"), ("清單至少看得到一列", w.tree.winfo_height(), w.win.minsize(), w.win.winfo_reqheight())
         w._remove()
         w.close()
         w = None
