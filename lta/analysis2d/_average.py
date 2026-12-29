@@ -9,6 +9,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from . import _jumps as J
@@ -19,6 +21,14 @@ COVER, GRID = 0.9, 1.35        # 範圍重疊幾成以上、格子差幾倍以�
 T68 = {1: 1.84, 2: 1.32, 3: 1.20, 4: 1.14, 5: 1.11}      # 幾個自由度的 t 分布：蓋住 68 % 要放大幾倍
 WHY = {"描不到": "描不到線", "差太多": "整條差太多，兩次的狀態不一樣", "移了": "整條線左右移了，兩次的磁場零點不一樣（剩磁）", "跳點": "跳的地方對不上，兩次走的狀態不一樣；平均會把跳點抹平",
        "中間重新降溫過": "中間重新降溫過，卡住的磁通不一樣"}
+
+
+TIP = ("同一種電流、同一個溫度、往同一邊掃、範圍一樣的幾張，平均成一條，± 會變小（隨機的部分照張數的平方根）。先比對：整條差太多、整條移了、跳點對不上、中間重新降溫過的不平均，寫在文字結果。細線 = 原本的每一張；點平均的那一點 = 刪掉離其他幾張最遠的那一張的那一點。這個設定 JDE、描線、多筆 Ic(B) 三頁共用")
+
+
+def offer(again):
+    """選了重掃的、還沒平均 → 一行字說可以平均。"""
+    return "同樣條件重掃的：" + "；".join(f"{'I⁺' if g[0]['side'] > 0 else 'I⁻'} run {'、'.join(str(q['run']) for q in g)}" for g in again[:6]) + "。現在各算各的；要平均成一條（± 變小）：圖上方「把重掃的平均起來」"
 
 
 def differ(Ba, a, Bb, b):
@@ -52,7 +62,8 @@ def groups(parts, same, up):
 def alike(a, b, line, shift):
     """b 和 a 走的是不是同一個狀態 → ""（可以平均）或 WHY 的哪一個。shift(a, b) → (整條移多少, 誤差, …) 或 None。"""
     y, z = line(a), differ(a["B"], None, b["B"], line(b))
-    d = (z - y)[np.isfinite(z - y)]
+    ok = np.isfinite(z - y)
+    d = (z - y)[ok][np.argsort(a["B"][ok], kind="stable")]
     if len(d) < 8:
         return "描不到"
     step = float(max(np.median(np.diff(a["g"])), np.median(np.diff(b["g"]))))
@@ -61,7 +72,8 @@ def alike(a, b, line, shift):
     moved = shift(a, b)
     if moved is not None and abs(moved[0]) > max(3.0 * moved[1], 1.5 * cell):      # 先看有沒有移：移了也會「差太多」，但原因不一樣
         return "移了"
-    if float(np.median(np.abs(d))) > max(MG.CLOSE * float(np.nanmax(y)), 1.5 * step):
+    whole, _jump, luck = MG.steady(d)
+    if whole > max(MG.CLOSE * float(np.nanmax(y)), 1.5 * step, luck):
         return "差太多"
     ja, jb = J.find(a["B"], y, step), J.find(b["B"], line(b), step)
     if ja or jb:
@@ -175,6 +187,11 @@ def after(pair, kinds, reading, extra):
         stay, rand, n = parts_of(q, kind, reading)
         e2 += stay ** 2 + rand ** 2 / (n + extra) * (1.25 if n + extra > 1 else 1.0)      # 平均的時候還要算整條飄多少，張數少會再大一點（編的線：變異數大約 1.25 倍）
     return 2.0 * float(np.sqrt(e2))
+
+
+def how_many(text):
+    """文字結果（`words` 寫的那幾行）→ 真的平均了的那幾條各是幾張平均的（圖說草稿用）；沒有平均 → []。"""
+    return [t.count("+") + 1 for t in re.findall(r"run (\d+(?:\+\d+)+) 平均：", str(text or ""))]
 
 
 def words(log, line_kind, cur):

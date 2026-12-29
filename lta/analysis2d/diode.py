@@ -642,7 +642,7 @@ def _warm(items, p, progress):
       tip="知道殘留磁場是多少就填（圖上的單位）。自動 = 正負反過來疊得最合的中心，那是假設正負對稱找出來的，會看不到零磁場也有的二極體效應"),
     P("jde_by", "照哪一種描點", BY[0], BY, section="ΔI", tip="原始的 V：每個磁場都描得到。dV/dI 的峰：跳得明顯的地方比較準，看不到亮線的磁場用原始的 V 補"),
     P("jde_merge", "接上補掃的細格子", True, section="ΔI", tip="同一種電流、同一個溫度、往同一邊掃的補掃（範圍窄、格子細）一起選起來，就把中間那一段換成細的。重疊的地方對得上才接，接縫不會被當成跳點；關掉 = 補掃的自己算一組"),
-    P("jde_avg", "同樣條件重掃的平均", False, section="ΔI", tip="同一種電流、同一個溫度、往同一邊掃、範圍一樣的幾張，平均成一條，± 會變小（隨機的部分照張數的平方根）。先比對：整條差太多、整條移了、跳點對不上、中間重新降溫過的不平均，寫在文字結果。細線 = 原本的每一張；點平均的那一點 = 刪掉離其他幾張最遠的那一張的那一點"),
+    P("jde_avg", "同樣條件重掃的平均", False, section="ΔI", shared=True, tip=AV.TIP),
     P("jde_jump", "標出跳點", True, section="ΔI", tip="ΔI 那張圖上的細直線：Ic 一格就跳到另一個高度的磁場（藍 = I⁺、橘 = I⁻），淡色塊 = ΔI 因為兩頭各跳一次而高（低）一截的地方。選好幾個溫度時只寫在文字結果"),
     P("jde_band", "標出和 0 分不出來的範圍", True, section="ΔI", tip="I⁺ + I⁻（和 η）那張圖的灰色：校正後不到兩倍誤差，線落在裡面 = 看不出正負不一樣大。誤差 = 讀數的誤差、點和點之間的隨機跳動，取大的；兩張之間溫度飄掉的不在裡面。選好幾個溫度時每個磁場畫最大的那一個"),
     P("jde_eta", "加畫：η 對磁場", False, aux=True, shared=True, tip="η =（I⁺ + I⁻）÷（I⁺ − I⁻），I⁻ 是負的；就是文獻的（Ic⁺ − |Ic⁻|）÷（Ic⁺ + |Ic⁻|），二極體效率。除過大小，不同溫度、不同樣品比得起來"),
@@ -662,7 +662,7 @@ def diode(fig, items, p):
     from ..core.registry import sharp
     parts = [dict(q, it=it, run=it.run_id, m=m) for it in items for m in [sharp(it).map2d()] for q in T.item_parts(m, pp, fs, it.run_id)]
     merged, meant, kind0 = [], [], "v" if by == BY[0] else "d"
-    alike = lambda a, b: T.near_T(a["it"].T, b["it"].T) and T.gates(a["it"].info) == T.gates(b["it"].info)      # noqa: E731
+    alike = T.same_state
     cooled_ = lambda a, b: bool(FL.apart(items, [(a, b)]))      # noqa: E731
     again = AV.groups(parts, alike, T.swept_up) if len(parts) > 2 else []
     if p.get("jde_avg") and again:                                           # 同樣條件重掃的平均（v2.196.0）；再接補掃的
@@ -914,7 +914,7 @@ def diode(fig, items, p):
     if meant:
         lines = AV.words(meant, kind0, cur) + lines
     elif again:
-        lines = ["同樣條件重掃的：" + "；".join(f"{'I⁺' if g[0]['side'] > 0 else 'I⁻'} run {'、'.join(str(q_['run']) for q_ in g)}" for g in again[:6]) + "。現在各算各的；要平均成一條（± 變小）：圖上方「把重掃的平均起來」"] + lines
+        lines = [AV.offer(again)] + lines
     checked = [t for i, j, r in fours for t in strict_lines(r, pairs[i], pairs[j], names[i].rstrip(" ↑↓") if heat else "", cur, ss, bu)]
     odd, odd_ids = T.spikes([q for g in pairs for q in g], lambda q: (side_line(q, by), used(q, by)), call, ss, fs, bu, unit)
     lines = [t for t in part if t] + checked + odd + jump_head([got[i] for i in ok], [names[i] for i in ok], cur, ss, bu) + lines

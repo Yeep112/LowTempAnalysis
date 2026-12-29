@@ -8729,6 +8729,111 @@ def check_papersheet_v2195():
     return "格子、對齊、顏色、照片、PDF、打斷、色條放上面"
 
 
+def check_average_v2198():
+    """描線頁、多筆 Ic(B) 也能平均重掃的（v2.198.0，使用者 2026-12-29「2-5都要做」）：三頁用同一份算法，數字要一樣；
+    移了的、別組接點的、中間降溫過的不平均；點平均的那一點刪的是最遠的那一張；沒有打開時和以前一模一樣。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _average as AV, diode as D, ic_overlay as O, ic_trace as T
+    from .core.registry import defaults_for, load_analyses
+    ANA = {x.name: x for lst in load_analyses().values() for x in lst}
+    tr, jde, over = ANA[T.NAME], ANA[D.NAME], next(x for n, x in ANA.items() if n.startswith("多筆 Ic(B) 疊圖"))
+    rng = np.random.default_rng(11)
+    B = np.linspace(-15e-3, 15e-3, 201)
+    true = lambda b, side: 4.2e-4 * np.exp(-((b + side * 1.2e-3) / 7e-3) ** 2) + 9e-5      # noqa: E731
+
+    def maps(first, sw=8e-6, dB=0.0, T_=1.6, sides=(1, -1), pins=None):
+        out = []
+        for j, side in enumerate(sides):
+            it = _shift_map(rng, first + j, side, 0.0, lo=-15e-3, hi=15e-3, n=201, T=T_)[0]
+            if pins:
+                it.info.exp_name = it.info.exp_name.replace("I+_1", pins)
+            b = np.asarray(it.m.slow_1d)
+            ic = true(b - dB, side) * (1.0 if T_ < 2 else 0.6) + rng.normal(0, sw, len(b))
+            I = np.abs(it.m.fast.values[0])
+            it.m.z.values[:] = side * (np.where(I > ic[:, None], 1.8 * I, 0.0) + rng.normal(0, 3e-6, (len(b), len(I))))
+            out.append(it)
+        return out
+
+    def page(a_, its, **more):
+        f = Figure(figsize=(9, 11))
+        return a_.func(f, its, dict(defaults_for(a_, its), **more)), f
+    col = lambda t, name: np.array([w[t[0].index(name)] if w[t[0].index(name)] != "" else np.nan for w in t[1]], float)      # noqa: E731
+    its = maps(60) + maps(64)
+    before, _f = page(tr, its)
+    assert "同樣條件重掃的：I⁺ run 60、64；I⁻ run 61、65" in before.text and before.actions[0][0] == "把重掃的平均起來" and "Ic_plus_run64" in before.export, (before.text[:300], before.actions[0][0])
+    r, fig = page(tr, its, jde_avg=True)
+    assert "I⁺ run 60+64 平均：" in r.text and "I⁻ run 61+65 平均：" in r.text and "正：run 60+64，負：run 61+65" in r.text and "Ic_plus_run60+64" in r.export and "Ic_plus_run64" not in r.export, r.text[:500]
+    # 三頁的平均一樣；± 真的變小、離真值變近
+    j, _f = page(jde, its, jde_avg=True)
+    name = next(h for h in r.export["Ic_plus_run60+64"][0] if h.startswith("Ic+ V onset"))
+    mine, theirs = col(r.export["Ic_plus_run60+64"], name), col(j.export["dI_vs_B"], j.export["dI_vs_B"][0][3 - 1])
+    assert np.allclose(mine, theirs, rtol=1e-6, equal_nan=True), ("描線頁和 JDE 頁的平均要一樣", mine[:4], theirs[:4])
+    one = before.export["Ic_plus_run60"]
+    pm_, fixed = next(h for h in one[0] if h.startswith("+-")), next(h for h in one[0] if h.startswith("corrected"))
+    want = true(B, 1) * 1e6
+    err = lambda t: float(np.sqrt(np.nanmean((col(t, fixed) - want) ** 2)))      # noqa: E731
+    now = r.export["Ic_plus_run60+64"]
+    assert np.nanmedian(col(now, pm_)) < 0.9 * np.nanmedian(col(one, pm_)) and err(now) < 0.9 * np.mean([err(one), err(before.export["Ic_plus_run64"])]), (err(one), err(now))
+    assert AV.how_many(r.text) == [2, 2] and AV.how_many(before.text) == [], "圖說草稿：真的平均了的才寫"
+    names = [ln.get_label() for ln in fig.axes[0].lines]
+    assert any("run 60+64" in n for n in names) and sum(ln.get_alpha() == 0.4 for ln in fig.axes[0].lines) == 4, names
+    # 點平均的那一點 → 刪最遠的那一張；刪掉之後只剩另一張
+    bad = maps(60, 1e-6) + maps(64, 1e-6)
+    I = np.abs(bad[2].m.fast.values[0])
+    bad[2].m.z.values[100] = np.where(I > 2.0e-4, 1.8 * I, 0.0)
+    r0, f0 = page(tr, bad, jde_avg=True, tr_by=T.BY[2])
+    pt = next(w for w in r0.pick["points"] if w[3] is f0.axes[0] and abs(w[0]) < 1e-6 and w[2].startswith("64+"))
+    assert "60+64" in pt[6], pt
+    r1, _f = page(tr, bad, jde_avg=True, tr_by=T.BY[2], tr_exclude=pt[2])
+    at0 = lambda q: next(w[1] for w in q.export["Ic_plus_run60+64"][1] if abs(w[0]) < 1e-6)      # noqa: E731
+    assert at0(r0) < at0(r1) - 8 and any(t.startswith("↺ 放回刪掉的點（1") for t, _g in r1.actions), (at0(r0), at0(r1))
+    # 磁場的 0 移到中心、好幾個溫度、只有一種電流：都不會壞；別組接點、移了的不平均
+    z, fz = page(tr, its, jde_avg=True, tr_zero=True)
+    assert "平移" in z.text and any(abs(np.nanmean(ln.get_xdata())) < 2 for ln in fz.axes[0].lines if ln.get_alpha() == 0.4), "原本的每一張也跟著移"
+    t2, ft = page(tr, its + maps(70, T_=2.4), jde_avg=True)
+    assert "(60+64 / 61+65)" in " ".join(q.get_text() for q in ft.axes[0].get_legend().get_texts()) and "Ic_summary" in t2.export
+    lone, _f = page(tr, [its[0], its[2]], jde_avg=True)
+    assert "I⁺ run 60+64 平均" in lone.text and "Ic_plus_run60+64" in lone.export
+    for other, why in ((maps(64, dB=2e-3), "整條線左右移了"), (maps(64, pins="I+_5"), None)):
+        q, _f = page(tr, maps(60) + other, jde_avg=True)
+        assert ("平均：" + why in q.text) if why else ("平均" not in q.text.split("\n")[0]), (why, q.text[:300])
+        assert "Ic_plus_run64" in q.export
+    # 多筆 Ic(B)：描線、斜率兩種找法；沒有打開時一筆一條、可以平均的寫出來
+    for how in (O.IC_TRACE_M, O.IC_METHODS[1]):
+        a, fa = page(over, its, ic_method=how, side=O.SIDES[2])
+        b, fb = page(over, its, ic_method=how, side=O.SIDES[2], jde_avg=True)
+        assert "同樣條件重掃的：run 60、64；run 61、65" in a.text, a.text[:400]
+        ra, rb = ({q[0] for q in w.export["ic_overlay"][1]} for w in (a, b))
+        assert AV.how_many(b.text) and not AV.how_many(a.text)
+        assert ra == {60, 61, 64, 65} and rb == {"60+64", "61+65"} and "Ic⁺ run 60+64 平均：每個磁場的 ±" in b.text and "|Ic⁻| run 61+65 平均：" in b.text and any(t == "把重掃的平均起來" for t, _g in b.actions), (how, rb, b.text[:400])
+    pos = [its[0], its[2]]
+    a, b = (page(over, pos, ic_method=O.IC_METHODS[1], jde_avg=v)[0].export["ic_overlay"] for v in (False, True))
+    Y = np.array([[w[3] for w in a[1] if w[0] == k] for k in (60, 64)], float)
+    y = np.array([w[3] for w in b[1]], float)
+    assert {w[0] for w in b[1]} == {"60+64"} and np.nanmax(np.abs(y - Y.mean(axis=0))) < 1e-6 * np.nanmax(Y) + 1e-9, "兩筆都有的磁場：就是平均"
+    q = page(over, [its[0], maps(64, dB=2e-3)[0]], ic_method=O.IC_METHODS[1], jde_avg=True)[0]
+    assert "⚠ run 64 沒有和 run 60 平均：整條線左右移了" in q.text and len({w[0] for w in q.export["ic_overlay"][1]}) == 2, q.text[:300]
+    # 隨機跳動大的（最需要平均的）以前常被當成「整條差太多」：現在同一個狀態的都平均、都接得上補掃，真的差 8 % 以上的照舊不平均、不接
+    from .analysis2d import _merge as MG, _reading as RE
+    from .core import ridge as RD
+    step, grid = 5e-6, np.arange(201) * 5e-6
+
+    def scan(run, k=1.0, x=np.linspace(-1, 1, 121), sw=9e-6):
+        c = k * (4.2e-4 * np.exp(-(x / 0.47) ** 2) + 9e-5) + rng.normal(0, sw, len(x))
+        V = np.where(grid > c[:, None], 1.8 * grid, 0.0) + rng.normal(0, 3e-6, (len(x), len(grid)))
+        at = RD.leave_main(V, RD.noise_of(V))
+        m, e = RE.center(V, RD.noise_of(V), at, grid)
+        return dict(B=x.copy(), g=grid, v=np.where(at >= 0, grid[np.maximum(at, 0)], np.nan), mid=m, err=e, run=run, side=1)
+    line, moved = (lambda q: q["v"]), (lambda s, t: T._shift(s, t, "v"))
+    same = [AV.alike(scan(1, k), scan(2, k), line, moved) for k in (0.3, 0.6, 1.0) for _ in range(12)]
+    other = [AV.alike(scan(1), scan(2, k), line, moved) for k in (0.92, 0.8) for _ in range(12)]
+    fine = np.linspace(-0.25, 0.25, 61)
+    on = [MG.fits(scan(1, k), scan(2, k, fine), line, step)[0] for k in (0.5, 1.0) for _ in range(12)]
+    not_on = [MG.fits(scan(1), scan(2, 0.9, fine), line, step)[0] for _ in range(12)]
+    assert same.count("") >= 33 and other.count("") <= 2 and sum(on) >= 21 and sum(not_on) == 0, (same, other, on, not_on)
+    return f"離真值 {err(one):.1f} → {err(now):.1f} μA（平均兩張）；描線頁 = JDE 頁；隨機跳 9 μA 的同一個狀態 {same.count('')} / 36 會平均，差 8 % 以上的 {len(other) - other.count('')} / 24 不平均"
+
+
 def check_puzzle_v2197():
     """拼圖自由擺、標註、比例尺、圖說、有正有負的色圖（v2.197.0，使用者 2026-12-29「自由度需要比較高」）：已知答案——框剛好是填的大小、字變大框不動、
     比例尺在存出來的圖上真的那麼長、裁照片標註還在同一個東西上、預覽和存出來的一樣、疊到別格會說、搬位置不用重畫。"""
@@ -8887,14 +8992,14 @@ def check_puzzle_v2197():
             raw = fh_.read()
         assert raw.count(b"/Subtype /Image") <= 3 and b"/Type3" not in raw, "標註也是向量"
         # -------- 圖說：圖上有的才寫，不知道的留〔…〕
-        kids[1].facts = {"T": [1.6, 1.8], "same": ["By −0.5 mT"], "mean": False}
-        kids[2].facts = {"T": [1.6], "same": [], "mean": False}
-        kids[3].facts = {"T": [1.8, 2.0], "same": [], "mean": True}
+        kids[1].facts = {"T": [1.6, 1.8], "same": ["By −0.5 mT"], "mean": []}
+        kids[2].facts = {"T": [1.6], "same": [], "mean": []}
+        kids[3].facts = {"T": [1.8, 2.0], "same": [], "mean": [2] * 9}
         en = PC.draft([(S.tags(k), kids[k], S.specs[k], [m for m in sheet["marks"] if m["on"] == sheet["cells"][k]["id"]]) for k in range(4)], "en")
         assert en.startswith("(a) 〔Optical image of the device〕. Scale bar, 10 μm. (b) Voltage V as a function of current I at T = 1.6 and 1.8 K and By = −0.5 mT. Arrow: 〔what it marks〕."), en
-        assert "(c) Color map of voltage V as a function of out-of-plane magnetic field B⊥ and current I at T = 1.6 K. White denotes zero." in en and "(d) Voltage V as a function of current I at T = 1.8 and 2.0 K. Each curve is the average of repeated scans 〔how many〕." in en, en
+        assert "(c) Color map of voltage V as a function of out-of-plane magnetic field B⊥ and current I at T = 1.6 K. White denotes zero." in en and "(d) Voltage V as a function of current I at T = 1.8 and 2.0 K. Each curve is the average of 2 repeated scans." in en, en
         zh = PC.draft([([], kids[1], S.specs[1], [])], "zh")
-        assert zh == "電壓 V 對電流 I，T = 1.6、1.8 K、By = −0.5 mT。" and PC.blanks(en) == 3 and PC.blanks(zh) == 0, zh
+        assert zh == "電壓 V 對電流 I，T = 1.6、1.8 K、By = −0.5 mT。" and PC.blanks(en) == 2 and PC.blanks(zh) == 0, zh
         # -------- 有正有負的色圖：自動用紅藍、0 在中間；只有一邊、自己選過的照舊；以前存的（""）不變
         M = kids[2]
         art = M.maps()[0]
@@ -10422,7 +10527,7 @@ def check_ic_trace():
     assert r5.pick["ax"] is over and len(r5.pick["points"]) > 400 and go([up, dn])[1].actions[0][1] is T.open_all
     picked = []
     appx = type("A", (), dict(select_run_ids=lambda self, ids: picked.append(ids), status=lambda self, *k: picked.append(k[0])))()
-    assert [t_ for t_, _f in r5.actions] == ["一個一個對照色圖"] and r5.actions[0][1](appx) is None and picked[0] == [40, 41] and picked[1].startswith("1.6 K："), picked
+    assert [t_ for t_, _f in r5.actions] == ["一個一個對照色圖", "加上重掃的並平均"] and r5.actions[0][1](appx) is None and picked[0] == [40, 41] and picked[1].startswith("1.6 K："), picked
     f, r6 = go(its, tr_flip=True)
     assert any("電流、磁場都反過來" in ax.get_title() for ax in f.axes) and len({q[2] for q in r6.pick["points"] if "-" in q[2]}) == 0, "反過來畫的那條不能點（位置不是量到的）"
     # v2.168.0 選很多個溫度：背景先描好，重畫不用再描（不計時，數描了幾次）
@@ -11582,7 +11687,7 @@ def check_bg_everywhere():
     res = IO.ic_overlay(Figure(figsize=(9, 6)), [It(1), It(2)], po)
     assert [t for t, _f in res.actions][:1] == ["扣掉背景再用門檻"], res.actions
     res = IO.ic_overlay(Figure(figsize=(9, 6)), [It(1), It(2)], dict(po, bg_sub=True))
-    assert "已扣背景" in res.text and not res.actions, (res.text[:300], res.actions)
+    assert "已扣背景" in res.text and [t for t, _f in res.actions] == ["加上重掃的並平均"], (res.text[:300], res.actions)
     pk = float(res.text.split("Ic+ 最大 ")[1].split()[0])
     rs = SW.switching(Figure(figsize=(9, 6)), [It(1)], dict(defaults_for(an[pages[6]]), shift=False, bg_sub=True, thr=0.5))
     assert abs(pk - 160) < 5 and abs(float(dict(rs.cards)["Ic+ 最大"].split()[0]) - pk) < 1.5, (pk, rs.cards)
@@ -22942,6 +23047,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("論文圖：形狀、公分、相連、改回來一樣、圖例不蓋線（v2.194.0）", check_paperfig_v2194)
     rep.check("論文圖：每個功能都能用、字不會被切掉（v2.194.0）", lambda: check_paper_all_v2194(db, runs))
     rep.check("拼成一張：格子、對齊、顏色、照片、PDF；軸打斷、色條放上面（v2.195.0）", check_papersheet_v2195)
+    rep.check("描線頁、多筆 Ic(B)：同樣條件重掃的平均（v2.198.0）", check_average_v2198)
     rep.check("拼圖：自由擺、吸附、標註、比例尺、圖說、有正有負的色圖（v2.197.0）", check_puzzle_v2197)
     rep.check("JDE：不對稱、η 的 ±，哪些磁場和 0 分得出來，每一點來自哪一筆 run（已知答案；v2.192.0）", check_sure_v2192)
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)

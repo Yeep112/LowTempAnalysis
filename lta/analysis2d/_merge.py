@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from . import _jumps as J
+from . import _jumps as J, _reading as RE
 
 NARROW, FINER = 0.7, 0.75      # 範圍要比原本的窄、格子要比原本的細，才算補掃
 CLOSE, SEAM = 0.03, 0.04       # 重疊的地方差到最大 Ic 的幾成以內才接；接縫兩邊
@@ -31,6 +31,17 @@ def finer(a, b):
     return bool(len(b) >= 2 * J.SIDE + 2 and lo - g <= x and y <= hi + g and y - x <= NARROW * (hi - lo) and grid(b) <= FINER * g)
 
 
+def steady(d, wide=9):
+    """兩條線的差 d（照磁場順序）→ (整條一起差多少（典型值）, 點和點之間隨機跳多少, 隨機跳動最多會讓前面那個數字看起來多大)。
+    每次切換的電流本來就會差一點，要平均的正是這個：先把旁邊幾點平均掉再看，不然隨機跳得大的（最需要平均的）反而被當成「兩次狀態不一樣」（v2.198.0）。"""
+    w = max(1, min(int(wide), len(d) // 3))
+    s = RE.scatter(d)
+    mid = float(np.median(d))
+    d = np.clip(d, mid - 4 * s, mid + 4 * s) if s > 0 else d                 # 單獨一、兩點描錯：不要拖著旁邊一起差
+    flat = np.convolve(d, np.ones(w) / w, mode="valid") if w > 1 else d
+    return float(np.median(np.abs(flat))), s, 1.5 * s / np.sqrt(w)
+
+
 def fits(a, b, line, step):
     """重疊的地方對不對得上 → (可以接嗎, 整段差的中位數, 接縫差多少)（A）。line(q) → 每個磁場的 Ic。"""
     y, z = line(a), line(b)
@@ -42,8 +53,8 @@ def fits(a, b, line, step):
     d = np.interp(x, b["B"][ok], z[ok]) - y[inside]
     top = float(np.nanmax(y))
     k = min(3, len(d) // 2)
-    whole, seam = float(np.median(np.abs(d))), max(abs(float(np.median(d[:k]))), abs(float(np.median(d[-k:]))))
-    return bool(whole <= max(CLOSE * top, 1.5 * step) and seam <= max(SEAM * top, 2.0 * step)), whole, seam
+    (whole, jump, luck), seam = steady(d[np.argsort(x, kind="stable")]), max(abs(float(np.median(d[:k]))), abs(float(np.median(d[-k:]))))
+    return bool(whole <= max(CLOSE * top, 1.5 * step, luck) and seam <= max(SEAM * top, 2.0 * step, 3.0 * jump / np.sqrt(k))), whole, seam
 
 
 def join(a, b):

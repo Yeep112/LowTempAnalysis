@@ -22,15 +22,16 @@ _FIELD = {"⊥": ("out-of-plane magnetic field", "垂直樣品的磁場"), "∥"
 
 def facts(app):
     """畫這張圖的時候才知道的：每一筆的溫度、大家都一樣的磁場和閘極、有沒有平均。"""
+    from ..analysis2d._average import how_many
     from ..core import runfilter as RF
-    out = {"analysis": app.current[app.category].name, "T": [], "same": [], "mean": False}
+    out = {"analysis": app.current[app.category].name, "T": [], "same": [], "mean": []}
     try:
         infos = [it.info for it in (app.last_items or []) if getattr(it, "info", None) is not None]
         out["T"] = sorted({float(f"{i.T_K:.3g}") for i in infos if i.T_K is not None})
         for text in (RF.field_text, RF.voltage_text):
             got = {text(str(i.exp_name or "")) for i in infos}
             out["same"] += [t for t in got if t] if len(got) == 1 else []
-        out["mean"] = bool(app._params().get("jde_avg"))
+        out["mean"] = how_many(getattr(app.result, "text", ""))           # 真的平均了的才寫（只打開參數、沒有重掃的不算；v2.198.0）
     except Exception:                                             # 名稱寫法特別的：圖說少寫一句，不要擋住圖
         _swallowed()
     return out
@@ -139,7 +140,9 @@ def panel(kid, n, spec, lang):
             shown = [re.sub(r" -$", " −", plain(MS.as_signs(short.get(t, t))).replace("$", "").replace("I_c", "Ic")) for t in names]
             out.append(("各條線：" if zh else "Curves: ") + _list(shown, lang) if len(shown) <= 6 else ("各條線見圖例" if zh else "Curves are labeled in the legend"))
     if fact.get("mean"):
-        out.append("每條是同樣條件重掃的平均〔幾張〕" if zh else "Each curve is the average of repeated scans 〔how many〕")
+        n = set(fact["mean"])
+        n = str(n.pop()) if len(n) == 1 else "〔幾〕" if zh else "〔how many〕"
+        out.append(f"{'每條' if len(fact['mean']) >= len(names) else '有些線'}是同樣條件重掃的 {n} 張平均" if zh else f"{'Each curve is' if len(fact['mean']) >= len(names) else 'Some curves are'} the average of {n} repeated scans")
     if any(type(c).__name__ == "ErrorbarContainer" for q in g["axes"] for c in q.containers):
         out.append("誤差棒：〔代表什麼〕" if zh else "Error bars: 〔what they represent〕")
     if spec["refs"]:
