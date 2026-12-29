@@ -1538,10 +1538,10 @@ def check_v276_tools():
     X, Y = np.meshgrid(np.linspace(0, 1, 50), np.linspace(-1, 1, 30))
     fig.colorbar(a2.pcolormesh(X, Y, X * Y, shading="auto"), ax=a2, label="Z")
     page = HF.to_html(fig, title="測試", note="n")
-    spec = _json.loads(page.split("<script id='spec' type='application/json'>", 1)[1].split("</script>", 1)[0])
+    spec = _json.loads(page.split("class='ltaspec'>", 1)[1].split("</script>", 1)[0])
     kinds = sorted(p_["kind"] for p_ in spec["panels"])
     assert kinds == ["axes", "axes", "cbar"], kinds
-    mp = next(p_["map"] for p_ in spec["panels"] if p_["kind"] == "axes" and p_["map"])
+    mp = next(p_["maps"][0] for p_ in spec["panels"] if p_["kind"] == "axes" and p_["maps"])
     assert (mp["nx"], mp["ny"]) == (50, 30) and len(mp["lut"]) == 256
     assert next(p_ for p_ in spec["panels"] if p_["kind"] == "axes" and p_["lines"])["lines"][0]["label"] == "sin"
     assert "http" not in page.split("<script>", 1)[1], "HTML 裡不能用網路上的東西"
@@ -1798,7 +1798,7 @@ def check_v282_integration():
             BK.save(items)
             assert len(BK.load()) == 1
             out = os.path.join(d, "x.pptx")
-            assert BK.export(out) == 2
+            assert BK.export(out) == (out, 2, "")
             z = zipfile.ZipFile(out)
             assert "ppt/slides/slide2.xml" in z.namelist() and "備註" in z.read("ppt/slides/slide2.xml").decode("utf-8")
             z.close()
@@ -4545,7 +4545,7 @@ def check_v278_tools(db_path, runs):
     FigureCanvasAgg(fig)
     fig.add_subplot(111).plot([0, 1], [1, 2], label="a, b")
     page = HF.to_html(fig, title="t")
-    assert "id='tools'" in page and "下載 CSV" in page and "csvOf" in page
+    assert "class='ltatools'" in page and "下載 CSV" in page
     return f"範本程式碼跑完 {len(env['rows'])} 筆；歷史圖存檔；樣品標籤；HTML 有下載 CSV"
 
 
@@ -9039,6 +9039,171 @@ def check_switch_v2199():
     assert float(one.split("μA（")[1].split(" μA")[0]) < 260, ("沒有別的台階：離兩邊一樣遠就好", one)
     assert not say(split=0.0), "正負一樣大：不建議"
     return "哪一邊導通、切錯幾段、對調、回 0 都對；JDE 頁建議的電流在兩邊 Ic 中間、台階上面"
+
+
+def check_htmlfig_v2200():
+    """互動 HTML 和畫面一樣（v2.200.0，使用者 2026-12-29）：每個功能都放得進去；誤差棒、色帶、垂直線、右邊的軸、階梯、格子不一樣大的色圖、
+    中間是白色的紅藍、小圖、3D 的位置和數值都對；整張圖片也在裡面，不能跑程式的瀏覽器看得到。"""
+    import base64
+    import json as _json
+    from io import BytesIO
+    from PIL import Image
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.colors import TwoSlopeNorm
+    from matplotlib.figure import Figure
+    from .core import htmlfig as HF
+    fig = Figure(figsize=(9, 7), layout="constrained")
+    FigureCanvasAgg(fig)
+    (a, b), (d, e) = fig.subplots(2, 2)
+    x = np.linspace(0, 10, 11)
+    a.errorbar(x, x ** 2, yerr=5, fmt="o-", capsize=3, label="有誤差棒")
+    a.axvline(5, ls="--")
+    a.axhspan(20, 40, alpha=0.3)
+    a.set_xlabel(r"$B_\perp$ (mT)")
+    b.plot(x, -x, drawstyle="steps-mid", marker="s", mfc="none", label="階梯")
+    c = b.twinx()
+    c.plot(x, 1000 * x, label="右軸")
+    b.sharex(a)
+    X, Y = np.array([0.0, 1, 3, 7, 8]), np.linspace(1, -1, 21)
+    Z = np.outer(np.linspace(-1, 3, 20), np.ones(4)) + np.arange(4) * 0.3
+    fig.colorbar(d.pcolormesh(X, Y, Z, cmap="RdBu_r", norm=TwoSlopeNorm(0, -1, 4)), ax=d, label="ΔV (μV)")
+    small = d.inset_axes([0.6, 0.6, 0.3, 0.3])
+    small.plot([0, 1], [0, 1])
+    e.loglog(np.logspace(0, 4, 50), np.logspace(0, -4, 50), label="$5 不是公式")
+    e.annotate("這裡", xy=(10, 0.1), xytext=(100, 0.5), arrowprops=dict(arrowstyle="->"))
+    s = HF.figure_spec(fig, "測試")
+    _json.dumps(s, allow_nan=False)
+    P = [p for p in s["panels"] if p["kind"] == "axes"]
+    pa, pb = next(p for p in P if p["xlabel"] == "B⊥ (mT)"), next(p for p in P if any(q.get("step") for q in p["lines"]))
+    named = [q for q in pa["lines"] if q["label"]]
+    assert [q["label"] for q in named] == ["有誤差棒"] and named[0]["y"][3] == 9 and not named[0].get("quiet"), named
+    assert sum(1 for q in pa["shapes"] if q.get("g") == named[0]["g"]) == 11, "十一根誤差棒跟著同一條線開關"
+    assert any(q.get("ay") and q["x"] == [5, 5] and q["y"] == [0, 1] for q in pa["lines"]), "垂直線：x 是數值、y 是整個高"
+    assert any(q.get("ax") and {20.0, 40.0} == set(q["y"]) for q in pa["shapes"]), "色帶"
+    tw = next(p for p in P if p["twin"] is not None)
+    assert s["panels"][tw["twin"]] is pb and tw["ya"]["far"] and not tw["xa"]["on"] and tw["lines"][0]["label"] == "右軸" and pb["lines"][0]["face"] == ""
+    assert pa["gx"] == pb["gx"] == tw["gx"] and pb["gy"] != tw["gy"], "X 一起縮放"
+    pd = next(p for p in P if p["maps"])
+    m = pd["maps"][0]
+    assert m["xe"] == [0, 1, 3, 7, 8] and m["y0"] == -1 and m["y1"] == 1 and m["z"][0] == 3 and abs(m["z"][-1] - (-1 + 0.9)) < 1e-6, "格子不一樣大、上下顛倒的色圖"
+    assert m["norm"]["kind"] == "table" and len(m["norm"]["cut"]) == 257 and abs(m["norm"]["cut"][128]) < 1e-9 and pd["bar"] == "ΔV (μV)" and len(pd["keep"]) == 1
+    pe = next(p for p in P if p["xscale"] == "log")
+    assert pe["lines"][0]["label"] == "$5 不是公式" and pe["texts"][0]["s"] == "這裡" and pe["texts"][0]["to"] == [10, 0.1]
+    page = HF.to_html(fig, "測試 <1>", "n")
+    pic = Image.open(BytesIO(base64.b64decode(page.split("data:image/png;base64,", 1)[1].split("'", 1)[0])))
+    assert pic.size[0] >= 1600 and abs(pic.size[0] / pic.size[1] - 9 / 7) < 0.01 and "&lt;1&gt;" in page and page.count("<script") == 2 and "http" not in page.replace(HF.JS, "")
+    # 圖片裡的框線真的在記下來的位置（縮放後重畫的才會和圖片對齊）
+    pix = np.asarray(pic.convert("L"), float)
+    for p in (pa, pe):
+        left = int(round(p["box"][0] * pix.shape[1]))
+        mid = int((p["box"][1] + 0.5 * p["box"][3]) * pix.shape[0])
+        assert pix[mid - 20:mid + 20, max(left - 3, 0):left + 4].min(axis=1).max() < 200, "左邊的框線"
+    fig.canvas._set_device_pixel_ratio(1.5)                    # 螢幕放大 150 % 的電腦：位置要一樣（以前整個偏掉）
+    big = next(p for p in HF.figure_spec(fig)["panels"] if p["kind"] == "axes" and p["xlabel"] == "B⊥ (mT)")
+    assert np.allclose(big["box"], pa["box"], atol=0.012), (big["box"], pa["box"])
+    fig.canvas._set_device_pixel_ratio(1.0)
+    q = HF._regular(*(np.add.outer(np.arange(4) * k, np.arange(5) * j) for j, k in ((1.0, 0.3), (0.0, 1.0))), np.arange(12.0).reshape(3, 4))
+    assert q[4].shape == (6, 8) and np.nanmin(q[4]) == 0 and np.nanmax(q[4]) == 11, "歪的格子"
+    lots = Figure(figsize=(4, 3))
+    FigureCanvasAgg(lots)
+    ax = lots.add_subplot(111)
+    for k in range(60):
+        ax.plot(np.arange(9000.0), np.full(9000, k))
+    n = [len(q["x"]) for q in HF.figure_spec(lots)["panels"][0]["lines"]]
+    assert len(n) == 60 and sum(n) <= HF.MAX_ALL and min(n) > 6000, "很多很密的線：檔案不會大到打不開"
+    three = Figure(figsize=(4, 3))
+    FigureCanvasAgg(three)
+    three.add_subplot(111, projection="3d").plot([0, 1], [0, 1], [0, 1])
+    assert [p["kind"] for p in HF.figure_spec(three)["panels"]] == ["still"] and "data:image/png" in HF.to_html(three)
+    return f"誤差棒、色帶、右軸、階梯、小圖、紅藍、3D 都在；一張 {len(page) // 1024} KB"
+
+
+def check_deck_v2200():
+    """簡報：PowerPoint、PDF、HTML 三種（v2.200.0，使用者 2026-12-29「ppt 功能有些電腦做不了」）。看不見的控制字元不能讓整份打不開；
+    檔案開著、資料夾不能寫、隨身碟拔掉都要存得出來並說存到哪裡；字太多會縮小、寫還有幾個；PDF 的字型放不進去改成圖片。"""
+    import xml.dom.minidom as MD
+    import zipfile
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .core import htmlfig as HF, slidedeck as SD
+    d = TMP.mkdtemp("lta_deck_t_")
+    was = SD.os.replace
+    try:
+        fig = Figure(figsize=(6, 4))
+        FigureCanvasAgg(fig)
+        fig.add_subplot(111).plot([0, 1], [0, 1], label="a")
+        spec, png = HF.figure_spec(fig), os.path.join(d, "a.png")
+        with open(png, "wb") as f:
+            f.write(HF.picture(fig))
+        assert SD.clean("一\x0b二\x00\x07三\ud800\r\n<&>") == "一\n二三\n<&>" and SD._words("$I_c$ 5") == "I_c 5" and SD._words("$5") == "$5"
+        many = dict(title="很長的標題 " * 20, sub="run 1", png=png, cards=[[f"名稱很長很長 {k}", "1.23 ± 0.04 mA，" * 6] for k in range(10)], params=[["平滑", "5"]] * 12, note="備註\x0b第二行 $5 " * 30)
+        pages = [dict(title="一\x07", png=png, spec=spec), many, dict(title="$I_c$ 對磁場", png=png, cards=[["Ic", "1 mA"]], note="<b>&\"")]
+        for p in pages:                                    # 每一塊都在頁面裡、不互相蓋到
+            L = SD.layout(p)
+            x, y, w, h = L["image"]
+            assert y > L["title"][1] and x + w <= SD.W and h > 3.0, L["image"]
+            if L["table"]:
+                tx, ty, _w, bar, rows, high, _pt = L["table"]
+                end = ty + bar + sum(high)
+                assert x + w <= tx and end <= y + h + 1e-6 and (L["params"] is None or L["params"][1] >= end), (end, y + h)
+        assert "還有" in SD.layout(many)["table"][4][-1][1][0] and len(SD.layout(many)["note"][4]) == 4
+        for ext in SD.KINDS:
+            out = os.path.join(d, "報告" + ext)
+            dst, n, why = SD.write(out, pages, "組會 & 報告\x0b", "名字")
+            assert (dst, n, why) == (out, 4, "") and os.path.getsize(out) > 2000, (dst, n, why)
+        with zipfile.ZipFile(os.path.join(d, "報告.pptx")) as z:
+            for name in z.namelist():
+                if name.endswith((".xml", ".rels")):
+                    MD.parseString(z.read(name))
+            assert "I_c 對磁場" in z.read("ppt/slides/slide4.xml").decode("utf-8")
+        with open(os.path.join(d, "報告.pdf"), "rb") as f:
+            blob = f.read()
+        assert blob.startswith(b"%PDF") and blob.count(b"/Type /Page ") + blob.count(b"/Type /Page\n") + blob.count(b"/Type /Page/") >= 4
+        SD.to_pdf(os.path.join(d, "圖片.pdf"), pages, raster=True)
+        with open(os.path.join(d, "圖片.pdf"), "rb") as f:
+            assert f.read(4) == b"%PDF"
+        with open(os.path.join(d, "報告.html"), encoding="utf-8") as f:
+            page = f.read()
+        assert page.count("<section") == 4 and page.count("class='ltaspec'") == 1 and "&lt;b&gt;&amp;&quot;" in page and "http" not in page.replace(HF.JS, "").replace(SD._JS, "")
+        SD.write(os.path.join(d, "圖.html"), pages, live=False)
+        with open(os.path.join(d, "圖.html"), encoding="utf-8") as f:
+            assert "ltaspec" not in f.read(), "只要圖片的：沒有數據"
+
+        # 檔案開著（換不掉）→ 名稱_2；資料夾不能寫 → 別的地方；都不行 → 說清楚。原本的檔案都不會不見
+        out, desk = os.path.join(d, "報告.pptx"), os.path.join(d, "桌面")
+        size = os.path.getsize(out)
+
+        def locked(src, dst):
+            if os.path.abspath(dst) == os.path.abspath(out):
+                raise PermissionError(13, "開著")
+            return was(src, dst)
+
+        def shut(src, dst):
+            at = os.path.abspath(dst)
+            if at.startswith(os.path.abspath(d)) and not at.startswith(os.path.abspath(desk)):
+                raise PermissionError(13, "不能寫")
+            return was(src, dst)
+        SD.os.replace = locked
+        dst, _n, why = SD.write(out, pages[:1])
+        assert os.path.basename(dst) == "報告_2.pptx" and "開著" in why and os.path.getsize(out) == size, (dst, why)
+        SD.os.replace = shut
+        for _k in range(2):                                # 第二次：桌面已經有一份，不蓋掉
+            dst, _n, why = SD.write(out, pages[:1], elsewhere=[os.path.join(d, "沒有這個"), desk])
+            assert os.path.dirname(dst) == desk and "不能寫" in why, (dst, why)
+        assert sorted(os.listdir(desk)) == ["報告.pptx", "報告_2.pptx"]
+        try:
+            SD.write(out, pages[:1], elsewhere=[])
+            raise AssertionError("存不進去要說")
+        except SD.CannotSave as e:
+            assert "換一個資料夾" in str(e)
+        SD.os.replace = was
+        dst, _n, why = SD.write(os.path.join(d, "拔掉的隨身碟", "x.pdf"), pages[:1], elsewhere=[desk])
+        assert os.path.dirname(dst) == desk and why
+        assert not [f for f in os.listdir(d) if f.endswith(".part")]
+    finally:
+        SD.os.replace = was
+        TMP.remove(d)
+    return "三種都做得出來；控制字元、檔案開著、資料夾不能寫、隨身碟拔掉都有路走"
 
 
 def check_apart_v2199():
@@ -21536,7 +21701,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                     # 🌐 互動 HTML（存圖選 .html）
                     _ph = app._save_with(None, path=os.path.join(_d76, "fig.html"))
                     with open(_ph, encoding="utf-8") as f_:
-                        assert "id='spec'" in f_.read()
+                        _hp = f_.read()
+                    assert "class='ltaspec'" in _hp and "data:image/png;base64," in _hp
                 finally:
                     TMP.remove(_d76)
                 assert _SU76.delete_template(app, "測試範本") and "測試範本" not in _SU76.templates(app)
@@ -21887,11 +22053,25 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             try:
                 from .gui import basket_ui as _BK
                 _BK.clear()
-                assert app.add_to_basket("測試") is not None and len(_BK.load()) == 1
+                assert app.add_to_basket("測試\x0b第二行") is not None and len(_BK.load()) == 1
+                assert _BK._data(_BK.load()[0])["panels"], "圖上的線、色圖有一起留著"
                 _w82 = app.open_basket()
                 assert len(_w82.tree.get_children()) == 1
                 _p82 = _w82.export_dialog(os.path.join(_d82, "t.pptx"))
                 assert _p82 and os.path.getsize(_p82) > 1000
+                import xml.dom.minidom as _md82
+                import zipfile as _zf82
+                with _zf82.ZipFile(_p82) as _z82:                  # 備註裡看不見的字（從 PowerPoint 貼過來的）：以前整份打不開
+                    [_md82.parseString(_z82.read(n_)) for n_ in _z82.namelist() if n_.endswith((".xml", ".rels"))]
+                for _x82 in (".pdf", ".html"):                       # v2.200.0：另外兩種；存好了寫在這個視窗裡，有「打開」
+                    _q82 = _w82.export_dialog(os.path.join(_d82, "t" + _x82))
+                    assert _q82.endswith(_x82) and os.path.getsize(_q82) > 1000
+                    assert "存好了" in _w82.done.winfo_children()[0].cget("text") and len(_w82.done.winfo_children()[1].winfo_children()) == 2
+                _w82.live.set(False)
+                with open(_w82.export_dialog(os.path.join(_d82, "t.html")), encoding="utf-8") as _f82:
+                    assert "ltaspec" not in _f82.read(), "不要數據的：HTML 裡只有圖片"
+                _w82.live.set(True)
+                assert set(_w82.out_btns) == {".pptx", ".pdf", ".html"}
                 _w82.win.destroy()
                 _BK.clear()
             finally:
@@ -23338,6 +23518,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("對齊再平均、Ic 的隨機跳動對溫度、多筆 Ic(B) 的 ±（v2.199.0）", check_align_v2199)
     rep.check("±I 輪流切換：哪一邊導通、切錯幾段、JDE 頁建議的磁場和電流（v2.199.0）", check_switch_v2199)
     rep.check("拼圖：一鍵挪開疊到的（v2.199.0）", check_apart_v2199)
+    rep.check("互動 HTML：和畫面一樣（誤差棒、色帶、右軸、小圖、3D；v2.200.0）", check_htmlfig_v2200)
+    rep.check("簡報：PowerPoint、PDF、HTML，每台電腦都存得出來（v2.200.0）", check_deck_v2200)
     rep.check("拼圖：自由擺、吸附、標註、比例尺、圖說、有正有負的色圖（v2.197.0）", check_puzzle_v2197)
     rep.check("JDE：不對稱、η 的 ±，哪些磁場和 0 分得出來，每一點來自哪一筆 run（已知答案；v2.192.0）", check_sure_v2192)
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)

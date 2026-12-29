@@ -169,7 +169,8 @@ class OutputMixin:
                 how = self._export_figure(self.fig, path)
         except Exception as e:
             traceback.print_exc()
-            messagebox.showerror("存圖", f"存圖失敗：{e}")
+            why = "這個檔案正在別的程式裡開著（PowerPoint、Acrobat、看圖程式），或這個資料夾不能寫。\n關掉那個程式，或換一個檔名、換一個資料夾再存一次。" if isinstance(e, PermissionError) else f"存圖失敗：{e}"
+            messagebox.showerror("存圖", why)
             return None
         finally:
             if want:

@@ -5985,7 +5985,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         items = []
         if key == "out":
             items = [("🧺 加入簡報籃（Ctrl+B）", self.add_to_basket),
-                     ("🧺 簡報籃：排順序、一次輸出 PowerPoint", self.open_basket),
+                     ("🧺 簡報籃：排順序、輸出 PowerPoint／PDF／HTML", self.open_basket),
                      ("📄 加到論文圖板（Fig 名稱，之後一鍵全部重新匯出）", self.add_to_paper),
                      ("🌐 存成互動 HTML（對方用瀏覽器縮放、看數值）", self.save_html_dialog),
                      ("", None),
@@ -10710,10 +10710,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._open_path(os.path.join(TOOL_ROOT, "README.md"))
 
     def _open_path(self, path):
+        """用這台電腦的程式打開；打不開（沒有適合的程式）→ 狀態列寫位置、回傳 False。"""
         try:
             os.startfile(path)
         except Exception:
             self.status(path)
+            return False
+        return True
 
     # ---------------------------------------------------------------- 自動更新
     def _periodic_update_check(self):
