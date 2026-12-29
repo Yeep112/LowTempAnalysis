@@ -67,6 +67,17 @@ def wrap(text, width, pt):
     return out
 
 
+def _fit(png, x, y, w, h):
+    """圖等比例放進這塊：靠上（和右邊的表對齊）、左右置中；讀不到大小 → 整塊。"""
+    from .pptx import image_size
+    try:
+        pw, ph = image_size(png)
+    except (OSError, ValueError, TypeError):
+        return x, y, w, h
+    r = min(w / max(pw, 1), h / max(ph, 1))
+    return x + (w - pw * r) / 2, y, pw * r, ph * r
+
+
 def layout(page):
     """一頁怎麼擺（英吋；PowerPoint 和 PDF 用同一份）。放不下就把字縮小，再放不下寫「還有幾個」。
     表格一行字高 = 字的 1.42 倍（正黑體在 PowerPoint 裡的行高；算少了會蓋到下面的參數）。"""
@@ -84,7 +95,7 @@ def layout(page):
     foot = H - 0.25 - len(notes) * 0.22 - (0.08 if notes else 0.0)
     out["note"] = (0.4, foot + 0.04, 12.5, len(notes) * 0.22 + 0.1, notes, 12) if notes else None
     room, side = foot - y, bool(cards or params)
-    out["image"] = (0.4, y, 8.55 if side else 12.53, room)
+    out["image"] = _fit(page.get("png"), 0.4, y, 8.55 if side else 12.53, room)
     out["table"] = out["params"] = None
     if not side:
         return out
@@ -181,9 +192,7 @@ def _pdf_pages(pages, title, who):
         with Image.open(p["png"]) as im:
             pix = np.asarray(im.convert("RGB"))
         x, y, w, h = L["image"]
-        r = min(w / pix.shape[1], h / pix.shape[0])
-        w2, h2 = pix.shape[1] * r, pix.shape[0] * r
-        ax = fig.add_axes([(x + (w - w2) / 2) / W, 1 - (y + (h + h2) / 2) / H, w2 / W, h2 / H])
+        ax = fig.add_axes([x / W, 1 - (y + h) / H, w / W, h / H])
         ax.imshow(pix, interpolation="none", aspect="auto")
         ax.set_axis_off()
         if L["table"]:
@@ -274,6 +283,14 @@ _JS = r"""
     else if (k === 'ArrowLeft' || k === 'PageUp' || c === 37 || c === 33) go(now - 1);
     else if (c === 36) go(0); else if (c === 35) go(pages.length - 1); else if (k === 'f' || k === 'F') full(); else return;
     e.preventDefault();
+  });
+  var from = null;                                                   // 手機、平板：左右滑換頁（圖正在放大、兩指縮放的時候不算）
+  document.addEventListener('touchstart', function (e) { from = e.touches.length === 1 && on ? [e.touches[0].clientX, e.touches[0].clientY] : null; }, { passive: true });
+  document.addEventListener('touchmove', function (e) { if (e.touches.length > 1 || document.querySelector('.ltahold')) from = null; }, { passive: true });
+  document.addEventListener('touchend', function (e) {
+    if (!from) return;
+    var t = e.changedTouches[0], dx = t.clientX - from[0], dy = t.clientY - from[1]; from = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > 2.2 * Math.abs(dy)) go(now + (dx < 0 ? 1 : -1));
   });
   window.addEventListener('resize', fit); window.addEventListener('load', fit); mode(true);
 })();

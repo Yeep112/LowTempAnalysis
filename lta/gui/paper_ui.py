@@ -202,6 +202,9 @@ def changed(app):
         w.follow()
 
 
+BASKET_TIP = "這張圖現在的樣子放進簡報籃，和別的圖一起輸出成 PowerPoint、PDF 或 HTML 簡報"
+
+
 def _num(text):
     try:
         v = float(str(text).replace("−", "-").strip())
@@ -520,6 +523,18 @@ class Editor:
         self.app.status(msg + ("：論文圖 → 到 PowerPoint / Word 按 Ctrl+V" if ok else ""), "ok" if ok else "error")
         return ok
 
+    def to_basket(self):
+        """加進簡報籃（v2.202.0）：和這裡看到的一樣；一頁的標題、備註到簡報籃裡改。"""
+        if not self._ready():
+            return None
+        from . import basket_ui as BK
+        try:
+            e = BK.add_drawn(self.app, **self._slide())
+        except Exception as err:
+            return workbar._fail(self.app, "加進簡報籃", err) or None
+        self.say.configure(text=f"✓ 已加進簡報籃（現在 {len(BK.load())} 張）：主畫面 ⬆ 輸出 → 「🧺 簡報籃」輸出 PowerPoint、PDF、HTML", fg=T.MUTED)
+        return e
+
     # -------- 復原
     def undo(self):
         if not self._undo:
@@ -625,6 +640,7 @@ class PaperWindow(Editor):
             Tooltip(b, "關掉這個視窗；改的東西已經在拼圖裡了")
         for text, tip, fn, style in () if self.sheet is not None else (("⬇ 存圖…", "PDF、SVG 是向量（投稿、Illustrator）；PNG、TIFF 照右邊「版面」設定的解析度。大小就是公分數，放進論文不用再縮放（Ctrl+S）", lambda: self.save(), "Accent.TButton"),
                                      ("⧉ 複製", "複製成圖片，貼到 PowerPoint、Word", self.copy, "Small.TButton"),
+                                     ("加入簡報籃", BASKET_TIP, self.to_basket, "Small.TButton"),
                                      ("⧉ 圖說", "複製圖說的草稿：照圖上真的有的寫（軸、溫度、磁場、軸有沒有打斷），〔…〕是要你自己補的", self.copy_words, "Small.TButton"),
                                      ("加到論文圖板…", "取名字（例如 Fig2a）存進 01 Figure\\paper；設定一起記著，之後可以全部重新匯出、整批換樣式（成果庫 → 論文圖板），或拼成 (a)(b)(c)（最上面的「◫ 拼圖」）", self.to_board, "Small.TButton")):
             b = ttk.Button(bar, text=text, style=style, width=0, command=fn)
@@ -1091,6 +1107,14 @@ class PaperWindow(Editor):
 
     def _write(self, path, dpi=None):
         return self.paper.save(path, min(int(self.spec["dpi"]), dpi or 1200))
+
+    def _slide(self):
+        from ..core import htmlfig as HF
+
+        def read():
+            with PF.paper_rc(self.paper.spec):
+                return HF.figure_spec(self.paper.fig)
+        return dict(title=self.app.current[self.app.category].title(self.app.probe), write=self.paper.save, width_cm=self.paper.size_cm()[0], read=read)
 
     def copy_words(self):
         """圖說的草稿放進剪貼簿。"""

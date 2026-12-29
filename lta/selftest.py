@@ -9087,6 +9087,7 @@ def check_htmlfig_v2200():
     m = pd["maps"][0]
     assert m["xe"] == [0, 1, 3, 7, 8] and m["y0"] == -1 and m["y1"] == 1 and m["z"][0] == 3 and abs(m["z"][-1] - (-1 + 0.9)) < 1e-6, "格子不一樣大、上下顛倒的色圖"
     assert m["norm"]["kind"] == "table" and len(m["norm"]["cut"]) == 257 and abs(m["norm"]["cut"][128]) < 1e-9 and pd["bar"] == "ΔV (μV)" and len(pd["keep"]) == 1
+    assert len(pa["keep"]) == 1 and tw["ya"]["marks"] and not tw["xa"]["marks"] and pa["xa"]["len"] > 0, "軸的名稱從圖片貼回來；刻度多長、朝哪邊"
     pe = next(p for p in P if p["xscale"] == "log")
     assert pe["lines"][0]["label"] == "$5 不是公式" and pe["texts"][0]["s"] == "這裡" and pe["texts"][0]["to"] == [10, 0.1]
     page = HF.to_html(fig, "測試 <1>", "n")
@@ -9476,6 +9477,119 @@ def _gui_freeze_v2196(app, runs, wait):
     app.canvas.draw()
 
 
+def _gui_basket_v2202(app, root, runs, wait):
+    """簡報籃視窗（v2.202.0，使用者 2026-12-29「繼續優化」）：論文圖也能加；封面標題、每一頁的標題和備註在這裡改、自己存；拖曳換順序；
+    拿掉、清空都能復原，關視窗才刪檔；小圖都有；視窗縮到最小按鈕都在。"""
+    from PIL import Image
+    from .core import slidedeck as SD
+    from .gui import basket_ui as BK, paper_ui as PU
+    home, tmp = PU._file, TMP.mkdtemp("lta_basket2_")
+    PU._file = lambda: os.path.join(tmp, "paper_figs.json")
+
+    def until(ok, most=20):
+        end = time.time() + most
+        while not ok() and time.time() < end:
+            root.update()
+            app._poll_queue()
+            time.sleep(0.01)
+        assert ok(), "等太久"
+    names = lambda: [e["title"] for e in BK.load()]                                          # noqa: E731
+    P = w = None
+    try:
+        hint = app.fig.axes[0].axhline(0.123, color="#010203")                                # 只在畫面上的（可以拖的分界）：不能放進投影片
+        hint.lta_split = True
+        first = app.add_to_basket("第一行\n第二行 power law / AB / SNS")
+        assert hint.get_visible() and "#010203" not in json.dumps(BK._data(first)), "投影片裡有只在畫面上的線"
+        hint.remove()
+        assert app.add_to_basket() is not None
+        w = app.open_basket()
+        P = PU.open_window(app)
+        until(lambda: P.paper is not None and P._job is None)
+        e = P.to_basket()
+        assert e and e["title"] == first["title"] and e["runs"] == first["runs"] and e["cards"] == first["cards"] and "已加進簡報籃" in P.say.cget("text"), P.say.cget("text")
+        spec, size = BK._data(e), P.paper.size_cm()
+        with Image.open(os.path.join(BK.folder(), e["png"])) as im:
+            assert abs(im.width / im.height - size[0] / size[1]) < 0.01 and abs(spec["w"] / spec["h"] - size[0] / size[1]) < 0.02 and im.width > 600, (im.size, size)
+        P.win.destroy()
+        P = None
+        until(lambda: w._thumbs is None)
+        assert len(w.tree.get_children()) == 3 and all(w.tree.item(k, "image") for k in w.tree.get_children()) and w._sel() == 2, "新加的那一張選起來、每一列都有小圖"
+        # 改這一頁：打完停一下就存；換頁、輸出前一定先存；備註裡的「/」不會被拆開
+        w.tree.selection_set("0")
+        until(lambda: w._on == 0)
+        assert w.note_box.get("1.0", "end-1c") == "第一行\n第二行 power law / AB / SNS"
+        w.title_var.set("甲")
+        until(lambda: names()[0] == "甲" and w.tree.set("0", "title") == "甲")
+        w.tree.selection_set("1")
+        until(lambda: w._on == 1)
+        w.note_box.insert("end", "結論\n第二點")
+        w._later()
+        w.title_var.set("乙")
+        w.tree.selection_set("2")
+        until(lambda: w._on == 2)
+        assert names()[:2] == ["甲", "乙"] and BK.load()[1]["note"] == "結論\n第二點" and w.title_var.get() == e["title"], BK.load()[1]
+        w.title_var.set("丙")
+        w.cover.set("組會 12/30")
+        w._next_page()
+        assert names() == ["甲", "乙", "丙"] and BK.deck_title() == "組會 12/30"
+        w.cover.set("")
+        w._flush()
+        assert BK.deck_title() == BK.TITLE
+        w.cover.set("組會 12/30")
+        # 換順序：拖曳、↑ ↓
+        root.update()
+        w.win.update()
+        y = [w.tree.bbox(k, "title") for k in ("0", "2")]
+        for seq, b in (("<ButtonPress-1>", y[0]), ("<B1-Motion>", y[1]), ("<ButtonRelease-1>", y[1])):
+            w.tree.event_generate(seq, x=b[0] + 5, y=b[1] + 5)
+        root.update()
+        assert names() == ["乙", "丙", "甲"] and w._sel() == 2, names()
+        w._move(-1)
+        assert names() == ["乙", "甲", "丙"] and w._sel() == 1
+        # 右邊不放結果
+        w.side_var.set(False)
+        w._later()
+        w._flush()
+        pg = BK.pages(BK.load())
+        assert pg[1]["cards"] is None and pg[1]["title"] == "甲" and BK.load()[1]["side"] is False and SD.layout(pg[1])["table"] is None
+        # 拿掉、清空：都能復原，檔案還在；關視窗才刪
+        gone = BK.load()[1]
+        w._remove()
+        assert names() == ["乙", "丙"] and w.undo_btn.winfo_manager() and os.path.isfile(os.path.join(BK.folder(), gone["png"]))
+        w.undo()
+        assert names() == ["乙", "甲", "丙"] and not w.undo_btn.winfo_manager()
+        w._clear()
+        assert BK.load() == [] and w.title_box.instate(["disabled"]) and w.note_box.cget("state") == "disabled"
+        w.undo()
+        assert names() == ["乙", "甲", "丙"]
+        out = w.export_dialog(os.path.join(tmp, "t.html"))
+        with open(out, encoding="utf-8") as f:
+            page = f.read()
+        assert "<h1>組會 12/30</h1>" in page and page.index("<h2>乙") < page.index("<h2>甲") < page.index("<h2>丙") and "touchstart" in page
+        # 縮到最小：按鈕、輸入框都看得到
+        w.win.geometry("{}x{}".format(*w.win.minsize()))
+        for _ in range(8):
+            root.update()
+            time.sleep(0.03)
+        right, low = w.win.winfo_rootx() + w.win.winfo_width() + 1, w.win.winfo_rooty() + w.win.winfo_height() + 1
+        for b in [w.title_box, w.note_box, w.side_chk, w.add_btn, w.done.winfo_children()[-1], *w.out_btns.values()]:
+            assert b.winfo_ismapped() and b.winfo_rootx() + b.winfo_width() <= right and b.winfo_rooty() + b.winfo_height() <= low, (str(b), b.winfo_rooty() + b.winfo_height(), low)
+        assert w.tree.winfo_height() > 60, w.tree.winfo_height()
+        w._remove()
+        w.close()
+        w = None
+        assert not os.path.exists(os.path.join(BK.folder(), gone["png"])) or gone["png"] in [e_["png"] for e_ in BK.load()]
+        left = {f for f in os.listdir(BK.folder()) if f.startswith("fig_")}
+        assert len(BK.load()) == 2 and left == {f for e_ in BK.load() for f in (e_["png"], e_["data"], BK._thumb_name(e_))}, "拿掉的那一張，關視窗後檔案也刪了"
+    finally:
+        for v in (P, w):
+            if v is not None:
+                v.win.destroy()
+        PU._file = home
+        BK.clear()
+        TMP.remove(tmp)
+
+
 def _gui_puzzle_v2197(app, root, runs, wait):
     """拼圖視窗（v2.197.0，使用者 2026-12-29「我是指這個要單獨做」「自由度需要比較高」）：從最上面的按鈕打開，照使用者會做的順序走一遍——
     放圖、換成自由擺、用滑鼠拖和拉、吸附、標註、比例尺、復原、改名、複製、刪掉、再打開；每一頁在窄的視窗都不能被切掉。"""
@@ -9710,6 +9824,18 @@ def _gui_puzzle_v2197(app, root, runs, wait):
         W._draw()
         assert W.caption.get("1.0", "end-1c").startswith("FIG. 1. (a)") and W.spec["caption"].startswith("FIG. 1.") and W.copy_words().startswith("FIG. 1.")
         assert W.write_words("zh").startswith("(a)電壓 V 對電流 I") and W.write_words("en") == s
+        # 加進簡報籃（v2.202.0）：和這裡看到的一樣，標題 = 拼圖的名字，沒有「這張圖的結果」
+        os.environ["LTA_BASKET_DIR"] = os.path.join(tmp, "basket")
+        try:
+            from .gui import basket_ui as BK
+            got = W.to_basket()
+            assert got["title"] == W.name and got["data"] is None and "cards" not in got and "已加進簡報籃" in W.say.cget("text"), (got, W.say.cget("text"))
+            with Image.open(os.path.join(BK.folder(), got["png"])) as im:
+                a, b = W.sheet.size_cm()
+                assert im.width >= 1300 and abs(im.width / im.height - a / b) < 0.01, im.size
+            BK.clear()
+        finally:
+            os.environ.pop("LTA_BASKET_DIR", None)
         # 排版：平常、窄的都不能被切掉
         whole("平常的大小")
         W.win.geometry(f"{W.win.minsize()[0]}x{W.win.minsize()[1]}")
@@ -22074,6 +22200,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 assert set(_w82.out_btns) == {".pptx", ".pdf", ".html"}
                 _w82.win.destroy()
                 _BK.clear()
+                _gui_basket_v2202(app, root, runs, wait)
             finally:
                 os.environ.pop("LTA_BASKET_DIR", None)
                 TMP.remove(_d82)

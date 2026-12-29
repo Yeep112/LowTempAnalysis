@@ -277,21 +277,18 @@ def _map(m):
     return out
 
 
-def _axis(ax, which, H, r, pt):
-    """刻度寫在哪一邊、有沒有寫、是不是自己給的字；軸的名稱。"""
+def _axis(ax, which, pt):
+    """刻度寫在哪一邊、有沒有寫、朝裡朝外、是不是自己給的字；軸的名稱。"""
     axis = getattr(ax, which + "axis")
     ticks = [t for t in axis.get_major_ticks() if t.label1.get_visible() or t.label2.get_visible()]
     text = [t for t in axis.get_ticklabels() + axis.get_ticklabels(which="minor") if t.get_visible() and t.get_text()]
-    lab, seen = axis.label, axis.get_visible()                 # 疊在右邊那根軸的 X 是藏起來的
-    out = dict(on=bool(seen and ticks and text), marks=seen and any(t.tick1line.get_visible() or t.tick2line.get_visible() for t in axis.get_major_ticks()), far=axis.get_ticks_position() in ("right", "top"), label=_plain(lab.get_text()) if seen and lab.get_visible() else "",
-               lc=_color(lab.get_color()) or "#333333", ls=_r(lab.get_fontsize() * pt, 3))
+    seen = axis.get_visible()                                  # 疊在右邊那根軸的 X 是藏起來的
+    out = dict(on=bool(seen and ticks and text), marks=seen and any(t.tick1line.get_visible() or t.tick2line.get_visible() for t in axis.get_major_ticks()), far=axis.get_ticks_position() in ("right", "top"))
     if ticks:
         t = ticks[0].label2 if out["far"] else ticks[0].label1
-        out.update(fs=_r(t.get_fontsize() * pt, 3), color=_color(t.get_color()) or "#333333")
-    if out["label"]:
-        b = lab.get_window_extent(r)                           # 名稱照原本的位置寫
-        out["at"] = [_r(0.5 * (b.x0 + b.x1)), _r(H - 0.5 * (b.y0 + b.y1))]
-        out["rot"] = _r(lab.get_rotation(), 1)
+        line = ticks[0].tick2line if out["far"] else ticks[0].tick1line
+        out.update(fs=_r(t.get_fontsize() * pt, 3), color=_color(t.get_color()) or "#333333", len=_r(line.get_markersize() * pt, 3), tw=_r(line.get_markeredgewidth() * pt, 3),
+                   inside=getattr(ticks[0], "_tickdir", "out") == "in", both=bool(ticks[0].tick1line.get_visible() and ticks[0].tick2line.get_visible()))
     if type(axis.get_major_formatter()).__name__ in ("FixedFormatter", "FuncFormatter", "StrCategoryFormatter") and out["on"]:
         vis = [(float(p), _plain(t.get_text())) for p, t in zip(axis.get_majorticklocs(), axis.get_ticklabels()) if t.get_text()]
         if 0 < len(vis) <= 60:
@@ -299,7 +296,7 @@ def _axis(ax, which, H, r, pt):
     return out
 
 
-def _texts(ax, F, H, pt):
+def _texts(ax, F, pt):
     out = []
     for t in ax.texts:
         s = _plain(t.get_text())
@@ -310,7 +307,7 @@ def _texts(ax, F, H, pt):
         except (TypeError, ValueError):
             continue
         box = t.get_bbox_patch()
-        q = dict(s=s, x=_num(x)[0], y=_num(y)[0], color=_color(t.get_color(), t.get_alpha()) or "#333333", fs=_r(t.get_fontsize() * pt, 3), ha=t.get_ha(), va=t.get_va(), rot=_r(t.get_rotation(), 1),
+        q = dict(s=s, x=_num(x)[0], y=_num(y)[0], color=_color(t.get_color(), t.get_alpha()) or "#333333", fs=_r(t.get_fontsize() * pt, 3), ha=t.get_ha(), va=t.get_va(), rot=_r(t.get_rotation(), 1), b=_bold(t),
                  **({} if dx else {"ax": 1}), **({} if dy else {"ay": 1}))
         if box is not None:
             q["bg"] = _color(box.get_facecolor())
@@ -320,6 +317,11 @@ def _texts(ax, F, H, pt):
         if None not in (q["x"], q["y"]):
             out.append(q)
     return out
+
+
+def _bold(t):
+    w = t.get_fontweight()
+    return w >= 600 if isinstance(w, (int, float)) else w in ("bold", "heavy", "semibold", "demibold", "demi", "black", "extra bold")
 
 
 def _inside(a, b):
@@ -416,13 +418,13 @@ def figure_spec(fig, title=""):
         keep = [frac(q.get_window_extent(r)) for q in keep]
         keep += [frac(q.get_tightbbox(r) or q.get_window_extent(r)) for q in getattr(ax, "child_axes", ()) if q.get_visible()]
         keep += [frac(q.get_tightbbox(r) or ends[q]) for q in fig.axes if q.get_visible() and _inside(ends[q], bb)]
-        tt = ax.title
-        b = tt.get_window_extent(r) if tt.get_text() else None
+        # 軸的名稱、標題：縮放不會變，重畫時從圖片貼回來——下標、斜體、粗體都和原本一樣
+        names = [t for t, on in ((ax.xaxis.label, ax.xaxis.get_visible()), (ax.yaxis.label, ax.yaxis.get_visible()), (ax.title, True), (ax._left_title, True), (ax._right_title, True)) if on and t.get_visible() and t.get_text()]
+        keep += [frac(t.get_window_extent(r).padded(1.5)) for t in names]
+        edge = ax.spines["left"]
         panels.append(dict(kind="axes", box=box, outer=outer, xlim=[float(v) for v in ax.get_xlim()], ylim=[float(v) for v in ax.get_ylim()], xscale=ax.get_xscale(), yscale=ax.get_yscale(),
                            xlabel=_plain(ax.get_xlabel()), ylabel=_plain(ax.get_ylabel()), title=_plain(ax.get_title()), lines=lines, shapes=shapes, maps=maps,
-                           texts=_texts(ax, F, H, pt), keep=keep, xa=_axis(ax, "x", H, r, pt), ya=_axis(ax, "y", H, r, pt),
-                           head=None if b is None else [_r(0.5 * (b.x0 + b.x1)), _r(H - 0.5 * (b.y0 + b.y1)), _r(tt.get_fontsize() * pt, 3), _color(tt.get_color()) or "#333333",
-                                                          tt.get_fontweight() in ("bold", "heavy", "semibold", "demibold", "black") or (isinstance(tt.get_fontweight(), int) and tt.get_fontweight() >= 600)],
+                           texts=_texts(ax, F, pt), keep=keep, xa=_axis(ax, "x", pt), ya=_axis(ax, "y", pt), rim=[_color(edge.get_edgecolor()) or "#4b5563", _r(edge.get_linewidth() * pt, 3)],
                            grid=bool(any(gl.get_visible() for gl in ax.xaxis.get_gridlines())), spines=[ax.spines[k].get_visible() for k in ("left", "right", "bottom", "top")],
                            bar=next((_plain(c.colorbar.ax.get_ylabel() or c.colorbar.ax.get_xlabel()) for c in list(ax.images) + list(ax.collections) if getattr(c, "colorbar", None) is not None), ""),
                            gx=min(k for k, q in enumerate(fig.axes) if q is ax or ax.get_shared_x_axes().joined(ax, q)), gy=min(k for k, q in enumerate(fig.axes) if q is ax or ax.get_shared_y_axes().joined(ax, q))))
@@ -611,7 +613,7 @@ function ltaFigure(root, S) {
     var x = X(p, a, t.x, t.ax), y = Y(p, a, t.y, t.ay);
     if (!isFinite(x) || !isFinite(y)) return;
     if (!t.ax && (x < p.px.x || x > p.px.x + p.px.w) || !t.ay && (y < p.px.y || y > p.px.y + p.px.h)) return;
-    font(c, t.fs);
+    font(c, t.fs, t.b);
     if (t.to) { c.strokeStyle = t.ac; c.lineWidth = 1; c.beginPath(); c.moveTo(x, y); c.lineTo(X(p, a, t.to[0]), Y(p, a, t.to[1])); c.stroke(); }
     c.textAlign = t.ha; c.textBaseline = t.va === 'center' || t.va === 'center_baseline' ? 'middle' : t.va === 'top' ? 'top' : 'bottom';
     if (t.bg && !t.rot) {
@@ -623,6 +625,21 @@ function ltaFigure(root, S) {
 
   // ---- 一格
   function many(len, fs, w) { return Math.max(1, Math.min(9, Math.floor(len / (Math.max(8, (fs || 10) * k) * w)))); }
+  function out(q) { return q.marks && !q.inside ? (q.len || 0) * k : 0; }                       // 刻度朝外：數字要讓開
+  function nubs(c, b, q, at, up) {                                    // 刻度的小短線：朝裡或朝外、一邊或兩邊
+    if (!q.marks) return;
+    var n = Math.max(3, (q.len || 4) * k), lo = up ? b.y : b.x, hi = lo + (up ? b.h : b.w);
+    c.lineWidth = Math.max(0.8, (q.tw || 1) * k); c.beginPath();
+    at.forEach(function (v) {
+      if (!(v >= lo - 1 && v <= hi + 1)) return;
+      [0, 1].forEach(function (end) {
+        if (!q.both && end !== (q.far ? 1 : 0)) return;
+        var e = up ? (end ? b.x + b.w : b.x) : (end ? b.y : b.y + b.h), s = (end ? 1 : -1) * (up ? 1 : -1) * (q.inside ? -1 : 1);
+        if (up) { c.moveTo(e, v); c.lineTo(e + s * n, v); } else { c.moveTo(v, e); c.lineTo(v, e + s * n); }
+      });
+    });
+    c.stroke();
+  }
   function hidden(a, L) { return L.g !== undefined && a.off[L.g]; }
   function draw(p) {
     var c = p.cv.getContext('2d'), d = p.dpr, b = p.px, W = p.w, H = p.h;
@@ -638,18 +655,12 @@ function ltaFigure(root, S) {
         a.lines.forEach(function (L) { if (!hidden(a, L)) drawLine(c, p, a, L); });
         c.restore();
         a.texts.forEach(function (t) { drawText(c, p, a, t); });
-        c.strokeStyle = '#4b5563'; c.lineWidth = 1; c.beginPath();
+        c.strokeStyle = a.rim[0]; c.lineWidth = Math.max(1, a.rim[1] * k); c.beginPath();
         if (a.spines[0]) { c.moveTo(b.x, b.y); c.lineTo(b.x, b.y + b.h); } if (a.spines[1]) { c.moveTo(b.x + b.w, b.y); c.lineTo(b.x + b.w, b.y + b.h); }
         if (a.spines[2]) { c.moveTo(b.x, b.y + b.h); c.lineTo(b.x + b.w, b.y + b.h); } if (a.spines[3]) { c.moveTo(b.x, b.y); c.lineTo(b.x + b.w, b.y); } c.stroke();
-        c.beginPath();
-        if (a.xa.marks) xt.forEach(function (t) { var x = X(p, a, t[0]), y = a.xa.far ? b.y : b.y + b.h, s = a.xa.far ? 1 : -1; if (x >= b.x - 1 && x <= b.x + b.w + 1) { c.moveTo(x, y); c.lineTo(x, y + 4 * s); } });
-        if (a.ya.marks) yt.forEach(function (t) { var y = Y(p, a, t[0]), x = a.ya.far ? b.x + b.w : b.x, s = a.ya.far ? -1 : 1; if (y >= b.y - 1 && y <= b.y + b.h + 1) { c.moveTo(x, y); c.lineTo(x + 4 * s, y); } });
-        c.stroke();
-        if (a.xa.on) { font(c, a.xa.fs); c.fillStyle = a.xa.color; c.textAlign = 'center'; c.textBaseline = a.xa.far ? 'bottom' : 'top'; xt.forEach(function (t) { var x = X(p, a, t[0]); if (x >= b.x - 1 && x <= b.x + b.w + 1) say(c, t[1], x, a.xa.far ? b.y - 3 : b.y + b.h + 4); }); }
-        if (a.ya.on) { font(c, a.ya.fs); c.fillStyle = a.ya.color; c.textAlign = a.ya.far ? 'left' : 'right'; c.textBaseline = 'middle'; yt.forEach(function (t) { var y = Y(p, a, t[0]); if (y >= b.y - 1 && y <= b.y + b.h + 1) say(c, t[1], a.ya.far ? b.x + b.w + 4 : b.x - 4, y); }); }
-        c.textAlign = 'center'; c.textBaseline = 'middle';
-        [a.xa, a.ya].forEach(function (q) { if (q.label && q.at) { font(c, q.ls); c.fillStyle = q.lc; say(c, q.label, q.at[0] * k - p.x, q.at[1] * k - p.y, q.rot); } });
-        if (a.head) { font(c, a.head[2], a.head[4]); c.fillStyle = a.head[3]; say(c, a.title, a.head[0] * k - p.x, a.head[1] * k - p.y, 0); }
+        nubs(c, b, a.xa, xt.map(function (t) { return X(p, a, t[0]); }), 0); nubs(c, b, a.ya, yt.map(function (t) { return Y(p, a, t[0]); }), 1);
+        if (a.xa.on) { font(c, a.xa.fs); c.fillStyle = a.xa.color; c.textAlign = 'center'; c.textBaseline = a.xa.far ? 'bottom' : 'top'; xt.forEach(function (t) { var x = X(p, a, t[0]); if (x >= b.x - 1 && x <= b.x + b.w + 1) say(c, t[1], x, a.xa.far ? b.y - 3 - out(a.xa) : b.y + b.h + 4 + out(a.xa)); }); }
+        if (a.ya.on) { font(c, a.ya.fs); c.fillStyle = a.ya.color; c.textAlign = a.ya.far ? 'left' : 'right'; c.textBaseline = 'middle'; yt.forEach(function (t) { var y = Y(p, a, t[0]); if (y >= b.y - 1 && y <= b.y + b.h + 1) say(c, t[1], a.ya.far ? b.x + b.w + 4 + out(a.ya) : b.x - 4 - out(a.ya), y); }); }
         a.keep.forEach(function (q) { var nw = img.naturalWidth, nh = img.naturalHeight; if (nw) c.drawImage(img, q[0] * nw, q[1] * nh, q[2] * nw, q[3] * nh, q[0] * S.w * k - p.x, q[1] * S.h * k - p.y, q[2] * S.w * k, q[3] * S.h * k); });
       });
     }
@@ -667,7 +678,9 @@ function ltaFigure(root, S) {
   function same(u, v) { return u[0] === v[0] && u[1] === v[1]; }
   function refresh() {
     mains.forEach(function (p) {
+      var was = p.live;
       p.live = p.axes.some(function (a) { return !same(a.xl, a.xlim) || !same(a.yl, a.ylim) || Object.keys(a.off).some(function (g) { return a.off[g]; }); });
+      if (was !== p.live && p.hold) p.cv.style.touchAction = p.live ? 'none' : 'pan-x pan-y';
       draw(p);
     });
   }
@@ -730,6 +743,40 @@ function ltaFigure(root, S) {
     }, { passive: false });
     cv.addEventListener('dblclick', function () { reset(p); });
   }
+  function touch(p) {                                                 // 手機、平板：兩指縮放、放大之後一指拖、點一下看數值、快點兩下回到原本
+    var cv = p.cv, was = null, tap = 0;
+    function spot(t) { var r = cv.getBoundingClientRect(); return [t.clientX - r.left, t.clientY - r.top]; }
+    function pose(e) {
+      var a = spot(e.touches[0]), b = e.touches.length > 1 ? spot(e.touches[1]) : a;
+      return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, dx: Math.abs(a[0] - b[0]), dy: Math.abs(a[1] - b[1]), n: e.touches.length };
+    }
+    function set(z, on) { cv.style.touchAction = z; root.className = root.className.replace(/ ?ltahold/g, '') + (on ? ' ltahold' : ''); }
+    p.hold = function () { set(p.live ? 'none' : 'pan-x pan-y', false); };
+    p.hold();
+    cv.addEventListener('touchstart', function (e) {
+      was = pose(e);
+      if (was.n > 1 || p.live) { root.className = root.className.replace(/ ?ltahold/g, '') + ' ltahold'; if (was.n > 1) e.preventDefault(); }
+    }, { passive: false });
+    cv.addEventListener('touchmove', function (e) {
+      var q = pose(e), b = p.px;
+      if (!was || q.n !== was.n) { was = q; return; }
+      if (q.n < 2 && !p.live) return;                                  // 還沒放大：讓網頁自己捲
+      e.preventDefault(); tip.style.display = 'none'; p.at = null;
+      var one = function (now, old, d, d0, lo, len, flip) {            // 手指底下的那一點要跟著手指
+        var s = q.n > 1 && d0 > 24 && d > 24 ? d0 / d : 1, f = (old - lo) / len, g = (now - lo) / len;
+        if (flip) { f = 1 - f; g = 1 - g; }
+        return [f - g * s, f + (1 - g) * s];
+      };
+      zoom(p, one(q.x, was.x, q.dx, was.dx, b.x, b.w, false), one(q.y, was.y, q.dy, was.dy, b.y, b.h, true));
+      was = q;
+    }, { passive: false });
+    cv.addEventListener('touchend', function (e) {
+      var now = Date.now(), t = e.changedTouches[0], m = spot(t);
+      if (e.touches.length) { was = pose(e); return; }
+      if (was && was.n === 1 && Math.abs(m[0] - was.x) + Math.abs(m[1] - was.y) < 10) { if (now - tap < 320) { reset(p); tap = 0; e.preventDefault(); } else tap = now; }
+      was = null; setTimeout(function () { p.hold(); }, 60);
+    });
+  }
   function csv(a, bar) {
     function q(v) { v = String(v === null || v === undefined ? '' : v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
     var out = [], real = a.lines.filter(function (L) { return !L.quiet; });
@@ -754,7 +801,7 @@ function ltaFigure(root, S) {
     mains.push({ id: i, axes: [a], outer: a.outer.slice(), box0: a.box, cv: null, live: false, at: null, box: null, bar: a.bar });
   });
   mains.sort(function (p, q) { return q.box0[2] * q.box0[3] - p.box0[2] * p.box0[3]; });      // 大的在下面：小圖蓋在上面，滑鼠點得到
-  mains.forEach(function (p) { p.cv = el('canvas', 'ltapn', wrap); listen(p); });
+  mains.forEach(function (p) { p.cv = el('canvas', 'ltapn', wrap); listen(p); if ('ontouchstart' in window || (window.navigator && navigator.maxTouchPoints)) touch(p); });
   var legends = root.querySelector('.ltalegend'), tools = root.querySelector('.ltatools');
   var names = [];                                                    // 名稱、顏色一樣的（上下兩張都有的同一筆）只寫一次，一起開關
   all.forEach(function (a) {
@@ -794,7 +841,7 @@ CSS = (".ltaroot{position:relative}.ltafig{position:relative;width:100%;line-hei
        "padding:4px 10px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;color:#1f2937;cursor:pointer}"
        ".ltatools button:hover{background:#eef2ff;border-color:#6366f1}@media print{.ltatools,.ltalegend,.ltatip,.ltapn,.ltahow{display:none!important}}")
 
-HOW = "滑鼠移上去看數值 · 滾輪縮放（Shift：只縮 Y、Alt：只縮 X）· 拖曳框選放大 · 右鍵（或 Shift）拖曳平移 · 點兩下回到原本 · 點圖例開關線"
+HOW = "滑鼠移上去看數值 · 滾輪縮放（Shift：只縮 Y、Alt：只縮 X）· 拖曳框選放大 · 右鍵（或 Shift）拖曳平移 · 點兩下回到原本 · 點圖例開關線（手機：點一下看數值、兩指縮放、放大後一指拖、快點兩下回到原本）"
 
 
 def in_script(data):

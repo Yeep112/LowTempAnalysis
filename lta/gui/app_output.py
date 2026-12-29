@@ -2,6 +2,7 @@
 （使用者 18:40：app.py 太大，好幾個對話同時改容易衝突）。方法原封不動，App 繼承 OutputMixin，用法和以前一樣（app.save_figure()…）。"""
 from __future__ import annotations
 from ..core.quiet import swallowed as _swallowed
+from contextlib import contextmanager
 import csv
 import os
 import queue
@@ -2009,6 +2010,13 @@ class OutputMixin:
     # ------------------------------------------------------------------ 存圖大小
     def _export_figure(self, fig, path, ex=None, dpi=None):
         """依「存圖大小」存檔；回傳說明文字。畫面上的圖不受影響。dpi：指定解析度（存圖視窗的預覽用低解析度）。"""
+        with self.as_saved(fig):
+            how = self._export_figure_inner(fig, path, ex, dpi)
+        return how + self.file_size_text(path)               # v2.107.0：順便說檔案多大
+
+    @contextmanager
+    def as_saved(self, fig):
+        """這段期間圖是「存出來的樣子」：只在畫面上的（可以拖的分界、釘住的讀值、量測中的線）先藏起來、白底、全部的點；存圖和簡報籃共用（v2.202.0）。"""
         undo = self._full_data(fig)                  # 舊電腦模式抽點的線：存圖用全部的點
         live = [a_ for ax_ in fig.axes for a_ in list(ax_.lines) + list(ax_.texts)
                 if (a_.get_gid() == "lta_live" or getattr(a_, "lta_split", False) or getattr(a_, "lta_split_label", False)
@@ -2031,8 +2039,7 @@ class OutputMixin:
         from . import legendhide as LH, darkfig as DF
         try:
             with LH.clean_legends(fig), DF.light_export(fig):   # v2.79.0 藏起來的不放；v2.83.0 深色模式存成白底
-                how = self._export_figure_inner(fig, path, ex, dpi)
-            return how + self.file_size_text(path)           # v2.107.0：順便說檔案多大
+                yield fig
         finally:
             undo()
             self._exporting = False

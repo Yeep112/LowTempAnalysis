@@ -19,6 +19,7 @@ from . import theme as T
 from .widgets import Tooltip
 
 MAX_ITEMS = 60
+TITLE = "LowTempAnalysis 圖"
 
 
 def folder():
@@ -49,31 +50,65 @@ def save(items):
     os.replace(tmp, p)
 
 
+def _new_name(n):
+    return f"fig_{time.strftime('%Y%m%d_%H%M%S')}_{n}"
+
+
+def _keep_data(name, spec):
+    """圖上的線、色圖（HTML 簡報縮放、看數值用）→ 檔名。"""
+    data = name + ".json.gz"
+    with gzip.open(os.path.join(folder(), data), "wt", encoding="utf-8", compresslevel=5) as f:
+        json.dump(spec, f, ensure_ascii=False, separators=(",", ":"))
+    return data
+
+
+def _put(app, items, entry):
+    """放進籃子最後面；太多張時最舊的拿掉（圖檔也刪）。"""
+    items.append(entry)
+    for old in items[:-MAX_ITEMS]:
+        _remove_png(old)
+    items = items[-MAX_ITEMS:]
+    save(items)
+    app.status(f"🧺 加進簡報籃（現在 {len(items)} 張）：⬆ 輸出 → 放進別的地方 → 「🧺 簡報籃」排順序、輸出 PowerPoint、PDF 或 HTML", "ok")
+    return entry
+
+
+def _about(app):
+    """目前這張圖的 run、溫度、處理、結果卡、改過的參數 → 投影片右邊和小字用的。"""
+    last = getattr(app, "last_items", None) or []
+    temps, proc = [], None
+    try:                                                # v2.122.0：投影片的小字多寫溫度和有沒有處理過
+        tk_ = [float(t) for t in (getattr(getattr(it, "info", None), "T_K", None) for it in last) if t is not None and t == t]
+        temps = [min(tk_), max(tk_)] if tk_ else []
+        proc = "原始" if getattr(app, "raw_mode", False) else " · ".join(app.proc_tags(items=app.last_items))
+    except Exception:
+        _swallowed()
+    return dict(db=os.path.basename(getattr(app.db, "path", "") or ""), runs=[it.run_id for it in last][:40], temps=temps, proc=proc,
+                cards=[[str(c[0]), str(c[1])] for c in (getattr(app.result, "cards", None) or [])][:10],
+                params=[[str(k), str(v)] for k, v in app.changed_params()][:12], origins=origins(app.result))
+
+
 def add(app, note=""):
     """目前的圖加進籃子。回傳新的那一項（dict）；沒有圖 → None。"""
     if getattr(app, "result", None) is None:
         app.status("目前沒有圖可以加進簡報籃", "warn")
         return None
     items = load()
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    name = f"fig_{stamp}_{len(items)}.png"
-    path = os.path.join(folder(), name)
-    from . import legendhide as LH, darkfig as DF
+    name = _new_name(len(items))
+    path = os.path.join(folder(), name + ".png")
     try:
         app.hover._hide_all()
     except Exception:
         _swallowed()
     from ..core import figtext as FT, htmlfig as HF
     data = None
-    with LH.clean_legends(app.fig), DF.light_export(app.fig):
+    with app.as_saved(app.fig):                         # 和存圖一樣：可以拖的分界、「⇕ 拖曳」這些只在畫面上的不放（v2.202.0）
         try:                                            # 圖上的線、色圖一起留著：HTML 簡報可以縮放、看數值
             with FT.swapped(app.fig, getattr(app.fig, "_lta_lang", "zh")):
                 spec, pic = HF.figure_spec(app.fig), HF.picture(app.fig)
             with open(path, "wb") as f:
                 f.write(pic)
-            data = name[:-4] + ".json.gz"
-            with gzip.open(os.path.join(folder(), data), "wt", encoding="utf-8", compresslevel=5) as f:
-                json.dump(spec, f, ensure_ascii=False, separators=(",", ":"))
+            data = _keep_data(name, spec)
         except Exception:                               # 讀不出來的圖：只留圖片
             _swallowed()
             data = None
@@ -82,42 +117,60 @@ def add(app, note=""):
         app.canvas.draw_idle()
     except Exception:
         _swallowed()
-    a = app.current[app.category]
-    ids = [it.run_id for it in getattr(app, "last_items", [])]
-    db = os.path.basename(getattr(app.db, "path", "") or "")
-    temps, proc = [], None
-    try:                                                # v2.122.0：投影片的小字多寫溫度和有沒有處理過
-        tk_ = [float(t) for t in (getattr(getattr(it, "info", None), "T_K", None) for it in getattr(app, "last_items", []))
-               if t is not None and t == t]
-        temps = [min(tk_), max(tk_)] if tk_ else []
-        proc = "原始" if getattr(app, "raw_mode", False) else " · ".join(app.proc_tags(items=app.last_items))
-    except Exception:
-        _swallowed()
-    entry = dict(png=name, t=time.time(), title=a.title(app.probe), db=db, runs=ids[:40], temps=temps, proc=proc,
-                 cards=[[str(c[0]), str(c[1])] for c in (getattr(app.result, "cards", None) or [])][:10],
-                 params=[[str(k), str(v)] for k, v in app.changed_params()][:12], note=str(note or ""), origins=origins(app.result), data=data)
-    items.append(entry)
-    if len(items) > MAX_ITEMS:                          # 最舊的拿掉（圖檔也刪）
-        for old in items[:-MAX_ITEMS]:
-            _remove_png(old)
-        items = items[-MAX_ITEMS:]
-    save(items)
-    app.status(f"🧺 加進簡報籃（現在 {len(items)} 張）：⬆ 輸出 → 放進別的地方 → 「🧺 簡報籃」排順序、輸出 PowerPoint、PDF 或 HTML", "ok")
+    return _put(app, items, dict(_about(app), png=name + ".png", t=time.time(), title=app.current[app.category].title(app.probe), note=str(note or ""), data=data))
+
+
+def add_drawn(app, title, write, width_cm, read=None, about=True):
+    """論文圖、拼圖視窗裡的圖加進籃子（v2.202.0）。write(檔案, dpi)：存成 PNG；read()：圖上的線、色圖（拼圖沒有 → None）；
+    about：右邊放目前這張圖的結果和參數（拼圖是好幾張拼的，不放）。"""
+    items = load()
+    name = _new_name(len(items))
+    write(os.path.join(folder(), name + ".png"), int(min(max(1800 * 2.54 / max(width_cm, 1.0), 200), 600)))
+    data = None
+    if read is not None:
+        try:
+            data = _keep_data(name, read())
+        except Exception:                               # 讀不出來：HTML 裡只有圖片
+            _swallowed()
+            data = None
+    entry = _put(app, items, dict(_about(app) if about else {}, png=name + ".png", t=time.time(), title=title, named=True, note="", data=data))
+    show_new(app)
     return entry
 
 
+def show_new(app):
+    """簡報籃的視窗開著：馬上看到新的那一張。"""
+    w = getattr(app, "_basket_win", None)
+    try:
+        if w is not None and w.win.winfo_exists():
+            w.refresh(last=True)
+    except tk.TclError:
+        pass
+
+
 def _remove_png(e):
-    for f in (e.get("png"), e.get("data")):
+    for f in (e.get("png"), e.get("data"), _thumb_name(e)):
         try:
             os.remove(os.path.join(folder(), os.path.basename(str(f or ""))))
         except OSError:
             pass
 
 
+def tidy():
+    """拿掉的那幾張的圖檔：關掉簡報籃視窗、下次打開時才刪（在那之前都可以復原）。"""
+    keep = {f for e in load() for f in (e.get("png"), e.get("data"), _thumb_name(e))}
+    for f in os.listdir(folder()):
+        if f.startswith("fig_") and f not in keep:
+            try:
+                os.remove(os.path.join(folder(), f))
+            except OSError:
+                pass
+
+
 def remove(index):
     items = load()
     if 0 <= index < len(items):
-        _remove_png(items.pop(index))
+        items.pop(index)
         save(items)
     return items
 
@@ -126,15 +179,69 @@ def move(index, step):
     items = load()
     j = index + step
     if 0 <= index < len(items) and 0 <= j < len(items):
-        items[index], items[j] = items[j], items[index]
+        items.insert(j, items.pop(index))
+        save(items)
+    return items
+
+
+def change(index, **new):
+    """改這一頁的標題、備註、右邊放不放結果。"""
+    items = load()
+    if 0 <= index < len(items):
+        items[index].update(new)
         save(items)
     return items
 
 
 def clear():
-    for e in load():
-        _remove_png(e)
     save([])
+    tidy()
+
+
+def _thumb_name(e):
+    return os.path.splitext(str(e.get("png") or ""))[0] + "_s.png"
+
+
+def thumb(e, w, h):
+    """清單上的小圖（PNG 檔；第一次用時做，之後直接讀）；做不出來 → None。"""
+    p = os.path.join(folder(), _thumb_name(e))
+    try:
+        from PIL import Image
+        if os.path.isfile(p):
+            with Image.open(p) as im:
+                if im.info.get("lta") == f"{w}x{h}":
+                    return p
+        from PIL.PngImagePlugin import PngInfo
+        from PIL import ImageFilter
+        with Image.open(os.path.join(folder(), e["png"])) as im:
+            im = im.convert("RGB")
+            if max(im.width / w, im.height / h) > 6:         # 縮很小：線先加粗，不然只剩淡淡的影子
+                im = im.filter(ImageFilter.MinFilter(5 if im.width / w > 10 else 3))
+            im.thumbnail((w, h), Image.LANCZOS if hasattr(Image, "LANCZOS") else 1)
+            out = Image.new("RGB", (w, h), "white")               # 大小都一樣，清單才對得齊
+            out.paste(im, ((w - im.width) // 2, (h - im.height) // 2))
+        info = PngInfo()
+        info.add_text("lta", f"{w}x{h}")
+        out.save(p, pnginfo=info)
+        return p
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _meta():
+    return os.path.join(folder(), "deck.json")
+
+
+def deck_title(new=None):
+    """封面的標題；new 有給就換掉（空白 = 回到預設）。"""
+    if new is not None:
+        with open(_meta(), "w", encoding="utf-8") as f:
+            json.dump({"title": str(new).strip()}, f, ensure_ascii=False)
+    try:
+        with open(_meta(), encoding="utf-8") as f:
+            return str(json.load(f).get("title") or "").strip() or TITLE
+    except (OSError, ValueError, AttributeError):
+        return TITLE
 
 
 def origins(result):
@@ -179,11 +286,12 @@ def _data(e):
 
 def pages(items, live=False):
     """籃子裡的 → core/slidedeck 的一頁一頁。"""
-    return [dict(title=(e.get("title") or "圖") + (f"　{e['db']}" if e.get("db") else ""), sub=sub_line(e), png=os.path.join(folder(), e["png"]), cards=e.get("cards"),
-                 params=e.get("params"), note=e.get("note"), spec=_data(e) if live else None) for e in items]
+    side = lambda e, k: e.get(k) if e.get("side", True) else None                             # noqa: E731
+    return [dict(title=(e.get("title") or "圖") + (f"　{e['db']}" if e.get("db") and not e.get("named") else ""), sub=sub_line(e), png=os.path.join(folder(), e["png"]), cards=side(e, "cards"),
+                 params=side(e, "params"), note=e.get("note"), spec=_data(e) if live else None) for e in items]
 
 
-def export(path, items=None, title="LowTempAnalysis 圖", live=True, elsewhere=None):
+def export(path, items=None, title=None, live=True, elsewhere=None):
     """輸出：照副檔名是 PowerPoint、PDF 或 HTML 簡報；封面一頁 + 每張圖一頁。回傳 (真正存的位置, 頁數, 為什麼換了名字或位置)。
     live：HTML 簡報的圖可以縮放、看數值（圖上的數據會在檔案裡）。"""
     from ..core import slidedeck as SD
@@ -195,57 +303,120 @@ def export(path, items=None, title="LowTempAnalysis 圖", live=True, elsewhere=N
     except Exception:
         _swallowed()
     html_ = os.path.splitext(path)[1].lower() in (".html", ".htm")
-    return SD.write(path, pages(items, live and html_), title, who, live, elsewhere)
+    return SD.write(path, pages(items, live and html_), title or deck_title(), who, live, elsewhere)
 
 
 class BasketWindow:
-    """簡報籃視窗：每一張一列（縮圖的名字、標題、備註）；↑ ↓ 排順序、✕ 拿掉；輸出 PowerPoint、PDF、HTML 簡報。"""
+    """簡報籃視窗：每一頁一列（小圖、標題、run、備註），拖曳或 ↑ ↓ 排順序；下面改這一頁的標題、備註；輸出 PowerPoint、PDF、HTML 簡報。"""
+    PIC = (84, 52)                                           # 小圖多大（放大前的像素）
 
     def __init__(self, app):
         self.app = app
+        self._pics, self._gone, self._job, self._thumbs, self._on, self._drag = {}, None, None, None, None, None
         win = self.win = tk.Toplevel(app.root)
         win.title("🧺 簡報籃")
         win.configure(bg=T.CARD)
+        win.protocol("WM_DELETE_WINDOW", self.close)
+        win.bind("<Destroy>", lambda e: self._stop() if e.widget is win else None, add="+")
         try:
             win.transient(app.root)
         except tk.TclError:
             pass
+        tidy()
         pad = T.px(10)
-        tk.Label(win, text="看到要的圖按「🧺 加入簡報籃」（⬆ 輸出 → 放進別的地方，或 Ctrl+B）；這裡排順序、寫備註，最後一次輸出成一份 PowerPoint、PDF 或 HTML 簡報。",
-                 bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=T.px(560), justify="left").pack(anchor="w", padx=pad, pady=(pad, 4))
-        self.tree = ttk.Treeview(win, columns=("k", "title", "runs", "note"), show="headings", height=12)
-        for c, h, w in (("k", "#", 36), ("title", "圖", 260), ("runs", "run", 120), ("note", "備註（點兩下改）", 220)):
-            self.tree.heading(c, text=h)
-            self.tree.column(c, width=T.px(w), anchor="w")
-        self.tree.pack(fill="both", expand=True, padx=pad)
-        self.tree.bind("<Double-Button-1>", lambda e: self.edit_note())
+        # 下面的先放：視窗矮的時候縮的是清單，按鈕不會不見
+        self.done = tk.Frame(win, bg=T.CARD)                 # 存好了、存到哪裡、存不進去的原因：寫在這個視窗裡（主畫面的狀態列會被它蓋住）
+        self.done.pack(side="bottom", fill="x", padx=pad, pady=(0, pad))
+        self._outputs(win, pad)
+        self._this_page(win, pad)
+        self._buttons(win, pad)
+        head = tk.Frame(win, bg=T.CARD)
+        head.pack(side="top", fill="x", padx=pad, pady=(pad, T.px(6)))
+        tk.Label(head, text="封面標題", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 6))
+        self.cover = tk.StringVar(win, value="" if deck_title() == TITLE else deck_title())
+        e = ttk.Entry(head, textvariable=self.cover, width=34, font=T.font(10))
+        e.pack(side="left", fill="x", expand=True)
+        Tooltip(e, f"封面那一頁寫什麼（例如「組會 12/30」）；空白 = 「{TITLE}」。日期、你的名字、幾張會自己寫")
+        self.cover.trace_add("write", lambda *_a: self._later())
+        mid = tk.Frame(win, bg=T.CARD)
+        mid.pack(side="top", fill="both", expand=True, padx=pad)
+        w, h = (T.px(v) for v in self.PIC)
+        ttk.Style(win).configure("Basket.Treeview", rowheight=h + T.px(6))
+        self.tree = ttk.Treeview(mid, columns=("title", "runs", "note"), show="tree headings", height=6, style="Basket.Treeview", selectmode="browse")
+        self.tree.heading("#0", text="")
+        self.tree.column("#0", width=w + T.px(44), stretch=False, anchor="w")
+        for c, name, cw in (("title", "標題", 250), ("runs", "run", 100), ("note", "備註", 190)):
+            self.tree.heading(c, text=name, anchor="w")
+            self.tree.column(c, width=T.px(cw), anchor="w")
+        bar = ttk.Scrollbar(mid, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", lambda e: self._show_page())
+        self.tree.bind("<ButtonPress-1>", lambda e: setattr(self, "_drag", self.tree.identify_row(e.y) or None))
+        self.tree.bind("<B1-Motion>", self._dragged)
+        self.tree.bind("<ButtonRelease-1>", lambda e: setattr(self, "_drag", None))
+        self.tree.bind("<Double-Button-1>", lambda e: self.note_box.focus_set())
+        self.tree.bind("<Delete>", lambda e: self._remove())
+        Tooltip(self.tree, "拖曳一列（或 ↑ ↓）換順序；點一列，下面改它的標題和備註")
+        self.refresh()
+        win.update_idletasks()
+        win.minsize(min(win.winfo_reqwidth(), int(win.winfo_screenwidth() * 0.9)), min(T.px(420), int(win.winfo_screenheight() * 0.8)))
+
+    def _buttons(self, win, pad):
         bar = tk.Frame(win, bg=T.CARD)
-        bar.pack(fill="x", padx=pad, pady=pad)
-        for text, cmd, tip in (("↑", lambda: self._move(-1), "往前移"), ("↓", lambda: self._move(1), "往後移"),
-                               ("✕ 拿掉", self._remove, "從籃子拿掉這一張"), ("清空", self._clear, "全部拿掉")):
+        bar.pack(side="bottom", fill="x", padx=pad, pady=(T.px(6), 0))
+        for text, cmd, tip in (("↑", lambda: self._move(-1), "往前移（也可以直接拖曳那一列）"), ("↓", lambda: self._move(1), "往後移"),
+                               ("✕ 拿掉", self._remove, "從籃子拿掉這一頁；關掉這個視窗之前都可以復原"), ("清空", self._clear, "全部拿掉；關掉這個視窗之前都可以復原")):
             b = ttk.Button(bar, text=text, style="Small.TButton", command=cmd)
             b.pack(side="left", padx=(0, 4))
             Tooltip(b, tip)
-        b = ttk.Button(bar, text="＋ 加入目前的圖", style="Small.TButton", command=lambda: (add(app), self.refresh()))
-        b.pack(side="left", padx=(8, 0))
-        Tooltip(b, "把現在畫的圖加進來")
+        self.undo_btn = ttk.Button(bar, text="↺ 復原", style="Small.TButton", command=self.undo)
+        Tooltip(self.undo_btn, "把剛才拿掉的放回原本的位置")
+        b = self.add_btn = ttk.Button(bar, text="＋ 加入目前的圖", style="Small.TButton", command=lambda: (add(self.app), self.refresh(last=True)))
+        b.pack(side="right")
+        Tooltip(b, "把主畫面現在的圖加進來（主畫面按 Ctrl+B 也可以）。論文圖、拼圖視窗下面也有「加入簡報籃」")
+
+    def _this_page(self, win, pad):
+        """點到的那一頁：標題、備註、右邊放不放結果。"""
+        box = self.page = tk.Frame(win, bg=T.CARD)
+        box.pack(side="bottom", fill="x", padx=pad, pady=(T.px(8), 0))
+        box.columnconfigure(1, weight=1)
+        self.title_var, self.side_var = tk.StringVar(win), tk.BooleanVar(win, True)
+        for r, name in enumerate(("標題", "備註")):
+            tk.Label(box, text=name, bg=T.CARD, fg=T.MUTED, font=T.font(9)).grid(row=r, column=0, sticky="nw", padx=(0, 6), pady=T.px(4))
+        e = self.title_box = ttk.Entry(box, textvariable=self.title_var, font=T.font(10))
+        e.grid(row=0, column=1, sticky="we", pady=T.px(2))
+        e.bind("<Return>", lambda _e: self._next_page())
+        Tooltip(e, "這一頁最上面寫什麼。按 Enter 改下一頁的標題")
+        self.title_var.trace_add("write", lambda *_a: self._later())
+        t = self.note_box = tk.Text(box, height=2, width=40, wrap="word", font=T.font(10), relief="flat", bd=0, highlightthickness=1, highlightbackground=T.BORDER, highlightcolor=T.ACCENTS["1D"]["main"],
+                                    bg=T.CARD, fg=T.TEXT, insertbackground=T.TEXT, padx=T.px(5), pady=T.px(3))
+        t.grid(row=1, column=1, sticky="we", pady=T.px(2))
+        t.bind("<KeyRelease>", lambda _e: self._later())
+        for seq in ("<<Paste>>", "<<Cut>>"):
+            t.bind(seq, lambda _e: self.win.after_idle(self._later), add="+")
+        t.bind("<Tab>", lambda _e: (self.side_chk.focus_set(), "break")[1])
+        Tooltip(t, "寫在圖下面，可以好幾行")
+        self.side_chk = ttk.Checkbutton(box, text="右邊放結果和改過的參數", variable=self.side_var, command=self._later)
+        self.side_chk.grid(row=2, column=1, sticky="w")
+        Tooltip(self.side_chk, "拿掉：圖放大到整頁寬")
+
+    def _outputs(self, win, pad):
         out = tk.Frame(win, bg=T.CARD)
-        out.pack(fill="x", padx=pad, pady=(0, T.px(4)))
+        out.pack(side="bottom", fill="x", padx=pad, pady=(T.px(8), T.px(4)))
         tk.Label(out, text="輸出成", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left", padx=(0, 6))
         self.out_btns = {}
         for ext, text, style, tip in ((".pptx", "PowerPoint", "Accent.TButton", "每頁一張圖，右邊是結果卡和改過的參數，下面是備註；字、表格都可以再改。這台電腦不用裝 PowerPoint"),
                                       (".pdf", "PDF", "Small.TButton", "每台電腦、手機都打得開，字型不會跑掉；內容和 PowerPoint 一樣"),
-                                      (".html", "HTML 簡報", "Small.TButton", "一個檔案，瀏覽器打開就能一頁一頁放（← →、F 全螢幕），不用網路；圖可以縮放、看數值")):
+                                      (".html", "HTML 簡報", "Small.TButton", "一個檔案，瀏覽器打開就能一頁一頁放（← →、F 全螢幕，手機左右滑），不用網路；圖可以縮放、看數值")):
             b = self.out_btns[ext] = ttk.Button(out, text=text, style=style, command=lambda e=ext: self.export_dialog(kind=e))
             b.pack(side="left", padx=(0, 6))
             Tooltip(b, tip)
-        self.live = tk.BooleanVar(win, bool(app.gui_settings.get("deck_live", True)))
+        self.live = tk.BooleanVar(win, bool(self.app.gui_settings.get("deck_live", True)))
         c = ttk.Checkbutton(out, text="HTML 的圖可以縮放、看數值（圖上的數據會放進檔案）", variable=self.live, command=self._keep_live)
         c.pack(side="left", padx=(T.px(8), 0))
         Tooltip(c, "關掉：HTML 裡只有圖片，拿到檔案的人看不到每一點的數值")
-        self.done = tk.Frame(win, bg=T.CARD)                 # 存好了、存到哪裡、存不進去的原因：寫在這個視窗裡（主畫面的狀態列會被它蓋住）
-        self.done.pack(fill="x", padx=pad, pady=(0, pad))
-        self.refresh()
 
     def _keep_live(self):
         self.app.gui_settings["deck_live"] = bool(self.live.get())
@@ -270,61 +441,193 @@ class BasketWindow:
             more = "：這台電腦沒有可以打開它的程式。給別人看或在這台放，改按「PDF」或「HTML 簡報」" if ext == ".pptx" else ""
             self.tell(f"打不開{more}\n檔案在 {path}", "warn")
 
-    def refresh(self):
-        self.tree.delete(*self.tree.get_children())
+    # -------- 清單
+    def _row(self, k, e):
         from ..core.runfilter import run_span
         from ..core.slidedeck import clean
-        for k, e in enumerate(load()):
-            runs = e.get("runs") or []
-            self.tree.insert("", "end", iid=str(k), values=(k + 1, e.get("title", ""),
-                                                             run_span(runs).replace("run ", "", 1),
-                                                             " ".join(clean(e.get("note", "")).split())))
+        runs = e.get("runs") or []
+        return dict(text=f" {k + 1}", values=(e.get("title", ""), run_span(runs).replace("run ", "", 1), " ".join(clean(e.get("note", "")).split())))
+
+    def refresh(self, last=False, at=None):
+        """重新列一次；last：選最後一張（剛加的）；at：選第幾張。"""
+        self._flush()
+        items = load()
+        at = len(items) - 1 if last else at if at is not None else self._on if self._on is not None else 0
+        self._on = None
+        self.tree.delete(*self.tree.get_children())
+        for k, e in enumerate(items):
+            self.tree.insert("", "end", iid=str(k), image=self._pics.get(e["png"], ""), **self._row(k, e))
         from .widgets import empty_note
-        empty_note(self.tree, "還沒有圖：在主畫面看到要的圖按 Ctrl+B，或按下面的「＋ 加入目前的圖」")
+        empty_note(self.tree, "還沒有圖：在主畫面看到要的圖按 Ctrl+B，或按下面的「＋ 加入目前的圖」；論文圖、拼圖視窗下面也可以加")
+        if items:
+            at = str(min(max(at, 0), len(items) - 1))
+            self.tree.selection_set(at)
+            self.tree.see(at)
+        self._show_page()
+        self._draw_thumbs()
+
+    def _draw_thumbs(self):
+        """小圖一次做一張、做完畫面先動一下：幾十張也不會卡住。"""
+        if self._thumbs is not None:
+            self.win.after_cancel(self._thumbs)
+            self._thumbs = None
+        todo = [(k, e) for k, e in enumerate(load()) if e["png"] not in self._pics]
+        if not todo:
+            return
+        k, e = todo[0]
+        p = thumb(e, *(T.px(v) for v in self.PIC))
+        try:
+            self._pics[e["png"]] = tk.PhotoImage(master=self.win, file=p) if p else ""
+        except tk.TclError:
+            self._pics[e["png"]] = ""
+        if self.tree.exists(str(k)):
+            self.tree.item(str(k), image=self._pics[e["png"]])
+        self._thumbs = self.win.after(5, self._draw_thumbs)
 
     def _sel(self):
         s = self.tree.selection()
         return int(s[0]) if s else None
 
+    def _dragged(self, e):
+        """拖曳一列：經過哪一列就換到那裡。"""
+        to = self.tree.identify_row(e.y)
+        if not self._drag or not to or to == self._drag or not self.tree.exists(self._drag):
+            return
+        a, b = int(self._drag), int(to)
+        self._flush()
+        move(a, b - a)
+        self._drag = to
+        self.refresh(at=b)
+
     def _move(self, step):
         k = self._sel()
         if k is None:
             return
+        self._flush()
         move(k, step)
-        self.refresh()
-        j = min(max(k + step, 0), len(load()) - 1)
-        if j >= 0:
-            self.tree.selection_set(str(j))
+        self.refresh(at=k + step)
 
     def _remove(self):
         k = self._sel()
         if k is not None:
+            self._flush()
+            was = load()
             remove(k)
-            self.refresh()
+            self._can_undo(was)
+            self.refresh(at=k)
 
     def _clear(self):
-        clear()
+        self._flush()
+        was = load()
+        if was:
+            save([])
+            self._can_undo(was)
+            self.refresh()
+
+    def _can_undo(self, was):
+        self._gone = was
+        self.undo_btn.pack(side="left", padx=(T.px(8), 0))
+
+    def undo(self):
+        """剛才拿掉的放回來（之後又加的留著，接在後面）。"""
+        if not self._gone:
+            return
+        self._flush()
+        had = {e["png"] for e in self._gone}
+        save(self._gone + [e for e in load() if e["png"] not in had])
+        self._gone = None
+        self.undo_btn.pack_forget()
         self.refresh()
 
-    def edit_note(self, text=None):
+    # -------- 這一頁
+    def _show_page(self):
         k = self._sel()
-        if k is None:
+        if k == self._on and k is not None:
             return
+        self._flush()
         items = load()
-        if text is None:
-            from tkinter import simpledialog
-            text = simpledialog.askstring("備註", "這一頁下面寫什麼：", initialvalue=items[k].get("note", ""),
-                                          parent=self.win)
-            if text is None:
-                return
-        items[k]["note"] = text
-        save(items)
-        self.refresh()
-        self.tree.selection_set(str(k))
+        e = items[k] if k is not None and k < len(items) else None
+        self._on = None                                        # 填進去的時候不算使用者改的
+        self.title_var.set(str((e or {}).get("title") or ""))
+        self.note_box.configure(state="normal")
+        self.note_box.delete("1.0", "end")
+        self.note_box.insert("1.0", self._note(e))
+        self.note_box.configure(state="normal" if e else "disabled")
+        self.side_var.set(bool((e or {}).get("side", True)))
+        self._on = k if e else None
+        for w in (self.title_box, self.side_chk):
+            w.state(["!disabled"] if e else ["disabled"])
+        if e and not (e.get("cards") or e.get("params")):
+            self.side_chk.state(["disabled"])
+        self._cancel()
+
+    @staticmethod
+    def _note(e):
+        from ..core.slidedeck import clean
+        return clean((e or {}).get("note")).strip()
+
+    def _cancel(self):
+        if self._job is not None:
+            self.win.after_cancel(self._job)
+            self._job = None
+
+    def _later(self):
+        """打字停一下就存，不用按「確定」。"""
+        self._cancel()
+        self._job = self.win.after(350, self._flush)
+
+    def _flush(self):
+        """還沒存的標題、備註先存好。"""
+        if self._job is None:
+            return
+        self._cancel()
+        t = self.cover.get().strip()
+        if (t or TITLE) != deck_title():
+            deck_title(t)
+        k = self._on
+        items = load()
+        if k is None or k >= len(items):
+            return
+        e, new = items[k], {}
+        if self.title_var.get().strip() != str(e.get("title") or "").strip():
+            new.update(title=self.title_var.get().strip(), named=True)
+        note = self.note_box.get("1.0", "end").strip()
+        if note != self._note(e):
+            new["note"] = note
+        if bool(self.side_var.get()) != bool(e.get("side", True)):
+            new["side"] = bool(self.side_var.get())
+        if new:
+            e = change(k, **new)[k]
+            if self.tree.exists(str(k)):
+                self.tree.item(str(k), **self._row(k, e))
+
+    def _next_page(self):
+        """標題按 Enter：存好、換下一頁，游標留在標題。"""
+        self._flush()
+        k = self._sel()
+        if k is not None and self.tree.exists(str(k + 1)):
+            self.tree.selection_set(str(k + 1))
+            self.tree.see(str(k + 1))
+            self._show_page()
+            self.title_box.icursor("end")
+        return "break"
+
+    def _stop(self):
+        """視窗沒了：排好的存檔、小圖不要再跑。"""
+        for job in (self._job, self._thumbs):
+            if job is not None:
+                self.win.after_cancel(job)
+        self._job = self._thumbs = None
+
+    def close(self):
+        self._flush()
+        self.win.destroy()
+        tidy()
 
     def export_dialog(self, path=None, kind=".pptx"):
         """輸出：path 沒給就問存哪裡（kind = 先選好的種類）。回傳真正存的位置；沒存 → None。"""
         from ..core import slidedeck as SD
+        self._flush()
         items = load()
         if not items:
             self.tell("簡報籃是空的：在主畫面看到要的圖按 Ctrl+B", "warn")

@@ -78,7 +78,8 @@ class SheetWindow(Mouse, PU.Editor):
         bar = tk.Frame(self.win, bg=T.CARD)
         bar.pack(side="bottom", fill="x", padx=T.px(10), pady=T.px(8))
         for text, tip, fn, style in (("⬇ 存圖…", "PDF、SVG 是向量，字還是字；PNG、TIFF 照「字和框」最下面的解析度（Ctrl+S）。圖板上的那一份關視窗時會自己更新，不用另外存", lambda: self.save(), "Accent.TButton"),
-                                     ("⧉ 複製", "複製成圖片，貼到 PowerPoint、Word", self.copy, "Small.TButton")):
+                                     ("⧉ 複製", "複製成圖片，貼到 PowerPoint、Word", self.copy, "Small.TButton"),
+                                     ("加入簡報籃", PU.BASKET_TIP, self.to_basket, "Small.TButton")):
             b = ttk.Button(bar, text=text, style=style, width=0, command=fn)
             b.pack(side="right", padx=(T.px(5), 0))
             Tooltip(b, tip)
@@ -880,6 +881,9 @@ class SheetWindow(Mouse, PU.Editor):
 
     def _write(self, path, dpi=None):
         return self.sheet.save(path, dpi)
+
+    def _slide(self):
+        return dict(title=self.name, write=self._write, width_cm=self.sheet.size_cm()[0], about=False)      # 好幾張拼的：沒有「這張圖的結果」
 
     def save(self, path=None):
         if not self._ready():

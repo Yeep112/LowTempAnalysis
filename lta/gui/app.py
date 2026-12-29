@@ -11618,12 +11618,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         e = basket_ui.add(self, note)
         if e is not None:
             self._bump_today("saves")
-            w = getattr(self, "_basket_win", None)
-            try:
-                if w is not None and w.win.winfo_exists():
-                    w.refresh()
-            except tk.TclError:
-                pass
+            basket_ui.show_new(self)
         return e
 
     def open_basket(self):
