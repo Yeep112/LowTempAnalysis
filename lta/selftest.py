@@ -8524,6 +8524,16 @@ def _gui_paper_v2194(app, root, runs, wait):
                 assert ok == ["Fig9y"] and not bad and im.size == size, (ok, bad, im.size, size)
         finally:
             shutil.rmtree(board, ignore_errors=True)
+        # 要算一陣子的分析：背景算好的直接用，不重算（v2.194.1）
+        show(runs["iv"][:5], "IV 轉折點 + Ic vs T（二次微分）")
+        fit = app.current[app.category]
+        used = []
+        real = fit.func
+        fit.func = lambda f, i, p: (used.append(p.get("_data")), real(f, i, p))[1]
+        try:
+            assert app._shown_with[2] is not None and PU.redraw(app) is not None and used and used[0] is app._shown_with[2], "另外畫一張要用算好的結果"
+        finally:
+            fit.func = real
         # 色圖：色圖、色條的欄位出現，改了範圍真的變
         show(runs["map"][:1], "色圖（量測值）+ 點擊切線")
         w = app.open_paper()
@@ -15004,9 +15014,14 @@ def run_gui_measure(rep, timeout=60):
             rest(0.1)
             there = app.show_advice()
             f = next(q for q in app._folds if q["title"] == NS.TITLE)
-            assert f["open"] and (not there or app.text.index("@0,0").split(".")[0] == str(app.text.tag_ranges("fh1")[0]).split(".")[0]), (there, app.text.index("@0,0"))
-            if there:
-                assert app.show_advice() is False and app.text.index("@0,0") == "1.0"
+            if app._text_open:
+                assert f["open"] and (not there or app.text.index("@0,0").split(".")[0] == str(app.text.tag_ranges("fh1")[0]).split(".")[0]), (there, app.text.index("@0,0"))
+                if there:
+                    assert app.show_advice() is False and app.text.index("@0,0") == "1.0"
+            else:                                                             # 螢幕矮（雲端 1024 × 768）：文字結果收著，改用浮在圖下方的小面板（v2.194.1：這條路以前沒算到，偶爾會失敗）
+                pan = app._text_peek._text
+                assert there and app.text_peek_open() and NS.TITLE in pan.get(pan.index("@0,0"), "end"), (there, app.text_peek_open(), pan.index("@0,0"))
+                app.hide_text_peek()
             # ② 選正、負兩張：固定磁場的表；一鍵把往下掃的那一張加進來，推得出往下掃的中心
             app.select_run_ids([pos, neg])
             app.features.select(ICT.NAME)

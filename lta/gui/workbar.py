@@ -325,8 +325,8 @@ def base_analysis(app):
     return next((a for a in app.analyses[app.category] if a.name == BASE.get(app.category)), None)
 
 
-def offscreen(app, raw=False, data=False):
-    """在背景另外畫一張：raw = 單純疊圖（同樣選的幾筆、不處理）；data = 給數據用，把疊圖平移拿掉。回傳 fig。畫面、設定都不變。"""
+def offscreen(app, raw=False, data=False, again=False):
+    """again = 照畫面上這一次的（同樣那幾筆、背景算好的結果直接用，不重算；論文圖，v2.194.1）。在背景另外畫一張：raw = 單純疊圖（同樣選的幾筆、不處理）；data = 給數據用，把疊圖平移拿掉。回傳 fig。畫面、設定都不變。"""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
     from ..core import spikes as SP
@@ -344,9 +344,15 @@ def offscreen(app, raw=False, data=False):
             app.raw_mode = True
             SP.pause(True)
         items = [it for it in app._items() if int(it.run_id) in want] or list(app.last_items)
+        done = getattr(app, "_shown_with", None) if again else None
+        done = done if done and done[0] is a and done[1] is app.last_items else None
+        if done:
+            items = list(app.last_items)
         if not a.multi:
             items = items[:1]
         p = dict(app._plot_params())
+        if done and done[2] is not None:
+            p["_data"] = done[2]
         off = app._general_map(a)["offset"]
         if data or raw:
             if off:

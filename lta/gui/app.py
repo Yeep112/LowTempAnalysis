@@ -13013,6 +13013,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if partial:
                 return
             self.result, self.last_items = res, items
+            self._shown_with = (a, items, params.get("_data"))       # 論文圖另外畫一張時直接用，不重算（v2.194.1）
             if any(getattr(it.info, "_sc", "") == "" for it in items[:2]):      # 畫好之後再看是不是超導的樣子（左邊的功能清單用；v2.176.0）
                 self.root.after(120, lambda its=list(items[:2]): self._look_kind(its))
             self._sync_title(a, items)

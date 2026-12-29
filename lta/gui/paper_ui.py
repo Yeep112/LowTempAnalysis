@@ -25,7 +25,7 @@ TYPES = [("PDF（向量，投稿用）", "*.pdf"), ("PNG", "*.png"), ("SVG（向
 def redraw(app, keep=None):
     """現在這張圖另外畫一張（畫面上改過的名稱、藏起來的線、範圍都照舊）→ paperfig.Paper。"""
     from . import kinkmark, panels as PN, postproc
-    fig = workbar.offscreen(app)
+    fig = workbar.offscreen(app, again=True)
     a, items = app.current[app.category], list(app.last_items)
     fig._lta_speaking = True                                     # 圖上的字由 paperfig 換英文，不要在畫的時候再換一次
     was, home = app.fig, getattr(app, "_home_limits", None)
