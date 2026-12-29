@@ -8710,6 +8710,20 @@ def check_papersheet_v2195():
     M.groups[0]["main"].set_ylim(-5, 5)
     M.apply({"axes": {"0": {"xmin": -5, "xmax": 5, "ymin": -5, "ymax": 5, "ystep": 5, "xstep": 5}}})
     assert not [x for x in M.problems() if "疊在一起" in x], M.problems()
+    two = Figure(figsize=(7, 5), dpi=100)                                     # 上下緊貼、編號選「框外面」：下面那張的編號不能疊到上面那張的刻度數字（v2.196.1）
+    FigureCanvasAgg(two)
+    up = two.add_subplot(211)
+    low = two.add_subplot(212, sharex=up)
+    for a_ in (up, low):
+        a_.plot(np.linspace(-5, 5, 50), np.linspace(-400, 400, 50), label="1.2 K")
+        a_.set_ylabel("V (mV)")
+        a_.set_ylim(-420, 420)
+    low.set_xlabel("I (μA)")
+    J2 = PF.Paper(two)
+    J2.apply({"letter_at": "out", "aspect": 0.4, "letter": 10})
+    assert J2.touch == {id(low)} and not [x for x in J2.problems() if "疊在一起" in x], J2.problems()
+    J2.apply({"letter_at": "out", "aspect": 0.4, "join": False})
+    assert not J2.touch, "沒有貼在一起：照樣放框外面"
     assert PF.no_run(["1.6 K (1)", "2 K (2)", "outer +"]) == ["1.6 K", "2.0 K", "outer +"] and PF.in_words("V + shift (mV)") == "$V$ + shift (mV)"
     assert PF.values(["1.6 K", "I > 0", "B = 20 mT"]) == [("K", 1.6), None, ("mT", 20.0)]
     return "格子、對齊、顏色、照片、PDF、打斷、色條放上面"
@@ -8864,7 +8878,7 @@ def _gui_sheet_v2195(app, root, runs, wait):
         child._last = 0.0
         child.pick_vars[0].set(False)
         child._picked()
-        assert child._job is None and child.paper is None, "舊的那張不要再畫"
+        assert child.paper is None and child._draw() is False, "舊的那張不要再畫"
         until(lambda: not W._loading and child.paper is not old and child.paper is not None)
         wait()
         W._draw()

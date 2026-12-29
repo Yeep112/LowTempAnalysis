@@ -354,6 +354,7 @@ class Paper:
         self.fig = fig
         self._was, self._mine, self._loc, self._faces, self._broken, self.tops = {}, [], [], {}, [], {}
         self.least, self.margins, self.lettered = None, None, False       # 拼成一張時：最少要留多寬的邊（和旁邊的對齊）、實際留了多寬、只有一張子圖也要編號
+        self.touch = set()
         self.mates = ()                                          # 拼成一張時別格有的溫度、磁場（同一個值同一個顏色）
         self.groups_all = PN.groups(fig)
         self.names = [g["label"].split(". ", 1)[-1] for g in self.groups_all]
@@ -983,6 +984,8 @@ class Paper:
         cells = self._grid(spec)
         nr, nc = max(r for r, _c in cells) + 1, max(c for _r, c in cells) + 1
         gone = self.joined(spec, cells)
+        under = {(r + 1, c) for k, (r, c) in enumerate(cells) if k in gone}
+        self.touch = {id(g["main"]) for g, rc in zip(self.groups, cells) if rc in under}      # 上面緊貼著另一張的：編號放框外會疊到上面那張的刻度數字
         rows_joined = [all(k in gone for k, (r, _c) in enumerate(cells) if r == i) for i in range(nr)]
         ratios = self._ratios(spec["ratios"], nr)
         gap = spec["gap"] * CM
@@ -1374,12 +1377,16 @@ class Paper:
         up = spec["letters"].strip("()").isupper()
         return spec["letters"].replace("a", ch).replace("A", ch.upper() if up else ch)
 
+    def _inside(self, ax, spec):
+        """這一張的編號放框裡面嗎（選「框外面」時，上面緊貼著另一張的還是放裡面；v2.196.1）。"""
+        return spec["letter_at"] == "in" or id(ax) in self.touch
+
     def _want_letters(self, spec):
         return spec["letters"] in LETTERS[1:] and (self.lettered or len(self.groups) > 1 or (spec["letter_start"] or "a").strip().lower() not in ("a", ""))
 
     def _letter_box(self, ax, box, spec):
         """字母在框裡面時佔的地方（圖例不要疊上去）。"""
-        if not self._want_letters(spec) or spec["letter_at"] != "in":
+        if not self._want_letters(spec) or not self._inside(ax, spec):
             return None
         px = spec["letter"] * PT * self.fig.dpi
         return (box.x0, box.y1 - 1.7 * px, box.x0 + 2.2 * px, box.y1)
@@ -1410,7 +1417,7 @@ class Paper:
         from matplotlib.transforms import ScaledTranslation
         for k, g in enumerate(self.groups):
             ax = g["main"]
-            inside = spec["letter_at"] == "in"
+            inside = self._inside(ax, spec)
             dx, dy = (0.45, -0.35) if inside else (-0.2, 0.2)
             em = spec["letter"] * PT
             tr = ax.transAxes + ScaledTranslation(dx * em, dy * em, self.fig.dpi_scale_trans)
