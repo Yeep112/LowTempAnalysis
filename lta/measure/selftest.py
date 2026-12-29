@@ -1622,7 +1622,7 @@ def check_gui():
             (con.sw_lab.cget("text"), con._strip_full)
         assert any("安全停止：完成" in t for t in con.status["log"]), con.status["log"][-5:]
         # v0.2.0：溫度（假的 Fridge log）、range／gain、還缺什麼
-        for _ in range(50):
+        for _ in range(300):
             if "樣品（FSE）" in con.temp_lab.cget("text"):
                 break
             pump(0.1)
@@ -1646,7 +1646,7 @@ def check_gui():
         nw._collect = lambda: fake_rep
         assert any(it["state"] == "wait" for it in nw.items) and "先按" in nw.head.cget("text")
         nw.scan()
-        for _ in range(40):
+        for _ in range(300):
             pump(0.05)
             if nw.rep is not None:
                 break
@@ -1702,7 +1702,7 @@ def check_gui():
             sp.ent[k_].delete(0, "end")
             sp.ent[k_].insert(0, v_)
         sp._changed()
-        for _ in range(60):
+        for _ in range(400):
             pump(0.05)
             if "共 15 點" in sp.plan_lab.cget("text"):
                 break
@@ -1715,7 +1715,7 @@ def check_gui():
         sp.ent["stop"].delete(0, "end")
         sp.ent["stop"].insert(0, "1m")                                  # 超過上限：寫在下面，不能開始
         sp._changed()
-        for _ in range(60):
+        for _ in range(400):
             pump(0.05)
             if "超過上限" in sp.plan_lab.cget("text"):
                 break
@@ -1814,7 +1814,7 @@ def check_gui():
         sp.fix_val.insert(0, "0, 1")
         assert len(sp.specs()) == 2
         assert sp.start()["ok"]                                       # 兩個值 → 排隊、自動依序量
-        for _ in range(300):
+        for _ in range(1800):                   # 最多等 90 秒，量完就往下走（以前 15 秒：雲端 Windows Python 3.13 忙的時候第二個還沒量完，2026-12-29）
             pump(0.05)
             if eng.state == "idle" and not eng.queue and not eng.queue_on:
                 break
@@ -1873,7 +1873,7 @@ def check_gui():
             sp2.ent[k_].delete(0, "end")
             sp2.ent[k_].insert(0, v_)
         sp2._changed()
-        for _ in range(60):
+        for _ in range(400):
             pump(0.05)
             if "4 × 9 = 36" in sp2.plan_lab.cget("text"):
                 break
@@ -1881,7 +1881,7 @@ def check_gui():
         assert "settle" in sp2.ent and sp2.spec()["settle"] == 0.0 and sp2.spec()["twoway"] is False
         assert not sp2.ax.get_visible() and not sp2.ax_cut.get_visible() and "開始量測" in sp2._blank_txt.get_text(), "v2.166.0：還沒量之前不畫空的格子，寫怎麼開始"
         assert sp2.start()["ok"]
-        for _ in range(300):
+        for _ in range(1800):
             pump(0.05)
             if eng.result and eng.result.get("dim") == 2 and eng.state == "idle" and sp2.img is not None \
                     and not np_isnan_any(sp2.grid()):
@@ -1947,7 +1947,7 @@ def check_gui():
             sp2.ent[k_].insert(0, v_)
         n2 = len(_QDB(eng.result["db"]).runs())
         assert sp2.start()["ok"]
-        for _ in range(400):
+        for _ in range(1800):
             pump(0.05)
             if eng.result and eng.result.get("run_id_back") and eng.state == "idle" and sp2.meta.get("twoway") \
                     and len(sp2.xs) >= 20:
@@ -2018,7 +2018,7 @@ def check_gui():
         # ✅ 真實儀器驗證清單
         vw = con.open_verify()
         assert con.open_verify() is vw
-        for _ in range(100):
+        for _ in range(400):
             pump(0.05)
             if vw.autos["unlock"].cget("text"):
                 break
