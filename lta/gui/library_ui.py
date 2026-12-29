@@ -31,15 +31,21 @@ def paper_dir(app):
     return os.path.join(r, "paper") if r else None
 
 
-def save_paper_figure(app, name):
-    """存成 paper/<name>.png、.pdf、.mtres.json（同名就蓋過去：重新匯出用）。回傳 png 路徑。"""
+def save_paper_figure(app, name, spec=None):
+    """存成 paper/<name>.png、.pdf、.mtres.json（同名就蓋過去：重新匯出用）。回傳 png 路徑。
+    spec：「論文圖」視窗的設定（v2.194.0）→ 照那個樣子存；沒有 → 和以前一樣照畫面。"""
     from ..core.common import safe_name
     folder = paper_dir(app)
     os.makedirs(folder, exist_ok=True)
     name = safe_name(name) or "Fig"
     png, pdf = os.path.join(folder, name + ".png"), os.path.join(folder, name + ".pdf")
-    for p in (png, pdf):
-        app._save_with(None, path=p)
+    if spec:
+        from . import paper_ui as PU
+        PU.save_as(app, [png, pdf], spec)
+    else:
+        for p in (png, pdf):
+            app.__dict__.get("_paper_saved", {}).pop(os.path.basename(p), None)      # 同名、這次不是論文圖視窗存的
+            app._save_with(None, path=p)
     data = app._result_data({"png": png, "pdf": pdf})
     res = os.path.join(folder, name + RESULT_EXT)
     with open(res + ".tmp", "w", encoding="utf-8") as f:
@@ -48,18 +54,18 @@ def save_paper_figure(app, name):
     return png
 
 
-def add_to_paper(app, name=None):
+def add_to_paper(app, name=None, spec=None, parent=None):
     if app.result is None or not getattr(app, "db", None):
         app.status("先畫出一張圖，再加到論文圖板", "warn")
         return None
     folder = paper_dir(app)
     if name is None:
         name = simpledialog.askstring("📄 加到論文圖板", "這張圖的名字（例如 Fig2a；同名會蓋過去）：",
-                                      initialvalue=next_name(folder), parent=app.root)
+                                      initialvalue=next_name(folder), parent=parent or app.root)
         if not name:
             return None
     try:
-        p = save_paper_figure(app, name.strip())
+        p = save_paper_figure(app, name.strip(), spec)
     except Exception as e:
         app.status(f"論文圖板沒有存成功：{e}", "error")
         return None
@@ -89,7 +95,8 @@ def reexport(app, entries, done=None):
 
         def save():
             try:
-                save_paper_figure(app, e["name"])
+                from . import paper_ui as PU
+                save_paper_figure(app, e["name"], PU.spec_in(e["result"]))
                 ok.append(e["name"])
             except Exception:
                 fail.append(e["name"])

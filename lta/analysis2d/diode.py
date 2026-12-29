@@ -725,7 +725,8 @@ def diode(fig, items, p):
             col = cols[i] if many else c_
             ln, = one.plot(q["B"] / ss, y / fs, "-", color=col, lw=1.3, label=tagged[i] if many else f"{name}　run {runs[i]}")
             pts += clickable(one, ln, i, y / fs)
-            one.plot(at, dots / fs, "D", ms=5, color=col, mec="white", mew=0.7, label="_nolegend_" if many else "要讀的磁場", gid="nohover")
+            rd, = one.plot(at, dots / fs, "D", ms=5, color=col, mec="white", mew=0.7, label="_nolegend_" if many else "要讀的磁場", gid="nohover")
+            rd._lta_read = True                                               # 論文圖預設不放（gui/paperfig.py）
         if np.isfinite(q["even"]).any() and not many:
             axd.plot(q["B"] / ss, q["even"] / fs, "--", color="0.35", lw=1.1, label="不隨磁場反號的部分", gid="nohover")
             axd.axvline(q["c"] / ss, color="0.5", lw=0.9, ls=":", gid="nohover")

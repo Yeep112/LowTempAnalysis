@@ -12996,6 +12996,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 if getattr(self, "_after_plot_once", None):                 # v2.84.0：論文圖板「全部重新匯出」一張畫好存一張
                     cb, self._after_plot_once = self._after_plot_once, None
                     self.root.after(1, cb)
+                if getattr(self, "_paper_win", None) is not None:           # v2.194.0：論文圖視窗開著 → 跟著換
+                    from . import paper_ui
+                    self.root.after(60, lambda: paper_ui.changed(self))
             if self._draw_on or time.time() - t_draw > self.PROGRESS_S:
                 self._draw_progress(0.8, "繪圖中… 畫到畫面上")
             self._release_head()

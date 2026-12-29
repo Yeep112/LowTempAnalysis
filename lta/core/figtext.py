@@ -22,7 +22,7 @@ WORDS = {
     "殘差": "residual", "量測值": "measured value", "間距": "spacing", "轉變電流": "transition current", "最大的 Ic": "largest Ic", "圓頂距離": "dome distance",
     "脊線高度": "ridge height", "脊線上的點": "ridge points", "沿著電荷中性線的高度": "height along the charge-neutrality line", "差": "difference",
     "去程 − 回程": "forward − backward", "（+）−（−）": "(+) − (−)", "（減掉背景）": " (background subtracted)", " − 背景": " − background",
-    "（粗線）": " (thick line)", "（微分，左軸）": " (derivative, left axis)", "（曲線，右軸）": " (curve, right axis)", "（右軸）": " (right axis)",
+    "（粗線）": " (thick line)", "（微分，左軸）": " (derivative, left axis)", "（曲線，右軸）": " (curve, right axis)", "（右軸）": " (right axis)", "右軸": "right axis", "左軸": "left axis",
     "run（照量的先後）": "run (in order measured)", "（反對稱化）": " (antisymmetrized)",
     # 正負、方向
     "I < 0 翻成正的": "I < 0 (flipped)", "I < 0 翻過來": "I < 0 (flipped)", "V < 0 翻過來": "V < 0 (flipped)", "I < 0，磁場也反過來": "I < 0, field also reversed",

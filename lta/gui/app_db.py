@@ -568,6 +568,10 @@ class DbMixin:
             self.status(f"⚠ {info['problem']}", "error")
             return info
         self._open_req = dict(runs=info["runs"], analysis=info["analysis"], params=info["params"])
+        from . import paper_ui as PU
+        spec = PU.spec_in(path)
+        if spec and not getattr(self, "_after_plot_once", None):         # v2.194.0：「論文圖」存的結果檔 → 畫好之後，論文圖視窗照當時的設定打開
+            self._after_plot_once = lambda: self.open_paper(spec)
         same = self.db is not None and os.path.normcase(os.path.abspath(self.db.path)) == os.path.normcase(info["db"])
         if same:
             self._apply_open_request()

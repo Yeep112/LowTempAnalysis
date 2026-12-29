@@ -2380,9 +2380,20 @@ class OutputMixin:
                 sp = {}
         except Exception:
             sp = {}
-        return RS.build(a.name, self.category, runs, db_path, params,
-                        cards=cards, text=getattr(res, "text", "") or "",
-                        files=files, user=ID.name(), app_version=__version__, preset=preset, spikes=sp, repairs=fixes)
+        out = RS.build(a.name, self.category, runs, db_path, params,
+                       cards=cards, text=getattr(res, "text", "") or "",
+                       files=files, user=ID.name(), app_version=__version__, preset=preset, spikes=sp, repairs=fixes)
+        if getattr(self, "_paper_saved", None):                  # v2.194.0：「論文圖」存的 → 大小、字型、每條線的設定一起記，之後可以重新匯出一樣的圖
+            from . import paper_ui as PU
+            spec = PU.spec_for(self, files)
+            if spec:
+                out["paper"] = spec
+        return out
+
+    def open_paper(self, spec=None):
+        """「輸出 → 論文圖…」（v2.194.0）。"""
+        from . import paper_ui as PU
+        return PU.open_window(self, spec)
 
     def _result_name(self):
         from ..core import results as RS

@@ -312,6 +312,9 @@ def _build_out(app, fr, acc):
         b = ttk.Button(g, text=text, style="Small.TButton", width=0, command=lambda f=fn: f(app, fr._what.get()))
         b.pack(side="left", padx=(0, T.px(3)))
         Tooltip(b, tip)
+    b = ttk.Button(_group(fl, acc), text="論文圖…", style="SmallAccent.TButton", width=0, command=lambda: app.open_paper())      # v2.194.0
+    b.pack()
+    Tooltip(b, "放進論文的圖：形狀、大小（公分）、字型、框線、刻度、每條線、圖例都能改，左邊看到的就是存出來的樣子。畫面上的圖不會動")
     b = ttk.Button(_group(fl, acc), text="放進別的地方 ▾", style="Small.TButton", width=0)
     b.configure(command=lambda: app._popup_menu_at(app._group_menu_build("out"), b))
     b.pack()

@@ -8299,6 +8299,294 @@ def check_old_env_v2192():
     return ("" if ok else "⚠ ") + say
 
 
+def check_paperfig_v2194():
+    """論文圖（v2.194.0，使用者 2026-12-29「實際在放進論文的時候…有些是方形的圖，有些則是長條型…坐標軸以及標記都要明確，字型等等都可以讓我修改」）：
+    框真的是指定的形狀、整張真的是指定的公分、上下相連的貼在一起、改來改去再改回來一模一樣、圖例不蓋線、範圍和刻度照填的、存出來的點數對。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .gui import paperfig as PF
+    import matplotlib as mpl
+    rc0 = {k: mpl.rcParams[k] for k in ("axes.unicode_minus", "svg.fonttype", "pdf.fonttype", "font.family", "mathtext.fontset", "mathtext.it")}
+    # 字：物理量斜體、單位正體；看不懂的照舊
+    for raw, want in (("Ic (μA)", "$I_{\\mathrm{c}}$ (μA)"), ("$dV/dI$ (Ω)", "$\\mathrm{d}V/\\mathrm{d}I$ (Ω)"), ("ΔI = I⁺ − I⁻ (μA)", "$\\Delta I = I^{+} - I^{-}$ (μA)"), ("V$_\\mathrm{BG}$ (V)", "$V_{\\mathrm{BG}}$ (V)"),
+                      ("B⊥ (mT)", "$B_{\\perp}$ (mT)"), ("Temperature (K)", "Temperature (K)"), ("Residual V (μV)", "Residual V (μV)"), ("R_residual (Ω)", "$R_{\\mathrm{residual}}$ (Ω)"), ("Largest Ic (μA)", "Largest $I_{\\mathrm{c}}$ (μA)"), ("V_1.2V", "V_1.2V"), ("I > 0", "I > 0"), ("", "")):
+        assert PF.symbol(raw) == want, (raw, PF.symbol(raw))
+    assert PF.no_run(["1.6 K (3)", "2 K (4)"]) == ["1.6 K", "2.0 K"] and PF.no_run(["run 3", "run 4"]) == ["run 3", "run 4"] and PF.no_run(["1.6 K (3)", "1.6 K (4)"]) == ["1.6 K (3)", "1.6 K (4)"], "拿掉 run 會分不出來的要留著"
+    assert PF.no_run(["1.2 K (60 / 61) (I, right axis)", "1.2 K (60)"]) == ["1.2 K (I, right axis)", "1.2 K"]
+    c = PF.colours("auto", ["2.4 K", "1.2 K", "1.8 K"])
+    assert c == [PF._HEAT[-1], PF._HEAT[0], PF._HEAT[3]], "顏色照溫度排，不是照選的先後"
+    assert PF.colours("auto", ["AB", "SNS"], ["#1f77b4", "#fde725"])[0] == "#1f77b4" and PF.colours("auto", ["AB", "SNS"], ["#1f77b4", "#fde725"])[1] != "#fde725", "不是溫度：照原本的，太淡的黃色加深"
+    bad = PF.spec_of({"w": "x", "aspect": -3, "font": None, "keep": "no", "axes": [1], "dpi": 9e9, "nothing": 1, "join": 0, "legend_col": float("nan")})
+    assert (bad["w"], bad["aspect"], bad["font"], bad["keep"], bad["axes"], bad["dpi"], bad["join"], bad["legend_col"]) == (8.6, 1.0, "Arial", None, {}, 1200, False, 0) and "nothing" not in bad, bad
+
+    def stack(maps=False):
+        fig = Figure(figsize=(8, 6), dpi=100)
+        FigureCanvasAgg(fig)
+        gs = fig.add_gridspec(2, 1)
+        a = fig.add_subplot(gs[0])
+        b = fig.add_subplot(gs[1], sharex=a)
+        x = np.linspace(-10, 10, 201)
+        for k, t in enumerate((2.4, 1.2)):
+            a.plot(x, (2 + k) * np.exp(-(x / 4) ** 2) - k, color=("#ff7f0e", "#1f77b4")[k], label=f"{t} K ({7 + k})")
+            b.plot(x, (1 + k) * np.sin(x / 3), color=("#ff7f0e", "#1f77b4")[k], label=f"{t} K ({7 + k})")
+            b.plot([0], [k], "o", color=("#ff7f0e", "#1f77b4")[k], gid="nohover")
+        if maps:
+            z = np.sin(x)[None, :] * np.linspace(-1, 1, 40)[:, None]
+            b.clear()
+            m = b.pcolormesh(x, np.linspace(-1, 1, 40), z, shading="nearest")
+            m.lta_grid = (x, np.linspace(-1, 1, 40), z)
+            fig.colorbar(m, ax=b, label="V (mV)")
+        a.axhline(0, color="0.6", gid="nohover")
+        a.set_ylim(-3, 30)                                                    # 為了放圖例多留的空白
+        a.set_ylabel("Ic (μA)")
+        b.set_ylabel("V (mV)" if not maps else "I (μA)")
+        b.set_xlabel("B⊥ (mT)")
+        a.legend()
+        return fig
+    fig = stack()
+    p = PF.Paper(fig).apply(dict(w=8.6, aspect=0.6))
+    a, b = (g["main"] for g in p.groups)
+    box = lambda ax: ax.get_window_extent(fig.canvas.get_renderer())          # noqa: E731
+    near = lambda u, v, tol=0.6: abs(u - v) <= tol                            # noqa: E731
+    assert near(fig.get_figwidth() * 2.54, 8.6, 1e-6) and near(box(a).height / box(a).width, 0.6, 0.004) and near(box(b).height, box(a).height), "框的形狀"
+    assert near(box(a).y0, box(b).y1) and near(box(a).x0, box(b).x0) and near(box(a).x1, box(b).x1), "上下相連、左右對齊"
+    assert not a.xaxis.label.get_visible() and b.xaxis.label.get_visible() and b.get_xlabel() == PF.MS.drawable("$B_{\\perp}$ (mT)")
+    assert a.get_ylim()[1] < 6, ("為了圖例多留的空白要收回來", a.get_ylim())
+    assert [t.get_text() for t in (a.get_legend() or b.get_legend()).get_texts()] == ["2.4 K", "1.2 K"] and (a.get_legend() is None) != (b.get_legend() is None), "兩張一樣的線：圖例只寫一次、不寫 run"
+    assert a.lines[0].get_color() == PF._HEAT[-1] and b.lines[1].get_color() == PF._HEAT[-1], "沒有名字的點跟著同色的線換"
+    assert not [x for x in p.problems() if "代替" not in x], p.problems()
+    look = lambda: (tuple(np.round(box(a).extents, 2)), tuple(np.round(box(b).extents, 2)), a.get_ylim(), b.get_xlim(), a.lines[0].get_color(), a.lines[0].get_linewidth(), a.get_ylabel(), tuple(a.yaxis.get_majorticklocs()))      # noqa: E731
+    was = look()
+    p.apply(dict(w=17.8, h=9.0, aspect=0, arrange="h", palette="keep", lw=3, tick_dir="out", frame="open", font="DejaVu Sans", letters="A", letter_at="out", legend_at="outside right", minor=5, grid=True, italic=False,
+                 axes={"0": dict(xmin=-5, xmax=5, xstep=2.5, ylabel="J (a.u.)", ymax=9), "1": dict(ymin=-1)}, curves={"1.2 K (8)": dict(hide=True), "2.4 K (7)": dict(color="#112233", ls="--", marker="s-open", label="hot")}))
+    fig.canvas.draw()
+    assert near(fig.get_figwidth() * 2.54, 17.8, 1e-6) and near(fig.get_figheight() * 2.54, 9.0, 1e-6) and near(box(a).y0, box(b).y0) and box(a).x1 < box(b).x0, "左右排、指定的寬高"
+    assert a.get_xlim() == (-5, 5) and a.get_ylim()[1] == 9 and b.get_ylim()[0] == -1 and a.get_ylabel() == "J (a.u.)" and np.allclose(np.diff([t for t in a.xaxis.get_majorticklocs()]), 2.5)
+    assert not a.lines[1].get_visible() and a.lines[0].get_color() == "#112233" and a.lines[0].get_linestyle() == "--" and [t.get_text() for t in fig.legends[-1].get_texts()] == ["hot"]
+    assert not a.spines["top"].get_visible() and near(a.lines[0].get_linewidth(), 3, 1e-9)
+    assert not [x for x in p.problems() if "代替" not in x], p.problems()
+    p.apply(dict(w=8.6, aspect=0.6))
+    assert look() == was, ("改來改去再改回來要一模一樣", was, look())
+    assert a.lines[1].get_visible() and not fig.legends
+    # 右邊的線：點得到、知道是哪一條；軸名稱也點得到
+    y0 = box(a)
+    assert p.hit((y0.x0 + 0.5 * y0.width) / fig.bbox.width, (a.transData.transform((0, 2.0))[1]) / fig.bbox.height) == ("curve", 0, "2.4 K (7)"), "點線"
+    assert p.hit(0.02, (box(b).y0 + 0.5 * box(b).height) / fig.bbox.height) == ("ylabel", 1, "") and p.hit(0.6, 0.02) == ("xlabel", 1, "")
+    # 長條、直的、方形、填滿：每一種都不會切到字
+    for name, change in PF.SHAPES:
+        p.apply(change)
+        w, h = p.size_cm()
+        assert near(w, change.get("w", 8.6), 1e-6) and not [x for x in p.problems() if "代替" not in x], (name, p.problems())
+        if change["aspect"]:
+            assert near(box(a).height / box(a).width, change["aspect"], 0.01), name
+    # 色圖：色條和框一樣高、兩邊顏色的 0 在中間、PDF 裡是影像
+    fig = stack(maps=True)
+    p = PF.Paper(fig, [1]).apply(dict(w=8.6, aspect=1.0, cmap="RdBu_r"))
+    m, cax = p.maps()[0], [ax for ax in fig.axes if getattr(ax, "_colorbar_info", None) is not None][0]
+    g = p.groups[0]["main"]
+    assert near(box(cax).height, box(g).height, 1.0) and near(box(g).height / box(g).width, 1.0, 0.004) and box(cax).x0 > box(g).x1, "色條"
+    assert near(sum(m.get_clim()), 0, 1e-9) and m.get_rasterized() and not [x for x in p.problems() if "代替" not in x], (m.get_clim(), p.problems())
+    tmp = TMP.mkdtemp("lta_paper_")
+    try:
+        from PIL import Image
+        how = p.save(os.path.join(tmp, "a.png"), 300)
+        with Image.open(os.path.join(tmp, "a.png")) as im:
+            w, h = p.size_cm()
+            assert abs(im.width - w / 2.54 * 300) <= 1.5 and abs(im.height - h / 2.54 * 300) <= 1.5, (im.size, w, h, how)
+        p.save(os.path.join(tmp, "a.pdf"))
+        p.save(os.path.join(tmp, "a.svg"))
+        with open(os.path.join(tmp, "a.svg"), encoding="utf-8") as f:
+            assert "<text" in f.read(), "SVG 的字要留著是字（Illustrator 可以改）"
+    finally:
+        TMP.remove(tmp)
+    assert {k: mpl.rcParams[k] for k in rc0} == rc0, "只有畫論文圖時換設定，出來要換回去"
+    return f"{len(PF.SHAPES)} 種形狀、改來改去再改回來一樣；這台的字型：{'、'.join(PF.fonts()[:3])}"
+
+
+def _gui_paper_v2194(app, root, runs, wait):
+    """「論文圖」視窗：打開、每一種欄位改了圖真的跟著變、點圖跳到能改的地方、復原、換子圖、樣式存起來、存檔、結果檔重開照舊、畫面上的圖不動。"""
+    from .gui import paper_ui as PU, paperfig as PF, library_ui as LB
+    home, tmp = PU._file, TMP.mkdtemp("lta_paper_")
+    PU._file = lambda: os.path.join(tmp, "paper_figs.json")
+    kept = {k: app.gui_settings.get(k) for k in ("paper_style", "paper_styles", "result_dir", "result_file")}
+    app.gui_settings.pop("paper_style", None)
+    app.gui_settings.pop("paper_styles", None)
+
+    def pump(s=0.05):
+        t = time.time()
+        while time.time() - t < s:
+            root.update()
+            app._poll_queue()
+            time.sleep(0.005)
+
+    def show(ids, name):
+        app.select_run_ids(ids)
+        app.features.select(name)
+        app.plot()
+        wait()
+        pump(0.15)
+    try:
+        show(runs["iv"][:3], "曲線（IV / VI）")
+        lines = [(ln.get_color(), ln.get_linewidth(), tuple(ln.get_xdata()[:3])) for ln in app.fig.axes[0].lines]
+        w = app.open_paper()
+        assert w is app._paper_win and app.open_paper() is w, "開兩次是同一個"
+        w.win.geometry("1000x640")
+        pump(0.3)
+        assert w.paper is not None and "cm" in w.say.cget("text") and w._img.width() > 100, w.say.cget("text")
+        assert w.style_var.get() == "期刊（預設）" and not w.which_row.winfo_manager() and not w.maps.winfo_manager(), "只有一張、沒有色圖：用不到的欄位收起來"
+        ax = w.paper.groups[0]["main"]
+        cb = {getattr(q, "_path", None) and tuple("*" if callable(k) else k for k in q._path): q for q in _walk_widgets(w.win) if getattr(q, "_path", None)}
+
+        def type_(path, text):
+            e = cb[path]
+            e.delete(0, "end")
+            e.insert(0, text)
+            w._draw()
+        type_(("w",), "12")
+        assert abs(w.paper.size_cm()[0] - 12) < 1e-6 and w.spec["w"] == 12
+        type_(("w",), "")                                                     # 清空 = 不能沒有寬：回到能用的
+        type_(("w",), "abc")
+        assert w._draw() and w.paper.size_cm()[0] >= 2
+        type_(("w",), "8.6")
+        type_(("label",), "11")
+        assert ax.xaxis.label.get_fontsize() == 11 and w.style_var.get() == "改過的"
+        type_(("axes", "*", "xmin"), "-5e1")
+        assert abs(ax.get_xlim()[0] + 50) < 1e-9 or ax.get_xlim()[0] == w.paper.limits[id(ax)][0][0], ax.get_xlim()
+        type_(("axes", "*", "xmin"), "")
+        type_(("axes", "*", "ylabel"), "Ic (mA)")
+        assert "mathrm{c}" in ax.get_ylabel() and w.spec["axes"]["0"]["ylabel"] == "Ic (mA)"
+        type_(("axes", "*", "ylabel"), "")
+        assert "ylabel" not in w.spec["axes"]["0"], "清空 = 回到自動"
+        name = w.paper.curves()[0][0]
+        w._set(("curves", name, "color"), "#123456")
+        w._draw()
+        assert ax.lines[0].get_color() == "#123456" and w.rows[name][0].cget("bg") == "#123456"
+        # 點圖 → 跳到能改的地方
+        b = ax.get_window_extent(w.paper.fig.canvas.get_renderer())
+        W, H = w.paper.fig.bbox.width, w.paper.fig.bbox.height
+
+        def click(fx, fy):
+            pw, ph = w._img.width(), w._img.height()
+            return w._click(type("E", (), dict(x=int(w.at[0] + fx * pw - w.cv.canvasx(0)), y=int(w.at[1] + (1 - fy) * ph - w.cv.canvasy(0)))))
+        assert click(0.03, (b.y0 + b.y1) / 2 / H) == "axes" and w.nb.select() == str(w.tabs["axes"])
+        xy = ax.transData.transform(np.column_stack([ax.lines[0].get_xdata(), ax.lines[0].get_ydata()]))
+        far = xy[np.argmax(np.ptp(np.stack([ax.transData.transform(np.column_stack([ln.get_xdata(), ln.get_ydata()]))[:, 1] for ln in ax.lines[:3]]), axis=0))]
+        assert click(far[0] / W, far[1] / H) == "lines", "點線 → 線和點"
+        # 復原、預設、形狀、樣式
+        w._last = 0.0
+        w.shape("長條（橫的）")
+        w._draw()
+        assert abs(w.paper.boxes[0][1] / w.paper.boxes[0][0] - 0.28) < 1e-6 and abs(w.paper.size_cm()[0] - 17.8) < 1e-6
+        assert w.undo() and w.spec["aspect"] == 1.0 and w.redo() and w.spec["aspect"] == 0.28 and w.undo()
+        assert w.keep_style("測試樣式") and w.style_var.get() == "測試樣式" and "curves" not in app.gui_settings["paper_styles"]["測試樣式"], "樣式不記這張圖的線、範圍（裡面有樣品名稱）"
+        assert w.reset() and w.spec["label"] == PF.STYLE["label"] and w.use_style("測試樣式") and w.spec["label"] == 11
+        # 存檔：真的存到、畫面上的圖一點都沒變、結果檔記得設定
+        p1 = w.save(os.path.join(tmp, "a.png"))
+        assert p1 and os.path.getsize(p1) > 5000
+        assert lines == [(ln.get_color(), ln.get_linewidth(), tuple(ln.get_xdata()[:3])) for ln in app.fig.axes[0].lines], "畫面上的圖不能動"
+        w._set(("aspect",), 0.5)
+        w._draw()
+        w.save(os.path.join(tmp, "b.png"))
+        res = app.write_result_file(tmp, {"figure": os.path.join(tmp, "b.png")})
+        assert PU.spec_in(res)["aspect"] == 0.5 and PU.spec_in(res)["label"] == 11
+        w.close()
+        pump(0.05)
+        assert app._paper_win is None and not any("curves" in str(k) for k in app.gui_settings if k.startswith("paper")), app.gui_settings.keys()
+        w = app.open_paper()
+        assert w.spec["aspect"] == 0.5, "同一張圖再開：設定還在"
+        # 換一張圖：視窗跟著換；好幾張子圖可以挑
+        show(runs["iv"][:3], "曲線 + 微分 上下對照")
+        pump(0.3)
+        assert w.alive() and len(w.paper.names) == 2 and w.spec["aspect"] == 0.7 and w.which_row.winfo_manager() and len(w.pick_vars) == 2, (w.paper.names, w.spec["aspect"])
+        w.pick_vars[0].set(False)
+        w._picked()
+        assert w.paper.keep == [1] and len(w.paper.groups) == 1 and w._panel_key() == "1"
+        w.pick_vars[1].set(False)
+        w._picked()
+        assert w.paper.keep == [1], "至少留一張"
+        # 論文圖板：照論文圖的樣子存，重新匯出也是
+        png = w.to_board("Fig9y")
+        board = LB.paper_dir(app)
+        try:
+            from PIL import Image
+            with Image.open(png) as im:
+                size = im.size
+            assert size[0] == round(w.spec["w"] / 2.54 * w.spec["dpi"]) and PU.spec_in(png[:-4] + ".mtres.json")["keep"] == [1], (size, w.spec["w"])
+            w.close()
+            os.remove(png)
+            ok, bad = LB.reexport(app, [e for e in LB.board(board) if e["name"] == "Fig9y"])
+            for _ in range(400):
+                pump(0.02)
+                wait()
+                if ok or bad:
+                    break
+            with Image.open(png) as im:
+                assert ok == ["Fig9y"] and not bad and im.size == size, (ok, bad, im.size, size)
+        finally:
+            shutil.rmtree(board, ignore_errors=True)
+        # 色圖：色圖、色條的欄位出現，改了範圍真的變
+        show(runs["map"][:1], "色圖（量測值）+ 點擊切線")
+        w = app.open_paper()
+        pump(0.2)
+        w.pick_vars[1].set(False)
+        w._picked()
+        assert w.maps.winfo_manager() and w.more["clabel"].winfo_manager() and not w.more["y2label"].winfo_manager()
+        w._set(("clim", "all", "hi"), 1e-3 if w.paper.maps()[0].get_clim()[1] < 1 else 1.0)
+        w._draw()
+        assert w.paper.maps()[0].get_clim()[1] in (1e-3, 1.0) and w._auto_name("clabel"), w.paper.maps()[0].get_clim()
+        w.close()
+        # 開啟結果檔：論文圖視窗照當時的設定打開
+        app.open_result_file(res)
+        for _ in range(300):
+            pump(0.02)
+            wait()
+            if app.__dict__.get("_paper_win") is not None and app._paper_win.paper is not None:
+                break
+        assert app._paper_win is not None and app._paper_win.spec["aspect"] == 0.5 and app._paper_win.spec["label"] == 11
+        app._paper_win.close()
+    finally:
+        if app.__dict__.get("_paper_win") is not None:
+            app._paper_win.close()
+        PU._file = home
+        for k, v in kept.items():
+            app.gui_settings.pop(k, None) if v is None else app.gui_settings.__setitem__(k, v)
+        TMP.remove(tmp)
+
+
+def check_paper_all_v2194(db, runs):
+    """每個功能的圖都能變成論文圖：畫得出來、字不會被切掉、圖不會超出紙（v2.194.0，「我希望所有的分析在繪圖端都可以經過美化處理」）。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from . import numcheck as N
+    from .gui import paperfig as PF
+    n, seen, bad = 0, set(), []
+    for name, a, items, p in N.cases(db, runs):
+        if a.name in seen:
+            continue
+        fig = Figure(figsize=(9, 7), dpi=100)
+        FigureCanvasAgg(fig)
+        try:
+            if a.compute is not None:
+                p = dict(p, _data=a.compute(items, dict(p), lambda *x, **k: None))
+            a.func(fig, items, p)
+        except Exception:                                                    # 這組資料畫不出來：別的測試在看
+            continue
+        if any(getattr(ax, "_lta_message", False) for ax in fig.axes):
+            continue
+        seen.add(a.name)
+        q = PF.Paper(fig).apply(dict(w=8.6, aspect=0.75) if n % 2 else dict(w=17.8, aspect=0.6))
+        n += 1
+        bad += [f"{a.name}：{x}" for x in q.problems() if "超出圖外" in x]
+        page = fig.bbox
+        for g in q.groups:
+            b = g["main"].get_window_extent(fig.canvas.get_renderer())
+            if b.x0 < -1 or b.y0 < -1 or b.x1 > page.width + 1 or b.y1 > page.height + 1 or b.width < 20 or b.height < 20:
+                bad.append(f"{a.name}：框跑出去或太小 {np.round(b.extents)}")
+    assert not bad, "；".join(bad[:6])
+    assert n > 40, n
+    return f"{n} 個功能"
+
+
 def check_drop_v2193():
     """手動刪掉特定的點（v2.193.0，使用者 2026-12-29「可以手動針對特定數據做刪除」）：單獨突出的點找得到、換高度的跳點不算；JDE 每一張圖都點得到，
     ΔI 上點的是 I⁺、I⁻ 裡真的壞掉的那一點；刪掉只少那一點，別的溫度一個數字都不變；放回只放回選的那幾筆。"""
@@ -13764,7 +14052,7 @@ def run_gui_looks(rep, timeout=60):
             app.kind_bar.select("1D")
             drawn(runs["iv"], "1D", "曲線（IV / VI）")
             seen_ = {}
-            for name, op in (("數值表", app.open_value_table), ("資料庫", app.open_library)):
+            for name, op in (("數值表", app.open_value_table), ("資料庫", app.open_library), ("論文圖", app.open_paper)):
                 before = {w for w in root.winfo_children() if w.winfo_class() == "Toplevel"}
                 op()
                 pump(extra=30)
@@ -20220,6 +20508,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             finally:
                 import shutil as _sh84
                 _sh84.rmtree(_pd84, ignore_errors=True)
+            _lap("v2.194.0：論文圖視窗")
+            _gui_paper_v2194(app, root, runs, wait)
             _pw84 = app.open_perf_report()
             assert "效能報告" in _pw84._text
             _pw84._copy()
@@ -21574,6 +21864,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("JDE：補掃的細格子接進原本那一張、跳點大小對溫度、建議補掃哪一段（已知答案；v2.190.0）", check_merge_v2190)
     rep.check("Ic、ΔI 的讀數：校正到真正的位置、± 多少（已知答案；v2.191.0）", check_reading_v2191)
     rep.check("手動刪掉特定的點：單獨突出的點、每一張圖都點得到、只刪那一條線（v2.193.0）", check_drop_v2193)
+    rep.check("論文圖：形狀、公分、相連、改回來一樣、圖例不蓋線（v2.194.0）", check_paperfig_v2194)
+    rep.check("論文圖：每個功能都能用、字不會被切掉（v2.194.0）", lambda: check_paper_all_v2194(db, runs))
     rep.check("JDE：不對稱、η 的 ±，哪些磁場和 0 分得出來，每一點來自哪一筆 run（已知答案；v2.192.0）", check_sure_v2192)
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)
     rep.check("正負兩條重疊時都看得到（v2.191.0）", check_see_both_v2191)
