@@ -141,12 +141,17 @@ def _build_proc(app, fr, acc):
             cb.pack(side="left", padx=(T.px(2), 0))
             Tooltip(cb, "平滑用幾個點：越大越平。往上跳的那一步、窄的峰自己用小的，不會變寬；彎得很緩的地方太大還是會變鈍")
             cb.bind("<<ComboboxSelected>>", lambda e: set_window(app, fr._win.get()))
-    fr._log = tk.BooleanVar(master=fr, value=False)
-    k = tk.Checkbutton(_group(fl, acc), text="Y 軸 log", variable=fr._log, command=lambda: set_ylog(app, fr._log.get()), bg=acc["soft"], fg=T.TEXT,
-                       selectcolor=T.CARD, activebackground=acc["soft"], font=T.font(9), bd=0, highlightthickness=0)
-    k.pack()
+    fr._log, fr._weak = tk.BooleanVar(master=fr, value=False), tk.BooleanVar(master=fr, value=False)
+    g = _group(fl, acc)
+    look = dict(bg=acc["soft"], fg=T.TEXT, selectcolor=T.CARD, activebackground=acc["soft"], font=T.font(9), bd=0, highlightthickness=0)
+    k = tk.Checkbutton(g, text="Y 軸 log", variable=fr._log, command=lambda: set_ylog(app, fr._log.get()), **look)
+    k.pack(side="left")
     fr._logw = k
     Tooltip(k, "縱軸改成 log 刻度（色圖是 log 色階）：數字還是原本的數字。負的點在 log 軸上畫不出來")
+    if app.category == "2D":                                # v2.204.0（建議 8）：一鍵，不用開色階視窗調 gamma
+        k = fr._weakw = tk.Checkbutton(g, text="看弱的結構", variable=fr._weak, command=lambda: (app.toggle_weak(), refresh(app)), **look)
+        k.pack(side="left", padx=(T.px(4), 0))
+        Tooltip(k, "顏色多留給小的值：弱的線、暗的地方比較看得出來。數值、上下限都不變，色條的刻度會跟著變；要細調按「色階」")
     b = ttk.Button(_group(fl, acc), text="詳細…", style="Small.TButton", width=0, command=app.open_pipeline)
     b.pack()
     Tooltip(b, "每一步的參數、順序、範本；裁切範圍、和另一筆相減、對稱化、lock-in 換算也在裡面")
@@ -166,7 +171,7 @@ def _same_tip(app, fr):
     if "平滑" in t:
         p = getattr(app, "_smooth_part", None) or 0.0
         out.append(f"平滑抹掉的雜訊只有{'顏色' if app.category == '2D' else '縱軸'}範圍的 {100 * p:.2g} %，眼睛看不出來（數字還是有變乾淨）。"
-                   + ("要看弱的結構：按「色階」把上限拉低，或調 gamma" if app.category == "2D" else "要看小的結構：把縱軸範圍縮小，或勾「Y 軸 log」"))
+                   + ("要看弱的結構：勾右邊的「看弱的結構」，或按「色階」把上限拉低" if app.category == "2D" else "要看小的結構：把縱軸範圍縮小，或勾「Y 軸 log」"))
     return "\n".join(out)
 
 
@@ -214,13 +219,13 @@ def smooth_change(app, items):
     else:
         c = it.ds.curve(it.measured)
         rows, unit = [(np.asarray(c.x.values, float), np.asarray(c.y.values, float))], c.x.unit
-    xs = si_scale(rows[0][0], unit)[0]
+    xs, steps = si_scale(rows[0][0], unit)[0], PL.with_spikes(steps, m.z if cat == "2D" else c.y)
     again = a.name.startswith(DERIV_ONLY) and not any(st["key"] == "deriv" for st in steps) and not getattr(m.z if cat == "2D" else c.y, "d_order", 0)
     for x, y in rows:
         two = []
         for use in (steps, bare):
             x1, y1 = PL.run_1d(x, y, use, x_scale=xs)
-            two.append(PL._deriv(x1, y1, 0) if again else y1)
+            two.append(PL._slopes(x1, y1)[1] if again else y1)
         out.append(two)
     diff, now = np.concatenate([p - q for p, q in out]), np.concatenate([q for _p, q in out])
     diff, now = np.abs(diff[np.isfinite(diff)]), now[np.isfinite(now)]
@@ -304,6 +309,9 @@ def refresh(app):
             fr._flow.reflow()                               # 出現、消失 Tk 不會通知排版：自己叫，不然會留一塊空的、或整個沒出現
             fr._logw.configure(state="normal" if can else "disabled")
             fr._log.set(_ylog(app) if can else False)
+            fr._weak.set(app.weak_on())
+            if getattr(fr, "_weakw", None) is not None:      # log 色階開著：小的值已經放大了，兩個不一起用
+                fr._weakw.configure(state="disabled" if _ylog(app) else "normal")
         SH.refresh(app)
         if is_open(app, "out"):
             fr._now_tip = _now_text(app)

@@ -15,7 +15,7 @@ from matplotlib import colormaps
 from ..core.measurement import is_field, plain, si_scale, tex_safe
 
 CMAPS = ["magma", "inferno", "viridis", "plasma", "cividis", "hot", "RdBu_r", "coolwarm", "gray"]
-RANGES = ["自動 (1–99%)", "全範圍", "手動"]
+RANGES = ["自動", "全範圍", "手動", "1–99 %（v2.203 以前的自動）"]
 
 
 # ---------------------------------------------------------------------------
@@ -72,15 +72,17 @@ def uses_threshold(method):
     return not is_slope_method(method) and method not in IC_MAP_METHODS
 
 
+TRACE_TIP = ("\n描出隨磁場變的那條：圖上有一直不動的橫線（引線、接點自己的轉變）時用，不會描到橫線上；"
+             "設定在「描線（怎麼找）」那一區，手動移過、排除過的點也算")
+
+
 def ic_find_params(default_method=None, edge=True, thr_old=(), tip_bg=""):
     """「切換電流怎麼找」：判斷方式、門檻、斜率法的點數 / 平滑、扣背景；所有找 Ic 的頁共用同一個值（shared）。
     edge=True：多「描邊」（和「描出 Ic 邊界」同一套）、「描出隨磁場變的那條」（和「描出隨磁場變的 Ic」同一套），參數另外放。thr_old：門檻以前的 key（例如 J(x) 的 df_thr）。"""
     from ..core.registry import P
-    ch = IC_ALL if edge else IC_METHODS
+    ch = IC_METHODS + [IC_TRACE_M] if edge == "trace" else IC_ALL if edge else IC_METHODS       # "trace"：沒有描邊、有描線（正負對折 2D，v2.204.0）
     tip = IC_METHOD_TIP + ("\n描邊：從 B₀ 往兩邊一列一列追 dV/dI 的峰，不超導的尾巴不畫、突出的點拿掉；"
-                           "設定在「描邊（Ic 邊界怎麼找）」那一區，和「描出 Ic 邊界」同一套"
-                           "\n描出隨磁場變的那條：圖上有一直不動的橫線（引線、接點自己的轉變）時用，不會描到橫線上；"
-                           "設定在「描線（怎麼找）」那一區，手動移過、排除過的點也算" if edge else "") + \
+                           "設定在「描邊（Ic 邊界怎麼找）」那一區，和「描出 Ic 邊界」同一套" if edge is True else "") + (TRACE_TIP if edge else "") + \
         "\n這一區所有找 Ic 的頁共用（Ic vs B、多筆 Ic(B) 疊圖、J(x)）：改一頁，其他頁跟著改"
     slope = lambda p: is_slope_method(p.get("ic_method"))      # noqa: E731
     return [
@@ -1349,13 +1351,15 @@ def convert_view(v, p, name="", only_slow=False):
     return replace(v, S=S, F=F, s_label=sl, f_label=fl, note="\n".join(x for x in (v.note, note) if x))
 
 
-def smooth_rows(Z, window):
-    """沿快軸（每一列）平滑；window < 3 不處理。v2.203.0：跳變、窄的峰留著（以前整條抹：微分後的亮線變寬、色階跟著變大）。"""
+def smooth_rows(Z, window, axis=None):
+    """沿快軸（每一列）平滑；window < 3 不處理。v2.203.0：跳變、窄的峰留著（以前整條抹：微分後的亮線變寬、色階跟著變大）。
+    axis：這是哪個量（電表直接量的電壓、電流 → 單點的尖刺順便拿掉，v2.204.0）。"""
     window = int(window or 0)
     if window < 3 or Z.shape[1] < 5:
         return Z
     from ..core.edgesmooth import keep_edges
-    return keep_edges(Z, window)
+    from ..core.pipeline import meter_reading
+    return keep_edges(Z, window, axis is not None and meter_reading(axis))
 
 
 D_AXES = ["沿快軸（4 點 dV/dI、2 點 dI/dV）", "沿慢軸（例如 dI/dV_g、dV/dB）"]
@@ -1438,12 +1442,12 @@ def derivative_si(m, smooth=0, axis="fast", order=1):
     k = pre_order(m, axis)
     if k:
         if n <= k:
-            Z = smooth_rows(np.asarray(m.z.values, float), smooth)
+            Z = smooth_rows(np.asarray(m.z.values, float), smooth, m.z)
             return m.slow.values.copy(), m.fast.values.copy(), np.where(np.isfinite(Z), Z, np.nan), m.fast, m.z.unit
         order = n - k
     try:
         key = ("d", _fingerprint(m.slow.values, m.fast.values, m.z.values), m.z.unit, m.slow.unit, m.fast.unit,
-               m.slow.name, m.fast.name, int(smooth or 0), str(axis), str(order))
+               m.slow.name, m.fast.name, m.z.name, int(smooth or 0), str(axis), str(order))
     except Exception:
         return _derivative_si(m, smooth, axis, order)
     return _copy_result(_cached(key, lambda: _derivative_si(m, smooth, axis, order)))
@@ -1453,7 +1457,7 @@ def _derivative_si(m, smooth=0, axis="fast", order=1):
     from ..core.measurement import derivative_unit
     slow = axis in ("slow", 0, D_AXES[1])
     ax_i = 0 if slow else 1
-    Z = smooth_rows(m.z.values.T, smooth).T if slow else smooth_rows(m.z.values, smooth)
+    Z = smooth_rows(m.z.values.T, smooth).T if slow else smooth_rows(m.z.values, smooth, m.z)
     X = m.slow.values if slow else m.fast.values
     S, F = m.slow.values, m.fast.values
     wrt = m.slow if slow else m.fast
@@ -1513,11 +1517,39 @@ def centered(vlim, cmap):
     return vlim
 
 
+BODY = 0.6           # 有亮線的圖：最大的那一片（正常態）佔顏色的幾成，剩下的留給亮線
+
+
+def _auto_limits(Z, lo, hi):
+    """自動色階（v2.204.0，建議 4）：lo、hi 是以前的 1–99 %。超導跳到正常態的亮線只有一兩格寬，但是電流點少的時候佔的格子超過 1 %，
+    上限就被它撐大（編的資料：同一個樣品，161 點 3.9 Ω、101 點 28 Ω），正常態和弱的結構全部變暗。
+    這裡先把一兩格寬的亮線拿掉，看剩下那一片的範圍：那一片佔六成，亮線在最上面。沒有亮線、或整張只有線和雜訊的 → 照以前的。"""
+    if Z.ndim != 2 or Z.shape[1] < 12 or Z.shape[0] < 2 or not hi > lo:
+        return lo, hi
+    from numpy.lib.stride_tricks import sliding_window_view as win
+    Z = Z[:: max(len(Z) // 200, 1)]
+    Z = Z[np.isfinite(Z).all(axis=1)] if np.isfinite(Z).all(axis=1).mean() > 0.5 else np.where(np.isfinite(Z), Z, np.nanmedian(Z))
+    flat = np.median(win(Z, 5, axis=1), axis=2)                          # 五格的中位數：一兩格寬的線不見，一整片的留著
+    rest = Z[:, 2:-2] - flat
+    a, b = np.percentile(flat, [1, 99])
+    noise = 1.4826 * float(np.median(np.abs(rest)))
+    if not b - a > 6 * noise or not b > a:
+        return lo, hi
+    out = [lo, hi]
+    for k, line, top in ((1, rest > max(0.5 * (b - a), 8 * noise), a + (b - a) / BODY), (0, -rest > max(0.5 * (b - a), 8 * noise), b - (b - a) / BODY)):
+        if line.any(axis=1).mean() >= 0.1 and (k or lo < a - 0.3 * (b - a)):      # 一成以上的掃描有亮線（往下的：要真的低出去才算）
+            peak = float(np.median((Z[:, 2:-2] if k else -Z[:, 2:-2])[line]))
+            out[k] = min(top, peak) if k else max(top, -peak)
+    return (lo if out[0] == lo else out[0], out[1]) if out[1] > out[0] else (lo, hi)
+
+
 def color_limits(Z, mode, vmin=0.0, vmax=1.0):
     Zf = Z[np.isfinite(Z)]
     if not len(Zf):
         return None, None
     if mode == RANGES[0]:
+        return AutoLim(_auto_limits(np.asarray(Z, float), *np.percentile(Zf, [1, 99])))
+    if mode == RANGES[3]:
         return AutoLim(np.percentile(Zf, [1, 99]))
     if mode == RANGES[1]:
         return AutoLim((float(Zf.min()), float(Zf.max())))

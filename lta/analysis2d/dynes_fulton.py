@@ -50,9 +50,13 @@ def _ic_shared(it, m, p, note=None):
         ex = extract(it, p, shift=False)
         return np.asarray(ex["p"], float), np.abs(np.asarray(ex["n"], float))
     if method == IC_TRACE_M:                                         # v2.167.0：和「描出隨磁場變的 Ic」同一套（兩張拼起來的不看手動改過的點：編號是原本那張的）
-        from .ic_trace import map_ic
-        own = m is it.map2d()
-        return map_ic(sharp(it).map2d() if own else m, p, it.run_id if own else None)
+        from .switch_compare import traced, traced_map
+        got, why = traced(it, p) if m is it.map2d() else traced_map(m, p)
+        if note is not None:
+            note.append("⚠ " + why if got is None else "切換電流：描出隨磁場變的那條（不理一直不動的橫線）")
+        if got is not None:
+            return got
+        method = IC_METHODS[0]
     zo = 1 if pre_order(m) == 1 else 0
     bg = bg_on(p) and not is_slope_method(method) and not zo
     I_, V_, thr = m.fast.values, m.z.values, 5e-4
@@ -216,7 +220,7 @@ def _edge_params():
 
 @analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="算物理量（週期、電流分布）", icon="∫", order=141, multi=False,
           needs_sc="Ic、J(x)", modes=("current_bias",), conditions=("field",), params=[
-    *ic_find_params(IC_METHODS[0], thr_old=("df_thr",)),
+    *ic_find_params(IC_TRACE_M, thr_old=("df_thr",)),      # v2.204.0：預設描線（編的資料：小的 Ic 用門檻會偏大三到九成）
     *_edge_params(),
     P("df_branch", "用哪一支 Ic", BRANCHES[2], BRANCHES,
       tip="平均可以減少遲滯、雜訊的影響；兩支差很多時代表有自場或不對稱，DF 的結果要小心"),
@@ -245,6 +249,9 @@ def dynes_fulton(fig, items, p):
         p = dict(p, thr=p["df_thr"])
     auto_note = []
     icp, icn = _ic_shared(it, m, p, auto_note)
+    if p.get("ic_method") not in (IC_TRACE_M, IC_EDGE_M):
+        from .switch_compare import strays
+        auto_note += [t for t in [strays(m, (icp, icn))] if t]
     br = p["df_branch"]
     if br == BRANCHES[0]:
         ic = icp

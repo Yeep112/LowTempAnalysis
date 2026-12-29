@@ -10,6 +10,7 @@ from ..core.quiet import swallowed as _swallowed
 import gzip
 import json
 import os
+import shutil
 import time
 
 import tkinter as tk
@@ -94,7 +95,73 @@ def add(app, note=""):
         app.status("目前沒有圖可以加進簡報籃", "warn")
         return None
     items = load()
-    name = _new_name(len(items))
+    return _put(app, items, _now(app, _new_name(len(items)), note))
+
+
+def replace(app, k):
+    """第 k 頁的圖換成主畫面現在的（v2.204.0，建議 10）：順序、備註、右邊放不放結果、自己打的標題都留著；run、結果、參數換新的。
+    那一頁是論文圖視窗加的 → 照同一組樣式重畫。回傳新的那一項；沒有圖 → None。"""
+    items = load()
+    if getattr(app, "result", None) is None or not 0 <= k < len(items):
+        app.status("主畫面沒有圖：先畫一張，再按「換成現在的圖」", "warn")
+        return None
+    old, name = items[k], _new_name(k)
+    if old.get("paper"):
+        from . import paper_ui as PU
+        items[k] = dict(PU.slide_now(app, old["paper"], old.get("paper_key"), os.path.join(folder(), name + ".png"), lambda spec: _keep_data(name, spec)), **_about(app))
+    else:
+        items[k] = _now(app, name)
+    items[k].update(png=name + ".png", t=time.time(), note=old.get("note", ""), side=old.get("side", True))
+    if old.get("named"):
+        items[k].update(title=old.get("title", ""), named=True)
+    save(items)
+    app.status(f"🧺 第 {k + 1} 頁換成現在的圖了：標題、備註、順序不變", "ok")
+    return items[k]
+
+
+def add_board(app, figs, sheets):
+    """論文圖板上的圖全部（或選的）放進籃子（v2.204.0，建議 9）：圖板上存好的 PNG，不用重畫。
+    之前放過同一張 → 那一頁換成新的圖，標題、備註、順序留著。回傳 (新加幾頁, 換新幾頁, 放不下幾張)。"""
+    items = load()
+    where = os.path.basename(getattr(app.db, "path", "") or "")
+    have = {tuple(e["src"]): k for k, e in enumerate(items) if e.get("src")}
+    new = fresh = left = 0
+    for n, e in enumerate(list(figs) + list(sheets)):
+        if not os.path.isfile(e["png"]):
+            continue
+        src = (where, e["name"])
+        if src not in have and len(items) >= MAX_ITEMS:                 # 不能為了放進去，把以前的偷偷擠掉
+            left += 1
+            continue
+        name = _new_name(n)
+        shutil.copyfile(e["png"], os.path.join(folder(), name + ".png"))
+        got = dict(db=where, runs=[r for r in e.get("runs") or [] if r is not None][:40], png=name + ".png", t=time.time(), note="", named=True, src=list(src),
+                   title=e["name"] + (f"　{e['analysis']}" if e.get("analysis") else ""), cards=_file_cards(e.get("result")), data=None)
+        if src in have:
+            old = items[have[src]]
+            items[have[src]] = dict(got, title=old.get("title", ""), note=old.get("note", ""), side=old.get("side", True))
+            fresh += 1
+        else:
+            have[src] = len(items)
+            items.append(got)
+            new += 1
+    save(items)
+    show_new(app)
+    return new, fresh, left
+
+
+def _file_cards(path):
+    """結果檔裡的結果卡（投影片右邊）；讀不到 → []。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            cards = (json.load(f).get("results") or {}).get("cards") or []
+        return [[str(c["label"]), str(c["value"])] for c in cards][:10]
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return []
+
+
+def _now(app, name, note=""):
+    """主畫面現在的圖存成 name.png（和圖上的線、色圖）→ 籃子裡的一項。"""
     path = os.path.join(folder(), name + ".png")
     try:
         app.hover._hide_all()
@@ -117,15 +184,20 @@ def add(app, note=""):
         app.canvas.draw_idle()
     except Exception:
         _swallowed()
-    return _put(app, items, dict(_about(app), png=name + ".png", t=time.time(), title=app.current[app.category].title(app.probe), note=str(note or ""), data=data))
+    return dict(_about(app), png=name + ".png", t=time.time(), title=app.current[app.category].title(app.probe), note=str(note or ""), data=data)
 
 
-def add_drawn(app, title, write, width_cm, read=None, about=True):
+def dpi_for(width_cm):
+    """投影片上的圖要幾 dpi：大約 1800 個像素寬。"""
+    return int(min(max(1800 * 2.54 / max(width_cm, 1.0), 200), 600))
+
+
+def add_drawn(app, title, write, width_cm, read=None, about=True, paper=None):
     """論文圖、拼圖視窗裡的圖加進籃子（v2.202.0）。write(檔案, dpi)：存成 PNG；read()：圖上的線、色圖（拼圖沒有 → None）；
-    about：右邊放目前這張圖的結果和參數（拼圖是好幾張拼的，不放）。"""
+    about：右邊放目前這張圖的結果和參數（拼圖是好幾張拼的，不放）；paper：(論文圖的設定, 是哪一張圖)，之後「換成現在的圖」照同一組樣式。"""
     items = load()
     name = _new_name(len(items))
-    write(os.path.join(folder(), name + ".png"), int(min(max(1800 * 2.54 / max(width_cm, 1.0), 200), 600)))
+    write(os.path.join(folder(), name + ".png"), dpi_for(width_cm))
     data = None
     if read is not None:
         try:
@@ -133,7 +205,8 @@ def add_drawn(app, title, write, width_cm, read=None, about=True):
         except Exception:                               # 讀不出來：HTML 裡只有圖片
             _swallowed()
             data = None
-    entry = _put(app, items, dict(_about(app) if about else {}, png=name + ".png", t=time.time(), title=title, named=True, note="", data=data))
+    entry = _put(app, items, dict(_about(app) if about else {}, png=name + ".png", t=time.time(), title=title, named=True, note="", data=data,
+                                  **(dict(zip(("paper", "paper_key"), paper)) if paper else {})))
     show_new(app)
     return entry
 
@@ -373,8 +446,11 @@ class BasketWindow:
             b = ttk.Button(bar, text=text, style="Small.TButton", command=cmd)
             b.pack(side="left", padx=(0, 4))
             Tooltip(b, tip)
+        b = self.swap_btn = ttk.Button(bar, text="換成現在的圖", style="Small.TButton", command=self._swap)
+        b.pack(side="left", padx=(T.px(6), 0))
+        Tooltip(b, "這一頁的圖換成主畫面現在的這張，標題、備註、順序都不用重打（論文圖視窗加的：照同一組樣式重畫）")
         self.undo_btn = ttk.Button(bar, text="↺ 復原", style="Small.TButton", command=self.undo)
-        Tooltip(self.undo_btn, "把剛才拿掉的放回原本的位置")
+        Tooltip(self.undo_btn, "回到剛才那一步之前（拿掉的放回原本的位置、換掉的圖換回來）")
         b = self.add_btn = ttk.Button(bar, text="＋ 加入目前的圖", style="Small.TButton", command=lambda: (add(self.app), self.refresh(last=True)))
         b.pack(side="right")
         Tooltip(b, "把主畫面現在的圖加進來（主畫面按 Ctrl+B 也可以）。論文圖、拼圖視窗下面也有「加入簡報籃」")
@@ -526,8 +602,28 @@ class BasketWindow:
             self._can_undo(was)
             self.refresh()
 
-    def _can_undo(self, was):
-        self._gone = was
+    def _swap(self):
+        """這一頁換成主畫面現在的圖（v2.204.0，建議 10）。"""
+        k = self._sel()
+        if k is None:
+            return None
+        self._flush()
+        was = load()
+        try:
+            e = replace(self.app, k)
+        except Exception as err:                                # 不能按了沒反應
+            _swallowed()
+            self.tell(f"沒有換成功：{type(err).__name__}：{err}", "error")
+            return None
+        if e is None:
+            self.tell("主畫面沒有圖：先畫一張，再按「換成現在的圖」", "warn")
+            return None
+        self._can_undo(was, e["png"])
+        self.refresh(at=k)
+        return e
+
+    def _can_undo(self, was, made=None):
+        self._gone, self._made = was, made
         self.undo_btn.pack(side="left", padx=(T.px(8), 0))
 
     def undo(self):
@@ -536,7 +632,7 @@ class BasketWindow:
             return
         self._flush()
         had = {e["png"] for e in self._gone}
-        save(self._gone + [e for e in load() if e["png"] not in had])
+        save(self._gone + [e for e in load() if e["png"] not in had and e["png"] != self._made])
         self._gone = None
         self.undo_btn.pack_forget()
         self.refresh()

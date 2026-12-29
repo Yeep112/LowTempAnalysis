@@ -304,6 +304,7 @@ def switching(fig, items, p):
     if stuck:
         lines.append(f"⚠ {'、'.join(stuck)}：六成以上的磁場都找到同一個電流，可能是一直不動的橫線（引線、接點自己的轉變），不是隨磁場變的 Ic → 改用「描出隨磁場變的那條」")
         actions.append(("改描隨磁場變的那條", lambda app: app.set_params({"ic_method": IC_TRACE_M}, "切換電流改用「描出隨磁場變的那條」（Ctrl+Z 復原）")))
+    told = len(lines)
     if not slope and not zo and not fit_ok:
         why = threshold_unusable(I, V, Icp, thr, bg or bg_known(auto_thr))
         high = too_high_reason(I, V, thr) if why and not auto_thr and not bg else ""
@@ -335,6 +336,12 @@ def switching(fig, items, p):
                               [ln_p.get_color(), ln_n.get_color() if ln_n is not None else "C1"])
                 if ax2.get_legend() is not None:
                     ax2.legend(fontsize=8)
+    if uses_threshold(method) and not zo and len(lines) == told:               # v2.204.0：小的 Ic 還沒到門檻：量到的是「門檻 ÷ 電阻」，不是 Ic
+        from .switch_compare import strays
+        t_ = strays(sharp(it).map2d(), (Icp, Icn))
+        if t_:
+            lines.append(t_)
+            actions.append(("改描隨磁場變的那條", lambda app: app.set_params({"ic_method": IC_TRACE_M}, "切換電流改用「描出隨磁場變的那條」（Ctrl+Z 復原）")))
     actions += rounded_act
     if not np.isfinite(Icp).any() and not np.isfinite(Icn).any():
         lines.append("找不到切換點：" + ("描邊沒有描到（到「描出 Ic 邊界」看哪裡描不到、調「描邊」的設定）" if edge else

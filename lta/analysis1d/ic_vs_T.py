@@ -447,7 +447,7 @@ def report(d, fitter, missing):
                 out.append("　" + _ci_line(res, fitter.curves[n], (d["k"], d["u"])))
             use = _best_Tc(fitter, n, rows)
             if use is not None and use is not res:
-                out.append(f"　結果卡的 Tc = {use['params']['Tc']:.4g} K 用的是 {use['label']}：Tc 是擬合出來的、而且點比參數多的模型裡 R² 最高的")
+                out.append(f"　結果卡的 Tc = {use['params']['Tc']:.4g} K 用的是 {use['label']}：Tc 是擬合出來的、點比參數多、不高過量到 Ic = 0 的溫度的模型裡 R² 最高的")
             if use is not None:
                 out.append("　" + _tc_line(fitter, n, use))
     if d.get("excluded"):
@@ -615,7 +615,10 @@ def _best_Tc(fitter, n, rows=None):
     （以前只看 R²：點少的時候參數多的一定贏，或是 bulk Tc 那個模型贏，結果卡就寫 Tc = 7.2 K。）"""
     fits = [res for r in (rows if rows is not None else fitter.summary()) if r["curve"] == n
             for res in [fitter.find(n, r["model"])] if res is not None and "Tc" in res["params"] and "Tc" not in res["fixed"]]
-    return next((res for res in fits if len(fitter.curves[n]["T_fit"]) > _free(res)), fits[0] if fits else None)
+    top = fitter.curves[n]["Tc_hi"]                          # v2.204.0：量到 Ic = 0 的溫度。Tc 比它還高的模型和資料矛盾，R² 再高也不用；Tc 沒有貼著邊界的優先
+    fits = [r for r in fits if not np.isfinite(top) or r["params"]["Tc"] <= 1.01 * top] or fits
+    enough = [r for r in fits if len(fitter.curves[n]["T_fit"]) > _free(r)]
+    return next((r for r in enough if "Tc" not in r["at_bound"]), None) or (enough or fits or [None])[0]
 
 
 def _tc_text(tc, err):

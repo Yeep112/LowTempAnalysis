@@ -205,6 +205,8 @@ class LibraryWindow:
                                ("拼成一張…", self.board_join, "選兩張以上（按住 Ctrl 點），排成 (a)(b)(c)：框自動對齊、字型一樣，存出來還是向量。也可以放照片"),
                                ("↻ 全部重新匯出", self.board_reexport, "照每張的結果檔一張一張重畫、同名存回去（PNG ＋ PDF），拼好的也重排；做完畫面回到現在這張。有選就只做選的"),
                                ("全部換樣式…", self.board_restyle, "整批換成論文圖視窗存的樣式（字型、大小、框線、刻度…），再重新匯出；每張的形狀、範圍、線的名字不動。有選就只做選的"),
+                               ("全部加進簡報籃", self.board_basket, "圖板上存好的圖（選了幾張就只有那幾張）一次放進 🧺 簡報籃，一張一頁；"
+                                                                   "放過的那幾頁換成新的圖，標題、備註不變。HTML 簡報裡是圖片，要能縮放看數值的從論文圖視窗加"),
                                ("移除", self.board_remove, "從圖板拿掉（刪掉這張的 PNG、PDF、結果檔）")):
             b = ttk.Button(bar2.group(), text=text, style="Small.TButton", command=cmd)
             b.pack(side="left")
@@ -305,6 +307,21 @@ class LibraryWindow:
         if not one and not many:
             self.app.status("論文圖板還是空的：⬆ 輸出 → 放進別的地方 → 「📄 加到論文圖板」", "info")
         return one, many
+
+    def board_basket(self):
+        """圖板 → 簡報籃（v2.204.0，建議 9）。"""
+        one, many = self._which()
+        if not one and not many:
+            return None
+        from . import basket_ui as BK
+        try:
+            new, fresh, left = got = BK.add_board(self.app, one, many)
+        except OSError as e:
+            self.app.status(f"沒有加進簡報籃：{e}", "error")
+            return None
+        said = "、".join(t for t in (f"加了 {new} 頁" if new else "", f"{fresh} 頁換成新的圖（標題、備註不變）" if fresh else "") if t) or "沒有找到存好的圖檔：先按「↻ 全部重新匯出」"
+        self.app.status(f"🧺 簡報籃：{said}" + (f"；籃子最多 {BK.MAX_ITEMS} 頁，還有 {left} 張放不下" if left else ""), "warn" if left or not (new or fresh) else "ok")
+        return got
 
     def _go(self, one, many, **kw):
         """重新匯出；每張存的時候的資料處理和現在不一樣 → 先問用哪個。"""

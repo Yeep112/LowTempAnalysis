@@ -276,6 +276,11 @@ def apply(app, op, w=None):
     """把選到的那一段照 op 修（"undo" = 放回原本）。回傳修了幾處；沒選 → 0。可以 Ctrl+Z；同一段再按別的修法 = 換掉上一次的。"""
     from ..core import spikes as SP
     s = _sel(app)
+    tool = getattr(app, "_eraser_tool", None)
+    if op in ("cut", "undo") and s.get("pick") and getattr(tool, "ppending", None):      # 描線、JDE…：這一頁自己可以刪的點 → 數字跟著重算（v2.204.0）
+        return tool.apply_pick(op == "cut")[1]
+    if op != "undo" and getattr(app, "raw_mode", False):                                 # 原始資料模式開著：修了也看不出來 → 先關掉
+        app.toggle_raw(False)
     w = int(w or RP.STRENGTH.get(app.gui_settings.get("noise_w", "中"), 11))
     tg = target(app)
     old = app._spikes_json()
@@ -380,9 +385,10 @@ def _dir(app, s):
 
 
 # ---------------------------------------------------------------- 圖上方那一列（工具開著時一直在；放在提示、結果卡的位置，不蓋住圖）
-TIPS = {"smooth": "把這一段抹平（形狀留著）；強度在右邊選", "line": "這一段丟掉，用兩端連一條直線補起來：短的尖刺、壞掉的一小段",
+TIPS = {"smooth": "這一段的雜訊抹掉，往上跳的那一步照樣一格寬；強度在右邊選", "line": "這一段丟掉，用兩端連一條直線補起來：短的尖刺、壞掉的一小段",
         "level": "這一段整個往上或往下平移，和旁邊接起來：量到一半突然跳一階時用",
-        "cut": "這幾點不要了（圖上斷開，擬合也不會用到）。要拿去擬合的資料建議用這個：補上去、抹平的點不是量到的"}
+        "cut": "這幾點不要了（圖上斷開，擬合也不會用到）；選好按 Enter 也一樣，不留記號，Ctrl+Z 復原。描線、JDE 這些頁：Ic、ΔI、η 跟著重算。"
+               "要拿去擬合的資料建議用這個：補上去、抹平的點不是量到的"}
 EMPTY = "在圖上點一下、或拖曳框一段（曲線、色圖都可以）"
 
 
@@ -419,8 +425,8 @@ def _build(app):
     first.pack_propagate(False)
     fr._ops = {}
     g = cell()
-    for op in ("smooth", "line", "level", "cut"):
-        b = fr._ops[op] = ttk.Button(g, text=RP.OPS[op], style="SmallAccent.TButton" if op == "smooth" else "Small.TButton",
+    for op in ("cut", "smooth", "line", "level"):
+        b = fr._ops[op] = ttk.Button(g, text=RP.OPS[op], style="SmallAccent.TButton" if op == "cut" else "Small.TButton",
                                     command=lambda o=op: apply(app, o))
         b.pack(side="left", padx=(0, T.px(3)))
         Tooltip(b, TIPS[op])
@@ -492,7 +498,7 @@ def show(app):
     s = _sel(app)
     n = s.get("n", 0)
     try:
-        fr._what.configure(text=s.get("what", EMPTY) if n else EMPTY)
+        fr._what.configure(text=(s.get("what", EMPTY) + ("" if getattr(getattr(app, "_eraser_tool", None), "done", False) else "　Enter = 拿掉")) if n else EMPTY)
         alt = getattr(getattr(app, "_eraser_tool", None), "alt", None)
         if n and alt:
             fr._alt.configure(text=alt[0])

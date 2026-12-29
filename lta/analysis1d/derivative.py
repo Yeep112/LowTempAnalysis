@@ -669,7 +669,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
         lines += ["", f"電壓跳過去的地方（{n_jump} 處）：線斷開；" + JUMP_NOTE]
         hint = JUMP_NOTE
     if smooth:
-        lines += ["", f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（會把很窄的峰壓低、變寬；參數「微分要不要平滑」可以改）"]
+        lines += ["", f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（一格就跳上去的照樣一格寬，和雜訊差不多高的窄峰會變矮；參數「微分要不要平滑」可以改）"]
         hint = f"粗線 = 平滑 {w_sm} 點的微分" + ("；" + hint if hint else "")
     acts = []
     if not by_v:                                        # 對 V 的那幾張要看正負兩邊的 MAR：不自動收

@@ -459,6 +459,7 @@ class IcFitter:
         size = lambda r: (r["RMSE"] ** 2 * n + 1e-4 * yy) / max(n - sum(k not in r["fixed"] for k in r["params"]), 1)      # noqa: E731
         near = [r for r in self.results.values() if r["curve"] == name and "Tc" in r["params"] and "Tc" not in r["fixed"]
                 and n >= sum(k not in r["fixed"] for k in r["params"]) and not r["label"].startswith("Shared")]
+        near = [r for r in near if not np.isfinite(c["Tc_hi"]) or r["params"]["Tc"] <= 1.01 * c["Tc_hi"]] or near       # v2.204.0：高過實際歸零溫度的不算「說得過去」
         best = min((size(r) for r in near), default=0.0)
         seen = [float(r["params"]["Tc"]) for r in near if size(r) <= self.SPREAD * best] or [tc]
         fit, off = res["errors"].get("Tc", np.nan), 0.0

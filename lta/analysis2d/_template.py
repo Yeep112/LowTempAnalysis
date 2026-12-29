@@ -16,7 +16,7 @@
 共用工具（from ._common import ...）：
   map_with_cut(fig, X, Y, Z, (xl, yl, zl), cmap, vlim)  色圖 + 點擊切線，回傳 on_click
   add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel)         單純色圖（含滑鼠讀值）
-  color_limits(Z, "自動 (1–99%)")                       色階範圍
+  color_limits(Z, RANGES[0])                       色階範圍
   derivative_view(v)                                    沿快軸微分
   find_B0 / switching_current                           切換電流相關
 

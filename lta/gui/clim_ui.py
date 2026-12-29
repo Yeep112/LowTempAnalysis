@@ -12,9 +12,10 @@ import tkinter as tk
 from tkinter import ttk
 
 import numpy as np
+from matplotlib.colors import Normalize, PowerNorm
 
 from . import theme as T
-from .widgets import ScrollFrame, Tooltip, fit_scroll_dialog
+from .widgets import Flow, ScrollFrame, Tooltip, fit_scroll_dialog
 
 
 def color_meshes(fig):
@@ -27,17 +28,69 @@ def color_meshes(fig):
     return out
 
 
+def two_sided(mesh, lo, hi):
+    """兩頭不同顏色、中間是 0 的（V 對 I、磁場、差值用的紅藍）：gamma 要從 0 往兩邊算。"""
+    from .paperfig import _TWO_SIDED
+    return mesh.get_cmap().name in _TWO_SIDED and lo < 0 < hi and min(-lo, hi) >= 0.2 * max(-lo, hi)
+
+
 def apply_norm(mesh, lo, hi, gamma):
     """把色階套到一張色圖（gamma ≠ 1 用 PowerNorm）；色條會跟著更新。"""
-    from matplotlib.colors import Normalize, PowerNorm
     lo, hi = float(lo), float(hi)
     if not (math.isfinite(lo) and math.isfinite(hi)) or hi <= lo:
         return
     g = float(gamma or 1.0)
     if abs(g - 1.0) < 1e-3:
         mesh.set_norm(Normalize(vmin=lo, vmax=hi))
+    elif two_sided(mesh, lo, hi):
+        mesh.set_norm(SignedPower(g, lo, hi))
     else:
         mesh.set_norm(PowerNorm(gamma=g, vmin=lo, vmax=hi))
+
+
+class SignedPower(Normalize):
+    """有正有負的（中間白色 = 0）也能放大弱的：0 留在原來的顏色，正、負兩邊各自是 |值| 的 gamma 次方。"""
+
+    def __init__(self, gamma, vmin=None, vmax=None, clip=False):
+        super().__init__(vmin, vmax, clip)
+        self.gamma = float(gamma)
+
+    def _f(self, v):
+        return np.sign(v) * np.ma.abs(v) ** self.gamma
+
+    def __call__(self, value, clip=None):
+        value, one = self.process_value(value)
+        self.autoscale_None(value)
+        a, b = self._f(float(self.vmin)), self._f(float(self.vmax))
+        out = np.ma.array((self._f(value) - a) / (b - a), mask=np.ma.getmask(value))
+        return out[0] if one else out
+
+    def inverse(self, value):
+        a, b = self._f(float(self.vmin)), self._f(float(self.vmax))
+        v = np.ma.asarray(value, float) * (b - a) + a
+        return np.sign(v) * np.ma.abs(v) ** (1.0 / self.gamma)
+
+
+WEAK = 0.5            # 「看弱的結構」：顏色照數值的平方根（實測：比背景高 6 Ω、最亮 100 多 Ω 的圖，兩者的顏色差從 8 % 變 19 %）
+
+
+def weak_helps(mesh):
+    """放大弱的有沒有用：大部分的值已經在顏色的中間，拉大下面那一段反而把它們擠在一起（平方根在 1/4 以下才是放大）。"""
+    lo, hi = (float(v) for v in mesh.get_clim())
+    v = float(np.median(finite_values(mesh))) if finite_values(mesh).size else lo
+    t = abs(v) / max(-lo, hi) if two_sided(mesh, lo, hi) else (v - lo) / ((hi - lo) or 1.0)
+    return t < 0.25
+
+
+def show_weak(mesh):
+    """弱的結構放大：顏色多留給小的值，上下限不變。已經是 log、自己調過的不動。"""
+    if type(mesh.norm) is not Normalize:
+        return False
+    lo, hi = (float(v) for v in mesh.get_clim())
+    if not (math.isfinite(lo) and math.isfinite(hi)) or hi <= lo:
+        return False
+    apply_norm(mesh, lo, hi, WEAK)
+    return True
 
 
 def finite_values(mesh, limit=400_000):
@@ -116,13 +169,16 @@ class ClimDialog:
         Tooltip(sc, "gamma < 1：放大暗部（弱訊號看得見，不用改成 log）；gamma > 1：壓低背景、突顯最強的訊號")
         self.glab = tk.Label(grow, text="1.00", bg=T.CARD, fg=T.TEXT, width=5)
         self.glab.pack(side="left")
-        for text, cmd, tip in (("自動（回到參數設定）", self.auto, "清掉這裡的調整，回到參數區的「色階範圍」"),
+        fl = Flow(btns, T.CARD, gap=T.px(4), pady=T.px(2))
+        fl.pack(fill="x")
+        for text, cmd, tip in (("看弱的結構", self.app.toggle_weak, "顏色多留給小的值，弱的線、暗的地方比較看得出來；數值、上下限不變，再按一次回來"),
+                               ("自動（回到參數設定）", self.auto, "清掉這裡的調整，回到參數區的「色階範圍」"),
                                ("1–99%", lambda: self.percent(1, 99), "上下限 = 第 1 與第 99 百分位（去掉尖峰）"),
                                ("全部", lambda: self.percent(0, 100), "上下限 = 最小值與最大值"),
                                ("對稱 ±", self.symmetric, "以 0 為中心（有正負號的微分、閘極微分好用）"),
                                ("γ = 1", self.reset_gamma, "gamma 回到 1（線性）")):
-            b = ttk.Button(btns, text=text, style="Small.TButton", command=cmd)
-            b.pack(side="left", padx=(0, 4))
+            b = ttk.Button(fl.group(), text=text, style="Small.TButton", width=0, command=cmd)
+            b.pack(side="left")
             Tooltip(b, tip)
         self.meshes, self.k, self.vals = [], 0, None
         self.lo = self.hi = None
@@ -224,9 +280,11 @@ class ClimDialog:
             cv.create_rectangle(x, h - 4 - v / top * (h - 14), x + bw, h - 4, fill=T.MUTED if T.DARK else "#64748b", outline="")
         # 色階轉換曲線（gamma）
         pts = []
+        norm = SignedPower(self.gamma, self.lo, self.hi) if two_sided(self.meshes[self.k], self.lo, self.hi) else PowerNorm(self.gamma, self.lo, self.hi)
         for j in range(41):
             t = j / 40
-            pts += [a + t * (b - a), h - 4 - (t ** self.gamma) * (h - 14)]
+            c = float(norm(self.lo + t * (self.hi - self.lo)))
+            pts += [a + t * (b - a), h - 4 - c * (h - 14)]
         cv.create_line(*pts, fill="#94a3b8", width=2, smooth=True)
         for x in (a, b):
             cv.create_line(x, 0, x, h, fill=T.ACCENTS["2D"]["main"], width=3)
@@ -315,6 +373,7 @@ class ClimDialog:
         self._load_range()
 
     def reset_gamma(self):
+        self.app.set_weak(False)
         self.gvar.set(0.0)
         self._gamma_moved(final=True)
 
@@ -329,6 +388,7 @@ class ClimDialog:
 
     def auto(self):
         self.app.set_clim_override(self.k, None)
+        self.app.set_weak(False)
         self.app.after_clim_reset()
 
     # ------------------------------------------------------------------ 套用
@@ -348,6 +408,7 @@ class ClimDialog:
         apply_norm(m, self.lo, self.hi, self.gamma)
         self.app.canvas.draw_idle()
         if final:
+            self.app.set_weak(False)                          # 自己調的比較準：不再另外放大
             self.app.set_clim_override(self.k, (self.lo, self.hi, self.gamma))
             txt = str(self.info.cget("text") or "")
             self.info.configure(text=txt.replace("目前用參數區的色階範圍", "目前用這裡的設定"))

@@ -47,7 +47,7 @@ def main():
     line = N.say(changed, len(set(old) & set(new)), against)
     print(line)
     for name, q, a, b, far in changed[:60]:
-        print(f"  {name}　{q}：{a} → {b}（{100 * far:.2g} %）")
+        print(f"  {name}　{q}：{a} → {b}（{100 * far:{'.0f' if far >= 0.1 else '.2g'}} %）")
     gone = sorted(set(old) - set(new))
     if gone:
         print("  這版沒有的情況：" + "、".join(gone[:12]))

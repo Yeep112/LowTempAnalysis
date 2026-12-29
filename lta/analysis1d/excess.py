@@ -115,26 +115,28 @@ def excess_current(fig, items, p):
         icp, icn = ic_of(I, V, float(p["ic_v"]) * 1e-6)
         Ic = float(np.nanmean([icp, icn])) if np.isfinite([icp, icn]).any() else float("nan")
         ratio = PH.E * Iexc * RN / delta
-        Z, D = PH.z_from_excess(ratio, sns)
+        most = PH.excess_ratio(0, sns)                      # 完全透明（Z = 0）時的上限：超過就不是這個模型能解釋的（v2.175.0）
+        over = ratio > 1.05 * most
+        Z, D = (float("nan"), float("nan")) if over else PH.z_from_excess(ratio, sns)      # v2.204.0：超過上限不給 Z、D（以前還是寫 D = 1.00）
+        sI, uI = si_scale([abs(v) for v in (Iexc, Ic) if np.isfinite(v)], "A")              # v2.204.0：以前一律 nA，0.6 mA 寫成 6.07×10⁵ nA
         icrn = Ic * RN
         ab = np.pi * delta / (2 * PH.E)
         used = [f for f in (ex["fit_p"], ex["fit_n"]) if f]
         rep = FR.make("過剩電流（高偏壓直線）", [
-            FR.par("R_N", RN, ex["dRN"], "Ω"), FR.par("I_exc", Iexc * 1e9, ex["dIexc"] * 1e9, "nA")],
+            FR.par("R_N", RN, ex["dRN"], "Ω"), FR.par("I_exc", Iexc / sI, ex["dIexc"] / sI, uI)],
             y=np.concatenate([f["y"] for f in used]), pred=np.concatenate([f["y"] - f["resid"] for f in used]),
             k=2 * len(used), rmse_unit="μV", rmse_scale=1e-6, run=it.run_id, label=it.label)
         fits.append(rep)
         lines.append(FR.line(rep))
-        lines.append(f"　　eI_excR_N/Δ = {ratio:.3g} → Z = {Z:.3g}、透明度 D = {D:.2f}　"
-                     f"I_c = {Ic * 1e9:.4g} nA　I_cR_N = {icrn * 1e6:.4g} μV（{icrn / ab:.2f} × πΔ/2e）")
-        rows.append([it.run_id, it.T, RN, Iexc, ratio, Z, D, Ic, icrn])
+        lines.append(f"　　eI_excR_N/Δ = {ratio:.3g} → " + (f"超過理論上限 {most:.3g}，算不出透明度　" if over else f"Z = {Z:.3g}、透明度 D = {D:.2f}　") +
+                     f"I_c = {Ic / sI:.4g} {uI}　I_cR_N = {icrn * 1e6:.4g} μV（{icrn / ab:.2f} × πΔ/2e）")
+        rows.append([it.run_id, it.T, RN, Iexc, ratio, None if over else Z, None if over else D, Ic, icrn])
         if it.T is not None:
             ts.append((it.T, Iexc, Ic, it.color))
         if not cards:
-            cards = [("I_exc", PH.fmt_pm(Iexc * 1e9, ex["dIexc"] * 1e9, "nA")), ("R_N", PH.fmt_pm(RN, ex["dRN"], "Ω")), ("I_cR_N", f"{icrn * 1e6:.4g} μV"),
-                     ("eI_excR_N/Δ", f"{ratio:.3g}"), ("Z", f"{Z:.3g}"), ("透明度 D", f"{D:.2f}")]
-            most = PH.excess_ratio(0, sns)                  # 完全透明（Z = 0）時的上限：超過就不是這個模型能解釋的（v2.175.0）
-            if ratio > 1.05 * most:
+            cards = [("I_exc", PH.fmt_pm(Iexc / sI, ex["dIexc"] / sI, uI)), ("R_N", PH.fmt_pm(RN, ex["dRN"], "Ω")), ("I_cR_N", f"{icrn * 1e6:.4g} μV"),
+                     ("eI_excR_N/Δ", f"{ratio:.3g}")] + ([] if over else [("Z", f"{Z:.3g}"), ("透明度 D", f"{D:.2f}")])
+            if over:
                 doubt = {k: f"eI_excR_N/Δ = {ratio:.3g} 超過理論上限 {most:.3g}：高偏壓那一段還不是正常態（發熱、後面還有台階），或 Δ 填小了" for k in ("I_exc", "eI_excR_N/Δ", "Z", "透明度 D")}
     if cards and not doubt:                                 # 第一筆（結果卡寫的那一筆）
         first = next(it for it, _I, _V in data if it.run_id == rows[0][0])

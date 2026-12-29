@@ -22,7 +22,7 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis
 from ._common import load_view, to_float
-from ..analysis1d._common import dot
+from ..analysis1d._common import crossed, dot
 from ..core import fridgelog as FL, measurement as M
 from . import _jumps as J
 from . import _average as AV
@@ -792,7 +792,7 @@ def diode(fig, items, p):
                 for k in ("v", "d"):
                     off, raw = m["off_" + k], sign * m["raw_" + k] / fs
                     if off:
-                        ax.plot(m["B"][off] / ss, raw[off], "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
+                        crossed(ax, m["B"][off] / ss, raw[off])
                     pts += [(float(m["B"][j] / ss), float(raw[j]), T.point_id(int(m["run_at"][j]) if "run_at" in m else m["run"], sign, m["row"][j], k), ax, j in m["moved_" + k], ln, name)
                             for j in (np.flatnonzero(np.isfinite(raw)) if m is q else off) if np.isfinite(raw[j]) and (kind[j] == k or j in off)]
     for lo_, hi_ in sorted({tuple(round(x, 9) for x in q["part"]) for g in pairs for q in g if "part" in q})[:3] if not many else []:      # 接起來的地方標出來
@@ -1055,4 +1055,4 @@ def diode(fig, items, p):
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export, hide_aux=(() if len(ok) > 1 else ("jde_norm",)) + (() if heat else ("jde_T", "jde_jT")) + (() if fours else ("jde_strict",)),
                   pick=dict(ax=ax, axes=[ax, axw, axd] + ([axe] if more else []), move_axes=[ax], names=call, key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=T.fix_actions([q for g in pairs for q in g], odd_ids) + [("把重掃的平均起來" if again else "加上重掃的並平均", T.stay(T.add_same))] + ([("移了的對齊再平均", T.stay(AV.align_now))] if AV.moved_only(meant) else []) + [("看描得對不對", lambda app: app.features.select(T.NAME))] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)]),
-                  hint="刪掉一點：在任何一張圖上點一下（紅 ×，再點放回）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以在上面那張圖上下拖到對的位置")
+                  hint="刪掉一點：在任何一張圖上點一下（Ctrl+Z 復原）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以在上面那張圖上下拖到對的位置")

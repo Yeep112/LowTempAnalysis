@@ -166,6 +166,25 @@ def save_as(app, paths, spec, paper=None):
     return how
 
 
+def slide_now(app, spec, key, path, keep):
+    """簡報籃的一頁照同一組論文圖樣式換成現在的圖：存成 path，圖上的線交給 keep → 那一項的標題和資料。
+    key：那一頁原本是哪一張圖（key_of）。換成另一張圖時，只屬於原本那張的（軸的名稱和範圍、每條線）不能帶過去；放大看的範圍照現在的畫面。"""
+    from . import basket_ui as BK
+    from ..core import htmlfig as HF
+    mine = spec if key == key_of(app) else _load_figs().get(key_of(app))
+    spec = PF.spec_of({**PF.style_only(PF.spec_of(spec)), **{k: v for k, v in (mine if isinstance(mine, dict) else {}).items() if k in PF.FIGURE and k != "view"}})
+    paper = redraw(app, spec["keep"])
+    paper.apply(spec)
+    paper.save(path, BK.dpi_for(paper.size_cm()[0]))
+    data = None
+    try:
+        with PF.paper_rc(paper.spec):
+            data = keep(HF.figure_spec(paper.fig))
+    except Exception:                                       # 讀不出來：HTML 裡只有圖片
+        _swallowed()
+    return dict(title=app.current[app.category].title(app.probe), named=True, data=data, paper=json.loads(json.dumps(spec)), paper_key=key_of(app))
+
+
 def spec_for(app, files):
     """這幾個檔是論文圖存的 → 當時的設定（寫進結果檔）；不是 → None。"""
     got = getattr(app, "_paper_saved", None) or {}
@@ -1114,7 +1133,8 @@ class PaperWindow(Editor):
         def read():
             with PF.paper_rc(self.paper.spec):
                 return HF.figure_spec(self.paper.fig)
-        return dict(title=self.app.current[self.app.category].title(self.app.probe), write=self.paper.save, width_cm=self.paper.size_cm()[0], read=read)
+        return dict(title=self.app.current[self.app.category].title(self.app.probe), write=self.paper.save, width_cm=self.paper.size_cm()[0], read=read,
+                    paper=(json.loads(json.dumps(self.spec)), key_of(self.app)))
 
     def copy_words(self):
         """圖說的草稿放進剪貼簿。"""

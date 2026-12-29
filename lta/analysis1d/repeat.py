@@ -21,7 +21,7 @@ from ..core.fridgelog import ABOVE, above_of
 from ..core import repeat as R
 from ..core.registry import P, Result, analysis, sharp
 from ..core.runfilter import run_span
-from ._common import empty_page
+from ._common import crossed, empty_page
 from .mirror import halves, is_odd
 
 NAME = "重複量 I⁺、I⁻（I⁺ + I⁻ 是不是 0）"
@@ -241,7 +241,7 @@ def _cautions(bs, names, reads, fs, unit):
         out.append(f"找不到跳起來的地方，沒有算：run {'、'.join(map(str, lost[:8]))}{'…' if len(lost) > 8 else ''}")
     n = sum(r["off"] for r in reads)
     if n:
-        out.append(f"排除 {n} 次（紅 ×，再點一下放回）")
+        out.append(f"排除 {n} 次（Ctrl+Z 復原）")
     return out
 
 
@@ -301,7 +301,7 @@ def repeat(fig, items, p):
         ax.plot([r["at"] for r in mine], [s * r["ic"] / fs for r in mine], "o" if s > 0 else "s", ms=4.5, color=col[s], ls="none", label="I⁺" if s > 0 else "I⁻")
         off = [r for r in ok if r["side"] == s and r["off"]]
         if off:
-            ax.plot([r["at"] for r in off], [s * r["ic"] / fs for r in off], "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
+            crossed(ax, [r["at"] for r in off], [s * r["ic"] / fs for r in off])
         pts += [(float(r["at"]), float(s * r["ic"] / fs), T.point_id(r["run"], s, r["leg"], "v"), ax, r["moved"]) for r in mine + off]
         ax.set_ylabel(("I⁺" if s > 0 else "I⁻") + (f" ({unit})" if unit else ""))
     edge = lambda b: (min(r["at"] for r in b["plus"] + b["minus"]) - 0.45, max(r["at"] for r in b["plus"] + b["minus"]) + 0.45)      # noqa: E731
@@ -390,7 +390,7 @@ def repeat(fig, items, p):
                   export={"repeat": (["set", "run_plus", "run_minus", f"I+ ({u})", f"I- ({u})", f"I+ + I- ({u})"], rows),
                           "repeat_mean": (["set", "B in name (T)", "cooldown", "pairs", f"I+ ({u})", "err", f"I- ({u})", "err", f"I+ + I- ({u})", "err", "95% half width", "not zero"], mean)},
                   pick=dict(ax=a1, axes=[a1, a2], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs), moved=lambda pid: ("fix", pid)) if pts else None,
-                  hint="找錯的那一次：在上面兩張圖上下拖到對的位置、點一下 = 排除（紅 ×）")
+                  hint="找錯的那一次：在上面兩張圖上下拖到對的位置、點一下 = 排除（Ctrl+Z 復原）")
 
 
 def offer(app, text):

@@ -129,7 +129,7 @@ def _cd(fig, items, p, twin):
             lines.append(f"run {noisy[0]} 的微分雜訊比數值還大：想看趨勢可以在參數「微分要不要平滑」選「原始的 + 平滑的」"
                          "（原始的還在），或「微分方法」選 Savitzky-Golay、用 lock-in 量的 dV/dI")
         if smooth:
-            lines.append(f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（會把很窄的峰壓低、變寬）"
+            lines.append(f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（一格就跳上去的照樣一格寬，和雜訊差不多高的窄峰會變矮）"
                          + ("；原始的微分沒畫（「只畫平滑的」）" if hidden_raw else "；細線 = 原始的微分"))
         hint = ("細線 = 微分（左邊的 Y 軸，原始的、整條都畫）、粗線 = 原始曲線（右邊的 Y 軸，畫在上面）；軸的字和線同色"
                 if not smooth else f"微分：細線 = 原始的、粗線 = 平滑 {w_sm} 點；右邊的 Y 軸 = 原始曲線")

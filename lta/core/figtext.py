@@ -31,7 +31,7 @@ WORDS = {
     "從正磁場過來": "coming from positive field", "從負磁場過來": "coming from negative field",
     # 描線、Ic
     "照 dV/dI 的峰": "from dV/dI peak", "照原始的 V": "from raw V", "原本的 0": "original 0", "外側停住的值": "outer plateau", "電壓門檻": "voltage threshold",
-    "斜率變化最大": "largest slope change", "扣掉熱擾動": "thermal rounding removed", "疊圖：": "overlay: ", "包絡": "envelope", "邊界不明顯": "unclear edge", "邊界": "edge", "（描錯的點：上下拖 = 移動、點一下 = 排除）": "", "轉折點": "kink",
+    "描出隨磁場變的那條": "traced edge that moves with field", "描邊": "edge tracing", "斜率變化最大": "largest slope change", "扣掉熱擾動": "thermal rounding removed", "疊圖：": "overlay: ", "包絡": "envelope", "邊界不明顯": "unclear edge", "邊界": "edge", "（描錯的點：上下拖 = 移動、點一下 = 排除）": "", "轉折點": "kink",
     "擷取出來的 Ic(B)（空心 = 邊界不明顯）": "extracted Ic(B) (open = unclear edge)", "接面（剛離開零電壓）": "junction (onset of voltage)", "bulk（不隨磁場動）": "bulk (field independent)",
     "接面最大": "junction maximum", "接面（|x| ≤ W/2）": "junction (|x| ≤ W/2)", "要讀的磁場": "fields read out", "固定磁場的 IV：▲ 往上走到、▼ 往下走到": "IV at fixed field: ▲ reached going up, ▼ going down",
     "；空心 I < 0": "; open: I < 0", "；紅圈 = 和描線對不上": "; red circle = off the trace",

@@ -78,7 +78,7 @@ def _label(fmt, it):
     return lab or (f"#{it.run_id} {gate}".strip() if gate else str(it.label))
 
 
-def _item_ic(it, p, why=None, alt=None, high=None, heat=None):
+def _item_ic(it, p, why=None, alt=None, high=None, heat=None, note=None):
     """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。why（list）：門檻法判斷不了這筆時加上原因（背景電阻…）。
     alt（list）：比較模式時加上另一種（有扣 ↔ 沒扣背景）的 (Ic+, |Ic−|)。"""
     if p.get("ic_method") == EDGE_M:                                  # 描邊：和「描出 Ic 邊界」同一套
@@ -89,11 +89,16 @@ def _item_ic(it, p, why=None, alt=None, high=None, heat=None):
             alt.append(None)
         return ex["S"] * v.s_scale + v.origin, ex["p"], np.abs(ex["n"]), v.m.slow
     if p.get("ic_method") == IC_TRACE_M:                              # v2.167.0：和「描出隨磁場變的 Ic」同一套
-        from .ic_trace import map_ic
-        m = it.map2d()
-        if alt is not None:
-            alt.append(None)
-        return (np.nanmedian(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values, *map_ic(sharp(it).map2d(), p, it.run_id), m.slow)
+        from .switch_compare import traced
+        got, said = traced(it, p)
+        if got is not None:
+            m = it.map2d()
+            if alt is not None:
+                alt.append(None)
+            return (np.nanmedian(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values, *got, m.slow)
+        if note is not None:
+            note.append(f"⚠ run {it.run_id}：{said}")
+        p = dict(p, ic_method=IC_METHODS[0])
     m = sharp(it).map2d()                                             # 開了平滑也用沒平滑的找（v2.175.0）
     if m.mode != "current_bias":
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，不能找切換電流")
@@ -233,7 +238,7 @@ def _warm(items, p, progress):
                "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
                "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION,
                "order": STACK_SECTION, "order_desc": STACK_SECTION}, [
-    *ic_find_params(IC_METHODS[1], tip_bg="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
+    *ic_find_params(IC_TRACE_M, tip_bg="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     *_edge_params(),
     P("what", "畫什麼", WHATS[0], WHATS,
       tip="振盪：每筆減掉自己的平滑包絡（寬度在「▪ 描邊」的包絡寬度），只看干涉的起伏；Ic ÷ 包絡：大小不同的也能比形狀"),
@@ -292,7 +297,12 @@ def ic_overlay(fig, items, p):
     compare = bool(p.get("bg_compare")) and thrm and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
     data, notes, whys, alts, highs, heats = [], [], [], ([] if compare else None), [], []
     for it in items:
-        S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts, highs, heats)
+        S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts, highs, heats, notes)
+        if method != IC_TRACE_M and method != EDGE_M:
+            from .switch_compare import strays
+            t_ = strays(sharp(it).map2d(), (Icp, Icn))
+            if t_:
+                notes.append(f"run {it.run_id}：{t_}")
         if ax_s.unit != m0.slow.unit:
             notes.append(f"run {it.run_id} 慢軸單位是 {ax_s.unit}，和第一筆（{m0.slow.unit}）不同，照數字直接畫")
         x = S / ps

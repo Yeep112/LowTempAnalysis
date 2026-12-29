@@ -16,6 +16,7 @@ from ..core import bulkline as BL
 from ..core import measurement as M
 from ..core import ridge as RD
 from ..core.registry import P, Result, analysis, sharp
+from ..analysis1d._common import crossed
 from ._common import CMAPS, _cached, _fingerprint, add_map, fmt_current, load_view, near_T
 from . import ic_trace as T
 
@@ -229,7 +230,7 @@ def _main(ax, parts, names, cols, by_field, ss, fs, p, norm):
         for kind in ("v", "d"):
             for j in q["off_" + kind]:
                 if q["kind"][j] == kind or not np.isfinite(q["jc"][j]):
-                    ax.plot([x[j]], [q["raw_" + kind][j] / fs], "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
+                    crossed(ax, [x[j]], [q["raw_" + kind][j] / fs])
             for j in np.flatnonzero(np.isfinite(q["raw_" + kind])):
                 if q["kind"][j] == kind or j in q["off_" + kind]:
                     pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), T.point_id(q["runs"][j], q["side"], q["ids"][j], kind), ax, j in q["moved_" + kind]))
@@ -413,7 +414,7 @@ def _draw(fig, parts, names, p, ss, fs, unit, slab, single):
     doubt = {k: "有幾個磁場 bulk 先轉變，接面在它上面多少看不出來：這是「至少」" for k in ("接面最大", "接面 ÷ bulk", "交叉溫度")} if unsure else {}
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, export=_tables(parts, names, rows), advice=_advice(parts, rows, cross),
                   pick=dict(ax=ax, axes=[ax], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, yv * fs), moved=lambda pid: ("fix", pid)) if pts else None,
-                  hint="接面描錯的點：上下拖到對的位置、點一下 = 刪掉（紅 ×，再點放回）、斜著拖 = 框一段。描到別條線：參數區「只在這段 |I| 找」")
+                  hint="接面描錯的點：上下拖到對的位置、點一下 = 刪掉（Ctrl+Z 復原）、斜著拖 = 框一段。描到別條線：參數區「只在這段 |I| 找」")
 
 
 def _own():

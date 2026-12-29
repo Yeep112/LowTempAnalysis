@@ -575,7 +575,7 @@ def action_map(app):
             "snapshot": lambda: app.show_snapshot([int(i) for i in app.tree.selection()][:2]), "focus": app.toggle_focus,
             "rail": app.toggle_left_rail, "text": app.toggle_text,
             "pipeline": app.open_pipeline, "ai": app.open_ai,
-            "notes": app.open_notes, "clim": app.open_clim,
+            "notes": app.open_notes, "clim": app.open_clim, "weak": app.toggle_weak,
             "cuts": lambda: app._cuts_ui().cut_menu(app, app._icon_anchor("cut")),
             "stars": lambda: (app.only_star_var.set(True), app._on_mark_filter()),
             "fill_series": app.focus_fill_series,

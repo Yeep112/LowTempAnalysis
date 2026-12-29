@@ -366,7 +366,7 @@ STEPS = {
     "smooth": ("平滑", [("window", "視窗（點）", "11", None, "奇數；越大越平滑。「留住跳變」時，跳變、窄的峰不會變寬"),
                       ("method", "方法", SMOOTH_HOW[0], SMOOTH_HOW,
                        "留住跳變 = 雜訊抹掉，往上跳的那一步照樣一格寬；Savitzky–Golay = 整條都抹（notebook 的做法，微分後的亮線會變寬、變淡）")],
-               "留住跳變：先找出往上跳的地方，兩邊各自平滑，不跨過去；窄的峰自己用小的視窗。移動平均最簡單；中位數可以去掉單點尖峰"),
+               "留住跳變：先找出往上跳的地方，兩邊各自平滑，不跨過去；窄的峰自己用小的視窗；量電壓的資料，單點的尖刺（跳出去下一點就回來）順便拿掉。移動平均最簡單；中位數可以去掉單點尖峰"),
     "bg": ("背景相減", [("method", "背景", BG_METHODS[0], BG_METHODS, "多項式擬合；或很寬的平滑當背景（看振盪、小台階）"),
                      ("order", "多項式次數", "1", ("0", "1", "2", "3", "5", "7", "10"),
                       "0 = 減平均、1 = 減直線…；閘極掃描看振盪常用 10（太高會把想看的結構也扣掉）"),
@@ -559,6 +559,23 @@ def _odd(v, default=0):
     return n if n % 2 else n + 1
 
 
+def meter_reading(y_axis):
+    """電表直接量到的電壓、電流（不是 lock-in、也還沒有微分過）。"""
+    return y_axis.unit in ("V", "A") and not getattr(y_axis, "d_order", 0) and not is_lockin(y_axis.name)
+
+
+def with_spikes(steps, y_axis):
+    """「平滑（留住跳變）」要不要順便拿掉單點的尖刺（v2.204.0，建議 7）：量到的是電壓、電流，而且還沒有微分的才拿；
+    lock-in 的 dV/dI 一格寬的峰可能就是 Ic，不碰。"""
+    if not meter_reading(y_axis):
+        return steps
+    out, raw = [], True
+    for st in steps:
+        out.append(dict(st, _spikes=True) if raw and _is_keep(st) else st)
+        raw = raw and st["key"] not in ("deriv", "abs", "log", "norm", "ref")
+    return out
+
+
 def smooth_note(steps, what, drawn):
     """找 Ic、轉折用的是沒有平滑的資料（registry.Item.sharp）：文字結果要寫的那一行；沒開平滑 → ""。整條抹的那幾種會讓 Ic 變小，寫少多少。"""
     on = [st for st in steps or [] if st.get("key") == "smooth"]
@@ -578,13 +595,13 @@ def fresh(pipe):
     return pipe
 
 
-def _smooth(y, w, method):
+def _smooth(y, w, method, spikes=False):
     n = y.size
     if w < 3 or n < 5:
         return y
     if method.startswith("留住"):
         from .edgesmooth import keep_edges
-        return keep_edges(y, w)
+        return keep_edges(y, w, spikes)
     w = min(w, n if n % 2 else n - 1)
     if w < 3:
         return y
@@ -614,6 +631,24 @@ def _deriv(x, y, w):
         out = dy / dx
     out[~np.isfinite(out)] = np.nan
     return out
+
+
+def _slopes(x, y, w=0):
+    """微分 → (x, dy/dx)。v2.204.0（建議 5）：沒有平滑 = 相鄰兩點的斜率，放在兩點中間（少一點），和「色圖（微分）」「微分 dV/dI」一樣：
+    一格就跳上去的地方還是一格寬。以前用前後兩點（np.gradient）：亮線變成兩格寬、只剩一半高。中間有拿掉的點 → 用兩邊留著的點算，空的地方照樣空。"""
+    ok = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
+    if w >= 3 and ok.size > w:
+        out = np.full_like(y, np.nan)
+        out[ok] = _deriv(x[ok], y[ok], w)
+        return x, out
+    if x.size < 2 or ok.size < 3:
+        return x, np.full_like(y, np.nan)
+    xm, out = 0.5 * (x[:-1] + x[1:]), np.full(x.size - 1, np.nan)
+    a, b = ok[:-1], ok[1:]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        d = (y[b] - y[a]) / (x[b] - x[a])
+    xm[a], out[a] = 0.5 * (x[a] + x[b]), np.where(np.isfinite(d), d, np.nan)
+    return xm, out
 
 
 def _value_at(x, y, how):
@@ -754,7 +789,7 @@ def run_1d(x, y, steps, x_scale=1.0):
             ok = np.isfinite(y)
             if ok.sum() >= 5:
                 y = y.copy()
-                y[ok] = _smooth(y[ok], _odd(st.get("window"), 11), str(st.get("method", "")))
+                y[ok] = _smooth(y[ok], _odd(st.get("window"), 11), str(st.get("method", "")), bool(st.get("_spikes")))
         elif k == "bg":
             lo, hi = _f(st.get("lo"), None), _f(st.get("hi"), None)
             y = _bg(x, y, int(_f(st.get("order"), 1)), str(st.get("region", "全部")), str(st.get("method", "")),
@@ -762,11 +797,7 @@ def run_1d(x, y, steps, x_scale=1.0):
         elif k == "linearize":
             y = _linearize(x, y, st.get("edges", ""), st.get("width", "500"))
         elif k == "deriv":
-            ok = np.isfinite(x) & np.isfinite(y)
-            out = np.full_like(y, np.nan)
-            if ok.sum() >= 3:
-                out[ok] = _deriv(x[ok], y[ok], _odd(st.get("smooth"), 0))
-            y = out
+            x, y = _slopes(x, y, _odd(st.get("smooth"), 0))
         elif k == "abs":
             y = np.abs(y)
         elif k == "log":
@@ -880,7 +911,7 @@ def apply_curve(curve, steps, run_name="", amp=None, auto=None):
     if not steps:
         return curve
     xs, ux = M.si_scale(curve.x.values, curve.x.unit)
-    steps = _resolve_refs_1d(steps, curve.y.name, xs)
+    steps = _resolve_refs_1d(with_spikes(steps, curve.y), curve.y.name, xs)
     x, y = run_1d(curve.x.values, curve.y.values, steps, x_scale=xs)
     ya = axis_after(curve.y, curve.x, steps, y)
     return replace(curve, x=replace(curve.x, values=x), y=ya)
@@ -947,7 +978,7 @@ def _rows_all(F, Z, S, steps, xs, channel=None):
         if st is not None:
             if _is_keep(st):                        # 「留住跳變」：整張一起算比一條一條快（v2.203.0）
                 from .edgesmooth import keep_edges
-                Zo = keep_edges(Zo, _odd(st.get("window"), 11))
+                Zo = keep_edges(Zo, _odd(st.get("window"), 11), bool(st.get("_spikes")))
             elif _is_ref(st):
                 if channel is not None:              # （參考那一張自己做前面的步驟時 channel=None：裡面的「參考」不再往下找）
                     Zo = _ref_map(Fo, Zo, So, st, channel, list(done), xs)
@@ -969,6 +1000,6 @@ def apply_map(m, steps, run_name="", amp=None, auto=None):
     S = np.asarray(m.slow.values, float)
     xs, _u = M.si_scale(F, m.fast.unit)
     steps = [st for st in steps if not (_is_ref(st) and ref_run(st) is None)]       # 沒填 run 的「參考」不做
-    Fo, Zo, So = _rows_all(F, Z, S, steps, xs, channel=m.z.name)
+    Fo, Zo, So = _rows_all(F, Z, S, with_spikes(steps, m.z), xs, channel=m.z.name)
     za = axis_after(m.z, m.fast, steps, Zo)
     return replace(m, slow=replace(m.slow, values=So), fast=replace(m.fast, values=Fo), z=za)

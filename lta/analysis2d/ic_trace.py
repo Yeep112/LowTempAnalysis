@@ -20,6 +20,7 @@ from ..core.registry import Drag, P, Result, analysis, sharp
 from . import _average as AV
 from . import _jumps as J
 from . import _reading as RE
+from ..analysis1d._common import crossed
 from ._common import CMAPS, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, load_view, near_T, pre_order, see_both, to_float
 from .ic_edges import fix_value, set_fix, without
 
@@ -625,7 +626,7 @@ def trace_params(when=None, needs=""):
               "慢慢抬起來的，用抬起來那一小段往回推到零電壓，不會跟著雜訊跑", **kw(lambda p: p.get("tr_by") != BY[1], "「照什麼描」有原始的 V")),
         P("tr_k", "V 離開零電壓多少才算（× 雜訊）", 6.0, section=FIND,
           tip="連續三點都超過才算。雜訊大、太早就跳起來時調大（10）；想看更早抬起來的地方調小（4）", **kw(lambda p: p.get("tr_by") != BY[1], "「照什麼描」有原始的 V")),
-        P("tr_exclude", "排除的點（圖上點一下就會加進來）", "", section=FIX, tip="在色圖或上面的圖點一下描錯的點 = 排除（紅 ×），再點一下放回；斜著拖一個框一次排除一段", **kw()),
+        P("tr_exclude", "排除的點（圖上點一下就會加進來）", "", section=FIX, tip="在色圖或上面的圖點一下描錯的點 = 排除（不留記號，Ctrl+Z 復原）；斜著拖一個框一次排除一段", **kw()),
         P("tr_fix", "手動移過的點（圖上把點上下拖就會加進來）", "", section=FIX, tip="移過的點變成 ◆，再點一下用 ↑ ↓ 細調；右鍵恢復自動", **kw()),
     ]
 
@@ -719,10 +720,10 @@ def _ids(app):
 
 
 def drop(ids):
-    """一鍵：這幾點刪掉（紅 ×，Ctrl+Z 復原）。"""
+    """一鍵：這幾點刪掉（Ctrl+Z 復原）。"""
     def go(app):
         app.set_params({"tr_exclude": ", ".join(dict.fromkeys(_ids(app) + ids))},
-                       f"刪掉單獨突出的 {len(ids)} 點（紅 ×；點一下放回，或 Ctrl+Z 復原）")
+                       f"刪掉單獨突出的 {len(ids)} 點（Ctrl+Z 或「↺ 放回刪掉的點」復原）")
     return go
 
 
@@ -1303,7 +1304,7 @@ def ic_trace(fig, items, p):
                 at = q[kind] / fs
                 ax.errorbar(x, at, yerr=[np.maximum(at - mid + err, 0), np.maximum(mid + err - at, 0)], fmt="none", ecolor=col, elinewidth=0.9, capsize=2, alpha=0.7, label="_nolegend_", zorder=0.9)
         if q["off_" + kind]:
-            ax.plot(x[q["off_" + kind]], q["raw_" + kind][q["off_" + kind]] / fs, "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
+            crossed(ax, x[q["off_" + kind]], q["raw_" + kind][q["off_" + kind]] / fs)
         for j in q["moved_" + kind]:
             pid = point_id(q["run"], q["side"], q["row"][j], kind)
             mk, = ax.plot([x[j]], [y[j]], "D", ms=5, color=col, mec="white", mew=0.9, ls="none", zorder=9, gid="nohover")
@@ -1321,8 +1322,8 @@ def ic_trace(fig, items, p):
                 if not many:
                     ax.plot(m["B"] / ss, m[kind] / fs, "-", color=col, lw=0.6, alpha=0.4, gid="nohover", label="_nolegend_")
                 off = m["off_" + kind]
-                if off:                                                        # 刪掉的：紅 ×，點一下放回
-                    ax.plot(m["B"][off] / ss, m["raw_" + kind][off] / fs, "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
+                if off:
+                    crossed(ax, m["B"][off] / ss, m["raw_" + kind][off] / fs)
                     pts.extend((float(m["B"][j] / ss), float(m["raw_" + kind][j] / fs), point_id(m["run"], m["side"], m["row"][j], kind), ax, False, ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]) for j in off)
         for j in np.flatnonzero(np.isfinite(q["raw_" + kind]) & (True if skip is None else ~skip)):
             pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], kind), ax, j in q["moved_" + kind], ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]))
@@ -1516,7 +1517,7 @@ def ic_trace(fig, items, p):
                   actions=fix_actions(parts, odd_ids) + ([("把重掃的平均起來", stay(add_same))] if again else []) + ([("移了的對齊再平均", stay(AV.align_now))] if AV.moved_only(meant) else []) + ([("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
                   [("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("和重掃的比跳點", add_rescans), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)]) + ([] if again else [("加上重掃的並平均", stay(add_same))]),
                   hide_aux=(() if xlab == "T (K)" and len(groups) >= AB_MIN else ("tr_ab",)) + (() if many and xlab == "T (K)" else ("tr_sw",)) + (() if ivs else ("tr_iv",)),
-                  hint="刪掉一點：點一下（紅 ×，再點放回）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以上下拖到對的位置（變 ◆）；"
+                  hint="刪掉一點：點一下（Ctrl+Z 復原）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以上下拖到對的位置（變 ◆）；"
                        + ("要看線有沒有描對：圖上方「一個一個對照色圖」" if many and not few else "描到別條線：參數區「只在這段 |I| 找」"))
 
 

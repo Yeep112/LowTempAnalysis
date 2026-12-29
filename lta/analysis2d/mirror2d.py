@@ -13,7 +13,7 @@ import numpy as np
 from ..core import measurement as M
 from ..core import fridgelog as FL
 from ..core.registry import P, Result, analysis, sharp
-from ._common import (see_both, CMAPS, IC_EDGE_M, IC_METHODS, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
+from ._common import (see_both, CMAPS, IC_EDGE_M, IC_METHODS, IC_TRACE_M, RANGES, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
                       switching_current)
 from .dynes_fulton import _ic_shared
 
@@ -110,9 +110,29 @@ def _warm(items, p, progress):
     FL.between([ip, in_])
 
 
+def _trace_params():
+    from .ic_trace import trace_params
+    return trace_params(lambda p: p.get("ic_method") == IC_TRACE_M, needs="切換電流選「描出隨磁場變的那條」")
+
+
+def _traced_pair(ip, in_, p, B):
+    """描線：正、負兩張各自描（手動移過、刪掉的點也算），取兩邊都有的磁場 → ((Ic⁺, |Ic⁻|), "")；描不到 → (None, 為什麼)。"""
+    from .switch_compare import traced
+    out = []
+    for it, k in ((ip, 0), (in_, 1)):
+        got, why = traced(it, p)
+        if got is None or not np.isfinite(got[k]).any():
+            return None, why or "有一邊描不到隨磁場變的線 → 這次改用「電壓門檻」，參數沒有改"
+        S = np.asarray(sharp(it).map2d().slow.values, float)
+        S = np.nanmedian(S, axis=1) if S.ndim == 2 else S
+        out.append(np.array([got[k][int(np.nanargmin(np.abs(S - b)))] for b in B], float))
+    return tuple(out), ""
+
+
 @analysis("2D", NAME, group="比較（正負、溫度）", icon="⇋", order=121, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
     P("left", "左邊畫", LEFT[0], LEFT, tip="差：最容易看出哪個磁場、哪個電流兩邊不一樣；接成一張：和一次掃 −I ~ +I 的圖一樣"),
-    *ic_find_params(IC_METHODS[0], edge=False, tip_bg="兩半用同一個門檻。"),
+    *ic_find_params(IC_TRACE_M, edge="trace", tip_bg="兩半用同一個門檻。"),      # v2.204.0：預設描線，和「切換電流 Ic vs B」一樣
+    *_trace_params(),
     P("steps_mV", "後面的台階也比：電壓（mV，逗號分開；空白 = 不比）", "",
       tip="有好幾個電壓台階時，第一個 Ic 只看得到第一個台階。填台階中間的電壓，例如 1, 1.8：每個電壓各畫一對「電壓第一次到這裡的電流」"),
     P("flipB", "虛線：把 |Ic⁻| 的磁場也反過來", True, tip="時間反轉只要求 Ic⁺(B) = |Ic⁻|(−B)。中心 B₀（殘留磁場）由軟體找最合的"),
@@ -147,7 +167,16 @@ def mirror2d(fig, items, p):
         a_, b_ = halves(sharp(ip).map2d()), halves(sharp(in_).map2d())
         again = combine(a_[1], b_[-1], sharp(ip).map2d()) if 1 in a_ and -1 in b_ else None
         find = again[0] if again is not None and again[0].z.values.shape == m.z.values.shape else m
-    Icp, Icn = _ic_shared(ip, find, pp, note)
+    got = None
+    if p.get("ic_method") == IC_TRACE_M:
+        got, why = _traced_pair(ip, in_, p, B)
+        if got is None:
+            note.append("⚠ " + why)
+            pp = dict(p, ic_method=IC_METHODS[0])
+    Icp, Icn = got or _ic_shared(ip, find, pp, note)
+    if p.get("ic_method") != IC_TRACE_M:
+        from .switch_compare import strays
+        note += [t for t in [strays(find, (Icp, Icn))] if t]
     lines += note
     step = float(np.median(np.diff(g)))
     cs, cu = current_unit(np.concatenate([Icp, Icn]))
@@ -169,7 +198,7 @@ def mirror2d(fig, items, p):
         ax.plot(bs, Icn / v.f_scale, ".", ms=3, color="#2ca02c", label="|Ic⁻|" + tag[-1])
     else:
         Z = m.z.values / v.z_scale
-        add_map(fig, ax, m.slow.values / v.s_scale, m.fast.values / v.f_scale, Z, p.get("cmap2", "magma"), color_limits(Z, "自動 (1–99%)"), v.z_label)
+        add_map(fig, ax, m.slow.values / v.s_scale, m.fast.values / v.f_scale, Z, p.get("cmap2", "magma"), color_limits(Z, RANGES[0]), v.z_label)
         ax.set_ylabel(v.f_label)
         ax.plot(bs, Icp / v.f_scale, ".", ms=3, color="cyan", label="Ic⁺" + tag[1])
         ax.plot(bs, -Icn / v.f_scale, ".", ms=3, color="lime", label="−|Ic⁻|" + tag[-1])

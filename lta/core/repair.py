@@ -99,7 +99,7 @@ def fix(x, y, a, b, op, w=11):
     if op == "cut":
         y[a:b + 1] = np.nan
         return y
-    if op == "smooth":
+    if op in ("smooth", "keep"):                                     # "keep" = v2.204.0 起的平滑：跳變留著；以前存的 "smooth" 照以前的，數字才一樣
         w = max(3, int(w) | 1)
         lo, hi = max(0, a - w), min(n, b + 1 + w)                    # 帶一點外面的點進來，接縫才不會跳
         seg = y[lo:hi]
@@ -109,7 +109,10 @@ def fix(x, y, a, b, op, w=11):
             return y
         t = np.arange(seg.size)
         full = np.interp(t, t[ok], seg[ok])
-        sm = _savgol(np.asarray(median_filter(full, size=3, mode="nearest"), float), w)
+        flat = np.asarray(median_filter(full, size=3, mode="nearest"), float)
+        if op == "keep":
+            from .edgesmooth import keep_edges
+        sm = keep_edges(flat, w) if op == "keep" else _savgol(flat, w)
         m = np.zeros(seg.size, bool)
         m[a - lo:b + 1 - lo] = True
         seg = np.where(m & ok, sm, seg)
@@ -222,7 +225,7 @@ def apply_curve(x, y, run_id, channel, fitting=False):
     ops = [o for o in ops_of(run_id, channel) if "i" in o]
     drop = fitting and bool(made_up(ops, y))
     for o in ops:
-        y = fix(x, y, o["i"][0], o["i"][1], "cut" if drop and o["op"] in MADE_UP else o["op"], o.get("w", 11))
+        y = fix(x, y, o["i"][0], o["i"][1], "cut" if drop and o["op"] in MADE_UP else _how(o), o.get("w", 11))
     return y
 
 
@@ -260,7 +263,7 @@ def fit_note(items):
 def apply_map(Z, run_id, channel):
     for o in ops_of(run_id, channel):
         if "box" in o:
-            Z = fix_box(Z, o["box"], o["op"], o.get("w", 11), o.get("dir", "fast"))
+            Z = fix_box(Z, o["box"], _how(o), o.get("w", 11), o.get("dir", "fast"))
     return Z
 
 
@@ -275,12 +278,21 @@ def _put(store, key1, key2, op):
     del lst[:-MAX_OPS]
 
 
+def _new(op):
+    """新按的「平滑」記下是留住跳變的那一種（keep = 1）；以前存的沒有這一項 → 照以前的算。"""
+    return dict(op, keep=1) if op.get("op") == "smooth" else dict(op)
+
+
+def _how(o):
+    return "keep" if o["op"] == "smooth" and o.get("keep") else o["op"]
+
+
 def add_raw(run_id, channel, op):
-    _put(RAW, int(run_id), str(channel), dict(op))
+    _put(RAW, int(run_id), str(channel), _new(op))
 
 
 def add_view(name, key, op):
-    _put(VIEW, str(name), str(key), dict(op))
+    _put(VIEW, str(name), str(key), _new(op))
 
 
 def clear_raw(run_ids):
@@ -313,7 +325,7 @@ def apply_view(name, key, x_si, y):
     n = 0
     for o in ops:
         for a, b in view_index(o, x_si):
-            y = fix(x_si, y, a, b, o["op"], o.get("w", 11))
+            y = fix(x_si, y, a, b, _how(o), o.get("w", 11))
             n += 1
     return y, n
 
@@ -323,7 +335,7 @@ def apply_view_map(name, key, Z):
     n = 0
     for o in ops:
         if "box" in o and tuple(o.get("shape") or Z.shape) == tuple(Z.shape):
-            Z = fix_box(Z, o["box"], o["op"], o.get("w", 11), o.get("dir", "fast"))
+            Z = fix_box(Z, o["box"], _how(o), o.get("w", 11), o.get("dir", "fast"))
             n += 1
     return Z, n
 
@@ -340,6 +352,8 @@ def _clean(o):
     if not isinstance(o, dict) or o.get("op") not in OPS:
         return None
     out = {"op": o["op"]}
+    if o.get("keep"):
+        out["keep"] = 1
     try:
         for k, n in (("i", 2), ("box", 4), ("shape", 2)):
             if o.get(k) is not None:

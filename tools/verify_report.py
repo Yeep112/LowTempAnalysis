@@ -85,6 +85,8 @@ CASES = [
     ("check_fraun_v2178", "Fraunhofer ΔB：先掃過所有週期再擬合，看不出來的標不可信"),
     ("check_transitions_v2177", "IV 轉折點 + Ic vs T：每一個轉折都找得到"),
     ("check_threshold_too_high", "切換電流：門檻設太高的提醒和建議的門檻"),
+    ("check_same_ic_v2204", "找 Ic 的四頁（Ic vs B、J(x)、多筆疊圖、正負對折 2D）給一樣的 Ic；門檻、斜率抓錯時會說"),
+    ("check_sharper_v2204", "平滑微分（1D）、修 noise 的平滑、再處理的平滑：台階照樣一格寬、不會把峰量得比真的窄；單點尖刺；自動色階不看點數"),
     ("check_edgesmooth_v2203", "平滑（留住跳變）：雜訊變小多少、跳變寬度、弱的結構、色階；沒有跳變時和 Savitzky–Golay 比"),
     ("check_tlm_truth_v2191", "TLM：接觸電阻 R_c、片電阻、傳輸長度和 ± 誤差"),
     ("check_axes_truth", "座標軸：每個功能 × 每種資料處理，圖上的數字照軸的名稱、單位換回來和公式比"),

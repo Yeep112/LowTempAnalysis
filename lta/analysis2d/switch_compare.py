@@ -27,9 +27,36 @@ def scanned(I):
 
 def traced(it, p):
     """描出隨磁場變的那條 → ((Ic⁺, |Ic⁻|), "")；三成以上的磁場描不到 → (None, 為什麼改用電壓門檻)。"""
+    return traced_map(sharp(it).map2d(), p, it.run_id)
+
+
+def strays(m, got):
+    """門檻、斜率找的 Ic 和「描出隨磁場變的那條」比：一成五以上的磁場差很多（超過三個電流點和一成）→ 要說的那一行；不然 ""（v2.204.0）。
+    編的資料：小的 Ic 低於自動門檻的時候，真的 96 μA 會量成 160；斜率法整排抓到橫線。"""
     from .ic_trace import map_ic
-    m = sharp(it).map2d()
-    got = map_ic(m, p, it.run_id)
+    from .switching import moves
+    I = np.asarray(m.fast.values, float)
+    row = I[0][np.isfinite(I[0])]
+    if len(row) < 8 or len(I) < 12:
+        return ""
+    step, ref = float(np.median(np.abs(np.diff(row)))), map_ic(m, {}, None)
+    for r, y in zip(ref, got):
+        y = np.asarray(y, float)
+        ok = np.isfinite(r) & np.isfinite(y)
+        if ok.sum() < 12 or not moves(I, r):
+            continue
+        off = ok & (np.abs(y - r) > np.maximum(3 * step, 0.1 * np.abs(r)))
+        if off.sum() >= 0.15 * ok.sum():
+            k = int(np.argmax(np.where(off, np.abs(y - r), 0)))
+            return (f"⚠ {off.sum() / ok.sum():.0%} 的磁場和「描出隨磁場變的那條」差很多（最多的一個：{fmt_current(y[k])}，描線是 {fmt_current(r[k])}）："
+                    "小的 Ic 還沒到門檻、或抓到一直不動的橫線 → 「切換電流怎麼判斷」改用描線")
+    return ""
+
+
+def traced_map(m, p, run=None):
+    """traced，直接給一張 Map2D（兩張拼起來的沒有 run 編號：手動改過的點不算）。"""
+    from .ic_trace import map_ic
+    got = map_ic(m, p, run)
     share = max((float(np.isfinite(got[0 if s > 0 else 1]).mean()) for s in scanned(m.fast.values)), default=0.0)
     if share >= 0.3 or str(p.get("tr_by") or "").startswith("原始") or str(p.get("tr_fix") or "").strip():
         return got, ""

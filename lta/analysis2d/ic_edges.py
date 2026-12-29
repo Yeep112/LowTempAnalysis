@@ -19,7 +19,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis
-from ..analysis1d._common import legend_under
+from ..analysis1d._common import crossed, legend_under
 from ._common import pre_order, CMAPS, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, log_after, \
     to_float, B0_SECTION
 
@@ -972,8 +972,7 @@ def ic_edges(fig, items, p):
                     label=f"邊界不明顯（{lab}）")
         exc = (np.asarray(ex["f" + key]) == 4) & np.isfinite(ex["raw_" + key])
         if exc.any():
-            ax.plot(x[exc], ex["raw_" + key][exc] / fs, "x", ms=5, color="#ef4444", mew=1.4, ls="none", gid="nohover",
-                    label="你排除的（點一下放回）" if key == "p" or not want_p else None)
+            crossed(ax, x[exc], ex["raw_" + key][exc] / fs, label="你排除的（點一下放回）" if key == "p" or not want_p else None)
         moved = np.asarray(ex["m" + key], bool) & np.isfinite(y)
         for j in np.where(moved)[0]:                                  # 手動移過的：◆，可以再拖、方向鍵細調、右鍵恢復自動
             pid = point_id(rid, sgn, j)
@@ -1160,7 +1159,7 @@ def ic_edges(fig, items, p):
                             move=lambda pid, yv, f_=fs: _fix_change(pid, yv * f_), moved=lambda pid: ("fix", pid)) if pick_pts else None,
                   span=dict(ax=ax, lo="fft_lo", hi="fft_hi", label="FFT 用的磁場範圍"),
                   hint="實線 = 描到的邊界（實心 = 可靠、空心 = 邊界不明顯）、虛線 = 包絡；"
-                       "描錯的點：上下拖到對的位置（變 ◆，再點一下用 ↑ ↓ 細調、右鍵恢復自動）；點一下 = 排除（紅 ×）、斜著拖 = 框選一段一次排除，再做一次放回；描得不好：調參數區「▪ 描邊」（❔ 有一步一步的說明）")
+                       "描錯的點：上下拖到對的位置（變 ◆，再點一下用 ↑ ↓ 細調、右鍵恢復自動）；點一下 = 排除、斜著拖 = 框選一段一次排除（Ctrl+Z 復原）；描得不好：調參數區「▪ 描邊」（❔ 有一步一步的說明）")
 
 
 def _fix_change(pid, amp):

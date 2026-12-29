@@ -369,6 +369,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._migrate_look()
         from ..core import repair as _RPf
         _RPf.FIT_USES_FIXED[0] = bool(self.gui_settings.get("fit_uses_fixed", False))
+        from ..analysis1d._common import SHOW_REMOVED
+        SHOW_REMOVED["on"] = bool(self.gui_settings.get("show_removed", False))
         from ..core import registry as _RG
         _RG.HIDDEN_PARAMS.clear()                # 右鍵隱藏的選項（例如「扣背景」）：所有分析頁都不顯示、當作預設值
         _RG.HIDDEN_PARAMS.update(self.gui_settings.get("hidden_params") or [])

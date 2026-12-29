@@ -103,7 +103,7 @@ def say(changed, n, against):
         k = name.split("｜")[0]
         worst[k] = max(worst.get(k, 0.0), far)
     top = sorted(worst.items(), key=lambda q: -q[1])
-    return (f"{HEAD}和 v{against} 比了 {n} 種編的資料，會變的：" + "、".join(f"「{k}」最多差 {100 * v:.2g} %" for k, v in top[:6])
+    return (f"{HEAD}和 v{against} 比了 {n} 種編的資料，會變的：" + "、".join(f"「{k}」最多差 {100 * v:{'.0f' if v >= 0.1 else '.2g'}} %" for k, v in top[:6])
             + (f"，另外 {len(top) - 6} 個功能也有" if len(top) > 6 else ""))
 
 

@@ -13,6 +13,24 @@
 （沒有）
 
 
+## v2.204.0（2026-12-30）：修 noise 按 Enter、四頁找 Ic 一致、自動色階、平滑全部統一、看弱的結構、簡報籃換圖
+
+- 使用者 2026-12-30 00:54（影片）「修 noise 的時候按 enter 可以直接移除跳點 並且移除完後不用顯示❌（只需要能復原即可）」；00:56「1-11都做」（00:41 給他的 12 項建議；第 11 項在 Yeep Hub，第 12 項是不建議）。
+- **修 noise**：`noise_ui.apply` → `EraserTool.apply_pick`；每個有自己排除方法的頁面（JDE、描線…）數字一起重算。`_common.SHOW_REMOVED`（`gui_settings["show_removed"]`）開了才畫 ×。
+  影片裡按了沒反應是因為「原始」開著（那時候修過的都暫停）→ 套用前先關掉原始。沒套用就關工具 = 套用。
+- **找 Ic**（1）：`ic_find_params(edge="trace")`；多筆 Ic(B)、J(x)、正負對折 2D 預設改描線，描不出來退回門檻並寫出來；`switch_compare.strays` 檢查門檻找的和描線差很多。
+- **Tc**（2）：`ic_vs_T._best_Tc`、`icfit.tc_error` 不收 Tc > 1.01 × 量到 0 的溫度。**過剩電流**（3）：超過理論上限 5 % 不給 Z、D。
+- **自動色階**（4）：`_common._auto_limits`：先用 5 格中位數拿掉細的亮線，剩下的本體分到 60 % 的顏色。以前的在 `RANGES[3]`。
+- **微分**（5）：`pipeline._slopes` 相鄰兩點、放在中間（長度少 1），和 `_common.derivative` 一樣。`erasable_curve` 跟著改（修 noise 點到的是原始的那一點）。
+- **平滑**（6）：`edgesmooth.slopes`：`compute_derivative` 的 Savitzky-Golay 改用它，每兩點中間一個值（和相鄰點差分同樣的位置，點數少 1）。大視窗的斜率和小的差在 5 倍誤差內才用大的；
+  五格裡上去的有八成在同一格才算一格的跳變（門檻放寬的話，真的 4 格寬的峰會量成 3.1 格）。半高寬那一頁的分辨率照舊用整條抹的寬度算（`plain_derivative`）。
+  做的時候踩到的：原本把跳變當成多插進去的一點，再微分一次時內插到等間距會跳過那一點，Ic 在二次微分裡整個不見 → 改成固定的格子；測試有看二次微分的一上一下。
+  `repair` 的平滑多記 `keep: 1`；以前存的沒有 → 照以前的 `_savgol`。`postproc.smooth` 5 點移動平均 → 11 點留住跳變。
+- **尖刺**（7）：`edgesmooth.despike`，只有 `pipeline.meter_reading`（電表直接量的 V、I）才用。**看弱的結構**（8）：`clim_ui.show_weak`、`SignedPower`（紅藍的 0 留在中間）；依分析存在 `_view["weak"]`。
+- **簡報籃**（9、10）：`basket_ui.add_board`（`src` 記哪一張，再按一次換圖）、`replace`；論文圖那一頁記 `paper`（樣式），換圖時照同一組重畫。滿 60 頁時不擠掉舊的，說還有幾張放不下。
+- 測試：`_gui_enter_v2204`、`check_same_ic_v2204`、`check_tc_excess_v2204`、`check_sharper_v2204`、`_gui_weak_v2204`、`_gui_basket_v2204`。全部用編的資料；影片裡的東西沒有放進來。沒有涉及隱私的改動。
+
+
 ## v2.203.0（2026-12-29）：平滑留住跳變、窄的峰
 
 - 使用者 2026-12-29 23:25（影片：微分色圖開關「平滑」）「這個平滑功能好像沒有很有幫助」。原因：Savitzky–Golay 整條抹，超導跳到正常態的那一步變成視窗那麼寬 →
