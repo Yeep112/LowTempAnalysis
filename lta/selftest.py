@@ -16755,10 +16755,21 @@ def run_gui_measure(rep, timeout=60):
                 assert f["open"] and (not there or app.text.index("@0,0").split(".")[0] == str(app.text.tag_ranges("fh1")[0]).split(".")[0]), (there, app.text.index("@0,0"))
                 if there:
                     assert app.show_advice() is False and app.text.index("@0,0") == "1.0"
-            else:                                                             # 螢幕矮（雲端 1024 × 768）：文字結果收著，改用浮在圖下方的小面板（v2.194.1：這條路以前沒算到，偶爾會失敗）
-                pan = app._text_peek._text
-                assert there and app.text_peek_open() and NS.TITLE in pan.get(pan.index("@0,0"), "end"), (there, app.text_peek_open(), pan.index("@0,0"))
+            # 螢幕矮（雲端 1024 × 768）：文字結果收著，改用浮在圖下方的小面板。v2.202.0：每種螢幕都走一次，而且從「小面板還沒建過」開始（以前只有偶爾走到，第一次打開會捲錯）
+            was, small = app._text_open, app._text_space_small
+            app._set_text_open(False, save=False)
+            if getattr(app, "_text_peek", None) is not None:
+                app._text_peek.destroy()
+            app._text_space_small = lambda: True
+            try:
+                there, pan = app.show_advice(), app._text_peek._text
+                assert there and app.text_peek_open() and pan.winfo_height() > 40, (there, app.text_peek_open(), pan.winfo_height())
+                top = pan.index("@0,0")
+                assert NS.TITLE in pan.get(top, "end") and (NS.TITLE in pan.get(top, top + " lineend") or pan.yview()[1] > 0.999), (top, pan.yview())
                 app.hide_text_peek()
+            finally:
+                app._text_space_small = small
+                app._set_text_open(was, save=False)
             # ② 選正、負兩張：固定磁場的表；一鍵把往下掃的那一張加進來，推得出往下掃的中心
             app.select_run_ids([pos, neg])
             app.features.select(ICT.NAME)

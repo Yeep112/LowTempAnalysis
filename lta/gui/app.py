@@ -2257,6 +2257,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         # 貼在「≡ 文字結果」那一列的正上方（以那一列為準，不用自己算邊距：Windows、Mac 的間距不一樣）
         p.place(in_=self._text_bar, relx=0, rely=0, y=-T.px(2), relwidth=1.0, height=h, anchor="sw")
         p.lift()
+        p.update_idletasks()                              # v2.202.0：第一次打開時還沒有大小，馬上捲（量測建議）會捲到差一點的地方
         t.focus_set()
         self._text_summary.configure(text="▾ 點這一列收起（文字結果浮在圖上；「↗ 視窗」可以放到旁邊）", fg=T.FAINT)
         return p
