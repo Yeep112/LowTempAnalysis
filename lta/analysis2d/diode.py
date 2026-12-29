@@ -51,6 +51,11 @@ def reading(q, by):
     return np.where(use, av, ad), np.where(use, ev, ed)
 
 
+def used(q, by):
+    """side_line 每一點用的是哪一種描法（"v"／"d"）。"""
+    return np.where(np.isfinite(q["v"]), "v", "d") if by == BY[0] else np.where(np.isfinite(q["d"]), "d", "v")
+
+
 def differ(Ba, a, Bb, b):
     """I⁺(Ba)、|I⁻|(Bb) → 在 Ba 上的 |I⁻|（磁場不一樣才內插；描不到的旁邊不硬接）。"""
     ok = np.isfinite(b)
@@ -111,7 +116,7 @@ def measure(a, b, by, zero=None):
     with np.errstate(divide="ignore", invalid="ignore"):                     # 不對稱、η 校正後的值和 ±（v2.192.0）
         dc, ec = d + ap - an, (d + ap - an) / np.where(wide > 0, wide, np.nan)
         ee = 2.0 * np.hypot((n + an) * ep, (p + ap) * en) / np.where(wide > 0, wide, np.nan) ** 2
-    return dict(more=ap + an, we=we, dc=dc, ec=ec, ee=ee, fixed=bool(a["mid_on"]), run_p=_runs(a), run_n=_runs(b)[near], up=up, down=down, twin=J.mirrored(up, down, c, lo, hi, float(np.median(np.abs(np.diff(B))))), blocks=J.blocks(up, down, lo, hi), B=B, p=p, n=n, d=d, w=p + n, eta=eta, c=c, given=zero is not None, err=fl["err"] if fl else np.nan, fit=fl["B0"] if fl else np.nan, odd=odd, even=even,
+    return dict(more=ap + an, we=we, dc=dc, ec=ec, ee=ee, fixed=bool(a["mid_on"]), run_p=_runs(a), run_n=_runs(b)[near], near=near, up=up, down=down, twin=J.mirrored(up, down, c, lo, hi, float(np.median(np.abs(np.diff(B))))), blocks=J.blocks(up, down, lo, hi), B=B, p=p, n=n, d=d, w=p + n, eta=eta, c=c, given=zero is not None, err=fl["err"] if fl else np.nan, fit=fl["B0"] if fl else np.nan, odd=odd, even=even,
                 R_odd=rms(odd), R_even=rms(even), floor=floor, step=step, sep=dome(b["B"], y) - dome(B, p), top=float(max(np.nanmax(p), np.nanmax(y))) if np.isfinite(p).any() and np.isfinite(y).any() else np.nan,
                 tops=(_top(p), _top(y)), same_way=a["out"] == b["out"])
 
@@ -669,25 +674,36 @@ def diode(fig, items, p):
         return one
     ax = fig.add_subplot(gs[0])
     axw, axd = fig.add_subplot(gs[1], sharex=ax), fig.add_subplot(gs[2], sharex=ax)
+    calc = {}                                                                 # ΔI、不對稱、η 也點得到：那個磁場的 I⁺、I⁻ 哪一點離旁邊比較遠，就刪那一點（v2.193.0）
+    for i in ok:
+        a, b = pairs[i]
+        (ya, ka), (yb, kb), near_ = (side_line(a, by), used(a, by)), (side_line(b, by), used(b, by)), got[i]["near"]
+        pa, pb = [T.pid_at(a, j, ka[j]) for j in range(len(ya))], [T.pid_at(b, j, kb[j]) for j in range(len(yb))]
+        calc[i] = [pa[j] if x_ >= y_ else pb[k] for j, (k, x_, y_) in enumerate(zip(near_, J.off_line(ya), J.off_line(yb)[near_]))]
+
+    def clickable(one, ln, i, y):
+        return [(x_, y_, pid, one, False, ln, f"{names[i]} 的 I⁺、I⁻" if many else "I⁺、I⁻") for x_, y_, pid in zip((got[i]["B"] / ss).tolist(), y.tolist(), calc[i]) if y_ == y_]
     ax._lta_rows = 2                                                        # 三張以上：放不下就往下捲，不要擠扁
-    pts = []
+    pts, call = [], {}                                                        # call：{"60+": "1.2 K I⁺"}，框到好幾條線時問要刪哪一條（v2.193.0）
     ax.axhline(0, color="0.6", lw=0.9, gid="nohover")
     for i, (a, b) in enumerate(pairs):
         for q, sign, mk in ((a, 1, "o"), (b, -1, "s")):                      # I⁻ 不翻轉：畫在 0 的下面（使用者 2026-12-28）
             y, col = sign * side_line(q, by), cols[i] if many else T.COL[sign]
             lab = (tagged[i] if sign > 0 else "_nolegend_") if many else ("I⁺" if sign > 0 else "I⁻") + f"　run {q['run']}"
+            name = (f"{names[i]} " if many and not names[i].startswith("run ") else "") + ("I⁺" if sign > 0 else "I⁻") + ("" if many and not names[i].startswith("run ") else f"（run {q['run']}）")
+            call.update({f"{r}{'+' if sign > 0 else '-'}": name for r in {int(x_) for x_ in _runs(q)}})
             if len(pairs) < 3:
-                ax.plot(q["B"] / ss, y / fs, marker=mk, ls="-", color=col, ms=3, lw=0.9, label=lab)
+                ln, = ax.plot(q["B"] / ss, y / fs, marker=mk, ls="-", color=col, ms=3, lw=0.9, label=lab)
             else:                                                            # 三個溫度以上：只畫線，點會互相蓋住；旁邊都沒有描到的單獨一點才畫（v2.189.0）
                 on = np.isfinite(y)
                 lone = np.flatnonzero(on & ~np.r_[False, on[:-1]] & ~np.r_[on[1:], False])
-                ax.plot(q["B"] / ss, y / fs, marker=mk, ls="-", color=col, ms=3, lw=1.2, markevery=list(lone), label=lab)
-            kind = np.where(np.isfinite(q["v"]), "v", "d") if by == BY[0] else np.where(np.isfinite(q["d"]), "d", "v")
+                ln, = ax.plot(q["B"] / ss, y / fs, marker=mk, ls="-", color=col, ms=3, lw=1.2, markevery=list(lone), label=lab)
+            kind = used(q, by)
             for k in ("v", "d"):
                 off, raw = q["off_" + k], sign * q["raw_" + k] / fs
                 if off:
                     ax.plot(q["B"][off] / ss, raw[off], "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
-                pts += [(float(q["B"][j] / ss), float(raw[j]), T.point_id(int(q["run_at"][j]) if "run_at" in q else q["run"], sign, q["row"][j], k), ax, j in q["moved_" + k])
+                pts += [(float(q["B"][j] / ss), float(raw[j]), T.point_id(int(q["run_at"][j]) if "run_at" in q else q["run"], sign, q["row"][j], k), ax, j in q["moved_" + k], ln, name)
                         for j in np.flatnonzero(np.isfinite(raw)) if kind[j] == k or j in off]
     for lo_, hi_ in sorted({tuple(round(x, 9) for x in q["part"]) for g in pairs for q in g if "part" in q})[:3] if not many else []:      # 接起來的地方標出來
         for k, x_ in enumerate((lo_, hi_)):
@@ -707,7 +723,8 @@ def diode(fig, items, p):
         w = np.array(read_at(q, [x * ss for x in at]), float)
         for one, y, dots, name, c_ in ((axw, q["w"], w[:, 0] + w[:, 1], "ΔI = I⁺ − I⁻", "#0f766e"), (axd, q["d"], w[:, 2], "I⁺ + I⁻", "#6d28d9")):
             col = cols[i] if many else c_
-            one.plot(q["B"] / ss, y / fs, "-", color=col, lw=1.3, label=tagged[i] if many else f"{name}　run {runs[i]}")
+            ln, = one.plot(q["B"] / ss, y / fs, "-", color=col, lw=1.3, label=tagged[i] if many else f"{name}　run {runs[i]}")
+            pts += clickable(one, ln, i, y / fs)
             one.plot(at, dots / fs, "D", ms=5, color=col, mec="white", mew=0.7, label="_nolegend_" if many else "要讀的磁場", gid="nohover")
         if np.isfinite(q["even"]).any() and not many:
             axd.plot(q["B"] / ss, q["even"] / fs, "--", color="0.35", lw=1.1, label="不隨磁場反號的部分", gid="nohover")
@@ -738,7 +755,8 @@ def diode(fig, items, p):
         axe = extra(sharex=ax)
         axe.axhline(0, color="0.65", lw=0.8, gid="nohover")
         for i in ok:
-            axe.plot(got[i]["B"] / ss, 100 * got[i]["eta"], "-", color=cols[i], lw=1.2, label=tagged[i])
+            ln, = axe.plot(got[i]["B"] / ss, 100 * got[i]["eta"], "-", color=cols[i], lw=1.2, label=tagged[i])
+            pts += clickable(axe, ln, i, 100 * got[i]["eta"])
         if band:
             lim = axe.get_ylim()                                             # 邊上 ΔI 很小，誤差會很大：灰色不能把圖撐開
             _shade(axe, [got[i] for i in ok], "eta", 100.0, ss)
@@ -846,7 +864,8 @@ def diode(fig, items, p):
         lines += said + (size_words(lines_T, [dict(got[i], T=xs[i]) for i in ok], [names[i] for i in ok], fs) if said else [])
     lines = merge_words(merged, cur, ss, bu, fs) + lines
     checked = [t for i, j, r in fours for t in strict_lines(r, pairs[i], pairs[j], names[i].rstrip(" ↑↓") if heat else "", cur, ss, bu)]
-    lines = [t for t in part if t] + checked + jump_head([got[i] for i in ok], [names[i] for i in ok], cur, ss, bu) + lines
+    odd, odd_ids = T.spikes([q for g in pairs for q in g], lambda q: (side_line(q, by), used(q, by)), call, ss, fs, bu, unit)
+    lines = [t for t in part if t] + checked + odd + jump_head([got[i] for i in ok], [names[i] for i in ok], cur, ss, bu) + lines
     if any(verdict(got[i]) == "field" and not got[i]["given"] for i in ok):
         lines.append(("" if many else "  ") + "中心是假設正負對稱找出來的，拆開的「不變號」會被壓到最小；知道真正的零磁場（霍爾探頭、消磁之後）就填在參數「真正的零磁場」")
     cooled = FL.between(items, [(a["run"], b["run"]) for a, b in pairs]) + FL.off_label(items)
@@ -938,6 +957,6 @@ def diode(fig, items, p):
             advice.append("再量兩三個溫度一起選起來：看兩個圓頂的距離跟不跟著 Ic 變小（跟著變 = 電流自己的磁場）")
         advice.append("換一組電流接點（從另一邊進電流）：電流分布不均勻造成的，圖案會跟著變")
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export, hide_aux=(() if len(ok) > 1 else ("jde_norm",)) + (() if heat else ("jde_T", "jde_jT")) + (() if fours else ("jde_strict",)),
-                  pick=dict(ax=ax, axes=[ax], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs), moved=lambda pid: ("fix", pid)) if pts else None,
-                  actions=[("看描得對不對", lambda app: app.features.select(T.NAME))] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)]),
-                  hint="描錯的點：在上面那張圖上下拖到對的位置、點一下 = 排除（紅 ×）。要讀特定的磁場：參數區「要讀的磁場」")
+                  pick=dict(ax=ax, axes=[ax, axw, axd] + ([axe] if more else []), move_axes=[ax], names=call, key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs), moved=lambda pid: ("fix", pid)) if pts else None,
+                  actions=T.fix_actions([q for g in pairs for q in g], odd_ids) + [("看描得對不對", lambda app: app.features.select(T.NAME))] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)]),
+                  hint="刪掉一點：在任何一張圖上點一下（紅 ×，再點放回）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以在上面那張圖上下拖到對的位置")

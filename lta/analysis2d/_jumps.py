@@ -119,6 +119,52 @@ def _luck(k, n, m, near, span):
     return float(sum(comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(max(k, 0), n + 1)))
 
 
+SPIKE = 0.2              # 單獨突出：至少差到最大值的幾成
+
+
+def off_line(y):
+    """每一點離旁邊（左右各三點的中位數，自己不算）多遠；描不到 = 0。"""
+    y = np.asarray(y, float)
+    pad = np.concatenate([np.full(3, np.nan), y, np.full(3, np.nan)])
+    w = np.delete(np.lib.stride_tricks.sliding_window_view(pad, 7), 3, axis=1) if len(y) else np.empty((0, 6))
+    w = np.sort(w, axis=1)                                                   # NaN 排在最後面：前面 m 個的中位數
+    m = np.isfinite(w).sum(axis=1)
+    row = np.arange(len(w))
+    near = np.where(m >= 2, (w[row, np.maximum(m - 1, 0) // 2] + w[row, np.minimum(m // 2, 5)]) / 2, np.nan) if len(w) else np.empty(0)
+    return np.nan_to_num(np.abs(y - near))
+
+
+def spikes(y, step=0.0):
+    """單獨突出的點（v2.193.0，使用者 2026-12-29）：只有一、兩個磁場掉下去（衝上去），前後都在原來的高度。
+    → [(第幾點, 旁邊的高度)…]。換高度之後就停在那裡的是跳點（`find`），不算；要很明顯才列：差到最大值兩成、旁邊高度的四成、電流四格、平常跳動的十倍。"""
+    k = np.flatnonzero(np.isfinite(y))
+    v = np.asarray(y, float)[k]
+    n = len(v)
+    if n < 2 * SIDE + 2:
+        return []
+    sway = 1.4826 * float(np.median(np.abs(np.diff(v, 2)))) / np.sqrt(6)
+    need, got, i = max(SPIKE * float(np.max(v)), 4.0 * float(step), 10.0 * sway), [], 1
+    far = off_line(v) > 0.8 * need                                           # 只看離旁邊夠遠的，其他的不用一點一點算
+    while i < n - 1:
+        if not far[i]:
+            i += 1
+            continue
+        hit = 0
+        for wide in (1, 2):
+            if i + wide >= n:
+                break
+            left, right = v[max(i - 3, 0):i], v[i + wide:i + wide + 3]
+            a, b = float(np.median(left)), float(np.median(right))
+            base, mid = (a + b) / 2, v[i:i + wide]
+            off = mid - base
+            if (off > 0).all() != (off < 0).all() and np.abs(off).min() > max(need, 0.4 * abs(base)) and abs(a - b) < 0.35 * np.abs(off).min():
+                got += [(int(k[j]), base) for j in range(i, i + wide)]
+                hit = wide
+                break
+        i += hit or 1
+    return got
+
+
 def again(a, b, lo, hi, dB, moved=None):
     """同一段磁場量兩次，跳點有沒有跳在同樣的地方。lo ~ hi = 兩張都看得到跳點的範圍；moved = 整條線移了多少（算得出來的話）。
     → dict(kind, pairs, n = (第一張幾個, 第二張幾個), by = 整組移多少, near)：

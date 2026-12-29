@@ -158,7 +158,10 @@ class SpanTool:
 
 
 class PickTool:
-    """點一下資料點：在參數 key（逗號分開的 id）裡加入 / 拿掉。"""
+    """點一下資料點：在參數 key（逗號分開的 id）裡加入 / 拿掉。
+
+    points 的一個點 = (x, y, id, 座標軸, 移過了嗎, 那條線, 那條線的名字)，後面三個可以不給。
+    v2.193.0（使用者 2026-12-29「可以手動針對特定數據做刪除」）：藏起來的線點不到、框不到；框到好幾條線 → 問要刪哪一條；在點上按右鍵也有選單。"""
 
     def __init__(self, app, spec):
         self.app, self.ax = app, spec["ax"]
@@ -166,7 +169,9 @@ class PickTool:
         self.key = spec.get("key", "exclude")
         self.points = list(spec.get("points") or [])
         self.label = spec.get("label", "點")
+        self.names = spec.get("names") or {}      # id 開頭那一段（"60+"）→ 給人看的名字（1.2 K I⁺）
         self.move = spec.get("move")              # v2.144.0：點上下拖 = 移動：move(id, 新的 y) → 要改的參數（文字，或 fn(現在的文字)）
+        self.move_axes = spec.get("move_axes") or self.axes      # 只有這幾張上下拖才是移動（ΔI 那種算出來的不能拖）
         self.moved = spec.get("moved")            # 移過之後那個點的拖曳 group（重畫後自動選起來，接著用方向鍵）
         self._mk = None
         self.box = bool(spec.get("box"))          # 拖曳框選一段點：一次排除 / 放回（使用者 2026-12-16）
@@ -186,23 +191,28 @@ class PickTool:
                 _swallowed()
         self.cids = []
 
+    def _on(self, ax):
+        """這張座標軸上看得到的點 → (點的清單, 像素座標 N×2)；線藏起來的（點圖例）不算。"""
+        got = [pt for pt in self.points if (pt[3] if len(pt) > 3 else self.ax) is ax and (len(pt) < 6 or pt[5] is None or pt[5].get_visible())]
+        if not got:
+            return [], np.empty((0, 2))
+        try:
+            return got, np.asarray(ax.transData.transform(np.array([(pt[0], pt[1]) for pt in got], float)))
+        except Exception:
+            return [], np.empty((0, 2))
+
     def _near(self, event, tol=8):
-        best, hit = tol, None
-        for pt in self.points:
-            ax = pt[3] if len(pt) > 3 else self.ax
-            if ax is not event.inaxes or (len(pt) > 4 and pt[4]):          # pt[4]：移過的點（◆）自己可以拖，不歸這裡
-                continue
-            try:
-                px, py = ax.transData.transform((pt[0], pt[1]))
-            except Exception:
-                continue
-            d = float(np.hypot(px - event.x, py - event.y))
-            if d <= best:
-                best, hit = d, pt
-        return hit
+        got, xy = self._on(event.inaxes)
+        if not got:
+            return None
+        d = np.hypot(xy[:, 0] - event.x, xy[:, 1] - event.y)
+        d[[len(pt) > 4 and bool(pt[4]) for pt in got]] = np.inf              # 移過的點（◆）自己可以拖，不歸這裡
+        d = np.where(np.isfinite(d), d, np.inf)
+        k = int(np.argmin(d))
+        return got[k] if d[k] <= tol else None
 
     def on_press(self, event):
-        if str(getattr(self.app.toolbar, "mode", "")) or event.button != 1 or event.inaxes not in self.axes:
+        if str(getattr(self.app.toolbar, "mode", "")) or event.button not in (1, 3) or event.inaxes not in self.axes:
             return
         if _busy(self.app):                             # ⌫ 修 noise、手動平移開著：左鍵給它們
             return
@@ -210,22 +220,91 @@ class PickTool:
             return
         if self.move is not None and self.app._near_draggable(event) is not None:
             return
+        if event.button == 3:
+            hit = self._near(event)
+            if hit is not None and self.app._legend_text_at(event) is None:
+                self.point_menu(hit)
+            return
         self.press = (event.x, event.y, self._near(event), event.inaxes)
 
     def _in_box(self, ax, x0, y0, x1, y1):
         """框（像素座標）裡面的點。"""
-        lo_x, hi_x, lo_y, hi_y = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
-        out = []
-        for pt in self.points:
-            if (pt[3] if len(pt) > 3 else self.ax) is not ax:
-                continue
+        got, xy = self._on(ax)
+        with np.errstate(invalid="ignore"):
+            on = (xy[:, 0] >= min(x0, x1)) & (xy[:, 0] <= max(x0, x1)) & (xy[:, 1] >= min(y0, y1)) & (xy[:, 1] <= max(y0, y1))
+        return list(dict.fromkeys(str(got[k][2]) for k in np.flatnonzero(on)))
+
+    def _by_line(self, ax, ids):
+        """框裡的點照是哪一條線分 → {名字: ([id…], 顏色)}；沒有給名字的分不出來 → {}。"""
+        want, out = set(ids), {}
+        for pt in self._on(ax)[0]:
+            if str(pt[2]) in want:
+                if len(pt) < 7 or not pt[6]:
+                    return {}
+                out.setdefault(pt[6], ([], pt[5].get_color() if pt[5] is not None else None))[0].append(str(pt[2]))
+        return {k: (list(dict.fromkeys(v)), c) for k, (v, c) in out.items()}
+
+    def _said(self, pid, x=None):
+        """給人看的：「1.2 K I⁺ 在 -3」；沒有名字的照舊寫 id。"""
+        m = re.match(r"\d+[+-]", str(pid))
+        name = self.names.get(m.group(0)) if m else None
+        return f" {name}" + (f" 在 {x:.4g} 的點".replace("-", "−") if x is not None else "") if name else f"{self.label} {pid}"
+
+    def _now(self):
+        return [t.strip() for t in str(self.app.current_param(self.key) or "").split(",") if t.strip()]
+
+    def _popup(self, m):
+        try:
+            m.tk_popup(self.app.root.winfo_pointerx(), self.app.root.winfo_pointery())
+        finally:
             try:
-                px, py = ax.transData.transform((pt[0], pt[1]))
+                m.grab_release()
             except Exception:
-                continue
-            if lo_x <= px <= hi_x and lo_y <= py <= hi_y:
-                out.append(str(pt[2]))
-        return out
+                _swallowed()
+
+    def point_menu(self, hit, show=True):
+        """在一個點上按右鍵：刪掉（放回）這一點、這條線刪掉的全部放回。"""
+        import tkinter as tk
+        pid, cur = str(hit[2]), self._now()
+        m = tk.Menu(self.app.root, tearoff=0)
+        m.add_command(label=("放回" if pid in cur else "刪掉") + self._said(pid, hit[0]), command=lambda: self.toggle(pid, hit[0]))
+        head = re.match(r"\d+[+-]", pid)
+        mine = [t for t in cur if head and t.startswith(head.group(0))]
+        if mine:
+            m.add_command(label=f"↺ 放回{self._said(pid)} 刪掉的 {len(mine)} 點", command=lambda: self.apply_ids(mine, on=False))
+        if show:
+            self.app.root.after(1, lambda: self._popup(m))
+        return m
+
+    def ask(self, lines, show=True):
+        """框到好幾條線：問要刪哪一條（全部都已經刪掉的那一條 = 放回）。"""
+        import tkinter as tk
+        cur = set(self._now())
+        m = tk.Menu(self.app.root, tearoff=0)
+        m.add_command(label=f"框到 {len(lines)} 條線，要刪哪一條？", state="disabled")
+        for name, (ids, col) in lines.items():
+            back = all(i in cur for i in ids)
+            try:
+                from matplotlib.colors import to_hex
+                look = dict(foreground=to_hex(col)) if col is not None else {}
+            except ValueError:
+                look = {}
+            m.add_command(label=f"{'↺ 放回' if back else '只刪'} {name}（{len(ids)} 點）", command=lambda i=ids, b=back: self.apply_ids(i, on=not b), **look)
+        m.add_separator()
+        every = [i for ids, _c in lines.values() for i in ids]
+        m.add_command(label=f"{len(lines)} 條都刪（{len(every)} 點）", command=lambda: self.apply_ids(every, on=True))
+        if show:
+            self.app.root.after(1, lambda: self._popup(m))
+        return m
+
+    def apply_ids(self, ids, on=None):
+        """一批點：on = True 刪掉、False 放回、None = 還有沒刪的就全部刪，都刪了就放回。→ (做了什麼, 幾個)。"""
+        cur = self._now()
+        on = not all(i in cur for i in ids) if on is None else on
+        cur = cur + [i for i in ids if i not in cur] if on else [t for t in cur if t not in set(ids)]
+        what = "排除" if on else "放回"
+        self.app.set_params({self.key: ", ".join(cur)}, f"框選{what} {len(ids)} 個{self.label}（同一個框再拖一次{'放回' if on else '排除'}；Ctrl+Z 復原）")
+        return what, len(ids)
 
     def on_motion(self, event):
         if self.press is None or not self.box or len(self.press) < 4:
@@ -238,7 +317,7 @@ class PickTool:
             return
         if abs(event.x - x) < 6 and abs(event.y - y) < 6:
             return
-        if self._rect is None and self.move is not None and _hit is not None and abs(event.y - y) > 2 * abs(event.x - x):
+        if self._rect is None and self.move is not None and ax in self.move_axes and _hit is not None and abs(event.y - y) > 2 * abs(event.x - x):
             try:                                                    # 從點開始、往上下拖 → 移動這一點（斜著、橫著拖 = 框選）
                 self._mk, = ax.plot([_hit[0]], [event.ydata if event.ydata is not None else _hit[1]], "D", ms=7, color="#38bdf8", mec="black",
                                     mew=1, gid="nohover", animated=True, zorder=20, scalex=False, scaley=False)
@@ -290,20 +369,25 @@ class PickTool:
             return
         self._drop_rect()
         if self.box and ax is not None and (abs(event.x - x) > 8 or abs(event.y - y) > 8):
-            self.toggle_box(ax, x, y, event.x, event.y)
+            lines = self._by_line(ax, self._in_box(ax, x, y, event.x, event.y))
+            if len(lines) > 1:                                      # 好幾條線都在框裡：不要一起刪，問要刪哪一條（v2.193.0）
+                self.ask(lines)
+            else:
+                self.toggle_box(ax, x, y, event.x, event.y)
             return
         if hit is None or abs(event.x - x) > 5 or abs(event.y - y) > 5:
             return
-        pid = str(hit[2])
-        cur = [t.strip() for t in str(self.app.current_param(self.key) or "").split(",") if t.strip()]
+        self.toggle(str(hit[2]), hit[0])
+
+    def toggle(self, pid, x=None):
+        cur = self._now()
         if pid in cur:
             cur.remove(pid)
             what = "放回"
         else:
             cur.append(pid)
             what = "排除"
-        self.app.set_params({self.key: ", ".join(cur)}, f"{what}{self.label} {pid}（再點一下{'排除' if what == '放回' else '放回'}；Ctrl+Z 復原）")
-
+        self.app.set_params({self.key: ", ".join(cur)}, f"{what}{self._said(pid, x)}（再點一下{'排除' if what == '放回' else '放回'}；Ctrl+Z 復原）")
 
     def move_point(self, hit, v):
         """把點移到 v（座標軸的值）；重畫之後選起來，可以接著按方向鍵。"""
@@ -323,16 +407,7 @@ class PickTool:
         if not ids:
             self.app.status("框裡沒有可以排除的" + self.label, "info")
             return None, 0
-        cur = [t.strip() for t in str(self.app.current_param(self.key) or "").split(",") if t.strip()]
-        if all(i in cur for i in ids):
-            cur = [t for t in cur if t not in ids]
-            what = "放回"
-        else:
-            cur += [i for i in ids if i not in cur]
-            what = "排除"
-        self.app.set_params({self.key: ", ".join(cur)},
-                            f"框選{what} {len(ids)} 個{self.label}（同一個框再拖一次{'排除' if what == '放回' else '放回'}；Ctrl+Z 復原）")
-        return what, len(ids)
+        return self.apply_ids(ids)
 
 
 def parse_ids(text):

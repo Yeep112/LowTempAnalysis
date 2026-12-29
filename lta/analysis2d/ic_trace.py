@@ -677,6 +677,53 @@ def _fill(t, g):
     return lack, ""
 
 
+def pid_at(q, j, kind):
+    """這條線第 j 點的 id（接了補掃的：那一點自己的 run）。"""
+    return point_id(int(q["run_at"][j]) if "run_at" in q else q["run"], q["side"], q["row"][j], kind)
+
+
+def spikes(parts, line, names, ss, fs, bu, unit):
+    """單獨突出的點 → (一行提醒或 [], [id…])。line(q) → (每個磁場的 Ic, 每一點是哪一種描法)；names：{"60+": 名字}（v2.193.0）。"""
+    out, ids = [], []
+    for q in parts:
+        y, kind = line(q)
+        got = J.spikes(y, float(np.median(np.diff(q["g"]))))
+        if not got:
+            continue
+        ids += [pid_at(q, j, kind[j]) for j, _base in got]
+        n = f"{q['run']}{'+' if q['side'] > 0 else '-'}"
+        out.append(f"{names.get(n) or 'run ' + n} 在 " + "、".join(f"{q['B'][j] / ss:.3g} {bu}（{y[j] / fs:.3g}，旁邊約 {base / fs:.3g} {unit}）".replace("-", "−") for j, base in got[:4]) + (f" 等 {len(got)} 點" if len(got) > 4 else ""))
+    if not out:
+        return [], []
+    return ["⚠ 單獨突出的點（只有一、兩個磁場這樣，前後都在原來的高度）：" + "；".join(out) + "。多半是那一次提早跳、或描錯；不要的話按圖上方「刪掉單獨突出的點」，或在圖上點一下那一點"], ids
+
+
+def _ids(app):
+    return [t.strip() for t in str(app.current_param("tr_exclude") or "").split(",") if t.strip()]
+
+
+def drop(ids):
+    """一鍵：這幾點刪掉（紅 ×，Ctrl+Z 復原）。"""
+    def go(app):
+        app.set_params({"tr_exclude": ", ".join(dict.fromkeys(_ids(app) + ids))},
+                       f"刪掉單獨突出的 {len(ids)} 點（紅 ×；點一下放回，或 Ctrl+Z 復原）")
+    return go
+
+
+def put_back(runs):
+    """一鍵：現在選的這幾筆刪掉的點全部放回（別筆的不動）。"""
+    def go(app):
+        app.set_params({"tr_exclude": ", ".join(t for t in _ids(app) if not (_PID.match(t) and int(_PID.match(t)[1]) in runs))},
+                       "刪掉的點全部放回了（Ctrl+Z 復原）")
+    return go
+
+
+def fix_actions(parts, ids):
+    """圖上方的按鈕：刪掉單獨突出的點、放回刪掉的點。"""
+    gone = sum(len(q["off_v"]) + len(q["off_d"]) for q in parts)
+    return ([(f"刪掉單獨突出的點（{len(ids)}）", drop(ids))] if ids else []) + ([(f"↺ 放回刪掉的點（{gone}）", put_back({int(r) for q in parts for r in (q["run_at"] if "run_at" in q else [q["run"]])}))] if gone else [])
+
+
 def reading(q, kind):
     """一邊的描線（"v"／"d"）→ (校正到真正的 Ic 還要加多少, ± 多少)（A）。dV/dI 的峰本來就在兩點中間；手動移過的點照你放的。
     ±：讀數的誤差、點和點之間的隨機跳動，取大的（v2.192.0：以前只有讀數的，跳動大的樣品會寫得太小）。"""
@@ -1157,6 +1204,12 @@ def ic_trace(fig, items, p):
     pts = []
     both_sides = bool(many and pos and neg and not (p.get("tr_flip") and full))
 
+    call = {}                                                              # 那一筆叫什麼（框到好幾條線時問要刪哪一條；v2.193.0）
+    for i, g in enumerate(groups):
+        for q in g:
+            if q is not None:
+                call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"] = (f"{names[i]} " if many and not names[i].startswith("run ") else "") + ("I > 0" if q["side"] > 0 else "I < 0") + f"（run {q['run']}）"
+
     def dots(ax, q, kind, x, col, skip=None, **kw):
         """一條描出來的線 + 排除的（紅 ×）+ 手動移過的（◆，可以再拖）；把點記下來給滑鼠點（skip = 這幾個磁場的不記：同一個地方有另一條線）。"""
         fill, before = q["fill"] if kind == "d" else np.zeros(len(x), bool), len(ax.lines)
@@ -1167,7 +1220,7 @@ def ic_trace(fig, items, p):
             ax.plot(x, np.where(edge, q[kind] / fs, np.nan), color=col, lw=0.8, ls=":", gid="nohover")
             ax.plot(x[fill], (q[kind] / fs)[fill], ls="none", marker=kw.get("marker") or "o", ms=kw.get("ms", 3), mfc="none", mec=col, mew=0.8, gid="nohover")
             for j in np.flatnonzero(fill):                                    # 點它 = 排除原始的 V 的那一點（那裡沒有 dV/dI 的點）
-                pts.append((float(x[j]), float(q[kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], "v"), ax, j in q["moved_v"]))
+                pts.append((float(x[j]), float(q[kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], "v"), ax, j in q["moved_v"], ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]))
         step = float(np.median(np.diff(q["g"]))) / fs
         if q["off_" + kind]:
             ax.plot(x[q["off_" + kind]], q["raw_" + kind][q["off_" + kind]] / fs, "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
@@ -1183,7 +1236,7 @@ def ic_trace(fig, items, p):
             for a_ in ax.lines[before:]:
                 a_.lta_groups = (SIDE_KEY[q["side"]],)
         for j in np.flatnonzero(np.isfinite(q["raw_" + kind]) & (True if skip is None else ~skip)):
-            pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], kind), ax, j in q["moved_" + kind]))
+            pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], kind), ax, j in q["moved_" + kind], ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]))
         return ln
 
     ss = v0.s_scale or 1.0
@@ -1284,7 +1337,8 @@ def ic_trace(fig, items, p):
         for x_, _d in js:
             for ax in overs.values():
                 ax.axvline((x_ - q.get("zero", 0.0)) / ss, ymax=0.12, lw=1.2, color=cols[g_] if many else COL[q["side"]], ls="-" if q["side"] > 0 else "--", gid="nohover")
-    head = head + jumped
+    odd, odd_ids = spikes(parts, lambda q: (q["v" if "v" in want else want[0]], ["v" if "v" in want else want[0]] * len(q["B"])), call, ss, fs, bu, unit)
+    head = head + jumped + odd
     lines = head + [_axis_note(v0, moved, names, ss, bu, p.get("tr_zero"))] \
         + ([] if p.get("tr_ab") and xlab == "T (K)" and len(groups) >= AB_MIN else size_lines(groups, want[0], p.get("tr_rn"), p.get("tr_gap"), fs, unit)) + lines      # 放最上面，不空行：空行以下的段落會收起來
     lines += reading_line(parts, "v" if "v" in want else "d", fs, unit)
@@ -1364,12 +1418,12 @@ def ic_trace(fig, items, p):
     from .next_scan import fixed_field
     use = next((groups[i] for i in full if group_way(groups[i]) in mids), None)
     return Result(text="\n".join(lines), cards=cards[:4], doubt=doubt, export=export, advice=fixed_field(mids, use, want[0], ss, fs, bu, unit) if use else [],
-                  pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True,
+                  pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True, names=call,
                             move=lambda pid, yv: _moved(pid, yv * fs), moved=lambda pid: ("fix", pid)) if pts else None,
-                  actions=[("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
-                  [("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("和重掃的比跳點", add_rescans), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)],
+                  actions=fix_actions(parts, odd_ids) + ([("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
+                  [("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("和重掃的比跳點", add_rescans), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)]),
                   hide_aux=(() if xlab == "T (K)" and len(groups) >= AB_MIN else ("tr_ab",)) + (() if ivs else ("tr_iv",)),
-                  hint="描錯的點：上下拖到對的位置（變 ◆）、點一下 = 排除（紅 ×）、斜著拖 = 框一段一起排除；"
+                  hint="刪掉一點：點一下（紅 ×，再點放回）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以上下拖到對的位置（變 ◆）；"
                        + ("要看線有沒有描對：圖上方「一個一個對照色圖」" if many and not few else "描到別條線：參數區「只在這段 |I| 找」"))
 
 

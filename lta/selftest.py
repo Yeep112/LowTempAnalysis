@@ -8299,6 +8299,88 @@ def check_old_env_v2192():
     return ("" if ok else "⚠ ") + say
 
 
+def check_drop_v2193():
+    """手動刪掉特定的點（v2.193.0，使用者 2026-12-29「可以手動針對特定數據做刪除」）：單獨突出的點找得到、換高度的跳點不算；JDE 每一張圖都點得到，
+    ΔI 上點的是 I⁺、I⁻ 裡真的壞掉的那一點；刪掉只少那一點，別的溫度一個數字都不變；放回只放回選的那幾筆。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _jumps as J, diode as D, ic_trace as T
+    from .core.registry import defaults_for, load_analyses
+    a, t = (next(x for lst in load_analyses().values() for x in lst if x.name == n) for n in (D.NAME, T.NAME))
+    rng, step, B = np.random.default_rng(23), 5e-6, np.linspace(-15e-3, 15e-3, 151)
+    # 只有一、兩個磁場這樣才算；跳點、階梯、雜訊不算
+    base = 4.5e-4 * np.exp(-(B / 8e-3) ** 2) + 9e-5
+    wrong = 0
+    for _ in range(200):
+        y = base + rng.normal(0, rng.uniform(0, 3) * step, 151)
+        for c in rng.uniform(-14e-3, 14e-3, 3):
+            y = np.where(B > c, y + rng.choice((-1, 1)) * rng.uniform(0.05, 0.3) * y.max(), y)
+        wrong += bool(J.spikes(np.maximum(y, 0), step))
+    assert wrong <= 2, f"有跳點、沒有單獨突出的 200 條，{wrong} 條誤認"
+    for wide in (1, 2):
+        for k in (20, 75, 120):
+            y = base + rng.normal(0, step, 151)
+            y[k:k + wide] = 2e-5 if base[k] > 2e-4 else base[k] + 3e-4
+            assert [j for j, _b in J.spikes(y, step)] == list(range(k, k + wide)), (wide, k, J.spikes(y, step))
+    assert J.spikes(np.full(5, 1.0)) == [] and J.spikes(np.full(60, np.nan)) == []
+
+    def pair(run, T_K, size, bad=()):
+        """正負各一張（I⁻ = I⁺ 反過來）；bad = [(正負, 磁場, 掉到多少)…]。"""
+        out = []
+        for k, side in enumerate((1, -1)):
+            it = _shift_map(rng, run + k, side, 0.0, lo=-15e-3, hi=15e-3, n=151, T=1.6)[0]
+            ic = size * base + rng.normal(0, 0.5 * step, 151)
+            for s, b, v in bad:
+                if s == side:
+                    ic[int(np.argmin(np.abs(B - b)))] = v
+            I = np.abs(it.m.fast.values[0])
+            it.m.z.values[:] = side * (np.where(I > ic[:, None], 1.8 * I, 0.0) + rng.normal(0, 3e-6, (151, len(I))))
+            it.T = it.info.T_K = T_K
+            out.append(it)
+        return out
+    its = pair(60, 1.2, 1.0, [(1, -4e-3, 3e-5), (-1, 5e-3, 3e-5)]) + pair(70, 1.6, 0.8) + pair(80, 2.4, 0.5)
+
+    def page(q, its=its, **more):
+        fig = Figure(figsize=(8, 11))
+        return q.func(fig, its, dict(defaults_for(q, its), **more)), fig
+    r, fig = page(a, jde_eta=True)
+    names, pts, axes = r.pick["names"], r.pick["points"], r.pick["axes"]
+    assert names["60+"] == "1.2 K I⁺" and names["81-"] == "2.4 K I⁻" and len(axes) == 4 and r.pick["move_axes"] == [axes[0]], (names, len(axes))
+    line = r.text.split("\n")[0]
+    assert line.startswith("⚠ 單獨突出的點") and "1.2 K I⁺ 在 −4 mT" in line and "1.2 K I⁻ 在 5 mT" in line and "1.6 K" not in line, line
+    dead = {f"60+{int(np.argmin(np.abs(B + 4e-3)))}v", f"61-{int(np.argmin(np.abs(B - 5e-3)))}v"}
+    for ax in axes[1:]:                                                      # ΔI、不對稱、η：那個磁場點到的就是壞掉的那一點
+        for b, side in ((-4.0, "60+"), (5.0, "61-")):
+            hit = [w for w in pts if w[3] is ax and abs(w[0] - b) < 0.05 and w[6].startswith("1.2 K")]
+            assert len(hit) == 1 and hit[0][2] in dead and hit[0][2].startswith(side), hit
+        assert {w[6] for w in pts if w[3] is ax} == {f"{n} 的 I⁺、I⁻" for n in ("1.2 K", "1.6 K", "2.4 K")}
+    label = [n for n, _f in r.actions]
+    assert "刪掉單獨突出的點（2）" in label and not any("放回" in n for n in label), label
+
+    class App:                                                               # 只有參數的假視窗：按按鈕之後參數變成什麼
+        def __init__(self, text):
+            self.text = text
+
+        def current_param(self, _key):
+            return self.text
+
+        def set_params(self, values, _message=""):
+            self.text = values["tr_exclude"]
+    app = App("999+3")
+    dict(r.actions)["刪掉單獨突出的點（2）"](app)
+    assert {w.strip() for w in app.text.split(",")} == {"999+3", *dead}, app.text
+    cut, _f = page(a, jde_eta=True, tr_exclude=app.text)
+    assert "單獨突出" not in cut.text and "↺ 放回刪掉的點（2）" in [n for n, _f2 in cut.actions], cut.text[:300]
+    old, new = r.export["dI_vs_B"][1], cut.export["dI_vs_B"][1]
+    gone = [(w[0], round(w[1], 3)) for w, z in zip(old, new) if w[4] != "" and z[4] == ""]
+    assert sorted(gone) == [("1.2 K (60 / 61)", -4.0), ("1.2 K (60 / 61)", 5.0)] and [w[:6] for w in old if "1.2 K" not in w[0]] == [w[:6] for w in new if "1.2 K" not in w[0]], gone
+    dict(cut.actions)["↺ 放回刪掉的點（2）"](app)
+    assert app.text == "999+3", "只放回現在選的這幾筆，別筆的不動"
+    # 描線頁也一樣：名字、線、按鈕
+    r, _f = page(t)
+    assert "⚠ 單獨突出的點" in r.text and "刪掉單獨突出的點（2）" in [n for n, _f2 in r.actions] and all(len(w) == 7 and w[5] is not None and w[6] for w in r.pick["points"]) and "1.2 K I > 0（run 60）" in r.pick["names"].values(), (r.text[:300], r.pick["names"])
+    return f"單獨突出的 6 種都找到；有跳點的 200 條誤認 {wrong} 條；刪兩點只少那兩個磁場，別的溫度不變"
+
+
 def check_sure_v2192():
     """不對稱、η 的 ±（v2.192.0，使用者 2026-12-29「1-5都做」）：已知答案——每次切換隨機差多少都蓋得住（1 倍約七成、2 倍約九成五）；正負一樣大的樣品不會說「分得出來」；
     種進去一段真的不對稱，找得到那一段；接了補掃的每一點寫得出是哪一筆 run；補掃要幾分鐘照原本的速度算。"""
@@ -16868,6 +16950,47 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
             _done186(lambda: _PB186.view(app) == 1)
             _vis186 = [ax_ for ax_ in app._primary_axes()]
             assert len(_vis186) == 1 and "ΔI" in _vis186[0].get_ylabel() and len([ln_ for ln_ in _vis186[0].get_lines() if not ln_.get_label().startswith("_")]) == 2, "只看 ΔI：一個溫度一條"
+            # v2.193.0：只看 ΔI 的時候也刪得到；框到兩個溫度 → 問要刪哪一條；藏起來的線點不到；右鍵有選單
+            _tool193 = next(t_ for t_ in app._tools if type(t_).__name__ == "PickTool")
+            app.canvas.draw()
+            _ax193 = _vis186[0]
+            _on193, _xy193 = _tool193._on(_ax193)
+            _k193 = next(k_ for k_ in range(len(_on193) // 4, len(_on193)) if np.isfinite(_xy193[k_]).all())
+            _ev193 = lambda k_, b_=1: type("Ev", (), dict(x=float(_xy193[k_][0]), y=float(_xy193[k_][1]), inaxes=_ax193, button=b_, dblclick=False, key=None, guiEvent=None))()      # noqa: E731
+            _tool193.on_press(_ev193(_k193))
+            _tool193.on_release(_ev193(_k193))
+            _done186(lambda: True)
+            assert str(app.current_param("tr_exclude")).strip() == _on193[_k193][2] and any(t_.startswith("↺ 放回刪掉的點（1）") for t_, _f in app.result.actions), (app.current_param("tr_exclude"), _on193[_k193][2])
+            app.undo()
+            _done186(lambda: True)
+            assert not str(app.current_param("tr_exclude") or "").strip()
+            _tool193 = next(t_ for t_ in app._tools if type(t_).__name__ == "PickTool")
+            _ax193 = [ax_ for ax_ in app._primary_axes()][0]
+            app.canvas.draw()
+            _box193 = (_ax193, *_ax193.bbox.p0, *_ax193.bbox.p1)
+            _lines193 = _tool193._by_line(_ax193, _tool193._in_box(*_box193))
+            assert len(_lines193) == 2, list(_lines193)
+            _menu193 = _tool193.ask(_lines193, show=False)
+            _say193 = [_menu193.entrycget(k_, "label") for k_ in range(_menu193.index("end") + 1) if _menu193.type(k_) == "command"]
+            assert _say193[0].startswith("框到 2 條線") and all(t_.startswith("只刪 ") for t_ in _say193[1:3]) and _say193[3].startswith("2 條都刪"), _say193
+            _want193 = next(iter(_lines193.values()))[0]
+            _menu193.invoke(1)
+            _done186(lambda: True)
+            _got193 = {t_.strip() for t_ in str(app.current_param("tr_exclude")).split(",")}
+            assert _got193 == set(_want193) and len(app.last_items) == 1 + len(_other186), "只刪選的那一條"
+            app.undo()
+            _done186(lambda: True)
+            _menu193.destroy()
+            _tool193 = next(t_ for t_ in app._tools if type(t_).__name__ == "PickTool")
+            _ax193 = [ax_ for ax_ in app._primary_axes()][0]
+            app.canvas.draw()
+            _all193 = _tool193._on(_ax193)[0]
+            _all193[0][5].set_visible(False)
+            assert {w_[6] for w_ in _tool193._on(_ax193)[0]} == {w_[6] for w_ in _all193} - {_all193[0][6]}, "藏起來的線點不到、框不到"
+            _all193[0][5].set_visible(True)
+            _menu193 = _tool193.point_menu(_all193[0], show=False)
+            assert _menu193.entrycget(0, "label").startswith("刪掉 ") and " 在 " in _menu193.entrycget(0, "label"), _menu193.entrycget(0, "label")
+            _menu193.destroy()
             # v2.187.0：只看 ΔI 的時候按「加畫」，加的那張也看得到；關掉就回到只有一張（以前被一起藏起來，按了沒有反應）
             for _key in ("jde_eta", "jde_norm"):
                 app.toggle_aux(_key, True)
@@ -21450,6 +21573,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("JDE 對溫度、跳點跟不跟著溫度移、還缺一張的溫度（已知答案；v2.189）", check_heat_v2189)
     rep.check("JDE：補掃的細格子接進原本那一張、跳點大小對溫度、建議補掃哪一段（已知答案；v2.190.0）", check_merge_v2190)
     rep.check("Ic、ΔI 的讀數：校正到真正的位置、± 多少（已知答案；v2.191.0）", check_reading_v2191)
+    rep.check("手動刪掉特定的點：單獨突出的點、每一張圖都點得到、只刪那一條線（v2.193.0）", check_drop_v2193)
     rep.check("JDE：不對稱、η 的 ±，哪些磁場和 0 分得出來，每一點來自哪一筆 run（已知答案；v2.192.0）", check_sure_v2192)
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)
     rep.check("正負兩條重疊時都看得到（v2.191.0）", check_see_both_v2191)

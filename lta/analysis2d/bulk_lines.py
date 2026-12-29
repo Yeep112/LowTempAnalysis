@@ -413,7 +413,7 @@ def _draw(fig, parts, names, p, ss, fs, unit, slab, single):
     doubt = {k: "有幾個磁場 bulk 先轉變，接面在它上面多少看不出來：這是「至少」" for k in ("接面最大", "接面 ÷ bulk", "交叉溫度")} if unsure else {}
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, export=_tables(parts, names, rows), advice=_advice(parts, rows, cross),
                   pick=dict(ax=ax, axes=[ax], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, yv * fs), moved=lambda pid: ("fix", pid)) if pts else None,
-                  hint="接面描錯的點：上下拖到對的位置、點一下 = 排除（紅 ×）、斜著拖 = 框一段。描到別條線：參數區「只在這段 |I| 找」")
+                  hint="接面描錯的點：上下拖到對的位置、點一下 = 刪掉（紅 ×，再點放回）、斜著拖 = 框一段。描到別條線：參數區「只在這段 |I| 找」")
 
 
 def _own():

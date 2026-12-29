@@ -605,6 +605,7 @@ def action_map(app):
             "settingspack": app.export_settings_pack,
             "dbpick": app.open_file, "nbpick": app.open_notebooks, "saverule": app.edit_export,
             "basket": app.open_basket, "sampleview": app.open_sample_overview, "dark": app.toggle_dark, "rowsside": app.set_rows_side, "undock": app.undock_figure,
+            "droppt": lambda: app.status("在 JDE、描出隨磁場變的 Ic 的圖上：點一下 = 刪掉那一點（再點放回）；斜著拖一個框 = 刪一段，框到好幾條線會問要刪哪一條", "info"),
             "stylepreset": lambda: app.status("「🎨 樣式」那一列最前面的下拉選單：螢幕／論文／簡報", "info"),
             "health": lambda: app.status("清單「量測」欄後面有 △ 的那幾筆可能有問題：滑鼠移到那一列看原因", "info"),
             "onlychanged": lambda: app.set_only_changed(), "midfocus": lambda: app.mid_focus("list"), "figtitle": lambda: app.focus_title(),
