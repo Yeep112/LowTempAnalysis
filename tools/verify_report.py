@@ -85,6 +85,7 @@ CASES = [
     ("check_fraun_v2178", "Fraunhofer ΔB：先掃過所有週期再擬合，看不出來的標不可信"),
     ("check_transitions_v2177", "IV 轉折點 + Ic vs T：每一個轉折都找得到"),
     ("check_threshold_too_high", "切換電流：門檻設太高的提醒和建議的門檻"),
+    ("check_edgesmooth_v2203", "平滑（留住跳變）：雜訊變小多少、跳變寬度、弱的結構、色階；沒有跳變時和 Savitzky–Golay 比"),
     ("check_tlm_truth_v2191", "TLM：接觸電阻 R_c、片電阻、傳輸長度和 ± 誤差"),
     ("check_axes_truth", "座標軸：每個功能 × 每種資料處理，圖上的數字照軸的名稱、單位換回來和公式比"),
 ]

@@ -1433,7 +1433,7 @@ def ic_trace(fig, items, p):
         + ([] if p.get("tr_ab") and xlab == "T (K)" and len(groups) >= AB_MIN else size_lines(groups, want[0], p.get("tr_rn"), p.get("tr_gap"), fs, unit)) + lines      # 放最上面，不空行：空行以下的段落會收起來
     lines += reading_line(parts, "v" if "v" in want else "d", fs, unit)
     if blunt:
-        lines.append(f"描線用沒有平滑的資料：平滑 {blunt} 點會把跳變抹寬，Ic 少約 {(blunt - 1) // 2} 個電流點，靠近橫線的還會描不到。色圖照你開的平滑畫")
+        lines.append(blunt)
     if pair:
         lines.append(f"正：run {AV.who(pair[0])}，負：run {AV.who(pair[1])}" if pair[0]["run"] != pair[1]["run"] else f"run {pair[0]['run']}：正、負各一半")
         lines += _warn(pair)
@@ -1920,13 +1920,14 @@ def _summary(fig, gs, groups, xs, xlab, names, full, want, flips, ss, fs, bn, bu
 
 
 def _as_smoothed(shown):
-    """「處理」開了平滑的那幾張：描線用沒平滑的，色圖換成平滑過的 dV/dI（q["D"]）。→ 平滑幾點（0 = 沒有開）。"""
-    wide = 0
+    """「處理」開了平滑的那幾張：描線用沒平滑的，色圖換成平滑過的 dV/dI（q["D"]）。→ 文字結果要說的那一行（沒有開 = ""）。"""
+    from ..core.pipeline import smooth_note
+    say = ""
     for q in shown:
         it = q["it"]
         if sharp(it) is it:
             continue
-        wide = max([wide, *(int(float(st.get("window") or 11)) for st in it.steps if st.get("key") == "smooth")])
+        say = max(say, smooth_note(it.steps, "描線", ("Ic ", "色圖", "，靠近橫線的還會描不到")), key=len)
         h = halves(it.map2d()).get(q["side"])
         if h is None:
             continue
@@ -1934,7 +1935,7 @@ def _as_smoothed(shown):
         D, gm = _slope(s["g"], s["V"], q["lock"])
         if D.shape == q["D"].shape:
             q["D"], q["gm"] = D, gm
-    return wide
+    return say
 
 
 def _worst(pair, kind, side=0):

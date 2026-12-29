@@ -139,7 +139,7 @@ def _build_proc(app, fr, acc):
             fr._win = tk.StringVar(master=fr, value="11")
             cb = ttk.Combobox(g, textvariable=fr._win, values=WINDOWS, state="readonly", width=3)
             cb.pack(side="left", padx=(T.px(2), 0))
-            Tooltip(cb, "平滑用幾個點：越大越平，但是峰會變寬")
+            Tooltip(cb, "平滑用幾個點：越大越平。往上跳的那一步、窄的峰自己用小的，不會變寬；彎得很緩的地方太大還是會變鈍")
             cb.bind("<<ComboboxSelected>>", lambda e: set_window(app, fr._win.get()))
     fr._log = tk.BooleanVar(master=fr, value=False)
     k = tk.Checkbutton(_group(fl, acc), text="Y 軸 log", variable=fr._log, command=lambda: set_ylog(app, fr._log.get()), bg=acc["soft"], fg=T.TEXT,
@@ -155,7 +155,19 @@ def _build_proc(app, fr, acc):
     fr._twice.bind("<Button-1>", lambda e: app.features.select(BASE[app.category]))
     Tooltip(fr._twice, "現在這個分析本來就會微分，處理又先微分一次 → 等於多微一次。按這裡換成單純的曲線（色圖），微分交給這裡就好")
     fr._same = tk.Label(_group(fl, acc), text="", bg=acc["soft"], fg=T.MUTED, font=T.font(9))
-    Tooltip(fr._same, "這些只是把一條線整條上下移（減掉一個數字）。微分看的是斜率，整條上下移斜率不變，所以現在這張圖看起來和沒開一樣；換成量測值的圖就看得到")
+    Tooltip(fr._same, lambda: _same_tip(app, fr))
+
+
+def _same_tip(app, fr):
+    t = str(fr._same.cget("text"))
+    out = []
+    if "微分後" in t:
+        out.append("減平均、對齊平台只是把一條線整條上下移（減掉一個數字）。微分看的是斜率，整條上下移斜率不變，所以現在這張圖看起來和沒開一樣；換成量測值的圖就看得到")
+    if "平滑" in t:
+        p = getattr(app, "_smooth_part", None) or 0.0
+        out.append(f"平滑抹掉的雜訊只有{'顏色' if app.category == '2D' else '縱軸'}範圍的 {100 * p:.2g} %，眼睛看不出來（數字還是有變乾淨）。"
+                   + ("要看弱的結構：按「色階」把上限拉低，或調 gamma" if app.category == "2D" else "要看小的結構：把縱軸範圍縮小，或勾「Y 軸 log」"))
+    return "\n".join(out)
 
 
 def press_shift(app):
@@ -176,6 +188,46 @@ def unseen(app, st):
     from ..core.pipeline import SUBMEAN, active_steps
     whole = any(q["key"] == "submean" and q.get("how", SUBMEAN[0]) in SUBMEAN[:2] for q in active_steps(getattr(app, "_pipeline", None), app.category))
     return (["減平均"] if st.get("submean") and whole else []) + (["對齊平台"] if st.get("offset") else [])
+
+
+SEEN = 0.012                       # 平滑改變的大小不到顏色（縱軸）範圍的這個比例 = 眼睛看不出來
+
+
+def smooth_change(app, items):
+    """「平滑」把現在這張圖改變了多少：占顏色範圍（2D）、縱軸範圍（1D）的比例；沒開平滑、圖上畫的不是資料本身 → None（v2.203.0）。
+    挑幾條出來，有平滑、沒平滑各算一次；使用者按了平滑覺得沒差別時，要說得出是雜訊本來就小。"""
+    import numpy as np
+    cat, a = app.category, app.current.get(app.category)
+    steps = PL.active_steps(getattr(app, "_pipeline", None), cat)
+    bare = [st for st in steps if st["key"] != "smooth"]
+    if a is None or getattr(app, "raw_mode", False) or len(bare) == len(steps) or not items or not (a.name == BASE.get(cat) or a.name.startswith(DERIV_ONLY)):
+        return None
+    if any(st["key"] in ("ref", "lockin") or PL._is_col(st) for st in steps):
+        return None
+    from ..core.measurement import si_scale
+    it, out = items[0], []
+    if cat == "2D":
+        m = it.raw_map()
+        Z, F = np.asarray(m.z.values, float), np.asarray(m.fast.values, float)
+        rows = [(F[k], Z[k]) for k in sorted({int(q) for q in np.linspace(0, len(Z) - 1, 8)})]
+        unit = m.fast.unit
+    else:
+        c = it.ds.curve(it.measured)
+        rows, unit = [(np.asarray(c.x.values, float), np.asarray(c.y.values, float))], c.x.unit
+    xs = si_scale(rows[0][0], unit)[0]
+    again = a.name.startswith(DERIV_ONLY) and not any(st["key"] == "deriv" for st in steps) and not getattr(m.z if cat == "2D" else c.y, "d_order", 0)
+    for x, y in rows:
+        two = []
+        for use in (steps, bare):
+            x1, y1 = PL.run_1d(x, y, use, x_scale=xs)
+            two.append(PL._deriv(x1, y1, 0) if again else y1)
+        out.append(two)
+    diff, now = np.concatenate([p - q for p, q in out]), np.concatenate([q for _p, q in out])
+    diff, now = np.abs(diff[np.isfinite(diff)]), now[np.isfinite(now)]
+    if diff.size < 20:
+        return None
+    lo, hi = np.percentile(now, [1, 99])
+    return float(np.percentile(diff, 90) / (hi - lo)) if hi > lo else None
 
 
 def press(app, key):
@@ -245,8 +297,10 @@ def refresh(app):
             fr._twice.configure(text="⚠ 這個分析自己會再微分：換成曲線" if twice else "")
             (fr._twice.pack if twice else fr._twice.pack_forget)()
             none = unseen(app, st)
-            fr._same.configure(text=f"ⓘ {'、'.join(none)}：微分後看不出差別" if none else "")
-            (fr._same.pack if none else fr._same.pack_forget)()
+            part = getattr(app, "_smooth_part", None) if st.get("smooth") and not raw else None
+            say = ([f"{'、'.join(none)}：微分後看不出差別"] if none else []) + (["平滑：雜訊本來就很小，看不出差別"] if part is not None and part < SEEN else [])
+            fr._same.configure(text="ⓘ " + "；".join(say) if say else "")
+            (fr._same.pack if say else fr._same.pack_forget)()
             fr._flow.reflow()                               # 出現、消失 Tk 不會通知排版：自己叫，不然會留一塊空的、或整個沒出現
             fr._logw.configure(state="normal" if can else "disabled")
             fr._log.set(_ylog(app) if can else False)

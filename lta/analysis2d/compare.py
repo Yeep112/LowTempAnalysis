@@ -6,7 +6,7 @@
 每筆可以在逐筆設定表填自己的位置。
 """
 import numpy as np
-from ..core.lazy import savgol_filter
+from ..core.edgesmooth import keep_edges
 
 from ..core import stacking
 from ..core.measurement import derivative_unit, deriv_symbol, plain, si_scale
@@ -44,8 +44,7 @@ def _deriv(x, z, smooth, order=1):
     x, z = x[ok], z[ok]
     w = int(smooth or 0)
     if w >= 3 and len(z) > w:
-        w += (w % 2 == 0)
-        z = savgol_filter(z, w, 2)
+        z = keep_edges(z, w)
     with np.errstate(divide="ignore", invalid="ignore"):
         d = np.diff(z) / np.diff(x)
     return (x[:-1] + x[1:]) / 2, d

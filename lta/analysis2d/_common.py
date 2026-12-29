@@ -1350,17 +1350,12 @@ def convert_view(v, p, name="", only_slow=False):
 
 
 def smooth_rows(Z, window):
-    """沿快軸（每一列）做 Savitzky–Golay 平滑；window < 3 不處理。"""
+    """沿快軸（每一列）平滑；window < 3 不處理。v2.203.0：跳變、窄的峰留著（以前整條抹：微分後的亮線變寬、色階跟著變大）。"""
     window = int(window or 0)
     if window < 3 or Z.shape[1] < 5:
         return Z
-    from scipy.signal import savgol_filter
-    window = min(window + (window % 2 == 0), Z.shape[1] - (Z.shape[1] % 2 == 0))
-    out = Z.copy()
-    ok = np.isfinite(Z).all(axis=1)
-    if ok.any():
-        out[ok] = savgol_filter(Z[ok], window, min(2, window - 1), axis=1)
-    return out
+    from ..core.edgesmooth import keep_edges
+    return keep_edges(Z, window)
 
 
 D_AXES = ["沿快軸（4 點 dV/dI、2 點 dI/dV）", "沿慢軸（例如 dI/dV_g、dV/dB）"]

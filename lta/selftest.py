@@ -7202,8 +7202,8 @@ def check_smooth_trace_v2173():
         make_db(path, extra=extra)
         db = QDB(path)
 
-        def go(func, runs, w=0, **p):
-            steps = PL.normalize({"on": True, "steps": [{"key": "smooth", "on": True, "window": str(w)}]})["steps"] if w else []
+        def go(func, runs, w=0, how=PL.SMOOTH_OLD, **p):
+            steps = PL.normalize({"on": True, "steps": [{"key": "smooth", "on": True, "window": str(w), "method": how}]})["steps"] if w else []
             its = [Item(db.load(r), f"run {r}", f"C{k}", steps=steps) for k, r in enumerate(runs)]
             f = Figure(figsize=(12, 7))
             return func.func(f, its, dict(defaults_for(func, its), **p)), f
@@ -7216,6 +7216,10 @@ def check_smooth_trace_v2173():
             assert new.shape == ref.shape and np.allclose(new, ref, equal_nan=True), "開平滑不能改變描出來的 Ic"
             assert f"平滑 {w} 點會把跳變抹寬" in got.text and "描線用沒有平滑" not in plain.text, got.text[:600]
             assert not clipped(f), clipped(f)
+        got, f = go(a, ids[:2], 11, PL.SMOOTH_HOW[0])                          # v2.203.0：留住跳變：不能說它把跳變抹寬
+        new = np.array([[np.nan if v == "" else float(v) for v in row if not isinstance(v, str) or v == ""] for row in got.export[key][1]], float)
+        assert np.allclose(new, ref, equal_nan=True) and "描線用沒有平滑的資料。色圖照你開的平滑畫" in got.text and "抹寬" not in got.text, got.text[:600]
+        kept = f
         # v2.175.0：其他會找 Ic 的功能（門檻、斜率）也一樣：開平滑，Ic 一個都不能變
         for name, runs in (("切換電流 Ic vs B（磁場）", ids[:1]), ("切換電流 Ic vs B（磁場）", ids[:2]), ("多筆 Ic(B) 疊圖（干涉圖案比較）", ids[:2]), ("正負對折 2D（Ic⁺、|Ic⁻| 對磁場）", ids[:2])):
             for how in A[name].params:
@@ -7228,7 +7232,8 @@ def check_smooth_trace_v2173():
                     assert n1.shape == n2.shape and np.isfinite(n1).any() and np.allclose(n1, n2, equal_nan=True), (name, m_, "開平滑 Ic 變了")
         # 色圖還是照平滑過的畫
         amount = lambda f_: float(np.nanmax([np.nanmax(np.abs(np.asarray(im.get_array(), float))) for ax in f_.axes for im in [*ax.images, *ax.collections] if im.get_array() is not None and np.size(im.get_array()) > 500]))      # noqa: E731
-        assert amount(go(a, ids[:2], 11)[1]) < 0.6 * amount(_f), "色圖照平滑過的畫：峰會變矮"
+        assert amount(go(a, ids[:2], 11)[1]) < 0.6 * amount(_f), "色圖照平滑過的畫：整條抹的，峰會變矮"
+        assert amount(kept) > 0.9 * amount(_f), ("留住跳變：亮線不能變淡", amount(kept), amount(_f))
         # 兩種描法描到的最高不一樣高：縱軸要兩種都放得下（dV/dI 的亮線只描到 250 μA 以下時，原始的 V 那張以前從 250 被切掉）
         real = T._find
         T._FOUND.clear()
@@ -7243,7 +7248,8 @@ def check_smooth_trace_v2173():
         # 1D 正負對折：曲線照平滑的畫，轉折點不變
         mr = A[MR.NAME]
         k0, k1 = (go(mr, ids[2:], w)[0].export["Ic"][1][0][2:4] for w in (0, 11))
-        assert np.allclose(k0, k1) and "轉折點用沒有平滑的資料找" in go(mr, ids[2:], 11)[0].text, (k0, k1)
+        assert np.allclose(k0, k1) and "轉折點用沒有平滑的資料：平滑 11 點會把跳變抹寬，會少約 5 個電流點。曲線照你開的平滑畫" in go(mr, ids[2:], 11)[0].text, (k0, k1)
+        assert "轉折點用沒有平滑的資料。曲線照你開的平滑畫" in go(mr, ids[2:], 11, PL.SMOOTH_HOW[0])[0].text
         db = None
     finally:
         gc.collect()
@@ -9117,6 +9123,143 @@ def check_htmlfig_v2200():
     three.add_subplot(111, projection="3d").plot([0, 1], [0, 1], [0, 1])
     assert [p["kind"] for p in HF.figure_spec(three)["panels"]] == ["still"] and "data:image/png" in HF.to_html(three)
     return f"誤差棒、色帶、右軸、階梯、小圖、紅藍、3D 都在；一張 {len(page) // 1024} KB"
+
+
+def _jumpy_map(noise, seed=1, nb=61, ni=401):
+    """編的色圖（已知答案）：左半一個往上跳的拱（每條的位置隨機差一點）、右半兩條不動的橫線和一條弱的拱（只跳 6 μV）。
+    回傳 (I, V, [(大跳的位置或 None, 弱的跳的位置或 None)])。"""
+    r = np.random.default_rng(seed)
+    B, I = np.linspace(-15, 15, nb), np.linspace(0, 800e-6, ni)
+    V, at = np.zeros((nb, ni)), []
+    for k, b in enumerate(B):
+        ic = 660e-6 * (1 - ((b + 5) / 13) ** 2) + r.normal(0, 8e-6) if b < 0.5 else 0.0
+        weak = 150e-6 * np.sin((b - 1) / 14 * np.pi) if b > 1 else 0.0
+        if ic > 0:
+            V[k] = (I > ic) * 3.0 * I
+        else:
+            V[k] = (I > weak) * (0.14 * (I - weak) + 6e-6) * (weak > 0) + (I > 410e-6) * 2.2e-4 + (I > 432e-6) * (2.2e-4 + 3.0 * (I - 432e-6))
+        at.append((ic if ic > 0 else None, weak if weak > 30e-6 else None))
+        V[k] += r.normal(0, noise, ni)
+    return I, V, at
+
+
+def check_edgesmooth_v2203():
+    """平滑留住跳變（v2.203.0，使用者 2026-12-29 的影片：平滑按下去亮線變寬、弱的結構變黑看不到）：雜訊變小、跳變照樣一格寬、弱的那條還在、色階不跳；
+    沒有跳變時和 Savitzky–Golay 一樣好；窄的峰、折角不變形；空的點、很短的、整條一樣的不出錯；存過的設定照舊。"""
+    from scipy.signal import savgol_filter
+    from .core import edgesmooth as ES, measurement as M, pipeline as PL
+    from .analysis2d._common import smooth_rows
+    dv = lambda V: np.gradient(V, I, axis=1)                                            # noqa: E731
+    out = []
+    for noise in (2e-7, 1e-6):
+        I, V, at = _jumpy_map(noise)
+        raw, new, old = dv(V), dv(ES.keep_edges(V, 11)), dv(savgol_filter(V, 11, 2, axis=1))
+
+        def look(D):
+            wide = [int(np.sum(s > 0.5 * s.max())) for k, (ic, _w) in enumerate(at) if ic for i in [int(np.searchsorted(I, ic))] for s in [np.abs(D[k][max(i - 15, 0):i + 15])]]
+            weak = [D[k][i - 1:i + 1].max() for k, (_ic, w) in enumerate(at) if w for i in [int(np.searchsorted(I, w))]]
+            return np.median(wide), np.std(D[:18, 10:90]), np.median(weak), np.percentile(D, 99)
+        (w0, n0, k0, c0), (w1, n1, k1, c1), (w2, n2, k2, c2) = look(raw), look(new), look(old)
+        assert w1 == w0 == 2 and w2 >= 5, f"跳變的寬度（格）：原本 {w0}、新的 {w1}、整條抹 {w2}"
+        assert n1 < 0.35 * n0 and n1 < 1.25 * n2, f"超導區的雜訊：{n0:.3g} → {n1:.3g}（整條抹 {n2:.3g}）"
+        assert k1 > 0.75 * k0 and k2 < 0.6 * k0, f"弱的那條：{k0:.3g} → {k1:.3g}（整條抹 {k2:.3g}）"
+        assert c1 < 1.1 * c0 and c2 > 4 * c0, f"色階上限：{c0:.3g} → {c1:.3g}（整條抹 {c2:.3g}）"
+        out.append(f"雜訊 ÷{n0 / n1:.1f}")
+    # 沒有跳變：不能比整條抹差多少（誤切會多一根假的尖峰）
+    r = np.random.default_rng(5)
+    x = np.linspace(-1, 1, 801)
+    g = r.normal(0, 1, (120, 801))
+    for name, T, lim in (("只有雜訊", 0 * x, 1.12), ("直線", 300 * x, 1.12), ("轉彎", 2000 * np.sqrt(x ** 2 + 4e-4), 1.12), ("振盪", 20 * np.sin(40 * x), 1.15),
+                         ("峰", 60 * np.exp(-((x - 0.3) / 0.03) ** 2), 1.12), ("折角", 3000 * np.maximum(np.abs(x) - 0.4, 0), 1.12)):
+        e_new, e_old = np.std(np.diff(ES.keep_edges(T + g, 11) - T)), np.std(np.diff(savgol_filter(T + g, 11, 2, axis=1) - T))
+        assert e_new < lim * e_old, f"{name}：微分後的誤差 {e_new:.3g}，整條抹 {e_old:.3g}"
+    T = 60 * np.exp(-((x - 0.3) / 0.01) ** 2)                                                # 4 點寬的峰：大的視窗會壓扁，新的自己用小的
+    e_new, e_old = np.std(ES.keep_edges(T + g, 21) - T), np.std(savgol_filter(T + g, 21, 2, axis=1) - T)
+    assert e_new < 0.5 < 1.3 < e_old, (e_new, e_old)
+    assert np.mean(ES.breaks(g, 11).sum(1)) < 0.6, "只有雜訊：平均每條誤切不到一次"
+    # 正常態的雜訊比超導那一段大很多：跳變後面那一段照樣要平滑（雜訊混在一起估，會把那裡的雜訊當成一堆跳變）
+    T, s = np.where(x > 0, 200 + 100 * x, 0.0), np.where(x > 0, 1.0, 0.02)
+    Z = ES.keep_edges(T + s * g, 11)
+    after, far = (np.std(np.diff((Z - T)[:, a:b], axis=1)) for a, b in ((402, 440), (500, 700)))
+    assert after < 0.3 and after < 1.2 * far and ES.breaks(T + s * g, 11).sum(1).mean() < 1.4, (after, far)
+    # 去程、回程接在一起（1D）：兩個跳變都留著
+    T = np.concatenate([np.where(x > 0.3, 100 + 50 * x, 0.0), np.where(x > -0.1, 100 + 50 * x, 0.0)[::-1]])
+    y = T + r.normal(0, 1, (30, T.size))
+    assert np.std(ES.keep_edges(y, 11) - T) < 0.5 and np.std(savgol_filter(y, 11, 2, axis=1) - T) > 2
+    # 很乾淨的資料、dV/dI 是一階一階的（V 有折角）：以前在折角旁邊多出假的尖角
+    T = np.where(np.abs(x) > 0.5, np.sign(x) * (2.0 * (np.abs(x) - 0.5) + 0.15), 0.3 * x)
+    y, d = T + 1e-6 * g[0], (lambda q: np.gradient(q, x))
+    e_new, e_old = (np.abs(d(q) - d(T)).max() for q in (ES.keep_edges(y, 11), savgol_filter(y, 11, 2)))
+    assert e_new < 0.05 < 0.3 < e_old, (e_new, e_old)
+    # 電表最小的一階比雜訊大：一階不能當成跳變，真的跳變照樣留著
+    T = np.where(x > 0, 50 + 40 * x, 0.0)
+    y = np.round((T + 0.15 * g) / 0.5) * 0.5
+    z = ES.keep_edges(y, 11)
+    assert ES.breaks(y, 11).sum(1).mean() < 1.3 and np.std((z - T)[:, 410:]) < 0.6 * np.std((y - T)[:, 410:]) and np.all(z[:, 401] - z[:, 400] > 45), ES.breaks(y, 11).sum(1).mean()
+    # 奇怪的資料
+    for y in (np.zeros(50), np.full(50, 3.0), np.arange(4.0), np.arange(7.0), np.array([]), np.round(np.linspace(0, 5, 60))):
+        z = ES.keep_edges(y, 11)
+        assert z.shape == y.shape and np.isfinite(z).all(), y[:5]
+    assert np.allclose(ES.keep_edges(2.0 * x + 1, 11), 2.0 * x + 1), "直線不能動"
+    y = 30.0 * (x > 0.2) + g[0]
+    y[[5, 300, 301]] = np.nan
+    z = ES.keep_edges(y, 11)
+    ok = np.isfinite(y)
+    assert (np.isfinite(z) == ok).all() and np.std((z - 30.0 * (x > 0.2))[ok]) < 0.65, "空的點照樣空，別的照樣平滑"
+    # 接到軟體裡：按「平滑」是新的；存過的設定（以前的字）照樣整條抹；整張一起算 = 一條一條算
+    I, V, at = _jumpy_map(1e-6, nb=9)
+    B2, I2 = np.meshgrid(np.linspace(-15e-3, 15e-3, 9), I, indexing="ij")
+    mp = M.Map2D(M.Axis("y_field", "T", B2), M.Axis("appl_current", "A", I2), M.Axis("meas_voltage", "V", V), "current_bias")
+    pipe = PL.quick_toggle(None, "smooth", "2D", 11)
+    st = PL.active_steps(pipe, "2D")
+    assert st[0]["method"] == PL.SMOOTH_HOW[0] == "留住跳變" and PL.short_tags(st) == ["平滑 11"], st
+    A = PL.apply_map(mp, st).z.values
+    assert np.array_equal(A, ES.keep_edges(V, 11)) and np.allclose(A[4], PL.run_1d(I, V[4], st)[1], rtol=0, atol=1e-15) and np.array_equal(A, smooth_rows(V, 11))
+    was = [dict(PL.new_step("smooth"), method=PL.SMOOTH_OLD)]
+    for m_ in (PL.SMOOTH_OLD, PL.SMOOTH_HOW[1]):
+        s_ = PL.normalize({"on": True, "steps": [dict(was[0], method=m_)]})["steps"]
+        assert s_[0]["method"] == m_ and np.allclose(PL.apply_map(mp, s_).z.values, savgol_filter(V, 11, 2, axis=1), rtol=0, atol=1e-15), m_
+    keep = {"on": True, "scope": "全部", "steps": was}
+    assert PL.fresh(keep)["steps"][0]["method"] == "留住跳變" and PL.fresh({"on": True, "steps": [dict(was[0], method=PL.SMOOTH_HOW[1])]})["steps"][0]["method"] == PL.SMOOTH_HOW[1]
+    assert PL.quick_toggle(dict(keep, on=False), "smooth", "2D")["steps"][0]["method"] == "留住跳變", "以前的預設關著，再按一次就是新的"
+    t = time.perf_counter()
+    ES.keep_edges(_jumpy_map(1e-6, nb=201, ni=801)[1], 11)
+    return f"{'、'.join(out)}，跳變照樣一格寬（整條抹 5 格以上）；201 × 801 點 {1000 * (time.perf_counter() - t):.0f} ms"
+
+
+def _gui_smooth_v2203(app, wait):
+    """按「平滑」：色階不跳；看不出差別時寫得出為什麼（v2.203.0）。"""
+    from .core import pipeline as PL
+    from .gui import workbar as WB
+    was, had = app._pipeline, WB.is_open(app, "proc")
+    try:
+        app.set_pipeline(None)
+        app.features.select(WB.BASE["2D"])
+        wait()
+        if not had:
+            WB.toggle(app, "proc")
+        assert WB.press(app, "deriv")
+        wait()
+        assert app._smooth_part is None and not app._work_bar._same.winfo_manager()
+        assert WB.press(app, "smooth")
+        wait()
+        assert app.steps_now()[0]["method"] == "留住跳變" and isinstance(app._smooth_part, float), (app.steps_now(), app._smooth_part)
+        got = app._smooth_part
+        for part, say in ((0.001, True), (0.2, False)):
+            app._smooth_part = part
+            WB.refresh(app)
+            t = app._work_bar._same.cget("text")
+            assert ("平滑" in t and "看不出差別" in t) == say, (part, t)
+            assert not say or ("0.1 %" in WB._same_tip(app, app._work_bar) and "色階" in WB._same_tip(app, app._work_bar)), WB._same_tip(app, app._work_bar)
+        app._smooth_part = got
+        assert not WB.press(app, "smooth")
+        wait()
+        assert app._smooth_part is None
+    finally:
+        app.set_pipeline(was)
+        if WB.is_open(app, "proc") and not had:
+            WB.toggle(app, "proc")
+        wait()
 
 
 def check_deck_v2200():
@@ -16821,6 +16964,7 @@ def run_gui_measure(rep, timeout=60):
             app.features.select("色圖（量測值）+ 點擊切線")
             pump(ready, "量測值")
             assert WB.unseen(app, dict(submean=True)) == [] and WB.unseen(app, dict(submean=True, deriv=True)) == [], "量測值的圖看得到；沒有開的處理不寫"
+            _gui_smooth_v2203(app, lambda: (rest(0.05), pump(ready, "平滑"), rest(0.05)))
             app.features.select("色圖（微分 dZ/dF）+ 點擊切線")
             pump(ready, "微分色圖")
             # ④ 換一筆：同樣的圖排過一次就記得 → 只畫一次；不新建元件；沒有動過的不叫它重畫；位置和完整排版一樣
@@ -23658,6 +23802,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("拼圖：一鍵挪開疊到的（v2.199.0）", check_apart_v2199)
     rep.check("互動 HTML：和畫面一樣（誤差棒、色帶、右軸、小圖、3D；v2.200.0）", check_htmlfig_v2200)
     rep.check("簡報：PowerPoint、PDF、HTML，每台電腦都存得出來（v2.200.0）", check_deck_v2200)
+    rep.check("平滑留住跳變、窄的峰（已知答案；v2.203.0）", check_edgesmooth_v2203)
     rep.check("拼圖：自由擺、吸附、標註、比例尺、圖說、有正有負的色圖（v2.197.0）", check_puzzle_v2197)
     rep.check("JDE：不對稱、η 的 ±，哪些磁場和 0 分得出來，每一點來自哪一筆 run（已知答案；v2.192.0）", check_sure_v2192)
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)

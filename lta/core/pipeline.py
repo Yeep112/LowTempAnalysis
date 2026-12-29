@@ -16,6 +16,8 @@ import numpy as np
 from . import measurement as M
 
 SCOPES = ("全部", "只有 1D", "只有 2D")
+SMOOTH_HOW = ("留住跳變", "Savitzky–Golay（跳變會變寬）", "移動平均", "中位數（去尖峰）")
+SMOOTH_OLD = "Savitzky–Golay"           # v2.202.0 以前的預設（存過的範本、結果檔裡是這個字：照樣整條抹）
 BG_METHODS = ("多項式擬合", "寬平滑（Savitzky–Golay）")
 SUBMEAN = ("每條掃描減自己的平均", "每條掃描減自己的中位數", "每欄減平均（沿慢軸）", "每欄減中位數（沿慢軸）",
            "整張扣平面（z = a + b·x + c·y）")
@@ -93,6 +95,10 @@ def _is_ref(st):
 def _is_col(st):
     """「每欄」減平均：要整張 2D 一起算（不是一條一條）。"""
     return st.get("key") == "submean" and str(st.get("how", "")).startswith(("每欄", "整張"))
+
+
+def _is_keep(st):
+    return st.get("key") == "smooth" and str(st.get("method", "")).startswith("留住")
 
 
 def sub_plane(F, Z, S):
@@ -357,9 +363,10 @@ STEPS = {
              "只保留 x 在範圍內的點（2D 是快軸）。單位跟圖上的 x 軸一樣（例如 μA、mV）"),
     "unclip": ("拿掉頂到上限的平台", [], "I→V 量測時電流大到電源的電壓上限（compliance）或電表量程，電壓就停住不動：那一段不是樣品。"
                "每一條各自找從哪裡開始停住、把後面的點拿掉；往上跳的地方留著。沒有頂到的不動"),
-    "smooth": ("平滑", [("window", "視窗（點）", "11", None, "奇數；越大越平滑但峰會變寬"),
-                      ("method", "方法", "Savitzky–Golay", ("Savitzky–Golay", "移動平均", "中位數（去尖峰）"), "")],
-               "Savitzky–Golay 保留峰形；移動平均最簡單；中位數可以去掉單點尖峰"),
+    "smooth": ("平滑", [("window", "視窗（點）", "11", None, "奇數；越大越平滑。「留住跳變」時，跳變、窄的峰不會變寬"),
+                      ("method", "方法", SMOOTH_HOW[0], SMOOTH_HOW,
+                       "留住跳變 = 雜訊抹掉，往上跳的那一步照樣一格寬；Savitzky–Golay = 整條都抹（notebook 的做法，微分後的亮線會變寬、變淡）")],
+               "留住跳變：先找出往上跳的地方，兩邊各自平滑，不跨過去；窄的峰自己用小的視窗。移動平均最簡單；中位數可以去掉單點尖峰"),
     "bg": ("背景相減", [("method", "背景", BG_METHODS[0], BG_METHODS, "多項式擬合；或很寬的平滑當背景（看振盪、小台階）"),
                      ("order", "多項式次數", "1", ("0", "1", "2", "3", "5", "7", "10"),
                       "0 = 減平均、1 = 減直線…；閘極掃描看振盪常用 10（太高會把想看的結構也扣掉）"),
@@ -444,7 +451,7 @@ def active_steps(pipe, category=None):
 
 # ---------------------------------------------------------------- 一鍵開關（v2.140.0：圖上方「🧪 處理・輸出」那一列）
 QUICK_RANK = ("lockin", "ref", "crop", "unclip", "smooth", "bg", "linearize", "symx", "submean", "offset", "deriv", "abs", "norm", "log")
-QUICK = (("smooth", "平滑", "抹掉小雜訊；右邊選用幾個點"), ("bg", "減直線", "減掉一條直線背景（要更高次、只用兩端擬合：按「詳細…」）"),
+QUICK = (("smooth", "平滑", "雜訊抹掉，往上跳的那一步、窄的峰不會變寬；右邊選用幾個點"), ("bg", "減直線", "減掉一條直線背景（要更高次、只用兩端擬合：按「詳細…」）"),
          ("submean", "減平均", "每條減自己的平均。往上跳的位置、掃的範圍不一樣時，平均也不一樣 → 平台會被推開；IV 要對齊請用「對齊平台」"),
          ("offset", "對齊平台", "每條各自找中間平掉的地方（超導區間）移到 0：量測時 DC drift 造成的整條平移就對齊了。沒有平台的 → 用電流 0 附近的值"),
          ("deriv", "微分", "dy/dx：V 對 I → dV/dI。雜訊大就一起開「平滑」"), ("deriv2", "二次微分", "再微分一次：找轉折、小台階"),
@@ -489,9 +496,11 @@ def quick_toggle(pipe, what, category=None, window=None):
         at = next((i for i, q in enumerate(pipe["steps"]) if QUICK_RANK.index(q["key"]) > rank), len(pipe["steps"]))
         pipe["steps"].insert(at, st)
         have.append(st)
-    if window is not None and key == "smooth":
-        for st in have:
-            st["window"] = str(window)
+    if key == "smooth":
+        pipe = fresh(pipe)
+        for st in pipe["steps"]:
+            if window is not None and st["key"] == key:
+                st["window"] = str(window)
     if not active_steps(pipe, category):
         pipe["on"] = False
     return pipe
@@ -550,10 +559,32 @@ def _odd(v, default=0):
     return n if n % 2 else n + 1
 
 
+def smooth_note(steps, what, drawn):
+    """找 Ic、轉折用的是沒有平滑的資料（registry.Item.sharp）：文字結果要寫的那一行；沒開平滑 → ""。整條抹的那幾種會讓 Ic 變小，寫少多少。"""
+    on = [st for st in steps or [] if st.get("key") == "smooth"]
+    if not on:
+        return ""
+    w = max([0, *(_odd(st.get("window"), 11) for st in on if not _is_keep(st))])
+    return f"{what}用沒有平滑的資料" + (f"：平滑 {w} 點會把跳變抹寬，{drawn[0]}少約 {(w - 1) // 2} 個電流點" + drawn[2] if w else "") + f"。{drawn[1]}照你開的平滑畫"
+
+
+def fresh(pipe):
+    """正在用的設定（開資料庫時記得的、按「平滑」時）：以前預設的 Savitzky–Golay → 現在的預設「留住跳變」（v2.203.0）。
+    存過的範本、結果檔不走這裡：照當時的做法，畫出來才會一樣。要用 Savitzky–Golay 的，「詳細…」裡選過就會留著。"""
+    pipe = normalize(pipe)
+    for st in pipe["steps"]:
+        if st["key"] == "smooth" and st["method"] == SMOOTH_OLD:
+            st["method"] = SMOOTH_HOW[0]
+    return pipe
+
+
 def _smooth(y, w, method):
     n = y.size
     if w < 3 or n < 5:
         return y
+    if method.startswith("留住"):
+        from .edgesmooth import keep_edges
+        return keep_edges(y, w)
     w = min(w, n if n % 2 else n - 1)
     if w < 3:
         return y
@@ -906,7 +937,7 @@ def _rows_all(F, Z, S, steps, xs, channel=None):
     Fo, Zo, So = F, Z, S
     seg, done = [], []
     for st in list(steps) + [None]:
-        if st is not None and not (_is_col(st) or _is_ref(st)):
+        if st is not None and not (_is_col(st) or _is_ref(st) or _is_keep(st)):
             seg.append(st)
             continue
         if seg:
@@ -914,7 +945,10 @@ def _rows_all(F, Z, S, steps, xs, channel=None):
             done += seg
             seg = []
         if st is not None:
-            if _is_ref(st):
+            if _is_keep(st):                        # 「留住跳變」：整張一起算比一條一條快（v2.203.0）
+                from .edgesmooth import keep_edges
+                Zo = keep_edges(Zo, _odd(st.get("window"), 11))
+            elif _is_ref(st):
                 if channel is not None:              # （參考那一張自己做前面的步驟時 channel=None：裡面的「參考」不再往下找）
                     Zo = _ref_map(Fo, Zo, So, st, channel, list(done), xs)
             elif str(st.get("how", "")).startswith("整張"):

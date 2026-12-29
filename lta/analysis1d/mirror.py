@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import pipeline as PL
 from ..core.registry import P, Result, analysis, sharp
 from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
 
@@ -178,13 +179,13 @@ def mirror(fig, items, p):
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
     order = min(2, max(pre_order(curves[0].y), int(getattr(curves[0].y, "times", 0) or 0)))      # lock-in 的 dV/dI、資料處理微分過的
-    parts, blunt = [], 0
+    parts, blunt = [], ""
     for it, c in zip(items, curves):
         exp = getattr(it.info, "exp_name", "")
         cond = (None if it.T is None else float(f"{it.T:.2g}"), tuple((ax, round(b, 9)) for ax, b, _v, _u in field_settings(exp)), tuple(voltage_settings(exp)))
         own = sharp(it)         # 開了平滑：曲線照平滑的畫，轉折點用沒平滑的找（平滑會把跳變抹寬，Ic 變小；v2.173.0）
         cs = c if own is it else own.curve()
-        blunt = max([blunt, *(int(float(st.get("window") or 11)) for st in it.steps if st.get("key") == "smooth")]) if own is not it else blunt
+        blunt = max(blunt, PL.smooth_note(it.steps, "轉折點", ("會", "曲線", "")), key=len) if own is not it else blunt
         for q, w in zip(halves(c.x.values, c.y.values), halves(cs.x.values, cs.y.values)):
             parts.append(dict(q, raw=(w["x"], w["y"]), it=it, run=it.run_id, cond=cond, named=(condition(it.info, {"T", "B", "gate"}) if hasattr(it.info, "exp_name") else "") or it.label))
     use, same = pick(parts, p.get("legs", LEGS[0]))
@@ -310,7 +311,7 @@ def mirror(fig, items, p):
         big = max(table, key=lambda t: abs(t[5]))
         cards += [("η 最大", f"{big[5] * 100:+.1f} %（{rows_[table.index(big)][0]}）")]
     if blunt and kinks:
-        lines.append(f"轉折點用沒有平滑的資料找：平滑 {blunt} 點會讓它少約 {(blunt - 1) // 2} 個電流點。曲線照你開的平滑畫")
+        lines.append(blunt)
     again, rep = repeats(pr, kinks, (P_, N_), fmt, sx, unit) if len(pr) > 1 else ([], [])
     lines += again
     if table:

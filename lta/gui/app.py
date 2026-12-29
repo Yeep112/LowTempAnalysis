@@ -8531,7 +8531,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._param_units = dict(data.pop("__units__", {}) or {})
             self._param_kinds = dict(data.pop("__kinds__", {}) or {})
             self.run_labels = {int(r): v for r, v in (data.pop("__runlabels__", {}) or {}).items() if v}
-            self._pipeline = PL.normalize(data.pop("__pipeline__", None))
+            self._pipeline = PL.fresh(data.pop("__pipeline__", None))
             self._notes = [n for n in (data.pop("__notes__", None) or []) if isinstance(n, dict) and n.get("id")]
             self.per_run = {an: {k: {int(r): v for r, v in vals.items()} for k, vals in keys.items()}
                             for an, keys in data.items()}
@@ -11254,6 +11254,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 res.text = (res.text + "\n" if res.text else "") + t_
             if fig is self.fig:                              # v2.140.0：電壓頂到上限、減平均的假位移
                 self._curve_notes = workbar.checks(self, items)
+                self._smooth_part = workbar.smooth_change(self, items)      # v2.203.0：平滑看不看得出差別
                 t_ = shift_ui.report(self, items)
                 if t_:
                     res.text = (res.text + "\n\n" if res.text else "") + t_
