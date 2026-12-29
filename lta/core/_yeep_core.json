@@ -1,10 +1,11 @@
 {
   "package": "yeep-core",
-  "version": "1.15.0",
+  "version": "1.15.1",
   "source": "https://github.com/Yeep112/yeep-core",
   "files": {
     "findhelp.py": "fdaf9ddbce06",
     "ghauth.py": "00d3fdc28c2b",
+    "hang.py": "8b971c0f73b7",
     "helprefs.py": "f90342463219",
     "hubstatus.py": "711471654183",
     "mcpconfig.py": "247734397e7b",

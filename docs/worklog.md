@@ -13,6 +13,17 @@
 （沒有）
 
 
+## v2.VVV.0（2026-12-29，Yeep Hub 對話）：整個停住、被強制關掉時記下停在哪裡
+
+- 使用者 2026-12-29 20:03 從 Yeep Hub 的建議清單選的第 3 項。`perflog` 要等畫面回來才寫得進效能紀錄；停住再也沒回來、從工作管理員關掉的什麼都沒有。
+- `gui/launcher.py` `watch_hang`：用 yeep-core 1.15.1 的 `hang`（`crash=False`、`back=False`：當掉照舊記 `crash.log`、停一下又好的照舊記效能紀錄）。下次打開搬進 `freeze.log`，狀態列說一句。
+- **隱私**：只有檔名（最後兩層）、行號、函式名。`bugreport.LOCAL_LOGS`：只有使用者自己按「📦 打包錯誤記錄」才帶出去，AI 連線的 `get_diagnostics` 讀不到（它讀的是 `LOGS`）。
+- yeep-core 1.15.0 → 1.15.1（只多 `hang.py`，分支 `claude/v1.15.x`）；`updategate` 1.18 要和另一邊同時換，這次先不動，所以收的時候不會多問。
+- `.github/claim_cleanup.py`：多清 `claude/*`（內容全部在 main、14 天沒動、不是 `claude/rules`）：這裡那一排 `claude/v2.1xx.0-check` 之後會自己清掉。
+- 合進 `claude/rules` 的兩節共用規則。
+- 測試：`check_freeze`（selftest）。
+
+
 ## v2.198.0（2026-12-29）：描線頁、多筆 Ic(B) 也能平均重掃的；「差太多」不再把隨機跳動當成狀態不一樣
 
 - 使用者 2026-12-29 17:16「2-5都要做」的第 5 項（v2.196.1 之後的建議）。
