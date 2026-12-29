@@ -16915,7 +16915,7 @@ def run_gui_many(rep, timeout=60):
             pump(lambda: app._plot_job is None and app._compute_job is None and app._plotted_ids() == [live.id], "畫新的那一筆")
             draws[0] = 0
             live.add(data[50:80])
-            Tooltip.last_user = time.monotonic()                        # 使用者正在動滑鼠：先不要重畫
+            Tooltip.last_user = time.monotonic() + 1000                 # 使用者一直在動滑鼠：先不要重畫（只寫「剛剛動過」的話，慢的電腦看一次資料庫就超過 0.6 秒，變成已經停手；v2.204.0 雲端的 Mac 碰到）
             look()
             assert did["insert"] == did["delete"] == 0 and did["item"] <= 2, dict(did)
             assert draws[0] == 0 and app._quiet_job is not None, "使用者正在操作：等他停一下再畫"
