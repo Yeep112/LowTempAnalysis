@@ -22,8 +22,9 @@ TYPES = [("PDF（向量，投稿用）", "*.pdf"), ("PNG", "*.png"), ("SVG（向
 
 
 # ---------------------------------------------------------------- 背景另外畫一張、記設定
-def redraw(app, keep=None):
-    """現在這張圖另外畫一張（畫面上改過的名稱、藏起來的線、範圍都照舊）→ paperfig.Paper。"""
+def redraw(app, keep=None, view=None):
+    """現在這張圖另外畫一張（畫面上改過的名稱、藏起來的線、範圍都照舊）→ paperfig.Paper。
+    view：存檔時記的「畫面上放大看的範圍」（重新匯出、拼圖用）；沒給 = 照現在的畫面。"""
     from . import kinkmark, panels as PN, postproc
     fig = workbar.offscreen(app, again=True)
     a, items = app.current[app.category], list(app.last_items)
@@ -39,16 +40,27 @@ def redraw(app, keep=None):
     finally:
         app.fig = was
         app._home_limits = home
-    for one, new in zip(app._label_axes(was), app._label_axes(fig)):      # 畫面上放大看的範圍也照著
+    seen, news = {}, app._label_axes(fig)
+    for k, (one, new) in enumerate(zip(app._label_axes(was), news)):      # 畫面上放大看的範圍也照著
         if one.get_visible() and getattr(one, "name", "") != "3d" and one.get_xscale() == new.get_xscale() and one.get_yscale() == new.get_yscale():
-            new.set_xlim(one.get_xlim())
-            new.set_ylim(one.get_ylim())
+            now = (one.get_xlim(), one.get_ylim())
+            if view is None:
+                new.set_xlim(now[0])
+                new.set_ylim(now[1])
+                if home and one in home and now != tuple(map(tuple, home[one])):      # 自己放大的才記（單位、資料變了，自動的範圍要重算）
+                    seen[str(k)] = [float(x) for x in (*now[0], *now[1])]
+    for k, v in (view or {}).items():
+        if int(k) < len(news) and getattr(news[int(k)], "name", "") != "3d":
+            news[int(k)].set_xlim(v[:2])
+            news[int(k)].set_ylim(v[2:])
     if T.DARK:
         fig._lta_paper_light = DF.light_export(fig, force=True)
         fig._lta_paper_light.__enter__()
     if keep is None:
         keep = [k for k, g in enumerate(PN.groups(was)) if g["main"].get_visible()]
-    return PF.Paper(fig, keep)
+    paper = PF.Paper(fig, keep)
+    paper.view = dict(view) if view else seen
+    return paper
 
 
 def key_of(app):
@@ -96,10 +108,40 @@ def remember(app, spec, key=None):
         _swallowed()
 
 
+SIZE = ("w", "h", "aspect", "arrange", "ratios", "letter_start")      # 換樣式不動這張的形狀
+
+
+def style_names(app):
+    return ["期刊（預設）"] + sorted(app.gui_settings.get("paper_styles") or {})
+
+
+def style_named(app, name):
+    """樣式的內容；沒有這個名字 → None。"""
+    got = (app.gui_settings.get("paper_styles") or {}).get(name)
+    return got if isinstance(got, dict) else {} if name == "期刊（預設）" else None
+
+
+def restyled(spec, style):
+    """換成這組樣式：形狀、只屬於這張的（範圍、每條線、名稱…）不動。"""
+    return PF.spec_of({**(style or {}), **{k: spec[k] for k in (*PF.FIGURE, *SIZE)}})
+
+
+def refresh_board(app):
+    """論文圖板開著：重新列。"""
+    w = getattr(app, "_library_win", None)
+    try:
+        if w is not None and w.win.winfo_exists():
+            w.refresh()
+    except tk.TclError:
+        _swallowed()
+
+
 def save_as(app, paths, spec, paper=None):
     """照 spec 把現在這張圖存成檔案（論文圖板、測試用）。回傳說明。"""
-    paper = paper or redraw(app, spec["keep"])
+    spec = PF.spec_of(spec)
+    paper = paper or redraw(app, spec["keep"], spec["view"])
     paper.apply(spec)
+    spec["view"] = dict(getattr(paper, "view", None) or {})
     how = ""
     for p in paths:
         how = paper.save(p)
@@ -139,7 +181,7 @@ def open_window(app, spec=None):
 def changed(app):
     """主畫面換了一張圖：視窗開著就跟著換。"""
     w = getattr(app, "_paper_win", None)
-    if w is not None and w.alive():
+    if w is not None and w.alive() and not getattr(app, "_paper_hold", False):      # 論文圖板正在一張一張畫：不要跟著換
         w.follow()
 
 
@@ -152,15 +194,19 @@ def _num(text):
 
 
 # ---------------------------------------------------------------- 視窗
-class PaperWindow:
-    def __init__(self, app):
-        self.app, self.paper, self.spec, self.key = app, None, PF.spec_of(), None
+class Editor:
+    """左邊看到的就是存出來的樣子、右邊一格一格改、可以復原：「論文圖」和「拼成一張」（sheet_ui）共用的部分。
+    自己要有：spec（設定）、_after_set()、_restore(文字)、_draw()、save()、_ready()、_write(檔案, dpi)。"""
+    DEFAULT = PF.STYLE                                            # 必填的格子清空 → 回到這個
+
+    def __init__(self, app, title, tabs, size=(1110, 760), side=430):
+        self.app, self.spec = app, {}
         self._job = self._img = None
         self._busy, self._undo, self._redo, self._last = False, [], [], 0.0
         self.took = 0.0
-        self.fields = []                                          # (變數, 讀, 寫) 換一份設定時全部重填
+        self.fields = []                                          # 換一份設定時全部重填
         win = self.win = tk.Toplevel(app.root)
-        win.title("論文圖")
+        win.title(title)
         win.configure(bg=T.CARD)
         win.protocol("WM_DELETE_WINDOW", self.close)
         win.bind("<Destroy>", lambda e: self._gone() if e.widget is win else None, add="+")
@@ -172,105 +218,40 @@ class PaperWindow:
         mid.pack(fill="both", expand=True)
         left = tk.Frame(mid, bg=T.SUBTLE)
         self.cv = tk.Canvas(left, bg=T.SUBTLE, highlightthickness=0, width=T.px(560), height=T.px(480), cursor="hand2")
-        sx, sy = ttk.Scrollbar(left, orient="horizontal", command=self.cv.xview), ttk.Scrollbar(left, orient="vertical", command=self.cv.yview)
-        self.cv.configure(xscrollcommand=sx.set, yscrollcommand=sy.set)
-        self.sx, self.sy = sx, sy
+        self.sx, self.sy = ttk.Scrollbar(left, orient="horizontal", command=self.cv.xview), ttk.Scrollbar(left, orient="vertical", command=self.cv.yview)
+        self.cv.configure(xscrollcommand=self.sx.set, yscrollcommand=self.sy.set)
         left.rowconfigure(0, weight=1)
         left.columnconfigure(0, weight=1)
         self.cv.grid(row=0, column=0, sticky="nsew")
-        self.cv.bind("<Configure>", lambda e: self._later(120) if self.zoom.get() == "剛好放得下" and self.paper is not None else None)
+        self.cv.bind("<Configure>", lambda e: self._later(120) if self.zoom.get() == "剛好放得下" and self._img is not None else None)
         self.cv.bind("<Button-1>", self._click)
-        Tooltip(self.cv, "點圖上的線、軸、圖例：右邊跳到可以改它的地方")
         right = tk.Frame(mid, bg=T.CARD)
         self.nb = ttk.Notebook(right)
         self.nb.pack(fill="both", expand=True, padx=T.px(4), pady=T.px(4))
         self.tabs = {}
-        for key, name in (("page", "版面"), ("axes", "字和軸"), ("lines", "線和點"), ("legend", "圖例、色圖")):
+        for key, name, build in tabs:
             sf = ScrollFrame(self.nb, bg=T.CARD)
             self.nb.add(sf, text=name)
             self.tabs[key] = sf
-        self._page(self.tabs["page"].body)
-        self._axes_tab(self.tabs["axes"].body)
-        self._lines_tab(self.tabs["lines"].body)
-        self._legend_tab(self.tabs["legend"].body)
+            build(sf.body)
         mid.add(left, stretch="always", minsize=T.px(260))
-        mid.add(right, stretch="never", minsize=T.px(330), width=T.px(430))
+        mid.add(right, stretch="never", minsize=T.px(330), width=T.px(side))
         sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
-        w, h = min(T.px(1110), int(sw * 0.92)), min(T.px(760), int(sh * 0.86))
+        w, h = min(T.px(size[0]), int(sw * 0.92)), min(T.px(size[1]), int(sh * 0.86))
         win.minsize(min(T.px(640), w), min(T.px(420), h))
         win.geometry(f"{w}x{h}+{max((sw - w) // 2, 0)}+{max((sh - h) // 3, 0)}")
 
-    def alive(self):
-        try:
-            return bool(self.win.winfo_exists())
-        except tk.TclError:
-            return False
-
     def _gone(self):
-        if self._job is not None:                                 # 視窗沒了，排好的重畫不要再跑
+        """視窗沒了：排好的重畫不要再跑。"""
+        if self._job is not None:
             try:
                 self.win.after_cancel(self._job)
             except tk.TclError:
                 _swallowed()
             self._job = None
-        if self.app.__dict__.get("_paper_win") is self:
-            self.app._paper_win = None
 
-    def close(self):
-        if self.paper is not None:
-            remember(self.app, self.spec, self.key)
-        self.win.destroy()
-
-    # -------- 上面：形狀、樣式；下面：檢查、存檔
-    def _top(self):
-        top = tk.Frame(self.win, bg=T.CARD)
-        top.pack(side="top", fill="x", padx=T.px(10), pady=(T.px(8), T.px(4)))
-        self.tiles = {}
-        for name, change in PF.SHAPES:
-            f = tk.Frame(top, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER, cursor="hand2")
-            f.pack(side="left", padx=(0, T.px(5)))
-            c = tk.Canvas(f, width=T.px(44), height=T.px(34), bg=T.CARD, highlightthickness=0)
-            c.pack(padx=T.px(6), pady=(T.px(4), 0))
-            a = change["aspect"] or 0.72
-            w = min(T.px(38), T.px(28) / a)
-            h = w * a
-            x, y = (T.px(44) - w) / 2, (T.px(34) - h) / 2
-            c.create_rectangle(x, y, x + w, y + h, outline=T.TEXT, width=max(T.px(1), 1), dash=() if change["aspect"] else (3, 2))
-            c.create_line(x + w * 0.1, y + h * 0.85, x + w * 0.4, y + h * 0.7, x + w * 0.55, y + h * 0.25, x + w * 0.9, y + h * 0.15, fill=T.ACCENTS["2D"]["main"], width=max(T.px(1), 1), smooth=True)
-            lab = tk.Label(f, text=name.split("（")[0], bg=T.CARD, fg=T.TEXT, font=T.font(9))
-            lab.pack(padx=T.px(6), pady=(0, T.px(3)))
-            for w_ in (f, c, lab):
-                w_.bind("<Button-1>", lambda e, n=name: self.shape(n))
-            Tooltip(f, name + "：" + ("框填滿指定的寬和高" if not change["aspect"] else f"框的高是寬的 {change['aspect']:g} 倍；整張 {change['w']:g} cm 寬"))
-            self.tiles[name] = f
-        box = tk.Frame(top, bg=T.CARD)
-        box.pack(side="right")
-        tk.Label(box, text="樣式", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
-        self.style_var = tk.StringVar(self.win, value="")
-        self.style_cb = ttk.Combobox(box, textvariable=self.style_var, state="readonly", width=14)
-        self.style_cb.pack(side="left", padx=T.px(4))
-        self.style_cb.bind("<<ComboboxSelected>>", lambda e: self.use_style(self.style_var.get()))
-        Tooltip(self.style_cb, "整組的字型、大小、框線、刻度、顏色。改好可以存成自己的樣式，論文裡每張圖都用同一組")
-        b = ttk.Button(box, text="存成我的…", style="Small.TButton", width=0, command=self.keep_style)
-        b.pack(side="left")
-        Tooltip(b, "把現在的字型、大小、框線、刻度、顏色取個名字存起來，下一張圖直接選")
-        self._styles()
-
-    def _bottom(self):
-        bar = tk.Frame(self.win, bg=T.CARD)
-        bar.pack(side="bottom", fill="x", padx=T.px(10), pady=T.px(8))
-        for text, tip, fn, style in (("⬇ 存圖…", "PDF、SVG 是向量（投稿、Illustrator）；PNG、TIFF 照右邊「版面」設定的解析度。大小就是公分數，放進論文不用再縮放（Ctrl+S）", lambda: self.save(), "Accent.TButton"),
-                                     ("⧉ 複製", "複製成圖片，貼到 PowerPoint、Word", self.copy, "Small.TButton"),
-                                     ("加到論文圖板…", "取名字（例如 Fig2a）存進 01 Figure\\paper；設定一起記著，之後可以全部重新匯出", self.to_board, "Small.TButton")):
-            b = ttk.Button(bar, text=text, style=style, width=0, command=fn)
-            b.pack(side="right", padx=(T.px(5), 0))
-            Tooltip(b, tip)
-        b = ttk.Button(bar, text="↺ 復原", style="Small.TButton", width=0, command=self.undo)
-        b.pack(side="left")
-        Tooltip(b, "回到上一步（Ctrl+Z；Ctrl+Y 重做）")
-        b = ttk.Button(bar, text="全部回到預設", style="Small.TButton", width=0, command=self.reset)
-        b.pack(side="left", padx=T.px(5))
-        Tooltip(b, "這張圖的設定全部清掉，回到一開始的期刊樣式（可以復原）")
+    def _zoom_say(self, bar):
+        """下面那一排：預覽多大、這張有沒有問題。"""
         self.zoom = tk.StringVar(self.win, value="剛好放得下")
         z = ttk.Combobox(bar, textvariable=self.zoom, state="readonly", width=10, values=["剛好放得下", "真實大小", "放大 2 倍"])
         z.pack(side="left")
@@ -281,11 +262,17 @@ class PaperWindow:
         self.say.bind("<Configure>", lambda e: self.say.configure(wraplength=max(e.width - 8, 80)))
 
     # -------- 一個一個欄位
+    def alive(self):
+        try:
+            return bool(self.win.winfo_exists())
+        except tk.TclError:
+            return False
+
     def _get(self, path):
         d = self.spec
-        for k in path[:-1]:
-            d = d.get(k() if callable(k) else k) or {}
-        return d.get(path[-1])
+        for k in [k() if callable(k) else k for k in path]:
+            d = (d[k] if k < len(d) else None) if isinstance(d, list) else (d or {}).get(k)
+        return d
 
     def _set(self, path, value):
         """value None = 回到自動（拿掉）。"""
@@ -295,14 +282,14 @@ class PaperWindow:
         self._mark()
         d = self.spec
         for k in path[:-1]:
-            d = d.setdefault(k, {})
-        if value is None and len(path) > 1:
+            d = d[k] if isinstance(d, list) else d.setdefault(k, {})
+        if isinstance(d, list):
+            d[path[-1]] = value or 0.0
+        elif value is None and len(path) > 1:
             d.pop(path[-1], None)
         else:
-            d[path[-1]] = value if value is not None else PF.STYLE.get(path[-1])
-        self._shapes_on()
-        self._style_name()
-        self._later()
+            d[path[-1]] = value if value is not None else self.DEFAULT.get(path[-1])
+        self._after_set()
 
     def _mark(self):
         """復原用：連續打字算同一步。"""
@@ -353,7 +340,7 @@ class PaperWindow:
 
             def fill():
                 x = self._get(path)
-                v.set("" if x is None or (auto and not x and len(path) == 1) else f"{x:g}")
+                v.set("" if x is None or (auto and not x and (len(path) == 1 or path[0] == "cells")) else f"{x:g}")
 
             def typed(*_a):
                 if self._busy:
@@ -435,9 +422,223 @@ class PaperWindow:
             return c
         return build
 
+    def _plain(self, f, label, path, width, tip):
+        self._lab(f, label, tip)
+        v = tk.StringVar(self.win)
+        e = ttk.Entry(f, textvariable=v, width=width)
+        e.pack(side="left", padx=(0, T.px(8)))
+        Tooltip(e, tip)
+        self.fields.append(lambda: v.set(self._get(path) or ""))
+        v.trace_add("write", lambda *_a: None if self._busy else self._set(path, v.get().strip()))
+        return e
+
+    # -------- 預覽
+    def _later(self, ms=None):
+        if self._job is not None:
+            self.win.after_cancel(self._job)
+        self._job = self.win.after(ms if ms is not None else (220 if self.took < 0.5 else 450), self._draw)
+
+    def _dpi(self, w, h):
+        z = self.zoom.get()
+        one = float(self.win.winfo_fpixels("1i"))
+        if z == "真實大小":
+            return one
+        if z == "放大 2 倍":
+            return 2 * one
+        cw, ch = max(self.cv.winfo_width(), 200) - T.px(28), max(self.cv.winfo_height(), 160) - T.px(28)
+        return min(max(min(cw / w, ch / h), 30), 3.2 * one)
+
+    def _show(self, fig, spec):
+        """把這張圖畫到左邊。"""
+        w, h = fig.get_size_inches()
+        was, dpi = fig.dpi, self._dpi(w, h)
+        fig.set_dpi(dpi)
+        try:
+            with PF.paper_rc(spec):
+                fig.set_facecolor("white")
+                fig.canvas.draw()
+                buf = fig.canvas.buffer_rgba()
+                ph, pw = buf.shape[:2]
+                self._img = tk.PhotoImage(master=self.win, data=_ppm(buf), format="PPM")
+        finally:
+            fig.set_dpi(was)
+        self.scale = dpi
+        cw, ch = max(self.cv.winfo_width(), 1), max(self.cv.winfo_height(), 1)
+        x, y = max((cw - pw) // 2, T.px(10)), max((ch - ph) // 2, T.px(10))
+        self.at = (x, y)
+        self.cv.delete("all")
+        self.cv.create_rectangle(x - 1, y - 1, x + pw, y + ph, outline=T.BORDER)
+        self.cv.create_image(x, y, image=self._img, anchor="nw")
+        big = pw + 2 * x > cw + 1 or ph + 2 * y > ch + 1
+        self.cv.configure(scrollregion=(0, 0, max(pw + 2 * x, cw), max(ph + 2 * y, ch)) if big else (0, 0, cw, ch))
+        for bar, on, kw in ((self.sx, pw + 2 * x > cw + 1, dict(row=1, column=0, sticky="we")), (self.sy, ph + 2 * y > ch + 1, dict(row=0, column=1, sticky="ns"))):
+            bar.grid(**kw) if on else bar.grid_remove()
+
+    def _verdict(self, size, bad):
+        self.say.configure(text=f"{size[0]:.1f} × {size[1]:.1f} cm　" + ("⚠ " + "；".join(bad) if bad else "✓ 沒有字被切掉或疊在一起"), fg=T.ACCENTS["1D"]["dark"] if bad else T.MUTED)
+
+    def _where(self, e):
+        """點在圖的哪裡（0–1，左下是原點）；還沒畫 → None。"""
+        if self._img is None or not getattr(self, "at", None):
+            return None
+        return (self.cv.canvasx(e.x) - self.at[0]) / self._img.width(), 1 - (self.cv.canvasy(e.y) - self.at[1]) / self._img.height()
+
+    def copy(self):
+        if not self._ready():
+            return False
+        from . import clipboard
+        tmp = TMP.mkdtemp(prefix="lta_clip_")
+        try:
+            png = os.path.join(tmp, "paper.png")
+            self._write(png, 600)
+            ok, msg = clipboard.copy_image(png)
+        except Exception as e:
+            TMP.remove(tmp)
+            return workbar._fail(self.app, "複製", e)
+        self.app.root.after(60000, lambda: TMP.remove(tmp))
+        self.app.status(msg + ("：論文圖 → 到 PowerPoint / Word 按 Ctrl+V" if ok else ""), "ok" if ok else "error")
+        return ok
+
+    # -------- 復原
+    def undo(self):
+        if not self._undo:
+            return False
+        self._redo.append(json.dumps(self.spec))
+        return self._restore(self._undo.pop())
+
+    def redo(self):
+        if not self._redo:
+            return False
+        self._undo.append(json.dumps(self.spec))
+        return self._restore(self._redo.pop())
+
+
+
+class PaperWindow(Editor):
+    """sheet、cid：「拼成一張」裡的「改這張…」——改的是那一格，大小由拼圖決定，字型這些整張一起改。"""
+
+    def __init__(self, app, sheet=None, cid=None):
+        self.paper, self.key = None, None
+        self.sheet, self.cid, self._told = sheet, cid, None
+        super().__init__(app, "論文圖" if sheet is None else f"{sheet.name}：改 {next(c['name'] for c in sheet.spec['cells'] if c['id'] == cid)}", (("page", "版面", self._page), ("axes", "字和軸", self._axes_tab), ("lines", "線和點", self._lines_tab), ("legend", "圖例、色圖", self._legend_tab)))
+        self.spec = PF.spec_of()
+        Tooltip(self.cv, "點圖上的線、軸、圖例：右邊跳到可以改它的地方")
+        if sheet is not None:
+            self.win.transient(sheet.win)
+            self.spec = sheet.part(cid)
+            self._told = json.dumps(self.spec, sort_keys=True)
+            self._rebuild()
+
+    def sync(self):
+        """拼圖那邊改了（換樣式、大小、復原）：這裡跟著。"""
+        if self.paper is not self.sheet.kids.get(self.cid):
+            return self.close() if self.cid not in {c["id"] for c in self.sheet.spec["cells"]} else self._rebuild(new=True)
+        new = self.sheet.part(self.cid)
+        text = json.dumps(new, sort_keys=True)
+        if text != self._told and self._job is None:
+            self.spec, self._told = new, text
+            self._fill()
+            self._later(10)
+
+    def _gone(self):
+        super()._gone()
+        if self.sheet is not None and self.sheet.child is self:
+            self.sheet.child = None
+        if self.app.__dict__.get("_paper_win") is self:
+            self.app._paper_win = None
+
+    def close(self):
+        if self.sheet is not None:
+            if self._job is not None and self.alive():            # 剛打的字還沒畫：先畫好再關
+                self.win.after_cancel(self._job)
+                self._draw()
+        elif self.paper is not None:
+            remember(self.app, self.spec, self.key)
+        self.win.destroy()
+
+    # -------- 上面：形狀、樣式；下面：檢查、存檔
+    def _top(self):
+        top = tk.Frame(self.win, bg=T.CARD)
+        top.pack(side="top", fill="x", padx=T.px(10), pady=(T.px(8), T.px(4)))
+        self.tiles = {}
+        if self.sheet is not None:
+            tk.Label(top, text="只改拼圖裡的這一格，圖板上原本那張不變。大小由拼圖決定；字型、字的大小、框線是整張共用的，在這裡改了整張一起變。", bg=T.CARD, fg=T.MUTED, font=T.font(9),
+                     wraplength=T.px(900), justify="left").pack(anchor="w")
+            return
+        for name, change in PF.SHAPES:
+            f = tk.Frame(top, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER, cursor="hand2")
+            f.pack(side="left", padx=(0, T.px(5)))
+            c = tk.Canvas(f, width=T.px(44), height=T.px(34), bg=T.CARD, highlightthickness=0)
+            c.pack(padx=T.px(6), pady=(T.px(4), 0))
+            a = change["aspect"] or 0.72
+            w = min(T.px(38), T.px(28) / a)
+            h = w * a
+            x, y = (T.px(44) - w) / 2, (T.px(34) - h) / 2
+            c.create_rectangle(x, y, x + w, y + h, outline=T.TEXT, width=max(T.px(1), 1), dash=() if change["aspect"] else (3, 2))
+            c.create_line(x + w * 0.1, y + h * 0.85, x + w * 0.4, y + h * 0.7, x + w * 0.55, y + h * 0.25, x + w * 0.9, y + h * 0.15, fill=T.ACCENTS["2D"]["main"], width=max(T.px(1), 1), smooth=True)
+            lab = tk.Label(f, text=name.split("（")[0], bg=T.CARD, fg=T.TEXT, font=T.font(9))
+            lab.pack(padx=T.px(6), pady=(0, T.px(3)))
+            for w_ in (f, c, lab):
+                w_.bind("<Button-1>", lambda e, n=name: self.shape(n))
+            Tooltip(f, name + "：" + ("框填滿指定的寬和高" if not change["aspect"] else f"框的高是寬的 {change['aspect']:g} 倍；整張 {change['w']:g} cm 寬"))
+            self.tiles[name] = f
+        box = tk.Frame(top, bg=T.CARD)
+        box.pack(side="right")
+        tk.Label(box, text="樣式", bg=T.CARD, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        self.style_var = tk.StringVar(self.win, value="")
+        self.style_cb = ttk.Combobox(box, textvariable=self.style_var, state="readonly", width=14)
+        self.style_cb.pack(side="left", padx=T.px(4))
+        self.style_cb.bind("<<ComboboxSelected>>", lambda e: self.use_style(self.style_var.get()))
+        Tooltip(self.style_cb, "整組的字型、大小、框線、刻度、顏色。改好可以存成自己的樣式，論文裡每張圖都用同一組")
+        b = ttk.Button(box, text="存成我的…", style="Small.TButton", width=0, command=self.keep_style)
+        b.pack(side="left")
+        Tooltip(b, "把現在的字型、大小、框線、刻度、顏色取個名字存起來，下一張圖直接選")
+        self._styles()
+
+    def _bottom(self):
+        bar = tk.Frame(self.win, bg=T.CARD)
+        bar.pack(side="bottom", fill="x", padx=T.px(10), pady=T.px(8))
+        if self.sheet is not None:
+            b = ttk.Button(bar, text="✓ 改好了", style="Accent.TButton", width=0, command=self.close)
+            b.pack(side="right", padx=(T.px(5), 0))
+            Tooltip(b, "關掉這個視窗；改的東西已經在拼圖裡了")
+        for text, tip, fn, style in () if self.sheet is not None else (("⬇ 存圖…", "PDF、SVG 是向量（投稿、Illustrator）；PNG、TIFF 照右邊「版面」設定的解析度。大小就是公分數，放進論文不用再縮放（Ctrl+S）", lambda: self.save(), "Accent.TButton"),
+                                     ("⧉ 複製", "複製成圖片，貼到 PowerPoint、Word", self.copy, "Small.TButton"),
+                                     ("加到論文圖板…", "取名字（例如 Fig2a）存進 01 Figure\\paper；設定一起記著，之後可以全部重新匯出、整批換樣式，或選幾張拼成 (a)(b)(c)（成果庫 → 論文圖板）", self.to_board, "Small.TButton")):
+            b = ttk.Button(bar, text=text, style=style, width=0, command=fn)
+            b.pack(side="right", padx=(T.px(5), 0))
+            Tooltip(b, tip)
+        b = ttk.Button(bar, text="↺ 復原", style="Small.TButton", width=0, command=self.undo)
+        b.pack(side="left")
+        Tooltip(b, "回到上一步（Ctrl+Z；Ctrl+Y 重做）")
+        if self.sheet is None:
+            b = ttk.Button(bar, text="全部回到預設", style="Small.TButton", width=0, command=self.reset)
+            b.pack(side="left", padx=(T.px(5), 0))
+            Tooltip(b, "這張圖的設定全部清掉，回到一開始的期刊樣式（可以復原）")
+        tk.Frame(bar, bg=T.CARD, width=T.px(5)).pack(side="left")
+        self._zoom_say(bar)
+
     # -------- 版面
     def _page(self, b):
-        self._head(b, "大小")
+        self._head(b, "大小" if self.sheet is None else "形狀")
+        if self.sheet is None:
+            self._size(b)
+        self._row(b, self.num("框的高 ÷ 寬", ("aspect",), "", "1 = 正方形、0.3 = 長條、1.7 = 直的；空白 = 填滿指定的寬和高", auto=True))
+        self._head(b, "放哪幾張、怎麼排")
+        self.pick = tk.Frame(b, bg=T.CARD)
+        self.pick.pack(fill="x", padx=T.px(10))
+        self._row(b, self.choice("排法", ("arrange",), PF.ARRANGE, width=8), self.num("間隔", ("gap",), "cm", "兩張圖之間空多少（字的位置會自動留）"))
+        self._row(b, self.check("上下貼在一起，共用 X 軸", ("join",), "X 軸名稱和範圍都一樣的才會貼在一起，只有最下面那張寫 X 軸"))
+        self._row(b, self._ratio)
+        if self.sheet is not None:
+            return
+        self._head(b, "(a)(b)(c)")
+        self._row(b, self.choice("寫法", ("letters",), [(x, x) for x in PF.LETTERS], width=6), self.choice("放在", ("letter_at",), [("框裡面左上", "in"), ("框外面左上", "out")], width=11))
+        self._row(b, self._start, self.num("字", ("letter",), "pt", width=5), self.check("粗體", ("letter_bold",)))
+        self._head(b, "存檔")
+        self._row(b, self.num("解析度", ("dpi",), "dpi", "PNG、TIFF 用；線條圖一般要 600 以上。PDF、SVG 是向量，不受影響"), self.check("透明背景", ("transparent",)))
+
+    def _size(self, b):
         self._row(b, self.num("整張寬", ("w",), "cm", "單欄多半 8.6–8.9 cm，雙欄 17.8–18.3 cm"),
                   self.num("整張高", ("h",), "cm", "空白 = 照框的形狀自動算", auto=True))
         f = self._row(b)
@@ -448,28 +649,6 @@ class PaperWindow:
         self.fields.append(lambda: v.set(next((n for n, w in PF.WIDTHS if abs(w - self.spec["w"]) < 1e-6), "")))
         cb.bind("<<ComboboxSelected>>", lambda e: (self._set(("w",), dict(PF.WIDTHS)[cb.get()]), self._fill()))
         Tooltip(cb, "選了就把整張寬換成那個期刊的欄寬。實際規定以投稿說明為準")
-        self._row(b, self.num("框的高 ÷ 寬", ("aspect",), "", "1 = 正方形、0.3 = 長條、1.7 = 直的；空白 = 填滿指定的寬和高", auto=True))
-        self._head(b, "放哪幾張、怎麼排")
-        self.pick = tk.Frame(b, bg=T.CARD)
-        self.pick.pack(fill="x", padx=T.px(10))
-        self._row(b, self.choice("排法", ("arrange",), PF.ARRANGE, width=8), self.num("間隔", ("gap",), "cm", "兩張圖之間空多少（字的位置會自動留）"))
-        self._row(b, self.check("上下貼在一起，共用 X 軸", ("join",), "X 軸名稱和範圍都一樣的才會貼在一起，只有最下面那張寫 X 軸"))
-        self._row(b, self._ratio)
-        self._head(b, "(a)(b)(c)")
-        self._row(b, self.choice("寫法", ("letters",), [(x, x) for x in PF.LETTERS], width=6), self.choice("放在", ("letter_at",), [("框裡面左上", "in"), ("框外面左上", "out")], width=11))
-        self._row(b, self._start, self.num("字", ("letter",), "pt", width=5), self.check("粗體", ("letter_bold",)))
-        self._head(b, "存檔")
-        self._row(b, self.num("解析度", ("dpi",), "dpi", "PNG、TIFF 用；線條圖一般要 600 以上。PDF、SVG 是向量，不受影響"), self.check("透明背景", ("transparent",)))
-
-    def _plain(self, f, label, path, width, tip):
-        self._lab(f, label, tip)
-        v = tk.StringVar(self.win)
-        e = ttk.Entry(f, textvariable=v, width=width)
-        e.pack(side="left", padx=(0, T.px(8)))
-        Tooltip(e, tip)
-        self.fields.append(lambda: v.set(self._get(path) or ""))
-        v.trace_add("write", lambda *_a: None if self._busy else self._set(path, v.get().strip()))
-        return e
 
     def _ratio(self, f):
         return self._plain(f, "高度比例", ("ratios",), 9, "上下排的時候每張多高，例如 2:1:1；空白 = 一樣高")
@@ -536,6 +715,8 @@ class PaperWindow:
             self.axis_fields[ax + "label"] = self.text(f"{name} 名稱", ("axes", me, ax + "label"), auto(ax + "label"))(f)
             self._row(b, self.num("從", ("axes", me, ax + "min"), width=8, auto=True, tip="空白 = 自動"), self.num("到", ("axes", me, ax + "max"), width=8, auto=True, tip="空白 = 自動"),
                       self.num("刻度每", ("axes", me, ax + "step"), width=7, auto=True, tip="空白 = 自動"))
+            tip = f"{name} 軸中間有一大段沒有東西時：把那一段縮成一條縫，兩邊畫斷開的記號。兩格都填才會打斷；清空就回來。圖說要寫軸有打斷"
+            self._row(b, self.num("打斷 從", ("axes", me, ax + "break0"), width=8, auto=True, tip=tip), self.num("到", ("axes", me, ax + "break1"), width=8, auto=True, tip=tip))
         self.more = {}
         for key, name in (("y2label", "右軸名稱"), ("clabel", "色條名稱")):
             f = tk.Frame(b, bg=T.CARD)
@@ -640,15 +821,18 @@ class PaperWindow:
         self.maps.pack(fill="x")
         self._head(self.maps, "色圖")
         self._row(self.maps, self.choice("顏色", ("cmap",), [("照畫面上的", "")] + [(c, c) for c in PF.CMAPS if c], "RdBu_r、coolwarm、seismic：兩邊顏色，白色自動放在 0", width=12), self.num("色條寬", ("cbar_w",), "cm", width=5))
+        self._row(self.maps, self.choice("色條放在", ("cbar_at",), PF.BARS, width=9))
         self._row(self.maps, self.num("範圍 從", ("clim", "all", "lo"), width=8, auto=True, tip="空白 = 自動"), self.num("到", ("clim", "all", "hi"), width=8, auto=True, tip="空白 = 自動"))
 
     # -------- 樣式
     def _styles(self):
-        self.style_cb.configure(values=["期刊（預設）"] + sorted(self.app.gui_settings.get("paper_styles") or {}))
+        self.style_cb.configure(values=style_names(self.app))
 
     def _style_name(self):
         """上面那格寫現在是哪一組；自己改過、和存的都不一樣 → 「改過的」。"""
-        size = ("w", "h", "aspect", "arrange", "ratios", "letter_start")
+        if self.sheet is not None:
+            return ""
+        size = SIZE
         now = {k: v for k, v in PF.style_only(self.spec).items() if k not in size}
         for name, got in [("期刊（預設）", {})] + sorted((self.app.gui_settings.get("paper_styles") or {}).items()):
             if {k: v for k, v in PF.style_only(PF.spec_of(got)).items() if k not in size} == now:
@@ -658,13 +842,11 @@ class PaperWindow:
         return ""
 
     def use_style(self, name):
-        got = (self.app.gui_settings.get("paper_styles") or {}).get(name)
-        if name != "期刊（預設）" and not isinstance(got, dict):
+        got = style_named(self.app, name)
+        if got is None:
             return False
         self._mark()
-        keep = {k: self.spec[k] for k in PF.FIGURE}
-        size = {k: self.spec[k] for k in ("w", "h", "aspect", "arrange", "ratios", "letter_start")}      # 換樣式不動這張的形狀
-        self.spec = PF.spec_of({**(got or {}), **keep, **size})
+        self.spec = restyled(self.spec, got)
         self._fill()
         self._later(10)
         self.app.status(f"論文圖：套用「{name}」", "ok")
@@ -690,7 +872,14 @@ class PaperWindow:
         self._fill()
         self._later(10)
 
+    def _after_set(self):
+        self._shapes_on()
+        self._style_name()
+        self._later()
+
     def _shapes_on(self):
+        if not self.tiles:
+            return
         a = self.spec["aspect"]
         for name, change in PF.SHAPES:
             on = abs(change["aspect"] - a) < 1e-9 and (not a or abs(change["w"] - self.spec["w"]) < 1.0 or change["w"] == 8.6 and self.spec["w"] < 10)
@@ -701,7 +890,7 @@ class PaperWindow:
         """換成主畫面現在這張圖。"""
         self.key = key_of(self.app)
         new = not spec and self.key not in _load_figs()
-        self.spec = PF.spec_of(spec) if spec else recall(self.app)
+        self.spec = PF.spec_of(spec) if spec else {**recall(self.app), "view": {}}
         if new:                                                   # 第一次開這張：子圖多的時候每張扁一點，整張才不會太高
             from . import panels as PN
             n = sum(bool(g["main"].get_visible()) for g in PN.groups(self.app.fig))
@@ -720,12 +909,15 @@ class PaperWindow:
         else:
             self._rebuild()                                       # 同一張，但參數、處理可能改了
 
-    def _rebuild(self):
+    def _rebuild(self, new=False):
         """要重新畫一張（換圖、換子圖）。"""
         self.say.configure(text="畫圖中…", fg=T.MUTED)
+        kid = self.sheet.kids.get(self.cid) if self.sheet is not None else None
+        if self.sheet is not None and not new and (kid is None or self.spec["keep"] is not None and list(self.spec["keep"]) != list(kid.keep)):
+            return self.sheet.again(self.cid, self.spec, lambda: self._rebuild(new=True) if self.alive() else None)      # 換子圖：拼圖那邊重讀這一格，讀好再回來
         try:
             self.win.update_idletasks()
-            self.paper = redraw(self.app, self.spec["keep"])
+            self.paper = kid if self.sheet is not None else redraw(self.app, self.spec["keep"], self.spec["view"] or None)
         except Exception as e:
             _swallowed()
             self.paper = None
@@ -768,74 +960,38 @@ class PaperWindow:
                 self.more[key].pack(fill="x", padx=T.px(10), pady=T.px(3)) if on else self.more[key].pack_forget()
             self.maps.pack(fill="x") if self.paper.maps() else self.maps.pack_forget()
 
-    def _later(self, ms=None):
-        if self._job is not None:
-            self.win.after_cancel(self._job)
-        self._job = self.win.after(ms if ms is not None else (220 if self.took < 0.5 else 450), self._draw)
-
-    def _dpi(self, w, h):
-        z = self.zoom.get()
-        one = float(self.win.winfo_fpixels("1i"))
-        if z == "真實大小":
-            return one
-        if z == "放大 2 倍":
-            return 2 * one
-        cw, ch = max(self.cv.winfo_width(), 200) - T.px(28), max(self.cv.winfo_height(), 160) - T.px(28)
-        return min(max(min(cw / w, ch / h), 30), 3.2 * one)
-
     def _draw(self):
         """照現在的設定重畫預覽。"""
         self._job = None
         if self.paper is None or not self.alive():
             return False
         t = time.time()
-        fig = self.paper.fig
         try:
             self.paper.apply(self.spec)
-            w, h = fig.get_size_inches()
-            was, dpi = fig.dpi, self._dpi(w, h)
-            fig.set_dpi(dpi)
-            try:
-                with PF.paper_rc(self.spec):
-                    fig.set_facecolor("white")
-                    fig.canvas.draw()
-                    buf = fig.canvas.buffer_rgba()
-                    ph, pw = buf.shape[:2]
-                    self._img = tk.PhotoImage(master=self.win, data=_ppm(buf), format="PPM")
-            finally:
-                fig.set_dpi(was)
+            self._show(self.paper.fig, self.spec)
+            if self.sheet is not None:
+                text = json.dumps(self.spec, sort_keys=True)
+                if text != self._told:
+                    self._told = text
+                    self.sheet.edited(self.cid, self.spec)
         except Exception as e:
             _swallowed()
             self.say.configure(text=f"這個設定畫不出來：{e}", fg=T.ACCENTS["1D"]["dark"])
             return False
-        self.scale = dpi
-        cw, ch = max(self.cv.winfo_width(), 1), max(self.cv.winfo_height(), 1)
-        x, y = max((cw - pw) // 2, T.px(10)), max((ch - ph) // 2, T.px(10))
-        self.at = (x, y)
-        self.cv.delete("all")
-        self.cv.create_rectangle(x - 1, y - 1, x + pw, y + ph, outline=T.BORDER)
-        self.cv.create_image(x, y, image=self._img, anchor="nw")
-        big = pw + 2 * x > cw + 1 or ph + 2 * y > ch + 1
-        self.cv.configure(scrollregion=(0, 0, max(pw + 2 * x, cw), max(ph + 2 * y, ch)) if big else (0, 0, cw, ch))
-        for bar, on, kw in ((self.sx, pw + 2 * x > cw + 1, dict(row=1, column=0, sticky="we")), (self.sy, ph + 2 * y > ch + 1, dict(row=0, column=1, sticky="ns"))):
-            bar.grid(**kw) if on else bar.grid_remove()
         for name, (sw, _e) in self.rows.items():
             c = self.paper.colour_of(name)
             if c:
                 sw.configure(bg=c)
-        bad = self.paper.problems()
-        w, h = self.paper.size_cm()
-        self.say.configure(text=f"{w:.1f} × {h:.1f} cm　" + ("⚠ " + "；".join(bad) if bad else "✓ 沒有字被切掉或疊在一起"), fg=T.ACCENTS["1D"]["dark"] if bad else T.MUTED)
+        self._verdict(self.paper.size_cm(), self.paper.problems())
         self.took = time.time() - t
         return True
 
     def _click(self, e):
         """點圖上的東西 → 跳到可以改它的地方。回傳跳到哪一頁。"""
-        if self.paper is None or not getattr(self, "at", None):
+        at = self._where(e)
+        if self.paper is None or at is None:
             return None
-        x, y = self.cv.canvasx(e.x) - self.at[0], self.cv.canvasy(e.y) - self.at[1]
-        w, h = self.paper.fig.get_size_inches()
-        hit = self.paper.hit(x / (w * self.scale), 1 - y / (h * self.scale))
+        hit = self.paper.hit(*at)
         if hit is None:
             return None
         kind, k, name = hit
@@ -873,18 +1029,6 @@ class PaperWindow:
         self._later(10)
         return True
 
-    def undo(self):
-        if not self._undo:
-            return False
-        self._redo.append(json.dumps(self.spec))
-        return self._restore(self._undo.pop())
-
-    def redo(self):
-        if not self._redo:
-            return False
-        self._undo.append(json.dumps(self.spec))
-        return self._restore(self._redo.pop())
-
     def reset(self):
         self._undo.append(json.dumps(self.spec))
         self._redo = []
@@ -918,28 +1062,18 @@ class PaperWindow:
             self.app.offer_result_file({"figure": path})
         return path
 
-    def copy(self):
-        if not self._ready():
-            return False
-        from . import clipboard
-        tmp = TMP.mkdtemp(prefix="lta_clip_")
-        try:
-            png = os.path.join(tmp, "paper.png")
-            self.paper.save(png, min(int(self.spec["dpi"]), 600))
-            ok, msg = clipboard.copy_image(png)
-        except Exception as e:
-            TMP.remove(tmp)
-            return workbar._fail(self.app, "複製", e)
-        self.app.root.after(60000, lambda: TMP.remove(tmp))
-        self.app.status(msg + ("：論文圖 → 到 PowerPoint / Word 按 Ctrl+V" if ok else ""), "ok" if ok else "error")
-        return ok
+    def _write(self, path, dpi=None):
+        return self.paper.save(path, min(int(self.spec["dpi"]), dpi or 1200))
 
     def to_board(self, name=None):
         if not self._ready():
             return None
         from . import library_ui as LU
         remember(self.app, self.spec, self.key)
-        return LU.add_to_paper(self.app, name, spec=PF.spec_of(self.spec), parent=self.win)
+        p = LU.add_to_paper(self.app, name, spec=PF.spec_of({**self.spec, "view": self.paper.view}), parent=self.win)
+        if p:
+            self.say.configure(text=f"✓ 已加到論文圖板：{os.path.splitext(os.path.basename(p))[0]}。要和別張拼成 (a)(b)(c)：成果庫 → 論文圖板 → 選幾張 → 拼成一張", fg=T.MUTED)
+        return p
 
 
 def _ppm(buf):

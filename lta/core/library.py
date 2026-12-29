@@ -112,7 +112,7 @@ def board(folder):
 
 
 def next_name(folder):
-    names = {e["name"].lower() for e in board(folder)}
+    names = {f.split(".")[0].lower() for f in os.listdir(folder)} if folder and os.path.isdir(folder) else set()      # 拼成一張的（.sheet.json）也算
     n = 1
     while f"fig{n}" in names:
         n += 1

@@ -8563,6 +8563,387 @@ def _gui_paper_v2194(app, root, runs, wait):
         TMP.remove(tmp)
 
 
+def check_papersheet_v2195():
+    """拼成一張（v2.195.0，使用者 2026-12-29「1-5都做完」）：格子怎麼排、框真的對齊、編號接著編、同一個溫度同一個顏色、照片不帶手機的位置、
+    存出來的大小對、PDF 還是向量、改了再改回來一樣、設定檔寫了讀回來一樣；座標軸打斷、色條放上面也在這裡。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from PIL import Image
+    from .gui import paperfig as PF, papersheet as PS
+    c = lambda cs=1, rs=1: dict(cs=cs, rs=rs)      # noqa: E731
+    assert PS.flow([c(), c(), c(2)], 2) == ([(0, 0, 1, 1), (0, 1, 1, 1), (1, 0, 2, 1)], 2)
+    assert PS.flow([c(1, 2), c(), c(), c(6)], 2) == ([(0, 0, 1, 2), (0, 1, 1, 1), (1, 1, 1, 1), (2, 0, 2, 1)], 3), "直的佔兩列，旁邊的往下補"
+    assert PS.flow([c(2), c(), c(2), c()], 3)[0] == [(0, 0, 2, 1), (0, 2, 1, 1), (1, 0, 2, 1), (1, 2, 1, 1)] and PS.flow([], 2) == ([], 0)
+    assert PS.heights_of("5，3", 3, 4) == [5, 3, 3] and PS.heights_of("x", 2, 4) == [4, 4] and PS.heights_of("0, 7", 2, 4) == [7, 7]
+    bad = PS.sheet_of({"w": "x", "cols": 99, "gap_x": float("nan"), "cells": [1, {}, {"name": "A", "cs": "q", "spec": 3}, {"image": "../../x.png", "crop": [1, 2], "id": 1}, {"name": "B", "id": 1}], "style": {"dpi": "9e9"}})
+    assert (bad["w"], bad["cols"], bad["gap_x"], bad["style"]["dpi"]) == (17.8, 6, 0.35, 1200) and [k["id"] for k in bad["cells"]] == [1, 2, 3], bad
+    assert bad["cells"][1]["image"] == "x.png" and bad["cells"][1]["crop"] == [0, 0, 0, 0] and PS.sheet_of(bad) == bad and PS.sheet_of(None)["cells"] == [], "檔名只留最後一段：不能指到圖板外面"
+
+    def fig(kind, names=(), big=1.0):
+        f = Figure(figsize=(7, 5), dpi=100)
+        FigureCanvasAgg(f)
+        a = f.add_subplot()
+        x = np.linspace(-5, 5, 201)
+        if kind == "map":
+            m = a.pcolormesh(x, x, np.outer(np.sin(x), np.cos(x)) * big, shading="nearest")
+            m.lta_grid = (x, x)
+            f.colorbar(m, ax=a).set_label("V (mV)")
+        else:
+            for k, n in enumerate(names):
+                a.plot(x, big * np.tanh(x * (k + 1)), label=n)
+            a.legend()
+        a.set_xlabel("I (μA)")
+        a.set_ylabel("V (mV)")
+        return PF.Paper(f)
+    tmp = TMP.mkdtemp("lta_sheet_")
+    try:
+        px = np.zeros((120, 200, 3), np.uint8)
+        px[:, :100] = (250, 30, 30)
+        px[:, 100:] = (30, 30, 250)
+        im = Image.fromarray(px)
+        ex = im.getexif()
+        ex[274] = 6                                              # 手機直的拍：檔案裡是橫的，記著要轉
+        ex[272] = "PhoneModelX"
+        ex.get_ifd(34853)[1] = "N"                               # 位置
+        im.save(os.path.join(tmp, "IMG 1.jpg"), exif=ex, quality=95)
+        got = [PS.bring(os.path.join(tmp, "IMG 1.jpg"), tmp) for _ in range(2)]
+        with Image.open(os.path.join(tmp, got[0])) as one, open(os.path.join(tmp, got[0]), "rb") as fh:
+            assert got[0] != got[1] and one.size == (120, 200) and not dict(one.getexif()) and b"PhoneModelX" not in fh.read(), "轉正；機型、位置不帶過去"
+        photo = PS.Picture(os.path.join(tmp, got[0]))
+        cells = [dict(image=got[0]), dict(name="A"), dict(name="B"), dict(name="C")]
+        kids = [photo, fig("lines", ["1.6 K", "1.8 K", "2.0 K", "2.2 K"]), fig("map"), fig("lines", ["1.8 K", "2 K"], 12345.0)]
+        sheet = PS.sheet_of(dict(cells=cells, w=17.8, cols=2, heights="6, 5"))
+        S = PS.Sheet(kids).apply(sheet)
+        assert np.allclose(S.size_cm(), (17.8, 6 + 5 + 0.35)) and S.letters(0) == "(a)" and S.letters(3) == "(d)", (S.size_cm(), S.letters(3))
+
+        def frame(k):
+            """第 k 格的框在整張上的位置（cm）。"""
+            x, y, w, h = S.rects[k]
+            b = (kids[k].groups[0]["main"] if k else kids[k].ax).get_position()
+            return np.array([x + b.x0 * w, y + b.y0 * h, x + b.x1 * w, y + b.y1 * h])
+        A, B, C = frame(1), frame(2), frame(3)
+        assert np.allclose(A[[0, 2]], C[[0, 2]], atol=0.01), ("同一欄左右對齊", A, C)
+        assert np.allclose(B[[1, 3]], C[[1, 3]], atol=0.01) and abs(frame(0)[3] - A[3]) < 0.01, ("同一列上下對齊；照片的上緣和旁邊的框一樣高", A, B, C, frame(0))
+        col = lambda k, n: next(ln.get_color() for ln in kids[k].groups[0]["main"].lines if ln.get_label() == n)      # noqa: E731
+        assert col(1, "1.8 K") == col(3, "1.8 K") and col(1, "2.0 K") == col(3, "2 K") and col(1, "1.8 K") != col(1, "2.0 K"), "同一個溫度同一個顏色"
+        S.apply(PS.sheet_of({**sheet, "one_colour": False}))
+        assert col(1, "1.8 K") != col(3, "1.8 K")
+        S.apply(PS.sheet_of({**sheet, "align": False}))
+        assert abs(frame(1)[0] - frame(3)[0]) > 0.05, "不對齊：各自的邊"
+        S.apply(sheet)
+        assert np.allclose(frame(1), A) and np.allclose(frame(3), C), "改回來一樣"
+        used = []
+        for k in kids:
+            k.apply = (lambda spec, real=k.apply: (used.append(1), real(spec))[1])
+        S.apply(sheet)
+        assert not used, "沒改的不重排"
+        S.apply(PS.sheet_of({**sheet, "style": {**sheet["style"], "label": 6.0}}))
+        assert used and kids[1].groups[0]["main"].xaxis.label.get_fontsize() == 6.0 == kids[3].groups[0]["main"].xaxis.label.get_fontsize(), "字型大小整張一起"
+        S.apply(sheet)
+        # 存出來：大小、框真的在算出來的地方、PDF 向量
+        png, pdf = os.path.join(tmp, "s.png"), os.path.join(tmp, "s.pdf")
+        S.save(png, 200)
+        with Image.open(png) as im:
+            z = np.asarray(im.convert("L"), float)
+        assert abs(z.shape[1] - 17.8 / 2.54 * 200) <= 1 and abs(z.shape[0] - S.H / 2.54 * 200) <= 1, z.shape
+        for k in (1, 2, 3):
+            x0, y0, x1, y1 = frame(k) / 2.54 * 200
+            row = z[int(z.shape[0] - (0.3 * y0 + 0.7 * y1)), max(int(x0) - 4, 0):int(x0) + 5]
+            assert row.min() < 90, ("框的左線在算出來的位置", k, row)
+        S.save(pdf)
+        with open(pdf, "rb") as fh:
+            raw = fh.read()
+        assert raw.count(b"/Subtype /Image") <= 3 and b"/FontFile2" in raw and b"/Type3" not in raw, ("只有色圖、照片是影像，字是真的字", raw.count(b"/Subtype /Image"))
+        assert S.page.dpi == 100 and abs(kids[1].fig.dpi - 100) < 1e-9
+        assert S.hit(0.75, 0.75)[0] == 1 and S.hit(A[0] / 17.8 - 0.045, (A[1] + A[3]) / 2 / S.H) == (1, ("ylabel", 0, "")), S.hit(A[0] / 17.8 - 0.045, (A[1] + A[3]) / 2 / S.H)
+        photo.cut((50, 0, 0, 0))
+        assert photo.pixels.shape[1] == 60 and photo.cut((99, 99, 99, 99)) and photo.pixels.size > 0
+        # 換順序、少一格：編號跟著；設定檔
+        S.kids = [kids[3], kids[1]]
+        S.apply(PS.sheet_of(dict(sheet, cells=[cells[3], cells[1]])))
+        assert S.letters(0) == "(a)" and kids[3].spec["letter_start"] == "a" and kids[1].spec["letter_start"] == "b"
+        PS.write(tmp, "Fig2", sheet)
+        assert PS.read(os.path.join(tmp, "Fig2" + PS.SHEET_EXT)) == sheet and [e["parts"] for e in PS.sheets(tmp)] == [["照片 IMG 1", "A", "B", "C"]] and PS.read(pdf) is None, PS.sheets(tmp)
+        with open(os.path.join(tmp, "Fig8" + PS.SHEET_EXT), "w", encoding="utf-8") as fh:
+            fh.write("{")
+        PS.tidy(tmp, set(got))
+        assert os.path.isfile(os.path.join(tmp, got[1])), "有一張設定檔讀不到：不知道有沒有在用，不刪"
+        os.remove(os.path.join(tmp, "Fig8" + PS.SHEET_EXT))
+        PS.tidy(tmp, set(got) | {"s.png"})
+        assert os.path.isfile(os.path.join(tmp, got[0])) and not os.path.exists(os.path.join(tmp, got[1])) and os.path.isfile(png), "只刪沒有在用的照片複本"
+        S.kids = [PS.Blank("沒了")]
+        assert "已經沒有" in " ".join(S.apply(PS.sheet_of(dict(cells=[dict(name="沒了")]))).problems())
+    finally:
+        TMP.remove(tmp)
+    # -------- 座標軸打斷、色條放上面、左下角的數字
+    P = fig("lines", ["1.2 K"])
+    ax = P.groups[0]["main"]
+    ln = ax.lines[0]
+    ln.set_data(np.linspace(0, 10, 50), np.r_[np.linspace(1, 2, 25), np.linspace(95, 97, 25)])
+    ax.relim()
+    ax.autoscale_view()
+    P.limits[id(ax)] = (ax.get_xlim(), ax.get_ylim())
+    P.apply({})
+    before = (ax.get_ylim(), [t.get_text() for t in ax.get_yticklabels()], ax.get_position().bounds)
+    P.apply({"axes": {"0": {"ybreak0": 5, "ybreak1": 90}}})
+    P.fig.canvas.draw()
+    at = lambda v: ax.transAxes.inverted().transform(ax.transData.transform((0, v)))[1]      # noqa: E731
+    assert 0 <= at(1) < at(5) < at(90) < at(97) <= 1 and at(90) - at(5) < 0.08 and at(5) - at(1) > 0.2 and at(97) - at(90) > 0.2, [round(at(v), 3) for v in (1, 5, 90, 97)]
+    ticks = [v for v in ax.get_yticks() if ax.get_ylim()[0] <= v <= ax.get_ylim()[1]]
+    assert sum(v <= 5 for v in ticks) >= 2 and sum(v >= 90 for v in ticks) >= 2 and not [v for v in ticks if 5 < v < 90], ("縫裡面不能有刻度", ticks)
+    assert not P.problems() or all("代替" in x for x in P.problems()), P.problems()
+    P.apply({})
+    assert before == (ax.get_ylim(), [t.get_text() for t in ax.get_yticklabels()], ax.get_position().bounds) and ax.get_yscale() == "linear", "清空打斷 → 和原本一模一樣"
+    for wrong in ({"ybreak0": 500, "ybreak1": 900}, {"ybreak0": 90, "ybreak1": 90}):
+        P.apply({"axes": {"0": wrong}})
+        assert ax.get_yscale() == "linear", wrong
+    M = fig("map")
+    M.apply({"axes": {"0": {"xbreak0": -1, "xbreak1": 1}}})
+    assert M.groups[0]["main"].get_xscale() == "linear" and any("打斷" in x for x in M.problems()), M.problems()
+    M.apply({"cbar_at": "top", "aspect": 1})
+    main, top = M.groups[0]["main"].get_position(), next(iter(M.tops.values()))
+    b = top.get_position()
+    assert b.y0 > main.y1 and abs(b.x0 - main.x0) < 1e-6 and abs(b.x1 - main.x1) < 1e-6 and "V" in top.get_xlabel() and np.allclose(top.get_xlim(), M.maps()[0].get_clim()), (b, main, top.get_xlabel())
+    wide = M.boxes[0][0]
+    M.apply({"cbar_at": "right", "aspect": 1})
+    assert not M.tops and wide > M.boxes[0][0] + 0.1, "色條放上面：框比較寬"
+    M.groups[0]["main"].set_ylim(-5, 5)
+    M.apply({"axes": {"0": {"xmin": -5, "xmax": 5, "ymin": -5, "ymax": 5, "ystep": 5, "xstep": 5}}})
+    assert not [x for x in M.problems() if "疊在一起" in x], M.problems()
+    assert PF.no_run(["1.6 K (1)", "2 K (2)", "outer +"]) == ["1.6 K", "2.0 K", "outer +"] and PF.in_words("V + shift (mV)") == "$V$ + shift (mV)"
+    assert PF.values(["1.6 K", "I > 0", "B = 20 mT"]) == [("K", 1.6), None, ("mT", 20.0)]
+    return "格子、對齊、顏色、照片、PDF、打斷、色條放上面"
+
+
+def _gui_sheet_v2195(app, root, runs, wait):
+    """拼成一張、整批換樣式、重新匯出（v2.195.0）：照使用者會做的順序走一遍；做完主畫面、參數、資料處理、復原紀錄都和原本一樣。"""
+    from PIL import Image
+    from .gui import library_ui as LB, paper_batch as PB, paper_ui as PU, paperfig as PF, papersheet as PS
+    home, tmp = PU._file, TMP.mkdtemp("lta_sheet_")
+    PU._file = lambda: os.path.join(tmp, "paper_figs.json")
+    kept = {k: app.gui_settings.get(k) for k in ("paper_style", "paper_styles", "result_dir", "result_file")}
+    for k in ("paper_style", "paper_styles"):
+        app.gui_settings.pop(k, None)
+    pipe = json.loads(json.dumps(getattr(app, "_pipeline", None)))
+    asked, real = [], LB.messagebox
+
+    class Box:
+        """不跳視窗：記下問了什麼、照 say 回答。"""
+        say = True
+
+        def __getattr__(self, _n):
+            return lambda _t, text, **k: (asked.append(text), Box.say)[1]
+    LB.messagebox = Box()
+
+    def pump(s=0.05):
+        t = time.time()
+        while time.time() - t < s:
+            root.update()
+            app._poll_queue()
+            time.sleep(0.005)
+
+    def until(ok, most=40):
+        t = time.time()
+        while not ok():
+            pump(0.02)
+            assert time.time() - t < most, "等太久"
+
+    def show(ids, name):
+        app.select_run_ids(ids)
+        app.features.select(name)
+        app.plot()
+        wait()
+        pump(0.15)
+
+    def now():
+        app._save_per_run(wait=True)
+        return (app.current[app.category].name, [int(i.run_id) for i in app.last_items], app.steps_now(), json.dumps(app.saved_params, sort_keys=True, default=str),
+                len(app._history), len(app._redo), app.fig.axes[0].get_xlim(), {k: v.get() for k, v in app.param_vars.get(app.current[app.category].store_key, {}).items()})
+    folder = LB.paper_dir(app)
+    lib = None
+    try:
+        app.set_pipeline({"on": False, "steps": []})
+        wait()
+        show(runs["iv"][:4], "曲線（IV / VI）")
+        assert app.add_to_paper("Fig1a"), "照螢幕樣子存的"
+        show(runs["iv"][:3], "曲線 + 微分 上下對照")
+        w = app.open_paper()
+        w._set(("axes", "0", "xlabel"), "I (mA)")
+        w.to_board("Fig1b")
+        w.close()
+        show(runs["map"][:1], "色圖（量測值）+ 點擊切線")
+        w = app.open_paper()
+        w.pick_vars[1].set(False)
+        w._picked()
+        w.to_board("Fig2")
+        w.close()
+        show(runs["iv"][:5], "IV 轉折點 + Ic vs T（二次微分）")
+        was = now()
+        lib = LB.open_window(app, "paper")
+        assert [e["name"] for e in lib.board] == ["Fig1a", "Fig1b", "Fig2"] and lib.board_join("Fig9") is None, "沒有選：先說要選"
+        lib.btree.selection_set("0", "1", "2")
+        assert lib.board_join("Fig2") is None, "名字已經有了"
+        W = lib.board_join("Fig3")
+        app._paper_hold = True
+        assert PB.walk(app, lib.board, lambda e: None) is None, "上一批還沒做完：不能插隊"
+        app._paper_hold = False
+        until(lambda: not W._loading and W._img is not None)
+        wait()
+        assert was == now(), (was, now())
+        assert getattr(app, "_paper_hold", None) is False and len(W.spec["cells"]) == 3 and W.sheet.letters(1) == "(b)–(c)" and W.sheet.letters(2) == "(d)", [W.sheet.letters(k) for k in range(3)]
+        # 欄位改了真的變、照片、換順序、拿掉、復原
+        field = {tuple(q._path): q for q in _walk_widgets(W.win) if getattr(q, "_path", None)}
+        for path, text in ((("cols",), "2"), (("gap_x",), "0.5"), (("cells", 2, "cs"), "2")):
+            field[path].delete(0, "end")
+            field[path].insert(0, text)
+        W._draw()
+        assert W.sheet.sheet["cols"] == 2 and W.spec["gap_x"] == 0.5 and abs(W.sheet.rects[2][2] - 17.8) < 1e-9 and "17.8" in W.say.cget("text"), W.sheet.rects
+        Image.new("RGB", (900, 700), (90, 120, 160)).save(os.path.join(tmp, "chip.png"))
+        assert W.add_photo(os.path.join(tmp, "chip.png")) and os.path.isfile(os.path.join(folder, "photo_chip.png"))
+        until(lambda: len(W.cards) == 4 and not W._loading)
+        assert W.move(3, -1) and W.move(2, -1) and W.move(1, -1) and not W.move(0, -1)
+        W._draw()
+        assert W.spec["cells"][0]["image"] == "photo_chip.png" and W.sheet.letters(1) == "(b)" and W.cards[2][1].cget("text") == "(c)–(d)", W.cards[2][1].cget("text")
+        W.drop(3)
+        W._draw()
+        assert len(W.cards) == 3 and W.undo() and len(W.cards) == 4 and W.redo() and len(W.cards) == 3 and W.undo() and W._draw()
+        pump(0.1)
+        for n, t in enumerate(W.cards):
+            assert t[0].winfo_width() <= W.tabs["page"].body.winfo_width(), n
+        # 點圖 → 那一格；改這張：只改拼圖裡的，圖板上的不變；字的大小整張一起
+        x, y, cw, ch = W.sheet.rects[1]
+        pw, ph = W._img.width(), W._img.height()
+        ev = type("E", (), dict(x=int(W.at[0] + (x + cw / 2) / 17.8 * pw - W.cv.canvasx(0)), y=int(W.at[1] + (1 - (y + ch / 2) / W.sheet.H) * ph - W.cv.canvasy(0))))
+        assert W._click(ev)[0] == 1 and W.at_cell == 1 and W.cv.find_withtag("pick")
+        child = W.edit(1)
+        assert child is W.child and W.edit(0) is None and W.child is child and child.paper is W.kids[W.spec["cells"][1]["id"]] and app.__dict__.get("_paper_win") is None
+        assert not child.tiles and child._draw() and W.spec["cells"][1]["spec"] is None, "只是打開來看，不算改過"
+        child._set(("axes", "0", "ylabel"), "Vxx (μV)")
+        child._set(("label",), 7.5)
+        child._draw()
+        W._draw()
+        assert W.spec["cells"][1]["spec"]["axes"]["0"]["ylabel"] == "Vxx (μV)" and W.spec["style"]["label"] == 7.5 and all(s["label"] == 7.5 for s in W.sheet.specs), "字的大小整張一起"
+        assert "V_{" in W.kids[W.spec["cells"][1]["id"]].groups[0]["main"].get_ylabel() and PU.spec_in(os.path.join(folder, "Fig1b.mtres.json"))["axes"]["0"].get("xlabel") == "I (mA)"
+        W._set(("style", "label"), 8.5)
+        W._draw()
+        assert child.spec["label"] == 8.5, "拼圖那邊改了，這裡跟著"
+        child.close()
+        assert W.child is None
+        child = W.edit(2)                                                     # 兩張子圖的只留一張
+        old = child.paper
+        child.pick_vars[0].set(False)
+        child._picked()
+        until(lambda: not W._loading and child.paper is not old and child.paper is not None)
+        wait()
+        W._draw()
+        assert child.paper.keep == [1] and W.sheet.letters(2) == "(c)" and W.sheet.letters(3) == "(d)" and was == now(), ([W.sheet.letters(k) for k in range(4)], was == now())
+        child.close()
+        W.follow(2)
+        until(lambda: not W._loading)
+        assert W.spec["cells"][2]["spec"] is None and W.sheet.letters(2) == "(c)–(d)", "跟圖板一樣：兩張都回來"
+        # 存檔；關掉 → 圖板上的更新；再打開一樣
+        W._last = 0.0
+        W.use_style("期刊（預設）")
+        W._draw()
+        assert W.style_var.get() == "期刊（預設）" and W.spec["style"]["label"] == PF.STYLE["label"]
+        W._set(("style", "dpi"), 200)
+        W.add_photo(os.path.join(tmp, "chip.png"))
+        until(lambda: not W._loading and len(W.cards) == 5)
+        assert os.path.isfile(os.path.join(folder, "photo_chip_2.png"))
+        W.drop(4)
+        out = W.save(os.path.join(tmp, "all.pdf"))
+        assert out and os.path.getsize(out) > 8000
+        W.close()
+        assert app._sheet_win is None and lib.sheets[0]["name"] == "Fig3"
+        assert os.path.isfile(os.path.join(folder, "photo_chip.png")) and not os.path.exists(os.path.join(folder, "photo_chip_2.png")), "加了又拿掉的照片：複本刪掉，還在用的留著"
+        with Image.open(os.path.join(folder, "Fig3.png")) as im:
+            size = im.size
+        assert abs(size[0] - 17.8 / 2.54 * 200) <= 1 and os.path.isfile(os.path.join(folder, "Fig3.pdf"))
+        spec = PS.read(lib.sheets[0]["sheet"])
+        assert app.add_to_paper("Fig3") is None, "不能蓋掉拼好的"
+        # 整批換樣式：存的時候的資料處理和現在不一樣 → 先問；拼好的也換；形狀和自己改的名稱不動；做完回到原本
+        app.gui_settings["paper_styles"] = {"學位論文": {"font": "Times New Roman", "label": 12.0, "aspect": 0.2, "dpi": 200}}
+        app.set_pipeline({"on": True, "steps": [{"key": "smooth"}]})
+        wait()
+        was = now()
+        d = lib.btree.selection_set() or lib.board_restyle()
+        d.style.set("學位論文")
+        before = PU.spec_in(os.path.join(folder, "Fig1b.mtres.json"))
+        got = d.go()
+        assert got and asked and "Fig1a" in asked[-1] and "當時" in asked[-1], asked
+        until(lambda: len(got[0]) + len(got[1]) == 4)
+        until(lambda: not app._paper_hold)
+        wait()
+        assert sorted(got[0]) == ["Fig1a", "Fig1b", "Fig2", "Fig3"] and not got[1], got
+        assert was == now(), (was, now())
+        for n in ("Fig1a", "Fig1b", "Fig2"):
+            s = PU.spec_in(os.path.join(folder, n + ".mtres.json"))
+            assert s["font"] == "Times New Roman" and s["label"] == 12.0, (n, s["font"])
+        s = PU.spec_in(os.path.join(folder, "Fig1b.mtres.json"))
+        assert s["aspect"] == before["aspect"] != 0.2 and s["axes"] == before["axes"] and PU.spec_in(os.path.join(folder, "Fig2.mtres.json"))["keep"] == [0]
+        with open(os.path.join(folder, "Fig1a.mtres.json"), encoding="utf-8") as f:
+            assert json.load(f)["provenance"]["steps"] == [], "用的是它當時的處理（沒有處理）"
+        again = PS.read(lib.sheets[0]["sheet"])
+        assert again["style"]["font"] == "Times New Roman" and [c["name"] for c in again["cells"]] == [c["name"] for c in spec["cells"]] and again["w"] == spec["w"]
+        # 用現在的處理重新匯出
+        Box.say = False
+        lib.btree.selection_set("0")
+        got = lib.board_reexport()
+        until(lambda: got[0] or got[1])
+        until(lambda: not app._paper_hold)
+        wait()
+        with open(os.path.join(folder, "Fig1a.mtres.json"), encoding="utf-8") as f:
+            assert json.load(f)["provenance"]["steps"] == app.steps_now() != [], "全部用現在的"
+        # 自己打開一個結果檔：資料處理也回到當時的，Ctrl+Z 換得回來；沒有記的（以前存的）不動
+        app.set_pipeline({"on": False, "steps": []})
+        wait()
+        steps = PB.steps_of(os.path.join(folder, "Fig1a.mtres.json"))
+        assert steps[1] == "1D" and "平滑" in app.restore_steps(steps[0]) and app.steps_now() == steps[0]
+        app.undo()
+        assert app.steps_now() == [] and app.restore_steps(None) == "" == app.restore_steps([])
+        wait()
+        # 重新打開拼好的；圖板少了一張：說出來、存好的不蓋掉
+        Box.say = True
+        lib.btree.selection_set("0")
+        lib.board_remove()
+        assert "Fig3" in asked[-1] and [e["name"] for e in lib.board] == ["Fig1b", "Fig2"], asked[-1]
+        stamp = os.path.getmtime(os.path.join(folder, "Fig3.png"))
+        lib.btree.selection_set("s0")
+        got = lib.board_reexport()
+        until(lambda: got[0] or got[1])
+        until(lambda: not app._paper_hold)
+        assert got[1] == ["Fig3"] and os.path.getmtime(os.path.join(folder, "Fig3.png")) == stamp
+        lib.btree.selection_set("s0")
+        W = lib.board_redraw()
+        until(lambda: not W._loading and W._img is not None)
+        assert "已經沒有" in W.say.cget("text") and isinstance(W.kids[W.spec["cells"][1]["id"]], PS.Blank), W.say.cget("text")
+        W.win.geometry("700x460")
+        pump(0.3)
+        W.nb.select(1)
+        pump(0.1)
+        W.close()
+        wait()
+        lib.btree.selection_set("s0")
+        lib.board_remove()
+        assert not lib.sheets and not [f for f in os.listdir(folder) if f.startswith(("Fig3", "photo_"))], os.listdir(folder)
+        return "拼、改、換樣式、重新匯出、回到原本"
+    finally:
+        LB.messagebox = real
+        for w in (app.__dict__.get("_sheet_win"), app.__dict__.get("_paper_win")):
+            if w is not None and w.alive():
+                w.win.destroy()
+        if lib is not None:
+            lib.win.destroy()
+        app._library_win = None
+        PU._file = home
+        for k, v in kept.items():
+            app.gui_settings.pop(k, None) if v is None else app.gui_settings.__setitem__(k, v)
+        app.set_pipeline(pipe or {"on": False, "steps": []})
+        wait()
+        shutil.rmtree(folder, ignore_errors=True)
+        TMP.remove(tmp)
+
+
 def check_paper_all_v2194(db, runs):
     """每個功能的圖都能變成論文圖：畫得出來、字不會被切掉、圖不會超出紙（v2.194.0，「我希望所有的分析在繪圖端都可以經過美化處理」）。"""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -20525,6 +20906,8 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _sh84.rmtree(_pd84, ignore_errors=True)
             _lap("v2.194.0：論文圖視窗")
             _gui_paper_v2194(app, root, runs, wait)
+            _lap("v2.195.0：拼成一張、整批換樣式")
+            _gui_sheet_v2195(app, root, runs, wait)
             _pw84 = app.open_perf_report()
             assert "效能報告" in _pw84._text
             _pw84._copy()
@@ -21881,6 +22264,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("手動刪掉特定的點：單獨突出的點、每一張圖都點得到、只刪那一條線（v2.193.0）", check_drop_v2193)
     rep.check("論文圖：形狀、公分、相連、改回來一樣、圖例不蓋線（v2.194.0）", check_paperfig_v2194)
     rep.check("論文圖：每個功能都能用、字不會被切掉（v2.194.0）", lambda: check_paper_all_v2194(db, runs))
+    rep.check("拼成一張：格子、對齊、顏色、照片、PDF；軸打斷、色條放上面（v2.195.0）", check_papersheet_v2195)
     rep.check("JDE：不對稱、η 的 ±，哪些磁場和 0 分得出來，每一點來自哪一筆 run（已知答案；v2.192.0）", check_sure_v2192)
     rep.check("TLM：接觸電阻、片電阻、± 誤差（已知答案；v2.191.0）", check_tlm_truth_v2191)
     rep.check("正負兩條重疊時都看得到（v2.191.0）", check_see_both_v2191)

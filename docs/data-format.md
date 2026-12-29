@@ -46,6 +46,7 @@ LowTempAnalysis 按「⬇ 存圖」或「CSV」時，可以順便存一份結果
 | `provenance.params` | 完整的分析參數（介面上每一個參數的值；NaN 存成 null、陣列存成 list） |
 | `provenance.preset` | （可有可無，LowTempAnalysis v2.68.0 起）用了哪個「☰ 組合」：`{"name": "小訊號 Ic", "changed": ["thr"]}`；`changed` = 套用組合之後又改過的參數。沒用組合就沒有這欄 |
 | `provenance.removed_points` | （可有可無，LowTempAnalysis v2.72.0 起）「⌫ 橡皮擦」拿掉的點：`{"81": {"meas_voltage_Lockin1": [[120, 1.2e-6], …]}}` = run → 量測值 → [原始資料第幾點, 那一點的掃描值]。原始 `.db` 沒有改；沒拿掉點就沒有這欄 |
+| `provenance.steps` | （可有可無，LowTempAnalysis v2.195.0 起）算的時候「資料處理」做了哪些步驟：`[{"key": "smooth", "on": true, …}]`，照順序；`[]` = 沒有處理。沒有這欄 = 以前的版本存的，不知道。內容見 `lta/core/pipeline.py` 的 `STEPS` |
 | `paper` | （可有可無，LowTempAnalysis v2.194.0 起）「論文圖」視窗存的圖：當時的大小（cm）、字型、框線、每條線、圖例…的設定，重新匯出、開啟結果檔時照這份再做一次。內容見 `lta/gui/paperfig.py` 的 `STYLE`、`FIGURE`；別的軟體可以不管 |
 | `provenance.manual_repairs` | （可有可無，LowTempAnalysis v2.139.0 起）「⌫ 修 noise」手動修過的：`{"raw": {"81": {"meas_voltage_K2": [{"op": "smooth", "i": [120, 160], "w": 11}]}}, "figure_only": {線的鍵: [...]}}`。`op`：`cut` 拿掉、`line` 直線補、`smooth` 平滑（`w` 點）、`level` 整段平移、`shift` 整條平移 `dy`（量到的單位，SI；沒有 `i`，v2.140.0）；`i` = 原始資料第幾點到第幾點，色圖用 `box` = [慢軸起, 迄, 快軸起, 迄]。`figure_only` 只改圖，`results` 的數字沒有用到 |
 | `analysis.name`、`category` | 分析功能名稱、1D / 2D |
@@ -57,6 +58,12 @@ LowTempAnalysis 按「⬇ 存圖」或「CSV」時，可以順便存一份結果
 （`run_id` = null、其他是空字串 / 空清單），其他欄位照原樣。
 
 **檔名**：`<量測描述>_run153_<分析功能>.mtres.json`（多筆：`run153-160`）；同名時加 ` (2)`、` (3)`，不會蓋掉舊檔。
+
+### 拼成一張的設定檔 `*.sheet.json`（只有 LowTempAnalysis 用，v2.195.0 起）
+
+論文圖板資料夾（`01 Figure\paper`）裡，和拼好的 PNG、PDF 同名。`format` 固定 `lta-paper-sheet`、`version` 1；`w` 整張寬（cm）、`cols` 幾欄、`heights` 每一列的高、
+`gap_x`／`gap_y`、`style`（整張共用的字型、大小、框線）、`cells`：`[{"name": 圖板上的名字} 或 {"image": 同資料夾的照片}, "cs"／"rs" 佔幾欄／列, "aspect", "crop", "spec"]`
+（`spec` = 在拼圖裡另外改過的；null = 跟著圖板上那張）。程式：`lta/gui/papersheet.py`。別的軟體不用管。
 
 ## 2. 共用身分檔 `identity.json`
 

@@ -470,10 +470,22 @@ class DbMixin:
             from .guide import goto_feature
             goto_feature(self, a.name)
             n = self.restore_params(req.get("params") or {})
-            self.status(f"已重現結果：{self.db.name} 的 {tag} ·「{a.name}」，套回 {n} 個參數", "ok")
+            say = self.restore_steps(req.get("steps"))
+            self.status(f"已重現結果：{self.db.name} 的 {tag} ·「{a.name}」，套回 {n} 個參數" + say, "ok")
         except Exception as e:
             traceback.print_exc()
             self.status(f"⚠ 重現結果時出錯：{e}", "error")
+
+    def restore_steps(self, steps):
+        """把結果檔裡記的「資料處理」套回來（v2.195.0；以前的結果檔沒有記 → 不動）。回傳要接在狀態列後面的話。"""
+        from ..core import pipeline as PL
+        if steps is None or getattr(self, "raw_mode", False) or getattr(self, "_keep_steps", False):
+            return ""
+        old, now = PL.normalize({"on": True, "steps": steps})["steps"], self.steps_now()
+        if old == now:
+            return ""
+        self.set_pipeline({"on": bool(old), "steps": old or PL.normalize(getattr(self, "_pipeline", None))["steps"]})
+        return "；資料處理也換成當時的（" + ("、".join(PL.short_tags(old)) or "不處理") + "），Ctrl+Z 可以換回來"
 
     def restore_params(self, params):
         """把結果檔裡的參數套回目前的功能（不認得的參數略過；逐筆參數依 run 套回）。回傳套用的數量。"""
@@ -522,7 +534,7 @@ class DbMixin:
             runs = [int(r["run_id"]) for r in prov.get("runs") or [] if r.get("run_id") is not None]
             if not runs and prov.get("run_id") is not None:
                 runs = [int(prov["run_id"])]
-            out.update(runs=runs, analysis=(data.get("analysis") or {}).get("name"), params=prov.get("params") or {})
+            out.update(runs=runs, analysis=(data.get("analysis") or {}).get("name"), params=prov.get("params") or {}, steps=prov.get("steps"))
             guid = prov.get("qcodes_guid") or ""
             name = os.path.basename(str(prov.get("db_path") or ""))
             here = os.path.dirname(os.path.abspath(path))
@@ -540,7 +552,7 @@ class DbMixin:
             messagebox.showerror("從圖檔還原", out["problem"], parent=self.root)
             self.status(f"⚠ {out['problem']}", "error")
             return out
-        self._open_req = dict(runs=out["runs"], analysis=out["analysis"], params=out["params"])
+        self._open_req = dict(runs=out["runs"], analysis=out["analysis"], params=out["params"], steps=out.get("steps"))
         same = self.db is not None and os.path.normcase(os.path.abspath(self.db.path)) == os.path.normcase(out["db"])
         if same:
             self._apply_open_request()
@@ -567,7 +579,7 @@ class DbMixin:
             messagebox.showerror("開啟結果檔", info["problem"], parent=self.root)
             self.status(f"⚠ {info['problem']}", "error")
             return info
-        self._open_req = dict(runs=info["runs"], analysis=info["analysis"], params=info["params"])
+        self._open_req = dict(runs=info["runs"], analysis=info["analysis"], params=info["params"], steps=info.get("steps"))
         from . import paper_ui as PU
         spec = PU.spec_in(path)
         if spec and not getattr(self, "_after_plot_once", None):         # v2.194.0：「論文圖」存的結果檔 → 畫好之後，論文圖視窗照當時的設定打開

@@ -16,7 +16,8 @@ import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 
 from . import theme as T
-from .widgets import Tooltip, empty_note
+from ..core.quiet import swallowed as _swallowed
+from .widgets import Flow, Tooltip, empty_note
 
 from ..core.library import (KINDS, RESULT_EXT, MAX_ITEMS, SKIP_DIRS, kind_of, scan, filt,  # noqa: F401
                            write_index, board, next_name)
@@ -64,54 +65,74 @@ def add_to_paper(app, name=None, spec=None, parent=None):
                                       initialvalue=next_name(folder), parent=parent or app.root)
         if not name:
             return None
+    from ..core.common import safe_name
+    from .papersheet import SHEET_EXT
+    if os.path.isfile(os.path.join(folder, (safe_name(name.strip()) or "Fig") + SHEET_EXT)):
+        app.status(f"圖板上「{name.strip()}」是拼好的一張，換一個名字才不會蓋掉它", "warn")
+        return None
     try:
         p = save_paper_figure(app, name.strip(), spec)
     except Exception as e:
         app.status(f"論文圖板沒有存成功：{e}", "error")
         return None
     app.status(f"📄 已加到論文圖板：{os.path.basename(p)}（成果庫 →「論文圖板」可以全部重新匯出）", "ok")
-    w = getattr(app, "_library_win", None)
-    try:
-        if w is not None and w.win.winfo_exists():
-            w.refresh()
-    except tk.TclError:
-        pass
+    from .paper_ui import refresh_board
+    refresh_board(app)
     return p
 
 
-def reexport(app, entries, done=None):
-    """照每張的結果檔一張一張重畫、同名存回去。done(ok 數, 失敗清單)。回傳 (ok, fail) 的即時清單。"""
-    todo, ok, fail = list(entries), [], []
+def reexport(app, entries, done=None, sheets=(), style=None, convert=False, now=False):
+    """照每張的結果檔一張一張重畫、同名存回去；拼成一張的也重排。做完畫面回到原本那張。
+    style：換成這組樣式（論文圖視窗的，不動每張的形狀、範圍、線）；convert：以前照螢幕樣子存的也換成論文圖。
+    now：資料處理用現在的（不勾 = 每張用它當時的）。done(ok 數, 失敗清單)。回傳 (ok, fail) 的即時清單；上一批還沒做完 → None。"""
+    from . import paper_batch as PB, paper_ui as PU, paperfig as PF, papersheet as PS
+    folder, kids = paper_dir(app), {}
+    sheets = [(e, PS.read(e["sheet"])) for e in sheets]
+    if style is not None:
+        st = PF.spec_of(style)
+        for _e, sh in sheets:
+            if sh:
+                sh["style"] = {k: st[k] for k in PS.COMMON}
+                for c in sh["cells"]:
+                    c["spec"] = PU.restyled(c["spec"], style) if c["spec"] else None
+    need = {}
+    for k, (_e, sh) in enumerate(sheets):
+        for name, cells in PB.parts(app, folder, [((k, c["id"]), c) for c in (sh["cells"] if sh else [])], kids).items():
+            need.setdefault(name, []).extend(cells)
+    mine = {e["name"] for e in entries}
+    todo = list(entries) + PB.entries_of(folder, [n for n in need if n not in mine])
 
-    def nxt():
-        if not todo:
-            app.status(f"↻ 論文圖板重新匯出完成：{len(ok)} 張" + (f"，{len(fail)} 張沒成功（{'、'.join(fail)}）" if fail else ""),
-                       "ok" if not fail else "warn")
-            if done:
-                done(len(ok), fail)
-            return
-        e = todo.pop(0)
-        app.status(f"↻ 重新匯出 {e['name']}（還有 {len(todo)} 張）…", "busy")
+    def each(e):
+        if e["name"] in mine:
+            spec = PU.spec_in(e["result"])
+            if style is not None:
+                spec = PU.restyled(spec, style) if spec else PF.spec_of(style) if convert else None
+            save_paper_figure(app, e["name"], spec)
+        for key, c in need.get(e["name"], ()):
+            kids[key] = PB.kid_of(app, e, c)
 
-        def save():
+    def end(ok, fail):
+        for k, (e, sh) in enumerate(sheets):
             try:
-                from . import paper_ui as PU
-                save_paper_figure(app, e["name"], PU.spec_in(e["result"]))
+                got = [kids.get((k, c["id"])) for c in sh["cells"]]
+                if not got or any(g is None or isinstance(g, PS.Blank) for g in got):
+                    raise ValueError("少了幾格")
+                one = PS.Sheet(got).apply(sh)
+                PS.write(folder, e["name"], sh)
+                for p in (e["png"], e["pdf"]):
+                    one.save(p)
                 ok.append(e["name"])
-            except Exception:
+            except Exception:                                     # 圖板上少了幾格、檔案壞了：原本存的不動
                 fail.append(e["name"])
-            app.root.after(1, nxt)
-        app._after_plot_once = save
-        try:
-            info = app.open_result_file(e["result"])
-        except Exception:
-            info = {"problem": "打不開"}
-        if not info or info.get("problem"):
-            app._after_plot_once = None
-            fail.append(e["name"])
-            app.root.after(1, nxt)
-    nxt()
-    return ok, fail
+        if sheets:
+            app.status(f"↻ 論文圖板重新匯出完成：{len(ok)} 張" + (f"，{len(fail)} 張沒成功（{'、'.join(fail)}）" if fail else ""), "ok" if not fail else "warn")
+        if done:
+            done(len(ok), fail)
+    if not todo:
+        ok, fail = [], []
+        end(ok, fail)
+        return ok, fail
+    return PB.walk(app, todo, each, end, now=now)
 
 
 # ---------------------------------------------------------------- 視窗
@@ -166,7 +187,7 @@ class LibraryWindow:
         f2 = tk.Frame(self.nb, bg=T.CARD)
         self.nb.add(f2, text="📄 論文圖板")
         tk.Label(f2, text="每張圖有名字（Fig2a…），存 PNG ＋ PDF ＋ 結果檔在 01 Figure\\paper。"
-                          "改了樣式或資料處理後按「↻ 全部重新匯出」，同名蓋過去。",
+                          "選幾張按「拼成一張」就排成 (a)(b)(c)。改了資料處理按「↻ 全部重新匯出」，同名蓋過去；沒有選 = 全部。",
                  bg=T.CARD, fg=T.MUTED, font=T.font(9), wraplength=T.px(700), justify="left").pack(anchor="w", pady=(6, 4))
         self.btree = ttk.Treeview(f2, columns=("an", "runs", "t"), show="tree headings", height=12)
         self.btree.heading("#0", text="名字")
@@ -174,16 +195,18 @@ class LibraryWindow:
         for c, h, w in (("an", "分析", 220), ("runs", "run", 170), ("t", "上次匯出", 130)):
             self.btree.heading(c, text=h)
             self.btree.column(c, width=T.px(w))
-        bar2 = tk.Frame(f2, bg=T.CARD)
+        bar2 = Flow(f2, T.CARD, gap=T.px(6), pady=T.px(2))        # 視窗窄、字大：換到下一行，不會被切掉
         bar2.pack(side="bottom", fill="x", pady=6)
         self.btree.pack(fill="both", expand=True)
         self.btree.bind("<Double-1>", lambda ev: self.board_redraw())
         for text, cmd, tip in (("＋ 把目前的圖加進來", lambda: app.add_to_paper(), "取一個名字（Fig1、Fig2a…）存進論文圖板"),
-                               ("↺ 打開這張", self.board_redraw, "回到這張圖當時的資料、參數"),
-                               ("↻ 全部重新匯出", self.board_reexport, "照每張的結果檔一張一張重畫、同名存回去（PNG ＋ PDF）"),
+                               ("↺ 打開這張", self.board_redraw, "回到這張圖當時的資料、參數；拼好的一張 → 打開來改"),
+                               ("拼成一張…", self.board_join, "選兩張以上（按住 Ctrl 點），排成 (a)(b)(c)：框自動對齊、字型一樣，存出來還是向量。也可以放照片"),
+                               ("↻ 全部重新匯出", self.board_reexport, "照每張的結果檔一張一張重畫、同名存回去（PNG ＋ PDF），拼好的也重排；做完畫面回到現在這張。有選就只做選的"),
+                               ("全部換樣式…", self.board_restyle, "整批換成論文圖視窗存的樣式（字型、大小、框線、刻度…），再重新匯出；每張的形狀、範圍、線的名字不動。有選就只做選的"),
                                ("移除", self.board_remove, "從圖板拿掉（刪掉這張的 PNG、PDF、結果檔）")):
-            b = ttk.Button(bar2, text=text, style="Small.TButton", command=cmd)
-            b.pack(side="left", padx=(0, 6))
+            b = ttk.Button(bar2.group(), text=text, style="Small.TButton", command=cmd)
+            b.pack(side="left")
             Tooltip(b, tip)
         ttk.Button(win, text="關閉", style="Small.TButton", command=win.destroy).pack(side="right", padx=pad, pady=pad)
         self.q.trace_add("write", lambda *a: self._fill())
@@ -214,6 +237,10 @@ class LibraryWindow:
             runs = ", ".join(str(r) for r in e["runs"][:6]) + ("…" if len(e["runs"]) > 6 else "")
             self.btree.insert("", "end", iid=str(k), text=e["name"],
                               values=(e["analysis"], runs, time.strftime("%m-%d %H:%M", time.localtime(e["t"]))))
+        from .papersheet import sheets
+        self.sheets = sheets(paper_dir(self.app))
+        for k, e in enumerate(self.sheets):
+            self.btree.insert("", "end", iid=f"s{k}", text=e["name"], values=("拼成一張：" + "、".join(e["parts"]), "", time.strftime("%m-%d %H:%M", time.localtime(e["t"]))))
         empty_note(self.btree, "還沒有圖：主畫面調好一張圖，按「＋ 把目前的圖加進來」，取一個名字（Fig1、Fig2a…）")
 
     def _sel(self):
@@ -248,32 +275,111 @@ class LibraryWindow:
         return p
 
     def _bsel(self):
+        """選的：(一張一張的, 拼好的)。"""
         s = self.btree.selection()
-        return [self.board[int(i)] for i in s]
+        return [self.board[int(i)] for i in s if i[0] != "s"], [self.sheets[int(i[1:])] for i in s if i[0] == "s"]
 
     def board_redraw(self):
-        s = self._bsel()
-        if s:
-            self.app.open_result_file(s[0]["result"])
+        one, many = self._bsel()
+        if many:
+            from .papersheet import read
+            from .sheet_ui import open_sheet
+            return open_sheet(self.app, many[0]["name"], read(many[0]["sheet"]))
+        if one:
+            return self.app.open_result_file(one[0]["result"])
+        return None
+
+    def board_join(self, name=None):
+        one, _many = self._bsel()
+        if not one:
+            self.app.status("先在圖板上選要拼的圖（按住 Ctrl 可以選好幾張），再按「拼成一張…」", "info")
+            return None
+        from .sheet_ui import new_sheet
+        return new_sheet(self.app, [e["name"] for e in one], name=name, parent=self.win)
+
+    def _which(self):
+        one, many = self._bsel()
+        if not one and not many:
+            one, many = list(self.board), list(self.sheets)
+        if not one and not many:
+            self.app.status("論文圖板還是空的：⬆ 輸出 → 放進別的地方 → 「📄 加到論文圖板」", "info")
+        return one, many
+
+    def _go(self, one, many, **kw):
+        """重新匯出；每張存的時候的資料處理和現在不一樣 → 先問用哪個。"""
+        from . import paper_batch as PB
+        names = PB.differs(self.app, one)
+        if names:
+            a = messagebox.askyesnocancel("論文圖板", f"{'、'.join(names[:8])}{'…' if len(names) > 8 else ''} 存的時候用的資料處理，和現在上面設定的不一樣。\n\n"
+                                                  "照每張當時的處理嗎？\n　是：每張用自己當時的\n　否：全部用現在的（結果檔也會記成現在的）", parent=self.win)
+            if a is None:
+                return None
+            kw["now"] = not a
+        got = reexport(self.app, one, done=lambda n, fail: self._again(), sheets=many, **kw)
+        if got is None:
+            self.app.status("上一批還在畫，等一下再按", "warn")
+        return got
+
+    def _again(self):
+        try:
+            if self.win.winfo_exists():
+                self._fill_board()
+        except tk.TclError:
+            _swallowed()
 
     def board_reexport(self):
-        ents = self._bsel() or list(self.board)
-        if not ents:
-            self.app.status("論文圖板還是空的：⬆ 輸出 → 放進別的地方 → 「📄 加到論文圖板」", "info")
+        one, many = self._which()
+        return self._go(one, many) if one or many else None
+
+    def board_restyle(self):
+        """選一組樣式 → 全部（或選的）換過去再匯出。"""
+        one, many = self._which()
+        if not one and not many:
             return None
-        return reexport(self.app, ents, done=lambda n, fail: self._fill_board())
+        from . import paper_ui as PU
+        old = [e["name"] for e in one if PU.spec_in(e["result"]) is None]
+        win = tk.Toplevel(self.win)
+        win.title("全部換樣式")
+        win.configure(bg=T.CARD)
+        win.transient(self.win)
+        tk.Label(win, text=f"{len(one) + len(many)} 張換成：", bg=T.CARD, fg=T.TEXT, font=T.font(10)).pack(anchor="w", padx=T.px(14), pady=(T.px(12), T.px(4)))
+        v = tk.StringVar(win, value=PU.style_names(self.app)[-1])
+        cb = ttk.Combobox(win, textvariable=v, state="readonly", width=24, values=PU.style_names(self.app))
+        cb.pack(anchor="w", padx=T.px(14))
+        tk.Label(win, text="字型、字的大小、框線、刻度、顏色換過去；每張的形狀、範圍、線的名字和自己改的顏色不動。\n自己的樣式：論文圖視窗右上角「存成我的…」。", bg=T.CARD, fg=T.MUTED, font=T.font(9),
+                 wraplength=T.px(420), justify="left").pack(anchor="w", padx=T.px(14), pady=T.px(6))
+        both = tk.BooleanVar(win, value=True)
+        if old:
+            c = ttk.Checkbutton(win, text=f"照螢幕樣子存的 {len(old)} 張也換成論文圖", variable=both)
+            c.pack(anchor="w", padx=T.px(14))
+            Tooltip(c, "以前加進圖板、沒有用論文圖視窗排過的：" + "、".join(old[:12]) + "。不勾 = 照原本的樣子重新匯出")
+        bar = tk.Frame(win, bg=T.CARD)
+        bar.pack(fill="x", padx=T.px(14), pady=T.px(12))
+
+        def go():
+            style = PU.style_named(self.app, v.get())
+            win.destroy()
+            return self._go(one, many, style=style, convert=bool(both.get()))
+        win.go, win.style, win.both = go, v, both
+        ttk.Button(bar, text="換", style="Accent.TButton", width=8, command=go).pack(side="right")
+        ttk.Button(bar, text="取消", style="Small.TButton", width=0, command=win.destroy).pack(side="right", padx=T.px(6))
+        return win
 
     def board_remove(self):
-        s = self._bsel()
-        if not s or not messagebox.askyesno("論文圖板", f"從圖板移除 {'、'.join(e['name'] for e in s)}？\n（刪掉這幾張的 PNG、PDF、結果檔）",
-                                           parent=self.win):
+        one, many = self._bsel()
+        used = sorted({m["name"] for m in self.sheets if m not in many for e in one if e["name"] in m["parts"]})
+        if not one and not many or not messagebox.askyesno("論文圖板", f"從圖板移除 {'、'.join(e['name'] for e in one + many)}？\n（刪掉這幾張的 PNG、PDF、結果檔）"
+                                                           + (f"\n\n拼好的 {'、'.join(used)} 還在用它：移除之後那一格會變成空的。" if used else ""), parent=self.win):
             return
-        for e in s:
-            for p in (e["png"], e["pdf"], e["result"]):
+        from . import papersheet as PS
+        photos = {c["image"] for e in many for c in (PS.read(e["sheet"]) or {"cells": []})["cells"] if c["image"]}
+        for e in one + many:
+            for p in (e["png"], e["pdf"], e.get("result") or e.get("sheet")):
                 try:
                     os.remove(p)
                 except OSError:
                     pass
+        PS.tidy(paper_dir(self.app), photos)
         self._fill_board()
 
 

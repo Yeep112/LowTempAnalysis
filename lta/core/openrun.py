@@ -126,7 +126,7 @@ def from_url(url):
 def resolve_full(req, data_root=None):
     """resolve 的完整版：也處理結果檔（.mtres.json）與 yeep:// 網址。回傳 dict：
     db、runs（要選的 run 清單）、analysis、params（結果檔裡的）、problem。"""
-    out = dict(db=None, runs=[], analysis=None, params=None, problem="")
+    out = dict(db=None, runs=[], analysis=None, params=None, steps=None, problem="")
     if req.url and not (req.db or req.result or req.guid or req.run):
         u = from_url(req.url)
         u.problem = u.problem or req.problem
@@ -145,7 +145,7 @@ def resolve_full(req, data_root=None):
         runs = [int(r["run_id"]) for r in prov.get("runs") or [] if r.get("run_id") is not None]
         if not runs and prov.get("run_id") is not None:
             runs = [int(prov["run_id"])]
-        out.update(runs=runs, analysis=(data.get("analysis") or {}).get("name"), params=prov.get("params") or {})
+        out.update(runs=runs, analysis=(data.get("analysis") or {}).get("name"), params=prov.get("params") or {}, steps=prov.get("steps"))
         db = prov.get("db_path") or ""
         guid = prov.get("qcodes_guid") or ""
         if db and os.path.isfile(db):

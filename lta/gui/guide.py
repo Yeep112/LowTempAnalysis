@@ -601,7 +601,7 @@ def action_map(app):
             "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
-            "paper": lambda: app.open_library("paper"), "library": lambda: app.open_library(), "perf": app.open_perf_report,
+            "paper": lambda: app.open_library("paper"), "papersheet": lambda: app.open_library("paper"), "library": lambda: app.open_library(), "perf": app.open_perf_report,
             "settingspack": app.export_settings_pack,
             "dbpick": app.open_file, "nbpick": app.open_notebooks, "saverule": app.edit_export,
             "basket": app.open_basket, "sampleview": app.open_sample_overview, "dark": app.toggle_dark, "rowsside": app.set_rows_side, "undock": app.undock_figure,

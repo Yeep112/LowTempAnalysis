@@ -36,7 +36,7 @@ STYLE = dict(                                                  # 每張圖共用
     cmap="", cbar_w=0.28, cbar_at="right",
     dpi=600, transparent=False,
 )
-FIGURE = dict(keep=None, axes={}, curves={}, clim={})          # 只屬於這一張：放哪幾張子圖、每張的軸、每條線、色階範圍
+FIGURE = dict(keep=None, axes={}, curves={}, clim={}, view={})  # 只屬於這一張：放哪幾張子圖、每張的軸、每條線、色階範圍、畫面上放大看的範圍（view：存檔時才記）
 
 SHAPES = [                                                     # (名字, 要換的設定)：寬度照期刊的欄寬
     ("方形", dict(w=8.6, h=0.0, aspect=1.0)),
@@ -55,6 +55,7 @@ PLACES = [("自動找空的地方", "auto"), ("右上", "upper right"), ("左上
           ("上面中間", "upper center"), ("下面中間", "lower center"), ("圖的右邊外面", "outside right"), ("圖的上面外面", "outside top")]
 MARKERS = [("照原本", ""), ("不要點", "none"), ("實心圓 ●", "o"), ("空心圓 ○", "o-open"), ("方 ■", "s"), ("空心方 □", "s-open"), ("三角 ▲", "^"), ("菱形 ◆", "D"),
            ("每條不一樣", "mix")]
+BARS = [("圖的右邊", "right"), ("圖的上面", "top")]
 DASHES = [("照原本", ""), ("實線", "-"), ("虛線", "--"), ("點線", ":"), ("點虛線", "-."), ("不要線", "none")]
 _MIX = ["o", "s", "^", "D", "v", "<", ">", "p"]
 
@@ -88,6 +89,8 @@ def spec_of(data=None):
                 out[k] = v if np.isfinite(v) and v >= 0 else base
             except (TypeError, ValueError):
                 pass
+        elif k == "view":
+            out[k] = {str(a): [float(x) for x in b] for a, b in v.items() if isinstance(b, (list, tuple)) and len(b) == 4 and all(isinstance(x, (int, float)) and np.isfinite(x) for x in b)} if isinstance(v, dict) else {}
         elif isinstance(base, dict):
             out[k] = {str(a): dict(b) for a, b in v.items() if isinstance(b, dict)} if isinstance(v, dict) else {}
         elif k == "keep":
@@ -199,6 +202,7 @@ def in_words(text):
     def var(m):
         base, sub = (m[1], m[2]) if m[1] else (m[3], m[4])
         return "$" + symbol(f"{base}_{sub}{m[5] or ''}").strip("$") + "$" if _SYM.fullmatch(f"{base}_{sub}") else f"${base}_{{\\mathrm{{{sub}}}}}$"
+    s = re.sub(r"^([VIR])(?= [+·] )", r"$\1$", s)                              # 「V + shift (mV)」
     new = _DERIV.sub(lambda m: "$" + (f"\\mathrm{{d}}^{{{_UP[m[1]]}}}" if m[1] else "\\mathrm{d}") + f"{m[2]}/\\mathrm{{d}}{m[3]}" + (f"^{{{_UP[m[4]]}}}" if m[4] else "") + "$", s)
     new = "".join(p if k % 2 else _INLINE.sub(var, p) for k, p in enumerate(re.split(r"(\$[^$]*\$)", new)))
     return new if new == s or MS.ok(new) else s
@@ -227,13 +231,14 @@ def no_run(names):
         short.append(s.strip() or str(n))
     short = [s if short.count(s) == 1 else str(n) for s, n in zip(short, names)]
     num = [re.fullmatch(r"([+\-−]?\d+)(?:\.(\d+))?( ?[^\d\s].*)", s) for s in short]
-    if len(num) > 1 and all(num) and len({m[3] for m in num}) == 1:             # 「1.8 K、2 K」→「1.8 K、2.0 K」：小數位數一樣
-        most = max(len(m[2] or "") for m in num)
-        short = [m[1] + ("." + (m[2] or "").ljust(most, "0") if most else "") + m[3] for m in num]
-    return short
+    most = {}
+    for m in num:                                                               # 「1.8 K、2 K」→「1.8 K、2.0 K」：同一種單位的小數位數一樣（別的子圖的「outer +」不算）
+        if m:
+            most[m[3]] = max(most.get(m[3], 0), len(m[2] or ""))
+    return [m[1] + ("." + (m[2] or "").ljust(most[m[3]], "0") if most[m[3]] else "") + m[3] if m else s for m, s in zip(num, short)]
 
 
-_VALUE = re.compile(r"^\s*(?:[^\s=]{1,4}\s?=\s?)?([+\-−]?\d[\d.]*)\s*(?:m?K|m?T|G|m?V|°)(?![A-Za-z])")
+_VALUE = re.compile(r"^\s*(?:[^\s=]{1,4}\s?=\s?)?([+\-−]?\d[\d.]*)\s*(m?K|m?T|G|m?V|°)(?![A-Za-z])")
 
 
 def deep(c):
@@ -263,15 +268,28 @@ def _ink(ln):
     return ln.get_color()
 
 
-def colours(name, labels, now=()):
-    """每條線的顏色；裡面的 None = 照原本。now：現在的顏色（自動的時候，太淡的加深）。"""
+def values(labels):
+    """名字裡的溫度、磁場… → [(單位, 數值)]，看不出來的 None。"""
+    out = []
+    for s in labels:
+        m = _VALUE.search(str(s))
+        try:
+            out.append((m[2], float(m[1].replace("−", "-").rstrip("."))) if m else None)
+        except ValueError:
+            out.append(None)
+    return out
+
+
+def colours(name, labels, now=(), among=()):
+    """每條線的顏色；裡面的 None = 照原本。now：現在的顏色（自動的時候，太淡的加深）。
+    among：拼成一張時其他格也有的 [(單位, 數值)] → 同一個溫度在每一格同一個顏色。"""
     n = len(labels)
     val = [_VALUE.search(str(s)) for s in labels]
     if name == "auto":
         if sum(map(bool, val)) < 2:
             name = "keep"
         elif not all(val):                                       # 有名字是溫度的、也有不是的（「I > 0」）：只換溫度那幾條
-            some = iter(colours("heat", [s for s, v in zip(labels, val) if v]))
+            some = iter(colours("heat", [s for s, v in zip(labels, val) if v], among=among))
             return [next(some) if v else None for v in val]
         else:
             name = "heat"
@@ -282,8 +300,9 @@ def colours(name, labels, now=()):
         return [None] * n
     if name in ("heat", "blue") and n and all(val):               # 照數值排（1.2 K 最冷），不是照選的先後；同一個溫度的兩條同色、第二條淡一點
         num = [float(m[1].replace("−", "-").rstrip(".")) for m in val]
-        each = sorted(set(num))
-        if len(each) < n or num != each:
+        units = {m[2] for m in val}
+        each = sorted(set(num) | ({x for u, x in among if u in units} if len(units) == 1 else set()))
+        if num != each:
             base, seen, out = dict(zip(each, colours(name, [str(k) for k in range(len(each))]))), {}, []
             for x in num:
                 out.append(_fade(base[x], 0.42 * seen.get(x, 0)))
@@ -333,7 +352,9 @@ class Paper:
 
     def __init__(self, fig, keep=None):
         self.fig = fig
-        self._was, self._mine, self._loc, self._faces = {}, [], [], {}
+        self._was, self._mine, self._loc, self._faces, self._broken, self.tops = {}, [], [], {}, [], {}
+        self.least, self.margins, self.lettered = None, None, False       # 拼成一張時：最少要留多寬的邊（和旁邊的對齊）、實際留了多寬、只有一張子圖也要編號
+        self.mates = ()                                          # 拼成一張時別格有的溫度、磁場（同一個值同一個顏色）
         self.groups_all = PN.groups(fig)
         self.names = [g["label"].split(". ", 1)[-1] for g in self.groups_all]
         want = [k for k in (keep or range(len(self.groups_all))) if 0 <= k < len(self.groups_all)] or list(range(len(self.groups_all)))
@@ -376,6 +397,15 @@ class Paper:
             except (ValueError, NotImplementedError, AttributeError):
                 a.set_visible(False)
         self._mine = []
+        for ax, name, fmt, mfmt, loc, mloc in reversed(self._broken):      # 打斷的軸：換回一般的比例，刻度的寫法也換回去
+            getattr(ax, f"set_{name}scale")("linear")
+            axis = getattr(ax, name + "axis")
+            axis.set_major_locator(loc)
+            axis.set_minor_locator(mloc)
+            axis.set_major_formatter(fmt)
+            axis.set_minor_formatter(mfmt)
+            axis._lta_break = None
+        self._broken = []
         for axis, loc, mloc in reversed(self._loc):              # 共用 X 軸的兩張用同一組刻度：後記的先還原
             axis.set_major_locator(loc)
             axis.set_minor_locator(mloc)
@@ -442,6 +472,7 @@ class Paper:
             import matplotlib as mpl
             self.fam, self.math = fam, mpl.rcParams["mathtext.fontset"]
             self._back()
+            self.notes, self.tops = [], {}
             for t in self.fig.texts:
                 self.put(t, "visible", bool(spec["notes"]) and t.get_visible())
             self._curves(spec)
@@ -456,7 +487,7 @@ class Paper:
     def _curves(self, spec):
         from matplotlib.colors import to_hex, to_rgba
         found = self.curves()
-        cols = colours(spec["palette"], [n for n, _c in found], [c for _n, c in found])
+        cols = colours(spec["palette"], [n for n, _c in found], [c for _n, c in found], self.mates)
         want, near = {}, {}
         for k, (name, was) in enumerate(found):
             own = spec["curves"].get(name) or {}
@@ -615,6 +646,7 @@ class Paper:
                     self._box(ins, spec, 0.85, False, spec["mirror"])
         if flat:
             self._range(main, own, twins)
+            self.notes += self._breaks(g, own, twins)
             self._box(main, spec, 1.0, bool(twins), spec["mirror"])
             self._ticks(main.xaxis, own.get("xstep"), spec)
             self._ticks(main.yaxis, own.get("ystep"), spec)
@@ -632,6 +664,8 @@ class Paper:
         for ax in g["axes"]:
             if getattr(ax, "_colorbar_info", None) is not None:
                 self._cbar(ax, own, spec)
+                if spec["cbar_at"] == "top" and flat:
+                    self._top_bar(g, ax, own, spec)
 
     def _own(self, main, n, spec):
         """這一張自己的軸設定；和別張共用 X 軸的，那張填的 X 範圍、間隔這張也算（不然後畫的會蓋回去）。"""
@@ -640,7 +674,7 @@ class Paper:
             for k, g in enumerate(self.groups):
                 if g["main"] is not main and getattr(g["main"], "name", "") != "3d" and main.get_shared_x_axes().joined(main, g["main"]):
                     for key, v in (spec["axes"].get(str(self.keep[k])) or {}).items():
-                        if key in ("xmin", "xmax", "xstep"):
+                        if key in ("xmin", "xmax", "xstep", "xbreak0", "xbreak1"):
                             own.setdefault(key, v)
         return own
 
@@ -710,6 +744,13 @@ class Paper:
             flip = lo > hi
             lo, hi = min(lo, hi), max(lo, hi)
             log = getattr(ax, f"get_{name}scale")() == "log"
+            cut = (own.get(name + "break1") or 0.0) - (own.get(name + "break0") or 0.0) if own.get(name + "break0") is not None and own.get(name + "break1") is not None else 0.0
+            cut = cut if 0 < cut < hi - lo else 0.0               # 打斷的那一段不算：兩頭的空白照看得到的長度留
+            if name == "x" and cut and len(spots) and not log:
+                v = spots[np.isfinite(spots).all(axis=1), 0]
+                if v.size and v.max() - v.min() > cut:
+                    r = 0.05 * (v.max() - v.min() - cut)
+                    lo, hi = max(lo, v.min() - r), min(hi, v.max() + r)
             if name == "x" and self.spec["tight"] and len(spots) and not log and PN._map_art(ax) is None:
                 v = spots[np.isfinite(spots).all(axis=1), 0]
                 if v.size and v.max() > v.min():
@@ -724,7 +765,7 @@ class Paper:
                         r = (v.max() / v.min()) ** 0.05
                         lo, hi = max(lo, v.min() / r), min(hi, v.max() * r)
                     else:
-                        r = 0.06 * (v.max() - v.min())
+                        r = 0.06 * (v.max() - v.min() - cut)
                         lo, hi = max(lo, v.min() - r), min(hi, v.max() + r)
             a, b = own.get(name + "min"), own.get(name + "max")
             lo, hi = lo if a is None else a, hi if b is None else b
@@ -768,6 +809,8 @@ class Paper:
     def _nbins(self, axis, length_pt, spec):
         """軸有多長、數字有多寬 → 放幾個刻度數字（數字之間至少空一個字）。"""
         from matplotlib import ticker as TK
+        if getattr(axis, "_lta_break", None):
+            return self._broken_ticks(axis, length_pt, spec)
         if axis.get_scale() != "linear" or not getattr(axis, "_lta_auto", False):
             return
         lo, hi = sorted(axis.get_view_interval())
@@ -779,6 +822,30 @@ class Paper:
             if len(at) * wide <= length_pt * 1.05:
                 break
         axis.set_major_locator(loc)
+
+    def _broken_ticks(self, axis, length_pt, spec):
+        """打斷的軸：兩段用同樣的間隔，縫裡面不放。"""
+        from matplotlib import ticker as TK
+        a, b = axis._lta_break
+        lo, hi = sorted(axis.get_view_interval())
+        total, step = (a - lo) + (hi - b), None
+        for g in self.groups:
+            if axis in (g["main"].xaxis, g["main"].yaxis):
+                step = self._own(g["main"], self.groups.index(g), spec).get(axis.axis_name + "step")
+        if not step:
+            fs, flat = spec["tick"], axis.axis_name == "x"
+            for nb in range(7 if length_pt < 330 else 9, 1, -1):
+                at = TK.MaxNLocator(nbins=nb, steps=[1, 2, 2.5, 5, 10]).tick_values(0, total)
+                step = at[1] - at[0]
+                wide = max(len(f"{t:.6g}") for t in (lo + step, hi - step)) * 0.56 * fs + 0.9 * fs if flat else 1.9 * fs
+                if (total / step + 1) * wide <= length_pt * 1.05:
+                    break
+
+        def inside(d):
+            v = np.arange(np.ceil(lo / d - 1e-9), np.floor(hi / d + 1e-9) + 1) * d if (hi - lo) / d < 5000 else np.array([])
+            return [float(x) for x in v if x <= a - 0.02 * total or x >= b + 0.02 * total]
+        axis.set_major_locator(TK.FixedLocator(inside(step)))
+        axis.set_minor_locator(TK.FixedLocator(inside(step / spec["minor"])) if spec["minor"] > 1 else TK.NullLocator())
 
     def _cbar(self, cax, own, spec):
         """色條：黑框、刻度朝裡、名稱同樣的寫法。"""
@@ -796,6 +863,89 @@ class Paper:
         self._ticks(cax.yaxis, own.get("cstep"), {**spec, "minor": 0})
         self._name(cax.yaxis.label, own.get("clabel"), None, spec)
         self._tick_font(cax)
+
+    def _top_bar(self, g, cax, own, spec):
+        """色條放在圖的上面：另外畫一條橫的（原本那條先藏起來），刻度和名稱在上面。"""
+        m = PN._map_art(g["main"])
+        lo, hi = m.get_clim() if m is not None else (None, None)
+        if lo is None or not lo < hi:
+            return
+        edge = np.asarray(m.norm.inverse(np.linspace(0, 1, 257)), float)
+        if not np.isfinite(edge).all() or not (np.diff(edge) > 0).all():
+            return
+        self.put(cax, "visible", False)
+        ax = self.fig.add_axes([0.1, 0.9, 0.5, 0.03], label=f"lta_top{len(self.tops)}")
+        self._mine.append(ax)
+        self.tops[id(g["main"])] = ax
+        ax.pcolormesh(edge, [0, 1], (0.5 * (edge[1:] + edge[:-1]))[None, :], cmap=m.get_cmap(), norm=m.norm, rasterized=True)
+        if cax.get_yscale() == "log":
+            ax.set_xscale("log")
+        ax.set_xlim(lo, hi)
+        ax.set_ylim(0, 1)
+        ax.grid(False)
+        for sp in ax.spines.values():
+            sp.set(edgecolor="black", linewidth=spec["frame_lw"], visible=True)
+        ax.tick_params(axis="y", which="both", left=False, right=False, labelleft=False)
+        ax.tick_params(axis="x", which="both", direction=spec["tick_dir"], colors="black", labelsize=spec["tick"], width=spec["tick_w"], length=spec["tick_len"] * 0.8, pad=2.0, top=True, labeltop=True, bottom=False, labelbottom=False)
+        ax.xaxis.set_label_position("top")
+        was = cax.yaxis.label
+        ax.set_xlabel(was.get_text(), fontsize=spec["label"], fontweight=was.get_fontweight(), color="black", labelpad=2.5)
+        self._font(ax.xaxis.label)
+        ax.xaxis._lta_auto = not own.get("cstep")
+        if own.get("cstep") and (hi - lo) / own["cstep"] <= 60:
+            from matplotlib import ticker as TK
+            ax.xaxis.set_major_locator(TK.MultipleLocator(own["cstep"]))
+        self._tick_font(ax)
+
+    def _breaks(self, g, own, twins):
+        """軸打斷：中間那一段沒有東西，縮成一條縫。回傳要告訴使用者的話（不能打斷的時候）。"""
+        from matplotlib.patches import Rectangle
+        main, say = g["main"], []
+        for name in ("x", "y"):
+            a, b = own.get(name + "break0"), own.get(name + "break1")
+            if a is None or b is None:
+                continue
+            axis = getattr(main, name + "axis")
+            if getattr(axis, "_lta_break", None) is None:
+                lo, hi = getattr(main, f"get_{name}lim")()
+                if PN._map_art(main) is not None or axis.get_scale() != "linear" or (name == "y" and twins):
+                    say.append(f"{name.upper()} 軸不能打斷：" + ("色圖" if PN._map_art(main) is not None else "有右軸的圖" if twins else "對數的軸"))
+                    continue
+                if not lo < a < b < hi:
+                    say.append(f"{name.upper()} 軸打斷的範圍要在 {lo:.4g} 到 {hi:.4g} 裡面")
+                    continue
+                gap = 0.036 * ((a - lo) + (hi - b))
+                k = gap / (b - a)
+
+                def there(v, a=a, b=b, k=k, gap=gap):
+                    v = np.asarray(v, float)
+                    return np.where(v <= a, v, np.where(v < b, a + (v - a) * k, v - (b - a) + gap))
+
+                def back(v, a=a, b=b, k=k, gap=gap):
+                    v = np.asarray(v, float)
+                    return np.where(v <= a, v, np.where(v < a + gap, a + (v - a) / k, v + (b - a) - gap))
+                self._broken.append((main, name, axis.get_major_formatter(), axis.get_minor_formatter(), axis.get_major_locator(), axis.get_minor_locator()))
+                fmt = axis.get_major_formatter()
+                getattr(main, f"set_{name}scale")("function", functions=(there, back))
+                getattr(main, f"set_{name}lim")(lo, hi)
+                axis.set_major_formatter(fmt)
+                axis._lta_break = (a, b)
+                for q in self.groups:                             # 共用 X 軸的：每一張都記著（刻度是同一組）
+                    if name == "x" and getattr(q["main"], "name", "") != "3d" and main.get_shared_x_axes().joined(main, q["main"]):
+                        q["main"].xaxis._lta_break = (a, b)
+            top = twins[-1] if twins else main                    # 右軸後畫：白條要在最上面那一層
+            tr = top.get_yaxis_transform() if name == "y" else top.get_xaxis_transform()
+            box = Rectangle((-0.02, a), 1.04, b - a, transform=tr) if name == "y" else Rectangle((a, -0.02), b - a, 1.04, transform=tr)
+            box.set(facecolor="white", edgecolor="none", clip_on=False, zorder=8, gid="nohover")
+            top.add_patch(box)
+            self._mine.append(box)
+            for v in (a, b):                                      # 框線斷開的兩邊各一撇
+                for side in (0, 1):
+                    at = ([side], [v]) if name == "y" else ([v], [side])
+                    ln, = top.plot(*at, linestyle="none", marker=[(-1, -0.55), (1, 0.55)] if name == "y" else [(-0.55, -1), (0.55, 1)], markersize=6.5, color="black", markeredgecolor="black",
+                                   markeredgewidth=self.spec["frame_lw"], clip_on=False, zorder=9, transform=tr, gid="nohover", label="_nolegend_")
+                    self._mine.append(ln)
+        return say
 
     # -------- 排版
     def _grid(self, spec):
@@ -820,6 +970,8 @@ class Paper:
             for k, below in zip(col, col[1:]):
                 a, b = self.groups[k]["main"], self.groups[below]["main"]
                 if "3d" in (getattr(a, "name", ""), getattr(b, "name", "")) or a.get_xscale() != b.get_xscale():
+                    continue
+                if spec["cbar_at"] == "top" and PN._cax(self.groups[below]) is not None:      # 色條在上面：兩張中間要留地方
                     continue
                 if self.labels[id(a)] == self.labels[id(b)] and np.allclose(a.get_xlim(), b.get_xlim(), rtol=1e-6, atol=1e-12):
                     out.add(k)
@@ -854,6 +1006,8 @@ class Paper:
             R = [max(d[1] for d, (_r, c) in zip(deco, cells) if c == j) for j in range(nc)]
             B = [max(d[2] for d, (r, _c) in zip(deco, cells) if r == i) for i in range(nr)]
             Tp = [max(d[3] for d, (r, _c) in zip(deco, cells) if r == i) for i in range(nr)]
+            if self.least:
+                L[0], R[-1], B[-1], Tp[0] = (max(v, m - pad) for v, m in zip((L[0], R[-1], B[-1], Tp[0]), self.least))
             out = getattr(self, "_outside", (0.0, 0.0))
             sep = [0.0 if rows_joined[i] else B[i] + Tp[i + 1] + gap for i in range(nr - 1)]
             aw = W - 2 * pad - sum(L) - sum(R) - gap * (nc - 1) - out[0]
@@ -891,11 +1045,39 @@ class Paper:
                 cax = PN._cax(g)
                 if cax is not None:
                     self._nbins(cax.yaxis, bh[r] * 72, spec)
+                top = self.tops.get(id(g["main"]))
+                if top is not None:
+                    self._place(top, [x0 / W, (y1 + cg) / H, bw[c] / W, cw / H])
+                    self._nbins(top.xaxis, bw[c] * 72, spec)
+                    self._tick_font(top)
             self.boxes = [(bw[c], bh[r]) for r, c in cells]
+            self.margins = (pad + L[0], pad + R[-1], pad + B[-1], pad + Tp[0])
             if turn == 1:
                 self._wrap_names()
+            for k, g in enumerate(self.groups if turn < 3 else ()):
+                if k not in gone:
+                    self._corner(g["main"])
         self._line_up(cells, nc)
         self._edges(cells, gone, spec)
+
+    def _corner(self, ax):
+        """左下角：Y 最下面的數字和 X 最左邊的數字疊到（色圖、範圍剛好到邊的）→ X 的數字往下一點。"""
+        if getattr(ax, "name", "") == "3d":
+            return
+        ren, got = self.fig.canvas.get_renderer(), []
+        for axis in (ax.xaxis, ax.yaxis):
+            lo, hi = sorted(axis.get_view_interval())
+            axis._update_ticks()
+            t = [tk.label1 for tk, v in zip(axis.get_major_ticks(), axis.get_majorticklocs()) if lo <= v <= hi and tk.label1.get_visible() and tk.label1.get_text().strip()]
+            got.append([x.get_window_extent(ren) for x in t])
+        px = 72.0 / self.fig.dpi
+        for a in got[0]:
+            for b in got[1]:
+                x, y = min(a.x1, b.x1) - max(a.x0, b.x0), min(a.y1, b.y1) - max(a.y0, b.y0)
+                if x * px > -1.0 and y * px > -0.4 and a.y0 < b.y0:      # 差一點點碰到也算
+                    pad = ax.xaxis._major_tick_kw.get("pad", 2.5) or 2.5
+                    ax.tick_params(axis="x", which="major", pad=min(pad + y * px + 0.6, 7.0))
+                    return
 
     def _wrap_names(self):
         """軸的名稱比框還長（矮的圖）→ 單位換到下一行。"""
@@ -952,12 +1134,19 @@ class Paper:
             for t in (ax.title, ax._left_title, ax._right_title):
                 if t.get_visible() and t.get_text():
                     add(t.get_window_extent(ren))
-        if cax is not None:
+        for axis, k in ((main.yaxis, 0), (main.xaxis, 2)):
+            if getattr(axis, "_lta_break", None):                 # 斷開的兩撇會凸出框外一點
+                out[k], out[k + 1] = max(out[k], 0.05), max(out[k + 1], 0.05)
+        top = self.tops.get(id(main))
+        if top is not None:
+            b, c = top.xaxis.get_tightbbox(ren), top.get_window_extent(ren)
+            out[3] = max(out[3], cg + cw + (max(b.y1 - c.y1, 0) / dpi if b is not None else 0))
+        elif cax is not None:
             b, c = cax.yaxis.get_tightbbox(ren), cax.get_window_extent(ren)
             out[1] = max(out[1], cg + cw + (max(b.x1 - c.x1, 0) / dpi if b is not None else 0))
             if cax.yaxis.offsetText.get_text():                   # 「1e−5」寫在色條上面
                 out[3] = max(out[3], (cax.yaxis.offsetText.get_window_extent(ren).y1 - c.y1) / dpi)
-        if getattr(self, "spec", STYLE)["letter_at"] == "out" and self.spec["letters"] in LETTERS[1:] and len(self.groups) > 1:
+        if getattr(self, "spec", STYLE)["letter_at"] == "out" and self.spec["letters"] in LETTERS[1:] and (self.lettered or len(self.groups) > 1):
             out[3] = max(out[3], self.spec["letter"] * PT * 1.05)
         return out
 
@@ -1186,7 +1375,7 @@ class Paper:
         return spec["letters"].replace("a", ch).replace("A", ch.upper() if up else ch)
 
     def _want_letters(self, spec):
-        return spec["letters"] in LETTERS[1:] and (len(self.groups) > 1 or (spec["letter_start"] or "a").strip().lower() not in ("a", ""))
+        return spec["letters"] in LETTERS[1:] and (self.lettered or len(self.groups) > 1 or (spec["letter_start"] or "a").strip().lower() not in ("a", ""))
 
     def _letter_box(self, ax, box, spec):
         """字母在框裡面時佔的地方（圖例不要疊上去）。"""
@@ -1282,9 +1471,12 @@ class Paper:
             if lg.get_visible() and inside(lg.get_window_extent(ren)):
                 return "legend", k, ""
         for k, g in enumerate(self.groups):
+            top = self.tops.get(id(g["main"]))
+            if top is not None and inside(top.get_tightbbox(ren)):
+                return "clabel", k, ""
             for ax in g["axes"]:
                 bar = getattr(ax, "_colorbar_info", None) is not None
-                if getattr(ax, "name", "") == "3d":
+                if getattr(ax, "name", "") == "3d" or not ax.get_visible():
                     continue
                 if bar and inside(ax.get_window_extent(ren)):
                     return "clabel", k, ""
@@ -1321,7 +1513,7 @@ class Paper:
     def problems(self):
         """會被退稿的小地方（一句一條；空的 = 沒問題）。"""
         from matplotlib.transforms import Bbox
-        out, fig, spec = [], self.fig, self.spec
+        out, fig, spec = list(self.notes), self.fig, self.spec
         with paper_rc(spec):
             fig.canvas.draw()
             ren = fig.canvas.get_renderer()
