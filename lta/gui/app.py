@@ -267,6 +267,11 @@ class _Cancelled(Exception):
 STEP_DONE_TIP = {"①": "描到邊界（至少一邊有 Ic）", "②": "在這一步看過每一筆（選好幾筆時是選的每一筆）",
                  "③": "算出週期 ΔB", "④": "兩筆以上疊在一起"}
 
+
+def _skip_layout(renderer=None):
+    """matplotlib 3.5：排好了，下次重畫不要再排一次（App._freeze_layout 換上去、_relayout_next 拿掉）。"""
+
+
 def _as_drawn(fn):
     """量圖上的字有多寬、放不放得下的函式：圖上的字用英文時，要照畫出來的英文量（figtext 只在畫的那一瞬間換字；v2.191.1）。"""
     from functools import wraps
@@ -4502,7 +4507,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _freeze_layout(self):
         try:
             from matplotlib.layout_engine import ConstrainedLayoutEngine, TightLayoutEngine
-        except ImportError:                                  # 量測電腦的 matplotlib 3.5：不凍結。以前在這裡出錯，後面的 _tidy_after_draw（圖例搬開、名稱超出邊再排）從來沒跑到（v2.192.0）
+        except ImportError:                                  # 量測電腦的 matplotlib 3.5 沒有排版引擎可以換：把「畫之前先排版」那一步換成什麼都不做，下次要排再換回來（v2.196.0：重畫快大約一倍）
+            if self.fig.get_constrained_layout():
+                self.fig.execute_constrained_layout = _skip_layout
             return
         fig = self.fig
         eng = fig.get_layout_engine()
@@ -4602,6 +4609,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             free_inner_legends(fig)
         except Exception:
             _swallowed()
+        fig.__dict__.pop("execute_constrained_layout", None)      # matplotlib 3.5 凍結的（_freeze_layout）
         saved = getattr(self, "_layout_saved", None)
         if saved is not None:
             if fig.get_layout_engine() is getattr(self, "_layout_hold", None):

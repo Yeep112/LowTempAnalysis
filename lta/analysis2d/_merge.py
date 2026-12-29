@@ -53,10 +53,13 @@ def join(a, b):
     src = [(a, keep), (b, np.arange(len(b["B"])))]
     B = np.concatenate([q["B"][k] for q, k in src])
     o = np.argsort(B, kind="stable")
-    out = dict(a, B=B[o], coarse=a, fine=b, part=(lo, hi), run_at=np.concatenate([np.full(len(k), q["run"]) for q, k in src])[o], row=np.concatenate([np.asarray(q["row"])[k] for q, k in src])[o])
-    for name in ("v", "d", "raw_v", "raw_d", "mid", "err", "fill"):
+    out = dict(a, B=B[o], coarse=a, fine=b, part=(lo, hi), run_at=np.concatenate([np.full(len(k), "+".join(map(str, q["runs"])) if "runs" in q else q["run"]) for q, k in src])[o], row=np.concatenate([np.asarray(q["row"])[k] for q, k in src])[o])
+    for name in ("v", "d", "raw_v", "raw_d", "mid", "err", "fill", "more_v", "more_d", "sure_v", "sure_d"):
         if name in a and name in b:
             out[name] = np.concatenate([np.asarray(q[name], float)[k] for q, k in src])[o]
+    if "far" in a or "far" in b:                                             # 平均過的：點一下要刪哪一張的哪一點，接起來之後還是對的（v2.196.0）
+        each = lambda q, kind: q["far"][kind] if "far" in q else (np.full(len(q["B"]), q["run"]), np.asarray(q["row"]))      # noqa: E731
+        out["far"] = {kind: tuple(np.concatenate([np.asarray(each(q, kind)[j])[k] for q, k in src])[o] for j in (0, 1)) for kind in ("v", "d")}
     for name in ("off_v", "off_d", "moved_v", "moved_d"):
         flag = np.concatenate([np.isin(k, np.asarray(list(q[name]), int)) for q, k in src])[o]
         out[name] = [int(i) for i in np.flatnonzero(flag)]
@@ -75,9 +78,10 @@ def jumps(q, line, step):
     return sorted(out + small)
 
 
-def together(parts, line, same, up, apart=None):
+def together(parts, line, same, up, apart=None, loose=None):
     """parts 裡的補掃接到原本那一張 → (新的 parts, [(粗, 細, 接了嗎, 整段差, 接縫差, 為什麼不接)…])。
-    same(a, b)：同一個溫度、閘極；up(q)：往上掃 True／往下掃 False；apart(run, run)：中間重新降溫過。一張只接最近的一張補掃。"""
+    same(a, b)：同一個溫度、閘極；up(q)：往上掃 True／往下掃 False；apart(run, run)：中間重新降溫過。一張只接最近的一張補掃。
+    loose(q)：不理「不隨磁場變的橫線」重描一次——補掃的範圍窄，圓頂頂端 Ic 幾乎不變，會被當成橫線拿掉；原本那張（範圍寬）看得出來不是，和它對得上才用（v2.196.0）。"""
     log, gone, out = [], set(), []
     for a in parts:
         near = [b for b in parts if b is not a and id(b) not in gone and b["side"] == a["side"] and same(a, b) and up(a) == up(b) and finer(a["B"], b["B"])]
@@ -87,6 +91,11 @@ def together(parts, line, same, up, apart=None):
         gone.add(id(b))
         step = float(max(np.median(np.diff(a["g"])), np.median(np.diff(b["g"]))))
         ok, whole, seam = fits(a, b, line, step)
+        if loose is not None and np.isfinite(line(b)).mean() < 0.9:
+            c = loose(b)
+            got = fits(a, c, line, step) if c is not None and np.isfinite(line(c)).sum() > np.isfinite(line(b)).sum() else (False,)
+            if got[0]:
+                b, (ok, whole, seam) = c, got
         why = "" if ok else "描不到" if not np.isfinite(whole) else "差太多"
         if ok and apart is not None and apart(a["run"], b["run"]):
             ok, why = False, "中間重新降溫過"

@@ -8715,6 +8715,35 @@ def check_papersheet_v2195():
     return "格子、對齊、顏色、照片、PDF、打斷、色條放上面"
 
 
+def _gui_freeze_v2196(app, runs, wait):
+    """畫好之後重畫不再重新排版（matplotlib 3.5 也要；v2.196.0）：位置不變、換圖和改大小時會重新排。"""
+    app.select_run_ids(runs["iv"][:3])
+    app.features.select("曲線 + 微分 上下對照")
+    app.plot()
+    wait()
+    app.canvas.draw()
+    fig, calls = app.fig, []
+    old = hasattr(type(fig), "execute_constrained_layout") and not hasattr(fig, "get_layout_engine")
+    at = [ax.get_position().bounds for ax in fig.axes]
+    assert len(at) == 2, "要真的有圖"
+    if old:
+        assert "execute_constrained_layout" in fig.__dict__, "量測電腦：畫完要凍結"
+        real = type(fig).execute_constrained_layout
+        type(fig).execute_constrained_layout = lambda self, renderer=None: (calls.append(1), real(self, renderer))[1]
+    try:
+        app.canvas.draw()
+        assert not calls and at == [ax.get_position().bounds for ax in fig.axes], "重畫不能再排、位置不能動"
+        app._relayout_next()
+        assert "execute_constrained_layout" not in fig.__dict__
+        app.canvas.draw()
+        assert not old or calls, "要重新排的時候真的有排"
+        assert np.allclose(at, [ax.get_position().bounds for ax in fig.axes], atol=0.02), "同一張圖重新排，位置一樣"
+    finally:
+        if old:
+            type(fig).execute_constrained_layout = real
+    app.canvas.draw()
+
+
 def _gui_sheet_v2195(app, root, runs, wait):
     """拼成一張、整批換樣式、重新匯出（v2.195.0）：照使用者會做的順序走一遍；做完主畫面、參數、資料處理、復原紀錄都和原本一樣。"""
     from PIL import Image
@@ -8831,8 +8860,11 @@ def _gui_sheet_v2195(app, root, runs, wait):
         assert W.child is None
         child = W.edit(2)                                                     # 兩張子圖的只留一張
         old = child.paper
+        child._set(("lw",), 1.3)                                              # 剛改了別的（排好要重畫）就換子圖：不能拿舊的那張去套（v2.195.0 的雲端抓到的）
+        child._last = 0.0
         child.pick_vars[0].set(False)
         child._picked()
+        assert child._job is None and child.paper is None, "舊的那張不要再畫"
         until(lambda: not W._loading and child.paper is not old and child.paper is not None)
         wait()
         W._draw()
@@ -9401,6 +9433,159 @@ def check_merge_v2190():
     assert T.add_finer.offer(app, "x") == "x"
     T.add_finer(app)
     assert [i.run_id for i in app.on] == [1, 2, 3, 4] and "3、4" in app.said, app.said
+
+
+def check_average_v2196():
+    """同樣條件重掃的平均、建議還要重掃幾張、描線頁的 ±（v2.196.0，使用者 2026-12-29「1-5都做完」）。
+    已知答案：平均後離真值變近、± 蓋得住；移了、變小了、跳點不一樣、重新降溫過、往另一邊掃的不平均；點平均的那一點刪的是最遠的那一張；建議的數字和真的平均出來的差不多。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _average as AV, _reading as RE, diode as D, ic_trace as T
+    from .core import ridge as RD
+    from .core.registry import defaults_for, load_analyses
+    ANA = {x.name: x for lst in load_analyses().values() for x in lst}
+    rng, step, n = np.random.default_rng(7), 5e-6, 101
+    grid, x = np.arange(201) * step, np.linspace(-1.5, 1.5, n)
+    true = 4e-4 * np.exp(-x ** 2) + 8.123e-5
+
+    def scan(run, sw=1.0, side=1, ic=None, B=x):
+        """一條編的描線：每次切換隨機差 sw 格。"""
+        c = (np.interp(B, x, true) if ic is None else ic) + rng.normal(0, sw * step, len(B))
+        V = np.where(grid > c[:, None], 1.8 * grid, 0.0) + rng.normal(0, 3e-6, (len(B), len(grid)))
+        N = RD.noise_of(V)
+        at = RD.leave_main(V, N)
+        m, e = RE.center(V, N, at, grid)
+        none = np.full(len(B), np.nan)
+        return dict(B=B.copy(), g=grid, v=np.where(at >= 0, grid[np.maximum(at, 0)], np.nan), d=none, mid=m, err=e, fill=np.zeros(len(B), bool), moved_v=[], moved_d=[], off_v=[], off_d=[],
+                    raw_v=none, raw_d=none, mid_on=False, side=side, run=run, row=np.arange(len(B)), out=True)
+
+    def together(qs, apart=lambda a, b: False, up=lambda q: True):
+        return AV.together(qs, lambda q: q["v"], lambda a, b: True, up, apart, lambda a, b: T._shift(a, b, "v"), T.reading)
+    off, one, two = {}, {}, {}
+    for K in (1, 2, 4):
+        e_, a_, b_ = [], [], []
+        for _ in range(10):
+            qs = [scan(60 + j) for j in range(K)]
+            q = qs[0] if K == 1 else together(qs)[0][0]
+            assert K == 1 or q["runs"] == list(range(60, 60 + K)), q.get("runs")
+            m, e = T.reading(q, "v")
+            r = np.abs(q["v"] + m - true)
+            e_.append(np.sqrt(np.nanmean(r ** 2)))
+            a_.append(np.nanmean(r <= e))
+            b_.append(np.nanmean(r <= 2 * e))
+        off[K], one[K], two[K] = np.mean(e_), np.mean(a_), np.mean(b_)
+    assert off[2] < 0.85 * off[1] and off[4] < 0.62 * off[1], ("平均後離真值要變近", off)
+    assert min(one.values()) > 0.58 and min(two.values()) > 0.88, ("± 蓋得住", one, two)
+    a, b = scan(60), scan(64)
+    for other, why in ((scan(64, ic=np.interp(x - 0.15, x, true)), "移了"), (scan(64, ic=0.8 * true), "差太多"), (scan(64, ic=true + np.where(x > 0.4, 6e-5, 0.0)), "跳點")):
+        parts, log = together([scan(60, 0.2), other] if why == "跳點" else [a, other])
+        assert len(parts) == 2 and log[0][1][0][1] == why, (why, [w for _q, bad in log for _b, w in bad])
+    assert together([a, b], apart=lambda p, q: True)[1][0][1][0][1] == "中間重新降溫過"
+    assert not together([a, b], up=lambda q: q["run"] == 60)[1] and not together([a, scan(64, B=np.linspace(-0.5, 0.5, 41))])[1], "往另一邊掃的、只有一小段的：不是同樣條件"
+    for sw in (0.5, 2.0):                                                     # 建議的「各再掃幾張 → 看得出多少」和真的平均出來的比
+        want, real = [], []
+        for _ in range(6):
+            pos, neg = [scan(60 + j, sw) for j in range(4)], [scan(70 + j, sw, -1) for j in range(4)]
+            want.append(AV.after((pos[0], neg[0]), "vv", T.reading, 3))
+            real.append(2 * np.nanmedian(np.hypot(*(T.reading(AV.average(q, T.reading), "v")[1] for q in (pos, neg)))))
+        assert 0.7 < np.mean(want) / np.mean(real) < 1.35, (sw, np.mean(want), np.mean(real))
+
+    # JDE 那一頁
+    a_ = ANA[D.NAME]
+    B = np.linspace(-15e-3, 15e-3, 201)
+
+    def maps(first, sw=8e-6, up=True, gain=1.0, dB=0.0):
+        out = []
+        for j, side in enumerate((1, -1)):
+            it = _shift_map(rng, first + j, side, 0.0, lo=-15e-3, hi=15e-3, n=201, T=1.6, up=up)[0]
+            B_ = np.asarray(it.m.slow_1d)
+            ic = gain * (4.2e-4 * np.exp(-((B_ - dB + side * 1.2e-3) / 7e-3) ** 2) + 9e-5) + rng.normal(0, sw, len(B_))
+            I = np.abs(it.m.fast.values[0])
+            it.m.z.values[:] = side * (np.where(I > ic[:, None], 1.8 * I, 0.0) + rng.normal(0, 3e-6, (len(B_), len(I))))
+            out.append(it)
+        return out
+
+    def page(its, **more):
+        fig = Figure(figsize=(8, 11))
+        return a_.func(fig, its, dict(defaults_for(a_, its), **more)), fig
+    its = maps(60) + maps(64)
+    before, _f = page(its)
+    assert "同樣條件重掃的：I⁺ run 60、64；I⁻ run 61、65" in before.text and before.actions[0][0] == "把重掃的平均起來" and "run 60 (60 / 61)" in before.text, before.text[:400]
+    r, fig = page(its, jde_avg=True)
+    assert "I⁺ run 60+64 平均：" in r.text and "I⁻ run 61+65 平均：" in r.text and "⚠" not in r.text.split("\n")[0], r.text[:500]
+    head, rows = r.export["dI_vs_B"]
+    assert len(rows) == 201 and rows[0][head.index("run I+")] == "60+64" and rows[0][head.index("run I-")] == "61+65"
+    k = head.index("I+ + I- +- (uA)")
+    before_ = [w[k] for w in before.export["dI_vs_B"][1] if w[k] != ""]
+    assert np.median([w[k] for w in rows if w[k] != ""]) < 0.9 * np.median(before_), "± 要變小"
+    assert sum(ln.get_alpha() == 0.4 for ln in fig.axes[0].lines) == 4, "細線 = 原本的每一張"
+    # 點平均的那一點 → 刪掉離得最遠的那一張的那一點，平均回到另一張
+    bad = maps(60, 1e-6) + maps(64, 1e-6)
+    I = np.abs(bad[2].m.fast.values[0])
+    bad[2].m.z.values[100] = np.where(I > 2.0e-4, 1.8 * I, 0.0)                 # run 64 在 0 mT 提早跳（描線看整張圖，單獨一條只會少幾格）
+    r0, fig = page(bad, jde_avg=True)
+    pt = next(w for w in r0.pick["points"] if w[3] is fig.axes[0] and abs(w[0]) < 1e-6 and w[1] > 0)
+    assert pt[2].startswith("64+") and "64" in pt[6], pt
+    r1, _f = page(bad, jde_avg=True, tr_exclude=pt[2])
+    at = lambda r_: next(w[2] for w in r_.export["dI_vs_B"][1] if abs(w[1]) < 1e-6)      # noqa: E731
+    assert at(r0) < at(r1) - 8 and abs(at(r1) - 497) < 15, (at(r0), at(r1), "刪掉之後只剩另一張的")
+    assert any(t.startswith("↺ 放回刪掉的點（1") for t, _g in r1.actions), [t for t, _g in r1.actions]
+    # 再接補掃的：平均之後接，每一點記得是哪幾筆
+    fine = [_shift_map(rng, 68 + j, side, 0.0, lo=-3e-3, hi=3e-3, n=121, T=1.6)[0] for j, side in enumerate((1, -1))]
+    for it, side in zip(fine, (1, -1)):
+        ic = 4.2e-4 * np.exp(-((np.asarray(it.m.slow_1d) + side * 1.2e-3) / 7e-3) ** 2) + 9e-5
+        I = np.abs(it.m.fast.values[0])
+        it.m.z.values[:] = side * (np.where(I > ic[:, None], 1.8 * I, 0.0) + rng.normal(0, 3e-6, (len(ic), len(I))))
+    both, _f = page(its + fine, jde_avg=True)
+    seen = {str(w[head.index("run I+")]) for w in both.export["dI_vs_B"][1]}
+    assert seen == {"60+64", "68"} and "換成補掃的 run 68" in both.text, (seen, both.text[:600])
+    # 移了的不平均，寫出原因；雜訊大、不對稱看不出來 → 建議再掃幾張；卡在電流格子 → 建議格子改細
+    moved, _f = page(maps(60) + maps(64, dB=2e-3), jde_avg=True)
+    assert "⚠ I⁺ run 64 沒有和 run 60 平均：整條線左右移了" in moved.text, moved.text[:300]
+    said = [t for t in r.advice if "各再掃 1 張" in t]
+    assert len(said) == 1 and "大約" in said[0] and "加上重掃的並平均" in said[0], r.advice
+    num = [float(w.split(" μA")[0]) for w in (said[0].split("看得出 ")[1], said[0].split("→ 約 ")[1], said[0].split("→ 約 ")[2])]
+    assert num[0] > num[1] > num[2] > 0.5 * num[0], num
+    quiet = [dict(scan(60, 0.0), out=True), dict(scan(61, 0.0, -1), out=True)]
+    assert AV.after(quiet, "vv", T.reading, 3) > 0.85 * AV.after(quiet, "vv", T.reading, 0), "沒有隨機跳動：再掃也不會變小"
+
+    # 一鍵：同一種電流、同一個溫度、往同一邊掃、範圍一樣的
+    def info(run, t=1.6, side=1, lo=-15e-3, hi=15e-3, up=True, pins="I+_1, V+_2, V-_3, I-_4"):
+        q = {"y_field": (lo, hi, (lo, hi) if up else (hi, lo)), "appl_current": (min(0.0, side * 8e-4), max(0.0, side * 8e-4))}
+        return type("I", (), dict(exp_name=f"IV vs By_{pins}", run_id=run, T_K=t, ranges=q, is_2d=True, condition="field"))()
+    many = [info(1), info(2, side=-1), info(3), info(4, side=-1), info(5, up=False), info(6, t=2.4), info(7, lo=-3e-3, hi=3e-3), info(8, pins="I+_5, V+_6, V-_7, I-_8"), info(9, lo=-14.5e-3)]
+    assert T.same_again(many[0], many) == (3, 9) and T.same_again(many[1], many) == (4,) and T.same_again(many[4], many) == (), [T.same_again(q, many) for q in many]
+
+    class App:
+        all_runs, on, avg = many, many[:2], False
+
+        def _selected_infos(self):
+            return self.on
+
+        def select_run_ids(self, ids):
+            self.on = [i for i in many if i.run_id in ids]
+
+        def current_param(self, _k):
+            return self.avg
+
+        def set_params(self, d, *_a):
+            self.avg = d["jde_avg"]
+
+        def status(self, text, _kind):
+            self.said = text
+    app = App()
+    assert T.add_same.offer(app, "x") == "x"
+    T.add_same(app)
+    assert [i.run_id for i in app.on] == [1, 2, 3, 4, 9] and app.avg is True and "3、4、9" in app.said and T.add_same.offer(app, "x") is None, app.said
+    # 描線頁的 ±：點多畫帶子、點少畫誤差線，蓋住校正後的值
+    tr = ANA[T.NAME]
+    for its_, kind in ((its[:2], "PolyCollection"), ([_shift_map(rng, 60 + j, s_, 0.0, lo=-15e-3, hi=15e-3, n=31, T=1.6)[0] for j, s_ in enumerate((1, -1))], "LineCollection")):
+        f0, f1 = Figure(figsize=(8, 9)), Figure(figsize=(8, 9))
+        tr.func(f0, its_, defaults_for(tr, its_))
+        tr.func(f1, its_, dict(defaults_for(tr, its_), tr_err=True))
+        was, now = (sum(kind in type(q).__name__ for q in f_.axes[0].collections) for f_ in (f0, f1))
+        assert now == was + 2, (kind, was, now)
+        assert np.allclose(f0.axes[0].get_xlim(), f1.axes[0].get_xlim()), "加畫 ± 不能把圖撐開"
+    return f"平均後誤差 {off[1] * 1e6:.1f} → {off[2] * 1e6:.1f} → {off[4] * 1e6:.1f} μA（1、2、4 張），2 倍 ± 蓋住 {100 * min(two.values()):.0f} %"
 
 
 def check_heat_v2189():
@@ -20906,6 +21091,7 @@ def run_gui(db_path, runs, rep, timeout=60, out=None):
                 _sh84.rmtree(_pd84, ignore_errors=True)
             _lap("v2.194.0：論文圖視窗")
             _gui_paper_v2194(app, root, runs, wait)
+            _gui_freeze_v2196(app, runs, wait)
             _lap("v2.195.0：拼成一張、整批換樣式")
             _gui_sheet_v2195(app, root, runs, wait)
             _pw84 = app.open_perf_report()
@@ -22260,6 +22446,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("零磁場也有的二極體效應：往上、往下掃四張照時間反轉比（已知答案；v2.189）", check_strict_v2189)
     rep.check("JDE 對溫度、跳點跟不跟著溫度移、還缺一張的溫度（已知答案；v2.189）", check_heat_v2189)
     rep.check("JDE：補掃的細格子接進原本那一張、跳點大小對溫度、建議補掃哪一段（已知答案；v2.190.0）", check_merge_v2190)
+    rep.check("JDE：同樣條件重掃的平均、建議再掃幾張、描線頁的 ±（已知答案；v2.196.0）", check_average_v2196)
     rep.check("Ic、ΔI 的讀數：校正到真正的位置、± 多少（已知答案；v2.191.0）", check_reading_v2191)
     rep.check("手動刪掉特定的點：單獨突出的點、每一張圖都點得到、只刪那一條線（v2.193.0）", check_drop_v2193)
     rep.check("論文圖：形狀、公分、相連、改回來一樣、圖例不蓋線（v2.194.0）", check_paperfig_v2194)

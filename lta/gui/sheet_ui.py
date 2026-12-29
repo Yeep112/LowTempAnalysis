@@ -261,6 +261,8 @@ class SheetWindow(PU.Editor):
         self._mark()
         self._last = 0.0
         c = self.spec["cells"][k]
+        if self.child is not None and self.child.cid == c["id"]:      # 正在改的就是這一格：關掉，不要又把改過的蓋回來
+            self.child.win.destroy()
         c["spec"], c["aspect"] = None, 0.0
         self.kids.pop(c["id"], None)                              # 放哪幾張子圖可能不一樣：重讀
         return self.load({c["id"]})
@@ -327,7 +329,7 @@ class SheetWindow(PU.Editor):
     def edited(self, cid, spec):
         """「改這張…」改了東西。字型、框線這些是整張共用的 → 整張一起改。"""
         c = next((c for c in self.spec["cells"] if c["id"] == cid), None)
-        if c is None:
+        if c is None or cid not in self.kids:                     # 拿掉了、正在重讀這一格
             return
         self._mark()
         fresh = c["spec"] is None

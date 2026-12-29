@@ -17,6 +17,7 @@ from ..core import bulkline as BL
 from ..core import fridgelog as FL
 from ..core import ridge as RD
 from ..core.registry import Drag, P, Result, analysis, sharp
+from . import _average as AV
 from . import _jumps as J
 from . import _reading as RE
 from ._common import CMAPS, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, load_view, near_T, pre_order, see_both, to_float
@@ -678,7 +679,9 @@ def _fill(t, g):
 
 
 def pid_at(q, j, kind):
-    """這條線第 j 點的 id（接了補掃的：那一點自己的 run）。"""
+    """這條線第 j 點的 id（接了補掃的：那一點自己的 run；平均過的：離其他幾張最遠的那一張的，v2.196.0）。"""
+    if "far" in q:
+        return point_id(int(q["far"][kind][0][j]), q["side"], int(q["far"][kind][1][j]), kind)
     return point_id(int(q["run_at"][j]) if "run_at" in q else q["run"], q["side"], q["row"][j], kind)
 
 
@@ -720,13 +723,16 @@ def put_back(runs):
 
 def fix_actions(parts, ids):
     """圖上方的按鈕：刪掉單獨突出的點、放回刪掉的點。"""
+    parts = [m for q in parts for m in AV.members(q)]
     gone = sum(len(q["off_v"]) + len(q["off_d"]) for q in parts)
-    return ([(f"刪掉單獨突出的點（{len(ids)}）", drop(ids))] if ids else []) + ([(f"↺ 放回刪掉的點（{gone}）", put_back({int(r) for q in parts for r in (q["run_at"] if "run_at" in q else [q["run"]])}))] if gone else [])
+    return ([(f"刪掉單獨突出的點（{len(ids)}）", drop(ids))] if ids else []) + ([(f"↺ 放回刪掉的點（{gone}）", put_back({int(q["run"]) for q in parts}))] if gone else [])
 
 
 def reading(q, kind):
     """一邊的描線（"v"／"d"）→ (校正到真正的 Ic 還要加多少, ± 多少)（A）。dV/dI 的峰本來就在兩點中間；手動移過的點照你放的。
     ±：讀數的誤差、點和點之間的隨機跳動，取大的（v2.192.0：以前只有讀數的，跳動大的樣品會寫得太小）。"""
+    if "sure_" + kind in q:                                                  # 平均過的（`_average.py`）：那裡已經照幾張之間真的差多少算好
+        return q["more_" + kind], q["sure_" + kind]
     half = 0.5 * float(np.median(np.diff(q["g"])))
     hand = np.isin(np.arange(len(q["B"])), np.asarray(list(q["moved_" + kind]), int))
     if kind == "d":
@@ -973,6 +979,42 @@ def rescans(info, runs, most=2):
     return tuple(k for _gap, k in sorted(got)[:most])
 
 
+def same_again(info, runs):
+    """同樣條件重掃的：同一種電流、同一個溫度和閘極、同一組接點、往同一邊掃、磁場範圍差不多 → (run, …)，近的先（可以平均的；v2.196.0）。"""
+    me, got = _scan(info), []
+    if me is None:
+        return ()
+    by = {r.run_id: r for r in runs}
+    for k in rescans(info, runs, most=12):
+        s = _scan(by[k])
+        whole = max(me[3], s[3]) - min(me[2], s[2])
+        if scan_up(by[k]) == scan_up(info) and whole > 0 and min(me[3], s[3]) - max(me[2], s[2]) >= 0.9 * whole:
+            got.append(k)
+    return tuple(got)
+
+
+def add_same(app):
+    """一鍵：同樣條件重掃的都選起來，平均成一條（JDE 頁；v2.196.0）。"""
+    infos = app._selected_infos()
+    have = {i.run_id for i in infos}
+    more = {k for i in infos for k in same_again(i, app.all_runs)} - have
+    if more:
+        app.select_run_ids(sorted(have | more))
+    app.set_params({"jde_avg": True})
+    app.status((f"加上重掃的 run {'、'.join(map(str, sorted(more)))}，" if more else "") + "同樣條件的平均成一條：平均了哪幾張、哪幾張不能平均寫在文字結果", "ok")
+
+
+def _same_offer(app, text):
+    """有還沒選的重掃，或選了但沒有平均 → 給按鈕。"""
+    infos = app._selected_infos()
+    have = {i.run_id for i in infos}
+    again = {k for i in infos for k in same_again(i, app.all_runs)} if infos and len(infos) <= 12 else set()
+    return text if again - have or (again and not app.current_param("jde_avg")) else None
+
+
+add_same.offer = _same_offer
+
+
 def add_rescans(app):
     """一鍵：重掃的同一段（同方向、反方向都可以）也選起來，看跳點有沒有跳在同樣的磁場。"""
     infos = app._selected_infos()
@@ -1138,6 +1180,8 @@ def _axis_note(v0, moved, names, ss, bu, on):
           "中心是假設正負反過來一樣找出來的，不能反過來拿去證明沒有零磁場的二極體效應"),
     P("tr_etaB", "加畫：η 對磁場（正負差多少）", False, aux=True, shared=True,
       tip="多一張 η = (Ic⁺ − |Ic⁻|) ÷ (Ic⁺ + |Ic⁻|) 對磁場；選了好幾個溫度時一個溫度一條。磁場反過來 η 也反號 = 正負不一樣是磁場造成的"),
+    P("tr_err", "加畫：每個 Ic 的 ±", False, aux=True, shared=True,
+      tip="每個磁場的 Ic 準到哪裡（讀數的誤差、點和點之間的隨機跳動，取大的）：點少畫誤差線，點多畫淡色的帶子。帶子偏在線的上面 = 線標的是「剛開始跳起來的前一點」，比真正的小一點"),
     P("tr_ab", "加畫：Ic 對溫度的理論線", False, aux=True, shared=True,
       tip="四個以上的溫度才有。Ic⁺、|Ic⁻| 一起擬合（Tc 共用），比四種接面：穿隧 AB、短接面 KO-1（擴散）和 KO-2（彈道）、長接面 SNS，畫最合的那一種，差多少寫在文字結果。"
           "用的是每個溫度最大的 Ic（那個磁場剛好抵消殘留磁場），不是 B = 0 的：中心不在 0 的時候 B = 0 的 Ic 偏小"),
@@ -1222,6 +1266,17 @@ def ic_trace(fig, items, p):
             for j in np.flatnonzero(fill):                                    # 點它 = 排除原始的 V 的那一點（那裡沒有 dV/dI 的點）
                 pts.append((float(x[j]), float(q[kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], "v"), ax, j in q["moved_v"], ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]))
         step = float(np.median(np.diff(q["g"]))) / fs
+        if p.get("tr_err") and ax in overs.values():                          # ±（校正後的範圍；v2.196.0）
+            more, err = (w / fs for w in reading(q, kind))
+            mid = q[kind] / fs + more
+            if np.isfinite(mid).sum() > 60:
+                o = np.argsort(x)
+                ax.fill_between(x[o], (mid - err)[o], (mid + err)[o], color=col, alpha=0.3, lw=0, zorder=0.6, gid="nohover", label="_nolegend_")
+                ln.set_markevery([])                                          # 幾百個點擠在一起會把帶子蓋住：只畫線（照樣點得到）
+                ln.set_linewidth(0.8)
+            else:
+                at = q[kind] / fs
+                ax.errorbar(x, at, yerr=[np.maximum(at - mid + err, 0), np.maximum(mid + err - at, 0)], fmt="none", ecolor=col, elinewidth=0.9, capsize=2, alpha=0.7, label="_nolegend_", zorder=0.9)
         if q["off_" + kind]:
             ax.plot(x[q["off_" + kind]], q["raw_" + kind][q["off_" + kind]] / fs, "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
         for j in q["moved_" + kind]:

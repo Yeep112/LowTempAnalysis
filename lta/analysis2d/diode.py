@@ -25,6 +25,7 @@ from ._common import load_view, to_float
 from ..analysis1d._common import dot
 from ..core import fridgelog as FL
 from . import _jumps as J
+from . import _average as AV
 from . import _merge as MG
 from . import _reading as RE
 from . import _strict as X
@@ -107,7 +108,8 @@ def measure(a, b, by, zero=None):
     c = zero if zero is not None else fl["B0"] if fl else np.nan
     odd, even = split(B, d, c) if np.isfinite(c) else (np.full(len(B), np.nan),) * 2
     rms = lambda v: float(np.sqrt(np.nanmean(v ** 2))) if np.isfinite(v).any() else np.nan      # noqa: E731
-    floor = max(0.5 * step, float(np.hypot(noise(p), noise(y))) / np.sqrt(2))
+    half = 0.5 * step * max(a.get("shrink", 1.0), b.get("shrink", 1.0))      # 平均過的：半格電流也跟著 ± 變小（v2.196.0）
+    floor = max(half, float(np.hypot(noise(p), noise(y))) / np.sqrt(2))
     up, down = MG.jumps(a, lambda q: side_line(q, by), step), MG.jumps(b, lambda q: side_line(q, by), step)
     lo, hi = float(max(B.min(), b["B"].min())), float(min(B.max(), b["B"].max()))
     (ap, ep), (an, en) = reading(a, by), reading(b, by)
@@ -117,13 +119,18 @@ def measure(a, b, by, zero=None):
         dc, ec = d + ap - an, (d + ap - an) / np.where(wide > 0, wide, np.nan)
         ee = 2.0 * np.hypot((n + an) * ep, (p + ap) * en) / np.where(wide > 0, wide, np.nan) ** 2
     return dict(more=ap + an, we=we, dc=dc, ec=ec, ee=ee, fixed=bool(a["mid_on"]), run_p=_runs(a), run_n=_runs(b)[near], near=near, up=up, down=down, twin=J.mirrored(up, down, c, lo, hi, float(np.median(np.abs(np.diff(B))))), blocks=J.blocks(up, down, lo, hi), B=B, p=p, n=n, d=d, w=p + n, eta=eta, c=c, given=zero is not None, err=fl["err"] if fl else np.nan, fit=fl["B0"] if fl else np.nan, odd=odd, even=even,
-                R_odd=rms(odd), R_even=rms(even), floor=floor, step=step, sep=dome(b["B"], y) - dome(B, p), top=float(max(np.nanmax(p), np.nanmax(y))) if np.isfinite(p).any() and np.isfinite(y).any() else np.nan,
+                R_odd=rms(odd), R_even=rms(even), floor=floor, step=step, half=half, sep=dome(b["B"], y) - dome(B, p), top=float(max(np.nanmax(p), np.nanmax(y))) if np.isfinite(p).any() and np.isfinite(y).any() else np.nan,
                 tops=(_top(p), _top(y)), same_way=a["out"] == b["out"])
 
 
 def _runs(q):
-    """每一點來自哪一筆 run（接了補掃的，中間那一段是補掃的 run）。"""
-    return np.asarray(q["run_at"]) if "run_at" in q else np.full(len(q["B"]), q.get("run", 0))
+    """每一點來自哪一筆 run（接了補掃的，中間那一段是補掃的 run；平均過的 = 「60+64」）。"""
+    return np.asarray(q["run_at"]) if "run_at" in q else np.full(len(q["B"]), AV.who(q) if "runs" in q else q.get("run", 0))
+
+
+def _run(r):
+    """表裡的 run：一筆 → 數字，平均的 → 「60+64」。"""
+    return int(r) if str(r).isdigit() else str(r)
 
 
 def clear(q):
@@ -168,7 +175,7 @@ def lopsided(q):
 
 def verdict(q):
     """看得出什麼 → "none" 沒有差、"field" 磁場造成的、"both" 有不變號的部分、"mix" 兩種差不多大又沒有比雜訊大很多，分不出來（v2.192.0：以前會說成磁場造成的）、"?" 磁場不夠對稱，拆不開。"""
-    least = 3.0 * max(q["floor"], 0.5 * q["step"])
+    least = 3.0 * max(q["floor"], q["half"])
     top = lopsided(q)
     if top and abs(top[0]) > least and abs(top[1]) > 0.03:
         return "both"
@@ -469,6 +476,27 @@ def _spend(pair, n):
     return f"照 run {'、'.join(str(r) for r, x in each.items() if np.isfinite(x))} 的速度，{'兩張加起來' if len(each) > 1 else '這一張'}{'大約 ' + _took(t) if _took(t) else '不到 2 分鐘'}（磁場先回去的時間不算）"
 
 
+def repeat_plan(got, pairs, names, ok, by, cur):
+    """不對稱還分不出來的那幾組：再掃幾張、平均起來，單點看得出多小的不對稱、約多久；誤差大部分是電流一格的大小時，再掃沒有用 → 建議格子改細（v2.196.0）。"""
+    kind0, out = "v" if by == BY[0] else "d", []
+    for i in ok:
+        q, pair = got[i], pairs[i]
+        meant = any("runs" in x for x in pair)
+        if not meant and (verdict(q) == "none" or clear(q)[0] and verdict(q) != "mix"):      # 兩邊差不多大、或已經分得出來：不用再掃
+            continue
+        kinds = [kind0 if np.isfinite(x[kind0]).any() else "v" for x in pair]
+        now, one, three = (AV.after(pair, kinds, T.reading, n) for n in (0, 1, 3))
+        if not np.isfinite(now) or now <= 0:
+            continue
+        head = (f"{names[i]}：" if len(ok) > 1 else "") + f"不對稱現在單點看得出 {cur(now)} 以上的（兩倍誤差）；"
+        if three > 0.85 * now:                                               # 再掃三張也小不到一成五：卡在每一張都一樣的誤差
+            out.append(head + f"誤差大部分是電流一格的大小（{cur(q['step'])}），再多掃幾張也不會變小：電流一格改成 {cur(q['step'] / 2)} 重掃比較有用")
+            continue
+        long = _spend(pair, max(len(x["B"]) for x in pair))
+        out.append(head + f"正、負交錯，各再掃 1 張一起平均 → 約 {cur(one)}，各再掃 3 張 → 約 {cur(three)}。磁場範圍、格子、掃的方向都和原本一樣，量完按「加上重掃的並平均」" + (f"（各 1 張：{long}）" if long else ""))
+    return out[:3]
+
+
 def _nice(x):
     """取 1、2、5 的整數格：不超過 x（多一成以內可以）。"""
     e = 10.0 ** np.floor(np.log10(x))
@@ -614,6 +642,7 @@ def _warm(items, p, progress):
       tip="知道殘留磁場是多少就填（圖上的單位）。自動 = 正負反過來疊得最合的中心，那是假設正負對稱找出來的，會看不到零磁場也有的二極體效應"),
     P("jde_by", "照哪一種描點", BY[0], BY, section="ΔI", tip="原始的 V：每個磁場都描得到。dV/dI 的峰：跳得明顯的地方比較準，看不到亮線的磁場用原始的 V 補"),
     P("jde_merge", "接上補掃的細格子", True, section="ΔI", tip="同一種電流、同一個溫度、往同一邊掃的補掃（範圍窄、格子細）一起選起來，就把中間那一段換成細的。重疊的地方對得上才接，接縫不會被當成跳點；關掉 = 補掃的自己算一組"),
+    P("jde_avg", "同樣條件重掃的平均", False, section="ΔI", tip="同一種電流、同一個溫度、往同一邊掃、範圍一樣的幾張，平均成一條，± 會變小（隨機的部分照張數的平方根）。先比對：整條差太多、整條移了、跳點對不上、中間重新降溫過的不平均，寫在文字結果。細線 = 原本的每一張；點平均的那一點 = 刪掉離其他幾張最遠的那一張的那一點"),
     P("jde_jump", "標出跳點", True, section="ΔI", tip="ΔI 那張圖上的細直線：Ic 一格就跳到另一個高度的磁場（藍 = I⁺、橘 = I⁻），淡色塊 = ΔI 因為兩頭各跳一次而高（低）一截的地方。選好幾個溫度時只寫在文字結果"),
     P("jde_band", "標出和 0 分不出來的範圍", True, section="ΔI", tip="I⁺ + I⁻（和 η）那張圖的灰色：校正後不到兩倍誤差，線落在裡面 = 看不出正負不一樣大。誤差 = 讀數的誤差、點和點之間的隨機跳動，取大的；兩張之間溫度飄掉的不在裡面。選好幾個溫度時每個磁場畫最大的那一個"),
     P("jde_eta", "加畫：η 對磁場", False, aux=True, shared=True, tip="η =（I⁺ + I⁻）÷（I⁺ − I⁻），I⁻ 是負的；就是文獻的（Ic⁺ − |Ic⁻|）÷（Ic⁺ + |Ic⁻|），二極體效率。除過大小，不同溫度、不同樣品比得起來"),
@@ -632,10 +661,22 @@ def diode(fig, items, p):
     by, pp = p.get("jde_by", BY[0]), dict(p, tr_by=T.BY[0], tr_fill=False)
     from ..core.registry import sharp
     parts = [dict(q, it=it, run=it.run_id, m=m) for it in items for m in [sharp(it).map2d()] for q in T.item_parts(m, pp, fs, it.run_id)]
-    merged = []
+    merged, meant, kind0 = [], [], "v" if by == BY[0] else "d"
+    alike = lambda a, b: T.near_T(a["it"].T, b["it"].T) and T.gates(a["it"].info) == T.gates(b["it"].info)      # noqa: E731
+    cooled_ = lambda a, b: bool(FL.apart(items, [(a, b)]))      # noqa: E731
+    again = AV.groups(parts, alike, T.swept_up) if len(parts) > 2 else []
+    if p.get("jde_avg") and again:                                           # 同樣條件重掃的平均（v2.196.0）；再接補掃的
+        parts, meant = AV.together(parts, lambda q: side_line(q, by), alike, T.swept_up, cooled_, lambda a, b: T._shift(a, b, kind0) if np.isfinite(a[kind0]).any() and np.isfinite(b[kind0]).any() else None, T.reading)
     if p.get("jde_merge", True) and len(parts) > 2:                          # 補掃中間一小段的細格子：對得上才接（v2.190.0）
-        parts, merged = MG.together(parts, lambda q: side_line(q, by), lambda a, b: T.near_T(a["it"].T, b["it"].T) and T.gates(a["it"].info) == T.gates(b["it"].info), T.swept_up,
-                                    lambda a, b: bool(FL.apart(items, [(a, b)])))
+        def loose(q):
+            got_ = [w for w in T.item_parts(q["m"], dict(pp, tr_static=False), fs, q["run"]) if w["side"] == q["side"]] if p.get("tr_static", True) else []
+            if not got_:
+                return None
+            one = dict(got_[0], it=q["it"], run=q["run"], m=q["m"])
+            if meant:                                                        # 要和平均過的接：也帶著自己的校正和 ±
+                one.update({k_ + kind_: w for kind_ in ("v", "d") for k_, w in zip(("more_", "sure_"), T.reading(one, kind_))})
+            return one
+        parts, merged = MG.together(parts, lambda q: side_line(q, by), alike, T.swept_up, cooled_, loose)
     pos, neg = [q for q in parts if q["side"] > 0], [q for q in parts if q["side"] < 0]
     pairs = [(pos[0], neg[0])] if len(pos) == len(neg) == 1 else T.match_pairs(pos, neg)
     if not pairs:
@@ -648,7 +689,7 @@ def diode(fig, items, p):
         o = sorted(range(len(pairs)), key=lambda i: xs[i])
         pairs, xs, names = [pairs[i] for i in o], [xs[i] for i in o], [names[i] for i in o]
     cols = T.group_colors(pairs, items) if many else ["#6d28d9"]
-    runs = [" / ".join(dict.fromkeys(str(q["run"]) for q in g)) for g in pairs]
+    runs = [" / ".join(dict.fromkeys(AV.who(q) for q in g)) for g in pairs]
     tagged = [n if n.startswith("run ") and "/" not in r else f"{n} ({r})" for n, r in zip(names, runs)]
     z = to_float(p.get("jde_zero"))
     got = [measure(a, b, by, None if z is None else z * ss) for a, b in pairs]
@@ -689,9 +730,9 @@ def diode(fig, items, p):
     for i, (a, b) in enumerate(pairs):
         for q, sign, mk in ((a, 1, "o"), (b, -1, "s")):                      # I⁻ 不翻轉：畫在 0 的下面（使用者 2026-12-28）
             y, col = sign * side_line(q, by), cols[i] if many else T.COL[sign]
-            lab = (tagged[i] if sign > 0 else "_nolegend_") if many else ("I⁺" if sign > 0 else "I⁻") + f"　run {q['run']}"
-            name = (f"{names[i]} " if many and not names[i].startswith("run ") else "") + ("I⁺" if sign > 0 else "I⁻") + ("" if many and not names[i].startswith("run ") else f"（run {q['run']}）")
-            call.update({f"{r}{'+' if sign > 0 else '-'}": name for r in {int(x_) for x_ in _runs(q)}})
+            lab = (tagged[i] if sign > 0 else "_nolegend_") if many else ("I⁺" if sign > 0 else "I⁻") + f"　run {AV.who(q)}"
+            name = (f"{names[i]} " if many and not names[i].startswith("run ") else "") + ("I⁺" if sign > 0 else "I⁻") + ("" if many and not names[i].startswith("run ") else f"（run {AV.who(q)}）")
+            call.update({f"{r}{'+' if sign > 0 else '-'}": name for r in AV.runs_in(q)})
             if len(pairs) < 3:
                 ln, = ax.plot(q["B"] / ss, y / fs, marker=mk, ls="-", color=col, ms=3, lw=0.9, label=lab)
             else:                                                            # 三個溫度以上：只畫線，點會互相蓋住；旁邊都沒有描到的單獨一點才畫（v2.189.0）
@@ -699,12 +740,18 @@ def diode(fig, items, p):
                 lone = np.flatnonzero(on & ~np.r_[False, on[:-1]] & ~np.r_[on[1:], False])
                 ln, = ax.plot(q["B"] / ss, y / fs, marker=mk, ls="-", color=col, ms=3, lw=1.2, markevery=list(lone), label=lab)
             kind = used(q, by)
-            for k in ("v", "d"):
-                off, raw = q["off_" + k], sign * q["raw_" + k] / fs
-                if off:
-                    ax.plot(q["B"][off] / ss, raw[off], "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
-                pts += [(float(q["B"][j] / ss), float(raw[j]), T.point_id(int(q["run_at"][j]) if "run_at" in q else q["run"], sign, q["row"][j], k), ax, j in q["moved_" + k], ln, name)
-                        for j in np.flatnonzero(np.isfinite(raw)) if kind[j] == k or j in off]
+            if "far" in q:                                                   # 平均過的：細線 = 原本的每一張；點平均的那一點 → 離其他幾張最遠的那一張的那一點
+                pts += [(float(q["B"][j] / ss), float(y[j] / fs), T.pid_at(q, j, kind[j]), ax, False, ln, name) for j in np.flatnonzero(np.isfinite(y))]
+            for m in AV.members(q) if "far" in q else [q]:
+                if m is not q and not many:
+                    ax.plot(m["B"] / ss, sign * side_line(m, by) / fs, "-", color=col, lw=0.6, alpha=0.4, gid="nohover", label="_nolegend_")
+                kind = used(m, by)
+                for k in ("v", "d"):
+                    off, raw = m["off_" + k], sign * m["raw_" + k] / fs
+                    if off:
+                        ax.plot(m["B"][off] / ss, raw[off], "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover")
+                    pts += [(float(m["B"][j] / ss), float(raw[j]), T.point_id(int(m["run_at"][j]) if "run_at" in m else m["run"], sign, m["row"][j], k), ax, j in m["moved_" + k], ln, name)
+                            for j in (np.flatnonzero(np.isfinite(raw)) if m is q else off) if np.isfinite(raw[j]) and (kind[j] == k or j in off)]
     for lo_, hi_ in sorted({tuple(round(x, 9) for x in q["part"]) for g in pairs for q in g if "part" in q})[:3] if not many else []:      # 接起來的地方標出來
         for k, x_ in enumerate((lo_, hi_)):
             ax.axvline(x_ / ss, color="0.55", lw=0.9, ls=(0, (3, 3)), gid="nohover")
@@ -855,7 +902,7 @@ def diode(fig, items, p):
                       + ("。只有兩個溫度：看得出形狀一不一樣，看不出隨溫度的趨勢" if len(ok) == 2 else "")]
     else:
         q = got[ok[0]]
-        lines.append(f"I⁺：run {pairs[0][0]['run']}，I⁻：run {pairs[0][1]['run']}")
+        lines.append(f"I⁺：run {AV.who(pairs[0][0])}，I⁻：run {AV.who(pairs[0][1])}" + ("（平均）" if any("runs" in q_ for q_ in pairs[0]) else ""))
         lines += _words(q, cur, ss, bu, T.group_way(pairs[0]), fs, unit)
         if np.isfinite(q["sep"]):
             lines.append(f"  兩個圓頂的中間差 {_n(q['sep'] / ss)} {bu}（在最大值七成的高度量）")
@@ -864,6 +911,10 @@ def diode(fig, items, p):
         said = drift_words(lines_T, [got[i] for i in ok], ss, bu, grid, span)
         lines += said + (size_words(lines_T, [dict(got[i], T=xs[i]) for i in ok], [names[i] for i in ok], fs) if said else [])
     lines = merge_words(merged, cur, ss, bu, fs) + lines
+    if meant:
+        lines = AV.words(meant, kind0, cur) + lines
+    elif again:
+        lines = ["同樣條件重掃的：" + "；".join(f"{'I⁺' if g[0]['side'] > 0 else 'I⁻'} run {'、'.join(str(q_['run']) for q_ in g)}" for g in again[:6]) + "。現在各算各的；要平均成一條（± 變小）：圖上方「把重掃的平均起來」"] + lines
     checked = [t for i, j, r in fours for t in strict_lines(r, pairs[i], pairs[j], names[i].rstrip(" ↑↓") if heat else "", cur, ss, bu)]
     odd, odd_ids = T.spikes([q for g in pairs for q in g], lambda q: (side_line(q, by), used(q, by)), call, ss, fs, bu, unit)
     lines = [t for t in part if t] + checked + odd + jump_head([got[i] for i in ok], [names[i] for i in ok], cur, ss, bu) + lines
@@ -887,7 +938,8 @@ def diode(fig, items, p):
         axs.set_ylim(bottom=0)
         axs.legend(fontsize=7)
     kind = "v" if by == BY[0] else "d"
-    told, found = T.flat_tails([q.get("coarse", q) for a, b in pairs for q in (a, b)], kind, ss, fs, bu, unit, {id(q.get("coarse", q)): names[i] for i, g in enumerate(pairs) for q in g} if many else None)
+    whole_ = lambda q_: AV.members(q_.get("coarse", q_))      # noqa: E731
+    told, found = T.flat_tails([m for a, b in pairs for q in (a, b) for m in whole_(q)], kind, ss, fs, bu, unit, {id(m): names[i] for i, g in enumerate(pairs) for q in g for m in whole_(q)} if many else None)
     if told:
         lines += ["", *told]
         if not many and found:
@@ -915,7 +967,7 @@ def diode(fig, items, p):
     num = lambda v: float(v) if np.isfinite(v) else ""      # noqa: E731
     rows = [[tagged[i], got[i]["B"][j] / ss, num(got[i]["p"][j] / fs), num(-got[i]["n"][j] / fs), num(got[i]["w"][j] / fs), num(got[i]["d"][j] / fs), num(got[i]["eta"][j]), num(got[i]["odd"][j] / fs), num(got[i]["even"][j] / fs),
              num((got[i]["w"][j] + got[i]["more"][j]) / fs), *((num(got[i]["we"][j] / fs), num(got[i]["dc"][j] / fs), num(got[i]["we"][j] / fs), num(got[i]["ec"][j]), num(got[i]["ee"][j])) if np.isfinite(got[i]["w"][j]) else ("",) * 5),
-             int(got[i]["run_p"][j]), int(got[i]["run_n"][j])]
+             _run(got[i]["run_p"][j]), _run(got[i]["run_n"][j])]
             for i in ok for j in range(len(got[i]["B"]))]
     picked = [[tagged[i], b, num(w[0] / fs), num(-w[1] / fs), num((w[0] + w[1]) / fs), num(w[2] / fs), num(w[3])] for i in ok for b, w in zip(at, read_at(got[i], [x * ss for x in at]))]
     export = {"dI_vs_B": (["set", *names_, f"I+ + I- odd ({unasc})", f"I+ + I- even ({unasc})", f"dI corrected ({unasc})", f"dI +- ({unasc})",
@@ -939,7 +991,7 @@ def diode(fig, items, p):
         cols2 = [(got[i]["B"] / ss, got[i]["w"] / crest(got[i]["w"])) for i in ok]
         export["dI_over_max"] = ([h for i in ok for h in (f"B ({bu}) {tagged[i]}", f"dI / max {tagged[i]}")],
                                  [[num(c[j]) if j < len(c) else "" for two in cols2 for c in two] for j in range(max(len(two[0]) for two in cols2))])
-    hop = [[tagged[i], who, x / ss, d / fs, int(got[i][from_][int(np.argmin(np.abs(got[i]["B"] - x)))])] for i in ok for who, qs, from_ in (("I+", got[i]["up"], "run_p"), ("|I-|", got[i]["down"], "run_n")) for x, d in qs]
+    hop = [[tagged[i], who, x / ss, d / fs, _run(got[i][from_][int(np.argmin(np.abs(got[i]["B"] - x)))])] for i in ok for who, qs, from_ in (("I+", got[i]["up"], "run_p"), ("|I-|", got[i]["down"], "run_n")) for x, d in qs]
     if steps and len(ok) > 1 and any(lines_T.values()):                      # 同一個跳點一列，一個溫度三欄（v2.190.0）
         tops = {(xs[i], who): got[i]["tops"][k] for i in ok for k, who in enumerate(("I⁺", "I⁻"))}
         table = []
@@ -950,7 +1002,7 @@ def diode(fig, items, p):
         export["jumps_by_T"] = (["curve", "step", *[h for i in ok for h in (f"B ({bu}) {tagged[i]}", f"size ({unasc}) {tagged[i]}", f"size / Ic max {tagged[i]}")]], table)
     if hop:
         export["jumps"] = (["set", "curve", f"B ({bu})", f"jump of the size ({unasc})", "run"], hop)
-    advice = rescan_plan(got, pairs, names if many else [f"run {runs[ok[0]]}"], ok, ss, bu)
+    advice = rescan_plan(got, pairs, names if many else [f"run {runs[ok[0]]}"], ok, ss, bu) + repeat_plan(got, pairs, names, ok, by, cur)
     if any(verdict(got[i]) in ("field", "both", "mix") for i in ok):
         c = q["c"] / ss
         advice += [f"確認零磁場有沒有：加熱到 Tc 以上、零磁場降溫，在 {c - 0.5:.2g} ~ {c + 0.5:.2g} {bu} 之間重複量 I⁺、I⁻ 各 10 次以上，看 I⁺ + I⁻ 的平均是不是 0（那些 IV 在 1D 一起選起來，用「重複量 I⁺、I⁻」）".replace("-", "−")]
@@ -959,5 +1011,5 @@ def diode(fig, items, p):
         advice.append("換一組電流接點（從另一邊進電流）：電流分布不均勻造成的，圖案會跟著變")
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export, hide_aux=(() if len(ok) > 1 else ("jde_norm",)) + (() if heat else ("jde_T", "jde_jT")) + (() if fours else ("jde_strict",)),
                   pick=dict(ax=ax, axes=[ax, axw, axd] + ([axe] if more else []), move_axes=[ax], names=call, key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs), moved=lambda pid: ("fix", pid)) if pts else None,
-                  actions=T.fix_actions([q for g in pairs for q in g], odd_ids) + [("看描得對不對", lambda app: app.features.select(T.NAME))] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)]),
+                  actions=T.fix_actions([q for g in pairs for q in g], odd_ids) + [("把重掃的平均起來" if again else "加上重掃的並平均", T.stay(T.add_same))] + [("看描得對不對", lambda app: app.features.select(T.NAME))] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)]),
                   hint="刪掉一點：在任何一張圖上點一下（紅 ×，再點放回）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以在上面那張圖上下拖到對的位置")

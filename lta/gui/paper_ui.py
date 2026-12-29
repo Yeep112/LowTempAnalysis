@@ -914,6 +914,10 @@ class PaperWindow(Editor):
         self.say.configure(text="畫圖中…", fg=T.MUTED)
         kid = self.sheet.kids.get(self.cid) if self.sheet is not None else None
         if self.sheet is not None and not new and (kid is None or self.spec["keep"] is not None and list(self.spec["keep"]) != list(kid.keep)):
+            if self._job is not None:                             # 剛改了別的、排好要重畫的：那張舊的要換掉了，不要再畫
+                self.win.after_cancel(self._job)
+                self._job = None
+            self.paper = None
             return self.sheet.again(self.cid, self.spec, lambda: self._rebuild(new=True) if self.alive() else None)      # 換子圖：拼圖那邊重讀這一格，讀好再回來
         try:
             self.win.update_idletasks()
