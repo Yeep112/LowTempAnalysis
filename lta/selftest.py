@@ -10214,8 +10214,8 @@ def _pair_maps(change=None, **kw):
     return out
 
 
-def _warm_maps(label=None, Ts=(1.2, 1.6, 2.4, 3.2, 4.0)):
-    """編的五個溫度、每個溫度正負兩張（run 20～29；Ic 照 1、0.95、0.8、0.6、0.35 倍）。label：{run: 標成幾 K}。"""
+def _warm_maps(label=None, Ts=(1.2, 1.6, 2.4, 3.2, 4.0), off=()):
+    """編的五個溫度、每個溫度正負兩張（run 20～29；Ic 照 1、0.95、0.8、0.6、0.35 倍）。label：{run: 標成幾 K}；off：每個溫度的電流零點偏多少（A；樣品真的電流 = 設定的 + 這個）。"""
     from .core import measurement as M
     out = []
     for j, (T, k) in enumerate(zip(Ts, (1.0, 0.95, 0.8, 0.6, 0.35))):
@@ -10223,7 +10223,9 @@ def _warm_maps(label=None, Ts=(1.2, 1.6, 2.4, 3.2, 4.0)):
             run = 20 + 2 * j + (side < 0)
             it = _IcMap(run, side, B0=-0.3, nb=61, n=201, T_K=(label or {}).get(run, T))
             m = it._m
-            it._m = M.Map2D(m.slow, M.Axis(m.fast.name, m.fast.unit, m.fast.values * k), M.Axis(m.z.name, m.z.unit, m.z.values * k), m.mode)
+            I = m.fast.values * k - (off[j] if off else 0.0)
+            on = np.flatnonzero((side * I >= -1e-12).all(axis=0))               # 設定的電流從 0 開始
+            it._m = M.Map2D(*(M.Axis(a.name, a.unit, v[:, on]) for a, v in ((m.slow, m.slow.values), (m.fast, I), (m.z, m.z.values * k))), m.mode)
             out.append(it)
     return out
 
@@ -10326,6 +10328,7 @@ _IC_MOVES = (("晃 5 %", (1, 2), lambda s, k: 1 + 0.05 * np.sin(k / 9.0 + (11 if
 def check_izero_v2206():
     """v2.206.0（第 2 項）：電流零點偏掉（樣品真的電流比設定的多 δ）→ I⁺ + I⁻ 每個磁場都多 2δ，看起來像零磁場也有二極體效應。
     從正常態那一段估 δ：編的四種接面，± 蓋得住真值、真的是 0 的不能說有（量的時候 Ic 慢慢變 5～8 % 也一樣）；扣掉之後答案要對；1D 兩頁一起。"""
+    from .analysis2d import _izero as I0, ic_trace as T
     from .core import izero as IZ, measurement as M, ridge as RD
     rng, z, lie = np.random.default_rng(5), [], 0
     for kind in ("RSJ", "一下跳", "過剩電流", "發熱"):
@@ -10337,6 +10340,13 @@ def check_izero_v2206():
                 z.append((q["off"] - off) / q["err"])
                 lie += bool(q["sure"]) and off == 0
     assert lie == 0 and np.mean(np.abs(z) < 2) > 0.88 and np.max(np.abs(z)) < 4.5, (lie, np.round(z, 1))
+    for kind in ("RSJ", "一下跳"):                                            # 電壓裡混了正、負都往同一邊的一塊（熱電，∝ I²）：不能說成零點偏了
+        for part in (0.01, 0.03):
+            for off in (0.0, 1.5e-5):
+                g, Va, Vb, Ia, Ib = _junction_pair(kind, off, rng, jde=True)
+                more = part * 1.4 * g ** 2 / g[-1]
+                q = IZ.estimate(g, Va + more * (g > Ia[:, None]), Vb - more * (g > Ib[:, None]), Ia, Ib)
+                assert q is not None and q["sure"] == bool(off) and abs(q["off"] - off) < 3 * q["err"] and q["err"] < 4e-6, (kind, part, off, q)
     moved = lambda off: _pair_maps(lambda s, B, I, V: (B, I - off, V))      # noqa: E731
     for page, key in (("描出隨磁場變的 Ic", "差最多"), ("二極體效應 JDE", "I⁺ + I⁻ 最大")):
         r = _run_page(page, moved(1.5e-5))
@@ -10358,12 +10368,42 @@ def check_izero_v2206():
                 r = _run_page("描出隨磁場變的 Ic", _pair_maps(lambda s, B, I, V: (B, I - off, V), times=times, seed=seed))      # noqa: B023
                 t = [x for x in r.text.split("\n") if x.startswith("⚠ 電流零點大約偏")]
                 assert bool(t) == bool(off) and (not t or abs(_num(t[0]) - 15) < 1.5), (how, seed, off, r.text[:400])
+    # 好幾個溫度一起選：只有其中一、兩對偏掉（中間歸零過、不同天量的）→ 說是哪一對、只扣那一對；平均起來會看不到
+    pairs_of = lambda its: [tuple(dict(q, run=it.run_id) for it in its[k:k + 2] for q in T.item_parts(it.map2d(), {}, 1e-6, it.run_id)) for k in range(0, len(its), 2)]      # noqa: E731
+    for page, key in (("二極體效應 JDE", "I⁺ + I⁻ 最大"), ("描出隨磁場變的 Ic", "η 最大")):
+        right = _num(dict(_run_page(page, _warm_maps()).cards)[key])
+        for off, said in (((0, 1.4e-5, 0, 0, -6e-6), ("run 22／23 大約偏 +1", "run 28／29 大約偏 −")), ((1.5e-5, 1.5e-5, 0, 1.5e-5, 1.5e-5), ("run 24／25 沒有看到偏",)), ((1.5e-5,) * 5, ("電流零點大約偏 +1",))):
+            its = _warm_maps(off=off)
+            r = _run_page(page, its)
+            top = r.text.split("\n")[0]
+            assert top[0] == "⚠" and all(t in top for t in said) and key in r.doubt and sum("扣掉電流零點" in t for t, _f in r.actions) == 1, (page, off, top, r.doubt, r.actions)
+            p = {"tr_i0": I0.take(I0.look(pairs_of(its)), {}, 1e-6)}
+            assert all(abs(I0.value(p, 1e-6, 20 + 2 * j + s) - x) < 1e-6 for j, x in enumerate(off) for s in (0, 1)), (off, p)
+            r = _run_page(page, its, **p)
+            assert "已扣掉電流零點" in r.text and "⚠ 已扣掉" not in r.text and key not in r.doubt and abs(_num(dict(r.cards)[key]) - right) < 0.05 * abs(right), (page, off, p, r.cards, right, r.text[:300])
+    v = lambda t, run=None, fs=1e-6: round(I0.value({"tr_i0": t}, fs, run) * 1e6, 6)      # noqa: E731
+    assert (v("15uA", 3), v("3", 3), v("0.003", 3, 1e-3), v("−2 μA", 3), v("22/23: 14uA; 3uA", 23), v("22/23: 14uA; 3uA", 24), v("run 22／23：14 uA", 22), v("22/23: 14uA", 24), v("亂打", 3), v("22: 亂打; 3", 22), v("")) == (15, 3, 3, -2, 14, 3, 14, 0, 0, 3, 0)
+    assert I0.drop({"tr_i0": "15uA; 22/23: 14uA; 40/41: 3uA"}, 1e-6, (22, 23)) == "40/41: 3uA"
+    own = lambda r: 1.5e-5 if r in (11, 12) else 0.0                          # 手動移的點記的是設定的電流：每一筆扣自己的      # noqa: E731
+    for pid, amp in (("11+5v", 3.15e-4), ("12-5v", 2.85e-4), ("13+5v", 3e-4)):
+        assert [round(x * 1e6, 3) for one in T.parse_marks(T._moved(pid, amp, own)["tr_fix"]("")).values() for x in one.values()] == [300.0], pid
+    r = _run_page("正負對折 2D", moved(1.5e-5), tr_i0="11/12: 15uA")
+    assert abs(_num(dict(r.cards)["差最多"]) + 236) < 6 and "差最多" not in r.doubt, (r.cards, r.doubt)
+    r = _run_page("正負對折 2D", moved(0.0), tr_i0="40/41: 15uA")            # 別的 run 自己填的：這兩筆不扣、也不提
+    assert abs(_num(dict(r.cards)["差最多"]) + 236) < 6 and "已扣掉" not in r.text, (r.cards, r.text[:200])
+    its = _pair_maps()                                                         # 從 −8 掃到 +800 μA：負的那邊只沾到一點點，不能當成一張 I⁻
+    m = its[0]._m
+    its[0]._m = M.Map2D(m.slow, M.Axis(m.fast.name, m.fast.unit, m.fast.values - 3.2e-5), m.z, m.mode)
+    r = _run_page("二極體效應 JDE", its)
+    assert "沒有配成對" not in r.text and [q["side"] for q in T.item_parts(its[0].map2d(), {}, 1e-6, 11)] == [1], r.text[:300]
     # 1D：一次一條（正負對折）、重複量很多次
     iv = lambda run, side, off, ic=4e-5: (lambda x, i: _Run(run, 1.6, x, np.where(np.abs(i) > ic, np.sign(i) * 80 * np.sqrt(np.maximum(i ** 2 - ic ** 2, 0)), 0) + rng.normal(0, 1e-6, x.size), name="By_0mT, I+_1, V+_2, V-_3, I-_4"))(*(lambda x: (x, x + off))(np.linspace(0, 1e-4, 201) * side))      # noqa: E731
     for page, its in (("正負對折比較", lambda off: [iv(1, 1, off), iv(2, -1, off)]), ("重複量", lambda off: [iv(10 + k, 1 if k % 2 == 0 else -1, off, 4e-5 + rng.normal(0, 1e-6)) for k in range(16)])):
         r = _run_page(page, its(3e-6))                                       # 固定磁場的 IV 分不出是零點還是樣品：只說「全部是它的話要偏多少」
         assert "零點要偏 +" in r.text and abs(_num(r.text.split("零點要偏 ")[1]) - 3) < 0.6 and "分不出來" in r.text, (page, r.text[:500])
         r = _run_page(page, its(3e-6), tr_i0="3uA")
+        rest = _run_page(page, its(3e-6), tr_i0="99: 3uA")
+        assert "已扣掉" not in rest.text and "零點要偏 +" in rest.text, (page, rest.text[:300])
         assert "已扣掉電流零點 +3 μA" in r.text.split("\n")[0] and "自己看不出對不對" in r.text and all(abs(_num(v)) < 1.2 for k, v in r.cards if k.startswith("Ic⁺ −") or "差" in k), (page, r.cards, r.text[:300])
     it = moved(0.0)[0]
     assert isinstance(it.map2d(), M.Map2D) and np.allclose(IZ.move(np.arange(5.0), np.arange(5.0)[None, :], 0.0), np.arange(5.0))

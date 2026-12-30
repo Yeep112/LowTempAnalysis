@@ -182,7 +182,8 @@ def mirror(fig, items, p):
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
     order = min(2, max(pre_order(curves[0].y), int(getattr(curves[0].y, "times", 0) or 0)))      # lock-in 的 dV/dI、資料處理微分過的
-    off = I0.value(p, sx) if curves[0].x.unit == "A" else 0.0                # 扣掉電流零點（v2.206.0）：橫軸是樣品真的電流
+    runs_, amp_ = [it.run_id for it in items], curves[0].x.unit == "A"
+    off = lambda run: I0.value(p, sx, run) if amp_ else 0.0                  # 扣掉電流零點（v2.206.0）：橫軸是樣品真的電流      # noqa: E731
     parts, blunt, few = [], "", []
     for it, c in zip(items, curves):
         exp = getattr(it.info, "exp_name", "")
@@ -194,7 +195,7 @@ def mirror(fig, items, p):
         if not two_:
             few.append((it.run_id, "點太少（一半不到 6 點）"))
         for q, w in zip(two_, halves(cs.x.values, cs.y.values)):
-            parts.append(dict(q, x=q["x"] + q["side"] * off, raw=(w["x"], w["y"]), it=it, run=it.run_id, cond=cond, named=(condition(it.info, {"T", "B", "gate"}) if hasattr(it.info, "exp_name") else "") or it.label))
+            parts.append(dict(q, x=q["x"] + q["side"] * off(it.run_id), raw=(w["x"], w["y"]), it=it, run=it.run_id, cond=cond, named=(condition(it.info, {"T", "B", "gate"}) if hasattr(it.info, "exp_name") else "") or it.label))
     use, same = pick(parts, p.get("legs", LEGS[0]))
     name, _, unit = xl.partition(" (")
     unit = unit.rstrip(")")
@@ -265,7 +266,7 @@ def mirror(fig, items, p):
             x_, y_ = q["raw"]
             got = first_kink(x_, -y_ if odd and q["side"] < 0 else y_, side=1, order=order)
             if got:
-                kinks[id(q)] = at = float(got["x"]) + q["side"] * off
+                kinks[id(q)] = at = float(got["x"]) + q["side"] * off(q["run"])
                 mk, = ax.plot([at / sx], [y_at(q["x"], q["y"], at) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
                 mk.lta_groups = (sign[q["side"]],) if paired else ()
     ax.set_xlabel(f"|{name}|" + (f" ({unit})" if unit else ""))
@@ -327,7 +328,7 @@ def mirror(fig, items, p):
             lines += ["只有一對：切換電流每次量本來就會跳一點。", "要重複量幾次、或反轉磁場看差的方向會不會跟著反過來，才能說是二極體效應"]
         if curves[0].x.unit == "A":
             worst = max(table, key=lambda t: abs(t[4]))[4]
-            lines = I0.told(p, sx, unit) + lines + ([I0.caveat(worst, sx, unit)] if not I0.value(p, sx) and cards and any(c[0] in ("η", "η 最大") for c in cards) else [])
+            lines = I0.told(p, sx, unit, runs_) + lines + ([I0.caveat(worst, sx, unit)] if not I0.filled(p, sx, runs_) and cards and any(c[0] in ("η", "η 最大") for c in cards) else [])
     left = [q for q in use if not any(q is x for ab in pr for x in ab)]
     if left:
         lines.append("沒有配到對的（溫度、磁場、閘極不一樣）：" + "、".join(f"run {q['run']}（{'+' if q['side'] > 0 else '−'}）" for q in left))

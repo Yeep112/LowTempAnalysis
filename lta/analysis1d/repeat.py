@@ -39,7 +39,7 @@ def _first(x, y, order):
     return (float(got["x"]) if got else None,)
 
 
-def readings(items, p, off=0.0):
+def readings(items, p, off=lambda run: 0.0):
     """每一筆的每一段掃描 → [dict(run, it, side, leg = 這一筆的第幾段, at = 先後, ic（A，正的；找不到 = NaN）, step, cond, off = 排除了, moved)…]，照量的先後。"""
     from ..analysis2d.next_scan import came_from
     from ..core.runfilter import field_settings, voltage_settings
@@ -63,7 +63,7 @@ def readings(items, p, off=0.0):
             y = -q["y"] if odd and s < 0 else q["y"]
             ic, = _cached(("rp", _fingerprint(q["x"], y), order), lambda: _first(q["x"], y, order), _KINKS, 2000)
             own = fixed.get((it.run_id, s, "v"), {}).get(k)
-            out.append(dict(run=it.run_id, it=it, side=s, leg=k, ic=(own if own is not None else ic if ic is not None else np.nan) + s * off, moved=own is not None,
+            out.append(dict(run=it.run_id, it=it, side=s, leg=k, ic=(own if own is not None else ic if ic is not None else np.nan) + s * off(it.run_id), moved=own is not None,
                             off=k in gone.get((it.run_id, s, "v"), {}), step=float(np.median(np.diff(np.unique(q["x"])))), cond=cond, B=said[0][1] if said else 0.0, axis=said[0][0] if said else ""))
     out.sort(key=lambda r: (r["run"], r["leg"], -r["side"]))
     for i, r in enumerate(out):
@@ -272,7 +272,7 @@ def repeat(fig, items, p):
     curves = [it.curve() for it in items]
     top = max(float(np.nanmax(np.abs(c.x.values))) for c in curves)
     fs, unit = M.si_scale(top, curves[0].x.unit)
-    off0 = I0.value(p, fs)
+    off0, runs_ = (lambda r: I0.value(p, fs, r)), [it.run_id for it in items]      # 扣掉電流零點（v2.206.0）
     reads = readings(items, p, off0)
     ok = [r for r in reads if np.isfinite(r["ic"])]
     starts, how, blank = splits(items, p)
@@ -370,7 +370,7 @@ def repeat(fig, items, p):
     lines += _said_split(starts, how, blank, p)
     lines += _cautions(bs, names, reads, fs, unit)
     sure = [b["stat"]["mean"] for b in bs if b["stat"]["sure"]]
-    lines = I0.told(p, fs, unit) + lines + ([I0.caveat(sure[0], fs, unit)] if not I0.value(p, fs) and len(sure) and not fit and not turn else [])
+    lines = I0.told(p, fs, unit, runs_) + lines + ([I0.caveat(sure[0], fs, unit)] if not I0.filled(p, fs, runs_) and len(sure) and not fit and not turn else [])
     lines += ["", "每一組的 I⁺、I⁻（平均 ± 誤差；「跳」= 每次差多少，標準差）："] + ["  " + t for t in T.text_table(
         [["", "I⁺", "跳", "I⁻", "跳", "對數", "run"]] + [[n if len(bs) > 1 else "全部", _pm(b["p"], fs, unit), f"{b['p']['sd'] / fs:.2g}", _pm(b["n"], fs, unit, k=-1.0), f"{b['n']['sd'] / fs:.2g}", str(b["stat"]["n"]), b["runs"].replace("run ", "")]
                                                           for b, n in zip(bs, names)])]

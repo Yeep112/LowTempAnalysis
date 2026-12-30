@@ -8,10 +8,13 @@ I⁺ + I⁻ 每個磁場都多了 −2δ，看起來就像「零磁場也有的�
 零點偏 δ 的時候，I⁺ 那張的電流和 Ic 都要加 δ、I⁻ 那張都要減 δ → 試每一個 δ，看哪一個讓「Ic 一樣大的兩條」疊得最合。
   不用假設 V 怎麼跟著 Ic 變：RSJ 的彎、過剩電流、跳多高、發熱都不用管
   不用假設正、負對稱：真的有二極體效應的、量的時候 Ic 慢慢飄的都可以
-  ε   兩張的放大倍率、溫度差一點：差跟著電壓變大，零點的不會 → 一起擬合
+正負差還可能混著別的，一起擬合：
+  ε   兩張的放大倍率、溫度差一點 → 差跟著電壓變大
+  β   正、負都往同一邊的電壓（電流大的時候樣品兩頭不一樣熱 → 熱電，∝ I²）。佔 1 % 就會像零點偏了最大 Ic 的 1.5 %。
+      掃到兩倍 Ic 以上才分得開；分不開的當作它在 0 附近（±PRIOR），扣一部分、剩下的算進誤差
 每一條的電壓零點用超導那一段（零電壓）扣掉，所以放大器的零點不會混進來。
-看不出來的：沒有掃到兩邊都回到正常態；跳上去之後的電壓只看「比 Ic 大多少」的樣品（怎麼移都一樣合，誤差會很大）。
-誤差：把磁場切成幾段，每次拿掉一段重算（block jackknife）。只用 numpy。
+看不出來的（不給數字）：沒有掃到回到正常態；電壓只看「比 Ic 大多少」的樣品（怎麼移都一樣合）；Ic 完全不隨磁場變。
+誤差：把磁場切成八段，每次拿掉一段重算（block jackknife）。只用 numpy。
 
 踩過的：第一版把每個磁場的正負差一起擬合四種「V 怎麼跟著 Ic 變」的說法；Ic 慢慢晃 5 % 的編的樣品八次有四次說零點偏了 +5 ~ +19 μA（真的 0）。
 """
@@ -22,7 +25,9 @@ import numpy as np
 SURE = 3.0               # 要超過誤差的幾倍才說零點偏了
 BLOCKS = 8
 FLOOR = 0.15             # 誤差至少這麼多格電流（內插、Ic 只準到一格）
+GRID = 0.07              # Ic 只準到一格：V 跟著 Ic 變得越多、零點看得越不清楚的，差越多（÷ 看得出來多少的平方；量出來的）
 PARTS = 8                # 正常態那一段切成幾小段（每一段取平均）
+PRIOR = 0.02             # 不變號的電壓（熱電、加熱不對稱）大概多大：掃到最大電流時正、負差電壓的幾成；資料自己看不出來的時候才用
 TRY = 41                 # 第一輪試幾個零點
 EDGE = 1.0               # 另一張最近的那一條差不到一格電流：只有一邊有也可以（Ic 幾乎不隨磁場變的樣品靠這個）
 LEAST = 0.35             # 零點每差 1，兩條的差至少要變這麼多才看得出來（V 只看 I 的 = 2、RSJ 掃到 1.5 倍 Ic = 0.4；只看「比 Ic 大多少」的怎麼移都一樣合，雜訊會湊出 0.3）
@@ -45,7 +50,7 @@ def move(g, W, by):
 
 
 def _pieces(g, W, Ic, avoid, step):
-    """兩張一起切：正常態（比 Ic 大一成二以上）的那一段切成幾小段 → [(每一條每一段的平均 V, 斜率, 能不能用)、另一張的]；太短 → None。
+    """兩張一起切：正常態（比 Ic 大一成二以上）的那一段切成幾小段 → ([(每一條每一段的平均 V, 斜率, 能不能用)、另一張的], 每一段的 I² × R ÷ 最大電流 = β 是 1 的時候多出來的電壓)；太短 → None。
     斜率：Ic 差不多大的十幾條取中位數（一條自己的太吵；RSJ 的剛過 Ic 很陡，要照 Ic 分）。"""
     low = [1.12 * i + 3 * step for i in Ic]
     if not any(np.isfinite(x).any() for x in low):
@@ -54,6 +59,7 @@ def _pieces(g, W, Ic, avoid, step):
     if m - i0 < 12:
         return None
     e = np.linspace(i0, m, max(2, min(PARTS, (m - i0) // 6)) + 1).round().astype(int)
+    at = np.array([(g[lo:hi] ** 2).mean() for lo, hi in zip(e[:-1], e[1:])]) / g[-1]
     got = [[[], []], [[], []]]
     for lo, hi in zip(e[:-1], e[1:]):
         x = g[lo:hi]
@@ -77,20 +83,23 @@ def _pieces(g, W, Ic, avoid, step):
     for V, s in ((Va, S[:len(Va)]), (Vb, S[len(Va):])):
         ok = np.isfinite(V) & (s > 0)
         out.append((np.where(ok, V, 0.0), np.where(ok, s, 0.0), ok))
-    return out
+    flat = np.concatenate([s[ok] for _v, s, ok in out])
+    return out, at * float(np.median(flat)) if len(flat) else at
 
 
-def _against(one, two, Ia, Ib, sign, O, step, mine, cuts):
+def _against(one, two, square, Ia, Ib, sign, O, step, mine, cuts):
     """one 的每一條，和 two 裡「真的 Ic 一樣大」的比（兩邊都要有靠近的，照 Ic 內插）→ e[塊, 第幾個 o, 條] = 差多少（換成電流）、
-    x = 那一條的 F ÷ 斜率（倍率差 ε 會差 ε·x）、分子分母（同一條裡差跟著電壓變大多少，合起來估 ε）。塊 0 = 全部，其他 = 拿掉那一段磁場（mine、cuts：one、two 的哪幾條）。"""
+    x、y = 倍率差 ε、不變號的電壓 β 各會讓它差多少（× ε、× β）、sums = 同一條裡 x、y、e 一起變的 [xx, xy, yy, xe, ye]（合起來估 ε、β）。
+    塊 0 = 全部，其他 = 拿掉那一段磁場（mine、cuts：one、two 的哪幾條）。"""
     (X, sX, okX), (Y, sY, okY) = one, two
     n, nb = len(X), len(cuts) + 1
     fx, fy = np.isfinite(Ia), np.isfinite(Ib)
     ca, cb, okY = np.where(fx, Ia, 0.0), np.where(fy, Ib, 0.0), okY & fy[:, None]
     okX = okX & fx[:, None]
-    e_, x_, num, den = np.full((nb, len(O), n), np.nan), np.full((nb, len(O), n), np.nan), np.zeros((nb, len(O))), np.zeros((nb, len(O)))
+    e_, x_, y_ = (np.full((nb, len(O), n), np.nan) for _k in range(3))
+    sums = np.zeros((5, nb, len(O)))
     with np.errstate(all="ignore"):
-        rel = np.where(okX, X / sX, 0.0)
+        rel, rel2 = np.where(okX, X / sX, 0.0), np.where(okX, square[None, :] / sX, 0.0)
         for t, o in enumerate(O):
             d = (cb - sign * o)[None, :] - (ca + sign * o)[:, None]
             far = np.where(fy[None, :], np.abs(d), np.inf)
@@ -115,11 +124,12 @@ def _against(one, two, Ia, Ib, sign, O, step, mine, cuts):
             for i, k in enumerate(mine):
                 ok[i + 1, k] = False
             e = np.where(ok, sign * (X - sign * o * sX - est) / sX, 0.0)
-            x, many = np.where(ok, rel, 0.0), ok.sum(axis=2)
-            em, xm = e.sum(axis=2) / many, x.sum(axis=2) / many
-            de, dx = np.where(ok, e - em[:, :, None], 0.0), np.where(ok, x - xm[:, :, None], 0.0)
-            e_[:, t], x_[:, t], num[:, t], den[:, t] = em, xm, (de * dx).sum(axis=(1, 2)), (dx ** 2).sum(axis=(1, 2))
-    return e_, x_, num, den
+            x, y, many = np.where(ok, rel, 0.0), np.where(ok, rel2, 0.0), ok.sum(axis=2)
+            em, xm, ym = (q.sum(axis=2) / many for q in (e, x, y))
+            de, dx, dy = (np.where(ok, q - m_[:, :, None], 0.0) for q, m_ in ((e, em), (x, xm), (y, ym)))
+            e_[:, t], x_[:, t], y_[:, t] = em, xm, ym
+            sums[:, :, t] = [(p * q).sum(axis=(1, 2)) for p, q in ((dx, dx), (dx, dy), (dy, dy), (dx, de), (dy, de))]
+    return e_, x_, y_, sums
 
 
 def _best(E, O):
@@ -152,14 +162,50 @@ def _best(E, O):
 
 
 def _scan(g, W, Ic, avoid, step, O, cuts):
-    """→ [塊] 的 _best；切不出正常態那一段 → None。"""
-    got = _pieces(g, W, Ic, avoid, step)
+    """→ (不管 β 的 [每一塊的 _best], 一起擬合 β 的, [每一塊在正中間那個零點的 β], 不管 β 的話 β = PRIOR 會讓零點差多少)；切不出正常態那一段 → None。
+    塊 0 = 全部，其他 = 拿掉那一段磁場。"""
+    got, square = _pieces(g, W, Ic, avoid, step) or (None, None)
     if got is None:
         return None
-    (ea, xa, na, da), (eb, xb, nb_, db) = (_against(got[i], got[1 - i], Ic[i], Ic[1 - i], s, O, step, [c[i] for c in cuts], [c[1 - i] for c in cuts]) for i, s in ((0, 1), (1, -1)))
+    (ea, xa, ya, sa), (eb, xb, yb, sb) = (_against(got[i], got[1 - i], square, Ic[i], Ic[1 - i], s, O, step, [c[i] for c in cuts], [c[1 - i] for c in cuts]) for i, s in ((0, 1), (1, -1)))
+    xx, xy, yy, xe, ye = sa + sb
+    e, x, y = (np.concatenate(q, axis=2) for q in ((ea, eb), (xa, xb), (ya, yb)))
     with np.errstate(all="ignore"):
-        eps = np.where(da + db > 0, (na + nb_) / (da + db), 0.0)[:, :, None]
-    return [_best(np.concatenate([ea[b] - eps[b] * xa[b], eb[b] - eps[b] * xb[b]], axis=1), O) for b in range(len(ea))]
+        det = xx * yy - xy ** 2
+        fit = det > 1e-4 * xx * yy
+        only, beta = np.where(xx > 0, xe / xx, 0.0)[:, :, None], np.where(fit, (xx * ye - xy * xe) / det, np.nan)[:, :, None]
+        eps = np.where(fit, (yy * xe - xy * ye) / det, np.nan)[:, :, None]
+        tilt = e[0] - only[0] * x[0] - PRIOR * (y[0] - np.where(xx > 0, xy / xx, 0.0)[0][:, None] * x[0])
+    plain, tilt = [_best(q, O) for q in e - only * x], _best(tilt, O)
+    return plain, [_best(q, O) for q in e - eps * x - beta * y], beta[:, len(O) // 2, 0], abs(tilt[0] - plain[0][0]) if tilt and plain[0] else np.nan
+
+
+def _jack(v):
+    """拿掉一段磁場重算的那幾個值 → 誤差（block jackknife）；太多段算不出來 → None：靠那幾段撐著的，不能信。"""
+    v = np.array([np.nan if q is None else q for q in v], float)
+    v = v[np.isfinite(v)]
+    return None if len(v) < 4 else float(np.sqrt((len(v) - 1) / len(v) * ((v - v.mean()) ** 2).sum()))
+
+
+def _mix(got):
+    """_scan 的結果 → (零點, 誤差, 用了幾條, 看得出來多少)；不能信 → None。
+    β（正、負都往同一邊的電壓，例如熱電）和零點都會讓正負差多一塊：掃得寬才分得開。分得開就照擬合的扣；分不開就當作 β 在 0 附近（±PRIOR），扣一部分、剩下的算進誤差。"""
+    plain, full, beta, tilt = got
+    if plain[0] is None or sum(q is not None for q in plain[1:]) < max(4, len(plain) - 3):
+        return None
+    off, err, n, see = plain[0]
+    rand = max(_jack([q and q[0] for q in plain[1:]]) or 0.0, err)
+    b, sb = beta[0], _jack(beta[1:]) if np.isfinite(beta[1:]).sum() >= 4 else None
+    if not np.isfinite(tilt):
+        return None
+    if full[0] is None or not np.isfinite(b) or sb is None:
+        return off, float(np.hypot(rand, tilt)), n, see
+    sb = 3 * sb                                                              # 內插、格子的誤差讓 β 的散布是 jackknife 的三倍左右（編的五種接面量的）
+    more = full[0][0] - off                                                  # 一起擬合 β 之後零點差多少
+    clear = abs(b) > 3 * sb
+    left = sb if clear else PRIOR * sb / np.hypot(PRIOR, sb)                 # β 還剩多少不知道
+    rand = max(rand, _jack([q and q[0] for q in full[1:]]) or 0.0) if clear else rand
+    return off + more * (1.0 if clear else PRIOR ** 2 / (PRIOR ** 2 + sb ** 2)), float(np.hypot(rand, tilt * left / PRIOR)), n, see
 
 
 def estimate(g, Va, Vb, Ia, Ib, avoid=(), Rs=0.0, Ba=None, Bb=None):
@@ -185,23 +231,21 @@ def estimate(g, Va, Vb, Ia, Ib, avoid=(), Rs=0.0, Ba=None, Bb=None):
     off = 0.0
     for _ in range(4):                                                       # 先找大概在哪裡（差很多的往那邊移了再找）
         got = go(off, np.linspace(-far, far, TRY), [])
-        if not got or got[0] is None:
+        if not got or got[0][0] is None:
             return None
-        off += got[0][0]
-        if abs(got[0][0]) < 0.8 * far:
+        off += got[0][0][0]
+        if abs(got[0][0][0]) < 0.8 * far:
             break
-    for _ in range(3):                                                       # 移過去再算一次：曲線是彎的，離得近才準；順便算誤差
+    for _ in range(4):                                                       # 移過去再算一次：曲線是彎的，離得近才準；順便算誤差
         got = go(off, np.linspace(-1.5, 1.5, 7) * max(step, far / 20), cuts)
-        if not got or got[0] is None:
+        new = _mix(got) if got else None
+        if new is None:
             return None
-        off += got[0][0]
-        if abs(got[0][0]) < 0.3 * step:
+        off += new[0]
+        if abs(new[0]) < 0.3 * step:
             break
-    if got[0][3] < LEAST:
+    if new[3] < LEAST:
         return None
-    jack = np.array([q[0] for q in got[1:] if q is not None])
-    if len(jack) < max(4, len(cuts) - 2):                                    # 拿掉一段就算不出來：靠那一段撐著的，不能信
-        return None
-    err = max(float(np.sqrt((len(jack) - 1) / len(jack) * ((jack - jack.mean()) ** 2).sum())), got[0][1], FLOOR * step, 0.03 * abs(off))
+    err = max(float(np.hypot(new[1], GRID * step / new[3] ** 2)), FLOOR * step, 0.03 * abs(off))
     good = np.isfinite(W[0]).any(axis=0) & np.isfinite(W[1]).any(axis=0)
-    return dict(off=off, err=err, n=got[0][2], lo=float(min(np.nanmin(Ia), np.nanmin(Ib))), hi=float(g[good][-1]), sure=abs(off) > SURE * err)
+    return dict(off=off, err=err, n=new[2], lo=float(min(np.nanmin(Ia), np.nanmin(Ib))), hi=float(g[good][-1]), sure=abs(off) > SURE * err)

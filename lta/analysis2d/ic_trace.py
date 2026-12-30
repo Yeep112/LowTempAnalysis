@@ -69,8 +69,9 @@ def parse_marks(text):
 
 
 def _moved(pid, amp, off=0.0):
-    """把 pid 移到 amp（A）要改的參數；原本排除的就放回來。off：這一頁扣掉的電流零點（圖上是真的電流，記的是量的時候設定的）。"""
-    amp -= off if _PID.match(str(pid))[2] == "+" else -off
+    """把 pid 移到 amp（A）要改的參數；原本排除的就放回來。off：這一頁扣掉的電流零點（圖上是真的電流，記的是量的時候設定的）；每一筆扣的不一樣就給 run 編號 → A 的函式。"""
+    m = _PID.match(str(pid))
+    amp -= (off(int(m[1])) if callable(off) else off) * (1 if m[2] == "+" else -1)
     return {"tr_fix": lambda old: set_fix(old, pid, amp), "tr_exclude": lambda old: without(old, pid)}
 
 
@@ -841,7 +842,7 @@ def item_parts(m, p, fs, run=None):
     lo, hi = (None if x is None else abs(x) * fs for x in (to_float(p.get("tr_lo")), to_float(p.get("tr_hi"))))
     static, keep, k = bool(p.get("tr_static", True)), float(p.get("tr_keep") or 2.0), float(p.get("tr_k") or 6.0)
     first = p.get("tr_on", ONSET[0]) == ONSET[1]
-    lock, out, i0 = pre_order(m) == 1, [], I0.value(p, fs)
+    lock, out, i0 = pre_order(m) == 1, [], I0.value(p, fs, run)
     for side, h in halves(m).items():
         s = dict(side_map(h, side, odd=not lock), flat=getattr(m, "flat", None), field=m.slow.unit == "T")
         D, gm = _slope(s["g"], s["V"], lock)
@@ -870,6 +871,8 @@ def item_parts(m, p, fs, run=None):
         t["d"] = np.where(t["fill"], t["v"], t["d"])
         t.update(I0.shift(t, side, i0))                                      # 扣掉電流零點（v2.206.0）：以下都是樣品真的電流
         out.append(dict(dict(s, g=s["g"] + t["i0"]) if i0 else s, **t, side=side, lock=lock, idx=h["idx"][s["row"]]))
+    if len(out) == 2:                                                        # 從 −5 掃到 +500 μA：負的那邊只沾到一點點、什麼都沒有，不能當成一張 I⁻（會和自己配成一對，真的 I⁻ 那張就沒有人配）
+        out = [q for q, o in (out, out[::-1]) if q["g"][-1] > 0.2 * o["g"][-1] or np.isfinite(q["v"]).any() or np.isfinite(q["d"]).any()]
     return out
 
 
@@ -1427,7 +1430,7 @@ def ic_trace(fig, items, p):
     parts = [dict(q, it=it, run=it.run_id, m=m) for it in items for m in [sharp(it).map2d()] for q in item_parts(m, p, fs, it.run_id)]      # 描線不用平滑過的（Item.sharp）
     if not parts:
         raise ValueError("這張圖的電流點太少，描不出來")
-    want, off_ = [q for q in KINDS if p.get("tr_by", BY[0]) in (BY[0], BY[1] if q == "d" else BY[2])], I0.value(p, fs)
+    want, off_ = [q for q in KINDS if p.get("tr_by", BY[0]) in (BY[0], BY[1] if q == "d" else BY[2])], lambda r: I0.value(p, fs, r)
     main = "v" if "v" in want else "d"
     again, meant = AV.groups(parts, same_state, swept_up) if len(parts) > 1 else [], []
     if p.get("jde_avg") and again:                                         # 同樣條件重掃的平均成一條（v2.198.0；算法和 JDE 頁同一份）
@@ -1642,8 +1645,8 @@ def ic_trace(fig, items, p):
     head = [t for g in groups for t in [SM.uneven(*g)] if t] + head + jumped + odd
     head = (AV.words(meant, main, cur, ss, bu) if meant else [AV.offer(again)] if again else []) + head
     zero = I0.look([groups[i] for i in full])                               # 電流零點偏多少（v2.206.0）
-    worst = max([abs(w["d"]) for i in full for w in [_worst(groups[i], main)] if w], default=0.0)
-    told0, why0 = I0.words(zero, p, fs, unit, worst)
+    worst = [abs(w["d"]) if w else 0.0 for i in full for w in [_worst(groups[i], main)]]
+    told0, why0 = I0.words(zero, p, fs, unit, worst, runs=[r for i in full for q in groups[i] for r in AV.runs_in(q)])
     wrong_T = label_lines(parts) if many and xlab == "T (K)" else []        # 溫度可能標錯的（v2.206.0）
     calm0 = [t for t in told0 if t[0] != "⚠"]                                # 沒有問題的放後面：最上面留給主要的結果
     halfway = [t for i in full for t in [part_only(*groups[i], ss, bu, "差最多")] if t]
@@ -1742,7 +1745,7 @@ def ic_trace(fig, items, p):
     return Result(text="\n".join(lines), cards=cards[:4], doubt=doubt, export=export, advice=(fixed_field(mids, use, want[0], ss, fs, bu, unit) if use else []) + plan,
                   pick=dict(ax=axes[0], axes=axes, key="tr_exclude", points=pts, label="點", box=True, names=call,
                             move=lambda pid, yv: _moved(pid, yv * fs, off_), moved=lambda pid: ("fix", pid)) if pts else None,
-                  actions=[(t, stay(f)) for t, f in I0.buttons(zero, p, fs, unit) + SM.buttons(parts, p)] + fix_actions(parts, odd_ids) + ([("把重掃的平均起來", stay(add_same))] if again else []) + ([("移了的對齊再平均", stay(AV.align_now))] if AV.moved_only(meant) else []) + ([("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
+                  actions=[(t, stay(f)) for t, f in I0.buttons(zero, p, fs, unit, [r for i in full for q in groups[i] for r in AV.runs_in(q)]) + SM.buttons(parts, p)] + fix_actions(parts, odd_ids) + ([("把重掃的平均起來", stay(add_same))] if again else []) + ([("移了的對齊再平均", stay(AV.align_now))] if AV.moved_only(meant) else []) + ([("一個一個對照色圖", _look_at({q["run"] for q in groups[0] if q is not None}, names[0], "gate" if xlab.startswith("V_") else "T"))] if many and not few else [("加上磁場往另一邊掃的", add_other_way)] if few else
                   [("每個溫度都疊上來", open_all), ("看下一個溫度", next_T), ("加上磁場往另一邊掃的", add_other_way), ("和重掃的比跳點", add_rescans), ("每個閘極電壓都疊上來", open_gates), ("看下一個閘極", next_gate), ("用這條線擬合週期、有效面積", use_line)]) + ([] if again else [("加上重掃的並平均", stay(add_same))]),
                   hide_aux=(() if xlab == "T (K)" and len(groups) >= AB_MIN else ("tr_ab",)) + (() if many and xlab == "T (K)" else ("tr_sw",)) + (() if len(groups) >= 3 and xlab == "T (K)" else (AF.ON,)) + (() if ivs else ("tr_iv",)),
                   hint="刪掉一點：點一下（Ctrl+Z 復原）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以上下拖到對的位置（變 ◆）；"

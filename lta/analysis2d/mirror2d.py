@@ -191,11 +191,11 @@ def mirror2d(fig, items, p):
     lines += note
     step = float(np.median(np.diff(g)))
     cs, cu = current_unit(np.concatenate([Icp, Icn]))
-    off = I0.value(p, cs)
+    off, off_n = (I0.value(p, cs, it.run_id) for it in (ip, in_))
     zero = I0.of_maps(ip, in_, p) if p.get("ic_method") == IC_TRACE_M else None
-    if off:                                                                 # 扣掉電流零點（v2.206.0）：以下都是樣品真的電流，左邊的圖也是
-        Icp, Icn, Vp, Vn = Icp + off, Icn - off, IZ.move(g, Vp, off), IZ.move(g, Vn, -off)
-        m = M.Map2D(m.slow, M.Axis(m.fast.name, m.fast.unit, m.fast.values + off), m.z, m.mode)
+    if off or off_n:                                                        # 扣掉電流零點（v2.206.0）：以下都是樣品真的電流，左邊的圖也是
+        Icp, Icn, Vp, Vn = Icp + off, Icn - off_n, IZ.move(g, Vp, off), IZ.move(g, Vn, -off_n)
+        m = M.Map2D(m.slow, M.Axis(m.fast.name, m.fast.unit, np.where(m.fast.values >= 0, m.fast.values + off, m.fast.values + off_n)), m.z, m.mode)
 
     gs = fig.add_gridspec(2, 2, width_ratios=[1.35, 1], height_ratios=[1.4, 1])
     ax, ax2 = fig.add_subplot(gs[:, 0]), fig.add_subplot(gs[0, 1])
@@ -278,9 +278,9 @@ def mirror2d(fig, items, p):
     cooled = FL.between(two, pair)                                          # 只寫有／沒有／看不出來和 run 編號
     lines = [t for t in cooled if t[0] == "⚠"] + lines + [t for t in cooled if t[0] != "⚠"]
     from .diode import COOLED
-    said, why0 = I0.words(zero, p, cs, cu, float(np.nanmax(np.abs(d))) if np.isfinite(d).any() else 0.0) if zero is not None or off else ([], "")
+    said, why0 = I0.words(zero, p, cs, cu, float(np.nanmax(np.abs(d))) if np.isfinite(d).any() else 0.0, runs=(ip.run_id, in_.run_id)) if zero is not None or off or off_n else ([], "")
     lines = [t for t in (halfway, *said) if t[:1] == "⚠"] + lines + [t for t in said if t[0] != "⚠"]
-    actions += I0.buttons(zero, p, cs, cu)
+    actions += I0.buttons(zero, p, cs, cu, (ip.run_id, in_.run_id))
     doubt = {c[0]: COOLED for c in cards if c[0] in ("差最多", "η")} if FL.apart(two, pair) else mixed_doubt(cards) if mixed else {c[0]: why0 or PART for c in cards if (why0 or halfway) and c[0] in ("差最多", "η", *(("在",) if halfway else ()))}
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, actions=actions, export={"Ic": (head, tab)},
                   hint="左：紅 = 正電流那邊先有電壓、藍 = 負電流那邊先有；右上虛線和藍線疊在一起 = 差別是磁場造成的；右下 η(B)")

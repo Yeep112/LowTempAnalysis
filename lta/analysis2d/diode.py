@@ -819,7 +819,7 @@ def diode(fig, items, p):
     tagged = [n if n.startswith("run ") and "/" not in r else f"{n} ({r})" for n, r in zip(names, runs)]
     z = to_float(p.get("jde_zero"))
     got = [measure(a, b, by, None if z is None else z * ss) for a, b in pairs]
-    zero, off_ = I0.look(pairs), I0.value(p, fs)                             # 電流零點（v2.206.0）
+    zero, off_ = I0.look(pairs), lambda r: I0.value(p, fs, r)                # 電流零點（v2.206.0）
     ok = [i for i, q in enumerate(got) if np.isfinite(q["d"]).any()]
     part = [unfinished(a, b, ss, bu) for a, b in pairs]
     short_ = [i for i in range(len(pairs)) if i not in ok and any(T.not_reached(q) for q in pairs[i])]      # 電流沒掃到 Ic，沒有一個磁場兩邊都有（v2.206.0）
@@ -1029,6 +1029,8 @@ def diode(fig, items, p):
         axr.set_ylim(lo_, hi_ + 0.35 * (hi_ - lo_))
     cur = lambda x, s=False: (f"{x / fs:+.3g} {unit}" if s and abs(x) > 0 else f"{x / fs:.3g} {unit}").replace("-", "−")      # noqa: E731
     lines = []
+    far_ = [float(np.nanmax(np.abs(q["d"]))) if i in ok else 0.0 for i, q in enumerate(got)]      # 每一對差最多的
+    runs0, off0 = [r for g in pairs for q in g for r in AV.runs_in(q)], I0.wrong(zero, p, fs, far_)
     apart = FL.apart(items, [(a["run"], b["run"]) for a, b in pairs])            # 哪幾對的正、負中間重新降溫過（v2.187.0；和下面文字用同一次判斷，不多讀）
     if many:
         big = [["", f"I⁺ 最大 ({unit})", "I⁻ 最大", "ΔI 最大", "校正後 ± 誤差", "不對稱最大", "η 最大", f"中心 ({bu})", "不變號的", f"圓頂距離 ({bu})", "看起來是"]]
@@ -1037,7 +1039,7 @@ def diode(fig, items, p):
         for i in ok:
             q = got[i]
             big.append([tagged[i], *[(">" if k > 0 else "<") + f" {_n(k * o_ / fs)}" if o_ else _n(k * t / fs) if np.isfinite(t) else "還沒到頂" for k, t, o_ in zip((1, -1), q["tops"], past[i])], ("> " if any(past[i]) else "") + _n(np.nanmax(q["w"]) / fs), " ± ".join(T.pm(*(v_ / fs for v_ in widest(q)[1:]))[:2]), _n(np.nanmax(np.abs(q["d"])) / fs), f"{100 * np.nanmax(np.abs(_eta(q))):.0f} %",
-                        _n(q["c"] / ss), _n(q["R_even"] / fs if q["R_even"] > 1e-3 * np.nanmax(q["w"]) else 0.0) if np.isfinite(q["R_even"]) else "—", _n(q["sep"] / ss) if np.isfinite(q["sep"]) else "—", short[verdict(q)] + ("（⚠ 不同次降溫）" if i in apart else "") + ("（⚠ 電流沒掃到）" if any(past[i]) else "")])
+                        _n(q["c"] / ss), _n(q["R_even"] / fs if q["R_even"] > 1e-3 * np.nanmax(q["w"]) else 0.0) if np.isfinite(q["R_even"]) else "—", _n(q["sep"] / ss) if np.isfinite(q["sep"]) else "—", short[verdict(q)] + ("（⚠ 不同次降溫）" if i in apart else "") + ("（⚠ 電流沒掃到）" if any(past[i]) else "") + ("（⚠ 電流零點）" if i in off0 else "")])
         lines += T.text_table(big)
         lines += ["", f"不對稱準到哪裡（{'' if got[ok[0]]['fixed'] else '校正後 '}± 誤差；電流 {unit}）："] + ["  " + t for t in T.text_table([["", "差最多", "η 最大 (%)", "比兩倍誤差大、和 0 分得出來的磁場"]] + [
             [tagged[i], _pm(*(v_ / fs for v_ in most(got[i])[:2])), _pm(*(100 * v_ for v_ in most(got[i], "ec")[:2])), clear_words(got[i], ss, bu, 3) or "沒有"] for i in ok])]
@@ -1077,7 +1079,7 @@ def diode(fig, items, p):
     if any(verdict(got[i]) == "field" and not got[i]["given"] for i in ok):
         lines.append(("" if many else "  ") + "中心是假設正負對稱找出來的，拆開的「不變號」會被壓到最小；知道真正的零磁場（霍爾探頭、消磁之後）就填在參數「真正的零磁場」")
     even_ = [float(np.nanmean(got[i]["even"])) for i in ok if np.isfinite(got[i]["even"]).any()]
-    told0, why0 = I0.words(zero, p, fs, unit, max(float(np.nanmax(np.abs(got[i]["d"]))) for i in ok), float(np.median(even_)) if even_ else None)
+    told0, why0 = I0.words(zero, p, fs, unit, far_, float(np.median(even_)) if even_ else None, runs0)
     lines = [t for t in told0 if t[0] == "⚠"] + lines + [t for t in told0 if t[0] != "⚠"]
     cooled = (T.label_lines([q_ for g in pairs for q_ in g] + lone) if heat else []) + FL.between(items, [(a["run"], b["run"]) for a, b in pairs]) + FL.off_label(items)
     lines = [t for t in cooled if t[0] == "⚠"] + lines + [t for t in cooled if t[0] != "⚠"]       # 正、負兩張隔了一次降溫：假的不對稱，放最上面（v2.184.0）
@@ -1183,6 +1185,6 @@ def diode(fig, items, p):
         advice.append("換一組電流接點（從另一邊進電流）：電流分布不均勻造成的，圖案會跟著變")
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export, hide_aux=(() if len(ok) > 1 else ("jde_norm",)) + (() if heat else ("jde_T", "jde_jT")) + (() if fours else ("jde_strict",)),
                   pick=dict(ax=ax, axes=[ax, axw, axd] + ([axe] if more else []), move_axes=[ax], names=call, key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs, off_), moved=lambda pid: ("fix", pid)) if pts else None,
-                  actions=[(t, T.stay(f)) for t, f in I0.buttons(zero, p, fs, unit)] + _pair_more(could) + ([("補上缺的另一邊", T.stay(T.add_missing))] if lone else [])
+                  actions=[(t, T.stay(f)) for t, f in I0.buttons(zero, p, fs, unit, runs0)] + _pair_more(could) + ([("補上缺的另一邊", T.stay(T.add_missing))] if lone else [])
                   + [(t, T.stay(f)) for t, f in SM.buttons([m for g in both_ for q in g if q is not None for m in AV.members(q)], p)] + T.fix_actions([q for g in both_ for q in g if q is not None], odd_ids) + [("把重掃的平均起來" if again else "加上重掃的並平均", T.stay(T.add_same))] + ([("移了的對齊再平均", T.stay(AV.align_now))] if AV.moved_only(meant) else []) + [("看描得對不對", lambda app: app.features.select(T.NAME))] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)]),
                   hint="刪掉一點：在任何一張圖上點一下（Ctrl+Z 復原）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以在上面那張圖上下拖到對的位置")

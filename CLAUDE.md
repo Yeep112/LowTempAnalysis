@@ -189,6 +189,7 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
   很小的峰要前後磁場一半以上也有才算訊號。要「只要一條、照以前的」就給 `tr_use=""`。正、負兩邊一定用同一種。
 - **量測的問題要說出來，不能照樣給數字**（v2.206.0，使用者 2026-12-30「1-13」）：電流沒掃到 Ic、電壓平掉、超出量程、一張還在量 → `core/limits.py`（包在 `@analysis` 裡，給 Ic 的功能平掉的點自動拿掉；自己畫圖的用 `LM.arrows`、`LM.missed`）；
   電流零點偏掉 → `core/izero.py`、`analysis2d/_izero.py`；溫度標錯 → `core/order_t.py`；跳點 → `core/linefit.calm`（擬合直線前先過一次）。結果差很多的一定標 ⚠。
+  好幾筆一起選的要一對一對判斷，不能平均之後才判斷（五對裡只有一對偏掉，平均起來會寫成沒有偏）。
   新的頁面、改過找法的頁面加進 `selftest.check_bad_data_v2206`（弄壞的資料 × 每一頁：差兩成五以上又沒有提醒就沒過；`known` 是現在還做不到的，只能變少）。沒有問題的資料一個字都不能多（誤報比漏報更煩人）。
 - 看微分的每一頁共用「微分」那一組設定（方法、點數、階數）：新的頁面直接用 `DERIV_PARAMS`；拿微分去找 Ic、量峰寬的不要跟（會改到數字）。
 - 圖例只寫不同的條件＋ run 編號、標題寫相同的條件（使用者 2026-12-27）：用 `core/runfilter.py` 的 `labels`／`common_name`，不要自己組；`axischeck.nameless` 會擋沒寫 run 的圖例。
