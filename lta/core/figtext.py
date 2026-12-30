@@ -41,6 +41,8 @@ WORDS = {
     # 主要跳變之前的小台階、沒有配成對的（v2.205.0）
     "第一個 Ic（最先跳的）": "first Ic (small early step)", "第二個 Ic（主要跳上去的）": "second Ic (main jump)", "細點線：用第一個 Ic": "thin dotted: first Ic", "細點線：用第二個 Ic": "thin dotted: second Ic",
     "第一個 Ic": "first Ic", "第二個 Ic": "second Ic",
+    "第一個 ": "first ", "第二個 ": "second ", "（最先跳的）": " (small early step)", "（主要跳上去的）": " (main jump)", "固定 ": "at ", " 的 Ic 對溫度": ": Ic vs temperature",
+    "電流沒掃到 Ic（真正的更大）": "Ic beyond the sweep (true value is larger)", "真正的更大（電流沒掃到）": "larger than this (not reached)",
     "（沒有配對）": " (unpaired)", "，只有 I⁺": ", I⁺ only", "，只有 I⁻": ", I⁻ only",
     "（沒有 run ": " (without run ", "：缺另一種電流）": ": other current missing)", "沒有看到干涉（側峰）": "no interference (side lobes) seen", "中性點": "neutral point",
     # JDE

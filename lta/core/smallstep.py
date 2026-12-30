@@ -99,6 +99,57 @@ def tallest(R, noise):
     return out
 
 
+WIDTHS = {SIDE: (0.89, 4.5), WIDE: (0.66, 3.9), 25: (0.55, 3.4)}      # 單獨一條 I–V：左右各幾點 → (純雜訊這樣看是多少, 幾倍以上先列出來)。要好幾個溫度排成一條線、或正負兩邊都在差不多的地方才算
+
+
+def _split_at(v, a, b):
+    """v[a:b] 裡在哪一格跳上去最合（前後同一個斜率、差一個高度）：看的是整段，不是哪一格最陡（雜訊大的時候會差很多）→ 跳之前的最後一點。"""
+    y = _calm(v[None, a:b])[0]
+    n = len(y)
+    x = np.linspace(-1, 1, n)
+    Q, _r = np.linalg.qr(np.stack([np.ones(n), x], axis=1))
+    j = np.arange(2, n - 2)
+    s = (np.arange(n)[None, :] > j[:, None]).astype(float)                   # 每一種切法的台階
+    s -= (s @ Q) @ Q.T
+    y = y - Q @ (Q.T @ y)
+    p = s @ y
+    return a + int(j[int(np.argmax(np.where(p > 0, p ** 2 / np.maximum((s ** 2).sum(axis=1), 1e-12), 0.0)))])
+
+
+def single(x, v):
+    """一條往外掃的 V（|x| 由小到大、翻成正的）→ [(跳之前的最後一點 |x|, 雜訊的幾倍, 跳多高)…]，由內往外：主要跳上去之前的小台階（v2.206.0，使用者 2026-12-30「1-13」第 8 項）。
+    一格就換一個高度、之後不回來的才算：慢慢抬起來的，左右看都還是一樣大，不列。單獨一條分不出是不是放大器跳了一下，不能只靠它。"""
+    x, v = np.asarray(x, float), np.asarray(v, float)
+    m = len(x)
+    if m < 40:
+        return []
+    noise = RD.noise_of(v[None])
+    if not noise > 0:
+        noise = 1e-6 * float(np.ptp(v))                                      # 沒有雜訊的（解析度很粗、或編的）
+    if not noise > 0:
+        return []
+    first, _high = biggest(rises(v[None]), noise)
+    top, hits = int(min(first[0] + 1, m)), []
+    for w, (plain, need) in WIDTHS.items():
+        if m < 6 * w:
+            continue
+        r, j = rises(v[None], w)[0], np.arange(m)
+        see = (j >= w - 1) & (j < top - w - 2) & (j < m - w)
+        if see.sum() < 12:
+            continue
+        s = np.where(see, r / max(plain * noise, 0.8 * 1.4826 * float(np.median(np.abs(r[see])))), 0.0)
+        for k in np.flatnonzero((s >= need) & (s >= RD._wide_max(s[None], w)[0])):
+            far = [s[q] for q in (k - w - 2, k + w + 2) if 0 <= q < m and see[q]]
+            if len(far) and max(far) < max(0.5 * s[k], 2.0) and (len(far) == 2 or s[k] > 2 * need):
+                hits.append((int(k), float(s[k]), float(r[k]), w))
+    out = []
+    for k, sig, h, w in sorted(hits, key=lambda q: -q[1]):                   # 幾種寬度看到的是同一個：留最清楚的，位置照 5 點的看
+        if any(abs(k - q[0]) <= max(w, q[3]) for q in out):
+            continue
+        out.append((_split_at(v, max(k - w + 1, 0), min(k + w + 1, m)), sig, h, w))
+    return sorted((float(x[i]), sig, h) for i, sig, h, _w in out)
+
+
 def _own_noise(W, top, start=0):
     """每個磁場自己的雜訊（主要跳變之前那一段；點太少 = 0）：有幾個磁場特別吵的時候，不能照整張圖的算。"""
     m = W.shape[1]
@@ -135,7 +186,7 @@ def _lines(W, noise, top=None, start=0, most=MOST):
     top = np.full(n, m) if top is None else np.asarray(top, int)
     R = rises(W)
     first, _high = biggest(np.where(np.arange(m) >= start, R, 0.0), noise)
-    top = np.minimum(top, np.where(first < m, first + 1, m))                          # 「小」= 比這一列最大的跳變小很多，而且在它之前
+    top = np.where(top > m, m, np.minimum(top, np.where(first < m, first + 1, m)))     # 「小」= 比這一列最大的跳變小很多，而且在它之前；top > m：主要那一跳沒掃到，整列都是「之前」（v2.206.0）
     got = _views(W, noise, top, start)
     if not got:
         return []
@@ -187,3 +238,63 @@ def _fill(path, S, tol, weak=2.6):
         if S[k, j] >= weak:
             out[k] = j
     return out
+
+
+# ---------------------------------------------------------------- 第一步是一格跳上去，還是慢慢抬起來（v2.206.0，使用者 2026-12-30「1-13」第 10 項）
+def shape(g, W, first, main, noise):
+    """W[磁場, 電流]（扣掉串聯電阻的 V）；first、main：每個磁場先跳的那一步、主要那一跳的電流（A；沒有 = NaN）。每個磁場各擬合兩種：
+      跳：離開零電壓的時候一格就跳 h，之後一條直線（斜率 r）；　慢慢：沒有跳，從某個電流開始一條直線往上（起點可以自己找）。
+    → dict(h, dh = 跳多高 ± V, r, dr = 之後的 dV/dI ± Ω, more = 「慢慢」比「跳」每個磁場平均多差多少（雜訊變異數的倍數）, cells = 從一成五到八成五花幾格, n = 用了幾個磁場, cell = 一格電流)；看得到的磁場不到五個 → None。
+    只說量到的樣子：放大器的時間常數、電流一格太大，都會讓跳看起來變慢或變快。"""
+    g, W = np.asarray(g, float), np.asarray(W, float)
+    cell, m, got, line = float(np.median(np.diff(g))), len(g), [], []
+    for row, a, b in zip(W, np.asarray(first, float), np.asarray(main, float)):
+        if not np.isfinite(a):
+            continue
+        i, end = int(np.argmin(np.abs(g - a))), int(np.argmin(np.abs(g - b))) - 2 if np.isfinite(b) else m
+        lo, hi = max(i - 25, 0), min(end, i + 41, m)
+        if i - lo < 8 or hi - i < 9 or not np.isfinite(row[lo:hi]).all():
+            continue
+        x, y = g[lo:hi], row[lo:hi]
+
+        def left(j, jump):
+            up = (np.arange(lo, hi) > j).astype(float)
+            A = np.stack([np.ones(len(x)), *([up] if jump else []), up * (x - g[j])], axis=1)
+            c = np.linalg.lstsq(A, y, rcond=None)[0]
+            r = y - A @ c
+            return float(r @ r), c
+        one = min((left(j, True) + (j,) for j in range(max(i - 2, lo + 3), min(i + 3, hi - 4))), key=lambda q: q[0], default=None)
+        two = min((left(j, False) + (j,) for j in range(max(i - 12, lo + 3), min(i + 7, hi - 4))), key=lambda q: q[0], default=None)
+        if one is None or two is None:
+            continue
+        got.append((one[1][1], one[1][2], (two[0] - one[0]) / noise ** 2))
+        k = np.arange(-6, 9) + one[2]
+        if k[0] >= lo and k[-1] < hi and one[1][1] > 0:
+            line.append((row[k] - one[1][0]) / one[1][1] - np.where(k > one[2], one[1][2] * (g[k] - g[one[2]]) / one[1][1], 0.0))
+    if len(got) < FEW:
+        return None
+    h, r, more = np.array(got).T
+    n, mid = len(h), lambda v: float(np.median(v))      # noqa: E731
+    err = lambda v: 1.2533 * 1.4826 * float(np.median(np.abs(v - np.median(v)))) / np.sqrt(n)      # noqa: E731
+    cells = np.nan
+    rough = 1.2533 * noise / np.sqrt(max(len(line), 1)) / max(abs(mid(h)), 1e-300)
+    if len(line) >= FEW and rough < 0.07:                                    # 平均完還是太吵的看不出寬度
+        y, low = np.median(np.array(line), axis=0), max(0.15, 3 * rough)      # 對齊之後取中位數：每個磁場自己的雜訊消掉
+        a, b = np.flatnonzero(y > low), np.flatnonzero(y < 1 - low)
+        cells = float(max(b[-1] + 1 - a[0], 0) + 1) if len(a) and len(b) else np.nan
+    return dict(h=mid(h), dh=err(h), r=mid(r), dr=err(r), more=float(np.mean(more)), cells=cells, n=n, cell=cell)
+
+
+def shape_words(q, fs, unit):
+    """shape() → 一句話。"""
+    if q is None:
+        return ""
+    from .physics import fmt_pm
+    uV = lambda v, e: fmt_pm(v * 1e6, e * 1e6, "μV")      # noqa: E731
+    slope = f"之後每 1 {unit} 再加 {uV(q['r'] * fs, q['dr'] * fs)}（dV/dI = {fmt_pm(*((q['r'], q['dr'], 'Ω') if abs(q['r']) >= 0.1 else (q['r'] * 1e3, q['dr'] * 1e3, 'mΩ')))}）" if q["r"] > 3 * q["dr"] else "之後到主要那一跳之前差不多是平的"
+    if q["more"] > 6 and q["h"] > 4 * q["dh"]:
+        how = "是突然跳上去的（花了幾格看不清楚）" if not np.isfinite(q["cells"]) else f"是一格（{q['cell'] / fs:.2g} {unit}）就跳上去" if q["cells"] <= 2 else f"花了 {q['cells']:.0f} 格（{q['cells'] * q['cell'] / fs:.2g} {unit}）跳上去"
+        return f"第一步{how}：高 {uV(q['h'], q['dh'])}，{slope}（{q['n']} 個磁場）"
+    if q["more"] < 2:
+        return f"第一步看起來是慢慢抬起來的，沒有一格跳上去：每 1 {unit} 加 {uV(q['r'] * fs, q['dr'] * fs)}（{q['n']} 個磁場）"
+    return f"第一步是一格跳上去還是慢慢抬起來，這個雜訊分不出來（{q['n']} 個磁場）"

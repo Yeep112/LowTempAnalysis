@@ -22,6 +22,50 @@ def _split(text):
     return [s.strip() for s in str(text or "").replace("；", ";").replace("\n", ";").split(";") if s.strip()]
 
 
+SUM, MEAN = "I⁺ + |I⁻|", "(I⁺ + |I⁻|) ÷ 2"
+
+
+def meaning(sided, half, names=None):
+    """這一頁的 Ic 是什麼（v2.206.0，使用者 2026-12-30「1-13」第 13 項：真的 Ic 是 40 μA，兩邊相加寫 79，要看得出來）→ "I⁺ + |I⁻|"、"(I⁺ + |I⁻|) ÷ 2"、"I > 0"、"I < 0"；好幾種混在一起 → ""。"""
+    sided = sided or {}
+    got = {{1: "I > 0", -1: "I < 0"}.get(sided.get(n), MEAN if half else SUM) for n in (names or [None])}
+    return next(iter(got)) if len(got) == 1 else ""
+
+
+def label_lines(items, runs, pos):
+    """每一條線在每一筆的位置（pos：{線名稱: 每一筆的位置 mA，沒有 = NaN}，照 runs 的順序）→ 溫度可能標錯的提醒（core/order_t.py，v2.206.0）。
+    每一邊用最外面、至少三個溫度都有的那條線。標錯的常常離那條線太遠、追不到：那一筆自己有明顯跳起來、又不屬於任何一條線的地方就拿來比；沒有的不比。"""
+    from ..analysis2d._common import fmt_current
+    from ..core import order_t as OT
+    from ..core.ivkind import marks
+    by, rows = {it.run_id: it for it in items}, []
+    P_ = np.array([np.asarray(v, float) for v in pos.values()], float).reshape(len(pos), -1)
+    if P_.shape[1] != len(runs):
+        return []
+    for sgn in (1, -1):
+        Q = np.where(sgn * P_ > 0, sgn * P_, np.nan) * 1e-3                  # A
+        have = np.isfinite(Q)
+        own = [(float(q[h].mean()), k) for k, (q, h) in enumerate(zip(Q, have)) if h.sum() >= 3]
+        for j, r in enumerate(runs):
+            it = by.get(r)
+            if it is None or it.T is None or not own:
+                continue
+            at = Q[have[:, j], j]                                            # 接近 Tc 時兩條線可能接反：用那個溫度最外面的
+            if not have[max(own)[1], j]:
+                at = [sgn * a for a in marks(it) if a * sgn > 0 and not np.any(np.abs(sgn * a - at) <= 0.05 * abs(a))]
+            if len(at):
+                I = np.unique(np.asarray(it.iv()[0], float))
+                rows.append((it, float(np.max(at)), float(np.median(np.diff(I))) if len(I) > 2 else 0.0, sgn))
+    return OT.of_items(rows, fmt_current)
+
+
+def not_swept(ax, p, k, both):
+    """電流掃到底都還沒有電壓的那幾個溫度（v2.206.0）：畫空心的往上箭頭，真正的 Ic 在它上面。k：mA → 圖上的單位；both：這一頁的 Ic 是兩邊相加。"""
+    over = list(p.get("_over") or ())
+    if over:
+        ax.plot([T for T, _I in over], [top * 1e3 * k * (2 if both else 1) for _T, top in over], "^", ms=8, mfc="none", mec="#b91c1c", mew=1.4, ls="none", gid="nohover", label="Ic > this (not reached)")
+
+
 def parse_floats(text, name):
     try:
         return [float(x) for x in str(text or "").replace("，", ",").replace(" ", ",").split(",") if x.strip()]

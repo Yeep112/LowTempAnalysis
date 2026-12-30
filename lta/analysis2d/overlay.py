@@ -77,7 +77,7 @@ def _color(name, n, total):
     P("legend_out", "圖例放在圖外右側", True),
     P("ylog", "Y 軸用 log10", False),
     side_param(),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}"),
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}", shared="微分前平滑"),
     P("edge_skip", "去掉每條掃描頭尾的點數", 0),
     P("shift", "以切換電流最大處為慢軸原點（B₀，磁場）", False, raw=False, tag="B − B₀", conditions=("field",), section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
     P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}", section=B0_SECTION, tip="notebook 的例子：7.8（以 7.8 mT 為中心）"),

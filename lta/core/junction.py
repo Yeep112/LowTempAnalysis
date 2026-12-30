@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .linefit import calm
+
 PHI0 = 2.067833848e-15          # Wb
 RETRAP = [(0.8, 0.9945), (0.9, 0.9813), (1.0, 0.9643), (1.2, 0.9264), (1.5, 0.8701), (2, 0.7899), (2.5, 0.7261), (3, 0.6748), (4, 0.5974), (5, 0.5413), (6, 0.4984),
           (8, 0.4363), (10, 0.3927), (12, 0.3600), (16, 0.3134), (20, 0.2812), (25, 0.2521), (35, 0.2137), (50, 0.1792), (70, 0.1517), (100, 0.1270), (140, 0.1074), (200, 0.0899)]
@@ -72,10 +74,13 @@ def normal_R(I, V, part=0.7):
     """電流最大那三成 → R_N（Ω；正、負兩邊各擬合，取平均）；點不夠 → nan。
     用 V² 對 I² 的斜率 = R_N²：過阻尼 V = R_N·√(I² − I_c²)、欠阻尼 V = R_N·I 都對。直接用 V 對 I 的斜率，只掃到 I_c 兩倍的過阻尼接面會多算兩成六。"""
     I, V = np.asarray(I, float), np.asarray(V, float)
+    good = np.isfinite(I) & np.isfinite(V)
+    k = np.flatnonzero(good)
+    good[k[~calm(I[k], V[k])]] = False                                       # 單獨跳開的點不算（v2.206.0）
     out = []
     for s in (1, -1):
         x = s * I
-        on = np.isfinite(I) & np.isfinite(V) & (x > part * np.nanmax(np.abs(I)))
+        on = good & (x > part * np.nanmax(np.abs(I)))
         if on.sum() >= 6 and np.ptp(I[on]) > 0:
             a, b = float(np.max(np.abs(I[on]))), float(np.max(np.abs(V[on]))) or 1.0
             out.append(float(np.sqrt(max(np.polyfit((I[on] / a) ** 2, (V[on] / b) ** 2, 1)[0], 0.0))) * b / a)

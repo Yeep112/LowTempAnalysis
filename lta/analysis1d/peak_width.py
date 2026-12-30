@@ -515,7 +515,7 @@ def _hook(items, p, progress):
     return compute(items, p, progress)
 
 
-@analysis("1D", NAME, group="超導 × 溫度", icon="∩", order=105, params=PARAMS, compute=_hook,
+@analysis("1D", NAME, group="超導 × 溫度", icon="∩", order=105, trim=True, params=PARAMS, compute=_hook,
           help="選好幾個溫度：每一筆的 dV/dI 挑同一個峰，量半高的寬度，畫成半高寬對溫度。圖上的 ▼（峰頂）和 ◆（半高的兩點）可以拖曳或用方向鍵細調。",
           titles={"4": NAME + "（dV/dI 的峰）", "2": NAME + "（dI/dV 的峰）"})
 def peak_width(fig, items, p):

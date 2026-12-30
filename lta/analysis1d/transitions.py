@@ -15,7 +15,7 @@ from ..core.registry import P, Result, _same_value, analysis
 from ..core.common import clean_sort
 from . import step_transitions as ST
 from ._common import parse_floats
-from ._ic_rules import RULES, apply as apply_rules, dark_advice, duplicate_note, gap_note, swept_side
+from ._ic_rules import RULES, SUM, apply as apply_rules, dark_advice, duplicate_note, gap_note, label_lines, meaning, not_swept, swept_side
 from .linearized import STORE as LIN_STORE
 
 NAMES = ["neg outer", "neg inner", "pos inner", "pos outer"]
@@ -247,6 +247,7 @@ def processed_new(data, p):
             notes.append("Ic = 單邊（正側 − 負側，再除以 2）：照「Ic vs T 擬合」那一頁的設定")
     notes.append(gap_note(gaps))
     data["todo"] = dark_advice(gaps)
+    data["means"] = {n: meaning(sided, p.get("ic_def") == IC_DEFS[1], [n]) for n in Ic}      # 結果卡、圖例寫清楚是不是兩邊相加（v2.206.0）
     return Ts, Ic, [t for t in notes if t]
 
 
@@ -327,14 +328,16 @@ def _draw_ic(ax, Ts, Ic, xlab):
     ax.legend(fontsize=10)
 
 
-def _draw_ic_new(ax, Ts, Ic, xlab, scale):
+def _draw_ic_new(ax, Ts, Ic, xlab, scale, means=None, p=None):
     k, unit = scale
+    what = set((means or {}).values())
     order = list(ST.steps.AUTO_NAMES)
     for j, (name, v) in enumerate(Ic.items()):
         ok = np.isfinite(v)
         ax.plot(Ts[ok], v[ok] * k, "o-", lw=1.5, ms=6, color=ST.PAIR_COLORS[(order.index(name) if name in order else 3 + j) % len(ST.PAIR_COLORS)], label=rf"$I_c$ {name}")
     ax.set_xlabel(xlab)
-    ax.set_ylabel(rf"$I_c$ ({unit})")
+    ax.set_ylabel(rf"$I_c$ ({unit})" if len(what) != 1 else rf"$I_c$, {next(iter(what))} only ({unit})" if next(iter(what))[1:2] == " " else rf"$I_c$ = {next(iter(what))} ({unit})")
+    not_swept(ax, p or {}, k, what == {SUM})
     if Ic:
         ax.legend(fontsize=10)
 
@@ -374,7 +377,7 @@ def page(fig, data, p):
         ST._i_vs_T(a_pos, st, {"unit": "mA"})
         a_pos.set_xlabel(xlab)
     if a_ic is not None:
-        _draw_ic_new(a_ic, Ts, Ic, xlab, scale)
+        _draw_ic_new(a_ic, Ts, Ic, xlab, scale, data.get("means"), p)
 
     names, raw = data["names"], data["raw_I"]
     fmt = lambda v: f"{v * k_:+.4g}" if np.isfinite(v) else "--"      # noqa: E731
@@ -384,13 +387,15 @@ def page(fig, data, p):
     for k, it in enumerate(items):
         out.append(f"{it.label:<14} " + "  ".join(f"{n} = {fmt(raw[k][j])}{'＊' if (n, it.run_id) in st['manual'] else '～' if (n, it.run_id) in helped else ''}" for j, n in enumerate(names)))
     cards, doubt, soft = [], {}, _soft(items)
+    means = data.get("means") or {}
     for name, v in Ic.items():
         ok = np.isfinite(v)
-        out.append(f"\nIc {name}:")
+        out.append(f"\nIc {name}" + (f"（{means[name]}" + ("，單邊大約是一半）" if means[name] == SUM else "）") if means.get(name) else "") + ":")
         out += [f"  {at(T)}: {ic * k_:.4g} {unit}" for T, ic in zip(Ts[ok], v[ok])]
         if ok.any() and np.nanmax(np.abs(v)) > 0:
             j = int(np.argmin(np.where(ok, Ts, np.inf)))
-            cards.append((f"Ic {name} @ {Ts[j]:.3g} K" if data["has_T"] else f"Ic {name}", f"{v[j] * k_:.4g} {unit}"))
+            what = f"（{means[name]}）" if means.get(name) else ""
+            cards.append((f"Ic {name} @ {Ts[j]:.3g} K{what}" if data["has_T"] else f"Ic {name}{what}", f"{v[j] * k_:.4g} {unit}"))
             if soft:
                 doubt[cards[-1][0]] = soft
             elif any((ln, r) in helped for ln in names if ST.base_name(ln) == name for r in [it.run_id for it, x in zip(items, data["xs"]) if x == Ts[j]]):
@@ -400,8 +405,12 @@ def page(fig, data, p):
     out += ["", *notes] if notes else []
     if helped:
         out.append(ST.helped_note(st))
+    if ST.small_note(st):
+        out.append(ST.small_note(st))
     if soft:
         out.append("⚠ " + soft)
+    if data["has_T"] and names:                                              # 溫度可能標錯的放最上面（v2.206.0）
+        out = label_lines(items, [it.run_id for it in items], {n: raw[:, j] for j, n in enumerate(names)}) + out
     note = duplicate_note(items)
     if note:
         out.append("\n" + note)

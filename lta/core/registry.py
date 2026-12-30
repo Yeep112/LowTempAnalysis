@@ -263,7 +263,8 @@ def _fitting(func):
 
 def analysis(category, name, params=None, help="", multi=True, modes=None,
              group="進階", icon="•", order=100, item_defaults=None, store=None, compute=None,
-             progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None, fits=False, needs_sc="", normal_zero=False, needs_T=False):
+             progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None, fits=False, needs_sc="", normal_zero=False, needs_T=False,
+             trim=None):
     """登錄一個分析功能（裝飾器）。
 
     逐筆參數：P(..., per_item=True)。函式收到的 p[key] 是 {run_id: 使用者設定的值}
@@ -283,13 +284,22 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
     needs_sc="Ic"：要有超導轉變才有意義的功能（v2.175.0，core/ivkind）：先看這一筆是哪一種，沒有轉變的不給數字（寫為什麼、畫電阻），
                    慢慢彎的寫清楚標準；字串 = 給不出來的那個量的名字。
     needs_T=True（和 needs_sc 一起用，v2.205.0）：要對溫度畫的：沒有溫度的那幾筆拿掉並寫出來，其他的照畫。
-    normal_zero=True（或 p → 要不要）：對溫度的功能（v2.179.0）：更高溫、已經回到正常態的那幾筆留著算（那個溫度沒有 Ic = Tc 的上限），其他沒有轉變的照樣拿掉。"""
+    normal_zero=True（或 p → 要不要）：對溫度的功能（v2.179.0）：更高溫、已經回到正常態的那幾筆留著算（那個溫度沒有 Ic = Tc 的上限），其他沒有轉變的照樣拿掉。
+    trim=True（needs_sc 的都是）：電壓平掉（放大器量程滿了）之後的點不給這個功能（v2.206.0，core/limits）。不管有沒有開，平掉的都會寫出來。"""
+    from . import limits as LM
+    trim = bool(needs_sc) if trim is None else trim
+    if trim and compute is not None:
+        compute = LM.gate_fn(compute)
+    if trim and item_defaults is not None:
+        item_defaults = LM.gate_fn(item_defaults)
+    if trim and prefetch is not None:
+        prefetch = LM.gate_fn(prefetch)
     if needs_sc and compute is not None:
         from .ivkind import gate_compute
         compute = gate_compute(compute, normal_zero, needs_T)
 
     def deco(func):
-        shown = _fitting(func) if fits else func
+        shown = LM.gate(_fitting(func) if fits else func, trim)
         if needs_sc:
             from .ivkind import gate
             shown = gate(shown, name, needs_sc, normal_zero, needs_T)
@@ -301,7 +311,7 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
                             dict(titles) if titles else None, prefetch, requires))
         lst[-1].needs_sc = needs_sc
         lst.sort(key=lambda a: (a.order, a.name))
-        return shown if needs_sc else func                    # 直接呼叫（批次、程式碼）也要先看有沒有超導轉變
+        return shown                                          # 直接呼叫（批次、程式碼）也要先看有沒有超導轉變、有沒有平掉
     return deco
 
 

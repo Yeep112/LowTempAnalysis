@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..analysis2d import _izero as I0
 from ..analysis2d import ic_trace as T
 from ..analysis2d._common import _cached, _fingerprint, to_float
 from ..core import leftout as LO
@@ -38,7 +39,7 @@ def _first(x, y, order):
     return (float(got["x"]) if got else None,)
 
 
-def readings(items, p):
+def readings(items, p, off=0.0):
     """每一筆的每一段掃描 → [dict(run, it, side, leg = 這一筆的第幾段, at = 先後, ic（A，正的；找不到 = NaN）, step, cond, off = 排除了, moved)…]，照量的先後。"""
     from ..analysis2d.next_scan import came_from
     from ..core.runfilter import field_settings, voltage_settings
@@ -62,7 +63,7 @@ def readings(items, p):
             y = -q["y"] if odd and s < 0 else q["y"]
             ic, = _cached(("rp", _fingerprint(q["x"], y), order), lambda: _first(q["x"], y, order), _KINKS, 2000)
             own = fixed.get((it.run_id, s, "v"), {}).get(k)
-            out.append(dict(run=it.run_id, it=it, side=s, leg=k, ic=own if own is not None else ic if ic is not None else np.nan, moved=own is not None,
+            out.append(dict(run=it.run_id, it=it, side=s, leg=k, ic=(own if own is not None else ic if ic is not None else np.nan) + s * off, moved=own is not None,
                             off=k in gone.get((it.run_id, s, "v"), {}), step=float(np.median(np.diff(np.unique(q["x"])))), cond=cond, B=said[0][1] if said else 0.0, axis=said[0][0] if said else ""))
     out.sort(key=lambda r: (r["run"], r["leg"], -r["side"]))
     for i, r in enumerate(out):
@@ -264,13 +265,15 @@ def _warm(items, p, progress):
     P("rp_leg", "比哪一段", LEG[0], LEG, section=COOL, tip="切換電流（往外掃）和回復電流（往回掃）本來就不一樣大，只能同一種比。一筆裡來回掃好幾次的，每一次都算"),
     P("rp_slope", "零磁場附近每 1 mT 差多少（圖上的電流單位）", "", section=COOL,
       tip="磁場掃描的 2D「二極體效應 JDE」文字結果有寫。填了就會把平均換算成「相當於零點偏多少 mT」。這裡選了三個以上的磁場就用這裡擬合的，不用填"),
+    I0.param(FIX),
     *[q for q in T.trace_params() if q.key in ("tr_exclude", "tr_fix")],
 ], help="同一個溫度、磁場重複量很多次的 IV（正電流、負電流各量幾次，最好輪流量）：每一次的 I⁺、I⁻、I⁺ + I⁻，平均、誤差、是不是 0。分得出零磁場 JDE、卡住的磁通、殘留磁場。")
 def repeat(fig, items, p):
     curves = [it.curve() for it in items]
     top = max(float(np.nanmax(np.abs(c.x.values))) for c in curves)
     fs, unit = M.si_scale(top, curves[0].x.unit)
-    reads = readings(items, p)
+    off0 = I0.value(p, fs)
+    reads = readings(items, p, off0)
     ok = [r for r in reads if np.isfinite(r["ic"])]
     starts, how, blank = splits(items, p)
     bs = blocks(reads, starts)
@@ -366,6 +369,8 @@ def repeat(fig, items, p):
     lines = [*said, *lines] if len(bs) > 1 else lines + [f"→ {t}" for t in said]      # 好幾組：結論放最上面；中間不空行（空行以下的段落會收起來）
     lines += _said_split(starts, how, blank, p)
     lines += _cautions(bs, names, reads, fs, unit)
+    sure = [b["stat"]["mean"] for b in bs if b["stat"]["sure"]]
+    lines = I0.told(p, fs, unit) + lines + ([I0.caveat(sure[0], fs, unit)] if not I0.value(p, fs) and len(sure) and not fit and not turn else [])
     lines += ["", "每一組的 I⁺、I⁻（平均 ± 誤差；「跳」= 每次差多少，標準差）："] + ["  " + t for t in T.text_table(
         [["", "I⁺", "跳", "I⁻", "跳", "對數", "run"]] + [[n if len(bs) > 1 else "全部", _pm(b["p"], fs, unit), f"{b['p']['sd'] / fs:.2g}", _pm(b["n"], fs, unit, k=-1.0), f"{b['n']['sd'] / fs:.2g}", str(b["stat"]["n"]), b["runs"].replace("run ", "")]
                                                           for b, n in zip(bs, names)])]
@@ -392,7 +397,7 @@ def repeat(fig, items, p):
     return Result(text="\n".join(lines), cards=cards, advice=advice, actions=actions,
                   export={"repeat": (["set", "run_plus", "run_minus", f"I+ ({u})", f"I- ({u})", f"I+ + I- ({u})"], rows),
                           "repeat_mean": (["set", "B in name (T)", "cooldown", "pairs", f"I+ ({u})", "err", f"I- ({u})", "err", f"I+ + I- ({u})", "err", "95% half width", "not zero"], mean)},
-                  pick=dict(ax=a1, axes=[a1, a2], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs), moved=lambda pid: ("fix", pid)) if pts else None,
+                  pick=dict(ax=a1, axes=[a1, a2], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs, off0), moved=lambda pid: ("fix", pid)) if pts else None,
                   hint="找錯的那一次：在上面兩張圖上下拖到對的位置、點一下 = 排除（Ctrl+Z 復原）")
 
 

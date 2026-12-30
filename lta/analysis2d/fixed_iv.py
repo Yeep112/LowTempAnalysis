@@ -201,11 +201,12 @@ def read(it, refs, p, fs):
         ref = refs.get(q["side"])
         if not q["out"] or ref is None or any(w["side"] == q["side"] for w in out) or len(q["x"]) < 12:
             continue
-        line = ref["d"] if np.isfinite(ref["d"]).any() else ref["v"]
+        by = ref.get("i0", 0.0)                                              # 描線扣掉了電流零點（v2.206.0）：IV 還是量的時候設定的，讀完一樣移
+        line, bands = (ref["d"] if np.isfinite(ref["d"]).any() else ref["v"]) - by, [(a - by, b - by) for a, b in ref["bands"]]
         y = q["y"] if lock else q["y"] * q["side"]
-        key = ("iv", _fingerprint(q["x"], y), lock, lo, hi, k, first, mid_on, tuple(ref["bands"]), ref["Rs"], float(np.nanmedian(line)) if np.isfinite(line).any() else 0.0)
-        d, v = _cached(key, lambda: one_row(q["x"], y, lock, line, ref["bands"], ref["Rs"], lo, hi, k, first, mid_on=mid_on), _FOUND, 300)
-        out.append(dict(side=q["side"], d=d, v=v, step=float(np.median(np.diff(q["x"])))))
+        key = ("iv", _fingerprint(q["x"], y), lock, lo, hi, k, first, mid_on, tuple(bands), ref["Rs"], float(np.nanmedian(line)) if np.isfinite(line).any() else 0.0)
+        d, v = _cached(key, lambda: one_row(q["x"], y, lock, line, bands, ref["Rs"], lo, hi, k, first, mid_on=mid_on), _FOUND, 300)
+        out.append(dict(side=q["side"], d=d + by, v=v + by, step=float(np.median(np.diff(q["x"])))))
     return out
 
 

@@ -19,7 +19,7 @@ from datetime import datetime
 
 import numpy as np
 
-from . import chanmap, relabel
+from . import chanmap, limits, relabel
 from .measurement import (base_unit, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
                           reshape_grid, symbol)
 
@@ -233,6 +233,7 @@ class Dataset:
     setpoints: list = field(default_factory=list)
     tables: dict = field(default_factory=dict)   # 量測值分開存的時候：量測值名稱 -> 它自己那幾列的資料
     raw_units: dict = field(default_factory=dict)  # v2.89.1：資料庫裡原本寫的單位（例如 nA；units 是換成 SI 之後的）
+    over: dict = field(default_factory=dict)       # v2.206.0：儀器寫「超出量程」（9.9e37）、已經當作沒有量到的點：量測值名稱 -> 幾點
 
     # ---- 常用欄位自動判斷 ----
     def current_name(self) -> str:
@@ -807,7 +808,13 @@ class QDB:
                 tables = {d: {c: arr[fin[d], i].copy() for i, c in enumerate(cols)} for d in dependents}
                 arr = arr[fin[dependents[0]]]
         data = {c: arr[:, i].copy() for i, c in enumerate(cols)}
-        raw_units = dict(units)
+        raw_units, over = dict(units), {}
+        for t in (data, *tables.values()):              # v2.206.0：儀器的「超出量程」代號不是電壓，整張圖的刻度會變成 10²⁶
+            for d in dependents:
+                if d in t:
+                    t[d], n = limits.unover(t[d])
+                    if n:
+                        over[d] = max(n, over.get(d, 0))
         for c in cols:                                  # v2.89.1：帶前綴的單位（nA、μV…）→ SI，數值一起換
             base, f = base_unit(units.get(c, "")) if not cfg else (units.get(c, ""), scale.get(c, 1.0))
             if f != 1.0:
@@ -818,7 +825,7 @@ class QDB:
                 units[c] = base
         return add_polar(Dataset(run_id=int(run_id), info=info, data=data, units=units,
                                  labels=labels, dependents=dependents, setpoints=setpoints, tables=tables,
-                                 raw_units=raw_units))
+                                 raw_units=raw_units, over=over))
 
     # ---- 依條件挑 run ----
     def select(self, kind=None, name_contains=None, contacts=None, T_range=None,

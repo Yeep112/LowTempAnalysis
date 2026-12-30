@@ -223,7 +223,7 @@ def _ohm(x):
     P("min_I", "忽略 |I| 小於（圖上電流的單位，例如 nA）", 0.0, tip="I≈0 附近雜訊大時可以排除"),
     P("prominence", "峰值至少是該條 dV/dI 中位數的幾倍", 3.0, tip="沒有明顯峰值的 Vg（沒有超導）就不畫"),
     P("thr_uV", "電壓門檻 |V − V(0)|（μV，方法 = 電壓門檻；0 = 自動）", 0.0),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}"),
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}", tip="這一頁拿微分找切換電流，會影響數字：不跟其他頁一起換"),
     P("edge_skip", "去掉每條掃描頭尾的點數", 2, tip="掃描端點常有很大的假 dV/dI"),
     P("negative", "也找負向 Ic−", True),
     P("average", "另外畫 (Ic+ + |Ic−|) / 2", False, hideable=True),
@@ -596,7 +596,7 @@ def resistance_multi(fig, items, p):
                   hint="另一個閘極的電壓：名稱裡有 BG=20V、TG=-3V 這種就自動讀；沒有的話在參數區下面的逐筆設定表填")
 
 
-@analysis("2D", "R vs Vg（電阻）", group=GROUP, icon="Ω", order=210, multi=True, item_defaults=_other_defaults,
+@analysis("2D", "R vs Vg（電阻）", group=GROUP, icon="Ω", order=210, multi=True, trim=True, item_defaults=_other_defaults,
           modes=("current_bias", "voltage_bias"), conditions=COND, family="resistance", params=[
     P("r0_pct", "R₀ 擬合範圍：|偏壓| ≤ 最大偏壓的 (%)", 5.0,
       tip="零偏壓附近的線性斜率（施加電流 → |I|；施加電壓 V_ds → |V|）"),

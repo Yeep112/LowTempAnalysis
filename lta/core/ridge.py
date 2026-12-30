@@ -27,14 +27,16 @@ def _wide_max(A, wide):
     return np.max([pad[:, k:k + A.shape[1]] for k in range(2 * wide + 1)], axis=0)
 
 
-def static_band(score, wide=None, high=2.0, share=0.6):
+def static_band(score, wide=None, high=2.0, share=0.6, seen=None):
     """哪些電流是「不隨磁場變」的亮線：大部分（share）的磁場在這個電流附近（左右 wide 格，預設是電流範圍的 1.5 %：
-    橫線自己也會飄一點）都有明顯的峰。回傳每一格 True / False（連同左右一格）。"""
+    橫線自己也會飄一點）都有明顯的峰。回傳每一格 True / False（連同左右一格）。
+    seen[磁場, 電流]：哪些格子算數（電壓平掉之後的不算）：只跟這些磁場比（至少要四分之一的磁場）。"""
     score = np.asarray(score, float)
     if score.shape[0] < 5:
         return np.zeros(score.shape[1], bool)
     wide = wide or max(2, int(np.ceil(0.015 * score.shape[1])))
-    hit = np.mean(_wide_max(score, wide) >= high, axis=0) >= share
+    hit = _wide_max(score, wide) >= high
+    hit = np.mean(hit, axis=0) >= share if seen is None else np.sum(hit & seen, axis=0) >= share * np.maximum(np.sum(seen, axis=0), 0.25 * len(seen))
     pad = np.pad(hit, 1)
     return pad[:-2] | pad[1:-1] | pad[2:]
 

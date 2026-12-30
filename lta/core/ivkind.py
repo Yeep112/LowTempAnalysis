@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import limits as LM
+
 KINDS = ("flat", "ohmic", "up", "down", "jump", "steps", "round", "dip")
 SC = {"jump": "yes", "steps": "yes", "round": "yes", "dip": "unsure", "flat": "no", "ohmic": "no", "up": "no", "down": "no"}
 NAME = {"flat": "只有雜訊", "ohmic": "一般電阻", "up": "電阻隨電流變大（像發熱）", "down": "電阻隨電流變小（像接觸、半導體）", "jump": "一下離開零電壓",
@@ -213,7 +215,7 @@ def verdict(it):
 def _auto(it):
     from ..analysis1d._common import pre_order
     try:
-        it = _raw(it)
+        it = LM.trimmed(_raw(it))                                 # 平掉的那一段微分是 0，會看成又回到超導（v2.206.0）
         if getattr(getattr(it, "info", None), "is_2d", None) or not hasattr(it, "curve"):
             m = it.map2d()
             X, Y, x_unit, z = np.asarray(m.fast.values, float), np.asarray(m.z.values, float), m.fast.unit, m.z
@@ -387,8 +389,11 @@ def gate(func, name, what, warm=False, needs_T=False):
         keep, no, unsure, seen = split(items, _warm(warm, p))
         if no and not keep:
             return LO.tell(_page(fig, items, seen, what), [(it.run_id, LO.NO_T) for it in cold])
-        res = func(fig, keep, p)
-        _tell(res, no, unsure, seen, what, _warm(warm, p))
+        far = out_of_reach(no, seen)
+        res = func(fig, keep, dict(p, _over=[(it.T, top) for it, top in far]) if far else p)
+        _tell(res, [w for w in no if not any(w[0] is it for it, _top in far)], unsure, seen, what, _warm(warm, p))
+        LM.tell(res, over_words(far), "最低溫的幾筆電流沒掃到 Ic（見下面的說明），真正最大的 Ic 比這個大" if any(it.T < min(k.T for k in keep if k.T is not None) for it, _t in far) else "", LM.PEAK)
+        LM.tell(res, LM.reach_words(keep, p), "有些磁場電流沒掃到 Ic（見下面的說明），真正的比掃到的大，這個數字不準")
         return LO.tell(res, [(it.run_id, LO.NO_T) for it in cold])
     run.lta_needs_sc = what
     return run
@@ -406,6 +411,20 @@ def _wrong(ids):
         from ..gui import side_ui
         side_ui.popup(app, ids)
     return go
+
+
+def out_of_reach(no, seen):
+    """整筆都沒有電壓的裡面，哪幾筆是「還在超導，電流沒掃到 Ic」：選的裡面有更高溫、看得到轉變的（v2.206.0）→ [(it, 掃到多少 A)…]。"""
+    hot = [it.T for it, v in seen if v and v["sc"] == "yes" and getattr(it, "T", None) is not None]
+    return [(it, v["top"]) for it, v in no if v["kind"] == "flat" and not v.get("fixed") and getattr(it, "T", None) is not None and hot and it.T < max(hot) - 1e-9]
+
+
+def over_words(far):
+    from ..analysis2d._common import fmt_current
+    if not far:
+        return []
+    tops = sorted({fmt_current(t) for _it, t in far})
+    return ["⚠ " + "、".join(f"run {it.run_id}（{it.T:g} K）" for it, _t in far[:6]) + (f" …共 {len(far)} 筆" if len(far) > 6 else "") + f"：電流掃到 {' ~ '.join(tops[:2])} 都沒有電壓，更高溫的看得到轉變 → 還在超導，Ic 比掃到的電流大。沒有給數字：電流掃大一點再量"]
 
 
 def _tell(res, no, unsure, seen, what, warm=False):

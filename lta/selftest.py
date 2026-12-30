@@ -6796,7 +6796,7 @@ def check_transitions_v2177():
     g = IT.gather(its, dict(defaults_for(fit, its), ic_source=IT.SOURCES[1], **old))
     assert abs(g["Ic"]["outer"][0] - 1.792) < 1e-9 and "二次微分" in g["source"]
     _f, r, d = go(iv, its, zero_from="inner: 2.6")              # 新的找法、同一組資料
-    assert d["names"] == ["outer -", "inner -", "center -", "center +", "inner +", "outer +"] and dict(r.cards)["Ic outer @ 1.6 K"].startswith("1.79"), (d["names"], r.cards)
+    assert d["names"] == ["outer -", "inner -", "center -", "center +", "inner +", "outer +"] and dict(r.cards)["Ic outer @ 1.6 K（I⁺ + |I⁻|）"].startswith("1.79"), (d["names"], r.cards)
     # 4. 舊的設定：調過參數的、結果檔 → 以前的找法；沒動過的 → 新的
     S_ = iv.store_key
     assert "d2_how" not in migrate_store(S_, {}) and "d2_how" not in migrate_store(S_, {"d2_offset": "1"})
@@ -6829,7 +6829,7 @@ def check_transitions_v2177():
     # 7. 只掃正電流、沒有溫度、只選一筆、電壓只有 μV
     pos = [It(it.run_id, it.T, it.I[it.I >= 0], it.y[it.I >= 0]) for it in zoo["弱連接"][2]]
     _f, r, _d = go(iv, pos)
-    assert dict(r.cards) == {"Ic outer @ 1.6 K": "8 μA"} and "只掃了正電流" in r.text, (r.cards, r.text)
+    assert dict(r.cards) == {"Ic outer @ 1.6 K（I > 0）": "8 μA"} and "只掃了正電流" in r.text, (r.cards, r.text)
     _f, r, _d = go(tr, pos)                                    # 「轉折點追蹤」以前只掃正電流就出錯（edge 放不進去）
     assert "自動找到 1 條" in r.text, r.text
     _f, r, d = go(iv, [It(it.run_id, None, it.I, it.y * 1e-3) for it in zoo["弱連接"][2]])
@@ -9420,6 +9420,54 @@ def _gui_two_ic_v2205(app, a, b, warm, warmer, ready, pump, rest):
     pump(ready, "不配了")
 
 
+def _gui_i0_v2206(app, off, two, lines, ready, pump, rest):
+    """v2.206.0 的視窗流程：電流零點一鍵扣掉、描線和 JDE 一起、一鍵照原本的；固定磁場的 Ic 對溫度從「＋ 加畫」打開；微分的設定換一頁跟著換。"""
+    from .analysis2d import diode as D, ic_trace as T
+    get = lambda k: app._params(per_item=False).get(k)                           # noqa: E731
+
+    def go(name, what="換頁"):
+        app.features.select(name)
+        pump(lambda: ready() and app.current.get(app.category) is not None and app.current[app.category].name == name, what)
+
+    def press(text):
+        next(f for t, f in app.result.actions if text in t)(app)
+        rest(0.05)
+        pump(ready, text)
+    app.select_run_ids(off)
+    go(D.NAME, "JDE")
+    pump(lambda: ready() and sorted(app._plotted_ids()) == sorted(off), "選到兩張")
+    assert "電流零點大約偏" in app.result.text.split("\n")[0] and "I⁺ + I⁻ 最大" in app.result.doubt, app.result.text[:400]
+    press("扣掉電流零點")
+    v = _num(get("tr_i0"))
+    assert abs(v - 15) < 5 and abs(_num(dict(app.result.cards)["I⁺ + I⁻ 最大"]) + 236) < 14 and "I⁺ + I⁻ 最大" not in app.result.doubt, (get("tr_i0"), app.result.cards, app.result.doubt)
+    go(T.NAME, "描線")
+    assert _num(get("tr_i0")) == v and abs(_num(dict(app.result.cards)["差最多"]) + 236) < 14, (get("tr_i0"), app.result.cards)
+    press("不扣電流零點")
+    assert not get("tr_i0") and any("扣掉電流零點" in t for t, _f in app.result.actions), (get("tr_i0"), [t for t, _f in app.result.actions])
+    app.select_run_ids(two)
+    pump(lambda: ready() and sorted(app._plotted_ids()) == sorted(two), "三個溫度")
+    items = {t: cmd for t, _tip, _on, cmd in app._aux_items}
+    name = next(t for t in items if "固定一個磁場的 Ic 對溫度" in t)
+    items[name]()
+    pump(lambda: ready() and "Ic_at_field" in app.result.export, "固定磁場的 Ic 對溫度")
+    assert "固定 " in app.result.text and any("固定 " in t for ax in app.fig.axes for t in (ax.get_title(), ax.get_title(loc="left"))), app.result.text[-500:]
+    app.set_params({"tr_cutT": False})
+    pump(lambda: ready() and "Ic_at_field" not in app.result.export, "關掉")
+    app.select_run_ids(lines[:1])
+    first, second = "微分 dV/dI · dI/dV", "曲線 + 微分 上下對照"
+    go(first, "微分")
+    app.set_params({"method": next(c for q in app.current[app.category].params if q.key == "method" for c in q.choices if "Savitzky" in str(c)), "window": 21})
+    pump(ready, "平滑微分")
+    go(second, "上下對照")
+    assert "Savitzky" in str(get("method")) and int(get("window")) == 21, (get("method"), get("window"))
+    app.set_params({"method": next(q.default for q in app.current[app.category].params if q.key == "method"), "window": 11})
+    pump(ready, "改回來")
+    go(first, "微分")
+    assert "Savitzky" not in str(get("method")) and int(get("window")) == 11
+    app.select_run_ids(two[:1])                                                  # 回到 2D：後面接著做的是色圖
+    go(T.NAME, "描線")
+
+
 def _gui_enter_v2204(app, pick_runs, ready, pump, rest, name):
     """修 noise：點跳點、按 Enter 就拿掉，不畫紅 ×，數字跟著重算；Ctrl+Z 復原；原始資料模式也一樣；再框一次可以放回（v2.204.0，使用者 2026-12-30 的影片）。"""
     from .gui.interact import PickTool
@@ -10142,6 +10190,433 @@ def check_same_story_v2205():
     assert np.mean(np.array(far) > 0.3) <= 0.3 and np.median(near) < 0.03, (far, near)
     return (f"中心 −0.30 mT 兩頁一樣、單獨一張不給；ΔB 偏 {100 * mean[4]:+.1f} %（4 個週期）、兩倍 ± 蓋住 {np.mean(cover):.0%}；"
             f"Tc 只量到 0.4～0.7 倍時差三成以上 {np.mean(np.array(far) > 0.3):.0%}")
+
+
+# ---------------------------------------------------------------- v2.206.0（使用者 2026-12-30「1-13」）
+def _num(text):
+    """結果卡的字 → 第一個數字（「−236 μA」「> 284 μA」「(1.2 ± 0.3)×10¹¹」）；沒有 → None。"""
+    got = re.search(r"[−+-]?\d+(?:\.\d+)?", str(text))
+    return float(got.group().replace("−", "-")) if got else None
+
+
+def _pair_maps(change=None, **kw):
+    """編的一對（run 11 = I⁺、run 12 = I⁻；真的 I⁺ + I⁻ 最大 −236 μA、中心 −0.3 mT）。change(哪一邊, B, I, V) → 改過的三個陣列。"""
+    from .core import measurement as M
+    out = []
+    for run, side in ((11, 1), (12, -1)):
+        it = _IcMap(run, side, B0=-0.3, nb=61, n=201, **kw)
+        if change is not None:
+            m = it._m
+            got = change(side, *(np.array(a.values, float) for a in (m.slow, m.fast, m.z)))
+            it._m = M.Map2D(*(M.Axis(a.name, a.unit, v) for a, v in zip((m.slow, m.fast, m.z), got)), m.mode)
+        out.append(it)
+    return out
+
+
+def _warm_maps(label=None, Ts=(1.2, 1.6, 2.4, 3.2, 4.0)):
+    """編的五個溫度、每個溫度正負兩張（run 20～29；Ic 照 1、0.95、0.8、0.6、0.35 倍）。label：{run: 標成幾 K}。"""
+    from .core import measurement as M
+    out = []
+    for j, (T, k) in enumerate(zip(Ts, (1.0, 0.95, 0.8, 0.6, 0.35))):
+        for side in (1, -1):
+            run = 20 + 2 * j + (side < 0)
+            it = _IcMap(run, side, B0=-0.3, nb=61, n=201, T_K=(label or {}).get(run, T))
+            m = it._m
+            it._m = M.Map2D(m.slow, M.Axis(m.fast.name, m.fast.unit, m.fast.values * k), M.Axis(m.z.name, m.z.unit, m.z.values * k), m.mode)
+            out.append(it)
+    return out
+
+
+def _warm_ivs(label=None, top=None, Ts=(1.2, 1.8, 2.6, 3.4, 4.2), Ics=(60, 57, 47, 34, 18), R=80.0, noise=6e-7, seed=3):
+    """編的五個溫度的 I–V（run 1～5；接面 R = 80 Ω）。label：{run: 標成幾 K}；top：{run: 電流只掃到幾 μA}。"""
+    rng, out = np.random.default_rng(seed), []
+    for k, (T, ic) in enumerate(zip(Ts, Ics)):
+        x = np.linspace(-1e-4, 1e-4, 401)
+        x = x[np.abs(x) <= (top or {}).get(k + 1, 100) * 1.0001e-6]
+        out.append(_Run(k + 1, (label or {}).get(k + 1, T), x, np.sign(x) * R * np.sqrt(np.maximum(x ** 2 - (ic * 1e-6) ** 2, 0)) + rng.normal(0, noise, x.size)))
+    return out
+
+
+def check_not_reached_v2206():
+    """v2.206.0（第 1、13 項）：電流沒掃到 Ic、電壓平掉（量程滿了）、儀器寫「超出量程」、一張還在量——以前照樣給數字、沒有提醒
+    （真的 I⁺ + I⁻ 最大 −236 μA，只掃到 260 μA 時寫 +60、平掉時寫 +132、一張量到一半寫 +232）。沒有問題的，一個字都不能多。"""
+    from .core import limits as LM
+    odd = ("沒掃到", "不再增加", "超出量程", "範圍不一樣")
+    pages = (("描出隨磁場變的 Ic", "差最多"), ("二極體效應 JDE", "I⁺ + I⁻ 最大"), ("正負對折 2D", "差最多"))
+    for page, key in pages:
+        r = _run_page(page, _pair_maps())
+        assert abs(_num(dict(r.cards)[key]) + 236) < 6 and not r.doubt and not any(w in r.text for w in odd), (page, r.cards, r.doubt, r.text[:300])
+        for level in (6e-4, 1.5e-4):                                        # 平掉：那幾點拿掉，答案要一樣
+            r = _run_page(page, _pair_maps(lambda s, B, I, V, level=level: (B, I, np.clip(V, -level, level))))
+            assert "不再增加" in r.text and abs(_num(dict(r.cards)[key]) + 236) < 8, (page, level, r.cards, r.text[:200])
+        r = _run_page(page, _pair_maps(lambda s, B, I, V: [a[:, :66] for a in (B, I, V)]))
+        c = dict(r.cards)
+        assert "電流沒掃到 Ic 的磁場：run 11（I⁺，掃到 260 μA）" in r.text and (key not in c or key in r.doubt), (page, c, r.doubt, r.text[:200])
+        r = _run_page(page, _pair_maps(lambda s, B, I, V: [a[:30] for a in (B, I, V)] if s < 0 else (B, I, V)))
+        assert "磁場範圍不一樣" in r.text.split("\n")[0] and key in r.doubt, (page, r.cards, r.doubt, r.text[:200])
+    # 1D：最低溫兩筆只掃到 55 μA（真的 60、57）→ 寫出來、畫「比這個大」的箭頭；兩邊相加的寫清楚
+    for page, name in (("IV 轉折點", "Ic outer @ 1.2 K（I⁺ + |I⁻|）"), ("Ic vs T 擬合", "Ic 最大（outer，I⁺ + |I⁻|）")):
+        r = _run_page(page, _warm_ivs())
+        c = dict(r.cards)[name]
+        assert abs(_num(c) * (1000 if "mA" in c else 1) - 120) < 2 and "沒掃到" not in r.text and any("I⁺ + |I⁻|" in a.get_ylabel() for a in r.fig_.axes), (page, r.cards)
+        r = _run_page(page, _warm_ivs(top={1: 55, 2: 55}))
+        assert "沒掃到" in r.text or "還沒有電壓" in r.text or "都沒有電壓" in r.text, (page, r.text[:300])
+        assert any(str(ln.get_label()).startswith("Ic > this") and len(ln.get_xdata()) == 2 for a in r.fig_.axes for ln in a.lines), (page, "缺「比這個大」的箭頭")
+        assert not any(k.endswith("@ 1.2 K（I⁺ + |I⁻|）") for k, _v in r.cards), r.cards
+    # 純數值：沒有平掉的不能說平掉
+    rng, g = np.random.default_rng(1), np.linspace(0, 1e-4, 301)
+    a = np.abs(g)
+    for name, f in (("RSJ", lambda ic: 80 * np.sqrt(np.maximum(a ** 2 - ic ** 2, 0))), ("電阻", lambda ic: 80 * a), ("發熱", lambda ic: np.where(a > ic, 80 * a * (1 + 3e7 * a ** 2), 0)), ("過剩電流", lambda ic: np.where(a > ic, 80 * a - 1e-3, 0)),
+                    ("慢慢彎", lambda ic: 80 * a ** 1.5 * 100), ("電阻變小", lambda ic: 80 * a / (1 + 0.8 * a / 1e-4))):
+        for _k in range(12):
+            V = f(rng.uniform(1e-5, 8e-5)) + rng.normal(0, 10 ** rng.uniform(-7, -5.3), g.size)
+            assert LM.cut_at(g, V[None, :])[0] is None, name
+    cut, level = LM.cut_at(g, np.minimum(80 * np.sqrt(np.maximum(a ** 2 - 9e-10, 0)), 5e-3)[None, :] + rng.normal(0, 1e-6, (1, g.size)))
+    at = float(g[cut[0] - 1])
+    assert abs(level / 5e-3 - 1) < 0.01 and abs(at - np.hypot(5e-3 / 80, 3e-5)) < 2.1 * (g[1] - g[0]), (level, at)
+    from types import SimpleNamespace
+    from .core import rangecache as RC
+    c, info = {}, SimpleNamespace(guid="g", run_id=9, n_points=5)               # 以前開過的資料庫：記的是舊的體檢，要重看一次才有新的提醒
+    RC.put_extra(c, info, 0.3, ["△"])
+    assert RC.get_extra(c, info) == {"tau": 0.3, "data": ["△"], "empty": False}
+    c["extra"] = {RC._key(info): {"t": 0.3, "h": ["以前的"]}}
+    assert RC.get_extra(c, info) is None
+    c["extra"] = {RC._key(info): {"e": 1}}
+    assert RC.get_extra(c, info)["empty"], "一個點都沒有的不用重看"
+    b, n = LM.unover([1.0, 9.9e37, -9.91e37, np.nan, 2.0])
+    assert n == 2 and np.isnan(b[1:4]).all() and b[0] == 1 and b[4] == 2 and LM.unover([1.0, 2.0])[1] == 0
+    # 10 種樣品：沒有一種被說成平掉、沒掃到（「接觸斷了」整筆都是雜訊，不是沒掃到）
+    for name, (_sc, _ic, one, two) in _sample_zoo().items():
+        for it in [*one, two]:
+            assert not isinstance(LM.trimmed(it), LM.Trimmed), name
+        assert name == "接觸斷了" or not LM.missed(two), (name, [q["on"].sum() for q in LM.missed(two)])      # 整張都是雜訊的：另外說「沒有接好，或 Ic 比掃到的大」
+    return "−236 μA：平掉也算得出來、沒掃到和量到一半會標 ⚠；沒問題的 3 頁 + 10 種樣品 + 72 條曲線一個都沒有誤報"
+
+
+def _junction_pair(kind, off, rng, top=8e-4, n=201, nb=61, sig=2e-6, v0=8e-6, jde=True, R=1.4):
+    """編的正、負兩張（翻成正的 V[磁場, 電流]）：每個磁場的 Ic 不一樣、正常態五種樣子；電流多了 off（A）→ (g, Va, Vb, Ia, Ib)，Ia、Ib = 設定的電流讀到的 Ic。"""
+    g, B = np.linspace(0, top, n), np.linspace(-5, 5, nb)
+    ic, out = lambda b: 3e-4 * (0.35 + 0.65 * np.exp(-((b - (0.8 if jde else 0)) / 2.2) ** 2)), []
+    P_, N_ = ic(B), ic(-B)
+    for s, c in ((1, P_), (-1, N_)):
+        i = s * g[None, :] + off
+        a, c = np.abs(i), c[:, None]
+        v = {"RSJ": lambda: R * np.sqrt(np.maximum(a ** 2 - c ** 2, 0)), "一下跳": lambda: np.where(a > c, R * a, 0), "過剩電流": lambda: np.where(a > c, R * (a - 1.2e-4), 0),
+             "發熱": lambda: np.where(a > c, R * a * (1 + 0.6 * (a / 8e-4) ** 2), 0)}[kind]()
+        out.append(s * (np.sign(i) * v + rng.normal(0, sig, (nb, n)) + rng.normal(0, v0, (nb, 1))))
+    return g, out[0], out[1], P_ - off, N_ + off
+
+
+def check_izero_v2206():
+    """v2.206.0（第 2 項）：電流零點偏掉（樣品真的電流比設定的多 δ）→ I⁺ + I⁻ 每個磁場都多 2δ，看起來像零磁場也有二極體效應。
+    從正常態那一段估 δ：編的四種接面，± 蓋得住真值、真的是 0 的不能說有；扣掉之後答案要對；1D 兩頁一起。"""
+    from .core import izero as IZ, measurement as M, ridge as RD
+    rng, z, lie = np.random.default_rng(5), [], 0
+    for kind in ("RSJ", "一下跳", "過剩電流", "發熱"):
+        for off in (0.0, 3e-6, -1.2e-5):
+            for _k in range(5):
+                g, Va, Vb, Ia, Ib = _junction_pair(kind, off, rng, jde=bool(_k % 2))
+                q = IZ.estimate(g, Va, Vb, Ia, Ib, [], 0.5 * (RD.base_slope(g, Va, RD.noise_of(Va)) + RD.base_slope(g, Vb, RD.noise_of(Vb))))
+                assert q is not None, (kind, off)
+                z.append((q["off"] - off) / q["err"])
+                lie += bool(q["sure"]) and off == 0
+    assert lie == 0 and np.mean(np.abs(z) < 2) > 0.88 and np.max(np.abs(z)) < 4.5, (lie, np.round(z, 1))
+    moved = lambda off: _pair_maps(lambda s, B, I, V: (B, I - off, V))      # noqa: E731
+    for page, key in (("描出隨磁場變的 Ic", "差最多"), ("二極體效應 JDE", "I⁺ + I⁻ 最大")):
+        r = _run_page(page, moved(1.5e-5))
+        fix = [t for t, _f in r.actions if "扣掉電流零點" in t]
+        assert "電流零點大約偏" in r.text.split("\n")[0] and key in r.doubt and len(fix) == 1 and abs(_num(fix[0]) - 15) < 4, (page, r.doubt, r.text[:200], fix)
+        r = _run_page(page, moved(1.5e-5), tr_i0="15uA")
+        assert abs(_num(dict(r.cards)[key]) + 236) < 6 and key not in r.doubt, (page, r.cards, r.doubt)
+        r = _run_page(page, moved(0.0), tr_i0="15uA")                       # 填的值換了別的 run 還在：對不上的標 ⚠；自己看不出來的也要寫在最上面
+        assert "和填的對不上" in r.text.split("\n")[0] and key in r.doubt, (page, r.doubt, r.text[:200])
+        r = _run_page(page, _pair_maps(lambda s, B, I, V: (B[:, :86], I[:, :86], V[:, :86])), tr_i0="15uA")
+        assert "自己看不出對不對" in r.text.split("\n")[0], (page, r.text[:200])
+        r = _run_page(page, moved(0.0))
+        assert "⚠ 電流零點" not in r.text and not any("扣掉電流零點" in t for t, _f in r.actions) and "電流零點" in r.text, (page, r.text[:300])
+    # 1D：一次一條（正負對折）、重複量很多次
+    iv = lambda run, side, off, ic=4e-5: (lambda x, i: _Run(run, 1.6, x, np.where(np.abs(i) > ic, np.sign(i) * 80 * np.sqrt(np.maximum(i ** 2 - ic ** 2, 0)), 0) + rng.normal(0, 1e-6, x.size), name="By_0mT, I+_1, V+_2, V-_3, I-_4"))(*(lambda x: (x, x + off))(np.linspace(0, 1e-4, 201) * side))      # noqa: E731
+    for page, its in (("正負對折比較", lambda off: [iv(1, 1, off), iv(2, -1, off)]), ("重複量", lambda off: [iv(10 + k, 1 if k % 2 == 0 else -1, off, 4e-5 + rng.normal(0, 1e-6)) for k in range(16)])):
+        r = _run_page(page, its(3e-6))                                       # 固定磁場的 IV 分不出是零點還是樣品：只說「全部是它的話要偏多少」
+        assert "零點要偏 +" in r.text and abs(_num(r.text.split("零點要偏 ")[1]) - 3) < 0.6 and "分不出來" in r.text, (page, r.text[:500])
+        r = _run_page(page, its(3e-6), tr_i0="3uA")
+        assert "已扣掉電流零點 +3 μA" in r.text.split("\n")[0] and "自己看不出對不對" in r.text and all(abs(_num(v)) < 1.2 for k, v in r.cards if k.startswith("Ic⁺ −") or "差" in k), (page, r.cards, r.text[:300])
+    it = moved(0.0)[0]
+    assert isinstance(it.map2d(), M.Map2D) and np.allclose(IZ.move(np.arange(5.0), np.arange(5.0)[None, :], 0.0), np.arange(5.0))
+    return f"60 對：差在兩倍 ± 以內 {np.mean(np.abs(z) < 2):.0%}、真的是 0 的誤報 {lie}；偏 15 μA 的扣掉後 −236 ± 6 μA"
+
+
+def check_order_t_v2206():
+    """v2.206.0（第 4 項）：溫度標錯自己抓（只看選到的這幾筆的 Ic，不讀冷凍機 log）：標對的不能誤報、標錯的要說對是哪一筆、大約幾 K；六頁都看得到。"""
+    from .core import order_t as OT
+    rng = np.random.default_rng(1)
+    gap = lambda T: np.tanh(1.74 * np.sqrt(np.maximum(6.0 / T - 1, 0))) * np.tanh(1.764 * np.tanh(1.74 * np.sqrt(np.maximum(6.0 / T - 1, 0))) * 6.0 / (2 * T))      # noqa: E731
+
+    def rows(Ts, scatter, two, ratio):
+        return [(2 * k + (s < 0), float(T), 300 * gap(T) * (ratio if s < 0 else 1) * (1 + scatter * rng.normal()), 1.5, s) for k, T in enumerate(Ts) for s in ((1, -1) if two else (1,))]
+    pick = lambda lo: np.sort(rng.uniform(1.2, 5.8, int(rng.integers(lo, 9)))).round(2)      # noqa: E731
+    lie = sum(bool(OT.odd(rows(pick(3), 0.012, rng.random() < 0.6, rng.choice([1.0, 0.85])))) for _k in range(400))
+    n = hit = wrong = 0
+    near = []
+    for _k in range(400):
+        Ts = pick(4)
+        r = rows(Ts, 0.01, True, 1.0)
+        k = int(rng.integers(len(r)))
+        T, new = r[k][1], float(rng.choice([t for t in Ts if t != r[k][1]]))
+        if abs(300 * gap(new) - r[k][2]) < 0.12 * max(r[k][2], 300 * gap(new)):      # 標錯也差不到一成二的不說
+            continue
+        n += 1
+        r[k] = (r[k][0], new, *r[k][2:])
+        got = OT.odd(r)
+        ok = any(r[k][0] in (q["id"], *[w["id"] for w in q["tie"]]) for q in got)
+        hit, wrong = hit + ok, wrong + (bool(got) and not ok)
+        near += [abs(q["at"][2] - T) / T for q in got if q["id"] == r[k][0] and q["at"][2]]
+    assert lie == 0 and hit > 0.9 * n and wrong == 0 and np.percentile(near, 90) < 0.08, (lie, n, hit, wrong, np.percentile(near, 90))
+    assert not OT.odd([(1, 1.2, 60.0, 0.5, 1), (1, 1.2, 40.0, 0.5, -1), (2, 1.8, 57.0, 0.5, 1), (3, 2.6, 47.0, 0.5, 1)]), "同一筆的正、負兩邊是同一個溫度，不能說溫度標錯"
+    for page in ("描出隨磁場變的 Ic", "二極體效應 JDE", "多筆 Ic(B)"):
+        assert "溫度可能標錯" not in _run_page(page, _warm_maps()).text, page
+        t = _run_page(page, _warm_maps({24: 1.2})).text
+        assert "溫度可能標錯：run 24（標 1.2 K）" in t and abs(_num(t.split("它比較像大約 ")[1]) / 2.4 - 1) < 0.08, (page, t[:300])
+    for page in ("IV 轉折點", "Ic vs T 擬合", "轉折點追蹤"):
+        assert "溫度可能標錯" not in _run_page(page, _warm_ivs()).text, page
+        for run, lab in ((3, 1.2), (5, 1.8), (2, 3.8)):
+            r = _run_page(page, _warm_ivs({run: lab}))
+            assert f"溫度可能標錯：run {run}（標 {lab:g} K）" in r.text, (page, run, r.text[:300])
+            assert page != "Ic vs T 擬合" or any(k.startswith("Tc") for k in r.doubt), r.doubt
+    return f"標對的 400 組誤報 {lie}；標錯 {n} 組抓到 {hit}、說錯人 {wrong}，說的溫度九成差 {np.percentile(near, 90):.0%} 以內；六頁都有"
+
+
+def check_excess_v2206():
+    """v2.206.0（第 5、6 項）：過剩電流頁的 R_N（80 Ω 只掃到 3 倍 Ic 時寫 96.5、過剩電流 0 寫成 23 μA）、直線擬合不怕跳點（2 % 的跳點，20 Ω 寫成 14.6）；
+    只掃一邊的 Ic 不再變成一半。真的沒有過剩電流、分不出來的要說看不出來。"""
+    from .analysis1d import excess as EX
+    from .core import linefit as LF
+    rng = np.random.default_rng(0)
+
+    def go(R, ic, ix, k, top, noise, hop=0.0):
+        i = np.linspace(-top * ic, top * ic, 401)
+        v = np.where(np.abs(i) > ic, R * (np.sqrt(np.maximum(i ** 2 - k * ic ** 2, 0)) - ix), 0) * np.sign(i) + rng.normal(0, noise, i.size)
+        v = v + np.where(rng.random(i.size) < hop, rng.choice([-1, 1], i.size) * 0.4 * np.abs(v).max(), 0)
+        on = LF.calm(i, v)
+        return LF.high_bias([(np.abs(i[m & on]), np.abs(v[m & on])) for m in (i > 1.15 * ic, i < -1.15 * ic)], ic)
+    worst = 0.0
+    for ix, k in ((0.0, 1), (0.0, 0), (1e-5, 1), (1e-5, 0), (4e-6, 0.6)):
+        for top in (2, 3, 5, 10):
+            for noise in (1e-6, 1e-5):
+                q = [go(80.0, 4e-5, ix, k, top, noise) for _k in range(3)]
+                worst = max(worst, max(abs(w["R"] / 80 - 1) - 3 * w["dR"] / 80 for w in q))
+                assert np.mean([abs(w["Ix"] - ix) <= 3 * w["dIx"] + 1e-9 for w in q]) >= 0.6, (ix, k, top, noise, [(w["Ix"], w["dIx"]) for w in q])
+    assert worst < 0.01, worst
+    q = [go(20.0, 2e-5, 4e-6, 0, 5, 1e-6, hop=0.02) for _k in range(12)]
+    assert max(abs(w["R"] / 20 - 1) for w in q) < 0.01 and max(abs(w["Ix"] / 4e-6 - 1) for w in q) < 0.1, [(w["R"], w["Ix"]) for w in q]
+    for _k in range(300):                                                    # 沒有跳點：一點都不能拿掉（直線、彎的、量化的）
+        n = int(rng.integers(10, 400))
+        x = np.sort(rng.uniform(-1, 1, n))
+        assert LF.calm(x, (3 * x, x ** 2, np.where(x > 0.6, 8 * (x - 0.6), 0), np.round(x * 20) / 20)[_k % 4] + rng.normal(0, 1e-3, n)).all(), _k
+    I = np.linspace(-1e-4, 1e-4, 401)
+    V = np.sign(I) * 20 * np.sqrt(np.maximum(I ** 2 - 3.97e-5 ** 2, 0)) + rng.normal(0, 1e-6, I.size)
+    for a, b in ((0, 401), (200, 401), (0, 201)):                            # 只掃一邊：Ic 一樣、R_N 一樣（以前 Ic 剩一半）
+        r = _run_page(EX.NAME, [_Run(1, 0.4, I[a:b], V[a:b])])
+        c = dict(r.cards)
+        assert abs(_num(c["R_N"]) - 20) < 0.3 and abs(_num(c["I_cR_N"]) - 794) < 25 and str(c["I_exc"]).startswith("看不出來"), (a, b, r.cards)
+    hop = np.random.default_rng(9).random(I.size) < 0.02
+    r = _run_page("電阻 R（直線擬合）", [_Run(1, 1.6, I, 20 * I + rng.normal(0, 1e-6, I.size) + np.where(hop, 8e-4, 0))])
+    assert abs(_num(dict(r.cards)["R"]) - 20) < 0.1 and "跳" in r.text, (r.cards, r.text[:200])
+    return f"R_N 掃到 2～10 倍都對（超出 3 倍 ± 的最多 {100 * worst:.1f} %）；2 % 跳點差不到 1 %；沒有跳點的 300 條一點都沒有拿掉"
+
+
+def check_at_field_v2206():
+    """v2.206.0（第 7 項）：固定一個磁場，第一個、第二個 Ic 對溫度各一條（編的五個溫度，每個溫度的兩種 Ic 都知道）。"""
+    from .analysis2d import ic_trace as T
+    warm, its, true = ((0.4, 1.0, 1.0), (1.2, 0.9, 0.98), (2.0, 0.72, 0.93), (2.8, 0.45, 0.85), (3.6, 0.2, 0.74)), [], {}
+    for j, (Tk, a, b) in enumerate(warm):
+        for side in (1, -1):
+            rng = np.random.default_rng(100 + 2 * j + (side < 0))
+            B, g = np.linspace(-20, 20, 81), np.linspace(0, 90, 301)
+            left = B < 3
+            second, first = (60 + 0.05 * (B - 3)) * b, np.where(left, (24 + 26 * (B + 20) / 23) * a, (62 + 11 * np.exp(-((B - 9) / 4) ** 2)) * b)
+            first = np.where(left & (first > second - 3), second, first)
+            V = np.zeros((81, 301))
+            for k in range(81):
+                top = second[k] if left[k] else first[k]
+                V[k] = np.where(g > top, 1800 + 13 * (g - top), 0) + rng.normal(0, 0.8, 301) + rng.normal(0, 2) + (np.where(g > first[k], 4.5 + 0.05 * (g - first[k]), 0) if left[k] and first[k] < second[k] else 0)
+            if side > 0:
+                true[Tk] = (np.interp(-10, B, first), np.interp(-10, B, second))
+            else:
+                B, V = -B[::-1], V[::-1]
+            it = _Run(100 + 2 * j + (side < 0), Tk, m=_grid(B * 1e-3, side * g * 1e-6, side * V * 1e-6, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage", "V"), "current_bias"),
+                      name=f"IV vs By_I+_1, V+_2, V-_3, I-_4, T_{Tk}K, I_0_I{'+' if side > 0 else '-'}", cond="field")
+            it.info.mode_short, it.info.is_2d = "B⊥×I→V", True
+            it.info.ranges = {"y_field": (-0.02, 0.02, [-0.02, 0.02]), "appl_current": (min(0, side * 9e-5), max(0, side * 9e-5), [0, side * 9e-5])}
+            its.append(it)
+    r = _run_page(T.NAME, its, size=(10, 13), tr_cutT=True, tr_cutB="-10")
+    head, rows = r.export["Ic_at_field"]
+    a, b = head.index("Ic+ first (uA)"), head.index("Ic+ second (uA)")
+    off = [abs(row[k] - true[row[0]][i]) for row in rows for i, k in ((0, a), (1, b)) if row[k] != ""]
+    assert len(rows) == 5 and len(off) >= 9 and max(off) < 1.5, (off, rows)
+    assert any("固定 " in ax.get_title() or "固定 " in ax.get_title(loc="left") or "固定 " in t.get_text() for ax in r.fig_.axes for t in [*ax.texts, ax.title]) and "固定 " in r.text, r.text[-600:]
+    assert "Ic_at_field" not in _run_page(T.NAME, its, size=(10, 13)).export, "沒有打勾不能多一張"
+    r = _run_page(T.NAME, _warm_maps(), size=(10, 13), tr_cutT=True)         # 只有一種 Ic：不能多出一條
+    head, rows = r.export["Ic_at_field"]
+    assert len(rows) == 5 and all(row[head.index(f"{q} two kinds")] == "" and row[head.index(f"{q} first (uA)")] == row[head.index(f"{q} second (uA)")] for row in rows for q in ("Ic+", "|Ic-|")), rows
+    assert not any("第一個" in str(ln.get_label()) for ax in r.fig_.axes for ln in ax.lines), "只有一種 Ic 的不寫第一個、第二個"
+    return f"五個溫度 × 兩種 Ic 最多差 {max(off):.2f} μA（一格 0.3）"
+
+
+def check_small_iv_v2206():
+    """v2.206.0（第 8 項）：1D 也看得到主要那一跳之前很小的台階：好幾個溫度、正負兩邊都在差不多的地方才算（4.5 μV、雜訊 0.9 μV）。沒有台階的、位置不隨溫度動的（電流源換檔）一條都不能多。"""
+    from .analysis1d import step_transitions as ST
+    from .core.registry import defaults_for, load_analyses
+    p0 = defaults_for(next(a for a in load_analyses()["1D"] if a.name.startswith("轉折點追蹤")))
+    f = lambda T, Tc: np.tanh(1.74 * np.sqrt(max(Tc / T - 1, 0)))             # noqa: E731
+
+    def series(seed, h=4.5, sides=(1, -1), fixed=False, Ts=(0.4, 0.9, 1.4, 1.9, 2.4, 2.9, 3.4, 3.9)):
+        rng, out, true = np.random.default_rng(seed), [], {}
+        for k, T in enumerate(Ts):
+            x = np.linspace(-90 if -1 in sides else 0, 90, 601)
+            i1, i2, g = 40.0 if fixed else 40 * f(T, 5.0), 62 * f(T, 5.0 if fixed else 8.0), np.abs(x)
+            v = np.where(g > i2, 1800 + 13 * (g - i2), 0.0) + (np.where(g > i1, h + h / 90 * (g - i1), 0) if h and i1 < i2 else 0)
+            out.append(_Run(seed * 100 + k, T, x * 1e-6, (np.sign(x) * v + rng.normal(0, 0.9, x.size) + rng.normal(0, 2)) * 1e-6))
+            true[seed * 100 + k] = i1
+        return out, true
+    seen = want = 0
+    for seed, kw in ((1, {}), (2, {}), (3, {}), (4, dict(sides=(1,))), (5, dict(Ts=(0.4, 1.4, 2.4, 3.4)))):
+        its, true = series(seed, **kw)
+        d = ST.compute(its, dict(p0))
+        got = [(q["run_id"], abs(q["I_uA"])) for pts in d["results"].values() for q in pts if q.get("small")]
+        assert all(abs(x - true[r]) < 1.5 for r, x in got), (seed, got, true)
+        seen, want = seen + len(got), want + len(its) * len(kw.get("sides", (1, -1)))
+        assert "很小的台階" in ST.small_note(d), seed
+    assert seen >= 0.95 * want, (seen, want)
+    for seed, kw in ((6, dict(h=0)), (7, dict(h=0)), (8, dict(fixed=True))):
+        d = ST.compute(series(seed, **kw)[0], dict(p0))
+        assert not any(q.get("small") for pts in d["results"].values() for q in pts), (seed, kw)
+    return f"小台階描到 {seen}/{want}、位置都對；沒有台階的、不隨溫度動的 0 條"
+
+
+def check_first_ic_v2206():
+    """v2.206.0（第 9、10 項）：第一個 Ic 被雜訊蓋住 → 量測建議寫哪段磁場、電流掃到哪裡、平均幾次（平均那麼多次之後真的看得到）；第一步是一格跳上去還是慢慢抬起來，只寫量到的樣子。"""
+    from .analysis2d import _small as SM, ic_trace as T
+    from .core import smallstep as SS
+    plan = lambda r: [t for t in r.advice if t.startswith("第一個 Ic 在")]     # noqa: E731
+    a = _two_ic(1, 1, run=61, noise=0.8)[0]
+    for page in (T.NAME, "二極體效應 JDE"):
+        got = plan(_run_page(page, [a, _two_ic(2, -1, run=62, noise=2.0)[0]]))
+        assert len(got) == 1 and "run 62（I⁻）" in got[0] and "每一點多量" in got[0], (page, got)
+        times = int(re.search(r"多量 (\d+) 倍", got[0]).group(1))
+        assert 3 <= times <= 8, got
+        for other in (_two_ic(2, -1, run=62, noise=0.8)[0], _two_ic(2, -1, run=62, noise=0.8, steps=False)[0]):      # 看得到的、真的沒有小台階的：不用再量
+            assert not plan(_run_page(page, [a, other])), (page, "不該建議")
+    part = lambda noise, seed: next(q for q in T.item_parts(_two_ic(seed, -1, run=62, noise=noise)[0].map2d(), {}, 1e-6, 62))      # noqa: E731
+    before, after = [float(np.mean(SM.has(part(2.0, k)))) for k in (2, 3, 4)], [float(np.mean(SM.has(part(2.0 / np.sqrt(times), k)))) for k in (2, 3, 4)]
+    assert np.mean(before) < 0.4 and np.mean(after) == 1, (times, before, after)
+    # 第一步的樣子
+    rng, g = np.random.default_rng(0), np.linspace(0, 90, 301)
+
+    def rows(kind, h=4.5, r=0.05, noise=0.9):
+        W, A, B = [], [], []
+        for _k in range(40):
+            i1, i2 = rng.uniform(25, 45), 60 + rng.normal(0, 0.3)
+            v = np.where(g > i2, 1800 + 13 * (g - i2), 0) + (h / (1 + np.exp(-np.clip((g - i1) / 0.6, -50, 50))) if kind == "smear" else np.where(g > i1, h if kind == "jump" else 0, 0)) + np.where(g > i1, r * (g - i1), 0)
+            W.append(v + rng.normal(0, noise, g.size))
+            A.append(g[np.searchsorted(g, i1) - 1])
+            B.append(i2)
+        return SS.shape(g * 1e-6, np.array(W) * 1e-6, np.array(A) * 1e-6, np.array(B) * 1e-6, noise * 1e-6)
+    q = rows("jump")
+    t = SS.shape_words(q, 1e-6, "μA")
+    assert "一格（0.3 μA）就跳上去" in t and abs(q["h"] - 4.5e-6) < 3 * q["dh"] + 1e-7 and abs(q["r"] - 0.05) < 3 * q["dr"] + 0.005, (q, t)
+    assert "慢慢抬起來" in SS.shape_words(rows("slow", r=0.4), 1e-6, "μA"), "慢慢抬起來的不能說是跳"
+    t = SS.shape_words(rows("smear"), 1e-6, "μA")
+    assert "花了" in t and "一格（" not in t, t
+    r = _run_page(T.NAME, [a, _two_ic(2, -1, run=62, noise=0.8)[0]])
+    assert r.text.count("第一步是一格（0.3 μA）就跳上去") == 2, [t for t in r.text.split("\n") if "第一步" in t]
+    assert "第一步" not in _run_page(T.NAME, _pair_maps()).text, "沒有小台階的不能寫"
+    return f"雜訊 2 μV 看不到 → 建議多量 {times} 倍 → 平均之後三張都看得到；一格跳、慢慢抬、花幾格跳都分得開"
+
+
+def check_same_base_v2206():
+    """v2.206.0（第 11、12 項）：多筆 Ic(B) 同溫度的 I⁺、|Ic⁻| 放同一條基線（關掉、手動填的、以前存的結果檔照舊）；微分的方法、點數、階數每頁共用，會影響 Ic 的那幾頁不跟。"""
+    from .core.registry import load_analyses, migrate_params
+    page = next(a for a in load_analyses()["2D"] if a.name.startswith("多筆 Ic(B)"))
+    its = _warm_maps()
+    r = _run_page(page.name, its)
+    off = r.curves["offsets"]
+    assert off[0] == off[1] == 0 and off[2] == off[3] > 0 and off[8] == off[9] and len(set(off)) == 5, off
+    gap = [np.nanmin(np.abs(np.asarray(ln.get_ydata(), float))) for a in r.fig_.axes for ln in a.lines[:1]]
+    assert gap and np.isfinite(gap[0])
+    off = _run_page(page.name, its, stack_pair=False).curves["offsets"]
+    assert len(set(off)) == 10, off
+    off = _run_page(page.name, its, curve_offsets="0, 10").curves["offsets"]
+    assert off[:2] == [0.0, 10.0] and off[2] == off[3], ("手動填的優先", off)
+    assert _run_page(page.name, its, offset=50.0).curves["offsets"][:4] == [0.0, 0.0, 50.0, 50.0]
+    old = {k: v for k, v in {p.key: p.default for p in page.params}.items() if k != "stack_pair"}
+    assert migrate_params(old, [page], whole=True)["stack_pair"] is False and "stack_pair" not in migrate_params(old, [page]), "以前存的結果檔要照以前的排法"
+    groups = {}
+    for lst in load_analyses().values():
+        for a in lst:
+            for q in a.params:
+                if q.shared in ("微分", "微分前平滑"):
+                    groups.setdefault((q.shared, q.key), {})[a.name] = (q.default, q.raw if q.key != "window" else None, tuple(q.choices or ()))
+    assert {k: len(set(v.values())) for k, v in groups.items()} == {("微分", "method"): 1, ("微分", "window"): 1, ("微分", "order"): 1, ("微分前平滑", "smooth"): 1}, groups
+    assert len(groups["微分", "method"]) == 7 and len(groups["微分前平滑", "smooth"]) == 6, {k: list(v) for k, v in groups.items()}
+    own = [a.name for lst in load_analyses().values() for a in lst for q in a.params if q.key in ("method", "smooth") and "微分" in q.label and not q.shared]
+    assert any(n.startswith("峰的半高寬") for n in own) and any(n.startswith("Ic vs Vg") for n in own), own
+    return "同溫度的正負同一條基線；微分設定 7 + 6 頁共用，半高寬、Ic vs Vg、lock-in 二次微分自己記"
+
+
+def check_bad_data_v2206():
+    """v2.206.0（第 1～6 項的總檢查）：同一組編的資料弄壞（電流沒掃到、平掉、接反、量到一半、零點跳、雜訊 10 倍、跳點、點很少…），每一頁的結果卡
+    差了兩成五以上的，一定要標 ⚠ 或在文字寫 ⚠；以後新的功能、改過的功能也要過。KNOWN = 現在還沒有提醒的（光看資料看不出來，或還沒做），少了要拿掉、多了不行。"""
+    from .core.registry import load_analyses
+    rng, L, silent, tried = np.random.default_rng(1), load_analyses(), set(), 0
+    pre = {"n": 1e-9, "μ": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6}
+
+    def cards(r):
+        out = {}
+        for c in r.cards or ():
+            v = _num(c[1])
+            u = re.search(r"[\d)] ([nμmkM])[AVΩT]", str(c[1]))
+            out[str(c[0])] = None if v is None or str(c[1])[:4] in ("看不出來", "沒有看到") else v * (pre[u.group(1)] if u else 1.0)
+        return out
+
+    def look(title, page, base, make):
+        nonlocal tried
+        try:
+            r = _run_page(page, make())
+        except ValueError:                                                   # 整頁說明為什麼畫不出來
+            return
+        now, tried = cards(r), tried + 1
+        for k, v in base.items():
+            w = now.get(k)
+            if v is None or w is None or k in (r.doubt or {}) or abs(w - v) <= 0.25 * max(abs(v), abs(w)) or "⚠" in r.text:
+                continue
+            silent.add((title, page[:4], k))
+    half = lambda n: (lambda s, B, I, V: [a[:n] for a in (B, I, V)] if s < 0 else (B, I, V))      # noqa: E731
+    bad2 = {"沒掃到": lambda s, B, I, V: [a[:, :66] for a in (B, I, V)], "平掉": lambda s, B, I, V: (B, I, np.clip(V, -1.5e-4, 1.5e-4)), "接反": lambda s, B, I, V: (B, I, -V), "只有一張接反": lambda s, B, I, V: (B, I, -V if s < 0 else V),
+            "量到一半": half(30), "8 個磁場不超導": lambda s, B, I, V: (B, I, np.where((np.arange(len(B))[:, None] > 25) & (np.arange(len(B))[:, None] < 34), I * 3.0, V)),
+            "零點跳": lambda s, B, I, V: (B, I, V + np.where(np.arange(len(B))[:, None] > 30, 8e-5, 0)), "一張雜訊 10 倍": lambda s, B, I, V: (B, I, V + (rng.normal(0, 2e-5, V.shape) if s < 0 else 0)),
+            "電流零點 +15 μA": lambda s, B, I, V: (B, I + 1.5e-5, V)}
+    for page in ("描出隨磁場變的 Ic", "二極體效應 JDE", "正負對折 2D", "切換電流 Ic vs B（磁場）"):
+        base = cards(_run_page(page, _pair_maps()))
+        for title, f in bad2.items():
+            look(title, page, base, lambda f=f: _pair_maps(f))
+
+    def ivs(f):
+        out = []
+        for it in _warm_ivs(R=20.0, noise=1e-6):
+            x, y = f(it._x.copy(), it._y.copy()) if hasattr(it, "_x") else f(*(np.array(v) for v in it.iv()))
+            out.append(_Run(it.run_id, it.T, x, y))
+        return out
+    bad1 = {"平掉": lambda x, y: (x, np.clip(y, -0.6 * np.abs(y).max(), 0.6 * np.abs(y).max())), "只掃正的": lambda x, y: (x[len(x) // 2:], y[len(x) // 2:]), "點很少": lambda x, y: (x[::10], y[::10]),
+            "2 % 跳點": lambda x, y: (x, y + np.where(rng.random(x.size) < 0.02, rng.choice([-1, 1], x.size) * np.abs(y).max() * 0.4, 0)), "縱軸零點差 5 %": lambda x, y: (x, y + 0.05 * np.abs(y).max()),
+            "量到一半": lambda x, y: (x[:len(x) // 2 + 20], y[:len(x) // 2 + 20]), "慢慢飄 5 %": lambda x, y: (x, y + np.linspace(0, 0.05 * np.abs(y).max(), x.size))}
+    for page in ("IV 轉折點", "Ic vs T 擬合", "過剩電流", "電阻 R（直線擬合）", "正負對折比較"):
+        base = cards(_run_page(page, ivs(lambda x, y: (x, y))))
+        for title, f in bad1.items():
+            look(title, page, base, lambda f=f: ivs(f))
+    known = {("8 個磁場不超導", "描出隨磁", "磁場反過來差"), ("8 個磁場不超導", "描出隨磁", "中心 B₀"), ("8 個磁場不超導", "二極體效", "中心"), ("電流零點 +15 μA", "切換電流", "磁場中心")}
+    assert L and silent <= known, ("差很多、又沒有提醒：", sorted(silent - known))
+    return f"{tried} 種壞資料 × 頁：差很多的都有提醒（還沒有提醒的 {len(silent)} 種，都列在 known）"
 
 
 def _same_map():
@@ -17890,7 +18365,11 @@ def run_gui_measure(rep, timeout=60):
                 q = _two_ic(seed, side, nB=61, nI=201)[0].m
                 return add("IV vs By", f"IV vs By_I+_5, V+_6, V-_7, I-_8, T_{T_K:g}K", spec, ["y_field", "appl_current", "meas_voltage"],
                            np.column_stack([q.slow.values.ravel(), q.fast.values.ravel(), q.z.values.ravel()]))
-            return {"maps": maps, "lines": line, "ivs": ivs, "two": [two(5, 1, 0.35), two(6, -1, 0.35), two(7, 1, 0.45), two(8, -1, 0.5)]}
+
+            def moved(side):                                                        # v2.206.0：電流源的零點偏 15 μA（再另一組接點）
+                q = _IcMap(20 + (side < 0), side, B0=-0.3, nb=61, n=201)._m
+                return add("IV vs By", "IV vs By_I+_9, V+_10, V-_11, I-_12, T_1.60K", spec, ["y_field", "appl_current", "meas_voltage"], np.column_stack([q.slow.values.ravel(), q.fast.values.ravel() - 1.5e-5, q.z.values.ravel()]))
+            return {"maps": maps, "lines": line, "ivs": ivs, "off": [moved(1), moved(-1)], "two": [two(5, 1, 0.35), two(6, -1, 0.35), two(7, 1, 0.45), two(8, -1, 0.5)]}
         got = make_db(path, seed=12, extra=more)
         pos, neg, down = got["maps"]
         prepare(root)
@@ -17989,6 +18468,7 @@ def run_gui_measure(rep, timeout=60):
             app.set_params({"tr_iv": False})
             pump(lambda: ready() and "Ic_fixed_field" not in app.result.export, "拿掉")
             _gui_two_ic_v2205(app, *got["two"], ready, pump, rest)
+            _gui_i0_v2206(app, got["off"], got["two"], got["lines"], ready, pump, rest)
             app.features.select("色圖（微分 dZ/dF）+ 點擊切線")
             pick(neg)
             # ③ 處理那一列：2D 沒有「手動平移」；減平均在微分的圖上看不出差別要說；提醒出現、消失，前面的按鈕不動、不留空位
@@ -24866,6 +25346,15 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("選了的每一筆都有畫、或寫出為什麼沒畫（每一個功能；v2.205.0）", check_all_shown_v2205)
     rep.check("接面：β_c 和電容、J_c、R_N·A（模擬的 I–V 當答案；v2.205.0）", check_junction_v2205)
     rep.check("中心、週期、色盤、圖例、Tc 每頁說法一致（已知答案；v2.205.0）", check_same_story_v2205)
+    rep.check("電流沒掃到 Ic、電壓平掉、量到一半：說出來、不亂給數字（已知答案；v2.206.0）", check_not_reached_v2206)
+    rep.check("電流零點：從正常態估、扣掉（已知答案；v2.206.0）", check_izero_v2206)
+    rep.check("溫度標錯自己抓（已知答案；v2.206.0）", check_order_t_v2206)
+    rep.check("過剩電流的 R_N、直線擬合不怕跳點（已知答案；v2.206.0）", check_excess_v2206)
+    rep.check("固定一個磁場的兩種 Ic 對溫度（已知答案；v2.206.0）", check_at_field_v2206)
+    rep.check("1D 主要那一跳之前的小台階（已知答案；v2.206.0）", check_small_iv_v2206)
+    rep.check("第一個 Ic 要平均幾次、第一步怎麼跳（已知答案；v2.206.0）", check_first_ic_v2206)
+    rep.check("同溫度的正負同一條基線、微分設定每頁共用（v2.206.0）", check_same_base_v2206)
+    rep.check("弄壞的資料 × 每一頁：差很多的一定有提醒（v2.206.0）", check_bad_data_v2206)
     rep.check("找 Ic 的四頁給一樣的 Ic（已知答案；v2.204.0）", check_same_ic_v2204)
     rep.check("平滑微分、修 noise、尖刺、自動色階、看弱的結構（已知答案；v2.204.0）", check_sharper_v2204)
     rep.check("Tc 不高過歸零的溫度、超過上限不給透明度（v2.204.0）", check_tc_excess_v2204)

@@ -11,6 +11,7 @@ import numpy as np
 
 from ..core import contacts as CT
 from ..core import fitreport as FR
+from ..core import linefit as LF
 from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis, item_value
 from ._common import curves_of, axis_scale, empty_page, fit_range, shade_range, SPAN_HINT
@@ -63,7 +64,10 @@ def fit_R(x, y, mode, lo=-np.inf, hi=np.inf):
     m = np.isfinite(x) & np.isfinite(y) & (x >= lo) & (x <= hi)
     if m.sum() < 2:
         return np.nan, m, (np.nan, np.nan)
-    slope, icpt = np.polyfit(x[m], y[m], 1)
+    k = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
+    ok = m.copy()
+    ok[k[~LF.calm(x[k], y[k])]] = False             # 單獨跳開的點不算（v2.206.0）
+    slope, icpt = np.polyfit(x[ok], y[ok], 1)
     return (1.0 / slope if mode == "voltage_bias" else slope), m, (slope, icpt)
 
 
@@ -114,7 +118,7 @@ def _groups(pts):
     return g
 
 
-@analysis("1D", "TLM 接觸電阻（R 對間距 L）", group="元件（2 點）", icon="≣", order=210, fits=True,
+@analysis("1D", "TLM 接觸電阻（R 對間距 L）", group="元件（2 點）", icon="≣", order=210, fits=True, trim=True,
           modes=("current_bias", "voltage_bias"), item_defaults=_item_defaults, params=[
     P("W_um", "通道寬度 W (μm)", 2.0, tip="接線表沒寫寬度時用這個；寬度不同的接點會用 R·W 一起擬合"),
     P("table", "接線表（pad-pad: 間距 μm，逗號分開；空白 = 用 .db 旁邊的接線表.csv）", "",

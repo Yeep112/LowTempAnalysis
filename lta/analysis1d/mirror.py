@@ -14,6 +14,7 @@ import numpy as np
 from ..core import pipeline as PL
 from ..core.leftout import said
 from ..core.registry import P, Result, analysis, sharp
+from ..analysis2d import _izero as I0
 from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
 
 NAME = "正負對折比較（Ic⁺、|Ic⁻| 差多少）"
@@ -157,12 +158,13 @@ def _start(q):
     return float(np.median(q["y"][:n])) if q["x"][0] <= 0.05 * q["x"][-1] else None
 
 
-@analysis("1D", NAME, group="看圖", icon="⇋", order=39, params=[
+@analysis("1D", NAME, group="看圖", icon="⇋", order=39, trim=True, params=[
     P("legs", "比哪一段", LEGS[0], LEGS, tip="往外掃（0 → 最大）量到的是切換電流，往回掃的是回復電流，本來就不一樣大：兩邊要用同一種才能比"),
     P("flip", "翻過來的時候", FLIP[0], FLIP, tip="V 對 I 是奇函數：X、Y 都變號；dV/dI、電阻是偶函數：只有 X 變號。自動看兩邊最外面的正負號"),
     P("zero", "兩條都從 0 開始（減掉 I = 0 的電壓）", False, tag="從 0 開始",
       tip="放大器的零點沒對準時，翻過來兩條會差兩倍的零點，看起來像不對稱"),
     P("kink", "標出剛開始跳起來的那一點", True, tip="和 ◈ 轉折點同一個找法：從 0 往外第一個明顯的轉折。找不到、慢慢彎的不標"),
+    I0.param("看圖"),
     P("mirror_diff", "下面加畫兩條的差", False, aux=True, shared=True, tip="同一個 |I|：（I > 0）−（I < 0 翻過來）"),
     P("mirror_b", "下面加畫 Ic⁺、|Ic⁻| 對磁場", False, aux=True, shared=True, active=lambda p: p.get("kink", True), needs="「標出剛開始跳起來的那一點」要開著",
       tip="停在三個以上的磁場各量正、負：磁場是描述裡寫的那個（By_-0.5mT）。可以和磁場掃描的 2D「描出隨磁場變的 Ic」對照"),
@@ -180,6 +182,7 @@ def mirror(fig, items, p):
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
     order = min(2, max(pre_order(curves[0].y), int(getattr(curves[0].y, "times", 0) or 0)))      # lock-in 的 dV/dI、資料處理微分過的
+    off = I0.value(p, sx) if curves[0].x.unit == "A" else 0.0                # 扣掉電流零點（v2.206.0）：橫軸是樣品真的電流
     parts, blunt, few = [], "", []
     for it, c in zip(items, curves):
         exp = getattr(it.info, "exp_name", "")
@@ -191,7 +194,7 @@ def mirror(fig, items, p):
         if not two_:
             few.append((it.run_id, "點太少（一半不到 6 點）"))
         for q, w in zip(two_, halves(cs.x.values, cs.y.values)):
-            parts.append(dict(q, raw=(w["x"], w["y"]), it=it, run=it.run_id, cond=cond, named=(condition(it.info, {"T", "B", "gate"}) if hasattr(it.info, "exp_name") else "") or it.label))
+            parts.append(dict(q, x=q["x"] + q["side"] * off, raw=(w["x"], w["y"]), it=it, run=it.run_id, cond=cond, named=(condition(it.info, {"T", "B", "gate"}) if hasattr(it.info, "exp_name") else "") or it.label))
     use, same = pick(parts, p.get("legs", LEGS[0]))
     name, _, unit = xl.partition(" (")
     unit = unit.rstrip(")")
@@ -262,8 +265,8 @@ def mirror(fig, items, p):
             x_, y_ = q["raw"]
             got = first_kink(x_, -y_ if odd and q["side"] < 0 else y_, side=1, order=order)
             if got:
-                kinks[id(q)] = float(got["x"])
-                mk, = ax.plot([got["x"] / sx], [y_at(q["x"], q["y"], got["x"]) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
+                kinks[id(q)] = at = float(got["x"]) + q["side"] * off
+                mk, = ax.plot([at / sx], [y_at(q["x"], q["y"], at) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
                 mk.lta_groups = (sign[q["side"]],) if paired else ()
     ax.set_xlabel(f"|{name}|" + (f" ({unit})" if unit else ""))
     ax.set_ylabel(yl)
@@ -322,6 +325,9 @@ def mirror(fig, items, p):
         lines.append(f"η =（{P_} − {N_}）÷（{P_} + {N_}）")
         if len(table) == 1:
             lines += ["只有一對：切換電流每次量本來就會跳一點。", "要重複量幾次、或反轉磁場看差的方向會不會跟著反過來，才能說是二極體效應"]
+        if curves[0].x.unit == "A":
+            worst = max(table, key=lambda t: abs(t[4]))[4]
+            lines = I0.told(p, sx, unit) + lines + ([I0.caveat(worst, sx, unit)] if not I0.value(p, sx) and cards and any(c[0] in ("η", "η 最大") for c in cards) else [])
     left = [q for q in use if not any(q is x for ab in pr for x in ab)]
     if left:
         lines.append("沒有配到對的（溫度、磁場、閘極不一樣）：" + "、".join(f"run {q['run']}（{'+' if q['side'] > 0 else '−'}）" for q in left))

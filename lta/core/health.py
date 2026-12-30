@@ -4,6 +4,7 @@
 - 跳點比例高（core/spikes.find）
 - lock-in 相位偏掉（有 phase / theta 通道時）
 - 掃太快：每點的時間 < 3 × lock-in 時間常數 τ（snapshot 裡的 time_constant；曲線會被拖歪、上下掃不重疊）
+- 量測範圍不夠（v2.206.0，core/limits）：電壓平掉、儀器寫「超出量程」、有些磁場電流沒掃到 Ic
 
 只用標準函式庫 + numpy；不碰 Tk。
 """
@@ -115,4 +116,9 @@ def data_checks(ds):
             if ph is not None and abs(ph) > PHASE_DEG and abs(abs(ph) - 180) > PHASE_DEG:
                 out.append(f"lock-in 相位偏 {ph:.0f}°（應該接近 0°：可能電容耦合、頻率太高或接錯）")
             break
+    try:
+        from . import limits as LM
+        out += LM.health(ds)
+    except Exception:
+        _swallowed()
     return out

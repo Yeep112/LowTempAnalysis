@@ -274,7 +274,7 @@ def _warm(items, p, progress):
 
 
 @analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="比較（正負、溫度）", icon="≋", order=122, multi=True,
-          needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION,
+          needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION, "stack_pair": STACK_SECTION,
                "curve_offsets": STACK_SECTION, "label_fmt": STYLE_SECTION, "style": STYLE_SECTION, "ms": STYLE_SECTION,
                "colors": STYLE_SECTION, "legend_out": STYLE_SECTION, "label_at": STYLE_SECTION,
                "order": STACK_SECTION, "order_desc": STACK_SECTION}, [
@@ -317,6 +317,8 @@ def _warm(items, p, progress):
     P("lo", "磁場範圍下限（顯示單位，空白 = 全部）", "", tip="Shift + 拖曳圖也可以選；擬合也只用這一段"),
     P("hi", "磁場範圍上限（顯示單位，空白 = 全部）", ""),
     P("stack_auto", "間距是 0 時自動等距（剛好不重疊）", True),
+    P("stack_pair", "同溫度的 I⁺、|Ic⁻| 放同一條基線", True, missing=lambda saved, whole: False if whole else None,
+      tip="溫度、閘極、接點都一樣，一筆只有正電流、一筆只有負電流的算一對：往上平移的時候兩條一起移，直接比得到差多少。關掉 = 每一筆各移各的"),
     P("curve_offsets", "逐筆平移（逗號分開；空白 = 等距；可以用通用設定的「✎ 逐條」編輯）", "",
       tip="例如 0, 60, 120, 170, 90, 180, 280, 300（照清單順序，Ic 的單位）"),
     P("style", "樣式", STYLES[0], STYLES),
@@ -421,8 +423,9 @@ def ic_overlay(fig, items, p):
         cs, cu = 1.0, ""
     lead = lambda d: d["on"][0] if d["on"] else "p"      # noqa: E731
     main = [np.concatenate([d[k] for k in d["on"] or ("p",)]) / cs for d in data]
+    pair_of = _pairs_of(data) if p.get("stack_pair") and vs_field else None      # 同溫度的正、負放同一條基線（v2.206.0）
     offs, step = stacking.stack(main, 0.0, float(p.get("offset") or 0.0), p.get("curve_offsets", ""),
-                                bool(p.get("stack_auto")) and len(items) > 1)
+                                bool(p.get("stack_auto")) and len(items) > 1 and (pair_of is None or max(pair_of, default=0) > 0), groups=pair_of)
     fits = []
     want_fit = bool(p.get("fraun")) and is_field(m0.slow.name, m0.slow.unit) and what == WHATS[0]
     if p.get("fraun") and what != WHATS[0]:
@@ -618,11 +621,48 @@ def ic_overlay(fig, items, p):
     n_sh = sum(1 for d in data if d["how"].startswith("平移"))
     sec_st = ({B0_SECTION: f"每筆各自對準：{n_sh} / {len(data)} 筆有平移"} if p.get("center")
               else {B0_SECTION: "沒有平移"})
+    if vs_field and what == WHATS[0]:
+        cooled = _label_lines(data, p) + cooled
     return Result(text="\n".join(notes + cooled + lines), hint=hint, export=export, cards=cards, doubt=shaky, actions=actions, on_click=on_click, fits=reps,
                   section_status=sec_st, step_marks=["④ 多筆比較"] if len(data) >= 2 else [],
                   span=dict(ax=ax, lo="lo", hi="hi", label="磁場範圍"),
                   curves=dict(key="curve_offsets", labels=labels, colors=colors, offsets=offs,
                               step=step if not p.get("offset") else float(p["offset"]), base=0.0, raws=main))
+
+
+def _pairs_of(data):
+    """每一筆排在第幾條基線：同一個溫度、閘極、接點，一筆只畫 I⁺、一筆只畫 |Ic⁻| 的算同一條（磁場掃的方向一樣、編號最近的優先）→ [0, 0, 1, 1…]；沒有這種一對的 → None。"""
+    from .ic_trace import same_state, swept_up
+    lone, mate = [k for k, d in enumerate(data) if len(d["on"]) == 1 and "runs" not in d], {}
+    way = {k: swept_up(dict(m=data[k]["it"].map2d())) for k in lone}
+    for i in lone:
+        free = [j for j in lone if j not in mate and i not in mate and j != i and data[j]["on"] != data[i]["on"] and same_state(data[i], data[j])]
+        if free:
+            j = min(free, key=lambda j: (way[i] != way[j], abs(data[i]["it"].run_id - data[j]["it"].run_id)))
+            mate[i], mate[j] = j, i
+    if not mate:
+        return None
+    out, n = {}, 0
+    for k in range(len(data)):
+        if k not in out:
+            out[k] = n
+            if k in mate:
+                out[mate[k]] = n
+            n += 1
+    return [out[k] for k in range(len(data))]
+
+
+def _label_lines(data, p):
+    """好幾個溫度的 Ic 不照溫度排：溫度可能標錯（core/order_t.py，v2.206.0）→ 幾行提醒。"""
+    from ..core import limits as LM, order_t as OT
+    rows = []
+    for d in data:
+        it = d["it"]
+        lost = {q["side"] for q in LM.missed(it, p)}
+        I = np.asarray(it.map2d().fast.values, float)[0]
+        cell = float(np.nanmedian(np.abs(np.diff(I)))) if len(I) > 1 else 0.0
+        rows += [(it, np.nanmax(d[k]), cell, s) for k, s in (("p", 1), ("n", -1)) if k in d["on"] and s not in lost and np.isfinite(d[k]).any()]
+    return OT.of_items(rows, fmt_current)
 
 
 def _fft_panel(axq, data, colors, us, ps, export, view=None, fig=None, p=None):

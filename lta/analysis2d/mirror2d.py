@@ -12,9 +12,12 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core import fridgelog as FL
+from ..core import izero as IZ
+from ..core import limits as LM
 from ..core.registry import P, Result, analysis, sharp
-from ._common import (see_both, CMAPS, IC_EDGE_M, IC_METHODS, IC_TRACE_M, RANGES, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
+from ._common import (see_both, CMAPS, IC_SECTION, IC_EDGE_M, IC_METHODS, IC_TRACE_M, RANGES, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
                       switching_current)
+from . import _izero as I0
 from . import _reading as RE
 from .dynes_fulton import _ic_shared
 
@@ -101,14 +104,15 @@ def choose(items):
 
 
 def _warm(items, p, progress):
-    """背景先看正、負兩張中間有沒有重新降溫（冷凍機 log；使用者 2026-12-28 同意兩次，v2.187.0）：畫圖時直接拿，畫面不會停住。"""
-    if len(items) < 2:
-        return
+    """背景先看正、負兩張中間有沒有重新降溫（冷凍機 log；使用者 2026-12-28 同意兩次，v2.187.0）、電流零點偏多少（v2.206.0）：畫圖時直接拿，畫面不會停住。"""
     try:
         ip, in_, _h = choose(items)
     except ValueError:                                                      # 只有一邊的：畫圖時會說
         return
-    FL.between([ip, in_])
+    if len(items) > 1:
+        FL.between([ip, in_])
+    if p.get("ic_method") == IC_TRACE_M:
+        I0.of_maps(ip, in_, p)
 
 
 def _trace_params():
@@ -121,7 +125,7 @@ def _traced_pair(ip, in_, p, B):
     from .switch_compare import traced
     out = []
     for it, k in ((ip, 0), (in_, 1)):
-        got, why = traced(it, p)
+        got, why = traced(it, I0.without(p))
         if got is None or not np.isfinite(got[k]).any():
             return None, why or "有一邊描不到隨磁場變的線 → 這次改用「電壓門檻」，參數沒有改"
         S = np.asarray(sharp(it).map2d().slow.values, float)
@@ -134,6 +138,7 @@ def _traced_pair(ip, in_, p, B):
     P("left", "左邊畫", LEFT[0], LEFT, tip="差：最容易看出哪個磁場、哪個電流兩邊不一樣；接成一張：和一次掃 −I ~ +I 的圖一樣"),
     *ic_find_params(IC_TRACE_M, edge="trace", tip_bg="兩半用同一個門檻。"),      # v2.204.0：預設描線，和「切換電流 Ic vs B」一樣
     *_trace_params(),
+    I0.param(IC_SECTION),
     P("steps_mV", "後面的台階也比：電壓（mV，逗號分開；空白 = 不比）", "",
       tip="有好幾個電壓台階時，第一個 Ic 只看得到第一個台階。填台階中間的電壓，例如 1, 1.8：每個電壓各畫一對「電壓第一次到這裡的電流」"),
     P("flipB", "虛線：把 |Ic⁻| 的磁場也反過來", True, tip="時間反轉只要求 Ic⁺(B) = |Ic⁻|(−B)。中心 B₀（殘留磁場）由軟體找最合的"),
@@ -159,6 +164,8 @@ def mirror2d(fig, items, p):
         lines.append("⚠ 一邊往外掃、一邊往回掃：切換電流和回復電流本來就不一樣大，下面的差不全是不對稱")
     if ip is not in_ and not near_T(ip.T, in_.T, 0.02):
         lines.append(f"⚠ 兩張的溫度不一樣（{ip.T:g} K、{in_.T:g} K）")
+    from .ic_trace import PART, part_only
+    halfway = part_only(dict(B=h[1]["B"], run=ip.run_id), dict(B=h[-1]["B"], run=in_.run_id), v.s_scale, v.s_label.partition("(")[2].rstrip(")"), "差最多") if ip is not in_ else ""      # 一張還在量（v2.206.0）
     if left_out:
         lines.append("沒有用到：run " + "、".join(str(r) for r in left_out) + "（一次比一對）")
     note = []
@@ -184,6 +191,11 @@ def mirror2d(fig, items, p):
     lines += note
     step = float(np.median(np.diff(g)))
     cs, cu = current_unit(np.concatenate([Icp, Icn]))
+    off = I0.value(p, cs)
+    zero = I0.of_maps(ip, in_, p) if p.get("ic_method") == IC_TRACE_M else None
+    if off:                                                                 # 扣掉電流零點（v2.206.0）：以下都是樣品真的電流，左邊的圖也是
+        Icp, Icn, Vp, Vn = Icp + off, Icn - off, IZ.move(g, Vp, off), IZ.move(g, Vn, -off)
+        m = M.Map2D(m.slow, M.Axis(m.fast.name, m.fast.unit, m.fast.values + off), m.z, m.mode)
 
     gs = fig.add_gridspec(2, 2, width_ratios=[1.35, 1], height_ratios=[1.4, 1])
     ax, ax2 = fig.add_subplot(gs[:, 0]), fig.add_subplot(gs[0, 1])
@@ -211,6 +223,8 @@ def mirror2d(fig, items, p):
 
     lp, = ax2.plot(bs, Icp / cs, "o-", ms=3, lw=1.2, color="C0", label="Ic⁺" + tag[1])
     see_both(lp, ax2.plot(bs, Icn / cs, "s-", ms=3, lw=1.2, color="C1", label="|Ic⁻|" + tag[-1])[0])
+    for it_, s_ in ((ip, 1), (in_, -1)):                                    # 電流沒掃到 Ic 的磁場（v2.206.0）
+        LM.arrows(ax2, it_, p, v.s_scale, cs, {s_: "C0" if s_ > 0 else "C1"}, origin=v.origin, label=s_ > 0)
     extra = {}
     for q in _levels(p.get("steps_mV")):
         a, b = (np.array([switching_current(g, sg * V[k] if odd else V[k], q * 1e-3) for k in range(len(B))], float) for sg, V in ((1, Vp), (-1, Vn)))
@@ -264,6 +278,9 @@ def mirror2d(fig, items, p):
     cooled = FL.between(two, pair)                                          # 只寫有／沒有／看不出來和 run 編號
     lines = [t for t in cooled if t[0] == "⚠"] + lines + [t for t in cooled if t[0] != "⚠"]
     from .diode import COOLED
-    doubt = {c[0]: COOLED for c in cards if c[0] in ("差最多", "η")} if FL.apart(two, pair) else mixed_doubt(cards) if mixed else {}
+    said, why0 = I0.words(zero, p, cs, cu, float(np.nanmax(np.abs(d))) if np.isfinite(d).any() else 0.0) if zero is not None or off else ([], "")
+    lines = [t for t in (halfway, *said) if t[:1] == "⚠"] + lines + [t for t in said if t[0] != "⚠"]
+    actions += I0.buttons(zero, p, cs, cu)
+    doubt = {c[0]: COOLED for c in cards if c[0] in ("差最多", "η")} if FL.apart(two, pair) else mixed_doubt(cards) if mixed else {c[0]: why0 or PART for c in cards if (why0 or halfway) and c[0] in ("差最多", "η", *(("在",) if halfway else ()))}
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, actions=actions, export={"Ic": (head, tab)},
                   hint="左：紅 = 正電流那邊先有電壓、藍 = 負電流那邊先有；右上虛線和藍線疊在一起 = 差別是磁場造成的；右下 η(B)")

@@ -8,6 +8,8 @@ v2.165.0：資料體檢（清單的「△」）、是不是空的也一起記（
 
 v2.185.0：2D 磁場圖的偏移（"shift"：中心、誤差、和哪幾張比）也一起記。
 
+v2.206.0：體檢也記是第幾版的檢查（"c"）。檢查多了新的項目 → 以前記的體檢不算，背景重看一次（範圍、偏移照用）；不然以前開過的資料庫永遠看不到新的提醒。
+
 檔案：<使用者資料夾>/range_cache/<資料庫路徑的雜湊>.json；只放範圍、偏移的數字和體檢的說明文字，不放量測資料。"""
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import os
 import threading
 
 VERSION = 2          # v2.89.1：帶前綴的單位（nA…）換成 SI，以前算好的範圍作廢
+CHECKS = 2           # 資料體檢（health.data_checks）多了、改了檢查的項目就 +1。2：沒掃到 Ic、電壓平掉、超出量程（v2.206.0）
 MAX_ENTRIES = 20000
 _LOCK = threading.Lock()
 
@@ -89,9 +92,9 @@ def put(cache, info):
 
 
 def get_extra(cache, info):
-    """記得的體檢 → {"tau": lock-in 時間常數或 None, "data": [說明…], "empty": 是不是一個點都沒有}；沒有記過 → None。"""
+    """記得的體檢 → {"tau": lock-in 時間常數或 None, "data": [說明…], "empty": 是不是一個點都沒有}；沒有記過、是以前那一版的檢查 → None。"""
     raw = (cache or {}).get("extra", {}).get(_key(info))
-    if not isinstance(raw, dict):
+    if not isinstance(raw, dict) or raw.get("c", 1) != CHECKS and not raw.get("e"):      # 一個點都沒有的不用重看
         return None
     tau = raw.get("t")
     return {"tau": float(tau) if isinstance(tau, (int, float)) else None,
@@ -100,7 +103,7 @@ def get_extra(cache, info):
 
 def put_extra(cache, info, tau=None, data=(), empty=False):
     with _LOCK:
-        cache.setdefault("extra", {})[_key(info)] = {k: v for k, v in (("t", tau), ("h", list(data)), ("e", 1 if empty else 0)) if v}
+        cache.setdefault("extra", {})[_key(info)] = {k: v for k, v in (("c", CHECKS), ("t", tau), ("h", list(data)), ("e", 1 if empty else 0)) if v}
 
 
 def get_shift(cache, info):

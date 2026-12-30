@@ -224,9 +224,9 @@ def _height(q):
     return float(np.nanmedian(np.concatenate(h))) if sum(map(len, h)) else np.nan
 
 
-def _size(q):
-    """小台階有多高、是主要那一跳的幾 %。"""
-    v, big = _height(q), float(np.nanmedian(np.asarray(q["up_top"])[q["two"]]))
+def _size(q, h=None):
+    """小台階有多高（h：量得比較準的，shape_of）、是主要那一跳的幾 %。"""
+    v, big = h or _height(q), float(np.nanmedian(np.asarray(q["up_top"])[q["two"]]))
     return (f"{v * 1e6:.2g} μV" if v < 1e-3 else f"{v * 1e3:.2g} mV") + (f"，主要那一跳的 {100 * v / big:.2g} %" if big > 0 else "")
 
 
@@ -250,6 +250,20 @@ def _like_bulk(parts):
     return [f"  第二個對磁場只變 {100 * b:.0f} %，第一個變 {100 * a:.0f} %：比較像第二個是超導本身（bulk）的、第一個是接面的（推測）。兩個一起比：「接面和 bulk」那一頁"]
 
 
+def shape_of(q):
+    """第一步是一格跳上去，還是慢慢抬起來 → SS.shape 的結果（算過的直接拿）。"""
+    from ._common import _cached, _fingerprint
+    from .ic_trace import _FOUND
+    if q.get("lock") or not has(q):
+        return None
+    y = np.where(np.isfinite(q["v"]), q["v"], np.nan)
+    z = other(q, y, "v")
+    one, two = (z, y) if q["use"] == 2 else (y, z)
+    by = q.get("i0", 0.0)                                                    # 扣掉電流零點的移回去：和量的時候的電流格子對
+    one, two, g = np.where(q["two"], one - by, np.nan), np.where(q["two"], two - by, np.nan), q["g"] - by
+    return _cached(("shape", _fingerprint(g, q["B"], q["V"]), _fingerprint(np.nan_to_num(one), np.nan_to_num(two))), lambda: (SS.shape(g, q["V"] - q["Rs"] * g, one, two, q["noise"]),), _FOUND, 300)[0]
+
+
 def words(parts, fs, unit, ss, bu, brief=False):
     """文字結果：哪幾筆有兩種 Ic、在哪一段磁場、各是多少，現在用哪一個。"""
     out = []
@@ -261,10 +275,11 @@ def words(parts, fs, unit, ss, bu, brief=False):
         rng = {k: f"{_n(np.nanmin(y[two]) / fs)} ~ {_n(np.nanmax(y[two]) / fs)}" for k, y in lines.items() if np.isfinite(y[two]).any()}
         where = spans(q["B"], two)
         at = "、".join(f"{_n(a / ss)} ~ {_n(b / ss)}" if b > a else _n(a / ss) for a, b in where[:3]) + (" …" if len(where) > 3 else "")
-        blank = int((two & ~np.isfinite(lines[1])).sum())
-        out.append(f"run {q['run']}（{'I⁺' if q['side'] > 0 else 'I⁻'}）有兩種 Ic：{at} {bu} 會先跳一小步（{_size(q)}）再整個跳上去。"
+        blank, form = int((two & ~np.isfinite(lines[1])).sum()), shape_of(q) if not brief and len(parts) <= 4 else None
+        out.append(f"run {q['run']}（{'I⁺' if q['side'] > 0 else 'I⁻'}）有兩種 Ic：{at} {bu} 會先跳一小步（{_size(q, form['h'] if form and form['h'] > 4 * form['dh'] else None)}）再整個跳上去。"
                    + "、".join(f"{SHORT[k]} {rng[k]} {unit}" for k in (1, 2) if k in rng) + ("" if two.all() else "；其他磁場兩個合在一起，只有一條")
                    + (f"；有 {blank} 個磁場的小台階太弱沒看到，第一個空著" if blank else ""))
+        out += [f"  {t}" for t in [SS.shape_words(form, fs, unit)] if t]
     if out:
         out += _like_bulk(parts)
     if out and not brief:
@@ -311,6 +326,57 @@ def uneven(a, b):
     say = lambda q: f"run {q['run']}（{'I⁺' if q['side'] > 0 else 'I⁻'}）"      # noqa: E731
     return (f"⚠ {say(s)}看得到先跳的小台階（{h * 1e6:.2g} μV），{say(t)}的雜訊比較大，{least * 1e6:.2g} μV 以下的看不到："
             f"有小台階的那段磁場，兩邊用的可能不是同一種 Ic。要比就按「改用{SHORT[2]} 來算」")
+
+
+ENOUGH = 0.6             # 看得到的下限要小到台階高的六成，才描得到八成五以上的磁場（編的雜訊、台階高各試一輪量的）
+
+
+def _times(least, h):
+    """這張看得到的下限（V）、台階多高（V）→ 雜訊要平均幾次（雜訊 ∝ 1/√N）。"""
+    return int(np.ceil((least / (ENOUGH * h)) ** 2 - 1e-9))
+
+
+def average_plan(parts, fs, unit, ss, bu, most=3):
+    """第一個 Ic 看不到的地方 → 量測建議（v2.206.0，使用者 2026-12-30「1-13」第 9 項）：哪段磁場、電流掃到哪裡、每一點要平均幾次。
+    只有別的地方（反過來的磁場、旁邊的溫度、同一張其他磁場）看得到，才知道那裡該有、有多高；看得到的下限已經夠小的 = 真的沒有，不叫人再量。"""
+    from ._common import near_T
+    seen, out = [q for q in parts if has(q) and _height(q) > 0], []
+    for q in parts:
+        if q.get("lock") or not q.get("noise", 0) > 0 or not len(q["B"]):
+            continue
+        two = np.asarray(q["two"], bool)
+        if has(q):
+            one = other(q, q["v"], "v") if q["use"] == 2 else np.asarray(q["v"], float)
+            on, ref, B, first = two & ~np.isfinite(one), q, q["B"], one
+            o = np.argsort(B, kind="stable")
+            e = np.flatnonzero(np.diff(np.r_[0, on[o].astype(int), 0]))
+            if on.sum() < max(FEW_FIELDS, 0.3 * two.sum()) and max(e[1::2] - e[::2], default=0) < FEW_FIELDS:      # 零星幾個磁場沒看到：旁邊的都有，不用補
+                continue
+        else:
+            pool = [s for s in seen if s["side"] != q["side"] and near_T(s["it"].T, q["it"].T, 0.03)] or [s for s in seen if s["side"] == q["side"] and s["it"].T is not None and q["it"].T is not None]
+            if not pool:
+                continue
+            ref = min(pool, key=lambda s: abs((s["it"].T or 0) - (q["it"].T or 0)))
+            turn = -1 if ref["side"] != q["side"] else 1                     # 電流、磁場一起反過來
+            B, first = turn * np.asarray(ref["B"], float), other(ref, ref["v"], "v") if ref["use"] == 2 else np.asarray(ref["v"], float)
+            on = np.asarray(ref["two"], bool) & (B >= q["B"].min()) & (B <= q["B"].max())
+            if on.sum() < FEW_FIELDS:
+                continue
+        h, least = _height(ref), _least(q)
+        n = max(_times(least, h), 2 if has(q) else 1)
+        if n < 2 or not np.isfinite(first[np.asarray(ref["two"], bool)]).any():
+            continue
+        zone_, top = [z for z in spans(B, on) if z[1] > z[0]] or spans(B, on), 1.12 * float(np.nanmax(first[np.asarray(ref["two"], bool)]))
+        at = "、".join(f"{_n(a / ss)} ~ {_n(b / ss)}" for a, b in zone_[:2]) + (" …" if len(zone_) > 2 else "")
+        cost = float(getattr(q["it"].info, "duration_s", 0) or 0) * on.sum() / len(ref["B"]) * min(top / q["g"][-1], 1.0) * n / 60
+        why = "太弱沒看到" if has(q) else f"看不到（run {ref['run']} 看得到，{h * 1e6:.2g} μV 高）"
+        out.append((n, f"第一個 Ic 在 run {q['run']}（{'I⁺' if q['side'] > 0 else 'I⁻'}）的 {at} {bu} {why}：這張 {least * 1e6:.2g} μV 以下的台階看不到。那一段磁場補掃，電流從 0 掃到 {_n(top / fs)} {unit} 就好（不用到主要那一跳），"
+                    f"每一點多量 {n} 倍的時間（NPLC 或 lock-in 的時間常數 × {n}）" + (f"，大約 {cost:.0f} 分鐘" if cost >= 1 else "")
+                    + ("。要平均三十次以上，不划算：先把雜訊降下來（接地、濾波、換小一點的電壓量程）" if n > 30 else "")))
+    return [t for _n_, t in sorted(out)[:most]]
+
+
+FEW_FIELDS = 6
 
 
 def on_map(it, v):

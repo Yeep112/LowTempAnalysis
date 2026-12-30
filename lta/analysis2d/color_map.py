@@ -151,7 +151,7 @@ def value_map(fig, items, p):
 
 DERIV_TAIL = [
     P("log", "色階用 log10", False),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}",
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}", shared="微分前平滑",
       tip="雜訊大時填 5、7、9…、15（沿微分的方向）。往上跳的那一步、窄的峰不會變寬；要和 notebook 的 smooth=15 一模一樣（整條都抹）：「處理 › 詳細…」的平滑選 Savitzky–Golay"),
     P("edge_skip", "去掉每條掃描頭尾的點數", 0,
       tip="掃描起點、終點常有很大的假微分（例如 ±150 nA 處的尖峰），填 2–3 可去掉"),

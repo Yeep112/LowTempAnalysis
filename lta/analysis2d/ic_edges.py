@@ -17,6 +17,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from ..core import limits as LM
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis, sharp
 from ..analysis1d._common import crossed, legend_under
@@ -30,7 +31,7 @@ EDGE_SECTION = "描邊（Ic 邊界怎麼找）"
 SIDES = ["兩邊都要（I>0、I<0）", "只要 I>0", "只要 I<0"]
 METHODS = ["dV/dI 的峰（亮線）", "R 升到超導和正常態中間", "電壓門檻 |V − V(0)|"]
 RIGHTS = ["擷取出來的 Ic(B)（虛線 = 包絡）", "振盪：Ic − 包絡", "不要", "振盪的頻譜（FFT，橫軸 1/ΔB）"]
-FLAG_TEXT = {0: "", 1: "不超導（R_n − R_s 太小）", 2: "找不到邊界", 3: "突出的點（拿掉）", 4: "你排除的"}
+FLAG_TEXT = {0: "", 1: "不超導（R_n − R_s 太小）", 2: "找不到邊界", 3: "突出的點（拿掉）", 4: "你排除的", 5: "電流沒掃到 Ic"}
 ENV_METHODS = ["高斯平滑", "通過每個 lobe 谷底的連線", "Fraunhofer 理論曲線（|sinc| 擬合）"]
 EDGE_KEYS = ["edge_method", "edge_thr", "edge_min_step", "edge_track", "edge_despike", "edge_smooth"]
 # 每一筆另外設：文字裡的名字（中英都認）→ 參數
@@ -918,7 +919,7 @@ def _edges_of(m, p):
     """描一張圖的邊界，算過的留著。給自己一份淺的複製：手動移過、排除的只改自己的（apply_exclude 不動原本的陣列）。"""
     how = (p.get("edge_method", METHODS[0]), float(p.get("edge_thr") or 0.05) * 1e-3, float(p.get("edge_min_step") or 0.0), int(p.get("edge_track") or 0),
            int(p.get("edge_despike") or 0), int(p.get("edge_smooth") or 0), 1 if pre_order(m) == 1 else 0)
-    I, V = m.fast.values, m.z.values
+    I, V = m.fast.values, LM.extended(m)
     return dict(_cached(("edges", _fingerprint(I, V)) + how, lambda: trace_edges(I, V, *how), _EDGES, 40))
 
 
@@ -945,6 +946,9 @@ def extract(it, p, shift=None):
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，描不出切換電流的邊界")
     tr = _edges_of(m, p)
     S = np.asarray(v.s_axis, float)
+    for q in LM.missed(it):                                                  # 整列都沒有電壓的：不是不超導，是電流沒掃到（v2.206.0）
+        key = "fp" if q["side"] > 0 else "fn"
+        tr[key] = np.where(q["on"] & (tr[key] > 0), 5, tr[key]) if len(tr[key]) == len(q["on"]) else tr[key]
     apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""), p.get("edge_fix", ""))
     return dict(v=v, S=S, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], wp=tr["wp"], wn=tr["wn"],
                 raw_p=tr["raw_p"], raw_n=tr["raw_n"], mp=tr["mp"], mn=tr["mn"], note=sweep_note(m.fast.values[0]), own=own,
@@ -961,9 +965,9 @@ def grid_text(ex):
 
 
 def flags_text(fl):
-    c = {k: int((np.asarray(fl) == k).sum()) for k in (0, 1, 2, 3, 4)}
+    c = {k: int((np.asarray(fl) == k).sum()) for k in (0, 1, 2, 3, 4, 5)}
     parts = [f"{c[0]} 列有描到"]
-    parts += [f"{c[k]} 列{FLAG_TEXT[k]}" for k in (1, 2, 3, 4) if c[k]]
+    parts += [f"{c[k]} 列{FLAG_TEXT[k]}" for k in (1, 5, 2, 3, 4) if c[k]]
     return "，".join(parts)
 
 

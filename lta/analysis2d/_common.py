@@ -432,19 +432,20 @@ def halves(m):
     S = np.nanmedian(m.slow.values, axis=1)
     out = {}
     for side in (1, -1):
-        rows, bs, outs, ids = [], [], [], []
+        rows, bs, outs, ids, full = [], [], [], [], None
         for j, (b, x, y) in enumerate(zip(S, m.fast.values, m.z.values)):
             k = np.isfinite(x) & np.isfinite(y) & (side * x >= 0)
             if k.sum() < 8 or not np.isfinite(b) or np.ptp(x[k]) <= 0:
                 continue
             u, v = np.abs(x[k]), y[k]
+            full = np.sort(np.abs(x[np.isfinite(x) & (side * x >= 0)])) if full is None else full
             outs.append(u[-1] > u[0])
             o = np.argsort(u, kind="stable")
             rows.append((u[o], v[o]))
             bs.append(float(b))
             ids.append(j)
         if len(rows) >= 3:
-            out[side] = dict(B=np.array(bs), rows=rows, out=np.mean(outs) > 0.5, idx=np.array(ids))
+            out[side] = dict(B=np.array(bs), rows=rows, out=np.mean(outs) > 0.5, idx=np.array(ids), full=full)
     return out
 
 

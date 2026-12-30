@@ -40,14 +40,14 @@ def format_offsets(values):
     return ", ".join("" if v is None else f"{v:.6g}" for v in values)
 
 
-def stack(ys, base=0.0, step=0.0, manual="", auto=False):
+def stack(ys, base=0.0, step=0.0, manual="", auto=False, groups=None):
     """回傳 (每條的平移, 實際用的間距)。step = 0 而且 auto 時自動算出不重疊的間距；
-    manual 有填的那幾條用手動的值。"""
+    manual 有填的那幾條用手動的值。groups：每一條是第幾組（0、1…），同一組的放同一條基線（v2.206.0）。"""
     n = len(ys)
-    used = float(step or 0.0)
+    used, at = float(step or 0.0), list(groups) if groups else list(range(n))
     if not used and auto:
-        used = auto_step(ys)
-    offs = [float(base or 0.0) + k * used for k in range(n)]
+        used = auto_step(ys if not groups else [np.concatenate([np.asarray(y, float) for y, g in zip(ys, at) if g == k]) for k in range(max(at, default=-1) + 1)])
+    offs = [float(base or 0.0) + k * used for k in at]
     for k, v in enumerate(parse_offsets(manual)[:n]):
         if v is not None:
             offs[k] = v

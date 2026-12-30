@@ -11,8 +11,9 @@
 import numpy as np
 
 from ..core.registry import P, Result, Drag, _same_value, analysis, item_value
+from ..core import smallstep as SS
 from ..core import steps
-from ..core.kink import edge_gain, every_kink, near_kink
+from ..core.kink import _grid, edge_gain, every_kink, near_kink, side_part
 from . import linearized as LIN
 
 VIEWS = ["疊圖 + I vs T", "只有疊圖", "只有 I vs T"]
@@ -125,6 +126,109 @@ def kinks(it, firm=True):
     return hit[1]
 
 
+def tiny(it):
+    """這一筆、每一邊，主要跳上去之前的小台階（v2.206.0，core/smallstep.single）→ {-1: [(|位置| μA, 雜訊的幾倍, 跳多高 V)…], 1: …}。單獨一條的不能信，看 _small_lines。"""
+    key = (id(it.ds), it.run_id, getattr(it, "proc_key", ""), "tiny")
+    hit = _KINKS.get(key)
+    if hit is None or hit[0] is not it.ds:
+        out = {}
+        for sg in (-1, 1):
+            x, v = _grid(*side_part(*it.iv(), sg))
+            m = x * sg > 0
+            x, v = (x[m], v[m]) if sg > 0 else (-x[m][::-1], -v[m][::-1])
+            out[sg] = [(a / 1e-6, s, h) for a, s, h in SS.single(x, v)]
+        if len(_KINKS) > 600:
+            _KINKS.clear()
+        hit = _KINKS[key] = (it.ds, out)
+    return hit[1]
+
+
+def _path(cand, partner):
+    """每個溫度（由低到高）的候選 [(位置, 幾倍雜訊, 高)…] → 最清楚的一條 {第幾個溫度: 第幾個候選}：溫度越高位置越小（最多往外 8 %、一個溫度縮到不到一半不算），中間可以缺一個溫度。"""
+    best, last = [], None
+    for q, cs in enumerate(cand):
+        best.append([])
+        for i, (a, s, _h) in enumerate(cs):
+            gain, back = min(s, 12.0) + 3.0 * partner[q][i], None
+            for p in range(max(q - 2, 0), q):
+                for j, (b, _s, _h2) in enumerate(cand[p]):
+                    if 0.45 * b < a < 1.08 * b and best[p][j][0] + min(s, 12.0) + 3.0 * partner[q][i] - 2.0 * (q - p - 1) > gain:
+                        gain, back = best[p][j][0] + min(s, 12.0) + 3.0 * partner[q][i] - 2.0 * (q - p - 1), (p, j)
+            best[q].append((gain, back))
+            if last is None or gain > best[last[0]][last[1]][0]:
+                last = (q, i)
+    out = {}
+    while last is not None:
+        out[last[0]] = last[1]
+        last = best[last[0]][last[1]][1]
+    return out
+
+
+def _smooth_only(Ts, at, width):
+    """{第幾個溫度: 位置} → 落在同一條平滑曲線（對溫度的二次曲線；點少的用旁邊兩點連線）上的那幾個溫度，由低到高：雜訊湊巧排進來的拿掉。"""
+    q_ = sorted(at)
+    while len(q_) >= 4:
+        x, a = Ts[q_], np.array([at[q] for q in q_])
+        u, off = (x - x.mean()) / max(np.ptp(x), 1e-12), np.zeros(len(q_))
+        for i in range(len(q_)):                                             # 拿掉自己，看其他溫度說這裡應該是多少
+            k = np.flatnonzero(np.arange(len(q_)) != i)
+            off[i] = abs(a[i] - np.polyval(np.polyfit(u[k], a[k], 2 if len(k) >= 5 else 1), u[i])) / a[i]
+        lim = np.maximum(0.08, 0.2 * width / a) * (2.0 if len(q_) < 6 else 1.0)
+        i = int(np.argmax(off / lim))
+        if off[i] <= lim[i]:
+            break
+        # 差最多的那一點被拿掉之後，其他的要更合才拿；不然是曲線本來就彎
+        k = np.flatnonzero(np.arange(len(q_)) != i)
+        rest = np.abs(a[k] - np.polyval(np.polyfit(u[k], a[k], 2 if len(k) >= 5 else 1), u[k])) / a[k]
+        if rest.max() > 0.7 * off[i]:
+            break
+        q_ = [q_[j] for j in k]
+    return q_
+
+
+def _small_lines(items, found, width):
+    """主要跳上去之前很小的台階（幾 μV），好幾個溫度排成一條線、或正負兩邊都在差不多的地方才算（使用者 2026-12-30：「要能分辨不是跳點，是訊號，主要根據他的周圍都有同樣訊號」；
+    v2.206.0）→ [(哪一邊, {第幾筆: 帶正負號的位置}, 通常跳多高 V, 正負都有的有幾個溫度)…]。位置完全不隨溫度動、主要那一跳卻有在動的：比較像電流源換檔，不算。"""
+    order = sorted(range(len(items)), key=lambda a: (items[a].T, items[a].run_id))
+    n, Ts, out, main = len(order), np.array([items[k].T for k in sorted(range(len(items)), key=lambda a: (items[a].T, items[a].run_id))], float), [], {}
+    cand = {}
+    for sg in (-1, 1):
+        track = [sorted((items[k].T, abs(v)) for k, v in at.items()) for ln, at in found if (ln["side"] == "neg") == (sg < 0)]
+        near = lambda q, a, track=track: any(abs(a - np.interp(Ts[q], *zip(*t))) < max(0.1 * np.interp(Ts[q], *zip(*t)), width) for t in track if t[0][0] <= Ts[q] <= t[-1][0])      # noqa: E731
+        cand[sg] = [[c for c in tiny(items[k])[sg] if not near(q, c[0])] for q, k in enumerate(order)]
+        main[sg] = max((np.array([v for _t, v in t]) for t in track), key=np.mean, default=np.array([]))
+    for sg in (-1, 1):
+        both = [[any(abs(b - a) <= max(0.08 * a, 0.3 * width) for b, _s, _h in cand[-sg][q]) for a, _s, _h in cand[sg][q]] for q in range(n)]
+        path = _path(cand[sg], both)
+        if not path:
+            continue
+        q_ = _smooth_only(Ts, {q: cand[sg][q][i][0] for q, i in path.items()}, width)
+        if not q_:
+            continue
+        a, s, h = (np.array([cand[sg][q][path[q]][k] for q in q_]) for k in range(3))
+        two = sum(both[q][path[q]] for q in q_)
+        if len(q_) < 0.6 * (q_[-1] - q_[0] + 1) or not (len(q_) >= 4 and np.mean(s) >= 5.0 or len(q_) >= 3 and two >= 2 or n <= 2 and two == len(q_) == n):
+            continue
+        if len(q_) >= 3 and np.ptp(a) <= 0.02 * np.mean(a) and len(main[sg]) >= 3 and np.ptp(main[sg]) > 0.15 * np.mean(main[sg]):
+            continue
+        out.append((sg, {order[q]: sg * float(v) for q, v in zip(q_, a)}, float(np.median(h)), two))
+    return out
+
+
+def small_note(data):
+    """哪一條線是很小的台階 → 一行；沒有 → ""。"""
+    small = {}
+    for n, pts in data["results"].items():
+        for q in pts:
+            if q.get("small"):
+                small.setdefault(base_name(n), []).append((q["small"], q.get("both"), q["run_id"]))
+    out = []
+    for b, got in small.items():
+        h, runs = float(np.median([g[0] for g in got])), {g[2] for g in got}
+        out.append(f"{b} 是很小的台階（大約 {h * 1e6:.2g} μV，在主要跳上去之前）：{len(runs)} 個溫度" + ("都在差不多的電流" if len(runs) > 1 else "") + (f"，{max(g[1] or 0 for g in got)} 個溫度正負兩邊都有" if any(g[1] for g in got) else "") + "，才算。單獨一條有的不列")
+    return "；".join(out)
+
+
 def _from_kinks(items, curves):
     """自動找（v2.177.0）：每個溫度每一個突然跳起來的地方，照溫度連成線 → (線, 曲線, 一格, 結果)；慢慢彎的樣品沒有這種地方、或連不起來 → None（看 dV/dI 台階）。"""
     prof = [steps.floored_log(I, V) for _T, I, V in curves]
@@ -135,16 +239,20 @@ def _from_kinks(items, curves):
     found = steps.kink_lines([it.T for it in items], [kinks(it) for it in items], width)
     _match_sides(items, found)
     faint = _faint_lines(items, found, width)
+    small = _small_lines(items, found + [(dict(side="neg" if sg < 0 else "pos"), at) for sg, at in faint], width)
+    small = [w for w in small if sum((ln["side"] == "neg") == (w[0] < 0) for ln, _at in found) + sum(sg == w[0] for sg, _at in faint) < len(steps.AUTO_NAMES)]
+    faint, own = faint + [w[:2] for w in small], {id(w[1]): w[2:] for w in small}
     if not found and not faint:
         return None
     helped = _ask_neighbours(items, found)
     _match_sides(items, found)
     if faint:                                                # 兩側的線重新配對、照由外往內命名
         found, helped = _rename(items, found, faint, helped, width)
+        helped = {(name, k) for name, k in helped if not any(ln["name"] == name and id(at) in own for ln, at in found)}
     results = {}
     for line, at in found:
         results[line["name"]] = [dict(run_id=it.run_id, T=it.T, label=it.label, I_uA=float(f"{at[k]:.6g}"), y=_y_at(prof[k], at[k]), step=float("nan"), manual=False,
-                                      helped=(line["name"], k) in helped) for k, it in enumerate(items) if k in at]
+                                      helped=(line["name"], k) in helped, small=own.get(id(at), (0.0, 0))[0], both=own.get(id(at), (0.0, 0))[1]) for k, it in enumerate(items) if k in at]
     return [line for line, _at in found], prof, dx, results
 
 
@@ -428,7 +536,7 @@ def compute(items, p, _again=False):
                     empty[n].append(dict(run_id=q["run_id"], T=q["T"], I_uA=x, y=_y_at((q["I"], q["log"]), x), removed=(n, q["run_id"]) in manual))
                 else:
                     results[n].append(dict(run_id=q["run_id"], T=q["T"], label=q["label"], I_uA=float(v), y=_y_at((q["I"], q["log"]), v), step=float("nan"), manual=(n, q["run_id"]) in manual,
-                                           helped=bool(have and have.get("helped")) and (n, q["run_id"]) not in manual))
+                                           helped=bool(have and have.get("helped")) and (n, q["run_id"]) not in manual, small=(have or {}).get("small", 0.0), both=(have or {}).get("both", 0)))
     elif got:
         results, empty = steps.detect(processed, lines, got[2], 10 * got[2], 2, 0.0, manual)
     else:
@@ -611,6 +719,8 @@ def report(data):
                               "manual" if q["manual"] else "neighbour" if q.get("helped") else "auto"])
     if helped:
         out.append(helped_note(data))
+    if small_note(data):
+        out.append(small_note(data))
     if data["unknown"]:
         out.append(f"\n⚠ 手動轉折點裡有不存在的線名稱：{', '.join(data['unknown'])}")
     export = {"transitions": (["run_id", "T_K"] + [f"{n} (uA)" for n in names], wide),
@@ -665,6 +775,10 @@ def step_transitions(fig, items, p):
             app.set_params({"mine": t, "show_empty": True}, f"多了一條「{name}」：空心點先放在 {at:.4g} μA，拖到正確的位置（或點一下用方向鍵）")
         actions = [("＋ 加一條（正電流）", lambda app: add(app, "pos")), ("＋ 加一條（負電流）", lambda app: add(app, "neg")),
                    ("重新自動找", lambda app: app.set_params({"find": FINDS[1]}, "重新自動找；你手動調過的點還留著（右鍵「恢復自動偵測」可以拿掉）"))]
-    text = "\n".join(x for x in (text, note) if x)
+    from ._ic_rules import label_lines
+    runs = [q["run_id"] for q in data["processed"]]
+    mA = {n: {q["run_id"]: q["I_uA"] * 1e-3 for q in pts} for n, pts in data["results"].items()}
+    wrong = label_lines(items, runs, {n: [v.get(r, np.nan) for r in runs] for n, v in mA.items()}) if mA else []      # 溫度可能標錯的（v2.206.0）
+    text = "\n".join(x for x in (*wrong, text, note) if x)
     return Result(text=text, export=export, actions=actions,
                   hint="疊圖左右拖曳紅點、I vs T 上下拖曳都可修改 · 點一下再按方向鍵一格一格調（Shift 十格） · 空心點拖曳可補點 · 右鍵：刪除 / 恢復自動")

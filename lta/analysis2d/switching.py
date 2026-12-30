@@ -3,6 +3,7 @@
 （閘極電壓的版本在 gate.py：「Ic vs Vg（切換電流）」，兩者 family="switching"。）"""
 import numpy as np
 
+from ..core import limits as LM
 from ..core.registry import P, Result, analysis, sections, sharp
 from ._common import (see_both, auto_slope, current_step, X0_PARAM_LABEL, cmap_param, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, fraunhofer_width, to_float, ic_of, ic_rows, is_slope_method,
@@ -240,6 +241,7 @@ def switching(fig, items, p):
                             f"差最多 {max_d / cs:+.3g} {cu} @ {v.s_label} = {at:+.4g}")
         else:
             cmp_text.append(f"比較：{alt}的 Ic 都找不到（虛線沒有點）")
+    LM.arrows(ax2, it, p, v.s_scale, cs, {1: ln_p.get_color(), -1: ln_n.get_color() if ln_n is not None else "C1"}, origin=v.origin)      # 電流沒掃到 Ic 的磁場（v2.206.0）
     ax2.legend(fontsize=8)
     r_text, r_cards, r_export = [], [], {}
     if axR is not None:
