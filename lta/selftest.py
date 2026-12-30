@@ -11005,6 +11005,36 @@ def check_part_step_v2209():
     return f"{n} 張只有一部分磁場先跳一小步的：第一個 Ic 對 {100 * np.mean(right):.1f} %（最差的一張 {100 * worst:.0f} %）、空著 {100 * np.mean(blank):.1f} %；一對的中心對；引線認得出來；很小的側峰描得到 {100 * lobes[:, 0].mean():.0f} %；輪流出現的不叫人刪"
 
 
+def check_fake_period_v2210():
+    """v2.210.0：FFT 那一頁，沒有干涉的圖（Ic 只是慢慢變、每個磁場隨機跳、兩種狀態輪流）以前也給 ΔB 和有效面積，而且沒有提醒（編的 150 張有 114 張）。
+    已知答案：沒有的不給；真的干涉（掃在中間、只掃一邊）照樣對；圓頂上很規律的小起伏看得到。"""
+    from .core import evidence as EV
+    rng, B, full = np.random.default_rng(7), np.linspace(-9, 9, 91), np.linspace(-12, 12, 97)
+
+    def page(it):
+        r = _run_page("FFT／直方圖", [it])
+        return dict(q[:2] for q in r.cards), r
+    none = [_part_step(41, 1, full, s, **kw) for s in range(4) for kw in ({}, dict(two=False), dict(both=True), dict(two=False, lead=0.0, h2=1500.0))]
+    none += [_side_map(43, 1, np.linspace(lo, lo + 10, 61), 3.2e-4 / np.sqrt(1 + ((np.linspace(lo, lo + 10, 61) - 0.3) / w) ** 2) + rng.normal(0, 3e-6, 61), jump=0.0, R=1.2, kind="rsj") for lo in (-5, -3, -1) for w in (3.0, 6.0)]
+    for k, it in enumerate(none):
+        c, r = page(it)
+        assert "週期 ΔB" not in c and "面積 Φ₀/ΔB" not in c and c.get("干涉", EV.NONE) == EV.NONE and ("看不到" in r.text or "看不出" in r.text), (k, c, r.text[:300])
+    hit = n = 0
+    for k in range(24):
+        b = B if k % 2 else np.linspace(rng.uniform(-3.5, -0.5), rng.uniform(6.5, 9.5), 91)
+        dB = rng.uniform(1.0, 2.6)
+        it = _side_map(44, 1, b, rng.uniform(1.8e-4, 4.5e-4) * (0.96 * np.abs(np.sinc((b - 0.2) / dB)) + 0.04) + np.abs(rng.normal(0, 2e-6, 91)), lines=() if k % 3 else ((6e-4, 5e-4),), jump=0.0, R=rng.uniform(0.6, 2), kind="rsj", noise=1.5e-6)
+        c, _r = page(it)
+        n += 1
+        if "週期 ΔB" in c:
+            assert abs(_num(c["週期 ΔB"]) / dB - 1) < 0.12, (k, dB, c)
+            hit += 1
+    assert hit >= 0.85 * n, (hit, n)
+    c, _r = page(_side_map(45, 1, B, 3e-4 * (1 - 0.03 * np.abs(B)) * (1 + 0.02 * np.sin(2 * np.pi * B / 2.1)), lines=(), jump=0.0, R=1.4, kind="rsj", noise=1e-6))
+    assert abs(_num(c["週期 ΔB"]) / 2.1 - 1) < 0.08, ("2 % 的規律起伏", c)
+    return f"沒有干涉的 {len(none)} 張都不給週期、面積；真的干涉 {hit}／{n} 張給得出來、都對；2 % 的規律起伏看得到"
+
+
 def _ways(kind, pair):
     """編的一對 I⁺、I⁻ 換一種掃法量 → [(頻道, 三欄 磁場 / 電流 / 值，照量的先後), …]（v2.208.0）。
     來回：每個磁場 0 → 最大 → 0，往回掃的 Ic 是 0.8 倍；四段：0 → +I → 0 → −I → 0，一張就有兩邊；蛇形：一條往外、下一條往回；lock-in：直接量斜率（還沒除激發，單位是 V）；掃交流：用 lock-in 量、掃的就是交流電流自己，形狀和 V–I 一樣；
@@ -26138,6 +26168,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("描線：磁場沒有掃在中間、圓頂很平、間距不一樣、先慢慢抬起來（已知答案；v2.208.0）", check_flat_top_v2208)
     rep.check("換一種掃法（來回、蛇形、磁場來回、不是從 0 開始、lock-in…）：每一頁同一個答案（已知答案；v2.208.0）", check_scan_ways_v2208)
     rep.check("先跳的一小步只有一部分磁場有：線不會斷、不會跑到引線去；兩種高度輪流的不叫人刪（已知答案；v2.209.0）", check_part_step_v2209)
+    rep.check("色圖的 FFT：沒有干涉的不給 ΔB、有效面積；真的干涉照樣對（已知答案；v2.210.0）", check_fake_period_v2210)
     rep.check("量測的問題：R(T)、霍爾、轉移曲線（量程滿了、零點、接反、沒掃完；已知答案；v2.207.0）", check_other_pages_v2207)
     rep.check("量測的問題：⚠ 先寫一行短的（v2.207.0）", check_brief_v2207)
     rep.check("一路從 −I 掃到 +I：退回超導的電流不當成二極體效應（已知答案；v2.207.0）", check_one_way_v2207)
