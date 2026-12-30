@@ -21,7 +21,7 @@ WORDS = {
     "溫度": "temperature", "電流": "current", "頻率": "frequency", "平均振幅": "mean amplitude", "振幅": "amplitude", "相位": "phase", "次數": "count",
     "殘差": "residual", "量測值": "measured value", "間距": "spacing", "轉變電流": "transition current", "最大的 Ic": "largest Ic", "圓頂距離": "dome distance",
     "脊線高度": "ridge height", "脊線上的點": "ridge points", "沿著電荷中性線的高度": "height along the charge-neutrality line", "差": "difference",
-    "去程 − 回程": "forward − backward", "（+）−（−）": "(+) − (−)", "（減掉背景）": " (background subtracted)", " − 背景": " − background",
+    "去程 − 回程": "forward − backward", "（+）−（−）": "(+) − (−)", "（減掉背景）": " (background subtracted)", "（去程）": " (forward)", "（第一次）": " (1st sweep)", "（往上掃的）": " (up sweep)", "（往下掃的）": " (down sweep)", " − 背景": " − background",
     "（粗線）": " (thick line)", "（微分，左軸）": " (derivative, left axis)", "（曲線，右軸）": " (curve, right axis)", "（右軸）": " (right axis)", "右軸": "right axis", "左軸": "left axis",
     "run（照量的先後）": "run (in order measured)", "（反對稱化）": " (antisymmetrized)",
     # 正負、方向
@@ -42,7 +42,7 @@ WORDS = {
     "第一個 Ic（最先跳的）": "first Ic (small early step)", "第二個 Ic（主要跳上去的）": "second Ic (main jump)", "細點線：用第一個 Ic": "thin dotted: first Ic", "細點線：用第二個 Ic": "thin dotted: second Ic",
     "第一個 Ic": "first Ic", "第二個 Ic": "second Ic",
     "第一個 ": "first ", "第二個 ": "second ", "（最先跳的）": " (small early step)", "（主要跳上去的）": " (main jump)", "固定 ": "at ", " 的 Ic 對溫度": ": Ic vs temperature",
-    "電流沒掃到 Ic（真正的更大）": "Ic beyond the sweep (true value is larger)", "真正的更大（電流沒掃到）": "larger than this (not reached)",
+    "電流沒掃到 Ic（真正的更大）": "Ic beyond the sweep (true value is larger)", "電流從這裡開始掃（真正的更小）": "sweep starts here (true value is smaller)", "真正的更大（電流沒掃到）": "larger than this (not reached)",
     "（沒有配對）": " (unpaired)", "，只有 I⁺": ", I⁺ only", "，只有 I⁻": ", I⁻ only",
     "（沒有 run ": " (without run ", "：缺另一種電流）": ": other current missing)", "沒有看到干涉（側峰）": "no interference (side lobes) seen", "中性點": "neutral point",
     # JDE

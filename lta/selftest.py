@@ -9866,14 +9866,15 @@ def check_no_effect_v2205():
     return f"{len(seen)} 種「沒有那個現象」都寫沒有看到，旁邊真的有的都還給得出來"
 
 
-def _two_ic(seed, side=1, run=61, nB=101, nI=301, noise=0.9, gone=0.05, steps=True, h=4.5, big=1800.0):
+def _two_ic(seed, side=1, run=61, nB=101, nI=301, noise=0.9, gone=0.05, steps=True, h=4.5, big=1800.0, fall=0.0):
     """編的一張（隨磁場、電流往外掃）：B < Bm 那邊先跳一小步（幾 μV、每個磁場位置會晃）再整個跳上去，B > Bm 只有一條、中間凸起來。
+    fall：第二個 Ic 到最遠的磁場小多少 μA（0 = 停在 60，不隨磁場變：圖上不畫；v2.208.0）。
     → (_Run, 第一個, 第二個（只有一條的磁場 = NaN）)，單位 μA。side = −1：照對稱（電流、磁場一起反過來）做成 I⁻ 那一張。"""
     rng = np.random.default_rng(seed)
     B, g, Bm = np.linspace(-20.0, 20.0, nB), np.linspace(0.0, 90.0, nI), 3.0
     left = B < Bm
     dome = 62 + 11 * np.exp(-((B - 9) / 4.0) ** 2) + rng.normal(0, 0.3, nB)
-    second = np.where(left, 60 + 0.05 * (B - Bm) + rng.normal(0, 0.4, nB), np.nan)
+    second = np.where(left, 60 + (0.05 + fall / (Bm + 20)) * (B - Bm) + rng.normal(0, 0.4, nB), np.nan)
     lev, first = 0.0, np.empty(nB)
     for k in range(nB):
         lev = rng.normal(0, 2.0) if rng.random() < 0.3 else lev
@@ -9925,7 +9926,7 @@ def check_two_ic_v2205():
         assert not SM.has(p) and np.array_equal(p["v"], r["v"], equal_nan=True) and np.array_equal(p["d"], r["d"], equal_nan=True), (seed, "沒有小台階卻變了")
     assert min(hit) > 0.8 and min(right) > 0.9 and min(both) > 0.85 and max(false) <= 0.04, (hit, right, both, false)
     # 頁面：文字、結果卡、按鈕、CSV；換成第二個，兩條對調
-    two = [_two_ic(5, 1, 61), _two_ic(6, -1, 62)]
+    two = [_two_ic(5, 1, 61, fall=26), _two_ic(6, -1, 62, fall=26)]            # 第二個也會隨磁場變：兩條都畫
     its = [q[0] for q in two]
     r1, r2 = (_run_page("描出隨磁場變的 Ic", its, tr_use=u) for u in T.USE[:2])
     assert "有兩種 Ic" in r1.text and "第一個 Ic" in r1.text and "第二個 Ic" in r1.text and "現在用第一個 Ic" in r1.text and "現在用第二個 Ic" in r2.text, r1.text[:900]
@@ -9956,6 +9957,19 @@ def check_two_ic_v2205():
     loud = _two_ic(6, -1, 62, noise=7.0)[0]
     say = [_run_page("二極體效應 JDE", [its[0], b]).text for b in (its[1], loud)]
     assert "雜訊比較大" not in say[0] and "雜訊比較大" in say[1], (say[0][:300], say[1][:500])
+    # 第二個不隨磁場變 → 不畫、不給按鈕，文字寫它在哪裡；自己選第二個的照樣畫（使用者 2026-12-31「第二個 Ic 如果不會變化就不用畫出來」，v2.208.0）
+    lab = lambda r: [t for ax in r.fig_.axes for t in ax.get_legend_handles_labels()[1]]      # noqa: E731
+    still = [_two_ic(5, 1, 61)[0], _two_ic(6, -1, 62)[0]]
+    for page in ("描出隨磁場變的 Ic", "二極體效應 JDE"):
+        a_, b_, c_ = _run_page(page, its), _run_page(page, still), _run_page(page, still, tr_use=T.USE[1])
+        assert any("第二個 Ic" in t for t in lab(a_)) and not any("第二個" in t for t in lab(b_)) and any("第一個 Ic" in t for t in lab(c_)), (page, lab(a_), lab(b_), lab(c_))
+        assert not any("改用第二個" in t[0] for t in b_.actions) and any("改用第一個" in t[0] for t in c_.actions) and "不隨磁場變（比較像引線（bulk）自己的轉變，推測），沒有畫" in b_.text and "停在 59." in b_.text, (page, [t[0] for t in b_.actions], b_.text[:1500])
+        assert "two_Ic" in b_.export, "⇩ CSV 兩種都有"
+    c = _run_page("色圖（微分 dZ/dF）", still[:1], aux_ic=True)
+    assert not any("第二個 Ic" in t.get_text() or "第一個 Ic" in t.get_text() for ax in c.fig_.axes for t in ax.texts), "色圖上也只有一條"
+    lev = lambda y: len(SM.levels(np.array(y, float)))      # noqa: E731
+    r_ = np.random.default_rng(0)
+    assert (lev(60 + r_.normal(0, 1, 40)), lev(np.r_[60 + r_.normal(0, 1, 30), 94 + r_.normal(0, 1, 30)]), lev(np.linspace(52, 59, 50)), lev(np.linspace(40, 60, 50)), lev(60 * np.cos(np.linspace(0, 1.2, 50))), lev([60, 60, 61])) == (1, 2, 1, 0, 0, 0), "一條、兩條橫線、慢慢差一成多：不變；差四成、圓頂：會變；點太少：不知道"
     # 手動改過的點：兩種各記各的（排除第一個 Ic 的點，換成第二個時那個磁場還在）
     q = T.item_parts(its[0].map2d(), {}, 1.0, 61)[0]
     k = int(np.flatnonzero(q["two"] & q["swap"] & np.isfinite(q["v"]) & np.isfinite(q["other_v"]))[5])
@@ -10827,6 +10841,168 @@ def check_one_way_v2207():
         r = _run_page("切換電流 Ic vs B（磁場）", [it], fraun=False)
         assert "電流零點" not in r.text, (noise, seed, r.text[:300])
     return "一張：每一頁都說、結果卡標 ⚠；兩張：切換配切換，差不到兩格；沒有遲滯的不提"
+
+
+def _side_map(run, side, B, Ic, lines=((3.9e-4, 9e-4), (4.15e-4, 7e-4)), jump=3e-4, R=1.4, kind="jump", foot=None, noise=2e-6, n=201, top=8e-4, T=1.6):
+    """編的一張 IV vs B（B：mT；Ic：每個磁場真的 Ic [A]）。lines：bulk（接面有電阻之後才看得到）；kind = "rsj"：不是一格跳上去，照 √(I² − Ic²) 彎上去；
+    foot：每個磁場從多少電流開始先慢慢抬起來一點點（NaN = 沒有）。正常態的雜訊大一倍半。"""
+    rng, g, rows = np.random.default_rng(1000 * run + len(B)), np.linspace(0, top, n), []
+    for k, c in enumerate(Ic):
+        on = g > c
+        v = np.where(on, R * np.sqrt(np.maximum(g ** 2 - c ** 2, 0)) if kind == "rsj" else jump + R * (g - c), 0.0) + sum(np.where((g > a) & on, dv, 0.0) for a, dv in lines)
+        if foot is not None and np.isfinite(foot[k]):
+            v = v + np.where((g > foot[k]) & ~on, 2e-6 * (np.maximum(g - foot[k], 0) / 4e-5) ** 1.5, 0.0)
+        rows.append(side * (v + rng.normal(0, noise * np.where(on, 1.5, 1.0), n)))
+    it = _Run(run, T, m=_grid(np.asarray(B) * 1e-3, side * g, np.array(rows), ("y_field", "T"), ("appl_current", "A"), ("meas_voltage", "V"), "current_bias"),
+              name=f"IV vs By_I+_1, V+_2, V-_3, I-_4, T_{T}K", cond="field")
+    it.info.mode_short, it.truth = "B⊥×I→V", np.asarray(Ic, float)
+    it.info.ranges = {"y_field": (min(B) * 1e-3, max(B) * 1e-3, [B[0] * 1e-3, B[-1] * 1e-3]), "appl_current": (min(0, side * top), max(0, side * top), [0, side * top], n)}
+    return it
+
+
+def _dome_pair(B, B0=-0.3, foot=False, **kw):
+    """編的一對：Ic⁺(B) = |Ic⁻|(2·B0 − B)；中心一邊是平的（3.2e-4 A，起伏 1.5 %）、另一邊往下掉。"""
+    B = np.asarray(B, float)
+    ic = lambda x: np.where(x < 0, 3.2e-4 * (1 + 0.015 * np.sin(3 * x)), np.maximum(3.2e-4 * (1 - 0.16 * x), 6.4e-5))      # noqa: E731
+    low = lambda x: np.where(x < -1.8, np.maximum(6e-5, 3e-4 + 1.1e-4 * (x + 1.8)), np.nan) if foot else None      # noqa: E731
+    return [_side_map(run, s, B, ic(s * (B - B0)), foot=low(s * (B - B0)), **kw) for run, s in ((21, 1), (22, -1))]
+
+
+def check_flat_top_v2208():
+    """v2.208.0：磁場沒有掃在中心兩邊各一半、間距不一樣、跳之前先慢慢抬起來——以前六成以上的磁場 Ic 一樣，就整段當成 bulk 的橫線拿掉：
+    真的 I⁺ + I⁻ 最大 −251 μA，寫 +216；中心真的 −0.3，寫 5.5 mT；真的 318 寫 104 μA。都沒有提醒。真的 bulk 還是要認得出來。"""
+    from .analysis2d import ic_trace as T
+    worst, mids, n = 0.0, [], 0
+    even, B61 = np.linspace(-5, 5, 61), lambda a, b: np.linspace(a, b, 61)      # noqa: E731
+    dense = lambda q: even[np.unique(np.r_[np.arange(0, 61, 4), q])]      # noqa: E731
+    cases = [(f"{a} ~ {b}", B61(a, b)) for a, b in ((-5, 5), (-4, 6), (-3, 7), (-1, 9), (-0.3, 6), (-6, 0), (-8, 2))]
+    cases += [("中間密", dense(np.arange(21, 36))), ("一邊密", dense(np.arange(0, 30))), ("往下掃", B61(-3, 7)[::-1])]
+    for name, B in cases:
+        for kw in ({}, dict(foot=True), dict(foot=True, lines=()), dict(foot=True, kind="rsj"))[:4 if len(B) == 61 else 2]:
+            a, b = _dome_pair(B, **kw)
+            p = T.own_lines([a, b], {}, 1e-6)
+            for it in (a, b):
+                q = T.item_parts(it.map2d(), p, 1e-6, it.run_id)[0]
+                e = np.abs(q["v"] - it.truth[np.argsort(B, kind="stable")])
+                assert np.isfinite(q["v"]).mean() > 0.95 and np.nanpercentile(e, 97) <= (1.7e-5 if kw.get("kind") else 8.1e-6), (name, kw, it.run_id, np.isfinite(q["v"]).mean(), np.nanpercentile(e, 97), q["bands"])
+                assert len([w for w in q["bands"] if not (T.flat_all(q) and w[0] <= q["still"] <= w[1])]) == (1 if kw.get("lines", 1) else 0), (name, kw, "bulk 還是要認得出來、接面自己的不能算", q["bands"])
+                worst = max(worst, float(np.nanpercentile(e, 97)) * 1e6)
+            d = a.truth - b.truth
+            r = _run_page("二極體效應 JDE", [a, b])
+            c = dict(r.cards)
+            assert abs(abs(_num(c["I⁺ + I⁻ 最大"])) - 1e6 * np.abs(d).max()) < 13 and (_num(c["I⁺ + I⁻ 最大"]) > 0) == (d[np.argmax(np.abs(d))] > 0), (name, kw, c, 1e6 * d.min(), 1e6 * d.max())
+            near = min(-0.3 - B.min(), B.max() + 0.3) < 0.12 * np.ptp(B)                        # 零磁場就在掃描的邊上：算不出來，要說為什麼
+            assert (c["中心"] == "—" and "太靠近掃描的邊上" in r.text) if near else abs(_num(c["中心"]) + 0.3) < 0.12, (name, kw, c, r.text[:500])
+            assert "跳點：" not in r.text.split("\n")[0], (name, "疏的那一段不是跳點", r.text[:80])
+            mids.append(c["中心"])
+            n += 1
+    r = _run_page("切換電流 Ic vs B", _dome_pair(B61(-3, 7), foot=True))                         # 兩筆一起比的那一頁也一樣
+    assert abs(_num(dict(r.cards)["磁場中心"]) + 0.3) < 0.12 and not r.doubt, (r.cards, r.doubt)
+    one = _dome_pair(B61(0.5, 8), foot=True)[1]                                              # 單獨一張、每個磁場都一樣：分不出是接面還是引線，照舊不描；不能寫成剛抬起來的地方
+    q = T.item_parts(one.map2d(), {}, 1e-6, 22)[0]
+    assert not (np.nan_to_num(q["v"], nan=1.0) < 2.9e-4).any() and not (np.nan_to_num(q["d"], nan=1.0) < 2.9e-4).any() and q["still"], (q["v"], q["d"], q["still"])
+    r = _run_page("二極體效應 JDE", _dome_pair(B61(0.5, 8)))
+    assert "這段磁場裡 Ic 都一樣" in r.text, r.text[:600]
+    # 雜訊蓋住的：電壓要到這裡才看得到，± 要寫得夠大
+    B = np.linspace(-9, 9, 91)
+    low = _side_map(23, 1, B, 2e-4 * (0.97 * np.abs(np.sinc(B / 3)) + 0.03), lines=(), jump=0.0, R=0.3, kind="rsj", noise=5e-6)
+    q = T.item_parts(low.map2d(), {}, 1e-6, 23)[0]
+    v = q["v"] + np.nan_to_num(q["mid"])
+    ok = np.abs(v - low.truth) <= 2 * q["err"] + 4e-6
+    assert ok[np.isfinite(q["v"])].mean() > 0.85, ("± 蓋得住", ok[np.isfinite(q["v"])].mean())
+    return f"{n} 種掃法：Ic 差不到 {worst:.0f} μA（電流一格 4），I⁺ + I⁻、正負號都對，中心 −0.3 ± 0.1（在邊上的說為什麼算不出來）；bulk 還是分得出來"
+
+
+def _ways(kind, pair):
+    """編的一對 I⁺、I⁻ 換一種掃法量 → [(頻道, 三欄 磁場 / 電流 / 值，照量的先後), …]（v2.208.0）。
+    來回：每個磁場 0 → 最大 → 0，往回掃的 Ic 是 0.8 倍；四段：0 → +I → 0 → −I → 0，一張就有兩邊；蛇形：一條往外、下一條往回；lock-in：直接量斜率（還沒除激發，單位是 V）；掃交流：用 lock-in 量、掃的就是交流電流自己，形狀和 V–I 一樣；
+    磁場來回：同一張裡 −5 → 5 → −5 mT，往下掃的中心在 +0.3；量兩次：每個磁場連續量兩條；從 152：電流從 152 μA 開始掃。"""
+    legs = []
+    for it, side in zip(pair, (1, -1)):
+        B, I, V = (np.array(a.values, float) for a in (it._m.slow, it._m.fast, it._m.z))
+        i, back = np.abs(I[0]), np.empty_like(V)
+        for k, v in enumerate(V):
+            end = np.polyval(np.polyfit(i[-30:], v[-30:], 1), i)
+            back[k] = np.where(i / (1.0 if kind == "蛇形" else 0.8) <= i[-1], np.interp(i / (1.0 if kind == "蛇形" else 0.8), i, v), end)
+        legs.append((B, I, V, back))
+    out = []
+    for B, I, V, back in legs:
+        if kind in ("來回", "四段"):
+            out.append((np.hstack([B, B]), np.hstack([I, I[:, ::-1]]), np.hstack([V, back[:, ::-1]])))
+        elif kind.startswith("蛇形"):
+            I, V = I.copy(), V.copy()
+            I[1::2], V[1::2] = I[1::2, ::-1], back[1::2, ::-1]
+            out.append((B, I, V))
+        elif kind == "磁場來回":
+            m = _IcMap(60 + len(out), 1 if I[0, -1] > 0 else -1, B0=0.3, nb=61, n=201, up=False)._m
+            out.append(tuple(np.vstack([a, np.array(b.values, float)]) for a, b in ((B, m.slow), (I, m.fast), (V, m.z))))
+        elif kind == "量兩次":
+            out.append(tuple(np.repeat(a, 2, axis=0) for a in (B, I, V + np.random.default_rng(6).normal(0, 1e-6, V.shape))))
+        elif kind == "從 152":
+            out.append((B[:, 38:], I[:, 38:], V[:, 38:]))
+        elif kind == "lock-in":
+            out.append((B, I, (np.gradient(V, I[0], axis=1) + np.random.default_rng(5).normal(0, 0.03, V.shape)) * 1e-6))
+        else:
+            out.append((B, I, V))
+    if kind == "四段":
+        out = [tuple(np.hstack([a, b]) for a, b in zip(*out))]
+    return [("lockin_X" if kind in ("lock-in", "掃交流") else "meas_voltage_K2", np.column_stack([a.ravel() for a in q])) for q in out]
+
+
+def check_scan_ways_v2208():
+    """v2.208.0：同一對資料換一種掃法量，找 Ic 的每一頁都要給一樣的數字（真的 I⁺ + I⁻ 最大 −236 μA、中心 −0.3 mT）。以前：
+    來回掃描到退回超導的電流（−192）；蛇形掃色圖整張空白、兩種 Ic 混在一起；直接看 lock-in 的通道正負號相反（+248）；磁場在同一張裡來回，中心寫 −0.01、描線那頁出錯。都沒有提醒。
+    不是從 0 開始掃、Ic 比起點還小的磁場：以前寫 +164，現在不給點、標 ⚠。"""
+    from matplotlib.figure import Figure
+    from .analysis2d import _common as C, ic_trace as T
+    from .core import legs as LG, tmpfiles as TMP
+    from .core.db import QDB
+    d, ids = TMP.mkdtemp("lta_ways_"), {}
+    kinds = ("一般", "來回", "四段", "蛇形", "蛇形有遲滯", "lock-in", "掃交流", "磁場來回", "量兩次", "從 152")
+    try:
+        def more(add, _rng):
+            for kind in kinds:
+                for chan, rows in _ways(kind, _pair_maps(noise=0.0) if kind == "lock-in" else _pair_maps()):
+                    ids.setdefault(kind, []).append(add("IV vs By", f"IV vs By_I+_1, V+_2, V-_3, I-_4, T_1.6K, {kind}", [("y_field", "T", []), ("appl_current", "A", []), (chan, "V", ["y_field", "appl_current"])],
+                                                    ["y_field", "appl_current", chan], rows))
+            return {}
+        make_db(os.path.join(d, "ways.db"), extra=more)
+        db = QDB(os.path.join(d, "ways.db"))
+        truth = {s: it.truth * 1e-6 for s, it in zip((1, -1), _pair_maps())}
+        said = {"來回": "每個磁場來回掃", "四段": "每個磁場來回掃", "蛇形有遲滯": "一條往外、下一條往回掃", "磁場來回": "磁場在同一張裡來回掃，這裡只用往上掃的那一段", "從 152": "Ic 比起點還小"}
+        for kind in kinds:
+            its = _items(db, ids[kind])
+            m = its[0].map2d()
+            assert (m.turned is not None) == kind.startswith("蛇形") and (np.diff(m.fast.values[:, :150], axis=1) > 0).all(), (kind, "每一條都翻成同一個方向")
+            for name, key in (("二極體效應 JDE", "I⁺ + I⁻ 最大"), ("描出隨磁場變的 Ic", "差最多"), ("正負對折 2D", "差最多")):
+                r = _run_page(name, its)
+                c = dict(r.cards)
+                assert abs(_num(c[key]) + 236) < 9 or kind == "從 152" and 120 < abs(_num(c[key])) < 180, (kind, name, c)
+                assert abs(_num(next(v for k, v in r.cards if "中心" in k)) + 0.3) < 0.12 if name != "正負對折 2D" else True, (kind, name, c)
+                assert [k for k, v in said.items() if v in r.text] == [k for k in said if said[k] == said.get(kind)], (kind, name, r.text[:600])
+                assert set(r.doubt) == ({k for k, _v in r.cards if k in ("I⁺ + I⁻ 最大", "η 最大", "差最多", "η")} if kind == "從 152" else set()), (kind, name, r.doubt)
+                assert name != "描出隨磁場變的 Ic" or ("算不出 R_N（lock-in 還沒除以交流激發" in r.text) == (kind == "lock-in") and ("就有一點點電阻" in r.text) == (kind == "lock-in"), (kind, r.text[:900])
+            use = [LG.outward(it) for it in its]
+            for it in use:
+                for q in T.item_parts(it.map2d(), {}, 1e-6, it.run_id):
+                    real = np.interp(q["B"], np.linspace(-5e-3, 5e-3, 61), truth[q["side"]])
+                    off, small = np.abs(np.where(np.isfinite(q["v"]), q["v"], q["d"]) - real), real < q["g"][0] - 2e-6
+                    assert len(q["B"]) == (len(q["B"]) if kind == "蛇形有遲滯" else 61) and np.nanpercentile(off, 95) <= 8.1e-6 and np.isfinite(off[~small]).mean() > 0.95, (kind, it.run_id, q["side"], len(off), np.nanpercentile(off, 95) * 1e6)
+                    assert not np.isfinite(off[small]).any() and small.sum() <= q["late"].sum() <= small.sum() + 2 and (kind != "從 152") == (not small.any()), (kind, it.run_id, small.sum(), q["late"].sum())
+            fig = Figure()                                                    # 色圖：畫得出來，來回掃的只畫去程
+            ax = fig.add_subplot()
+            im = C.add_map(fig, ax, m.slow.values, m.fast.values, m.z.values, "viridis", (None, None), "V")
+            Z = np.ma.filled(np.ma.masked_invalid(np.asarray(im.get_array(), float)), np.nan)
+            assert np.isfinite(Z).mean() > 0.95 and [any(w in str(a.get_ylabel()) for a in fig.axes) for w in ("（去程）", "（往上掃的）", "（第一次）")] == [kind in ("來回", "四段"), kind == "磁場來回", kind == "量兩次"], (kind, np.isfinite(Z).mean(), [a.get_ylabel() for a in fig.axes])
+        assert [C.is_slope(_items(db, ids[k])[0].map2d()) for k in ("一般", "lock-in", "掃交流")] == [False, True, False], "lock-in 的通道是 dV/dI 還是 V–I 的形狀，看資料"
+        its = _items(db, ids["一般"])
+        assert LG.outward(its[0]) is its[0] and not LG.words(its), "一般的掃法一個字都不能多"
+        its = _items(db, ids["lock-in"])[:1]                                  # 還沒除激發的 lock-in：其他頁也是找峰（以前「描出 Ic 邊界」寫 96、說沒有看到 bulk、給一個沒有的 ΔB）
+        got = [dict(_run_page(n, its).cards) for n in ("描出 Ic 邊界", "接面和 bulk 的轉變（接面", "FFT／直方圖", "超電流分布 J(x)")]
+        assert abs(_num(got[0]["|Ic+| 最大"]) - 326) < 10 and abs(_num(got[1]["bulk"]) - 390) < 10 and got[2] == {"干涉": "沒有看到"}, got
+    finally:
+        TMP.remove(d)
+    return f"{len(kinds)} 種掃法 × 3 頁：I⁺ + I⁻ 都是 −236 ± 9 μA、中心都對；來回、蛇形的說明用了哪一半；不是從 0 開始掃、看不到 Ic 的磁場不給點、標 ⚠；色圖都畫得出來"
 
 
 def check_center_v2207():
@@ -12591,6 +12767,7 @@ def check_numbers_v2191(db, runs):
     new = {"甲｜map": {"Ic": [100.05], "t/x": [5, 1.2, 2.0], "新的": [3.0]}, "乙｜iv": {"Tc": [7.2]}, "丙｜iv": {"Tc": [1.0]}}
     diff = N.compare(old, new)
     assert [d[:2] for d in diff] == [("甲｜map", "t/x")] and "「甲」最多差 17 %" in N.say(diff, 2, "1.0") and "沒有改到數字" in N.say([], 2, "1.0"), (diff, N.say(diff, 2, "1.0"))
+    assert N.say([("甲｜map", "Ic +- (uA)", [1.0], [1.1], 0.09), ("乙｜map", "Ic +-", [1.0], [2.0], 0.5), ("乙｜map", "Ic", [100.0], [101.0], 0.01)], 2, "1.0").endswith("「乙」最多差 1 %、「甲」只有 ± 差一點（9 %）"), "± 變了不能看起來像數字變了"
     try:
         saved = N.load(TOOL_ROOT)
     except OSError:
@@ -18831,7 +19008,7 @@ def run_gui_measure(rep, timeout=60):
             ivs = [iv(10 * i + (s < 0), b, s) for i, b in enumerate((-1.3, -0.3, 0.7)) for s in (1, -1)]
 
             def two(seed, side, T_K):                                               # v2.205.0：先跳一小步、再整個跳上去的（另一組接點，不和上面的配對）
-                q = _two_ic(seed, side, nB=61, nI=201)[0].m
+                q = _two_ic(seed, side, nB=61, nI=201, fall=26)[0].m
                 return add("IV vs By", f"IV vs By_I+_5, V+_6, V-_7, I-_8, T_{T_K:g}K", spec, ["y_field", "appl_current", "meas_voltage"],
                            np.column_stack([q.slow.values.ravel(), q.fast.values.ravel(), q.z.values.ravel()]))
 
@@ -25866,6 +26043,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("好幾個溫度的轉折連成線，不會接到別條（已知答案；v2.207.0）", check_linkup_v2207)
     rep.check("電流零點：Ic vs B、多筆 Ic(B)、接面和 bulk、J(x) 也扣（已知答案；v2.207.0）", check_izero_pages_v2207)
     rep.check("磁場中心：有幾個磁場沒有零電壓、電流零點偏都不會跑掉（已知答案；v2.207.0）", check_center_v2207)
+    rep.check("描線：磁場沒有掃在中間、圓頂很平、間距不一樣、先慢慢抬起來（已知答案；v2.208.0）", check_flat_top_v2208)
+    rep.check("換一種掃法（來回、蛇形、磁場來回、不是從 0 開始、lock-in…）：每一頁同一個答案（已知答案；v2.208.0）", check_scan_ways_v2208)
     rep.check("量測的問題：R(T)、霍爾、轉移曲線（量程滿了、零點、接反、沒掃完；已知答案；v2.207.0）", check_other_pages_v2207)
     rep.check("量測的問題：⚠ 先寫一行短的（v2.207.0）", check_brief_v2207)
     rep.check("一路從 −I 掃到 +I：退回超導的電流不當成二極體效應（已知答案；v2.207.0）", check_one_way_v2207)

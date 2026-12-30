@@ -21,7 +21,7 @@ import numpy as np
 
 from . import chanmap, limits, relabel
 from .measurement import (base_unit, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
-                          reshape_grid, symbol)
+                          reshape_grid, symbol, unfold)
 
 
 # ---------------------------------------------------------------------------
@@ -294,10 +294,11 @@ class Dataset:
             data = self.tables.get(z, self.data)
             slow, fast = order_setpoints(data, self.setpoints)
             S, F, Z = reshape_grid(data[slow], data[fast], data[z])
+            F, Z, turned = unfold(F, Z)                          # 蛇形掃的：每一條翻成一樣的順序（v2.208.0）
             S, F = clean_zero(S), clean_zero(F)
             u = self.units
             hit = cache[z] = Map2D(Axis(slow, u.get(slow, ""), S), Axis(fast, u.get(fast, ""), F),
-                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast))
+                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast), turned)
         from dataclasses import replace
         return replace(hit, slow=replace(hit.slow, values=hit.slow.values.copy()),
                        fast=replace(hit.fast, values=hit.fast.values.copy()),

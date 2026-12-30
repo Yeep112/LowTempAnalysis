@@ -20,6 +20,7 @@ from ..core import junction as JN
 from ..core import limits as LM
 from ..core import oneway as OW
 from ..core import smallstep as SS
+from ..core.legs import step_of
 from ..core.registry import Drag, P, Result, analysis, sharp
 from . import _at_field as AF
 from . import _average as AV
@@ -28,7 +29,7 @@ from . import _jumps as J
 from . import _reading as RE
 from . import _small as SM
 from ..analysis1d._common import crossed
-from ._common import cmap_param, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, load_view, near_T, pre_order, see_both, to_float
+from ._common import cmap_param, RANGES, _cached, _fingerprint, add_map, color_limits, fmt_current, halves, is_slope, load_view, near_T, pre_order, see_both, to_float
 from .ic_edges import fix_value, set_fix, without
 
 NAME = "描出隨磁場變的 Ic（正負疊在一起）"
@@ -112,6 +113,16 @@ def trace(s, lock=False, static=True, lo=None, hi=None, keep=2.0, k=6.0, first=F
     return dict(_find(s, D, gm, lock, static, lo, hi, keep, k, first), D=D, gm=gm)
 
 
+def _volts(g, D, noise):
+    """lock-in 的 dV/dI 對電流積分 → (V, 雜訊)：超導那一段的零點先扣掉；雜訊一路加起來是 √點數 倍（v2.208.0）。"""
+    n0, step = max(3, min(int(0.03 * D.shape[1]), 12)), np.diff(g)
+    with np.errstate(all="ignore"):
+        y = D - np.nanmedian(D[:, :n0], axis=1)[:, None]
+    y = np.where(np.isfinite(y), y, 0.0)
+    V = np.concatenate([np.zeros((len(y), 1)), np.cumsum(0.5 * (y[:, 1:] + y[:, :-1]) * step, axis=1)], axis=1)
+    return V, noise * float(np.median(step)) * np.sqrt(D.shape[1])
+
+
 def _tail(V):
     """每一列最後面空的那一段（整列都空的不算）。"""
     ok = np.isfinite(V)
@@ -152,20 +163,22 @@ def _steepest(x, D, gm, wide):
 
 def bulk_lines(q):
     """item_parts 的一邊 → 不隨磁場動的那幾條（bulk）：[每個磁場的電流 A（看不到 = NaN）…]，由小到大（v2.181.0）。"""
-    if not q["bands"] or q["lock"] or not q["noise"] > 0:
+    if not q["bands"] or not q["noise"] > 0:
         return []
     key = ("bulk", _fingerprint(q["g"], q["B"], q["V"]), tuple(q["bands"]), q["Rs"])
     return _cached(key, lambda: (_bulk_lines(q),), _FOUND, 300)[0]
 
 
 def _bulk_lines(q):
-    A, ga, f = _coarse(q["g"], q["V"], q["D"], q["gm"], False)
-    out = BL.lines(BL.views(A, ga, BL.plateau(q["V"] - q["Rs"] * q["g"]), q["noise"], q["g"]), A, ga)
+    A, ga, f = _coarse(q["g"], q["V"], q["D"], q["gm"], q["lock"])
+    W, noise = _volts(q["g"], q["V"], q["noise"]) if q["lock"] else (q["V"] - q["Rs"] * q["g"], q["noise"])      # lock-in 也看得到（v2.208.0；以前寫「沒有看到 bulk」）
+    out = BL.lines(BL.views(A, ga, BL.plateau(W), noise, q["g"]), A, ga)
     return [_steepest(y, q["D"], q["gm"], float(np.median(np.diff(ga)))) for y in out] if f > 1 else out
 
 
-def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False):
-    """真的去找的那一段（慢的）；結果只有幾條線，留很多張也不佔記憶體。"""
+def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
+    """真的去找的那一段（慢的）；結果只有幾條線，留很多張也不佔記憶體。
+    own：這一段磁場裡 Ic 完全不變的時候，那條平的就是 Ic（配成一對的另一邊會變才給，own_lines；v2.208.0）。"""
     g, V = s["g"], s["V"]
     A, ga, f = _coarse(g, V, D, gm, lock)
     seen = np.isfinite(A) if s.get("flat") else None
@@ -176,22 +189,39 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False):
     if s.get("flat"):                                                     # 平掉的那一段：微分不能用，但是電壓很大，不是不知道（v2.206.0）
         W = np.where(_tail(V), s["flat"], W)
     begin = int(np.searchsorted(g, lo)) if lo is not None else 0
-    short = LM.reach(g, W, noise)                                        # 電流有沒有掃到 Ic（v2.206.0）
+    U, nU = _volts(g, W, noise) if lock else (W, noise)                   # 「跳上去了沒有」要看電壓：lock-in 的正常態是定值，先積分回去（v2.208.0；以前寫成沒掃到、或描到 bulk）
+    short = LM.reach(g, U, nU)                                           # 電流有沒有掃到 Ic（v2.206.0）
     score = RD.peaks_score(A)
-    band, up, rise = np.zeros(len(ga), bool), None, BL.plateau(W, begin)
+    band, up, rise, mine, vague, most = np.zeros(len(ga), bool), None, BL.plateau(U, begin), [], None, None
     if static:
         if seen is not None:                                              # 有平掉的：只看還量得到、接面已經整個跳上去的磁場（自己從零電壓跳上去的不算；v2.206.0）
-            seen &= BL.seen(rise, max(noise, 0.05 * s["flat"]), g, ga)      # 6 × → 到量程的三成
+            seen &= BL.seen(rise, max(nU, 0.0 if lock else 0.05 * s["flat"]), g, ga)      # 6 × → 到量程的三成
         band = RD.static_band(score, seen=seen)
         for a, b in BL.groups(band):                                     # 側峰停在一個值不會掉到 0 的樣品：那段平的是接面自己，不是 bulk（v2.181.0）
-            if BL.own_tail(rise, noise, g, ga[a], ga[b]):
+            if BL.own_tail(rise, nU, g, ga[a], ga[b]):
                 band[a:b + 1] = False
-        if not lock and noise > 0:                                        # 只看已經有電壓的磁場：接面比 bulk 高的那幾個磁場看不到 bulk 的線（v2.181.0）
+        if noise > 0:                                                     # 只看已經有電壓的磁場：接面比 bulk 高的那幾個磁場看不到 bulk 的線（v2.181.0）
             up = rise
-            band = band | BL.where(BL.views(A, ga, up, noise, g), ga)
+            band = band | BL.where(BL.views(A, ga, up, nU, g), ga)
+            for a, b in BL.groups(band):                                 # 圓頂的頂很平、磁場只掃到一邊：六成的磁場 Ic 都一樣，也是接面自己（v2.208.0）
+                top = BL.own_top(score, rise, nU, g, ga, ga[a], ga[b])
+                if top:
+                    band[a:b + 1] = False
+                    mine.append((a, b))
+                elif top is None and vague is None and not band[:a].any():
+                    most = BL.first_rows(rise, g, ga, ga[a], ga[b])       # 幾乎每個磁場都在這裡第一次跳上去（跳之前最多先慢慢抬起來一點點）：等一下看有沒有別的會動的線
+                    if most.mean() >= 0.6 and BL.creeps(rise, nU, most, int(np.searchsorted(g, ga[a] - 1.5 * float(np.median(np.diff(ga)))))):
+                        vague = a, b
     inside = (ga >= (lo or 0.0)) & (ga <= (hi if hi is not None else np.inf))
-    score = np.where(inside & ~band, score, 0.0)
+    raw, score = score, np.where(inside & ~band, score, 0.0)
     path = RD.tidy(RD.best_path(score), score, keep=keep)
+    still = vague and inside[vague[0]:vague[1] + 1].all() and max(np.mean(path > vague[1]), np.mean((path >= 0) & (path < vague[0]))) < 0.5      # 第一次跳上去的地方每個磁場都一樣，上面、下面都沒有會動的線：這一段磁場裡 Ic 完全不變（v2.208.0）
+    if still and own:
+        a, b = vague
+        band[a:b + 1] = False
+        mine.append(vague)
+        score = np.where(inside & ~band, raw, 0.0)
+        path = RD.tidy(RD.best_path(score), score, keep=keep)
     d = np.where(path >= 0, ga[np.maximum(path, 0)], np.nan)
     if f > 1:
         d = _steepest(d, D, gm, 0.5 * float(np.median(np.diff(ga))) * (1.0 if lock else 2.0))
@@ -200,11 +230,16 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False):
     wall = bands[0][0] - 1.5 * float(np.median(np.diff(ga))) if bands else np.inf      # 一直到橫線才有電壓：碰到的是那條橫線，不是隨磁場變的 Ic
     past = np.zeros(len(V), bool)                                        # 過了橫線還是零電壓的磁場：接面比 bulk 高（v2.181.0）
     if bands and up is not None:
-        past = BL.quiet(up, noise, int(np.searchsorted(g, wall)))
+        past = BL.quiet(up, nU, int(np.searchsorted(g, wall)))
+        if vague and band[vague[0]]:                                       # 大部分的磁場都在這條線才第一次真的跳上去；跳之前先慢慢抬起來一點點電壓的也是（v2.208.0；以前寫成抬起來的地方，真的 318 寫 104 μA）
+            past = past | most
+
+    step = float(np.median(np.diff(ga)))
 
     def onset(q):
         same = RD.fixed_rows(q, len(g)) if static else np.zeros(len(q), bool)
-        if same.any() and BL.own_tail(rise, noise, g, float(g[q[same].min()]), float(g[q[same].max()])):
+        at = (float(g[q[same].min()]), float(g[q[same].max()])) if same.any() else None
+        if at and (any(ga[a] - 4 * step <= at[1] and at[0] <= ga[b] + 4 * step for a, b in mine) or BL.own_tail(rise, nU, g, *at) or BL.own_top(raw, rise, nU, g, ga, *at)):
             same[:] = False
         y = np.where((q >= 0) & ~same, g[np.maximum(q, 0)], np.nan)
         y[(y >= wall) & ~past] = np.nan
@@ -212,6 +247,10 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False):
         return y
     old = onset(RD.leave_plateau(W, noise, k=k, start=begin))
     v, early, pre = old, np.full(len(old), np.nan), 0.0
+    if lock and np.isfinite(d).mean() > 0.5:                               # lock-in：峰的前一點；一開始有一點點電阻的地方記在 early（v2.208.0）
+        new = onset(RD.before_peak(BL.plateau(W, begin), np.where(np.isfinite(d), np.searchsorted(g, np.where(np.isfinite(d), d, 0.0) * (1 - 1e-9)), -1), noise))
+        early = np.where(new - old > np.maximum(3.0 * float(np.median(np.diff(g))), 0.08 * new), old, np.nan)
+        v = old if first else new
     if not lock:
         q = RD.leave_main(W, noise, k=k, start=begin, stop=int(np.searchsorted(g, min(wall, hi if hi is not None else np.inf))))
         if past.any():                                                  # 這幾個磁場橫線擋不到：看到最後
@@ -240,6 +279,13 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False):
         v, d, early, new, old = np.where(gone, np.nan, np.where(dead, 0.0, v)), *(np.where(dead, np.nan, y) for y in (d, early, new, old))
     if not s.get("field", True):
         short[short == 2] = 0                                             # 閘極：電阻本來就會差很多倍，不能拿別的閘極電壓來比
+    late = np.zeros(len(V), bool)
+    if LM.late_start(g):
+        late = dead | LM.begun(g, W, noise, np.where(np.isfinite(v) & ~dead, np.searchsorted(g, np.where(np.isfinite(v), v, 0.0) * (1 - 1e-9)), -1), lock, int(np.searchsorted(g, wall)))
+        dead = np.zeros(len(V), bool)                                     # 不是從 0 開始掃的，看不出來是真的沒有超導、還是 Ic 比起點小
+    if late.any():                                                        # 電流不是從 0 開始掃、一開始就有電阻的磁場：Ic 比起點小，看不到（v2.208.0）
+        v, d, early, new, old = (np.where(late, np.nan, y) for y in (v, d, early, new if not lock else old, old))
+        short[late] = 0
     if short.any():                                                       # 電流沒掃到 Ic 的磁場不給點（v2.206.0；以前這裡會空著、但是最大值照樣算）
         d, new, early = (np.where(short > 0, np.nan, y) for y in (d, old if lock else new, early))
         v = np.where(short == 1 if first else short > 0, np.nan, v)      # 「剛離開零電壓」：看得到一點點電壓就算有
@@ -266,7 +312,8 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False):
             j, on = np.maximum(q["at"], 0), q["at"] >= 0
             half = 0.5 * np.diff(g)[np.minimum(j, len(g) - 2)]
             small.append(dict(v=np.where(on, g[j], np.nan), d=np.where(on, g[j] + half, np.nan), half=half, h=q["h"], s=q["s"]))
-    return dict(d=d, v=v, bands=bands, noise=noise, Rs=Rs, early=early, pre=pre, past=past, mid=mid, err=err, small=small, huge=huge, up_v=up_v, up_top=up_top, short=short, dead=dead)
+    return dict(d=d, v=v, bands=bands, noise=noise, Rs=Rs, early=early, pre=pre, past=past, mid=mid, err=err, small=small, huge=huge, up_v=up_v, up_top=up_top, short=short, dead=dead, late=late,
+                still=0.5 * float(ga[vague[0]] + ga[vague[1]]) if still else None)
 
 
 def flipped(Ba, Bb, b, c):
@@ -288,34 +335,110 @@ def best_flip(Ba, a, Bb, b, scale=False):
 
 
 LEVEL = 0.5              # 扣掉整條差之後，平均差剩不到這個比例才算真的有整條差（v2.207.0）
+MOST_LEVEL = 0.3         # 整條差最多是 Ic 的幾成：電流零點、放大倍率不會更大（v2.208.0：磁場只掃到一邊的時候，會拿「差兩百 μA」湊出一個假的中心）
+
+
+def spread(B):
+    """每個磁場代表多寬（中間的間距 = 1）：間距不一樣的時候，密的那一段不能說了算（v2.208.0）。間距差不多一樣 → 全部 1。"""
+    B = np.asarray(B, float)
+    if len(B) < 3:
+        return np.ones(len(B))
+    o = np.argsort(B, kind="stable")
+    gap = np.abs(np.gradient(B[o]))
+    unit = step_of(B)
+    w = np.ones(len(B))
+    if unit > 0 and (gap.max() > 1.3 * unit or gap.min() < 0.7 * unit):
+        w[o] = gap / unit
+    return w
+
+
+def _every_other(y):
+    """蛇形掃有遲滯的只用往外掃的那幾條：一條有、一條沒有。沒有的不是缺，是沒有拿來用 → 哪幾條要留。"""
+    miss = ~np.isfinite(y)
+    alone = miss & ~np.concatenate([[False], miss[:-1]]) & ~np.concatenate([miss[1:], [False]])
+    return ~miss if miss.mean() > 0.3 and alone.sum() > 0.8 * miss.sum() else np.ones(len(y), bool)
 
 
 def _best_flip(Ba, a, Bb, b, scale=False):
+    keep = _every_other(np.asarray(b, float))                               # 反過來要內插的那一張：只看有用到的那幾條（v2.208.0；不然中心只能落在格子上，差 0.2 mT）
+    Bb, b = np.asarray(Bb, float)[keep], np.asarray(b, float)[keep]
     a, b = (np.where(np.asarray(y, float) > 0, y, np.nan) for y in (a, b))      # 沒有超導的磁場（Ic = 0）不拿來找中心：只有一邊有的話會把中心拉走（v2.207.0）
-    ok = np.isfinite(a)
+    ok, w = np.isfinite(a), spread(Ba)
     if ok.sum() < 8 or np.isfinite(b).sum() < 8:
         return None
     there = Bb[np.isfinite(b)]                                            # b 有值的那一段在 Ba 上最多幾點：兩張的磁場間距不一樣時不能直接比點數（v2.185.0：0.1、0.2 mT 的兩張以前會漏掉對的中心）
-    need = 0.5 * min(ok.sum(), np.ptp(there) / max(float(np.median(np.abs(np.diff(np.sort(Ba))))), 1e-12))
+    need = 0.5 * min(float(w[ok].sum()), np.ptp(there) / max(step_of(Ba), 1e-12))
     lo, hi = float(min(Ba.min(), Bb.min())), float(max(Ba.max(), Bb.max()))
-    cs = np.linspace((lo + hi) / 2 - 0.25 * (hi - lo), (lo + hi) / 2 + 0.25 * (hi - lo), 501)
     k_ = float(np.nanpercentile(a, 95) / np.nanpercentile(b, 95)) if scale and np.nanpercentile(b, 95) > 0 else 1.0
-    off = np.array([a - k_ * flipped(Ba, Bb, b, c) for c in cs])
-    d, n = np.abs(off), np.isfinite(off).sum(axis=1)
-    use = n >= max(8, need)
-    if not use.any():
-        return None
-    cs, d, n, off = cs[use], d[use], n[use], off[use]
-    k, level = int(np.argmin(np.nansum(d, axis=1) / n)), 0.0
-    mids = np.nanmedian(off, axis=1)
-    flat = np.abs(off - mids[:, None])                                       # I⁺ 整條比 |I⁻| 高一截（電流零點、放大倍率、零磁場也有的二極體效應）：先扣掉再找中心，不然中心會移過去補那一截
-    q = int(np.argmin(np.nansum(flat, axis=1) / n))
-    if np.nansum(flat[q]) / n[q] < LEVEL * np.nansum(d[k]) / n[k]:
-        d, k, level = flat, q, float(mids[q])
+    top = max(float(np.nanpercentile(a, 95)), k_ * float(np.nanpercentile(b, 95)))
+    mean = lambda y, on: np.nansum(y * w, axis=1) / on      # noqa: E731
+
+    tall = lambda y: np.nanmax(y, axis=-1) - np.nanmin(y, axis=-1)      # noqa: E731
+    span_a, span_b = float(tall(a)), k_ * float(tall(b))
+
+    def at(cs, least):
+        """這幾個中心裡最合的 → (cs, 差, 第幾個, 扣掉的整條差, 平均差, 重疊的那一段 Ic 變多少)；沒有一個重疊得夠多 → None。
+        重疊的那一段兩條線都要真的有變（全部的四分之一以上）：只疊到兩條都很平的尾巴，怎麼疊都合（v2.208.0）。"""
+        fb = np.array([k_ * flipped(Ba, Bb, b, c) for c in cs])
+        off = a - fb
+        both = np.isfinite(off)
+        on = (both * w).sum(axis=1)
+        use = (both.sum(axis=1) >= 8) & (on >= least)
+        if not use.any():
+            return None
+        cs, off, on, fb, both = cs[use], off[use], on[use], fb[use], both[use]
+        rise = tall(np.where(both, a, np.nan))
+        real = (rise >= 0.25 * span_a) & (tall(np.where(both, fb, np.nan)) >= 0.25 * span_b)
+        if real.any():
+            cs, off, on, rise = cs[real], off[real], on[real], rise[real]
+        d = np.abs(off)
+        k, level = int(np.argmin(mean(d, on))), 0.0
+        mids = np.nanmedian(off, axis=1) if (w == 1).all() else np.array([_middle_of(y, w) for y in off])
+        flat = np.abs(off - mids[:, None])                                   # I⁺ 整條比 |I⁻| 高一截（電流零點、放大倍率、零磁場也有的二極體效應）：先扣掉再找中心，不然中心會移過去補那一截
+        q = int(np.argmin(np.where(np.abs(mids) <= MOST_LEVEL * top, mean(flat, on), np.inf)))
+        if abs(mids[q]) <= MOST_LEVEL * top and mean(flat, on)[q] < LEVEL * mean(d, on)[k]:
+            d, k, level = flat, q, float(mids[q])
+        return cs, d, k, level, float(mean(d, on)[k]), float(rise[k]) if real.any() else 0.0
+    here = np.abs(a - k_ * np.interp(Ba, Bb, b, left=np.nan, right=np.nan))
+    same_ = float(np.nansum(here * w) / max(float((np.isfinite(here) * w).sum()), 1e-9))
+    got = at(np.linspace((lo + hi) / 2 - 0.25 * (hi - lo), (lo + hi) / 2 + 0.25 * (hi - lo), 501), need)
+    if got is None or got[2] in (0, len(got[0]) - 1) or got[4] > max(0.1 * top, 0.5 * same_) or not got[5]:      # 最合的在找的範圍的邊上、或根本疊不起來：真的中心在更外面（磁場沒有掃在中間）。重疊不到一半也可以，只要重疊的那一段 Ic 真的有變（v2.208.0）
+        far = at(np.linspace(lo, hi, 1001), 0.3 * need)
+        if far is None or far[2] in (0, len(far[0]) - 1) or not far[4] < 0.1 * far[5]:
+            return None
+        got = far
+    cs, d, k, level, *_rest = got
     f = flipped(Ba, Bb, b, cs[k])
     here = np.abs(a - np.interp(Ba, Bb, b, left=np.nan, right=np.nan))
-    return dict(B0=float(cs[k]), err=_flip_err(cs, d, k, Ba), curve=f, n=int(n[k]), med=float(np.nanmedian(np.abs(a - f))), level=level,
+    return dict(B0=float(cs[k]), err=_flip_err(cs, d, k, Ba, w), curve=f, n=int(np.isfinite(d[k]).sum()), med=float(np.nanmedian(np.abs(a - f))), level=level,
                 same=float(np.nanmedian(here)) if np.isfinite(here).any() else float("nan"))
+
+
+def why_no_center(Ba, a, Bb, b, unit="", scale=1.0):
+    """中心找不到的原因 → 一句話（v2.208.0）。正、負的 Ic 在真正的零磁場一樣大，兩條線交叉的地方就在中心附近：太靠近掃描的邊上，反過來只疊得到一小段。"""
+    a, b = (np.where(np.asarray(y, float) > 0, y, np.nan) for y in (a, b))
+    if min(np.isfinite(a).sum(), np.isfinite(b).sum()) < 8:
+        return "描到的點太少，算不出來"
+    d = a - np.interp(Ba, Bb[np.isfinite(b)], b[np.isfinite(b)], left=np.nan, right=np.nan)
+    ok = np.flatnonzero(np.isfinite(d))
+    if len(ok) < 8:
+        return "正、負兩張的磁場範圍重疊太少，算不出來"
+    lo, hi = float(Ba.min()), float(Ba.max())
+    y = np.convolve(np.pad(d[ok], 1, mode="edge"), np.ones(3) / 3, "valid")
+    c = float(Ba[ok[int(np.argmin(np.abs(y)))]])
+    if min(c - lo, hi - c) > 0.25 * (hi - lo) or y.min() * y.max() > 0 and np.abs(y).min() > 0.2 * float(np.median(np.abs(y))):      # 交叉的地方在中間、或根本沒有交叉
+        return "正、負反過來疊不起來（整條差一截、形狀不一樣，或中間重新降溫過），算不出來"
+    side = c - lo < hi - c
+    return (f"零磁場太靠近掃描的邊上（兩條線在 {c / scale:.3g} {unit} 附近一樣大），反過來只疊得到一小段，算不出來。"
+            f"{'往下' if side else '往上'}多掃到 {(4 * c - (hi if side else lo)) / 3 / scale:.2g} {unit} 左右就有").replace("-", "−")
+
+
+def _middle_of(y, w):
+    """加權的中位數。"""
+    i = np.flatnonzero(np.isfinite(y))
+    i = i[np.argsort(y[i])]
+    c = np.cumsum(w[i])
+    return float(y[i[np.searchsorted(c, 0.5 * c[-1])]]) if len(i) else np.nan
 
 
 def own_center(S, Icp, Icn, unit=""):
@@ -329,7 +452,7 @@ def own_center(S, Icp, Icn, unit=""):
     S, a, b = S[o], a[o], b[o]
     fl = best_flip(S, a, S, b)
     if fl is None:
-        return None, None, "磁場中心 B₀：描到的點太少，算不出來"
+        return None, None, "磁場中心 B₀：" + why_no_center(S, a, S, b, unit)
     x, e, _dec = pm(fl["B0"], fl["err"])
     top = max(float(np.nanmax(a)), float(np.nanmax(b)))
     poor = fl["med"] > 0.1 * top and np.isfinite(fl["same"]) and fl["med"] > 0.35 * fl["same"]
@@ -825,7 +948,7 @@ def trace_params(when=None, needs=""):
           tip="dV/dI 的峰：整張圖一起挑一條連續的亮線，跳得明顯的地方最準。原始的 V：每個磁場從 I = 0 往外，V 剛離開零電壓的那一點，慢慢抬起來的地方也描得到", **kw()),
         P("tr_use", "用哪一個 Ic", USE[0], USE, section=FIND, missing=_old_use,
           tip="有些磁場會先跳一小步（dV/dI 上很小的峰）、再整個跳上去，就有兩個 Ic。最先跳的：小台階；沒有小台階的磁場就是主要那一跳。主要跳上去的：電壓跳最多的那一條。"
-              "小台階要前後三個磁場、一半以上在差不多的電流也有才算，只有自己那個磁場有的是跳點。沒有小台階的圖，兩種一樣。不分兩種：以前的描法，一條線可能一段是第一個、一段是第二個；以前存的結果檔照這樣算", **kw()),
+              "小台階要前後三個磁場、一半以上在差不多的電流也有才算，只有自己那個磁場有的是跳點。沒有小台階的圖，兩種一樣。主要那一跳停在固定的電流、不隨磁場變的不會畫出來，要看就在這裡選第二個。不分兩種：以前的描法，一條線可能一段是第一個、一段是第二個；以前存的結果檔照這樣算", **kw()),
         P("tr_static", "不理不隨磁場變的橫線", True, section=FIND,
           tip="同一個電流、六成以上的磁場都有亮線 = 不隨磁場變（引線、接點自己的轉變），不是要描的。要描的那條本來就很平時關掉", **kw()),
         P("tr_lo", "只在這段 |I| 找：從（空白 = 不限）", "", section=FIND, tip="照圖上電流軸的單位，例如 50", **kw()),
@@ -847,10 +970,12 @@ def trace_params(when=None, needs=""):
 
 def _warm(items, p, progress):
     """背景先描好、固定磁場的 IV 先讀好（畫圖的時候直接拿）：選很多個溫度時畫面不會停住。"""
-    fs, got = None, []
+    fs, got = load_view(items[0]).f_scale or 1.0 if items else 1.0, []
     for k, it in enumerate(items):
         progress(k, len(items), f"描線 run {it.run_id}")
-        fs = fs or load_view(it).f_scale or 1.0
+        item_parts(sharp(it).map2d(), p, fs, it.run_id)
+    p = own_lines(items, p, fs)
+    for it in items:
         m = sharp(it).map2d()
         got += [dict(q, it=it, run=it.run_id, m=m) for q in item_parts(m, p, fs, it.run_id)]
         LM.missed(it, p)                                                  # 哪些磁場電流沒掃到（v2.206.0）
@@ -875,12 +1000,14 @@ def item_parts(m, p, fs, run=None):
     lo, hi = (None if x is None else abs(x) * fs for x in (to_float(p.get("tr_lo")), to_float(p.get("tr_hi"))))
     static, keep, k = bool(p.get("tr_static", True)), float(p.get("tr_keep") or 2.0), float(p.get("tr_k") or 6.0)
     first = p.get("tr_on", ONSET[0]) == ONSET[1]
-    lock, out, i0 = pre_order(m) == 1, [], I0.value(p, fs, run)
+    lock, out, i0, flat_ = is_slope(m), [], I0.value(p, fs, run), p.get("tr_own") or ()
     for side, h in halves(m).items():
         s = dict(side_map(h, side, odd=not lock), flat=getattr(m, "flat", None), field=m.slow.unit == "T")
         D, gm = _slope(s["g"], s["V"], lock)
-        key = (_fingerprint(s["g"], s["B"], s["V"]), lock, static, lo, hi, keep, k, first, s["flat"], s["field"])
-        t = dict(_cached(key, lambda: _find(s, D, gm, lock, static, lo, hi, keep, k, first), _FOUND, 300), D=D, gm=gm)
+        own = (run, side) in flat_
+        key = (_fingerprint(s["g"], s["B"], s["V"]), lock, static, lo, hi, keep, k, first, s["flat"], s["field"]) + (own,) * own
+        t = dict(_cached(key, lambda: _find(s, D, gm, lock, static, lo, hi, keep, k, first, own), _FOUND, 300), D=D, gm=gm)
+        t["owned"], t["raw_ac"] = own, lock and pre_order(m) != 1             # lock-in 還沒除以交流激發：形狀對，大小不是 Ω
         t.update(SM.kinds(t, float(np.median(np.diff(s["g"]))), SM.which(p)))      # 兩種 Ic：最先跳的、主要跳上去的（v2.205.0）
         if (t["short"] == 2).any():                                          # 主要那一跳在掃到的電流之外的磁場：主要那一條空著
             for key in ("v", "d", "other_v", "other_d"):
@@ -910,6 +1037,32 @@ def item_parts(m, p, fs, run=None):
     if len(out) == 2:                                                        # 從 −5 掃到 +500 μA：負的那邊只沾到一點點、什麼都沒有，不能當成一張 I⁻（會和自己配成一對，真的 I⁻ 那張就沒有人配）
         out = [q for q, o in (out, out[::-1]) if q["g"][-1] > 0.2 * o["g"][-1] or np.isfinite(q["v"]).any() or np.isfinite(q["d"]).any()]
     return out
+
+
+def own_lines(items, p, fs):
+    """選的裡面，有一邊的 Ic 在這段磁場完全不變（圓頂的頂很平、磁場只掃到一邊），配成一對的另一邊會變 → 那條平的就是它的 Ic：參數多記 tr_own = {(run, 哪一邊)}（v2.208.0）。
+    單獨一張、兩邊都不變的照舊不描（分不出是接面還是引線）。以前這種一對，不變的那邊描到的是跳之前的一點點電壓：真的 318 寫 104 μA，一個字都沒有提。"""
+    from ..core.registry import sharp
+    parts = [dict(q, it=it, run=it.run_id) for it in items for q in item_parts(sharp(it).map2d(), p, fs, it.run_id)] if p.get("tr_static", True) else []
+    seen = lambda q: max(np.isfinite(q[k]).mean() for k in KINDS)      # noqa: E731
+    own = frozenset((q["run"], q["side"]) for q in parts if q["still"] is not None and seen(q) < 0.9 and any(
+        r["side"] != q["side"] and seen(r) > 0.5 and near_T(q["it"].T, r["it"].T) and gates(q["it"].info) == gates(r["it"].info) for r in parts))
+    return dict(p, tr_own=own) if own else p
+
+
+def flat_all(q):
+    """這一張在這段磁場裡 Ic 都一樣（第一次跳上去的地方就是那條不動的線），而且描得到（v2.208.0）。"""
+    y = q["v"][np.isfinite(q["v"])]
+    return q.get("still") is not None and len(y) > 0.5 * len(q["v"]) and float(np.percentile(y, 95) - np.percentile(y, 5)) < 0.1 * float(np.median(y))
+
+
+def own_words(parts, fs, unit):
+    """Ic 在這段磁場完全不變、照樣拿來比的那幾張 → 一行說明（v2.208.0）。"""
+    got = {}
+    for q in parts:
+        if flat_all(q):
+            got.setdefault(f"{np.nanmedian(q['v']) / fs:.3g}", []).append(f"run {q['run']}（I {'>' if q['side'] > 0 else '<'} 0）")
+    return [f"{'、'.join(dict.fromkeys(who))}：這段磁場裡 Ic 都一樣（{v} {unit}）。照樣拿來比；是接面自己的還是引線（bulk）的，要多掃到 Ic 會變小的磁場才分得出來" for v, who in got.items()]
 
 
 def _fill(t, g):
@@ -1042,17 +1195,17 @@ def view_centered(it, Ic, shift, x0=None, cross=None):
                    note="\n".join(x for x in (origin_note(m.slow.sym, b0 / v.s_scale, unit), note, v.note) if x), shift_state="small_cross" if sc is not None else "auto")
 
 
-def _flip_err(cs, d, k, Ba, parts=6):
+def _flip_err(cs, d, k, Ba, w, parts=6):
     """中心大概差多少：重疊的磁場切成幾段，每次拿掉一段再找一次中心，看它跑多遠（block jackknife；一段一段拿，隔壁幾點一起錯也算得到）。
-    最少寫半個磁場間距：間距多大，中心就只能看到多細。d：(中心, 磁場) 的差。"""
-    step = float(np.median(np.abs(np.diff(np.sort(Ba))))) if len(Ba) > 1 else 0.0
+    最少寫半個磁場間距：間距多大，中心就只能看到多細。d：(中心, 磁場) 的差；w：每個磁場代表多寬（spread）。"""
+    step = step_of(Ba)
     at = np.flatnonzero(np.isfinite(d[k]))
     got = []
     for cut in np.array_split(at, parts):
-        rest = np.delete(d, cut, axis=1)
-        m = np.isfinite(rest).sum(axis=1)
-        if m.max() >= 4:
-            got.append(cs[int(np.argmin(np.where(m >= 0.5 * m.max(), np.nansum(rest, axis=1) / np.maximum(m, 1), np.inf)))])
+        rest, wr = np.delete(d, cut, axis=1), np.delete(w, cut)
+        m = (np.isfinite(rest) * wr).sum(axis=1)
+        if np.isfinite(rest).sum(axis=1).max() >= 4:
+            got.append(cs[int(np.argmin(np.where(m >= 0.5 * m.max(), np.nansum(rest * wr, axis=1) / np.maximum(m, 1e-9), np.inf)))])
     c = np.array(got)
     return max(float(np.sqrt((len(c) - 1) / len(c) * np.sum((c - c.mean()) ** 2))) if len(c) > 1 else 0.0, 0.5 * step)
 
@@ -1365,7 +1518,8 @@ def center_lines(v0, groups, full, many, flips, want, ss, bu):
         one = way if two else next(iter(of)) if len(of) == 1 else 0         # 這個中心是哪個方向的（0 = 混在一起）
         tag = f"（{WAY[one]}）" if one else ""                                 # 一律寫是哪個方向的：換方向中心就不一樣（v2.172.0）
         if c is None:
-            out.append(f"磁場中心 B₀{f'（{WAY[way]}）' if two else ''}：描到的點太少，算不出來")
+            g = groups[(of[way] if two else full)[0]]
+            out.append(f"磁場中心 B₀{f'（{WAY[way]}）' if two else ''}：" + why_no_center(g[0]["B"], g[0][want[0]], g[1]["B"], g[1][want[0]], bu, ss))
             continue
         main, mid, err, every = c
         if one:
@@ -1463,6 +1617,7 @@ def ic_trace(fig, items, p):
     views = {}
     v0 = load_view(items[0])
     fs = v0.f_scale or 1.0
+    p = own_lines(items, p, fs)                                              # 一邊在這段磁場完全不變、另一邊會變：不變的那邊照樣拿來比（v2.208.0）
     parts = [dict(q, it=it, run=it.run_id, m=m) for it in items for m in [sharp(it).map2d()] for q in item_parts(m, p, fs, it.run_id)]      # 描線不用平滑過的（Item.sharp）
     if not parts:
         raise ValueError("這張圖的電流點太少，描不出來")
@@ -1699,15 +1854,15 @@ def ic_trace(fig, items, p):
     bands = {}
     for q in parts:
         if q["bands"]:
-            say = "、".join(cur(a) if b - a < 1e-3 * abs(b) else f"{a / fs:.4g} ~ {cur(b)}" for a, b in q["bands"])
+            say = "、".join(cur(a) if b - a < 1e-3 * abs(b) else f"{a / fs:.4g} ~ {cur(b)}" for a, b in q["bands"] if not (flat_all(q) and a <= q["still"] <= b))
             bands.setdefault(say, []).append(f"{q['run']}" if many else f"{q['run']}（{'I > 0' if q['side'] > 0 else 'I < 0'}）")
     if many and lines and bands:
         lines.append("")
     if "v" in want:
         lines += _early_lines([q for q in parts if not SM.has(q)], pair if pair and not any(SM.has(q) for q in pair) else None, flips, ss, fs, bu, unit, many, p.get("tr_on") == ONSET[1])
     lines += SM.words([m for q in parts for m in AV.members(q)], fs, unit, ss, bu)
-    lines += dead_lines([m for q in parts for m in AV.members(q)], ss, bu)
-    lines += [f"run {'、'.join(dict.fromkeys(who))} 不隨磁場變的橫線，沒有描：{say}" for say, who in bands.items()]      # 每個溫度的橫線常常在同一個地方：寫成一行
+    lines += dead_lines([m for q in parts for m in AV.members(q)], ss, bu) + own_words([m for q in parts for m in AV.members(q)], fs, unit)
+    lines += [f"run {'、'.join(dict.fromkeys(who))} 不隨磁場變的橫線，沒有描：{say}" for say, who in bands.items() if say]      # 每個溫度的橫線常常在同一個地方：寫成一行
     for q in parts:
         if q["Rs"] and "v" in want:
             far = q["g"] >= 0.8 * q["g"][-1]                                 # 一開始的斜率和最大電流那裡差不多 = 從頭到尾都有電阻，不是線路的
@@ -1855,7 +2010,7 @@ def _slopes_at(g, V, cols):
 def normal_R(groups, kind):
     """每一張各找一次接面的 R_N → dict(R 中位數, lo, hi, n = 幾張, of = 共幾張, top 用到的最大電流, drift) 或 None。橫線（引線、接點的轉變）以上不用。"""
     from ..core import icfit as F
-    got, qs = [], [q for g in groups for q in g if q is not None]
+    got, qs = [], [q for g in groups for q in g if q is not None and not q.get("raw_ac")]
     for q in qs:
         y = np.where(np.isfinite(q[kind]), q[kind], q["v" if kind == "d" else "d"])
         if not np.isfinite(y).any():
@@ -1891,6 +2046,8 @@ def size_lines(groups, kind, rn, gap, fs, unit, area=None):
     mine = to_float(rn)
     auto = None if mine else normal_R([groups[i]], kind)
     big = float(np.mean(Ic))
+    if not mine and auto is None and any(q is not None and q.get("raw_ac") for q in groups[i]):      # v2.208.0：以前照寫「R_N = 1.4e-06 Ω」
+        return ["接面大小：" + (("、".join(JN.size_words(area, big)) + "；") if area else "") + "算不出 R_N（lock-in 還沒除以交流激發，要在資料處理加「lock-in → dV/dI」）"]
     if not mine and auto is None:
         return ["接面大小：" + "、".join(JN.size_words(area, big)) + f"（最大的 Ic = {big / fs:.4g} {unit}）；找不到 R_N"] if area else ["接面大小：找不到 R_N（要有電流到 Ic 的 2.5 倍以上、又在橫線以下的地方）；知道的話在參數區填「接面的 R_N」"]
     R = mine or auto["R"]
@@ -1940,8 +2097,9 @@ def _early_lines(parts, pair, flips, ss, fs, bu, unit, many, first):
     for q in got:
         ok = np.isfinite(q["early"])
         v = f"{q['pre'] * 1e3:.2g} mV" if q["pre"] >= 1e-3 else f"{q['pre'] * 1e6:.2g} μV"
+        v = "電阻（" if q["lock"] else f"電壓（約 {v}，"
         out.append(f"run {q['run']}（{'I > 0' if q['side'] > 0 else 'I < 0'}）：{int(ok.sum())} 個磁場（大多在 {at(q, 5)} ~ {at(q, 95)} {bu}）"
-                   f"在主要跳上去之前就有一點點電壓（約 {v}，從 {np.nanmin(q['early']) / fs:.3g} ~ {np.nanmax(q['early']) / fs:.3g} {unit} 開始）")
+                   f"在主要跳上去之前就有一點點{v}從 {np.nanmin(q['early']) / fs:.3g} ~ {np.nanmax(q['early']) / fs:.3g} {unit} 開始）")
     fl = (flips.get("d") or flips.get("v")) if pair else None
     if fl and len(got) == 2:
         a, b = pair

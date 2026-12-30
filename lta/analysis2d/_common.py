@@ -428,8 +428,9 @@ def near_T(a, b, tol=0.03):
 
 
 def halves(m):
-    """2D → {1: dict, -1: dict}：每個磁場的那一半，|I| 由小到大。out = 每條都是往外掃（0 → 最大）；idx = 原本是第幾條。"""
-    S = np.nanmedian(m.slow.values, axis=1)
+    """2D → {1: dict, -1: dict}：每個磁場的那一半，|I| 由小到大。out = 每條都是往外掃（0 → 最大）；idx = 原本是第幾條。
+    蛇形掃（一條往外、一條往回）：有遲滯的只留往外掃的那幾條，snake = 往回的小多少（v2.208.0）。"""
+    S, turned = np.nanmedian(m.slow.values, axis=1), getattr(m, "turned", None)
     out = {}
     for side in (1, -1):
         rows, bs, outs, ids, full = [], [], [], [], None
@@ -439,13 +440,19 @@ def halves(m):
                 continue
             u, v = np.abs(x[k]), y[k]
             full = np.sort(np.abs(x[np.isfinite(x) & (side * x >= 0)])) if full is None else full
-            outs.append(u[-1] > u[0])
+            outs.append(bool(u[-1] > u[0]) != bool(turned is not None and turned[j]))
             o = np.argsort(u, kind="stable")
             rows.append((u[o], v[o]))
             bs.append(float(b))
             ids.append(j)
         if len(rows) >= 3:
             out[side] = dict(B=np.array(bs), rows=rows, out=np.mean(outs) > 0.5, idx=np.array(ids), full=full)
+            if turned is not None and min(np.mean(outs), 1 - np.mean(outs)) > 0.2:
+                from ..core.legs import snake
+                h, out_ = out[side], np.array(outs, bool)
+                h.update(out=True, snake=snake(h, ~out_))
+                if h["snake"]:
+                    h.update(B=h["B"][out_], idx=h["idx"][out_], rows=[r for r, k in zip(rows, out_) if k])
     return out
 
 
@@ -1434,6 +1441,25 @@ def pre_order(m, axis="fast"):
     return int(getattr(m.z, "d_order", 0) or 0)
 
 
+def slope_axis(z, x):
+    """量測值（z）對電流（x）本身就是 dV/dI 的形狀（1D、2D 同一個規則，說明見 is_slope）。"""
+    from ..core.measurement import ac_slope, is_lockin_name
+    k = int(getattr(z, "d_order", 0) or 0)
+    if k or z.unit != "V" or x.unit != "A" or not is_lockin_name(z.name):
+        return k == 1
+    return _cached(("ac", _fingerprint(np.asarray(x.values, float), np.asarray(z.values, float))), lambda: (ac_slope(x.values, z.values),), _ACS, 100)[0]
+
+
+_ACS = {}                # lock-in 的通道是 dV/dI 還是 V–I 的形狀：每一張只看一次
+
+
+def is_slope(m):
+    """量測值本身就是 dV/dI 的形狀：除過交流激發的 lock-in（pre_order = 1），或還沒除的 lock-in 通道（差一個倍率；v2.208.0）。
+    找 Ic 只看形狀，所以兩種都直接找峰；以前還沒除的被當成 V，正常態一直是定值，寫成「電流沒掃到 Ic」。
+    lock-in 的通道不一定是斜率：掃的就是交流電流自己的時候，V_ac–I 和 V–I 一樣。只看名稱會弄錯，要看資料（measurement.ac_slope）。"""
+    return slope_axis(m.z, m.fast)
+
+
 def deriv_name(m, wrt, n, axis="fast"):
     """n 次微分的符號（lock-in 的 dV/dI 再微分一次 → d²V/dI²，不是 d(dV/dI)/dI）。
     lock-in 的已經有兩次、只要一次 → 照手上的寫（v2.165.0）；資料處理微分過的再微分 → 次數加上去；對另一個軸 → d²V/(dI dB)。"""
@@ -1594,6 +1620,42 @@ def regular_grid(X, Y):
         return None
 
 
+def _first_leg(Y):
+    """每一條來回掃（0 → 最大 → 0、−V → +V → −V、0 → +I → 0 → −I → 0）→ (去程是哪幾格, 色條加寫的字)；同一條連續量兩次 → 第一次；只往一個方向掃 → None。"""
+    from ..core import legs as LG
+    Y = np.asarray(Y, float)
+    if Y.ndim != 2 or Y.shape[1] < 16 or not np.isfinite(Y[0]).all():
+        return None
+    y = Y[0]
+    d = np.diff(y)
+    if (d >= 0).all() or (d <= 0).all() or not np.nanmax(np.abs(Y - y)) < float(np.median(np.abs(d[d != 0]))):      # 每一條都一樣掃才行
+        return None
+    got = LG.pieces(y)
+    if len(got) < 2:
+        return None
+    a, b, _way = got[0]
+    if b - a >= 7 and abs(y[b] - y[a]) > 0.8 * np.ptp(y):
+        return slice(a, b + 1), "（去程）" if any(q[2] != _way and q[1] - q[0] >= 7 for q in got) else "（第一次）"
+    both = LG.loop(Y) if abs(y[0]) < 0.05 * np.max(np.abs(y)) else None              # 從 0 開始、正負兩邊各來回一次：兩邊都用往外掃的
+    return (both["out"], "（去程）") if both else None
+
+
+def _one_leg(X, Y, Z, under, zlabel):
+    """來回掃的只畫一個方向（v2.208.0）：以前回程蓋在去程上面，看到的是退回超導的邊界；磁場來回的兩段中心不一樣，也混在一起。色條寫畫的是哪一段。
+    切出來的盡量是原本陣列的一部分（不是複製的）：⌫ 修 noise 改了，旁邊的切線才會一樣。"""
+    from ..core.legs import one_way
+    if np.ndim(X) != 2 or np.ndim(Y) != 2 or np.shape(X) != np.shape(Z):
+        return X, Y, Z, under, zlabel
+    leg = _first_leg(Y)
+    leg = _first_leg(X) if leg is None else leg                                     # X、Y 對調的圖
+    part = one_way(X) or one_way(Y)
+    if leg is None and part is None:
+        return X, Y, Z, under, zlabel
+    i = slice(None) if part is None else slice(int(part["rows"][0]), int(part["rows"][-1]) + 1)
+    X, Y, Z, under = (None if a is None else np.asarray(a)[i][:, slice(None) if leg is None else leg[0]] for a in (X, Y, Z, under))
+    return X, Y, Z, under, zlabel + ("" if leg is None else leg[1]) + ("" if part is None else f"（往{'上' if part['way'] > 0 else '下'}掃的）")
+
+
 MAP_CAP = 2400        # 每個方向最多畫幾格（螢幕、論文 300 dpi 都綽綽有餘）
 
 
@@ -1643,7 +1705,7 @@ def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel, under=None):
     """畫色圖並掛上給滑鼠讀值用的資料。
     規則網格用 imshow（大色圖畫、縮放、重畫快約 5 倍），不規則的才用 pcolormesh。"""
     from ..core import repair as RP
-    mkey = None
+    mkey, (X, Y, Z, under, zlabel) = None, _one_leg(X, Y, Z, under, zlabel)
     if RP.MAP_HOOK is not None:                       # v2.139.0：⌫ 修 noise「只有這張圖」（先改好再畫，切線、滑鼠讀值才一樣）
         Z, mkey = RP.MAP_HOOK(Z)
     vlim = centered(vlim, cmap)                       # v2.81.0：雙色色盤 + 有正有負 → 0 在正中間

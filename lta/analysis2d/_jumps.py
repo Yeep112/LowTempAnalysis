@@ -32,23 +32,26 @@ def find(B, y, step=0.0):
     lone = 1 + np.flatnonzero((out_ * in_ > 0) & (np.minimum(np.abs(out_), np.abs(in_)) > 0.5 * need))      # 單獨突出的一點不是跳
     v = v.copy()
     v[lone] = (v[lone - 1] + v[lone + 1]) / 2
-    dv = np.diff(v)
-    pad = np.pad(dv, SIDE, mode="edge")
+    dv, x = np.diff(v), _places(b)                                            # x：磁場換成「第幾格」；間距不一樣的，疏的地方一格算好幾格（v2.208.0：以前坡上變疏的地方會說成跳點）
+    r = np.diff(x)
+    pad = np.pad(dv / r, SIDE, mode="edge")
     slope = np.median(np.stack([pad[k:k + len(dv)] for k in range(2 * SIDE + 1)]), axis=0)      # 每一格附近本來的坡度：跳在很陡的坡上也要看得到（v2.189.0，以前會漏）
-    two = np.append(v[2:] - v[:-2], dv[-1]) - 2 * slope
+    two = np.append(v[2:] - v[:-2] - slope[:-1] * (x[2:] - x[:-2]), dv[-1] - 2 * slope[-1])
     got = []
-    for j in np.flatnonzero(np.maximum(np.abs(dv - slope), np.abs(two)) > 0.6 * need):      # 只看差得夠多的地方，其他的不用算
+    for j in np.flatnonzero(np.maximum(np.abs(dv - slope * r), np.abs(two)) > 0.6 * need):      # 只看差得夠多的地方，其他的不用算
         for gap in (1, 2):                                                  # 中間卡到一點的也算
             lo, hi = v[j - SIDE + 1:j + 1], v[j + gap:j + gap + SIDE]
             if j < SIDE - 1 or len(hi) < SIDE:
                 continue
-            near = np.concatenate([np.diff(lo), np.diff(hi)])
+            xl, xh, far = x[j - SIDE + 1:j + 1], x[j + gap:j + gap + SIDE], float(x[j + gap] - x[j])
+            near = np.concatenate([np.diff(lo) / np.diff(xl), np.diff(hi) / np.diff(xh)])
             s = float(np.median(near))                                       # 兩邊本來的坡度
-            left, right = lo - s * (np.arange(-SIDE + 1, 1) - gap / 2), hi - s * (np.arange(gap, gap + SIDE) - gap / 2)
+            mid = (x[j] + x[j + gap]) / 2
+            left, right = lo - s * (xl - mid), hi - s * (xh - mid)
             d = float(np.median(right) - np.median(left))
             rough = max(float(np.median(np.abs(left - np.median(left)))), float(np.median(np.abs(right - np.median(right)))), 0.25 * float(step))
-            one = float(v[j + gap] - v[j]) - s * gap                         # 扣掉坡度之後，這一格真的跳多少
-            if abs(d) > need and abs(one) > 8.5 * sway and abs(d) > 5.0 * rough and one * d > 0 and abs(one) > 0.6 * abs(d) and abs(one) > 4.0 * gap * float(np.sort(np.abs(near - s))[-3]):      # 最後一條：比旁邊每一格偏離坡度的都大很多，陡坡的頭尾不算
+            one = float(v[j + gap] - v[j]) - s * far                         # 扣掉坡度之後，這一格真的跳多少
+            if abs(d) > need and abs(one) > 8.5 * sway and abs(d) > 5.0 * rough and one * d > 0 and abs(one) > 0.6 * abs(d) and abs(one) > 4.0 * far * float(np.sort(np.abs(near - s))[-3]):      # 最後一條：比旁邊每一格偏離坡度的都大很多，陡坡的頭尾不算
                 got.append((float(b[j] + b[j + gap]) / 2, d, int(j)))
                 break
     keep = []
@@ -56,6 +59,15 @@ def find(B, y, step=0.0):
         if all(abs(q[2] - r[2]) > SIDE - 1 for r in keep):
             keep.append(q)
     return sorted((x, d) for x, d, _j in keep)
+
+
+def _places(b):
+    """磁場 → 第幾格（一格 = 中間的間距）；間距都差不多的就是 0、1、2…。"""
+    gap = float(np.median(np.diff(b)))
+    if not gap > 0:
+        return np.arange(len(b), dtype=float)
+    r = np.diff(b) / gap
+    return np.arange(len(b), dtype=float) if r.max() < 1.3 and r.min() > 0.7 else np.concatenate([[0.0], np.cumsum(np.maximum(r, 1e-3))])
 
 
 def _pairs(up, down, c, tol):

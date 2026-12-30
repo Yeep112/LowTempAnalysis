@@ -148,6 +148,10 @@ def center(V, noise, at, g):
                 if float(np.nansum((u0 - want) ** 2 - u0 ** 2)) <= 6.0 * noise ** 2:
                     got.append((c, min(r, float(g[q + 1])), d))
         if not got:
+            if float(np.nanmedian(u[:2])) <= 6.0 * noise and sb > 0:         # 不是一格跳上去的，直線推回去又很遠：電阻太小、雜訊太大，電壓要到這裡才看得到。真的 Ic 在「推回去的地方」到這裡之間（v2.208.0；以前寫 ± 半格）
+                back = min(float(np.nanmedian(u[:3])) / sb, float(g[q]))
+                if back > 2.0 * half:
+                    shift[i], err[i] = -0.5 * back, 0.5 * back + half
             continue
         c, r, d = min(got)
         near = [w[1] for w in got if w[0] < 2.5 * max(c, 1.0)]

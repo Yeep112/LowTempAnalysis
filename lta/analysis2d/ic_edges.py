@@ -21,7 +21,7 @@ from ..core import limits as LM
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis, sharp
 from ..analysis1d._common import crossed, legend_under
-from ._common import _cached, _fingerprint, pre_order, cmap_param, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, log_after, \
+from ._common import _cached, _fingerprint, is_slope, cmap_param, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, log_after, \
     to_float, B0_SECTION
 
 GROUP = "算物理量（週期、電流分布）"
@@ -918,7 +918,7 @@ _EDGES = {}                      # 描過的邊界（每張很小）：背景先
 def _edges_of(m, p):
     """描一張圖的邊界，算過的留著。給自己一份淺的複製：手動移過、排除的只改自己的（apply_exclude 不動原本的陣列）。"""
     how = (p.get("edge_method", METHODS[0]), float(p.get("edge_thr") or 0.05) * 1e-3, float(p.get("edge_min_step") or 0.0), int(p.get("edge_track") or 0),
-           int(p.get("edge_despike") or 0), int(p.get("edge_smooth") or 0), 1 if pre_order(m) == 1 else 0)
+           int(p.get("edge_despike") or 0), int(p.get("edge_smooth") or 0), 1 if is_slope(m) else 0)
     I, V = m.fast.values, LM.extended(m)
     return dict(_cached(("edges", _fingerprint(I, V)) + how, lambda: trace_edges(I, V, *how), _EDGES, 40))
 
@@ -930,7 +930,7 @@ def _warm(items, p, progress):
         progress(k, len(items), f"描邊 run {it.run_id}")
         try:
             extract(it, p)
-            note(sharp(it).map2d(), {}, it.run_id, shown=2)
+            note(sharp(it).map2d(), {}, it.run_id, page=2)
         except ValueError:                                                   # 不是這種資料：畫的時候會說原因
             continue
 
@@ -947,6 +947,8 @@ def extract(it, p, shift=None):
     tr = _edges_of(m, p)
     S = np.asarray(v.s_axis, float)
     for q in LM.missed(it):                                                  # 整列都沒有電壓的：不是不超導，是電流沒掃到（v2.206.0）
+        if q.get("low"):
+            continue
         key = "fp" if q["side"] > 0 else "fn"
         tr[key] = np.where(q["on"] & (tr[key] > 0), 5, tr[key]) if len(tr[key]) == len(q["on"]) else tr[key]
     apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""), p.get("edge_fix", ""))
@@ -1048,7 +1050,7 @@ def ic_edges(fig, items, p):
     if grid_text(ex):
         lines.append(grid_text(ex))
     from ._small import note as two_kinds
-    lines += two_kinds(sharp(items[0]).map2d(), p, rid, shown=2)                 # v2.205.0：描邊描的是最亮的那條，先跳的小台階在另一頁
+    lines += two_kinds(sharp(items[0]).map2d(), p, rid, page=2)                 # v2.205.0：描邊描的是最亮的那條，先跳的小台階在另一頁
     ax.set_title(f"run {rid}：Ic 邊界（描錯的點：上下拖 = 移動、點一下 = 排除）", fontsize=10)
     ax.set_xlabel(v.s_label)
     ax.set_ylabel(v.f_label)

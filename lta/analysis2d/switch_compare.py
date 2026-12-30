@@ -200,7 +200,9 @@ def two(a, b, unit, cs, cu):
 
 
 def compare(fig, items, p):
+    from .ic_overlay import _with_own
     from .ic_trace import text_table
+    p = _with_own(items, p)                                                  # 一邊在這段磁場完全不變的照樣拿來比（v2.208.0）
     data = [read(it, p) for it in items]
     curves = [q for q in lines_of(data, bool(p.get("negative", True)))]
     every = np.concatenate([q["y"] for q in curves])
@@ -216,8 +218,8 @@ def compare(fig, items, p):
         v = d["v"]
         S, F, Z, lab = v.S, v.F, v.Z, v.z_label
         if p.get("map_d"):
-            from ._common import derivative_view, pre_order
-            if pre_order(v.m) != 1:
+            from ._common import derivative_view, is_slope
+            if not is_slope(v.m):
                 S, F, Z, lab, _sc = derivative_view(v)
         add_map(fig, ax, S, F, Z, p.get("cmap", "magma"), color_limits(Z, RANGES[0]), lab)
         for s in sorted(d["sides"], reverse=True):

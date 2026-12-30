@@ -69,6 +69,45 @@ def _wide(m):
     return max(2, int(np.ceil(0.015 * m)))
 
 
+def _around(up, g, ga, lo, hi):
+    """電流 lo ~ hi 那條線的前面、後面（避開線自己的寬度）每個磁場的電壓 → (前, 後, 前面是第幾格)。"""
+    m = len(ga)
+    far = (_wide(m) + 3) * float(np.median(np.diff(ga)))
+    a, b = (int(np.clip(np.searchsorted(g, x), 0, len(g) - 1)) for x in (lo - far, hi + far))
+    return np.median(up[:, max(a - 2, 0):a + 1], axis=1), up[:, b], a
+
+
+def first_rows(up, g, ga, lo, hi, small=0.2):
+    """哪幾個磁場，電流 lo ~ hi 那條線就是第一次真的跳上去（跳之前的電壓不到跳完的兩成）。"""
+    v, w, a = _around(up, g, ga, lo, hi)
+    return (v < small * w) & (w > 0) if a >= 3 else np.zeros(len(up), bool)
+
+
+def creeps(up, noise, rows, at, k=6.0):
+    """這幾個磁場（rows）在第 at 格之前的電壓是「跳之前先慢慢抬起來一點點」，不是電阻很小的接面已經跳上去了 → True（v2.208.0；怎麼分：ridge.bend）。"""
+    got = [x for x in (RD.bend(up[r, :at], noise, k) for r in np.flatnonzero(rows)) if x is not None]
+    return float(np.median(got)) < 0.5 if len(got) >= 3 else True
+
+
+def own_top(score, up, noise, g, ga, lo, hi, high=2.0, share=0.35):
+    """電流 lo ~ hi 那條「大部分磁場都一樣」的線，是接面自己的 Ic 停在那裡（圓頂的頂很平、磁場只掃到一邊），不是 bulk → True（v2.208.0）。
+    分法：bulk 的線在「更小的電流就已經整個跳上去」的磁場也看得到（第二次轉變）；接面自己的，Ic 比較小的磁場到了那個電流什麼都沒有。
+    跳上去之前先慢慢抬起來的一點點電壓不算跳上去（不到別的磁場的三成）。
+    以前只看「六成的磁場都在那裡」：磁場從 −4 掃到 +6（中心在 0）就會把平的那一邊整段當成 bulk 拿掉，I⁺ + I⁻ 寫 +216，真的是 −251 μA，一個字都沒有提。
+    幾乎沒有 Ic 比較小的磁場 → 分不出來，回傳 None。"""
+    n, w = len(score), _wide(len(ga))
+    v, after, below = _around(up, g, ga, lo, hi)
+    if not noise > 0 or n < 5 or below < 3:
+        return False
+    sure = v > 6.0 * noise
+    top = float(np.percentile(v[sure], 90)) if sure.any() else 0.0
+    on = sure & (v > 0.3 * top)
+    if on.sum() < max(4, int(np.ceil(0.08 * n))) or top < 0.2 * float(np.median(after)):
+        return None
+    hit = (score[:, max(int(np.searchsorted(ga, lo)) - w, 0):int(np.searchsorted(ga, hi, side="right")) + w] >= high).any(axis=1)
+    return bool(hit[on].mean() < share)
+
+
 def groups(band):
     """[True, True, False…] → [(從, 到)…]（含頭含尾）。"""
     e = np.flatnonzero(np.diff(np.concatenate([[0], np.asarray(band, int), [0]])))

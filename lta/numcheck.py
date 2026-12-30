@@ -125,12 +125,15 @@ def say(changed, n, against):
     """更新說明的那一行。"""
     if not changed:
         return f"{HEAD}和 v{against} 比了 {n} 種編的資料，沒有改到數字"
-    worst = {}
-    for name, _q, _a, _b, far in changed:
+    worst, only = {}, {}                                                       # only：只有 ± 變了、數字本身沒變的（v2.208.0：以前「± 差 7 %」看起來像 Ic 差 7 %）
+    for name, q, _a, _b, far in changed:
         k = name.split("｜")[0]
-        worst[k] = max(worst.get(k, 0.0), far)
-    top = sorted(worst.items(), key=lambda q: -q[1])
-    return (f"{HEAD}和 v{against} 比了 {n} 種編的資料，會變的：" + "、".join(f"「{k}」最多差 {100 * v:{'.0f' if v >= 0.1 else '.2g'}} %" for k, v in top[:6])
+        book = only if "+-" in q or "±" in q or q.endswith("error") else worst
+        book[k] = max(book.get(k, 0.0), far)
+    pct = lambda v: f"{100 * v:{'.0f' if v >= 0.1 else '.2g'}} %"      # noqa: E731
+    top = [(v, f"「{k}」最多差 {pct(v)}") for k, v in worst.items()] + [(0.0, f"「{k}」只有 ± 差一點（{pct(v)}）") for k, v in only.items() if k not in worst]
+    top.sort(key=lambda q: -q[0])
+    return (f"{HEAD}和 v{against} 比了 {n} 種編的資料，會變的：" + "、".join(w for _v, w in top[:6])
             + (f"，另外 {len(top) - 6} 個功能也有" if len(top) > 6 else ""))
 
 

@@ -20,7 +20,7 @@ from ..core.registry import P, Result, analysis, sections, sharp
 from . import _izero as I0
 from ._common import (IC_SECTION, auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
                       fraunhofer_rep, fraunhofer_width, ic_rows,
-                      is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable, threshold_too_high,
+                      is_slope_method, peak_center, to_float, is_slope, bg_sub_param, bg_on, threshold_unusable, threshold_too_high,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
                       SLOPE_SECTION, STACK_SECTION, STYLE_SECTION, IC_EDGE_M, IC_TRACE_M, IC_ALL, uses_threshold, ic_find_params, origin_note, resolve_threshold,
                       IC_THERMAL, thermal_rows, thermal_text)
@@ -119,7 +119,7 @@ def _set_ic(it, p, why=None, alt=None, high=None, heat=None, note=None):
     S = np.nanmean(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values
     from .switch_compare import scanned
     neg = p.get("side", AUTO) in SIDES[1:] or scanned(I) == {-1}      # 只掃負電流的：不管選哪一邊都要找得到 |Ic⁻|
-    zo = 1 if pre_order(m) == 1 else 0
+    zo = 1 if is_slope(m) else 0
     bg = bg_on(p) and not is_slope_method(p.get("ic_method")) and not zo
     thr, auto_thr = 5e-4, None
     if not zo and not is_slope_method(p.get("ic_method")):        # v2.163.0：門檻 0 = 自動，每一筆各自定
@@ -279,10 +279,20 @@ def _edge_params():
     return edge_params(active=lambda p: p.get("ic_method") == EDGE_M, needs="切換電流選「描邊」") + _trace_params()
 
 
+def _with_own(items, p):
+    """一邊的 Ic 在這段磁場完全不變、另一邊會變的一對：不變的那邊照樣拿來比（v2.208.0）。"""
+    if p.get("ic_method") != IC_TRACE_M or len(items) < 2:
+        return p
+    from .ic_trace import own_lines
+    f = items[0].map2d().fast
+    return own_lines(items, p, si_scale(f.values, f.unit, name=f.name)[0] or 1.0)
+
+
 def _warm(items, p, progress):
     """背景先看這幾張中間有沒有重新降溫（冷凍機 log；使用者 2026-12-28 同意兩次，v2.187.0）：畫圖時直接拿，畫面不會停住。"""
     FL.between(items)
     FL.off_label(items)
+    p = _with_own(items, p)
     if p.get("ic_method") == IC_TRACE_M:                             # 描線、電流零點也先算好（v2.207.0）
         for k, it in enumerate(items):
             progress(k, len(items), f"描線 run {it.run_id}")
@@ -347,6 +357,7 @@ def _warm(items, p, progress):
         "圖例自動寫閘極設定，可以每筆做 sinc 擬合比較 ΔB / 有效面積。")
 def ic_overlay(fig, items, p):
     cooled = FL.between(items) + FL.off_label(items)                               # 這幾張中間有沒有重新降溫：只寫有／沒有／看不出來和 run 編號
+    p = _with_own(items, p)
     method = p.get("ic_method", IC_METHODS[1])
     side = p.get("side", AUTO)
     m0 = items[0].map2d()
@@ -365,7 +376,7 @@ def ic_overlay(fig, items, p):
             if t_:
                 notes.append(f"run {it.run_id}：{t_}")
         else:
-            notes += [f"run {it.run_id}：{t_}" for t_ in two_kinds(sharp(it).map2d(), p, it.run_id, shown=0 if method == IC_TRACE_M else 2)]
+            notes += [f"run {it.run_id}：{t_}" for t_ in two_kinds(sharp(it).map2d(), p, it.run_id, page=0 if method == IC_TRACE_M else 2)]
         if ax_s.unit != m0.slow.unit:
             notes.append(f"run {it.run_id} 慢軸單位是 {ax_s.unit}，和第一筆（{m0.slow.unit}）不同，照數字直接畫")
         x = S / ps
@@ -685,7 +696,7 @@ def _label_lines(data, p):
     rows = []
     for d in data:
         it = d["it"]
-        lost = {q["side"] for q in LM.missed(it, p)}
+        lost = {q["side"] for q in LM.missed(it, p) if not q.get("low")}
         I = np.asarray(it.map2d().fast.values, float)[0]
         cell = float(np.nanmedian(np.abs(np.diff(I)))) if len(I) > 1 else 0.0
         rows += [(it, np.nanmax(d[k]), cell, s) for k, s in (("p", 1), ("n", -1)) if k in d["on"] and s not in lost and np.isfinite(d[k]).any()]

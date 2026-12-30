@@ -190,6 +190,7 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
 - **量測的問題要說出來，不能照樣給數字**（v2.206.0，使用者 2026-12-30「1-13」）：電流沒掃到 Ic、電壓平掉、超出量程、一張還在量 → `core/limits.py`（包在 `@analysis` 裡，給 Ic 的功能平掉的點自動拿掉；自己畫圖的用 `LM.arrows`、`LM.missed`）；
   電流零點偏掉 → `core/izero.py`、`analysis2d/_izero.py`；溫度標錯 → `core/order_t.py`；跳點 → `core/linefit.calm`（擬合直線前先過一次）。結果差很多的一定標 ⚠。
   電流一路掃過 0（先到的那邊是退回電流）→ `core/oneway.py`；不是 I–V 的曲線停在最大值不動（量程滿了）→ `limits.stuck`；某幾個磁場沒有零電壓 → `_reading.ohmic`、`ic_trace.dead_lines`；
+  來回掃、蛇形掃、磁場在同一張裡來回 → `core/legs.py`（找 Ic 的功能拿到的已經只有往外掃的；v2.208.0）；量到的是不是 dV/dI 一律用 `_common.is_slope`，不要自己寫 `pre_order == 1`；換了找 Ic 的做法要過 `check_scan_ways_v2208`（九種掃法同一個答案）、`check_flat_top_v2208`。
   **找磁場中心一律用 `ic_trace.best_flip`**，不要自己寫一套（v2.207.0：正負對折、切換電流各自找，差 0.2～1.4 mT 沒有提醒）。
   好幾筆一起選的要一對一對判斷，不能平均之後才判斷（五對裡只有一對偏掉，平均起來會寫成沒有偏）。
   新的頁面、改過找法的頁面加進 `selftest.check_bad_data_v2206`（弄壞的資料 × 每一頁：差兩成五以上又沒有提醒就沒過；`known` 是現在還做不到的，只能變少；v2.207.0 起是空的）。沒有問題的資料一個字都不能多（誤報比漏報更煩人）。

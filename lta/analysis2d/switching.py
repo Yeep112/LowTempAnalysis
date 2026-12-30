@@ -9,7 +9,7 @@ from ..core.registry import P, Result, analysis, sections, sharp
 from . import _izero as I0
 from ._common import (IC_SECTION, see_both, auto_slope, current_step, X0_PARAM_LABEL, cmap_param, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, fraunhofer_width, to_float, ic_of, ic_rows, is_slope_method,
-                      current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
+                      current_unit, fmt_current, is_slope, threshold_unusable, threshold_check, hollow_points, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
                       background_rows, background_jumps, compare_lines, shift_actions, before_label, B0_SECTION, cross_param, b0_status,
                       SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, IC_TRACE_M, ic_find_params, uses_threshold, resolve_threshold, auto_threshold_text, IC_THERMAL, ROUND_MIN, is_rounded, thermal_rows, thermal_text, bg_known, ic_doubt, too_high_reason)
@@ -136,7 +136,7 @@ def switching(fig, items, p):
     if raw is not it and not line and not edge:             # 開了平滑：找 Ic 用沒平滑的（平滑會把跳變抹寬，Ic 少半個窗；v2.175.0），色圖照平滑的畫
         q = raw.map2d()
         I, V = (q.fast.values, q.z.values) if q.z.values.shape == V.shape else (I, V)
-    zo = 1 if pre_order(m) == 1 else 0                      # lock-in 的 dV/dI：直接找峰
+    zo = 1 if is_slope(m) else 0                            # lock-in 的 dV/dI：直接找峰
     thr, auto_thr, V_raw = float(p["thr"] or 0) * 1e-3 or 5e-4, None, V
     if not slope and not zo:                                # v2.163.0：門檻 0 = 自動（同時畫有扣／沒扣的比較：不先扣共同的背景）
         thr, V, auto_thr = resolve_threshold(p["thr"], I, V, bg=bg or bool(p.get("bg_compare")))

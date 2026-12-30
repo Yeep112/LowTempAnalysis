@@ -4,7 +4,10 @@
   第二個 = 主要跳上去的地方。前面先有小台階的磁場才分得出第二個，其他磁場兩個合在一起、只有一條。
 
 「這邊有那種很小的 peak 其實也是需要被判讀到的 Ic」、「要能分辨不是跳點，是訊號，主要根據他的周圍都有同樣訊號」：怎麼找在 core/smallstep.py，
-描線（ic_trace._find）的時候一起找；這裡是兩條怎麼分、怎麼畫、怎麼說。"""
+描線（ic_trace._find）的時候一起找；這裡是兩條怎麼分、怎麼畫、怎麼說。
+
+「第二個 Ic 如果不會變化，就不用畫出來」（使用者 2026-12-31，v2.208.0）：主要那一跳停在固定的電流、不隨磁場動的（多半是引線自己的轉變），
+圖上不畫、不給「改用第二個」的按鈕，文字寫一行它在哪裡；自己把參數「用哪一個 Ic」選成第二個的照樣畫。"""
 from __future__ import annotations
 
 import numpy as np
@@ -14,6 +17,7 @@ from ..core import smallstep as SS
 NAME = {1: "第一個 Ic（最先跳的）", 2: "第二個 Ic（主要跳上去的）"}
 SHORT = {1: "第一個 Ic", 2: "第二個 Ic"}
 TINY = 0.03              # 描到的那一點跳得不到最大那個的百分之三 = 它自己就是先跳的小台階
+STILL = 0.2              # 第二個 Ic 對磁場變化不到兩成 = 不隨磁場變
 KEYS = ("v", "d")
 BLUE = "#3b82f6"
 
@@ -128,6 +132,43 @@ def has(q):
     return bool(np.any(q.get("two", False)))
 
 
+def levels(y):
+    """一條線是不是停在一兩個固定的電流（不隨磁場變）→ [(多少, 幾個磁場)…]，由小到大；會隨磁場變、或零零散散看不出來 → []。
+    有兩條橫線的（不同磁場停在不同條）分開看，每一條自己變不到兩成才算。"""
+    y = np.sort(np.asarray(y, float)[np.isfinite(y)])
+    if len(y) < SS.FEW:
+        return []
+    got = [w for w in np.split(y, np.flatnonzero(np.diff(y) > 0.12 * y[:-1]) + 1) if len(w) >= max(3, 0.08 * len(y))]
+    wide = [float(np.ptp(np.percentile(w, (5, 95))) / np.median(w)) for w in got]
+    if not got or len(got) > 3 or sum(map(len, got)) < 0.8 * len(y) or max(wide) > STILL:
+        return []
+    return [(float(np.median(w)), len(w)) for w in got]
+
+
+def fixed(q):
+    """第二個 Ic 不隨磁場變 → levels()；會變、沒有第二個 → []。"""
+    if not has(q):
+        return []
+    v, d = (q["v"], q["d"]) if q["use"] == 2 else (q["other_v"], q["other_d"])
+    return levels(np.where(q["two"], np.where(np.isfinite(v), v, d), np.nan))
+
+
+def shown(q):
+    """另一種 Ic 要不要畫：有兩種，而且第二個真的會隨磁場變（或你選的就是第二個：第一個畫成細的）。"""
+    return has(q) and (q["use"] == 2 or not fixed(q))
+
+
+def lead(q):
+    """第二個不隨磁場變、第一個變很多 → 比較像引線自己的（推測）；第一個也沒什麼變 → 不猜。"""
+    at = fixed(q)
+    if not at:
+        return ""
+    y = np.where(np.isfinite(q["v"]), q["v"], np.where(q["two"], np.nan, q["d"]))
+    one = other(q, y, "v") if q["use"] == 2 else y
+    one = one[np.isfinite(one)]
+    return "（比較像引線（bulk）自己的轉變，推測）" if len(one) >= SS.FEW and np.ptp(np.percentile(one, (5, 95))) > 2.5 * STILL * np.median(one) else ""
+
+
 def other(q, y, key):
     """換成另一種 Ic 的整條線：分得出兩種的磁場用另一種，其他磁場和 y（現在用的這一種）一樣。"""
     return np.where(q["two"], q["other_" + key], y) if has(q) else np.asarray(y, float)
@@ -169,8 +210,8 @@ def _switch(k):
 
 
 def buttons(parts, p):
-    """→ [(按鈕, 動作)…]：有兩種 Ic 的時候，換成另一種來算。"""
-    if not any(has(q) for q in parts):
+    """→ [(按鈕, 動作)…]：有兩種 Ic 的時候，換成另一種來算（第二個不隨磁場變的不給）。"""
+    if not any(shown(q) for q in parts):
         return []
     k = 1 if which(p) == 2 else 2
     return [(f"改用{SHORT[k]} 來算", _switch(k))]
@@ -178,8 +219,8 @@ def buttons(parts, p):
 
 # ---------------------------------------------------------------- 畫
 def draw(ax, q, sx, sy, sign=1, color="0.4", label="", main=False):
-    """沒有用到的那一種 Ic：細的點線（不能點）。main = 畫在色圖上：第二個用藍的，和描出來的那條分得開。"""
-    if not has(q):
+    """沒有用到的那一種 Ic：細的點線（不能點）。main = 畫在色圖上：第二個用藍的，和描出來的那條分得開。第二個不隨磁場變的不畫。"""
+    if not shown(q):
         return []
     k = 1 if q["use"] == 2 else 2
     y = np.where(np.isfinite(q["other_d"]), q["other_d"], q["other_v"]) if main else np.where(np.isfinite(q["other_v"]), q["other_v"], q["other_d"])
@@ -238,7 +279,7 @@ def _like_bulk(parts):
     """第二個 Ic 幾乎不隨磁場變、第一個變很多 → 一行：比較像 bulk 和接面（推測），完整的比較在哪一頁。"""
     got = []
     for q in parts:
-        if has(q):
+        if shown(q):
             y = np.where(np.isfinite(q["v"]), q["v"], np.where(q["two"], np.nan, q["d"]))
             z = other(q, y, "v")
             one, two = (z, y) if q["use"] == 2 else (y, z)
@@ -276,29 +317,43 @@ def words(parts, fs, unit, ss, bu, brief=False):
         where = spans(q["B"], two)
         at = "、".join(f"{_n(a / ss)} ~ {_n(b / ss)}" if b > a else _n(a / ss) for a, b in where[:3]) + (" …" if len(where) > 3 else "")
         blank, form = int((two & ~np.isfinite(lines[1])).sum()), shape_of(q) if not brief and len(parts) <= 4 else None
+        if not shown(q):                                                     # 第二個不隨磁場變：一行說它在哪裡，沒有畫（v2.208.0）
+            out.append(f"run {q['run']}（{'I⁺' if q['side'] > 0 else 'I⁻'}）{at} {bu} 先跳一小步（{_size(q, form['h'] if form and form['h'] > 4 * form['dh'] else None)}），Ic 用這裡的 {rng.get(1, '—')} {unit}；"
+                       f"之後主要那一跳停在 {'、'.join(_n(x / fs) for x, _k in fixed(q))} {unit}、不隨磁場變{lead(q)}，沒有畫"
+                       + (f"；有 {blank} 個磁場的小台階太弱沒看到，空著" if blank else ""))
+            out += [f"  {t}" for t in [SS.shape_words(form, fs, unit)] if t]
+            continue
         out.append(f"run {q['run']}（{'I⁺' if q['side'] > 0 else 'I⁻'}）有兩種 Ic：{at} {bu} 會先跳一小步（{_size(q, form['h'] if form and form['h'] > 4 * form['dh'] else None)}）再整個跳上去。"
                    + "、".join(f"{SHORT[k]} {rng[k]} {unit}" for k in (1, 2) if k in rng) + ("" if two.all() else "；其他磁場兩個合在一起，只有一條")
                    + (f"；有 {blank} 個磁場的小台階太弱沒看到，第一個空著" if blank else ""))
         out += [f"  {t}" for t in [SS.shape_words(form, fs, unit)] if t]
     if out:
         out += _like_bulk(parts)
-    if out and not brief:
+    if out and not brief and not any(shown(q) for q in parts):
+        out.append("  要看主要那一跳：參數「用哪一個 Ic」選「第二個」。小台階：前後三個磁場、一半以上在差不多的電流也有才算，只有自己有的是跳點")
+    elif out and not brief:
         k = 2 if next(q for q in parts if has(q))["use"] == 2 else 1
         out.append(f"  現在用{NAME[k]}來算，另一個是細點線；換：圖上方「改用{SHORT[3 - k]} 來算」。小台階：前後三個磁場、一半以上在差不多的電流也有才算，只有自己有的是跳點")
     return out
 
 
-def note(m, p, run=None, shown=0):
+def note(m, p, run=None, page=0):
     """其他要找 Ic 的頁面（Ic vs B、J(x)、多筆疊圖、正負對折 2D、描出 Ic 邊界）：這張有兩種 Ic → [一行：這裡是哪一種、怎麼換]；沒有 → []。
-    shown：這一頁固定畫哪一種（描邊 = 2）；0 = 照參數「用哪一個 Ic」。"""
+    page：這一頁固定畫哪一種（描邊 = 2）；0 = 照參數「用哪一個 Ic」。"""
+    from ._common import fmt_current
     from .ic_trace import item_parts
     if m.mode != "current_bias" or m.fast.unit != "A" or m.slow.unit != "T":
         return []
-    parts = [q for q in item_parts(m, {} if shown else p, 1.0, run) if has(q)]
+    parts = [q for q in item_parts(m, {} if page else p, 1.0, run) if has(q)]
     if not parts:
         return []
-    k = shown or (2 if parts[0]["use"] == 2 else 1)
-    how = "最先跳的那一種看「描出隨磁場變的 Ic」" if shown else f"換成{SHORT[3 - k]}：參數「用哪一個 Ic」"
+    k = page or (2 if parts[0]["use"] == 2 else 1)
+    if all(fixed(q) for q in parts):                                         # 主要那一跳不隨磁場變（v2.208.0）
+        at, n = "、".join(dict.fromkeys(fmt_current(x) for q in parts for x, _k in fixed(q))), sum(int(q["two"].sum()) for q in parts)
+        return [f"{n} 個磁場會先跳一小步（{_size(parts[0])}），這裡用的是第一個 Ic（這一步）；之後主要那一跳停在 {at}、不隨磁場變{lead(parts[0])}，沒有拿來用" if k == 1 else
+                f"有兩種 Ic：{n} 個磁場會先跳一小步（{_size(parts[0])}）。這裡用的是第二個 Ic（主要那一跳），停在 {at}、不隨磁場變{lead(parts[0])}；會隨磁場變的是先跳的那一步："
+                + ("「描出隨磁場變的 Ic」" if page else "參數「用哪一個 Ic」選第一個")]
+    how = "最先跳的那一種看「描出隨磁場變的 Ic」" if page else f"換成{SHORT[3 - k]}：參數「用哪一個 Ic」"
     return [f"有兩種 Ic：{sum(int(q['two'].sum()) for q in parts)} 個磁場會先跳一小步（{_size(parts[0])}）再整個跳上去。這裡用的是{NAME[k]}，{how}"]
 
 
@@ -395,10 +450,10 @@ def on_map(it, v):
         x = S[q["idx"]]                                                    # 同一邊的兩條用同一份磁場（tell 靠它認是不是同一對）
         for k, y in ((1, np.where(np.isfinite(q["v"]), q["v"], q["d"])), (2, q["other_v"])):
             y = q["side"] * y / fs
-            if not np.isfinite(y).any():
+            if not np.isfinite(y).any() or k == 2 and not shown(q):
                 continue
             lines.append((x, y, k))
             for j in np.flatnonzero(np.isfinite(y)):
-                name = "Ic" if not q["two"][j] else SHORT[k]
+                name = "Ic" if not q["two"][j] or not shown(q) else SHORT[k]
                 tags.setdefault(int(q["idx"][j]), []).append((float(y[j]), f"{name} {y[j]:.4g} {unit}".replace("-", "−")))
     return lines, tags, words(parts, fs, unit, ss, bu, brief=True) or ["Ic 的線：只有一種 Ic（主要跳上去之前沒有看到先跳的小台階）"]

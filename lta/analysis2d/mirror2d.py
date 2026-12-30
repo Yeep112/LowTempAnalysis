@@ -16,7 +16,7 @@ from ..core import izero as IZ
 from ..core import limits as LM
 from ..core import oneway as OW
 from ..core.registry import P, Result, analysis, sharp
-from ._common import (see_both, CMAPS, IC_SECTION, IC_EDGE_M, IC_METHODS, IC_TRACE_M, RANGES, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
+from ._common import (see_both, CMAPS, IC_SECTION, IC_EDGE_M, IC_METHODS, IC_TRACE_M, RANGES, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, is_slope, load_view, near_T, pre_order,
                       switching_current)
 from . import _izero as I0
 from . import _reading as RE
@@ -108,7 +108,8 @@ def _warm(items, p, progress):
     if len(items) > 1:
         FL.between([ip, in_])
     if p.get("ic_method") == IC_TRACE_M:
-        I0.of_maps(ip, in_, p)
+        from .ic_trace import own_lines
+        I0.of_maps(ip, in_, own_lines([ip, in_], p, load_view(ip).f_scale or 1.0))
 
 
 def _trace_params():
@@ -151,7 +152,10 @@ def mirror2d(fig, items, p):
         raise ValueError("兩張沒有一樣的磁場（或電流範圍沒有重疊），沒辦法比：磁場的範圍和點數要一樣")
     m, B, g, Vp, Vn = comb
     v = load_view(ip)
-    odd = (pre_order(m) or 0) % 2 == 0
+    if p.get("ic_method") == IC_TRACE_M:                                    # 一邊在這段磁場完全不變也拿來比（v2.208.0）
+        from .ic_trace import own_lines
+        p = own_lines([ip, in_], p, v.f_scale or 1.0)
+    odd = not is_slope(m) and (pre_order(m) or 0) % 2 == 0
     bs = B / v.s_scale
     tag = {1: "", -1: ""} if ip is in_ else {1: f" ({ip.run_id})", -1: f" ({in_.run_id})"}      # 圖例寫是哪一筆（v2.174.0）
     who = f"run {ip.run_id}" if ip is in_ else f"run {ip.run_id}（I > 0）、{in_.run_id}（I < 0）"
@@ -252,6 +256,12 @@ def mirror2d(fig, items, p):
             else:
                 lines.append(f"磁場反過來還是疊不起來：平均差 {fmt_current(q)} → {fmt_current(r)}（最合的中心 {b0:.3g} {su}）")
                 lines.append("  = 不全是磁場造成的：兩張之間溫度或磁通飄了、發熱、殘留磁通，或樣品本身就不對稱")
+        elif p.get("flipB", True):                                          # 找不到中心（v2.208.0：以前會拿「整條差一截」湊一個假的）
+            from .ic_trace import why_no_center
+            q = float(np.sqrt(np.nanmean(d ** 2)))
+            why = why_no_center(B, Icp, B, Icn, su, v.s_scale)
+            lines.append(f"兩條平均只差 {fmt_current(q)}（不到兩個電流點）：看不出不對稱" if q <= 1.5 * step else
+                         f"磁場反過來{'還是疊不起來' if '疊不起來' in why else '疊不疊得起來看不出來'}：平均差 {fmt_current(q)}。中心 B₀：{why}")
     ax2.set_ylabel(f"Ic ({cu})")
     ax2.legend(fontsize=7)
     ax2.tick_params(labelbottom=False)

@@ -7,6 +7,7 @@ from ..core import evidence as EV
 from ..core.registry import P, Result, analysis
 from ..core.measurement import si_scale
 from ..analysis1d.spectrum import spectrum, noise_sigma, _unit_of
+from ._common import is_slope
 
 NAME = "FFT／直方圖（色圖：找週期、數值分布）"
 WHAT = ["沿慢軸 FFT（例如磁場：Fraunhofer 週期）", "沿快軸 FFT", "數值直方圖"]
@@ -88,7 +89,7 @@ def map_spectrum(fig, items, p):
     mode = str(getattr(it.info, "mode", "") or "")
     q, none = None, ""
     if along_slow and axis_obj.unit == "T" and mode == "current_bias":
-        s_, q = field_period(m.slow.values, Z, volt=m.z.unit == "V")
+        s_, q = field_period(m.slow.values, Z, volt=not is_slope(m))
         if q is None:                                        # v2.205.0：只有一個中央峰 → 沒有週期（以前給 5.1 mT、0.40 μm²）
             from .ic_edges import no_period
             none = no_period(np.nanmean(np.asarray(m.slow.values, float), axis=1) / sx, s_, unit=xu)
@@ -102,6 +103,8 @@ def map_spectrum(fig, items, p):
         ax.legend(fontsize=8)
         area = PHI0 / q["dB"] * 1e12
         cards += [("週期 ΔB", f"{per:.4g} ± {dper:.2g} {xu}"), ("面積 Φ₀/ΔB", f"{area:.4g} μm²")]
+        if unsure(q):
+            doubt["週期 ΔB"] = doubt["面積 Φ₀/ΔB"] = "頻譜有好幾個差不多高的峰，不確定是哪一個"
         text = (f"週期 ΔB = {per:.4g} ± {dper:.2g} {xu}，有效面積 Φ₀/ΔB = {area:.4g} μm²" + unsure(q)
                 + f"\n（每個磁場的整條 I–V 平均成超導的強弱再找週期，不受中央 lobe 影響）\n藍線 = {text}，最高的地方常常是中央 lobe 的寬度，不是 ΔB")
     elif none:

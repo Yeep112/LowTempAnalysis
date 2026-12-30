@@ -11,6 +11,8 @@ from functools import lru_cache
 
 import numpy as np
 
+from ..core.legs import step_of
+
 TITLE = "量測建議"
 MINUS = "−"
 
@@ -143,7 +145,7 @@ def fixed_field(mids, pair, kind, ss, fs, bu, unit):
     if not half > 0:
         return []
     s = _nice(half / 4.0)
-    dec = max(0, int(-np.floor(np.log10(float(np.median(np.abs(np.diff(Ba)))) * 1.0001))))      # 小數位數照量的時候的磁場間距
+    dec = max(0, int(-np.floor(np.log10((step_of(Ba) or 1.0) * 1.0001))))      # 小數位數照量的時候的磁場間距
     num = lambda x: f"{x:+.{dec}f}".replace("-", MINUS)      # noqa: E731
     ic = lambda y: "描不到" if not np.isfinite(y) else f"{y / fs:.3g}"      # noqa: E731
     ways = [w for w in (1, -1) if w in mids]

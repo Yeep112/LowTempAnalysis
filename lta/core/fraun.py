@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .legs import step_of
+
 MOST = 160               # 粗掃最多用幾點
 STEPS = 64               # 粗掃幾個 ΔB
 SAME = 0.12              # 兩個 ΔB 的 ln 差不到這個 = 同一個
@@ -86,7 +88,7 @@ def search(B, Ic):
     span = float(b[-1] - b[0])
     if not span > 0:
         return []
-    lo, hi = max(1.5 * float(np.median(np.diff(b))), span / 60), 2 * span
+    lo, hi = max(1.5 * step_of(b), span / 60), 2 * span
     d = np.geomspace(lo, hi, STEPS)
     w = np.clip(z, 0, None) ** 2
     t = np.linspace(-1.2, 1.2, 17)
@@ -230,7 +232,7 @@ def _side_lobes(b, y, d, b0):
 def _beat(b, y):
     """「只准往下」解釋不了的部分裡最明顯的週期 → (比雜訊高多少（自然對數的單位）, 週期, 那部分的均方根)。"""
     e, n = y - _down(y), len(b)
-    f = np.linspace(1.5 / (b[-1] - b[0]), 0.5 / float(np.median(np.diff(b))), 400)
+    f = np.linspace(1.5 / (b[-1] - b[0]), 0.5 / step_of(b), 400)
     q = e - e.mean()
     p = np.abs(np.exp(-2j * np.pi * np.outer(f, b)) @ q) ** 2 / (float((q * q).sum()) + 1e-300)
     j = int(np.argmax(p))
@@ -239,7 +241,7 @@ def _beat(b, y):
 
 def _rhythm(b, y, least=4.0):
     """起伏很小但是很規律：扣掉慢的起伏之後，頻譜上有一根明顯高出來的，而且左右兩半都看得到同一個週期（範圍裡至少 least 個週期）。"""
-    n, span, step = len(b), float(b[-1] - b[0]), float(np.median(np.diff(b)))
+    n, span, step = len(b), float(b[-1] - b[0]), step_of(b)
     if n < 24 or not step > 0:
         return False
     f = np.linspace(least / span, 0.48 / step, min(max(200, int(2 * span / step)), 1600))
@@ -364,7 +366,7 @@ def beat(B, y):
     """Ic² 振盪得最明顯的週期（只有兩邊有電流時很規則，像 SQUID）；沒有明顯的 → None。"""
     o = np.argsort(B)
     b, z = B[o], y[o] ** 2
-    span, step = b[-1] - b[0], float(np.median(np.diff(b)))
+    span, step = b[-1] - b[0], step_of(b)
     if not step > 0 or len(b) < 12:
         return None
     x = (b - b[0]) / span

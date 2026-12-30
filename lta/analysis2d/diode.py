@@ -57,8 +57,8 @@ def other_line(q, by):
 
 
 def second_pair(a, b, by):
-    """一對換成另一種 Ic → dict(w = ΔI, d = I⁺ + I⁻, on = 和現在畫的不一樣的磁場)；兩邊都只有一種 → None。"""
-    if not (SM.has(a) or SM.has(b)):
+    """一對換成另一種 Ic → dict(w = ΔI, d = I⁺ + I⁻, on = 和現在畫的不一樣的磁場)；兩邊都只有一種、或有一邊的第二個不隨磁場變（沒有畫）→ None。"""
+    if not (SM.has(a) or SM.has(b)) or any(SM.has(q) and not SM.shown(q) for q in (a, b)):
         return None
     p, n = other_line(a, by), differ(a["B"], None, b["B"], other_line(b, by))
     w = side_line(a, by) + differ(a["B"], None, b["B"], side_line(b, by))
@@ -127,6 +127,7 @@ def measure(a, b, by, zero=None):
     step = float(max(np.median(np.diff(a["g"])), np.median(np.diff(b["g"]))))
     fl = T.best_flip(B, p, b["B"], y, scale=a["out"] != b["out"])
     c = zero if zero is not None else fl["B0"] if fl else np.nan
+    lost = None if np.isfinite(c) else (b["B"], y)                          # 中心找不到：文字結果說為什麼（v2.208.0）
     odd, even = split(B, d, c) if np.isfinite(c) else (np.full(len(B), np.nan),) * 2
     rms = lambda v: float(np.sqrt(np.nanmean(v ** 2))) if np.isfinite(v).any() else np.nan      # noqa: E731
     half = 0.5 * step * max(a.get("shrink", 1.0), b.get("shrink", 1.0))      # 平均過的：半格電流也跟著 ± 變小（v2.196.0）
@@ -140,7 +141,7 @@ def measure(a, b, by, zero=None):
         dc = RE.minus(p + ap, n + an)
         ec = dc / np.where(wide > 0, wide, np.nan)
         ee = 2.0 * np.hypot((n + an) * ep, (p + ap) * en) / np.where(wide > 0, wide, np.nan) ** 2
-    return dict(more=ap + an, we=we, dc=dc, ec=ec, ee=ee, fixed=bool(a["mid_on"]), run_p=_runs(a), run_n=_runs(b)[near], near=near, up=up, down=down, twin=J.mirrored(up, down, c, lo, hi, float(np.median(np.abs(np.diff(B))))), blocks=J.blocks(up, down, lo, hi), B=B, p=p, n=n, d=d, w=p + n, eta=eta, c=c, given=zero is not None, err=fl["err"] if fl else np.nan, fit=fl["B0"] if fl else np.nan, odd=odd, even=even,
+    return dict(lost=lost, more=ap + an, we=we, dc=dc, ec=ec, ee=ee, fixed=bool(a["mid_on"]), run_p=_runs(a), run_n=_runs(b)[near], near=near, up=up, down=down, twin=J.mirrored(up, down, c, lo, hi, float(np.median(np.abs(np.diff(B))))), blocks=J.blocks(up, down, lo, hi), B=B, p=p, n=n, d=d, w=p + n, eta=eta, c=c, given=zero is not None, err=fl["err"] if fl else np.nan, fit=fl["B0"] if fl else np.nan, odd=odd, even=even,
                 R_odd=rms(odd), R_even=rms(even), floor=floor, step=step, half=half, sep=dome(b["B"], y) - dome(B, p), top=float(max(np.nanmax(p), np.nanmax(y))) if np.isfinite(p).any() and np.isfinite(y).any() else np.nan,
                 tops=(_top(p), _top(y)), same_way=a["out"] == b["out"], slow=OW.of_two(a, b, lambda q: side_line(q, by), step))
 
@@ -290,7 +291,8 @@ def read_at(q, at):
         i = int(np.argmin(np.abs(q["B"] - b)))
         near = np.isfinite(q["d"])
         gap = float(np.median(np.abs(np.diff(q["B"])))) if len(q["B"]) > 1 else 0.0
-        if abs(q["B"][i] - b) > 1.01 * gap or not near[i]:
+        j = i + (1 if (b > q["B"][i]) == (q["B"][-1] > q["B"][0]) else -1)      # 磁場間距不一樣、疏的那一段：夾在兩個量到的磁場中間就內插（v2.208.0）
+        if not near[i] or abs(q["B"][i] - b) > 1.01 * gap and not (0 <= j < len(near) and near[j]):
             out.append((np.nan,) * 4)
             continue
         p, n = (float(np.interp(b, q["B"][near], q[k][near])) for k in ("p", "n"))
@@ -394,6 +396,8 @@ def _words(q, cur, ss, bu, way, fs, unit):
     small = float(f"{q['floor']:.1g}")
     if np.isfinite(q["R_even"]) and kind != "none":
         out.append(f"  不對稱以 {_n(q['c'] / ss)} {bu}{'（你填的零磁場）' if q['given'] else '（正負反過來疊得最合的中心）'}拆開：會反號的 {cur(q['R_odd'])}、不變號的 {cur(q['R_even'])}（均方根；雜訊大約 {cur(small)}）")
+    if q["lost"] is not None:
+        out.append("  中心：" + T.why_no_center(q["B"], q["p"], *q["lost"], bu, ss))
     k_, a0 = slope_at(q), read_at(q, [0.0])[0][2]
     if kind != "none" and np.isfinite(k_) and abs(k_) * ss > 2 * q["floor"]:       # 0 mT 的不對稱：零點偏一點點就有（v2.182.0）
         out.append(f"  中心附近每 1 {bu} 差 {cur(abs(k_) * ss)}" + (f"：0 {bu} 的 {cur(a0, True)} 只要零點偏 {_n(abs(a0 / k_) / ss, 2)} {bu} 就會有，單看這一點不能說是零磁場 JDE"
@@ -770,9 +774,11 @@ def diode(fig, items, p):
     v0 = load_view(items[0])
     fs, ss = v0.f_scale or 1.0, v0.s_scale or 1.0
     unit, bu = (s.partition(" (")[2].rstrip(")") for s in (v0.f_label, v0.s_label))
-    by, pp = p.get("jde_by", BY[0]), dict(p, tr_by=T.BY[0], tr_fill=False)
+    by, pp = p.get("jde_by", BY[0]), T.own_lines(items, dict(p, tr_by=T.BY[0], tr_fill=False), fs)      # 一邊在這段磁場完全不變也拿來比（v2.208.0）
     from ..core.registry import sharp
     parts = [dict(q, it=it, run=it.run_id, m=m) for it in items for m in [sharp(it).map2d()] for q in T.item_parts(m, pp, fs, it.run_id)]
+    lock = any(q["lock"] for q in parts)
+    by = BY[1] if lock else by                                               # lock-in 量到的就是 dV/dI，沒有「原始的 V」：照峰描（v2.208.0）
     merged, meant, kind0 = [], [], "v" if by == BY[0] else "d"
     alike = T.same_state                                                     # 切換、退回分開（AV.same_scan、MG.together 自己看）
     cooled_ = lambda a, b: bool(FL.apart(items, [(a, b)]))      # noqa: E731
@@ -859,7 +865,7 @@ def diode(fig, items, p):
         return [(x_, y_, pid, one, False, ln, f"{names[i]} 的 I⁺、I⁻" if many else "I⁺、I⁻") for x_, y_, pid in zip((got[i]["B"] / ss).tolist(), y.tolist(), calc[i]) if y_ == y_]
     ax._lta_rows = 2                                                        # 三張以上：放不下就往下捲，不要擠扁
     seconds = [second_pair(*pairs[i], by) for i in range(len(pairs))]          # 換成另一種 Ic 的 ΔI、I⁺ + I⁻（有兩種的才有；v2.205.0）
-    first_two = next((m for g in both_ for q in g if q is not None for m in AV.members(q) if SM.has(m)), None)      # 圖例只寫一次
+    first_two = next((m for g in both_ for q in g if q is not None for m in AV.members(q) if SM.shown(m)), None)      # 圖例只寫一次
     pts, call = [], {}                                                        # call：{"60+": "1.2 K I⁺"}，框到好幾條線時問要刪哪一條（v2.193.0）
     ax.axhline(0, color="0.6", lw=0.9, gid="nohover")
     for i, (a, b) in enumerate(both_):
@@ -904,7 +910,7 @@ def diode(fig, items, p):
     ax.set_xlabel(v0.s_label)
     over = [LM.arrows(ax, q["it"], pp, ss, fs, {q["side"]: cols[i] if many or i >= len(pairs) else T.COL[q["side"]]}, signed=True, label=not many and k == 0)
             for i, g in enumerate(both_) for k, q in enumerate(g) if q is not None]      # 電流沒掃到 Ic 的磁場（v2.206.0）
-    top = max([x * fs for x in over] + [got[i]["top"] for i in ok] + [float(np.nanmax(side_line(q, by))) for q in lone] + [float(np.nanmax(q["other_v"])) for g in both_ for q in g if q is not None and SM.has(q) and np.isfinite(q["other_v"]).any()]) / fs
+    top = max([x * fs for x in over] + [got[i]["top"] for i in ok] + [float(np.nanmax(side_line(q, by))) for q in lone] + [float(np.nanmax(q["other_v"])) for g in both_ for q in g if q is not None and SM.shown(q) and np.isfinite(q["other_v"]).any()]) / fs
     n_ = len(ax.get_legend_handles_labels()[0])
     roomy = fig.get_figwidth() * fig.dpi / dot(fig) > 560                      # 窄視窗：圖例少排幾欄
     wide = min(n_, 4 if many and roomy else 2)
@@ -1103,7 +1109,9 @@ def diode(fig, items, p):
     kind = "v" if by == BY[0] else "d"
     whole_ = lambda q_: AV.members(q_.get("coarse", q_))      # noqa: E731
     tiny = SM.words([m for g in both_ for q in g if q is not None for m in AV.members(q)], fs, unit, ss, bu)
-    lines += T.dead_lines([m for g in both_ for q in g if q is not None for m in AV.members(q)], ss, bu)
+    lines += T.dead_lines([m for g in both_ for q in g if q is not None for m in AV.members(q)], ss, bu) + T.own_words([m for g in both_ for q in g if q is not None for m in AV.members(q)], fs, unit)
+    if lock:
+        lines.append("量測值是 lock-in 量到的 dV/dI：Ic = dV/dI 峰的位置（沒有「原始的 V」可以描）")
     lines += ["", *tiny, *second_words([(tagged[i] if many else "", got[i], seconds[i]) for i in ok], cur)] if tiny else []
     told, found = T.flat_tails([m for a, b in pairs for q in (a, b) for m in whole_(q)], kind, ss, fs, bu, unit, {id(m): names[i] for i, g in enumerate(pairs) for q in g for m in whole_(q)} if many else None)
     if told:

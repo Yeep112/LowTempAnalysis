@@ -122,6 +122,40 @@ def reach(g, V, noise, start=0):
     return code
 
 
+def late_start(g):
+    """電流不是從 0 開始掃（起點在三格以上、最大電流的 2 % 以上）。"""
+    return len(g) >= 24 and g[0] > max(3.0 * float(np.median(np.diff(g))), 0.02 * g[-1])
+
+
+def begun(g, W, noise, at, slope=False, stop=None):
+    """電流不是從 0 開始掃（例如只掃 150 ~ 800 μA）：哪幾條一開始就有電阻 = Ic 比起點還小（或就在起點），看不到（v2.208.0）。
+    每一條的零點是用最前面幾點減掉的，以前會寫成「Ic = 起點」：編的樣品 I⁺ + I⁻ 真的 −236 μA，寫 +164，沒有提醒。
+    分法：真的在第 at 格跳上去的，前面是平的、後面很陡；一開始就有電阻的，標的那一格前後一樣陡。離起點太近、雜訊又大，分不出來的也算（一樣只知道不會比起點大多少）。
+    W：扣掉串聯電阻、往外掃、翻成正的（slope：本身就是 dV/dI）；at：標在第幾格（−1 = 沒有）；stop：橫線（引線的轉變）以下。"""
+    n, m = W.shape
+    out = np.zeros(n, bool)
+    if not late_start(g) or not noise > 0:
+        return out
+    stop, n0 = m if stop is None else max(min(int(stop), m), 24), max(3, min(int(0.03 * m), 12))
+
+    def steep(r, a, b):
+        x, y = g[a:b], W[r, a:b]
+        ok = np.isfinite(y)
+        if ok.sum() < 4:
+            return np.nan, np.inf
+        x, y = x[ok] - x[ok].mean(), y[ok]
+        return (float(np.median(y)), 1.25 * noise / np.sqrt(len(y))) if slope else (float((x * y).sum() / (x * x).sum()), noise / float(np.sqrt((x * x).sum())))
+    for r in range(n):
+        k = int(at[r]) if at[r] >= 0 else 12
+        if k < 3:
+            out[r] = True
+        elif k + 9 <= stop:
+            (s1, e1), (s2, _e2) = steep(r, 0, k + 1), steep(r, k + 1, min(2 * k + 6, stop))
+            s0 = steep(r, 0, k // 2 + 1)[0] if k >= 12 else s1
+            out[r] = k <= n0 and e1 > 0.2 * s2 or s1 > 0.4 * s2 and s1 > (2.0 if at[r] >= 0 else 3.0) * e1 and s0 > 0.4 * s2
+    return few(out)
+
+
 # ---------------------------------------------------------------- 平掉的那一筆：換成拿掉那一段的
 def _biased(x, y):
     from ..analysis1d._common import pre_order
@@ -474,25 +508,32 @@ def _from_trace(m, p, run):
                 on, small = np.zeros(len(B), bool), np.zeros(len(B), bool)
                 on[q["idx"]], small[q["idx"]] = q["beyond"], q["beyond"] & (q["short"] == 2)
                 out.append(dict(side=q["side"], S=B, on=on, small=small, top=float(q["g"][-1]), unit="T"))
+            if q["late"].any():                                             # 電流不是從 0 開始掃、Ic 比起點還小（low；v2.208.0）
+                on = np.zeros(len(B), bool)
+                on[q["idx"]] = q["late"] & ~np.isfinite(np.asarray(q["v"], float))
+                out.append(dict(side=q["side"], S=B, on=on, small=np.zeros(len(B), bool), top=float(q["g"][0]), unit="T", low=True))
         return out
     return _kept(("trace", run, _print(np.asarray(m.fast.values, float), np.asarray(m.z.values, float), S), tuple(sorted((k, str(v)) for k, v in mine.items()))), make)      # 同一頁要看好幾次（每一張圖的箭頭、文字）
 
 
 def arrows(ax, it, p, sx, sy, color, signed=False, origin=0.0, label=True):
-    """沒掃到 Ic 的磁場：在掃到的最大電流畫往上的小箭頭（真正的 Ic 在上面）。color：{1: 正電流的顏色, -1: 負電流的}；signed：負電流畫在 0 的下面。→ 畫到多高（畫面上的單位；沒有 = 0）。"""
-    top = 0.0
+    """沒掃到 Ic 的磁場：在掃到的最大電流畫往上的小箭頭（真正的 Ic 在上面）；開始掃的電流就比 Ic 大的：在起點畫往下的（真正的在下面，v2.208.0）。
+    color：{1: 正電流的顏色, -1: 負電流的}；signed：負電流畫在 0 的下面。→ 畫到多高（畫面上的單位；沒有 = 0）。"""
+    top, named = 0.0, set()
     for q in missed(it, p):
-        on = q["on"]
-        if color.get(q["side"]) is None:
+        on, low = q["on"], bool(q.get("low"))
+        if color.get(q["side"]) is None or not on.any():
             continue
         s = q["side"] if signed else 1
-        ax.plot((q["S"][on] - origin) / sx, np.full(int(on.sum()), s * q["top"] / sy), "^" if s > 0 else "v", ms=3.6, mfc="none", mec=color[q["side"]], mew=0.8, ls="none", gid="nohover",
-                label="電流沒掃到 Ic（真正的更大）" if label and not top else "_nolegend_")
+        ax.plot((q["S"][on] - origin) / sx, np.full(int(on.sum()), s * q["top"] / sy), "^" if (s > 0) != low else "v", ms=3.6, mfc="none", mec=color[q["side"]], mew=0.8, ls="none", gid="nohover",
+                label=("電流從這裡開始掃（真正的更小）" if low else "電流沒掃到 Ic（真正的更大）") if label and low not in named else "_nolegend_")
+        named.add(low)
         top = max(top, q["top"] / sy)
     return top
 
 
 _MOST = re.compile(r"最大|差最多|η|ΔI|I⁺ ?\+ ?I⁻|J_c|β_c|R_N|Ic·")             # 沒掃到的時候會不對的那幾張結果卡
+LOW = re.compile(r"差最多|η|I⁺ ?\+ ?I⁻")                                     # 開始掃的電流就比 Ic 大的：最大的 Ic 沒有錯，錯的是差多少（v2.208.0）
 PEAK = re.compile(r"最大|差最多|η|ΔI|I⁺ ?\+ ?I⁻")                               # 1D 有幾個溫度沒掃到：只有「最大的」會不對，其他每一筆自己的（R_N…）照舊
 
 
@@ -502,16 +543,30 @@ def reach_words(items, p):
     said, step, gate = [], False, False
     for it in items:
         for q in missed(it, p):
+            if q.get("low"):
+                continue
             on, field = q["on"], q["unit"] == "T"
             gate |= not field
             step |= bool(q["small"].any())
             said.append(f"run {it.run_id}（{'I⁺' if q['side'] > 0 else 'I⁻'}，掃到 {fmt_current(q['top'])}）{spans(q['S'], on) if field else spans(q['S'], on, 1.0, q['unit'])}")
     if not said:
         return []
-    who = dict.fromkeys(str(it.run_id) for it in items if missed(it, p))
+    who = dict.fromkeys(str(it.run_id) for it in items if any(not q.get("low") for q in missed(it, p)))
     return [brief(f"⚠ 電流沒掃到 Ic 的{'閘極電壓' if gate else '磁場'}：" + "；".join(said[:6]) + (f" …共 {len(said)} 筆" if len(said) > 6 else "") + "。那裡真正的 Ic 比掃到的電流大，沒有給點"
             + ("（有些磁場看得到一點點電壓，主要那一跳還沒到）" if step else "") + "，所以最大的 Ic、I⁺ 和 I⁻ 差多少都不準：電流掃大一點再量",
                   f"run {'、'.join(list(who)[:6])}{' …' if len(who) > 6 else ''} 有些{'閘極電壓' if gate else '磁場'}電流沒掃到 Ic")]
+
+
+def late_words(items, p):
+    """哪幾筆不是從 0 開始掃、哪一段磁場的 Ic 比起點還小 → 一行（沒有 → []；v2.208.0）。"""
+    from ..analysis2d._common import fmt_current
+    got = [(it, q) for it in items for q in missed(it, p) if q.get("low") and q["on"].any()]
+    if not got:
+        return []
+    said, who = [f"run {it.run_id}（{'I⁺' if q['side'] > 0 else 'I⁻'}，從 {fmt_current(q['top'])} 開始）{spans(q['S'], q['on'])}" for it, q in got], dict.fromkeys(str(it.run_id) for it, _q in got)
+    return [brief("⚠ 電流不是從 0 開始掃，這些磁場一開始就有電阻，Ic 比起點還小（或就在起點）：" + "；".join(said[:6]) + (f" …共 {len(said)} 筆" if len(said) > 6 else "")
+                  + "。看不到、沒有給點，所以 I⁺ 和 I⁻ 差最多多少、η 最大多少都不準：那一段磁場從 0 開始掃再量",
+                  f"run {'、'.join(list(who)[:6])}{' …' if len(who) > 6 else ''} 有些磁場的 Ic 比開始掃的電流還小")]
 
 
 def tell(res, lines, why="", cards=None):
@@ -553,7 +608,7 @@ def health(ds):
             if max(6, 0.01 * y.size) <= n < 0.5 * y.size and y.max() > 20 * float(np.median(np.abs(np.diff(y)))):
                 out.append(f"{name}：連續 {n} 點停在同一個最大值，可能是量程滿了、或到了電流（電壓）上限")
     if getattr(ds.info, "is_2d", False):
-        for q in missed(it, quick=True):
+        for q in missed(it, quick=True):                                      # （quick 只看完全沒有電壓的，沒有 low）
             out.append(f"有 {int(q['on'].sum())} / {len(q['on'])} 個{'磁場' if q['unit'] == 'T' else '閘極電壓'}電流掃到 {fmt_current(q['top'])} 還沒有電壓（{'I⁺' if q['side'] > 0 else 'I⁻'}）：Ic 比掃到的大")
     return out
 
@@ -562,9 +617,11 @@ def gate(func, trim=False):
     """每一個功能都包這一層：平掉的那幾筆換成拿掉那一段的（trim），結果寫出來。"""
     @functools.wraps(func)
     def run(fig, items, p):
+        from . import legs
         got = [trimmed(it) for it in items]
-        res = func(fig, got if trim else items, p)
-        return tell(res, flat_words(got, trim) + over_words(items))
+        use = [legs.outward(it) for it in got] if trim else items             # 每一條來回掃的只用往外掃的那一半（v2.208.0）
+        res = func(fig, use, p)
+        return tell(res, flat_words(got, trim) + over_words(items) + (legs.words(use) if trim else []))
     return run
 
 
@@ -572,5 +629,6 @@ def gate_fn(fn):
     """背景計算、每一筆的預設值：和畫圖用同一份（平掉的拿掉）。"""
     @functools.wraps(fn)
     def run(items, *a, **k):
-        return fn([trimmed(it) for it in items], *a, **k)
+        from . import legs
+        return fn([legs.outward(trimmed(it)) for it in items], *a, **k)
     return run

@@ -19,7 +19,7 @@ from ..core import fraun
 from ..core.brief import brief
 from . import _izero as I0
 from ._common import (IC_SECTION, fraunhofer_fit, auto_slope, cmap_param, RANGES, IC_METHODS, IC_EDGE_M, IC_TRACE_M, add_map, color_limits, switching_current, to_float,
-                      ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note, resolve_threshold, auto_threshold_text, IC_THERMAL,
+                      ic_find_params, ic_rows, bg_on, is_slope_method, is_slope, origin_note, resolve_threshold, auto_threshold_text, IC_THERMAL,
                       thermal_rows, thermal_text)
 
 BRANCHES = ["Ic+", "|Ic−|", "平均 (Ic+ + |Ic−|)/2"]
@@ -59,7 +59,7 @@ def _ic_shared(it, m, p, note=None):
         if got is not None:
             return got
         method = IC_METHODS[0]
-    zo = 1 if pre_order(m) == 1 else 0
+    zo = 1 if is_slope(m) else 0
     bg = bg_on(p) and not is_slope_method(method) and not zo
     I_, V_, thr = m.fast.values, m.z.values, 5e-4
     if not zo and not is_slope_method(method):                       # v2.163.0：門檻 0 = 自動
@@ -265,7 +265,7 @@ def dynes_fulton(fig, items, p):
     else:
         from ._small import note as two_kinds
         from .ic_trace import dead_of
-        auto_note += two_kinds(sharp(it).map2d(), p, it.run_id, shown=0 if p.get("ic_method") == IC_TRACE_M else 2)
+        auto_note += two_kinds(sharp(it).map2d(), p, it.run_id, page=0 if p.get("ic_method") == IC_TRACE_M else 2)
         auto_note += dead_of([it], p, ps, us) if p.get("ic_method") == IC_TRACE_M else []      # 沒有零電壓的磁場（v2.207.0）
     br, fs0, set_p, set_n = p["df_branch"], I0.unit_of(m), icp, icn                  # set_：設定的電流（色圖的軸）
     run = getattr(it, "run_id", 0)

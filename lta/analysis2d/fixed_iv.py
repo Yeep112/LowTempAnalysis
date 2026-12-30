@@ -188,12 +188,11 @@ def one_row(g, V, lock, line, bands=(), Rs=0.0, lo=None, hi=None, k=6.0, first=F
 
 def read(it, refs, p, fs):
     """一條 IV → [dict(side, d, v, step)]；只用從 0 往外掃的那一段（往回掃的是回復電流，不能比）。refs：{電流方向: 2D 描好的那一份}。"""
-    from ..analysis1d._common import pre_order
     from ..analysis1d.mirror import halves
-    from ._common import _cached, _fingerprint, to_float
+    from ._common import _cached, _fingerprint, slope_axis, to_float
     from .ic_trace import _FOUND, AT, ONSET
     c = it.curve()
-    lock = pre_order(c.y) == 1
+    lock = slope_axis(c.y, c.x)
     lo, hi = (None if x is None else abs(x) * fs for x in (to_float(p.get("tr_lo")), to_float(p.get("tr_hi"))))
     k, first, out = float(p.get("tr_k") or 6.0), p.get("tr_on", ONSET[0]) == ONSET[1], []
     mid_on = p.get("tr_at") == AT[1]
