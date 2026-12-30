@@ -11,6 +11,7 @@
 import numpy as np
 
 from ..core.registry import P, Result, Drag, _same_value, analysis, item_value
+from ..core import linkup as LK
 from ..core import smallstep as SS
 from ..core import steps
 from ..core.kink import _grid, edge_gain, every_kink, near_kink, side_part
@@ -236,7 +237,7 @@ def _from_kinks(items, curves):
     if not np.isfinite(dx):
         return None
     width = 2 * np.median([q[3] for q in prof]) * dx
-    found = steps.kink_lines([it.T for it in items], [kinks(it) for it in items], width)
+    found = steps.kink_lines([it.T for it in items], [kinks(it) for it in items], width, dx)
     _match_sides(items, found)
     faint = _faint_lines(items, found, width)
     small = _small_lines(items, found + [(dict(side="neg" if sg < 0 else "pos"), at) for sg, at in faint], width)
@@ -340,69 +341,79 @@ def _faint_lines(items, found, width):
 
 def _rename(items, found, faint, helped, width):
     """多了勉強看得到的線：兩側重新配對、照由外往內命名 → (found, helped)。"""
-    old = {id(at): ln["name"] for ln, at in found}
-    lines = {"neg": [], "pos": []}
-    for sg, at in [(-1 if ln["side"] == "neg" else 1, at) for ln, at in found] + faint:
-        lines["neg" if sg < 0 else "pos"].append((at, any(at is a for _s, a in faint)))
-    tracks = {}
-    for side, group in lines.items():
-        group.sort(key=lambda t: -np.mean([abs(v) for v in t[0].values()]))
-        tracks[side] = [{k: (abs(v), 0.0) for k, v in at.items()} for at, _new in group]
+    size = lambda at: {k: abs(v) for k, v in at.items()}                     # noqa: E731
+    old, two, back = {id(at): ln["name"] for ln, at in found}, {}, {}
+    for ln, at in found:
+        sg = -1 if ln["side"] == "neg" else 1
+        two.setdefault(base_name(ln["name"]), {})[sg] = plus = size(at)
+        back[id(plus)] = (at, False)
+    more_ = [(sg, size(at)) for sg, at in faint]
+    back.update({id(plus): (at, True) for (_sg, plus), (_s, at) in zip(more_, faint)})
     out, more = [], set()
-    for (name, sg, t) in steps._named(tracks):
-        side = "neg" if sg < 0 else "pos"
-        at, new = lines[side][next(i for i, q in enumerate(tracks[side]) if q is t)]
-        plain = lambda k: any(abs(a - abs(at[k])) < 0.01 * a for a, _h in kinks(items[k])[sg])      # noqa: E731    那個溫度自己就看得清楚的不算靠別人
-        more |= {(name, k) for k in at if (new and not plain(k)) or (old.get(id(at)), k) in helped}
-        out.append((dict(name=name, side=side, guess_uA=[[items[k].T, v] for k, v in sorted(at.items(), key=lambda q: items[q[0]].T)], search_uA=float(1.5 * width), min_step=0.1,
-                         window_uA=float(width), max_missing=2, seen=sorted(items[k].T for k in at)), at))
+    for name, both in zip(steps.AUTO_NAMES, LK.together(two.values(), more_, len(steps.AUTO_NAMES))):
+        for sg, plus in sorted(both.items()):
+            at, new = back[id(plus)]
+            name_ = f"{name} {'-' if sg < 0 else '+'}"
+            plain = lambda k, sg=sg, at=at: any(abs(a - abs(at[k])) < 0.01 * a for a, _h in kinks(items[k])[sg])      # noqa: E731    那個溫度自己就看得清楚的不算靠別人
+            more |= {(name_, k) for k in at if (new and not plain(k)) or (old.get(id(at)), k) in helped}
+            out.append((dict(name=name_, side="neg" if sg < 0 else "pos", guess_uA=[[items[k].T, v] for k, v in sorted(at.items(), key=lambda q: items[q[0]].T)], search_uA=float(1.5 * width), min_step=0.1,
+                             window_uA=float(width), max_missing=2, seen=sorted(items[k].T for k in at)), at))
     return sorted(out, key=lambda q: steps._line_order(q[0])), more
 
 
 def _ask_neighbours(items, found):
     """線上缺的溫度，用隔壁溫度的位置幫忙找（v2.178.0，使用者 2026-12-28）：直接補進 found → {(線, 第幾筆)…} = 靠隔壁才找到的。
-    先看那個溫度自己找到、但是看不出是哪一條的；沒有才在內插的位置附近用低一點的門檻找。中間缺的內插；最外面只往外推一個溫度。"""
+    先看那個溫度自己找到、但是看不出是哪一條的；沒有才在內插的位置附近用低一點的門檻找。中間缺的內插；最外面只往外推一個溫度。
+    同一個溫度、電流的另一邊有看到同一條線的（v2.207.0）：照兩邊的比例換過來，比隔壁溫度內插的準，先試這個。"""
     order = sorted(range(len(items)), key=lambda a: items[a].T)
-    helped = set()
+    helped, pair = set(), {}
+    for ln, at in found:
+        pair.setdefault(base_name(ln["name"]), {})[-1 if ln["side"] == "neg" else 1] = at
+
+    def places(at, other, q, k):
+        """這條線在第 k 筆可能在哪裡 → [(位置, 前後可以差多少)…]，準的在前。"""
+        have, out = [h for h in range(len(order)) if order[h] in at], []
+        both = sorted(set(at) & set(other or ()), key=lambda m: abs(items[m].T - items[k].T))[:3]
+        if other and k in other and len(both) >= 2:
+            x = abs(other[k]) * float(np.median([abs(at[m] / other[m]) for m in both]))
+            out.append((x, 0.06 * x))
+        left, right = [h for h in have if h < q], [h for h in have if h > q]
+        if len(have) < 3 or not (left and right or left and q - left[-1] == 1 or right and right[0] - q == 1):
+            return out
+        a, b = (left[-1], right[0]) if left and right else left[-2:] if left else right[:2]
+        Ta, Tb, xa, xb = items[order[a]].T, items[order[b]].T, abs(at[order[a]]), abs(at[order[b]])
+        if Ta != Tb:
+            x = xa + (xb - xa) * (items[k].T - Ta) / (Tb - Ta)
+            if x > 0:
+                out.append((x, max(0.5 * abs(xb - xa) * (1.0 if left and right else 2.0), 0.06 * x)))
+        return out
+
+    def seek(line, at, sg, k, x, tol):
+        """在 x ± tol 找 → (位置, 是不是靠隔壁才看得到) 或 None。"""
+        others = sorted(abs(o[k]) for ln, o in found if o is not at and k in o and (ln["side"] == line["side"]))
+        inner, outer = max([o for o in others if o < x], default=0.0), min([o for o in others if o > x], default=np.inf)
+        free = [a_ for a_, _h in kinks(items[k])[sg] if abs(a_ - x) <= tol and not any(abs(a_ - o) < 1e-9 * a_ for o in others)]
+        if free:
+            return min(free, key=lambda a_: abs(a_ - x)), False
+        faint = [a_ for a_, _h in kinks(items[k], False)[sg] if abs(a_ - x) <= tol and inner < a_ < outer]
+        if faint:                                            # 那個溫度勉強看得到、位置又剛好接得上
+            return min(faint, key=lambda a_: abs(a_ - x)), True
+        I, V = (np.asarray(v, float) for v in items[k].iv())
+        ok = np.isfinite(I) & np.isfinite(V)
+        got = near_kink(I[ok], V[ok], sg, x * 1e-6, min(tol, 0.5 * (x - inner), 0.5 * (outer - x)) * 1e-6, inner * 1e-6, outer * 1e-6)
+        return (got[0] / 1e-6, True) if got else None
     for _round in range(len(order)):                         # 補了一個之後，隔壁的缺口就有得內插；一輪都沒有補到就停
         before = sum(len(at) for _ln, at in found)
         for line, at in found:
             sg = -1 if line["side"] == "neg" else 1
-            have = [q for q in range(len(order)) if order[q] in at]
             for q, k in enumerate(order):
-                if k in at or len(have) < 3:
+                if k in at:
                     continue
-                left, right = [h for h in have if h < q], [h for h in have if h > q]
-                if left and right:
-                    a, b = left[-1], right[0]
-                elif (left and q - left[-1] == 1) or (right and right[0] - q == 1):
-                    a, b = left[-2:] if left else right[:2]
-                else:
-                    continue
-                Ta, Tb, xa, xb = items[order[a]].T, items[order[b]].T, abs(at[order[a]]), abs(at[order[b]])
-                if Ta == Tb:
-                    continue
-                x = xa + (xb - xa) * (items[k].T - Ta) / (Tb - Ta)
-                if not x > 0:
-                    continue
-                tol = max(0.5 * abs(xb - xa) * (1.0 if left and right else 2.0), 0.06 * x)
-                others = sorted(abs(o[k]) for ln, o in found if o is not at and k in o and (ln["side"] == line["side"]))
-                free = [a_ for a_, _h in kinks(items[k])[sg] if abs(a_ - x) <= tol and not any(abs(a_ - o) < 1e-9 * a_ for o in others)]
-                inner, outer = max([o for o in others if o < x], default=0.0), min([o for o in others if o > x], default=np.inf)
-                if free:
-                    at[k] = sg * min(free, key=lambda a_: abs(a_ - x))
-                    continue
-                faint = [a_ for a_, _h in kinks(items[k], False)[sg] if abs(a_ - x) <= tol and inner < a_ < outer]
-                if faint:                                    # 那個溫度勉強看得到、位置又剛好接得上
-                    at[k] = sg * min(faint, key=lambda a_: abs(a_ - x))
-                    helped.add((line["name"], k))
-                    continue
-                I, V = (np.asarray(v, float) for v in items[k].iv())
-                ok = np.isfinite(I) & np.isfinite(V)
-                got = near_kink(I[ok], V[ok], sg, x * 1e-6, min(tol, 0.5 * (x - inner), 0.5 * (outer - x)) * 1e-6, inner * 1e-6, outer * 1e-6)
+                got = next((g for x, tol in places(at, pair[base_name(line["name"])].get(-sg), q, k) for g in [seek(line, at, sg, k, x, tol)] if g), None)
                 if got:
-                    at[k] = sg * got[0] / 1e-6
-                    helped.add((line["name"], k))
+                    at[k] = sg * got[0]
+                    if got[1]:
+                        helped.add((line["name"], k))
             line["guess_uA"] = [[items[k].T, v] for k, v in sorted(at.items(), key=lambda t: items[t[0]].T)]
             line["seen"] = sorted(items[k].T for k in at)
         if sum(len(at) for _ln, at in found) == before:
@@ -775,10 +786,11 @@ def step_transitions(fig, items, p):
             app.set_params({"mine": t, "show_empty": True}, f"多了一條「{name}」：空心點先放在 {at:.4g} μA，拖到正確的位置（或點一下用方向鍵）")
         actions = [("＋ 加一條（正電流）", lambda app: add(app, "pos")), ("＋ 加一條（負電流）", lambda app: add(app, "neg")),
                    ("重新自動找", lambda app: app.set_params({"find": FINDS[1]}, "重新自動找；你手動調過的點還留著（右鍵「恢復自動偵測」可以拿掉）"))]
-    from ._ic_rules import label_lines
+    from ._ic_rules import label_lines, one_way
     runs = [q["run_id"] for q in data["processed"]]
     mA = {n: {q["run_id"]: q["I_uA"] * 1e-3 for q in pts} for n, pts in data["results"].items()}
     wrong = label_lines(items, runs, {n: [v.get(r, np.nan) for r in runs] for n, v in mA.items()}) if mA else []      # 溫度可能標錯的（v2.206.0）
+    wrong += one_way(items, {n: [v.get(it.run_id, np.nan) for it in items] for n, v in mA.items()}, both=False)[0] if mA else []      # 一邊切換、一邊退回（v2.207.0）
     text = "\n".join(x for x in (*wrong, text, note) if x)
     return Result(text=text, export=export, actions=actions,
                   hint="疊圖左右拖曳紅點、I vs T 上下拖曳都可修改 · 點一下再按方向鍵一格一格調（Shift 十格） · 空心點拖曳可補點 · 右鍵：刪除 / 恢復自動")

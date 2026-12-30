@@ -20,6 +20,7 @@ from ..core import ridge as RD
 from ..core.registry import P, Result, analysis, sharp
 from ..analysis1d._common import crossed
 from ._common import cmap_param, _cached, _fingerprint, add_map, fmt_current, load_view, near_T
+from . import _izero as I0
 from . import _small as SM
 from . import ic_trace as T
 
@@ -124,7 +125,7 @@ def parts_2d(items, p):
 
 
 def parts_1d(items, p, fs):
-    """很多筆固定磁場的 IV → 一個溫度、一邊電流一份（和 2D 的一邊同一種格式，一列 = 一筆）。同一筆來回掃的用往外掃的那一段。"""
+    """很多筆固定磁場的 IV → 一個溫度、一邊電流一份（和 2D 的一邊同一種格式，一列 = 一筆）。同一筆來回掃的用往外掃的那一段。電流零點在這裡就扣掉（i0 = 這一邊移了多少）。"""
     from ..analysis1d.mirror import halves, pick
     from ..core.runfilter import field_settings
     lo, hi = (None if x is None else abs(x) * fs for x in (T.to_float(p.get("tr_lo")), T.to_float(p.get("tr_hi"))))
@@ -136,12 +137,15 @@ def parts_1d(items, p, fs):
         c = sharp(it).curve()
         B = said[0][1] if said else 0.0
         axes |= {said[0][0]} if said else set()
-        use, _same = pick([dict(q, run=it.run_id) for q in halves(c.x.values, c.y.values)], "只比往外掃（0 → 最大）")
-        for h in use or halves(c.x.values, c.y.values)[:2]:
+        off = I0.value(p, fs, it.run_id)
+        two = halves(c.x.values + off, c.y.values)
+        use, _same = pick([dict(q, run=it.run_id) for q in two], "只比往外掃（0 → 最大）")
+        for h in use or two[:2]:
             home = next((s for s in sets if s["side"] == h["side"] and near_T(s["T"], it.T)), None)
             if home is None:
-                home = dict(side=h["side"], T=it.T, rows=[], B=[], its=[], out=True)
+                home = dict(side=h["side"], T=it.T, rows=[], B=[], its=[], out=True, off=[])
                 sets.append(home)
+            home["off"].append(off)
             home["rows"].append((h["x"], h["y"]))
             home["B"].append(B)
             home["its"].append(it)
@@ -154,6 +158,7 @@ def parts_1d(items, p, fs):
         t = dict(t)
         t.update(SM.kinds(t, float(np.median(np.diff(q["g"]))), 1))
         its = [s["its"][i] for i in q["row"]]
+        by = [s["side"] * s["off"][i] for i in q["row"]]
         for kind in ("d", "v"):
             y = np.array(t[kind])
             moved, off = [], []
@@ -161,7 +166,7 @@ def parts_1d(items, p, fs):
                 mine = (it.run_id, s["side"], kind + "s" * bool(t["swap"][i]))
                 a = fixed.get(mine, {}).get(0)
                 if a is not None:
-                    y[i] = a
+                    y[i] = a + by[i]                                        # 記的是設定的電流
                     moved.append(i)
                 if 0 in gone.get(mine, {}) and np.isfinite(y[i]):
                     off.append(i)
@@ -169,8 +174,25 @@ def parts_1d(items, p, fs):
             y[off] = np.nan
             t[kind], t["moved_" + kind], t["off_" + kind] = y, [i for i in moved if i not in off], off
         out.append(_finish(dict(q, **t, side=s["side"], lock=False, it=its[0], its=its, run=its[0].run_id, runs=np.array([i.run_id for i in its]),
-                                ids=np.zeros(len(its), int), T=s["T"])))
+                                ids=np.zeros(len(its), int), T=s["T"], i0=by[0], mid_on=False, one_off=len(set(by)) == 1)))
     return out, axes
+
+
+def _zero_1d(parts):
+    """很多筆固定磁場的 IV 合起來就是一張圖：同溫度的正、負 → 電流零點偏多少（I0.look）；配不成對、每一筆扣的不一樣 → None。"""
+    pairs = [(a, b) for a in parts if a["side"] > 0 for b in parts if b["side"] < 0 and near_T(a["T"], b["T"]) and a["one_off"] and b["one_off"]]
+    return I0.look(pairs) if pairs else None
+
+
+def _with_zero(res, zero, parts, p, fs, unit, runs):
+    """結果前面加電流零點那一行、圖上方加按鈕（v2.207.0）。"""
+    top = max((float(np.nanmax(v)) for q in parts for v in [q["jc"], *q["bulk"]] if np.isfinite(v).any()), default=0.0)
+    said, why = I0.brief(zero, p, fs, unit, runs, top)
+    res.text = "\n".join([*said, res.text])
+    res.actions = [(t, T.stay(f)) for t, f in I0.buttons(zero, p, fs, unit, runs)] + list(res.actions or [])
+    if why:
+        res.doubt = {**{n: why for n, _v in res.cards if n in ("接面最大", "bulk")}, **(res.doubt or {})}
+    return res
 
 
 def summary(q):
@@ -422,7 +444,7 @@ def _draw(fig, parts, names, p, ss, fs, unit, slab, single):
     unsure = [n for n, q in zip(names, parts) if q["unsure"]]
     doubt = {k: "有幾個磁場 bulk 先轉變，接面在它上面多少看不出來：這是「至少」" for k in ("接面最大", "接面 ÷ bulk", "交叉溫度")} if unsure else {}
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, export=_tables(parts, names, rows), advice=_advice(parts, rows, cross),
-                  pick=dict(ax=ax, axes=[ax], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, yv * fs), moved=lambda pid: ("fix", pid)) if pts else None,
+                  pick=dict(ax=ax, axes=[ax], key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, yv * fs, lambda r: I0.value(p, fs, r)), moved=lambda pid: ("fix", pid)) if pts else None,
                   hint="接面描錯的點：上下拖到對的位置、點一下 = 刪掉（Ctrl+Z 復原）、斜著拖 = 框一段。描到別條線：參數區「只在這段 |I| 找」")
 
 
@@ -431,13 +453,14 @@ def _own():
     keep = {"tr_lo", "tr_hi", "tr_k", "tr_exclude", "tr_fix"}
     return [P("bj_color", "點的顏色", COLOR[0], COLOR, section="畫法", tip="照磁場：和一條一條 IV 的顏色一樣，一眼看得出是哪個磁場。照溫度：好幾個溫度放在一起比"),
             P("bj_gap", "每隔多少磁場放一個記號（空白 = 自動）", "", section="畫法", tip="照圖上磁場軸的單位，例如 0.2。線是每一個磁場都畫，只有圓點、方塊隔幾個放一個"),
-            *[q for q in T.trace_params() if q.key in keep]]
+            *[q for q in T.trace_params() if q.key in keep], I0.param(next(q.section for q in T.trace_params() if q.key == "tr_lo"))]
 
 
 def _warm(items, p, progress):
     for k, it in enumerate(items):
         progress(k, len(items), f"描線 run {it.run_id}")
         parts_2d([it], p)
+    I0.of_items(items, p)
 
 
 @analysis("2D", NAME, group="找 Ic（圖 → 一條線）", icon="⊓", order=100.7, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
@@ -486,7 +509,7 @@ def bulk_lines(fig, items, p):
         res.actions = [("加上別的溫度", T.stay(T.open_all))]
     elif not shown:
         res.actions = [("一個一個對照色圖", T._look_at({parts[0]["run"]}, names[0], "T"))]
-    return res
+    return _with_zero(res, I0.of_items(items, p), parts, p, fs, unit, [it.run_id for it in items])
 
 
 @analysis("1D", NAME_1D, group="超導 × 溫度", icon="⊓", order=106.5, multi=True, needs_sc="Ic", modes=("current_bias",), params=_own(),
@@ -526,4 +549,5 @@ def bulk_lines_1d(fig, items, p):
         return 1
     slab = f"$B_{next(iter(axes))}$ ({bu})" if len(axes) == 1 else f"B ({bu})"
     res, there = _draw(fig, parts, names, p, ss, fs, unit, slab, ivs), {int(i) for q in parts for i in q["runs"]}
+    _with_zero(res, _zero_1d(parts), parts, p, fs, unit, [it.run_id for it in items])
     return LO.tell(res, [(it.run_id, "同一個溫度、同一邊電流不到五筆，或點太少") for it in items if it.run_id not in there])

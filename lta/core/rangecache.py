@@ -19,7 +19,7 @@ import os
 import threading
 
 VERSION = 2          # v2.89.1：帶前綴的單位（nA…）換成 SI，以前算好的範圍作廢
-CHECKS = 2           # 資料體檢（health.data_checks）多了、改了檢查的項目就 +1。2：沒掃到 Ic、電壓平掉、超出量程（v2.206.0）
+CHECKS = 3           # 資料體檢（health.data_checks）多了、改了檢查的項目就 +1。2：沒掃到 Ic、電壓平掉、超出量程（v2.206.0）；3：R(T)、霍爾、轉移曲線的量程滿了（v2.207.0）
 MAX_ENTRIES = 20000
 _LOCK = threading.Lock()
 

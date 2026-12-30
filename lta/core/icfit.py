@@ -12,6 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 import numpy as np
+from .brief import brief
 from .lazy import curve_fit
 
 
@@ -600,8 +601,8 @@ class IcFitter:
                 self.fit("Stage 4", name, "KL dirty limit (Tc bracketed)", kl_dirty,
                          free=dict(Ic0=(1.0, 0, 50), Tc=(tc0, lo, hi), alpha=(0.2, 0, 1)))
                 if ab and np.isfinite(c["Tc_hi"]) and ab["params"]["Tc"] > c["Tc_hi"]:
-                    self.notes.append(f"⚠ Ic {name}：AB 自由擬合的 Tc = {ab['params']['Tc']:.2f} K，"
-                                      f"高於實際歸零的 {c['Tc_hi']:.2f} K → AB 形狀與資料不符")
+                    self.notes.append(brief(f"⚠ Ic {name}：AB 自由擬合的 Tc = {ab['params']['Tc']:.2f} K，"
+                                            f"高於實際歸零的 {c['Tc_hi']:.2f} K → AB 形狀與資料不符", f"Ic {name} 和 AB 的形狀不合"))
 
     def run_all(self, sns_curves=("inner",), shared_spec="Stage 3 (p=2)", progress=None):
         steps = [("Stage 1：自由 power law", self.stage1), ("Stage 2：bulk Tc", self.stage2),
@@ -613,8 +614,9 @@ class IcFitter:
             fn()
         for res in self.results.values():
             if res["at_bound"]:
-                self.notes.append(f"⚠ [{res['stage']}] Ic {res['curve']} {res['label']}："
-                                  f"{', '.join(res['at_bound'])} 貼在擬合邊界，資料無法約束此參數，數值不宜直接解讀")
+                self.notes.append(brief(f"⚠ [{res['stage']}] Ic {res['curve']} {res['label']}："
+                                        f"{', '.join(res['at_bound'])} 貼在擬合邊界，資料無法約束此參數，數值不宜直接解讀",
+                                        f"[{res['stage']}] Ic {res['curve']}：{', '.join(res['at_bound'])} 貼在擬合邊界"))
         return self
 
     # ---- 查詢 ----

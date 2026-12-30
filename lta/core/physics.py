@@ -54,6 +54,16 @@ def fmt_pm(v, dv, unit="", digits=3):
     return body + u
 
 
+def sci(v, digits=2):
+    """很大、很小的數字：18200 → 「1.8×10⁴」（一萬以下、千分之一以上照平常寫）。"""
+    if v is None or not np.isfinite(v):
+        return "—"
+    if v == 0 or 1e-3 <= abs(v) < 1e4:
+        return f"{float(f'{v:.{digits + 1}g}'):g}".replace("-", "−")
+    e = int(np.floor(np.log10(abs(v) * (1 + 0.5 * 10.0 ** -digits))))
+    return f"{v / 10.0 ** e:.{digits - 1}f}×10".replace("-", "−") + str(e).translate(str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"))
+
+
 RESID_ON = True          # ⚙ 設定 →「資料與輸出」→「擬合的圖在角落畫殘差小圖」（v2.125.0：可以關掉）
 CORNERS = {"右下": (0.62, 0.05), "左下": (0.03, 0.05), "右上": (0.62, 0.72), "左上": (0.03, 0.72)}
 

@@ -108,6 +108,23 @@ def apply(Ts, positions, curve_defs, p, extra_zero_T=(), gaps=None, curves=None)
     return got
 
 
+def one_way(items, pos, both=True):
+    """IV 一路從 −I 掃到 +I（或反過來）：一邊是切換、一邊是退回超導的電流，而且退回的真的比較小 → ([一行提醒], 結果卡的理由)；不是 → ([], "")（v2.207.0，core/oneway.py）。
+    pos：{"outer +": 每一筆的位置 mA…}，照 items 的順序；both：這一頁把兩邊的大小加起來當 Ic。"""
+    from ..core import oneway as OW
+    for base in dict.fromkeys(str(n).rsplit(" ", 1)[0] for n in pos):
+        a, b = (np.abs(np.asarray(pos[f"{base} {sg}"], float)) if f"{base} {sg}" in pos else np.zeros(0) for sg in "+-")
+        if len(a) != len(items) or len(b) != len(items):
+            continue
+        x = [np.asarray(it.iv()[0], float) for it in items]
+        step = max((float(np.median(np.abs(np.diff(v[np.isfinite(v)])))) for v in x if np.isfinite(v).sum() > 2), default=0.0) * 1e3
+        h = OW.of_curves(list(zip(x, a, b)), step)
+        if h:
+            less = f"；這裡的 Ic 是兩邊加起來的，會少 {50 * h['frac']:.0f} %" if both else ""
+            return [OW.alone(h) + less + "。要兩邊都是切換電流：0 → +I、0 → −I 各掃一次"], OW.alone(h)[2:] + less
+    return [], ""
+
+
 def swept_side(curves):
     """只掃了一邊電流？→ 1（只有正）、−1（只有負）、0（兩邊都有）。curves [(I, V)]。"""
     far = [max((float(np.nanmax(sg * np.asarray(I, float))) for I, _V in curves if np.isfinite(np.asarray(I, float)).any()), default=0.0) for sg in (1.0, -1.0)]

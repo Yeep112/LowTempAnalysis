@@ -14,6 +14,7 @@ from ..core import measurement as M
 from ..core import fridgelog as FL
 from ..core import izero as IZ
 from ..core import limits as LM
+from ..core import oneway as OW
 from ..core.registry import P, Result, analysis, sharp
 from ._common import (see_both, CMAPS, IC_SECTION, IC_EDGE_M, IC_METHODS, IC_TRACE_M, RANGES, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
                       switching_current)
@@ -54,26 +55,15 @@ def combine(hp, hn, like):
     return m, B, g, Vp, Vn
 
 
-def flip_match(B, a, b):
-    """把 b 的磁場繞 B₀ 反過來，哪個 B₀ 和 a 最合。回傳 dict(B0, curve, rms, plain) 或 None。plain = 不反過來時的差。"""
-    ok = np.isfinite(a) & np.isfinite(b)
-    if ok.sum() < 8:
+def flip_match(B, a, b, scale=False):
+    """把 b 的磁場繞 B₀ 反過來，哪個 B₀ 和 a 最合（v2.207.0 起和「描出隨磁場變的 Ic」同一套 best_flip：以前自己找一次，有幾個磁場沒有超導、或電流零點偏掉時會差 0.2～1.4 mT）。
+    回傳 dict(B0, curve, rms, plain) 或 None。plain = 不反過來時的差。"""
+    from .ic_trace import best_flip
+    fl = best_flip(B, a, B, b, scale=scale)
+    if fl is None:
         return None
-    x, a1, b1 = B[ok], a[ok], b[ok]
-    mid, span, best = (x[0] + x[-1]) / 2, x[-1] - x[0], None
-    for c in np.linspace(mid - 0.2 * span, mid + 0.2 * span, 401):
-        q = 2 * c - x
-        m = (q >= x[0]) & (q <= x[-1])
-        if m.sum() < 0.6 * len(x):
-            continue
-        r = float(np.sqrt(np.mean((a1[m] - np.interp(q[m], x, b1)) ** 2)))
-        if best is None or r < best[0]:
-            best = (r, float(c))
-    if best is None:
-        return None
-    q = 2 * best[1] - B
-    curve = np.where((q >= x[0]) & (q <= x[-1]), np.interp(q, x, b1), np.nan)
-    return dict(B0=best[1], curve=curve, rms=best[0], plain=float(np.sqrt(np.mean((a1 - b1) ** 2))))
+    rms = lambda d: float(np.sqrt(np.nanmean(d ** 2))) if np.isfinite(d).any() else np.nan      # noqa: E731
+    return dict(B0=fl["B0"], curve=fl["curve"], rms=rms(a - fl["curve"]), plain=rms(a - b))
 
 
 def _levels(text):
@@ -89,17 +79,23 @@ def _levels(text):
 
 
 def choose(items):
-    """選的幾張 → (I > 0 那張, I < 0 那張, {1: 一半, −1: 一半})：一張正負都有就用它；不然溫度一樣、編號最近的一對。"""
+    """選的幾張 → (I > 0 那張, I < 0 那張, {1: 一半, −1: 一半})：一張正負都有就用它；不然溫度一樣、編號最近的一對。
+    一路從 −I 掃到 +I 的（一邊切換、一邊退回）：另外有反過來掃的那一張就各取切換的那一半（v2.207.0）。"""
     got = [(it, halves(it.map2d())) for it in items]
     both = [(it, h) for it, h in got if len(h) == 2]
     if both:
-        return both[0][0], both[0][0], both[0][1]
+        it0, h0 = both[0]
+        other = next((w for w in both[1:] if h0[1]["out"] != h0[-1]["out"] and w[1][1]["out"] != h0[1]["out"] and w[1][-1]["out"] != h0[-1]["out"] and near_T(w[0].T, it0.T)), None)
+        if other is None:
+            return it0, it0, h0
+        a, b = ((it0, h0), other) if h0[1]["out"] else (other, (it0, h0))
+        return a[0], b[0], {1: a[1][1], -1: b[1][-1]}
     pos, neg = [(it, h) for it, h in got if 1 in h], [(it, h) for it, h in got if -1 in h]
     if not pos or not neg:
         only = "正" if pos else "負"
         raise ValueError(f"選到的只有{only}電流的：再選一張{'負' if only == '正' else '正'}電流的 2D（按住 Ctrl 點），或選正負都有掃的那一筆")
     (ip, a), (in_, b) = min(((x, y) for x in pos for y in neg),
-                            key=lambda q: (q[0][0].T != q[1][0].T, abs(q[0][0].run_id - q[1][0].run_id)))
+                            key=lambda q: (q[0][0].T != q[1][0].T, q[0][1][1]["out"] != q[1][1][-1]["out"], abs(q[0][0].run_id - q[1][0].run_id)))
     return ip, in_, {1: a[1], -1: b[-1]}
 
 
@@ -160,8 +156,6 @@ def mirror2d(fig, items, p):
     tag = {1: "", -1: ""} if ip is in_ else {1: f" ({ip.run_id})", -1: f" ({in_.run_id})"}      # 圖例寫是哪一筆（v2.174.0）
     who = f"run {ip.run_id}" if ip is in_ else f"run {ip.run_id}（I > 0）、{in_.run_id}（I < 0）"
     lines.append(f"{who}：{len(B)} 個磁場兩邊都有" + (f"（一張 {len(h[1]['B'])}、一張 {len(h[-1]['B'])} 個）" if len(h[1]["B"]) != len(h[-1]["B"]) else ""))
-    if h[1]["out"] != h[-1]["out"]:
-        lines.append("⚠ 一邊往外掃、一邊往回掃：切換電流和回復電流本來就不一樣大，下面的差不全是不對稱")
     if ip is not in_ and not near_T(ip.T, in_.T, 0.02):
         lines.append(f"⚠ 兩張的溫度不一樣（{ip.T:g} K、{in_.T:g} K）")
     from .ic_trace import PART, part_only
@@ -187,7 +181,9 @@ def mirror2d(fig, items, p):
         note += [t for t in [strays(find, (Icp, Icn))] if t]
     else:
         from ._small import note as two_kinds
+        from .ic_trace import dead_of
         note += two_kinds(find, p, ip.run_id if ip is in_ else None)
+        note += dead_of([ip] if ip is in_ else [ip, in_], p, v.s_scale or 1.0, v.s_label.partition("(")[2].rstrip(")"))      # 沒有超導的磁場（v2.207.0）
     lines += note
     step = float(np.median(np.diff(g)))
     cs, cu = current_unit(np.concatenate([Icp, Icn]))
@@ -241,7 +237,7 @@ def mirror2d(fig, items, p):
         k = int(np.nanargmax(np.abs(d)))
         lines.append(f"差最多：{RE.signed(d[k] / cs)} {cu} @ {v.s_label.partition(' (')[0]} = {bs[k]:.4g}（η = {RE.pct(eta[k], 1)}）；每個電流點 {fmt_current(step)}")
         cards = [("差最多", f"{RE.signed(d[k] / cs)} {cu}"), ("η", RE.pct(eta[k], 1)), ("在", f"{bs[k]:.4g} {v.s_label.partition('(')[2].rstrip(')')}")]
-        fl = flip_match(B, Icp, Icn) if p.get("flipB", True) else None
+        fl = flip_match(B, Icp, Icn, h[1]["out"] != h[-1]["out"]) if p.get("flipB", True) else None
         su = v.s_label.partition("(")[2].rstrip(")")
         if fl:
             b0 = fl["B0"] / v.s_scale
@@ -272,8 +268,8 @@ def mirror2d(fig, items, p):
         head += [f"I+ at {q:g} mV ({ue})", f"|I-| at {q:g} mV ({ue})"]
         for i, r in enumerate(tab):
             r += [a[i] / cs, b[i] / cs]
-    from ..analysis1d.mirror import mixed_doubt
-    mixed = h[1]["out"] != h[-1]["out"] and np.isfinite(d).any() and np.nanmax(np.abs(d)) > 1.5 * step
+    slow = OW.of_two(dict(h[1], side=1, ic=Icp), dict(h[-1], side=-1, ic=Icn), lambda q: q["ic"], step)      # 一邊是切換、一邊是退回（v2.207.0）
+    lines = OW.said([slow], [(ip if slow["side"] > 0 else in_).run_id], "正負差多少") + lines if slow else lines
     two, pair = [ip] if ip is in_ else [ip, in_], [(ip.run_id, in_.run_id)]
     cooled = FL.between(two, pair)                                          # 只寫有／沒有／看不出來和 run 編號
     lines = [t for t in cooled if t[0] == "⚠"] + lines + [t for t in cooled if t[0] != "⚠"]
@@ -281,6 +277,6 @@ def mirror2d(fig, items, p):
     said, why0 = I0.words(zero, p, cs, cu, float(np.nanmax(np.abs(d))) if np.isfinite(d).any() else 0.0, runs=(ip.run_id, in_.run_id)) if zero is not None or off or off_n else ([], "")
     lines = [t for t in (halfway, *said) if t[:1] == "⚠"] + lines + [t for t in said if t[0] != "⚠"]
     actions += I0.buttons(zero, p, cs, cu, (ip.run_id, in_.run_id))
-    doubt = {c[0]: COOLED for c in cards if c[0] in ("差最多", "η")} if FL.apart(two, pair) else mixed_doubt(cards) if mixed else {c[0]: why0 or PART for c in cards if (why0 or halfway) and c[0] in ("差最多", "η", *(("在",) if halfway else ()))}
+    doubt = {c[0]: COOLED for c in cards if c[0] in ("差最多", "η")} if FL.apart(two, pair) else {c[0]: OW.MIXED for c in cards if c[0] in ("差最多", "η")} if slow else {c[0]: why0 or PART for c in cards if (why0 or halfway) and c[0] in ("差最多", "η", *(("在",) if halfway else ()))}
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, actions=actions, export={"Ic": (head, tab)},
                   hint="左：紅 = 正電流那邊先有電壓、藍 = 負電流那邊先有；右上虛線和藍線疊在一起 = 差別是磁場造成的；右下 η(B)")

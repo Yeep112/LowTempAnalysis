@@ -98,7 +98,7 @@ def together(parts, line, same, up, apart=None, loose=None):
     loose(q)：不理「不隨磁場變的橫線」重描一次——補掃的範圍窄，圓頂頂端 Ic 幾乎不變，會被當成橫線拿掉；原本那張（範圍寬）看得出來不是，和它對得上才用（v2.196.0）。"""
     log, gone, out = [], set(), []
     for a in parts:
-        near = [b for b in parts if b is not a and id(b) not in gone and b["side"] == a["side"] and same(a, b) and up(a) == up(b) and finer(a["B"], b["B"])]
+        near = [b for b in parts if b is not a and id(b) not in gone and b["side"] == a["side"] and b.get("out") == a.get("out") and same(a, b) and up(a) == up(b) and finer(a["B"], b["B"])]
         if not near:
             continue
         b = min(near, key=lambda q: abs(q["run"] - a["run"]))

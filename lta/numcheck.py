@@ -18,22 +18,36 @@ HEAD = "數字："              # 更新說明那一行的開頭
 _TAG = re.compile(r"（[^（）]*(?:run \d|\d m?K)[^（）]*）")      # 「324 μA（1.6 K，run 60）」：括號裡是哪一筆，不是量到的數字。兩版裡只有一版寫這個的，拿掉再比（v2.205.0）
 BARE = "（不含標籤）"
 _NUM = re.compile(r"[−+-]?\d+(?:\.\d+)?(?:e[−+-]?\d+)?")
+_TEN = re.compile(r"\(?([−+-]?\d+(?:\.\d+)?)(?: ± (\d+(?:\.\d+)?))?\)?×10([⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+)")      # 「4.9×10⁵」「(1.00 ± 0.02)×10¹²」是一個數字，不是 4.9 和 10
+_PM = re.compile(r"^[^\d−+-]*[−+-]?\d+(?:\.\d+)?(?:e[−+-]?\d+)? ± (\d+(?:\.\d+)?(?:e[−+-]?\d+)?)")
+ERR = "（±）"
 
 
 def _short(x):
     return float(f"{x:.5g}") if np.isfinite(x) else None
 
 
+def _plain(text):
+    def one(m):
+        e = m[3].translate(str.maketrans("⁻⁰¹²³⁴⁵⁶⁷⁸⁹", "-0123456789"))
+        return f"{m[1]}e{e}" + (f" ± {m[2]}e{e}" if m[2] else "")
+    return _TEN.sub(one, str(text))
+
+
 def numbers(res):
     """一個 Result → {"卡片名稱" 或 "表格/欄位": [數字…]}。表格的一欄只留 [幾個, 中位數, 最大的絕對值]。"""
     out = {}
     for name, text, *_ in res.cards or []:
+        text = _plain(text)
         read = lambda t: [_short(float(x.replace("−", "-"))) for x in _NUM.findall(t)][:4]      # noqa: E731
         v, bare = read(str(text)), read(_TAG.sub("", str(text)))
         if v:
             out[str(name)] = v
         if v and bare and bare != v:
             out[str(name) + BARE] = bare
+        pm = _PM.match(text)
+        if pm:
+            out[str(name) + ERR] = [_short(float(pm[1]))]
     for table, (head, rows) in list((res.export or {}).items())[:8]:
         for k, h in enumerate(head[:12]):
             v = np.array([r[k] for r in rows if k < len(r) and isinstance(r[k], (int, float, np.floating, np.integer)) and np.isfinite(r[k])], float)
@@ -90,6 +104,9 @@ def compare(old, new, tol=SAME, strict=True):
     for name in sorted(set(old) & set(new)):
         for q in sorted(set(old[name]) & set(new[name])):
             a, b = old[name][q], new[name][q]
+            err = [t[name][q + ERR][0] for t in (old, new) if t[name].get(q + ERR)]
+            if not strict and (q.endswith(ERR) or err and a[0] is not None and b[0] is not None and abs(a[0] - b[0]) <= max(err)):      # 差不到自己寫的 ±：不算變了
+                continue
             if len(a) != len(b):
                 a, b = next(((x, y) for x in (a, old[name].get(q + BARE)) for y in (b, new[name].get(q + BARE)) if x and y and len(x) == len(y)), (a, b))
             if len(a) != len(b):

@@ -266,6 +266,21 @@ def erasable_on_line(ax, it, c, xs_raw, fx, fy, bx=(), by=(), sx=1.0, sweep=None
 # ---------------------------------------------------------------------------
 # 取資料
 # ---------------------------------------------------------------------------
+def set_aside(ax, x, y, sx=1.0, sy=1.0):
+    """單獨跳開的點（前後一樣高、只有這一兩點跳開）不拿來算：畫成空心灰點 → (那幾點改成 NaN 的 y, 幾點)（v2.207.0；和「電阻 R（直線擬合）」同一套 linefit.calm）。"""
+    from ..core import linefit as LF
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    k = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
+    out = k[~LF.calm(x[k], y[k])]
+    if not len(out):
+        return y, 0
+    if ax is not None:
+        ax.plot(x[out] / sx, y[out] / sy, "o", ms=4, mfc="none", mec="0.6", mew=0.8, gid="nohover")
+    y = y.copy()
+    y[out] = np.nan
+    return y, len(out)
+
+
 def curves_of(items):
     """取所有 item 的 Curve，並確認量測方式一致（疊圖時單位才有意義）。"""
     curves = [it.curve() for it in items]

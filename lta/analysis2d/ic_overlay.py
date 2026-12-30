@@ -14,10 +14,11 @@ import re
 
 import numpy as np
 
-from ..core import fridgelog as FL, stacking
+from ..core import fridgelog as FL, oneway as OW, stacking
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis, sections, sharp
-from ._common import (auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
+from . import _izero as I0
+from ._common import (IC_SECTION, auto_slope, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, PHI0, current_unit, fmt_current, fraunhofer_fit,
                       fraunhofer_rep, fraunhofer_width, ic_rows,
                       is_slope_method, peak_center, to_float, pre_order, bg_sub_param, bg_on, threshold_unusable, threshold_too_high,
                       bg_compare_param, compare_lines, one_sided, small_cross, B0_SECTION, cross_param, cross_frac,
@@ -80,7 +81,18 @@ def _label(fmt, it):
 
 
 def _item_ic(it, p, why=None, alt=None, high=None, heat=None, note=None):
-    """一筆：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。why（list）：門檻法判斷不了這筆時加上原因（背景電阻…）。
+    """一筆的 _set_ic，扣掉電流零點（參數「電流零點」，v2.207.0）：Ic 是樣品真的電流。"""
+    S, a, b, ax = _set_ic(it, I0.without(p), why, alt, high, heat, note)
+    if not I0.value(p, I0.unit_of(it.map2d()), it.run_id):
+        return S, a, b, ax
+    fs = I0.unit_of(it.map2d())
+    if alt and alt[-1] is not None:
+        alt[-1] = I0.real(p, fs, it.run_id, *alt[-1])
+    return S, *I0.real(p, fs, it.run_id, a, b), ax
+
+
+def _set_ic(it, p, why=None, alt=None, high=None, heat=None, note=None):
+    """一筆（照設定的電流）：(慢軸 SI, Ic+ SI, |Ic−| SI, 慢軸 Axis)。why（list）：門檻法判斷不了這筆時加上原因（背景電阻…）。
     alt（list）：比較模式時加上另一種（有扣 ↔ 沒扣背景）的 (Ic+, |Ic−|)。"""
     if p.get("ic_method") == EDGE_M:                                  # 描邊：和「描出 Ic 邊界」同一套
         from .ic_edges import extract
@@ -208,7 +220,7 @@ def _again(data, cooled, align=False):
         step = float(np.median(np.abs(np.diff(np.asarray(m.fast.values[0], float))))) or 1.0
         err = _err(d, key)
         none, n = np.full(len(y), np.nan), len(y)
-        return dict(B=np.asarray(d["x"], float), v=y, d=none, raw_v=none, raw_d=none, row=np.arange(n), g=np.arange(3) * step, it=d["it"], run=d["it"].run_id, m=m, side=side, off_v=[], off_d=[], moved_v=[], moved_d=[],
+        return dict(B=np.asarray(d["x"], float), v=y, d=none, raw_v=none, raw_d=none, row=np.arange(n), g=np.arange(3) * step, it=d["it"], run=d["it"].run_id, m=m, side=side, out=OW.outward(m.fast.values, side), off_v=[], off_d=[], moved_v=[], moved_d=[],
                     err=float(np.nanmax(err)) if np.isfinite(err).any() else np.nan, of=d)
 
     def reading(q, kind):
@@ -271,6 +283,11 @@ def _warm(items, p, progress):
     """背景先看這幾張中間有沒有重新降溫（冷凍機 log；使用者 2026-12-28 同意兩次，v2.187.0）：畫圖時直接拿，畫面不會停住。"""
     FL.between(items)
     FL.off_label(items)
+    if p.get("ic_method") == IC_TRACE_M:                             # 描線、電流零點也先算好（v2.207.0）
+        for k, it in enumerate(items):
+            progress(k, len(items), f"描線 run {it.run_id}")
+            I0.of_items([it], p)
+        I0.of_items(items, p)
 
 
 @analysis("2D", "多筆 Ic(B) 疊圖（干涉圖案比較）", group="比較（正負、溫度）", icon="≋", order=122, multi=True,
@@ -280,6 +297,7 @@ def _warm(items, p, progress):
                "order": STACK_SECTION, "order_desc": STACK_SECTION}, [
     *ic_find_params(IC_TRACE_M, tip_bg="每一筆、每一列分開扣（和 Ic vs B 頁同一個判斷）。"),
     *_edge_params(),
+    I0.param(IC_SECTION),
     P("what", "畫什麼", WHATS[0], WHATS,
       tip="振盪：每筆減掉自己的平滑包絡（寬度在「▪ 描邊」的包絡寬度），只看干涉的起伏；Ic ÷ 包絡：大小不同的也能比形狀"),
     P("side", "畫哪一邊", AUTO, [AUTO] + SIDES, tip="自動：正、負電流分成兩張掃的，每一張畫它有掃的那一邊（圖例會寫 Ic⁺ 或 |Ic⁻|）；兩邊都掃的畫 Ic⁺。選了某一邊，沒掃那個方向的就不畫，下面會寫是哪幾筆"),
@@ -337,7 +355,7 @@ def ic_overlay(fig, items, p):
     from ..core.registry import HIDDEN_PARAMS
     thrm = uses_threshold(method)                                    # 電壓門檻（描邊、描線、斜率法沒有門檻）
     compare = bool(p.get("bg_compare")) and thrm and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
-    data, notes, whys, alts, highs, heats = [], [], [], ([] if compare else None), [], []
+    data, notes, whys, alts, highs, heats, every = [], [], [], ([] if compare else None), [], [], list(items)
     from ._small import note as two_kinds
     for it in items:
         S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts, highs, heats, notes)
@@ -374,6 +392,9 @@ def ic_overlay(fig, items, p):
         if compare and alts[-1] is not None:
             data[-1]["p2"], data[-1]["n2"] = alts[-1][0][keep][o], alts[-1][1][keep][o]
     told, again, vs_field = [], [], is_field(m0.slow.name, m0.slow.unit)
+    if vs_field and method == IC_TRACE_M:                                           # 沒有零電壓的磁場（v2.207.0）
+        from .ic_trace import dead_of
+        notes += dead_of(items, p, ps, us)
     if vs_field and len(data) > 1:
         data, told, again = _again(data, (lambda a, b: bool(FL.apart(items, [(a, b)]))) if p.get("jde_avg") else None, bool(p.get("jde_align")))
         items = [d["it"] for d in data]
@@ -395,6 +416,10 @@ def ic_overlay(fig, items, p):
             notes.append("排了順序：「逐筆平移」還是照清單順序的數字，要照新的順序請清空讓它自動等距")
     data, said, ask_auto = _choose(data, side)                                      # 沒有東西可以畫的不佔圖例和間距（v2.205.0）
     notes += said
+    for d in data:                                                                  # 畫的那一邊是退回超導的電流（v2.207.0）
+        h_ = OW.of_rows(d["it"].map2d().fast.values, d["p"], d["n"])
+        if h_ and ("n" if h_["side"] < 0 else "p") in d["on"]:
+            notes.append(OW.alone(h_, f"run {d['it'].run_id}"))
     items = [d["it"] for d in data]
     if p.get("ic_method") == EDGE_M and str(p.get("edge_per_run") or "").strip():
         from .ic_edges import parse_per_run, format_per_run
@@ -539,7 +564,9 @@ def ic_overlay(fig, items, p):
         lines.append("同樣條件重掃的：" + "；".join("run " + "、".join(map(str, g)) for g in again[:6]) + "。現在一筆一條；要平均成一條：圖上方「把重掃的平均起來」")
     lines += [f"run {r}：" + thermal_text(f) for r, f in heats]
     lines += cmp_text
-    actions = []
+    zero, fs0, fu0, runs0 = I0.of_items(every, p) if vs_field else None, I0.unit_of(m0), si_scale(m0.fast.values, m0.fast.unit, name=m0.fast.name)[1], [it.run_id for it in every]      # 電流零點（v2.207.0）
+    notes = I0.brief(zero, p, fs0, fu0, runs0, float(np.nanmax(np.nan_to_num(np.abs(np.concatenate([np.concatenate([d["p0"], d["n0"]]) for d in data]))))))[0] + notes
+    actions = I0.buttons(zero, p, fs0, fu0, runs0)
     if whys:                                       # 門檻法判斷不了的筆（μV 訊號、超導段有背景電阻）→ 一鍵改法
         from ..core.registry import HIDDEN_PARAMS
         back = [r for r, w in whys if "背景電阻" in w]

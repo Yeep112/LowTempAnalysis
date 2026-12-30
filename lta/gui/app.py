@@ -2037,6 +2037,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         self._right_paned = vp
         self._txt_pane = txtf
         self._text_open = True
+        self._warn_open = set()                          # 打開過的 ⚠（短句）：換圖、改參數之後同一個問題照這樣
         self.root.after(400, self._init_sash)
         self.root.after(900, self._warm_matplotlib)      # 視窗出來之後再在背景準備（不拖慢啟動）
         self.fig = Figure(figsize=(4, 3), layout="constrained")
@@ -2247,8 +2248,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         t.configure(state="normal")
         t.delete("1.0", "end")
         try:
-            t.insert("1.0", self.text.get("1.0", "end").rstrip())
+            t.insert("1.0", self._text_plain(self.text).rstrip())
             self._put_tabs(t)
+            self._fold_warnings(t)
         except tk.TclError:
             pass
         t.configure(state="disabled")
@@ -2275,18 +2277,27 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         return None
 
     def _update_text_summary(self):
-        """收起時在標題列顯示結果的第一行（點一下展開）。"""
+        """收起時在標題列顯示有幾個 ⚠、和結果的第一行（點一下展開）。"""
+        from ..core import brief as BR
         if self._text_open:
             self._text_summary.configure(text="▾ 點這一列收起（拖曳上方分隔線可以放大）", fg=T.FAINT, cursor="hand2")
             return
         try:
-            lines = [ln.strip() for ln in self.text.get("1.0", "end").splitlines() if ln.strip()]
+            lines = [ln.strip() for ln in self._text_plain(self.text).splitlines() if ln.strip()]
         except (tk.TclError, AttributeError):
             lines = []
-        first = lines[1] if len(lines) > 1 else (lines[0] if lines else "")
+        odd = [ln for ln in lines[1:] if BR.is_warning(ln)] if not getattr(self, "_text_err", False) else []
+        real = [ln for ln in lines[1:] if ln not in odd]             # v2.207.0：第一行是 ⚠ 的時候，以前收起來只看得到半句提醒，看不到結果
+        first = real[0] if real else lines[1] if len(lines) > 1 else (lines[0] if lines else "")
         org = [ln for ln in lines if ln.startswith("↔ 原點")]       # v2.130.0：軸平移過 → 收起來也看得到原本 / 平移後的原點
         if org and org[0] != first:
             first = org[0] + (f"（還有 {len(org) - 1} 筆，展開看）" if len(org) > 1 else "") + "｜" + first
+        if odd:
+            head = f"⚠ {len(odd)} 個問題" if len(odd) > 1 else BR.short_of(odd[0]) or odd[0]
+            if "\t" in first or first.count("  ") > 2:                 # 第一行是表的標題：寫結果卡的前兩個數字
+                got = [f"{c[0]} {c[1]}" for c in (getattr(getattr(self, "result", None), "cards", None) or [])[:2]]
+                first = "、".join(got) or first
+            first = head + (f"｜{first}" if real else "")
         if len(first) > 110:
             first = first[:108] + "…"
         err = bool(getattr(self, "_text_err", False))
@@ -14317,6 +14328,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         else:                                            # v2.68.0：第一段是摘要；其他每一段可以收起（⚠ 注意事項預設打開）
             self._insert_folded(blocks)
         self._put_tabs(self.text, stops)
+        if not error:
+            self._fold_warnings(self.text)
         self.text.configure(state="disabled")
         self._text_err = bool(error)
         self._text_last = (head, raw, bool(error))
@@ -14369,6 +14382,105 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             text.tag_configure(f"tabs{n}", tabs=at)
         for line, at in zip(lines, want):
             text.tag_add(f"tabs{kinds.index(at)}", f"{line}.0", f"{line}.end")
+
+    def _fold_warnings(self, t):
+        """⚠ 的長說明先寫一行短的（v2.207.0，建議 6：三個問題就佔滿文字結果的一半，數字反而看不到）；點那一列（空白的地方也算）打開整句，再點收起。
+        放得進一行的不收。短句在 core/brief；文字結果本身（匯出、複製整段、AI 連線）照舊是整句。"""
+        from ..core import brief as BR
+        import tkinter.font as tkfont
+        try:
+            room = t.winfo_width() - T.px(40)
+            room = room if room > T.px(200) else T.px(800)              # 還沒有畫出來的時候不知道多寬
+            measure = tkfont.Font(root=self.root, font=t.cget("font")).measure
+            rows = t.get("1.0", "end-1c").split("\n")
+        except (tk.TclError, AttributeError, ValueError):
+            return
+        for old in getattr(t, "_lta_warn", {}):
+            t.tag_delete(f"wf{old}", f"ws{old}")
+        t._lta_warn = {}
+        for k, line in enumerate(rows, 1):
+            short = BR.short_of(line)
+            if not short or measure(line) <= room:
+                continue
+            opened = short in self._warn_open
+            mark, base = ("▾ " if opened else "▸ "), t.tag_names(f"{k}.0")
+            t.insert(f"{k}.0", mark + short, (*base, "warnextra", f"ws{k}"))
+            t.tag_add(f"wf{k}", f"{k}.{len(mark + short)}", f"{k}.end")
+            t.tag_add("warnline", f"{k}.0", f"{k + 1}.0")                 # 含換行：那一列右邊空白的地方也點得到
+            t._lta_warn[k] = dict(short=short, full=line, open=opened)
+            self._show_warning(t, k)
+        t.tag_configure("warnextra", foreground=T.WARNING)
+        t.tag_configure("warnline", wrap="char", lmargin2=measure("▸ "))      # 打開的整句自己換行（文字結果那一塊的表是不換行、左右捲的）
+        if t._lta_warn and not getattr(t, "_lta_warn_bound", False):
+            t._lta_warn_bound = True
+            row = lambda e: int(t.index(f"@{e.x},{e.y}").split(".")[0])      # noqa: E731
+
+            def up(e):
+                a = getattr(t, "_lta_press", None)
+                if a is None or abs(e.x - a[0]) + abs(e.y - a[1]) > T.px(5):      # 拖曳選字的不算點
+                    return
+                self.toggle_warning(t, row(e))
+                t.after_idle(lambda: t.tag_remove("sel", "1.0", "end"))          # 很快點兩下會選到一個字
+            t.tag_bind("warnline", "<Button-1>", lambda e: setattr(t, "_lta_press", (e.x, e.y)))
+            t.tag_bind("warnline", "<ButtonRelease-1>", up)
+            t.tag_bind("warnline", "<Button-3>", lambda e: self._warn_menu(e, t, row(e)))
+            t.tag_bind("warnline", "<Enter>", lambda e: t.configure(cursor="hand2"))
+            t.tag_bind("warnline", "<Leave>", lambda e: t.configure(cursor=""))
+
+    @staticmethod
+    def _show_warning(t, k):
+        """第 k 行照現在開著／收著顯示：收 = 短句、開 = 整句（▸ ▾ 都留著）。"""
+        w = t._lta_warn[k]
+        t.tag_configure(f"wf{k}", elide="" if w["open"] else True)      # 空白 = 不管：那一段本身收起來的時候照那一段的
+        t.tag_remove(f"ws{k}", f"{k}.0", f"{k}.2")
+        t.tag_configure(f"ws{k}", elide=True if w["open"] else "")
+
+    def toggle_warning(self, t, k, opened=None):
+        """⚠ 那一列打開／收起（這次開軟體記得：同一個問題下次照這樣）。回傳現在有沒有打開。"""
+        w = getattr(t, "_lta_warn", {}).get(k)
+        if w is None:
+            return None
+        w["open"] = (not w["open"]) if opened is None else bool(opened)
+        (self._warn_open.add if w["open"] else self._warn_open.discard)(w["short"])
+        try:
+            was = str(t.cget("state"))
+            t.configure(state="normal")
+            tags = t.tag_names(f"{k}.0")
+            t.delete(f"{k}.0", f"{k}.1")
+            t.insert(f"{k}.0", "▾" if w["open"] else "▸", tags)
+            self._show_warning(t, k)
+            t.configure(state=was)
+        except tk.TclError:
+            _swallowed()
+        return w["open"]
+
+    def _warn_menu(self, event, t, k):
+        """⚠ 那一列按右鍵：複製整句、全部打開／收起。"""
+        m = tk.Menu(self.root, tearoff=0)
+        w = getattr(t, "_lta_warn", {}).get(k)
+        if w is None:
+            return None
+        some = any(not q["open"] for q in t._lta_warn.values())
+        m.add_command(label="⧉ 複製這一句（整句）", command=lambda: self.copy_text(w["full"].strip(), "已複製這一句"))
+        m.add_command(label="▾ ⚠ 全部打開" if some else "▸ ⚠ 全部收起", command=lambda: [self.toggle_warning(t, k_, some) for k_ in list(t._lta_warn)])
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            try:
+                m.grab_release()
+            except Exception:
+                _swallowed()
+        return "break"
+
+    @staticmethod
+    def _text_plain(t):
+        """文字框裡的字，不含收起來用的短句（整句只算一次）。"""
+        ends = [str(x) for x in t.tag_ranges("warnextra")]
+        out, at = [], "1.0"
+        for a, b in zip(ends[::2], ends[1::2]):
+            out.append(t.get(at, a))
+            at = b
+        return "".join(out) + t.get(at, "end")
 
     def show_advice(self):
         """「量測建議」：文字結果捲到那一段（收著就打開）；已經在那裡 → 回到最上面。回傳現在是不是停在那一段。"""
@@ -14493,7 +14605,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         def copy_all():
             try:
                 self.root.clipboard_clear()
-                self.root.clipboard_append(box.get("1.0", "end-1c"))
+                self.root.clipboard_append(self._text_plain(box).rstrip("\n"))
                 self.status("已複製文字結果", "ok")
             except tk.TclError:
                 pass
@@ -14530,6 +14642,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             body, stops = self._tabbed(body, err)
             box.insert("end", body, ("err",) if err else ())
             self._put_tabs(box, stops)
+            if not err:
+                self._fold_warnings(box)
             box.configure(state="disabled")
         except tk.TclError:
             self._text_win = None

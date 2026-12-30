@@ -15,7 +15,7 @@ from ..core.registry import P, Result, _same_value, analysis
 from ..core.common import clean_sort
 from . import step_transitions as ST
 from ._common import parse_floats
-from ._ic_rules import RULES, SUM, apply as apply_rules, dark_advice, duplicate_note, gap_note, label_lines, meaning, not_swept, swept_side
+from ._ic_rules import RULES, SUM, apply as apply_rules, dark_advice, duplicate_note, gap_note, label_lines, meaning, not_swept, one_way, swept_side
 from .linearized import STORE as LIN_STORE
 
 NAMES = ["neg outer", "neg inner", "pos inner", "pos outer"]
@@ -411,6 +411,9 @@ def page(fig, data, p):
         out.append("⚠ " + soft)
     if data["has_T"] and names:                                              # 溫度可能標錯的放最上面（v2.206.0）
         out = label_lines(items, [it.run_id for it in items], {n: raw[:, j] for j, n in enumerate(names)}) + out
+    slow, why = one_way(items, {n: raw[:, j] for j, n in enumerate(names)}) if names else ([], "")      # 一邊切換、一邊退回（v2.207.0）
+    if slow:
+        out, doubt = slow + out, {**{c[0]: why for c in cards if "|I⁻|" in c[0]}, **doubt}
     note = duplicate_note(items)
     if note:
         out.append("\n" + note)

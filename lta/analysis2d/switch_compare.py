@@ -10,7 +10,9 @@ from __future__ import annotations
 import numpy as np
 
 from ..core.measurement import is_field
+from ..core import oneway as OW
 from ..core.registry import Result, sharp
+from . import _izero as I0
 from ._common import (IC_EDGE_M, IC_METHODS, IC_TRACE_M, add_map, color_limits, current_unit, fmt_current, fraunhofer_fit, fraunhofer_report, fraunhofer_width,
                       ic_doubt, load_view, origin_note, to_float, RANGES)
 
@@ -78,8 +80,9 @@ def traced_map(m, p, run=None):
 
 
 def read(it, p):
-    """一張 2D → dict(it, v, x = 磁場（v 的顯示單位）, B = 平移後的磁場 T, 1: Ic⁺, −1: |Ic⁻|, sides, note)。"""
+    """一張 2D → dict(it, v, x = 磁場（v 的顯示單位）, B = 平移後的磁場 T, 1: Ic⁺, −1: |Ic⁻|（照設定的電流）, off = 電流零點, sides, note)。"""
     method, note = p.get("ic_method", IC_METHODS[0]), ""
+    p0, p = p, I0.without(p)
     shift, x0 = bool(p.get("shift")), p.get("x0")
     got = None
     if method == IC_TRACE_M:
@@ -95,7 +98,7 @@ def read(it, p):
         v = view_centered(it, np.asarray(ref, float), shift, x0, p.get("cross_pct"))
     else:
         v = load_view(it, shift, p.get("thr") or 0, x0, method=method, smooth=int(p.get("ic_smooth") or 0), window=int(p.get("ic_win") or 5), cross=p.get("cross_pct"))
-    return {"it": it, "v": v, "x": np.asarray(v.s_axis, float), "sides": sides, "note": note, "method": method,
+    return {"it": it, "v": v, "x": np.asarray(v.s_axis, float), "sides": sides, "note": note, "method": method, "off": I0.value(p0, v.f_scale or 1.0, it.run_id),
             1: np.asarray(got[0], float), -1: np.asarray(got[1], float)}
 
 
@@ -108,7 +111,7 @@ def lines_of(data, negative=True):
             if s not in d["sides"] or (s < 0 and d["sides"] == {1, -1} and not negative):
                 continue
             lab = str(d["it"].label)
-            out.append(dict(d=d, side=s, run=d["it"].run_id, x=d["x"] * d["v"].s_scale / s0, y=np.abs(d[s]), color=d["it"].color, both=both,
+            out.append(dict(d=d, side=s, run=d["it"].run_id, x=d["x"] * d["v"].s_scale / s0, y=np.abs(d[s]) + s * d["off"], color=d["it"].color, both=both,
                             name=f"{SIDE[s]}　{lab}" if both or f"I {'>' if s > 0 else '<'} 0" not in lab else lab))
     return out
 
@@ -121,15 +124,21 @@ def _gap(fa, fb, key):
 
 
 def slide(a, b, flip=False):
-    """不靠擬合，直接比兩條曲線的形狀：b 要左右移多少（flip：磁場先反過來，回傳對稱的中心）才和 a 疊得最好
+    """不靠擬合，直接比兩條曲線的形狀：b 要左右移多少（flip：磁場先反過來，回傳對稱的中心 at ± err）才和 a 疊得最好
     → dict(at, rms, plain)；重疊的磁場不到六成、移了也沒有變好 → None。"""
     ga, gb = (np.isfinite(q["x"]) & np.isfinite(q["y"]) for q in (a, b))
     if ga.sum() < 8 or gb.sum() < 8:
         return None
+    if flip:                                                          # 磁場中心每一頁同一套（v2.207.0）
+        from .ic_trace import best_flip
+        (xa, ya), (xb, yb) = ((q["x"][o], q["y"][o]) for q in (a, b) for o in [np.argsort(q["x"], kind="stable")])
+        fl = best_flip(xa, ya, xb, yb)
+        if fl is None:
+            return None
+        rms = lambda d: float(np.sqrt(np.nanmean(d ** 2))) if np.isfinite(d).any() else np.inf      # noqa: E731
+        return dict(at=fl["B0"], err=fl["err"], rms=rms(ya - fl["curve"]), plain=rms(ya - np.interp(xa, xb, yb, left=np.nan, right=np.nan)))
     oa, ob = np.argsort(a["x"][ga]), np.argsort(b["x"][gb])
     xa, ya, xb, yb = a["x"][ga][oa], a["y"][ga][oa], b["x"][gb][ob], b["y"][gb][ob]
-    if flip:
-        xb, yb = -xb[::-1], yb[::-1]
     span, step = float(np.ptp(xa)), float(np.median(np.diff(np.unique(xa))))
     if not span > 0 or not step > 0:
         return None
@@ -143,14 +152,14 @@ def slide(a, b, flip=False):
     got = np.array([rms(d) for d in ds])
     k = int(np.argmin(got))
     plain = rms(0.0) if np.isfinite(rms(0.0)) else np.inf
-    if not np.isfinite(got[k]) or k in (0, len(ds) - 1) or not flip and got[k] > 0.7 * plain:
+    if not np.isfinite(got[k]) or k in (0, len(ds) - 1) or got[k] > 0.7 * plain:
         return None
-    return dict(at=ds[k] / 2 if flip else -ds[k], rms=got[k], plain=plain)
+    return dict(at=-ds[k], rms=got[k], plain=plain)
 
 
 def two(a, b, unit, cs, cu):
     """兩條曲線各差多少 → (文字, 結果卡)。"""
-    from .ic_trace import scan_up
+    from .ic_trace import pm, scan_up
     ia, ib = a["d"]["it"].info, b["d"]["it"].info
     n1, n2 = f"run {a['run']}", f"run {b['run']}"
     if a["run"] == b["run"]:
@@ -164,9 +173,10 @@ def two(a, b, unit, cs, cu):
     if a["side"] != b["side"]:                                       # 一正一負：對稱的樣品 Ic⁺(B) = |Ic⁻|(2B₀ − B)
         g = slide(a, b, flip=True)
         if g:
-            out.append(f"  磁場反過來，以 {g['at']:.4g} {unit} 為中心疊得最好（平均差 {fmt_current(g['rms'])}）= 磁場真正的 0 大約設在這裡"
+            at = " ± ".join(pm(g["at"], g["err"])[:2])
+            out.append(f"  磁場反過來，以 {at} {unit} 為中心疊得最好（平均差 {fmt_current(g['rms'])}）= 磁場真正的 0 大約設在這裡"
                        + ("" if len(ways) == 1 else "（⚠ 兩張的磁場掃描方向不一樣，磁滯也算在裡面）"))
-            cards.append(("磁場中心", f"{g['at']:.4g} {unit}"))
+            cards.append(("磁場中心", f"{at} {unit}"))
     else:
         g = slide(a, b)
         if g:
@@ -266,7 +276,10 @@ def compare(fig, items, p):
         ax2.axvspan(lo if lo is not None else float(np.nanmin(curves[0]["x"])), hi if hi is not None else float(np.nanmax(curves[0]["x"])),
                     color="#3b82f6", alpha=0.08, lw=0, gid="nohover", zorder=0)
     how = p.get("ic_method", IC_METHODS[0])
-    lines, cards = text_table(rows), [("筆數", str(len(data)))]              # 第一段：表、差多少（「量測建議」會接在第一段後面，不能把它們擠到看不到）
+    zero, runs = I0.of_items([d["it"] for d in data], p) if {q["side"] for q in curves} == {1, -1} else None, [d["it"].run_id for d in data]      # 電流零點（v2.207.0）
+    fs0, fu0 = v0.f_scale or 1.0, v0.f_label.partition(" (")[2].rstrip(")")
+    said0, why0 = I0.brief(zero, p, fs0, fu0, runs, float(np.nanmax(np.nan_to_num(every))))
+    lines, cards = said0 + text_table(rows), [("筆數", str(len(data)))]      # 第一段：表、差多少（「量測建議」會接在第一段後面，不能把它們擠到看不到）
     pair = curves if len(curves) == 2 else [q for q in curves if q["side"] == 1] if len(data) == 2 else []
     if len(pair) == 2:                                                       # 兩筆正負都有掃：比 Ic⁺
         said, cards = two(pair[0], pair[1], unit, cs, cu)
@@ -277,6 +290,8 @@ def compare(fig, items, p):
     lines += [f"⚠ {q['name']} 的 ΔB 不可信：{q['fit']['why']}" for q in curves if q.get("fit") and q["fit"]["why"]]
     lines += [f"{q['name']}：{q['fit']['odd']}" for q in curves if q.get("fit") and q["fit"]["odd"]]
     lines += [f"run {d['it'].run_id}：⚠ {d['note']}" for d in data if d["note"]]
+    from .ic_trace import dead_of
+    lines += dead_of([d["it"] for d in data if d["method"] == IC_TRACE_M], p, v0.s_scale or 1.0, unit)      # 沒有超導的磁場（v2.207.0）
     for d in data:
         said = origin_note(d["v"].m.slow.sym, (d["v"].origin or 0.0) / d["v"].s_scale, unit, f" run {d['it'].run_id}")
         lines += [said] if said else []
@@ -284,7 +299,13 @@ def compare(fig, items, p):
             doubt.setdefault("最大 Ic", f"run {d['it'].run_id}：{why}")
     if not np.isfinite(every).any():
         lines.append("每一張都找不到切換電流：換一個「切換電流怎麼判斷」試試")
-    actions = []
+    if why0:
+        doubt["最大 Ic"] = why0
+    slow = [(d["it"].run_id, h) for d in data for h in [OW.of_rows(d["it"].map2d().fast.values, d[1], d[-1])] if h]      # 一邊是切換、一邊是退回（v2.207.0）
+    lines = [OW.alone(h, f"run {r}") for r, h in slow[:3]] + lines
+    if slow:
+        doubt.setdefault("最大 Ic", OW.alone(slow[0][1], f"run {slow[0][0]}")[2:])
+    actions = I0.buttons(zero, p, fs0, fu0, runs)
     if {q["side"] for q in curves} == {1, -1}:
         actions.append(("正負疊在一起、找磁場中心", lambda app: app.features.select("描出隨磁場變的 Ic（正負疊在一起）")))
     if len(data) > 2:

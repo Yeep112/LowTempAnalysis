@@ -9,6 +9,8 @@ import re
 import numpy as np
 
 from ..core import izero as IZ
+from ..core import oneway as OW
+from ..core.brief import brief as short_line
 from ..core.registry import P
 from . import _average as AV
 from ._common import _cached, _fingerprint, to_float
@@ -78,13 +80,14 @@ def main_line(q):
     """主要跳上去的地方（兩種 Ic 的時候是第二個），沒有扣零點的；原始的 V 標在跳的前一點，加半格。"""
     half = 0.0 if q["mid_on"] else 0.5 * float(np.median(np.diff(q["g"])))
     with np.errstate(all="ignore"):
-        return np.fmax.reduce([np.asarray(q[k], float) + half * ("v" in k) for k in ("v", "d", "other_v", "other_d")]) - q.get("i0", 0.0)
+        y = np.fmax.reduce([np.asarray(q[k], float) + half * ("v" in k) for k in ("v", "d", "other_v", "other_d")]) - q.get("i0", 0.0)
+    return np.where(q["dead"], np.nan, y) if "dead" in q else y             # 沒有超導的磁場不比
 
 
 def one(a, b):
     """一對 I⁺、I⁻ → izero.estimate 的結果（沒有扣零點的資料）；看不出來 → None。"""
     a, b = AV.members(a.get("coarse", a))[0], AV.members(b.get("coarse", b))[0]
-    if a["lock"] or b["lock"]:
+    if a["lock"] or b["lock"] or OW.of_two(a, b, main_line, float(np.median(np.diff(a["g"])))):      # 一邊切換、一邊退回：比的是 Ic 一樣大的磁場，遲滯會看成零點（v2.207.0）
         return None
     g, gb, Ia, Ib = a["g"] - a.get("i0", 0.0), b["g"] - b.get("i0", 0.0), main_line(a), main_line(b)
 
@@ -224,17 +227,62 @@ def words(z, p, fs, unit, worst, even=None, runs=()):
             out.append(f"  不變號的部分平均 {num(even)}，和它差不多：多半就是電流零點，扣掉再看還剩多少")
         return out, why
     rest = [w for w in z["each"] if not any(w is x for g in got for x in g["who"])]
-    return [("⚠ " if big else "") + "電流零點不是每一對都一樣（中間歸零過、或不同天量的）：" + "、".join(f"{_who(g['who'])} 大約偏 {pm_(g)}" for g in got[:4])
+    return [short_line(("⚠ " if big else "") + "電流零點不是每一對都一樣（中間歸零過、或不同天量的）：" + "、".join(f"{_who(g['who'])} 大約偏 {pm_(g)}" for g in got[:4])
             + (f"，{_who(rest) + ' ' if len(rest) == 1 else f'其他 {len(rest)} 對'}沒有看到偏" if rest else "") + "。樣品真的電流比設定的多這麼多，偏掉的 I⁺ + I⁻ 每個磁場都差兩倍"
-            + (f"（{'、'.join(num(-2 * g['off']) for g in got[:3])}），看起來會像零磁場也有的二極體效應。按圖上方「扣掉電流零點」：每一對扣自己的" if big else "，和最大的比很小")], why
+            + (f"（{'、'.join(num(-2 * g['off']) for g in got[:3])}），看起來會像零磁場也有的二極體效應。按圖上方「扣掉電流零點」：每一對扣自己的" if big else "，和最大的比很小"),
+                  "、".join(f"{_who(g['who'])} 的電流零點偏 {num(g['off'])}" for g in got[:2]) + ("…" if len(got) > 2 else ""))], why
+
+
+def unit_of(m):
+    """參數「電流零點」沒有寫單位的數字用的單位（和圖上的電流軸一樣）。"""
+    from ..core.measurement import si_scale
+    return si_scale(m.fast.values, m.fast.unit, name=m.fast.name)[0] or 1.0
+
+
+def _sides(it, p):
+    """一張 2D 描線、沒有扣零點 → 每一邊一份。"""
+    from ..core.registry import sharp
+    from .ic_trace import item_parts
+    m = sharp(it).map2d()
+    return [dict(q, it=it, run=it.run_id, m=m) for q in item_parts(m, without(p), unit_of(m), it.run_id)]
 
 
 def of_maps(ip, in_, p):
     """一張 I > 0、一張 I < 0 的 2D（同一張也可以）→ look 的結果。"""
-    from ..core.registry import sharp
-    from .ic_trace import item_parts
-    got = [next((dict(q, run=it.run_id) for q in item_parts(sharp(it).map2d(), without(p), 1.0, it.run_id) if q["side"] == s), None) for it, s in ((ip, 1), (in_, -1))]
+    got = [next((q for q in _sides(it, p) if q["side"] == s), None) for it, s in ((ip, 1), (in_, -1))]
     return look([tuple(got)]) if all(got) else None
+
+
+def of_items(items, p):
+    """選到的 2D 自己配成對（一張掃正負的，或同溫度、一正一負的兩張）→ look 的結果；配不成對 → None（v2.207.0：只看 Ic 多大的頁也扣零點）。"""
+    from .ic_trace import match_pairs
+    got = [q for it in items for q in _sides(it, p)]
+    pairs = match_pairs(*([q for q in got if q["side"] == s] for s in (1, -1)))
+    return look(pairs) if pairs else None
+
+
+def real(p, fs, run, ip, in_):
+    """照設定的電流找到的 (I⁺, |I⁻|) → 樣品真的電流（v2.207.0）。"""
+    off = value(p, fs, run)
+    return (np.asarray(ip, float) + off, np.asarray(in_, float) - off) if off else (ip, in_)
+
+
+ENOUGH = 0.02            # 只看 Ic 多大的頁：零點不到最大的 Ic 的百分之二就不提
+
+
+def brief(z, p, fs, unit, runs, top):
+    """只看 Ic 多大的頁（切換電流、多筆 Ic(B)、接面和 bulk、J(x)）→ (幾行字, 結果卡要不要標 ⚠ 的理由或 "")。top = 圖上最大的 Ic（A）。"""
+    if filled(p, fs, runs):
+        return words(z, p, fs, unit, 0.0, runs=runs)
+    got = [q for q in found(z) if abs(q["off"]) >= ENOUGH * top]
+    if not got:
+        return [], ""
+    big = max(got, key=lambda q: abs(q["off"]))
+    less, more = ("I⁺", "|I⁻|") if big["off"] > 0 else ("|I⁻|", "I⁺")
+    who = "" if len(got) == 1 and not z["odd"] else "：" + "、".join(f"{_who(g['who'])} {_pm(g['off'], g['err'], fs, unit)}" for g in got[:4])
+    say = _pm(big["off"], big["err"], fs, unit)
+    return ([f"⚠ 電流零點大約偏 {say}{who}：{less} 量起來小、{more} 量起來大這麼多（最大的 Ic 的 {100 * abs(big['off']) / top:.2g} %；從正常態那一段看的）。按圖上方「扣掉電流零點」"],
+            f"電流零點大約偏 {_num(big['off'], fs, unit)}，還沒有扣：{less} 量起來小、{more} 量起來大這麼多")
 
 
 def told(p, fs, unit, runs):

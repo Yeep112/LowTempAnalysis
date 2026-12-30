@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from .brief import brief
+
 LEAST = 0.08             # 差不到 8 % 的不說：每次降溫、磁場沒掃到最大都會差一點（標錯但只差這麼多的，對結果影響很小）
 SIGMA = 4.0
 SAME_T = 0.02            # 溫度差不到 2 %：當作同一個溫度
@@ -110,5 +112,6 @@ def words(rows, fmt, runs=None):
             t += f"可能是 {who} 其實{_like(q['at'])}，也可能是 {say(w['id'])}（標 {w['T']:g} K）其實{_like(w['at'])}"
         else:
             t += f"它比較像{_like(q['at'])}"
-        out.append(t + "。標錯的話在清單按 F2 改；沒有標錯，就是那一筆沒掃到 Ic 最大的磁場、或條件不一樣")
+        out.append(brief(t + "。標錯的話在清單按 F2 改；沒有標錯，就是那一筆沒掃到 Ic 最大的磁場、或條件不一樣",
+                         f"{who} 的溫度可能標錯（標 {q['T']:g} K" + ("）" if q["tie"] else f"，比較像{_like(q['at']).partition('（')[0]}）")))
     return out

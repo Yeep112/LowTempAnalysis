@@ -622,10 +622,51 @@ def every_kink(x, y, side=1, most=4, firm=True):
                 continue                                     # 慢慢彎的
         out.append((_where(u, ys / raw, float(bx[i - 1]), f, w * f, jump, lo * f, hi * f) * top, float(max(J / eJ, D / eD))))
         last = j
+    sharp = _sharp(xs, ys / raw, 0.004 * full / raw)
+    out = _with_sharp(xs, ys / raw, out, sharp, 4 * f * (xs[1] - xs[0]))
+    own = {a for a, _h in sharp}
     for k in range(len(out) - 1, 0, -1):                     # 有點圓的轉變會分成「開始彎」和「真的跳上去」兩段：靠得很近（兩成以內）的算同一個，留最先的那一點（v2.178.0）
-        if out[k][0] < 1.2 * out[k - 1][0] and out[k][0] - out[k - 1][0] < 0.08 * top:
+        if out[k][0] < 1.2 * out[k - 1][0] and out[k][0] - out[k - 1][0] < 0.08 * top and not (out[k][0] in own and out[k - 1][0] in own):
             out[k - 1:k + 1] = [(out[k - 1][0], max(out[k - 1][1], out[k][1]))]
     return out[-most:]
+
+
+def _sharp(x, y, least):
+    """一格就跳起來的地方（v2.207.0）→ [(跳之前的最後一點, 幾倍雜訊)…]：這一格往上的量是雜訊的十倍以上、比前面三格都大四倍以上、跳完沒有掉回來。
+    合併成粗的格子再分段的找法分不開隔幾格的兩個轉折（接近 Tc 的 outer、inner），會挑到兩個中間；這種一格就跳的一眼就看得到，直接找。"""
+    d = np.diff(y)
+    if len(d) < 7:
+        return []
+    i = np.arange(3, len(d) - 2)
+    before = np.max(np.abs(np.stack([d[i - 1], d[i - 2], d[i - 3]])), axis=0)
+    stay = np.min(np.stack([y[i + 1], y[i + 2], y[i + 3]]), axis=0) - np.max(np.stack([y[i], y[i - 1], y[i - 2]]), axis=0)
+    ok = (d[i] > max(10.0 * np.sqrt(2), least)) & (d[i] > 4 * before) & (stay > 0.5 * d[i])
+    out = []
+    for k in i[ok]:
+        if not out or k - out[-1] > 3:                       # 剛好在格子上跳起來的：第一格小、第二格大，都算；是同一個，留第一格
+            out.append(int(k))
+    return [(float(x[k]), float(max(d[k:k + 3]) / np.sqrt(2))) for k in out]
+
+
+def _with_sharp(x, y, out, sharp, near):
+    """分段找到的 out 和一格就跳的 sharp 合起來：同一個的用 sharp 的位置（分段的常常拉偏幾格），沒有的補上。
+    out 在 sharp 前面一點點、而且那中間已經離開裡面那條直線 → 真的先開始彎，留 out 的。"""
+    out = list(out)
+    for a, h in sharp:
+        k = next((k for k, (b, _h) in enumerate(out) if -near <= b - a <= 0.5 * near and not any(b == c for c, _g in sharp)), None)
+        if k is None:
+            if not any(b == a for b, _h in out):
+                out.append((a, h))
+        else:
+            i, j = int(np.searchsorted(x, out[k][0], side="right")), int(np.searchsorted(x, a, side="right"))
+            if j - i >= 2 and i >= 6:
+                p = slice(max(i - 12, 0), i)
+                r = y[i:j] - np.polyval(np.polyfit(x[p], y[p], 1), x[i:j])
+                if float(r.mean()) > 4.0 / np.sqrt(j - i) + 1.0:
+                    continue
+            out[k] = (a, max(out[k][1], h))
+        out.sort()
+    return out
 
 
 def _bends(x, y, i, j, lo, hi, firm=True):

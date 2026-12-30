@@ -13,6 +13,8 @@ import re
 
 import numpy as np
 
+from .brief import brief
+
 OVER = 9e36               # 儀器的「超出量程」代號（SCPI：9.9e37；不是數字：9.91e37）
 SURE = 20.0               # 平掉的高度至少是雜訊的幾倍才判斷
 NEAR = 0.015              # 平掉的那一段：和最大值差不到這麼多
@@ -194,12 +196,15 @@ def extended(m):
 
 def clip_curve(c, over=False):
     """→ dict(y = 平掉之後改成 NaN 的, level, sides)；沒有 → None。"""
-    if c.mode not in ("current_bias", None) or not _biased(c.x, c.y):
-        return None
     I, V = np.asarray(c.x.values, float), np.asarray(c.y.values, float)
     if I.ndim != 1 or I.shape != V.shape:
         return None
     from .ivkind import _print
+    if c.mode not in ("current_bias", None) or not _biased(c.x, c.y):      # 轉移曲線、R(T)、霍爾…（v2.207.0）
+        got = _kept(("stuck", _print(I, V)), lambda: stuck(I, V)) if c.y.unit in WHAT and c.x.unit in ("V", "K", "T") else None
+        if got and c.x.unit == "T" and WHAT[c.y.unit] == "電阻" and hall_step(got["level"]):      # 量子霍爾平台本來就是平的
+            return None
+        return dict(got, what=WHAT[c.y.unit], unit=c.y.unit, axis=c.x.unit) if got else None
 
     def make():
         ok, level, sides, y = np.isfinite(I) & np.isfinite(V), [], {}, V.copy()
@@ -222,11 +227,77 @@ def clip_curve(c, over=False):
     return _kept(("curve", over, _print(I, V)), make)
 
 
+def _step(w):
+    """量化成一格一格的資料，一格多大；不是 → 0。"""
+    d = np.diff(np.unique(w))
+    if len(d) < 6 or not d.min() > 1e-7 * np.max(np.abs(w)):
+        return 0.0
+    k = d / d.min()
+    return float(d.min()) if np.mean(np.abs(k - np.round(k)) < 0.05) > 0.95 else 0.0
+
+
+def stuck(x, y):
+    """不是 I–V 的一條（電流對閘極、電阻對溫度、R_xy 對磁場、中性點的峰）停在最大值不動 → dict(y = 那一段改成 NaN, level, sides, at = [(從, 到)…])；沒有 → None（v2.207.0）。
+    Tc 以上、臨界磁場以上的電阻本來就是平的，但是雜訊還在；量程滿了是雜訊也一起不見，而且是忽然停住的。所以：停在最大值、連續六點以上，
+    (a) 每一點一模一樣；或 (b) 起伏不到別的地方的四分之一。兩種都要「停住之前還在照一樣的速度變大」：轉變到正常態是慢慢變平的。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if x.ndim != 1 or x.shape != y.shape:
+        return None
+    i = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
+    if len(i) < 24:
+        return None
+    w, out, level, at, sides = y[i], y.copy(), [], [], {}
+    big, step = float(np.max(np.abs(w))), _step(w)
+    for side in (1, -1):
+        q = side * w
+        top = float(np.max(q))
+        if not top > 0.2 * big:
+            continue
+        near = q >= top * (1 - 2e-4)
+        e = np.flatnonzero(np.diff(np.concatenate([[0], near.astype(int), [0]])))
+        runs = [(a, b) for a, b in zip(e[::2], e[1::2]) if b - a >= max(6, 0.01 * len(w))]
+        rest = q[q < 0.97 * top]
+        if not runs or len(rest) < 12:
+            continue
+        s, inside = _noise(rest[None, :]), (q > 0.3 * top) & (q < 0.97 * top)
+        k = max(3, int(inside.sum()) // 6)
+        both = np.flatnonzero(inside[:-k] & inside[k:]) if inside.sum() >= 12 and inside.sum() >= 0.08 * len(q) else []
+        usual = float(np.median(np.abs(q[both + k] - q[both]))) if len(both) >= 4 else np.nan        # 停住之前平常每 k 點變多少
+        if not s > max(1e-7 * top, 2 * step):                              # 別的地方也沒有雜訊（算出來的、或解析度不夠、一格一格的）：分不出來
+            continue
+        good = []
+        for a, b in runs:
+            v = q[a:b]
+            steep = [top - q[j] for j in (a - 1 - k, b + k) if 0 <= j < len(q)]
+            if any(abs(lv - top) < 1e-3 * top for lv in level):            # 另一邊停在同樣大小的：同一件事
+                ok = True
+            else:
+                ok = bool(steep) and max(steep) > 0.3 * usual and (np.ptp(v) <= 1e-9 * top or _noise(v[None, :]) < 0.25 * s and max(steep) > 5 * float(np.ptp(v)))
+            if ok:
+                good.append((a, b))
+        for a, b in good:
+            out[i[a:b]] = np.nan
+            at.append(tuple(sorted((float(x[i[a]]), float(x[i[b - 1]])))))
+        if good:
+            level.append(top)
+            sides[side] = float(sum(b - a for a, b in good)) / len(w)
+    return dict(y=out, level=max(level), sides=sides, at=sorted(set(at)), stuck=True) if level else None
+
+
+def hall_step(R):
+    """這個電阻是不是 h/νe²（ν = 1～10，差不到百分之一）→ ν；不是 → 0。"""
+    nu = 25812.807 / abs(R) if R else 0.0
+    return int(round(nu)) if 0.5 < nu < 10.5 and abs(nu / round(nu) - 1) < 0.01 else 0
+
+
+WHAT = {"A": "電流", "V": "電壓", "Ω": "電阻", "Ohm": "電阻", "ohm": "電阻", "S": "電導"}
+
+
 class Trimmed:
     """平掉之後的點拿掉的同一筆（只有真的平掉的才會用到）。其他的都照原本那一筆。"""
 
     def __init__(self, it, got):
-        self.__dict__.update(_it=it, clipped=got["level"], over=_over(it))
+        self.__dict__.update(_it=it, clipped=got["level"], over=_over(it), hold=got if got.get("stuck") else None)
 
     def __getattr__(self, name):
         if name.startswith("__") or name == "_it":                         # copy.copy 還沒把內容放回來的時候
@@ -300,6 +371,13 @@ def spans(B, on, unit=1e-3, name="mT", gap=2):
     return "、".join(say(a) if a == b else f"{say(a)} ~ {say(b)}" for a, b in got[:3]) + (" …" if len(got) > 3 else "") + f" {name}"
 
 
+def amount(v, unit, digits=3):
+    """2.25e-6, "A" → 「2.25 μA」：單位照這個數字自己挑（不會寫成 2.3e+03 nA）。"""
+    pick = [(s, p) for s, p in ((1e6, "M"), (1e3, "k"), (1.0, ""), (1e-3, "m"), (1e-6, "μ"), (1e-9, "n"), (1e-12, "p")) if s <= 1 or unit not in ("A", "V")]
+    s, p = next(((s, p) for s, p in pick if abs(v) >= 0.9995 * s), pick[-1])
+    return f"{float(f'{v / s:.{digits}g}'):g} {p}{unit}".replace("-", "−")
+
+
 def volts(v):
     a = abs(v)
     return f"{v * 1e3:.3g} mV" if a >= 1e-3 else f"{v * 1e6:.3g} μV"
@@ -310,14 +388,25 @@ def _runs(ids, most=8):
     return "run " + "、".join(ids[:most]) + (f" …共 {len(ids)} 筆" if len(ids) > most else "")
 
 
+def held(got, trim=True):
+    """stuck 的結果 → 「電流到 0.6 μA 就停住不動（20 ~ 60 V），…」。"""
+    small = got["axis"] == "T" and max(abs(v) for q in got["at"] for v in q) < 0.5
+    ax, au = (1e-3, "mT") if small else (1.0, got["axis"])
+    say = lambda v: f"{float(f'{v / ax:.3g}'):g}".replace("-", "−")      # noqa: E731
+    where = "、".join(f"{say(a)} ~ {say(b)}" for a, b in got["at"][:3]) + (" …" if len(got["at"]) > 3 else "")
+    return f"{got['what']}到 {amount(got['level'], got['unit'])} 就停住不動（{where} {au}，放大器或電表的量程滿了）" + ("，那一段沒有拿來算" if trim else "，不是真的值")
+
+
 def flat_words(items, trim):
     """平掉的那幾筆 → 一行（樣子一樣的寫在一起）。"""
-    same = {}
+    same, held_ = {}, {}
     for it in items:
-        if isinstance(it, Trimmed) and not it.over:                       # 超出量程的在 over_words 說
+        if isinstance(it, Trimmed) and it.hold:
+            held_.setdefault(held(it.hold, trim), []).append(it.run_id)
+        elif isinstance(it, Trimmed) and not it.over:                     # 超出量程的在 over_words 說
             same.setdefault(volts(it.clipped), []).append(it.run_id)
     tail = "平掉之後的點沒有拿來算" if trim else "那一段的微分是 0，不是又回到超導"
-    return [f"⚠ {_runs(ids)}：電壓到 {v} 就不再增加（放大器或電表的量程滿了，或電流源到了電壓上限），{tail}。要看更大的電流：換大一點的量程再量" for v, ids in same.items()]
+    return [f"⚠ {_runs(ids)}：{v}。換大一點的量程再量" for v, ids in held_.items()] + [f"⚠ {_runs(ids)}：電壓到 {v} 就不再增加（放大器或電表的量程滿了，或電流源到了電壓上限），{tail}。要看更大的電流：換大一點的量程再量" for v, ids in same.items()]
 
 
 def over_words(items):
@@ -419,8 +508,10 @@ def reach_words(items, p):
             said.append(f"run {it.run_id}（{'I⁺' if q['side'] > 0 else 'I⁻'}，掃到 {fmt_current(q['top'])}）{spans(q['S'], on) if field else spans(q['S'], on, 1.0, q['unit'])}")
     if not said:
         return []
-    return [f"⚠ 電流沒掃到 Ic 的{'閘極電壓' if gate else '磁場'}：" + "；".join(said[:6]) + (f" …共 {len(said)} 筆" if len(said) > 6 else "") + "。那裡真正的 Ic 比掃到的電流大，沒有給點"
-            + ("（有些磁場看得到一點點電壓，主要那一跳還沒到）" if step else "") + "，所以最大的 Ic、I⁺ 和 I⁻ 差多少都不準：電流掃大一點再量"]
+    who = dict.fromkeys(str(it.run_id) for it in items if missed(it, p))
+    return [brief(f"⚠ 電流沒掃到 Ic 的{'閘極電壓' if gate else '磁場'}：" + "；".join(said[:6]) + (f" …共 {len(said)} 筆" if len(said) > 6 else "") + "。那裡真正的 Ic 比掃到的電流大，沒有給點"
+            + ("（有些磁場看得到一點點電壓，主要那一跳還沒到）" if step else "") + "，所以最大的 Ic、I⁺ 和 I⁻ 差多少都不準：電流掃大一點再量",
+                  f"run {'、'.join(list(who)[:6])}{' …' if len(who) > 6 else ''} 有些{'閘極電壓' if gate else '磁場'}電流沒掃到 Ic")]
 
 
 def tell(res, lines, why="", cards=None):
@@ -447,7 +538,9 @@ def health(ds):
     it = SimpleNamespace(ds=ds, info=ds.info, run_id=ds.run_id, measured=None, map2d=ds.map2d, curve=ds.curve)
     out = [f"{name}：{n} 點是儀器寫的「超出量程」（9.9e37），當作沒有量到" for name, n in (getattr(ds, "over", None) or {}).items()]
     got = _flat(it)
-    if got is not None and not _over(it):
+    if got is not None and got.get("stuck"):
+        out.append(f"{held(got, None)}：換大一點的量程再量".replace("，不是真的值", ""))
+    elif got is not None and not _over(it):
         out.append(f"電壓到 {volts(got['level'])} 就不再增加（放大器、電表的量程滿了，或電流源到了電壓上限）：換大一點的量程再量")
     elif got is None:
         for name in list(getattr(ds, "dependents", None) or [])[:1]:

@@ -47,7 +47,9 @@ def differ(Ba, a, Bb, b):
 
 
 def same_scan(a, b):
-    """磁場範圍、格子差不多（不是只補掃中間一小段的）。"""
+    """磁場範圍、格子差不多（不是只補掃中間一小段的），電流也往同一邊掃（切換和退回不能平均在一起，v2.207.0）。"""
+    if a.get("out") != b.get("out"):
+        return False
     (lo, hi), (x, y) = ((float(np.min(q["B"])), float(np.max(q["B"]))) for q in (a, b))
     g, h = MG.grid(a["B"]), MG.grid(b["B"])
     return bool(min(hi, y) - max(lo, x) >= COVER * max(hi - lo, y - x) > 0 and max(g, h) <= GRID * min(g, h))

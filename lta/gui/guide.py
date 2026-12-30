@@ -1597,7 +1597,7 @@ class WhatIs:
         elif code == "text" or getattr(self.app, "text", None) is w:
             code, rname = "text", "右邊：圖下面的文字結果"
             text = "文字結果"
-            tip = ("分析算出來的數字和說明：第一行是摘要；▸ 開頭的小標題點一下展開 / 收起那一段（⚠ 注意事項預設打開）；"
+            tip = ("分析算出來的數字和說明：第一行是摘要；▸ 開頭的小標題點一下展開 / 收起那一段；⚠ 先寫一行短的，點那一列看整句（原因、怎麼處理）；"
                    "可以選取複製；「文字結果收起 / 展開」在標題列")
         use(self.app, "action:whatis")
         win = self.win = tk.Toplevel(self.app.root)

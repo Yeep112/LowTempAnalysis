@@ -16,7 +16,9 @@ import numpy as np
 
 from ..core.registry import P, Result, analysis, sharp
 from ..core import fraun
-from ._common import (fraunhofer_fit, auto_slope, cmap_param, RANGES, IC_METHODS, IC_EDGE_M, IC_TRACE_M, add_map, color_limits, switching_current, to_float,
+from ..core.brief import brief
+from . import _izero as I0
+from ._common import (IC_SECTION, fraunhofer_fit, auto_slope, cmap_param, RANGES, IC_METHODS, IC_EDGE_M, IC_TRACE_M, add_map, color_limits, switching_current, to_float,
                       ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note, resolve_threshold, auto_threshold_text, IC_THERMAL,
                       thermal_rows, thermal_text)
 
@@ -43,8 +45,8 @@ def _ic_branches(m, thr):
 
 
 def _ic_shared(it, m, p, note=None):
-    """v2.67.0：和「切換電流 Ic vs B」同一套「切換電流怎麼找」（門檻 / 斜率 / 描邊、扣背景）。回傳 (Ic+, |Ic−|) SI。"""
-    method = p.get("ic_method", IC_METHODS[0])
+    """v2.67.0：和「切換電流 Ic vs B」同一套「切換電流怎麼找」（門檻 / 斜率 / 描邊、扣背景）。回傳 (Ic+, |Ic−|) SI（照設定的電流：零點由呼叫的那一頁扣）。"""
+    method, p = p.get("ic_method", IC_METHODS[0]), I0.without(p)
     if method == IC_EDGE_M:
         from .ic_edges import extract
         ex = extract(it, p, shift=False)
@@ -229,6 +231,7 @@ def _warm(items, p, progress):
           needs_sc="Ic、J(x)", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
     *ic_find_params(IC_TRACE_M, thr_old=("df_thr",)),      # v2.204.0：預設描線（編的資料：小的 Ic 用門檻會偏大三到九成）
     *_edge_params(),
+    I0.param(IC_SECTION),
     P("df_branch", "用哪一支 Ic", BRANCHES[2], BRANCHES,
       tip="平均可以減少遲滯、雜訊的影響；兩支差很多時代表有自場或不對稱，DF 的結果要小心"),
     P("df_x0", "中心 B₀（慢軸單位，例如 mT；空白 = 自動）", "",
@@ -261,8 +264,17 @@ def dynes_fulton(fig, items, p):
         auto_note += [t for t in [strays(m, (icp, icn))] if t]
     else:
         from ._small import note as two_kinds
+        from .ic_trace import dead_of
         auto_note += two_kinds(sharp(it).map2d(), p, it.run_id, shown=0 if p.get("ic_method") == IC_TRACE_M else 2)
-    br = p["df_branch"]
+        auto_note += dead_of([it], p, ps, us) if p.get("ic_method") == IC_TRACE_M else []      # 沒有零電壓的磁場（v2.207.0）
+    br, fs0, set_p, set_n = p["df_branch"], I0.unit_of(m), icp, icn                  # set_：設定的電流（色圖的軸）
+    run = getattr(it, "run_id", 0)
+    icp, icn = I0.real(p, fs0, run, icp, icn)                                        # 扣掉電流零點（v2.207.0）
+    acts = []
+    if I0.filled(p, fs0, [run]) or br != BRANCHES[2]:                                # 正負平均的，零點自己抵銷
+        zero, fu0 = I0.of_items([it], p), si_scale(m.fast.values, m.fast.unit, name=m.fast.name)[1]
+        said0, _why0 = I0.brief(zero, p, fs0, fu0, [run], float(np.nanmax([np.nanmax(np.nan_to_num(v_)) for v_ in (icp, icn)])))
+        auto_note, acts = said0 + auto_note, I0.buttons(zero, p, fs0, fu0, [run])
     if br == BRANCHES[0]:
         ic = icp
     elif br == BRANCHES[1]:
@@ -382,8 +394,8 @@ def dynes_fulton(fig, items, p):
         Z = m.z.values / pz
         add_map(fig, axm, (m.slow.values - B0) / ps, m.fast.values / pf, Z, p["cmap"],
                 color_limits(Z, RANGES[0]), f"{m.z.sym} ({uz})")
-        axm.plot(b, icp / pf, ".", color="cyan", ms=3, label="Ic+")
-        axm.plot(b, -icn / pf, ".", color="lime", ms=3, label="Ic−")
+        axm.plot(b, set_p / pf, ".", color="cyan", ms=3, label="Ic+")
+        axm.plot(b, -set_n / pf, ".", color="lime", ms=3, label="Ic−")
         axm.legend(fontsize=8, loc="lower right")
         axm.set_xlabel(f"{m.slow.sym} − B₀ ({us})")
         axm.set_ylabel(f"{m.fast.sym} ({uf})")
@@ -417,7 +429,8 @@ def dynes_fulton(fig, items, p):
     lines += [f"B₀ = {B0 / ps:+.5g} {us}（{how0}{'，⚠ 可能被拉偏' if off else ''}）　ΔB = {dB:.5g} {us}（{how_dB}）　用 {used}，"
              f"{int(ok.sum())} 個磁場；最小值位置：" +
              ", ".join(f"{v:+.4g}" for v in sorted(mins[-1] + mins[1])[:12]),
-             *([f"⚠ {doubt}" if lone else f"⚠ 這個 ΔB 不可信（x 的刻度跟著它）：{doubt}"] if doubt else []), *([odd] if odd else []),
+             *([brief(f"⚠ {doubt}", "只有一個中央峰：看不出是不是干涉") if lone and doubt.startswith("只有一個中央峰") else f"⚠ {doubt}" if lone else f"⚠ 這個 ΔB 不可信（x 的刻度跟著它）：{doubt}"] if doubt else []),
+             *([odd] if odd else []),
              f"方法：{p['df_method']}；x 以 {'μm（W = ' + format(W, 'g') + ' μm）' if W else 'W 為單位'}",
              f"自洽：由接面內的 J(x) 反算 Ic(B)，和量到的差 RMS = {rms:.1%}（相對最大 Ic）；"
              f"接面外（W/2 < |x| < W）的電流比例 {outside:.1%}；" +
@@ -435,5 +448,5 @@ def dynes_fulton(fig, items, p):
     return Result(text="\n".join(l for l in lines if l is not None),
                   export={"Ic_B": ([f"B - B0 ({us})", "Ic (uA)", "Ic signed (uA)", "Ic from J (uA)"], rows_ic),
                           "J_x": ([x_label, f"J ({j_unit})"], rows_j)},
-                  hint=hint, doubt={**({"干涉" if lone else "ΔB": doubt} if doubt else {}), **({"B₀": off} if off else {})}, cards=[("干涉", "沒有看到") if lone else ("ΔB", f"{dB:.4g} {us}"), ("B₀", "單獨一張看不出來" if off and lone else f"{B0 / ps:+.4g} {us}"),
+                  hint=hint, actions=acts, doubt={**({"干涉" if lone else "ΔB": doubt} if doubt else {}), **({"B₀": off} if off else {})}, cards=[("干涉", "沒有看到") if lone else ("ΔB", f"{dB:.4g} {us}"), ("B₀", "單獨一張看不出來" if off and lone else f"{B0 / ps:+.4g} {us}"),
                                     ("自洽 RMS", f"{rms:.1%}")])

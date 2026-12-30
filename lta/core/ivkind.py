@@ -423,8 +423,10 @@ def over_words(far):
     from ..analysis2d._common import fmt_current
     if not far:
         return []
+    from .brief import brief
     tops = sorted({fmt_current(t) for _it, t in far})
-    return ["⚠ " + "、".join(f"run {it.run_id}（{it.T:g} K）" for it, _t in far[:6]) + (f" …共 {len(far)} 筆" if len(far) > 6 else "") + f"：電流掃到 {' ~ '.join(tops[:2])} 都沒有電壓，更高溫的看得到轉變 → 還在超導，Ic 比掃到的電流大。沒有給數字：電流掃大一點再量"]
+    return [brief("⚠ " + "、".join(f"run {it.run_id}（{it.T:g} K）" for it, _t in far[:6]) + (f" …共 {len(far)} 筆" if len(far) > 6 else "") + f"：電流掃到 {' ~ '.join(tops[:2])} 都沒有電壓，更高溫的看得到轉變 → 還在超導，Ic 比掃到的電流大。沒有給數字：電流掃大一點再量",
+                  f"run {'、'.join(str(it.run_id) for it, _t in far[:6])}{' …' if len(far) > 6 else ''} 電流沒掃到 Ic（掃到 {' ~ '.join(tops[:2])}）")]
 
 
 def _tell(res, no, unsure, seen, what, warm=False):

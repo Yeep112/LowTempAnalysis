@@ -161,6 +161,18 @@ def _best(E, O):
     return float(O[k].mean() + x), float(s / np.sqrt(max((w * b ** 2).sum(), 1e-300))), Y.shape[1], -float(np.median(b))
 
 
+def _seen(E, O):
+    """零點每差 1，一條的差變多少（每一條的斜率，取中位數）：0 = 怎麼移都一樣合，看不出來。"""
+    ok = np.isfinite(E)
+    k = ok.sum(axis=0) >= 5
+    if k.sum() < 8:
+        return 0.0
+    E, ok = np.where(ok, E, 0.0)[:, k], ok[:, k]
+    n = ok.sum(axis=0)
+    t = np.where(ok, O[:, None] - (ok * O[:, None]).sum(axis=0) / n, 0.0)
+    return -float(np.median((t * E).sum(axis=0) / (t ** 2).sum(axis=0)))
+
+
 def _scan(g, W, Ic, avoid, step, O, cuts):
     """→ (不管 β 的 [每一塊的 _best], 一起擬合 β 的, [每一塊在正中間那個零點的 β], 不管 β 的話 β = PRIOR 會讓零點差多少)；切不出正常態那一段 → None。
     塊 0 = 全部，其他 = 拿掉那一段磁場。"""
@@ -170,6 +182,8 @@ def _scan(g, W, Ic, avoid, step, O, cuts):
     (ea, xa, ya, sa), (eb, xb, yb, sb) = (_against(got[i], got[1 - i], square, Ic[i], Ic[1 - i], s, O, step, [c[i] for c in cuts], [c[1 - i] for c in cuts]) for i, s in ((0, 1), (1, -1)))
     xx, xy, yy, xe, ye = sa + sb
     e, x, y = (np.concatenate(q, axis=2) for q in ((ea, eb), (xa, xb), (ya, yb)))
+    if _seen(e[0], O) < LEAST:                                         # 倍率還沒有扣之前就看不出來：後面的數字是倍率那一項湊出來的（干涉圖案的谷很尖，描線跨過去的那一兩條撐著的；v2.207.0）
+        return None
     with np.errstate(all="ignore"):
         det = xx * yy - xy ** 2
         fit = det > 1e-4 * xx * yy

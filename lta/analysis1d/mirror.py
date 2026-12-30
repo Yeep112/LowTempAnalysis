@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import oneway as OW
 from ..core import pipeline as PL
 from ..core.leftout import said
 from ..core.registry import P, Result, analysis, sharp
@@ -18,14 +19,6 @@ from ..analysis2d import _izero as I0
 from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
 
 NAME = "正負對折比較（Ic⁺、|Ic⁻| 差多少）"
-MIXED = "一邊是切換電流（往外掃）、一邊是回復電流（往回掃）：本來就不一樣大，這個差不能當成二極體效應。要比就兩邊都從 0 往外掃"
-
-
-def mixed_doubt(cards, names=("差", "差最多", "η", "η 最大")):
-    """掃的方向不一樣時，哪幾張結果卡不可信（v2.179.0）→ {卡片: 原因}。"""
-    return {c[0]: MIXED for c in cards if c[0] in names}
-
-
 LEGS = ["自動（兩邊都有往外掃的就只比往外）", "往外掃（0 → 最大，切換電流）", "往回掃（最大 → 0，回復電流）", "全部"]
 FLIP = ["自動", "X、Y 都變號（V 對 I）", "只有 X 變號（dV/dI、電阻）"]
 
@@ -275,7 +268,7 @@ def mirror(fig, items, p):
     ax.margins(x=0.02)
     lines = [("I < 0 的那一半繞原點翻過來（I → −I、V → −V）" if odd else "I < 0 的那一半左右翻過來（I → −I，Y 不變號）")
              + "；" + ("兩邊都是往外掃（0 → 最大）" if same and use[0]["out"] else "兩邊都是往回掃（最大 → 0）" if same else
-                      "⚠ 一邊往外掃、一邊往回掃：切換電流和回復電流本來就不一樣大，差距不全是不對稱")]
+                      "一邊往外掃（切換）、一邊往回掃（退回超導）")]
     cards, table, actions = [], [], []
     P_, N_ = ("Ic⁺", "|Ic⁻|") if curves[0].x.unit == "A" else ("+ 邊", "− 邊")
     fmt = lambda v: f"{v / sx:.4g} {unit}".strip()      # noqa: E731
@@ -367,6 +360,8 @@ def mirror(fig, items, p):
     if flat:
         lines.append(f"沒有標轉折點、不給 Ic：沒有看到超導轉變（run {items[0].run_id}：{IK.why(seen[0])}）")
         actions.append(("當作有超導轉變", IK._act("yes", [it.run_id for it in items])))
-    apart = any(abs(t[4]) > 1.5 * float(np.median(np.diff(np.unique(use[0]["x"])))) for t in table)      # 差不到兩個電流點的不用提醒
-    return Result(text="\n".join(said(few) + lines), cards=cards, doubt=mixed_doubt(cards) if apart and not same else {}, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
+    step_ = float(np.median(np.diff(np.unique(use[0]["x"]))))               # 退回的真的比較小才提醒（v2.207.0）
+    slow = next((h for q, r in pr if kinks.get(id(q)) and kinks.get(id(r)) for h in [OW.of_two(q, r, lambda w: [kinks[id(w)]], step_)] if h), None) if curves[0].x.unit == "A" and not same else None
+    lines = OW.said([slow], [q["run"] for ab in pr for q in ab if not q["out"]], "正負差多少") + lines if slow else lines
+    return Result(text="\n".join(said(few) + lines), cards=cards, doubt={c[0]: OW.MIXED for c in cards if c[0] in ("差", "差最多", "η", "η 最大")} if slow else {}, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
                   hint="圈 = 從 0 往外剛開始跳起來的那一點；想看哪裡差最多：「＋ 輔助 → 下面加畫兩條的差」")

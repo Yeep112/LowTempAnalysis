@@ -20,7 +20,7 @@ from ..core.physics import residual_inset
 from . import linearized as LIN
 from . import step_transitions as ST
 from . import transitions as D2
-from ._ic_rules import RULES, SUM, apply as apply_rules, label_lines, meaning, not_swept, parse_floats, parse_zero_from, dark_advice, duplicate_note, gap_note, one_side, swept_side
+from ._ic_rules import RULES, SUM, apply as apply_rules, label_lines, meaning, not_swept, one_way, parse_floats, parse_zero_from, dark_advice, duplicate_note, gap_note, one_side, swept_side
 
 VIEWS = ["最終圖（總覽）", "轉折位置 + Ic vs T", "Stage 1：power law（自由 Tc, p, q）",
          "Stage 2：power law（固定 bulk Tc）", "Stage 3：共用 Tc", "Stage 4：接面 / 薄膜模型",
@@ -211,6 +211,7 @@ def gather(items, p, progress=None):
                 source = f"選取的 {len(items)} 筆 run（只有一個轉變，直接從 I–V 找斜率變化最大的位置，{n_} 筆找得到）"
     zero_T = parse_floats(p["extra_zero_T"], "額外 Ic = 0 的溫度")
     wrong = [] if csv_ or len(Ts) != len(by_T) else label_lines(by_T, [it.run_id for it in by_T], pos)      # 溫度可能標錯的（v2.206.0）
+    slow, why_slow = ([], "") if csv_ or len(Ts) != len(by_T) else one_way(by_T, pos)      # 一邊切換、一邊退回（v2.207.0）
     Ts, pos, Ic = apply_rules(Ts, pos, defs, p, zero_T, gaps, curves)
     if _nothing(Ic) and p.get("ic_source") != SOURCES[2] and not csv_:
         Ts2, pos2, defs2, n_ = direct_positions(items)      # 台階的設定是原本 notebook 那個樣品的；別的樣品常常一個都找不到
@@ -225,7 +226,7 @@ def gather(items, p, progress=None):
         Ic = {n: np.asarray(v, float) / (1 if n in sided else 2) for n, v in Ic.items()}
     Ic, excluded = _exclude(Ts, Ic, p.get("exclude_pts", ""))
     k, u = show_unit(Ic)
-    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded, k=k, u=u, half=half, sided=sided, todo=todo, wrong=wrong)
+    return dict(Ts=Ts, pos=pos, Ic=Ic, defs=defs, source=source, note=note, excluded=excluded, k=k, u=u, half=half, sided=sided, todo=todo, wrong=wrong, slow=slow, why_slow=why_slow)
 
 
 def _prefetch(items, p):
@@ -417,7 +418,7 @@ def _what(d):
 
 
 def report(d, fitter, missing):
-    out = list(d.get("wrong") or []) + [f"資料來源：{d['source']}"] + ([d["note"]] if d.get("note") else []) + \
+    out = list(d.get("slow") or []) + list(d.get("wrong") or []) + [f"資料來源：{d['source']}"] + ([d["note"]] if d.get("note") else []) + \
         ["", f"Ic ({d['u']})　" + _what(d), "  T(K) " + "".join(f"{n:>11s}" for n in d["Ic"])]
     for k, T in enumerate(d["Ts"]):
         out.append(f"  {T:5.2f}" + "".join(f"{v[k] * d['k']:+11.4f}" if np.isfinite(v[k]) else f"{'--':>11s}"
@@ -606,8 +607,9 @@ def ic_vs_T(fig, items, p):
     text, export = report(d, fitter, missing or [f"{c}: {m}" for c, m in final if fitter.find(c, m) is None])
     hint = "點一下資料點：排除 / 放回（空心 = 排除，擬合馬上更新）· 點圖例可隱藏 / 顯示曲線；拖曳圖例可移動" \
         if pick else "點圖例可隱藏 / 顯示該曲線；拖曳圖例可移動位置"
-    return Result(text=text, export=export, hint=hint, pick=pick, cards=_best_cards(fitter, iu), advice=d.get("todo") or [],
-                  doubt={**({f"Tc（{n}）": DOUBT for n in fitter.curves} if d.get("wrong") else {}), **_doubt(fitter)}, fits=[fit_rep(r, fitter.curves[r["curve"]], iu) for r in fitter.results.values()])
+    cards = _best_cards(fitter, iu)
+    return Result(text=text, export=export, hint=hint, pick=pick, cards=cards, advice=d.get("todo") or [],
+                  doubt={**({c[0]: d["why_slow"] for c in cards if c[0].startswith("Ic 最大") and "|I⁻|" in c[0]} if d.get("why_slow") else {}), **({f"Tc（{n}）": DOUBT for n in fitter.curves} if d.get("wrong") else {}), **_doubt(fitter)}, fits=[fit_rep(r, fitter.curves[r["curve"]], iu) for r in fitter.results.values()])
 
 
 def _free(res):

@@ -58,6 +58,46 @@ def wobble(y, step, breaks=()):
     return s, s / np.sqrt(len(d)), s >= 0.5 * step
 
 
+def ohmic(V, noise, at, g):
+    """哪幾條從 I = 0 就是一條直線、而且夠陡 = 那個磁場沒有超導，Ic 是 0（v2.207.0）。V：扣掉串聯電阻的；at：標在第幾格（−1 = 沒有）。
+    以前寫的是「雜訊蓋住的那一點電流」（編的，8 個磁場真的沒有超導，寫 16～28 μA），找磁場中心、看不對稱都會被拉偏。
+    直線要從零電壓出發、每一點都在雜訊裡；真的有一小段零電壓的（跳上去、RSJ）在標的那一點之前會差好幾倍雜訊，不會算進來。"""
+    n, m = V.shape
+    out, at = np.zeros(n, bool), np.asarray(at)
+    rows = np.flatnonzero((at >= 0) & (at < 0.25 * m)) if noise > 0 and m >= 24 else []
+    if not len(rows):
+        return out
+    with np.errstate(all="ignore"):
+        flat = [float(np.nanmedian(V[r, :max(3, int(0.6 * at[r]))])) for r in np.flatnonzero(at >= 0.25 * m)]
+    got = []
+    for r in rows:
+        k = np.flatnonzero(np.isfinite(V[r, :min(m, max(3 * int(at[r]) + 3, 16))]))
+        if len(k) < 12:
+            continue
+        w = max(1, m // 60)
+        j = min(m - 1 - w, 3 * int(k[-1]))                                 # 再往外看三倍遠：還在同一條直線上（更外面 bulk、引線自己的轉變不算）
+        end = V[r, max(j - w, 0):j + w + 1]
+        x, y = g[k], V[r, k]
+        dx = x - x.mean()
+        s = float((dx * y).sum() / (dx ** 2).sum())
+        a = float(y.mean() - s * x.mean())
+        q = V[r, :min(m, max(int(k[-1]) + 1, 48))]
+        q = q[np.isfinite(q)]
+        own = max(noise, 0.9 * 1.4826 * float(np.median(np.abs(np.diff(q, 2)))) / np.sqrt(6))      # 正常態的雜訊常常比零電壓那一段大：照這一條自己的（多看幾格才估得準，所以打九折）
+        chi = float(((y - a - s * x) ** 2).sum()) / (len(k) - 2) / own ** 2
+        ea = own * float(np.sqrt(1 / len(k) + x.mean() ** 2 / (dx ** 2).sum()))
+        if chi < 1.3 + 2 * np.sqrt(2 / len(k)) and abs(s) * g[j] > 0.5 * abs(float(np.nanmedian(end)) - a) and abs(s) * x[-1] > 6 * own:
+            got.append((r, a, ea))
+    zero = float(np.median(flat)) if len(flat) >= 3 else float(np.median([a for _r, a, _e in got])) if got else 0.0
+    for r, a, ea in got:
+        out[r] = abs(a - zero) < 3 * ea + 0.5 * noise
+    sure = out.copy()
+    for r in np.flatnonzero(~sure & (at >= 0)):                               # 夾在中間、標的地方也一樣小的那一條：雜訊剛好大一點沒過，同一件事
+        near = [j for j in range(max(r - 2, 0), min(r + 3, n)) if sure[j]]
+        out[r] = bool(near) and near[0] < r < near[-1] and at[r] <= 1.3 * at[near].max() + 1
+    return out
+
+
 def _line(x, y, w):
     """加權直線 → (斜率, y = 0 的 x, 每個自由度的 χ²)。"""
     W = w ** 2

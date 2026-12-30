@@ -22,6 +22,7 @@ from __future__ import annotations
 import numpy as np
 from .lazy import median_filter
 
+from . import linkup as LK
 from .common import by_T
 
 DEFAULT_LINES_TEXT = """\
@@ -448,23 +449,21 @@ def _line_order(line):
     return k if s == "-" else 2 * len(AUTO_NAMES) - 1 - k
 
 
-def kink_lines(Ts, kinks, width):
-    """每個溫度的轉折（v2.177.0）→ 線。Ts：每一筆的溫度；kinks：[{-1: [(位置 μA, 大小)…], 1: …}]（和 Ts 同順序）；width：找的時候一窗多寬（μA）。
-    → [(線（normalize 過的格式）, {第幾筆: 帶正負號的位置 μA})]；連不起來 → []。連線的方法和 auto_lines 一樣（_link）。"""
+def kink_lines(Ts, kinks, width, cell=None):
+    """每個溫度的轉折（v2.177.0）→ 線。Ts：每一筆的溫度；kinks：[{-1: [(位置 μA, 大小)…], 1: …}]（和 Ts 同順序）；width：找的時候一窗多寬（μA）；cell：一格電流（μA）。
+    → [(線（normalize 過的格式）, {第幾筆: 帶正負號的位置 μA})]；連不起來 → []。連線：linkup（正負一起連，v2.207.0）。"""
     order = sorted(range(len(Ts)), key=lambda a: Ts[a])
     need = min(len(Ts), 2 if len(Ts) < 4 else 3)
-    found = {}
-    for side, sg in (("neg", -1), ("pos", 1)):
-        tr = [t for t in _link([kinks[a][sg] for a in order], [Ts[a] for a in order]) if len(t) >= need]
-        tr.sort(key=lambda t: (-len(t), -np.mean([v[1] for v in t.values()])))
-        found[side] = sorted(tr[:len(AUTO_NAMES)], key=lambda t: -t[min(t)][0])
-    if not any(found.values()):
-        return []
+    lines = [ln for ln in LK.link([Ts[a] for a in order], [kinks[a] for a in order], cell or width / 10) if len(ln.seen()) >= need]
+    size = {(q, sg, v): h for q, a in enumerate(order) for sg in (-1, 1) for v, h in kinks[a][sg]}
+    best = sorted(lines, key=lambda ln: (-len(ln.seen()), -np.mean([size.get((q, sg, v), 0.0) for sg in (-1, 1) for q, v in ln.at[sg].items()])))[:len(AUTO_NAMES)]
     out = []
-    for name, sg, t in _named(found):
-        at = {order[q]: sg * float(v[0]) for q, v in t.items()}
-        out.append((dict(name=name, side="neg" if sg < 0 else "pos", guess_uA=[[Ts[a], v] for a, v in at.items()], search_uA=float(1.5 * width), min_step=0.1,
-                         window_uA=float(width), max_missing=2, seen=sorted(Ts[a] for a in at)), at))
+    for name, ln in zip(AUTO_NAMES, [ln for ln in lines if any(ln is b for b in best)]):
+        for sg in (-1, 1):
+            at = {order[q]: sg * float(v) for q, v in sorted(ln.at[sg].items())}
+            if at:
+                out.append((dict(name=f"{name} {'-' if sg < 0 else '+'}", side="neg" if sg < 0 else "pos", guess_uA=[[Ts[a], v] for a, v in at.items()], search_uA=float(1.5 * width),
+                                 min_step=0.1, window_uA=float(width), max_missing=2, seen=sorted(Ts[a] for a in at)), at))
     return sorted(out, key=lambda q: _line_order(q[0]))
 
 
