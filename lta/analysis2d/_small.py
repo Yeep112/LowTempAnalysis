@@ -118,6 +118,9 @@ def kinds(t, step, use):
     if not two.any():
         return out
     two |= zone(low, main_v, step, gone) & ~after                            # 夾在中間、太弱沒看到的
+    bare = zone(low, main_v, step) & ~two & ~after
+    if bare.any() and _stops(levels(np.where(two | bare, main_v, np.nan)), v[~(two | bare)]):      # 旁邊都先跳一小步、只有自己真的沒有，主要那一跳又停在固定的電流（引線自己的）：那不是接面的 Ic，空著（v2.212.0）。不然線會單獨衝上去，ΔI 最大、磁場中心都被那一點帶走
+        two |= bare
     half, close = np.full(n, 0.5 * step), lambda y: np.abs(d - y) <= 4 * step      # noqa: E731
     with np.errstate(invalid="ignore"):
         low_d, main_d = np.where(close(low), d, low + half), np.where(close(main_v), d, np.where(np.isfinite(main_v), main_v + half, d))
@@ -163,15 +166,34 @@ def shown(q):
     return has(q) and (q["use"] == 2 or not fixed(q))
 
 
+def _stops(at, rest):
+    """第二個 Ic 停在 at（levels()）；rest = 沒有小台階的磁場，零電壓撐到多大。比那條線高很多（三成五以上）→ False：是接面自己的圓頂加上兩邊平的，不是引線（v2.212.0）。"""
+    rest = rest[np.isfinite(rest)]
+    return bool(at) and not (len(rest) and np.percentile(rest, 95) > 1.35 * at[-1][0])
+
+
 def lead(q):
-    """第二個不隨磁場變、第一個變很多 → 比較像引線自己的（推測）；第一個也沒什麼變 → 不猜。"""
-    at = fixed(q)
-    if not at:
-        return ""
+    """第二個不隨磁場變、第一個變很多 → 比較像引線自己的（推測）；第一個也沒什麼變、或是接面自己圓頂兩邊平的那一段 → 不猜。"""
     y = np.where(np.isfinite(q["v"]), q["v"], np.where(q["two"], np.nan, q["d"]))
+    if not _stops(fixed(q), y[~np.asarray(q["two"], bool)]):
+        return ""
     one = other(q, y, "v") if q["use"] == 2 else y
     one = one[np.isfinite(one)]
     return "（比較像引線（bulk）自己的轉變，推測）" if len(one) >= SS.FEW and np.ptp(np.percentile(one, (5, 95))) > 2.5 * STILL * np.median(one) else ""
+
+
+def bands(q, step):
+    """不隨磁場動的橫線 [(從, 到)…]：第二個 Ic 停在固定的電流、第一個會變的（像引線自己的），那裡也是一條（v2.212.0）。
+    這樣和文字寫的一致：「接面和 bulk」列得出來，接面的 R_N 不會拿它上面的（引線也有電阻了）去算。"""
+    had = [tuple(w) for w in q["bands"]]
+    if lead(q):
+        had += [(at - step, at + step) for at, _n in fixed(q) if not any(a - 3 * step <= at <= b + 3 * step for a, b in had)]
+    return sorted(had)
+
+
+def told(q, a, b):
+    """電流 a ~ b 那條橫線，就是 words() 已經寫了「停在多少、沒有畫」的第二個 Ic。"""
+    return has(q) and not shown(q) and any(a <= at <= b for at, _n in fixed(q))
 
 
 def other(q, y, key):
@@ -325,17 +347,17 @@ def words(parts, fs, unit, ss, bu, brief=False):
         if not shown(q):                                                     # 第二個不隨磁場變：一行說它在哪裡，沒有畫（v2.208.0）
             out.append(f"run {q['run']}（{'I⁺' if q['side'] > 0 else 'I⁻'}）{at} {bu} 先跳一小步（{_size(q, form['h'] if form and form['h'] > 4 * form['dh'] else None)}），Ic 用這裡的 {rng.get(1, '—')} {unit}；"
                        f"之後主要那一跳停在 {'、'.join(_n(x / fs) for x, _k in fixed(q))} {unit}、不隨磁場變{lead(q)}，沒有畫"
-                       + (f"；有 {blank} 個磁場的小台階太弱沒看到，空著" if blank else ""))
+                       + (f"；有 {blank} 個磁場沒看到這一小步（太弱，或那一次沒有先跳），空著" if blank else ""))
             out += [f"  {t}" for t in [SS.shape_words(form, fs, unit)] if t]
             continue
         out.append(f"run {q['run']}（{'I⁺' if q['side'] > 0 else 'I⁻'}）有兩種 Ic：{at} {bu} 會先跳一小步（{_size(q, form['h'] if form and form['h'] > 4 * form['dh'] else None)}）再整個跳上去。"
                    + "、".join(f"{SHORT[k]} {rng[k]} {unit}" for k in (1, 2) if k in rng) + ("" if two.all() else "；其他磁場兩個合在一起，只有一條")
-                   + (f"；有 {blank} 個磁場的小台階太弱沒看到，第一個空著" if blank else ""))
+                   + (f"；有 {blank} 個磁場沒看到這一小步（太弱，或那一次沒有先跳），第一個空著" if blank else ""))
         out += [f"  {t}" for t in [SS.shape_words(form, fs, unit)] if t]
     if out:
         out += _like_bulk(parts)
     if out and not brief and not any(shown(q) for q in parts):
-        out.append("  要看主要那一跳：參數「用哪一個 Ic」選「第二個」。小台階：前後三個磁場、一半以上在差不多的電流也有才算，只有自己有的是跳點")
+        out.append("  要看主要那一跳：參數「用哪一個 Ic」選「第二個」；和接面一起比：「接面和 bulk」那一頁。小台階：前後三個磁場、一半以上在差不多的電流也有才算，只有自己有的是跳點")
     elif out and not brief:
         k = 2 if next(q for q in parts if has(q))["use"] == 2 else 1
         out.append(f"  現在用{NAME[k]}來算，另一個是細點線；換：圖上方「改用{SHORT[3 - k]} 來算」。小台階：前後三個磁場、一半以上在差不多的電流也有才算，只有自己有的是跳點")

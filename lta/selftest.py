@@ -11157,6 +11157,71 @@ def check_one_sided_v2211():
     return f"{t.strip()}"
 
 
+def check_fixed_line_v2212():
+    """v2.212.0：文字寫「之後主要那一跳停在多少、不隨磁場變」的，「接面和 bulk」就要列得出那條線，接面的 R_N 不能拿它上面的去算（v2.209.0 起漏掉）；會隨磁場變的不能當成 bulk。
+    旁邊的磁場都先跳一小步、只有自己沒有的一兩個磁場空著：以前線單獨衝到主要那一跳，ΔI 最大（112 寫成 130 μA）、磁場中心（最多差 0.5 mT）都被那一點帶走。
+    只有一到三個磁場 Ic 突然變大、變小的：照那個磁場自己的電壓讀，不照著隔壁的走。最大的地方是單獨突出的一點 → 結果卡標 ⚠；兩邊都是 0 的磁場 η 不寫 nan。"""
+    from .analysis2d import _reading as RE, diode as DI, ic_trace as T
+    said = []
+    for fall in (0.0, 25.0):
+        for h, k in ((4.5, 5), (4.5, 21), (20.0, 5), (20.0, 23)):
+            its = [_two_ic(k, 1, 61, h=h, fall=fall)[0], _two_ic(k + 1, -1, 62, h=h, fall=fall)[0]]
+            jde, both = _run_page("二極體效應 JDE", its), _run_page("接面和 bulk 的轉變（接面有沒有超出 bulk）", its)
+            at = [_num(t.split("主要那一跳停在 ")[1]) for t in jde.text.split("\n") if "主要那一跳停在 " in t]
+            line = [_num(v) for n, v in both.cards if n == "bulk"]
+            size = next(t for t in _run_page("描出隨磁場變的 Ic", its).text.split("\n") if t.startswith("接面大小"))
+            if fall:
+                assert not at and not line and abs(_num(size.split("R_N = ")[1]) - 13) < 0.6, (fall, h, k, at, line, size)
+            else:
+                assert len(at) == 2 and len(line) == 1 and abs(line[0] - np.mean(at)) < 1.5 and "找不到 R_N" in size, (fall, h, k, at, line, size)
+                said.append(line[0])
+    # 零星幾個磁場真的沒有先跳的（編的 5 %）
+    worst = [0.0, 0.0]
+    for k in (5, 11, 23, 43, 59):
+        for h in (4.5, 20.0):
+            its, true = zip(*[_two_ic(k + s, 1 - 2 * s, 61 + s, h=h)[:2] for s in (0, 1)])
+            r = _run_page("二極體效應 JDE", list(its))
+            c = dict(r.cards)
+            worst = [max(worst[0], abs(_num(c["中心"]))), max(worst[1], abs(_num(c["ΔI 最大"]) - float(np.nanmax(np.abs(true[0]) + np.abs(true[1])))))]
+            assert "單獨突出" not in r.text and not r.doubt, (k, h, r.doubt, r.text[:500])
+    assert worst[0] < 0.35 and worst[1] < 3.0, worst
+    r = _run_page("二極體效應 JDE", [_two_ic(31 + s, 1 - 2 * s, 61 + s, h=20.0, fall=18.0)[0] for s in (0, 1)])      # 第二個會變的：照畫，說是真的量到的
+    assert "只有這幾個磁場沒有先跳那一小步" in r.text and "多半是那一次提早跳" not in r.text and any(q[0].startswith("刪掉單獨突出的點") for q in r.actions), (r.text[:600], r.actions)
+    # 主要那一跳後面的雜訊尖點不能當成主要那一跳（以前 1.6 ~ 2.8 mT 整段換成 60 μA）
+    it, a, _z = _two_ic(23, 1, 61)
+    y = T.item_parts(it.map2d(), {}, 1.0, 61)[0]["v"] * 1e6
+    near = np.abs(np.linspace(-20, 20, 101) - 2.2) < 0.8
+    assert np.nanmax(np.abs(y[near] - a[near])) < 1.0, (y[near], a[near])
+    # 只有一到三個磁場 Ic 突然變大、變小：照那個磁場自己的電壓，不能照著隔壁的走（v2.207.0：一格跳上去的 48 個錯 8 個、慢慢上去的錯 36 個，沒有提醒）
+    B, g, dice = np.linspace(-10, 10, 81), np.linspace(0, 160, 321), np.random.default_rng(4)
+    dome = 40 + 60 * np.exp(-(B / 4.0) ** 2)
+    volts = {"一格跳": lambda I: np.where(g > I, 300 + 8 * (g - I), 0.0), "RSJ": lambda I: 8 * np.sqrt(np.maximum(g ** 2 - I ** 2, 0)), "電阻很小": lambda I: np.sqrt(np.maximum(g ** 2 - I ** 2, 0))}
+    wrong = {}
+    for how, V_of in volts.items():
+        for k in range(8):
+            Ic, at = dome + dice.normal(0, 0.6, 81), 8 + 7 * k + 4 * (k > 3)
+            odd = (np.arange(81) >= at) & (np.arange(81) <= at + k % 3)
+            Ic = np.where(odd, np.maximum(30, 0.5 * dome) if k % 2 else np.minimum(150, (1.5 if k % 4 else 2.4) * dome), Ic)
+            V = V_of(Ic[:, None]) + dice.normal(0, 1.0 + k % 2, (81, 321))
+            y = T.item_parts(_grid(B * 1e-3, g * 1e-6, V * 1e-6, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage", "V"), "current_bias"), {}, 1.0, 1)[0]["v"] * 1e6
+            off = ~(np.abs(y - Ic) <= (6 if how == "電阻很小" else 3))
+            wrong[how] = wrong.get(how, 0) + int(off.sum())
+    assert max(wrong.values()) <= 1, wrong
+    # 最大的那一點只有那個磁場這樣
+
+    def side(s, run, odd):
+        Ic = np.where(np.arange(81) == 8, 105.0, dome) if odd else dome
+        V = volts["一格跳"](Ic[:, None]) + dice.normal(0, 1.0, (81, 321))
+        q = _Run(run, 1.7, m=_grid(B * 1e-3, s * g * 1e-6, s * V * 1e-6, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage", "V"), "current_bias"), name=f"IV vs By_I+_1, V+_2, V-_3, I-_4, T_1.7K, I_0_I{'+' if s > 0 else '-'}", cond="field")
+        q.info.mode_short, q.info.is_2d, q.info.ranges = "B⊥×I→V", True, {"y_field": (-0.01, 0.01, [-0.01, 0.01]), "appl_current": (min(0, s * 1.6e-4), max(0, s * 1.6e-4), [0, s * 1.6e-4])}
+        return q
+    for odd in (True, False):
+        r = _run_page("二極體效應 JDE", [side(1, 31, odd), side(-1, 32, False)])
+        assert ({n for n, w in r.doubt.items() if w == DI.ALONE} == {"I⁺ + I⁻ 最大", "η 最大"}) == odd == ("單獨突出" in r.text), (odd, r.cards, r.doubt)
+    assert RE.pct(float("nan")) == "—" and DI._n(-0.0) == "0" and DI._pc(-3.0) == "−3 %"
+    return f"停在固定電流的：「接面和 bulk」列得出來（{min(said):.4g} ~ {max(said):.4g} μA）、R_N 不拿它上面的；會變的 R_N = 13 Ω；零星沒有先跳的磁場空著，中心最多差 {worst[0]:.2g} mT、ΔI 最大差 {worst[1]:.2g} μA；只有一到三個磁場 Ic 突然變大變小的 24 張，讀錯 {sum(wrong.values())} 個磁場"
+
+
 def check_scan_ways_v2208():
     """v2.208.0：同一對資料換一種掃法量，找 Ic 的每一頁都要給一樣的數字（真的 I⁺ + I⁻ 最大 −236 μA、中心 −0.3 mT）。以前：
     來回掃描到退回超導的電流（−192）；蛇形掃色圖整張空白、兩種 Ic 混在一起；直接看 lock-in 的通道正負號相反（+248）；磁場在同一張裡來回，中心寫 −0.01、描線那頁出錯。都沒有提醒。
@@ -26261,6 +26326,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("色圖的 FFT：沒有干涉的不給 ΔB、有效面積；真的干涉照樣對（已知答案；v2.210.0）", check_fake_period_v2210)
     rep.check("兩種 Ic：先跳的小台階很小、斷斷續續的，不會靜靜換成主要那一跳；± 不會寫太大（已知答案；v2.211.0）", check_weak_step_v2211)
     rep.check("JDE：η 最大的磁場只有一邊先跳一小步要說；圖說寫用哪一種 Ic；標錯溫度的按鈕（v2.211.0）", check_one_sided_v2211)
+    rep.check("只有一兩個磁場 Ic 突然變大、變小的讀得到；停在固定電流的第二個 Ic 和「接面和 bulk」一致；零星沒有先跳的空著（已知答案；v2.212.0）", check_fixed_line_v2212)
     rep.check("量測的問題：R(T)、霍爾、轉移曲線（量程滿了、零點、接反、沒掃完；已知答案；v2.207.0）", check_other_pages_v2207)
     rep.check("量測的問題：⚠ 先寫一行短的（v2.207.0）", check_brief_v2207)
     rep.check("一路從 −I 掃到 +I：退回超導的電流不當成二極體效應（已知答案；v2.207.0）", check_one_way_v2207)

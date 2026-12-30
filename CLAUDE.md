@@ -188,11 +188,13 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
 - **兩種 Ic**（使用者 2026-12-30「所以這邊會有兩種 IC」）：先跳一小步 = 第一個、整個跳上去 = 第二個，參數 `tr_use`（預設第一個）。找小台階在 `core/smallstep.py`，分兩種在 `analysis2d/_small.py`；
   很小的峰要前後磁場一半以上也有才算訊號（雜訊八倍以上的：前後三個磁場裡有兩個）。要「只要一條、照以前的」就給 `tr_use=""`。正、負兩邊一定用同一種。
   小台階很弱、斷斷續續的：整段一起看才接得起來（`smallstep._more`、`_weak`，v2.211.0）；沒接上的地方會靜靜變成主要那一跳，改到要過 `check_weak_step_v2211`（看得到的要接上、沒有的不能多畫、± 不能寫太大）。
+  第二個 Ic 停在固定電流的（使用者 2026-12-31：「第二個IC如果不會變化 就不用畫出來」）：圖上不畫；它是不是引線看 `_small.lead`，文字寫的和 `q["bands"]`（「接面和 bulk」、R_N 用的）要是同一條（`_small.bands`，v2.212.0）。
   一條線平的那一段是引線、還是接面自己：`core/bulkline.py` 的 `own_tail`、`own_top`、`own_step`；改到要過 `check_part_step_v2209`、`check_flat_top_v2208`、`check_bulk_lines_v2181`（三種都要對，修一種常常弄壞另一種）。
 - **量測的問題要說出來，不能照樣給數字**（v2.206.0，使用者 2026-12-30「1-13」）：電流沒掃到 Ic、電壓平掉、超出量程、一張還在量 → `core/limits.py`（包在 `@analysis` 裡，給 Ic 的功能平掉的點自動拿掉；自己畫圖的用 `LM.arrows`、`LM.missed`）；
   電流零點偏掉 → `core/izero.py`、`analysis2d/_izero.py`；溫度標錯 → `core/order_t.py`；跳點 → `core/linefit.calm`（擬合直線前先過一次）。結果差很多的一定標 ⚠。
   電流一路掃過 0（先到的那邊是退回電流）→ `core/oneway.py`；不是 I–V 的曲線停在最大值不動（量程滿了）→ `limits.stuck`；某幾個磁場沒有零電壓 → `_reading.ohmic`、`ic_trace.dead_lines`；
   來回掃、蛇形掃、磁場在同一張裡來回 → `core/legs.py`（找 Ic 的功能拿到的已經只有往外掃的；v2.208.0）；量到的是不是 dV/dI 一律用 `_common.is_slope`，不要自己寫 `pre_order == 1`；換了找 Ic 的做法要過 `check_scan_ways_v2208`（九種掃法同一個答案）、`check_flat_top_v2208`。
+  描線是整張圖一起看的，會照著隔壁的磁場走：某個磁場自己的電壓說不是那裡的（還是零電壓、或早就跳上去了），以那個磁場自己的為準（`ic_trace._too_soon`，v2.212.0；改到要過 `check_fixed_line_v2212`）。
   **找磁場中心一律用 `ic_trace.best_flip`**，不要自己寫一套（v2.207.0：正負對折、切換電流各自找，差 0.2～1.4 mT 沒有提醒）。
   好幾筆一起選的要一對一對判斷，不能平均之後才判斷（五對裡只有一對偏掉，平均起來會寫成沒有偏）。
   新的頁面、改過找法的頁面加進 `selftest.check_bad_data_v2206`（弄壞的資料 × 每一頁：差兩成五以上又沒有提醒就沒過；`known` 是現在還做不到的，只能變少；v2.207.0 起是空的）。沒有問題的資料一個字都不能多（誤報比漏報更煩人）。

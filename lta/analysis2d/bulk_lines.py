@@ -157,6 +157,7 @@ def parts_1d(items, p, fs):
         t = _cached(("bj", _fingerprint(q["g"], q["B"], q["V"]), lo, hi, k), lambda: T.trace(q, False, True, lo, hi, 2.0, k), T._FOUND, 300)
         t = dict(t)
         t.update(SM.kinds(t, float(np.median(np.diff(q["g"]))), 1))
+        t["bands"] = SM.bands(t, float(np.median(np.diff(q["g"]))))
         its = [s["its"][i] for i in q["row"]]
         by = [s["side"] * s["off"][i] for i in q["row"]]
         for kind in ("d", "v"):

@@ -313,9 +313,10 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
             huge, up_top = np.where(short == 2, g[-1] + 10 * (g[-1] - g[-2]), huge), np.where(short == 2, np.median(up_top[short == 0]) if (short == 0).any() else np.inf, up_top)
         with np.errstate(invalid="ignore"):                               # 描到的那一點本身就是小台階的磁場：看到真的大的那一跳為止
             low = (up_v < SM.TINY * up_top) & (huge > v)
-            soon = new < d - np.maximum(0.15 * d, 8 * float(np.median(np.diff(g))))      # 兩種描法差很多：電壓的那一點自己就是先跳的小台階，看到峰那裡為止（v2.209.0）
+            far = 8 * float(np.median(np.diff(g)))
             j = np.where(np.isfinite(d), np.searchsorted(g, np.where(np.isfinite(d), d, 0.0)), 0)
-            foot = (np.max([R[np.arange(len(d)), np.clip(j + k, 0, len(g) - 1)] for k in (-2, -1, 0, 1)], axis=0) < SM.TINY * up_top) & (huge > d + 8 * float(np.median(np.diff(g))))      # dV/dI 的峰描到先跳的小台階上去了：那裡不是主要那一跳（v2.211.0）
+            foot = (np.max([R[np.arange(len(d)), np.clip(j + k, 0, len(g) - 1)] for k in (-2, -1, 0, 1)], axis=0) < SM.TINY * up_top) & (np.abs(huge - d) > far)      # dV/dI 的峰描到先跳的小台階（v2.211.0）、或主要那一跳後面的雜訊（v2.212.0）上去了：那裡不是主要那一跳
+            soon = (new < d - np.maximum(0.15 * d, far)) & ~foot              # 兩種描法差很多：電壓的那一點自己就是先跳的小台階，看到峰那裡為止（v2.209.0）
         big = np.where(low, huge, np.where(soon, d, np.fmin(new, np.where(foot, np.inf, d))))      # 主要的那條兩種描法差一點的時候，以先到的為準
         end = int(np.searchsorted(g, min(wall, hi if hi is not None else np.inf)))
         big = np.where(np.isfinite(big), np.searchsorted(g, np.where(np.isfinite(big), big, 0.0), side="right"), np.where(past, len(g), end))
@@ -324,9 +325,12 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
             j, on = np.maximum(q["at"], 0), q["at"] >= 0
             half = 0.5 * np.diff(g)[np.minimum(j, len(g) - 2)]
             small.append(dict(v=np.where(on, g[j], np.nan), d=np.where(on, g[j] + half, np.nan), half=half, h=q["h"], s=q["s"], gone=q["gone"]))
-        fake = _too_soon(W, noise, g, v, err, small, begin)
-        if fake.any():                                                    # 停在還沒有電壓的地方（雜訊）：用隔壁磁場也有的那一步（v2.209.0）
-            v = np.where(fake, np.nanmin([np.where(q["v"] > v, q["v"], np.nan) for q in small], axis=0), v)
+        to = _too_soon(W, noise, g, v, err, small, old, begin)
+        with np.errstate(invalid="ignore"):                               # 第一次離開零電壓就是這個磁場最大的那一跳，線卻照著隔壁走到後面去了、那裡什麼都沒跳（只有一兩個磁場 Ic 突然變小的；v2.212.0）
+            to = np.where((np.abs(early - huge) <= 3 * float(np.median(np.diff(g)))) & (up_v < 0.3 * up_top), early, to)
+        fake = np.isfinite(to)
+        if fake.any():                                                    # 停在還沒有電壓的地方（雜訊）：用隔壁磁場也有的那一步（v2.209.0）、這個磁場自己真的離開零電壓的地方（v2.212.0）
+            v = np.where(fake, to, v)
             early, up_v = np.where(fake, np.nan, early), up_v.copy()
             mid, err = RE.center(W, noise, np.where(np.isfinite(v), np.searchsorted(g, np.where(np.isfinite(v), v, 0.0)), -1), g)
             for r in np.flatnonzero(fake):
@@ -335,15 +339,16 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
                 still=0.5 * float(ga[vague[0]] + ga[vague[1]]) if still else None)
 
 
-def _too_soon(W, noise, g, v, err, small, begin=0):
-    """描到的那一點停得太前面：從頭到隔壁磁場也有的那一小步（small）之前，電壓一直是平的 → 哪幾個磁場（v2.209.0）。
-    一跳上去很小、後面的引線又很大的圖，照「這次跳的一成」會停在雜訊剛好高一點的地方。照 RSJ 慢慢彎上去的（不是平的，或 ± 本來就蓋得到）不動。"""
-    out, step = np.zeros(len(v), bool), float(np.median(np.diff(g)))
-    if not small:
-        return out
+def _too_soon(W, noise, g, v, err, small, old, begin=0):
+    """描到的那一點停得太前面：從頭到後面那個地方之前，電壓一直是平的 → 每個磁場該移到哪裡（不用移 = NaN；v2.209.0）。後面那個地方：
+      隔壁磁場也有的那一小步（small）：一跳上去很小、後面的引線又很大的圖，照「這次跳的一成」會停在雜訊剛好高一點的地方；
+      這個磁場自己離開零電壓的地方（old，v2.212.0）：只有一兩個磁場 Ic 突然變大的，線會照著隔壁的走，那裡其實還是零電壓。
+    照 RSJ 慢慢彎上去的（不是平的，或 ± 本來就蓋得到）不動。"""
+    step = float(np.median(np.diff(g)))
     with np.errstate(invalid="ignore"):
         far = np.maximum(3 * step, 2 * step + 1.5 * np.where(np.isfinite(err), err, 0.0))
-        after = np.array([np.where(q["v"] > v + far, q["v"], np.inf) for q in small]).min(axis=0)
+        after = np.array([np.where(old > v + np.maximum(8 * step, 0.15 * v), old, np.inf)] + [np.where(q["v"] > v + far, q["v"], np.inf) for q in small]).min(axis=0)
+    out = np.zeros(len(v), bool)
     for r in np.flatnonzero(np.isfinite(after)):
         z = W[r, begin:int(np.searchsorted(g, after[r] * (1 - 1e-9))) - 1]
         z = z[np.isfinite(z)]
@@ -354,7 +359,7 @@ def _too_soon(W, noise, g, v, err, small, begin=0):
         low, gap = low[np.isfinite(low)], gap[np.isfinite(gap)]
         if out[r] and len(low) > 1 and len(gap) and gap.mean() - low.mean() > 3.0 * noise * np.sqrt(1 / len(low) + 1 / len(gap)):
             out[r] = False
-    return out
+    return np.where(out, after, np.nan)
 
 
 def flipped(Ba, Bb, b, c):
@@ -1050,6 +1055,7 @@ def item_parts(m, p, fs, run=None):
         t = dict(_cached(key, lambda: _find(s, D, gm, lock, static, lo, hi, keep, k, first, own), _FOUND, 300), D=D, gm=gm)
         t["owned"], t["raw_ac"] = own, lock and pre_order(m) != 1             # lock-in 還沒除以交流激發：形狀對，大小不是 Ω
         t.update(SM.kinds(t, float(np.median(np.diff(s["g"]))), SM.which(p)))      # 兩種 Ic：最先跳的、主要跳上去的（v2.205.0）
+        t["bands"] = SM.bands(t, float(np.median(np.diff(s["g"]))))
         if (t["short"] == 2).any():                                          # 主要那一跳在掃到的電流之外的磁場：主要那一條空著
             for key in ("v", "d", "other_v", "other_d"):
                 t[key] = np.where(np.asarray(t[key], float) > s["g"][-1] * (1 + 1e-9), np.nan, t[key])
@@ -1129,8 +1135,8 @@ def pid_at(q, j, kind):
 
 def spikes(parts, line, names, ss, fs, bu, unit):
     """單獨突出的點 → (一行提醒或 [], [id…])。line(q) → (每個磁場的 Ic, 每一點是哪一種描法)；names：{"60+": 名字}（v2.193.0）。
-    兩種高度輪流出現的磁場另外寫一行，不列進要刪的（v2.209.0）。"""
-    out, ids, both = [], [], []
+    兩種高度輪流出現的磁場另外寫一行，不列進要刪的（v2.209.0）。旁邊的磁場都先跳一小步、只有它沒有的（Ic 就是主要那一跳）：是真的量到的，不說是描錯（v2.212.0）。"""
+    out, ids, both, bare = [], [], [], []
     for q in parts:
         y, kind = line(q)
         step = float(np.median(np.diff(q["g"])))
@@ -1142,10 +1148,16 @@ def spikes(parts, line, names, ss, fs, bu, unit):
         if not got:
             continue
         ids += [pid_at(q, j, kind[j]) for j, _base in got]
-        out.append(f"{names.get(n) or 'run ' + n} 在 " + "、".join(f"{q['B'][j] / ss:.3g} {bu}（{y[j] / fs:.3g}，旁邊約 {base / fs:.3g} {unit}）".replace("-", "−") for j, base in got[:4]) + (f" 等 {len(got)} 點" if len(got) > 4 else ""))
+        two = np.asarray(q["two"], bool) if SM.has(q) and q["use"] == 1 and len(q["two"]) == len(y) else np.zeros(len(y), bool)
+        plain = [(j, base) for j, base in got if y[j] > base and not two[j] and two[max(j - 3, 0):j + 4].sum() >= 3]
+        for some, where in ((plain, bare), ([w for w in got if w not in plain], out)):
+            if some:
+                where.append(f"{names.get(n) or 'run ' + n} 在 " + "、".join(f"{q['B'][j] / ss:.3g} {bu}（{y[j] / fs:.3g}，旁邊約 {base / fs:.3g} {unit}）".replace("-", "−") for j, base in some[:4]) + (f" 等 {len(some)} 點" if len(some) > 4 else ""))
     told = ["兩種高度輪流出現：" + "；".join(both) + "。附近的磁場也有一樣的兩種高度，比較像兩種狀態在換，不是描錯，沒有列進單獨突出的點"] if both else []
+    if bare:
+        told += ["只有這幾個磁場沒有先跳那一小步，Ic 就是主要那一跳：" + "；".join(bare) + "。是真的量到的，不是描錯；不想畫就按圖上方「刪掉單獨突出的點」"]
     if not out:
-        return told, []
+        return told, ids
     return told + ["⚠ 單獨突出的點（只有一、兩個磁場這樣，前後都在原來的高度）：" + "；".join(out) + "。多半是那一次提早跳、或描錯；不要的話按圖上方「刪掉單獨突出的點」，或在圖上點一下那一點"], ids
 
 
@@ -1901,7 +1913,7 @@ def ic_trace(fig, items, p):
     bands = {}
     for q in parts:
         if q["bands"]:
-            say = "、".join(cur(a) if b - a < 1e-3 * abs(b) else f"{a / fs:.4g} ~ {cur(b)}" for a, b in q["bands"] if not (flat_all(q) and a <= q["still"] <= b))
+            say = "、".join(cur(a) if b - a < 1e-3 * abs(b) else f"{a / fs:.4g} ~ {cur(b)}" for a, b in q["bands"] if not (flat_all(q) and a <= q["still"] <= b or SM.told(q, a, b)))
             bands.setdefault(say, []).append(f"{q['run']}" if many else f"{q['run']}（{'I > 0' if q['side'] > 0 else 'I < 0'}）")
     if many and lines and bands:
         lines.append("")

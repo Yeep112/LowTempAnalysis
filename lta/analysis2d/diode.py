@@ -39,6 +39,7 @@ BY = ["原始的 V（剛離開零電壓）", "dV/dI 的峰（描不到的磁場�
 LEVEL = 0.7              # 圓頂的位置：最大值的幾成
 MIX = 1.4                # 不變號的比雜訊大這麼多倍、又有反號的一半以上 → 不能說「都是磁場造成的」
 SURE = 2.0               # 不對稱要超過誤差的幾倍，才說和 0 分得出來（編的樣品：2 倍約九成五）
+ALONE = "最大的地方是單獨突出的一點，只有那個磁場這樣（見文字結果最上面）：刪掉那一點，最大值會不一樣"
 COOLED = "正、負兩張不是同一次降溫量的：磁通卡的位置不同也會有這個差，不能當成二極體效應"
 
 
@@ -302,7 +303,7 @@ def read_at(q, at):
 
 # ---------------------------------------------------------------- 文字
 def _n(v, digits=3):
-    return f"{v:.{digits}g}".replace("-", "−")
+    return f"{v + 0.0:.{digits}g}".replace("-", "−")                         # + 0.0：−0 寫 0
 
 
 def _plus(v):
@@ -1171,7 +1172,7 @@ def diode(fig, items, p):
     fair = [i for i in fair if T.group_leg(pairs[i])] or fair
     best = max(fair, key=lambda i: np.nanmax(np.abs(got[i]["d"])))
     q = got[best]
-    k, e = int(np.nanargmax(np.abs(q["d"]))), int(np.nanargmax(np.abs(np.where(np.isfinite(_eta(q)), _eta(q), 0.0))))
+    k, e = int(np.nanargmax(np.abs(q["d"]))), int(np.argmax(np.where(np.isfinite(_eta(q)), np.abs(_eta(q)), -1.0)))      # 算不出 η 的磁場（兩邊都是 0）不挑（v2.212.0）
     v = int(np.nanargmax(q["w"]))
     spot = lambda j, y: f"（{_n(q['B'][j] / ss)} {bu}）" if abs(y) > 1e-12 else ""      # noqa: E731    每個磁場都剛好 0：沒有「在哪裡最大」
     cards = [("ΔI 最大", f"{cur(q['w'][v])}（{_n(q['B'][v] / ss)} {bu}）"), ("I⁺ + I⁻ 最大", cur(q["d"][k], True) + spot(k, q["eta"][k])), ("η 最大", _pc(100 * q["eta"][e]) + spot(e, q["eta"][e])),
@@ -1185,6 +1186,7 @@ def diode(fig, items, p):
         doubt = {**{k_: why0 for k_ in ("I⁺ + I⁻ 最大", "η 最大")}, **doubt}        # 中心不受零點影響（v2.207.0）
     if part[best]:
         doubt = {**{k_: T.PART for k_ in ("ΔI 最大", "I⁺ + I⁻ 最大", "η 最大")}, **doubt}
+    doubt = {**{k_: ALONE for k_, j in (("ΔI 最大", v), ("I⁺ + I⁻ 最大", k), ("η 最大", e)) if calc[best][j] in odd_ids}, **doubt}      # 最大的那一點只有那個磁場這樣（v2.212.0）
     unasc = unit.replace("μ", "u")
     names_ = [f"B ({bu})", f"I+ ({unasc})", f"I- ({unasc})", f"dI = I+ - I- ({unasc})", f"I+ + I- ({unasc})", "eta"]
     num = lambda v: float(v) if np.isfinite(v) else ""      # noqa: E731

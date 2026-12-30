@@ -28,8 +28,8 @@ def signed(v, how=".3g"):
 
 
 def pct(v, dec=0):
-    """有正負號的百分比；四捨五入之後是 0 就寫 0。"""
-    return "nan %" if v != v else f"{signed(round(float(v), dec), f'.{dec}f')} %"
+    """有正負號的百分比；四捨五入之後是 0 就寫 0，算不出來的（兩邊都是 0）寫 —。"""
+    return "—" if v != v else f"{signed(round(float(v), dec), f'.{dec}f')} %"
 
 
 HIGH = 25.0        # 下一點就比雜訊高這麼多倍 = 一格就跳上去
