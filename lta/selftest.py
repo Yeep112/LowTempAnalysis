@@ -5718,13 +5718,14 @@ def _ic_shape(x):
 class _IcMap:
     """編的磁場 × 電流 2D（當成選到的一筆）：side 電流方向、B0 中心（mT）、up 磁場往上掃、jumps 跳多高、foot 跳之前的小電壓、where 描述寫的磁場來路。"""
 
-    def __init__(self, run, side, B0=-0.42, up=True, jumps=(10, 60, 600), foot=1.0, drift=0.0, noise=2.0, T_K=1.6, R=1.4, nb=121, n=201, seed=0, where="", minutes=0):
+    def __init__(self, run, side, B0=-0.42, up=True, jumps=(10, 60, 600), foot=1.0, drift=0.0, noise=2.0, T_K=1.6, R=1.4, nb=121, n=201, seed=0, where="", minutes=0, times=None):
+        """times(side, 第幾條) → Ic 乘多少（量的時候 Ic 慢慢變）。"""
         from .core import measurement as M
         rng = np.random.default_rng(100 * run + seed)
         B, g, rows, self.truth = np.linspace(-5, 5, nb)[::1 if up else -1], np.linspace(0, 800, n), [], []
-        for b in B:
+        for k, b in enumerate(B):
             x = (b - B0) * side
-            c = float(_ic_shape(np.array(x)))
+            c = float(_ic_shape(np.array(x))) * (times(side, k) if times else 1.0)
             v = np.where(g > c, np.interp(c, [40, 120, 320], jumps) + R * (g - c), 0.0) + np.where(g > 390, 900, 0) + np.where(g > 415, 700, 0)
             if foot and x < -1.8:
                 i1 = max(60, 300 - 110 * (-x - 1.8))
@@ -10307,9 +10308,24 @@ def _junction_pair(kind, off, rng, top=8e-4, n=201, nb=61, sig=2e-6, v0=8e-6, jd
     return g, out[0], out[1], P_ - off, N_ + off
 
 
+def _only_above(side, B, I, V):
+    """把那一張改成「跳上去之後的電壓只看比 Ic 大多少」的樣品（電流零點看不出來的那一種）。"""
+    out = np.array(V, float)
+    for r, (i, v) in enumerate(zip(np.abs(I), out)):
+        up = np.flatnonzero((np.abs(v) > 6e-5) & (i > 0))
+        if len(up):
+            ic = i[up].min()
+            out[r] = np.where(i >= ic, side * (2e-4 + 1.4 * (i - ic)) + 0.05 * (v - np.sign(v) * np.abs(v)), v)
+    return B, I, out
+
+
+_IC_MOVES = (("晃 5 %", (1, 2), lambda s, k: 1 + 0.05 * np.sin(k / 9.0 + (11 if s > 0 else 12))), ("都飄 6 %", (3,), lambda s, k: 1 + 0.06 * k / 60),
+             ("晃 8 %", (5,), lambda s, k: 1 + 0.08 * np.sin(k / 9.0 + (11 if s > 0 else 12))), ("一塊一塊跳 6 %", (1,), lambda s, k: 1 + 0.06 * ((k // 5 * 7 + (s > 0)) % 3 - 1)))    # 量的時候 Ic 慢慢變；挑第一版會誤報成 +6 ~ +19 μA 的那幾個
+
+
 def check_izero_v2206():
     """v2.206.0（第 2 項）：電流零點偏掉（樣品真的電流比設定的多 δ）→ I⁺ + I⁻ 每個磁場都多 2δ，看起來像零磁場也有二極體效應。
-    從正常態那一段估 δ：編的四種接面，± 蓋得住真值、真的是 0 的不能說有；扣掉之後答案要對；1D 兩頁一起。"""
+    從正常態那一段估 δ：編的四種接面，± 蓋得住真值、真的是 0 的不能說有（量的時候 Ic 慢慢變 5～8 % 也一樣）；扣掉之後答案要對；1D 兩頁一起。"""
     from .core import izero as IZ, measurement as M, ridge as RD
     rng, z, lie = np.random.default_rng(5), [], 0
     for kind in ("RSJ", "一下跳", "過剩電流", "發熱"):
@@ -10331,9 +10347,17 @@ def check_izero_v2206():
         r = _run_page(page, moved(0.0), tr_i0="15uA")                       # 填的值換了別的 run 還在：對不上的標 ⚠；自己看不出來的也要寫在最上面
         assert "和填的對不上" in r.text.split("\n")[0] and key in r.doubt, (page, r.doubt, r.text[:200])
         r = _run_page(page, _pair_maps(lambda s, B, I, V: (B[:, :86], I[:, :86], V[:, :86])), tr_i0="15uA")
+        assert "和填的對不上" in r.text.split("\n")[0], (page, r.text[:200])      # 只掃到 1.2 倍 Ic：Ic 小的那些磁場回得到正常態，還是看得出來
+        r = _run_page(page, _pair_maps(_only_above), tr_i0="15uA")             # 電壓只看「比 Ic 大多少」：怎麼移都一樣合，看不出來 → 老實說
         assert "自己看不出對不對" in r.text.split("\n")[0], (page, r.text[:200])
-        r = _run_page(page, moved(0.0))
-        assert "⚠ 電流零點" not in r.text and not any("扣掉電流零點" in t for t, _f in r.actions) and "電流零點" in r.text, (page, r.text[:300])
+        r = _run_page(page, _pair_maps(_only_above))
+        assert "⚠ 電流零點" not in r.text and not any("扣掉電流零點" in t for t, _f in r.actions), (page, r.text[:300])
+    for how, seeds, times in _IC_MOVES:                                       # 量的時候 Ic 慢慢變：不能說成零點偏；真的偏的照樣看得出來
+        for seed in seeds:
+            for off in (0.0, 1.5e-5):
+                r = _run_page("描出隨磁場變的 Ic", _pair_maps(lambda s, B, I, V: (B, I - off, V), times=times, seed=seed))      # noqa: B023
+                t = [x for x in r.text.split("\n") if x.startswith("⚠ 電流零點大約偏")]
+                assert bool(t) == bool(off) and (not t or abs(_num(t[0]) - 15) < 1.5), (how, seed, off, r.text[:400])
     # 1D：一次一條（正負對折）、重複量很多次
     iv = lambda run, side, off, ic=4e-5: (lambda x, i: _Run(run, 1.6, x, np.where(np.abs(i) > ic, np.sign(i) * 80 * np.sqrt(np.maximum(i ** 2 - ic ** 2, 0)), 0) + rng.normal(0, 1e-6, x.size), name="By_0mT, I+_1, V+_2, V-_3, I-_4"))(*(lambda x: (x, x + off))(np.linspace(0, 1e-4, 201) * side))      # noqa: E731
     for page, its in (("正負對折比較", lambda off: [iv(1, 1, off), iv(2, -1, off)]), ("重複量", lambda off: [iv(10 + k, 1 if k % 2 == 0 else -1, off, 4e-5 + rng.normal(0, 1e-6)) for k in range(16)])):

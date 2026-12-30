@@ -64,16 +64,11 @@ def one(a, b):
     g, gb, Ia, Ib = a["g"] - a.get("i0", 0.0), b["g"] - b.get("i0", 0.0), main_line(a), main_line(b)
 
     def make():
-        cell = float(np.median(np.abs(np.diff(a["B"])))) if len(a["B"]) > 1 else 0.0
-        k = np.abs(a["B"][:, None] + a.get("zero", 0.0) - b["B"][None, :] - b.get("zero", 0.0)).argmin(axis=1)
-        ok = np.flatnonzero(np.abs(a["B"] + a.get("zero", 0.0) - b["B"][k] - b.get("zero", 0.0)) <= 0.6 * cell)
-        if len(ok) < 6:
-            return (None,)
-        Vb = b["V"][k[ok]]
+        Vb = b["V"]
         if len(gb) != len(g) or np.max(np.abs(gb - g)) > 1e-3 * (g[1] - g[0]):
             Vb = np.array([np.interp(g, gb, y, left=np.nan, right=np.nan) for y in Vb])
-        avoid = [(x - q.get("i0", 0.0), y - q.get("i0", 0.0)) for q in (a, b) for x, y in q["bands"]]
-        return (IZ.estimate(g, a["V"][ok], Vb, Ia[ok], Ib[k[ok]], avoid, 0.5 * (a["Rs"] + b["Rs"])),)
+        avoid = [(x - q.get("i0", 0.0), y - q.get("i0", 0.0), s) for q, s in ((a, 1), (b, -1)) for x, y in q["bands"]]
+        return (IZ.estimate(g, a["V"], Vb, Ia, Ib, avoid, 0.5 * (a["Rs"] + b["Rs"]), *(q["B"] + q.get("zero", 0.0) for q in (a, b))),)
     from .ic_trace import _FOUND
     return _cached(("i0", _fingerprint(g, a["B"], a["V"]), _fingerprint(gb, b["B"], b["V"]), _fingerprint(np.nan_to_num(Ia), np.nan_to_num(Ib))), make, _FOUND, 300)[0]
 
@@ -98,7 +93,7 @@ def _pm(x, e, fs, unit, sign=True):
     return (("+" if sign and not a.startswith("-") else "") + f"{a} ± {b} {unit}").replace("-", "−")
 
 
-BLIND = "照參數「電流零點」填的扣，這幾張自己看不出對不對（要掃到兩邊都回到正常態）：換了別的樣品、別天量的要改掉"
+BLIND = "照參數「電流零點」填的扣，這幾張自己看不出對不對（要兩邊都掃到回到正常態，而且 Ic 要隨磁場變）：換了別的樣品、別天量的要改掉"
 
 
 def words(z, p, fs, unit, worst, even=None):
@@ -112,7 +107,7 @@ def words(z, p, fs, unit, worst, even=None):
                     f"扣掉的電流零點 {num(now)} 和從正常態那一段看的（{num(z['off'])}）對不上" if far else "")
     if z is None:
         if even is not None and abs(even) >= 2 * LEAST * worst:              # 正負差裡有一塊不變號的，又看不出零點：老實說分不出來
-            return [f"不變號的部分平均 {num(even)}：電流零點偏 {num(-even / 2)} 也會這樣，這幾張看不出來（要掃到兩邊都回到正常態，大約 Ic 的 1.5 倍）"], ""
+            return [f"不變號的部分平均 {num(even)}：電流零點偏 {num(-even / 2)} 也會這樣，這幾張看不出來（要兩邊都掃到回到正常態，大約 Ic 的 1.5 倍，而且 Ic 要隨磁場變）"], ""
         return [], ""
     if not z["same"]:
         lo, hi = min(w[1] for w in z["each"]), max(w[1] for w in z["each"])
@@ -143,7 +138,7 @@ def of_maps(ip, in_, p):
 def told(p, fs, unit):
     """1D 扣掉了：一行字（放最上面：這個設定換了別的 run 還在）；沒有扣 → []。"""
     now = value(p, fs)
-    return [f"⚠ 已扣掉電流零點 {now / fs:+.3g} {unit}（I⁺ 加、|I⁻| 減這麼多；I⁺ + I⁻ 變了 {2 * now / fs:+.3g} {unit}）；".replace("-", "−") + BLIND.replace("這幾張自己看不出對不對（要掃到兩邊都回到正常態）", "固定磁場的 IV 自己看不出對不對") + "。不要扣：把參數清空"] if now else []
+    return [f"⚠ 已扣掉電流零點 {now / fs:+.3g} {unit}（I⁺ 加、|I⁻| 減這麼多；I⁺ + I⁻ 變了 {2 * now / fs:+.3g} {unit}）；".replace("-", "−") + BLIND.replace("這幾張自己看不出對不對（要兩邊都掃到回到正常態，而且 Ic 要隨磁場變）", "固定磁場的 IV 自己看不出對不對") + "。不要扣：把參數清空"] if now else []
 
 
 def caveat(d, fs, unit):
