@@ -18,9 +18,9 @@ from functools import lru_cache
 import numpy as np
 
 from ..core import measurement as M
-from ..core.registry import P, Result, analysis
+from ..core.registry import P, Result, analysis, sharp
 from ..analysis1d._common import crossed, legend_under
-from ._common import pre_order, CMAPS, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, log_after, \
+from ._common import _cached, _fingerprint, pre_order, cmap_param, RANGES, add_map, color_limits, current_unit, derivative_view, fmt_current, load_view, log_after, \
     to_float, B0_SECTION
 
 GROUP = "算物理量（週期、電流分布）"
@@ -711,11 +711,12 @@ def osc_period(x, y, lo=None, hi=None, ic=None):
     xu = np.linspace(xs[0], xs[-1], n)
     yu = np.interp(xu, xs, ys)
     if ic is None:
-        r = _osc_peak(xu, yu, L, L / 5.0, 0.0)                        # 先減掉寬度 L/5 的平滑（包絡沒扣乾淨的慢起伏）
+        r = _osc_peak(xu, yu, L, L / 5.0, 0.0, xs.size)               # 先減掉寬度 L/5 的平滑（包絡沒扣乾淨的慢起伏）
         return None if r is None else dict(r, sure=True)
     yu = np.abs(yu)
     top = float(np.max(yu))
-    if not top > 0:
+    from ..core import fraun
+    if not top > 0 or not fraun.seen(xs, np.abs(ys)):                # v2.205.0：只有一個中央峰、沒有側峰 → 沒有週期（以前三角形、尖峰形的也給 3.7 mT）
         return None
     noise = 1.4826 * float(np.median(np.abs(np.diff(ys, 2)))) / np.sqrt(6.0)      # 相鄰三點的二次差 → 雜訊的 σ
     g = np.log(yu + max(0.03 * top, 2.0 * noise))                    # 谷底碰到 0（或雜訊）時 log 不要衝到負無限大
@@ -723,7 +724,7 @@ def osc_period(x, y, lo=None, hi=None, ic=None):
     for pw in (0.7, 0.5, 0.9):
         w, last, r = L / 5.0, None, None
         for _ in range(6):
-            r = _osc_peak(xu, g, L, w, pw)
+            r = _osc_peak(xu, g, L, w, pw, xs.size)
             if r is None or (last is not None and abs(r["dB"] / last - 1) < 0.02):
                 break
             last, w = r["dB"], min(w, 2.0 * r["dB"])
@@ -734,14 +735,25 @@ def osc_period(x, y, lo=None, hi=None, ic=None):
     return dict(got[0], sure=sure)
 
 
-def _osc_peak(xu, yu, L, w, pw):
+def _osc_error(f, spec, f0, L, n0):
+    """週期的誤差（相對的，v2.205.0）。以前寫「頻率解析度的一半」= 0.5 ÷ 週期數：10 個週期寫 5 %，其實差不到 0.5 %。
+    編的圖案（小振盪、|sinc|、SQUID，2.5～30 個週期，1 萬多張）量的：圖案的形狀造成的 0.55 ÷ 週期數²；雜訊造成的 2.5 ×（雜訊 ÷ 振幅）÷ 週期數 ÷ √點數。"""
+    N, ny = L * f0, 0.5 * n0 / L                                             # 週期數、量到的點看得到的最高頻率
+    high = (f > 0.5 * ny) & (f <= ny)
+    floor = float(np.median(spec[high])) if high.sum() > 8 else 0.0
+    peak = float(spec[int(np.argmin(np.abs(f - f0)))])
+    rough = floor / np.sqrt(np.log(2) * 0.375 * n0) / (2 * peak / (0.5 * n0)) if peak > 0 else 1.0      # 雜訊 ÷ 振幅（Hann 窗：Σw = n/2、Σw² = 3n/8）
+    return float(np.hypot(0.55 / N ** 2, 2.5 * rough / (N * np.sqrt(n0))))
+
+
+def _osc_peak(xu, yu, L, w, pw, n0=None):
     """均勻取樣的訊號：減掉寬度 w 的平滑、Hann 窗、補零 16 倍的 FFT，× f^pw 之後最高的峰（至少 2 個週期），拋物線找峰頂。"""
     n = xu.size
     a = yu - envelope(xu, yu, w)
     a = (a - np.nanmean(a)) * np.hanning(n)
     m = 16 * n
     spec = np.abs(np.fft.rfft(a, m))
-    f = np.fft.rfftfreq(m, d=(xu[1] - xu[0]))
+    f, plain = np.fft.rfftfreq(m, d=(xu[1] - xu[0])), spec
     if pw:
         spec = np.maximum(spec - 1.5 * np.median(spec[f > 0.5 * f[-1]]), 0.0) * f ** pw
     sel = f >= 2.0 / L
@@ -756,8 +768,26 @@ def _osc_peak(xu, yu, L, w, pw):
     f0 = float(f[k] + dk * (f[1] - f[0]))
     if f0 <= 0:
         return None
+    if pw and 0 < k < f.size - 1 and min(spec[k - 1:k + 2]) > 0:              # 乘上 f^pw 會把峰頂往高頻推（ΔB 偏小，大約 0.55 ÷ 週期數² ）：照峰的寬度推回去（v2.205.0）
+        a0, a1, a2 = np.log(spec[k - 1:k + 2])
+        bend = (a0 - 2 * a1 + a2) / (f[1] - f[0]) ** 2 + pw / f0 ** 2
+        if bend < 0:
+            f0 = max(f0 + pw / (f0 * bend), 0.8 * f0)
     dB = 1.0 / f0
-    return dict(dB=dB, d_dB=dB ** 2 * (0.5 / L), f=f0, spec_f=f, spec_a=spec)            # ± = 頻率解析度的一半
+    n0 = n if n0 is None else min(int(n0), n)
+    return dict(dB=dB, d_dB=dB * _osc_error(f, plain * (n0 / n), f0, L, n0), f=f0, spec_f=f, spec_a=spec)
+
+
+def no_period(x, ic, lo=None, hi=None, unit=""):
+    """osc_period 沒有給週期的原因：看不到干涉時一句說明；其他（範圍裡不到 2 個週期、點太少）→ 空白。"""
+    from ..core import fraun
+    from ._common import fraunhofer_fit
+    x, ic = np.asarray(x, float), np.abs(np.asarray(ic, float))
+    use = np.isfinite(x) & np.isfinite(ic) & (x >= (-np.inf if lo is None else lo)) & (x <= (np.inf if hi is None else hi))
+    if use.sum() < 12 or fraun.seen(x[use], ic[use]):
+        return ""
+    f = fraunhofer_fit(x[use], ic[use])
+    return fraun.lone(x[use], ic[use], f["dB"] if f else None, unit)
 
 
 MANY = 6                                         # 範圍裡有這麼多個週期，FFT 就可以信（隨機試：六個以上 95～100 % 對，兩三個的大多是錯的）
@@ -881,6 +911,29 @@ def env_width(p, x):
     return w
 
 
+_EDGES = {}                      # 描過的邊界（每張很小）：背景先算好，畫的時候直接拿（v2.205.0；以前每畫一次重描一次，大張的圖 0.1～0.4 秒）
+
+
+def _edges_of(m, p):
+    """描一張圖的邊界，算過的留著。給自己一份淺的複製：手動移過、排除的只改自己的（apply_exclude 不動原本的陣列）。"""
+    how = (p.get("edge_method", METHODS[0]), float(p.get("edge_thr") or 0.05) * 1e-3, float(p.get("edge_min_step") or 0.0), int(p.get("edge_track") or 0),
+           int(p.get("edge_despike") or 0), int(p.get("edge_smooth") or 0), 1 if pre_order(m) == 1 else 0)
+    I, V = m.fast.values, m.z.values
+    return dict(_cached(("edges", _fingerprint(I, V)) + how, lambda: trace_edges(I, V, *how), _EDGES, 40))
+
+
+def _warm(items, p, progress):
+    """描邊、「有沒有兩種 Ic」先在背景算好，畫面不會停住。"""
+    from ._small import note
+    for k, it in enumerate(items):
+        progress(k, len(items), f"描邊 run {it.run_id}")
+        try:
+            extract(it, p)
+            note(sharp(it).map2d(), {}, it.run_id, shown=2)
+        except ValueError:                                                   # 不是這種資料：畫的時候會說原因
+            continue
+
+
 def extract(it, p, shift=None):
     """一筆 → dict(v=View, S=磁場（顯示單位）, p, n（SI；n 是負的）, fp, fn, note, env_w, own=這一筆另外設的)。
     shift：以自己的 B₀ 為原點（None = 照 p["center"]）。描邊設定：共用的 + 「每一筆另外設」裡這一筆的。"""
@@ -890,9 +943,7 @@ def extract(it, p, shift=None):
     m = v.m
     if m.mode != "current_bias":
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，描不出切換電流的邊界")
-    tr = trace_edges(m.fast.values, m.z.values, p.get("edge_method", METHODS[0]),
-                     float(p.get("edge_thr") or 0.05) * 1e-3, float(p.get("edge_min_step") or 0.0),
-                     int(p.get("edge_track") or 0), int(p.get("edge_despike") or 0), int(p.get("edge_smooth") or 0), order=1 if pre_order(m) == 1 else 0)
+    tr = _edges_of(m, p)
     S = np.asarray(v.s_axis, float)
     apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""), p.get("edge_fix", ""))
     return dict(v=v, S=S, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], wp=tr["wp"], wn=tr["wn"],
@@ -916,7 +967,7 @@ def flags_text(fl):
     return "，".join(parts)
 
 
-@analysis("2D", NAME, group=GROUP, icon="⌇", order=140, multi=False, needs_sc="Ic", modes=("current_bias",), conditions=("field",),
+@analysis("2D", NAME, group=GROUP, icon="⌇", order=140, multi=False, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm,
           params=[
     P("side", "擷取哪一邊", SIDES[0], SIDES, tip="I>0 實線（橘）、I<0 實線（灰）；虛線是平滑的包絡"),
     *edge_params(),
@@ -928,7 +979,7 @@ def flags_text(fl):
     P("range", "色階範圍", RANGES[0], RANGES, section="色階"),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section="色階"),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」", section="色階"),
-    P("cmap", "色盤", "hot", CMAPS, section="色階"),
+    cmap_param("hot", section="色階"),
 ], help="一筆 IV vs 磁場的 2D 資料：描出 I>0、I<0 的 Ic 邊界（干涉圖案，實線）和平滑的包絡（虛線），"
         "右邊畫擷取出來的 Ic(B) 或振盪；⇩ CSV 存出來。好幾個 Vg 一起比用「多筆 Ic(B) 疊圖」（同樣的描邊設定）。")
 def ic_edges(fig, items, p):
@@ -992,6 +1043,8 @@ def ic_edges(fig, items, p):
             cards.append((f"|Ic{'+' if key == 'p' else '−'}| 最大", fmt_current(float(np.nanmax(np.abs(y))))))
     if grid_text(ex):
         lines.append(grid_text(ex))
+    from ._small import note as two_kinds
+    lines += two_kinds(sharp(items[0]).map2d(), p, rid, shown=2)                 # v2.205.0：描邊描的是最亮的那條，先跳的小台階在另一頁
     ax.set_title(f"run {rid}：Ic 邊界（描錯的點：上下拖 = 移動、點一下 = 排除）", fontsize=10)
     ax.set_xlabel(v.s_label)
     ax.set_ylabel(v.f_label)
@@ -1083,6 +1136,10 @@ def ic_edges(fig, items, p):
         head.append(f"run {rid} 用自己的描邊設定（「每一筆另外設」）：" + format_per_run({rid: ex["own"]}).split(": ", 1)[-1])
     for key, (y, env) in curves.items():
         q = periods.get(key)
+        none = no_period(x, y, f_lo, f_hi, unit_s) if q is None and M.is_field(v.m.slow.name, v.m.slow.unit) and ic_for_period(y, p) is not None else ""
+        if none:
+            head.append(f"{'I>0' if key == 'p' else 'I<0'}：{none}")
+            cards.append((f"ΔB（{'I>0' if key == 'p' else 'I<0'}）", "沒有看到干涉"))
         if q is not None:
             dB, said, why = check_period(x, y, q, unit_s, f_lo, f_hi) if ic_for_period(y, p) is not None else (q["dB"], "", "")
             A = PHI0 / (dB * v.s_scale) * 1e12 if dB > 0 else np.nan

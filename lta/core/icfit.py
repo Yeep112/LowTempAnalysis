@@ -444,24 +444,30 @@ class IcFitter:
 
     SPREAD = 9.0                # 「也說得過去」的模型：χ²/ν 在最好的那個的幾倍以內
 
+    def close(self, name):
+        """Tc 是擬合出來的模型裡，和最好的差不多一樣說得過去的（χ²/ν 在最好的 SPREAD 倍以內；高過實際歸零溫度的不算，v2.204.0）。"""
+        c = self.curves[name]
+        n, yy = len(c["T_fit"]), float(np.sum((c["y_fit"] - np.mean(c["y_fit"])) ** 2))
+        size = lambda r: (r["RMSE"] ** 2 * n + 1e-4 * yy) / max(n - sum(k not in r["fixed"] for k in r["params"]), 1)      # noqa: E731
+        near = [r for r in self.results.values() if r["curve"] == name and "Tc" in r["params"] and "Tc" not in r["fixed"]
+                and n >= sum(k not in r["fixed"] for k in r["params"]) and not r["label"].startswith("Shared")]
+        near = [r for r in near if not np.isfinite(c["Tc_hi"]) or r["params"]["Tc"] <= 1.01 * c["Tc_hi"]] or near
+        best = min((size(r) for r in near), default=0.0)
+        return [r for r in near if size(r) <= self.SPREAD * best]
+
     def tc_error(self, name, res):
         """這個 Tc 的 ± 該寫多少（v2.180.0）→ dict(err, fit, model, n_models, lo, hi) K；算不出來 → None。
 
         曲線擬合自己給的 ± 假設「模型就是對的」，寫得太小：820 條已知答案的 Ic(T)，真的 Tc 只有 47% 在 ±1 倍、66% 在 ±2 倍以內。
         這裡再加上：① 換一個也說得過去的模型，Tc 差多少；② Tc 貼在「第一個 Ic = 0 的溫度」上時，放開之後跑到哪裡；
-        ③ 只有三、四個溫度時，夾住的那一段寬度的 0.2 倍。加完是 72%、89%（同一批曲線）。只有 ② 要多擬合一次（約 5 ms）。"""
+        ③ 只有三、四個溫度時，夾住的那一段寬度的 0.2 倍。加完是 72%、89%（同一批曲線）；v2.205.0 起結果卡改挑 Tc 最準的模型，420 條是 80%、95%。只有 ② 要多擬合一次（約 5 ms）。"""
         key = (name, res["label"])
         box = self.__dict__.setdefault("_tc_err", {})
         if key in box:
             return box[key]
         c, tc = self.curves[name], float(res["params"]["Tc"])
-        n, yy = len(c["T_fit"]), float(np.sum((c["y_fit"] - np.mean(c["y_fit"])) ** 2))
-        size = lambda r: (r["RMSE"] ** 2 * n + 1e-4 * yy) / max(n - sum(k not in r["fixed"] for k in r["params"]), 1)      # noqa: E731
-        near = [r for r in self.results.values() if r["curve"] == name and "Tc" in r["params"] and "Tc" not in r["fixed"]
-                and n >= sum(k not in r["fixed"] for k in r["params"]) and not r["label"].startswith("Shared")]
-        near = [r for r in near if not np.isfinite(c["Tc_hi"]) or r["params"]["Tc"] <= 1.01 * c["Tc_hi"]] or near       # v2.204.0：高過實際歸零溫度的不算「說得過去」
-        best = min((size(r) for r in near), default=0.0)
-        seen = [float(r["params"]["Tc"]) for r in near if size(r) <= self.SPREAD * best] or [tc]
+        n = len(c["T_fit"])
+        seen = [float(r["params"]["Tc"]) for r in self.close(name)] or [tc]
         fit, off = res["errors"].get("Tc", np.nan), 0.0
         fit = float(fit) if np.isfinite(fit) else 0.0
         if "Tc" in res["at_bound"] and res.get("free"):

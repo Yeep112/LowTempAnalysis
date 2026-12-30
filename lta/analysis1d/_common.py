@@ -764,7 +764,7 @@ def _spec(ax):
 
 
 def tidy_legends(fig, renderer, skip=(), drawn=False, low=()):
-    """圖例擋到東西就換到空的角落（v2.146.0），沒有空的就移到圖下面（v2.144.0；每次重新排版前）：放在圖裡面的，蓋住 5 % 以上的資料點、或佔座標軸 20 % 以上（色圖 10 %）；
+    """圖例擋到東西就換到空的角落（v2.146.0），沒有空的就移到圖下面（v2.144.0；每次重新排版前）：放在圖裡面的，蓋住資料點（多於 0.75 %）、或佔座標軸 20 % 以上（色圖 10 %）；
     放在圖右邊的，比整張圖的 42 % 還寬（圖會被擠掉、字被切掉）。其他的不動；skip = 使用者自己拖過位置的座標軸。
     drawn=True：已經排好、畫過了，用座標軸真正的大小再看一次（第一次畫之前只能用估的）。low = 上一張同樣的圖最後放在圖下面的座標軸：直接放下面，
     不要先畫在裡面、半秒後又跳下去（v2.168.0）。回傳移了幾個。"""
@@ -800,11 +800,21 @@ def tidy_legends(fig, renderer, skip=(), drawn=False, low=()):
                     lg._set_loc(code)
                     n += 1
                     continue
-            bad = big or cov > 0.05
+            bad = big or cov > 0.0075                                             # v2.205.0：以前 5 % 以內的留在原地（25 條的圖蓋住 189 點）
         if bad:
             share = min(cell.width / 0.8, 1.0)
             n += _legend_down(ax, lg, share)
     return n
+
+
+def settle_legends(fig):
+    """不在視窗裡的圖（匯出的程式碼、`lta.api.plot`，v2.205.0）：圖例擋到資料就移開，和視窗裡一樣。畫一次才知道座標軸真正多大。"""
+    get = getattr(getattr(fig, "canvas", None), "get_renderer", None)
+    if get is None or all(ax.get_legend() is None for ax in fig.axes):
+        return 0
+    n = tidy_legends(fig, get())
+    fig.canvas.draw()
+    return n + tidy_legends(fig, get(), drawn=True)
 
 
 def tidy_ylabels(fig, renderer):

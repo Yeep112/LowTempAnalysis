@@ -38,18 +38,39 @@ def sets(app):
     if not infos:
         return []
     picked = {i.run_id for i in infos}
-    out = []
-    for temp, ids in T2.find_sets(_whole(infos), app.all_runs, "T"):
+    out = [(sum(i.T_K for i in g) / 2, tuple(sorted(i.run_id for i in g)), "on") for g in crossed(app, infos)]
+    mixed = {r for _t, ids, _s in out for r in ids}
+    whole, infos = _whole(infos), [i for i in infos if i.run_id not in mixed]
+    for temp, ids in T2.find_sets(whole, app.all_runs, "T"):
         mine = [i for i in infos if i.T_K is not None and near_T(i.T_K, temp)]
         sides = {T2._scan(i)[0] for i in mine}
         if mine and not set(ids) <= picked and (0 in sides or {1, -1} <= sides):
             ids = tuple(sorted(i.run_id for i in mine))
+        elif len(sides) == 1 and not set(ids) & picked:                    # v2.205.0：自己選的是同一個溫度、同一種電流的另一張（重掃的）→ 配它的另一邊；以前這個溫度看起來像沒有選
+            other = [r for r in ids if one_side(app, (r,)) == {1: "I⁻", -1: "I⁺"}[next(iter(sides))]]
+            if other:
+                ids = tuple(sorted({max(i.run_id for i in mine), *other}))
         n = len(set(ids) & picked)
         out.append((temp, ids, "on" if n == len(ids) else "half" if n else ""))
     for i in infos:
         if i.T_K is not None and not any(near_T(i.T_K, t) for t, _ids, _s in out):
             out.append((i.T_K, tuple(sorted(j.run_id for j in infos if j.T_K is not None and near_T(j.T_K, i.T_K))), "on"))
     return sorted(out, key=lambda q: q[0])
+
+
+def crossed(app, infos):
+    """JDE 頁把「溫度標示不同的也配成一對」打開：剩下的 I⁺、I⁻ 當成一對 → [(info, info)…]（v2.205.0）。"""
+    a = (getattr(app, "current", None) or {}).get(getattr(app, "category", ""))
+    if len(infos) < 2 or a is None or a.name != D.NAME or not hasattr(app, "_params") or not app._params(per_item=False).get("jde_cross"):
+        return []
+    return [g for g in T2.cross_infos(infos) if None not in (g[0].T_K, g[1].T_K)]
+
+
+def one_side(app, ids):
+    """這幾筆合起來只有一種電流 → "I⁺"／"I⁻"；兩種都有、不知道 → 空白。"""
+    want = set(ids)
+    got = {(T2._scan(r) or (0,))[0] for r in app.all_runs if r.run_id in want}
+    return {1: "I⁺", -1: "I⁻"}.get(next(iter(got))) or "" if len(got) == 1 else ""
 
 
 def lacking(app):
@@ -70,6 +91,12 @@ def toggle(app, temp, ids, state):
     else:
         now |= set(ids)
     _pick(app, now)
+
+
+def drop(app, ids):
+    """只拿掉這幾筆；最後一對拿不掉。"""
+    left = {i.run_id for i in app._selected_infos()} - set(ids)
+    _pick(app, left) if left else app.status("至少留一個溫度", "info")
 
 
 def pick_all(app):
@@ -164,11 +191,23 @@ def _fill(app, bar, got, views, cur, miss=()):
     if len(got) + len(miss) > 1:
         head(bar.rows[0], "溫度", "一個溫度 = 正、負電流兩張（軟體自己配：同一組接點、同一段磁場）。點一下疊上去，再點一下拿掉")
         for temp, ids, state in got:
-            runs = "/".join(map(str, ids))
+            runs, half_ = "/".join(map(str, ids)), one_side(app, ids)
+            both_T = sorted({i.T_K for i in app._selected_infos() if i.run_id in ids and i.T_K is not None})
+            if state == "on" and len(ids) == 2 and len(both_T) == 2 and not near_T(*both_T):      # 溫度標示不同、自己配成一對的
+                app._pair_chips[ids] = _chip(bar.rows[0], f"✓ {both_T[0]:.3g}／{both_T[1]:.3g} K　{runs}", True, f"run {runs}：標的溫度不一樣，是你按「溫度不同也配成一對」配的。\n點一下拿掉",
+                                             lambda i=ids: drop(app, i))
+                continue
+            if state == "on" and half_:                                      # v2.205.0：選了，但是只有一種電流：以前打勾，看起來像已經疊上去了
+                lab = app._pair_chips[ids] = _chip(bar.rows[0], f"{temp:.3g} K　{runs}（只有 {half_}）", False,
+                                                   f"{temp:.3g} K 選的 run {'、'.join(map(str, ids))} 只有 {half_}：只畫在 Ic 那張圖，要同一個溫度的 {'I⁻' if half_ == 'I⁺' else 'I⁺'} 才有 ΔI。\n點一下拿掉",
+                                                   lambda t=temp, i=ids: toggle(app, t, i, "on"), half=True)
+                continue
             app._pair_chips[ids] = _chip(bar.rows[0], f"{'✓' if state == 'on' else '＋'} {temp:.3g} K　{runs}", state == "on",
                                          f"{temp:.3g} K：run {'、'.join(map(str, ids))}\n" + ("點一下拿掉" if state == "on" else "只選了一張，點一下補上另一張" if state else "點一下疊上去"),
                                          lambda t=temp, i=ids, s=state: toggle(app, t, i, s), half=state == "half")
         for temp, run, side, busy in miss:                                   # 灰的：點了不會疊，只說缺哪一張
+            if busy is None and any(near_T(temp, t) for t, _i, _s in got):    # 上面已經有這個溫度（選了的那一張）
+                continue
             what = f"缺 {side}" if busy is None else f"{side} 還沒量完"
             say = f"{temp:.3g} K 只有 {'I⁻' if side == 'I⁺' else 'I⁺'}（run {run}），" + (f"缺 {side}：同一段磁場再量一張才能算 ΔI" if busy is None else f"{side}（run {busy}）的磁場範圍還不一樣：量完就會自己配起來")
             lab = _chip(bar.rows[0], f"{temp:.3g} K　{what}", False, say, lambda t=say: app.status(t, "info"))

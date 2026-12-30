@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import evidence as EV
 from ..core import fitreport as FR
 from ..core import physics as PH
-from ..core.measurement import si_scale
+from ..core.measurement import is_field, si_scale
 from ..core.registry import P, Result, analysis
-from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
+from ._common import curves_of, axis_scale, empty_page, fit_range, shade_range, SPAN_HINT
 
 NAME = "霍爾 R_xy：載子濃度 n、遷移率 μ、量子霍爾 ν"
 NU_LINES = ["不標", "石墨烯（±2, ±6, ±10, ±14）", "整數（1, 2, 3, 4, 6, 8）"]
@@ -134,6 +135,13 @@ def slope_err(B, R, lo=-np.inf, hi=np.inf):
         "一起選 R_xx 的那一筆並填 W/L 就算遷移率 μ。SdH 振盪：「FFT 頻譜」勾「橫軸換成 1/B」。")
 def hall(fig, items, p):
     curves = curves_of(items)
+    wrong = [(it, c) for it, c in zip(items, curves) if not is_field(c.x.name, c.x.unit)]      # v2.205.0：I–V 以前也算，1 kΩ 的電阻寫成 dV_xy/dB = 1000 V/T
+    skipped = [f"run {it.run_id}：橫軸是 {c.x.name or '（沒有名稱）'}（{c.x.unit or '沒有單位'}），不是磁場，沒有算" for it, c in wrong]
+    if len(wrong) == len(items):
+        empty_page(fig, "橫軸不是磁場，這一頁不適用", "霍爾要 R_xy 對磁場的資料；I–V 的電阻看「電阻 R（直線擬合）」")
+        return Result(text="\n".join(["橫軸不是磁場，這一頁不適用：霍爾要 R_xy 對磁場的資料"] + skipped))
+    if wrong:
+        items, curves = zip(*[(it, c) for it, c in zip(items, curves) if is_field(c.x.name, c.x.unit)])
     sx, xl = axis_scale([c.x for c in curves])
     lo, hi = fit_range(p, sx)
     rxx_ids = _runs(p.get("rxx_runs"))
@@ -142,7 +150,7 @@ def hall(fig, items, p):
     except (TypeError, ValueError):
         current = 0.0
     ax = fig.add_subplot(111)
-    lines, cards, rows, notes, fits, drawn = [], [], [], [], [], None
+    lines, cards, rows, notes, fits, drawn = [], [], [], skipped, [], None
     rho, drho = [], []
     for it, c in zip(items, curves):
         if it.run_id not in rxx_ids:
@@ -200,7 +208,7 @@ def hall(fig, items, p):
             if corr > 1:
                 fit_notes.append(f"相鄰的點殘差很像（漂移、平滑過，或範圍裡已經不是直線）：± 誤差已經放大 {corr:.1f} 倍")
             off = abs(even_slope(B, R, lo, hi)) * 0.01 / abs(RH) if RH else 0.0      # 磁場零點差 10 mT 的影響
-            if off > 0.01:
+            if off > 0.01 and abs(RH) > 3 * dRH:
                 notes.append(f"run {it.run_id}：混進來的 R_xx 隨磁場變很多，反對稱化要 B = 0 準才消得乾淨 —— 磁鐵零點每差 10 mT，n 會差約 {off * 100:.2g} %"
                              "（來回掃一起選可以抵掉大部分）")
         xx = np.array([Bp[m].min(), Bp[m].max()])
@@ -213,6 +221,17 @@ def hall(fig, items, p):
                           rmse=float(np.sqrt(np.mean(f["resid"] ** 2))), rmse_unit=unit, notes=fit_notes, run=it.run_id, label=it.label)
             fits.append(rep)
             lines.append(FR.line(rep, low_r2=abs(RH) > 3 * dRH))
+            continue
+        if not abs(RH) > 3 * dRH:                         # v2.205.0：斜率和 0 分不開 → 沒有霍爾訊號，n、載子種類都說不出來（以前寫「電洞、n = (7 ± 8)×10¹⁶」）
+            least = 1.0 / (PH.E * (abs(RH) + 2 * dRH)) * 1e-4 if np.isfinite(dRH) and abs(RH) + 2 * dRH > 0 else np.nan
+            rep = FR.make("霍爾直線擬合", [FR.par("R_H", RH, dRH, "Ω/T")], k=2, r2=f["r2"], n=n_pt,
+                          rmse=float(np.sqrt(np.mean(f["resid"] ** 2))), rmse_unit="Ω", notes=fit_notes, run=it.run_id, label=it.label)
+            fits.append(rep)
+            lines.append(FR.line(rep, low_r2=False) + "　斜率和 0 分不開：看不出載子濃度和種類"
+                         + (f"（真的是霍爾的話，n 至少 {least:.2g} cm⁻²）" if np.isfinite(least) else ""))
+            rows.append([it.run_id, it.T, RH, dRH, np.nan, np.nan, np.nan, np.nan])
+            if not cards:
+                cards += [("n、載子", EV.NONE), ("R_H", PH.fmt_pm(RH, dRH, "Ω/T"))]
             continue
         n = PH.hall_density(RH)
         dn = abs(n) * dRH / abs(RH) if RH else float("nan")

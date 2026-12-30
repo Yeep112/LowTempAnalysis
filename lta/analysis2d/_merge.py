@@ -68,9 +68,12 @@ def join(a, b):
     for name in ("v", "d", "raw_v", "raw_d", "mid", "err", "fill", "more_v", "more_d", "sure_v", "sure_d"):
         if name in a and name in b:
             out[name] = np.concatenate([np.asarray(q[name], float)[k] for q, k in src])[o]
+    for name in ("two", "swap", "other_v", "other_d"):                       # 兩種 Ic（v2.205.0）
+        if name in a and name in b:
+            out[name] = np.concatenate([np.asarray(q[name])[k] for q, k in src])[o]
     if "far" in a or "far" in b:                                             # 平均過的：點一下要刪哪一張的哪一點，接起來之後還是對的（v2.196.0）
-        each = lambda q, kind: q["far"][kind] if "far" in q else (np.full(len(q["B"]), q["run"]), np.asarray(q["row"]))      # noqa: E731
-        out["far"] = {kind: tuple(np.concatenate([np.asarray(each(q, kind)[j])[k] for q, k in src])[o] for j in (0, 1)) for kind in ("v", "d")}
+        each = lambda q, kind: q["far"][kind] if "far" in q else (np.full(len(q["B"]), q["run"]), np.asarray(q["row"]), np.asarray(q.get("swap", np.zeros(len(q["B"]), bool))))      # noqa: E731
+        out["far"] = {kind: tuple(np.concatenate([np.asarray(each(q, kind)[j])[k] for q, k in src])[o] for j in (0, 1, 2)) for kind in ("v", "d")}
     for name in ("off_v", "off_d", "moved_v", "moved_d"):
         flag = np.concatenate([np.isin(k, np.asarray(list(q[name]), int)) for q, k in src])[o]
         out[name] = [int(i) for i in np.flatnonzero(flag)]

@@ -620,7 +620,7 @@ def report(data):
 
 
 @analysis("1D", "轉折點追蹤 + I vs T（log dV/dI 台階）", group="超導 × 溫度", icon="◈", order=102,
-          modes=("current_bias",), needs_sc="轉折點", normal_zero=current, item_defaults=defaults, store=LIN.STORE, compute=_compute_hook,
+          modes=("current_bias",), needs_sc="轉折點", needs_T=True, normal_zero=current, item_defaults=defaults, store=LIN.STORE, compute=_compute_hook,
           prefetch=lambda items, p: warm(items, p),
           progressive=True,
           params=LIN.EDGE_PARAMS + PARAMS + LIN.ITEM_PARAMS[:3] + [FIX] + LIN.ITEM_PARAMS[3:],

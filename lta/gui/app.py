@@ -8406,7 +8406,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         for lst in _RG.ANALYSES.values():
             for a in lst:
                 for q in a.params:
-                    if q.key == prm.key and getattr(q, "shared", False):
+                    if q.key == prm.key and getattr(q, "shared", False) == prm.shared:      # 色盤分兩組：單向的、有正有負的（v2.205.0）
                         stores.setdefault(a.store_key, q)
         was = self._loading_params
         self._loading_params = True

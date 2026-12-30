@@ -43,7 +43,7 @@ def main():
         return 0
     was = json.loads(file.read_text(encoding="utf-8"))
     against, old = (was["against"], was["old"]) if was["against"] and (was["version"] == rel["version"] or "--skip-last" in sys.argv) else (was["version"], was["values"])
-    changed = N.compare(old, new)
+    changed = N.compare(old, new, strict=False)
     line = N.say(changed, len(set(old) & set(new)), against)
     print(line)
     for name, q, a, b, far in changed[:60]:

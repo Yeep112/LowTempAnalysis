@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import evidence as EV
 from ..core.registry import P, Result, analysis
 from ..core.measurement import si_scale
 from ..analysis1d.spectrum import spectrum, noise_sigma, _unit_of
@@ -63,7 +64,7 @@ def map_spectrum(fig, items, p):
     sx, _xu = si_scale(axis_obj.values, axis_obj.unit, name=axis_obj.name)
     xl = f"{axis_obj.sym} ({_xu})" if _xu else axis_obj.sym
     xu = _unit_of(xl) or axis_obj.unit
-    amps, f_ref = [], None
+    amps, f_ref, doubt = [], None, {}
     n_lines = Z.shape[1] if along_slow else Z.shape[0]
     for k in range(n_lines):
         x = (m.slow.values[:, k] if along_slow else m.fast.values[k, :])
@@ -85,9 +86,12 @@ def map_spectrum(fig, items, p):
     lo = min(8, max(A.size - 2, 0))                          # 補零 4 倍：前 8 格 = 不到 2 個週期（整段的趨勢），不能當週期
     k = lo + int(np.argmax(A[lo:])) if A.size > lo + 2 else None
     mode = str(getattr(it.info, "mode", "") or "")
-    q = None
+    q, none = None, ""
     if along_slow and axis_obj.unit == "T" and mode == "current_bias":
-        _s, q = field_period(m.slow.values, Z, volt=m.z.unit == "V")
+        s_, q = field_period(m.slow.values, Z, volt=m.z.unit == "V")
+        if q is None:                                        # v2.205.0：只有一個中央峰 → 沒有週期（以前給 5.1 mT、0.40 μm²）
+            from .ic_edges import no_period
+            none = no_period(np.nanmean(np.asarray(m.slow.values, float), axis=1) / sx, s_, unit=xu)
     cards = []
     text = f"沿{'慢' if along_slow else '快'}軸做 FFT、{len(amps)} 條平均"
     if q is not None:
@@ -100,13 +104,24 @@ def map_spectrum(fig, items, p):
         cards += [("週期 ΔB", f"{per:.4g} ± {dper:.2g} {xu}"), ("面積 Φ₀/ΔB", f"{area:.4g} μm²")]
         text = (f"週期 ΔB = {per:.4g} ± {dper:.2g} {xu}，有效面積 Φ₀/ΔB = {area:.4g} μm²" + unsure(q)
                 + f"\n（每個磁場的整條 I–V 平均成超導的強弱再找週期，不受中央 lobe 影響）\n藍線 = {text}，最高的地方常常是中央 lobe 的寬度，不是 ΔB")
+    elif none:
+        cards.append(("干涉", EV.NONE))
+        text += f"\n{none}"
     elif k is not None and f_ref[k] > 0:
-        ax.axvline(fs[k], color="C3", ls=":", lw=1)
         per = 1.0 / f_ref[k] / sx
-        cards.append(("週期", f"{per:.4g} {xu}"))
-        text += f"；最高的峰 {fs[k]:.4g} /{xu}，週期 {per:.4g} {xu}"
+        span = float(np.nanmax(axis_obj.values) - np.nanmin(axis_obj.values))
+        seen, why = EV.tone(A, k, lo, span * f_ref[k], lines=len(amps))
+        if seen == "no":
+            cards.append(("週期", EV.NONE))
+            text += f"；看不到週期（{why}）"
+        else:
+            ax.axvline(fs[k], color="C3", ls=":", lw=1)
+            cards.append(("週期", f"{per:.4g} {xu}"))
+            text += f"；最高的峰 {fs[k]:.4g} /{xu}，週期 {per:.4g} {xu}" + (f"　⚠ {why}" if why else "")
+            if why:
+                doubt["週期"] = why
     ax.set_xlabel(f"頻率 (1/{xu})" if xu else "頻率")
     ax.set_ylabel(f"平均振幅 ({ua})" if ua else "平均振幅")
     if p["ylog"]:
         ax.set_yscale("log")
-    return Result(text=text, cards=cards, hint="虛線 = 週期；Fraunhofer：週期 ΔB = Φ₀ / 有效面積")
+    return Result(text=text, cards=cards, doubt=doubt, hint="虛線 = 週期；Fraunhofer：週期 ΔB = Φ₀ / 有效面積")

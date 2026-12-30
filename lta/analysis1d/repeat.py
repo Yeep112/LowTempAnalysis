@@ -16,6 +16,7 @@ import numpy as np
 
 from ..analysis2d import ic_trace as T
 from ..analysis2d._common import _cached, _fingerprint, to_float
+from ..core import leftout as LO
 from ..core import measurement as M
 from ..core.fridgelog import ABOVE, above_of
 from ..core import repeat as R
@@ -386,6 +387,8 @@ def repeat(fig, items, p):
     if max(b["stat"]["n"] for b in bs) < 10:
         advice.append("I⁺、I⁻ 輪流各量 10 次以上：現在最多 " + str(max(b["stat"]["n"] for b in bs)) + " 對")
     actions = [("把找到的降溫填進去，自己改", _filler(starts))] if how == "log" and starts else [("設定冷凍機 log（自動分第幾次降溫）", lambda app: app.open_fridge())] if how == "none" else []
+    there = {r["run"] for b in bs for r in b["plus"] + b["minus"]}
+    lines = LO.said([(it.run_id, "條件（溫度、磁場、閘極）和別筆不一樣、正負配不到兩對，或找不到跳起來的地方") for it in items if it.run_id not in there]) + lines
     return Result(text="\n".join(lines), cards=cards, advice=advice, actions=actions,
                   export={"repeat": (["set", "run_plus", "run_minus", f"I+ ({u})", f"I- ({u})", f"I+ + I- ({u})"], rows),
                           "repeat_mean": (["set", "B in name (T)", "cooldown", "pairs", f"I+ ({u})", "err", f"I- ({u})", "err", f"I+ + I- ({u})", "err", "95% half width", "not zero"], mean)},

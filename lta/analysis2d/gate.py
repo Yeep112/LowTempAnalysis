@@ -10,9 +10,10 @@ import numpy as np
 
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
+from ..core import evidence as EV
 from ..core import fitreport as FR
 from ..core.physics import fmt_pm
-from ._common import (CMAPS, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, log_after, smooth_rows,
+from ._common import (cmap_param, RANGES, X0_PARAM_LABEL, add_map, color_limits, derivative_view, load_view, log_after, smooth_rows,
                       switching_current, diode_axis, current_step, gate_x_params, gate_arrays, convert_view, gate_cards,
                       subtract_background, bg_sub_param, bg_on, resolve_threshold, auto_threshold_text, ic_doubt)
 
@@ -123,7 +124,7 @@ def cnp_peak(Vg, R0):
 
 
 def neutrality_fit(Vg, R0, frac=0.5):
-    """中性點 → (V₀, ± 誤差)；峰在邊緣或資料不夠 → None。
+    """中性點 → (V₀, ± 誤差)；峰在邊緣、資料不夠、或只是雜訊（core/evidence.bump）→ None。
 
     v2.132.0：用整個峰（高過「最低 + 一半高度」的那一段）擬合，不再只看最大的那一點和左右鄰點——峰寬而有雜訊時，
     最大的那一點是雜訊挑的（合成資料：雜訊 2 %、寬的峰，V₀ 每次差 0.8 V；現在 0.2 V）。
@@ -135,6 +136,8 @@ def neutrality_fit(Vg, R0, frac=0.5):
     o = np.argsort(x, kind="stable")
     x, y = x[o], y[o]
     n = x.size
+    if not EV.bump(x, y)[0]:                              # v2.205.0：閘極沒有作用時，雜訊最高的那一點以前也當成中性點（+21.5 V）
+        return None
     old = charge_neutrality(x, y)                         # 點太少、R 有負值：照以前的拋物線內插（沒有誤差）
     if n < 9 or (y <= 0).any():
         return None if old is None else (old, np.nan)
@@ -232,7 +235,7 @@ def _ohm(x):
     P("rn_pct", "R_N 用 |I| 大於最大電流的幾 %", 80.0, active=lambda p: p.get("icrn"), needs="勾「右圖改畫 Ic·R_N」",
       tip="80 = 只用最外面 20% 的電流算斜率（正常態）；電流掃得不夠遠時調大"),
     P("left", "左圖", "dV/dI 色圖", ["dV/dI 色圖", "量測值色圖"]),
-    P("cmap", "色盤", "magma", CMAPS),
+    cmap_param("magma"),
     P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}", tip="例如電荷中性點；填 2.5 → X 軸變成 V − 2.5 V"),
     *gate_x_params(),
     bg_sub_param(active=lambda p: p.get("method") == METHODS[1], needs="找 Ic 的方法選「電壓門檻」"),
@@ -456,7 +459,7 @@ def resistance_multi(fig, items, p):
             ax.plot([S[j]], [Y[j] / sc], "*", ms=10, color=ln.get_color(), mec="k", gid="nohover")
         rows.append([it.run_id, ov if ov is not None else np.nan, cnp if cnp is not None else np.nan, rmax, dcnp])
         txt = (f"run {it.run_id}：{v0.m.slow.name} 掃描、中性點 V₀ = {_pm(cnp, dcnp)}" if cnp is not None
-               else f"run {it.run_id}：找不到中性點（R₀ 最大在邊緣）")
+               else f"run {it.run_id}：找不到中性點（{EV.bump(Vraw, R0)[1] or 'R₀ 最大在邊緣'}）")
         txt += (f"，峰值 R_CNP {_ohm(rmax)}" if np.isfinite(rmax) else "")
         txt += (f"；另一閘極 {other_name} = {ov:+g} V（{osrc}）" if ov is not None
                 else "；另一閘極電壓：名稱裡沒有（在下面逐筆設定表填）")
@@ -668,6 +671,8 @@ def resistance_vs_gate(fig, items, p):
     if cnp is not None:
         lines.append(f"電荷中性點（R₀ 的峰，整個峰擬合）：{plain(v0.m.slow.sym)} = {_pm(cnp, dcnp)}"
                      f" → 可以填到「工具 → ⚡ 閘極換算」的 V₀（{v0.m.slow.name}）")
+    elif np.isfinite(R0).sum() >= 5:
+        lines.append(f"電荷中性點：找不到（{EV.bump(v0.s_axis, R0)[1] or 'R₀ 最大的地方在掃描範圍的邊上'}）")
     if v.note:
         lines.append(v.note)
     rows = [[s, a, b] for s, a, b in zip(S[o], R0[o], RN[o])]

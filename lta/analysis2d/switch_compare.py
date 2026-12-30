@@ -39,7 +39,7 @@ def strays(m, got):
     row = I[0][np.isfinite(I[0])]
     if len(row) < 8 or len(I) < 12:
         return ""
-    step, ref = float(np.median(np.abs(np.diff(row)))), map_ic(m, {}, None)
+    step, ref = float(np.median(np.abs(np.diff(row)))), map_ic(m, dict(tr_use=""), None)
     for r, y in zip(ref, got):
         y = np.asarray(y, float)
         ok = np.isfinite(r) & np.isfinite(y)
@@ -50,6 +50,20 @@ def strays(m, got):
             k = int(np.argmax(np.where(off, np.abs(y - r), 0)))
             return (f"⚠ {off.sum() / ok.sum():.0%} 的磁場和「描出隨磁場變的那條」差很多（最多的一個：{fmt_current(y[k])}，描線是 {fmt_current(r[k])}）："
                     "小的 Ic 還沒到門檻、或抓到一直不動的橫線 → 「切換電流怎麼判斷」改用描線")
+    return _second(m, got)
+
+
+def _second(m, got):
+    """這張圖有兩種 Ic（先跳一小步、再整個跳上去），門檻、斜率找到的是第二個 → 說一聲；不然 ""（v2.205.0）。"""
+    from ._small import SHORT, has
+    from .ic_trace import item_parts
+    for q in item_parts(m, {}, 1.0, None):
+        y = np.asarray(got[0 if q["side"] > 0 else 1], float)[q["idx"]]
+        ok = q["two"] & np.isfinite(y) & np.isfinite(q["v"]) & np.isfinite(q["other_v"]) if has(q) else np.zeros(1, bool)
+        if ok.sum() >= 5 and np.mean(np.abs(y - q["other_v"])[ok] < np.abs(y - q["v"])[ok]) > 0.5:
+            a, b = float(np.median(q["v"][ok])), float(np.median(y[ok]))
+            return (f"有 {int(q['two'].sum())} 個磁場會先跳一小步（大約 {fmt_current(a)}）再整個跳上去（大約 {fmt_current(b)}），有兩種 Ic："
+                    f"這裡找到的是{SHORT[2]}。要{SHORT[1]}（最先跳的）→「切換電流怎麼判斷」改用描線")
     return ""
 
 
@@ -167,6 +181,8 @@ def two(a, b, unit, cs, cu):
     cards.append(("ΔB", f"{fa['dB']:.4g} / {fb['dB']:.4g} {unit}"))
     d, e, same = _gap(fa, fb, "Ic0")
     out.append(f"  Ic₀ {d / cs:+.3g} ± {e / cs:.2g} {cu}（{(fb['Ic0'] / fa['Ic0'] - 1) * 100:+.1f} %）" + ("：在擬合誤差內一樣" if same else ""))
+    if a["side"] != b["side"]:                                       # v2.205.0：一正一負的中心看上面「反過來疊」的那一個；各自擬合的會被二極體效應拉偏
+        return out, cards
     d, e, same = _gap(fa, fb, "B0")
     out.append(f"  B₀ {d:+.3g} ± {e:.2g} {unit}" + ("：在擬合誤差內一樣" if same else ""))
     cards.append(("B₀", f"{fa['B0']:.4g} / {fb['B0']:.4g} {unit}"))
@@ -219,6 +235,9 @@ def compare(fig, items, p):
             f = q["fit"] = fraunhofer_width(fraunhofer_fit(q["x"], q["y"], lo, hi), unit)
             if f is None:
                 row += ["擬合不起來", "", "", "", ""]
+            elif f["lone"]:                                   # v2.205.0：只有一個中央峰：不給 ΔB
+                row += ["沒有看到干涉", "", "", "", ""]
+                q["fit"] = None
             else:
                 any_fit = True
                 xx = np.linspace(np.nanmin(q["x"]) if lo is None else lo, np.nanmax(q["x"]) if hi is None else hi, 600)

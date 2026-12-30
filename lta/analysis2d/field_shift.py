@@ -39,7 +39,7 @@ def lines_of(it):
     m, out = it.map2d(), {}
     if not M.is_field(m.slow.name, m.slow.unit):
         return {}
-    for q in T.item_parts(m, dict(tr_by=T.BY[0]), 1.0, None):
+    for q in T.item_parts(m, dict(tr_by=T.BY[0], tr_use=""), 1.0, None):      # 比兩張移了多少：用主要那一條，每個磁場都有
         y = q["d"] if q["lock"] or np.isfinite(q["d"]).sum() > 1.2 * np.isfinite(q["v"]).sum() else q["v"]
         if np.isfinite(y).sum() >= max(8, 0.4 * len(y)):
             out[q["side"]] = (np.asarray(q["B"], float), np.asarray(y, float), float(np.median(np.diff(q["g"]))))

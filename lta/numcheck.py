@@ -15,6 +15,8 @@ import numpy as np
 PATH = os.path.join("tools", "numbers.json")
 SAME = 1e-3                 # 差這麼多以內算一樣
 HEAD = "數字："              # 更新說明那一行的開頭
+_TAG = re.compile(r"（[^（）]*(?:run \d|\d m?K)[^（）]*）")      # 「324 μA（1.6 K，run 60）」：括號裡是哪一筆，不是量到的數字。兩版裡只有一版寫這個的，拿掉再比（v2.205.0）
+BARE = "（不含標籤）"
 _NUM = re.compile(r"[−+-]?\d+(?:\.\d+)?(?:e[−+-]?\d+)?")
 
 
@@ -26,9 +28,12 @@ def numbers(res):
     """一個 Result → {"卡片名稱" 或 "表格/欄位": [數字…]}。表格的一欄只留 [幾個, 中位數, 最大的絕對值]。"""
     out = {}
     for name, text, *_ in res.cards or []:
-        v = [float(t.replace("−", "-")) for t in _NUM.findall(str(text))]
+        read = lambda t: [_short(float(x.replace("−", "-"))) for x in _NUM.findall(t)][:4]      # noqa: E731
+        v, bare = read(str(text)), read(_TAG.sub("", str(text)))
         if v:
-            out[str(name)] = [_short(x) for x in v[:4]]
+            out[str(name)] = v
+        if v and bare and bare != v:
+            out[str(name) + BARE] = bare
     for table, (head, rows) in list((res.export or {}).items())[:8]:
         for k, h in enumerate(head[:12]):
             v = np.array([r[k] for r in rows if k < len(r) and isinstance(r[k], (int, float, np.floating, np.integer)) and np.isfinite(r[k])], float)
@@ -78,14 +83,19 @@ def collect(db, runs):
     return out
 
 
-def compare(old, new, tol=SAME):
-    """→ [(情況, 量, 舊的, 新的, 差幾成)…]，兩邊都有的才比。多出來、不見的功能不算數字變了。"""
+def compare(old, new, tol=SAME, strict=True):
+    """→ [(情況, 量, 舊的, 新的, 差幾成)…]，兩邊都有的才比。多出來、不見的功能不算數字變了。
+    strict=False（寫更新說明用）：前面的數字一樣、只是後面多寫或少寫了一個（「0 %（−6 mT）」→「0 %」）的不算。"""
     out = []
     for name in sorted(set(old) & set(new)):
         for q in sorted(set(old[name]) & set(new[name])):
             a, b = old[name][q], new[name][q]
             if len(a) != len(b):
-                out.append((name, q, a, b, 1.0))
+                a, b = next(((x, y) for x in (a, old[name].get(q + BARE)) for y in (b, new[name].get(q + BARE)) if x and y and len(x) == len(y)), (a, b))
+            if len(a) != len(b):
+                n = min(len(a), len(b))
+                if strict or a[:n] != b[:n]:
+                    out.append((name, q, a, b, 1.0))
                 continue
             big = max([abs(x) for x in (*a, *b) if x is not None] + [1e-300])
             far = max((abs((x or 0.0) - (y or 0.0)) / (max(abs(x or 0.0), abs(y or 0.0), 0.02 * big)) for x, y in zip(a, b)), default=0.0)

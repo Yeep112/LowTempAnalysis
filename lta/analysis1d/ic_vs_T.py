@@ -447,7 +447,7 @@ def report(d, fitter, missing):
                 out.append("　" + _ci_line(res, fitter.curves[n], (d["k"], d["u"])))
             use = _best_Tc(fitter, n, rows)
             if use is not None and use is not res:
-                out.append(f"　結果卡的 Tc = {use['params']['Tc']:.4g} K 用的是 {use['label']}：Tc 是擬合出來的、點比參數多、不高過量到 Ic = 0 的溫度的模型裡 R² 最高的")
+                out.append(f"　結果卡的 Tc = {use['params']['Tc']:.4g} K 用的是 {use['label']}：不高過量到 Ic = 0 的溫度、又差不多一樣合的模型裡，Tc 的 ± 最小的那個")
             if use is not None:
                 out.append("　" + _tc_line(fitter, n, use))
     if d.get("excluded"):
@@ -567,7 +567,7 @@ def _compute_hook(items, p, progress):
 
 
 @analysis("1D", "Ic vs T 擬合（power law / AB / SNS）", group="超導 × 溫度", icon="↘", order=106,
-          modes=("current_bias",), needs_sc="Ic、Tc", normal_zero=ST.current, store=LIN.STORE, params=PARAMS, compute=_compute_hook, prefetch=_prefetch,
+          modes=("current_bias",), needs_sc="Ic、Tc", needs_T=True, normal_zero=ST.current, store=LIN.STORE, params=PARAMS, compute=_compute_hook, prefetch=_prefetch,
           help="轉折位置來自「轉折點追蹤」（同一組設定，含手動修改的紅點）。Ic = 正側 − 負側；只掃了一邊電流的就用那一邊。")
 def ic_vs_T(fig, items, p):
     if p.get("_data"):
@@ -611,13 +611,20 @@ def _free(res):
 
 
 def _best_Tc(fitter, n, rows=None):
-    """結果卡的 Tc 用哪個模型（v2.179.0）：Tc 是擬合出來的（固定用 bulk Tc、共用 Tc 的不算，那是填的）、點比參數多的裡面 R² 最高的；點不夠多 → Tc 有放開的裡面 R² 最高的。
+    """結果卡的 Tc 用哪個模型（v2.205.0）：差不多一樣合的模型裡，Tc 自己的 ± 最小的那個（沒有貼著邊界的優先）。
+    210 條已知答案的 Ic(T)：最高溫只量到 0.4～0.7 Tc 的時候，R² 最高的常常是參數最多的那個，Tc 差超過三成的有 66 %，這樣挑剩 16 %；
+    快量到 Tc 的時候差的中位數 3.5 % → 0.7 %。沒有這樣的模型才照以前的：
+    以前（v2.179.0）：Tc 是擬合出來的（固定用 bulk Tc、共用 Tc 的不算，那是填的）、點比參數多的裡面 R² 最高的；點不夠多 → Tc 有放開的裡面 R² 最高的。
     （以前只看 R²：點少的時候參數多的一定贏，或是 bulk Tc 那個模型贏，結果卡就寫 Tc = 7.2 K。）"""
     fits = [res for r in (rows if rows is not None else fitter.summary()) if r["curve"] == n
             for res in [fitter.find(n, r["model"])] if res is not None and "Tc" in res["params"] and "Tc" not in res["fixed"]]
     top = fitter.curves[n]["Tc_hi"]                          # v2.204.0：量到 Ic = 0 的溫度。Tc 比它還高的模型和資料矛盾，R² 再高也不用；Tc 沒有貼著邊界的優先
     fits = [r for r in fits if not np.isfinite(top) or r["params"]["Tc"] <= 1.01 * top] or fits
     enough = [r for r in fits if len(fitter.curves[n]["T_fit"]) > _free(r)]
+    sure = lambda r: r["errors"].get("Tc", np.nan)      # noqa: E731
+    near = [r for r in fitter.close(n) if any(r is q for q in enough) and "Tc" not in r["at_bound"] and np.isfinite(sure(r)) and sure(r) > 0]
+    if near:
+        return min(near, key=sure)
     return next((r for r in enough if "Tc" not in r["at_bound"]), None) or (enough or fits or [None])[0]
 
 
@@ -637,7 +644,7 @@ def _tc_line(fitter, n, res):
     parts = ([f"擬合本身 ± {e['fit']:.2g} K"] if e["fit"] > 0 else []) + \
         ([f"換成別的也說得過去的算法 Tc 在 {e['lo']:.3g} ～ {e['hi']:.3g} K"] if e["hi"] > e["lo"] else [])
     return f"Tc = {_tc_text(res['params']['Tc'], e['err'])} K：± 是" + "、".join(parts or ["溫度點太少，照夾住的範圍估"]) + \
-        " 合起來（大約七成機會在這個範圍裡，兩倍 ± 約九成）"
+        " 合起來（大約八成機會在這個範圍裡，兩倍 ± 約九成五）"
 
 
 def _best_cards(fitter, iu=(1.0, "mA")):

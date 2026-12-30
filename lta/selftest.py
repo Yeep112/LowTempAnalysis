@@ -1395,6 +1395,7 @@ def check_api_codegen(db_path, runs):
     import io
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from types import SimpleNamespace
     from . import api
     from .core import codegen as CG, measurement as M
     from .core.db import QDB
@@ -1441,13 +1442,38 @@ def check_api_codegen(db_path, runs):
     code = CG.snippet(st)
     compile(code, "<snippet>", "exec")
     assert "api.plot(" in code and "guids=" in code and "'window': 99" in code and "load_by_guid" in code
-    env = {}
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        exec(code.replace("\nfig  #", "\n_ = fig  #"), env)
+
+    def go(code):
+        """真的跑一次產生的程式碼 → 它的變數。"""
+        env = {}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            exec(code.replace("\nfig  #", "\n_ = fig  #"), env)
+        return env
+    env = go(code)
     assert len([ln for ax in api.main_axes(env["fig"]) for ln in ax.get_lines()]) == len(lb)
     d = api.data(db_path, guid=g[0], use_saved=False)
     assert len(d) >= 2 and all(isinstance(v, np.ndarray) for v in d.values())
+    # v2.205.0：自己調過的色階、「看弱的結構」也帶上；沒動過的不寫（換 run 才不會用到這一筆的範圍）
+    from .core import colornorm as CN
+    from .gui import codegen_ui as CU
+    m = api.find_analysis("色圖（微分 dZ/dF）+ 點擊切線")
+    f0, _r0 = api.plot(db_path, runs=runs["map"][:1], analysis=m.name, use_saved=False)
+    mesh, own = CN.color_meshes(f0)[0], {}
+    fake = SimpleNamespace(fig=f0, weak_on=lambda: "weak" in own, _log_on=lambda: False, clim_override=lambda k: own.get(k))
+    assert not any("clim" in v for v in CU._colors(fake, api.describe_view(f0)))
+    own["weak"] = CN.show_weak(mesh)
+    lo, hi = mesh.get_clim()
+    view = CU._colors(fake, api.describe_view(f0))
+    assert view[0]["clim"] == [lo, hi, CN.WEAK], view[0]
+    code = CG.snippet(dict(tool_root=st["tool_root"], db=db_path, analysis=m.name, runs=runs["map"][:1], view=view))
+    assert "gamma 0.5 = 看弱的結構" in code
+    again = CN.color_meshes(go(code)["fig"])[0]
+    assert np.allclose(again.get_clim(), (lo, hi), rtol=1e-4) and again.norm.gamma == CN.WEAK and np.allclose(np.asarray(again.norm(lo + 0.1 * (hi - lo))), np.asarray(mesh.norm(lo + 0.1 * (hi - lo))), atol=1e-3)
+    CN.apply_norm(mesh, lo, 0.5 * hi, 1.0)                              # 只拖過上下限的
+    own.clear()
+    own[0] = (lo, 0.5 * hi, 1.0)
+    assert CU._colors(fake, api.describe_view(f0))[0]["clim"] == [lo, 0.5 * hi]
     return f"api 畫的和介面一樣（{len(la)} 條線）；程式碼 {code.count(chr(10))} 行可以直接執行"
 
 
@@ -5407,7 +5433,7 @@ def check_auto_threshold():
     assert not r.doubt and "門檻 自動" in r.text and abs(float(r.cards[0][1].split()[0]) - 3.9) < 0.2, (r.doubt, r.cards)
     r = a.func(Figure(), [It(I, V)], dict(p, thr=0.5))
     assert "太高" in r.doubt["Ic+ 最大"] and "背景電阻" not in r.text, ("沒有背景電阻，原因要說對", r.doubt)
-    assert "Ic+ 最大" in r.doubt and "ΔB" in r.doubt and any(t == "門檻改成自動" for t, _c in r.actions), (r.doubt, r.actions)
+    assert "Ic+ 最大" in r.doubt and ("ΔB" in r.doubt or "干涉" in r.doubt) and any(t == "門檻改成自動" for t, _c in r.actions), (r.doubt, r.actions)
     I, V, ic = make(85, 3.8e-6, 6e-6, bg=0.2)
     r = a.func(Figure(), [It(I, V)], p)
     assert not r.doubt and "共同的背景 R" in r.text and "扣掉背景再用門檻" not in [t for t, _c in r.actions], (r.doubt, r.text[:200])
@@ -6369,16 +6395,22 @@ def check_width_v2179():
     rng = np.random.default_rng(77)
     try:
         for kind in ("均勻", "兩邊多", "只有兩邊", "不規則"):
-            bad = told = 0
+            bad = told = blank = 0
             for _s in range(25):
                 B, ic = _odd_pattern(rng, kind)
                 DF._ic_shared = lambda *q, ic=ic: (ic, ic)
                 r = raw(Figure(figsize=(8, 4)), [It(B)], defaults_for(a, [It(B)]))
-                v, u = dict(c[:2] for c in r.cards)["ΔB"].split()
+                c_ = dict(c[:2] for c in r.cards)
+                if "ΔB" not in c_:                                          # v2.205.0：側峰和雜訊一樣小，看不出是不是干涉 → 不給 ΔB
+                    assert c_["干涉"] == "沒有看到" and "干涉" in r.doubt, r.cards
+                    blank += 1
+                    continue
+                v, u = c_["ΔB"].split()
                 off = abs(float(v) * unit[u] - 1) > 0.1
                 bad += off
                 told += off and "ΔB" in r.doubt
             got[kind] = (bad, told)
+            assert blank <= (4 if kind == "不規則" else 1), (kind, blank, "看得到側峰的不能說沒有干涉")
         assert got["均勻"][0] == 0 and sum(b - t for b, t in got.values()) <= 1 and sum(b for b, _t in got.values()) <= 12, got
         # 像 SQUID 的：|sinc| 擬合會去追外面的包絡線，這裡要說出來；自己填的照用；以前存的結果檔照以前的找法
         x = np.linspace(-0.5, 0.5, 401)
@@ -6524,10 +6556,11 @@ def check_fraun_v2178():
         FigureCanvasAgg(fig)
         r = a.func(fig, [it], p)
         assert not clipped(fig), clipped(fig)
-        got[name] = (float(dict(r.cards)["ΔB"].split()[0]), r.doubt.get("ΔB", ""), r.text)
+        c_ = dict(q[:2] for q in r.cards)
+        got[name] = (float(c_["ΔB"].split()[0]) if "ΔB" in c_ else np.nan, r.doubt.get("ΔB", ""), r.text)
     assert abs(got["弱連接"][0] / 4 - 1) < 0.05 and not got["弱連接"][1], got["弱連接"][:2]
     assert abs(got["一下跳上去"][0] / 4 - 1) < 0.12, ("以前算出 6.7", got["一下跳上去"][:2])
-    assert "只描到" in got["三個台階"][1] and "ΔB 不可信" in got["三個台階"][2], got["三個台階"][:2]
+    assert np.isnan(got["三個台階"][0]) and "個，側峰也可能是沒有描到" in got["三個台階"][2], (got["三個台階"][:2], "只描到中央那一段：v2.205.0 起不給 ΔB，寫為什麼")
     # 多筆疊圖：不可信的不拿來平均
     from .analysis2d import ic_overlay as IO
     o = A[next(n for n in A if n.startswith("多筆 Ic(B) 疊圖"))]
@@ -6988,27 +7021,29 @@ def check_switch_compare_v2174():
         def map2d(self):
             return self.m
     up, neg, down = _IcMap(41, 1, B0=-0.3), _IcMap(42, -1, B0=-0.3), _IcMap(43, 1, B0=0.3, up=False)
-    # 一張：預設就描隨磁場變的那條（這張圖有一直不動的橫線）；只掃正電流就不寫 |Ic−|；只掃負電流的也擬合得起來
+    # 一張：預設就描隨磁場變的那條（這張圖有一直不動的橫線）；只掃正電流就不寫 |Ic−|；一邊平台、一邊斜下去的不是干涉圖案，不畫 sinc（v2.205.0）；只掃負電流的也描得到
     f, one = go([up])
     main = next(ax for ax in f.axes if ax.get_ylabel().startswith("Ic"))
     texts = [t.get_text() for ax in f.axes if ax.get_legend() for t in ax.get_legend().get_texts()]
-    assert "描出隨磁場變的那條" in one.text and not any("−" in t and "Ic" in t for t in texts) and any(t.startswith("sinc") for t in texts), texts
+    assert "描出隨磁場變的那條" in one.text and not any("−" in t and "Ic" in t for t in texts) and not any(t.startswith("sinc") for t in texts), texts
+    assert dict(one.cards)["干涉"] == "沒有看到" and "ΔB" not in dict(one.cards) and "只有一種電流，單獨一張算不出來" in one.text, one.text
     got = next(ln for ln in main.lines if len(ln.get_xdata()) == 121)
     assert float(np.nanmedian(np.abs(got.get_ydata() - up.truth))) <= 4, "描到的要是真正的 Ic"
     f, only = go([neg])
-    assert dict(only.cards).get("ΔB") and "（用 |Ic−|）" in only.text and "找不到切換點" not in only.text, only.text
+    assert dict(only.cards).get("干涉") and "（用 |Ic−|）" in only.text and "找不到切換點" not in only.text, only.text
     # 兩張（正、負）：兩張色圖＋疊圖；每一條的數字和單獨選那一張一樣；磁場中心找得回來
     f, two = go([up, neg])
     ax = next(x for x in f.axes if x.get_ylabel().startswith("Ic"))
-    assert say(f, f.axes.index(ax)) == ["I > 0 (41)", "I < 0 (42)", "sinc 擬合"] and sum(bool(x.images or x.collections) and not hasattr(x, "_colorbar") for x in f.axes) == 2, [x.get_ylabel() for x in f.axes]
-    fit = {r_[0]: r_ for r_ in two.export["fraunhofer_fits"][1]}
-    alone = one.export["fraunhofer_fit"][1][0]
-    assert abs(fit[41][2] - alone[0]) < 1e-6 and abs(fit[41][4] - alone[2]) < 1e-6, ("和選一張時的擬合一樣", fit[41], alone)
+    assert say(f, f.axes.index(ax)) == ["I > 0 (41)", "I < 0 (42)"] and two.text.count("沒有看到干涉") == 2 and sum(bool(x.images or x.collections) and not hasattr(x, "_colorbar") for x in f.axes) == 2, [x.get_ylabel() for x in f.axes]
+    f, pat = go([Both(71, 1.0), Both(72, 0.7)])                          # 真的干涉圖案：sinc 照畫，數字和單獨選那一張一樣
+    fit = {r_[0]: r_ for r_ in pat.export["fraunhofer_fits"][1] if r_[1] == "+"}
+    alone = go([Both(71, 1.0)])[1].export["fraunhofer_fit"][1][0]
+    assert "sinc 擬合" in sum((say(f, k_) for k_, x in enumerate(f.axes) if x.get_legend()), []) and abs(fit[71][2] - alone[0]) < 1e-6 and abs(fit[71][4] - alone[2]) < 1e-6, ("和選一張時的擬合一樣", fit[71], alone)
     mid = float(dict(two.cards)["磁場中心"].split()[0])
     assert abs(mid + 0.3) <= 0.05 and "正負疊在一起、找磁場中心" in [t for t, _f in two.actions], (mid, two.text)
     # 兩張（同一邊，往上／往下掃）：左右差 0.6 mT；寬度、大小說在誤差內
     f, r = go([up, down])
-    assert abs(float(dict(r.cards)["左右差"].split()[0]) - 0.6) <= 0.05 and "磁滯" in r.text and "週期（有效面積）一樣" in r.text, r.text
+    assert abs(float(dict(r.cards)["左右差"].split()[0]) - 0.6) <= 0.05 and "磁滯" in r.text and "週期" not in r.text, r.text      # 不是干涉圖案：不比週期（v2.205.0）
     assert "左右差" not in dict(go([up, _IcMap(44, 1, B0=-0.3, seed=5)])[1].cards), "一樣的兩張不能說有差"
     # 兩筆都有掃正、負：四條曲線，比 Ic⁺；表和差多少在第一段（後面才接「量測建議」）
     a_, b_ = Both(71, 1.0), Both(72, 0.7)
@@ -7018,7 +7053,7 @@ def check_switch_compare_v2174():
     # 六張：不畫色圖、只疊曲線
     its = [_IcMap(50 + k, 1 if k % 2 == 0 else -1, B0=-0.3, T_K=1.6 + 0.4 * (k // 2), nb=61, n=101) for k in range(6)]
     f, r = go(its)
-    assert len(f.axes) == 1 and len(say(f, 0)) == 7 and say(f, 0)[0] == "1.6 K、I > 0 (50)" and dict(r.cards)["筆數"] == "6", say(f, 0)
+    assert len(f.axes) == 1 and len(say(f, 0)) == 6 and say(f, 0)[0] == "1.6 K、I > 0 (50)" and dict(r.cards)["筆數"] == "6", say(f, 0)
     # 點太少、雜訊太大看不到線：這次改用電壓門檻，會說；同樣的規矩選一張、選兩張都一樣
     rng = np.random.default_rng(3)
     B, I = np.meshgrid(np.linspace(-4e-3, 4e-3, 41), np.linspace(-16e-6, 16e-6, 61), indexing="ij")
@@ -7558,6 +7593,8 @@ def check_bulk_lines_v2181():
     assert len(body) == 3 * 121 and head[4] == "I_junction_A" and sum(b[head.index("above_bulk")] for b in body) == sum(int(q["over"].sum()) for q in parts)
     one = draw(a, its[:1])
     assert dict(one.cards)["接面 ÷ bulk"].startswith("1.4") and len(one.pick["points"]) >= 115, one.cards
+    assert all(dict(r.cards)[k].endswith("（1.6 K）") for k in ("接面最大", "bulk", "接面 ÷ bulk")), r.cards      # v2.205.0：好幾個溫度時寫出是哪一個
+    assert not any("（" in v for _k, v in one.cards), one.cards
     # 手動：拖過、排除的點（和「描出隨磁場變的 Ic」共用同一份）
     row = int(parts[0]["row"][60])
     q = BJ.parts_2d(its[:1], dict(defaults_for(a, its), tr_fix=f"11+{row}v=250uA", tr_exclude=f"11+{int(parts[0]['row'][20])}v"))[0]
@@ -9266,7 +9303,8 @@ def _gui_smooth_v2203(app, wait):
 
 def _gui_weak_v2204(app, wait):
     """「看弱的結構」（v2.204.0，建議 8）：勾一下顏色就放大、重畫和換處理之後還在、上下限不變；再按一次、色階視窗按「自動」都回來；沒有幫助時不開、說為什麼。"""
-    from .gui import clim_ui as CU, workbar as WB
+    from .core import colornorm as CU
+    from .gui import clim_ui as CD, workbar as WB
     was, had, helps = app._pipeline, WB.is_open(app, "proc"), CU.weak_helps
     kinds = lambda: [type(m.norm).__name__ for m in CU.color_meshes(app.fig)]             # noqa: E731
     try:
@@ -9301,7 +9339,7 @@ def _gui_weak_v2204(app, wait):
         WB.set_ylog(app, False)
         wait()
         assert "Normalize" not in kinds() and str(app._work_bar._weakw.cget("state")) == "normal"
-        d = CU.ClimDialog(app)
+        d = CD.ClimDialog(app)
         d.auto()
         wait()
         assert set(kinds()) == {"Normalize"} and not app.weak_on() and not app._work_bar._weak.get(), "色階視窗按「自動」= 全部回來"
@@ -9320,6 +9358,66 @@ def _gui_weak_v2204(app, wait):
         if not had:
             WB.toggle(app, "proc")
         wait()
+
+
+def _gui_two_ic_v2205(app, a, b, warm, warmer, ready, pump, rest):
+    """v2.205.0 的視窗流程：兩種 Ic 的按鈕（JDE、描線共用同一個選擇）、溫度標不一樣的也配成一對、色盤和接面面積換一頁其他頁跟著。"""
+    from .analysis2d import diode as D, ic_trace as T
+    ids = lambda: sorted(app._plotted_ids())                                     # noqa: E731
+
+    def go(name, what="換頁"):
+        app.features.select(name)
+        pump(lambda: ready() and app.current.get(app.category) is not None and app.current[app.category].name == name, what)
+
+    def press(text):
+        """按圖上方那一顆按鈕（照字找）。"""
+        next(f for t, f in app.result.actions if text in t)(app)
+        rest(0.05)
+        pump(ready, text)
+    app.select_run_ids([a, b])
+    go(D.NAME, "JDE")
+    pump(lambda: ready() and ids() == sorted([a, b]), "選到兩張")
+    assert "有兩種 Ic" in app.result.text and "現在用第一個 Ic" in app.result.text, app.result.text[:700]
+    press("改用第二個 Ic")
+    assert app._params(per_item=False)["tr_use"] == T.USE[1] and "現在用第二個 Ic" in app.result.text and any("改用第一個 Ic" in q[0] for q in app.result.actions)
+    go(T.NAME, "描線")
+    assert app._params(per_item=False)["tr_use"] == T.USE[1], "兩頁用同一種 Ic"
+    press("改用第一個 Ic")
+    assert app._params(per_item=False)["tr_use"] == T.USE[0]
+    # 接面面積：填一次，別頁也有
+    app.set_params({"jj_area": "8", "tr_rn": "6"})
+    pump(lambda: ready() and "J_c = " in app.result.text, "面積")
+    app.set_params({"jj_area": "", "tr_rn": ""})
+    pump(lambda: ready() and "J_c = " not in app.result.text, "面積清空")
+    # 色盤：換一頁，別的色圖頁一起換；有正有負的紅藍不跟著
+    app.select_run_ids([a])
+    go("色圖（微分 dZ/dF）+ 點擊切線", "色圖")
+    was = app._params(per_item=False)["cmap"]
+    new = "viridis" if was != "viridis" else "magma"
+    app.set_params({"cmap": new})
+    pump(ready, "換色盤")
+    go("切換電流 Ic vs B（磁場）", "切換電流")
+    assert app._params(per_item=False)["cmap"] == new, (app._params(per_item=False)["cmap"], new)
+    app.set_params({"cmap": was})
+    pump(ready, "色盤換回來")
+    go("色圖（微分 dZ/dF）+ 點擊切線", "色圖")
+    assert app._params(per_item=False)["cmap"] == was
+    # 加畫 Ic 的線：兩條、線旁邊有名字
+    app.set_params({"aux_ic": True})
+    pump(lambda: ready() and "有兩種 Ic" in app.result.text, "加畫 Ic")
+    names = {t.get_text() for ax in app.fig.axes for t in ax.texts}
+    assert any("第一個 Ic" in n for n in names) and any("第二個 Ic" in n for n in names), names
+    app.set_params({"aux_ic": False})
+    pump(ready, "關掉")
+    # 只差在標的溫度：先說沒有配對、按一下就配成一對
+    app.select_run_ids([a, b, warm, warmer])
+    go(D.NAME, "JDE")
+    pump(lambda: ready() and ids() == sorted([a, b, warm, warmer]), "兩個溫度")
+    assert any("溫度不同也配成一對" in q[0] for q in app.result.actions), (app.result.text[:300], [q[0] for q in app.result.actions])
+    press("溫度不同也配成一對")
+    assert "450 mK／500 mK" in app.result.text and app._params(per_item=False)["jde_cross"], app.result.text[:300]
+    app.set_params({"jde_cross": False})
+    pump(ready, "不配了")
 
 
 def _gui_enter_v2204(app, pick_runs, ready, pump, rest, name):
@@ -9558,6 +9656,500 @@ def check_tc_excess_v2204():
     assert cards["I_exc"].endswith("μA") and "10⁵" not in cards["I_exc"], cards
     assert all(r[5] is None and r[6] is None for r in got["過剩"].export["excess"][1]), "CSV 也不給"
     return f"Tc = {tc:g} K（3.2 K 已經是 0）；超過上限不給透明度；I_exc = {cards['I_exc']}"
+
+
+class _Run:
+    """編的一筆 run（v2.205.0：反例、已知答案的測試用）：1D 給 x、y，2D 給 m（Map2D）。"""
+    steps = []
+
+    def __init__(self, run, T, x=None, y=None, xn=("appl_current", "A"), yn=("meas_voltage", "V"), mode="current_bias", m=None, name="IV_I+_1, V+_2, V-_3, I-_4", cond="none"):
+        self.run_id, self.T, self.color, self.label = run, T, f"C{run % 8}", f"run {run}" if T is None else f"{T:g} K ({run})"
+        self.x, self.y, self.xn, self.yn, self.mode, self.m, self.I = x, y, xn, yn, mode, m, x
+        self.ds = self                                             # 快取用 id(ds) 分辨是哪一筆
+        self.dependents, self.setpoints, self.units, self.data, self.guid, self.path = [], [], {}, {}, "", ""
+        self.info = type("I", (), dict(exp_name=name, mode_short="", run_id=run, T_K=T, ranges=None, is_2d=m is not None, condition=cond, mode=mode, setpoints=[], n_points=0, sample_name="made-up"))()
+
+    def curve(self):
+        from .core import measurement as M
+        if self.x is None:
+            raise ValueError("這一筆是 2D")
+        return M.Curve(M.Axis(*self.xn, self.x), M.Axis(*self.yn, self.y), self.mode)
+
+    def iv(self):
+        return self.x, self.y
+
+    def map2d(self):
+        return self.m
+
+
+def _grid(x, y, Z, xn, yn, zn, mode="other"):
+    """慢軸 x、快軸 y、Z[x, y] → Map2D。"""
+    from .core import measurement as M
+    s, f = np.meshgrid(x, y, indexing="ij")
+    return M.Map2D(M.Axis(*xn, s), M.Axis(*yn, f), M.Axis(*zn, Z), mode)
+
+
+def _run_page(name, items, size=(9, 6), layout="constrained", **kw):
+    """用功能的名稱（或開頭）真的跑一次 → Result；圖在 res.fig_。"""
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from matplotlib.figure import Figure
+    from .core.registry import defaults_for, load_analyses
+    A = {a.name: a for lst in load_analyses().values() for a in lst}
+    a = A.get(name) or next(q for n, q in A.items() if n.startswith(name))
+    p = dict(defaults_for(a, items), **kw)
+    if a.compute is not None:
+        p["_data"] = a.compute(items, dict(p), lambda *q, **k: None)
+    fig = Figure(figsize=size, layout=layout)
+    FigureCanvasAgg(fig)
+    res = a.func(fig, items, p)
+    res.fig_ = fig
+    return res
+
+
+def check_no_effect_v2205():
+    """v2.205.0（建議 1）：樣品沒有那個現象，結果卡就不能給數字（以前：普通金屬從 300 K 降下來給 Tc = 140 K、純雜訊給週期 11 nA、
+    只有一個中央峰給干涉的 ΔB、電阻的直方圖給 2 個跳點…）。每一種反例旁邊放一個真的有的，不能連真的都不給。以後每一版都要過，新的功能加一種進來。"""
+    rng = np.random.default_rng(11)
+    noise = lambda s, z: rng.normal(0, s, np.shape(z))                                          # noqa: E731
+    cards = lambda r: {str(c[0]): str(c[1]) for c in (r.cards or [])}                             # noqa: E731
+    none, seen = "沒有看到", []
+
+    def no(title, page, items, keys, **kw):
+        """這一頁的卡片：keys 都是「沒有看到」，而且沒有別的帶數字、像結果的卡。"""
+        r = _run_page(page, items, **kw)
+        c = cards(r)
+        for k in keys:
+            assert any(k in n and v.startswith(none) for n, v in c.items()), (title, page, k, c)
+        seen.append(title)
+        return r, c
+    T, rT, Ro = np.linspace(1.6, 300, 600), ("temperature", "K"), ("meas_resistance", "Ω")
+    rt = lambda R, T=T: [_Run(1, 1.6, T, R, rT, Ro, "other", name="RT")]                          # noqa: E731
+    for title, R in (("普通金屬", 100 + 0.5 * T), ("半導體", 200 * np.exp((60 / T) ** (1 / 3))), ("不變", 100 + 0 * T), ("低溫往上翹", 100 + 0.3 * T - 8 * np.log(T))):
+        _r, c = no(title, "降溫曲線 R(T)", rt(R + noise(0.2, T)), ["T_c"])
+        assert not any("ΔT" in k for k in c), (title, c)
+    Tl = np.linspace(1.6, 12, 400)
+    for title, R, true, at in (("真的 4 K", 100 / (1 + np.exp(-(Tl - 4) / 0.05)), 4.0, Tl), ("剩 30 % 電阻", 100 * (0.3 + 0.7 / (1 + np.exp(-(Tl - 4) / 0.05))), 4.0, Tl),
+                                 ("金屬從 300 K 降下來、7 K 超導", (10 + 0.5 * T) / (1 + np.exp(-(T - 7) / 0.1)), 7.0, T)):
+        c = cards(_run_page("降溫曲線 R(T)", rt(R + noise(0.05, at), at)))
+        got = next(float(v.split()[0]) for k, v in c.items() if k.startswith("T_c"))
+        assert abs(got - true) < 0.02 * true, (title, c)
+    # 霍爾、FET、中性線、Landau 扇
+    B, Bx, Rx = np.linspace(-9, 9, 361), ("z_field", "T"), ("meas_resistance_xy", "Ω")
+    hall = lambda R: [_Run(1, 1.6, B, R + noise(1.0, B), Bx, Rx, "other", name="Hall")]          # noqa: E731
+    for title, R in (("只有磁阻", 100 + 5 * B ** 2), ("霍爾全是雜訊", 0 * B), ("霍爾常數", 500 + 0 * B)):
+        no(title, "霍爾 R_xy", hall(R), ["n"])
+    c = cards(_run_page("霍爾 R_xy", hall(624.15 * B)))
+    assert c["載子"] == "電洞" and abs(float(c["R_H"].split()[0]) - 624.15) < 0.1 and c["n"].endswith("cm⁻²"), c
+    V, gx, gi = np.linspace(-60, 60, 241), ("gate_voltage", "V"), ("meas_current", "A")
+    fet = lambda I: [_Run(1, 300, V, I + noise(2e-9, V), gx, gi, "gate", name="Id-Vg_W10um_L5um", cond="gate")]      # noqa: E731
+    for title, I in (("閘極不動", 1e-6 + 0 * V), ("只有漏電", 1e-6 + 1e-10 * V)):
+        no(title, "轉移曲線 FET", fet(I), ["Vth"])
+    c = cards(_run_page("轉移曲線 FET", fet(1e-6 * np.log1p(np.exp((V - 10) / 0.8)) * 0.8)))
+    assert any("Vth" in k and not v.startswith(none) for k, v in c.items()), c
+    Vb, Vt = np.linspace(-50, 50, 121), np.linspace(-8, 8, 121)
+    X, Y = np.meshgrid(Vb, Vt, indexing="ij")
+    dual = lambda Z: [_Run(1, 1.6, m=_grid(Vb, Vt, Z + noise(6.0, X), ("bottom_gate", "V"), ("top_gate", "V"), Ro), name="R vs Vbg vs Vtg", cond="gate")]      # noqa: E731
+    r = _run_page("雙閘極：電荷中性線", dual(1000 + 2 * X - 5 * Y))
+    assert not any(ch.isdigit() for v in cards(r).values() for ch in v) and "中性" in r.text, (cards(r), r.text[:200])
+    c = cards(_run_page("雙閘極：電荷中性線", dual(300 + 3000 / (1 + np.abs(X - 3) / 6))))
+    assert "只有一支閘極" in c["中性線"] and "+3" in " ".join(c.values()), c
+    c = cards(_run_page("雙閘極：電荷中性線", dual(300 + 3000 / (1 + np.abs(X + 6 * Y - 3) / 6))))
+    assert "只有一支閘極" not in " ".join(c.values()) and any(ch.isdigit() for v in c.values() for ch in v), c
+    Bz, Vg = np.linspace(0, 9, 121), np.linspace(-40, 40, 161)
+    G, H = np.meshgrid(Bz, Vg, indexing="ij")
+    c = cards(_run_page("Landau fan", [_Run(1, 1.6, m=_grid(Bz, Vg, 1000 + 5 * G ** 2 + noise(3, G), Bx, ("bottom_gate", "V"), Ro), name="R vs Vg vs Bz", cond="field")]))
+    assert all("設定" in k for k in c), ("沒有 Landau 能階：只有照設定畫的線", c)
+    # 干涉：中間高兩邊低，但是沒有第二個瓣
+    b, I = np.linspace(-6e-3, 6e-3, 81), np.linspace(-1e-4, 1e-4, 241)
+    rsj = lambda i, ic, R: np.sign(i) * R * np.sqrt(np.maximum(i * i - ic * ic, 0))              # noqa: E731
+    ivb = lambda f, run=1: [_Run(run, 1.6, m=_grid(b, I, np.array([f(q) for q in b]) + noise(2e-7, np.zeros((b.size, I.size))), ("y_field", "T"), ("appl_current", "A"),      # noqa: E731
+                                                 ("meas_voltage", "V"), "current_bias"), name="IV vs By_I+_1, V+_2, V-_3, I-_4, T_1.6K", cond="field")]
+    for title, f in (("三角形", lambda q: np.clip(1 - np.abs(q) / 8e-3, 0.05, None)), ("高斯", lambda q: np.exp(-(q / 4e-3) ** 2)), ("尖峰", lambda q: 1 / (1 + np.abs(q) / 2e-3))):
+        its = ivb(lambda q, f=f: rsj(I, 7e-5 * f(q + 0.3e-3), 20))
+        for page, key in (("切換電流 Ic vs B（磁場）", "干涉"), ("描出 Ic 邊界", "ΔB"), ("超電流分布 J(x)", "干涉")):
+            no(f"沒有干涉（{title}）", page, its, [key])
+    its = ivb(lambda q: rsj(I, 7e-5 * max(abs(np.sinc((q + 0.3e-3) / 1.8e-3)), 0.03), 20))
+    c = cards(_run_page("描出 Ic 邊界", its))
+    assert all(abs(float(v.split()[0]) - 1.8) < 0.1 for k, v in c.items() if k.startswith("ΔB")), c
+    c = cards(_run_page("切換電流 Ic vs B（磁場）", its))
+    assert c.get("干涉") != none, c
+    # 一般電阻：1D 每一頁
+    IV = np.linspace(-1e-6, 1e-6, 401)
+    norm = [_Run(k + 1, t, IV, 1000 * IV + noise(2e-8, IV)) for k, t in enumerate((0.3, 0.6, 1, 1.5, 2, 3))]
+    for page, key in (("轉折點追蹤", "轉折點"), ("IV 轉折點", "Ic"), ("Ic vs T 擬合", "Tc"), ("過剩電流", "I_exc"), ("重複量 I⁺", "Ic")):
+        no("一般電阻", page, norm, [key])
+    assert not cards(_run_page("峰的半高寬 FWHM", norm)), "一般電阻沒有峰"
+    false = 0                                                                                    # 純雜訊 401 點大約 40 條會有一條誤報一點
+    for k in range(16):
+        c = cards(_run_page("直方圖", [_Run(1, 1.6, IV, (0, 10, 1000, 10000)[k % 4] * IV + noise(2e-8, IV))]))
+        false += int(c["跳點"].split()[0])
+        assert 14 < float(c["雜訊 σ"].split()[0]) < 27, (k, c)
+    assert false <= 2, false
+    y = 1000 * IV + noise(2e-8, IV)
+    y[[50, 180, 300]] += [4e-7, -5e-7, 6e-7]
+    assert cards(_run_page("直方圖", [_Run(1, 1.6, IV, y)]))["跳點"] == "3 個"
+    for title, y in (("頻譜：純雜訊", 0 * IV), ("頻譜：直線", 1000 * IV), ("頻譜：彎的", 1e-3 * np.tanh(IV / 3e-7))):
+        no(title, "FFT 頻譜", [_Run(1, 1.6, IV, y + noise(2e-8, IV))], ["週期"])
+    c = cards(_run_page("FFT 頻譜", [_Run(1, 1.6, IV, 1000 * IV + 6e-8 * np.sin(2 * np.pi * IV / 2.5e-7) + noise(2e-8, IV))]))
+    assert abs(float(c["週期"].split()[0]) - 250) < 8 and c["週期"].endswith("nA"), c
+    ud = np.r_[IV, IV[::-1]]
+    c = cards(_run_page("上下掃比較", [_Run(1, 1.6, ud, 1000 * ud + noise(2e-8, ud))]))
+    assert c["遲滯寬度"].startswith("0 ") and "β_c" not in c and "電容 C" not in c, c
+    r = _run_page("電阻 R", [_Run(1, 1.6, IV, 5e-3 * np.arcsinh(IV / 5e-8) + noise(1e-6, IV))])
+    assert "R" in (r.doubt or {}), "彎的 I–V：R 要標不可信"
+    tlm = [_Run(k + 1, 300, IV, (1000 + d) * IV + noise(2e-8, IV), name=f"IV L={L}um W=5um I+_1, I-_4") for k, (L, d) in enumerate(((1, 120), (2, -150), (3, 90), (4, -160), (5, 100)))]
+    r = _run_page("TLM 接觸電阻", tlm)
+    assert not cards(r) or all(v.startswith(none) for v in cards(r).values()), ("電阻和長度無關", cards(r))
+    # 2D：正常態、閘極沒有作用、完全對稱的超導
+    flat = ivb(lambda q: 20 * I)
+    for page in ("切換電流 Ic vs B（磁場）", "描出隨磁場變的 Ic", "接面和 bulk 的轉變（接面有沒有超出 bulk）", "二極體效應 JDE", "正負對折 2D", "描出 Ic 邊界", "超電流分布 J(x)", "多筆 Ic(B)"):
+        no("正常態的 2D", page, flat, ["Ic"])
+    gate = [_Run(1, 1.6, m=_grid(Vg[::2], IV, 1000 * np.tile(IV, (81, 1)) + noise(2e-8, np.zeros((81, IV.size))), ("bottom_gate", "V"), ("appl_current", "A"), ("meas_voltage", "V"),
+                                 "current_bias"), name="IV vs Vbg", cond="gate")]
+    no("閘極沒有作用", "Ic vs Vg", gate, ["Ic"])
+    g = lambda q: np.exp(-((q + 0.3e-3) / 4e-3) ** 2)                                             # noqa: E731
+    same = np.array([rsj(I, 7e-5 * g(q), 20) for q in b])
+    same = [_Run(9, 1.6, m=_grid(b, I, same + 1e-9 * np.sign(I) * np.abs(noise(1, same)), ("y_field", "T"), ("appl_current", "A"), ("meas_voltage", "V"), "current_bias"),
+                 name="IV vs By_I+_1, V+_2, V-_3, I-_4, T_1.6K", cond="field")]
+    c = cards(_run_page("正負對折 2D", same))
+    assert c["差最多"].startswith("0 ") and c["η"].startswith("0 %"), c
+    return f"{len(seen)} 種「沒有那個現象」都寫沒有看到，旁邊真的有的都還給得出來"
+
+
+def _two_ic(seed, side=1, run=61, nB=101, nI=301, noise=0.9, gone=0.05, steps=True, h=4.5, big=1800.0):
+    """編的一張（隨磁場、電流往外掃）：B < Bm 那邊先跳一小步（幾 μV、每個磁場位置會晃）再整個跳上去，B > Bm 只有一條、中間凸起來。
+    → (_Run, 第一個, 第二個（只有一條的磁場 = NaN）)，單位 μA。side = −1：照對稱（電流、磁場一起反過來）做成 I⁻ 那一張。"""
+    rng = np.random.default_rng(seed)
+    B, g, Bm = np.linspace(-20.0, 20.0, nB), np.linspace(0.0, 90.0, nI), 3.0
+    left = B < Bm
+    dome = 62 + 11 * np.exp(-((B - 9) / 4.0) ** 2) + rng.normal(0, 0.3, nB)
+    second = np.where(left, 60 + 0.05 * (B - Bm) + rng.normal(0, 0.4, nB), np.nan)
+    lev, first = 0.0, np.empty(nB)
+    for k in range(nB):
+        lev = rng.normal(0, 2.0) if rng.random() < 0.3 else lev
+        first[k] = 24 + 26 * (B[k] + 20) / (Bm + 20) + lev
+    first = np.where(left, np.minimum(first, second - 4), dome)
+    seen, V = rng.random(nB) >= gone, np.zeros((nB, nI))
+    for k in range(nB):
+        top = second[k] if left[k] else first[k]
+        V[k] = np.where(g > top, big + 13 * (g - top), 0.0) + rng.normal(0, noise, nI) + rng.normal(0, 2)
+        if steps and left[k] and seen[k]:
+            V[k] += np.where(g > first[k], h * np.exp(rng.normal(0, 0.2)) + h / 90 * (g - first[k]), 0.0)
+        V[k] += np.where(rng.random(nI) < 0.002, rng.choice([-1, 1], nI) * rng.uniform(6, 40, nI), 0)
+    if not steps:
+        first = np.where(left, second, first)
+        second = np.full(nB, np.nan)
+    a = np.where(left & ~seen & steps, np.nan, first)
+    if side < 0:
+        B, V, a, second = -B[::-1], V[::-1], a[::-1], second[::-1]
+    m = _grid(B * 1e-3, side * g * 1e-6, side * V * 1e-6, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage", "V"), "current_bias")
+    it = _Run(run, 0.35, m=m, name=f"IV vs By_I+_1, V+_2, V-_3, I-_4, T_0.35K, I_0_I{'+' if side > 0 else '-'}", cond="field")
+    it.info.mode_short = "B⊥×I→V"
+    it.info.ranges = {"y_field": (-0.02, 0.02, [-0.02, 0.02]), "appl_current": (min(0, side * 9e-5), max(0, side * 9e-5), [0, side * 9e-5])}
+    it.info.is_2d = True
+    return it, a, second
+
+
+def check_two_ic_v2205():
+    """v2.205.0（使用者 2026-12-30「很小的 peak 其實也是需要被判讀到的 IC」「主要根據他的周圍都有同樣訊號」「所以這邊會有兩種 IC」）：
+    先跳一小步（第一個 Ic）、再整個跳上去（第二個 Ic），兩條都描出來、分得開；單獨一個磁場才有的是跳點；沒有小台階的和以前一樣。"""
+    from .analysis2d import _small as SM, ic_trace as T
+    from .core import spikes as SP
+    hit, right, both, false = [], [], [], []
+    for seed in range(4):
+        it, a, z = _two_ic(seed, 1 if seed % 2 else -1)
+        q = T.item_parts(it.map2d(), {}, 1.0, it.run_id)[0]
+        y, y2, two = q["v"] * 1e6, q["other_v"] * 1e6, q["two"]
+        real = np.isfinite(z)
+        hit.append(np.isfinite(y[real & np.isfinite(a)]).mean())
+        ok = np.isfinite(y) & np.isfinite(a)
+        right.append((np.abs(y - a)[ok] <= 0.9).mean())                    # 三個電流點以內
+        assert (np.abs(y2 - z)[two & real] <= 0.9).mean() > 0.97, (seed, "第二個")
+        both.append(two[real].mean())
+        false.append(two[~real].mean())
+        old = T.item_parts(it.map2d(), {"tr_use": ""}, 1.0, it.run_id)[0]
+        assert not SM.has(old), "舊的一條線：不分兩種"
+        # 沒有小台階：整張和 tr_use="" 一模一樣，不能多出第二種
+        jt, a1, _z = _two_ic(seed, 1, steps=False)
+        p, r = (T.item_parts(jt.map2d(), kw, 1.0, 9)[0] for kw in ({}, {"tr_use": ""}))
+        assert not SM.has(p) and np.array_equal(p["v"], r["v"], equal_nan=True) and np.array_equal(p["d"], r["d"], equal_nan=True), (seed, "沒有小台階卻變了")
+    assert min(hit) > 0.8 and min(right) > 0.9 and min(both) > 0.85 and max(false) <= 0.04, (hit, right, both, false)
+    # 頁面：文字、結果卡、按鈕、CSV；換成第二個，兩條對調
+    two = [_two_ic(5, 1, 61), _two_ic(6, -1, 62)]
+    its = [q[0] for q in two]
+    r1, r2 = (_run_page("描出隨磁場變的 Ic", its, tr_use=u) for u in T.USE[:2])
+    assert "有兩種 Ic" in r1.text and "第一個 Ic" in r1.text and "第二個 Ic" in r1.text and "現在用第一個 Ic" in r1.text and "現在用第二個 Ic" in r2.text, r1.text[:900]
+    assert any("改用第二個 Ic" in b[0] for b in r1.actions) and any("改用第一個 Ic" in b[0] for b in r2.actions), [b[0] for b in r1.actions]
+    head, rows = r1.export["two_Ic"][:2]
+    assert len(rows) > 60 and len(head) == len(rows[0]) and r1.export["two_Ic"][1] == r2.export["two_Ic"][1], (head, len(rows))
+    j1, j2 = _run_page("二極體效應 JDE", its), _run_page("二極體效應 JDE", its, tr_use=T.USE[1])
+    di = [float(next(v for k, v in (c[:2] for c in j.cards) if k.startswith("ΔI 最大")).split()[0]) for j in (j1, j2)]
+    assert "兩種 Ic" in j1.text and any("改用第二個 Ic" in b[0] for b in j1.actions) and "two_Ic" in j1.export, j1.text[:600]
+    assert di[0] > 100 and di[1] > 100, ("I⁺ − I⁻ 不取絕對值", di)
+    # 以前存的結果檔（沒有這個參數）→ 照以前只有一條的描法，數字才對得上；自己記得的設定用新的預設
+    from .core.registry import load_analyses, migrate_params
+    a_ = {q.name: q for lst in load_analyses().values() for q in lst}[T.NAME]
+    assert migrate_params({"tr_by": T.BY[0]}, [a_], whole=True)["tr_use"] == T.USE[2] and "tr_use" not in migrate_params({"tr_by": T.BY[0]}, [a_])
+    r3, r4 = (_run_page("描出隨磁場變的 Ic", its, tr_use=u) for u in (T.USE[2], ""))
+    assert "兩種 Ic" not in r3.text and repr(r3.export["Ic"][1]) == repr(r4.export["Ic"][1]), "照以前的描法"
+    # 其他找 Ic 的頁面用同一種、說是哪一種；描邊那一頁描的是第二個
+    for page in ("切換電流 Ic vs B（磁場）", "超電流分布 J(x)", "多筆 Ic(B)", "正負對折 2D"):
+        say = [_run_page(page, its if "對折" in page else its[:1], tr_use=u).text for u in T.USE[:2]]
+        assert "這裡用的是第一個 Ic" in say[0] and "這裡用的是第二個 Ic" in say[1], (page, say[0][:300], say[1][:300])
+        assert "有兩種 Ic" not in _run_page(page, [_two_ic(5, 1, steps=False)[0], _two_ic(6, -1, 62, steps=False)[0]][:2 if "對折" in page else 1]).text, page
+    assert "這裡用的是第二個 Ic" in _run_page("描出 Ic 邊界", its[:1]).text
+    # 色圖：加畫兩條、線旁邊寫名字
+    c = _run_page("色圖（微分 dZ/dF）", its[:1], aux_ic=True)
+    names = {t.get_text() for ax in c.fig_.axes for t in ax.texts}
+    assert any("第一個 Ic" in n for n in names) and any("第二個 Ic" in n for n in names) and "有兩種 Ic" in c.text, (names, c.text[-400:])
+    # 一張雜訊大、看不到這麼小的台階 → 提醒；兩張都看得到 → 不提醒
+    loud = _two_ic(6, -1, 62, noise=7.0)[0]
+    say = [_run_page("二極體效應 JDE", [its[0], b]).text for b in (its[1], loud)]
+    assert "雜訊比較大" not in say[0] and "雜訊比較大" in say[1], (say[0][:300], say[1][:500])
+    # 手動改過的點：兩種各記各的（排除第一個 Ic 的點，換成第二個時那個磁場還在）
+    q = T.item_parts(its[0].map2d(), {}, 1.0, 61)[0]
+    k = int(np.flatnonzero(q["two"] & q["swap"] & np.isfinite(q["v"]) & np.isfinite(q["other_v"]))[5])
+    mark = T.point_id(61, 1, int(q["idx"][k]), "v", swap=bool(q["swap"][k]))
+    assert mark.endswith("vs"), mark
+    one, sec = (T.item_parts(its[0].map2d(), {"tr_exclude": mark, "tr_use": u}, 1.0, 61)[0] for u in T.USE[:2])
+    assert not np.isfinite(one["v"][k]) and np.isfinite(sec["v"][k]), (mark, one["v"][k], sec["v"][k])
+    # 自動找跳點：前後幾筆在同一個地方都有的是訊號，單獨一筆才有的是跳點
+    x = np.linspace(0, 10, 201)
+    rows = [(x, np.where(np.abs(x - 4 - 0.02 * j) < 0.03, 1.0, 0.0), [int(np.argmin(np.abs(x - 4 - 0.02 * j)))] + ([150] if j == 3 else [])) for j in range(7)]
+    keep = SP.signals(rows)
+    assert all(rows[j][2][0] in keep[j] for j in range(7)) and 150 not in keep[3], keep
+    return f"第一個 Ic 描到 {np.mean(hit):.0%}、對的 {np.mean(right):.0%}；分得出兩種 {np.mean(both):.0%}，只有一種的地方誤分 {np.mean(false):.1%}；沒有小台階的和以前一樣"
+
+
+def check_all_shown_v2205():
+    """v2.205.0（使用者 2026-12-30「好像沒有包含所有選取數據」）：選了的每一筆，不是畫出來就是寫出是哪一筆、為什麼沒畫；一筆不能用不能讓整頁畫不出來。
+    每一個可以選很多筆的功能 × 幾種怪的一筆。JDE 只選到一邊的也畫出來；正、負只差在標的溫度的可以配成一對。"""
+    from .analysis2d import diode as D, ic_trace as T
+    from .core import measurement as M
+    from .core.registry import load_analyses
+    pages = [a for lst in load_analyses().values() for a in lst if a.multi]
+    rr, ODD = np.random.default_rng(5), 977
+
+    def seen(res, one=None):
+        """文字、結果卡、圖上的字裡有沒有這一筆的 run 編號（「911–914」這種寫法也算）或它的溫度；圖上有幾個東西。"""
+        fig, n = res.fig_, 0
+        t = [res.text or ""] + [str(c) for c in (res.cards or [])] + [str(v) for v in (res.doubt or {}).values()] + list(res.advice or [])
+        for ax in fig.axes:
+            t += [ax.get_title(), ax.get_title("left"), ax.get_xlabel(), ax.get_ylabel()] + [q.get_text() for q in ax.texts]
+            t += [q.get_text() for q in ax.get_legend().get_texts()] if ax.get_legend() else []
+            n += sum(int(np.isfinite(np.asarray(ln.get_ydata(), float)).sum()) for ln in ax.lines) + len(ax.images) + len(ax.patches)
+            n += sum(max(len(c.get_offsets()), 1) for c in ax.collections)
+        t += [q.get_text() for g in fig.legends for q in g.get_texts()]
+        named = lambda t: any(int(m[1]) <= ODD <= int(m[2] or m[1]) for m in re.finditer(r"(\d+)(?:[–-](\d+))?", t)) or getattr(one, "T", None) is not None and f"{one.T:g} K" in t      # noqa: E731
+        hit = one is not None and named("\n".join(t))
+        if one is not None and not hit:                                    # 名字寫在刻度上的那幾頁：要真的畫出來才知道
+            fig.canvas.draw()
+            hit = named("\n".join(q.get_text() for ax in fig.axes for q in ax.get_yticklabels() + ax.get_xticklabels()))
+        return hit, n
+
+    def try_all(category, base, odds):
+        bad = []
+        for a in pages:
+            if a.category != category:
+                continue
+            try:
+                was = seen(_run_page(a.name, base, layout=None))[1]
+            except ValueError:                                             # 這一頁本來就不收這種資料
+                continue
+            if not was:                                                    # 好的那幾筆也畫不出來（這一頁要別種量法）
+                continue
+            done.append(a.name)
+            for title, one in odds.items():
+                try:
+                    hit, n = seen(_run_page(a.name, base + [one], layout=None), one)
+                except Exception as e:
+                    bad.append(f"{a.name}＋{title}：整頁畫不出來 {type(e).__name__} {str(e)[:60]}")
+                    continue
+                if not hit and n <= was:
+                    bad.append(f"{a.name}＋{title}：沒有畫、也沒有說")
+        return bad
+
+    def iv(run, T_K, lo=-100, hi=100, n=201, Ic=40.0):
+        i = np.linspace(lo, hi, n)
+        s = Ic * (1 - 0.12 * (T_K or 3.2))
+        return _Run(run, T_K, i * 1e-6, (np.where(np.abs(i) > s, np.sign(i) * 50 * np.sqrt(np.maximum(i ** 2 - s ** 2, 0)), 0.0) + rr.normal(0, 3, n)) * 1e-6)
+    line, done = iv(ODD, 3.2), []                                          # 整筆空白的不用試：軟體本來就先拿掉，寫略過了哪幾筆
+    line.y = line.x * 50.0 + rr.normal(0, 3e-6, line.x.size)
+    bad = try_all("1D", [iv(911, 1.6), iv(912, 2.0), iv(913, 2.4), iv(914, 2.8)],
+                  {"只掃正的": iv(ODD, 3.2, lo=0), "只有 4 點": iv(ODD, 3.2, n=4), "不超導": line, "範圍很窄": iv(ODD, 3.2, lo=-20, hi=20), "沒有溫度": iv(ODD, None)})
+    q = lambda run, side, T_K: _IcMap(run, side, B0=-0.3, nb=31, n=161, T_K=T_K)                  # noqa: E731
+
+    def cut(it, rows):
+        m = it._m
+        it._m = M.Map2D(*(M.Axis(x.name, x.unit, x.values[rows]) for x in (m.slow, m.fast, m.z)), m.mode)
+        return it
+    ohm = q(ODD, 1, 3.5)
+    ohm._m.z.values[:] = ohm._m.fast.values * 1.0
+    bad += try_all("2D", [q(911, 1, 1.6), q(912, -1, 1.6), q(913, 1, 2.4), q(914, -1, 2.4)],
+                   {"別的溫度、只有 I⁻": q(ODD, -1, 3.5), "同溫度重掃": q(ODD, 1, 1.6), "只掃 3 個磁場": cut(q(ODD, 1, 3.5), slice(0, 3)), "不超導": ohm})
+    assert not bad, "\n".join(bad)
+    # JDE：3 對都差一點標示 → 給按鈕；按了（jde_cross）就配成一對，兩個溫度都寫
+    pos, neg = [q(921, 1, 1.7), q(923, 1, 2.6)], [q(922, -1, 1.7), q(924, -1, 2.9)]
+    r = _run_page(D.NAME, pos + neg)
+    assert "923" in r.text and "924" in r.text and any("溫度不同也配成一對" in b[0] for b in r.actions), (r.text[:400], [b[0] for b in r.actions])
+    r = _run_page(D.NAME, pos + neg, jde_cross=True)
+    assert not any("溫度不同也配成一對" in b[0] for b in r.actions) and "2.6" in r.text and "2.9" in r.text, r.text[:400]
+    two = lambda a, b: T.two_temps(*(dict(it=type("I", (), dict(T=t))()) for t in (a, b)))           # noqa: E731
+    assert two(2.6, 2.9).count("K") == 2 and not two(2.6, 2.6) and not two(None, 2.6), (two(2.6, 2.9), two(2.6, 2.6), two(None, 2.6))
+    assert len(done) > 30, done
+    return f"{len(done)} 個可以選很多筆的功能，9 種怪的一筆都有交代；JDE 只有一邊的畫得出來"
+
+
+def _rcsj_iv(beta, Ic, R, n=61, top=2.0, ways="四段"):
+    """模擬一條接面的 I–V（RCSJ 模型：i = sin φ + φ̇/√β_c + φ̈，電流一格一格走、狀態接著走，所以有遲滯）→ (I, V)。"""
+    import math
+    s, up, dt = 1 / math.sqrt(beta), np.linspace(0, top, n), 0.08
+    path = {"四段": np.r_[up, up[::-1][1:], -up[1:], -up[::-1][1:]], "一段": np.r_[-up[::-1], up[1:]]}[ways]
+    phi, v, out, sin = 0.0, min(path[0], 0) / s, [], math.sin
+    for i in path:
+        m, acc = int(max(50, 10 / s) / dt), 0.0
+        for k in range(2 * m):                                             # 四階 Runge–Kutta；前一半等穩定，後一半平均
+            a1 = i - sin(phi) - s * v
+            p1 = v
+            p2 = v + dt / 2 * a1
+            a2 = i - sin(phi + dt / 2 * p1) - s * p2
+            p3 = v + dt / 2 * a2
+            a3 = i - sin(phi + dt / 2 * p2) - s * p3
+            p4 = v + dt * a3
+            a4 = i - sin(phi + dt * p3) - s * p4
+            phi, v = phi + dt / 6 * (p1 + 2 * p2 + 2 * p3 + p4), v + dt / 6 * (a1 + 2 * a2 + 2 * a3 + a4)
+            acc += v if k >= m else 0.0
+        out.append(acc / m * s)
+    return path * Ic, np.array(out) * Ic * R
+
+
+def check_junction_v2205():
+    """v2.205.0（建議 11、12）：從回復電流算 β_c 和電容（模擬的 I–V 當已知答案）、填一次面積三頁都算 J_c 和 R_N·A；平行板不可能的大電容要說是發熱。"""
+    from .core import junction as JN
+    from .core.registry import load_analyses
+    from .analysis1d._common import sweep_legs
+    rng = np.random.default_rng(2)
+    b, r = np.array(JN.RETRAP).T
+    assert (np.diff(b) > 0).all() and (np.diff(r) < 0).all() and abs(JN.RETRAP[-1][1] / (4 / (np.pi * np.sqrt(200))) - 1) < 0.01, "大 β_c 要接到 4/(π√β_c)"
+    assert all(abs(JN.beta_c(y) / x - 1) < 1e-9 for x, y in JN.RETRAP if y < JN.SAME) and not np.isfinite(JN.beta_c(0.99)) and abs(JN.beta_c(4 / (np.pi * 30)) / 900 - 1) < 0.01
+    out = []
+    for beta, ways in ((2.0, "四段"), (6.0, "四段"), (20.0, "一段")):
+        I, V = _rcsj_iv(beta, 3e-6, 80.0, ways=ways)
+        q = JN.damping(I, V + rng.normal(0, 1e-6, I.size) + 2e-6, sweep_legs(I), 2.5)
+        C = beta * JN.PHI0 / (2 * np.pi * 3e-6 * 80 ** 2)
+        assert abs(q["RN"] / 80 - 1) < 0.03 and abs(q["C"] / C - 1) < 0.18 and abs(q["c_area"] - q["C"] * 1e15 / 2.5) < 1e-9 and q["mixed"] == (ways == "一段"), (beta, q, C)
+        out.append(q["beta"] / beta)
+    I, V = _rcsj_iv(0.3, 3e-6, 80.0)
+    q = JN.damping(I, V + rng.normal(0, 1e-6, I.size), sweep_legs(I))
+    assert not np.isfinite(q["beta"]) and "過阻尼" in JN.damping_words(q, str)[1], q
+    # 頁面：同一筆來回掃；沒有超導的不給（check_no_effect 有測）；每 μm² 太大 → 說是發熱、卡片標不可信
+    I, V = _rcsj_iv(6.0, 3e-6, 80.0)
+    it = [_Run(5, 0.4, I, V + rng.normal(0, 1e-6, I.size))]
+    r = _run_page("上下掃比較", it, jj_area="2.5")
+    c = {k: v for k, v in (q[:2] for q in r.cards)}
+    assert abs(float(c["β_c"]) - 6) < 1 and "fF" in c["電容 C"] and "每 μm²" in r.text and set(r.doubt) == {"β_c", "電容 C"} and "retrapping" in r.export, (c, r.text)
+    r = _run_page("上下掃比較", it, jj_area="0.2")
+    assert "是發熱" in r.text and "是發熱" in r.doubt["電容 C"], r.text
+    r = _run_page("過剩電流", it, jj_area="2.5", delta=0.03)
+    c = {k: v for k, v in (q[:2] for q in r.cards)}
+    assert abs(float(c["J_c"].split()[0]) - 120) < 8 and abs(float(c["R_N·A"].split()[0]) - 200) < 20 and "Jc (A/cm2)" in r.export["excess"][0], c
+    r0 = _run_page("過剩電流", it, delta=0.03)
+    assert not any("J_c" in q[0] for q in r0.cards) and "Jc (A/cm2)" not in r0.export["excess"][0], "沒填面積就和以前一樣"
+    its = [_two_ic(5, s, 61 + (s < 0))[0] for s in (1, -1)]
+    t = _run_page("描出隨磁場變的 Ic", its, jj_area="8", tr_rn="6").text
+    big = float(re.search(r"最大的 Ic = ([\d.]+) μA", t)[1])
+    assert abs(float(re.search(r"J_c = ([\d.]+) A/cm²", t)[1]) / (big * 1e-6 / 8e-8) - 1) < 0.01 and "R_N·A = 48 Ω·μm²" in t, t[:600]
+    for bad in ("", "abc", "-3", "0", None):
+        assert JN.area_of({"jj_area": bad}) is None
+    who = [a.name for lst in load_analyses().values() for a in lst if any(p.key == "jj_area" and p.shared is True for p in a.params)]
+    assert len(who) == 3, ("填一次三頁一起用", who)
+    return f"β_c 算回來是真的 {', '.join(f'{x:.2f}' for x in out)} 倍；過阻尼不給電容；太大說是發熱；面積三頁共用"
+
+
+def check_same_story_v2205():
+    """v2.205.0（建議 2、3、6、7、9、13、14）：磁場中心每頁一致（單獨一張看不出來就不給）、完全對稱寫 0、多筆 Ic(B) 自動畫有掃的那一邊、
+    ΔB 不再偏小而且 ± 蓋得住、色盤換一頁其他頁跟著、圖例不蓋資料（匯出的程式也是）、Tc 挑法。"""
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_agg import FigureCanvasAgg
+    from .analysis1d import ic_vs_T as IT
+    from .analysis1d._common import settle_legends
+    from .analysis2d import ic_edges as E, ic_overlay as O
+    from .core import icfit as F
+    from .core.registry import load_analyses
+    A = {a.name: a for lst in load_analyses().values() for a in lst}
+    cards = lambda r: {str(c[0]): str(c[1]) for c in (r.cards or [])}                             # noqa: E731
+    # 中心（真的 −0.30 mT）
+    pos, neg = (_IcMap(k, s, B0=-0.3, nb=121, n=401) for k, s in ((11, 1), (12, -1)))
+    num = lambda v: float(re.search(r"[−-]?[\d.]+", v)[0].replace("−", "-"))                      # noqa: E731
+    a, b = cards(_run_page("描出隨磁場變的 Ic", [pos, neg])), cards(_run_page("二極體效應 JDE", [pos, neg]))
+    assert abs(num(a["中心 B₀"]) + 0.3) < 0.06 and abs(num(b["中心"]) + 0.3) < 0.06, (a, b)
+    for page in ("切換電流 Ic vs B（磁場）", "超電流分布 J(x)"):
+        r = _run_page(page, [pos])
+        c = cards(r)
+        assert not any(ch.isdigit() for k, v in c.items() if "B₀" in k for ch in v) and "描出隨磁場變的 Ic" in r.text, (page, c)
+    # 完全對稱：剛好 0 就寫 0（以前寫「< 0.417 μA」或 −1e−14）
+    c = cards(_run_page("描出隨磁場變的 Ic", [_same_map()]))
+    d = cards(_run_page("二極體效應 JDE", [_same_map()]))
+    assert c["差最多"].startswith("0 ") and c["η"].startswith("0 %") and d["I⁺ + I⁻ 最大"].startswith("0 ") and d["η 最大"].startswith("0 %"), (c, d)
+    # 多筆 Ic(B)：一張只掃正、一張只掃負 → 各畫有掃的那一邊，圖例寫哪一邊、有寫 run；自己選「正電流」→ 說哪一筆沒有
+    r = _run_page("多筆 Ic(B)", [pos, neg])
+    leg = [t.get_text() for ax in r.fig_.axes if ax.get_legend() for t in ax.get_legend().get_texts()] + [t.get_text() for ax in r.fig_.axes for t in ax.texts]
+    assert any("Ic⁺" in t for t in leg) and any("|Ic⁻|" in t for t in leg), leg
+    r = _run_page("多筆 Ic(B)", [pos, neg], side=O.SIDES[0])
+    assert "12" in r.text and any("有掃的那一邊" in b_[0] for b_ in r.actions), (r.text[:300], [b_[0] for b_ in r.actions])
+    # ΔB：以前乘上 f 的次方再找峰，週期少的時候小 3～8 %；± 以前大 5～10 倍
+    rng, off, cover = np.random.default_rng(1), [], []
+    for per in (4, 10):
+        for k in range(12):
+            x = np.linspace(-per / 2, per / 2, per * 12 + 1)
+            y = 100 * (1 + 0.25 * np.cos(2 * np.pi * (x + rng.random()))) * np.exp(-(x / (0.9 * per)) ** 2) + rng.normal(0, 2, x.size)
+            q = E.osc_period(x, y, ic=y)
+            off.append((per, q["dB"] - 1))
+            cover.append(abs(q["dB"] - 1) <= 2 * q["d_dB"])
+    mean = {n: float(np.median([v for p_, v in off if p_ == n])) for n in (4, 10)}
+    assert abs(mean[4]) < 0.02 and abs(mean[10]) < 0.005 and np.mean(cover) > 0.8 and q["d_dB"] < 0.03, (mean, np.mean(cover), q["d_dB"])
+    # 色盤：同一組的一起換；有正有負的自己一組
+    groups = {}
+    for a_ in A.values():
+        for p_ in a_.params:
+            if p_.key == "cmap":
+                groups.setdefault(p_.shared, []).append(a_.name)
+    assert set(groups) == {"cmap", "cmap 有正有負"} and len(groups["cmap"]) >= 8 and len(groups["cmap 有正有負"]) >= 1, groups
+    # 圖例：指定放的那個角有資料、別的角空著 → 移過去
+    fig = Figure(figsize=(6, 4), layout="constrained")
+    FigureCanvasAgg(fig)
+    ax, x = fig.add_subplot(111), np.linspace(0, 1, 400)
+    ax.plot(x, x ** 6, label="run 1（很長的名字很長的名字）")
+    ax.plot(x, x ** 8, label="run 2（很長的名字很長的名字）")
+    ax.legend(loc="lower right")
+    settle_legends(fig)
+    fig.canvas.draw()
+    box = ax.get_legend().get_window_extent()
+    pts = np.concatenate([ax.transData.transform(ln.get_xydata()) for ln in ax.lines])
+    assert not np.any((pts[:, 0] > box.x0) & (pts[:, 0] < box.x1) & (pts[:, 1] > box.y0) & (pts[:, 1] < box.y1)), "圖例還蓋在線上"
+    # Tc：最高溫只量到 0.4～0.7 Tc 時，R² 最高的那個常常差很多；換成 ± 最小的
+    rng, far, near = np.random.default_rng(3), [], []
+    shapes = (lambda T, c: F.ab_tunneling(T, 1.0, c), lambda T, c: F.ko1_diffusive(T, 1.0, c), lambda T, c: F.gl_depairing(T, 1.0, c), lambda T, c: F.power_law(T, 1.0, c, 1.0, 1.2))
+    for k in range(24):
+        Tc, up = rng.uniform(2, 5), rng.uniform(0.4, 0.7) if k % 2 else rng.uniform(0.75, 0.98)
+        T = np.round(np.linspace(0.3, Tc * up, int(rng.integers(6, 12))), 2)
+        y = shapes[k % 4](T, Tc)
+        c = F.prepare_curve(T, np.maximum(y / y.max() + rng.normal(0, 0.01, T.size), 0))
+        if c is None or len(c["T_fit"]) < 4:
+            continue
+        r = IT._best_Tc(F.IcFitter({"outer": c}).run_all(sns_curves=("inner",)), "outer")
+        (far if k % 2 else near).append(abs(r["params"]["Tc"] / Tc - 1))
+    assert np.mean(np.array(far) > 0.3) <= 0.3 and np.median(near) < 0.03, (far, near)
+    return (f"中心 −0.30 mT 兩頁一樣、單獨一張不給；ΔB 偏 {100 * mean[4]:+.1f} %（4 個週期）、兩倍 ± 蓋住 {np.mean(cover):.0%}；"
+            f"Tc 只量到 0.4～0.7 倍時差三成以上 {np.mean(np.array(far) > 0.3):.0%}")
+
+
+def _same_map():
+    """正、負電流完全一樣大（真的沒有二極體效應）的一張：往 −I、+I 都掃。"""
+    b, I = np.linspace(-6e-3, 6e-3, 81), np.linspace(-1e-4, 1e-4, 241)
+    ic = 7e-5 * np.exp(-((b + 0.3e-3) / 4e-3) ** 2)[:, None]
+    return _Run(9, 1.6, m=_grid(b, I, np.sign(I) * 20 * np.sqrt(np.maximum(I ** 2 - ic ** 2, 0)), ("y_field", "T"), ("appl_current", "A"), ("meas_voltage", "V"), "current_bias"),
+                name="IV vs By_I+_1, V+_2, V-_3, I-_4, T_1.6K", cond="field")
 
 
 def check_same_ic_v2204():
@@ -17292,7 +17884,13 @@ def run_gui_measure(rep, timeout=60):
                 c = _IvRun(k, at, (side,), n=201).curve()
                 return add("IV", f"IV_I+_1, V+_2, V-_3, I-_4, T_1.60K, By_{at:g}mT", [("appl_current", "A", []), ("meas_voltage", "V", ["appl_current"])], ["appl_current", "meas_voltage"],
                            np.column_stack([c.x.values, c.y.values]))
-            return {"maps": maps, "lines": line, "ivs": [iv(10 * i + (s < 0), b, s) for i, b in enumerate((-1.3, -0.3, 0.7)) for s in (1, -1)]}
+            ivs = [iv(10 * i + (s < 0), b, s) for i, b in enumerate((-1.3, -0.3, 0.7)) for s in (1, -1)]
+
+            def two(seed, side, T_K):                                               # v2.205.0：先跳一小步、再整個跳上去的（另一組接點，不和上面的配對）
+                q = _two_ic(seed, side, nB=61, nI=201)[0].m
+                return add("IV vs By", f"IV vs By_I+_5, V+_6, V-_7, I-_8, T_{T_K:g}K", spec, ["y_field", "appl_current", "meas_voltage"],
+                           np.column_stack([q.slow.values.ravel(), q.fast.values.ravel(), q.z.values.ravel()]))
+            return {"maps": maps, "lines": line, "ivs": ivs, "two": [two(5, 1, 0.35), two(6, -1, 0.35), two(7, 1, 0.45), two(8, -1, 0.5)]}
         got = make_db(path, seed=12, extra=more)
         pos, neg, down = got["maps"]
         prepare(root)
@@ -17390,6 +17988,7 @@ def run_gui_measure(rep, timeout=60):
             assert sorted(app._plotted_ids()) == sorted([pos, neg, down]) and "6 點裡 6 點和描線對得上" in app.result.text, (app._plotted_ids(), app.result.text[:500])
             app.set_params({"tr_iv": False})
             pump(lambda: ready() and "Ic_fixed_field" not in app.result.export, "拿掉")
+            _gui_two_ic_v2205(app, *got["two"], ready, pump, rest)
             app.features.select("色圖（微分 dZ/dF）+ 點擊切線")
             pick(neg)
             # ③ 處理那一列：2D 沒有「手動平移」；減平均在微分的圖上看不出差別要說；提醒出現、消失，前面的按鈕不動、不留空位
@@ -24262,6 +24861,11 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("互動 HTML：和畫面一樣（誤差棒、色帶、右軸、小圖、3D；v2.200.0）", check_htmlfig_v2200)
     rep.check("簡報：PowerPoint、PDF、HTML，每台電腦都存得出來（v2.200.0）", check_deck_v2200)
     rep.check("平滑留住跳變、窄的峰（已知答案；v2.203.0）", check_edgesmooth_v2203)
+    rep.check("樣品沒有那個現象就不給數字（40 種反例＋真的有的；v2.205.0）", check_no_effect_v2205)
+    rep.check("兩種 Ic：先跳一小步、再整個跳上去，兩條都描（已知答案；v2.205.0）", check_two_ic_v2205)
+    rep.check("選了的每一筆都有畫、或寫出為什麼沒畫（每一個功能；v2.205.0）", check_all_shown_v2205)
+    rep.check("接面：β_c 和電容、J_c、R_N·A（模擬的 I–V 當答案；v2.205.0）", check_junction_v2205)
+    rep.check("中心、週期、色盤、圖例、Tc 每頁說法一致（已知答案；v2.205.0）", check_same_story_v2205)
     rep.check("找 Ic 的四頁給一樣的 Ic（已知答案；v2.204.0）", check_same_ic_v2204)
     rep.check("平滑微分、修 noise、尖刺、自動色階、看弱的結構（已知答案；v2.204.0）", check_sharper_v2204)
     rep.check("Tc 不高過歸零的溫度、超過上限不給透明度（v2.204.0）", check_tc_excess_v2204)

@@ -4,7 +4,7 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis, sections, sharp
-from ._common import (see_both, auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
+from ._common import (see_both, auto_slope, current_step, X0_PARAM_LABEL, cmap_param, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
                       diode_axis, fraunhofer_fit, fraunhofer_report, fraunhofer_width, to_float, ic_of, ic_rows, is_slope_method,
                       current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
@@ -89,7 +89,7 @@ def _warm(items, p, progress):
     P("hi", "擬合範圍上限（慢軸單位，空白 = 全部）", "", active=lambda p: p.get("fraun"),
       hide_with="fraun",
       needs="勾「Fraunhofer sinc 擬合」"),
-    P("cmap", "色盤", "magma", CMAPS),
+    cmap_param("magma"),
     P("map_d", "左邊色圖畫微分 dV/dI", False, tip="邊界是一條亮線，比較看得出 Ic 的點有沒有貼著它；找 Ic 還是用原本的 V"),
     P("swap", "⇄ 交換左邊色圖的 X / Y 軸（電流放 X、磁場放 Y）", False,
       tip="只換左邊的色圖（切換點跟著換）；右邊的 Ic 圖、門檻檢查不變。依資料庫記住"),
@@ -299,7 +299,7 @@ def switching(fig, items, p):
     stuck = [who for who, y in (("I>0", Icp), ("I<0", Icn)) if is_slope_method(method) and stays(I, y)]
     if stuck:                                              # v2.167.0：斜率最大的常常是一直不動的那條橫線；真的另外有一條會動的才提醒（Ic 本來就不太變的不吵）
         from .ic_trace import map_ic
-        moving = map_ic(m, {}, None)
+        moving = map_ic(m, dict(tr_use=""), None)
         stuck = [who for who in stuck if moves(I, moving[0 if who == "I>0" else 1])]
     if stuck:
         lines.append(f"⚠ {'、'.join(stuck)}：六成以上的磁場都找到同一個電流，可能是一直不動的橫線（引線、接點自己的轉變），不是隨磁場變的 Ic → 改用「描出隨磁場變的那條」")
@@ -336,6 +336,9 @@ def switching(fig, items, p):
                               [ln_p.get_color(), ln_n.get_color() if ln_n is not None else "C1"])
                 if ax2.get_legend() is not None:
                     ax2.legend(fontsize=8)
+    if line:
+        from ._small import note as two_kinds
+        lines += two_kinds(sharp(it).map2d(), p, it.run_id)                      # v2.205.0：先跳一小步的樣品有兩種 Ic，說這裡是哪一種
     if uses_threshold(method) and not zo and len(lines) == told:               # v2.204.0：小的 Ic 還沒到門檻：量到的是「門檻 ÷ 電阻」，不是 Ic
         from .switch_compare import strays
         t_ = strays(sharp(it).map2d(), (Icp, Icn))
@@ -403,10 +406,18 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
     if not np.isfinite(y).any():                            # 只掃一邊、選到沒有的那一邊：用有的（v2.174.0；以前只掃負電流的一定擬合失敗）
         which, y = (FIT_ON[1], Icn) if np.isfinite(Icn).any() else (FIT_ON[0], Icp)
     lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
+    from .ic_trace import own_center
+    b0, e0, at = own_center(S, Icp, Icn, unit)                     # v2.205.0：中心每一頁同一套
     f = fraunhofer_width(fraunhofer_fit(S, y, lo, hi), unit)      # v2.180.0：電流不均勻時 ΔB、面積照整個圖案算
     span = dict(ax=ax2, lo="lo", hi="hi", label="Fraunhofer 擬合範圍")
     if f is None:
-        return ["Fraunhofer 擬合失敗：點太少或看不出中央的 lobe（可以用 Shift + 拖曳選範圍）"], [], span
+        return [at, "Fraunhofer 擬合失敗：點太少或看不出中央的 lobe（可以用 Shift + 拖曳選範圍）"], [], span
+    if f["lone"]:                                                 # v2.205.0：只有一個中央峰 → 不畫擬合、不給 ΔB 和面積（以前三角形、高斯形的也給）
+        said = [at, f"Fraunhofer 擬合（用 {which}）：{f['why']}"]
+        W, L = float(p.get("W_um") or 0), float(p.get("L_um") or 0)
+        if W > 0 and L > 0:
+            said.append(f"　照填的 W·L = {W * L:.4g} μm²，ΔB 至少要 {2.067833848e-15 / (W * L * 1e-12) / v.s_scale:.4g} {unit} 才看得到第一個谷")
+        return said, [("干涉", "沒有看到")] + ([("中心 B₀", f"{b0:.3g} {unit}")] if b0 is not None else []), span
     xx = np.linspace(np.nanmin(S) if lo is None else lo, np.nanmax(S) if hi is None else hi, 600)
     ax2.plot(xx, f["func"](xx) / cs, "--", color="0.15", lw=1.3, gid="nohover",
              label=f"sinc 擬合（ΔB = {f['sinc_dB']:.3g} {unit}{'，電流不均勻，只當參考' if f['odd'] else '，不可信' if f['why'] else ''}）")
@@ -433,6 +444,9 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
         ax2.axvspan(a, b, color="#3b82f6", alpha=0.08, lw=0, gid="nohover", zorder=0)
     lines, cards = fraunhofer_report(f, v.s_scale, unit, float(p.get("W_um") or 0), float(p.get("L_um") or 0))
     lines[0] = f"{lines[0]}（用 {which}）"
+    lines.insert(0, at)
+    if b0 is not None and abs(f["B0"] - b0) > max(3 * np.hypot(e0, f["d_B0"] if np.isfinite(f["d_B0"]) else 0.0), 0.05 * f["dB"]):
+        lines.insert(1, f"　擬合的 B₀（{f['B0']:.3g} {unit}）和它差 {f['B0'] - b0:+.2g} {unit}：圖案左右不對稱（二極體效應、自場），擬合的中心被拉偏，磁場的 0 用上面那一個")
     if fits is not None:
         fits.append(dict(f["rep"], why=f["why"], r2_all=f["r2_all"]))
     export["fraunhofer_fit"] = (["dB", "d_dB", "B0", "Ic0_uA", "A_eff_um2", "R2", "dB_uniform_sinc"],

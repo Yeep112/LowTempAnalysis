@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import evidence as EV
 from ..core import fitreport as FR
 from ..core import physics as PH
 from ..core.measurement import si_scale
@@ -60,6 +61,21 @@ def split_dir(T, min_pts=20):
     return {k: v for k, v in out.items() if v.sum() >= min_pts} or {"全部": np.isfinite(T)}
 
 
+def _rrr_metal(T, R, sig, q="R"):
+    """沒有超導轉變的樣品：R(最高溫) / R(最低溫) → (名稱, 文字)；點太少 → None。"""
+    m = max(3, T.size // 40)
+    if T.size < 2 * m:
+        return None
+    a, b = float(np.median(R[-m:])), float(np.median(R[:m]))
+    if not a > 0 or not b > 0:
+        return None
+    t1, t0 = float(np.median(T[-m:])), float(np.median(T[:m]))
+    e = 1.2533 * float(sig or 0.0) / np.sqrt(m)
+    v = a / b
+    name = f"{q}({t1:.3g} K)/{q}({t0:.3g} K)"
+    return (f"RRR = {name}" if t1 > 250 and t0 < 12 and v > 1 else name), PH.fmt_pm(v, v * float(np.hypot(e / a, e / b)))
+
+
 @analysis("1D", NAME, group="超導 × 溫度", icon="↧", order=110, fits=True, params=[
     P("dirs", "升溫 / 降溫", DIRS[0], DIRS, tip="分開：各算一次 T_c，相差多少 = 溫度計和樣品的遲滯（降溫太快時很大）"),
     P("rn_T", "R_N 取在 T =（K；0 = 自動：轉變剛結束的地方）", 0.0, tip="正常態電阻的位置；有填就用那個溫度的 R"),
@@ -68,7 +84,7 @@ def split_dir(T, min_pts=20):
         "升溫、降溫分開算看遲滯。溫度可以是掃描軸，也可以是一起記錄的溫度那一欄。")
 def tc_rrr(fig, items, p):
     ax = fig.add_subplot(111)
-    lines, cards, rows, fits = [], [], [], []
+    lines, cards, rows, fits, doubt = [], [], [], [], {}
     data, yunit = [], None
     for it in items:
         got = rt_of(it)
@@ -95,12 +111,17 @@ def tc_rrr(fig, items, p):
             if float(p["rn_T"]) > 0:
                 o = np.argsort(T[m])
                 RN = float(np.interp(float(p["rn_T"]), T[m][o], R[m][o]))
-            det = PH.tc_detail(T[m], R[m], RN)
+            det, seen, why, looks, _top = EV.find_transition(T[m], R[m], RN)
             lv, RN, er = det["T"], det["RN"], det["err"]
-            if not lv:
-                lines.append(f"run {it.run_id} {name}：找不到轉變")
-                continue
             Tq, Rq, nq = PH.merge_T(T[m], R[m])
+            if seen == "no" or not lv:                           # v2.205.0：一般金屬以前也寫 T_c（49.6 K）、RRR 寫成 1.00
+                lines.append(f"run {it.run_id} {name}：沒有看到超導轉變，不給 T_c（{why or '找不到轉變'}）".replace("  ", " "))
+                got = _rrr_metal(Tq, Rq, det["sigma"], q_)
+                if got is not None:
+                    lines.append(f"　{got[0]} = {got[1]}")
+                if not cards:
+                    cards = [("T_c", EV.NONE)] + ([("看到的樣子", looks)] if looks else []) + ([got] if got is not None else [])
+                continue
             tmax, Rmax = float(Tq[-1]), float(Rq[-1])            # 最高溫那一小段的平均，不是單一個點
             rrr = Rmax / RN if RN else float("nan")
             drrr = abs(rrr) * float(np.hypot(det["dRN"] / RN, det["sigma"] / np.sqrt(nq[-1]) / Rmax)) if RN and Rmax else np.nan
@@ -113,6 +134,10 @@ def tc_rrr(fig, items, p):
             rname = "RRR" if tmax > 250 else f"{q_}({tmax:.3g} K)/{q_}_N"
             notes = [f"轉變裡只有 {det['n_in']} 個點：T_c 是內插出來的，要準就在轉變附近量密一點"] \
                 if 0.1 in lv and 0.9 in lv and det["n_in"] < 4 else []
+            if det.get("left", 0) > 0.05:
+                notes.append(f"轉變完還剩 {100 * det['left']:.0f} % 的電阻：可能是接點電阻，或只有一部分超導")
+            if seen == "unsure" and why:
+                notes.append(f"不一定是超導轉變：{why}")
             rep = FR.make(f"T_c（{name}）" if len(groups) > 1 else "T_c", [
                 FR.par("T_c 50 %", lv.get(0.5), er.get(0.5), "K"), FR.par("T 10 %", lv.get(0.1), er.get(0.1), "K"),
                 FR.par("T 90 %", lv.get(0.9), er.get(0.9), "K"), FR.par("ΔT", width, dwidth, "K"),
@@ -125,6 +150,8 @@ def tc_rrr(fig, items, p):
             if not cards:
                 cards = [("T_c（50 %）", PH.fmt_pm(lv.get(0.5, np.nan), er.get(0.5, np.nan), "K")),
                          ("ΔT（10–90 %）", PH.fmt_pm(width, dwidth, "K")), (rname, PH.fmt_pm(rrr, drrr))]
+                if seen == "unsure" and why:
+                    doubt = {k_: f"run {it.run_id}：{why}" for k_, _v in cards[:2]}
         if "升溫" in tc50 and "降溫" in tc50 and tc50["升溫"] and tc50["降溫"]:
             h = tc50["升溫"] - tc50["降溫"]
             dh = float(np.hypot(e50["升溫"], e50["降溫"]))
@@ -140,6 +167,6 @@ def tc_rrr(fig, items, p):
         ax.set_yscale("log")
     if data:
         ax.legend(fontsize=7)
-    return Result(text="\n".join(lines), cards=cards[:4], fits=fits, export={"tc": (
+    return Result(text="\n".join(lines), cards=cards[:4], doubt=doubt, fits=fits, export={"tc": (
         ["run_id", "dir", "T10 (K)", "T50 (K)", "T90 (K)", "R_N", "RRR", "T_max (K)", "dT10", "dT50", "dT90", "dR_N", "dRRR"], rows)},
         hint=f"空心點 = 10 / 50 / 90 % 的位置；虛點線 = {q_}_N；實線升溫、虛線降溫")

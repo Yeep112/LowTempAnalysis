@@ -15,6 +15,7 @@ from ..core import fridgelog as FL
 from ..core.registry import P, Result, analysis, sharp
 from ._common import (see_both, CMAPS, IC_EDGE_M, IC_METHODS, IC_TRACE_M, RANGES, add_map, color_limits, current_unit, fmt_current, halves, ic_find_params, load_view, near_T, pre_order,
                       switching_current)
+from . import _reading as RE
 from .dynes_fulton import _ic_shared
 
 NAME = "正負對折 2D（Ic⁺、|Ic⁻| 對磁場）"
@@ -177,6 +178,9 @@ def mirror2d(fig, items, p):
     if p.get("ic_method") != IC_TRACE_M:
         from .switch_compare import strays
         note += [t for t in [strays(find, (Icp, Icn))] if t]
+    else:
+        from ._small import note as two_kinds
+        note += two_kinds(find, p, ip.run_id if ip is in_ else None)
     lines += note
     step = float(np.median(np.diff(g)))
     cs, cu = current_unit(np.concatenate([Icp, Icn]))
@@ -214,15 +218,15 @@ def mirror2d(fig, items, p):
         ax2.plot(bs, a / cs, "-", lw=1, color="C0", alpha=0.55, label=f"到 {q:g} mV")
         ax2.plot(bs, b / cs, "-", lw=1, color="C1", alpha=0.55, label="_nolegend_")
         if np.isfinite(a - b).any():
-            lines.append(f"電壓到 {q:g} mV：正、負平均 {fmt_current(np.nanmean(a))}、{fmt_current(np.nanmean(b))}，平均差 {np.nanmean(a - b) / cs:+.3g} {cu}")
-    d, s = Icp - Icn, Icp + Icn
+            lines.append(f"電壓到 {q:g} mV：正、負平均 {fmt_current(np.nanmean(a))}、{fmt_current(np.nanmean(b))}，平均差 {RE.signed(np.nanmean(RE.minus(a, b)) / cs)} {cu}")
+    d, s = RE.minus(Icp, Icn), Icp + Icn
     with np.errstate(divide="ignore", invalid="ignore"):
         eta = np.where(s > 0, d / s, np.nan) * 100
     cards, fl = [], None
     if np.isfinite(d).any():
         k = int(np.nanargmax(np.abs(d)))
-        lines.append(f"差最多：{d[k] / cs:+.3g} {cu} @ {v.s_label.partition(' (')[0]} = {bs[k]:.4g}（η = {eta[k]:+.1f} %）；每個電流點 {fmt_current(step)}")
-        cards = [("差最多", f"{d[k] / cs:+.3g} {cu}"), ("η", f"{eta[k]:+.1f} %"), ("在", f"{bs[k]:.4g} {v.s_label.partition('(')[2].rstrip(')')}")]
+        lines.append(f"差最多：{RE.signed(d[k] / cs)} {cu} @ {v.s_label.partition(' (')[0]} = {bs[k]:.4g}（η = {RE.pct(eta[k], 1)}）；每個電流點 {fmt_current(step)}")
+        cards = [("差最多", f"{RE.signed(d[k] / cs)} {cu}"), ("η", RE.pct(eta[k], 1)), ("在", f"{bs[k]:.4g} {v.s_label.partition('(')[2].rstrip(')')}")]
         fl = flip_match(B, Icp, Icn) if p.get("flipB", True) else None
         su = v.s_label.partition("(")[2].rstrip(")")
         if fl:

@@ -15,6 +15,23 @@ from __future__ import annotations
 
 import numpy as np
 
+def minus(a, b):
+    """a − b；差不到兩個數字的十億分之一 = 完全一樣，寫 0（v2.205.0：以前正負完全一樣的樣品會寫「差 −2.03×10⁻¹⁴ μA、−0 %」）。"""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    with np.errstate(invalid="ignore"):
+        return np.where(np.abs(a - b) <= 1e-9 * (np.abs(a) + np.abs(b)), 0.0, a - b)
+
+
+def signed(v, how=".3g"):
+    """有正負號的數字；0 就是 0（不寫 +0、−0）。"""
+    return "0" if float(f"{v:{how}}") == 0 else f"{v:+{how}}"
+
+
+def pct(v, dec=0):
+    """有正負號的百分比；四捨五入之後是 0 就寫 0。"""
+    return "nan %" if v != v else f"{signed(round(float(v), dec), f'.{dec}f')} %"
+
+
 HIGH = 25.0        # 下一點就比雜訊高這麼多倍 = 一格就跳上去
 BACK = 12          # 往回推最多幾格
 

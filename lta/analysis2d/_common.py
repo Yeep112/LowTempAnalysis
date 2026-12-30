@@ -18,6 +18,15 @@ CMAPS = ["magma", "inferno", "viridis", "plasma", "cividis", "hot", "RdBu_r", "c
 RANGES = ["自動", "全範圍", "手動", "1–99 %（v2.203 以前的自動）"]
 
 
+def cmap_param(default="magma", **kw):
+    """「色盤」參數（v2.205.0：以前 13 頁各記各的）：換了一頁，其他頁一起換。有正有負的圖（預設紅藍、白色 = 0）自己一組，不會被換成單向的。"""
+    from ..core.colornorm import TWO_SIDED
+    from ..core.registry import P
+    two = default in TWO_SIDED
+    return P("cmap", "色盤", default, CMAPS, shared="cmap 有正有負" if two else "cmap", **dict(dict(
+        tip="換了之後，別的色圖頁面也一起換" + ("（只換有正有負、中間白色 = 0 的那幾頁）" if two else "（有正有負的紅藍色圖不會跟著換）")), **kw))
+
+
 # ---------------------------------------------------------------------------
 # 計算核心（批次分析 batch/jobs/field.py 也用這些）
 # ---------------------------------------------------------------------------
@@ -1706,8 +1715,9 @@ def first_cut_x(x_axis, origin_line=False, zero_cut=False):
 
 def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_line=False,
                  cut_title="cut", show_origin=True, cut_marks=True, first_cut=True, stack=None, suggest=None,
-                 zero_cut=False, under=None):
+                 zero_cut=False, under=None, peaks=None):
     """色圖（左）＋ 切線面板（右）。回傳點擊處理函式（左鍵加切線、右鍵刪除）或 None。
+    peaks（v2.205.0）：{第幾條掃描: [(切線橫軸的位置, 字)…]}：選取的那條切線上標出 Ic 在哪裡（主要的、先跳的小峰）。
     labels = (x 軸, y 軸, z 軸)
     suggest：只掃一邊、沒有平移時「切換電流最大的位置」（建議的 B₀）：色圖上畫點虛線，按「對準 B₀」之前就看得到
     zero_cut（v2.115.0）：沒有平移（沒勾 B₀）的磁場資料，第一條切線畫在 B = 0（範圍有包含 0 時；沒有就照舊畫在中間）"""
@@ -1799,9 +1809,35 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         ax_cut.legend(fontsize=7, title=getattr(ax_cut, "_lta_leg_title", None) or tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
         select(len(state["lines"]) - 1)
 
+    def untag():
+        for a in state.pop("tags", ()):
+            try:
+                a.remove()
+            except (ValueError, NotImplementedError):          # 已經跟著清掉了
+                pass
+
+    def tag():
+        """選取的那條切線：Ic 在哪裡、多少（很小的峰肉眼看不到，要指出來）。"""
+        untag()
+        k = state.get("sel")
+        if not peaks or k is None or not (0 <= k < len(state["xs"])) or k >= len(state["lines"]):
+            return
+        ln, out = state["lines"][k], []
+        u, w = np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)
+        high = np.nanmax(w) if np.isfinite(w).any() else 0.0
+        for at, text in peaks.get(int(np.argmin(np.abs(X_axis - state["xs"][k]))), ()):
+            j = int(np.nanargmin(np.abs(u - at)))
+            near = w[max(j - 2, 0):j + 3]
+            top = float(np.nanmax(near)) if np.isfinite(near).any() else 0.0
+            tall = top > 0.75 * high                          # 最高的那根：字寫在旁邊，不要超出圖
+            out.append(ax_cut.annotate(text, (at, top), xytext=(9, -3) if tall else (0, 16), textcoords="offset points", ha="left" if tall else "center", va="top" if tall else "bottom",
+                                       fontsize=7.5, color=ln.get_color(), arrowprops=None if tall else dict(arrowstyle="-|>", lw=0.9, color=ln.get_color(), shrinkA=0, shrinkB=1), gid="nohover"))
+        state["tags"] = out
+
     def select(k):
         """「選取」的切線畫粗一點（Delete 鍵刪的就是它）。"""
         state["sel"] = k
+        tag()
         for j, ln in enumerate(state["lines"]):
             ln.set_linewidth(2.4 if j == k else 1.3)
         for j, mk in enumerate(state["marks"]):
@@ -1832,6 +1868,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
     def clear():
         for a in state["lines"] + state["marks"]:
             a.remove()
+        untag()
         state.update(lines=[], marks=[], xs=[], n=0, sel=None)
         leg = ax_cut.get_legend()
         if leg:
@@ -2120,6 +2157,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
                 x = inv.transform((event.x, event.y))[0]
                 x = min(max(x, X_axis.min()), X_axis.max())
             move_cut(d["k"], x)
+            untag()
             yk = np.asarray(state["lines"][d["k"]].get_ydata(), float)
             yk = yk[np.isfinite(yk)]
             lo, hi = sorted(ax_cut.get_ylim())
@@ -2134,6 +2172,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             if d is not None:                      # 拖曳結束
                 restack()
                 refresh_legend()
+                tag()
                 redraw(canvas)
                 notify()
                 return
@@ -2172,6 +2211,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         move_cut(k, X_axis[j])
         restack()
         refresh_legend()
+        tag()
         try:
             ax_cut.relim()
             ax_cut.autoscale_view()
@@ -2212,6 +2252,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         restack()
         ax_cut.relim()
         ax_cut.autoscale_view()
+        tag()
 
     on_mouse.set_post = set_post
     on_mouse.cut_labels = (yl, zl)
@@ -2333,6 +2374,7 @@ def _sinc_abs(B, Ic0, B0, dB):
 
 def fraunhofer_fit(B, Ic, lo=None, hi=None):
     """B（任意單位）、Ic → dict(Ic0, B0, dB, d_Ic0, d_B0, d_dB, r2, n, func, why, of)；擬合失敗回傳 None。
+    lone = 整條不是干涉圖案（core/fraun.seen）：各頁不給 ΔB、有效面積，寫 core/fraun.lone 的說明。
     lo / hi：只用這個範圍的點（例如只擬合中央幾個 lobe）。
     起點不是猜的：所有可能的 ΔB 先掃過一遍（core/fraun.search，v2.178.0）。why = 這個 ΔB 為什麼不能信（空白 = 可以）；of = 範圍裡有幾個磁場（n 個有 Ic）。"""
     from ..core import fraun
@@ -2370,7 +2412,8 @@ def fraunhofer_fit(B, Ic, lo=None, hi=None):
     why = fraun.why(B, Ic, found)
     if why and len(B) < 0.8 * of:
         why += f"（{of} 個磁場只描到 {len(B)} 個）"
-    return dict(why=why, of=of, Ic0=float(popt[0]), B0=float(popt[1]), dB=float(abs(popt[2])), d_Ic0=float(err[0]),
+    lone = not fraun.seen(B, Ic, found, whole=True)          # v2.205.0：只有一個中央峰、沒有側峰 → 不是「不準」，是看不出有沒有干涉
+    return dict(why=why, lone=lone, of=of, Ic0=float(popt[0]), B0=float(popt[1]), dB=float(abs(popt[2])), d_Ic0=float(err[0]),
                 d_B0=float(err[1]), d_dB=float(err[2]), r2=r2, n=len(B), x=B, y=Ic, resid=Ic - pred,
                 rmse=float(np.sqrt(np.mean((Ic - pred) ** 2))),
                 func=lambda x, q=tuple(popt): _sinc_abs(np.asarray(x, float), *q))
@@ -2382,6 +2425,9 @@ def fraunhofer_width(f, unit=""):
     → f["dB"]、f["d_dB"] 換成照整個圖案算的，原本的留在 f["sinc_dB"]；f["odd"] = 一句說明；f["why"] 連「看不準」一起寫；f["r2_all"] = 不均勻的式子合不合。"""
     from ..core import fraun
     if f is None or "sinc_dB" in f:
+        return f
+    if f.get("lone"):
+        f.update(sinc_dB=f["dB"], odd="", r2_all=f["r2"], why=fraun.lone(f["x"], f["y"], f["dB"], unit, f["of"]))
         return f
     q = fraun.spread(f["x"], f["y"], f["dB"], f["B0"])
     f["sinc_dB"], f["odd"], f["r2_all"] = f["dB"], "", f["r2"]

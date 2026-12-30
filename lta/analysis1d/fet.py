@@ -17,6 +17,7 @@ from ..core.lazy import savgol_filter
 from ..core.registry import P, Result, analysis
 from ..core.measurement import si_scale, plain
 from ..core.physics import fmt_pm, linfit
+from ..core import evidence as EV
 from ..core import fitreport as FR
 from ._common import curves_of, sweep_legs, add_sweep_key
 
@@ -152,6 +153,23 @@ def fet_metrics(vg, i, smooth=7, ss_window=5, method=VTH_METHODS[0]):
     return out
 
 
+def gating(vg, i, m):
+    """閘極有沒有把電流開關（v2.205.0）→ (電流變了幾成, 沒有開關的原因, Vth 不能信的原因)；沒問題 = 空白。
+    以前閘極完全沒有作用時照樣外插：只掃 ±60 V，Vth 寫 −471 V。"""
+    vg, ia = np.asarray(vg, float), np.abs(np.asarray(i, float))
+    ok = np.isfinite(vg) & np.isfinite(ia)
+    vg, ia = vg[ok], ia[ok]
+    if len(vg) < 5 or not np.max(ia) > 0:
+        return np.nan, "", ""
+    w = min(max(7, len(vg) // 20) | 1, len(vg) - (0 if len(vg) % 2 else 1))
+    s = _smooth(ia[np.argsort(vg)], w)
+    part, lo, hi = float((np.max(s) - np.min(s)) / np.max(s)), float(np.min(vg)), float(np.max(vg))
+    if part < 0.1:
+        return part, f"閘極從 {lo:g} 掃到 {hi:g} V，電流只變了 {100 * part:.2g} %，看不出開關", ""
+    out = max(lo - m["vth"], m["vth"] - hi) if np.isfinite(m["vth"]) else 0.0
+    return part, "", (f"外插到掃描範圍外面 {out:.3g} V：這個範圍裡沒有關掉，Vth 只能參考" if out > hi - lo else "")
+
+
 def _line(out, f):
     """線性區的直線 I = a·Vg + b → gm、Vth 和誤差（Vth = −b/a；a、b 的誤差是相關的）。"""
     a, b = f["a"], f["b"]
@@ -206,7 +224,7 @@ def transfer_curve(fig, items, p):
     lines, rows = [], []
     head = f"{'run':>5} {'方向':<4} {'Vth (V)':>9} {'gm (S)':>11} {'on/off':>10} {'SS (mV/dec)':>12} {'μ (cm²/Vs)':>11}"
     lines.append(head)
-    cards_src, fits, no_ss = [], [], []
+    cards_src, fits, no_ss, idle = [], [], [], []
     for it, c in zip(items, curves):
         vg_all, i_all = c.x.values, c.y.values
         vds = float(p["vds"]) if str(p["vds"]).strip() else vds_from_name(getattr(it.info, "exp_name", ""))
@@ -217,6 +235,9 @@ def transfer_curve(fig, items, p):
             o = np.argsort(vg)
             vg, i = vg[o], i[o]
             m = fet_metrics(vg, i, p["smooth"], p["ss_window"], p.get("vth_method", VTH_METHODS[0]))
+            m["part"], m["idle"], m["far"] = gating(vg, i, m)
+            if m["idle"]:                                     # 沒有開關：Vth、SS、遷移率都沒有意義（漏電也會有一點斜率）
+                m.update({k_: np.nan for k_ in ("vth", "d_vth", "gm", "d_gm", "ss", "vg_ss", "d_ss")})
             mu = mobility(m["gm"], p["L_um"], p["W_um"], p["tox_nm"], p["eps_r"], vds) if vds else np.nan
             ls = "-" if fwd else "--"
             lab = it.label if k == 0 else f"_{it.label}"
@@ -240,12 +261,15 @@ def transfer_curve(fig, items, p):
             if len(legs) == 1:
                 direction = "單向"
             res_legs.append((fwd, m))
-            fits.append(FR.make("FET" + (f"（{direction}）" if len(legs) > 1 else ""), [
-                FR.par("Vth", m["vth"], m["d_vth"], "V", offset=True), FR.par("gm", abs(m["gm"]) * 1e6, m["d_gm"] * 1e6, "μS"),
-                FR.par("SS", m["ss"], m["d_ss"], "mV/dec") if np.isfinite(m["ss"]) else None,
-                FR.par("μ", mu, mu * m["d_gm"] / abs(m["gm"]) if m["gm"] else np.nan, "cm²/Vs") if np.isfinite(mu) else None],
-                r2=np.nan, n=m["n"], run=it.run_id, label=str(it.label)))
-            if not np.isfinite(m["ss"]):
+            if not m["idle"]:
+                fits.append(FR.make("FET" + (f"（{direction}）" if len(legs) > 1 else ""), [
+                    FR.par("Vth", m["vth"], m["d_vth"], "V", offset=True), FR.par("gm", abs(m["gm"]) * 1e6, m["d_gm"] * 1e6, "μS"),
+                    FR.par("SS", m["ss"], m["d_ss"], "mV/dec") if np.isfinite(m["ss"]) else None,
+                    FR.par("μ", mu, mu * m["d_gm"] / abs(m["gm"]) if m["gm"] else np.nan, "cm²/Vs") if np.isfinite(mu) else None],
+                    r2=np.nan, n=m["n"], run=it.run_id, label=str(it.label)))
+            if m["idle"]:
+                idle.append(f"run {it.run_id}（{direction}）：{m['idle']}")
+            elif not np.isfinite(m["ss"]):
                 no_ss.append(f"run {it.run_id}（{direction}，{m['n_sub']} 點）")
             if not cards_src:
                 cards_src.append((m, mu))
@@ -281,23 +305,29 @@ def transfer_curve(fig, items, p):
         main.legend(fontsize=8)
     lines.append("")
     lines += [f"run {q['run']} {q['name']}：" + "，".join(FR.par_text(x) for x in q["params"] if np.isfinite(x["value"])) for q in fits[:12]]
+    lines += ["⚠ " + t + "：不給 Vth、SS" for t in idle[:6]]
     if no_ss:
         lines.append("⚠ SS 算不出來：次臨界區（雜訊底到半開之間）不到 3 點 → " + "、".join(no_ss[:6]) + "。閘極電壓步距要更細")
     lines.append(("Vth：電流 20–80% 線性區直線外插（▼）" if p["vth_method"] == VTH_METHODS[0]
                   else "Vth：最大跨導處的切線外插（▼）") + "；SS：○ 處最陡的次臨界斜率；"
                  "μ = gm·L / (W·Ci·|Vds|)，Ci = ε0·εr / t_ox")
     lines.append("I_off = |I| 每一小段取中位數後最小的（不是單一最小點）；± 只含量測雜訊，不含接觸電阻、尺寸、介電常數的誤差")
-    cards = []
+    cards, doubt = [], {}
     if cards_src:
         m0, mu0 = cards_src[0]
-        if np.isfinite(m0["vth"]):
+        if m0["idle"]:
+            cards += [("Vth", EV.NONE), ("電流變了", f"{100 * m0['part']:.2g} %")]
+        elif np.isfinite(m0["vth"]):
             cards.append(("Vth", f"{m0['vth']:.4g} V"))
-        if np.isfinite(m0["on_off"]):
+            if m0["far"]:
+                doubt["Vth"] = m0["far"]
+                lines.append("⚠ Vth " + m0["far"])
+        if np.isfinite(m0["on_off"]) and not m0["idle"]:
             cards.append(("on/off", f"{m0['on_off']:.3g}"))
         if np.isfinite(m0["ss"]):
             cards.append(("SS", f"{m0['ss']:.4g} mV/dec"))
         if np.isfinite(mu0):
             cards.append(("μ", f"{mu0:.4g} cm²/Vs"))
-    return Result(text="\n".join(lines), cards=cards, fits=fits, export={"fet": (
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, fits=fits, export={"fet": (
         ["run_id", "T_K", "direction", "Vds_V", "Vth_V", "gm_S", "I_on_A", "I_off_A", "on_off", "SS_mV_per_dec",
          "mobility_cm2_per_Vs", "d_Vth_V", "d_gm_S", "d_SS"], rows)})

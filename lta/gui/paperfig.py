@@ -16,6 +16,7 @@ from contextlib import contextmanager
 import numpy as np
 
 from ..core import figtext as FT, mathsafe as MS
+from ..core.colornorm import TWO_SIDED as _TWO_SIDED
 from ..core.measurement import plain
 from ..core.quiet import swallowed as _swallowed
 from . import legendhide as LH, panels as PN
@@ -72,7 +73,6 @@ PALETTES = {
 _MONO = ["-", "--", ":", "-", "--", ":"]
 CMAPS = ["", "viridis", "inferno", "magma", "cividis", "RdBu_r", "coolwarm", "seismic", "Blues", "gray", "gray_r", "turbo"]
 SIGNED = "RdBu_r"                                               # 自動：有正有負的色圖用紅藍、白色是 0（v2.197.0）
-_TWO_SIDED = {"RdBu_r", "RdBu", "coolwarm", "seismic", "bwr", "PuOr", "PiYG"}
 
 
 def spec_of(data=None):

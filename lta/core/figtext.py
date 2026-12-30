@@ -38,6 +38,11 @@ WORDS = {
     "Ic⁺ 大最多的磁場": "field where Ic⁺ exceeds most", "|Ic⁻| 大最多的磁場": "field where |Ic⁻| exceeds most", "最大的 Ic（照 dV/dI 的峰）": "largest Ic (from dV/dI peak)",
     "最大的 Ic（照原始的 V）": "largest Ic (from raw V)", "對閘極電壓": " vs gate voltage", "對溫度": " vs temperature", "對磁場": " vs field", "，照 dV/dI 的峰": ", from dV/dI peak", "，照原始的 V": ", from raw V",
     "靠相鄰溫度": "using neighbouring temperatures", "沒有看到超導轉變：不給 ": "no superconducting transition seen: not giving ",
+    # 主要跳變之前的小台階、沒有配成對的（v2.205.0）
+    "第一個 Ic（最先跳的）": "first Ic (small early step)", "第二個 Ic（主要跳上去的）": "second Ic (main jump)", "細點線：用第一個 Ic": "thin dotted: first Ic", "細點線：用第二個 Ic": "thin dotted: second Ic",
+    "第一個 Ic": "first Ic", "第二個 Ic": "second Ic",
+    "（沒有配對）": " (unpaired)", "，只有 I⁺": ", I⁺ only", "，只有 I⁻": ", I⁻ only",
+    "（沒有 run ": " (without run ", "：缺另一種電流）": ": other current missing)", "沒有看到干涉（側峰）": "no interference (side lobes) seen", "中性點": "neutral point",
     # JDE
     "ΔI = I⁺ − I⁻：超導範圍多寬": "ΔI = I⁺ − I⁻: width of the superconducting range", "I⁺ + I⁻：正負不對稱多少（灰色裡面 = 和 0 分不出來）": "I⁺ + I⁻: asymmetry (gray: not distinguishable from 0)", "η：灰色裡面 = 和 0 分不出來": "η (gray: not distinguishable from 0)",
     "I⁺ + I⁻：正負不對稱多少（看二極體效應）": "I⁺ + I⁻: asymmetry (diode effect)",
@@ -71,7 +76,7 @@ WORDS = {
     "線性化": "linearized", "去上限": "clipped part removed", "參考": "reference", "平移 y": "shifted in y", "對稱化": "symmetrized", "裁切": "cropped", "平移": "shifted",
 }
 _TAIL = {"（": " (", "）": ")", "：": ": ", "，": ", ", "、": ", ", "；": "; ", "。": ". ", "　": "  ", "｜": "|", "「": "“", "」": "”", "＋": "+", "／": "/", "？": "?"}
-_FIRST = [(re.compile(r"第\s*(\d+)\s*次降溫"), r"cooldown \1"), (re.compile(r"bulk 第\s*(\d+)\s*條"), r"bulk line \1"), (re.compile(r"到 ([\d.]+ m?V)"), r"up to \1"), (re.compile(r"⇕ 拖曳"), "")]
+_FIRST = [(re.compile(r"中性點不隨 (.+) 動"), r"neutral point does not move with \1"), (re.compile(r"第\s*(\d+)\s*次降溫"), r"cooldown \1"), (re.compile(r"bulk 第\s*(\d+)\s*條"), r"bulk line \1"), (re.compile(r"到 ([\d.]+ m?V)"), r"up to \1"), (re.compile(r"⇕ 拖曳"), "")]
 _LAST = [(re.compile(r"(\d)\s*點"), r"\1 points"), (re.compile(r"(\d)\s*處"), r"\1 places"), (re.compile(r"(\d)\s*筆"), r"\1 runs")]
 _FIND = re.compile("|".join(re.escape(k) for k in sorted(WORDS, key=len, reverse=True)))
 

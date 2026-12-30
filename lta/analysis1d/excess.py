@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..core import fitreport as FR
+from ..core import junction as JN
 from ..core import physics as PH
 from ..core.measurement import si_scale
 from ..core.registry import P, Result, analysis
@@ -82,6 +83,7 @@ def integral_doubt(it):
     P("junction", "接面", JUNCTIONS[0], JUNCTIONS,
       tip="SNS（例如石墨烯接兩個超導電極）：OTBK，Z = 0 時 e·I_exc·R_N/Δ = 8/3；NS：BTK，Z = 0 時 4/3"),
     P("ic_v", "I_c 判斷：|V| 超過（μV）", 5.0, tip="|V| 還沒超過這個值的最大電流 = I_c（正負兩邊平均）"),
+    JN.area_param(),
 ], help="從 I–V 的高偏壓直線外插到 V = 0 得到過剩電流 I_exc，換成介面透明度；也算 I_c·R_N。"
         "選很多個溫度一起畫：右邊是 I_exc、I_c 對溫度。")
 def excess_current(fig, items, p):
@@ -92,6 +94,7 @@ def excess_current(fig, items, p):
     ax = fig.add_subplot(121 if multi else 111)
     ax_t = fig.add_subplot(122) if multi else None
     lines, cards, rows, ts, fits, doubt = [], [], [], [], [], {}
+    area = JN.area_of(p)
     data = [(it, *(np.asarray(q, float) for q in it.iv())) for it in items]
     sx, ux = si_scale(np.concatenate([q[1] for q in data]), "A")
     sy, uy = si_scale(np.concatenate([q[2] for q in data]), "V")
@@ -130,12 +133,15 @@ def excess_current(fig, items, p):
         lines.append(FR.line(rep))
         lines.append(f"　　eI_excR_N/Δ = {ratio:.3g} → " + (f"超過理論上限 {most:.3g}，算不出透明度　" if over else f"Z = {Z:.3g}、透明度 D = {D:.2f}　") +
                      f"I_c = {Ic / sI:.4g} {uI}　I_cR_N = {icrn * 1e6:.4g} μV（{icrn / ab:.2f} × πΔ/2e）")
-        rows.append([it.run_id, it.T, RN, Iexc, ratio, None if over else Z, None if over else D, Ic, icrn])
+        size = JN.size_words(area, Ic, RN)
+        if size:
+            lines.append("　　" + "　".join(size) + f"（面積 {area:g} μm²）")
+        rows.append([it.run_id, it.T, RN, Iexc, ratio, None if over else Z, None if over else D, Ic, icrn] + ([JN.density(Ic, area), RN * area] if size else []))
         if it.T is not None:
             ts.append((it.T, Iexc, Ic, it.color))
         if not cards:
             cards = [("I_exc", PH.fmt_pm(Iexc / sI, ex["dIexc"] / sI, uI)), ("R_N", PH.fmt_pm(RN, ex["dRN"], "Ω")), ("I_cR_N", f"{icrn * 1e6:.4g} μV"),
-                     ("eI_excR_N/Δ", f"{ratio:.3g}")] + ([] if over else [("Z", f"{Z:.3g}"), ("透明度 D", f"{D:.2f}")])
+                     ("eI_excR_N/Δ", f"{ratio:.3g}")] + ([] if over else [("Z", f"{Z:.3g}"), ("透明度 D", f"{D:.2f}")]) + [tuple(t.split(" = ", 1)) for t in size]
             if over:
                 doubt = {k: f"eI_excR_N/Δ = {ratio:.3g} 超過理論上限 {most:.3g}：高偏壓那一段還不是正常態（發熱、後面還有台階），或 Δ 填小了" for k in ("I_exc", "eI_excR_N/Δ", "Z", "透明度 D")}
     if cards and not doubt:                                 # 第一筆（結果卡寫的那一筆）
@@ -174,5 +180,5 @@ def excess_current(fig, items, p):
                  f"Z = 0 時 eI_excR_N/Δ = {PH.excess_ratio(0, sns):.3g}")
     lines += ["⚠ " + next(iter(doubt.values()))] if doubt else []
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, fits=fits, export={"excess": (
-        ["run_id", "T (K)", "R_N (Ohm)", "I_exc (A)", "eIexcRN/Delta", "Z", "D", "Ic (A)", "IcRN (V)"], rows)},
+        ["run_id", "T (K)", "R_N (Ohm)", "I_exc (A)", "eIexcRN/Delta", "Z", "D", "Ic (A)", "IcRN (V)"] + (["Jc (A/cm2)", "RN*A (Ohm um2)"] if area else []), rows)},
         hint="藍色虛線 = 擬合的電壓下限（要在 MAR 結構外面）；I_exc 是負的 = 有 deficit current（介面很差或還沒到正常態）")

@@ -13,11 +13,14 @@ from __future__ import annotations
 import numpy as np
 
 from ..core import bulkline as BL
+from ..core.common import fmt_T
+from ..core import leftout as LO
 from ..core import measurement as M
 from ..core import ridge as RD
 from ..core.registry import P, Result, analysis, sharp
 from ..analysis1d._common import crossed
-from ._common import CMAPS, _cached, _fingerprint, add_map, fmt_current, load_view, near_T
+from ._common import cmap_param, _cached, _fingerprint, add_map, fmt_current, load_view, near_T
+from . import _small as SM
 from . import ic_trace as T
 
 NAME = "接面和 bulk 的轉變（接面有沒有超出 bulk）"
@@ -29,7 +32,7 @@ FIELD_CMAP = "turbo"
 
 # ---------------------------------------------------------------- 算
 def _settings(p):
-    return dict(p, tr_static=True, tr_by=T.BY[0], tr_on=T.ONSET[0], tr_at=T.AT[0], tr_keep=2.0, tr_fill=False)
+    return dict(p, tr_static=True, tr_by=T.BY[0], tr_on=T.ONSET[0], tr_at=T.AT[0], tr_keep=2.0, tr_fill=False, tr_use=T.USE[0])      # 接面 = 最先跳的那一條（很小的一步也算；v2.205.0：編的資料對的從 86 % 變 97 %）
 
 
 def _finish(q):
@@ -149,16 +152,18 @@ def parts_1d(items, p, fs):
         q = T.side_map(dict(B=np.array(s["B"]), rows=s["rows"], out=True), s["side"], odd=True)
         t = _cached(("bj", _fingerprint(q["g"], q["B"], q["V"]), lo, hi, k), lambda: T.trace(q, False, True, lo, hi, 2.0, k), T._FOUND, 300)
         t = dict(t)
+        t.update(SM.kinds(t, float(np.median(np.diff(q["g"]))), 1))
         its = [s["its"][i] for i in q["row"]]
         for kind in ("d", "v"):
             y = np.array(t[kind])
             moved, off = [], []
             for i, it in enumerate(its):
-                a = fixed.get((it.run_id, s["side"], kind), {}).get(0)
+                mine = (it.run_id, s["side"], kind + "s" * bool(t["swap"][i]))
+                a = fixed.get(mine, {}).get(0)
                 if a is not None:
                     y[i] = a
                     moved.append(i)
-                if 0 in gone.get((it.run_id, s["side"], kind), {}) and np.isfinite(y[i]):
+                if 0 in gone.get(mine, {}) and np.isfinite(y[i]):
                     off.append(i)
             t["raw_" + kind] = np.array(y)
             y[off] = np.nan
@@ -233,7 +238,7 @@ def _main(ax, parts, names, cols, by_field, ss, fs, p, norm):
                     crossed(ax, [x[j]], [q["raw_" + kind][j] / fs])
             for j in np.flatnonzero(np.isfinite(q["raw_" + kind])):
                 if q["kind"][j] == kind or j in q["off_" + kind]:
-                    pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), T.point_id(q["runs"][j], q["side"], q["ids"][j], kind), ax, j in q["moved_" + kind]))
+                    pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), T.point_id(q["runs"][j], q["side"], q["ids"][j], kind, q["swap"][j]), ax, j in q["moved_" + kind]))
     return pts
 
 
@@ -400,14 +405,18 @@ def _draw(fig, parts, names, p, ss, fs, unit, slab, single):
         _versus_T(fig.add_subplot(gs[1, :]), get, fs, unit, cross)
     single(dict(gs=gs, row=1 + deep, ax=ax, norm=norm, by_field=by_field))
     cur = lambda x: f"{x / fs:.4g} {unit}"      # noqa: E731
+    many = lambda k: sum(1 for q in parts if q["T"] == parts[k]["T"]) > 1 and len({q["run"] for q in parts}) > 1      # noqa: E731
+    at = lambda k: "" if len(parts) < 2 else "（" + "，".join(([fmt_T(parts[k]["T"])] if parts[k]["T"] is not None else []) + (      # noqa: E731
+        [f"run {parts[k]['run']}"] if parts[k]["T"] is None or many(k) else [])) + "）"      # v2.205.0：好幾個溫度時寫出是哪一個
     cards, best = [], next((i for i, r in enumerate(rows) if r and r["bulk"]), None)
     if best is not None:
         k = max((i for i, r in enumerate(rows) if r and r["bulk"]), key=lambda i: rows[i]["ratio"])
-        cards = [("接面最大", fmt_current(rows[k]["peak"])), ("bulk", "、".join(f"{b / fs:.4g}" for b in rows[k]["bulk"]) + f" {unit}"), ("接面 ÷ bulk", f"{rows[k]['ratio']:.2f}")]
+        cards = [("接面最大", fmt_current(rows[k]["peak"]) + at(k)), ("bulk", "、".join(f"{b / fs:.4g}" for b in rows[k]["bulk"]) + f" {unit}" + at(k)), ("接面 ÷ bulk", f"{rows[k]['ratio']:.2f}" + at(k))]
         if cross:
             cards.append(("交叉溫度", f"約 {np.mean([c[3] for c in cross]):.3g} K"))
     elif any(rows):
-        cards = [("接面最大", fmt_current(max(r["peak"] for r in rows if r)))]
+        k = max((i for i, r in enumerate(rows) if r), key=lambda i: rows[i]["peak"])
+        cards = [("接面最大", fmt_current(rows[k]["peak"]) + at(k))]
     lines = _report(parts, names, rows, cross, cur, bu, ss)
     lines += ["", "圓點：電壓剛離開 0 的那一點。方塊：不隨磁場動的亮線（dV/dI 的峰，在跳變的中間，會比剛開始跳的地方高半格左右）"]
     unsure = [n for n, q in zip(names, parts) if q["unsure"]]
@@ -433,7 +442,7 @@ def _warm(items, p, progress):
 
 @analysis("2D", NAME, group="找 Ic（圖 → 一條線）", icon="⊓", order=100.7, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
     *_own(),
-    P("cmap", "色盤", "hot", CMAPS, section="畫法"),
+    cmap_param("hot", section="畫法"),
 ], help="把隨磁場變的切換電流（接面，圓點）和不隨磁場動的轉變（bulk，方塊，可以有好幾條）一起描出來。"
         "寫出接面有沒有超出 bulk、在哪一段磁場、最多幾倍；選好幾個溫度會找兩個在幾 K 交叉。")
 def bulk_lines(fig, items, p):
@@ -516,4 +525,5 @@ def bulk_lines_1d(fig, items, p):
             ax.legend(fontsize=6.5, ncol=2 if len(q["its"]) > 8 else 1, loc="upper left")
         return 1
     slab = f"$B_{next(iter(axes))}$ ({bu})" if len(axes) == 1 else f"B ({bu})"
-    return _draw(fig, parts, names, p, ss, fs, unit, slab, ivs)
+    res, there = _draw(fig, parts, names, p, ss, fs, unit, slab, ivs), {int(i) for q in parts for i in q["runs"]}
+    return LO.tell(res, [(it.run_id, "同一個溫度、同一邊電流不到五筆，或點太少") for it in items if it.run_id not in there])

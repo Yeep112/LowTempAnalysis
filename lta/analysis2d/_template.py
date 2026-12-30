@@ -26,12 +26,12 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, load_view, map_with_cut, color_limits
+from ._common import cmap_param, RANGES, load_view, map_with_cut, color_limits
 
 
 # 把下一行的 # 拿掉就會啟用（檔名也要改成不以 _ 開頭）
 # @analysis("2D", "範例：扣掉每列平均的色圖", group="色圖", icon="★", order=200, multi=False,
-#           modes=None, params=[P("cmap", "色盤", "RdBu_r", CMAPS)],
+#           modes=None, params=[cmap_param("RdBu_r")],
 #           help="每個慢軸位置扣掉該列的平均值，凸顯變化。")
 def example_subtract_mean(fig, items, p):
     it = items[0]

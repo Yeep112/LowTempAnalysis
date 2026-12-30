@@ -344,6 +344,11 @@ def finish(fig, view=None, suptitle=None, style=None):
             lim = v.get(key)
             if lim and len(lim) == 2 and all(np.isfinite(float(x)) for x in lim):
                 fn(*[float(x) for x in lim])
+        if v.get("clim"):                                 # 自己調過的色階、「看弱的結構」（v2.205.0）
+            from .core.colornorm import apply_norm, color_meshes
+            for m in color_meshes(fig):
+                if m.axes is ax:
+                    apply_norm(m, *(list(v["clim"]) + [1.0])[:3])
         if v.get("xlabel") is not None:
             ax.set_xlabel(v["xlabel"])
         if v.get("ylabel") is not None:
@@ -358,6 +363,11 @@ def finish(fig, view=None, suptitle=None, style=None):
             ST.apply_style(fig, style)
         except Exception:
             _swallowed()
+    try:
+        from .analysis1d._common import settle_legends
+        settle_legends(fig)                               # v2.205.0：圖例蓋到數據就移開，和視窗裡一樣
+    except Exception:
+        _swallowed()
     return fig
 
 

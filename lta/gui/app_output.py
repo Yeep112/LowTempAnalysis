@@ -1266,7 +1266,7 @@ class OutputMixin:
 
     def toggle_weak(self):
         """一鍵：顏色多留給小的值（v2.204.0，建議 8）。只換顏色怎麼對，數值、上下限都不變；再按一次回來。"""
-        from .clim_ui import color_meshes, weak_helps
+        from ..core.colornorm import color_meshes, weak_helps
         if not color_meshes(self.fig):
             self.status("目前的圖沒有色圖：畫 2D 色圖類的功能後再按", "warn")
             return None
@@ -1302,7 +1302,7 @@ class OutputMixin:
         try:
             if str(rv.get()).startswith("手動"):
                 return
-            from .clim_ui import color_meshes
+            from ..core.colornorm import color_meshes
             ms = color_meshes(self.fig)
             if not ms:
                 return
@@ -1327,7 +1327,7 @@ class OutputMixin:
         weak = self.weak_on() and not self._log_on()
         if not any(lst) and not weak:
             return
-        from .clim_ui import apply_norm, color_meshes, show_weak
+        from ..core.colornorm import apply_norm, color_meshes, show_weak
         meshes = color_meshes(fig or self.fig)
         for m, v in zip(meshes, lst):
             if v:

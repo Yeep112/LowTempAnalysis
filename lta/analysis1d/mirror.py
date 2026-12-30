@@ -12,6 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..core import pipeline as PL
+from ..core.leftout import said
 from ..core.registry import P, Result, analysis, sharp
 from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
 
@@ -179,14 +180,17 @@ def mirror(fig, items, p):
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
     order = min(2, max(pre_order(curves[0].y), int(getattr(curves[0].y, "times", 0) or 0)))      # lock-in 的 dV/dI、資料處理微分過的
-    parts, blunt = [], ""
+    parts, blunt, few = [], "", []
     for it, c in zip(items, curves):
         exp = getattr(it.info, "exp_name", "")
         cond = (None if it.T is None else float(f"{it.T:.2g}"), tuple((ax, round(b, 9)) for ax, b, _v, _u in field_settings(exp)), tuple(voltage_settings(exp)))
         own = sharp(it)         # 開了平滑：曲線照平滑的畫，轉折點用沒平滑的找（平滑會把跳變抹寬，Ic 變小；v2.173.0）
         cs = c if own is it else own.curve()
         blunt = max(blunt, PL.smooth_note(it.steps, "轉折點", ("會", "曲線", "")), key=len) if own is not it else blunt
-        for q, w in zip(halves(c.x.values, c.y.values), halves(cs.x.values, cs.y.values)):
+        two_ = halves(c.x.values, c.y.values)
+        if not two_:
+            few.append((it.run_id, "點太少（一半不到 6 點）"))
+        for q, w in zip(two_, halves(cs.x.values, cs.y.values)):
             parts.append(dict(q, raw=(w["x"], w["y"]), it=it, run=it.run_id, cond=cond, named=(condition(it.info, {"T", "B", "gate"}) if hasattr(it.info, "exp_name") else "") or it.label))
     use, same = pick(parts, p.get("legs", LEGS[0]))
     name, _, unit = xl.partition(" (")
@@ -357,5 +361,5 @@ def mirror(fig, items, p):
         lines.append(f"沒有標轉折點、不給 Ic：沒有看到超導轉變（run {items[0].run_id}：{IK.why(seen[0])}）")
         actions.append(("當作有超導轉變", IK._act("yes", [it.run_id for it in items])))
     apart = any(abs(t[4]) > 1.5 * float(np.median(np.diff(np.unique(use[0]["x"])))) for t in table)      # 差不到兩個電流點的不用提醒
-    return Result(text="\n".join(lines), cards=cards, doubt=mixed_doubt(cards) if apart and not same else {}, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
+    return Result(text="\n".join(said(few) + lines), cards=cards, doubt=mixed_doubt(cards) if apart and not same else {}, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
                   hint="圈 = 從 0 往外剛開始跳起來的那一點；想看哪裡差最多：「＋ 輔助 → 下面加畫兩條的差」")

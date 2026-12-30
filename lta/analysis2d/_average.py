@@ -167,7 +167,7 @@ def average(qs, reading):
         with np.errstate(invalid="ignore"):                                  # 圖上點平均的那一點 = 刪掉離其他幾張最遠的那一張的那一點
             away = np.abs(Y - np.nanmedian(np.where(have > 0, Y, 0.0), axis=0)) if K > 2 else np.array([J.off_line(y_) for y_ in Y])      # 只有兩張：看不出誰錯，比誰離自己旁邊的點遠
             odd = np.where(np.isfinite(Y), np.nan_to_num(away), -1.0).argmax(axis=0)
-        far[kind] = (np.array([q["run"] for q in qs])[odd], np.array([np.asarray(q["row"])[r] for q, r in zip(qs, rows)])[odd, np.arange(len(a["B"]))])
+        far[kind] = (np.array([q["run"] for q in qs])[odd], *(np.array([np.asarray(q.get(name, np.zeros(len(q["B"]), bool)))[r] for q, r in zip(qs, rows)])[odd, np.arange(len(a["B"]))] for name in ("row", "swap")))
         more, single = (np.mean([on(q, w[k]) for q, w in zip(qs, got)], axis=0) for k in (0, 1))
         if all_.sum() < 8:                                                   # 這種描法幾乎描不到：沒有東西可以平均，用第一張的
             out["raw_" + kind], out["more_" + kind], out["sure_" + kind] = np.full(len(a["B"]), np.nan), *got[0]

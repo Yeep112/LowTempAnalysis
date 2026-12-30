@@ -362,30 +362,34 @@ def _warm(warm, p):
     return bool(warm(p) if callable(warm) else warm)
 
 
-def gate_compute(compute, warm=False):
+def gate_compute(compute, warm=False, needs_T=False):
     """背景計算也只算有轉變的那幾筆（和 gate 留下的同一批）。"""
     import functools
+    from .leftout import with_T
 
     @functools.wraps(compute)
     def run(items, p, progress):
+        items = with_T(items)[0] if needs_T else items
         keep = split(items, _warm(warm, p))[0]
         return compute(keep, p, progress) if keep else None
     return run
 
 
-def gate(func, name, what, warm=False):
+def gate(func, name, what, warm=False, needs_T=False):
     """先看是哪一種樣品再決定給不給數字（使用者 2026-12-27 20:16「先認出這筆是哪一種，再決定給不給數字」）：
     全部沒有轉變 → 畫原始資料和電阻、寫為什麼；有幾筆沒有 → 不拿它們算，寫出來；看不出來的 → 照算，結果卡標成不可信。"""
     import functools
+    from . import leftout as LO
 
     @functools.wraps(func)
     def run(fig, items, p):
+        items, cold = LO.with_T(items) if needs_T else (items, [])          # v2.205.0：一筆沒有溫度，以前整頁畫不出來
         keep, no, unsure, seen = split(items, _warm(warm, p))
         if no and not keep:
-            return _page(fig, items, seen, what)
+            return LO.tell(_page(fig, items, seen, what), [(it.run_id, LO.NO_T) for it in cold])
         res = func(fig, keep, p)
         _tell(res, no, unsure, seen, what, _warm(warm, p))
-        return res
+        return LO.tell(res, [(it.run_id, LO.NO_T) for it in cold])
     run.lta_needs_sc = what
     return run
 

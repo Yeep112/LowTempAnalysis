@@ -12,9 +12,11 @@ from ..core.quiet import swallowed as _swallowed
 
 import numpy as np
 
+from ..core import evidence as EV
 from ..core import measurement as M
+from ..core.physics import point_noise
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, IC_METHODS, RANGES, add_map, color_limits, derivative_view, follow, log_after, ic_rows, load_view, origin_note
+from ._common import cmap_param, IC_METHODS, RANGES, add_map, color_limits, derivative_view, follow, log_after, ic_rows, load_view, origin_note
 
 SHOWS = ["微分 dV/dI", "量測值 V"]
 SCALES = ["同一個色階（直接比大小）", "每張自己的色階"]
@@ -50,16 +52,46 @@ def zero_bias_R(I, V, frac=0.1):
     return out
 
 
+def _steps_up(R, I, V):
+    """零偏壓電阻有沒有真的從超導（小）升到正常態（大）→ (低, 高)；沒有 → None（v2.205.0）。
+    以前只要「高 > 低 × 1.5」就算：整段都超導時 R₀ 只有雜訊（有正有負），每次都成立，B_c 寫成 0.06～0.5 mT，正常的 Ic 也會被當成正常態拿掉。
+    現在升的幅度要超過雜訊的 6 倍，而且至少是大電流電阻的兩成。R 照磁場排好。"""
+    f = R[np.isfinite(R)]
+    if f.size < 3:
+        return None
+    lo, hi = np.percentile(f, 5), np.percentile(f, 95)
+    if not hi > lo * 1.5 + 1e-15:
+        return None
+    noise = point_noise(f) if f.size >= 5 else 0.0
+    if f.size >= 9 and hi - lo < 6 * noise:
+        return None
+    out = np.abs(zero_bias_R(*_outer(I, V), frac=1.1))
+    big = float(np.nanmedian(out)) if np.isfinite(out).any() else 0.0
+    return None if hi - lo < 0.2 * big else (float(lo), float(hi))
+
+
+def _outer(I, V, frac=0.7):
+    """只留大電流那一段（|I| ≥ frac × 最大；其餘 NaN）：用來估正常態的電阻。正負兩邊分開會差一個截距，取有掃比較遠的那一邊。"""
+    I, V = np.asarray(I, float), np.asarray(V, float)
+    side = 1.0 if np.nanmax(I) >= -np.nanmin(I) else -1.0
+    keep = side * I >= frac * np.nanmax(side * I)
+    return np.where(keep, I, np.nan), np.where(keep, V, np.nan)
+
+
+def always_super(I, V):
+    """沒有看到轉變時：整段都是超導（零偏壓電阻不到大電流的兩成）→ True，臨界場比掃描範圍大。"""
+    r, big = zero_bias_R(I, V), np.abs(zero_bias_R(*_outer(I, V), frac=1.1))
+    return bool(np.isfinite(r).any() and np.isfinite(big).any() and abs(np.nanmedian(r)) < 0.2 * np.nanmedian(big))
+
+
 def normal_rows(I, V, level=0.5):
     """哪些列（磁場）已經是正常態：零偏壓電阻 ≥ 最小 + level ×（正常態 − 最小）。沒有轉變 → 全部 False。
     正常態的列找到的「Ic」是斜率法在掃描端點的假峰，畫 Ic(B) 時不要畫。"""
     R = zero_bias_R(I, V)
-    f = R[np.isfinite(R)]
-    if f.size < 3:
+    got = _steps_up(R, I, V)
+    if got is None:
         return np.zeros(len(R), bool)
-    lo, hi = np.percentile(f, 5), np.percentile(f, 95)
-    if not hi > lo * 1.5 + 1e-15:
-        return np.zeros(len(R), bool)
+    lo, hi = got
     return np.isfinite(R) & (R >= lo + level * (hi - lo))
 
 
@@ -74,11 +106,12 @@ def critical_field(B, I, V, level=0.5):
         return None, 0.0, False
     o = np.argsort(B[ok])
     Bs, Rs = B[ok][o], R[ok][o]
-    lo, hi = np.percentile(Rs, 5), np.percentile(Rs, 95)
+    got = _steps_up(Rs, np.asarray(I, float)[ok][o], np.asarray(V, float)[ok][o])
     k = int(np.argmin(Rs))
     far = float(max(abs(Bs[0] - Bs[k]), abs(Bs[-1] - Bs[k])))
-    if not hi > lo * 1.5 + 1e-15:                   # 沒有轉變（一直超導或一直正常）
-        return (far if far > 0 else None), float(Bs[k]), False
+    if got is None:                                 # 沒有轉變（一直超導或一直正常）：中心照掃描範圍的中間，不挑雜訊最低的那一點
+        return (0.5 * float(Bs[-1] - Bs[0]) or None), 0.5 * float(Bs[0] + Bs[-1]), False
+    lo, hi = got
     thr = lo + level * (hi - lo)
     right = next((Bs[j] for j in range(k, len(Bs)) if Rs[j] >= thr), None)
     left = next((Bs[j] for j in range(k, -1, -1) if Rs[j] >= thr), None)
@@ -115,7 +148,7 @@ def critical_field(B, I, V, level=0.5):
       needs="畫什麼選「微分」"),
     P("shift", "每筆以自己的 B₀（切換電流最大處）為原點", False, raw=False, tag="B − B₀",
       tip="不同方向的剩磁不一樣時，對齊中心比較好比；只掃一邊的照原始數據"),
-    P("cmap", "色盤", "magma", CMAPS),
+    cmap_param("magma"),
 ], help="同一個樣品的 B⊥、B∥x、B∥z（或 B∥y）幾筆色圖並排、同一個色階：在清單選好幾筆不同方向的磁場量測。"
         "右邊可以畫同一個電流的切線（點色圖換位置）或每個方向的 Ic(B)；磁場軸可以換成 (B − B₀) / B_c 比形狀。"
         "哪個方向是 B⊥ 由「樣品 holder」決定。")
@@ -153,14 +186,16 @@ def field_dirs(fig, items, p):
         else:
             S = S * (v.s_scale / ref_scale) if ref_scale else S
             xlab = f"{sym} ({ref_unit})" if ref_unit else v.s_label
+        beyond = "" if found or not Bc else f"> {Bc:.3g} {unit}" if always_super(v.m.fast.values, v.m.z.values) else EV.NONE      # v2.205.0：沒有轉變時不寫掃描範圍當 B_c
         if Bc:
-            cards.append((f"B_c {sym}", f"{Bc:.3g} {unit}"))
+            cards.append((f"B_c {sym}", beyond or f"{Bc:.3g} {unit}"))
         panels.append(dict(it=it, v=v, S=S, F=np.asarray(F, float), Z=np.asarray(Z, float), zlabel=zlabel, sym=sym,
                            tag=tag, Icp=Icp, Bc=Bc, B0=B0, found=found, xlab=xlab, unit=unit, color=COLORS[j % 6]))
         warn = M.dir_mismatch(it.info.exp_name, M.field_axis(v.m.slow.name))
-        bc_txt = (f"，B_c ≈ {Bc:.3g} {unit}" + ("" if found else "（零偏壓電阻沒有轉變，用掃描範圍）")) if Bc else ""
+        bc_txt = "" if not Bc else f"，B_c ≈ {Bc:.3g} {unit}" if found else \
+            f"，這個範圍裡一直是超導：B_c {beyond}" if beyond.startswith(">") else "，零偏壓電阻沒有轉變：看不出 B_c"
         lines.append(f"run {it.info.run_id}：{M.field_axis(v.m.slow.name) or '?'} 方向的磁鐵 = {sym}"
-                     + (f"（{tag}）" if tag else "") + f"，B₀ = {B0:+.3g} {unit}{bc_txt}" + (f"　⚠ {warn}" if warn else ""))
+                     + (f"（{tag}）" if tag else "") + (f"，B₀ = {B0:+.3g} {unit}" if found else "") + bc_txt + (f"　⚠ {warn}" if warn else ""))
         total = (v.origin + (B0 * v.s_scale if axis_mode == AXES[2] and Bc else 0.0)) / (v.s_scale or 1.0)
         org = origin_note(sym, total, unit, f" run {it.info.run_id}")
         if org:
@@ -168,11 +203,11 @@ def field_dirs(fig, items, p):
                          + f"；原本的 {sym} = 0 現在在 (B − B₀) / B_c = {-total / Bc:+.4g}")
     n = len(panels)
     bc_rows = [[q["it"].info.run_id, M.field_axis(q["v"].m.slow.name) or "", q["sym"], q["tag"],
-                f"{q['B0']:.6g}", f"{q['Bc']:.6g}" if q["Bc"] else "", q["unit"], "是" if q["found"] else "否（用掃描範圍）"]
+                f"{q['B0']:.6g}" if q["found"] else "", f"{q['Bc']:.6g}" if q["Bc"] and q["found"] else "", q["unit"], "是" if q["found"] else "否"]
                for q in panels]
     bc_head = ["run", "磁鐵", "方向", "垂直 / 平行", "B₀", "B_c", "單位", "找到轉變"]
-    file_cards = [(f"B₀ {q['sym']}（run {q['it'].info.run_id}）", f"{q['B0']:.4g} {q['unit']}") for q in panels] + \
-                 [(f"B_c {q['sym']}（run {q['it'].info.run_id}）", f"{q['Bc']:.4g} {q['unit']}") for q in panels if q["Bc"]]
+    file_cards = [(f"B₀ {q['sym']}（run {q['it'].info.run_id}）", f"{q['B0']:.4g} {q['unit']}") for q in panels if q["found"]] + \
+                 [(f"B_c {q['sym']}（run {q['it'].info.run_id}）", f"{q['Bc']:.4g} {q['unit']}") for q in panels if q["Bc"] and q["found"]]
     same = p.get("scale", SCALES[0]) == SCALES[0]
     allz = np.concatenate([q["Z"][np.isfinite(q["Z"])].ravel() for q in panels]) if panels else np.array([])
     shared = color_limits(allz, p["range"], p["vmin"], p["vmax"]) if same and allz.size else None
@@ -199,8 +234,10 @@ def field_dirs(fig, items, p):
         lines.append(f"每張同一個範圍：{lo:.4g} ~ {hi:.4g}")
     if axis_mode == AXES[2]:
         miss = [q["sym"] for q in panels if not q["Bc"]]
+        whole = [q["sym"] for q in panels if q["Bc"] and not q["found"]]
         lines.append("(B − B₀) / B_c：每個方向除以自己的臨界場（零偏壓電阻升到超導和正常態中間的地方，B₀ = 兩邊的中間）"
-                     + (f"；{'、'.join(miss)} 找不到 Ic，照原本的磁場" if miss else ""))
+                     + (f"；{'、'.join(miss)} 找不到 Ic，照原本的磁場" if miss else "")
+                     + (f"；{'、'.join(whole)} 這個範圍裡沒有轉變，除以掃描範圍的一半（不是真的 B_c）" if whole else ""))
     on_click = None
     if has_right:
         axr = fig.add_subplot(gs[0, n])

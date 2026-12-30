@@ -27,6 +27,7 @@ from ._average import ALIGN as AV_ALIGN, TIP as AV_TIP, align_now, slid_words, w
 from .overlay import COLOR_SETS, _color
 
 SIDES = ["Ic+（正電流）", "|Ic−|（負電流）", "兩邊都畫（Ic+ 實心、|Ic−| 空心）"]
+AUTO = "自動（有掃的那一邊）"
 EDGE_M = IC_EDGE_M
 METHODS = IC_ALL
 WHATS = ["Ic（原本的）", "振盪：Ic − 包絡", "Ic ÷ 包絡（比形狀）"]
@@ -104,8 +105,8 @@ def _item_ic(it, p, why=None, alt=None, high=None, heat=None, note=None):
         raise ValueError(f"run {it.run_id} 不是「施加電流、量電壓」的 2D 資料，不能找切換電流")
     I, V = m.fast.values, m.z.values
     S = np.nanmean(m.slow.values, axis=1) if m.slow.values.ndim == 2 else m.slow.values
-    side = p.get("side", SIDES[0])
-    neg = side != SIDES[0]
+    from .switch_compare import scanned
+    neg = p.get("side", AUTO) in SIDES[1:] or scanned(I) == {-1}      # 只掃負電流的：不管選哪一邊都要找得到 |Ic⁻|
     zo = 1 if pre_order(m) == 1 else 0
     bg = bg_on(p) and not is_slope_method(p.get("ic_method")) and not zo
     thr, auto_thr = 5e-4, None
@@ -145,6 +146,45 @@ def _item_ic(it, p, why=None, alt=None, high=None, heat=None, note=None):
         if heat is not None:
             heat.append((it.run_id, fit))
     return np.asarray(S, float), Icp, Icn, m.slow
+
+
+def _draws(d, side):
+    """這一筆要畫哪幾條（v2.205.0）：自動 = 有掃的那一邊（兩邊都掃的畫 Ic⁺，和以前一樣）；指定的那一邊沒有 → ()。"""
+    has = [k for k in ("p", "n") if np.isfinite(d[k]).any()]
+    if side == AUTO:
+        return tuple(has[:1])
+    want = SIDE_KEYS.get(side, ("p",))
+    return tuple(k for k in want if k in has)
+
+
+SIDE_KEYS = {SIDES[0]: ("p",), SIDES[1]: ("n",), SIDES[2]: ("p", "n")}
+
+
+def _choose(data, side):
+    """→ (要畫的, 說明, 要不要「改成自動」的按鈕)：每一筆記下要畫哪一邊（d["on"]）；沒有的不佔圖例和間距，寫出是哪幾筆。"""
+    for d in data:
+        d["on"] = _draws(d, side)
+    said, ask = [], False
+    if not any(d["on"] for d in data):                    # 選的那一邊每一張都沒掃：改畫有掃的，不要給一張空的圖
+        for d in data:
+            d["on"] = _draws(d, AUTO)
+        if any(d["on"] for d in data):
+            said.append(f"⚠ 選的這幾筆都沒有「{side.split('（')[0]}」（沒掃那個方向的電流）→ 改畫有掃的那一邊")
+    who_of = lambda rows: "、".join(str(_who(d) if "runs" in d else d["it"].run_id) for d in rows)      # noqa: E731
+    other = [d for d in data if not d["on"] and (np.isfinite(d["p"]).any() or np.isfinite(d["n"]).any())]
+    none = [d for d in data if not d["on"] and d not in other]
+    if other:
+        said.append(f"沒有畫：run {who_of(other)}（只掃了另一個方向的電流；「畫哪一邊」選「{AUTO}」就會畫）")
+        ask = True
+    keep = [d for d in data if d["on"]]
+    if none and keep:
+        said.append(f"⚠ 沒有畫：run {who_of(none)}（找不到切換電流）")
+    if len({d["on"] for d in keep if len(d["on"]) == 1}) == 2:      # 有的畫 Ic⁺、有的畫 |Ic⁻|：名字要分得出來
+        for d in keep:
+            pos = d["on"] == ("p",)
+            if len(d["on"]) == 1 and f"I {'>' if pos else '<'} 0" not in d["label"]:
+                d["label"] += "　Ic⁺" if pos else "　|Ic⁻|"
+    return keep or data, said, ask
 
 
 def _err(d, key):
@@ -242,7 +282,7 @@ def _warm(items, p, progress):
     *_edge_params(),
     P("what", "畫什麼", WHATS[0], WHATS,
       tip="振盪：每筆減掉自己的平滑包絡（寬度在「▪ 描邊」的包絡寬度），只看干涉的起伏；Ic ÷ 包絡：大小不同的也能比形狀"),
-    P("side", "畫哪一邊", SIDES[0], SIDES, tip="只掃正電流（0 → +I）的資料只有 Ic+"),
+    P("side", "畫哪一邊", AUTO, [AUTO] + SIDES, tip="自動：正、負電流分成兩張掃的，每一張畫它有掃的那一邊（圖例會寫 Ic⁺ 或 |Ic⁻|）；兩邊都掃的畫 Ic⁺。選了某一邊，沒掃那個方向的就不畫，下面會寫是哪幾筆"),
     P("jde_avg", "同樣條件重掃的平均", False, shared=True, tip=AV_TIP),
     P("jde_align", "整條移了的先對齊再平均", False, shared=True, active=lambda p: bool(p.get("jde_avg")), needs="上面勾了同樣條件重掃的平均", tip=AV_ALIGN),
     P("center", "每筆以自己的 B₀（Ic 最大處）為中心", False, raw=False, tag="B − B₀", section=B0_SECTION,
@@ -288,7 +328,7 @@ def _warm(items, p, progress):
 def ic_overlay(fig, items, p):
     cooled = FL.between(items) + FL.off_label(items)                               # 這幾張中間有沒有重新降溫：只寫有／沒有／看不出來和 run 編號
     method = p.get("ic_method", IC_METHODS[1])
-    side = p.get("side", SIDES[0])
+    side = p.get("side", AUTO)
     m0 = items[0].map2d()
     ps, us = si_scale(m0.slow.values, m0.slow.unit)
     lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
@@ -296,6 +336,7 @@ def ic_overlay(fig, items, p):
     thrm = uses_threshold(method)                                    # 電壓門檻（描邊、描線、斜率法沒有門檻）
     compare = bool(p.get("bg_compare")) and thrm and not {"bg_sub", "bg_compare"} & HIDDEN_PARAMS
     data, notes, whys, alts, highs, heats = [], [], [], ([] if compare else None), [], []
+    from ._small import note as two_kinds
     for it in items:
         S, Icp, Icn, ax_s = _item_ic(it, p, whys, alts, highs, heats, notes)
         if method != IC_TRACE_M and method != EDGE_M:
@@ -303,6 +344,8 @@ def ic_overlay(fig, items, p):
             t_ = strays(sharp(it).map2d(), (Icp, Icn))
             if t_:
                 notes.append(f"run {it.run_id}：{t_}")
+        else:
+            notes += [f"run {it.run_id}：{t_}" for t_ in two_kinds(sharp(it).map2d(), p, it.run_id, shown=0 if method == IC_TRACE_M else 2)]
         if ax_s.unit != m0.slow.unit:
             notes.append(f"run {it.run_id} 慢軸單位是 {ax_s.unit}，和第一筆（{m0.slow.unit}）不同，照數字直接畫")
         x = S / ps
@@ -348,6 +391,9 @@ def ic_overlay(fig, items, p):
         items = [d["it"] for d in data]
         if str(p.get("curve_offsets") or "").strip():
             notes.append("排了順序：「逐筆平移」還是照清單順序的數字，要照新的順序請清空讓它自動等距")
+    data, said, ask_auto = _choose(data, side)                                      # 沒有東西可以畫的不佔圖例和間距（v2.205.0）
+    notes += said
+    items = [d["it"] for d in data]
     if p.get("ic_method") == EDGE_M and str(p.get("edge_per_run") or "").strip():
         from .ic_edges import parse_per_run, format_per_run
         own = {k: v for k, v in parse_per_run(p.get("edge_per_run")).items() if k in [d["it"].run_id for d in data]}
@@ -373,9 +419,8 @@ def ic_overlay(fig, items, p):
     cs, cu = current_unit(allI)
     if what == WHATS[2]:                                   # Ic ÷ 包絡：沒有單位
         cs, cu = 1.0, ""
-    main = [(d["n"] if side == SIDES[1] else d["p"]) / cs for d in data]
-    if side == SIDES[2]:
-        main = [np.concatenate([d["p"], d["n"]]) / cs for d in data]
+    lead = lambda d: d["on"][0] if d["on"] else "p"      # noqa: E731
+    main = [np.concatenate([d[k] for k in d["on"] or ("p",)]) / cs for d in data]
     offs, step = stacking.stack(main, 0.0, float(p.get("offset") or 0.0), p.get("curve_offsets", ""),
                                 bool(p.get("stack_auto")) and len(items) > 1)
     fits = []
@@ -389,6 +434,7 @@ def ic_overlay(fig, items, p):
     axf = fig.add_subplot(gs[1]) if want_fit else None
     axq = fig.add_subplot(gs[ncol - 1]) if want_fft else None
     style = p.get("style", STYLES[0])
+    all_neg = bool(data) and all(d["on"] == ("n",) for d in data)
     ls = "-" if style != STYLES[0] else "none"
     mk = "o" if style != STYLES[2] else "none"
     ms = float(p.get("ms") or 3.0)
@@ -399,29 +445,27 @@ def ic_overlay(fig, items, p):
         labels.append(d["label"])
         colors.append(col)
         for m in d.get("each", ()) if what == WHATS[0] else ():            # 平均過的：細線 = 原本的每一筆
-            for key, on in (("p", side != SIDES[1]), ("n", side != SIDES[0])):
-                if on:
+            for key in d["on"]:
+                if key in m:
                     ax.plot(m["x"], m[key] / cs + off, "-", lw=0.6, color=col, alpha=0.4, gid="nohover", label="_nolegend_")
-        for key, on in (("p", side != SIDES[1]), ("n", side != SIDES[0])) if errs else ():      # ±（v2.199.0）
+        for key in d["on"] if errs else ():                                # ±（v2.199.0）
             y, e = d[key] / cs + off, _err(d, key) / cs
-            if not on or not np.isfinite(y).any():
-                continue
             if np.isfinite(y).sum() > 60:
                 ax.fill_between(d["x"], y - e, y + e, color=col, alpha=0.25, lw=0, zorder=0.6, gid="nohover", label="_nolegend_")
             else:
                 ax.errorbar(d["x"], y, yerr=e, fmt="none", ecolor=col, elinewidth=0.9, capsize=2, alpha=0.7, label="_nolegend_", zorder=0.9)
-        if side != SIDES[1]:
-            ax.plot(d["x"], d["p"] / cs + off, ls=ls, marker=mk, ms=ms, lw=1.0, color=col, label=d["label"])
-        if side != SIDES[0]:
-            ax.plot(d["x"], d["n"] / cs + off, ls=ls if side == SIDES[1] else (":" if ls == "-" else "none"),
-                    marker=mk, ms=ms, lw=1.0, color=col, mfc=col if side == SIDES[1] else "none",
-                    label=d["label"] if side == SIDES[1] else None)
+        for j, key in enumerate(d["on"]):
+            hollow = key == "n" and not all_neg                             # 只有 |Ic⁻| 的圖照舊用實心
+            ax.plot(d["x"], d[key] / cs + off, ls=ls if not hollow else (":" if ls == "-" else "none"),
+                    marker=mk, ms=ms, lw=1.0, color=col, mfc="none" if hollow else col, label=d["label"] if j == 0 else None)
         more = [_err(d, k_) / cs for k_ in ("p", "n")] if errs else []
         rows += [[_who(d) if "runs" in d else it.run_id, d["label"], x, a / cs, b / cs, off, *(e[j] for e in more)] for j, (x, a, b) in enumerate(zip(d["x"], d["p"], d["n"]))]
         if want_fit:
-            y = d["n"] if side == SIDES[1] else d["p"]
+            y = d[lead(d)]
             f = fraunhofer_width(fraunhofer_fit(d["x"], y), us)
-            if f is not None:
+            if f is not None and f["lone"]:
+                notes.append(f"run {it.run_id}（{d['label']}）：{f['why']}")
+            elif f is not None:
                 xx = np.linspace(np.nanmin(d["x"]), np.nanmax(d["x"]), 500)
                 ax.plot(xx, f["func"](xx) / cs + off, "--", color=col, lw=1.0, alpha=0.8, gid="nohover")
                 A_um2 = PHI0 / (f["dB"] * ps) * 1e12 if f["dB"] > 0 else np.nan
@@ -435,8 +479,8 @@ def ic_overlay(fig, items, p):
         for d, c, off in zip(data, colors, offs):
             if "p2" not in d:
                 continue
-            for key, key2, want in (("p", "p2", side != SIDES[1]), ("n", "n2", side != SIDES[0])):
-                if want:
+            for key, key2 in (("p", "p2"), ("n", "n2")):
+                if key in d["on"]:
                     xs.append(d["x"])
                     ys.append((d[key], d[key2]))
                     cols.append(c)
@@ -452,7 +496,7 @@ def ic_overlay(fig, items, p):
             cmp_text.append(f"比較：{alt}的 Ic 都找不到（虛線沒有點）")
     xlab = f"{m0.slow.sym}{' − ' + m0.slow.sym[0] + '₀' if p.get('center') else ''} ({us})"
     ax.set_xlabel(xlab)
-    ylab = {WHATS[0]: "Ic", WHATS[1]: "Ic − 包絡", WHATS[2]: "Ic ÷ 包絡"}[what]
+    ylab = {WHATS[0]: "|Ic⁻|" if all_neg else "Ic", WHATS[1]: "Ic − 包絡", WHATS[2]: "Ic ÷ 包絡"}[what]
     ax.set_ylabel(f"{ylab} + shift" + (f" ({cu})" if cu else "") if any(offs) else f"{ylab}" + (f" ({cu})" if cu else ""))
     if lo is not None or hi is not None:
         allx = np.concatenate([d["x"] for d in data]) if data else np.array([0.0])
@@ -460,14 +504,16 @@ def ic_overlay(fig, items, p):
     ax.set_title(f"Ic({plain(m0.slow.sym)}) 疊圖：{method.split('（')[0]}", fontsize=9)
     if p.get("label_at", LABEL_AT[0]) == LABEL_AT[1]:   # 標籤寫在曲線旁邊：一條右端、一條左端（像論文的疊圖）
         for n, (d, off, col) in enumerate(zip(data, offs, colors)):
-            y = (d["n"] if side == SIDES[1] else d["p"]) / cs + off
+            y = d[lead(d)] / cs + off
             ok = np.isfinite(y) & np.isfinite(d["x"])
             if not ok.any():
                 continue
             j = np.where(ok)[0][-1 if n % 2 == 0 else 0]
             ax.annotate(d["label"], (d["x"][j], y[j]), xytext=(4 if n % 2 == 0 else -4, 4), textcoords="offset points",
                         ha="left" if n % 2 == 0 else "right", va="bottom", fontsize=9, fontweight="bold", color=col)
-        ax.margins(x=0.12)
+        wide = max(sum(2.0 if ord(c) > 0x2e80 else 1.0 for c in str(d["label"])) for d in data)      # 名字多長就留多寬（v2.205.0：以前固定 12 %，長的蓋到刻度的數字）
+        f = min((wide * 7.6 + 8) / max(fig.get_figwidth() * 100 * 0.85 * 2.6 / (2.6 + ncol - 1), 100.0), 0.3)
+        ax.margins(x=max(0.12, f / (1 - 2 * f)))
     elif p.get("legend_out", True):
         ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0, markerscale=1.5)
     else:
@@ -512,10 +558,8 @@ def ic_overlay(fig, items, p):
             actions.append((f"門檻改成 {new:g} mV", lambda app: app.set_params(
                 {"thr": f"{new:g}"}, f"多筆 Ic(B)：切換門檻 {thr_now:g} → {new:g} mV（Ctrl+Z 復原）")))
     for d, off in zip(data, offs):
-        pk = np.nanmax(d["p"]) if np.isfinite(d["p"]).any() else np.nan
-        nk = np.nanmax(d["n"]) if np.isfinite(d["n"]).any() else np.nan
-        lines.append(f"run {_who(d) if 'runs' in d else d['it'].run_id:>4}  {d['label']:<22} Ic+ 最大 {fmt_current(pk)}"
-                     + (f"，|Ic−| 最大 {fmt_current(nk)}" if side != SIDES[0] else "")
+        top_ = "，".join(f"{'Ic+' if k == 'p' else '|Ic−|'} 最大 {fmt_current(np.nanmax(d[k]))}" for k in d["on"])
+        lines.append(f"run {_who(d) if 'runs' in d else d['it'].run_id:>4}  {d['label']:<22} {top_}"
                      + (f"，{d['how']}" if p.get("center") and d.get("how") else "")     # 每一筆有沒有平移、平移多少
                      + (f"，平移 {off:+g} {cu}" if off else ""))
     lines += [t for t in (origin_note(m0.slow.sym, d["b0"], us, f" run {d['it'].run_id}") for d in data) if t]
@@ -526,7 +570,7 @@ def ic_overlay(fig, items, p):
         b0_of = {_who(d) if "runs" in d else d["it"].run_id: d["b0"] for d in data}
         export["ic_overlay"] = (export["ic_overlay"][0] + [f"B before shift ({us})"], [r + [r[2] + b0_of[r[0]]] for r in rows])
     if want_fft:                                           # 振盪的週期（FFT）→ ΔB 對閘極
-        lines += [""] + _fft_panel(axq, data, colors, side, us, ps, export, p.get("fft_view", FFT_VIEWS[0]), fig, p)
+        lines += [""] + _fft_panel(axq, data, colors, us, ps, export, p.get("fft_view", FFT_VIEWS[0]), fig, p)
     reps, shaky = [], {}
     if want_fit:
         lines += [""] + _fit_table(axf, fits, us, cu, cs, ps)
@@ -548,6 +592,8 @@ def ic_overlay(fig, items, p):
         notes.append("Fraunhofer 擬合：慢軸不是磁場，略過")
     hint = (f"自動等距：每筆 {step:g} {cu}；「✎ 逐條」可以每筆填自己的平移量 · " if step and not p.get("offset") else "") \
         + "Shift + 拖曳：只看 / 只擬合一段磁場（Shift + 右鍵清除）"
+    if ask_auto:
+        actions.append(("每筆畫有掃的那一邊", lambda app: app.set_params({"side": AUTO}, "多筆 Ic(B)：每一筆畫它有掃的那一邊（Ctrl+Z 復原）")))
     if len(items) == 1:
         hint = "多選幾筆 IV vs 磁場的 2D 資料（Ctrl / Shift + 點清單）就能疊在一起比較 · " + hint
     on_click = None
@@ -579,7 +625,7 @@ def ic_overlay(fig, items, p):
                               step=step if not p.get("offset") else float(p["offset"]), base=0.0, raws=main))
 
 
-def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=None):
+def _fft_panel(axq, data, colors, us, ps, export, view=None, fig=None, p=None):
     """每筆的振盪做 FFT → 週期 ΔB、有效面積；右邊畫選的量（ΔB / A_eff / Ic 最大值 / 偏離 Fraunhofer）對閘極：
     線（橫軸 V_TG、每個 V_BG 一條）、2D 色塊（V_TG × V_BG）或每筆的頻譜。p 的 fft_lo / fft_hi：FFT 只用這段磁場。"""
     from .ic_edges import check_period, osc_period, gate_values, segment_periods, ic_for_period, SEGMENTS, PHI0 as _P
@@ -589,7 +635,7 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
     qty = p.get("fft_qty", FFT_QTYS[0])
     res = []
     for d, col in zip(data, colors):
-        key = "n" if side == SIDES[1] else "p"
+        key = d["on"][0] if d["on"] else "p"
         y0, env = np.abs(d[key + "0"]), d.get("env_" + key)
         if env is None:
             continue
@@ -699,7 +745,7 @@ def _fft_panel(axq, data, colors, side, us, ps, export, view=None, fig=None, p=N
     seg_lines, seg_rows = [], []
     if seg_mode and seg_mode != SEGMENTS[0]:               # 自動分段：每筆每一段的 ΔB
         for r in res:
-            key = "n" if side == SIDES[1] else "p"
+            key = r["d"]["on"][0] if r["d"]["on"] else "p"
             y0, env = np.abs(r["d"][key + "0"]), r["d"].get("env_" + key)
             parts = []
             for nm, a_, b_, qs in segment_periods(r["d"]["x"], y0 - env, y0, seg_mode, ic_for_period(y0, p)):

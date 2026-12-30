@@ -91,7 +91,9 @@ def resistance(fig, items, p):
     ax_c.set_ylabel(yl)
     ax_r.set_xlabel("T (K)" if all(it.T is not None for it in items) else "run")
     ax_r.set_ylabel(f"R ({ur})")
-    cards = []
+    cards, doubt = [], {}
+    if bent:                                          # v2.205.0：文字有寫、卡片以前沒標——像二極體的 I–V 寫 R = (2.39 ± 0.03)×10⁴ Ω
+        doubt["R"] = "整段不是一條直線：這個 R 只是平均，± 也不能信（只看中間小電流的那一段會比較準）"
     if len(rows) == 1:
         cards.append(("R", fmt_pm(rows[0][2], rows[0][3], "Ω")))
     elif rows:
@@ -100,7 +102,7 @@ def resistance(fig, items, p):
             cards.append(("R", f"{min(rs):.4g} ~ {max(rs):.4g} Ω"))
     if rt_rep is not None:
         cards.append(("TCR", FR.par_text(rt_rep["params"][2]).split("= ", 1)[1]))
-    return Result(text="\n".join(lines), cards=cards, fits=fits, actions=actions, export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, fits=fits, actions=actions, export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
                   hint=SPAN_HINT + " · 右邊 R vs T：點一下點排除 / 放回",
                   span=dict(ax=ax_c, lo="lo", hi="hi", label="擬合範圍"),
                   pick=dict(ax=ax_r, key="exclude_runs", points=pick_pts, label=" run"))

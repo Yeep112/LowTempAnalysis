@@ -40,7 +40,7 @@ def state(app):
               labels=[it.label for it in items],
               colors=[api.to_hex(it.color) for it in items],
               figsize=[float(x) for x in app.fig.get_size_inches()],
-              view=api.describe_view(app.fig))
+              view=_colors(app, api.describe_view(app.fig)))
     if app.fig_lang() == "en":
         st["lang"] = "en"
     sup = getattr(app.fig, "_suptitle", None)
@@ -50,6 +50,18 @@ def state(app):
     keep = ("grid", "xlabel", "ylabel", "cbar", "ticks", "legend", "title")
     st["style"] = {k: style[k] for k in keep if k in style}
     return st
+
+
+def _colors(app, view):
+    """自己調過的色階、「看弱的結構」也帶上（v2.205.0：以前貼進 Jupyter 顏色和畫面上不一樣）；沒動過的照自動的，換 run 才不會用到這一筆的範圍。"""
+    from ..api import main_axes
+    from ..core.colornorm import color_meshes
+    axes, weak = main_axes(app.fig), app.weak_on() and not app._log_on()
+    for k, m in enumerate(color_meshes(app.fig)):
+        g = float(getattr(m.norm, "gamma", 1.0) or 1.0)
+        if m.axes in axes and (app.clim_override(k) or weak and abs(g - 1.0) > 1e-3):
+            view[axes.index(m.axes)]["clim"] = [float(x) for x in m.get_clim()] + ([round(g, 3)] if abs(g - 1.0) > 1e-3 else [])
+    return view
 
 
 def text(app):

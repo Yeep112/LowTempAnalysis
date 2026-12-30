@@ -382,7 +382,7 @@ def field_dirs(ctx, job):
             ctx.log(f"run {rid}: 讀不到 2D 資料（{e}），略過")
             continue
         Icp, _ = ic_rows(I, V, IC_METHODS[1], 5e-4, 0, False, int(job.get("ic_window", 5)))
-        from ...analysis2d.field_dirs import normal_rows
+        from ...analysis2d.field_dirs import always_super, normal_rows
         Icp = np.where(normal_rows(I, V), np.nan, Icp)                 # 正常態沒有超電流（斜率法的假峰不要畫）
         Bl = B[:, 0]
         Bc, B0, found = critical_field(Bl, I, V)
@@ -391,8 +391,10 @@ def field_dirs(ctx, job):
         T = r.get("T")
         rows.append(dict(rid=rid, ax=ax_name, sym=sym, role=M.field_role(ds.field_name(), h), B=Bl, Ic=Icp,
                          Bc=Bc, B0=B0, found=found, T=T, Tl=fmt_T(T) if T is not None else "沒有溫度"))
-        ctx.log(f"run {rid}: {ax_name} 方向 = {sym}；Ic+ 最大 {np.nanmax(Icp) / 1e-6:.3g} uA @ {B0 / 1e-3:+.4g} mT"
-                + (f"；B_c ≈ {Bc / 1e-3:.3g} mT" + ("" if found else "（零偏壓電阻沒有轉變，用掃描範圍）") if Bc else ""))
+        on = np.isfinite(Icp)
+        ctx.log(f"run {rid}: {ax_name} 方向 = {sym}" + (f"；Ic+ 最大 {np.nanmax(Icp) / 1e-6:.3g} uA @ {Bl[int(np.nanargmax(Icp))] / 1e-3:+.4g} mT" if on.any() else "；找不到 Ic+")
+                + (f"；B_c ≈ {Bc / 1e-3:.3g} mT，B₀ = {B0 / 1e-3:+.4g} mT" if found else f"；這個範圍裡一直是超導，B_c > {Bc / 1e-3:.3g} mT" if Bc and always_super(I, V) else
+                   "；零偏壓電阻沒有轉變，看不出 B_c"))
     if not rows:
         raise ValueError("沒有 x / y / z 方向磁場的 2D run（runs 寫要比較的那幾筆）")
     rows.sort(key=lambda d: (0 if d["role"] == "perp" else 1, d["ax"], d["rid"]))
@@ -432,14 +434,14 @@ def field_dirs(ctx, job):
     for d in rows:
         if d["sym"] not in syms:
             syms.append(d["sym"])
-    with_bc = [d for d in rows if d["Bc"]]
+    with_bc = [d for d in rows if d["Bc"] and d["found"]]              # v2.205.0：沒有看到轉變的不畫（以前拿掃描範圍的一半當 B_c）
     if with_bc:
         fig2, ax2 = plt.subplots(figsize=(max(5.0, 1.6 * ng * max(len(syms), 1) * 0.6 + 2.5), 4.8), constrained_layout=True)
         w = 0.8 / max(len(syms), 1)
         for j, sym in enumerate(syms):
             hs = []
             for Tl, ds_ in groups.items():
-                v = [d["Bc"] for d in ds_ if d["sym"] == sym and d["Bc"]]
+                v = [d["Bc"] for d in ds_ if d["sym"] == sym and d["Bc"] and d["found"]]
                 hs.append(np.mean(v) / 1e-3 if v else np.nan)
             ax_ = next(d["ax"] for d in rows if d["sym"] == sym)
             role = next(d["role"] for d in rows if d["sym"] == sym)
@@ -456,8 +458,8 @@ def field_dirs(ctx, job):
         ax2.legend(fontsize=10)
         ctx.save(fig2, "field_dirs_Bc_bar")
     ctx.save_csv("field_dirs_Bc", ["run_id", "T_K", "magnet", "direction", "B0_mT", "Bc_mT", "found"],
-                 [[d["rid"], "" if d["T"] is None else f"{d['T']:.6g}", d["ax"], d["sym"], f"{d['B0'] / 1e-3:.6g}",
-                   f"{d['Bc'] / 1e-3:.6g}" if d["Bc"] else "", "yes" if d["found"] else "no"] for d in rows])
+                 [[d["rid"], "" if d["T"] is None else f"{d['T']:.6g}", d["ax"], d["sym"], f"{d['B0'] / 1e-3:.6g}" if d["found"] else "",
+                   f"{d['Bc'] / 1e-3:.6g}" if d["Bc"] and d["found"] else "", "yes" if d["found"] else "no"] for d in rows])
     ctx.log("每個方向：" + "、".join(f"{d['sym']} = run {d['rid']}" for d in rows))
 
 

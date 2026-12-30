@@ -52,7 +52,7 @@ def _round_view(view):
     out = []
     for v in view or []:
         w = dict(v)
-        for key in ("xlim", "ylim"):
+        for key in ("xlim", "ylim", "clim"):
             if key in w and w[key] is not None:
                 w[key] = [float(f"{float(x):.{VIEW_DIGITS}g}") for x in w[key]]
         out.append(w)
@@ -100,7 +100,8 @@ def snippet(state):
     if s.get("figsize"):
         args.append(f"    figsize={tuple(round(float(x), 2) for x in s['figsize'])!r},")
     if s.get("view"):
-        args.append(f"    view={_lit(_round_view(s['view']), 9)},   # 每張子圖的範圍、軸名稱（和介面上一樣）")
+        args.append(f"    view={_lit(_round_view(s['view']), 9)},   # 每張子圖的範圍、軸名稱"
+                    + ("、色階 clim=[下限, 上限, gamma]（gamma 0.5 = 看弱的結構）" if any(v.get("clim") for v in s["view"]) else "") + "（和介面上一樣）")
     if s.get("suptitle"):
         args.append(f"    suptitle={s['suptitle']!r},")
     if s.get("lang") == "en":
