@@ -194,16 +194,17 @@ def _lines(W, noise, top=None, start=0, most=MOST, sure=None):
     if not got:
         return []
     j, own = np.arange(m), got[0][0] / got[0][1]
-    S = _peaks(np.max([np.where(see, Rw / size, 0.0) for Rw, size, see in got], axis=0))
-    tol, out = max(4, int(round(0.05 * m))), []
+    S, D = (_peaks(np.max([np.where(see, sign * Rw / size, 0.0) for Rw, size, see in got], axis=0)) for sign in (1, -1))      # 往上跳的、往下跳的（後面這種只有雜訊）
+    tol, cells, out = max(4, int(round(0.05 * m))), int(np.any([see for _R, _s, see in got], axis=0).sum()), []
     for _ in range(most):
         hit = S >= SURE
         same, there = neighbours(hit, tol)
         good = hit & (same >= np.where(S >= CLEAR, 2, np.maximum(2, 0.5 * there)))
         path = RD.best_path(np.where(good, np.log1p(S), 0.0), need=0.8, gap=0.5)
-        path = _runs(path, good)
+        path = _runs(path, good) if (_runs(path, good) >= 0).sum() >= FEW else _weak(path, good, S, D, cells, tol)
         if (path >= 0).sum() < FEW:
             break
+        path = _more(path, S, D, cells, tol)
         path, gone = _absent(_fill(path, S, tol), S, tol)
         i = np.flatnonzero(path >= 0)
         for r in i:                                                                  # 位置照 5 點的看：12 點的峰比較寬
@@ -218,15 +219,68 @@ def _lines(W, noise, top=None, start=0, most=MOST, sure=None):
     return sorted(out, key=lambda q: float(np.median(q["at"][q["at"] >= 0])))
 
 
-def _runs(path, good):
-    """中間空太多（連續三個以上磁場沒有）就斷開；每一段至少 FEW 個磁場、七成以上看得到。"""
+def _runs(path, good, few=FEW):
+    """中間空太多（連續三個以上磁場沒有）就斷開；每一段至少 few 個磁場、七成以上看得到。"""
     out, i = np.full(len(path), -1, int), np.flatnonzero(path >= 0)
     if not len(i):
         return out
     for seg in np.split(i, np.flatnonzero(np.diff(i) > 3) + 1):
-        if len(seg) >= FEW and len(seg) >= 0.7 * (seg[-1] - seg[0] + 1):
+        if len(seg) >= few and len(seg) >= 0.7 * (seg[-1] - seg[0] + 1):
             out[seg] = path[seg]
     return out
+
+
+def _weak(path, good, S, down, cells, tol):
+    """沒有一段連著五個磁場都夠清楚（整條都只有雜訊的四、五倍）：從三、四個磁場的那幾段各自往外接，接得到十個以上、一半以上看得到的才算（v2.211.0；以前整張當成沒有小台階）→ path；沒有 → 全部 −1。"""
+    seeds, out = _runs(path, good, 3), np.full(len(path), -1, int)
+    i = np.flatnonzero(seeds >= 0)
+    for seg in np.split(i, np.flatnonzero(np.diff(i) > 3) + 1) if len(i) else ():
+        one = np.full(len(path), -1, int)
+        one[seg] = seeds[seg]
+        one = _more(one, S, down, cells, tol)
+        k = np.flatnonzero(one >= 0)
+        if len(k) >= max(2 * FEW, 0.5 * (k[-1] - k[0] + 1)) and len(k) > (out >= 0).sum() and _both_ways(k, one, S, down, tol) < 0.4:
+            out = one
+    return out
+
+
+def _more(path, S, down, cells, tol, where=1.4, hide=1.6, near=5.0, far=14.0, gap=10.0, plus=4.0):
+    """描到的線再往外接：一個一個磁場看剛好在門檻上下、一整段連起來看卻很清楚的（v2.211.0）→ path。
+
+    旁邊描到的磁場是雜訊的 u 倍，這裡要是也有同樣的小台階，看到 S 倍的機會比什麼都沒有大 exp(u·S − u²/2) 倍（雜訊偶爾也會這麼大：最多算到這張圖往下跳的這麼大的有多少見）；
+    離隔壁磁場越遠扣越多、中間有磁場沒看到也扣一點，整段加起來比「線到這裡就沒了」好才接。只接已經描到的線，不另外開一條。往下跳的（只有雜訊）用一樣的規則也接得上那麼多 → 那一段看不出來，不接。"""
+    i, off, n = np.flatnonzero(path >= 0), np.flatnonzero(path < 0), len(path)
+    holes = [r for r in np.split(off, np.flatnonzero(np.diff(off) > 1) + 1) if len(r) > (1 if len(r) and (r[0] == 0 or r[-1] == n - 1) else NEAR)]
+    if not holes:
+        return path
+    size, k = S[i, path[i]], np.arange(n)
+    u = np.minimum([np.median(size[np.argsort(np.abs(i - q), kind="stable")[:2 * NEAR + 1]]) for q in k], CLEAR)
+
+    bad = np.sort(down[down > 0])
+
+    def reach(A):
+        rare = -np.log(np.minimum(tol * (len(bad) - np.searchsorted(bad, A) + 1) / max(cells, 1), 1.0))
+        s = np.maximum(np.minimum(u[:, None] * A - (u ** 2 / 2 + where)[:, None], rare), -hide)
+        s[i] = -99.0
+        s[i, path[i]] = 99.0
+        got = RD.best_path(s, step=near / tol, jump=far, need=0.0, gap=gap)
+        for r in np.split(k, np.flatnonzero(np.diff(got >= 0)) + 1):        # 沒有接在描到的線上的：不算
+            if not (path[r] >= 0).any():
+                got[r] = -1
+        more = np.where(got >= 0, s[k, got] + hide, 0.0)                     # 每個磁場比「沒看到」好多少
+        return np.where(more > 0, got, -1), more
+    (new, up), (_no, no) = reach(S), reach(down)
+    out = path.copy()
+    for r in holes:
+        on = r[new[r] >= 0]
+        if up[r].sum() > no[r].sum() + plus and (len(on) <= NEAR or _both_ways(on, new, S, down, tol) < 0.5):
+            out[r] = new[r]
+    return out
+
+
+def _both_ways(k, path, S, down, tol):
+    """第 k 幾個磁場，線旁邊往下跳的也差不多大的佔幾成。真的小台階旁邊只有小的（平均一成六）；一半以上都一樣大 = 那裡的雜訊本來就大（例如已經有電阻了），不是小台階。"""
+    return float(np.mean(RD._wide_max(down, tol // 2)[k, path[k]] >= 0.7 * S[k, path[k]])) if len(k) else 0.0
 
 
 def _absent(path, S, tol, weak=2.6, like=0.3):

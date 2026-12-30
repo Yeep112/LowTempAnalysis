@@ -314,11 +314,13 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
         with np.errstate(invalid="ignore"):                               # 描到的那一點本身就是小台階的磁場：看到真的大的那一跳為止
             low = (up_v < SM.TINY * up_top) & (huge > v)
             soon = new < d - np.maximum(0.15 * d, 8 * float(np.median(np.diff(g))))      # 兩種描法差很多：電壓的那一點自己就是先跳的小台階，看到峰那裡為止（v2.209.0）
-        big = np.where(low, huge, np.where(soon, d, np.fmin(new, d)))      # 主要的那條兩種描法差一點的時候，以先到的為準
+            j = np.where(np.isfinite(d), np.searchsorted(g, np.where(np.isfinite(d), d, 0.0)), 0)
+            foot = (np.max([R[np.arange(len(d)), np.clip(j + k, 0, len(g) - 1)] for k in (-2, -1, 0, 1)], axis=0) < SM.TINY * up_top) & (huge > d + 8 * float(np.median(np.diff(g))))      # dV/dI 的峰描到先跳的小台階上去了：那裡不是主要那一跳（v2.211.0）
+        big = np.where(low, huge, np.where(soon, d, np.fmin(new, np.where(foot, np.inf, d))))      # 主要的那條兩種描法差一點的時候，以先到的為準
         end = int(np.searchsorted(g, min(wall, hi if hi is not None else np.inf)))
         big = np.where(np.isfinite(big), np.searchsorted(g, np.where(np.isfinite(big), big, 0.0), side="right"), np.where(past, len(g), end))
         big = np.where(short == 2, 2 * len(g), np.where(dead, 0, big))
-        for q in SS.lines(W, noise, big, begin, sure=np.isfinite(d) & ~low & (short != 2) & ~dead):
+        for q in SS.lines(W, noise, big, begin, sure=np.isfinite(d) & ~low & ~foot & (short != 2) & ~dead):
             j, on = np.maximum(q["at"], 0), q["at"] >= 0
             half = 0.5 * np.diff(g)[np.minimum(j, len(g) - 2)]
             small.append(dict(v=np.where(on, g[j], np.nan), d=np.where(on, g[j] + half, np.nan), half=half, h=q["h"], s=q["s"], gone=q["gone"]))
@@ -347,6 +349,11 @@ def _too_soon(W, noise, g, v, err, small, begin=0):
         z = z[np.isfinite(z)]
         k = len(z) // 2
         out[r] = k >= 4 and abs(z[k:].mean() - z[:k].mean()) < 3.5 * noise * np.sqrt(1 / k + 1 / (len(z) - k))
+        at = int(np.searchsorted(g, v[r] * (1 + 1e-9), side="right"))         # 描到的那一點和小台階中間已經有電壓 = 描到的才對（照 RSJ 上去的，小台階會標在後面一點；v2.211.0）
+        low, gap = W[r, begin:at], W[r, at:int(np.searchsorted(g, after[r] * (1 + 1e-9), side="right"))]
+        low, gap = low[np.isfinite(low)], gap[np.isfinite(gap)]
+        if out[r] and len(low) > 1 and len(gap) and gap.mean() - low.mean() > 3.0 * noise * np.sqrt(1 / len(low) + 1 / len(gap)):
+            out[r] = False
     return out
 
 

@@ -384,6 +384,43 @@ def sure_words(q, fs, unit, ss, bu):
             f"  不對稱比兩倍誤差大、和 0 分得出來的磁場：{where}" if where else "  沒有一段磁場的不對稱比兩倍誤差大：和 0 分不出來，先不要當成二極體效應"]
 
 
+def one_sided(a, b, q, by):
+    """每個磁場，先跳的那一小步哪一邊有（v2.211.0）→ dict(up, down = I⁺、I⁻ 有沒有, main = 兩邊都用主要那一跳的 η)；都沒有、或現在用的是第二個 Ic → None。
+    一邊的 Ic 是先跳的一小步、另一邊是整個跳上去的磁場，比的不是同一種跳變：編的 24 對裡 23 對，η 最大都落在這種磁場（45 %，兩邊同一種的只有 24 %）。"""
+    if not any(SM.has(w) and w.get("use") == 1 for w in (a, b)):
+        return None
+    ta, tb = (np.asarray(w["two"], bool) if SM.has(w) else np.zeros(len(w["B"]), bool) for w in (a, b))
+    p, n = other_line(a, by), differ(a["B"], None, b["B"], other_line(b, by))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        main = np.where(p + n >= 0.2 * np.nanmax(q["w"]), (p - n) / (p + n), np.nan)
+    return dict(up=ta, down=tb[q["near"]], main=main)
+
+
+def one_sided_words(got, names, ss, bu):
+    """η 最大的磁場只有一邊先跳一小步 → 一行：是哪一邊、兩邊同一種跳變的磁場裡最大是多少。got：[(measure 的結果, one_sided 的結果)…]；沒有這種情形 → []。"""
+    out, many = [], len(got) > 1
+    for name, (q, s) in zip(names, got):
+        e = np.abs(_eta(q))
+        if s is None or not np.isfinite(e).any():
+            continue
+        k = int(np.nanargmax(e))
+        if s["up"][k] == s["down"][k]:
+            continue
+        same = (s["up"] == s["down"]) & np.isfinite(e)
+        at = lambda j: f"（{_n(q['B'][j] / ss)} {bu}）"      # noqa: E731
+        t = f"只有 {'I⁺' if s['up'][k] else 'I⁻'} 先跳一小步{at(k)}" if many else f"η 最大的磁場{at(k)}只有 {'I⁺' if s['up'][k] else 'I⁻'} 先跳一小步，{'I⁻' if s['up'][k] else 'I⁺'} 沒有：兩邊比的不是同一種跳變"
+        if same.sum() >= 3:
+            j = int(np.nanargmax(np.where(same, e, np.nan)))
+            t += f"；兩邊同一種的 {int(same.sum())} 個磁場裡，η 最大 {_pm(100 * q['ec'][j], 100 * q['ee'][j])} %{at(j)}"
+        else:
+            t += "；沒有幾個磁場兩邊是同一種"
+        if np.isfinite(s["main"]).any():
+            j = int(np.nanargmax(np.abs(s["main"])))
+            t += f"；兩邊都用主要那一跳，η 最大 {_pc(100 * s['main'][j])}{at(j)}"
+        out.append(f"  {name}：{t}" if many else "  " + t)
+    return ["η 最大的磁場只有一邊先跳一小步，兩邊比的不是同一種跳變：", *out] if many and out else out
+
+
 def _words(q, cur, ss, bu, way, fs, unit):
     """一對 → 幾行字：ΔI 最寬、不對稱最多多少、反號和不變的各多少、所以是什麼。"""
     i, j, k, e, kind = int(np.nanargmax(q["d"])), int(np.nanargmin(q["d"])), int(np.nanargmax(q["w"])), 100 * q["eta"], verdict(q)
@@ -1035,7 +1072,7 @@ def diode(fig, items, p):
         lo_, hi_ = axr.get_ylim()
         axr.set_ylim(lo_, hi_ + 0.35 * (hi_ - lo_))
     cur = lambda x, s=False: (f"{x / fs:+.3g} {unit}" if s and abs(x) > 0 else f"{x / fs:.3g} {unit}").replace("-", "−")      # noqa: E731
-    lines = []
+    lines, halves = [], [one_sided(a, b, q, by) if i in ok else None for i, ((a, b), q) in enumerate(zip(pairs, got))]
     far_ = [float(np.nanmax(np.abs(q["d"]))) if i in ok else 0.0 for i, q in enumerate(got)]      # 每一對差最多的
     runs0, off0 = [r for g in pairs for q in g for r in AV.runs_in(q)], I0.wrong(zero, p, fs, far_)
     apart = FL.apart(items, [(a["run"], b["run"]) for a, b in pairs])            # 哪幾對的正、負中間重新降溫過（v2.187.0；和下面文字用同一次判斷，不多讀）
@@ -1050,6 +1087,8 @@ def diode(fig, items, p):
         lines += T.text_table(big)
         lines += ["", f"不對稱準到哪裡（{'' if got[ok[0]]['fixed'] else '校正後 '}± 誤差；電流 {unit}）："] + ["  " + t for t in T.text_table([["", "差最多", "η 最大 (%)", "比兩倍誤差大、和 0 分得出來的磁場"]] + [
             [tagged[i], _pm(*(v_ / fs for v_ in most(got[i])[:2])), _pm(*(100 * v_ for v_ in most(got[i], "ec")[:2])), clear_words(got[i], ss, bu, 3) or "沒有"] for i in ok])]
+        said = one_sided_words([(got[i], halves[i]) for i in ok], [tagged[i] for i in ok], ss, bu)
+        lines += ["", *said] if said else []
         kinds = {verdict(got[i]) for i in ok}
         lines += ["", *["→ " + (SAY[k] if len(kinds) == 1 else f"{short[k]}（{'、'.join(names[i] for i in ok if verdict(got[i]) == k)}）：{SAY[k]}") for k in ("both", "mix", "field", "?", "slow", "none") if k in kinds]]
         mixed = [names[i] for i in ok if T.group_way(pairs[i]) == 0]
@@ -1067,7 +1106,8 @@ def diode(fig, items, p):
     else:
         q = got[ok[0]]
         lines.append(f"I⁺：run {AV.who(pairs[0][0])}，I⁻：run {AV.who(pairs[0][1])}" + ("（平均）" if any("runs" in q_ for q_ in pairs[0]) else ""))
-        lines += _words(q, cur, ss, bu, T.group_way(pairs[0]), fs, unit)
+        told_ = _words(q, cur, ss, bu, T.group_way(pairs[0]), fs, unit)
+        lines += told_[:4] + one_sided_words([(q, halves[ok[0]])], [""], ss, bu) + told_[4:]
         if np.isfinite(q["sep"]):
             lines.append(f"  兩個圓頂的中間差 {_n(q['sep'] / ss)} {bu}（在最大值七成的高度量）")
         lines += jump_words(q, cur, ss, bu)
@@ -1150,11 +1190,11 @@ def diode(fig, items, p):
     num = lambda v: float(v) if np.isfinite(v) else ""      # noqa: E731
     rows = [[tagged[i], got[i]["B"][j] / ss, num(got[i]["p"][j] / fs), num(-got[i]["n"][j] / fs), num(got[i]["w"][j] / fs), num(got[i]["d"][j] / fs), num(got[i]["eta"][j]), num(got[i]["odd"][j] / fs), num(got[i]["even"][j] / fs),
              num((got[i]["w"][j] + got[i]["more"][j]) / fs), *((num(got[i]["we"][j] / fs), num(got[i]["dc"][j] / fs), num(got[i]["we"][j] / fs), num(got[i]["ec"][j]), num(got[i]["ee"][j])) if np.isfinite(got[i]["w"][j]) else ("",) * 5),
-             _run(got[i]["run_p"][j]), _run(got[i]["run_n"][j])]
+             _run(got[i]["run_p"][j]), _run(got[i]["run_n"][j]), *([{(1, 1): "both", (1, 0): "I+", (0, 1): "I-"}.get((int(halves[i]["up"][j]), int(halves[i]["down"][j])), "") if halves[i] else ""] if any(halves) else [])]
             for i in ok for j in range(len(got[i]["B"]))]
     picked = [[tagged[i], b, num(w[0] / fs), num(-w[1] / fs), num((w[0] + w[1]) / fs), num(w[2] / fs), num(w[3])] for i in ok for b, w in zip(at, read_at(got[i], [x * ss for x in at]))]
     export = {"dI_vs_B": (["set", *names_, f"I+ + I- odd ({unasc})", f"I+ + I- even ({unasc})", f"dI corrected ({unasc})", f"dI +- ({unasc})",
-                          f"I+ + I- corrected ({unasc})", f"I+ + I- +- ({unasc})", "eta corrected", "eta +-", "run I+", "run I-"], rows), "dI_at_fields": (["set", *names_], picked)}
+                          f"I+ + I- corrected ({unasc})", f"I+ + I- +- ({unasc})", "eta corrected", "eta +-", "run I+", "run I-", *(["small first step on"] if any(halves) else [])], rows), "dI_at_fields": (["set", *names_], picked)}
     if many:                                                                # 一個溫度三欄（磁場、ΔI、I⁺ + I⁻）：直接貼進 Origin 就是一個溫度一條（v2.186.0）
         cols3 = [(got[i]["B"] / ss, got[i]["w"] / fs, got[i]["d"] / fs) for i in ok]
         export = {"dI_by_set": ([h for i in ok for h in (f"B ({bu}) {tagged[i]}", f"dI = I+ - I- ({unasc}) {tagged[i]}", f"I+ + I- ({unasc}) {tagged[i]}")],

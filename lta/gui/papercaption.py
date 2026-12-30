@@ -21,10 +21,10 @@ _FIELD = {"⊥": ("out-of-plane magnetic field", "垂直樣品的磁場"), "∥"
 
 
 def facts(app):
-    """畫這張圖的時候才知道的：每一筆的溫度、大家都一樣的磁場和閘極、有沒有平均。"""
+    """畫這張圖的時候才知道的：每一筆的溫度、大家都一樣的磁場和閘極、有沒有平均、扣了多少電流零點、有兩種 Ic 的時候用的是哪一種。"""
     from ..analysis2d._average import how_many
     from ..core import runfilter as RF
-    out = {"analysis": app.current[app.category].name, "T": [], "same": [], "mean": []}
+    out = {"analysis": app.current[app.category].name, "T": [], "same": [], "mean": [], "zero": "", "which": 0}
     try:
         infos = [it.info for it in (app.last_items or []) if getattr(it, "info", None) is not None]
         out["T"] = sorted({float(f"{i.T_K:.3g}") for i in infos if i.T_K is not None})
@@ -32,9 +32,22 @@ def facts(app):
             got = {text(str(i.exp_name or "")) for i in infos}
             out["same"] += [t for t in got if t] if len(got) == 1 else []
         out["mean"] = how_many(getattr(app.result, "text", ""))           # 真的平均了的才寫（只打開參數、沒有重掃的不算；v2.198.0）
+        out["zero"], out["which"] = how_read(getattr(app.result, "text", ""))
     except Exception:                                             # 名稱寫法特別的：圖說少寫一句，不要擋住圖
         _swallowed()
     return out
+
+
+ONCE = ("Ic is taken", "Ic 取", "A current offset", "The current offset", "已扣掉電流零點", "每一對各扣")      # 整張圖說只寫一次的（(a)、(b) 都一樣時）
+
+
+def how_read(text):
+    """文字結果 → (扣掉的電流零點「3 μA」、每一筆扣的不一樣 = "?"、沒有扣 = "", 有兩種 Ic 時用的是第幾個；只有一種 = 0)（v2.211.0）：論文要寫 Ic 怎麼定的、數據動過什麼。"""
+    t = str(text or "")
+    m = re.search(r"已扣掉電流零點(?: ([−\-+]?[0-9.]+(?:e[−\-+]?\d+)?\s*[A-Za-zμ]+)|：)", t)
+    first = any(w in t for w in ("現在用第一個 Ic", "這裡用的是第一個 Ic", "，Ic 用這裡的 "))
+    second = any(w in t for w in ("現在用第二個 Ic", "這裡用的是第二個 Ic"))
+    return (m[1] or "?") if m else "", 0 if first and second else 1 if first else 2 if second else 0
 
 
 # ---------------------------------------------------------------- 一個一個名字
@@ -143,6 +156,12 @@ def panel(kid, n, spec, lang):
         n = set(fact["mean"])
         n = str(n.pop()) if len(n) == 1 else "〔幾〕" if zh else "〔how many〕"
         out.append(f"{'每條' if len(fact['mean']) >= len(names) else '有些線'}是同樣條件重掃的 {n} 張平均" if zh else f"{'Each curve is' if len(fact['mean']) >= len(names) else 'Some curves are'} the average of {n} repeated scans")
+    if n == 0 and fact.get("which"):
+        out.append((("Ic 取最先離開零電壓的地方（主要跳上去之前先跳的那一小步）", "Ic is taken at the first small step out of the zero-voltage state, before the main jump"),
+                    ("Ic 取主要跳上去的地方，沒有用之前先跳的那一小步", "Ic is taken at the main voltage jump; the smaller step at lower current is not used"))[fact["which"] - 1][0 if zh else 1])
+    if n == 0 and fact.get("zero"):
+        v = fact["zero"]
+        out.append(("每一對各扣了自己的電流零點：〔多少〕" if zh else "The current offset of each pair has been subtracted: 〔values〕") if v == "?" else f"已扣掉電流零點 {v}" if zh else f"A current offset of {v} has been subtracted")
     if any(type(c).__name__ == "ErrorbarContainer" for q in g["axes"] for c in q.containers):
         out.append("誤差棒：〔代表什麼〕" if zh else "Error bars: 〔what they represent〕")
     if spec["refs"]:
@@ -161,7 +180,7 @@ def panel(kid, n, spec, lang):
 
 def draft(parts, lang="en"):
     """parts = [(編號, 一格 kid, 那一格的設定 spec, [那一格上的標註])] → 一段圖說。編號空的（別格裡面的小圖）寫 Inset。"""
-    zh, out = lang == "zh", []
+    zh, out, told = lang == "zh", [], set()
     stop, gap = ("。", "") if zh else (". ", " ")
     before = ""
     for letters, kid, spec, marks in parts:
@@ -180,6 +199,8 @@ def draft(parts, lang="en"):
                 more.append(f"{a}：〔指什麼〕" if zh else f"{b}: 〔what it marks〕")
         say[-1] += more
         for n, s in enumerate(say):
+            s = [t for t in s if t not in told]
+            told |= {t for t in s if t.startswith(ONCE)}
             tag = letters[n] if n < len(letters) else ""
             if not tag:
                 tag = (f"{before} 裡的小圖：" if zh else f"Inset of {before}:") if before else ""

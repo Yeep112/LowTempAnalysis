@@ -83,7 +83,13 @@ def alike(a, b, line, shift):
     ja, jb = J.find(a["B"], y, step), J.find(b["B"], line(b), step)
     if ja or jb:
         r = J.again(ja, jb, lo, hi, cell, None)
-        if sum(r["n"]) > 2 * len(r["pairs"]):
+        both, gap = [w for two in r["pairs"] for w in two], z - y
+
+        def stays(x, size):
+            """兩張在這個跳點的左邊、右邊都還是一樣高 = 其實兩張都跳了，只是有一張的大小剛好不到認得出來的門檻（v2.211.0：以前同一個狀態重掃，十對有三對說對不上、不給平均）。"""
+            k = np.isfinite(gap) & (np.abs(a["B"] - x) <= 4.5 * cell)
+            return all(len(w) >= 2 and abs(np.median(w)) <= 0.4 * abs(size) for w in (gap[k & (a["B"] < x)], gap[k & (a["B"] > x)]))
+        if any(lo <= w[0] <= hi and w not in both and not stays(*w[:2]) for w in ja + jb):
             return "跳點"
     return ""
 

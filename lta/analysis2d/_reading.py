@@ -107,6 +107,23 @@ def _line(x, y, w):
     return s, (a - b / s if s > 0 else np.nan), float(np.sum((w * (y - b - s * dx)) ** 2)) / max(len(x) - 2, 1)
 
 
+def _start(x, y, top, noise, most=150):
+    """x、y：標的那一點和它之前；top：後面馬上看到多高 → 最早可能從哪裡開始慢慢上去（A）：從那裡一條直線爬到 top，和量到的還合得來（兩倍標準差以內）。
+    之前都還是 0（一格跳上去的小台階）→ 就是標的那一點（v2.211.0；以前先跳幾 μV 的會寫成 ± 十幾 μA）。"""
+    ok = np.isfinite(y)
+    x, y = x[ok], y[ok]
+    f = max(1, len(x) // most)                                                # 點很密的先合起來看
+    if f > 1:
+        k = len(x) % f
+        x, y, noise = x[k:].reshape(-1, f).mean(axis=1), y[k:].reshape(-1, f).mean(axis=1), noise / np.sqrt(f)
+    if len(x) < 4:
+        return float(x[-1]) if len(x) else np.nan
+    r = x[:-1]
+    left = y - top * np.clip((x - r[:, None]) / (x[-1] - r)[:, None], 0.0, 1.0)
+    chi = np.r_[((left - left.mean(axis=1, keepdims=True)) ** 2).sum(axis=1), ((y - y.mean()) ** 2).sum()] / noise ** 2      # 最後一個 = 一格跳上去
+    return float(np.r_[r, x[-1]][np.flatnonzero(chi <= chi.min() + 4.0)[0]])
+
+
 def center(V, noise, at, g):
     """V：扣掉串聯電阻的每一條；at：每一條標在第幾格（−1 = 沒有）；g：電流格點 → (要加多少, ± 多少)（A；沒有標的 = NaN）。"""
     n, m = V.shape
@@ -148,8 +165,8 @@ def center(V, noise, at, g):
                 if float(np.nansum((u0 - want) ** 2 - u0 ** 2)) <= 6.0 * noise ** 2:
                     got.append((c, min(r, float(g[q + 1])), d))
         if not got:
-            if float(np.nanmedian(u[:2])) <= 6.0 * noise and sb > 0:         # 不是一格跳上去的，直線推回去又很遠：電阻太小、雜訊太大，電壓要到這裡才看得到。真的 Ic 在「推回去的地方」到這裡之間（v2.208.0；以前寫 ± 半格）
-                back = min(float(np.nanmedian(u[:3])) / sb, float(g[q]))
+            if float(np.nanmedian(u[:2])) <= 6.0 * noise:                    # 這裡的電壓只有雜訊的幾倍（v2.208.0；以前一律寫 ± 半格）：電阻太小、雜訊太大的，可能更早就開始慢慢上去了
+                back = float(g[q]) - _start(g[:q + 1], sign * V[i, :q + 1], float(np.nanmedian(u[:3])), noise)
                 if back > 2.0 * half:
                     shift[i], err[i] = -0.5 * back, 0.5 * back + half
             continue

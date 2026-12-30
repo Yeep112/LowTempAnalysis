@@ -11071,6 +11071,92 @@ def _ways(kind, pair):
     return [("lockin_X" if kind in ("lock-in", "掃交流") else "meas_voltage_K2", np.column_stack([a.ravel() for a in q])) for q in out]
 
 
+def check_weak_step_v2211():
+    """v2.211.0：先跳的那一小步只有雜訊的四、五倍、又有幾個磁場真的沒有的圖——以前線斷掉之後那一整段會靜靜換成主要那一跳（編的 80 張 4.6 % 的磁場、最差一張 44 個），
+    第二個 Ic 不畫之後更看不出來。現在整段一起看：接得上的接上去；真的沒有的地方不能多畫。先跳的那一步幾 μV，± 不能寫成十幾 μA。"""
+    from .analysis2d import _reading as RE, ic_trace as T
+    n = bad = lie = plain = wide = 0
+    worst = 0
+    for k in range(18):
+        it, a, z = _two_ic(k + 9, 1 if k % 2 else -1, 61 + k, h=(4.5, 3.5, 6.0)[k % 3], gone=(0.05, 0.1, 0.15)[k // 6])
+        q = T.item_parts(it.map2d(), {}, 1.0, it.run_id)[0]
+        y, see, early = q["v"] * 1e6, np.isfinite(a), np.isfinite(z)
+        off = see & np.isfinite(y) & (np.abs(y - a) > 3)
+        n, bad, plain, lie = n + int((see & early).sum()), bad + int((off & early).sum()), plain + int((see & ~early).sum()), lie + int((off & ~early).sum())
+        wide += int((q["err"][see & ~off & np.isfinite(y)] > 1.5e-6).sum())
+        worst = max(worst, int(off.sum()))
+    assert bad <= 0.02 * n and worst <= 8 and lie <= 0.01 * plain and wide <= 0.005 * (n + plain), (n, bad, worst, plain, lie, wide)
+    # 一對的中心、ΔI、兩邊最大不能被斷掉的那一段帶走
+    its, true = zip(*[(it, a) for it, a, _z in (_two_ic(9, 1, 61, h=4.0, gone=0.1), _two_ic(10, -1, 62, h=4.0, gone=0.1))])
+    r = _run_page("二極體效應 JDE", list(its))
+    c, d = dict(r.cards), np.nanmax(np.abs(true[0] - true[1]))
+    assert abs(_num(c["中心"])) < 0.4 and abs(abs(_num(c["I⁺ + I⁻ 最大"])) - d) < 2.5, (c, d)
+    # 同一個狀態重掃（只有雜訊不同）→ 要平均得起來；每次跳的地方不同的 → 不平均
+    from .core import measurement as M
+    dice = np.random.default_rng(5)
+
+    def again(it, run):
+        m = it.map2d()
+        j = _Run(run, 0.35, m=M.Map2D(m.slow, m.fast, M.Axis(m.z.name, m.z.unit, m.z.values + dice.normal(0, 0.9e-6, m.z.values.shape)), m.mode), name=it.info.exp_name, cond="field")
+        j.info.mode_short, j.info.is_2d, j.info.ranges = it.info.mode_short, True, dict(it.info.ranges)
+        return j
+    refused = {}
+    for same in (True, False):
+        refused[same] = 0
+        for k in range(4):
+            one = [_two_ic(100 + 2 * k + s, 1 - 2 * s, 61 + s, noise=0.02 if same else 0.9)[0] for s in (0, 1)]
+            more = [again(it, 63 + s) for s, it in enumerate(one)] if same else [_two_ic(500 + 2 * k + s, 1 - 2 * s, 63 + s)[0] for s in (0, 1)]
+            refused[same] += _run_page("二極體效應 JDE", ([again(it, it.run_id) for it in one] if same else one) + more, jde_avg=True).text.count("平均：跳的地方對不上")
+    assert refused[True] <= 1 and refused[False] >= 7, refused
+    # ±：一格跳上去的小台階 = 半格；電阻很小、慢慢上去的還是要寫得夠大
+    g, rng = np.linspace(0, 90e-6, 301), np.random.default_rng(3)
+    noise, at = 0.9e-6, 100
+    jump = np.where(np.arange(301) > at, 4.0e-6, 0.0) + np.where(np.arange(301) > at, 0.02 * (g - g[at]), 0.0) + rng.normal(0, noise, (60, 301))
+    ramp = np.where(g > g[60], 0.15 * (g - g[60]), 0.0) + rng.normal(0, noise, (60, 301))
+    e1, e2 = RE.center(jump, noise, np.full(60, at), g)[1], RE.center(ramp, noise, np.full(60, at), g)[1]
+    assert np.percentile(e1, 95) <= 0.6 * (g[1] - g[0]) and np.median(e2) > 10 * (g[1] - g[0]), (e1.max(), np.median(e2))
+    return f"18 張小台階只有雜訊四、五倍的：該有的 {n} 個磁場錯 {bad} 個（一張最多 {worst} 個），沒有的 {plain} 個磁場多畫 {lie} 個；± 都是一兩格；同一個狀態重掃 {8 - refused[True]} / 8 平均得起來"
+
+
+def check_one_sided_v2211():
+    """v2.211.0：η 最大的磁場只有一邊先跳一小步 → 說出來，另外給兩邊同一種的、兩邊都用主要那一跳的；圖說寫用哪一種 Ic、扣了多少零點；溫度標錯的直接給「改溫度」的按鈕。"""
+    from .core import order_t as OT
+    from .gui import papercaption as PC
+    from .analysis2d import ic_trace as T
+    one, two = [_two_ic(21, 1, 61)[0], _two_ic(22, -1, 62)[0]], [_two_ic(23, 1, 63)[0], _two_ic(24, -1, 64)[0]]
+    for it in two:
+        it.T = it.info.T_K = 1.2
+        it.info.exp_name = it.info.exp_name.replace("0.35K", "1.2K")
+    r = _run_page("二極體效應 JDE", one)
+    t = next(x for x in r.text.split("\n") if "只有 I" in x and "先跳一小步" in x)
+    e = [abs(_num(w)) for w in (dict(r.cards)["η 最大"], t.split("裡，η 最大 ")[1], t.split("主要那一跳，η 最大 ")[1])]
+    assert "兩邊比的不是同一種跳變" in t and e[0] > 38 and e[1] < 16 and 6 < e[2] < 14, (t, e)      # 真的：25 對 62 → 43 %；中間那段兩邊都有 < 13 %；都用主要那一跳 73 對 60 → 10 %
+    h, rows = r.export["dI_vs_B"][:2]
+    side = {round(float(x[h.index("B (mT)")])): x[-1] for x in rows}
+    assert h[-1] == "small first step on" and all(len(x) == len(h) for x in rows) and (side[-15], side[0], side[15]) == ("I+", "both", "I-"), (h, side)
+    both = _run_page("二極體效應 JDE", one + two).text
+    assert both.count("只有 I") >= 2 and "η 最大的磁場只有一邊先跳一小步，兩邊比的不是同一種跳變：" in both, both[:1500]
+    for its, kw in ((_warm_maps(), {}), (one, dict(tr_use=T.USE[1])), ([_two_ic(5, 1, steps=False)[0], _two_ic(6, -1, 62, steps=False)[0]], {})):      # 只有一種 Ic、用第二個：不能多話
+        r_ = _run_page("二極體效應 JDE", its, **kw)
+        assert "兩邊比的不是同一種跳變" not in r_.text and "small first step on" not in r_.export["dI_vs_B"][0], r_.text[:600]
+    # 圖說：用哪一種 Ic、扣了多少
+    seen = [PC.how_read(_run_page("二極體效應 JDE", one, **kw).text) for kw in ({}, dict(tr_use=T.USE[1]), dict(tr_i0="3uA"), dict(tr_i0="61/62: 3uA; 70: 5uA"))]
+    assert [w for _z, w in seen] == [1, 2, 1, 1] and seen[0][0] == seen[1][0] == "" and seen[2][0] == "+3 μA" and PC.how_read(_run_page("二極體效應 JDE", _warm_maps()).text) == ("", 0), seen
+    assert PC.how_read("已扣掉電流零點：run 22／23 +14 μA（I⁺ 加、|I⁻| 減這麼多），其他的沒有扣")[0] == "?" and PC.how_read(_run_page("多筆 Ic(B)", one).text)[1] == 1
+    # 溫度可能標錯 → 按鈕打開那一筆的改標籤
+    asked = []
+    app = type("App", (), {"edit_run_labels": lambda self, ids, focus: asked.append((ids, focus))})()
+    for page, its, run in (("二極體效應 JDE", _warm_maps({24: 1.2}), 24), ("Ic vs T 擬合", _warm_ivs({3: 1.2}), 3)):
+        r = _run_page(page, its)
+        name, go = r.actions[0]
+        go(app)
+        assert name == f"改 run {run} 的溫度…" and asked.pop() == ([run], "T"), (page, [q[0] for q in r.actions], asked)
+        assert not any(q[0].startswith("改 run") for q in _run_page(page, _warm_maps() if page[0] == "二" else _warm_ivs()).actions), page
+    say = "⚠ 溫度可能標錯：run 26、run 27（標 1.4 K）最大的 Ic 195 μA…可能是 run 26 其實大約 2 K，也可能是 run 31（標 1.6 K）其實比 1.2 K 還低"
+    assert OT.suspects(say) == [[26, 27], [31]] and OT.suspects("⚠ run 4、9 名稱標的溫度和冷凍機 log 差太多（差 5 %…") == [[4], [9]] and OT.suspects("名稱標的溫度和冷凍機 log 差不多（run 3）") == []
+    return f"{t.strip()}"
+
+
 def check_scan_ways_v2208():
     """v2.208.0：同一對資料換一種掃法量，找 Ic 的每一頁都要給一樣的數字（真的 I⁺ + I⁻ 最大 −236 μA、中心 −0.3 mT）。以前：
     來回掃描到退回超導的電流（−192）；蛇形掃色圖整張空白、兩種 Ic 混在一起；直接看 lock-in 的通道正負號相反（+248）；磁場在同一張裡來回，中心寫 −0.01、描線那頁出錯。都沒有提醒。
@@ -11742,6 +11828,10 @@ def check_puzzle_v2197():
         assert "(c) Color map of voltage V as a function of out-of-plane magnetic field B⊥ and current I at T = 1.6 K. White denotes zero." in en and "(d) Voltage V as a function of current I at T = 1.8 and 2.0 K. Each curve is the average of 2 repeated scans." in en, en
         zh = PC.draft([([], kids[1], S.specs[1], [])], "zh")
         assert zh == "電壓 V 對電流 I，T = 1.6、1.8 K、By = −0.5 mT。" and PC.blanks(en) == 2 and PC.blanks(zh) == 0, zh
+        for k in (1, 3):                                          # 用哪一種 Ic、扣了多少電流零點：整張只寫一次（v2.211.0）
+            kids[k].facts = {"T": [1.6], "same": [], "mean": [], "which": 1, "zero": "+3 μA"}
+        both = [PC.draft([(["(a)"], kids[1], S.specs[1], []), (["(b)"], kids[3], S.specs[3], [])], w) for w in ("en", "zh")]
+        assert [both[0].count(w) for w in ("Ic is taken at the first small step", "A current offset of +3 μA has been subtracted", "(b) ")] == [1, 1, 1] and both[1].count("Ic 取最先離開零電壓的地方") == both[1].count("已扣掉電流零點 +3 μA") == 1, both
         # -------- 有正有負的色圖：自動用紅藍、0 在中間；只有一邊、自己選過的照舊；以前存的（""）不變
         M = kids[2]
         art = M.maps()[0]
@@ -26169,6 +26259,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("換一種掃法（來回、蛇形、磁場來回、不是從 0 開始、lock-in…）：每一頁同一個答案（已知答案；v2.208.0）", check_scan_ways_v2208)
     rep.check("先跳的一小步只有一部分磁場有：線不會斷、不會跑到引線去；兩種高度輪流的不叫人刪（已知答案；v2.209.0）", check_part_step_v2209)
     rep.check("色圖的 FFT：沒有干涉的不給 ΔB、有效面積；真的干涉照樣對（已知答案；v2.210.0）", check_fake_period_v2210)
+    rep.check("兩種 Ic：先跳的小台階很小、斷斷續續的，不會靜靜換成主要那一跳；± 不會寫太大（已知答案；v2.211.0）", check_weak_step_v2211)
+    rep.check("JDE：η 最大的磁場只有一邊先跳一小步要說；圖說寫用哪一種 Ic；標錯溫度的按鈕（v2.211.0）", check_one_sided_v2211)
     rep.check("量測的問題：R(T)、霍爾、轉移曲線（量程滿了、零點、接反、沒掃完；已知答案；v2.207.0）", check_other_pages_v2207)
     rep.check("量測的問題：⚠ 先寫一行短的（v2.207.0）", check_brief_v2207)
     rep.check("一路從 −I 掃到 +I：退回超導的電流不當成二極體效應（已知答案；v2.207.0）", check_one_way_v2207)

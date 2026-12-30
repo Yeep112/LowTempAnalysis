@@ -618,9 +618,10 @@ def gate(func, trim=False):
     @functools.wraps(func)
     def run(fig, items, p):
         from . import legs
+        from .order_t import with_fix
         got = [trimmed(it) for it in items]
         use = [legs.outward(it) for it in got] if trim else items             # 每一條來回掃的只用往外掃的那一半（v2.208.0）
-        res = func(fig, use, p)
+        res = with_fix(func(fig, use, p))
         return tell(res, flat_words(got, trim) + over_words(items) + (legs.words(use) if trim else []))
     return run
 

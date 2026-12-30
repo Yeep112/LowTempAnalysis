@@ -115,3 +115,31 @@ def words(rows, fmt, runs=None):
         out.append(brief(t + "。標錯的話在清單按 F2 改；沒有標錯，就是那一筆沒掃到 Ic 最大的磁場、或條件不一樣",
                          f"{who} 的溫度可能標錯（標 {q['T']:g} K" + ("）" if q["tie"] else f"，比較像{_like(q['at']).partition('（')[0]}）")))
     return out
+
+
+def suspects(text):
+    """文字結果說溫度可能標錯、和冷凍機 log 差太多的 → [[run…]…]：同一組的標示一樣，可以一次改（v2.211.0）。只看畫面上寫的編號，不重算、不讀 log。"""
+    import re
+    out, t = [], str(text or "")
+    for m in re.finditer(r"溫度可能標錯：((?:run \d+、?)+)（標 ", t):
+        out.append([int(r) for r in re.findall(r"\d+", m[1])])
+    out += [[int(r)] for r in re.findall(r"也可能是 run (\d+)（標 ", t)]
+    for m in re.finditer(r"⚠ run ([\d、]+) 名稱標的溫度和冷凍機 log 差太多", t):
+        out += [[int(r)] for r in m[1].split("、")]
+    seen = set()
+    return [g for g in out if not seen & set(g) and not seen.update(g)]
+
+
+def with_fix(res, most=2):
+    """「溫度可能標錯」旁邊直接給按鈕：打開那幾筆的「改標籤」，溫度那一格等著打（以前要去清單找到那一筆、選起來、按 F2，再把原本那幾筆選回來）。"""
+    if not hasattr(res, "actions") or "標" not in str(getattr(res, "text", "")):
+        return res
+
+    def fix(runs):
+        def go(app):
+            app.edit_run_labels(runs, "T")
+        return go
+    new = [(f"改 run {'、'.join(map(str, g[:3]))}{' …' if len(g) > 3 else ''} 的溫度…", fix(g)) for g in suspects(res.text)[:most]]
+    if new:
+        res.actions = new + [a for a in res.actions or [] if a[0] not in {n[0] for n in new}]
+    return res
