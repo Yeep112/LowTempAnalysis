@@ -6562,7 +6562,7 @@ def check_fraun_v2178():
         got[name] = (float(c_["ΔB"].split()[0]) if "ΔB" in c_ else np.nan, r.doubt.get("ΔB", ""), r.text)
     assert abs(got["弱連接"][0] / 4 - 1) < 0.05 and not got["弱連接"][1], got["弱連接"][:2]
     assert abs(got["一下跳上去"][0] / 4 - 1) < 0.12, ("以前算出 6.7", got["一下跳上去"][:2])
-    assert np.isnan(got["三個台階"][0]) and "個，側峰也可能是沒有描到" in got["三個台階"][2], (got["三個台階"][:2], "只描到中央那一段：v2.205.0 起不給 ΔB，寫為什麼")
+    assert abs(got["三個台階"][0] / 4 - 1) < 0.05 and not got["三個台階"][1], (got["三個台階"][:2], "側峰很小：v2.209.0 起描得到（以前只描到中央那一段，不給 ΔB）")
     # 多筆疊圖：不可信的不拿來平均
     from .analysis2d import ic_overlay as IO
     o = A[next(n for n in A if n.startswith("多筆 Ic(B) 疊圖"))]
@@ -10911,6 +10911,98 @@ def check_flat_top_v2208():
     ok = np.abs(v - low.truth) <= 2 * q["err"] + 4e-6
     assert ok[np.isfinite(q["v"])].mean() > 0.85, ("± 蓋得住", ok[np.isfinite(q["v"])].mean())
     return f"{n} 種掃法：Ic 差不到 {worst:.0f} μA（電流一格 4），I⁺ + I⁻、正負號都對，中心 −0.3 ± 0.1（在邊上的說為什麼算不出來）；bulk 還是分得出來"
+
+
+def _part_step(run, side, B, seed, B0=0.3, base=290.0, top=560.0, w=5.2, share=0.18, turns=0.12, both=False, h1=9.0, h2=16.0, lead=880.0, noise=1.0, two=True, meet=False, mid=False):
+    """編的一張（隨磁場、電流往外掃）：會動的那條 Ic 兩邊是平的、中間凸起來；最左邊（both：兩邊）的磁場在它之前還會先跳一小步，接下來 turns 那一段兩種輪流出現；引線停在 lead。
+    meet：先跳的那一步慢慢變大、接到後面那條；mid：只有零磁場附近先跳。
+    → _Run，.truth = 第一個 Ic（A）、.early = 哪幾個磁場有先跳那一步。side = −1：電流、磁場一起反過來。"""
+    rng = np.random.default_rng(seed)
+    x, g = side * (np.asarray(B, float) - B0), np.linspace(0.0, 1080.0, 271)
+    n, main = len(x), base + (top - base) * np.exp(-((x - 2.6) / w) ** 2) + rng.normal(0, 3, len(x))
+    first = 0.62 * base + 2.5 * (x - x.min()) + rng.normal(0, 3, n)
+    a, b = np.quantile(x, [share, share + turns])
+    early = (x < a) | (x < b) & (rng.random(n) < 0.5) | (both & (x > np.quantile(x, 1 - share)))
+    if meet or mid:
+        first = (base - 22 * np.maximum(-4 - x, 0) if meet else 150 + 12 * np.abs(x)) + rng.normal(0, 3, n)
+        early = x < -4 if meet else np.abs(x) < 4
+    early &= two & (first < main - (12 if meet else 40))
+    V = np.zeros((n, len(g)))
+    for k in range(n):
+        for at, h, r in ((first[k] if early[k] else np.inf, h1, 0.002), (main[k], h2, 0.003), (lead or np.inf, 2400.0, 0.002)):
+            V[k] += np.where(g > at, h * (1 + r * np.maximum(g - at, 0)), 0.0) if np.isfinite(at) else 0.0
+        V[k] += rng.normal(0, noise, len(g))
+    m = _grid(np.asarray(B) * 1e-3, side * g * 1e-6, side * V * 1e-6, ("y_field", "T"), ("appl_current", "A"), ("meas_voltage", "V"), "current_bias")
+    it = _Run(run, 2.7, m=m, name="IV vs By_I+_1, V+_2, V-_3, I-_4, T_2.7K", cond="field")
+    it.info.mode_short, it.info.is_2d = "B⊥×I→V", True
+    it.info.ranges = {"y_field": (min(B) * 1e-3, max(B) * 1e-3, [B[0] * 1e-3, B[-1] * 1e-3]), "appl_current": (min(0, side * 1.08e-3), max(0, side * 1.08e-3), [0, side * 1.08e-3])}
+    it.truth, it.early = np.where(early, first, main) * 1e-6, early
+    return it
+
+
+def check_part_step_v2209():
+    """v2.209.0：先跳的一小步只有一部分磁場有、後面那條線兩邊是平的——以前平的那一段會被當成引線拿掉，線中間整段空著、或跑到真的引線那條去（編的 89 張有 30 張），
+    正負兩張的中心也算不出來。兩種高度輪流出現的磁場不能說是單獨突出的點、叫人刪掉。真的引線還是要認得出來。"""
+    from .analysis2d import _jumps as J, ic_trace as T
+    full, half = np.linspace(-12, 12, 97), np.linspace(-12, 0.6, 51)
+    looks = [dict(), dict(both=True), dict(h2=1500.0, lead=0.0), dict(h2=1500.0), dict(h1=14.0, h2=16.0, lead=0.0), dict(turns=0.0, share=0.3), dict(base=330.0, top=430.0), dict(meet=True), dict(mid=True), dict(two=False, base=200.0, top=236.0, w=4.0, h2=300.0, lead=0.0)]
+    right, blank, worst, n = [], [], 1.0, 0
+    for k, kw in enumerate(looks):
+        for B in (full, half) if kw.get("two", True) else (full,):           # 變化很小、又只掃到一半的：七成的磁場都一樣，分不出是接面還是引線
+            for seed in (1, 2, 3):
+                it = _part_step(41, 1, B, 100 * k + seed, **kw)
+                q = T.item_parts(it.map2d(), {}, 1e-6, 41)[0]
+                ok = np.abs(q["v"] - it.truth) <= 1.3e-5
+                right.append(ok.mean())
+                blank.append(np.isnan(q["v"]).mean())
+                worst, n = min(worst, float(ok.mean())), n + 1
+                assert ok.mean() > 0.88 and blank[-1] < 0.04, (kw, len(B), seed, "對的", ok.mean(), "空的", blank[-1], q["bands"])
+                assert len(q["bands"]) == (1 if kw.get("lead", 880.0) else 0), (kw, len(B), seed, "引線一條、會動的那條不能算", q["bands"])
+    assert np.mean(right) > 0.975, (np.mean(right), np.mean(blank))
+    # 一對：一張量完、一張量到一半（使用者 2026-12-31 的樣子）：中心、兩邊最大都對；停在固定電流的引線不畫
+    a, b = _part_step(41, 1, full, 7), _part_step(42, -1, half, 8)
+    r = _run_page("二極體效應 JDE", [a, b])
+    c = dict(r.cards)
+    assert abs(_num(c["中心"]) - 0.3) < 0.3 and "第二個 Ic" not in " ".join(x.get_label() for ax in r.pick["axes"] for x in ax.get_lines()) and not any("第二個 Ic 來算" in t for t, *_f in r.actions or ()), (c, r.actions)
+    big = re.search(r"兩邊最大：I⁺ (\d+) μA、I⁻ −(\d+) μA", r.text)
+    assert big and abs(int(big[1]) - 1e6 * a.truth.max()) < 14 and abs(int(big[2]) - 1e6 * b.truth.max()) < 14, (big and big.groups(), a.truth.max(), b.truth.max(), r.text[:900])
+    # 真的引線：接面慢慢靠近、穿過去的（圓頂比引線高），還是引線
+    B = np.linspace(-9, 9, 91)
+    for peak, dB in ((3.5e-4, 3.0), (5e-4, 3.0), (5e-4, 5.0)):
+        low = _side_map(24, 1, B, peak * (0.97 * np.abs(np.sinc(B / dB)) + 0.03), lines=((3.0e-4, 2.5e-4),), jump=0.0, R=0.5, kind="rsj", noise=1.5e-6)
+        q = T.item_parts(low.map2d(), {}, 1e-6, 24)[0]
+        assert any(u <= 3.0e-4 <= v for u, v in q["bands"]), (peak, dB, "引線要認得出來", q["bands"])
+    # 干涉圖很小的側峰（最大的兩成、電流又掃得很遠）：格子上看起來都擠在一起，以前當成橫線空著（60 張只描得到四成的磁場）；真的停在同一個電流的照舊不描
+    lobes = []
+    for k in range(10):
+        rng = np.random.default_rng(k)
+        low = _side_map(25, 1, B, 1e-6 * rng.uniform(130, 250) * (0.96 * np.abs(np.sinc((B - 0.2) / rng.uniform(1.7, 3.4))) + 0.04), lines=(), jump=0.0, R=rng.uniform(0.8, 2), kind="rsj", noise=1e-6)
+        q = T.item_parts(low.map2d(), {}, 1e-6, 25)[0]
+        on = np.isfinite(q["v"])
+        lobes.append((on.mean(), (np.abs(q["v"] + np.nan_to_num(q["mid"]) - low.truth)[on] <= np.maximum(1e-5, 2 * np.nan_to_num(q["err"][on]))).mean()))
+    lobes = np.array(lobes)
+    assert lobes[:, 0].mean() > 0.95 and lobes.min() > 0.85, lobes
+    flat = _side_map(26, 1, B, 2.4e-5 + 4e-6 * np.random.default_rng(1).integers(-1, 2, 91), lines=(), jump=2e-5, R=1.5, kind="ohm", noise=1e-6)
+    q = T.item_parts(flat.map2d(), {}, 1e-6, 26)[0]
+    assert np.isfinite(q["v"]).mean() < 0.1, ("停在 24 μA 不動的線不是隨磁場變的 Ic", q["v"])
+    # 兩種高度輪流：不列進要刪的；隨機一兩點的照舊列
+    rng, listed, turned, lost = np.random.default_rng(5), 0, 0, 0
+    for _k in range(60):
+        y = np.linspace(210, 640, 110) + rng.normal(0, 8, 110)
+        y[25:41] = np.where(rng.random(16) < 0.45, 380, 200) + rng.normal(0, 8, 16)
+        one, turn = J.in_turns(y, J.spikes(y, 4.0), 4.0)
+        listed, turned = listed + len(one), turned + len(turn)
+        z = 90 + 450 * np.exp(-(np.linspace(-15, 15, 121) / 7) ** 2) + rng.normal(0, 4, 121)
+        for j in rng.choice(np.arange(6, 115), 3, replace=False):
+            z[j] = rng.uniform(10, 0.5 * z[j])
+        lost += len(J.in_turns(z, J.spikes(z, 4.0), 4.0)[1])
+    assert turned > 150 and listed <= 0.12 * turned and lost == 0, (turned, listed, lost)
+    y = np.linspace(210, 640, 110)
+    y[25:41] = np.where(np.arange(16) % 4 == 1, 380, 200)
+    q = dict(B=np.linspace(-15e-3, 15e-3, 110), g=np.arange(200) * 4e-6, run=41, side=1, row=np.arange(110), swap=np.zeros(110, bool))
+    told, ids = T.spikes([q], lambda q: (y * 1e-6, ["v"] * 110), {}, 1e-3, 1e-6, "mT", "μA")
+    assert len(told) == 1 and told[0].startswith("兩種高度輪流出現：run 41+ 在 −") and "約 200 和 380 μA" in told[0] and not ids, (told, ids)
+    return f"{n} 張只有一部分磁場先跳一小步的：第一個 Ic 對 {100 * np.mean(right):.1f} %（最差的一張 {100 * worst:.0f} %）、空著 {100 * np.mean(blank):.1f} %；一對的中心對；引線認得出來；很小的側峰描得到 {100 * lobes[:, 0].mean():.0f} %；輪流出現的不叫人刪"
 
 
 def _ways(kind, pair):
@@ -26045,6 +26137,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("磁場中心：有幾個磁場沒有零電壓、電流零點偏都不會跑掉（已知答案；v2.207.0）", check_center_v2207)
     rep.check("描線：磁場沒有掃在中間、圓頂很平、間距不一樣、先慢慢抬起來（已知答案；v2.208.0）", check_flat_top_v2208)
     rep.check("換一種掃法（來回、蛇形、磁場來回、不是從 0 開始、lock-in…）：每一頁同一個答案（已知答案；v2.208.0）", check_scan_ways_v2208)
+    rep.check("先跳的一小步只有一部分磁場有：線不會斷、不會跑到引線去；兩種高度輪流的不叫人刪（已知答案；v2.209.0）", check_part_step_v2209)
     rep.check("量測的問題：R(T)、霍爾、轉移曲線（量程滿了、零點、接反、沒掃完；已知答案；v2.207.0）", check_other_pages_v2207)
     rep.check("量測的問題：⚠ 先寫一行短的（v2.207.0）", check_brief_v2207)
     rep.check("一路從 −I 掃到 +I：退回超導的電流不當成二極體效應（已知答案；v2.207.0）", check_one_way_v2207)

@@ -177,6 +177,21 @@ def spikes(y, step=0.0):
     return got
 
 
+TURN = 10                # 看前後幾個磁場有沒有一樣高的
+
+
+def in_turns(y, found, step=0.0):
+    """spikes() 找到的點，哪幾個是「兩種高度輪流出現」的（v2.209.0）：前後 TURN 個磁場裡，還有三個以上也是這個高度（差一成以內）→ (真的單獨突出的, 輪流的)，都是 [(第幾點, 旁邊的高度)…]。
+    兩種狀態換來換去的那幾個磁場，每一點都是真的，不能叫人刪掉。隨機提早跳、描錯的高度每次不一樣，不會湊到三個。"""
+    y, one, turn = np.asarray(y, float), [], []
+    for j, base in found:
+        lo = max(j - TURN, 0)
+        near = np.delete(y[lo:j + TURN + 1], j - lo)
+        same = int((np.abs(near - y[j]) <= max(4.0 * float(step), 0.1 * abs(y[j]))).sum())
+        (turn if same >= 3 and y[j] > 0 else one).append((j, base))
+    return one, turn
+
+
 def again(a, b, lo, hi, dB, moved=None):
     """同一段磁場量兩次，跳點有沒有跳在同樣的地方。lo ~ hi = 兩張都看得到跳點的範圍；moved = 整條線移了多少（算得出來的話）。
     → dict(kind, pairs, n = (第一張幾個, 第二張幾個), by = 整組移多少, near)：

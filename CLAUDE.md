@@ -186,7 +186,8 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
   新的功能在 `selftest.check_no_effect_v2205` 加一種反例、旁邊放一個真的有的。
 - **選了的每一筆不是畫出來就是寫出哪一筆、為什麼**（使用者 2026-12-30「好像沒有包含所有選取數據」）：用 `core/leftout.py`；要對溫度畫的功能加 `needs_T=True`（沒溫度的那一筆拿掉、寫出來，其他照畫）。`check_all_shown_v2205` 每個功能都試。
 - **兩種 Ic**（使用者 2026-12-30「所以這邊會有兩種 IC」）：先跳一小步 = 第一個、整個跳上去 = 第二個，參數 `tr_use`（預設第一個）。找小台階在 `core/smallstep.py`，分兩種在 `analysis2d/_small.py`；
-  很小的峰要前後磁場一半以上也有才算訊號。要「只要一條、照以前的」就給 `tr_use=""`。正、負兩邊一定用同一種。
+  很小的峰要前後磁場一半以上也有才算訊號（雜訊八倍以上的：前後三個磁場裡有兩個）。要「只要一條、照以前的」就給 `tr_use=""`。正、負兩邊一定用同一種。
+  一條線平的那一段是引線、還是接面自己：`core/bulkline.py` 的 `own_tail`、`own_top`、`own_step`；改到要過 `check_part_step_v2209`、`check_flat_top_v2208`、`check_bulk_lines_v2181`（三種都要對，修一種常常弄壞另一種）。
 - **量測的問題要說出來，不能照樣給數字**（v2.206.0，使用者 2026-12-30「1-13」）：電流沒掃到 Ic、電壓平掉、超出量程、一張還在量 → `core/limits.py`（包在 `@analysis` 裡，給 Ic 的功能平掉的點自動拿掉；自己畫圖的用 `LM.arrows`、`LM.missed`）；
   電流零點偏掉 → `core/izero.py`、`analysis2d/_izero.py`；溫度標錯 → `core/order_t.py`；跳點 → `core/linefit.calm`（擬合直線前先過一次）。結果差很多的一定標 ⚠。
   電流一路掃過 0（先到的那邊是退回電流）→ `core/oneway.py`；不是 I–V 的曲線停在最大值不動（量程滿了）→ `limits.stuck`；某幾個磁場沒有零電壓 → `_reading.ohmic`、`ic_trace.dead_lines`；

@@ -108,6 +108,60 @@ def own_top(score, up, noise, g, ga, lo, hi, high=2.0, share=0.35):
     return bool(hit[on].mean() < share)
 
 
+def second(score, up, noise, g, ga, k=6.0, high=2.0):
+    """有些磁場會先跳一小步，那幾個磁場裡第二次跳的地方，接不接得上隔壁磁場第一次跳的地方 → (每個磁場第一次有電壓的電流, 接得上的那條線在哪裡（沒有 = NaN）, 隔壁的磁場通常差多少)（v2.209.0）。
+    從「第一次有電壓的電流」突然差很多的兩個隔壁磁場開始：電流小的那一個，在另一個跳的地方也有一個峰，就順著那個峰一個磁場一個磁場走下去。"""
+    n, step = len(up), float(np.median(np.diff(ga)))
+    on = live(up, noise, k)
+    x = np.where(on.any(axis=1), g[np.argmax(on, axis=1)], np.nan)
+    line, move = np.full(n, np.nan), np.abs(np.diff(x))
+    if np.isfinite(move).sum() < 5:
+        return x, line, step
+    usual = max(float(np.nanmedian(move)), step)
+    with np.errstate(invalid="ignore"):
+        leap = move > np.maximum(0.1 * np.fmax(x[1:], x[:-1]), 3 * usual)
+    for i in np.flatnonzero(leap):
+        r, way = (i, -1) if x[i] < x[i + 1] else (i + 1, 1)
+        calm = [move[j] for j in (np.arange(1, 6) * way + i) if 0 <= j < n - 1 and np.isfinite(move[j])]
+        if move[i] < 3 * max(float(np.median(calm)) if calm else 0.0, step):      # 小的那一邊本來就一路動得這麼快：是慢慢靠近，不是突然換過去
+            continue
+        trail, h = [], r - way                                               # 另一邊（第一次跳就在這條線上）的幾個磁場：那裡怎麼動，這裡就接著怎麼動
+        while 0 <= h < n and len(trail) < 7 and np.isfinite(x[h]) and (not trail or abs(x[h] - trail[0]) <= max(0.1 * trail[0], 3 * usual)):
+            trail.insert(0, float(x[h]))
+            h -= way
+        tol, miss = max(4 * step, 3 * usual, 1.5 * float(np.median(np.abs(np.diff(trail)))) if len(trail) > 2 else 0.0), 0
+        while 0 <= r < n and miss < 4 and x[r] < trail[-1] - max(4 * step, 1.5 * usual, 0.1 * trail[-1]):      # 走到第一次跳就在這條線上的磁場為止
+            go = float(np.median(np.diff(trail[-6:]))) * (1 + miss) if len(trail) > 3 else 0.0
+            far = np.minimum(np.abs(ga - trail[-1]), np.abs(ga - trail[-1] - go)) / (tol * (1 + 0.5 * miss))
+            j = np.flatnonzero((far <= 1) & (score[r] >= high) & (ga > x[r] + 3 * step))
+            if len(j):
+                trail.append(float(ga[j[int(np.argmax(score[r, j] - far[j]))]]))
+                line[r], miss = trail[-1], 0
+            else:
+                miss += 1
+            r += way
+    return x, line, usual
+
+
+def own_step(two, lo, hi, step, wide=8):
+    """電流 lo ~ hi 那條「大部分磁場都一樣」的線，是接面自己那條線比較平的一段，只是有幾個磁場在它之前還會先跳一小步，不是 bulk → True（v2.209.0）。two：second() 的結果。
+    分法：bulk 的線，接面的 Ic 要慢慢靠近、穿過去才會到它的上面；先跳一小步的，是從很小的地方一下子跳到這條線的延長上，而且整條線（兩種磁場接起來）會隨磁場動。
+    以前這種圖中間整段空著、或描到引線那條：編的 89 張有 30 張。"""
+    x, line, usual = two
+    on, near = np.isfinite(line), wide * step
+    with np.errstate(invalid="ignore"):
+        early = (x < lo - near) & ~on                                        # 到這條線之前就有電壓、又接不上的磁場
+        whole = np.where(on, line, np.where(early, np.nan, x))
+        inside = (whole >= lo - near) & (whole <= hi + near)
+
+    def moves(y, cut=5):
+        y = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(y, 2, mode="edge"), 5), axis=1)
+        return np.ptp(np.percentile(y, (cut, 100 - cut))) > max(6 * step, 4 * usual, 0.08 * float(np.median(y)))
+    if on.sum() >= max(3, early.sum()):
+        return bool(inside.sum() >= 3 and moves(whole[np.isfinite(whole)]))
+    return bool(early.sum() + on.sum() <= 2 and inside.sum() >= 0.6 * len(x) and moves(whole[inside], 15))      # 每個磁場第一次跳就在這裡附近，沒有別條線可以比：這一段自己就會動的，是接面的 Ic（變化不大、電流又掃得很遠的圖）；自己不動、只有圓頂那裡比較高的，是 bulk
+
+
 def groups(band):
     """[True, True, False…] → [(從, 到)…]（含頭含尾）。"""
     e = np.flatnonzero(np.diff(np.concatenate([[0], np.asarray(band, int), [0]])))

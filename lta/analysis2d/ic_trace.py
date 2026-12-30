@@ -193,6 +193,7 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
     short = LM.reach(g, U, nU)                                           # 電流有沒有掃到 Ic（v2.206.0）
     score = RD.peaks_score(A)
     band, up, rise, mine, vague, most = np.zeros(len(ga), bool), None, BL.plateau(U, begin), [], None, None
+    two = BL.second(score, rise, nU, g, ga) if static and nU > 0 else (np.full(len(V), np.nan), np.full(len(V), np.nan), 0.0)
     if static:
         if seen is not None:                                              # 有平掉的：只看還量得到、接面已經整個跳上去的磁場（自己從零電壓跳上去的不算；v2.206.0）
             seen &= BL.seen(rise, max(nU, 0.0 if lock else 0.05 * s["flat"]), g, ga)      # 6 × → 到量程的三成
@@ -200,12 +201,15 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
         for a, b in BL.groups(band):                                     # 側峰停在一個值不會掉到 0 的樣品：那段平的是接面自己，不是 bulk（v2.181.0）
             if BL.own_tail(rise, nU, g, ga[a], ga[b]):
                 band[a:b + 1] = False
+            elif BL.own_step(two, ga[a], ga[b], ga[1] - ga[0]):          # 有幾個磁場在它之前先跳一小步，也是接面自己（v2.209.0）
+                band[a:b + 1] = False
+                mine.append((a, b))
         if noise > 0:                                                     # 只看已經有電壓的磁場：接面比 bulk 高的那幾個磁場看不到 bulk 的線（v2.181.0）
             up = rise
             band = band | BL.where(BL.views(A, ga, up, nU, g), ga)
             for a, b in BL.groups(band):                                 # 圓頂的頂很平、磁場只掃到一邊：六成的磁場 Ic 都一樣，也是接面自己（v2.208.0）
                 top = BL.own_top(score, rise, nU, g, ga, ga[a], ga[b])
-                if top:
+                if top or BL.own_step(two, ga[a], ga[b], ga[1] - ga[0]):
                     band[a:b + 1] = False
                     mine.append((a, b))
                 elif top is None and vague is None and not band[:a].any():
@@ -239,7 +243,12 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
     def onset(q):
         same = RD.fixed_rows(q, len(g)) if static else np.zeros(len(q), bool)
         at = (float(g[q[same].min()]), float(g[q[same].max()])) if same.any() else None
-        if at and (any(ga[a] - 4 * step <= at[1] and at[0] <= ga[b] + 4 * step for a, b in mine) or BL.own_tail(rise, nU, g, *at) or BL.own_top(raw, rise, nU, g, ga, *at)):
+        if at:                                                            # 電流很小、大小差好幾成的（干涉圖的側峰）：格子上看起來都擠在一起，其實是跟著磁場變的（v2.209.0；以前整段空著）
+            y = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(g[q[same]], 2, mode="edge"), 5), axis=1)      # 隔壁的磁場也一樣才算：雜訊讓位置晃來晃去的不算
+            a, mid_, b = np.percentile(y, (15, 50, 85))
+            if b - a >= max(3 * float(np.median(np.diff(g))), 0.4 * mid_):
+                same[:], at = False, None
+        if at and (any(ga[a] - 4 * step <= at[1] and at[0] <= ga[b] + 4 * step for a, b in mine) or BL.own_tail(rise, nU, g, *at) or BL.own_step(two, *at, step, wide=2) or BL.own_top(raw, rise, nU, g, ga, *at)):
             same[:] = False
         y = np.where((q >= 0) & ~same, g[np.maximum(q, 0)], np.nan)
         y[(y >= wall) & ~past] = np.nan
@@ -274,7 +283,7 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
         under = np.where(dead, v, 0.0)
         gone, high = np.zeros(len(V), bool), 0.25 * float(np.nanmax(np.where(dead, 0.0, v)))
         for a, b in BL.groups(dead):                                     # 連著四個以上、旁邊的磁場 Ic 還很大：不是慢慢變小到 0，是那時候的狀態不一樣（溫度、磁通跳動）→ 不給 Ic
-            if b - a >= 3 and any(0 <= j < len(v) and v[j] > high for j in (a - 1, b + 1)):
+            if b - a >= 3 and any(0 <= j < len(v) and v[j] > max(high, 5 * float(np.median(np.diff(g)))) for j in (a - 1, b + 1)):
                 gone[a:b + 1] = True
         v, d, early, new, old = np.where(gone, np.nan, np.where(dead, 0.0, v)), *(np.where(dead, np.nan, y) for y in (d, early, new, old))
     if not s.get("field", True):
@@ -304,16 +313,41 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
             huge, up_top = np.where(short == 2, g[-1] + 10 * (g[-1] - g[-2]), huge), np.where(short == 2, np.median(up_top[short == 0]) if (short == 0).any() else np.inf, up_top)
         with np.errstate(invalid="ignore"):                               # 描到的那一點本身就是小台階的磁場：看到真的大的那一跳為止
             low = (up_v < SM.TINY * up_top) & (huge > v)
-        big = np.where(low, huge, np.fmin(new, d))                         # 主要的那條兩種描法差一點的時候，以先到的為準
+            soon = new < d - np.maximum(0.15 * d, 8 * float(np.median(np.diff(g))))      # 兩種描法差很多：電壓的那一點自己就是先跳的小台階，看到峰那裡為止（v2.209.0）
+        big = np.where(low, huge, np.where(soon, d, np.fmin(new, d)))      # 主要的那條兩種描法差一點的時候，以先到的為準
         end = int(np.searchsorted(g, min(wall, hi if hi is not None else np.inf)))
         big = np.where(np.isfinite(big), np.searchsorted(g, np.where(np.isfinite(big), big, 0.0), side="right"), np.where(past, len(g), end))
         big = np.where(short == 2, 2 * len(g), np.where(dead, 0, big))
-        for q in SS.lines(W, noise, big, begin):
+        for q in SS.lines(W, noise, big, begin, sure=np.isfinite(d) & ~low & (short != 2) & ~dead):
             j, on = np.maximum(q["at"], 0), q["at"] >= 0
             half = 0.5 * np.diff(g)[np.minimum(j, len(g) - 2)]
-            small.append(dict(v=np.where(on, g[j], np.nan), d=np.where(on, g[j] + half, np.nan), half=half, h=q["h"], s=q["s"]))
+            small.append(dict(v=np.where(on, g[j], np.nan), d=np.where(on, g[j] + half, np.nan), half=half, h=q["h"], s=q["s"], gone=q["gone"]))
+        fake = _too_soon(W, noise, g, v, err, small, begin)
+        if fake.any():                                                    # 停在還沒有電壓的地方（雜訊）：用隔壁磁場也有的那一步（v2.209.0）
+            v = np.where(fake, np.nanmin([np.where(q["v"] > v, q["v"], np.nan) for q in small], axis=0), v)
+            early, up_v = np.where(fake, np.nan, early), up_v.copy()
+            mid, err = RE.center(W, noise, np.where(np.isfinite(v), np.searchsorted(g, np.where(np.isfinite(v), v, 0.0)), -1), g)
+            for r in np.flatnonzero(fake):
+                up_v[r] = R[r, np.clip(np.searchsorted(g, v[r]) + np.arange(-1, 3), 0, len(g) - 1)].max()
     return dict(d=d, v=v, bands=bands, noise=noise, Rs=Rs, early=early, pre=pre, past=past, mid=mid, err=err, small=small, huge=huge, up_v=up_v, up_top=up_top, short=short, dead=dead, late=late,
                 still=0.5 * float(ga[vague[0]] + ga[vague[1]]) if still else None)
+
+
+def _too_soon(W, noise, g, v, err, small, begin=0):
+    """描到的那一點停得太前面：從頭到隔壁磁場也有的那一小步（small）之前，電壓一直是平的 → 哪幾個磁場（v2.209.0）。
+    一跳上去很小、後面的引線又很大的圖，照「這次跳的一成」會停在雜訊剛好高一點的地方。照 RSJ 慢慢彎上去的（不是平的，或 ± 本來就蓋得到）不動。"""
+    out, step = np.zeros(len(v), bool), float(np.median(np.diff(g)))
+    if not small:
+        return out
+    with np.errstate(invalid="ignore"):
+        far = np.maximum(3 * step, 2 * step + 1.5 * np.where(np.isfinite(err), err, 0.0))
+        after = np.array([np.where(q["v"] > v + far, q["v"], np.inf) for q in small]).min(axis=0)
+    for r in np.flatnonzero(np.isfinite(after)):
+        z = W[r, begin:int(np.searchsorted(g, after[r] * (1 - 1e-9))) - 1]
+        z = z[np.isfinite(z)]
+        k = len(z) // 2
+        out[r] = k >= 4 and abs(z[k:].mean() - z[:k].mean()) < 3.5 * noise * np.sqrt(1 / k + 1 / (len(z) - k))
+    return out
 
 
 def flipped(Ba, Bb, b, c):
@@ -1087,19 +1121,25 @@ def pid_at(q, j, kind):
 
 
 def spikes(parts, line, names, ss, fs, bu, unit):
-    """單獨突出的點 → (一行提醒或 [], [id…])。line(q) → (每個磁場的 Ic, 每一點是哪一種描法)；names：{"60+": 名字}（v2.193.0）。"""
-    out, ids = [], []
+    """單獨突出的點 → (一行提醒或 [], [id…])。line(q) → (每個磁場的 Ic, 每一點是哪一種描法)；names：{"60+": 名字}（v2.193.0）。
+    兩種高度輪流出現的磁場另外寫一行，不列進要刪的（v2.209.0）。"""
+    out, ids, both = [], [], []
     for q in parts:
         y, kind = line(q)
-        got = J.spikes(y, float(np.median(np.diff(q["g"]))))
+        step = float(np.median(np.diff(q["g"])))
+        got, turn = J.in_turns(y, J.spikes(y, step), step)
+        n = f"{q['run']}{'+' if q['side'] > 0 else '-'}"
+        if turn:
+            at, pair = np.sort(q["B"][[j for j, _b in turn]]) / ss, np.sort([(float(y[j]), float(b)) for j, b in turn], axis=1) / fs
+            both.append(f"{names.get(n) or 'run ' + n} 在 " + (f"{at[0]:.3g} ~ {at[-1]:.3g} {bu}" if len(at) > 1 else f"{at[0]:.3g} {bu} 附近").replace("-", "−") + f"（約 {np.median(pair[:, 0]):.3g} 和 {np.median(pair[:, 1]):.3g} {unit}）")
         if not got:
             continue
         ids += [pid_at(q, j, kind[j]) for j, _base in got]
-        n = f"{q['run']}{'+' if q['side'] > 0 else '-'}"
         out.append(f"{names.get(n) or 'run ' + n} 在 " + "、".join(f"{q['B'][j] / ss:.3g} {bu}（{y[j] / fs:.3g}，旁邊約 {base / fs:.3g} {unit}）".replace("-", "−") for j, base in got[:4]) + (f" 等 {len(got)} 點" if len(got) > 4 else ""))
+    told = ["兩種高度輪流出現：" + "；".join(both) + "。附近的磁場也有一樣的兩種高度，比較像兩種狀態在換，不是描錯，沒有列進單獨突出的點"] if both else []
     if not out:
-        return [], []
-    return ["⚠ 單獨突出的點（只有一、兩個磁場這樣，前後都在原來的高度）：" + "；".join(out) + "。多半是那一次提早跳、或描錯；不要的話按圖上方「刪掉單獨突出的點」，或在圖上點一下那一點"], ids
+        return told, []
+    return told + ["⚠ 單獨突出的點（只有一、兩個磁場這樣，前後都在原來的高度）：" + "；".join(out) + "。多半是那一次提早跳、或描錯；不要的話按圖上方「刪掉單獨突出的點」，或在圖上點一下那一點"], ids
 
 
 def _ids(app):

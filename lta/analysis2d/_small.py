@@ -33,8 +33,9 @@ def which(p):
 GAP = lambda n: max(8, n // 10)      # noqa: E731    中間最多缺幾個磁場還算同一條小台階
 
 
-def zone(low, main, step):
-    """小台階那條 low（沒看到 = NaN）→ 哪幾個磁場真的有小台階。夾在中間、只缺幾個磁場的：主要那一跳還在它上面，就是有、只是太弱沒看到。"""
+def zone(low, main, step, gone=None):
+    """小台階那條 low（沒看到 = NaN）→ 哪幾個磁場真的有小台階。夾在中間、只缺幾個磁場的：主要那一跳還在它上面，就是有、只是太弱沒看到。
+    gone：旁邊都跳得很清楚、自己卻什麼都沒有的磁場（SS._absent）：真的沒有，不算（v2.209.0）。"""
     on = np.isfinite(low)
     out, i, n = on.copy(), np.flatnonzero(on), len(low)
     if not len(i):
@@ -47,19 +48,19 @@ def zone(low, main, step):
     for x, near in ((np.arange(0, i[0]), low[i[0]]), (np.arange(i[-1] + 1, n), low[i[-1]])):      # 整張圖最邊上缺一兩個的也一樣
         if 0 < len(x) <= 3:
             out[x] = ~(main[x] <= near + 3 * step)
-    return out
+    return out if gone is None else out & ~(gone & ~on)
 
 
-def _first(rows, main, step):
+def _first(rows, main, step, gone=None):
     """好幾條小台階：每個磁場用最先跳的那一條；那一條在這個磁場沒看到 → 空著（不拿後面那一條來補，線才不會上下亂跳）。"""
     n = len(main)
     at = []
     for y in rows:
         i = np.flatnonzero(np.isfinite(y))
-        at.append(np.where(zone(y, main, step), np.interp(np.arange(n), i, y[i]) if len(i) else np.inf, np.inf))
+        at.append(np.where(zone(y, main, step, gone), np.interp(np.arange(n), i, y[i]) if len(i) else np.inf, np.inf))
     k, two = np.argmin(at, axis=0), np.isfinite(np.min(at, axis=0))
     low = np.where(two, np.array(rows)[k, np.arange(n)], np.nan)
-    return two | zone(low, main, step), low                                # 兩條接在一起、中間缺幾個磁場的也算
+    return two | zone(low, main, step, gone), low                          # 兩條接在一起、中間缺幾個磁場的也算
 
 
 def _steady(on, few=SS.FEW):
@@ -95,14 +96,18 @@ def kinds(t, step, use):
     with np.errstate(invalid="ignore", divide="ignore"):
         after = huge > v + 3 * step                                          # 描到的那一點之後還有最大的那一跳
         tiny = after & (_near(t["up_v"] / t["up_top"], after) < TINY)       # 而且描到的這一步小得多：它就是先跳的小台階
-        rows = [np.where(np.isfinite(q["v"]) & ~(q["v"] >= v - 3 * step), q["v"], np.nan) for q in t["small"]]      # 另外找到的：要在描到的那一點之前，差不多的地方 = 同一條
-    line = tiny.sum() >= 0.6 * max(after.sum(), 1) and float(np.median(t["up_v"][tiny])) > SS.SURE * SS.PLAIN[SS.SIDE] * t["noise"]      # 描到的整條都是小台階（最大的那一跳不隨磁場動）。
+        line = tiny.sum() >= 0.6 * max(after.sum(), 1) and float(np.median(t["up_v"][tiny])) > SS.SURE * SS.PLAIN[SS.SIDE] * t["noise"]      # 描到的整條都是小台階（最大的那一跳不隨磁場動）。
+        same = [np.zeros(n, bool)] * len(t["small"])
+        if line:                                                             # 有幾個磁場描到後面那一步去了：其他磁場描到的就是這條小台階，要接在一起看（v2.209.0）
+            same = [tiny & (np.abs(q["v"] - v) <= 3 * step) for q in t["small"]]
+        rows = [np.where(on, v, np.where(np.isfinite(q["v"]) & ~(q["v"] >= v - 3 * step), q["v"], np.nan)) for q, on in zip(t["small"], same)]      # 另外找到的：要在描到的那一點之前，差不多的地方 = 同一條
+        gone = np.any([q["gone"] for q in t["small"]], axis=0) if t["small"] else np.zeros(n, bool)
     rows = [y for y in rows + ([np.where(_steady(tiny), v, np.nan)] if line else []) if np.isfinite(y).sum() >= SS.FEW]      # 接面和 bulk 串聯的樣品，接面只有 Ic 很小的那幾個磁場跳得小：照舊，那一條就是接面
     if not rows:
         return out
     main_v = np.where(tiny, huge, v)
     main = np.where(np.isfinite(main_v), np.fmin(main_v, np.where(tiny, np.inf, np.where(np.isfinite(d), d, np.inf))), np.where(np.isfinite(d), d, huge))
-    two, low = _first(rows, main, step)
+    two, low = _first(rows, main, step, gone)
     two &= np.isfinite(low) | ~after                                         # 沒看到小台階、可是描到的那一點不在主要那一跳上：那一點就是第一個，不要空掉
     by = lambda w: np.convolve(two, np.ones(2 * w + 1), "same")[:n] > 0 if 2 * w + 1 <= n else np.full(n, two.any())      # noqa: E731
     for _turn in range(n):                                                   # 旁邊的磁場都分得出兩種、描到的那一點也在主要那一跳之前：也算（跳得很小的，隔遠一點也算：中間可能有幾個太弱沒看到）
@@ -112,7 +117,7 @@ def kinds(t, step, use):
         two, low, main_v = two | more, np.where(more, v, low), np.where(more, huge, main_v)
     if not two.any():
         return out
-    two |= zone(low, main_v, step) & ~after                                  # 夾在中間、太弱沒看到的
+    two |= zone(low, main_v, step, gone) & ~after                            # 夾在中間、太弱沒看到的
     half, close = np.full(n, 0.5 * step), lambda y: np.abs(d - y) <= 4 * step      # noqa: E731
     with np.errstate(invalid="ignore"):
         low_d, main_d = np.where(close(low), d, low + half), np.where(close(main_v), d, np.where(np.isfinite(main_v), main_v + half, d))

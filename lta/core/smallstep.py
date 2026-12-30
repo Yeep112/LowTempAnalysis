@@ -19,6 +19,7 @@ SIDE = 5                 # 左右各看幾點
 WIDE = 12                # 雜訊大的圖再多看幾點（左右各 12 點平均，雜訊少三分之一）；離主要的跳變近的地方只能用 5 點的
 PLAIN = {SIDE: 0.85, WIDE: 0.62}      # 純雜訊（標準差 1）這樣看是多少：編的雜訊量的
 SURE = 4.0               # 至少是雜訊的幾倍（3 倍的話，電流點多的圖光靠雜訊就排得出線）
+CLEAR = 8.0              # 這麼清楚的（雜訊的八倍）：旁邊三個磁場裡有兩個在差不多的電流也有就算（兩種狀態輪流出現的磁場，v2.209.0）
 NEAR = 3                 # 看前後幾個磁場
 FEW = 5                  # 至少幾個磁場才算一條線
 MOST = 2                 # 最多找幾條
@@ -66,16 +67,17 @@ def neighbours(hit, tol):
     return c[hi] - c[lo] - near, (hi - lo - 1)[:, None]
 
 
-def lines(W, noise, top=None, start=0, most=MOST):
+def lines(W, noise, top=None, start=0, most=MOST, sure=None):
     """W[磁場, 電流]：扣掉串聯電阻的 V（往外掃、翻成正的）。top：每一列主要跳變在第幾格（那之後不看；沒有 = 很大的數）。start：從第幾格開始。
+    sure：哪幾列的 top 是真的描到的那一點（v2.209.0）：它之前的都算「之前」，先跳的那一步有主要那一跳的三成以上也看得到；其他列只看到第一個大的跳變。
     → [dict(at = 每個磁場跳之前的最後一格（−1 = 沒有）, h = 跳多高, s = 雜訊的幾倍)…]，由小到大。
     電流點很密的先合起來看（雜訊小、也比較快），再回到原本的點上找是哪一格跳的。"""
     W = np.asarray(W, float)
     f = max(1, int(round(W.shape[1] / 300))) if W.ndim == 2 else 1
     if f == 1:
-        return _lines(W, noise, top, start, most)
+        return _lines(W, noise, top, start, most, sure)
     top = np.full(len(W), W.shape[1]) if top is None else np.asarray(top, int)
-    out, R = _lines(RD.bins(W, f), noise / np.sqrt(f), top // f, -(-start // f), most), rises(W)
+    out, R = _lines(RD.bins(W, f), noise / np.sqrt(f), top // f, -(-start // f), most, sure), rises(W)
     for q in out:
         for i in np.flatnonzero(q["at"] >= 0):
             a = max((q["at"][i] - 1) * f, 0)
@@ -179,14 +181,15 @@ def least(W, noise, top, start=0):
     return min((SURE * float(np.median(size)) for _R, size, _see in _views(np.asarray(W, float), noise, top, start)), default=np.inf)
 
 
-def _lines(W, noise, top=None, start=0, most=MOST):
+def _lines(W, noise, top=None, start=0, most=MOST, sure=None):
     n, m = W.shape
     if n < FEW or m < 4 * SIDE or not noise > 0:
         return []
     top = np.full(n, m) if top is None else np.asarray(top, int)
     R = rises(W)
     first, _high = biggest(np.where(np.arange(m) >= start, R, 0.0), noise)
-    top = np.where(top > m, m, np.minimum(top, np.where(first < m, first + 1, m)))     # 「小」= 比這一列最大的跳變小很多，而且在它之前；top > m：主要那一跳沒掃到，整列都是「之前」（v2.206.0）
+    firm = np.zeros(n, bool) if sure is None else np.asarray(sure, bool)
+    top = np.where(top > m, m, np.where(firm, np.minimum(top, m), np.minimum(top, np.where(first < m, first + 1, m))))     # 「小」= 比這一列最大的跳變小很多，而且在它之前；top > m：主要那一跳沒掃到，整列都是「之前」（v2.206.0）
     got = _views(W, noise, top, start)
     if not got:
         return []
@@ -196,12 +199,12 @@ def _lines(W, noise, top=None, start=0, most=MOST):
     for _ in range(most):
         hit = S >= SURE
         same, there = neighbours(hit, tol)
-        good = hit & (same >= np.maximum(2, 0.5 * there))
+        good = hit & (same >= np.where(S >= CLEAR, 2, np.maximum(2, 0.5 * there)))
         path = RD.best_path(np.where(good, np.log1p(S), 0.0), need=0.8, gap=0.5)
         path = _runs(path, good)
         if (path >= 0).sum() < FEW:
             break
-        path = _fill(path, S, tol)
+        path, gone = _absent(_fill(path, S, tol), S, tol)
         i = np.flatnonzero(path >= 0)
         for r in i:                                                                  # 位置照 5 點的看：12 點的峰比較寬
             a = max(path[r] - SIDE, 0)
@@ -210,7 +213,7 @@ def _lines(W, noise, top=None, start=0, most=MOST):
                 S[r, b], S[r, path[r]], path[r] = S[r, path[r]], 0.0, b
         h, s = np.full(n, np.nan), np.full(n, np.nan)
         h[i], s[i] = R[i, path[i]], S[i, path[i]]
-        out.append(dict(at=path, h=h, s=s))
+        out.append(dict(at=path, h=h, s=s, gone=gone))
         S[(np.abs(j - path[:, None]) <= SIDE) & (path >= 0)[:, None]] = 0.0          # 這一條拿掉，再找下一條
     return sorted(out, key=lambda q: float(np.median(q["at"][q["at"] >= 0])))
 
@@ -226,16 +229,36 @@ def _runs(path, good):
     return out
 
 
-def _fill(path, S, tol, weak=2.6):
-    """線中間（和頭尾各一個磁場）沒過門檻的：附近還是有一個比較小的峰 → 補上。"""
-    out, i = path.copy(), np.flatnonzero(path >= 0)
+def _absent(path, S, tol, weak=2.6, like=0.3):
+    """夾在線中間、旁邊的磁場都跳得很清楚（CLEAR 以上），自己在差不多的電流卻什麼都沒有的磁場：真的沒有先跳那一步，不是太弱沒看到（v2.209.0）→ (path 拿掉這幾列, 哪幾列)。"""
+    i, gone = np.flatnonzero(path >= 0), np.zeros(len(path), bool)
+    size = S[i, path[i]]
+    for k in range(i[0], i[-1] + 1):
+        near = i[np.argsort(np.abs(i - k), kind="stable")[:2 * NEAR + 1]]
+        usual = float(np.median(size[np.searchsorted(i, near[near != k])]))
+        if usual < CLEAR:
+            continue
+        want = path[k] if path[k] >= 0 else int(round(np.interp(k, i, path[i])))
+        gone[k] = S[k, max(want - tol // 2, 0):want + tol // 2 + 1].max() < max(weak, like * usual)
+    return np.where(gone, -1, path), gone
+
+
+def _fill(path, S, tol, weak=2.6, like=0.3):
+    """線中間（和頭尾各一個磁場）沒過門檻的：附近還是有一個比較小的峰（旁邊幾個磁場的三成以上）→ 補上。
+    連著四個以上磁場沒有的那一段：要四成以上都有比較小的峰才補（只有雜訊的，十個磁場也會有一個；兩頭各有一段、中間沒有小台階的圖，以前中間會補成雜訊，v2.209.0）。"""
+    out, i, got = path.copy(), np.flatnonzero(path >= 0), {}
+    size = S[i, path[i]]
     for k in range(max(i[0] - 1, 0), min(i[-1] + 2, len(path))):
-        if out[k] >= 0:
+        if path[k] >= 0:
             continue
         want = int(round(np.interp(k, i, path[i])))
         a, b = max(want - tol // 2, 0), min(want + tol // 2 + 1, S.shape[1])
         j = a + int(np.argmax(S[k, a:b]))
-        if S[k, j] >= weak:
+        if S[k, j] >= max(weak, like * float(np.median(size[np.argsort(np.abs(i - k), kind="stable")[:2 * NEAR]]))):
+            got[k] = j
+    for k, j in got.items():
+        left, right = k - i[i < k][-1] if i[0] < k else 1, i[i > k][0] - k if i[-1] > k else 1
+        if min(left, right) == 1 or left + right <= 4 or np.mean([m in got for m in range(k - left + 1, k + right)]) >= 0.4:
             out[k] = j
     return out
 
