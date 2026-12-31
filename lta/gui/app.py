@@ -13634,12 +13634,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
 
     def _show_db_card(self):
         """開了資料庫、還沒選資料（v2.134.0）：這個檔案裡有哪幾種、一鍵看最新的一筆。"""
+        again = getattr(getattr(self, "_open_card", None), "_lta_ids", None) is not None      # 視窗大小變了，同一頁重排
         self._hide_open_card()
         from . import dayview as DAY, startpage as SP
         day = DAY.wanted(self)                           # 照日期篩選：放那幾天的小圖（v2.218.0）
         self._no_result_rows()
         if day:
-            if self._text_open and not getattr(self, "_text_auto_closed", False):      # 沒有結果可以寫：高度留給小圖；選了資料再照原本的打開
+            if self._text_open and not again and not getattr(self, "_text_auto_closed", False):      # 沒有結果可以寫：高度留給小圖；選了資料再照原本的打開。重排時不要關掉他自己打開的
                 self._text_auto_closed = True
                 self._set_text_open(False, save=False)
             self.root.update_idletasks()                 # 先排好再量圖區多大：不然卡片做好又要重做一次

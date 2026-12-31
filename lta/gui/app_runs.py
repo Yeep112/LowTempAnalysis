@@ -996,7 +996,8 @@ class RunsMixin:
         self._fit_list_soon()
         try:
             self.root.after_idle(self._place_seg_marks)   # holder 換了的地方畫分隔線（等清單排好位置）
-            if self._date_filter and getattr(self, "_open_card", None) is not None:      # 右邊是這幾天的小圖：搜尋、藏 ✗、換 1D ↔ 2D 也要跟著
+            card = getattr(self, "_open_card", None)
+            if card is not None and (self._date_filter or hasattr(card, "_lta_ids")):      # 右邊是這幾天的小圖：搜尋、藏 ✗、換 1D ↔ 2D、一次清掉全部的篩選也要跟著
                 from . import dayview
                 self.root.after_idle(lambda: dayview.follow(self))
         except tk.TclError:

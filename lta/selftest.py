@@ -20683,6 +20683,15 @@ def _day_pictures(app, root, pump, iso, day):
     if more is not None:
         app._card_resized(types.SimpleNamespace(width=wide, height=high + more))
         assert getattr(app, "_open_card_job", None) is None and card() is keep
+    # 他自己把文字結果打開：重排的時候不要又關掉
+    app._text_auto_closed = False
+    app._set_text_open(True, save=False)
+    pump(extra=12)
+    app._card_rebuild()
+    assert app._text_open and small() is not None and card() is not keep
+    app._set_text_open(False, save=False)
+    app._text_auto_closed = True
+    pump(extra=30)
     app.filter_var.set("T=1.5..1.7")
     PB.flush(app)
     pump(lambda: small() == [int(i) for i in tree.get_children()] and len(small()) < 14, "搜尋之後跟著清單")
@@ -20756,6 +20765,12 @@ def _day_pictures(app, root, pump, iso, day):
     assert "藏起來" in app.status_var.get() and "圖先留著" not in app.status_var.get(), app.status_var.get()
     app.set_date_filter(None)
     pump(lambda: card() is None and app.result is not None and tree.selection() == (day[5][1],), "回到原本的圖")
+    # 清單下面的「看全部」（一次清掉所有的篩選）：小圖也要跟著收起來
+    from .gui import listfilter as LF
+    app.set_date_filter(("day", iso(1)))
+    ready(5, "再看昨天")
+    LF.show_all(app)
+    pump(lambda: card() is None and app.result is not None and tree.selection() == (day[5][1],), "全部的篩選都清掉")
     app.set_date_filter(("day", iso(3)))
     ready(1, "那天只有一筆")
     app.set_date_filter(None)
