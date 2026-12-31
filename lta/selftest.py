@@ -20219,7 +20219,7 @@ def run_gui_parts(rep, timeout=60):
             assert app.tree.get_children() == every and app._tree_frame.winfo_y() == y0, (y0, app._tree_frame.winfo_y())
             app.features.select(D.NAME)
             drawn()
-            assert not app._cond_pills and app._pair_bar.winfo_manager() and app._tree_frame.winfo_y() == y0, "JDE 自己有溫度那一列：不重複，清單不跳"
+            assert not app._cond_pills and app._pair_bar.winfo_manager() and app._tree_frame.winfo_y() == y0, ("JDE 自己有溫度那一列：不重複，清單不跳", len(app._cond_pills), app._pair_bar.winfo_manager(), y0, app._tree_frame.winfo_y(), [(w.winfo_class(), w.winfo_reqheight()) for w in app._cond_row.winfo_children()])
             CB.go(app, next(d for d in CB.groups(app)[1][1] if not d["dim"]))
             drawn()
             assert app.current["2D"].name != D.NAME
