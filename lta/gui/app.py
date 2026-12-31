@@ -2144,7 +2144,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         tbox = tk.Frame(txtf, bg=T.CARD)
         txtf._lta_region = "text"
         tbox.pack(fill="both", expand=True, pady=(6, 0))
-        self.text = tk.Text(tbox, height=7, font=(T.MONO_FAMILY, 10), wrap="none", bg=T.TEXT_BG,
+        self.text = tk.Text(tbox, height=5, font=(T.MONO_FAMILY, 10), wrap="none", bg=T.TEXT_BG,
                             fg=T.TEXT, bd=0, highlightthickness=1, highlightbackground=T.BORDER,
                             padx=10, pady=8)
         tys = ttk.Scrollbar(tbox, orient="vertical", command=self.text.yview)

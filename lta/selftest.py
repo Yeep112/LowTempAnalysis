@@ -19533,7 +19533,18 @@ def run_gui_tidy(rep, timeout=60):
             app.set_cards_open(False)
             pump(extra=10)
             lab = app._compact_lab
-            assert "ΔI 最大 " in lab.cget("text") and lab.need() > T.px(200) and len(lab.find_all()) >= 4, lab.cget("text")
+            assert "ΔI 最大 " in lab.cget("text"), lab.cget("text")
+            own = TXD.PairLine(root)                                              # 螢幕小的電腦上主畫面那一行會寫「…」：另外放一個夠寬的看
+            own.show([("ΔI 最大", "111 μA"), ("η", "44 %")], "不可信：試試看", True)
+            own.configure(width=0)
+            own.place(x=0, y=0)
+            root.update_idletasks()
+            assert [own.itemcget(i, "text") for i in own.find_all()] == ["ΔI 最大 ", "111 μA", "η ", "44 %", "不可信：試試看"] and own.winfo_reqwidth() == own.need(), [own.itemcget(i, "text") for i in own.find_all()]
+            own.configure(width=1)
+            own.place(x=0, y=0, width=T.px(70))
+            root.update_idletasks()
+            assert own.itemcget(own.find_all()[-1], "text").endswith("…"), "放不下的寫「…」"
+            own.destroy()
             app.set_cards_open(True)
             pump(extra=6)
             app.gui_settings.pop("cards_open", None)
@@ -19563,25 +19574,29 @@ def run_gui_tidy(rep, timeout=60):
                 out.append(f"標題離圖 {gap:.0f} 像素")
             app.set_fig_title("")
             drawn()
-            # ⑤ 矮的視窗：「輔助」收成一顆選單（一樣的幾顆）、圖例那一列收在標題旁邊；拉高就回來
-            full = root.geometry()
+            # ⑤ 矮的視窗：「輔助」收成一顆選單（一樣的幾顆）、圖例那一列收在標題旁邊；拉高就回來（每台電腦的螢幕不一樣大：門檻直接改）
             app.set_cards_open(False)
             pump(extra=6)
-            root.geometry(f"{min(T.px(1200), root.winfo_screenwidth() - 40)}x{T.px(600)}+20+20")
-            pump(extra=30)
-            assert app._head_tight() and app._aux_menu_btn.winfo_manager() and not app.aux_bar.winfo_manager(), (app._head_extra.master.winfo_height(), T.px(app.HEAD_TIGHT))
+            app.HEAD_TIGHT = app.MID_TIGHT = 10 ** 5
+            app._relayout_head()
+            app._mid_tight(500)
+            pump(extra=6)
+            assert app._head_tight() and app._aux_menu_btn.winfo_manager() and not app.aux_bar.winfo_manager(), app._head_extra.master.winfo_height()
             m = app._aux_menu_build()
             assert m.index("end") + 1 == len(app._aux_items) >= 3 and m.entrycget(0, "label").endswith(app._aux_items[0][0])
             assert app._mid_is_tight and app._disp_btn.winfo_manager() and not app.legend_cb.winfo_manager() and app.title_entry.winfo_manager(), "標題一直都在，圖例、顏色、排序收起來"
             app._toggle_disp()
             assert app.legend_cb.winfo_manager()
             app._toggle_disp()
-            root.geometry(full)
-            pump(extra=30)
-            if not app._mid_is_tight:
-                assert app.legend_cb.winfo_manager() and not app._disp_btn.winfo_manager()
-            if not app._head_tight():
-                assert not app._aux_menu_btn.winfo_manager() and app.aux_bar.winfo_manager()
+            assert not app.legend_cb.winfo_manager()
+            app.HEAD_TIGHT = app.MID_TIGHT = 0
+            app._relayout_head()
+            app._mid_tight(500)
+            pump(extra=6)
+            assert app.legend_cb.winfo_manager() and not app._disp_btn.winfo_manager()
+            assert not app._aux_menu_btn.winfo_manager() and app.aux_bar.winfo_manager()
+            del app.HEAD_TIGHT, app.MID_TIGHT
+            app._mid_tight(app.prm_title.master.master.winfo_height())
             app.set_cards_open(True)
             app.gui_settings.pop("cards_open", None)
             # ⑥ 每個溫度各一頁：按一次三頁，再按一次換掉、不會變六頁；選的回到原本那幾筆
