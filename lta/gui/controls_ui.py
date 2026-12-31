@@ -57,6 +57,24 @@ def as_text(who, got, done):
     return "\n".join(out)
 
 
+def long(s):
+    """秒 → 「45 分」「1.5 小時」：只是估的，寫到半小時就夠。"""
+    m = s / 60
+    return f"{max(round(m), 1)} 分" if m < 90 else f"{round(m / 30) / 2:g} 小時"
+
+
+def _lines(app, infos):
+    """選的圖一張有幾條 I–V（已經讀進來的才知道）。"""
+    ids = {i.run_id for i in infos}
+    for it in getattr(app, "last_items", None) or []:
+        try:
+            if it.run_id in ids and it.info.is_2d:
+                return int(it.map2d().slow.values.shape[0])
+        except (AttributeError, ValueError, KeyError, IndexError):
+            continue
+    return 0
+
+
 class ControlsDialog(tk.Toplevel):
     def __init__(self, app, infos):
         super().__init__(app.root)
@@ -64,6 +82,7 @@ class ControlsDialog(tk.Toplevel):
         self.key, self.who = sample_of(app, infos)
         self.book = load()
         self.got, self.done = K.seen(infos, app.all_runs), set(self.book.get(self.key, ()))
+        self.cost = K.need(infos, app.all_runs, self.got, lines=_lines(app, infos))      # 還缺的大約要量多久（v2.218.0）
         self.title("二極體效應的對照實驗")
         self.configure(bg=T.CARD, padx=T.px(14), pady=T.px(12))
         try:
@@ -88,6 +107,10 @@ class ControlsDialog(tk.Toplevel):
         tk.Label(top, text=self.who, bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w").pack(side="left", padx=T.px(10))
         self.bar = tk.Canvas(self, height=T.px(5), bg=T.CARD, highlightthickness=0, bd=0)      # 做了幾項：細的一條
         self.bar.pack(fill="x", pady=(T.px(6), T.px(8)))
+        self.total = tk.Label(self, bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", justify="left")
+        if self.cost:
+            self.total.pack(fill="x", pady=(0, T.px(6)))
+            self.total.bind("<Configure>", lambda e: self.total.configure(wraplength=max(e.width - T.px(4), T.px(160))))
         self.bar.bind("<Configure>", lambda e: self._count())
         sf = ScrollFrame(self, bg=T.CARD)                                     # 放不下就捲
         sf.pack(fill="both", expand=True)
@@ -113,7 +136,8 @@ class ControlsDialog(tk.Toplevel):
         name.pack(side="left")
         tag = Pill(line, text=self.got[key] if auto else "自己勾", bg=T.CHIP, fg=self.acc["text"] if auto else T.MUTED, font=T.font(8), padx=T.px(7), pady=T.px(1))
         tag.pack(side="right", padx=(T.px(6), 0))
-        text = tk.Label(box, text=f"排除：{why}\n{how}", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", justify="left")
+        cost = "" if auto or key not in self.cost else f"\n大約要 {long(self.cost[key][0])}（{self.cost[key][1]}）"
+        text = tk.Label(box, text=f"排除：{why}\n{how}{cost}", bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w", justify="left")
         text.pack(fill="x", pady=(T.px(2), 0))
         text.bind("<Configure>", lambda e: text.configure(wraplength=max(e.width - T.px(4), T.px(160))))
         self.rows[key] = (mark, tag, auto)
@@ -142,6 +166,8 @@ class ControlsDialog(tk.Toplevel):
             if not auto:
                 tag.configure(text="做過了" if on else "自己勾")
         self.head.configure(text=f"做了 {len(have)}／{len(K.ITEMS)} 項")
+        left = [self.cost[k][0] for k in self.cost if k not in have]
+        self.total.configure(text=f"還缺的大約再量 {long(sum(left))}（照選的這幾張量了多久估的；升降溫、換接線、等磁場沒有算）" if left else "還缺的不用再掃圖")
         w, h = max(self.bar.winfo_width(), 1), T.px(5)
         self.bar.delete("all")
         self.bar.create_rectangle(0, 0, w, h, fill=T.CHIP, width=0)

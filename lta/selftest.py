@@ -11615,6 +11615,16 @@ def check_controls_v2213():
     assert DV.same_way("I+_1, V+_2, V-_3, I-_4", "I_1, V_2, V_3, I_4") and not DV.same_way("I+_1, V+_2, V-_3, I-_4", "I+_4, V+_2, V-_3, I-_1") and DV.same_way("I+_1, I-_4", "沒寫", loose=True)
     left = [q[0] for q in K.missing(had)]
     assert left == ["cool", "leak", "dummy"], left
+    # v2.218.0：還缺的大約要量多久（照選的那幾張量了多久）
+    from .gui.controls_ui import long
+    assert K.need(sel, db[:2], {}, lines=100) == {}, "資料庫沒有結束時間：不估"
+    for r, sec in zip(sel, (2400.0, 2700.0)):
+        r.duration_s = sec
+    cost = K.need(sel, sel, {}, lines=100)
+    assert {k: round(v[0] / 2700, 3) for k, v in cost.items()} == dict(dir=2, zero=0.04, cool=2, many=0.2, swap=2, contacts=2, dummy=2, again=2, temps=6, axis=2), cost
+    assert "2 張" in cost["dir"][1] and "20 條" in cost["many"][1] and "leak" not in cost and not {"many", "zero"} & set(K.need(sel, sel, {}))
+    assert K.need(sel[:1], sel[:1], {})["dir"][0] == 4 * 2400.0 and set(K.need(sel, db, had, done=("cool",))) == {"dummy"}
+    assert [long(s) for s in (20, 300, 5300, 5400, 9000, 33000)] == ["1 分", "5 分", "88 分", "1.5 小時", "2.5 小時", "9 小時"], [long(s) for s in (20, 300, 5300, 5400, 9000, 33000)]
     return f"清單看得到的 {len(had)} 項都認得出來、寫是哪幾筆，剩下 {len(left)} 項自己勾；反著接、換接點、換磁場方向的不當成重掃"
 
 
@@ -12463,6 +12473,23 @@ def _gui_basket_v2202(app, root, runs, wait):
         assert names() == ["乙", "丙", "甲"] and w._sel() == 2, names()
         w._move(-1)
         assert names() == ["乙", "甲", "丙"] and w._sel() == 1
+        # 照溫度排（v2.218.0）：同一個溫度的放一起；選的那一頁跟著走；可以復原
+        items = BK.load()
+        for q, t in zip(items, ([1.2, 1.2], [0.35, 0.351], [0.35, 1.2])):
+            q["temps"] = t
+        BK.save(items)
+        w._by_temp()
+        assert names() == ["甲", "乙", "丙"] and w._sel() == 0 and "2 個溫度" in w.done.winfo_children()[0].cget("text"), (names(), w._sel())
+        w.undo()
+        assert names() == ["乙", "甲", "丙"], names()
+        w._move(1)                                                                            # 復原之後選第一頁：往後移一格，再移回來
+        w._move(-1)
+        w.tree.selection_set("1")
+        until(lambda: w._on == 1)
+        deck = [dict(png=f"{f}{t}", temps=[t, t]) for f in "ABC" for t in (0.8, 0.352, 1.3, 0.35)] + [dict(png="全部", temps=[0.35, 1.3]), dict(png="沒有", temps=[])]
+        got, n = BK.by_temp(deck[::-1])
+        assert n == 3 and [q["png"] for q in got[-2:]] == ["沒有", "全部"] and [q["temps"][0] > 0.5 for q in got[:12]] == [False] * 6 + [True] * 6, [q["png"] for q in got]
+        assert [q["png"][0] for q in got[6:9]] == ["C", "B", "A"] and BK.by_temp([]) == ([], 0) and BK.by_temp(got)[0] == got, "同一個溫度裡照原本的順序；排過再排一樣"
         # 右邊不放結果
         w.side_var.set(False)
         w._later()
@@ -20194,10 +20221,14 @@ def run_gui_tidy(rep, timeout=60):
             drawn()
             # ⑦ 對照實驗：看得出來的自己打勾；自己勾的記在這台電腦、換一次還在；不寫進文字結果
             got = CT.seen(app._selected_infos(), app.all_runs)
+            CU_total = lambda s: f"還缺的大約再量 {CU.long(s)}（照選的這幾張量了多久估的；升降溫、換接線、等磁場沒有算）"      # noqa: E731
             dlg = CU.open_dialog(app)
             pump(extra=4)
             own = next(k for k, *_ in CT.ITEMS if k not in got)
+            assert bool(dlg.cost) == bool(dlg.total.winfo_manager()) and own in dlg.cost and "大約再量" in dlg.total.cget("text"), (dlg.cost, dlg.total.cget("text"))      # v2.218.0
+            whole = sum(v[0] for v in dlg.cost.values())
             dlg.toggle(own)
+            assert dlg.total.cget("text") == CU_total(whole - dlg.cost[own][0]), dlg.total.cget("text")
             text = CU.as_text(dlg.who, dlg.got, dlg.done)
             assert text.count("[x]") == len(got) + 1 and text.count("[ ]") == len(CT.ITEMS) - len(got) - 1 and "溫度" in text
             dlg.destroy()
