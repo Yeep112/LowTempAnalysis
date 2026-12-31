@@ -196,7 +196,7 @@ FEATURES = {
     "±I 輪流切換（整流、超導二極體開關）": dict(
         when="想做論文常見的那張圖：一樣大的 +I、−I 輪流灌，電阻一下 0、一下正常態（半波整流），證明二極體效應能當開關用。",
         data="橫軸是第幾次讀數（count）或時間，同一次讀數記了 appl_current 和電壓（meas_voltage_K2；要畫 dV/dI 就再加 lock-in）。一般掃電流的 IV 不能用。",
-        steps=["磁場、電流：正、負兩張 2D 一起選，開「二極體效應 JDE」，文字最後那一行「想做 ±I 輪流切換」有寫（I⁺ 和 |I⁻| 差最多的磁場，電流在兩邊 Ic 的中間）",
+        steps=["磁場、電流：正、負兩張 2D 一起選，開「二極體效應 JDE」，文字最後那一行「想做 ±I 輪流切換」有寫（I⁺ 和 |I⁻| 差最多的磁場，電流在兩邊 Ic 的中間）。圖上方「複製方波的參數」：複製成 notebook 第 1 格的寫法（I_b、B_mT、T_K、V_TH），貼上去就好",
                "先跳一小步、再整個跳上去的樣品：電流要大於小的那一邊「整個跳上去」、小於大的那一邊「先跳」的電流。湊不起來就做不到一邊 0、一邊完全正常態，那一行會照實寫只跳了幾成",
                "怎麼量（notebook，qcodes 的 Measurement）：登記 count = ManualParameter('count')，appl_current 和 meas_voltage_K2 都用 setpoints=(count,)；每次 appl_current(0) 停一下 → appl_current(±I) 等穩定 → 讀好幾次，每讀一次 add_result((count, k), (appl_current, I), (meas_voltage_K2, meas_voltage_K2()))、k 加 1。最後放在 finally 裡回 0",
                "選那一筆 run：上面是電流、下面是電阻，紅色的底 = 那一段切錯了",
@@ -1507,6 +1507,8 @@ ACTIONS = [
      "右鍵 選單 顏色 色盤 漸層 hex rgb 標星 打叉 holder 分段 run 清單", "run_menu", "listmenu: 🎨 顏色 →「用色盤選擇」「依溫度套用漸層」"),
     ("二極體效應的對照實驗（檢查表）", "要排除哪些假的來源（磁滯、卡住的磁通、電流零點、接點位置、漏電…）、哪幾項量過了：清單看得到的自動打勾、寫是哪幾筆，其他的自己勾；可以整張複製到論文的補充資料",
      "對照實驗 控制 檢查表 checklist control 二極體 JDE 假的 排除 磁滯 渦旋 漏電 反接 換接點 升溫 殘留磁場 補充資料", "controls", "cards: 對照實驗（JDE 那一頁）"),
+    ("複製方波（±I 輪流切換）的參數", "正、負兩張 2D 一起選、開 JDE：把建議的磁場、電流複製成 notebook 第 1 格的寫法，不用手抄。I_MAX 是安全上限，不會替你填",
+     "方波 整流 輪流切換 square wave 二極體 開關 I_b B_mT V_TH 參數 複製 notebook 量測", "square", "cards: 複製方波的參數（JDE 那一頁）"),
     ("⚙ 設定 →「外觀」", "介面配色、字的大小、說明卡、提示要不要顯示", "外觀 配色 主題 字 大小 介面 縮放 深色 淺色",
      "set_theme", "settings: 「外觀」分頁"),
     ("⚙ 設定 →「數據顏色」", "曲線的顏色順序（每一筆 run 的預設顏色）", "數據顏色 曲線 顏色 順序 色盤 cycle",

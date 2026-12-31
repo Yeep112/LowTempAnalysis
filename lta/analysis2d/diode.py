@@ -215,12 +215,42 @@ def switch_plan(g, pair, by):
             part = V / full if V < 0.6 * full else None                      # 電壓已經是整個跳上去的六成以上：描線分兩種分得不乾淨，照電壓說
     elif whole is None:
         part = np.nan
-    return dict(B=float(g["B"][j]), lo=a, hi=b, I=I, on=on, V=V, low=low, high=high, rest=rest, part=part, main=float((p2 if on > 0 else n2)[j]), first=high)
+    hops = []                                                                # 兩邊各自最先跳的那一步有多少電壓：notebook 的 V_TH 要比它低（v2.220.0）
+    for m_, k_, at_ in ((q, k, float((p1 if on > 0 else n1)[j])), (q0, k0, high)):
+        x_, y_ = np.asarray(m_["g"], float), np.asarray(m_["V"][k_], float)
+        after, before = y_[(x_ > at_ + g["step"]) & (x_ < at_ + 6 * g["step"])], y_[x_ < at_ - 3 * g["step"]]
+        if not m_.get("lock") and len(after) and len(before) >= 4 and abs(np.nanmedian(after) - np.nanmedian(before)) > 10 * float(np.nanstd(before)):      # 一半還要比雜訊大五倍，掃的時候才不會誤判
+            hops.append(abs(float(np.nanmedian(after) - np.nanmedian(before))))
+    return dict(B=float(g["B"][j]), lo=a, hi=b, I=I, on=on, V=V, low=low, high=high, rest=rest, part=part, main=float((p2 if on > 0 else n2)[j]), first=high, hop=min(hops) if len(hops) == 2 else 0.0)
 
 
-def switch_words(got, pairs, names, ok, by, ss, bu, cur):
-    """上面那個寫成一行建議：好幾個溫度挑電流範圍最寬的。"""
-    best = max(((w, i) for i in ok for w in [switch_plan(got[i], pairs[i], by)] if w), key=lambda t: (t[0]["part"] is None, (t[0]["hi"] - t[0]["lo"]) / t[0]["hi"]), default=None)
+def switch_best(got, pairs, ok, by):
+    """好幾個溫度挑電流範圍最寬的 → (switch_plan 的結果, 第幾對)；都不行 → None。"""
+    return max(((w, i) for i in ok for w in [switch_plan(got[i], pairs[i], by)] if w), key=lambda t: (t[0]["part"] is None, (t[0]["hi"] - t[0]["lo"]) / t[0]["hi"]), default=None)
+
+
+def switch_code(best, got, pairs, bu, unit):
+    """「複製方波的參數」（v2.220.0）：上面那個寫成 notebook 第 1 格的樣子，貼上去蓋掉同名的那幾行；手抄容易弄錯正負號、μA。磁場不是 T、電流不是 A 的 → ""。
+    磁場是量的時候磁鐵設的值（沒有扣中心）。I_MAX 是安全的上限，不替使用者填，只寫至少要多大。"""
+    if best is None or not bu.endswith("T") or not unit.endswith("A"):
+        return ""
+    w, i = best
+    a, b = pairs[i]
+    ua = lambda x: f"{1e6 * x:.4g}"      # noqa: E731
+    c, T_K = got[i]["c"], next((q["it"].T for q in (a, b) if q["it"].T is not None), None)
+    does = f"I {'>' if w['on'] > 0 else '<'} 0 那一邊{'只會先跳一步' if w['part'] is not None else '會有電阻'}" + (f"，約 {M.si_text(w['V'], 'V', 3)}" if np.isfinite(w["V"]) and w["V"] > 0 else "")
+    out = [f"# 從 run {AV.who(a)}、{AV.who(b)} 算的（LowTempAnalysis 的 JDE 頁）。貼到第 1 格，蓋掉同名的那幾行；磁場要自己設好"]
+    out += [f"T_K      = {T_K:.4g}"] if T_K is not None else []
+    out += [f"B_mT     = {1e3 * w['B']:.4g}" + (f"      # 對照那一筆：{1e3 * (2 * c - w['B']):.4g}" if np.isfinite(c) else ""),
+            f"I_b      = {ua(w['I'])}e-6      # {ua(w['lo'])} ~ {ua(w['hi'])} μA 都可以；{does}"]
+    if w["hop"] > 0:
+        out.append(f"V_TH     = {5e5 * w['hop']:.2g}e-6      # 最先跳的那一步大約 {M.si_text(w['hop'], 'V', 2)} 的一半")
+    out.append(f"# I_MAX 自己決定（樣品能承受的上限）：至少要比 {ua(w['first'])} μA 大一點，量之前的檢查才掃得到兩邊")
+    return "\n".join(out) + "\n"
+
+
+def switch_words(best, got, names, ok, ss, bu, cur):
+    """上面那個寫成一行建議。"""
     if best is None:
         return []
     w, i = best
@@ -1366,7 +1396,9 @@ def diode(fig, items, p):
         export["jumps_by_T"] = (["curve", "step", *[h for i in ok for h in (f"B ({bu}) {tagged[i]}", f"size ({unasc}) {tagged[i]}", f"size / Ic max {tagged[i]}")]], table)
     if hop:
         export["jumps"] = (["set", "curve", f"B ({bu})", f"jump of the size ({unasc})", "run"], hop)
-    advice = ([OW.AGAIN] if slow else []) + SM.average_plan([m for g in both_ for q_ in g if q_ is not None for m in AV.members(q_)], fs, unit, ss, bu) + rescan_plan(got, pairs, names if many else [f"run {runs[ok[0]]}"], ok, ss, bu) + repeat_plan(got, pairs, names, ok, by, cur) + switch_words(got, pairs, names, ok, by, ss, bu, cur)
+    square = switch_best(got, pairs, ok, by)
+    advice = ([OW.AGAIN] if slow else []) + SM.average_plan([m for g in both_ for q_ in g if q_ is not None for m in AV.members(q_)], fs, unit, ss, bu) + rescan_plan(got, pairs, names if many else [f"run {runs[ok[0]]}"], ok, ss, bu) + repeat_plan(got, pairs, names, ok, by, cur) + switch_words(square, got, names, ok, ss, bu, cur)
+    wave = switch_code(square, got, pairs, bu, unit)
     if any(verdict(got[i]) in ("field", "both", "mix") for i in ok):
         c = q["c"] / ss
         advice += [f"確認零磁場有沒有：加熱到 Tc 以上、零磁場降溫，在 {c - 0.5:.2g} ~ {c + 0.5:.2g} {bu} 之間重複量 I⁺、I⁻ 各 10 次以上，看 I⁺ + I⁻ 的平均是不是 0（那些 IV 在 1D 一起選起來，用「重複量 I⁺、I⁻」）".replace("-", "−")]
@@ -1380,5 +1412,6 @@ def diode(fig, items, p):
     return Result(text="\n".join(lines), cards=cards, doubt=doubt, advice=advice, export=export, taken=T.by_hand(parts), hide_aux=(() if lopsided else ("jde_pale",)) + (() if len(ok) > 1 else ("jde_norm",)) + (() if heat else ("jde_T", "jde_jT")) + (() if fours else ("jde_strict",)),
                   pick=dict(ax=ax, axes=[ax, axw, axd] + ([axe] if more else []), move_axes=[ax], names=call, key="tr_exclude", points=pts, label="點", box=True, move=lambda pid, yv: T._moved(pid, abs(yv) * fs, off_), moved=lambda pid: ("fix", pid)) if pts else None,
                   actions=[(t, T.stay(f)) for t, f in I0.buttons(zero, p, fs, unit, runs0)] + _pair_more(could) + ([("補上缺的另一邊", T.stay(T.add_missing))] if lone else [])
-                  + [(t, T.stay(f)) for t, f in SM.buttons([m for g in both_ for q in g if q is not None for m in AV.members(q)], p)] + T.fix_actions([q for g in both_ for q in g if q is not None], odd_ids) + [("把重掃的平均起來" if again else "加上重掃的並平均", T.stay(T.add_same))] + ([("移了的對齊再平均", T.stay(AV.align_now))] if AV.moved_only(meant) else []) + [("看描得對不對", lambda app: app.features.select(T.NAME)), ("對照實驗", open_controls)] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)]),
+                  + [(t, T.stay(f)) for t, f in SM.buttons([m for g in both_ for q in g if q is not None for m in AV.members(q)], p)] + T.fix_actions([q for g in both_ for q in g if q is not None], odd_ids) + [("把重掃的平均起來" if again else "加上重掃的並平均", T.stay(T.add_same))] + ([("移了的對齊再平均", T.stay(AV.align_now))] if AV.moved_only(meant) else []) + [("看描得對不對", lambda app: app.features.select(T.NAME)), ("對照實驗", open_controls)] + ([("加上補掃的", T.stay(T.add_finer))] if many else [("每個溫度都疊上來", T.stay(T.open_all)), ("加上磁場往另一邊掃的", T.stay(T.add_other_way)), ("加上補掃的", T.stay(T.add_finer)), ("和重掃的比跳點", T.add_rescans)]
+                  + ([("複製方波的參數", lambda app: app.copy_text(wave, "已複製：貼到方波 notebook 的第 1 格。I_MAX 沒有填，要自己決定"))] if wave else [])),
                   hint="刪掉一點：在任何一張圖上點一下（Ctrl+Z 復原）；刪一段：斜著拖一個框，框到好幾條線會問要刪哪一條。描錯的點也可以在上面那張圖上下拖到對的位置")

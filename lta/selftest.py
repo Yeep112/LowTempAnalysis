@@ -9189,6 +9189,17 @@ def check_switch_two_v2219():
         assert at(small, B, s) < lo < I < hi < at(small, B, -s) and "會是正常態" not in one and "只會先跳一步" in one and "另一邊是 0" in one and "做不到" in one, (use, one)
         true = 0.3 * (I - 0.6 * at(small, B, s)) / (6.0 * I) * 100
         assert abs(float(one.split("整個跳上去的 ")[1].split(" %")[0]) - true) < 0.15 * true, (one, true)
+    # 「複製方波的參數」（v2.220.0）：貼進 notebook 第 1 格就能跑，數字和那一行建議一樣；I_MAX 是安全上限，不替他填
+    for small, main in (((2.5e-4, 1.2e-4), (2.5e-4, 2.2e-4)), ((1.6e-4, 0.8e-4), (2.5e-4, 3.6e-4))):
+        its, had = pair(small, main, 0.3, 6.0), []
+        r = jde.func(Figure(figsize=(9, 11)), its, defaults_for(jde, its))
+        next(f for t, f in r.actions if t == "複製方波的參數")(type("A", (), {"copy_text": lambda _s, t, m="": had.append((t, m))})())
+        cell = {t.split("=")[0].strip(): float(t.split("=")[1].split("#")[0]) for t in had[0][0].splitlines() if t[:1] != "#"}      # 每一行都是「名字 = 數字  # 說明」
+        one, B, I, _lo, _hi = say(its)
+        s = 1 if at(small, B, 1) < at(small, B, -1) else -1
+        hop = 0.3 * 0.4 * at(small, B, s) * 1e-6                             # 小的那一邊先跳的那一步有多少電壓
+        assert cell["T_K"] == 1.6 and abs(cell["B_mT"] - B) < 0.051 and abs(cell["I_b"] * 1e6 - I) < 0.006 * I and 0.3 * hop < cell["V_TH"] < hop, (had[0][0], one, hop)
+        assert "I_MAX" not in cell and "I_MAX 自己決定" in had[0][0] and f"{at(small, B, -s):.2g}"[:1] in had[0][0].split("至少要比 ")[1][:1], had[0][0]
     one = say(pair((2.5e-4, 1.2e-4), (2.9e-4, 2.6e-4), 0.06, 6.0, noise=4e-6))[0]      # 小台階很弱
     assert "1e+0" not in one and "會是正常態" in one, one
 
