@@ -626,6 +626,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                      filter=self.filter_var.get(), db_paths=dict(self._db_paths),
                      update_info=self._update_info, prompted=self._prompted_version,
                      history=(self._history, self._redo), cond=dict(self.cond), probe=self.probe,
+                     dates=self._date_filter, group=self._group_filter,      # v2.218.0：換深色、換配色之後，日期和 🏷 的篩選也留著
                      measure=self._measure_keep())           # v2.148.0：量測控制台開著的話，重建完開回來（引擎不關）
         self._save_sash()
         self._gc_back()
@@ -712,6 +713,11 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             if a:
                 self.current[c] = a
         self._load_feature_list()
+        if st["db"] and "dates" in st:
+            if self._group_filter != st["group"]:
+                self.set_group_filter(st["group"])
+            if self._date_filter != st["dates"]:
+                self.set_date_filter(st["dates"])
         self.filter_var.set(st["filter"])
         sel = [i for i in st["selection"] if self.tree.exists(i)]
         if sel:
@@ -1682,6 +1688,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         b = self._mark_cks["x"] = ttk.Checkbutton(side, text="藏 ✗", variable=self.hide_x_var, command=self._on_mark_filter)
         b.pack(side="left", padx=(4, 0))
         self._date_filter = None                         # v2.77.0：📅 只看某幾天（大的資料庫一開只列最近 7 天）
+        self._date_auto = False                          # 是軟體自己篩的（剛開大的資料庫），不是他點的
         self._date_btn = ttk.Button(side, text="📅", style="Small.TButton", width=0, command=self.date_menu)
         self._date_btn.pack(side="left", padx=(4, 0))
         Tooltip(self._date_btn, lambda: "📅 月曆：有量的日子有顏色，量越多越深；點一天只看那天，拖過去 = 一段，也有最近 3 / 7 天。鍵盤：方向鍵、Enter、Esc。"
@@ -13627,14 +13634,35 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _show_db_card(self):
         """開了資料庫、還沒選資料（v2.134.0）：這個檔案裡有哪幾種、一鍵看最新的一筆。"""
         self._hide_open_card()
-        from . import startpage as SP
-        f, btns = SP.build_db(self, self.canvas.get_tk_widget())
+        from . import dayview as DAY, startpage as SP
+        day = DAY.wanted(self)                           # 照日期篩選：放那幾天的小圖（v2.218.0）
+        self._no_result_rows()
+        if day:
+            if self._text_open and not getattr(self, "_text_auto_closed", False):      # 沒有結果可以寫：高度留給小圖；選了資料再照原本的打開
+                self._text_auto_closed = True
+                self._set_text_open(False, save=False)
+            self.root.update_idletasks()                 # 先排好再量圖區多大：不然卡片做好又要重做一次
+        f, btns = (DAY.build if day else SP.build_db)(self, self.canvas.get_tk_widget())
+        if day:
+            one_line(self.plot_title, f._lta_head[0])
+            one_line(self.plot_sub, f._lta_head[1])
+            acc = T.ACCENTS[self.category]
+            IC.put(self.plot_icon, "calendar", "◢", box=36, size=25, color=acc["main"], fill=acc["soft"], back=T.CARD)
         return self._place_card(f, btns) if f is not None else None
 
-    def _place_card(self, f, btns):
-        f.place(relx=0.5, rely=0.5, anchor="center")
-        self._open_card, self._open_card_btns = f, btns
+    def _no_result_rows(self):
+        """結果卡、輔助、白話都收起來之後，Tk 會留著那幾列原本的高度：標題下面空一大塊（v2.218.0）。"""
         self._plain_bar.pack_forget()                    # 還沒有圖：不用說「這張圖」
+        if not self._head_extra.pack_slaves():
+            self._head_extra.configure(height=1)
+
+    def _place_card(self, f, btns):
+        if getattr(f, "_lta_fill", False):
+            f.place(x=0, y=0, relwidth=1, relheight=1)
+        else:
+            f.place(relx=0.5, rely=0.5, anchor="center")
+        self._open_card, self._open_card_btns = f, btns
+        self._no_result_rows()
         cw = self.canvas.get_tk_widget()
         self._open_card_size = (cw.winfo_width(), cw.winfo_height())
         if not getattr(self, "_open_card_bound", False):
@@ -13646,6 +13674,9 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """圖區變大變小（展開左欄、拉視窗）：起始頁的卡片重新排一次，不要被切掉。"""
         w0, h0 = getattr(self, "_open_card_size", (0, 0))
         if getattr(self, "_open_card", None) is None or (abs(e.width - w0) < 30 and abs(e.height - h0) < 30):
+            return
+        same = getattr(self._open_card, "_lta_same", None)      # 放滿圖區、會捲的（這幾天的小圖）：一列放得下幾張沒變就不用重做
+        if same is not None and same(e.width):
             return
         self._open_card_size = (e.width, e.height)
         job = getattr(self, "_open_card_job", None)

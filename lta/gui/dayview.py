@@ -1,0 +1,206 @@
+"""這幾天量的，一頁看完（v2.218.0，v2.217.0 的建議 4；接著使用者 2026-12-31「量測數據我希望可以用日期區分」）。
+
+清單用日期篩選、又沒有選資料的時候，右邊放清單那幾筆的小圖：順序、篩選都和左邊一樣，點一張就畫那一筆。
+選了資料就是原本的圖；按清單下面的「清除」回到這裡。沒有多一個視窗、也沒有多一顆按鈕。
+小圖和滑鼠停在清單上的同一個做法（背景畫、只留在記憶體）：一次一張、從最上面開始，換掉就停。
+"""
+from __future__ import annotations
+
+import base64
+import threading
+import time
+import tkinter as tk
+
+from ..core import runfilter as RF
+from ..core.quiet import swallowed as _swallowed
+from . import startpage as SP
+from . import theme as T
+from .colors import legible
+from .widgets import ScrollFrame, Tooltip, one_line
+
+MORE = 40                 # 一次放幾張；量很多的日子，最下面按「再放…」
+WIDE, GAP = 232, 10       # 一張至少多寬（100 % 時的像素）、中間空多少
+
+
+def wanted(app):
+    """要不要換成小圖：他自己點了日期（不是開大的資料庫時自動只列最近 7 天）、清單裡有東西。"""
+    return bool(app._date_filter) and not app._date_auto and bool(app.tree.get_children())
+
+
+def ids_of(app):
+    return [int(i) for i in app.tree.get_children() if str(i).isdigit()]
+
+
+def follow(app):
+    """篩選換了，右邊跟著換：選的還在 → 原本的圖；選的不是這幾天的 → 這幾天的小圖；沒有篩選了 → 起始頁。一樣的不重做，
+    只補畫還在量、點數變多的那幾筆。"""
+    if app._dead or app.db is None:
+        return
+    card = getattr(app, "_open_card", None)
+    mine = getattr(card, "_lta_ids", None)
+    if app.tree.selection():
+        if card is not None:
+            app._schedule_plot(20)
+    elif wanted(app) if mine is None else (mine != ids_of(app) or not wanted(app)):
+        at = (card._lta_flt, *card._lta_at()) if mine is not None else (None,)
+        app._welcome()
+        new = getattr(app, "_open_card", None)
+        if at[0] and at[0] == getattr(new, "_lta_flt", None):        # 同一天多了一筆（正在量）：停在原本捲到的地方
+            new._lta_back(*at[1:])
+    elif mine is not None:
+        card._lta_grown()
+
+
+def grid(room, n):
+    """圖區多寬、幾張 → (幾欄, 一張多寬, 小圖多高)。寬度取整到 8 的倍數：視窗拉一點點不用全部重畫。"""
+    gap = T.px(GAP)
+    cols = max(1, min((room + gap) // (T.px(WIDE) + gap), max(n, 2)))
+    w = min((room - (cols - 1) * gap) // cols, T.px(340)) // 8 * 8
+    return cols, max(w, T.px(120)), int(w * 0.58)
+
+
+class _Painter:
+    """一張一張在背景畫；畫好一張就放上去。關掉（stop）就不再畫後面的。"""
+
+    def __init__(self, app):
+        self.app, self.jobs, self.stop, self.hold, self.thread = app, [], False, False, None
+
+    def add(self, r, lab, size):
+        self.jobs.append((r, lab, size))
+        if self.thread is None:                                     # 等卡片都排好、畫面換過去了再開始
+            self.thread = threading.Thread(target=self._work, daemon=True)
+            self.app.root.after(120, self.thread.start)
+
+    def _work(self):
+        app, k = self.app, 0
+        db, cache = app.db, app.cache                               # 中間換了檔案：這一份還是原本的，畫完的照鑰匙放，不會弄混
+        while not self.stop:
+            if self.hold or k >= len(self.jobs):                    # 選了一筆、正在算那張圖：先讓它；按「再放…」會再加進來
+                time.sleep(0.05)
+                continue
+            r, lab, size = self.jobs[k]
+            k += 1
+            key = (int(r.run_id), r.n_points, "day", size, T.CARD)
+            if key not in app._thumb_png:
+                try:
+                    ds = cache.get(key[0]) or db.load(key[0])
+                    app._thumb_png[key] = app._thumb_png_bytes(ds, r, size=size, back=T.CARD, titled=False)
+                except Exception:                                   # noqa: BLE001 — 這一筆畫不出來（沒有點、讀不到）：留空，其他照畫
+                    app._thumb_png[key] = b""
+                time.sleep(0.01)                                    # 讓介面先動
+            app._queue.put(("call", (lambda _a, q=(lab, key): self._put(*q), None)))
+
+    def _put(self, lab, key):
+        png = self.app._thumb_png.get(key)
+        try:
+            if self.stop or not lab.winfo_exists():
+                return
+            if not png:
+                lab.configure(text="沒有圖可以看（還沒有資料點）", fg=T.NOTE, font=T.font(8))
+                return
+            lab.image = tk.PhotoImage(master=self.app.root, data=base64.b64encode(png).decode("ascii"))
+            lab.configure(image=lab.image)
+        except tk.TclError:
+            _swallowed()
+
+
+def _tile(app, parent, r, name, size, acc, dated=False):
+    """一張：小圖，下面是 run、和別筆不同的條件、幾點量的（dated：好幾天放在一起，連日期一起寫）。"""
+    w, h = size
+    at = str(r.start or "")
+    at = (f"{int(at[5:7])}/{int(at[8:10])} " if dated and at[5:7].isdigit() and at[8:10].isdigit() else "") + at[11:16]
+    b = SP._box(parent, acc, w + T.px(12), h + T.px(40), r.run_id)
+    foot = tk.Frame(b, bg=T.CARD)
+    foot.pack(side="bottom", fill="x", padx=T.px(9), pady=(0, T.px(7)))
+    tk.Label(foot, text=at, bg=T.CARD, fg=T.MUTED, font=T.font(8), bd=0, padx=0, cursor="hand2").pack(side="right")
+    tk.Label(foot, text=str(r.run_id), bg=T.CARD, fg=legible(acc["text"], T.CARD), font=T.font(10, "bold"), bd=0, padx=0, cursor="hand2").pack(side="left")
+    t = tk.Label(foot, text="", bg=T.CARD, fg=T.TEXT, font=T.font(9), anchor="w", width=1, bd=0, cursor="hand2")
+    t.pack(side="left", fill="x", expand=True, padx=(T.px(7), T.px(6)))
+    one_line(t, name)
+    im = b._lta_pic = tk.Label(b, bg=T.CARD, bd=0, cursor="hand2")
+    im.pack(side="top", fill="both", expand=True, padx=T.px(5), pady=(T.px(6), 0))
+    SP._wire(app, b)
+    Tooltip(im, f"run {r.run_id}　{r.mode_short}　{r.n_points} 點" + ("　（顏色：沿快軸微分取 log₁₀）" if r.is_2d else "") + f"\n{r.exp_name or ''}")
+    return b, im
+
+
+def _link(parent, text, cmd, acc):
+    w = tk.Label(parent, text=text, bg=T.CARD, fg=legible(acc["text"], T.CARD), font=T.font(9, "underline"), cursor="hand2", anchor="w")
+    w.bind("<Button-1>", lambda e: cmd())
+    return w
+
+
+def build(app, parent):
+    """→ (整塊, [可以點的…])。整塊放滿圖區（_lta_fill）；標題、幾筆寫在圖的標題那裡（_lta_head）。"""
+    from .dayrail import long_words, short_filter, span_of
+    acc, flt, ids = T.ACCENTS[app.category], app._date_filter, ids_of(app)
+    runs = [app.db.info(i) for i in ids]
+    names = RF.tell_apart(runs)
+    f = tk.Frame(parent, bg=T.CARD)
+    span = span_of(runs) if flt[0] == "day" else ""
+    f._lta_fill, f._lta_ids, f._lta_flt = True, ids, flt
+    f._lta_head = (long_words(flt[1]) if flt[0] == "day" else short_filter(flt), "　・　".join(x for x in (f"{len(runs)} 筆", span, app.db.name) if x))
+    top = tk.Frame(f, bg=T.CARD)
+    top.pack(side="top", fill="x", padx=T.px(16), pady=(T.px(6), T.px(8)))
+    _link(top, "看全部的日期", lambda: app.set_date_filter(None), acc).pack(side="right")
+    tip = SP._lab(top, "", 9, fg=T.MUTED, width=1)
+    tip.pack(side="left", fill="x", expand=True)
+    one_line(tip, "點一張就畫；要疊好幾筆，在左邊的清單按住 Ctrl 或 Shift 選")
+    sf = ScrollFrame(f, bg=T.CARD)
+    sf.pack(fill="both", expand=True, padx=(T.px(16), T.px(4)), pady=(0, T.px(6)))
+    room = lambda wide: max(wide - T.px(16 + 4 + 18), T.px(200))      # noqa: E731
+    cols, w, h = grid(room(parent.winfo_width()), len(runs))
+    f._lta_same = lambda wide: grid(room(wide), len(runs)) == (cols, w, h)
+    size, gap = (w - T.px(12), h), T.px(GAP)
+    paint = f._lta_paint = _Painter(app)
+    btns, more, seen = [], [], {}
+
+    def draw(r, im):
+        seen[r.run_id] = (r.n_points, im)
+        if r.setpoints and not app.run_is_empty(r):
+            paint.add(r, im, size)
+        else:
+            paint._put(im, None)
+
+    def grown():
+        for i, (n, im) in list(seen.items()):
+            r = app.db.info(i)
+            if r.n_points != n:
+                draw(r, im)
+
+    def walk(k):
+        if 0 <= k < len(btns):
+            btns[k].focus_set()
+        return "break"
+
+    def at():
+        return len(btns), sf.canvas.canvasy(0)
+
+    def back(n, y):
+        put(n)
+        sf.update_idletasks()
+        box = sf.canvas.bbox("all")
+        if box and box[3] > 0:
+            sf.canvas.configure(scrollregion=box)
+            sf.canvas.yview_moveto(max(0.0, y / box[3]))
+
+    def put(upto):
+        for b in more:
+            b.destroy()
+        more.clear()
+        for k in range(len(btns), min(upto, len(runs))):
+            b, im = _tile(app, sf.body, runs[k], names.get(runs[k].run_id) or runs[k].mode_short, size, acc, dated=flt[0] != "day")
+            b.grid(row=k // cols, column=k % cols, padx=(0, gap), pady=(0, gap), sticky="nw")
+            for key, step in (("<Left>", -1), ("<Right>", 1), ("<Up>", -cols), ("<Down>", cols)):      # Tab 走到小圖之後用方向鍵走
+                b.bind(key, lambda e, to=k + step: walk(to))
+            btns.append(b)
+            draw(runs[k], im)
+        left = len(runs) - len(btns)
+        if left:
+            q = _link(sf.body, f"再放 {min(left, MORE)} 張（還有 {left} 筆）", lambda: put(len(btns) + MORE), acc)
+            q.grid(row=len(btns) // cols + 1, column=0, columnspan=cols, sticky="w", pady=(T.px(2), T.px(8)))
+            more.append(q)
+    put(MORE)
+    f._lta_more, f._lta_grown, f._lta_at, f._lta_back = (lambda: put(len(btns) + MORE)), grown, at, back
+    f.bind("<Destroy>", lambda e: setattr(paint, "stop", True) if e.widget is f else None, add="+")
+    return f, btns

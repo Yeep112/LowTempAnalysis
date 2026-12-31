@@ -84,10 +84,12 @@ class RunsMixin:
 
     def set_date_filter(self, flt):
         """None = 全部；("days", 7) = 最近 7 個有量的日子；("day", "2026-12-17") = 那一天；("span", (第一天, 最後一天)) = 一段。"""
-        self._date_filter = flt
+        self._date_filter, self._date_auto = flt, False
         from .dayrail import short_filter
         self._filter_btn(self._date_btn, "📅", flt, short_filter(flt))
         self._fill_tree()
+        from . import dayview
+        dayview.follow(self)                                 # 選的不是這幾天的：右邊換成這幾天的小圖（v2.218.0）
         return flt
 
     def date_menu(self):
@@ -691,9 +693,9 @@ class RunsMixin:
         png = self._thumb_png_bytes(ds, r)
         return tk.PhotoImage(master=self.root, data=base64.b64encode(png).decode("ascii"))
 
-    def _thumb_png_bytes(self, ds, r, size=None, back=None):
+    def _thumb_png_bytes(self, ds, r, size=None, back=None, titled=True):
         """縮圖的 PNG（可以在背景執行緒呼叫：只用 Figure + Agg，不碰 Tk）。size = (寬, 高) 像素（v2.82.0：Telegram 用大一點的）。
-        back：放在畫面上的卡片裡，底色跟著介面（字也照介面放大；v2.216.0）。"""
+        back：放在畫面上的卡片裡，底色跟著介面（字也照介面放大；v2.216.0）。titled=False：不寫「log₁₀|沿快軸微分|」（很多張排在一起，上面說一次就好）。"""
         import base64
         import io
         import numpy as np
@@ -703,7 +705,7 @@ class RunsMixin:
         dpi = 100 if back is None else 100 * T.PX
         fig = Figure(figsize=(w / dpi, h / dpi), dpi=dpi, facecolor=back or ("white" if size else T.CARD))
         FigureCanvasAgg(fig)
-        two = len(ds.setpoints) > 1
+        two = len(ds.setpoints) > 1 and titled
         room = [0.17, 0.2, 0.79, 0.68 if two else 0.75]
         if back:                                             # 卡片比清單旁邊的小圖大：邊上只留放得下刻度和軸名稱的寬度
             left, low, right, up = (k * T.PX for k in (50, 32, 8, 20 if two else 8))
@@ -726,6 +728,10 @@ class RunsMixin:
         else:
             mp = ds.map2d()
             S, F, Z = (np.asarray(a.values, float) for a in (mp.slow, mp.fast, mp.z))
+            n = F.shape[1] // 75                                  # 小圖一百多個像素高：點很多的，相鄰幾點先平均再微分，雜訊小四倍（v2.218.0）
+            if n > 1:
+                F, Z = (np.where(ok.all(axis=2), np.nansum(np.where(ok, a, 0), axis=2) / n, np.nan)
+                        for a in (q[:, :q.shape[1] // n * n].reshape(q.shape[0], -1, n) for q in (F, Z)) for ok in (np.isfinite(a),))
             with np.errstate(divide="ignore", invalid="ignore"):
                 dF = np.gradient(F, axis=1)
                 D = np.gradient(Z, axis=1) / np.where(dF == 0, np.nan, dF)       # 沿快軸微分（例如 dV/dI）
@@ -734,6 +740,10 @@ class RunsMixin:
             D[~np.isfinite(D)] = np.nan
             fin = D[np.isfinite(D)]
             lo, hi = (np.percentile(fin, [2, 98]) if fin.size else (0, 1))
+            low = D[:, np.argsort(np.abs(F[0]))[:max(F.shape[1] // 5, 3)]]      # 電流最小的五分之一：超導的只有雜訊，取 log 之後整片都是花的
+            low = low[np.isfinite(low)]
+            if mp.fast.unit == "A" and low.size and hi - (np.median(low) + 0.6) > 1:      # 雜訊以下畫成同一個顏色（v2.218.0）；不是超導的不動
+                lo = max(lo, np.median(low) + 0.6)
             ps, us = M.si_scale(S, mp.slow.unit)
             pf, uf = M.si_scale(F, mp.fast.unit)
             s1, f1 = S[:, 0] / ps, F[0] / pf
@@ -747,7 +757,8 @@ class RunsMixin:
                       vmin=lo, vmax=hi if hi > lo else lo + 1, interpolation="nearest")
             ax.set_xlabel(f"{M.plain(M.symbol(mp.slow.name, mp.slow.unit))} ({us})", fontsize=fs, labelpad=1)
             ax.set_ylabel(f"{M.plain(M.symbol(mp.fast.name, mp.fast.unit))} ({uf})", fontsize=fs, labelpad=1)
-            ax.set_title("log₁₀|沿快軸微分|", fontsize=fs, pad=2)
+            if two:
+                ax.set_title("log₁₀|沿快軸微分|", fontsize=fs, pad=2)
             ax.grid(False)
         ax.tick_params(labelsize=fs - 0.5, length=2, pad=1)
         for sp in ax.spines.values():
@@ -979,6 +990,9 @@ class RunsMixin:
         self._fit_list_soon()
         try:
             self.root.after_idle(self._place_seg_marks)   # holder 換了的地方畫分隔線（等清單排好位置）
+            if self._date_filter and getattr(self, "_open_card", None) is not None:      # 右邊是這幾天的小圖：搜尋、藏 ✗、換 1D ↔ 2D 也要跟著
+                from . import dayview
+                self.root.after_idle(lambda: dayview.follow(self))
         except tk.TclError:
             pass
 
@@ -1340,9 +1354,12 @@ class RunsMixin:
             held = self._held_sel = set()                  # 篩選中自己改了選取 → 不再記著藏起來的
         self._view.setdefault("sel", {})[self.category] = [int(i) for i in self.tree.selection()] + [int(i) for i in held]
         self._schedule_view_save()
+        small = getattr(getattr(self, "_open_card", None), "_lta_paint", None)      # 右邊正在畫這幾天的小圖：選了資料就先讓那張圖算
+        if small is not None:
+            small.hold = bool(cur)
         if not cur and held:                               # 選取的全部被篩選藏起來：圖留著，取消篩選就選回來
             self._update_count()
-            self.status(f"選取的 {len(held)} 筆被篩選藏起來了（圖先留著）；取消篩選就會選回來", "info")
+            self.status(f"選取的 {len(held)} 筆被篩選藏起來了" + ("（圖先留著）" if small is None else "") + "；取消篩選就會選回來", "info")
             return
         self._update_count()
         self._key_sel.seen()

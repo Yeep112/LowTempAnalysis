@@ -20590,6 +20590,119 @@ def _all_filtered(app, root, pump, iso, day):
     pump(extra=12)
 
 
+def _day_pictures(app, root, pump, iso, day):
+    """一天的小圖（v2.218.0）：點日期、選的不是那天的 → 右邊放那天每一筆的小圖；點一張就畫、篩選拿掉回到原本的圖。run_gui_days 的視窗接著用。"""
+    import types
+
+    from .core import keyclick as KC
+    from .gui import dayview as DV, pickbar as PB, theme as T
+    tree, card = app.tree, lambda: getattr(app, "_open_card", None)
+    small = lambda: getattr(card(), "_lta_ids", None)                      # noqa: E731
+    pics = lambda: [b._lta_pic for b in app._open_card_btns if str(b._lta_pic.cget("image"))]      # noqa: E731
+    ready = lambda n, what: pump(lambda: small() is not None and len(small()) == len(pics()) == n, what)      # noqa: E731
+    app._set_text_open(True, save=False)
+    app._text_auto_closed = False
+    app.select_run_ids([int(day[5][0])])
+    pump(lambda: app.result is not None and card() is None, "先畫一筆")
+    pump(extra=12)
+    was = app.plot_title.cget("text")
+    app.set_date_filter(("day", iso(5)))
+    pump(extra=20)
+    assert small() is None and app.result is not None and tree.selection(), "選的就是那天的：圖不動"
+    app.set_date_filter(("day", iso(2)))
+    ready(14, "那天 14 筆的小圖")
+    assert small() == [int(i) for i in tree.get_children()] and len(app._open_card_btns) == 14 and not app._text_open, (small(), app._text_open)
+    now = app.plot_title.cget("text")
+    assert " 月 " in now and "日" in now and now != was and "14 筆" in app.plot_sub._lta_full + app.plot_sub.cget("text"), (now, app.plot_sub.cget("text"))
+    area = app.canvas.get_tk_widget()
+    assert card().winfo_width() >= area.winfo_width() - 2 and card().winfo_height() >= area.winfo_height() - 2, "放滿圖區"
+    right = max(b.winfo_rootx() + b.winfo_width() for b in app._open_card_btns)
+    assert right <= area.winfo_rootx() + area.winfo_width() and len({b.winfo_width() for b in app._open_card_btns}) == 1, "一列放得下、一樣寬"
+    assert app._head_extra.winfo_height() <= T.px(4), ("標題下面不要空一塊", app._head_extra.winfo_height())
+    # 視窗拉高、拉一點點寬：不重做；清單換了才換
+    keep = card()
+    app._card_resized(types.SimpleNamespace(width=area.winfo_width(), height=area.winfo_height() + 200))
+    assert getattr(app, "_open_card_job", None) is None and card() is keep
+    app.filter_var.set("T=1.5..1.7")
+    PB.flush(app)
+    pump(lambda: small() == [int(i) for i in tree.get_children()] and len(small()) < 14, "搜尋之後跟著清單")
+    app.filter_var.set("")
+    PB.flush(app)
+    ready(14, "清掉搜尋")
+    # 還在量的：點數變多只重畫那一筆
+    keep, i0 = card(), small()[3]
+    r0, jobs = app.db.info(i0), len(card()._lta_paint.jobs)
+    n0 = r0.n_points
+    r0.n_points = n0 + 1
+    try:
+        DV.follow(app)
+        assert card() is keep and [j[0].run_id for j in keep._lta_paint.jobs[jobs:]] == [i0], "只補那一筆"
+    finally:
+        r0.n_points = n0
+    # 點一張：畫那一筆，文字結果照原本的打開；按「清除」回到小圖。滑鼠和鍵盤（Tab 走到、Enter）都一樣
+    for k in (1, 2):
+        ids, paint, b = tree.get_children(), card()._lta_paint, app._open_card_btns[k]
+        if k == 1:
+            pics()[k].event_generate("<Button-1>")
+        else:
+            assert KC.ok(b), "Tab 要走得到"
+            KC.press(types.SimpleNamespace(widget=b))
+        assert paint.hold or paint.stop, "選了就先讓那張圖算"
+        pump(lambda: card() is None and app.result is not None and tree.selection() == (ids[k],), "點一張就畫")
+        pump(extra=12)
+        assert paint.stop and app._text_open and app._date_filter == ("day", iso(2)), (paint.stop, app._text_open, app._date_filter)
+        tree.selection_set(())
+        ready(14, "清除之後回到小圖")
+    # Tab 走到小圖之後用方向鍵走（只有真的拿得到焦點的時候看得出來）
+    btns, cols = app._open_card_btns, len({b.winfo_x() for b in app._open_card_btns})
+    btns[0].focus_force()
+    root.update()
+    if root.focus_get() is btns[0]:
+        for key, k in (("<Right>", 1), ("<Down>", 1 + cols), ("<Left>", cols), ("<Up>", 0), ("<Up>", 0)):
+            root.focus_get().event_generate(key)
+            root.update()
+            assert root.focus_get() is btns[k], (key, k, root.focus_get())
+    # 正在量：多了一筆，停在原本捲到的地方
+    cv = [w for w in card().winfo_children() if hasattr(w, "to_top")][0].canvas
+    cv.yview_moveto(1)
+    root.update()
+    y0, mine = cv.canvasy(0), card()._lta_ids
+    card()._lta_ids = mine[:-1]                                              # 當作最後一筆是剛剛多出來的
+    DV.follow(app)
+    pump()
+    cv = [w for w in card().winfo_children() if hasattr(w, "to_top")][0].canvas
+    assert small() == mine and abs(cv.canvasy(0) - y0) <= 2, (cv.canvasy(0), y0)
+    # 很多筆：先放一部分，按「再放」
+    more, DV.MORE = DV.MORE, 5
+    try:
+        app._welcome()
+        assert len(app._open_card_btns) == 5
+        card()._lta_more()
+        assert len(app._open_card_btns) == 10
+        card()._lta_more()
+        assert len(app._open_card_btns) == 14
+        card()._lta_more()
+        assert len(app._open_card_btns) == 14
+    finally:
+        DV.MORE = more
+    # 先選別天的、再看那天：篩選拿掉就回到原本選的那一筆的圖
+    app.set_date_filter(None)
+    pump(lambda: small() is None, "沒有篩選：起始頁")
+    assert card() is not None and not hasattr(card(), "_lta_fill")
+    app.select_run_ids([int(day[5][1])])
+    pump(lambda: card() is None and app.result is not None, "畫別天的")
+    app.set_date_filter(("day", iso(1)))
+    ready(5, "昨天 5 筆")
+    assert "藏起來" in app.status_var.get() and "圖先留著" not in app.status_var.get(), app.status_var.get()
+    app.set_date_filter(None)
+    pump(lambda: card() is None and app.result is not None and tree.selection() == (day[5][1],), "回到原本的圖")
+    app.set_date_filter(("day", iso(3)))
+    ready(1, "那天只有一筆")
+    app.set_date_filter(None)
+    pump(lambda: card() is None, "看全部")
+    pump(extra=12)
+
+
 def _keys_in_calendar(app, root, pump, iso, CU):
     """📅 月曆只用鍵盤（v2.216.0）：方向鍵走、Enter 選、Shift 拉一段、Esc 關掉。run_gui_days 的視窗接著用：今天 7 筆、昨天 5、前天 14、大前天 1。"""
     tree = app.tree
@@ -20931,13 +21044,33 @@ def run_gui_days(rep, timeout=60):
             assert not c.alive()
             assert app.date_menu() is not None and app.date_menu() is None and getattr(app, "_calendar", None) is None, "再按一次 📅 就關掉"
             _keys_in_calendar(app, root, pump, iso, CU)
-            _all_filtered(app, root, pump, iso, {b: [str(i) for i, q in zip(mine, plan) if q == b] for b in set(plan)})
+            days = {b: [str(i) for i, q in zip(mine, plan) if q == b] for b in set(plan)}
+            _all_filtered(app, root, pump, iso, days)
+            _day_pictures(app, root, pump, iso, days)
+            # 換配色（重建介面）：日期的篩選和小圖都還在（以前換深色就回到全部的日期）
+            app.set_date_filter(("day", iso(2)))
+            pump(lambda: getattr(getattr(app, "_open_card", None), "_lta_ids", None) is not None, "那天的小圖")
+            app = app.rebuild()
+            app.gui_settings["auto_update_check"] = False
+            rail, tree = app._day_rail, app.tree
+            pump(lambda: app.db is not None and len(getattr(getattr(app, "_open_card", None), "_lta_ids", None) or ()) == 14, "換配色之後還是那天的小圖")
+            assert app._date_filter == ("day", iso(2)) and len(tree.get_children()) == 14 and DR.short_filter(app._date_filter) in str(app._date_btn.cget("text"))
+            app.set_date_filter(None)
+            pump(extra=20)
+            # 自動只列最近 7 天（大的資料庫剛開）：不是他點的，還是起始頁
+            from .gui import dayview as DV
+            app._date_filter, app._date_auto = ("days", 7), True
+            assert not DV.wanted(app)
+            app.set_date_filter(("days", 7))
+            assert DV.wanted(app)
+            app.set_date_filter(None)
+            pump(extra=20)
             real = _keys_in_list(app, root, pump)
             app.open_db(one)
             pump(lambda: app.db is not None and app.db.path == one and tree.get_children(), "換回只量一天的檔案")
             pump(extra=12)
             assert not rail.cv.winfo_manager() and not any(f.winfo_manager() for f in rail.lines), "換回只量一天的：收起來"
-            return f"六天 {len(plan)} 筆，捲動、排序、篩選每一列的日期都對；月曆 {sum(1 for v in plan if v)} 筆分在五天；Shift、Ctrl＋上下鍵多選（{'真的按鍵' if real else '拿不到焦點，直接叫函式'}）"
+            return f"六天 {len(plan)} 筆，捲動、排序、篩選每一列的日期都對；月曆 {sum(1 for v in plan if v)} 筆分在五天；一天的小圖跟著清單；Shift、Ctrl＋上下鍵多選（{'真的按鍵' if real else '拿不到焦點，直接叫函式'}）"
         finally:
             if app is not None:
                 app._gc_back()
