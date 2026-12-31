@@ -566,6 +566,15 @@ def _controls(app):
     return open_dialog(app)
 
 
+def _square(app):
+    """「複製方波的參數」：現在這張圖有就按；沒有就說怎麼選（v2.220.0）。"""
+    f = next((f for t, f in getattr(getattr(app, "result", None), "actions", None) or [] if t == "複製方波的參數"), None)
+    if f is None:
+        app.status("先選正、負電流各一張 2D，開「二極體效應 JDE」；正負差得不夠多的樣品不會有", "info")
+        return None
+    return f(app)
+
+
 def action_map(app):
     """ACTIONS 的代碼 → 要做的事（Ctrl+K、說明中心「怎麼做」的「→ 打開」共用）。"""
     return {"save": app.save_figure, "export_cfg": app.edit_export, "auto_offset": app.auto_offset,
@@ -609,7 +618,7 @@ def action_map(app):
             "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "figlang": app.toggle_fig_lang, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]), "relabel": lambda: app.edit_run_labels(),
-            "datefilter": app.date_menu, "keysel": app._key_sel.hint, "dayrail": lambda: app.set_day_rail(not app.gui_settings.get("day_rail", True)), "controls": lambda: _controls(app),
+            "datefilter": app.date_menu, "keysel": app._key_sel.hint, "dayrail": lambda: app.set_day_rail(not app.gui_settings.get("day_rail", True)), "controls": lambda: _controls(app), "square": lambda: _square(app),
             "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
