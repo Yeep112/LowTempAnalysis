@@ -8131,7 +8131,7 @@ def check_jumps_v2187():
     a.func(fig, its, dict(defaults_for(a, its), jde_jump=False))
     assert not fig.axes[1].patches and "I⁺ 的跳點" not in [t.get_text() for t in fig.axes[1].get_legend().get_texts()], "關得掉"
     r = a.func(Figure(figsize=(8, 8)), maps([]), defaults_for(a, its))
-    assert "跳點" not in r.text and "jumps" not in r.export and r.hide_aux == ("jde_pale", "jde_norm", "jde_T", "jde_jT", "jde_strict"), r.text
+    assert "跳點" not in r.text and "jumps" not in r.export and r.hide_aux == ("jde_pale", "jde_norm", "jde_T", "jde_jT", "jde_map", "jde_strict"), r.text
     # 清單的「偏移」：正負本來就差一點、又有跳點的一對，也要算得出中心，差多少寫進誤差（以前只寫「只有 I⁺」）
     from .analysis2d import field_shift as FS
     two = maps(hops)                                                        # 上面種的跳點加起來不是 0：I⁺ 整條比 I⁻ 大 30 µA 左右
@@ -8148,7 +8148,7 @@ def check_jumps_v2187():
     raw = [x[3] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]] if "dI = " in r.export["dI_vs_B"][0][3] else [x[4] for x in r.export["dI_vs_B"][1] if "(30 / 31)" in x[0]]
     want = np.array([np.nan if v == "" else v for v in raw], float)
     have = np.array([np.nan if x[1] == "" else x[1] for x in rows], float)
-    assert len(head) == 4 and np.nanmax(np.abs(have - want / D.crest(want))) < 1e-9 and r.hide_aux == ("jde_pale", "jde_strict"), r.hide_aux
+    assert len(head) == 4 and np.nanmax(np.abs(have - want / D.crest(want))) < 1e-9 and r.hide_aux == ("jde_pale", "jde_map", "jde_strict"), r.hide_aux
     return f"沒有跳點的 240 條只有 {wrong} 條誤判；種進去的 240 個漏 {miss} 個；對稱 {says['same'].count('same')}/150、亂跳說成對稱 {says['apart'].count('same')}/150；ΔI 高的那一段對"
 
 
@@ -9107,6 +9107,21 @@ def check_switch_v2199():
         assert word in r.text and ("先跳的那一小步" in r.text) == (rest > 0) and "20 段裡 20 段" in r.text and ("還有大的 5 %" in r.text) == (rest > 0), r.text
     r, _f = page(run(4, zero=True))
     assert r.export["switch_summary"][1][0][5:] == [20, 0, 0], "回 0 的時候也記了：那幾次不算一段"
+    # 切很多輪（v2.220.0）：上面只放前面 20 段、下面一張看每一段；慢慢變的說得出來，沒有變的不多話；短的照舊
+    for wrong, slope in (((), 0.0), ((6, 40, 121), 0.03)):
+        it = run(9, rounds=100, early=[k_ for k_ in wrong if k_ % 2 == 0], stuck=[k_ for k_ in wrong if k_ % 2])
+        it.ds.data["meas_voltage_K2"] = it.ds.data["meas_voltage_K2"] * (1 + slope * np.arange(1600) / 1600)
+        r, fig = page(it)
+        low = fig.axes[-1]
+        assert len(fig.axes) == 3 and low.get_ylabel() == "和理想差多少 (%)" and fig.axes[0].get_xlim()[1] < 161 and fig.axes[1].get_xlabel().endswith("只放前面"), [ax.get_ylabel() for ax in fig.axes]
+        assert (f"慢慢變大 {100 * slope:.1f} %" in r.text) == (slope > 0) and ("沒有慢慢變（小於" in r.text) == (slope == 0) and f"200 段裡 {200 - len(wrong)} 段" in r.text, r.text
+        red = [ln for ln in low.lines if ln.get_marker() == "v"]
+        assert [int(x) for ln in red for x in ln.get_xdata()] == [k_ + 1 for k_ in wrong] and len(r.export["switch_segments"][1]) == 200
+        assert all(low.get_ylim()[0] < y < low.get_ylim()[1] for ln in low.lines if ln.get_marker() in "os" for y in ln.get_ydata()), "點都要在圖裡"
+        assert len(page(it, sw_each=False)[1].axes) == 2
+    r, fig = page(run(1, rounds=30), run(2, rounds=30, on=1, where="By_-1mT"))
+    assert len(fig.axes) == 4 and len(fig.axes[-1].get_legend().get_texts()) == 4 and "導通的方向有對調" in r.text, len(fig.axes)
+    assert page(run(1, rounds=30), sw_n="100-200")[1].axes[0].get_xlim() == (99.5, 200.5)
     for bad, why in ((run(5, R=0.0), "看不出在切換"), (run(6, R=0.004, noise=3e-6), "看不出在切換")):
         r, _f = page(bad)
         assert why in r.text and not r.cards, r.text
@@ -9145,6 +9160,59 @@ def check_switch_v2199():
     assert float(one.split("μA（")[1].split(" μA")[0]) < 260, ("沒有別的台階：離兩邊一樣遠就好", one)
     assert not say(split=0.0), "正負一樣大：不建議"
     return "哪一邊導通、切錯幾段、對調、回 0 都對；JDE 頁建議的電流在兩邊 Ic 中間、台階上面"
+
+
+def check_jde_map_v2220():
+    """JDE 很多溫度時的色圖（v2.220.0）：一個溫度一列、顏色就是那個溫度的 I⁺ + I⁻（勾了 η 就是 η）、0 是白色；隔很遠的溫度中間留空，不內插；
+    五個溫度以上才有；磁場和上面幾張對得起來。"""
+    from matplotlib.figure import Figure
+    from .core.registry import defaults_for, load_analyses
+    from .analysis2d import diode as D
+    jde = {x.name: x for lst in load_analyses().values() for x in lst}[D.NAME]
+    rng, its, temps = np.random.default_rng(2220), [], [0.4, 0.8, 1.2, 1.6, 2.0, 2.4, 2.8, 3.2, 5.2]      # 最後一個隔很遠
+    for k, t in enumerate(temps):
+        f = 1.0 - 0.15 * t
+        for j, side in enumerate((1, -1)):
+            it = _shift_map(rng, 100 + 2 * k + j, side, 0.0, lo=-12e-3, hi=12e-3, n=121, T=t)[0]
+            b, I = np.asarray(it.m.slow_1d), np.abs(it.m.fast.values[0])
+            ic = f * (4e-4 * np.exp(-((b + side * 3e-3) / 6e-3) ** 2) + 1.2e-4) + rng.normal(0, 1e-6, len(b))
+            it.m.z.values[:] = side * (np.where(I > ic[:, None], 4.0 * I, 0) + rng.normal(0, 1e-6, (len(b), len(I))))
+            its.append(it)
+
+    def go(items, **p):
+        fig = Figure(figsize=(12, 13), dpi=100, layout="constrained")
+        return jde.func(fig, items, dict(defaults_for(jde, items), **p)), fig
+    r, fig = go(its, jde_map=True)
+    axm = next(ax for ax in fig.axes if ax.get_title().startswith("正負不對稱對磁場、溫度"))
+    head, rows = r.export["dI_vs_B"]
+    want = {t: [q[head.index("I+ + I- (uA)")] for q in rows if str(q[0]).startswith(n)] for t, n in ((0.4, "400 mK"), (2.0, "2 K"), (5.2, "5.2 K"))}
+    q, = axm.collections
+    x, T_, Z, _label = q.lta_grid                                            # 滑鼠讀值、調色階、不畫格線都靠這個
+    ys = q._coordinates[:, 0, 1]
+    assert getattr(axm, "_lta_extra", False) and axm.get_shared_x_axes().joined(axm, fig.axes[0]) and len(T_) == 10 and Z.shape == (121, 10)
+    for t, v in want.items():
+        k = int(np.argmin(np.abs(T_ - t)))
+        assert abs(T_[k] - t) < 1e-9 and ys[k] < t < ys[k + 1] and np.allclose(Z[:, k], [np.nan if c == "" else c for c in v], equal_nan=True), t
+        assert np.allclose(np.ma.filled(q.get_array().reshape(10, 121)[k], np.nan), Z[:, k], equal_nan=True)
+    assert q.norm.vmin == -q.norm.vmax < 0, "0 在色盤正中間"
+    assert np.isnan(Z[:, 8]).all() and ys[8] < 3.6 and ys[9] > 4.8 and np.isfinite(Z[:, :8]).mean() > 0.95, ("隔很遠的中間要留空", ys)
+    assert any(t == "複製方波的參數" for t, _f in r.actions) and any("輪流切換" in t for t in r.advice), "好幾個溫度也要有按鈕"
+    half = [i for k, i in enumerate(its) if k < 10]                          # 一個溫度的磁場格子粗一倍：各自放到最近的一格，不內插、不錯位
+    thin = [_shift_map(rng, 90 + j, s_, 0.0, lo=-12e-3, hi=12e-3, n=61, T=0.1)[0] for j, s_ in enumerate((1, -1))]
+    for j, it in enumerate(thin):
+        it.m.z.values[:] = half[j].m.z.values[::2]
+    q2 = next(ax for ax in go(thin + half, jde_map=True)[1].axes if "一個溫度一列" in ax.get_title()).collections[0]
+    a_, b_ = q2.lta_grid[2][::2, 0], q2.lta_grid[2][::2, 1]
+    assert np.nanmedian(np.abs(a_ - b_)) < 6 and np.isfinite(a_).mean() > 0.9, "同一份資料、格子粗一倍：顏色要一樣"
+    r2, f2 = go(its, jde_map=True, jde_eta=True)
+    q = next(ax for ax in f2.axes if ax.get_title().startswith("η對磁場、溫度")).collections[0]
+    assert 5 < np.nanmax(np.abs(q.lta_grid[2])) < 100
+    assert "jde_map" not in r.hide_aux and not any("一個溫度一列" in ax.get_title() for ax in go(its)[1].axes), "預設不畫"
+    r3, f3 = go(its[:8], jde_map=True)
+    assert "jde_map" in r3.hide_aux and not any("一個溫度一列" in ax.get_title() for ax in f3.axes), "四個溫度：看線就好"
+    lo, hi = D.temp_rows([1.0, 1.0, 2.0])[0], D.temp_rows([1.0, 1.0, 2.0])[1]
+    assert lo[1] == hi[0] and lo[0] < 1.0 < hi[1], "同一個溫度兩對：平分"
+    return "九個溫度九列，顏色和 CSV 一樣；隔很遠的留空；四個溫度不給"
 
 
 def check_switch_two_v2219():
@@ -9190,14 +9258,14 @@ def check_switch_two_v2219():
         true = 0.3 * (I - 0.6 * at(small, B, s)) / (6.0 * I) * 100
         assert abs(float(one.split("整個跳上去的 ")[1].split(" %")[0]) - true) < 0.15 * true, (one, true)
     # 「複製方波的參數」（v2.220.0）：貼進 notebook 第 1 格就能跑，數字和那一行建議一樣；I_MAX 是安全上限，不替他填
-    for small, main in (((2.5e-4, 1.2e-4), (2.5e-4, 2.2e-4)), ((1.6e-4, 0.8e-4), (2.5e-4, 3.6e-4))):
-        its, had = pair(small, main, 0.3, 6.0), []
+    for small, main, rs in (((2.5e-4, 1.2e-4), (2.5e-4, 2.2e-4), 0.3), ((1.6e-4, 0.8e-4), (2.5e-4, 3.6e-4), 0.3), ((4e-4, 1.5e-4), (4e-4, 1.5e-4), 6.0)):      # 最後一種：直接整個跳上去，V_TH 幾百 μV
+        its, had = pair(small, main, rs, 6.0), []
         r = jde.func(Figure(figsize=(9, 11)), its, defaults_for(jde, its))
         next(f for t, f in r.actions if t == "複製方波的參數")(type("A", (), {"copy_text": lambda _s, t, m="": had.append((t, m))})())
         cell = {t.split("=")[0].strip(): float(t.split("=")[1].split("#")[0]) for t in had[0][0].splitlines() if t[:1] != "#"}      # 每一行都是「名字 = 數字  # 說明」
         one, B, I, _lo, _hi = say(its)
         s = 1 if at(small, B, 1) < at(small, B, -1) else -1
-        hop = 0.3 * 0.4 * at(small, B, s) * 1e-6                             # 小的那一邊先跳的那一步有多少電壓
+        hop = rs * (0.4 if main != small else 1.0) * at(small, B, s) * 1e-6      # 小的那一邊先跳的那一步有多少電壓
         assert cell["T_K"] == 1.6 and abs(cell["B_mT"] - B) < 0.051 and abs(cell["I_b"] * 1e6 - I) < 0.006 * I and 0.3 * hop < cell["V_TH"] < hop, (had[0][0], one, hop)
         assert "I_MAX" not in cell and "I_MAX 自己決定" in had[0][0] and f"{at(small, B, -s):.2g}"[:1] in had[0][0].split("至少要比 ")[1][:1], had[0][0]
     one = say(pair((2.5e-4, 1.2e-4), (2.9e-4, 2.6e-4), 0.06, 6.0, noise=4e-6))[0]      # 小台階很弱
@@ -28678,6 +28746,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("描線頁、多筆 Ic(B)：同樣條件重掃的平均（v2.198.0）", check_average_v2198)
     rep.check("對齊再平均、Ic 的隨機跳動對溫度、多筆 Ic(B) 的 ±（v2.199.0）", check_align_v2199)
     rep.check("±I 輪流切換：哪一邊導通、切錯幾段、JDE 頁建議的磁場和電流（v2.199.0）", check_switch_v2199)
+    rep.check("JDE 很多溫度的色圖：磁場 × 溫度（v2.220.0）", check_jde_map_v2220)
     rep.check("±I 輪流切換：先跳一小步的樣品要設多少電流（已知答案；v2.219.0）", check_switch_two_v2219)
     rep.check("拼圖：一鍵挪開疊到的（v2.199.0）", check_apart_v2199)
     rep.check("互動 HTML：和畫面一樣（誤差棒、色帶、右軸、小圖、3D；v2.200.0）", check_htmlfig_v2200)

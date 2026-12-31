@@ -20,6 +20,8 @@ NAME = "±I 輪流切換（整流、超導二極體開關）"
 DOWN = ["自動", "V ÷ I（直流）", "lock-in 的 dV/dI", "電壓 V"]
 BLUE, PURPLE, RED = "#2b7bba", "#8e44ad", "#ef4444"
 LEFT = 0.01                                                   # 小的那一邊超過大的百分之一，才說「不是 0」（lock-in 的雜訊、零點的小偏差不算）
+MANY = 40                                                     # 超過這麼多段：上面只放前面 SHOW 段，另外一張看每一段（v2.220.0；100 輪全部放進去是一排柵欄，什麼都看不出來）
+SHOW = 20
 MOST = 6                                                      # 一次最多比幾筆
 
 
@@ -105,14 +107,71 @@ def read(it, p):
     return dict(it=it, run=it.run_id, n=n, I=I, V=V, R=use, y=y, name=name, unit=unit, x=it.info.setpoints[0], xu=ds.units.get(it.info.setpoints[0], ""), amp=told if use is dvdi else "", **judge(I, use))
 
 
+def each_segment(g):
+    """每一段和理想差多少 → dict(k = 第幾段, on = 那一段是不是有電阻的那一邊, d = %, good, drift = (有電阻的那一邊從頭到尾變了幾 %, ±))；看不出在切換 → None。
+    有電阻的那一邊：和整串的中位數差幾 %；超導的那一邊：剩下的電阻是它的幾 %。兩種的理想都是 0，所以放在同一張。"""
+    if not g["on"]:
+        return None
+    side = np.array([np.sign(np.mean(g["I"][a:b])) for a, b in g["seg"]])
+    r = np.array([np.nanmedian(g["R"][a:b]) if np.isfinite(g["R"][a:b]).any() else np.nan for a, b in g["seg"]])
+    on, good = side == g["on"], np.array(g["good"], bool)
+    d = 100.0 * np.where(on, r / g["hi"] - 1.0, r / g["hi"])
+    k, use = np.arange(1, len(r) + 1), on & good & np.isfinite(d)
+    drift = (np.nan, np.nan)
+    if use.sum() >= 10:
+        x = (k[use] - k[use].mean()) / max(k[-1] - 1, 1)
+        s = float(np.sum(x * d[use]) / np.sum(x * x))
+        left = d[use] - d[use].mean() - s * x
+        drift = (s, float(np.sqrt(np.sum(left ** 2) / max(use.sum() - 2, 1) / np.sum(x * x))))
+    return dict(k=k, on=on, d=d, good=good, drift=drift)
+
+
+def drift_words(e):
+    """有電阻的那一邊從頭到尾有沒有慢慢變：一行字。"""
+    s, err = e["drift"]
+    if not np.isfinite(s):
+        return ""
+    if abs(s) > 3 * err and abs(s) > 0.5:
+        return f"  有電阻的那一邊從頭到尾慢慢變{'大' if s > 0 else '小'} {abs(s):.1f} %：量的時候溫度或磁場在變，或樣品被電流加熱"
+    return f"  有電阻的那一邊從頭到尾沒有慢慢變（小於 {max(abs(s) + 2 * err, 0.01):.2g} %）"
+
+
+def _draw_each(ax, got, name, each):
+    """每一段和理想差多少。切錯的那幾段差太多，放在邊上用紅色三角形。"""
+    ok = np.concatenate([e["d"][e["good"] & np.isfinite(e["d"])] for e in each if e] or [np.zeros(1)])
+    lo, hi = (float(v) for v in np.percentile(ok, [1, 99])) if len(ok) else (-1.0, 1.0)
+    room = max(hi - lo, 1.0)
+    lo, hi = min(lo, 0.0) - 0.35 * room, max(hi, 0.0) + 0.55 * room
+    many, bad = sum(e is not None for e in each) > 1, False
+    for j, (g, e) in enumerate(zip(got, each)):
+        if e is None:
+            continue
+        who = f"{name[g['run']]}：" if many else ""
+        for on, word in ((True, f"有電阻的那一邊（{side_word(g['on'])}）：和中位數差"), (False, f"超導的那一邊（{side_word(-g['on'])}）：剩下的電阻")):
+            w = (e["on"] == on) & e["good"]
+            col = g["it"].color if many else PURPLE if on else BLUE
+            ax.plot(e["k"][w], e["d"][w], "o" if on else "s", ms=3.2, color=col, mfc=col if on else "none", mew=0.8, ls="none", label=who + word)
+        wrong = ~e["good"]
+        if wrong.any():
+            ax.plot(e["k"][wrong], np.full(int(wrong.sum()), hi - 0.06 * (hi - lo)), "v", ms=6, color=RED, ls="none", label="" if bad else "切錯的那幾段")
+            bad = True
+    ax.axhline(0, color="0.7", lw=0.7, zorder=0, gid="nohover")
+    ax.set_ylim(lo, hi)
+    ax.set_xlim(0, max(e["k"][-1] for e in each if e) + 1)
+    ax.set_xlabel("第幾段")
+    ax.set_ylabel("和理想差多少 (%)")
+    ax.legend(fontsize=7, loc="upper right", ncol=2)
+
+
 def side_word(on):
     return "I > 0" if on > 0 else "I < 0"
 
 
 @analysis("1D", NAME, group="超導 × 溫度", icon="⎍", order=106.7, multi=True, modes=("generic", "current_bias"), requires=_requires, params=[
     P("sw_down", "下面那張畫什麼", DOWN[0], DOWN, tip="自動 = V ÷ I（直流電壓），沒有直流電壓才用 lock-in。論文常畫 dV/dI：要同時量 lock-in。超導還是正常態也照這裡選的判斷（選電壓 V 時照 V ÷ I）"),
-    P("sw_n", "只看第幾次讀數到第幾次（空白 = 全部）", "", tip="例如 0-100：論文常只放前面一段和最後一段。成功率還是照全部算"),
+    P("sw_n", "只看第幾次讀數到第幾次（空白 = 全部）", "", tip="例如 0-100：論文常只放前面一段和最後一段。成功率還是照全部算。超過 40 段的，空白 = 只放前面 20 段，最下面多一張看全部"),
     P("sw_bad", "標出切錯的那幾段", True, tip="該超導卻跳了、該跳卻沒跳的那幾段底色變紅"),
+    P("sw_each", "切很多輪：最下面多一張看每一段", True, tip="切超過 40 段才有：最下面多一張，一段一個點。實心 = 有電阻的那一邊和中位數差幾 %，空心 = 超導的那一邊剩下多少電阻，紅色三角形 = 切錯的那幾段。放論文時不要就關掉"),
 ], help="固定溫度、磁場，用一樣大的 +I、−I 輪流灌：上面是電流，下面是電阻。一邊 0、一邊正常態 = 超導二極體在整流。文字寫哪一邊導通、每一段切得對不對、電阻、功率。")
 def switch_pm(fig, items, p):
     items = [it for it in items if _requires(it.info)][:MOST]
@@ -130,7 +189,14 @@ def switch_pm(fig, items, p):
     is_, iu = _scale(top, "A")
     one = all(len(g["I"]) == len(got[0]["I"]) and np.allclose(g["I"], got[0]["I"], rtol=0.02, atol=0.02 * top) for g in got)      # 電流都一樣：只畫一次
     rows = [("I", got[0])] + [("R", g) for g in got] if one else [(k, g) for g in got for k in ("I", "R")]
-    gs = fig.add_gridspec(len(rows), 1, height_ratios=[0.8 if k == "I" else 1.0 for k, _g in rows], hspace=0.0 if len(got) == 1 else 0.08)
+    lots = max(len(g["seg"]) for g in got) > MANY
+    each = [each_segment(g) if lots else None for g in got]
+    tall = [0.8 if k == "I" else 1.0 for k, _g in rows]
+    if any(each) and p.get("sw_each", True):                                 # 切很多輪：上面放前面幾輪，下面一張看全部
+        outer = fig.add_gridspec(2, 1, height_ratios=[sum(tall), 1.0])
+        gs = outer[0].subgridspec(len(rows), 1, height_ratios=tall, hspace=0.0 if len(got) == 1 else 0.08)
+    else:
+        gs = fig.add_gridspec(len(rows), 1, height_ratios=tall, hspace=0.0 if len(got) == 1 else 0.08)
     first, ys = None, [np.nanmax(np.abs(g["y"])) for g in got if np.isfinite(g["y"]).any()]
     rs, ru = _scale(max(ys) if ys else 1.0, got[0]["unit"])
     for i, (kind, g) in enumerate(rows):
@@ -152,9 +218,14 @@ def switch_pm(fig, items, p):
                         ax.axvspan(g["n"][a] - half, g["n"][b - 1] + half, color=RED, alpha=0.18, lw=0, gid="nohover")
         if i < len(rows) - 1:
             ax.tick_params(labelbottom=False)
+    if any(each) and p.get("sw_each", True):                                 # 最後才加：「看哪張」照由上到下排
+        _draw_each(fig.add_subplot(outer[1]), got, name, each)
     ax.set_xlabel("第幾次讀數" if not got[0]["xu"] else f"{got[0]['x']} ({got[0]['xu']})")
     if lo is not None and hi is not None and hi > lo:
         first.set_xlim(lo - 0.5, hi + 0.5)
+    elif any(each):
+        first.set_xlim(min(g["n"][0] for g in got) - 0.5, max(g["n"][g["seg"][min(SHOW, len(g["seg"])) - 1][1] - 1] for g in got if g["seg"]) + 0.45)
+        ax.set_xlabel(ax.get_xlabel() + "，只放前面")
     else:
         first.set_xlim(min(g["n"][0] for g in got) - 0.5, max(g["n"][-1] for g in got) + 0.5)
     lines, cards, table = [], [], []
@@ -175,6 +246,9 @@ def switch_pm(fig, items, p):
             lines.append("  該超導卻跳：電流離超導那一邊的 Ic 太近（調小一點），或回 0 停得不夠久、還沒變回超導")
         elif g["stuck"]:
             lines.append("  該跳卻沒跳：電流離要跳的那一邊的 Ic 太近（調大一點），或加電流之後等得不夠久")
+        e = each[got.index(g)] if any(each) else None
+        if e and drift_words(e):
+            lines.append(drift_words(e))
         if left > LEFT:
             lines.append(f"  小的那一邊還有大的 {100 * left:.2g} %：可能已經過了先跳的那一小步，電流調小再量一次；電壓的零點偏掉也會這樣（看電流 0 的時候電壓是不是 0）")
         if g["amp"]:
@@ -194,6 +268,10 @@ def switch_pm(fig, items, p):
     export = {f"switch_run{g['run']}": (["count", "I (A)", "V (V)", f"{g['name'] if g['unit'] != 'V' else 'V/I'} (Ohm)", "normal"],
                                         [[float(a), float(b), "" if g["V"] is None else float(c), float(d), int(e)] for a, b, c, d, e in zip(g["n"], g["I"], g["V"] if g["V"] is not None else g["I"], g["R"], g["normal"])]) for g in got}
     export["switch_summary"] = (["run", "|I| (A)", "normal side (+1 / -1)", "R low (Ohm)", "R high (Ohm)", "segments", "switched too early", "did not switch"], table)
+    if any(each):
+        export["switch_segments"] = (["run", "segment", "normal side", "difference from ideal (%)", "correct"],
+                                     [[g["run"], int(k_), int(o_), float(d_), int(ok_)] for g, e in zip(got, each) if e for k_, o_, d_, ok_ in zip(e["k"], e["on"], e["d"], e["good"])])
+        lines.append(f"超過 {MANY} 段：上面只放前面 {SHOW} 段（要看別的地方：左邊「只看第幾次讀數到第幾次」）" + ("，最下面那張是全部" if p.get("sw_each", True) else ""))
     return Result(text="\n".join(lines), cards=cards, export=export)
 
 
