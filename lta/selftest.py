@@ -11085,7 +11085,7 @@ def _ways(kind, pair):
     """編的一對 I⁺、I⁻ 換一種掃法量 → [(頻道, 三欄 磁場 / 電流 / 值，照量的先後), …]（v2.208.0）。
     來回：每個磁場 0 → 最大 → 0，往回掃的 Ic 是 0.8 倍；四段：0 → +I → 0 → −I → 0，一張就有兩邊；蛇形：一條往外、下一條往回；lock-in：直接量斜率（還沒除激發，單位是 V）；掃交流：用 lock-in 量、掃的就是交流電流自己，形狀和 V–I 一樣；
     磁場來回：同一張裡 −5 → 5 → −5 mT，往下掃的中心在 +0.3；量兩次：每個磁場連續量兩條；從 152：電流從 152 μA 開始掃。
-    定電流：電流設好、掃磁場，再換下一個電流（v2.213.0）；定電流蛇形：一條往上、下一條往下掃磁場，而且磁場是讀回來的（每一條差一點點）。"""
+    只量附近：每個磁場只細量 Ic 附近（v2.219.0）；定電流：電流設好、掃磁場，再換下一個電流（v2.213.0）；定電流蛇形：一條往上、下一條往下掃磁場，而且磁場是讀回來的（每一條差一點點）。"""
     legs = []
     for it, side in zip(pair, (1, -1)):
         B, I, V = (np.array(a.values, float) for a in (it._m.slow, it._m.fast, it._m.z))
@@ -11095,7 +11095,7 @@ def _ways(kind, pair):
             back[k] = np.where(i / (1.0 if kind == "蛇形" else 0.8) <= i[-1], np.interp(i / (1.0 if kind == "蛇形" else 0.8), i, v), end)
         legs.append((B, I, V, back))
     out = []
-    for B, I, V, back in legs:
+    for (B, I, V, back), one in zip(legs, pair):
         if kind in ("來回", "四段"):
             out.append((np.hstack([B, B]), np.hstack([I, I[:, ::-1]]), np.hstack([V, back[:, ::-1]])))
         elif kind.startswith("蛇形"):
@@ -11113,6 +11113,10 @@ def _ways(kind, pair):
             out.append((B, I, V))
         elif kind == "量兩次":
             out.append(tuple(np.repeat(a, 2, axis=0) for a in (B, I, V + np.random.default_rng(6).normal(0, 1e-6, V.shape))))
+        elif kind == "只量附近":                                                # Ic 前後 ±24 μA 照原本的格子，其他地方每 20 格一點，過了 Ic 60 μA 就停（v2.219.0）
+            ic, now = np.interp(B[:, 0], np.linspace(-5e-3, 5e-3, 61), one.truth) * 1e-6, np.abs(I)
+            on = (np.abs(now - ic[:, None]) <= 2.4e-5) | (np.arange(I.shape[1]) % 20 == 0) & (now <= ic[:, None] + 6e-5)
+            out.append((B[on], I[on], V[on]))
         elif kind == "從 152":
             out.append((B[:, 38:], I[:, 38:], V[:, 38:]))
         elif kind == "lock-in":
@@ -11674,10 +11678,10 @@ def check_scan_ways_v2208():
     不是從 0 開始掃、Ic 比起點還小的磁場：以前寫 +164，現在不給點、標 ⚠。"""
     from matplotlib.figure import Figure
     from .analysis2d import _common as C, ic_trace as T
-    from .core import legs as LG, tmpfiles as TMP
+    from .core import evenout as EV, legs as LG, tmpfiles as TMP
     from .core.db import QDB
     d, ids = TMP.mkdtemp("lta_ways_"), {}
-    kinds = ("一般", "來回", "四段", "蛇形", "蛇形有遲滯", "lock-in", "掃交流", "磁場來回", "量兩次", "從 152", "定電流", "定電流蛇形")
+    kinds = ("一般", "來回", "四段", "蛇形", "蛇形有遲滯", "lock-in", "掃交流", "磁場來回", "量兩次", "從 152", "定電流", "定電流蛇形", "只量附近")
     try:
         def more(add, _rng):
             for kind in kinds:
@@ -11691,7 +11695,7 @@ def check_scan_ways_v2208():
         db = QDB(os.path.join(d, "ways.db"))
         truth = {s: it.truth * 1e-6 for s, it in zip((1, -1), _pair_maps())}
         said = {"來回": "每個磁場來回掃", "四段": "每個磁場來回掃", "蛇形有遲滯": "一條往外、下一條往回掃", "磁場來回": "磁場在同一張裡來回掃，", "從 152": "Ic 比起點還小", "定電流": "固定電流、掃磁場量的"}
-        said["定電流蛇形"] = said["定電流"]
+        said["定電流蛇形"], said["只量附近"] = said["定電流"], "換到同一組電流來看"
         for kind in kinds:
             its = _items(db, ids[kind])
             m = its[0].map2d()
@@ -11714,7 +11718,7 @@ def check_scan_ways_v2208():
                 assert [k for k, v in said.items() if v in r.text] == [k for k in said if said[k] == said.get(kind)], (kind, name, r.text[:600])
                 assert set(r.doubt) == ({k for k, _v in r.cards if k in ("I⁺ + I⁻ 最大", "η 最大", "差最多", "η")} if kind == "從 152" else set()), (kind, name, r.doubt)
                 assert name != "描出隨磁場變的 Ic" or ("算不出 R_N（lock-in 還沒除以交流激發" in r.text) == (kind == "lock-in") and ("就有一點點電阻" in r.text) == (kind == "lock-in"), (kind, r.text[:900])
-            use = [LG.outward(it) for it in its]
+            use = [LG.outward(EV.grained(it)) for it in its]
             for it in use:
                 for q in T.item_parts(it.map2d(), {}, 1e-6, it.run_id):
                     real = np.interp(q["B"], np.linspace(-5e-3, 5e-3, 61), truth[q["side"]])
@@ -11725,7 +11729,7 @@ def check_scan_ways_v2208():
             ax = fig.add_subplot()
             im = C.add_map(fig, ax, m.slow.values, m.fast.values, m.z.values, "viridis", (None, None), "V")
             Z = np.ma.filled(np.ma.masked_invalid(np.asarray(im.get_array(), float)), np.nan)
-            assert np.isfinite(Z).mean() > 0.95 and [any(w in str(a.get_ylabel()) for a in fig.axes) for w in ("（去程）", "（往上掃的）", "（第一次）")] == [kind in ("來回", "四段"), kind == "磁場來回", kind == "量兩次"], (kind, np.isfinite(Z).mean(), [a.get_ylabel() for a in fig.axes])
+            assert np.isfinite(Z).mean() > (0.7 if kind == "只量附近" else 0.95) and [any(w in str(a.get_ylabel()) for a in fig.axes) for w in ("（去程）", "（往上掃的）", "（第一次）")] == [kind in ("來回", "四段"), kind == "磁場來回", kind == "量兩次"], (kind, np.isfinite(Z).mean(), [a.get_ylabel() for a in fig.axes])
         assert [C.is_slope(_items(db, ids[k])[0].map2d()) for k in ("一般", "lock-in", "掃交流")] == [False, True, False], "lock-in 的通道是 dV/dI 還是 V–I 的形狀，看資料"
         its = _items(db, ids["一般"])
         assert LG.outward(its[0]) is its[0] and not LG.words(its), "一般的掃法一個字都不能多"

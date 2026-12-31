@@ -20,6 +20,7 @@ from datetime import datetime
 import numpy as np
 
 from . import chanmap, limits, relabel
+from .evenout import even
 from .measurement import (base_unit, by_bias, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
                           reshape_grid, symbol, turn_axes, unfold)
 
@@ -293,7 +294,8 @@ class Dataset:
         if hit is None:
             data = self.tables.get(z, self.data)
             slow, fast = order_setpoints(data, self.setpoints)
-            S, F, Z = reshape_grid(data[slow], data[fast], data[z])
+            got = even(data[slow], data[fast], data[z])          # 每個磁場的電流點不一樣多 → 換到同一組電流（v2.219.0）；一般的圖 = None
+            S, F, Z = got[:3] if got else reshape_grid(data[slow], data[fast], data[z])
             F, Z, turned = unfold(F, Z)                          # 蛇形掃的：每一條翻成一樣的順序（v2.208.0）
             S, F = clean_zero(S), clean_zero(F)
             u = self.units
@@ -302,7 +304,7 @@ class Dataset:
                 S, F, Z = turn_axes(S, F, Z)
                 slow, fast, turned = fast, slow, None
             hit = cache[z] = Map2D(Axis(slow, u.get(slow, ""), S), Axis(fast, u.get(fast, ""), F),
-                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast), turned, fixed)
+                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast), turned, fixed, got[3] if got else None)
         from dataclasses import replace
         return replace(hit, slow=replace(hit.slow, values=hit.slow.values.copy()),
                        fast=replace(hit.fast, values=hit.fast.values.copy()),

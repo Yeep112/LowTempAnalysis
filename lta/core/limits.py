@@ -656,12 +656,12 @@ def gate(func, trim=False, twins=False):
     """每一個功能都包這一層：平掉的那幾筆換成拿掉那一段的（trim），結果寫出來。twins：磁場在同一張裡來回掃的，往上、往下當兩張（v2.213.0）。"""
     @functools.wraps(func)
     def run(fig, items, p):
-        from . import legs
+        from . import evenout, legs
         from .order_t import with_fix
         got = [trimmed(it) for it in items]
-        use = [w for it in got for w in (legs.both(it) if twins else [legs.outward(it)])] if trim else items      # 每一條來回掃的只用往外掃的那一半（v2.208.0）
+        use = [w for it in got for w in (legs.both(evenout.grained(it)) if twins else [legs.outward(evenout.grained(it))])] if trim else items      # 每一條來回掃的只用往外掃的那一半（v2.208.0）
         res = with_fix(func(fig, use, p))
-        return tell(res, flat_words(got, trim) + over_words(items) + (legs.words(use) if trim else legs.fixed_words(legs.was_fixed(items), brief=True)))
+        return tell(res, flat_words(got, trim) + over_words(items) + evenout.words(items) + (legs.words(use) if trim else legs.fixed_words(legs.was_fixed(items), brief=True)))
     return run
 
 
@@ -669,6 +669,6 @@ def gate_fn(fn):
     """背景計算、每一筆的預設值：和畫圖用同一份（平掉的拿掉）。"""
     @functools.wraps(fn)
     def run(items, *a, **k):
-        from . import legs
-        return fn([legs.outward(trimmed(it)) for it in items], *a, **k)
+        from . import evenout, legs
+        return fn([legs.outward(evenout.grained(trimmed(it))) for it in items], *a, **k)
     return run
