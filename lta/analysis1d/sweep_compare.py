@@ -155,10 +155,10 @@ def sweep_compare(fig, items, p):
         for a, b in h["regions"]:
             axd.axvspan(a / sx, b / sx, color=it.color, alpha=0.12, lw=0, gid="nohover")
             ax.axvspan(a / sx, b / sx, color=it.color, alpha=0.06, lw=0, gid="nohover")
-        reg = "、".join(f"{a / sx:.4g} ~ {b / sx:.4g}（寬 {(b - a) / sx:.3g}）" for a, b in h["regions"][:6]) or "沒有"
         unit = xl.rsplit("(", 1)[-1].rstrip(")") if "(" in xl else ""
+        reg = "、".join(f"{a / sx:.4g} ~ {b / sx:.4g} {unit}（寬 {(b - a) / sx:.3g} {unit}）" for a, b in h["regions"][:6]) or "沒有"
         dmax = f"{h['max_d'] / sy:.4g} {yu}".strip()
-        lines.append(f"run {it.run_id}  {it.label}：遲滯的範圍 {reg} {unit}；最大差 {dmax} 在 {h['x_at_max'] / sx:.4g} {unit}")
+        lines.append(f"run {it.run_id}  {it.label}：遲滯的範圍 {reg}；最大差 {dmax} 在 {h['x_at_max'] / sx:.4g} {unit}")
         rows += [[it.run_id, a, b, b - a] for a, b in h["regions"]]
         if not cards:
             tot = sum(b - a for a, b in h["regions"])

@@ -31,6 +31,7 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis
+from ..core.measurement import at, unit_in
 from ._common import curves_of, axis_scale
 
 
@@ -52,7 +53,7 @@ def example_max(fig, items, p):
         k = int(np.nanargmax(y))
         ax.plot(x / sx, y / sy, color=it.color, label=it.label)
         ax.plot(x[k] / sx, y[k] / sy, "o", color=it.color, ms=8, mfc="none")
-        lines.append(f"{it.label}: 最大值 {y[k] / sy:.4g} @ {x[k] / sx:.4g}")
+        lines.append(f"{it.label}: 最大值 {y[k] / sy:.4g} {unit_in(yl)} @ {at(xl, x[k] / sx)}")      # 每個數字都要有單位
         rows.append([it.run_id, x[k], y[k]])
     ax.set_xlabel(xl)
     ax.set_ylabel(yl)

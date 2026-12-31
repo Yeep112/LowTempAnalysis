@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core.common import word_ink
 from ..core.measurement import is_field
 from ..core import oneway as OW
 from ..core.registry import Result, sharp
@@ -225,7 +226,7 @@ def compare(fig, items, p):
         for s in sorted(d["sides"], reverse=True):
             if s > 0 or p.get("negative", True):
                 ax.plot(d["x"], s * d[s] / v.f_scale, ".", ms=3, color="cyan" if s > 0 else "lime", gid="nohover")
-        ax.set_title(str(d["it"].label), fontsize=9, color=d["it"].color)
+        ax.set_title(str(d["it"].label), fontsize=9, color=word_ink(d["it"].color, ax))
         ax.set_ylabel(v.f_label)
         if k == maps - 1:
             ax.set_xlabel(v.s_label)

@@ -323,7 +323,7 @@ def ic_vs_gate(fig, items, p):
     ax2.legend(fontsize=8)
     ax2.set_ylim(bottom=0)
     if not icrn and p["negative"] and p.get("diode", True):
-        extra = extra + diode_axis(ax2, S, Icp, -Icn, v.f_scale, unit, current_step(v.m.fast.values))
+        extra = extra + diode_axis(ax2, S, Icp, -Icn, v.f_scale, unit, current_step(v.m.fast.values), v.s_label)
 
     g, gu = _gate_text(v)
     lines = [f"run {it.run_id}  {it.info.mode_short}：{len(S)} 個閘極電壓，{g} = {S.min():.4g} ~ {S.max():.4g} {gu}",

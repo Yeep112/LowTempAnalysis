@@ -6,7 +6,7 @@ import numpy as np
 
 from ..core import gapless as GL
 from ..core import stylekey as SK
-from ..core.common import clean_sort, derivative
+from ..core.common import clean_sort, derivative, word_ink
 from ..core.measurement import si_scale, derivative_unit, deriv_symbol, deriv_times, PREFIX_CHOICES
 
 LAYOUTS = ["疊圖", "分開（子圖）"]
@@ -538,11 +538,12 @@ def robust_ylim(ax, lines=None, lo_q=0.5, hi_q=99.5, pad=0.08):
 
 
 def style_twin(axl, axr, cl, cr):
-    """左右兩個 Y 軸的字和刻度用各自那條線的顏色（一眼看出哪條線看哪一邊）。"""
+    """左右兩個 Y 軸的字和刻度用各自那條線的顏色（一眼看出哪條線看哪一邊）；淺的顏色，字調深到看得清楚。"""
     for ax, c, side in ((axl, cl, "left"), (axr, cr, "right")):
         try:
-            ax.yaxis.label.set_color(c)
-            ax.tick_params(axis="y", colors=c)
+            ink = word_ink(c, ax)
+            ax.yaxis.label.set_color(ink)
+            ax.tick_params(axis="y", color=c, labelcolor=ink)
             ax.spines[side].set_color(c)
         except Exception:
             _swallowed()
@@ -598,7 +599,7 @@ def place_twin(axl, axr, p, top=None, bottom=None, gap=0.03):
     ln, = axr.plot([0, 1], [yy, yy], transform=axr.transAxes, ls=(0, (4, 4)), lw=0.8, color="0.6", alpha=0.8,
                    gid="nohover", zorder=40)
     ln.lta_split = True
-    t = axr.text(0.995, yy, "⇕ 拖曳", transform=axr.transAxes, ha="right", va="bottom", fontsize=7, color="0.5",
+    t = axr.text(0.995, yy, "⇕ 拖曳", transform=axr.transAxes, ha="right", va="bottom", fontsize=7, color=word_ink("0.5", axr),
                  gid="nohover", zorder=40)
     t.lta_split_label = True
     return mode
@@ -651,7 +652,7 @@ def empty_page(fig, text, more=""):
     ax.set_axis_off()
     ax.text(0.5, 0.54, text, transform=ax.transAxes, ha="center", va="bottom", fontsize=12, color="0.35", gid="nohover")
     if more:
-        ax.text(0.5, 0.48, more, transform=ax.transAxes, ha="center", va="top", fontsize=9, color="0.5", linespacing=1.6, gid="nohover")
+        ax.text(0.5, 0.48, more, transform=ax.transAxes, ha="center", va="top", fontsize=9, color=word_ink("0.5", ax), linespacing=1.6, gid="nohover")
     return ax
 
 

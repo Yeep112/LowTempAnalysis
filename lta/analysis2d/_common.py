@@ -13,7 +13,8 @@ import numpy as np
 from matplotlib import colormaps
 
 from ..core import gapless as GL
-from ..core.measurement import is_field, plain, si_scale, tex_safe
+from ..core.common import word_ink
+from ..core.measurement import at as at_label, is_field, plain, si_scale, tex_safe
 
 CMAPS = ["magma", "inferno", "viridis", "plasma", "cividis", "hot", "RdBu_r", "coolwarm", "gray"]
 RANGES = ["自動", "全範圍", "手動", "1–99 %（v2.203 以前的自動）"]
@@ -2394,7 +2395,7 @@ def current_step(I):
     return float(np.median(d)) if d.size else 0.0
 
 
-def diode_axis(ax, S, Icp, Icn_abs, scale, unit, step=0.0):
+def diode_axis(ax, S, Icp, Icn_abs, scale, unit, step=0.0, s_label=""):
     """在 Ic 圖加右軸：ΔIc = Ic+ − |Ic−|（顯示單位）。回傳文字結果的幾行。
     step（電流一格，SI）：ΔIc 連續幾點都不超過一格 = 只是讀到哪一格的差別，不畫右軸（v2.134.0；以前放大到整張圖，看起來像很大的訊號）。"""
     d = (np.asarray(Icp, float) - np.asarray(Icn_abs, float))
@@ -2411,8 +2412,9 @@ def diode_axis(ax, S, Icp, Icn_abs, scale, unit, step=0.0):
     ax_r = ax.twinx()
     ax_r.plot(*GL.join(S[o], d[o] / scale), "-", color="C3", lw=1.3, alpha=0.85, label="ΔIc = Ic+ − |Ic−|（右軸）")
     ax_r.axhline(0, color="C3", lw=0.7, ls=":", alpha=0.6, gid="nohover")
-    ax_r.set_ylabel(f"ΔIc ({unit})" if unit else "ΔIc", color="C3")
-    ax_r.tick_params(axis="y", colors="C3")
+    ink = word_ink("C3", ax_r)
+    ax_r.set_ylabel(f"ΔIc ({unit})" if unit else "ΔIc", color=ink)
+    ax_r.tick_params(axis="y", color="C3", labelcolor=ink)
     m = float(np.nanmax(np.abs(d)))
     lim = 1.15 * m if m > 0 else (0.05 * top if top > 0 else scale)
     ax_r.set_ylim(-lim / scale, lim / scale)
@@ -2424,7 +2426,7 @@ def diode_axis(ax, S, Icp, Icn_abs, scale, unit, step=0.0):
     k = int(np.nanargmax(np.abs(d)))
     tot = Icp[k] + Icn_abs[k]
     eta = d[k] / tot if tot else np.nan
-    return [f"二極體效應：|ΔIc| 最大 {d[k] / scale:+.4g} {unit} @ {S[k]:+.4g}，"
+    return [f"二極體效應：|ΔIc| 最大 {d[k] / scale:+.4g} {unit} @ {at_label(s_label, S[k]) if s_label else f'{S[k]:+.4g}'}，"
             f"η = (Ic+ − |Ic−|)/(Ic+ + |Ic−|) = {eta * 100:+.1f}%"]
 
 

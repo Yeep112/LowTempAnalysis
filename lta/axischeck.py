@@ -277,6 +277,37 @@ def untold(fig):
     return out
 
 
+_UNIT = r"(?:[μumknpfMGT]?(?:A|V|Ω|T|K|W|Hz|S|m|s|F|eV)(?![A-Za-z])|°|%|條|點|倍|秒|分|度|個|×|、|）|\)|（[^）]*\()"      # 「、」：好幾個數字共用最後面那個單位；「（dV/dI (Ω)）」：單位寫在後面的括號裡
+LEAK = re.compile(r"(?<![A-Za-z_])(?:nan|inf|None)(?![A-Za-z_])")                       # 沒有的數字要寫「—」或說沒有
+BARE = re.compile(r"(?:~|@(?: [^\s=@]{1,8} =)?)\s*(?=([+\-−]?\d[\d.]*(?:e[+\-]?\d+)?))\1(?!\s*" + _UNIT + ")")
+
+
+def raw_text(text):
+    """文字結果裡不該出現的寫法（v2.218.0）→ 那幾行：LaTeX 原始碼（V$_\\mathrm{TG7}$）、nan、「A ~ B」「@ 位置」後面沒有單位。"""
+    return [ln.strip() for ln in str(text).split("\n") if "$" in ln or "\\mathrm" in ln or LEAK.search(ln) or BARE.search(ln)]
+
+
+def pale_words(fig, need=3.0):
+    """白底的圖上看不清楚的字（軸的名字、刻度、標題、圖例、寫在圖裡的）→ [(對比, 字)…]（v2.218.0：軸的字跟著曲線的顏色，黃色只有 1.3：1）。
+    色圖上的字（底下是顏色，不是白的）、有自己底色的框不算。"""
+    from matplotlib.colors import to_hex
+    from matplotlib.text import Text
+    from .gui.colors import contrast, luminance
+    page, out = to_hex(fig.get_facecolor()), []
+    for ax in fig.axes:
+        if not ax.get_visible() or luminance(page) < 0.5:
+            continue
+        on_map = bool(ax.images) or any(getattr(c, "get_array", lambda: None)() is not None for c in ax.collections)
+        inside = {id(t) for t in ax.texts}
+        for t in ax.findobj(Text):
+            if not t.get_visible() or not t.get_text().strip() or t.get_bbox_patch() is not None or (on_map and id(t) in inside):
+                continue
+            k = contrast(to_hex(t.get_color()), page)
+            if k < need:
+                out.append((round(k, 1), t.get_text()[:24]))
+    return out
+
+
 def clipped(fig, share=0.02):
     """圖上有沒有曲線被縱軸的範圍切掉（使用者 2026-12-27：「好像有東西被蓋住 看不到完整分析數據」）→ [哪一張、哪一條、切掉幾成]。
     只看落在橫軸範圍裡的點；使用者自己縮放、手動填範圍的不會走到這裡。"""

@@ -220,6 +220,19 @@ def plain(text: str) -> str:
     return t.replace("$", "").replace("{", "").replace("}", "")
 
 
+def unit_in(label):
+    """軸的名字「B⊥ (mT)」→ 單位「mT」；沒有寫單位 → 空字串。"""
+    s = plain(str(label or "")).strip()
+    return s.rpartition("(")[2].rstrip(")").strip() if s.endswith(")") else ""
+
+
+def at(label, value, fmt="+.4g"):
+    """軸的名字和一個值 → 「B⊥ = +1.5 mT」（v2.218.0：以前寫「B⊥ (mT) = +1.5」「B⊥ = -4」，單位要自己找）。"""
+    s, u = plain(str(label or "")).strip(), unit_in(label)
+    name = s.rpartition("(")[0].strip() if u else s
+    return f"{name} = {value:{fmt}} {u}".strip()
+
+
 def math_sym(sym: str) -> str:
     """圖上的符號 → mathtext 本體（不含 $）：V$_\\mathrm{bottom}$ → V_{\\mathrm{bottom}}、Vg → V_{g}、B⊥ → B_{\\perp}。
     看不懂的名稱（例如參數原名）回傳 None。"""

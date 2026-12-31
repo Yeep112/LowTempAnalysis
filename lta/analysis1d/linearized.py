@@ -193,11 +193,10 @@ def linearized(fig, items, p):
                 mk.lta_drag = (key, rid)
         rows.append([rid, it.T, neg, pos, off, item_value(p, "patch", it, ""), fit["neg_intercept"],
                      fit["neg_slope"], fit["pos_intercept"], fit["pos_slope"]])
-        mark = "＊" if any(rid in (p.get(kk) or {}) for kk in ("neg_edge", "pos_edge", "patch")) else "  "
-        lines.append(f"{mark}run {rid:>4} {it.label:<14} edges {neg:+.1f}/{pos:+.1f} μA"
-                     + (f"  修補 {n_patch} 點" if n_patch else "")
-                     + f" | neg V = {fit['neg_intercept']:+.5f} + {fit['neg_slope']:+.7f} I"
-                     f" | pos V = {fit['pos_intercept']:+.5f} + {fit['pos_slope']:+.7f} I")
+        mark = "＊" if any(rid in (p.get(kk) or {}) for kk in ("neg_edge", "pos_edge", "patch")) else ""
+        # v2.218.0：以前是「neg V = +1.56 + +0.0020000 I」：英文、沒有單位；斜率是 mV/μA，換成 Ω 才看得懂
+        lines.append("\t".join([f"{mark}{rid}", it.label, f"{neg:+.4g} / {pos:+.4g}", f"{1e3 * fit['neg_slope']:.5g}", f"{fit['neg_intercept']:+.4g}",
+                                f"{1e3 * fit['pos_slope']:.5g}", f"{fit['pos_intercept']:+.4g}", f"{n_patch} 點" if n_patch else "—"]))
     if wrong is not None and not rows:
         raise wrong
     ax.set_xlabel("I (μA)")
@@ -205,6 +204,7 @@ def linearized(fig, items, p):
     ax.set_ylabel(("log₁₀(dV/dI [Ω])" + (" + shift" if moved else "")) if p["ylog"] else "dV/dI + shift (Ω)" if moved else "dV/dI (Ω)")
     if len(items) > 1:
         ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
+    lines = ["兩側換成直線（從 edge 往外）：斜率就是那一段的電阻", "run\t圖例\tedge (μA)\tI < 0 的斜率 (Ω)\t截距 (mV)\tI > 0 的斜率 (Ω)\t截距 (mV)\t修補"] + lines
     lines.append("（＊ = 有個別設定的 run）")
     if auto_note(items, p):
         lines.append(auto_note(items, p))

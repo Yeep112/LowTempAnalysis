@@ -668,7 +668,10 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         def untrace(o, deep=4):                                   # 「這一格改了就重畫」：Tcl 那邊一直記著舊的介面，Python 收不掉
             if isinstance(o, tk.Variable):
                 for modes, name in o.trace_info():
-                    o.trace_remove(modes, name)
+                    if name in (getattr(o, "_tclCommands", None) or ()):
+                        o.trace_remove(modes, name)
+                    else:                                         # 元件自己掛的（下拉選單的 textdress.Chosen；v2.218.0）：Python 的 trace_remove 不認得
+                        self.root.tk.call("trace", "remove", "variable", str(o), modes, name)
             elif deep and isinstance(o, (dict, list, tuple)):
                 for v in list(o.values() if isinstance(o, dict) else o):
                     untrace(v, deep - 1)
@@ -1035,7 +1038,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                         wdg.configure(width=3 if icon_only else "")
                 except tk.TclError:
                     pass
-        for wdg, full, short in ((getattr(self, "find_entry", None), 22, 9), (getattr(self, "db_combo", None), 20, 14)):
+        for wdg, full, short in ((getattr(self, "find_entry", None), self._find_chars(), 9), (getattr(self, "db_combo", None), 20, 14)):
             if wdg is not None:                                  # 搜尋框、資料庫選單也縮窄（滑鼠停著看得到全名）
                 try:
                     wdg.configure(width=short if self._hdr_compact else full)
@@ -1144,14 +1147,20 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         g["ui_mode"] = "簡單" if fresh else "完整"
         return g["ui_mode"]
 
-    FIND_HINT = "🔍 找功能、設定…（Ctrl+K）"
+    FIND_HINT = "🔍 找功能、設定（Ctrl+K）"
+
+    def _find_chars(self):
+        """搜尋框要幾個字寬，裡面的提示才寫得完（v2.218.0：以前固定 22，最後的「）」被切掉；每種字型寬度不同，用量的）。"""
+        from .widgets import text_width
+        f = T.font(10)
+        return max(18, -(-(text_width(f, self.FIND_HINT) + T.px(3)) // max(text_width(f, "0"), 1)))
 
     def _build_find_box(self, parent):
         """標題列的「🔍 找功能」搜尋框（使用者 2026-12-18：功能放在哪，使用者也要能用關鍵字找到）。
         點進去或打字 → 打開 Ctrl+K「我想要…」，打的字帶過去；結果每一項都寫「在：哪一區 › 哪個按鈕」，Shift+Enter 閃一下在哪裡。"""
         var = tk.StringVar(value=self.FIND_HINT)
         # readonly：只是看起來像搜尋框，點了 / 打字都是打開 Ctrl+K（字不會打在這裡；也就沒有游標位置的問題）
-        e = ttk.Entry(parent, textvariable=var, width=22, style="Find.TEntry", font=T.font(10), state="readonly",
+        e = ttk.Entry(parent, textvariable=var, width=self._find_chars(), style="Find.TEntry", font=T.font(10), state="readonly",
                       cursor="xterm")
         e.pack(side="left", padx=(10, 0), ipady=1)
         self.find_entry, self._find_var = e, var
@@ -2322,6 +2331,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _update_text_summary(self):
         """收起時在標題列顯示有幾個 ⚠、和結果的第一行（點一下展開）。"""
         from ..core import brief as BR
+        from . import textdress as TXD
         if self._text_open:
             one_line(self._text_summary, "▾ 點這一列收起（拖曳上方分隔線可以放大）").configure(fg=T.NOTE, cursor="hand2")
             return
@@ -2332,14 +2342,14 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         odd = [ln for ln in lines[1:] if BR.is_warning(ln)] if not getattr(self, "_text_err", False) else []
         real = [ln for ln in lines[1:] if ln not in odd]             # v2.207.0：第一行是 ⚠ 的時候，以前收起來只看得到半句提醒，看不到結果
         first = real[0] if real else lines[1] if len(lines) > 1 else (lines[0] if lines else "")
+        if TXD.only_names(first):                                    # 第一行是表頭：寫結果卡的前兩個數字，沒有就寫表的第一列（v2.218.0）
+            got = [f"{c[0]} {c[1]}" for c in (getattr(getattr(self, "result", None), "cards", None) or [])[:2]]
+            first = "、".join(got) or (real[1] if len(real) > 1 else first)
         org = [ln for ln in lines if ln.startswith("↔ 原點")]       # v2.130.0：軸平移過 → 收起來也看得到原本 / 平移後的原點
         if org and org[0] != first:
             first = org[0] + (f"（還有 {len(org) - 1} 筆，展開看）" if len(org) > 1 else "") + "｜" + first
         if odd:
             head = f"⚠ {len(odd)} 個問題" if len(odd) > 1 else BR.short_of(odd[0]) or odd[0]
-            if "\t" in first or first.count("  ") > 2:                 # 第一行是表的標題：寫結果卡的前兩個數字
-                got = [f"{c[0]} {c[1]}" for c in (getattr(getattr(self, "result", None), "cards", None) or [])[:2]]
-                first = "、".join(got) or first
             first = head + (f"｜{first}" if real else "")
         if len(first) > 110:
             first = first[:108] + "…"
@@ -8185,6 +8195,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             p = self._params(per_item=False)
         except Exception:
             return
+        from .textdress import refit
         mark = getattr(self, "_inactive_marks", {})
         unused = {q.key for q in a.global_params if q.active is not None and not q.is_active(p)}
         if unused != getattr(self, "_unused_keys", None) or getattr(self.param_frame, "_lta_unused", None) is None:
@@ -8201,6 +8212,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     w.state(["!disabled"] if on else ["disabled"])
                     if getattr(w, "_lta_blank", None) is not None:
                         w._lta_blank.refresh()
+                    refit(w)
                 tgt = lab if lab is not None else w
                 if tgt is not None:
                     text = tgt.cget("text")
@@ -15013,6 +15025,8 @@ def prepare(root):
     install_unique_callbacks()              # 關掉的元件留下的計時器不會叫到別的函式
     install_heads(root)                     # 表格的標題跟著那一欄靠左、靠右
     install_wide_combo(root)                # 下拉選單的選項太長時，清單自己加寬
+    from .textdress import install_chosen
+    install_chosen(root)                    # 選好的那一項比格子長：寫重點加「…」（v2.218.0）
     install_cursor_end(root)                # 每個文字輸入框：點進去游標放在文字最後
     from .widgets import install_number_nudge
     install_number_nudge(root)              # v2.105.0：數字輸入框 ↑ ↓ 調最後一位數（Shift 十格）

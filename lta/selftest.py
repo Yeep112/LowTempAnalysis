@@ -709,10 +709,12 @@ def run_analyses(db, runs, rep):
                     FigureCanvasAgg(fig)
                     res = a.func(fig, items, p)
                     fig.canvas.draw()
-                    from .axischeck import clipped, nameless, untold
+                    from .axischeck import clipped, nameless, pale_words, raw_text, untold
                     assert not clipped(fig), ("曲線被縱軸的範圍切掉", clipped(fig))
                     assert not nameless(fig, items), ("圖例要寫是哪一筆 run", nameless(fig, items))      # v2.174.0（使用者 2026-12-27）
                     assert not untold(fig), ("淡色、空心的點要寫是什麼", untold(fig))      # v2.216.0（使用者 2026-12-31）
+                    assert not raw_text(res.text), ("文字結果有 LaTeX 原始碼、或數字沒有單位", raw_text(res.text)[:3])      # v2.218.0
+                    assert not pale_words(fig), ("圖上有看不清楚的字", pale_words(fig)[:4])
                     if res.pick and res.pick.get("points") and res.pick.get("key") in p:      # v2.217.0：線會接起來，點掉幾點一定要寫
                         some = [str(q[2]) for q in res.pick["points"]]
                         some = some[len(some) // 3:len(some) // 3 + 2]
@@ -18483,6 +18485,26 @@ def check_days_v2216():
     return f"{len(got)} 塊、48 個月的格子、一段日子和清單一致；{k // 2} 種配色的小字最淡 {low:.2f}：1"
 
 
+def boxes_cut(root):
+    """看得到的下拉選單裡，字被格子切掉、又沒有改寫成重點的 → [(選了什麼, 看得到幾成)…]（v2.218.0：以前切在字的中間）。"""
+    out = []
+
+    def look(w):
+        for c in w.winfo_children():
+            try:
+                if not c.winfo_viewable() or c.widgetName == "toplevel":
+                    continue
+                if c.widgetName == "ttk::combobox" and str(c.cget("state")) == "readonly" and not str(c.cget("style")).startswith("Header"):
+                    ch, (a, b) = getattr(c, "_lta_chosen", None), c.xview()
+                    if b - a < 0.995 and not (ch is not None and ch.lab is not None and ch.lab.winfo_ismapped()):
+                        out.append((c.get()[:20], round(b - a, 2)))
+            except Exception:  # noqa: BLE001 — 看到一半關掉的元件
+                continue
+            look(c)
+    look(root)
+    return out
+
+
 def words_too_faint(root, need=4.5):
     """視窗裡看得到的字和它的底色，不到 need：1 的 → [(對比, 字)…]（v2.217.0）。刻意變淡的（T.FAINT、T.BORDER：不能用、停用）、底下是圖片的不算。"""
     from .gui import theme as T
@@ -18524,6 +18546,49 @@ def words_too_faint(root, need=4.5):
 def tk_error():
     import tkinter
     return tkinter.TclError
+
+
+def check_dark_back_v2218():
+    """v2.218.0：深色切回淺色，畫圖的設定要全部還原（以前圖的標題、圖例留著深色模式的淺灰字，白底上看不見）。"""
+    import matplotlib as mpl
+    from .gui import theme as T
+    now = lambda: {k: dict.__getitem__(mpl.rcParams, k) for k in mpl.rcParams if k != "backend"}      # noqa: E731
+    was, got = T.DARK, []
+    try:
+        for dark in (False, True, False):
+            T.DARK = dark
+            T.apply_mpl_style()
+            got.append(now())
+    finally:
+        T.DARK = was
+        T.apply_mpl_style()
+    a, dark, b = got
+    left = {k: (a[k], b[k]) for k in a if a[k] != b[k]}
+    assert not left, ("切過深色再切回來，這些沒有還原", left)
+    moved = [k for k in a if a[k] != dark[k]]
+    assert {"text.color", "axes.facecolor", "axes.titlecolor"} <= set(moved), moved
+    return f"切換時改的 {len(moved)} 個設定都還原"
+
+
+def check_words_v2218():
+    """v2.218.0：每個數字後面都有單位、不會出現 LaTeX 原始碼；選單放不下時寫前面的重點；收起來的那一行不能只寫表頭。"""
+    from .axischeck import raw_text
+    from .core.measurement import at, unit_in
+    from .gui import textdress as TXD
+    assert at("B⊥ (mT)", -4.0, ".4g") == "B⊥ = -4 mT" and at("V$_\\mathrm{TG7}$ (V)", 1.5) == "V_TG7 = +1.5 V" and at("第幾點", 3.0) == "第幾點 = +3"
+    assert unit_in("dV/dI (Ω)") == "Ω" and unit_in("I") == ""
+    bad = ("I: -1000 ~ +1000   直線斜率", "差最多：-0.02 mA @ B⊥ = -4（η = -10 %）", "V$_\\mathrm{TG7}$: +0 ~ +30 V", "最大 1.29 mA @ +1.5", "遲滯的範圍 4.8 ~ 29.9（寬 25.1） V")
+    fine = ("I: -1000 ~ +1000 μA   直線", "差最多：-0.02 mA @ B⊥ = -4 mT（η", "同一個色階：-0.001375 ~ 50.62（dV/dI (Ω)）", "n = -1.5 ~ +1.5、m = -11 ~ +11 ×10¹² cm⁻²", "1.3e-3 ~ 2.5e-3 V")
+    assert len(raw_text("\n".join(bad))) == len(bad) and not raw_text("\n".join(fine)), (raw_text("\n".join(bad)), raw_text("\n".join(fine)))
+    wide = lambda t: sum(2 if ord(c) > 0x2e80 else 1 for c in t)      # noqa: E731
+    long = "主要跳上去的地方（整張圖一起看，不亂跳）"
+    assert TXD.shorter(long, 20, wide) == "主要跳上去的地方 …" and TXD.shorter("差：|V⁺| − |V⁻|（紅 = 正）", 20, wide) == "差：|V⁺| − |V⁻| …"
+    for room in range(4, 40):                                                  # 多窄都放得下，而且看得出後面還有
+        got = TXD.shorter(long, room, wide)
+        assert got.endswith("…") and wide(got) <= max(room, 3), (room, got)
+    assert TXD.only_names("run\tT(K)\t邊\t半高寬 (μA)") and TXD.only_names("最大 Ic   在（mT）  ΔB   B₀")
+    assert not any(TXD.only_names(t) for t in ("run\t2\t1.8 K (2)\t微分最大值 2 Ω", "跳點：I⁺ 1 個、I⁻ 2 個；太少", "2\t1.8\t＋\t12.3", ""))
+    return f"{len(bad)} 種沒有單位的寫法都抓得到"
 
 
 def check_greys_v2217():
@@ -20141,6 +20206,7 @@ def run_gui_parts(rep, timeout=60):
     還在算的時候先畫灰色圖框（或把舊的圖變淡）、清單上面「只看」那一列、標題下面寫在左欄的哪一組、起始頁大小卡、狀態列放不下寫「…」。另外開一個小視窗，不看螢幕大小。"""
     try:
         import tkinter as tk
+        from tkinter import ttk
         root = tk.Tk()
     except Exception as e:
         rep.log(f"  - 略過介面技巧的視窗測試（這台電腦沒有可用的 Tk：{e}）")
@@ -20247,6 +20313,31 @@ def run_gui_parts(rep, timeout=60):
             seen("top")
             assert "".join(t.get("1.0", "end").split()).startswith("標題run最大"), "留著的表頭只是蓋上去的，文字框裡的字不變"
             box.destroy()
+            # v2.218.0：下拉選單選好的那一項比格子長 → 前面的重點加「…」；值、打開來的清單不變，點那幾個字 = 點選單
+            long = "主要跳上去的地方（整張圖一起看，不亂跳）"
+            shelf, var = tk.Frame(root), tk.StringVar(root, value=long)
+            shelf.place(x=0, y=0)
+            cb = ttk.Combobox(shelf, textvariable=var, values=[long, "自動"], state="readonly", width=16)
+            cb.pack()
+            for _ in range(4):
+                root.update()
+            ch, area = cb._lta_chosen, TXD.text_area(cb)
+            assert ch.cut and ch.lab.winfo_ismapped() and ch.lab.cget("text").endswith("…") and cb.get() == var.get() == long, (ch.cut, cb.get())
+            assert area[0] <= ch.lab.winfo_x() and ch.lab.winfo_x() + ch.lab.winfo_width() <= area[1] and long in ch.tip(), (area, ch.lab.winfo_x(), ch.lab.winfo_width())
+            hits = []
+            cb.bind("<Button-1>", lambda ev: (hits.append(ev.x), "break")[-1])
+            ch.lab.event_generate("<Button-1>", x=3, y=3)
+            root.update()
+            assert hits == [ch.lab.winfo_x() + 3], hits
+            var.set("自動")
+            root.update()
+            assert not ch.cut and not ch.lab.winfo_manager(), "放得下就不蓋"
+            var.set(long)
+            root.update()
+            assert ch.lab.winfo_manager() and ch.cmd is not None
+            shelf.destroy()
+            var.set("自動")                                                     # 選單關掉之後變數再改：不會去叫已經不在的
+            assert ch.cmd is None and ch.job is None
             # 動態島：展開之後換字（3/8 → 4/8）直接換，不要每換一次就空白一下（以前每一次都重跑展開的動畫，算的時候一直閃）
             from .gui.island import Island
             isl = Island(root, animate=True)
@@ -20370,6 +20461,21 @@ def run_gui_parts(rep, timeout=60):
             drawn()
             assert not app._cond_pills and app._pair_bar.winfo_manager() and app._tree_frame.winfo_y() == y0, ("JDE 自己有溫度那一列：不重複，清單不跳", len(app._cond_pills), app._pair_bar.winfo_manager(), y0, app._tree_frame.winfo_y(), [(w.winfo_class(), w.winfo_reqheight()) for w in app._cond_row.winfo_children()])
             assert not words_too_faint(root), ("JDE 頁有看不清楚的字（v2.217.0）", words_too_faint(root)[:8])
+            for page in (D.NAME, next(a.name for a in app.analyses["2D"] if a.name.startswith("切換電流"))):      # v2.218.0：選單的字、標題列的搜尋框不能被切掉
+                if app.current["2D"].name != page:
+                    app.features.select(page)
+                    drawn()
+                assert not boxes_cut(root), (page, boxes_cut(root)[:6])
+            assert app.find_entry.xview()[1] > 0.995, ("標題列的搜尋框寫不完", app._find_var.get(), app.find_entry.xview(), app._hdr_level)
+            was, res0 = bool(app._text_open), app.result
+            app.result = None                                                   # 收起來的那一行：第一行是表頭的時候要寫到數字
+            app._set_text("測試", "run\tT(K)\t邊\t半高寬 (μA)\n2\t1.8\t＋\t12.3")
+            app._set_text_open(False, save=False)
+            assert "12.3" in app._text_summary._lta_full, app._text_summary._lta_full
+            app.result = res0
+            app._set_text_open(was, save=False)
+            app.features.select(D.NAME)
+            drawn()
             CB.go(app, next(d for d in CB.groups(app)[1][1] if not d["dim"]))
             drawn()
             assert app.current["2D"].name != D.NAME
@@ -27887,6 +27993,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("介面：每一行差不多長、「只看」那一列、陰影、大小卡、灰色圖框的尺寸（v2.216.0）", check_ui_parts_v2216)
     rep.check("清單照日期分段、月曆：連著的同一天、今天昨天、跨過半夜、選一段日子（v2.216.0）", check_days_v2216)
     rep.check("說明用的灰字、狀態的顏色：每一種配色都看得清楚（v2.217.0）", check_greys_v2217)
+    rep.check("文字結果每個數字都有單位、選單放不下寫重點（v2.218.0）", check_words_v2218)
+    rep.check("深色切回淺色：圖上的字全部還原（v2.218.0）", check_dark_back_v2218)
     rep.check("量測的問題：R(T)、霍爾、轉移曲線（量程滿了、零點、接反、沒掃完；已知答案；v2.207.0）", check_other_pages_v2207)
     rep.check("量測的問題：⚠ 先寫一行短的（v2.207.0）", check_brief_v2207)
     rep.check("一路從 −I 掃到 +I：退回超導的電流不當成二極體效應（已知答案；v2.207.0）", check_one_way_v2207)

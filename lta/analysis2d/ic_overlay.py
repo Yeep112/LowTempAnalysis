@@ -15,6 +15,7 @@ import re
 import numpy as np
 
 from ..core import fridgelog as FL, gapless as GL, limits as LM, oneway as OW, stacking, stylekey as SK
+from ..core.common import word_ink
 from ..core.measurement import is_field, plain, si_scale
 from ..core.registry import P, Result, analysis, sections, sharp
 from . import _izero as I0
@@ -771,7 +772,7 @@ def _fft_panel(axq, data, colors, us, ps, export, view=None, fig=None, p=None):
             a_ = a_ / (np.nanmax(a_[f_ >= 0.5 * r["q"]["f"]]) or 1.0)
             axq.plot(f_, a_ + 1.1 * k, "-", color=r["col"], lw=1.1)
             axq.plot([r["q"]["f"]], [1.0 + 1.1 * k], "v", color=r["col"], ms=5)
-            axq.text(fmax * 0.98, 1.1 * k + 0.5, r["d"]["label"], ha="right", fontsize=7, color=r["col"])
+            axq.text(fmax * 0.98, 1.1 * k + 0.5, r["d"]["label"], ha="right", fontsize=7, color=word_ink(r["col"], axq))
         axq.set_xlim(0, fmax)
         axq.set_yticks([])
         axq.set_xlabel(f"1 / ΔB (1/{us})")

@@ -241,7 +241,7 @@ def mirror2d(fig, items, p):
     cards, fl = [], None
     if np.isfinite(d).any():
         k = int(np.nanargmax(np.abs(d)))
-        lines.append(f"差最多：{RE.signed(d[k] / cs)} {cu} @ {v.s_label.partition(' (')[0]} = {bs[k]:.4g}（η = {RE.pct(eta[k], 1)}）；每個電流點 {fmt_current(step)}")
+        lines.append(f"差最多：{RE.signed(d[k] / cs)} {cu} @ {M.at(v.s_label, bs[k], '.4g')}（η = {RE.pct(eta[k], 1)}）；每個電流點 {fmt_current(step)}")
         cards = [("差最多", f"{RE.signed(d[k] / cs)} {cu}"), ("η", RE.pct(eta[k], 1)), ("在", f"{bs[k]:.4g} {v.s_label.partition('(')[2].rstrip(')')}")]
         fl = flip_match(B, Icp, Icn, h[1]["out"] != h[-1]["out"]) if p.get("flipB", True) else None
         su = v.s_label.partition("(")[2].rstrip(")")

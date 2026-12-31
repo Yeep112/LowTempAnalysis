@@ -428,7 +428,10 @@ def apply_mpl_style():
         # v2.165.0：刻度直接寫真的數字，不要把共同的部分拿到角落寫成「+2.5e1」（容易漏看）。
         # 不開 use_mathtext：每個刻度都會變成數學式，畫圖變慢（單位都有挑過，角落的 1e5 很少出現）
         "axes.formatter.useoffset": False,
+        "text.color": "black",
     })
+    if "legend.labelcolor" in rc:            # 這兩個以前只有深色會設、切回淺色沒有還原：標題、圖例變成白底上的淺灰字，要重開軟體才會好（v2.218.0）
+        rc["legend.labelcolor"] = matplotlib.rcParamsDefault["legend.labelcolor"]
     if DARK:                                 # v2.83.0：深色介面 → 圖區也是深色（存圖、複製圖照樣白底：darkfig.light_export）
         _upd = {
             "figure.facecolor": PLOT_DARK["bg"], "axes.facecolor": PLOT_DARK["bg"],
