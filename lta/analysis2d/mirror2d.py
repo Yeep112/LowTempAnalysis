@@ -11,6 +11,7 @@ from __future__ import annotations
 import numpy as np
 
 from ..core import measurement as M
+from ..core import evenout as EO
 from ..core import fridgelog as FL
 from ..core import gapless as GL
 from ..core import izero as IZ
@@ -197,6 +198,13 @@ def mirror2d(fig, items, p):
     if off or off_n:                                                        # 扣掉電流零點（v2.206.0）：以下都是樣品真的電流，左邊的圖也是
         Icp, Icn, Vp, Vn = Icp + off, Icn - off_n, IZ.move(g, Vp, off), IZ.move(g, Vn, -off_n)
         m = M.Map2D(m.slow, M.Axis(m.fast.name, m.fast.unit, np.where(m.fast.values >= 0, m.fast.values + off, m.fast.values + off_n)), m.z, m.mode)
+    bare = [EO.plain(q) for q in (ip.map2d(), in_.map2d())]                   # 每個磁場的電流點不一樣多的（v2.218.0）：左邊的圖畫沒有加雜訊的那一份
+    if EO.of(ip) or EO.of(in_):
+        q = [halves(b) for b in bare]
+        q = combine(q[0][1], q[1][-1], bare[0]) if 1 in q[0] and -1 in q[1] else None
+        if q is not None and q[0].z.values.shape == m.z.values.shape:
+            Vp, Vn = (IZ.move(g, q[3], off), IZ.move(g, q[4], -off_n)) if off or off_n else q[3:]
+            m = M.Map2D(m.slow, m.fast, q[0].z, m.mode)
 
     gs = fig.add_gridspec(2, 2, width_ratios=[1.35, 1], height_ratios=[1.4, 1])
     ax, ax2 = fig.add_subplot(gs[:, 0]), fig.add_subplot(gs[0, 1])
@@ -241,7 +249,7 @@ def mirror2d(fig, items, p):
     cards, fl = [], None
     if np.isfinite(d).any():
         k = int(np.nanargmax(np.abs(d)))
-        lines.append(f"差最多：{RE.signed(d[k] / cs)} {cu} @ {v.s_label.partition(' (')[0]} = {bs[k]:.4g}（η = {RE.pct(eta[k], 1)}）；每個電流點 {fmt_current(step)}")
+        lines.append(f"差最多：{RE.signed(d[k] / cs)} {cu} @ {M.at(v.s_label, bs[k], '.4g')}（η = {RE.pct(eta[k], 1)}）；每個電流點 {fmt_current(step)}")
         cards = [("差最多", f"{RE.signed(d[k] / cs)} {cu}"), ("η", RE.pct(eta[k], 1)), ("在", f"{bs[k]:.4g} {v.s_label.partition('(')[2].rstrip(')')}")]
         fl = flip_match(B, Icp, Icn, h[1]["out"] != h[-1]["out"]) if p.get("flipB", True) else None
         su = v.s_label.partition("(")[2].rstrip(")")

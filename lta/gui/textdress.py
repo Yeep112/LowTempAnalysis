@@ -24,6 +24,12 @@ def is_head(line, below):
     return "\t" in below and many(line) < 0.5 * many(below)
 
 
+def only_names(line):
+    """單獨看這一行就是表頭（三格以上、沒有一格是數字開頭）：收起來只剩一行的時候，寫它等於什麼都沒說。"""
+    cells = [c for c in re.split(r"\t| {2,}", line.strip()) if c.strip()]
+    return len(cells) > 2 and not any(NUM.match(c) for c in cells)
+
+
 def setup(t, accent):
     """字型、行距、各種行的樣子（換配色、換 1D/2D 主色時再叫一次）。"""
     t.configure(font=(T.FONT_FAMILY, 10), spacing1=T.px(1), spacing3=T.px(1))
@@ -208,3 +214,145 @@ class Blank:
                 self.lab.place(x=T.px(7), rely=0.5, anchor="w")
         except tk.TclError:
             pass
+
+
+_AREAS = {}                        # (樣式, 寬, 高, 縮放) → 字的那一塊從哪裡到哪裡
+
+
+def text_area(box):
+    """下拉選單裡放字的那一塊 → (左邊, 右邊)，箭頭和邊不算；還沒排好 → None。"""
+    W, H = box.winfo_width(), box.winfo_height()
+    if W < T.px(20) or H < 8:
+        return None
+    key = (str(box.tk), str(box.cget("style")), W, H, T.PX)
+    if key not in _AREAS:
+        inside = [x for x in range(W) if str(box.identify(x, H // 2)).endswith("textarea")]
+        if not inside:                                                         # ttk 還沒畫過這個大小：先不記
+            return None
+        if len(_AREAS) > 400:
+            _AREAS.clear()
+        _AREAS[key] = (inside[0], inside[-1] + 1)
+    return _AREAS[key]
+
+
+def shorter(text, room, wide):
+    """放不下的選項 → 前面的重點加「…」：括號裡是說明，先拿掉；還是放不下才從後面切。wide(字) → 幾個像素。"""
+    head = re.split(r"[（(]", text)[0].rstrip()
+    if len(head) > 1 and head != text and wide(head + " …") <= room:
+        return head + " …"
+    while len(text) > 1 and wide(text + "…") > room:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+class Chosen:
+    """下拉選單選好的那一項比格子長（v2.218.0）：寫前面的重點加「…」，滑鼠停著看全文。
+
+    以前照格子的寬度切掉，切在字的中間（小螢幕上十個選單、4K 上兩個）。選單的值、打開來的清單都不變：只在字的那一塊上面蓋一個標籤，放得下就不出現。"""
+
+    def __init__(self, box):
+        self.box, self.lab, self.cut, self.cmd, self.job = box, None, False, None, None
+        self.name = str(box.cget("textvariable") or "")
+        if self.name:                                                          # 程式改值（換功能、復原、恢復預設）也要跟著換
+            self.cmd = box.register(lambda *a: self.refresh())
+            box.tk.call("trace", "add", "variable", self.name, "write", self.cmd)
+        box.bind("<Destroy>", self._gone, add="+")
+
+    def soon(self):
+        """大小剛變：等 ttk 把這個大小畫過一次再看（在那之前問不到字放在哪裡）。"""
+        def now():
+            self.job = None
+            self.refresh()
+        if self.job is None:
+            self.job = self.box.after_idle(now)
+
+    def _gone(self, e=None):
+        if self.job is not None and (e is None or e.widget is self.box):
+            try:
+                self.box.after_cancel(self.job)
+            except tk.TclError:
+                pass
+            self.job = None
+        if self.cmd is not None and (e is None or e.widget is self.box):
+            try:
+                self.box.tk.call("trace", "remove", "variable", self.name, "write", self.cmd)
+            except tk.TclError:
+                pass
+            self.cmd = None
+
+    def value(self):
+        """現在選的（變數剛寫完、選單自己還沒換字的時候也是新的）。"""
+        try:
+            return str(self.box.tk.globalgetvar(self.name)) if self.name else self.box.get()
+        except tk.TclError:
+            return self.box.get()
+
+    def tip(self):
+        """停著看：完整的那一項，下面接這個選單本來的說明。"""
+        t = getattr(self.box, "_lta_tip", None)
+        t = getattr(t, "text", None)
+        t = t() if callable(t) else t
+        return "\n".join(x for x in (f"現在選的：{self.value()}", str(t or "")) if x)
+
+    def _make(self):
+        from .widgets import Tooltip
+        lab = self.lab = tk.Label(self.box, bd=0, padx=0, pady=0, highlightthickness=0, anchor="w")
+        lab._lta_plain = True
+
+        def hand(ev):                                                          # 蓋在上面的只有字：點它 = 點選單
+            lab.bind(ev, lambda e: (self.box.event_generate(ev, x=e.x + lab.winfo_x(), y=e.y + lab.winfo_y(), rootx=e.x_root, rooty=e.y_root), "break")[-1])
+        for ev in ("<Button-1>", "<ButtonRelease-1>", "<Button-3>"):
+            hand(ev)
+        Tooltip(lab, self.tip)
+        return lab
+
+    def refresh(self):
+        try:
+            text, area = self.value(), text_area(self.box)
+            if area is None:
+                return
+            from .widgets import text_width
+            font, room = str(self.box.cget("font")) or "TkTextFont", area[1] - area[0]
+            self.cut = bool(text) and text_width(font, text) > room
+            if not self.cut:
+                if self.lab is not None and self.lab.winfo_manager():
+                    self.lab.place_forget()
+                return
+            off = self.box.instate(["disabled"])
+            want = dict(text=shorter(text, room, lambda t: text_width(font, t)), font=font, fg=T.FAINT if off else T.TEXT,
+                        bg=T.mix_color(T.FIELD, T.TEXT, 0.04) if off else T.FIELD)      # 和 skin 的 field:d 同一個顏色
+            lab = self.lab or self._make()
+            if any(str(lab.cget(k)) != str(v) for k, v in want.items()):
+                lab.configure(**want)
+            lab.place(x=area[0], rely=0.5, anchor="w", width=room)
+        except tk.TclError:
+            pass
+
+
+def refit(box):
+    """這個下拉選單的字重新看一次放不放得下（變成不能按、換顏色的時候叫）。"""
+    c = getattr(box, "_lta_chosen", None)
+    if c is not None:
+        c.refresh()
+
+
+def install_chosen(root):
+    """整個程式的下拉選單（只能選、不能打字的）都套用，之後才建的也算。"""
+    if getattr(root, "_lta_chosen_on", False):
+        return
+
+    def on(e):
+        w = e.widget
+        try:
+            if isinstance(w, str) or str(w.cget("style")).startswith("Header"):     # 標題列的有自己的寫法
+                return
+            if getattr(w, "_lta_chosen", None) is None:
+                if str(w.cget("state")) != "readonly":
+                    return
+                w._lta_chosen = Chosen(w)
+            w._lta_chosen.soon()
+        except (tk.TclError, AttributeError):
+            pass
+    for ev in ("<Configure>", "<Map>", "<<ComboboxSelected>>"):
+        root.bind_class("TCombobox", ev, on, add="+")
+    root._lta_chosen_on = True

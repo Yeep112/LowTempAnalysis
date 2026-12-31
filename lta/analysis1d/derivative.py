@@ -3,6 +3,7 @@ import numpy as np
 
 from ..core import fitreport as FR
 from ..core import gapless as GL
+from ..core.common import word_ink
 from ..core.physics import fmt_pm
 from ..core.registry import P, Result, analysis, item_value
 from ..core.measurement import deriv_times, si_scale, si_text
@@ -299,7 +300,7 @@ def _vs_T_panels(axs, items, curves, ders, p, mar, lines, export, rn_used=None, 
                                        for t, ic, rn, *_r in rows]
     export["vs_T"] = (["T_K", "Ic_A", "R_N", "run_id"], [[t, ic, rn, rid] for t, ic, rn, rid, _c in rows])
     if mar is None or not mar.get("rows"):
-        a3.text(0.5, 0.5, "MAR：dV/dI 對 V\n開「＋ 標 MAR」才有", transform=a3.transAxes, ha="center", va="center", fontsize=8, color="0.5")
+        a3.text(0.5, 0.5, "MAR：dV/dI 對 V\n開「＋ 標 MAR」才有", transform=a3.transAxes, ha="center", va="center", fontsize=8, color=word_ink("0.5", a3))
         a3.set_xticks([])
         a3.set_yticks([])
         return

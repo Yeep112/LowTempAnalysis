@@ -496,7 +496,7 @@ def bulk_lines(fig, items, p):
             scale, du = (load_view(q["it"]).z_scale or 1.0, "") if q["lock"] else M.si_scale(np.percentile(near, 99) if near.size else 1.0, d_unit, per=fs)
             top = float(np.percentile(near, 97)) / scale if near.size else 1.0
             x = q["B"] / ss
-            add_map(fig, ax, np.tile(x[:, None], (1, len(q["gm"]))), np.tile(q["gm"] / fs, (len(x), 1)), np.abs(q["D"]) / scale, p.get("cmap", "hot"), (0.0, top or 1.0),
+            add_map(fig, ax, np.tile(x[:, None], (1, len(q["gm"]))), np.tile(q["gm"] / fs, (len(x), 1)), np.abs(q.get("show", q["D"])) / scale, p.get("cmap", "hot"), (0.0, top or 1.0),
                     load_view(q["it"]).z_label if q["lock"] else f"{M.deriv_symbol(v0.m.z.sym, v0.m.fast.sym)} ({du})")
             ax.plot(x, q["jc"] / fs, color="#22d3ee", lw=1.2)
             for b in q["bulk"]:

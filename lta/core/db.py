@@ -19,7 +19,7 @@ from datetime import datetime
 
 import numpy as np
 
-from . import chanmap, limits, relabel
+from . import chanmap, evenout, limits, relabel
 from .measurement import (base_unit, by_bias, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
                           reshape_grid, symbol, turn_axes, unfold)
 
@@ -178,6 +178,7 @@ def compute_ranges(ds) -> dict:
         sv = np.asarray(data.get(slow, ds.data.get(slow)), float)
         ch = np.flatnonzero(np.diff(sv) != 0)
         first_row = int(ch[0]) + 1 if ch.size else sv.size
+    shape = evenout.shape(sv, np.asarray(data.get(next(n for n in names if n != slow), ()), float)) if slow is not None and len(names) == 2 else None      # 每一條不一樣多（v2.218.0 起）
     for name in ds.setpoints:
         arr = data.get(name)
         if arr is None:
@@ -193,16 +194,18 @@ def compute_ranges(ds) -> dict:
         seg = v[:first_row] if (first_row and name != slow) else v
         out[name] = (float(fin.min()), float(fin.max()), sweep_path(seg))
         if first_row and name != slow:                    # v2.150.0：2D 的快軸多記「一條幾點」（清單的「每步」用）
-            out[name] = out[name] + (int(first_row),)
+            if shape:                                     # 每一條量到不同的地方：寫全部加起來的範圍，不是第一條的
+                out[name] = (*out[name][:2], [out[name][0], out[name][1]][::1 if seg[-1] >= seg[0] else -1])
+            out[name] = out[name] + (shape or (int(first_row),))
     return out
 
 
 def grid_shape(ranges, n_points):
-    """2D：(一條幾點, 幾條)；不知道 → (None, None)。一條幾點是 compute_ranges 記在快軸那一格第 4 個的。"""
-    nf = next((int(v[3]) for v in (ranges or {}).values() if len(v) > 3 and v[3]), None)
-    if not nf or nf < 1:
+    """2D：(一條幾點, 幾條)；不知道 → (None, None)。一條幾點是 compute_ranges 記在快軸那一格第 4 個的；每一條不一樣多的，第 5 個是幾條。"""
+    v = next((v for v in (ranges or {}).values() if len(v) > 3 and v[3]), None)
+    if not v or int(v[3]) < 1:
         return None, None
-    return nf, int(n_points) // nf
+    return int(v[3]), int(v[4]) if len(v) > 4 else int(n_points) // int(v[3])
 
 
 def is_empty(ds) -> bool:
@@ -293,7 +296,8 @@ class Dataset:
         if hit is None:
             data = self.tables.get(z, self.data)
             slow, fast = order_setpoints(data, self.setpoints)
-            S, F, Z = reshape_grid(data[slow], data[fast], data[z])
+            got = evenout.even(data[slow], data[fast], data[z])  # 每個磁場的電流點不一樣多 → 換到同一組電流（v2.218.0）；一般的圖 = None
+            S, F, Z = got[:3] if got else reshape_grid(data[slow], data[fast], data[z])
             F, Z, turned = unfold(F, Z)                          # 蛇形掃的：每一條翻成一樣的順序（v2.208.0）
             S, F = clean_zero(S), clean_zero(F)
             u = self.units
@@ -302,7 +306,7 @@ class Dataset:
                 S, F, Z = turn_axes(S, F, Z)
                 slow, fast, turned = fast, slow, None
             hit = cache[z] = Map2D(Axis(slow, u.get(slow, ""), S), Axis(fast, u.get(fast, ""), F),
-                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast), turned, fixed)
+                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast), turned, fixed, got[3] if got else None)
         from dataclasses import replace
         return replace(hit, slow=replace(hit.slow, values=hit.slow.values.copy()),
                        fast=replace(hit.fast, values=hit.fast.values.copy()),
@@ -321,6 +325,9 @@ class Dataset:
         V = self.data[self.voltage_name(y)]
         total = min(len(B), len(I), len(V))
         B, I, V = B[:total], I[:total], V[:total]
+        got = evenout.even(B, I, V)                              # 每個磁場的電流點不一樣多（v2.218.0）
+        if got:
+            return got[:3]
         changes = np.flatnonzero(B != B[0])
         NI = int(changes[0]) if len(changes) else total
         if NI <= 0:

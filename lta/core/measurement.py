@@ -220,6 +220,19 @@ def plain(text: str) -> str:
     return t.replace("$", "").replace("{", "").replace("}", "")
 
 
+def unit_in(label):
+    """軸的名字「B⊥ (mT)」→ 單位「mT」；沒有寫單位 → 空字串。"""
+    s = plain(str(label or "")).strip()
+    return s.rpartition("(")[2].rstrip(")").strip() if s.endswith(")") else ""
+
+
+def at(label, value, fmt="+.4g"):
+    """軸的名字和一個值 → 「B⊥ = +1.5 mT」（v2.218.0：以前寫「B⊥ (mT) = +1.5」「B⊥ = -4」，單位要自己找）。"""
+    s, u = plain(str(label or "")).strip(), unit_in(label)
+    name = s.rpartition("(")[0].strip() if u else s
+    return f"{name} = {value:{fmt}} {u}".strip()
+
+
 def math_sym(sym: str) -> str:
     """圖上的符號 → mathtext 本體（不含 $）：V$_\\mathrm{bottom}$ → V_{\\mathrm{bottom}}、Vg → V_{g}、B⊥ → B_{\\perp}。
     看不懂的名稱（例如參數原名）回傳 None。"""
@@ -696,6 +709,7 @@ class Map2D:
     mode: str                     # 由 fast / z 判斷（例如快軸電流、量電壓 = current_bias）
     turned: object = None         # 蛇形掃：哪幾條是反方向掃的（已經翻成和第一條一樣的順序；v2.208.0）；一般 = None
     fixed: bool = False           # 固定電流掃磁場（閘極）量的，已經換成每個磁場一條 I–V（v2.213.0，`by_bias`）
+    even: object = None           # 每個磁場的電流點不一樣多，換到同一組電流過（v2.218.0，`evenout.even` 的說明）；一般 = None
 
     @property
     def slow_1d(self):

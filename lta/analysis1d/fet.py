@@ -367,7 +367,7 @@ def transfer_curve(fig, items, p):
                 held.append(f"⚠ run {it.run_id}（{direction}）{lim['why']}")
             notes += [(it.run_id, t) for t in lim["lines"]]
             lines.append(f"{it.run_id:>5} {direction:<4} {m['vth']:>9.4g} {m['gm']:>11.3e} {('> ' if lim['low'] else '') + sci(lim['low'] or m['on_off']):>10} "
-                         f"{m['ss']:>12.4g} {mu:>11.4g}")
+                         f"{m['ss']:>12.4g} " + (f"{mu:>11.4g}" if np.isfinite(mu) else f"{'—':>11}"))      # 沒填通道尺寸：不寫 nan（v2.218.0）
             rows.append([it.run_id, it.T, direction, vds, m["vth"], m["gm"], m["i_on"], m["i_off"], m["on_off"],
                          m["ss"], mu, m["d_vth"], m["d_gm"], m["d_ss"]])
         f = [m for fwd, m in res_legs if fwd]

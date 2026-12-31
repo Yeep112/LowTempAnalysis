@@ -132,6 +132,18 @@ def enable_hover(fig, ax, x, y, fmt):
     fig.canvas.mpl_connect("motion_notify_event", on_move)
 
 
+def word_ink(color, ax):
+    """跟著曲線顏色的字（軸的名字、刻度）用哪個顏色：黃、橘這種淺的在白底上只有 1.3～2.1：1 → 同一個顏色調深到 4.5：1；線照原本的（v2.218.0）。
+    深色版面由 gui/darkfig 調亮，這裡不動。"""
+    from matplotlib.colors import to_hex
+    from ..gui.colors import legible, luminance
+    try:
+        c, bg = to_hex(color), to_hex(ax.figure.get_facecolor())
+    except (ValueError, TypeError, AttributeError):
+        return color
+    return legible(c, bg) if luminance(bg) > 0.5 else color
+
+
 def safe_name(text):
     bad = '<>:"/\\|?*'
     return "".join("_" if c in bad else c for c in str(text)).strip()

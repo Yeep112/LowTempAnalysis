@@ -3,9 +3,11 @@
 （閘極電壓的版本在 gate.py：「Ic vs Vg（切換電流）」，兩者 family="switching"。）"""
 import numpy as np
 
+from ..core import evenout as EO
 from ..core import gapless as GL
 from ..core import limits as LM
 from ..core import oneway as OW
+from ..core.common import word_ink
 from ..core.registry import P, Result, analysis, sections, sharp
 from . import _izero as I0
 from ._common import (IC_SECTION, see_both, auto_slope, current_step, X0_PARAM_LABEL, cmap_param, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
@@ -14,7 +16,7 @@ from ._common import (IC_SECTION, see_both, auto_slope, current_step, X0_PARAM_L
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
                       background_rows, background_jumps, compare_lines, shift_actions, before_label, B0_SECTION, cross_param, b0_status,
                       SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, IC_TRACE_M, ic_find_params, uses_threshold, resolve_threshold, auto_threshold_text, IC_THERMAL, ROUND_MIN, is_rounded, thermal_rows, thermal_text, bg_known, ic_doubt, too_high_reason)
-from ..core.measurement import is_field
+from ..core.measurement import at as at_label, is_field
 
 FIT_ON = ["Ic+", "|Ic−|", "(Ic+ + |Ic−|) / 2"]
 
@@ -197,10 +199,11 @@ def switching(fig, items, p):
         ax2 = fig.add_subplot(gs[1])
         ax3 = None
     sw = bool(p.get("swap"))                               # ⇄ 左邊色圖：電流放 X、磁場放 Y
-    mS, mF, mZ, mlab = v.S, v.F, v.Z, v.z_label
+    bare = EO.shown(v)                                     # 每個磁場的電流點不一樣多的（v2.218.0）：色圖畫沒有加雜訊的
+    mS, mF, mZ, mlab = v.S, v.F, bare.Z, v.z_label
     if p.get("map_d") and not zo:                          # v2.165.0：色圖畫 dV/dI（處理列開著「微分」時也是）
         from ._common import derivative_view
-        mS, mF, mZ, mlab, _sc = derivative_view(v)
+        mS, mF, mZ, mlab, _sc = derivative_view(bare)
     if sw:
         add_map(fig, ax, np.asarray(mF).T, np.asarray(mS).T, np.asarray(mZ).T, p["cmap"], color_limits(mZ, RANGES[0]), mlab)
     else:
@@ -246,7 +249,7 @@ def switching(fig, items, p):
         elif np.isfinite(mean_d):
             rel = f"（約 Ic 最大的 {mean_d / ref * 100:.0f}%）" if np.isfinite(ref) and ref > 0 else ""
             cmp_text.append(f"比較（實線 = {now}，虛線 = {alt}）：Ic 平均差 {fmt_current(mean_d)}{rel}，"
-                            f"差最多 {max_d / cs:+.3g} {cu} @ {v.s_label} = {at:+.4g}")
+                            f"差最多 {max_d / cs:+.3g} {cu} @ {at_label(v.s_label, at)}")
         else:
             cmp_text.append(f"比較：{alt}的 Ic 都找不到（虛線沒有點）")
     LM.arrows(ax2, it, p, v.s_scale, cs, {1: ln_p.get_color(), -1: ln_n.get_color() if ln_n is not None else "C1"}, origin=v.origin)      # 電流沒掃到 Ic 的磁場（v2.206.0）
@@ -257,7 +260,7 @@ def switching(fig, items, p):
                                         ln_p, ln_n, v, r_export)
     extra = []
     if neg and p.get("diode", True):
-        extra = diode_axis(ax2, S, Ip, In, cs, cu, current_step(I))
+        extra = diode_axis(ax2, S, Ip, In, cs, cu, current_step(I), v.s_label)
     slow = OW.of_rows(I, Ip, In) if neg else None           # 一邊是切換、一邊是退回（v2.207.0）
     if slow:
         extra = [t.replace("二極體效應：", "正負差（裡面混了遲滯，不能當成二極體效應）：") for t in extra]
@@ -296,10 +299,10 @@ def switching(fig, items, p):
         lines.append(auto)
     if np.isfinite(Ip).any():
         k = int(np.nanargmax(Ip))
-        lines.append(f"Ic+ 最大 {fmt_current(Ip[k])} @ {v.s_label} = {S[k]:+.4g}")
+        lines.append(f"Ic+ 最大 {fmt_current(Ip[k])} @ {at_label(v.s_label, S[k])}")
     if neg and np.isfinite(In).any():
         k = int(np.nanargmax(In))
-        lines.append(f"|Ic−| 最大 {fmt_current(In[k])} @ {v.s_label} = {S[k]:+.4g}")
+        lines.append(f"|Ic−| 最大 {fmt_current(In[k])} @ {at_label(v.s_label, S[k])}")
     doubt = ic_doubt(I, Icp, Icn if neg else None)          # 上面的大數字能不能信（v2.163.0）
     zero = I0.of_items([it], p) if sides == {1, -1} else None      # 電流零點（v2.207.0）
     fu0, rid = v.f_label.partition(" (")[2].rstrip(")"), [it.run_id]
@@ -593,8 +596,9 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
     if slope and fit is None:
         tw = ax3.twinx()
         dvdi, = tw.plot([], [], "-", color="C3", lw=0.9, alpha=0.75, gid="nohover")
-        tw.set_ylabel("dV/dI (Ω)", fontsize=8, color="C3")
-        tw.tick_params(axis="y", labelsize=7, colors="C3")
+        ink = word_ink("C3", tw)
+        tw.set_ylabel("dV/dI (Ω)", fontsize=8, color=ink)
+        tw.tick_params(axis="y", labelsize=7, color="C3", labelcolor=ink)
 
     def background(k):
         """這一列低電流（0 ~ ¼ 個真正的切換電流）的 V–I 斜率：超導段如果有電阻，門檻會被這條線「爬」過去。"""
@@ -651,14 +655,14 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
                 dvdi.set_data((Iu[:-1] + Iu[1:]) / 2 / v.f_scale, r)
                 dvdi.axes.relim()
                 dvdi.axes.autoscale_view()
-            ax3.set_title(f"斜率法檢查 @ {S[k]:+.4g}：Ic+ = {fmt_current(ip)}", fontsize=8)
+            ax3.set_title(f"斜率法檢查 @ {at_label(v.s_label, S[k])}：Ic+ = {fmt_current(ip)}", fontsize=8)
         elif fit is not None:
-            ax3.set_title(f"擬合檢查（紅 = 模型）@ {S[k]:+.4g}：Ic+ = {fmt_current(ip)}", fontsize=8)
+            ax3.set_title(f"擬合檢查（紅 = 模型）@ {at_label(v.s_label, S[k])}：Ic+ = {fmt_current(ip)}", fontsize=8)
         else:
             warn = ""
             if bg is not None and np.isfinite(bg[2]) and abs(bg[0]) * bg[2] >= 0.5 * state["thr"]:
                 warn = "　⚠ 背景電阻：門檻被綠線爬過去（×），不是切換"
-            ax3.set_title(f"門檻檢查 @ {S[k]:+.4g}：|V − V(0)| = {state['thr'] * 1e3:.3g} mV{warn}"
+            ax3.set_title(f"門檻檢查 @ {at_label(v.s_label, S[k])}：|V − V(0)| = {state['thr'] * 1e3:.3g} mV{warn}"
                           + ("（已扣背景 V − R·I）" if bg_sub else ""), fontsize=8)
         if bg_line.get_label() != "_nolegend_" and len(bg_line.get_xdata()):
             ax3.legend(handles=[bg_line], fontsize=7, loc="upper left")

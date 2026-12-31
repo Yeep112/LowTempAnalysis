@@ -206,7 +206,9 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
   電流零點偏掉 → `core/izero.py`、`analysis2d/_izero.py`；溫度標錯 → `core/order_t.py`；跳點 → `core/linefit.calm`（擬合直線前先過一次）。結果差很多的一定標 ⚠。
   電流一路掃過 0（先到的那邊是退回電流）→ `core/oneway.py`；不是 I–V 的曲線停在最大值不動（量程滿了）→ `limits.stuck`；某幾個磁場沒有零電壓 → `_reading.ohmic`、`ic_trace.dead_lines`；
   來回掃、蛇形掃、磁場在同一張裡來回 → `core/legs.py`（找 Ic 的功能拿到的已經只有往外掃的；v2.208.0。磁場來回的，描線、JDE 用 `@analysis(twins=True)` 拿到往上、往下各一張；v2.213.0）；
-  每條固定一個電流、慢慢掃磁場（閘極）的 → `measurement.by_bias`／`turn_axes`，讀進來就換成每個磁場一條 I–V（`Map2D.fixed`，v2.213.0）；量到的是不是 dV/dI 一律用 `_common.is_slope`，不要自己寫 `pre_order == 1`；換了找 Ic 的做法要過 `check_scan_ways_v2208`（十二種掃法同一個答案）、`check_flat_top_v2208`。
+  **每個磁場的電流點不一樣多**（只細量 Ic 附近、量到就停、少記一點；v2.218.0）→ `core/evenout.py`：讀檔時一條一條分開、換到同一組電流（`Map2D.even`；以前整張錯位，一個字都沒有提）；找 Ic 的功能拿到的那一份，補的點加了一樣大的雜訊
+  （不加的話，細量的起點會被當成先跳的那一小步），畫圖要用沒有加的：`evenout.plain(m)`、`evenout.shown(v)`、描線的 `q.get("show", q["D"])`——自己加的雜訊不能出現在圖上、存檔裡；
+  每條固定一個電流、慢慢掃磁場（閘極）的 → `measurement.by_bias`／`turn_axes`，讀進來就換成每個磁場一條 I–V（`Map2D.fixed`，v2.213.0）；量到的是不是 dV/dI 一律用 `_common.is_slope`，不要自己寫 `pre_order == 1`；換了找 Ic 的做法要過 `check_scan_ways_v2208`（十三種掃法同一個答案）、`check_uneven_v2218`、`check_flat_top_v2208`。
   **是不是同樣條件、能不能配成一對**一律用 `ic_trace.same_setup`（同一個磁場方向、`devices.same_way` 同一組接點而且沒有對調；v2.213.0：以前接點對調的重掃也拿去平均）。
   描線是整張圖一起看的，會照著隔壁的磁場走：某個磁場自己的電壓說不是那裡的（還是零電壓、或早就跳上去了），以那個磁場自己的為準（`ic_trace._too_soon`，v2.212.0；改到要過 `check_fixed_line_v2212`）。
   **找磁場中心一律用 `ic_trace.best_flip`**，不要自己寫一套（v2.207.0：正負對折、切換電流各自找，差 0.2～1.4 mT 沒有提醒）。

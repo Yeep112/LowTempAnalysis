@@ -39,21 +39,27 @@ def _sides(maps):
     return 0 in s or {1, -1} <= s
 
 
+def _alike(infos, runs):
+    """和選起來的同一個樣品的 → (全部, 2D 圖, 同樣條件的圖照溫度分好 [[…]…], 其中和選的同一個溫度的)。"""
+    pins = frozenset().union(*(wiring(i.exp_name)[1] for i in infos))
+    mine = [r for r in runs if wiring(r.exp_name)[1] & pins] if pins else list(infos)      # 同一個樣品：有共用接點的
+    maps = [r for r in mine if r.is_2d and T._scan(r) is not None]
+    same = [r for r in maps if any(T.same_setup(r, i) and T.gates(r) == T.gates(i) for i in infos)]
+    Ts = []
+    for r in sorted((r for r in same if r.T_K is not None), key=lambda r: r.T_K):
+        if not Ts or not near_T(Ts[-1][0].T_K, r.T_K):
+            Ts.append([])
+        Ts[-1].append(r)
+    return mine, maps, Ts, [g for g in Ts if any(near_T(g[0].T_K, i.T_K) for i in infos)]
+
+
 def seen(infos, runs):
     """選起來的（infos）、整個資料庫的清單（runs）→ {代碼: "run 45、46…"}：清單裡已經看得到的那幾項。"""
     infos = [i for i in infos if T._scan(i) is not None]
     if not infos:
         return {}
-    pins = frozenset().union(*(wiring(i.exp_name)[1] for i in infos))
-    mine = [r for r in runs if wiring(r.exp_name)[1] & pins] if pins else list(infos)      # 同一個樣品：有共用接點的
-    maps = [r for r in mine if r.is_2d and T._scan(r) is not None]
-    same = [r for r in maps if any(T.same_setup(r, i) and T.gates(r) == T.gates(i) for i in infos)]
-    out, Ts = {}, []
-    for r in sorted((r for r in same if r.T_K is not None), key=lambda r: r.T_K):
-        if not Ts or not near_T(Ts[-1][0].T_K, r.T_K):
-            Ts.append([])
-        Ts[-1].append(r)
-    here = [g for g in Ts if any(near_T(g[0].T_K, i.T_K) for i in infos)]
+    mine, maps, Ts, here = _alike(infos, runs)
+    out = {}
     for g in here:
         way = {w: [r for r in g if T.scan_up(r) is w] for w in (True, False)}
         if _sides(way[True]) and _sides(way[False]):
@@ -91,6 +97,29 @@ def seen(infos, runs):
     for p, n in ivs.values():
         if min(len(p), len(n)) >= 10:
             out.setdefault("many", _ids(p + n))
+    return out
+
+
+MORE = {"cool": 2, "swap": 2, "contacts": 2, "dummy": 2, "again": 2, "axis": 2}      # 再量幾張和選的一樣大的圖（I⁺、I⁻ 各一張）
+IVS = {"zero": 4, "many": 20}                                                        # 再量幾條 I–V
+
+
+def need(infos, runs, got, done=(), lines=0):
+    """還沒有的那幾項大約還要多久 → {代碼: (秒, 要量什麼)}（v2.218.0）：照選的那幾張圖量了多久算（資料庫記的開始、結束時間，取中間的）。
+    升降溫、換接線、等磁場要多久不知道，沒有算進去；漏電不用掃，不估。lines：一張圖有幾條 I–V（不知道就不估那幾項）。"""
+    infos = [i for i in infos if T._scan(i) is not None]
+    took = sorted(float(d) for i in infos if i.is_2d for d in [getattr(i, "duration_s", None)] if d and d == d)
+    if not took:
+        return {}
+    one, out = took[len(took) // 2], {}
+    _mine, _maps, Ts, here = _alike(infos, runs)
+    half = any(_sides([r for r in g if T.scan_up(r) is w]) for g in here for w in (True, False))      # 有一個方向 I⁺、I⁻ 都有了
+    for key, *_rest in missing(got, done):
+        n = {"dir": 2 if half else 4, "temps": 2 * max(4 - len([g for g in Ts if _sides(g)]), 1)}.get(key, MORE.get(key, 0))
+        if n:
+            out[key] = (n * one, f"再量 {n} 張，和選的一樣大")
+        elif lines and key in IVS:
+            out[key] = (IVS[key] * one / lines, f"{IVS[key]} 條 I–V")
     return out
 
 

@@ -393,7 +393,7 @@ class DbMixin:
             self._held_sel = set()
             self._only_sel = None
             big = len(runs) > self.BIG_DB                  # v2.77.0：大的資料庫一開只列最近 7 天（📅 改）
-            self._date_filter = ("days", 7) if big else None
+            self._date_filter, self._date_auto = ("days", 7) if big else None, big
             self._group_filter = None                      # v2.124.0：換資料庫 → 🏷 分組的篩選歸零
             self._filter_btn(self._group_btn, "🏷", None)
             self._filter_btn(self._date_btn, "📅", big, "7 天")

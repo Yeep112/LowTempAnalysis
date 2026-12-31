@@ -1,8 +1,9 @@
 """曲線：原始量測資料（I→V 畫 V vs I；V→I 畫 I vs V），保留掃描順序可看遲滯。"""
 import numpy as np
 
+from ..core.common import word_ink
 from ..core.registry import P, Result, analysis, item_value
-from ..core.measurement import deriv_symbol, derivative_unit, plain, si_text
+from ..core.measurement import deriv_symbol, derivative_unit, plain, si_text, unit_in
 from ._common import (LAYOUTS, STYLES, PREFIXES, SWEEP_MODES, SWEEP_TIP, curves_of, axis_scale, make_axes,
                       style_kw, finish, split_sweep, plot_sweep, sweep_difference, erasable_curve, side_param_1d, show_side)
 
@@ -59,7 +60,7 @@ def curve(fig, items, p):
             lines.append(f"run {it.run_id:>4}  {it.label:<14} {c.mode_short}  還沒有資料點（可能還在量測中）")
             continue
         lines.append(f"run {it.run_id:>4}  {it.label:<14} {c.mode_short}  {len(c.x.values):>6} 點  "
-                     f"{c.x.sym}: {xf.min() / sx:+.4g} ~ {xf.max() / sx:+.4g}   "
+                     f"{plain(c.x.sym)}: {xf.min() / sx:+.4g} ~ {xf.max() / sx:+.4g} {unit_in(xl)}   "
                      f"直線斜率 {plain(deriv_symbol(c.y.sym, c.x.sym))} = {si_text(slope, derivative_unit(c.y.unit, c.x.unit))}")
     if lines and all("還沒有資料點" in ln for ln in lines):
         raise ValueError("選的 run 都還沒有資料點（可能還在量測中）：等量出幾個點再按 F5 重新整理")
@@ -95,7 +96,7 @@ def _hysteresis(ax, items, curves, sx, sy, xl, yl):
     out = ["去程 − 回程（遲滯）："]
     if ax is None:
         return out + ["  「排列」改成疊圖（或只選一筆）才會畫在下面"]
-    any_drawn = False
+    any_drawn, ux, uy = False, unit_in(xl), unit_in(yl)
     for it, c in zip(items, curves):
         xg, d = sweep_difference(c.x.values, c.y.values)
         if not len(xg):
@@ -105,13 +106,13 @@ def _hysteresis(ax, items, curves, sx, sy, xl, yl):
         ax.plot(xg / sx, d / sy, color=it.color, lw=1.2, label=it.label)
         k = int(np.nanargmax(np.abs(d)))
         big = np.abs(d) > 0.1 * np.nanmax(np.abs(d))
-        rng = (f"{xg[big].min() / sx:+.4g} ~ {xg[big].max() / sx:+.4g}") if big.any() else "—"
-        out.append(f"  run {it.run_id:>4}  最大差 {d[k] / sy:+.4g} @ {xg[k] / sx:+.4g}　遲滯範圍 {rng}")
+        rng = (f"{xg[big].min() / sx:+.4g} ~ {xg[big].max() / sx:+.4g} {ux}").rstrip() if big.any() else "—"
+        out.append(f"  run {it.run_id:>4}  最大差 {d[k] / sy:+.4g} {uy} @ {xg[k] / sx:+.4g} {ux}　遲滯範圍 {rng}")
     ax.axhline(0, color="0.6", lw=0.8, gid="nohover")
     name, _, u = yl.partition(" (")
     ax.set_ylabel(f"Δ{name}（去 − 回）" + (f" ({u}" if u else ""), fontsize=8)
     ax.set_xlabel(xl)
     if not any_drawn:
         ax.set_yticks([])                                 # 沒有東西：不畫 0–1 的刻度（v2.136.0）
-        ax.text(0.5, 0.5, "沒有回程可以相減", ha="center", va="center", transform=ax.transAxes, color="0.5")
+        ax.text(0.5, 0.5, "沒有回程可以相減", ha="center", va="center", transform=ax.transAxes, color=word_ink("0.5", ax))
     return out

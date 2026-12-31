@@ -14,6 +14,7 @@ import re
 import tkinter as tk
 from tkinter import ttk
 
+from ..core import bgdraw as BG
 from . import theme as T
 from .colors import legible
 from .widgets import Tooltip, one_line, round_box
@@ -274,17 +275,17 @@ def _preview(app, lab, r, size):
         return put()
     if app.run_is_empty(r) or not r.setpoints:
         return None
-    db, cache = app.db, app.cache
+    db, cache, have = app.db, app.cache, app._thumb_png
 
     def work():
         try:
             ds = cache.get(key[0]) or db.load(key[0])
-            app._thumb_png[key] = app._thumb_png_bytes(ds, r, size=size, back=T.CARD)
+            png = app._thumb_png_bytes(ds, r, size=size, back=T.CARD)
         except Exception:
-            app._thumb_png[key] = b""
+            png = b""
+        app._keep_thumb(have, key, png)
         app._queue.put(("call", (put, None)))
-    import threading
-    threading.Thread(target=work, daemon=True).start()
+    BG.start(work, "thumb")
     return None
 
 

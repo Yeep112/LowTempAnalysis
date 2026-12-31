@@ -353,6 +353,21 @@ def move(index, step):
     return items
 
 
+def by_temp(items):
+    """照溫度排（v2.218.0）：同一個溫度的放在一起、從低溫到高溫，裡面照原本的順序；好幾個溫度畫在一起的、沒有溫度的放最後。
+    三種圖 × 八個溫度是一種接一種放進來的，以前要照溫度講得一頁一頁拖。"""
+    from ..analysis2d._common import near_T
+    own = [(e["temps"][0], k) for k, e in enumerate(items) if e.get("temps") and near_T(*e["temps"][:2])]
+    sets = []
+    for t, k in sorted(own):
+        if sets and near_T(sets[-1][0], t):
+            sets[-1][1].append(k)
+        else:
+            sets.append((t, [k]))
+    first = [k for _t, ks in sets for k in sorted(ks)]
+    return [items[k] for k in first + [k for k in range(len(items)) if k not in set(first)]], len(sets)
+
+
 def change(index, **new):
     """改這一頁的標題、備註、右邊放不放結果。"""
     items = load()
@@ -538,6 +553,7 @@ class BasketWindow:
         bar = tk.Frame(win, bg=T.CARD)
         bar.pack(side="bottom", fill="x", padx=pad, pady=(T.px(6), 0))
         for text, cmd, tip in (("↑", lambda: self._move(-1), "往前移（也可以直接拖曳那一列）"), ("↓", lambda: self._move(1), "往後移"),
+                               ("照溫度排", self._by_temp, "同一個溫度的圖放在一起，從低溫到高溫；同一個溫度裡照現在的順序。好幾個溫度畫在一起的放最後。可以復原"),
                                ("✕ 拿掉", self._remove, "從籃子拿掉這一頁；關掉這個視窗之前都可以復原"), ("清空", self._clear, "全部拿掉；關掉這個視窗之前都可以復原")):
             b = ttk.Button(bar, text=text, style="Small.TButton", command=cmd)
             b.pack(side="left", padx=(0, 4))
@@ -680,6 +696,19 @@ class BasketWindow:
         self._flush()
         move(k, step)
         self.refresh(at=k + step)
+
+    def _by_temp(self):
+        self._flush()
+        was, k = load(), self._sel()
+        new, n = by_temp(was)
+        if n < 2:
+            return self.tell("還不能照溫度排：要有兩個溫度以上，而且一頁只畫一個溫度（好幾個溫度畫在一起的分不出來）", "warn")
+        if new == was:
+            return self.tell(f"已經照溫度排好了（{n} 個溫度）", "ok")
+        save(new)
+        self._can_undo(was)
+        self.refresh(at=next((j for j, e in enumerate(new) if k is not None and e["png"] == was[k]["png"]), 0))
+        self.tell(f"照溫度排好了：{n} 個溫度，從低到高", "ok")
 
     def _remove(self):
         k = self._sel()

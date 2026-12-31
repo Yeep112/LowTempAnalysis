@@ -2341,9 +2341,9 @@ class HelpCenter:
             self._show_img(holder, name, hit)
             return
         tk.Label(holder, text="（正在用範例資料畫示意圖…）", bg=T.CARD, fg=T.NOTE, font=T.font(9)).pack(anchor="w")
-        import threading
+        from ..core import bgdraw as BG
         res = {}
-        threading.Thread(target=lambda: res.setdefault("v", EX.render(name)), daemon=True).start()
+        BG.start(lambda: res.setdefault("v", EX.render(name)), "example")
 
         def poll(n=0):
             if not holder.winfo_exists():

@@ -579,7 +579,7 @@ def peak_width(fig, items, p):
     table = []
     for r in rows:
         it, m, G = r["it"], r["m"], groups[r["g"]]
-        head = f"{it.run_id:<7d}{it.T if it.T is not None else float('nan'):6.3g}" + (f"   {G.short():<3s}" if both or framed else "")
+        head = f"{it.run_id:<7d}" + (f"{it.T:6.3g}" if it.T is not None else "     —") + (f"   {G.short():<3s}" if both or framed else "")
         if not m:
             out.append(head + ("   （你選了不要）" if r["manual"] else "   （框裡沒有明顯的峰）" if G.target else "   （找不到明顯的峰）"))
             table.append([it.run_id, it.T, "+" if r["side"] > 0 else "-"] + [""] * 8 + ["removed" if r["manual"] else "none", G.name])
