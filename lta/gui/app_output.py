@@ -2,6 +2,7 @@
 （使用者 18:40：app.py 太大，好幾個對話同時改容易衝突）。方法原封不動，App 繼承 OutputMixin，用法和以前一樣（app.save_figure()…）。"""
 from __future__ import annotations
 from ..core.quiet import swallowed as _swallowed
+from contextlib import contextmanager
 import csv
 import os
 import queue
@@ -169,7 +170,8 @@ class OutputMixin:
                 how = self._export_figure(self.fig, path)
         except Exception as e:
             traceback.print_exc()
-            messagebox.showerror("存圖", f"存圖失敗：{e}")
+            why = "這個檔案正在別的程式裡開著（PowerPoint、Acrobat、看圖程式），或這個資料夾不能寫。\n關掉那個程式，或換一個檔名、換一個資料夾再存一次。" if isinstance(e, PermissionError) else f"存圖失敗：{e}"
+            messagebox.showerror("存圖", why)
             return None
         finally:
             if want:
@@ -1243,6 +1245,47 @@ class OutputMixin:
             allc.pop(key, None)
         self._schedule_view_save()
 
+    def weak_on(self):
+        """「看弱的結構」現在這個分析有沒有開（依分析、依資料庫記住）。"""
+        return bool((self._view.get("weak") or {}).get(self._clim_store()))
+
+    def _log_on(self):
+        """「Y 軸 log」（色圖 = log 色階）開著：小的值已經放大了，「看弱的結構」先不疊上去。"""
+        from . import workbar
+        return workbar._ylog(self)
+
+    def set_weak(self, on):
+        key, w = self._clim_store(), self._view.setdefault("weak", {})
+        if key is None or bool(w.get(key)) == bool(on):
+            return
+        if on:
+            w[key] = True
+        else:
+            w.pop(key, None)
+        self._schedule_view_save()
+
+    def toggle_weak(self):
+        """一鍵：顏色多留給小的值（v2.204.0，建議 8）。只換顏色怎麼對，數值、上下限都不變；再按一次回來。"""
+        from ..core.colornorm import color_meshes, weak_helps
+        if not color_meshes(self.fig):
+            self.status("目前的圖沒有色圖：畫 2D 色圖類的功能後再按", "warn")
+            return None
+        on = not self.weak_on()
+        if on and self._log_on():
+            self.status("現在是 log 色階，小的值已經放大了。要用「看弱的結構」先取消「Y 軸 log」", "info")
+            return False
+        if on and not any(weak_helps(m) for m in color_meshes(self.fig)):
+            self.status("這張圖大部分的值已經在色階中間，放大弱的不會更清楚。雜訊蓋住的話先按「平滑」", "info")
+            return False
+        self.set_weak(on)
+        for k in range(len(color_meshes(self.fig)) if on else 0):
+            v = self.clim_override(k)                         # 之前自己調過 gamma 的：上下限留著，gamma 交給這個
+            if v and len(v) > 2 and abs(v[2] - 1) > 1e-3:
+                self.set_clim_override(k, (v[0], v[1], 1.0))
+        self._schedule_plot(delay=10)
+        self.status("看弱的結構：開著。顏色多留給小的值，數值、上下限不變；再按一次回來" if on else "看弱的結構：關掉了", "ok")
+        return on
+
     def after_clim_reset(self):
         self._schedule_plot(delay=10)
         self.status("色階：回到參數區的設定", "ok")
@@ -1259,7 +1302,7 @@ class OutputMixin:
         try:
             if str(rv.get()).startswith("手動"):
                 return
-            from .clim_ui import color_meshes
+            from ..core.colornorm import color_meshes
             ms = color_meshes(self.fig)
             if not ms:
                 return
@@ -1281,15 +1324,19 @@ class OutputMixin:
     def _apply_clims(self, fig=None):
         """重畫後套用色階視窗記住的上下限與 gamma。"""
         lst = (self._view.get("clims") or {}).get(self._clim_store()) or []
-        if not any(lst):
+        weak = self.weak_on() and not self._log_on()
+        if not any(lst) and not weak:
             return
-        from .clim_ui import apply_norm, color_meshes
-        for m, v in zip(color_meshes(fig or self.fig), lst):
+        from ..core.colornorm import apply_norm, color_meshes, show_weak
+        meshes = color_meshes(fig or self.fig)
+        for m, v in zip(meshes, lst):
             if v:
                 try:
                     apply_norm(m, *v)
                 except Exception:
                     _swallowed()
+        for m in meshes if weak else ():
+            show_weak(m)
 
     def _refresh_clim_dlg(self):
         dlg = getattr(self, "_clim_dlg", None)
@@ -1354,42 +1401,35 @@ class OutputMixin:
             workbar.show(self)
         tool = getattr(self, "_eraser_tool", None)
         applied = None
-        if not self._eraser_on and tool is not None and tool.pending:
+        if not self._eraser_on and tool is not None and tool.n_any() and not tool.done and tool.mpending is None:
             applied = tool.apply()                       # 使用者 17:02：再按一次「⌫ 修 noise」= 套用選好的點、再關掉
         from . import noise_ui as NZ
         if not self._eraser_on:
             self._noise_sel = None
         NZ.show(self)                                    # v2.139.0：圖上方那一列（怎麼修）；關掉就收起來
-        self._sync_spike_marks()
         self._set_icon_text("erase", "⌫ 修 noise ✓" if self._eraser_on else "⌫ 修 noise", "修 noise ✓" if self._eraser_on else "修 noise")
         try:
             self.canvas.get_tk_widget().configure(cursor="X_cursor" if self._eraser_on else "")
         except Exception:
             _swallowed()
         if self._eraser_on:
-            msg = ("⌫ 修 noise：開。在圖上點一下或拖曳框選一段（曲線、色圖都可以）→ 上面選平滑、直線補、接回去、拿掉；"
-                   "Enter = 拿掉、Esc 取消、Ctrl+Z 復原")
+            msg = "⌫ 修 noise：開。點一下或框選跳點，按 Enter 就拿掉（Ctrl+Z 復原、Esc 取消）；要平滑、直線補、接回去：按上面的按鈕"
         else:
             msg = "⌫ 修 noise：關" + (f"（選的 {applied[1]} 點已經{applied[0]}；Ctrl+Z 復原）" if applied and applied[0] else "")
         self.status(msg, "ok" if (self._eraser_on or applied) else "info")
         return self._eraser_on
 
-    def _sync_spike_marks(self):
-        """紅 ×（移除的點）只在橡皮擦開著時看得到（v2.74.0，使用者 18:05「套用後可以隱藏嗎」）：重畫之後、開關橡皮擦時都對一次。"""
-        from ..analysis1d import _common as C1
-        C1.SHOW_SPIKE_MARKS["on"] = bool(self._eraser_on)
-        n = 0
-        try:
-            for ax in self.fig.axes:
-                for ln in ax.get_lines():
-                    if getattr(ln, "lta_spike_mark", False) and ln.get_visible() != bool(self._eraser_on):
-                        ln.set_visible(bool(self._eraser_on))
-                        n += 1
-            if n:
-                self.canvas.draw_idle()
-        except Exception:
-            _swallowed()
-        return n
+    def show_removed(self, on=None):
+        """拿掉的點要不要畫紅 ×（v2.204.0，使用者 2026-12-30「移除完後不用顯示 ❌」）：平常不畫；要一點一點放回來時再打開。"""
+        from ..analysis1d._common import SHOW_REMOVED
+        SHOW_REMOVED["on"] = (not SHOW_REMOVED["on"]) if on is None else bool(on)
+        if self.gui_settings.get("show_removed", False) != SHOW_REMOVED["on"]:
+            self.gui_settings["show_removed"] = SHOW_REMOVED["on"]
+            ST.save_settings(self.gui_settings)
+            if self.result is not None:
+                self.plot()
+            self.status("拿掉的點畫紅 ×：開著「⌫ 修 noise」點它、按 Enter 就放回來" if SHOW_REMOVED["on"] else "拿掉的點不畫記號（Ctrl+Z 復原）", "ok")
+        return SHOW_REMOVED["on"]
 
     def _spikes_json(self):
         from ..core import spikes as SP
@@ -1416,6 +1456,8 @@ class OutputMixin:
             return None, 0
         if on is None:
             on = not all(set(idx) <= SP.removed(r, ch) for (r, ch), idx in groups.items())
+        if on and getattr(self, "raw_mode", False):          # 原始資料模式：拿掉了也看不出來 → 先關掉（v2.204.0）
+            self.toggle_raw(False)
         old = self._spikes_json()
         n = 0
         for (r, ch), idx in groups.items():
@@ -1428,7 +1470,7 @@ class OutputMixin:
             msg = f"{msg_prefix}{what} run {r} 的 1 個點（{ch} 第 {idx[0]} 點{where}）"
         else:
             msg = f"{msg_prefix}{what} {n} 個點（{len({r for r, _c in groups})} 筆）"
-        self._after_spikes(old, True, msg + "（原始資料不動；" + ("選紅 × 再按 Enter 放回；" if on else "") + "Ctrl+Z 復原）")
+        self._after_spikes(old, True, msg + "（原始資料不動；" + "Ctrl+Z 復原）")
         return what, n
 
     def _spike_where(self, rid, ch, i):
@@ -1560,6 +1602,8 @@ class OutputMixin:
                       state="normal" if n else "disabled")
         nv = sum(len(v) for v in (RP.VIEW.get(self.current[self.category].name) or {}).values())
         m.add_command(label=f"↺ 這個功能：只在圖上修過的全部放回（{nv}）", command=self.clear_view_fix, state="normal" if nv else "disabled")
+        from ..analysis1d._common import SHOW_REMOVED
+        m.add_command(label=("✓ " if SHOW_REMOVED["on"] else "") + "在圖上標出拿掉的點（紅 ×）", command=self.show_removed)
         m.add_separator()
         m.add_command(label="⇩ 匯出移除的點、修過的地方…", command=self.export_spikes, state="normal" if SP.SPIKES or RP.RAW else "disabled")
         m.add_command(label="⇧ 讀回移除的點、修過的地方…", command=self.import_spikes, state="normal" if self.db else "disabled")
@@ -1827,7 +1871,7 @@ class OutputMixin:
             lines = [f"資料庫：{self.db.name}",
                      f"run {info.run_id}　GUID：{info.guid or '—'}",
                      f"實驗描述：{self.desc_shown(info) or '—'}"
-                     + (f"（原本寫：{info.exp_name}）" if str(info.run_id) in self._desc_fixes() else "")]
+                     + (f"（原本寫：{info.raw_name or info.exp_name}）" if info.raw_name or str(info.run_id) in self._desc_fixes() else "")]
             fax = self.run_field_axis(info)
             if fax:
                 lines.append(f"磁場方向：{fax} 方向的磁鐵 = {M.field_symbol(fax, self.holder_for(info.run_id))}"
@@ -2008,6 +2052,13 @@ class OutputMixin:
     # ------------------------------------------------------------------ 存圖大小
     def _export_figure(self, fig, path, ex=None, dpi=None):
         """依「存圖大小」存檔；回傳說明文字。畫面上的圖不受影響。dpi：指定解析度（存圖視窗的預覽用低解析度）。"""
+        with self.as_saved(fig):
+            how = self._export_figure_inner(fig, path, ex, dpi)
+        return how + self.file_size_text(path)               # v2.107.0：順便說檔案多大
+
+    @contextmanager
+    def as_saved(self, fig):
+        """這段期間圖是「存出來的樣子」：只在畫面上的（可以拖的分界、釘住的讀值、量測中的線）先藏起來、白底、全部的點；存圖和簡報籃共用（v2.202.0）。"""
         undo = self._full_data(fig)                  # 舊電腦模式抽點的線：存圖用全部的點
         live = [a_ for ax_ in fig.axes for a_ in list(ax_.lines) + list(ax_.texts)
                 if (a_.get_gid() == "lta_live" or getattr(a_, "lta_split", False) or getattr(a_, "lta_split_label", False)
@@ -2030,8 +2081,7 @@ class OutputMixin:
         from . import legendhide as LH, darkfig as DF
         try:
             with LH.clean_legends(fig), DF.light_export(fig):   # v2.79.0 藏起來的不放；v2.83.0 深色模式存成白底
-                how = self._export_figure_inner(fig, path, ex, dpi)
-            return how + self.file_size_text(path)           # v2.107.0：順便說檔案多大
+                yield fig
         finally:
             undo()
             self._exporting = False
@@ -2077,7 +2127,7 @@ class OutputMixin:
                 return {}
             runs = [(it.run_id, getattr(getattr(it, "info", None), "guid", "") or "") for it in items]
             data = RS.build(a.name, self.category, runs, os.path.basename(self.db.path), self._params(),
-                            user="", app_version=__version__)
+                            user="", app_version=__version__, steps=self.steps_now())
             return {self.PNG_KEY: json.dumps(data, ensure_ascii=True, separators=(",", ":"), default=str)}
         except Exception:
             return {}
@@ -2380,9 +2430,20 @@ class OutputMixin:
                 sp = {}
         except Exception:
             sp = {}
-        return RS.build(a.name, self.category, runs, db_path, params,
-                        cards=cards, text=getattr(res, "text", "") or "",
-                        files=files, user=ID.name(), app_version=__version__, preset=preset, spikes=sp, repairs=fixes)
+        out = RS.build(a.name, self.category, runs, db_path, params,
+                       cards=cards, text=getattr(res, "text", "") or "",
+                       files=files, user=ID.name(), app_version=__version__, preset=preset, spikes=sp, repairs=fixes, steps=self.steps_now())
+        if getattr(self, "_paper_saved", None):                  # v2.194.0：「論文圖」存的 → 大小、字型、每條線的設定一起記，之後可以重新匯出一樣的圖
+            from . import paper_ui as PU
+            spec = PU.spec_for(self, files)
+            if spec:
+                out["paper"] = spec
+        return out
+
+    def open_paper(self, spec=None):
+        """「輸出 → 論文圖…」（v2.194.0）。"""
+        from . import paper_ui as PU
+        return PU.open_window(self, spec)
 
     def _result_name(self):
         from ..core import results as RS

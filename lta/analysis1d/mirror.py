@@ -11,7 +11,11 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import oneway as OW
+from ..core import pipeline as PL
+from ..core.leftout import said
 from ..core.registry import P, Result, analysis, sharp
+from ..analysis2d import _izero as I0
 from ._common import axis_scale, break_jumps, contrast_color, curves_of, empty_page, pre_order, sweep_legs
 
 NAME = "正負對折比較（Ic⁺、|Ic⁻| 差多少）"
@@ -147,12 +151,13 @@ def _start(q):
     return float(np.median(q["y"][:n])) if q["x"][0] <= 0.05 * q["x"][-1] else None
 
 
-@analysis("1D", NAME, group="看資料", icon="⇋", order=39, params=[
+@analysis("1D", NAME, group="看圖", icon="⇋", order=39, trim=True, params=[
     P("legs", "比哪一段", LEGS[0], LEGS, tip="往外掃（0 → 最大）量到的是切換電流，往回掃的是回復電流，本來就不一樣大：兩邊要用同一種才能比"),
     P("flip", "翻過來的時候", FLIP[0], FLIP, tip="V 對 I 是奇函數：X、Y 都變號；dV/dI、電阻是偶函數：只有 X 變號。自動看兩邊最外面的正負號"),
     P("zero", "兩條都從 0 開始（減掉 I = 0 的電壓）", False, tag="從 0 開始",
       tip="放大器的零點沒對準時，翻過來兩條會差兩倍的零點，看起來像不對稱"),
     P("kink", "標出剛開始跳起來的那一點", True, tip="和 ◈ 轉折點同一個找法：從 0 往外第一個明顯的轉折。找不到、慢慢彎的不標"),
+    I0.param("看圖"),
     P("mirror_diff", "下面加畫兩條的差", False, aux=True, shared=True, tip="同一個 |I|：（I > 0）−（I < 0 翻過來）"),
     P("mirror_b", "下面加畫 Ic⁺、|Ic⁻| 對磁場", False, aux=True, shared=True, active=lambda p: p.get("kink", True), needs="「標出剛開始跳起來的那一點」要開著",
       tip="停在三個以上的磁場各量正、負：磁場是描述裡寫的那個（By_-0.5mT）。可以和磁場掃描的 2D「描出隨磁場變的 Ic」對照"),
@@ -161,19 +166,29 @@ def _start(q):
 def mirror(fig, items, p):
     from ..core.kink import first_kink, y_at
     from ..core.runfilter import condition, field_settings, field_text, tell_apart, varies, voltage_settings
+    from ..core import ivkind as IK
+    seen = [IK.verdict(it) for it in items]
+    flat = p.get("kink", True) and seen and all(v and v["sc"] == "no" for v in seen)      # 沒有超導轉變的：對折照畫，不標轉折點、不給 Ic（v2.175.0）
+    if flat:
+        p = dict(p, kink=False)
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves])
     sy, yl = axis_scale([c.y for c in curves])
     order = min(2, max(pre_order(curves[0].y), int(getattr(curves[0].y, "times", 0) or 0)))      # lock-in 的 dV/dI、資料處理微分過的
-    parts, blunt = [], 0
+    runs_, amp_ = [it.run_id for it in items], curves[0].x.unit == "A"
+    off = lambda run: I0.value(p, sx, run) if amp_ else 0.0                  # 扣掉電流零點（v2.206.0）：橫軸是樣品真的電流      # noqa: E731
+    parts, blunt, few = [], "", []
     for it, c in zip(items, curves):
         exp = getattr(it.info, "exp_name", "")
         cond = (None if it.T is None else float(f"{it.T:.2g}"), tuple((ax, round(b, 9)) for ax, b, _v, _u in field_settings(exp)), tuple(voltage_settings(exp)))
         own = sharp(it)         # 開了平滑：曲線照平滑的畫，轉折點用沒平滑的找（平滑會把跳變抹寬，Ic 變小；v2.173.0）
         cs = c if own is it else own.curve()
-        blunt = max([blunt, *(int(float(st.get("window") or 11)) for st in it.steps if st.get("key") == "smooth")]) if own is not it else blunt
-        for q, w in zip(halves(c.x.values, c.y.values), halves(cs.x.values, cs.y.values)):
-            parts.append(dict(q, raw=(w["x"], w["y"]), it=it, run=it.run_id, cond=cond, named=(condition(it.info, {"T", "B", "gate"}) if hasattr(it.info, "exp_name") else "") or it.label))
+        blunt = max(blunt, PL.smooth_note(it.steps, "轉折點", ("會", "曲線", "")), key=len) if own is not it else blunt
+        two_ = halves(c.x.values, c.y.values)
+        if not two_:
+            few.append((it.run_id, "點太少（一半不到 6 點）"))
+        for q, w in zip(two_, halves(cs.x.values, cs.y.values)):
+            parts.append(dict(q, x=q["x"] + q["side"] * off(it.run_id), raw=(w["x"], w["y"]), it=it, run=it.run_id, cond=cond, named=(condition(it.info, {"T", "B", "gate"}) if hasattr(it.info, "exp_name") else "") or it.label))
     use, same = pick(parts, p.get("legs", LEGS[0]))
     name, _, unit = xl.partition(" (")
     unit = unit.rstrip(")")
@@ -233,15 +248,19 @@ def mirror(fig, items, p):
         neg = q["side"] < 0
         ln, = ax.plot(*break_jumps(q["x"] / sx, q["y"] / sy)[:2], "--" if neg and not two else "-", color=col, lw=1.4,
                       label="_nolegend_" if id(q) in mate else both(q, paired[id(q)]) if id(q) in paired else line_name(q))
+        q["line"] = ln
         ln.lta_groups = (sign[q["side"]],) if paired else ()   # 點圖例的「I > 0」：所有 I > 0 的一起藏
+    if two:
+        from ..analysis2d._common import see_both
+        see_both(*(next((q["line"] for q in use if q["side"] == s), None) for s in (1, -1)))
     kinks = {}
     if p.get("kink", True):
         for q in use:
             x_, y_ = q["raw"]
             got = first_kink(x_, -y_ if odd and q["side"] < 0 else y_, side=1, order=order)
             if got:
-                kinks[id(q)] = float(got["x"])
-                mk, = ax.plot([got["x"] / sx], [y_at(q["x"], q["y"], got["x"]) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
+                kinks[id(q)] = at = float(got["x"]) + q["side"] * off(q["run"])
+                mk, = ax.plot([at / sx], [y_at(q["x"], q["y"], at) / sy], "o", ms=8, mfc="none", mew=1.8, color=q["color"], gid="nohover")
                 mk.lta_groups = (sign[q["side"]],) if paired else ()
     ax.set_xlabel(f"|{name}|" + (f" ({unit})" if unit else ""))
     ax.set_ylabel(yl)
@@ -249,7 +268,7 @@ def mirror(fig, items, p):
     ax.margins(x=0.02)
     lines = [("I < 0 的那一半繞原點翻過來（I → −I、V → −V）" if odd else "I < 0 的那一半左右翻過來（I → −I，Y 不變號）")
              + "；" + ("兩邊都是往外掃（0 → 最大）" if same and use[0]["out"] else "兩邊都是往回掃（最大 → 0）" if same else
-                      "⚠ 一邊往外掃、一邊往回掃：切換電流和回復電流本來就不一樣大，差距不全是不對稱")]
+                      "一邊往外掃（切換）、一邊往回掃（退回超導）")]
     cards, table, actions = [], [], []
     P_, N_ = ("Ic⁺", "|Ic⁻|") if curves[0].x.unit == "A" else ("+ 邊", "− 邊")
     fmt = lambda v: f"{v / sx:.4g} {unit}".strip()      # noqa: E731
@@ -293,13 +312,16 @@ def mirror(fig, items, p):
         big = max(table, key=lambda t: abs(t[5]))
         cards += [("η 最大", f"{big[5] * 100:+.1f} %（{rows_[table.index(big)][0]}）")]
     if blunt and kinks:
-        lines.append(f"轉折點用沒有平滑的資料找：平滑 {blunt} 點會讓它少約 {(blunt - 1) // 2} 個電流點。曲線照你開的平滑畫")
+        lines.append(blunt)
     again, rep = repeats(pr, kinks, (P_, N_), fmt, sx, unit) if len(pr) > 1 else ([], [])
     lines += again
     if table:
         lines.append(f"η =（{P_} − {N_}）÷（{P_} + {N_}）")
         if len(table) == 1:
             lines += ["只有一對：切換電流每次量本來就會跳一點。", "要重複量幾次、或反轉磁場看差的方向會不會跟著反過來，才能說是二極體效應"]
+        if curves[0].x.unit == "A":
+            worst = max(table, key=lambda t: abs(t[4]))[4]
+            lines = I0.told(p, sx, unit, runs_) + lines + ([I0.caveat(worst, sx, unit)] if not I0.filled(p, sx, runs_) and cards and any(c[0] in ("η", "η 最大") for c in cards) else [])
     left = [q for q in use if not any(q is x for ab in pr for x in ab)]
     if left:
         lines.append("沒有配到對的（溫度、磁場、閘極不一樣）：" + "、".join(f"run {q['run']}（{'+' if q['side'] > 0 else '−'}）" for q in left))
@@ -330,7 +352,16 @@ def mirror(fig, items, p):
         ex["Ic"] = (["run_plus", "run_minus", f"Ic+ ({c0.x.unit})", f"|Ic-| ({c0.x.unit})", f"delta ({c0.x.unit})", "eta", "T (K)", "B in name (T)"], table)
     if rep:
         ex["Ic_repeat"] = (["condition", "n", f"Ic+ mean ({c0.x.unit})", f"Ic+ std ({c0.x.unit})", f"|Ic-| mean ({c0.x.unit})", f"|Ic-| std ({c0.x.unit})"], rep)
+    if rep and max(r[1] for r in rep) >= 3:                                 # 重複量了三對以上：有一頁專門看（v2.182.0）
+        from . import repeat as RP
+        actions.append(("重複量的平均、誤差", RP.open_page))
     if at_B:
         actions.append(("和磁場色圖的描線比", on_map))
-    return Result(text="\n".join(lines), cards=cards, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
+    if flat:
+        lines.append(f"沒有標轉折點、不給 Ic：沒有看到超導轉變（run {items[0].run_id}：{IK.why(seen[0])}）")
+        actions.append(("當作有超導轉變", IK._act("yes", [it.run_id for it in items])))
+    step_ = float(np.median(np.diff(np.unique(use[0]["x"]))))               # 退回的真的比較小才提醒（v2.207.0）
+    slow = next((h for q, r in pr if kinks.get(id(q)) and kinks.get(id(r)) for h in [OW.of_two(q, r, lambda w: [kinks[id(w)]], step_)] if h), None) if curves[0].x.unit == "A" and not same else None
+    lines = OW.said([slow], [q["run"] for ab in pr for q in ab if not q["out"]], "正負差多少") + lines if slow else lines
+    return Result(text="\n".join(said(few) + lines), cards=cards, doubt={c[0]: OW.MIXED for c in cards if c[0] in ("差", "差最多", "η", "η 最大")} if slow else {}, actions=actions, export=ex, hide_aux=() if len(at_B) >= 3 else ("mirror_b",),
                   hint="圈 = 從 0 往外剛開始跳起來的那一點；想看哪裡差最多：「＋ 輔助 → 下面加畫兩條的差」")

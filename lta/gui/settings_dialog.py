@@ -14,7 +14,7 @@ import sys
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, colorchooser
 
-from . import theme as T
+from . import icons as IC, theme as T
 from .widgets import ScrollFrame, Tooltip, Flow, WrapCheck
 from . import style as ST
 from .colors import THEME_PRESETS, DEFAULT_CYCLE, SWATCHES, LOOK_BASE, parse_color, describe_base
@@ -59,7 +59,7 @@ class SettingsDialog:
         bf.pack(side="bottom", fill="x", padx=10, pady=(4, 10))
         sr = tk.Frame(win, bg=T.BG)                  # v2.107.0：找設定（打「圖例」「字型」→ 跳到那一頁、那一項）
         sr.pack(side="top", fill="x", padx=10, pady=(8, 0))
-        tk.Label(sr, text="⌕ 找設定", bg=T.BG, fg=T.MUTED, font=T.font(9)).pack(side="left")
+        IC.lead(tk.Label(sr, bg=T.BG, fg=T.MUTED, font=T.font(9)), "search", "⌕", "找設定").pack(side="left")
         self.find_var = tk.StringVar()
         self.find_entry = ttk.Entry(sr, textvariable=self.find_var, width=22)
         self.find_entry.pack(side="left", padx=6)
@@ -642,6 +642,9 @@ class SettingsDialog:
         self.feat_frequent = tk.BooleanVar(value=self.app.gui_settings.get("feat_frequent", True))
         WrapCheck(f, wraplength=T.px(760), text="左邊功能清單最上面顯示「★ 常用」（這台電腦用得最多的 3 個功能）",
                         variable=self.feat_frequent).pack(anchor="w")
+        self.feat_fold = tk.BooleanVar(value=self.app.gui_settings.get("feat_fold", True))
+        WrapCheck(f, wraplength=T.px(760), text="左邊功能清單：現在選的用不到的收成一列「其他 N 個」（點開看得到每一個和原因）",
+                        variable=self.feat_fold).pack(anchor="w")
         self.rows_one = tk.BooleanVar(value=bool(self.app._rows_exclusive()))
         WrapCheck(f, wraplength=T.px(760), text="樣式 / 多張圖 / 通用三列一次只展開一列（小螢幕預設打開，圖才不會被擠掉）",
                         variable=self.rows_one).pack(anchor="w")
@@ -899,7 +902,7 @@ class SettingsDialog:
                 cfg["live_s"] = min(max(int(float(self.live_var.get())), 1), 600)
             except (TypeError, ValueError):
                 pass
-        for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent", "health_marks", "mono_icons", "plot_font_same",
+        for key in ("fast_preview", "auto_stack", "auto_width", "feat_frequent", "feat_fold", "health_marks", "mono_icons", "plot_font_same",
                     "fig_by_date", "bg_three", "db_picker", "fx", "proc_tags", "proc_tags_save", "proc_tags_name",
                     "fit_resid"):
             if hasattr(self, key):

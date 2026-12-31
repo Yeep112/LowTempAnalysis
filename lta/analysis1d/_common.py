@@ -3,7 +3,6 @@ from __future__ import annotations
 from ..core.quiet import swallowed as _swallowed
 
 import numpy as np
-from ..core.lazy import savgol_filter
 
 from ..core.common import clean_sort, derivative
 from ..core.measurement import si_scale, derivative_unit, deriv_symbol, deriv_times, PREFIX_CHOICES
@@ -141,14 +140,23 @@ def plot_sweep(ax, fx, fy, bx, by, color, label, lw=1.3, **kw):
 # 「⌫ 修 noise」：圖上每一個原始點的位置（v2.72.0）
 # ---------------------------------------------------------------------------
 SPIKE_X = dict(marker="x", color="#dc2626", ms=6.5, mew=1.4, ls="none", gid="nohover", zorder=18)
-SHOW_SPIKE_MARKS = {"on": False}      # 紅 × 只在「⌫ 修 noise」開著時畫（套用、關掉之後藏起來；v2.74.0，使用者 18:05）
+SHOW_REMOVED = {"on": False}          # 拿掉的點要不要畫紅 ×（v2.204.0，使用者 2026-12-30「移除完後不用顯示 ❌，只需要能復原」）：平常不畫；「⌫ 修 noise」按右鍵可以打開
+
+
+def crossed(ax, x, y, label=None):
+    """刪掉的點：平常什麼都不畫（連縱軸範圍也不受影響）；打開「顯示拿掉的點」才畫紅 ×。"""
+    if SHOW_REMOVED["on"]:
+        ax.plot(x, y, "x", ms=5, mew=1.4, color="#ef4444", ls="none", gid="nohover", label=label)
+
+
 
 
 def mark_removed(ax, x, y):
-    """移除的原始點畫紅 ×（橡皮擦開著時看得到、可以選來放回；關著時藏起來）。"""
+    """移除的原始點：打開「顯示拿掉的點」才畫紅 ×；平常不畫（藏起來的 × 也會把縱軸撐大，所以是真的不畫）。"""
+    if not SHOW_REMOVED["on"]:
+        return None
     ln, = ax.plot(x, y, **SPIKE_X)
     ln.lta_spike_mark = True
-    ln.set_visible(bool(SHOW_SPIKE_MARKS["on"]))
     return ln
 
 
@@ -192,16 +200,25 @@ def erasable_curve(ax, it, c, sx, sy, off=0.0, sweep=None, x_plot=None):
     except Exception:
         return
     n = len(c.x.values)
-    if len(raw.y.values) != n or n == 0:
+    less = len(raw.y.values) - n                              # 處理裡的微分：每微一次少一點
+    if not 0 <= less <= sum(st.get("key") == "deriv" for st in it.steps or []) or n == 0:
         return
     ch = raw.y.name
     xv = np.asarray(c.x.values if x_plot is None else x_plot, float)
+    along, line = c.x.values, np.asarray(c.y.values, float)
+    if less:                                                  # 微分的點在兩點中間 → 原始的第 i 點放在它前後兩點的中間（v2.204.0）；點那裡拿掉的才是跳掉的那一點
+        ok = np.isfinite(line)
+        if ok.sum() < 2:
+            return
+        at = np.arange(n + less) - 0.5 * less
+        n, along = n + less, raw.x.values
+        xv, line = np.interp(at, np.arange(len(xv)), xv), np.interp(at, np.flatnonzero(ok), line[ok])
     idx_f = np.arange(n, dtype=float)
-    _fx, fi, _bx, bi = split_sweep(c.x.values, idx_f, sweep or SWEEP_MODES[3])
+    _fx, fi, _bx, bi = split_sweep(along, idx_f, sweep or SWEEP_MODES[3])
     shown = np.concatenate([fi, bi])
     shown = np.unique(shown[np.isfinite(shown)].astype(int))
     gone = np.array(sorted(i for i in SP.removed(it.run_id, ch) if 0 <= i < n), int)
-    y = np.asarray(c.y.values, float).copy()
+    y = line.copy()
     if len(gone):
         y = np.where(np.isin(np.arange(n), gone), np.asarray(raw.y.values, float), y) if not it.steps \
             else _fill_index_gaps(y, gone)
@@ -249,6 +266,21 @@ def erasable_on_line(ax, it, c, xs_raw, fx, fy, bx=(), by=(), sx=1.0, sweep=None
 # ---------------------------------------------------------------------------
 # 取資料
 # ---------------------------------------------------------------------------
+def set_aside(ax, x, y, sx=1.0, sy=1.0):
+    """單獨跳開的點（前後一樣高、只有這一兩點跳開）不拿來算：畫成空心灰點 → (那幾點改成 NaN 的 y, 幾點)（v2.207.0；和「電阻 R（直線擬合）」同一套 linefit.calm）。"""
+    from ..core import linefit as LF
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    k = np.flatnonzero(np.isfinite(x) & np.isfinite(y))
+    out = k[~LF.calm(x[k], y[k])]
+    if not len(out):
+        return y, 0
+    if ax is not None:
+        ax.plot(x[out] / sx, y[out] / sy, "o", ms=4, mfc="none", mec="0.6", mew=0.8, gid="nohover")
+    y = y.copy()
+    y[out] = np.nan
+    return y, len(out)
+
+
 def curves_of(items):
     """取所有 item 的 Curve，並確認量測方式一致（疊圖時單位才有意義）。"""
     curves = [it.curve() for it in items]
@@ -270,7 +302,7 @@ def axis_scale(axes, choice="自動"):
 # 微分
 # ---------------------------------------------------------------------------
 def compute_derivative(x, y, method=METHODS[0], window=11, order=3, merge=True):
-    """dy/dx。回傳 (x 中點或格點, dy/dx)，單位與輸入相同（SI）。"""
+    """dy/dx。回傳 (每兩點的中間, dy/dx)，單位與輸入相同（SI）；平滑微分先內插到等間距。"""
     x, y = clean_sort(x, y, merge)
     if len(x) < 3:
         return np.array([]), np.array([])
@@ -284,7 +316,18 @@ def compute_derivative(x, y, method=METHODS[0], window=11, order=3, merge=True):
     w = min(w, len(grid) - (1 - len(grid) % 2))
     if w <= order:
         return derivative(x, y)
-    return grid, savgol_filter(yg, w, int(order), deriv=1, delta=step)
+    from ..core.edgesmooth import slopes                    # v2.204.0（建議 6）：一格就跳上去的地方還是一格寬，折角旁邊沒有假的尖角
+    return 0.5 * (grid[1:] + grid[:-1]), slopes(yg, w, int(order)) / step
+
+
+def plain_derivative(x, y, p):
+    """整條用同一個視窗的微分（跳變也抹）：平滑最多會把峰抹多寬（半高寬的分辨率用）。"""
+    if p["method"] == METHODS[0]:
+        return derivative(x, y)
+    from ..core.edgesmooth import plain_slopes
+    x, w, order = np.asarray(x, float), int(p["window"]), int(p["order"])
+    w = max(w + (w % 2 == 0), order + 2 + (order % 2 == 0))
+    return 0.5 * (x[1:] + x[:-1]), plain_slopes(y, w, order) / float(x[1] - x[0])
 
 
 D_ORDERS = ["一次微分", "二次微分"]
@@ -441,7 +484,7 @@ def _twin_params():
           tip="微分在上面佔多少高度，曲線佔剩下的；在圖上按住中間那條淡淡的虛線上下拖也可以改"),
         P("tw_smooth_mode", "微分要不要平滑", TW_SMOOTH[0], TW_SMOOTH, raw=TW_SMOOTH[0], tag="微分平滑",
           tip="預設不平滑：畫原始的微分，峰的高度、形狀都不變。雜訊很大想看趨勢時選「原始的 + 平滑的」（多一條 Savitzky-Golay "
-              "平滑過的粗線，原始的還在）或「只畫平滑的」。注意：平滑會把很窄的峰壓低、變寬。只影響這張圖，參數的「微分方法」不變"),
+              "平滑過的粗線，原始的還在）或「只畫平滑的」。和雜訊差不多高的窄峰會變矮、變寬。只影響這張圖，參數的「微分方法」不變"),
     ]
 
 
@@ -600,6 +643,7 @@ def empty_page(fig, text, more=""):
     """沒有東西可以畫：只寫原因和要選什麼資料，不畫空的 0–1 座標軸（v2.136.0；看起來像畫壞了）。"""
     fig.clear()
     ax = fig.add_subplot(111)
+    ax._lta_message = True                                                  # 給人看的說明，不是圖：不用翻成英文（core/figtext.py 的測試）
     ax.set_axis_off()
     ax.text(0.5, 0.54, text, transform=ax.transAxes, ha="center", va="bottom", fontsize=12, color="0.35", gid="nohover")
     if more:
@@ -735,7 +779,7 @@ def _spec(ax):
 
 
 def tidy_legends(fig, renderer, skip=(), drawn=False, low=()):
-    """圖例擋到東西就換到空的角落（v2.146.0），沒有空的就移到圖下面（v2.144.0；每次重新排版前）：放在圖裡面的，蓋住 5 % 以上的資料點、或佔座標軸 20 % 以上（色圖 10 %）；
+    """圖例擋到東西就換到空的角落（v2.146.0），沒有空的就移到圖下面（v2.144.0；每次重新排版前）：放在圖裡面的，蓋住資料點（多於 0.75 %）、或佔座標軸 20 % 以上（色圖 10 %）；
     放在圖右邊的，比整張圖的 42 % 還寬（圖會被擠掉、字被切掉）。其他的不動；skip = 使用者自己拖過位置的座標軸。
     drawn=True：已經排好、畫過了，用座標軸真正的大小再看一次（第一次畫之前只能用估的）。low = 上一張同樣的圖最後放在圖下面的座標軸：直接放下面，
     不要先畫在裡面、半秒後又跳下去（v2.168.0）。回傳移了幾個。"""
@@ -771,11 +815,21 @@ def tidy_legends(fig, renderer, skip=(), drawn=False, low=()):
                     lg._set_loc(code)
                     n += 1
                     continue
-            bad = big or cov > 0.05
+            bad = big or cov > 0.0075                                             # v2.205.0：以前 5 % 以內的留在原地（25 條的圖蓋住 189 點）
         if bad:
             share = min(cell.width / 0.8, 1.0)
             n += _legend_down(ax, lg, share)
     return n
+
+
+def settle_legends(fig):
+    """不在視窗裡的圖（匯出的程式碼、`lta.api.plot`，v2.205.0）：圖例擋到資料就移開，和視窗裡一樣。畫一次才知道座標軸真正多大。"""
+    get = getattr(getattr(fig, "canvas", None), "get_renderer", None)
+    if get is None or all(ax.get_legend() is None for ax in fig.axes):
+        return 0
+    n = tidy_legends(fig, get())
+    fig.canvas.draw()
+    return n + tidy_legends(fig, get(), drawn=True)
 
 
 def tidy_ylabels(fig, renderer):
@@ -1052,7 +1106,8 @@ def noise_estimate(x, y, method=METHODS[0], window=11, order=3, merge=True):
     w = min(w, len(grid) - (1 - len(grid) % 2))
     if w <= order:
         return sigma, None
-    res = yg - savgol_filter(yg, w, int(order))
+    from ..core.edgesmooth import keep_edges
+    res = yg - keep_edges(yg, w)
     return sigma, float(np.sqrt(np.nanmean(res ** 2)))
 
 

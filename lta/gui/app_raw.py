@@ -12,6 +12,7 @@ from ..core.quiet import swallowed as _swallowed
 import tkinter as tk
 
 from . import theme as T
+from ..core.runfilter import run_span
 from ..core import pipeline as PL
 from ..core import registry as RG
 from ..core import spikes as SP
@@ -323,7 +324,7 @@ class RawMixin:
         a = self.current[self.category]
         items = list(getattr(self, "last_items", None) or [])
         ids = [it.run_id for it in items] or [r.run_id for r in self._selected_infos()]
-        runs = (f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）") if ids else "（沒有選 run）"
+        runs = run_span(ids) or "（沒有選 run）"
         db = self.db.name if self.db else ""
         chans = []
         for it in items:

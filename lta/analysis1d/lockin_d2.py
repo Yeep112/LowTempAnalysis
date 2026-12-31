@@ -63,7 +63,7 @@ def _step(arrs):
     return 1.15 * float(np.median(spans)) if spans else 0.0
 
 
-@analysis("1D", NAME, group="看資料", icon="〰", order=35.5, modes=("current_bias",), requires=L3._requires, params=[
+@analysis("1D", NAME, group="看圖", icon="〰", order=35.5, modes=("current_bias",), requires=L3._requires, params=[
     P("d2_y", "下面那張畫", YS[0], YS,
       tip="log₁₀|d²V/dI²|：取絕對值再取 log，很小的台階、彎折也看得出來（正負號看不到）"),
     P("method", "微分方法", METHODS[1], METHODS, raw=METHODS[0], tag="SG 平滑微分",

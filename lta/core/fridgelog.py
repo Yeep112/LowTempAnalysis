@@ -258,3 +258,148 @@ def cooldown_of(start, cds):
         if a <= day <= b:
             return n
     return None
+
+
+# ---------------------------------------------------------------- v2.183.0：兩筆之間樣品有沒有升到 Tc 以上（重複量零磁場時分第幾次降溫）
+SAMPLE = "9"           # 樣品 holder（FSE）的溫度；沒有這個通道就用 🌡 視窗選的那一個
+HOLE_S = 1800.0        # log 每分鐘一筆；空白超過半小時 = 看不出來（v2.184.0：不管隔多久。以前隔得久的允許空白兩成，10 小時裡少了 2 小時還說「沒有升溫」）
+SCAN_DAYS, SCAN_S = 60, 6.0          # 一次最多看幾天、花幾秒（Synology 隨選同步：沒網路時一個檔可能卡好幾秒）
+
+
+# 升到幾 K 以上算重新降溫。只有這幾種可以選（v2.184.0）：可以隨便填的話，AI 連線或別的程式一直換門檻重問，就猜得出 log 裡的溫度
+ABOVE = {"8 K（NbSe₂、NbS₂…）": 8.0, "10 K（有 Nb）": 10.0, "20 K（有 NbN、NbTiN）": 20.0}
+
+
+def above_of(choice):
+    """選的門檻 → K；不在清單裡的一律當第一種。"""
+    return ABOVE.get(choice, next(iter(ABOVE.values())))
+
+
+def between(items, pairs=()):
+    """選了好幾張磁場圖：中間有沒有重新降溫 → 幾行字；pairs = [(正電流的 run, 負電流的 run)…]：一對裡面隔了一次降溫的要特別提醒（v2.184.0；使用者 2026-12-28 同意兩次）。只寫有／沒有／看不出來和 run 編號，沒有 log 就什麼都不寫。"""
+    warm = getattr(getattr(items[0], "book", None), "warm", None) if items else None
+    if warm is None or len({it.run_id for it in items}) < 2:
+        return []
+    above = above_of(None)
+    new, blank = warm.starts([it.info for it in items], above)
+    inside = lambda r, a, b: min(a, b) < r <= max(a, b)      # noqa: E731
+    out, other = [], sorted(r for r in new if not any(inside(r, a, b) for a, b in pairs))      # 隔在一對中間的寫在 ⚠ 那一行，不要講兩次
+    if other:
+        out.append(f"run {'、'.join(map(str, other))} 之前重新降溫過（樣品升到 {above:g} K 以上；照冷凍機 log）：卡住的磁通每次降溫會變，前後的磁場中心、正負不一樣，可能是這樣來的")
+    apart = [f"{a} 和 {b}" for a, b in pairs if any(inside(r, a, b) for r in new)]
+    if apart:
+        out.append(f"⚠ 正、負電流不是同一次降溫量的：run {'、'.join(apart[:4])}{'…' if len(apart) > 4 else ''}（中間樣品升到 {above:g} K 以上；照冷凍機 log）。I⁺、I⁻ 的差別可能只是磁通卡的位置不同，不能當成二極體效應；同一次降溫裡補量一張")
+    if blank:
+        some = "、".join(f"{a} 和 {b}" for a, b in blank[:3]) + ("…" if len(blank) > 3 else "")
+        out.append(f"run {some} 中間的冷凍機 log 不完整，看不出來有沒有重新降溫")
+    return out or [f"這 {len({it.run_id for it in items})} 張中間沒有重新降溫（樣品沒有升到 {above:g} K 以上；照冷凍機 log）"]
+
+
+def apart(items, pairs):
+    """pairs = [(正電流的 run, 負電流的 run)…] → 哪幾對（第幾個）中間重新降溫過；沒有 log、看不出來的不算（v2.187.0：結果卡標 ⚠ 用）。和 between 同一次判斷，不會再讀一次。"""
+    warm = getattr(getattr(items[0], "book", None), "warm", None) if items else None
+    if warm is None or len({it.run_id for it in items}) < 2:
+        return []
+    new, _blank = warm.starts([it.info for it in items], above_of(None))
+    return [k for k, (a, b) in enumerate(pairs) if any(min(a, b) < r <= max(a, b) for r in new)]
+
+
+# 名稱標的溫度和 log 差多少算「差太多」（v2.191.0）。固定的，不能調：可以調的話一直換就猜得出溫度
+OFF_REL, OFF_K, OFF_ASKS = 0.05, 0.05, 3
+
+
+def off_label(items):
+    """名稱標的溫度（T_1.6K）和量測時樣品的溫度（FSE）差不差 → 幾行字（v2.191.0）。
+    涉及隱私，使用者 2026-12-28 同意兩次（「6做A」「同意」）：只讀選的那幾筆開始到結束的 CH9，只在這台電腦上比；寫出去的只有 run 編號＋差不多／差太多／看不出來，
+    溫度、時間、資料夾都不寫。只有 JDE、描線、多筆 Ic(B) 三頁用（測試會擋別的頁面）。"""
+    warm = getattr(getattr(items[0], "book", None), "warm", None) if items else None
+    if warm is None:
+        return []
+    got = warm.labels([it.info for it in items])
+    say = lambda want: "、".join(str(r) for r in sorted(got) if got[r] is want)      # noqa: E731
+    good, bad, blank = say(True), say(False), say(None)
+    out = [f"⚠ run {bad} 名稱標的溫度和冷凍機 log 差太多（差 5 % 或 0.05 K 以上）：對溫度比的時候先不要用，或在清單改成對的溫度"] if bad else []
+    if good and not bad:
+        out.append(f"名稱標的溫度和冷凍機 log 差不多（run {good}）")
+    if blank and (good or bad):                                              # 全部都看不出來（沒有 log、太短）就不寫
+        out.append(f"run {blank} 的冷凍機 log 不夠，看不出來標的溫度對不對")
+    return out
+
+
+class WarmLog:
+    """給分析用的：只回答「哪幾筆之前樣品升到 above 以上過」。溫度、時間不往外給——分析結果會進文字、CSV、AI 連線，log 的內容不要跟著出去
+    （使用者 2026-12-28 同意的範圍：只在這台電腦上讀，不寫進別的地方）。"""
+
+    def __init__(self, root, main=None):
+        self.root, self._main, self._memo, self._ch = root, str(main or DEFAULT_MAIN), {}, None
+        self._label, self._asked, self._has = {}, {}, None
+
+    def _channel(self):
+        if self._ch is None:
+            self._ch = SAMPLE if SAMPLE in channels(self.root) else self._main
+        return self._ch
+
+    def labels(self, infos):
+        """→ {run: 標的溫度對嗎 True／False／None（看不出來）}；沒有標溫度的不在裡面。只看 CH9（沒有這個通道就都看不出來）；溫度不往外給。"""
+        import time
+        out, t_end = {}, time.monotonic() + SCAN_S
+        if self._has is None:
+            self._has = SAMPLE in channels(self.root)
+        for i in infos:
+            T_, w = getattr(i, "T_K", None), run_window(i)
+            if T_ is None or not math.isfinite(T_) or w is None:
+                continue
+            key, now = (i.run_id, round(float(T_), 6)), time.monotonic()
+            hit = self._label.get(key)
+            if hit is not None and (hit[0] is not None or now - hit[1] < 60):
+                out[i.run_id] = hit[0]
+                continue
+            asked = self._asked.setdefault(i.run_id, set())
+            if key[1] not in asked and len(asked) >= OFF_ASKS:                 # 一直換標的溫度來問，就猜得出 log 裡的溫度：同一筆最多問三種
+                out[i.run_id] = None
+                continue
+            asked.add(key[1])
+            good = None
+            if now < t_end and w[1] - w[0] < 3 * 86400 and self._has:
+                t, v = series(self.root, w[0], w[1], SAMPLE)
+                v = v[np.isfinite(v)]
+                if v.size >= 3 and v.size * 60.0 > 0.5 * (w[1] - w[0]):            # log 每分鐘一筆，少一半以上就不算數
+                    good = bool(abs(float(np.median(v)) - T_) <= max(OFF_REL * abs(T_), OFF_K))
+            self._label[key] = (good, now)
+            out[i.run_id] = good
+        return out
+
+    def starts(self, infos, above):
+        """→ (重新降溫後的第一筆…, [(前一筆, 後一筆)…中間沒有 log、看不出來的])。infos：RunInfo，照開始時間排。"""
+        key = (tuple(sorted(i.run_id for i in infos)), float(above))
+        import time
+        now = time.monotonic()
+        hit = self._memo.get(key)
+        if hit is not None and (not hit[1] or now - hit[2] < 60):             # 有看不出來的：可能是還沒同步下來，過一分鐘再看一次
+            return hit[:2]
+        t_end, days = now + SCAN_S, 0
+        seen = sorted(((w[0], w[1], i.run_id) for i in infos for w in [run_window(i)] if w), key=lambda q: (q[0], q[2]))
+        new, blank = [], []
+        for (_a, t0, before), (t1, _b, after) in zip(seen, seen[1:]):
+            gap = t1 - t0
+            if gap <= 120:                                                  # 一分鐘一筆的 log 看不到、也來不及升溫再降溫
+                continue
+            days += gap / 86400
+            got = None if days > SCAN_DAYS or time.monotonic() > t_end else warmed(self.root, t0, t1, self._channel(), above)
+            if got:
+                new.append(after)
+            elif got is None:
+                blank.append((before, after))
+        self._memo[key] = (new, blank, time.monotonic())
+        return new, blank
+
+
+def warmed(root, t0, t1, ch, above):
+    """t0～t1 之間升到 above（K）以上過嗎：True / False；這段時間的 log 不夠 → None。一點突然跳很高的不算（要連續兩點）。"""
+    t, v = series(root, t0, t1, ch)
+    ok = np.isfinite(v)
+    t, v = t[ok], v[ok]
+    if v.size >= 2 and bool(np.any(np.minimum(v[1:], v[:-1]) >= above)):
+        return True
+    edge = np.concatenate([[t0], t, [t1]])
+    return None if float(np.max(np.diff(edge))) > HOLE_S or (v.size == 0 and t1 - t0 > 600) else False

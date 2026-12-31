@@ -6,7 +6,7 @@
 每筆可以在逐筆設定表填自己的位置。
 """
 import numpy as np
-from ..core.lazy import savgol_filter
+from ..core.edgesmooth import keep_edges
 
 from ..core import stacking
 from ..core.measurement import derivative_unit, deriv_symbol, plain, si_scale
@@ -44,8 +44,7 @@ def _deriv(x, z, smooth, order=1):
     x, z = x[ok], z[ok]
     w = int(smooth or 0)
     if w >= 3 and len(z) > w:
-        w += (w % 2 == 0)
-        z = savgol_filter(z, w, 2)
+        z = keep_edges(z, w)
     with np.errstate(divide="ignore", invalid="ignore"):
         d = np.diff(z) / np.diff(x)
     return (x[:-1] + x[1:]) / 2, d
@@ -55,14 +54,14 @@ def _item_defaults(items, p):
     return {it.run_id: {"item_pos": str(p.get("pos", ""))} for it in items}
 
 
-@analysis("2D", "跨 run 比較切線（同一位置）", group="切線", icon="⇶", order=45, item_defaults=_item_defaults,
+@analysis("2D", "跨 run 比較切線（同一位置）", group="看圖", icon="⇶", order=45, item_defaults=_item_defaults,
           params=[
     P("direction", "切的方向", DIRS[0], DIRS,
       tip="固定慢軸：每筆在同一個慢軸位置（例如 V_g = 10 V、B = 7 T）切出 Z 對快軸；固定快軸：例如固定 V_ds 取出轉移曲線"),
     P("pos", "位置（固定那一軸的顯示單位，例如 10 = 10 V 或 10 mT）", "0",
       tip="單位跟第一筆資料那一軸的顯示單位一樣；每筆要不同位置時在逐筆設定表改"),
     P("show", "顯示", SHOWS[0], SHOWS, renamed=_OLD_SHOWS),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}", active=lambda p: "微分" in str(p.get("show")),
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}", shared="微分前平滑", active=lambda p: "微分" in str(p.get("show")),
       needs="顯示選微分"),
     P("ylog", "Y 軸 log", False),
     P("offset", "每條之間的平移（Y 軸單位）", 0.0),

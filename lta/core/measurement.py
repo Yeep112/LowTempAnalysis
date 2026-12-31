@@ -355,9 +355,45 @@ def symbol(name: str, unit: str) -> str:
 _LOCKIN_NAME = re.compile(r"lock.?in|lockin|sr8[36]0|sr7265|_li\d*($|_)", re.I)
 
 
+_COUNTER = re.compile(r"(^|_)(counts?|counter|index|repeats?|iterations?|shots?)($|_)", re.I)
+
+
+def is_counter(name: str) -> bool:
+    """掃描軸只是第幾次讀數（count、index…），不是物理量（v2.199.0）。"""
+    return bool(_COUNTER.search(str(name or "")))
+
+
 def is_lockin_name(name: str) -> bool:
     """量測參數名稱看起來是 lock-in 通道（例如 meas_voltage_Lockin1）。"""
     return bool(_LOCKIN_NAME.search(str(name or "")))
+
+
+def ac_slope(I, V) -> bool:
+    """lock-in 的通道（還沒除以激發電流）量到的是哪一種形狀：dV/dI（直流偏壓 + 小交流激發）→ True；V–I（掃的就是交流電流自己）→ False（v2.208.0）。
+    V–I 的回到正常態之後一直跟著電流變大；dV/dI 的停在定值，Ic 那裡還會先衝高再掉下來。看不出來（沒有幾條有電壓）→ False（照以前當成 V）。"""
+    from .ridge import noise_of
+    I, V = (np.atleast_2d(np.asarray(a, float)) for a in (I, V))
+    if I.shape != V.shape or V.shape[1] < 24:
+        return False
+    s, votes = noise_of(V), []
+    for r in np.unique(np.linspace(0, len(V) - 1, 60).astype(int)):
+        ok = np.isfinite(I[r]) & np.isfinite(V[r])
+        if ok.sum() < 24:
+            continue
+        x, y = np.abs(I[r][ok]), np.abs(V[r][ok])
+        o = np.argsort(x, kind="stable")
+        x, y = x[o], y[o]
+        y = np.median(np.stack([y[:-2], y[1:-1], y[2:]]), axis=0)
+        x = x[1:-1]
+        last, mid = y[x > 0.92 * x[-1]], y[(x > 0.7 * x[-1]) & (x < 0.8 * x[-1])]
+        if len(last) < 2 or len(mid) < 2 or not np.median(last) > 6 * (s if s > 0 else 0.0):
+            continue
+        end, half = float(np.median(last)), float(np.median(mid))
+        if y.max() - end > max(0.4 * end, 8 * s):
+            votes.append(True)
+        elif half > 0.3 * end:                                              # 這一段都已經回到正常態
+            votes.append(end - half < 0.07 * end)
+    return bool(votes) and float(np.mean(votes)) > 0.5
 
 
 def auto_symbol(name: str, unit: str) -> str:
@@ -658,6 +694,7 @@ class Map2D:
     fast: Axis
     z: Axis
     mode: str                     # 由 fast / z 判斷（例如快軸電流、量電壓 = current_bias）
+    turned: object = None         # 蛇形掃：哪幾條是反方向掃的（已經翻成和第一條一樣的順序；v2.208.0）；一般 = None
 
     @property
     def slow_1d(self):
@@ -677,6 +714,26 @@ def reshape_grid(slow, fast, z):
     ns = total // nf
     used = ns * nf
     return slow[:used].reshape(ns, nf), fast[:used].reshape(ns, nf), z[:used].reshape(ns, nf)
+
+
+def unfold(fast, z):
+    """蛇形掃（一條往上、下一條往下）：反過來的那幾條翻成和第一條一樣的順序 → (fast, z, 哪幾條翻過)；不是 → (fast, z, None)。
+    以前每一條的順序不一樣，色圖整張是空白的（v2.208.0）。"""
+    if len(fast) < 2 or fast.shape[1] < 3:
+        return fast, z, None
+    a = fast[:, -1] - fast[:, 0]
+    way = np.sign(np.where(np.isfinite(a), a, 0.0))
+    first = way[np.flatnonzero(way)[0]] if way.any() else 0.0
+    turned = way == -first
+    if not first or not turned.any():
+        return fast, z, None
+    with np.errstate(all="ignore"):
+        ref, step = np.nanmedian(fast[way == first], axis=0), float(np.nanmedian(np.abs(np.diff(fast, axis=1))))
+        if not step > 0 or np.nanmin(np.diff(ref) * first) < 0 or np.nanmax(np.abs(np.nanmedian(fast[turned][:, ::-1], axis=0) - ref)) > step:
+            return fast, z, None                                              # 不是同一段電流反過來掃（例如一條 0 → +I、一條 0 → −I）
+    fast, z = np.array(fast), np.array(z)
+    fast[turned], z[turned] = fast[turned][:, ::-1], z[turned][:, ::-1]
+    return fast, z, turned
 
 
 def order_setpoints(data: dict, setpoints: list) -> list:

@@ -17,12 +17,15 @@ from .curve import ITEM_OFFSET, _offset_defaults  # noqa: E402  逐筆平移（�
 DIRECTIONS = ["dY/dX（4 點 I→V 為 dV/dI、2 點 V→I 為 dI/dV、轉移曲線為 dI/dV_g）", "dX/dY（倒數）"]
 _OLD_DIRECTIONS = {"dY/dX（I→V 為 dV/dI、V→I 為 dI/dV）": DIRECTIONS[0]}   # 舊版記住的值
 
-# 給其他分析共用的參數
+# 給其他分析共用的參數。方法、點數、階數每一頁一起換（v2.206.0，使用者 2026-12-30「1-13」第 12 項：以前九頁各記各的，同一筆資料換一頁曲線就不一樣）；
+# 半高寬（平滑會讓峰變寬）、lock-in 的二次微分（預設就要平滑）自己記
+SAME = "微分"
 DERIV_PARAMS = [
-    P("method", "微分方法", METHODS[0], METHODS, raw=METHODS[0], tag="SG 平滑微分"),
-    P("window", "平滑點數（SG）", 11, active=lambda p: "Savitzky" in str(p.get("method")),
+    P("method", "微分方法", METHODS[0], METHODS, raw=METHODS[0], tag="SG 平滑微分", shared=SAME,
+      tip="看微分的每一頁共用（改這裡，其他頁跟著改）。半高寬那一頁自己記：平滑會讓峰變寬"),
+    P("window", "平滑點數（SG）", 11, active=lambda p: "Savitzky" in str(p.get("method")), shared=SAME,
       needs="微分方法選 Savitzky-Golay"),
-    P("order", "多項式階數（SG）", 3, active=lambda p: "Savitzky" in str(p.get("method")),
+    P("order", "多項式階數（SG）", 3, active=lambda p: "Savitzky" in str(p.get("method")), shared=SAME,
       needs="微分方法選 Savitzky-Golay"),
     P("merge", "同一掃描值取平均", True),
     P("direction", "微分方向", DIRECTIONS[0], DIRECTIONS, renamed=_OLD_DIRECTIONS),
@@ -345,7 +348,7 @@ PARAMS = [
 ]
 
 
-@analysis("1D", NAME, group="看資料", icon="∂", order=20, item_defaults=_offset_defaults, params=[
+@analysis("1D", NAME, group="看圖", icon="∂", order=20, item_defaults=_offset_defaults, params=[
     P("xpre", "X 軸單位前綴", "自動", PREFIXES),
     P("layout", "排列", LAYOUTS[0], LAYOUTS),
     *DERIV_PARAMS,
@@ -669,7 +672,7 @@ def _plot(fig, items, p, by_v, iv_mode=None):
         lines += ["", f"電壓跳過去的地方（{n_jump} 處）：線斷開；" + JUMP_NOTE]
         hint = JUMP_NOTE
     if smooth:
-        lines += ["", f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（會把很窄的峰壓低、變寬；參數「微分要不要平滑」可以改）"]
+        lines += ["", f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（一格就跳上去的照樣一格寬，和雜訊差不多高的窄峰會變矮；參數「微分要不要平滑」可以改）"]
         hint = f"粗線 = 平滑 {w_sm} 點的微分" + ("；" + hint if hint else "")
     acts = []
     if not by_v:                                        # 對 V 的那幾張要看正負兩邊的 MAR：不自動收

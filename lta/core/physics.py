@@ -54,6 +54,16 @@ def fmt_pm(v, dv, unit="", digits=3):
     return body + u
 
 
+def sci(v, digits=2):
+    """很大、很小的數字：18200 → 「1.8×10⁴」（一萬以下、千分之一以上照平常寫）。"""
+    if v is None or not np.isfinite(v):
+        return "—"
+    if v == 0 or 1e-3 <= abs(v) < 1e4:
+        return f"{float(f'{v:.{digits + 1}g}'):g}".replace("-", "−")
+    e = int(np.floor(np.log10(abs(v) * (1 + 0.5 * 10.0 ** -digits))))
+    return f"{v / 10.0 ** e:.{digits - 1}f}×10".replace("-", "−") + str(e).translate(str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹"))
+
+
 RESID_ON = True          # ⚙ 設定 →「資料與輸出」→「擬合的圖在角落畫殘差小圖」（v2.125.0：可以關掉）
 CORNERS = {"右下": (0.62, 0.05), "左下": (0.03, 0.05), "右上": (0.62, 0.72), "左上": (0.03, 0.72)}
 
@@ -226,13 +236,23 @@ def merge_T(T, R, rel=1e-3, floor=2e-4):
     return np.add.reduceat(T, cut) / n, np.add.reduceat(R, cut) / n, n
 
 
-def _crossing(T, R, i, lv, RN):
+def _left_over(T, R, RN):
+    """轉變完還剩下的電阻（接點電阻、只有一部分超導）：低溫那一段是平的才算；還在往下掉、或幾乎到 0 → 0。"""
+    m = max(3, T.size // 30)
+    if T.size < 4 * m or not RN > 0:
+        return 0.0
+    a, b = float(np.median(R[:m])), float(np.median(R[m:2 * m]))
+    return a if 0.05 * RN < a < 0.9 * RN and abs(b - a) < 0.1 * (RN - a) else 0.0
+
+
+def _crossing(T, R, i, lv, RN, left=0.0):
     """R 跨過 lv·RN 的溫度：第 i 點附近的一整段，擬合「T 對 ln(r/(1−r))」的直線（r = R/RN；轉變的形狀在這個座標裡接近直線，
     所以可以用寬一點的範圍、T 當縱軸：溫度有雜訊時這個方向才不會偏）。範圍從窄的開始，不到 5 點才放寬。
-    → (T, ±, dT/dR)；不到 4 點或斜率不對 → None（照兩點內插）。"""
-    if not RN > 0:
+    → (T, ±, dT/dR)；不到 4 點或斜率不對 → None（照兩點內插）。
+    left：轉變完還剩下的電阻（v2.205.0）——低溫那一段平的不是轉變，以前也拿來擬合，剩三成、點少的時候 T_c = 4 K 寫成 6.5 K。"""
+    if not RN > left or lv * RN <= left:
         return None
-    r = R / RN
+    r, lv = (R - left) / (RN - left), (lv * RN - left) / (RN - left)
     ok = (r > 0.02) & (r < 0.98)
     u = np.full(R.size, np.nan)
     u[ok] = np.log(r[ok] / (1 - r[ok]))
@@ -259,7 +279,7 @@ def _crossing(T, R, i, lv, RN):
     if f is None or f["a"] <= 0:
         return None
     small = {2: 1.32, 3: 1.2, 4: 1.14}.get(k.size - 2, 1.0)      # 點少：t 分布的 68 % 比 1σ 寬
-    return f["b"], f["db"] * small, f["a"] / (RN * lv * (1 - lv))
+    return f["b"], f["db"] * small, f["a"] / ((RN - left) * lv * (1 - lv))
 
 
 def tc_detail(T, R, RN=None, levels=(0.1, 0.5, 0.9)):
@@ -267,8 +287,8 @@ def tc_detail(T, R, RN=None, levels=(0.1, 0.5, 0.9)):
     T：R 到 RN 的 10 / 50 / 90 % 的溫度，從低溫往上找第一次跨過。RN 沒給：轉變最陡的地方往上、dR/dT 掉到 5 % 那一點的 R。
     err：附近的點夠多（≥ 4）時看那一段實際的散佈（含溫度波動）；不夠時用 R 的雜訊 ÷ 斜率。都加上 RN 的誤差；
     **不含**溫度計校正、降溫太快的遲滯。
-    n_in：轉變裡面（10～90 %）有幾個點。"""
-    out = dict(T={}, err={}, RN=float("nan"), dRN=float("nan"), sigma=float("nan"), n_in=0)
+    n_in：轉變裡面（10～90 %）有幾個點。left：轉變完還剩下幾成（0 = 有掉到 0）。"""
+    out = dict(T={}, err={}, RN=float("nan"), dRN=float("nan"), sigma=float("nan"), n_in=0, left=0.0)
     T, R, cnt = merge_T(T, R)
     if T.size < 5:
         return out
@@ -281,7 +301,10 @@ def tc_detail(T, R, RN=None, levels=(0.1, 0.5, 0.9)):
         Rs = np.convolve(np.r_[np.full(w // 2, R[0]), R, np.full(w // 2, R[-1])], np.ones(w) / w, mode="valid")
         d = np.gradient(Rs, T)
         kp = int(np.nanargmax(d))
-        after = np.flatnonzero(d[kp:] < 0.05 * d[kp])
+        rest = d[kp + w + 1:]                        # v2.205.0：上面的金屬電阻本來就一路變大（從 300 K 開始降溫的）→ 掉到「上面的斜率」附近就算，
+        bg = float(np.median(rest)) if rest.size >= 4 else 0.0      # 不然永遠掉不到 5 %，R_N 會取到最高溫（T_c = 7 K 的 NbSe₂ 寫成 140 K）
+        thr = bg + 0.05 * (d[kp] - bg) if bg > 0.04 * d[kp] else 0.05 * d[kp]
+        after = np.flatnonzero(d[kp:] < thr)
         k = kp + int(after[0]) if after.size else T.size - 1
         up = np.flatnonzero((T >= T[k]) & (T <= T[k] + 0.5 * (T[k] - T[kp])))      # v2.132.0：那一點往上一小段取中位數
         near = R[up] if up.size >= 3 else R[k:k + 1]                                # （只取一點時，溫度有雜訊會挑早了、R_N 偏小）
@@ -291,7 +314,8 @@ def tc_detail(T, R, RN=None, levels=(0.1, 0.5, 0.9)):
         if up.size >= 6:
             h = up.size // 2
             dRN = float(np.hypot(dRN, 0.5 * abs(np.median(near[h:]) - np.median(near[:h]))))
-    pos = {}
+    pos, left = {}, _left_over(T, R, float(RN))
+    out["left"] = left / float(RN) if RN else 0.0
     for lv in levels:
         y = lv * RN
         k = np.flatnonzero((R[:-1] < y) & (R[1:] >= y))
@@ -305,7 +329,7 @@ def tc_detail(T, R, RN=None, levels=(0.1, 0.5, 0.9)):
         slope = float(np.polyfit(T[a:b] - T[i], R[a:b], 1)[0])
         noise = np.hypot((1 - f) * sig[i], f * sig[i + 1])
         out["err"][lv] = float(np.hypot(noise, lv * dRN) / slope) if slope > 0 else float("nan")
-        loc = _crossing(T, R, i, lv, float(RN))
+        loc = _crossing(T, R, i, lv, float(RN), left)
         if loc is not None and slope > 0:                # v2.132.0：轉變裡的點夠多 → 用附近一整段，誤差看實際的散佈
             out["T"][lv] = float(loc[0])                        # （溫度計自己的雜訊、溫度波動也在裡面；以前只算 R 的雜訊，低估好幾倍到幾十倍）
             res = 0.03 * float(np.median(np.diff(T[max(i - 3, 0):i + 4])))       # 溫度的解析度（捨入誤差每一筆都一樣，散佈看不出來）

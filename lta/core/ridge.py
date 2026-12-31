@@ -27,14 +27,16 @@ def _wide_max(A, wide):
     return np.max([pad[:, k:k + A.shape[1]] for k in range(2 * wide + 1)], axis=0)
 
 
-def static_band(score, wide=None, high=2.0, share=0.6):
+def static_band(score, wide=None, high=2.0, share=0.6, seen=None):
     """哪些電流是「不隨磁場變」的亮線：大部分（share）的磁場在這個電流附近（左右 wide 格，預設是電流範圍的 1.5 %：
-    橫線自己也會飄一點）都有明顯的峰。回傳每一格 True / False（連同左右一格）。"""
+    橫線自己也會飄一點）都有明顯的峰。回傳每一格 True / False（連同左右一格）。
+    seen[磁場, 電流]：哪些格子算數（電壓平掉之後的不算）：只跟這些磁場比（至少要四分之一的磁場）。"""
     score = np.asarray(score, float)
     if score.shape[0] < 5:
         return np.zeros(score.shape[1], bool)
     wide = wide or max(2, int(np.ceil(0.015 * score.shape[1])))
-    hit = np.mean(_wide_max(score, wide) >= high, axis=0) >= share
+    hit = _wide_max(score, wide) >= high
+    hit = np.mean(hit, axis=0) >= share if seen is None else np.sum(hit & seen, axis=0) >= share * np.maximum(np.sum(seen, axis=0), 0.25 * len(seen))
     pad = np.pad(hit, 1)
     return pad[:-2] | pad[1:-1] | pad[2:]
 
@@ -181,6 +183,8 @@ def base_slope(g, V, noise):
         return 0.0
     s = s[~bent]
     se = noise / np.sqrt((x ** 2).sum())
+    if g[0] > max(3.0 * float(np.median(np.diff(g))), 0.02 * g[-1]) and np.percentile(s, 3) <= 3 * se:      # 不是從 0 開始掃：可能大多數的磁場一開始就有電阻，最平的那幾條才是超導的（v2.208.0）
+        return 0.0
     low = s[s <= np.percentile(s, 10) + 3 * se]
     R = float(np.median(low))
     if R <= 3 * se / np.sqrt(len(low)):
@@ -286,7 +290,9 @@ def leave_main(V, noise, k=6.0, start=0, stop=None, near=0.1):
         if good.sum() < 6:
             continue                                            # 平台太短：照 leave_plateau 的
         z = np.where(good, z - np.nanmean(z[:max(n0, int(0.6 * len(z)))]), 0.0)
-        if sharp and abs(z[-1]) <= max(4.0 * noise, near * high):
+        if sharp and (abs(z[-1]) <= max(4.0 * noise, near * high)
+                      or abs(z[-1]) <= 0.25 * high and abs(z[-1] - float(np.median(z[-4:-1]))) < 0.15 * abs(float(up[i, min(j + 1, m - 1)] - up[i, j]))
+                      and (bend(up[i, start:j + 1], noise, 3.0) or 1.0) < 0.5):      # 前面慢慢抬起來的有點高，可是跳的那一格比它陡很多：也是這裡（v2.208.0；以前會多退三、四格）
             out[i] = j                                          # 一格就跳上去、前一點還在平台上：就是它，不用再退
             continue
         c = np.cumsum(np.concatenate([[0.0], z]))
@@ -295,6 +301,44 @@ def leave_main(V, noise, k=6.0, start=0, stop=None, near=0.1):
         size = q - lo + 1
         ok = np.flatnonzero((np.abs(c[q + 1] - c[lo]) / size <= np.maximum(2.6 * noise / np.sqrt(size), near * high)) & (np.abs(z) <= max(4.0 * noise, near * high)))
         out[i] = start + int(ok[-1]) if len(ok) else j
+        if j - out[i] >= max(8, int(0.04 * m)):                              # 退了很遠：中間是跳之前慢慢抬起來的那一點點電壓，不是 Ic（v2.208.0）
+            t = _knee(up[i], j, w, noise)
+            out[i] = t if t > out[i] else out[i]
+    return out
+
+
+def bend(y, noise, k=6.0):
+    """跳之前的那一段電壓（|V|，由小電流往大）是怎麼上來的：從開始有電壓到最後，走到一半的地方有幾成高（0 ~ 1；看不出來 → None）。
+    慢慢抬起來的越來越陡（1.5 次方是三成多）；接面已經跳上去了的先陡後緩（一格就跳、照 RSJ 彎上去的都有六成以上）。v2.208.0。"""
+    y = np.convolve(np.pad(np.asarray(y, float), 2, mode="edge"), np.ones(5) / 5, "valid") if len(y) >= 8 else np.zeros(3)
+    end = float(np.median(y[-3:]))
+    if not end > k * noise:
+        return None
+    low = np.flatnonzero(y < 0.1 * end)
+    i0 = int(low[-1]) + 1 if len(low) else 0
+    half = (i0 + len(y)) // 2
+    return (float(np.median(y[half - 1:half + 2])) / end - 0.1) / 0.9 if len(y) - i0 >= 6 else None
+
+
+def _knee(y, j, w, noise):
+    """慢慢抬起來的電壓忽然變很陡的那一格：在 j 附近找轉得最急的地方；一小段裡抬不到四倍（本來就是慢慢彎上去的）→ −1。
+    以前「先慢慢抬起來、再照 RSJ 彎上去」的樣品（沒有一格跳上去）會讀到剛抬起來的地方：真的 320 寫 152 μA。"""
+    lo, hi = max(j - w, 3), min(j + w, len(y) - 4)
+    if hi - lo < 3:
+        return -1
+    t = np.arange(lo, hi + 1)
+    t = int(t[np.argmax(y[t + 3] - 2 * y[t] + y[t - 3])])
+    base, after = float(np.median(y[max(t - 2, 0):t + 1])), float(np.median(y[min(t + w, len(y)) - 2:min(t + w, len(y)) + 1]))
+    return t if after > 4.0 * max(base, 3.0 * noise) else -1
+
+
+def before_peak(up, at, noise, part=0.25):
+    """lock-in 量的 dV/dI（up：扣掉超導那一段的零點）：每一列從峰（第 at 格；−1 = 沒有）往回走到還沒抬起來的那一格 → 第幾格（−1 = 沒有）。
+    和原始的 V「跳起來的前一點」同樣的意思；峰前面先有一點點電阻的不算（v2.208.0：以前寫成一開始有電阻的地方，真的 324 寫 140 μA）。"""
+    out = np.full(len(at), -1)
+    for i in np.flatnonzero(np.asarray(at) > 0):
+        low = np.flatnonzero(up[i, :at[i]] <= max(part * up[i, at[i]], 4.0 * noise))
+        out[i] = int(low[-1]) if len(low) else -1
     return out
 
 

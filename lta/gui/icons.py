@@ -292,6 +292,35 @@ def _(p):
     p.l(2.6, 20.6, 21.4, 20.6, w=0.7)
 
 
+@icon("overbulk")
+def _(p):
+    """圓頂比兩條橫線（bulk）高。"""
+    p.y(lambda x: 19 - 15 * math.exp(-((x - 12) / 4.4) ** 2), 2.6, 21.4, n=90, base=19)
+    p.l(2.6, 10.6, 7.4, 10.6, w=1.0).l(16.6, 10.6, 21.4, 10.6, w=1.0)
+    p.l(2.6, 20.6, 21.4, 20.6, w=0.7)
+
+
+@icon("diode")
+def _(p):
+    """ΔI 對磁場：左邊正、右邊負。"""
+    p.y(lambda x: 12 - 8.2 * math.sin((12 - x) / 9.4 * math.pi) * 0.95, 2.6, 21.4, n=90, base=12)
+    p.l(2.6, 12, 21.4, 12, w=0.7).l(12, 4.5, 12, 19.5, w=0.7)
+
+
+@icon("again")
+def _(p):
+    """一次一次的點，平均線和 0 差一點。"""
+    p.dots(4.4, 9.4, 7.6, 6.2, 10.8, 10.2, 14, 7.0, 17.2, 9.6, 20.2, 6.6, r=1.35)
+    p.l(2.6, 8.2, 21.4, 8.2, w=1.2).l(2.6, 17.4, 21.4, 17.4, w=0.7)
+
+
+@icon("square")
+def _(p):
+    """上面電流一正一負、下面電阻一下 0 一下有。"""
+    p.l(2.6, 4, 7.3, 4, 7.3, 10.4, 12, 10.4, 12, 4, 16.7, 4, 16.7, 10.4, 21.4, 10.4, w=1.2)
+    p.l(2.6, 20, 7.3, 20, 7.3, 14, 12, 14, 12, 20, 16.7, 20, 16.7, 14, 21.4, 14, w=1.2)
+
+
 @icon("lobes2")
 def _(p):
     p.y(lambda x: 13 - 9.4 * _sinc((x - 12) / 3.4), 2.6, 21.4, n=120, base=13, w=0.9)
@@ -494,6 +523,12 @@ def _(p):
     p.l(19.6, 12, 4.6, 12).l(10.4, 6, 4.4, 12, 10.4, 18)
 
 
+@icon("pan")
+def _(p):
+    p.l(12, 3.4, 12, 20.6).l(3.4, 12, 20.6, 12)
+    p.l(9.2, 6, 12, 3.2, 14.8, 6).l(9.2, 18, 12, 20.8, 14.8, 18).l(6, 9.2, 3.2, 12, 6, 14.8).l(18, 9.2, 20.8, 12, 18, 14.8)
+
+
 @icon("forward")
 def _(p):
     p.l(4.4, 12, 19.4, 12).l(13.6, 6, 19.6, 12, 13.6, 18)
@@ -667,6 +702,12 @@ def _(p):
     p.fr(3.4, 3.4, 10.8, 10.8, 1.4).r(3.4, 3.4, 10.8, 10.8, 1.4).r(13.2, 3.4, 20.6, 10.8, 1.4).r(3.4, 13.2, 10.8, 20.6, 1.4).r(13.2, 13.2, 20.6, 20.6, 1.4)
 
 
+@icon("sheet")
+def _(p):
+    """拼圖：大小不一樣的幾格，其中一格裡面還有小圖。"""
+    p.fr(10.4, 3.4, 20.6, 14.2, 1.4).r(3.4, 3.4, 8, 8.4, 1.2).r(3.4, 11, 8, 14.2, 1.2).r(10.4, 3.4, 20.6, 14.2, 1.4).r(3.4, 16.8, 20.6, 20.6, 1.2).r(15.2, 5.8, 18.4, 8.6, 0.6, w=0.85)
+
+
 @icon("palette")
 def _(p):
     p.fc(12, 12, 8.6).a(12, 12, 8.8, 50, 372).l(20.6, 13.8, 19, 15, 15.4, 14.8, 14.4, 16.6, 15.6, 18.6, 15.4, 20)
@@ -782,6 +823,17 @@ def badge(master, name, box=34, size=22, color="#000000", fill="#ffffff", back="
         return None
 
 
+def lead(label, name, glyph, text="", size=14, color=None):
+    """標籤前面放一個小圖示（搜尋框旁邊的放大鏡…）；關掉自己畫的圖示 → 照舊用字型的符號。"""
+    img = image(label, name, size, color or T.MUTED) if on() else None
+    label._lta_img = img
+    if img is None:
+        label.configure(text=f"{glyph} {text}".strip())
+    else:
+        label.configure(image=img, text=(" " + text) if text else "", compound="left" if text else "none")
+    return label
+
+
 def put(label, name, text, **kw):
     """標籤上放圖示；沒有自己畫的（或關掉了）→ 放文字符號。image / badge 的參數用 kw 給。"""
     img = None
@@ -796,10 +848,10 @@ def put(label, name, text, **kw):
 FEATURE = {
     "1D": [("IV 曲線", "iv"), ("曲線 + 二次", "ddi"), ("曲線（", "iv"), ("曲線 + 微分", "ddi"), ("微分 dV/dI 對 V", "mar"), ("微分 dV/dI", "ddi"),
            ("lock-in", "lockin"), ("FFT", "fft"), ("直方圖", "hist"), ("上下掃", "hyst"), ("正負對折", "mirror"), ("背景相減", "bg"), ("線性化", "lin"), ("dV/dI 對 V", "mar"),
-           ("找轉折點", "steps"), ("轉折點追蹤", "steps"), ("IV 轉折點", "steps"), ("Ic vs T", "ict"), ("峰的半高寬", "fwhm"), ("電阻 R", "res"), ("過剩電流", "iexc"),
+           ("找轉折點", "steps"), ("轉折點追蹤", "steps"), ("IV 轉折點", "steps"), ("Ic vs T", "ict"), ("接面和 bulk", "overbulk"), ("重複量", "again"), ("±I 輪流切換", "square"), ("峰的半高寬", "fwhm"), ("電阻 R", "res"), ("過剩電流", "iexc"),
            ("降溫曲線", "tc"), ("轉移曲線", "fet"), ("TLM", "tlm"), ("霍爾", "hall")],
     "2D": [("色圖", "cmap"), ("閘極微分", "cmap"), ("3D", "waterfall"), ("FFT", "fft"), ("指定位置的 IV", "stack"), ("跨 run", "cross"),
-           ("指定位置切線", "steps"), ("切換電流 Ic vs B", "lobes"), ("描出隨磁場變", "domes"), ("正負對折", "mirror"), ("描出 Ic", "edge"), ("多筆 Ic", "lobes2"), ("超電流分布", "jx"),
+           ("指定位置切線", "steps"), ("切換電流 Ic vs B", "lobes"), ("描出隨磁場變", "domes"), ("接面和 bulk", "overbulk"), ("二極體效應", "diode"), ("正負對折", "mirror"), ("描出 Ic", "edge"), ("多筆 Ic", "lobes2"), ("超電流分布", "jx"),
            ("磁場方向", "dirs"), ("Ic vs Vg", "icvg"), ("R vs Vg", "rvg"), ("雙閘極色圖", "dual"), ("雙閘極：", "neutral"), ("Landau", "fan")],
 }
 KIND = {"1D": "curve", "2D:field": "field", "2D:gate": "gate", "2D:dualgate": "dualgate", "2D:none": "other", "2D:all": "grid"}
@@ -812,9 +864,9 @@ def feature(category, title):
 # 文字開頭的符號 → 圖示（按鈕、選單的字不用改，掛在 monoicons 同一個地方換）
 GLYPH = {
     "🧪": "process", "⌫": "eraser", "⬆": "export", "🎨": "palette", "▦": "grid", "⚙": "settings", "🎚": "colorbar", "✂": "cut", "⧉": "copy",
-    "⛶": "focus", "🔍": "search", "🔎": "search", "▤": "open", "📘": "help", "⟳": "refresh", "🔰": "mode", "🧰": "mode", "⬇": "save", "⇩": "table",
+    "⛶": "focus", "🔍": "search", "🔎": "search", "⌕": "search", "▤": "open", "📘": "help", "⟳": "refresh", "🔰": "mode", "🧰": "mode", "⬇": "save", "⇩": "table",
     "📌": "pin", "📝": "note", "🗂": "history", "⊞": "table", "📈": "trend", "📊": "template", "🌡": "thermo", "🧺": "slides", "📄": "paper",
     "🌐": "web", "📜": "code", "🧾": "doc", "✎": "label", "🌙": "moon", "ⓘ": "info", "📤": "send", "⭐": "star", "☆": "star", "🏷": "tag", "📅": "calendar",
     "▷": "play", "▶": "play", "↗": "popout", "☰": "list", "🔬": "measure", "💡": "bulb", "📋": "copy", "❔": "help", "⌨": "table", "📓": "doc",
-    "🗺": "grid", "📨": "send", "↺": "history", "🧲": "field", "🤖": "bulb", "🎛": "sliders",
+    "◫": "sheet", "🗺": "grid", "📨": "send", "↺": "history", "🧲": "field", "🤖": "bulb", "🎛": "sliders",
 }

@@ -220,7 +220,7 @@ class SweepPanel:
         row = 0
 
         def lab(text, r, c=0):
-            ttk.Label(f, text=text).grid(row=r, column=c, sticky="w", padx=(0, 4), pady=2)
+            ttk.Label(f, text=text).grid(row=r, column=c, sticky="w", padx=(12 if c else 0, 8), pady=2)      # v2.180.0：第二欄的名稱和前一格之間留空（以前貼在一起）
 
         lab("配方", row)
         rf = ttk.Frame(f)

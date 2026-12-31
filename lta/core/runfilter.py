@@ -126,14 +126,14 @@ def voltage_text(name):
 
 # ---------------------------------------------------------------- 名稱裡固定的磁場（v2.164.0，使用者 2026-12-26：掃 IV 時停在某個磁場）
 _FIELD_KEY = re.compile(r"[Bb]_?([xyzXYZ]?)")
-_FSET = re.compile(rf"(?<![A-Za-z0-9])B_?([xyzXYZ]?)[_\s=]*({_NUM})\s*(mT|uT|μT|µT|kG|T|G|Oe)(?![A-Za-z])(?!\s*_?(?:to(?![A-Za-z])|→|~|->|\.\.))")
+_FSET = re.compile(rf"(?<![A-Za-z0-9])B_?([xyzXYZ]?)[_\s=]*({_NUM})\s*(mT|uT|μT|µT|kG|T|G|Oe)(?![A-Za-z])(?!\s*_?(?:to(?![A-Za-z])|→|~|->|\.\.))(?!\s*_\s*{_NUM}\s*(?:mT|uT|μT|µT|kG|T|G|Oe)(?![A-Za-z]))")
 _FSCALE = {"T": 1.0, "mT": 1e-3, "uT": 1e-6, "μT": 1e-6, "µT": 1e-6, "kG": 0.1, "G": 1e-4, "Oe": 1e-4}
 
 
 @lru_cache(maxsize=4096)
 def field_settings(name):
     """名稱裡固定的磁場：'IV_I+_1, …, T_2.4k, By_-2.5mT, I+_I-' → (('y', -0.0025, -2.5, 'mT'),)：(方向, T, 寫的數字, 寫的單位)。
-    只寫方向（By）、寫的是範圍（By_-2mT_to_2mT，掃磁場）、沒寫單位的不算。"""
+    只寫方向（By）、寫的是範圍（By_-2mT_to_2mT、By_-10mT_10mT，掃磁場）、沒寫單位的不算。"""
     out = []
     for ax, num, unit in _FSET.findall(str(name or "").replace("−", "-")):
         v = float(num)
@@ -264,6 +264,21 @@ def tell_apart(infos):
 def written(info):
     """只有一筆時圖例寫的條件：溫度，加上描述裡寫的磁場、閘極（沒寫的不寫）：「2.4 K、By −0.5 mT」。"""
     return "、".join(t for t in (_t_text(info), field_text(_name(info)), voltage_text(_name(info))) if t)
+
+
+def run_span(ids, most=4, pieces=4):
+    """很多筆 run 寫成一段（v2.183.0，使用者 2026-12-28）：「run 29, 30」；多於 most 筆：「run 31–78（48 筆）」、跳號的分段「run 31–46、63–78（32 筆）」；
+    斷成太多段（例如只選奇數的）：「run 31–77 裡的 24 筆」。沒有 → ""。"""
+    ids = sorted({int(i) for i in ids or ()})
+    if not ids:
+        return ""
+    if len(ids) <= most:
+        return "run " + ", ".join(map(str, ids))
+    cut = [0, *(k + 1 for k in range(len(ids) - 1) if ids[k + 1] != ids[k] + 1), len(ids)]
+    part = [(ids[a], ids[b - 1]) for a, b in zip(cut, cut[1:])]
+    if len(part) > pieces:
+        return f"run {ids[0]}–{ids[-1]} 裡的 {len(ids)} 筆"
+    return "run " + "、".join(str(a) if a == b else f"{a}–{b}" for a, b in part) + f"（{len(ids)} 筆）"
 
 
 def labels(infos):

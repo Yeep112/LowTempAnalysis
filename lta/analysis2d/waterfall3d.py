@@ -41,7 +41,7 @@ def _thin(x, y):
     return x[::k], y[::k]
 
 
-@analysis("2D", "3D 瀑布圖（每條掃描一條線）", group="看資料", icon="⛰", order=28, multi=False, params=[
+@analysis("2D", "3D 瀑布圖（每條掃描一條線）", group="看圖", icon="⛰", order=28, multi=False, params=[
     P("along", "線的方向", ALONG[0], ALONG,
       tip="沿快軸 = 每條掃描原本的方向（例如 V_ds × V_g 的資料、快軸是 V_g → 每條線是一個 V_ds）；沿慢軸 = 轉 90°"),
     P("quantity", "高度（Z 軸）", QUANT[0], QUANT,
@@ -49,7 +49,7 @@ def _thin(x, y):
     P("d_wrt", "微分對哪一軸", D_WRT[0], D_WRT, active=lambda p: p.get("quantity") != QUANT[0],
       needs="高度選一次或二次微分",
       tip="對線的方向 = 沿著每條線微分（notebook 的 dI/dV_g 圖）；對閘極電壓 = 自動找名稱像 TG、BG、gate 的那一軸"),
-    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}", tip="沿微分方向的 Savitzky–Golay 點數；notebook 用 smooth=15"),
+    P("smooth", "微分前平滑（點數，0 = 不平滑）", 0, raw=0, tag="平滑 {v}", shared="微分前平滑", tip="沿微分的方向平滑幾個點（notebook 用 15）；往上跳的那一步、窄的峰不會變寬"),
     P("max_lines", "最多畫幾條", 25, tip="線太多時自動挑等距的幾條（線越多越慢，舊電腦建議 ≤ 30）"),
     P("every", "每隔幾條畫一條（0 = 自動）", 0),
     P("lo", "只畫這個位置以上的線（另一軸的顯示單位，空白 = 全部）", ""),

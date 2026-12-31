@@ -10,8 +10,8 @@ from ..core import numparse
 from ..core import peakwidth as PW
 from ..core.measurement import si_scale
 from ..core.registry import P, Drag, Result, analysis, item_value
-from ._common import (METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, axis_scale, base_of, curves_of, derivative_label, deriv_unit, fit_range, pre_order)
-from .derivative import DIRECTIONS, D_ORDERS, _deriv, derivative_legs
+from ._common import (METHODS, PREFIXES, SWEEP_MODES, SWEEP_TIP, axis_scale, base_of, curves_of, derivative_label, deriv_unit, fit_range, plain_derivative, pre_order)
+from .derivative import DIRECTIONS, D_ORDERS, derivative_legs
 
 NAME = "峰的半高寬 FWHM 對 T"
 VIEWS = ["曲線標出半高寬 + 關係圖", "只看關係圖", "只看曲線（標出半高寬）", "兩種關係圖（半高寬對 T、T 對半高寬）"]
@@ -336,7 +336,7 @@ def compute(items, p, progress=None):
             dx = float(np.median(np.diff(x)))
             key = round(dx / max(abs(dx), 1e-300) * np.log10(max(abs(dx), 1e-300)), 3), pre_order(c.y)
             if key not in res_of:
-                res_of[key] = dx if pre_order(c.y) else PW.width_of_step(lambda a, b: _deriv(a, b, pd, False, 0), dx)
+                res_of[key] = dx if pre_order(c.y) else PW.width_of_step(lambda a, b: plain_derivative(a, b, pd), dx)      # 明顯的窄峰會自己用小的視窗（v2.204.0）；說不準的照抹得最寬的算
             m = PW.measure(x, d, k, base=base, res=res_of[key])
             pair = get_half(item_value(p, "pk_half", it, ""), G, sx)
             if pair:
@@ -515,7 +515,7 @@ def _hook(items, p, progress):
     return compute(items, p, progress)
 
 
-@analysis("1D", NAME, group="超導 × 溫度", icon="∩", order=105, params=PARAMS, compute=_hook,
+@analysis("1D", NAME, group="超導 × 溫度", icon="∩", order=105, trim=True, params=PARAMS, compute=_hook,
           help="選好幾個溫度：每一筆的 dV/dI 挑同一個峰，量半高的寬度，畫成半高寬對溫度。圖上的 ▼（峰頂）和 ◆（半高的兩點）可以拖曳或用方向鍵細調。",
           titles={"4": NAME + "（dV/dI 的峰）", "2": NAME + "（dI/dV 的峰）"})
 def peak_width(fig, items, p):

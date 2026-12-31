@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..core import junction as JN
 from ..core.registry import P, Result, analysis
+from ..analysis2d._common import fmt_current
 from ._common import curves_of, axis_scale, empty_page, sweep_legs
 
 NAME = "上下掃比較（遲滯在哪裡、多寬）"
@@ -99,10 +101,37 @@ def hysteresis(x, y, k=5.0):
                 fwd=(xf, yf), back=(xb, yb))
 
 
-@analysis("1D", NAME, group="看資料", icon="⇄", order=38, params=[
+def _damping(it, c, area):
+    """超導的 I–V（給電流、量電壓）→ core/junction.damping；其他的 → None。"""
+    if c.x.unit != "A" or c.y.unit != "V":
+        return None
+    from ..core.ivkind import verdict
+    v = verdict(it)
+    if not v or v["sc"] != "yes":
+        return None
+    return JN.damping(c.x.values, c.y.values, sweep_legs(c.x.values), area)
+
+
+def _size(q, it, lines, cards, rows, doubt):
+    """阻尼、電容寫進文字、結果卡（第一筆的）、CSV。"""
+    if not q:
+        return
+    lines += ["  " + t for t in JN.damping_words(q, fmt_current)]
+    rows.append([it.run_id, it.T, q["ic"], q["ir"], q["ratio"], *("" if v != v else v for v in (q["beta"], q["RN"], q["C"], q["c_area"]))])
+    if len(rows) > 1:
+        return
+    cards.append(("I_r ÷ I_c", f"{q['ratio']:.2f}"))
+    if np.isfinite(q["beta"]):
+        cards += [("β_c", JN.number(q["beta"])), ("電容 C", f"{JN.number(q['C'] * 1e15)} fF")]
+        why = "這一筆每 μm² 大到平行板不可能：是發熱，不是電容" if q["c_area"] > JN.PLATE else JN.HEAT
+        doubt.update({"β_c": why, "電容 C": why})
+
+
+@analysis("1D", NAME, group="看圖", icon="⇄", order=38, params=[
     P("k", "門檻（雜訊的幾倍）", 5.0, tip="去程和回程差超過「雜訊 × 這個倍數」的地方才算遲滯"),
+    JN.area_param(),
 ], help="同一筆裡來回掃的：去程、回程各一條，下面畫兩條的差；標出差很大的範圍（遲滯）和寬度。"
-        "例如超導 IV 的切換電流和回復電流、閘極的遲滯、磁滯。")
+        "例如超導 IV 的切換電流和回復電流、閘極的遲滯、磁滯。超導的 IV 另外從回復電流算接面的阻尼 β_c 和電容。")
 def sweep_compare(fig, items, p):
     curves = curves_of(items)
     sx, xl = axis_scale([c.x for c in curves])
@@ -110,11 +139,14 @@ def sweep_compare(fig, items, p):
     yu = yl.rsplit("(", 1)[-1].rstrip(")") if yl.endswith(")") else ""
     ax = fig.add_subplot(211)
     axd = fig.add_subplot(212, sharex=ax)
-    lines, cards, rows = [], [], []
+    lines, cards, rows, back, doubt = [], [], [], [], {}
+    area = JN.area_of(p)
     for it, c in zip(items, curves):
+        q = _damping(it, c, area)
         h = hysteresis(c.x.values, c.y.values, float(p["k"]))
         if h is None:
             lines.append(f"run {it.run_id}：只有單向掃描（沒有回程），沒辦法比較")
+            _size(q, it, lines, cards, back, doubt)
             continue
         (xf, yf), (xb, yb) = h["fwd"], h["back"]
         ax.plot(xf / sx, yf / sy, "-", color=it.color, lw=1.2, label=f"{it.label} 去程")
@@ -132,16 +164,19 @@ def sweep_compare(fig, items, p):
             tot = sum(b - a for a, b in h["regions"])
             cards = [("遲滯寬度", f"{tot / sx:.4g} {unit}"), ("最大差", dmax),
                      ("在", f"{h['x_at_max'] / sx:.4g} {unit}")]
+        _size(q, it, lines, cards, back, doubt)
     axd.axhline(0, color="0.6", lw=0.6)
+    export = {"hysteresis": (["run_id", "x_start (SI)", "x_end (SI)", "width (SI)"], rows)} if ax.lines else {}
+    if back:
+        export["retrapping"] = (["run_id", "T (K)", "Ic switching (A)", "Ir retrapping (A)", "Ir/Ic", "beta_c", "R_N (Ohm)", "C (F)", "C per area (fF/um2)"], back)
     if not ax.lines:                                      # v2.131.0 寫原因；v2.136.0 不畫空的座標軸、給按鈕
         empty_page(fig, "選到的資料都只往一個方向掃，沒有回程可以比較",
                    "要選同一筆裡來回掃的資料（例如電流 0 → 最大 → 0，或 −最大 → 最大 → −最大）")
-        return Result(text="\n".join(lines), actions=[("找有來回掃的資料", select_return_runs)])
+        return Result(text="\n".join(lines), cards=cards, doubt=doubt, export=export, actions=[("找有來回掃的資料", select_return_runs)])
     ax.set_ylabel(yl)
     axd.set_ylabel("去程 − 回程" + (f" ({yu})" if yu else f"（{curves[0].y.sym}）"))
     axd.set_xlabel(xl)
     if len(items) <= 6:
         ax.legend(fontsize=7)
-    return Result(text="\n".join(lines), cards=cards, export={"hysteresis": (
-        ["run_id", "x_start (SI)", "x_end (SI)", "width (SI)"], rows)},
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, export=export,
         hint="上：實線去程、虛線回程；下：兩條的差，色塊 = 差超過門檻（遲滯）的範圍")

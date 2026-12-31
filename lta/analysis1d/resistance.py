@@ -2,6 +2,7 @@
 import numpy as np
 
 from ..core import fitreport as FR
+from ..core import linefit as LF
 from ..core.measurement import si_scale
 from ..core.physics import fmt_pm
 from ..core.registry import P, Result, analysis
@@ -10,7 +11,7 @@ from ._common import curves_of, axis_scale, fit_range, shade_range, SPAN_HINT
 RT_FITS = ["不擬合", "直線 R = R₀ + α·T"]
 
 
-@analysis("1D", "電阻 R（直線擬合）vs T", group="超導 × 溫度", icon="Ω", order=108, fits=True,
+@analysis("1D", "電阻 R（直線擬合）vs T", group="超導 × 溫度", icon="Ω", order=108, fits=True, trim=True,
           modes=("current_bias", "voltage_bias"), params=[
     P("lo", "擬合範圍下限（X 軸顯示單位，空白=全部）", ""),
     P("hi", "擬合範圍上限（X 軸顯示單位，空白=全部）", ""),
@@ -33,12 +34,18 @@ def resistance(fig, items, p):
         if m.sum() < 2:
             lines.append(f"run {it.run_id}: 範圍內點數不足")
             continue
+        hop, all_ = np.zeros(len(x), bool), np.flatnonzero(np.isfinite(x) & np.isfinite(y))      # 單獨跳開的點不拿來擬合（v2.206.0）：空心灰點
+        hop[all_[~LF.calm(x[all_], y[all_])]] = True
+        hop &= m
+        m &= ~hop
         coef, cov = _polyfit_cov(x[m], y[m])
         slope, icpt = coef
         R = 1.0 / slope if c.mode == "voltage_bias" else slope
         dR = (np.sqrt(cov[0, 0]) / slope ** 2 if c.mode == "voltage_bias" else np.sqrt(cov[0, 0])) \
             if cov is not None else np.nan
-        out = ~m & np.isfinite(x) & np.isfinite(y)
+        out = ~m & ~hop & np.isfinite(x) & np.isfinite(y)
+        if hop.any():
+            ax_c.plot(x[hop] / sx, y[hop] / sy, "o", ms=4, mfc="none", mec="0.6", mew=0.8, gid="nohover")
         if out.any():                                   # 範圍外的點淡淡地畫（拖曳選範圍時看得到全部）
             ax_c.plot(x[out] / sx, y[out] / sy, ".", ms=2, color=it.color, alpha=0.25, gid="nohover")
         ax_c.plot(x[m] / sx, y[m] / sy, ".", ms=3, color=it.color, label=it.label)
@@ -58,6 +65,8 @@ def resistance(fig, items, p):
         fits.append(rep)
         bent = bent or (rep["r2"] < 0.98 and np.isfinite(dR) and abs(R) > 3 * dR)
         lines.append(FR.line(rep, low_r2=np.isfinite(dR) and abs(R) > 3 * dR))    # R ≈ 0（超導態）時 R² 低是正常的
+        if hop.any():
+            lines.append("　　" + LF.said(int(hop.sum())) + "（圖上空心灰點）")
     excl = {t.strip() for t in str(p.get("exclude_runs", "")).split(",") if t.strip()}
     rid_of = {}
     for it in items:
@@ -91,7 +100,9 @@ def resistance(fig, items, p):
     ax_c.set_ylabel(yl)
     ax_r.set_xlabel("T (K)" if all(it.T is not None for it in items) else "run")
     ax_r.set_ylabel(f"R ({ur})")
-    cards = []
+    cards, doubt = [], {}
+    if bent:                                          # v2.205.0：文字有寫、卡片以前沒標——像二極體的 I–V 寫 R = (2.39 ± 0.03)×10⁴ Ω
+        doubt["R"] = "整段不是一條直線：這個 R 只是平均，± 也不能信（只看中間小電流的那一段會比較準）"
     if len(rows) == 1:
         cards.append(("R", fmt_pm(rows[0][2], rows[0][3], "Ω")))
     elif rows:
@@ -100,7 +111,7 @@ def resistance(fig, items, p):
             cards.append(("R", f"{min(rs):.4g} ~ {max(rs):.4g} Ω"))
     if rt_rep is not None:
         cards.append(("TCR", FR.par_text(rt_rep["params"][2]).split("= ", 1)[1]))
-    return Result(text="\n".join(lines), cards=cards, fits=fits, actions=actions, export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, fits=fits, actions=actions, export={"resistance": (["run_id", "T_K", "R_ohm", "dR_ohm"], rows)},
                   hint=SPAN_HINT + " · 右邊 R vs T：點一下點排除 / 放回",
                   span=dict(ax=ax_c, lo="lo", hi="hi", label="擬合範圍"),
                   pick=dict(ax=ax_r, key="exclude_runs", points=pick_pts, label=" run"))

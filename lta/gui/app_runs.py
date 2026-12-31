@@ -272,6 +272,7 @@ class RunsMixin:
                 runs = [r for r in runs if t in r.exp_name.lower() or t in r.kind.lower()
                         or t in r.mode_short.lower() or t in self._mode_compact(r).lower()]
         from ..core.runfilter import voltage_settings, field_settings
+        from . import offset_ui as SH
         col, desc = self._sort
         keyf = {"mk": lambda r: ({"star": 0, None: 1, "x": 2}.get(marks.get(r.run_id), 1), r.run_id),
                 "run": lambda r: r.run_id, "T": lambda r: (r.T_K is None, r.T_K or 0, r.run_id),
@@ -284,6 +285,7 @@ class RunsMixin:
                 "snap": lambda r: self._snap_key(r.run_id),
                 "dur": lambda r: (r.duration_s if r.duration_s == r.duration_s else -1),
                 "cd": lambda r: (self.cooldown_of(r) or 0, r.run_id),
+                "sh": lambda r: SH.key(self, r),
                 "tags": lambda r: ("、".join(self.run_tags.get(r.run_id) or []) or "\uffff", r.run_id)}.get(col, lambda r: r.run_id)
         return sorted(runs, key=keyf, reverse=desc)
 
@@ -467,7 +469,7 @@ class RunsMixin:
             if v is None:
                 v = fw[key] = text_width(font, text)
             return v
-        for c in ("mode", "T", "B", "gv", "rng", "step", "rng2", "pts", "dur", "tags"):
+        for c in ("mode", "T", "sh", "B", "gv", "rng", "step", "rng2", "pts", "dur", "tags"):
             if c not in cols or c in mine:              # 自己拉過的欄寬照你的
                 continue
             k = cols.index(c)
@@ -490,7 +492,8 @@ class RunsMixin:
         sc = self.snap_col()
         bf = any(field_settings(r.exp_name) for r in self._bucket_runs()) if self.db else False      # v2.164.0：有一筆寫了磁場就多一欄
         self._has_B = bf
-        cols = ["mk", "run", "pts", "mode", "T"] + (["B"] if bf else []) + (["gv"] if gv else []) + ["rng"] + (["step"] if not h2 else []) + (["rng2", "step"] if h2 else []) \
+        from . import offset_ui as SH
+        cols = ["mk", "run", "pts", "mode", "T"] + (["sh"] if SH.shown(self) else []) + (["B"] if bf else []) + (["gv"] if gv else []) + ["rng"] + (["step"] if not h2 else []) + (["rng2", "step"] if h2 else []) \
             + (["snap"] if sc else []) + ["time", "dur", "tags"] + (["cd"] if self._cooldowns() else []) + ["name"]
         off = self.tree_cols_off()
         cols = [c for c in cols if c not in off]
@@ -590,6 +593,10 @@ class RunsMixin:
         cf = getattr(r, "chan_from", None) or {}
         if cf:                                              # v2.130.0：🔌 指定通道
             lines.append("🔌 指定的通道：" + "、".join(f"{M.plain(M.symbol(n, r.units.get(n, '')))} ← {t}" for n, t in cf.items()))
+        from . import offset_ui as SH
+        tell = SH.FS.explain(SH.of(self, r.run_id))         # v2.185.0：這張圖偏移多少、怎麼算的
+        if tell:
+            lines.append("↔ " + tell)
         if self.run_no_iac(r):
             lines.append("〰? 有 lock-in 通道，但找不到交流激發 I_ac（儀器設定沒有 appl_current_AC、名稱和檔名也沒寫 lockin_…）："
                          "右鍵或「▾ 工具 →〰 每筆的激發振幅」填")
@@ -611,8 +618,8 @@ class RunsMixin:
         lines.append(f"{r.n_points} 點" + (f"　每步 {st_}" if st_ else "") + f"　{r.start}")
         if r.exp_name:
             lines.append(self.desc_shown(r))
-            if str(r.run_id) in self._desc_fixes():
-                lines.append(f"（原本的描述：{r.exp_name}）")
+            if r.raw_name or str(r.run_id) in self._desc_fixes():
+                lines.append(f"（原本的描述：{r.raw_name or r.exp_name}）")
         img = self._thumb_for(r) if self.gui_settings.get("row_thumbs", True) else None
         if img is None and r.setpoints and self.gui_settings.get("row_thumbs", True):
             lines.append("（縮圖畫好後會自動出現）")
@@ -840,7 +847,10 @@ class RunsMixin:
         """清單的一列：(列 id, 每一欄的字, 標籤)。k = 第幾列（隔列換底色）。ctx = _row_ctx()。"""
         from ..core.runfilter import voltage_text, field_text, shorten
         live_id, omit, snap = ctx
-        T_txt = f"{r.T_K:g}" if r.T_K is not None else ""
+        from ..core.relabel import changed
+        from . import offset_ui as SH
+        pen = changed(r.exp_name, r.raw_name) if r.raw_name else ()        # v2.180.0：✎ 改過的那一格做記號
+        T_txt = (f"{r.T_K:g}" if r.T_K is not None else "") + (" ✎" if "T" in pen else "")
         col = self.run_colors.get(r.run_id)
         mark = self.run_marks.get(r.run_id)
         tags = ("m_2D" if r.is_2d else f"m_{r.mode}",) + (("odd",) if k % 2 else ()) + (("crossed",) if mark == "x" else ()) \
@@ -850,16 +860,18 @@ class RunsMixin:
             self.tree.tag_configure(ctag, foreground=col)
             tags = tags + (ctag,)
         rng, rng2 = self._range_cells(r)
+        desc = self.desc_shown(r)
         with M.holder_as(self.holder_for(r.run_id)):         # 中途換過 holder：照那一段的
             mode_txt = self._mode_compact(r) + (" ⚠" if self.run_dir_warning(r) else "") \
                 + (" 〰?" if self.run_no_iac(r) else "") + self._spike_mark(r.run_id) \
                 + (" △" if self.run_health(r) else "") + (" ⇄" if getattr(r, "raw_units", None) else "")
         return str(r.run_id), (self.MARK_TEXT.get(mark, ""), r.run_id, self._pts_cell(r, live_id), mode_txt, T_txt,
-                               field_text(r.exp_name) or "—", voltage_text(r.exp_name),
+                               (field_text(r.exp_name) or "—") + (" ✎" if "B" in pen else ""),
+                               voltage_text(r.exp_name) + (" ✎" if "gate" in pen else ""),
                                rng, self._step_cell(r), rng2, self._snap_col_vals.get(r.run_id, "…" if snap else ""),
-                               r.start[5:16], self.tag_prefix(r.run_id) + shorten(self.desc_shown(r), omit),
+                               r.start[5:16], self.tag_prefix(r.run_id) + shorten(desc[:-2] if desc.endswith("　✎") else desc, omit) + ("　✎" if desc.endswith("　✎") else ""),
                                self._dur_text(r.duration_s), "、".join(self.run_tags.get(r.run_id) or []),
-                               self.cooldown_text(r)), tags
+                               self.cooldown_text(r), SH.cell(self, r)), tags
 
     def _row_ctx(self):
         return self.live_run_id() if self.db else None, self.desc_omit(), self.snap_col()
@@ -907,7 +919,7 @@ class RunsMixin:
         if not ids:
             return True
         rows = getattr(self, "_rows_was", None) or {}
-        if tidy and (self._sort[0] in ("pts", "step", "rng", "rng2", "dur") or self.gui_settings.get("hide_empty")):
+        if tidy and (self._sort[0] in ("pts", "step", "rng", "rng2", "dur", "sh") or self.gui_settings.get("hide_empty")):
             return False
         ctx, n = self._row_ctx(), 0
         for rid in ids:
@@ -949,9 +961,10 @@ class RunsMixin:
             self.tree.selection_set(again)
         self._last_fill_sel = set(again)
         try:
-            from . import device_ui, pickbar as PB
+            from . import device_ui, pickbar as PB, offset_ui as SH
             PB.refresh(self)
             device_ui.refresh(self)
+            SH.queue(self)                                   # 每張磁場圖的偏移：背景慢慢算（v2.185.0）
         except Exception:
             _swallowed()
         self._autofit_columns()
@@ -1342,10 +1355,33 @@ class RunsMixin:
             return
         self._bg_warm([rows[j] for j in (k + 1, k - 1, k + 2) if 0 <= j < len(rows)])
 
+    def _look_kind(self, items):
+        """圖畫好之後看這一、兩筆有沒有超導轉變（一筆 3～30 ms，看過的不再看）：沒有的話，要有轉變才有意義的功能收起來。"""
+        if self._dead or not self.gui_settings.get("feat_fold", True):
+            return
+        from ..core import ivkind
+        for it in items:
+            info = getattr(it, "info", None)
+            if info is not None and getattr(info, "_sc", "") == "":
+                info._sc = None                                # 看過了、判斷不了（不是施加電流的）
+                ivkind.verdict(it)
+        if any(getattr(it.info, "_sc", None) == "no" for it in items):
+            self._fold_features()
+
+    def _fold_features(self, infos=None):
+        """左邊的功能清單：現在選的用不到的收成一列「其他 N 個」（v2.176.0；⚙ 設定可以關）。"""
+        from ..core.relevance import reasons
+        if not self.gui_settings.get("feat_fold", True):
+            self.features.set_relevance({})
+            return
+        infos = self._selected_infos() if infos is None else infos
+        self.features.set_relevance(reasons(self.analyses[self.category], infos) if infos else {})
+
     def _update_feature_compat(self):
         infos = self._selected_infos()
         self.features.set_enabled({a.name: all(a.accepts(i) for i in infos)
                                    for a in self.analyses[self.category]})
+        self._fold_features(infos)
         self._fill_rail()
         if self._active_conditions() != self._param_conds and self.current.get(self.category) is not None:
             self._build_params()            # 參數只顯示適用於選取資料的（例如閘極資料不顯示 B₀ 平移）

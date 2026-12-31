@@ -15,7 +15,16 @@ from matplotlib import colormaps
 from ..core.measurement import is_field, plain, si_scale, tex_safe
 
 CMAPS = ["magma", "inferno", "viridis", "plasma", "cividis", "hot", "RdBu_r", "coolwarm", "gray"]
-RANGES = ["自動 (1–99%)", "全範圍", "手動"]
+RANGES = ["自動", "全範圍", "手動", "1–99 %（v2.203 以前的自動）"]
+
+
+def cmap_param(default="magma", **kw):
+    """「色盤」參數（v2.205.0：以前 13 頁各記各的）：換了一頁，其他頁一起換。有正有負的圖（預設紅藍、白色 = 0）自己一組，不會被換成單向的。"""
+    from ..core.colornorm import TWO_SIDED
+    from ..core.registry import P
+    two = default in TWO_SIDED
+    return P("cmap", "色盤", default, CMAPS, shared="cmap 有正有負" if two else "cmap", **dict(dict(
+        tip="換了之後，別的色圖頁面也一起換" + ("（只換有正有負、中間白色 = 0 的那幾頁）" if two else "（有正有負的紅藍色圖不會跟著換）")), **kw))
 
 
 # ---------------------------------------------------------------------------
@@ -72,15 +81,17 @@ def uses_threshold(method):
     return not is_slope_method(method) and method not in IC_MAP_METHODS
 
 
+TRACE_TIP = ("\n描出隨磁場變的那條：圖上有一直不動的橫線（引線、接點自己的轉變）時用，不會描到橫線上；"
+             "設定在「描線（怎麼找）」那一區，手動移過、排除過的點也算")
+
+
 def ic_find_params(default_method=None, edge=True, thr_old=(), tip_bg=""):
     """「切換電流怎麼找」：判斷方式、門檻、斜率法的點數 / 平滑、扣背景；所有找 Ic 的頁共用同一個值（shared）。
     edge=True：多「描邊」（和「描出 Ic 邊界」同一套）、「描出隨磁場變的那條」（和「描出隨磁場變的 Ic」同一套），參數另外放。thr_old：門檻以前的 key（例如 J(x) 的 df_thr）。"""
     from ..core.registry import P
-    ch = IC_ALL if edge else IC_METHODS
+    ch = IC_METHODS + [IC_TRACE_M] if edge == "trace" else IC_ALL if edge else IC_METHODS       # "trace"：沒有描邊、有描線（正負對折 2D，v2.204.0）
     tip = IC_METHOD_TIP + ("\n描邊：從 B₀ 往兩邊一列一列追 dV/dI 的峰，不超導的尾巴不畫、突出的點拿掉；"
-                           "設定在「描邊（Ic 邊界怎麼找）」那一區，和「描出 Ic 邊界」同一套"
-                           "\n描出隨磁場變的那條：圖上有一直不動的橫線（引線、接點自己的轉變）時用，不會描到橫線上；"
-                           "設定在「描線（怎麼找）」那一區，手動移過、排除過的點也算" if edge else "") + \
+                           "設定在「描邊（Ic 邊界怎麼找）」那一區，和「描出 Ic 邊界」同一套" if edge is True else "") + (TRACE_TIP if edge else "") + \
         "\n這一區所有找 Ic 的頁共用（Ic vs B、多筆 Ic(B) 疊圖、J(x)）：改一頁，其他頁跟著改"
     slope = lambda p: is_slope_method(p.get("ic_method"))      # noqa: E731
     return [
@@ -417,23 +428,31 @@ def near_T(a, b, tol=0.03):
 
 
 def halves(m):
-    """2D → {1: dict, -1: dict}：每個磁場的那一半，|I| 由小到大。out = 每條都是往外掃（0 → 最大）；idx = 原本是第幾條。"""
-    S = np.nanmedian(m.slow.values, axis=1)
+    """2D → {1: dict, -1: dict}：每個磁場的那一半，|I| 由小到大。out = 每條都是往外掃（0 → 最大）；idx = 原本是第幾條。
+    蛇形掃（一條往外、一條往回）：有遲滯的只留往外掃的那幾條，snake = 往回的小多少（v2.208.0）。"""
+    S, turned = np.nanmedian(m.slow.values, axis=1), getattr(m, "turned", None)
     out = {}
     for side in (1, -1):
-        rows, bs, outs, ids = [], [], [], []
+        rows, bs, outs, ids, full = [], [], [], [], None
         for j, (b, x, y) in enumerate(zip(S, m.fast.values, m.z.values)):
             k = np.isfinite(x) & np.isfinite(y) & (side * x >= 0)
             if k.sum() < 8 or not np.isfinite(b) or np.ptp(x[k]) <= 0:
                 continue
             u, v = np.abs(x[k]), y[k]
-            outs.append(u[-1] > u[0])
+            full = np.sort(np.abs(x[np.isfinite(x) & (side * x >= 0)])) if full is None else full
+            outs.append(bool(u[-1] > u[0]) != bool(turned is not None and turned[j]))
             o = np.argsort(u, kind="stable")
             rows.append((u[o], v[o]))
             bs.append(float(b))
             ids.append(j)
         if len(rows) >= 3:
-            out[side] = dict(B=np.array(bs), rows=rows, out=np.mean(outs) > 0.5, idx=np.array(ids))
+            out[side] = dict(B=np.array(bs), rows=rows, out=np.mean(outs) > 0.5, idx=np.array(ids), full=full)
+            if turned is not None and min(np.mean(outs), 1 - np.mean(outs)) > 0.2:
+                from ..core.legs import snake
+                h, out_ = out[side], np.array(outs, bool)
+                h.update(out=True, snake=snake(h, ~out_))
+                if h["snake"]:
+                    h.update(B=h["B"][out_], idx=h["idx"][out_], rows=[r for r, k in zip(rows, out_) if k])
     return out
 
 
@@ -1349,18 +1368,15 @@ def convert_view(v, p, name="", only_slow=False):
     return replace(v, S=S, F=F, s_label=sl, f_label=fl, note="\n".join(x for x in (v.note, note) if x))
 
 
-def smooth_rows(Z, window):
-    """沿快軸（每一列）做 Savitzky–Golay 平滑；window < 3 不處理。"""
+def smooth_rows(Z, window, axis=None):
+    """沿快軸（每一列）平滑；window < 3 不處理。v2.203.0：跳變、窄的峰留著（以前整條抹：微分後的亮線變寬、色階跟著變大）。
+    axis：這是哪個量（電表直接量的電壓、電流 → 單點的尖刺順便拿掉，v2.204.0）。"""
     window = int(window or 0)
     if window < 3 or Z.shape[1] < 5:
         return Z
-    from scipy.signal import savgol_filter
-    window = min(window + (window % 2 == 0), Z.shape[1] - (Z.shape[1] % 2 == 0))
-    out = Z.copy()
-    ok = np.isfinite(Z).all(axis=1)
-    if ok.any():
-        out[ok] = savgol_filter(Z[ok], window, min(2, window - 1), axis=1)
-    return out
+    from ..core.edgesmooth import keep_edges
+    from ..core.pipeline import meter_reading
+    return keep_edges(Z, window, axis is not None and meter_reading(axis))
 
 
 D_AXES = ["沿快軸（4 點 dV/dI、2 點 dI/dV）", "沿慢軸（例如 dI/dV_g、dV/dB）"]
@@ -1425,6 +1441,25 @@ def pre_order(m, axis="fast"):
     return int(getattr(m.z, "d_order", 0) or 0)
 
 
+def slope_axis(z, x):
+    """量測值（z）對電流（x）本身就是 dV/dI 的形狀（1D、2D 同一個規則，說明見 is_slope）。"""
+    from ..core.measurement import ac_slope, is_lockin_name
+    k = int(getattr(z, "d_order", 0) or 0)
+    if k or z.unit != "V" or x.unit != "A" or not is_lockin_name(z.name):
+        return k == 1
+    return _cached(("ac", _fingerprint(np.asarray(x.values, float), np.asarray(z.values, float))), lambda: (ac_slope(x.values, z.values),), _ACS, 100)[0]
+
+
+_ACS = {}                # lock-in 的通道是 dV/dI 還是 V–I 的形狀：每一張只看一次
+
+
+def is_slope(m):
+    """量測值本身就是 dV/dI 的形狀：除過交流激發的 lock-in（pre_order = 1），或還沒除的 lock-in 通道（差一個倍率；v2.208.0）。
+    找 Ic 只看形狀，所以兩種都直接找峰；以前還沒除的被當成 V，正常態一直是定值，寫成「電流沒掃到 Ic」。
+    lock-in 的通道不一定是斜率：掃的就是交流電流自己的時候，V_ac–I 和 V–I 一樣。只看名稱會弄錯，要看資料（measurement.ac_slope）。"""
+    return slope_axis(m.z, m.fast)
+
+
 def deriv_name(m, wrt, n, axis="fast"):
     """n 次微分的符號（lock-in 的 dV/dI 再微分一次 → d²V/dI²，不是 d(dV/dI)/dI）。
     lock-in 的已經有兩次、只要一次 → 照手上的寫（v2.165.0）；資料處理微分過的再微分 → 次數加上去；對另一個軸 → d²V/(dI dB)。"""
@@ -1443,12 +1478,12 @@ def derivative_si(m, smooth=0, axis="fast", order=1):
     k = pre_order(m, axis)
     if k:
         if n <= k:
-            Z = smooth_rows(np.asarray(m.z.values, float), smooth)
+            Z = smooth_rows(np.asarray(m.z.values, float), smooth, m.z)
             return m.slow.values.copy(), m.fast.values.copy(), np.where(np.isfinite(Z), Z, np.nan), m.fast, m.z.unit
         order = n - k
     try:
         key = ("d", _fingerprint(m.slow.values, m.fast.values, m.z.values), m.z.unit, m.slow.unit, m.fast.unit,
-               m.slow.name, m.fast.name, int(smooth or 0), str(axis), str(order))
+               m.slow.name, m.fast.name, m.z.name, int(smooth or 0), str(axis), str(order))
     except Exception:
         return _derivative_si(m, smooth, axis, order)
     return _copy_result(_cached(key, lambda: _derivative_si(m, smooth, axis, order)))
@@ -1458,7 +1493,7 @@ def _derivative_si(m, smooth=0, axis="fast", order=1):
     from ..core.measurement import derivative_unit
     slow = axis in ("slow", 0, D_AXES[1])
     ax_i = 0 if slow else 1
-    Z = smooth_rows(m.z.values.T, smooth).T if slow else smooth_rows(m.z.values, smooth)
+    Z = smooth_rows(m.z.values.T, smooth).T if slow else smooth_rows(m.z.values, smooth, m.z)
     X = m.slow.values if slow else m.fast.values
     S, F = m.slow.values, m.fast.values
     wrt = m.slow if slow else m.fast
@@ -1518,11 +1553,39 @@ def centered(vlim, cmap):
     return vlim
 
 
+BODY = 0.6           # 有亮線的圖：最大的那一片（正常態）佔顏色的幾成，剩下的留給亮線
+
+
+def _auto_limits(Z, lo, hi):
+    """自動色階（v2.204.0，建議 4）：lo、hi 是以前的 1–99 %。超導跳到正常態的亮線只有一兩格寬，但是電流點少的時候佔的格子超過 1 %，
+    上限就被它撐大（編的資料：同一個樣品，161 點 3.9 Ω、101 點 28 Ω），正常態和弱的結構全部變暗。
+    這裡先把一兩格寬的亮線拿掉，看剩下那一片的範圍：那一片佔六成，亮線在最上面。沒有亮線、或整張只有線和雜訊的 → 照以前的。"""
+    if Z.ndim != 2 or Z.shape[1] < 12 or Z.shape[0] < 2 or not hi > lo:
+        return lo, hi
+    from numpy.lib.stride_tricks import sliding_window_view as win
+    Z = Z[:: max(len(Z) // 200, 1)]
+    Z = Z[np.isfinite(Z).all(axis=1)] if np.isfinite(Z).all(axis=1).mean() > 0.5 else np.where(np.isfinite(Z), Z, np.nanmedian(Z))
+    flat = np.median(win(Z, 5, axis=1), axis=2)                          # 五格的中位數：一兩格寬的線不見，一整片的留著
+    rest = Z[:, 2:-2] - flat
+    a, b = np.percentile(flat, [1, 99])
+    noise = 1.4826 * float(np.median(np.abs(rest)))
+    if not b - a > 6 * noise or not b > a:
+        return lo, hi
+    out = [lo, hi]
+    for k, line, top in ((1, rest > max(0.5 * (b - a), 8 * noise), a + (b - a) / BODY), (0, -rest > max(0.5 * (b - a), 8 * noise), b - (b - a) / BODY)):
+        if line.any(axis=1).mean() >= 0.1 and (k or lo < a - 0.3 * (b - a)):      # 一成以上的掃描有亮線（往下的：要真的低出去才算）
+            peak = float(np.median((Z[:, 2:-2] if k else -Z[:, 2:-2])[line]))
+            out[k] = min(top, peak) if k else max(top, -peak)
+    return (lo if out[0] == lo else out[0], out[1]) if out[1] > out[0] else (lo, hi)
+
+
 def color_limits(Z, mode, vmin=0.0, vmax=1.0):
     Zf = Z[np.isfinite(Z)]
     if not len(Zf):
         return None, None
     if mode == RANGES[0]:
+        return AutoLim(_auto_limits(np.asarray(Z, float), *np.percentile(Zf, [1, 99])))
+    if mode == RANGES[3]:
         return AutoLim(np.percentile(Zf, [1, 99]))
     if mode == RANGES[1]:
         return AutoLim((float(Zf.min()), float(Zf.max())))
@@ -1555,6 +1618,42 @@ def regular_grid(X, Y):
         return xs, ys, dx, dy
     except (IndexError, ValueError, TypeError):
         return None
+
+
+def _first_leg(Y):
+    """每一條來回掃（0 → 最大 → 0、−V → +V → −V、0 → +I → 0 → −I → 0）→ (去程是哪幾格, 色條加寫的字)；同一條連續量兩次 → 第一次；只往一個方向掃 → None。"""
+    from ..core import legs as LG
+    Y = np.asarray(Y, float)
+    if Y.ndim != 2 or Y.shape[1] < 16 or not np.isfinite(Y[0]).all():
+        return None
+    y = Y[0]
+    d = np.diff(y)
+    if (d >= 0).all() or (d <= 0).all() or not np.nanmax(np.abs(Y - y)) < float(np.median(np.abs(d[d != 0]))):      # 每一條都一樣掃才行
+        return None
+    got = LG.pieces(y)
+    if len(got) < 2:
+        return None
+    a, b, _way = got[0]
+    if b - a >= 7 and abs(y[b] - y[a]) > 0.8 * np.ptp(y):
+        return slice(a, b + 1), "（去程）" if any(q[2] != _way and q[1] - q[0] >= 7 for q in got) else "（第一次）"
+    both = LG.loop(Y) if abs(y[0]) < 0.05 * np.max(np.abs(y)) else None              # 從 0 開始、正負兩邊各來回一次：兩邊都用往外掃的
+    return (both["out"], "（去程）") if both else None
+
+
+def _one_leg(X, Y, Z, under, zlabel):
+    """來回掃的只畫一個方向（v2.208.0）：以前回程蓋在去程上面，看到的是退回超導的邊界；磁場來回的兩段中心不一樣，也混在一起。色條寫畫的是哪一段。
+    切出來的盡量是原本陣列的一部分（不是複製的）：⌫ 修 noise 改了，旁邊的切線才會一樣。"""
+    from ..core.legs import one_way
+    if np.ndim(X) != 2 or np.ndim(Y) != 2 or np.shape(X) != np.shape(Z):
+        return X, Y, Z, under, zlabel
+    leg = _first_leg(Y)
+    leg = _first_leg(X) if leg is None else leg                                     # X、Y 對調的圖
+    part = one_way(X) or one_way(Y)
+    if leg is None and part is None:
+        return X, Y, Z, under, zlabel
+    i = slice(None) if part is None else slice(int(part["rows"][0]), int(part["rows"][-1]) + 1)
+    X, Y, Z, under = (None if a is None else np.asarray(a)[i][:, slice(None) if leg is None else leg[0]] for a in (X, Y, Z, under))
+    return X, Y, Z, under, zlabel + ("" if leg is None else leg[1]) + ("" if part is None else f"（往{'上' if part['way'] > 0 else '下'}掃的）")
 
 
 MAP_CAP = 2400        # 每個方向最多畫幾格（螢幕、論文 300 dpi 都綽綽有餘）
@@ -1606,7 +1705,7 @@ def add_map(fig, ax, X, Y, Z, cmap, vlim, zlabel, under=None):
     """畫色圖並掛上給滑鼠讀值用的資料。
     規則網格用 imshow（大色圖畫、縮放、重畫快約 5 倍），不規則的才用 pcolormesh。"""
     from ..core import repair as RP
-    mkey = None
+    mkey, (X, Y, Z, under, zlabel) = None, _one_leg(X, Y, Z, under, zlabel)
     if RP.MAP_HOOK is not None:                       # v2.139.0：⌫ 修 noise「只有這張圖」（先改好再畫，切線、滑鼠讀值才一樣）
         Z, mkey = RP.MAP_HOOK(Z)
     vlim = centered(vlim, cmap)                       # v2.81.0：雙色色盤 + 有正有負 → 0 在正中間
@@ -1679,8 +1778,9 @@ def first_cut_x(x_axis, origin_line=False, zero_cut=False):
 
 def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_line=False,
                  cut_title="cut", show_origin=True, cut_marks=True, first_cut=True, stack=None, suggest=None,
-                 zero_cut=False, under=None):
+                 zero_cut=False, under=None, peaks=None):
     """色圖（左）＋ 切線面板（右）。回傳點擊處理函式（左鍵加切線、右鍵刪除）或 None。
+    peaks（v2.205.0）：{第幾條掃描: [(切線橫軸的位置, 字)…]}：選取的那條切線上標出 Ic 在哪裡（主要的、先跳的小峰）。
     labels = (x 軸, y 軸, z 軸)
     suggest：只掃一邊、沒有平移時「切換電流最大的位置」（建議的 B₀）：色圖上畫點虛線，按「對準 B₀」之前就看得到
     zero_cut（v2.115.0）：沒有平移（沒勾 B₀）的磁場資料，第一條切線畫在 B = 0（範圍有包含 0 時；沒有就照舊畫在中間）"""
@@ -1772,9 +1872,35 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         ax_cut.legend(fontsize=7, title=getattr(ax_cut, "_lta_leg_title", None) or tex_safe(f"{cut_title} @ {xl}"), title_fontsize=7)
         select(len(state["lines"]) - 1)
 
+    def untag():
+        for a in state.pop("tags", ()):
+            try:
+                a.remove()
+            except (ValueError, NotImplementedError):          # 已經跟著清掉了
+                pass
+
+    def tag():
+        """選取的那條切線：Ic 在哪裡、多少（很小的峰肉眼看不到，要指出來）。"""
+        untag()
+        k = state.get("sel")
+        if not peaks or k is None or not (0 <= k < len(state["xs"])) or k >= len(state["lines"]):
+            return
+        ln, out = state["lines"][k], []
+        u, w = np.asarray(ln.get_xdata(), float), np.asarray(ln.get_ydata(), float)
+        high = np.nanmax(w) if np.isfinite(w).any() else 0.0
+        for at, text in peaks.get(int(np.argmin(np.abs(X_axis - state["xs"][k]))), ()):
+            j = int(np.nanargmin(np.abs(u - at)))
+            near = w[max(j - 2, 0):j + 3]
+            top = float(np.nanmax(near)) if np.isfinite(near).any() else 0.0
+            tall = top > 0.75 * high                          # 最高的那根：字寫在旁邊，不要超出圖
+            out.append(ax_cut.annotate(text, (at, top), xytext=(9, -3) if tall else (0, 16), textcoords="offset points", ha="left" if tall else "center", va="top" if tall else "bottom",
+                                       fontsize=7.5, color=ln.get_color(), arrowprops=None if tall else dict(arrowstyle="-|>", lw=0.9, color=ln.get_color(), shrinkA=0, shrinkB=1), gid="nohover"))
+        state["tags"] = out
+
     def select(k):
         """「選取」的切線畫粗一點（Delete 鍵刪的就是它）。"""
         state["sel"] = k
+        tag()
         for j, ln in enumerate(state["lines"]):
             ln.set_linewidth(2.4 if j == k else 1.3)
         for j, mk in enumerate(state["marks"]):
@@ -1805,6 +1931,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
     def clear():
         for a in state["lines"] + state["marks"]:
             a.remove()
+        untag()
         state.update(lines=[], marks=[], xs=[], n=0, sel=None)
         leg = ax_cut.get_legend()
         if leg:
@@ -2093,6 +2220,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
                 x = inv.transform((event.x, event.y))[0]
                 x = min(max(x, X_axis.min()), X_axis.max())
             move_cut(d["k"], x)
+            untag()
             yk = np.asarray(state["lines"][d["k"]].get_ydata(), float)
             yk = yk[np.isfinite(yk)]
             lo, hi = sorted(ax_cut.get_ylim())
@@ -2107,6 +2235,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
             if d is not None:                      # 拖曳結束
                 restack()
                 refresh_legend()
+                tag()
                 redraw(canvas)
                 notify()
                 return
@@ -2145,6 +2274,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         move_cut(k, X_axis[j])
         restack()
         refresh_legend()
+        tag()
         try:
             ax_cut.relim()
             ax_cut.autoscale_view()
@@ -2185,6 +2315,7 @@ def map_with_cut(fig, X, Y, Z, labels, cmap, vlim, cut=True, title="", origin_li
         restack()
         ax_cut.relim()
         ax_cut.autoscale_view()
+        tag()
 
     on_mouse.set_post = set_post
     on_mouse.cut_labels = (yl, zl)
@@ -2304,27 +2435,12 @@ def _sinc_abs(B, Ic0, B0, dB):
     return Ic0 * np.abs(y)
 
 
-def _first_minima_guess(B, Ic):
-    """中央 lobe 的半寬當 ΔB 的初始猜測：最大值往兩邊走到第一個局部最小值。"""
-    o = np.argsort(B)
-    B, Ic = B[o], Ic[o]
-    k0 = int(np.nanargmax(Ic))
-    w = max(3, len(Ic) // 60) | 1
-    sm = np.convolve(np.nan_to_num(Ic, nan=np.nanmin(Ic)), np.ones(w) / w, mode="same")
-    dists = []
-    for step in (1, -1):
-        k = k0
-        while 0 <= k + step < len(sm) and sm[k + step] <= sm[k]:   # 一路往下走到谷底
-            k += step
-        if k != k0 and sm[k] < 0.6 * sm[k0]:
-            dists.append(abs(B[k] - B[k0]))
-    span = B[-1] - B[0]
-    return B[k0], float(np.mean(dists)) if dists else span / 6, float(np.nanmax(Ic))
-
-
 def fraunhofer_fit(B, Ic, lo=None, hi=None):
-    """B（任意單位）、Ic → dict(Ic0, B0, dB, d_Ic0, d_B0, d_dB, r2, n, func)；擬合失敗回傳 None。
-    lo / hi：只用這個範圍的點（例如只擬合中央幾個 lobe）。"""
+    """B（任意單位）、Ic → dict(Ic0, B0, dB, d_Ic0, d_B0, d_dB, r2, n, func, why, of)；擬合失敗回傳 None。
+    lone = 整條不是干涉圖案（core/fraun.seen）：各頁不給 ΔB、有效面積，寫 core/fraun.lone 的說明。
+    lo / hi：只用這個範圍的點（例如只擬合中央幾個 lobe）。
+    起點不是猜的：所有可能的 ΔB 先掃過一遍（core/fraun.search，v2.178.0）。why = 這個 ΔB 為什麼不能信（空白 = 可以）；of = 範圍裡有幾個磁場（n 個有 Ic）。"""
+    from ..core import fraun
     from ..core.lazy import curve_fit
     B, Ic = np.asarray(B, float), np.asarray(Ic, float)
     ok = np.isfinite(B) & np.isfinite(Ic)
@@ -2332,15 +2448,20 @@ def fraunhofer_fit(B, Ic, lo=None, hi=None):
         ok &= B >= lo
     if hi is not None:
         ok &= B <= hi
+    of = int((np.isfinite(B) & (B >= (-np.inf if lo is None else lo)) & (B <= (np.inf if hi is None else hi))).sum())
     B, Ic = B[ok], Ic[ok]
     if len(B) < 6 or not np.nanmax(Ic) > 0:
         return None
-    B0, dB, Ic0 = _first_minima_guess(B, Ic)
+    found = fraun.search(B, Ic)
+    if not found:
+        return None
+    _r, dB, B0, a0 = found[0]
+    Ic0 = float(np.max(Ic))
     span = B.max() - B.min()
     # 先把 Ic 正規化成 ~1（nA 等級的 Ic 和 μT 等級的 B 差 10¹¹ 倍，不正規化時 B₀、ΔB 會卡在初始猜測不動）
     y = Ic / Ic0
     try:
-        popt, pcov = curve_fit(_sinc_abs, B, y, p0=[1.0, B0, dB], x_scale=[1.0, max(dB, 1e-300), max(dB, 1e-300)],
+        popt, pcov = curve_fit(_sinc_abs, B, y, p0=[min(max(a0, 1e-3), 2.99), B0, dB], x_scale=[1.0, max(dB, 1e-300), max(dB, 1e-300)],
                                bounds=([0, B.min(), span / 200], [3.0, B.max(), span * 2]), maxfev=20000)
     except Exception:
         return None
@@ -2351,10 +2472,46 @@ def fraunhofer_fit(B, Ic, lo=None, hi=None):
     pred = _sinc_abs(B, *popt)
     ss = float(np.sum((Ic - Ic.mean()) ** 2))
     r2 = 1 - float(np.sum((Ic - pred) ** 2)) / ss if ss > 0 else np.nan
-    return dict(Ic0=float(popt[0]), B0=float(popt[1]), dB=float(abs(popt[2])), d_Ic0=float(err[0]),
+    why = fraun.why(B, Ic, found)
+    if why and len(B) < 0.8 * of:
+        why += f"（{of} 個磁場只描到 {len(B)} 個）"
+    lone = not fraun.seen(B, Ic, found, whole=True)          # v2.205.0：只有一個中央峰、沒有側峰 → 不是「不準」，是看不出有沒有干涉
+    return dict(why=why, lone=lone, of=of, Ic0=float(popt[0]), B0=float(popt[1]), dB=float(abs(popt[2])), d_Ic0=float(err[0]),
                 d_B0=float(err[1]), d_dB=float(err[2]), r2=r2, n=len(B), x=B, y=Ic, resid=Ic - pred,
                 rmse=float(np.sqrt(np.mean((Ic - pred) ** 2))),
                 func=lambda x, q=tuple(popt): _sinc_abs(np.asarray(x, float), *q))
+
+
+def fraunhofer_width(f, unit=""):
+    """fraunhofer_fit 的結果再看電流均不均勻（core/fraun.spread，和「超電流分布 J(x)」同一套；v2.180.0）。
+    均勻的：不變。不均勻的：|sinc| 的 ΔB 會差（集中在兩邊差到幾倍、集中在中間大三成），面積、聚集因子跟著錯
+    → f["dB"]、f["d_dB"] 換成照整個圖案算的，原本的留在 f["sinc_dB"]；f["odd"] = 一句說明；f["why"] 連「看不準」一起寫；f["r2_all"] = 不均勻的式子合不合。"""
+    from ..core import fraun
+    if f is None or "sinc_dB" in f:
+        return f
+    if f.get("lone"):
+        f.update(sinc_dB=f["dB"], odd="", r2_all=f["r2"], why=fraun.lone(f["x"], f["y"], f["dB"], unit, f["of"]))
+        return f
+    q = fraun.spread(f["x"], f["y"], f["dB"], f["B0"])
+    f["sinc_dB"], f["odd"], f["r2_all"] = f["dB"], "", f["r2"]
+    if q["how"] == "free":
+        half = 0.5 * (q["hi"] - q["lo"])
+        f.update(dB=q["dB"], d_dB=max(half, f["d_dB"] if np.isfinite(f["d_dB"]) else 0.0), r2_all=q["r2"])
+        f["odd"] = (f"電流不均勻{fraun.where(q)}：ΔB 照整個圖案算是 {q['dB']:.4g} {unit}（和「超電流分布 J(x)」同一套）；"
+                    f"當成均勻的 |sinc|（虛線）是 {f['sinc_dB']:.4g} {unit}")
+        unseen = f["why"].startswith(("只看得到中央峰", "第一個谷"))          # 看不到谷：不管均不均勻都推不出寬度
+        f["why"] = f["why"] if unseen else fraun.width_doubt(q, f["sinc_dB"], unit)
+    elif q["floor"] > 0.02 and q["tall"] > 0:                # 均勻、但是谷沒有到 0：連底一起擬合（不加底 ΔB 會大 2 %，虛線也對不上側峰）
+        top, b0, d = float(np.max(f["y"])), f["B0"], q["dB"]
+        f.update(dB=d, d_dB=f["d_dB"] * d / f["sinc_dB"], floor=q["floor"] * top, Ic0=(q["tall"] + q["floor"]) * top,
+                 func=lambda x, w=(q["tall"] * top, b0, d), c=q["floor"] * top: c + _sinc_abs(np.asarray(x, float), *w))
+        f["resid"] = f["y"] - f["func"](f["x"])
+        ss = float(np.sum((f["y"] - f["y"].mean()) ** 2))
+        f["r2"] = f["r2_all"] = 1 - float(np.sum(f["resid"] ** 2)) / ss if ss > 0 else np.nan
+        f["rmse"], f["sinc_dB"] = float(np.sqrt(np.mean(f["resid"] ** 2))), d
+    if q["how"] == "even" and not f["why"] and fraun.width_doubt(q, f["sinc_dB"], unit):      # 圖案和均勻的一樣，只是掃得不夠寬：提一下，不算不可信（量過：480 個圖案裡這種的沒有一個差超過 10%）
+        f["loose"] = f"側峰看得不夠多：電流不均勻的話，ΔB 在 {q['lo']:.3g} ～ {q['hi']:.3g} {unit} 之間都說得通；多掃幾個側峰就分得出來"
+    return f
 
 
 def fraunhofer_rep(f, s_scale, unit, run=None, label=""):
@@ -2382,6 +2539,8 @@ def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
     f["rep"] = rep
     lines = FR.lines(rep, low_r2=False)        # R² 偏低時下面有更具體的說明（換 Dynes–Fulton、只擬合中央）
     lines.insert(5, "　　（有效面積 A_eff = Φ₀/ΔB）")
+    if f.get("odd"):
+        lines.insert(1, "　" + f["odd"])
     cards = [("ΔB", f"{f['dB']:.4g} {unit}"), ("A_eff", f"{A_um2:.4g} μm²")]
     if W_um > 0 and L_um > 0:
         Ageo = W_um * L_um
@@ -2401,7 +2560,39 @@ def fraunhofer_report(f, s_scale, unit, W_um=0.0, L_um=0.0):
         if closer != "寬接面":
             lines.append("　⚠ 很窄的接面（寬度小於電極的 Pearl 長度，薄膜常見）週期會改成 ΔB ≈ 1.84Φ₀/W²，"
                          "這時候 Φ₀/ΔB 不是真的面積，聚集因子也不能這樣算")
-    if f["r2"] < 0.8:
+    if f.get("why"):
+        lines.append(f"　⚠ 這個 ΔB 不可信：{f['why']}")
+        if f["n"] < 0.8 * f["of"]:
+            lines.append("　　先把沒描到的磁場補起來（調「切換電流怎麼判斷」、開平滑，或到「描出隨磁場變的 Ic」看哪裡描不到），再看 ΔB")
+    elif f["n"] < 0.8 * f.get("of", 0):
+        lines.append(f"　（{f['of']} 個磁場描到 {f['n']} 個：週期看得出來，缺的補起來會更準）")
+    if f.get("floor"):
+        lines.insert(1, f"　Ic 的谷沒有到 0（底大約 {fmt_current(f['floor'])}）：連這個底一起擬合")
+    if f.get("loose"):
+        lines.append("　" + f["loose"])
+    if f["r2"] < 0.8 and not f.get("odd"):
         lines.append("　注意：R² 偏低，圖案可能不是理想的 sinc（電流分布不均勻、SQUID 形狀等）："
                      "可以試「超電流分布 J(x)（Dynes–Fulton）」，或用 Shift + 拖曳只擬合中央幾個 lobe")
     return lines, cards
+
+
+def see_both(under, over):
+    """兩條線幾乎重疊時，後畫的會把先畫的整條蓋住，看起來像少畫一條（v2.191.0）：先畫的改成粗一點的線＋大一點的空心點，從旁邊露出來。
+    沒有重疊就不動。要在做圖例之前叫，圖例才會跟著變。→ 有沒有改。"""
+    if under is None or over is None:
+        return False
+    (x, y), (u, v) = (np.asarray(ln.get_data(), float) for ln in (under, over))
+    a, b = np.isfinite(x) & np.isfinite(y), np.isfinite(u) & np.isfinite(v)
+    if a.sum() < 4 or b.sum() < 4:
+        return False
+    o = np.argsort(u[b], kind="stable")
+    gap = np.abs(np.interp(x[a], u[b][o], v[b][o], left=np.nan, right=np.nan) - y[a])
+    high = max(float(np.ptp(y[a])), float(np.ptp(v[b])), 0.05 * float(np.max(np.abs(y[a]))), 1e-300)
+    if not np.isfinite(gap).any() or np.nanmean(gap < 0.015 * high) < 0.4:
+        return False
+    under.set(linewidth=over.get_linewidth() + 2.6, zorder=min(under.get_zorder(), over.get_zorder()) - 0.1)
+    if under.get_marker() not in (None, "", "None", " "):
+        under.set(markersize=over.get_markersize() + 3.4, markerfacecolor="none", markeredgewidth=1.1)
+        if a.sum() > 150:                                                       # 點很密：空心點擠成一片，線粗一點就看得到
+            under.set_marker("")
+    return True

@@ -3,10 +3,13 @@
 （閘極電壓的版本在 gate.py：「Ic vs Vg（切換電流）」，兩者 family="switching"。）"""
 import numpy as np
 
-from ..core.registry import P, Result, analysis, sections
-from ._common import (auto_slope, current_step, X0_PARAM_LABEL, CMAPS, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
-                      diode_axis, fraunhofer_fit, fraunhofer_report, to_float, ic_of, ic_rows, is_slope_method,
-                      current_unit, fmt_current, pre_order, threshold_unusable, threshold_check, hollow_points, slope_change_current,
+from ..core import limits as LM
+from ..core import oneway as OW
+from ..core.registry import P, Result, analysis, sections, sharp
+from . import _izero as I0
+from ._common import (IC_SECTION, see_both, auto_slope, current_step, X0_PARAM_LABEL, cmap_param, RANGES, IC_METHODS, IC_METHOD_TIP, IC_WIN_TIP, load_view, add_map, color_limits,
+                      diode_axis, fraunhofer_fit, fraunhofer_report, fraunhofer_width, to_float, ic_of, ic_rows, is_slope_method,
+                      current_unit, fmt_current, is_slope, threshold_unusable, threshold_check, hollow_points, slope_change_current,
                       subtract_background, background_fit, bg_sub_param, bg_on, bg_compare_param, bg_R_param,
                       background_rows, background_jumps, compare_lines, shift_actions, before_label, B0_SECTION, cross_param, b0_status,
                       SLOPE_SECTION, FRAUN_SECTION, IC_EDGE_M, IC_TRACE_M, ic_find_params, uses_threshold, resolve_threshold, auto_threshold_text, IC_THERMAL, ROUND_MIN, is_rounded, thermal_rows, thermal_text, bg_known, ic_doubt, too_high_reason)
@@ -50,15 +53,17 @@ def _warm(items, p, progress):
     if p.get("ic_method") == IC_TRACE_M:
         from .ic_trace import _warm as warm
         warm(items, dict(p, tr_iv=False), progress)
+        I0.of_items(items, p)
 
 
-@analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="超導 × 磁場", icon="↯", order=100, multi=True, compute=_warm,
-          modes=("current_bias",), conditions=("field",), family="switching", params=sections({
+@analysis("2D", "切換電流 Ic vs B（磁場）", store="切換電流 Ic vs 慢軸", group="找 Ic（圖 → 一條線）", icon="↯", order=100, multi=True, compute=_warm,
+          needs_sc="Ic", modes=("current_bias",), conditions=("field",), family="switching", params=sections({
               "fraun": FRAUN_SECTION, "fit_on": FRAUN_SECTION,
               "W_um": FRAUN_SECTION, "L_um": FRAUN_SECTION, "lo": FRAUN_SECTION, "hi": FRAUN_SECTION}, [
     *ic_find_params(IC_TRACE_M, tip_bg="右下的門檻檢查會畫扣掉背景後的曲線；找 B₀ 也用同一個判斷。"),      # v2.174.0：預設描線（使用者 2026-12-27）
     *_edge_params(),
     *_trace_params(),
+    I0.param(IC_SECTION),
     P("shift", "以切換電流最大處為慢軸原點（B₀）", False, raw=False, tag="B − B₀", section=B0_SECTION, tip="磁場只掃一邊（例如 0 → 1 mT，沒有跨過 0）時找不出對稱中心，會自動不平移，0 在最左邊"),
     P("x0", X0_PARAM_LABEL, "", raw="", tag="X − {v}", section=B0_SECTION),
     cross_param(conditions=None),
@@ -89,7 +94,7 @@ def _warm(items, p, progress):
     P("hi", "擬合範圍上限（慢軸單位，空白 = 全部）", "", active=lambda p: p.get("fraun"),
       hide_with="fraun",
       needs="勾「Fraunhofer sinc 擬合」"),
-    P("cmap", "色盤", "magma", CMAPS),
+    cmap_param("magma"),
     P("map_d", "左邊色圖畫微分 dV/dI", False, tip="邊界是一條亮線，比較看得出 Ic 的點有沒有貼著它；找 Ic 還是用原本的 V"),
     P("swap", "⇄ 交換左邊色圖的 X / Y 軸（電流放 X、磁場放 Y）", False,
       tip="只換左邊的色圖（切換點跟著換）；右邊的 Ic 圖、門檻檢查不變。依資料庫記住"),
@@ -102,7 +107,7 @@ def switching(fig, items, p):
     it = items[0]
     method, swapped = p.get("ic_method", IC_METHODS[0]), ""
     if method == IC_TRACE_M:
-        got, swapped = traced(it, p)
+        got, swapped = traced(it, I0.without(p))            # 照設定的電流；零點畫圖、寫數字的時候再扣（v2.207.0）
         method = method if got is not None else IC_METHODS[0]
     sides = scanned(it.map2d().fast.values)
     neg = bool(p["negative"]) and -1 in sides               # 只掃正電流：不畫、不寫 |Ic−|（圖例以前還是有；v2.174.0）
@@ -127,7 +132,11 @@ def switching(fig, items, p):
                       cross=p.get("cross_pct"))
     m = v.m
     I, V = m.fast.values, m.z.values                       # SI
-    zo = 1 if pre_order(m) == 1 else 0                      # lock-in 的 dV/dI：直接找峰
+    raw = sharp(it)
+    if raw is not it and not line and not edge:             # 開了平滑：找 Ic 用沒平滑的（平滑會把跳變抹寬，Ic 少半個窗；v2.175.0），色圖照平滑的畫
+        q = raw.map2d()
+        I, V = (q.fast.values, q.z.values) if q.z.values.shape == V.shape else (I, V)
+    zo = 1 if is_slope(m) else 0                            # lock-in 的 dV/dI：直接找峰
     thr, auto_thr, V_raw = float(p["thr"] or 0) * 1e-3 or 5e-4, None, V
     if not slope and not zo:                                # v2.163.0：門檻 0 = 自動（同時畫有扣／沒扣的比較：不先扣共同的背景）
         thr, V, auto_thr = resolve_threshold(p["thr"], I, V, bg=bg or bool(p.get("bg_compare")))
@@ -152,7 +161,9 @@ def switching(fig, items, p):
             top = float(np.nanmax(np.abs(np.asarray(V, float))))
             auto = (f"⚠ 門檻 {thr_text} 用不了（整張圖的電壓最大只有 {top * 1e3:.3g} mV）→ 這次自動改用「斜率變化最大」，參數沒有改；"
                     "前後看不出轉變的磁場沒有畫點")
-    cs, cu = current_unit(np.concatenate([Icp, Icn]))       # Ic 的顯示單位（μA / nA …）
+    fs0 = v.f_scale or 1.0
+    off, (Ip, In) = I0.value(p, fs0, it.run_id), I0.real(p, fs0, it.run_id, Icp, Icn)      # Ip、In：樣品真的電流；Icp、Icn：設定的電流（色圖、門檻檢查）
+    cs, cu = current_unit(np.concatenate([Ip, In]))         # Ic 的顯示單位（μA / nA …）
     S = v.s_axis
     check = bool(p.get("check", True)) and not edge and not line      # 描邊、描線：檢查描得對不對到那一頁（點一下排除）
     from ..core.registry import HIDDEN_PARAMS
@@ -208,25 +219,26 @@ def switching(fig, items, p):
     if np.size(S) and np.isfinite(S[-1]):
         ax._lta_last_scan = ("h" if sw else "v", float(S[-1]))     # 量測中：最新量到的那一條（介面畫細線）
     o = np.argsort(S)
-    ln_p, = ax2.plot(S[o], Icp[o] / cs, "o-", ms=3, label="Ic+" if 1 in sides else "_nolegend_")
+    ln_p, = ax2.plot(S[o], Ip[o] / cs, "o-", ms=3, label="Ic+" if 1 in sides else "_nolegend_")
     ln_n = None
     if neg:
-        ln_n, = ax2.plot(S[o], Icn[o] / cs, "s-", ms=3, label="|Ic−|")
+        ln_n, = ax2.plot(S[o], In[o] / cs, "s-", ms=3, label="|Ic−|")
+        see_both(ln_p, ln_n)
     ax2.set_xlabel("" if axR is not None else v.s_label)
     ax2.set_ylabel(f"Ic ({cu})")
     cmp_text, alt_lines = [], None
     if compare:                                            # 虛線 = 另一種（有扣 ↔ 沒扣背景）
-        Icp2, Icn2 = ic_rows(I, V, method, thr, sm, neg, win, 0, not bg)
+        Icp2, Icn2 = I0.real(p, fs0, it.run_id, *ic_rows(I, V, method, thr, sm, neg, win, 0, not bg))
         alt, now = ("沒扣背景", "有扣背景") if bg else ("有扣背景", "沒扣背景")
         ln_p.set_label(f"Ic+（{now}）")
-        ys, cols = [(Icp[o], Icp2[o])], [ln_p.get_color()]
+        ys, cols = [(Ip[o], Icp2[o])], [ln_p.get_color()]
         if ln_n is not None:
             ln_n.set_label(f"|Ic−|（{now}）")
-            ys.append((Icn[o], Icn2[o]))
+            ys.append((In[o], Icn2[o]))
             cols.append(ln_n.get_color())
         mean_d, max_d, at, hs = compare_lines(ax2, S[o], ys, cols, f"虛線 = {alt}", cs)
         alt_lines = dict(p=hs[0], n=hs[1] if len(hs) > 1 else None, bg=not bg)
-        ref = float(np.nanmax(Icp)) if np.isfinite(Icp).any() else np.nan
+        ref = float(np.nanmax(Ip)) if np.isfinite(Ip).any() else np.nan
         if np.isfinite(mean_d) and np.isfinite(ref) and abs(max_d) <= 1e-6 * ref:
             cmp_text.append(f"比較：有扣、沒扣背景的 Ic 完全一樣（背景電阻可以忽略，扣不扣都可以）")
         elif np.isfinite(mean_d):
@@ -235,24 +247,28 @@ def switching(fig, items, p):
                             f"差最多 {max_d / cs:+.3g} {cu} @ {v.s_label} = {at:+.4g}")
         else:
             cmp_text.append(f"比較：{alt}的 Ic 都找不到（虛線沒有點）")
+    LM.arrows(ax2, it, p, v.s_scale, cs, {1: ln_p.get_color(), -1: ln_n.get_color() if ln_n is not None else "C1"}, origin=v.origin)      # 電流沒掃到 Ic 的磁場（v2.206.0）
     ax2.legend(fontsize=8)
     r_text, r_cards, r_export = [], [], {}
     if axR is not None:
-        r_text, r_cards = _background_R(axR, ax2, S, o, I, V_raw, Icp, Icn, thr, sm, win, neg, bg, cs,
+        r_text, r_cards = _background_R(axR, ax2, S, o, I, V_raw, Ip, In, thr, sm, win, neg, bg, cs,
                                         ln_p, ln_n, v, r_export)
     extra = []
     if neg and p.get("diode", True):
-        extra = diode_axis(ax2, S, Icp, Icn, cs, cu, current_step(I))
+        extra = diode_axis(ax2, S, Ip, In, cs, cu, current_step(I))
+    slow = OW.of_rows(I, Ip, In) if neg else None           # 一邊是切換、一邊是退回（v2.207.0）
+    if slow:
+        extra = [t.replace("二極體效應：", "正負差（裡面混了遲滯，不能當成二極體效應）：") for t in extra]
     on_click = None
     if ax3 is not None:
-        on_click = _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, (pts_p, pts_n, ln_p, ln_n, o, cs),
+        on_click = _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, (pts_p, pts_n, ln_p, ln_n, o, cs, off),
                                     method, sm, win, bg and not zo, alt_lines, bool(auto_thr and auto_thr["R"]), fit if fit_ok else None)
     lines = [t for t in (v.note, "⚠ " + swapped if swapped else "") if t]
     side_act, actions = [], []
     if neg:                                       # v2.162.0：有一邊是平的／兩邊對不對稱，提示一句（線照畫）
         from ..core.sides import flat_side
         side_text, side_act = flat_side(it, m)
-        lines += [side_text] if side_text else []
+        lines += [side_text] if side_text and not slow else []
     if zo:
         lines.append("量測值是 lock-in 的 dV/dI：切換電流 = 每一列 I > 0（I < 0）裡 dV/dI 峰的位置（不用門檻、不用數值微分）")
     if edge:
@@ -276,13 +292,18 @@ def switching(fig, items, p):
                  + ("" if slope else f"，門檻 {thr_text}" + ("，先扣掉每一列低電流的背景 V = R·I" if bg else "")))
     if auto:
         lines.append(auto)
-    if np.isfinite(Icp).any():
-        k = int(np.nanargmax(Icp))
-        lines.append(f"Ic+ 最大 {fmt_current(Icp[k])} @ {v.s_label} = {S[k]:+.4g}")
-    if neg and np.isfinite(Icn).any():
-        k = int(np.nanargmax(Icn))
-        lines.append(f"|Ic−| 最大 {fmt_current(Icn[k])} @ {v.s_label} = {S[k]:+.4g}")
+    if np.isfinite(Ip).any():
+        k = int(np.nanargmax(Ip))
+        lines.append(f"Ic+ 最大 {fmt_current(Ip[k])} @ {v.s_label} = {S[k]:+.4g}")
+    if neg and np.isfinite(In).any():
+        k = int(np.nanargmax(In))
+        lines.append(f"|Ic−| 最大 {fmt_current(In[k])} @ {v.s_label} = {S[k]:+.4g}")
     doubt = ic_doubt(I, Icp, Icn if neg else None)          # 上面的大數字能不能信（v2.163.0）
+    zero = I0.of_items([it], p) if sides == {1, -1} else None      # 電流零點（v2.207.0）
+    fu0, rid = v.f_label.partition(" (")[2].rstrip(")"), [it.run_id]
+    said0, why0 = I0.brief(zero, p, fs0, fu0, rid, float(np.nanmax(np.nan_to_num(np.concatenate([Ip, In])))))
+    lines = said0 + ([OW.alone(slow) + "。電流反過來再掃一張，才看得到這一邊的切換電流"] if slow else []) + lines
+    actions += I0.buttons(zero, p, fs0, fu0, rid)
     if auto:
         actions.append(("固定用斜率變化最大", lambda app: app.set_params({"ic_method": IC_METHODS[1]},
                                                                  "切換電流的判斷方式固定用「斜率變化最大」（Ctrl+Z 復原）")))
@@ -294,11 +315,12 @@ def switching(fig, items, p):
     stuck = [who for who, y in (("I>0", Icp), ("I<0", Icn)) if is_slope_method(method) and stays(I, y)]
     if stuck:                                              # v2.167.0：斜率最大的常常是一直不動的那條橫線；真的另外有一條會動的才提醒（Ic 本來就不太變的不吵）
         from .ic_trace import map_ic
-        moving = map_ic(m, {}, None)
+        moving = map_ic(m, dict(tr_use=""), None)
         stuck = [who for who in stuck if moves(I, moving[0 if who == "I>0" else 1])]
     if stuck:
         lines.append(f"⚠ {'、'.join(stuck)}：六成以上的磁場都找到同一個電流，可能是一直不動的橫線（引線、接點自己的轉變），不是隨磁場變的 Ic → 改用「描出隨磁場變的那條」")
         actions.append(("改描隨磁場變的那條", lambda app: app.set_params({"ic_method": IC_TRACE_M}, "切換電流改用「描出隨磁場變的那條」（Ctrl+Z 復原）")))
+    told = len(lines)
     if not slope and not zo and not fit_ok:
         why = threshold_unusable(I, V, Icp, thr, bg or bg_known(auto_thr))
         high = too_high_reason(I, V, thr) if why and not auto_thr and not bg else ""
@@ -326,10 +348,21 @@ def switching(fig, items, p):
                 lines.append(note + ("（右上圖空心的點）；不想管門檻可以改用「斜率變化最大」" if act else "（右上圖空心的點）"))
                 if act:
                     actions += [("門檻改成自動", lambda app: app.set_params({"thr": "0"}, "切換門檻改成自動（照雜訊和電壓定；Ctrl+Z 復原）")), act]
-                hollow_points(ax2, S, [Icp / cs, (Icn / cs) if ln_n is not None else None], hrows,
+                hollow_points(ax2, S, [Ip / cs, (In / cs) if ln_n is not None else None], hrows,
                               [ln_p.get_color(), ln_n.get_color() if ln_n is not None else "C1"])
                 if ax2.get_legend() is not None:
                     ax2.legend(fontsize=8)
+    if line:
+        from ._small import note as two_kinds
+        from .ic_trace import dead_of
+        lines += two_kinds(sharp(it).map2d(), p, it.run_id)                      # v2.205.0：先跳一小步的樣品有兩種 Ic，說這裡是哪一種
+        lines += dead_of([it], p, v.s_scale or 1.0, v.s_label.partition(" (")[2].rstrip(")"))      # 沒有超導的磁場（v2.207.0）
+    if uses_threshold(method) and not zo and len(lines) == told:               # v2.204.0：小的 Ic 還沒到門檻：量到的是「門檻 ÷ 電阻」，不是 Ic
+        from .switch_compare import strays
+        t_ = strays(sharp(it).map2d(), (Icp, Icn))
+        if t_:
+            lines.append(t_)
+            actions.append(("改描隨磁場變的那條", lambda app: app.set_params({"ic_method": IC_TRACE_M}, "切換電流改用「描出隨磁場變的那條」（Ctrl+Z 復原）")))
     actions += rounded_act
     if not np.isfinite(Icp).any() and not np.isfinite(Icn).any():
         lines.append("找不到切換點：" + ("描邊沒有描到（到「描出 Ic 邊界」看哪裡描不到、調「描邊」的設定）" if edge else
@@ -338,12 +371,16 @@ def switching(fig, items, p):
                                          f"門檻 {thr_text} 可能太大（門檻填 0 = 自動，或改用「斜率變化最大」）"))
     lines += cmp_text + r_text + extra
     cards = []
-    if np.isfinite(Icp).any():
-        cards.append(("Ic+ 最大", fmt_current(np.nanmax(Icp))))
-    if neg and np.isfinite(Icn).any():
-        cards.append(("|Ic−| 最大", fmt_current(np.nanmax(Icn))))
+    if np.isfinite(Ip).any():
+        cards.append(("Ic+ 最大", fmt_current(np.nanmax(Ip))))
+    if neg and np.isfinite(In).any():
+        cards.append(("|Ic−| 最大", fmt_current(np.nanmax(In))))
+    if why0:
+        doubt = {**{name: why0 for name, _v in cards}, **doubt}
+    if slow:
+        doubt = {**{name: OW.alone(slow)[2:] for name, _v in cards if ("−" in name) == (slow["side"] < 0)}, **doubt}
     ue = cu.replace("μ", "u")
-    export = {"Ic": ([v.s_label, f"Ic+ ({ue})", f"|Ic-| ({ue})"], [[s, a / cs, b / cs] for s, a, b in zip(S, Icp, Icn)])}
+    export = {"Ic": ([v.s_label, f"Ic+ ({ue})", f"|Ic-| ({ue})"], [[s, a / cs, b / cs] for s, a, b in zip(S, Ip, In)])}
     if v.origin:                                          # v2.131.0：平移過 → 最後多一欄平移之前的磁場
         o_ = v.origin / v.s_scale
         export["Ic"] = (export["Ic"][0] + [before_label(v)], [r + [r[0] + o_] for r in export["Ic"][1]])
@@ -358,15 +395,19 @@ def switching(fig, items, p):
         hint = "右下門檻檢查：點色圖換位置 · 拖曳虛線（門檻）重算全部的 Ic，放開後存成參數"
     span, fits = None, []
     if p.get("fraun"):
-        fl, fc, span = _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs, cu, fits)
+        fl, fc, span = _fraunhofer(ax2, v, S, Ip, In, p, export, cs, cu, fits)
+        shaky, r2 = (fits[0].pop("why", ""), fits[0].pop("r2_all")) if fits else ("", np.nan)
         lines += [""] + fl
         cards = cards[:1] + fc
-        r2 = fits[0].get("r2", np.nan) if fits else np.nan
+        used = {FIT_ON[1]: ("|Ic−| 最大",), FIT_ON[2]: ("Ic+ 最大", "|Ic−| 最大")}.get(p.get("fit_on", FIT_ON[0]), ("Ic+ 最大",)) if np.isfinite(Ip).any() else ("|Ic−| 最大",)
+        base = next((doubt[k_] for k_ in used if k_ in doubt), "")      # 只看擬合用到的那一邊（v2.207.0）
         for name, _v in fc:
-            if doubt:
-                doubt[name] = "用的 Ic 不可信：" + next(iter(doubt.values()))
+            if base:
+                doubt[name] = "用的 Ic 不可信：" + base
             elif np.isfinite(r2) and r2 < 0.5:
                 doubt[name] = f"Fraunhofer 擬合不起來（R² = {r2:.2g}）"
+            elif shaky:                                      # v2.178.0（使用者 2026-12-28）：只描到一部分磁場時 ΔB 會差很多，以前沒有提醒
+                doubt[name] = shaky
         hint = ("Shift + 拖曳右上的 Ic 圖：只擬合那一段（Shift + 右鍵清除）· " + hint) if span else hint
     cards += r_cards                                         # 背景 R 的卡片放最後（Fraunhofer 會換掉前面的卡片）
     return Result(text="\n".join(lines), on_click=on_click, hint=hint, export=export, cards=cards, doubt=doubt, span=span, fits=fits,
@@ -388,13 +429,21 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
     if not np.isfinite(y).any():                            # 只掃一邊、選到沒有的那一邊：用有的（v2.174.0；以前只掃負電流的一定擬合失敗）
         which, y = (FIT_ON[1], Icn) if np.isfinite(Icn).any() else (FIT_ON[0], Icp)
     lo, hi = to_float(p.get("lo")), to_float(p.get("hi"))
-    f = fraunhofer_fit(S, y, lo, hi)
+    from .ic_trace import own_center
+    b0, e0, at = own_center(S, Icp, Icn, unit)                     # v2.205.0：中心每一頁同一套
+    f = fraunhofer_width(fraunhofer_fit(S, y, lo, hi), unit)      # v2.180.0：電流不均勻時 ΔB、面積照整個圖案算
     span = dict(ax=ax2, lo="lo", hi="hi", label="Fraunhofer 擬合範圍")
     if f is None:
-        return ["Fraunhofer 擬合失敗：點太少或看不出中央的 lobe（可以用 Shift + 拖曳選範圍）"], [], span
+        return [at, "Fraunhofer 擬合失敗：點太少或看不出中央的 lobe（可以用 Shift + 拖曳選範圍）"], [], span
+    if f["lone"]:                                                 # v2.205.0：只有一個中央峰 → 不畫擬合、不給 ΔB 和面積（以前三角形、高斯形的也給）
+        said = [at, f"Fraunhofer 擬合（用 {which}）：{f['why']}"]
+        W, L = float(p.get("W_um") or 0), float(p.get("L_um") or 0)
+        if W > 0 and L > 0:
+            said.append(f"　照填的 W·L = {W * L:.4g} μm²，ΔB 至少要 {2.067833848e-15 / (W * L * 1e-12) / v.s_scale:.4g} {unit} 才看得到第一個谷")
+        return said, [("干涉", "沒有看到")] + ([("中心 B₀", f"{b0:.3g} {unit}")] if b0 is not None else []), span
     xx = np.linspace(np.nanmin(S) if lo is None else lo, np.nanmax(S) if hi is None else hi, 600)
     ax2.plot(xx, f["func"](xx) / cs, "--", color="0.15", lw=1.3, gid="nohover",
-             label=f"sinc 擬合（ΔB = {f['dB']:.3g} {unit}）")
+             label=f"sinc 擬合（ΔB = {f['sinc_dB']:.3g} {unit}{'，電流不均勻，只當參考' if f['odd'] else '，不可信' if f['why'] else ''}）")
     hs, ls = [], []
     for a in [ax2] + [x for x in ax2.get_shared_x_axes().get_siblings(ax2)       # 右軸 ΔIc 也放進圖例
                       if x is not ax2 and not getattr(x, "_lta_rpanel", False)]:  # 下面的背景 R 小圖不算
@@ -418,11 +467,14 @@ def _fraunhofer(ax2, v, S, Icp, Icn, p, export, cs=1e-6, cu="μA", fits=None):
         ax2.axvspan(a, b, color="#3b82f6", alpha=0.08, lw=0, gid="nohover", zorder=0)
     lines, cards = fraunhofer_report(f, v.s_scale, unit, float(p.get("W_um") or 0), float(p.get("L_um") or 0))
     lines[0] = f"{lines[0]}（用 {which}）"
+    lines.insert(0, at)
+    if b0 is not None and abs(f["B0"] - b0) > max(3 * np.hypot(e0, f["d_B0"] if np.isfinite(f["d_B0"]) else 0.0), 0.05 * f["dB"]):
+        lines.insert(1, f"　擬合的 B₀（{f['B0']:.3g} {unit}）和它差 {f['B0'] - b0:+.2g} {unit}：圖案左右不對稱（二極體效應、自場），擬合的中心被拉偏，磁場的 0 用上面那一個")
     if fits is not None:
-        fits.append(f["rep"])
-    export["fraunhofer_fit"] = (["dB", "d_dB", "B0", "Ic0_uA", "A_eff_um2", "R2"],
+        fits.append(dict(f["rep"], why=f["why"], r2_all=f["r2_all"]))
+    export["fraunhofer_fit"] = (["dB", "d_dB", "B0", "Ic0_uA", "A_eff_um2", "R2", "dB_uniform_sinc"],
                                 [[f["dB"], f["d_dB"], f["B0"], f["Ic0"] / 1e-6,
-                                  2.067833848e-15 / (f["dB"] * v.s_scale) * 1e12, f["r2"]]])
+                                  2.067833848e-15 / (f["dB"] * v.s_scale) * 1e12, f["r2"], f["sinc_dB"]]])
     return lines, cards, span
 
 
@@ -500,7 +552,7 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
     """common_bg：自動門檻扣掉了共同的背景 → 拖曳改成自己的門檻時一起勾「扣背景」，不然結果會跳。
     右下：某一列的 V–I，虛線 = V(0) ± 門檻；拖曳虛線改門檻（即時重算全部的 Ic），點色圖換列。
     斜率法：沒有門檻線，右軸畫 dV/dI，點 = 斜率變化最大的位置。"""
-    pts_p, pts_n, ln_p, ln_n, o, cs = arts
+    pts_p, pts_n, ln_p, ln_n, o, cs, off = arts              # off：電流零點（右上的 Ic 圖是樣品真的電流，這裡的 V–I 是設定的電流）
     slope = is_slope_method(method) or fit is not None      # 扣掉熱擾動：不畫門檻線，改畫擬合的曲線
     fit_line = ax3.plot([], [], "-", color="C3", lw=1.3, gid="nohover")[0] if fit is not None else None
     state = {"k": int(np.nanargmax(Icp)) if np.isfinite(Icp).any() else len(S) // 2, "thr": thr, "drag": False}
@@ -615,16 +667,16 @@ def _threshold_check(fig, ax, ax3, v, I, V, S, Icp, Icn, thr, p, arts, method=No
         t = state["thr"]
         ip, im = ic_rows(I, V, method, t, sm, pts_n is not None, win, 0, bg_sub)
         (pts_p.set_xdata if sw else pts_p.set_ydata)(ip / v.f_scale)
-        ln_p.set_ydata(ip[o] / cs)
+        ln_p.set_ydata((ip[o] + off) / cs)
         if pts_n is not None:
             (pts_n.set_xdata if sw else pts_n.set_ydata)(-im / v.f_scale)
             if ln_n is not None:
-                ln_n.set_ydata(im[o] / cs)
+                ln_n.set_ydata((im[o] - off) / cs)
         if alt_lines:                                    # 比較的虛線（另一種扣 / 不扣）也跟著門檻重算
             ap, an = ic_rows(I, V, method, t, sm, alt_lines.get("n") is not None, win, 0, alt_lines["bg"])
-            alt_lines["p"].set_ydata(ap[o] / cs)
+            alt_lines["p"].set_ydata((ap[o] + off) / cs)
             if alt_lines.get("n") is not None:
-                alt_lines["n"].set_ydata(an[o] / cs)
+                alt_lines["n"].set_ydata((an[o] - off) / cs)
 
     draw_row()
 

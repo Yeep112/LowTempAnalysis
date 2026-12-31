@@ -88,12 +88,14 @@ class P:
     hideable: bool = False            # True = 右鍵可以「隱藏這個選項」（所有功能頁同一個 key 一起隱藏；勾選 → 當作沒勾）
     hide_with: str = ""               # 跟著另一個選項一起隱藏（例如 Fraunhofer 擬合的範圍、W、L 跟著 "fraun"）
     section: str = ""                 # 同一類的參數放在一起、上面一行小標題（例如「對準磁場中心 B₀」；使用者 2026-12-15：比較好找）
-    shared: bool = False              # 所有功能共用同一個值（改一個地方，其他功能的同一個參數跟著改）
+    shared: object = False            # True = 所有功能共用同一個值（改一個地方，其他功能的同一個參數跟著改）；寫字 = 同一組的才跟（例如有正有負的色盤自己一組）
     aux: bool = False                 # v2.73.0：「輔助」（圖上另外加的標記 / 比對線）：預設關，圖上方「＋ 輔助」一顆一顆開（使用者 17:15）
     old_keys: tuple = ()              # 這個參數以前叫什麼（v2.67.0 起：舊設定、結果檔、批次、MCP 用舊名字也讀得到）
     raw: Any = NO_RAW                 # v2.115.0「原始資料模式」：這個參數會動到資料（平滑、扣背景、B₀ 平移…）時，寫「不處理」是哪個值；
     #                                   NO_RAW（預設）= 這個參數不算處理。原始資料模式開著時一律當成這個值（設定本身不改）
     tag: str = ""                     # 有作用（值 ≠ raw）時圖上的小標籤，例如 "平滑 {v}"、"B − B₀"（{v} = 現在的值）
+    missing: Any = None               # v2.177.0：以前存的設定沒有這個參數時用什麼：(存的值 dict, 是不是整份的結果檔) → 值，None = 用預設。
+    #                                   換了預設的找法時用：舊的結果檔、使用者自己調過的設定要照舊，數字才重現得出來
 
     @property
     def fillable(self):
@@ -190,6 +192,7 @@ class Analysis:
     titles: dict | None = None  # 介面顯示的名稱依量測方式變：{"4": "微分 dV/dI", "2": "微分 dI/dV"}（name 不變，設定照舊）
     prefetch: Callable | None = None   # (items, p)：背景先把這些 run 的逐筆計算放進快取（停在某一筆時預先算鄰近的溫度）
     requires: Callable | None = None   # (RunInfo) -> bool：額外的條件（例如兩個掃描軸都是閘極）
+    needs_sc: str = ""          # 要有超導轉變才有意義：給不出來的那個量（v2.175.0）；空的 = 任何樣品都可以
 
     def title(self, probe=None):
         """介面上顯示的名稱：4 點 / 2 點量測各自的寫法（沒設定就用 name）。"""
@@ -260,7 +263,8 @@ def _fitting(func):
 
 def analysis(category, name, params=None, help="", multi=True, modes=None,
              group="進階", icon="•", order=100, item_defaults=None, store=None, compute=None,
-             progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None, fits=False):
+             progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None, fits=False, needs_sc="", normal_zero=False, needs_T=False,
+             trim=None):
     """登錄一個分析功能（裝飾器）。
 
     逐筆參數：P(..., per_item=True)。函式收到的 p[key] 是 {run_id: 使用者設定的值}
@@ -276,17 +280,38 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
     family="switching"：不同外加條件的同一種分析；選到不適用的資料時介面會自動換成同 family 的版本。
     titles={"4": ..., "2": ...}：介面顯示的名稱依 4 點 / 2 點量測改變（例如 dV/dI ↔ dI/dV），內部名稱不變。
     prefetch=fn(items, p)：只算逐筆、可以快取的部分（例如每筆的二次微分），介面在背景對鄰近的 run 先算好。
-    fits=True：直接對量到的點做擬合的功能 → 手動平滑過、直線補的點不拿來擬合（v2.142.0，core/repair.made_up），文字結果寫明。"""
+    fits=True：直接對量到的點做擬合的功能 → 手動平滑過、直線補的點不拿來擬合（v2.142.0，core/repair.made_up），文字結果寫明。
+    needs_sc="Ic"：要有超導轉變才有意義的功能（v2.175.0，core/ivkind）：先看這一筆是哪一種，沒有轉變的不給數字（寫為什麼、畫電阻），
+                   慢慢彎的寫清楚標準；字串 = 給不出來的那個量的名字。
+    needs_T=True（和 needs_sc 一起用，v2.205.0）：要對溫度畫的：沒有溫度的那幾筆拿掉並寫出來，其他的照畫。
+    normal_zero=True（或 p → 要不要）：對溫度的功能（v2.179.0）：更高溫、已經回到正常態的那幾筆留著算（那個溫度沒有 Ic = Tc 的上限），其他沒有轉變的照樣拿掉。
+    trim=True（needs_sc 的都是）：電壓平掉（放大器量程滿了）之後的點不給這個功能（v2.206.0，core/limits）。不管有沒有開，平掉的都會寫出來。"""
+    from . import limits as LM
+    trim = bool(needs_sc) if trim is None else trim
+    if trim and compute is not None:
+        compute = LM.gate_fn(compute)
+    if trim and item_defaults is not None:
+        item_defaults = LM.gate_fn(item_defaults)
+    if trim and prefetch is not None:
+        prefetch = LM.gate_fn(prefetch)
+    if needs_sc and compute is not None:
+        from .ivkind import gate_compute
+        compute = gate_compute(compute, normal_zero, needs_T)
+
     def deco(func):
-        shown = _fitting(func) if fits else func
+        shown = LM.gate(_fitting(func) if fits else func, trim)
+        if needs_sc:
+            from .ivkind import gate
+            shown = gate(shown, name, needs_sc, normal_zero, needs_T)
         lst = ANALYSES[category]
         lst[:] = [a for a in lst if a.name != name]        # 重新載入時不重複
         lst.append(Analysis(category, name, shown, params or [], help, multi,
                             tuple(modes) if modes else None, group, icon, order, item_defaults, store,
                             compute, progressive, tuple(conditions) if conditions else None, family,
                             dict(titles) if titles else None, prefetch, requires))
+        lst[-1].needs_sc = needs_sc
         lst.sort(key=lambda a: (a.order, a.name))
-        return func
+        return shown                                          # 直接呼叫（批次、程式碼）也要先看有沒有超導轉變、有沒有平掉
     return deco
 
 
@@ -562,10 +587,11 @@ def _iac_axis(ax):
 
 
 class Book:
-    """同一個資料庫的其他 run：分析要看沒有選的那幾筆時用（v2.173.0，例如磁場色圖上疊固定磁場量的 IV）。runs：清單（RunInfo）；load(run) → Dataset。"""
+    """同一個資料庫的其他 run：分析要看沒有選的那幾筆時用（v2.173.0，例如磁場色圖上疊固定磁場量的 IV）。runs：清單（RunInfo）；load(run) → Dataset。
+    warm：冷凍機 log（fridgelog.WarmLog，v2.183.0），只回答「哪幾筆之前升到 Tc 以上過」；沒有設定、找不到 = None。"""
 
-    def __init__(self, runs, load):
-        self.runs, self.load = list(runs or ()), load
+    def __init__(self, runs, load, warm=None):
+        self.runs, self.load, self.warm = list(runs or ()), load, warm
 
     def item(self, run, like):
         """那一筆做成 Item：處理步驟和 like（選的那一筆）一樣。"""
@@ -796,9 +822,9 @@ def sharp(it):
     return f() if callable(f) else it
 
 
-def migrate_params(params, analyses=None):
+def migrate_params(params, analyses=None, whole=False):
     """舊的參數名字 → 現在的（P.old_keys）：{舊 key: 值} 換成 {新 key: 值}；新 key 已經有值就不蓋掉。
-    analyses：要看哪些功能的參數（None = 全部）。回傳新的 dict（不改原本的）。"""
+    analyses：要看哪些功能的參數（None = 全部）。whole：params 是整份的結果檔（以前還沒有的參數照 P.missing 補）。回傳新的 dict（不改原本的）。"""
     if not params:
         return dict(params or {})
     out = dict(params)
@@ -809,10 +835,14 @@ def migrate_params(params, analyses=None):
                 if old in out and old != q.key:
                     val = out.pop(old)
                     out.setdefault(q.key, val)
+            if getattr(q, "missing", None) is not None and q.key not in out:
+                val = q.missing(out, whole)
+                if val is not None:
+                    out[q.key] = val
     return out
 
 
-def migrate_store(store, params):
-    """設定群組（store_key）記住的參數：舊 key 換成新 key。"""
+def migrate_store(store, params, whole=False):
+    """設定群組（store_key）記住的參數：舊 key 換成新 key。whole：整份的結果檔（見 migrate_params）。"""
     lst = [a for v in ANALYSES.values() for a in v if a.store_key == store]
-    return migrate_params(params, lst) if lst else dict(params or {})
+    return migrate_params(params, lst, whole) if lst else dict(params or {})

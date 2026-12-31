@@ -525,3 +525,269 @@ def first_kink(x, y, side=1, order=0, need=8.0, frac=0.0, smooth=5, x0=0.0, bend
         return dict(x=xk, y=float(np.interp(xk, xs, ys)), mid=mid, how=how, sharp=how == "sharp", by=by,
                     strength=strength, noise=base, top=top, n=len(peaks))
     return None
+
+
+# ---------------------------------------------------------------- 每一個轉折（v2.177.0，「轉折點追蹤」自動找用）
+CELLS = 160              # 一邊最多合併成幾格來分段（點很密的先平均：雜訊小、也不會變慢）
+PARTS = 9                # 最多分幾段
+GAIN = 30.0              # 多分一段，平方差要少這麼多倍的雜訊變異數才算（亂數最多大約 20）
+
+
+def _two_lines(x, y, i, j, lo, hi, w, out=None):
+    """x[:i] 的最後 w 點、x[j:] 的前 w（或 out）點各擬合一條直線（不跨出 lo…hi），都算到 x[i − 1] 那裡 → (斜率差, 高度差, 斜率差的誤差, 高度差的誤差, 裡外比較大的斜率)；點不夠 → None。"""
+    p, q = slice(max(i - w, lo), i), slice(j, min(j + (out or w), hi))
+    if p.stop - p.start < 3 or q.stop - q.start < 3:
+        return None
+    a, fit = x[i - 1], []
+    for g in (p, q):
+        u, v = x[g] - a, y[g]
+        um, suu = u.mean(), float(((u - u.mean()) ** 2).sum())
+        k = float(((u - um) * (v - v.mean())).sum() / suu)
+        fit.append((k, float(v.mean() - k * um), 1.0 / suu, 1.0 / len(u) + um * um / suu))
+    (k1, c1, a1, b1), (k2, c2, a2, b2) = fit
+    return k2 - k1, c2 - c1, np.sqrt(a1 + a2), np.sqrt(b1 + b2), max(abs(k1), abs(k2))
+
+
+def _split(x, y, gain=GAIN):
+    """y（單位：雜訊的 σ）分成幾段直線最划算（每一段各自擬合，段和段可以接不起來）→ 每一段的開頭 [0, i, j, …]。動態規劃，一次算完，沒有起始猜測。"""
+    n = len(x)
+    c = lambda a: np.concatenate([[0.0], np.cumsum(a)])      # noqa: E731
+    xm, ym = x - x.mean(), y - y.mean()
+    s1, sx, sy, sxx, sxy, syy = c(np.ones(n)), c(xm), c(ym), c(xm * xm), c(xm * ym), c(ym * ym)
+    d = lambda a: a[None, :] - a[:, None]                    # noqa: E731    d[i, j] = i … j−1 的和
+    m = np.maximum(d(s1), 1.0)
+    vx, vy, vxy = d(sxx) - d(sx) ** 2 / m, d(syy) - d(sy) ** 2 / m, d(sxy) - d(sx) * d(sy) / m
+    cost = np.maximum(vy - vxy ** 2 / np.maximum(vx, 1e-300), 0.0)
+    i, j = np.indices(cost.shape)
+    cost[j - i < 2] = np.inf
+    best, back = [cost[0]], []
+    for _ in range(PARTS - 1):
+        tot = best[-1][:, None] + cost
+        back.append(np.argmin(tot, axis=0))
+        best.append(np.min(tot, axis=0))
+    k = int(np.argmin([b[n] + gain * q for q, b in enumerate(best)]))
+    cuts, at = [], n
+    for q in range(k - 1, -1, -1):
+        at = int(back[q][at])
+        cuts.append(at)
+    return [0] + cuts[::-1]
+
+
+def every_kink(x, y, side=1, most=4, firm=True):
+    """往 side 那一邊從 0 走到底，每一個突然的轉折的起跳點 → [(|x|, 高出雜訊幾倍)]，由內往外。
+    和 first_kink 同一個定義（電壓剛開始跳起來的那一點），但是要的是全部的，所以用不同的算法：整段分成幾條直線最划算（動態規劃），再看每一個分界是不是
+      ① 往外變陡、或往上跳（離開之後慢慢彎回來的不是轉折）；
+      ② 突然的：前後那一段用一條平滑的曲線（三次）擬合，要比兩條直線差很多。
+    firm=False：勉強看得到的也列（v2.178.0）：單獨一條不能信，要好幾個溫度排成一條線才算（step_transitions._faint_lines）。"""
+    gain, need = (GAIN, 6.0) if firm else (14.0, 4.0)
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    xs, ys = _grid(*side_part(x, y, side))
+    m = xs * side > 0
+    xs, ys = (xs[m], ys[m]) if side > 0 else (-xs[m][::-1], -ys[m][::-1])      # 都排成「往外走、往上」
+    n = len(xs)
+    if n < 16 or not np.ptp(ys) > 0:
+        return []
+    top, full = float(xs[-1]), float(np.ptp(ys))
+    u, r = xs / top, np.abs(np.diff(ys, 2))
+    raw = max(1.4826 * float(np.median(r)) / np.sqrt(6), 1e-5 * full)
+    f = max(1, int(np.ceil(n / CELLS)))
+    cut = n // f * f
+    bx, by = u[:cut].reshape(-1, f).mean(axis=1), ys[:cut].reshape(-1, f).mean(axis=1)
+    v = by / max(raw / np.sqrt(f), 1e-4 * full)
+    N = len(bx)
+    heads = _split(bx, v, gain)
+    group = []                                               # 靠得很近的分界是同一個（跳上去的中間會多一小段）：[第一個, 最後一個]
+    for h in heads[1:]:
+        if group and h - group[-1][1] <= 4:
+            group[-1][1] = h
+        else:
+            group.append([h, h])
+    out, last = [], 0
+    for k, (i, j) in enumerate(group):
+        lo, hi = group[k - 1][1] if k else 0, group[k + 1][0] if k + 1 < len(group) else N
+        w = max(3, min(max(i - lo, hi - j), N // 4))
+        got = _two_lines(bx, v, i, j, lo, hi, w)
+        if got is None:
+            continue
+        D, J, eD, eJ, steep = got                            # 高度差不到「斜率差 × 一格」：只是分界沒有剛好在格子上，不是跳
+        jump = J > need * eJ and J > 1.5 * abs(D) * (bx[1] - bx[0]) and J * max(raw / np.sqrt(f), 1e-4 * full) > 0.004 * full
+        if jump and j > i:                                   # 花了好幾格才上去的：前面那一段要是平的，不然只是慢慢彎的曲線最陡的地方
+            d = np.diff(v[i - 1:j + 1])
+            if float(np.convolve(d, np.ones(2), "valid").max() if len(d) > 1 else d.max()) < 0.5 * J and _bends(bx, v, i, i, max(last, i - max(12, N // 6)), j):
+                continue
+        if not jump:
+            if not (D > need * eD and D > 0.1 * steep):
+                continue
+            if _bends(bx, v, i, j, lo, hi, firm):
+                continue                                     # 慢慢彎的
+        out.append((_where(u, ys / raw, float(bx[i - 1]), f, w * f, jump, lo * f, hi * f) * top, float(max(J / eJ, D / eD))))
+        last = j
+    sharp = _sharp(xs, ys / raw, 0.004 * full / raw)
+    out = _with_sharp(xs, ys / raw, out, sharp, 4 * f * (xs[1] - xs[0]))
+    own = {a for a, _h in sharp}
+    for k in range(len(out) - 1, 0, -1):                     # 有點圓的轉變會分成「開始彎」和「真的跳上去」兩段：靠得很近（兩成以內）的算同一個，留最先的那一點（v2.178.0）
+        if out[k][0] < 1.2 * out[k - 1][0] and out[k][0] - out[k - 1][0] < 0.08 * top and not (out[k][0] in own and out[k - 1][0] in own):
+            out[k - 1:k + 1] = [(out[k - 1][0], max(out[k - 1][1], out[k][1]))]
+    return out[-most:]
+
+
+def _sharp(x, y, least):
+    """一格就跳起來的地方（v2.207.0）→ [(跳之前的最後一點, 幾倍雜訊)…]：這一格往上的量是雜訊的十倍以上、比前面三格都大四倍以上、跳完沒有掉回來。
+    合併成粗的格子再分段的找法分不開隔幾格的兩個轉折（接近 Tc 的 outer、inner），會挑到兩個中間；這種一格就跳的一眼就看得到，直接找。"""
+    d = np.diff(y)
+    if len(d) < 7:
+        return []
+    i = np.arange(3, len(d) - 2)
+    before = np.max(np.abs(np.stack([d[i - 1], d[i - 2], d[i - 3]])), axis=0)
+    stay = np.min(np.stack([y[i + 1], y[i + 2], y[i + 3]]), axis=0) - np.max(np.stack([y[i], y[i - 1], y[i - 2]]), axis=0)
+    ok = (d[i] > max(10.0 * np.sqrt(2), least)) & (d[i] > 4 * before) & (stay > 0.5 * d[i])
+    out = []
+    for k in i[ok]:
+        if not out or k - out[-1] > 3:                       # 剛好在格子上跳起來的：第一格小、第二格大，都算；是同一個，留第一格
+            out.append(int(k))
+    return [(float(x[k]), float(max(d[k:k + 3]) / np.sqrt(2))) for k in out]
+
+
+def _with_sharp(x, y, out, sharp, near):
+    """分段找到的 out 和一格就跳的 sharp 合起來：同一個的用 sharp 的位置（分段的常常拉偏幾格），沒有的補上。
+    out 在 sharp 前面一點點、而且那中間已經離開裡面那條直線 → 真的先開始彎，留 out 的。"""
+    out = list(out)
+    for a, h in sharp:
+        k = next((k for k, (b, _h) in enumerate(out) if -near <= b - a <= 0.5 * near and not any(b == c for c, _g in sharp)), None)
+        if k is None:
+            if not any(b == a for b, _h in out):
+                out.append((a, h))
+        else:
+            i, j = int(np.searchsorted(x, out[k][0], side="right")), int(np.searchsorted(x, a, side="right"))
+            if j - i >= 2 and i >= 6:
+                p = slice(max(i - 12, 0), i)
+                r = y[i:j] - np.polyval(np.polyfit(x[p], y[p], 1), x[i:j])
+                if float(r.mean()) > 4.0 / np.sqrt(j - i) + 1.0:
+                    continue
+            out[k] = (a, max(out[k][1], h))
+        out.sort()
+    return out
+
+
+def _bends(x, y, i, j, lo, hi, firm=True):
+    """lo…i、j…hi 這一段是慢慢彎的？一條三次曲線和兩條直線參數一樣多：曲線的平方差沒有比直線大（10 倍雜訊變異數以上）= 慢慢彎的。點太少看不出來 → 當作不是。"""
+    g = np.r_[lo:i, j:hi]
+    if len(g) < 9:
+        return False
+    line = sum(float(((y[p] - np.polyval(np.polyfit(x[p], y[p], 1), x[p])) ** 2).sum()) for p in (slice(lo, i), slice(j, hi)))
+    t = (x[g] - x[g[0]]) / max(x[g[-1]] - x[g[0]], 1e-300) * 2 - 1
+    A = np.stack([np.ones_like(t), t, 2 * t * t - 1, 4 * t ** 3 - 3 * t], axis=1)
+    q, _r = np.linalg.qr(A)
+    e = y[g] - q @ (q.T @ y[g])
+    return float((e ** 2).sum()) < line + (max(10.0, 0.5 * line) if firm else max(3.0, 0.1 * line))
+
+
+def _rest(x, y, i, j):
+    """i…j 這幾點擬合直線剩下的平方差。"""
+    u, v = x[i:j] - x[i:j].mean(), y[i:j] - y[i:j].mean()
+    return float(v @ v - (u @ v) ** 2 / max(float(u @ u), 1e-300))
+
+
+def _where(x, y, a, f, w, jump, lo, hi):
+    """粗的格子的分界 → 原本的哪一點：跳上去的 = 跳之前的最後一點；變陡的 = 裡外兩條直線的交點。"""
+    k = int(np.searchsorted(x, a, side="right"))
+    if jump:
+        near = np.arange(max(k - 2 * f - 1, 0), min(k + 3 * f + 1, len(x) - 1))
+        d = np.diff(y)[near]
+        if d.max() > 8:                                      # 一格就跳上去，看得比雜訊大很多
+            return float(x[near[int(np.flatnonzero(d >= 0.5 * d.max())[0])]])
+        p, q = max(k - 2 * f - w, lo), min(k + 6 * f, hi)    # 花了好幾格、每一格都在雜訊裡（v2.178.0：以前挑到的是雜訊最大的那一格）：裡外各一條直線，分在哪裡剩下的最少
+        cost = [_rest(x, y, p, i) + _rest(x, y, i, q) if i - p >= 3 and q - i >= 3 else np.inf for i in near + 1]
+        return float(x[near[int(np.argmin(cost))]])
+    out = w
+    for _ in range(8):                                       # 分界偏了幾點，兩條線就會混到對面的點：用交點重新分一次
+        got = _two_lines(x, y, k, k, lo, hi, w, out)
+        if got is None or not got[0] > 0:
+            break
+        t = x[k - 1] - got[1] / got[0]
+        if abs(t - a) > 5 * f * (x[1] - x[0]) + 0.25 * a:
+            break
+        new = int(np.argmin(np.abs(x - t))) + 1
+        if new != k:
+            k = new
+            continue
+        half = _two_lines(x, y, k, k, lo, hi, w, out // 2)   # 離開之後是彎的（弱連接：√(I² − Ic²)）：外面那條線越長，交點越偏裡面 → 還看得清楚就縮短再對一次
+        if out < 16 or half is None or not half[0] > 12 * half[2]:
+            break
+        out //= 2
+    return float(x[max(k - 1, 0)])
+
+
+def near_kink(x, y, side, at, tol, inner=0.0, outer=np.inf, need=5.0):
+    """已經知道大概在哪裡（相鄰溫度內插的位置 at ± tol）：那一小段裡最像轉折的地方（v2.178.0）→ (|x|, 高出雜訊幾倍) 或 None。
+    inner、outer：同一邊前後那兩個轉折的位置，擬合不跨過去。範圍小，亂數剛好湊到的機會小很多，所以門檻比自己找的（6 倍）低；
+    裡外兩段都用到底，不是只看旁邊幾點，雜訊大也分得出來。
+    不給的：兩段都不是直線（中間還有別的轉折沒找到，會把位置拉歪）→ 窗縮一半再試；位置本身就分不清（前後 5 % 都一樣好）。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    xs, ys = _grid(*side_part(x, y, side))
+    m = xs * side > 0
+    xs, ys = (xs[m], ys[m]) if side > 0 else (-xs[m][::-1], -ys[m][::-1])
+    n = len(xs)
+    if n < 16:
+        return None
+    raw = max(1.4826 * float(np.median(np.abs(np.diff(ys, 2)))) / np.sqrt(6), 1e-5 * float(np.ptp(ys)))
+    v = ys / raw
+    lo, hi = int(np.searchsorted(xs, inner, side="right")), int(np.searchsorted(xs, outer))
+    first, last = max(int(np.searchsorted(xs, at - tol)) + 1, lo + 3), min(int(np.searchsorted(xs, at + tol)) + 1, hi - 3)
+    if last <= first:
+        return None
+    c = lambda a: np.concatenate([[0.0], np.cumsum(a)])      # noqa: E731
+    xm, vm = xs - xs[lo:hi].mean(), v - v[lo:hi].mean()
+    sums = [c(np.ones(n)), c(xm), c(vm), c(xm * xm), c(xm * vm), c(vm * vm)]
+    i = np.arange(first, last)
+
+    def rest(p, q):
+        """p…q 這幾點擬合直線剩下的平方差（單位 σ²）。"""
+        k, sx, sy, sxx, sxy, syy = (s[q] - s[p] for s in sums)
+        return np.maximum(syy - sy ** 2 / k - (sxy - sx * sy / k) ** 2 / np.maximum(sxx - sx ** 2 / k, 1e-300), 0.0)
+    w = max(10, n // 2)
+    while w >= 10:
+        p, q = max(int(at_i := np.searchsorted(xs, at)) - w, lo), min(int(at_i) + w, hi)      # 兩段的外緣固定，分界在中間移動：每個分界用的點一樣多，才能比
+        ok = (i - p >= 3) & (q - i >= 3)
+        if not ok.any():
+            return None
+        cost = np.where(ok, rest(np.full(len(i), p), i) + rest(i, np.full(len(i), q)), np.inf)
+        k = int(np.argmin(cost))
+        if cost[k] > 1.5 * (q - p):
+            w //= 2
+            continue
+        same = xs[i[cost < cost[k] + 9.0] - 1]               # 一樣好的位置有多寬（3σ）
+        if same[-1] - same[0] > 0.12 * at or i[k] in (first, last - 1):      # 最好的在範圍的邊上：真正的在外面
+            return None
+        D, J, eD, eJ, _steep = _two_lines(xs, v, int(i[k]), int(i[k]), p, q, n)
+        here = float(xs[i[k] - 1])
+        if J > need * eJ and J > 1.5 * abs(D) * (xs[1] - xs[0]):
+            return here, float(J / eJ)
+        if not D > need * eD:
+            return None
+        t = here - J / D
+        return float(xs[int(np.argmin(np.abs(xs - (t if abs(t - at) <= tol else here))))]), float(D / eD)
+    return None
+
+
+def edge_gain(x, y, side, at, inner=0.0, outer=np.inf):
+    """|x| = at 那裡「折一下」比「慢慢彎」好多少（v2.178.0）：前後那一段用三次曲線擬合的平方差 − 兩條直線的（參數一樣多，單位 = 雜訊變異數）。
+    一個溫度的不準；好幾個溫度加起來，真的折的越加越大，慢慢彎的是負的。"""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    xs, ys = _grid(*side_part(x, y, side))
+    m = xs * side > 0
+    xs, ys = (xs[m], ys[m]) if side > 0 else (-xs[m][::-1], -ys[m][::-1])
+    raw = max(1.4826 * float(np.median(np.abs(np.diff(ys, 2)))) / np.sqrt(6), 1e-5 * float(np.ptp(ys)))
+    i = int(np.searchsorted(xs, at * (1 + 1e-9), side="right"))
+    lo, hi = int(np.searchsorted(xs, inner, side="right")), int(np.searchsorted(xs, outer))
+    w = min(i - lo, hi - i)
+    if w < 6:
+        return 0.0
+    p, q, best = i - w, i + w, -np.inf
+    t = np.linspace(-1, 1, 2 * w)
+    Q, _r = np.linalg.qr(np.stack([np.ones_like(t), t, 2 * t * t - 1, 4 * t ** 3 - 3 * t], axis=1))
+    v = ys[p:q] / raw
+    e = v - Q @ (Q.T @ v)
+    for k in range(max(i - w // 6, p + 3), min(i + w // 6 + 1, q - 2)):
+        best = max(best, -(_rest(xs, ys / raw, p, k) + _rest(xs, ys / raw, k, q)))
+    return float(e @ e + best)

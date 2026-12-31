@@ -97,7 +97,7 @@ pause
 exit /b
 
 :selftest
-"%PYEXE%" -m lta selftest
+"%PYEXE%" -m lta selftest %~2 %~3
 set "RC=%ERRORLEVEL%"
 pause
 exit /b %RC%

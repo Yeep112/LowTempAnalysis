@@ -138,7 +138,7 @@ def dc_at(ds, dc, I):
     return np.interp(I, Id[ok][o], Vd[ok][o], left=np.nan, right=np.nan)
 
 
-@analysis("1D", NAME, group="看資料", icon="〰", order=35, modes=("current_bias",), requires=_requires, params=[
+@analysis("1D", NAME, group="看圖", icon="〰", order=35, modes=("current_bias",), requires=_requires, params=[
     P("panels", "畫哪幾張", PANELS[0], PANELS, tip="上下排、共用橫軸：直流 V–I、dV/dI（lock-in ÷ 交流激發）、相位"),
     P("lk_x", "橫軸", XAXES[0], XAXES,
       tip="V = 每一點的 dV/dI 對到同一點量到的直流電壓（K2）：看 MAR、能隙用；超導段會擠在 V = 0"),
@@ -342,7 +342,7 @@ def lockin3(fig, items, p):
     if n_jump:
         lines.append(f"橫軸是直流 V：電壓跳過去的地方（{n_jump} 處）線斷開，中間沒有量到的點")
     if "ac" in ax:
-        hint = (hint + "；" if hint else "") + "跳點：圖上方開「⌫ 修 noise」，點一下或框選選點（紅圈），按 Enter 拿掉（紅 ×）、Esc 取消（原始資料不動）"
+        hint = (hint + "；" if hint else "") + "跳點：圖上方開「⌫ 修 noise」，點一下或框選選點（紅圈），按 Enter 拿掉（Ctrl+Z 復原）、Esc 取消（原始資料不動）"
     return Result(text="\n".join(head + lines), hint=hint, cards=cards, export=export, actions=actions)
 
 

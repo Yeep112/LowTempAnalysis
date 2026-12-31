@@ -147,16 +147,19 @@ def needs_glyph_fix():
         return False
 
 
-def safe_glyphs(text):
-    """數學式（$…$）外面：「−」→「-」、下標數字 → $_{…}$；數學式裡面不動。"""
+def safe_glyphs(text, lacks=None):
+    """數學式（$…$）外面：「−」→「-」、下標數字 → $_{…}$、上標（I⁺、I⁻、A⁻¹）→ $^{…}$；主字型沒有的 ⊥ ∥ ≤ ≥ ∂ ≈ 用數學式寫。數學式裡面不動。
+    v2.185.0（使用者 2026-12-28 的影片）：上標以前沒有換，量測電腦上 I⁺、I⁻ 都變成方框。"""
     import re
     s = str(text or "")
-    if "−" not in s and not any(c in s for c in "₀₁₂₃₄₅₆₇₈₉"):
+    lacks = lacks or _lacks
+    odd = {c for c in set(s) if (c in _SIGNS or c in _PLAIN) and lacks(c)}
+    if not odd and not any(c in s for c in "−₀₁₂₃₄₅₆₇₈₉⁰⁴⁵⁶⁷⁸⁹⁻⁺ⁿ"):          # ¹²³ 每個字型都有（Latin-1）
         return s
     parts = re.split(r"(?<!\\)(\$)", s)
     n_dollar = sum(1 for p in parts if p == "$")
-    if n_dollar % 2:                                  # $ 不成對：整段當一般文字，下標換成一般數字就好
-        return s.replace("−", "-").translate(_SUBS)
+    if n_dollar % 2:                                  # $ 不成對：整段當一般文字，上下標換成一般數字就好
+        return s.replace("−", "-").translate(_SUBS).translate(_SUPS)
     out, in_math = [], False
     for p in parts:
         if p == "$":
@@ -167,16 +170,41 @@ def safe_glyphs(text):
         else:
             p = p.replace("−", "-")
             p = re.sub(r"[₀₁₂₃₄₅₆₇₈₉]+", lambda m: "$_{" + m.group(0).translate(_SUBS) + "}$", p)
+            p = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺ⁿ]+", lambda m: m.group(0) if set(m.group(0)) <= set("¹²³") else "$^{" + m.group(0).translate(_SUPS) + "}$", p)
+            for c in odd:
+                p = p.replace(c, f"${_SIGNS[c]}$" if c in _SIGNS else _PLAIN[c])
             out.append(p)
     return "".join(out)
 
 
-GLYPH_NOTE = ("ⓘ 這台的 matplotlib 比較舊（3.6 以前），字型裡沒有的「−」「₀」這類符號改用畫得出來的寫法顯示；"
+def as_signs(text):
+    """safe_glyphs 換過的上下標換回一個字的寫法：「I$^{+}$」→「I⁺」（一行純文字用，$ 拿掉會剩下 ^{+}）。"""
+    import re
+    s = re.sub(r"\$\^\{([-+0-9n]+)\}\$", lambda m: m.group(1).translate(str.maketrans("0123456789-+n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺ⁿ")), str(text or ""))
+    return re.sub(r"\$_\{([0-9]+)\}\$", lambda m: m.group(1).translate(str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")), s)
+
+
+def original(artist):
+    """圖上的字原本怎麼寫（為了畫得出來換過的 → 換之前的）；改名視窗、名字比對用。"""
+    now, was = artist.get_text(), getattr(artist, "lta_orig", None)
+    return was if was is not None and now in (safe_glyphs(was), beside_math(was)) else now
+
+
+def drawable(text):
+    """一段要放到圖上的字（滑鼠停著的小框這種畫好之後才加的）→ 這台電腦畫得出來的寫法；換過之後的數學式畫不了就照舊。"""
+    s = str(text or "")
+    new = safe_glyphs(s) if needs_glyph_fix() else beside_math(s)
+    return new if new == s or ok(new) else s
+
+
+GLYPH_NOTE = ("ⓘ 這台的 matplotlib 比較舊（3.6 以前），字型裡沒有的「−」「₀」「⁺」這類符號改用畫得出來的寫法顯示；"
               "標籤本身沒有被改（存的還是原本的文字）")
 
 
 _ODD = "−⊥∥₀₁₂₃₄₅₆₇₈₉⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺"
-_SUPS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺", "0123456789-+")
+_SUPS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺ⁿ", "0123456789-+n")
+_SIGNS = {"⊥": "\\perp", "∥": "\\parallel", "≤": "\\leq", "≥": "\\geq", "≈": "\\approx", "∂": "\\partial", "∝": "\\propto", "ℏ": "\\hbar", "↕": "\\updownarrow", "⇕": "\\Updownarrow"}      # 主字型沒有才換
+_PLAIN = {"⚠": "!"}              # 數學式也沒有的：換成一般的字
 _HAS = {}
 
 

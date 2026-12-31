@@ -11,6 +11,7 @@ from collections import OrderedDict
 import numpy as np
 from ..core.lazy import median_filter
 
+from ..core.leftout import said
 from ..core.registry import P, Result, analysis, item_value
 from ..core.common import clean_sort, derivative, linearize_edges
 from ._common import parse_T_table, parse_ranges, patch_regions
@@ -121,7 +122,11 @@ def _warm(items, p, progress):
     for k, it in enumerate(items):
         progress(k, len(items), f"線性化 run {it.run_id}")
         neg, pos, off, ranges = settings[it.run_id]
-        process(it, neg, pos, p["width"], p["ylog"], p["despike"], ranges)
+        try:
+            process(it, neg, pos, p["width"], p["ylog"], p["despike"], ranges)
+        except ValueError:                                                   # 這一筆放不進 edge：畫圖的時候說，其他的先算（v2.205.0）
+            if len(items) == 1:
+                raise
 
 
 def _process(it, neg, pos, width, ylog, despike, ranges):
@@ -140,7 +145,7 @@ def _process(it, neg, pos, width, ylog, despike, ranges):
     return dict(x_uA=x / 1e-6, y=y, I_uA=I_uA, V_raw=V_mV, V_clean=V_clean, fit=fit, n_patch=n_patch)
 
 
-@analysis("1D", NAME, group="前處理", icon="╱", order=45, compute=_warm, progressive=True,
+@analysis("1D", NAME, group="前處理", icon="╱", order=45, trim=True, compute=_warm, progressive=True,
           prefetch=lambda items, p: _warm(items, p, lambda *a: None),
           modes=("current_bias",), item_defaults=defaults, params=EDGE_PARAMS[:2] + [
     P("ylog", "Y 軸用 log10", True),
@@ -154,11 +159,16 @@ def linearized(fig, items, p):
         ax_iv, ax = fig.subplots(2, 1, sharex=True)
     else:
         ax = fig.add_subplot(111)
-    lines, rows = [], []
+    lines, rows, gone, wrong = [], [], [], None
     for k, it in enumerate(items):
         rid = it.run_id
         neg, pos, off, ranges = settings[rid]
-        r = process(it, neg, pos, p["width"], p["ylog"], p["despike"], ranges)
+        try:
+            r = process(it, neg, pos, p["width"], p["ylog"], p["despike"], ranges)
+        except ValueError as e:                                             # v2.205.0：一筆只掃一邊，以前整頁畫不出來
+            wrong = wrong or e
+            gone.append((rid, "兩邊的直線放不進 edges（只掃了一邊、或點太少）；改那一筆的 edge，或不要一起選"))
+            continue
         x_uA, y, I_uA, V_mV_raw, V_clean = r["x_uA"], r["y"], r["I_uA"], r["V_raw"], r["V_clean"]
         fit, n_patch = r["fit"], r["n_patch"]
         ax.plot(x_uA, y + off, color=it.color, label=it.label, lw=1.2)
@@ -188,6 +198,8 @@ def linearized(fig, items, p):
                      + (f"  修補 {n_patch} 點" if n_patch else "")
                      + f" | neg V = {fit['neg_intercept']:+.5f} + {fit['neg_slope']:+.7f} I"
                      f" | pos V = {fit['pos_intercept']:+.5f} + {fit['pos_slope']:+.7f} I")
+    if wrong is not None and not rows:
+        raise wrong
     ax.set_xlabel("I (μA)")
     moved = len(items) > 1 and any(s[2] for s in settings.values())              # 每條往上移：軸要寫 + shift（v2.165.0；以前沒寫，讀到的 dV/dI 差好幾倍）
     ax.set_ylabel(("log₁₀(dV/dI [Ω])" + (" + shift" if moved else "")) if p["ylog"] else "dV/dI + shift (Ω)" if moved else "dV/dI (Ω)")
@@ -197,6 +209,6 @@ def linearized(fig, items, p):
     if auto_note(items, p):
         lines.append(auto_note(items, p))
     hint = "拖曳藍 / 綠虛線調整這筆的 edge" if single else "拖曳 ▼ 標記可調整該筆的 edge"
-    return Result(text="\n".join(lines), hint=hint, export={"edge_settings": (
+    return Result(text="\n".join(said(gone) + lines), hint=hint, export={"edge_settings": (
         ["run_id", "T_K", "neg_edge_uA", "pos_edge_uA", "offset", "patch_ranges_uA",
          "neg_intercept_mV", "neg_slope", "pos_intercept_mV", "pos_slope"], rows)})

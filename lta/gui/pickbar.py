@@ -66,7 +66,7 @@ def fit_side(app):
             app._side_tier = tier
             cks["star"].configure(text="⭐" if tier else "只看 ⭐")
             cks["x"].configure(text="✗" if tier else "藏 ✗")
-            ent.configure(width=4 if tier == 2 else 8)
+            ent.configure(width=4 if tier == 2 else 7)
         return tier
     except (tk.TclError, ValueError, TypeError, AttributeError):
         _swallowed()

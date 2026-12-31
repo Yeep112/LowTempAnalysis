@@ -247,7 +247,7 @@ class _Applied:
 # ---------------------------------------------------------------------------- 畫圖
 def plot(db, runs=None, guids=None, analysis="曲線（IV / VI）", params=None, pipeline=None, channel=None,
          labels=None, colors=None, use_saved=True, units=None, fig=None, figsize=(8.0, 6.0), view=None,
-         suptitle=None, style=None, session=None):
+         suptitle=None, style=None, session=None, lang="zh"):
     """畫一張和介面一樣的圖。回傳 (fig, Result)；Result.text 是文字結果、Result.cards 是圖上方的數字、Result.export 是表格。
 
     db       .db 的路徑（或 QDB）
@@ -256,12 +256,16 @@ def plot(db, runs=None, guids=None, analysis="曲線（IV / VI）", params=None,
     params   和預設不一樣的參數（其他用預設）；逐筆的參數寫成 {key: {run_id: 值}}
     pipeline 資料處理步驟：[{"key": "smooth", "on": True, ...}, ...]（介面「🧪 資料處理」）
     channel  量測通道（例如 "meas_voltage_K2"）；None = 介面上次選的
+    lang     圖上的字："zh"（中文）、"en"（英文，v2.191.0）
     view     每張子圖的範圍、軸名稱、log：[{"xlim": (a, b), "ylim": ..., "xlabel": ..., "yscale": "log"}, ...]
     """
     a = find_analysis(analysis)
     sess = session or Session(db, use_saved=use_saved)
     with sess.applied(channel=channel, units=units):
-        return _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, view, suptitle, style)
+        fig, res = _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, view, suptitle, style)
+    from .core import figtext
+    figtext.speak(fig, lang)
+    return fig, res
 
 
 def _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, view, suptitle, style):
@@ -340,6 +344,11 @@ def finish(fig, view=None, suptitle=None, style=None):
             lim = v.get(key)
             if lim and len(lim) == 2 and all(np.isfinite(float(x)) for x in lim):
                 fn(*[float(x) for x in lim])
+        if v.get("clim"):                                 # 自己調過的色階、「看弱的結構」（v2.205.0）
+            from .core.colornorm import apply_norm, color_meshes
+            for m in color_meshes(fig):
+                if m.axes is ax:
+                    apply_norm(m, *(list(v["clim"]) + [1.0])[:3])
         if v.get("xlabel") is not None:
             ax.set_xlabel(v["xlabel"])
         if v.get("ylabel") is not None:
@@ -354,6 +363,11 @@ def finish(fig, view=None, suptitle=None, style=None):
             ST.apply_style(fig, style)
         except Exception:
             _swallowed()
+    try:
+        from .analysis1d._common import settle_legends
+        settle_legends(fig)                               # v2.205.0：圖例蓋到數據就移開，和視窗裡一樣
+    except Exception:
+        _swallowed()
     return fig
 
 

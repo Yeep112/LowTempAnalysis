@@ -180,7 +180,7 @@ def parse_positions(text):
     return out
 
 
-@analysis("2D", "指定位置切線 + 轉折點", group="切線", icon="▥", order=48, multi=False,
+@analysis("2D", "指定位置切線 + 轉折點", group="看圖", icon="▥", order=48, multi=False, trim=True,
           modes=("current_bias",), conditions=("field",), family="cuts", params=sections({"offset": STACK_SECTION, "stack_auto": STACK_SECTION, "curve_offsets": STACK_SECTION, "aux_detect": "找轉折點",
                "baseline_max_uA": "找轉折點", "kink_threshold_mV": "找轉折點", "bulk_threshold_mV": "找轉折點"}, [
     P("fields", "切線位置（慢軸顯示單位，例如 mT）", "-1.5:2.1:0.15",
@@ -270,9 +270,8 @@ def position_cuts(fig, items, p):
                               [r + [r[0] + v.origin / v.s_scale] for r in export["cuts"][1]])
     if missing:
         lines.append("找不到的位置：" + ", ".join(f"{x:+.3g}" for x in missing))
-    ax.set_xlabel("I (μA)")
-    ax.set_ylabel("V (mV)" if p["show"] == "IV" else "dV/dI (Ω)")
-    ax.legend(fontsize=7, ncol=2 if len(sel) > 12 else 1, loc="upper left")
+    from ..analysis1d._common import finish
+    finish([ax], "I (μA)", "V (mV)" if p["show"] == "IV" else "dV/dI (Ω)", True, len(sel))      # 圖例放右邊（v2.205.0）：疊起來的線把整張圖填滿，放裡面一定蓋到
     hint = ""
     if p.get("stack_auto") and not p["offset"] and step_used and len(sel) > 1:
         hint = f"自動等距：每條 {step_used:g}。通用設定的「疊圖平移」可以改間距，「✎ 逐條」可以每條分別調"

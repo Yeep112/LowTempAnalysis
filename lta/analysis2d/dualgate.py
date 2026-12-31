@@ -12,7 +12,7 @@ import numpy as np
 from ..core import gatecal as G
 from ..core.measurement import is_field, is_gate, plain, si_scale
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, add_map, color_limits
+from ._common import cmap_param, RANGES, add_map, color_limits
 
 ZS = ["量測值", "量測值 ÷ 名稱裡的電流 I（→ 電阻）", "log₁₀|量測值|"]
 COORDS = ["n_b – n_t（每個閘極各自的載子濃度，例如 n_SiO2 – n_hBN）", "n – D（總載子濃度、位移場）",
@@ -147,7 +147,7 @@ def dual_data(items, mode):
     P("range", "色階範圍", RANGES[0], RANGES),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
-    P("cmap", "色盤", "hot", CMAPS),
+    cmap_param("hot"),
 ], help="兩個掃描軸都是閘極（例如 BG × TG）：換成載子濃度 n 與位移場 D 畫色圖。介電層與 V₀ 在「工具 → ⚡ 閘極換算」設定。"
         "選好幾筆（例如 BG 分段掃的）會自動合併成一張圖。")
 def dual_gate_map(fig, items, p):

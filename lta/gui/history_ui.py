@@ -19,6 +19,7 @@ from tkinter import ttk
 import numpy as np
 
 from . import theme as T
+from ..core.runfilter import run_span
 from .widgets import Tooltip
 
 MAX = 40
@@ -203,7 +204,7 @@ def record(app, a, items, params, res):
             schedule_save(app)
             return e
         n = (max((x["id"] for x in lst), default=0) + 1)
-        runs = f"run {ids[0]}" if len(ids) == 1 else f"run {min(ids)}–{max(ids)}（{len(ids)} 筆）"
+        runs = run_span(ids)
         diff = "；".join(f"{k}={v}" for k, v in list(changed.items())[:4] if not isinstance(v, dict))
         e = dict(id=n, t=time.time(), analysis=a.name, title=a.title(getattr(app, "probe", None)),
                  category=app.category, runs=ids, runs_text=runs, params=full, changed=changed, steps=steps,
@@ -314,6 +315,8 @@ def restore(app, e):
         app.status(f"選不回那幾筆：{ex}", "warn")
     vals = {k: v for k, v in (e.get("params") or {}).items() if not isinstance(v, dict)}
     if vals:
+        from ..core.registry import migrate_store
+        vals = migrate_store(app.current[app.category].store_key, vals, whole=True)      # 存的時候還沒有的「找法」選項 → 照那時的（v2.177.0）
         app.set_params(vals, f"↺ 回到歷史圖「{e['name']}」的設定（Ctrl+Z 復原）")
     return True
 

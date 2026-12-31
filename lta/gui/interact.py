@@ -158,7 +158,10 @@ class SpanTool:
 
 
 class PickTool:
-    """點一下資料點：在參數 key（逗號分開的 id）裡加入 / 拿掉。"""
+    """點一下資料點：在參數 key（逗號分開的 id）裡加入 / 拿掉。
+
+    points 的一個點 = (x, y, id, 座標軸, 移過了嗎, 那條線, 那條線的名字)，後面三個可以不給。
+    v2.193.0（使用者 2026-12-29「可以手動針對特定數據做刪除」）：藏起來的線點不到、框不到；框到好幾條線 → 問要刪哪一條；在點上按右鍵也有選單。"""
 
     def __init__(self, app, spec):
         self.app, self.ax = app, spec["ax"]
@@ -166,7 +169,9 @@ class PickTool:
         self.key = spec.get("key", "exclude")
         self.points = list(spec.get("points") or [])
         self.label = spec.get("label", "點")
+        self.names = spec.get("names") or {}      # id 開頭那一段（"60+"）→ 給人看的名字（1.2 K I⁺）
         self.move = spec.get("move")              # v2.144.0：點上下拖 = 移動：move(id, 新的 y) → 要改的參數（文字，或 fn(現在的文字)）
+        self.move_axes = spec.get("move_axes") or self.axes      # 只有這幾張上下拖才是移動（ΔI 那種算出來的不能拖）
         self.moved = spec.get("moved")            # 移過之後那個點的拖曳 group（重畫後自動選起來，接著用方向鍵）
         self._mk = None
         self.box = bool(spec.get("box"))          # 拖曳框選一段點：一次排除 / 放回（使用者 2026-12-16）
@@ -186,23 +191,47 @@ class PickTool:
                 _swallowed()
         self.cids = []
 
+    def _on(self, ax):
+        """這張座標軸上看得到的點 → (點的清單, 像素座標 N×2)；線藏起來的（點圖例）不算。"""
+        got = [pt for pt in self.points if (pt[3] if len(pt) > 3 else self.ax) is ax and (len(pt) < 6 or pt[5] is None or pt[5].get_visible())]
+        if not got:
+            return [], np.empty((0, 2))
+        try:
+            return got, np.asarray(ax.transData.transform(np.array([(pt[0], pt[1]) for pt in got], float)))
+        except Exception:
+            return [], np.empty((0, 2))
+
+    def _alive(self, got):
+        """點的清單 → 沒有刪掉的（刪掉的平常不畫，看不到的不能點到；打開「顯示拿掉的點」就都可以）。"""
+        from ..analysis1d._common import SHOW_REMOVED
+        cur = () if SHOW_REMOVED["on"] else set(self._now())
+        return [k for k, pt in enumerate(got) if str(pt[2]) not in cur]
+
+    def hit(self, ax, x, y, tol):
+        """像素 (x, y) 最近的、還沒刪掉的點（⌫ 修 noise 用；手動移過的也可以）；太遠 → None。"""
+        got, xy = self._on(ax)
+        on = self._alive(got)
+        if not on:
+            return None
+        d = np.hypot(xy[on, 0] - x, xy[on, 1] - y)
+        d = np.where(np.isfinite(d), d, np.inf)
+        k = int(np.argmin(d))
+        return got[on[k]] if d[k] <= tol else None
+
     def _near(self, event, tol=8):
-        best, hit = tol, None
-        for pt in self.points:
-            ax = pt[3] if len(pt) > 3 else self.ax
-            if ax is not event.inaxes or (len(pt) > 4 and pt[4]):          # pt[4]：移過的點（◆）自己可以拖，不歸這裡
-                continue
-            try:
-                px, py = ax.transData.transform((pt[0], pt[1]))
-            except Exception:
-                continue
-            d = float(np.hypot(px - event.x, py - event.y))
-            if d <= best:
-                best, hit = d, pt
-        return hit
+        got, xy = self._on(event.inaxes)
+        on = self._alive(got)
+        got, xy = [got[k] for k in on], xy[on] if len(on) else xy[:0]
+        if not got:
+            return None
+        d = np.hypot(xy[:, 0] - event.x, xy[:, 1] - event.y)
+        d[[len(pt) > 4 and bool(pt[4]) for pt in got]] = np.inf              # 移過的點（◆）自己可以拖，不歸這裡
+        d = np.where(np.isfinite(d), d, np.inf)
+        k = int(np.argmin(d))
+        return got[k] if d[k] <= tol else None
 
     def on_press(self, event):
-        if str(getattr(self.app.toolbar, "mode", "")) or event.button != 1 or event.inaxes not in self.axes:
+        if str(getattr(self.app.toolbar, "mode", "")) or event.button not in (1, 3) or event.inaxes not in self.axes:
             return
         if _busy(self.app):                             # ⌫ 修 noise、手動平移開著：左鍵給它們
             return
@@ -210,22 +239,91 @@ class PickTool:
             return
         if self.move is not None and self.app._near_draggable(event) is not None:
             return
+        if event.button == 3:
+            hit = self._near(event)
+            if hit is not None and self.app._legend_text_at(event) is None:
+                self.point_menu(hit)
+            return
         self.press = (event.x, event.y, self._near(event), event.inaxes)
 
     def _in_box(self, ax, x0, y0, x1, y1):
         """框（像素座標）裡面的點。"""
-        lo_x, hi_x, lo_y, hi_y = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
-        out = []
-        for pt in self.points:
-            if (pt[3] if len(pt) > 3 else self.ax) is not ax:
-                continue
+        got, xy = self._on(ax)
+        with np.errstate(invalid="ignore"):
+            on = (xy[:, 0] >= min(x0, x1)) & (xy[:, 0] <= max(x0, x1)) & (xy[:, 1] >= min(y0, y1)) & (xy[:, 1] <= max(y0, y1))
+        return list(dict.fromkeys(str(got[k][2]) for k in np.flatnonzero(on)))
+
+    def _by_line(self, ax, ids):
+        """框裡的點照是哪一條線分 → {名字: ([id…], 顏色)}；沒有給名字的分不出來 → {}。"""
+        want, out = set(ids), {}
+        for pt in self._on(ax)[0]:
+            if str(pt[2]) in want:
+                if len(pt) < 7 or not pt[6]:
+                    return {}
+                out.setdefault(pt[6], ([], pt[5].get_color() if pt[5] is not None else None))[0].append(str(pt[2]))
+        return {k: (list(dict.fromkeys(v)), c) for k, (v, c) in out.items()}
+
+    def _said(self, pid, x=None):
+        """給人看的：「1.2 K I⁺ 在 -3」；沒有名字的照舊寫 id。"""
+        m = re.match(r"\d+[+-]", str(pid))
+        name = self.names.get(m.group(0)) if m else None
+        return f" {name}" + (f" 在 {x:.4g} 的點".replace("-", "−") if x is not None else "") if name else f"{self.label} {pid}"
+
+    def _now(self):
+        return [t.strip() for t in str(self.app.current_param(self.key) or "").split(",") if t.strip()]
+
+    def _popup(self, m):
+        try:
+            m.tk_popup(self.app.root.winfo_pointerx(), self.app.root.winfo_pointery())
+        finally:
             try:
-                px, py = ax.transData.transform((pt[0], pt[1]))
+                m.grab_release()
             except Exception:
-                continue
-            if lo_x <= px <= hi_x and lo_y <= py <= hi_y:
-                out.append(str(pt[2]))
-        return out
+                _swallowed()
+
+    def point_menu(self, hit, show=True):
+        """在一個點上按右鍵：刪掉（放回）這一點、這條線刪掉的全部放回。"""
+        import tkinter as tk
+        pid, cur = str(hit[2]), self._now()
+        m = tk.Menu(self.app.root, tearoff=0)
+        m.add_command(label=("放回" if pid in cur else "刪掉") + self._said(pid, hit[0]), command=lambda: self.toggle(pid, hit[0]))
+        head = re.match(r"\d+[+-]", pid)
+        mine = [t for t in cur if head and t.startswith(head.group(0))]
+        if mine:
+            m.add_command(label=f"↺ 放回{self._said(pid)} 刪掉的 {len(mine)} 點", command=lambda: self.apply_ids(mine, on=False))
+        if show:
+            self.app.root.after(1, lambda: self._popup(m))
+        return m
+
+    def ask(self, lines, show=True):
+        """框到好幾條線：問要刪哪一條（全部都已經刪掉的那一條 = 放回）。"""
+        import tkinter as tk
+        cur = set(self._now())
+        m = tk.Menu(self.app.root, tearoff=0)
+        m.add_command(label=f"框到 {len(lines)} 條線，要刪哪一條？", state="disabled")
+        for name, (ids, col) in lines.items():
+            back = all(i in cur for i in ids)
+            try:
+                from matplotlib.colors import to_hex
+                look = dict(foreground=to_hex(col)) if col is not None else {}
+            except ValueError:
+                look = {}
+            m.add_command(label=f"{'↺ 放回' if back else '只刪'} {name}（{len(ids)} 點）", command=lambda i=ids, b=back: self.apply_ids(i, on=not b), **look)
+        m.add_separator()
+        every = [i for ids, _c in lines.values() for i in ids]
+        m.add_command(label=f"{len(lines)} 條都刪（{len(every)} 點）", command=lambda: self.apply_ids(every, on=True))
+        if show:
+            self.app.root.after(1, lambda: self._popup(m))
+        return m
+
+    def apply_ids(self, ids, on=None, say=None):
+        """一批點：on = True 刪掉、False 放回、None = 還有沒刪的就全部刪，都刪了就放回。→ (做了什麼, 幾個)。"""
+        cur = self._now()
+        on = not all(i in cur for i in ids) if on is None else on
+        cur = cur + [i for i in ids if i not in cur] if on else [t for t in cur if t not in set(ids)]
+        what = "排除" if on else "放回"
+        self.app.set_params({self.key: ", ".join(cur)}, say or f"框選{what} {len(ids)} 個{self.label}（同一個框再拖一次{'放回' if on else '排除'}；Ctrl+Z 復原）")
+        return what, len(ids)
 
     def on_motion(self, event):
         if self.press is None or not self.box or len(self.press) < 4:
@@ -238,7 +336,7 @@ class PickTool:
             return
         if abs(event.x - x) < 6 and abs(event.y - y) < 6:
             return
-        if self._rect is None and self.move is not None and _hit is not None and abs(event.y - y) > 2 * abs(event.x - x):
+        if self._rect is None and self.move is not None and ax in self.move_axes and _hit is not None and abs(event.y - y) > 2 * abs(event.x - x):
             try:                                                    # 從點開始、往上下拖 → 移動這一點（斜著、橫著拖 = 框選）
                 self._mk, = ax.plot([_hit[0]], [event.ydata if event.ydata is not None else _hit[1]], "D", ms=7, color="#38bdf8", mec="black",
                                     mew=1, gid="nohover", animated=True, zorder=20, scalex=False, scaley=False)
@@ -290,20 +388,25 @@ class PickTool:
             return
         self._drop_rect()
         if self.box and ax is not None and (abs(event.x - x) > 8 or abs(event.y - y) > 8):
-            self.toggle_box(ax, x, y, event.x, event.y)
+            lines = self._by_line(ax, self._in_box(ax, x, y, event.x, event.y))
+            if len(lines) > 1:                                      # 好幾條線都在框裡：不要一起刪，問要刪哪一條（v2.193.0）
+                self.ask(lines)
+            else:
+                self.toggle_box(ax, x, y, event.x, event.y)
             return
         if hit is None or abs(event.x - x) > 5 or abs(event.y - y) > 5:
             return
-        pid = str(hit[2])
-        cur = [t.strip() for t in str(self.app.current_param(self.key) or "").split(",") if t.strip()]
+        self.toggle(str(hit[2]), hit[0])
+
+    def toggle(self, pid, x=None):
+        cur = self._now()
         if pid in cur:
             cur.remove(pid)
             what = "放回"
         else:
             cur.append(pid)
             what = "排除"
-        self.app.set_params({self.key: ", ".join(cur)}, f"{what}{self.label} {pid}（再點一下{'排除' if what == '放回' else '放回'}；Ctrl+Z 復原）")
-
+        self.app.set_params({self.key: ", ".join(cur)}, f"{what}{self._said(pid, x)}（Ctrl+Z 復原）")
 
     def move_point(self, hit, v):
         """把點移到 v（座標軸的值）；重畫之後選起來，可以接著按方向鍵。"""
@@ -323,16 +426,7 @@ class PickTool:
         if not ids:
             self.app.status("框裡沒有可以排除的" + self.label, "info")
             return None, 0
-        cur = [t.strip() for t in str(self.app.current_param(self.key) or "").split(",") if t.strip()]
-        if all(i in cur for i in ids):
-            cur = [t for t in cur if t not in ids]
-            what = "放回"
-        else:
-            cur += [i for i in ids if i not in cur]
-            what = "排除"
-        self.app.set_params({self.key: ", ".join(cur)},
-                            f"框選{what} {len(ids)} 個{self.label}（同一個框再拖一次{'排除' if what == '放回' else '放回'}；Ctrl+Z 復原）")
-        return what, len(ids)
+        return self.apply_ids(ids)
 
 
 def parse_ids(text):
@@ -354,6 +448,7 @@ class EraserTool:
         self.pending = {}                        # (run_id, 通道) -> {第幾點}：選了、還沒套用
         self.done = False                        # 選到的這一段已經修過（重畫之後記號淡一點）
         self.vpending = {}                       # v2.139.0：線的鍵 -> {第幾點}：畫出來的線（任何分析）
+        self.ppending = {}                       # v2.204.0：id -> (座標軸, x, y)：這個分析自己可以刪的點（描線、JDE…），拿掉之後數字跟著重算
         self.mpending = None                     # v2.139.0：(mesh, [i0, i1, j0, j1])：色圖選到的格子
         self.alt = None                          # 框裡同時有色圖和疊在上面的點：(改選的文字, 方法名稱, 參數)
         self._marks = []
@@ -373,13 +468,78 @@ class EraserTool:
             except Exception:
                 _swallowed()
         self.cids = []
-        self.pending = {}
+        self.pending, self.ppending = {}, {}
         self.vpending, self.mpending = {}, None
         if getattr(self.app, "_eraser_tool", None) is self:
             self.app._eraser_tool = None
 
     def _on(self):
         return bool(getattr(self.app, "_eraser_on", False)) and not str(getattr(self.app.toolbar, "mode", ""))
+
+    def _pick(self):
+        """這個分析自己可以刪的點（PickTool）；沒有 → None。"""
+        return next((t for t in getattr(self.app, "_tools", None) or [] if isinstance(t, PickTool) and t.points), None)
+
+    def _pick_ax(self, x, y):
+        pk = self._pick()
+        for ax in pk.axes if pk is not None else ():
+            try:
+                if ax.get_visible() and ax.bbox.contains(x, y):
+                    return pk, ax
+            except Exception:
+                _swallowed()
+        return None, None
+
+    def _pick_view(self, pts):
+        """選到的這幾點在畫出來的線上是第幾點 → {線的鍵: {第幾點}}（平滑、直線補只改圖的時候用）。"""
+        out = {}
+        for pt in pts:
+            ln = pt[5] if len(pt) > 5 else None
+            key = getattr(ln, "_lta_vkey", None)
+            if key is None:
+                continue
+            xs = np.asarray(ln.get_xdata(orig=True), float)
+            if len(xs) and np.isfinite(xs).any():
+                out.setdefault(key, set()).add(int(np.nanargmin(np.abs(xs - pt[0]))))
+        return out
+
+    def _toggle_pick(self, pts):
+        """點、框到的：還有沒選的 → 全部選；都選了 → 取消。"""
+        self.pending, self.mpending = {}, None
+        ids = {str(pt[2]): pt for pt in pts}
+        if all(i in self.ppending for i in ids):
+            for i in ids:
+                self.ppending.pop(i)
+            back = self._pick_view(ids.values())
+            self.vpending = {k: v - back.get(k, set()) for k, v in self.vpending.items() if v - back.get(k, set())}
+        else:
+            self.ppending.update({i: (pt[3] if len(pt) > 3 else self._pick().ax, pt[0], pt[1]) for i, pt in ids.items()})
+            for k, v in self._pick_view(ids.values()).items():
+                self.vpending.setdefault(k, set()).update(v)
+        self._redraw()
+        return self.n_any()
+
+    def _pick_box(self, x0, y0, x1, y1):
+        """框到這個分析自己可以刪的點 → 選起來（沒刪的優先；裡面只有刪掉的 → 選那幾點，Enter = 放回）。沒有 → None。"""
+        pk, ax = self._pick_ax(x0, y0)
+        ids = set(pk._in_box(ax, x0, y0, x1, y1)) if pk is not None else ()
+        if not ids:
+            return None
+        cur = set(pk._now())
+        ids = (ids - cur) or ids
+        pts = [pt for pt in pk._on(ax)[0] if str(pt[2]) in ids]
+        lines = {}
+        for pt in pts:
+            lines.setdefault(pt[6] if len(pt) > 6 and pt[6] else "", []).append(pt)
+        self.alt = ("只選一條 ▸", "_only_pick", (list(lines.items()), 0)) if len(lines) > 1 else None
+        return self._toggle_pick(pts)
+
+    def _only_pick(self, lines, k):
+        """框到好幾條線：只留第 k 條；再按 = 下一條，輪完一圈 = 全部。"""
+        pts = lines[k][1] if k < len(lines) else [pt for _n, v in lines for pt in v]
+        self.done, self.ppending, self.vpending = False, {}, {}
+        self.alt = (f"只有 {lines[k][0]} ▸" if k < len(lines) else "只選一條 ▸", "_only_pick", (lines, (k + 1) if k < len(lines) else 0))
+        return self._toggle_pick(pts)
 
     def _sets(self):
         from ..analysis1d._common import erasable_of
@@ -396,7 +556,9 @@ class EraserTool:
             return np.empty((0, 2))
 
     def nearest(self, x, y, tol=None):
-        """像素 (x, y) 最近的原始點 → (run_id, 通道, 第幾點)；太遠 → None。只看滑鼠所在的那張座標軸。"""
+        """像素 (x, y) 最近的原始點 → (run_id, 通道, 第幾點)；太遠 → None。只看滑鼠所在的那張座標軸。拿掉的（平常不畫）點不到。"""
+        from ..analysis1d._common import SHOW_REMOVED
+        from ..core import spikes as SP
         tol = self.TOL if tol is None else tol
         best, hit = tol, None
         for ax, rid, ch, xs, ys, idx in self._sets():
@@ -409,13 +571,19 @@ class EraserTool:
             if not len(p):
                 continue
             d = np.hypot(p[:, 0] - x, p[:, 1] - y)
+            gone = () if SHOW_REMOVED["on"] else SP.removed(rid, ch)
+            if gone:
+                d = np.where(np.isin(idx, list(gone)), np.inf, d)
             k = int(np.argmin(d))
             if d[k] <= best:
                 best, hit = float(d[k]), (rid, ch, int(idx[k]))
         return hit
 
     def in_box(self, x0, y0, x1, y1):
-        """框（像素）裡的原始點：{(run_id, 通道): [第幾點…]}。框的起點在哪張座標軸就只看那張（上下對照時不會擦到另一張）。"""
+        """框（像素）裡的原始點：{(run_id, 通道): [第幾點…]}。框的起點在哪張座標軸就只看那張（上下對照時不會擦到另一張）。
+        拿掉的平常不畫：框裡還有別的點 → 只選別的；只有拿掉的 → 選它們（Enter = 放回）。"""
+        from ..analysis1d._common import SHOW_REMOVED
+        from ..core import spikes as SP
         lo_x, hi_x, lo_y, hi_y = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
         out = {}
         for ax, rid, ch, xs, ys, idx in self._sets():
@@ -430,6 +598,9 @@ class EraserTool:
             m = (p[:, 0] >= lo_x) & (p[:, 0] <= hi_x) & (p[:, 1] >= lo_y) & (p[:, 1] <= hi_y)
             if m.any():
                 out.setdefault((rid, ch), set()).update(int(i) for i in idx[m])
+        if not SHOW_REMOVED["on"]:
+            alive = {k: v - SP.removed(*k) for k, v in out.items()}
+            out = {k: v for k, v in alive.items() if v} or out
         return {k: sorted(v) for k, v in out.items()}
 
     EDGE = 40                                    # 從圖外面一點點開始框也算（要框到最邊邊時很常這樣拖）
@@ -501,7 +672,7 @@ class EraserTool:
         self.press = None
         self.alt = None
         if self.done:                                        # 上一段修好了，又框新的 → 從新的開始選（不是接著加）
-            self.pending, self.vpending, self.mpending, self.done = {}, {}, None, False
+            self.pending, self.ppending, self.vpending, self.mpending, self.done = {}, {}, {}, None, False
         self._drop_rect()
         if not self._on():
             return
@@ -578,7 +749,7 @@ class EraserTool:
             if ax.get_visible() and ax.bbox.contains(x0, y0):
                 got = NZ.map_box(ax, x0, y0, x1, y1)
                 if got is not None:
-                    self.pending, self.vpending, self.mpending = {}, {}, got
+                    self.pending, self.ppending, self.vpending, self.mpending = {}, {}, {}, got
                     self._redraw()
                     return True
         return False
@@ -604,7 +775,8 @@ class EraserTool:
             if not s["raw"] and s["view"]:
                 s["raw"] = NZ.raw_from_view(app, s["view"])
                 s["derived"] = True
-            n = self.n_pending() or sum(len(v) for v in self.vpending.values())
+            s["pick"] = list(self.ppending)
+            n = len(self.ppending) or self.n_pending() or sum(len(v) for v in self.vpending.values())
             s.update(n=n, what=f"已選 {n} 點" + (f"（{max(len(s['raw']), len(s['view']))} 條線）" if max(len(s["raw"]), len(s["view"])) > 1 else ""))
         s["alt"] = self.alt                                 # 修完重畫後（這個物件換新的）還可以接著改選、修下一條
         app._noise_sel = s if s["n"] else None
@@ -642,7 +814,7 @@ class EraserTool:
         return sum(len(v) for v in self.pending.values())
 
     def n_any(self):
-        return self.n_pending() or sum(len(v) for v in self.vpending.values()) or (1 if self.mpending is not None else 0)
+        return len(self.ppending) or self.n_pending() or sum(len(v) for v in self.vpending.values()) or (1 if self.mpending is not None else 0)
 
     def _select(self, groups):
         """這幾點：還有沒選的 → 全部選；全部都選了 → 取消選這幾點。回傳選了幾點（全部）。"""
@@ -673,7 +845,10 @@ class EraserTool:
         self._marks = []
         n = self.n_pending()
         n_gone = 0
-        for ax, _ln, key, xs, ys in self._vlines():        # 記號畫在看得到的線上（修過之後跟著動）
+        for ax in dict.fromkeys(a for a, _x, _y in self.ppending.values()):
+            at = [(x, y) for a, x, y in self.ppending.values() if a is ax]
+            self._marks += ax.plot([q[0] for q in at], [q[1] for q in at], scalex=False, scaley=False, **self.MARK)
+        for ax, _ln, key, xs, ys in self._vlines() if not self.ppending else ():        # 記號畫在看得到的線上（修過之後跟著動）
             want = [i for i in self.vpending.get(key, ()) if i < len(xs) and np.isfinite(ys[i])]
             if want:
                 self._marks += self._mark(ax, xs, ys, want)
@@ -690,7 +865,10 @@ class EraserTool:
         if self.mpending is not None:
             self._mark_map()
         self._share()
-        if n:
+        if self.ppending:
+            back = set(self.ppending) <= set(self._pick()._now())
+            self.app.status(f"⌫ 已選 {len(self.ppending)} 點：按 Enter {'放回' if back else '拿掉（數字跟著重算）'}、Esc 取消", "info")
+        elif n:
             restore = n_gone == n
             msg = (f"⌫ 已選 {n} 點：按 Enter（或再按一次「⌫ 修 noise」）{'放回' if restore else '拿掉'}、Esc 取消"
                    "（再點一次 / 再框一次 = 取消選那幾點）")
@@ -733,6 +911,10 @@ class EraserTool:
 
     def erase_at(self, x, y):
         """點一下：選 / 取消選最近的原始點（還沒套用）。回傳現在選了幾點；沒點到 → None。"""
+        pk, ax = self._pick_ax(x, y)
+        pt = pk.hit(ax, x, y, self.TOL) if pk is not None else None
+        if pt is not None:
+            return self._toggle_pick([pt])
         hit = self.nearest(x, y)
         near = self.view_nearest(x, y)
         if hit is None and near:                            # 這張圖對不到原始點：選畫出來的點
@@ -755,6 +937,10 @@ class EraserTool:
 
     def erase_box(self, x0, y0, x1, y1, over=False):
         """框選：選 / 取消選框裡的點（還沒套用）。回傳現在選了幾點；框裡沒有點 → None。"""
+        if not over:
+            got = self._pick_box(x0, y0, x1, y1)
+            if got is not None:
+                return got
         groups = self.in_box(x0, y0, x1, y1)
         seen = self.view_in_box(x0, y0, x1, y1)
         if not groups and not over:                         # 色圖上疊著算出來的點（Ic、峰…）：先選色圖（修原始資料，點會跟著重算）
@@ -790,11 +976,13 @@ class EraserTool:
 
     def _swap(self, x0, y0, x1, y1, over):
         """同一個框，換選另一種（色圖 ↔ 疊在上面的點）。"""
-        self.pending, self.vpending, self.mpending, self.done = {}, {}, None, False
+        self.pending, self.ppending, self.vpending, self.mpending, self.done = {}, {}, {}, None, False
         return self.erase_box(x0, y0, x1, y1, over)
 
     def apply(self):
         """Enter：套用選的點（拿掉；選的全部都已經拿掉 → 放回）。回傳 (做了什麼, 幾點)。"""
+        if self.ppending:
+            return self.apply_pick()
         if not self.pending and (self.vpending or self.mpending is not None):
             from . import noise_ui as NZ
             return "拿掉", NZ.apply(self.app, "cut")
@@ -802,14 +990,25 @@ class EraserTool:
             self.app.status("還沒選點：⌫ 修 noise 開著時點一下或框選，再按 Enter", "info")
             return None
         groups = {k: sorted(v) for k, v in self.pending.items()}
-        self.pending, self.vpending, self.mpending = {}, {}, None
+        self.pending, self.ppending, self.vpending, self.mpending = {}, {}, {}, None
         self._redraw()
         return self.app.toggle_spikes(groups)
+
+    def apply_pick(self, on=None):
+        """這個分析自己可以刪的點：拿掉（on=False 放回）→ 線、結果卡、文字結果一起重算；不留記號，Ctrl+Z 復原。"""
+        pk, ids = self._pick(), list(self.ppending)
+        cur = set(pk._now())
+        on = not all(i in cur for i in ids) if on is None else on
+        where = pk._said(ids[0], self.ppending[ids[0]][1]) if len(ids) == 1 else f" {len(ids)} 點"
+        self.pending, self.ppending, self.vpending, self.mpending, self.alt = {}, {}, {}, None, None
+        self._redraw()
+        what, n = pk.apply_ids(ids, on, f"⌫ {'拿掉' if on else '放回'}{where}：數字跟著重算了（Ctrl+Z 復原）")
+        return "拿掉" if on else "放回", n
 
     def cancel(self):
         """Esc：取消選取（什麼都不改）。"""
         n = self.n_any()
-        self.pending, self.vpending, self.mpending, self.alt = {}, {}, None, None
+        self.pending, self.ppending, self.vpending, self.mpending, self.alt = {}, {}, {}, None, None
         self._redraw()
         if n:
             self.app.status("取消選取", "info")

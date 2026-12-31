@@ -575,7 +575,7 @@ def action_map(app):
             "snapshot": lambda: app.show_snapshot([int(i) for i in app.tree.selection()][:2]), "focus": app.toggle_focus,
             "rail": app.toggle_left_rail, "text": app.toggle_text,
             "pipeline": app.open_pipeline, "ai": app.open_ai,
-            "notes": app.open_notes, "clim": app.open_clim,
+            "notes": app.open_notes, "clim": app.open_clim, "weak": app.toggle_weak,
             "cuts": lambda: app._cuts_ui().cut_menu(app, app._icon_anchor("cut")),
             "stars": lambda: (app.only_star_var.set(True), app._on_mark_filter()),
             "fill_series": app.focus_fill_series,
@@ -594,17 +594,19 @@ def action_map(app):
             "panels": app.show_all_panels, "cut_panel": app.toggle_cut_panel, "gatecal": app.edit_gate_cal, "lockin": app._lockin_fix, "lockin_amp": app.edit_lockin_amps,
             "pins": app.open_pins, "palette": lambda: CommandPalette(app), "more": lambda: app._group_menu("cmp"), "proc": lambda: app._toggle_work("proc", True), "shift": lambda: (app._toggle_work("proc", True), app._toggle_work("shift", True)),
             "align": lambda: (app._toggle_work("proc", True), app._press_proc("offset")), "out": lambda: app._toggle_work("out", True),
-            "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
+            "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "figlang": app.toggle_fig_lang, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
-            "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]),
+            "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]), "relabel": lambda: app.edit_run_labels(),
             "datefilter": app.date_menu,
             "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
-            "paper": lambda: app.open_library("paper"), "library": lambda: app.open_library(), "perf": app.open_perf_report,
+            "paper": lambda: app.open_library("paper"), "papersheet": app.open_sheets, "sheetfree": app.open_sheets, "scalebar": app.open_sheets, "library": lambda: app.open_library(), "perf": app.open_perf_report,
             "settingspack": app.export_settings_pack,
             "dbpick": app.open_file, "nbpick": app.open_notebooks, "saverule": app.edit_export,
             "basket": app.open_basket, "sampleview": app.open_sample_overview, "dark": app.toggle_dark, "rowsside": app.set_rows_side, "undock": app.undock_figure,
+            "droppt": lambda: app.status("在 JDE、描出隨磁場變的 Ic 的圖上：點一下 = 刪掉那一點（再點放回）；斜著拖一個框 = 刪一段，框到好幾條線會問要刪哪一條", "info"),
+            "paperfig": lambda: app.open_paper(),
             "stylepreset": lambda: app.status("「🎨 樣式」那一列最前面的下拉選單：螢幕／論文／簡報", "info"),
             "health": lambda: app.status("清單「量測」欄後面有 △ 的那幾筆可能有問題：滑鼠移到那一列看原因", "info"),
             "onlychanged": lambda: app.set_only_changed(), "midfocus": lambda: app.mid_focus("list"), "figtitle": lambda: app.focus_title(),
@@ -1595,7 +1597,7 @@ class WhatIs:
         elif code == "text" or getattr(self.app, "text", None) is w:
             code, rname = "text", "右邊：圖下面的文字結果"
             text = "文字結果"
-            tip = ("分析算出來的數字和說明：第一行是摘要；▸ 開頭的小標題點一下展開 / 收起那一段（⚠ 注意事項預設打開）；"
+            tip = ("分析算出來的數字和說明：第一行是摘要；▸ 開頭的小標題點一下展開 / 收起那一段；⚠ 先寫一行短的，點那一列看整句（原因、怎麼處理）；"
                    "可以選取複製；「文字結果收起 / 展開」在標題列")
         use(self.app, "action:whatis")
         win = self.win = tk.Toplevel(self.app.root)

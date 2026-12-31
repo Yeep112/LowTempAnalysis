@@ -12,6 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 
 import numpy as np
+from .brief import brief
 from .lazy import curve_fit
 
 
@@ -304,20 +305,37 @@ def prepare_curve(T, Ic):
     return dict(T=T, Ic=Ic, T_fit=T[nonzero], y_fit=Ic[nonzero], Tc_lo=float(Tc_lo), Tc_hi=float(Tc_hi))
 
 
-def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclude_T=(), extra_zero_T=()):
+def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclude_T=(), extra_zero_T=(), gaps=None, unsure=None):
     """轉折位置 → Ic（notebook Cell 3 的規則）。
 
     Ts          溫度 (K) array
     positions   {線名稱: 位置 array（mA，NaN = 沒找到）}
-    curve_defs  [(曲線名稱, 正側線, 負側線), ...]   Ic = 正側 − 負側
+    curve_defs  [(曲線名稱, 正側線, 負側線), ...]   Ic = 正側 − 負側；只掃了一邊：另一邊寫 None → Ic = 那一邊的大小（v2.179.0）
     missing_zero 找不到的位置視為 0
     zero_from   {曲線名稱: T}：T 以上這條曲線的兩個位置強制為 0
     exclude_T   這些溫度整列不使用（NaN）
     extra_zero_T 額外加入的溫度，所有位置 = 0（已知 Ic = 0，用來限制 Tc 上限）
+    gaps        給一個 dict → 只看到一邊、或更高溫還看得到的溫度不補 0、那個溫度的 Ic 留空（v2.177.0：補 0 的話 Ic 只剩一半），
+                並寫進去 {曲線名稱: [溫度…]}；None = notebook 原本的規則（每一個找不到的都補 0）
+    unsure      {曲線名稱: 每個溫度是不是「雜訊太大、看不出還有沒有」}：這些溫度不補 0、留空（v2.179.0，見 icgone）；
+                補 0 的規則、強制為 0 的溫度都套用之後真的留空的那幾個會寫回去 {曲線名稱: [溫度…]}
     回傳 (Ts, positions, Ic)；Ic = {曲線名稱: array}
     """
     Ts = np.asarray(Ts, float)
     pos = {n: np.array(v, float) for n, v in positions.items()}
+    blank = {}
+    for name, plus, minus in curve_defs if gaps is not None else ():
+        if (plus is None or plus in pos) and (minus is None or minus in pos):
+            a, b = np.isfinite(pos[plus or minus]), np.isfinite(pos[minus or plus])
+            last = Ts[a | b].max() if (a | b).any() else -np.inf
+            free = Ts < (zero_from or {}).get(name, np.inf) - 1e-9
+            blank[name] = ((a != b) | (~a & ~b & (Ts < last - 1e-9))) & free
+            if blank[name].any():
+                gaps[name] = [float(t) for t in Ts[blank[name]]]
+            if missing_zero and unsure and name in unsure:
+                dark = np.asarray(unsure[name], bool) & ~a & ~b & free & ~blank[name]
+                unsure[name] = [float(t) for t in Ts[dark]]
+                blank[name] = blank[name] | dark
     extra = [t for t in extra_zero_T if not np.any(np.isclose(Ts, t))]
     if extra:
         Ts = np.r_[Ts, extra]
@@ -325,9 +343,10 @@ def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclu
     order = np.argsort(Ts, kind="stable")
     Ts = Ts[order]
     pos = {n: v[order] for n, v in pos.items()}
+    blank = {n: np.r_[v, np.zeros(len(extra), bool)][order] for n, v in blank.items()}
     for name, plus, minus in curve_defs:
         for n in (plus, minus):
-            if n not in pos:
+            if n not in pos and not (n is None and (plus or minus)):
                 raise ValueError(f"Ic「{name}」用到的線「{n}」不存在（現有：{', '.join(pos)}）")
     if missing_zero:
         for v in pos.values():
@@ -337,8 +356,8 @@ def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclu
         if d is None:
             raise ValueError(f"強制 Ic = 0 的曲線「{name}」不在 Ic 定義裡")
         m = Ts >= T0 - 1e-9
-        pos[d[1]][m] = 0.0
-        pos[d[2]][m] = 0.0
+        for n in filter(None, d[1:]):
+            pos[n][m] = 0.0
     ex = np.zeros(len(Ts), bool)
     for t in exclude_T:
         ex |= np.isclose(Ts, t)
@@ -346,10 +365,14 @@ def ic_table(Ts, positions, curve_defs, missing_zero=True, zero_from=None, exclu
         v[ex] = np.nan
     Ic = {}
     for name, plus, minus in curve_defs:
-        a, b = pos[plus], pos[minus]
+        a, b = pos.get(plus, 0.0 * Ts), pos.get(minus, 0.0 * Ts)
         out = np.full(len(Ts), np.nan)
         ok = np.isfinite(a) & np.isfinite(b)
         out[ok] = a[ok] - b[ok]
+        if name in blank:
+            out[blank[name]] = np.nan
+            for n in filter(None, (plus, minus)):            # 補上去的 0 拿掉，量到的那一邊留著
+                pos[n][blank[name] & (pos[n] == 0)] = np.nan
         Ic[name] = out
     return Ts, pos, Ic
 
@@ -370,6 +393,7 @@ class IcFitter:
         self.t0_max = float(t0_max)
         self.results = {}           # (stage, curve, label) -> res
         self.notes = []
+        self.sided = {}             # 只掃了一邊電流的曲線 {名稱: 1／−1}：圖例、Y 軸要寫（v2.179.0）
 
     # ---- 工具 ----
     def tc_bounds(self, name, free_hi=20.0):
@@ -415,9 +439,52 @@ class IcFitter:
                    params={**dict(zip(names, popt)), **fixed},
                    errors={**dict(zip(names, perr)), **{n: 0.0 for n in fixed}},
                    fixed=set(fixed), R2=r_squared(c["y_fit"], fitted),
-                   RMSE=float(np.sqrt(np.mean((c["y_fit"] - fitted) ** 2))), at_bound=at_bound)
+                   RMSE=float(np.sqrt(np.mean((c["y_fit"] - fitted) ** 2))), at_bound=at_bound, free=dict(free))
         self.results[(stage, name, label)] = res
         return res
+
+    SPREAD = 9.0                # 「也說得過去」的模型：χ²/ν 在最好的那個的幾倍以內
+
+    def close(self, name):
+        """Tc 是擬合出來的模型裡，和最好的差不多一樣說得過去的（χ²/ν 在最好的 SPREAD 倍以內；高過實際歸零溫度的不算，v2.204.0）。"""
+        c = self.curves[name]
+        n, yy = len(c["T_fit"]), float(np.sum((c["y_fit"] - np.mean(c["y_fit"])) ** 2))
+        size = lambda r: (r["RMSE"] ** 2 * n + 1e-4 * yy) / max(n - sum(k not in r["fixed"] for k in r["params"]), 1)      # noqa: E731
+        near = [r for r in self.results.values() if r["curve"] == name and "Tc" in r["params"] and "Tc" not in r["fixed"]
+                and n >= sum(k not in r["fixed"] for k in r["params"]) and not r["label"].startswith("Shared")]
+        near = [r for r in near if not np.isfinite(c["Tc_hi"]) or r["params"]["Tc"] <= 1.01 * c["Tc_hi"]] or near
+        best = min((size(r) for r in near), default=0.0)
+        return [r for r in near if size(r) <= self.SPREAD * best]
+
+    def tc_error(self, name, res):
+        """這個 Tc 的 ± 該寫多少（v2.180.0）→ dict(err, fit, model, n_models, lo, hi) K；算不出來 → None。
+
+        曲線擬合自己給的 ± 假設「模型就是對的」，寫得太小：820 條已知答案的 Ic(T)，真的 Tc 只有 47% 在 ±1 倍、66% 在 ±2 倍以內。
+        這裡再加上：① 換一個也說得過去的模型，Tc 差多少；② Tc 貼在「第一個 Ic = 0 的溫度」上時，放開之後跑到哪裡；
+        ③ 只有三、四個溫度時，夾住的那一段寬度的 0.2 倍。加完是 72%、89%（同一批曲線）；v2.205.0 起結果卡改挑 Tc 最準的模型，420 條是 80%、95%。只有 ② 要多擬合一次（約 5 ms）。"""
+        key = (name, res["label"])
+        box = self.__dict__.setdefault("_tc_err", {})
+        if key in box:
+            return box[key]
+        c, tc = self.curves[name], float(res["params"]["Tc"])
+        n = len(c["T_fit"])
+        seen = [float(r["params"]["Tc"]) for r in self.close(name)] or [tc]
+        fit, off = res["errors"].get("Tc", np.nan), 0.0
+        fit = float(fit) if np.isfinite(fit) else 0.0
+        if "Tc" in res["at_bound"] and res.get("free"):
+            free = dict(res["free"], Tc=(tc, c["Tc_lo"], max(20.0, 3 * tc)))
+            keep = list(self.notes)
+            r = self.fit("_", name, res["label"], res["func"], free, {k: res["params"][k] for k in res["fixed"]})
+            self.results.pop(("_", name, res["label"]), None)
+            self.notes = keep
+            if r is not None:
+                off = abs(r["params"]["Tc"] - tc)
+                seen.append(float(r["params"]["Tc"]))
+        few = 0.2 * (c["Tc_hi"] - c["Tc_lo"] if np.isfinite(c["Tc_hi"]) else 0.1 * c["Tc_lo"]) if n <= 4 else 0.0
+        model = float(np.sqrt(np.mean((np.array(seen + [tc]) - tc) ** 2) + off ** 2 + few ** 2))
+        err = float(np.hypot(fit, model))
+        box[key] = dict(err=err, fit=fit, model=model, n_models=len(seen), lo=min(seen + [tc]), hi=max(seen + [tc])) if err > 0 else None
+        return box[key]
 
     def _tc0(self, lo, hi):
         return 0.5 * (lo + min(hi, lo + 1))
@@ -534,8 +601,8 @@ class IcFitter:
                 self.fit("Stage 4", name, "KL dirty limit (Tc bracketed)", kl_dirty,
                          free=dict(Ic0=(1.0, 0, 50), Tc=(tc0, lo, hi), alpha=(0.2, 0, 1)))
                 if ab and np.isfinite(c["Tc_hi"]) and ab["params"]["Tc"] > c["Tc_hi"]:
-                    self.notes.append(f"⚠ Ic {name}：AB 自由擬合的 Tc = {ab['params']['Tc']:.2f} K，"
-                                      f"高於實際歸零的 {c['Tc_hi']:.2f} K → AB 形狀與資料不符")
+                    self.notes.append(brief(f"⚠ Ic {name}：AB 自由擬合的 Tc = {ab['params']['Tc']:.2f} K，"
+                                            f"高於實際歸零的 {c['Tc_hi']:.2f} K → AB 形狀與資料不符", f"Ic {name} 和 AB 的形狀不合"))
 
     def run_all(self, sns_curves=("inner",), shared_spec="Stage 3 (p=2)", progress=None):
         steps = [("Stage 1：自由 power law", self.stage1), ("Stage 2：bulk Tc", self.stage2),
@@ -547,8 +614,9 @@ class IcFitter:
             fn()
         for res in self.results.values():
             if res["at_bound"]:
-                self.notes.append(f"⚠ [{res['stage']}] Ic {res['curve']} {res['label']}："
-                                  f"{', '.join(res['at_bound'])} 貼在擬合邊界，資料無法約束此參數，數值不宜直接解讀")
+                self.notes.append(brief(f"⚠ [{res['stage']}] Ic {res['curve']} {res['label']}："
+                                        f"{', '.join(res['at_bound'])} 貼在擬合邊界，資料無法約束此參數，數值不宜直接解讀",
+                                        f"[{res['stage']}] Ic {res['curve']}：{', '.join(res['at_bound'])} 貼在擬合邊界"))
         return self
 
     # ---- 查詢 ----

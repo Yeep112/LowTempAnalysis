@@ -139,9 +139,26 @@ class SpikeFinder:
             gone = SP.removed(rid, ch)
             self.found[(rid, ch)] = [i for i in SP.find(y, k, w) if i not in gone]
             self.use.setdefault((rid, ch), True)
+        self.kept = self._keep_signals()
         self._fill()
         self.preview()
         return self.found
+
+    def _keep_signals(self):
+        """前後幾筆（照溫度排）在同一個地方都有的：是訊號，不拿掉（v2.205.0）→ 留下幾點。"""
+        n = 0
+        for ch in {c for _r, c in self.found}:
+            keys, rows = [q for q in self.pairs if q in self.found and q[1] == ch], []
+            for rid, _c in keys:
+                try:
+                    rows.append((self.app._get_ds(rid).curve(ch).x.values, self.raw(rid, ch), self.found[(rid, ch)]))
+                except Exception:                                 # 這一筆讀不到橫軸：不比，照原本的
+                    _swallowed()
+                    rows.append(([], [], []))
+            for key, keep in zip(keys, SP.signals(rows) if len(rows) > 2 else ()):
+                n += len(keep)
+                self.found[key] = [i for i in self.found[key] if i not in keep]
+        return n
 
     def _fill(self):
         self.tree.delete(*self.tree.get_children())
@@ -160,7 +177,8 @@ class SpikeFinder:
         n = self.n_selected()
         runs = len({r for r, _c in self.found})
         self.info.configure(text=f"{runs} 筆、找到 {sum(map(len, self.found.values()))} 點（打 ✓ 的 {n} 點會拿掉）。"
-                                 "點「套用」那一格切換 ✓；點兩下 = 只看那一筆。紅圈 = 預覽，還沒拿掉。")
+                                 "點「套用」那一格切換 ✓；點兩下 = 只看那一筆。紅圈 = 預覽，還沒拿掉。"
+                                 + (f"另外 {self.kept} 點，前後幾筆在同一個地方都有：當成訊號，沒有選。" if getattr(self, "kept", 0) else ""))
         self.apply_b.configure(text=f"✓ 套用（拿掉 {n} 點）", state="normal" if n else "disabled")
 
     def n_selected(self):

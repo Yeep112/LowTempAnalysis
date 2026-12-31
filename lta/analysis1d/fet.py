@@ -16,9 +16,12 @@ from ..core.lazy import savgol_filter
 
 from ..core.registry import P, Result, analysis
 from ..core.measurement import si_scale, plain
-from ..core.physics import fmt_pm, linfit
+from ..core.physics import fmt_pm, linfit, sci
+from ..core import evidence as EV
 from ..core import fitreport as FR
-from ._common import curves_of, sweep_legs, add_sweep_key
+from ..core.limits import amount
+from ..core.linefit import said
+from ._common import curves_of, sweep_legs, add_sweep_key, set_aside
 
 EPS0 = 8.8541878128e-12
 _RE_VDS = re.compile(r"(?<![A-Za-z])V(?:ds|sd|_?ds|_?sd)?[_= ]?\s*(-?\d+(?:\.\d+)?)\s*(m?V)(?![A-Za-z])", re.I)
@@ -127,7 +130,7 @@ def fet_metrics(vg, i, smooth=7, ss_window=5, method=VTH_METHODS[0]):
         out["i_on"] = float(np.max(ia))
         out["i_off"] = float(max(off_current(ia, max(5, len(ia) // 16)), 1e-18))
         out["on_off"] = out["i_on"] / out["i_off"]
-        floor = float(np.percentile(pos, 10))
+        floor = out["i_off"]                              # v2.207.0：以前用最小的一成電流；只掃到一半（沒有關到底）時會跳過最陡的那一段，SS 大兩成多
         logi = _smooth(np.log10(np.clip(ia, 1e-18, None)), min(w, 7))     # 在 log 上平滑（指數段不會失真）
         sel = (ia > 3 * floor) & (ia < 0.5 * out["i_on"])
         if np.isfinite(out["vth"]):                     # 次臨界區在 Vth 之前（n 型：Vg < Vth；p 型：Vg > Vth）
@@ -142,6 +145,8 @@ def fet_metrics(vg, i, smooth=7, ss_window=5, method=VTH_METHODS[0]):
                 continue
             while b < len(vg) and sel[b] and abs(logi[b - 1] - logi[a]) < 1.0:      # v2.131.0：至少跨一個數量級
                 b += 1                                       # （只取 5 點時會挑到雜訊剛好最陡的地方，SS 偏小）
+            if abs(logi[b - 1] - logi[a]) < 0.5:             # v2.207.0：連半個數量級都不到的不算（雜訊剛好連著幾點比較高，以前會給出差幾十倍的 SS）
+                continue
             f = linfit(vg[a:b], logi_raw[a:b])              # decade / V
             if f is not None and abs(f["a"]) > best:
                 best = abs(f["a"])
@@ -149,6 +154,68 @@ def fet_metrics(vg, i, smooth=7, ss_window=5, method=VTH_METHODS[0]):
                 out["d_ss"] = 2000.0 * f["da"] / best ** 2         # ×2：挑最陡的那段本身也有不確定（合成資料重複算過）
         if best > 0:
             out["ss"] = 1000.0 / best                             # mV / decade
+    return out
+
+
+def gating(vg, i, m):
+    """閘極有沒有把電流開關（v2.205.0）→ (電流變了幾成, 沒有開關的原因, Vth 不能信的原因)；沒問題 = 空白。
+    以前閘極完全沒有作用時照樣外插：只掃 ±60 V，Vth 寫 −471 V。"""
+    vg, ia = np.asarray(vg, float), np.abs(np.asarray(i, float))
+    ok = np.isfinite(vg) & np.isfinite(ia)
+    vg, ia = vg[ok], ia[ok]
+    if len(vg) < 5 or not np.max(ia) > 0:
+        return np.nan, "", ""
+    w = min(max(7, len(vg) // 20) | 1, len(vg) - (0 if len(vg) % 2 else 1))
+    s = _smooth(ia[np.argsort(vg)], w)
+    part, lo, hi = float((np.max(s) - np.min(s)) / np.max(s)), float(np.min(vg)), float(np.max(vg))
+    if part < 0.1:
+        return part, f"閘極從 {lo:g} 掃到 {hi:g} V，電流只變了 {100 * part:.2g} %，看不出開關", ""
+    out = max(lo - m["vth"], m["vth"] - hi) if np.isfinite(m["vth"]) else 0.0
+    return part, "", (f"外插到掃描範圍外面 {out:.3g} V：這個範圍裡沒有關掉，Vth 只能參考" if out > hi - lo else "")
+
+
+def bounds(vg, i, m, hold=None):
+    """這一段的 on/off、Vth、SS 被什麼限制（v2.207.0）→ dict(low = on/off 至少多少（真的更大；量得到 = None）, why = 結果卡標 ⚠ 的原因, who = 哪幾張卡, lines = 沒有 ⚠ 的說明)。
+    以前量程滿了、只掃到一半、電流零點沒有扣都照樣給數字：差 5 % 的零點，on/off 從 18000 變成 21，一個字都沒有提。vg 由小到大，i 有正負號。"""
+    ok = np.isfinite(vg) & np.isfinite(i)
+    vg, i = np.asarray(vg, float)[ok], np.asarray(i, float)[ok]
+    n, out = len(vg), dict(low=None, why="", who=(), lines=[])
+    k = max(5, n // 16)
+    if m["idle"] or n < 3 * k or not m["i_on"] > 0:
+        return out
+    y = i * np.sign(i[np.argmax(np.abs(i))])                                   # 開的時候算正的
+    M = np.median(np.lib.stride_tricks.sliding_window_view(y, k), axis=1)
+    j, top = int(np.argmin(M)), float(m["i_on"])
+    y0, sig = float(M[j]), _local_noise(y, j + k // 2, max(15, k))
+    e0, end = 1.25 * sig / np.sqrt(k), 0.1 * n
+    flat = np.flatnonzero(M < y0 + max(0.05 * abs(y0), 4 * e0))              # 真的不動的那一段（石墨烯電流最小的地方是慢慢彎的，不算）
+    wide = float(np.ptp(vg[flat[0]:flat[-1] + k])) / float(np.ptp(vg)) if len(flat) else 0.0
+    edge = 0 if j <= end else len(M) - 1 if j >= len(M) - 1 - end else None
+    volt = lambda v: f"{v:.3g}".replace("-", "−")      # noqa: E731
+    cards = ("on/off", "SS", "Vth", "μ")
+    if hold is not None:
+        out.update(low=top / max(y0, 3 * e0, 1e-18), why=f"電流到 {amount(top, 'A')} 就停住不動（量程滿了）：真正的 I_on 更大", who=("on/off",))
+    if y0 < -max(4 * e0, 1e-4 * top):                                       # 關掉的時候是反方向的
+        off = fet_metrics(vg, y - y0)
+        out.update(low=None, who=cards, why=f"關掉的時候電流是反方向的 {amount(y0, 'A')}：電流零點沒有扣（或閘極漏電）。扣掉的話 Vth = {off['vth']:.4g} V、on/off 至少 {sci(top / max(3 * e0, 1e-18))}")
+    elif max(6 * sig, 1e-4 * top) < y0 < 0.2 * top and wide >= 0.15:                    # 關掉之後停在一個值
+        off = fet_metrics(vg, y - y0)
+        said = f"關掉之後電流停在 {amount(y0, 'A')}、不隨閘極變：電流零點沒有扣，或不受閘極控制的漏電"
+        out["low"] = top / y0
+        if y0 > 1e-3 * top:
+            out.update(who=cards, why=f"{said}。扣掉的話 Vth = {off['vth']:.4g} V、on/off 至少 {sci(top / max(3 * e0, 1e-18))}")
+        else:
+            out["lines"].append(said + "，on/off 是下限")
+    elif y0 <= 6 * sig:
+        out["low"] = out["low"] or top / max(max(y0, 0.0) + 3 * e0, 1e-18)
+        out["lines"].append("關掉的電流和雜訊差不多：on/off 是下限")
+    elif n >= 8 * k and edge is not None and M[k if edge == 0 else -1 - k] > 1.2 * M[edge]:  # 還在往下掉
+        out.update(low=top / y0, who=("on/off",), why=f"閘極掃到 {volt(vg[0] if edge == 0 else vg[-1])} V 電流還在變小（還沒關到底）：真正的 on/off 更大")
+    last = 0 if np.argmax(M) <= end else len(M) - 1 if np.argmax(M) >= len(M) - 1 - end else None
+    if last is not None and not out["why"] and n >= 8 * k:
+        a, b = float(M[last]), float(M[k if last == 0 else -1 - k])
+        if a > 2.5 * b > 0 and a - b > 6 * _local_noise(y, last + k // 2, max(15, k)) / np.sqrt(k):
+            out.update(low=top / max(y0, 3 * e0, 1e-18), who=cards, why=f"閘極掃到 {volt(vg[0] if last == 0 else vg[-1])} V 電流還在很快變大（最後 {abs(vg[k] - vg[0]):.2g} V 變 {a / b:.2g} 倍，還沒真的打開）：Vth、on/off、遷移率都只看到一部分")
     return out
 
 
@@ -178,7 +245,7 @@ SCALES = ["線性 + log |I| 兩張", "只看線性", "只看 log |I|"]
 
 
 @analysis("1D", "轉移曲線 FET（Vth、on/off、SS、遷移率）", group="元件（2 點）", icon="⊿", order=200, fits=True,
-          modes=("transfer",), params=[
+          modes=("transfer",), trim=True, params=[
     P("view", "顯示", SCALES[0], SCALES),
     P("vds", "Vds (V)（空白 = 從實驗名稱讀，例如 V_1.2V）", "",
       tip="算遷移率要用；實驗名稱裡有「V_1.2V」「Vds=0.5V」之類的寫法會自動讀"),
@@ -206,7 +273,7 @@ def transfer_curve(fig, items, p):
     lines, rows = [], []
     head = f"{'run':>5} {'方向':<4} {'Vth (V)':>9} {'gm (S)':>11} {'on/off':>10} {'SS (mV/dec)':>12} {'μ (cm²/Vs)':>11}"
     lines.append(head)
-    cards_src, fits, no_ss = [], [], []
+    cards_src, fits, no_ss, idle, held, notes = [], [], [], [], [], []
     for it, c in zip(items, curves):
         vg_all, i_all = c.x.values, c.y.values
         vds = float(p["vds"]) if str(p["vds"]).strip() else vds_from_name(getattr(it.info, "exp_name", ""))
@@ -216,7 +283,15 @@ def transfer_curve(fig, items, p):
             vg, i = vg_all[a:b], i_all[a:b]
             o = np.argsort(vg)
             vg, i = vg[o], i[o]
+            size, n_hop = set_aside(ax_lin, vg, np.abs(i), 1.0, si)
+            i = size * np.sign(i)
+            if n_hop:
+                notes.append((it.run_id, said(n_hop)))
             m = fet_metrics(vg, i, p["smooth"], p["ss_window"], p.get("vth_method", VTH_METHODS[0]))
+            m["part"], m["idle"], m["far"] = gating(vg, i, m)
+            lim = bounds(vg, i, m, getattr(it, "hold", None))
+            if m["idle"]:                                     # 沒有開關：Vth、SS、遷移率都沒有意義（漏電也會有一點斜率）
+                m.update({k_: np.nan for k_ in ("vth", "d_vth", "gm", "d_gm", "ss", "vg_ss", "d_ss")})
             mu = mobility(m["gm"], p["L_um"], p["W_um"], p["tox_nm"], p["eps_r"], vds) if vds else np.nan
             ls = "-" if fwd else "--"
             lab = it.label if k == 0 else f"_{it.label}"
@@ -240,16 +315,22 @@ def transfer_curve(fig, items, p):
             if len(legs) == 1:
                 direction = "單向"
             res_legs.append((fwd, m))
-            fits.append(FR.make("FET" + (f"（{direction}）" if len(legs) > 1 else ""), [
-                FR.par("Vth", m["vth"], m["d_vth"], "V", offset=True), FR.par("gm", abs(m["gm"]) * 1e6, m["d_gm"] * 1e6, "μS"),
-                FR.par("SS", m["ss"], m["d_ss"], "mV/dec") if np.isfinite(m["ss"]) else None,
-                FR.par("μ", mu, mu * m["d_gm"] / abs(m["gm"]) if m["gm"] else np.nan, "cm²/Vs") if np.isfinite(mu) else None],
-                r2=np.nan, n=m["n"], run=it.run_id, label=str(it.label)))
-            if not np.isfinite(m["ss"]):
+            if not m["idle"]:
+                fits.append(FR.make("FET" + (f"（{direction}）" if len(legs) > 1 else ""), [
+                    FR.par("Vth", m["vth"], m["d_vth"], "V", offset=True), FR.par("gm", abs(m["gm"]) * 1e6, m["d_gm"] * 1e6, "μS"),
+                    FR.par("SS", m["ss"], m["d_ss"], "mV/dec") if np.isfinite(m["ss"]) else None,
+                    FR.par("μ", mu, mu * m["d_gm"] / abs(m["gm"]) if m["gm"] else np.nan, "cm²/Vs") if np.isfinite(mu) else None],
+                    r2=np.nan, n=m["n"], run=it.run_id, label=str(it.label)))
+            if m["idle"]:
+                idle.append(f"run {it.run_id}（{direction}）：{m['idle']}")
+            elif not np.isfinite(m["ss"]):
                 no_ss.append(f"run {it.run_id}（{direction}，{m['n_sub']} 點）")
             if not cards_src:
-                cards_src.append((m, mu))
-            lines.append(f"{it.run_id:>5} {direction:<4} {m['vth']:>9.4g} {m['gm']:>11.3e} {m['on_off']:>10.3g} "
+                cards_src.append((m, mu, lim))
+            if lim["why"] and getattr(it, "hold", None) is None:      # 停住不動的，上面已經有一行
+                held.append(f"⚠ run {it.run_id}（{direction}）{lim['why']}")
+            notes += [(it.run_id, t) for t in lim["lines"]]
+            lines.append(f"{it.run_id:>5} {direction:<4} {m['vth']:>9.4g} {m['gm']:>11.3e} {('> ' if lim['low'] else '') + sci(lim['low'] or m['on_off']):>10} "
                          f"{m['ss']:>12.4g} {mu:>11.4g}")
             rows.append([it.run_id, it.T, direction, vds, m["vth"], m["gm"], m["i_on"], m["i_off"], m["on_off"],
                          m["ss"], mu, m["d_vth"], m["d_gm"], m["d_ss"]])
@@ -281,23 +362,41 @@ def transfer_curve(fig, items, p):
         main.legend(fontsize=8)
     lines.append("")
     lines += [f"run {q['run']} {q['name']}：" + "，".join(FR.par_text(x) for x in q["params"] if np.isfinite(x["value"])) for q in fits[:12]]
+    lines = held[:6] + ([""] if held else []) + lines
+    lines += ["⚠ " + t + "：不給 Vth、SS" for t in idle[:6]]
+    same = {}
+    for r_, t in notes:
+        same.setdefault(t, []).append(r_)
+    lines += [f"run {'、'.join(map(str, dict.fromkeys(ids)))}：{t}" for t, ids in same.items()]
+    span = {}
+    for it, c in zip(items, curves):
+        v = c.x.values[np.isfinite(c.x.values)]
+        span.setdefault((float(f"{v.min():.2g}"), float(f"{v.max():.2g}")), []).append(it.run_id) if v.size else None
+    if len(span) > 1:                                         # on/off、I_on 是「這個範圍裡」的：範圍不一樣不能比（v2.207.0）
+        lines.insert(0, "⚠ 閘極掃的範圍不一樣（" + "；".join(f"run {'、'.join(map(str, r[:4]))}：{a:g} ~ {b:g} V".replace("-", "−") for (a, b), r in list(span.items())[:4]) + "）：on/off、I_on 不能直接比")
     if no_ss:
         lines.append("⚠ SS 算不出來：次臨界區（雜訊底到半開之間）不到 3 點 → " + "、".join(no_ss[:6]) + "。閘極電壓步距要更細")
     lines.append(("Vth：電流 20–80% 線性區直線外插（▼）" if p["vth_method"] == VTH_METHODS[0]
                   else "Vth：最大跨導處的切線外插（▼）") + "；SS：○ 處最陡的次臨界斜率；"
                  "μ = gm·L / (W·Ci·|Vds|)，Ci = ε0·εr / t_ox")
     lines.append("I_off = |I| 每一小段取中位數後最小的（不是單一最小點）；± 只含量測雜訊，不含接觸電阻、尺寸、介電常數的誤差")
-    cards = []
+    cards, doubt = [], {}
     if cards_src:
-        m0, mu0 = cards_src[0]
-        if np.isfinite(m0["vth"]):
+        m0, mu0, lim0 = cards_src[0]
+        if m0["idle"]:
+            cards += [("Vth", EV.NONE), ("電流變了", f"{100 * m0['part']:.2g} %")]
+        elif np.isfinite(m0["vth"]):
             cards.append(("Vth", f"{m0['vth']:.4g} V"))
-        if np.isfinite(m0["on_off"]):
-            cards.append(("on/off", f"{m0['on_off']:.3g}"))
+            if m0["far"]:
+                doubt["Vth"] = m0["far"]
+                lines.append("⚠ Vth " + m0["far"])
+        if np.isfinite(m0["on_off"]) and not m0["idle"]:
+            cards.append(("on/off", ("> " if lim0["low"] else "") + sci(lim0["low"] or m0["on_off"])))
         if np.isfinite(m0["ss"]):
             cards.append(("SS", f"{m0['ss']:.4g} mV/dec"))
         if np.isfinite(mu0):
             cards.append(("μ", f"{mu0:.4g} cm²/Vs"))
-    return Result(text="\n".join(lines), cards=cards, fits=fits, export={"fet": (
+        doubt.update({c_[0]: lim0["why"] for c_ in cards if lim0["why"] and c_[0] in lim0["who"]})
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, fits=fits, export={"fet": (
         ["run_id", "T_K", "direction", "Vds_V", "Vth_V", "gm_S", "I_on_A", "I_off_A", "on_off", "SS_mV_per_dec",
          "mobility_cm2_per_Vs", "d_Vth_V", "d_gm_S", "d_SS"], rows)})

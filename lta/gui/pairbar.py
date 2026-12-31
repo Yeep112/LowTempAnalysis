@@ -1,0 +1,221 @@
+"""好幾個溫度疊在一起比的那幾頁（二極體效應 JDE、描出隨磁場變的 Ic）：參數區最上面直接選溫度，不用在清單找 run（v2.186.0）。
+
+使用者 2026-12-28：「一個溫度會有兩個 2D 磁場量測圖，可以得到一條 1D 曲線，數個溫度可以得到數條，並且畫出 ΔI 與磁場關係圖」
+「這樣分析整理實際上會變得稍微有點複雜，你想想功能列端要怎麼整理比較易懂」。
+一個溫度 = 正、負電流兩張，軟體自己配（ic_trace.find_sets：同一組接點、同一段磁場、同一個閘極電壓）；點一下疊上去、再點一下拿掉。
+JDE 頁多一列「看哪一張」：只看 ΔI 就是每個溫度一條的那張圖。"""
+from __future__ import annotations
+
+import tkinter as tk
+
+from ..analysis2d import diode as D
+from ..analysis2d import ic_trace as T2
+from ..analysis2d._common import near_T
+from . import theme as T
+from .widgets import Flow, Pill, Tooltip
+
+VIEWS = {D.NAME: (("ΔI = I⁺ − I⁻", 1), ("I⁺ + I⁻", 2), ("Ic", 0), ("全部", None))}      # 圖上由上到下第幾張
+PAGES = (D.NAME, T2.NAME)
+BASE = 3                 # 前面固定三張，後面是「輔助」加畫的和圓頂距離
+
+
+def build(app, parent):
+    bar = app._pair_bar = tk.Frame(parent, bg=T.CARD)                       # 兩列：選溫度、看哪一張（放不下各自換行）
+    bar.rows = [Flow(bar, bg=T.CARD, gap=T.px(5), pady=T.px(2)) for _k in range(2)]
+    app._pair_sig = None
+    return bar
+
+
+def _whole(infos):
+    """選的裡面磁場範圍最大的那一張（一起選了只掃中間的補掃時，不能拿補掃的去找同一段磁場的；v2.190.0）。"""
+    return max(infos, key=lambda i: T2._scan(i)[3] - T2._scan(i)[2])
+
+
+def sets(app):
+    """[(溫度, (run, …), "on"／"half"／"")]，照溫度排。自己在清單選了同一個溫度的別一對，就寫自己選的那一對；
+    自己選的別種範圍的溫度（軟體不會去配）也列出來，才拿得掉。"""
+    infos = [i for i in app._selected_infos() if i.is_2d and T2._scan(i) is not None]
+    if not infos:
+        return []
+    picked = {i.run_id for i in infos}
+    out = [(sum(i.T_K for i in g) / 2, tuple(sorted(i.run_id for i in g)), "on") for g in crossed(app, infos)]
+    mixed = {r for _t, ids, _s in out for r in ids}
+    whole, infos = _whole(infos), [i for i in infos if i.run_id not in mixed]
+    for temp, ids in T2.find_sets(whole, app.all_runs, "T"):
+        mine = [i for i in infos if i.T_K is not None and near_T(i.T_K, temp)]
+        sides = {T2._scan(i)[0] for i in mine}
+        if mine and not set(ids) <= picked and (0 in sides or {1, -1} <= sides):
+            ids = tuple(sorted(i.run_id for i in mine))
+        elif len(sides) == 1 and not set(ids) & picked:                    # v2.205.0：自己選的是同一個溫度、同一種電流的另一張（重掃的）→ 配它的另一邊；以前這個溫度看起來像沒有選
+            other = [r for r in ids if one_side(app, (r,)) == {1: "I⁻", -1: "I⁺"}[next(iter(sides))]]
+            if other:
+                ids = tuple(sorted({max(i.run_id for i in mine), *other}))
+        n = len(set(ids) & picked)
+        out.append((temp, ids, "on" if n == len(ids) else "half" if n else ""))
+    for i in infos:
+        if i.T_K is not None and not any(near_T(i.T_K, t) for t, _ids, _s in out):
+            out.append((i.T_K, tuple(sorted(j.run_id for j in infos if j.T_K is not None and near_T(j.T_K, i.T_K))), "on"))
+    return sorted(out, key=lambda q: q[0])
+
+
+def crossed(app, infos):
+    """JDE 頁把「溫度標示不同的也配成一對」打開：剩下的 I⁺、I⁻ 當成一對 → [(info, info)…]（v2.205.0）。"""
+    a = (getattr(app, "current", None) or {}).get(getattr(app, "category", ""))
+    if len(infos) < 2 or a is None or a.name != D.NAME or not hasattr(app, "_params") or not app._params(per_item=False).get("jde_cross"):
+        return []
+    return [g for g in T2.cross_infos(infos) if None not in (g[0].T_K, g[1].T_K)]
+
+
+def one_side(app, ids):
+    """這幾筆合起來只有一種電流 → "I⁺"／"I⁻"；兩種都有、不知道 → 空白。"""
+    want = set(ids)
+    got = {(T2._scan(r) or (0,))[0] for r in app.all_runs if r.run_id in want}
+    return {1: "I⁺", -1: "I⁻"}.get(next(iter(got))) or "" if len(got) == 1 else ""
+
+
+def lacking(app):
+    """只量了一種電流的溫度 → [(溫度, run, 缺哪一邊, 另一邊還在量的 run 或 None)]（v2.189.0：以前完全不列，看起來像沒量過）。"""
+    infos = [i for i in app._selected_infos() if i.is_2d and T2._scan(i) is not None]
+    return T2.lone_temps(_whole(infos), app.all_runs) if infos else []
+
+
+def toggle(app, temp, ids, state):
+    """這個溫度疊上去／拿掉；最後一個拿不掉。"""
+    now = {i.run_id for i in app._selected_infos()}
+    if state == "on":
+        left = now - set(ids) - {i.run_id for i in app._selected_infos() if i.T_K is not None and near_T(i.T_K, temp)}
+        if not left:
+            app.status("至少留一個溫度", "info")
+            return
+        now = left
+    else:
+        now |= set(ids)
+    _pick(app, now)
+
+
+def drop(app, ids):
+    """只拿掉這幾筆；最後一對拿不掉。"""
+    left = {i.run_id for i in app._selected_infos()} - set(ids)
+    _pick(app, left) if left else app.status("至少留一個溫度", "info")
+
+
+def pick_all(app):
+    _pick(app, {i.run_id for i in app._selected_infos()} | {r for _t, ids, _s in sets(app) for r in ids})
+
+
+def _pick(app, ids):
+    name = app.current[app.category].name
+    app.select_run_ids(sorted(ids))
+    if app.current[app.category].name != name:
+        app.features.select(name)
+
+
+def view(app):
+    """前三張現在只看第幾張：編號；三張都看 → None；看其中兩張 → -1。後面加畫的不算（要看才會自己加）。"""
+    from . import panels as PN
+    n = min(len(PN.groups(app.fig)), BASE) if app.fig is not None else 0
+    hid = {k for k in app._hidden_panels() if k < max(n, 1)}
+    left = [k for k in range(n) if k not in hid]
+    return None if not hid else left[0] if len(left) == 1 else -1
+
+
+def only_view(app, a, hidden):
+    """「看哪張」只看前三張的一張時，實際要藏哪幾張：自己按「輔助」加畫的（圖上標了 _lta_extra）要看得到，其他的都藏。
+    看畫好的圖再決定，不記第幾張：加畫的會跟著溫度有幾個出現、不見（v2.189.0；以前記第幾張，換了選取會藏錯）。手動在「多張圖」打勾的照原樣。"""
+    left = {0, 1, 2} - set(hidden)
+    if a is None or a.name not in VIEWS or len(left) != 1 or max(hidden) < 7 or app.fig is None:
+        return hidden
+    from . import panels as PN
+    return [j for j, g in enumerate(PN.groups(app.fig)) if j not in left and not getattr(g["main"], "_lta_extra", False)]
+
+
+def show_only(app, k):
+    """只看第 k 張（None = 全部）；和圖上方「多張圖」的打勾是同一件事，記在這個資料庫、這個功能。"""
+    a = app.current[app.category]
+    d = dict(app._view.get("panels_hidden") or {})
+    if k is None:
+        d.pop(a.store_key, None)
+    else:
+        d[a.store_key] = [j for j in range(12) if j != k]                     # 後面加畫的要不要藏，畫好再看（only_view）
+    app._view["panels_hidden"] = d
+    app._save_per_run()
+    app.plot()
+
+
+def refresh(app):
+    """換功能、換選取、收起子圖之後：該出現就出現，內容一樣就不動。"""
+    bar = getattr(app, "_pair_bar", None)
+    if bar is None:
+        return
+    a = app.current.get(app.category) if app.category == "2D" else None
+    got = sets(app) if a is not None and a.name in PAGES and app.db else []
+    miss = lacking(app) if got else []
+    views = VIEWS.get(a.name, ()) if a is not None and got else ()
+    if len(got) + len(miss) < 2 and not (views and got and got[0][2] == "on"):
+        if bar.winfo_manager():
+            bar.pack_forget()
+        app._pair_sig = None
+        return
+    cur = view(app) if views else None
+    sig = (a.name, tuple(got), tuple(miss), cur, T.CARD, T.PX, T.ACCENTS["2D"]["main"])
+    if sig != app._pair_sig:
+        app._pair_sig = sig
+        _fill(app, bar, got, views, cur, miss)
+    if not bar.winfo_manager():
+        bar.pack(fill="x", pady=(T.px(2), T.px(4)), before=app.param_scroll)
+        app._drop_first_hint()
+
+
+def _chip(row, text, on, tip, cmd, half=False):
+    acc = T.ACCENTS["2D"]
+    g = row.group()
+    lab = Pill(g, text=text, bg=acc["main"] if on else acc["soft"] if half else T.SUBTLE, fg=acc.get("on", "#ffffff") if on else acc["text"] if half else T.TEXT, font=T.font(9),
+               padx=T.px(9), pady=T.px(3), cursor="hand2")
+    lab.pack(side="left")
+    lab.bind("<Button-1>", lambda e: cmd())
+    Tooltip(lab, tip)
+    return lab
+
+
+def _fill(app, bar, got, views, cur, miss=()):
+    for row in bar.rows:
+        row.clear()
+        row.pack_forget()
+    app._pair_chips, app._pair_views = {}, {}
+
+    def head(row, text, tip):
+        row.pack(fill="x")
+        lab = tk.Label(row.group(), text=text, bg=T.CARD, fg=T.MUTED, font=T.font(9), anchor="w")
+        lab.pack(side="left")
+        Tooltip(lab, tip)
+    if len(got) + len(miss) > 1:
+        head(bar.rows[0], "溫度", "一個溫度 = 正、負電流兩張（軟體自己配：同一組接點、同一段磁場）。點一下疊上去，再點一下拿掉")
+        for temp, ids, state in got:
+            runs, half_ = "/".join(map(str, ids)), one_side(app, ids)
+            both_T = sorted({i.T_K for i in app._selected_infos() if i.run_id in ids and i.T_K is not None})
+            if state == "on" and len(ids) == 2 and len(both_T) == 2 and not near_T(*both_T):      # 溫度標示不同、自己配成一對的
+                app._pair_chips[ids] = _chip(bar.rows[0], f"✓ {both_T[0]:.3g}／{both_T[1]:.3g} K　{runs}", True, f"run {runs}：標的溫度不一樣，是你按「溫度不同也配成一對」配的。\n點一下拿掉",
+                                             lambda i=ids: drop(app, i))
+                continue
+            if state == "on" and half_:                                      # v2.205.0：選了，但是只有一種電流：以前打勾，看起來像已經疊上去了
+                lab = app._pair_chips[ids] = _chip(bar.rows[0], f"{temp:.3g} K　{runs}（只有 {half_}）", False,
+                                                   f"{temp:.3g} K 選的 run {'、'.join(map(str, ids))} 只有 {half_}：只畫在 Ic 那張圖，要同一個溫度的 {'I⁻' if half_ == 'I⁺' else 'I⁺'} 才有 ΔI。\n點一下拿掉",
+                                                   lambda t=temp, i=ids: toggle(app, t, i, "on"), half=True)
+                continue
+            app._pair_chips[ids] = _chip(bar.rows[0], f"{'✓' if state == 'on' else '＋'} {temp:.3g} K　{runs}", state == "on",
+                                         f"{temp:.3g} K：run {'、'.join(map(str, ids))}\n" + ("點一下拿掉" if state == "on" else "只選了一張，點一下補上另一張" if state else "點一下疊上去"),
+                                         lambda t=temp, i=ids, s=state: toggle(app, t, i, s), half=state == "half")
+        for temp, run, side, busy in miss:                                   # 灰的：點了不會疊，只說缺哪一張
+            if busy is None and any(near_T(temp, t) for t, _i, _s in got):    # 上面已經有這個溫度（選了的那一張）
+                continue
+            what = f"缺 {side}" if busy is None else f"{side} 還沒量完"
+            say = f"{temp:.3g} K 只有 {'I⁻' if side == 'I⁺' else 'I⁺'}（run {run}），" + (f"缺 {side}：同一段磁場再量一張才能算 ΔI" if busy is None else f"{side}（run {busy}）的磁場範圍還不一樣：量完就會自己配起來")
+            lab = _chip(bar.rows[0], f"{temp:.3g} K　{what}", False, say, lambda t=say: app.status(t, "info"))
+            lab.configure(fg=T.MUTED)
+            app._pair_chips["lack", run] = lab
+        if any(s != "on" for _t, _i, s in got):
+            app._pair_chips["all"] = _chip(bar.rows[0], "全部疊上來", False, f"{len(got)} 個溫度都疊上來", lambda: pick_all(app))
+    if views:
+        head(bar.rows[1], "看哪張", "只看其中一張圖；和圖上方「多張圖」的打勾一樣")
+        for text, k in views:
+            app._pair_views[k] = _chip(bar.rows[1], text, k == cur, "三張都畫" if k is None else f"只畫 {text} 那一張" + ("：每個溫度一條" if len(got) > 1 else ""), lambda j=k: show_only(app, j))

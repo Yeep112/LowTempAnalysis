@@ -15,8 +15,11 @@
 import numpy as np
 
 from ..core.registry import P, Result, analysis, sharp
-from ._common import (auto_slope, CMAPS, RANGES, IC_METHODS, IC_EDGE_M, IC_TRACE_M, add_map, color_limits, switching_current, to_float,
-                      ic_find_params, ic_rows, bg_on, is_slope_method, pre_order, origin_note, resolve_threshold, auto_threshold_text, IC_THERMAL,
+from ..core import fraun
+from ..core.brief import brief
+from . import _izero as I0
+from ._common import (IC_SECTION, fraunhofer_fit, auto_slope, cmap_param, RANGES, IC_METHODS, IC_EDGE_M, IC_TRACE_M, add_map, color_limits, switching_current, to_float,
+                      ic_find_params, ic_rows, bg_on, is_slope_method, is_slope, origin_note, resolve_threshold, auto_threshold_text, IC_THERMAL,
                       thermal_rows, thermal_text)
 
 BRANCHES = ["Ic+", "|Ic−|", "平均 (Ic+ + |Ic−|)/2"]
@@ -26,8 +29,8 @@ PADS = ["4", "8", "16", "32"]
 LIMITS = ("Dynes–Fulton 的前提：① 正弦的電流–相位關係（sinusoidal CPR）；② 短接面：W 比 Josephson 穿透深度小、"
           "磁場均勻穿透、自場可忽略；③ 相位沿接面線性（有效磁穿透長度均勻，沒有磁通渦旋被困住）；"
           "④ Ic(B) 的最小值接近 0。標準方法另外假設 J(x) 對稱（只用 Ic(B) 的對稱部分）。"
-          "自動找的週期 ΔB 是最小值的間距：電流集中在兩邊（像 SQUID）或分布不均時，最小值間距不等於 Φ₀ /（W × 有效磁穿透長度），"
-          "x 的刻度會偏；知道接面幾何時請手動填 ΔB。"
+          "週期 ΔB = Φ₀ /（W × 有效磁穿透長度）決定 x 的刻度：均勻的接面用和「切換電流」同一套的擬合；不均勻的照整個圖案推。"
+          "「電流中間多、兩邊少」和「比較窄的均勻接面」的圖案幾乎一樣，分不出來（ΔB 可能差到三成）；知道接面幾何時請手動填 ΔB。"
           "已有論文指出，這些前提不成立的接面（例如非正弦 CPR、相位非線性、不均勻的穿透長度）用這個標準方法會得到"
           "負的 J(x)、接面外有電流等不合物理的結果；最小相位法也只決定到左右鏡像。請把結果當作定性參考，並和其他量測交叉比對。")
 HINT = "⚠ 反推 J(x) 的前提：正弦 CPR、短接面、相位線性、Ic 最小值≈0；出現負的 J 或接面外有電流 = 前提不成立（詳見文字結果）"
@@ -42,17 +45,21 @@ def _ic_branches(m, thr):
 
 
 def _ic_shared(it, m, p, note=None):
-    """v2.67.0：和「切換電流 Ic vs B」同一套「切換電流怎麼找」（門檻 / 斜率 / 描邊、扣背景）。回傳 (Ic+, |Ic−|) SI。"""
-    method = p.get("ic_method", IC_METHODS[0])
+    """v2.67.0：和「切換電流 Ic vs B」同一套「切換電流怎麼找」（門檻 / 斜率 / 描邊、扣背景）。回傳 (Ic+, |Ic−|) SI（照設定的電流：零點由呼叫的那一頁扣）。"""
+    method, p = p.get("ic_method", IC_METHODS[0]), I0.without(p)
     if method == IC_EDGE_M:
         from .ic_edges import extract
         ex = extract(it, p, shift=False)
         return np.asarray(ex["p"], float), np.abs(np.asarray(ex["n"], float))
     if method == IC_TRACE_M:                                         # v2.167.0：和「描出隨磁場變的 Ic」同一套（兩張拼起來的不看手動改過的點：編號是原本那張的）
-        from .ic_trace import map_ic
-        own = m is it.map2d()
-        return map_ic(sharp(it).map2d() if own else m, p, it.run_id if own else None)
-    zo = 1 if pre_order(m) == 1 else 0
+        from .switch_compare import traced, traced_map
+        got, why = traced(it, p) if m is it.map2d() else traced_map(m, p)
+        if note is not None:
+            note.append("⚠ " + why if got is None else "切換電流：描出隨磁場變的那條（不理一直不動的橫線）")
+        if got is not None:
+            return got
+        method = IC_METHODS[0]
+    zo = 1 if is_slope(m) else 0
     bg = bg_on(p) and not is_slope_method(method) and not zo
     I_, V_, thr = m.fast.values, m.z.values, 5e-4
     if not zo and not is_slope_method(method):                       # v2.163.0：門檻 0 = 自動
@@ -120,6 +127,15 @@ def auto_period(b, ic):
             cands += list(np.abs(np.diff(side)))
     cands = [c for c in cands if c > 0]
     return float(np.median(cands)) if cands else np.nan
+
+
+def _flips(b, ic, sign):
+    """正負號在哪裡換（b 由小到大）：換號的兩點裡 Ic 比較小的那一點 → {1: 正側由近到遠, −1: 負側}。"""
+    o = np.argsort(b)
+    b, ic, sign = b[o], ic[o], sign[o]
+    k = np.flatnonzero(sign[1:] * sign[:-1] < 0)
+    at = [float(b[j] if ic[j] <= ic[j + 1] else b[j + 1]) for j in k]
+    return {1: sorted(v for v in at if v > 0), -1: sorted((v for v in at if v < 0), reverse=True)}
 
 
 def _grid(beta, ic, pad):
@@ -190,29 +206,48 @@ def back_calc(x, J, beta, half=0.5):
     return np.abs(np.exp(1j * np.outer(beta, xs)) @ js) * dx
 
 
+HOWS = ["照整個圖案擬合（和「切換電流」同一套）", "最小值的間距（v2.178.0 以前）"]
+
+
+def _old_how(saved, whole):
+    """以前存的結果檔沒有這個參數 → 照以前的，數字才對得上。"""
+    return HOWS[1] if whole else None
+
+
 def _edge_params():
     from .ic_edges import edge_params
     from .switching import _trace_params
     return edge_params(active=lambda p: p.get("ic_method") == IC_EDGE_M, needs="切換電流選「描邊」") + _trace_params()
 
 
-@analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="超導 × 磁場", icon="∫", order=105, multi=False,
-          modes=("current_bias",), conditions=("field",), params=[
-    *ic_find_params(IC_METHODS[0], thr_old=("df_thr",)),
+def _warm(items, p, progress):
+    """描線先在背景算好（v2.205.0；大張的圖 0.3～0.9 秒，畫面不會停住）。"""
+    if p.get("ic_method") == IC_TRACE_M:
+        from .ic_trace import _warm as warm
+        warm(items, dict(p, tr_iv=False), progress)
+
+
+@analysis("2D", "超電流分布 J(x)（Dynes–Fulton）", group="算物理量（週期、電流分布）", icon="∫", order=141, multi=False,
+          needs_sc="Ic、J(x)", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
+    *ic_find_params(IC_TRACE_M, thr_old=("df_thr",)),      # v2.204.0：預設描線（編的資料：小的 Ic 用門檻會偏大三到九成）
     *_edge_params(),
+    I0.param(IC_SECTION),
     P("df_branch", "用哪一支 Ic", BRANCHES[2], BRANCHES,
       tip="平均可以減少遲滯、雜訊的影響；兩支差很多時代表有自場或不對稱，DF 的結果要小心"),
-    P("df_x0", "中心 B₀（慢軸單位，例如 mT；空白 = Ic 最大處）", "",
-      tip="Fraunhofer 主峰的中心；有殘留磁場時主峰不在 0"),
-    P("df_period", "週期 ΔB（慢軸單位；空白 = 從最小值自動找）", "",
-      tip="相鄰兩個最小值的距離（主峰寬 2ΔB）。ΔB = Φ₀ /（W × 有效磁穿透長度），決定 x 軸的刻度"),
+    P("df_x0", "中心 B₀（慢軸單位，例如 mT；空白 = 自動）", "",
+      tip="Fraunhofer 主峰的中心；有殘留磁場時主峰不在 0。自動 = 擬合出來的中心"),
+    P("df_period", "週期 ΔB（慢軸單位；空白 = 自動）", "",
+      tip="均勻接面相鄰兩個最小值的距離（主峰寬 2ΔB）。ΔB = Φ₀ /（W × 有效磁穿透長度），決定 x 軸的刻度；知道接面幾何時自己填最準"),
+    P("df_how", "ΔB 自動怎麼找", HOWS[0], HOWS, missing=_old_how,
+      tip="照整個圖案擬合：均勻的接面和「切換電流 Ic vs B」同一套擬合；電流不均勻時每一個可能的寬度都試，看哪一個最合；看不準的會標 ⚠。"
+          "最小值的間距：以前的找法，磁場點不夠密時常常找不到；以前存的結果檔會自動用這個"),
     P("df_W", "接面寬度 W (μm；空白 = x 以 W 為單位)", "",
       tip="只用來把 x 換成 μm、把 J 換成 μA/μm；不影響形狀"),
     P("df_method", "方法", METHODS[0], METHODS,
       tip="標準法假設 J(x) 對稱（最常用）；最小相位法可以得到不對稱的分布，但分不出左右（鏡像）"),
     P("df_pad", "補零倍數（越大 x 越細）", PADS[1], PADS, tip="只是讓 J(x) 的曲線比較平滑，不會增加真正的解析度"),
     P("df_map", "左邊加畫色圖與切換點", False, tip="檢查切換點有沒有落在超導邊界（門檻是否合適）"),
-    P("cmap", "色盤", "magma", CMAPS, active=lambda p: p.get("df_map"), needs="要先勾「左邊加畫色圖與切換點」"),
+    cmap_param("magma", active=lambda p: p.get("df_map"), needs="要先勾「左邊加畫色圖與切換點」"),
 ], help="從 Fraunhofer 圖案 Ic(B) 反推電流在接面裡怎麼分布 J(x)。結果有前提（正弦 CPR、短接面、相位線性），"
         "文字結果會列出自洽程度與警告。")
 def dynes_fulton(fig, items, p):
@@ -224,7 +259,22 @@ def dynes_fulton(fig, items, p):
         p = dict(p, thr=p["df_thr"])
     auto_note = []
     icp, icn = _ic_shared(it, m, p, auto_note)
-    br = p["df_branch"]
+    if p.get("ic_method") not in (IC_TRACE_M, IC_EDGE_M):
+        from .switch_compare import strays
+        auto_note += [t for t in [strays(m, (icp, icn))] if t]
+    else:
+        from ._small import note as two_kinds
+        from .ic_trace import dead_of
+        auto_note += two_kinds(sharp(it).map2d(), p, it.run_id, page=0 if p.get("ic_method") == IC_TRACE_M else 2)
+        auto_note += dead_of([it], p, ps, us) if p.get("ic_method") == IC_TRACE_M else []      # 沒有零電壓的磁場（v2.207.0）
+    br, fs0, set_p, set_n = p["df_branch"], I0.unit_of(m), icp, icn                  # set_：設定的電流（色圖的軸）
+    run = getattr(it, "run_id", 0)
+    icp, icn = I0.real(p, fs0, run, icp, icn)                                        # 扣掉電流零點（v2.207.0）
+    acts = []
+    if I0.filled(p, fs0, [run]) or br != BRANCHES[2]:                                # 正負平均的，零點自己抵銷
+        zero, fu0 = I0.of_items([it], p), si_scale(m.fast.values, m.fast.unit, name=m.fast.name)[1]
+        said0, _why0 = I0.brief(zero, p, fs0, fu0, [run], float(np.nanmax([np.nanmax(np.nan_to_num(v_)) for v_ in (icp, icn)])))
+        auto_note, acts = said0 + auto_note, I0.buttons(zero, p, fs0, fu0, [run])
     if br == BRANCHES[0]:
         ic = icp
     elif br == BRANCHES[1]:
@@ -235,27 +285,42 @@ def dynes_fulton(fig, items, p):
     ok = np.isfinite(ic) & np.isfinite(B)
     if ok.sum() < 9:
         raise ValueError("找到的切換電流太少（少於 9 個磁場）：調整切換門檻，或確認這是 Fraunhofer 量測")
-    x0 = to_float(p.get("df_x0"))
+    x0, per = to_float(p.get("df_x0")), to_float(p.get("df_period"))
+    old, doubt, odd, sign, lone = p.get("df_how", HOWS[0]) == HOWS[1], "", "", np.ones(B.size), False
+    f = None if old else fraunhofer_fit(B[ok] / ps, ic[ok])
+    q = None if f is None else fraun.spread(B[ok] / ps, ic[ok], f["dB"], f["B0"] if x0 is None else x0, dB=per or None, fixed=x0 is not None)
     if x0 is not None:
         B0, how0 = x0 * ps, "手動"
+    elif q is not None:
+        B0, how0 = q["B0"] * ps, "擬合"
     else:
         Bk = B[ok]
         top = ic[ok] >= np.nanmax(ic[ok]) * 0.98
         B0, how0 = float(np.mean(Bk[top])), "Ic 最大處"
     b = (B - B0) / ps                                        # 顯示單位（例如 mT）
-    per = to_float(p.get("df_period"))
-    dB = per if per else auto_period(b[ok], ic[ok])
-    if not np.isfinite(dB) or dB <= 0:
-        raise ValueError("找不到週期 ΔB：最小值不明顯 → 請手動填「週期 ΔB」（相鄰兩個最小值的距離）")
-    how_dB = "手動" if per else "自動"
+    if q is not None:                                        # v2.179.0：中心、週期、正負號都照整個圖案
+        dB, sign[ok] = q["dB"], q["sign"]
+        how_dB = {"given": "手動", "even": "擬合", "free": "擬合，電流不均勻"}[q["how"]]
+        mins = _flips(b[ok], ic[ok], q["sign"])
+        doubt = (f["why"] if q["how"] == "even" else "") or fraun.width_doubt(q, f["dB"], us)
+        lone = f["lone"] and not per                         # v2.205.0：看不到側峰：x 的刻度沒有根據
+        if lone:
+            doubt = ("Ic 有小小的起伏，但整條的形狀不是干涉圖案" if fraun.seen(B[ok] / ps, ic[ok]) else "只有一個中央峰，Ic 掉下去之後沒有再升起來：看不出是不是干涉") \
+                + "。這張 J(x) 只是把中央峰的形狀換算過去，不能當成真的電流分布"
+        elif q["how"] == "free":
+            odd = f"電流不均勻{fraun.where(q)}：當成均勻接面（「切換電流」那一頁的 |sinc| 擬合）會得到 ΔB = {f['dB']:.4g} {us}，照整個圖案推是 {dB:.4g} {us}"
+    else:
+        dB, how_dB = per if per else auto_period(b[ok], ic[ok]), "手動" if per else "自動"
+        if not np.isfinite(dB) or dB <= 0:
+            raise ValueError("找不到週期 ΔB：最小值不明顯 → 請手動填「週期 ΔB」（相鄰兩個最小值的距離）")
+        mins = _minima(b, np.where(ok, ic, np.nan), dB)
+        k = np.zeros(b.size, int)                            # 每一點在第幾個側峰 → 正負號（標準 DF）
+        for side in (1, -1):
+            for mpos in mins[side]:
+                k += ((b * side) >= (mpos * side)).astype(int)
+        sign = np.where(k % 2 == 0, 1.0, -1.0)
     beta = 2 * np.pi * b / dB
-    mins = _minima(b, np.where(ok, ic, np.nan), dB)
-    # 每一點在第幾個側峰 → 正負號（標準 DF）
-    k = np.zeros(b.size, int)
-    for side in (1, -1):
-        for mpos in mins[side]:
-            k += ((b * side) >= (mpos * side)).astype(int)
-    signed = np.where(k % 2 == 0, 1.0, -1.0) * ic
+    signed = sign * ic
     pad = int(p.get("df_pad") or 8)
     std = p["df_method"] == METHODS[0]
     g, even_abs, total, step = _grid(beta[ok], ic[ok], pad)
@@ -286,6 +351,9 @@ def dynes_fulton(fig, items, p):
         j = int(np.nanargmin(np.abs(np.where(ok, b, np.nan) - mpos)))
         depth.append(ic[j] / np.nanmax(meas))
     depth = float(np.max(depth)) if depth else np.nan
+    low = [float(ic[int(np.nanargmin(np.abs(np.where(ok, b, np.nan) - v)))] / np.nanmax(meas)) for v in mins[1] + mins[-1]] if odd else []
+    if low and not doubt and min(low) > 0.12:                # 每一個谷都不夠深（只有幾個不夠深，是磁場點剛好沒有落在谷底）
+        doubt = f"每一個谷都沒有降到 0（最深的還有最大值的 {min(low):.0%}）：電流左右不對稱時，圖案裡看不出準確的寬度"
     sym_pts = [(bb, cc) for bb, cc in zip(b[ok], meas) if abs(bb) <= 3 * dB]
     asym = np.nan
     if len(sym_pts) > 6:
@@ -293,7 +361,12 @@ def dynes_fulton(fig, items, p):
         o = np.argsort(bb)
         mirror = np.interp(-bb, bb[o], cc[o], left=np.nan, right=np.nan)
         asym = float(np.nanmean(np.abs(cc - mirror)) / np.nanmax(cc))
-    warns = []
+    warns, one = [], not (np.isfinite(icp).sum() >= 8 and np.isfinite(icn).sum() >= 8)
+    used = ("Ic+（這一張只掃了正電流）" if np.isfinite(icp).sum() >= np.isfinite(icn).sum() else "|Ic−|（這一張只掃了負電流）") if one and br == BRANCHES[2] else br
+    off = ""
+    if one and x0 is None and (lone or np.isfinite(asym) and asym > 0.05):      # v2.205.0：真的 −0.30 mT，單獨一張找的對稱中心是 −3.8、+3.2
+        off = "只有一種電流、圖案左右不對稱：二極體效應會把中心拉偏。正、負兩張一起選「描出隨磁場變的 Ic」看中心，再填到「中心 B₀」"
+        warns.append(off)
     if np.isfinite(depth) and depth > 0.15:
         warns.append(f"第一個最小值只降到最大值的 {depth:.0%}（理想是 0）：J(x) 可能不對稱、CPR 不是正弦，"
                      "或量到的不是單一接面的 Fraunhofer → J(x) 不唯一")
@@ -321,8 +394,8 @@ def dynes_fulton(fig, items, p):
         Z = m.z.values / pz
         add_map(fig, axm, (m.slow.values - B0) / ps, m.fast.values / pf, Z, p["cmap"],
                 color_limits(Z, RANGES[0]), f"{m.z.sym} ({uz})")
-        axm.plot(b, icp / pf, ".", color="cyan", ms=3, label="Ic+")
-        axm.plot(b, -icn / pf, ".", color="lime", ms=3, label="Ic−")
+        axm.plot(b, set_p / pf, ".", color="cyan", ms=3, label="Ic+")
+        axm.plot(b, -set_n / pf, ".", color="lime", ms=3, label="Ic−")
         axm.legend(fontsize=8, loc="lower right")
         axm.set_xlabel(f"{m.slow.sym} − B₀ ({us})")
         axm.set_ylabel(f"{m.fast.sym} ({uf})")
@@ -341,7 +414,7 @@ def dynes_fulton(fig, items, p):
     ax1.set_xlabel(f"{m.slow.sym} − B₀ ({us})")
     ax1.set_ylabel("Ic (μA)")
     ax1.legend(fontsize=8)
-    ax1.set_title(f"ΔB = {dB:.4g} {us}（{how_dB}）", fontsize=10)
+    ax1.set_title("沒有看到干涉（側峰）" if lone else f"ΔB = {dB:.4g} {us}（{how_dB}{'，不可信' if doubt else ''}）", fontsize=10)
     lim = 1.0
     view = np.abs(x) <= lim
     ax2.axvspan(-0.5 * (W or 1), 0.5 * (W or 1), color="#fde68a", alpha=0.35, lw=0, label="接面（|x| ≤ W/2）")
@@ -353,9 +426,11 @@ def dynes_fulton(fig, items, p):
     ax2.legend(fontsize=8)
 
     lines = [t for t in (origin_note(m.slow.sym, B0 / ps, us),) if t] + auto_note
-    lines += [f"B₀ = {B0 / ps:+.5g} {us}（{how0}）　ΔB = {dB:.5g} {us}（{how_dB}）　用 {br}，"
+    lines += [f"B₀ = {B0 / ps:+.5g} {us}（{how0}{'，⚠ 可能被拉偏' if off else ''}）　ΔB = {dB:.5g} {us}（{how_dB}）　用 {used}，"
              f"{int(ok.sum())} 個磁場；最小值位置：" +
              ", ".join(f"{v:+.4g}" for v in sorted(mins[-1] + mins[1])[:12]),
+             *([brief(f"⚠ {doubt}", "只有一個中央峰：看不出是不是干涉") if lone and doubt.startswith("只有一個中央峰") else f"⚠ {doubt}" if lone else f"⚠ 這個 ΔB 不可信（x 的刻度跟著它）：{doubt}"] if doubt else []),
+             *([odd] if odd else []),
              f"方法：{p['df_method']}；x 以 {'μm（W = ' + format(W, 'g') + ' μm）' if W else 'W 為單位'}",
              f"自洽：由接面內的 J(x) 反算 Ic(B)，和量到的差 RMS = {rms:.1%}（相對最大 Ic）；"
              f"接面外（W/2 < |x| < W）的電流比例 {outside:.1%}；" +
@@ -373,5 +448,5 @@ def dynes_fulton(fig, items, p):
     return Result(text="\n".join(l for l in lines if l is not None),
                   export={"Ic_B": ([f"B - B0 ({us})", "Ic (uA)", "Ic signed (uA)", "Ic from J (uA)"], rows_ic),
                           "J_x": ([x_label, f"J ({j_unit})"], rows_j)},
-                  hint=hint, cards=[("ΔB", f"{dB:.4g} {us}"), ("B₀", f"{B0 / ps:+.4g} {us}"),
+                  hint=hint, actions=acts, doubt={**({"干涉" if lone else "ΔB": doubt} if doubt else {}), **({"B₀": off} if off else {})}, cards=[("干涉", "沒有看到") if lone else ("ΔB", f"{dB:.4g} {us}"), ("B₀", "單獨一張看不出來" if off and lone else f"{B0 / ps:+.4g} {us}"),
                                     ("自洽 RMS", f"{rms:.1%}")])

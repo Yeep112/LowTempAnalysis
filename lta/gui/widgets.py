@@ -106,6 +106,22 @@ def install_wide_combo(root):
         return False
 
 
+def _align_heads(event):
+    """表格第一次出現時：欄位標題跟著那一欄靠左、靠右（v2.180.0：以前標題一律置中，數字靠右，標題和數字對不起來）。自己指定過的不動。"""
+    tr = event.widget
+    try:
+        for c in tr["columns"]:
+            side = str(tr.column(c, "anchor"))
+            if side in ("w", "e") and str(tr.heading(c, "anchor")) == "center":
+                tr.heading(c, anchor=side)
+    except (tk.TclError, AttributeError):
+        pass                                             # 用文字路徑找不到的元件（Tk 內部自己建的）
+
+
+def install_heads(root):
+    root.bind_class("Treeview", "<Map>", _align_heads, add="+")
+
+
 def empty_note(tree, text):
     """清單是空的時候，在中間寫一句「為什麼是空的、要怎麼做」（v2.166.0；以前是一整片白，不知道是壞掉還是還沒有）。有東西就收起來。每次重填完叫一次。"""
     lab = getattr(tree, "_lta_empty", None)
@@ -1084,6 +1100,7 @@ class FeatureList(tk.Frame):
         self.accent = "1D"
         self._wrap_labels = []
         self._wrap = T.px(210)
+        self._why, self._fold_open, self._fold_labs = {}, False, []               # v2.176.0：現在用不到的收成一列
         self._pages, self._page = {}, None                   # v2.165.0：每一類（1D、2D 磁場…）建好的卡片留著，換回來不用重建
         self.bind("<Configure>", self._rewrap)
 
@@ -1100,6 +1117,11 @@ class FeatureList(tk.Frame):
         w = self._wrap
         if self._page is not None:
             self._page["wrap"] = w
+        for lab in self._fold_labs:
+            try:
+                lab.configure(wraplength=self._fold_wrap())
+            except tk.TclError:
+                pass
         for lab in self._wrap_labels:
             try:
                 lab.configure(wraplength=w)
@@ -1142,7 +1164,7 @@ class FeatureList(tk.Frame):
             self._page["frame"].pack_forget()
         pg = self._pages.pop(key, None)
         if pg is None:
-            pg = self._page = dict(key=key, frame=tk.Frame(self, bg=T.CARD), cards={}, wraps=[], step=None, wrap=self._wrap)
+            pg = self._page = dict(key=key, frame=tk.Frame(self, bg=T.CARD), cards={}, wraps=[], step=None, wrap=self._wrap, order=[], fold=None, foldbox=None)
             self.merge_last = dict(merge_last or {})        # v2.68.0：合起來的卡片上次選哪一種（卡片名稱 → 功能名稱）
             self.cards, self._wrap_labels = pg["cards"], pg["wraps"]
             self._build_page(analyses)
@@ -1181,8 +1203,9 @@ class FeatureList(tk.Frame):
                 continue
             if a.group != group:
                 group = a.group
-                tk.Label(self._page["frame"], text=group, bg=T.CARD, fg=T.FAINT, font=T.font(9, "bold"),
-                         anchor="w").pack(fill="x", pady=(10, 3), padx=2)
+                head = tk.Label(self._page["frame"], text=group, bg=T.CARD, fg=T.FAINT, font=T.font(9, "bold"), anchor="w")
+                head.pack(fill="x", pady=(10, 3), padx=2)
+                self._page["order"].append((head, None))
             m = mmap.get(a.name)
             here = [(n, lab) for n, lab in (m[2] if m else []) if n in self._names]
             if len(here) >= 2:                             # v2.68.0：相近的功能合成一張卡片，上面選一種
@@ -1190,7 +1213,106 @@ class FeatureList(tk.Frame):
                 for n, _lab in here:
                     self.cards[n] = card
             else:
-                self.cards[a.name] = self._make_card(a)
+                card = self.cards[a.name] = self._make_card(a)
+            self._page["order"].append((card["frame"], card))
+
+    # ---------------------------------------------------------------- 現在用不到的收成一列（v2.176.0，使用者 2026-12-27「有更聰明的整理方式嗎」）
+    def set_relevance(self, why):
+        """why：{功能名稱: 為什麼現在用不到}（core/relevance）。那些卡片收成最下面一列「其他 N 個」，點開看得到每一個和原因，點一下照樣可以用。"""
+        self._why = dict(why or {})
+        pg = self._page
+        if pg is None:
+            return
+        off = [c for c in self._uniq() if all(self._why.get(n) for n in c["members"]) and self.selected not in c["members"]
+               and not (pg.get("step") and set(c["members"]) & set(pg["step"]["names"]))]
+        said = tuple((c.get("merged") or c["members"][0], self._why[c["active"] if c.get("active") in self._why else c["members"][0]]) for c in off)
+        if pg.get("fold") == said:
+            if off and pg["foldbox"] is not None:            # 在別頁點開、收起來過：這一頁跟著
+                self._fold_paint()
+            return
+        pg["fold"] = said
+        gone, shown = {id(c) for c in off}, set()
+        for w, _c in pg["order"]:
+            w._lta_pack = getattr(w, "_lta_pack", None) or {k: v for k, v in w.pack_info().items() if k != "in"} if w.winfo_manager() else getattr(w, "_lta_pack", {"fill": "x"})
+            w.pack_forget()
+        head = None
+        for w, c in pg["order"]:
+            if c is None:
+                head = w                                     # 這一組一張都沒有剩：組名也不寫
+                continue
+            if id(c) in gone:
+                continue
+            if head is not None:
+                head.pack(**head._lta_pack)
+                head = None
+            w.pack(**w._lta_pack)
+            shown.add(id(c))
+        self._fold_row(off)
+        if pg.get("step"):                                   # 暫時列出來的前處理卡片一直在最下面
+            pg["step"]["label"].pack_forget()
+            pg["step"]["label"].pack(fill="x", pady=(10, 3), padx=2)
+            for n in pg["step"]["names"]:
+                f = self.cards[n]["frame"]
+                kw = {k: v for k, v in f.pack_info().items() if k != "in"} if f.winfo_manager() else {"fill": "x"}
+                f.pack_forget()
+                f.pack(**kw)
+
+    def _fold_wrap(self):
+        w = self.winfo_width()
+        return max(T.px(60), (w if w > T.px(60) else self._wrap) - T.px(24))
+
+    def folded(self):
+        """現在收起來的：[(名稱, 原因)…]。"""
+        return list((self._page or {}).get("fold") or ())
+
+    def _fold_row(self, off):
+        """最下面那一列：每一頁只建一次，換一筆只改字；點開才建裡面的內容（換 run 不用新建元件，不會變慢）。"""
+        pg = self._page
+        fb = pg["foldbox"]
+        if fb is None:
+            box = tk.Frame(pg["frame"], bg=T.CARD)
+            row = tk.Frame(box, bg=T.SUBTLE, cursor="hand2")
+            row.pack(fill="x", padx=2)
+            text = tk.Label(row, bg=T.SUBTLE, fg=T.MUTED, font=T.font(9), anchor="w", cursor="hand2", padx=T.px(8), pady=T.px(5))
+            text.pack(fill="x")
+            fb = pg["foldbox"] = dict(box=box, text=text, inner=tk.Frame(box, bg=T.CARD), off=[], made=None)
+            for w in (row, text):                             # 整列都可以點（不只有字）
+                w.bind("<Button-1>", self._fold_toggle)
+        fb["off"] = off
+        fb["box"].pack_forget()
+        if off:
+            fb["box"].pack(fill="x", pady=(T.px(8), T.px(2)))
+            self._fold_paint()
+
+    def _fold_toggle(self, _event=None):
+        self._fold_open = not self._fold_open
+        self._fold_paint()
+
+    def _fold_paint(self):
+        fb = self._page["foldbox"]
+        off, inner = fb["off"], fb["inner"]
+        conf_new(fb["text"], text=f"{'▾' if self._fold_open else '▸'} 其他 {len(off)} 個（現在選的用不到）")
+        if not self._fold_open:
+            if inner.winfo_manager():
+                inner.pack_forget()
+            return
+        if fb["made"] != self._page["fold"]:
+            fb["made"], self._fold_labs = self._page["fold"], []
+            for w in inner.winfo_children():
+                w.destroy()
+            for c in off:
+                name = c["active"] if c.get("merged") else c["members"][0]
+                line = tk.Frame(inner, bg=T.CARD, cursor="hand2")
+                line.pack(fill="x", padx=2)
+                why = self._why.get(name) or next((self._why[n] for n in c["members"] if self._why.get(n)), "")
+                for k, (t, fg, size) in enumerate(((short_name(c.get("merged") or name), T.TEXT, 9), (why, T.FAINT, 8))):
+                    lab = tk.Label(line, text=t, bg=T.CARD, fg=fg, font=T.font(size), anchor="w", justify="left", padx=T.px(8), cursor="hand2", wraplength=self._fold_wrap())
+                    lab.pack(fill="x", pady=(0 if k else T.px(4), 0))
+                    self._fold_labs.append(lab)
+                for w in (line, *line.winfo_children()):
+                    w.bind("<Button-1>", lambda e, n=name: self.select(n))
+        if not inner.winfo_manager():
+            inner.pack(fill="x")
 
     def _drop_step_card(self):
         """拿掉暫時列在最下面的「前處理」卡片（換別的功能、換頁之後就不見）。"""
@@ -1438,6 +1560,9 @@ class FeatureList(tk.Frame):
                 except tk.TclError:
                     pass
         self.selected = name
+        if name in self.cards and any(all(self._why.get(n) for n in c["members"]) and name in c["members"] for c in self._uniq()):
+            if self._page.get("fold"):                        # 選了收起來的那一個（搜尋、下一步、點「其他」）：卡片回到原本的位置
+                self.set_relevance(self._why)
         if notify:
             self.on_select(name)
 

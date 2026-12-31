@@ -28,6 +28,7 @@ from ..core.cache import RunCache
 from ..core import sysinfo
 from ..core import snapshot as SNP
 from ..core.registry import group_params
+from ..core.runfilter import run_span
 from ..batch.runner import TOOL_ROOT
 from ..catalog import find_dbs, db_mtime
 from . import theme as T
@@ -454,7 +455,7 @@ class DbMixin:
         except Exception as e:
             self.status(f"⚠ 選不到 run {rids[0]}：{e}", "error")
             return
-        tag = f"run {rids[0]}" if len(rids) == 1 else f"run {min(rids)}–{max(rids)}（{len(rids)} 筆）"
+        tag = run_span(rids)
         name = req.get("analysis")
         if not name:
             if not bad:
@@ -469,10 +470,22 @@ class DbMixin:
             from .guide import goto_feature
             goto_feature(self, a.name)
             n = self.restore_params(req.get("params") or {})
-            self.status(f"已重現結果：{self.db.name} 的 {tag} ·「{a.name}」，套回 {n} 個參數", "ok")
+            say = self.restore_steps(req.get("steps"))
+            self.status(f"已重現結果：{self.db.name} 的 {tag} ·「{a.name}」，套回 {n} 個參數" + say, "ok")
         except Exception as e:
             traceback.print_exc()
             self.status(f"⚠ 重現結果時出錯：{e}", "error")
+
+    def restore_steps(self, steps):
+        """把結果檔裡記的「資料處理」套回來（v2.195.0；以前的結果檔沒有記 → 不動）。回傳要接在狀態列後面的話。"""
+        from ..core import pipeline as PL
+        if steps is None or getattr(self, "raw_mode", False) or getattr(self, "_keep_steps", False):
+            return ""
+        old, now = PL.normalize({"on": True, "steps": steps})["steps"], self.steps_now()
+        if old == now:
+            return ""
+        self.set_pipeline({"on": bool(old), "steps": old or PL.normalize(getattr(self, "_pipeline", None))["steps"]})
+        return "；資料處理也換成當時的（" + ("、".join(PL.short_tags(old)) or "不處理") + "），Ctrl+Z 可以換回來"
 
     def restore_params(self, params):
         """把結果檔裡的參數套回目前的功能（不認得的參數略過；逐筆參數依 run 套回）。回傳套用的數量。"""
@@ -480,14 +493,13 @@ class DbMixin:
         glob, per = group_params(a)
         gkeys = {q.key: q for q in glob}
         vals = {}
-        from ..core.registry import migrate_params as _mig
-        params = _mig(params or {}, [a])                  # 舊版結果檔的參數名字 → 現在的
+        from ..core.registry import migrate_store as _mig
+        params = _mig(a.store_key, params or {}, whole=True)      # 舊版結果檔的參數名字 → 現在的；那時還沒有的找法選項 → 照那時的
         for k, v in (params or {}).items():
             q = gkeys.get(k)
             if q is None or isinstance(v, dict):
                 continue
-            if v is None:
-                v = q.default
+            v = q.default if v is None else q.restore(v)       # 選項改過文字的換成現在的
             vals[k] = bool(v) if q.kind == "bool" else ("" if v == "" else str(v) if not isinstance(v, str) else v)
         n = len(vals)
         pkeys = {q.key for q in per}
@@ -522,7 +534,7 @@ class DbMixin:
             runs = [int(r["run_id"]) for r in prov.get("runs") or [] if r.get("run_id") is not None]
             if not runs and prov.get("run_id") is not None:
                 runs = [int(prov["run_id"])]
-            out.update(runs=runs, analysis=(data.get("analysis") or {}).get("name"), params=prov.get("params") or {})
+            out.update(runs=runs, analysis=(data.get("analysis") or {}).get("name"), params=prov.get("params") or {}, steps=prov.get("steps"))
             guid = prov.get("qcodes_guid") or ""
             name = os.path.basename(str(prov.get("db_path") or ""))
             here = os.path.dirname(os.path.abspath(path))
@@ -540,7 +552,7 @@ class DbMixin:
             messagebox.showerror("從圖檔還原", out["problem"], parent=self.root)
             self.status(f"⚠ {out['problem']}", "error")
             return out
-        self._open_req = dict(runs=out["runs"], analysis=out["analysis"], params=out["params"])
+        self._open_req = dict(runs=out["runs"], analysis=out["analysis"], params=out["params"], steps=out.get("steps"))
         same = self.db is not None and os.path.normcase(os.path.abspath(self.db.path)) == os.path.normcase(out["db"])
         if same:
             self._apply_open_request()
@@ -567,7 +579,11 @@ class DbMixin:
             messagebox.showerror("開啟結果檔", info["problem"], parent=self.root)
             self.status(f"⚠ {info['problem']}", "error")
             return info
-        self._open_req = dict(runs=info["runs"], analysis=info["analysis"], params=info["params"])
+        self._open_req = dict(runs=info["runs"], analysis=info["analysis"], params=info["params"], steps=info.get("steps"))
+        from . import paper_ui as PU
+        spec = PU.spec_in(path)
+        if spec and not getattr(self, "_after_plot_once", None):         # v2.194.0：「論文圖」存的結果檔 → 畫好之後，論文圖視窗照當時的設定打開
+            self._after_plot_once = lambda: self.open_paper(spec)
         same = self.db is not None and os.path.normcase(os.path.abspath(self.db.path)) == os.path.normcase(info["db"])
         if same:
             self._apply_open_request()
@@ -611,7 +627,7 @@ class DbMixin:
         st = self.__dict__.get("_preload_st")
         if st is None or st["gen"] != self._gen or st["db"] is not self.db:
             from ..core import rangecache as RC
-            st = self._preload_st = dict(gen=self._gen, db=self.db, lock=threading.Lock(), todo=deque(), warm=deque(), run=False,
+            st = self._preload_st = dict(gen=self._gen, db=self.db, lock=threading.Lock(), todo=deque(), warm=deque(), shift=deque(), run=False,
                                  changed=set(), told=False, dirty=0, tried=set(), busy=None, disk=RC.load(self.db.path))
         return st
 
@@ -686,7 +702,7 @@ class DbMixin:
 
     def _bg_start(self, st):
         with st["lock"]:
-            if st["run"] or not (st["todo"] or st["warm"]):
+            if st["run"] or not (st["todo"] or st["warm"] or st["shift"]):
                 return
             st["run"] = True
         threading.Thread(target=self._bg_work, args=(st,), daemon=True, name="lta-preload").start()
@@ -712,7 +728,9 @@ class DbMixin:
             with st["lock"]:
                 over = st["gen"] != self._gen or self._dead
                 full = bool(st["todo"])
-                rid = None if over or not (full or st["warm"]) else (st["todo"] if full else st["warm"]).popleft()
+                line = st["todo"] or st["warm"] or st["shift"]                # 先範圍、體檢，再預先讀，最後才算每張磁場圖的偏移（v2.185.0）
+                shift = not full and not st["warm"]
+                rid = None if over or not line else line.popleft()
                 st["busy"] = rid if full else None
                 if rid is None and (over or not st["dirty"]):
                     st["run"] = False
@@ -726,7 +744,11 @@ class DbMixin:
                 return
             self._bg_yield(st)
             try:
-                self._bg_one(st, rid, full)
+                if shift:
+                    from . import offset_ui as SH
+                    SH.work(self, st, rid)
+                else:
+                    self._bg_one(st, rid, full)
             except MemoryError:
                 self.cache.clear()
                 self._queue.put(("status", ("記憶體不足：已清空資料快取，停止背景預讀（要畫的資料還是會讀）", "warn")))
@@ -799,8 +821,12 @@ class DbMixin:
         n = len(self.all_runs)
         self.load_chip.set(f"已載入 {n - left}/{n}" if left else f"✓ 已載入 {n}/{n}", fg=T.WARNING if left else T.SUCCESS)
         self._load_tip_text = f"{self.cache.usage_text()}；其餘的 run 要畫時再從檔案讀" + ("（舊電腦模式）" if self.lite else "")
+        from . import offset_ui as SH
+        SH.show(self, st)                                    # 每張磁場圖的偏移（v2.185.0）
         if ids:
             self._update_range_cells(ids)
+        if not left:
+            SH.queue(self)
         if not left and self.status_var.get().endswith("背景載入中…"):
             self.status(self.status_var.get().replace("背景載入中…", "全部載入完成"), "ok")
 

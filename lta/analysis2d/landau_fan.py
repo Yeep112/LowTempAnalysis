@@ -8,7 +8,7 @@ from ..core import gatecal as GC
 from ..core import physics as PH
 from ..core.registry import P, Result, analysis
 from ..analysis1d._common import empty_page
-from ._common import CMAPS, RANGES, add_map, color_limits
+from ._common import cmap_param, RANGES, add_map, color_limits
 
 NAME = "Landau fan（R_xx：閘極 × 磁場，標 ν）"
 NU_SETS = ["石墨烯（±2, ±6, ±10, ±14, ±18）", "整數（1–8）", "不標"]
@@ -105,7 +105,7 @@ def _requires(info):
       tip="不用自己對線：找一組電容 C 和中性點 V₀，讓 ν 的線都落在 R_xx 的谷上，再換算成介電層厚度。"
           "ν 的種類要選對（石墨烯 ±2、±6、±10…）"),
     P("logz", "R 取 log", True, tip="量子霍爾的谷很深，log 比較看得出來"),
-    P("cmap", "色盤", "viridis", CMAPS),
+    cmap_param("viridis"),
     P("range", "色階範圍", RANGES[0], RANGES),
 ], help="一筆 閘極 × 磁場 的 2D（R_xx）：色圖上畫填充因子 ν 的線。谷落在線上 = 閘極換算對；"
         "整組線歪掉 → 改「⚡ 閘極換算」的介電層厚度；整組平移 → 改 V₀。")
@@ -174,5 +174,5 @@ def landau_fan(fig, items, p):
     if fit_lines:
         txt = "\n".join(fit_lines) + "\n" + txt + ("\n黃色實線 = 從谷找到的；白色虛線 = 閘極換算的設定" if fit and fit["sure"] else "")
     return Result(text=txt + ("" if drawn else "\n（磁場範圍裡沒有 ν 的線：閘極換算可能還沒設定）"), actions=actions,
-                  cards=cards2 + [("C/e（設定）" if cards2 else "C/e", f"{GC.capacitance(cal) * 1e-4 / PH.E:.4g} cm⁻²/V"), ("ν 線", f"{drawn} 條")],
+                  cards=cards2 + [("C/e（設定）", f"{GC.capacitance(cal) * 1e-4 / PH.E:.4g} cm⁻²/V"), ("ν 線（照設定畫）", f"{drawn} 條")],
                   hint="白色虛線 = 填充因子 ν；谷沒落在線上 → 改「▾ 工具 → ⚡ 閘極換算」")

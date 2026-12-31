@@ -19,9 +19,9 @@ from datetime import datetime
 
 import numpy as np
 
-from . import chanmap
+from . import chanmap, limits, relabel
 from .measurement import (base_unit, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
-                          reshape_grid, symbol)
+                          reshape_grid, symbol, unfold)
 
 
 # ---------------------------------------------------------------------------
@@ -88,6 +88,7 @@ class RunInfo:
     chan_sig: str = ""              # v2.130.0：🔌 指定通道的指紋（範圍快取用）；沒有指定 = ""
     chan_from: dict = field(default_factory=dict)   # {軟體用的名稱: 資料庫裡原本的名稱（單位 × 倍數）}：滑鼠移上去看得到
     raw_units: dict = field(default_factory=dict)   # v2.92.0：資料庫裡帶前綴的單位（例如 {"appl_current": "nA"}），軟體已換成 SI
+    raw_name: str = ""              # v2.180.0：✎ 改過標籤的才有 = 資料庫原本寫的描述（exp_name 是改過的；見 relabel.py）
 
     @property
     def mode_short(self):
@@ -122,7 +123,7 @@ class RunInfo:
     def as_row(self) -> dict:
         row = asdict(self)
         row["parameters"] = ",".join(self.parameters)
-        for k in ("table", "setpoints", "measured", "units", "ranges", "raw_units", "chan_sig", "chan_from"):
+        for k in ("table", "setpoints", "measured", "units", "ranges", "raw_units", "chan_sig", "chan_from", "raw_name"):
             row.pop(k)
         return row
 
@@ -232,6 +233,7 @@ class Dataset:
     setpoints: list = field(default_factory=list)
     tables: dict = field(default_factory=dict)   # 量測值分開存的時候：量測值名稱 -> 它自己那幾列的資料
     raw_units: dict = field(default_factory=dict)  # v2.89.1：資料庫裡原本寫的單位（例如 nA；units 是換成 SI 之後的）
+    over: dict = field(default_factory=dict)       # v2.206.0：儀器寫「超出量程」（9.9e37）、已經當作沒有量到的點：量測值名稱 -> 幾點
 
     # ---- 常用欄位自動判斷 ----
     def current_name(self) -> str:
@@ -292,10 +294,11 @@ class Dataset:
             data = self.tables.get(z, self.data)
             slow, fast = order_setpoints(data, self.setpoints)
             S, F, Z = reshape_grid(data[slow], data[fast], data[z])
+            F, Z, turned = unfold(F, Z)                          # 蛇形掃的：每一條翻成一樣的順序（v2.208.0）
             S, F = clean_zero(S), clean_zero(F)
             u = self.units
             hit = cache[z] = Map2D(Axis(slow, u.get(slow, ""), S), Axis(fast, u.get(fast, ""), F),
-                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast))
+                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast), turned)
         from dataclasses import replace
         return replace(hit, slow=replace(hit.slow, values=hit.slow.values.copy()),
                        fast=replace(hit.fast, values=hit.fast.values.copy()),
@@ -455,6 +458,7 @@ class QDB:
         self.path = path
         self._chan_arg = channels
         self.channels = {} if channels is None else chanmap.clean(channels)
+        self._fixes: dict = {}                      # ✎ 改過的標籤（relabel.py）：讀 run 清單時套用，.db 不動
         self._runs: list[RunInfo] | None = None
         self._by_id: dict = {}                      # run 編號 → RunInfo（v2.165.0：以前每次都從頭找）
         self._seen: dict = {}                       # run 編號 → (結果表, 開始, 結束, GUID)：下次重新整理時看得出哪幾筆沒有變
@@ -497,6 +501,10 @@ class QDB:
             if chan != self.channels:
                 full = True                         # 🔌 指定通道改過：每一筆的名稱、單位都要重算
             self.channels = chan
+        fixes = relabel.load(self.path)
+        if fixes != self._fixes:
+            full = True                             # ✎ 標籤改過（別的視窗、別台電腦）：每一筆的溫度、磁場都要重看
+        self._fixes = fixes
         keep = {} if full or not old else self._seen
         rows, counts, seen = with_lock_retry(lambda: self._read_runs(keep))
         fresh = {int(row[0]): self._info_from(row, counts) for row in rows}
@@ -528,10 +536,11 @@ class QDB:
         #   name        → 'IV'、'IV vs By'（量測種類）
         #   sample_name → 'IV_I+_1, V+_2, V-_3, I-_4, T_1.6K'（描述，溫度在這裡）
         kind = (exp_name or "").strip()
-        description = (sample or exp_name or "").strip()
-        parsed = parse_exp_name(description)
-        if parsed["T_K"] is None and exp_name:
-            parsed = {**parsed, **{k: v for k, v in parse_exp_name(exp_name).items() if v}}
+        raw = description = (sample or exp_name or "").strip()
+        fix = self._fixes.get(relabel.key_of(run_id, guid))
+        if fix and fix["raw"] == raw:               # v2.180.0：✎ 改過標籤的
+            description = fix["desc"]
+        parsed = self._parse_names(description, raw, exp_name)
         units, deps = _parse_description(desc_text)
         sig = chanmap.signature(self.channels, params_list)
         raw_u, came = prefixed_units(desc_text), {}
@@ -569,7 +578,46 @@ class QDB:
             setpoints=setpoints, measured=measured, units=units, mode=mode,
             ndim=max(len(setpoints), 1), db_path=self.path, guid=str(guid or ""),
             shape_total=shape_points(desc_text), raw_units=raw_u, chan_sig=sig, chan_from=came,
+            raw_name=raw if description != raw else "",
         )
+
+    @staticmethod
+    def _parse_names(description, raw, exp_name):
+        """描述（改過標籤的用改過的）→ 溫度、接點、方向；描述沒寫溫度時看實驗名稱（使用者自己把溫度拿掉的不看）。"""
+        parsed = parse_exp_name(description)
+        gone = description != raw and parse_exp_name(raw)["T_K"] is not None
+        if parsed["T_K"] is None and exp_name and not gone:
+            parsed = {**parsed, **{k: v for k, v in parse_exp_name(exp_name).items() if v}}
+        return parsed
+
+    def relabel(self, mapping):
+        """✎ 改標籤：{run 編號: 新的描述（None、和資料庫寫的一樣 = 回到原本的）}。先存檔再改（存不了 → OSError，什麼都沒改）。
+        改在同一個 RunInfo 上：已經讀進來的資料、清單、圖都跟著變，不用重讀。回傳 {run 編號: (以前的描述, 現在的描述)}，只有真的變了的。"""
+        self.runs()
+        fixes, todo = dict(relabel.load(self.path)), {}
+        for rid, new in mapping.items():
+            r = self.info(int(rid))
+            raw = r.raw_name or r.exp_name
+            new = raw if new is None else str(new).strip()
+            if new == r.exp_name:
+                continue
+            key = relabel.key_of(r.run_id, r.guid)
+            if new == raw:
+                fixes.pop(key, None)
+            else:
+                fixes[key] = {"desc": new, "raw": raw}
+            todo[r.run_id] = (r, raw, new)
+        if not todo:
+            return {}
+        relabel.save(self.path, fixes)
+        self._fixes = relabel.load(self.path)
+        out = {}
+        for rid, (r, raw, new) in todo.items():
+            got = self._parse_names(new, raw, r.kind)
+            out[rid] = (r.exp_name, new)
+            r.exp_name, r.raw_name = new, raw if new != raw else ""
+            r.T_K, r.contacts, r.sweep = got["T_K"], got["contacts"], got["sweep"]
+        return out
 
     ASK_EACH = 200              # 要重讀的少於這麼多筆就一筆一筆問；再多就整張 runs 表讀一次
 
@@ -761,7 +809,13 @@ class QDB:
                 tables = {d: {c: arr[fin[d], i].copy() for i, c in enumerate(cols)} for d in dependents}
                 arr = arr[fin[dependents[0]]]
         data = {c: arr[:, i].copy() for i, c in enumerate(cols)}
-        raw_units = dict(units)
+        raw_units, over = dict(units), {}
+        for t in (data, *tables.values()):              # v2.206.0：儀器的「超出量程」代號不是電壓，整張圖的刻度會變成 10²⁶
+            for d in dependents:
+                if d in t:
+                    t[d], n = limits.unover(t[d])
+                    if n:
+                        over[d] = max(n, over.get(d, 0))
         for c in cols:                                  # v2.89.1：帶前綴的單位（nA、μV…）→ SI，數值一起換
             base, f = base_unit(units.get(c, "")) if not cfg else (units.get(c, ""), scale.get(c, 1.0))
             if f != 1.0:
@@ -772,7 +826,7 @@ class QDB:
                 units[c] = base
         return add_polar(Dataset(run_id=int(run_id), info=info, data=data, units=units,
                                  labels=labels, dependents=dependents, setpoints=setpoints, tables=tables,
-                                 raw_units=raw_units))
+                                 raw_units=raw_units, over=over))
 
     # ---- 依條件挑 run ----
     def select(self, kind=None, name_contains=None, contacts=None, T_range=None,

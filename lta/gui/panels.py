@@ -406,6 +406,51 @@ def fix_ticks(fig):
     dedupe_cbar_labels(fig, vis, pos)
 
 
+def stacked(fig):
+    """上下排、X 軸連在一起（縮放一起動）、名稱也一樣的圖 → [[最上面…最下面], …]（兩張以上才算；v2.182.0）。"""
+    mains = []
+    for ax in fig.axes:
+        if spec_of(ax) is None or not ax.get_visible() or not ax.axison or getattr(ax, "name", "") == "3d" or getattr(ax, "_colorbar_info", None) is not None:
+            continue
+        p = spec_of(ax).get_position(fig)
+        if not any(abs(p.x0 - q.x0) + abs(p.y0 - q.y0) + abs(p.x1 - q.x1) < 1e-6 for _a, q in mains):      # 右軸和主圖同一個位置：只算主圖
+            mains.append((ax, p))
+    out, used = [], set()
+    for ax, p in sorted(mains, key=lambda m: -m[1].y1):
+        if id(ax) in used or not ax.get_xlabel():
+            continue
+        line = [(ax, p)]
+        for b, q in sorted(mains, key=lambda m: -m[1].y1):
+            if b is not ax and id(b) not in used and abs(q.x0 - p.x0) + abs(q.x1 - p.x1) < 1e-6 and q.y1 <= line[-1][1].y0 + 1e-6 \
+                    and ax.get_shared_x_axes().joined(ax, b) and b.get_xlabel() == ax.get_xlabel():
+                line.append((b, q))
+        if len(line) > 1:
+            used |= {id(a) for a, _q in line}
+            out.append([a for a, _q in line])
+    return out
+
+
+def share_x(fig, on):
+    """上下排的圖共用一條 X 軸：只有最下面那張寫刻度和名稱（v2.182.0，使用者 2026-12-28）。on=False：每張自己寫（要往下捲才看得到最下面的時候）。
+    名稱只是不顯示，文字還在（改名、浮標、同類範圍都照舊）。"""
+    for ax in fig.axes:
+        if getattr(ax, "_lta_sx", False):
+            ax.tick_params(axis="x", which="major", labelbottom=True)
+            ax.xaxis.label.set_visible(True)
+            ax._lta_sx = False
+    if not on:
+        return 0
+    n = 0
+    for line in stacked(fig):
+        for ax in line[:-1]:
+            if getattr(ax.xaxis, "_major_tick_kw", {}).get("label1On", True):
+                ax.tick_params(axis="x", which="major", labelbottom=False)
+                ax.xaxis.label.set_visible(False)
+                ax._lta_sx = True
+                n += 1
+    return n
+
+
 def dedupe_cbar_labels(fig, vis=None, pos=None):
     """色條的名稱和緊鄰右邊那張圖的 Y 軸名稱一模一樣（色圖 + 切線圖左右並排：兩個「dV/dI (Ω)」擠在一起）→ 色條的那個先不顯示，
     色條的刻度旁邊就是右邊那張的名稱，讀得出來（v2.152.0，使用者 2026-12-25 的截圖）。每次排版都重看一次：改成上下排、右邊那張收起來、

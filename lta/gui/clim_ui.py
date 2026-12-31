@@ -12,40 +12,11 @@ import tkinter as tk
 from tkinter import ttk
 
 import numpy as np
+from matplotlib.colors import PowerNorm
 
+from ..core.colornorm import WEAK, SignedPower, apply_norm, color_meshes, finite_values, show_weak, two_sided, weak_helps      # noqa: F401（舊的名字照樣用得到）
 from . import theme as T
 from .widgets import ScrollFrame, Tooltip, fit_scroll_dialog
-
-
-def color_meshes(fig):
-    """圖裡所有可調色階的色圖（add_map 畫的，掛著 lta_grid）。"""
-    out = []
-    for ax in fig.axes:
-        for art in list(ax.images) + list(ax.collections):
-            if getattr(art, "lta_grid", None) is not None and hasattr(art, "set_clim"):
-                out.append(art)
-    return out
-
-
-def apply_norm(mesh, lo, hi, gamma):
-    """把色階套到一張色圖（gamma ≠ 1 用 PowerNorm）；色條會跟著更新。"""
-    from matplotlib.colors import Normalize, PowerNorm
-    lo, hi = float(lo), float(hi)
-    if not (math.isfinite(lo) and math.isfinite(hi)) or hi <= lo:
-        return
-    g = float(gamma or 1.0)
-    if abs(g - 1.0) < 1e-3:
-        mesh.set_norm(Normalize(vmin=lo, vmax=hi))
-    else:
-        mesh.set_norm(PowerNorm(gamma=g, vmin=lo, vmax=hi))
-
-
-def finite_values(mesh, limit=400_000):
-    Z = np.asarray(mesh.lta_grid[2], float).ravel()
-    Z = Z[np.isfinite(Z)]
-    if Z.size > limit:                                   # 大色圖：取樣就夠畫分布
-        Z = Z[:: int(math.ceil(Z.size / limit))]
-    return Z
 
 
 class ClimDialog:
@@ -116,7 +87,8 @@ class ClimDialog:
         Tooltip(sc, "gamma < 1：放大暗部（弱訊號看得見，不用改成 log）；gamma > 1：壓低背景、突顯最強的訊號")
         self.glab = tk.Label(grow, text="1.00", bg=T.CARD, fg=T.TEXT, width=5)
         self.glab.pack(side="left")
-        for text, cmd, tip in (("自動（回到參數設定）", self.auto, "清掉這裡的調整，回到參數區的「色階範圍」"),
+        for text, cmd, tip in (("看弱的結構", self.app.toggle_weak, "顏色多留給小的值，弱的線、暗的地方比較看得出來；數值、上下限不變，再按一次回來"),
+                               ("自動", self.auto, "清掉這裡的調整，回到參數區的「色階範圍」"),
                                ("1–99%", lambda: self.percent(1, 99), "上下限 = 第 1 與第 99 百分位（去掉尖峰）"),
                                ("全部", lambda: self.percent(0, 100), "上下限 = 最小值與最大值"),
                                ("對稱 ±", self.symmetric, "以 0 為中心（有正負號的微分、閘極微分好用）"),
@@ -224,9 +196,11 @@ class ClimDialog:
             cv.create_rectangle(x, h - 4 - v / top * (h - 14), x + bw, h - 4, fill=T.MUTED if T.DARK else "#64748b", outline="")
         # 色階轉換曲線（gamma）
         pts = []
+        norm = SignedPower(self.gamma, self.lo, self.hi) if two_sided(self.meshes[self.k], self.lo, self.hi) else PowerNorm(self.gamma, self.lo, self.hi)
         for j in range(41):
             t = j / 40
-            pts += [a + t * (b - a), h - 4 - (t ** self.gamma) * (h - 14)]
+            c = float(norm(self.lo + t * (self.hi - self.lo)))
+            pts += [a + t * (b - a), h - 4 - c * (h - 14)]
         cv.create_line(*pts, fill="#94a3b8", width=2, smooth=True)
         for x in (a, b):
             cv.create_line(x, 0, x, h, fill=T.ACCENTS["2D"]["main"], width=3)
@@ -315,6 +289,7 @@ class ClimDialog:
         self._load_range()
 
     def reset_gamma(self):
+        self.app.set_weak(False)
         self.gvar.set(0.0)
         self._gamma_moved(final=True)
 
@@ -329,6 +304,7 @@ class ClimDialog:
 
     def auto(self):
         self.app.set_clim_override(self.k, None)
+        self.app.set_weak(False)
         self.app.after_clim_reset()
 
     # ------------------------------------------------------------------ 套用
@@ -348,6 +324,7 @@ class ClimDialog:
         apply_norm(m, self.lo, self.hi, self.gamma)
         self.app.canvas.draw_idle()
         if final:
+            self.app.set_weak(False)                          # 自己調的比較準：不再另外放大
             self.app.set_clim_override(self.k, (self.lo, self.hi, self.gamma))
             txt = str(self.info.cget("text") or "")
             self.info.configure(text=txt.replace("目前用參數區的色階範圍", "目前用這裡的設定"))

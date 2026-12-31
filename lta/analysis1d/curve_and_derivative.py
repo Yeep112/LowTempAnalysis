@@ -22,13 +22,13 @@ PARAMS = [
 ]
 
 
-@analysis("1D", NAME, group="看資料", icon="⇅", order=30, params=PARAMS + [side_param_1d()],
+@analysis("1D", NAME, group="看圖", icon="⇅", order=30, params=PARAMS + [side_param_1d()],
           help="上：原始曲線；下：微分。縮放上面那張，下面會跟著動。")
 def curve_and_derivative(fig, items, p):
     return _cd(fig, items, p, twin=False)
 
 
-@analysis("1D", NAME_OV, group="看資料", icon="⇅", order=31, params=PARAMS + TWIN_PARAMS, store=NAME,
+@analysis("1D", NAME_OV, group="看圖", icon="⇅", order=31, params=PARAMS + TWIN_PARAMS, store=NAME,
           help="微分（實線，左邊的 Y 軸）和原始曲線（虛線，右邊的 Y 軸）疊在同一張，轉變的位置直接對得到。和「上下對照」共用參數。")
 def curve_and_derivative_ov(fig, items, p):
     return _cd(fig, items, p, twin=True)
@@ -38,7 +38,7 @@ NAME_OV2 = "曲線 + 二次微分 疊圖"                  # v2.74.0：二次微
 PARAMS2 = [replace(q, default=D_ORDERS[1]) if q.key == "d_order" else q for q in PARAMS]
 
 
-@analysis("1D", NAME_OV2, group="看資料", icon="⇅", order=31.5, params=PARAMS2 + TWIN_PARAMS,
+@analysis("1D", NAME_OV2, group="看圖", icon="⇅", order=31.5, params=PARAMS2 + TWIN_PARAMS,
           help="二次微分（d²V/dI²，左邊的 Y 軸）在上面、原始曲線（右邊的 Y 軸）在下面：台階、轉折變成尖峰，位置直接對得到。")
 def curve_and_derivative_ov2(fig, items, p):
     return _cd(fig, items, p, twin=True)
@@ -129,7 +129,7 @@ def _cd(fig, items, p, twin):
             lines.append(f"run {noisy[0]} 的微分雜訊比數值還大：想看趨勢可以在參數「微分要不要平滑」選「原始的 + 平滑的」"
                          "（原始的還在），或「微分方法」選 Savitzky-Golay、用 lock-in 量的 dV/dI")
         if smooth:
-            lines.append(f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（會把很窄的峰壓低、變寬）"
+            lines.append(f"粗線 = Savitzky-Golay 平滑 {w_sm} 點的微分（一格就跳上去的照樣一格寬，和雜訊差不多高的窄峰會變矮）"
                          + ("；原始的微分沒畫（「只畫平滑的」）" if hidden_raw else "；細線 = 原始的微分"))
         hint = ("細線 = 微分（左邊的 Y 軸，原始的、整條都畫）、粗線 = 原始曲線（右邊的 Y 軸，畫在上面）；軸的字和線同色"
                 if not smooth else f"微分：細線 = 原始的、粗線 = 平滑 {w_sm} 點；右邊的 Y 軸 = 原始曲線")

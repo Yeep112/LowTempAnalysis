@@ -32,12 +32,12 @@ from . import style as ST
 
 SKIP = ("spectrum", "ic_vs_T", "resistance", "tlm")
 MAX_STEPS = 4
-SMOOTH_N = 5
+SMOOTH_N = 11
 STEPS = {                                   # 代碼 → (選單上的字, 接在標題後面的短字)
     "diff": ("再微分一次（d/dX）", "微分"),
     "log": ("取 log₁₀|Y|", "log"),
     "abs": ("取絕對值 |Y|", "|Y|"),
-    "smooth": (f"平滑（{SMOOTH_N} 點移動平均）", f"平滑{SMOOTH_N}"),
+    "smooth": (f"平滑（{SMOOTH_N} 點，跳變留著）", f"平滑{SMOOTH_N}"),
 }
 TIP = ("再處理：對現在畫出來的曲線再微分、取 log、取絕對值或平滑，照選的順序一步一步做，不用切到別的功能。"
        "只改畫面上的線（Y 軸名稱會跟著改、標題後面會寫做了什麼）；這個功能自己的數字不變")
@@ -74,16 +74,12 @@ def diff(x, y):
 
 
 def smooth(y, n=SMOOTH_N):
-    """移動平均，一段一段算；兩端用比較短的窗（不補值）。"""
+    """平滑，一段一段算；跳變、窄的峰留著（v2.204.0；以前是 5 點移動平均，一格的跳變會變成 5 格寬）。"""
+    from ..core.edgesmooth import keep_edges
     y = np.asarray(y, float)
     out = np.full(len(y), np.nan)
-    h = max(int(n) // 2, 1)
     for a, b in _runs(np.isfinite(y)):
-        seg = y[a:b]
-        c = np.concatenate([[0.0], np.cumsum(seg)])
-        i = np.arange(b - a)
-        lo, hi = np.maximum(i - h, 0), np.minimum(i + h + 1, b - a)
-        out[a:b] = (c[hi] - c[lo]) / (hi - lo)
+        out[a:b] = keep_edges(y[a:b], n)
     return out
 
 

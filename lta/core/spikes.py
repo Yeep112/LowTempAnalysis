@@ -121,6 +121,23 @@ def find(y, k=6.0, w=7):
     return [int(i) for i in np.flatnonzero(ok & (np.abs(r) > k * mad))]
 
 
+def signals(rows, near=3, share=0.02):
+    """好幾筆一起找到的「跳點」裡，哪些其實是訊號：前後 near 筆（照溫度、磁場排好）一半以上在差不多的橫軸位置也往同一邊跳（v2.205.0，
+    使用者 2026-12-30：「要能分辨不是跳點，是訊號，主要根據他的周圍都有同樣訊號」）。rows = [(x, y, 找到的索引)…] → [是訊號的索引 set…]。"""
+    spots, width = [], 0.0
+    for x, y, idx in rows:
+        x, y = np.asarray(x, float), np.asarray(y, float)
+        med = float(np.nanmedian(y)) if np.isfinite(y).any() else 0.0
+        spots.append([(int(i), float(x[i]), 1 if y[i] > med else -1) for i in idx if i < len(x) and np.isfinite(x[i])])
+        if np.isfinite(x).any():
+            width = max(width, float(np.nanmax(x) - np.nanmin(x)))
+    out, tol = [], max(share * width, 1e-300)
+    for k, mine in enumerate(spots):
+        others = [spots[j] for j in range(max(k - near, 0), min(k + near + 1, len(spots))) if j != k]
+        out.append({i for i, at, sg in mine if len(others) >= 2 and sum(any(s == sg and abs(b - at) <= tol for _i, b, s in o) for o in others) >= max(2, 0.5 * len(others))})
+    return out
+
+
 def export_json(infos, datasets=None):
     """匯出：{"format": "lta-spikes", "runs": {GUID 或 run: {"run_id", "points": {量測值: [[列, 掃描值], …]}}}}。"""
     from . import repair

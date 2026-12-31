@@ -13,7 +13,7 @@ import numpy as np
 from ..core import gatecal as G
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
-from ._common import CMAPS, RANGES, add_map, color_limits, to_float
+from ._common import cmap_param, RANGES, add_map, color_limits, to_float
 from .dualgate import ZS, _both_gates, dual_data
 
 FINDS = ["最大（電阻峰 = 電荷中性點）", "最小（電導 / 電流的谷）"]
@@ -371,7 +371,7 @@ def thickness_from_slope(a, cal_b, eps_t):
     P("range", "色階範圍", RANGES[0], RANGES),
     P("vmin", "手動下限", 0.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
     P("vmax", "手動上限", 1.0, active=lambda p: p.get("range") == RANGES[2], needs="色階範圍選「手動」"),
-    P("cmap", "色盤", "magma", CMAPS),
+    cmap_param("magma"),
 ], help="V_b × V_t 色圖上電阻最大的那條線（電荷中性線）：自動找每一點、穩健直線擬合，給出原點（截距）與斜率；"
         "斜率 = −C_b/C_t，可以反推頂部介電層（例如 hBN）的厚度，一鍵填進「⚡ 閘極換算」。"
         "選好幾筆（例如 BG 分段掃的）會自動合併成一張圖再找。")
@@ -394,12 +394,13 @@ def cnp_line(fig, items, p):
     X, Y = Vb_ax.values, Vt_ax.values
     f = ridge_fit(X, Y, Z, find_max, int(p.get("smooth") or 0), int(p.get("edge") or 0), lo, hi)
     kind = p.get("model", MODELS[0])
+    dead = idle_gate(f) if f is not None else ""
     right = []
-    if p.get("height", True):
+    if p.get("height", True) and not dead:
         right.append("h")
-    if f is not None and kind != MODELS[0] and p.get("slope_panel", True):
+    if f is not None and kind != MODELS[0] and p.get("slope_panel", True) and not dead:
         right.append("s")
-    if f is not None and p.get("nd", True):
+    if f is not None and p.get("nd", True) and not dead:
         right.append("n")
     axr = {}
     if right:
@@ -425,6 +426,10 @@ def cnp_line(fig, items, p):
         ax.set_title(f"{tag}：找不到脊線", fontsize=9)
         return Result(text="\n".join(["找不到電荷中性線：每一條掃描的峰都在邊緣或點太少（試試「找」改成最小、或把平滑加大）"]
                                      + notes), span=span)
+    if dead:
+        ax.set_xlim(*xr)
+        ax.set_ylim(*yr)
+        return _one_gate(ax, f, dead, (Vb_ax.name, Vt_ax.name), (lb, lt), tag, notes, span, find_max)
     a, b = f["a"], f["b"]
     mdl = fit_model(f, kind)
     fn, dfn = mdl["fn"], mdl["dfn"]
@@ -594,6 +599,36 @@ def cnp_line(fig, items, p):
                                             "D0_Vb (V)", "D0_Vt (V)", "D0_method"],
                                            [[mdl["kind"], a, f["da"], b, vb0, Ct / Cb if np.isfinite(Ct) else np.nan, dt,
                                              xd, yd, d0_src]]), **export_x})
+
+
+def idle_gate(f):
+    """中性線有沒有真的跟著兩支閘極走（v2.205.0）→ "t"（不隨頂部閘極動）、"b"（不隨底部閘極動）、""（兩支都有作用）。
+    以前頂部閘極完全沒有作用時照樣擬合：斜率 23320、V_t0 = −70260 V、D = 0 在 −35100 V。
+    看中性點在另一支閘極掃完整段時移了多少：不到一格半、或和 0 分不開（3σ）→ 沒有動。"""
+    x, y, u = f["x"][f["used"]], f["y"][f["used"]], abs(f["a"])
+    step = lambda v: float(np.median(np.abs(np.diff(np.unique(v))))) if np.unique(v).size > 1 else 0.0      # noqa: E731
+    loose = np.isfinite(f["da"]) and f["da"] > u / 3                      # 斜率（或 1/斜率）和 0 分不開
+    if f["along"] == "b":                                                 # 每個 V_t 找 V_b：V_b 移了多少 = V_t 範圍 / |a|
+        return "t" if loose or np.ptp(y) / max(u, 1e-300) < 1.5 * step(f["vb"]) else ""
+    return "b" if loose or np.ptp(x) * u < 1.5 * step(f["vt"]) else ""
+
+
+def _one_gate(ax, f, side, names, labels, tag, notes, span, find_max):
+    """只有一支閘極有作用：畫中性點的位置，不算斜率、厚度、D = 0（都沒有意義）。"""
+    u = f["used"]
+    at = float(np.median((f["x"] if side == "t" else f["y"])[u]))
+    dead, live = (names[1], names[0]) if side == "t" else (names[0], names[1])
+    moved = np.ptp(f["y"][u]) / max(abs(f["a"]), 1e-300) if side == "t" else np.ptp(f["x"][u]) * abs(f["a"])
+    swept = f["y"][u] if side == "t" else f["x"][u]
+    ax.plot(f["x"][u], f["y"][u], ".", color="white", ms=3, label="脊線上的點", gid="nohover")
+    (ax.axvline if side == "t" else ax.axhline)(at, color="yellow", lw=2.2, label="中性點", gid="nohover")
+    ax.legend(fontsize=7, loc="lower left", framealpha=0.75)
+    ax.set_title(f"{tag}：中性點不隨 {labels[1] if side == 't' else labels[0]} 動", fontsize=9)
+    lines = [f"{tag}：{dead} 從 {np.min(swept):.4g} 掃到 {np.max(swept):.4g} V，{'電阻最大' if find_max else '最小'}的地方只移了 {moved:.2g} V，和沒有動分不開",
+             f"→ {dead} 沒有作用：接點沒有接到、漏電，或中間有一層導體把它擋住。斜率、厚度、D = 0 都算不出來，不給",
+             f"有作用的只有 {live}：中性點在 {at:+.4g} V"] + notes
+    export = {"cnp_ridge": ([f"{names[0]} (V)", f"{names[1]} (V)", "height", "used"], [[a, b, h, int(k)] for a, b, h, k in zip(f["x"], f["y"], f["h"], u)])}
+    return Result(text="\n".join(lines), cards=[("中性線", "只有一支閘極有作用"), (f"中性點 {live}", f"{at:+.4g} V")], span=span, export=export)
 
 
 def _drag_d0(ax, star, fn, xr, Cb, Ct, start, mesh, axn, dline, name_b, name_t, tag):
