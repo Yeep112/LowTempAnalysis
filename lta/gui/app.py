@@ -146,6 +146,7 @@ class FitToolbar(NavigationToolbar2Tk):
     def home(self, *args):
         self._on_home()
 from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line, round_box, text_width, Pill, WrapCheck, req_size, pack_row, conf_new, paint_now
+from ..core import bgdraw as BG
 from ..core import tmpfiles as TMP
 
 
@@ -4561,7 +4562,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             except Exception:
                 _swallowed()
             self._queue.put(("warm_main", main_step))     # 回到主執行緒（Tk 只能在主執行緒操作）
-        threading.Thread(target=work, name="lta-warm-mpl", daemon=True).start()
+        BG.start(work, "warm-mpl")
 
     def _draw_now(self):
         """畫圖到畫面上，而且只畫一次：先把圖的大小對齊畫布（不等 0.15 秒的延遲），畫完取消已經排隊的重畫。"""
@@ -8408,7 +8409,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 res = None
             busy.discard(name)
             self._queue.put(("example", (name, res)))
-        threading.Thread(target=work, daemon=True).start()
+        BG.start(work, "example")
 
     def _fill_example(self, holder, name, hit, bg):
         for w in holder.winfo_children():
@@ -12185,7 +12186,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     self.perf.record("prefetch", analysis=a.name, s=time.perf_counter() - t, n=done, heavy=True)
                 except Exception:
                     _swallowed()
-        threading.Thread(target=work, name="lta-prefetch-heavy", daemon=True).start()
+        BG.start(work, "prefetch-heavy")
 
     def _prefetch(self, a, item, params):
         self._prefetch_job = None
@@ -12239,7 +12240,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     self.perf.record("prefetch", analysis=a.name, s=time.perf_counter() - t, n=done)
                 except Exception:
                     _swallowed()
-        threading.Thread(target=work, name="lta-prefetch", daemon=True).start()
+        BG.start(work, "prefetch")
 
     def _draw_done(self):
         self._draw_on = False
@@ -13676,7 +13677,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         if getattr(self, "_open_card", None) is None or (abs(e.width - w0) < 30 and abs(e.height - h0) < 30):
             return
         same = getattr(self._open_card, "_lta_same", None)      # 放滿圖區、會捲的（這幾天的小圖）：一列放得下幾張沒變就不用重做
-        if same is not None and same(e.width):
+        if same is not None and same(e.width, e.height):
             return
         self._open_card_size = (e.width, e.height)
         job = getattr(self, "_open_card_job", None)

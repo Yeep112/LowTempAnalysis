@@ -11,6 +11,7 @@ import threading
 import time
 import tkinter as tk
 
+from ..core import bgdraw as BG
 from ..core import runfilter as RF
 from ..core.quiet import swallowed as _swallowed
 from . import startpage as SP
@@ -19,7 +20,8 @@ from .colors import legible
 from .widgets import ScrollFrame, Tooltip, one_line
 
 MORE = 40                 # 一次放幾張；量很多的日子，最下面按「再放…」
-WIDE, GAP = 232, 10       # 一張至少多寬（100 % 時的像素）、中間空多少
+FOOT = 40                 # 小圖下面那一行（編號、溫度、時間）加上上下的空白
+WIDE, WIDEST, GAP = 232, 420, 10      # 一張至少、最多多寬（100 % 時的像素）、中間空多少
 
 
 def wanted(app):
@@ -51,47 +53,62 @@ def follow(app):
         card._lta_grown()
 
 
-def grid(room, n):
-    """圖區多寬、幾張 → (幾欄, 一張多寬, 小圖多高)。寬度取整到 8 的倍數：視窗拉一點點不用全部重畫。"""
-    gap = T.px(GAP)
-    cols = max(1, min((room + gap) // (T.px(WIDE) + gap), max(n, 2)))
-    w = min((room - (cols - 1) * gap) // cols, T.px(340)) // 8 * 8
-    return cols, max(w, T.px(120)), int(w * 0.58)
+def grid(room, high, n):
+    """圖區多寬、多高、幾張 → (幾欄, 一張多寬, 小圖多高)。筆數少就放大到剛好不用捲；放不下的照最小的寬度排、往下捲。
+    寬度取整到 8 的倍數：視窗拉一點點不用全部重畫。"""
+    gap, most = T.px(GAP), max(1, (room + T.px(GAP)) // (T.px(WIDE) + T.px(GAP)))
+
+    def size(cols):
+        w = max(min((room - (cols - 1) * gap) // cols, T.px(WIDEST)) // 8 * 8, T.px(120))
+        return w, int(w * 0.58)
+    fit = [(size(c)[0], c) for c in range(1, min(most, max(n, 1)) + 1) if -(-n // c) * (size(c)[1] + T.px(FOOT) + gap) <= high]
+    cols = max(fit)[1] if fit else most
+    return (cols, *size(cols))
 
 
 class _Painter:
-    """一張一張在背景畫；畫好一張就放上去。關掉（stop）就不再畫後面的。"""
+    """一張一張在背景畫；畫好一張就放上去。關掉（stop）就不再畫後面的；都畫好了執行緒就結束，之後再加（「再放…」）再開一條。"""
 
     def __init__(self, app):
-        self.app, self.jobs, self.stop, self.hold, self.thread = app, [], False, False, None
+        self.app, self.jobs, self.done, self.stop, self.hold = app, [], 0, False, False
+        self.on, self.lock = False, threading.Lock()
+        self.of = (app.db, app.cache, app._thumb_png)
 
     def add(self, r, lab, size):
-        self.jobs.append((r, lab, size))
-        if self.thread is None:                                     # 等卡片都排好、畫面換過去了再開始
-            self.thread = threading.Thread(target=self._work, daemon=True)
-            self.app.root.after(120, self.thread.start)
+        with self.lock:
+            self.jobs.append((r, lab, size))
+            if self.on:
+                return
+            self.on = True
+        self.app.root.after(120, lambda: BG.start(self._work, "day"))      # 等卡片都排好、畫面換過去了再開始
+
+    def _next(self):
+        while self.hold and not self.stop:                          # 選了一筆、正在算那張圖：先讓它
+            time.sleep(0.05)
+        with self.lock:
+            if self.stop or self.done >= len(self.jobs):
+                self.on = False
+                return None
+            self.done += 1
+            return self.jobs[self.done - 1]
 
     def _work(self):
-        app, k = self.app, 0
-        db, cache = app.db, app.cache                               # 中間換了檔案：這一份還是原本的，畫完的照鑰匙放，不會弄混
-        while not self.stop:
-            if self.hold or k >= len(self.jobs):                    # 選了一筆、正在算那張圖：先讓它；按「再放…」會再加進來
-                time.sleep(0.05)
-                continue
-            r, lab, size = self.jobs[k]
-            k += 1
+        app = self.app
+        db, cache, have = self.of                                   # 中間換了檔案：這一份還是原本的，不會變成別的檔案同一個編號的圖
+        for r, lab, size in iter(self._next, None):
             key = (int(r.run_id), r.n_points, "day", size, T.CARD)
-            if key not in app._thumb_png:
+            png = have.get(key)
+            if png is None:
                 try:
                     ds = cache.get(key[0]) or db.load(key[0])
-                    app._thumb_png[key] = app._thumb_png_bytes(ds, r, size=size, back=T.CARD, titled=False)
+                    png = app._thumb_png_bytes(ds, r, size=size, back=T.CARD, titled=False)
                 except Exception:                                   # noqa: BLE001 — 這一筆畫不出來（沒有點、讀不到）：留空，其他照畫
-                    app._thumb_png[key] = b""
+                    png = b""
+                app._keep_thumb(have, key, png)
                 time.sleep(0.01)                                    # 讓介面先動
-            app._queue.put(("call", (lambda _a, q=(lab, key): self._put(*q), None)))
+            app._queue.put(("call", (lambda _a, q=(lab, png): self._put(*q), None)))
 
-    def _put(self, lab, key):
-        png = self.app._thumb_png.get(key)
+    def _put(self, lab, png):
         try:
             if self.stop or not lab.winfo_exists():
                 return
@@ -109,7 +126,7 @@ def _tile(app, parent, r, name, size, acc, dated=False):
     w, h = size
     at = str(r.start or "")
     at = (f"{int(at[5:7])}/{int(at[8:10])} " if dated and at[5:7].isdigit() and at[8:10].isdigit() else "") + at[11:16]
-    b = SP._box(parent, acc, w + T.px(12), h + T.px(40), r.run_id)
+    b = SP._box(parent, acc, w + T.px(12), h + T.px(FOOT), r.run_id)
     foot = tk.Frame(b, bg=T.CARD)
     foot.pack(side="bottom", fill="x", padx=T.px(9), pady=(0, T.px(7)))
     tk.Label(foot, text=at, bg=T.CARD, fg=T.MUTED, font=T.font(8), bd=0, padx=0, cursor="hand2").pack(side="right")
@@ -148,9 +165,9 @@ def build(app, parent):
     one_line(tip, "點一張就畫；要疊好幾筆，在左邊的清單按住 Ctrl 或 Shift 選")
     sf = ScrollFrame(f, bg=T.CARD)
     sf.pack(fill="both", expand=True, padx=(T.px(16), T.px(4)), pady=(0, T.px(6)))
-    room = lambda wide: max(wide - T.px(16 + 4 + 18), T.px(200))      # noqa: E731
-    cols, w, h = grid(room(parent.winfo_width()), len(runs))
-    f._lta_same = lambda wide: grid(room(wide), len(runs)) == (cols, w, h)
+    plan = lambda wide, high: grid(max(wide - T.px(16 + 4 + 18), T.px(200)), high - top.winfo_reqheight() - T.px(20), len(runs))      # noqa: E731
+    cols, w, h = plan(parent.winfo_width(), parent.winfo_height())
+    f._lta_same = lambda wide, high: plan(wide, high) == (cols, w, h)
     size, gap = (w - T.px(12), h), T.px(GAP)
     paint = f._lta_paint = _Painter(app)
     btns, more, seen = [], [], {}

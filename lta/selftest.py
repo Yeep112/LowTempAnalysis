@@ -20590,6 +20590,63 @@ def _all_filtered(app, root, pump, iso, day):
     pump(extra=12)
 
 
+def check_exit_v2218():
+    """背景還在載字型、畫小圖的時候結束程式：不會當掉（以前 Linux、Mac 上結束碼 139，Mac 跳「意外結束」）；太久的不等。"""
+    import ast
+    import threading
+    from .core import bgdraw as BG
+    go = threading.Event()
+    a = BG.start(lambda: time.sleep(0.2), "test")
+    assert a.daemon and a.name == "lta-test" and BG.wait(5) == 0 and not a.is_alive()
+    b, t = BG.start(go.wait, "test"), time.time()
+    assert BG.wait(0.3) == 1 and time.time() - t < 3, "做不完的不要一直等"
+    go.set()
+    assert BG.wait(5) == 0 and not b.is_alive()
+    # 會用到 matplotlib 的執行緒都要從 bgdraw 開
+    here = os.path.dirname(os.path.abspath(__file__))
+    bad, seen = [], 0
+    for f in ("gui/app.py", "gui/app_runs.py", "gui/startpage.py", "gui/dayview.py", "gui/guide.py"):
+        src = open(os.path.join(here, *f.split("/")), encoding="utf-8").read()
+        lines = src.splitlines()
+        text = lambda n: "\n".join(lines[n.lineno - 1:n.end_lineno])      # noqa: E731
+        for fn in [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef)]:
+            inner = {n.name: n for n in fn.body if isinstance(n, ast.FunctionDef)}
+            for c in [n for n in ast.walk(fn) if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "Thread"]:
+                seen += 1
+                to = next((k.value for k in c.keywords if k.arg == "target"), None)
+                what = text(inner[to.id]) if isinstance(to, ast.Name) and to.id in inner else text(c)
+                if re.search(r"_png_bytes|EX\.render|_warm_figure|Figure\(", what):
+                    bad.append((f, fn.name))
+    assert seen >= 5 and not bad, ("會畫圖的背景執行緒要用 core/bgdraw.start", seen, bad)
+    src = open(BG.__file__, encoding="utf-8").read()                          # 真的結束一次要再開一個程式（更新的檢查會因此多問使用者一次），在開發時試過：不等的 25 次全當掉、等的 25 次都正常
+    assert re.search(r"^atexit\.register\(wait\)", src, re.M), "結束前要自己等，不靠每個地方記得叫"
+    return f"{seen} 處開執行緒的都看過，會畫圖的都從 bgdraw 開；做得完的等、做不完的不等"
+
+
+def check_day_grid_v2218():
+    """一天的小圖怎麼排：不超出圖區；放得下就不用捲、而且放大到不能再大；放不下照最小的寬度。"""
+    from .gui import dayview as DV, theme as T
+    gap, foot = T.px(DV.GAP), T.px(DV.FOOT)
+    tall = lambda c, h, n: -(-n // c) * (h + foot + gap)      # noqa: E731
+    seen = 0
+    for room in range(T.px(200), T.px(1700), T.px(37)):
+        for high in (T.px(180), T.px(420), T.px(700), T.px(1000)):
+            for n in (1, 2, 3, 5, 6, 12, 14, 40):
+                c, w, h = DV.grid(room, high, n)
+                assert 1 <= c and c * w + (c - 1) * gap <= max(room, T.px(120)) and w <= T.px(DV.WIDEST), (room, high, n, c, w)
+                if tall(c, h, n) <= high:                                    # 放得下：再少一欄（每張更寬）就放不下，或已經最寬
+                    seen += 1
+                    if c > 1:
+                        w1 = max(min((room - (c - 2) * gap) // (c - 1), T.px(DV.WIDEST)) // 8 * 8, T.px(120))
+                        assert w1 <= w or tall(c - 1, int(w1 * 0.58), n) > high, (room, high, n, c, w, w1)
+                else:
+                    assert w >= min(T.px(DV.WIDE) // 8 * 8, room // 8 * 8) or c == 1, (room, high, n, c, w)
+    assert seen > 200, seen
+    one, many = DV.grid(T.px(1200), T.px(700), 1), DV.grid(T.px(1200), T.px(700), 40)
+    assert one[0] == 1 and one[1] > many[1] and many[0] >= 4, (one, many)
+    return f"{seen} 種大小放得下、不用捲；一筆 {one[1]} 像素寬、四十筆一列 {many[0]} 張"
+
+
 def _day_pictures(app, root, pump, iso, day):
     """一天的小圖（v2.218.0）：點日期、選的不是那天的 → 右邊放那天每一筆的小圖；點一張就畫、篩選拿掉回到原本的圖。run_gui_days 的視窗接著用。"""
     import types
@@ -20619,10 +20676,13 @@ def _day_pictures(app, root, pump, iso, day):
     right = max(b.winfo_rootx() + b.winfo_width() for b in app._open_card_btns)
     assert right <= area.winfo_rootx() + area.winfo_width() and len({b.winfo_width() for b in app._open_card_btns}) == 1, "一列放得下、一樣寬"
     assert app._head_extra.winfo_height() <= T.px(4), ("標題下面不要空一塊", app._head_extra.winfo_height())
-    # 視窗拉高、拉一點點寬：不重做；清單換了才換
-    keep = card()
-    app._card_resized(types.SimpleNamespace(width=area.winfo_width(), height=area.winfo_height() + 200))
-    assert getattr(app, "_open_card_job", None) is None and card() is keep
+    # 視窗拉高、拉一點點寬，一列還是放那麼多張：不重做；清單換了才換
+    keep, wide, high = card(), area.winfo_width(), area.winfo_height()
+    assert keep._lta_same(wide, high)
+    more = next((d for d in (40, 80, 160, -40, -80) if keep._lta_same(wide, high + d)), None)
+    if more is not None:
+        app._card_resized(types.SimpleNamespace(width=wide, height=high + more))
+        assert getattr(app, "_open_card_job", None) is None and card() is keep
     app.filter_var.set("T=1.5..1.7")
     PB.flush(app)
     pump(lambda: small() == [int(i) for i in tree.get_children()] and len(small()) < 14, "搜尋之後跟著清單")
@@ -20759,6 +20819,8 @@ def _keys_in_list(app, root, pump):
     from .gui import keysel as KS
     tree, ks = app.tree, app._key_sel
     rows = list(tree.get_children())
+    said, say = [], app.status                                                 # 說過的話都記著：慢的電腦上圖剛好在這時候畫完，狀態列馬上換成「完成：…」
+    app.status = lambda text, *a, **k: (said.append(str(text)), say(text, *a, **k))[1]
     tree.focus_force()
     root.update()
     real = root.focus_get() is tree                                            # 有的測試機拿不到焦點：那裡直接叫同一個函式
@@ -20798,7 +20860,7 @@ def _keys_in_list(app, root, pump):
     assert press("<Shift-Down>", 3) == [5, 6, 7, 8] and framed(8), "Shift＋↓：連著選"
     pump(lambda: len(app.last_items) == 4, "四筆都畫出來")
     assert press("<Shift-Up>") == [5, 6, 7] and framed(7), "往回按就少選"
-    assert press("<space>") == [5, 6] and framed(7) and "拿掉了" in app.status_var.get(), app.status_var.get()
+    assert press("<space>") == [5, 6] and framed(7) and any("拿掉了" in x for x in said[-4:]), said[-4:]
     assert press("<Control-Down>") == [5, 6, 8] and framed(8), "跳過中間那一筆"
     assert press("<Shift-Down>", 2) == [5, 6, 8, 9, 10] and press("<Shift-Up>", 2) == [5, 6, 8], "已經選的別筆留著"
     assert press("<Control-Up>") == [5, 6, 7, 8] and press("<Control-Up>", 4) == [3, 4, 5, 6, 7, 8] and press("<Control-Down>") == [3, 4, 5, 6, 7, 8] and framed(4), "Ctrl：往回按不會少"
@@ -20826,15 +20888,16 @@ def _keys_in_list(app, root, pump):
     assert [rows.index(i) for i in tree.selection()] == [13, 14, 15], "沒有按 Shift：整組往下一筆（照舊）"
     # 只剩一筆不拿掉（圖會整張不見）；一次太多筆先停住
     click(3)
-    assert press("<space>") == [3] and "只剩" in app.status_var.get()
+    assert press("<space>") == [3] and any("只剩" in x for x in said[-4:])
     most, KS.MAX_PICK = KS.MAX_PICK, 6
     try:
-        assert press("<Shift-End>") == [3, 4, 5, 6, 7, 8] and "一次最多選 6 筆" in app.status_var.get(), app.status_var.get()
+        assert press("<Shift-End>") == [3, 4, 5, 6, 7, 8] and any("一次最多選 6 筆" in x for x in said[-4:]), said[-4:]
         assert press("<Control-Down>") == [3, 4, 5, 6, 7, 8] and press("<Shift-Down>") == [3, 4, 5, 6, 7, 8]
     finally:
         KS.MAX_PICK = most
     assert press("<Shift-Next>") == list(range(3, 19)), "一次十筆"
     pump(lambda: len(app.last_items) == 16, "十六筆都畫出來")
+    del app.status
     return real
 
 
@@ -28235,6 +28298,8 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("中文換行：英文字和數字不切開、標點不在行首、最後一行不落單", check_textfit)
     rep.check("一個資料庫好幾個樣品：依描述裡的接點分", check_devices)
     rep.check("深色版面：每個功能的線、點、字都看得到；存圖是原本的顏色", check_dark_marks)
+    rep.check("一天的小圖：一列放幾張、多大（v2.218）", check_day_grid_v2218)
+    rep.check("背景還在畫圖就結束程式：不會當掉（v2.218）", check_exit_v2218)
     if gui:
         rep.check("背景執行緒回收 Tk 變數不會互等卡死、計時器不會叫錯人", check_tkgc)
         rep.check("只用鍵盤：小標籤、卡片 Tab 走得到，Enter 就點下去", check_keyclick)

@@ -13,6 +13,7 @@ import threading
 import time
 import tkinter as tk
 
+from ..core import bgdraw as BG
 from ..core.quiet import swallowed as _swallowed
 from tkinter import ttk
 from matplotlib.figure import Figure
@@ -659,28 +660,33 @@ class RunsMixin:
         if r.setpoints and not self.run_is_empty(r) and (int(r.run_id), r.n_points) not in self._thumb_png:
             self._thumb_background(r)
 
+    def _keep_thumb(self, have, key, png):
+        """小圖留在記憶體裡（最多 THUMB_KEEP 張，舊的先丟）。可以在背景叫。have：開始畫的時候的 _thumb_png。"""
+        have[key] = png
+        while len(have) > self.THUMB_KEEP:
+            try:
+                have.pop(next(iter(have)), None)
+            except (StopIteration, RuntimeError):
+                break
+
     def _thumb_background(self, r):
         key = (int(r.run_id), r.n_points)
         if key in self._thumb_busy or not self.db:
             return
         self._thumb_busy.add(key)
-        db, cache, png = self.db, self.cache, self._thumb_png
+        db, cache, have = self.db, self.cache, self._thumb_png      # 中間換了資料庫：放回原本那一份，不會變成別的檔案同一個編號的圖
 
         def work():
             try:
                 ds = cache.get(key[0]) or db.load(key[0])
-                png[key] = self._thumb_png_bytes(ds, r)
+                got = self._thumb_png_bytes(ds, r)
             except Exception:
-                png[key] = b""
+                got = b""
             finally:
                 self._thumb_busy.discard(key)
-            while len(png) > self.THUMB_KEEP:
-                try:
-                    png.pop(next(iter(png)), None)
-                except (StopIteration, RuntimeError):
-                    break
+            self._keep_thumb(have, key, got)
             self._queue.put(("thumb", key[0]))
-        threading.Thread(target=work, daemon=True).start()
+        BG.start(work, "thumb")
 
     def _thumb_ready(self, rid):
         """背景畫好縮圖：如果滑鼠還停在那一列，就把提示重新顯示（這次有縮圖）。"""
