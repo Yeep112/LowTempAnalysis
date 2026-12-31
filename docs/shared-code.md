@@ -10,7 +10,7 @@
 
 1. 下面表格裡的模組，**不要在軟體裡直接改**：先到 `Yeep112/yeep-core` 改、發新版本號（見那個 repo 的 `CLAUDE.md`），
    再用 yeep-core 的 `python tools/vendor.py <位置>` 重新複製到兩個軟體（Magic Tool：`magic/yeep_core`；
-   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp,sampletags,pptx,telegram,testguard,updategate,hang,tkgc`）。
+   LowTempAnalysis：`lta/core --no-init --modules tmpfiles,testtiming,netstate,sharedqueue,helprefs,hubstatus,ghauth,receivemark,prepush,mcpconfig,yeepmsg,findhelp,sampletags,pptx,telegram,testguard,updategate,hang,tkgc,keyclick`）。
 2. 改了之後，**兩個 repo 的 `docs/worklog.md` 都要記一筆**（就算另一邊這次沒跟上，也要記「yeep-core X 改了 ○○，這邊還沒跟上 / 不受影響」），
    並更新這份表格的「最近一次改」和指紋，兩個 repo 的這份檔案一起改。
 3. 指紋 = 檔案內容（換行統一成 `\n`）的 SHA-256 前 12 碼（和 `yeep_core.vendor.fingerprint` 一樣）。
@@ -37,6 +37,7 @@
 | `updategate.py` | yeep-core 1.18.0 `yeep_core/updategate.py` | 收更新時由電腦上現在這一版檢查新版：多了連網、叫別的程式、沒連過的網站、會打開別的 App 的連結，或動到檢查本身 → 列給使用者看，按 Y 才繼續（背景收時跳視窗）。沒有跳過的方法；保護清單在 `tools/gate.json`。`approve`、`look_at`、`ask_window` | LowTempAnalysis：**有在用**（v2.147.0 起，`lta/updater.py` `gate_check`）；Magic Tool：**有在用**（v0.110.0 起，`magic/updater.py` `gate_check`）；Yeep Hub v0.60.0、Daybook v0.19.0、Magpie v0.6.6 起 | 2026-12-31（1.15.0 → 1.18.0，兩邊同時換） | `9a91e0055a61` |
 | `hang.py` | yeep-core 1.15.1 `yeep_core/hang.py` | 整個視窗停住再也沒回來（只好強制關掉）：由 Python 內建的看門的寫下停在哪一行，下次打開時交給軟體記（只有檔名、行號、函式名）；`Watch(root, 資料夾, note, name, crash=False, back=False)` | 兩邊 | 2026-12-29 | `8b971c0f73b7` |
 | `tkgc.py` | yeep-core 1.19.1 `yeep_core/tkgc.py` | tkinter 的變數、圖（Pillow 的也算）、字型在背景執行緒被回收時先記下來，輪到主執行緒再刪；以前會停下來等，兩邊互等整個軟體卡死。`install()`、`LEFT`、`drain()`、`watch(root)` | 兩邊（從 LowTempAnalysis v2.166.0 的 `lta/gui/tkgc.py` 搬來） | 2026-12-31 新增 | `9f2b396be462` |
+| `keyclick.py` | yeep-core 1.20.0 `yeep_core/keyclick.py` | tkinter 用 Frame／Label 拼的「可以點的方塊」，Tab 走得到、Enter 或空白鍵＝點一下、走到時有框、會自己捲進來；`install(root, color)` 一次就好 | LowTempAnalysis：**有在用**（v2.215.0 起，`gui/app.py`）；Magic Tool：在 `magic/yeep_core/` 裡，還沒用（畫布畫的元件用自己的 `magic/gui/keynav.py`） | 2026-12-31 | `638a34826e7b` |
 | `ghauth.py` | yeep-core 1.2.0 `yeep_core/ghauth.py`（Magic Tool `magic/yeep_core/` 是複製） | 查 api.github.com 時借用這台電腦已登入 GitHub 的帳號（`git credential fill`，不跳視窗、只放記憶體、只加在 api.github.com；`YEEP_NO_GH_TOKEN=1` 關掉）；`rate_limited` 認得查詢次數用完 | LowTempAnalysis：**有在用**（`updater._get`）；Magic Tool：收更新查 GitHub | 2026-12-14 yeep-core 1.2.0 新增（Magic Tool v0.64.0、LowTempAnalysis v2.52.0） | `00d3fdc28c2b` |
 | `receivemark.py` | yeep-core 1.5.0 `yeep_core/receivemark.py`（Magic Tool `magic/yeep_core/` 是複製） | 收更新「正在收」「上次收」的紀錄（開發資料夾的 `.git/yeep-receive.json`）：資料夾雙擊的收更新和 Yeep Hub 的收更新互相提醒，同時收會擋（`Busy`）；1.5.0 起 `finish(tail=)` 存收更新最後幾行 | LowTempAnalysis：**有在用**（`updater.receive`）；Magic Tool：**有在用**（收更新） | 2026-12-14 yeep-core 1.5.0 加最後幾行（Magic Tool v0.64.0、LowTempAnalysis v2.53.0） | `830825604b78` |
 | `mcpconfig.py` | yeep-core 1.4.0 `yeep_core/mcpconfig.py`（Magic Tool `magic/yeep_core/` 是複製） | 加進 Claude Desktop 的設定：只動自己那一項、留 .bak、寫完再讀確認（`add_server`／`has_server`）；`claude_running`（Claude Desktop 開著會把設定蓋掉，先請使用者結束） | LowTempAnalysis：**有在用**（`ai/mcp_server.py`、AI 連線視窗）；Magic Tool：**有在用**（`ai/clients.py` 寫完確認、AI 連線視窗） | 2026-12-14 yeep-core 1.4.0 新增（Magic Tool v0.64.0、LowTempAnalysis v2.53.0） | `247734397e7b` |
@@ -59,6 +60,7 @@
 
 ## 紀錄（新的寫在最上面）
 
+- 2026-12-31：yeep-core 1.20.0 新增 `keyclick.py`（LowTempAnalysis v2.215.0 用；Magic Tool v0.127.0 只是一起複製）。
 - 2026-12-31：yeep-core 1.19.1 新增 `tkgc.py`；`updategate.py` 從 1.15.0 換到 1.18.0（多認得「會打開別的 App」的連結）。Magic Tool v0.127.0、LowTempAnalysis v2.215.0 同時換，收更新各會問一項「動到檢查本身：updategate.py」。
 - 2026-12-18：Magic Tool v0.72.0 新增樣品紀錄檔的 `"gate"`（閘極與幾何），格式記在上面「兩邊各自寫、但格式要一樣的」。LowTempAnalysis 還沒讀；要共用程式碼時搬到 yeep-core（需要 yeep-core 的推送權限）。
 - 2026-12-17：yeep-core 1.8.0 新增 `findhelp.py`（找功能的引擎：同義字、打錯一個字、用過次數、找不到的字）。LowTempAnalysis v2.67.0 起 `--modules` 有 findhelp；Magic Tool v0.66.0 整包重新複製 1.8.0，`featuremap.py` 改用它（使用者：兩個軟體的 F1、Ctrl+K 一樣）。兩個 repo 的 worklog 都記了一筆。
