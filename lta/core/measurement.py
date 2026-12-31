@@ -632,6 +632,10 @@ def si_text(v, unit, digits=5):
     if not unit or not np.isfinite(v):
         return f"{v:.{digits}g}"
     sc, u = si_scale(np.array([abs(float(v))]), unit)
+    if round(abs(v / sc), 9) >= 10 ** digits and u[:-len(unit)] in _PRE_POW:                    # 位數不夠寫：進一級，不要寫成 1.85e+03 μV（v2.219.0）
+        up = _POW_PRE.get(_PRE_POW[u[:-len(unit)]] + 3)
+        if up is not None:
+            sc, u = sc * 1000, up + unit
     return f"{v / sc:.{digits}g} {u}"
 
 

@@ -1416,6 +1416,16 @@ def check_api_codegen(db_path, runs):
     db = QDB(db_path)
     ids = runs["iv"][:3]
     a = api.find_analysis("微分 dV/dI · dI/dV")
+    # 腳本、notebook 裡 matplotlib 預設的字型沒有中文：補一個，你自己設的字型留在前面、不改你的設定（v2.219.0；以前中文軸名是方框）
+    import matplotlib
+    from .gui import theme as TH
+    found = TH.cjk_font_candidates()
+    with matplotlib.rc_context({"font.family": ["sans-serif"], "font.sans-serif": ["DejaVu Sans"]}):
+        with matplotlib.rc_context(api._fonts()):
+            now = list(matplotlib.rcParams["font.family"])
+            assert not found or found[0] in now and "DejaVu Sans" in now, now
+            assert api._fonts() == {} or not found, "已經有中文字型就不動"
+        assert matplotlib.rcParams["font.family"] == ["sans-serif"] and matplotlib.rcParams["font.sans-serif"] == ["DejaVu Sans"]
     # api.plot 和直接用登錄的函式畫的一樣（線的數量、資料）
     fig, res = api.plot(db_path, runs=ids, analysis=a.name, use_saved=False)
     ref = Figure(figsize=(8, 6))
@@ -9060,14 +9070,14 @@ def check_switch_v2199():
     ANA = {x.name: x for lst in load_analyses().values() for x in lst}
     a, rng = ANA[SW.NAME], np.random.default_rng(6)
 
-    def run(run_id, on=-1, rounds=10, each=8, early=(), stuck=(), R=1.8, I0=3e-4, zero=False, lockin=False, where="By_1mT", noise=1e-6):
+    def run(run_id, on=-1, rounds=10, each=8, early=(), stuck=(), R=1.8, I0=3e-4, zero=False, lockin=False, where="By_1mT", noise=1e-6, rest=0.0):
         I, V, k = [], [], 0
         for _r in range(rounds):
             for s in (1, -1):
                 if zero:
                     I, V = I + [0.0], V + [0.0]
                 hot = (s == on) != (k in early or k in stuck)
-                I, V, k = I + [s * I0] * each, V + [s * I0 * R if hot else 0.0] * each, k + 1
+                I, V, k = I + [s * I0] * each, V + [s * I0 * (R if hot else rest)] * each, k + 1
         n = np.arange(len(I), dtype=float)
         data = {"count": n, "appl_current": np.array(I), "meas_voltage_K2": np.array(V) + rng.normal(0, noise, len(I))}
         units = {"count": "", "appl_current": "A", "meas_voltage_K2": "V"}
@@ -9082,7 +9092,7 @@ def check_switch_v2199():
         fig = Figure(figsize=(8, 6))
         return a.func(fig, list(its), dict(defaults_for(a, list(its)), **p)), fig
     r, fig = page(run(1))
-    assert "I < 0 是正常態、I > 0 是超導" in r.text and "20 段裡 20 段每一次讀數都對：失敗率小於 15 %" in r.text and "162 μW" not in r.text and "162 nW" in r.text, r.text
+    assert "I < 0 有電阻、I > 0 是超導" in r.text and "20 段裡 20 段每一次讀數都對：失敗率小於 15 %" in r.text and "162 μW" not in r.text and "162 nW" in r.text, r.text
     assert len(fig.axes) == 2 and [ax.get_ylabel() for ax in fig.axes] == ["I (μA)", "V/I (Ω)"] and fig.axes[0].get_shared_x_axes().joined(*fig.axes), [ax.get_ylabel() for ax in fig.axes]
     head, rows = r.export["switch_summary"]
     assert rows[0][2] == -1 and abs(rows[0][4] - 1.8) < 0.02 and rows[0][5:] == [20, 0, 0] and len(r.export["switch_run1"][1]) == 160, rows
@@ -9092,6 +9102,9 @@ def check_switch_v2199():
     r, fig = page(run(3, early=(4, 10), stuck=(7,), rounds=20))
     assert "40 段裡 37 段" in r.text and "2 段該超導卻跳了" in r.text and "1 段該跳卻沒跳" in r.text and r.export["switch_summary"][1][0][5:] == [40, 2, 1], r.text
     assert sum(q.get_alpha() == 0.18 for q in fig.axes[1].patches) == 3 and not page(run(3, early=(4,), rounds=20), sw_bad=False)[1].axes[1].patches
+    for rest, word in ((0.0, "I > 0 是超導"), (0.09, "I > 0 小得多，但不是 0")):      # 先跳的那一小步過了：小的那一邊不是 0，不能寫「是超導」（v2.219.0）
+        r = page(run(8, rest=rest))[0]
+        assert word in r.text and ("先跳的那一小步" in r.text) == (rest > 0) and "20 段裡 20 段" in r.text and ("還有大的 5 %" in r.text) == (rest > 0), r.text
     r, _f = page(run(4, zero=True))
     assert r.export["switch_summary"][1][0][5:] == [20, 0, 0], "回 0 的時候也記了：那幾次不算一段"
     for bad, why in ((run(5, R=0.0), "看不出在切換"), (run(6, R=0.004, noise=3e-6), "看不出在切換")):
@@ -9132,6 +9145,55 @@ def check_switch_v2199():
     assert float(one.split("μA（")[1].split(" μA")[0]) < 260, ("沒有別的台階：離兩邊一樣遠就好", one)
     assert not say(split=0.0), "正負一樣大：不建議"
     return "哪一邊導通、切錯幾段、對調、回 0 都對；JDE 頁建議的電流在兩邊 Ic 中間、台階上面"
+
+
+def check_switch_two_v2219():
+    """先跳一小步、再整個跳上去的樣品，±I 輪流切換要設多少（v2.219.0，使用者 2026-12-31 要量方波）。以前只過了小台階也寫「會是正常態」。
+    已知答案（編的）：湊得起來 → 電流在「小的那邊整個跳上去」和「大的那邊先跳」中間，頁面上選哪一種 Ic 都一樣；湊不起來 → 說做不到、寫電阻是幾成。"""
+    from matplotlib.figure import Figure
+    from .core import measurement as M
+    from .core.registry import defaults_for, load_analyses
+    from .analysis2d import diode as D
+    from .analysis2d.ic_trace import USE
+    jde = {x.name: x for lst in load_analyses().values() for x in lst}[D.NAME]
+    rng = np.random.default_rng(2219)
+
+    def pair(small, main, rs, rn, split=4e-3, noise=1e-6):
+        out = []
+        for j, side in enumerate((1, -1)):
+            it = _shift_map(rng, 60 + j, side, 0.0, lo=-12e-3, hi=12e-3, n=121, T=1.6)[0]
+            b, I = np.asarray(it.m.slow_1d), np.abs(it.m.fast.values[0])
+            s, m = (h[0] * np.exp(-((b + side * split) / 6e-3) ** 2) + h[1] + rng.normal(0, 2e-6, len(b)) for h in (small, main))
+            V = np.where(I > s[:, None], rs * (I - 0.6 * s[:, None]), 0.0)
+            it.m.z.values[:] = side * (np.where(I > m[:, None], rn * I, V) + rng.normal(0, noise, V.shape))
+            out.append(it)
+        return out
+
+    def say(its, **p):
+        one, = (t for t in jde.func(Figure(figsize=(9, 11)), its, {**defaults_for(jde, its), **p}).advice if "輪流切換" in t)
+        B = float(one.split("磁場 ")[1].split(" ")[0].replace("−", "-"))
+        return one, B, *(float(one.split(w)[1].split(" μA")[0]) for w in ("|I| = ", "μA（", " ~ "))
+    at = lambda h, B, s: 1e6 * (h[0] * np.exp(-((B * 1e-3 + s * 4e-3) / 6e-3) ** 2) + h[1])      # noqa: E731
+    small, main = (2.5e-4, 1.2e-4), (2.5e-4, 2.2e-4)                         # 湊得起來
+    its = pair(small, main, 0.3, 6.0)
+    for use in USE:
+        one, B, I, lo, hi = say(its, tr_use=use)
+        s = 1 if at(main, B, 1) < at(main, B, -1) else -1
+        assert at(main, B, s) < lo < I < at(small, B, -s) and f"{'I > 0' if s > 0 else 'I < 0'} 會是正常態" in one and "另一邊是 0" in one, (use, one)
+        assert use == USE[2] or hi < at(small, B, -s), ("分得出兩種的：整段範圍都要可以用", one)
+    small, main = (1.6e-4, 0.8e-4), (2.5e-4, 3.6e-4)                         # 湊不起來：小的那邊整個跳上去之前，另一邊早就先跳了
+    its = pair(small, main, 0.3, 6.0)
+    for use in USE[:2]:
+        one, B, I, lo, hi = say(its, tr_use=use)
+        s = 1 if at(small, B, 1) < at(small, B, -1) else -1
+        assert at(small, B, s) < lo < I < hi < at(small, B, -s) and "會是正常態" not in one and "只會先跳一步" in one and "另一邊是 0" in one and "做不到" in one, (use, one)
+        true = 0.3 * (I - 0.6 * at(small, B, s)) / (6.0 * I) * 100
+        assert abs(float(one.split("整個跳上去的 ")[1].split(" %")[0]) - true) < 0.15 * true, (one, true)
+    one = say(pair((2.5e-4, 1.2e-4), (2.9e-4, 2.6e-4), 0.06, 6.0, noise=4e-6))[0]      # 小台階很弱
+    assert "1e+0" not in one and "會是正常態" in one, one
+
+    assert M.si_text(1.85e-3, "V", 3) == "1.85 mV" and M.si_text(-1.85e-3, "V", 3) == "-1.85 mV" and M.si_text(9.99e-4, "V", 3) == "999 μV" and M.si_text(687.42, "Ω") == "687.42 Ω", M.si_text(1.85e-3, "V", 3)
+    return "湊得起來的電流對、湊不起來的照實說；頁面上選哪一種 Ic 都一樣"
 
 
 def check_htmlfig_v2200():
@@ -28590,6 +28652,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("描線頁、多筆 Ic(B)：同樣條件重掃的平均（v2.198.0）", check_average_v2198)
     rep.check("對齊再平均、Ic 的隨機跳動對溫度、多筆 Ic(B) 的 ±（v2.199.0）", check_align_v2199)
     rep.check("±I 輪流切換：哪一邊導通、切錯幾段、JDE 頁建議的磁場和電流（v2.199.0）", check_switch_v2199)
+    rep.check("±I 輪流切換：先跳一小步的樣品要設多少電流（已知答案；v2.219.0）", check_switch_two_v2219)
     rep.check("拼圖：一鍵挪開疊到的（v2.199.0）", check_apart_v2199)
     rep.check("互動 HTML：和畫面一樣（誤差棒、色帶、右軸、小圖、3D；v2.200.0）", check_htmlfig_v2200)
     rep.check("簡報：PowerPoint、PDF、HTML，每台電腦都存得出來（v2.200.0）", check_deck_v2200)

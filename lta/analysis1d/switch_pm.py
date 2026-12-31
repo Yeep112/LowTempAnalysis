@@ -19,6 +19,7 @@ from .lockin3 import _col, amp_of
 NAME = "±I 輪流切換（整流、超導二極體開關）"
 DOWN = ["自動", "V ÷ I（直流）", "lock-in 的 dV/dI", "電壓 V"]
 BLUE, PURPLE, RED = "#2b7bba", "#8e44ad", "#ef4444"
+LEFT = 0.01                                                   # 小的那一邊超過大的百分之一，才說「不是 0」（lock-in 的雜訊、零點的小偏差不算）
 MOST = 6                                                      # 一次最多比幾筆
 
 
@@ -166,13 +167,16 @@ def switch_pm(fig, items, p):
             continue
         n, bad = len(g["good"]), g["early"] + g["stuck"]
         power = amp_ ** 2 * g["hi"]
-        lines += [r + f"{side_word(g['on'])} 是正常態、{side_word(-g['on'])} 是超導。{size}，電阻 {_low(g)} ↔ {_si(g['hi'], 'Ω')}，正常態的功率 I²R = {_si(power, 'W')}",
+        left = g["lo"] / g["hi"] if not _low(g).startswith("0") else 0.0     # 小的那一堆不是 0：不能寫「是超導」（v2.219.0；以前寫「是超導」、後面卻是 300 mΩ）
+        lines += [r + f"{side_word(g['on'])} 有電阻、{side_word(-g['on'])} {'小得多，但不是 0' if left > LEFT else '是超導'}。{size}，電阻 {_low(g)} ↔ {_si(g['hi'], 'Ω')}，有電阻時的功率 I²R = {_si(power, 'W')}",
                   f"  {n} 段裡 {n - bad} 段每一次讀數都對" + (f"；{g['early']} 段該超導卻跳了" if g["early"] else "") + (f"；{g['stuck']} 段該跳卻沒跳（或讀的時候還沒穩定）" if g["stuck"] else "")
                   + (f"：失敗率小於 {300 / n:.2g} %（95 %），要說得更小就多切幾段" if not bad else f"：失敗率約 {100 * bad / n:.2g} %")]
         if g["early"] > g["stuck"]:
             lines.append("  該超導卻跳：電流離超導那一邊的 Ic 太近（調小一點），或回 0 停得不夠久、還沒變回超導")
         elif g["stuck"]:
             lines.append("  該跳卻沒跳：電流離要跳的那一邊的 Ic 太近（調大一點），或加電流之後等得不夠久")
+        if left > LEFT:
+            lines.append(f"  小的那一邊還有大的 {100 * left:.2g} %：可能已經過了先跳的那一小步，電流調小再量一次；電壓的零點偏掉也會這樣（看電流 0 的時候電壓是不是 0）")
         if g["amp"]:
             lines.append(f"  dV/dI = lock-in ÷ 交流激發（{g['amp']}）")
         table.append([g["run"], amp_, g["on"], g["lo"], g["hi"], n, g["early"], g["stuck"]])
@@ -186,7 +190,7 @@ def switch_pm(fig, items, p):
     best = next((g for g in got if g["on"]), None)
     if best:
         n, bad = len(best["good"]), best["early"] + best["stuck"]
-        cards = [("切對", f"{n - bad} / {n} 段"), ("正常態", side_word(best["on"])), ("電阻", f"{_low(best).partition('（')[0]} ↔ {_si(best['hi'], 'Ω')}"), ("功率 I²R", _si(float(np.nanmedian(np.abs(best["I"][best["normal"]]))) ** 2 * best["hi"], "W"))]
+        cards = [("切對", f"{n - bad} / {n} 段"), ("有電阻", side_word(best["on"])), ("電阻", f"{_low(best).partition('（')[0]} ↔ {_si(best['hi'], 'Ω')}"), ("功率 I²R", _si(float(np.nanmedian(np.abs(best["I"][best["normal"]]))) ** 2 * best["hi"], "W"))]
     export = {f"switch_run{g['run']}": (["count", "I (A)", "V (V)", f"{g['name'] if g['unit'] != 'V' else 'V/I'} (Ohm)", "normal"],
                                         [[float(a), float(b), "" if g["V"] is None else float(c), float(d), int(e)] for a, b, c, d, e in zip(g["n"], g["I"], g["V"] if g["V"] is not None else g["I"], g["R"], g["normal"])]) for g in got}
     export["switch_summary"] = (["run", "|I| (A)", "normal side (+1 / -1)", "R low (Ohm)", "R high (Ohm)", "segments", "switched too early", "did not switch"], table)
