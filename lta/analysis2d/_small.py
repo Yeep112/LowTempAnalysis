@@ -384,6 +384,49 @@ def note(m, p, run=None, page=0):
     return [f"有兩種 Ic：{sum(int(q['two'].sum()) for q in parts)} 個磁場會先跳一小步（{_size(parts[0])}）再整個跳上去。這裡用的是{NAME[k]}，{how}"]
 
 
+def behind_lockin(items, p):
+    """選的通道是 lock-in、同一筆也有直流電壓（v2.219.0）：直流看得到先跳的那一小步，lock-in 看不到的 → dict(ids, n 幾個磁場, size, channel)；其他 → None。
+    lock-in 量的是 dV/dI，幾 μV 的一小步只剩很小的一個峰、埋在雜訊裡 → 每個磁場的 Ic 都變成主要那一跳：編的一對，I⁺ + I⁻ 最大真的 −38.7，寫 −14.1 μA，一個字都沒有提。"""
+    import copy
+    from ..core.beside import Joined, ids_of, members
+    from .ic_trace import item_parts
+    if which(p) != 1:
+        return None
+
+    def dc(it):
+        if isinstance(it, Joined):
+            return it.each(dc)
+        new = copy.copy(it)
+        if "_it" in it.__dict__:                                              # 只留往外掃的那一半、補過點的那幾種
+            new.__dict__.update(_it=dc(it._it), **{k: {} for k in ("_made",) if k in it.__dict__})
+        else:
+            new.volt, new._proc = True, {}                                    # registry.Item.measured：同一筆的直流通道
+        return new
+    ids, n, size, channel = [], 0, "", ""
+    for it in items:
+        first = members(it)[0]
+        name = first._dc_of(first._chosen()) if hasattr(first, "_dc_of") and not getattr(first, "volt", False) else None
+        if not name:
+            continue
+        m = it.map2d()
+        if m.mode != "current_bias" or m.fast.unit != "A" or m.slow.unit != "T" or any(has(q) for q in item_parts(m, p, 1.0, it.run_id)):
+            continue
+        same = [q for q in item_parts(dc(it).map2d(), p, 1.0, it.run_id) if has(q)]
+        if same:
+            ids += ids_of(it)
+            n, size, channel = n + sum(int(q["two"].sum()) for q in same), size or _size(same[0]), name
+    return dict(ids=ids, n=n, size=size, channel=channel) if ids else None
+
+
+def lockin_words(got):
+    """→ (一行 ⚠, 圖上方的按鈕)。"""
+    from ..core.brief import brief
+    who = f"run {'、'.join(map(str, got['ids'][:6]))}{' …' if len(got['ids']) > 6 else ''}"
+    line = brief(f"⚠ 現在看的是 lock-in：{who} 有 {got['n']} 個磁場會先跳一小步（{got['size']}），{got['channel']} 的電壓看得到、lock-in 看不到，這裡的 Ic 都是之後主要那一跳。要看第一個 Ic：按圖上方「改用 {got['channel']} 的電壓」",
+                 "lock-in 看不到先跳的那一小步")
+    return line, (f"改用 {got['channel']} 的電壓", lambda app: app.set_channel(got["channel"]))
+
+
 def _least(q):
     """這一張最小看得到多高的小台階（V）。"""
     main = np.fmin(q["v"], q["d"])

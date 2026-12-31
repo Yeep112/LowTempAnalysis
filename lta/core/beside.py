@@ -293,6 +293,14 @@ def _nth(m):
     return out
 
 
+def _one_grid(parts):
+    """每一段的電流是不是同一組。"""
+    from .legs import _one
+    each = [_one(q["m"].fast.values, 1) for q in parts]
+    d = np.abs(np.diff(each[0]))
+    return all(len(g) == len(each[0]) and np.nanmax(np.abs(g - each[0])) <= 0.5 * float(np.median(d[d > 0])) for g in each[1:])
+
+
 def _stack(parts):
     """一段一段的（磁場由小到大）→ 一張 Map2D。重疊的地方從中間切開；往下掃的照原本由大到小排。"""
     from . import evenout
@@ -315,10 +323,7 @@ def _stack(parts):
     rows = [(k, int(r)) for k, idx in enumerate(keep) for r in (idx if parts[k]["up"] else idx[::-1])]      # 由小到大
     rows = rows[::-1] if down else rows
     first = parts[0]["m"]
-    grid = lambda q: np.asarray(q["m"].fast.values, float)      # noqa: E731
-    ref = grid(parts[0])[0]
-    d = np.abs(np.diff(ref))
-    one = all(grid(q).shape[1] == len(ref) and np.nanmax(np.abs(np.nanmedian(grid(q), axis=0) - ref)) <= 0.5 * float(np.median(d[d > 0])) for q in parts)
+    one = _one_grid(parts)
     pick = lambda name: np.array([np.asarray(getattr(parts[k]["m"], name).values, float)[r] for k, r in rows])      # noqa: E731
     nth = [_nth(q["m"]) for q in parts]
     src = dict(run=np.array([int(parts[k]["it"].run_id) for k, _r in rows]), row=np.array([r for _k, r in rows]), **{name: np.array([nth[k][side][r] for k, r in rows]) for name, side in (("pos", 1), ("neg", -1))})
@@ -421,7 +426,7 @@ def _look(items):
         else:
             OFFS.add(key)
             off.append((i, j, s))
-    chains = [c for c in _chain(good) if _stack([scans[k] for k in c]) is not None]
+    chains = [c for c in _chain(good) if _one_grid([scans[k] for k in c]) or _stack([scans[k] for k in c]) is not None]      # 電流格子不一樣的，換得到同一組才接
     return [[scans[k] for k in c] for c in chains], [[marks[k] for k in c[:-1]] for c in chains], [(scans[i], scans[j], s) for i, j, s in off if i not in taken[0] and j not in taken[1]], told
 
 

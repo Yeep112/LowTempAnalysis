@@ -11672,6 +11672,49 @@ def check_small_three_v2213():
     return "FET 零點 48 次都對、該沒有的都沒有，扣了 Vth −10.0 V；閘極色圖 8 種只有真的停住的 3 種會說；正負對折的中心有 ±"
 
 
+def check_lockin_hidden_v2219():
+    """v2.219.0：同一筆有直流電壓（K2）和 lock-in，選 lock-in 看 JDE、描線：先跳的那一小步（幾 μV）只有直流電壓看得到，lock-in 的每個 Ic 都是主要那一跳——要說出來、給按鈕、結果卡標 ⚠。"""
+    from .analysis2d.ic_trace import USE as IT_USE
+    from .core import registry as RG
+    from .core.db import QDB
+    d, was = TMP.mkdtemp("lta_lockin_"), list(RG.PREFERRED_MEASURED)
+    spec = [("y_field", "T", []), ("appl_current", "A", []), *((n, "V", ["y_field", "appl_current"]) for n in ("meas_voltage_K2", "meas_voltage_Lockin1"))]
+    kinds = {"有小台階": dict(), "沒有小台階": dict(steps=False)}
+
+    def more(add, rng):
+        out = {}
+        for kind, kw in kinds.items():
+            for seed, side in ((100, 1), (101, -1)):
+                m = _two_ic(seed, side, 61, **kw)[0].map2d()
+                B, I, V = (np.asarray(a.values, float) for a in (m.slow, m.fast, m.z))
+                ac = np.gradient(V, axis=1) / np.gradient(I, axis=1) * 1e-7 + rng.normal(0, 2e-8, V.shape)
+                out.setdefault(kind, []).append(add("IV vs By", f"IV vs By_I+_1, V+_2, V-_3, I-_4, T_1.6K, I_0_I{'+' if side > 0 else '-'}", spec, [q[0] for q in spec], np.column_stack([a.ravel() for a in (B, I, V, ac)])))
+        return out
+    try:
+        ids = make_db(os.path.join(d, "lock.db"), extra=more)
+        db, said, most = QDB(os.path.join(d, "lock.db")), 0, {}
+        for channel in ("meas_voltage_K2", "meas_voltage_Lockin1"):
+            RG.PREFERRED_MEASURED[:] = [channel]
+            for kind in kinds:
+                for page in ("二極體效應 JDE", "描出隨磁場變的 Ic"):
+                    r = _run_page(page, _items(db, ids[kind]))
+                    want = channel != "meas_voltage_K2" and kind == "有小台階"
+                    got = [t for t in r.text.split("\n") if "lock-in 看不到" in t]
+                    assert len(got) == want and any(t == "改用 meas_voltage_K2 的電壓" for t, _f in r.actions or ()) == want, (channel, kind, page, got)
+                    if want:
+                        assert got[0].startswith(f"⚠ 現在看的是 lock-in：run {ids[kind][0]}、{ids[kind][1]} 有 ") and "先跳的那一小步" in "".join(map(str, (r.doubt or {}).values())), (got, r.doubt)
+                        said += 1
+                    most[channel[-7:], kind, page[:2]] = next(str(c[1]) for c in r.cards if str(c[0]) in ("I⁺ + I⁻ 最大", "差最多"))
+        assert most["tage_K2", "有小台階", "二極"].startswith("−38.7") and most["Lockin1", "有小台階", "二極"].startswith("−14.1"), most      # 差這麼多，不能不說
+        RG.PREFERRED_MEASURED[:] = ["meas_voltage_Lockin1"]
+        r = _run_page("描出隨磁場變的 Ic", _items(db, ids["有小台階"]), tr_use=IT_USE[1])
+        assert "lock-in 看不到" not in r.text, "本來就要看主要那一跳：不用說"
+        return f"{said} 次有說（JDE、描線）；用 K2、沒有小台階、選第二個 Ic 的都不多話"
+    finally:
+        RG.PREFERRED_MEASURED[:] = was
+        TMP.remove(d)
+
+
 def _cut(it, rows, run, cols=None, scale=1.0, broken=0, T=None, name=None):
     """編的一張裡的其中幾條，當成另外一筆（中斷之後接著量、左右分開量；v2.219.0）。scale：Ic 變成幾倍（中間狀態變了）；broken：最後一條少量幾點。"""
     from .core import measurement as M
@@ -28571,6 +28614,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("描線：磁場沒有掃在中間、圓頂很平、間距不一樣、先慢慢抬起來（已知答案；v2.208.0）", check_flat_top_v2208)
     rep.check("每個磁場的電流點不一樣多：不會錯位（已知答案；v2.218）", check_uneven_v2218)
     rep.check("分成好幾筆量的 2D 圖接成一張（已知答案；v2.219）", check_beside_v2219)
+    rep.check("選 lock-in 的時候，先跳的那一小步看不到要說（已知答案；v2.219）", check_lockin_hidden_v2219)
     rep.check("換一種掃法（來回、蛇形、磁場來回、不是從 0 開始、lock-in…）：每一頁同一個答案（已知答案；v2.208.0）", check_scan_ways_v2208)
     rep.check("先跳的一小步只有一部分磁場有：線不會斷、不會跑到引線去；兩種高度輪流的不叫人刪（已知答案；v2.209.0）", check_part_step_v2209)
     rep.check("色圖的 FFT：沒有干涉的不給 ΔB、有效面積；真的干涉照樣對（已知答案；v2.210.0）", check_fake_period_v2210)
