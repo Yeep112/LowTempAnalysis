@@ -208,6 +208,9 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
   電流零點偏掉 → `core/izero.py`、`analysis2d/_izero.py`；溫度標錯 → `core/order_t.py`；跳點 → `core/linefit.calm`（擬合直線前先過一次）。結果差很多的一定標 ⚠。
   電流一路掃過 0（先到的那邊是退回電流）→ `core/oneway.py`；不是 I–V 的曲線停在最大值不動（量程滿了）→ `limits.stuck`；某幾個磁場沒有零電壓 → `_reading.ohmic`、`ic_trace.dead_lines`；
   來回掃、蛇形掃、磁場在同一張裡來回 → `core/legs.py`（找 Ic 的功能拿到的已經只有往外掃的；v2.208.0。磁場來回的，描線、JDE 用 `@analysis(twins=True)` 拿到往上、往下各一張；v2.213.0）；
+  **一張 2D 圖分成好幾筆量**（中斷之後接著量、左右分開量；v2.219.0）→ `core/beside.py`：registry 每一個 2D 功能最外面那一層就接好了（`Joined`，編號是 `Runs`：查設定用第一筆、寫出來「28&29」），
+  清單、存檔、`app.last_items` 看到的還是原本那幾筆。新的頁面不用另外做；要記「哪一筆的第幾條」的（點一下刪掉）用 `Map2D.src`、`_merge.origin(q)`、`ic_trace.pid_at`，不要自己用 `it.run_id` 配列號；
+  只看清單的（找同樣條件的別張）先 `beside.listed(infos)`；一次只看一筆的功能用 `Analysis.use(items)`，不要 `items[:1]`。改到要過 `check_beside_v2219`（和一筆量完的一模一樣、狀態變了不接）。
   **每個磁場的電流點不一樣多**（只細量 Ic 附近、量到就停、少記一點；v2.218.0）→ `core/evenout.py`：讀檔時一條一條分開、換到同一組電流（`Map2D.even`；以前整張錯位，一個字都沒有提）；找 Ic 的功能拿到的那一份，補的點加了一樣大的雜訊
   （不加的話，細量的起點會被當成先跳的那一小步），畫圖要用沒有加的：`evenout.plain(m)`、`evenout.shown(v)`、描線的 `q.get("show", q["D"])`——自己加的雜訊不能出現在圖上、存檔裡；
   每條固定一個電流、慢慢掃磁場（閘極）的 → `measurement.by_bias`／`turn_axes`，讀進來就換成每個磁場一條 I–V（`Map2D.fixed`，v2.213.0）；量到的是不是 dV/dI 一律用 `_common.is_slope`，不要自己寫 `pre_order == 1`；換了找 Ic 的做法要過 `check_scan_ways_v2208`（十三種掃法同一個答案）、`check_uneven_v2218`、`check_flat_top_v2208`。

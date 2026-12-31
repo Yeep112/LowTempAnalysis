@@ -13,6 +13,7 @@ import re
 import numpy as np
 
 from ..core import measurement as M
+from ..core import beside as BS
 from ..core import bulkline as BL
 from ..core import evenout as EO
 from ..core import fridgelog as FL
@@ -29,6 +30,7 @@ from . import _at_field as AF
 from . import _average as AV
 from . import _izero as I0
 from . import _jumps as J
+from . import _merge as MG
 from . import _reading as RE
 from . import _small as SM
 from ..analysis1d._common import crossed
@@ -538,6 +540,16 @@ def same_setup(r, info, loose=False):
     return (axis(r) == axis(info) or None in (axis(r), axis(info))) and same_way(getattr(r, "exp_name", ""), getattr(info, "exp_name", ""), loose)
 
 
+def picked(app):
+    """選的那幾筆；分成好幾筆量的當成一筆（core/beside，v2.219.0）。"""
+    return BS.listed(app._selected_infos())
+
+
+def every(app):
+    """清單上的每一筆；分成好幾筆量的當成一筆。選起來的時候（select_run_ids）會整組選。"""
+    return BS.listed(app.all_runs)
+
+
 def scan_up(info):
     """清單記得的路徑 → 磁場往上掃 True、往下掃 False；來回掃、不知道 → None。"""
     for name, r in (getattr(info, "ranges", None) or {}).items():
@@ -611,8 +623,8 @@ def other_way(info, runs, far=40):
 
 def add_other_way(app):
     """圖上方的一鍵：往另一邊掃的那一對（只有一種電流就那一張）也選起來，比往上、往下掃的中心差多少（磁滯）。"""
-    infos = app._selected_infos()
-    more = other_way(infos[0], app.all_runs) if infos else ()
+    infos = picked(app)
+    more = other_way(infos[0], every(app)) if infos else ()
     if not more:
         app.status("沒有找到磁場往另一邊掃的：要同一組接點、同一個溫度、同一段磁場", "info")
         return
@@ -621,18 +633,18 @@ def add_other_way(app):
     app.status(f"加上磁場往另一邊掃的 run {'、'.join(map(str, more))}：文字結果最上面是往上、往下各自的中心", "ok")
 
 
-add_other_way.offer = lambda app, text: text if app._selected_infos() and other_way(app._selected_infos()[0], app.all_runs) else None
+add_other_way.offer = lambda app, text: text if picked(app) and other_way(picked(app)[0], every(app)) else None
 
 
 def open_pair(app):
     """色圖上方的一鍵：選好正、負兩張，切到這個功能。選了好幾個溫度的，每一張都找它的另一邊（v2.167.0）。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     if not infos:
         return
     want = {i.run_id for i in infos}
     lone = []
     for i in infos:
-        other = find_partner(i, app.all_runs)
+        other = find_partner(i, every(app))
         if other is not None:
             want.add(other)
         elif (_scan(i) or (0,))[0] != 0:
@@ -659,10 +671,10 @@ def unpaired(infos):
 
 def _missing(app):
     """沒有配成對的那幾張，清單裡找得到的另一邊 → ({run: 另一邊的 run}, [找不到的 info…])。"""
-    infos = app._selected_infos()
-    picked, add, none = {i.run_id for i in infos}, {}, []
+    infos = picked(app)
+    mine, add, none = {i.run_id for i in infos}, {}, []
     for i in unpaired(infos):
-        other = find_partner(i, [r for r in app.all_runs if r.run_id == i.run_id or r.run_id not in picked and r.run_id not in add.values()])
+        other = find_partner(i, [r for r in every(app) if r.run_id == i.run_id or r.run_id not in mine and r.run_id not in add.values()])
         if other is None:
             none.append(i)
         else:
@@ -692,7 +704,7 @@ def add_missing(app):
     """「補上缺的另一邊」（v2.205.0）：只幫沒有配成對的那幾張找同一個溫度、電流往另一邊掃的，已經成對的不動。"""
     add, none = _missing(app)
     if add:
-        app.select_run_ids(sorted({i.run_id for i in app._selected_infos()} | set(add.values())))
+        app.select_run_ids(sorted({i.run_id for i in picked(app)} | set(add.values())))
     from ..core.common import fmt_T
     said = [f"補上 run {'、'.join(f'{o}（配 {r}）' for r, o in add.items())}"] if add else []
     said += [f"run {'、'.join(f'{i.run_id}' + (f'（{fmt_T(i.T_K)}）' if i.T_K is not None else '') for i in none[:4])} 附近沒有同一個溫度、電流往另一邊掃的那一張"] if none else []
@@ -730,7 +742,7 @@ def find_sets(info, runs, by="T", most=16, far=40):
         for k in range(a.run_id - far, a.run_id + far + 1):                                  # 只看附近的編號：一千張也不用兩兩都比
             b = neg.get(k)
             if b is not None and g == b[2] and near_T(a.T_K, b[0].T_K) and abs(top - b[1]) <= 0.1 * top:
-                near.append((scan_up(a) != scan_up(b[0]), abs(k - a.run_id), a.run_id, k, (a.T_K + b[0].T_K) / 2 if by == "T" else None, g))
+                near.append((scan_up(a) != scan_up(b[0]), abs(k - a.run_id), a.run_id, b[0].run_id, (a.T_K + b[0].T_K) / 2 if by == "T" else None, g))
     up, by_id = scan_up(info), {r.run_id: r for r in runs}
     for _way, _gap, i, k, T, g in sorted(near, key=lambda q: q[:4]):
         if i not in used and k not in used:
@@ -773,8 +785,8 @@ def lone_temps(info, runs, most=8):
 
 
 def _sets(app, by):
-    infos = app._selected_infos()
-    return find_sets(infos[0], app.all_runs, by) if infos else []
+    infos = picked(app)
+    return find_sets(infos[0], every(app), by) if infos else []
 
 
 def _named(got, k):
@@ -818,7 +830,7 @@ def stay(fn):
 def _stepper(by, what):
     """圖上方的一鍵：換成下一個溫度（閘極）的那一對，看色圖上的線有沒有描對；最後一個之後回到第一個（v2.168.0）。"""
     def at(app):
-        got, ids = _sets(app, by), {i.run_id for i in app._selected_infos()}
+        got, ids = _sets(app, by), {i.run_id for i in picked(app)}
         now = next((k for k, (_v, r) in enumerate(got) if ids & set(r)), -1)
         return got, (now + 1) % max(len(got), 1)
 
@@ -835,7 +847,7 @@ def _stepper(by, what):
         got, k = at(app)
         return f"{text}：{_named(got, k)}" if len(got) > 1 else None
     go.offer = offer
-    go.first = lambda app: getattr(app, "_ic_step", None) == (by, frozenset(i.run_id for i in app._selected_infos()))
+    go.first = lambda app: getattr(app, "_ic_step", None) == (by, frozenset(i.run_id for i in picked(app)))
     return go
 
 
@@ -1071,17 +1083,23 @@ def item_parts(m, p, fs, run=None):
             for key in ("v", "d", "other_v", "other_d"):
                 t[key] = np.where(np.asarray(t[key], float) > s["g"][-1] * (1 + 1e-9), np.nan, t[key])
         t["beyond"] = LM.few((t["short"] > 0) & ~np.isfinite(np.asarray(t["v"], float)) & ~np.isfinite(np.asarray(t["d"], float)))      # 電流沒掃到 Ic 的磁場
-        marks = lambda book, kind, sw=t["swap"]: {r: a for on in (False, True) for r, a in book.get((run, side, kind + "s" * on), {}).items() if r in where and sw[where[r]] == on}      # noqa: E731, B023
         skip = int(getattr(m, "first", 0))                                    # 只用了整張圖的一段（磁場來回掃）：第幾條照整張圖算（v2.213.0）
-        where = {int(r) + skip: j for j, r in enumerate(s["row"])}
+        idx = h["idx"][s["row"]]
+        home = [(run, int(r) + skip) for r in s["row"]] if not m.src else list(zip(m.src["run"][idx].tolist(), m.src["pos" if side > 0 else "neg"][idx].tolist()))      # 每一條是哪一筆的第幾條（好幾筆接成一張的各記各的，v2.219.0）
+        where = {w: j for j, w in enumerate(home)}
+
+        def marks(book, kind, sw=t["swap"], side=side, where=where):
+            """手動改的 → {這張圖的第幾條: 值}。"""
+            return {where[r_, r]: a for on in (False, True) for r_ in dict.fromkeys(w[0] for w in where) for r, a in book.get((r_, side, kind + "s" * on), {}).items()
+                    if (r_, r) in where and sw[where[r_, r]] == on}
         for kind in KINDS:
             y = np.array(t[kind])
             if kind == "v" and p.get("tr_at") == AT[1]:
                 y = y + t["mid"]
-            put = {where[r]: a for r, a in marks(fixed, kind).items() if a is not None}
+            put = {j: a for j, a in marks(fixed, kind).items() if a is not None}
             for j, a in put.items():
                 y[j] = a
-            off = [where[r] for r in marks(gone, kind) if np.isfinite(y[where[r]])]
+            off = [j for j in marks(gone, kind) if np.isfinite(y[j])]
             t["raw_" + kind] = np.array(y)
             y[off] = np.nan
             t[kind], t["moved_" + kind], t["off_" + kind] = y, sorted(set(put) - set(off)), off
@@ -1092,7 +1110,7 @@ def item_parts(m, p, fs, run=None):
         t["dead"] = t["dead"] & ~np.isin(np.arange(len(t["v"])), t["moved_v"])      # 沒有超導的磁場 Ic 就是 0（自己拖過的照自己的）
         for key in ("v", "raw_v") if i0 else ():
             t[key] = np.where(t["dead"] & np.isfinite(t[key]), 0.0, t[key])
-        out.append(dict(dict(s, g=s["g"] + t["i0"]) if i0 else s, **t, side=side, lock=lock, idx=h["idx"][s["row"]], row=np.asarray(s["row"]) + skip))
+        out.append(dict(dict(s, g=s["g"] + t["i0"]) if i0 else s, **t, side=side, lock=lock, idx=idx, row=np.array([w[1] for w in home]), **(dict(run_at=np.array([w[0] for w in home])) if m.src else {})))
     if len(out) == 2:                                                        # 從 −5 掃到 +500 μA：負的那邊只沾到一點點、什麼都沒有，不能當成一張 I⁻（會和自己配成一對，真的 I⁻ 那張就沒有人配）
         out = [q for q, o in (out, out[::-1]) if q["g"][-1] > 0.2 * o["g"][-1] or np.isfinite(q["v"]).any() or np.isfinite(q["d"]).any()]
     return out
@@ -1109,9 +1127,8 @@ def by_hand(parts):
     """手動拿掉的點 → {run: 幾個磁場}（Result.taken，v2.217.0）。平均過的拆回每一張；兩種描法拿掉同一個磁場只算一次。"""
     out = {}
     for q in (m for q in parts for m in AV.members(q)):
-        n = len({*q.get("off_v", ()), *q.get("off_d", ())})
-        if n:
-            out[int(q["run"])] = out.get(int(q["run"]), 0) + n
+        for r in MG.origin(q)[sorted({*q.get("off_v", ()), *q.get("off_d", ())})]:      # 接起來的：各算各的
+            out[int(r)] = out.get(int(r), 0) + 1
     return out
 
 
@@ -1173,6 +1190,11 @@ def pid_at(q, j, kind):
     return point_id(int(q["run_at"][j]) if "run_at" in q else q["run"], q["side"], q["row"][j], kind, q["swap"][j])
 
 
+def line_id(q):
+    """這條線在 names、call 裡的鑰匙：「60+」「60-」（接起來的用第一筆的）。"""
+    return f"{int(q['run'])}{'+' if q['side'] > 0 else '-'}"
+
+
 def spikes(parts, line, names, ss, fs, bu, unit):
     """單獨突出的點 → (一行提醒或 [], [id…])。line(q) → (每個磁場的 Ic, 每一點是哪一種描法)；names：{"60+": 名字}（v2.193.0）。
     兩種高度輪流出現的磁場另外寫一行，不列進要刪的（v2.209.0）。旁邊的磁場都先跳一小步、只有它沒有的（Ic 就是主要那一跳）：是真的量到的，不說是描錯（v2.212.0）。"""
@@ -1181,10 +1203,11 @@ def spikes(parts, line, names, ss, fs, bu, unit):
         y, kind = line(q)
         step = float(np.median(np.diff(q["g"])))
         got, turn = J.in_turns(y, J.spikes(y, step), step)
-        n = f"{q['run']}{'+' if q['side'] > 0 else '-'}"
+        n = line_id(q)
+        called = names.get(n) or f"run {q['run']}{n[-1]}"
         if turn:
             at, pair = np.sort(q["B"][[j for j, _b in turn]]) / ss, np.sort([(float(y[j]), float(b)) for j, b in turn], axis=1) / fs
-            both.append(f"{names.get(n) or 'run ' + n} 在 " + (f"{at[0]:.3g} ~ {at[-1]:.3g} {bu}" if len(at) > 1 else f"{at[0]:.3g} {bu} 附近").replace("-", "−") + f"（約 {np.median(pair[:, 0]):.3g} 和 {np.median(pair[:, 1]):.3g} {unit}）")
+            both.append(f"{called} 在 " + (f"{at[0]:.3g} ~ {at[-1]:.3g} {bu}" if len(at) > 1 else f"{at[0]:.3g} {bu} 附近").replace("-", "−") + f"（約 {np.median(pair[:, 0]):.3g} 和 {np.median(pair[:, 1]):.3g} {unit}）")
         if not got:
             continue
         ids += [pid_at(q, j, kind[j]) for j, _base in got]
@@ -1192,7 +1215,7 @@ def spikes(parts, line, names, ss, fs, bu, unit):
         plain = [(j, base) for j, base in got if y[j] > base and not two[j] and two[max(j - 3, 0):j + 4].sum() >= 3]
         for some, where in ((plain, bare), ([w for w in got if w not in plain], out)):
             if some:
-                where.append(f"{names.get(n) or 'run ' + n} 在 " + "、".join(f"{q['B'][j] / ss:.3g} {bu}（{y[j] / fs:.3g}，旁邊約 {base / fs:.3g} {unit}）".replace("-", "−") for j, base in some[:4]) + (f" 等 {len(some)} 點" if len(some) > 4 else ""))
+                where.append(f"{called} 在 " + "、".join(f"{q['B'][j] / ss:.3g} {bu}（{y[j] / fs:.3g}，旁邊約 {base / fs:.3g} {unit}）".replace("-", "−") for j, base in some[:4]) + (f" 等 {len(some)} 點" if len(some) > 4 else ""))
     told = ["兩種高度輪流出現：" + "；".join(both) + "。附近的磁場也有一樣的兩種高度，比較像兩種狀態在換，不是描錯，沒有列進單獨突出的點"] if both else []
     if bare:
         told += ["只有這幾個磁場沒有先跳那一小步，Ic 就是主要那一跳：" + "；".join(bare) + "。是真的量到的，不是描錯；不想畫就按圖上方「刪掉單獨突出的點」"]
@@ -1496,9 +1519,9 @@ def same_again(info, runs):
 
 def add_same(app):
     """一鍵：同樣條件重掃的都選起來，平均成一條（JDE、描線、多筆 Ic(B)；v2.196.0）。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    more = {k for i in infos for k in same_again(i, app.all_runs)} - have
+    more = {k for i in infos for k in same_again(i, every(app))} - have
     if more:
         app.select_run_ids(sorted(have | more))
     app.set_params({"jde_avg": True})
@@ -1507,9 +1530,9 @@ def add_same(app):
 
 def _same_offer(app, text):
     """有還沒選的重掃，或選了但沒有平均 → 給按鈕。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    again = {k for i in infos for k in same_again(i, app.all_runs)} if infos and len(infos) <= 12 else set()
+    again = {k for i in infos for k in same_again(i, every(app))} if infos and len(infos) <= 12 else set()
     return text if again - have or (again and not app.current_param("jde_avg")) else None
 
 
@@ -1518,9 +1541,9 @@ add_same.offer = _same_offer
 
 def add_rescans(app):
     """一鍵：重掃的同一段（同方向、反方向都可以）也選起來，看跳點有沒有跳在同樣的磁場。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    more = [k for i in infos[:2] for k in rescans(i, app.all_runs) if k not in have]
+    more = [k for i in infos[:2] for k in rescans(i, every(app)) if k not in have]
     if not more:
         app.status("沒有找到重掃的：要同一組接點、同一個溫度、同一種電流，磁場大部分重疊", "info")
         return
@@ -1530,9 +1553,9 @@ def add_rescans(app):
 
 
 def _again_offer(app, text):
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    return text if infos and len(infos) <= 2 and any(k not in have for i in infos for k in rescans(i, app.all_runs)) else None
+    return text if infos and len(infos) <= 2 and any(k not in have for i in infos for k in rescans(i, every(app))) else None
 
 
 add_rescans.offer = _again_offer
@@ -1555,9 +1578,9 @@ def finer_scans(info, runs):
 
 def add_finer(app):
     """一鍵：選起來的每一張，中間有補掃的也選起來（JDE 頁會接成一條）。"""
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    more = {finer_scans(i, app.all_runs) for i in infos} - have - {None}
+    more = {finer_scans(i, every(app)) for i in infos} - have - {None}
     if not more:
         app.status("沒有找到補掃的：要同一組接點、同一個溫度、同一種電流、往同一邊掃，磁場範圍比原本的窄", "info")
         return
@@ -1566,9 +1589,9 @@ def add_finer(app):
 
 
 def _finer_offer(app, text):
-    infos = app._selected_infos()
+    infos = picked(app)
     have = {i.run_id for i in infos}
-    return text if infos and any(finer_scans(i, app.all_runs) not in have | {None} for i in infos) else None
+    return text if infos and any(finer_scans(i, every(app)) not in have | {None} for i in infos) else None
 
 
 add_finer.offer = _finer_offer
@@ -1782,7 +1805,7 @@ def ic_trace(fig, items, p):
             ax.plot(x, np.where(edge, q[kind] / fs, np.nan), color=col, lw=0.8, ls=":", gid="nohover")
             SK.note(ax.plot(x[fill], (q[kind] / fs)[fill], ls="none", marker=kw.get("marker") or "o", ms=kw.get("ms", 3), mfc="none", mec=col, mew=0.8, gid="nohover")[0], SK.FILLED)
             for j in np.flatnonzero(fill):                                    # 點它 = 排除原始的 V 的那一點（那裡沒有 dV/dI 的點）
-                pts.append((float(x[j]), float(q[kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], "v", q["swap"][j]), ax, j in q["moved_v"], ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]))
+                pts.append((float(x[j]), float(q[kind][j] / fs), pid_at(q, j, "v"), ax, j in q["moved_v"], ln, call[line_id(q)]))
         step = float(np.median(np.diff(q["g"]))) / fs
         if p.get("tr_err") and ax in overs.values():                          # ±（校正後的範圍；v2.196.0）
             more, err = (w / fs for w in reading(q, kind))
@@ -1798,7 +1821,7 @@ def ic_trace(fig, items, p):
         if q["off_" + kind]:
             crossed(ax, x[q["off_" + kind]], q["raw_" + kind][q["off_" + kind]] / fs)
         for j in q["moved_" + kind]:
-            pid = point_id(q["run"], q["side"], q["row"][j], kind, q["swap"][j])
+            pid = pid_at(q, j, kind)
             mk, = ax.plot([x[j]], [y[j]], "D", ms=5, color=col, mec="white", mew=0.9, ls="none", zorder=9, gid="nohover")
             mk.lta_drag = Drag("tr_fix", q["run"], axis="y", value=lambda v, _old, pid=pid: _moved(pid, v * fs, off_), group=("fix", pid), step=step / 5,
                                menu=[("恢復自動", lambda _old, pid=pid: {"tr_fix": lambda old: set_fix(old, pid, None)}),
@@ -1809,16 +1832,16 @@ def ic_trace(fig, items, p):
             for a_ in ax.lines[before:]:
                 a_.lta_groups = (*(getattr(a_, "lta_groups", None) or ()), SIDE_KEY[q["side"]])
         if "far" in q:                                                         # 平均過的：點它 = 刪掉離其他幾張最遠的那一張的那一點；細線 = 原本的每一張
-            pts.extend((float(x[j]), float(y[j]), pid_at(q, j, kind), ax, False, ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]) for j in np.flatnonzero(np.isfinite(y)))
+            pts.extend((float(x[j]), float(y[j]), pid_at(q, j, kind), ax, False, ln, call[line_id(q)]) for j in np.flatnonzero(np.isfinite(y)))
             for m in q["each"]:
                 if not many:
                     SK.note(ax.plot(*GL.join(m["B"] / ss, m[kind] / fs, **torn(m)), "-", color=col, lw=0.6, alpha=0.4, gid="nohover", label="_nolegend_")[0], SK.AVERAGED)
                 off = m["off_" + kind]
                 if off:
                     crossed(ax, m["B"][off] / ss, m["raw_" + kind][off] / fs)
-                    pts.extend((float(m["B"][j] / ss), float(m["raw_" + kind][j] / fs), point_id(m["run"], m["side"], m["row"][j], kind, m["swap"][j]), ax, False, ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]) for j in off)
+                    pts.extend((float(m["B"][j] / ss), float(m["raw_" + kind][j] / fs), pid_at(m, j, kind), ax, False, ln, call[line_id(q)]) for j in off)
         for j in np.flatnonzero(np.isfinite(q["raw_" + kind]) & (True if skip is None else ~skip)):
-            pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), point_id(q["run"], q["side"], q["row"][j], kind, q["swap"][j]), ax, j in q["moved_" + kind], ln, call[f"{q['run']}{'+' if q['side'] > 0 else '-'}"]))
+            pts.append((float(x[j]), float(q["raw_" + kind][j] / fs), pid_at(q, j, kind), ax, j in q["moved_" + kind], ln, call[line_id(q)]))
         return ln
 
     ss = v0.s_scale or 1.0

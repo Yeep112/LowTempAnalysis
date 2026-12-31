@@ -148,46 +148,93 @@ def measure(a, b, by, zero=None):
                 tops=(_top(p), _top(y)), same_way=a["out"] == b["out"], slow=OW.of_two(a, b, lambda q: side_line(q, by), step))
 
 
-def switch_plan(g, pair):
+def switch_plan(g, pair, by):
     """要做 ±I 輪流切換（1D 的整流那一頁）：磁場、電流設多少（v2.199.0，使用者 2026-12-29「以這張圖來說 我應該怎麼設定範圍」）
-    → dict(B, lo, hi = 可以用的電流, I, on = 哪一邊會是正常態, V = 那時候的電壓（沒有就 NaN）)；兩邊差得不夠多 → None。
-    磁場 = 不對稱最大的地方。電流：離兩邊的 Ic 各 4 倍誤差以上；比較小的那一邊跳了之後還有別的台階（bulk、接點自己的轉變）→ 要在最後一個台階上面，正常態才是一個乾淨的值。"""
-    d = np.asarray(g["d"], float)
-    three = np.array([np.nanmedian(d[max(i - 1, 0):i + 2]) if np.isfinite(d[max(i - 1, 0):i + 2]).sum() >= 2 else np.nan for i in range(len(d))])      # 單獨一點突出的不算
-    if not np.isfinite(three).any():
+    → dict(B, lo, hi = 可以用的電流, I, on = 哪一邊會有電阻, V = 那時候的電壓（沒有就 NaN）, rest = 另一邊的電壓（分不出 0 就 0）, part = 有電阻的那一邊只跳了先跳的那一小步時，電阻是整個跳上去的幾成（不是就 None）,
+    main、first = part 時，那一邊整個跳上去、另一邊先跳的電流)；兩邊差得不夠多 → None。
+    電流：離兩邊的 Ic 各 4 倍誤差以上；比較小的那一邊跳了之後還有別的台階（bulk、接點自己的轉變）→ 要在最後一個台階上面，正常態才是一個乾淨的值。
+    先跳一小步的樣品（v2.219.0）：一邊 0、一邊完全正常態，要「小的那一邊整個跳上去」到「大的那一邊先跳」中間；挑這一段最寬的磁場，不管頁面上選哪一種 Ic。
+    哪個磁場都沒有這一段 → 退而求其次：小的那一邊只跳先跳的那一小步，另一邊還是 0，照實說（以前寫成「會是正常態」）。"""
+    def ends(q, on_g):
+        y, z = on_g(side_line(q, by)), on_g(other_line(q, by))
+        return np.fmin(y, z), np.fmax(y, z)
+
+    (p1, p2), (n1, n2) = ends(pair[0], lambda y: y), ends(pair[1], lambda y: differ(g["B"], None, pair[1]["B"], y))
+
+    def widest(lp, ln):
+        """有電阻的那一邊從 lp／ln 開始算 → (最寬的那個磁場, 哪一邊)。單獨一點突出的不算。"""
+        room = np.array([n1 - lp, p1 - ln])
+        on_ = np.isfinite(room).all(axis=0)
+        w = np.where(on_, room.max(axis=0, initial=-np.inf, where=np.isfinite(room)), np.nan)
+        three = np.array([np.nanmedian(w[max(i - 1, 0):i + 2]) if np.isfinite(w[max(i - 1, 0):i + 2]).sum() >= 2 else np.nan for i in range(len(w))])
+        if not np.isfinite(np.where(on_, three, np.nan)).any():
+            return None
+        j_ = int(np.nanargmax(np.where(on_, three, np.nan)))
+        return j_, 1 if room[0, j_] >= room[1, j_] else -1
+
+    def span(lp, ln):
+        got = widest(lp, ln)
+        if got is None:
+            return None
+        j_, on_ = got
+        low_, high_ = (float(lp[j_]), float(n1[j_])) if on_ > 0 else (float(ln[j_]), float(p1[j_]))
+        e = max(float(g["we"][j_]) / np.sqrt(2), 0.5 * g["step"])
+        a_, b_ = low_ + 4 * e, high_ - 4 * e
+        return (j_, on_, low_, high_, a_, b_) if b_ - a_ > 4 * g["step"] else None
+
+    whole = span(p2, n2)
+    got_ = whole or span(p1, n1)
+    if got_ is None:
         return None
-    j = int(np.nanargmax(np.abs(np.where(np.isfinite(d), three, np.nan))))
-    low, high = sorted((float(g["p"][j]), float(g["n"][j])))
-    err = max(float(g["we"][j]) / np.sqrt(2), 0.5 * g["step"])
-    a, b = low + 4 * err, high - 4 * err
-    if not b - a > 4 * g["step"]:
-        return None
-    on = -1 if d[j] > 0 else 1                                               # Ic 比較小的那一邊會變成正常態
-    q = min(AV.members(pair[0] if on > 0 else pair[1]), key=lambda m: float(np.abs(m["B"] - g["B"][j]).min()))
-    k, V = int(np.abs(q["B"] - g["B"][j]).argmin()), np.nan
+    j, on, low, high, a, b = got_
+    near = lambda side: (lambda m: (m, int(np.abs(m["B"] - g["B"][j]).argmin())))(min(AV.members(side), key=lambda m: float(np.abs(m["B"] - g["B"][j]).min())))      # noqa: E731
+    (q, k), (q0, k0), V = near(pair[0] if on > 0 else pair[1]), near(pair[1] if on > 0 else pair[0]), np.nan
     D, gm = np.abs(np.asarray(q["D"][k], float)), np.asarray(q["gm"], float)
     top = D[gm > high] if (gm > high).sum() >= 5 else D[-max(len(D) // 5, 5):]
     steps = gm[(gm > low + 3 * g["step"]) & (gm < high) & (D > 1.8 * np.nanmedian(top))]
     if len(steps) and b - (steps[-1] + 3 * g["step"]) > 4 * g["step"]:
         a = max(a, float(steps[-1]) + 3 * g["step"])
-    I = 0.5 * (a + b)
+    I, rest, part = 0.5 * (a + b), 0.0, None
+    v0, g0 = np.asarray(q0["V"][k0], float), np.asarray(q0["g"], float)
+    flat = v0[g0 < 0.5 * low]
+    if not q0.get("lock") and not q.get("lock") and len(flat) >= 4 and len(g0) >= 9:      # 另一邊是不是真的 0：和同一條 IV 小電流那一段比（零點偏掉的不算）。描線沒看到的小台階也擋得住
+        calm = np.array([np.nanmedian(v0[max(i - 3, 0):i + 4]) for i in range(len(v0))]) - np.nanmedian(flat)
+        sure = max(0.01 * abs(float(np.interp(I, q["g"], q["V"][k]))), 3 * float(np.nanstd(flat)))
+        off = g0[(np.abs(calm) > sure) & (g0 > 0.5 * low)]
+        if len(off) and off[0] < b:
+            room = high - b                                                  # 離 Ic 留多遠
+            if off[0] - room - a > 4 * g["step"]:
+                b = float(off[0]) - room
+                I = 0.5 * (a + b)
+            else:
+                rest = abs(float(np.interp(I, g0, calm))) if off[0] <= I else 0.0
+                b = b if rest else max(float(off[0]), I)
     if not q.get("lock"):
-        V = abs(float(np.interp(I, q["g"], q["V"][k])))
-    return dict(B=float(g["B"][j]), lo=a, hi=b, I=I, on=on, V=V, low=low, high=high)
+        V, full = abs(float(np.interp(I, q["g"], q["V"][k]))), abs(float(np.nanmedian(q["V"][k][-5:] / q["g"][-5:]))) * I
+        if whole is None and full > 0:
+            part = V / full if V < 0.6 * full else None                      # 電壓已經是整個跳上去的六成以上：描線分兩種分得不乾淨，照電壓說
+    elif whole is None:
+        part = np.nan
+    return dict(B=float(g["B"][j]), lo=a, hi=b, I=I, on=on, V=V, low=low, high=high, rest=rest, part=part, main=float((p2 if on > 0 else n2)[j]), first=high)
 
 
-def switch_words(got, pairs, names, ok, ss, bu, cur):
+def switch_words(got, pairs, names, ok, by, ss, bu, cur):
     """上面那個寫成一行建議：好幾個溫度挑電流範圍最寬的。"""
-    best = max(((w, i) for i in ok for w in [switch_plan(got[i], pairs[i])] if w), key=lambda t: (t[0]["hi"] - t[0]["lo"]) / t[0]["hi"], default=None)
+    best = max(((w, i) for i in ok for w in [switch_plan(got[i], pairs[i], by)] if w), key=lambda t: (t[0]["part"] is None, (t[0]["hi"] - t[0]["lo"]) / t[0]["hi"]), default=None)
     if best is None:
         return []
     w, i = best
     say = lambda x: f"{x / ss:.3g}".replace("-", "−")      # noqa: E731
     c = got[i]["c"]
     volt = "，約 " + M.si_text(w["V"], "V", 3) if np.isfinite(w["V"]) and w["V"] > 0 else ""
+    does = "會是正常態"
+    if w["part"] is not None:
+        does = "只會先跳一步"
+        volt += f"（整個跳上去的 {100 * w['part']:.2g} %）" if volt and np.isfinite(w["part"]) else ""
     return [f"想做 ±I 輪流切換（論文的方波、整流圖）：{names[i] + '、' if len(ok) > 1 else ''}磁場 {say(w['B'])} {bu}，|I| = {cur(w['I'])}（{cur(w['lo'])} ~ {cur(w['hi'])} 都可以）。"
-            f"{'I > 0' if w['on'] > 0 else 'I < 0'} 會是正常態{volt}，另一邊是 0"
-            + (f"；對照量在 {say(2 * c - w['B'])} {bu}，要對調" if np.isfinite(c) else "") + "。寫法和注意事項：1D「±I 輪流切換」的說明"]
+            f"{'I > 0' if w['on'] > 0 else 'I < 0'} {does}{volt}，另一邊{'是 0' if not w['rest'] else '約 ' + M.si_text(w['rest'], 'V', 2) + '，不是 0'}"
+            + (f"；對照量在 {say(2 * c - w['B'])} {bu}，要對調" if np.isfinite(c) else "")
+            + (f"。做不到一邊 0、一邊完全正常態：要整個跳上去得超過 {cur(w['main'])}，可是另一邊 {cur(w['first'])} 就先跳一步了" if w["part"] is not None and w["main"] > w["first"] else "") + "。寫法和注意事項：1D「±I 輪流切換」的說明"]
 
 
 def _runs(q):
@@ -1319,7 +1366,7 @@ def diode(fig, items, p):
         export["jumps_by_T"] = (["curve", "step", *[h for i in ok for h in (f"B ({bu}) {tagged[i]}", f"size ({unasc}) {tagged[i]}", f"size / Ic max {tagged[i]}")]], table)
     if hop:
         export["jumps"] = (["set", "curve", f"B ({bu})", f"jump of the size ({unasc})", "run"], hop)
-    advice = ([OW.AGAIN] if slow else []) + SM.average_plan([m for g in both_ for q_ in g if q_ is not None for m in AV.members(q_)], fs, unit, ss, bu) + rescan_plan(got, pairs, names if many else [f"run {runs[ok[0]]}"], ok, ss, bu) + repeat_plan(got, pairs, names, ok, by, cur) + switch_words(got, pairs, names, ok, ss, bu, cur)
+    advice = ([OW.AGAIN] if slow else []) + SM.average_plan([m for g in both_ for q_ in g if q_ is not None for m in AV.members(q_)], fs, unit, ss, bu) + rescan_plan(got, pairs, names if many else [f"run {runs[ok[0]]}"], ok, ss, bu) + repeat_plan(got, pairs, names, ok, by, cur) + switch_words(got, pairs, names, ok, by, ss, bu, cur)
     if any(verdict(got[i]) in ("field", "both", "mix") for i in ok):
         c = q["c"] / ss
         advice += [f"確認零磁場有沒有：加熱到 Tc 以上、零磁場降溫，在 {c - 0.5:.2g} ~ {c + 0.5:.2g} {bu} 之間重複量 I⁺、I⁻ 各 10 次以上，看 I⁺ + I⁻ 的平均是不是 0（那些 IV 在 1D 一起選起來，用「重複量 I⁺、I⁻」）".replace("-", "−")]

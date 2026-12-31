@@ -146,6 +146,7 @@ class FitToolbar(NavigationToolbar2Tk):
     def home(self, *args):
         self._on_home()
 from .widgets import card, section_title, Chip, ChipBar, ChoiceBar, ScrollFrame, Segmented, FeatureList, Paned, Tooltip, Flow, notes_dialog, RowTip, scroll_dialog, one_line, round_box, text_width, Pill, WrapCheck, req_size, pack_row, conf_new, paint_now
+from ..core import beside as BESIDE
 from ..core import bgdraw as BG
 from ..core import tmpfiles as TMP
 
@@ -8489,7 +8490,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                     "在篩選框打 T_ 只顯示有溫度的資料，再按「全選」")
         sel = len(self.tree.selection())
         if not a.multi and sel > 1:
-            return f"這個功能一次分析一筆（目前用第一筆 run {items[0].run_id}）；在清單按 ↑ / ↓ 換下一筆"
+            return f"這個功能一次分析一筆（目前用第一筆 run {'&'.join(str(it.run_id) for it in items)}）；在清單按 ↑ / ↓ 換下一筆"
         return None
 
     # ---------------------------------------------------------------- 參數值（每個資料庫各自記住）
@@ -9253,8 +9254,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             items = self._items()
         except Exception:
             items = []
-        if not a.multi:
-            items = items[:1]
+        items = a.use(items)
         defaults = {}
         if a.item_defaults and items:
             try:
@@ -9436,8 +9436,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             items = self._items()
         except Exception:
             items = []
-        if not a.multi:
-            items = items[:1]
+        items = a.use(items)
         try:
             defaults = a.item_defaults(items, self._params(per_item=False)) if items else {}
         except Exception:
@@ -9474,7 +9473,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         tr = getattr(self, "item_tree", None)
         rids = [int(i) for i in tr.get_children()] if tr is not None else []
         if not rids:
-            rids = [it.run_id for it in (self._items() if a.multi else self._items()[:1])]
+            rids = [it.run_id for it in a.use(self._items())]
         try:
             vals = series_values(text, len(rids))
             for v in vals:
@@ -11545,8 +11544,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
             self._set_busy(None)
             self._welcome()
             return
-        if not a.multi:
-            items = items[:1]
+        items = a.use(items)
         if not all(a.supports_condition(it.info.condition) for it in items):
             twin = self._twin(a, items)
             conds = "、".join(sorted({CONDITIONS[it.info.condition]["short"] for it in items}))
@@ -11559,8 +11557,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 self._build_params()
                 self.status(f"選取的是{conds}資料 → 自動改用「{twin.name}」", "ok")
                 a = twin
-                if not a.multi:
-                    items = items[:1]
+                items = a.use(items)
             else:
                 self._set_plot_header(a, items)
                 self._compute_gen += 1
@@ -14550,8 +14547,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         """文字結果 + 「量測建議」那一段（v2.172.0）：放在摘要下面、自己一段，不想看就點一下收起來（會記住）。只是顯示：結果檔、匯出的文字不含這一段。"""
         from ..analysis2d import next_scan as NS
         try:
-            infos = [it.info for it in items]
-            lines = NS.moved_on(infos, self.all_runs, str(res.text or "")) + list(getattr(res, "advice", ()) or ()) + NS.missing(infos, self.all_runs)      # 中心還能不能用 → 磁場要設多少的表 → 還缺哪幾張（這一塊平常只看得到七行）
+            infos, runs = BESIDE.listed([it.info for it in items]), BESIDE.listed(self.all_runs)      # 分成好幾筆量的當成一張（v2.219.0）
+            lines = NS.moved_on(infos, runs, str(res.text or "")) + list(getattr(res, "advice", ()) or ()) + NS.missing(infos, runs)      # 中心還能不能用 → 磁場要設多少的表 → 還缺哪幾張（這一塊平常只看得到七行）
         except Exception:
             _swallowed()
             lines = []

@@ -661,8 +661,21 @@ def gate(func, trim=False, twins=False):
         got = [trimmed(it) for it in items]
         use = [w for it in got for w in (legs.both(evenout.grained(it)) if twins else [legs.outward(evenout.grained(it))])] if trim else items      # 每一條來回掃的只用往外掃的那一半（v2.208.0）
         res = with_fix(func(fig, use, p))
+        if trim and "tr_use" in p:
+            _lockin(res, use, p)
         return tell(res, flat_words(got, trim) + over_words(items) + evenout.words(items) + (legs.words(use) if trim else legs.fixed_words(legs.was_fixed(items), brief=True)))
     return run
+
+
+def _lockin(res, items, p):
+    """選的是 lock-in、先跳的那一小步要看直流電壓才有 → 說出來、給按鈕、結果卡標 ⚠（v2.219.0）。"""
+    from .registry import Result
+    from ..analysis2d import _small as SM
+    got = SM.behind_lockin(items, p) if isinstance(res, Result) else None
+    if got:
+        line, button = SM.lockin_words(got)
+        tell(res, [line], "lock-in 看不到先跳的那一小步（見下面的說明），這裡都是主要那一跳")
+        res.actions = [button, *(res.actions or [])]
 
 
 def gate_fn(fn):
@@ -670,5 +683,10 @@ def gate_fn(fn):
     @functools.wraps(fn)
     def run(items, *a, **k):
         from . import evenout, legs
-        return fn([legs.outward(evenout.grained(trimmed(it))) for it in items], *a, **k)
+        use = [legs.outward(evenout.grained(trimmed(it))) for it in items]
+        out = fn(use, *a, **k)
+        if a and isinstance(a[0], dict) and "tr_use" in a[0] and len(a) > 1:       # 背景先看好（畫圖的時候直接拿）
+            from ..analysis2d._small import behind_lockin
+            behind_lockin(use, a[0])
+        return out
     return run

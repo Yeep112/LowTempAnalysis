@@ -410,8 +410,7 @@ def offscreen(app, raw=False, data=False, again=False):
         done = done if done and done[0] is a and done[1] is app.last_items else None
         if done:
             items = list(app.last_items)
-        if not a.multi:
-            items = items[:1]
+        items = a.use(items)
         p = dict(app._plot_params())
         if done and done[2] is not None:
             p["_data"] = done[2]

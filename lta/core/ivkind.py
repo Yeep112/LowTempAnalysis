@@ -172,6 +172,9 @@ def _print(*arrays):
 
 def _raw(it):
     """沒做過資料處理的同一筆（開了平滑、微分、log 都不影響判斷）。"""
+    from .beside import Joined
+    if isinstance(it, Joined):
+        return it.each(_raw)
     if getattr(it, "steps", None) and getattr(it, "ds", None) is not None:
         from .registry import Item
         return Item(it.ds, "", "", steps=[])
@@ -432,6 +435,7 @@ def over_words(far):
 
 def _tell(res, no, unsure, seen, what, warm=False):
     from ..analysis2d._common import fmt_current
+    from .beside import ids_of
     from .registry import Result
     if not isinstance(res, Result):
         return
@@ -442,7 +446,7 @@ def _tell(res, no, unsure, seen, what, warm=False):
     if no:
         out.append(f"沒有用來算 {what}：" + "；".join(f"run {it.run_id} {NAME[v['kind']]}" for it, v in no[:6]) + (f" …共 {len(no)} 筆" if len(no) > 6 else "")
                    + "（沒有看到超導轉變）")
-        res.actions = list(res.actions or []) + [("那幾筆也要算", _act("yes", [it.run_id for it, _v in no]))]
+        res.actions = list(res.actions or []) + [("那幾筆也要算", _act("yes", [r for it, _v in no for r in ids_of(it)]))]
     for it, v in unsure[:3]:
         out.append(f"⚠ run {it.run_id} 看不出是不是超導轉變：{why(v)}")
     if len(unsure) > 3:
@@ -451,7 +455,7 @@ def _tell(res, no, unsure, seen, what, warm=False):
         for name, _text in res.cards or ():
             res.doubt.setdefault(name, f"run {unsure[0][0].run_id} 看不出是不是超導轉變：" + why(unsure[0][1]))
     if unsure:
-        res.actions = list(res.actions or []) + [("✎ 判斷錯了…", _wrong([it.run_id for it, _v in unsure]))] if not any(t.startswith("✎ 判斷錯了") for t, _f in res.actions or ()) else res.actions
+        res.actions = list(res.actions or []) + [("✎ 判斷錯了…", _wrong([r for it, _v in unsure for r in ids_of(it)]))] if not any(t.startswith("✎ 判斷錯了") for t, _f in res.actions or ()) else res.actions
     soft = next(((it, v) for it, v in seen if v and v["kind"] == "round" and v["sc"] == "yes"), None)
     if soft:
         got = criteria(soft[1])

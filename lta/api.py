@@ -259,13 +259,37 @@ def plot(db, runs=None, guids=None, analysis="曲線（IV / VI）", params=None,
     lang     圖上的字："zh"（中文）、"en"（英文，v2.191.0）
     view     每張子圖的範圍、軸名稱、log：[{"xlim": (a, b), "ylim": ..., "xlabel": ..., "yscale": "log"}, ...]
     """
+    import matplotlib
     a = find_analysis(analysis)
     sess = session or Session(db, use_saved=use_saved)
-    with sess.applied(channel=channel, units=units):
+    with sess.applied(channel=channel, units=units), matplotlib.rc_context(_fonts()):
         fig, res = _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, view, suptitle, style)
     from .core import figtext
     figtext.speak(fig, lang)
     return fig, res
+
+
+def _fonts():
+    """腳本、notebook 裡 matplotlib 預設的字型沒有中文，軸名、圖例會變方框（v2.219.0）→ 你設的字型後面補一個中文字型。已經有的、找不到的不動。"""
+    import matplotlib
+    from matplotlib import font_manager
+    rc = matplotlib.rcParams
+    try:
+        from .gui import theme as T
+        found = T.cjk_font_candidates()
+    except ImportError:                                   # 沒有 tkinter 的環境
+        return {}
+    mine = [n for f in rc["font.family"] for n in (rc["font.sans-serif"] if f == "sans-serif" else [f])]
+    if not found or set(mine) & set(found):
+        return {}
+    have = {f.name for f in font_manager.fontManager.ttflist}
+    mine = [n for n in mine if n in have][:1]             # 只留真的有裝的第一個：每多一個，每段字都要多找一次
+    try:
+        new = tuple(int(x) for x in matplotlib.__version__.split(".")[:2]) >= (3, 6)
+    except ValueError:
+        new = False
+    names = mine + found[:1] if new else found[:1] + mine  # 舊版只會用第一個
+    return {"font.family": names, "font.sans-serif": names, "axes.unicode_minus": False}
 
 
 def _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, view, suptitle, style):
@@ -280,8 +304,7 @@ def _plot(sess, a, runs, guids, params, pipeline, labels, colors, fig, figsize, 
     if not infos:
         raise ValueError("要給 runs=[...] 或 guids=[...]")
     items = sess.items(infos, pipeline=pipeline, labels=labels, colors=colors)
-    if not a.multi:
-        items = items[:1]
+    items = a.use(items)
     p = defaults_for(a, items)
     for k, val in (params or {}).items():
         if isinstance(val, dict) and k in p and isinstance(p[k], dict):

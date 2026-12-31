@@ -199,6 +199,13 @@ class Analysis:
         """介面上顯示的名稱：4 點 / 2 點量測各自的寫法（沒設定就用 name）。"""
         return (self.titles or {}).get(str(probe), self.name)
 
+    def use(self, items):
+        """選了好幾筆的時候，這個功能要看哪幾筆：一次只看一筆的 → 第一筆（分成好幾筆量、接得起來的一起，v2.219.0）。"""
+        if self.multi:
+            return items
+        from .beside import first
+        return first(items) if self.category == "2D" else items[:1]
+
     @property
     def store_key(self):
         return self.store or self.name
@@ -299,12 +306,17 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
     if needs_sc and compute is not None:
         from .ivkind import gate_compute
         compute = gate_compute(compute, normal_zero, needs_T)
+    from . import beside as BS
+    if category == "2D":                                    # 分成好幾筆量的先接成一張（v2.219.0）
+        compute, prefetch, item_defaults = (f and BS.gate_fn(f, every=f is item_defaults) for f in (compute, prefetch, item_defaults))
 
     def deco(func):
         shown = LM.gate(_fitting(func) if fits else func, trim, twins)
         if needs_sc:
             from .ivkind import gate
             shown = gate(shown, name, needs_sc, normal_zero, needs_T)
+        if category == "2D":
+            shown = BS.gate(shown)
         lst = ANALYSES[category]
         lst[:] = [a for a in lst if a.name != name]        # 重新載入時不重複
         lst.append(Analysis(category, name, shown, params or [], help, multi,

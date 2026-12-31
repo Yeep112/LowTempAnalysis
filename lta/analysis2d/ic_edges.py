@@ -366,19 +366,31 @@ def point_id(rid, sgn, row):
     return f"{int(rid)}{'+' if sgn > 0 else '-'}{int(row)}"
 
 
-def apply_exclude(tr, rid, text, fix=""):
-    """先放手動移過的點（mp / mn = 哪幾列移過），再把使用者排除的點拿掉（旗標 4），排除前的值留在 raw_p / raw_n（畫紅色 ×、點一下放回用）。"""
+def homes(m, rid):
+    """每一條是哪一筆的第幾條 → [(run, 第幾條)…]：好幾筆接成一張的各記各的（v2.219.0）。"""
+    return list(zip(m.src["run"].tolist(), m.src["row"].tolist())) if m.src else [(int(rid), j) for j in range(len(m.z.values))]
+
+
+def apply_exclude(tr, home, text, fix=""):
+    """先放手動移過的點（mp / mn = 哪幾列移過），再把使用者排除的點拿掉（旗標 4），排除前的值留在 raw_p / raw_n（畫紅色 ×、點一下放回用）。
+    home：homes() 的，或一個 run 編號（整張都是那一筆）。"""
     ex, moved = parse_exclude(text), parse_fix(fix)
+    home = [(int(home), j) for j in range(max(len(tr["p"]), len(tr["n"])))] if np.isscalar(home) else home
+    at = {w: j for j, w in enumerate(home)}
+
+    def mine(book, sgn, n):
+        """{這張圖的第幾列: 值}。"""
+        return {at[r_, r]: (book[r_, sgn][r] if isinstance(book[r_, sgn], dict) else None) for r_ in dict.fromkeys(w[0] for w in home) for r in book.get((r_, sgn), ()) if at.get((r_, r), n) < n}
     for sgn, key in ((1, "p"), (-1, "n")):
         tr["m" + key] = np.zeros(len(tr[key]), bool)
-        put = {r: v for r, v in moved.get((int(rid), sgn), {}).items() if 0 <= r < len(tr[key])}
+        put = mine(moved, sgn, len(tr[key]))
         if put:
             rows = list(put)
             for k_, val in ((key, list(put.values())), ("f" + key, 0), ("w" + key, False), ("m" + key, True)):
                 tr[k_] = np.array(tr[k_])
                 tr[k_][rows] = val
         tr["raw_" + key] = np.array(tr[key], float)
-        rows = [r for r in ex.get((int(rid), sgn), ()) if 0 <= r < len(tr[key])]
+        rows = list(mine(ex, sgn, len(tr[key])))
         if rows:
             tr[key] = np.array(tr[key], float)
             tr[key][rows] = np.nan
@@ -952,8 +964,9 @@ def extract(it, p, shift=None):
             continue
         key = "fp" if q["side"] > 0 else "fn"
         tr[key] = np.where(q["on"] & (tr[key] > 0), 5, tr[key]) if len(tr[key]) == len(q["on"]) else tr[key]
-    apply_exclude(tr, it.info.run_id, p.get("edge_exclude", ""), p.get("edge_fix", ""))
-    return dict(v=v, S=S, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], wp=tr["wp"], wn=tr["wn"],
+    home = homes(m, it.info.run_id)
+    apply_exclude(tr, home, p.get("edge_exclude", ""), p.get("edge_fix", ""))
+    return dict(v=v, S=S, home=home, p=tr["p"], n=tr["n"], fp=tr["fp"], fn=tr["fn"], wp=tr["wp"], wn=tr["wn"],
                 raw_p=tr["raw_p"], raw_n=tr["raw_n"], mp=tr["mp"], mn=tr["mn"], note=sweep_note(m.fast.values[0]), own=own,
                 env_w=env_width(p, S), start=(tr.get("start_p"), tr.get("start_n")), bin=tr["bin"], step=tr["step"])
 
@@ -1033,12 +1046,12 @@ def ic_edges(fig, items, p):
             crossed(ax, x[exc], ex["raw_" + key][exc] / fs, label="你排除的（點一下放回）" if key == "p" or not want_p else None)
         moved = np.asarray(ex["m" + key], bool) & np.isfinite(y)
         for j in np.where(moved)[0]:                                  # 手動移過的：◆，可以再拖、方向鍵細調、右鍵恢復自動
-            pid = point_id(rid, sgn, j)
+            pid = point_id(ex["home"][j][0], sgn, ex["home"][j][1])
             mk, = ax.plot([x[j]], [y[j] / fs], "D", ms=5, color=col, mec="white", mew=0.9, ls="none", zorder=9, gid="nohover")
             mk.lta_drag = _fix_drag(pid, rid, fs, (ex.get("step") or 0.0) / fs / 5)
         for j in np.where(np.isfinite(y) | exc)[0]:
             yy = y[j] if np.isfinite(y[j]) else ex["raw_" + key][j]
-            pick_pts.append((float(x[j]), float(yy / fs), point_id(rid, sgn, j), ax, bool(moved[j])))
+            pick_pts.append((float(x[j]), float(yy / fs), point_id(ex["home"][j][0], sgn, ex["home"][j][1]), ax, bool(moved[j])))
         if np.isfinite(env).any():
             ax.plot(x, env / fs, "--", color=col, lw=1.4, label=f"包絡（{lab}）")
         fl = ex["f" + key]

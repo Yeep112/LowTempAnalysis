@@ -275,33 +275,46 @@ def above_of(choice):
     return ABOVE.get(choice, next(iter(ABOVE.values())))
 
 
+def _infos(items):
+    """選的每一筆；分成好幾筆量、接成一張的拆開來看（v2.219.0：不然兩段中間重新降溫過會寫成「沒有」）。"""
+    from .beside import members
+    return [q.info for it in items for q in members(it)]
+
+
+def _inside(r, a, b):
+    """r 之前重新降溫的話，a、b（各自可能是接起來的好幾筆）是不是不在同一次降溫裡。"""
+    ids = [*getattr(a, "ids", (a,)), *getattr(b, "ids", (b,))]
+    return min(ids) < r <= max(ids)
+
+
 def between(items, pairs=()):
     """選了好幾張磁場圖：中間有沒有重新降溫 → 幾行字；pairs = [(正電流的 run, 負電流的 run)…]：一對裡面隔了一次降溫的要特別提醒（v2.184.0；使用者 2026-12-28 同意兩次）。只寫有／沒有／看不出來和 run 編號，沒有 log 就什麼都不寫。"""
     warm = getattr(getattr(items[0], "book", None), "warm", None) if items else None
-    if warm is None or len({it.run_id for it in items}) < 2:
+    infos = _infos(items) if warm is not None else []
+    if len({i.run_id for i in infos}) < 2:
         return []
     above = above_of(None)
-    new, blank = warm.starts([it.info for it in items], above)
-    inside = lambda r, a, b: min(a, b) < r <= max(a, b)      # noqa: E731
-    out, other = [], sorted(r for r in new if not any(inside(r, a, b) for a, b in pairs))      # 隔在一對中間的寫在 ⚠ 那一行，不要講兩次
+    new, blank = warm.starts(infos, above)
+    out, other = [], sorted(r for r in new if not any(_inside(r, a, b) for a, b in pairs))      # 隔在一對中間的寫在 ⚠ 那一行，不要講兩次
     if other:
         out.append(f"run {'、'.join(map(str, other))} 之前重新降溫過（樣品升到 {above:g} K 以上；照冷凍機 log）：卡住的磁通每次降溫會變，前後的磁場中心、正負不一樣，可能是這樣來的")
-    apart = [f"{a} 和 {b}" for a, b in pairs if any(inside(r, a, b) for r in new)]
+    apart = [f"{a} 和 {b}" for a, b in pairs if any(_inside(r, a, b) for r in new)]
     if apart:
         out.append(f"⚠ 正、負電流不是同一次降溫量的：run {'、'.join(apart[:4])}{'…' if len(apart) > 4 else ''}（中間樣品升到 {above:g} K 以上；照冷凍機 log）。I⁺、I⁻ 的差別可能只是磁通卡的位置不同，不能當成二極體效應；同一次降溫裡補量一張")
     if blank:
         some = "、".join(f"{a} 和 {b}" for a, b in blank[:3]) + ("…" if len(blank) > 3 else "")
         out.append(f"run {some} 中間的冷凍機 log 不完整，看不出來有沒有重新降溫")
-    return out or [f"這 {len({it.run_id for it in items})} 張中間沒有重新降溫（樣品沒有升到 {above:g} K 以上；照冷凍機 log）"]
+    return out or [f"這 {len({i.run_id for i in infos})} 張中間沒有重新降溫（樣品沒有升到 {above:g} K 以上；照冷凍機 log）"]
 
 
 def apart(items, pairs):
     """pairs = [(正電流的 run, 負電流的 run)…] → 哪幾對（第幾個）中間重新降溫過；沒有 log、看不出來的不算（v2.187.0：結果卡標 ⚠ 用）。和 between 同一次判斷，不會再讀一次。"""
     warm = getattr(getattr(items[0], "book", None), "warm", None) if items else None
-    if warm is None or len({it.run_id for it in items}) < 2:
+    infos = _infos(items) if warm is not None else []
+    if len({i.run_id for i in infos}) < 2:
         return []
-    new, _blank = warm.starts([it.info for it in items], above_of(None))
-    return [k for k, (a, b) in enumerate(pairs) if any(min(a, b) < r <= max(a, b) for r in new)]
+    new, _blank = warm.starts(infos, above_of(None))
+    return [k for k, (a, b) in enumerate(pairs) if any(_inside(r, a, b) for r in new)]
 
 
 # 名稱標的溫度和 log 差多少算「差太多」（v2.191.0）。固定的，不能調：可以調的話一直換就猜得出溫度
@@ -315,7 +328,7 @@ def off_label(items):
     warm = getattr(getattr(items[0], "book", None), "warm", None) if items else None
     if warm is None:
         return []
-    got = warm.labels([it.info for it in items])
+    got = warm.labels(_infos(items))
     say = lambda want: "、".join(str(r) for r in sorted(got) if got[r] is want)      # noqa: E731
     good, bad, blank = say(True), say(False), say(None)
     out = [f"⚠ run {bad} 名稱標的溫度和冷凍機 log 差太多（差 5 % 或 0.05 K 以上）：對溫度比的時候先不要用，或在清單改成對的溫度"] if bad else []

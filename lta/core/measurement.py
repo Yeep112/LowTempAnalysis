@@ -632,6 +632,10 @@ def si_text(v, unit, digits=5):
     if not unit or not np.isfinite(v):
         return f"{v:.{digits}g}"
     sc, u = si_scale(np.array([abs(float(v))]), unit)
+    if round(abs(v / sc), 9) >= 10 ** digits and u[:-len(unit)] in _PRE_POW:                    # 位數不夠寫：進一級，不要寫成 1.85e+03 μV（v2.219.0）
+        up = _POW_PRE.get(_PRE_POW[u[:-len(unit)]] + 3)
+        if up is not None:
+            sc, u = sc * 1000, up + unit
     return f"{v / sc:.{digits}g} {u}"
 
 
@@ -710,6 +714,9 @@ class Map2D:
     turned: object = None         # 蛇形掃：哪幾條是反方向掃的（已經翻成和第一條一樣的順序；v2.208.0）；一般 = None
     fixed: bool = False           # 固定電流掃磁場（閘極）量的，已經換成每個磁場一條 I–V（v2.213.0，`by_bias`）
     even: object = None           # 每個磁場的電流點不一樣多，換到同一組電流過（v2.218.0，`evenout.even` 的說明）；一般 = None
+    flat: object = None           # 電壓平掉的地方拿掉過：平在多少（v2.206.0，`limits.Trimmed`）
+    first: int = 0                # 只用了整張圖的一段（磁場來回掃的）：從整張圖的第幾條開始（v2.213.0，`legs.Outward`）
+    src: object = None            # 好幾筆接成一張的：{"run": 每一條是哪一筆, "row": 是那一筆的第幾條…}（v2.219.0，`beside`）；一般 = None
 
     @property
     def slow_1d(self):
