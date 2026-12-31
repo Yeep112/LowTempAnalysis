@@ -11674,8 +11674,10 @@ def check_small_three_v2213():
 
 def check_uneven_v2218():
     """v2.218.0：每個磁場量的電流點不一樣多（只細量 Ic 附近、量到有電壓就停、少記了一點）——以前照第一條的點數切，後面整張錯位、不同磁場混在一起，一個字都沒有提。"""
-    from .core import evenout as EO, legs as LG, measurement as M
-    from .core.db import grid_shape
+    import json
+    import types
+    from .core import evenout as EO, measurement as M, rangecache as RC
+    from .core.db import compute_ranges, grid_shape
     rng, B, g = np.random.default_rng(3), np.linspace(-10e-3, 10e-3, 21), np.linspace(0, 100e-6, 101)
     ic = (40 + 20 * np.exp(-(B / 4e-3) ** 2)) * 1e-6
     volt = lambda b, i: np.where(np.abs(i) > np.interp(b, B, ic), 20 * i, 0.0) + rng.normal(0, 1e-7, np.shape(i))      # noqa: E731
@@ -11688,7 +11690,10 @@ def check_uneven_v2218():
     s, f, z = rows(every)
     twice = [np.concatenate([a.reshape(21, 101)[:4].ravel(), a.reshape(21, 101)[3], a.reshape(21, 101)[4:].ravel()]) for a in (s, f, z)]
     read = np.random.default_rng(4).normal(0, 3e-7, len(f))                      # 讀回來的電流：每一條差一點點
-    for q in ((s, f, z), (s, f + read, z), (s[:-30], f[:-30], z[:-30]), twice, (s[:150], f[:150], z[:150]), (np.arange(300.0), rng.normal(0, 1, 300), rng.normal(0, 1, 300))):
+    fold = [np.array(a) for a in twice]                                         # 蛇形掃、同一個磁場剛好一來一回
+    for a in fold[1:]:
+        a.reshape(22, 101)[1::2] = a.reshape(22, 101)[1::2, ::-1].copy()
+    for q in ((s, f, z), (s, f + read, z), fold, (s[:-30], f[:-30], z[:-30]), twice, (s[:150], f[:150], z[:150]), (np.arange(300.0), rng.normal(0, 1, 300), rng.normal(0, 1, 300))):
         assert EO.even(*q) is None and EO.shape(*q[:2]) is None
     # 只細量 Ic 附近：量到的點一個都沒有變，中間用直線補；往下掃、蛇形、中間少記一點、第一條比較密也一樣
     kinds = {"只細量附近": (near, lambda k: 1), "往下掃": (near, lambda k: -1), "蛇形": (near, lambda k: 1 if k % 2 == 0 else -1),
@@ -11708,9 +11713,22 @@ def check_uneven_v2218():
         assert e["n"] == 21 and abs(e["step"] - 1e-6) < 1e-9 and (e["filled"] > 0.5) == (name in ("只細量附近", "往下掃", "蛇形", "第一條整條細量")), (name, e["filled"])
         assert bool(np.isnan(Z).any()) == (name in ("量到就停", "一樣多")) and not e["at"][np.isnan(Z)].any(), name      # 沒有量到的那一頭留空，不往外猜
         assert EO.shape(s, f) == (n - n0, 21), (name, EO.shape(s, f))
+    s, f, z = rows(near)
+    ds = types.SimpleNamespace(dependents=["v"], data=dict(b=s, i=-f, v=z), tables={}, setpoints=["b", "i"])
+    got = compute_ranges(ds)["i"]                                            # 清單的「每步」：1 μA 一格、21 個磁場
+    assert got[2] == [0.0, -max(f)] and got[3:] == (101, 21) and abs(abs(got[2][1]) / 100 - 1e-6) < 1e-12 and RC._tup(json.loads(json.dumps(got))) == got, got
     assert grid_shape({"i": (0, 1, [0, 1], 101, 21)}, 700) == (101, 21) and grid_shape({"i": (0, 1, [0, 1], 101)}, 2121) == (101, 21)
     s, f, z = rows(near)
     assert EO.even(s[:-12], f[:-12], z[:-12])[0].shape[0] == 20, "最後一條還在量：先不算"
+    k = int(np.flatnonzero((s == B[4]) & (np.abs(f - 20e-6) < 1e-9))[0])          # 粗量的地方有一個跳點：還是只有那一點，不會被拉成一整段斜坡
+    jump = np.array(z)
+    jump[k] = 3e-4
+    q = EO.even(s, f, jump)[2]
+    assert q[4, 20] == 3e-4 and np.abs(np.delete(q[4, 10:31], 10)).max() < 1e-6, q[4, 10:31]
+    jump = np.array(z)
+    jump[int(np.flatnonzero(s == B[4])[0])] = 3e-4                            # 剛好是第一點也一樣
+    q = EO.even(s, f, jump)[2]
+    assert q[4, 0] == 3e-4 and np.abs(q[4, 1:31]).max() < 1e-6, q[4, :12]
     # 找 Ic 用的那一份：補的點加了一樣大的雜訊，每次都一樣；畫圖的那一份沒有
     S, F, Z, e = EO.even(s, f, z)
     m = M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("meas_voltage", "V", Z), "current_bias", None, False, e)

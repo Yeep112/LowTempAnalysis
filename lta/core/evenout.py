@@ -33,10 +33,11 @@ def lines(slow, fast):
     first = int(k[0])
 
     def again(a, m):
-        """同樣的電流重複掃了 m 次。"""
+        """同樣的電流重複掃了 m 次（一來一回的也算）。"""
         q = fast[a:a + m * first].reshape(m, first)
         with np.errstate(all="ignore"):
-            return bool(np.nanmax(np.abs(q - q[0])) <= 0.02 * np.nanmax(np.abs(q[0] - q[0][0])))
+            off = np.fmin(np.max(np.abs(q - q[0]), axis=1), np.max(np.abs(q - q[0][::-1]), axis=1))
+            return bool(np.nanmax(off) <= 0.02 * np.nanmax(np.abs(q[0] - q[0][0])))
     if all(m == first or m % first == 0 and again(a, m // first) for a, m in zip(ends[:-2], k[:-1])) and (k[-1] <= first or k[-1] % first == 0 and again(ends[-2], k[-1] // first)):
         if _one_grid(fast[:n // first * first].reshape(-1, first)):
             return None
@@ -78,6 +79,17 @@ def _step(parts):
     return float(np.median(got)) if got else 0.0
 
 
+def _lone(u, v):
+    """單獨跳開的一點（左右兩點都在原來的地方）：它自己照樣留著，補旁邊的時候不用它——粗量的地方一個跳點會被拉成一整段斜坡。"""
+    on = np.zeros(len(v), bool)
+    if len(v) >= 5:
+        off = np.abs(v[1:-1] - v[:-2] - (v[2:] - v[:-2]) * (u[1:-1] - u[:-2]) / (u[2:] - u[:-2]))
+        s = 8 * 1.2 * np.median(off)
+        on[1:-1] = off > s + 3 * np.abs(v[2:] - v[:-2])
+        on[0] = abs(v[0] - v[1]) > s + 3 * max(abs(v[1] - v[2]), abs(v[1] - v[3]))      # 頭一點：後面三點都在同一個地方
+    return on
+
+
 def _onto(g, f, z, step):
     """一條 → 同一組電流 g（由小到大）：(值, 哪幾格是補的)。同一個電流量了好幾次的先平均。"""
     ok = np.isfinite(f) & np.isfinite(z)
@@ -86,7 +98,9 @@ def _onto(g, f, z, step):
     u, at = np.unique(f[ok], return_inverse=True)
     at = np.ravel(at)
     v = np.bincount(at, weights=z[ok]) / np.bincount(at)
-    out = np.interp(g, u, v)
+    odd = _lone(u, v)
+    out = np.interp(g, u[~odd], v[~odd])
+    out[np.abs(g[:, None] - u[odd]).argmin(axis=0)] = v[odd]
     out[(g < u[0] - 0.5 * step) | (g > u[-1] + 0.5 * step)] = np.nan
     i = np.clip(np.searchsorted(u, g), 1, len(u) - 1)
     near = np.minimum(np.abs(g - u[i - 1]), np.abs(g - u[i]))

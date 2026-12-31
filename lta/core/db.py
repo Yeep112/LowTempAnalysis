@@ -194,6 +194,8 @@ def compute_ranges(ds) -> dict:
         seg = v[:first_row] if (first_row and name != slow) else v
         out[name] = (float(fin.min()), float(fin.max()), sweep_path(seg))
         if first_row and name != slow:                    # v2.150.0：2D 的快軸多記「一條幾點」（清單的「每步」用）
+            if shape:                                     # 每一條量到不同的地方：寫全部加起來的範圍，不是第一條的
+                out[name] = (*out[name][:2], [out[name][0], out[name][1]][::1 if seg[-1] >= seg[0] else -1])
             out[name] = out[name] + (shape or (int(first_row),))
     return out
 
