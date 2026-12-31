@@ -302,7 +302,7 @@ def apply(app, op, w=None):
                 n += 1
     elif tg == "raw" and s.get("rawbox"):
         rid, ch, box, slow_x = s["rawbox"]
-        RP.add_raw(rid, ch, {"op": op, "box": box, "w": w, "dir": "slow" if (_dir(app, s) == "x") == slow_x else "fast"})
+        RP.add_raw(rid, ch, {"op": op, "box": box, "w": w, "dir": "slow" if (_dir(app, s) == "x") == slow_x else "fast", "bi": 1})
         n = 1
     elif s.get("viewbox"):
         key, box, shape = s["viewbox"]

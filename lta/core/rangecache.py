@@ -19,7 +19,7 @@ import os
 import threading
 
 VERSION = 2          # v2.89.1：帶前綴的單位（nA…）換成 SI，以前算好的範圍作廢
-CHECKS = 3           # 資料體檢（health.data_checks）多了、改了檢查的項目就 +1。2：沒掃到 Ic、電壓平掉、超出量程（v2.206.0）；3：R(T)、霍爾、轉移曲線的量程滿了（v2.207.0）
+CHECKS = 4           # 資料體檢（health.data_checks）多了、改了檢查的項目就 +1。2：沒掃到 Ic、電壓平掉、超出量程（v2.206.0）；3：R(T)、霍爾、轉移曲線的量程滿了（v2.207.0）；4：不是 I–V 的色圖量程滿了（v2.213.0）
 MAX_ENTRIES = 20000
 _LOCK = threading.Lock()
 
@@ -91,10 +91,15 @@ def put(cache, info):
                                                     for n, v in info.ranges.items()}
 
 
+def _same_checks(c, info):
+    """以前那一版記的體檢還能不能用。第 4 版只多看「不是 I–V 的色圖」：其他的照舊用，不要整個資料庫重讀一次。"""
+    return c == CHECKS or c == 3 and not (getattr(info, "is_2d", False) and "I→V" not in str(getattr(info, "mode_short", "") or ""))
+
+
 def get_extra(cache, info):
     """記得的體檢 → {"tau": lock-in 時間常數或 None, "data": [說明…], "empty": 是不是一個點都沒有}；沒有記過、是以前那一版的檢查 → None。"""
     raw = (cache or {}).get("extra", {}).get(_key(info))
-    if not isinstance(raw, dict) or raw.get("c", 1) != CHECKS and not raw.get("e"):      # 一個點都沒有的不用重看
+    if not isinstance(raw, dict) or not _same_checks(raw.get("c", 1), info) and not raw.get("e"):      # 一個點都沒有的不用重看
         return None
     tau = raw.get("t")
     return {"tau": float(tau) if isinstance(tau, (int, float)) else None,

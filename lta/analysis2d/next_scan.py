@@ -36,19 +36,18 @@ def tesla(v, top=None, sign=False):
 
 def same_setup(info, runs, far=40):
     """和這一張一樣條件的 2D（同一組接點、溫度、閘極、最大電流、磁場範圍）→ [(run 的資訊, 電流方向 1/−1/0 = 兩邊, 磁場往上掃 True/False)]，照編號。"""
-    from .ic_trace import _scan, gates, scan_up
+    from .ic_trace import _scan, gates, same_setup, scan_up
     from ._common import near_T
-    from ..core.devices import wiring
     me = _scan(info)
     if me is None:
         return []
-    span, pins, mine, out = max(me[3] - me[2], 1e-12), wiring(info.exp_name)[1], gates(info), []
+    span, mine, out = max(me[3] - me[2], 1e-12), gates(info), []
     for r in runs:
         if not r.is_2d or r.condition != info.condition or abs(r.run_id - info.run_id) > far or not near_T(r.T_K, info.T_K) or gates(r) != mine:
             continue
         got, up = _scan(r), scan_up(r)
         if got and up is not None and abs(got[1] - me[1]) <= 0.1 * me[1] and abs(got[2] - me[2]) <= 0.1 * span and abs(got[3] - me[3]) <= 0.1 * span \
-                and wiring(r.exp_name)[1] == pins:
+                and same_setup(r, info):
             out.append((r, got[0], up))
     return sorted(out, key=lambda q: q[0].run_id)
 

@@ -4,7 +4,8 @@
     找 Ic 的功能只用往外掃的那一半。以前兩半混在一起照電流大小排，描到的是退回的那一條（編的樣品：真的 326 寫 262 μA），一個字都沒有提。
   · 蛇形掃：一條往外、下一條往回（省掉電流回到 0 的時間）。讀檔時先把往回的那幾條翻過來（measurement.unfold），記在 Map2D.turned；
     以前色圖整張是空白的。沒有遲滯的時候每一條都可以用；有遲滯的，找 Ic 只用往外掃的那幾條，磁場格子粗一倍。
-  · 磁場在同一張裡來回（−5 → 5 → −5 mT）：磁鐵有磁滯，兩段的中心不一樣（以前混在一起算：真的 −0.3 和 +0.3，寫 −0.01 mT；描線那頁直接出錯）。只用最長的那一段。
+  · 磁場在同一張裡來回（−5 → 5 → −5 mT）：磁鐵有磁滯，兩段的中心不一樣（以前混在一起算：真的 −0.3 和 +0.3，寫 −0.01 mT；描線那頁直接出錯）。只用最長的那一段；
+    描線、JDE 那兩頁把往上、往下當成兩張來比（`both`，v2.213.0）。
 
 只用 numpy。不判斷是不是超導：看不到轉變就什麼都不說。
 """
@@ -140,10 +141,10 @@ def of_loop(m, got):
 
 
 class Outward:
-    """來回掃的同一筆：電流只留往外掃的那一半（loop）、磁場只留最長的那一段（part）；其他的都照原本那一筆。"""
+    """來回掃的同一筆：電流只留往外掃的那一半（loop）、磁場只留最長的那一段（part）；其他的都照原本那一筆。twin：磁場往上、往下當成兩張用的其中一張（0 = 先掃的）。"""
 
-    def __init__(self, it, got, part=None):
-        self.__dict__.update(_it=it, loop=got, part=part)
+    def __init__(self, it, got, part=None, twin=None):
+        self.__dict__.update(_it=it, loop=got, part=part, twin=twin)
 
     def __getattr__(self, name):
         if name.startswith("__") or name == "_it":
@@ -157,7 +158,12 @@ class Outward:
     def sharp(self):
         f = getattr(self._it, "sharp", None)
         q = f() if callable(f) else self._it
-        return self if q is self._it else Outward(q, self.loop, self.part)
+        return self if q is self._it else Outward(q, self.loop, self.part, self.twin)
+
+    @property
+    def color(self):
+        c = getattr(self._it, "color", None)
+        return turned_hue(c) if self.twin else c                             # 後掃的那一段：同一筆另一個顏色
 
     def map2d(self, *a, **k):
         from dataclasses import replace
@@ -168,7 +174,19 @@ class Outward:
                       turned=None if m.turned is None else np.asarray(m.turned)[j])
         if getattr(m, "flat", None) is not None:
             got.flat = m.flat
+        got.first = 0 if self.part is None else int(self.part["rows"][0])      # 手動刪、拖的點記的是整張圖的第幾條：往上、往下兩段才不會混在一起
         return got
+
+
+def turned_hue(c):
+    """同樣深淺、對面的顏色（一筆分成兩張畫的時候分得出來）。看不懂的顏色照舊。"""
+    import colorsys
+    from matplotlib.colors import to_hex, to_rgb
+    try:
+        h, s, v = colorsys.rgb_to_hsv(*to_rgb(c))
+    except (ValueError, TypeError):
+        return c
+    return to_hex(colorsys.hsv_to_rgb((h + 0.5) % 1.0, max(s, 0.6), min(max(v, 0.45), 0.85)))
 
 
 def outward(it):
@@ -181,6 +199,22 @@ def outward(it):
     except (ValueError, KeyError, AttributeError, IndexError, TypeError, NotImplementedError):
         return it
     return it if got is None and part is None else Outward(it, got, part)
+
+
+def both(it):
+    """磁場在同一張裡來回掃、兩段差不多一樣寬 → [先掃的那一段, 掃回來的那一段]，當兩張用（v2.213.0，使用者 2026-12-31「1-10」）；其他 → [outward(it)]。"""
+    one = outward(it)
+    if not isinstance(one, Outward) or one.part is None:
+        return [one]
+    s = one._it.map2d().slow
+    b = _one(s.values, 0)
+    got = [q for q in pieces(b) if q[1] - q[0] >= LEAST - 1]
+    far = [abs(b[q[1]] - b[q[0]]) for q in got]
+    two = {}
+    for q, x in zip(got, far):
+        if x > 0.6 * max(far):
+            two.setdefault(q[2], dict(rows=np.arange(q[0], q[1] + 1), way=q[2], lo=float(min(b[q[0]], b[q[1]])), hi=float(max(b[q[0]], b[q[1]]))))
+    return [Outward(one._it, one.loop, part, k) for k, part in enumerate(two.values())] if s.unit == "T" and len(two) == 2 else [one]
 
 
 def snake(h, turned):
@@ -197,10 +231,33 @@ def snake(h, turned):
     return r[1] if r else None
 
 
-def words(items):
-    """每一筆怎麼掃的、用了哪一半 → 幾行（沒有來回、蛇形的 → []）。"""
-    from .measurement import si_scale
+def fixed_words(fixed, brief=False):
+    """[(run, 磁場／閘極電壓)…] → 固定電流掃的那幾筆，一種一行。brief：色圖那幾頁只說軸換過了。"""
     out = []
+    for what in dict.fromkeys(w for _r, w in fixed):
+        ids = [r for r, w in fixed if w == what]
+        out.append(f"run {'、'.join(ids[:8])}{' …' if len(ids) > 8 else ''}：固定電流、掃{what}量的，換成每個{what}一條 I–V 來看"
+                   + ("。接面有遲滯的話，磁場掃進圓頂那一側量到的是退回超導的電流（比較小）、掃出來那一側是切換電流：左右不對稱不一定是真的" if what == "磁場" and not brief else ""))
+    return out
+
+
+def was_fixed(items):
+    """選的裡面固定電流掃磁場（閘極）量的 → [(run, 磁場／閘極電壓)…]（v2.213.0）。"""
+    out = []
+    for it in items:
+        try:
+            m = it.map2d() if getattr(getattr(it, "info", None), "is_2d", False) else None
+        except (ValueError, KeyError, AttributeError, IndexError, TypeError, NotImplementedError):
+            continue
+        if getattr(m, "fixed", False):
+            out.append((str(it.run_id), "磁場" if m.slow.unit == "T" else "閘極電壓"))
+    return out
+
+
+def words(items):
+    """每一筆怎麼掃的、用了哪一半 → 幾行（沒有來回、蛇形、固定電流掃的 → []）。"""
+    from .measurement import si_scale
+    out, twins = [], []
     for it in items:
         if isinstance(it, Outward):
             s = it._it.map2d().slow
@@ -209,7 +266,9 @@ def words(items):
                 less_ = of_loop(it._it.map2d(), it.loop)
                 say = f"往回掃是退回超導的電流，小 {100 * max(less_.values()):.0f} %，沒有混進來" if less_ else "往回掃的一樣，沒有用到"
                 out.append(f"run {it.run_id}：每個{what}來回掃，這裡用往外掃的那一半（{say}）")
-            if it.part is not None:
+            if it.twin is not None:                                          # 兩段都用：好幾筆寫成一行
+                twins += [] if it.twin else [str(it.run_id)]
+            elif it.part is not None:
                 q, (k, u) = it.part, si_scale(s.values, s.unit, name=s.name)
                 out.append(f"run {it.run_id}：{what}在同一張裡來回掃，這裡只用往{'上' if q['way'] > 0 else '下'}掃的那一段（" + f"{q['lo'] / k:.3g} ~ {q['hi'] / k:.3g}".replace("-", "−")
                            + f" {u}，{len(q['rows'])} 條）" + ("：磁鐵有磁滯，兩段的中心不一樣，混在一起會算錯" if what == "磁場" else ""))
@@ -226,4 +285,5 @@ def words(items):
         got = [h["snake"] for h in halves(m).values() if h.get("snake")]
         if got:
             out.append(f"run {it.run_id}：電流一條往外、下一條往回掃，往回的是退回超導的電流（小 {100 * max(got):.0f} %）：這裡只用往外掃的那幾條，磁場格子粗一倍")
-    return out
+    out += fixed_words(was_fixed(items))
+    return out + ([f"run {'、'.join(twins[:8])}{' …' if len(twins) > 8 else ''}：磁場在同一張裡來回掃，往上、往下各當一張比（磁鐵有磁滯，兩段的中心不一樣）"] if twins else [])

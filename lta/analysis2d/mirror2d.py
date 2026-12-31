@@ -63,7 +63,7 @@ def flip_match(B, a, b, scale=False):
     if fl is None:
         return None
     rms = lambda d: float(np.sqrt(np.nanmean(d ** 2))) if np.isfinite(d).any() else np.nan      # noqa: E731
-    return dict(B0=fl["B0"], curve=fl["curve"], rms=rms(a - fl["curve"]), plain=rms(a - b))
+    return dict(B0=fl["B0"], err=fl["err"], curve=fl["curve"], rms=rms(a - fl["curve"]), plain=rms(a - b))
 
 
 def _levels(text):
@@ -244,17 +244,19 @@ def mirror2d(fig, items, p):
         fl = flip_match(B, Icp, Icn, h[1]["out"] != h[-1]["out"]) if p.get("flipB", True) else None
         su = v.s_label.partition("(")[2].rstrip(")")
         if fl:
+            from .ic_trace import pm
             b0 = fl["B0"] / v.s_scale
+            c0 = " ± ".join(pm(b0, max(fl["err"] / v.s_scale, 1e-6))[:2])      # 中心也寫 ±（v2.213.0；寫法和「描出隨磁場變的 Ic」一樣）
             ax2.plot(bs, fl["curve"] / cs, "--", lw=1.3, color="0.35", label=f"|Ic⁻|{tag[-1]}，B 反過來")
             ax3.axvline(b0, color="0.6", lw=0.9, ls=":", gid="nohover")
             r, q = fl["rms"], fl["plain"]
             if q <= 1.5 * step:
                 lines.append(f"兩條平均只差 {fmt_current(q)}（不到兩個電流點）：看不出不對稱")
             elif r <= 0.5 * q:
-                lines.append(f"磁場反過來就疊得起來：平均差 {fmt_current(q)} → {fmt_current(r)}（中心 B₀ = {b0:.3g} {su}）")
+                lines.append(f"磁場反過來就疊得起來：平均差 {fmt_current(q)} → {fmt_current(r)}（中心 B₀ = {c0} {su}）")
                 lines.append("  = 差別會跟著磁場反號，是磁場造成的（渦旋、電流分布不均勻、或真的二極體效應都會這樣，還要再分）")
             else:
-                lines.append(f"磁場反過來還是疊不起來：平均差 {fmt_current(q)} → {fmt_current(r)}（最合的中心 {b0:.3g} {su}）")
+                lines.append(f"磁場反過來還是疊不起來：平均差 {fmt_current(q)} → {fmt_current(r)}（最合的中心 {c0} {su}）")
                 lines.append("  = 不全是磁場造成的：兩張之間溫度或磁通飄了、發熱、殘留磁通，或樣品本身就不對稱")
         elif p.get("flipB", True):                                          # 找不到中心（v2.208.0：以前會拿「整條差一截」湊一個假的）
             from .ic_trace import why_no_center

@@ -20,8 +20,8 @@ from datetime import datetime
 import numpy as np
 
 from . import chanmap, limits, relabel
-from .measurement import (base_unit, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
-                          reshape_grid, symbol, unfold)
+from .measurement import (base_unit, by_bias, is_field, is_gate, plain, run_condition, Axis, Curve, Map2D, detect_mode, order_setpoints,
+                          reshape_grid, symbol, turn_axes, unfold)
 
 
 # ---------------------------------------------------------------------------
@@ -297,8 +297,12 @@ class Dataset:
             F, Z, turned = unfold(F, Z)                          # 蛇形掃的：每一條翻成一樣的順序（v2.208.0）
             S, F = clean_zero(S), clean_zero(F)
             u = self.units
+            fixed = by_bias(slow, fast, z, u) and getattr(self.info, "mode", "") in ("current_bias", "voltage_bias")
+            if fixed:                                            # 固定電流掃磁場 → 每個磁場一條 I–V（v2.213.0）
+                S, F, Z = turn_axes(S, F, Z)
+                slow, fast, turned = fast, slow, None
             hit = cache[z] = Map2D(Axis(slow, u.get(slow, ""), S), Axis(fast, u.get(fast, ""), F),
-                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast), turned)
+                                   Axis(z, u.get(z, ""), Z), detect_mode(u.get(fast, ""), u.get(z, ""), fast), turned, fixed)
         from dataclasses import replace
         return replace(hit, slow=replace(hit.slow, values=hit.slow.values.copy()),
                        fast=replace(hit.fast, values=hit.fast.values.copy()),
@@ -398,6 +402,18 @@ def with_lock_retry(fn, waits=LOCK_RETRY_S, sleep=None):
 def shape_points(text):
     from .eta import shape_points as _sp
     return _sp(text)
+
+
+FEW_BIAS = 8             # 固定電流掃磁場、電流不到這麼多個：看的是 V 對磁場，不換成每個磁場一條 I–V
+
+
+def _slow_points(text, name):
+    """run_description 寫的格子：慢軸幾個點；沒有寫 → 0。"""
+    try:
+        s = (json.loads(text).get("shapes") or {}).get(name) or ()
+        return int(s[0]) if len(s) == 2 else 0
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return 0
 
 
 def _raw_units(text):
@@ -560,6 +576,8 @@ class QDB:
                     setpoints.append(d)
         if not setpoints:
             setpoints = [n for n in params_list if n not in measured]
+        if len(setpoints) == 2 and measured and by_bias(*setpoints, measured[0], units) and not 0 < _slow_points(desc_text, measured[0]) < FEW_BIAS:
+            setpoints = setpoints[::-1]             # 固定電流掃磁場：當成每個磁場一條 I–V（v2.213.0，map2d 也這樣換）
         mode = detect_mode(units.get(setpoints[-1], "") if setpoints else "",
                            units.get(measured[0], "") if measured else "",
                            setpoints[-1] if setpoints else "")

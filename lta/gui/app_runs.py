@@ -479,7 +479,7 @@ class RunsMixin:
                 w = max(w, _w(head, "h", str(self.tree.heading(c, "text") or "")))
             except Exception:
                 continue
-            self.tree.column(c, width=int(min(max(w + T.px(18), T.px(44)), T.px(260))))
+            self.tree.column(c, width=int(min(max(w + 2 * (4 + T.px(3)) + T.px(6), T.px(44)), T.px(270))))
         self._fit_tree_columns()
 
     def _apply_range_columns(self):
@@ -553,7 +553,7 @@ class RunsMixin:
             key = (names, str(font), T.PX)
             old = getattr(self, "_desc_need_was", None)
             if old is None or old[0] != key:             # 字最多的幾個量寬度（全部的列都看；量過的字有記）
-                old = self._desc_need_was = (key, max([text_width(font, t) for t in names] or [0]) + T.px(24))
+                old = self._desc_need_was = (key, max([text_width(font, t) for t in names] or [0]) + T.px(30))
             return old[1]
         except Exception:
             return T.px(150)

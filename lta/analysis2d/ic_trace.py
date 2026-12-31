@@ -335,6 +335,10 @@ def _find(s, D, gm, lock, static, lo, hi, keep, k, first=False, own=False):
             mid, err = RE.center(W, noise, np.where(np.isfinite(v), np.searchsorted(g, np.where(np.isfinite(v), v, 0.0)), -1), g)
             for r in np.flatnonzero(fake):
                 up_v[r] = R[r, np.clip(np.searchsorted(g, v[r]) + np.arange(-1, 3), 0, len(g) - 1)].max()
+        with np.errstate(invalid="ignore"):                               # dV/dI 的峰照著隔壁走到什麼都沒跳的地方：那是雜訊，不給（v2.213.0；用到峰的頁面會改用電壓那一點）
+            at = np.where(np.isfinite(d), np.searchsorted(g, np.where(np.isfinite(d), d, 0.0)), 0)
+            none = np.max([R[np.arange(len(d)), np.clip(at + k, 0, len(g) - 1)] for k in (-2, -1, 0, 1)], axis=0) < 3.0 * SS.PLAIN[SS.SIDE] * noise
+            d = np.where(none & (np.abs(d - v) > np.maximum(8 * float(np.median(np.diff(g))), 0.15 * d)), np.nan, d)
     return dict(d=d, v=v, bands=bands, noise=noise, Rs=Rs, early=early, pre=pre, past=past, mid=mid, err=err, small=small, huge=huge, up_v=up_v, up_top=up_top, short=short, dead=dead, late=late,
                 still=0.5 * float(ga[vague[0]] + ga[vague[1]]) if still else None)
 
@@ -524,6 +528,13 @@ def _scan(info):
     return (0 if min(abs(a), abs(b)) > 0.2 * top and a < 0 < b else 1 if b > -a else -1), top, float(fld[0]), float(fld[1])
 
 
+def same_setup(r, info, loose=False):
+    """同一種接法（core/devices.same_way）、同一個方向的磁場（v2.213.0）。"""
+    from ..core.devices import same_way
+    axis = lambda i: getattr(i, "field_axis", None)      # noqa: E731
+    return (axis(r) == axis(info) or None in (axis(r), axis(info))) and same_way(getattr(r, "exp_name", ""), getattr(info, "exp_name", ""), loose)
+
+
 def scan_up(info):
     """清單記得的路徑 → 磁場往上掃 True、往下掃 False；來回掃、不知道 → None。"""
     for name, r in (getattr(info, "ranges", None) or {}).items():
@@ -551,7 +562,7 @@ def _alike_scan(info, r, me, mine):
     got, span = _scan(r), max(me[3] - me[2], 1e-12)
     if got is None or abs(got[1] - me[1]) > 0.1 * me[1] or abs(got[2] - me[2]) > 0.1 * span or abs(got[3] - me[3]) > 0.1 * span:
         return None
-    return got[0] if near_T(info.T_K, r.T_K) and gates(r) == mine else None
+    return got[0] if near_T(info.T_K, r.T_K) and gates(r) == mine and same_setup(r, info, True) else None
 
 
 def find_partner(info, runs, far=40):
@@ -575,17 +586,16 @@ def find_partner(info, runs, far=40):
 def other_way(info, runs, far=40):
     """同樣的條件、磁場往另一邊掃的那一對（或正負都掃的一張）→ (run, …)；沒有 → ()。比往上、往下掃的中心用（v2.171.0）。
     只量了一種電流 → 那一張（v2.172.0）：和同一種電流、往這邊掃的那張比，整條移了多少，也推得出中心。"""
-    from ..core.devices import wiring
     me, up = _scan(info), scan_up(info)
     if me is None or up is None:
         return ()
-    span, pins, mine = max(me[3] - me[2], 1e-12), wiring(info.exp_name)[1], gates(info)
+    span, mine = max(me[3] - me[2], 1e-12), gates(info)
     same = []
     for r in runs:
         if not r.is_2d or r.condition != info.condition or scan_up(r) is not (not up) or abs(r.run_id - info.run_id) > far or not near_T(r.T_K, info.T_K) or gates(r) != mine:
             continue
         got = _scan(r)
-        if got and abs(got[1] - me[1]) <= 0.1 * me[1] and abs(got[2] - me[2]) <= 0.1 * span and abs(got[3] - me[3]) <= 0.1 * span and wiring(r.exp_name)[1] == pins:
+        if got and abs(got[1] - me[1]) <= 0.1 * me[1] and abs(got[2] - me[2]) <= 0.1 * span and abs(got[3] - me[3]) <= 0.1 * span and same_setup(r, info):
             same.append((abs(r.run_id - info.run_id), got[0], r))
     for _gap, side, r in sorted(same, key=lambda q: q[:2]):
         if side == 0:
@@ -659,14 +669,13 @@ def _missing(app):
 
 def cross_infos(infos):
     """沒有配成對的裡面，只差在溫度標示的 I⁺、I⁻ → [(I⁺ 的 info, I⁻ 的 info)…]；「溫度不同也配成一對」打開時，溫度那一列要畫在一起。"""
-    from ..core.devices import wiring
     left = unpaired(infos)
     cand = []
     for a in left:
         for b in left:
             qa, qb = _scan(a), _scan(b)
             wide = max(qa[3] - qa[2], qb[3] - qb[2], 1e-12)
-            if qa[0] > 0 > qb[0] and gates(a) == gates(b) and wiring(a.exp_name)[1] == wiring(b.exp_name)[1] and max(abs(qa[2] - qb[2]), abs(qa[3] - qb[3])) <= 0.1 * wide and abs(a.run_id - b.run_id) <= FAR_T:
+            if qa[0] > 0 > qb[0] and gates(a) == gates(b) and same_setup(a, b) and max(abs(qa[2] - qb[2]), abs(qa[3] - qb[3])) <= 0.1 * wide and abs(a.run_id - b.run_id) <= FAR_T:
                 cand.append((abs(a.run_id - b.run_id), a.run_id, a, b))
     got, used = [], set()
     for _gap, _r, a, b in sorted(cand, key=lambda q: q[:2]):
@@ -693,11 +702,10 @@ add_missing.offer = lambda app, text: text if _missing(app)[0] else None        
 def find_sets(info, runs, by="T", most=16, far=40):
     """同一個樣品、同一段磁場，每個溫度各一對（正、負；正負都掃的一張自己就是一對）→ [(溫度, (run, …))]，照溫度排（v2.167.0）。
     by="T"：閘極和現在這張一樣、換了溫度的（沒有記溫度的不找）；by="gate"：同一個溫度、換了閘極的。同一個溫度（閘極）量了好幾次：用現在選的那一對，再來是磁場和現在這張往同一邊掃的，不然用最後量的。"""
-    from ..core.devices import wiring
     me = _scan(info)
     if me is None:
         return []
-    pins, span, mine = wiring(info.exp_name)[1], max(me[3] - me[2], 1e-12), gates(info)
+    span, mine = max(me[3] - me[2], 1e-12), gates(info)
     both, half = [], {1: [], -1: []}
     for r in runs:
         if not r.is_2d or r.condition != info.condition or (by == "T" and r.T_K is None) or (by != "T" and not near_T(r.T_K, info.T_K)):
@@ -705,7 +713,7 @@ def find_sets(info, runs, by="T", most=16, far=40):
         got = _scan(r)
         if got is None or abs(got[2] - me[2]) > 0.1 * span or abs(got[3] - me[3]) > 0.1 * span:
             continue
-        if pins and wiring(r.exp_name)[1] not in (pins, frozenset()):
+        if not same_setup(r, info, True):
             continue
         g = gates(r)
         if by == "T" and g != mine:
@@ -735,18 +743,17 @@ def find_sets(info, runs, by="T", most=16, far=40):
 def lone_temps(info, runs, most=8):
     """同一組接點、同一段磁場、同一個閘極，只量了一種電流的溫度 → [(溫度, run, 缺 "I⁺"／"I⁻", 另一邊還在量的 run 或 None)]，照溫度排（v2.189.0）。
     另一邊有量、但磁場範圍還沒到（從同一頭開始）→ 還在量。"""
-    from ..core.devices import wiring
     me = _scan(info)
     if me is None:
         return []
     have = [t for t, _ids in find_sets(info, runs, "T", most=64)]
-    pins, span, mine = wiring(info.exp_name)[1], max(me[3] - me[2], 1e-12), gates(info)
+    span, mine = max(me[3] - me[2], 1e-12), gates(info)
     full, short = [], []
     for r in runs:
         if not r.is_2d or r.condition != info.condition or r.T_K is None or any(near_T(r.T_K, t) for t in have):
             continue
         q = _scan(r)
-        if q is None or q[0] == 0 or gates(r) != mine or (pins and wiring(r.exp_name)[1] not in (pins, frozenset())):
+        if q is None or q[0] == 0 or gates(r) != mine or not same_setup(r, info, True):
             continue
         ends = abs(q[2] - me[2]) <= 0.1 * span, abs(q[3] - me[3]) <= 0.1 * span
         if all(ends):
@@ -857,10 +864,8 @@ def swept_up(q):
 
 
 def same_state(a, b):
-    """兩張是不是同一個溫度、閘極、同一組接點（平均重掃的、和前一張比的時候用）。"""
-    from ..core.devices import wiring
-    w = [wiring(str(getattr(q["it"].info, "exp_name", "") or ""))[1] for q in (a, b)]
-    return bool(near_T(a["it"].T, b["it"].T) and gates(a["it"].info) == gates(b["it"].info) and w[0] == w[1])
+    """兩張是不是同一個溫度、閘極、同一種接法、同一個方向的磁場（平均重掃的、和前一張比的時候用）。"""
+    return bool(near_T(a["it"].T, b["it"].T) and gates(a["it"].info) == gates(b["it"].info) and same_setup(a["it"].info, b["it"].info))
 
 
 def group_way(g):
@@ -883,7 +888,7 @@ def match_pairs(pos, neg):
     """選了好幾張：正、負怎麼配成一對——同一個溫度、同一個閘極電壓裡，電流一樣往外掃（切換）、或一樣往回掃（退回）的優先（v2.207.0），再來是同一筆、磁場往同一邊掃的、run 編號最近的；一張只用一次。"""
     got, used = [], set()
     for a, b in sorted(((a, b) for a in pos for b in neg if near_T(a["it"].T, b["it"].T) and gates(a["it"].info) == gates(b["it"].info)),
-                       key=lambda q: (q[0].get("out") != q[1].get("out"), q[0]["run"] != q[1]["run"], swept_up(q[0]) != swept_up(q[1]), came_from(q[0]["it"].info) != came_from(q[1]["it"].info), abs(q[0]["run"] - q[1]["run"]), q[0]["run"])):
+                       key=lambda q: (not same_setup(q[0]["it"].info, q[1]["it"].info, True), q[0].get("out") != q[1].get("out"), q[0]["run"] != q[1]["run"], swept_up(q[0]) != swept_up(q[1]), came_from(q[0]["it"].info) != came_from(q[1]["it"].info), abs(q[0]["run"] - q[1]["run"]), q[0]["run"])):
         if id(a) not in used and id(b) not in used:
             used |= {id(a), id(b)}
             got.append((a, b))
@@ -902,14 +907,12 @@ FAR_T = 6                # 溫度標示不一樣的要配成一對：run 編號�
 def cross_pairs(pos, neg, far=FAR_T):
     """溫度標示不一樣、其他都一樣（同一組接點、同一個閘極、同一段磁場、run 編號相近）的 I⁺、I⁻ → [(I⁺, I⁻)…]（v2.205.0）。
     只給「溫度不同也配成一對」用：平常不配，混了兩個溫度的 ΔI 不能直接當成一個溫度的。"""
-    from ..core.devices import wiring
-    pins = lambda q: wiring(str(getattr(q["it"].info, "exp_name", "") or ""))[1]      # noqa: E731
     span = lambda q: (float(np.min(q["B"])), float(np.max(q["B"])))      # noqa: E731
 
     def alike(a, b):
         (l1, h1), (l2, h2) = span(a), span(b)
         wide = max(h1 - l1, h2 - l2, 1e-12)
-        return gates(a["it"].info) == gates(b["it"].info) and pins(a) == pins(b) and abs(l1 - l2) <= 0.1 * wide and abs(h1 - h2) <= 0.1 * wide and abs(a["run"] - b["run"]) <= far
+        return gates(a["it"].info) == gates(b["it"].info) and same_setup(a["it"].info, b["it"].info) and abs(l1 - l2) <= 0.1 * wide and abs(h1 - h2) <= 0.1 * wide and abs(a["run"] - b["run"]) <= far
     got, used = [], set()
     for a, b in sorted(((a, b) for a in pos for b in neg if alike(a, b)), key=lambda q: (abs(q[0]["run"] - q[1]["run"]), q[0]["run"])):
         if id(a) not in used and id(b) not in used:
@@ -1061,7 +1064,8 @@ def item_parts(m, p, fs, run=None):
                 t[key] = np.where(np.asarray(t[key], float) > s["g"][-1] * (1 + 1e-9), np.nan, t[key])
         t["beyond"] = LM.few((t["short"] > 0) & ~np.isfinite(np.asarray(t["v"], float)) & ~np.isfinite(np.asarray(t["d"], float)))      # 電流沒掃到 Ic 的磁場
         marks = lambda book, kind, sw=t["swap"]: {r: a for on in (False, True) for r, a in book.get((run, side, kind + "s" * on), {}).items() if r in where and sw[where[r]] == on}      # noqa: E731, B023
-        where = {int(r): j for j, r in enumerate(s["row"])}
+        skip = int(getattr(m, "first", 0))                                    # 只用了整張圖的一段（磁場來回掃）：第幾條照整張圖算（v2.213.0）
+        where = {int(r) + skip: j for j, r in enumerate(s["row"])}
         for kind in KINDS:
             y = np.array(t[kind])
             if kind == "v" and p.get("tr_at") == AT[1]:
@@ -1080,10 +1084,21 @@ def item_parts(m, p, fs, run=None):
         t["dead"] = t["dead"] & ~np.isin(np.arange(len(t["v"])), t["moved_v"])      # 沒有超導的磁場 Ic 就是 0（自己拖過的照自己的）
         for key in ("v", "raw_v") if i0 else ():
             t[key] = np.where(t["dead"] & np.isfinite(t[key]), 0.0, t[key])
-        out.append(dict(dict(s, g=s["g"] + t["i0"]) if i0 else s, **t, side=side, lock=lock, idx=h["idx"][s["row"]]))
+        out.append(dict(dict(s, g=s["g"] + t["i0"]) if i0 else s, **t, side=side, lock=lock, idx=h["idx"][s["row"]], row=np.asarray(s["row"]) + skip))
     if len(out) == 2:                                                        # 從 −5 掃到 +500 μA：負的那邊只沾到一點點、什麼都沒有，不能當成一張 I⁻（會和自己配成一對，真的 I⁻ 那張就沒有人配）
         out = [q for q, o in (out, out[::-1]) if q["g"][-1] > 0.2 * o["g"][-1] or np.isfinite(q["v"]).any() or np.isfinite(q["d"]).any()]
     return out
+
+
+def tracer(p, fs):
+    """→ trace(一邊的 side_map) = 描一次、分兩種 Ic（不看手動改的）；給重掃的先平均電壓再找小台階用（v2.213.0）。"""
+    lo, hi = (None if x is None else abs(x) * fs for x in (to_float(p.get("tr_lo")), to_float(p.get("tr_hi"))))
+    how = (False, bool(p.get("tr_static", True)), lo, hi, float(p.get("tr_keep") or 2.0), float(p.get("tr_k") or 6.0), p.get("tr_on", ONSET[0]) == ONSET[1])
+
+    def one(s):
+        t = _cached(("pool", _fingerprint(s["g"], s["B"], s["V"]), *how[1:]), lambda: trace(s, *how), _FOUND, 300)
+        return dict(t, **SM.kinds(t, float(np.median(np.diff(s["g"]))), SM.which(p)))
+    return one
 
 
 def own_lines(items, p, fs):
@@ -1424,16 +1439,15 @@ def again_lines(parts, kind, ss, fs, bu, unit, most=5):
 
 def rescans(info, runs, most=2):
     """同一種電流、同樣的條件再量一次的（同方向或反方向；磁場範圍可以小一點，只要大部分重疊）→ (run, …)，近的先；沒有 → ()。"""
-    from ..core.devices import wiring
     me = _scan(info)
     if me is None:
         return ()
-    pins, mine, got = wiring(info.exp_name)[1], gates(info), []
+    mine, got = gates(info), []
     for r in runs:
         if r.run_id == info.run_id or not r.is_2d or r.condition != info.condition or not near_T(r.T_K, info.T_K) or gates(r) != mine:
             continue
         s = _scan(r)
-        if s is None or me[0] * s[0] < 0 or wiring(r.exp_name)[1] != pins:
+        if s is None or me[0] * s[0] < 0 or not same_setup(r, info):
             continue
         both, less = min(me[3], s[3]) - max(me[2], s[2]), min(me[3] - me[2], s[3] - s[2])
         if less > 0 and both >= 0.6 * less:
@@ -1501,16 +1515,15 @@ add_rescans.offer = _again_offer
 
 def finer_scans(info, runs):
     """補掃中間一小段的那一張（同一種電流、溫度、閘極、接點，磁場往同一邊掃，範圍在裡面、窄三成以上）→ 最近的 run；沒有 → None（v2.190.0）。格子細不細要讀資料才知道，接的時候再看。"""
-    from ..core.devices import wiring
     me = _scan(info)
     if me is None:
         return None
-    pins, mine, span, got = wiring(info.exp_name)[1], gates(info), max(me[3] - me[2], 1e-12), []
+    mine, span, got = gates(info), max(me[3] - me[2], 1e-12), []
     for r in runs:
         if r.run_id == info.run_id or not r.is_2d or r.condition != info.condition or not near_T(r.T_K, info.T_K) or gates(r) != mine or scan_up(r) != scan_up(info):
             continue
         s = _scan(r)
-        if s is not None and s[0] == me[0] and wiring(r.exp_name)[1] == pins and me[2] - 0.02 * span <= s[2] and s[3] <= me[3] + 0.02 * span and s[3] - s[2] <= 0.7 * span:
+        if s is not None and s[0] == me[0] and same_setup(r, info) and me[2] - 0.02 * span <= s[2] and s[3] <= me[3] + 0.02 * span and s[3] - s[2] <= 0.7 * span:
             got.append((abs(r.run_id - info.run_id), r.run_id))
     return min(got)[1] if got else None
 
@@ -1632,7 +1645,7 @@ def _axis_note(v0, moved, names, ss, bu, on):
 
 
 # ---------------------------------------------------------------- 功能
-@analysis("2D", NAME, group="找 Ic（圖 → 一條線）", icon="⌁", order=100.5, multi=True, needs_sc="Ic", modes=("current_bias",), conditions=("field",), compute=_warm, params=[
+@analysis("2D", NAME, group="找 Ic（圖 → 一條線）", icon="⌁", order=100.5, multi=True, needs_sc="Ic", twins=True, modes=("current_bias",), conditions=("field",), compute=_warm, params=[
     *trace_params(),
     P("tr_fill", "dV/dI 描不到的磁場，用原始的 V 補（空心點）", True, section=FIND, shared=True, active=lambda p: p.get("tr_by") != BY[2], needs="「照什麼描」有 dV/dI",
       tip="跳得很小的地方看不到亮線，原始的 V 還描得到：補上去，正負重疊的磁場變多，中心 B₀ 比較準。兩種描法在都描得到的地方差太多就不補。補的點是空心的，⇩ CSV 也有標"),
@@ -1685,7 +1698,7 @@ def ic_trace(fig, items, p):
     again, meant = AV.groups(parts, same_state, swept_up) if len(parts) > 1 else [], []
     if p.get("jde_avg") and again:                                         # 同樣條件重掃的平均成一條（v2.198.0；算法和 JDE 頁同一份）
         parts, meant = AV.together(parts, lambda q: q[main], same_state, swept_up, lambda a, b: bool(FL.apart(items, [(a, b)])),
-                                   lambda a, b: _shift(a, b, main) if np.isfinite(a[main]).any() and np.isfinite(b[main]).any() else None, reading, bool(p.get("jde_align")))
+                                   lambda a, b: _shift(a, b, main) if np.isfinite(a[main]).any() and np.isfinite(b[main]).any() else None, reading, bool(p.get("jde_align")), tracer(p, fs))
     pos, neg = [q for q in parts if q["side"] > 0], [q for q in parts if q["side"] < 0]
     groups = [(pos[0], neg[0])] if len(parts) == 2 and pos and neg else match_pairs(pos, neg)      # 一組 = 正、負各一（或只有一邊）
     taken = {id(q) for g in groups for q in g}
@@ -1900,7 +1913,7 @@ def ic_trace(fig, items, p):
     told0, why0 = I0.words(zero, p, fs, unit, worst, runs=[r for i in full for q in groups[i] for r in AV.runs_in(q)])
     wrong_T = label_lines(parts) if many and xlab == "T (K)" else []        # 溫度可能標錯的（v2.206.0）
     calm0 = [t for t in told0 if t[0] != "⚠"]                                # 沒有問題的放後面：最上面留給主要的結果
-    halfway = [t for i in full for t in [part_only(*groups[i], ss, bu, "差最多")] if t]
+    halfway = [t for i in full for t in (part_only(*groups[i], ss, bu, "差最多"), "" if p.get("tr_zero") else settled(*groups[i], lambda q: q[main], ss, bu)) if t]
     head = wrong_T + halfway + OW.said(list(slow.values()), [q["run"] for i in slow for q in groups[i] if not q["out"]], "正負差多少") + [t for t in told0 if t[0] == "⚠"] + head
     lines = head + [_axis_note(v0, moved, names, ss, bu, p.get("tr_zero"))] \
         + ([] if p.get("tr_ab") and xlab == "T (K)" and len(groups) >= AB_MIN else size_lines(groups, want[0], p.get("tr_rn"), p.get("tr_gap"), fs, unit, JN.area_of(p))) + lines      # 放最上面，不空行：空行以下的段落會收起來
@@ -2150,7 +2163,7 @@ def _early_lines(parts, pair, flips, ss, fs, bu, unit, many, first):
         return []
     tail = "" if first else "。要描那裡：參數「原始的 V 停在哪裡」選「剛離開零電壓」"
     if many:
-        return [f"run {'、'.join(str(q['run']) for q in got)}：有些磁場在主要跳上去之前就有一點點電壓" + tail]
+        return [f"run {'、'.join(dict.fromkeys(str(q['run']) for q in got))}：有些磁場在主要跳上去之前就有一點點電壓" + tail]
     out = []
     at = lambda q, k: f"{np.percentile(q['B'][np.isfinite(q['early'])], k) / ss:.2g}"      # noqa: E731
     for q in got:
@@ -2546,6 +2559,40 @@ def part_only(a, b, ss, bu, what):
     at = lambda x: f"{float(f'{x / ss:.3g}'):g}".replace("-", "−")      # noqa: E731
     say = lambda q, r: f"run {q['run']} 量到 {at(r[0])} ~ {at(r[1])} {bu}"      # noqa: E731
     return f"⚠ 兩張的磁場範圍不一樣：{say(a, ra)}、{say(b, rb)}。" + (f"下面只算兩張都有的 {at(lo)} ~ {at(hi)} {bu}，{what}不一定是最後的；還在量就等量完再看" if hi > lo else "沒有重疊，還在量就等量完再看")
+
+
+def settled(a, b, line, ss, bu):
+    """一張磁場掃完、另一張還在掃（或只掃一半）→ 中心定了沒，一行（v2.213.0，使用者 2026-12-31「1-10」）；兩張範圍一樣 → ""。
+    「定了」= 掃過中心一點、少看最後幾條算出來還是一樣、± 不到一格磁場。編的 132 種（圓頂、干涉、慢慢變小、兩種 Ic，往上掃和往下掃）：
+    掃過中心一成五的時候八成說得出來，差最多 0.44 mT（磁場一格 0.4）；九成的差在 0.12 mT 以內。"""
+    if not part_only(a, b, ss, bu, ""):
+        return ""
+    whole, now = (a, b) if np.ptp(a["B"]) >= np.ptp(b["B"]) else (b, a)
+    up = swept_up(now)
+    if up is None or line is None:
+        return ""
+    way, (B, y), (Bw, yw) = (1 if up else -1), *((q["B"], np.asarray(line(q), float)) for q in (now, whole))
+    half, grid = 0.5 * float(np.ptp(Bw)), max(step_of(B), step_of(Bw))
+    if B.min() < Bw.min() - 1.5 * grid or B.max() > Bw.max() + 1.5 * grid:      # 兩張各掃各的範圍（−4 ~ 6、−6 ~ 4）：都掃完了，不是量到一半
+        return ""
+    end, sgn = float(B.max() if up else B.min()), lambda x: f"{float(f'{x / ss:.3g}'):g}".replace("-", "−")      # noqa: E731
+    centre = lambda z: best_flip(whole["B"], yw, B, z, scale=a["out"] != b["out"])      # noqa: E731
+    fl = centre(y)
+    c = fl["B0"] if fl and abs(fl["B0"] - 0.5 * (Bw.max() + Bw.min())) < 0.5 * half else 0.5 * float(Bw.max() + Bw.min())
+    need = c + way * 0.15 * half
+    who = f"run {now['run']}"
+    if way * (end - need) < -0.5 * grid:
+        return f"中心還不知道：{who} 大約再掃到 {sgn(need)} {bu} 就定得出來"
+    if not fl or fl["err"] > 1.05 * grid:
+        return f"{who} 已經掃過中間了，但是中心還定不出來（正負兩張還對不起來）：再多掃一段，這裡會寫"
+    order, k = np.argsort(way * B), max(3, int(round(0.06 * half / grid)))
+    for cut in (k, 2 * k):
+        z = y.copy()
+        z[order[-cut:]] = np.nan
+        g = centre(z)
+        if not g or abs(g["B0"] - fl["B0"]) > max(0.5 * grid, 1e-4):
+            return f"{who} 已經掃過中間了，中心還在動：再多掃一段，不再動了這裡會寫"
+    return f"中心已經定了：{sgn(fl['B0'])} ± {sgn(max(fl['err'], 0.5 * grid))} {bu}。{who} 只是要找中心的話，現在停也可以；ΔI 最大、零磁場也有的二極體效應，要兩張都掃完才算數"
 
 
 def hysteresis(pair, kind):

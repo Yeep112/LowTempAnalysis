@@ -102,9 +102,8 @@ def _moved(a, b):
 
 def _like(info, r):
     """同一組接點、同一個溫度和閘極、磁場同一個方向的 2D 磁場圖。"""
-    from ..core.devices import wiring
     return r.run_id != info.run_id and wanted(r) and near_T(info.T_K, r.T_K) and T.gates(r) == T.gates(info) and list(r.setpoints)[:1] == list(info.setpoints)[:1] \
-        and wiring(r.exp_name)[1] == wiring(info.exp_name)[1]
+        and T.same_setup(r, info)
 
 
 def plan(info, runs):

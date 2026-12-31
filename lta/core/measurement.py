@@ -695,6 +695,7 @@ class Map2D:
     z: Axis
     mode: str                     # 由 fast / z 判斷（例如快軸電流、量電壓 = current_bias）
     turned: object = None         # 蛇形掃：哪幾條是反方向掃的（已經翻成和第一條一樣的順序；v2.208.0）；一般 = None
+    fixed: bool = False           # 固定電流掃磁場（閘極）量的，已經換成每個磁場一條 I–V（v2.213.0，`by_bias`）
 
     @property
     def slow_1d(self):
@@ -734,6 +735,27 @@ def unfold(fast, z):
     fast, z = np.array(fast), np.array(z)
     fast[turned], z[turned] = fast[turned][:, ::-1], z[turned][:, ::-1]
     return fast, z, turned
+
+
+def by_bias(slow, fast, z, units):
+    """固定電流（電壓）、掃磁場或閘極量的（v2.213.0，使用者 2026-12-31「1-10」）：這種圖要換成「每個磁場一條 I–V」，找 Ic、JDE、切線那些功能才能用。
+    slow、fast、z = 參數名稱。慢軸是供應的電流（電壓）、快軸是磁場或閘極、量的是另一個 → True。"""
+    u = lambda n: (units or {}).get(n, "")      # noqa: E731
+    return axis_condition(slow, u(slow)) is None and axis_condition(fast, u(fast)) in ("field", "gate") and detect_mode(u(slow), u(z), slow) in ("current_bias", "voltage_bias")
+
+
+def turn_axes(S, F, Z):
+    """(慢軸 × 快軸) → 兩個軸對調。快軸是讀回來的磁場、每一條的值差一點點的：先內插到同一組磁場，換過來每一條 I–V 才是同一個磁場。"""
+    with np.errstate(all="ignore"):
+        ref = np.nanmedian(F, axis=0)
+        step = float(np.nanmedian(np.abs(np.diff(ref)))) if len(ref) > 1 else 0.0
+        off = np.nanmax(np.abs(F - ref)) if np.isfinite(F).any() else 0.0
+    if step > 0 and 0.1 * step < off and np.isfinite(F).all() and len(ref) > 2 and (np.diff(ref) > 0).all() | (np.diff(ref) < 0).all():
+        way = 1 if ref[-1] > ref[0] else -1
+        rows = [np.where((way * ref < f.min() - step) | (way * ref > f.max() + step), np.nan, np.interp(way * ref, f, z))      # 兩頭差不到一格的用最靠近的那一點
+                for f, z in ((way * a[o], b[o]) for a, b in zip(F, Z) for o in [np.argsort(way * a, kind="stable")])]
+        Z, F = np.array(rows), np.tile(ref, (len(F), 1))
+    return F.T.copy(), S.T.copy(), Z.T.copy()
 
 
 def order_setpoints(data: dict, setpoints: list) -> list:

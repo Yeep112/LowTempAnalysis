@@ -133,14 +133,16 @@ def tidy(path, score, far=None, keep=2.0, win=3):
     best = int(np.argmax(sure))
     out[good[best]] = path[good[best]]
     gap = max(6, int(0.08 * n))
-    for step in (1, -1):                                       # 往兩邊接：隔得不遠、電流也接得上
-        end, i = good[best][-1 if step > 0 else 0], best + step
+    side = lambda seg, last: float(np.median(path[seg[-5:] if last else seg[:5]]))      # noqa: E731
+    for step in (1, -1):                                       # 往兩邊接：隔得不遠、電流也接得上（只看頭尾那一個磁場的話，剛好是單獨突出的那一點，外面整段就丟掉了；v2.213.0）
+        now, i = good[best], best + step
         while 0 <= i < len(good):
-            nxt = good[i][0 if step > 0 else -1]
-            if abs(nxt - end) > gap or abs(path[nxt] - path[end]) > far:
+            nxt = good[i]
+            a, b = (now[-1], nxt[0]) if step > 0 else (now[0], nxt[-1])
+            if abs(b - a) > gap or min(abs(path[b] - path[a]), abs(side(nxt, step < 0) - side(now, step > 0))) > far:
                 break
-            out[good[i]] = path[good[i]]
-            end, i = good[i][-1 if step > 0 else 0], i + step
+            out[nxt] = path[nxt]
+            now, i = nxt, i + step
     return out
 
 

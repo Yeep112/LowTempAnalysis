@@ -318,6 +318,28 @@ def stuck(x, y):
     return dict(y=out, level=max(level), sides=sides, at=sorted(set(at)), stuck=True) if level else None
 
 
+def stuck_map(m):
+    """不是 I–V 的色圖（兩個閘極、閘極 × 磁場、溫度 × 閘極…）量測值停在最大值不動 → dict(level, share = 幾成的點, stuck, what, unit)；沒有 → None（v2.213.0，使用者 2026-12-31「1-10」）。
+    整張圖是同一台電表量的，停住的地方每一條掃描都是同一個大小：先挑停在最大值大約四分之一的、和停最久的各五條，用 `stuck` 一條一條看，三條以上都是才算。"""
+    x, z = np.asarray(m.fast.values, float), np.asarray(m.z.values, float)
+    if m.z.unit not in WHAT or m.fast.unit not in ("V", "K", "T") or z.ndim != 2 or x.shape != z.shape or z.shape[1] < 24 or len(z) < 3 or not np.isfinite(z).any():
+        return None
+    from .ivkind import _print
+
+    def make():
+        a = np.abs(z)
+        top = float(np.nanmax(a))
+        many = np.sum(a >= top * (1 - 2e-4), axis=1)
+        rows = dict.fromkeys(int(k) for how in (np.abs(many - 0.25 * z.shape[1]), -many) for k in np.argsort(how, kind="stable")[:5] if many[k] >= 6)      # 停住之前要有夠長的一段可以比：不能只挑停最久的
+        if len(rows) < 3:
+            return None
+        got = [q["level"] for k in rows for q in [stuck(x[k], z[k])] if q]
+        if len(got) < 3 or max(got) - min(got) > 1e-3 * top or WHAT[m.z.unit] == "電阻" and hall_step(top):      # 量子霍爾平台本來就是平的
+            return None
+        return dict(level=top, share=float(np.mean(a[np.isfinite(a)] >= top * (1 - 2e-4))), stuck=True, what=WHAT[m.z.unit], unit=m.z.unit)
+    return _kept(("stuckmap", _print(x, z)), make)
+
+
 def hall_step(R):
     """這個電阻是不是 h/νe²（ν = 1～10，差不到百分之一）→ ν；不是 → 0。"""
     nu = 25812.807 / abs(R) if R else 0.0
@@ -379,7 +401,10 @@ def _flat(it):
     """這一筆平掉了沒有 → clip_map／clip_curve 的結果；沒有、或不是「給電流量電壓」→ None。"""
     try:
         two = getattr(it.info, "is_2d", None) if getattr(it, "info", None) is not None else None
-        return clip_map(it.map2d(), _over(it)) if two or not hasattr(it, "curve") else clip_curve(it.curve(), _over(it))
+        if two or not hasattr(it, "curve"):
+            m = it.map2d()
+            return clip_map(m, _over(it)) if m.mode == "current_bias" else stuck_map(m)
+        return clip_curve(it.curve(), _over(it))
     except (ValueError, KeyError, AttributeError, IndexError, TypeError):
         return None
 
@@ -424,6 +449,8 @@ def _runs(ids, most=8):
 
 def held(got, trim=True):
     """stuck 的結果 → 「電流到 0.6 μA 就停住不動（20 ~ 60 V），…」。"""
+    if "share" in got:                                                    # 色圖：說圖上多大一片
+        return f"{got['what']}到 {amount(got['level'], got['unit'])} 就停住不動（圖上 {100 * got['share']:.2g} % 的點，放大器或電表的量程滿了），那一片不是真的值"
     small = got["axis"] == "T" and max(abs(v) for q in got["at"] for v in q) < 0.5
     ax, au = (1e-3, "mT") if small else (1.0, got["axis"])
     say = lambda v: f"{float(f'{v / ax:.3g}'):g}".replace("-", "−")      # noqa: E731
@@ -613,16 +640,16 @@ def health(ds):
     return out
 
 
-def gate(func, trim=False):
-    """每一個功能都包這一層：平掉的那幾筆換成拿掉那一段的（trim），結果寫出來。"""
+def gate(func, trim=False, twins=False):
+    """每一個功能都包這一層：平掉的那幾筆換成拿掉那一段的（trim），結果寫出來。twins：磁場在同一張裡來回掃的，往上、往下當兩張（v2.213.0）。"""
     @functools.wraps(func)
     def run(fig, items, p):
         from . import legs
         from .order_t import with_fix
         got = [trimmed(it) for it in items]
-        use = [legs.outward(it) for it in got] if trim else items             # 每一條來回掃的只用往外掃的那一半（v2.208.0）
+        use = [w for it in got for w in (legs.both(it) if twins else [legs.outward(it)])] if trim else items      # 每一條來回掃的只用往外掃的那一半（v2.208.0）
         res = with_fix(func(fig, use, p))
-        return tell(res, flat_words(got, trim) + over_words(items) + (legs.words(use) if trim else []))
+        return tell(res, flat_words(got, trim) + over_words(items) + (legs.words(use) if trim else legs.fixed_words(legs.was_fixed(items), brief=True)))
     return run
 
 

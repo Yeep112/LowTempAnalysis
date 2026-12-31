@@ -73,10 +73,10 @@ def arrived(info, runs, axis=None):
 
 def same_place(a, b):
     """同一組接點、同一個溫度、同一個閘極。"""
-    from ..core.devices import wiring
+    from ..core.devices import same_way
     from ._common import near_T
     from .ic_trace import gates
-    return wiring(a.exp_name)[1] == wiring(b.exp_name)[1] and near_T(a.T_K, b.T_K) and gates(a) == gates(b)
+    return same_way(a.exp_name, b.exp_name) and near_T(a.T_K, b.T_K) and gates(a) == gates(b)
 
 
 def find(infos, runs, most=60):

@@ -193,7 +193,9 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
 - **量測的問題要說出來，不能照樣給數字**（v2.206.0，使用者 2026-12-30「1-13」）：電流沒掃到 Ic、電壓平掉、超出量程、一張還在量 → `core/limits.py`（包在 `@analysis` 裡，給 Ic 的功能平掉的點自動拿掉；自己畫圖的用 `LM.arrows`、`LM.missed`）；
   電流零點偏掉 → `core/izero.py`、`analysis2d/_izero.py`；溫度標錯 → `core/order_t.py`；跳點 → `core/linefit.calm`（擬合直線前先過一次）。結果差很多的一定標 ⚠。
   電流一路掃過 0（先到的那邊是退回電流）→ `core/oneway.py`；不是 I–V 的曲線停在最大值不動（量程滿了）→ `limits.stuck`；某幾個磁場沒有零電壓 → `_reading.ohmic`、`ic_trace.dead_lines`；
-  來回掃、蛇形掃、磁場在同一張裡來回 → `core/legs.py`（找 Ic 的功能拿到的已經只有往外掃的；v2.208.0）；量到的是不是 dV/dI 一律用 `_common.is_slope`，不要自己寫 `pre_order == 1`；換了找 Ic 的做法要過 `check_scan_ways_v2208`（九種掃法同一個答案）、`check_flat_top_v2208`。
+  來回掃、蛇形掃、磁場在同一張裡來回 → `core/legs.py`（找 Ic 的功能拿到的已經只有往外掃的；v2.208.0。磁場來回的，描線、JDE 用 `@analysis(twins=True)` 拿到往上、往下各一張；v2.213.0）；
+  每條固定一個電流、慢慢掃磁場（閘極）的 → `measurement.by_bias`／`turn_axes`，讀進來就換成每個磁場一條 I–V（`Map2D.fixed`，v2.213.0）；量到的是不是 dV/dI 一律用 `_common.is_slope`，不要自己寫 `pre_order == 1`；換了找 Ic 的做法要過 `check_scan_ways_v2208`（十二種掃法同一個答案）、`check_flat_top_v2208`。
+  **是不是同樣條件、能不能配成一對**一律用 `ic_trace.same_setup`（同一個磁場方向、`devices.same_way` 同一組接點而且沒有對調；v2.213.0：以前接點對調的重掃也拿去平均）。
   描線是整張圖一起看的，會照著隔壁的磁場走：某個磁場自己的電壓說不是那裡的（還是零電壓、或早就跳上去了），以那個磁場自己的為準（`ic_trace._too_soon`，v2.212.0；改到要過 `check_fixed_line_v2212`）。
   **找磁場中心一律用 `ic_trace.best_flip`**，不要自己寫一套（v2.207.0：正負對折、切換電流各自找，差 0.2～1.4 mT 沒有提醒）。
   好幾筆一起選的要一對一對判斷，不能平均之後才判斷（五對裡只有一對偏掉，平均起來會寫成沒有偏）。
@@ -210,6 +212,8 @@ Claude 推到 pending 分支 → GitHub Actions（Windows 3.11 cp950+bat、Windo
   顏色只用 `theme` 的變數，不寫死；**鍍金（`T.GOLD`）一個畫面只給一個主要動作**；圖示用 `gui/icons.py`（新分析要在 `FEATURE` 加一個畫得出那張圖的圖示，自我測試會擋），
   不用 emoji；小標籤用 `widgets.Pill`、有底色的框用 `round_box`、ttk 元件的外皮在 `gui/skin.py`。放在淡主色底上的按鈕、輸入框會自動換成角落接得上的樣式。
   加外觀不能變慢：同樣的圖先問快取（`icons.cached`），切換 1D ↔ 2D 要在 150 ms 內；外觀效果關掉要回到樸素的樣子。
+- **排版（v2.213.0，使用者 2026-12-31「美化排版」）**：尺寸一律 `T.px()`，不寫死像素（200 % 的螢幕上會縮成一半）。參數名稱裡的「空白 = 什麼」會自動搬進輸入框裡（`paramrow.blank`、`textdress.Blank`），名稱照舊寫就好；
+  文字結果的輕重（表頭、小標題、⚠、→）由 `gui/textdress.py` 照內容判斷，分析程式只管寫純文字；矮的視窗（小筆電）「輔助」收成一顆選單、圖例那幾列收在標題旁邊。改排版要在 3840×2160（200 %）和 1366×768（125 %）各開一次真的視窗看。
 - 新按鈕要有 `Tooltip`；新的一鍵動作加進 `helptext.ACTIONS` 與 `gui/guide.py`（Ctrl+K 搜尋得到）。
 - 改了功能要更新 `release.json` 的 notes，必要時更新 `README.md`、說明卡片。
 - AI 連線（MCP）權限：擁有者的電腦可以讀和改（走可以復原的介面路徑）；其他使用者只能看；發佈只有擁有者。

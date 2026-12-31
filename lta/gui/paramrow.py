@@ -9,9 +9,24 @@ from __future__ import annotations
 
 import re
 
+_BLANK = re.compile(r"空白\s*=\s*([^；;）)]+)")
+
 RANGES = {"lo": "hi", "tr_lo": "tr_hi", "fft_lo": "fft_hi", "vmin": "vmax"}
 # 寫成文字、其實只填一個數字的（空白 = 自動、全部）
-ONE_NUMBER = {"x0", "df_x0", "df_period", "df_W", "vds", "tol", "env_w", "tr_rn", "tr_gap", "d0_vb", "delta", "other_v", "current", "iac_all", "vg_at", "pos", "cut_at"}
+ONE_NUMBER = {"x0", "df_x0", "df_period", "df_W", "vds", "tol", "env_w", "tr_rn", "tr_gap", "d0_vb", "delta", "other_v", "current", "iac_all", "vg_at", "pos", "cut_at",
+              "tr_i0", "tr_cutB", "jde_zero", "jj_area", "bj_gap", "d2_ylim"}
+
+
+def blank(label):
+    """「真正的零磁場（空白 = 自動找中心）」→（「真正的零磁場」, 「自動找中心」）：空白代表什麼，寫在輸入框裡面，名稱就短了（v2.213.0）。沒有寫的 → (原樣, "")。"""
+    m = _BLANK.search(label)
+    if m is None:
+        return label, ""
+    out = label[:m.start()] + label[m.end():]
+    out = re.sub(r"([，；、,;])\s*[，；、,;]\s*", r"\1", out)                      # 拿掉以後多出來的標點、空括號
+    out = re.sub(r"\s*[，；、,;]\s*(?=[）)])", "", out)
+    out = re.sub(r"([（(])\s*[，；、,;]\s*", r"\1", out)
+    return re.sub(r"\s*(?:（\s*）|\(\s*\))", "", out).rstrip(), m.group(1).strip()
 
 
 def title(lo):
@@ -25,6 +40,11 @@ def title(lo):
 def pairs(visible):
     """畫面上緊接著的上下限 → {下限的 key: 上限那個參數}。中間隔著別的（自己釘過、收進進階的）就各自一列。"""
     return {a.key: b for a, b in zip(visible, visible[1:]) if RANGES.get(a.key) == b.key and a.kind != "bool" and a.section == b.section}
+
+
+def room(text, least=10, most=16):
+    """輸入框要多寬（字）：裡面那一句「自動找中心」寫得下。"""
+    return min(max(least, 2 * len(text) + 2), most)
 
 
 def short(prm):

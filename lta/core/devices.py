@@ -29,6 +29,26 @@ def wiring(name):
     return "–".join(str(p) for p in sorted(pins)), pins
 
 
+_LEAD = re.compile(r"(?<![A-Za-z])I([+-])_(\d+)")
+
+
+@lru_cache(maxsize=8192)
+def leads(name):
+    """描述 → (I+ 接哪個接點, I− 接哪個)；沒有寫正負 → None。"""
+    got = dict(_LEAD.findall(str(name or "")))
+    return (int(got["+"]), int(got["-"])) if len(got) == 2 else None
+
+
+def same_way(a, b, loose=False):
+    """兩個描述是不是同一種接法：進出電流、量電壓的接點都一樣，電流也從同一頭進（v2.213.0：以前只看用到哪幾個接點，反著接、換接點的也當成同樣條件重掃拿去平均）。
+    loose：有一個看不出接點的不擋。"""
+    wa, wb = wiring(a), wiring(b)
+    if loose and not (wa[1] and wb[1]):
+        return True
+    la, lb = leads(a), leads(b)
+    return wa == wb and (la == lb or None in (la, lb))
+
+
 def pins_text(pins):
     """{1, 2, 3, 4, 7} → 「1–4、7」。"""
     out, run = [], []

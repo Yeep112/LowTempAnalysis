@@ -103,6 +103,15 @@ def pick_all(app):
     _pick(app, {i.run_id for i in app._selected_infos()} | {r for _t, ids, _s in sets(app) for r in ids})
 
 
+def step(app, way):
+    """一次只看一個溫度：換成下一個（way = 1）或上一個（−1）；現在疊好幾個 → 先只留第一個（最後一個）。v2.213.0：以前每換一個要點兩下。"""
+    got = sets(app)
+    if len(got) < 2:
+        return
+    on = [k for k, q in enumerate(got) if q[2] == "on"]
+    _pick(app, got[(on[0] + way) % len(got) if len(on) == 1 else (0 if way > 0 else -1) if not on else on[0 if way > 0 else -1]][1])
+
+
 def _pick(app, ids):
     name = app.current[app.category].name
     app.select_run_ids(sorted(ids))
@@ -213,6 +222,9 @@ def _fill(app, bar, got, views, cur, miss=()):
             lab = _chip(bar.rows[0], f"{temp:.3g} K　{what}", False, say, lambda t=say: app.status(t, "info"))
             lab.configure(fg=T.MUTED)
             app._pair_chips["lack", run] = lab
+        if len(got) > 1:
+            for key, text, way, say in (("prev", "◀", -1, "上一個"), ("next", "▶", 1, "下一個")):
+                app._pair_chips[key] = _chip(bar.rows[0], text, False, f"一次只看一個溫度：換成{say}", lambda w=way: step(app, w))
         if any(s != "on" for _t, _i, s in got):
             app._pair_chips["all"] = _chip(bar.rows[0], "全部疊上來", False, f"{len(got)} 個溫度都疊上來", lambda: pick_all(app))
     if views:

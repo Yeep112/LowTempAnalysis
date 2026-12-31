@@ -44,6 +44,7 @@ WORDS = {
     "第一個 ": "first ", "第二個 ": "second ", "（最先跳的）": " (small early step)", "（主要跳上去的）": " (main jump)", "固定 ": "at ", " 的 Ic 對溫度": ": Ic vs temperature",
     "電流沒掃到 Ic（真正的更大）": "Ic beyond the sweep (true value is larger)", "電流從這裡開始掃（真正的更小）": "sweep starts here (true value is smaller)", "真正的更大（電流沒掃到）": "larger than this (not reached)",
     "（沒有配對）": " (unpaired)", "，只有 I⁺": ", I⁺ only", "，只有 I⁻": ", I⁻ only",
+    "（淡色 = 只有一邊先跳一小步）": " (pale: small first step on one side only)",
     "（沒有 run ": " (without run ", "：缺另一種電流）": ": other current missing)", "沒有看到干涉（側峰）": "no interference (side lobes) seen", "中性點": "neutral point",
     # JDE
     "ΔI = I⁺ − I⁻：超導範圍多寬": "ΔI = I⁺ − I⁻: width of the superconducting range", "I⁺ + I⁻：正負不對稱多少（灰色裡面 = 和 0 分不出來）": "I⁺ + I⁻: asymmetry (gray: not distinguishable from 0)", "η：灰色裡面 = 和 0 分不出來": "η (gray: not distinguishable from 0)",
@@ -72,7 +73,7 @@ WORDS = {
     "同一個電流 I": "same current I", "的切線": " cuts", "同一位置的切線：固定": "cuts at the same position: fixed", "（X、Y 對調）": " (X, Y swapped)", "（垂直樣品）": " (perpendicular to sample)",
     # 處理
     "微分 平滑": "derivative, smoothing", "SG 平滑微分": "SG smoothed derivative", "微分平滑": "derivative smoothing", "二次微分": "2nd derivative", "三次微分": "3rd derivative", "再微分": "differentiated again", "微分": "derivative",
-    "內插修補": "gaps interpolated", "去尖峰": "spikes removed", "去跳點": "spikes removed", "平滑": "smoothing", "從 0 開始": "starting from 0", "扣背景": "background subtracted", "減平均": "mean subtracted", "減偏移": "offset subtracted",
+    "內插修補": "gaps interpolated", "去尖峰": "spikes removed", "去跳點": "spikes removed", "平滑": "smoothing", "從 0 開始": "starting from 0", "扣背景": "background subtracted", "扣電流零點": "current offset subtracted", "減平均": "mean subtracted", "減偏移": "offset subtracted",
     "Ic 的隨機跳動對溫度": "random spread of Ic vs temperature", "：小於（半格電流）": ": below (half a current step)", "熱擾動的樣子（只調高度）": "thermal fluctuations (height adjusted only)", "第幾次讀數": "reading number",
     "對齊平台": "plateaus aligned", "正規化": "normalized", "取絕對值": "absolute value", "絕對值": "absolute value", "再處理：": "then: ", "移除": "removed", "手動修": "manually repaired", "手動平移": "manually shifted", "原始": "raw",
     "線性化": "linearized", "去上限": "clipped part removed", "參考": "reference", "平移 y": "shifted in y", "對稱化": "symmetrized", "裁切": "cropped", "平移": "shifted",

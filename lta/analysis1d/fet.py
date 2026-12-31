@@ -219,6 +219,33 @@ def bounds(vg, i, m, hold=None):
     return out
 
 
+def zero_of(vg, i):
+    """關掉的時候電流停在哪裡（有正負號，A）→ (值, ±)；沒有停住、或和 0 分不出來 → None（v2.213.0，使用者 2026-12-31「1-10」）。
+    去程、回程差得比雜訊多的不算零點（零點不會隨掃的方向變）。"""
+    got = []
+    for a, b, _fwd in sweep_legs(np.asarray(vg, float)):
+        x, y = np.asarray(vg, float)[a:b], np.asarray(i, float)[a:b]
+        o = np.argsort(x, kind="stable")
+        x, y = x[o], y[o]
+        n = len(y)
+        k = max(5, n // 16)
+        if n < 3 * k or not np.isfinite(y).all() or not np.ptp(x) > 0:
+            return None
+        way, top = np.sign(y[np.argmax(np.abs(y))]), float(np.max(np.abs(y)))
+        M = np.median(np.lib.stride_tricks.sliding_window_view(way * y, k), axis=1)
+        j = int(np.argmin(M))
+        y0, e = float(M[j]), 1.25 * _local_noise(y, j + k // 2, max(15, k)) / np.sqrt(k)
+        flat = np.flatnonzero(M < y0 + max(0.05 * abs(y0), 4 * e))
+        one = (x >= x[flat[0]]) & (x <= x[min(flat[-1] + k - 1, n - 1)])
+        if np.ptp(x[one]) < 0.15 * np.ptp(x) or abs(y0) > 0.2 * top:
+            return None
+        got.append((float(np.median(y[one])), e))
+    v, e = np.array(got, float).reshape(-1, 2).T
+    if not len(v) or np.ptp(v) > 6 * float(e.max()) + 0.1 * float(np.abs(v).max()):
+        return None
+    return (float(v.mean()), float(e.max())) if abs(v.mean()) > 4 * float(e.max()) else None
+
+
 def _line(out, f):
     """線性區的直線 I = a·Vg + b → gm、Vth 和誤差（Vth = −b/a；a、b 的誤差是相關的）。"""
     a, b = f["a"], f["b"]
@@ -258,6 +285,9 @@ SCALES = ["線性 + log |I| 兩張", "只看線性", "只看 log |I|"]
     P("vth_method", "Vth 的算法", VTH_METHODS[0], VTH_METHODS,
       tip="線性區直線外插：電流在最大值 20–80% 的區段直線擬合（雜訊大也穩）；最大跨導切線：gm 最大那一段的切線（ELR）"),
     P("tangent", "畫出外插的直線（Vth）", True),
+    P("i_zero", "扣掉電流零點（關掉時停住的電流）", False, raw=False, tag="扣電流零點",
+      tip="電錶、前置放大器沒有歸零：關掉之後電流還停在一個不隨閘極變的值。勾起來每一筆扣掉自己那個值，Vth、on/off、SS 都用扣過的算。"
+          "不受閘極控制的漏電長得一樣：把樣品的線拔掉再量一次電流，量到一樣的值才是零點"),
 ], help="掃閘極、量電流的資料（Vg→I）：自動算臨界電壓、跨導、on/off、次臨界擺幅；"
         "填通道尺寸可算遷移率；來回掃描時去程、回程分開算遲滯 ΔVth。")
 def transfer_curve(fig, items, p):
@@ -273,9 +303,13 @@ def transfer_curve(fig, items, p):
     lines, rows = [], []
     head = f"{'run':>5} {'方向':<4} {'Vth (V)':>9} {'gm (S)':>11} {'on/off':>10} {'SS (mV/dec)':>12} {'μ (cm²/Vs)':>11}"
     lines.append(head)
-    cards_src, fits, no_ss, idle, held, notes = [], [], [], [], [], []
+    cards_src, fits, no_ss, idle, held, notes, zeros = [], [], [], [], [], [], {}
     for it, c in zip(items, curves):
         vg_all, i_all = c.x.values, c.y.values
+        got0 = zero_of(vg_all, i_all)                                          # 電流零點（v2.213.0）：看得出來就給按鈕，勾了才扣
+        if got0:
+            zeros[it.run_id] = got0
+            i_all = i_all - got0[0] if p.get("i_zero") else i_all
         vds = float(p["vds"]) if str(p["vds"]).strip() else vds_from_name(getattr(it.info, "exp_name", ""))
         legs = sweep_legs(vg_all)
         res_legs = []
@@ -380,7 +414,13 @@ def transfer_curve(fig, items, p):
                   else "Vth：最大跨導處的切線外插（▼）") + "；SS：○ 處最陡的次臨界斜率；"
                  "μ = gm·L / (W·Ci·|Vds|)，Ci = ε0·εr / t_ox")
     lines.append("I_off = |I| 每一小段取中位數後最小的（不是單一最小點）；± 只含量測雜訊，不含接觸電阻、尺寸、介電常數的誤差")
-    cards, doubt = [], {}
+    cards, doubt, actions = [], {}, []
+    if p.get("i_zero"):
+        lines.insert(0, ("⚠ 已經扣掉電流零點：" + "、".join(f"run {r} {amount(v, 'A')}" for r, (v, _e) in list(zeros.items())[:6]) + (" …" if len(zeros) > 6 else "")
+                         + "。不受閘極控制的漏電也會一起扣掉，圖上看不出是哪一種") if zeros else "沒有扣電流零點：關掉的時候沒有停在一個值")
+        actions.append(("不扣電流零點", lambda app: app.set_params({"i_zero": False}, "電流零點沒有扣了（Ctrl+Z 復原）")))
+    elif any(abs(v) > 1e-3 * float(np.nanmax(np.abs(c.y.values))) for it, c in zip(items, curves) if it.run_id in zeros for v in (zeros[it.run_id][0],)):
+        actions.append(("扣掉電流零點" + (" " + amount(next(iter(zeros.values()))[0], "A") if len(zeros) == 1 else ""), lambda app: app.set_params({"i_zero": True}, "每一筆扣掉關掉時停住的電流（Ctrl+Z 復原；參數「扣掉電流零點」可以關）")))
     if cards_src:
         m0, mu0, lim0 = cards_src[0]
         if m0["idle"]:
@@ -397,6 +437,6 @@ def transfer_curve(fig, items, p):
         if np.isfinite(mu0):
             cards.append(("μ", f"{mu0:.4g} cm²/Vs"))
         doubt.update({c_[0]: lim0["why"] for c_ in cards if lim0["why"] and c_[0] in lim0["who"]})
-    return Result(text="\n".join(lines), cards=cards, doubt=doubt, fits=fits, export={"fet": (
+    return Result(text="\n".join(lines), cards=cards, doubt=doubt, fits=fits, actions=actions, export={"fet": (
         ["run_id", "T_K", "direction", "Vds_V", "Vth_V", "gm_S", "I_on_A", "I_off_A", "on_off", "SS_mV_per_dec",
          "mobility_cm2_per_Vs", "d_Vth_V", "d_gm_S", "d_SS"], rows)})

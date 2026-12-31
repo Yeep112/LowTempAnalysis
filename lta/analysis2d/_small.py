@@ -454,6 +454,7 @@ def average_plan(parts, fs, unit, ss, bu, most=3):
         why = "太弱沒看到" if has(q) else f"看不到（run {ref['run']} 看得到，{h * 1e6:.2g} μV 高）"
         out.append((n, f"第一個 Ic 在 run {q['run']}（{'I⁺' if q['side'] > 0 else 'I⁻'}）的 {at} {bu} {why}：這張 {least * 1e6:.2g} μV 以下的台階看不到。那一段磁場補掃，電流從 0 掃到 {_n(top / fs)} {unit} 就好（不用到主要那一跳），"
                     f"每一點多量 {n} 倍的時間（NPLC 或 lock-in 的時間常數 × {n}）" + (f"，大約 {cost:.0f} 分鐘" if cost >= 1 else "")
+                    + (f"；或同樣的掃描量 {n} 張，一起選起來按「把重掃的平均起來」" if n <= 6 else "")
                     + ("。要平均三十次以上，不划算：先把雜訊降下來（接地、濾波、換小一點的電壓量程）" if n > 30 else "")))
     return [t for _n_, t in sorted(out)[:most]]
 

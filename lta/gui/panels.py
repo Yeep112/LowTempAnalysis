@@ -103,7 +103,17 @@ def short_label(ax, k, full=""):
         if head:
             t = head
     t = t.rstrip("…").strip()
-    return f"{k + 1}. {t[:10]}" + ("…" if len(t) > 10 else "")
+    return f"{k + 1}. {_cut(t)}"
+
+
+def _cut(t, room=20):
+    """最多二十個英文字（十個中文字）寬（v2.213.0：以前一律十個字，「ΔI = I⁺ − I⁻」被切成「ΔI = I⁺ − …」）。"""
+    n = 0
+    for i, c in enumerate(t):
+        n += 2 if ord(c) > 0x2E80 else 1
+        if n > room:
+            return t[:i].rstrip() + "…"
+    return t
 
 
 def label_of(ax, k):
@@ -124,6 +134,26 @@ def label_of(ax, k):
             t = t.split("\n")[0]
             return f"{k + 1}. {t[:22]}" + ("…" if len(t) > 22 else "")
     return f"{k + 1}. 圖 {k + 1}"
+
+
+def thumb(crop, h, w):
+    """畫面上的一塊（高 × 寬 × 3）→ 剛好 h × w 的縮圖。以前隔幾點取一點，細線斷成一點一點；每張寬度又差幾個像素，換一筆的時候開關跟著左右晃（v2.213.0）。
+    現在分成一格一格：線圖（大部分是底色）取最深（深色版面取最亮）的那一點，線才連得起來；色圖取平均。"""
+    import numpy as np
+    H, W = crop.shape[:2]
+    if H < 2 * h or W < 2 * w:                               # 本來就很小：照位置取
+        return np.ascontiguousarray(crop[np.linspace(0, H - 1, h).astype(int)][:, np.linspace(0, W - 1, w).astype(int)])
+    few = crop[::7, ::7].reshape(-1, 3).astype(np.int16)
+    base = np.median(few, axis=0)
+    flat = np.mean(np.abs(few - base).max(axis=1) < 12) > 0.6
+    n = 20 if flat else 8                                    # 大螢幕的圖很大：先抽一次。線圖一格還有二十點，一個像素的線也不會漏
+    crop = crop[::max(1, H // (n * h)), ::max(1, W // (n * w))]
+    r, c = (np.linspace(0, k, m + 1).astype(int) for k, m in ((crop.shape[0], h), (crop.shape[1], w)))
+    if flat:
+        pick = np.minimum if base.mean() > 127 else np.maximum
+        return np.ascontiguousarray(pick.reduceat(pick.reduceat(crop, r[:-1], axis=0), c[:-1], axis=1))
+    total = np.add.reduceat(np.add.reduceat(crop.astype(np.uint32), r[:-1], axis=0), c[:-1], axis=1)
+    return np.ascontiguousarray((total / (np.diff(r)[:, None, None] * np.diff(c)[None, :, None])).astype("uint8"))
 
 
 def visible_groups(fig):

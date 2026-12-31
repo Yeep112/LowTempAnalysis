@@ -15,6 +15,7 @@ import numpy as np
 
 from . import _jumps as J
 from . import _merge as MG
+from . import _pooled as PO
 from . import _reading as RE
 
 COVER, GRID = 0.9, 1.35        # 範圍重疊幾成以上、格子差幾倍以內才算同樣的掃描
@@ -228,21 +229,26 @@ def fits(first, q, parts, line, same, up, shift, align):
     return q, why
 
 
-def together(parts, line, same, up, apart, shift, reading, align=False):
+def together(parts, line, same, up, apart, shift, reading, align=False, trace=None):
     """parts 裡同樣條件重掃的平均起來 → (新的 parts, [(平均的那一份, [(沒有平均的那一張, 為什麼)…])…])。沒有可以平均的 → 原本的 parts。
-    align（v2.199.0）：只是整條移了的，對齊之後再平均。"""
+    align（v2.199.0）：只是整條移了的，對齊之後再平均。
+    trace（v2.213.0）：很小的先跳那一步，電壓先平均再找（`_pooled.lift`）；兩張只差在那一步一張看得到、一張看不到的，也算同一個狀態。"""
+    lift = (lambda use: PO.lift(use, trace)) if trace is not None else None
     log, gone, new = [], set(), {}
     for g in groups(parts, same, up):
         use, bad = [g[0]], []
         for q in g[1:]:
             c, why = (q, "中間重新降溫過") if apart(g[0]["run"], q["run"]) else fits(g[0], q, parts, line, same, up, shift, align)
+            if why in ("差太多", "跳點") and lift is not None and not alike(g[0], c, PO.main_line, shift) and PO.only_hidden(g[0], c, lambda a, b: alike(a, b, line, shift)):
+                a_, b_ = lift([g[0], c])
+                why = why if a_ is g[0] or alike(a_, b_, line, shift) else ""
             if why:
                 bad.append((q, why))
             else:
                 use.append(c)
                 gone.add(id(q))
         if len(use) > 1:
-            new[id(g[0])] = average(use, reading)
+            new[id(g[0])] = average(lift(use) if lift is not None else use, reading)
         log.append((new.get(id(g[0]), g[0]), bad))
     if not new:
         return parts, log
@@ -313,6 +319,9 @@ def words(log, line_kind, cur, ss=1.0, bu=""):
         if s:
             big = "；大部分是每一張都一樣的誤差（電流一格的大小），再多掃幾張也不會變小，要把電流格子改細" if s["stay"] > 1.5 * s["rand"] / np.sqrt(s["n"]) else ""
             out.append(f"{side} run {who(q)} 平均：每個磁場的 ± 從 {cur(s['was'])} 變成 {cur(s['now'])}（同一個磁場、幾張之間隨機差 {cur(s['rand'])}，整條一起差 {cur(s['whole'])}）{big}")
+        found = max((int(np.sum(m["pooled"])) for m in q.get("each", []) if "pooled" in m), default=0)
+        if found:                                                            # 很小的先跳那一步（`_pooled.py`，v2.213.0）
+            out.append(f"  先跳的那一小步單獨一張看不到：有 {found} 個磁場是 {len(q['each'])} 張的電壓先平均才找到的（主要那一跳照舊各自找再平均）")
         out += slid_words(q.get("slid") or [], q["runs"][0], ss, bu) if "runs" in q else []
         out += [f"⚠ {side} run {b['run']} 沒有和 run {q['run']} 平均：{WHY[why]}" for b, why in bad]
     return out

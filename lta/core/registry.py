@@ -264,7 +264,7 @@ def _fitting(func):
 def analysis(category, name, params=None, help="", multi=True, modes=None,
              group="進階", icon="•", order=100, item_defaults=None, store=None, compute=None,
              progressive=False, conditions=None, family=None, titles=None, prefetch=None, requires=None, fits=False, needs_sc="", normal_zero=False, needs_T=False,
-             trim=None):
+             trim=None, twins=False):
     """登錄一個分析功能（裝飾器）。
 
     逐筆參數：P(..., per_item=True)。函式收到的 p[key] 是 {run_id: 使用者設定的值}
@@ -285,6 +285,7 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
                    慢慢彎的寫清楚標準；字串 = 給不出來的那個量的名字。
     needs_T=True（和 needs_sc 一起用，v2.205.0）：要對溫度畫的：沒有溫度的那幾筆拿掉並寫出來，其他的照畫。
     normal_zero=True（或 p → 要不要）：對溫度的功能（v2.179.0）：更高溫、已經回到正常態的那幾筆留著算（那個溫度沒有 Ic = Tc 的上限），其他沒有轉變的照樣拿掉。
+    twins=True：磁場在同一張裡來回掃（−5 → 5 → −5 mT）的，往上、往下當成兩張交給這個功能（v2.213.0，core/legs.both）。
     trim=True（needs_sc 的都是）：電壓平掉（放大器量程滿了）之後的點不給這個功能（v2.206.0，core/limits）。不管有沒有開，平掉的都會寫出來。"""
     from . import limits as LM
     trim = bool(needs_sc) if trim is None else trim
@@ -299,7 +300,7 @@ def analysis(category, name, params=None, help="", multi=True, modes=None,
         compute = gate_compute(compute, normal_zero, needs_T)
 
     def deco(func):
-        shown = LM.gate(_fitting(func) if fits else func, trim)
+        shown = LM.gate(_fitting(func) if fits else func, trim, twins)
         if needs_sc:
             from .ivkind import gate
             shown = gate(shown, name, needs_sc, normal_zero, needs_T)
@@ -750,7 +751,7 @@ class Item:
         m = self.ds.map2d(self.measured)
         if RP.RAW and RP.ops_of(self.run_id, m.z.name):
             from dataclasses import replace
-            m = replace(m, z=replace(m.z, values=RP.apply_map(m.z.values, self.run_id, m.z.name)))
+            m = replace(m, z=replace(m.z, values=RP.apply_map(m.z.values, self.run_id, m.z.name, m.fixed)))
         return m
 
     def _despike(self, c):

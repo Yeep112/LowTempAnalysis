@@ -88,6 +88,10 @@ def reveal_aux(app, name, key, tries=40):
 
     def look(k=0):
         try:
+            if app._aux_menu_btn.winfo_ismapped() and any(t == label for t, *_ in getattr(app, "_aux_items", None) or ()):      # 視窗矮：收在選單裡（v2.213.0）
+                flash_box(app, app._aux_menu_btn)
+                app.status(f"圖上方「＋ 加畫 ▾」選單裡的這一項：{label}（按一下加上，再按一下拿掉）", "info")
+                return
             for top in (getattr(app, "_fix_flow", None), app.aux_bar):
                 if top is None or not top.winfo_exists():
                     continue
@@ -556,6 +560,11 @@ def _icon_key(app, widget):
     return None
 
 
+def _controls(app):
+    from .controls_ui import open_dialog
+    return open_dialog(app)
+
+
 def action_map(app):
     """ACTIONS 的代碼 → 要做的事（Ctrl+K、說明中心「怎麼做」的「→ 打開」共用）。"""
     return {"save": app.save_figure, "export_cfg": app.edit_export, "auto_offset": app.auto_offset,
@@ -597,14 +606,14 @@ def action_map(app):
             "pick": app.focus_search, "picked": app.show_search_history, "code": app.copy_python, "methods": app.copy_methods, "figlang": app.toggle_fig_lang, "table": app.open_value_table, "fitplot": app.open_fit_plot, "group": app.group_menu, "history": app.open_history,
             "summary": lambda: app.open_summary(), "fridge": lambda: app.open_fridge(), "html": app.save_html_dialog,
             "tags": lambda: app.tag_dialog([int(i) for i in app.tree.selection()]), "relabel": lambda: app.edit_run_labels(),
-            "datefilter": app.date_menu,
+            "datefilter": app.date_menu, "controls": lambda: _controls(app),
             "plain": lambda: _plain_show(app),
             "uimode": lambda: app.set_ui_mode("完整" if app.ui_simple() else "簡單"), "shortcuts": lambda: app._cheats().show_shortcuts(app),
             "messages": lambda: app._cheats().show_messages(app),
             "paper": lambda: app.open_library("paper"), "papersheet": app.open_sheets, "sheetfree": app.open_sheets, "scalebar": app.open_sheets, "library": lambda: app.open_library(), "perf": app.open_perf_report,
             "settingspack": app.export_settings_pack,
             "dbpick": app.open_file, "nbpick": app.open_notebooks, "saverule": app.edit_export,
-            "basket": app.open_basket, "sampleview": app.open_sample_overview, "dark": app.toggle_dark, "rowsside": app.set_rows_side, "undock": app.undock_figure,
+            "each_temp": app.add_each_temp, "basket": app.open_basket, "sampleview": app.open_sample_overview, "dark": app.toggle_dark, "rowsside": app.set_rows_side, "undock": app.undock_figure,
             "droppt": lambda: app.status("在 JDE、描出隨磁場變的 Ic 的圖上：點一下 = 刪掉那一點（再點放回）；斜著拖一個框 = 刪一段，框到好幾條線會問要刪哪一條", "info"),
             "paperfig": lambda: app.open_paper(),
             "stylepreset": lambda: app.status("「🎨 樣式」那一列最前面的下拉選單：螢幕／論文／簡報", "info"),

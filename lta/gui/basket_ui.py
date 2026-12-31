@@ -104,6 +104,96 @@ def add(app, note=""):
     return _put(app, items, _now(app, _new_name(len(items)), note))
 
 
+def each_groups(app):
+    """「每個溫度各一頁」要畫哪幾組 → [(溫度的字, (run, …))]（v2.213.0，使用者 2026-12-31「1-10」）。
+    選了兩個溫度以上 → 選的那幾個；JDE、描線頁只選了一個溫度 → 清單裡量過的每個溫度（和參數區上面那一列一樣）。不到兩個溫度 → []。"""
+    from . import pairbar as PB
+    from ..analysis2d._common import near_T
+    from ..core.common import fmt_T
+    a = (getattr(app, "current", None) or {}).get(getattr(app, "category", ""))
+    infos = app._selected_infos() if a is not None and app.db is not None else []
+    if a is not None and a.name in PB.PAGES and infos:
+        got = PB.sets(app)
+        on = [q for q in got if q[2]]
+        use = on if len(on) > 1 else [q for q in got if len(q[1]) > 1 or q[2]]
+        return [(fmt_T(t), tuple(ids)) for t, ids, _s in use] if len(use) > 1 else []
+    out = []
+    for i in sorted((i for i in infos if i.T_K is not None), key=lambda i: i.T_K):
+        if not out or not near_T(out[-1][0], i.T_K):
+            out.append((i.T_K, []))
+        out[-1][1].append(i.run_id)
+    return [(fmt_T(t), tuple(ids)) for t, ids in out] if len(out) > 1 else []
+
+
+def add_each(app, done=None, wait_s=120.0):
+    """現在這個功能、現在的設定，每個溫度各畫一次、各一頁放進籃子（v2.213.0：以前五個溫度要按二十幾下）。
+    之前放過同一組 → 那一頁換成新的圖，標題、備註、順序留著。畫完回到原本選的那幾筆；中間自己點了別的就停下來。done(幾頁)：放完叫一次。"""
+    groups = each_groups(app)
+    if not groups:
+        app.status("要有兩個以上的溫度：在清單選好幾個溫度（或到二極體效應 JDE、描出隨磁場變的 Ic 那兩頁）", "info")
+        return False
+    if getattr(app, "_each_job", None) is not None:
+        return False
+    a, back = app.current[app.category], [i.run_id for i in app._selected_infos()]
+    if len(load()) + len(groups) > MAX_ITEMS:                              # 不能為了放進去，把以前的偷偷擠掉
+        app.status(f"簡報籃放不下（最多 {MAX_ITEMS} 頁，現在 {len(load())} 頁）：先拿掉一些", "warn")
+        return False
+    st = dict(k=0, t=time.time(), n=0, was=app.result)
+    app._each_job = st
+
+    def end(said, kind="ok"):
+        app._each_job = None
+        if sorted(i.run_id for i in app._selected_infos()) != sorted(back):
+            app.select_run_ids(back)
+        app.status(said, kind)
+        show_new(app)
+        if done is not None:
+            done(st["n"])
+
+    def ask():
+        T_, ids = groups[st["k"]]
+        st.update(t=time.time(), was=app.result)
+        app.status(f"🧺 每個溫度各一頁：{st['k'] + 1}／{len(groups)}（{T_}）…", "info")
+        if sorted(it.run_id for it in getattr(app, "last_items", None) or []) == sorted(ids):
+            st["was"] = None                                               # 現在畫的就是這一組
+        else:
+            app.select_run_ids(list(ids))
+        app.root.after(60, look)
+
+    def look():
+        if app._each_job is not st:
+            return
+        T_, ids = groups[st["k"]]
+        if sorted(i.run_id for i in app._selected_infos()) != sorted(ids) or app.current[app.category] is not a:
+            app._each_job = None
+            app.status(f"🧺 停下來了（放了 {st['n']} 頁）：中間選了別的", "warn")
+            return
+        busy = getattr(app, "_draw_on", False) or getattr(app, "_compute_job", None) is not None
+        if busy or app.result is st["was"] and st["was"] is not None or sorted(it.run_id for it in getattr(app, "last_items", None) or []) != sorted(ids):
+            if time.time() - st["t"] > wait_s:
+                return end(f"🧺 {T_} 畫不出來，停下來了（放了 {st['n']} 頁）", "warn")
+            app.root.after(60, look)
+            return
+        items = load()
+        src = [os.path.basename(getattr(app.db, "path", "") or ""), a.name, *map(str, sorted(ids))]
+        at = next((k for k, e in enumerate(items) if e.get("src") == src), None)
+        e = dict(_now(app, _new_name(len(items))), title=f"{T_}　{a.title(app.probe)}", named=True, src=src)      # 溫度放前面：清單窄的時候才看得到
+        if at is None:
+            items.append(e)
+        else:
+            old = items[at]
+            items[at] = dict(e, title=old.get("title", ""), note=old.get("note", ""), side=old.get("side", True))
+        save(items)
+        st["n"] += 1
+        st["k"] += 1
+        if st["k"] < len(groups):
+            ask()
+        else:
+            end(f"🧺 每個溫度各一頁：{st['n']} 頁放進簡報籃了（⬆ 輸出 →「🧺 簡報籃」排順序、輸出 PowerPoint、PDF、HTML）")
+    ask()
+    return True
+
+
 def replace(app, k):
     """第 k 頁的圖換成主畫面現在的（v2.204.0，建議 10）：順序、備註、右邊放不放結果、自己打的標題都留著；run、結果、參數換新的。
     那一頁是論文圖視窗加的 → 照同一組樣式重畫。回傳新的那一項；沒有圖 → None。"""

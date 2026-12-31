@@ -299,6 +299,9 @@ def setup_ttk(style, accent):
     style.configure("Treeview.Heading", background=SUBTLE, foreground=mix_color(MUTED, TEXT, 0.45) if fb else MUTED,
                     relief="flat", borderwidth=0, font=font(9, "bold"), padding=(4, 6 if fb else 5))
     style.map("Treeview.Heading", background=[("pressed", soft_down), ("active", a["soft"])])
+    # v2.213.0：run 清單的格子左右多留一點（Tk 固定 4 個像素，200 % 的螢幕上「30401」和「B⊥×I→V」黏在一起）；表頭跟著對齊
+    style.configure("Runs.Treeview.Cell", padding=(px(3), 0))
+    style.configure("Runs.Treeview.Heading", padding=(4 + px(3), 6 if fb else 5))
     for orient in ("Vertical", "Horizontal"):
         # v2.134.0：平的捲軸，沒有凸起的亮邊（深色版面上以前是一圈白線）；滑過去深一點
         style.configure(f"{orient}.TScrollbar", background=BORDER, troughcolor=CARD, borderwidth=0,

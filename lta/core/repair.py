@@ -260,10 +260,14 @@ def fit_note(items):
     return ("擬合沒有用平滑過、直線補的點（" + "、".join(out) + "）：那些不是獨立的量測，用了 ± 誤差會偏小。要照樣用：「⌫ 修 noise」勾「擬合也用」") if out else ""
 
 
-def apply_map(Z, run_id, channel):
+def apply_map(Z, run_id, channel, fixed=False):
+    """fixed：固定電流掃磁場的圖，兩個軸對調過（v2.213.0）；對調之前修的（沒有記 bi）換到現在的位置。"""
     for o in ops_of(run_id, channel):
         if "box" in o:
-            Z = fix_box(Z, o["box"], _how(o), o.get("w", 11), o.get("dir", "fast"))
+            box, way = o["box"], o.get("dir", "fast")
+            if fixed and not o.get("bi"):
+                box, way = [*box[2:], *box[:2]], "slow" if way == "fast" else "fast"
+            Z = fix_box(Z, box, _how(o), o.get("w", 11), way)
     return Z
 
 
@@ -352,8 +356,7 @@ def _clean(o):
     if not isinstance(o, dict) or o.get("op") not in OPS:
         return None
     out = {"op": o["op"]}
-    if o.get("keep"):
-        out["keep"] = 1
+    out.update({k: 1 for k in ("keep", "bi") if o.get(k)})
     try:
         for k, n in (("i", 2), ("box", 4), ("shape", 2)):
             if o.get(k) is not None:

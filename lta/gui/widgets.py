@@ -247,6 +247,7 @@ def install_no_wheel_change(root):
 
 def card(parent, pad=12):
     """白色卡片（細邊框）。回傳外框與內容框。"""
+    pad = T.px(pad)                                                           # v2.213.0：跟著螢幕縮放（以前固定 10 個像素，200 % 的螢幕上按鈕貼著邊、角被圓角蓋掉一塊）
     outer = tk.Frame(parent, bg=T.CARD, highlightthickness=1, highlightbackground=T.BORDER,
                      highlightcolor=T.BORDER, bd=0)
     # v2.115.0：卡片下緣一條淡淡的陰影線（看起來浮在底色上面一點）；外觀效果關掉時和卡片同色 = 看不到
@@ -333,7 +334,7 @@ def _pixels(widget, value):
 
 def shadow_color():
     from . import fx as _FX
-    return T.mix_color(T.BORDER, T.TEXT, 0.10) if _FX.ON else T.CARD
+    return T.BORDER if _FX.ON else T.CARD                                    # v2.213.0：和邊框同一個顏色（以前深一點，到圓角那裡斷掉，看得到一截一截的）
 
 
 def repaint_shadows():
@@ -379,7 +380,7 @@ def round_box(fr, back=None, fill=None, radius=8, line=None):
         return fr
     if labs is None:
         labs = fr._lta_round = [tk.Label(fr, bd=0, padx=0, pady=0, highlightthickness=0) for _ in range(4)]
-        px, py = (int(str(fr.cget(k)) or 0) for k in ("padx", "pady"))          # place 從內距裡面算起：往外推回邊上
+        px, py = (0 if isinstance(fr, tk.Label) else int(str(fr.cget(k)) or 0) for k in ("padx", "pady"))      # place 從內距裡面算起：往外推回邊上（Label 不是）
         for lab, (where, rx, ry) in zip(labs, (("nw", 0, 0), ("ne", 1, 0), ("sw", 0, 1), ("se", 1, 1))):
             lab._where = where
             lab.place(relx=rx, rely=ry, x=(px + hl) * (1 if rx else -1), y=(py + hl) * (1 if ry else -1), anchor=where)
