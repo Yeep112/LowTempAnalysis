@@ -5,6 +5,7 @@
 
 停下來問的（少才有用：常常問，人就會習慣直接按 Y）：
   - 多了連到網路、叫別的程式、執行文字裡的程式碼的地方；多了沒連過的網站；多了看不懂內容的程式檔（exe、dll…）
+  - 多了會打開別的 App 的連結（shortcuts://、mailto:、tel: 這類；1.17.0）：不用連網，也能把東西帶過去
   - 動到 tools/gate.json 的 watch（檢查和收更新本身）、少了 keep（一定要留著的那幾行字）
 只在畫面上提一行、不停下來的：gate.json 的 look（和隱私有關、但這次沒有多出口的檔）。
 
@@ -15,11 +16,12 @@
     if not ok: return 1                   # 使用者按 N、視窗關掉、30 分鐘沒回：先不收，什麼都沒改
 
 - 在資料夾雙擊收：直接在那個視窗問。從 Yeep Hub 在背景收：跳出一個視窗問，按 Y 之後背景那邊接著收完。
+- 不是用 git 收的軟體（Tallomi 收的是更新包）：approve_files(舊版的檔, 新版的檔, 舊版整個軟體, 設定, 名字, 版本)，問法一樣（1.16.0）。
 - 按 Y 的一定要是使用者：沒有參數、環境變數、設定可以跳過（YEEP_RECEIVE_CONFIRMED 只代表按過「收更新」，不算看過這個）。
 - 檢查不了（git 讀不到、程式出錯）也要問，不能當作沒事。
 - 設定 tools/gate.json 讀「舊版」的那一份：{"watch": ["tools/receive.py"], "look": ["app/server.py"], "keep": [["app/window.py", "--proxy-server="]],
   "skip": ["tests/fixtures/*"]}；路徑可以用 *。沒有這個檔就用 DEFAULT。
-擋不住的（要老實跟使用者說）：這裡看的是程式的寫法，刻意繞的寫法有機會漏掉；用螢幕操作電腦的 AI 也按得到 Y。
+擋不住的（要老實跟使用者說）：這裡看的是程式的寫法，刻意繞的寫法（例如連結拆成好幾段再拼）有機會漏掉；連結後面接什麼看不到，只看得到連結本身；用螢幕操作電腦的 AI 也按得到 Y。
 - 依賴：只用標準函式庫（ast、collections、fnmatch、json、os、re、subprocess、sys、tempfile、warnings；Windows 用 ctypes 把視窗放到最前面）。
 """
 from __future__ import annotations
@@ -41,8 +43,8 @@ ASK_WAIT_S = 30 * 60
 YES = 77                                    # 視窗的結束碼：77 才算按了 Y（當掉、被關掉都不是）
 SHOW = 12
 
-NET, RUN, EVAL, SITE, BIN, UNREAD, WATCH, GONE, BLOB = "net", "run", "eval", "site", "bin", "unread", "watch", "gone", "blob"
-SAY = {NET: "會連到網路", RUN: "會叫別的程式", EVAL: "會執行藏在文字裡的程式碼", SITE: "多了一個以前沒有的網站", BIN: "多了看不到內容的程式檔",
+NET, RUN, EVAL, SITE, APP, BIN, UNREAD, WATCH, GONE, BLOB = "net", "run", "eval", "site", "app", "bin", "unread", "watch", "gone", "blob"
+SAY = {NET: "會連到網路", RUN: "會叫別的程式", EVAL: "會執行藏在文字裡的程式碼", SITE: "多了一個以前沒有的網站", APP: "會打開別的 App（可以把東西帶過去）", BIN: "多了看不到內容的程式檔",
        UNREAD: "這個檔讀不懂，檢查不了", WATCH: "改到收更新或檢查本身", GONE: "少了一個原本的保護", BLOB: "多了一大段看不懂的編碼文字"}
 
 NET_MODS = {"socket", "ssl", "socketserver", "asyncio", "urllib.request", "http.client", "ftplib", "smtplib", "poplib", "imaplib", "telnetlib", "nntplib", "xmlrpc.client",
@@ -55,6 +57,10 @@ RUN_OS = {"system", "popen", "execv", "execve", "execvp", "execl", "execlp", "sp
 EVAL_CALLS = {"eval", "exec", "compile", "__import__"}
 TOOLS = re.compile(r"\b(curl|wget|certutil|bitsadmin|nslookup|Invoke-WebRequest|Invoke-RestMethod|Start-BitsTransfer|WebClient|EncodedCommand|Invoke-Expression|schtasks|netsh)\b", re.I)
 URL = re.compile(r"\b(?:https?|wss?|ftp)://([A-Za-z0-9.-]+)", re.I)
+# 會打開別的 App 的連結：「名字://」一律算（網站、檔案、程式自己用的除外）；沒有兩條斜線的只認這幾種，而且要在一段字的開頭（不然「tel: 電話」這種標籤也會算）
+APP_LINK = re.compile(r"(?<![\w%+.-])([a-z][a-z0-9+.-]+)://([^\s\"'`<>()\\]*)", re.I)
+APP_BARE = re.compile(r"(?:^|(?<=[\"'`=]))(mailto|tel|sms|smsto|mms|facetime|facetime-audio|intent|webcal|geo|maps|tg|whatsapp|skype|callto|spotify|shortcuts|search-ms|ms-[a-z-]+|itms-[a-z-]+):(?!//|\s)([^\s\"'`<>()\\]*)", re.I)
+APP_NOT = {"http", "https", "ws", "wss", "ftp", "data", "blob", "about", "res", "chrome", "chrome-extension", "devtools", "sqlite", "yeep"}                 # yeep://：Yeep 的軟體之間互相打開，只在這台電腦
 UNC = re.compile(r"^\\\\[A-Za-z0-9.-]+\\")
 LOCAL = re.compile(r"^(127\.0\.0\.1|localhost|0\.0\.0\.0)$|\.(invalid|example|test|localhost)$|^example\.(com|org|net)$|^(www\.w3\.org|schemas\.(openxmlformats\.org|microsoft\.com)|purl\.org)$", re.I)
 B64 = re.compile(r"[A-Za-z0-9+/=_-]{400,}")
@@ -87,12 +93,22 @@ def _name(node):
     return ".".join(reversed(parts))
 
 
+def _apps(path, line, value):
+    """這段字裡會打開別的 App 的連結 → [Fact]。同一個連結搬到別的地方不算多出來，換了寫法（例如後面多帶一格）會再問。"""
+    out = []
+    for name, rest in APP_LINK.findall(value):
+        if name.lower() not in APP_NOT and not (name.lower() == "file" and rest[:1] in ("", "/", "{", "%", "$")):        # file:///…：這台電腦自己的檔；file://別台/… 會連出去
+            out.append(Fact(APP, path, line, clean(name.lower() + "://" + rest, 200)))
+    return out + [Fact(APP, path, line, clean(name.lower() + ":" + rest, 200)) for name, rest in APP_BARE.findall(value)]
+
+
 def _strings(kind_path, line, value, out):
     for host in URL.findall(value):
         if not LOCAL.search(host):
             out.append(Fact(SITE, kind_path, line, host.lower()))
     if UNC.match(value):
         out.append(Fact(SITE, kind_path, line, value.split("\\")[2].lower()))
+    out += _apps(kind_path, line, value)
     for word in TOOLS.findall(value):
         out.append(Fact(RUN, kind_path, line, word.lower() + "：" + clean(value, 80)))
     if B64.search(value):
@@ -186,6 +202,7 @@ def text_facts(path, text):
         for host in URL.findall(line):
             if not LOCAL.search(host):
                 out.append(Fact(SITE, path, i, host.lower()))
+        out += _apps(path, i, line)
         if B64.search(line):
             out.append(Fact(BLOB, path, i, clean(line, 40)))
     return out
@@ -213,7 +230,7 @@ def _hit(path, patterns):
 def compare(old, new, config=None, everything=None):
     """old、new：{路徑: bytes}，只要給有改的檔（刪掉的不在 new、新加的不在 old）。→ (要問的 [Fact], 只提一下的 [路徑])。
     everything：舊版整個軟體 {路徑: bytes}（不給就用 old）：哪些網站、哪些模組早就在用。
-    搬到別的檔、同一行換位置不算多出來：全部放在一起數。測試檔裡多寫了一個網址只提一下（真的去連的那一行照樣會問）。"""
+    搬到別的檔、同一行換位置不算多出來：全部放在一起數。測試檔裡多寫了一個網址、一個打開別的 App 的連結只提一下（真的去連的那一行照樣會問）。"""
     cfg = dict(DEFAULT, **(config or {}))
     cfg["watch"] = sorted(set(cfg["watch"]) | set(DEFAULT["watch"]))              # 設定只能加嚴，拿不掉檢查自己
     asks, look = [], []
@@ -243,13 +260,15 @@ def compare(old, new, config=None, everything=None):
                 continue
             if before[(f.kind, f.text)] > 0:
                 before[(f.kind, f.text)] -= 1
+            elif f.kind == APP and path.startswith("tests/"):
+                look.append(path)
             else:
                 asks.append(f)
     for path, words in cfg["keep"]:
         raw = words.encode("utf-8")
         if path in old and raw in old[path] and raw not in new.get(path, b""):
             asks.append(Fact(GONE, path, 0, words))
-    order = [WATCH, GONE, NET, SITE, RUN, EVAL, BIN, BLOB, UNREAD]
+    order = [WATCH, GONE, NET, SITE, APP, RUN, EVAL, BIN, BLOB, UNREAD]
     asks.sort(key=lambda f: (order.index(f.kind), f.path, f.line))
     return asks, sorted(set(look))
 
@@ -368,8 +387,22 @@ def _tty():
 
 def approve(root, old_ref, new_ref, name, version, log=print, git="git", ask=None):
     """→ (可以繼續嗎, 要問的那段文字或 "")。ask(text) → bool 給測試用；不給就照情況在這個視窗問或跳視窗問。"""
+    return _decide(lambda: look_at(root, old_ref, new_ref, git), name, version, log, ask)
+
+
+def approve_files(old, new, everything, config, name, version, log=print, ask=None):
+    """和 approve 一樣，給不是用 git 收的軟體（更新包；1.16.0）。old／new：有改的檔 {路徑: bytes}（新加的不在 old、刪掉的不在 new）；
+    everything：現在裝著的整個軟體；config：現在裝著的 tools/gate.json（bytes、dict 或 None）。everything 可以給函式，讀不到也算檢查不了。"""
+    def look():
+        cfg = config() if callable(config) else config
+        cfg = json.loads(cfg.decode("utf-8")) if isinstance(cfg, bytes) else (cfg or {})
+        return compare(old() if callable(old) else old, new, cfg, everything() if callable(everything) else everything)
+    return _decide(look, name, version, log, ask)
+
+
+def _decide(looker, name, version, log, ask):
     try:
-        asks, look = look_at(root, old_ref, new_ref, git)
+        asks, look = looker()
     except Exception as e:  # noqa: BLE001 — 檢查不了不能當作沒事
         asks, look = [Fact(UNREAD, "整個新版", 0, f"{type(e).__name__}: {e}")], []
     if look:

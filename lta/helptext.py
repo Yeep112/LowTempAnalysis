@@ -1260,6 +1260,15 @@ HOWTO = {
         tips=[],
         keywords="複製 報告 剪貼簿 ppt 結果卡 CSV 結果檔 數值 copy",
         action="copy"),
+    "誰看得到我的資料、怎麼全部刪掉": dict(
+        why="想知道軟體會不會把資料傳出去，或是不想用了要清乾淨時。",
+        steps=["沒有帳號、沒有統計，做軟體的人不會收到任何東西；.db 只讀不改，分析都在這台電腦上做",
+               "會連網的只有三件：檢查更新（GitHub，不送你的資料）、你自己設定的 Telegram 通知（訊息和圖會經過 Telegram）、你自己打開的 AI 連線（只聽這台電腦，讀到的會進那個 AI 的對話）",
+               "都不想連：⚙ 設定 → 更新，勾「✈ 離線模式」",
+               "全部刪掉：刪程式資料夾、捷徑，再刪 %LOCALAPPDATA%\\LowTempAnalysis（Mac 在 ~/Library/Application Support/LowTempAnalysis）。存出來的圖在 .db 旁邊的 01 Figure，你的 .db 不會動"],
+        tips=["%LOCALAPPDATA%\\Yeep 是 Yeep 的軟體共用的（使用者名字、標籤、Telegram），別的軟體也不用了再刪",
+              "完整的說明在程式資料夾的 docs\\隱私.md"],
+        keywords="隱私 privacy 上傳 傳出去 連網 網路 帳號 刪掉 移除 解除安裝 清除 uninstall delete 資料安全"),
 }
 SECTION_HELP = {sec: name for name, h in HOWTO.items() for sec in h.get("sections", [])}
 

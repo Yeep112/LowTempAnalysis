@@ -14918,8 +14918,9 @@ def prepare(root):
     except Exception:
         _swallowed()
     from .widgets import install_cursor_end, install_heads, install_no_wheel_change, install_unique_callbacks, install_wide_combo
-    from . import tkgc
+    from ..core import keyclick, tkgc
     tkgc.install()                          # Tk 的變數、圖在背景執行緒被回收時不停下來等（會互等卡死）
+    keyclick.install(root, color=lambda: T.ACCENTS["1D"]["main"])      # 拼出來的「可以點的方塊」也能用 Tab 走到、Enter 點（v2.215.0）
     install_unique_callbacks()              # 關掉的元件留下的計時器不會叫到別的函式
     install_heads(root)                     # 表格的標題跟著那一欄靠左、靠右
     install_wide_combo(root)                # 下拉選單的選項太長時，清單自己加寬

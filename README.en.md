@@ -16,7 +16,7 @@ Built for **low-temperature transport**: superconducting junctions, 2D materials
 
 1. **Code → Download ZIP**, then unzip to a permanent folder.
 2. Double-click **`install.bat`** (Windows). You need Python with numpy, scipy and matplotlib; Anaconda has all of them.
-3. Start the program and press **「▷ 沒有資料？用範例資料試試看」** ("No data? Try the sample data"). It opens 34 synthetic runs covering every kind of analysis.
+3. Start the program and press **「▷ 沒有資料？用範例資料試試看」** ("No data? Try the sample data"). It opens 43 synthetic runs covering every kind of analysis.
 
 On macOS or Linux, run `python -m lta app` in the folder. The test suite runs on Windows and macOS.
 

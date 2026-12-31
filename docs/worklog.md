@@ -13,6 +13,19 @@
 （沒有）
 
 
+## v2.215.0（2026-12-31，Yeep Hub 對話）：給別人用之前的 20 件事，剩下的四件補完
+
+使用者 2026-12-31 13:44「好 把沒有完成的都做完」。`docs/上線檢查.md` 裡「還沒」的：隱私頁、README 的說法、鍵盤、怎麼刪資料。
+
+- **鍵盤**：開範例資料，用 Tab 把主畫面走一遍：225 個點得到的，45 塊走不到（分類、分析卡片、收合列、起始頁的清單…，都是 Frame／Label 綁 `<Button-1>` 拼的）。
+  不逐一改：yeep-core 1.20.0 新的 `lta/core/keyclick.py`，`gui/app.py` 開視窗前 `keyclick.install(root)`，之後新加的方塊也自動有。現在 0 塊走不到。
+- **tkgc 改用共用的**：`lta/gui/tkgc.py` 拿掉，換成 `lta/core/tkgc.py`（yeep-core 1.19.1；內容一樣，多顧 Pillow 的圖）。`updategate.py` 換到 1.18.0，和 Magic Tool v0.127.0 一起換（兩邊指紋要一樣）。
+- **`docs/隱私.md`**：會連出去的三件、擋不住的、怎麼全部刪掉。`_privacy_page` 會把程式裡寫的每一個網站拿去比，沒寫在那一頁就不過。說明中心、Ctrl+K 多一則。
+- **README 不對的**：範例資料寫 34 筆（真的 43）、配色寫 5 組（真的 8）；改對，並且由 `check_first_look` 比對。
+- 檔案：`lta/core/{keyclick,tkgc,updategate}.py`、`lta/gui/app.py`、`app_db.py`、`lta/helptext.py`、`lta/selftest.py`、`README*.md`、`docs/`。
+- 收更新會問一項：動到檢查本身（`updategate.py`）。
+
+
 ## v2.213.0（2026-12-31）：「1-10 然後美化排版」
 
 使用者 2026-12-31 09:42：「1-10 然後美化排版」（上一次的建議清單十項全做，再整理軟體的排版）。全部只用編的資料量。

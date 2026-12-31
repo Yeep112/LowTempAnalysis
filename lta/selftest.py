@@ -4007,6 +4007,25 @@ def check_channels():
     return "別的名稱、單位（高斯、mV、DAC 伏特）指定後和我們的一模一樣；不改 .db；快取重算；撞名加編號；壞掉的設定不影響開檔"
 
 
+def _privacy_page(root):
+    """v2.215.0：docs/隱私.md 說「會連到的網站」就這幾個 → 程式裡寫的每一個網站都要在那一頁。"""
+    import re as _re
+    with open(os.path.join(root, "docs", "隱私.md"), encoding="utf-8") as f:
+        page = f.read()
+    names = ("schemas.openxmlformats.org", "purl.org", "www.w3.org", "schemas.microsoft.com")      # 檔案格式的名字，不是網站
+    for base, dirs, files in os.walk(os.path.join(root, "lta")):
+        dirs[:] = [d for d in dirs if d != "__pycache__"]
+        for fn in files:
+            if not fn.endswith(".py") or "selftest" in fn:
+                continue
+            with open(os.path.join(base, fn), encoding="utf-8") as f:
+                for host in _re.findall(r"https?://([A-Za-z0-9.-]+\.[a-z]{2,})", f.read()):
+                    if host not in names and not host.startswith(("127.", "example.")):
+                        assert host in page, f"{fn} 會連到 {host}，docs/隱私.md 沒有寫"
+    for w in ("LOCALAPPDATA%\\LowTempAnalysis", "LOCALAPPDATA%\\Yeep", "01 Figure", "127.0.0.1"):
+        assert w in page, w
+
+
 def check_first_look():
     """v2.129.0：第一次看到這個軟體的人：README 的圖和連結都在、範例資料每個功能都畫得出來（示意圖上不能是錯誤訊息）、霍爾讀名稱裡的電流。"""
     import re as _re
@@ -4024,6 +4043,11 @@ def check_first_look():
                 n_link += 1
                 assert os.path.exists(os.path.join(root, *link.split("/"))), f"{name} 連到不存在的檔案：{link}"
         assert "![" in txt[:2500], f"{name} 開頭要有圖"
+        assert ("43 筆合成資料" if name == "README.md" else "43 synthetic runs") in txt, f"{name} 寫的範例筆數要和真的一樣"
+    from .gui.colors import THEME_PRESETS
+    with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
+        assert f"{len(THEME_PRESETS)} 組預設" in f.read(), "README 寫的配色組數要和真的一樣"
+    _privacy_page(root)
     old = os.environ.get("LOCALAPPDATA")
     old_home = os.environ.get("HOME")
     tmp = TMP.mkdtemp("lta_demo_")
@@ -15561,7 +15585,7 @@ def check_yeep_and_reopen(db_path):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py", "findhelp.py", "sampletags.py", "pptx.py", "telegram.py", "testguard.py", "updategate.py", "hang.py")
+YEEP_CORE_MODULES = ("tmpfiles.py", "testtiming.py", "netstate.py", "sharedqueue.py", "helprefs.py", "hubstatus.py", "ghauth.py", "receivemark.py", "prepush.py", "mcpconfig.py", "yeepmsg.py", "findhelp.py", "sampletags.py", "pptx.py", "telegram.py", "testguard.py", "updategate.py", "hang.py", "tkgc.py", "keyclick.py")
 
 
 def yeep_core_problems(names=None, root=None):
@@ -18215,6 +18239,40 @@ def check_dark_marks():
     return f"{n} 個功能；{len(before)} 個以前有看不到的線或字（{'、'.join(sorted(before))[:60]}…），調亮 {fixed} 處；存圖用原本的顏色"
 
 
+def check_keyclick():
+    """拼出來的「可以點的方塊」也能只用鍵盤（v2.215.0）：Tab 走得到分析卡片、Enter 就換過去。"""
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+    except Exception as e:
+        return f"（跳過：這台電腦沒有可用的 Tk：{e}）"
+    from .core import keyclick
+    from .gui import widgets as W
+    try:
+        keyclick.install(root, color=lambda: "#123456")
+        got = []
+        bar = W.ChipBar(root, [("a", "全部", ""), ("b", "磁場", ""), ("c", "電場", "")], got.append)
+        bar.pack()
+        end = tk.Entry(root)
+        end.pack()
+        root.update()
+        w, seen = root, []
+        for _ in range(9):
+            w = w.tk_focusNext()
+            if w is end or w is root:
+                break
+            seen.append(w)
+        assert w is end and len(seen) == 3, ("三個小標籤各停一次", seen)
+        seen[1].focus_force()
+        root.update()
+        assert root._key_lines[0].winfo_ismapped() and root._key_lines[0].cget("bg") == "#123456", "走到時要有框"
+        seen[1].event_generate("<Return>")
+        root.update()
+        assert got == ["b"], got
+    finally:
+        root.destroy()
+
+
 def check_tkgc():
     """Tk 的變數在背景執行緒被回收時不能停下來等主執行緒（v2.166.0）：主執行緒那時在等背景執行緒手上的鎖，兩邊就互等卡死。"""
     import threading
@@ -18223,7 +18281,8 @@ def check_tkgc():
         root = tk.Tk()
     except Exception as e:
         return f"（跳過：這台電腦沒有可用的 Tk：{e}）"
-    from .gui import tkgc, widgets as W, winlook as WL
+    from .core import tkgc
+    from .gui import widgets as W, winlook as WL
     try:
         root.withdraw()
         tkgc.install()
@@ -26793,6 +26852,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("深色版面：每個功能的線、點、字都看得到；存圖是原本的顏色", check_dark_marks)
     if gui:
         rep.check("背景執行緒回收 Tk 變數不會互等卡死、計時器不會叫錯人", check_tkgc)
+        rep.check("只用鍵盤：小標籤、卡片 Tab 走得到，Enter 就點下去", check_keyclick)
     rep.check("找 B₀：門檻用不了時自動改用斜率法（μV 訊號、背景電阻）", check_b0_fallback)
     rep.check("門檻法扣背景 V = R·I、lock-in 單邊電流標 I_ac", check_bg_and_iac)
     rep.check("扣背景用在色圖 / 切線 / 多筆 Ic(B) / Ic vs Vg，可以隱藏", check_bg_everywhere)
@@ -26890,7 +26950,7 @@ def main(gui=True, log=print, only=None, light=False, scale=None, part=None):
     """part：雲端拆成兩台（1、2），見 Report。light：只跑 LIGHT 那幾項（收更新時在使用者電腦上跑的）；scale：介面大小（1.5 = 150 %），檢查別的縮放用。"""
     os.environ.setdefault("MPLBACKEND", "Agg")
     if gui:
-        from .gui import tkgc
+        from .core import tkgc
         tkgc.install()                      # 前一個視窗留下的 Tk 變數在背景執行緒被回收時不要一個等 1 秒（v2.165.0 雲端 Windows 3.9 等掉一分多鐘）
     tmp = TMP.mkdtemp(prefix="lta_selftest_")
     old_local = os.environ.get("LOCALAPPDATA")

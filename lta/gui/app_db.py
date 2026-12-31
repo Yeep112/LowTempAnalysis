@@ -33,7 +33,8 @@ from ..batch.runner import TOOL_ROOT
 from ..catalog import find_dbs, db_mtime
 from . import theme as T
 from . import style as ST
-from . import channels_ui, tkgc
+from . import channels_ui
+from ..core import tkgc
 from .widgets import Tooltip
 from ..core import tmpfiles as TMP
 
@@ -1602,7 +1603,7 @@ class DbMixin:
                 _swallowed()
             return
         if tkgc.LEFT:
-            tkgc.drain()                                 # 背景執行緒回收的 Tk 變數、圖：輪到主執行緒了，在這裡刪
+            tkgc.drain(note=_swallowed)                                 # 背景執行緒回收的 Tk 變數、圖：輪到主執行緒了，在這裡刪
         try:
             while not self._dead:                        # v2.126.0：處理某一則的途中介面被重建 / 關掉 → 後面的不再處理
                 kind, data = self._queue.get_nowait()
