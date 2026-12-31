@@ -19,7 +19,7 @@ from tkinter import ttk
 from matplotlib.figure import Figure
 from ..core import measurement as M
 from ..core import snapshot as SNP
-from . import shift_ui
+from . import crumb, shift_ui
 from . import theme as T
 from . import style as ST
 from .widgets import one_line, text_width
@@ -91,6 +91,7 @@ class RunsMixin:
         self._fill_tree()
         from . import dayview
         dayview.follow(self)                                 # 選的不是這幾天的：右邊換成這幾天的小圖（v2.218.0）
+        crumb.refresh(self, getattr(self, "_open_card", None) is None and self.result is not None)      # 標題下面「‹ 12/31 的小圖」
         return flt
 
     def date_menu(self):

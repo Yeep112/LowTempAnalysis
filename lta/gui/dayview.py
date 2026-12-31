@@ -14,6 +14,7 @@ import tkinter as tk
 from ..core import bgdraw as BG
 from ..core import runfilter as RF
 from ..core.quiet import swallowed as _swallowed
+from . import icons as IC
 from . import startpage as SP
 from . import theme as T
 from .colors import legible
@@ -38,19 +39,43 @@ def follow(app):
     只補畫還在量、點數變多的那幾筆。"""
     if app._dead or app.db is None:
         return
+    if app._day_making:                                              # 小圖正在排（排版時會順便做完排隊的事）：排好再看，不要疊兩層
+        app.root.after(60, lambda: follow(app))
+        return
     card = getattr(app, "_open_card", None)
     mine = getattr(card, "_lta_ids", None)
     if app.tree.selection():
         if card is not None:
             app._schedule_plot(20)
     elif wanted(app) if mine is None else (mine != ids_of(app) or not wanted(app)):
-        at = (card._lta_flt, *card._lta_at()) if mine is not None else (None,)
         app._welcome()
-        new = getattr(app, "_open_card", None)
-        if at[0] and at[0] == getattr(new, "_lta_flt", None):        # 同一天多了一筆（正在量）：停在原本捲到的地方
-            new._lta_back(*at[1:])
     elif mine is not None:
         card._lta_grown()
+
+
+def show(app):
+    """圖區換成這幾天的小圖，標題寫哪一天、幾筆。"""
+    again = getattr(getattr(app, "_open_card", None), "_lta_ids", None) is not None      # 視窗大小變了，同一頁重排
+    app._hide_open_card()
+    app._no_result_rows()
+    app._day_making = True
+    try:
+        if app._text_open and not again and not getattr(app, "_text_auto_closed", False):      # 沒有結果可以寫：高度留給小圖；選了資料再照原本的打開。重排時不要關掉他自己打開的
+            app._text_auto_closed = True
+            app._set_text_open(False, save=False)
+        app.root.update_idletasks()                                  # 先排好再量圖區多大：不然卡片做好又要重做一次
+        f, btns = build(app, app.canvas.get_tk_widget())
+        one_line(app.plot_title, f._lta_head[0])
+        one_line(app.plot_sub, f._lta_head[1])
+        acc = T.ACCENTS[app.category]
+        IC.put(app.plot_icon, "calendar", "◢", box=36, size=25, color=acc["main"], fill=acc["soft"], back=T.CARD)
+        app._place_card(f, btns)
+        at = getattr(app, "_day_at", None)
+        if at and at[0] == f._lta_flt:                               # 看完一張回來、正在量多了一筆：停在原本捲到的地方
+            f._lta_back(*at[1:])
+        return f
+    finally:
+        app._day_making = False
 
 
 def grid(room, high, n):
@@ -155,7 +180,7 @@ def build(app, parent):
     names = RF.tell_apart(runs)
     f = tk.Frame(parent, bg=T.CARD)
     span = span_of(runs) if flt[0] == "day" else ""
-    f._lta_fill, f._lta_ids, f._lta_flt = True, ids, flt
+    f._lta_fill, f._lta_ids, f._lta_flt = True, ids, (app.db.path, flt)      # 換了檔案就不是同一頁：不要停在上一個檔案捲到的地方
     f._lta_head = (long_words(flt[1]) if flt[0] == "day" else short_filter(flt), "　・　".join(x for x in (f"{len(runs)} 筆", span, app.db.name) if x))
     top = tk.Frame(f, bg=T.CARD)
     top.pack(side="top", fill="x", padx=T.px(16), pady=(T.px(6), T.px(8)))

@@ -1690,6 +1690,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         b.pack(side="left", padx=(4, 0))
         self._date_filter = None                         # v2.77.0：📅 只看某幾天（大的資料庫一開只列最近 7 天）
         self._date_auto = False                          # 是軟體自己篩的（剛開大的資料庫），不是他點的
+        self._day_making = False                         # 正在排那幾天的小圖
         self._date_btn = ttk.Button(side, text="📅", style="Small.TButton", width=0, command=self.date_menu)
         self._date_btn.pack(side="left", padx=(4, 0))
         Tooltip(self._date_btn, lambda: "📅 月曆：有量的日子有顏色，量越多越深；點一天只看那天，拖過去 = 一段，也有最近 3 / 7 天。鍵盤：方向鍵、Enter、Esc。"
@@ -2510,6 +2511,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                               tuple(int(w.winfo_reqheight()) for w in getattr(self, "_list_tail", ())), T.PX)
             if getattr(self, "_fit_sig", None) == sig(pos):
                 return None
+            picked = self.tree.selection()
+            seen = any(self.tree.bbox(i) for i in picked[:200])
             self._list_rows(max(3, min(n or self.LIST_FIT_MAX, self.LIST_FIT_MAX)))
             fitted = getattr(self, "_mid_fitted", None)
             if fitted is None or abs(pos - fitted) > 3:      # 現在的位置就是原本的（不是上次縮的）
@@ -2527,8 +2530,7 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
                 vp.set_sash(0, new)
             self._mid_fitted = new if new < base - 3 else None
             self._fit_rows(new)
-            picked = self.tree.selection()
-            if new < pos - 3 and picked and not any(self.tree.bbox(i) for i in picked[:200]):      # 清單變矮，選的那幾筆被擠到看不到：捲過去（v2.185.0）
+            if new < pos - 3 and seen and not any(self.tree.bbox(i) for i in picked[:200]):      # 清單變矮，本來看得到的那幾筆被擠到看不到：捲過去（v2.185.0）。本來就捲到別的地方在看的不要拉回來（v2.218.0：看完一天按回全部，又跳回最上面）
                 self.tree.see(picked[-1])
                 self.tree.see(picked[0])
             self._fit_sig = sig(int(vp.get_sash(0) or 0))
@@ -13615,6 +13617,8 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
     def _hide_open_card(self):
         w = getattr(self, "_open_card", None)
         self._open_card = None
+        if hasattr(w, "_lta_at"):                        # 這幾天的小圖捲到哪裡：看完一張回來、正在量多了一筆，停在同一個地方（v2.218.0）
+            self._day_at = (w._lta_flt, *w._lta_at())
         if getattr(self, "_mid_cover", None) is not None:
             from . import plainbar as PLB
             PLB.cover(self, False)
@@ -13633,23 +13637,13 @@ class App(RunsMixin, CondMixin, DbMixin, RawMixin, OutputMixin, MeasureMixin):
         return self._place_card(f, btns)
 
     def _show_db_card(self):
-        """開了資料庫、還沒選資料（v2.134.0）：這個檔案裡有哪幾種、一鍵看最新的一筆。"""
-        again = getattr(getattr(self, "_open_card", None), "_lta_ids", None) is not None      # 視窗大小變了，同一頁重排
-        self._hide_open_card()
+        """開了資料庫、還沒選資料（v2.134.0）：這個檔案裡有哪幾種、一鍵看最新的一筆。點了日期：那幾天每一筆的小圖（v2.218.0）。"""
         from . import dayview as DAY, startpage as SP
-        day = DAY.wanted(self)                           # 照日期篩選：放那幾天的小圖（v2.218.0）
+        if DAY.wanted(self):
+            return DAY.show(self)
+        self._hide_open_card()
         self._no_result_rows()
-        if day:
-            if self._text_open and not again and not getattr(self, "_text_auto_closed", False):      # 沒有結果可以寫：高度留給小圖；選了資料再照原本的打開。重排時不要關掉他自己打開的
-                self._text_auto_closed = True
-                self._set_text_open(False, save=False)
-            self.root.update_idletasks()                 # 先排好再量圖區多大：不然卡片做好又要重做一次
-        f, btns = (DAY.build if day else SP.build_db)(self, self.canvas.get_tk_widget())
-        if day:
-            one_line(self.plot_title, f._lta_head[0])
-            one_line(self.plot_sub, f._lta_head[1])
-            acc = T.ACCENTS[self.category]
-            IC.put(self.plot_icon, "calendar", "◢", box=36, size=25, color=acc["main"], fill=acc["soft"], back=T.CARD)
+        f, btns = SP.build_db(self, self.canvas.get_tk_widget())
         return self._place_card(f, btns) if f is not None else None
 
     def _no_result_rows(self):

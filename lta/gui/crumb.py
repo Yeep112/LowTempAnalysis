@@ -8,6 +8,7 @@ from __future__ import annotations
 import tkinter as tk
 
 from . import theme as T
+from .colors import legible
 from .widgets import Tooltip
 from ..core.quiet import swallowed as _swallowed
 
@@ -32,6 +33,10 @@ def build(app, parent):
     lab.bind("<Enter>", lambda e: lab.configure(fg=T.ACCENTS[app.category]["text"]))
     lab.bind("<Leave>", lambda e: lab.configure(fg=T.MUTED))
     Tooltip(lab, lambda: "這個功能放在左欄的哪裡：「{}」→「{}」那一組\n點一下：換成同一組的其他功能、別組的功能".format(*where(app)))
+    back = app._day_back = tk.Label(parent, text="", bg=T.CARD, fg=T.ACCENTS[app.category]["text"], font=T.font(9, "bold"), anchor="w", cursor="hand2", padx=0)      # 從一天的小圖點進來的：一步回去（v2.218.0）
+    back._lta_plain = True
+    back.bind("<Button-1>", lambda e: app.tree.selection_set(()))
+    Tooltip(back, "回到這幾天每一筆的小圖（和清單下面的「清除」一樣）")
     return lab
 
 
@@ -41,6 +46,16 @@ def refresh(app, on=True):
     if lab is None:
         return ""
     try:
+        back, flt = app._day_back, app._date_filter
+        say = ""
+        if on and flt and not app._date_auto:
+            from .dayrail import short_filter
+            say = f"‹ {short_filter(flt)} 的小圖"
+        back.configure(text=say, fg=legible(T.ACCENTS[app.category]["text"], T.CARD))
+        if say and not back.winfo_manager():
+            back.pack(side="left", padx=(0, T.px(10)), before=lab if lab.winfo_manager() else app.plot_sub)
+        elif not say and back.winfo_manager():
+            back.pack_forget()
         kind, group = where(app)
         text = f"{kind} › {group} ▾" if on and group else ""
         if str(lab.cget("text")) != text:

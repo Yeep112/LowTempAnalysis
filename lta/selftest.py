@@ -20752,7 +20752,11 @@ def _day_pictures(app, root, pump, iso, day):
     tree, card = app.tree, lambda: getattr(app, "_open_card", None)
     small = lambda: getattr(card(), "_lta_ids", None)                      # noqa: E731
     pics = lambda: [b._lta_pic for b in app._open_card_btns if str(b._lta_pic.cget("image"))]      # noqa: E731
-    ready = lambda n, what: pump(lambda: small() is not None and len(small()) == len(pics()) == n, what)      # noqa: E731
+    layers = lambda: sum(hasattr(w, "_lta_ids") for w in app.canvas.get_tk_widget().winfo_children())      # noqa: E731
+
+    def ready(n, what):
+        pump(lambda: small() is not None and len(small()) == len(pics()) == n, what)
+        assert layers() == 1, ("小圖疊了兩層", what, layers())                  # 排版時清單剛好重填：又放了一次，下面那一層再也不會收
     app._set_text_open(True, save=False)
     app._text_auto_closed = False
     app.select_run_ids([int(day[5][0])])
@@ -20815,9 +20819,16 @@ def _day_pictures(app, root, pump, iso, day):
         assert paint.hold or paint.stop, "選了就先讓那張圖算"
         pump(lambda: card() is None and app.result is not None and tree.selection() == (ids[k],), "點一張就畫")
         pump(extra=12)
+        assert layers() == 0, "小圖要整個收掉，不能蓋在圖上"
         assert paint.stop and app._text_open and app._date_filter == ("day", iso(2)), (paint.stop, app._text_open, app._date_filter)
-        tree.selection_set(())
-        ready(14, "清除之後回到小圖")
+        back = app._day_back                                                 # 標題下面「‹ 12/31 的小圖」：一步回去，和「清除」一樣
+        assert back.winfo_manager() and "的小圖" in back.cget("text") and back.winfo_x() + back.winfo_reqwidth() <= app._crumb.winfo_x(), (back.cget("text"), back.winfo_x())
+        if k == 1:
+            back.event_generate("<Button-1>")
+        else:
+            tree.selection_set(())
+        ready(14, "回到小圖")
+        assert not back.winfo_manager(), "看小圖的時候不用寫"
     # Tab 走到小圖之後用方向鍵走（只有真的拿得到焦點的時候看得出來）
     btns, cols = app._open_card_btns, len({b.winfo_x() for b in app._open_card_btns})
     btns[0].focus_force()
@@ -20832,13 +20843,20 @@ def _day_pictures(app, root, pump, iso, day):
     cv.yview_moveto(1)
     root.update()
     y0, mine = cv.canvasy(0), card()._lta_ids
+    app._open_card_btns[-1]._lta_pic.event_generate("<Button-1>")             # 捲到最下面點一張，看完回來還是在最下面
+    pump(lambda: card() is None and app.result is not None and tree.selection(), "點最後一張")
+    app._day_back.event_generate("<Button-1>")
+    ready(14, "看完回來")
+    cv = [w for w in card().winfo_children() if hasattr(w, "to_top")][0].canvas
+    assert abs(cv.canvasy(0) - y0) <= 2, ("停在原本捲到的地方", cv.canvasy(0), y0)
     card()._lta_ids = mine[:-1]                                              # 當作最後一筆是剛剛多出來的
     DV.follow(app)
     pump()
     cv = [w for w in card().winfo_children() if hasattr(w, "to_top")][0].canvas
     assert small() == mine and abs(cv.canvasy(0) - y0) <= 2, (cv.canvasy(0), y0)
     # 很多筆：先放一部分，按「再放」
-    more, DV.MORE = DV.MORE, 5
+    app._hide_open_card()
+    more, DV.MORE, app._day_at = DV.MORE, 5, None                              # 記得放到第幾張、捲到哪裡：這裡要從頭開始
     try:
         app._welcome()
         assert len(app._open_card_btns) == 5
@@ -20856,6 +20874,7 @@ def _day_pictures(app, root, pump, iso, day):
     assert card() is not None and not hasattr(card(), "_lta_fill")
     app.select_run_ids([int(day[5][1])])
     pump(lambda: card() is None and app.result is not None, "畫別天的")
+    assert not app._day_back.winfo_manager(), "沒有照日期篩選：沒有這一顆"
     app.set_date_filter(("day", iso(1)))
     ready(5, "昨天 5 筆")
     assert "藏起來" in app.status_var.get() and "圖先留著" not in app.status_var.get(), app.status_var.get()
@@ -21012,6 +21031,37 @@ def _keys_in_list(app, root, pump):
     return real
 
 
+def _list_height(app, root, pump):
+    """清單自己變矮時（v2.218.0）：選的那一筆本來看得到 → 還看得到；本來就捲到別的地方在看 → 停在那裡。以前「回到全部日期」停在那一天之後，又跳回選的那一筆。"""
+    vp, tree, kids = app._mid_paned, app.tree, app.tree.get_children()
+    was, own = vp.get_sash(0), app.gui_settings.get("panes")
+    app.gui_settings["panes"] = {k: v for k, v in (own or {}).items() if k != "mid_own"}
+    try:
+        for watching in (True, False):
+            app._mid_manual, app._mid_fitted, app._mid_focus = False, None, None
+            vp.set_sash(0, int(vp.winfo_height() * 0.85))
+            tree.configure(height=30)
+            tree.yview_moveto(0)
+            root.update()
+            low = [i for i in kids if tree.bbox(i)][-1]
+            tree.selection_set(low)
+            tree.see(low)
+            tree.yview_moveto(0 if watching else 1)
+            pump(extra=4)
+            app._fit_sig = None
+            seen, first = bool(tree.bbox(low)), [i for i in kids if tree.bbox(i)][0]
+            app._fit_list()
+            root.update()
+            assert bool(tree.bbox(low)) == seen, (watching, seen, low, tree.bbox(low))
+            assert watching or tree.bbox(kids[-1]) or tree.bbox(first), "停在原本捲到的地方"
+    finally:
+        app.gui_settings["panes"] = own or {}
+        app._mid_fitted = app._fit_sig = None
+        vp.set_sash(0, was)
+        tree.selection_set(())
+        pump(extra=30)
+
+
 def run_gui_days(rep, timeout=60):
     """v2.216.0（使用者 2026-12-31「量測數據我希望可以用日期區分 你想想怎麼做比較美觀」）：清單左邊的日期欄和右邊每一列對得上、捲到一天的中間日期留在最上面、
     點一塊只看那天、右鍵選那天全部、照溫度排序也對、只量一天的檔案不出現；📅 月曆點一天、拖一段。另外開一個小視窗。"""
@@ -21128,7 +21178,7 @@ def run_gui_days(rep, timeout=60):
             match("只看一天")
             assert DR.short_filter(app._date_filter) in str(app._date_btn.cget("text")), app._date_btn.cget("text")
             rail.only(day)
-            pump()
+            pump(extra=40)                                                       # 清單的高度過 0.12 秒才重新排：排完也還在那天
             assert app._date_filter is None and len(tree.get_children()) == len(plan)
             root.update()
             assert abs(next(k for k, i in enumerate(tree.get_children()) if tree.bbox(i)) - a) <= 1, "回到全部之後停在那一天"
@@ -21217,6 +21267,7 @@ def run_gui_days(rep, timeout=60):
             c.close()
             assert not c.alive()
             assert app.date_menu() is not None and app.date_menu() is None and getattr(app, "_calendar", None) is None, "再按一次 📅 就關掉"
+            _list_height(app, root, pump)
             _keys_in_calendar(app, root, pump, iso, CU)
             days = {b: [str(i) for i, q in zip(mine, plan) if q == b] for b in set(plan)}
             _all_filtered(app, root, pump, iso, days)
