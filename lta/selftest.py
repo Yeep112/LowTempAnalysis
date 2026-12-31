@@ -11085,7 +11085,7 @@ def _ways(kind, pair):
     """編的一對 I⁺、I⁻ 換一種掃法量 → [(頻道, 三欄 磁場 / 電流 / 值，照量的先後), …]（v2.208.0）。
     來回：每個磁場 0 → 最大 → 0，往回掃的 Ic 是 0.8 倍；四段：0 → +I → 0 → −I → 0，一張就有兩邊；蛇形：一條往外、下一條往回；lock-in：直接量斜率（還沒除激發，單位是 V）；掃交流：用 lock-in 量、掃的就是交流電流自己，形狀和 V–I 一樣；
     磁場來回：同一張裡 −5 → 5 → −5 mT，往下掃的中心在 +0.3；量兩次：每個磁場連續量兩條；從 152：電流從 152 μA 開始掃。
-    只量附近：每個磁場只細量 Ic 附近（v2.219.0）；定電流：電流設好、掃磁場，再換下一個電流（v2.213.0）；定電流蛇形：一條往上、下一條往下掃磁場，而且磁場是讀回來的（每一條差一點點）。"""
+    只量附近：每個磁場只細量 Ic 附近（v2.218.0）；定電流：電流設好、掃磁場，再換下一個電流（v2.213.0）；定電流蛇形：一條往上、下一條往下掃磁場，而且磁場是讀回來的（每一條差一點點）。"""
     legs = []
     for it, side in zip(pair, (1, -1)):
         B, I, V = (np.array(a.values, float) for a in (it._m.slow, it._m.fast, it._m.z))
@@ -11113,7 +11113,7 @@ def _ways(kind, pair):
             out.append((B, I, V))
         elif kind == "量兩次":
             out.append(tuple(np.repeat(a, 2, axis=0) for a in (B, I, V + np.random.default_rng(6).normal(0, 1e-6, V.shape))))
-        elif kind == "只量附近":                                                # Ic 前後 ±24 μA 照原本的格子，其他地方每 20 格一點，過了 Ic 60 μA 就停（v2.219.0）
+        elif kind == "只量附近":                                                # Ic 前後 ±24 μA 照原本的格子，其他地方每 20 格一點，過了 Ic 60 μA 就停（v2.218.0）
             ic, now = np.interp(B[:, 0], np.linspace(-5e-3, 5e-3, 61), one.truth) * 1e-6, np.abs(I)
             on = (np.abs(now - ic[:, None]) <= 2.4e-5) | (np.arange(I.shape[1]) % 20 == 0) & (now <= ic[:, None] + 6e-5)
             out.append((B[on], I[on], V[on]))
@@ -11672,13 +11672,87 @@ def check_small_three_v2213():
     return "FET 零點 48 次都對、該沒有的都沒有，扣了 Vth −10.0 V；閘極色圖 8 種只有真的停住的 3 種會說；正負對折的中心有 ±"
 
 
+def check_uneven_v2218():
+    """v2.218.0：每個磁場量的電流點不一樣多（只細量 Ic 附近、量到有電壓就停、少記了一點）——以前照第一條的點數切，後面整張錯位、不同磁場混在一起，一個字都沒有提。"""
+    from .core import evenout as EO, legs as LG, measurement as M
+    from .core.db import grid_shape
+    rng, B, g = np.random.default_rng(3), np.linspace(-10e-3, 10e-3, 21), np.linspace(0, 100e-6, 101)
+    ic = (40 + 20 * np.exp(-(B / 4e-3) ** 2)) * 1e-6
+    volt = lambda b, i: np.where(np.abs(i) > np.interp(b, B, ic), 20 * i, 0.0) + rng.normal(0, 1e-7, np.shape(i))      # noqa: E731
+
+    def rows(pick, turn=lambda k: 1):
+        out = [np.column_stack([np.full(len(i), b), i, volt(b, i)]) for b, i in ((b, g[pick(k)][::turn(k)]) for k, b in enumerate(B))]
+        return np.vstack(out).T
+    every, near = lambda k: np.ones(101, bool), lambda k: (np.abs(g - ic[k]) < 8.5e-6) | (np.arange(101) % 10 == 0)      # noqa: E731
+    # 一般的圖、最後一條還沒量完、同一個磁場重複掃兩次：完全不動
+    s, f, z = rows(every)
+    twice = [np.concatenate([a.reshape(21, 101)[:4].ravel(), a.reshape(21, 101)[3], a.reshape(21, 101)[4:].ravel()]) for a in (s, f, z)]
+    read = np.random.default_rng(4).normal(0, 3e-7, len(f))                      # 讀回來的電流：每一條差一點點
+    for q in ((s, f, z), (s, f + read, z), (s[:-30], f[:-30], z[:-30]), twice, (s[:150], f[:150], z[:150]), (np.arange(300.0), rng.normal(0, 1, 300), rng.normal(0, 1, 300))):
+        assert EO.even(*q) is None and EO.shape(*q[:2]) is None
+    # 只細量 Ic 附近：量到的點一個都沒有變，中間用直線補；往下掃、蛇形、中間少記一點、第一條比較密也一樣
+    kinds = {"只細量附近": (near, lambda k: 1), "往下掃": (near, lambda k: -1), "蛇形": (near, lambda k: 1 if k % 2 == 0 else -1),
+             "少一點": (lambda k: np.arange(101) != (50 if k == 7 else -1), lambda k: 1), "第一條整條細量": (lambda k: every(k) if k == 0 else near(k), lambda k: 1),
+             "量到就停": (lambda k: g <= ic[k] + 6.5e-6, lambda k: 1),
+             "一樣多": (lambda k: np.abs(np.arange(101) - np.argmin(np.abs(g - ic[k]))) <= 12, lambda k: 1)}      # 每一條都是 25 點，可是位置跟著 Ic 走
+    for name, (pick, turn) in kinds.items():
+        s, f, z = rows(pick, turn)
+        S, F, Z, e = EO.even(s, f, z)
+        F2, _Z2, turned = M.unfold(F, Z)
+        n, n0 = int(round(max(f) / 1e-6)) + 1, int(round(min(f) / 1e-6))         # 量到就停的：最長的那一條到哪裡
+        assert S.shape == F.shape == Z.shape == (21, n - n0) and (n < 101) == (name in ("量到就停", "一樣多")) and (n0 > 0) == (name == "一樣多") and np.array_equal(S[:, 0], B) and (np.ptp(S, axis=1) == 0).all(), (name, S.shape)
+        assert (turned is not None) == (name == "蛇形") and (np.diff(F2, axis=1) * turn(0) > 0).all() and np.allclose(np.sort(F2, axis=1), g[n0:n], atol=1e-10), name
+        for b, i, v in zip(s, f, z):
+            r, c = int(np.argmin(np.abs(B - b))), int(np.argmin(np.abs(F[int(np.argmin(np.abs(B - b)))] - i)))
+            assert abs(Z[r, c] - v) < 1e-12 and not e["at"][r, c], (name, "量到的點不能變", b, i)
+        assert e["n"] == 21 and abs(e["step"] - 1e-6) < 1e-9 and (e["filled"] > 0.5) == (name in ("只細量附近", "往下掃", "蛇形", "第一條整條細量")), (name, e["filled"])
+        assert bool(np.isnan(Z).any()) == (name in ("量到就停", "一樣多")) and not e["at"][np.isnan(Z)].any(), name      # 沒有量到的那一頭留空，不往外猜
+        assert EO.shape(s, f) == (n - n0, 21), (name, EO.shape(s, f))
+    assert grid_shape({"i": (0, 1, [0, 1], 101, 21)}, 700) == (101, 21) and grid_shape({"i": (0, 1, [0, 1], 101)}, 2121) == (101, 21)
+    s, f, z = rows(near)
+    assert EO.even(s[:-12], f[:-12], z[:-12])[0].shape[0] == 20, "最後一條還在量：先不算"
+    # 找 Ic 用的那一份：補的點加了一樣大的雜訊，每次都一樣；畫圖的那一份沒有
+    S, F, Z, e = EO.even(s, f, z)
+    m = M.Map2D(M.Axis("y_field", "T", S), M.Axis("appl_current", "A", F), M.Axis("meas_voltage", "V", Z), "current_bias", None, False, e)
+    a, b = EO.grain(m), EO.grain(m)
+    at = e["at"]
+    assert np.array_equal(a.z.values, b.z.values) and np.array_equal(a.z.values[~at], Z[~at]) and 0.6e-7 < np.std((a.z.values - Z)[at]) < 1.6e-7 and EO.noise(Z, at) > 0
+    assert np.array_equal(EO.plain(a).z.values, Z) and EO.plain(m) is m and EO.grain(a) is a, "畫圖用的不能有自己加的雜訊"
+    plain = M.Map2D(m.slow, m.fast, m.z, m.mode)
+    assert EO.grain(plain) is plain and EO.plain(plain) is plain
+    # 有先跳一小步的樣品：只細量 Ic 附近（四分之一的點），兩種 Ic 都和整張細量的一樣；沒有加雜訊的話，每一條細量的起點都會被當成那一小步
+    from .analysis2d import ic_trace as T
+    used, pages = [], []
+    for thin in (False, True):
+        its = []
+        for seed, side in ((9, 1), (10, -1)):
+            it, first, second = _two_ic(seed, side, 52 + seed, h=5.0, gone=0.0, noise=0.5)
+            if thin:
+                q, i = it.map2d(), np.abs(it.map2d().fast.values[0]) * 1e6
+                top = np.where(np.isfinite(second), second, first)
+                on = (i > np.minimum(first, top)[:, None] - 6) & (i < top[:, None] + 3) | (np.arange(len(i)) % 20 == 0) & (i < top[:, None] + 20)
+                got = EO.even(*(a.values[on] for a in (q.slow, q.fast, q.z)))
+                it.m = M.Map2D(*(M.Axis(a.name, a.unit, v) for a, v in zip((q.slow, q.fast, q.z), got)), q.mode, None, False, got[3])
+                used.append(on.mean())
+            r = T.item_parts(EO.grain(it.map2d()), {}, 1.0, it.run_id)[0]
+            y, y2, early = np.abs(r["v"]) * 1e6, np.abs(r["other_v"]) * 1e6, np.isfinite(second)
+            assert np.nanmedian(np.abs(y - first)) < 0.3 and (np.abs(y - first) < 2).mean() > 0.97 and np.nanmedian(np.abs(y2 - second)[early]) < 0.3 and (r["two"] == early).mean() > 0.97, (thin, seed, np.nanmedian(np.abs(y - first)))
+            its.append(it)
+        pages.append(_run_page("二極體效應 JDE", its))
+    a, b = (dict(r.cards) for r in pages)
+    assert max(used) < 0.33 and list(a) == list(b) and all(abs(_num(a[k]) - _num(b[k])) < 1.0 for k in ("ΔI 最大", "I⁺ + I⁻ 最大", "中心")), (used, a, b)
+    said = [ln for ln in pages[1].text.split("\n") if "換到同一組電流來看" in ln]
+    assert len(said) == 1 and said[0].startswith("run 61、62：每個磁場量的電流點不一樣") and "換到同一組電流" not in pages[0].text, said
+    return f"{len(kinds)} 種每條不一樣多的：量到的點都沒有變、磁場沒有混在一起；一般的圖完全不動；{100 * max(used):.0f} % 的點，兩種 Ic、JDE 和整張細量的一樣"
+
+
 def check_scan_ways_v2208():
     """v2.208.0：同一對資料換一種掃法量，找 Ic 的每一頁都要給一樣的數字（真的 I⁺ + I⁻ 最大 −236 μA、中心 −0.3 mT）。以前：
     來回掃描到退回超導的電流（−192）；蛇形掃色圖整張空白、兩種 Ic 混在一起；直接看 lock-in 的通道正負號相反（+248）；磁場在同一張裡來回，中心寫 −0.01、描線那頁出錯。都沒有提醒。
     不是從 0 開始掃、Ic 比起點還小的磁場：以前寫 +164，現在不給點、標 ⚠。"""
     from matplotlib.figure import Figure
     from .analysis2d import _common as C, ic_trace as T
-    from .core import evenout as EV, legs as LG, tmpfiles as TMP
+    from .core import evenout as EO, legs as LG, tmpfiles as TMP
     from .core.db import QDB
     d, ids = TMP.mkdtemp("lta_ways_"), {}
     kinds = ("一般", "來回", "四段", "蛇形", "蛇形有遲滯", "lock-in", "掃交流", "磁場來回", "量兩次", "從 152", "定電流", "定電流蛇形", "只量附近")
@@ -11718,7 +11792,7 @@ def check_scan_ways_v2208():
                 assert [k for k, v in said.items() if v in r.text] == [k for k in said if said[k] == said.get(kind)], (kind, name, r.text[:600])
                 assert set(r.doubt) == ({k for k, _v in r.cards if k in ("I⁺ + I⁻ 最大", "η 最大", "差最多", "η")} if kind == "從 152" else set()), (kind, name, r.doubt)
                 assert name != "描出隨磁場變的 Ic" or ("算不出 R_N（lock-in 還沒除以交流激發" in r.text) == (kind == "lock-in") and ("就有一點點電阻" in r.text) == (kind == "lock-in"), (kind, r.text[:900])
-            use = [LG.outward(EV.grained(it)) for it in its]
+            use = [LG.outward(EO.grained(it)) for it in its]
             for it in use:
                 for q in T.item_parts(it.map2d(), {}, 1e-6, it.run_id):
                     real = np.interp(q["B"], np.linspace(-5e-3, 5e-3, 61), truth[q["side"]])
@@ -28244,6 +28318,7 @@ def _run_all(db, db_path, runs, rep, tmp, gui):
     rep.check("電流零點：Ic vs B、多筆 Ic(B)、接面和 bulk、J(x) 也扣（已知答案；v2.207.0）", check_izero_pages_v2207)
     rep.check("磁場中心：有幾個磁場沒有零電壓、電流零點偏都不會跑掉（已知答案；v2.207.0）", check_center_v2207)
     rep.check("描線：磁場沒有掃在中間、圓頂很平、間距不一樣、先慢慢抬起來（已知答案；v2.208.0）", check_flat_top_v2208)
+    rep.check("每個磁場的電流點不一樣多：不會錯位（已知答案；v2.218）", check_uneven_v2218)
     rep.check("換一種掃法（來回、蛇形、磁場來回、不是從 0 開始、lock-in…）：每一頁同一個答案（已知答案；v2.208.0）", check_scan_ways_v2208)
     rep.check("先跳的一小步只有一部分磁場有：線不會斷、不會跑到引線去；兩種高度輪流的不叫人刪（已知答案；v2.209.0）", check_part_step_v2209)
     rep.check("色圖的 FFT：沒有干涉的不給 ΔB、有效面積；真的干涉照樣對（已知答案；v2.210.0）", check_fake_period_v2210)

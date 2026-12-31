@@ -1,4 +1,4 @@
-"""每個磁場（閘極）量的電流點不一樣多的 2D（v2.219.0）。
+"""每個磁場（閘極）量的電流點不一樣多的 2D（v2.218.0）。
 
 只細量 Ic 附近、量到有電壓就停、第一條比較密…：每一條的點數不一樣。以前照第一條的點數一刀一刀切，後面整張錯位、不同磁場混在一起，一個字都沒有提。
 現在一條一條分開，換到同一組電流：量到的點照舊，中間沒量的用直線補，兩頭沒量到的留空。每一條都一樣多的（一般的圖）完全不動。
@@ -19,7 +19,7 @@ MOST = 4001               # 換成同一組電流之後，一條最多幾點
 
 
 def lines(slow, fast):
-    """慢軸換一個值 = 新的一條 → [(從, 到)…]。一條一條都一樣多（最後一條可以還沒量完；同一個磁場重複掃幾次的也算）、
+    """慢軸換一個值 = 新的一條 → [(從, 到)…]。一條一條都一樣多、也是同一組電流（最後一條可以還沒量完；同一個磁場重複掃幾次的也算）、
     或本來就不是一條一條的 → None（照以前的）。"""
     slow, fast = np.asarray(slow, float), np.asarray(fast, float)
     n = len(slow)
@@ -38,8 +38,33 @@ def lines(slow, fast):
         with np.errstate(all="ignore"):
             return bool(np.nanmax(np.abs(q - q[0])) <= 0.02 * np.nanmax(np.abs(q[0] - q[0][0])))
     if all(m == first or m % first == 0 and again(a, m // first) for a, m in zip(ends[:-2], k[:-1])) and (k[-1] <= first or k[-1] % first == 0 and again(ends[-2], k[-1] // first)):
-        return None
+        if _one_grid(fast[:n // first * first].reshape(-1, first)):
+            return None
+        ends = np.arange(0, n // first * first + 1, first)          # 一樣多，可是每一條是不同的電流（細量的那一段跟著 Ic 走，剛好點數一樣）
     return [(int(a), int(b)) for a, b in zip(ends[:-1], ends[1:])]
+
+
+def _one_grid(F):
+    """每一條是不是同一組電流（反過來掃的也算）。讀回來的電流差一點點、少數幾條怪怪的不算；一成以上的條差超過兩格 → 不是。"""
+    ref = F[0]
+    d = np.abs(np.diff(ref))
+    d = d[d > 0]
+    if len(F) < 3 or not len(d):
+        return True
+    with np.errstate(all="ignore"):
+        off = np.fmin(np.max(np.abs(F - ref), axis=1), np.max(np.abs(F - ref[::-1]), axis=1))
+    return not (off > 2 * np.median(d)).mean() >= 0.1
+
+
+def shape(slow, fast):
+    """清單用：每一條不一樣多 → (換到同一組電流之後一條幾點, 幾條)；一般的圖 → None。"""
+    n = min(len(slow), len(fast))
+    cut = lines(slow[:n], fast[:n])
+    if cut is None:
+        return None
+    parts = [np.asarray(fast[a:b], float) for a, b in cut]
+    step, wide = _step(parts), float(np.nanmax(fast) - np.nanmin(fast))
+    return (min(int(round(wide / step)) + 1, MOST), len(cut)) if step > 0 else None
 
 
 def _step(parts):
@@ -77,6 +102,9 @@ def even(slow, fast, z):
     if cut is None:
         return None
     from .legs import pieces
+    wide = [float(np.nanmax(fast[a:b]) - np.nanmin(fast[a:b])) if np.isfinite(fast[a:b]).any() else 0.0 for a, b in cut]
+    if len(cut) > 3 and wide[-1] < 0.9 * min(wide[:-1]):             # 最後一條還在量：和一般的圖一樣，量完再算進來
+        cut = cut[:-1]
     rows = []
     for a, b in cut:
         f = fast[a:b]
@@ -148,11 +176,17 @@ def plain(m):
     return replace(m, z=replace(m.z, values=e["plain"])) if e and "plain" in e else m
 
 
+def shown(v):
+    """畫圖用的 View（`load_view` 的）：沒有加雜訊的。"""
+    q = plain(v.m)
+    return v if q is v.m else replace(v, m=q, Z=np.asarray(q.z.values, float) / v.z_scale)
+
+
 class Grained:
     """每個磁場的電流點不一樣多的那一筆，找 Ic 的時候用；其他的都照原本那一筆。"""
 
     def __init__(self, it):
-        self.__dict__.update(_it=it)
+        self.__dict__.update(_it=it, _made={})
 
     def __getattr__(self, name):
         if name.startswith("__") or name == "_it":
@@ -169,7 +203,14 @@ class Grained:
         return self if q is self._it else Grained(q)
 
     def map2d(self, *a, **k):
-        return grain(self._it.map2d(*a, **k))
+        m, key = self._it.map2d(*a, **k), (a, tuple(sorted(k.items())))
+        hit = self._made.get(key)                                    # 一頁裡會叫很多次：雜訊只算一次
+        if hit is None or hit[0].shape != np.shape(m.z.values):
+            got = grain(m)
+            if got is m:
+                return m
+            hit = self._made[key] = (got.z.values, got.even)
+        return replace(m, z=replace(m.z, values=hit[0].copy()), even=hit[1])
 
 
 def of(it):
@@ -189,14 +230,17 @@ def grained(it):
 def words(items):
     """→ 幾行（一般的圖 → []）。"""
     from .limits import amount
-    out = []
+    same = {}
     for it in items:
         e = of(it)
-        if not e:
-            continue
-        m = it.map2d()
-        what = "磁場" if m.slow.unit == "T" else "閘極電壓" if m.slow.unit == "V" else "慢軸"
-        many = f"{e['few']} ~ {e['many']}" if e["few"] != e["many"] else f"{e['many']}"
-        out.append(f"run {it.run_id}：每個{what}量的電流點不一樣（一條 {many} 點），換到同一組電流來看（{amount(e['step'], m.fast.unit)} 一格）"
-                   + (f"；中間沒量的 {100 * e['filled']:.0f} % 用直線補" if e["filled"] > 0.005 else ""))
-    return list(dict.fromkeys(out))
+        if e:
+            m = it.map2d()
+            same.setdefault(("磁場" if m.slow.unit == "T" else "閘極電壓" if m.slow.unit == "V" else "慢軸", amount(e["step"], m.fast.unit)), []).append((str(it.run_id), e))
+    out = []
+    for (what, step), got in same.items():
+        ids, few, many = list(dict.fromkeys(r for r, _e in got)), min(e["few"] for _r, e in got), max(e["many"] for _r, e in got)
+        fill = sorted(100 * e["filled"] for _r, e in got)
+        say = f"{fill[0]:.0f} ~ {fill[-1]:.0f}" if round(fill[0]) != round(fill[-1]) else f"{fill[-1]:.0f}"
+        out.append(f"run {'、'.join(ids[:8])}{' …' if len(ids) > 8 else ''}：每個{what}量的電流點不一樣（一條 {few}{f' ~ {many}' if many != few else ''} 點），換到同一組電流來看（{step} 一格）"
+                   + (f"；中間沒量的 {say} % 用直線補" if fill[-1] > 0.5 else ""))
+    return out

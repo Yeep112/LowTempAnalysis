@@ -106,7 +106,7 @@ def data_checks(ds):
         try:
             slow = np.asarray(data[sps[0]], float).ravel()
             vals, counts = np.unique(slow[np.isfinite(slow)], return_counts=True)
-            if len(counts) >= 3 and counts[-1] < 0.9 * np.median(counts) and slow[-1] == vals[-1]:
+            if len(counts) >= 3 and counts[-1] < 0.9 * np.median(counts) and slow[-1] == vals[-1] and len(set(counts[:-1])) == 1:      # 本來每一條就不一樣多的（只細量 Ic 附近；v2.218.0）不算
                 out.append(f"2D 最後一列只量了 {counts[-1]}／{int(np.median(counts))} 點：量到一半停了")
         except (KeyError, ValueError, IndexError):
             pass

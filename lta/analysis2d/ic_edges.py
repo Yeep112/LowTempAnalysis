@@ -17,6 +17,7 @@ from functools import lru_cache
 
 import numpy as np
 
+from ..core import evenout as EO
 from ..core import limits as LM
 from ..core import measurement as M
 from ..core.registry import P, Result, analysis, sharp
@@ -994,7 +995,7 @@ def ic_edges(fig, items, p):
     v = ex["v"]
     side = p.get("side", SIDES[0])
     want_p, want_n = side != SIDES[2], side != SIDES[1]
-    S, F, D, zlabel, _sc = derivative_view(v, int(p.get("edge_smooth") or 0))
+    S, F, D, zlabel, _sc = derivative_view(EO.shown(v), int(p.get("edge_smooth") or 0))
     under = None
     if p.get("_log"):                                    # v2.160.0：處理列的 log₁₀ 只影響色圖顏色，邊界照原本的 V 描
         D, zlabel, under = log_after(D, zlabel)
@@ -1283,7 +1284,7 @@ def preview_edges(fig, it, p, vals):
     axes = fig.subplots(1, 2, sharex=True, sharey=True)
     for ax, e, q, name in ((axes[0], old, run_params(p, it.info.run_id), "現在的設定"), (axes[1], ex, new, "新設定")):
         v = e["v"]
-        S, F, D, zlabel, _sc = derivative_view(v, int(q.get("edge_smooth") or 0))
+        S, F, D, zlabel, _sc = derivative_view(EO.shown(v), int(q.get("edge_smooth") or 0))
         if p.get("_log"):
             D, zlabel, _u = log_after(D, zlabel)
         add_map(fig, ax, S, F, D, p.get("cmap", "hot"), color_limits(D, p.get("range", RANGES[0]), p.get("vmin", 0),

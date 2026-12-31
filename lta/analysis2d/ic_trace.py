@@ -14,6 +14,7 @@ import numpy as np
 
 from ..core import measurement as M
 from ..core import bulkline as BL
+from ..core import evenout as EO
 from ..core import fridgelog as FL
 from ..core import gapless as GL
 from ..core import ridge as RD
@@ -1052,6 +1053,8 @@ def item_parts(m, p, fs, run=None):
     static, keep, k = bool(p.get("tr_static", True)), float(p.get("tr_keep") or 2.0), float(p.get("tr_k") or 6.0)
     first = p.get("tr_on", ONSET[0]) == ONSET[1]
     lock, out, i0, flat_ = is_slope(m), [], I0.value(p, fs, run), p.get("tr_own") or ()
+    bare = EO.plain(m)                                                       # 每個磁場的電流點不一樣多的（v2.218.0）：色圖畫沒有加雜訊的那一份
+    bare = halves(bare) if bare is not m else {}
     for side, h in halves(m).items():
         s = dict(side_map(h, side, odd=not lock), flat=getattr(m, "flat", None), field=m.slow.unit == "T")
         D, gm = _slope(s["g"], s["V"], lock)
@@ -1059,6 +1062,9 @@ def item_parts(m, p, fs, run=None):
         key = (_fingerprint(s["g"], s["B"], s["V"]), lock, static, lo, hi, keep, k, first, s["flat"], s["field"]) + (own,) * own
         t = dict(_cached(key, lambda: _find(s, D, gm, lock, static, lo, hi, keep, k, first, own), _FOUND, 300), D=D, gm=gm)
         t["owned"], t["raw_ac"] = own, lock and pre_order(m) != 1             # lock-in 還沒除以交流激發：形狀對，大小不是 Ω
+        if side in bare:
+            q = side_map(bare[side], side, odd=not lock)
+            t["show"] = _slope(q["g"], q["V"], lock)[0]
         t.update(SM.kinds(t, float(np.median(np.diff(s["g"]))), SM.which(p)))      # 兩種 Ic：最先跳的、主要跳上去的（v2.205.0）
         t["bands"] = SM.bands(t, float(np.median(np.diff(s["g"]))))
         if (t["short"] == 2).any():                                          # 主要那一跳在掃到的電流之外的磁場：主要那一條空著
@@ -1831,9 +1837,10 @@ def ic_trace(fig, items, p):
             top = np.concatenate([_along(w, scale) for w in shown])
             dim = np.concatenate([_along(dict(w, d=SM.first_d(w)), scale) for w in shown])      # 有兩種 Ic：色階照先跳的小台階定，不然大的那一跳把它壓到全黑（v2.205.0）
             top = np.array([2.5 * float(np.median(dim))]) if dim.size >= SS.FEW else top
-        lim = color_limits(q["D"] / scale, p.get("range"), p.get("vmin", 0.0), p.get("vmax", 1.0)) if p.get("range", LIGHT) != LIGHT else \
-            (0.0, float(np.percentile(top, 80))) if top.size and np.percentile(top, 80) > 0 else color_limits(q["D"] / scale, RANGES[0])
-        add_map(fig, ax, np.tile(x[:, None], (1, len(q["gm"]))), np.tile(q["gm"] / fs, (len(x), 1)), q["D"] / scale, p.get("cmap", "hot"), lim, zlab)
+        D = q.get("show", q["D"]) / scale
+        lim = color_limits(D, p.get("range"), p.get("vmin", 0.0), p.get("vmax", 1.0)) if p.get("range", LIGHT) != LIGHT else \
+            (0.0, float(np.percentile(top, 80))) if top.size and np.percentile(top, 80) > 0 else color_limits(D, RANGES[0])
+        add_map(fig, ax, np.tile(x[:, None], (1, len(q["gm"]))), np.tile(q["gm"] / fs, (len(x), 1)), D, p.get("cmap", "hot"), lim, zlab)
         style = {"d": dict(color_="#22d3ee", lw=1.3, ls="-", marker="o", ms=2.2, label=KINDS["d"]),
                  "v": dict(color_="#4ade80", lw=1.4, ls=":", marker="", label=KINDS["v"])}
         for kind in want:

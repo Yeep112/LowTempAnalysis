@@ -10,6 +10,7 @@ import numpy as np
 
 from ..core.measurement import plain, si_scale
 from ..core.registry import P, Result, analysis
+from ..core import evenout as EO
 from ..core import evidence as EV
 from ..core import gapless as GL
 from ..core import fitreport as FR
@@ -267,6 +268,9 @@ def ic_vs_gate(fig, items, p):
     gs = fig.add_gridspec(1, 2, width_ratios=[1.25, 1])
     ax = fig.add_subplot(gs[0])
     ax2 = fig.add_subplot(gs[1])
+    bare = EO.shown(v0)                                                        # 每個閘極的電流點不一樣多的（v2.218.0）：色圖畫沒有加雜訊的
+    if bare is not v0:
+        D_disp, v = derivative_view(bare, p["smooth"], p["edge_skip"])[2], EO.shown(v)
     if p["left"] == "dV/dI 色圖":
         Zs, zl, under = log_after(D_disp, dlabel) if p.get("_log") else (D_disp, dlabel, None)   # v2.160.0：只影響顏色
         add_map(fig, ax, S_d, F_d, Zs, p["cmap"], color_limits(Zs, RANGES[0]), zl, under=under)

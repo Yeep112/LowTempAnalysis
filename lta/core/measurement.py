@@ -709,7 +709,7 @@ class Map2D:
     mode: str                     # 由 fast / z 判斷（例如快軸電流、量電壓 = current_bias）
     turned: object = None         # 蛇形掃：哪幾條是反方向掃的（已經翻成和第一條一樣的順序；v2.208.0）；一般 = None
     fixed: bool = False           # 固定電流掃磁場（閘極）量的，已經換成每個磁場一條 I–V（v2.213.0，`by_bias`）
-    even: object = None           # 每個磁場的電流點不一樣多，換到同一組電流過（v2.219.0，`evenout.even` 的說明）；一般 = None
+    even: object = None           # 每個磁場的電流點不一樣多，換到同一組電流過（v2.218.0，`evenout.even` 的說明）；一般 = None
 
     @property
     def slow_1d(self):

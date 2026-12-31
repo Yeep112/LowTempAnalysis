@@ -3,6 +3,7 @@
 （閘極電壓的版本在 gate.py：「Ic vs Vg（切換電流）」，兩者 family="switching"。）"""
 import numpy as np
 
+from ..core import evenout as EO
 from ..core import gapless as GL
 from ..core import limits as LM
 from ..core import oneway as OW
@@ -198,10 +199,11 @@ def switching(fig, items, p):
         ax2 = fig.add_subplot(gs[1])
         ax3 = None
     sw = bool(p.get("swap"))                               # ⇄ 左邊色圖：電流放 X、磁場放 Y
-    mS, mF, mZ, mlab = v.S, v.F, v.Z, v.z_label
+    bare = EO.shown(v)                                     # 每個磁場的電流點不一樣多的（v2.218.0）：色圖畫沒有加雜訊的
+    mS, mF, mZ, mlab = v.S, v.F, bare.Z, v.z_label
     if p.get("map_d") and not zo:                          # v2.165.0：色圖畫 dV/dI（處理列開著「微分」時也是）
         from ._common import derivative_view
-        mS, mF, mZ, mlab, _sc = derivative_view(v)
+        mS, mF, mZ, mlab, _sc = derivative_view(bare)
     if sw:
         add_map(fig, ax, np.asarray(mF).T, np.asarray(mS).T, np.asarray(mZ).T, p["cmap"], color_limits(mZ, RANGES[0]), mlab)
     else:
