@@ -42,7 +42,8 @@ class Runs(int):
 
 def ids_of(it):
     """這一筆（或接起來的那幾筆）的編號。"""
-    return getattr(it.run_id, "ids", (int(it.run_id),))
+    r = getattr(it, "run_id", None)
+    return getattr(r, "ids", None) or (() if r is None else (int(r),))
 
 
 def members(it):
@@ -501,7 +502,7 @@ def _buttons(res, use, items):
     from .registry import Result
     if not isinstance(res, Result):
         return
-    on, off = sorted({r for it in use for r in ids_of(it) if len(ids_of(it)) > 1}), sorted(int(it.run_id) for it in items if SD.FIX["join"].get(int(it.run_id)) == "apart")
+    on, off = sorted({r for it in use for r in ids_of(it) if len(ids_of(it)) > 1}), sorted(r for it in items for r in ids_of(it) if SD.FIX["join"].get(r) == "apart")
 
     def go(ids, value):
         def do(app):

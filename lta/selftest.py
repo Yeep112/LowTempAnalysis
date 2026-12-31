@@ -11869,6 +11869,12 @@ def check_beside_v2219():
     r = one.run_id
     assert r == 20 and {20: "x"}[r] == "x" and f"{r}" == str(r) == "20&21" and f"{r:d}" == "20" and json.dumps([r]) == "[20]" and copy.copy(r).ids == copy.deepcopy(r).ids == (20, 21)
     assert one.label == a1.label.replace("20", "20&21") and one.info.run_id.ids == (20, 21) and a1.info.run_id == 20 and one.info.ranges["y_field"][:2] == (-5e-3, 5e-3) and a1.info.ranges["y_field"][1] < 5e-3
+    # 只看清單的（量測建議、每個溫度都疊上來）：不讀資料也認得；溫度不一樣、編號差很遠的不算；原本的不動
+    lone = _cut(pair[1], a, 40).info
+    got = BS.listed([a1.info, b1.info, lone])
+    assert [str(i.run_id) for i in got] == ["20&21", "40"] and got[1] is lone and got[0].ranges["y_field"][:2] == (-5e-3, 5e-3) and a1.info.run_id == 20, [str(i.run_id) for i in got]
+    for far in (_cut(it, a[40:], 21, T=2.4), _cut(it, a[40:], 90)):
+        assert BS.listed([a1.info, far.info]) == [a1.info, far.info], far.info.exp_name
     # 使用者說不要接：照他的，可以接回來
     try:
         SD.set_fix("join", [20, 21], "apart")
@@ -20415,6 +20421,15 @@ def _gui_beside_v2219(app, path, pump, drawn):
     IT.open_all(app)
     drawn()
     assert picked() == ids, picked()
+    # 缺一邊的補上：另一邊也是分成兩筆量的，兩筆一起選（隨機亂按抓到：這顆按鈕一按就出錯）
+    for some in (ids[:2] + ids[4:], ids[:4] + ids[4:5]):
+        app.select_run_ids(some)
+        app.features.select(D.NAME)
+        drawn()
+        assert IT.add_missing.offer(app, "補上") == "補上"
+        act("補上缺的另一邊")(app)
+        drawn()
+        assert picked() == ids, (some, picked())
     app.select_run_ids(ids[:4])
     app.features.select(D.NAME)
     drawn()

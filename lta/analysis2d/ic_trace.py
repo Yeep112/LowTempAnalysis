@@ -672,9 +672,9 @@ def unpaired(infos):
 def _missing(app):
     """沒有配成對的那幾張，清單裡找得到的另一邊 → ({run: 另一邊的 run}, [找不到的 info…])。"""
     infos = picked(app)
-    picked, add, none = {i.run_id for i in infos}, {}, []
+    mine, add, none = {i.run_id for i in infos}, {}, []
     for i in unpaired(infos):
-        other = find_partner(i, [r for r in every(app) if r.run_id == i.run_id or r.run_id not in picked and r.run_id not in add.values()])
+        other = find_partner(i, [r for r in every(app) if r.run_id == i.run_id or r.run_id not in mine and r.run_id not in add.values()])
         if other is None:
             none.append(i)
         else:
